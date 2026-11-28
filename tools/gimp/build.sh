@@ -45,10 +45,9 @@ cpp_args = ['$GIMP_OPT_CFLAGS']
 EOM
 CMAKE_TC="$GIMP_WORK/m68k64-aros.cmake"
 cat > "$CMAKE_TC" <<EOM
-set(CMAKE_SYSTEM_NAME Generic)
+list(APPEND CMAKE_MODULE_PATH $GIMP_TOOLS/cross/cmake)
+set(CMAKE_SYSTEM_NAME AROS)
 set(CMAKE_SYSTEM_PROCESSOR m68k64)
-set(UNIX 1)
-set(AROS 1)
 set(CMAKE_C_COMPILER $GIMP_TOOLS/cross/m68k64-aros-cc)
 set(CMAKE_CXX_COMPILER $GIMP_TOOLS/cross/m68k64-aros-c++)
 set(CMAKE_AR $GIMP_TOOLS/cross/m68k64-aros-ar)
@@ -69,7 +68,7 @@ export PKG_CONFIG="$GIMP_TOOLS/cross/m68k64-aros-pkg-config"
 # helpers for pkgs/*.sh
 meson_build() {   # meson_build [options...]
   rm -rf "$B"; meson setup "$B" "$S" --cross-file "$MESON_CROSS" --prefix="$GIMP_PREFIX" \
-     --libdir=lib --buildtype=plain --wrap-mode=nodownload -Db_staticpic=false -Ddefault_library=static "$@"
+     --libdir=lib --buildtype=plain --wrap-mode=nodownload -Db_staticpic=true -Ddefault_library=static "$@"
   ninja -C "$B"; DESTDIR="$GIMP_DESTDIR" ninja -C "$B" install
 }
 cmake_build() {   # cmake_build [options...]

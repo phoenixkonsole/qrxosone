@@ -7,6 +7,8 @@
 extern "C" {
 #endif
 void arc4random_buf(void *buf, size_t n);
+char *mkdtemp(char *tmpl);
+void qsort_r(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *, void *), void *arg);
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,10 @@
+# CMake platform for AROS 64 (QRX OS One 64): a Unix-like system with static libraries only.
+include(Platform/UnixPaths)
+set(UNIX 1)
+set(AROS 1)
+set(CMAKE_STATIC_LIBRARY_PREFIX "lib")
+set(CMAKE_STATIC_LIBRARY_SUFFIX ".a")
+set(CMAKE_SHARED_LIBRARY_PREFIX "lib")
+set(CMAKE_SHARED_LIBRARY_SUFFIX ".so")
+set(CMAKE_EXECUTABLE_SUFFIX "")
+set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS FALSE)

@@ -36,6 +36,7 @@ struct sockaddr;
 int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);
 void freeaddrinfo(struct addrinfo *ai);
 const char *gai_strerror(int e);
+struct servent *getservbyname(const char *name, const char *proto);
 int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen, char *serv,
                 socklen_t servlen, int flags);
 #ifdef __cplusplus

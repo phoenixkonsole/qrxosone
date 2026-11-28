@@ -410,8 +410,16 @@ ssize_t recvfrom(int fd, void *b, size_t n, int f, void *from, qsocklen_t *fl)
 }
 
 /* ---- the descriptor functions: sockets here, the rest to AROS */
+/* O_NONBLOCK on pipes, consoles and files: AROS's handlers (PIPE: among them) do not know the
+ * non-blocking packet, so the flag is kept here and read() checks for data first. */
+#define NB_FILES 256
+static unsigned char nb_file[NB_FILES];
+static short file_ready(int fd, short ev);
+static int file_nonblock(int fd) { return fd >= 0 && fd < NB_FILES && nb_file[fd]; }
+
 int close(int fd)
 {
+    if (fd >= 0 && fd < NB_FILES) nb_file[fd] = 0;
     if (!is_sockfd(fd)) return __close_CrtBase_wrapper(fd);
     int s = sock_of(fd);
     if (s < 0) { errno = EBADF; return -1; }
@@ -422,7 +430,13 @@ int close(int fd)
 }
 ssize_t read(int fd, void *b, size_t n)
 {
-    if (!is_sockfd(fd)) return __read_CrtBase_wrapper(fd, b, n);
+    if (!is_sockfd(fd)) {
+        if (file_nonblock(fd) && n && !(file_ready(fd, 0x1 /* POLLIN */) & (0x1 | 0x10 | 0x20))) {
+            errno = EAGAIN;
+            return -1;
+        }
+        return __read_CrtBase_wrapper(fd, b, n);
+    }
     return recv(fd, b, n, 0);
 }
 ssize_t write(int fd, const void *b, size_t n)
@@ -440,6 +454,16 @@ int fcntl(int fd, int cmd, ...)
         /* close-on-exec: AROS has no such flag; qrx_spawn closes the parent's other descriptors */
         if (cmd == F_GETFD_) return __fcntl_CrtBase_wrapper(fd, F_GETFL_) < 0 ? -1 : 0;
         if (cmd == F_SETFD_) return __fcntl_CrtBase_wrapper(fd, F_GETFL_) < 0 ? -1 : 0;
+        if (cmd == F_GETFL_) {
+            int fl = __fcntl_CrtBase_wrapper(fd, F_GETFL_);
+            return fl < 0 ? -1 : (fl & ~O_NONBLOCK_) | (file_nonblock(fd) ? O_NONBLOCK_ : 0);
+        }
+        if (cmd == F_SETFL_) {
+            if (__fcntl_CrtBase_wrapper(fd, F_GETFL_) < 0) return -1;
+            if (fd < 0 || fd >= NB_FILES) { errno = EBADF; return -1; }
+            nb_file[fd] = (arg & O_NONBLOCK_) != 0;
+            return 0;    /* the other status flags (O_APPEND) cannot change after open on AROS */
+        }
         return __fcntl_CrtBase_wrapper(fd, cmd, arg);
     }
     int s = sock_of(fd);

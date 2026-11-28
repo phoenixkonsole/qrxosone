@@ -10,6 +10,8 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/a" && tar -xf "$QRX_REPO/upstream/gimp/$file" -C "$T/a" --strip-components=1
 ln -s "$GIMP_WORK/src/$pkg" "$T/b"
 mkdir -p "$GIMP_TOOLS/patches/$pkg"
-(cd "$T" && diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x '__pycache__' a b/ ) | sed 's|^\(+++ b\)//|\1/|' > "$GIMP_TOOLS/patches/$pkg/qrx-aros.patch" || true
+# patches/<pkg>/mkpatch.exclude: names the build step adds to the tree (one diff -x pattern a line)
+EX=(); [ -f "$GIMP_TOOLS/patches/$pkg/mkpatch.exclude" ] && while read -r x; do [ -n "$x" ] && EX+=(-x "$x"); done < "$GIMP_TOOLS/patches/$pkg/mkpatch.exclude"
+(cd "$T" && diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x '__pycache__' "${EX[@]}" a b/ ) | sed 's|^\(+++ b\)//|\1/|' > "$GIMP_TOOLS/patches/$pkg/qrx-aros.patch" || true
 [ -s "$GIMP_TOOLS/patches/$pkg/qrx-aros.patch" ] || rm -f "$GIMP_TOOLS/patches/$pkg/qrx-aros.patch"
 grep -c '^+++ ' "$GIMP_TOOLS/patches/$pkg/qrx-aros.patch" 2>/dev/null | sed 's/$/ files changed/'

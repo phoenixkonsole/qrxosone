@@ -14,6 +14,9 @@ for a in "$@"; do
     -shared) shared=1; continue;;
     -fPIC|-fpic|-fPIE|-fpie|-pie|-rdynamic|-Wl,--export-dynamic|-Wl,-export-dynamic|-pthread) continue;;
     -Wl,--as-needed|-Wl,--no-as-needed|-Wl,--no-undefined|-Wl,-z,*|-Wl,-soname,*|-Wl,--version-script*|-Wl,-Bsymbolic*|-Wl,-rpath*|-Wl,--enable-new-dtags|-Wl,-O1|-Wl,--start-group|-Wl,--end-group|-Wl,--gc-sections) continue;;
+    # AROS's headers hide POSIX under __STRICT_ANSI__ even with _GNU_SOURCE: same language, GNU mode
+    -std=c89|-std=c90|-std=c99|-std=c11|-std=c17|-std=c18|-std=c2x|-std=c23) args+=("-std=gnu${a#-std=c}"); continue;;
+    -std=c++98|-std=c++03|-std=c++11|-std=c++14|-std=c++17|-std=c++20|-std=c++2a|-std=c++23) args+=("-std=gnu++${a#-std=c++}"); continue;;
     -ldl|-lrt|-lpthread) [ "$a" = -lpthread ] && args+=(-lpthread); continue;;
   esac
   args+=("$a")
@@ -23,18 +26,33 @@ CF=(--target=m68k64-unknown-aros --sysroot="$QRX_SDK" -isystem "$GIMP_TOOLS/qrx/
     -Wno-error=int-conversion -Wno-error=incompatible-pointer-types)
 [ "$drv" = clang++ ] && CF+=(-nostdinc++ -isystem "$QRX_CXXRT/include/c++/v1")
 if [ $shared = 1 ]; then
-  # module: collect the object files and archives of the command line into one relocatable object
+  # module: collect the object files of the command line into one relocatable object. Archives
+  # (the libraries the module uses) stay out: the program links them once.
   o=; skip=0; ins=()
   for a in "${args[@]}"; do
     if [ $skip = 1 ]; then o=$a; skip=0; continue; fi
-    case "$a" in -o) skip=1;; *.o|*.obj|*.a) ins+=("$a");; esac
+    case "$a" in -o) skip=1;; *.o|*.obj) ins+=("$a");; esac
   done
-  exec "$QRX_LLVM/bin/ld.lld" -r -o "$o" --whole-archive "${ins[@]}"
+  exec "$QRX_LLVM/bin/ld.lld" -r -o "$o" "${ins[@]}"
 fi
 if [ $link = 1 ]; then
   LF=(-L"$GIMP_STAGE/lib" -L"$QRX_CXXRT/lib" -L"$QRX_LLVM/lib")
   # nixmain.o only once per program, and not for configure's link tests that bring their own
-  exec "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" \
-       ${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lpthread
+  LIBS=(${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lpthread)
+  log=$(mktemp); trap 'rm -f "$log" "${weak:-}" "${weak%.o}.s"' EXIT
+  if "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" "${LIBS[@]}" 2>"$log"; then
+    cat "$log" >&2; exit 0
+  fi
+  # collect-aros refuses weak undefined symbols, which ELF resolves to 0. If those are all that
+  # is missing, define them as absolute 0 and link again.
+  if grep -q "There are undefined symbols" "$log" && ! grep -qE '^ +U ' "$log"; then
+    weak=$(mktemp --suffix=.o)
+    grep -E '^ +w ' "$log" | awk '{print $2}' | sort -u | \
+      awk '{print ".weak " $1 "\n.set " $1 ", 0"}' > "${weak%.o}.s"
+    "$QRX_LLVM/bin/clang" --target=m68k64-unknown-aros -c "${weak%.o}.s" -o "$weak"
+    "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$weak" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" "${LIBS[@]}"
+    exit $?
+  fi
+  cat "$log" >&2; exit 1
 fi
 exec "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}"

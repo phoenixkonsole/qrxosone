@@ -3,7 +3,7 @@
 # upstream/gimp/SHA256SUMS, which pins what was fetched first.
 libffi          main     libffi_3.8.0.orig.tar.gz
 pcre2           main     pcre2_10.49.orig.tar.gz
-glib2.0         main     glib2.0_2.86.0.orig.tar.xz
+glib2.0         main     glib2.0_2.88.0.orig.tar.xz
 libpng1.6       main     libpng1.6_1.6.59.orig.tar.gz
 libjpeg-turbo   main     libjpeg-turbo_3.1.3.orig.tar.gz
 tiff            main     tiff_4.7.2.orig.tar.bz2

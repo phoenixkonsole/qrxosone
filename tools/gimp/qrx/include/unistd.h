@@ -8,6 +8,18 @@
 extern "C" {
 #endif
 int getentropy(void *buf, size_t n);
+unsigned int alarm(unsigned int seconds);
+/* cores this program's threads can run on (qrx/posix/qrxmisc.c) */
+int qrx_usable_cores(void);
+extern char **environ;
+/* no fork() on AROS: fails with ENOSYS (programs start processes with qrx_spawn) */
+pid_t fork(void);
+int gethostname(char *name, size_t len);
+int lchown(const char *path, uid_t owner, gid_t group);
+/* in AROS's C library, but not declared by its unistd.h */
+int link(const char *from, const char *to);
+ssize_t readlink(const char *path, char *buf, size_t n);
+int symlink(const char *from, const char *to);
 int pipe2(int fds[2], int flags);
 ssize_t pread(int fd, void *buf, size_t n, off_t off);
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t off);
