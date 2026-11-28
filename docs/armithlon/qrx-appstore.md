@@ -44,6 +44,13 @@ Grenzen:
   64-Bit-System gibt es kein `APPS:`, OPEN findet die App also nicht. Dafür braucht die EC64-Engine erst eine
   HostFS-Freigabe wie die 32-Bit-Engine.
 
+## LibreOffice (QRX OS One 64, in Arbeit)
+
+`tools/libreoffice/package-appstore.sh OUT 1` packt den Bau als `libreoffice-26.8.3.1-qrx64-1.tar.xz` mit dem Ordner
+`libreoffice/` (Startskript `Start`, `program/soffice.bin`, `share/`, DejaVu-Schriften). Die Katalogzeile bekommt
+`m68k64` als 14. Spalte. Es gibt noch kein Archiv: der Bau ist nicht fertig, Stand in `tools/libreoffice/README.md`.
+Dort steht auch die offene Frage, ob die App „LibreOffice“ heißen darf.
+
 ## Sicherheit
 
 - BusyBox-`wget` prüft keine TLS-Zertifikate. Dass niemand ein manipuliertes Archiv unterschiebt, sichert allein der SHA-256-Vergleich mit dem Katalog.
