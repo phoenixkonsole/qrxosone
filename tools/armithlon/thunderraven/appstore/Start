@@ -1,0 +1,49 @@
+.key URL
+.bra {
+.ket }
+; ThunderRaven for AROS (Thunderbird 153.8.0's source) on QRX OS One 64, from the QRX App Store
+; (APPS:thunderraven). Gecko in one process, software rendering, in a window on the desktop.
+; Optional argument: a mailto: address to write to.
+; a step that fails (a folder that is already there, ...) must not end the script before ThunderRaven starts
+FailAt 21
+Stack 2000000
+; PIPE: for Gecko's pipes
+If NOT EXISTS PIPE:
+  If EXISTS DEVS:DOSDrivers/PIPE
+    Mount >NIL: DEVS:DOSDrivers/PIPE
+  EndIf
+EndIf
+; the fonts come with the app; Gecko reads FONTS:TrueType
+Assign >NIL: FONTS: EXISTS
+If WARN
+  Assign >NIL: FONTS: APPS:thunderraven/Fonts
+Else
+  If NOT EXISTS FONTS:TrueType/VeraSans.ttf
+    Assign >NIL: FONTS: APPS:thunderraven/Fonts ADD
+  EndIf
+EndIf
+; the profile (accounts, mail folders, address books) lives outside the app's folder, so an update
+; or a removal in the App Store keeps the user's mail
+If NOT EXISTS SYS:Home
+  MakeDir >NIL: SYS:Home
+EndIf
+If NOT EXISTS SYS:Home/ThunderRaven
+  MakeDir >NIL: SYS:Home/ThunderRaven
+EndIf
+; T: for Gecko's temporary files (TMPDIR /T); EXISTS T: on an unassigned T: would ask for a volume
+Assign >NIL: T: EXISTS
+If WARN
+  If NOT EXISTS SYS:T
+    MakeDir >NIL: SYS:T
+  EndIf
+  Assign >NIL: T: SYS:T
+EndIf
+Set TMPDIR /T
+Set HOME /SYS/Home
+; AROS cannot start Gecko's content processes (fork, shared memory handed to a child)
+Set MOZ_FORCE_DISABLE_E10S 1
+If "{URL}" EQ ""
+  APPS:thunderraven/ThunderRaven --profile /SYS/Home/ThunderRaven
+Else
+  APPS:thunderraven/ThunderRaven --profile /SYS/Home/ThunderRaven -compose "to='{URL}'"
+EndIf

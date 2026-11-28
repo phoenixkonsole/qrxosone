@@ -374,6 +374,7 @@ static void hit(int x, int y, int w, int h, int act, int arg)
 #define C_PILL RGB(238, 238, 240)
 
 #include "icon_thundercat.h"
+#include "icon_thunderraven.h"
 /* a 128 x 128 picture (0xAARRGGBB) scaled to s x s at x, y, each pixel the average of its source area */
 static void picture(const unsigned int *pic, int x, int y, int s)
 {
@@ -402,6 +403,13 @@ static void icon(const App *a, int x, int y, int s)
         rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(236, 240, 248), 255);
         int m = s * 8 / 100;
         picture(icon_thundercat, x + m, y + m, s - 2 * m);
+        return;
+    }
+    if (!strcmp(a->id, "thunderraven")) {
+        /* the raven is dark: a night-blue tile, as behind the logo's storm */
+        rrect(x, y, s, s, r, RGB(46, 34, 96), RGB(14, 12, 34), 255);
+        int m = s * 6 / 100;
+        picture(icon_thunderraven, x + m, y + m, s - 2 * m);
         return;
     }
     if (!strcmp(a->id, "blender")) {

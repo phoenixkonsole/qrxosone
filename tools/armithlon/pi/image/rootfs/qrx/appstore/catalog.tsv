@@ -8,6 +8,10 @@
 #
 # Blender 2.79b: tools/blender/package-appstore.sh (reproducible), attached to the GitHub release
 # appstore-blender-2.79b-1; until that release exists the download fails and nothing is installed.
+# ThunderRaven for AROS 153.8.0 (Thunderbird 153.8.0 source) for QRX OS One 64: tools/armithlon/thunderraven.
+# Not built yet: its line (made by tools/armithlon/appstore/add-to-catalog.sh from the archive of
+# tools/armithlon/thunderraven/package-appstore.sh, arch m68k64) follows once the archive exists and the
+# GitHub release appstore-thunderraven-153.8.0-1 holds it. Id thunderraven, category Work.
 # ThunderCat for AROS 153.8.0 (Firefox 153.8.0 source) for QRX OS One 64: tools/armithlon/spidermonkey/package-appstore.sh
 # (reproducible), attached to the GitHub release appstore-thundercat-153.8.0-1.
 thundercat	ThunderCat	The web browser for AROS, based on Firefox	Work	153.8.0	92159372	547214885	def34cd83e470c1e333100e91aa673960779c4358c8b2b5388df352b94df500f	https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thundercat-153.8.0-1/thundercat-153.8.0-qrx64-1.tar.xz	Start	Pascal Papara	MPL-2.0	ThunderCat for AROS (c) 2026 by Pascal Papara, based on Firefox 153.8: a full web browser running natively on QRX OS One 64. Tabs, address bar with suggestions, mouse, wheel and keyboard, in a window on the desktop. Gecko in one process, drawn by WebRender. More at qrx.rocks. Firefox is a trademark of the Mozilla Foundation; this is not a Mozilla product.	m68k64
