@@ -1769,6 +1769,16 @@
    SET_DEFAULT(writeProtectCode, false);
  #else
    SET_DEFAULT(writeProtectCode, true);
+@@ -475,6 +481,9 @@
+   // On Apple Silicon we always use pthread_jit_write_protect_np, or
+   // be_memory_inline_jit_restrict_*.
+   MOZ_ASSERT(!writeProtectCode);
++#elif defined(__AROS__)
++  // QRX OS One 64: no memory protection to switch (the browser asks for W^X in its parent process)
++  MOZ_ASSERT(!writeProtectCode);
+ #else
+   writeProtectCode = val;
+ #endif
 --- a/js/src/jit/LIR.h
 +++ b/js/src/jit/LIR.h
 @@ -2293,6 +2293,8 @@
