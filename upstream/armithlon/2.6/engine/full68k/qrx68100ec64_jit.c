@@ -18,15 +18,17 @@
  * new generation. Stores in translated code leave the block when they hit marked RAM.
  */
 #include "qrx68100ec64.h"
+#include "qrx_ec64_hostfp.h"
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 
 bool qec64_jit_map_new(uint64_t ram_size, uint8_t **code_map, uint32_t **code_gen)
 {
     *code_map = calloc((size_t)(ram_size >> QEC64_CODE_SHIFT) + 2, 1);
-    *code_gen = calloc(1, 64);
+    *code_gen = calloc(1, QEC64_GEN_RING * 4 + QEC64_GEN_RING_N * 8);
     if (!*code_map || !*code_gen) { free(*code_map); free(*code_gen); *code_map = NULL; *code_gen = NULL; return false; }
     return true;
 }
@@ -41,7 +43,7 @@ static enum qec64_status run_interpreter(qec64_cpu *c, uint64_t max)
     return qec64_run(c, max);
 }
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
 #include <sys/mman.h>
 #include "qrx_perfmap.h"
 #include <pthread.h>
@@ -49,8 +51,18 @@ static enum qec64_status run_interpreter(qec64_cpu *c, uint64_t max)
 #include <libkern/OSCacheControl.h>
 #endif
 
-#define CODE_BYTES (32u * 1024u * 1024u)
-#define HASH_BITS 16u
+/* Room for translated code, per core and kind (plain, ordered); pages are only taken as code fills
+ * them. ThunderCat's hot code did not fit 32 MB: 326 flushes and 19% of the time translating again
+ * (qrx.rocks, 600 s). AArch64 chains blocks with B (+-128 MB), so at most 128 MB. */
+#define CODE_BYTES (96u * 1024u * 1024u)
+#if defined(__x86_64__)
+/* x86-64: the AArch64 code is lifted (qrx68100ec64_jit_x64.h); its x86 code takes several times the room */
+#include "qrx68100ec64_jit_x64.h"
+#define X64_CODE_BYTES (512u * 1024u * 1024u)
+#define X64_JC_BITS 12u
+#define X64_ROOM (8u * 1024u * 1024u)
+#endif
+#define HASH_BITS 18u
 #define MAX_INSNS 48u
 /* For tests: fewer instructions per block (1 steps instruction by instruction). */
 unsigned qec64_jit_block_limit = MAX_INSNS;
@@ -74,6 +86,10 @@ typedef struct Block {
     unsigned count;          /* instructions, when all of them run */
     uint32_t *code;          /* NULL: the first instruction is not translated */
     struct Block *next;
+    uint32_t g0, g1;         /* the code granules (QEC64_CODE_SHIFT) it was translated from */
+#if defined(__x86_64__)
+    uint8_t *xcode, *xbody;  /* the lifted code: where code and body are in it */
+#endif
 } Block;
 
 typedef struct {
@@ -87,6 +103,22 @@ typedef struct {
     uint64_t last_exit_pc;   /* that pc: only a block there may be chained in */
     uint32_t *single;        /* with QRX_EC64_JIT_STATS: interpreted instructions by prefix and opcode */
     bool ord;                /* this cache's code orders its accesses (LDAR/STLR) */
+    uint64_t ticket;         /* the granules written (code_gen's ring) this cache has looked at */
+    uint64_t ringgens;       /* code_gen's count of generations with ring entries, when last looked */
+    struct { uint32_t *site; Block *to; } *chains;   /* exits patched into a block, to undo when it dies */
+    unsigned nchains, maxchains;
+    uint64_t dropped, partial;   /* blocks dropped one by one, and how often */
+#if defined(__x86_64__)
+    X64JumpCache *jc;        /* pc -> lifted block body, for exits to a computed pc (RTS, JMP (An)) */
+    uint64_t jc_fills;
+#endif
+#if defined(__x86_64__)
+    uint8_t *xbuf, *xpos, *xend;
+    uint32_t *xmap;          /* per AArch64 word in buf: its x86 code's offset in xbuf */
+    uint64_t lift_failed;    /* blocks the lifter did not know an instruction of */
+    uint64_t room_flushes, xbytes;   /* flushes for want of room (either buffer), x86 bytes written */
+    uint64_t translate_ns, lift_ns, a64_words;   /* with QRX_EC64_JIT_STATS: time spent translating, in it lifting */
+#endif
 } Jit;
 /* A core's two code caches, plain and ordered (see core_wake in qrx68100ec64_machine.c); cur is
  * the one in use, 2 before the first block. */
@@ -596,6 +628,8 @@ static void h_div(qec64_cpu *c, uint64_t src, uint64_t e, uint64_t s)
         set_nz_(c, q, 4);
     }
 }
+/* $AFnn: qrx_ec64_hostfp.h; n is known (checked when translating) */
+static void h_hostfp(qec64_cpu *c, uint64_t n) { qec64_hostfp(&c->d[0], c->d[1], (unsigned)n); }
 static void spill_pending(T *t)
 {
     for (unsigned r = 0; r < 16; r++) {
@@ -967,7 +1001,21 @@ static bool i_alu(T *t)
 {
     unsigned op = t->op, line = op >> 12, mode = (op >> 3) & 7, reg = op & 7, om = (op >> 6) & 7;
     unsigned r = regR(t, (op >> 9) & 7);
-    if ((line == 8 || line == 12) && (om == 3 || om == 7)) return false;   /* DIV, MUL */
+    if (line == 12 && (om == 3 || om == 7)) {               /* MULU.W, MULS.W: Dn.l = Dn.w * <ea>.w */
+        if (mode == 1) return false;
+        Loc l; if (!ea(t, mode, reg, 2, &l)) return false;
+        check_loc(t, &l, 2, false);
+        unsigned v = ld(t, &l, 2), a = tmp(t), b = tmp(t), p = tmp(t);
+        if (om == 7) { sext(t, a, v, 2); sext(t, b, get_d(t, r), 2); }
+        else { zext(t, a, v, 2); zext(t, b, get_d(t, r), 2); }
+        emit(t, 0x9B007C00u | (b << 16) | (a << 5) | p);       /* mul */
+        unsigned res = tmp(t);
+        zext(t, res, p, 4);
+        set_d(t, r, 4, res);
+        flags_logic(t, res, 4);
+        return true;
+    }
+    if ((line == 8 || line == 12) && (om == 3 || om == 7)) return false;   /* DIV */
     if (om == 3 || om == 7) {                               /* ADDA, SUBA, CMPA */
         unsigned s = om == 3 ? 2 : wide(t, 4);
         Loc l; if (!ea(t, mode, reg, s, &l)) return false;
@@ -1118,7 +1166,7 @@ static bool i_bitop(T *t)
 }
 /* QRX_EC64_JIT_OFF: groups the JIT leaves to the interpreter, to find a faulty one. Bits: 1 MOVE,
  * 2 MOVEQ, 4 line 4 (also 0x200 MOVEM, 0x400 MUL/DIV), 8 line 5, 0x10 branches, 0x20 ALU,
- * 0x40 immediates and bit operations, 0x80 shifts, 0x800 chaining. */
+ * 0x40 immediates and bit operations, 0x80 shifts, 0x800 chaining, 0x1000 FPU. */
 static unsigned jit_off(void)
 {
     static int done; static unsigned v;
@@ -1126,6 +1174,150 @@ static unsigned jit_off(void)
     return v;
 }
 /* One instruction: 1 translated, 2 translated and ends the block, 0 not translated. */
+/* $AFnn, host floating point (qrx_ec64_hostfp.h): a call to the same C code as the interpreter's */
+static bool i_hostfp(T *t)
+{
+    uint64_t probe = 0;
+    /* $AFF0, the gate point, stays out of every block: the dispatcher runs it, after its gate */
+    if ((t->op & 0xFF00) != 0xAF00 || t->op == 0xAFF0 || !qec64_hostfp(&probe, 0, t->op & 0xFF)) return 0;
+    flush_flags(t);
+    spill_pending(t);
+    unsigned self = tmp(t), n = tmp(t);
+    mov_r(t, self, RCPU);
+    mov_imm(t, n, t->op & 0xFF);
+    unsigned args[2] = { self, n };
+    call(t, (void *)h_hostfp, args, 2);
+    return 1;
+}
+/* ------------------------------------------------------------------ FPU (F-line, cpid 1)
+ * The operations themselves are calls to the interpreter's code (qec64_fp_*); the JIT does the
+ * decoding, the effective addresses and the memory accesses. FMOVEM, FSAVE and the rest stay with
+ * the interpreter. */
+static unsigned fp_size(unsigned fmt, unsigned pfx)
+{
+    switch (fmt) {
+    case 0: return (pfx & PFX_W) ? 8 : 4;
+    case 1: return 4;
+    case 4: return 2;
+    case 5: return 8;
+    case 6: return 1;
+    default: return 0;
+    }
+}
+/* w: the second word, bit 16 the W prefix */
+static void h_fpu_rr(qec64_cpu *c, uint64_t w, uint64_t pc)
+{
+    c->fpiar = (uint32_t)pc;
+    (void)qec64_fp_op(c, w & 0x7F, (w >> 7) & 7, c->fp[(w >> 10) & 7]);
+}
+static void h_fpu_ea(qec64_cpu *c, uint64_t w, uint64_t raw, uint64_t pc)
+{
+    unsigned fmt = (w >> 10) & 7;
+    c->fpiar = (uint32_t)pc;
+    (void)qec64_fp_op(c, w & 0x7F, (w >> 7) & 7, qec64_fp_from(fmt, fp_size(fmt, (w >> 16) & 1 ? PFX_W : 0), raw));
+}
+static uint64_t h_fpu_out(qec64_cpu *c, uint64_t w, uint64_t pc)
+{
+    unsigned fmt = (w >> 10) & 7;
+    c->fpiar = (uint32_t)pc;
+    return qec64_fp_to(c, fmt, fp_size(fmt, (w >> 16) & 1 ? PFX_W : 0), c->fp[(w >> 7) & 7]);
+}
+static uint64_t h_fpu_cond(qec64_cpu *c, uint64_t cc) { return qec64_fp_cond(c, (unsigned)cc); }
+/* one of FPCR (4), FPSR (2), FPIAR (1) */
+static uint64_t h_fpu_ctl_get(qec64_cpu *c, uint64_t list)
+{
+    return list == 4 ? c->fpcr : list == 2 ? c->fpsr : c->fpiar;
+}
+static void h_fpu_ctl_set(qec64_cpu *c, uint64_t list, uint64_t v)
+{
+    if (list == 4) c->fpcr = (uint32_t)v; else if (list == 2) c->fpsr = (uint32_t)v; else c->fpiar = (uint32_t)v;
+    c->fpcr &= 0xFFFFu;
+}
+static void fpu_call(T *t, void *fn, uint64_t a1, int v, bool pc, unsigned *res)
+{
+    unsigned args[4], n = 0;
+    flush_flags(t);
+    spill_pending(t);
+    args[n] = tmp(t); mov_r(t, args[n++], RCPU);
+    args[n] = tmp(t); mov_imm(t, args[n], a1); n++;
+    if (v >= 0) args[n++] = (unsigned)v;
+    if (pc) { args[n] = tmp(t); mov_imm(t, args[n], t->start); n++; }
+    call(t, fn, args, n);
+    if (res) *res = 0;                         /* x0 */
+}
+static int i_fpu(T *t)
+{
+    unsigned op = t->op, mode = (op >> 3) & 7, reg = op & 7, type = (op >> 6) & 7;
+    if (((op >> 9) & 7) != 1 || (t->pfx & ~(PFX_W | PFX_B))) return 0;
+    if (type == 2 || type == 3) {                         /* FBcc.W, FBcc.L */
+        uint64_t base = t->pc;
+        int64_t d = type == 2 ? (int16_t)f16(t) : (int32_t)f32(t);
+        if (op & 0x20) return 0;
+        unsigned r;
+        fpu_call(t, (void *)h_fpu_cond, op & 0x1F, -1, false, &r);
+        cmp_i(t, r, 0);
+        t->x_taken = base + (uint64_t)d; t->x_next = t->pc; t->x_cond = C_NE;
+        return 3;
+    }
+    if (type == 1) {                                      /* FScc */
+        unsigned cc = f16(t);
+        if (mode == 1 || (cc & 0xFFE0) || !alterable_ok(mode, reg)) return 0;
+        unsigned r;
+        fpu_call(t, (void *)h_fpu_cond, cc & 0x1F, -1, false, &r);
+        unsigned v = tmp(t);
+        mov_imm(t, v, 0);
+        sub_r(t, v, v, r);                                /* 1 -> all ones */
+        Loc l; if (!ea(t, mode, reg, 1, &l)) return 0;
+        check_loc(t, &l, 1, true);
+        st(t, &l, 1, v);
+        return 1;
+    }
+    if (type != 0) return 0;
+    unsigned w2 = f16(t), kind = w2 >> 13, wbit = (t->pfx & PFX_W) ? 1u << 16 : 0;
+    if (kind == 4 || kind == 5) {                         /* FMOVE of one of FPCR, FPSR, FPIAR */
+        unsigned list = (w2 >> 10) & 7;
+        if ((list != 1 && list != 2 && list != 4) || (w2 & 0x3FF) || mode == 1) return 0;
+        Loc l;
+        if (kind == 5) {
+            if (!alterable_ok(mode, reg)) return 0;
+            unsigned r;
+            fpu_call(t, (void *)h_fpu_ctl_get, list, -1, false, &r);
+            if (!ea(t, mode, reg, 4, &l)) return 0;
+            check_loc(t, &l, 4, true);
+            st(t, &l, 4, r);
+        } else {
+            if (!ea(t, mode, reg, 4, &l)) return 0;
+            check_loc(t, &l, 4, false);
+            unsigned v = ld(t, &l, 4);
+            fpu_call(t, (void *)h_fpu_ctl_set, list, (int)v, false, NULL);
+        }
+        return 1;
+    }
+    if (kind == 3) {                                      /* FMOVE FPn,<ea> */
+        unsigned fmt = (w2 >> 10) & 7, n = fp_size(fmt, t->pfx);
+        if (!n || (w2 & 0x7F) || mode == 1 || !alterable_ok(mode, reg)) return 0;
+        unsigned r;
+        fpu_call(t, (void *)h_fpu_out, w2 | wbit, -1, true, &r);
+        Loc l; if (!ea(t, mode, reg, n, &l)) return 0;
+        check_loc(t, &l, n, true);
+        st(t, &l, n, r);
+        return 1;
+    }
+    if (kind != 0 && kind != 2) return 0;
+    if (!qec64_fp_opmode_ok(w2 & 0x7F)) return 0;
+    if (kind == 0) {
+        if (mode | reg) return 0;
+        fpu_call(t, (void *)h_fpu_rr, w2, -1, true, NULL);
+        return 1;
+    }
+    unsigned fmt = (w2 >> 10) & 7, n = fp_size(fmt, t->pfx);
+    if (!n || mode == 1) return 0;
+    Loc l; if (!ea(t, mode, reg, n, &l)) return 0;
+    check_loc(t, &l, n, false);
+    unsigned v = ld(t, &l, n);
+    fpu_call(t, (void *)h_fpu_ea, w2 | wbit, (int)v, true, NULL);
+    return 1;
+}
 static int translate_one(T *t)
 {
     t->start = t->pc;
@@ -1136,7 +1328,7 @@ static int translate_one(T *t)
     t->pfx = 0;
     uint16_t op;
     if (!code16(t, &op)) { t->pc = t->start; return 0; }
-    if ((op >> 12) == 0xA) {
+    if ((op >> 12) == 0xA && (op & 0xFF00) != 0xAF00) {   /* a prefix; $AFnn is i_hostfp */
         if (op & 0xFE0) { t->pc = t->start; return 0; }
         t->pfx = op & 0x1F;
         if (!code16(t, &op) || (op >> 12) == 0xA) { t->pc = t->start; return 0; }
@@ -1160,6 +1352,8 @@ static int translate_one(T *t)
     case 7: res = i_moveq(t); break;
     case 8: case 9: case 11: case 12: case 13: res = i_alu(t); break;
     case 14: res = i_shift(t); break;
+    case 10: res = i_hostfp(t); break;
+    case 15: res = (off & 0x1000) ? 0 : i_fpu(t); break;
     default: res = 0; break;
     }
     if (res == 0 || t->bad) {                               /* undo this instruction's code */
@@ -1201,8 +1395,15 @@ static void jit_flush(Jit *j)
     j->last_exit = NULL;
     j->flushes++;
     j->pos = j->buf;
+#if defined(__x86_64__)
+    j->xpos = j->xbuf;
+#endif
     memset(j->hash, 0, sizeof j->hash);
     j->nblocks = 0;
+    j->nchains = 0;
+#if defined(__x86_64__)
+    if (j->jc) memset(j->jc, 0, sizeof(X64JumpCache) << X64_JC_BITS);
+#endif
 }
 static Jit *jit_new(qec64_cpu *c, bool ord)
 {
@@ -1212,14 +1413,34 @@ static Jit *jit_new(qec64_cpu *c, bool ord)
 #if defined(__APPLE__)
     flags |= MAP_JIT;
 #endif
+#if defined(__x86_64__)
+    /* the AArch64 code is only read by the lifter; the x86 code runs */
+    void *m = mmap(NULL, CODE_BYTES, PROT_READ | PROT_WRITE, flags, -1, 0);
+    if (m == MAP_FAILED) { free(j); return NULL; }
+    void *xm = mmap(NULL, X64_CODE_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
+    void *xmap = mmap(NULL, CODE_BYTES, PROT_READ | PROT_WRITE, flags, -1, 0);
+    if (xm == MAP_FAILED || xmap == MAP_FAILED) {
+        if (xm != MAP_FAILED) munmap(xm, X64_CODE_BYTES);
+        if (xmap != MAP_FAILED) munmap(xmap, CODE_BYTES);
+        munmap(m, CODE_BYTES); free(j); return NULL;
+    }
+    j->xbuf = xm; j->xend = j->xbuf + X64_CODE_BYTES; j->xmap = xmap;
+    j->jc = calloc(1, sizeof(X64JumpCache) << X64_JC_BITS);
+#else
     void *m = mmap(NULL, CODE_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
     if (m == MAP_FAILED) { free(j); return NULL; }
+#endif
     j->buf = m; j->end = j->buf + CODE_BYTES / 4 - 4096;
     j->maxblocks = 1u << 18;
     j->blocks = calloc(j->maxblocks, sizeof(Block));
+    j->maxchains = 1u << 18;
+    j->chains = calloc(j->maxchains, sizeof *j->chains);
+    if (!j->chains) { free(j->blocks); j->blocks = NULL; }
     if (!j->blocks) { munmap(m, CODE_BYTES); free(j); return NULL; }
     jit_flush(j);
     j->gen = __atomic_load_n(c->code_gen, __ATOMIC_ACQUIRE);
+    j->ticket = __atomic_load_n((uint64_t *)(void *)(c->code_gen + QEC64_GEN_HEAD), __ATOMIC_ACQUIRE);
+    j->ringgens = __atomic_load_n((uint64_t *)(void *)(c->code_gen + QEC64_GEN_RINGGENS), __ATOMIC_ACQUIRE);
     if (getenv("QRX_EC64_JIT_STATS")) j->single = calloc(1u << 21, sizeof(uint32_t));
     j->ord = ord;
     return j;
@@ -1246,6 +1467,12 @@ static void jit_free_one(qec64_cpu *c, Jit *j)
     if (getenv("QRX_EC64_JIT_STATS"))
         fprintf(stderr, "[EC64 JIT] core %u %s: %llu blocks translated, %llu entered, %llu chained, %llu single instructions in the interpreter, %llu flushes\n",
                 c->core_id, j->ord ? "ordered" : "plain", (unsigned long long)j->translated, (unsigned long long)j->entered, (unsigned long long)j->chained, (unsigned long long)j->interpreted, (unsigned long long)j->flushes);
+#if defined(__x86_64__)
+    if (getenv("QRX_EC64_JIT_STATS"))
+        fprintf(stderr, "[EC64 JIT] core %u %s: %llu blocks not lifted to x86-64, %llu flushes for room, %llu x86 bytes, %.3f s translating (%.3f lifting %llu AArch64 words), %llu blocks dropped in %llu partial flushes\n", c->core_id,
+                j->ord ? "ordered" : "plain", (unsigned long long)j->lift_failed, (unsigned long long)j->room_flushes, (unsigned long long)j->xbytes,
+                (double)j->translate_ns / 1e9, (double)j->lift_ns / 1e9, (unsigned long long)j->a64_words, (unsigned long long)j->dropped, (unsigned long long)j->partial);
+#endif
     if (j->single) {
         for (int k = 0; k < 12; k++) {
             unsigned best = 0;
@@ -1256,7 +1483,13 @@ static void jit_free_one(qec64_cpu *c, Jit *j)
         }
         free(j->single);
     }
+    free(j->chains);
     munmap(j->buf, CODE_BYTES);
+#if defined(__x86_64__)
+    munmap(j->xbuf, X64_CODE_BYTES);
+    munmap(j->xmap, CODE_BYTES);
+    free(j->jc);
+#endif
     free(j->blocks);
     free(j);
 }
@@ -1292,9 +1525,14 @@ static void exit_to(T *t, uint64_t target)
     mov_r(t, 0, RDONE);
     epilogue(t);
 }
+static int verify_on(void);
 static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
 {
+#if defined(__x86_64__)
+    if (j->nblocks >= j->maxblocks || j->end - j->pos < 65536 || (size_t)(j->xend - j->xpos) < X64_ROOM) { j->room_flushes++; jit_flush(j); }
+#else
     if (j->nblocks >= j->maxblocks || j->end - j->pos < 65536) jit_flush(j);
+#endif
     static __thread T t;
     memset(&t, 0, offsetof(T, stub));
     t.c = c; t.j = j; t.p = j->pos; t.pc = pc; t.nstub = 0;
@@ -1302,6 +1540,8 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
     pthread_jit_write_protect_np(0);
 #endif
     uint32_t *code = t.p;
+    uint32_t *jc_ret = NULL;
+    (void)jc_ret;
     prologue(&t);
     uint32_t *body = t.p;
     int last = 0;
@@ -1328,19 +1568,52 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
             materialize(&t, t.pend);
             add_i(&t, 0, RDONE, t.done);
             epilogue(&t);
+            jc_ret = t.p - 1;                  /* its ret: the lifted code may look the next block up */
         } else exit_to(&t, t.pc);              /* falls into the next instruction */
+        uint32_t *prev_stub = NULL, *stub_epi = NULL;
         for (unsigned i = 0; i < t.nstub; i++) {
+            /* the checks of one instruction leave the same way: one stub for all of them */
+            if (prev_stub && t.stub[i].pc == t.stub[i - 1].pc && t.stub[i].done == t.stub[i - 1].done &&
+                t.stub[i].pend == t.stub[i - 1].pend) { patch(t.stub[i].at, prev_stub); continue; }
+            prev_stub = t.p;
             patch(t.stub[i].at, t.p);
             materialize(&t, t.stub[i].pend);
             mov_imm(&t, S0, t.stub[i].pc);
             str_x(&t, S0, RCPU, OFF_PC);
             add_i(&t, 0, RDONE, t.stub[i].done);
-            epilogue(&t);
+            /* the stubs share one epilogue: the first one's */
+            if (stub_epi) { uint32_t *b = b_site(&t); patch(b, stub_epi); }
+            else { stub_epi = t.p; epilogue(&t); }
         }
+#if defined(__x86_64__)
+        if (!t.bad) {
+            uint8_t *xstart = j->xpos;
+            static int lt = -1;
+            if (lt < 0) lt = getenv("QRX_EC64_JIT_STATS") != NULL;
+            struct timespec l0, l1;
+            if (lt) clock_gettime(CLOCK_MONOTONIC, &l0);
+            X64Lookup lk = { jc_ret ? jc_ret - code : -1, j->jc && !verify_on() && !(jit_off() & 0x800) ? j->jc : NULL,
+                             X64_JC_BITS, (unsigned)offsetof(qec64_cpu, pc), (unsigned)offsetof(qec64_cpu, gate_kick) };
+            j->a64_words += (uint64_t)(t.p - code);
+            bool lifted = x64_lift(code, (unsigned)(t.p - code), &j->xpos, j->xend, j->xbuf, j->xmap + (code - j->buf), &lk);
+            if (lt) { clock_gettime(CLOCK_MONOTONIC, &l1); j->lift_ns += (uint64_t)((l1.tv_sec - l0.tv_sec) * 1000000000LL + (l1.tv_nsec - l0.tv_nsec)); }
+            if (lifted) {
+                b->xcode = j->xbuf + j->xmap[code - j->buf];
+                b->xbody = j->xbuf + j->xmap[body - j->buf];
+                j->xbytes += (uint64_t)(j->xpos - xstart);
+                qrx_perfmap(xstart, (size_t)(j->xpos - xstart), "ec64_%016llx", (unsigned long long)pc);
+            } else {                               /* an instruction the lifter does not know */
+                t.bad = true;
+                j->lift_failed++;
+            }
+        }
+#endif
         if (t.bad) { b->code = NULL; t.p = code; }
         else {
             b->code = code;
             b->body = body;
+            b->g0 = (uint32_t)(pc >> QEC64_CODE_SHIFT);
+            b->g1 = (uint32_t)((t.pc - 1) >> QEC64_CODE_SHIFT);
             /* mark the RAM this block came from */
             for (uint64_t g = pc >> QEC64_CODE_SHIFT; g <= (t.pc - 1) >> QEC64_CODE_SHIFT; g++)
                 __atomic_store_n(&c->code_map[g], 1, __ATOMIC_RELAXED);
@@ -1352,7 +1625,9 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
 #else
     __builtin___clear_cache((char *)code, (char *)t.p);
 #endif
+#if !defined(__x86_64__)
     if (b->code) qrx_perfmap(code, (size_t)((char *)t.p - (char *)code), "ec64_%016llx", (unsigned long long)pc);
+#endif
     j->pos = t.p;
     b->next = j->hash[hash_pc(pc)];
     j->hash[hash_pc(pc)] = b;
@@ -1430,7 +1705,11 @@ static int verify_block(qec64_cpu *c, Block *b, uint64_t *n, enum qec64_status *
     for (unsigned i = nw; i-- > 0;) memcpy(c->ram + log[i].addr, log[i].old, log[i].n);
     *c = s0;
     Jit *j = jit_cur(c);
+#if defined(__x86_64__)
+    uint64_t done = ((uint64_t (*)(qec64_cpu *, uint64_t))(void *)b->xcode)(c, 0);
+#else
     uint64_t done = ((uint64_t (*)(qec64_cpu *, uint64_t))(void *)b->code)(c, 0);
+#endif
     j->last_exit = NULL;
     c->instructions += done;
     if (done < b->count) {                       /* left early: the interpreter finishes the block */
@@ -1468,6 +1747,73 @@ static int verify_block(qec64_cpu *c, Block *b, uint64_t *n, enum qec64_status *
     return 1;
 }
 
+/* An exit patched to chain into a block goes back to the dispatcher */
+static void unchain(Jit *j, uint32_t *site)
+{
+#if defined(__x86_64__)
+    uint8_t *xs = j->xbuf + j->xmap[site - j->buf];
+    if (*xs == 0xE9) { int32_t rel = 0; memcpy(xs + 1, &rel, 4); }   /* the jmp to the next instruction again */
+#else
+#if defined(__APPLE__)
+    pthread_jit_write_protect_np(0);
+#endif
+    *site = 0x14000001u;                                              /* b to the next instruction */
+#if defined(__APPLE__)
+    pthread_jit_write_protect_np(1);
+    sys_icache_invalidate(site, 4);
+#else
+    __builtin___clear_cache((char *)site, (char *)(site + 1));
+#endif
+#endif
+}
+/* RAM with translated code was written (a new generation): drop the blocks of the granules written
+ * since this cache last looked (code_gen's ring), and the exits chained into them. Everything when
+ * the ring has gone round, an entry is not written yet, or there are many granules. */
+static void jit_catch_up(qec64_cpu *c, Jit *j, uint32_t g)
+{
+    uint64_t rg = __atomic_load_n((uint64_t *)(void *)(c->code_gen + QEC64_GEN_RINGGENS), __ATOMIC_ACQUIRE);
+    uint64_t head = __atomic_load_n((uint64_t *)(void *)(c->code_gen + QEC64_GEN_HEAD), __ATOMIC_ACQUIRE);
+    const uint64_t *ring = (const uint64_t *)(const void *)(c->code_gen + QEC64_GEN_RING);
+    enum { MAXG = 64 };
+    uint32_t gr[MAXG];
+    unsigned ng = 0;
+    /* more new generations than came with ring entries: someone bumped it without saying where */
+    bool all = (uint32_t)(g - j->gen) > rg - j->ringgens || head - j->ticket > QEC64_GEN_RING_N || head - j->ticket > MAXG;
+    for (uint64_t t = j->ticket; !all && t < head; t++) {
+        uint64_t e = __atomic_load_n(&ring[t & (QEC64_GEN_RING_N - 1)], __ATOMIC_ACQUIRE);
+        if ((uint32_t)(e >> 32) != (uint32_t)(t + 1)) { all = true; break; }
+        uint32_t x = (uint32_t)e;
+        unsigned k = 0;
+        while (k < ng && gr[k] != x) k++;
+        if (k == ng) gr[ng++] = x;
+    }
+    j->ticket = head;
+    j->ringgens = rg;
+    j->gen = g;
+    static int off = -1;
+    if (off < 0) off = getenv("QRX_EC64_JIT_FULLFLUSH") != NULL;   /* the old way, to compare */
+    if (all || off) { jit_flush(j); return; }
+    j->partial++;
+#if defined(__x86_64__)
+    if (j->jc) memset(j->jc, 0, sizeof(X64JumpCache) << X64_JC_BITS);
+#endif
+    for (unsigned i = 0; i < j->nblocks; i++) {
+        Block *b = &j->blocks[i];
+        if (!b->code || b->pc == UINT64_MAX) continue;
+        bool hit = false;
+        for (unsigned k = 0; k < ng && !hit; k++) hit = gr[k] >= b->g0 && gr[k] <= b->g1;
+        if (!hit) continue;
+        b->pc = UINT64_MAX;                      /* never found again; stays in its hash chain */
+        b->code = NULL;
+        j->dropped++;
+        for (unsigned k = 0; k < j->nchains;) {
+            if (j->chains[k].to == b) { unchain(j, j->chains[k].site); j->chains[k] = j->chains[--j->nchains]; }
+            else k++;
+        }
+    }
+    j->last_exit = NULL;
+}
+
 enum qec64_status qec64_jit_run(qec64_cpu *c, uint64_t max)
 {
     JitSet *set = c->code_map && c->m64 ? jit_set(c) : NULL;
@@ -1494,7 +1840,6 @@ enum qec64_status qec64_jit_run(qec64_cpu *c, uint64_t max)
                 j->last_exit = NULL;
             }
         }
-        if (c->gate) j->last_exit = NULL;
         if (!c->m64 || c->waiting || pending_irq(c)) {
             j->last_exit = NULL;
             uint64_t before = c->instructions;
@@ -1505,7 +1850,7 @@ enum qec64_status qec64_jit_run(qec64_cpu *c, uint64_t max)
             continue;
         }
         uint32_t g = __atomic_load_n(c->code_gen, __ATOMIC_ACQUIRE);
-        if (g != j->gen) { jit_flush(j); j->gen = g; }
+        if (g != j->gen) jit_catch_up(c, j, g);
         uint64_t pc = c->pc;
         Block *b = j->hash[hash_pc(pc)];
         while (b && b->pc != pc) b = b->next;
@@ -1514,12 +1859,32 @@ enum qec64_status qec64_jit_run(qec64_cpu *c, uint64_t max)
         if (site && j->last_exit_pc != pc) site = NULL;
         if (!b) {
             uint64_t fl = j->flushes;
+#if defined(__x86_64__)
+            struct timespec t0, t1;
+            static int timing = -1;
+            if (timing < 0) timing = getenv("QRX_EC64_JIT_STATS") != NULL;
+            if (timing) clock_gettime(CLOCK_MONOTONIC, &t0);
             b = translate(c, j, pc);
+            if (timing) { clock_gettime(CLOCK_MONOTONIC, &t1); j->translate_ns += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000LL + (t1.tv_nsec - t0.tv_nsec)); }
+#else
+            b = translate(c, j, pc);
+#endif
             if (fl != j->flushes) site = NULL;
         }
         if (verify_on()) site = NULL;                    /* each block on its own */
-        if (site && b->code && !(jit_off() & 0x800) && !c->gate) {   /* chain the exit that brought us here */
+        if (site && b->code && !(jit_off() & 0x800)) {   /* chain the exit that brought us here */
+#if defined(__x86_64__)
+            uint8_t *xs = j->xbuf + j->xmap[site - j->buf];          /* the lifted B: jmp rel32 */
+            if (*xs == 0xE9 && j->nchains < j->maxchains) {
+                int32_t rel = (int32_t)(b->xbody - (xs + 5));
+                memcpy(xs + 1, &rel, 4);
+                j->chains[j->nchains].site = site; j->chains[j->nchains].to = b; j->nchains++;
+                j->chained++;
+            }
+#else
             int64_t dist = b->body - site;
+            if (j->nchains >= j->maxchains) goto no_chain;
+            j->chains[j->nchains].site = site; j->chains[j->nchains].to = b; j->nchains++;
 #if defined(__APPLE__)
             pthread_jit_write_protect_np(0);
 #endif
@@ -1531,6 +1896,8 @@ enum qec64_status qec64_jit_run(qec64_cpu *c, uint64_t max)
             __builtin___clear_cache((char *)site, (char *)(site + 1));
 #endif
             j->chained++;
+        no_chain:;
+#endif
         }
         if (!b->code || b->count > left) {
             j->interpreted++;
@@ -1559,7 +1926,16 @@ enum qec64_status qec64_jit_run(qec64_cpu *c, uint64_t max)
          * idle waits until this one has looked at the active mask (core_wake). */
         uint64_t room = c->num_cores > 1 && left > CHAIN_RUN ? CHAIN_RUN : left;
         uint64_t limit = room > MAX_INSNS ? room - MAX_INSNS : 0;
+#if defined(__x86_64__)
+        if (j->jc && !(jit_off() & 0x800)) {
+            X64JumpCache *e = &j->jc[(pc >> 1) & ((1u << X64_JC_BITS) - 1)];
+            e->pc = pc; e->x = b->xbody;
+            j->jc_fills++;
+        }
+        uint64_t done = ((uint64_t (*)(qec64_cpu *, uint64_t))(void *)b->xcode)(c, limit);
+#else
         uint64_t done = ((uint64_t (*)(qec64_cpu *, uint64_t))(void *)b->code)(c, limit);
+#endif
         j->last_exit_pc = c->pc;
         c->instructions += done;
         left = done >= left ? 0 : left - done;

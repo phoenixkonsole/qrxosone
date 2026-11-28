@@ -27,12 +27,14 @@
 /* Keyboard and mouse for drivers: one event per read, 0 when there is none.
  * Bits 31-24 kind (1 key down, 2 key up, 3 mouse move, 4 button), for keys 23-16 the macOS virtual
  * key code (the guest maps it to Amiga raw keys), for moves 23-12 x and 11-0 y in framebuffer pixels,
- * for buttons 23-16 the button (0 left, 1 right, 2 middle) and bit 0 set while it is pressed. */
+ * for buttons 23-16 the button (0 left, 1 right, 2 middle) and bit 0 set while it is pressed, for the
+ * wheel 15-0 the steps, signed (positive: towards the user, the page moves up). */
 #define QEC64_INPUT_EVENT       0x0200u  /* .l read */
 #define QEC64_INPUT_KEY_DOWN    1u
 #define QEC64_INPUT_KEY_UP      2u
 #define QEC64_INPUT_MOVE        3u
 #define QEC64_INPUT_BUTTON      4u
+#define QEC64_INPUT_WHEEL       5u
 
 /* Host clocks */
 #define QEC64_CLOCK_US          0x0300u  /* .q read: a monotonic clock in microseconds */
@@ -43,7 +45,9 @@
 #define QEC64_IDLE_US           0x0320u  /* .q read at +8*n: microseconds core n slept in IDLE, n < 8 */
 #define QEC64_RAM_SIZE          0x0360u  /* .q read: guest RAM in bytes */
 #define QEC64_UPTIME_US         0x0368u  /* .q read: microseconds since the machine started */
-#define QEC64_SMP_SPREAD        0x03C0u  /* .l read: 1 lets new tasks run on every core (QRX_EC64_SMP_SPREAD=1) */
+#define QEC64_SMP_SPREAD        0x03C0u  /* .l write 2: the kernel can spread its tasks; .l read: 1 lets new
+                                            tasks run on every core (default once the kernel wrote 2;
+                                            QRX_EC64_SMP_SPREAD=0 or =1 decides instead) */
 #define QEC64_HOST_CPU          0x0380u  /* 64 bytes read as .q: the host CPU's name, ASCII, 0 padded */
 
 /* Host services: a write of a request's RAM address runs it before the write returns. The request is
@@ -58,6 +62,11 @@
 #define QEC64_HOST_FEATURES     0x0408u  /* .l read: the services the host has */
 #define QEC64_FEATURE_NET       1u
 #define QEC64_FEATURE_GL        2u
+#define QEC64_FEATURE_HOSTFS    4u   /* service 12, qrx_ec64_hostfs.h: a host directory is shared */
+/* Service 13 is OpenGL 3.3 core (qrx_gl3.h, guest library tools/qrxgl68k/guest/qgl3.c): the block of
+ * service 8, and [7] the context the stream draws with. */
+#define QEC64_HOST_GL3          13u
+#define QEC64_FEATURE_GL3       8u
 
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that

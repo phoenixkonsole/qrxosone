@@ -376,20 +376,27 @@ if(QRX_ENABLE_MUSASHI)
   add_test(NAME core1_second_host_thread_atomics_and_faults COMMAND qrx68100_core1_tests)
   # 68100EC64: its 32-bit mode against Musashi's 68040. Musashi with no options the bus needs.
   add_library(qrx_ec64 STATIC full68k/qrx68100ec64.c full68k/qrx68100ec64_jit.c full68k/qrx68100ec64_machine.c
-    full68k/qrx_ec64_board.c full68k/qrx_ec64_boot.c full68k/qrx_hostnet.c full68k/qrx_netpolicy.c full68k/qrx_vault.c full68k/qrx_hostctl.c)
+    full68k/qrx_ec64_board.c full68k/qrx_ec64_boot.c full68k/qrx_hostnet.c full68k/qrx_netpolicy.c full68k/qrx_vault.c full68k/qrx_hostctl.c full68k/qrx_ec64_hostfs.c)
   target_include_directories(qrx_ec64 PUBLIC include)
   target_link_libraries(qrx_ec64 PUBLIC ${QRX_VAULT_CRYPTO})
+  target_link_libraries(qrx_ec64 PUBLIC m)   # the FPU: sqrt, nearbyint
   # the board's GL service (HOST_CALL service 8)
-  target_sources(qrx_ec64 PRIVATE full68k/qrx_gl68k.c)
+  target_sources(qrx_ec64 PRIVATE full68k/qrx_gl68k.c full68k/qrx_gl3.c)
   # generated code with unused locals; built without -Wall -Wextra elsewhere too
-  set_source_files_properties(full68k/qrx_gl68k.c TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-w")
+  set_source_files_properties(full68k/qrx_gl68k.c full68k/qrx_gl3.c TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-w")
   if(APPLE)
     target_link_libraries(qrx_ec64 PUBLIC "-framework OpenGL")
   else()
     target_link_libraries(qrx_ec64 PUBLIC ${QRX_LINUX_GL_LIBS})
   endif()
   target_compile_options(qrx_ec64 PRIVATE -Wall -Wextra)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")   # the long-mode JIT exists only there
+  # the GL 3.3 door against the host's OpenGL (skipped where there is no 3.3 core context)
+  add_executable(qrx_gl3_tests tests/gl3_tests.c)
+  target_link_libraries(qrx_gl3_tests PRIVATE qrx_ec64)
+  target_compile_options(qrx_gl3_tests PRIVATE -UNDEBUG)
+  add_test(NAME gl3_door_draws_with_a_core_context COMMAND qrx_gl3_tests)
+  set_tests_properties(gl3_door_draws_with_a_core_context PROPERTIES SKIP_RETURN_CODE 77)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64|x86_64|AMD64")   # the long-mode JIT: AArch64, and x86-64 lifted from it
     add_executable(qrx_ec64_jit_tests tests/ec64_jit_tests.c)
     target_link_libraries(qrx_ec64_jit_tests PRIVATE qrx_ec64)
     add_test(NAME ec64_jit_against_interpreter COMMAND qrx_ec64_jit_tests 3000)
@@ -403,6 +410,16 @@ if(QRX_ENABLE_MUSASHI)
   target_link_libraries(qrx_ec64_tests PRIVATE qrx_ec64 pthread)
   target_compile_options(qrx_ec64_tests PRIVATE -UNDEBUG -Wall -Wextra)
   add_test(NAME ec64_long_mode_above_4gb_and_two_cores COMMAND qrx_ec64_tests)
+  add_executable(qrx_ec64_fpu_tests tests/ec64_fpu_tests.c)
+  target_link_libraries(qrx_ec64_fpu_tests PRIVATE qrx_ec64 m)
+  target_compile_options(qrx_ec64_fpu_tests PRIVATE -UNDEBUG -Wall -Wextra)
+  add_test(NAME ec64_fpu_double_precision COMMAND qrx_ec64_fpu_tests)
+  # SpiderMonkey's m68k64 encoder (tools/armithlon/spidermonkey/jit-m68k64) against the interpreter
+  enable_language(CXX)
+  add_executable(qrx_ec64_encoding_tests tests/ec64_encoding_tests.cpp)
+  target_link_libraries(qrx_ec64_encoding_tests PRIVATE qrx_ec64)
+  target_compile_options(qrx_ec64_encoding_tests PRIVATE -UNDEBUG -Wall -Wextra -std=c++17)
+  add_test(NAME ec64_spidermonkey_encoder COMMAND qrx_ec64_encoding_tests)
   # The 64-bit QRX OS One: AROS on the 68100EC64, headless or in a Mac window. qrx68100_full_run
   # (the 32-bit QRX OS One) does not link any of it.
   if(APPLE)

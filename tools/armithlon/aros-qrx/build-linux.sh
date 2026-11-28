@@ -34,6 +34,11 @@ mkdir -p "$B"
 cd "$B"
 [ -f config.status ] || CC=gcc CXX=g++ "$SRC/configure" --target=qrx-m68k64 --with-toolchain=llvm \
     --with-aros-toolchain=yes --with-aros-toolchain-install="$TC" --disable-crosstools
+# a removed gen/ (a rebuild from scratch with a kept config.status) loses the generated configs;
+# config.status and features.status write them again
+[ -f bin/native-m68k64/gen/config/target.cfg ] || ./config.status
+[ -f bin/native-m68k64/gen/config/compiler.cfg ] || [ ! -f config/features.status ] ||
+  (cd config && ./features.status)
 J="-j${QRX_BUILD_JOBS:-4}"
 # AROS' parallel make sometimes races copying the same header twice ("File exists"), and a -quick
 # target can stop with "Error 20" while generating includes, its include/{proto,clib,defines,inline}
@@ -49,8 +54,9 @@ mk() {
     if gmake -j1 "$@" 2>&1 | tee "$out"; then
       [ "${PIPESTATUS[0]}" = 0 ] && { rm -f "$out"; return; }
     fi
-    # .../gen/<module>/include/proto/<name>.h: No such file or directory
-    { grep -o '/[^ ]*/include/proto/[^ :]*\.h: No such file' "$out" || true; } | sed 's|/proto/[^/]*$||' | sort -u |
+    # .../gen/<module>/include/proto/<name>.h: No such file or directory, or the bare path
+    # .../include/proto/<name> just before an Error 20
+    { grep -oE '/[^ .]*/include/proto/[A-Za-z0-9_]+(\.h: No such file)?' "$out" || true; } | sed 's|/proto/[^/]*$||' | sort -u |
       while read -r d; do mkdir -p "$d/proto" "$d/clib" "$d/defines" "$d/inline"; done
     rm -f "$out"
   done
@@ -90,7 +96,20 @@ mk workbench-libs-asl-catalogs workbench-libs-coolimages-quick workbench-libs-as
 mkdir -p "$SRC/workbench/fs/qrxpipe"
 cp "$HERE/qrxpipe/mmakefile.src" "$HERE/qrxpipe/qrxpipe-handler.c" "$SRC/workbench/fs/qrxpipe/"
 mk workbench-fs-qrxpipe
+# HOST: and the system on a host directory (aros-qrx/qrxhostfs; host service 12 of the board)
+mkdir -p "$SRC/workbench/fs/qrxhostfs"
+cp "$HERE/qrxhostfs/mmakefile.src" "$HERE/qrxhostfs/qrxhostfs-handler.c" "$SRC/workbench/fs/qrxhostfs/"
+mk workbench-fs-qrxhostfs
+# the same handler as the kickstart module qrxsys (DosType QHF\1): the system boots from a host
+# directory when the board shares one (qrxdisk.device's boot node HFS0:)
+mkdir -p "$SRC/arch/m68k64-native/qrx/qrxhostfs"
+cp "$HERE/qrxhostfs/module/mmakefile.src" "$HERE/qrxhostfs/module/qrxsys.conf" "$HERE/qrxhostfs/qrxhostfs-handler.c" \
+   "$SRC/arch/m68k64-native/qrx/qrxhostfs/"
+mk kernel-fs-qrxhostfs
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
+  # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers
+  bash "$HERE/../ec64-llvm/build-builtins.sh" "$LB" "$LS" "$TC/lib/generic" "$B/bin/native-m68k64/AROS/Development"
+  cp "$TC/lib/generic/libclang_rt.builtins-m68k64.a" bin/native-m68k64/AROS/Development/lib/
 fi
 echo "QRX OS One 64 built: $B/bin/native-m68k64"

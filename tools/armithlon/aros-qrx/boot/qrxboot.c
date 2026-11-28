@@ -12,8 +12,11 @@
  * with $QRXBOOT_DISK_WRITE set they are written back to the file at the end. */
 #include "qrx68100ec64.h"
 #include "qrx_ec64_board.h"
+#include "qrx_ec64_hostfs.h"
 #include <inttypes.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -134,6 +137,119 @@ static uint64_t load_elf(const char *path, uint64_t next, uint64_t *start)
     return kernel_end;
 }
 
+/* QRXBOOT_LIVE=<file>: a thread copies the console to <file> as it grows (once a second), so a run
+   that is cut off from outside still shows how far the guest got */
+static struct { qec64_machine *m; const char *buf; FILE *f; unsigned cores; volatile int stop; } live;
+static void *live_thread(void *arg)
+{
+    (void)arg;
+    size_t done = 0;
+    unsigned ticks = 0;
+    for (;;) {
+        int last = live.stop;
+        size_t used = qec64_machine_console_used(live.m);
+        if (used > done) {
+            fwrite(live.buf + done, 1, used - done, live.f);
+            /* an AROS alert: its register dump has "SP=<hex>"; the words on that stack that point into
+             * code (above the kernel), read now while the task's memory is as it was */
+            const char *at = live.buf + done;
+            for (const char *q = at; (q = strstr(q, "SP=")) != NULL && q < live.buf + used; q += 3) {
+                uint64_t sp = strtoull(q + 3, NULL, 16);
+                qec64_cpu *c0 = qec64_machine_core(live.m, 0);
+                /* the raw memory at SP and at A0-A6 of the dump (the line above SP=): packets, handles */
+                {
+                    const char *ln = q;
+                    while (ln > at && ln[-1] != '\n') ln--;
+                    const char *pl = ln > at ? ln - 1 : ln;
+                    while (pl > at && pl[-1] != '\n') pl--;
+                    char regs[] = "A0=A1=A2=A3=A4=A5=A6=SP=";
+                    for (int r = 0; r < 8; r++) {
+                        char key[4] = { regs[r * 3], regs[r * 3 + 1], '=', 0 };
+                        const char *k = strstr(pl, key);
+                        if (!k || k > q + 3) continue;
+                        uint64_t v = strtoull(k + 3, NULL, 16);
+                        if (v < 0x1000 || v + 128 > c0->ram_size) continue;
+                        for (uint64_t o = 0; o < 128; o += 16) {
+                            fprintf(live.f, "[qrxboot] mem %s+%02" PRIx64 " %016" PRIx64 ":", key, o, v + o);
+                            for (int b = 0; b < 16; b++) fprintf(live.f, " %02x", c0->ram[v + o + b]);
+                            fprintf(live.f, "\n");
+                        }
+                        /* one level further: what the first eight words there point to (a packet's
+                         * arguments, a lock's key) */
+                        for (uint64_t o = 0; o < 64; o += 8) {
+                            uint64_t w = 0;
+                            for (int b = 0; b < 8; b++) w = w << 8 | c0->ram[v + o + b];
+                            if (w < 0x1000 || w + 64 > c0->ram_size || (w & 1)) continue;
+                            fprintf(live.f, "[qrxboot] mem %s+%02" PRIx64 "-> %016" PRIx64 ":", key, o, w);
+                            for (int b = 0; b < 64; b++) fprintf(live.f, " %02x", c0->ram[w + b]);
+                            fprintf(live.f, "\n");
+                        }
+                    }
+                }
+                if (sp < 0x100000 || sp + 8 > c0->ram_size) continue;
+                fprintf(live.f, "[qrxboot] alert stack at %016" PRIx64 "\n", sp);
+                unsigned shown = 0;
+                for (uint64_t a = sp; a + 8 <= c0->ram_size && a < sp + 262144 && shown < 600; a += 2) {
+                    uint64_t v = 0;
+                    for (int b = 0; b < 8; b++) v = v << 8 | c0->ram[a + b];
+                    if (v >= 0x100000 && v < c0->ram_size && !(v & 1) && a % 8 == (sp % 8)) {
+                        fprintf(live.f, "[qrxboot]   alert stack +%05" PRIx64 " %016" PRIx64 "\n", a - sp, v);
+                        shown++;
+                    }
+                }
+            }
+            fflush(live.f);
+            done = used;
+        }
+        if (last) return NULL;
+        /* once a minute where the cores are (read while they run: a sample, not exact) */
+        if (++ticks % 60 == 0) {
+            for (unsigned k = 0; k < live.cores; k++) {
+                qec64_cpu *c = qec64_machine_core(live.m, k);
+                fprintf(live.f, "[qrxboot %us] core %u pc %016" PRIx64 " %s, %" PRIu64 " instructions, sp %016" PRIx64 "\n", ticks, k,
+                        c->pc, c->supervisor ? "super" : "user", c->instructions, c->a[7]);
+                /* the code there, to find the module it belongs to (a library loaded from disk has no
+                 * fixed place): 24 bytes from pc */
+                /* QRXBOOT_PCDUMP=<file>: the 64 KB around core 0's pc at each sample (the last one
+                 * stays), for placing code loaded from disk by comparing it with the files */
+                const char *pd = getenv("QRXBOOT_PCDUMP");
+                if (pd && k == 0 && c->pc >= 0x8000 && c->pc + 0x8000 <= c->ram_size) {
+                    FILE *df = fopen(pd, "wb");
+                    if (df) {
+                        uint64_t from = c->pc - 0x8000;
+                        fprintf(df, "QRXPCDUMP %016" PRIx64 " %016" PRIx64 "\n", from, c->pc);
+                        fwrite(c->ram + from, 1, 0x10000, df);
+                        fclose(df);
+                    }
+                }
+                if (c->pc + 24 <= c->ram_size) {
+                    fprintf(live.f, "[qrxboot %us] core %u code", ticks, k);
+                    for (int b = 0; b < 24; b++) fprintf(live.f, " %02x", c->ram[c->pc + b]);
+                    fprintf(live.f, "\n");
+                }
+                /* QRXBOOT_LIVE_STACK=1: the words on the stack that point into the kernel or far above it
+                 * (programs), big-endian as the guest stores them */
+                static int stack = -1;
+                if (stack < 0) stack = getenv("QRXBOOT_LIVE_STACK") != NULL;
+                if (stack && c->a[7] + 8 <= c->ram_size) {
+                    unsigned shown = 0;
+                    for (uint64_t at = c->a[7]; at + 8 <= c->ram_size && at < c->a[7] + 65536 && shown < 400; at += 8) {
+                        uint64_t v = 0;
+                        for (int b = 0; b < 8; b++) v = v << 8 | c->ram[at + b];
+                        if (v >= 0x100000 && v < c->ram_size && !(v & 1)) {
+                            fprintf(live.f, "[qrxboot %us]   core %u stack +%04" PRIx64 " %016" PRIx64 "\n", ticks, k, at - c->a[7], v);
+                            shown++;
+                        }
+                    }
+                }
+            }
+            fflush(live.f);
+        }
+        sleep(1);
+    }
+}
+
+
 #define END_POWEROFF 0x100
 #define MAX_BOOTS 4
 
@@ -188,13 +304,28 @@ static long long boot(int argc, char **argv, double seconds, unsigned cores, con
     qec64_machine *m = qec64_machine_new(ram, ram_size, cores);
     static qec64_board board;           /* the emulator's devices: the clock for battclock.resource */
     qec64_board_init(&board, ram, ram_size);
+    /* $QRXBOOT_HOSTFS=<dir>: that host directory for the guest's qrxhostfs-handler (host service 12,
+     * qrx_ec64_hostfs.h); $QRXBOOT_HOSTFS_RO: read-only */
+    if (getenv("QRXBOOT_HOSTFS") && !qrx_ec64_hostfs_mounted() &&
+        !qrx_ec64_hostfs_mount(getenv("QRXBOOT_HOSTFS"), getenv("QRXBOOT_HOSTFS_RO") != NULL)) {
+        perror(getenv("QRXBOOT_HOSTFS"));
+        exit(2);
+    }
     board.cores = cores;
     qec64_machine_set_mmio(m, qec64_board_mmio, &board);
-    static char out[1 << 20];
+    static char out[1 << 24];   /* 16 MB: a browser screenshot comes back as a hex dump */
     unsigned who = 0;
     qec64_machine_console(m, out, sizeof out - 1);
     if (input) qec64_machine_console_input(m, input, strlen(input));
+    pthread_t lt;
+    int have_live = 0;
+    static int live_boots;          /* a warm reboot boots again: the file then grows on */
+    if (getenv("QRXBOOT_LIVE") && (live.f = fopen(getenv("QRXBOOT_LIVE"), live_boots++ ? "a" : "w"))) {
+        live.m = m; live.buf = out; live.cores = cores;
+        have_live = pthread_create(&lt, NULL, live_thread, NULL) == 0;
+    }
     enum qec64_status st = qec64_machine_run(m, STUB, STUB_SP, seconds, &who);
+    if (have_live) { live.stop = 1; pthread_join(lt, NULL); fclose(live.f); }
     size_t used = qec64_machine_console_used(m);
     out[used] = 0;
     qec64_cpu *ender = qec64_machine_core(m, who);
@@ -229,7 +360,7 @@ int main(int argc, char **argv)
         }
         *o = 0;
     }
-    if (getenv("QRXBOOT_DISK")) {
+    if (getenv("QRXBOOT_DISK") && *getenv("QRXBOOT_DISK")) {
         FILE *f = fopen(getenv("QRXBOOT_DISK"), "rb");
         if (!f) { perror(getenv("QRXBOOT_DISK")); return 2; }
         fseek(f, 0, SEEK_END);

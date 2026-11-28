@@ -1,0 +1,31 @@
+# Gecko (Firefox ESR 153.8.0 browser) for QRX OS One 64 (m68k64-unknown-aros)
+ac_add_options --enable-project=browser
+ac_add_options --target=m68k64-unknown-aros
+ac_add_options --enable-default-toolkit=cairo-aros
+# The JIT: SpiderMonkey's m68k64 backend (Baseline Interpreter and Baseline JIT; Ion is off), see
+# docs/armithlon/m68k64-jit.md. In the js shell 15 times the interpreter's speed.
+ac_add_options --enable-jit
+# Not the Portable Baseline Interpreter (--enable-portable-baseline-interp): measured on the 68100EC64
+# (ThunderCat, 2026-11-28) it was 1.7 times slower than the plain interpreter, 5800 ms against 3480 ms
+# for the same JS benchmark; property access 4100 against 2260 ms
+ac_add_options --disable-tests
+ac_add_options --disable-debug
+ac_add_options --disable-debug-symbols
+ac_add_options --enable-optimize=-O2
+ac_add_options --disable-jemalloc
+ac_add_options --disable-crashreporter
+ac_add_options --disable-updater
+ac_add_options --disable-webrtc
+ac_add_options --disable-sandbox
+ac_add_options --disable-webspeech
+ac_add_options --disable-geckodriver
+ac_add_options --disable-parental-controls
+ac_add_options --without-wasm-sandboxed-libraries
+mk_add_options MOZ_OBJDIR=/opt/qrx-os-one/gecko/obj-browser
+ac_add_options --disable-audio-backends
+ac_add_options --with-libclang-path=/opt/qrx-os-one/ec64llvm/build/lib
+ac_add_options --disable-ctypes
+# QRX: smaller build (disk and time); none of these exist on AROS or are needed to show pages
+ac_add_options --disable-accessibility
+ac_add_options --disable-ffmpeg
+ac_add_options --disable-negotiateauth

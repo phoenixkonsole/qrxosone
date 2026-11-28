@@ -7,6 +7,10 @@ to deadwood's AROS at commit `5b5fd4c` (github.com/deadwood2/AROS). It builds wi
 
 ## Build
 
+On a network that does not reach the third-party sites AROS fetches from (Intel, SourceForge,
+savannah, GitHub's archives), `fetch-sources.sh WORK` puts the archives into `WORK/build-qrx/bin/Sources`
+first, from the Ubuntu archive and git tags. The Linux build needs flex, netpbm, gperf and Python's mako.
+
 ```sh
 cd deadwood-AROS-5b5fd4c && git apply .../aros-5b5fd4c-qrx-m68k64.patch && autoconf && cd ..
 mkdir build-qrx && cd build-qrx
@@ -258,6 +262,23 @@ Two `bench` at once take as long on 4 cores as on 1: a new task stays on the cor
     error.
   - The FAT handler does not convert all its little-endian fields (it writes cluster numbers and
     sizes unswapped), so it does not work on a big-endian CPU. Not fixed: the disk uses FFS.
+  - exec's semaphores on SMP: ObtainSemaphore, AttemptSemaphore, ReleaseSemaphore, Procure, Vacate and
+    ObtainSemaphoreList guarded their wait queues with Forbid() only, which keeps only the calling
+    core from switching tasks ("TODO: SMP-aware versions of this code likely need to use spinlocks").
+    With two cores two tasks changed one queue at once; Firefox's threads then crashed in
+    ReleaseSemaphore on a waiter that was garbage. One spinlock (ExecSemaphoreLock) over all
+    semaphore structures, taken inside Forbid() and dropped before Wait(). And a waiter now waits
+    until ReleaseSemaphore has really handed the semaphore over (it clears the request's mln_Pred):
+    SIGF_SINGLE also comes from pthread (a new thread's start, condition variables), and a task woken
+    by one of those returned with its request still in the queue, whose stack frame then held
+    "/SYS/Home/..." when the next release signalled it. Such signals are given back afterwards.
+    graphics.library's fake framebuffer (the software pointer) had its own copy of the semaphore
+    code ("SPECIAL_LOCKING", Forbid() only); on SMP it uses exec's semaphores now.
+  - Thread stacks of at least 1 MB on m68k64: `pthread_attr_init` (a thread inherits its creator's
+    stack, a thread made by a small-stacked task got AROS's 64 KB) and `pthread_attr_setstack`, which
+    `pthread_attr_setstacksize` calls (Gecko gives its threads 256 KB, sized for x86-64; m68k64's frames
+    are larger). A precaution: the Firefox crashes first suspected of a stack overflow (in IndexedDB's
+    `DoDatabaseWork`) came from the compiler, frames over 32 KB (`tools/armithlon/ec64-llvm/README.md`).
 
 ## State (2026-11-11)
 
@@ -287,4 +308,8 @@ Two `bench` at once take as long on 4 cores as on 1: a new task stays on the cor
   spinlock fail hook (task spinning) is not used.
 - Found on the way, fixed in the patch: big-endian 64-bit bugs in AROS that little-endian x86_64 hides
   (the AutoInit table size read as ULONG, a 32-bit `Tag` at the start of IPTR tag arrays), and
-  task.resource putting back vectors it never patched.
+  task.resource putting back vectors it never patched. afs.handler copied path components and new
+  names into 32- and 34-byte stack buffers without a length check: Firefox's profile has longer
+  names, which ran over the handler's stack and left eight characters of a hex file name as the key
+  of a lock (a bus fault in examine). Longer names are now ERROR_OBJECT_NOT_FOUND on lookup and
+  ERROR_INVALID_COMPONENT_NAME on create; the Fast File System keeps at most 30 characters.

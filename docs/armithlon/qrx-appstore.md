@@ -30,8 +30,7 @@ Dieselbe Quelle läuft als m68k64-Programm, gebaut mit dem m68k64-Clang. `build-
 
 Der Katalog hat eine 14. Spalte `arch`: `m68k` für QRX OS One (die Vorgabe, wenn sie fehlt) und `m68k64` für
 QRX OS One 64. Jede Fassung der App zeigt nur Apps, die ihr System auch starten kann. Blender ist ein 32-Bit-Programm,
-im 64-Bit-Store erscheint es deshalb nicht. Im Moment gibt es noch keine 64-Bit-App im Katalog, der 64-Bit-Store zeigt
-also „Nothing here yet.“.
+im 64-Bit-Store erscheint es deshalb nicht. Die erste 64-Bit-App im Katalog ist Firefox (siehe unten).
 
 Geprüft (x86-64-Engine `qrx_ec64_run`, 2 Kerne, mit dem 64-Bit-Desktop): Das Fenster öffnet sich auf dem Desktop, der
 Katalog kommt über den Host-Dienst. Mit einem Testkatalog aus einem 32- und einem 64-Bit-Eintrag zeigt die 64-Bit-App
@@ -40,9 +39,9 @@ nur den 64-Bit-Eintrag und die 32-Bit-App nur Blender.
 Grenzen:
 
 - Das 64-Bit-System hat keine Antialias-Schriften (keine `Fonts`, keine `freetype2.library`). Die App schreibt in `topaz`.
-- Die EC64-Engine bietet keinen Host-Ordner als Laufwerk an. Installiert wird auf dem Pi nach `/data/Apps`, aber im
-  64-Bit-System gibt es kein `APPS:`, OPEN findet die App also nicht. Dafür braucht die EC64-Engine erst eine
-  HostFS-Freigabe wie die 32-Bit-Engine.
+- Installiert wird nur, wenn das 64-Bit-System per hostfs aus einem Host-Ordner startet (auf dem Pi `/data/qrx64`
+  mit `AROS.boot`, Kernelmodul `qrxsys`). Dann setzt `/qrx/session` `QRX_APPS_DIR=/data/qrx64/Apps`, und die
+  Startup-Sequence weist `APPS:` auf `SYS:Apps`. Mit dem alten Image `QRXOS64.img` gibt es kein `APPS:`.
 
 ## Sicherheit
 
@@ -84,6 +83,43 @@ unterscheidet: Es wäre dieselbe Datei wie das Programm `blender`. Es holt den S
 setzt 8 MB Stack und wechselt nach `APPS:blender`, wo Blender seine Skripte sucht. Die App erkennt ein Skript am
 fehlenden Hunk-Kopf (`0x3F3`) und startet es mit `Execute`. Das s-Bit übersteht das Entpacken auf dem Dateisystem des
 Pi nicht.
+
+## ThunderCat for AROS im Store (QRX OS One 64)
+
+ThunderCat for AROS © 2026 by Pascal Papara, based on Firefox: der Browser für QRX OS One 64, gebaut aus
+dem Quelltext von Firefox 153.8.0 mit den QRX-Patches (`tools/armithlon/spidermonkey`). `arch` = `m68k64`,
+nur im 64-Bit-Store sichtbar.
+
+| | |
+|---|---|
+| Datei | `thundercat-153.8.0-qrx64-1.tar.xz`, 92.159.372 Bytes, installiert 547,2 MB |
+| SHA-256 | `def34cd83e470c1e333100e91aa673960779c4358c8b2b5388df352b94df500f` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thundercat-153.8.0-1/thundercat-153.8.0-qrx64-1.tar.xz` |
+| Inhalt | `thundercat/`: Programm `ThunderCat`, `omni.ja`, `browser/omni.ja`, `Fonts/TrueType`, Startskript `Start` (optional eine Adresse: `Execute APPS:thundercat/Start URL`), `start.html`, `logo.png`, AROS-PNG-Icons, `NOTICE` |
+
+`Start` setzt 2 MB Stack, mountet `PIPE:`, weist `FONTS:` auf die mitgelieferten Schriften, legt das Profil in
+`SYS:Home/ThunderCat` an und startet ThunderCat. Das erste Fenster ist 1000×700 groß und lässt den Desktop
+frei; eine selbst gewählte Größe merkt sich ThunderCat. Maus, Rad, Tastatur, Popups (Menüs, Vorschläge der
+Adressleiste), Fenstergröße und Schließen gehen über Intuition.
+
+Voraussetzungen: QRX OS One 64 startet per hostfs aus einem Host-Ordner, 2 GB Gast-RAM, und die
+68100EC64-Engine mit dem Gleitkommabefehl `$AFnn` (siehe [68100ec64.md](68100ec64.md#host-floating-point-afnn)).
+ThunderCat rechnet damit Gleitkomma auf dem Host; auf einer älteren Engine bricht es beim ersten Gleitkommabefehl
+ab. Der AROS-Kern braucht den Stand mit der Port-Sperre und dem pthread-Fix (`aros-5b5fd4c-qrx-m68k64.patch`).
+
+Gemessen (Host x86-64, 2 Kerne, Engine mit JIT): qrx.rocks ist nach dem Start von ThunderCat in weniger als
+600 s vollständig dargestellt. Vorher hing die Seite: Soft-Float kostete etwa 30 % der Zeit, und zwei
+AROS-Fehler (Signale an beendete Threads, Port-Sperre in uninitialisiertem Speicher) brachten das System zum
+Stehen.
+
+Neu bauen: `tools/armithlon/spidermonkey/branding/install-branding.sh <Quellbaum>`, Gecko bauen, dann
+`tools/armithlon/spidermonkey/package-appstore.sh OBJ-BROWSER OUT 1` und
+`tools/armithlon/appstore/add-to-catalog.sh` (dazu die Spalte `m68k64`).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-thundercat-153.8.0-1` anlegen und genau diese Datei
+anhängen. Das frühere Firefox-Archiv (`appstore-firefox-153.8.0-1`) ist durch ThunderCat ersetzt.
+
+Kein Mozilla-Produkt; „Firefox“ ist eine Marke der Mozilla Foundation.
 
 ## Tests (Stand 2026-11-24)
 

@@ -191,7 +191,7 @@
  ]>;
  
  /// M68k64 fastcc return convention.
-@@ -36,11 +37,12 @@
+@@ -36,16 +37,20 @@
  /// split among 16 1-byte values or used for a single 16-byte value.
  /// TODO: Verify its functionality and write tests
  def RetCC_M68k64_Fast : CallingConv<[
@@ -206,7 +206,16 @@
  ]>;
  
  /// This is the root return-value convention for the M68k64 backend.
-@@ -57,23 +59,22 @@
++/// QRX: the fast convention (which LLVM gives internal functions by itself) is the C one on m68k64.
++/// Its register assignment (arguments in D0/D1/A0/A1, results in D0/D1/A0/A1) was not verified
++/// upstream and broke Gecko twice: a struct return through a register that still popped the stack,
++/// and calls through dyn trait objects into WebRender that landed in data.
+ def RetCC_M68k64 : CallingConv<[
+-  CCIfCC<"CallingConv::Fast", CCDelegateTo<RetCC_M68k64_Fast>>,
+   CCDelegateTo<RetCC_M68k64_C>
+ ]>;
+ 
+@@ -57,23 +62,22 @@
  /// values are spilled on the stack.
  def CC_M68k64_Common : CallingConv<[
    /// Handles byval parameters.
@@ -236,7 +245,7 @@
  
    /// Otherwise, same as everything else.
    CCDelegateTo<CC_M68k64_Common>
-@@ -81,13 +82,13 @@
+@@ -81,13 +85,13 @@
  
  def CC_M68k64_C : CallingConv<[
    /// Promote i1/i8/i16 arguments to i32.
@@ -253,7 +262,17 @@
  
    // TODO: Support for 'sret'
  
-@@ -109,6 +110,6 @@
+@@ -97,8 +101,7 @@
+ 
+ /// This is the root argument convention for the M68k64 backend.
+ def CC_M68k64 : CallingConv<[
+-  CCIfCC<"CallingConv::Fast", CCDelegateTo<CC_M68k64_Fast>>,
+-  CCDelegateTo<CC_M68k64_C>
++  CCDelegateTo<CC_M68k64_C>      // QRX: also for CallingConv::Fast (see RetCC_M68k64)
+ ]>;
+ 
+ //===----------------------------------------------------------------------===//
+@@ -109,6 +112,6 @@
  
  // A5 - BP
  // A6 - FP
@@ -264,7 +283,24 @@
  
 --- a/llvm/lib/Target/M68k64/M68k64ExpandPseudo.cpp
 +++ b/llvm/lib/Target/M68k64/M68k64ExpandPseudo.cpp
-@@ -83,6 +83,8 @@
+@@ -79,10 +79,25 @@
+   default:
+     return false;
+ 
++  case M68k64::LEA64far: {
++    Register Dst = MI.getOperand(0).getReg();
++    Register Base = MI.getOperand(1).getReg();
++    int64_t Off = MI.getOperand(2).getImm();
++    BuildMI(MBB, MBBI, DL, TII->get(M68k64::LEA64p), Dst).addImm(0).addReg(Base);
++    MachineInstr *Add = BuildMI(MBB, MBBI, DL, TII->get(M68k64::ADD64ai), Dst)
++                            .addReg(Dst)
++                            .addImm(Off);
++    Add->getOperand(3).setIsDead();
++    MBB.erase(MBBI);
++    return true;
++  }
++
+   case M68k64::MOVI8di:
      return TII->ExpandMOVI(MIB, MVT::i8);
    case M68k64::MOVI16ri:
      return TII->ExpandMOVI(MIB, MVT::i16);
@@ -273,7 +309,7 @@
    case M68k64::MOVI32ri:
      return TII->ExpandMOVI(MIB, MVT::i32);
  
-@@ -189,6 +191,23 @@
+@@ -189,6 +204,23 @@
  
    case M68k64::MOVM16jm_P:
      return TII->ExpandMOVEM(MIB, TII->get(M68k64::MOVM16jm), /*IsRM=*/false);
@@ -297,7 +333,7 @@
    case M68k64::MOVM32jm_P:
      return TII->ExpandMOVEM(MIB, TII->get(M68k64::MOVM32jm), /*IsRM=*/false);
  
-@@ -256,23 +275,23 @@
+@@ -256,23 +288,23 @@
    }
    case M68k64::RET: {
      if (MBB.getParent()->getFunction().getCallingConv() ==
@@ -329,7 +365,15 @@
        BuildMI(MBB, MBBI, DL, TII->get(M68k64::RTS));
 --- a/llvm/lib/Target/M68k64/M68k64FrameLowering.cpp
 +++ b/llvm/lib/Target/M68k64/M68k64FrameLowering.cpp
-@@ -36,7 +36,7 @@
+@@ -19,6 +19,7 @@
+ #include "M68k64Subtarget.h"
+ 
+ #include "llvm/ADT/SmallSet.h"
++#include "llvm/CodeGen/RegisterScavenging.h"
+ #include "llvm/CodeGen/MachineFrameInfo.h"
+ #include "llvm/CodeGen/MachineFunction.h"
+ #include "llvm/CodeGen/MachineInstrBuilder.h"
+@@ -36,7 +37,7 @@
  #define DEBUG_TYPE "m68k-frame"
  
  M68k64FrameLowering::M68k64FrameLowering(const M68k64Subtarget &STI, Align Alignment)
@@ -338,7 +382,7 @@
        TII(*STI.getInstrInfo()), TRI(STI.getRegisterInfo()) {
    SlotSize = STI.getSlotSize();
    StackPtr = TRI->getStackRegister();
-@@ -78,14 +78,18 @@
+@@ -78,14 +79,18 @@
  M68k64FrameLowering::getFrameIndexReference(const MachineFunction &MF, int FI,
                                            Register &FrameReg) const {
    const MachineFrameInfo &MFI = MF.getFrameInfo();
@@ -359,7 +403,7 @@
    else
      FrameReg = TRI->getFrameRegister(MF);
  
-@@ -201,13 +205,52 @@
+@@ -201,13 +206,52 @@
                                             const DebugLoc &DL, unsigned Reg,
                                             uint64_t MaxAlign) const {
    uint64_t Val = -MaxAlign;
@@ -416,7 +460,7 @@
  
    BuildMI(MBB, MBBI, DL, TII.get(MovOp), Tmp)
        .addReg(Reg)
-@@ -224,6 +267,11 @@
+@@ -224,6 +268,11 @@
    BuildMI(MBB, MBBI, DL, TII.get(MovOp), Reg)
        .addReg(Tmp)
        .setMIFlag(MachineInstr::FrameSetup);
@@ -428,7 +472,7 @@
  }
  
  MachineBasicBlock::iterator M68k64FrameLowering::eliminateCallFramePseudoInstr(
-@@ -349,15 +397,15 @@
+@@ -349,15 +398,15 @@
        // load the offset into a register and do one sub/add
        Register Reg;
  
@@ -448,7 +492,7 @@
          MachineInstr *MI = BuildMI(MBB, MBBI, DL, TII.get(Opc), StackPtr)
                                 .addReg(StackPtr)
                                 .addReg(Reg);
-@@ -400,13 +448,13 @@
+@@ -400,13 +449,13 @@
      return Offset;
    }
  
@@ -464,7 +508,7 @@
      assert(PI->getOperand(1).getReg() == StackPtr);
      Offset -= PI->getOperand(2).getImm();
      MBB.erase(PI);
-@@ -426,7 +474,7 @@
+@@ -426,7 +475,7 @@
  
    bool IsSub = Offset < 0;
    uint64_t AbsOffset = IsSub ? -Offset : Offset;
@@ -473,7 +517,7 @@
  
    MachineInstrBuilder MI = BuildMI(MBB, MBBI, DL, TII.get(Opc), StackPtr)
                                 .addReg(StackPtr)
-@@ -459,11 +507,21 @@
+@@ -459,11 +508,21 @@
    if (CSI.empty())
      return;
  
@@ -498,7 +542,7 @@
      unsigned DwarfReg = MRI->getDwarfRegNum(Reg, true);
      BuildCFI(MBB, MBBI, DL,
               MCCFIInstruction::createOffset(nullptr, DwarfReg, Offset));
-@@ -544,7 +602,7 @@
+@@ -544,7 +603,7 @@
      MFI.setOffsetAdjustment(-NumBytes);
  
      BuildMI(MBB, MBBI, DL, TII.get(M68k64::LINK16))
@@ -507,7 +551,7 @@
          .addImm(-NumBytes)
          .setMIFlag(MachineInstr::FrameSetup);
  
-@@ -553,7 +611,7 @@
+@@ -553,7 +612,7 @@
        // Define the current CFA rule to use the provided offset.
        assert(StackSize);
        BuildCFI(MBB, MBBI, DL,
@@ -516,7 +560,7 @@
  
        // Change the rule for the FramePtr to be an "offset" rule.
        int DwarfFramePtr = TRI->getDwarfRegNum(MachineFramePtr, true);
-@@ -584,7 +642,7 @@
+@@ -584,7 +643,7 @@
    int StackOffset = 2 * stackGrowth;
  
    while (MBBI != MBB.end() && MBBI->getFlag(MachineInstr::FrameSetup) &&
@@ -525,7 +569,7 @@
      PushedRegs = true;
      ++MBBI;
  
-@@ -593,7 +651,7 @@
+@@ -593,7 +652,7 @@
        // Define the current CFA rule to use the provided offset.
        assert(StackSize);
        BuildCFI(MBB, MBBI, DL,
@@ -534,7 +578,7 @@
        StackOffset += stackGrowth;
      }
    }
-@@ -622,13 +680,13 @@
+@@ -622,13 +681,13 @@
    // to reference locals.
    if (TRI->hasBasePointer(MF)) {
      // Update the base pointer with the current stack pointer.
@@ -550,7 +594,7 @@
        M68k64::addRegIndirectWithDisp(BuildMI(MBB, MBBI, DL, TII.get(Opm)),
                                     FramePtr, true,
                                     MMFI->getRestoreBasePointerOffset())
-@@ -644,12 +702,22 @@
+@@ -644,12 +703,22 @@
        assert(StackSize);
        BuildCFI(
            MBB, MBBI, DL,
@@ -574,7 +618,7 @@
    }
  
    // TODO Interrupt handlers
-@@ -704,7 +772,7 @@
+@@ -704,7 +773,7 @@
      MachineBasicBlock::iterator PI = std::prev(MBBI);
      unsigned Opc = PI->getOpcode();
  
@@ -583,7 +627,7 @@
          Opc != M68k64::DBG_VALUE && !PI->isTerminator())
        break;
  
-@@ -733,7 +801,7 @@
+@@ -733,7 +802,7 @@
      // However, we may use this sequence if we have a frame pointer because the
      // effects of the prologue can safely be undone.
      if (LEAAmount != 0) {
@@ -592,7 +636,33 @@
        M68k64::addRegIndirectWithDisp(
            BuildMI(MBB, MBBI, DL, TII.get(Opc), StackPtr), FramePtr, false,
            LEAAmount);
-@@ -823,8 +891,25 @@
+@@ -765,6 +834,25 @@
+       Offset += mergeSPUpdates(MBB, MBBI, true);
+       emitSPUpdate(MBB, MBBI, Offset, /*InEpilogue=*/true);
+     }
++  }
++}
++
++bool M68k64FrameLowering::allocateScavengingFrameIndexesNearIncomingSP(
++    const MachineFunction &MF) const {
++  return hasFP(MF) && !TRI->hasStackRealignment(MF) && !TRI->hasBasePointer(MF);
++}
++
++// A frame beyond the reach of (d16,An) needs a scratch address register for
++// its far objects (M68k64RegisterInfo::eliminateFrameIndex); when none is free,
++// the scavenger spills one into this slot.
++void M68k64FrameLowering::processFunctionBeforeFrameFinalized(
++    MachineFunction &MF, RegScavenger *RS) const {
++  MachineFrameInfo &MFI = MF.getFrameInfo();
++  // estimateStackSize counts the objects only; the saved registers, the
++  // stack protector and the argument area come on top
++  if (RS && MFI.estimateStackSize(MF) + 1024 > 32767) {
++    for (int I = 0; I < 2; I++)
++      RS->addScavengingFrameIndex(MFI.CreateSpillStackObject(8, Align(8)));
+   }
+ }
+ 
+@@ -823,8 +911,25 @@
      }
    }
  
@@ -620,7 +690,7 @@
  }
  
  bool M68k64FrameLowering::spillCalleeSavedRegisters(
-@@ -833,7 +918,7 @@
+@@ -833,7 +938,7 @@
    auto &MRI = *static_cast<const M68k64RegisterInfo *>(TRI);
    auto DL = MBB.findDebugLoc(MI);
  
@@ -629,7 +699,7 @@
    unsigned Mask = 0;
    for (const auto &Info : CSI) {
      FI = std::max(FI, Info.getFrameIdx());
-@@ -843,7 +928,7 @@
+@@ -843,7 +948,7 @@
    }
  
    auto I =
@@ -638,7 +708,7 @@
            .addImm(Mask)
            .setMIFlag(MachineInstr::FrameSetup);
  
-@@ -868,7 +953,7 @@
+@@ -868,7 +973,7 @@
    auto &MRI = *static_cast<const M68k64RegisterInfo *>(TRI);
    auto DL = MBB.findDebugLoc(MI);
  
@@ -647,7 +717,7 @@
    unsigned Mask = 0;
    for (const auto &Info : CSI) {
      FI = std::max(FI, Info.getFrameIdx());
-@@ -878,7 +963,7 @@
+@@ -878,7 +983,7 @@
    }
  
    auto I = M68k64::addFrameReference(
@@ -656,6 +726,24 @@
                 .setMIFlag(MachineInstr::FrameDestroy);
  
    // Append implicit registers and mem locations
+--- a/llvm/lib/Target/M68k64/M68k64FrameLowering.h
++++ b/llvm/lib/Target/M68k64/M68k64FrameLowering.h
+@@ -91,6 +91,15 @@
+   /// this function to save additional registers.
+   /// This method also sets up the register scavenger ensuring there is a free
+   /// register or a frameindex available.
++  void processFunctionBeforeFrameFinalized(
++      MachineFunction &MF, RegScavenger *RS = nullptr) const override;
++
++  // The scavenging slot must lie near the register its frame objects are
++  // reached from (M68k64RegisterInfo::eliminateFrameIndex), within (d16,An):
++  // near the incoming SP only when locals go through the frame pointer.
++  bool allocateScavengingFrameIndexesNearIncomingSP(
++      const MachineFunction &MF) const override;
++
+   void determineCalleeSaves(MachineFunction &MF, BitVector &SavedRegs,
+                             RegScavenger *RS = nullptr) const override;
+ 
 --- a/llvm/lib/Target/M68k64/M68k64ISelDAGToDAG.cpp
 +++ b/llvm/lib/Target/M68k64/M68k64ISelDAGToDAG.cpp
 @@ -101,7 +101,8 @@
@@ -971,7 +1059,22 @@
      report_fatal_error("M68k64 interrupts may not be called directly");
  
    auto Attr = MF.getFunction().getFnAttribute("disable-tail-calls");
-@@ -951,6 +970,8 @@
+@@ -856,9 +875,13 @@
+   if (M68k64::isCalleePop(CallConv, IsVarArg,
+                         DAG.getTarget().Options.GuaranteedTailCallOpt)) {
+     NumBytesForCalleeToPop = NumBytes; // Callee pops everything
+-  } else if (!canGuaranteeTCO(CallConv) && SR == StackStructReturn) {
++  } else if (!canGuaranteeTCO(CallConv) && SR == StackStructReturn && !ArgLocs.empty() &&
++             ArgLocs[0].isMemLoc()) {
+     // If this is a call to a struct-return function, the callee
+     // pops the hidden struct pointer, so we have to push it back.
++    // QRX: only when that pointer really went on the stack. The fast calling convention passes it
++    // in a register; popping then took 4 bytes of the caller's frame, and the return address moved
++    // there overwrote a result buffer at the caller's sp (Gecko, nsDNSService::GetXPCOMSingleton).
+     NumBytesForCalleeToPop = 4;
+   } else {
+     NumBytesForCalleeToPop = 0; // Callee pops nothing.
+@@ -951,6 +974,8 @@
        const TargetRegisterClass *RC;
        if (RegVT == MVT::i32)
          RC = &M68k64::XR32RegClass;
@@ -980,31 +1083,51 @@
        else
          llvm_unreachable("Unknown argument type!");
  
-@@ -1115,6 +1136,23 @@
-     Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(), ValToCopy, Glue);
-     Glue = Chain.getValue(1);
-     RetOps.push_back(DAG.getRegister(VA.getLocReg(), VA.getLocVT()));
+@@ -1049,7 +1074,8 @@
+   } else {
+     MMFI->setBytesToPopOnReturn(0); // Callee pops nothing.
+     // If this is an sret function, the return should pop the hidden pointer.
+-    if (!canGuaranteeTCO(CCID) && argsAreStructReturn(Ins) == StackStructReturn)
++    if (!canGuaranteeTCO(CCID) && argsAreStructReturn(Ins) == StackStructReturn &&
++        !ArgLocs.empty() && ArgLocs[0].isMemLoc())   // QRX: not when it came in a register (fastcc)
+       MMFI->setBytesToPopOnReturn(4);
+   }
+ 
+@@ -1111,6 +1137,33 @@
+         ValToCopy = DAG.getNode(ISD::ANY_EXTEND, DL, VA.getLocVT(), ValToCopy);
+     } else if (VA.getLocInfo() == CCValAssign::BCvt)
+       ValToCopy = DAG.getBitcast(VA.getLocVT(), ValToCopy);
 +
 +    // QRX: a single 64-bit result goes in D0 and in A0. Pointers belong in A0 and integers in
 +    // D0, but C code (AROS's OOP methods, library vectors, function pointer casts) calls a
 +    // function through a prototype with the other kind of result; on x86-64 both are RAX and the
 +    // mismatch goes unnoticed. With the value in both, every caller reads the right one.
++    // The value goes through a virtual data register first: a zero extended 32-bit value is then
++    // complete in 64 bits (a 32-bit write to a data register clears the upper half; a 32-bit copy
++    // into an address register would sign extend), and both return registers are written by
++    // copies from that virtual register. Copying one return register from the other (a copy
++    // from a physical register) ends the "terminator sequence" the stack protector splits off
++    // with the return (findSplitPointForStackProtector): the first copy then stayed behind in
++    // the block before the guard check and was lost.
 +    if (M68k64DualReturn && e == 1 && VA.getLocVT() == MVT::i64 &&
 +        (VA.getLocReg() == M68k64::QA0 || VA.getLocReg() == M68k64::QD0)) {
 +      unsigned Other = VA.getLocReg() == M68k64::QA0 ? M68k64::QD0 : M68k64::QA0;
-+      // Copy from the full register just written, not from ValToCopy: a zero extended 32-bit
-+      // value can come down as a 32-bit copy, which sign extends into an address register.
-+      SDValue Full = DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), MVT::i64, Glue);
++      Register V = MF.getRegInfo().createVirtualRegister(&M68k64::DR64RegClass);
++      Chain = DAG.getCopyToReg(Chain, DL, V, ValToCopy);
++      SDValue Full = DAG.getCopyFromReg(Chain, DL, V, MVT::i64);
 +      Chain = Full.getValue(1);
-+      Glue = Full.getValue(2);
++      Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(), Full, Glue);
++      Glue = Chain.getValue(1);
++      RetOps.push_back(DAG.getRegister(VA.getLocReg(), VA.getLocVT()));
 +      Chain = DAG.getCopyToReg(Chain, DL, Other, Full, Glue);
 +      Glue = Chain.getValue(1);
 +      RetOps.push_back(DAG.getRegister(Other, MVT::i64));
++      continue;
 +    }
-   }
  
-   // Swift calling convention does not require we copy the sret argument
-@@ -1154,7 +1192,7 @@
+     Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(), ValToCopy, Glue);
+     Glue = Chain.getValue(1);
+@@ -1154,7 +1207,7 @@
  
      // ??? How will this work if CC does not use registers for args passing?
      // ??? What if I return multiple structs?
@@ -1013,7 +1136,7 @@
      Chain = DAG.getCopyToReg(Chain, DL, RetValReg, Val, Glue);
      Glue = Chain.getValue(1);
  
-@@ -1343,8 +1381,8 @@
+@@ -1343,8 +1396,8 @@
          switch (Reg) {
          default:
            break;
@@ -1024,7 +1147,7 @@
            if (++NumInRegs == MaxInRegs)
              return false;
            break;
-@@ -1417,6 +1455,10 @@
+@@ -1417,6 +1470,10 @@
      return LowerVASTART(Op, DAG);
    case ISD::DYNAMIC_STACKALLOC:
      return LowerDYNAMIC_STACKALLOC(Op, DAG);
@@ -1035,7 +1158,7 @@
    case ISD::SHL_PARTS:
      return LowerShiftLeftParts(Op, DAG);
    case ISD::SRA_PARTS:
-@@ -1448,10 +1490,10 @@
+@@ -1448,10 +1505,10 @@
  SDValue M68k64TargetLowering::getTLSGetAddr(GlobalAddressSDNode *GA,
                                            SelectionDAG &DAG,
                                            unsigned TargetFlags) const {
@@ -1048,7 +1171,7 @@
  
    PointerType *PtrTy = PointerType::get(*DAG.getContext(), 0);
  
-@@ -1476,22 +1518,22 @@
+@@ -1476,22 +1533,22 @@
    SDValue TGA =
        DAG.getTargetGlobalAddress(GA->getGlobal(), GA, GA->getValueType(0),
                                   GA->getOffset(), M68k64II::MO_TLSLD);
@@ -1076,7 +1199,7 @@
  }
  
  SDValue M68k64TargetLowering::LowerTLSLocalExec(GlobalAddressSDNode *GA,
-@@ -1500,7 +1542,7 @@
+@@ -1500,7 +1557,7 @@
    SDValue TGA =
        DAG.getTargetGlobalAddress(GA->getGlobal(), GA, GA->getValueType(0),
                                   GA->getOffset(), M68k64II::MO_TLSLE);
@@ -1085,7 +1208,7 @@
  }
  
  SDValue M68k64TargetLowering::LowerGlobalTLSAddress(SDValue Op,
-@@ -1508,6 +1550,9 @@
+@@ -1508,6 +1565,9 @@
    assert(Subtarget.isTargetELF());
  
    auto *GA = cast<GlobalAddressSDNode>(Op);
@@ -1095,7 +1218,7 @@
    TLSModel::Model AccessModel = DAG.getTarget().getTLSModel(GA->getGlobal());
  
    switch (AccessModel) {
-@@ -1658,6 +1703,18 @@
+@@ -1658,6 +1718,18 @@
    // that doing a bittest on the i32 value is ok.
    if (Src.getValueType() == MVT::i8 || Src.getValueType() == MVT::i16)
      Src = DAG.getNode(ISD::ANY_EXTEND, DL, MVT::i32, Src);
@@ -1114,7 +1237,7 @@
  
    // If the operand types disagree, extend the shift amount to match.  Since
    // BTST ignores high bits (like shifts) we can use anyextend.
-@@ -3019,6 +3076,8 @@
+@@ -3019,6 +3091,8 @@
          return std::make_pair(0U, &M68k64::DR16RegClass);
        case MVT::i32:
          return std::make_pair(0U, &M68k64::DR32RegClass);
@@ -1123,7 +1246,7 @@
        default:
          break;
        }
-@@ -3029,6 +3088,8 @@
+@@ -3029,6 +3103,8 @@
          return std::make_pair(0U, &M68k64::AR16RegClass);
        case MVT::i32:
          return std::make_pair(0U, &M68k64::AR32RegClass);
@@ -1132,7 +1255,7 @@
        default:
          break;
        }
-@@ -3038,13 +3099,27 @@
+@@ -3038,13 +3114,27 @@
      }
    }
  
@@ -1162,7 +1285,7 @@
  }
  
  // Return true if it is OK for this CMOV pseudo-opcode to be cascaded
-@@ -3376,6 +3451,33 @@
+@@ -3376,6 +3466,33 @@
  // bytes in one go. Touching the stack at 4K increments is necessary to ensure
  // that the guard pages used by the OS virtual memory manager are allocated in
  // correct sequence.
@@ -1196,7 +1319,7 @@
  SDValue M68k64TargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
                                                      SelectionDAG &DAG) const {
    MachineFunction &MF = DAG.getMachineFunction();
-@@ -3443,8 +3545,8 @@
+@@ -3443,8 +3560,8 @@
  
    SDValue Zero = DAG.getConstant(0, DL, VT);
    SDValue One = DAG.getConstant(1, DL, VT);
@@ -1207,7 +1330,7 @@
    SDValue ShamtMinusRegisterSize =
        DAG.getNode(ISD::ADD, DL, VT, Shamt, MinusRegisterSize);
    SDValue RegisterSizeMinus1Shamt =
-@@ -3495,8 +3597,8 @@
+@@ -3495,8 +3612,8 @@
  
    SDValue Zero = DAG.getConstant(0, DL, VT);
    SDValue One = DAG.getConstant(1, DL, VT);
@@ -1218,6 +1341,51 @@
    SDValue ShamtMinusRegisterSize =
        DAG.getNode(ISD::ADD, DL, VT, Shamt, MinusRegisterSize);
    SDValue RegisterSizeMinus1Shamt =
+@@ -3534,7 +3651,7 @@
+ // When legalizing carry, we create carries via add X, -1
+ // If that comes from an actual carry, via setcc, we use the
+ // carry directly.
+-static SDValue combineCarryThroughADD(SDValue CCR) {
++static SDValue combineCarryThroughADD(SDValue CCR, bool NeedX = false) {
+   if (CCR.getOpcode() == M68k64ISD::ADD) {
+     if (isAllOnesConstant(CCR.getOperand(1))) {
+       SDValue Carry = CCR.getOperand(0);
+@@ -3547,8 +3664,15 @@
+         Carry = Carry.getOperand(0);
+       if (Carry.getOpcode() == M68k64ISD::SETCC ||
+           Carry.getOpcode() == M68k64ISD::SETCC_CARRY) {
+-        if (Carry.getConstantOperandVal(0) == M68k64::COND_CS)
+-          return Carry.getOperand(1);
++        if (Carry.getConstantOperandVal(0) == M68k64::COND_CS) {
++          // QRX: ADDX/SUBX read X, which only the arithmetic instructions set (not CMP/TST/BTST)
++          SDValue Flags = Carry.getOperand(1);
++          unsigned FOp = Flags.getOpcode();
++          if (NeedX && !(FOp == M68k64ISD::ADD || FOp == M68k64ISD::SUB ||
++                         FOp == M68k64ISD::ADDX || FOp == M68k64ISD::SUBX))
++            return SDValue();
++          return Flags;
++        }
+       }
+     }
+   }
+@@ -3601,7 +3725,7 @@
+ }
+ 
+ static SDValue combineSUBX(SDNode *N, SelectionDAG &DAG) {
+-  if (SDValue Flags = combineCarryThroughADD(N->getOperand(2))) {
++  if (SDValue Flags = combineCarryThroughADD(N->getOperand(2), /*NeedX=*/true)) {
+     MVT VT = N->getSimpleValueType(0);
+     SDVTList VTs = DAG.getVTList(VT, MVT::i32);
+     return DAG.getNode(M68k64ISD::SUBX, SDLoc(N), VTs, N->getOperand(0),
+@@ -3614,7 +3738,7 @@
+ // Optimize RES, CCR = M68k64ISD::ADDX LHS, RHS, CCR
+ static SDValue combineADDX(SDNode *N, SelectionDAG &DAG,
+                            TargetLowering::DAGCombinerInfo &DCI) {
+-  if (SDValue Flags = combineCarryThroughADD(N->getOperand(2))) {
++  if (SDValue Flags = combineCarryThroughADD(N->getOperand(2), /*NeedX=*/true)) {
+     MVT VT = N->getSimpleValueType(0);
+     SDVTList VTs = DAG.getVTList(VT, MVT::i32);
+     return DAG.getNode(M68k64ISD::ADDX, SDLoc(N), VTs, N->getOperand(0),
 --- a/llvm/lib/Target/M68k64/M68k64ISelLowering.h
 +++ b/llvm/lib/Target/M68k64/M68k64ISelLowering.h
 @@ -176,6 +176,8 @@
@@ -1789,7 +1957,7 @@
  
  
  //===----------------------------------------------------------------------===//
-@@ -120,7 +119,23 @@
+@@ -120,7 +119,31 @@
  // the heap.
  //===----------------------------------------------------------------------===//
  
@@ -1799,6 +1967,14 @@
 -def SALLOCA : MxPseudo<(outs MxARD32:$dst), (ins MxARD32:$size),
 +def SALLOCA : MxPseudo<(outs MxARD64:$dst), (ins MxARD64:$size),
                         [(set iPTR:$dst, (MxSegAlloca iPTR:$size))]>;
++
++// $dst = $base + $off with a 32-bit offset: the address of a frame object
++// beyond the reach of (d16,An) (M68k64RegisterInfo::eliminateFrameIndex). One
++// definition of $dst, so the scavenger can give it a register; it becomes
++// lea (0,base),dst and adda.q #off,dst after frame finalization
++// (M68k64ExpandPseudo). Neither touches the condition codes.
++let hasSideEffects = 0, mayLoad = 0, mayStore = 0 in
++def LEA64far : MxPseudo<(outs MxARD64:$dst), (ins MxARD64:$base, i64imm:$off)>;
 +
 +//===----------------------------------------------------------------------===//
 +// i64 and its smaller parts. A .L write to a data register clears bits 63 to 32.
@@ -1905,10 +2081,14 @@
  } // isCodeGenOnly = 1
  
  //===----------------------------------------------------------------------===//
-@@ -364,6 +374,8 @@
+@@ -362,8 +372,10 @@
+                          [(set MxDRD8:$dst, (MxSetCC_C MxCONDcs, CCR))]>;
+ def SETCS_C16d : MxPseudo<(outs MxDRD16:$dst), (ins),
                            [(set MxDRD16:$dst, (MxSetCC_C MxCONDcs, CCR))]>;
- def SETCS_C32d : MxPseudo<(outs MxXRD32:$dst), (ins),
-                           [(set MxXRD32:$dst, (MxSetCC_C MxCONDcs, CCR))]>;
+-def SETCS_C32d : MxPseudo<(outs MxXRD32:$dst), (ins),
+-                          [(set MxXRD32:$dst, (MxSetCC_C MxCONDcs, CCR))]>;
++def SETCS_C32d : MxPseudo<(outs MxDRD32:$dst), (ins),  // QRX: Scc/ext need a data register
++                          [(set MxDRD32:$dst, (MxSetCC_C MxCONDcs, CCR))]>;
 +def SETCS_C64d : MxPseudo<(outs MxDRD64:$dst), (ins),
 +                          [(set MxDRD64:$dst, (MxSetCC_C MxCONDcs, CCR))]>;
  } // Uses = [CCR], Defs = [CCR], isPseudo = 1
@@ -2282,7 +2462,38 @@
  
      MIB->removeFromParent();
  
-@@ -640,6 +640,10 @@
+@@ -633,6 +633,30 @@
+   return true;
+ }
+ 
++/// QRX: %dN = SETCS_C -> scs.b; ext.w; ext.l; ext.q (as far as the width needs): 0 or all ones
++/// from the C flag.
++static bool ExpandSETCS_C(MachineInstrBuilder &MIB, const M68k64InstrInfo &TII,
++                          const M68k64RegisterInfo &RI, unsigned Bits) {
++  MachineInstr &MI = *MIB;
++  MachineBasicBlock &MBB = *MI.getParent();
++  DebugLoc DL = MI.getDebugLoc();
++  Register Reg = MI.getOperand(0).getReg();
++  Register R8 = Bits == 8 ? Reg : Register(RI.getSubReg(Reg, M68k64::MxSubRegIndex8Lo));
++  BuildMI(MBB, MI, DL, TII.get(M68k64::SETd8cs), R8);
++  if (Bits >= 16) {
++    Register R16 = Bits == 16 ? Reg : Register(RI.getSubReg(Reg, M68k64::MxSubRegIndex16Lo));
++    BuildMI(MBB, MI, DL, TII.get(M68k64::EXT16), R16).addReg(R16);
++  }
++  if (Bits >= 32) {
++    Register R32 = Bits == 32 ? Reg : Register(RI.getSubReg(Reg, M68k64::MxSubRegIndex32Lo));
++    BuildMI(MBB, MI, DL, TII.get(M68k64::EXT32), R32).addReg(R32);
++  }
++  if (Bits == 64)
++    BuildMI(MBB, MI, DL, TII.get(M68k64::EXT64), Reg).addReg(Reg);
++  MI.eraseFromParent();
++  return true;
++}
++
+ bool M68k64InstrInfo::expandPostRAPseudo(MachineInstr &MI) const {
+   MachineInstrBuilder MIB(*MI.getParent()->getParent(), MI);
+   switch (MI.getOpcode()) {
+@@ -640,6 +664,10 @@
      return ExpandPUSH_POP(MIB, get(M68k64::MOV8ed), true);
    case M68k64::PUSH16d:
      return ExpandPUSH_POP(MIB, get(M68k64::MOV16er), true);
@@ -2293,16 +2504,27 @@
    case M68k64::PUSH32r:
      return ExpandPUSH_POP(MIB, get(M68k64::MOV32er), true);
  
-@@ -656,6 +660,8 @@
-     return Expand2AddrUndef(MIB, get(M68k64::SUBX16dd));
+@@ -650,12 +678,16 @@
+   case M68k64::POP32r:
+     return ExpandPUSH_POP(MIB, get(M68k64::MOV32ro), false);
+ 
++  // QRX: all ones when the carry is set. Not with SUBX (x86's SBB): SUBX reads the X flag, and the
++  // compare this follows (CMP, TST) leaves X unchanged on the 68k. Scc reads C; ext widens it.
+   case M68k64::SETCS_C8d:
+-    return Expand2AddrUndef(MIB, get(M68k64::SUBX8dd));
++    return ExpandSETCS_C(MIB, *this, RI, 8);
+   case M68k64::SETCS_C16d:
+-    return Expand2AddrUndef(MIB, get(M68k64::SUBX16dd));
++    return ExpandSETCS_C(MIB, *this, RI, 16);
    case M68k64::SETCS_C32d:
-     return Expand2AddrUndef(MIB, get(M68k64::SUBX32dd));
+-    return Expand2AddrUndef(MIB, get(M68k64::SUBX32dd));
++    return ExpandSETCS_C(MIB, *this, RI, 32);
 +  case M68k64::SETCS_C64d:
-+    return Expand2AddrUndef(MIB, get(M68k64::SUBX64dd));
++    return ExpandSETCS_C(MIB, *this, RI, 64);
    }
    return false;
  }
-@@ -694,12 +700,20 @@
+@@ -694,12 +726,20 @@
    unsigned Opc = 0;
  
    // First deal with the normal symmetric copies.
@@ -2327,7 +2549,7 @@
  
    if (Opc) {
      BuildMI(MBB, MI, DL, get(Opc), DstReg)
-@@ -786,8 +800,8 @@
+@@ -786,8 +826,8 @@
    case 2:
      if (M68k64::XR16RegClass.hasSubClassEq(RC))
        return load ? M68k64::MOVM16mp_P : M68k64::MOVM16pm_P;
@@ -2338,7 +2560,7 @@
      if (M68k64::CCRCRegClass.hasSubClassEq(RC))
        return load ? M68k64::MOVM16mp_P : M68k64::MOVM16pm_P;
      llvm_unreachable("Unknown 2-byte regclass");
-@@ -795,6 +809,10 @@
+@@ -795,6 +835,10 @@
      if (M68k64::XR32RegClass.hasSubClassEq(RC))
        return load ? M68k64::MOVM32mp_P : M68k64::MOVM32pm_P;
      llvm_unreachable("Unknown 4-byte regclass");
@@ -2349,7 +2571,7 @@
    }
  }
  
-@@ -874,7 +892,7 @@
+@@ -874,7 +918,7 @@
    // lucky get one, otherwise it does not really matter which callee-save to
    // use.
    MachineRegisterInfo &RegInfo = MF->getRegInfo();
@@ -2358,7 +2580,7 @@
    MxFI->setGlobalBaseReg(GlobalBaseReg);
    return GlobalBaseReg;
  }
-@@ -930,7 +948,7 @@
+@@ -930,7 +974,7 @@
      const M68k64InstrInfo *TII = STI.getInstrInfo();
  
      // Generate lea (__GLOBAL_OFFSET_TABLE_,%PC), %A5
@@ -2623,7 +2845,24 @@
    } // Defs = [CCR]
 --- a/llvm/lib/Target/M68k64/M68k64RegisterInfo.cpp
 +++ b/llvm/lib/Target/M68k64/M68k64RegisterInfo.cpp
-@@ -45,11 +45,11 @@
+@@ -14,6 +14,8 @@
+ #include "M68k64RegisterInfo.h"
+ 
+ #include "M68k64.h"
++#include "M68k64InstrBuilder.h"
++#include "M68k64InstrInfo.h"
+ #include "M68k64MachineFunction.h"
+ #include "M68k64Subtarget.h"
+ 
+@@ -21,6 +23,7 @@
+ 
+ #include "llvm/CodeGen/MachineFrameInfo.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
++#include "llvm/CodeGen/RegisterScavenging.h"
+ #include "llvm/IR/Function.h"
+ #include "llvm/IR/Type.h"
+ #include "llvm/Support/CommandLine.h"
+@@ -45,11 +48,11 @@
  M68k64RegisterInfo::M68k64RegisterInfo(const M68k64Subtarget &ST)
      // FIXME x26 not sure it this the correct value, it expects RA, but M68k64
      // passes IP anyway, how this works?
@@ -2640,7 +2879,7 @@
  }
  
  //===----------------------------------------------------------------------===//
-@@ -69,7 +69,7 @@
+@@ -69,7 +72,7 @@
  
  const TargetRegisterClass *
  M68k64RegisterInfo::getRegsForTailCall(const MachineFunction &MF) const {
@@ -2649,7 +2888,7 @@
  }
  
  unsigned
-@@ -141,7 +141,7 @@
+@@ -141,7 +144,7 @@
    }
  
    setBitVector(M68k64::PC);
@@ -2658,6 +2897,59 @@
  
    if (TFI->hasFP(MF)) {
      setBitVector(FramePtr);
+@@ -207,13 +210,40 @@
+   if (BasePtr == StackPtr)
+     FIOffset += SPAdj;
+ 
+-  Disp.ChangeToImmediate(FIOffset + Imm);
++  // getFrameIndexReference's offsets are 32-bit values (a negative one comes
++  // back as its 32-bit pattern); frames are far below 2 GB
++  int64_t Offset = SignExtend64<32>(FIOffset + Imm);
++  if (!isInt<16>(Offset)) {
++    // Frame objects reach only through (d16,An): a frame larger than 32 KB
++    // (Gecko's IndexedDB, media codecs) put its objects out of reach, and the
++    // displacement wrapped around to a negative one. Form the address in a
++    // scratch address register (LEA64far, one definition of a virtual register
++    // the scavenger gives a register after frame index elimination; it spills
++    // one into an emergency slot when none is free) and use (0,An) on it.
++    MachineBasicBlock &MBB = *MI.getParent();
++    const TargetInstrInfo &TII = *MF.getSubtarget().getInstrInfo();
++    MachineRegisterInfo &MRI = MF.getRegInfo();
++    Register Tmp = MRI.createVirtualRegister(&M68k64::AR64_NOSPRegClass);
++    BuildMI(MBB, II, MI.getDebugLoc(), TII.get(M68k64::LEA64far), Tmp)
++        .addReg(BasePtr)
++        .addImm(Offset);
++    Base.ChangeToRegister(Tmp, false, false, /*isKill=*/true);
++    Disp.ChangeToImmediate(0);
++    return false;
++  }
++
++  Disp.ChangeToImmediate(Offset);
+   return false;
+ }
+ 
+ bool M68k64RegisterInfo::requiresRegisterScavenging(
+     const MachineFunction &MF) const {
+-  return false;
++  return true;
++}
++
++bool M68k64RegisterInfo::requiresFrameIndexScavenging(
++    const MachineFunction &MF) const {
++  return true;
+ }
+ 
+ bool M68k64RegisterInfo::trackLivenessAfterRegAlloc(
+--- a/llvm/lib/Target/M68k64/M68k64RegisterInfo.h
++++ b/llvm/lib/Target/M68k64/M68k64RegisterInfo.h
+@@ -82,6 +82,7 @@
+   BitVector getReservedRegs(const MachineFunction &MF) const override;
+ 
+   bool requiresRegisterScavenging(const MachineFunction &MF) const override;
++  bool requiresFrameIndexScavenging(const MachineFunction &MF) const override;
+ 
+   bool trackLivenessAfterRegAlloc(const MachineFunction &MF) const override;
+ 
 --- a/llvm/lib/Target/M68k64/M68k64RegisterInfo.td
 +++ b/llvm/lib/Target/M68k64/M68k64RegisterInfo.td
 @@ -27,6 +27,7 @@
