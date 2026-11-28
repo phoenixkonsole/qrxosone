@@ -36,12 +36,14 @@ if [ $shared = 1 ]; then
   exec "$QRX_LLVM/bin/ld.lld" -r -o "$o" "${ins[@]}"
 fi
 if [ $link = 1 ]; then
+  # C programs that pull in C++ libraries (exiv2 through gexiv2) link with the C++ driver
+  case " ${args[*]} " in *exiv2*|*-lc++*|*libharfbuzz-subset*) drv=clang++;; esac
   LF=(-L"$GIMP_STAGE/lib" -L"$QRX_CXXRT/lib" -L"$QRX_LLVM/lib")
   # nixmain.o only once per program, and not for configure's link tests that bring their own
   # float and double operations through the host ($AFnn) instead of compiler-rt's soft float,
   # unless QRX_HOSTFP=0; the object's definitions win over the builtins library
   HFP=(); [ "${QRX_HOSTFP:-1}" = 1 ] && [ -f "$GIMP_STAGE/lib/qrx-hostfp.o" ] && HFP=("$GIMP_STAGE/lib/qrx-hostfp.o")
-  LIBS=("${HFP[@]}" ${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lpthread)
+  LIBS=("${HFP[@]}" ${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lunwind -lpthread)
   log=$(mktemp); trap 'rm -f "$log" "${weak:-}" "${weak%.o}.s"' EXIT
   if "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" "${LIBS[@]}" 2>"$log"; then
     cat "$log" >&2; exit 0
