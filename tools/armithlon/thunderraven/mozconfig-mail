@@ -1,0 +1,35 @@
+# ThunderRaven for AROS: Thunderbird ESR 153.8.0 (comm/mail) for QRX OS One 64 (m68k64-unknown-aros)
+# The Gecko options are ThunderCat's (../spidermonkey/mozconfig-browser), measured there.
+ac_add_options --enable-project=comm/mail
+ac_add_options --with-branding=comm/mail/branding/thunderraven
+ac_add_options --target=m68k64-unknown-aros
+ac_add_options --enable-default-toolkit=cairo-aros
+# Speed: SpiderMonkey's m68k64 JIT (Baseline Interpreter and Baseline JIT, 15 times the interpreter in
+# the js shell; Ion and wasm are off by pref). Not the Portable Baseline Interpreter: on the 68100EC64
+# it was 1.7 times slower than the plain interpreter (ThunderCat, 2026-11-28).
+ac_add_options --enable-jit
+# -O2 as ThunderCat: the m68k64 backend is tested from -O0 to -O3, but only -O2 has run all of Gecko
+ac_add_options --enable-optimize=-O2
+ac_add_options --disable-debug
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+ac_add_options --disable-jemalloc
+ac_add_options --disable-crashreporter
+ac_add_options --disable-updater
+ac_add_options --disable-webrtc
+ac_add_options --disable-sandbox
+ac_add_options --disable-webspeech
+ac_add_options --disable-geckodriver
+ac_add_options --disable-parental-controls
+ac_add_options --without-wasm-sandboxed-libraries
+ac_add_options --disable-audio-backends
+ac_add_options --disable-ctypes
+ac_add_options --disable-accessibility
+ac_add_options --disable-ffmpeg
+ac_add_options --disable-negotiateauth
+# OpenPGP: Thunderbird loads librnp at run time through js-ctypes. AROS has no dlopen and this build no
+# ctypes (no libffi for m68k64), so the in-tree RNP is not built; OpenPGP reports "not available",
+# S/MIME (NSS) works. See README.md.
+ac_add_options --with-system-librnp
+ac_add_options --with-libclang-path=/opt/qrx-os-one/ec64llvm/build/lib
+mk_add_options MOZ_OBJDIR=/opt/qrx-os-one/gecko/obj-mail

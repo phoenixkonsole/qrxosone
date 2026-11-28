@@ -38,6 +38,9 @@ Linux i386 GUI work: [embedded X11 subset and AROS windows](docs/QRX_X11.md).
 Blender 2.79b as a 68k AROS program, headless stage with the second 68100 core:
 [plan, state and measurements](docs/BLENDER_AROS68K.md), [build](tools/blender/README.md).
 
+ThunderRaven for AROS, Thunderbird 153.8.0's source for QRX OS One 64 on ThunderCat's Gecko port
+(not built yet): [port, patches, App Store package, naming](tools/armithlon/thunderraven/README.md).
+
 QRXPPC PPC32 integer/FPU reference interpreter, Tier-1 PPC→68k-JIT with
 lazy CR0, CR0…CR7 compare forms, block chaining for direct, conditional and
 indirect branches, byte/halfword JIT accesses, guarded boundary checks,
