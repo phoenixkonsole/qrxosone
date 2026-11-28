@@ -420,6 +420,9 @@ static void qrx_bt_handler(int sig)
         _Unwind_Backtrace(qrx_bt_frame, &n);
     }
     qrx_bt_puts("QRXBT end\n");
+    /* QRX_ABORT_EXIT: end the program with 128 + the signal instead of AROS's requester, which waits
+     * for an answer on the console (test runs in the guest, one program after another) */
+    if (getenv("QRX_ABORT_EXIT")) _exit(128 + sig);
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -438,6 +441,7 @@ void abort(void)
         qrx_bt_puts("\n");
         qrx_bt_handler(SIGABRT);   /* dumps, then raise(SIGABRT) with the default action */
     }
+    if (getenv("QRX_ABORT_EXIT")) _exit(128 + SIGABRT);
     raise(SIGABRT);
     for (;;) Wait(0);
 }
