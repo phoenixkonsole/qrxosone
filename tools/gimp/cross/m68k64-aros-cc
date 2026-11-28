@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# The C/C++ compiler for QRX OS One 64: m68k64 clang with the AROS 64 SDK as sysroot, the staging
+# prefix and our POSIX overlay headers (qrx/include). Programs link nixmain.o (Unix paths: /SYS/...),
+# the C++ runtime and libqrxaroscompat (poll, pipes, sockets, spawn).
+# AROS has no shared libraries: "-shared" (meson's shared_module, e.g. GEGL operations, babl
+# extensions) makes a relocatable object with ld -r instead; tools/gimp/qrx/staticmod turns those
+# into modules that are linked into the program (see README).
+. "$(dirname "$0")/../env.sh"
+drv=clang; case "$(basename "$0")" in *++) drv=clang++;; esac
+args=(); shared=0; link=1; out=; objs=()
+for a in "$@"; do
+  case "$a" in
+    -c|-S|-E|-M|-MM) link=0;;
+    -shared) shared=1; continue;;
+    -fPIC|-fpic|-fPIE|-fpie|-pie|-rdynamic|-Wl,--export-dynamic|-Wl,-export-dynamic|-pthread) continue;;
+    -Wl,--as-needed|-Wl,--no-as-needed|-Wl,--no-undefined|-Wl,-z,*|-Wl,-soname,*|-Wl,--version-script*|-Wl,-Bsymbolic*|-Wl,-rpath*|-Wl,--enable-new-dtags|-Wl,-O1|-Wl,--start-group|-Wl,--end-group|-Wl,--gc-sections) continue;;
+    # AROS's headers hide POSIX under __STRICT_ANSI__ even with _GNU_SOURCE: same language, GNU mode
+    -std=c89|-std=c90|-std=c99|-std=c11|-std=c17|-std=c18|-std=c2x|-std=c23) args+=("-std=gnu${a#-std=c}"); continue;;
+    -std=c++98|-std=c++03|-std=c++11|-std=c++14|-std=c++17|-std=c++20|-std=c++2a|-std=c++23) args+=("-std=gnu++${a#-std=c++}"); continue;;
+    -ldl|-lrt|-lpthread) [ "$a" = -lpthread ] && args+=(-lpthread); continue;;
+  esac
+  args+=("$a")
+done
+CF=(--target=m68k64-unknown-aros --sysroot="$QRX_SDK" -isystem "$GIMP_TOOLS/qrx/include"
+    -D__QRX_AROS64__ -D_GNU_SOURCE -DBSDSOCKET_NOLIBDEFINES -fno-common
+    -Wno-error=int-conversion -Wno-error=incompatible-pointer-types)
+[ "$drv" = clang++ ] && CF+=(-nostdinc++ -isystem "$QRX_CXXRT/include/c++/v1")
+if [ $shared = 1 ]; then
+  # module: collect the object files of the command line into one relocatable object. Archives
+  # (the libraries the module uses) stay out: the program links them once.
+  o=; skip=0; ins=()
+  for a in "${args[@]}"; do
+    if [ $skip = 1 ]; then o=$a; skip=0; continue; fi
+    case "$a" in -o) skip=1;; *.o|*.obj) ins+=("$a");; esac
+  done
+  exec "$QRX_LLVM/bin/ld.lld" -r -o "$o" "${ins[@]}"
+fi
+if [ $link = 1 ]; then
+  LF=(-L"$GIMP_STAGE/lib" -L"$QRX_CXXRT/lib" -L"$QRX_LLVM/lib")
+  # nixmain.o only once per program, and not for configure's link tests that bring their own
+  # float and double operations through the host ($AFnn) instead of compiler-rt's soft float,
+  # unless QRX_HOSTFP=0; the object's definitions win over the builtins library
+  HFP=(); [ "${QRX_HOSTFP:-1}" = 1 ] && [ -f "$GIMP_STAGE/lib/qrx-hostfp.o" ] && HFP=("$GIMP_STAGE/lib/qrx-hostfp.o")
+  LIBS=("${HFP[@]}" ${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lpthread)
+  log=$(mktemp); trap 'rm -f "$log" "${weak:-}" "${weak%.o}.s"' EXIT
+  if "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" "${LIBS[@]}" 2>"$log"; then
+    cat "$log" >&2; exit 0
+  fi
+  # collect-aros refuses weak undefined symbols, which ELF resolves to 0. If those are all that
+  # is missing, define them as absolute 0 and link again.
+  if grep -q "There are undefined symbols" "$log" && ! grep -qE '^ +U ' "$log"; then
+    weak=$(mktemp --suffix=.o)
+    grep -E '^ +w ' "$log" | awk '{print $2}' | sort -u | \
+      awk '{print ".weak " $1 "\n.set " $1 ", 0"}' > "${weak%.o}.s"
+    "$QRX_LLVM/bin/clang" --target=m68k64-unknown-aros -c "${weak%.o}.s" -o "$weak"
+    "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$weak" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" "${LIBS[@]}"
+    exit $?
+  fi
+  cat "$log" >&2; exit 1
+fi
+exec "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}"

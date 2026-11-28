@@ -1,0 +1,40 @@
+# pkg  component  orig-archive  (from archive.ubuntu.com/ubuntu/pool/<component>/<prefix>/<pkg>/)
+# The fetch script checks every archive against the Checksums-Sha256 of its .dsc and against
+# upstream/gimp/SHA256SUMS, which pins what was fetched first.
+libffi          main     libffi_3.8.0.orig.tar.gz
+pcre2           main     pcre2_10.49.orig.tar.gz
+glib2.0         main     glib2.0_2.88.0.orig.tar.xz
+libpng1.6       main     libpng1.6_1.6.59.orig.tar.gz
+libjpeg-turbo   main     libjpeg-turbo_3.1.3.orig.tar.gz
+tiff            main     tiff_4.7.2.orig.tar.bz2
+lcms2           main     lcms2_2.19.1.orig.tar.gz
+xz-utils        main     xz-utils_5.8.4.orig.tar.xz
+bzip2           main     bzip2_1.0.8.orig.tar.gz
+zlib            main     zlib_1.3.dfsg+really1.3.2.orig.tar.gz
+freetype        main     freetype_2.14.3+dfsg.orig.tar.xz
+expat           main     expat_2.10.0.orig.tar.gz
+fontconfig      main     fontconfig_2.17.1.orig.tar.gz
+pixman          main     pixman_0.46.4.orig.tar.gz
+cairo           main     cairo_1.18.4.orig.tar.xz
+fribidi         main     fribidi_1.0.16.orig.tar.xz
+harfbuzz        main     harfbuzz_14.4.0+ds.orig.tar.xz
+pango1.0        main     pango1.0_1.58.2.orig.tar.xz
+gdk-pixbuf      main     gdk-pixbuf_2.44.8+dfsg.orig.tar.xz
+libepoxy        main     libepoxy_1.5.10.orig.tar.gz
+at-spi2-core    main     at-spi2-core_2.62.1.orig.tar.xz
+gtk+3.0         main     gtk+3.0_3.24.52.orig.tar.xz
+libxml2         main     libxml2_2.15.4+dfsg.orig.tar.xz
+libcroco        main     libcroco_0.6.13.orig.tar.xz
+librsvg         main     librsvg_2.40.20.orig.tar.xz
+libwebp         main     libwebp_1.6.0.orig.tar.gz
+json-c          main     json-c_0.19+ds.orig.tar.gz
+json-glib       main     json-glib_1.10.8+ds.orig.tar.xz
+babl            universe babl_0.1.128.orig.tar.xz
+gegl            universe gegl_0.4.72.orig.tar.xz
+libmypaint      universe libmypaint_1.6.0.orig.tar.xz
+mypaint-brushes universe mypaint-brushes_2.0.2+ds1.orig.tar.xz
+exiv2           main     exiv2_0.28.9+dfsg.orig.tar.xz
+gexiv2          main     gexiv2_0.14.6.orig.tar.xz
+gimp            universe gimp_3.2.8.orig.tar.xz
+fonts-dejavu    main     fonts-dejavu-core_2.37-9_all.deb
+libarchive      main     libarchive_3.8.11.orig.tar.xz

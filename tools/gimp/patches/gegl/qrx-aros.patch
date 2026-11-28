@@ -1,0 +1,30 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x CL a/gegl/gegl-config.c b/gegl/gegl-config.c
+--- a/gegl/gegl-config.c	2026-09-07 02:51:56.000000000 +0000
++++ b/gegl/gegl-config.c	2026-11-28 22:05:11.809886060 +0000
+@@ -326,6 +326,13 @@
+                               - (uint64_t) laundry_count * page_size
+                               + zfs_arc_size;
+     }
++#elif defined(__AROS__)
++    /* QRX OS One 64: exec's memory counts; the tile cache may use what is free */
++    {
++      extern unsigned long qrx_mem_total (void), qrx_mem_free (void);
++      mem_total = qrx_mem_total ();
++      mem_available = qrx_mem_free ();
++    }
+ #else
+     mem_total = (uint64_t) sysconf (_SC_PHYS_PAGES) * sysconf (_SC_PAGESIZE);
+     mem_available = (uint64_t) sysconf (_SC_AVPHYS_PAGES) * sysconf (_SC_PAGESIZE);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x CL a/meson.build b/meson.build
+--- a/meson.build	2026-09-07 02:51:56.000000000 +0000
++++ b/meson.build	2026-11-28 22:06:03.573799845 +0000
+@@ -703,7 +703,8 @@
+ subdir('docs')
+ 
+ 
+-if host_machine.system() != 'emscripten'
++# not on AROS: the libraries are static there, defcheck.py looks for shared ones
++if host_machine.system() not in ['emscripten', 'aros']
+   nm = find_program('nm', required: false)
+ 
+   # Verify .def files for Windows linking (and for macOS too when -Wl,-exported_symbols_list is used).

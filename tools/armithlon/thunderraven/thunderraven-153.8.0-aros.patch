@@ -1,0 +1,183 @@
+--- a/comm/mail/app/moz.build
++++ b/comm/mail/app/moz.build
+@@ -5,12 +5,23 @@
+ if CONFIG["MOZ_MACBUNDLE_NAME"]:
+     DIRS += ["macbuild/Contents"]
+ 
++mail_linkage = "standalone"
++if CONFIG["OS_TARGET"] == "AROS":
++    # QRX: on AROS libxul is a relocatable object linked into the program (no dlopen), as in
++    # browser/app (ThunderCat): dependent linkage, XRE_GetBootstrap called directly
++    mail_linkage = "dependent"
++    # AROS's Unix path mode (nixmain.o): "/T/x" is T:x, as Gecko's paths expect
++    LDFLAGS += ["-nix"]
++    # AROS executables are relocatable objects; dissolve the C++ COMDAT groups so that the final
++    # link merges them into .text/.rodata/.data (else far too many sections for AROS's ELF loader)
++    LDFLAGS += ["-Wl,--force-group-allocation"]
++
+ if CONFIG["MOZ_NO_PIE_COMPAT"]:
+-    GeckoProgram(CONFIG["MOZ_APP_NAME"] + "-bin")
++    GeckoProgram(CONFIG["MOZ_APP_NAME"] + "-bin", linkage=mail_linkage)
+ 
+     DIRS += ["no-pie"]
+ else:
+-    GeckoProgram(CONFIG["MOZ_APP_NAME"])
++    GeckoProgram(CONFIG["MOZ_APP_NAME"], linkage=mail_linkage)
+ 
+ USE_LIBS += ["mozglue"]
+ SOURCES += ["nsMailApp.cpp"]
+--- a/comm/mail/base/content/aboutDialog.xhtml
++++ b/comm/mail/base/content/aboutDialog.xhtml
+@@ -25,7 +25,11 @@
+   <link rel="localization" href="messenger/aboutDialog.ftl"/>
+   <script defer="true" src="chrome://messenger/content/aboutDialog.js"></script>
+ </head>
++#ifdef MOZ_WIDGET_AROS
++<body aria-describedby="version distribution distributionId currentChannelText thunderravenDesc trademark">
++#else
+ <body aria-describedby="version distribution distributionId currentChannelText communityDesc contributeDesc trademark">
++#endif
+   <xul:keyset id="mainKeyset">
+     <xul:key keycode="VK_ESCAPE" oncommand="window.close();"/>
+ #ifdef XP_MACOSX
+@@ -159,11 +163,24 @@
+                  data-l10n-name="community-exp-credits-link"></a>
+             </div>
+           </xul:vbox>
++#ifdef MOZ_WIDGET_AROS
++          <!-- QRX: ThunderRaven for AROS -->
++          <div class="text-blurb" id="thunderravenDesc">ThunderRaven for AROS &#169; 2026 by Pascal Papara.
++            Based on Thunderbird by MZLA Technologies and Mozilla, for QRX OS One 64 (64-bit AROS on the 68100EC64).
++            <a class="text-link browser-link" href="https://qrx.rocks/">qrx.rocks</a>
++          </div>
++          <div class="text-blurb" id="communityDesc" data-l10n-id="community-desc" hidden="hidden">
++#else
+           <div class="text-blurb" id="communityDesc" data-l10n-id="community-desc">
++#endif
+             <a class="text-link browser-link" href="https://www.mozilla.org/" data-l10n-name="community-mozilla-link"></a>
+             <a class="text-link tab-link" href="about:credits" data-l10n-name="community-credits-link"></a>
+           </div>
++#ifdef MOZ_WIDGET_AROS
++          <div class="text-blurb" id="contributeDesc" data-l10n-id="about-donation" hidden="hidden">
++#else
+           <div class="text-blurb" id="contributeDesc" data-l10n-id="about-donation">
++#endif
+             <a class="text-link browser-link" href="https://www.thunderbird.net/donate/?utm_source=thunderbird-client&amp;utm_medium=referral&amp;utm_content=about-dialog"
+                data-l10n-name="helpus-donate-link"></a>
+             <a class="text-link browser-link" href="https://www.thunderbird.net/participate/"
+@@ -176,8 +193,12 @@
+       <xul:hbox pack="center">
+         <a class="text-link bottom-link tab-link" href="about:license" data-l10n-id="bottom-links-license"></a>
+         <a class="text-link bottom-link tab-link" href="about:rights" data-l10n-id="bottom-links-rights"></a>
++#ifdef MOZ_WIDGET_AROS
++        <a class="text-link bottom-link browser-link" href="https://qrx.rocks/">qrx.rocks</a>
++#else
+         <a class="text-link bottom-link browser-link" href="https://www.mozilla.org/privacy/thunderbird/"
+            data-l10n-id="bottom-links-privacy"></a>
++#endif
+       </xul:hbox>
+       <span id="trademark" data-l10n-id="trademarkInfo"></span>
+     </xul:vbox>
+--- a/comm/mail/branding/branding-common.mozbuild
++++ b/comm/mail/branding/branding-common.mozbuild
+@@ -23,7 +23,8 @@
+             "VisualElements_150.png",
+             "VisualElements_70.png",
+         ]
+-    elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "gtk":
++    elif CONFIG["MOZ_WIDGET_TOOLKIT"] in ("gtk", "aros"):
++        # QRX: AROS (ThunderRaven) takes the window icons from chrome/icons/default as GTK does
+         FINAL_TARGET_FILES.chrome.icons.default += [
+             "default128.png",
+             "default16.png",
+--- a/comm/mail/extensions/openpgp/content/modules/RNP.sys.mjs
++++ b/comm/mail/extensions/openpgp/content/modules/RNP.sys.mjs
+@@ -548,6 +548,22 @@
+       await lazy.OpenPGPMasterpass.ensurePasswordIsCached();
+     } catch (e) {
+       lazy.log.warn("Loading RNP FAILED!", e);
++      // QRX: a build without js-ctypes (AROS) cannot import the loader at all; report that like
++      // a librnp that failed to load, instead of leaving RNPLib undefined for getRNPLibStatus()
++      if (!RNPLib) {
++        RNPLib = {
++          loaded: false,
++          getRNPLibStatus() {
++            return {
++              min_version: "-",
++              loaded_version: "-",
++              status: "libs-rnp-status-load-failed",
++              error: "OpenPGP is not available in this build (no js-ctypes)",
++              path: "",
++            };
++          },
++        };
++      }
+     }
+   },
+ 
+--- a/comm/mail/moz.configure
++++ b/comm/mail/moz.configure
+@@ -5,12 +5,29 @@
+ set_config("MOZ_THUNDERBIRD", True)
+ set_define("MOZ_THUNDERBIRD", True)
+ 
+-imply_option("MOZ_APP_NAME", "thunderbird")
++
++
++# QRX: on AROS (QRX OS One 64) the program is ThunderRaven, a rebranded build of Thunderbird's
++# source (tools/armithlon/thunderraven): its own program name, basename, profile and vendor, so
++# that nothing presents it as Mozilla's Thunderbird. The application ID stays Thunderbird's, so
++# add-ons made for Thunderbird 153 still install.
++@depends(target)
++def qrx_target_is_aros(target):
++    return target.kernel == "AROS"
++
++
++imply_option("MOZ_APP_NAME", "thunderbird", when=~qrx_target_is_aros)
++imply_option("MOZ_APP_NAME", "thunderraven", when=qrx_target_is_aros)
+ 
+ # MOZ_APP_PROFILE: When set, used for application.ini's
+ # "Profile" field, which controls profile location.
+ imply_option("MOZ_APP_PROFILE", "Thunderbird", when=target_is_windows | target_is_osx)
+-imply_option("MOZ_APP_PROFILE", "thunderbird", when=~target_is_windows & ~target_is_osx)
++imply_option(
++    "MOZ_APP_PROFILE",
++    "thunderbird",
++    when=~target_is_windows & ~target_is_osx & ~qrx_target_is_aros,
++)
++imply_option("MOZ_APP_PROFILE", "ThunderRaven", when=qrx_target_is_aros)
+ 
+ # MOZ_APP_BASENAME: Typically stays consistent for multiple branded
+ # versions of a given application (e.g. Daily and Thunderbird both use
+@@ -18,7 +35,8 @@
+ # for application.ini's "Name" field, which controls profile location in
+ # the absence of a "Profile" field, and various system
+ # integration hooks (Unix remoting, Windows MessageWindow name, etc.)
+-imply_option("MOZ_APP_BASENAME", "Thunderbird")
++imply_option("MOZ_APP_BASENAME", "Thunderbird", when=~qrx_target_is_aros)
++imply_option("MOZ_APP_BASENAME", "ThunderRaven", when=qrx_target_is_aros)
+ set_config("MOZ_APPUPDATE_HOST", "aus.thunderbird.net")
+ 
+ imply_option("--enable-default-browser-agent", False)
+@@ -42,7 +60,8 @@
+ imply_option("NSS_EXTRA_SYMBOLS_FILE", "../comm/mailnews/nss-extra.symbols")
+ 
+ imply_option("MOZ_APP_ID", "{3550f703-e582-4d05-9a08-453d09bdfdc6}")
+-imply_option("MOZ_APP_VENDOR", "Mozilla")
++imply_option("MOZ_APP_VENDOR", "Mozilla", when=~qrx_target_is_aros)
++imply_option("MOZ_APP_VENDOR", "QRX", when=qrx_target_is_aros)
+ imply_option("BROWSER_CHROME_URL", "chrome://messenger/content/extensionPopup.xhtml")
+ # Include the DevTools client, not just the server (which is the default)
+ imply_option("MOZ_DEVTOOLS", "all")
+--- a/comm/mailnews/base/src/moz.build
++++ b/comm/mailnews/base/src/moz.build
+@@ -108,7 +108,8 @@
+     SOURCES += [
+         "nsUserInfoWin.cpp",
+     ]
+-elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "gtk":
++elif CONFIG["MOZ_WIDGET_TOOLKIT"] == "gtk" or CONFIG["OS_TARGET"] == "AROS":
++    # QRX: AROS has getpwuid and uname in its POSIX layer
+     UNIFIED_SOURCES += [
+         "nsUserInfoUnix.cpp",
+     ]

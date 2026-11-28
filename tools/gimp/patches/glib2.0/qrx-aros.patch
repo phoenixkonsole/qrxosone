@@ -1,0 +1,630 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gio/gunixmounts.c b/gio/gunixmounts.c
+--- a/gio/gunixmounts.c	2026-03-16 13:53:50.000000000 +0000
++++ b/gio/gunixmounts.c	2026-11-28 22:09:35.415366851 +0000
+@@ -24,6 +24,10 @@
+ 
+ /* Prologue {{{1 */
+ 
++/* QRX OS One 64: this file uses AROS headers (see tools/gimp/qrx/include/pthread.h) */
++#ifdef __AROS__
++#define QRX_AROS_NATIVE 1
++#endif
+ #include "config.h"
+ 
+ #include <sys/types.h>
+@@ -1106,6 +1110,51 @@
+   return NULL;
+ }
+ 
++/* AROS (QRX OS One 64) {{{2 */
++#elif defined (__AROS__)
++
++/* The mounted volumes are AmigaDOS's volume list; a program linked with nixmain.o (Unix paths)
++ * sees volume NAME: as /NAME. There is no mount table file to watch. */
++#include <proto/dos.h>
++#include <dos/dosextens.h>
++
++static const char *
++get_mtab_monitor_file (void)
++{
++  return NULL;
++}
++
++static GUnixMountEntry **
++_g_unix_mounts_get_from_file (const char *table_path,
++                              uint64_t   *time_read_out,
++                              size_t     *n_entries_out)
++{
++  if (time_read_out != NULL)
++    *time_read_out = 0;
++  if (n_entries_out != NULL)
++    *n_entries_out = 0;
++  return NULL;
++}
++
++static GList *
++_g_get_unix_mounts (void)
++{
++  GList *list = NULL;
++  struct DosList *dl = LockDosList (LDF_VOLUMES | LDF_READ);
++
++  while ((dl = NextDosEntry (dl, LDF_VOLUMES)) != NULL)
++    {
++      const char *name = (const char *) AROS_BSTR_ADDR (dl->dol_Name);
++      gchar *dev = g_strdup_printf ("%s:", name);
++      gchar *path = g_strdup_printf ("/%s", name);
++      list = g_list_prepend (list, create_unix_mount_entry (dev, path, NULL, "afs", "rw", FALSE));
++      g_free (dev);
++      g_free (path);
++    }
++  UnLockDosList (LDF_VOLUMES | LDF_READ);
++  return g_list_reverse (list);
++}
++
+ /* Common code {{{2 */
+ #else
+ #error No _g_get_unix_mounts() implementation for system
+@@ -1716,6 +1765,28 @@
+   if (time_read_out != NULL)
+     *time_read_out = 0;
+   if (n_points_out != NULL)
++    *n_points_out = 0;
++  return NULL;
++}
++
++/* AROS (QRX OS One 64) {{{2 */
++#elif defined (__AROS__)
++
++/* no fstab: there are no mount points to list, only the mounted volumes above */
++static GList *
++_g_get_unix_mount_points (void)
++{
++  return NULL;
++}
++
++static GUnixMountPoint **
++_g_unix_mount_points_get_from_file (const char *table_path,
++                                    uint64_t   *time_read_out,
++                                    size_t     *n_points_out)
++{
++  if (time_read_out != NULL)
++    *time_read_out = 0;
++  if (n_points_out != NULL)
+     *n_points_out = 0;
+   return NULL;
+ }
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/glib-unix.c b/glib/glib-unix.c
+--- a/glib/glib-unix.c	2026-03-16 13:53:50.000000000 +0000
++++ b/glib/glib-unix.c	2026-11-28 22:09:35.419715219 +0000
+@@ -36,10 +36,17 @@
+  * Authors: Colin Walters <walters@verbum.org>
+  */
+ 
++/* QRX OS One 64: this file uses AROS headers (see tools/gimp/qrx/include/pthread.h) */
++#ifdef __AROS__
++#define QRX_AROS_NATIVE 1
++#endif
+ #include "config.h"
+ 
+ #include "glib-private.h"
+ #include "glib-unix.h"
++#ifdef __AROS__
++#include <proto/dos.h>
++#endif
+ #include "glib-unixprivate.h"
+ #include "glib.h"
+ #include "gmain-internal.h"
+@@ -1006,6 +1013,24 @@
+   g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_NOSYS,
+                "g_unix_fd_query_path() not supported on HURD");
+   return NULL;
++#elif defined (__AROS__)
++  /* the AmigaDOS name of the descriptor's file handle, as a Unix path: VOL:dir/f is /VOL/dir/f */
++  extern int __get_default_file (int fd, long *fh);
++  long fh = 0;
++  char name[1024];
++  char *colon;
++
++  if (__get_default_file (fd, &fh) != 0 || !fh || !NameFromFH ((BPTR) fh, (STRPTR) name, sizeof name))
++    {
++      g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_BADF,
++                   "Error querying file information for FD %d", fd);
++      return NULL;
++    }
++  colon = strchr (name, ':');
++  if (!colon)
++    return g_strdup (name);
++  *colon = 0;
++  return g_strconcat ("/", name, colon[1] ? "/" : "", colon + 1, NULL);
+ #else
+   #error "g_unix_fd_query_path() not supported on this platform"
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/gspawn-aros.c b/glib/gspawn-aros.c
+--- a/glib/gspawn-aros.c	1970-01-01 00:00:00.000000000 +0000
++++ b/glib/gspawn-aros.c	2026-11-28 22:03:12.330992633 +0000
+@@ -0,0 +1,268 @@
++/* gspawn-aros.c - Process launching on AROS (QRX OS One 64)
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * AROS has no fork(). A child is a new AROS process made by qrx_spawn() (libqrxaroscompat):
++ * LoadSeg, CreateNewProc, the arguments as one command line, stdin/stdout/stderr as file
++ * handles of its own (pipe ends are opened again through their PIPE: names). So:
++ *  - child_setup cannot run in the child and is ignored, as on Windows;
++ *  - other descriptors (source_fds/target_fds) cannot be handed over: AROS descriptors belong
++ *    to their process. A request for them fails with G_SPAWN_ERROR_INVAL;
++ *  - envp is not passed: AROS processes share their variables (ENV:);
++ *  - without G_SPAWN_DO_NOT_REAP_CHILD a thread waits for the child, so its slot is freed.
++ * Wait status: AROS's convention, the return code in the low 8 bits (WEXITSTATUS); there are
++ * no signals.
++ */
++
++#include "config.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/types.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "gspawn.h"
++#include "gspawn-private.h"
++#include "glib-unix.h"
++#include "gstrfuncs.h"
++#include "gtestutils.h"
++#include "gthread.h"
++#include "gutils.h"
++#include "glibintl.h"
++#include "gmem.h"
++#include "gmessages.h"
++#include "gstring.h"
++#include "gfileutils.h"
++
++G_DEFINE_QUARK (g-exec-error-quark, g_spawn_error)
++G_DEFINE_QUARK (g-spawn-exit-error-quark, g_spawn_exit_error)
++
++static gpointer
++reap_thread (gpointer data)
++{
++  pid_t pid = (pid_t) GPOINTER_TO_SIZE (data);
++  int status;
++  waitpid (pid, &status, 0);
++  return NULL;
++}
++
++static gboolean
++make_pipe (gint p[2], GError **error)
++{
++  if (pipe (p) == 0)
++    return TRUE;
++  g_set_error (error, G_SPAWN_ERROR, G_SPAWN_ERROR_FAILED,
++               _("Failed to create pipe for communicating with child process (%s)"), g_strerror (errno));
++  return FALSE;
++}
++
++static void
++close_and_invalidate (gint *fd)
++{
++  if (*fd >= 0)
++    {
++      close (*fd);
++      *fd = -1;
++    }
++}
++
++gboolean
++g_spawn_async_with_pipes_and_fds_impl (const gchar           *working_directory,
++                                       const gchar * const   *argv,
++                                       const gchar * const   *envp,
++                                       GSpawnFlags            flags,
++                                       GSpawnChildSetupFunc   child_setup,
++                                       gpointer               user_data,
++                                       gint                   stdin_fd,
++                                       gint                   stdout_fd,
++                                       gint                   stderr_fd,
++                                       const gint            *source_fds,
++                                       const gint            *target_fds,
++                                       gsize                  n_fds,
++                                       GPid                  *child_pid_out,
++                                       gint                  *stdin_pipe_out,
++                                       gint                  *stdout_pipe_out,
++                                       gint                  *stderr_pipe_out,
++                                       GError               **error)
++{
++  gint in_pipe[2] = { -1, -1 }, out_pipe[2] = { -1, -1 }, err_pipe[2] = { -1, -1 };
++  gint child_in = stdin_fd, child_out = stdout_fd, child_err = stderr_fd;
++  gint null_in = -1, null_out = -1, null_err = -1;
++  const gchar *file;
++  gchar *resolved = NULL;
++  const gchar * const *child_argv = argv;
++  gchar **argv_owned = NULL;
++  pid_t pid;
++  int exec_errno = 0;
++
++  (void) envp; (void) child_setup; (void) user_data; (void) source_fds; (void) target_fds;
++
++  if (n_fds > 0)
++    {
++      g_set_error_literal (error, G_SPAWN_ERROR, G_SPAWN_ERROR_INVAL,
++                           _("Passing file descriptors to a child process is not supported on AROS"));
++      return FALSE;
++    }
++
++  file = argv[0];
++  if (flags & G_SPAWN_FILE_AND_ARGV_ZERO)
++    child_argv = argv + 1;
++
++  if ((flags & G_SPAWN_SEARCH_PATH) && !strchr (file, '/') && !strchr (file, ':'))
++    {
++      resolved = g_find_program_in_path (file);
++      if (resolved)
++        file = resolved;
++    }
++
++  if (stdin_pipe_out && !make_pipe (in_pipe, error))
++    goto fail;
++  if (stdout_pipe_out && !make_pipe (out_pipe, error))
++    goto fail;
++  if (stderr_pipe_out && !make_pipe (err_pipe, error))
++    goto fail;
++
++  if (stdin_pipe_out)
++    child_in = in_pipe[0];
++  else if (child_in < 0 && !(flags & G_SPAWN_CHILD_INHERITS_STDIN))
++    child_in = null_in = open ("NIL:", O_RDONLY);
++  if (stdout_pipe_out)
++    child_out = out_pipe[1];
++  else if (child_out < 0 && (flags & G_SPAWN_STDOUT_TO_DEV_NULL))
++    child_out = null_out = open ("NIL:", O_WRONLY);
++  if (stderr_pipe_out)
++    child_err = err_pipe[1];
++  else if (child_err < 0 && (flags & G_SPAWN_STDERR_TO_DEV_NULL))
++    child_err = null_err = open ("NIL:", O_WRONLY);
++
++  pid = qrx_spawn (file, (char * const *) child_argv, NULL, child_in, child_out, child_err,
++                   working_directory, &exec_errno);
++  if (pid < 0)
++    {
++      int e = errno;
++      g_set_error (error, G_SPAWN_ERROR, _g_spawn_exec_err_to_g_error (e),
++                   _("Failed to execute child process “%s” (%s)"), argv[0], g_strerror (e));
++      goto fail;
++    }
++
++  /* the child has its own handles now */
++  close_and_invalidate (&in_pipe[0]);
++  close_and_invalidate (&out_pipe[1]);
++  close_and_invalidate (&err_pipe[1]);
++  close_and_invalidate (&null_in);
++  close_and_invalidate (&null_out);
++  close_and_invalidate (&null_err);
++
++  if (stdin_pipe_out) *stdin_pipe_out = in_pipe[1];
++  if (stdout_pipe_out) *stdout_pipe_out = out_pipe[0];
++  if (stderr_pipe_out) *stderr_pipe_out = err_pipe[0];
++
++  if (child_pid_out && (flags & G_SPAWN_DO_NOT_REAP_CHILD))
++    *child_pid_out = pid;
++  else
++    {
++      if (child_pid_out)
++        *child_pid_out = 0;
++      g_thread_unref (g_thread_new ("gspawn-reap", reap_thread, GSIZE_TO_POINTER ((gsize) pid)));
++    }
++
++  g_free (resolved);
++  g_strfreev (argv_owned);
++  return TRUE;
++
++fail:
++  close_and_invalidate (&in_pipe[0]); close_and_invalidate (&in_pipe[1]);
++  close_and_invalidate (&out_pipe[0]); close_and_invalidate (&out_pipe[1]);
++  close_and_invalidate (&err_pipe[0]); close_and_invalidate (&err_pipe[1]);
++  close_and_invalidate (&null_in); close_and_invalidate (&null_out); close_and_invalidate (&null_err);
++  g_free (resolved);
++  g_strfreev (argv_owned);
++  return FALSE;
++}
++
++gboolean
++g_spawn_sync_impl (const gchar           *working_directory,
++                   gchar                **argv,
++                   gchar                **envp,
++                   GSpawnFlags            flags,
++                   GSpawnChildSetupFunc   child_setup,
++                   gpointer               user_data,
++                   gchar                **standard_output,
++                   gchar                **standard_error,
++                   gint                  *wait_status,
++                   GError               **error)
++{
++  GPid pid;
++  gint outfd = -1, errfd = -1;
++  GString *outs = NULL, *errs = NULL;
++  int status = 0;
++
++  if (standard_output) *standard_output = NULL;
++  if (standard_error) *standard_error = NULL;
++
++  if (!g_spawn_async_with_pipes_and_fds_impl (working_directory, (const gchar * const *) argv,
++                                              (const gchar * const *) envp,
++                                              flags | G_SPAWN_DO_NOT_REAP_CHILD, child_setup, user_data,
++                                              -1, -1, -1, NULL, NULL, 0, &pid, NULL,
++                                              standard_output ? &outfd : NULL,
++                                              standard_error ? &errfd : NULL, error))
++    return FALSE;
++
++  if (outfd >= 0) outs = g_string_new (NULL);
++  if (errfd >= 0) errs = g_string_new (NULL);
++
++  while (outfd >= 0 || errfd >= 0)
++    {
++      struct pollfd p[2];
++      int n = 0, i;
++      if (outfd >= 0) { p[n].fd = outfd; p[n].events = POLLIN; p[n].revents = 0; n++; }
++      if (errfd >= 0) { p[n].fd = errfd; p[n].events = POLLIN; p[n].revents = 0; n++; }
++      if (poll (p, n, -1) < 0)
++        {
++          if (errno == EINTR) continue;
++          break;
++        }
++      for (i = 0; i < n; i++)
++        if (p[i].revents)
++          {
++            char buf[4096];
++            gssize r = read (p[i].fd, buf, sizeof buf);
++            GString *s = p[i].fd == outfd ? outs : errs;
++            if (r > 0)
++              g_string_append_len (s, buf, r);
++            else
++              {
++                if (p[i].fd == outfd) close_and_invalidate (&outfd);
++                else close_and_invalidate (&errfd);
++              }
++          }
++    }
++
++  waitpid (pid, &status, 0);
++  if (wait_status)
++    *wait_status = status;
++  if (standard_output) *standard_output = g_string_free (outs, FALSE);
++  if (standard_error) *standard_error = g_string_free (errs, FALSE);
++  return TRUE;
++}
++
++gboolean
++g_spawn_check_wait_status_impl (gint     wait_status,
++                                GError **error)
++{
++  if (WEXITSTATUS (wait_status) == 0)
++    return TRUE;
++  g_set_error (error, G_SPAWN_EXIT_ERROR, WEXITSTATUS (wait_status),
++               _("Child process exited with code %ld"), (long) WEXITSTATUS (wait_status));
++  return FALSE;
++}
++
++void
++g_spawn_close_pid_impl (GPid pid)
++{
++  (void) pid;
++}
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/gthread.c b/glib/gthread.c
+--- a/glib/gthread.c	2026-03-16 13:53:50.000000000 +0000
++++ b/glib/gthread.c	2026-11-28 22:03:12.331104343 +0000
+@@ -1142,7 +1142,10 @@
+ guint
+ g_get_num_processors (void)
+ {
+-#ifdef G_OS_WIN32
++#if defined(__AROS__)
++  /* QRX OS One 64: the cores the machine lets this program's tasks use */
++  return qrx_usable_cores ();
++#elif defined(G_OS_WIN32)
+   unsigned int count;
+   SYSTEM_INFO sysinfo;
+   DWORD_PTR process_cpus;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/meson.build b/glib/meson.build
+--- a/glib/meson.build	2026-03-16 13:53:50.000000000 +0000
++++ b/glib/meson.build	2026-11-28 22:03:12.331225611 +0000
+@@ -381,7 +381,10 @@
+   endif
+ else
+   glib_sources += files('glib-unix.c', 'giounix.c')
+-  if process_spawn_allowed
++  if host_system == 'aros'
++    # no fork() on AROS: processes start through qrx_spawn
++    glib_sources += files('gspawn-aros.c')
++  elif process_spawn_allowed
+     glib_sources += files('gspawn-posix.c')
+   else
+     glib_sources += files('gspawn-unsupported.c')
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmodule-aros.c b/gmodule/gmodule-aros.c
+--- a/gmodule/gmodule-aros.c	1970-01-01 00:00:00.000000000 +0000
++++ b/gmodule/gmodule-aros.c	2026-11-28 22:03:12.331307619 +0000
+@@ -0,0 +1,116 @@
++/* GMODULE - GLIB wrapper code for dynamic module loading
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * AROS (QRX OS One 64) has no shared libraries. Modules (GEGL operations, babl extensions,
++ * GIMP modules, ...) are linked into the program instead, and the program brings a table of
++ * their entry points: qrx_static_symbols, generated at link time by tools/gimp/qrx/staticmod/mkstaticmod.py.
++ * Each entry names the module ("<directory>/<file name without suffix>", e.g.
++ * "gegl-0.4/gegl-common"), a symbol and its address. The module "" is the program itself, for
++ * g_module_open (NULL) (GtkBuilder looks up *_get_type functions and signal handlers there).
++ * A file on disk stands for the module, so directory scans still find it.
++ */
++
++typedef struct {
++  const char *module;
++  const char *symbol;
++  void *address;
++} GModuleQrxSymbol;
++
++/* the program's table; NULL-terminated. Weak: a program without modules links too. */
++extern const GModuleQrxSymbol qrx_static_symbols[] __attribute__((weak));
++
++static gchar *
++qrx_module_key (const gchar *file_name)
++{
++  gchar *base = g_path_get_basename (file_name);
++  gchar *dir = g_path_get_dirname (file_name);
++  gchar *dirbase = g_path_get_basename (dir);
++  gchar *dot = strrchr (base, '.');
++  gchar *key;
++
++  if (dot && (strcmp (dot, ".so") == 0 || strcmp (dot, ".la") == 0 || strcmp (dot, ".dll") == 0))
++    *dot = 0;
++  key = g_strconcat (dirbase, "/", base, NULL);
++  g_free (base);
++  g_free (dir);
++  g_free (dirbase);
++  return key;
++}
++
++static gpointer
++_g_module_open (const gchar *file_name,
++                gboolean     bind_lazy,
++                gboolean     bind_local,
++                GError     **error)
++{
++  gchar *key;
++  const GModuleQrxSymbol *s;
++
++  (void) bind_lazy; (void) bind_local;
++  key = qrx_module_key (file_name);
++  if (qrx_static_symbols)
++    for (s = qrx_static_symbols; s->module; s++)
++      if (strcmp (s->module, key) == 0)
++        {
++          g_free (key);
++          return (gpointer) s;
++        }
++  g_set_error (error, G_MODULE_ERROR, G_MODULE_ERROR_FAILED,
++               "%s: not linked into this program (module %s)", file_name, key);
++  g_module_set_error_unduped (g_strdup_printf ("%s: not linked into this program", file_name));
++  g_free (key);
++  return NULL;
++}
++
++static const GModuleQrxSymbol qrx_self_marker = { "", NULL, NULL };
++
++static gpointer
++_g_module_self (void)
++{
++  if (qrx_static_symbols)
++    {
++      const GModuleQrxSymbol *s;
++      for (s = qrx_static_symbols; s->module; s++)
++        if (s->module[0] == 0)
++          return (gpointer) s;
++    }
++  return (gpointer) &qrx_self_marker;
++}
++
++static void
++_g_module_close (gpointer handle)
++{
++  (void) handle;
++}
++
++static gpointer
++_g_module_symbol (gpointer     handle,
++                  const gchar *symbol_name)
++{
++  const GModuleQrxSymbol *h = handle, *s;
++
++  if (qrx_static_symbols && h != &qrx_self_marker)
++    for (s = qrx_static_symbols; s->module; s++)
++      if (strcmp (s->module, h->module) == 0 && s->symbol && strcmp (s->symbol, symbol_name) == 0)
++        return s->address;
++  g_module_set_error_unduped (g_strdup_printf ("symbol %s not found", symbol_name));
++  return NULL;
++}
++
++static gchar *
++_g_module_build_path (const gchar *directory,
++                      const gchar *module_name)
++{
++  if (directory && *directory)
++    {
++      if (strncmp (module_name, "lib", 3) == 0)
++        return g_strconcat (directory, "/", module_name, NULL);
++      else
++        return g_strconcat (directory, "/lib", module_name, "." G_MODULE_SUFFIX, NULL);
++    }
++  else if (strncmp (module_name, "lib", 3) == 0)
++    return g_strdup (module_name);
++  else
++    return g_strconcat ("lib", module_name, "." G_MODULE_SUFFIX, NULL);
++}
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmodule.c b/gmodule/gmodule.c
+--- a/gmodule/gmodule.c	2026-03-16 13:53:50.000000000 +0000
++++ b/gmodule/gmodule.c	2026-11-28 22:03:12.331363148 +0000
+@@ -249,6 +249,8 @@
+ #include "gmodule-win32.c"
+ #elif	(G_MODULE_IMPL == G_MODULE_IMPL_AR)
+ #include "gmodule-ar.c"
++#elif	(G_MODULE_IMPL == G_MODULE_IMPL_AROS)
++#include "gmodule-aros.c"
+ #else
+ #undef	SUPPORT_OR_RETURN
+ #define	SUPPORT_OR_RETURN(rv)	{ g_module_set_error ("dynamic modules are " \
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmoduleconf.h.in b/gmodule/gmoduleconf.h.in
+--- a/gmodule/gmoduleconf.h.in	2026-03-16 13:53:50.000000000 +0000
++++ b/gmodule/gmoduleconf.h.in	2026-11-28 22:03:12.331568801 +0000
+@@ -29,6 +29,7 @@
+ #define	G_MODULE_IMPL_DL	1
+ #define	G_MODULE_IMPL_WIN32	3
+ #define	G_MODULE_IMPL_AR	7
++#define	G_MODULE_IMPL_AROS	8
+ 
+ #define	G_MODULE_IMPL		@G_MODULE_IMPL@
+ #undef	G_MODULE_HAVE_DLERROR
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/meson.build b/gmodule/meson.build
+--- a/gmodule/meson.build	2026-03-16 13:53:50.000000000 +0000
++++ b/gmodule/meson.build	2026-11-28 22:03:12.331624996 +0000
+@@ -15,6 +15,9 @@
+ # dlopen() filepath must be of the form /path/libname.a(libname.so)
+ elif host_system == 'aix'
+   g_module_impl = 'G_MODULE_IMPL_AR'
++elif host_system == 'aros'
++  # modules are linked into the program (gmodule-aros.c)
++  g_module_impl = 'G_MODULE_IMPL_AROS'
+ elif have_dlopen_dlsym
+   g_module_impl = 'G_MODULE_IMPL_DL'
+ endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b/meson.build
+--- a/meson.build	2026-03-16 13:53:50.000000000 +0000
++++ b/meson.build	2026-11-28 22:03:12.331755274 +0000
+@@ -1792,8 +1792,14 @@
+   glibconfig_conf.set('g_dir_separator', '\\\\')
+   glibconfig_conf.set('g_searchpath_separator', ';')
+ else
+-  glibconfig_conf.set('g_pid_type', 'int')
+-  glibconfig_conf.set_quoted('g_pid_format', 'i')
++  if host_system == 'aros'
++    # AROS 64: pid_t is long
++    glibconfig_conf.set('g_pid_type', 'long')
++    glibconfig_conf.set_quoted('g_pid_format', 'li')
++  else
++    glibconfig_conf.set('g_pid_type', 'int')
++    glibconfig_conf.set_quoted('g_pid_format', 'i')
++  endif
+   glibconfig_conf.set_quoted('g_pollfd_format', '%d')
+   glibconfig_conf.set('g_dir_separator', '/')
+   glibconfig_conf.set('g_searchpath_separator', ':')
+@@ -2735,7 +2741,9 @@
+ subdir('gthread')
+ subdir('gmodule')
+ subdir('gio')
+-subdir('girepository')
++if host_system != 'aros'
++  subdir('girepository')
++endif
+ subdir('fuzzing')
+ if get_option('tests')
+   subdir('tests')

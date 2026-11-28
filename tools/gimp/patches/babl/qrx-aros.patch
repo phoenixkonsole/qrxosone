@@ -1,0 +1,13 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b/meson.build
+--- a/meson.build	2026-08-07 18:26:08.000000000 +0000
++++ b/meson.build	2026-11-28 22:04:27.723734730 +0000
+@@ -611,7 +611,8 @@
+ endif
+ subdir('bin')
+ 
+-if host_machine.system() != 'emscripten'
++# not on AROS: the library is static there, defcheck.py looks for a shared one
++if host_machine.system() not in ['emscripten', 'aros']
+   nm = find_program('nm', required: false)
+ 
+   # Verify .def files for Windows linking (and for macOS too when -Wl,-exported_symbols_list is used).

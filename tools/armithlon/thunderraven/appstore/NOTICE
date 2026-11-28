@@ -1,0 +1,14 @@
+ThunderRaven for AROS 153.8.0 (QRX OS One 64, m68k64 AROS), from the QRX App Store
+ThunderRaven for AROS (c) 2026 by Pascal Papara. Based on Thunderbird. https://qrx.rocks/
+
+ThunderRaven is built from the Thunderbird 153.8.0esr source release
+(https://archive.mozilla.org/pub/thunderbird/releases/153.8.0esr/source/) with the changes in
+tools/armithlon/spidermonkey/spidermonkey-153.8.0-aros.patch (Gecko, shared with ThunderCat) and
+tools/armithlon/thunderraven/thunderraven-153.8.0-aros.patch (Thunderbird's own part) of
+https://github.com/phoenixkonsole/qrxosone, built as described in tools/armithlon/thunderraven/README.md.
+It is not a product of MZLA Technologies or Mozilla and is not endorsed by them. Thunderbird and the
+Thunderbird logos are trademarks of the Mozilla Foundation.
+
+Licences: the program's code is under the Mozilla Public License 2.0 (https://mozilla.org/MPL/2.0/);
+the licences of all its parts are in about:license. Fonts/TrueType: Bitstream Vera (Bitstream Vera
+licence) and Open Sans (Apache License 2.0), as shipped with AROS.

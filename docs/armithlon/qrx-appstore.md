@@ -121,6 +121,22 @@ anhängen. Das frühere Firefox-Archiv (`appstore-firefox-153.8.0-1`) ist durch 
 
 Kein Mozilla-Produkt; „Firefox“ ist eine Marke der Mozilla Foundation.
 
+## ThunderRaven for AROS (geplant, QRX OS One 64)
+
+ThunderRaven for AROS © 2026 by Pascal Papara, based on Thunderbird: der Mail-Client für QRX OS One 64, aus dem
+Quelltext von Thunderbird 153.8.0esr mit ThunderCats Gecko-Patch und einem eigenen Patch nur für `comm/`
+(`tools/armithlon/thunderraven`). ID `thunderraven`, Rubrik Work, `arch` = `m68k64`. Das Icon ist in
+`QRXAppStore.c` (`icon_thunderraven.h`, das Rabenemblem auf nachtblauem Grund).
+
+Das Archiv `thunderraven-153.8.0-qrx64-1.tar.xz` (`tools/armithlon/thunderraven/package-appstore.sh`) enthält
+`thunderraven/`: Programm `ThunderRaven`, `omni.ja`, `Fonts/TrueType`, Startskript `Start` (optional eine
+mailto-Adresse), `logo.png`, AROS-PNG-Icons, `NOTICE`. Das Profil mit Konten und Mail liegt in `SYS:Home/ThunderRaven`
+und bleibt bei Update oder Entfernen erhalten.
+
+**Noch zu tun:** bauen, im Gast prüfen, Katalogzeile mit `add-to-catalog.sh` erzeugen, Release
+`appstore-thunderraven-153.8.0-1` mit genau dieser Datei anlegen. Bis dahin steht ThunderRaven nur als Kommentar
+im Katalog. Kein Produkt von Mozilla oder MZLA; „Thunderbird“ ist eine Marke der Mozilla Foundation.
+
 ## Tests (Stand 2026-11-24)
 
 Getestet auf der nativen x86-Engine (`qrx68100_full_run`) mit dem QRX-Systembaum, ein Testarchiv von 3 MB über einen gedrosselten lokalen Spiegel:
