@@ -17,11 +17,11 @@ grep -v '^#' "$HERE/sources.list" | while read -r pkg comp file; do
   got=$(sha256sum "$OUT/$file" | cut -d' ' -f1)
   # the .dsc of any revision lists the orig archive with its SHA-256
   ver=${file#${pkg}_}; ver=${ver%.orig.tar.*}
-  dsc=$(curl -sf "$base/" | grep -o "href=\"${pkg}_${ver}-[^\"]*\.dsc\"" | sed 's/href="//;s/"//' | sort -V | tail -1 || true)
+  case $file in *.deb) dsc=;; *) dsc=$(curl -sf "$base/" | grep -o "href=\"${pkg}_${ver}-[^\"]*\.dsc\"" | sed 's/href="//;s/"//' | sort -V | tail -1 || true);; esac
   if [ -n "$dsc" ]; then
     want=$(curl -sf "$base/$dsc" | awk '/^Checksums-Sha256:/{f=1;next} /^[A-Z]/{f=0} f' | grep " $file\$" | awk '{print $1}')
     [ "$want" = "$got" ] || { echo "MISMATCH against $dsc: $file" >&2; exit 1; }
-  else echo "note: no .dsc found for $file" >&2; fi
+  else echo "note: no .dsc for $file, only SHA256SUMS checks it" >&2; fi
   pinned=$(grep "  $file\$" "$SUMS" | cut -d' ' -f1 || true)
   if [ -z "$pinned" ]; then echo "$got  $file" >> "$SUMS"
   elif [ "$pinned" != "$got" ]; then echo "MISMATCH against SHA256SUMS: $file" >&2; exit 1; fi

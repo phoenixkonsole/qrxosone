@@ -9,7 +9,7 @@ set -Eeuo pipefail
 PACKAGES=(zlib bzip2 xz-utils libpng1.6 libjpeg-turbo tiff lcms2 libwebp expat freetype pcre2 libffi qrx-iconv qrx-intl qrx-posix
           glib2.0 libxml2 json-c fribidi harfbuzz fontconfig pixman cairo pango1.0 gdk-pixbuf libepoxy
           at-spi2-core libcroco librsvg json-glib babl gegl libmypaint mypaint-brushes exiv2 gexiv2
-          gtk+3.0 gimp)
+          fonts-dejavu gtk+3.0 gimp)
 force=0; [ "${1:-}" = -f ] && { force=1; shift; }
 [ $# -gt 0 ] && PACKAGES=("$@")
 mkdir -p "$GIMP_WORK/src" "$GIMP_WORK/build" "$GIMP_WORK/stamps" "$GIMP_STAGE/lib/pkgconfig"
@@ -97,7 +97,10 @@ for pkg in "${PACKAGES[@]}"; do
     S="$GIMP_TOOLS/qrx/${pkg#qrx-}"; [ -d "$S" ] || { echo "no source for $pkg"; exit 1; }
   else
     S="$GIMP_WORK/src/$pkg"; rm -rf "$S"; mkdir -p "$S"
-    tar -xf "$QRX_REPO/upstream/gimp/$file" -C "$S" --strip-components=1
+    case $file in
+      *.deb) (cd "$S" && ar x "$QRX_REPO/upstream/gimp/$file" && tar -xf data.tar.*);;   # a binary package (fonts)
+      *) tar -xf "$QRX_REPO/upstream/gimp/$file" -C "$S" --strip-components=1;;
+    esac
   fi
   if [ -d "$GIMP_TOOLS/patches/$pkg" ]; then
     for p in "$GIMP_TOOLS/patches/$pkg"/*.patch; do [ -f "$p" ] && { echo "patch $(basename "$p")"; patch -d "$S" -p1 -s < "$p"; }; done
