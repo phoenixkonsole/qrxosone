@@ -352,6 +352,13 @@ bool JitRuntime::generateVMWrapper(JSContext* cx, MacroAssembler& masm, VMFuncti
   for (uint32_t explicitArg = 0; explicitArg < f.explicitArgs; explicitArg++) {
     switch (f.argProperties(explicitArg)) {
       case VMFunctionData::WordByValue:
+        if (f.argIsSmallAggregate(explicitArg)) {
+          // A struct of 32 bits (GCThingIndex): C reads it at the slot's start, an int32 at +4.
+          // The JIT pushed it as a word, the value in the low half: copy it up as well.
+          ScratchRegisterScope scratch(masm);
+          masm.load32(Address(FramePointer, argDisp + 4), scratch);
+          masm.store32(scratch, Address(FramePointer, argDisp));
+        }
         if (f.argPassedInFloatReg(explicitArg)) {
           masm.passABIArg(MoveOperand(FramePointer, argDisp), ABIType::Float64);
         } else {

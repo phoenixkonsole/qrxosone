@@ -1935,6 +1935,39 @@
  #elif defined(JS_CODEGEN_RISCV64)
  #  include "jit/riscv64/SharedICRegisters-riscv64.h"
  #elif defined(JS_CODEGEN_WASM32)
+--- a/js/src/jit/VMFunctions.cpp
++++ b/js/src/jit/VMFunctions.cpp
+@@ -135,7 +135,14 @@
+ // register on platforms that have them, like x64.
+ template <class T>
+ struct TypeToPassInFloatReg {
++#ifdef JS_CODEGEN_M68K64
++  // m68k64 (QRX OS One 64): bit 1 marks a small aggregate (GCThingIndex). The C ABI reads it at its
++  // stack slot's start, an integer in the slot's high half (big endian); see Trampoline-m68k64.cpp.
++  static const uint32_t result =
++      (std::is_class_v<T> && sizeof(T) < sizeof(void*)) ? 2 : 0;
++#else
+   static const uint32_t result = 0;
++#endif
+ };
+ template <>
+ struct TypeToPassInFloatReg<double> {
+--- a/js/src/jit/VMFunctions.h
++++ b/js/src/jit/VMFunctions.h
+@@ -235,6 +235,13 @@
+   bool argPassedInFloatReg(uint32_t explicitArg) const {
+     return ((argumentPassedInFloatRegs >> explicitArg) & 1) == 1;
+   }
++
++#ifdef JS_CODEGEN_M68K64
++  // A struct smaller than a word passed by value (see TypeToPassInFloatReg).
++  bool argIsSmallAggregate(uint32_t explicitArg) const {
++    return ((argumentPassedInFloatRegs >> (2 * explicitArg + 1)) & 1) == 1;
++  }
++#endif
+ 
+ #if defined(DEBUG) || defined(JS_JITSPEW) || defined(JS_ION_PERF)
+   const char* name() const { return name_; }
 --- a/js/src/jit/moz.build
 +++ b/js/src/jit/moz.build
 @@ -216,6 +216,17 @@
