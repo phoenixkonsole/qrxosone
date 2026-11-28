@@ -75,7 +75,7 @@ def run():
             continue
         scriptdir = '/SYS/JS/jt/tests/' + os.path.dirname(t) + '/'
         cmd = (f'SYS:JS/{a.binary} {a.flags} {" ".join(h["flags"])} '
-               f'-e "const platform=\'aros\'" -e "const libdir=\'SYS:JS/jt/lib/\'" '
+               f'-e "const platform=\'aros\'" -e "const libdir=\'/SYS/JS/jt/lib/\'" '
                f'-e "const scriptdir=\'{scriptdir}\'" -f SYS:JS/jt/lib/prologue.js '
                f'--module-load-path=/SYS/JS/jt/modules -f SYS:JS/jt/tests/{t}')
         lines += [f'Echo "QJT begin {t}"', cmd, 'Echo "QJT end $RC"']
