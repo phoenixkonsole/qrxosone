@@ -729,7 +729,7 @@ void MacroAssemblerM68k64::computeEffectiveAddress(const BaseIndex& address, Reg
 void MacroAssemblerM68k64::checkStackAlignment() {
 #ifdef DEBUG
   Label ok;
-  testImm(Sz::Q, Rq(StackPointer), JitStackAlignment - 1);
+  testImm(Sz::Q, Rq(StackPointer), ABIStackAlignment - 1);
   j(Zero, &ok);
   breakpoint();
   bind(&ok);
