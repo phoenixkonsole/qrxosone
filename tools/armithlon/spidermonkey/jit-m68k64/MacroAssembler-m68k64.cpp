@@ -1292,6 +1292,9 @@ void MacroAssembler::callWithABIPost(uint32_t stackAdjust, ABIType result) {
     moveToDouble(d0, ReturnDoubleReg);
   } else if (result == ABIType::Float32) {
     moveToFloat32(d0, ReturnFloat32Reg);
+  } else if (result == ABIType::Int32) {
+    // the C ABI leaves D0's upper half undefined; 32-bit values are zero-extended here
+    movl(d0, d0);
   }
 
   freeStack(stackAdjust);

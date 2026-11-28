@@ -1803,7 +1803,16 @@
  #elif defined(JS_CODEGEN_WASM32)
 --- a/js/src/jit/MacroAssembler-inl.h
 +++ b/js/src/jit/MacroAssembler-inl.h
-@@ -37,6 +37,8 @@
+@@ -6,6 +6,8 @@
+ #define jit_MacroAssembler_inl_h
+ 
+ #include "jit/MacroAssembler.h"
++
++#include <type_traits>
+ 
+ #include "mozilla/FloatingPoint.h"
+ 
+@@ -37,6 +39,8 @@
  #  include "jit/mips64/MacroAssembler-mips64-inl.h"
  #elif defined(JS_CODEGEN_LOONG64)
  #  include "jit/loong64/MacroAssembler-loong64-inl.h"
@@ -1812,7 +1821,43 @@
  #elif defined(JS_CODEGEN_RISCV64)
  #  include "jit/riscv64/MacroAssembler-riscv64-inl.h"
  #elif defined(JS_CODEGEN_WASM32)
-@@ -476,7 +478,7 @@
+@@ -145,11 +149,35 @@
+   callWithABINoProfiler(fun.address, result, check);
+ }
+ 
++#ifdef JS_CODEGEN_M68K64
++// m68k64: the C ABI leaves the bits of D0 above a result narrower than 64 bits undefined (an
++// optimizing compiler returns a truncated 64-bit value as it is), while JIT code wants a 32-bit
++// value zero-extended (x64's rule; it indexes with whole registers). The C++ type says how wide.
++template <typename Sig>
++struct M68k64ResultOf;
++template <typename R, typename... Args>
++struct M68k64ResultOf<R (*)(Args...)> {
++  using Type = R;
++};
++#endif
++
+ template <typename Sig, Sig fun>
+ void MacroAssembler::callWithABI(ABIType result, CheckUnsafeCallWithABI check) {
+   ABIFunction<Sig, fun> abiFun;
+   AutoProfilerCallInstrumentation profiler(*this);
+   callWithABINoProfiler(abiFun.address(), result, check);
++#ifdef JS_CODEGEN_M68K64
++  using R = typename M68k64ResultOf<Sig>::Type;
++  if constexpr (std::is_integral_v<R> || std::is_enum_v<R>) {
++    if constexpr (sizeof(R) == 1) {
++      and32(Imm32(0xFF), ReturnReg);
++    } else if constexpr (sizeof(R) == 2) {
++      and32(Imm32(0xFFFF), ReturnReg);
++    } else if constexpr (sizeof(R) == 4) {
++      move32(ReturnReg, ReturnReg);
++    }
++  }
++#endif
+ }
+ 
+ void MacroAssembler::callWithABI(Register fun, ABIType result) {
+@@ -476,7 +504,7 @@
  
  void MacroAssembler::branchTestFunctionFlags(Register fun, uint32_t flags,
                                               Condition cond, Label* label) {
@@ -1821,7 +1866,7 @@
    branchTest32(cond, address, Imm32(flags), label);
  }
  
-@@ -492,7 +494,7 @@
+@@ -492,7 +520,7 @@
    constexpr int32_t expected =
        FunctionFlags::BASESCRIPT | FunctionFlags::CONSTRUCTOR;
  
@@ -1830,7 +1875,7 @@
    and32(Imm32(mask), scratch);
    branch32(Assembler::NotEqual, scratch, Imm32(expected), label);
  }
-@@ -542,7 +544,7 @@
+@@ -542,7 +570,7 @@
  }
  
  void MacroAssembler::loadFunctionArgCount(Register func, Register output) {
@@ -1839,7 +1884,7 @@
    rshift32(Imm32(JSFunction::ArgCountShift), output);
  }
  
-@@ -576,7 +578,7 @@
+@@ -576,7 +604,7 @@
                                          FunctionFlags::FunctionKind kind,
                                          Register fun, Register scratch,
                                          Label* label) {
