@@ -327,6 +327,10 @@ static inline Insn ext(Size to, Reg dn, bool fromByte = false) {
   if (to == Size::Q) pfx |= PFX_W;
   return assemble(pfx, uint16_t(op | (num(dn) & 7)), nullptr, nullptr, !isAddr(dn) && !(to == Size::Q && fromByte));
 }
+static inline Insn swapHalvesL(Reg dn) {  /* SWAP: the 16-bit halves of the low 32 bits; clears 63-32 */
+  using namespace detail;
+  return assemble(uint16_t(num(dn) >= 8 ? PFX_B : 0), uint16_t(0x4840 | (num(dn) & 7)), nullptr, nullptr, !isAddr(dn));
+}
 static inline Insn swapHalves(Reg dn) {   /* SWAP.Q under W: the 32-bit halves */
   using namespace detail;
   return assemble(uint16_t(PFX_W | (num(dn) >= 8 ? PFX_B : 0)), uint16_t(0x4840 | (num(dn) & 7)), nullptr, nullptr, !isAddr(dn));
@@ -372,6 +376,14 @@ static inline Insn divLong(bool isSigned, Size s, const Ea& src, Reg dq) {
   r.put(uint16_t((num(dq) & 7) << 12 | (isSigned ? 0x0800 : 0) | (num(dq) & 7)));
   for (unsigned k = 0; k < e.next; k++) r.put(e.ext[k]);
   r.ok = e.ok && !isAddr(dq) && num(dq) < 8 && src.kind != Ea::AReg && (s == Size::L || s == Size::Q);
+  return r;
+}
+/* DIVSL.L, DIVUL.L <ea>,Dr:Dq: the quotient to Dq and the remainder to Dr (64-bit under .Q) */
+static inline Insn divLongRem(bool isSigned, Size s, const Ea& src, Reg dq, Reg dr) {
+  Insn r = divLong(isSigned, s, src, dq);
+  unsigned at = r.w[0] >= 0xA000 && r.w[0] <= 0xA01F ? 2 : 1;   /* the extension word */
+  r.w[at] = uint16_t((r.w[at] & ~7u) | (num(dr) & 7));
+  r.ok = r.ok && !isAddr(dr) && num(dr) < 8 && dr != dq;
   return r;
 }
 

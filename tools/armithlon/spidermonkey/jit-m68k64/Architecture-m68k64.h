@@ -96,11 +96,12 @@ class Registers {
 
   static const SetType NonAllocatableMask =
       (1U << sp) | (1U << fp) | (1U << tls) |
-      (1U << d7) | (1U << d6) |     // the MacroAssembler's data scratch registers (D0-D7, which
-                                    // MUL.L and DIV.L can name, and no prefix word)
+      (1U << d5) |                  // ScratchReg (the shared code's)
+      (1U << d6) | (1U << d7) |     // the MacroAssembler's own (D0-D7, which MUL.L and DIV.L
+                                    // can name, and no prefix word)
       (1U << a15);                  // and its address scratch register
 
-  static const uint32_t Allocatable = 32 - 6;
+  static const uint32_t Allocatable = 32 - 7;
 
   static const SetType WrapperMask = VolatileMask;
 

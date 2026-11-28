@@ -1555,7 +1555,20 @@
    // No-op. Execution context is coherent with instruction cache.
 --- a/js/src/jit/JitOptions.cpp
 +++ b/js/src/jit/JitOptions.cpp
-@@ -312,7 +312,8 @@
+@@ -161,7 +161,12 @@
+   SET_DEFAULT(baselineJit, true);
+ 
+   // Whether the IonMonkey JIT is enabled.
++#ifdef JS_CODEGEN_M68K64
++  // The 68100EC64 backend has the Baseline tiers; Ion comes later (docs/armithlon/m68k64-jit.md)
++  SET_DEFAULT(ion, false);
++#else
+   SET_DEFAULT(ion, true);
++#endif
+ 
+   // Whether the IonMonkey and Baseline JITs are enabled for Trusted Principals.
+   // (Ignored if ion or baselineJit is set to true.)
+@@ -312,7 +317,8 @@
    // Whether the W^X policy is enforced to mark JIT code pages as either
    // writable or executable but never both at the same time. On Apple Silicon
    // this must always be false because we use pthread_jit_write_protect_np.
@@ -1609,7 +1622,15 @@
  #elif defined(JS_CODEGEN_MIPS64)
  #  include "jit/mips64/MacroAssembler-mips64.h"
  #elif defined(JS_CODEGEN_LOONG64)
-@@ -160,6 +162,11 @@
+@@ -141,6 +143,7 @@
+ #define DEFINED_ON_loong64
+ #define DEFINED_ON_riscv64
+ #define DEFINED_ON_wasm32
++#define DEFINED_ON_m68k64
+ #define DEFINED_ON_none
+ 
+ // Specialize for each architecture.
+@@ -160,6 +163,15 @@
  #elif defined(JS_CODEGEN_ARM64)
  #  undef DEFINED_ON_arm64
  #  define DEFINED_ON_arm64 define
@@ -1618,9 +1639,24 @@
 +// SIMD, which is LoongArch64's: its methods are those DEFINED_ON(loong64)
 +#  undef DEFINED_ON_loong64
 +#  define DEFINED_ON_loong64 define
++// and, by its own name, what a backend without a link register needs (x86's), never listed
++// together with loong64
++#  undef DEFINED_ON_m68k64
++#  define DEFINED_ON_m68k64 define
  #elif defined(JS_CODEGEN_MIPS64)
  #  undef DEFINED_ON_mips64
  #  define DEFINED_ON_mips64 define
+@@ -615,8 +627,8 @@
+   // Push the return address and make a call. On platforms where this function
+   // is not defined, push the link register (pushReturnAddress) at the entry
+   // point of the callee.
+-  void callAndPushReturnAddress(Register reg) DEFINED_ON(x86_shared);
+-  void callAndPushReturnAddress(Label* label) DEFINED_ON(x86_shared);
++  void callAndPushReturnAddress(Register reg) DEFINED_ON(x86_shared, m68k64);
++  void callAndPushReturnAddress(Label* label) DEFINED_ON(x86_shared, m68k64);
+ 
+   // These do not adjust framePushed().
+   void pushReturnAddress()
 --- a/js/src/jit/MoveEmitter.h
 +++ b/js/src/jit/MoveEmitter.h
 @@ -15,6 +15,8 @@

@@ -43,8 +43,8 @@ pointer and stays untouched.
 | Frame pointer | A6 (as the C code's frame pointer, so unwinding and QRX_BACKTRACE see JIT frames) |
 | JSReturnOperand (a boxed Value) | D0 |
 | Baseline frame / IC stub / IC tail call | A5, A4, A3 |
-| Scratch registers of the MacroAssembler | D7, A15 (and D6 for a second one): MUL.L and DIV.L name D0-D7 only |
-| Allocatable integer registers | D0 to D5, D8 to D15 (data); A0 to A5, A9 to A14 (pointers) |
+| Scratch registers | D5 (ScratchReg, for the shared code), D6 and D7 (the MacroAssembler's single operations), A15 (addresses it forms); all data ones below D8, as MUL.L and DIV.L name D0-D7 only |
+| Allocatable integer registers | D0 to D4, D8 to D15 (data); A0 to A5, A9 to A14 (pointers) |
 
 The data and address registers differ: arithmetic goes to D registers, addressing modes take A
 registers as bases and D or A as index. SpiderMonkey's register allocator knows one class of general
@@ -80,9 +80,11 @@ guest for that (stage 1 on, all of them with `--baseline-eager`).
 - **Doubles in integer registers:** `FMOVE.D Dn,FPm` and `FMOVE.D FPm,Dn` move a double's raw bits (an
   addition to the FPU, as Dn has 64 bits in long mode), so boxing and unboxing a double is one
   instruction.
-- **Calls into C++:** the m68k64 C ABI passes all arguments on the stack in 8-byte slots, right to left;
-  results in D0 (and D1), pointers in A0. `ABIArgGenerator` only assigns stack slots, which is simple.
-  Results of pointer type come back in A0 and are copied to D0 where SpiderMonkey wants a GPR result.
+- **Calls into C++:** the m68k64 C ABI passes all arguments on the stack in 8-byte slots, right to left,
+  32-bit values in the slot's high half (big endian: at +4). `ABIArgGenerator` only assigns stack slots.
+  The compiler returns a single 64-bit result in both D0 and A0 ("dual return",
+  `tools/armithlon/ec64-llvm`), so D0 is right for pointers and integers alike; doubles come back as
+  bits in D0 (soft float) and go to FP0 with `FMOVE.D D0,FP0`.
 - **Flags:** compare-and-branch maps directly (signed and unsigned conditions as on x86). `MOVE` sets
   flags; the prefix's N bit keeps them where a move must sit between a compare and its branch.
 - **Constants:** 64-bit immediates under the W prefix (`MOVE.Q #imm64`); pointers to GC things are

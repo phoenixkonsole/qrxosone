@@ -322,6 +322,21 @@ static void fpu()
     CHECK(c.fp[5] == double(-9007199254740993ll) && R(D(3)) == 3 && R(D(4)) == 0x10,
           "fmove.q %.17g, fmove to int64 by RZ %" PRId64 ", fpcr %" PRIx64, c.fp[5], int64_t(R(D(3))), R(D(4)));
   }
+  /* DIVSL.L with the remainder, and SWAP without W (clears the upper half) */
+  fresh(); { Asm a;
+    a.put(moveImm(uint64_t(-7), D(1)));                 /* -7 / 2: -3 rest -1 */
+    a.put(move(Size::L, Ea::reg(D(1)), Ea::reg(D(1))));  /* as an int32 */
+    a.put(moveImm(2, D(2)));
+    a.put(divLongRem(true, Size::L, Ea::reg(D(2)), D(1), D(3)));
+    a.put(moveImm(0x1122334455667788ull, D(9)));
+    a.put(swapHalvesL(D(9)));
+    a.put(moveImm(100, D(4)));
+    a.put(divLongRem(false, Size::Q, Ea::immediate(7), D(4), D(5)));
+    CHECK(!a.bad && run(a) == QEC64_STOPPED, "divsl swap assembled");
+    CHECK(R(D(1)) == 0xFFFFFFFDu && R(D(3)) == 0xFFFFFFFFu, "divsl.l -7/2: %" PRIx64 " rem %" PRIx64, R(D(1)), R(D(3)));
+    CHECK(R(D(9)) == 0x77885566u, "swap d9: %" PRIx64, R(D(9)));
+    CHECK(R(D(4)) == 14 && R(D(5)) == 2, "divul.q 100/7: %" PRIu64 " rem %" PRIu64, R(D(4)), R(D(5)));
+  }
   /* FMOVE.D with a data register (D9: the prefix): a double's raw bits in and out, as boxDouble does */
   fresh(); { Asm a;
     a.put(moveImm(0xC016000000000000ull, D(9)));       /* -5.5 */
