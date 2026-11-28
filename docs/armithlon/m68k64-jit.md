@@ -139,6 +139,38 @@ float registers, with FP7 as the scratch register.
 - AROS: the JIT's code memory is 64 MB from `posix_memalign` (no virtual memory to reserve 2 GB in), and
   W^X is off (no memory protection to switch).
 
+### First results (2026-11-28)
+
+The js shell (debug build, `obj-js-jit`) runs in QRX OS One 64 with the Baseline Interpreter and the
+Baseline JIT; Ion is off. A micro-benchmark (`bundle/System64/JS/bench.js`), interpreter
+(`--no-blinterp --no-baseline --no-ion`) against Baseline (`--no-ion`), on the emulator:
+
+| Test | Interpreter | Baseline Interpreter | Baseline JIT |
+| --- | --- | --- | --- |
+| loop (int32 arithmetic) | 18340 ms | 11680 ms | 740 ms |
+| calls | 31760 ms | 12880 ms | 2920 ms |
+| props | 14520 ms | 4920 ms | 200 ms |
+| double | 9400 ms | 4620 ms | 420 ms |
+| array (push, index) | 19240 ms | 6220 ms | 1520 ms |
+| string (concatenation) | 1800 ms | 1200 ms | 400 ms |
+| total | 95060 ms | 41520 ms | 6200 ms (15x) |
+
+Big-endian bugs in the shared code found on the way, each fixed for big endian only:
+
+- Bytecode operands are little endian (`BytecodeUtil.h`): the Baseline Interpreter's operand loads swap
+  them.
+- A 32-bit CacheIR stub field (`RawInt32`) sits in a word that JIT code reads with `load32` at its address
+  and C++ cut to 32 bits: on 64-bit big endian the value goes in both halves.
+- A function's flags and argument count are a Value in a fixed slot: their 32 bits are its second half
+  (`JSFunction::offsetOfFlagsAndArgCountPayload()`). Read at the slot's address, every scripted call
+  pushed thousands of `undefined` arguments.
+- The m68k64 C ABI reads a struct passed by value at its stack slot's start, an integer in the slot's
+  high half: the VM wrapper copies a 32-bit struct argument (`GCThingIndex`) into both halves.
+
+Assertion failures in the guest (`MOZ_ASSERT` in debug builds) wait on the console for an answer, so a
+failing test looks like a hang: `QRX_EC64_ENDREGS=1` (registers and stack of each core at the end) and
+the profiler's per-PC counts (`qrx_ec64_run --profile`) find them.
+
 ### Register and flag rules the MacroAssembler follows
 
 - Data and address registers: arithmetic, logic and shifts run on data registers. With an address
