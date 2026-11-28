@@ -1573,6 +1573,15 @@ static bool to_exception(ctx *x)
                 }
                 fputc('\n', stderr);
             }
+            /* the code around the pc: 512 bytes before, 64 after (JIT code is gone at the end) */
+            if (x->start_pc >= 512 && x->start_pc + 64 <= c->ram_size) {
+                for (uint64_t a = x->start_pc - 512; a < x->start_pc + 64; a += 16) {
+                    fprintf(stderr, "  code %016llx", (unsigned long long)a);
+                    for (unsigned b = 0; b < 16; b += 2)
+                        fprintf(stderr, " %02x%02x", c->ram[a + b], c->ram[a + b + 1]);
+                    fputc('\n', stderr);
+                }
+            }
             /* the stack: return addresses among its words name the callers (qrxbt.py reads the
              * lines as "QRXBT stack" words) */
             for (unsigned k = 0; k < 96; k++) {
