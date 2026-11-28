@@ -1913,6 +1913,18 @@
  
    // If the name was previously resolved, the name property may be shadowed.
    // If the function is an accessor with lazy name, AtomSlot contains the
+@@ -6021,8 +6021,9 @@
+                              shapeScratch, endScratch, spectreScratch, fail);
+ 
+   // The shapeElements register points to the matched shape (if found).
+-  // The corresponding offset is saved in the array as the next value.
+-  load32(Address(shapeElements, sizeof(Value)), offset);
++  // The corresponding offset is saved in the array as the next value (an Int32Value: its
++  // payload, which is not the first four bytes on a big-endian machine).
++  unboxInt32(Address(shapeElements, sizeof(Value)), offset);
+ }
+ 
+ void MacroAssembler::branchTestObjCompartment(Condition cond, Register obj,
 --- a/js/src/jit/MacroAssembler.h
 +++ b/js/src/jit/MacroAssembler.h
 @@ -17,6 +17,8 @@
