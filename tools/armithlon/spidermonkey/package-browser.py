@@ -38,6 +38,10 @@ pref("telemetry.fog.test.localhost_port", -1);
 // a built-in extension never finishes starting without an extension process, and shutdown waits for
 // it; after the default 60 s AsyncShutdown would crash the browser (and with it the guest)
 pref("toolkit.asyncshutdown.crash_timeout", 86400000);
+// the JIT (docs/armithlon/m68k64-jit.md): the m68k64 backend has the Baseline Interpreter and the
+// Baseline JIT; Ion is not there yet, and SpiderMonkey has no WebAssembly on big endian
+pref("javascript.options.ion", false);
+pref("javascript.options.wasm", false);
 pref("browser.shell.checkDefaultBrowser", false);
 pref("browser.startup.homepage_override.mstone", "ignore");
 pref("startup.homepage_welcome_url", "");

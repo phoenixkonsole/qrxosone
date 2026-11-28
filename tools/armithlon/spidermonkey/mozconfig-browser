@@ -2,7 +2,9 @@
 ac_add_options --enable-project=browser
 ac_add_options --target=m68k64-unknown-aros
 ac_add_options --enable-default-toolkit=cairo-aros
-ac_add_options --disable-jit
+# The JIT: SpiderMonkey's m68k64 backend (Baseline Interpreter and Baseline JIT; Ion is off), see
+# docs/armithlon/m68k64-jit.md. In the js shell 15 times the interpreter's speed.
+ac_add_options --enable-jit
 # Not the Portable Baseline Interpreter (--enable-portable-baseline-interp): measured on the 68100EC64
 # (ThunderCat, 2026-11-28) it was 1.7 times slower than the plain interpreter, 5800 ms against 3480 ms
 # for the same JS benchmark; property access 4100 against 2260 ms
