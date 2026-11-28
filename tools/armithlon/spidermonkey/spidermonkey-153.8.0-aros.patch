@@ -1643,6 +1643,15 @@
      case StubField::Type::RawPointer:
      case StubField::Type::ICScript:
      case StubField::Type::AllocSite:
+@@ -4600,7 +4608,7 @@
+   }
+ 
+   // Get the JSFunction flags and arg count.
+-  masm.load32(Address(obj, JSFunction::offsetOfFlagsAndArgCount()), scratch);
++  masm.load32(Address(obj, JSFunction::offsetOfFlagsAndArgCountPayload()), scratch);
+ 
+   // Functions with a SelfHostedLazyScript must be compiled with the slow-path
+   // before the function length is known. If the length was previously resolved,
 --- a/js/src/jit/CacheIRCompiler.h
 +++ b/js/src/jit/CacheIRCompiler.h
 @@ -1397,8 +1397,12 @@
@@ -1660,6 +1669,17 @@
    }
  
    int32_t getStubRawInt32(ICCacheIRStub* stub, uint32_t offset) const {
+--- a/js/src/jit/CodeGenerator.cpp
++++ b/js/src/jit/CodeGenerator.cpp
+@@ -10034,7 +10034,7 @@
+   Label bail;
+ 
+   // Get the JSFunction flags.
+-  masm.load32(Address(function, JSFunction::offsetOfFlagsAndArgCount()),
++  masm.load32(Address(function, JSFunction::offsetOfFlagsAndArgCountPayload()),
+               output);
+ 
+   // Functions with a SelfHostedLazyScript must be compiled with the slow-path
 --- a/js/src/jit/CodeGenerator.h
 +++ b/js/src/jit/CodeGenerator.h
 @@ -21,6 +21,8 @@
@@ -1782,6 +1802,62 @@
  #elif defined(JS_CODEGEN_RISCV64)
  #  include "jit/riscv64/MacroAssembler-riscv64-inl.h"
  #elif defined(JS_CODEGEN_WASM32)
+@@ -476,7 +478,7 @@
+ 
+ void MacroAssembler::branchTestFunctionFlags(Register fun, uint32_t flags,
+                                              Condition cond, Label* label) {
+-  Address address(fun, JSFunction::offsetOfFlagsAndArgCount());
++  Address address(fun, JSFunction::offsetOfFlagsAndArgCountPayload());
+   branchTest32(cond, address, Imm32(flags), label);
+ }
+ 
+@@ -492,7 +494,7 @@
+   constexpr int32_t expected =
+       FunctionFlags::BASESCRIPT | FunctionFlags::CONSTRUCTOR;
+ 
+-  load32(Address(fun, JSFunction::offsetOfFlagsAndArgCount()), scratch);
++  load32(Address(fun, JSFunction::offsetOfFlagsAndArgCountPayload()), scratch);
+   and32(Imm32(mask), scratch);
+   branch32(Assembler::NotEqual, scratch, Imm32(expected), label);
+ }
+@@ -542,7 +544,7 @@
+ }
+ 
+ void MacroAssembler::loadFunctionArgCount(Register func, Register output) {
+-  load32(Address(func, JSFunction::offsetOfFlagsAndArgCount()), output);
++  load32(Address(func, JSFunction::offsetOfFlagsAndArgCountPayload()), output);
+   rshift32(Imm32(JSFunction::ArgCountShift), output);
+ }
+ 
+@@ -576,7 +578,7 @@
+                                         FunctionFlags::FunctionKind kind,
+                                         Register fun, Register scratch,
+                                         Label* label) {
+-  Address address(fun, JSFunction::offsetOfFlagsAndArgCount());
++  Address address(fun, JSFunction::offsetOfFlagsAndArgCountPayload());
+   load32(address, scratch);
+   and32(Imm32(FunctionFlags::FUNCTION_KIND_MASK), scratch);
+   branch32(cond, scratch, Imm32(kind), label);
+--- a/js/src/jit/MacroAssembler.cpp
++++ b/js/src/jit/MacroAssembler.cpp
+@@ -2648,7 +2648,7 @@
+     static_assert(std::has_single_bit(uint32_t(FunctionFlags::CONSTRUCTOR)),
+                   "FunctionFlags::CONSTRUCTOR has only one bit set");
+ 
+-    load32(Address(obj, JSFunction::offsetOfFlagsAndArgCount()), output);
++    load32(Address(obj, JSFunction::offsetOfFlagsAndArgCountPayload()), output);
+     rshift32(Imm32(mozilla::FloorLog2(uint32_t(FunctionFlags::CONSTRUCTOR))),
+              output);
+     and32(Imm32(1), output);
+@@ -5885,7 +5885,7 @@
+   MOZ_ASSERT(func != output);
+ 
+   // Get the JSFunction flags.
+-  load32(Address(func, JSFunction::offsetOfFlagsAndArgCount()), output);
++  load32(Address(func, JSFunction::offsetOfFlagsAndArgCountPayload()), output);
+ 
+   // If the name was previously resolved, the name property may be shadowed.
+   // If the function is an accessor with lazy name, AtomSlot contains the
 --- a/js/src/jit/MacroAssembler.h
 +++ b/js/src/jit/MacroAssembler.h
 @@ -17,6 +17,8 @@
@@ -2063,6 +2139,24 @@
 +  MOZ_ASSERT(QRX_AROS_OR(std::mbsinit(&mb)),
               "multi-byte state is in its initial state when no conversion "
               "error occured");
+ 
+--- a/js/src/vm/JSFunction.h
++++ b/js/src/vm/JSFunction.h
+@@ -461,6 +461,15 @@
+   static constexpr size_t offsetOfFlagsAndArgCount() {
+     return getFixedSlotOffset(FlagsAndArgCountSlot);
+   }
++  // The 32-bit flags and argument count in that slot's Value: its payload, which is the slot's
++  // second half on a big-endian machine (m68k64).
++  static constexpr size_t offsetOfFlagsAndArgCountPayload() {
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++    return offsetOfFlagsAndArgCount() + 4;
++#else
++    return offsetOfFlagsAndArgCount();
++#endif
++  }
+   static size_t offsetOfEnvironment() { return offsetOfNativeOrEnv(); }
+   static size_t offsetOfAtom() { return getFixedSlotOffset(AtomSlot); }
  
 --- a/js/src/wasm/WasmAnyRef.h
 +++ b/js/src/wasm/WasmAnyRef.h
