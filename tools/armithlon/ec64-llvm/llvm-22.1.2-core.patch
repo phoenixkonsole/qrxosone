@@ -310,7 +310,15 @@
                                                                          Opts);
 --- a/clang/lib/Basic/Targets/M68k.h
 +++ b/clang/lib/Basic/Targets/M68k.h
-@@ -60,6 +60,46 @@
+@@ -37,6 +37,7 @@
+     CK_68060
+   } CPU = CK_Unknown;
+ 
++protected:
+   const TargetOptions &TargetOpts;
+ 
+ public:
+@@ -60,6 +61,49 @@
    std::pair<unsigned, unsigned> hardwareInterferenceSizes() const override {
      return std::make_pair(32, 32);
    }
@@ -353,6 +361,9 @@
 +    Builder.defineMacro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8");
 +    Builder.defineMacro("_LP64");
 +    Builder.defineMacro("__LP64__");
++    // QRX: -mhard-float, float and double in the FPU
++    if (TargetOpts.FeatureMap.lookup("hard-float"))
++      Builder.defineMacro("__m68k64_hard_float__");
 +  }
  };
  
@@ -425,6 +436,22 @@
      m68k::getM68kTargetFeatures(D, Triple, Args, Features);
      break;
    case llvm::Triple::msp430:
+--- a/clang/lib/Driver/ToolChains/Arch/M68k.cpp
++++ b/clang/lib/Driver/ToolChains/Arch/M68k.cpp
+@@ -89,7 +89,13 @@
+ void m68k::getM68kTargetFeatures(const Driver &D, const llvm::Triple &Triple,
+                                  const ArgList &Args,
+                                  std::vector<StringRef> &Features) {
++  // QRX: on m68k64 (the 68100EC64's long mode) -mhard-float has the backend use the FPU for
++  // float and double (feature hard-float). The default is soft float; the ABI is the same.
+   addFloatABIFeatures(Args, Features);
++  if (Triple.getArch() == llvm::Triple::m68k64)
++    if (Arg *A = Args.getLastArg(options::OPT_msoft_float, options::OPT_mhard_float))
++      Features.push_back(A->getOption().matches(options::OPT_mhard_float) ? "+hard-float"
++                                                                          : "-hard-float");
+ 
+   // Handle '-ffixed-<register>' flags
+   if (Args.hasArg(options::OPT_ffixed_a0))
 --- a/lld/ELF/Arch/M68k64.cpp
 +++ b/lld/ELF/Arch/M68k64.cpp
 @@ -0,0 +1,83 @@
