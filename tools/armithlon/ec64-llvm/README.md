@@ -32,6 +32,48 @@ CMake: soft float for `float` and `double` (the core has no FPU) and the 64- and
 
 This ABI is a starting point and will change with AROS 64-bit.
 
+## C++ runtime with localization
+
+`build-runtimes.sh` builds libc++ without localization, wide characters and `std::filesystem`.
+`build-runtimes-loc.sh` builds it with all three, into a prefix of its own:
+
+```sh
+tools/armithlon/ec64-llvm/build-runtimes-loc.sh <llvm build> <llvm-project src> <AROS Development> <work dir> <prefix>
+```
+
+The source tree needs the runtime parts of `llvm-22.1.2-core.patch` and llvm-project's `libc/`
+directory. The script applies `runtimes/libcxx-22.1.2-aros-locale.patch`:
+
+- `__locale_dir/support/aros.h`: the locale base API for AROS. Only the C locale exists. `"C"`,
+  `"POSIX"`, `""` and `"C.UTF-8"` name it, other names throw `std::runtime_error`.
+  `ctype<char>` uses libc++'s own table.
+- `__locale_dir/support/aros_wchar.h`, included by libc++'s `<wchar.h>` and `<wctype.h>`: `wctype_t` and
+  the wide-character functions that AROS's headers hide. `rust/compat/qrxwchar.c` implements them,
+  so programs link `-lqrxaroscompat`.
+- `std::filesystem::remove_all` without `openat`, and `bitset::count` without `_BitInt` on m68k64
+  (for a clang from before the `_BitInt` change).
+
+`runtimes/aros-include/sys/statvfs.h` maps `statvfs` to AROS's `statfs` for the build. It is not installed.
+
+Programs compile with `-nostdinc++ -isystem <prefix>/include/c++/v1` and link with `-L<prefix>/lib`.
+The driver adds `-lc++ -lc++abi -lunwind`. The `-L` given first wins over the LLVM build's `lib`.
+
+Tested in the guest with `tests/run-cxxloc.sh`: `std::cout`, `std::cerr`, string streams with integers
+and doubles, `std::locale::classic()`, `std::wstring` and wide streams, `std::regex` and `std::wregex`,
+`std::fstream`, and `std::filesystem` (`current_path`, `directory_iterator`, `file_size`,
+`create_directory`, `space`, `remove_all`, `filesystem_error`). libtiff 4.7.1's `libtiffxx` writes and
+reads a TIFF through string streams.
+
+Limits:
+- Doubles: streams format through AROS's `snprintf` and parse through its `strtod`. Both are exact to
+  about 15 digits only. `0.1 + 0.2` prints as `0.3` with `setprecision(17)`, and `std::hexfloat` prints
+  `0x0.0p0`. `std::to_chars` and `std::from_chars` are exact.
+- In the C locale, `wcrtomb` gives one byte for code points up to 255 (Latin-1), not UTF-8.
+- `std::filesystem` with AROS paths: `path("SYS:") / "C"` is `SYS:/C`, which AROS reads as the parent
+  of `SYS:`. Directory iteration over `SYS:` lists the entries, but `file_size` on them fails. With
+  `nixmain.o` (Unix paths, `/SYS/C`) everything works. `current_path()` is `QRXSYS:` or `/QRXSYS/`.
+- No `wctrans`/`towctrans`, `wscanf` family, `std::random_device`, or time zone database.
+
 ## Not there yet
 
 Registers D8 to D15 and A8 to A15 in the allocator, the disassembler, the privileged instructions in the
@@ -46,6 +88,8 @@ shared libraries in lld (no GOT and no PLT), DWARF relocations, C++.
 - `tests/run-rt-tests.sh` builds the builtins and runs `tests/rttests.c` the same way: `float` and
   `double` arithmetic, comparisons and conversions, and 128-bit multiply, divide and shifts. The results
   are bit patterns and must equal the Mac's IEEE results exactly.
+- `tests/run-cxxloc.sh` runs `tests/cxxloc.cpp` in the QRX OS One 64 guest against the runtime of
+  `build-runtimes-loc.sh`, once with AROS paths and once with `nixmain.o`.
 - `tests/kernel/run.sh` builds a small kernel with `llvm-mc`, `clang` and `ld.lld` and runs it on two
   cores. It covers user state tasks with their own stacks, preemption by the timer, a shared run queue
   under a spin lock, a signal to start the second core, system calls, and three faults that end only

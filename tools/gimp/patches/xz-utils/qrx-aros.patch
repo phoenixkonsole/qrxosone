@@ -1,0 +1,13 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-09-09 14:33:24.000000000 +0000
++++ b/CMakeLists.txt	2026-11-28 21:26:23.609566672 +0000
+@@ -1279,7 +1279,8 @@
+ # supported by these tuklib modules, problems with these tuklib modules
+ # are considered a hard error for now. This hopefully helps to catch bugs
+ # in the CMake versions of the tuklib checks.
+-if(NOT TUKLIB_CPUCORES_FOUND OR NOT TUKLIB_PHYSMEM_FOUND)
++# QRX OS One 64 (AROS): neither is detectable here, liblzma works without them
++if((NOT TUKLIB_CPUCORES_FOUND OR NOT TUKLIB_PHYSMEM_FOUND) AND NOT AROS)
+     # Use SEND_ERROR instead of FATAL_ERROR. If someone reports a bug,
+     # seeing the results of the remaining checks can be useful too.
+     message(SEND_ERROR

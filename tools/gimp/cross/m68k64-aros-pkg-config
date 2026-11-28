@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# pkg-config for the staging root: only our .pc files, paths with the staging root in front, static.
+. "$(dirname "$0")/../env.sh"
+export PKG_CONFIG_LIBDIR="$GIMP_STAGE/lib/pkgconfig:$GIMP_STAGE/share/pkgconfig"
+export PKG_CONFIG_SYSROOT_DIR="$GIMP_DESTDIR"
+unset PKG_CONFIG_PATH
+exec pkg-config --static "$@"

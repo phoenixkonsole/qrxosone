@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# The C/C++ compiler for QRX OS One 64: m68k64 clang with the AROS 64 SDK as sysroot, the staging
+# prefix and our POSIX overlay headers (qrx/include). Programs link nixmain.o (Unix paths: /SYS/...),
+# the C++ runtime and libqrxaroscompat (poll, pipes, sockets, spawn).
+# AROS has no shared libraries: "-shared" (meson's shared_module, e.g. GEGL operations, babl
+# extensions) makes a relocatable object with ld -r instead; tools/gimp/qrx/staticmod turns those
+# into modules that are linked into the program (see README).
+. "$(dirname "$0")/../env.sh"
+drv=clang; case "$(basename "$0")" in *++) drv=clang++;; esac
+args=(); shared=0; link=1; out=; objs=()
+for a in "$@"; do
+  case "$a" in
+    -c|-S|-E|-M|-MM) link=0;;
+    -shared) shared=1; continue;;
+    -fPIC|-fpic|-fPIE|-fpie|-pie|-rdynamic|-Wl,--export-dynamic|-Wl,-export-dynamic|-pthread) continue;;
+    -Wl,--as-needed|-Wl,--no-as-needed|-Wl,--no-undefined|-Wl,-z,*|-Wl,-soname,*|-Wl,--version-script*|-Wl,-Bsymbolic*|-Wl,-rpath*|-Wl,--enable-new-dtags|-Wl,-O1|-Wl,--start-group|-Wl,--end-group|-Wl,--gc-sections) continue;;
+    -ldl|-lrt|-lpthread) [ "$a" = -lpthread ] && args+=(-lpthread); continue;;
+  esac
+  args+=("$a")
+done
+CF=(--target=m68k64-unknown-aros --sysroot="$QRX_SDK" -isystem "$GIMP_TOOLS/qrx/include"
+    -D__QRX_AROS64__ -D_GNU_SOURCE -fno-common
+    -Wno-error=int-conversion -Wno-error=incompatible-pointer-types)
+[ "$drv" = clang++ ] && CF+=(-nostdinc++ -isystem "$QRX_CXXRT/include/c++/v1")
+if [ $shared = 1 ]; then
+  # module: collect the object files and archives of the command line into one relocatable object
+  o=; skip=0; ins=()
+  for a in "${args[@]}"; do
+    if [ $skip = 1 ]; then o=$a; skip=0; continue; fi
+    case "$a" in -o) skip=1;; *.o|*.obj|*.a) ins+=("$a");; esac
+  done
+  exec "$QRX_LLVM/bin/ld.lld" -r -o "$o" --whole-archive "${ins[@]}"
+fi
+if [ $link = 1 ]; then
+  LF=(-L"$GIMP_STAGE/lib" -L"$QRX_CXXRT/lib" -L"$QRX_LLVM/lib")
+  # nixmain.o only once per program, and not for configure's link tests that bring their own
+  exec "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" \
+       ${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lpthread
+fi
+exec "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}"
