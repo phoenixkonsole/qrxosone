@@ -1,4 +1,4 @@
-# pkg  component  orig-archive  (from archive.ubuntu.com/ubuntu/pool/<component>/<prefix>/<pkg>/)
+# pkg  component  archive  [pool directory, when not pkg]  (from archive.ubuntu.com/ubuntu/pool/<component>/<prefix>/<pool>/)
 # The fetch script checks every archive against the Checksums-Sha256 of its .dsc and against
 # upstream/gimp/SHA256SUMS, which pins what was fetched first.
 libffi          main     libffi_3.8.0.orig.tar.gz
@@ -38,3 +38,4 @@ gexiv2          main     gexiv2_0.14.6.orig.tar.xz
 gimp            universe gimp_3.2.8.orig.tar.xz
 fonts-dejavu    main     fonts-dejavu-core_2.37-9_all.deb
 libarchive      main     libarchive_3.8.11.orig.tar.xz
+gimp-data       universe gimp-data_3.2.8-1build1_all.deb gimp

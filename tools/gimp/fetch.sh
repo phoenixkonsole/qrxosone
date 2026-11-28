@@ -7,10 +7,11 @@ HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../.." && pwd)"
 OUT="${1:-$REPO/upstream/gimp}"; SUMS="$REPO/upstream/gimp/SHA256SUMS"
 MIRROR="${UBUNTU_MIRROR:-http://archive.ubuntu.com/ubuntu}"
 mkdir -p "$OUT"; touch "$SUMS"
-grep -v '^#' "$HERE/sources.list" | while read -r pkg comp file; do
+grep -v '^#' "$HERE/sources.list" | while read -r pkg comp file pool; do
   [ -n "$pkg" ] || continue
-  case $pkg in lib*) pre=${pkg:0:4};; *) pre=${pkg:0:1};; esac
-  base="$MIRROR/pool/$comp/$pre/$pkg"
+  pool=${pool:-$pkg}    # 4th column: the source package's pool directory, when it differs
+  case $pool in lib*) pre=${pool:0:4};; *) pre=${pool:0:1};; esac
+  base="$MIRROR/pool/$comp/$pre/$pool"
   if [ ! -f "$OUT/$file" ]; then
     echo "fetch $file"; curl -sfL -o "$OUT/$file.part" "$base/$file"; mv "$OUT/$file.part" "$OUT/$file"
   fi
