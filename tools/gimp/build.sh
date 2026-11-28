@@ -6,10 +6,10 @@
 #   build.sh [-f] [PKG...]
 set -Eeuo pipefail
 . "$(dirname "$0")/env.sh"
-PACKAGES=(zlib bzip2 xz-utils libpng1.6 libjpeg-turbo tiff lcms2 libwebp expat freetype pcre2 libffi qrx-iconv qrx-intl qrx-posix
+PACKAGES=(zlib bzip2 xz-utils libpng1.6 libjpeg-turbo tiff lcms2 libwebp expat freetype pcre2 libffi qrx-iconv qrx-intl qrx-posix qrx-hostfp
           glib2.0 libxml2 json-c fribidi harfbuzz fontconfig pixman cairo pango1.0 gdk-pixbuf libepoxy
           at-spi2-core libcroco librsvg json-glib babl gegl libmypaint mypaint-brushes exiv2 gexiv2
-          fonts-dejavu gtk+3.0 gimp)
+          fonts-dejavu gtk+3.0 libarchive qrx-appstream-lite gimp)
 force=0; [ "${1:-}" = -f ] && { force=1; shift; }
 [ $# -gt 0 ] && PACKAGES=("$@")
 mkdir -p "$GIMP_WORK/src" "$GIMP_WORK/build" "$GIMP_WORK/stamps" "$GIMP_STAGE/lib/pkgconfig"
@@ -63,7 +63,8 @@ set(BUILD_SHARED_LIBS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE OFF)
 EOM
 export MESON_CROSS CMAKE_TC
-export PKG_CONFIG="$GIMP_TOOLS/cross/m68k64-aros-pkg-config"
+# (no PKG_CONFIG in the environment: meson would use it for the build machine's tools too)
+CROSS_PKG_CONFIG="$GIMP_TOOLS/cross/m68k64-aros-pkg-config"
 
 # helpers for pkgs/*.sh
 meson_build() {   # meson_build [options...]
@@ -73,7 +74,8 @@ meson_build() {   # meson_build [options...]
 }
 cmake_build() {   # cmake_build [options...]
   rm -rf "$B"; cmake -S "${CMAKE_SRC:-$S}" -B "$B" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TC" \
-     -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX="$GIMP_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib "$@"
+     -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX="$GIMP_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+     -DPKG_CONFIG_EXECUTABLE="$CROSS_PKG_CONFIG" "$@"
   ninja -C "$B"; DESTDIR="$GIMP_DESTDIR" ninja -C "$B" install
 }
 auto_build() {    # auto_build [configure options...]

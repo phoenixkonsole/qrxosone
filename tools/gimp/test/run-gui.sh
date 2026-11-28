@@ -5,6 +5,7 @@
 # The staging root's runtime files ($GIMP_DESTDIR/APPS: fonts, data, ...) are on the disk as
 # APPS:. QRX_EC64_RUN: the machine (default /opt/qrx-os-one/engine-build/qrx_ec64_run).
 # QRX_CORES (2), QRX_RAM (2048 MB), QRX_LOG (the console output, default OUT.log).
+# QRX_PRE: shell lines before the program (e.g. "Set FC_DEBUG 1").
 set -Eeuo pipefail
 . "$(dirname "$0")/../env.sh"
 PROG=${1:?usage: run-gui.sh PROGRAM SECONDS OUT.ppm [ARGS...]}; SECS=${2:?}; OUT=${3:?}; shift 3
@@ -38,6 +39,7 @@ Assign >NIL: T: SYS:T
 Assign >NIL: APPS: SYS:APPS
 Mount >NIL: DEVS:DOSDrivers/PIPE
 Stack 1000000
+${QRX_PRE:-}
 C:T$ARGS
 Echo "T ended"
 EOS

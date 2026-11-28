@@ -1,2 +1,2 @@
 # brush data only
-auto_build PKG_CONFIG="$PKG_CONFIG"
+auto_build PKG_CONFIG="$CROSS_PKG_CONFIG"
