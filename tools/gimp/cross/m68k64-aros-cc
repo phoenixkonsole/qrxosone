@@ -22,7 +22,7 @@ for a in "$@"; do
   args+=("$a")
 done
 CF=(--target=m68k64-unknown-aros --sysroot="$QRX_SDK" -isystem "$GIMP_TOOLS/qrx/include"
-    -D__QRX_AROS64__ -D_GNU_SOURCE -fno-common
+    -D__QRX_AROS64__ -D_GNU_SOURCE -DBSDSOCKET_NOLIBDEFINES -fno-common
     -Wno-error=int-conversion -Wno-error=incompatible-pointer-types)
 [ "$drv" = clang++ ] && CF+=(-nostdinc++ -isystem "$QRX_CXXRT/include/c++/v1")
 if [ $shared = 1 ]; then
@@ -38,7 +38,10 @@ fi
 if [ $link = 1 ]; then
   LF=(-L"$GIMP_STAGE/lib" -L"$QRX_CXXRT/lib" -L"$QRX_LLVM/lib")
   # nixmain.o only once per program, and not for configure's link tests that bring their own
-  LIBS=(${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lpthread)
+  # float and double operations through the host ($AFnn) instead of compiler-rt's soft float,
+  # unless QRX_HOSTFP=0; the object's definitions win over the builtins library
+  HFP=(); [ "${QRX_HOSTFP:-1}" = 1 ] && [ -f "$GIMP_STAGE/lib/qrx-hostfp.o" ] && HFP=("$GIMP_STAGE/lib/qrx-hostfp.o")
+  LIBS=("${HFP[@]}" ${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lpthread)
   log=$(mktemp); trap 'rm -f "$log" "${weak:-}" "${weak%.o}.s"' EXIT
   if "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" "${LIBS[@]}" 2>"$log"; then
     cat "$log" >&2; exit 0

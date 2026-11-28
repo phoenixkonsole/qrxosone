@@ -37,3 +37,4 @@ exiv2           main     exiv2_0.28.9+dfsg.orig.tar.xz
 gexiv2          main     gexiv2_0.14.6.orig.tar.xz
 gimp            universe gimp_3.2.8.orig.tar.xz
 fonts-dejavu    main     fonts-dejavu-core_2.37-9_all.deb
+libarchive      main     libarchive_3.8.11.orig.tar.xz

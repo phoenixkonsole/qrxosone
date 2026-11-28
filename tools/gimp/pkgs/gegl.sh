@@ -11,3 +11,4 @@ meson_build -Ddocs=false -Dgtk-doc=false -Dgi-docgen=disabled -Dworkshop=false -
   -Dlibv4l=disabled -Dlibv4l2=disabled -Dlua=disabled -Dmrg=disabled -Dmaxflow=disabled -Dopenexr=disabled \
   -Dopenmp=disabled -Dcairo=enabled -Dpango=enabled -Dpangocairo=enabled -Dpoppler=disabled -Dpygobject=disabled \
   -Dsdl1=disabled -Dsdl2=disabled -Dsdl3=disabled -Dumfpack=disabled -Dwebp=enabled
+mkdir -p "$GIMP_STAGE/include/CL" && cp "$S"/gegl/opencl/CL/*.h "$GIMP_STAGE/include/CL/"   # GEGL's opencl.h includes <CL/cl.h>

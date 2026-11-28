@@ -55,8 +55,9 @@ mk() {
       [ "${PIPESTATUS[0]}" = 0 ] && { rm -f "$out"; return; }
     fi
     # .../gen/<module>/include/proto/<name>.h: No such file or directory, or the bare path
-    # .../include/proto/<name> just before an Error 20
-    { grep -oE '/[^ .]*/include/proto/[A-Za-z0-9_]+(\.h: No such file)?' "$out" || true; } | sed 's|/proto/[^/]*$||' | sort -u |
+    # .../include/proto/<name> just before an Error 20 (path components may hold dots, as in
+    # gen/workbench/c/shellcommands.kernel; the progress dots before the path do not start with /)
+    { grep -oE '(/[A-Za-z0-9_.+-]+)+/include/proto/[A-Za-z0-9_]+(\.h: No such file)?' "$out" || true; } | sed 's|/proto/[^/]*$||' | sort -u |
       while read -r d; do mkdir -p "$d/proto" "$d/clib" "$d/defines" "$d/inline"; done
     rm -f "$out"
   done

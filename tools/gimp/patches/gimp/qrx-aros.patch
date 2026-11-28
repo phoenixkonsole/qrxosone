@@ -1,0 +1,236 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b/meson.build
+--- a/meson.build	2026-11-02 18:02:54.000000000 +0000
++++ b/meson.build	2026-11-28 22:57:18.565705025 +0000
+@@ -490,7 +490,8 @@
+ # minimum requirement.
+ add_project_arguments('-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_76', language: 'c')
+ 
+-gi                = dependency('gobject-introspection-1.0')
++# QRX OS One 64 (AROS): no GObject Introspection; Script-Fu takes its constants from GType
++gi                = dependency('gobject-introspection-1.0', required: host_machine.system() != 'aros')
+ 
+ gobject           = dependency('gobject-2.0',        version: '>='+glib_minver)
+ gmodule           = dependency('gmodule-no-export-2.0')
+@@ -580,7 +581,8 @@
+   pangoft2     = dependency('pangoft2',    version: '>='+pango_minver)
+ endif
+ 
+-if cc.run('''
++# QRX OS One 64: a cross build cannot run the test; Pango there has no libthai either way
++if meson.can_run_host_binaries() and cc.run('''
+   #include <pango/pango.h>
+   #include <string.h>
+   #include <stdlib.h>
+@@ -1062,9 +1064,10 @@
+ 
+ poppler_minver = '0.69.0'
+ poppler_data_minver = '0.4.9'
++# QRX OS One 64 (AROS): no poppler (PDF import); the PDF loader is left out there
+ poppler = [
+-  dependency('poppler-glib', version: '>='+poppler_minver),
+-  dependency('poppler-data', version: '>='+poppler_data_minver),
++  dependency('poppler-glib', version: '>='+poppler_minver, required: host_machine.system() != 'aros'),
++  dependency('poppler-data', version: '>='+poppler_data_minver, required: host_machine.system() != 'aros'),
+ ]
+ 
+ cairopdf_minver = '1.12.2'
+@@ -2105,11 +2108,18 @@
+   native_gimp_exe = find_program([gimpconsole_exe_name, gimpmain_exe_name],
+                                  native: true, required: false)
+ 
+-  if not native_gimp_exe.found()
++  if not native_gimp_exe.found() and host_machine.system() == 'aros'
++    # QRX OS One 64: the images GIMP renders with itself (logos, splash) come from the
++    # architecture-independent gimp-data package instead (tools/gimp/pkgs/gimp.sh)
++    warning('No native GIMP: the in-build images are not rendered')
++    no_in_build_gimp = true
++  elif not native_gimp_exe.found()
+     error('When cross-compiling, the build requires either an exe_wrapper or a native GIMP installed (@0@ or @1@).'.format(gimpconsole_exe_name, gimpmain_exe_name))
+   endif
+ 
+-  gimp_run_env.set('GIMP_SELF_IN_BUILD', native_gimp_exe.full_path())
++  if native_gimp_exe.found()
++    gimp_run_env.set('GIMP_SELF_IN_BUILD', native_gimp_exe.full_path())
++  endif
+   # This native GIMP is not the one we just (cross-)built: it can't load
+   # plug-ins requested through $GIMP_TESTING_PLUG_INS (see in-build-gimp.py),
+   # so ignore that variable and let it use its own bundled plug-ins. See: #16758
+@@ -2118,6 +2128,9 @@
+ endif
+ 
+ gimp_exe = find_program('tools'/'in-build-gimp.py')
++if get_variable('no_in_build_gimp', false)
++  gimp_exe = disabler()
++endif
+ 
+ ################################################################################
+ # Subdirs: part 2
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/common/meson.build b/plug-ins/common/meson.build
+--- a/plug-ins/common/meson.build	2026-11-02 18:02:54.000000000 +0000
++++ b/plug-ins/common/meson.build	2026-11-28 22:56:48.861345642 +0000
+@@ -36,9 +36,6 @@
+   { 'name': 'file-paa', },
+   { 'name': 'file-pat', },
+   { 'name': 'file-pcx', },
+-  { 'name': 'file-pdf-load',
+-    'deps': [ poppler ],
+-  },
+   { 'name': 'file-pix', },
+   { 'name': 'file-png',
+     'deps': [ libpng, lcms ],
+@@ -122,6 +119,12 @@
+   }
+ endif
+ 
++if poppler[0].found()
++  common_plugins_list += { 'name': 'file-pdf-load',
++    'deps': [ poppler ],
++  }
++endif
++
+ if cairopdf.found()
+   common_plugins_list += { 'name': 'file-pdf-export',
+     'deps': [ poppler, cairopdf ],
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c
+--- a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-02 18:02:54.000000000 +0000
++++ b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-28 22:56:48.861757343 +0000
+@@ -24,7 +24,14 @@
+ 
+ #include <glib/gstdio.h>
+ 
++#ifndef __AROS__
+ #include <girepository.h>
++#else
++/* QRX OS One 64: no GObject Introspection (no typelibs when cross-compiling, no ffi closures).
++ * The enum constants come from the registered GObject enum and flags types instead, which have
++ * the same value names (c:identifier) the typelibs carry. */
++typedef void GIRepository;
++#endif
+ 
+ #include <gtk/gtk.h>
+ 
+@@ -230,8 +237,10 @@
+                  gboolean  register_scripts)
+ {
+   GIRepository *repo;
++#ifndef __AROS__
+   GITypelib    *typelib;
+   GError       *error = NULL;
++#endif
+ 
+   /* init the interpreter */
+   if (! scheme_init (&sc))
+@@ -248,6 +257,9 @@
+   init_ftx (&sc);
+   script_fu_regex_init (&sc);
+ 
++#ifdef __AROS__
++  repo = NULL;
++#else
+   /* Fetch the typelib */
+   repo = g_irepository_get_default ();
+   typelib = g_irepository_require (repo, "Gimp", NULL, 0, &error);
+@@ -264,6 +276,7 @@
+       g_clear_error (&error);
+       return;
+     }
++#endif
+ 
+   /* register in the interpreter the gimp functions and types. */
+   ts_init_constants (&sc, repo);
+@@ -442,6 +455,87 @@
+   ts_define_constant_string (sc, "SEARCHPATH-SEPARATOR", G_SEARCHPATH_SEPARATOR_S);
+ }
+ 
++#ifdef __AROS__
++/* defines a Scheme constant for each value of the registered enum and flags types whose type
++ * name starts with prefix ("Gimp", "Gegl"), named as ts_init_enum below names them */
++static void
++ts_define_type_values (scheme     *sc,
++                       GType       parent,
++                       const char *prefix,
++                       const char *strip)
++{
++  guint  n, i, j;
++  GType *types = g_type_children (parent, &n);
++
++  for (i = 0; i < n; i++)
++    {
++      gpointer klass;
++      guint    n_values;
++
++      if (! g_str_has_prefix (g_type_name (types[i]), prefix))
++        continue;
++      klass = g_type_class_ref (types[i]);
++      n_values = parent == G_TYPE_ENUM ? G_ENUM_CLASS (klass)->n_values : G_FLAGS_CLASS (klass)->n_values;
++      for (j = 0; j < n_values; j++)
++        {
++          const char *c_identifier;
++          gint        int_value;
++          gchar      *scheme_name;
++          pointer     symbol;
++
++          if (parent == G_TYPE_ENUM)
++            {
++              c_identifier = G_ENUM_CLASS (klass)->values[j].value_name;
++              int_value    = G_ENUM_CLASS (klass)->values[j].value;
++            }
++          else
++            {
++              c_identifier = G_FLAGS_CLASS (klass)->values[j].value_name;
++              int_value    = (gint) G_FLAGS_CLASS (klass)->values[j].value;
++            }
++          if (strip && g_str_has_prefix (c_identifier, strip))
++            c_identifier += strlen (strip);
++          scheme_name = g_strdelimit (g_strdup (c_identifier), "_", '-');
++          symbol = sc->vptr->mk_symbol (sc, scheme_name);
++          sc->vptr->scheme_define (sc, sc->global_env, symbol, sc->vptr->mk_integer (sc, int_value));
++          sc->vptr->setimmutable (symbol);
++          g_free (scheme_name);
++        }
++      g_type_class_unref (klass);
++    }
++  g_free (types);
++}
++
++static void
++ts_init_enums (scheme       *sc,
++               GIRepository *repo,
++               const char   *namespace)
++{
++  if (g_strcmp0 (namespace, "Gimp") == 0)
++    {
++      /* registers every libgimp enum type */
++      gimp_enums_init ();
++      ts_define_type_values (sc, G_TYPE_ENUM, "Gimp", "GIMP_");
++      ts_define_type_values (sc, G_TYPE_FLAGS, "Gimp", "GIMP_");
++    }
++  else if (g_strcmp0 (namespace, "Gegl") == 0)
++    {
++      /* the GEGL enums of gegl-enums.h, registered first */
++      g_type_class_unref (g_type_class_ref (gegl_abyss_policy_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_access_mode_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_babl_variant_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_cache_policy_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_distance_metric_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_dither_method_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_orientation_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_rectangle_alignment_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_sampler_type_get_type ()));
++      ts_define_type_values (sc, G_TYPE_ENUM, "Gegl", NULL);
++      ts_define_type_values (sc, G_TYPE_FLAGS, "Gegl", NULL);
++    }
++  /* "GimpUi": its types start with "Gimp" too and came with the "Gimp" call */
++}
++#else
+ static void
+ ts_init_enum (scheme     *sc,
+               GIEnumInfo *info,
+@@ -522,6 +616,7 @@
+       g_base_info_unref (info);
+     }
+ }
++#endif
+ 
+ /* Define a symbol into interpreter state,
+  * bound to a foreign function, language C, defined here in ScriptFu source.
