@@ -96,6 +96,15 @@ Gemessen ist davon noch nichts, siehe „Stand“.
 | Thunderbird-Patch und Branding | Greifen (`fetch.sh`) |
 | Logo-Werkzeug | ThunderCats Ausgabe byte-gleich, ThunderRaven-Logo in allen Größen |
 | App Store mit ThunderRaven-Icon | Kompiliert mit dem m68k64-clang |
+| `configure-mail.sh` (vorgebaute Toolchain vom 24.11., Rust-`std` für AROS neu gebaut) | **Läuft durch**, Build-Backend für alle Verzeichnisse inklusive `comm/` erzeugt. `MOZ_APP_NAME` = `thunderraven`, Basisname und Profil `ThunderRaven`, Hersteller `QRX`, Branding `comm/mail/branding/thunderraven`, Toolkit `aros`, Ziel `m68k64`/`AROS`; `thunderraven` linkt `libxul` direkt (`-nix`, `--force-group-allocation`), `nsUserInfoUnix.cpp` ist im Bau, RNP nicht |
+
+Beim Einrichten gefunden: `collect-aros` sucht `ld.lld` im Verzeichnis des Compiler-Wrappers
+(`aros64/tc/bin`); dort muss also neben `clang` und `clang++` auch `ld.lld` liegen, sonst scheitert jeder Link-Test von configure.
+Das vorgebaute LLVM hat kein `libclang` („libclang for bindgen... not found“): bindgen braucht das LLVM von `../ec64-llvm/build.sh`.
+
+Für den eigentlichen Bau fehlen noch, in dieser Reihenfolge: LLVM mit `libclang` auf dem Stand des Branches, AROS 64 mit dem
+aktuellen `aros-5b5fd4c-qrx-m68k64.patch` (die Header des vorgebauten SDK sind älter als ThunderCat), libc++ mit Lokalisierung
+(`build-runtimes-loc.sh`), dann `make-mail.sh`.
 
 **Noch nicht erreicht:** ein vollständiger Bau, ein Lauf im Gast und damit ein Archiv mit SHA-256 für den Katalog.
 Der Katalog enthält ThunderRaven deshalb erst als Kommentar.
