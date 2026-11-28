@@ -1622,6 +1622,21 @@ static bool to_exception(ctx *x)
         }
         return take_exception(x, 2, x->start_pc, true, c->fault_addr);
     case QEC64_UNIMPLEMENTED:
+    case QEC64_PRIVILEGE:
+    case QEC64_DIVIDE_ZERO:
+    case QEC64_CHK:
+        if (getenv("QRX_EC64_FAULTLOG") && !c->supervisor) {   /* a user program's illegal instruction */
+            fprintf(stderr, "[EC64] exception %d at pc %016llx, op %04x pfx %x, code", (int)st,
+                    (unsigned long long)x->start_pc, x->op, x->pfx);
+            for (uint64_t a = x->start_pc; a < x->start_pc + 16 && a + 2 <= c->ram_size; a += 2)
+                fprintf(stderr, " %02x%02x", c->ram[a], c->ram[a + 1]);
+            fputc('\n', stderr);
+        }
+        break;
+    default: break;
+    }
+    switch (st) {
+    case QEC64_UNIMPLEMENTED:
         return take_exception(x, (x->op >> 12) == 0xA ? 10 : (x->op >> 12) == 0xF ? 11 : 4, x->start_pc, false, 0);
     case QEC64_DIVIDE_ZERO: return take_exception(x, 5, pc_here, false, 0);
     case QEC64_CHK: return take_exception(x, 6, pc_here, false, 0);
