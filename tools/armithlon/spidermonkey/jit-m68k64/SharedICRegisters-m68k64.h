@@ -12,10 +12,10 @@
 namespace js {
 namespace jit {
 
-// R0 is JSReturnOperand, as on x64.
-static constexpr ValueOperand R0(d0);
-static constexpr ValueOperand R1(d1);
-static constexpr ValueOperand R2(d2);
+// R0 is JSReturnOperand and R2 ReturnReg, as on x64.
+static constexpr ValueOperand R0(d1);
+static constexpr ValueOperand R1(d2);
+static constexpr ValueOperand R2(d0);
 
 // The return address of an IC call (popped), and the stub.
 static constexpr Register ICTailCallReg = a3;

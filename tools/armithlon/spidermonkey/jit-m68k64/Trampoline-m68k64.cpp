@@ -459,5 +459,5 @@ void JitRuntime::generateBailoutTailStub(MacroAssembler& masm, Label* bailoutTai
   AutoCreatedBy acb(masm, "JitRuntime::generateBailoutTailStub");
 
   masm.bind(bailoutTail);
-  masm.generateBailoutTail(d1, BailoutInfoReg);
+  masm.generateBailoutTail(d3, BailoutInfoReg);
 }

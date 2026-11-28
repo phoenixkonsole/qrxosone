@@ -148,8 +148,9 @@ static constexpr Register RegExpSearcherRegExpReg = CallTempReg0;
 static constexpr Register RegExpSearcherStringReg = CallTempReg1;
 static constexpr Register RegExpSearcherLastIndexReg = CallTempReg2;
 
-// A boxed Value in one register (JS_PUNBOX64).
-static constexpr Register JSReturnReg = d0;
+// A boxed Value in one register (JS_PUNBOX64). Not ReturnReg, which stays free as a scratch
+// register after a scripted call (CodeGenerator asserts it), as x64's RCX and RAX.
+static constexpr Register JSReturnReg = d1;
 static constexpr Register JSReturnReg_Type = JSReturnReg;
 static constexpr Register JSReturnReg_Data = JSReturnReg;
 static constexpr ValueOperand JSReturnOperand = ValueOperand(JSReturnReg);

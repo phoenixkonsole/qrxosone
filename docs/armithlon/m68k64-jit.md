@@ -41,7 +41,7 @@ pointer and stays untouched.
 | --- | --- |
 | Stack pointer | A7 |
 | Frame pointer | A6 (as the C code's frame pointer, so unwinding and QRX_BACKTRACE see JIT frames) |
-| JSReturnOperand (a boxed Value) | D0 |
+| JSReturnOperand (a boxed Value), Baseline's R0 | D1 (D0 is ReturnReg, which the shared code wants free) |
 | Baseline frame / IC stub / IC tail call | A5, A4, A3 |
 | Scratch registers | D5 (ScratchReg, for the shared code), D6 and D7 (the MacroAssembler's single operations), A15 (addresses it forms); all data ones below D8, as MUL.L and DIV.L name D0-D7 only |
 | Allocatable integer registers | D0 to D4, D8 to D15 (data); A0 to A5, A9 to A14 (pointers) |

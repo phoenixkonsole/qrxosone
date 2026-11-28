@@ -1757,4 +1757,420 @@ void MacroAssembler::flexibleDivMod32(Register lhs, Register rhs, Register divOu
   movl(D6, divOutput);
 }
 
+// ===============================================================
+// Not yet: WebAssembly (SpiderMonkey has none on big-endian machines) and the JS Atomics on shared
+// memory (CAS and CAS.Q can do them; SharedArrayBuffer needs cross-origin isolation in the
+// browser, so they come after Baseline).
+
+FaultingCodeOffset MacroAssembler::wasmTrapInstruction() {
+  MOZ_CRASH("m68k64: no wasm (wasmTrapInstruction)");
+}
+
+void MacroAssembler::wasmBoundsCheck32(Condition cond, Register index,
+                                       Register boundsCheckLimit,
+                                       Label* label) {
+  MOZ_CRASH("m68k64: no wasm (wasmBoundsCheck32)");
+}
+
+void MacroAssembler::wasmBoundsCheck32(Condition cond, Register index,
+                                       Address boundsCheckLimit, Label* label) {
+  MOZ_CRASH("m68k64: no wasm (wasmBoundsCheck32)");
+}
+
+void MacroAssembler::wasmBoundsCheck64(Condition cond, Register64 index,
+                                       Register64 boundsCheckLimit,
+                                       Label* label) {
+  MOZ_CRASH("m68k64: no wasm (wasmBoundsCheck64)");
+}
+
+void MacroAssembler::wasmBoundsCheck64(Condition cond, Register64 index,
+                                       Address boundsCheckLimit, Label* label) {
+  MOZ_CRASH("m68k64: no wasm (wasmBoundsCheck64)");
+}
+
+void MacroAssembler::wasmTruncateDoubleToUInt32(FloatRegister input,
+                                                Register output,
+                                                bool isSaturating,
+                                                Label* oolEntry) {
+  MOZ_CRASH("m68k64: no wasm (wasmTruncateDoubleToUInt32)");
+}
+
+void MacroAssembler::wasmTruncateFloat32ToUInt32(FloatRegister input,
+                                                 Register output,
+                                                 bool isSaturating,
+                                                 Label* oolEntry) {
+  MOZ_CRASH("m68k64: no wasm (wasmTruncateFloat32ToUInt32)");
+}
+
+void MacroAssembler::wasmTruncateDoubleToInt32(FloatRegister input,
+                                               Register output,
+                                               bool isSaturating,
+                                               Label* oolEntry) {
+  MOZ_CRASH("m68k64: no wasm (wasmTruncateDoubleToInt32)");
+}
+
+void MacroAssembler::wasmTruncateFloat32ToInt32(FloatRegister input,
+                                                Register output,
+                                                bool isSaturating,
+                                                Label* oolEntry) {
+  MOZ_CRASH("m68k64: no wasm (wasmTruncateFloat32ToInt32)");
+}
+
+void MacroAssembler::wasmTruncateDoubleToUInt64(
+    FloatRegister input, Register64 output_, bool isSaturating, Label* oolEntry,
+    Label* oolRejoin, FloatRegister tempDouble) {
+  MOZ_CRASH("m68k64: no wasm (wasmTruncateDoubleToUInt64)");
+}
+
+void MacroAssembler::wasmTruncateFloat32ToUInt64(
+    FloatRegister input, Register64 output_, bool isSaturating, Label* oolEntry,
+    Label* oolRejoin, FloatRegister tempFloat) {
+  MOZ_CRASH("m68k64: no wasm (wasmTruncateFloat32ToUInt64)");
+}
+
+void MacroAssembler::wasmTruncateDoubleToInt64(
+    FloatRegister input, Register64 output, bool isSaturating, Label* oolEntry,
+    Label* oolRejoin, FloatRegister tempDouble) {
+  MOZ_CRASH("m68k64: no wasm (wasmTruncateDoubleToInt64)");
+}
+
+void MacroAssembler::wasmTruncateFloat32ToInt64(
+    FloatRegister input, Register64 output, bool isSaturating, Label* oolEntry,
+    Label* oolRejoin, FloatRegister tempFloat) {
+  MOZ_CRASH("m68k64: no wasm (wasmTruncateFloat32ToInt64)");
+}
+
+void MacroAssembler::oolWasmTruncateCheckF32ToI32(
+    FloatRegister input, Register output, TruncFlags flags,
+    const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
+  MOZ_CRASH("m68k64: no wasm (oolWasmTruncateCheckF32ToI32)");
+}
+
+void MacroAssembler::oolWasmTruncateCheckF64ToI32(
+    FloatRegister input, Register output, TruncFlags flags,
+    const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
+  MOZ_CRASH("m68k64: no wasm (oolWasmTruncateCheckF64ToI32)");
+}
+
+void MacroAssembler::oolWasmTruncateCheckF32ToI64(
+    FloatRegister input, Register64 output, TruncFlags flags,
+    const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
+  MOZ_CRASH("m68k64: no wasm (oolWasmTruncateCheckF32ToI64)");
+}
+
+void MacroAssembler::oolWasmTruncateCheckF64ToI64(
+    FloatRegister input, Register64 output, TruncFlags flags,
+    const wasm::TrapSiteDesc& trapSiteDesc, Label* rejoin) {
+  MOZ_CRASH("m68k64: no wasm (oolWasmTruncateCheckF64ToI64)");
+}
+
+void MacroAssembler::wasmLoad(const wasm::MemoryAccessDesc& access,
+                              Register memoryBase, Register ptr,
+                              Register ptrScratch, AnyRegister output) {
+  MOZ_CRASH("m68k64: no wasm (wasmLoad)");
+}
+
+void MacroAssembler::wasmLoadI64(const wasm::MemoryAccessDesc& access,
+                                 Register memoryBase, Register ptr,
+                                 Register ptrScratch, Register64 output) {
+  MOZ_CRASH("m68k64: no wasm (wasmLoadI64)");
+}
+
+void MacroAssembler::wasmStore(const wasm::MemoryAccessDesc& access,
+                               AnyRegister value, Register memoryBase,
+                               Register ptr, Register ptrScratch) {
+  MOZ_CRASH("m68k64: no wasm (wasmStore)");
+}
+
+void MacroAssembler::wasmStoreI64(const wasm::MemoryAccessDesc& access,
+                                  Register64 value, Register memoryBase,
+                                  Register ptr, Register ptrScratch) {
+  MOZ_CRASH("m68k64: no wasm (wasmStoreI64)");
+}
+
+void MacroAssembler::enterFakeExitFrameForWasm(Register cxreg, Register scratch,
+                                               ExitFrameType type) {
+  MOZ_CRASH("m68k64: no wasm (enterFakeExitFrameForWasm)");
+}
+
+void MacroAssembler::compareExchange(Scalar::Type type, Synchronization sync,
+                                     const Address& mem, Register oldval,
+                                     Register newval, Register valueTemp,
+                                     Register offsetTemp, Register maskTemp,
+                                     Register output) {
+  MOZ_CRASH("m68k64: compareExchange not yet (CAS.Q)");
+}
+
+void MacroAssembler::compareExchange(Scalar::Type type, Synchronization sync,
+                                     const BaseIndex& mem, Register oldval,
+                                     Register newval, Register valueTemp,
+                                     Register offsetTemp, Register maskTemp,
+                                     Register output) {
+  MOZ_CRASH("m68k64: compareExchange not yet (CAS.Q)");
+}
+
+void MacroAssembler::compareExchange64(Synchronization sync, const Address& mem,
+                                       Register64 expect, Register64 replace,
+                                       Register64 output) {
+  MOZ_CRASH("m68k64: compareExchange64 not yet (CAS.Q)");
+}
+
+void MacroAssembler::compareExchange64(Synchronization sync,
+                                       const BaseIndex& mem, Register64 expect,
+                                       Register64 replace, Register64 output) {
+  MOZ_CRASH("m68k64: compareExchange64 not yet (CAS.Q)");
+}
+
+void MacroAssembler::wasmCompareExchange(const wasm::MemoryAccessDesc& access,
+                                         const Address& mem, Register oldval,
+                                         Register newval, Register valueTemp,
+                                         Register offsetTemp, Register maskTemp,
+                                         Register output) {
+  MOZ_CRASH("m68k64: no wasm (wasmCompareExchange)");
+}
+
+void MacroAssembler::wasmCompareExchange(const wasm::MemoryAccessDesc& access,
+                                         const BaseIndex& mem, Register oldval,
+                                         Register newval, Register valueTemp,
+                                         Register offsetTemp, Register maskTemp,
+                                         Register output) {
+  MOZ_CRASH("m68k64: no wasm (wasmCompareExchange)");
+}
+
+void MacroAssembler::wasmCompareExchange64(const wasm::MemoryAccessDesc& access,
+                                           const Address& mem,
+                                           Register64 expect,
+                                           Register64 replace,
+                                           Register64 output) {
+  MOZ_CRASH("m68k64: no wasm (wasmCompareExchange64)");
+}
+
+void MacroAssembler::wasmCompareExchange64(const wasm::MemoryAccessDesc& access,
+                                           const BaseIndex& mem,
+                                           Register64 expect,
+                                           Register64 replace,
+                                           Register64 output) {
+  MOZ_CRASH("m68k64: no wasm (wasmCompareExchange64)");
+}
+
+void MacroAssembler::atomicExchange(Scalar::Type type, Synchronization sync,
+                                    const Address& mem, Register value,
+                                    Register valueTemp, Register offsetTemp,
+                                    Register maskTemp, Register output) {
+  MOZ_CRASH("m68k64: atomicExchange not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicExchange(Scalar::Type type, Synchronization sync,
+                                    const BaseIndex& mem, Register value,
+                                    Register valueTemp, Register offsetTemp,
+                                    Register maskTemp, Register output) {
+  MOZ_CRASH("m68k64: atomicExchange not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicExchange64(Synchronization sync, const Address& mem,
+                                      Register64 value, Register64 output) {
+  MOZ_CRASH("m68k64: atomicExchange64 not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicExchange64(Synchronization sync,
+                                      const BaseIndex& mem, Register64 value,
+                                      Register64 output) {
+  MOZ_CRASH("m68k64: atomicExchange64 not yet (CAS.Q)");
+}
+
+void MacroAssembler::wasmAtomicExchange(const wasm::MemoryAccessDesc& access,
+                                        const Address& mem, Register value,
+                                        Register valueTemp, Register offsetTemp,
+                                        Register maskTemp, Register output) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicExchange)");
+}
+
+void MacroAssembler::wasmAtomicExchange(const wasm::MemoryAccessDesc& access,
+                                        const BaseIndex& mem, Register value,
+                                        Register valueTemp, Register offsetTemp,
+                                        Register maskTemp, Register output) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicExchange)");
+}
+
+void MacroAssembler::atomicFetchOp(Scalar::Type type, Synchronization sync,
+                                   AtomicOp op, Register value,
+                                   const Address& mem, Register valueTemp,
+                                   Register offsetTemp, Register maskTemp,
+                                   Register output) {
+  MOZ_CRASH("m68k64: atomicFetchOp not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicFetchOp(Scalar::Type type, Synchronization sync,
+                                   AtomicOp op, Register value,
+                                   const BaseIndex& mem, Register valueTemp,
+                                   Register offsetTemp, Register maskTemp,
+                                   Register output) {
+  MOZ_CRASH("m68k64: atomicFetchOp not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicFetchOp64(Synchronization sync, AtomicOp op,
+                                     Register64 value, const Address& mem,
+                                     Register64 temp, Register64 output) {
+  MOZ_CRASH("m68k64: atomicFetchOp64 not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicFetchOp64(Synchronization sync, AtomicOp op,
+                                     Register64 value, const BaseIndex& mem,
+                                     Register64 temp, Register64 output) {
+  MOZ_CRASH("m68k64: atomicFetchOp64 not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicEffectOp64(Synchronization sync, AtomicOp op,
+                                      Register64 value, const Address& mem,
+                                      Register64 temp) {
+  MOZ_CRASH("m68k64: atomicEffectOp64 not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicEffectOp64(Synchronization sync, AtomicOp op,
+                                      Register64 value, const BaseIndex& mem,
+                                      Register64 temp) {
+  MOZ_CRASH("m68k64: atomicEffectOp64 not yet (CAS.Q)");
+}
+
+void MacroAssembler::wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access,
+                                       AtomicOp op, Register value,
+                                       const Address& mem, Register valueTemp,
+                                       Register offsetTemp, Register maskTemp,
+                                       Register output) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicFetchOp)");
+}
+
+void MacroAssembler::wasmAtomicFetchOp(const wasm::MemoryAccessDesc& access,
+                                       AtomicOp op, Register value,
+                                       const BaseIndex& mem, Register valueTemp,
+                                       Register offsetTemp, Register maskTemp,
+                                       Register output) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicFetchOp)");
+}
+
+void MacroAssembler::wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access,
+                                        AtomicOp op, Register value,
+                                        const Address& mem, Register valueTemp,
+                                        Register offsetTemp,
+                                        Register maskTemp) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicEffectOp)");
+}
+
+void MacroAssembler::wasmAtomicEffectOp(const wasm::MemoryAccessDesc& access,
+                                        AtomicOp op, Register value,
+                                        const BaseIndex& mem,
+                                        Register valueTemp, Register offsetTemp,
+                                        Register maskTemp) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicEffectOp)");
+}
+
+void MacroAssembler::wasmAtomicExchange64(const wasm::MemoryAccessDesc& access,
+                                          const Address& mem, Register64 src,
+                                          Register64 output) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicExchange64)");
+}
+
+void MacroAssembler::wasmAtomicExchange64(const wasm::MemoryAccessDesc& access,
+                                          const BaseIndex& mem, Register64 src,
+                                          Register64 output) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicExchange64)");
+}
+
+void MacroAssembler::wasmAtomicFetchOp64(const wasm::MemoryAccessDesc& access,
+                                         AtomicOp op, Register64 value,
+                                         const Address& mem, Register64 temp,
+                                         Register64 output) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicFetchOp64)");
+}
+
+void MacroAssembler::wasmAtomicFetchOp64(const wasm::MemoryAccessDesc& access,
+                                         AtomicOp op, Register64 value,
+                                         const BaseIndex& mem, Register64 temp,
+                                         Register64 output) {
+  MOZ_CRASH("m68k64: no wasm (wasmAtomicFetchOp64)");
+}
+
+void MacroAssembler::compareExchangeJS(Scalar::Type arrayType,
+                                       Synchronization sync, const Address& mem,
+                                       Register oldval, Register newval,
+                                       Register valueTemp, Register offsetTemp,
+                                       Register maskTemp, Register temp,
+                                       AnyRegister output) {
+  MOZ_CRASH("m68k64: compareExchangeJS not yet (CAS.Q)");
+}
+
+void MacroAssembler::compareExchangeJS(Scalar::Type arrayType,
+                                       Synchronization sync,
+                                       const BaseIndex& mem, Register oldval,
+                                       Register newval, Register valueTemp,
+                                       Register offsetTemp, Register maskTemp,
+                                       Register temp, AnyRegister output) {
+  MOZ_CRASH("m68k64: compareExchangeJS not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicExchangeJS(Scalar::Type arrayType,
+                                      Synchronization sync, const Address& mem,
+                                      Register value, Register valueTemp,
+                                      Register offsetTemp, Register maskTemp,
+                                      Register temp, AnyRegister output) {
+  MOZ_CRASH("m68k64: atomicExchangeJS not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicExchangeJS(Scalar::Type arrayType,
+                                      Synchronization sync,
+                                      const BaseIndex& mem, Register value,
+                                      Register valueTemp, Register offsetTemp,
+                                      Register maskTemp, Register temp,
+                                      AnyRegister output) {
+  MOZ_CRASH("m68k64: atomicExchangeJS not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicFetchOpJS(Scalar::Type arrayType,
+                                     Synchronization sync, AtomicOp op,
+                                     Register value, const Address& mem,
+                                     Register valueTemp, Register offsetTemp,
+                                     Register maskTemp, Register temp,
+                                     AnyRegister output) {
+  MOZ_CRASH("m68k64: atomicFetchOpJS not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicFetchOpJS(Scalar::Type arrayType,
+                                     Synchronization sync, AtomicOp op,
+                                     Register value, const BaseIndex& mem,
+                                     Register valueTemp, Register offsetTemp,
+                                     Register maskTemp, Register temp,
+                                     AnyRegister output) {
+  MOZ_CRASH("m68k64: atomicFetchOpJS not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicEffectOpJS(Scalar::Type arrayType,
+                                      Synchronization sync, AtomicOp op,
+                                      Register value, const BaseIndex& mem,
+                                      Register valueTemp, Register offsetTemp,
+                                      Register maskTemp) {
+  MOZ_CRASH("m68k64: atomicEffectOpJS not yet (CAS.Q)");
+}
+
+void MacroAssembler::atomicEffectOpJS(Scalar::Type arrayType,
+                                      Synchronization sync, AtomicOp op,
+                                      Register value, const Address& mem,
+                                      Register valueTemp, Register offsetTemp,
+                                      Register maskTemp) {
+  MOZ_CRASH("m68k64: atomicEffectOpJS not yet (CAS.Q)");
+}
+
+void MacroAssembler::wasmMarkCallAsSlow() {
+  MOZ_CRASH("m68k64: no wasm (wasmMarkCallAsSlow)");
+}
+
+void MacroAssembler::wasmCheckSlowCallsite(Register ra_, Label* notSlow,
+                                           Register temp1, Register temp2) {
+  MOZ_CRASH("m68k64: no wasm (wasmCheckSlowCallsite)");
+}
+
+CodeOffset MacroAssembler::wasmMarkedSlowCall(const wasm::CallSiteDesc& desc,
+                                              const Register reg) {
+  MOZ_CRASH("m68k64: no wasm (wasmMarkedSlowCall)");
+}
+
 //}}} check_macroassembler_style
