@@ -121,6 +121,12 @@ bool qec64_jit_map_new(uint64_t ram_size, uint8_t **code_map, uint32_t **code_ge
 void qec64_init(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint32_t core_id);
 /* Runs up to max instructions and returns why it ended. */
 enum qec64_status qec64_run(qec64_cpu *c, uint64_t max);
+/* The FPU's semantics, shared by the interpreter and the JIT (qrx68100ec64.c "FPU") */
+double qec64_fp_from(unsigned fmt, unsigned n, uint64_t raw);
+uint64_t qec64_fp_to(const qec64_cpu *c, unsigned fmt, unsigned n, double v);
+bool qec64_fp_op(qec64_cpu *c, unsigned opmode, unsigned dst, double s);
+bool qec64_fp_opmode_ok(unsigned opmode);
+bool qec64_fp_cond(const qec64_cpu *c, unsigned cc);
 /* Sets an interrupt level pending, from any thread. */
 void qec64_raise(qec64_cpu *c, unsigned level);
 

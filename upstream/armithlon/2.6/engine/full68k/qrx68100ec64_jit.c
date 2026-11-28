@@ -1166,7 +1166,7 @@ static bool i_bitop(T *t)
 }
 /* QRX_EC64_JIT_OFF: groups the JIT leaves to the interpreter, to find a faulty one. Bits: 1 MOVE,
  * 2 MOVEQ, 4 line 4 (also 0x200 MOVEM, 0x400 MUL/DIV), 8 line 5, 0x10 branches, 0x20 ALU,
- * 0x40 immediates and bit operations, 0x80 shifts, 0x800 chaining. */
+ * 0x40 immediates and bit operations, 0x80 shifts, 0x800 chaining, 0x1000 FPU. */
 static unsigned jit_off(void)
 {
     static int done; static unsigned v;
@@ -1187,6 +1187,135 @@ static bool i_hostfp(T *t)
     mov_imm(t, n, t->op & 0xFF);
     unsigned args[2] = { self, n };
     call(t, (void *)h_hostfp, args, 2);
+    return 1;
+}
+/* ------------------------------------------------------------------ FPU (F-line, cpid 1)
+ * The operations themselves are calls to the interpreter's code (qec64_fp_*); the JIT does the
+ * decoding, the effective addresses and the memory accesses. FMOVEM, FSAVE and the rest stay with
+ * the interpreter. */
+static unsigned fp_size(unsigned fmt, unsigned pfx)
+{
+    switch (fmt) {
+    case 0: return (pfx & PFX_W) ? 8 : 4;
+    case 1: return 4;
+    case 4: return 2;
+    case 5: return 8;
+    case 6: return 1;
+    default: return 0;
+    }
+}
+/* w: the second word, bit 16 the W prefix */
+static void h_fpu_rr(qec64_cpu *c, uint64_t w, uint64_t pc)
+{
+    c->fpiar = (uint32_t)pc;
+    (void)qec64_fp_op(c, w & 0x7F, (w >> 7) & 7, c->fp[(w >> 10) & 7]);
+}
+static void h_fpu_ea(qec64_cpu *c, uint64_t w, uint64_t raw, uint64_t pc)
+{
+    unsigned fmt = (w >> 10) & 7;
+    c->fpiar = (uint32_t)pc;
+    (void)qec64_fp_op(c, w & 0x7F, (w >> 7) & 7, qec64_fp_from(fmt, fp_size(fmt, (w >> 16) & 1 ? PFX_W : 0), raw));
+}
+static uint64_t h_fpu_out(qec64_cpu *c, uint64_t w, uint64_t pc)
+{
+    unsigned fmt = (w >> 10) & 7;
+    c->fpiar = (uint32_t)pc;
+    return qec64_fp_to(c, fmt, fp_size(fmt, (w >> 16) & 1 ? PFX_W : 0), c->fp[(w >> 7) & 7]);
+}
+static uint64_t h_fpu_cond(qec64_cpu *c, uint64_t cc) { return qec64_fp_cond(c, (unsigned)cc); }
+/* one of FPCR (4), FPSR (2), FPIAR (1) */
+static uint64_t h_fpu_ctl_get(qec64_cpu *c, uint64_t list)
+{
+    return list == 4 ? c->fpcr : list == 2 ? c->fpsr : c->fpiar;
+}
+static void h_fpu_ctl_set(qec64_cpu *c, uint64_t list, uint64_t v)
+{
+    if (list == 4) c->fpcr = (uint32_t)v; else if (list == 2) c->fpsr = (uint32_t)v; else c->fpiar = (uint32_t)v;
+    c->fpcr &= 0xFFFFu;
+}
+static void fpu_call(T *t, void *fn, uint64_t a1, int v, bool pc, unsigned *res)
+{
+    unsigned args[4], n = 0;
+    flush_flags(t);
+    spill_pending(t);
+    args[n] = tmp(t); mov_r(t, args[n++], RCPU);
+    args[n] = tmp(t); mov_imm(t, args[n], a1); n++;
+    if (v >= 0) args[n++] = (unsigned)v;
+    if (pc) { args[n] = tmp(t); mov_imm(t, args[n], t->start); n++; }
+    call(t, fn, args, n);
+    if (res) *res = 0;                         /* x0 */
+}
+static int i_fpu(T *t)
+{
+    unsigned op = t->op, mode = (op >> 3) & 7, reg = op & 7, type = (op >> 6) & 7;
+    if (((op >> 9) & 7) != 1 || (t->pfx & ~(PFX_W | PFX_B))) return 0;
+    if (type == 2 || type == 3) {                         /* FBcc.W, FBcc.L */
+        uint64_t base = t->pc;
+        int64_t d = type == 2 ? (int16_t)f16(t) : (int32_t)f32(t);
+        if (op & 0x20) return 0;
+        unsigned r;
+        fpu_call(t, (void *)h_fpu_cond, op & 0x1F, -1, false, &r);
+        cmp_i(t, r, 0);
+        t->x_taken = base + (uint64_t)d; t->x_next = t->pc; t->x_cond = C_NE;
+        return 3;
+    }
+    if (type == 1) {                                      /* FScc */
+        unsigned cc = f16(t);
+        if (mode == 1 || (cc & 0xFFE0) || !alterable_ok(mode, reg)) return 0;
+        unsigned r;
+        fpu_call(t, (void *)h_fpu_cond, cc & 0x1F, -1, false, &r);
+        unsigned v = tmp(t);
+        mov_imm(t, v, 0);
+        sub_r(t, v, v, r);                                /* 1 -> all ones */
+        Loc l; if (!ea(t, mode, reg, 1, &l)) return 0;
+        check_loc(t, &l, 1, true);
+        st(t, &l, 1, v);
+        return 1;
+    }
+    if (type != 0) return 0;
+    unsigned w2 = f16(t), kind = w2 >> 13, wbit = (t->pfx & PFX_W) ? 1u << 16 : 0;
+    if (kind == 4 || kind == 5) {                         /* FMOVE of one of FPCR, FPSR, FPIAR */
+        unsigned list = (w2 >> 10) & 7;
+        if ((list != 1 && list != 2 && list != 4) || (w2 & 0x3FF) || mode == 1) return 0;
+        Loc l;
+        if (kind == 5) {
+            if (!alterable_ok(mode, reg)) return 0;
+            unsigned r;
+            fpu_call(t, (void *)h_fpu_ctl_get, list, -1, false, &r);
+            if (!ea(t, mode, reg, 4, &l)) return 0;
+            check_loc(t, &l, 4, true);
+            st(t, &l, 4, r);
+        } else {
+            if (!ea(t, mode, reg, 4, &l)) return 0;
+            check_loc(t, &l, 4, false);
+            unsigned v = ld(t, &l, 4);
+            fpu_call(t, (void *)h_fpu_ctl_set, list, (int)v, false, NULL);
+        }
+        return 1;
+    }
+    if (kind == 3) {                                      /* FMOVE FPn,<ea> */
+        unsigned fmt = (w2 >> 10) & 7, n = fp_size(fmt, t->pfx);
+        if (!n || (w2 & 0x7F) || mode == 1 || !alterable_ok(mode, reg)) return 0;
+        unsigned r;
+        fpu_call(t, (void *)h_fpu_out, w2 | wbit, -1, true, &r);
+        Loc l; if (!ea(t, mode, reg, n, &l)) return 0;
+        check_loc(t, &l, n, true);
+        st(t, &l, n, r);
+        return 1;
+    }
+    if (kind != 0 && kind != 2) return 0;
+    if (!qec64_fp_opmode_ok(w2 & 0x7F)) return 0;
+    if (kind == 0) {
+        if (mode | reg) return 0;
+        fpu_call(t, (void *)h_fpu_rr, w2, -1, true, NULL);
+        return 1;
+    }
+    unsigned fmt = (w2 >> 10) & 7, n = fp_size(fmt, t->pfx);
+    if (!n || mode == 1) return 0;
+    Loc l; if (!ea(t, mode, reg, n, &l)) return 0;
+    check_loc(t, &l, n, false);
+    unsigned v = ld(t, &l, n);
+    fpu_call(t, (void *)h_fpu_ea, w2 | wbit, (int)v, true, NULL);
     return 1;
 }
 static int translate_one(T *t)
@@ -1224,6 +1353,7 @@ static int translate_one(T *t)
     case 8: case 9: case 11: case 12: case 13: res = i_alu(t); break;
     case 14: res = i_shift(t); break;
     case 10: res = i_hostfp(t); break;
+    case 15: res = (off & 0x1000) ? 0 : i_fpu(t); break;
     default: res = 0; break;
     }
     if (res == 0 || t->bad) {                               /* undo this instruction's code */

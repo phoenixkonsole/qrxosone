@@ -1309,6 +1309,74 @@ static uint64_t fp_to_int(const qec64_cpu *c, double v, unsigned n)
     if (v >= (double)hi) return (uint64_t)hi & size_mask(n);   /* (double)INT64_MAX is 2^63: saturates */
     return (uint64_t)(int64_t)v & size_mask(n);
 }
+/* A source operand of format fmt (n bytes, as loaded) as a double; shared with the JIT. */
+double qec64_fp_from(unsigned fmt, unsigned n, uint64_t v)
+{
+    switch (fmt) {
+    case 0: return n == 8 ? (double)(int64_t)v : (double)(int32_t)(uint32_t)v;
+    case 1: return (double)u2f((uint32_t)v);
+    case 4: return (double)(int16_t)(uint16_t)v;
+    case 5: return u2d(v);
+    default: return (double)(int8_t)(uint8_t)v;
+    }
+}
+/* A double in format fmt (n bytes) for a store: integers rounded by FPCR and saturated */
+uint64_t qec64_fp_to(const qec64_cpu *c, unsigned fmt, unsigned n, double v)
+{
+    switch (fmt) {
+    case 1: return f2u((float)v);
+    case 5: return d2u(v);
+    default: return fp_to_int(c, v, n);
+    }
+}
+bool qec64_fp_cond(const qec64_cpu *c, unsigned cc) { return fp_cond(c, cc); }
+bool qec64_fp_opmode_ok(unsigned opmode)
+{
+    switch (opmode) {
+    case 0x00: case 0x40: case 0x44: case 0x01: case 0x03: case 0x04: case 0x41: case 0x45:
+    case 0x18: case 0x58: case 0x5C: case 0x1A: case 0x5A: case 0x5E: case 0x20: case 0x60: case 0x64:
+    case 0x22: case 0x62: case 0x66: case 0x23: case 0x63: case 0x67: case 0x28: case 0x68: case 0x6C:
+    case 0x38: case 0x3A:
+        return true;
+    default:
+        return false;
+    }
+}
+/* The operations of opmode on FP[dst] with source s, FPSR's condition codes after; false for an
+ * opmode the FPU lacks (it is an unimplemented instruction then) */
+bool qec64_fp_op(qec64_cpu *c, unsigned opmode, unsigned dst, double s)
+{
+    double d = c->fp[dst], r;
+    bool single = (opmode & 0x44) == 0x40;               /* FSxxx rounds to single precision */
+    switch (opmode) {
+    case 0x00: case 0x40: case 0x44: r = s; break;                              /* FMOVE */
+    case 0x01: r = fp_round(c, s); break;                                         /* FINT */
+    case 0x03: r = __builtin_trunc(s); break;                                     /* FINTRZ */
+    case 0x04: case 0x41: case 0x45: r = __builtin_sqrt(s); break;               /* FSQRT */
+    case 0x18: case 0x58: case 0x5C: r = __builtin_fabs(s); break;               /* FABS */
+    case 0x1A: case 0x5A: case 0x5E: r = -s; break;                               /* FNEG */
+    case 0x20: case 0x60: case 0x64: r = d / s; break;                            /* FDIV */
+    case 0x22: case 0x62: case 0x66: r = d + s; break;                            /* FADD */
+    case 0x23: case 0x63: case 0x67: r = d * s; break;                            /* FMUL */
+    case 0x28: case 0x68: case 0x6C: r = d - s; break;                            /* FSUB */
+    case 0x38:                                                                    /* FCMP */
+        /* the 68881's: NaN unordered; equal gives Z (with N when both are negative, -0 and -0 or
+         * -inf and -inf, and I as well for two infinities); else N when the destination is less */
+        if (d != d || s != s) c->fpsr = (c->fpsr & 0x00FFFFFFu) | FPCC_NAN;
+        else if (d == s) {
+            c->fpsr = (c->fpsr & 0x00FFFFFFu) | FPCC_Z;
+            if (__builtin_signbit(d) && __builtin_signbit(s)) c->fpsr |= FPCC_N;
+            if (__builtin_isinf(d)) c->fpsr |= FPCC_I;
+        } else c->fpsr = (c->fpsr & 0x00FFFFFFu) | (d < s ? FPCC_N : 0);
+        return true;
+    case 0x3A: fp_setcc(c, s); return true;                                       /* FTST */
+    default: return false;
+    }
+    if (single) r = (double)(float)r;
+    c->fp[dst] = r;
+    fp_setcc(c, r);
+    return true;
+}
 /* source formats: 0 L, 1 S, 4 W, 5 D, 6 B; the W prefix makes L a 64-bit integer (Q). X and P do not exist. */
 static unsigned fp_fmt_size(ctx *x, unsigned fmt)
 {
@@ -1327,14 +1395,7 @@ static double fp_load(ctx *x, unsigned mode, unsigned reg, unsigned fmt)
     /* a data register holds L, S, W, B, under W a 64-bit integer, and D as its raw 64 bits */
     if (mode == 1) unimpl(x);
     loc l = ea(x, mode, reg, n);
-    uint64_t v = ld(x, &l, n);
-    switch (fmt) {
-    case 0: return n == 8 ? (double)(int64_t)v : (double)(int32_t)(uint32_t)v;
-    case 1: return (double)u2f((uint32_t)v);
-    case 4: return (double)(int16_t)(uint16_t)v;
-    case 5: return u2d(v);
-    default: return (double)(int8_t)(uint8_t)v;
-    }
+    return qec64_fp_from(fmt, n, ld(x, &l, n));
 }
 static void fp_store(ctx *x, unsigned mode, unsigned reg, unsigned fmt, double v)
 {
@@ -1342,13 +1403,7 @@ static void fp_store(ctx *x, unsigned mode, unsigned reg, unsigned fmt, double v
     if (mode == 1) unimpl(x);
     need_data_alterable(x, mode, reg);
     loc l = ea(x, mode, reg, n);
-    uint64_t u;
-    switch (fmt) {
-    case 1: u = f2u((float)v); break;
-    case 5: u = d2u(v); break;
-    default: u = fp_to_int(x->c, v, n); break;
-    }
-    st(x, &l, n, u);
+    st(x, &l, n, qec64_fp_to(x->c, fmt, n, v));
 }
 static void op_fpu(ctx *x)
 {
@@ -1446,36 +1501,10 @@ static void op_fpu(ctx *x)
     if (kind != 0 && kind != 2) unimpl(x);               /* 0 R/M=0: FPn source; 2: <ea> source */
     unsigned dst = (w2 >> 7) & 7, opmode = w2 & 0x7F;
     if (kind == 0 && (mode | reg)) unimpl(x);            /* register to register: the <ea> field is 0 */
+    /* an unknown opmode faults before the operand is read */
+    if (!qec64_fp_opmode_ok(opmode)) unimpl(x);
     double s = kind == 0 ? c->fp[(w2 >> 10) & 7] : fp_load(x, mode, reg, (w2 >> 10) & 7);
-    double d = c->fp[dst], r;
-    bool single = (opmode & 0x44) == 0x40;               /* FSxxx rounds to single precision */
-    switch (opmode) {
-    case 0x00: case 0x40: case 0x44: r = s; break;                              /* FMOVE */
-    case 0x01: r = fp_round(c, s); break;                                         /* FINT */
-    case 0x03: r = __builtin_trunc(s); break;                                     /* FINTRZ */
-    case 0x04: case 0x41: case 0x45: r = __builtin_sqrt(s); break;               /* FSQRT */
-    case 0x18: case 0x58: case 0x5C: r = __builtin_fabs(s); break;               /* FABS */
-    case 0x1A: case 0x5A: case 0x5E: r = -s; break;                               /* FNEG */
-    case 0x20: case 0x60: case 0x64: r = d / s; break;                            /* FDIV */
-    case 0x22: case 0x62: case 0x66: r = d + s; break;                            /* FADD */
-    case 0x23: case 0x63: case 0x67: r = d * s; break;                            /* FMUL */
-    case 0x28: case 0x68: case 0x6C: r = d - s; break;                            /* FSUB */
-    case 0x38:                                                                    /* FCMP */
-        /* the 68881's: NaN unordered; equal gives Z (with N when both are negative, -0 and -0 or
-         * -inf and -inf, and I as well for two infinities); else N when the destination is less */
-        if (d != d || s != s) c->fpsr = (c->fpsr & 0x00FFFFFFu) | FPCC_NAN;
-        else if (d == s) {
-            c->fpsr = (c->fpsr & 0x00FFFFFFu) | FPCC_Z;
-            if (__builtin_signbit(d) && __builtin_signbit(s)) c->fpsr |= FPCC_N;
-            if (__builtin_isinf(d)) c->fpsr |= FPCC_I;
-        } else c->fpsr = (c->fpsr & 0x00FFFFFFu) | (d < s ? FPCC_N : 0);
-        return;
-    case 0x3A: fp_setcc(c, s); return;                                            /* FTST */
-    default: unimpl(x); return;
-    }
-    if (single) r = (double)(float)r;
-    c->fp[dst] = r;
-    fp_setcc(c, r);
+    (void)qec64_fp_op(c, opmode, dst, s);
 }
 static void execute(ctx *x)
 {
