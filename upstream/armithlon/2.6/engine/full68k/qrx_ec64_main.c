@@ -544,6 +544,25 @@ int main(int argc, char **argv)
         }
         capture(board);
         dump_ram(board);
+        if (getenv("QRX_EC64_ENDREGS")) {
+            /* QRX_EC64_ENDREGS=1: each core's registers and top of stack at the end, for a guest that
+             * hangs without faulting (aros-qrx/qrxbt.py reads the QRXBT stack lines) */
+            for (unsigned k = 0; k < cores; k++) {
+                qec64_cpu *c = qec64_machine_core(m, k);
+                fprintf(stderr, "[EC64] core %u pc %016llx ccr %02x %s\n", k, (unsigned long long)c->pc, (unsigned)c->ccr, c->supervisor ? "super" : "user");
+                for (int i = 0; i < 16; i++)
+                    fprintf(stderr, "[EC64]   d%-2d %016llx  a%-2d %016llx\n", i, (unsigned long long)c->d[i], i,
+                            (unsigned long long)c->a[i]);
+                uint64_t sp = c->a[7];
+                fprintf(stderr, "QRXBT stack");
+                for (int i = 0; i < 96 && sp + 8 * i + 8 <= board->ram_size; i++) {
+                    uint64_t v = 0;
+                    for (int j = 0; j < 8; j++) v = v << 8 | board->ram[sp + 8 * i + j];
+                    fprintf(stderr, " %016llx", (unsigned long long)v);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
         if (disk) memcpy(disk, ram + L.disk_at, disk_size);    /* the disk keeps what the system wrote */
         qec64_machine_free(m);
         munmap(ram, ram_size);

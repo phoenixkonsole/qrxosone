@@ -1539,6 +1539,110 @@
  #elif defined(JS_CODEGEN_RISCV64)
  #  include "jit/riscv64/Assembler-riscv64.h"
  #elif defined(JS_CODEGEN_WASM32)
+--- a/js/src/jit/BaselineCodeGen.cpp
++++ b/js/src/jit/BaselineCodeGen.cpp
+@@ -469,6 +469,19 @@
+   return scratch;
+ }
+ 
++// Bytecode operands are little endian (BytecodeUtil.h); on a big-endian machine (m68k64) the
++// loads below swap them.
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#  define JS_BYTECODE_OPERANDS_SWAPPED 1
++#else
++#  define JS_BYTECODE_OPERANDS_SWAPPED 0
++#endif
++static void SwapBytecodeOperand32(MacroAssembler& masm, Register reg) {
++#if JS_BYTECODE_OPERANDS_SWAPPED
++  masm.byteSwap32(reg);
++#endif
++}
++
+ static void LoadInt8Operand(MacroAssembler& masm, Register dest) {
+   Register pc = LoadBytecodePC(masm, dest);
+   masm.load8SignExtend(Address(pc, sizeof(jsbytecode)), dest);
+@@ -482,6 +495,9 @@
+ static void LoadUint16Operand(MacroAssembler& masm, Register dest) {
+   Register pc = LoadBytecodePC(masm, dest);
+   masm.load16ZeroExtend(Address(pc, sizeof(jsbytecode)), dest);
++#if JS_BYTECODE_OPERANDS_SWAPPED
++  masm.byteSwap16ZeroExtend(dest);
++#endif
+ }
+ 
+ static void LoadConstantCompareOperand(MacroAssembler& masm,
+@@ -500,11 +516,18 @@
+ static void LoadInt32Operand(MacroAssembler& masm, Register dest) {
+   Register pc = LoadBytecodePC(masm, dest);
+   masm.load32(Address(pc, sizeof(jsbytecode)), dest);
++  SwapBytecodeOperand32(masm, dest);
+ }
+ 
+ static void LoadInt32OperandSignExtendToPtr(MacroAssembler& masm, Register pc,
+                                             Register dest) {
++#if JS_BYTECODE_OPERANDS_SWAPPED
++  masm.load32(Address(pc, sizeof(jsbytecode)), dest);
++  masm.byteSwap32(dest);
++  masm.move32SignExtendToPtr(dest, dest);
++#else
+   masm.load32SignExtendToPtr(Address(pc, sizeof(jsbytecode)), dest);
++#endif
+ }
+ 
+ static void LoadUint24Operand(MacroAssembler& masm, size_t offset,
+@@ -512,6 +535,7 @@
+   // Load the opcode and operand, then left shift to discard the opcode.
+   Register pc = LoadBytecodePC(masm, dest);
+   masm.load32(Address(pc, offset), dest);
++  SwapBytecodeOperand32(masm, dest);
+   masm.rshift32(Imm32(8), dest);
+ }
+ 
+@@ -521,6 +545,9 @@
+   // floating point instructions on ARM).
+   Register pc = LoadBytecodePC(masm, dest.scratchReg());
+   masm.loadUnalignedValue(Address(pc, sizeof(jsbytecode)), dest);
++#if JS_BYTECODE_OPERANDS_SWAPPED
++  masm.byteSwap64(Register64(dest.valueReg()));
++#endif
+ }
+ 
+ template <typename Handler>
+@@ -5803,10 +5830,17 @@
+   Address highAddr(pcReg, sizeof(jsbytecode) + TableSwitchOpHighOffset);
+ 
+   // Jump to default if val > high.
++#if JS_BYTECODE_OPERANDS_SWAPPED
++  masm.load32(highAddr, scratch2);
++  SwapBytecodeOperand32(masm, scratch2);
++  masm.branch32(Assembler::LessThan, scratch2, dest, &jumpToDefault);
++#else
+   masm.branch32(Assembler::LessThan, highAddr, dest, &jumpToDefault);
++#endif
+ 
+   // Jump to default if val < low.
+   masm.load32(lowAddr, scratch2);
++  SwapBytecodeOperand32(masm, scratch2);
+   masm.branch32(Assembler::GreaterThan, scratch2, dest, &jumpToDefault);
+ 
+   // index := val - low.
+--- a/js/src/jit/CacheIRCompiler.cpp
++++ b/js/src/jit/CacheIRCompiler.cpp
+@@ -1125,6 +1125,14 @@
+ 
+   switch (type) {
+     case StubField::Type::RawInt32:
++#if defined(JS_64BIT) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++      // A 32-bit field in a word: JIT code loads its first four bytes (load32 of the field's
++      // address), C++ the word cut to 32 bits. On a big-endian machine (m68k64) those are the
++      // two halves, so the value goes in both.
++      value = uintptr_t(uint32_t(value)) | uintptr_t(uint32_t(value)) << 32;
++#endif
++      *static_cast<uintptr_t*>(dest) = value;
++      break;
+     case StubField::Type::RawPointer:
+     case StubField::Type::ICScript:
+     case StubField::Type::AllocSite:
 --- a/js/src/jit/CacheIRCompiler.h
 +++ b/js/src/jit/CacheIRCompiler.h
 @@ -1397,8 +1397,12 @@
