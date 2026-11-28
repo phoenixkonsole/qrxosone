@@ -125,6 +125,37 @@ float registers, with FP7 as the scratch register.
   EXTB.L (0x49C0 fits LEA's pattern, which came first); since the fix the 68040 comparison against
   Musashi covers those 54 more instructions, with no difference.
 
+- The backend (`tools/armithlon/spidermonkey/jit-m68k64`, copied into `js/src/jit/m68k64` by `fetch.sh`):
+  the assembler (labels chained through the 32-bit displacements, relocations, patching, the toggled
+  jumps and calls), the MacroAssembler with all 486 methods of the set m68k64 shares with loong64
+  (`DEFINED_ON(loong64)`), the MoveEmitter, the Baseline IC registers and helpers, and the trampolines
+  (entry from C++, VM function wrappers, bailouts, the pre-barrier). Ion is off by default on m68k64; its
+  CodeGenerator and Lowering are placeholders until stage 3. Wasm stays off: SpiderMonkey has no
+  WebAssembly on big-endian machines.
+- Shared code: `MacroAssembler.h` has a `DEFINED_ON` token `m68k64` for what a backend without a link
+  register needs (x86's `callAndPushReturnAddress`); irregexp reads one character at a time on m68k64
+  (its QuickCheck packs several characters little endian) and takes its argument from the stack, as on
+  x86; `Poison.h`, `WasmAnyRef.h` and `FlushICache.h` know the architecture.
+- AROS: the JIT's code memory is 64 MB from `posix_memalign` (no virtual memory to reserve 2 GB in), and
+  W^X is off (no memory protection to switch).
+
+### Register and flag rules the MacroAssembler follows
+
+- Data and address registers: arithmetic, logic and shifts run on data registers. With an address
+  register as the destination the operation runs in D6 and `MOVEA.Q` copies the result over, which keeps
+  the flags. A data register as the base of an address is `(bd32,ZA,Dn.L)`, so loads and stores never
+  copy.
+- Scratch registers: D5 (`ScratchReg`, for the shared code), D6 and D7 (the MacroAssembler's single
+  operations, which may clobber both), A15 (addresses it forms). All data ones are below D8, as `MUL.L`
+  and `DIV.L` name D0-D7 only.
+- 32-bit values in 64-bit registers have a zero upper half (x64's rule): `.L` writes clear it; `MOVEQ`
+  sign-extends, so 32-bit constants use it only when positive.
+- Values: the tag is bits 63-47 (`SWAP.Q` and 15 bits of `LSR.L`); a 32-bit payload in memory is at +4.
+  Unboxing a pointer XORs the shifted tag, as on x64.
+- Shifts by a register mask the count to the operand size; rotates need no mask. `MULS.L` sets V on
+  overflow and its result goes back with `EXG`/`MOVEA`, which keep V. Division by zero traps on the 68k:
+  the shared code checks the divisor first, as it must on x86.
+
 ## Testing
 
 - The assembler: a table of instructions with their encodings, checked against `llvm-mc` and the

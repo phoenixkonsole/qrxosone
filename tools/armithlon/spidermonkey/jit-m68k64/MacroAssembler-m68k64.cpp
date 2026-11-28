@@ -986,6 +986,13 @@ void MacroAssemblerM68k64::handleFailureWithHandlerTail(Label* profilerExitTail,
   breakpoint();
 }
 
+bool MacroAssemblerM68k64::buildOOLFakeExitFrame(void* fakeReturnAddr) {
+  asMasm().Push(FrameDescriptor(FrameType::IonJS));
+  asMasm().Push(ImmPtr(fakeReturnAddr));
+  asMasm().Push(FramePointer);
+  return true;
+}
+
 void MacroAssemblerM68k64::profilerEnterFrame(Register framePtr, Register scratch) {
   asMasm().loadJSContext(scratch);
   loadPtr(Address(scratch, offsetof(JSContext, profilingActivation_)), scratch);

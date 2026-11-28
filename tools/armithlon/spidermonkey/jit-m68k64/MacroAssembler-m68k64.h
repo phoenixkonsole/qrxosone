@@ -734,6 +734,8 @@ class MacroAssemblerM68k64 : public Assembler {
   void handleFailureWithHandlerTail(Label* profilerExitTail, Label* bailoutTail,
                                     uint32_t* returnValueCheckOffset);
 
+  bool buildOOLFakeExitFrame(void* fakeReturnAddr);
+
   void profilerEnterFrame(Register framePtr, Register scratch);
   void profilerExitFrame();
 
