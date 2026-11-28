@@ -43,8 +43,8 @@ pointer and stays untouched.
 | Frame pointer | A6 (as the C code's frame pointer, so unwinding and QRX_BACKTRACE see JIT frames) |
 | JSReturnOperand (a boxed Value) | D0 |
 | Baseline frame / IC stub / IC tail call | A5, A4, A3 |
-| Scratch registers of the MacroAssembler | D15, A15 (and D14 for a second one) |
-| Allocatable integer registers | D1 to D13 (data); A0 to A3, A9 to A14 (pointers) |
+| Scratch registers of the MacroAssembler | D7, A15 (and D6 for a second one): MUL.L and DIV.L name D0-D7 only |
+| Allocatable integer registers | D0 to D5, D8 to D15 (data); A0 to A5, A9 to A14 (pointers) |
 
 The data and address registers differ: arithmetic goes to D registers, addressing modes take A
 registers as bases and D or A as index. SpiderMonkey's register allocator knows one class of general
@@ -73,9 +73,13 @@ guest for that (stage 1 on, all of them with `--baseline-eager`).
 ## Code
 
 - **Branches:** `Bcc.L` with a 32-bit displacement (68020 form) for all labels; short forms are an
-  optimisation for later. Patchable jumps and calls: `JMP (d32,PC)`/`JSR (d32,PC)` within 2 GB, which
-  holds for the JIT's own memory; calls to C++ (VM functions, ABI calls) use `MOVE.Q #imm64, A15` and
-  `JSR (A15)`, patchable by rewriting the immediate.
+  optimisation for later. Jumps and calls to other JIT code are `BRA.L`/`BSR.L`, patched when the code
+  is copied (the JIT's memory is one region of 64 MB); calls to C++ (VM functions, ABI calls) use
+  `MOVE.Q #imm64,A15` and `JSR (A15)`. Toggled jumps and calls switch the first word between
+  `BRA.L`/`BSR.L` and `CMPI.L #imm32,D0`, which has the same length.
+- **Doubles in integer registers:** `FMOVE.D Dn,FPm` and `FMOVE.D FPm,Dn` move a double's raw bits (an
+  addition to the FPU, as Dn has 64 bits in long mode), so boxing and unboxing a double is one
+  instruction.
 - **Calls into C++:** the m68k64 C ABI passes all arguments on the stack in 8-byte slots, right to left;
   results in D0 (and D1), pointers in A0. `ABIArgGenerator` only assigns stack slots, which is simple.
   Results of pointer type come back in A0 and are copied to D0 where SpiderMonkey wants a GPR result.

@@ -91,10 +91,11 @@ static constexpr FloatRegister InvalidFloatReg;
 static constexpr Register StackPointer{Registers::sp};
 static constexpr Register FramePointer{Registers::fp};
 
-// The MacroAssembler's scratch registers (not allocatable): ScratchReg for the shared code, D14 for
-// the MacroAssembler's own data temporaries, A15 for addresses it forms.
-static constexpr Register ScratchReg = d15;
-static constexpr Register ScratchReg2 = d14;
+// The MacroAssembler's scratch registers (not allocatable): ScratchReg for the shared code, D6 for
+// the MacroAssembler's own data temporaries, A15 for addresses it forms. The data ones are below D8
+// because the extension word of MUL.L and DIV.L names D0-D7 only.
+static constexpr Register ScratchReg = d7;
+static constexpr Register ScratchReg2 = d6;
 static constexpr Register ScratchAddrReg = a15;
 
 static constexpr Register ReturnReg = d0;
@@ -158,7 +159,7 @@ static constexpr Register ABINonArgReg2 = a2;
 static constexpr Register ABINonArgReg3 = a3;
 static constexpr Register ABINonArgReturnReg0 = d4;
 static constexpr Register ABINonArgReturnReg1 = d5;
-static constexpr Register ABINonVolatileReg = d6;
+static constexpr Register ABINonVolatileReg = a4;
 static constexpr Register ABINonArgReturnVolatileReg = a1;
 static constexpr FloatRegister ABINonArgDoubleReg = fp6;
 

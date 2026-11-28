@@ -322,6 +322,15 @@ static void fpu()
     CHECK(c.fp[5] == double(-9007199254740993ll) && R(D(3)) == 3 && R(D(4)) == 0x10,
           "fmove.q %.17g, fmove to int64 by RZ %" PRId64 ", fpcr %" PRIx64, c.fp[5], int64_t(R(D(3))), R(D(4)));
   }
+  /* FMOVE.D with a data register (D9: the prefix): a double's raw bits in and out, as boxDouble does */
+  fresh(); { Asm a;
+    a.put(moveImm(0xC016000000000000ull, D(9)));       /* -5.5 */
+    a.put(fopEa(F_MOVE, FFmt::D, Ea::reg(D(9)), 3));
+    a.put(fopReg(F_ADD, 3, 3));
+    a.put(fstore(FFmt::D, 3, Ea::reg(D(10))));
+    CHECK(!a.bad && run(a) == QEC64_STOPPED, "fmove.d dn assembled");
+    CHECK(R(D(10)) == 0xC026000000000000ull, "fmove.d d9 -> fp3, fp3 + fp3 -> d10: %016" PRIx64, R(D(10)));
+  }
 }
 
 static void refusals()
@@ -332,7 +341,7 @@ static void refusals()
   CHECK(!cas(Size::Q, D(8), D(1), Ea::ind(A(1))).ok, "CAS with D8");
   CHECK(!move(Size::B, Ea::reg(D(1)), Ea::reg(A(1))).ok, "MOVEA.B");
   CHECK(!lea(Ea::reg(D(1)), A(1)).ok, "LEA of a register");
-  CHECK(!fopEa(F_MOVE, FFmt::D, Ea::reg(D(1)), 0).ok, "FMOVE.D from Dn");
+  CHECK(!fopEa(F_MOVE, FFmt::D, Ea::reg(A(1)), 0).ok, "FMOVE.D from An");
 }
 
 int main()

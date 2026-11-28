@@ -1324,8 +1324,8 @@ static unsigned fp_fmt_size(ctx *x, unsigned fmt)
 static double fp_load(ctx *x, unsigned mode, unsigned reg, unsigned fmt)
 {
     unsigned n = fp_fmt_size(x, fmt);
-    /* a data register holds L, S, W, B, and under W a 64-bit integer; D comes from memory or #imm */
-    if (mode == 1 || (mode == 0 && fmt == 5)) unimpl(x);
+    /* a data register holds L, S, W, B, under W a 64-bit integer, and D as its raw 64 bits */
+    if (mode == 1) unimpl(x);
     loc l = ea(x, mode, reg, n);
     uint64_t v = ld(x, &l, n);
     switch (fmt) {
@@ -1339,7 +1339,7 @@ static double fp_load(ctx *x, unsigned mode, unsigned reg, unsigned fmt)
 static void fp_store(ctx *x, unsigned mode, unsigned reg, unsigned fmt, double v)
 {
     unsigned n = fp_fmt_size(x, fmt);
-    if (mode == 1 || (mode == 0 && fmt == 5)) unimpl(x);
+    if (mode == 1) unimpl(x);
     need_data_alterable(x, mode, reg);
     loc l = ea(x, mode, reg, n);
     uint64_t u;

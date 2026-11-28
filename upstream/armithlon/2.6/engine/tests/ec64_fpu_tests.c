@@ -164,6 +164,15 @@ static void moves(void)
     fresh(); c.fp[2] = 3;
     run(W(0xF228, 0xF020, 0x0010));              /* FMOVEM FP2,16(A0) */
     CHECK(get64(DATA + 16) == bits(3.0), "FMOVEM to (d16,An): %016" PRIx64, get64(DATA + 16));
+    /* FMOVE.D between FPn and a data register: the raw bits, both ways */
+    fresh(); c.d[1] = bits(-2.75); c.d[2] = UINT64_C(0x1111111111111111);
+    run(W(0xF201, 0x5400,                        /* FMOVE.D D1,FP0 */
+          FOP_REG(0, 0, 0x22),                   /* FADD FP0,FP0 */
+          0xF202, 0x7400));                      /* FMOVE.D FP0,D2 */
+    CHECK(c.d[2] == bits(-5.5), "FMOVE.D D1,FP0 and FP0,D2: %016" PRIx64, c.d[2]);
+    fresh(); c.d[3] = UINT64_C(0x7FF8000000000001);
+    run(W(0xF203, 0x5400, 0xF203, 0x7400));      /* a NaN's payload survives the round trip */
+    CHECK(c.d[3] == UINT64_C(0x7FF8000000000001), "NaN bits through FP0: %016" PRIx64, c.d[3]);
     /* not there: extended and packed formats, FSIN, 32-bit mode */
     fresh();
     CHECK(run(W(0xF23C, 0x4800, 0, 0, 0, 0, 0, 0)) == QEC64_UNIMPLEMENTED, "FMOVE.X is not there");

@@ -96,7 +96,8 @@ class Registers {
 
   static const SetType NonAllocatableMask =
       (1U << sp) | (1U << fp) | (1U << tls) |
-      (1U << d15) | (1U << d14) |   // the MacroAssembler's data scratch registers
+      (1U << d7) | (1U << d6) |     // the MacroAssembler's data scratch registers (D0-D7, which
+                                    // MUL.L and DIV.L can name, and no prefix word)
       (1U << a15);                  // and its address scratch register
 
   static const uint32_t Allocatable = 32 - 6;

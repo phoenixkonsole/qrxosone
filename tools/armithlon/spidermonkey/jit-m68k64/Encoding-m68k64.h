@@ -496,7 +496,7 @@ static inline Insn fopEa(FOp op, FFmt fmt, const Ea& src, FReg dst) {
   r.put(uint16_t(0xF200 | e.field));
   r.put(uint16_t(0x4000 | f << 10 | (dst & 7) << 7 | op));
   for (unsigned k = 0; k < e.next; k++) r.put(e.ext[k]);
-  r.ok = e.ok && src.kind != Ea::AReg && !(src.kind == Ea::DReg && fmt == FFmt::D);
+  r.ok = e.ok && src.kind != Ea::AReg;   /* D in a data register: its raw bits */
   return r;
 }
 /* FMOVE.fmt FPn,<ea> */
@@ -511,7 +511,7 @@ static inline Insn fstore(FFmt fmt, FReg src, const Ea& dst) {
   r.put(uint16_t(0xF200 | e.field));
   r.put(uint16_t(0x6000 | f << 10 | (src & 7) << 7));
   for (unsigned k = 0; k < e.next; k++) r.put(e.ext[k]);
-  r.ok = e.ok && dst.kind != Ea::AReg && dst.kind != Ea::Imm && !(dst.kind == Ea::DReg && fmt == FFmt::D);
+  r.ok = e.ok && dst.kind != Ea::AReg && dst.kind != Ea::Imm;
   return r;
 }
 /* FBcc.L with a 32-bit displacement from the extension word */
