@@ -41,6 +41,10 @@ Blender 2.79b as a 68k AROS program, headless stage with the second 68100 core:
 ThunderRaven for AROS, Thunderbird 153.8.0's source for QRX OS One 64 on ThunderCat's Gecko port
 (not built yet): [port, patches, App Store package, naming](tools/armithlon/thunderraven/README.md).
 
+VLC media player 3.0.24 (with FFmpeg 7.1.1) for QRX OS One 64, with its own player window, video and
+board sound output and an App Store package; upstream archives in `upstream/vlc`, patches and the QRX modules
+separately in [tools/vlc](tools/vlc/README.md).
+
 QRXPPC PPC32 integer/FPU reference interpreter, Tier-1 PPC→68k-JIT with
 lazy CR0, CR0…CR7 compare forms, block chaining for direct, conditional and
 indirect branches, byte/halfword JIT accesses, guarded boundary checks,

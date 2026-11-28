@@ -1,0 +1,272 @@
+--- a/configure.ac
++++ b/configure.ac
+@@ -140,6 +140,13 @@
+   dragonfly*)
+     SYS=dragonfly
+     ;;
++  aros*)
++    dnl QRX OS One 64 (m68k64-unknown-aros): POSIX/XSI declarations only with _GNU_SOURCE,
++    dnl no shared objects (static modules), PROGDIR: relative data directories.
++    SYS=aros
++    CPPFLAGS="${CPPFLAGS} -D_GNU_SOURCE"
++    ac_cv_ld_z_defs=no
++    ;;
+   darwin*)
+     AC_MSG_CHECKING([if AppleClang requires -fno-stack-check])
+     COMPILER_VERSION_MAJ="$(${CC} -dumpversion | cut -d '.' -f -1)"
+@@ -407,6 +414,7 @@
+ ])
+ 
+ AM_CONDITIONAL(HAVE_LINUX,   test "${SYS}" = "linux")
++AM_CONDITIONAL(HAVE_AROS,    test "${SYS}" = "aros")
+ AM_CONDITIONAL(HAVE_OS2,     test "${SYS}" = "os2")
+ 
+ AM_CONDITIONAL(HAVE_DARWIN,  test "${SYS}" = "darwin")
+@@ -1242,8 +1250,12 @@
+     AS_IF([test "${ac_cv_c_omit_frame_pointer}" = "no"], [VLC_RESTORE_FLAGS])
+   ])
+ 
++  dnl QRX OS One 64: no stack protector runtime in AROS's C library, and the
++  dnl canary costs every function on the emulated CPU
++  AS_IF([test "${SYS}" != "aros"], [
+   AX_APPEND_COMPILE_FLAGS([-fstack-protector-strong])
+   AX_APPEND_COMPILE_FLAGS([-fstack-protector-strong], [CXXFLAGS])
++  ])
+   dnl Win32 requires linking to ssp for stack-protection
+   AS_IF([test "${SYS}" = "mingw32"], [
+       LDFLAGS="${LDFLAGS} -lssp"
+--- a/src/Makefile.am
++++ b/src/Makefile.am
+@@ -387,6 +387,19 @@
+ 	os2/rand.c \
+ 	os2/thread.c
+ else
++if HAVE_AROS
++libvlccore_la_SOURCES += \
++	aros/dirs.c \
++	aros/netconf.c \
++	aros/plugin.c \
++	aros/rand.c \
++	aros/error.c \
++	aros/thread.c \
++	posix/filesystem.c \
++	posix/getaddrinfo.c \
++	posix/specific.c \
++	posix/timer.c
++else
+ if HAVE_NACL
+ libvlccore_la_SOURCES += \
+ 	android/error.c \
+@@ -442,6 +455,7 @@
+ endif
+ endif
+ endif
++endif
+ endif
+ endif
+ endif
+--- a/include/vlc_fixups.h
++++ b/include/vlc_fixups.h
+@@ -336,11 +336,18 @@
+ /* locale.h */
+ #ifndef HAVE_USELOCALE
+ # ifndef HAVE_NEWLOCALE
++#  ifdef __AROS__ /* AROS has locale_t and the masks (locale.h), not the functions */
++#   include <locale.h>
++#   ifndef LC_ALL_MASK
++#    define LC_ALL_MASK    0
++#   endif
++#  else
+ #  define LC_ALL_MASK      0
+ #  define LC_NUMERIC_MASK  0
+ #  define LC_MESSAGES_MASK 0
+-#  define LC_GLOBAL_LOCALE ((locale_t)(uintptr_t)1)
+ typedef void *locale_t;
++#  endif
++#  define LC_GLOBAL_LOCALE ((locale_t)(uintptr_t)1)
+ 
+ static inline void freelocale(locale_t loc)
+ {
+--- a/include/vlc_threads.h
++++ b/include/vlc_threads.h
+@@ -157,6 +157,54 @@
+ }
+ # define poll(u,n,t) vlc_poll(u, n, t)
+ 
++#elif defined (__AROS__)  /* QRX OS One 64: pthreads, VLC's own cancellation */
++/* AROS's pthread_cancel() works through task signals and reaches ended
++ * tasks: cancellation is done by LibVLC itself (src/aros/thread.c), as for
++ * Android below. */
++# include <unistd.h>
++# include <pthread.h>
++# include <poll.h>
++# define LIBVLC_USE_PTHREAD_CLEANUP   1
++# define LIBVLC_NEED_SLEEP
++# define LIBVLC_NEED_CONDVAR
++# define LIBVLC_NEED_SEMAPHORE
++# define LIBVLC_NEED_RWLOCK
++
++typedef struct vlc_thread *vlc_thread_t;
++#define VLC_THREAD_CANCELED NULL
++typedef pthread_mutex_t vlc_mutex_t;
++#define VLC_STATIC_MUTEX PTHREAD_MUTEX_INITIALIZER
++
++typedef pthread_key_t   vlc_threadvar_t;
++typedef struct vlc_timer *vlc_timer_t;
++
++# define VLC_THREAD_PRIORITY_LOW      0
++# define VLC_THREAD_PRIORITY_INPUT    0
++# define VLC_THREAD_PRIORITY_AUDIO    0
++# define VLC_THREAD_PRIORITY_VIDEO    0
++# define VLC_THREAD_PRIORITY_OUTPUT   0
++# define VLC_THREAD_PRIORITY_HIGHEST  0
++
++static inline int vlc_poll (struct pollfd *fds, unsigned nfds, int timeout)
++{
++    int val;
++
++    do
++    {
++        int ugly_timeout = ((unsigned)timeout >= 50) ? 50 : timeout;
++        if (timeout >= 0)
++            timeout -= ugly_timeout;
++
++        vlc_testcancel ();
++        val = poll (fds, nfds, ugly_timeout);
++    }
++    while (val == 0 && timeout != 0);
++
++    return val;
++}
++
++# define poll(u,n,t) vlc_poll(u, n, t)
++
+ #elif defined (__ANDROID__)      /* pthreads subset without pthread_cancel() */
+ # include <unistd.h>
+ # include <pthread.h>
+--- a/src/text/url.c
++++ b/src/text/url.c
+@@ -150,6 +150,45 @@
+ 
+     char *buf;
+ 
++#ifdef __AROS__
++    /* AmigaDOS paths: "Volume:dir/file" is absolute and goes into the URI as
++     * /Volume/dir/file (vlc_uri2path turns it back); a relative path is
++     * joined to the current directory, which is itself "Volume:dir". */
++    if (strchr (path, ':') != NULL && strchr (path, ':') < path + strcspn (path, "/"))
++    {
++        const char *colon = strchr (path, ':');
++        const char *rest = colon + 1;
++        while (*rest == '/')
++            rest++;
++        char *ret;
++        if (asprintf (&buf, "/%.*s/%s", (int)(colon - path), path, rest) == -1)
++            return NULL;
++        ret = vlc_path2uri (buf, scheme);
++        free (buf);
++        return ret;
++    }
++    if (path[0] != '/')
++    {
++        char *cwd = vlc_getcwd (), *ret;
++        if (cwd == NULL)
++            return NULL;
++        size_t n = strlen (cwd);
++        bool sep = n > 0 && cwd[n - 1] != ':' && cwd[n - 1] != '/';
++        if (asprintf (&buf, "%s%s%s", cwd, sep ? "/" : "", path) == -1)
++            buf = NULL;
++        free (cwd);
++        if (buf == NULL || strchr (buf, ':') == NULL)
++        {   /* no volume in the current directory: give up */
++            free (buf);
++            errno = ENOENT;
++            return NULL;
++        }
++        ret = vlc_path2uri (buf, scheme);
++        free (buf);
++        return ret;
++    }
++#endif
++
+ #ifdef __OS2__
+     char p[strlen (path) + 1];
+ 
+@@ -264,8 +303,26 @@
+     {
+ #if !defined (_WIN32) && !defined (__OS2__)
+         /* Leading slash => local path */
++#ifdef __AROS__
++        if (*path == '/')
++        {   /* /Volume/dir/file -> Volume:dir/file */
++            char *vol = path + 1;
++            size_t len = strcspn (vol, "/");
++            if (len == 0)
++                goto out;
++            if (vol[len] == '\0')
++            {   /* the volume itself: "Volume:" needs one byte more */
++                if (asprintf (&ret, "%s:", vol) == -1)
++                    ret = NULL;
++                goto out;
++            }
++            vol[len] = ':';
++            return memmove (path, vol, strlen (vol) + 1);
++        }
++#else
+         if (*path == '/')
+             return path;
++#endif
+         /* Local path disguised as a remote one */
+         if (!strncasecmp (path, "localhost/", 10))
+             return memmove (path, path + 9, strlen (path + 9) + 1);
+--- a/modules/access/file.c
++++ b/modules/access/file.c
+@@ -282,7 +282,14 @@
+     access_sys_t *p_sys = p_access->p_sys;
+     int fd = p_sys->fd;
+ 
++#ifdef __AROS__
++    /* QRX OS One 64: a file on a disk never blocks, and the interruptible
++     * read costs a pipe per call here: read regular files directly. */
++    ssize_t val = (p_access->pf_seek == FileSeek)
++                ? read (fd, p_buffer, i_len) : vlc_read_i11e (fd, p_buffer, i_len);
++#else
+     ssize_t val = vlc_read_i11e (fd, p_buffer, i_len);
++#endif
+     if (val < 0)
+     {
+         switch (errno)
+--- a/modules/codec/avcodec/audio.c
++++ b/modules/codec/avcodec/audio.c
+@@ -37,6 +37,7 @@
+ #include <vlc_avcodec.h>
+ 
+ #include "avcodec.h"
++#include "../../demux/xiph.h"
+ 
+ #include <libavcodec/avcodec.h>
+ #include <libavutil/mem.h>
+@@ -103,6 +104,23 @@
+                 i_size = 0;
+         }
+ 
++        else if( p_dec->fmt_in.i_codec == VLC_CODEC_OPUS && i_size > 0 &&
++                 (i_size < 8 || memcmp( p_src, "OpusHead", 8 )) )
++        {
++            /* VLC carries the Opus headers in Xiph lacing (OpusHead, OpusTags)
++             * for its own libopus decoder; FFmpeg takes OpusHead alone.
++             * QRX OS One 64 decodes Opus with FFmpeg (no libopus). */
++            unsigned sizes[XIPH_MAX_HEADER_COUNT];
++            const void *data[XIPH_MAX_HEADER_COUNT];
++            unsigned count;
++            if( !xiph_SplitHeaders( sizes, data, &count, i_size, p_src ) &&
++                count >= 1 && sizes[0] >= 8 && !memcmp( data[0], "OpusHead", 8 ) )
++            {
++                i_offset = (const uint8_t *)data[0] - p_src;
++                i_size = sizes[0];
++            }
++        }
++
+         if( i_size > 0 )
+         {
+             p_context->extradata =
