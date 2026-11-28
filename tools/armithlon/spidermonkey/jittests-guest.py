@@ -73,7 +73,7 @@ def run():
             skipped += 1
             print(f'SKIP {t}')
             continue
-        scriptdir = 'SYS:JS/jt/tests/' + os.path.dirname(t) + '/'
+        scriptdir = '/SYS/JS/jt/tests/' + os.path.dirname(t) + '/'
         cmd = (f'SYS:JS/{a.binary} {a.flags} {" ".join(h["flags"])} '
                f'-e "const platform=\'aros\'" -e "const libdir=\'SYS:JS/jt/lib/\'" '
                f'-e "const scriptdir=\'{scriptdir}\'" -f SYS:JS/jt/lib/prologue.js '
