@@ -1,0 +1,52 @@
+// qrx-capture: textures uploaded straight from an ARGB32 screen bitmap of QRX OS One 64. The bytes
+// A R G B arrive as the B G R A of GS_BGRA, so the channels are put back here instead of on the CPU.
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertInOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+	VertInOut vert_out;
+	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = vert_in.uv;
+	return vert_out;
+}
+
+float4 PSArgb(VertInOut vert_in) : TARGET
+{
+	float4 t = image.Sample(def_sampler, vert_in.uv);
+	return float4(t.g, t.r, t.a, 1.0);
+}
+
+float4 PSOpaque(VertInOut vert_in) : TARGET
+{
+	return float4(image.Sample(def_sampler, vert_in.uv).rgb, 1.0);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSArgb(vert_in);
+	}
+}
+
+technique DrawOpaque
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSOpaque(vert_in);
+	}
+}

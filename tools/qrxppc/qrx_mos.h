@@ -346,6 +346,7 @@ extern const qrx_mos_libdef_t qrx_mos_graphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_locale_lib;
 extern const qrx_mos_libdef_t qrx_mos_timer_dev;
 extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
+extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
 
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */

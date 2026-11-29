@@ -265,6 +265,8 @@ static const char *const carried_ext[] = {
     "GL_EXT_texture_compression_s3tc", "GL_EXT_texture_filter_anisotropic", "GL_EXT_texture_integer",
     "GL_EXT_texture_shared_exponent", "GL_EXT_texture_snorm", "GL_EXT_texture_sRGB", "GL_EXT_texture_swizzle",
     "GL_ARB_texture_compression_rgtc",
+    /* only a texture parameter, no calls: OBS Studio (PawCast, tools/obs) requires it */
+    "GL_EXT_texture_sRGB_decode",
 };
 static const char **ext_list;
 static GLint ext_n = -1;

@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/CMakeLists.txt b/CMakeLists.txt
---- a/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/CMakeLists.txt	2026-11-29 14:59:10.051057573 +0000
+--- a/CMakeLists.txt	2026-11-29 15:38:53.677497417 +0000
++++ b/CMakeLists.txt	2026-11-29 15:37:48.860171959 +0000
 @@ -82,6 +82,11 @@
      endif ()
  endif ()
@@ -12,6 +12,15 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
 +
  option(SLIC3R_BUILD_SANDBOXES   "Build development sandboxes" OFF)
  option(SLIC3R_BUILD_TESTS       "Build unit tests" ON)
+ 
+@@ -383,7 +388,7 @@
+     target_compile_definitions(boost_headeronly INTERFACE BOOST_ASIO_DISABLE_KQUEUE)
+ endif()
+ 
+-if(NOT SLIC3R_STATIC)
++if(NOT SLIC3R_STATIC AND NOT CMAKE_SYSTEM_NAME STREQUAL "AROS")  # AROS: Boost is static
+     target_compile_definitions(boost_headeronly INTERFACE BOOST_LOG_DYN_LINK)
+ endif()
  
 @@ -615,7 +620,9 @@
  add_subdirectory(src)
@@ -26,7 +35,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
      add_subdirectory(sandboxes)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/CMakeLists.txt b/bundled_deps/CMakeLists.txt
 --- a/bundled_deps/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/bundled_deps/CMakeLists.txt	2026-11-29 14:59:10.051230981 +0000
++++ b/bundled_deps/CMakeLists.txt	2026-11-29 15:20:30.305625297 +0000
 @@ -4,7 +4,10 @@
  add_subdirectory(glu-libtess)
  add_subdirectory(agg)
@@ -41,7 +50,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
  add_library(semver STATIC
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/avrdude/avrdude/bitbang.c b/bundled_deps/avrdude/avrdude/bitbang.c
 --- a/bundled_deps/avrdude/avrdude/bitbang.c	2026-11-02 09:48:11.000000000 +0000
-+++ b/bundled_deps/avrdude/avrdude/bitbang.c	2026-11-29 15:02:06.792918848 +0000
++++ b/bundled_deps/avrdude/avrdude/bitbang.c	2026-11-29 15:20:30.305780734 +0000
 @@ -91,6 +91,11 @@
                      progname);
      delay_decrement = 100;
@@ -56,7 +65,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
    volatile int i;
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/avrdude/avrdude/ser_posix.c b/bundled_deps/avrdude/avrdude/ser_posix.c
 --- a/bundled_deps/avrdude/avrdude/ser_posix.c	2026-11-02 09:48:11.000000000 +0000
-+++ b/bundled_deps/avrdude/avrdude/ser_posix.c	2026-11-29 15:02:06.783453109 +0000
++++ b/bundled_deps/avrdude/avrdude/ser_posix.c	2026-11-29 15:20:30.305941599 +0000
 @@ -306,6 +306,12 @@
  
  static int ser_set_dtr_rts(union filedescriptor *fdp, int is_on)
@@ -80,7 +89,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
  static int ser_open(char * port, union pinfo pinfo, union filedescriptor *fdp)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/avrdude/avrdude/serbb_posix.c b/bundled_deps/avrdude/avrdude/serbb_posix.c
 --- a/bundled_deps/avrdude/avrdude/serbb_posix.c	2026-11-02 09:48:11.000000000 +0000
-+++ b/bundled_deps/avrdude/avrdude/serbb_posix.c	2026-11-29 15:02:06.787536721 +0000
++++ b/bundled_deps/avrdude/avrdude/serbb_posix.c	2026-11-29 15:20:30.306101342 +0000
 @@ -23,7 +23,7 @@
   * Posix serial bitbanging interface for avrdude.
   */
@@ -120,7 +129,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
  #endif  /* WIN32NATIVE */
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/hidapi/CMakeLists.txt b/bundled_deps/hidapi/CMakeLists.txt
 --- a/bundled_deps/hidapi/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/bundled_deps/hidapi/CMakeLists.txt	2026-11-29 14:59:10.051295306 +0000
++++ b/bundled_deps/hidapi/CMakeLists.txt	2026-11-29 15:20:30.306234711 +0000
 @@ -4,6 +4,11 @@
      add_library(hidapi STATIC ${HIDAPI_IMPL})
      target_include_directories(hidapi PUBLIC include)
@@ -135,7 +144,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
  
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/hidapi/aros/hid.c b/bundled_deps/hidapi/aros/hid.c
 --- a/bundled_deps/hidapi/aros/hid.c	1970-01-01 00:00:00.000000000 +0000
-+++ b/bundled_deps/hidapi/aros/hid.c	2026-11-29 14:59:10.051917560 +0000
++++ b/bundled_deps/hidapi/aros/hid.c	2026-11-29 15:20:30.306508543 +0000
 @@ -0,0 +1,36 @@
 +/* hidapi for QRX OS One 64 (AROS): the machine gives the guest no USB devices yet, so there are
 + * no HID devices. Every function answers as hidapi does on a system without any: an empty list,
@@ -175,7 +184,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
 +HID_API_EXPORT const wchar_t* HID_API_CALL hid_error(hid_device *dev) { (void)dev; return L"no USB devices on QRX OS One 64"; }
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/localesutils/LocalesUtils.cpp b/bundled_deps/localesutils/LocalesUtils.cpp
 --- a/bundled_deps/localesutils/LocalesUtils.cpp	2026-11-02 09:48:11.000000000 +0000
-+++ b/bundled_deps/localesutils/LocalesUtils.cpp	2026-11-29 14:59:10.051970160 +0000
++++ b/bundled_deps/localesutils/LocalesUtils.cpp	2026-11-29 15:20:30.306641395 +0000
 @@ -22,6 +22,8 @@
      _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
      m_orig_numeric_locale = std::setlocale(LC_NUMERIC, nullptr);
@@ -195,7 +204,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
      freelocale(m_new_locale);
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/localesutils/LocalesUtils.hpp b/bundled_deps/localesutils/LocalesUtils.hpp
 --- a/bundled_deps/localesutils/LocalesUtils.hpp	2026-11-02 09:48:11.000000000 +0000
-+++ b/bundled_deps/localesutils/LocalesUtils.hpp	2026-11-29 14:59:10.052086912 +0000
++++ b/bundled_deps/localesutils/LocalesUtils.hpp	2026-11-29 15:20:30.306777682 +0000
 @@ -27,6 +27,8 @@
  private:
  #ifdef _WIN32
@@ -216,7 +225,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
      // This is not a problem though, as there will be a maximum one worker thread created per physical thread.
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/miniz/miniz.c b/bundled_deps/miniz/miniz.c
 --- a/bundled_deps/miniz/miniz.c	2026-11-02 09:48:11.000000000 +0000
-+++ b/bundled_deps/miniz/miniz.c	2026-11-29 14:59:10.052561183 +0000
++++ b/bundled_deps/miniz/miniz.c	2026-11-29 15:20:30.307248182 +0000
 @@ -3044,7 +3044,7 @@
  #define MZ_FFLUSH fflush
  #define MZ_FREOPEN(f, m, s) freopen(f, m, s)
@@ -228,7 +237,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
  #endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/cmake/modules/FindwxWidgets.cmake b/cmake/modules/FindwxWidgets.cmake
 --- a/cmake/modules/FindwxWidgets.cmake	2026-11-02 09:48:11.000000000 +0000
-+++ b/cmake/modules/FindwxWidgets.cmake	2026-11-29 14:59:10.053171045 +0000
++++ b/cmake/modules/FindwxWidgets.cmake	2026-11-29 15:20:30.307803648 +0000
 @@ -947,7 +947,12 @@
    if("${_wx_lib_}" MATCHES "^-l(.*)")
      set(_wx_lib_name "${CMAKE_MATCH_1}")
@@ -245,7 +254,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
      endif()
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/CMakeLists.txt b/src/CMakeLists.txt
 --- a/src/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/src/CMakeLists.txt	2026-11-29 14:59:10.054123631 +0000
++++ b/src/CMakeLists.txt	2026-11-29 15:20:30.308026543 +0000
 @@ -4,7 +4,7 @@
  add_subdirectory(clipper)
  find_package(Qhull 7.2 REQUIRED)
@@ -271,19 +280,20 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
  #    list(REMOVE_ITEM wxWidgets_LIBRARIES oleacc)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/AABBTreeLines.hpp b/src/libslic3r/AABBTreeLines.hpp
 --- a/src/libslic3r/AABBTreeLines.hpp	2026-11-02 09:48:11.000000000 +0000
-+++ b/src/libslic3r/AABBTreeLines.hpp	2026-11-29 15:02:41.594011306 +0000
-@@ -384,7 +384,7 @@
++++ b/src/libslic3r/AABBTreeLines.hpp	2026-11-29 15:20:30.308206331 +0000
+@@ -384,7 +384,8 @@
  
      std::vector<size_t> all_lines_in_radius(const Vec<2, Scalar> &point, Floating radius) const
      {
 -        return AABBTreeLines::all_lines_in_radius(this->lines, this->tree, point.template cast<Floating>(), radius * radius);
++        // a vector, not an Eigen expression: VectorType is deduced from it, and the distancer keeps it
 +        return AABBTreeLines::all_lines_in_radius(this->lines, this->tree, Vec<2, Floating>(point.template cast<Floating>()), radius * radius);
      }
  
      template<bool sorted> std::vector<std::pair<Vec<2, Scalar>, size_t>> intersections_with_line(const LineType &line) const
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/CMakeLists.txt b/src/libslic3r/CMakeLists.txt
 --- a/src/libslic3r/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/src/libslic3r/CMakeLists.txt	2026-11-29 14:59:10.054682934 +0000
++++ b/src/libslic3r/CMakeLists.txt	2026-11-29 15:20:30.308383483 +0000
 @@ -660,7 +660,7 @@
      prusa_fdm_mixer
  )
@@ -295,7 +305,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
  endif ()
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/Format/STEP.cpp b/src/libslic3r/Format/STEP.cpp
 --- a/src/libslic3r/Format/STEP.cpp	2026-11-02 09:48:11.000000000 +0000
-+++ b/src/libslic3r/Format/STEP.cpp	2026-11-29 14:59:10.055082044 +0000
++++ b/src/libslic3r/Format/STEP.cpp	2026-11-29 15:20:30.308532009 +0000
 @@ -26,7 +26,7 @@
  
  namespace Slic3r {
@@ -323,9 +333,124 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
          load_step_fn = &load_step_internal;
  #else
          libpath /= "OCCTWrapper.so";
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/GCode/PostProcessor.cpp b/src/libslic3r/GCode/PostProcessor.cpp
+--- a/src/libslic3r/GCode/PostProcessor.cpp	2026-11-29 15:38:53.680587780 +0000
++++ b/src/libslic3r/GCode/PostProcessor.cpp	2026-11-29 15:20:30.308671165 +0000
+@@ -147,6 +147,17 @@
+     return (int)execute_process_winapi(command_line);
+ }
+ 
++#elif defined(__AROS__)
++    // QRX OS One 64: no fork(), so no child process with its stderr in a pipe
++
++static int run_script(const std::string &script, const std::string &gcode, std::string &std_err)
++{
++    std_err = "Post-processing scripts cannot be run on QRX OS One 64 (no child processes): " + script;
++    BOOST_LOG_TRIVIAL(error) << std_err;
++    (void)gcode;
++    return -1;
++}
++
+ #else
+     // POSIX
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/Line.hpp b/src/libslic3r/Line.hpp
+--- a/src/libslic3r/Line.hpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/libslic3r/Line.hpp	2026-11-29 15:20:30.309050981 +0000
+@@ -49,6 +49,10 @@
+ 
+ template<class L> const constexpr int Dim = Traits<remove_cvref_t<L>>::Dim;
+ template<class L> using Scalar = typename Traits<remove_cvref_t<L>>::Scalar;
++// The point of a line: not deduced from the argument (clang 22 tries Vec<Dim<L>, Scalar<L>> against
++// Eigen expressions such as p.cast<double>() and fails; L alone decides the type)
++template<class T> struct NonDeducedT { using type = T; };
++template<class L> using PointOf = typename NonDeducedT<Vec<Dim<L>, Scalar<L>>>::type;
+ 
+ template<class L> auto get_a(L &&l) { return Traits<remove_cvref_t<L>>::get_a(l); }
+ template<class L> auto get_b(L &&l) { return Traits<remove_cvref_t<L>>::get_b(l); }
+@@ -81,7 +85,7 @@
+ 
+ // Distance to the closest point of line.
+ template<class L>
+-inline double distance_to_squared(const L &line, const Vec<Dim<L>, Scalar<L>> &point, Vec<Dim<L>, Scalar<L>> *nearest_point)
++inline double distance_to_squared(const L &line, const PointOf<L> &point, Vec<Dim<L>, Scalar<L>> *nearest_point)
+ {
+     using VecType = Vec<Dim<L>, double>;
+     const VecType  v  = (get_b(line) - get_a(line)).template cast<double>();
+@@ -113,14 +117,14 @@
+ 
+ // Distance to the closest point of line.
+ template<class L>
+-double distance_to_squared(const L &line, const Vec<Dim<L>, Scalar<L>> &point)
++double distance_to_squared(const L &line, const PointOf<L> &point)
+ {
+     Vec<Dim<L>, Scalar<L>> nearest_point;
+     return distance_to_squared<L>(line, point, &nearest_point);
+ }
+ 
+ template<class L>
+-double distance_to(const L &line, const Vec<Dim<L>, Scalar<L>> &point)
++double distance_to(const L &line, const PointOf<L> &point)
+ {
+     return std::sqrt(distance_to_squared(line, point));
+ }
+@@ -128,7 +132,7 @@
+ // Returns a squared distance to the closest point on the infinite.
+ // Returned nearest_point (and returned squared distance to this point) could be beyond the 'a' and 'b' ends of the segment.
+ template<class L>
+-double distance_to_infinite_squared(const L &line, const Vec<Dim<L>, Scalar<L>> &point, Vec<Dim<L>, Scalar<L>> *closest_point)
++double distance_to_infinite_squared(const L &line, const PointOf<L> &point, Vec<Dim<L>, Scalar<L>> *closest_point)
+ {
+     const Vec<Dim<L>, double> v  = (get_b(line) - get_a(line)).template cast<double>();
+     const Vec<Dim<L>, double> va = (point - get_a(line)).template cast<double>();
+@@ -149,7 +153,7 @@
+ // Returns a squared distance to the closest point on the infinite.
+ // Closest point (and returned squared distance to this point) could be beyond the 'a' and 'b' ends of the segment.
+ template<class L>
+-double distance_to_infinite_squared(const L &line, const Vec<Dim<L>, Scalar<L>> &point)
++double distance_to_infinite_squared(const L &line, const PointOf<L> &point)
+ {
+     Vec<Dim<L>, Scalar<L>> nearest_point;
+     return distance_to_infinite_squared<L>(line, point, &nearest_point);
+@@ -158,7 +162,7 @@
+ // Returns a distance to the closest point on the infinite.
+ // Closest point (and returned squared distance to this point) could be beyond the 'a' and 'b' ends of the segment.
+ template<class L>
+-double distance_to_infinite(const L &line, const Vec<Dim<L>, Scalar<L>> &point)
++double distance_to_infinite(const L &line, const PointOf<L> &point)
+ {
+     return std::sqrt(distance_to_infinite_squared(line, point));
+ }
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/Platform.cpp b/src/libslic3r/Platform.cpp
+--- a/src/libslic3r/Platform.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/libslic3r/Platform.cpp	2026-11-29 15:20:30.309213916 +0000
+@@ -86,6 +86,11 @@
+ 			::fclose(f);
+ 		}
+ 	}
++#elif defined(__AROS__)
++    // QRX OS One 64: a Unix-like system; nothing depends on the platform at run time but logs
++    BOOST_LOG_TRIVIAL(info) << "Platform: AROS (QRX OS One 64)";
++	s_platform 		  = Platform::BSDUnix;
++	s_platform_flavor = PlatformFlavor::Unknown;
+ #elif defined(__OpenBSD__)
+     BOOST_LOG_TRIVIAL(info) << "Platform: OpenBSD";
+ 	s_platform 		  = Platform::BSDUnix;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/Utils/DirectoriesUtils.cpp b/src/libslic3r/Utils/DirectoriesUtils.cpp
+--- a/src/libslic3r/Utils/DirectoriesUtils.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/libslic3r/Utils/DirectoriesUtils.cpp	2026-11-29 15:20:30.309369646 +0000
+@@ -46,7 +46,7 @@
+     return  boost::nowide::narrow(buffer);
+ }
+ 
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__AROS__)  // AROS: $XDG_CONFIG_HOME, else $HOME/.config
+ 
+ #include <stdlib.h>
+ #include <pwd.h>
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/occt_wrapper/CMakeLists.txt b/src/occt_wrapper/CMakeLists.txt
---- a/src/occt_wrapper/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/src/occt_wrapper/CMakeLists.txt	2026-11-29 14:59:10.055567364 +0000
+--- a/src/occt_wrapper/CMakeLists.txt	2026-11-29 15:38:53.671029224 +0000
++++ b/src/occt_wrapper/CMakeLists.txt	2026-11-29 15:20:30.309493747 +0000
 @@ -1,8 +1,9 @@
  cmake_minimum_required(VERSION 3.13)
  project(OCCTWrapper)
@@ -337,53 +462,9 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
      add_library(OCCTWrapper STATIC OCCTWrapper.cpp)
  else ()
      add_library(OCCTWrapper MODULE OCCTWrapper.cpp)
-@@ -19,6 +20,35 @@
- 
- generate_export_header(OCCTWrapper)
- 
-+if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
-+# QRX OS One 64: PawCAD's Open CASCADE 7.8, where TKDESTEP holds the STEP toolkits of 7.6
-+find_package(OpenCASCADE 7.8.1 EXACT REQUIRED)
-+set(OCCT_LIBS
-+    TKDESTEP
-+    TKDE
-+    TKXCAF
-+    TKXSBase
-+    TKVCAF
-+    TKCAF
-+    TKLCAF
-+    TKCDF
-+    TKV3d
-+    TKService
-+    TKMesh
-+    TKBO
-+    TKPrim
-+    TKHLR
-+    TKShHealing
-+    TKTopAlgo
-+    TKGeomAlgo
-+    TKBRep
-+    TKGeomBase
-+    TKG3d
-+    TKG2d
-+    TKMath
-+    TKernel
-+)
-+else ()
- find_package(OpenCASCADE 7.6.1 REQUIRED)
- 
- set(OCCT_LIBS
-@@ -49,6 +79,7 @@
-     TKMath
-     TKernel
- )
-+endif ()
- 
- slic3r_remap_configs("${OCCT_LIBS}" RelWithDebInfo Release)
- 
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/CMakeLists.txt b/src/slic3r/CMakeLists.txt
 --- a/src/slic3r/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/src/slic3r/CMakeLists.txt	2026-11-29 14:59:10.055970211 +0000
++++ b/src/slic3r/CMakeLists.txt	2026-11-29 15:20:30.309742201 +0000
 @@ -434,6 +434,11 @@
      list(APPEND SLIC3R_GUI_SOURCES
              GUI/WebViewPlatformUtilsWin32.cpp
@@ -405,9 +486,171 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
      find_package(GTK${SLIC3R_GTK} REQUIRED)
      find_package(PkgConfig REQUIRED)
  
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/BitmapCache.cpp b/src/slic3r/GUI/BitmapCache.cpp
+--- a/src/slic3r/GUI/BitmapCache.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/GUI/BitmapCache.cpp	2026-11-29 15:20:30.309910525 +0000
+@@ -11,6 +11,9 @@
+ #include "GUI_Utils.hpp"
+ 
+ #include <boost/filesystem.hpp>
++#ifdef __WXQT__
++#include <wx/display.h> // wxDisplay (GTK and MSW get it through other headers)
++#endif
+ #include <boost/nowide/cstdio.hpp>
+ #include <boost/algorithm/string/replace.hpp>
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/GUI.cpp b/src/slic3r/GUI/GUI.cpp
+--- a/src/slic3r/GUI/GUI.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/GUI/GUI.cpp	2026-11-29 15:20:30.310070505 +0000
+@@ -5,6 +5,7 @@
+ ///|/ PrusaSlicer is released under the terms of the AGPLv3 or higher
+ ///|/
+ #include "GUI.hpp"
++#include <boost/log/trivial.hpp>
+ #include "GUI_App.hpp"
+ #include "format.hpp"
+ #include "I18N.hpp"
+@@ -333,6 +334,20 @@
+ 	return exec_env;
+ }
+ } // namespace
++#endif // __linux__
++#if defined(__AROS__)
++// QRX OS One 64: there is no xdg-open and no fork(); opening folders and URLs in other programs
++// is not available, the request is only logged.
++void desktop_execute(const char* argv[])
++{
++	BOOST_LOG_TRIVIAL(info) << "desktop_execute: not available on QRX OS One 64: " << (argv && argv[0] ? argv[0] : "") << " " << (argv && argv[0] && argv[1] ? argv[1] : "");
++}
++void desktop_execute_get_result(wxString command, wxArrayString& output)
++{
++	output.Clear();
++	BOOST_LOG_TRIVIAL(info) << "desktop_execute_get_result: not available on QRX OS One 64: " << command.ToUTF8().data();
++}
++#elif defined(__linux__)
+ void desktop_execute(const char* argv[])
+ {
+ 	// Check if we're running in an AppImage container, if so, we need to remove AppImage's env vars,
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/GUI.hpp b/src/slic3r/GUI/GUI.hpp
+--- a/src/slic3r/GUI/GUI.hpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/GUI/GUI.hpp	2026-11-29 15:20:30.310217770 +0000
+@@ -74,7 +74,7 @@
+ // Ask the destop to open the directory specified by path using the default file explorer.
+ void desktop_open_folder(const boost::filesystem::path& path);
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__AROS__)
+ // Calling wxExecute on Linux with proper handling of AppImage's env vars.
+ // argv example: { "xdg-open", path.c_str(), nullptr }
+ void desktop_execute(const char* argv[]);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/GUI_Factories.cpp b/src/slic3r/GUI/GUI_Factories.cpp
+--- a/src/slic3r/GUI/GUI_Factories.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/GUI/GUI_Factories.cpp	2026-11-29 15:20:30.310412463 +0000
+@@ -1519,7 +1519,7 @@
+     for (size_t id = 0; id < menubar->GetMenuCount(); id++) {
+         wxMenu* menu = menubar->GetMenu(id);
+         sys_color_changed_menu(menu);
+-#ifndef __linux__
++#if !defined(__linux__) && !defined(__WXQT__)  // wxMenu::SetupBitmaps: MSW and OSX only
+         menu->SetupBitmaps();
+ #ifdef _WIN32 
+         // but under MSW we have to update item's bachground color
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/InstanceCheck.cpp b/src/slic3r/GUI/InstanceCheck.cpp
+--- a/src/slic3r/GUI/InstanceCheck.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/GUI/InstanceCheck.cpp	2026-11-29 15:38:47.727024806 +0000
+@@ -551,6 +551,19 @@
+ 		return false;
+ 	}
+ 
++#elif defined(__AROS__)
++	// QRX OS One 64: no D-Bus to reach a running instance with; the lock file still tells that one
++	// runs, and the second one then ends after logging so
++	static void multicast_message_inner(const std::string &message_text)
++	{
++		BOOST_LOG_TRIVIAL(debug) << "Instance check: no message bus on QRX OS One 64: " << message_text;
++	}
++	static bool send_message(const std::string &message_text, const std::string &version)
++	{
++		(void)version;
++		multicast_message_inner(message_text);
++		return false;
++	}
+ #endif //__APPLE__/__linux__
+ } //namespace instance_check_internal
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/RemovableDriveManager.cpp b/src/slic3r/GUI/RemovableDriveManager.cpp
+--- a/src/slic3r/GUI/RemovableDriveManager.cpp	2026-11-29 15:38:53.680707596 +0000
++++ b/src/slic3r/GUI/RemovableDriveManager.cpp	2026-11-29 15:38:13.612877843 +0000
+@@ -29,9 +29,11 @@
+ #else
+ // unix, linux & OSX includes
+ #include <errno.h>
+-#include <sys/mount.h>
+ #include <sys/stat.h>
++#ifndef __AROS__  // QRX OS One 64: no glob(), no mount table
++#include <sys/mount.h>
+ #include <glob.h>
++#endif
+ #include <pwd.h>
+ #include <boost/filesystem.hpp>
+ #include <boost/system/error_code.hpp>
+@@ -768,7 +770,14 @@
+ 		}
+ 	}
+ 
+-#if ! __APPLE__
++#if defined(__AROS__)
++	// QRX OS One 64: removable media are the host's; they reach the guest as host folders, which
++	// are not told apart from other volumes. No drives are listed; G-code is saved with the file dialog.
++	static void search_path(const std::string &path, const std::string &parent_path, std::vector<DriveData> &out)
++	{
++		(void)path; (void)parent_path; (void)out;
++	}
++#elif ! __APPLE__
+ 	static void search_path(const std::string &path, const std::string &parent_path, std::vector<DriveData> &out)
+ 	{
+ 	    glob_t globbuf;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/Search.cpp b/src/slic3r/GUI/Search.cpp
+--- a/src/slic3r/GUI/Search.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/GUI/Search.cpp	2026-11-29 15:38:30.311960141 +0000
+@@ -250,7 +250,7 @@
+ 
+     auto get_tooltip = [this, &sep](const Option& opt) -> wxString
+     {
+-        return  marker_by_type(opt.type, printer_technology) +
++        return  std::wstring(1, wchar_t(marker_by_type(opt.type, printer_technology))) +
+                 opt.category_local + sep +
+                 opt.group_local + sep + opt.label_local;
+     };
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/UserAccountCommunication.cpp b/src/slic3r/GUI/UserAccountCommunication.cpp
+--- a/src/slic3r/GUI/UserAccountCommunication.cpp	2026-11-29 15:38:53.674293730 +0000
++++ b/src/slic3r/GUI/UserAccountCommunication.cpp	2026-11-29 15:37:48.859910987 +0000
+@@ -39,6 +39,9 @@
+ #include <CommonCrypto/CommonDigest.h>
+ #endif
+ 
++#ifdef __AROS__
++#include <mbedtls/sha256.h> // QRX OS One 64: SHA-256 from Mbed TLS (curl's TLS), not OpenSSL
++#endif
+ #ifdef __linux__
+ #include <openssl/evp.h>
+ #include <openssl/bio.h>
+@@ -997,6 +1000,12 @@
+ 
+     return std::string(reinterpret_cast<char*>(digest), CC_SHA256_DIGEST_LENGTH);
+ }
++#elif defined(__AROS__)
++std::string CodeChalengeGenerator::sha256(const std::string& input) {
++    unsigned char digest[32];
++    mbedtls_sha256(reinterpret_cast<const unsigned char*>(input.data()), input.size(), digest, 0);
++    return std::string(reinterpret_cast<char*>(digest), sizeof digest);
++}
+ #else
+ std::string CodeChalengeGenerator::sha256(const std::string& input) {
+     EVP_MD_CTX* mdctx;
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp
 --- a/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp	2026-11-29 14:59:10.056120900 +0000
++++ b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp	2026-11-29 15:20:30.310584895 +0000
 @@ -0,0 +1,20 @@
 +// QRX OS One 64 (PawSlic3): wxWidgets' Qt toolkit has no wxWebView backend, so no web view is ever
 +// created (WebView::webview_new() returns nullptr and the callers say so). These functions keep the
@@ -429,3 +672,46 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc 
 +}
 +
 +} // namespace Slic3r::GUI
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/Widgets/Button.cpp b/src/slic3r/GUI/Widgets/Button.cpp
+--- a/src/slic3r/GUI/Widgets/Button.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/GUI/Widgets/Button.cpp	2026-11-29 15:38:34.920781349 +0000
+@@ -46,7 +46,7 @@
+ bool Button::Create(wxWindow* parent, wxString text, wxString icon, long style, wxSize iconSize/* = wxSize(16, 16)*/)
+ {
+     StaticBox::Create(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, style);
+-    state_handler.attach({&text_color});
++    state_handler.attach(std::vector<StateColor const *>{&text_color}); // one element: not the StateColor overload
+     state_handler.update_binds();
+     wxWindow::SetLabel(text);
+     if (!icon.IsEmpty()) {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/Utils/Serial.cpp b/src/slic3r/Utils/Serial.cpp
+--- a/src/slic3r/Utils/Serial.cpp	2026-11-29 15:38:53.684002049 +0000
++++ b/src/slic3r/Utils/Serial.cpp	2026-11-29 15:38:02.458835571 +0000
+@@ -49,7 +49,11 @@
+ #ifndef _WIN32
+ 	#include <sys/ioctl.h>
+ 	#include <sys/time.h>
++	#ifdef __AROS__
++	#include <unistd.h>
++	#else
+ 	#include <sys/unistd.h>
++	#endif
+ 	#include <sys/select.h>
+ #endif
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/Utils/WifiScanner.cpp b/src/slic3r/Utils/WifiScanner.cpp
+--- a/src/slic3r/Utils/WifiScanner.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/Utils/WifiScanner.cpp	2026-11-29 15:38:02.458560670 +0000
+@@ -81,6 +81,12 @@
+         }
+     }
+ }
++#elif defined(__AROS__)
++// QRX OS One 64: no network manager to ask for Wi-Fi networks (the host owns the network)
++void fill_wifi_map(Slic3r::WifiSsidPskMap& wifi_map)
++{
++    (void)wifi_map;
++}
+ #else 
+ 
+ DBusMessage* dbus_query(DBusConnection* connection, const char* service, const char* object, const char* interface, const char* method)

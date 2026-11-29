@@ -27,4 +27,4 @@ cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG \
   -DBUILD_IDF=OFF -DBUILD_INSPECTION=OFF -DBUILD_REVERSEENGINEERING=OFF -DBUILD_ROBOT=OFF -DBUILD_TUX=OFF \
   -DBUILD_WEB=OFF -DBUILD_CLOUD=OFF -DBUILD_VR=OFF -DBUILD_JTREADER=OFF -DBUILD_SANDBOX=OFF -DBUILD_TEMPLATE=OFF
 # the program again, with every module linked in and registered as a built-in Python module
-bash "$FC_TOOLS/qrx/staticpy/relink.sh"
+B="$B" bash "$FC_TOOLS/qrx/staticpy/relink.sh"

@@ -11,6 +11,35 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/asio/CMa
      Boost::date_time
      Boost::system
      Boost::throw_exception
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/asio/include/boost/asio/detail/impl/posix_event.ipp b/libs/asio/include/boost/asio/detail/impl/posix_event.ipp
+--- a/libs/asio/include/boost/asio/detail/impl/posix_event.ipp	2025-04-21 19:14:00.159157800 +0000
++++ b/libs/asio/include/boost/asio/detail/impl/posix_event.ipp	2026-11-29 15:19:18.818217988 +0000
+@@ -33,7 +33,8 @@
+   : state_(0)
+ {
+ #if (defined(__MACH__) && defined(__APPLE__)) \
+-      || (defined(__ANDROID__) && (__ANDROID_API__ < 21))
++      || (defined(__ANDROID__) && (__ANDROID_API__ < 21)) \
++      || defined(__AROS__) // AROS: no pthread_condattr_setclock, the default (realtime) clock
+   int error = ::pthread_cond_init(&cond_, 0);
+ #else // (defined(__MACH__) && defined(__APPLE__))
+       // || (defined(__ANDROID__) && (__ANDROID_API__ < 21))
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/asio/include/boost/asio/detail/posix_event.hpp b/libs/asio/include/boost/asio/detail/posix_event.hpp
+--- a/libs/asio/include/boost/asio/detail/posix_event.hpp	2025-04-21 19:14:00.163157700 +0000
++++ b/libs/asio/include/boost/asio/detail/posix_event.hpp	2026-11-29 15:19:18.818399123 +0000
+@@ -140,7 +140,12 @@
+ #else // (defined(__MACH__) && defined(__APPLE__))
+       // || (defined(__ANDROID__) && (__ANDROID_API__ < 21)
+       //     && defined(HAVE_PTHREAD_COND_TIMEDWAIT_RELATIVE))
++#if defined(__AROS__)
++      // AROS: the condition variable waits on the realtime clock (posix_event.ipp)
++      if (::clock_gettime(CLOCK_REALTIME, &ts) == 0)
++#else
+       if (::clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
++#endif
+       {
+         ts.tv_sec += usec / 1000000;
+         ts.tv_nsec += (usec % 1000000) * 1000;
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp b/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp
 --- a/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp	2025-04-21 19:14:01.279162200 +0000
 +++ b/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp	2026-11-29 14:57:13.096144786 +0000
@@ -123,3 +152,19 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/log/src/
  
  BOOST_LOG_API int64_t duration::milliseconds() const
  {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/process/include/boost/process/v2/exit_code.hpp b/libs/process/include/boost/process/v2/exit_code.hpp
+--- a/libs/process/include/boost/process/v2/exit_code.hpp	2025-04-21 19:14:05.507178500 +0000
++++ b/libs/process/include/boost/process/v2/exit_code.hpp	2026-11-29 15:19:18.818909388 +0000
+@@ -73,10 +73,12 @@
+ namespace detail
+ {
+ constexpr native_exit_code_type still_active = 0x17f;
++#if !defined(__AROS__) // AROS has no fork(): its wait-status macros are constants
+ static_assert(WIFSTOPPED(still_active), "Expected still_active to indicate WIFSTOPPED");
+ static_assert(!WIFEXITED(still_active), "Expected still_active to not indicate WIFEXITED");
+ static_assert(!WIFSIGNALED(still_active), "Expected still_active to not indicate WIFSIGNALED");
+ static_assert(!WIFCONTINUED(still_active), "Expected still_active to not indicate WIFCONTINUED");
++#endif
+ }
+ 
+ inline bool process_is_running(int code)

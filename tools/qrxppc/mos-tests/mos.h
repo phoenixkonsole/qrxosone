@@ -129,7 +129,7 @@ struct FileInfoBlock {
 #define TAG_USER 0x80000000UL
 
 extern APTR SysBase, DOSBase, UtilityBase;
-extern APTR IntuitionBase, GfxBase, CyberGfxBase;
+extern APTR IntuitionBase, GfxBase, CyberGfxBase, GadToolsBase;
 
 /* exec.library */
 static inline APTR FindTask(STRPTR n) { REG_A1 = (ULONG)n; return (APTR)call_os(SysBase, -294); }
@@ -249,6 +249,35 @@ struct IntuiMessage {
     ULONG Seconds, Micros;
     APTR IDCMPWindow, SpecialLink;
 };
+
+static inline ULONG SetMenuStrip(APTR w, APTR menu) { REG_A0 = (ULONG)w; REG_A1 = (ULONG)menu; return call_os(IntuitionBase, -264); }
+static inline void ClearMenuStrip(APTR w) { REG_A0 = (ULONG)w; call_os(IntuitionBase, -54); }
+static inline APTR ItemAddress(APTR menu, ULONG n) { REG_A0 = (ULONG)menu; REG_D0 = n; return (APTR)call_os(IntuitionBase, -144); }
+#define IDCMP_MENUPICK 0x100UL
+#define MENUNULL 0xFFFF
+#define ITEM_NEXTSELECT(i) (*(UWORD *)((char *)(i) + 32))
+#define ITEM_FLAGS(i) (*(UWORD *)((char *)(i) + 12))
+#define ITEM_USERDATA(i) (*(ULONG *)((char *)(i) + 34))
+#define CHECKED 0x100
+
+/* gadtools.library */
+struct NewMenu {
+    UBYTE nm_Type, nm_Pad;
+    STRPTR nm_Label, nm_CommKey;
+    UWORD nm_Flags;
+    LONG nm_MutualExclude;
+    APTR nm_UserData;
+} __attribute__((packed, aligned(2)));
+#define NM_TITLE 1
+#define NM_ITEM 2
+#define NM_END 0
+#define CHECKIT 0x0001
+#define MENUTOGGLE 0x0008
+static inline APTR CreateMenusA(const struct NewMenu *nm, APTR t) { REG_A0 = (ULONG)nm; REG_A1 = (ULONG)t; return (APTR)call_os(GadToolsBase, -48); }
+static inline void FreeMenus(APTR m) { REG_A0 = (ULONG)m; call_os(GadToolsBase, -54); }
+static inline ULONG LayoutMenusA(APTR m, APTR vi, APTR t) { REG_A0 = (ULONG)m; REG_A1 = (ULONG)vi; REG_A2 = (ULONG)t; return call_os(GadToolsBase, -66); }
+static inline APTR GetVisualInfoA(APTR s, APTR t) { REG_A0 = (ULONG)s; REG_A1 = (ULONG)t; return (APTR)call_os(GadToolsBase, -126); }
+static inline void FreeVisualInfo(APTR vi) { REG_A0 = (ULONG)vi; call_os(GadToolsBase, -132); }
 
 /* graphics.library */
 static inline void SetAPen(APTR rp, ULONG p) { REG_A1 = (ULONG)rp; REG_D0 = p; call_os(GfxBase, -342); }

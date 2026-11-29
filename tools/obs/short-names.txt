@@ -1,0 +1,9 @@
+# Data files of OBS Studio whose names are longer than the 30 characters of Amiga file systems, and
+# the names PawCast installs them under (package-appstore.sh). The references are changed by
+# patches/obs-studio (obs-transitions for AROS, the Yami themes).
+share/obs/obs-plugins/obs-transitions/fade_to_color_transition.effect  fade_to_color_trans.effect
+share/obs/obs-plugins/obs-transitions/stinger_matte_transition.effect  stinger_matte_trans.effect
+share/obs/obs-studio/themes/Yami/checkbox_unchecked_disabled.svg        checkbox_unchecked_dis.svg
+share/obs/obs-studio/themes/Light/checkbox_unchecked_disabled.svg       checkbox_unchecked_dis.svg
+share/obs/obs-studio/themes/Acri/checkbox_unchecked_disabled.png        checkbox_unchecked_dis.png
+share/obs/obs-studio/themes/Rachni/checkbox_unchecked_disabled.png      checkbox_unchecked_dis.png

@@ -1,0 +1,22 @@
+@APP_NAME@ @APP_VERSION@ for QRX OS One 64
+
+@APP_NAME@ is a port of OBS Studio @OBS_VERSION@ (https://obsproject.com) to QRX OS One 64 (AROS 64 on the
+68100EC64). It is not a product of the OBS Project and is not endorsed by it; "OBS" and "OBS Studio" and
+the OBS logo are the OBS Project's. @APP_NAME@ has a name and a logo of its own and names OBS Studio only
+to say what it is based on.
+
+Source code: the QRX OS One repository, branch claude/qrx-22.5.11: upstream/obs-studio (the unchanged
+archives) and tools/obs (patches, the AROS parts, build scripts). The licences are in LICENSES/.
+
+  OBS Studio (libobs, plugins, frontend)  GPL-2.0-or-later
+  Qt 6.8.3                                 LGPL-3.0 (statically linked: everything to relink is in the
+                                           source above)
+  FFmpeg 7.1.1                             LGPL-2.1-or-later
+  x264                                     GPL-2.0-or-later
+  mbedTLS 3.6                              Apache-2.0 OR GPL-2.0-or-later
+  curl                                     curl licence (MIT style)
+  Jansson                                  MIT
+  SpeexDSP                                 BSD-3-Clause
+  FreeType                                 FreeType licence (BSD style)
+  zlib, libpng, bzip2, xz                  their own permissive licences
+  DejaVu fonts                             Bitstream Vera licence and public domain
