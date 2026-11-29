@@ -181,3 +181,4361 @@
      UNIFIED_SOURCES += [
          "nsUserInfoUnix.cpp",
      ]
+--- a/comm/third_party/rust/errno/src/unix.rs
++++ b/comm/third_party/rust/errno/src/unix.rs
+@@ -88,6 +88,8 @@
+         link_name = "___errno"
+     )]
+     #[cfg_attr(target_os = "haiku", link_name = "_errnop")]
++    // QRX: AROS's errno.h: #define errno (*___geterrnoptr())
++    #[cfg_attr(target_os = "aros", link_name = "___geterrnoptr")]
+     #[cfg_attr(
+         any(
+             target_os = "linux",
+--- a/comm/third_party/rust/getrandom/Cargo.toml
++++ b/comm/third_party/rust/getrandom/Cargo.toml
+@@ -117,7 +117,7 @@
+ version = "0.2.154"
+ default-features = false
+ 
+-[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
++[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten", target_os = "aros"))'.dependencies.libc]
+ version = "0.2.154"
+ default-features = false
+ 
+--- a/comm/third_party/rust/getrandom/src/backends.rs
++++ b/comm/third_party/rust/getrandom/src/backends.rs
+@@ -57,6 +57,7 @@
+         target_os = "openbsd",
+         target_os = "vita",
+         target_os = "emscripten",
++        target_os = "aros", // QRX OS One 64: getentropy in libqrxaroscompat (the host's)
+     ))] {
+         mod getentropy;
+         pub use getentropy::*;
+--- a/comm/third_party/rust/getrandom/src/util_libc.rs
++++ b/comm/third_party/rust/getrandom/src/util_libc.rs
+@@ -22,6 +22,12 @@
+         use __errno as errno_location;
+     } else if #[cfg(target_os = "aix")] {
+         use libc::_Errno as errno_location;
++    } else if #[cfg(target_os = "aros")] {
++        // QRX OS One 64: AROS's errno.h is "#define errno (*___geterrnoptr())"
++        extern "C" {
++            #[link_name = "___geterrnoptr"]
++            fn errno_location() -> *mut libc::c_int;
++        }
+     }
+ }
+ 
+--- a/comm/third_party/rust/libc/build.rs
++++ b/comm/third_party/rust/libc/build.rs
+@@ -38,7 +38,7 @@
+     (
+         "target_os",
+         &[
+-            "switch", "aix", "ohos", "hurd", "rtems", "visionos", "nuttx", "cygwin", "qurt",
++            "switch", "aix", "ohos", "hurd", "rtems", "visionos", "nuttx", "aros", "cygwin", "qurt",
+         ],
+     ),
+     (
+--- a/comm/third_party/rust/libc/src/new/mod.rs
++++ b/comm/third_party/rust/libc/src/new/mod.rs
+@@ -96,6 +96,10 @@
+     } else if #[cfg(target_os = "nto")] {
+         mod nto;
+         pub(crate) use nto::*;
++    } else if #[cfg(target_os = "aros")] {
++        // QRX OS One 64
++        mod aros;
++        pub(crate) use aros::*;
+     } else if #[cfg(target_os = "nuttx")] {
+         mod nuttx;
+         pub(crate) use nuttx::*;
+--- a/comm/third_party/rust/libc/src/unix/mod.rs
++++ b/comm/third_party/rust/libc/src/unix/mod.rs
+@@ -412,12 +412,14 @@
+     if #[cfg(any(
+         target_os = "l4re",
+         target_os = "espidf",
+-        target_os = "nuttx"
++        target_os = "nuttx",
++        target_os = "aros"
+     ))] {
+         // required libraries are linked externally for these platforms:
+         // * L4Re
+         // * ESP-IDF
+         // * NuttX
++        // * AROS (clang's AROS driver links the C library, posixc and the pthread library)
+     } else if #[cfg(feature = "std")] {
+         // cargo build, don't pull in anything extra as the std dep
+         // already pulls in all libs.
+@@ -2487,6 +2489,10 @@
+     } else if #[cfg(target_os = "hurd")] {
+         mod hurd;
+         pub use self::hurd::*;
++    } else if #[cfg(target_os = "aros")] {
++        // QRX OS One 64 (m68k64-unknown-aros): AROS's posixc/stdc C library
++        mod aros;
++        pub use self::aros::*;
+     } else if #[cfg(target_os = "nuttx")] {
+         mod nuttx;
+         pub use self::nuttx::*;
+--- a/comm/third_party/rust/libloading/src/os/unix/consts.rs
++++ b/comm/third_party/rust/libloading/src/os/unix/consts.rs
+@@ -86,6 +86,7 @@
+ 
+             target_os = "fuchsia",
+             target_os = "redox",
++            target_os = "aros",
+             target_os = "nto",
+             target_os = "hurd",
+         ))] {
+@@ -125,6 +126,7 @@
+ 
+             target_os = "fuchsia",
+             target_os = "redox",
++            target_os = "aros",
+             target_os = "nto",
+             target_os = "hurd",
+         ))] {
+@@ -177,6 +179,7 @@
+ 
+             target_os = "fuchsia",
+             target_os = "redox",
++            target_os = "aros",
+             target_os = "nto",
+             target_os = "hurd",
+         ))] {
+@@ -223,6 +226,7 @@
+ 
+             target_os = "fuchsia",
+             target_os = "redox",
++            target_os = "aros",
+             target_os = "hurd",
+         ))] {
+             pub(super) const RTLD_LOCAL: c_int = 0;
+--- a/comm/third_party/rust/mtu/src/lib.rs
++++ b/comm/third_party/rust/mtu/src/lib.rs
+@@ -114,7 +114,8 @@
+     target_os = "ios",
+     target_os = "tvos",
+     target_os = "visionos",
+-    target_os = "redox"
++    target_os = "redox",
++    target_os = "aros"
+ ))]
+ pub fn interface_and_mtu_impl(remote: IpAddr) -> Result<(String, usize)> {
+     return Err(default_err());
+--- a/comm/third_party/rust/parking_lot_core/src/thread_parker/unix.rs
++++ b/comm/third_party/rust/parking_lot_core/src/thread_parker/unix.rs
+@@ -127,12 +127,12 @@
+ 
+ impl ThreadParker {
+     /// Initializes the condvar to use CLOCK_MONOTONIC instead of CLOCK_REALTIME.
+-    #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "espidf"))]
++    #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "espidf", target_os = "aros"))]
+     #[inline]
+     unsafe fn init(&self) {}
+ 
+     /// Initializes the condvar to use CLOCK_MONOTONIC instead of CLOCK_REALTIME.
+-    #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "espidf")))]
++    #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "espidf", target_os = "aros")))]
+     #[inline]
+     unsafe fn init(&self) {
+         let mut attr = MaybeUninit::<libc::pthread_condattr_t>::uninit();
+@@ -200,7 +200,8 @@
+ #[inline]
+ fn timespec_now() -> libc::timespec {
+     let mut now = MaybeUninit::<libc::timespec>::uninit();
+-    let clock = if cfg!(target_os = "android") {
++    // QRX: AROS's pthread_cond_timedwait measures against the real-time clock, as Android's
++    let clock = if cfg!(any(target_os = "android", target_os = "aros")) {
+         // Android doesn't support pthread_condattr_setclock, so we need to
+         // specify the timeout in CLOCK_REALTIME.
+         libc::CLOCK_REALTIME
+--- a/comm/third_party/rust/quinn-udp/src/unix.rs
++++ b/comm/third_party/rust/quinn-udp/src/unix.rs
+@@ -58,7 +58,7 @@
+     pub fn new(sock: UdpSockRef<'_>) -> io::Result<Self> {
+         let io = sock.0;
+         let mut cmsg_platform_space = 0;
+-        #[cfg(not(any(target_os = "redox", target_os = "hurd")))]
++        #[cfg(not(any(target_os = "redox", target_os = "aros", target_os = "hurd")))]
+         if cfg!(target_os = "linux")
+             || cfg!(bsd)
+             || cfg!(apple)
+@@ -171,7 +171,7 @@
+         }
+ 
+         // Options standardized in RFC 3542
+-        #[cfg(not(target_os = "redox"))]
++        #[cfg(not(any(target_os = "redox", target_os = "aros")))]
+         if !is_ipv4 {
+             set_socket_option(&*io, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, OPTION_ON)?;
+             set_socket_option(&*io, libc::IPPROTO_IPV6, libc::IPV6_RECVTCLASS, OPTION_ON)?;
+@@ -247,7 +247,7 @@
+         target_os = "openbsd",
+         target_os = "netbsd",
+         target_os = "dragonfly",
+-        target_os = "redox",
++        target_os = "redox", target_os = "aros",
+         target_os = "hurd",
+         solarish
+     )))]
+@@ -278,7 +278,7 @@
+         target_os = "openbsd",
+         target_os = "netbsd",
+         target_os = "dragonfly",
+-        target_os = "redox",
++        target_os = "redox", target_os = "aros",
+         target_os = "hurd",
+         solarish,
+         apple_slow
+@@ -625,7 +625,7 @@
+     target_os = "openbsd",
+     target_os = "netbsd",
+     target_os = "dragonfly",
+-    target_os = "redox",
++    target_os = "redox", target_os = "aros",
+     target_os = "hurd",
+     solarish
+ )))]
+@@ -665,7 +665,7 @@
+     target_os = "openbsd",
+     target_os = "netbsd",
+     target_os = "dragonfly",
+-    target_os = "redox",
++    target_os = "redox", target_os = "aros",
+     target_os = "hurd",
+     solarish,
+     apple
+@@ -743,7 +743,7 @@
+             }
+         }
+     } else {
+-        #[cfg(not(target_os = "redox"))]
++        #[cfg(not(any(target_os = "redox", target_os = "aros")))]
+         encoder.push(libc::IPPROTO_IPV6, libc::IPV6_TCLASS, ecn);
+     }
+ 
+@@ -779,9 +779,9 @@
+                     }
+                 }
+             }
+-            #[cfg(any(target_os = "redox", target_os = "hurd"))]
++            #[cfg(any(target_os = "redox", target_os = "aros", target_os = "hurd"))]
+             IpAddr::V6(_) => {}
+-            #[cfg(not(any(target_os = "redox", target_os = "hurd")))]
++            #[cfg(not(any(target_os = "redox", target_os = "aros", target_os = "hurd")))]
+             IpAddr::V6(v6) => {
+                 let pktinfo = libc::in6_pktinfo {
+                     ipi6_ifindex: 0,
+@@ -870,7 +870,7 @@
+             (libc::IPPROTO_IP, libc::IP_RECVTOS) => unsafe {
+                 self.ecn_bits = cmsg::decode::<u8, libc::cmsghdr>(cmsg);
+             },
+-            #[cfg(not(target_os = "redox",))]
++            #[cfg(not(any(target_os = "redox", target_os = "aros")))]
+             (libc::IPPROTO_IPV6, libc::IPV6_TCLASS) => unsafe {
+                 // Temporary hack around broken macos ABI. Remove once upstream fixes it.
+                 // https://bugreport.apple.com/web/?problemID=48761855
+@@ -896,7 +896,7 @@
+                 let in_addr = unsafe { cmsg::decode::<libc::in_addr, libc::cmsghdr>(cmsg) };
+                 self.dst_ip = Some(IpAddr::V4(Ipv4Addr::from(in_addr.s_addr.to_ne_bytes())));
+             }
+-            #[cfg(not(any(target_os = "redox", target_os = "hurd")))]
++            #[cfg(not(any(target_os = "redox", target_os = "aros", target_os = "hurd")))]
+             (libc::IPPROTO_IPV6, libc::IPV6_PKTINFO) => {
+                 let pktinfo = unsafe { cmsg::decode::<libc::in6_pktinfo, libc::cmsghdr>(cmsg) };
+                 self.dst_ip = Some(IpAddr::V6(Ipv6Addr::from(pktinfo.ipi6_addr.s6_addr)));
+--- a/comm/third_party/rust/rustix/src/backend/libc/event/syscalls.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/event/syscalls.rs
+@@ -29,7 +29,7 @@
+     bsd,
+     linux_kernel,
+     target_os = "fuchsia",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "hurd",
+     target_os = "netbsd",
+     target_os = "wasi"
+@@ -143,7 +143,7 @@
+         linux_kernel,
+         freebsdlike,
+         target_os = "fuchsia",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "netbsd"
+     ))]
+@@ -199,7 +199,7 @@
+         linux_kernel,
+         freebsdlike,
+         target_os = "fuchsia",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd"
+     )))]
+     {
+--- a/comm/third_party/rust/rustix/src/backend/libc/fs/dir.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/fs/dir.rs
+@@ -1,7 +1,7 @@
+ #[cfg(not(any(
+     solarish,
+     target_os = "aix",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "vita"
+ )))]
+@@ -15,7 +15,7 @@
+ use crate::fs::{fstat, Stat};
+ #[cfg(not(any(
+     solarish,
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+@@ -202,7 +202,7 @@
+                     #[cfg(not(any(
+                         solarish,
+                         target_os = "aix",
+-                        target_os = "haiku",
++                        target_os = "haiku", target_os = "aros",
+                         target_os = "nto",
+                         target_os = "vita"
+                     )))]
+@@ -242,7 +242,7 @@
+     /// `fstatfs(self)`
+     #[cfg(not(any(
+         solarish,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "netbsd",
+         target_os = "nto",
+@@ -320,7 +320,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto",
+         target_os = "vita"
+     )))]
+@@ -372,7 +372,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto",
+         target_os = "vita"
+     )))]
+--- a/comm/third_party/rust/rustix/src/backend/libc/fs/mod.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/fs/mod.rs
+@@ -4,7 +4,7 @@
+ pub mod inotify;
+ #[cfg(not(any(
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "vita",
+     target_os = "wasi"
+--- a/comm/third_party/rust/rustix/src/backend/libc/fs/syscalls.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/fs/syscalls.rs
+@@ -40,7 +40,7 @@
+ #[cfg(not(any(
+     solarish,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+@@ -80,7 +80,7 @@
+     netbsdlike,
+     target_os = "dragonfly",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "solaris",
+@@ -161,6 +161,7 @@
+     #[cfg(any(
+         apple,
+         freebsdlike,
++        target_os = "aros",
+         all(target_os = "android", target_pointer_width = "32")
+     ))]
+     let mode: c::c_uint = mode.bits().into();
+@@ -169,6 +170,7 @@
+     #[cfg(not(any(
+         apple,
+         freebsdlike,
++        target_os = "aros",
+         all(target_os = "android", target_pointer_width = "32")
+     )))]
+     let mode: c::mode_t = mode.bits() as _;
+@@ -229,6 +231,7 @@
+     #[cfg(any(
+         apple,
+         freebsdlike,
++        target_os = "aros",
+         all(target_os = "android", target_pointer_width = "32")
+     ))]
+     let mode: c::c_uint = mode.bits().into();
+@@ -237,6 +240,7 @@
+     #[cfg(not(any(
+         apple,
+         freebsdlike,
++        target_os = "aros",
+         all(target_os = "android", target_pointer_width = "32")
+     )))]
+     let mode: c::mode_t = mode.bits() as _;
+@@ -254,7 +258,7 @@
+ #[cfg(not(any(
+     solarish,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+@@ -1278,7 +1282,7 @@
+     netbsdlike,
+     target_os = "dragonfly",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "solaris",
+@@ -1593,7 +1597,7 @@
+ #[cfg(not(any(
+     solarish,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+@@ -1823,7 +1827,7 @@
+     apple,
+     target_os = "dragonfly",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "vita",
+--- a/comm/third_party/rust/rustix/src/backend/libc/fs/types.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/fs/types.rs
+@@ -378,7 +378,7 @@
+             target_os = "aix",
+             target_os = "cygwin",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "horizon",
+             target_os = "wasi",
+             target_os = "vita",
+@@ -618,7 +618,7 @@
+         solarish,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto",
+         target_os = "redox",
+         target_os = "vita"
+@@ -650,7 +650,7 @@
+     target_os = "dragonfly",
+     target_os = "espidf",
+     target_os = "horizon",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "redox",
+     target_os = "solaris",
+     target_os = "vita",
+@@ -781,7 +781,7 @@
+             bsd,
+             solarish,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "wasi",
+         )))]
+@@ -791,7 +791,7 @@
+             bsd,
+             solarish,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "wasi",
+         )))]
+@@ -804,7 +804,7 @@
+             target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "l4re",
+             target_os = "linux",
+@@ -816,7 +816,7 @@
+             bsd,
+             solarish,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "emscripten",
+             target_os = "wasi",
+@@ -827,7 +827,7 @@
+             bsd,
+             solarish,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "emscripten",
+             target_os = "wasi",
+@@ -838,7 +838,7 @@
+             bsd,
+             solarish,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "emscripten",
+             target_os = "wasi",
+@@ -849,7 +849,7 @@
+             bsd,
+             solarish,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "emscripten",
+             target_os = "wasi",
+@@ -893,11 +893,11 @@
+         const NOEXEC = c::ST_NOEXEC as u64;
+ 
+         /// `ST_NOSUID`
+-        #[cfg(not(any(target_os = "espidf", target_os = "haiku", target_os = "horizon", target_os = "redox", target_os = "vita")))]
++        #[cfg(not(any(target_os = "espidf", target_os = "haiku", target_os = "aros", target_os = "horizon", target_os = "redox", target_os = "vita")))]
+         const NOSUID = c::ST_NOSUID as u64;
+ 
+         /// `ST_RDONLY`
+-        #[cfg(not(any(target_os = "espidf", target_os = "haiku", target_os = "horizon", target_os = "redox", target_os = "vita")))]
++        #[cfg(not(any(target_os = "espidf", target_os = "haiku", target_os = "aros", target_os = "horizon", target_os = "redox", target_os = "vita")))]
+         const RDONLY = c::ST_RDONLY as u64;
+ 
+         /// `ST_RELATIME`
+@@ -1057,7 +1057,7 @@
+     linux_like,
+     solarish,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+@@ -1080,7 +1080,7 @@
+     solarish,
+     target_os = "cygwin",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+--- a/comm/third_party/rust/rustix/src/backend/libc/io/errno.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/io/errno.rs
+@@ -50,7 +50,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -75,7 +75,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -91,7 +91,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -108,7 +108,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -125,7 +125,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -139,7 +139,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -153,7 +153,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -178,7 +178,7 @@
+         bsd,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -192,7 +192,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -216,7 +216,7 @@
+         target_os = "aix",
+         target_os = "android",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "vita",
+@@ -242,7 +242,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -278,7 +278,7 @@
+         target_os = "android",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -329,7 +329,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -346,7 +346,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -363,7 +363,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -380,7 +380,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -394,7 +394,7 @@
+         bsd,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -407,7 +407,7 @@
+         bsd,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -420,7 +420,7 @@
+         bsd,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -433,7 +433,7 @@
+         bsd,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -447,7 +447,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -461,7 +461,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -475,7 +475,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "l4re",
+         target_os = "vita",
+@@ -488,7 +488,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -502,7 +502,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -515,7 +515,7 @@
+         bsd,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -533,7 +533,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -563,7 +563,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -591,7 +591,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -600,7 +600,7 @@
+     )))]
+     pub const NOANO: Self = Self(c::ENOANO);
+     /// `ENOATTR`
+-    #[cfg(any(bsd, target_os = "haiku"))]
++    #[cfg(any(bsd, target_os = "haiku", target_os = "aros"))]
+     pub const NOATTR: Self = Self(c::ENOATTR);
+     /// `ENOBUFS`
+     #[cfg(not(target_os = "l4re"))]
+@@ -610,7 +610,7 @@
+         bsd,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -622,7 +622,7 @@
+     #[cfg(not(any(
+         freebsdlike,
+         windows,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "openbsd",
+         target_os = "wasi",
+     )))]
+@@ -644,7 +644,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -666,7 +666,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -690,7 +690,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -704,7 +704,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -722,7 +722,7 @@
+     #[cfg(not(any(
+         freebsdlike,
+         windows,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "l4re",
+         target_os = "openbsd",
+         target_os = "wasi",
+@@ -732,7 +732,7 @@
+     #[cfg(not(any(
+         freebsdlike,
+         windows,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "l4re",
+         target_os = "openbsd",
+         target_os = "wasi",
+@@ -745,7 +745,7 @@
+     #[cfg(not(any(
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "vita",
+         target_os = "wasi"
+@@ -769,7 +769,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -783,7 +783,7 @@
+         freebsdlike,
+         netbsdlike,
+         windows,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "l4re"
+     )))]
+     pub const NOTRECOVERABLE: Self = Self(c::ENOTRECOVERABLE);
+@@ -802,7 +802,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -823,7 +823,7 @@
+         freebsdlike,
+         netbsdlike,
+         windows,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "l4re"
+     )))]
+     pub const OWNERDEAD: Self = Self(c::EOWNERDEAD);
+@@ -872,7 +872,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -883,7 +883,7 @@
+     /// `EREMOTE`
+     #[cfg(not(any(
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "l4re",
+         target_os = "vita",
+@@ -898,7 +898,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -913,7 +913,7 @@
+         windows,
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -930,7 +930,7 @@
+         target_os = "android",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -958,7 +958,7 @@
+     /// `ESOCKTNOSUPPORT`
+     #[cfg(not(any(
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "l4re",
+         target_os = "vita",
+@@ -977,7 +977,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -993,7 +993,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -1017,7 +1017,7 @@
+     #[doc(alias = "2BIG")]
+     pub const TOOBIG: Self = Self(c::E2BIG);
+     /// `ETOOMANYREFS`
+-    #[cfg(not(any(target_os = "haiku", target_os = "l4re", target_os = "wasi")))]
++    #[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "l4re", target_os = "wasi")))]
+     pub const TOOMANYREFS: Self = Self(c::ETOOMANYREFS);
+     /// `ETXTBSY`
+     #[cfg(not(windows))]
+@@ -1030,7 +1030,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -1044,7 +1044,7 @@
+         bsd,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+@@ -1055,7 +1055,7 @@
+     /// `EUSERS`
+     #[cfg(not(any(
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "l4re",
+         target_os = "vita",
+@@ -1073,7 +1073,7 @@
+         windows,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "l4re",
+--- a/comm/third_party/rust/rustix/src/backend/libc/io/syscalls.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/io/syscalls.rs
+@@ -95,7 +95,7 @@
+ #[cfg(not(any(
+     target_os = "cygwin",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+@@ -126,7 +126,7 @@
+ #[cfg(not(any(
+     target_os = "cygwin",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "horizon",
+     target_os = "redox",
+@@ -270,7 +270,7 @@
+     target_os = "android",
+     target_os = "dragonfly",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+@@ -291,7 +291,7 @@
+     apple,
+     target_os = "android",
+     target_os = "dragonfly",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "redox",
+ ))]
+ pub(crate) fn dup3(fd: BorrowedFd<'_>, new: &mut OwnedFd, _flags: DupFlags) -> io::Result<()> {
+--- a/comm/third_party/rust/rustix/src/backend/libc/mm/types.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/mm/types.rs
+@@ -85,7 +85,7 @@
+             target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -99,7 +99,7 @@
+             solarish,
+             target_os = "aix",
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -116,7 +116,7 @@
+             target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -128,7 +128,7 @@
+             solarish,
+             target_os = "aix",
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -140,7 +140,7 @@
+             solarish,
+             target_os = "aix",
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -155,7 +155,7 @@
+             target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -170,7 +170,7 @@
+             target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -182,7 +182,7 @@
+             solarish,
+             target_os = "aix",
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -209,7 +209,7 @@
+             solarish,
+             target_os = "aix",
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -221,7 +221,7 @@
+             solarish,
+             target_os = "aix",
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "redox",
+         )))]
+@@ -238,7 +238,7 @@
+             target_os = "cygwin",
+             target_os = "emscripten",
+             target_os = "fuchsia",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -326,48 +326,48 @@
+ #[non_exhaustive]
+ pub enum Advice {
+     /// `POSIX_MADV_NORMAL`
+-    #[cfg(not(any(target_os = "android", target_os = "haiku")))]
++    #[cfg(not(any(target_os = "android", target_os = "haiku", target_os = "aros")))]
+     Normal = bitcast!(c::POSIX_MADV_NORMAL),
+ 
+     /// `POSIX_MADV_NORMAL`
+-    #[cfg(any(target_os = "android", target_os = "haiku"))]
++    #[cfg(any(target_os = "android", target_os = "haiku", target_os = "aros"))]
+     Normal = bitcast!(c::MADV_NORMAL),
+ 
+     /// `POSIX_MADV_SEQUENTIAL`
+-    #[cfg(not(any(target_os = "android", target_os = "haiku")))]
++    #[cfg(not(any(target_os = "android", target_os = "haiku", target_os = "aros")))]
+     Sequential = bitcast!(c::POSIX_MADV_SEQUENTIAL),
+ 
+     /// `POSIX_MADV_SEQUENTIAL`
+-    #[cfg(any(target_os = "android", target_os = "haiku"))]
++    #[cfg(any(target_os = "android", target_os = "haiku", target_os = "aros"))]
+     Sequential = bitcast!(c::MADV_SEQUENTIAL),
+ 
+     /// `POSIX_MADV_RANDOM`
+-    #[cfg(not(any(target_os = "android", target_os = "haiku")))]
++    #[cfg(not(any(target_os = "android", target_os = "haiku", target_os = "aros")))]
+     Random = bitcast!(c::POSIX_MADV_RANDOM),
+ 
+     /// `POSIX_MADV_RANDOM`
+-    #[cfg(any(target_os = "android", target_os = "haiku"))]
++    #[cfg(any(target_os = "android", target_os = "haiku", target_os = "aros"))]
+     Random = bitcast!(c::MADV_RANDOM),
+ 
+     /// `POSIX_MADV_WILLNEED`
+-    #[cfg(not(any(target_os = "android", target_os = "haiku")))]
++    #[cfg(not(any(target_os = "android", target_os = "haiku", target_os = "aros")))]
+     WillNeed = bitcast!(c::POSIX_MADV_WILLNEED),
+ 
+     /// `POSIX_MADV_WILLNEED`
+-    #[cfg(any(target_os = "android", target_os = "haiku"))]
++    #[cfg(any(target_os = "android", target_os = "haiku", target_os = "aros"))]
+     WillNeed = bitcast!(c::MADV_WILLNEED),
+ 
+     /// `POSIX_MADV_DONTNEED`
+     #[cfg(not(any(
+         target_os = "android",
+         target_os = "emscripten",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+     )))]
+     DontNeed = bitcast!(c::POSIX_MADV_DONTNEED),
+ 
+     /// `POSIX_MADV_DONTNEED`
+-    #[cfg(any(target_os = "android", target_os = "haiku"))]
++    #[cfg(any(target_os = "android", target_os = "haiku", target_os = "aros"))]
+     DontNeed = bitcast!(i32::MAX - 1),
+ 
+     /// `MADV_DONTNEED`
+--- a/comm/third_party/rust/rustix/src/backend/libc/net/addr.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/net/addr.rs
+@@ -22,7 +22,7 @@
+ #[doc(alias = "sockaddr_un")]
+ pub struct SocketAddrUnix {
+     pub(crate) unix: c::sockaddr_un,
+-    #[cfg(not(any(bsd, target_os = "haiku")))]
++    #[cfg(not(any(bsd, target_os = "haiku", target_os = "aros")))]
+     len: c::socklen_t,
+ }
+ 
+@@ -48,14 +48,14 @@
+             unix.sun_path[i] = *b as c::c_char;
+         }
+ 
+-        #[cfg(any(bsd, target_os = "haiku"))]
++        #[cfg(any(bsd, target_os = "haiku", target_os = "aros"))]
+         {
+             unix.sun_len = (offsetof_sun_path() + bytes.len()).try_into().unwrap();
+         }
+ 
+         Ok(Self {
+             unix,
+-            #[cfg(not(any(bsd, target_os = "haiku")))]
++            #[cfg(not(any(bsd, target_os = "haiku", target_os = "aros")))]
+             len: (offsetof_sun_path() + bytes.len()).try_into().unwrap(),
+         })
+     }
+@@ -76,7 +76,7 @@
+         let len = len.try_into().unwrap();
+         Ok(Self {
+             unix,
+-            #[cfg(not(any(bsd, target_os = "haiku")))]
++            #[cfg(not(any(bsd, target_os = "haiku", target_os = "aros")))]
+             len,
+         })
+     }
+@@ -96,7 +96,7 @@
+     pub fn new_unnamed() -> Self {
+         Self {
+             unix: Self::init(),
+-            #[cfg(not(any(bsd, target_os = "haiku")))]
++            #[cfg(not(any(bsd, target_os = "haiku", target_os = "aros")))]
+             len: offsetof_sun_path() as c::socklen_t,
+         }
+     }
+@@ -106,7 +106,7 @@
+             #[cfg(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "horizon",
+                 target_os = "nto",
+                 target_os = "hurd",
+@@ -120,13 +120,15 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "horizon",
+                 target_os = "nto"
+             )))]
+             sun_path: [0; 108],
+             #[cfg(target_os = "haiku")]
+             sun_path: [0; 126],
++            #[cfg(target_os = "aros")]
++            sun_path: [0; 104],
+             #[cfg(target_os = "aix")]
+             sun_path: [0; 1023],
+         }
+@@ -206,11 +208,11 @@
+ 
+     #[inline]
+     pub(crate) fn addr_len(&self) -> SocketAddrLen {
+-        #[cfg(not(any(bsd, target_os = "haiku")))]
++        #[cfg(not(any(bsd, target_os = "haiku", target_os = "aros")))]
+         {
+             bitcast!(self.len)
+         }
+-        #[cfg(any(bsd, target_os = "haiku"))]
++        #[cfg(any(bsd, target_os = "haiku", target_os = "aros"))]
+         {
+             bitcast!(c::socklen_t::from(self.unix.sun_len))
+         }
+@@ -343,7 +345,7 @@
+         #[cfg(any(
+             bsd,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "horizon",
+             target_os = "hurd",
+             target_os = "nto",
+@@ -355,7 +357,7 @@
+             bsd,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "vita"
+@@ -365,7 +367,7 @@
+             bsd,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "vita"
+@@ -376,13 +378,15 @@
+         #[cfg(not(any(
+             bsd,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "horizon",
+             target_os = "nto"
+         )))]
+         sun_path: [0; 108],
+         #[cfg(target_os = "haiku")]
+         sun_path: [0; 126],
++        #[cfg(target_os = "aros")]
++        sun_path: [0; 104],
+         #[cfg(target_os = "aix")]
+         sun_path: [0; 1023],
+     };
+--- a/comm/third_party/rust/rustix/src/backend/libc/net/ext.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/net/ext.rs
+@@ -82,7 +82,7 @@
+         bsd,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+         target_os = "vita"
+@@ -99,7 +99,7 @@
+             bsd,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "vita"
+--- a/comm/third_party/rust/rustix/src/backend/libc/net/msghdr.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/net/msghdr.rs
+@@ -56,7 +56,7 @@
+     target_os = "cygwin",
+     target_os = "emscripten",
+     target_os = "fuchsia",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "hurd",
+     target_os = "nto",
+ ))]
+@@ -76,7 +76,7 @@
+     target_os = "emscripten",
+     target_os = "espidf",
+     target_os = "fuchsia",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "hurd",
+     target_os = "nto",
+     target_os = "vita",
+--- a/comm/third_party/rust/rustix/src/backend/libc/net/read_sockaddr.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/net/read_sockaddr.rs
+@@ -23,7 +23,7 @@
+         bsd,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto",
+         target_os = "vita"
+     ))]
+@@ -32,7 +32,7 @@
+         bsd,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto",
+         target_os = "vita"
+     ))]
+@@ -41,7 +41,7 @@
+         bsd,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto",
+         target_os = "vita"
+     )))]
+@@ -61,7 +61,7 @@
+             bsd,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "vita"
+@@ -71,7 +71,7 @@
+             bsd,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "vita"
+@@ -81,7 +81,7 @@
+             bsd,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "vita"
+--- a/comm/third_party/rust/rustix/src/backend/libc/net/send_recv.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/net/send_recv.rs
+@@ -19,7 +19,7 @@
+             target_os = "cygwin",
+             target_os = "espidf",
+             target_os = "nto",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "horizon",
+             target_os = "hurd",
+             target_os = "redox",
+@@ -41,7 +41,7 @@
+             windows,
+             target_os = "aix",
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -75,7 +75,7 @@
+             windows,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "horizon",
+             target_os = "nto",
+             target_os = "redox",
+@@ -93,7 +93,7 @@
+             target_os = "aix",
+             target_os = "cygwin",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "horizon",
+             target_os = "hurd",
+             target_os = "nto",
+--- a/comm/third_party/rust/rustix/src/backend/libc/net/sockopt.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/net/sockopt.rs
+@@ -26,7 +26,7 @@
+     target_os = "dragonfly",
+     target_os = "emscripten",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "netbsd",
+     target_os = "nto",
+     target_os = "vita",
+@@ -78,7 +78,7 @@
+ use alloc::string::String;
+ #[cfg(apple)]
+ use c::TCP_KEEPALIVE as TCP_KEEPIDLE;
+-#[cfg(not(any(apple, target_os = "haiku", target_os = "nto", target_os = "openbsd")))]
++#[cfg(not(any(apple, target_os = "haiku", target_os = "aros", target_os = "nto", target_os = "openbsd")))]
+ use c::TCP_KEEPIDLE;
+ use core::mem::{size_of, MaybeUninit};
+ use core::time::Duration;
+@@ -388,7 +388,7 @@
+     target_os = "dragonfly",
+     target_os = "emscripten",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "hurd",
+     target_os = "netbsd",
+@@ -685,7 +685,7 @@
+     #[cfg(not(any(
+         bsd,
+         solarish,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "l4re",
+         target_os = "nto"
+     )))]
+@@ -693,7 +693,7 @@
+     #[cfg(any(
+         bsd,
+         solarish,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "l4re",
+         target_os = "nto"
+     ))]
+@@ -740,7 +740,7 @@
+     #[cfg(not(any(
+         bsd,
+         solarish,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "l4re",
+         target_os = "nto"
+     )))]
+@@ -748,7 +748,7 @@
+     #[cfg(any(
+         bsd,
+         solarish,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "l4re",
+         target_os = "nto"
+     ))]
+@@ -777,7 +777,7 @@
+     linux_like,
+     target_os = "aix",
+     target_os = "fuchsia",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_env = "newlib"
+ ))]
+@@ -791,7 +791,7 @@
+     linux_like,
+     target_os = "aix",
+     target_os = "fuchsia",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_env = "newlib"
+ ))]
+@@ -899,7 +899,7 @@
+     solarish,
+     windows,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "vita"
+@@ -913,7 +913,7 @@
+     solarish,
+     windows,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "vita"
+@@ -935,7 +935,7 @@
+ 
+ #[inline]
+ #[cfg(not(any(
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "openbsd",
+     target_os = "redox"
+@@ -946,7 +946,7 @@
+ 
+ #[inline]
+ #[cfg(not(any(
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "openbsd",
+     target_os = "redox"
+@@ -956,14 +956,14 @@
+ }
+ 
+ #[inline]
+-#[cfg(not(any(target_os = "haiku", target_os = "nto", target_os = "openbsd")))]
++#[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "nto", target_os = "openbsd")))]
+ pub(crate) fn set_tcp_keepidle(fd: BorrowedFd<'_>, duration: Duration) -> io::Result<()> {
+     let secs: c::c_uint = duration_to_secs(duration)?;
+     setsockopt(fd, c::IPPROTO_TCP, TCP_KEEPIDLE, secs)
+ }
+ 
+ #[inline]
+-#[cfg(not(any(target_os = "haiku", target_os = "nto", target_os = "openbsd")))]
++#[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "nto", target_os = "openbsd")))]
+ pub(crate) fn tcp_keepidle(fd: BorrowedFd<'_>) -> io::Result<Duration> {
+     let secs: c::c_uint = getsockopt(fd, c::IPPROTO_TCP, TCP_KEEPIDLE)?;
+     Ok(Duration::from_secs(secs as u64))
+@@ -971,7 +971,7 @@
+ 
+ #[inline]
+ #[cfg(not(any(
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "openbsd",
+     target_os = "redox"
+@@ -983,7 +983,7 @@
+ 
+ #[inline]
+ #[cfg(not(any(
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "openbsd",
+     target_os = "redox"
+--- a/comm/third_party/rust/rustix/src/backend/libc/net/syscalls.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/net/syscalls.rs
+@@ -286,7 +286,7 @@
+     windows,
+     target_os = "aix",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+@@ -321,7 +321,7 @@
+     windows,
+     target_os = "aix",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+@@ -350,7 +350,7 @@
+     windows,
+     target_os = "aix",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+@@ -367,7 +367,7 @@
+     windows,
+     target_os = "aix",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+--- a/comm/third_party/rust/rustix/src/backend/libc/net/write_sockaddr.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/net/write_sockaddr.rs
+@@ -11,7 +11,7 @@
+             bsd,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "vita",
+@@ -36,7 +36,7 @@
+         bsd,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+         target_os = "vita"
+@@ -55,7 +55,7 @@
+         bsd,
+         target_os = "aix",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+         target_os = "vita"
+--- a/comm/third_party/rust/rustix/src/backend/libc/pipe/syscalls.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/pipe/syscalls.rs
+@@ -6,7 +6,7 @@
+     apple,
+     target_os = "aix",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "wasi"
+ )))]
+@@ -36,7 +36,7 @@
+     apple,
+     target_os = "aix",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "wasi"
+--- a/comm/third_party/rust/rustix/src/backend/libc/pipe/types.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/pipe/types.rs
+@@ -19,7 +19,7 @@
+         #[cfg(not(any(
+             solarish,
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "horizon",
+             target_os = "hurd",
+             target_os = "nto",
+--- a/comm/third_party/rust/rustix/src/backend/libc/process/types.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/process/types.rs
+@@ -35,7 +35,7 @@
+     /// `RLIMIT_STACK`
+     Stack = bitcast!(c::RLIMIT_STACK),
+     /// `RLIMIT_CORE`
+-    #[cfg(not(target_os = "haiku"))]
++    #[cfg(not(any(target_os = "haiku", target_os = "aros")))]
+     Core = bitcast!(c::RLIMIT_CORE),
+     /// `RLIMIT_RSS`
+     // "nto" has `RLIMIT_RSS`, but it has the same value as `RLIMIT_AS`.
+@@ -43,17 +43,17 @@
+         apple,
+         solarish,
+         target_os = "cygwin",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto",
+     )))]
+     Rss = bitcast!(c::RLIMIT_RSS),
+     /// `RLIMIT_NPROC`
+-    #[cfg(not(any(solarish, target_os = "cygwin", target_os = "haiku")))]
++    #[cfg(not(any(solarish, target_os = "cygwin", target_os = "haiku", target_os = "aros")))]
+     Nproc = bitcast!(c::RLIMIT_NPROC),
+     /// `RLIMIT_NOFILE`
+     Nofile = bitcast!(c::RLIMIT_NOFILE),
+     /// `RLIMIT_MEMLOCK`
+-    #[cfg(not(any(solarish, target_os = "aix", target_os = "cygwin", target_os = "haiku")))]
++    #[cfg(not(any(solarish, target_os = "aix", target_os = "cygwin", target_os = "haiku", target_os = "aros")))]
+     Memlock = bitcast!(c::RLIMIT_MEMLOCK),
+     /// `RLIMIT_AS`
+     #[cfg(not(target_os = "openbsd"))]
+@@ -64,7 +64,7 @@
+         solarish,
+         target_os = "aix",
+         target_os = "cygwin",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+     )))]
+@@ -75,7 +75,7 @@
+         solarish,
+         target_os = "aix",
+         target_os = "cygwin",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+     )))]
+@@ -86,7 +86,7 @@
+         solarish,
+         target_os = "aix",
+         target_os = "cygwin",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+     )))]
+@@ -97,7 +97,7 @@
+         solarish,
+         target_os = "aix",
+         target_os = "cygwin",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+     )))]
+@@ -108,7 +108,7 @@
+         solarish,
+         target_os = "aix",
+         target_os = "cygwin",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+     )))]
+@@ -121,7 +121,7 @@
+         target_os = "android",
+         target_os = "cygwin",
+         target_os = "emscripten",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+     )))]
+--- a/comm/third_party/rust/rustix/src/backend/libc/system/syscalls.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/system/syscalls.rs
+@@ -70,7 +70,7 @@
+     target_os = "emscripten",
+     target_os = "espidf",
+     target_os = "illumos",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "solaris",
+--- a/comm/third_party/rust/rustix/src/backend/libc/thread/syscalls.rs
++++ b/comm/third_party/rust/rustix/src/backend/libc/thread/syscalls.rs
+@@ -12,7 +12,7 @@
+     freebsdlike,
+     target_os = "emscripten",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "openbsd",
+     target_os = "redox",
+     target_os = "vita",
+@@ -51,7 +51,7 @@
+     target_os = "emscripten",
+     target_os = "espidf",
+     target_os = "freebsd", // FreeBSD 12 has clock_nanosleep, but libc targets FreeBSD 11.
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "openbsd",
+     target_os = "redox",
+@@ -114,7 +114,7 @@
+     not(any(
+         apple,
+         target_os = "emscripten",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "vita"
+     ))
+@@ -162,7 +162,7 @@
+     target_os = "emscripten",
+     target_os = "espidf",
+     target_os = "freebsd", // FreeBSD 12 has clock_nanosleep, but libc targets FreeBSD 11.
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "openbsd",
+     target_os = "redox",
+@@ -218,7 +218,7 @@
+     not(any(
+         apple,
+         target_os = "emscripten",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "vita"
+     ))
+--- a/comm/third_party/rust/rustix/src/fs/abs.rs
++++ b/comm/third_party/rust/rustix/src/fs/abs.rs
+@@ -6,7 +6,7 @@
+ #[cfg(not(any(
+     solarish,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+@@ -257,7 +257,7 @@
+ #[cfg(not(any(
+     solarish,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+--- a/comm/third_party/rust/rustix/src/fs/constants.rs
++++ b/comm/third_party/rust/rustix/src/fs/constants.rs
+@@ -275,7 +275,7 @@
+         #[cfg(not(any(
+             solarish,
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "nto",
+             target_os = "redox",
+             target_os = "wasi",
+--- a/comm/third_party/rust/rustix/src/fs/fd.rs
++++ b/comm/third_party/rust/rustix/src/fs/fd.rs
+@@ -31,7 +31,7 @@
+ #[cfg(not(any(
+     solarish,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+@@ -169,7 +169,7 @@
+ #[cfg(not(any(
+     solarish,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "netbsd",
+     target_os = "nto",
+@@ -277,7 +277,7 @@
+     apple,
+     target_os = "dragonfly",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "vita",
+--- a/comm/third_party/rust/rustix/src/fs/mod.rs
++++ b/comm/third_party/rust/rustix/src/fs/mod.rs
+@@ -12,7 +12,7 @@
+     netbsdlike,
+     target_os = "dragonfly",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "solaris",
+@@ -35,7 +35,7 @@
+ mod ioctl;
+ #[cfg(not(any(
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "vita",
+     target_os = "wasi"
+@@ -77,7 +77,7 @@
+     netbsdlike,
+     target_os = "dragonfly",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "solaris",
+@@ -98,7 +98,7 @@
+ pub use ioctl::*;
+ #[cfg(not(any(
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "vita",
+     target_os = "wasi"
+--- a/comm/third_party/rust/rustix/src/io/read_write.rs
++++ b/comm/third_party/rust/rustix/src/io/read_write.rs
+@@ -216,7 +216,7 @@
+     windows,
+     target_os = "cygwin",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+@@ -255,7 +255,7 @@
+     windows,
+     target_os = "cygwin",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto",
+     target_os = "redox",
+--- a/comm/third_party/rust/rustix/src/ioctl/mod.rs
++++ b/comm/third_party/rust/rustix/src/ioctl/mod.rs
+@@ -328,6 +328,7 @@
+ #[cfg(any(
+     solarish,
+     target_os = "aix",
++    target_os = "aros",
+     target_os = "cygwin",
+     target_os = "fuchsia",
+     target_os = "emscripten",
+--- a/comm/third_party/rust/rustix/src/net/sockopt.rs
++++ b/comm/third_party/rust/rustix/src/net/sockopt.rs
+@@ -155,7 +155,7 @@
+     target_os = "dragonfly",
+     target_os = "emscripten",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "netbsd",
+     target_os = "nto",
+     target_os = "vita",
+@@ -575,7 +575,7 @@
+     target_os = "dragonfly",
+     target_os = "emscripten",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "hurd",
+     target_os = "netbsd",
+@@ -1209,7 +1209,7 @@
+     linux_like,
+     target_os = "aix",
+     target_os = "fuchsia",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_env = "newlib"
+ ))]
+@@ -1229,7 +1229,7 @@
+     linux_like,
+     target_os = "aix",
+     target_os = "fuchsia",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_env = "newlib"
+ ))]
+@@ -1398,7 +1398,7 @@
+     solarish,
+     windows,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "vita"
+@@ -1418,7 +1418,7 @@
+     solarish,
+     windows,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "vita"
+@@ -1457,7 +1457,7 @@
+ ///
+ /// [module-level documentation]: self#references-for-get_tcp_-and-set_tcp_-functions
+ #[cfg(not(any(
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "openbsd",
+     target_os = "redox"
+@@ -1474,7 +1474,7 @@
+ ///
+ /// [module-level documentation]: self#references-for-get_tcp_-and-set_tcp_-functions
+ #[cfg(not(any(
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "openbsd",
+     target_os = "redox"
+@@ -1492,7 +1492,7 @@
+ /// See the [module-level documentation] for more.
+ ///
+ /// [module-level documentation]: self#references-for-get_tcp_-and-set_tcp_-functions
+-#[cfg(not(any(target_os = "haiku", target_os = "nto", target_os = "openbsd")))]
++#[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "nto", target_os = "openbsd")))]
+ #[inline]
+ #[doc(alias = "TCP_KEEPIDLE")]
+ pub fn set_tcp_keepidle<Fd: AsFd>(fd: Fd, value: Duration) -> io::Result<()> {
+@@ -1506,7 +1506,7 @@
+ /// See the [module-level documentation] for more.
+ ///
+ /// [module-level documentation]: self#references-for-get_tcp_-and-set_tcp_-functions
+-#[cfg(not(any(target_os = "haiku", target_os = "nto", target_os = "openbsd")))]
++#[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "nto", target_os = "openbsd")))]
+ #[inline]
+ #[doc(alias = "TCP_KEEPIDLE")]
+ pub fn tcp_keepidle<Fd: AsFd>(fd: Fd) -> io::Result<Duration> {
+@@ -1519,7 +1519,7 @@
+ ///
+ /// [module-level documentation]: self#references-for-get_tcp_-and-set_tcp_-functions
+ #[cfg(not(any(
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "openbsd",
+     target_os = "redox"
+@@ -1536,7 +1536,7 @@
+ ///
+ /// [module-level documentation]: self#references-for-get_tcp_-and-set_tcp_-functions
+ #[cfg(not(any(
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "nto",
+     target_os = "openbsd",
+     target_os = "redox"
+--- a/comm/third_party/rust/rustix/src/net/types.rs
++++ b/comm/third_party/rust/rustix/src/net/types.rs
+@@ -33,7 +33,7 @@
+     /// `SOCK_RDM`
+     #[cfg(not(any(
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox"
+     )))]
+@@ -97,7 +97,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -116,7 +116,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -150,7 +150,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -166,7 +166,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -182,7 +182,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -197,7 +197,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -213,7 +213,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -224,7 +224,7 @@
+     /// `AF_DECnet`
+     #[cfg(not(any(
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita"
+@@ -238,7 +238,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -254,7 +254,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -269,7 +269,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -289,7 +289,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -305,7 +305,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -321,7 +321,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -337,7 +337,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -353,7 +353,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -364,7 +364,7 @@
+     /// `AF_SNA`
+     #[cfg(not(any(
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita"
+@@ -377,7 +377,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -393,7 +393,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -409,7 +409,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -425,7 +425,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -441,7 +441,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -457,7 +457,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -487,7 +487,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -503,7 +503,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -518,7 +518,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "redox",
+@@ -533,7 +533,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -549,7 +549,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -592,7 +592,7 @@
+         bsd,
+         solarish,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto"
+     ))]
+     pub const DLI: Self = Self(c::AF_DLI as _);
+@@ -653,7 +653,7 @@
+         bsd,
+         solarish,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto"
+     ))]
+     pub const LINK: Self = Self(c::AF_LINK as _);
+@@ -726,7 +726,7 @@
+         target_os = "android",
+         target_os = "emscripten",
+         target_os = "fuchsia",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "nto"
+     ))]
+     pub const ROUTE: Self = Self(c::AF_ROUTE as _);
+@@ -812,7 +812,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "vita"
+     )))]
+@@ -822,7 +822,7 @@
+         solarish,
+         windows,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita"
+@@ -834,7 +834,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita"
+@@ -844,7 +844,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "vita"
+     )))]
+@@ -855,7 +855,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "vita"
+     )))]
+@@ -866,7 +866,7 @@
+         windows,
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita",
+@@ -881,7 +881,7 @@
+         target_os = "cygwin",
+         target_os = "dragonfly",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "nto",
+         target_os = "openbsd",
+@@ -897,7 +897,7 @@
+         windows,
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita",
+@@ -909,7 +909,7 @@
+         windows,
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita",
+@@ -919,7 +919,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita"
+@@ -929,7 +929,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita"
+@@ -943,7 +943,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "nto",
+         target_os = "redox",
+@@ -958,7 +958,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "nto",
+         target_os = "redox",
+@@ -972,7 +972,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita",
+@@ -984,7 +984,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita",
+@@ -998,7 +998,7 @@
+         target_os = "aix",
+         target_os = "cygwin",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "nto",
+         target_os = "redox",
+@@ -1011,7 +1011,7 @@
+         target_os = "cygwin",
+         target_os = "dragonfly",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "openbsd",
+         target_os = "redox",
+@@ -1028,7 +1028,7 @@
+         target_os = "cygwin",
+         target_os = "dragonfly",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "nto",
+         target_os = "redox",
+@@ -1044,7 +1044,7 @@
+         target_os = "cygwin",
+         target_os = "dragonfly",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "netbsd",
+         target_os = "nto",
+@@ -1068,7 +1068,7 @@
+         target_os = "emscripten",
+         target_os = "espidf",
+         target_os = "fuchsia",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "nto",
+         target_os = "redox",
+@@ -1079,7 +1079,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita"
+@@ -1096,7 +1096,7 @@
+         target_os = "cygwin",
+         target_os = "dragonfly",
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "nto",
+         target_os = "redox",
+@@ -1107,7 +1107,7 @@
+     #[cfg(not(any(
+         solarish,
+         target_os = "espidf",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "redox",
+         target_os = "vita"
+@@ -1705,7 +1705,7 @@
+             windows,
+             target_os = "aix",
+             target_os = "espidf",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "horizon",
+             target_os = "nto",
+             target_os = "vita",
+@@ -1713,7 +1713,7 @@
+         const NONBLOCK = bitcast!(c::SOCK_NONBLOCK);
+ 
+         /// `SOCK_CLOEXEC`
+-        #[cfg(not(any(apple, windows, target_os = "aix", target_os = "haiku")))]
++        #[cfg(not(any(apple, windows, target_os = "aix", target_os = "haiku", target_os = "aros")))]
+         const CLOEXEC = bitcast!(c::SOCK_CLOEXEC);
+ 
+         // This deliberately lacks a `const _ = !0`, so that users can use
+--- a/comm/third_party/rust/rustix/src/pipe.rs
++++ b/comm/third_party/rust/rustix/src/pipe.rs
+@@ -8,7 +8,7 @@
+     solarish,
+     windows,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "redox",
+     target_os = "vita",
+     target_os = "wasi",
+@@ -35,7 +35,7 @@
+     solarish,
+     windows,
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "hurd",
+     target_os = "redox",
+@@ -101,7 +101,7 @@
+     apple,
+     target_os = "aix",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "nto"
+ )))]
+--- a/comm/third_party/rust/rustix/src/signal.rs
++++ b/comm/third_party/rust/rustix/src/signal.rs
+@@ -91,7 +91,7 @@
+         solarish,
+         target_os = "aix",
+         target_os = "cygwin",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "nto",
+@@ -149,12 +149,12 @@
+     pub const WINCH: Self = Self(unsafe { NonZeroI32::new_unchecked(c::SIGWINCH) });
+     /// `SIGIO`, aka `SIGPOLL`
+     #[doc(alias = "POLL")]
+-    #[cfg(not(any(target_os = "haiku", target_os = "vita")))]
++    #[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "vita")))]
+     pub const IO: Self = Self(unsafe { NonZeroI32::new_unchecked(c::SIGIO) });
+     /// `SIGPWR`
+     #[cfg(not(any(
+         bsd,
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "horizon",
+         target_os = "hurd",
+         target_os = "vita"
+@@ -312,7 +312,7 @@
+                 solarish,
+                 target_os = "aix",
+                 target_os = "cygwin",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "horizon",
+                 target_os = "hurd",
+                 target_os = "nto",
+@@ -354,11 +354,11 @@
+             c::SIGPROF => Some(Self::PROF),
+             #[cfg(not(target_os = "vita"))]
+             c::SIGWINCH => Some(Self::WINCH),
+-            #[cfg(not(any(target_os = "haiku", target_os = "vita")))]
++            #[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "vita")))]
+             c::SIGIO => Some(Self::IO),
+             #[cfg(not(any(
+                 bsd,
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "horizon",
+                 target_os = "hurd",
+                 target_os = "vita"
+@@ -420,7 +420,7 @@
+                 solarish,
+                 target_os = "aix",
+                 target_os = "cygwin",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "horizon",
+                 target_os = "hurd",
+                 target_os = "nto",
+@@ -462,11 +462,11 @@
+             Self::PROF => "Signal::PROF".fmt(f),
+             #[cfg(not(target_os = "vita"))]
+             Self::WINCH => "Signal::WINCH".fmt(f),
+-            #[cfg(not(any(target_os = "haiku", target_os = "vita")))]
++            #[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "vita")))]
+             Self::IO => "Signal::IO".fmt(f),
+             #[cfg(not(any(
+                 bsd,
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "horizon",
+                 target_os = "hurd",
+                 target_os = "vita"
+--- a/comm/third_party/rust/rustix/src/system.rs
++++ b/comm/third_party/rust/rustix/src/system.rs
+@@ -177,7 +177,7 @@
+     target_os = "cygwin",
+     target_os = "emscripten",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "illumos",
+     target_os = "redox",
+--- a/comm/third_party/rust/rustix/src/termios/mod.rs
++++ b/comm/third_party/rust/rustix/src/termios/mod.rs
+@@ -12,7 +12,7 @@
+ #[cfg(not(any(
+     target_os = "cygwin",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "wasi",
+ )))]
+ mod ioctl;
+@@ -26,7 +26,7 @@
+ #[cfg(not(any(
+     target_os = "cygwin",
+     target_os = "espidf",
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "wasi",
+ )))]
+ pub use ioctl::*;
+--- a/comm/third_party/rust/rustix/src/termios/types.rs
++++ b/comm/third_party/rust/rustix/src/termios/types.rs
+@@ -35,14 +35,14 @@
+         linux_like,
+         target_env = "newlib",
+         target_os = "fuchsia",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "redox"
+     ))]
+     pub line_discipline: u8,
+ 
+     /// How are various special control codes handled?
+     #[doc(alias = "c_cc")]
+-    #[cfg(not(target_os = "haiku"))]
++    #[cfg(not(any(target_os = "haiku", target_os = "aros")))]
+     pub special_codes: SpecialCodes,
+ 
+     #[cfg(target_os = "nto")]
+@@ -70,7 +70,7 @@
+ 
+     /// How are various special control codes handled?
+     #[doc(alias = "c_cc")]
+-    #[cfg(target_os = "haiku")]
++    #[cfg(any(target_os = "haiku", target_os = "aros"))]
+     pub special_codes: SpecialCodes,
+ }
+ 
+@@ -229,7 +229,7 @@
+             linux_like,
+             target_env = "newlib",
+             target_os = "fuchsia",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "redox"
+         ))]
+         {
+@@ -275,7 +275,7 @@
+         const ICRNL = c::ICRNL;
+ 
+         /// `IUCLC`
+-        #[cfg(any(linux_raw_dep, solarish, target_os = "aix", target_os = "haiku", target_os = "nto"))]
++        #[cfg(any(linux_raw_dep, solarish, target_os = "aix", target_os = "haiku", target_os = "aros", target_os = "nto"))]
+         const IUCLC = c::IUCLC;
+ 
+         /// `IXON`
+@@ -289,7 +289,7 @@
+         const IXOFF = c::IXOFF;
+ 
+         /// `IMAXBEL`
+-        #[cfg(not(any(target_os = "haiku", target_os = "redox")))]
++        #[cfg(not(any(target_os = "haiku", target_os = "aros", target_os = "redox")))]
+         const IMAXBEL = c::IMAXBEL;
+ 
+         /// `IUTF8`
+@@ -299,7 +299,7 @@
+             solarish,
+             target_os = "aix",
+             target_os = "emscripten",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "redox",
+         )))]
+@@ -458,7 +458,7 @@
+             bsd,
+             solarish,
+             target_os = "aix",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "redox",
+         )))]
+         const XTABS = c::XTABS;
+@@ -579,7 +579,7 @@
+             solarish,
+             target_os = "aix",
+             target_os = "emscripten",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "hurd",
+             target_os = "nto",
+             target_os = "redox",
+@@ -597,7 +597,7 @@
+     #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
+     pub struct LocalModes: types::tcflag_t {
+         /// `XCASE`
+-        #[cfg(any(linux_raw_dep, target_arch = "s390x", target_os = "haiku"))]
++        #[cfg(any(linux_raw_dep, target_arch = "s390x", target_os = "haiku", target_os = "aros"))]
+         const XCASE = c::XCASE;
+ 
+         /// `ECHOCTL`
+@@ -624,7 +624,7 @@
+         #[cfg(not(any(
+             target_os = "aix",
+             target_os = "cygwin",
+-            target_os = "haiku",
++            target_os = "haiku", target_os = "aros",
+             target_os = "nto",
+             target_os = "redox",
+         )))]
+@@ -742,17 +742,17 @@
+         apple,
+         target_os = "aix",
+         target_os = "dragonfly",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "openbsd"
+     )))]
+     pub const B460800: u32 = 460_800;
+ 
+     /// `B500000`
+-    #[cfg(not(any(bsd, solarish, target_os = "aix", target_os = "haiku")))]
++    #[cfg(not(any(bsd, solarish, target_os = "aix", target_os = "haiku", target_os = "aros")))]
+     pub const B500000: u32 = 500_000;
+ 
+     /// `B576000`
+-    #[cfg(not(any(bsd, solarish, target_os = "aix", target_os = "haiku")))]
++    #[cfg(not(any(bsd, solarish, target_os = "aix", target_os = "haiku", target_os = "aros")))]
+     pub const B576000: u32 = 576_000;
+ 
+     /// `B921600`
+@@ -760,25 +760,25 @@
+         apple,
+         target_os = "aix",
+         target_os = "dragonfly",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "openbsd"
+     )))]
+     pub const B921600: u32 = 921_600;
+ 
+     /// `B1000000`
+-    #[cfg(not(any(bsd, target_os = "aix", target_os = "haiku", target_os = "solaris")))]
++    #[cfg(not(any(bsd, target_os = "aix", target_os = "haiku", target_os = "aros", target_os = "solaris")))]
+     pub const B1000000: u32 = 1_000_000;
+ 
+     /// `B1152000`
+-    #[cfg(not(any(bsd, target_os = "aix", target_os = "haiku", target_os = "solaris")))]
++    #[cfg(not(any(bsd, target_os = "aix", target_os = "haiku", target_os = "aros", target_os = "solaris")))]
+     pub const B1152000: u32 = 1_152_000;
+ 
+     /// `B1500000`
+-    #[cfg(not(any(bsd, target_os = "aix", target_os = "haiku", target_os = "solaris")))]
++    #[cfg(not(any(bsd, target_os = "aix", target_os = "haiku", target_os = "aros", target_os = "solaris")))]
+     pub const B1500000: u32 = 1_500_000;
+ 
+     /// `B2000000`
+-    #[cfg(not(any(bsd, target_os = "aix", target_os = "haiku", target_os = "solaris")))]
++    #[cfg(not(any(bsd, target_os = "aix", target_os = "haiku", target_os = "aros", target_os = "solaris")))]
+     pub const B2000000: u32 = 2_000_000;
+ 
+     /// `B2500000`
+@@ -787,7 +787,7 @@
+         target_arch = "sparc64",
+         bsd,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "solaris",
+     )))]
+     pub const B2500000: u32 = 2_500_000;
+@@ -798,7 +798,7 @@
+         target_arch = "sparc64",
+         bsd,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "solaris",
+     )))]
+     pub const B3000000: u32 = 3_000_000;
+@@ -809,7 +809,7 @@
+         target_arch = "sparc64",
+         bsd,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "solaris",
+     )))]
+     pub const B3500000: u32 = 3_500_000;
+@@ -820,7 +820,7 @@
+         target_arch = "sparc64",
+         bsd,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "solaris",
+     )))]
+     pub const B4000000: u32 = 4_000_000;
+@@ -869,7 +869,7 @@
+                 apple,
+                 target_os = "aix",
+                 target_os = "dragonfly",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "openbsd"
+             )))]
+@@ -878,7 +878,7 @@
+                 bsd,
+                 solarish,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto"
+             )))]
+             c::B500000 => Some(500_000),
+@@ -886,7 +886,7 @@
+                 bsd,
+                 solarish,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto"
+             )))]
+             c::B576000 => Some(576_000),
+@@ -894,7 +894,7 @@
+                 apple,
+                 target_os = "aix",
+                 target_os = "dragonfly",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "openbsd"
+             )))]
+@@ -902,7 +902,7 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris"
+             )))]
+@@ -910,7 +910,7 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris"
+             )))]
+@@ -918,7 +918,7 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris"
+             )))]
+@@ -926,7 +926,7 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris"
+             )))]
+@@ -936,7 +936,7 @@
+                 target_arch = "sparc64",
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris",
+             )))]
+@@ -946,7 +946,7 @@
+                 target_arch = "sparc64",
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris",
+             )))]
+@@ -957,7 +957,7 @@
+                 bsd,
+                 target_os = "aix",
+                 target_os = "cygwin",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris",
+             )))]
+@@ -968,7 +968,7 @@
+                 bsd,
+                 target_os = "aix",
+                 target_os = "cygwin",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris",
+             )))]
+@@ -1008,7 +1008,7 @@
+                 apple,
+                 target_os = "aix",
+                 target_os = "dragonfly",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "openbsd",
+             )))]
+@@ -1017,7 +1017,7 @@
+                 bsd,
+                 solarish,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto"
+             )))]
+             500_000 => Some(c::B500000),
+@@ -1025,7 +1025,7 @@
+                 bsd,
+                 solarish,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto"
+             )))]
+             576_000 => Some(c::B576000),
+@@ -1033,7 +1033,7 @@
+                 apple,
+                 target_os = "aix",
+                 target_os = "dragonfly",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "openbsd"
+             )))]
+@@ -1041,7 +1041,7 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris"
+             )))]
+@@ -1049,7 +1049,7 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris"
+             )))]
+@@ -1057,7 +1057,7 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris"
+             )))]
+@@ -1065,7 +1065,7 @@
+             #[cfg(not(any(
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris"
+             )))]
+@@ -1075,7 +1075,7 @@
+                 target_arch = "sparc64",
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris",
+             )))]
+@@ -1085,7 +1085,7 @@
+                 target_arch = "sparc64",
+                 bsd,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris",
+             )))]
+@@ -1096,7 +1096,7 @@
+                 bsd,
+                 target_os = "aix",
+                 target_os = "cygwin",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris",
+             )))]
+@@ -1107,7 +1107,7 @@
+                 bsd,
+                 target_os = "aix",
+                 target_os = "cygwin",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "nto",
+                 target_os = "solaris",
+             )))]
+@@ -1210,7 +1210,7 @@
+         bsd,
+         solarish,
+         target_os = "aix",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "hurd",
+         target_os = "nto",
+     )))]
+@@ -1229,26 +1229,26 @@
+     pub const VEOL: Self = Self(c::VEOL as usize);
+ 
+     /// `VREPRINT`
+-    #[cfg(not(target_os = "haiku"))]
++    #[cfg(not(any(target_os = "haiku", target_os = "aros")))]
+     pub const VREPRINT: Self = Self(c::VREPRINT as usize);
+ 
+     /// `VDISCARD`
+-    #[cfg(not(any(target_os = "aix", target_os = "haiku")))]
++    #[cfg(not(any(target_os = "aix", target_os = "haiku", target_os = "aros")))]
+     pub const VDISCARD: Self = Self(c::VDISCARD as usize);
+ 
+     /// `VWERASE`
+-    #[cfg(not(any(target_os = "aix", target_os = "haiku")))]
++    #[cfg(not(any(target_os = "aix", target_os = "haiku", target_os = "aros")))]
+     pub const VWERASE: Self = Self(c::VWERASE as usize);
+ 
+     /// `VLNEXT`
+-    #[cfg(not(target_os = "haiku"))]
++    #[cfg(not(any(target_os = "haiku", target_os = "aros")))]
+     pub const VLNEXT: Self = Self(c::VLNEXT as usize);
+ 
+     /// `VEOL2`
+     pub const VEOL2: Self = Self(c::VEOL2 as usize);
+ 
+     /// `VSWTCH`
+-    #[cfg(any(solarish, target_os = "haiku", target_os = "nto"))]
++    #[cfg(any(solarish, target_os = "haiku", target_os = "aros", target_os = "nto"))]
+     pub const VSWTCH: Self = Self(c::VSWTCH as usize);
+ 
+     /// `VDSUSP`
+@@ -1281,21 +1281,21 @@
+                 solarish,
+                 all(linux_kernel, any(target_arch = "sparc", target_arch = "sparc64")),
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+             )))]
+             Self::VEOF => write!(f, "VEOF"),
+             #[cfg(not(any(
+                 solarish,
+                 all(linux_kernel, any(target_arch = "sparc", target_arch = "sparc64")),
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+             )))]
+             Self::VTIME => write!(f, "VTIME"),
+             #[cfg(not(any(
+                 solarish,
+                 all(linux_kernel, any(target_arch = "sparc", target_arch = "sparc64")),
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+             )))]
+             Self::VMIN => write!(f, "VMIN"),
+ 
+@@ -1305,14 +1305,14 @@
+                 solarish,
+                 all(linux_kernel, any(target_arch = "sparc", target_arch = "sparc64")),
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+             ))]
+             Self::VMIN => write!(f, "VMIN/VEOF"),
+             #[cfg(any(
+                 solarish,
+                 all(linux_kernel, any(target_arch = "sparc", target_arch = "sparc64")),
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+             ))]
+             Self::VTIME => write!(f, "VTIME/VEOL"),
+ 
+@@ -1320,7 +1320,7 @@
+                 bsd,
+                 solarish,
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "hurd",
+                 target_os = "nto",
+             )))]
+@@ -1332,19 +1332,19 @@
+                 solarish,
+                 all(linux_kernel, any(target_arch = "sparc", target_arch = "sparc64")),
+                 target_os = "aix",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+             )))]
+             Self::VEOL => write!(f, "VEOL"),
+-            #[cfg(not(target_os = "haiku"))]
++            #[cfg(not(any(target_os = "haiku", target_os = "aros")))]
+             Self::VREPRINT => write!(f, "VREPRINT"),
+-            #[cfg(not(any(target_os = "aix", target_os = "haiku")))]
++            #[cfg(not(any(target_os = "aix", target_os = "haiku", target_os = "aros")))]
+             Self::VDISCARD => write!(f, "VDISCARD"),
+-            #[cfg(not(any(target_os = "aix", target_os = "haiku")))]
++            #[cfg(not(any(target_os = "aix", target_os = "haiku", target_os = "aros")))]
+             Self::VWERASE => write!(f, "VWERASE"),
+-            #[cfg(not(target_os = "haiku"))]
++            #[cfg(not(any(target_os = "haiku", target_os = "aros")))]
+             Self::VLNEXT => write!(f, "VLNEXT"),
+             Self::VEOL2 => write!(f, "VEOL2"),
+-            #[cfg(any(solarish, target_os = "haiku", target_os = "nto"))]
++            #[cfg(any(solarish, target_os = "haiku", target_os = "aros", target_os = "nto"))]
+             Self::VSWTCH => write!(f, "VSWTCH"),
+             #[cfg(any(
+                 bsd,
+@@ -1535,7 +1535,7 @@
+                 linux_like,
+                 target_env = "newlib",
+                 target_os = "fuchsia",
+-                target_os = "haiku",
++                target_os = "haiku", target_os = "aros",
+                 target_os = "redox"
+             ))]
+             check_renamed_struct_renamed_field!(Termios, termios, line_discipline, c_line);
+@@ -1567,7 +1567,7 @@
+         solarish,
+         target_os = "cygwin",
+         target_os = "emscripten",
+-        target_os = "haiku",
++        target_os = "haiku", target_os = "aros",
+         target_os = "redox",
+     )))]
+     fn termios_legacy() {
+--- a/comm/third_party/rust/rustix/src/thread/clock.rs
++++ b/comm/third_party/rust/rustix/src/thread/clock.rs
+@@ -33,7 +33,7 @@
+     target_os = "emscripten",
+     target_os = "espidf",
+     target_os = "freebsd", // FreeBSD 12 has clock_nanosleep, but libc targets FreeBSD 11.
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "openbsd",
+     target_os = "redox",
+@@ -63,7 +63,7 @@
+     target_os = "emscripten",
+     target_os = "espidf",
+     target_os = "freebsd", // FreeBSD 12 has clock_nanosleep, but libc targets FreeBSD 11.
+-    target_os = "haiku",
++    target_os = "haiku", target_os = "aros",
+     target_os = "horizon",
+     target_os = "openbsd",
+     target_os = "redox",
+--- a/comm/third_party/rust/socket2/src/sys/unix.rs
++++ b/comm/third_party/rust/socket2/src/sys/unix.rs
+@@ -406,6 +406,7 @@
+     target_os = "espidf",
+     target_os = "vita",
+     target_os = "cygwin",
++    target_os = "aros",
+ ))]
+ type IovLen = c_int;
+ 
+--- /dev/null
++++ b/comm/third_party/rust/libc/src/new/aros/mod.rs
+@@ -0,0 +1,4 @@
++//! RTEMS libc.
++// FIXME(nuttx): link to headers needed.
++
++pub(crate) mod unistd;
+--- /dev/null
++++ b/comm/third_party/rust/libc/src/new/aros/unistd.rs
+@@ -0,0 +1,7 @@
++//! Header: `unistd.h`
++
++pub use crate::new::common::posix::unistd::{
++    STDERR_FILENO,
++    STDIN_FILENO,
++    STDOUT_FILENO,
++};
+--- /dev/null
++++ b/comm/third_party/rust/libc/src/unix/aros/mod.rs
+@@ -0,0 +1,943 @@
++///! Definitions for Apache NuttX RTOS.
++///!
++///! Following definitions are based on NuttX 13.0.0.
++///! See https://github.com/apache/nuttx/tree/releases/13.0 for more details.
++use crate::prelude::*;
++use crate::{
++    gid_t,
++    in6_addr,
++    in_addr_t,
++    in_port_t,
++    iovec,
++    sighandler_t,
++    timespec,
++    uid_t,
++    DIR,
++};
++
++pub type pid_t = i64;
++pub type nlink_t = u16;
++pub type ino_t = i64;
++pub type blkcnt_t = i64;
++pub type blksize_t = i64;
++pub type cc_t = u8;
++pub type clock_t = u64;
++pub type dev_t = u64;
++pub type fsblkcnt_t = i64;
++pub type locale_t = *mut c_void;
++pub type mode_t = u16;
++pub type nfds_t = u32;
++pub type off_t = i64;
++pub type pthread_key_t = u32;
++pub type pthread_mutexattr_t = [u32; 2];
++pub type pthread_rwlockattr_t = [u32; 1];
++pub type pthread_t = u32;
++pub type rlim_t = i64;
++pub type sa_family_t = u8;
++pub type socklen_t = u32;
++pub type speed_t = u32;
++pub type suseconds_t = i32;
++pub type tcflag_t = u32;
++pub type clockid_t = i32;
++pub type time_t = i32;
++
++pub type wchar_t = u32; // QRX: AROS 64: 4 bytes, unsigned
++
++s! {
++    // sys/stat.h
++    pub struct stat {
++        pub st_dev: dev_t,
++        pub st_ino: ino_t,
++        pub st_mode: mode_t,
++        pub st_nlink: nlink_t,
++        pub st_uid: uid_t,
++        pub st_gid: gid_t,
++        pub st_rdev: dev_t,
++        pub st_size: off_t,
++        pub st_atim: timespec,
++        pub st_mtim: timespec,
++        pub st_ctim: timespec,
++        pub st_blksize: blksize_t,
++        pub st_blocks: blkcnt_t,
++        pub st_flags: c_ulong,
++        pub st_gen: c_ulong,
++    }
++
++    // sys/socket.h
++    pub struct sockaddr {
++        pub sa_len: c_uchar,
++        pub sa_family: sa_family_t,
++        pub sa_data: [c_char; 14],
++    }
++
++    pub struct msghdr {
++        pub msg_name: *mut c_void,
++        pub msg_namelen: socklen_t,
++        pub msg_iov: *mut iovec,
++        pub msg_iovlen: c_int,
++        pub msg_control: *mut c_void,
++        pub msg_controllen: socklen_t,
++        pub msg_flags: c_int,
++    }
++
++    // pwd.h
++    pub struct passwd {
++        pub pw_name: *mut c_char,
++        pub pw_uid: uid_t,
++        pub pw_gid: gid_t,
++        pub pw_dir: *mut c_char,
++        pub pw_shell: *mut c_char,
++        pub pw_passwd: *mut c_char,
++        pub pw_gecos: *mut c_char,
++    }
++
++    pub struct sem_t {
++        // QRX: AROS 296 bytes, align 8 (opaque; checked with the m68k64 clang)
++        __opaque: [u64; 37],
++    }
++
++    pub struct pthread_attr_t {
++        // QRX: AROS 32 bytes, align 8 (opaque; checked with the m68k64 clang)
++        __opaque: [u64; 4],
++    }
++
++    pub struct pthread_mutex_t {
++        // QRX: AROS 120 bytes, align 8 (opaque; checked with the m68k64 clang)
++        __opaque: [u64; 15],
++    }
++
++    pub struct pthread_cond_t {
++        // QRX: AROS 136 bytes, align 8 (opaque; checked with the m68k64 clang)
++        __opaque: [u64; 17],
++    }
++
++    pub struct pthread_condattr_t {
++        // QRX: AROS 4 bytes, align 4 (opaque; checked with the m68k64 clang)
++        __opaque: [u32; 1],
++    }
++
++
++    pub struct lconv {
++        pub decimal_point: *mut c_char,
++        pub thousands_sep: *mut c_char,
++        pub grouping: *mut c_char,
++        pub mon_decimal_point: *mut c_char,
++        pub mon_thousands_sep: *mut c_char,
++        pub mon_grouping: *mut c_char,
++        pub positive_sign: *mut c_char,
++        pub negative_sign: *mut c_char,
++        pub currency_symbol: *mut c_char,
++        pub frac_digits: c_char,
++        pub p_cs_precedes: c_char,
++        pub n_cs_precedes: c_char,
++        pub p_sep_by_space: c_char,
++        pub n_sep_by_space: c_char,
++        pub p_sign_posn: c_char,
++        pub n_sign_posn: c_char,
++        pub int_curr_symbol: *mut c_char,
++        pub int_frac_digits: c_char,
++        pub int_p_cs_precedes: c_char,
++        pub int_n_cs_precedes: c_char,
++        pub int_p_sep_by_space: c_char,
++        pub int_n_sep_by_space: c_char,
++        pub int_p_sign_posn: c_char,
++        pub int_n_sign_posn: c_char,
++    }
++
++    pub struct tm {
++        pub tm_sec: c_int,
++        pub tm_min: c_int,
++        pub tm_hour: c_int,
++        pub tm_mday: c_int,
++        pub tm_mon: c_int,
++        pub tm_year: c_int,
++        pub tm_wday: c_int,
++        pub tm_yday: c_int,
++        pub tm_isdst: c_int,
++        pub tm_gmtoff: c_long,
++        pub tm_zone: *const c_char,
++    }
++
++    pub struct addrinfo {
++        pub ai_flags: c_long,
++        pub ai_family: c_long,
++        pub ai_socktype: c_long,
++        pub ai_protocol: c_long,
++        pub ai_addrlen: size_t,
++        pub ai_canonname: *mut c_char,
++        pub ai_addr: *mut sockaddr,
++        pub ai_next: *mut addrinfo,
++    }
++
++    pub struct pthread_rwlock_t {
++        // QRX: AROS 104 bytes, align 8 (opaque; checked with the m68k64 clang)
++        __opaque: [u64; 13],
++    }
++
++
++    pub struct dirent {
++        pub d_ino: ino_t,
++        pub d_off: off_t,
++        pub d_reclen: c_ushort,
++        pub d_type: c_uchar,
++        pub d_name: [c_char; 256],
++    }
++
++    pub struct fd_set {
++        // QRX: AROS 8 bytes, align 4 (opaque; checked with the m68k64 clang)
++        __opaque: [u32; 2],
++    }
++
++    pub struct sigset_t {
++        // QRX: AROS 16 bytes, align 4 (opaque; checked with the m68k64 clang)
++        __opaque: [u32; 4],
++    }
++
++    pub struct Dl_info {
++        pub dli_fname: *const c_char,
++        pub dli_fbase: *mut c_void,
++        pub dli_sname: *const c_char,
++        pub dli_saddr: *mut c_void,
++    }
++
++    pub struct statvfs {
++        pub f_bsize: usize,
++        pub f_frsize: usize,
++        pub f_blocks: fsblkcnt_t,
++        pub f_bfree: fsblkcnt_t,
++        pub f_bavail: fsblkcnt_t,
++        pub f_files: fsblkcnt_t,
++        pub f_ffree: fsblkcnt_t,
++        pub f_favail: fsblkcnt_t,
++        pub f_fsid: usize,
++        pub f_flag: usize,
++        pub f_namemax: usize,
++        __reserved: Padding<[usize; __DEFAULT_RESERVED_SIZE__]>,
++    }
++
++    pub struct sigaction {
++        // QRX: AROS: the handler union at 0, sa_mask at 8, sa_flags at 24 (32 bytes)
++        pub sa_sigaction: sighandler_t,
++        pub sa_mask: sigset_t,
++        pub sa_flags: c_int,
++    }
++
++    pub struct termios {
++        pub c_iflag: tcflag_t,
++        pub c_oflag: tcflag_t,
++        pub c_cflag: tcflag_t,
++        pub c_lflag: tcflag_t,
++        pub c_cc: [cc_t; 32],
++        pub internal: [c_char; 64],
++    }
++
++    // netinet/in.h
++    pub struct in_addr {
++        pub s_addr: in_addr_t,
++    }
++
++    pub struct sockaddr_in {
++        pub sin_len: u8,
++        pub sin_family: sa_family_t,
++        pub sin_port: in_port_t,
++        pub sin_addr: in_addr,
++        pub sin_zero: [c_char; 8],
++    }
++
++    pub struct sockaddr_in6 {
++        pub sin6_len: u8,
++        pub sin6_family: u8,
++        pub sin6_port: u16,
++        pub sin6_flowinfo: u32,
++        pub sin6_addr: in6_addr,
++        pub sin6_scope_id: u32,
++    }
++
++    pub struct sockaddr_un {
++        pub sun_len: c_uchar,
++        pub sun_family: sa_family_t,
++        pub sun_path: [c_char; 104],
++    }
++
++    pub struct sockaddr_storage {
++        pub ss_len: c_uchar,
++        pub ss_family: sa_family_t,
++        pub __ss_pad1: [c_char; 6],
++        pub __ss_align: i64,
++        pub __ss_pad2: [c_char; 112],
++    }
++
++    pub struct ip_mreq {
++        pub imr_multiaddr: in_addr,
++        pub imr_interface: in_addr,
++    }
++
++    pub struct ip_mreqn {
++        pub imr_multiaddr: in_addr,
++        pub imr_address: in_addr,
++        pub imr_ifindex: c_uint,
++    }
++
++    pub struct ipv6_mreq {
++        pub ipv6mr_multiaddr: in6_addr,
++        pub ipv6mr_interface: u32,
++    }
++
++    pub struct ip_mreq_source {
++        pub imr_multiaddr: in_addr,
++        pub imr_interface: in_addr,
++        pub imr_sourceaddr: in_addr,
++    }
++
++    // QRX-EXT-1: fcntl.h, sys/resource.h, sys/socket.h, signal.h (layouts checked with the m68k64 clang)
++    pub struct flock {
++        pub l_type: c_short,
++        pub l_whence: c_short,
++        pub l_start: off_t,
++        pub l_len: off_t,
++        pub l_pid: pid_t,
++    }
++
++
++    pub struct cmsghdr {
++        pub cmsg_len: socklen_t,
++        pub cmsg_level: c_int,
++        pub cmsg_type: c_int,
++    }
++
++    pub struct siginfo_t {
++        pub si_signo: c_int,
++        pub si_code: c_int,
++        pub si_errno: c_int,
++        pub si_pid: pid_t,
++        pub si_uid: uid_t,
++        pub si_addr: *mut c_void,
++        pub si_status: c_int,
++        pub si_band: c_long,
++        pub si_value: crate::sigval,
++    }
++
++}
++
++// Reserved two pointer size for reserved area for some structures.
++// This ensures that the size of these structures is large enough
++// if more fields are added in the NuttX side.
++//
++// These structures are that defined by POSIX but only necessary fields are included,
++// for example, struct passwd, https://pubs.opengroup.org/onlinepubs/009695399/basedefs/pwd.h.html,
++// POSIX only defines following fields in struct passwd:
++// char    *pw_name   User's login name.
++// char    *pw_passwd Encrypted password.
++// uid_t    pw_uid    Numerical user ID.
++// gid_t    pw_gid    Numerical group ID.
++// char    *pw_dir    Initial working directory.
++// char    *pw_shell  Program to use as shell.
++// Other fields can be different depending on the implementation.
++
++const __DEFAULT_RESERVED_SIZE__: usize = 2;
++
++const __SOCKADDR_STORAGE_SIZE__: usize = 36;
++const __PTHREAD_ATTR_SIZE__: usize = 5;
++const __PTHREAD_MUTEX_SIZE__: usize = 9;
++const __PTHREAD_COND_SIZE__: usize = 7;
++const __PTHREAD_CONDATTR_SIZE__: usize = 5;
++const __PTHREAD_RWLOCK_SIZE__: usize = 17;
++const __SEM_SIZE__: usize = 6;
++const __NAME_MAX__: usize = 64;
++const __FDSET_SIZE__: usize = 10;
++const __SIGSET_SIZE__: usize = 8;
++
++
++// dlfcn.h
++pub const RTLD_DEFAULT: *mut c_void = ptr::null_mut();
++
++// stdlib.h
++pub const EXIT_SUCCESS: i32 = 0;
++pub const EXIT_FAILURE: i32 = 20;
++
++// time.h
++pub const CLOCK_REALTIME: i32 = 2;
++pub const CLOCK_MONOTONIC: i32 = 0;
++
++// errno.h
++pub const EPERM: i32 = 1;
++pub const ENOENT: i32 = 2;
++pub const ESRCH: i32 = 3;
++pub const EINTR: i32 = 4;
++pub const EIO: i32 = 5;
++pub const ENXIO: i32 = 6;
++pub const E2BIG: i32 = 7;
++pub const ENOEXEC: i32 = 8;
++pub const EBADF: i32 = 9;
++pub const ECHILD: i32 = 10;
++pub const EAGAIN: i32 = 35;
++pub const ENOMEM: i32 = 12;
++pub const EACCES: i32 = 13;
++pub const EFAULT: i32 = 14;
++pub const ENOTBLK: i32 = 15;
++pub const EBUSY: i32 = 16;
++pub const EEXIST: i32 = 17;
++pub const EXDEV: i32 = 18;
++pub const ENODEV: i32 = 19;
++pub const ENOTDIR: i32 = 20;
++pub const EISDIR: i32 = 21;
++pub const EINVAL: i32 = 22;
++pub const ENFILE: i32 = 23;
++pub const EMFILE: i32 = 24;
++pub const ENOTTY: i32 = 25;
++pub const ETXTBSY: i32 = 26;
++pub const EFBIG: i32 = 27;
++pub const ENOSPC: i32 = 28;
++pub const ESPIPE: i32 = 29;
++pub const EROFS: i32 = 30;
++pub const EMLINK: i32 = 31;
++pub const EPIPE: i32 = 32;
++pub const EDOM: i32 = 33;
++pub const ERANGE: i32 = 34;
++pub const EDEADLK: i32 = 11;
++pub const ENAMETOOLONG: i32 = 63;
++pub const ENOLCK: i32 = 77;
++pub const ENOSYS: i32 = 78;
++pub const ENOTEMPTY: i32 = 66;
++pub const ELOOP: i32 = 62;
++pub const EWOULDBLOCK: i32 = 35;
++pub const ENOMSG: i32 = 83;
++pub const EIDRM: i32 = 82;
++pub const ENOSTR: i32 = 91;
++pub const ENODATA: i32 = 89;
++pub const ETIME: i32 = 92;
++pub const ENOSR: i32 = 90;
++pub const ENOLINK: i32 = 95;
++pub const EPROTO: i32 = 96;
++pub const EMULTIHOP: i32 = 94;
++pub const EBADMSG: i32 = 88;
++pub const EOVERFLOW: i32 = 84;
++pub const EILSEQ: i32 = 85;
++pub const EUSERS: i32 = 68;
++pub const ENOTSOCK: i32 = 38;
++pub const EDESTADDRREQ: i32 = 39;
++pub const EMSGSIZE: i32 = 40;
++pub const EPROTOTYPE: i32 = 41;
++pub const ENOPROTOOPT: i32 = 42;
++pub const EPROTONOSUPPORT: i32 = 43;
++pub const EOPNOTSUPP: i32 = 45;
++pub const EAFNOSUPPORT: i32 = 47;
++pub const EADDRINUSE: i32 = 48;
++pub const EADDRNOTAVAIL: i32 = 49;
++pub const ENETDOWN: i32 = 50;
++pub const ENETUNREACH: i32 = 51;
++pub const ENETRESET: i32 = 52;
++pub const ECONNABORTED: i32 = 53;
++pub const ECONNRESET: i32 = 54;
++pub const ENOBUFS: i32 = 55;
++pub const EISCONN: i32 = 56;
++pub const ENOTCONN: i32 = 57;
++pub const ETIMEDOUT: i32 = 60;
++pub const ECONNREFUSED: i32 = 61;
++pub const EHOSTUNREACH: i32 = 65;
++pub const EALREADY: i32 = 37;
++pub const EINPROGRESS: i32 = 36;
++pub const ESTALE: i32 = 70;
++pub const EDQUOT: i32 = 69;
++pub const ECANCELED: i32 = 87;
++pub const EFTYPE: i32 = 79;
++pub const EPROCLIM: i32 = 67;
++pub const ENOTSUP: i32 = 86;
++
++// fcntl.h
++// fcntl() commands
++pub const FIOCLEX: i32 = 536897025;
++pub const F_DUPFD_CLOEXEC: i32 = 1;
++pub const F_GETFD: i32 = 2;
++pub const F_GETFL: i32 = 4;
++pub const F_SETFD: i32 = 3;
++pub const F_SETFL: i32 = 5;
++// open flag settings for open() (and related APIs)
++pub const O_RDONLY: i32 = 1;
++pub const O_WRONLY: i32 = 2;
++pub const O_RDWR: i32 = 3;
++pub const O_CREAT: i32 = 64;
++pub const O_EXCL: i32 = 128;
++pub const O_NOCTTY: i32 = 0;
++pub const O_TRUNC: i32 = 512;
++pub const O_APPEND: i32 = 1024;
++pub const O_NONBLOCK: i32 = 2048;
++pub const O_DSYNC: i32 = 16384;
++pub const O_ACCMODE: i32 = 3;
++
++// sys/types.h
++pub const SEEK_SET: i32 = 0;
++pub const SEEK_CUR: i32 = 1;
++pub const SEEK_END: i32 = 2;
++
++// sys/stat.h
++pub const S_IFDIR: mode_t = 16384;
++pub const S_IFLNK: mode_t = 40960;
++pub const S_IFREG: mode_t = 32768;
++pub const S_IFMT: mode_t = 61440;
++pub const S_IFIFO: mode_t = 4096;
++pub const S_IFSOCK: mode_t = 49152;
++pub const S_IFBLK: mode_t = 24576;
++pub const S_IFCHR: mode_t = 8192;
++pub const S_IRUSR: mode_t = 256;
++pub const S_IWUSR: mode_t = 128;
++pub const S_IXUSR: mode_t = 64;
++pub const S_IRGRP: mode_t = 32;
++pub const S_IWGRP: mode_t = 16;
++pub const S_IXGRP: mode_t = 8;
++pub const S_IROTH: mode_t = 4;
++pub const S_IWOTH: mode_t = 2;
++pub const S_IXOTH: mode_t = 1;
++
++// sys/poll.h
++
++// sys/socket.h
++// Supported Protocol Families
++pub const AF_UNSPEC: i32 = 0;
++pub const AF_UNIX: i32 = 1;
++pub const AF_INET: i32 = 2;
++pub const AF_INET6: i32 = 28;
++// The socket created by socket() has the indicated type, which specifies
++// the communication semantics.
++pub const SOCK_STREAM: i32 = 1;
++pub const SOCK_DGRAM: i32 = 2;
++pub const SOCK_RAW: i32 = 3;
++pub const SOCK_SEQPACKET: i32 = 5;
++// Bits in the FLAGS argument to `send', `recv', et al. These are the bits
++// recognized by Linux, not all are supported by NuttX.
++pub const MSG_OOB: i32 = 1;
++pub const MSG_PEEK: i32 = 2;
++pub const MSG_TRUNC: i32 = 16;
++pub const MSG_EOR: i32 = 8;
++// Protocol levels supported by get/setsockopt():
++pub const SOL_SOCKET: i32 = 65535;
++// Socket-level options
++pub const SO_BROADCAST: i32 = 32;
++pub const SO_ERROR: i32 = 4103;
++pub const SO_KEEPALIVE: i32 = 8;
++pub const SO_LINGER: i32 = 128;
++pub const SO_OOBINLINE: i32 = 256;
++pub const SO_RCVBUF: i32 = 4098;
++pub const SO_RCVTIMEO: i32 = 4102;
++pub const SO_REUSEADDR: i32 = 4;
++pub const SO_SNDBUF: i32 = 4097;
++pub const SO_SNDTIMEO: i32 = 4101;
++pub const SO_TYPE: i32 = 4104;
++// Protocol-level socket options may begin with this value
++// Values for the 'how' argument of shutdown()
++pub const SHUT_RD: i32 = 0;
++pub const SHUT_WR: i32 = 1;
++pub const SHUT_RDWR: i32 = 2;
++// The maximum backlog queue length
++pub const SOMAXCONN: i32 = 128;
++
++// netinet/tcp.h
++pub const TCP_NODELAY: i32 = 1;
++
++// nuttx/fs/ioctl.h
++pub const FIONBIO: i32 = 0x8004667E_u32 as i32;
++
++// unistd.h
++pub const _SC_PAGESIZE: i32 = 54;
++pub const _SC_THREAD_STACK_MIN: i32 = 90;
++pub const _SC_GETPW_R_SIZE_MAX: i32 = 36;
++pub const _SC_HOST_NAME_MAX: i32 = 37;
++
++// sys/eventfd.h
++
++// signal.h
++pub const SIGHUP: c_int = 1;
++pub const SIGINT: c_int = 2;
++pub const SIGQUIT: c_int = 3;
++pub const SIGILL: c_int = 4;
++pub const SIGTRAP: c_int = 5;
++pub const SIGABRT: c_int = 6;
++pub const SIGBUS: c_int = 10;
++pub const SIGFPE: c_int = 8;
++pub const SIGKILL: c_int = 9;
++pub const SIGUSR1: c_int = 28;
++pub const SIGSEGV: c_int = 11;
++pub const SIGUSR2: c_int = 29;
++pub const SIGPIPE: c_int = 13;
++pub const SIGALRM: c_int = 14;
++pub const SIGTERM: c_int = 15;
++pub const SIGCHLD: c_int = 20;
++pub const SIGCONT: c_int = 19;
++pub const SIGSTOP: c_int = 17;
++pub const SIGTSTP: c_int = 18;
++pub const SIGTTIN: c_int = 21;
++pub const SIGTTOU: c_int = 22;
++pub const SIGURG: c_int = 16;
++pub const SIGXCPU: c_int = 23;
++pub const SIGXFSZ: c_int = 24;
++pub const SIGVTALRM: c_int = 25;
++pub const SIGPROF: c_int = 26;
++pub const SIGSYS: c_int = 12;
++
++// pthread.h
++pub const PTHREAD_MUTEX_NORMAL: i32 = 0;
++
++// netinet/in.h
++// SOL_IP protocol-level socket options.
++pub const IP_TOS: i32 = 3;
++pub const IP_TTL: i32 = 4;
++// SOL_IPV6 protocol-level socket options.
++pub const IPV6_V6ONLY: i32 = 26;
++
++extern "C" {
++    // QRX: AROS's errno.h: #define errno (*___geterrnoptr())
++    #[link_name = "___geterrnoptr"]
++    pub fn __errno() -> *mut c_int;
++    pub fn bind(sockfd: i32, addr: *const sockaddr, addrlen: socklen_t) -> i32;
++    pub fn ioctl(fd: i32, request: i32, ...) -> i32;
++    pub fn dirfd(dirp: *mut DIR) -> i32;
++    pub fn recvfrom(
++        sockfd: i32,
++        buf: *mut c_void,
++        len: usize,
++        flags: i32,
++        src_addr: *mut sockaddr,
++        addrlen: *mut socklen_t,
++    ) -> ssize_t;
++
++    pub fn pthread_create(
++        thread: *mut pthread_t,
++        attr: *const pthread_attr_t,
++        start_routine: extern "C" fn(*mut c_void) -> *mut c_void,
++        arg: *mut c_void,
++    ) -> i32;
++
++    pub fn clock_gettime(clockid: clockid_t, tp: *mut timespec) -> i32;
++    pub fn futimens(fd: i32, times: *const timespec) -> i32;
++    pub fn pthread_condattr_setclock(attr: *mut pthread_condattr_t, clock_id: clockid_t) -> i32;
++    pub fn pthread_setname_np(thread: pthread_t, name: *const c_char) -> i32;
++    pub fn pthread_getname_np(thread: pthread_t, name: *mut c_char, len: usize) -> i32;
++    pub fn getrandom(buf: *mut c_void, buflen: usize, flags: u32) -> isize;
++    pub fn arc4random() -> u32;
++    pub fn arc4random_buf(bytes: *mut c_void, nbytes: usize);
++    // string.h
++    pub fn strerror_r(errnum: c_int, buf: *mut c_char, buflen: size_t) -> c_int;
++    // sys/socket.h
++    pub fn accept4(
++        sockfd: c_int,
++        addr: *mut sockaddr,
++        addrlen: *mut socklen_t,
++        flags: c_int,
++    ) -> c_int;
++    pub fn recvmsg(sockfd: c_int, msg: *mut msghdr, flags: c_int) -> ssize_t;
++    pub fn sendmsg(sockfd: c_int, msg: *const msghdr, flags: c_int) -> ssize_t;
++    // sys/eventfd.h
++    pub fn eventfd(count: c_uint, flags: c_int) -> c_int;
++    // unistd.h
++    pub fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
++    // QRX: libqrxaroscompat, the host's entropy through the board
++    pub fn getentropy(buf: *mut c_void, buflen: size_t) -> c_int;
++}
++
++// QRX: AROS's static initializers are all zero bytes (checked with the m68k64 clang)
++pub const PTHREAD_MUTEX_INITIALIZER: pthread_mutex_t = pthread_mutex_t { __opaque: [0; 15] };
++pub const PTHREAD_COND_INITIALIZER: pthread_cond_t = pthread_cond_t { __opaque: [0; 17] };
++pub const PTHREAD_RWLOCK_INITIALIZER: pthread_rwlock_t = pthread_rwlock_t { __opaque: [0; 13] };
++
++// QRX: flags AROS's C library does not have. AROS has no exec(), so close-on-exec means nothing there.
++pub const O_CLOEXEC: c_int = 0;
++// poll() is not in AROS's C library; libqrxaroscompat provides it on top of select() with these values.
++pub const POLLIN: c_short = 0x1;
++pub const POLLPRI: c_short = 0x2;
++pub const POLLOUT: c_short = 0x4;
++pub const POLLERR: c_short = 0x8;
++pub const POLLHUP: c_short = 0x10;
++pub const POLLNVAL: c_short = 0x20;
++pub const POLLRDNORM: c_short = 0x40;
++pub const POLLWRNORM: c_short = POLLOUT;
++// Multicast options of the BSD socket API (AROS's network stack is BSD-derived; values as in 4.4BSD).
++pub const IP_MULTICAST_IF: c_int = 9;
++pub const IP_MULTICAST_TTL: c_int = 10;
++pub const IP_MULTICAST_LOOP: c_int = 11;
++pub const IP_ADD_MEMBERSHIP: c_int = 12;
++pub const IP_DROP_MEMBERSHIP: c_int = 13;
++pub const IPV6_MULTICAST_IF: c_int = 9;
++pub const IPV6_MULTICAST_HOPS: c_int = 10;
++pub const IPV6_MULTICAST_LOOP: c_int = 11;
++pub const IPV6_JOIN_GROUP: c_int = 12;
++pub const IPV6_LEAVE_GROUP: c_int = 13;
++
++// QRX-EXT-1: values as AROS's SDK headers define them (gen-libc-aros.py checks every one)
++pub const PROT_NONE: c_int = 0;
++pub const PROT_READ: c_int = 1;
++pub const PROT_WRITE: c_int = 2;
++pub const PROT_EXEC: c_int = 4;
++pub const MAP_SHARED: c_int = 1;
++pub const MAP_PRIVATE: c_int = 2;
++pub const MAP_FIXED: c_int = 0x10;
++pub const MAP_ANON: c_int = 0x1000;
++pub const MAP_ANONYMOUS: c_int = 0x1000;
++pub const MAP_FAILED: *mut c_void = !0 as *mut c_void;
++pub const MADV_NORMAL: c_int = 0;
++pub const MADV_RANDOM: c_int = 1;
++pub const MADV_SEQUENTIAL: c_int = 2;
++pub const MADV_WILLNEED: c_int = 3;
++pub const MADV_DONTNEED: c_int = 4;
++pub const MS_ASYNC: c_int = 1;
++pub const MS_INVALIDATE: c_int = 2;
++pub const MS_SYNC: c_int = 4;
++pub const LOCK_SH: c_int = 1;
++pub const LOCK_EX: c_int = 2;
++pub const LOCK_NB: c_int = 4;
++pub const LOCK_UN: c_int = 8;
++pub const F_OK: c_int = 0;
++pub const X_OK: c_int = 1;
++pub const W_OK: c_int = 2;
++pub const R_OK: c_int = 4;
++pub const F_DUPFD: c_int = 0;
++pub const F_GETLK: c_int = 6;
++pub const F_SETLK: c_int = 7;
++pub const F_SETLKW: c_int = 8;
++pub const F_RDLCK: c_short = 0;
++pub const F_WRLCK: c_short = 1;
++pub const F_UNLCK: c_short = 2;
++pub const FD_CLOEXEC: c_int = 1;
++pub const O_SYNC: c_int = 0x1000;
++pub const O_DIRECTORY: c_int = 0x20000;
++pub const O_NOFOLLOW: c_int = 0x40000;
++pub const AT_FDCWD: c_int = -100;
++pub const AT_EACCESS: c_int = 0x100;
++pub const AT_SYMLINK_NOFOLLOW: c_int = 0x200;
++pub const AT_SYMLINK_FOLLOW: c_int = 0x400;
++pub const AT_REMOVEDIR: c_int = 0x800;
++pub const UTIME_NOW: c_long = (1 << 30) - 1;
++pub const UTIME_OMIT: c_long = (1 << 30) - 2;
++pub const S_IRWXU: mode_t = 448;
++pub const S_IRWXG: mode_t = 56;
++pub const S_IRWXO: mode_t = 7;
++pub const S_ISUID: mode_t = 0o4000;
++pub const S_ISGID: mode_t = 0o2000;
++pub const S_ISVTX: mode_t = 0o1000;
++pub const MSG_CTRUNC: c_int = 0x20;
++pub const MSG_DONTROUTE: c_int = 0x4;
++pub const MSG_WAITALL: c_int = 0x40;
++pub const MSG_DONTWAIT: c_int = 0x80;
++pub const MSG_NOSIGNAL: c_int = 0x20000;
++pub const MSG_CMSG_CLOEXEC: c_int = 0x40000;
++pub const SCM_RIGHTS: c_int = 1;
++pub const SO_ACCEPTCONN: c_int = 2;
++pub const SO_DEBUG: c_int = 1;
++pub const SO_DONTROUTE: c_int = 0x10;
++pub const SO_REUSEPORT: c_int = 0x200;
++pub const SO_RCVLOWAT: c_int = 0x1004;
++pub const SO_SNDLOWAT: c_int = 0x1003;
++pub const IPPROTO_IP: c_int = 0;
++pub const IPPROTO_ICMP: c_int = 1;
++pub const IPPROTO_TCP: c_int = 6;
++pub const IPPROTO_UDP: c_int = 17;
++pub const IPPROTO_IPV6: c_int = 41;
++// FreeBSD values (AROS's netinet/in.h lacks them; AROS's setsockopt answers ENOPROTOOPT)
++pub const IPPROTO_ICMPV6: c_int = 58;
++pub const IPPROTO_RAW: c_int = 255;
++pub const IPV6_UNICAST_HOPS: c_int = 4;
++pub const IP_RECVTOS: c_int = 68;
++pub const IP_ADD_SOURCE_MEMBERSHIP: c_int = 70;
++pub const IP_DROP_SOURCE_MEMBERSHIP: c_int = 71;
++pub const IPV6_RECVHOPLIMIT: c_int = 37;
++pub const IPV6_RECVTCLASS: c_int = 57;
++pub const IPV6_TCLASS: c_int = 61;
++pub const IPV6_ADD_MEMBERSHIP: c_int = IPV6_JOIN_GROUP;
++pub const IPV6_DROP_MEMBERSHIP: c_int = IPV6_LEAVE_GROUP;
++// in AROS's headers
++pub const TCP_MAXSEG: c_int = 2;
++pub const TCP_KEEPIDLE: c_int = 256;
++pub const TCP_KEEPINTVL: c_int = 512;
++pub const TCP_KEEPCNT: c_int = 1024;
++pub const SOCK_RDM: c_int = 4;
++pub const IP_HDRINCL: c_int = 2;
++pub const IP_RECVDSTADDR: c_int = 7;
++pub const FIONREAD: c_int = 0x4008667F;
++// errno.h defines these only when sys/cdefs.h came first (__BSD_VISIBLE)
++pub const EHOSTDOWN: c_int = 64;
++pub const EPFNOSUPPORT: c_int = 46;
++pub const ESHUTDOWN: c_int = 58;
++pub const ENOATTR: c_int = 97;
++pub const AF_APPLETALK: c_int = 16;
++pub const AF_ROUTE: c_int = 17;
++pub const AF_LINK: c_int = 18;
++pub const AF_IPX: c_int = 23;
++pub const AF_DLI: c_int = 13;
++pub const AF_BLUETOOTH: c_int = 36;
++pub const RLIMIT_CORE: c_int = 0;
++pub const RLIMIT_CPU: c_int = 1;
++pub const RLIMIT_DATA: c_int = 2;
++pub const RLIMIT_FSIZE: c_int = 3;
++pub const RLIMIT_NOFILE: c_int = 4;
++pub const RLIMIT_STACK: c_int = 5;
++pub const RLIMIT_AS: c_int = 6;
++pub const RLIM_INFINITY: rlim_t = -1;
++pub const RUSAGE_SELF: c_int = 0;
++pub const CLOCK_PROCESS_CPUTIME_ID: clockid_t = 1;
++pub const CLOCK_THREAD_CPUTIME_ID: clockid_t = 3;
++pub const WNOHANG: c_int = 1;
++pub const WUNTRACED: c_int = 2;
++pub const WSTOPPED: c_int = 2;
++pub const WEXITED: c_int = 4;
++pub const WCONTINUED: c_int = 8;
++pub const WNOWAIT: c_int = 0x10;
++pub const P_ALL: idtype_t = 0;
++pub const P_PID: idtype_t = 1;
++pub const P_PGID: idtype_t = 2;
++pub const PRIO_PROCESS: c_int = 0;
++pub const PRIO_PGRP: c_int = 1;
++pub const PRIO_USER: c_int = 2;
++pub const SIGWINCH: c_int = 27;
++pub const CLD_EXITED: c_int = 1;
++pub const CLD_KILLED: c_int = 2;
++pub const CLD_DUMPED: c_int = 3;
++pub const CLD_TRAPPED: c_int = 4;
++pub const CLD_STOPPED: c_int = 5;
++pub const CLD_CONTINUED: c_int = 6;
++pub const _SC_CLK_TCK: c_int = 28;
++pub const PATH_MAX: c_int = 1024;
++
++pub type idtype_t = c_uint;
++pub type id_t = c_uint;
++
++// QRX-EXT-1: sys/socket.h's CMSG_* (AROS_ALIGN: 16 bytes on m68k64) and sys/wait.h's W* macros
++impl siginfo_t {
++    pub unsafe fn si_addr(&self) -> *mut c_void {
++        self.si_addr
++    }
++    pub unsafe fn si_value(&self) -> crate::sigval {
++        self.si_value
++    }
++    pub unsafe fn si_pid(&self) -> pid_t {
++        self.si_pid
++    }
++    pub unsafe fn si_uid(&self) -> uid_t {
++        self.si_uid
++    }
++    pub unsafe fn si_status(&self) -> c_int {
++        self.si_status
++    }
++}
++
++const fn qrx_cmsg_align(len: usize) -> usize {
++    (len + 15) & !15
++}
++
++f! {
++    pub fn CMSG_FIRSTHDR(mhdr: *const msghdr) -> *mut cmsghdr {
++        if (*mhdr).msg_controllen as usize >= size_of::<cmsghdr>() {
++            (*mhdr).msg_control.cast::<cmsghdr>()
++        } else {
++            core::ptr::null_mut::<cmsghdr>()
++        }
++    }
++
++    pub fn CMSG_DATA(cmsg: *const cmsghdr) -> *mut c_uchar {
++        (cmsg as *mut c_uchar).add(qrx_cmsg_align(size_of::<cmsghdr>()))
++    }
++
++    pub fn CMSG_NXTHDR(mhdr: *const msghdr, cmsg: *const cmsghdr) -> *mut cmsghdr {
++        if cmsg.is_null() {
++            return CMSG_FIRSTHDR(mhdr);
++        }
++        let next = (cmsg as usize) + qrx_cmsg_align((*cmsg).cmsg_len as usize);
++        let max = ((*mhdr).msg_control as usize) + ((*mhdr).msg_controllen as usize);
++        if next + qrx_cmsg_align(size_of::<cmsghdr>()) > max {
++            core::ptr::null_mut::<cmsghdr>()
++        } else {
++            next as *mut cmsghdr
++        }
++    }
++}
++
++safe_f! {
++    pub const fn CMSG_ALIGN(len: usize) -> usize {
++        qrx_cmsg_align(len)
++    }
++
++    pub const fn CMSG_SPACE(length: c_uint) -> c_uint {
++        (qrx_cmsg_align(size_of::<cmsghdr>()) + qrx_cmsg_align(length as usize)) as c_uint
++    }
++
++    pub const fn CMSG_LEN(length: c_uint) -> c_uint {
++        (qrx_cmsg_align(size_of::<cmsghdr>()) + length as usize) as c_uint
++    }
++
++    // AROS's wait() reports every child as exited normally with its return code in the low byte
++    pub const fn WEXITSTATUS(status: c_int) -> c_int {
++        status & 0xff
++    }
++
++    pub const fn WIFEXITED(_status: c_int) -> bool {
++        true
++    }
++
++    pub const fn WIFSIGNALED(_status: c_int) -> bool {
++        false
++    }
++
++    pub const fn WIFSTOPPED(_status: c_int) -> bool {
++        false
++    }
++
++    pub const fn WIFCONTINUED(_status: c_int) -> bool {
++        false
++    }
++
++    pub const fn WSTOPSIG(_status: c_int) -> c_int {
++        0
++    }
++
++    pub const fn WTERMSIG(_status: c_int) -> c_int {
++        0
++    }
++}
++
++extern "C" {
++    // QRX-EXT-1: in AROS's posixc (sync, seekdir, telldir, getrlimit, setrlimit) or libqrxaroscompat
++    pub fn mmap(addr: *mut c_void, len: size_t, prot: c_int, flags: c_int, fd: c_int, off: off_t)
++        -> *mut c_void;
++    pub fn munmap(addr: *mut c_void, len: size_t) -> c_int;
++    pub fn mprotect(addr: *mut c_void, len: size_t, prot: c_int) -> c_int;
++    pub fn msync(addr: *mut c_void, len: size_t, flags: c_int) -> c_int;
++    pub fn madvise(addr: *mut c_void, len: size_t, advice: c_int) -> c_int;
++    pub fn mlock(addr: *const c_void, len: size_t) -> c_int;
++    pub fn munlock(addr: *const c_void, len: size_t) -> c_int;
++    pub fn readv(fd: c_int, iov: *const iovec, iovcnt: c_int) -> ssize_t;
++    pub fn writev(fd: c_int, iov: *const iovec, iovcnt: c_int) -> ssize_t;
++    pub fn preadv(fd: c_int, iov: *const iovec, iovcnt: c_int, offset: off_t) -> ssize_t;
++    pub fn pwritev(fd: c_int, iov: *const iovec, iovcnt: c_int, offset: off_t) -> ssize_t;
++    pub fn utimensat(dirfd: c_int, path: *const c_char, times: *const timespec, flag: c_int) -> c_int;
++    pub fn faccessat(dirfd: c_int, pathname: *const c_char, mode: c_int, flags: c_int) -> c_int;
++    pub fn mknodat(dirfd: c_int, pathname: *const c_char, mode: mode_t, dev: dev_t) -> c_int;
++    pub fn posix_fallocate(fd: c_int, offset: off_t, len: off_t) -> c_int;
++    pub fn posix_fadvise(fd: c_int, offset: off_t, len: off_t, advise: c_int) -> c_int;
++    pub fn fdatasync(fd: c_int) -> c_int;
++    pub fn dup3(oldfd: c_int, newfd: c_int, flags: c_int) -> c_int;
++    pub fn clock_getres(clk_id: clockid_t, tp: *mut timespec) -> c_int;
++    pub fn clock_settime(clk_id: clockid_t, tp: *const timespec) -> c_int;
++    pub fn getrlimit(resource: c_int, rlim: *mut crate::rlimit) -> c_int;
++    pub fn setrlimit(resource: c_int, rlim: *const crate::rlimit) -> c_int;
++    pub fn getpriority(which: c_int, who: id_t) -> c_int;
++    pub fn setpriority(which: c_int, who: id_t, prio: c_int) -> c_int;
++    pub fn waitid(idtype: idtype_t, id: id_t, infop: *mut siginfo_t, options: c_int) -> c_int;
++    pub fn sync();
++    pub fn seekdir(dirp: *mut DIR, loc: c_long);
++    pub fn telldir(dirp: *mut DIR) -> c_long;
++    pub fn flock(fd: c_int, operation: c_int) -> c_int;
++    pub fn socketpair(domain: c_int, ty: c_int, protocol: c_int, sv: *mut c_int) -> c_int;
++    pub fn shm_open(name: *const c_char, oflag: c_int, mode: mode_t) -> c_int;
++    pub fn shm_unlink(name: *const c_char) -> c_int;
++    pub fn pthread_atfork(
++        prepare: Option<unsafe extern "C" fn()>,
++        parent: Option<unsafe extern "C" fn()>,
++        child: Option<unsafe extern "C" fn()>,
++    ) -> c_int;
++    pub fn pthread_sigmask(how: c_int, set: *const sigset_t, oldset: *mut sigset_t) -> c_int;
++    pub fn getpwuid_r(
++        uid: uid_t,
++        pwd: *mut passwd,
++        buf: *mut c_char,
++        buflen: size_t,
++        result: *mut *mut passwd,
++    ) -> c_int;
++}
