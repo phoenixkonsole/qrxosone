@@ -189,6 +189,7 @@ typedef struct {
 #define MAX_MUI 256
 static muiobj_t muis[MAX_MUI];
 static int mui_asked;
+int qrx_os4_trace_after_dialog;     /* qrx-os4 --trace-after-dialog */
 
 static muiobj_t *mui_of(uint32_t obj)
 {
@@ -268,6 +269,8 @@ static int mui_dialog(qrx_mos_t *m, int32_t *id)
         i = n - 1;
     qrx_mos_log(m, "MUI dialog \"%s\": %s -> \"%s\"", win->text, gad, btn[i]->text);
     *id = btn[i]->retid;
+    if (qrx_os4_trace_after_dialog)
+        m->trace = 1;
     return 1;
 }
 

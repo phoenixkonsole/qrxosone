@@ -52,6 +52,10 @@ int main(int argc, char **argv)
             info = 1;
         else if (!strcmp(argv[i], "--trace"))
             trace = 1;
+        else if (!strcmp(argv[i], "--trace-after-dialog")) {
+            extern int qrx_os4_trace_after_dialog;
+            qrx_os4_trace_after_dialog = 1;   /* trace from the first MUI dialog answered on */
+        }
         else if (!strcmp(argv[i], "--stats"))
             stats = 1;
         else if (!strcmp(argv[i], "--mem") && i + 1 < argc)
