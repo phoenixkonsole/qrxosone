@@ -1,0 +1,13 @@
+diff -ruN openssl-3.5.5.orig/crypto/o_str.c openssl-3.5.5/crypto/o_str.c
+--- a/crypto/o_str.c
++++ b/crypto/o_str.c
+@@ -363,7 +363,8 @@
+ {
+ #if defined(_MSC_VER) && _MSC_VER >= 1400 && !defined(_WIN32_WCE)
+     return !strerror_s(buf, buflen, errnum);
+-#elif defined(_GNU_SOURCE)
++#elif defined(_GNU_SOURCE) && !defined(__AROS__)
++    /* QRX OS One 64: AROS has the XSI strerror_r (int, libqrxaroscompat) also with _GNU_SOURCE */
+     char *err;
+ 
+     /*
