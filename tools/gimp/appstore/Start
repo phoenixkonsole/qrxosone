@@ -1,4 +1,6 @@
 .key FILES/M
+.bra {
+.ket }
 ; GIMP 3.2.8 for QRX OS One 64, from the QRX App Store (APPS:gimp)
 FailAt 21
 Stack 4000000
@@ -20,4 +22,7 @@ Set TMPDIR /T
 Set HOME /SYS/Home
 Set XDG_CONFIG_HOME /SYS/Home/.config
 Set XDG_CACHE_HOME /SYS/Home/.cache
+; GTK's settings schemas (share/glib-2.0/schemas), kept in memory: there is no dconf
+Set XDG_DATA_DIRS /APPS/gimp/share
+Set GSETTINGS_BACKEND memory
 APPS:gimp/bin/gimp {FILES}

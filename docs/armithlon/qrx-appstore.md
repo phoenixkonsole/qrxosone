@@ -121,6 +121,26 @@ anhängen. Das frühere Firefox-Archiv (`appstore-firefox-153.8.0-1`) ist durch 
 
 Kein Mozilla-Produkt; „Firefox“ ist eine Marke der Mozilla Foundation.
 
+## GIMP im Store (QRX OS One 64)
+
+GIMP 3.2.8 mit Oberfläche als natives m68k64-Programm (`tools/gimp`, Beschreibung in
+[gimp-qrx64.md](gimp-qrx64.md)). ID `gimp`, Rubrik Create, `arch` = `m68k64`; das Icon (Wilber aus GIMPs
+eigenen Icons) ist in `QRXAppStore.c` (`icon_gimp.h`).
+
+| | |
+|---|---|
+| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.847.840 Bytes, installiert 328,2 MB |
+| SHA-256 | `05741d765ec6c2e5d89e0e65a70bc17ffe7b129cea1e4803425dfc09ce325c9c` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz` |
+| Inhalt | `gimp/`: `bin/gimp`, `lib/gimp/3.0/gimp-plugins` (alle Plug-ins) mit den Starter-Dateien, `share/` (Daten, Icons, Schemas), Startskript `Start` (optional Dateien: `Execute APPS:gimp/Start Bild.png`), `logo.png`, `Start.info`, `NOTICE`, `COPYING` |
+
+`Start` setzt 4 MB Stack, legt Einstellungen und Caches nach `SYS:Home` (bleiben bei Update oder Entfernen
+erhalten) und startet GIMP. Neu bauen: `tools/gimp/build.sh`, `tools/gimp/package-appstore.sh OUT 1`
+(reproduzierbar), Katalogzeile mit `tools/armithlon/appstore/add-to-catalog.sh` (dazu die Spalte `m68k64`).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-gimp-3.2.8-1` anlegen und genau diese Datei anhängen.
+Inoffizieller Port, nicht vom GIMP-Projekt unterstützt.
+
 ## ThunderRaven for AROS (geplant, QRX OS One 64)
 
 ThunderRaven for AROS © 2026 by Pascal Papara, based on Thunderbird: der Mail-Client für QRX OS One 64, aus dem

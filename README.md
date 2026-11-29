@@ -41,6 +41,10 @@ Blender 2.79b as a 68k AROS program, headless stage with the second 68100 core:
 ThunderRaven for AROS, Thunderbird 153.8.0's source for QRX OS One 64 on ThunderCat's Gecko port
 (not built yet): [port, patches, App Store package, naming](tools/armithlon/thunderraven/README.md).
 
+GIMP 3.2.8 with its GUI (GTK 3 with an Intuition GDK backend) for QRX OS One 64, with an App Store package;
+upstream archives in `upstream/gimp`, patches and the QRX code separately in `tools/gimp`:
+[port, build, tests](docs/armithlon/gimp-qrx64.md).
+
 VLC media player 3.0.24 (with FFmpeg 7.1.1) for QRX OS One 64, with its own player window, video and
 board sound output and an App Store package; upstream archives in `upstream/vlc`, patches and the QRX modules
 separately in [tools/vlc](tools/vlc/README.md).
