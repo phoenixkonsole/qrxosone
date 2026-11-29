@@ -768,6 +768,86 @@ static uint32_t i_refreshwindowframe(qrx_mos_t *m)
 
 /* -------------------------------------------------------------- screens */
 
+/* LockPubScreenList: a guest List with one PubScreenNode per AROS public screen
+ * (ln_Name, psn_Screen at 14, psn_Flags at 18, psn_Size at 20), built anew each time. */
+static uint32_t i_lockpubscreenlist(qrx_mos_t *m)
+{
+    struct List *l;
+    struct Node *n;
+    uint32_t gl;
+    if (!libs_ok(m))
+        return 0;
+    gl = qrx_mos_alloc(m, 14, MEMF_CLEAR);
+    if (!gl)
+        return 0;
+    WR32(gl, gl + 4);
+    WR32(gl + 8, gl);
+    l = LockPubScreenList();
+    if (l) {
+        for (n = l->lh_Head; n->ln_Succ; n = n->ln_Succ) {
+            struct PubScreenNode *psn = (struct PubScreenNode *)n;
+            uint32_t g = qrx_mos_alloc(m, 32, MEMF_CLEAR), name;
+            const char *nm = n->ln_Name ? n->ln_Name : "";
+            if (!g)
+                break;
+            name = qrx_mos_alloc(m, (uint32_t)strlen(nm) + 1u, MEMF_CLEAR);
+            if (name)
+                qrx_mos_put(m, name, nm, (uint32_t)strlen(nm));
+            WR8(g + 8, n->ln_Type);
+            WR8(g + 9, n->ln_Pri);
+            WR32(g + 10, name);
+            WR32(g + 14, screen_mirror(m, psn->psn_Screen));
+            WR16(g + 18, psn->psn_Flags);
+            WR16(g + 20, 32);
+            WR16(g + 22, psn->psn_VisitorCount);
+            guest_add_tail(m, gl, g);
+        }
+        UnlockPubScreenList();
+    }
+    return gl;
+}
+
+/* InitRastPort(rp A1): the defaults of a fresh struct RastPort (100 bytes), all in guest
+ * memory: Mask 0xFF, FgPen and AOlPen 1, JAM2, a solid line pattern. */
+static uint32_t g_initrastport(qrx_mos_t *m)
+{
+    uint32_t rp = QRX_A(1);
+    if (!rp || !qrx_mos_valid(m, rp, 100))
+        return 0;
+    memset(m->mem + rp, 0, 100);
+    WR8(rp + 24, 0xFF);      /* Mask */
+    WR8(rp + 25, 1);         /* FgPen */
+    WR8(rp + 27, 1);         /* AOlPen */
+    WR8(rp + 28, 1);         /* DrawMode JAM2 */
+    WR16(rp + 34, 0xFFFF);   /* LinePtrn */
+    return 0;
+}
+
+/* LockIBase: programs read IntuitionBase's ActiveScreen (56) and FirstScreen (60) under the
+ * lock; the guest IntuitionBase gets the mirrors of AROS' screens (the Workbench). */
+static uint32_t i_lockibase(qrx_mos_t *m)
+{
+    uint32_t ib = QRX_A(6);
+    struct Screen *as, *fs;
+    if (!libs_ok(m) || !ib || !qrx_mos_valid(m, ib, 64))
+        return 0;
+    as = IntuitionBase->ActiveScreen;
+    fs = IntuitionBase->FirstScreen;
+    if (!as && !fs) {
+        /* no screen open yet (a shell boot): the Workbench opens on demand */
+        struct Screen *wb = LockPubScreen(NULL);
+        if (wb) {
+            as = fs = wb;
+            UnlockPubScreen(NULL, wb);
+        }
+    }
+    WR32(ib + 56, screen_mirror(m, as ? as : fs));
+    WR32(ib + 60, screen_mirror(m, fs ? fs : as));
+    if (m->trace)
+        qrx_mos_log(m, "LockIBase: base %08x, screens %p/%p -> %08x", ib, (void *)as, (void *)fs, RD32(ib + 56));
+    return 0;
+}
+
 static uint32_t i_lockpubscreen(qrx_mos_t *m)
 {
     struct Screen *s;
@@ -1652,6 +1732,9 @@ static uint32_t i_displaybeep(qrx_mos_t *m)
 #define i_endrefresh i_nop
 #define i_refreshwindowframe i_nop
 #define i_lockpubscreen i_fail
+#define i_lockpubscreenlist i_fail
+#define i_lockibase i_nop
+#define g_initrastport i_nop
 #define i_unlockpubscreen i_nop
 #define i_getscreendrawinfo i_fail
 #define i_freescreendrawinfo i_nop
@@ -1728,6 +1811,10 @@ static uint32_t gt_replyimsg(qrx_mos_t *m)
 
 static const qrx_mos_func_t intuition_funcs[] = {
     { -66, "CloseScreen", any_nop, 0 },
+    { -414, "LockIBase", i_lockibase, 0 },
+    { -420, "UnlockIBase", any_nop, 0 },
+    { -522, "LockPubScreenList", i_lockpubscreenlist, 0 },
+    { -528, "UnlockPubScreenList", any_nop, 0 },
     { -54, "ClearMenuStrip", i_clearmenustrip, 0 },
     { -72, "CloseWindow", i_closewindow, 0 },
     { -96, "DisplayBeep", i_displaybeep, 0 },
@@ -1773,6 +1860,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -180, "DrawEllipse", g_drawellipse, 0 },
     { -228, "WaitBlit", g_nop, 0 },
     { -234, "SetRast", g_setrast, 0 },
+    { -198, "InitRastPort", g_initrastport, 0 },
     { -240, "Move", g_move, 0 },
     { -246, "Draw", g_draw, 0 },
     { -270, "WaitTOF", g_waittof, 0 },

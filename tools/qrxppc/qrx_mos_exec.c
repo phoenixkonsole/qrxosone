@@ -928,6 +928,25 @@ static void do_io(qrx_mos_t *m, uint32_t io)
     qrx_mos_wr8(m, io + 31, (uint8_t)-3); /* IOERR_NOCMD */
 }
 
+/* A device base of its own name whose requests do nothing (null_device), one per name. */
+static uint32_t null_device(qrx_mos_t *m, const char *name)
+{
+    static struct { const qrx_mos_t *m; char name[32]; uint32_t base; } devs[8];
+    unsigned i;
+    for (i = 0; i < 8 && devs[i].base; i++)
+        if (devs[i].m == m && !strcmp(devs[i].name, name))
+            return devs[i].base;
+    if (i == 8)
+        return 0;
+    devs[i].m = m;
+    snprintf(devs[i].name, sizeof(devs[i].name), "%s", name);
+    devs[i].base = qrx_mos_perm(m, 64, 4);
+    qrx_mos_wr8(m, devs[i].base + 8, 3);                          /* NT_DEVICE */
+    WR32(devs[i].base + 10, qrx_mos_perm_str(m, name));
+    qrx_mos_wr16(m, devs[i].base + 20, 50);                       /* lib_Version */
+    return devs[i].base;
+}
+
 static uint32_t f_opendevice(qrx_mos_t *m)
 {
     char name[64];
@@ -935,6 +954,14 @@ static uint32_t f_opendevice(qrx_mos_t *m)
     qrx_mos_str(m, QRX_A(0), name, sizeof(name));
     if (strcmp(name, "timer.device") == 0) {
         WR32(io + 20, timer_base(m));
+        WR32(io + 24, QRX_D(0));
+        qrx_mos_wr8(m, io + 31, 0);
+        return 0;
+    }
+    if (!strcmp(name, "input.device") || !strcmp(name, "keyboard.device") ||
+        !strcmp(name, "gameport.device")) {
+        /* input comes through IDCMP here: these open, and their requests complete at once */
+        WR32(io + 20, null_device(m, name));
         WR32(io + 24, QRX_D(0));
         qrx_mos_wr8(m, io + 31, 0);
         return 0;
