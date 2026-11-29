@@ -243,7 +243,15 @@ typedef struct qrx_mos {
     uint64_t insns;
     uint32_t lib_calls;
     char error[256];
+
+    /* Extension (e.g. the AmigaOS 4 layer): magic addresses with a library
+     * index >= QRX_MOS_EXT_LIB_FIRST (0xF8000000..0xFFEFFFFF) go to
+     * ext_magic, which returns r3; it may set m->block like any HLE call. */
+    uint32_t (*ext_magic)(struct qrx_mos *m, uint32_t pc);
+    void *ext;
 } qrx_mos_t;
+
+#define QRX_MOS_EXT_LIB_FIRST 0x800u
 
 /* Lifetime. */
 qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size);
@@ -302,6 +310,10 @@ uint32_t qrx_mos_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj,
                            uint32_t msg);
 
 void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...);
+/* Stop the program with a message (m->error). */
+void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...);
+/* Call library libi's LVO with the 68k registers in the EmulHandle. */
+uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo);
 
 /* Tasks (qrx_mos.c). */
 /* Start a task: code is a PPC function or an EmulLibEntry trap; task is an
