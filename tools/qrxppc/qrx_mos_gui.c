@@ -566,6 +566,9 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
     WR32(msg + 36, (uint32_t)im->Seconds);
     WR32(msg + 40, (uint32_t)im->Micros);
     WR32(msg + 44, o->guest);
+    if (m->trace)
+        qrx_mos_log(m, "IDCMP 0x%08x code %u at %d,%d to window 0x%08x", (unsigned)im->Class, im->Code,
+                    im->MouseX, im->MouseY, o->guest);
     guest_add_tail(m, port + 20, msg);
     qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
 }

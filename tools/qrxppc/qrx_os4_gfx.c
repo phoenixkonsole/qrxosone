@@ -711,7 +711,109 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
         }
         return 0;
     }
+    if (!strcmp(lib, "cybergraphics")) {
+        /* the same calls on a Picasso96 bitmap's RastPort; windows' go to QRXMorphOS */
+        if (!strcmp(name, "WritePixelArray")) {
+            /* (src, srcx, srcy, srcmod, rp, destx, desty, w, h, format) */
+            uint32_t rp = ARG(5), f = ARG(10), w = ARG(8) & 0xFFFFu, h = ARG(9) & 0xFFFFu, t, x, y;
+            if (!rp || !soft(RD32(rp + 4)))
+                return 0;
+            *r = 0;
+            if (!w || !h)
+                return 1;
+            t = qrx_mos_alloc(m, w * h * 4u, 0);
+            if (!t)
+                return 1;
+            for (y = 0; y < h; y++)
+                for (x = 0; x < w; x++) {
+                    uint32_t a = ARG(1) + (ARG(3) + y) * (ARG(4) & 0xFFFFu), c;
+                    uint32_t sx = ARG(2) + x;
+                    if (f == 0)          /* RECTFMT_RGB */
+                        c = 0xFF000000u | (uint32_t)qrx_mos_rd8(m, a + sx * 3u) << 16 |
+                            (uint32_t)qrx_mos_rd8(m, a + sx * 3u + 1u) << 8 | qrx_mos_rd8(m, a + sx * 3u + 2u);
+                    else if (f == 1) {   /* RGBA */
+                        uint32_t v = RD32(a + sx * 4u);
+                        c = v >> 8 | v << 24;
+                    } else if (f == 2)   /* ARGB */
+                        c = RD32(a + sx * 4u);
+                    else                 /* LUT8 / GREY8 */
+                        c = 0xFF000000u | qrx_mos_rd8(m, a + sx) * 0x010101u;
+                    WR32(t + (y * w + x) * 4u, c);
+                }
+            argb_to_rp(m, t, w * 4u, 0, 0, rp, (int16_t)ARG(6), (int16_t)ARG(7), w, h);
+            qrx_mos_dealloc(m, t);
+            *r = w * h;
+            return 1;
+        }
+        if (!strcmp(name, "FillPixelArray")) {
+            /* (rp, destx, desty, w, h, ARGB) */
+            uint32_t rp = ARG(1), w = ARG(4) & 0xFFFFu, h = ARG(5) & 0xFFFFu, t, i;
+            if (!rp || !soft(RD32(rp + 4)))
+                return 0;
+            *r = 0;
+            if (!w || !h || (t = qrx_mos_alloc(m, w * h * 4u, 0)) == 0)
+                return 1;
+            for (i = 0; i < w * h; i++)
+                WR32(t + 4u * i, ARG(6) | 0xFF000000u);
+            argb_to_rp(m, t, w * 4u, 0, 0, rp, (int16_t)ARG(2), (int16_t)ARG(3), w, h);
+            qrx_mos_dealloc(m, t);
+            *r = w * h;
+            return 1;
+        }
+        if (!strcmp(name, "WriteRGBPixel") || !strcmp(name, "ReadRGBPixel")) {
+            uint32_t rp = ARG(1), t;
+            if (!rp || !soft(RD32(rp + 4)))
+                return 0;
+            *r = 0;
+            if ((t = qrx_mos_alloc(m, 4, MEMF_CLEAR)) == 0)
+                return 1;
+            if (!strcmp(name, "WriteRGBPixel")) {
+                WR32(t, ARG(4) | 0xFF000000u);
+                argb_to_rp(m, t, 4, 0, 0, rp, (int16_t)ARG(2), (int16_t)ARG(3), 1, 1);
+            } else {
+                rp_to_argb(m, rp, (int16_t)ARG(2), (int16_t)ARG(3), t, 4, 1, 1);
+                *r = RD32(t);
+            }
+            qrx_mos_dealloc(m, t);
+            return 1;
+        }
+        if (!strcmp(name, "GetCyberMapAttr") && soft(ARG(1))) {
+            /* (bitmap, attribute): CYBRMATTR_XMOD 0x80000001 ... */
+            softbm_t *b = soft(ARG(1));
+            uint32_t a = ARG(2);
+            *r = a == 0x80000001u ? b->bpr : a == 0x80000002u ? fmt_bpp(b->fmt) : a == 0x80000003u ? b->mem :
+                 a == 0x80000004u ? b->w : a == 0x80000005u ? b->h : a == 0x80000006u ? b->depth :
+                 a == 0x80000007u ? 1u : 0u;
+            return 1;
+        }
+        return 0;
+    }
     if (!strcmp(lib, "graphics")) {
+        uint32_t rp1 = ARG(1);
+        softbm_t *srp = (!strcmp(name, "RectFill") || !strcmp(name, "SetRast") || !strcmp(name, "WritePixel") ||
+                         !strcmp(name, "ReadPixel") || !strcmp(name, "EraseRect")) && rp1 ? soft(RD32(rp1 + 4)) : NULL;
+        if (srp) {
+            /* pens on a Picasso96 bitmap: the Workbench palette */
+            static const uint32_t wb[4] = { 0xFFAAAAAAu, 0xFF000000u, 0xFFFFFFFFu, 0xFF6688BBu };
+            uint8_t pen = qrx_mos_rd8(m, rp1 + (!strcmp(name, "EraseRect") ? 26 : 25));
+            uint32_t c = !strcmp(name, "SetRast") ? (ARG(2) < 4 ? wb[ARG(2)] : 0xFF808080u) : pen < 4 ? wb[pen] : 0xFF808080u;
+            int32_t x0 = 0, y0 = 0, x1 = (int32_t)srp->w - 1, y1 = (int32_t)srp->h - 1, x, y;
+            *r = 0;
+            if (!strcmp(name, "ReadPixel")) {
+                *r = (uint32_t)-1;
+                return 1;
+            }
+            if (!strcmp(name, "WritePixel")) {
+                x0 = x1 = (int16_t)ARG(2);
+                y0 = y1 = (int16_t)ARG(3);
+            } else if (strcmp(name, "SetRast")) {
+                x0 = (int16_t)ARG(2); y0 = (int16_t)ARG(3); x1 = (int16_t)ARG(4); y1 = (int16_t)ARG(5);
+            }
+            for (y = y0 < 0 ? 0 : y0; y <= y1 && y < (int32_t)srp->h; y++)
+                for (x = x0 < 0 ? 0 : x0; x <= x1 && x < (int32_t)srp->w; x++)
+                    put_px(m->mem + srp->mem + (uint32_t)y * srp->bpr + (uint32_t)x * fmt_bpp(srp->fmt), srp->fmt, c);
+            return 1;
+        }
         if (!strcmp(name, "BltBitMapRastPort") || !strcmp(name, "BltMaskBitMapRastPort")) {
             /* (src, xSrc, ySrc, destRP, xDest, yDest, xSize, ySize, minterm[, mask]) */
             softbm_t *s = soft(ARG(1));
