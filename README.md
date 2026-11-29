@@ -76,6 +76,11 @@ a free-space check, answers, performance, personality), big endian GGUF loading,
 products on the host (board service 14); unchanged source in `upstream/llama.cpp`, patches and Aura separately
 in [tools/llama](tools/llama/README.md).
 
+**ARES AV**, the antivirus of QRX OS One 64: the ClamAV 1.5.4 engine (libclamav, C and Rust, with OpenSSL 3.5.5)
+with a light window of its own (start menu "ARES AV"), shell commands, quarantine, signature updates through the
+host and an App Store package; scanner threads on all cores, MD5/SHA hashing on the host (board service 15);
+unchanged sources in `upstream/clamav`, patches and the ARES code separately in [tools/aresav](tools/aresav/README.md).
+
 QRXPPC PPC32 integer/FPU reference interpreter, Tier-1 PPC→68k-JIT with
 lazy CR0, CR0…CR7 compare forms, block chaining for direct, conditional and
 indirect branches, byte/halfword JIT accesses, guarded boundary checks,

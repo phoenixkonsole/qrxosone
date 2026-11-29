@@ -70,6 +70,10 @@
 /* Service 14 is ggml's matrix products for llama.cpp (qrx_ggml_door.h, guest side tools/llama) */
 #define QEC64_HOST_GGML         14u
 #define QEC64_FEATURE_GGML      16u
+/* Service 15 is the block functions of MD5, SHA-1, SHA-256 and SHA-512 (qrx_hash_door.h, guest side
+ * OpenSSL in tools/aresav) */
+#define QEC64_HOST_HASH         15u
+#define QEC64_FEATURE_HASH      32u
 
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that

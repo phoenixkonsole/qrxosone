@@ -14,7 +14,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 $CC -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" \
-    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" \
+    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" \
     "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lm -o "$W/QRXMorphOS"
 R="$W/QRXMorphOS"
 
@@ -84,6 +84,13 @@ if [ -n "${WAYFARER:-}" ]; then
     grep -q "Wayfarer requires MorphOS 3.21+ to run" "$W/wayfarer.txt" &&
         grep -q "encrypted" "$W/wayfarer.txt" &&
         ok "Wayfarer loader stub (real MorphOS binary)" || bad "Wayfarer (see $W/wayfarer.txt)"
+fi
+
+# library vectors against an AROS SDK's .fd files, when one is at hand
+if [ -n "${QRX_AROS_FD:-}" ]; then
+    python3 -I "$HERE/check_mos_lvos.py" "$QRX_AROS_FD" > "$W/lvos.txt" 2>&1 &&
+        ok "library vectors match the .fd files ($(tail -1 "$W/lvos.txt"))" ||
+        bad "library vectors (see $W/lvos.txt)"
 fi
 
 echo "$fail failure(s)"

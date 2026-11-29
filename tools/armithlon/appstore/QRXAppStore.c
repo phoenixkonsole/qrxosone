@@ -378,6 +378,7 @@ static void hit(int x, int y, int w, int h, int act, int arg)
 #include "icon_gimp.h"
 #include "icon_pawcad.h"
 #include "icon_kittyplay.h"
+#include "icon_aresav.h"
 #include "icon_pawcast.h"
 #include "icon_pawhub.h"
 #include "icon_pawslic3.h"
@@ -405,6 +406,11 @@ static void picture(const unsigned int *pic, int x, int y, int s)
 static void icon(const App *a, int x, int y, int s)
 {
     int r = s * 22 / 100;
+    if (!strcmp(a->id, "aresav")) {
+        /* ARES AV's emblem (tools/aresav/branding), already a rounded square on the logo's navy */
+        picture(icon_aresav, x, y, s);
+        return;
+    }
     if (!strcmp(a->id, "kittyplay")) {
         /* KittyPlay's cat and player (tools/vlc/branding), on a white tile as its logo is drawn */
         rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(244, 240, 236), 255);
