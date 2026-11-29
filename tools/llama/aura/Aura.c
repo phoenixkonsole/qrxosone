@@ -7,6 +7,8 @@
  *   Aura SETTINGS        the settings first
  *   Aura ASK "question"  load the model, ask, write the answer to T:aura-answer.txt (tests); with
  *                        QUIT after it, Aura ends once the answer is written
+ *   Aura SETTINGS TAB n [GET id]   a page of the settings (0 model ... 4 personality); GET starts the
+ *                        download of a catalog model as its button would (tests)
  *
  * Drawing as in the QRX App Store: the surfaces into an ARGB buffer (anti-aliased, integers only),
  * written with cybergraphics, the text on top with diskfont's Open Sans or topaz. Strings are UTF-8
@@ -37,8 +39,8 @@ struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *DiskfontBase, *CyberGfxBase;
 
-#define WIN_W 780
-#define WIN_H 560
+/* the window's inner size: 780 x 560, smaller on a smaller screen (set in app_main) */
+static int WIN_W = 780, WIN_H = 560;
 #define HEAD_H 60
 #define INPUT_H 56
 #define TAB_W 196
@@ -280,6 +282,21 @@ static void para_line(const char *s, int n, int i, void *ud)
     struct para_ud *p = ud;
     textl(p->f, p->x, p->y + i * lh(p->f), p->c, s, n, p->w);
 }
+struct paran_ud { struct para_ud p; int max; };
+static void paran_line(const char *s, int n, int i, void *ud)
+{
+    struct paran_ud *p = ud;
+    if (i < p->max) para_line(s, n, i, &p->p);
+}
+/* at most max lines; returns the height of the lines drawn */
+static int para_n(int f, int x, int y, int w, ULONG c, const char *utf8, int max)
+{
+    static char b[4096];
+    to_latin1(b, sizeof b, utf8);
+    struct paran_ud ud = { { f, x, y, c, w }, max };
+    int n = wrap(f, b, w, paran_line, &ud);
+    return (n < max ? n : max) * lh(f);
+}
 static int para(int f, int x, int y, int w, ULONG c, const char *utf8)
 {
     static char b[4096];
@@ -308,6 +325,10 @@ static struct { int x, y, w, h, act, arg; } hits[96];
 static int nhits;
 static void hit(int x, int y, int w, int h, int act, int arg)
 {
+    /* only the visible part: scrolled content under the header must not take its clicks */
+    if (y < clip_y0) { h -= clip_y0 - y; y = clip_y0; }
+    if (y + h > clip_y1) h = clip_y1 - y;
+    if (h <= 0 || w <= 0) return;
     if (nhits < 96) { hits[nhits].x = x; hits[nhits].y = y; hits[nhits].w = w; hits[nhits].h = h; hits[nhits].act = act; hits[nhits].arg = arg; nhits++; }
 }
 static int button(int x, int y, const char *label, int primary, int act, int arg)
@@ -624,7 +645,7 @@ static int setting_row(int x, int y, int w, int s)
 
 static int model_ram_need(unsigned long bytes) { return (int)(aura_mem_needed(bytes, prefs.p.ctx) / (1024 * 1024)); }
 
-static void draw_tab_model(int x, int y, int w)
+static int draw_tab_model(int x, int y, int w)
 {
     char b[200], m1[32], m2[32];
     fmt_mb(m1, sizeof m1, ram_free()); fmt_mb(m2, sizeof m2, ram_total());
@@ -644,7 +665,7 @@ static void draw_tab_model(int x, int y, int w)
         text(F_HEAD, x + 16, y + 8, C_TEXT, models[i].name, w - 200);
         fmt_mb(m1, sizeof m1, models[i].bytes);
         snprintf(b, sizeof b, "%s %s · %s · %s %d MB RAM", models[i].params, models[i].quant, m1, TR("braucht etwa", "needs about"), model_ram_need(models[i].bytes));
-        text(F_SMALL, x + 16, y + 10 + lh(F_HEAD), C_GRAY, b, w - 200);
+        text(F_SMALL, x + 16, y + 10 + lh(F_HEAD), C_GRAY, b, w - 120);
         if (active && (snap.state == AURA_READY || snap.state == AURA_THINKING || snap.state == AURA_ANSWERING))
             text(F_BTN, x + w - 16 - tw(F_BTN, TR("Aktiv", "Active")), y + rh / 2 - font_h(F_BTN) / 2, C_GREEN, TR("Aktiv", "Active"), 0);
         else if (active && snap.state == AURA_LOADING)
@@ -684,10 +705,12 @@ static void draw_tab_model(int x, int y, int w)
     if (snap.state == AURA_READY) {
         snprintf(b, sizeof b, TR("Geladen: %s · Kontext %d · %d Threads", "Loaded: %s · context %d · %d threads"), snap.model_desc, snap.ctx_size, snap.threads);
         text(F_SMALL, x, y, C_GRAY, b, w);
+        y += lh(F_SMALL);
     }
+    return y;
 }
 
-static void draw_tab_download(int x, int y, int w)
+static int draw_tab_download(int x, int y, int w)
 {
     char b[240], m1[32], m2[32];
     unsigned long fr = models_dir_free();
@@ -699,15 +722,18 @@ static void draw_tab_download(int x, int y, int w)
     y += para(F_SMALL, x, y, w, host_ok ? C_GRAY : C_RED, b) + 8;
     for (int i = 0; i < nmodels; i++) {
         aura_model *m = &models[i];
-        int rh = lh(F_HEAD) + lh(F_SMALL) * 2 + 24;
-        if (y > clip_y1) break;
+        char d[320];
+        snprintf(d, sizeof d, "%s %s: %s", lang_ui == 2 ? m->desc_en : m->desc_de, TR("Lizenz", "License"), m->license);
+        int tw2 = w - 210;
+        int dl = para_n(F_SMALL, -10000, -10000, tw2, C_GRAY, d, 3) / lh(F_SMALL);   /* lines only */
+        int rh = lh(F_HEAD) + lh(F_SMALL) * (1 + dl) + 24;
         rrect(x, y, w, rh, 12, C_WHITE, C_WHITE, 255);
-        text(F_HEAD, x + 16, y + 8, C_TEXT, m->name, w - 220);
+        text(F_HEAD, x + 16, y + 8, C_TEXT, m->name, tw2);
         fmt_mb(m1, sizeof m1, m->bytes);
         int need = model_ram_need(m->bytes);
-        snprintf(b, sizeof b, "%s %s · %s · RAM ~%d MB · %s", m->params, m->quant, m1, need, m->license);
-        text(F_SMALL, x + 16, y + 10 + lh(F_HEAD), (unsigned long)need * 1024UL * 1024UL > ram_total() ? C_RED : C_GRAY, b, w - 220);
-        text(F_SMALL, x + 16, y + 12 + lh(F_HEAD) + lh(F_SMALL), C_GRAY, lang_ui == 2 ? m->desc_en : m->desc_de, w - 220);
+        snprintf(b, sizeof b, "%s %s · %s · RAM ~%d MB", m->params, m->quant, m1, need);
+        text(F_SMALL, x + 16, y + 10 + lh(F_HEAD), (unsigned long)need * 1024UL * 1024UL > ram_total() ? C_RED : C_GRAY, b, tw2);
+        para_n(F_SMALL, x + 16, y + 12 + lh(F_HEAD) + lh(F_SMALL), tw2, C_GRAY, d, 3);
         int bx = x + w - 16;
         if (!strcmp(m->state, "loading")) {
             int pw = 150, py = y + rh / 2 - 4;
@@ -729,16 +755,19 @@ static void draw_tab_download(int x, int y, int w)
         }
         y += rh + 8;
     }
+    return y;
 }
 
-static void draw_tab_rows(int x, int y, int w, const int *ids, int n)
+static int draw_tab_rows(int x, int y, int w, const int *ids, int n)
 {
     for (int i = 0; i < n; i++) y += setting_row(x, y, w, ids[i]);
     if (need_reload) {
         y += 4;
         y += para(F_SMALL, x, y, w, C_GRAY, TR("Diese Einstellungen gelten nach dem Neuladen des Modells.", "These settings apply once the model is reloaded.")) + 6;
         button(x, y, TR("Übernehmen und neu laden", "Apply and reload"), 1, A_RELOAD, 0);
+        y += lh(F_BTN) + 10;
     }
+    return y;
 }
 
 static void draw_field(int x, int y, int w, int fld, const char *label, const char *val, int lines)
@@ -755,7 +784,7 @@ static void draw_field(int x, int y, int w, int fld, const char *label, const ch
     hit(x, y, w, h, A_FIELD, fld);
 }
 
-static void draw_tab_persona(int x, int y, int w)
+static int draw_tab_persona(int x, int y, int w)
 {
     draw_field(x, y, w, FLD_NAME, TR("Name des Assistenten", "The assistant's name"), prefs.p.name, 1);
     y += lh(F_BODY) * 2 + 28;
@@ -765,10 +794,12 @@ static void draw_tab_persona(int x, int y, int w)
     y += lh(F_BODY) * 8 + 30;
     button(x, y, TR("Standard wiederherstellen", "Restore the default"), 0, A_DEFAULTS, 0);
     y += lh(F_BTN) + 18;
-    para(F_SMALL, x, y, w, C_GRAY, TR("Feld anklicken und tippen; Return beendet die Eingabe. Änderungen gelten ab dem nächsten neuen Chat.",
-                                      "Click a field and type; Return ends the input. Changes apply from the next new chat."));
+    y += para(F_SMALL, x, y, w, C_GRAY, TR("Feld anklicken und tippen; Return beendet die Eingabe. Änderungen gelten ab dem nächsten neuen Chat.",
+                                           "Click a field and type; Return ends the input. Changes apply from the next new chat."));
+    return y;
 }
 
+static int set_scroll, set_max;
 static void draw_settings(void)
 {
     int top = HEAD_H, bottom = WIN_H;
@@ -784,7 +815,10 @@ static void draw_settings(void)
         y += h + 4;
     }
     int x = TAB_W + 20, w = WIN_W - TAB_W - 40;
-    y = top + 16;
+    int sx0 = clip_x0, sy0 = clip_y0;
+    if (clip_x0 < TAB_W) clip_x0 = TAB_W;
+    if (clip_y0 < top) clip_y0 = top;
+    y = top + 16 - set_scroll;
     if (banner[0]) {
         int bh = para(F_SMALL, x + 12, y + 8, w - 24 - (banner_act ? 150 : 0), C_TEXT, banner) + 16;
         if (bh < lh(F_BTN) + 18) bh = lh(F_BTN) + 18;
@@ -797,13 +831,16 @@ static void draw_settings(void)
     y += lh(F_HEAD) + 10;
     static const int answers[] = { S_TEMP, S_MAXTOK, S_TOPK, S_TOPP, S_MINP, S_REP, S_REPN, S_SEED };
     static const int perf[] = { S_THREADS, S_CTX, S_BATCH, S_KV, S_POLL, S_FA };
+    int end = y;
     switch (tab) {
-    case T_MODEL: draw_tab_model(x, y, w); break;
-    case T_DOWNLOAD: draw_tab_download(x, y, w); break;
-    case T_ANSWERS: draw_tab_rows(x, y, w, answers, 8); break;
-    case T_PERF: draw_tab_rows(x, y, w, perf, 6); break;
-    case T_PERSONA: draw_tab_persona(x, y, w); break;
+    case T_MODEL: end = draw_tab_model(x, y, w); break;
+    case T_DOWNLOAD: end = draw_tab_download(x, y, w); break;
+    case T_ANSWERS: end = draw_tab_rows(x, y, w, answers, 8); break;
+    case T_PERF: end = draw_tab_rows(x, y, w, perf, 6); break;
+    case T_PERSONA: end = draw_tab_persona(x, y, w); break;
     }
+    set_max = end + set_scroll + 16 > bottom ? end + set_scroll + 16 - bottom : 0;
+    clip_x0 = sx0; clip_y0 = sy0;
 }
 
 /* ------------------------------------------------------------------ the window */
@@ -811,9 +848,12 @@ static void redraw_clip(int x0, int y0, int x1, int y1)
 {
     nhits = 0; ntexts = 0;
     clip_x0 = x0; clip_y0 = y0; clip_x1 = x1; clip_y1 = y1;
-    draw_header();
-    if (view_settings) draw_settings();
-    else { draw_chat(); draw_input(); }
+    if (y0 < HEAD_H) draw_header();
+    if (view_settings) { if (y1 > HEAD_H) draw_settings(); }
+    else {
+        if (y1 > HEAD_H && y0 < WIN_H - INPUT_H) draw_chat();
+        if (y1 > WIN_H - INPUT_H) draw_input();
+    }
     WritePixelArray(cv, x0, y0, WIN_W * 4, rp, win->BorderLeft + x0, win->BorderTop + y0, x1 - x0, y1 - y0, RECTFMT_ARGB);
     flush_text();
 }
@@ -857,6 +897,7 @@ static void start_download(int i, int force)
     unsigned long need, fr;
     char msg[120], a[32], b[32];
     banner[0] = 0; banner_act = 0;
+    set_scroll = 0;                                  /* the banner is at the top */
     if (!force && aura_mem_needed(m->bytes, prefs.p.ctx) > ram_total()) {
         fmt_mb(a, sizeof a, aura_mem_needed(m->bytes, prefs.p.ctx)); fmt_mb(b, sizeof b, ram_total());
         snprintf(banner, sizeof banner, TR("%s braucht etwa %s RAM, dieses System hat %s. Es wird wahrscheinlich nicht laufen.",
@@ -917,12 +958,15 @@ static int app_main(int argc, char **argv)
     DiskfontBase = OpenLibrary((STRPTR)"diskfont.library", 0);
     CyberGfxBase = OpenLibrary((STRPTR)"cybergraphics.library", 0);
     if (!IntuitionBase || !GfxBase || !CyberGfxBase) { printf("Aura needs intuition, graphics and cybergraphics.\n"); return 20; }
-    const char *ask_q = NULL;
+    const char *ask_q = NULL, *get_id = NULL;
     int quit_after = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcasecmp(argv[i], "SETTINGS")) view_settings = 1;
         else if (!strcasecmp(argv[i], "ASK") && i + 1 < argc) ask_q = argv[++i];
         else if (!strcasecmp(argv[i], "QUIT")) quit_after = 1;
+        else if (!strcasecmp(argv[i], "TAB") && i + 1 < argc) { view_settings = 1; tab = atoi(argv[++i]) % T_N; }
+        else if (!strcasecmp(argv[i], "GET") && i + 1 < argc) get_id = argv[++i];
+        else if (!strcasecmp(argv[i], "SCROLL") && i + 1 < argc) set_scroll = atoi(argv[++i]);
     }
     prefs_load(&prefs);
     apply_lang();
@@ -935,9 +979,13 @@ static int app_main(int argc, char **argv)
         if (!prefs.p.model[0] && nlocal) snprintf(prefs.p.model, sizeof prefs.p.model, "%s/%s", AURA_MODELS_DIR, local_files[0]);
     }
 
-    cv = (ULONG *)AllocVec(WIN_W * WIN_H * 4, MEMF_ANY);
-    if (!cv) return 20;
     struct Screen *scr = LockPubScreen(NULL);
+    if (scr) {
+        if (WIN_W > scr->Width - 24) WIN_W = scr->Width - 24;
+        if (WIN_H > scr->Height - scr->BarHeight - 48) WIN_H = scr->Height - scr->BarHeight - 48;
+        if (WIN_W < 560) WIN_W = 560;
+        if (WIN_H < 380) WIN_H = 380;
+    }
     int left = scr ? (scr->Width - WIN_W) / 2 : 40, top = scr ? (scr->Height - WIN_H) / 2 - 20 : 30;
     if (left < 0) left = 0;
     if (top < 0) top = 0;
@@ -947,6 +995,8 @@ static int app_main(int argc, char **argv)
                          WA_SimpleRefresh, TRUE, TAG_DONE);
     if (scr) UnlockPubScreen(NULL, scr);
     if (!win) return 20;
+    cv = (ULONG *)AllocVec(WIN_W * WIN_H * 4, MEMF_ANY);
+    if (!cv) { CloseWindow(win); return 20; }
     rp = win->RPort;
     open_fonts();
 
@@ -955,9 +1005,10 @@ static int app_main(int argc, char **argv)
     aura_init(on_engine, NULL);
     if (prefs.p.model[0] && (prefs.autoload || ask_q)) load_model();
     aura_snapshot(&snap);
+    if (get_id) for (int i = 0; i < nmodels; i++) if (!strcmp(models[i].id, get_id)) start_download(i, 0);
     redraw();
 
-    int done = 0, ticks = 0, asked = 0, last_state = -1;
+    int done = 0, ticks = 0, asked = 0, last_state = -1, text_dirty = 0, last_text_tick = 0;
     ULONG wsig = 1UL << win->UserPort->mp_SigBit, esig = sig_engine >= 0 ? 1UL << sig_engine : 0;
     while (!done) {
         ULONG got = Wait(wsig | esig | SIGBREAKF_CTRL_C);
@@ -988,8 +1039,11 @@ static int app_main(int argc, char **argv)
                 to_latin1(input, sizeof input, ask_q);
                 ask();
             }
+            /* a new state: everything; only more text: the chat, a few times a second (the ggml
+             * threads need the cores more than the window does) */
+            if (snap.state != last_state || view_settings) dirty = 1;
+            else text_dirty = 1;
             last_state = snap.state;
-            dirty = 1;
         }
         struct IntuiMessage *m;
         while ((m = (struct IntuiMessage *)GetMsg(win->UserPort))) {
@@ -1002,7 +1056,8 @@ static int app_main(int argc, char **argv)
             case IDCMP_REFRESHWINDOW: BeginRefresh(win); EndRefresh(win, TRUE); dirty = 1; break;
             case IDCMP_INTUITICKS:
                 ticks++;
-                if ((snap.state == AURA_THINKING || snap.state == AURA_LOADING || (snap.state == AURA_ANSWERING && !answer_buf[0])) && ticks % 3 == 0) { busy_dots++; dirty = dirty ? dirty : 2; }
+                if ((snap.state == AURA_THINKING || snap.state == AURA_LOADING || (snap.state == AURA_ANSWERING && !answer_buf[0])) && ticks % 10 == 0) { busy_dots++; dirty = dirty ? dirty : 2; }
+                if (text_dirty && ticks - last_text_tick >= 4) { text_dirty = 0; last_text_tick = ticks; dirty = dirty == 1 ? 1 : 3; }
                 if (ticks % 5 == 0 && models_any_loading()) {
                     int fin = 0;
                     for (int i = 0; i < nmodels; i++) if (!strcmp(models[i].state, "loading")) fin |= models_poll(i);
@@ -1011,6 +1066,17 @@ static int app_main(int argc, char **argv)
                 }
                 break;
             case IDCMP_RAWKEY:
+                if (view_settings) {
+                    if (code == RAWKEY_NM_WHEEL_UP || code == RAWKEY_UP) set_scroll -= 48;
+                    else if (code == RAWKEY_NM_WHEEL_DOWN || code == RAWKEY_DOWN) set_scroll += 48;
+                    else if (code == RAWKEY_PAGEUP) set_scroll -= 300;
+                    else if (code == RAWKEY_PAGEDOWN) set_scroll += 300;
+                    else break;
+                    if (set_scroll > set_max) set_scroll = set_max;
+                    if (set_scroll < 0) set_scroll = 0;
+                    dirty = 1;
+                    break;
+                }
                 if (code == RAWKEY_NM_WHEEL_UP || code == RAWKEY_UP) { scroll_px += code == RAWKEY_UP ? 40 : 60; dirty = 1; }
                 else if (code == RAWKEY_NM_WHEEL_DOWN || code == RAWKEY_DOWN) { scroll_px -= code == RAWKEY_DOWN ? 40 : 60; dirty = 1; }
                 else if (code == RAWKEY_PAGEUP) { scroll_px += 300; dirty = 1; }
@@ -1052,7 +1118,7 @@ static int app_main(int argc, char **argv)
                     case A_SETTINGS: view_settings = 1; banner[0] = 0; banner_act = 0; models_load(); break;
                     case A_BACK: view_settings = 0; break;
                     case A_GOTODL: view_settings = 1; tab = T_DOWNLOAD; models_load(); break;
-                    case A_TAB: tab = arg; banner[0] = 0; banner_act = 0; if (tab <= T_DOWNLOAD) models_load(); break;
+                    case A_TAB: tab = arg; set_scroll = 0; banner[0] = 0; banner_act = 0; if (tab <= T_DOWNLOAD) models_load(); break;
                     case A_DEC: case A_INC: case A_CYCLE:
                         setting_step(arg, act == A_DEC ? -1 : 1);
                         if (arg == S_LANG) apply_lang();
@@ -1087,7 +1153,14 @@ static int app_main(int argc, char **argv)
                 break;
             }
         }
-        if (dirty && !done) redraw();
+        if (!done) {
+            if (dirty == 1) { redraw(); text_dirty = 0; }
+            else if (dirty == 2) {                       /* the animation: the avatar (and the loading text) */
+                redraw_clip(0, 0, WIN_W, HEAD_H);
+                if (!view_settings && nmsg && (snap.state == AURA_THINKING || snap.state == AURA_ANSWERING)) redraw_clip(0, HEAD_H, WIN_W, WIN_H - INPUT_H);
+            }
+            else if (dirty == 3) redraw_clip(0, HEAD_H, WIN_W, WIN_H - INPUT_H);
+        }
     }
     aura_shutdown();
     if (sig_engine >= 0) FreeSignal(sig_engine);

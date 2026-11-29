@@ -49,6 +49,16 @@ MODS="Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource
   Devs/input.device Devs/keyboard.device Devs/gameport.device Libs/intuition.library Devs/console.device L/con-handler
   Libs/cybergraphics.library Devs/Drivers/ec64gfx.hidd"
 for m in $MODS; do set -- "$@" "$A/$m"; done
+# AURA_HOST=1: the host's control service (door service 11) as on the Raspberry Pi image: netctl and
+# Aura's host script, the catalog of this tree, downloads into this system's SYS:Aura/Models
+# (QRX_AURA_MIRROR=URL takes the files from a mirror)
+if [ "${AURA_HOST:-0}" = 1 ]; then
+  mkdir -p $W/host/aura
+  cp "$QRX_REPO/tools/armithlon/pi/image/rootfs/qrx/netctl" $W/host/netctl
+  cp "$LLAMA_TOOLS/host/aura-models" $W/host/aura/models
+  chmod +x $W/host/netctl $W/host/aura/models
+  export QRX_NETCTL=$W/host/netctl QRX_AURA_CATALOG=$LLAMA_TOOLS/aura/models.tsv QRX_AURA_MODELS=$SYS/Aura/Models
+fi
 CAP=(); [ "${QRX_GUI:-0}" = 1 ] && CAP=(--capture "$OUT.ppm")
 # PROFILE=file: the engine's profile (tools/armithlon/ec64prof.py FILE LOG --program aura-llm);
 # the log goes to $PROFILE.log, and aura-llm prints its load base (QRX_PROFILE_ANCHOR)
