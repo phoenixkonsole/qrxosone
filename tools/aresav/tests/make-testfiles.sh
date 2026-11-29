@@ -12,5 +12,12 @@ cp "$D/eicar.com" "$T/eicar.com"
 cp "$T/eicar.zip" "$D/sub/eicar.zip"
 tar czf "$D/sub/deeper/eicar.tgz" -C "$T" eicar.com
 rm -rf "$T"
-i=0; while [ $i -lt 40 ]; do head -c $((4096 + i * 997)) /dev/urandom > "$D/sub/clean$i.bin"; i=$((i + 1)); done
+# COUNT (default 40) clean files of 4 to 40 KB; BIG=1 adds copies of the system's programs and libraries
+# (real executables: what a scan meets most)
+i=0; while [ $i -lt ${COUNT:-40} ]; do head -c $((4096 + (i % 40) * 997)) /dev/urandom > "$D/sub/clean$i.bin"; i=$((i + 1)); done
+if [ "${BIG:-0}" = 1 ] && [ -n "${AROS_TREE:-}" ]; then mkdir -p "$D/progs"; cp "$AROS_TREE"/C/* "$AROS_TREE"/Libs/*.library "$D/progs/" 2>/dev/null || true; fi
 printf 'Hello from QRX OS One 64\n' > "$D/readme.txt"
+# found only by their hashes (ares-test.hdb, .hsb): MD5, SHA-1, SHA-256 (the hash door, service 15)
+printf 'ARES AV hash test: md5\n' > "$D/hash-md5.txt"
+printf 'ARES AV hash test: sha1\n' > "$D/hash-sha1.txt"
+i=0; while [ $i -lt 2000 ]; do printf 'ARES AV hash test: sha256 %05d\n' $i; i=$((i + 1)); done > "$D/sub/hash-sha256.txt"

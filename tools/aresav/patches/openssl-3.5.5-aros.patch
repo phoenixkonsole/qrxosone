@@ -1,4 +1,23 @@
-diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' openssl-3.5.5.orig/crypto/o_str.c openssl-3.5.5/crypto/o_str.c
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' openssl-3.5.5.orig/crypto/md5/md5_dgst.c openssl-3.5.5/crypto/md5/md5_dgst.c
+--- a/crypto/md5/md5_dgst.c
++++ b/crypto/md5/md5_dgst.c
+@@ -11,6 +11,7 @@
+  * MD5 low level APIs are deprecated for public use, but still ok for
+  * internal use.
+  */
++#include "crypto/qrx_hashdoor.h"
+ #include "internal/deprecated.h"
+ 
+ #include <stdio.h>
+@@ -42,6 +43,7 @@
+ #endif
+ void md5_block_data_order(MD5_CTX *c, const void *data_, size_t num)
+ {
++    QRX_HASH_DOOR(1, c, data_, num); /* QRX OS One 64: on the host, see qrx_hashdoor.h */
+     const unsigned char *data = data_;
+     register unsigned MD32_REG_T A, B, C, D, l;
+ #ifndef MD32_XARRAY
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' openssl-3.5.5.orig/crypto/o_str.c openssl-3.5.5/crypto/o_str.c
 --- a/crypto/o_str.c
 +++ b/crypto/o_str.c
 @@ -363,7 +363,8 @@
@@ -11,3 +30,146 @@ diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.r
      char *err;
  
      /*
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' openssl-3.5.5.orig/crypto/sha/sha256.c openssl-3.5.5/crypto/sha/sha256.c
+--- a/crypto/sha/sha256.c
++++ b/crypto/sha/sha256.c
+@@ -11,6 +11,7 @@
+  * SHA256 low level APIs are deprecated for public use, but still ok for
+  * internal use.
+  */
++#include "crypto/qrx_hashdoor.h"
+ #include "internal/deprecated.h"
+ 
+ #include <openssl/opensslconf.h>
+@@ -216,6 +217,7 @@
+ static void sha256_block_data_order(SHA256_CTX *ctx, const void *in,
+     size_t num)
+ {
++    QRX_HASH_DOOR(3, ctx, in, num); /* QRX OS One 64: on the host, see qrx_hashdoor.h */
+     unsigned MD32_REG_T a, b, c, d, e, f, g, h, s0, s1, T1, T2;
+     SHA_LONG X[16], l;
+     int i;
+@@ -304,6 +306,7 @@
+     size_t num)
+ #endif
+ {
++    QRX_HASH_DOOR(3, ctx, in, num); /* QRX OS One 64: on the host, see qrx_hashdoor.h */
+     unsigned MD32_REG_T a, b, c, d, e, f, g, h, s0, s1, T1;
+     SHA_LONG X[16];
+     int i;
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' openssl-3.5.5.orig/crypto/sha/sha512.c openssl-3.5.5/crypto/sha/sha512.c
+--- a/crypto/sha/sha512.c
++++ b/crypto/sha/sha512.c
+@@ -11,6 +11,7 @@
+  * SHA512 low level APIs are deprecated for public use, but still ok for
+  * internal use.
+  */
++#include "crypto/qrx_hashdoor.h"
+ #include "internal/deprecated.h"
+ 
+ #include <stdio.h>
+@@ -583,6 +584,7 @@
+ static void sha512_block_data_order(SHA512_CTX *ctx, const void *in,
+     size_t num)
+ {
++    QRX_HASH_DOOR(4, ctx, in, num); /* QRX OS One 64: on the host, see qrx_hashdoor.h */
+     const SHA_LONG64 *W = in;
+     SHA_LONG64 A, E, T;
+     SHA_LONG64 X[9 + 80], *F;
+@@ -645,6 +647,7 @@
+ static void sha512_block_data_order(SHA512_CTX *ctx, const void *in,
+     size_t num)
+ {
++    QRX_HASH_DOOR(4, ctx, in, num); /* QRX OS One 64: on the host, see qrx_hashdoor.h */
+     const SHA_LONG64 *W = in;
+     SHA_LONG64 a, b, c, d, e, f, g, h, s0, s1, T1, T2;
+     SHA_LONG64 X[16];
+@@ -737,6 +740,7 @@
+     size_t num)
+ #endif
+ {
++    QRX_HASH_DOOR(4, ctx, in, num); /* QRX OS One 64: on the host, see qrx_hashdoor.h */
+     const SHA_LONG64 *W = in;
+     SHA_LONG64 a, b, c, d, e, f, g, h, s0, s1, T1;
+     SHA_LONG64 X[16];
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' openssl-3.5.5.orig/crypto/sha/sha_local.h openssl-3.5.5/crypto/sha/sha_local.h
+--- a/crypto/sha/sha_local.h
++++ b/crypto/sha/sha_local.h
+@@ -7,6 +7,7 @@
+  * https://www.openssl.org/source/license.html
+  */
+ 
++#include "crypto/qrx_hashdoor.h"
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -141,6 +142,7 @@
+ #if !defined(SHA1_ASM)
+ static void HASH_BLOCK_DATA_ORDER(SHA_CTX *c, const void *p, size_t num)
+ {
++    QRX_HASH_DOOR(2, c, p, num); /* QRX OS One 64: on the host, see qrx_hashdoor.h */
+     const unsigned char *data = p;
+     register unsigned MD32_REG_T A, B, C, D, E, T, l;
+ #ifndef MD32_XARRAY
+@@ -379,6 +381,7 @@
+ #if !defined(SHA1_ASM)
+ static void HASH_BLOCK_DATA_ORDER(SHA_CTX *c, const void *p, size_t num)
+ {
++    QRX_HASH_DOOR(2, c, p, num); /* QRX OS One 64: on the host, see qrx_hashdoor.h */
+     const unsigned char *data = p;
+     register unsigned MD32_REG_T A, B, C, D, E, T, l;
+     int i;
+--- /dev/null
++++ b/include/crypto/qrx_hashdoor.h
+@@ -0,0 +1,51 @@
++/*
++ * QRX OS One 64 (m68k64 AROS on the 68100EC64): the block functions of MD5, SHA-1, SHA-256 and SHA-512
++ * on the host, through service 15 of the board (the ARMithlon engine's qrx_hash_door.c). The state stays
++ * at the start of the context in guest RAM; the host runs the compression function over the blocks and
++ * writes it back. Without the service (an older engine, QRX_HASH_DOOR_OFF=1 on the host, or
++ * OPENSSL_QRX_HASH_DOOR=0 here) the C code below runs as before. Used by ARES AV (tools/aresav).
++ */
++#ifndef OSSL_CRYPTO_QRX_HASHDOOR_H
++# define OSSL_CRYPTO_QRX_HASHDOOR_H
++# if defined(__AROS__) && defined(__m68k64__)
++#  include <stdint.h>
++#  include <stdlib.h>
++#  define QRX_BOARD_ADDR 0xFFFFFFFF00000000UL
++#  define QRX_BOARD_MAGIC 0x5152584543363442UL
++#  define QRX_FEATURE_HASH 32u
++static int qrx_hash_door_state = -1;
++static __attribute__((unused)) int qrx_hash_door(unsigned alg, void *state, const void *data, size_t num)
++{
++    if (qrx_hash_door_state < 0) {
++        const char *e = getenv("OPENSSL_QRX_HASH_DOOR");
++        qrx_hash_door_state = (!e || atoi(e) != 0) && *(volatile uint64_t *)QRX_BOARD_ADDR == QRX_BOARD_MAGIC
++            && (*(volatile uint32_t *)(QRX_BOARD_ADDR + 0x408) & QRX_FEATURE_HASH);
++    }
++    if (!qrx_hash_door_state || !num)
++        return 0;
++    while (num) {
++        uint32_t q[16] __attribute__((aligned(16))) = { 0 };
++        size_t n = num > 0x100000 ? 0x100000 : num;
++        q[0] = 15; q[3] = 2; q[4] = alg;
++        q[5] = (uint32_t)((uintptr_t)state >> 32); q[6] = (uint32_t)(uintptr_t)state;
++        q[7] = (uint32_t)((uintptr_t)data >> 32); q[8] = (uint32_t)(uintptr_t)data;
++        q[9] = (uint32_t)n; q[12] = 1;
++        __asm__ volatile("" ::: "memory");
++        *(volatile uint64_t *)(QRX_BOARD_ADDR + 0x400) = (uint64_t)(uintptr_t)q;
++        __asm__ volatile("" ::: "memory");
++        if (q[12] != 0) {
++            /* refused: only the first piece can be (the same checks for every piece); from now on
++             * the guest computes everything itself */
++            qrx_hash_door_state = 0;
++            return 0;
++        }
++        num -= n;
++        data = (const unsigned char *)data + n * (alg == 4 ? 128 : 64);
++    }
++    return 1;
++}
++#  define QRX_HASH_DOOR(alg, st, in, num) do { if (qrx_hash_door((alg), (st), (in), (num))) return; } while (0)
++# else
++#  define QRX_HASH_DOOR(alg, st, in, num) do { } while (0)
++# endif
++#endif

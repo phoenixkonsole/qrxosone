@@ -245,6 +245,34 @@ static void text_path(int f, int x, int y, ULONG c, const char *path, int max)
     }
     text(f, x, y, c, b, max);
 }
+/* word wrap into width w, at most maxl lines; returns the height used */
+static int text_wrap(int f, int x, int y, int w, ULONG c, const char *utf8, int maxl)
+{
+    char b[600];
+    to_latin1(b, sizeof b, utf8);
+    SetFont(rp, fonts[f]);
+    const char *p = b;
+    int l = 0;
+    while (*p && l < maxl) {
+        int n = 0, last = -1;
+        while (p[n] && p[n] != '\n') {
+            if (p[n] == ' ') last = n;
+            if (TextLength(rp, (STRPTR)p, n + 1) > w) { if (last > 0) n = last; break; }
+            n++;
+        }
+        if (!n) n = 1;
+        if (ntexts < MAX_TEXT) {
+            int k = n < (int)sizeof texts[0].s - 1 ? n : (int)sizeof texts[0].s - 1;
+            memcpy(texts[ntexts].s, p, k); texts[ntexts].s[k] = 0;
+            texts[ntexts].f = f; texts[ntexts].x = x; texts[ntexts].y = y + l * lh(f); texts[ntexts].c = c; texts[ntexts].max = w;
+            ntexts++;
+        }
+        l++;
+        p += n;
+        while (*p == ' ' || *p == '\n') p++;
+    }
+    return l * lh(f);
+}
 static void flush_text(void)
 {
     SetDrMd(rp, JAM1);
@@ -470,10 +498,10 @@ static void draw_home(int x, int y, int w)
     picture(ares_emblem_128, 128, 128, cx - 64, cy - 64);
     int tx = x + 180;
     text(F_BIG, tx, y + 26, col, title, w - 200);
-    text(F_BODY, tx, y + 64, C_DIM, sub, w - 200);
+    text_wrap(F_BODY, tx, y + 52, w - 196, C_DIM, sub, 3);
     int bx = tx;
-    if (ares_eng.state == ARES_ENG_READY) bx += button(bx, y + 104, TR("Schnellprüfung", "Quick scan"), 1, A_QUICK, 0) + 10;
-    button(bx, y + 104, TR("Signaturen aktualisieren", "Update signatures"), 0, A_UPDATE, 0);
+    if (ares_eng.state == ARES_ENG_READY) bx += button(bx, y + 112, TR("Schnellprüfung", "Quick scan"), 1, A_QUICK, 0) + 10;
+    button(bx, y + 112, TR("Aktualisieren", "Update"), 0, A_UPDATE, 0);
     /* three tiles */
     y += h + 14;
     int tw3 = (w - 20) / 3;
@@ -578,7 +606,7 @@ static void draw_scan_job(int x, int y, int w)
     for (int i = 0; i < s->nfinds; i++) if (!s->finds[i].quarantined) open++;
     if (open > 1) button(x + w - button_w(TR("Alle in Quarantäne", "Quarantine all")), y - 6, TR("Alle in Quarantäne", "Quarantine all"), 1, A_QUAR_ALL, 0);
     y += 30;
-    int rows = (bottom - y) / 48;
+    int rows = (bottom - y - 14) / 48;
     if (scroll_finds > s->nfinds - rows) scroll_finds = s->nfinds - rows;
     if (scroll_finds < 0) scroll_finds = 0;
     for (int i = scroll_finds; i < s->nfinds && i < scroll_finds + rows; i++, y += 48) {
@@ -590,14 +618,21 @@ static void draw_scan_job(int x, int y, int w)
         if (f->quarantined) text(F_SMALL, x + w - 130, y + 14, C_OK, TR("in Quarantäne", "quarantined"), 120);
         else button(x + w - 12 - button_w(TR("Quarantäne", "Quarantine")), y + 6, TR("Quarantäne", "Quarantine"), 0, A_QUAR_FIND, i);
     }
-    if (s->nfinds > rows) hit(x, y - rows * 48, w, rows * 48, A_SCROLL, 0);
+    if (s->nfinds > rows) {
+        int more = s->nfinds - scroll_finds - rows;
+        char m[80];
+        if (more > 0) snprintf(m, sizeof m, TR("... %d weitere (Klick oder Pfeiltasten)", "... %d more (click or cursor keys)"), more);
+        else snprintf(m, sizeof m, "%s", TR("Ende der Liste (Pfeil hoch)", "End of the list (cursor up)"));
+        text(F_SMALL, x + 4, y - 2, C_DIM, m, w);
+        hit(x, y - rows * 48, w, rows * 48, A_SCROLL, 0);
+    }
 }
 
 static void draw_quar(int x, int y, int w)
 {
     text(F_HEAD, x, y, C_TEXT, TR("Quarantäne", "Quarantine"), 0);
-    text(F_SMALL, x, y + 24, C_DIM, TR("Verschoben und unbrauchbar gemacht: Diese Dateien laufen nicht und werden nicht erneut gemeldet.",
-                                       "Moved and scrambled: these files cannot run and are not reported again."), w);
+    text_wrap(F_SMALL, x, y + 22, w, C_DIM, TR("Verschoben und unbrauchbar gemacht: Diese Dateien laufen nicht und werden nicht erneut gemeldet.",
+                                       "Moved and scrambled: these files cannot run and are not reported again."), 2);
     y += 50;
     if (!nquar) {
         card(x, y, w, 80);
@@ -652,10 +687,10 @@ static void draw_update(int x, int y, int w)
     if (upd_running) { progress_bar(x, y, w, 8, 0, 0); y += 18; }
     if (upd_status[0]) { text(F_BODY, x, y, upd_running ? C_TEXT : strstr(upd_status, "!") ? C_WARN : C_OK, upd_status, w); y += 26; }
     if (need_reload && !upd_running) { button(x, y, TR("Engine neu laden", "Reload engine"), 1, A_RELOAD, 0); y += 44; }
-    text(F_SMALL, x, y, C_DIM, TR("Die Signaturen lädt der Host von database.clamav.net (signiert, die Engine prüft die Signatur).",
-                                  "The host downloads the signatures from database.clamav.net (signed, the engine checks them)."), w);
-    text(F_SMALL, x, y + 16, C_DIM, TR("Ohne Netz: main.cvd, daily.cvd und bytecode.cvd nach SYS:ARES/Signatures kopieren.",
-                                       "Offline: copy main.cvd, daily.cvd and bytecode.cvd into SYS:ARES/Signatures."), w);
+    y += text_wrap(F_SMALL, x, y, w, C_DIM, TR("Die Signaturen lädt der Host von database.clamav.net (signiert, die Engine prüft die Signatur).",
+                                  "The host downloads the signatures from database.clamav.net (signed, the engine checks them)."), 2) + 4;
+    text_wrap(F_SMALL, x, y, w, C_DIM, TR("Ohne Netz: main.cvd, daily.cvd und bytecode.cvd nach SYS:ARES/Signatures kopieren.",
+                                       "Offline: copy main.cvd, daily.cvd and bytecode.cvd into SYS:ARES/Signatures."), 2);
 }
 
 enum { S_ARCH, S_HEUR, S_BYTE, S_PUA, S_AUTOQ, S_BOOT, S_SIZE, S_CORES, S_LANG, S_N };
@@ -664,12 +699,12 @@ static void draw_settings(int x, int y, int w)
     text(F_HEAD, x, y, C_TEXT, TR("Einstellungen", "Settings"), 0);
     y += 34;
     struct { const char *t, *d; } r[S_N] = {
-        { TR("Archive prüfen", "Scan archives"), TR("ZIP, 7z, CAB, TAR, Installer und Dokumente entpacken", "Unpack ZIP, 7z, CAB, TAR, installers and documents") },
-        { TR("Heuristik", "Heuristics"), TR("Defekte Programme, Phishing, verschlüsselte Archive", "Broken executables, phishing, encrypted archives") },
+        { TR("Archive prüfen", "Scan archives"), TR("ZIP, 7z, CAB, TAR, Installer, Dokumente", "ZIP, 7z, CAB, TAR, installers, documents") },
+        { TR("Heuristik", "Heuristics"), TR("Defekte Programme, Phishing", "Broken executables, phishing") },
         { TR("Bytecode-Signaturen", "Bytecode signatures"), TR("Gründlicher, lädt und prüft langsamer", "More thorough, loads and scans slower") },
         { TR("Unerwünschte Programme (PUA)", "Unwanted programs (PUA)"), TR("Auch Adware und Werkzeuge melden", "Also report adware and tools") },
         { TR("Funde sofort in Quarantäne", "Quarantine finds at once"), TR("Ohne Rückfrage verschieben", "Move them without asking") },
-        { TR("Beim Systemstart bereithalten", "Keep ready from boot"), TR("Engine lädt beim Start im Hintergrund (RAM!)", "The engine loads at boot in the background (RAM!)") },
+        { TR("Beim Systemstart bereithalten", "Keep ready from boot"), TR("Engine im Hintergrund laden (RAM)", "Load the engine at boot (RAM)") },
         { TR("Größte Datei", "Largest file"), TR("Größere Dateien werden übersprungen", "Larger files are skipped") },
         { TR("Kerne", "Cores"), TR("Parallele Prüfthreads (Auto: alle)", "Parallel scan threads (Auto: all)") },
         { TR("Sprache", "Language"), "Deutsch / English" },
@@ -908,8 +943,10 @@ static int find_hit(int mx, int my, int *arg)
     return A_NONE;
 }
 
+void qrx_bt_anchor(void);            /* libqrxaroscompat: the load base for tools/armithlon/ec64prof.py */
 int main(int argc, char **argv)
 {
+    if (getenv("QRX_PROFILE_ANCHOR")) printf("QRXBT anchor %lx\n", (unsigned long)(IPTR)&qrx_bt_anchor);
     ares_tls_init();                 /* before any library creates a pthread key (ares_tls.c) */
     int daemon = argc >= 2 && !strcasecmp(argv[1], "DAEMON");
     if (argc >= 2 && !daemon) return ares_cli_main(argc, argv);

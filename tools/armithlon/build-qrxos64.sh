@@ -80,6 +80,8 @@ fi
 if [ -n "${QRX_ARES:-}" ] && [ -x "$QRX_ARES/ARESAV" ]; then
     mkdir -p "$T/ARES"
     cp -R "$QRX_ARES/." "$T/ARES/"
+    # the old name C:ARESAntivirus (QRX Web's download check, QRX:C/ARESAntivirus) hands on to ARES AV
+    [ -f "$T/ARES/C/ARESAntivirus" ] && mv "$T/ARES/C/ARESAntivirus" "$T/C/" && rmdir "$T/ARES/C" 2>/dev/null
 fi
 # The App Store (m68k64 build: shows only apps for QRX OS One 64), with QRX_CC64 = the m68k64 clang (cc64)
 if [ -n "${QRX_CC64:-}" ]; then

@@ -6,7 +6,7 @@
 #   run-guest.sh SECONDS "COMMAND" [cores] [ram MB]
 # e.g. run-guest.sh 600 "SYS:ARES/ARESAV SCAN SYS:Test"
 # QRX_GUI=1: with the screen; the framebuffer at the end goes to $OUT.ppm (OUT, default /tmp/ares-gui).
-# QRX_EC64_SMP_SPREAD=1 (environment of the engine): AROS spreads the scanner threads over the cores.
+# PROFILE=file: see below. QRX_EC64_SMP_SPREAD=1 (environment of the engine): AROS spreads the scanner threads over the cores.
 set -u
 . "$(dirname "$0")/../env.sh"
 SECS=$1; CMD=$2; CORES=${3:-2}; RAM=${4:-2048}
@@ -26,7 +26,7 @@ done
 cp -r "$ARES_OUT"/. $SYS/ARES/
 if [ -n "${SIGS:-}" ]; then cp "$SIGS"/*.c[vl]d $SYS/ARES/Signatures/
 else cp "$ARES_TOOLS"/tests/ares-test.* $SYS/ARES/Signatures/; fi
-"$ARES_TOOLS"/tests/make-testfiles.sh $SYS/Test
+AROS_TREE=$A "$ARES_TOOLS"/tests/make-testfiles.sh $SYS/Test
 [ -n "${EXTRA_C:-}" ] && cp "$EXTRA_C"/* $SYS/C/
 cat > $SYS/S/Startup-Sequence <<SEQ
 SetClock LOAD
@@ -57,6 +57,9 @@ MODS="Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource
   Libs/cybergraphics.library Devs/Drivers/ec64gfx.hidd"
 for m in $MODS; do [ -f "$A/$m" ] && set -- "$@" "$A/$m"; done
 CAP=(); [ "${QRX_GUI:-0}" = 1 ] && CAP=(--capture "$OUT.ppm")
+# PROFILE=file: the engine's profile (tools/armithlon/ec64prof.py FILE FILE.log --program ARESAV with
+# debug info: $ARES_WORK/build/ares/ARESAV); set QRX_PROFILE_ANCHOR in COMMAND for the load base
+[ -n "${PROFILE:-}" ] && CAP+=(--profile "$PROFILE") && KEEP=$PROFILE.log
 "$RUN" --cores $CORES --ram $RAM --hostfs $SYS --cmdline econsole-startup --seconds $SECS "${CAP[@]}" "$CORE" "$@" > $W/out.txt 2>&1
 sed -n '/ARES-TEST-START/,/ARES-TEST-END/p' $W/out.txt
 grep -E "Software Failure|Alert|Guru|fault" $W/out.txt | head -5

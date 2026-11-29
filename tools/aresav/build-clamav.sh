@@ -12,7 +12,11 @@ step=${1:-all}
 # (CARGO_HOME: the AROS crates, release profile), openssl-sys against the static OpenSSL above
 export CARGO_HOME=$ARES_WORK/cargo-home RUSTC_BOOTSTRAP=1 RUST_TARGET_PATH=$ARES_RUST_TARGET_DIR
 export RUSTFLAGS="-Zunstable-options"
-export OPENSSL_STATIC=1 OPENSSL_DIR=$ARES_STAGE OPENSSL_NO_VENDOR=1
+# no OPENSSL_STATIC: with it openssl-sys bundles a copy of libcrypto/libssl into libclamav_rust.a
+# (a staticlib takes its static native libraries in), which came before the real one when linking ARESAV
+# (an older copy without the hash door, and several MB more); the program links OpenSSL once itself
+export OPENSSL_DIR=$ARES_STAGE OPENSSL_NO_VENDOR=1
+export OPENSSL_STATIC=0           # "0": link kind dylib, i.e. only named; unset, it picks static when only .a exist
 
 if [ "$step" = all ] || [ "$step" = configure ]; then
   rm -rf "$B"; mkdir -p "$B"

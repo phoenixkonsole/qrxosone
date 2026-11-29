@@ -1,4 +1,85 @@
-diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/cvd.c clamav-1.5.4/libclamav/cvd.c
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' clamav-1.5.4.orig/libclamav/crypto.c clamav-1.5.4/libclamav/crypto.c
+--- a/libclamav/crypto.c
++++ b/libclamav/crypto.c
+@@ -68,6 +68,59 @@
+ #include "str.h"
+ #include "iowrap.h"
+ 
++#if defined(__AROS__) && OPENSSL_VERSION_MAJOR >= 3
++/* QRX OS One 64 (ARES AV): the hashing functions below made a new OpenSSL library context
++ * (OSSL_LIB_CTX_new: providers loaded again) and fetched the digest by name for every call: for every
++ * file and every section libclamav hashes. One shared context and one fetched digest per algorithm
++ * and property query for the whole program instead; callers keep their EVP_MD_free/OSSL_LIB_CTX_free,
++ * which here drop a reference / do nothing. */
++#include <pthread.h>
++static pthread_mutex_t qrx_md_lock = PTHREAD_MUTEX_INITIALIZER;
++static OSSL_LIB_CTX *qrx_shared_ctx;
++static struct { OSSL_LIB_CTX *ctx; char name[16]; char props[8]; EVP_MD *md; } qrx_mds[16];
++static OSSL_LIB_CTX *qrx_ctx_new(void)
++{
++    pthread_mutex_lock(&qrx_md_lock);
++    if (!qrx_shared_ctx) qrx_shared_ctx = OSSL_LIB_CTX_new();
++    pthread_mutex_unlock(&qrx_md_lock);
++    return qrx_shared_ctx;
++}
++static EVP_MD *qrx_md_fetch(OSSL_LIB_CTX *ctx, const char *name, const char *props)
++{
++    EVP_MD *md = NULL;
++    const char *pr = props ? props : "";
++    if (!name || strlen(name) >= sizeof qrx_mds[0].name || strlen(pr) >= sizeof qrx_mds[0].props)
++        return EVP_MD_fetch(ctx, name, props);
++    pthread_mutex_lock(&qrx_md_lock);
++    for (size_t i = 0; i < sizeof qrx_mds / sizeof qrx_mds[0]; i++) {
++        if (qrx_mds[i].md && qrx_mds[i].ctx == ctx && !strcasecmp(qrx_mds[i].name, name) && !strcmp(qrx_mds[i].props, pr)) {
++            md = qrx_mds[i].md;
++            break;
++        }
++        if (!qrx_mds[i].md) {
++            md = EVP_MD_fetch(ctx, name, props);
++            if (md) {
++                qrx_mds[i].ctx = ctx;
++                strcpy(qrx_mds[i].name, name);
++                strcpy(qrx_mds[i].props, pr);
++                qrx_mds[i].md = md;
++            }
++            break;
++        }
++    }
++    if (md) EVP_MD_up_ref(md);          /* the caller's reference; the table keeps its own */
++    pthread_mutex_unlock(&qrx_md_lock);
++    return md ? md : EVP_MD_fetch(ctx, name, props);
++}
++#define OSSL_LIB_CTX_new() qrx_ctx_new()
++#define OSSL_LIB_CTX_free(c) ((void)(c))
++#define EVP_MD_fetch(c, n, p) qrx_md_fetch((c), (n), (p))
++/* digest updates in large pieces: the block-size steps exist for Windows' exception handling */
++#define QRX_HASH_STEP(md) ((size_t)1 << 20)
++#else
++#define QRX_HASH_STEP(md) ((size_t)EVP_MD_block_size(md))
++#endif
++
+ #if defined(_WIN32)
+ char *strptime(const char *buf, const char *fmt, struct tm *tm);
+ #endif
+@@ -282,7 +335,7 @@
+     cur = 0;
+     while (cur < data_len) {
+         size_t todo = MIN(
+-            (size_t)EVP_MD_block_size(md),
++            QRX_HASH_STEP(md),
+             data_len - cur);
+ 
+         EXCEPTION_PREAMBLE
+@@ -872,7 +925,7 @@
+ 
+     cur = 0;
+     while (cur < len) {
+-        size_t todo = MIN((unsigned long)EVP_MD_block_size(md), (unsigned long)(len - cur));
++        size_t todo = MIN((unsigned long)QRX_HASH_STEP(md), (unsigned long)(len - cur));
+ 
+         EXCEPTION_PREAMBLE
+         if (!EVP_DigestUpdate(ctx, (void *)(((unsigned char *)buf) + cur), todo)) {
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' clamav-1.5.4.orig/libclamav/cvd.c clamav-1.5.4/libclamav/cvd.c
 --- a/libclamav/cvd.c
 +++ b/libclamav/cvd.c
 @@ -954,7 +954,7 @@
@@ -10,7 +91,7 @@ diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.r
              continue;
  
          if (!strcmp(dent->d_name, ".") || !strcmp(dent->d_name, ".."))
-diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/mbox.c clamav-1.5.4/libclamav/mbox.c
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' clamav-1.5.4.orig/libclamav/mbox.c clamav-1.5.4/libclamav/mbox.c
 --- a/libclamav/mbox.c
 +++ b/libclamav/mbox.c
 @@ -139,7 +139,9 @@
@@ -32,7 +113,7 @@ diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.r
                          continue;
  
                      if (!strcmp(".", dent->d_name) ||
-diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/others.c clamav-1.5.4/libclamav/others.c
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' clamav-1.5.4.orig/libclamav/others.c clamav-1.5.4/libclamav/others.c
 --- a/libclamav/others.c
 +++ b/libclamav/others.c
 @@ -2467,7 +2467,7 @@
@@ -44,7 +125,7 @@ diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.r
                      if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..")) {
                          path = malloc(strlen(dirname) + strlen(dent->d_name) + 2);
                          if (!path) {
-diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/others.h clamav-1.5.4/libclamav/others.h
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' clamav-1.5.4.orig/libclamav/others.h clamav-1.5.4/libclamav/others.h
 --- a/libclamav/others.h
 +++ b/libclamav/others.h
 @@ -43,6 +43,13 @@
@@ -61,7 +142,7 @@ diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.r
  #include "other_types.h"
  #include "dconf.h"
  #include "filetypes.h"
-diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/readdb.c clamav-1.5.4/libclamav/readdb.c
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' clamav-1.5.4.orig/libclamav/readdb.c clamav-1.5.4/libclamav/readdb.c
 --- a/libclamav/readdb.c
 +++ b/libclamav/readdb.c
 @@ -5063,7 +5063,7 @@
@@ -100,7 +181,7 @@ diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.r
                  if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..") && CLI_DBEXT(dent->d_name)) {
                      snprintf(fname, sizeof(fname), "%s" PATHSEP "%s", path, dent->d_name);
                      fname[sizeof(fname) - 1] = 0;
-diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/scanners.c clamav-1.5.4/libclamav/scanners.c
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' clamav-1.5.4.orig/libclamav/scanners.c clamav-1.5.4/libclamav/scanners.c
 --- a/libclamav/scanners.c
 +++ b/libclamav/scanners.c
 @@ -136,7 +136,7 @@
@@ -130,7 +211,7 @@ diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.r
                  if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..")) {
                      /* build the full name */
                      subdirectory = malloc(strlen(dir) + strlen(dent->d_name) + 2);
-diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav_rust/Cargo.toml clamav-1.5.4/libclamav_rust/Cargo.toml
+diff -ru '--exclude=target' '--exclude=Cargo.lock' '--exclude=*.orig' '--exclude=*.rej' clamav-1.5.4.orig/libclamav_rust/Cargo.toml clamav-1.5.4/libclamav_rust/Cargo.toml
 --- a/libclamav_rust/Cargo.toml
 +++ b/libclamav_rust/Cargo.toml
 @@ -19,7 +19,8 @@
