@@ -393,6 +393,16 @@ static uint32_t f_wait(qrx_mos_t *m)
         m->block_arg = mask;
         return 0;
     }
+    /* The only task: its windows (and CTRL-C) can still wake it. */
+    while (m->depth == 0 && qrx_mos_gui_active(m) && !m->exited) {
+        qrx_mos_gui_wait(m);
+        got = m->sig_recvd & mask;
+        if (got) {
+            m->sig_recvd &= ~got;
+            sync_signals(m);
+            return got;
+        }
+    }
     /* Nothing else can send a signal to the only task. */
     qrx_mos_log(m, "Wait(0x%08x) would block forever (pending 0x%08x); returning CTRL-C",
                 mask, m->sig_recvd);
@@ -457,12 +467,16 @@ static uint32_t f_putmsg(qrx_mos_t *m)
 
 static uint32_t f_getmsg(qrx_mos_t *m)
 {
+    if (m->gui)
+        qrx_mos_gui_pump(m);
     return list_rem_head(m, QRX_A(0) + 20);
 }
 
 static uint32_t f_replymsg(qrx_mos_t *m)
 {
     uint32_t msg = QRX_A(1), port = RD32(msg + 14);
+    if (m->gui && qrx_mos_gui_reply(m, msg))
+        return 0;
     if (port) {
         put_msg(m, port, msg);
         qrx_mos_wr8(m, msg + LN_TYPE, 7); /* NT_REPLYMSG */
@@ -474,7 +488,10 @@ static uint32_t f_replymsg(qrx_mos_t *m)
 
 static uint32_t f_waitport(qrx_mos_t *m)
 {
-    uint32_t port = QRX_A(0), head = RD32(port + 20);
+    uint32_t port = QRX_A(0), head;
+    if (m->gui)
+        qrx_mos_gui_pump(m);
+    head = RD32(port + 20);
     if (head && RD32(head + LN_SUCC))
         return head;
     if (qrx_mos_can_block(m)) {
@@ -485,6 +502,12 @@ static uint32_t f_waitport(qrx_mos_t *m)
         m->block = QRX_MOS_BLOCK_SIGNALS;
         m->block_arg = bit;
         return 0;
+    }
+    while (m->depth == 0 && qrx_mos_gui_active(m) && !m->exited) {
+        qrx_mos_gui_wait(m);
+        head = RD32(port + 20);
+        if (head && RD32(head + LN_SUCC))
+            return head;
     }
     qrx_mos_log(m, "WaitPort(0x%08x) on an empty port would block forever", port);
     return 0;
