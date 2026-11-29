@@ -8,7 +8,7 @@
 #   lib/gimp/3.0/plug-ins/<name>/<name>  a small starter each (qrx/plugins/plugin-stub.c)
 #   lib/*/<module>.so        empty files that stand for the linked-in modules (directory scans)
 #   share, etc               GIMP's data, the locales, fonts, the configuration
-#   Start, NOTICE, COPYING
+#   Start, NOTICE, COPYING, logo.png, Start.info (Wilber from GIMP's icons)
 # Reproducible: the same build gives the same bytes. Prints size, installed size and SHA-256 for
 # tools/armithlon/appstore/add-to-catalog.sh.
 set -Eeuo pipefail
@@ -68,6 +68,9 @@ mkdir -p "$W/gimp-data" && (cd "$W/gimp-data" && ar x "$QRX_REPO/upstream/gimp/g
 cp -n "$W"/gimp-data/usr/share/gimp/3.0/images/* "$D/share/gimp/3.0/images/" 2>/dev/null || \
   { mkdir -p "$D/share/gimp/3.0/images" && cp "$W"/gimp-data/usr/share/gimp/3.0/images/* "$D/share/gimp/3.0/images/"; }
 cp "$GIMP_TOOLS/appstore/Start" "$GIMP_TOOLS/appstore/NOTICE" "$D/"
+# Wilber as the program's and the Start script's AROS PNG icon, and as logo.png
+cp "$D/share/icons/hicolor/128x128/apps/gimp.png" "$D/logo.png"
+cp "$D/share/icons/hicolor/64x64/apps/gimp.png" "$D/Start.info"
 cp "$GIMP_WORK/src/gimp/COPYING" "$D/COPYING"
 chmod 755 "$D/Start" "$D/bin/gimp"
 # 5. the archive: fixed dates, owners and order

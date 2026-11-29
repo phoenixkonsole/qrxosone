@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs the built FreeCAD for the QRX App Store (QRX OS One 64):
 #   package-appstore.sh OUTDIR [REVISION]
-# writes OUTDIR/freecad-1.1.3-qrx64-<rev>.tar.xz holding freecad/ (installed as APPS:freecad):
+# writes OUTDIR/<id>-1.1.3-qrx64-<rev>.tar.xz holding <id>/ (installed as APPS:<id>; id and name in env.sh):
 #   bin/FreeCAD, bin/FreeCADCmd   the programs, every module and Python linked in (stripped)
 #   Mod/, Ext/, share/, data/     FreeCAD's Python files, resources, materials, templates
 #   lib/python3.13                the standard library, as .pyc compiled on the build machine
@@ -13,7 +13,7 @@ set -Eeuo pipefail
 . "$(dirname "$0")/env.sh"
 OUT=$(mkdir -p "${1:?usage: package-appstore.sh OUTDIR [REVISION]}" && cd "$1" && pwd); REV=${2:-1}
 W="$FC_WORK/pkg"; rm -rf "$W"; mkdir -p "$W"
-D="$W/freecad"
+D="$W/$FC_APP_ID"
 mkdir -p "$D/bin" "$D/lib/fonts" "$D/LICENSES"
 # 1. the tree: everything the programs read at run time, nothing for building against
 rsync -a --exclude include --exclude '*.a' --exclude '*.la' --exclude '*.o' --exclude pkgconfig --exclude cmake \
@@ -30,7 +30,12 @@ rsync -a --exclude include --exclude '*.a' --exclude '*.la' --exclude '*.o' --ex
 mkdir -p "$W/dejavu" && (cd "$W/dejavu" && ar x "$QRX_REPO/upstream/gimp/fonts-dejavu-core_2.37-9_all.deb" && tar -xf data.tar.*)
 cp "$W"/dejavu/usr/share/fonts/truetype/dejavu/*.ttf "$D/lib/fonts/"
 # 3. start script, notice, licences
-cp "$FC_TOOLS/appstore/Start" "$FC_TOOLS/appstore/NOTICE" "$D/"
+fill() { sed -e "s|@APP_ID@|$FC_APP_ID|g" -e "s|@APP_NAME@|$FC_APP_NAME|g" "$1" > "$2"; }
+fill "$FC_TOOLS/appstore/Start" "$D/Start"; fill "$FC_TOOLS/appstore/NOTICE" "$D/NOTICE"
+# the name, window title, splash screen and icons (FreeCAD reads bin/branding.xml at start)
+fill "$FC_TOOLS/appstore/branding/branding.xml" "$D/bin/branding.xml"
+mkdir -p "$D/share/$FC_APP_ID"
+cp "$FC_TOOLS"/appstore/branding/{splash,icon,logo-small}.png "$D/share/$FC_APP_ID/"
 S="$FC_WORK/src"
 lic() { [ -f "$2" ] && cp "$2" "$D/LICENSES/$1"; }
 lic FreeCAD.txt "$S/freecad/LICENSE"
@@ -44,9 +49,9 @@ lic libjpeg-turbo.txt "$S/libjpeg-turbo/LICENSE.md"; lic expat.txt "$S/expat/COP
 lic DejaVu.txt "$W/dejavu/usr/share/doc/fonts-dejavu-core/copyright"
 chmod 755 "$D/Start" "$D/bin/FreeCAD" "$D/bin/FreeCADCmd"
 # 4. the archive: fixed dates, owners and order
-NAME=freecad-$FC_VERSION-qrx64-$REV
+NAME=$FC_APP_ID-$FC_VERSION-qrx64-$REV
 find "$D" -exec touch -h -d @1767225600 {} +
-tar -C "$W" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1767225600 --format=gnu -cf - freecad | \
+tar -C "$W" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@1767225600 --format=gnu -cf - "$FC_APP_ID" | \
   xz -9 -T1 -c > "$OUT/$NAME.tar.xz"
 echo "archive:   $OUT/$NAME.tar.xz"
 echo "bytes:     $(wc -c < "$OUT/$NAME.tar.xz")"

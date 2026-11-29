@@ -1,15 +1,18 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Application.cpp b/src/App/Application.cpp
 --- a/src/App/Application.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/Application.cpp	2026-11-29 01:11:23.701479752 +0000
-@@ -3414,6 +3414,13 @@
++++ b/src/App/Application.cpp	2026-11-29 01:29:22.569727914 +0000
+@@ -3414,6 +3414,16 @@
          size_t cb = sizeof(resolved);
          sysctl(mib, 4, resolved, &cb, NULL, 0);
          int nchars = strlen(resolved);
 +#elif defined(FC_OS_AROS)
 +        // no /proc: the program's path from its Start script (FREECAD_EXE), else where the App
-+        // Store installs it (APPS:freecad, /APPS/freecad in Unix paths)
++        // Store installs it (QRX_APP_EXE, set by the build: /APPS/<id>/bin/FreeCAD)
++#ifndef QRX_APP_EXE
++#define QRX_APP_EXE "/APPS/pawcad/bin/FreeCAD"
++#endif
 +        const char* exe = getenv("FREECAD_EXE");
-+        strncpy(resolved, exe && *exe ? exe : "/APPS/freecad/bin/FreeCAD", PATH_MAX - 1);
++        strncpy(resolved, exe && *exe ? exe : QRX_APP_EXE, PATH_MAX - 1);
 +        resolved[PATH_MAX - 1] = '\0';
 +        int nchars = strlen(resolved);
  #else
@@ -17,16 +20,19 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Appli
  #endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/ApplicationDirectories.cpp b/src/App/ApplicationDirectories.cpp
 --- a/src/App/ApplicationDirectories.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/ApplicationDirectories.cpp	2026-11-29 01:11:23.700888439 +0000
-@@ -733,6 +733,13 @@
++++ b/src/App/ApplicationDirectories.cpp	2026-11-29 01:29:22.562203888 +0000
+@@ -733,6 +733,16 @@
          size_t cb = sizeof(resolved);
          sysctl(mib, 4, resolved, &cb, NULL, 0);
          int nchars = strlen(resolved);
 +#elif defined(FC_OS_AROS)
 +        // no /proc: the program's path from its Start script (FREECAD_EXE), else where the App
-+        // Store installs it (APPS:freecad, /APPS/freecad in Unix paths)
++        // Store installs it (QRX_APP_EXE, set by the build: /APPS/<id>/bin/FreeCAD)
++#ifndef QRX_APP_EXE
++#define QRX_APP_EXE "/APPS/pawcad/bin/FreeCAD"
++#endif
 +        const char* exe = getenv("FREECAD_EXE");
-+        strncpy(resolved, exe && *exe ? exe : "/APPS/freecad/bin/FreeCAD", PATH_MAX - 1);
++        strncpy(resolved, exe && *exe ? exe : QRX_APP_EXE, PATH_MAX - 1);
 +        resolved[PATH_MAX - 1] = '\0';
 +        int nchars = strlen(resolved);
  #else

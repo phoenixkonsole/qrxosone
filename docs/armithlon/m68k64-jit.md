@@ -173,12 +173,39 @@ Big-endian bugs in the shared code found on the way, each fixed for big endian o
   advanced `lastIndex`, so `while (re.exec(s))` never ended. ThunderCat ran out of memory in such a
   loop, then hung in AROS's low-memory handler. Also fixed: `BoundFunctionObject`'s
   constructor flag and the Map/Set iterator's index and count (Ion).
+- `for…in` (`iteratorMore`) advanced the `uint32_t` cursor of a `NativeIterator` with a
+  pointer-sized add, which on big endian adds to the next field: the loop never ended. Its
+  `uint8_t` flags were tested and set with 32-bit operations, which on big endian hit another
+  byte; on big endian the field is a `uint32_t` now (`vm/Iteration.h`). ThunderCat's
+  `ConsoleAPI` constructor (`for (let prop in this) this[prop] = this[prop].bind(this)`) bound
+  the same function again and again until memory ran out. With both fixes ThunderCat starts and
+  renders with the Baseline JIT.
+- `breakpoint()` (assumeUnreachable, debug checks) calls a C function that ends the program with
+  `abort()` before its `ILLEGAL`: AROS leaves a task with an illegal instruction waiting on a
+  requester, which stopped whole test runs in the guest.
 - Debug builds only: `checkStackAlignment()` checked the JIT's 16-byte alignment in C ABI code
   (irregexp), which has 8, and hit its breakpoint on every native regexp.
 
 Assertion failures in the guest (`MOZ_ASSERT` in debug builds) wait on the console for an answer, so a
 failing test looks like a hang: `QRX_EC64_ENDREGS=1` (registers and stack of each core at the end) and
 the profiler's per-PC counts (`qrx_ec64_run --profile`) find them.
+
+### ThunderCat with the JIT (2026-11-29)
+
+ThunderCat starts and renders qrx.rocks with the Baseline Interpreter and the Baseline JIT (Ion and
+wasm off). The JS benchmark page (`Web/jsbench`, 2 cores, x86-64 host):
+
+| part | C++ interpreter | Baseline JIT |
+|---|---|---|
+| total | 3480 ms | 1240 ms (2.8x) |
+| props | 2260 ms | 720 ms |
+| arrays | | 200 ms |
+| strings | | 240 ms |
+| fib | | 80 ms |
+
+The JIT run had the jit-tests running on the host's other two cores. Startup is not faster: the
+page appears after 200 to 300 s either way, most of that is C++ (layout, style, startup scripts
+that run once).
 
 ### Register and flag rules the MacroAssembler follows
 
