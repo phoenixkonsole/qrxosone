@@ -597,6 +597,13 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         return 1;
     if (!strcmp(lib, "intuition") && qrx_os4_boopsi_method(m, o, name, r))
         return 1;
+    if (!strcmp(lib, "intuition") && (!strcmp(name, "AddGadget") || !strcmp(name, "RemoveGadget") ||
+                                      !strcmp(name, "AddGList") || !strcmp(name, "RemoveGList") ||
+                                      !strcmp(name, "RefreshGList") || !strcmp(name, "SetWindowPointerA"))) {
+        /* the program's own gadgets stay out of the AROS window; the system pointer stays */
+        *r = !strcmp(name, "AddGadget") || !strcmp(name, "AddGList") ? 0xFFFFu : 0u;
+        return 1;
+    }
     if (!strcmp(lib, "utility") && !strcmp(name, "CallHookPkt")) {
         *r = qrx_os4_call_hook(m, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3));
         return 1;
