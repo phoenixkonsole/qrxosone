@@ -42,8 +42,10 @@ when the character was missing, so `OUString::indexOf` failed and every file URL
 `tests/setcc_carry.cpp` shows it in the guest (expected output in the file). The lowering now uses SUB,
 which sets the same flags and X like C.
 
-Everything built with an earlier clang can carry the bug: the AROS 64 system, libc++, the ports. They
-need to be rebuilt with the fixed compiler.
+Everything built with an earlier clang can carry the bug: the AROS 64 system, libc++, compiler-rt's
+builtins (soft float), `libqrxaroscompat`, the ports. They need to be rebuilt with the fixed compiler.
+Checked after the fix (2026-11-29): `tests/setcc_carry.cpp` in the guest gives `-1`, the LibreOffice
+bridge test (`tools/libreoffice/tests/run-bridgeabi.sh`) still passes with the rebuilt builtins.
 
 ## Not there yet
 
