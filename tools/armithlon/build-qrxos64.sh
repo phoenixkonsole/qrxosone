@@ -4,6 +4,7 @@
 #   build-qrxos64.sh <AROS build bin dir> <qrx_ec64_run> <qrx-win32 for m68k64> [bundle] [image MB]
 # The AROS build bin dir holds native-m68k64 (see tools/armithlon/aros-qrx/README.md).
 # QRX_CC64, if set, is the m68k64 clang (cc64): the App Store is built with it.
+# QRX_AURA, if set, is the output of tools/llama/build.sh: Aura goes into SYS:Aura.
 # QRX64_EXTRA_C, if set, is a directory of more m68k64 programs for C: (QRXDesktop, QRXHostSocket,
 # EC64Input, EC64GLDemo, and the Mac tools from tools/qrxppc/build64.sh).
 # Result in the bundle:
@@ -67,6 +68,12 @@ if [ -f "$A/L/qrxpipe-handler" ]; then
     printf 'Handler = L:qrxpipe-handler\nStackSize = 16384\nPriority = 5\nGlobVec = -1\n' > "$T/Devs/DOSDrivers/PIPE"
 fi
 [ -n "${QRX64_EXTRA_C:-}" ] && cp "$QRX64_EXTRA_C"/* "$T/C/"
+# Aura, the AI assistant with llama.cpp (tools/llama/build.sh): QRX_AURA is its output folder
+# ($LLAMA_OUT: Aura, aura-llm, models.tsv); models go into SYS:Aura/Models (downloads: netctl aura-...)
+if [ -n "${QRX_AURA:-}" ] && [ -x "$QRX_AURA/Aura" ]; then
+    mkdir -p "$T/Aura/Models"
+    cp "$QRX_AURA/Aura" "$QRX_AURA/aura-llm" "$QRX_AURA/models.tsv" "$T/Aura/"
+fi
 # The App Store (m68k64 build: shows only apps for QRX OS One 64), with QRX_CC64 = the m68k64 clang (cc64)
 if [ -n "${QRX_CC64:-}" ]; then
     "$QRX_CC64" -O2 -w "$REPO/tools/armithlon/appstore/QRXAppStore.c" -o "$T/C/QRXAppStore"

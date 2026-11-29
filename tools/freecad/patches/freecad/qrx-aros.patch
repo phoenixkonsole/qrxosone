@@ -1,7 +1,72 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-07-25 04:56:12.000000000 +0000
++++ b/CMakeLists.txt	2026-11-29 04:20:09.392704199 +0000
+@@ -78,7 +78,13 @@
+ SetupLibFmt()
+ SetupYamlCpp()
+ SetupZipIos()
+-find_package(ICU REQUIRED COMPONENTS uc i18n)
++if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # QRX OS One 64: Base::Tools uses Qt's Unicode categories instead of ICU
++    set(ICU_INCLUDE_DIRS "")
++    set(ICU_LIBRARIES "")
++else()
++    find_package(ICU REQUIRED COMPONENTS uc i18n)
++endif()
+ if(NOT FREECAD_LIBPACK_USE OR FREECAD_LIBPACK_CHECKFILE_CLBUNDLER OR FREECAD_LIBPACK_CHECKFILE_VERSION)
+     SetupPython()
+     SetupPCL()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake b/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake
+--- a/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake	2026-07-25 04:56:12.000000000 +0000
++++ b/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake	2026-11-29 04:20:09.392824705 +0000
+@@ -38,7 +38,11 @@
+     REQUIRES_MODS(BUILD_ROBOT              BUILD_PART)
+     REQUIRES_MODS(BUILD_SANDBOX            BUILD_PART BUILD_MESH)
+     REQUIRES_MODS(BUILD_SKETCHER           BUILD_PART)
+-    REQUIRES_MODS(BUILD_SPREADSHEET        BUILD_DRAFT)
++    if(NOT CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        # (on QRX OS One 64 Draft, a Python workbench on PySide, is left out; Spreadsheet's C++ part
++        # does not need it)
++        REQUIRES_MODS(BUILD_SPREADSHEET        BUILD_DRAFT)
++    endif()
+     REQUIRES_MODS(BUILD_SURFACE            BUILD_PART)
+     REQUIRES_MODS(BUILD_TECHDRAW           BUILD_PART BUILD_PART_DESIGN BUILD_SPREADSHEET BUILD_MEASURE BUILD_IMPORT)
+ endmacro(CheckInterModuleDependencies)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Application.cpp b/src/App/Application.cpp
 --- a/src/App/Application.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/Application.cpp	2026-11-29 01:29:22.569727914 +0000
-@@ -3414,6 +3414,16 @@
++++ b/src/App/Application.cpp	2026-11-29 04:23:20.014227752 +0000
+@@ -1757,7 +1757,7 @@
+ }
+ #endif
+ 
+-#if defined(FC_OS_LINUX)
++#if defined(FC_OS_LINUX) && !defined(FC_OS_AROS)
+ #include <execinfo.h>
+ #include <dlfcn.h>
+ #include <cxxabi.h>
+@@ -1814,7 +1814,7 @@
+ 
+ void segmentation_fault_handler(int sig)
+ {
+-#if defined(FC_OS_LINUX)
++#if defined(FC_OS_LINUX) && !defined(FC_OS_AROS)
+     (void)sig;
+     std::cerr << "Program received signal SIGSEGV, Segmentation fault.\n";
+     printBacktrace(2);
+@@ -3058,7 +3058,11 @@
+ QString getUserHome()
+ {
+     QString path;
+-#if defined(FC_OS_LINUX) || defined(FC_OS_CYGWIN) || defined(FC_OS_BSD) || defined(FC_OS_MACOSX)
++#if defined(FC_OS_AROS)
++    // AROS has no user database: the Start script sets HOME (SYS:Home)
++    const char* home = getenv("HOME");
++    path = QString::fromUtf8(home && *home ? home : "/SYS/Home");
++#elif defined(FC_OS_LINUX) || defined(FC_OS_CYGWIN) || defined(FC_OS_BSD) || defined(FC_OS_MACOSX)
+     // Default paths for the user specific stuff
+     struct passwd pwd;
+     struct passwd *result;
+@@ -3414,6 +3418,16 @@
          size_t cb = sizeof(resolved);
          sysctl(mib, 4, resolved, &cb, NULL, 0);
          int nchars = strlen(resolved);
@@ -20,8 +85,21 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Appli
  #endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/ApplicationDirectories.cpp b/src/App/ApplicationDirectories.cpp
 --- a/src/App/ApplicationDirectories.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/ApplicationDirectories.cpp	2026-11-29 01:29:22.562203888 +0000
-@@ -733,6 +733,16 @@
++++ b/src/App/ApplicationDirectories.cpp	2026-11-29 04:23:31.946482182 +0000
+@@ -351,7 +351,11 @@
+ fs::path ApplicationDirectories::getUserHome()
+ {
+     fs::path path;
+-#if defined(FC_OS_LINUX) || defined(FC_OS_CYGWIN) || defined(FC_OS_BSD) || defined(FC_OS_MACOSX)
++#if defined(FC_OS_AROS)
++    // AROS has no user database: the Start script sets HOME (SYS:Home)
++    const char* home = getenv("HOME");
++    path = Base::FileInfo::stringToPath(home && *home ? home : "/SYS/Home");
++#elif defined(FC_OS_LINUX) || defined(FC_OS_CYGWIN) || defined(FC_OS_BSD) || defined(FC_OS_MACOSX)
+     // Default paths for the user-specific stuff
+     struct passwd pwd {};
+     struct passwd *result {};
+@@ -733,6 +737,16 @@
          size_t cb = sizeof(resolved);
          sysctl(mib, 4, resolved, &cb, NULL, 0);
          int nchars = strlen(resolved);
@@ -38,9 +116,168 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Appli
  #else
          int nchars = readlink("/proc/self/exe", resolved, PATH_MAX);
  #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Document.cpp b/src/App/Document.cpp
+--- a/src/App/Document.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/Document.cpp	2026-11-29 04:22:23.566352830 +0000
+@@ -109,8 +109,13 @@
+ 
+ DocumentP::DocumentP()
+ {
++#ifdef FC_OS_AROS
++    // AROS' libc++ has no std::random_device: the seed is the host's entropy
++    static std::mt19937 rgen([] { unsigned s; arc4random_buf(&s, sizeof s); return s; }());
++#else
+     static std::random_device rd;
+     static std::mt19937 rgen(rd());
++#endif
+     static std::uniform_int_distribution<> rdist(0, 5000);
+     // Set some random offset to reduce likelihood of ID collision when
+     // copying shape from other document. It is probably better to randomize
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/ElementMap.cpp b/src/App/ElementMap.cpp
+--- a/src/App/ElementMap.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/ElementMap.cpp	2026-11-29 04:23:20.014643894 +0000
+@@ -761,8 +761,13 @@
+ #ifdef FC_DEBUG
+     idx = index;
+ #else
++#ifdef FC_OS_AROS
++    // no std::random_device on AROS: the seed is the host's entropy
++    static std::mt19937 _RGEN([] { unsigned s; arc4random_buf(&s, sizeof s); return s; }());
++#else
+     static std::random_device _RD;
+     static std::mt19937 _RGEN(_RD());
++#endif
+     static std::uniform_int_distribution<> _RDIST(1, 10000);
+     (void)index;
+     idx = _RDIST(_RGEN);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Graphviz.cpp b/src/App/Graphviz.cpp
+--- a/src/App/Graphviz.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/Graphviz.cpp	2026-11-29 04:22:23.562225290 +0000
+@@ -101,7 +101,11 @@
+     public:
+         explicit GraphCreator(struct DocumentP* _d)
+             : d(_d)
++#ifdef FC_OS_AROS
++            , seed([] { unsigned s; arc4random_buf(&s, sizeof s); return s; }())   // no std::random_device on AROS: the host's entropy
++#else
+             , seed(std::random_device()())
++#endif
+             , distribution(0, 255)
+         {
+             build();
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Base/PreCompiled.h b/src/Base/PreCompiled.h
+--- a/src/Base/PreCompiled.h	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Base/PreCompiled.h	2026-11-29 04:20:09.393408107 +0000
+@@ -117,8 +117,10 @@
+ #include <boost/tokenizer.hpp>
+ 
+ // Unicode
++#ifndef __AROS__
+ #include <unicode/unistr.h>
+ #include <unicode/uchar.h>
++#endif
+ 
+ // QtCore
+ #include <QBuffer>
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Base/Tools.cpp b/src/Base/Tools.cpp
+--- a/src/Base/Tools.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Base/Tools.cpp	2026-11-29 04:20:09.393506766 +0000
+@@ -22,8 +22,15 @@
+  *                                                                         *
+  ***************************************************************************/
+ 
++#ifndef __AROS__
+ #include <unicode/unistr.h>
+ #include <unicode/uchar.h>
++#else
++// QRX OS One 64: no ICU; Qt has the same Unicode character categories (QChar::category)
++#include <QChar>
++#include <QString>
++#include <QStringView>
++#endif
+ #include <vector>
+ #include <string>
+ #include <sstream>
+@@ -34,6 +41,56 @@
+ #include "Interpreter.h"
+ #include "Tools.h"
+ 
++#ifdef __AROS__
++namespace
++{
++bool isLetterCategory(QChar::Category c)
++{
++    return c == QChar::Letter_Uppercase || c == QChar::Letter_Lowercase || c == QChar::Letter_Titlecase
++        || c == QChar::Letter_Modifier || c == QChar::Letter_Other || c == QChar::Number_Letter;
++}
++bool isValidFirstChar(char32_t c)
++{
++    return c == U'_' || isLetterCategory(QChar::category(c));
++}
++bool isValidSubsequentChar(char32_t c)
++{
++    const QChar::Category cat = QChar::category(c);
++    return c == U'_' || isLetterCategory(cat) || cat == QChar::Number_DecimalDigit || cat == QChar::Mark_NonSpacing
++        || cat == QChar::Mark_SpacingCombining || cat == QChar::Punctuation_Connector;
++}
++std::string toUtf8(char32_t c)
++{
++    return QString::fromUcs4(&c, 1).toStdString();
++}
++}  // namespace
++
++std::string Base::Tools::getIdentifier(const std::string& name)
++{
++    if (name.empty()) {
++        return "_";
++    }
++    const QList<uint> chars = QString::fromStdString(name).toUcs4();
++    std::stringstream result;
++    // the first character on its own: an underscore before it if it may not start a name but may
++    // follow one (as the ICU version below)
++    const char32_t first = chars.front();
++    if (!isValidFirstChar(first)) {
++        result << "_";
++        if (isValidSubsequentChar(first)) {
++            result << toUtf8(first);
++        }
++    }
++    else {
++        result << toUtf8(first);
++    }
++    for (qsizetype i = 1; i < chars.size(); ++i) {
++        const char32_t c = chars[i];
++        result << (isValidSubsequentChar(c) ? toUtf8(c) : std::string("_"));
++    }
++    return result.str();
++}
++#else
+ namespace
+ {
+ constexpr auto underscore = static_cast<UChar32>(U'_');
+@@ -106,6 +163,7 @@
+ 
+     return result.str();
+ }
++#endif  // __AROS__
+ 
+ std::wstring Base::Tools::widen(const std::string& str)
+ {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt	2026-07-25 04:56:12.000000000 +0000
++++ b/src/CMakeLists.txt	2026-11-29 04:20:09.393571712 +0000
+@@ -21,5 +21,7 @@
+ endif(BUILD_TEMPLATE)
+ 
+ # "if" clause moved into local CMakeLists.txt file to support Conda and Homebrew builds
+-add_subdirectory(MacAppBundle)
++if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/MacAppBundle/CMakeLists.txt")   # not in Debian's archive
++    add_subdirectory(MacAppBundle)
++endif()
+ 
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/FCConfig.h b/src/FCConfig.h
 --- a/src/FCConfig.h	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/FCConfig.h	2026-11-29 01:11:23.700522881 +0000
++++ b/src/FCConfig.h	2026-11-29 04:20:09.393627835 +0000
 @@ -57,6 +57,15 @@
  #   ifndef FC_OS_MACOSX
  #   define FC_OS_MACOSX
@@ -57,9 +294,24 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/FCConfig.
  #elif defined(linux) || defined(__linux) || defined(__linux__) || defined(__GLIBC__)
  #   ifndef FC_OS_LINUX
  #   define FC_OS_LINUX
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/StartupProcess.cpp b/src/Gui/StartupProcess.cpp
+--- a/src/Gui/StartupProcess.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Gui/StartupProcess.cpp	2026-11-29 04:41:00.684418212 +0000
+@@ -138,7 +138,11 @@
+     QString plugin;
+     plugin = QString::fromStdString(App::Application::getHomePath());
+     plugin += QLatin1String("/plugins");
++#if QT_CONFIG(library)
+     QCoreApplication::addLibraryPath(plugin);
++#else
++    Q_UNUSED(plugin)   // Qt without loadable plugins (QRX OS One 64: all of them linked in)
++#endif
+ }
+ 
+ void StartupProcess::setStyleSheetPaths()
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainCmd.cpp b/src/Main/MainCmd.cpp
 --- a/src/Main/MainCmd.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Main/MainCmd.cpp	2026-11-29 01:11:23.700761799 +0000
++++ b/src/Main/MainCmd.cpp	2026-11-29 04:20:09.393691435 +0000
 @@ -52,8 +52,18 @@
      FCCopyrightYear
  );
@@ -81,7 +333,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
      setlocale(LC_NUMERIC, "C");
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainGui.cpp b/src/Main/MainGui.cpp
 --- a/src/Main/MainGui.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Main/MainGui.cpp	2026-11-29 01:11:23.700679765 +0000
++++ b/src/Main/MainGui.cpp	2026-11-29 04:20:09.393758929 +0000
 @@ -130,8 +130,20 @@
      }
  }

@@ -448,7 +448,28 @@ patch('''        action = g_session_action;
 # half of it: it goes above the taskbar, drawing and click area alike.
 patch('''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-64;''','''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-40-50;''')
 patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-64;''','''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-40-50;''')
+# The AI assistant: Aura (llama.cpp, tools/llama) on QRX OS One 64 where it is installed in SYS:Aura,
+# else QRXAI. Every place that started QRXAI (floating button, start menus, taskbar) asks qrx_ai_cmd().
+patch('''static void qrx_draw_win_start_menu(struct RastPort *rp){''','''static const char *qrx_ai_cmd(void){BPTR l=Lock((STRPTR)"SYS:Aura/Aura",ACCESS_READ);if(l){UnLock(l);return "SYS:Aura/Aura";}return "QRX:C/QRXAI";}
+static const char *qrx_ai_name(void){return qrx_ai_cmd()[0]=='S'?"Aura":"QRXAI";}
+struct qrx_aura_msg{struct Message m;LONG cmd;};
+static int qrx_aura_toggle(void){struct MsgPort*p,*r=CreateMsgPort();struct qrx_aura_msg am;if(!r)return 0;memset(&am,0,sizeof am);am.m.mn_ReplyPort=r;am.m.mn_Length=sizeof am;am.cmd=1;Forbid();p=FindPort((STRPTR)"AURA");if(p)PutMsg(p,&am.m);Permit();if(p){WaitPort(r);GetMsg(r);}DeleteMsgPort(r);return p!=NULL;}
+static void qrx_draw_win_start_menu(struct RastPort *rp){''')
+assert s.count('launch_native("QRX:C/QRXAI")')>=1
+# A running Aura is only asked to come forward (or go back) through its public port "AURA"; started anew
+# only when there is none (the program is large: loading it for every click would be slow).
+s=s.replace('launch_native("QRX:C/QRXAI")','(qrx_aura_toggle()?0:launch_native(qrx_ai_cmd()))')
+patch('''text_at(rp,PEN_TEXT,x-59,y+24,"QRXAI");}}''','''text_at(rp,PEN_TEXT,x-59,y+24,qrx_ai_name());}}''')
+# The corner button is Aura's: the round badge of the AURA logo (tools/llama/aura/art), 48 px, drawn with
+# cybergraphics; on screens of 8 bits or less the red button as before.
+patch('''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-40-50;''',
+      '''#include "aura_badge.h"
+static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-40-50;
+if(qrx_icon_draw_argb(rp,(const uint32_t *)aura_badge_48,48,48,g_screen_width-60,g_screen_height-40-58,48,48)){if(g_ai_hover){fill(rp,PEN_PANEL,g_screen_width-130,y+8,g_screen_width-66,y+31);outline(rp,PEN_EDGE,g_screen_width-130,y+8,g_screen_width-66,y+31);text_at(rp,PEN_TEXT,g_screen_width-121,y+24,qrx_ai_name());}return;}''')
+patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-40-50;return x>=ax&&x<=ax+38&&y>=ay&&y<=ay+38;''',
+      '''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-60,ay=g_screen_height-40-58;return x>=ax&&x<=ax+48&&y>=ay&&y<=ay+48;''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
+shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)
 # QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
 if os.environ.get('QRX_CC64'):

@@ -21,10 +21,19 @@ FC_VERSION=1.1.3
 # Performance: the 68100EC64's FPU for float and double (-mhard-float, sqrt inline), -O3 with
 # inlining, no frame pointers, no stack protector, no semantic interposition. OCCT is double
 # arithmetic through and through; with soft float every operation is a call of 50-200 instructions.
-# -Wframe-larger-than=32000 as an error: the m68k64 backend addresses frames with 16-bit
-# displacements, a larger frame is silently miscompiled (tools/vlc/README.md).
-FC_OPT_CFLAGS="${FC_OPT_CFLAGS:--O3 -fomit-frame-pointer -fno-stack-protector -fno-semantic-interposition -fno-math-errno -ffp-contract=fast -Wframe-larger-than=32000 -Werror=frame-larger-than}"
+# (Frames over 32 KB are fine: the m68k64 backend reaches far frame objects through LEA64far since
+# 2026-11-27, tools/armithlon/ec64-llvm/README.md; the -Wframe-larger-than guard of the VLC port is
+# not needed with this compiler.)
+FC_OPT_CFLAGS="${FC_OPT_CFLAGS:--O3 -fomit-frame-pointer -fno-stack-protector -fno-semantic-interposition -fno-math-errno -ffp-contract=fast}"
 
+# our header fixes (qrx/include: limits.h with the right SSIZE_MAX) come after the GIMP port's
+# (the wrapper's -isystem) and before the SDK
+FC_OPT_CFLAGS="$FC_OPT_CFLAGS -isystem $FC_TOOLS/qrx/include"
+# FreeType (built as in the GIMP port) needs bzip2 and libpng, Python's built-in _lzma liblzma;
+# CMake's FindFreetype and FindPython do not say so,
+# and the wrapper puts these after everything else on every program's link line (static libraries:
+# only what is still missing is taken)
+export QRX_EXTRA_LIBS="${QRX_EXTRA_LIBS:--lfreetype -lpng16 -lbz2 -llzma -lz}"
 # the GIMP port's wrappers read these
 export GIMP_TOOLS="$QRX_REPO/tools/gimp"
 export GIMP_WORK="$FC_WORK" GIMP_DESTDIR="$FC_DESTDIR" GIMP_PREFIX="$FC_PREFIX" GIMP_OPT_CFLAGS="$FC_OPT_CFLAGS"

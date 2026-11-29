@@ -187,7 +187,7 @@ qa_window *qa_open_window(void *user, int x, int y, int w, int h, int borderless
         return NULL;
     }
     win->UserPort = port;
-    win->UserData = (APTR)qw;
+    win->UserData = (BYTE *)qw;
     ModifyIDCMP(win, QA_IDCMP);
     qw->win = win;
     open_windows[nopen++] = qw;

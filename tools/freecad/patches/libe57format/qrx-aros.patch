@@ -1,0 +1,53 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/CheckedFile.cpp b/src/CheckedFile.cpp
+--- a/src/CheckedFile.cpp	2026-08-21 16:10:19.000000000 +0000
++++ b/src/CheckedFile.cpp	2026-11-29 04:16:09.517248524 +0000
+@@ -65,7 +65,7 @@
+ #elif defined( __APPLE__ )
+ #include <sys/types.h>
+ #include <unistd.h>
+-#elif defined( __BSD )
++#elif defined( __BSD ) || defined( __AROS__ )
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+@@ -533,7 +533,7 @@
+    __int64 result = _lseeki64( fd_, offset, whence );
+ #elif defined( __linux__ ) || defined( __EMSCRIPTEN__ )
+    int64_t result = ::lseek64( fd_, offset, whence );
+-#elif defined( __APPLE__ ) || defined( __BSD )
++#elif defined( __APPLE__ ) || defined( __BSD ) || defined( __AROS__ )
+    int64_t result = ::lseek( fd_, offset, whence );
+ #else
+ #error "no supported OS platform defined"
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Common.cpp b/src/Common.cpp
+--- a/src/Common.cpp	2026-08-21 16:10:19.000000000 +0000
++++ b/src/Common.cpp	2026-11-29 04:16:09.517661662 +0000
+@@ -4,6 +4,9 @@
+ #include "Common.h"
+ 
+ #include <random>
++#ifdef __AROS__
++#include <stdlib.h>   // arc4random_buf
++#endif
+ 
+ namespace e57
+ {
+@@ -11,8 +14,18 @@
+    std::string generateRandomGUID()
+    {
+       static constexpr const char UUID_CHARS[] = "0123456789ABCDEF";
++#ifdef __AROS__
++      // AROS' libc++ has no std::random_device: the seed comes from the host's entropy
++      // (arc4random_buf in libqrxaroscompat)
++      static std::mt19937 gen( [] {
++         std::mt19937::result_type seed;
++         arc4random_buf( &seed, sizeof seed );
++         return seed;
++      }() );
++#else
+       static std::random_device rd;
+       static std::mt19937 gen( rd() );
++#endif
+       static std::uniform_int_distribution<> dis( 0, 15 /* number of chars in UUID_CHARS */ );
+ 
+       std::string uuid( 38, ' ' );
