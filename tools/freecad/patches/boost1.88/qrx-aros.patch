@@ -1,0 +1,37 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/config/include/boost/config/detail/select_platform_config.hpp b/libs/config/include/boost/config/detail/select_platform_config.hpp
+--- a/libs/config/include/boost/config/detail/select_platform_config.hpp	2025-04-21 19:14:00.803160200 +0000
++++ b/libs/config/include/boost/config/detail/select_platform_config.hpp	2026-11-29 02:02:23.496251392 +0000
+@@ -98,13 +98,18 @@
+ #  if defined(unix) \
+       || defined(__unix) \
+       || defined(_XOPEN_SOURCE) \
+-      || defined(_POSIX_SOURCE)
++      || defined(_POSIX_SOURCE) \
++      || defined(__AROS__)
+ 
+-   // generic unix platform:
++   // generic unix platform (AROS too: QRX OS One 64, pthreads and the POSIX layer):
+ 
+ #  ifndef BOOST_HAS_UNISTD_H
+ #     define BOOST_HAS_UNISTD_H
+ #  endif
++#  if defined(__AROS__) && !defined(BOOST_HAS_PTHREADS)
++     // AROS' unistd.h does not announce _POSIX_THREADS, but its pthreads library is there
++#     define BOOST_HAS_PTHREADS
++#  endif
+ 
+ #  include <boost/config/detail/posix_features.hpp>
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/thread/include/boost/thread/detail/config.hpp b/libs/thread/include/boost/thread/detail/config.hpp
+--- a/libs/thread/include/boost/thread/detail/config.hpp	2025-04-21 19:14:06.871183600 +0000
++++ b/libs/thread/include/boost/thread/detail/config.hpp	2026-11-29 02:02:39.736423961 +0000
+@@ -426,6 +426,9 @@
+   #define BOOST_THREAD_INTERNAL_CLOCK_IS_MONO
+ #elif defined(BOOST_THREAD_CHRONO_MAC_API)
+   #define BOOST_THREAD_HAS_MONO_CLOCK
++#elif defined(__AROS__)
++  // AROS: CLOCK_MONOTONIC for clock_gettime, but no pthread_condattr_setclock
++  #define BOOST_THREAD_HAS_MONO_CLOCK
+ #elif defined(__ANDROID__)
+   #define BOOST_THREAD_HAS_MONO_CLOCK
+   #if defined(__ANDROID_API__) && __ANDROID_API__ >= 21

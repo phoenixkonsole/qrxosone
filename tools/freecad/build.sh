@@ -10,7 +10,7 @@
 #   build.sh [-f] [PKG...]
 set -Eeuo pipefail
 . "$(dirname "$0")/env.sh"
-PACKAGES=(qrx-hostfp qrx-posix qrx-iconv qrx-intl zlib bzip2 xz-utils libpng1.6 libjpeg-turbo freetype expat
+PACKAGES=(qrx-hostfp qrx-posix qrx-iconv qrx-intl zlib bzip2 xz-utils libpng1.6 freetype expat
           qrx-qgl python3.13 pycxx boost1.88 eigen3 fmtlib yaml-cpp xerces-c opencascade coin3
           host-qt6 qt6-base qt6-svg qt6-tools freecad)
 force=0; [ "${1:-}" = -f ] && { force=1; shift; }
