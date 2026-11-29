@@ -80,6 +80,15 @@ laufen damit nicht. Framework-Funktionen werden anhand der tatsächlich
 getesteten Programme bedarfsorientiert analysiert und implementiert, statt
 eine vollständige Framework-Nachbildung vorauszusetzen.
 
+### MorphOS-Pfad (QRXMorphOS)
+
+Stand 2026-11-29: Ein dritter Pfad neben MacOS 9 und MacOS X führt MorphOS-PPC-Programme als
+HLE aus, wie Wine (ELF-REL-Lader, EmulHandle-ABI, exec/dos/utility/intuition/locale/timer.device). Echter
+gcc- und clang-Code deckte Fehler im gemeinsamen Kern auf (vertauschte rS/rA bei den X-Form-Logikbefehlen,
+BO-Bits, sraw-Carry) und brachte fehlende Formen (Indexzugriffe, CR-Logik, lwarx/stwcx., dcbz,
+doppelt genaue FP-A-Form). Beides ist behoben, die Suiten bleiben grün. Einzelheiten, Tests und Grenzen:
+[QRXMORPHOS.md](QRXMORPHOS.md).
+
 ## 2. Ausgangslage
 
 | Bereich | Stand am 2026-11-08 | Konsequenz |

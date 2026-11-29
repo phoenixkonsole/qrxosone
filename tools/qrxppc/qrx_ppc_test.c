@@ -454,7 +454,7 @@ static void test_logical_cr(void)
     static const uint32_t code[] = {
         0x386000F0u, /* li r3,0xF0 */
         0x3880000Fu, /* li r4,0x0F */
-        0x7CA32378u, /* or r5,r3,r4 */
+        0x7C652378u, /* or r5,r3,r4 (rS=3, rA=5, rB=4) */
         0x70A600FFu, /* andi. r6,r5,0xFF */
         0x41820008u, /* beq +8 */
         0x38E00001u, /* li r7,1 (skipped) */
@@ -697,10 +697,10 @@ static uint32_t fuzz_cr0_insn(uint32_t *state, uint32_t addr_reg)
         return 0x7C000214u | (rt << 21) | (ra << 16) | (rb << 11) | 1u;
     case 3: /* subf. */
         return 0x7C000050u | (rt << 21) | (ra << 16) | (rb << 11) | 1u;
-    case 4: /* and. */
-        return 0x7C000038u | (rt << 21) | (ra << 16) | (rb << 11) | 1u;
+    case 4: /* and. rt,ra,rb: rA field is the destination */
+        return 0x7C000038u | (ra << 21) | (rt << 16) | (rb << 11) | 1u;
     default: /* xor. */
-        return 0x7C000278u | (rt << 21) | (ra << 16) | (rb << 11) | 1u;
+        return 0x7C000278u | (ra << 21) | (rt << 16) | (rb << 11) | 1u;
     }
 }
 
