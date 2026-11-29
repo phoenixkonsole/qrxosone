@@ -1,13 +1,13 @@
 # wxWidgets 3.3 with its Qt toolkit (wxQt) on PawCAD's Qt 6.8.3 and its AROS platform plugin: every
 # wxWidgets window is a Qt widget, Qt paints it into an Intuition window, wxGLCanvas is a
 # QOpenGLWidget on the board's GL door. Static. The image formats from the staging root (libpng,
-# libjpeg-turbo, zlib, expat); no WebView backend on Qt (PawSlic3 shows its online pages in
-# ThunderCat instead, patch of slic3r-prusa), no media, sound, secret store or GStreamer.
+# libjpeg-turbo, zlib, expat); wxWebView without a backend (wxQt has none: wxWebView::New() returns
+# nothing, PrusaSlicer then says so), no media, sound, secret store or GStreamer.
 cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG -DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG \
   -DQT_HOST_PATH="$FC_HOST/qt6" -DQt6_DIR="$PS_STAGE/lib/cmake/Qt6" -DCMAKE_PREFIX_PATH="$PS_STAGE" \
   -DwxBUILD_TOOLKIT=qt -DwxBUILD_SHARED=OFF -DwxBUILD_MONOLITHIC=OFF -DwxBUILD_SAMPLES=OFF -DwxBUILD_TESTS=OFF \
   -DwxBUILD_DEMOS=OFF -DwxBUILD_BENCHMARKS=OFF -DwxBUILD_INSTALL=ON -DwxBUILD_PRECOMP=OFF -DwxBUILD_STRIPPED_RELEASE=OFF \
-  -DwxUSE_OPENGL=ON -DwxUSE_GLCANVAS_EGL=OFF -DwxUSE_WEBVIEW=OFF -DwxUSE_MEDIACTRL=OFF -DwxUSE_SOUND=OFF \
+  -DwxUSE_OPENGL=ON -DwxUSE_GLCANVAS_EGL=OFF -DwxUSE_WEBVIEW=ON -DwxUSE_WEBVIEW_CHROMIUM=OFF -DwxUSE_MEDIACTRL=OFF -DwxUSE_SOUND=OFF \
   -DwxUSE_LIBSDL=OFF -DwxUSE_SECRETSTORE=OFF -DwxUSE_LIBMSPACK=OFF -DwxUSE_LIBNOTIFY=OFF -DwxUSE_LIBGNOMEVFS=OFF \
   -DwxUSE_LIBLZMA=OFF -DwxUSE_LIBTIFF=OFF -DwxUSE_LIBWEBP=OFF -DwxUSE_NANOSVG=builtin -DwxUSE_STC=OFF \
   -DwxUSE_LIBPNG=sys -DwxUSE_LIBJPEG=sys -DwxUSE_ZLIB=sys -DwxUSE_EXPAT=sys -DwxUSE_REGEX=builtin \
