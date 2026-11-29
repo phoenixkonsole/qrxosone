@@ -6,7 +6,7 @@
 # the test passes when "List T:" in the guest shows hello.pdf. qrxboot prints the guest console only when the
 # machine stops (guest.txt); while it runs, the console grows in <work dir>/live.txt (QRXBOOT_LIVE, qrxboot of
 # 2026-11-29 or later).
-#   QRXBOOT=<engine build>/qrxboot run-headless.sh ARCHIVE.tar.xz [work dir] [seconds]
+#   QRXBOOT=<engine build>/qrxboot [QRX_CORES=2] [QRX_RAM_MB=2048] run-headless.sh ARCHIVE.tar.xz [work dir] [seconds]
 set -Eeuo pipefail
 . "$(dirname "$0")/../env.sh"
 ARCHIVE=${1:?usage: run-headless.sh ARCHIVE.tar.xz [work dir] [seconds]}
@@ -47,7 +47,7 @@ echo "disk: $size_mb MB"
 CMD="$PRE$RUN"' --headless --convert-to pdf --outdir /T /SYS/hello.txt\nList T:\nshutdown\n'
 QRXBOOT_LIVE="${QRXBOOT_LIVE:-$W/live.txt}" \
 QRXBOOT_DISK="$W/lo.img" QRXBOOT_CMDLINE="econsole-startup" QRXBOOT_INPUT="$CMD" \
-  "$QRXBOOT" "$CORE" "$SECS" 2 ${QRX_RAM_MB:-2048} "$A/Libs/utility.library" "$A/Libs/aros.library" "$A/boot/native/Devs/battclock.resource" \
+  "$QRXBOOT" "$CORE" "$SECS" ${QRX_CORES:-2} ${QRX_RAM_MB:-2048} "$A/Libs/utility.library" "$A/Libs/aros.library" "$A/boot/native/Devs/battclock.resource" \
   "$A/boot/native/Devs/timer.device" "$A/boot/native/Libs/expansion.library" "$A/Devs/bootloader.resource" \
   "$A/Libs/dos.library" "$A/Devs/lddemon.resource" "$A/L/econsole-handler" "$A/Devs/FileSystem.resource" \
   "$A/L/afs-handler" "$A/Devs/qrxdisk.device" "$A/Devs/shell.resource" "$A/Devs/shellcommands.resource" \
