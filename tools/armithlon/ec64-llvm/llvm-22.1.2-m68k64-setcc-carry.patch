@@ -1,0 +1,27 @@
+m68k64: SETCC_CARRY (SUBX) after CMP read a stale X flag. The 68k's CMP sets C, not X.
+Applies after llvm-22.1.2-m68k64.patch (to the M68k64 fork of make-fork.py).
+
+--- a/llvm/lib/Target/M68k64/M68k64ISelLowering.cpp
++++ b/llvm/lib/Target/M68k64/M68k64ISelLowering.cpp
+@@ -2362,12 +2362,18 @@
+         return Res;
+       }
+ 
+-      Cmp = DAG.getNode(M68k64ISD::CMP, DL, MVT::i8,
+-                        DAG.getConstant(1, DL, CmpOp0.getValueType()), CmpOp0);
++      // SETCC_CARRY becomes SUBX, which reads the X flag. Unlike x86's CMP, the 68k's CMP
++      // sets C but leaves X alone, so SUBX after "cmpi #1, x" used a stale X (in practice the
++      // bit an earlier shift left there): std::u16string_view::find returned (nullptr - data)
++      // instead of npos. SUB computes the same flags as that CMP and sets X like C.
++      SDVTList SubVTs = DAG.getVTList(CmpOp0.getValueType(), MVT::i32);
++      SDValue Sub = DAG.getNode(M68k64ISD::SUB, DL, SubVTs, CmpOp0,
++                                DAG.getConstant(1, DL, CmpOp0.getValueType()));
+ 
+       SDValue Res = // Res = 0 or -1.
+           DAG.getNode(M68k64ISD::SETCC_CARRY, DL, Op.getValueType(),
+-                      DAG.getConstant(M68k64::COND_CS, DL, MVT::i8), Cmp);
++                      DAG.getConstant(M68k64::COND_CS, DL, MVT::i8),
++                      SDValue(Sub.getNode(), 1));
+ 
+       if (isAllOnesConstant(Op1) != (CondCode == M68k64::COND_EQ))
+         Res = DAG.getNOT(DL, Res, Res.getValueType());

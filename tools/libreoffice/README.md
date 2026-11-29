@@ -97,32 +97,32 @@ kein Python, keine Erweiterungen, keine Datenbank, kein Skia/OpenGL, keine Hilfe
 (keine Relokation von Bibliotheken beim Start); nur geänderte Pixel werden kopiert; Mausbewegungen werden zusammengefasst.
 `--enable-mergelibs` ist bewusst aus: es spart nur dynamische Relokationen, die es hier nicht gibt.
 
-## Stand (2026-11-28)
+## Stand (2026-11-29)
 
 | Schritt | Stand |
 | --- | --- |
 | Quellen beschaffen, prüfen (SHA-256, GPG), im Repository | fertig |
 | Toolchain, libc++ mit Lokalisierung und `random_device`, geteilte Bibliotheken (21) | gebaut |
 | `configure` für `m68k64-unknown-aros` | läuft durch |
-| Linux-Werkzeuge (cross-toolset: cppumaker, svidl, …) | gebaut |
-| Bau für m68k64 | läuft; sal, Boost, ICU (mit Big-Endian-Daten) und die ersten Module übersetzen; siehe unten |
-| UNO-Brücke | übersetzt im Gesamtbau; **der ABI-Test läuft im Gast durch** (siehe unten) |
-| VCL-Plugin | geschrieben, im Gast nicht getestet |
-| Programm linken, im EC64-Gast starten | offen |
-| App-Store-Paket | Skript fertig (`package-appstore.sh`), Archiv gibt es erst nach dem Bau |
+| Linux-Werkzeuge (cross-toolset) | gebaut |
+| Bau für m68k64: alle Bibliotheken | **gebaut** |
+| `soffice.bin` linken | **gelinkt**: 208 MB Code, 64 MB Rodata; 19 statt 449.066 Abschnitte (`merge-except.ld`, `--force-group-allocation`), gestrippt 492 MB |
+| App-Store-Archiv | `libreoffice-26.8.3.1-qrx64-1.tar.xz`, 80,6 MB, installiert 575 MB (noch nicht im Katalog, noch kein Release) |
+| UNO-Brücke | ABI-Test im Gast: PASS |
+| **Start im Gast** (EC64-Referenzmaschine, 2 Kerne, 2 GB) | `LoadSeg` lädt das Programm, C++-Laufzeit, sal, Komponenten-Manager und Ausnahmen laufen; der Bootstrap brauchte den Programmpfad von dos.library (`arosexe.c`, behoben); weiter siehe `tests/run-headless.sh` |
+| VCL-Plugin (Fenster) | übersetzt und gelinkt, im Gast nicht getestet |
 
-Ehrlich: Ein laufendes LibreOffice gibt es noch nicht. Offen in dieser Reihenfolge:
+Offen in dieser Reihenfolge:
 
-1. Den m68k64-Bau zu Ende bringen (weitere Fremdbibliotheken und Module, die AROS-Lücken treffen; jede Stelle kommt
-   in den Patch).
-2. Linken mit collect-aros: ein sehr großes statisches Programm; offene Symbole (z. B. aus `xmlsecurity` ohne
-   Kryptographie) schließen.
-3. Im EC64-Gast: zuerst `soffice.bin --headless --convert-to pdf` (sal, UNO-Brücke, Filter, ohne Fenster), dann die
-   Oberfläche. Für die Brücke ist der Assembler-Teil im Gast geprüft, die Anbindung an cppu noch nicht.
-4. Geschwindigkeit messen. Der EC64 rechnet Gleitkomma in Software; Calc wird das spüren. Ein Start dauert auf einem
-   Interpreter-Kern lange, mit dem Long-Mode-JIT deutlich kürzer.
-5. Deutsch als Oberflächensprache (`--with-lang="en-US de"`, braucht `orig-translations` aus dem Ubuntu-Archiv),
-   Kryptographie (OpenSSL 3.5 aus dem tor-Port) für Signaturen und verschlüsselte Dokumente.
+1. `soffice.bin --headless --convert-to pdf` im Gast bis zur PDF-Datei (`tests/run-headless.sh`).
+2. Die Oberfläche im Fenster (`vcl/aros`) auf dem 64-Bit-Desktop.
+3. **Lange Dateinamen**: 19 Dateien des Pakets haben Namen über 30 Zeichen (Dialog-`.ui`, Vorlagen). FFS (DOS\1) kann
+   das nicht; installiert werden muss auf ein Dateisystem mit langen Namen (HostFS wie im 32-Bit-System, SFS) —
+   für das 64-Bit-System braucht die EC64-Engine dafür noch die HostFS-Freigabe (siehe `docs/armithlon/qrx-appstore.md`).
+4. **Speicher**: `qrxboot` startet das 64-Bit-System nur mit bis zu 2048 MB (3072 MB und mehr bleiben vor der ersten
+   Ausgabe stehen); LibreOffice braucht davon etwa 600 MB für das Programm.
+5. Geschwindigkeit messen (Gleitkomma in Software; der erste Start lief bis zum Fehler 3,3 Milliarden Befehle).
+6. Deutsch als Oberflächensprache, Kryptographie (OpenSSL), Stack-Schutz aus (`-fno-stack-protector`, kostet Zeit).
 
 ## Test der UNO-Brücke im Gast
 

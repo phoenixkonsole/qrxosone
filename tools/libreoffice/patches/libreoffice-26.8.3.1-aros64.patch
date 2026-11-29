@@ -2107,6 +2107,35 @@ index 000000000..7e2f4e0db
 +}
 +
 +/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/sal/osl/unx/module.cxx b/sal/osl/unx/module.cxx
+index 0da54f475..eded45f76 100644
+--- a/sal/osl/unx/module.cxx
++++ b/sal/osl/unx/module.cxx
+@@ -31,10 +31,23 @@
+ #include <limits.h>
+ #include "file_url.hxx"
+ 
++#ifdef __AROS__
++extern "C" int qrx_aros_executable_path(char* buf, unsigned long size); // arosexe.c
++#endif
++
+ static bool getModulePathFromAddress(void * address, rtl_String ** path)
+ {
+     bool result = false;
+-#if HAVE_UNIX_DLAPI
++#if defined __AROS__
++    // QRX OS One 64: no shared objects, every address belongs to the program itself
++    (void) address;
++    char buf[PATH_MAX];
++    result = qrx_aros_executable_path(buf, sizeof buf) != 0;
++    if (result)
++    {
++        rtl_string_newFromStr(path, buf);
++    }
++#elif HAVE_UNIX_DLAPI
+     Dl_info dl_info;
+ 
+     result = dladdr(address, &dl_info) != 0;
 diff --git a/sal/osl/unx/process_impl.cxx b/sal/osl/unx/process_impl.cxx
 index 12a8a7add..45e4ddd7b 100644
 --- a/sal/osl/unx/process_impl.cxx
@@ -2222,6 +2251,84 @@ index cf5473ff2..2e9d5e82f 100644
  #define STRUCT_TM_HAS_GMTOFF 1
  
  #elif defined(__sun)
+diff --git a/sal/osl/unx/uunxapi.cxx b/sal/osl/unx/uunxapi.cxx
+index a406b8e34..e9e9b344f 100644
+--- a/sal/osl/unx/uunxapi.cxx
++++ b/sal/osl/unx/uunxapi.cxx
+@@ -28,6 +28,9 @@
+ #include "unixerrnostring.hxx"
+ #include <limits.h>
+ #include <rtl/ustring.hxx>
++#include <rtl/strbuf.hxx>
++#include <cstring>
++#include <vector>
+ #include <osl/thread.h>
+ #include <sal/log.hxx>
+ 
+@@ -219,6 +222,51 @@ template<> OString fromOString(OString const & s) { return s; }
+ template<> OUString fromOString(OString const & s)
+ { return OStringToOUString(s, osl_getThreadTextEncoding()); }
+ 
++#ifdef __AROS__
++// QRX OS One 64: realpath() of AROS's C library returns NULL (errno 0) even for existing
++// files given as Unix paths (/QRXSYS/dir/file, the form of programs linked with nixmain.o).
++// The path is made absolute and normalized here (".", "..", "//"); it must exist. AROS has
++// no symbolic links on its usual file systems, so nothing else needs resolving.
++static bool aros_realpath(const char* path, char* out)
++{
++    OString p(path);
++    if (!p.startsWith("/"))
++    {
++        char cwd[PATH_MAX];
++        if (!getcwd(cwd, sizeof cwd))
++            return false;
++        p = OString(cwd) + "/" + p;
++    }
++    std::vector<OString> parts;
++    sal_Int32 i = 0;
++    do
++    {
++        OString seg = p.getToken(0, '/', i);
++        if (seg.isEmpty() || seg == ".")
++            continue;
++        if (seg == "..")
++        {
++            if (!parts.empty())
++                parts.pop_back();
++            continue;
++        }
++        parts.push_back(seg);
++    } while (i >= 0);
++    OStringBuffer b;
++    for (auto const& seg : parts)
++        b.append("/" + seg);
++    if (b.isEmpty())
++        b.append('/');
++    if (b.getLength() >= PATH_MAX)
++        return false;
++    struct stat st;
++    if (stat(b.getStr(), &st) != 0)
++        return false;
++    strcpy(out, b.getStr());
++    return true;
++}
++#endif
++
+ template<typename T> bool realpath_(const T& pstrFileName, T& ppstrResolvedName)
+ {
+     OString fn = toOString(pstrFileName);
+@@ -245,7 +293,11 @@ template<typename T> bool realpath_(const T& pstrFileName, T& ppstrResolvedName)
+     accessFilePathState *state = prepare_to_access_file_path(fn.getStr());
+ 
+     char  rp[PATH_MAX];
++#ifdef __AROS__
++    bool  bRet = aros_realpath(fn.getStr(), rp);
++#else
+     bool  bRet = realpath(fn.getStr(), rp);
++#endif
+     int   saved_errno = errno;
+     if (!bRet)
+         SAL_INFO("sal.file", "realpath(" << fn << "): " << UnixErrnoString(saved_errno));
 diff --git a/solenv/gbuild/platform/AROS_M68K64_GCC.mk b/solenv/gbuild/platform/AROS_M68K64_GCC.mk
 new file mode 100644
 index 000000000..193ef97a1

@@ -32,6 +32,19 @@ CMake: soft float for `float` and `double` (the core has no FPU) and the 64- and
 
 This ABI is a starting point and will change with AROS 64-bit.
 
+## Fixed: SUBX after CMP (2026-11-29)
+
+`llvm-22.1.2-m68k64-setcc-carry.patch` (applied by `build.sh` after the m68k64 patch). The x86-derived
+lowering of `select (x == 0), -1, y` (and `x != 0`) made `cmpi #1, x` followed by `SETCC_CARRY`, which is
+`subx dN, dN`. On the 68k, CMP sets C but leaves X unchanged, so SUBX used a stale X flag. Found by the
+LibreOffice port: libc++'s `std::u16string_view::find` returned `(nullptr - data) / 2` instead of `npos`
+when the character was missing, so `OUString::indexOf` failed and every file URL was rejected.
+`tests/setcc_carry.cpp` shows it in the guest (expected output in the file). The lowering now uses SUB,
+which sets the same flags and X like C.
+
+Everything built with an earlier clang can carry the bug: the AROS 64 system, libc++, the ports. They
+need to be rebuilt with the fixed compiler.
+
 ## Not there yet
 
 Registers D8 to D15 and A8 to A15 in the allocator, the disassembler, the privileged instructions in the
