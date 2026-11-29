@@ -10,7 +10,6 @@ fmtlib          universe fmtlib_11.1.1+ds1.orig.tar.xz
 yaml-cpp        main     yaml-cpp_0.8.0+dfsg.orig.tar.xz
 xerces-c        universe xerces-c_3.2.4+debian.orig.tar.xz
 opencascade     universe opencascade_7.8.1+dfsg1.orig.tar.xz
-mesa            main     mesa_24.0.5.orig.tar.gz
 coin3           universe coin3_4.0.7+ds.orig.tar.xz
 qt6-base        universe qt6-base_6.8.3+dfsg.orig.tar.xz
 qt6-svg         universe qt6-svg_6.8.3.orig.tar.xz
