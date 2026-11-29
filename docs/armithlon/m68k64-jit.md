@@ -190,6 +190,23 @@ Assertion failures in the guest (`MOZ_ASSERT` in debug builds) wait on the conso
 failing test looks like a hang: `QRX_EC64_ENDREGS=1` (registers and stack of each core at the end) and
 the profiler's per-PC counts (`qrx_ec64_run --profile`) find them.
 
+### ThunderCat with the JIT (2026-11-29)
+
+ThunderCat starts and renders qrx.rocks with the Baseline Interpreter and the Baseline JIT (Ion and
+wasm off). The JS benchmark page (`Web/jsbench`, 2 cores, x86-64 host):
+
+| part | C++ interpreter | Baseline JIT |
+|---|---|---|
+| total | 3480 ms | 1240 ms (2.8x) |
+| props | 2260 ms | 720 ms |
+| arrays | | 200 ms |
+| strings | | 240 ms |
+| fib | | 80 ms |
+
+The JIT run had the jit-tests running on the host's other two cores. Startup is not faster: the
+page appears after 200 to 300 s either way, most of that is C++ (layout, style, startup scripts
+that run once).
+
 ### Register and flag rules the MacroAssembler follows
 
 - Data and address registers: arithmetic, logic and shifts run on data registers. With an address
