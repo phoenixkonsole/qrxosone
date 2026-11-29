@@ -17,7 +17,7 @@ cmake_build -DQT_HOST_PATH="$FC_HOST/qt6" -DQT_QMAKE_TARGET_MKSPEC=aros-clang -D
   -DFEATURE_openssl=OFF -DFEATURE_sql=OFF -DFEATURE_cups=OFF -DFEATURE_fontconfig=OFF -DFEATURE_freetype=ON \
   -DFEATURE_system_freetype=ON -DFEATURE_harfbuzz=ON -DFEATURE_system_harfbuzz=OFF -DFEATURE_system_png=OFF \
   -DFEATURE_system_jpeg=OFF -DFEATURE_system_pcre2=OFF -DFEATURE_system_zlib=ON -DFEATURE_zstd=OFF \
-  -DFEATURE_brotli=OFF -DFEATURE_gssapi=OFF -DFEATURE_libproxy=OFF -DFEATURE_process=OFF -DFEATURE_library=OFF \
+  -DFEATURE_brotli=OFF -DFEATURE_gssapi=OFF -DFEATURE_libproxy=OFF -DFEATURE_process=ON -DFEATURE_library=OFF \
   -DFEATURE_sharedmemory=OFF -DFEATURE_systemsemaphore=OFF -DFEATURE_inotify=OFF -DFEATURE_poll_ppoll=OFF \
   -DFEATURE_poll_pollts=OFF -DFEATURE_forkfd_pidfd=OFF -DFEATURE_stack_protector=OFF -DFEATURE_reduce_relocations=OFF \
   -DFEATURE_printsupport=ON -DFEATURE_concurrent=ON -DFEATURE_network=ON -DFEATURE_xml=ON -DFEATURE_testlib=ON \

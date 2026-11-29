@@ -112,8 +112,8 @@ Der 68100EC64 hat keine FPU: Jede Gleitkommaoperation ist ein Aufruf in die Soft
 
 Mit dem AROS 64 aus `prebuilt-toolchains` (fb37e6d) war VLC unter `QRX_EC64_SMP_SPREAD=1` instabil (Ton brach ab,
 Blockfehler, Hänger). Behoben durch `69cdfb1` (m68k64-Atomics mit CAS statt `Disable()`, vorher lief auf SMP jedes
-`Signal()`/`Wait()` über das globale Forbid). Offen auf OS-Seite: zeitbegrenzte Wartezeiten und `nanosleep` haben
-20 ms Auflösung (timer.device am 50-Hz-VBlank, `tests/smp-timing.c`).
+`Signal()`/`Wait()` über das globale Forbid). Zeitbegrenzte Wartezeiten und `nanosleep` hatten 20 ms Auflösung (timer.device am 50-Hz-VBlank); seit dem
+1-ms-timer.device (`tools/armithlon/aros-qrx/README.md`) ist es 1 ms (`tests/smp-timing.c`: 5 ms dauern 6,0 ms).
 
 Früher gemessen auf der x86-64-Referenzmaschine (`qrxboot`/`qrx_ec64_run`, **Interpreter ohne JIT**, etwa 80 Millionen
 Befehle pro Sekunde): Ton allein (AAC 48 kHz Stereo, 60 s) läuft in Echtzeit und lückenlos (59,3 s Ton im Mitschnitt,

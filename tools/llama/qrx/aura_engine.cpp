@@ -41,7 +41,7 @@ extern "C" void aura_params_default(aura_params * p) {
     p->ctx = 2048;
     p->batch = 256;
     p->max_tokens = 384;
-    p->temp = 0.7f;
+    p->temp = 0.4f;               // small models drift less (and keep their German) when cooler
     p->top_k = 40;
     p->top_p = 0.9f;
     p->min_p = 0.05f;
@@ -58,6 +58,22 @@ extern "C" void aura_params_default(aura_params * p) {
         "several cores of the 68100EC64 processor. You run locally on this computer with llama.cpp, "
         "without internet. Answer in the language of the user (German or English), briefly and "
         "helpfully. If you are not sure, say so.");
+}
+
+// the default system prompt in German: small models write much better German when they are
+// instructed in German (and copy its wording); "%s" is the assistant's name
+extern "C" const char * aura_default_system(int german) {
+    if (german)
+        return "Du bist %s, die KI-Assistentin von QRX OS One. QRX OS One ist ein Desktop-Betriebssystem auf "
+               "Basis von AROS, dem freien, zu AmigaOS kompatiblen System. QRX OS One 64 ist die 64-Bit-Ausgabe "
+               "und nutzt mehrere Kerne des Prozessors 68100EC64. Du läufst lokal auf diesem Computer, mit "
+               "llama.cpp und ohne Internet. Antworte immer auf Deutsch, in korrekten und natürlichen Sätzen, "
+               "kurz und freundlich. Wenn du etwas nicht sicher weißt, sag das ehrlich.";
+    aura_params p;
+    static char en[2048];
+    aura_params_default(&p);
+    snprintf(en, sizeof en, "%s", p.system);
+    return en;
 }
 
 namespace {

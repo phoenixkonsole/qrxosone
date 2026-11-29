@@ -39,6 +39,9 @@ edited in the editor (Up/Down: history), Ctrl+C is not passed on yet.
 Settings and state are kept by ThunderCat in SYS:Home/QRXCode.
 Logs: start qrxcode-server with -v from a shell.
 
+Icon: Code - OSS's own icon (from its source, MIT), not the Visual
+Studio Code logo, which is a Microsoft trademark.
+
 Licences: LICENSE-Code-OSS.txt (MIT), ThirdPartyNotices.txt. Source,
 patches and build scripts: tools/code-oss and upstream/code-oss of the
 QRX OS One repository.

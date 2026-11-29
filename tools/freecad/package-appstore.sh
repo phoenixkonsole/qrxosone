@@ -44,6 +44,7 @@ lic Boost.txt "$S/boost1.88/LICENSE_1_0.txt"; lic Xerces-C.txt "$S/xerces-c/LICE
 lic Eigen-MPL2.txt "$S/eigen3/COPYING.MPL2"; lic fmt.txt "$S/fmtlib/LICENSE"; lic yaml-cpp.txt "$S/yaml-cpp/LICENSE"
 lic FreeType.txt "$S/freetype/LICENSE.TXT"; lic zlib.txt "$S/zlib/LICENSE"; lic libpng.txt "$S/libpng1.6/LICENSE"
 lic libjpeg-turbo.txt "$S/libjpeg-turbo/LICENSE.md"; lic expat.txt "$S/expat/COPYING"; lic bzip2.txt "$S/bzip2/LICENSE"
+lic zipios++.txt "$S/zipios++/COPYING"; lic libE57Format.txt "$S/libe57format/LICENSE.md"; lic Microsoft-GSL.txt "$S/ms-gsl/LICENSE"
 lic DejaVu.txt "$W/dejavu/usr/share/doc/fonts-dejavu-core/copyright"
 chmod 755 "$D/Start" "$D/bin/FreeCAD" "$D/bin/FreeCADCmd"
 # 4. the archive: fixed dates, owners and order

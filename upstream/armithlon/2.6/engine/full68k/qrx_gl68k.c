@@ -935,6 +935,9 @@ static bool qgl_egl_init(void)
 static QglNative qgl_native_create(QglNative share)
 {
     if (!qgl_egl_init()) return NULL;
+    /* the bound API is per thread, and each core of the 68100EC64 is a host thread: a core other
+       than the one that initialised EGL would otherwise ask for an OpenGL ES context (EGL_BAD_MATCH) */
+    eglBindAPI(EGL_OPENGL_API);
     /* the legacy (compatibility) profile, GLSL 1.20, like kCGLOGLPVersion_Legacy */
     const EGLint at[] = {EGL_CONTEXT_MAJOR_VERSION, 2, EGL_CONTEXT_MINOR_VERSION, 1, EGL_NONE};
     EGLContext c = eglCreateContext(qgl_dpy, qgl_cfg, share ? share : EGL_NO_CONTEXT, at);
@@ -1204,8 +1207,37 @@ void qrx_gl68k_service(uint8_t *ram, uint64_t ram_size, uint8_t *q)
         p = e;
     }
     g->arena_used = 0;
+#ifndef __APPLE__
+    /* EGL lets a context be current on one thread only, and each core of the 68100EC64 is a host
+       thread: let go of it, so that the next request (from whichever core) can take it */
+    if (g->cur)
+        qgl_native_current(NULL);
+#endif
     W32(q + 32, (uint32_t)(g->ret >> 32));
     W32(q + 36, (uint32_t)g->ret);
+}
+
+/* Whether the host can serve the GL 2.1 door (the board's feature bit 1). On the Mac CGL always
+   can; on Linux an EGL display with desktop OpenGL and a 2.1 (compatibility) context must exist.
+   QRX_EC64_GL=0 turns the door off. Called with the board's GL lock held. */
+bool qrx_gl68k_available(void)
+{
+    static int state;
+    const char *e = getenv("QRX_EC64_GL");
+    if (e && *e == '0') return false;
+#ifdef __APPLE__
+    return true;
+#else
+    if (!state) {
+        QglNative c = qgl_native_create(NULL);
+        state = c ? 1 : -1;
+        if (c) {
+            qgl_native_current(NULL);
+            qgl_native_destroy(c);
+        }
+    }
+    return state > 0;
+#endif
 }
 
 void qrx_gl68k_report(void)
