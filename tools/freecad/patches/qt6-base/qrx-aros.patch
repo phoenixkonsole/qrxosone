@@ -1,11 +1,11 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/cmake/QtMkspecHelpers.cmake b/cmake/QtMkspecHelpers.cmake
 --- a/cmake/QtMkspecHelpers.cmake	2025-02-13 17:45:28.000000000 +0000
-+++ b/cmake/QtMkspecHelpers.cmake	2026-11-29 02:47:25.630181468 +0000
++++ b/cmake/QtMkspecHelpers.cmake	2026-11-29 02:55:50.590736714 +0000
 @@ -105,6 +105,8 @@
                   set(QT_DEFAULT_MKSPEC solaris-cc)
              endif()
          endif()
-+    elseif(AROS)
++    elseif(CMAKE_SYSTEM_NAME STREQUAL "AROS")
 +        set(QT_DEFAULT_MKSPEC aros-clang)
      elseif(HURD)
          set(QT_DEFAULT_MKSPEC hurd-g++)
