@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <osl/file.hxx>
 #include <osl/process.h>
-#include <rtl/bootstrap.h>
+#include <rtl/bootstrap.hxx>
 #include <rtl/ustring.hxx>
 #include <rtl/uri.hxx>
 #include <rtl/character.hxx>
@@ -14,6 +14,17 @@ static const char* s(const OUString& u) { static OString o; o = OUStringToOStrin
 int main(int argc, char** argv)
 {
     osl_setCommandArgs(argc, argv);
+    // arguments starting with '%' ('%' stands for '$', which the AROS shell expands itself): print their expansion by rtl::Bootstrap (the program's fundamentalrc
+    // and the other ini files of LibreOffice when SalProbe is in program/), then stop
+    if (argc > 1 && argv[1][0] == '%') {
+        for (int i = 1; i < argc; i++) {
+            OUString m = OUString::fromUtf8(argv[i]).replace('%', '$');
+            rtl::Bootstrap::expandMacros(m);
+            osl::DirectoryItem it;
+            std::printf("%s = '%s' (DirectoryItem::get %d)\n", argv[i], s(m), (int)osl::DirectoryItem::get(m, it));
+        }
+        return 0;
+    }
     OUString exe;
     std::printf("osl_getExecutableFile %d %s\n", (int)osl_getExecutableFile(&exe.pData), s(exe));
     OUString url = argc > 1 ? OUString::fromUtf8(argv[1]) : u"file:///QRXSYS/Apps/libreoffice/program/unorc"_ustr;
