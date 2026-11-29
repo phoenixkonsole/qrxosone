@@ -45,9 +45,9 @@ GIMP 3.2.8 with its GUI (GTK 3 with an Intuition GDK backend) for QRX OS One 64,
 upstream archives in `upstream/gimp`, patches and the QRX code separately in `tools/gimp`:
 [port, build, tests](docs/armithlon/gimp-qrx64.md).
 
-VLC media player 3.0.24 (with FFmpeg 7.1.1) for QRX OS One 64, with its own player window, video and
-board sound output and an App Store package; upstream archives in `upstream/vlc`, patches and the QRX modules
-separately in [tools/vlc](tools/vlc/README.md).
+KittyPlay, the media player of QRX OS One 64: VLC media player 3.0.24 (with FFmpeg 7.1.1) with its own
+player window, video and board sound output, FPU build and an App Store package; upstream archives in `upstream/vlc`,
+patches, the QRX modules and the KittyPlay branding separately in [tools/vlc](tools/vlc/README.md).
 
 Code - OSS 1.148.0 (the open-source base of VS Code) for QRX OS One 64: the web workbench in ThunderCat,
 with the native `qrxcode-server` for files, search on all cores and AROS shells, syntax highlighting
