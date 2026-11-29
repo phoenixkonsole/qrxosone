@@ -1,0 +1,26 @@
+// QRX OS One 64: libc++ for AROS is built without std::random_device (_LIBCPP_HAS_RANDOM_DEVICE 0:
+// no /dev/urandom). This wrapper adds one that draws from arc4random_buf (libqrxaroscompat, the
+// host's entropy), so code seeding a generator from std::random_device builds unchanged
+// (VTK, Netgen, ...). Every package gets it through -I tools/freecad/qrx/include-c++ (env.sh),
+// ahead of the C++ library the compiler wrapper puts first.
+#include_next <random>
+#if defined(__AROS__) && defined(_LIBCPP_VERSION) && !_LIBCPP_HAS_RANDOM_DEVICE && !defined(QRX_RANDOM_DEVICE)
+#define QRX_RANDOM_DEVICE 1
+#include <stddef.h>
+#include <string>
+extern "C" void arc4random_buf(void *, size_t);
+_LIBCPP_BEGIN_NAMESPACE_STD
+class random_device {
+public:
+  using result_type = unsigned int;
+  static constexpr result_type min() { return 0; }
+  static constexpr result_type max() { return ~0u; }
+  random_device() {}
+  explicit random_device(const string &) {}
+  random_device(const random_device &) = delete;
+  random_device &operator=(const random_device &) = delete;
+  result_type operator()() { result_type v; arc4random_buf(&v, sizeof(v)); return v; }
+  double entropy() const noexcept { return 32.0; }
+};
+_LIBCPP_END_NAMESPACE_STD
+#endif

@@ -597,12 +597,34 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         return 1;
     if (!strcmp(lib, "intuition") && qrx_os4_boopsi_method(m, o, name, r))
         return 1;
+    if (!strcmp(lib, "intuition") && (!strcmp(name, "AddGadget") || !strcmp(name, "RemoveGadget") ||
+                                      !strcmp(name, "AddGList") || !strcmp(name, "RemoveGList") ||
+                                      !strcmp(name, "RefreshGList") || !strcmp(name, "SetWindowPointerA"))) {
+        /* the program's own gadgets stay out of the AROS window; the system pointer stays */
+        *r = !strcmp(name, "AddGadget") || !strcmp(name, "AddGList") ? 0xFFFFu : 0u;
+        return 1;
+    }
     if (!strcmp(lib, "utility") && !strcmp(name, "CallHookPkt")) {
         *r = qrx_os4_call_hook(m, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3));
         return 1;
     }
     if (!strcmp(lib, "dos"))
         return qrx_os4_dos_method(m, o, name, r);
+    if (!strcmp(lib, "commodities")) {
+        /* a broker and its objects exist, but no input events or hotkeys reach them */
+        if (!strcmp(name, "CxBroker") || !strcmp(name, "CreateCxObj")) {
+            *r = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+            return 1;
+        }
+        if (!strcmp(name, "DeleteCxObj") || !strcmp(name, "DeleteCxObjAll")) {
+            if (qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
+                qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
+            *r = 0;
+            return 1;
+        }
+        *r = 0;              /* AttachCxObj, ActivateCxObj, CxObjError (none), CxMsg... */
+        return 1;
+    }
     if (!strcmp(lib, "application")) {
         /* application.library: registering works (an id), no other applications, no prefs */
         static uint32_t next_app = 1;

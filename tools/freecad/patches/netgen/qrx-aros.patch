@@ -1,0 +1,37 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-06-29 06:51:47.000000000 +0000
++++ b/CMakeLists.txt	2026-11-29 20:29:34.552039466 +0000
+@@ -412,7 +412,8 @@
+         find_library( FREETYPE NAMES freetype HINTS ${OpenCASCADE_LIBRARY_DIR})
+         list(APPEND OCC_LIBRARIES ${FREETYPE})
+         target_link_libraries(occ_libs INTERFACE ${FREETYPE})
+-        if(UNIX AND NOT APPLE)
++        # QRX OS One (AROS): OCCT is built without fontconfig
++        if(UNIX AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "AROS")
+           find_package(Fontconfig REQUIRED)
+           target_link_libraries(occ_libs INTERFACE ${Fontconfig_LIBRARIES})
+         endif()
+@@ -531,7 +532,10 @@
+ # include instead of add_subdirectory to recognize the generated source files properly
+ include(rules/CMakeLists.txt)
+ 
+-add_subdirectory(windows)
++# QRX: Debian's archive leaves the windows directory out
++if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/windows)
++  add_subdirectory(windows)
++endif()
+ add_subdirectory(libsrc)
+ add_subdirectory(ng)
+ add_subdirectory(tutorials)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/rules/CMakeLists.txt b/rules/CMakeLists.txt
+--- a/rules/CMakeLists.txt	2026-06-29 06:51:47.000000000 +0000
++++ b/rules/CMakeLists.txt	2026-11-29 20:29:55.763299197 +0000
+@@ -1,7 +1,7 @@
+ # this file is included from the parent directory (otherwise generated source files are not recognized properly by cmake)
+ 
+ # generate .cpp files containing the string of the .rls meshing rule files
+-if(EMSCRIPTEN)
++if(EMSCRIPTEN OR CMAKE_CROSSCOMPILING)  # QRX: the generator runs on the build machine
+   add_custom_command(OUTPUT makerls
+     COMMAND g++ ${CMAKE_CURRENT_SOURCE_DIR}/rules/makerlsfile.cpp -o ${CMAKE_CURRENT_BINARY_DIR}/makerls
+     )
