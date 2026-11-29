@@ -112,34 +112,52 @@ beide auf dem Workbench-Screen von QRX OS One 64 (EC64, 4 Kerne, Bild von `qrx_e
   DrawInfos frei.
 - **Ohne Grafik:** intuition, graphics und cybergraphics werden erst bei Bedarf geöffnet. Auf einem System
   ohne Grafik (oder auf dem Linux-/macOS-Host) schlagen Fenster sauber fehl, Requester erscheinen als Text.
-- **Offen:** Gadgets, BOOPSI/MUI (siehe unten), eigene Screens (`OpenScreenTagList`), RastPorts ohne
+- **Offen:** GadTools-Gadgets in QRXMorphOS, eigene BOOPSI-Klassen (`MUI_CreateCustomClass`), eigene Screens (`OpenScreenTagList`), RastPorts ohne
   Fenster (eigene BitMaps, `AllocBitMap`/`BltBitMap`), Lock/UnlockBitMap und diskfont.library.
 
 ![GadTools-Menü eines MorphOS-Programms](qrxmorphos-menu.png)
 
-### MUI und GadTools-Gadgets: Blocker im AROS-64-Port
+### MUI (Zune) und der STACKED-Fehler im AROS-64-Port
 
-MorphOS-Programme sind fast alle MUI-Programme. Die naheliegende Brücke ist Zune, AROS' MUI.
-`muimaster.library` ist im vorgebauten AROS 64 nicht enthalten; aus dem Quellbaum (`upstream/aros-deadwood`,
-mit dem qrx-m68k64-Patch) baut sie sich mit `workbench-libs-muimaster-quick`, dazu `commodities`,
-`datatypes`, `icon` und `rexxsyslib` (commodities braucht eine kleine Korrektur: `ie_TimeStamp` ist
-auf AROS 64 eine `timeval32`). Ein natives Zune-Programm legt dann Application und Window an, das
-Fenster öffnet aber nie.
+![MorphOS-MUI-Programm auf Zune](qrxmorphos-mui.png)
 
-Ursache, im Gast nachgewiesen (Debug-Ausgaben im Window-Dispatcher): Jede über `DoMethod` gebaute
-Nachricht kommt mit `MethodID 0` an. Die Nachrichtenstrukturen deklarieren `STACKED ULONG MethodID`
-(und rund 850 weitere `STACKED ULONG/LONG/WORD/BYTE`-Felder) als 4-Byte-Feld am Anfang eines
-8-Byte-Slots; die Varargs-Makros (`DoMethod`, `DoSuperMethod`, `CoerceMethod` in `clib/alib_protos.h`)
-bauen ein IPTR-Array. Auf dem little-endian x86-64-AROS liest der Dispatcher zufällig die richtige
-Hälfte, auf dem big-endian m68k64 die obere – null. Taglisten sind nicht betroffen (`Tag` ist auf
-64 Bit ein IPTR). Dasselbe trifft GadTools-Gadgets: `CreateGadget` liefert nativ einen ungültigen
-Zeiger; Menüs gehen.
+`mos-tests/mui.c`, ein MorphOS-MUI-Programm (Application, Window, Text, Button, String), unter
+QRXMorphOS auf Zune in QRX OS One 64, nach dem Klick auf den Knopf.
 
-Das ist ein Fehler im AROS-64-Port, nicht in QRXMorphOS, und trifft native AROS-64-Programme genauso.
-Er muss im Port behoben werden (`STACKED`-Felder unter 64 Bit rechtsbündig im 8-Byte-Slot, dann ein
-Neubau von AROS 64). Bis dahin liefert QRXMorphOS für GadTools-Gadgets eine saubere Fehlermeldung,
-und die MUI-Brücke (Gast-Proxy-Objekte, deren Klassen-Dispatcher über CallHookPkt/EmulCallDirect68k
-in den Host führt) wartet auf den Fix.
+MorphOS-Programme sind fast alle MUI-Programme; die Brücke führt sie auf Zune, AROS' MUI:
+
+- **muimaster.library im Gast:** `MUI_NewObjectA`, `MUI_DisposeObject`, `MUI_RequestA`, `MUI_Error`,
+  `MUI_SetError`, `MUI_MakeObjectA`, dazu `NewObjectA`, `DisposeObject`, `SetAttrsA` und `GetAttr` in
+  intuition. Jedes Zune-Objekt bekommt ein Gast-Proxy-Objekt; vor ihm liegt (`obj[-4]`, wie bei BOOPSI)
+  eine Gast-`IClass`, deren `h_Entry` in den Host führt. Ruft das Programm `DoMethod` über den
+  Klassen-Dispatcher (CallHookPkt bzw. EmulCallDirect68k), landet das in `qrx_mos_mui.c`.
+- **Attribute:** Die Typen (Zahl, Zeichenkette, Objekt, Feld) erzeugt `gen_mos_mui.py` aus AROS'
+  `mui.h` (`qrx_mos_mui_tab.h`). Zeichenketten und Objekte werden zwischen Gast und Host übersetzt,
+  32-Bit-Zahlen vorzeichenrichtig erweitert.
+- **Methoden:** OM_SET/OM_GET, OM_ADDMEMBER, MUIM_Set/NoNotifySet, MUIM_Notify (auch mit
+  MUIM_CallHook auf Gast-Hooks, also PPC-Code), MUIM_CallHook, MUIM_Application_NewInput (eigenes
+  Gast-Signalbit je Application, Wait deckt es ab), MUIM_Window_SetCycleChain, List_Insert/
+  InsertSingle/GetEntry; andere Methoden reicht die Brücke mit übersetzten Objekt-Argumenten durch.
+- **Aufräumen:** Endet das Programm, entsorgt QRXMorphOS übrig gebliebene Applications.
+
+Dafür musste ein Fehler im AROS-64-Port weg, der native Zune-Programme genauso traf: Jede über
+`DoMethod` gebaute Nachricht kam mit `MethodID 0` an. Die Nachrichtenstrukturen deklarieren
+`STACKED ULONG MethodID` (und rund 850 weitere `STACKED`-Felder) als 4-Byte-Feld am Anfang eines
+8-Byte-Slots; die Varargs-Makros (`DoMethod`, `DoSuperMethod`, `CoerceMethod`) bauen ein IPTR-Array.
+Auf dem little-endian x86-64 liest der Dispatcher zufällig die richtige Hälfte, auf dem big-endian
+m68k64 die obere, also null. Auch GadTools-Gadgets (`CreateGadget`) scheiterten daran.
+
+Behoben mit `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64-stacked.patch` (nach dem
+qrx-m68k64-Patch anzuwenden): In `arch/m68k64/include/aros/cpu.h` steht vor jedem `STACKED_*`-Feld ein
+unbenanntes Bitfeld, das das Feld an das Ende seines Slots schiebt
+(`#define STACKED_ULONG long : 0; long : 32; ULONG`); Initialisierer überspringen unbenannte Bitfelder,
+also bleibt jeder Quelltext gültig. Dazu kommen Stellen, die `&msg.MethodID` statt `(Msg)&msg`
+übergaben, Ein-Feld-Nachrichten als `ULONG` statt `STACKED`/`IPTR`, ULONG-Methodenfelder in
+BoopsiStubs, `consoleif.h` und `amigaguide.h`, und in Zune die Parameter von `MUIM_Notify` und
+`MUIM_Application_PushMethod`, die ab dem Slot-Anfang gelesen werden müssen. `build-linux.sh` baut
+Zune (`muimaster`, `commodities`, `datatypes`, `icon`, `rexxsyslib`; commodities braucht die
+`timeval32`-Korrektur des qrx-Patches) mit. Danach laufen native GadTools-Gadgets und Zune-Programme,
+und die QRX-Boot-, GadTools- und MUI-Tests sind grün.
 
 ## Korrekturen am QRXPPC-Kern
 
@@ -174,6 +192,7 @@ EC64-Gast (m68k64-Build).
 | `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`) | 0 Fehler |
 | `mos-tests/threads.c` | vier Prozesse über `CreateNewProc`, ein gemeinsamer Zähler unter einer Semaphore (Lesen-Ändern-Schreiben über mehrere Zeitscheiben), `Delay`, Ergebnisse per `PutMsg` an den Port des Haupttasks | Zähler 800/800, nie zwei Halter, Host und Gast |
 | `tools/qrxppc/test_mos_gui.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gui.c` öffnet ein Fenster, zeichnet mit Pens, RGB-Füllung, Farbverlauf (WritePixelArray), Ellipse, Polygon und Text, liest Pixel zurück, hängt ein GadTools-Menü an; eingespeiste Ereignisse tippen „qrx“, klicken ins Fenster und wählen About, Toggle (Häkchen) und Quit | 12 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_mui.sh` (QRX OS One 64 mit Zune und STACKED-Patch) | `mos-tests/mui.c`: MUI-Objekte, Klassen-Dispatcher, GetAttr einer Zeichenkette, Fenster offen; eingespeiste Klicks lösen am Knopf ReturnID, MUIM_Set mit Gast-Zeichenkette und MUIM_CallHook in PPC-Code aus, das Schließgadget ReturnID_Quit | 8 Prüfungen, 0 Fehler |
 | `mos-tests/compute.c` | gleicher C-Quelltext nativ und als MorphOS-Programm: CRC32, Sortieren, Rekursion, Sprungtabellen, Bitoperationen, 64-Bit, float/double, `fmadd`/`fmadds`, gepackte (unausgerichtete) Strukturen | bitgleich, Host und Gast |
 
 Die Testprogramme baut `mos-tests/build.sh` mit `clang --target=powerpc-unknown-elf -mcpu=750` und
@@ -209,9 +228,10 @@ WebKit-Umfang: MUI, graphics, cybergraphics, bsdsocket, Threads.
 
 ## Grenzen und nächste Schritte
 
-1. **GUI-Ausbau:** den STACKED-Fehler im AROS-64-Port beheben lassen, dann BOOPSI und MUI auf Zune
-   (MorphOS-Programme sind fast alle MUI-Programme) und GadTools-Gadgets; eigene BitMaps und Screens,
-   diskfont.library.
+1. **GUI-Ausbau:** eigene MUI-Klassen (`MUI_CreateCustomClass`, Gast-Dispatcher für Unterklassen),
+   weitere MUI-Methoden und -Klassen nach Bedarf echter Programme, GadTools-Gadgets in QRXMorphOS
+   (nativ gehen sie mit dem STACKED-Patch); eigene BitMaps und Screens, diskfont.library. Das
+   vorgebaute AROS 64 (`prebuilt-toolchains`) enthält Zune und den STACKED-Patch noch nicht.
 2. **Threads auf mehreren Kernen:** Die Tasks eines MorphOS-Programms laufen heute nacheinander in einem
    AROS-Prozess (mehrere Programme verteilen sich schon über die Kerne). Echte Parallelität innerhalb
    eines Programms bräuchte einen PPC-Kontext pro AROS-Task und atomare Reservierungen (`lwarx`/`stwcx.`)
