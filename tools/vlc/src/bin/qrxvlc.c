@@ -53,7 +53,9 @@ int main(int argc, char **argv)
     args[n++] = "--avcodec-skiploopfilter=1";   /* no H.264 deblocking on non-reference frames */
     args[n++] = "--swscale-mode=0";             /* fast bilinear scaling, integer only */
     args[n++] = "--no-video-title-show";        /* no OSD text (no FreeType) */
-    args[n++] = "--no-audio-time-stretch";      /* no scaletempo (float DSP) */
+#if !defined(QRX_FPU) || QRX_FPU == 0
+    args[n++] = "--no-audio-time-stretch";      /* no scaletempo: float DSP, soft float */
+#endif
     args[n++] = "--no-sub-autodetect-file";     /* no subtitle renderer yet */
     if (!has_intf)
         args[n++] = "--intf=qrx_gui";

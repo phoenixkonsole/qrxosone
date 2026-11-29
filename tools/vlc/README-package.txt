@@ -27,6 +27,8 @@ Faster on slow machines (settings in APPS:vlc/config, or on the command line):
     --qrx-aout-latency=300       more audio buffer against drop-outs
 Several cores: with the machine's QRX_EC64_SMP_SPREAD=1 the decoder
 threads (one per core) run on all cores.
+This build uses the 68100EC64's FPU: it needs a QRX OS One 64 that saves
+the FPU with each task (from November 29, 2026).
 
 Licences: VLC is GPL-2.0-or-later (libVLC LGPL-2.1-or-later), FFmpeg is
 LGPL-2.1-or-later; see the COPYING files. The complete source, with the

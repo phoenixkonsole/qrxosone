@@ -3,8 +3,12 @@
 # VLC_WORK: work directory for sources, build trees and the staging sysroot (default /opt/src/qrxvlc)
 QRX_OPT=${QRX_OPT:-/opt/qrx-os-one}
 VLC_WORK=${VLC_WORK:-/opt/src/qrxvlc}
-LLVM=$QRX_OPT/ec64-llvm-22.1.2/bin
-SDK=$QRX_OPT/native-m68k64/AROS/Development
+# QRX_LLVM_BIN: the m68k64 clang's bin directory; QRX_AROS64: the AROS 64 tree (native-m68k64);
+# QRX_AROS64_TOOLS: its host tools (collect-aros). Defaults: the prebuilt toolchains.
+LLVM=${QRX_LLVM_BIN:-$QRX_OPT/ec64-llvm-22.1.2/bin}
+AROS64=${QRX_AROS64:-$QRX_OPT/native-m68k64}
+SDK=$AROS64/AROS/Development
+AROS64_TOOLS=${QRX_AROS64_TOOLS:-$AROS64/../linux-x86_64/tools}
 TC=$VLC_WORK/tc/bin
 PREFIX=$VLC_WORK/sysroot
 VLC_HERE=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)
@@ -19,18 +23,23 @@ FFMPEG_VERSION=7.1.1
 #  such functions are patched (patches/), the error keeps new ones from slipping through.
 QRX_CFLAGS="-O3 -fomit-frame-pointer -fno-stack-protector -fno-semantic-interposition -Wframe-larger-than=32000 -Werror=frame-larger-than"
 QRX_FASTMATH="-ffast-math -fno-math-errno"
+# QRX_FPU=1: the 68100EC64's FPU (-mhard-float, m68k64 clang from 031f334 on; AROS 64 must save the FPU
+# with each task, 4507ebe). Without it float and double are soft float.
+if [ "${QRX_FPU:-0}" = 1 ]; then QRX_CFLAGS="$QRX_CFLAGS -mhard-float"; fi
 # no --gc-sections: collect-aros links relocatable ELF and its check for undefined symbols
 # no longer sees them with it (configure then finds every function)
 QRX_LDFLAGS=""
-export PATH="$TC:$QRX_OPT/linux-x86_64/tools:$PATH"
+export PATH="$TC:$AROS64_TOOLS:$PATH"
 
 # Cross-compiler wrappers m68k64-aros-* (clang with target and the AROS 64 SDK as sysroot), and the
 # fixed-up links of the prebuilt LLVM (its archive stores links relative to the wrong directory),
 # and the linker path collect-aros has built in (/opt/qrx-os-one/aros64/tc/bin).
 qrx_mk_toolchain() {
     mkdir -p "$TC"
-    (cd "$LLVM" && for l in clang clang++ clang-cpp; do ln -sf clang-22 $l; done && ln -sf lld ld.lld &&
-        ln -sf llvm-ar llvm-ranlib && ln -sf llvm-readobj llvm-readelf && ln -sf llvm-objcopy llvm-strip)
+    if [ -e "$LLVM/clang-22" ] && [ ! -e "$LLVM/clang" ]; then   # the prebuilt archive's broken links
+        (cd "$LLVM" && for l in clang clang++ clang-cpp; do ln -sf clang-22 $l; done && ln -sf lld ld.lld &&
+            ln -sf llvm-ar llvm-ranlib && ln -sf llvm-readobj llvm-readelf && ln -sf llvm-objcopy llvm-strip)
+    fi
     if [ ! -e /opt/qrx-os-one/aros64/tc/bin/ld.lld ]; then
         mkdir -p /opt/qrx-os-one/aros64/tc && ln -sfn "$LLVM" /opt/qrx-os-one/aros64/tc/bin
     fi
