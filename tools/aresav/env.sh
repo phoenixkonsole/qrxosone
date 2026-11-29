@@ -20,9 +20,10 @@ ARES_OUT="${ARES_OUT:-$ARES_WORK/out}"                          # the finished s
 
 # The libraries of the GIMP port (zlib, bzip2, pcre2, libxml2, json-c) are built with its own package
 # scripts (tools/gimp/build.sh) into this port's staging root; its cross wrappers (tools/gimp/cross)
-# are the compilers here too. Prefix /APPS/aresav only names the staging folder, nothing is installed
-# there on QRX OS One 64 (everything is linked statically).
-export GIMP_WORK="$ARES_WORK/deps" GIMP_DESTDIR="$ARES_WORK/root" GIMP_PREFIX=/APPS/aresav
+# are the compilers here too. The prefix /SYS/ARES (SYS:ARES) is ARES AV's folder: the default paths
+# compiled into OpenSSL and libclamav point there (a prefix on a volume that does not exist made AROS
+# ask for that volume); everything is linked statically, nothing else of the staging root is installed.
+export GIMP_WORK="$ARES_WORK/deps" GIMP_DESTDIR="$ARES_WORK/root" GIMP_PREFIX=/SYS/ARES
 ARES_STAGE="$GIMP_DESTDIR$GIMP_PREFIX"
 
 # Code generation for the 68100EC64 (LP64, big endian, SMP):

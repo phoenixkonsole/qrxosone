@@ -727,7 +727,8 @@ static const struct sh_app sh_apps[] = {
     { "Settings",   "QRX:C/QRXSettings",    0xFF64748Bu, "SE" },
     { "Hardware",   "QRX:C/QRXHardware",    0xFF475569u, "HW" },
     { "Welcome",    "QRX:C/QRXWelcome",     0xFF0D9488u, "HI" },
-    { "Antivirus",  "QRX:C/ARESAntivirus",  0xFFBE123Cu, "AV" },
+    { "ARES AV",    "SYS:ARES/ARESAV",      0xFF1D4ED8u, "AV" },  /* ClamAV, QRX OS One 64 (tools/aresav) */
+    { "ARES AV",    "QRX:C/ARESAntivirus",  0xFFBE123Cu, "AV" },  /* the 32-bit one: only one of the two is there */
     { "Apps",       "*apps",                0xFFCA8A04u, "AP" },
     { "App Store",  "C:QRXAppStore",        0xFF007AFFu, "AS" },
     { "Desktop",    "QRX:C/QRXDesktopPrefs", 0xFF9333EAu, "DP" },

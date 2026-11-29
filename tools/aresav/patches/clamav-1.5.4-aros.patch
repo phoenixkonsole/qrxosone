@@ -1,3 +1,15 @@
+diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/cvd.c clamav-1.5.4/libclamav/cvd.c
+--- a/libclamav/cvd.c
++++ b/libclamav/cvd.c
+@@ -954,7 +954,7 @@
+         char fname[1024] = {0};
+         time_t file_age;
+ 
+-        if (!dent->d_ino)
++        if (!CLI_DENT_INO(dent))
+             continue;
+ 
+         if (!strcmp(dent->d_name, ".") || !strcmp(dent->d_name, ".."))
 diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/mbox.c clamav-1.5.4/libclamav/mbox.c
 --- a/libclamav/mbox.c
 +++ b/libclamav/mbox.c
@@ -11,6 +23,113 @@ diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.r
  #include <arpa/inet.h>
  #endif
  #endif
+@@ -3665,7 +3667,7 @@
+                     const char *dentry_idpart;
+                     int test_fd;
+ 
+-                    if (dent->d_ino == 0)
++                    if (!CLI_DENT_INO(dent))
+                         continue;
+ 
+                     if (!strcmp(".", dent->d_name) ||
+diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/others.c clamav-1.5.4/libclamav/others.c
+--- a/libclamav/others.c
++++ b/libclamav/others.c
+@@ -2467,7 +2467,7 @@
+             }
+ 
+             while ((dent = readdir(dd))) {
+-                if (dent->d_ino) {
++                if (CLI_DENT_INO(dent)) {
+                     if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..")) {
+                         path = malloc(strlen(dirname) + strlen(dent->d_name) + 2);
+                         if (!path) {
+diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/others.h clamav-1.5.4/libclamav/others.h
+--- a/libclamav/others.h
++++ b/libclamav/others.h
+@@ -43,6 +43,13 @@
+ #include <json.h>
+ 
+ #include "clamav.h"
++
++/* QRX OS One 64: AROS's readdir() gives d_ino 0 (no inode numbers); libclamav skipped every entry */
++#ifdef __AROS__
++#define CLI_DENT_INO(d) ((d)->d_ino ? (d)->d_ino : 1)
++#else
++#define CLI_DENT_INO(d) ((d)->d_ino)
++#endif
+ #include "other_types.h"
+ #include "dconf.h"
+ #include "filetypes.h"
+diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/readdb.c clamav-1.5.4/libclamav/readdb.c
+--- a/libclamav/readdb.c
++++ b/libclamav/readdb.c
+@@ -5063,7 +5063,7 @@
+         struct db_ll_entry *entry;
+         unsigned int load_priority;
+ 
+-        if (!dent->d_ino) {
++        if (!CLI_DENT_INO(dent)) {
+             continue;
+         }
+         if (!strcmp(dent->d_name, ".") || !strcmp(dent->d_name, "..")) {
+@@ -5426,7 +5426,7 @@
+     cli_dbgmsg("Stat()ing files in %s\n", dirname);
+ 
+     while ((dent = readdir(dd))) {
+-        if (dent->d_ino) {
++        if (CLI_DENT_INO(dent)) {
+             if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..") && CLI_DBEXT(dent->d_name)) {
+                 dbstat->entries++;
+                 dbstat->stattab = (STATBUF *)cli_safer_realloc_or_free(dbstat->stattab, dbstat->entries * sizeof(STATBUF));
+@@ -5496,7 +5496,7 @@
+     cli_dbgmsg("Stat()ing files in %s\n", dbstat->dir);
+ 
+     while ((dent = readdir(dd))) {
+-        if (dent->d_ino) {
++        if (CLI_DENT_INO(dent)) {
+             if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..") && CLI_DBEXT(dent->d_name)) {
+                 fname = malloc(strlen(dbstat->dir) + strlen(dent->d_name) + 32);
+                 if (!fname) {
+@@ -6209,7 +6209,7 @@
+             return CL_EOPEN;
+         }
+         while ((dent = readdir(dd))) {
+-            if (dent->d_ino) {
++            if (CLI_DENT_INO(dent)) {
+                 if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..") && CLI_DBEXT(dent->d_name)) {
+                     snprintf(fname, sizeof(fname), "%s" PATHSEP "%s", path, dent->d_name);
+                     fname[sizeof(fname) - 1] = 0;
+diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/scanners.c clamav-1.5.4/libclamav/scanners.c
+--- a/libclamav/scanners.c
++++ b/libclamav/scanners.c
+@@ -136,7 +136,7 @@
+ 
+     if ((dd = opendir(dir)) != NULL) {
+         while ((dent = readdir(dd))) {
+-            if (dent->d_ino) {
++            if (CLI_DENT_INO(dent)) {
+                 if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..")) {
+                     /* build the full name */
+                     fname = malloc(strlen(dir) + strlen(dent->d_name) + 2);
+@@ -1554,7 +1554,7 @@
+ 
+     if ((dd = opendir(dir)) != NULL) {
+         while ((dent = readdir(dd))) {
+-            if (dent->d_ino) {
++            if (CLI_DENT_INO(dent)) {
+                 if (strcmp(dent->d_name, ".") != 0 && strcmp(dent->d_name, "..") != 0) {
+ 
+                     snprintf(fullname, sizeof(fullname), "%s" PATHSEP "%s", dir, dent->d_name);
+@@ -3007,7 +3007,7 @@
+ 
+     if ((dd = opendir(dir)) != NULL) {
+         while ((dent = readdir(dd))) {
+-            if (dent->d_ino) {
++            if (CLI_DENT_INO(dent)) {
+                 if (strcmp(dent->d_name, ".") && strcmp(dent->d_name, "..")) {
+                     /* build the full name */
+                     subdirectory = malloc(strlen(dir) + strlen(dent->d_name) + 2);
 diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav_rust/Cargo.toml clamav-1.5.4/libclamav_rust/Cargo.toml
 --- a/libclamav_rust/Cargo.toml
 +++ b/libclamav_rust/Cargo.toml
