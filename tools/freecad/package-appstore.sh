@@ -2,7 +2,8 @@
 # Packs the built FreeCAD for the QRX App Store (QRX OS One 64):
 #   package-appstore.sh OUTDIR [REVISION]
 # writes OUTDIR/<id>-1.1.3-qrx64-<rev>.tar.xz holding <id>/ (installed as APPS:<id>; id and name in env.sh):
-#   bin/FreeCAD, bin/FreeCADCmd   the programs, every module and Python linked in (stripped)
+#   bin/FreeCAD                   the program, every module and Python linked in (stripped);
+#                                 FreeCAD -c is the console mode, so FreeCADCmd is left out
 #   Mod/, Ext/, share/, data/     FreeCAD's Python files, resources, materials, templates
 #   lib/python313.zip             the standard library, bytecode compiled on the build machine
 #   lib/fonts                     DejaVu (Qt's fonts, from the GIMP port's fonts-dejavu-core)
@@ -20,10 +21,9 @@ rsync -a --exclude include --exclude '*.a' --exclude '*.la' --exclude '*.o' --ex
       --exclude 'bin' --exclude 'libexec' --exclude 'mkspecs' --exclude 'modules' --exclude 'metatypes' \
       --exclude 'share/man' --exclude 'share/doc' --exclude 'share/aclocal' --exclude 'share/pycxx' \
       --exclude 'share/eigen3' --exclude 'doc' --exclude 'sbom' --exclude '*.so' \
-      --exclude 'lib/python3.13' \
+      --exclude 'lib/python3.13' --exclude '*.prl' --exclude 'objects-*' --exclude 'lib/libpng' --exclude plugins \
       "$FC_STAGE/" "$D/"
 "$QRX_LLVM/bin/llvm-strip" --strip-debug -o "$D/bin/FreeCAD" "$FC_STAGE/bin/FreeCAD"
-"$QRX_LLVM/bin/llvm-strip" --strip-debug -o "$D/bin/FreeCADCmd" "$FC_STAGE/bin/FreeCADCmd"
 # 2. fonts for Qt (QT_QPA_FONTDIR in Start): DejaVu from the GIMP port's archive
 mkdir -p "$W/dejavu" && (cd "$W/dejavu" && ar x "$QRX_REPO/upstream/gimp/fonts-dejavu-core_2.37-9_all.deb" && tar -xf data.tar.*)
 cp "$W"/dejavu/usr/share/fonts/truetype/dejavu/*.ttf "$D/lib/fonts/"
@@ -46,7 +46,7 @@ lic FreeType.txt "$S/freetype/LICENSE.TXT"; lic zlib.txt "$S/zlib/LICENSE"; lic 
 lic libjpeg-turbo.txt "$S/libjpeg-turbo/LICENSE.md"; lic expat.txt "$S/expat/COPYING"; lic bzip2.txt "$S/bzip2/LICENSE"
 lic zipios++.txt "$S/zipios++/COPYING"; lic libE57Format.txt "$S/libe57format/LICENSE.md"; lic Microsoft-GSL.txt "$S/ms-gsl/LICENSE"
 lic DejaVu.txt "$W/dejavu/usr/share/doc/fonts-dejavu-core/copyright"
-chmod 755 "$D/Start" "$D/bin/FreeCAD" "$D/bin/FreeCADCmd"
+chmod 755 "$D/Start" "$D/bin/FreeCAD"
 # 4. the archive: fixed dates, owners and order
 NAME=$FC_APP_ID-$FC_VERSION-qrx64-$REV
 find "$D" -exec touch -h -d @1767225600 {} +

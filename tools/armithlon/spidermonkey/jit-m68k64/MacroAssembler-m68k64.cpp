@@ -620,28 +620,34 @@ void MacroAssemblerM68k64::popCount(Register input, Register output, Register tm
   movl(D6, output);
 }
 
+// The FPU's conversion to an integer saturates (68100EC64: a NaN gives 0). As on x86, a result at
+// the edge of the range (which an exact value can be too) takes the slow path. A second FP register
+// to compare the conversion back with is not to be had: ScratchDoubleScope is ScratchDoubleReg.
 void MacroAssemblerM68k64::truncateDoubleToInt32(FloatRegister src, Register dest, Label* fail) {
-  // FINTRZ, then the conversion; fail unless it is exact and in range (NaN fails the compare)
+  compareFloat(src, src);
+  fj(DoubleUnordered, fail);                            // NaN
   ScratchDoubleScope scratch(asMasm());
   emit(enc::fopReg(enc::F_INTRZ, F(src), F(scratch)));
   Register w = D6;
-  emit(enc::fstore(FFmt::L, F(scratch), Rq(w)));       // saturates; NaN gives 0
-  emit(enc::fopEa(enc::F_MOVE, FFmt::L, Rq(w), F(ScratchDoubleReg)));  // back
-  compareFloat(ScratchDoubleReg, scratch);
-  fj(DoubleNotEqualOrUnordered, fail);
-  // the truncation of a NaN is NaN: unordered above. Upper half of w is clear (FMOVE.L to Dn).
+  emit(enc::fstore(FFmt::L, F(scratch), Rq(w)));       // saturates; the upper half is clear
+  cmpImm(Sz::L, Rq(w), uint32_t(INT32_MAX));
+  j(Equal, fail);
+  cmpImm(Sz::L, Rq(w), uint32_t(INT32_MIN));
+  j(Equal, fail);
   movl(w, dest);
 }
 
 void MacroAssemblerM68k64::truncateDoubleModUint32(FloatRegister src, Register dest, Label* fail) {
-  // ToInt32 for doubles within int64: the low 32 bits of the 64-bit truncation. Others fail.
+  // ToInt32 for doubles within int64: the low 32 bits of the 64-bit truncation; NaN gives 0, as
+  // ToInt32 wants. Larger values saturate and take the slow path.
   ScratchDoubleScope scratch(asMasm());
   emit(enc::fopReg(enc::F_INTRZ, F(src), F(scratch)));
   Register w = D6;
   emit(enc::fstore(FFmt::Q, F(scratch), Rq(w)));       // 64-bit integer, saturated
-  emit(enc::fopEa(enc::F_MOVE, FFmt::Q, Rq(w), F(ScratchDoubleReg)));
-  compareFloat(ScratchDoubleReg, scratch);
-  fj(DoubleNotEqualOrUnordered, fail);
+  cmpImm(Sz::Q, Rq(w), uint64_t(INT64_MAX));
+  j(Equal, fail);
+  cmpImm(Sz::Q, Rq(w), uint64_t(INT64_MIN));
+  j(Equal, fail);
   movl(w, dest);
 }
 
