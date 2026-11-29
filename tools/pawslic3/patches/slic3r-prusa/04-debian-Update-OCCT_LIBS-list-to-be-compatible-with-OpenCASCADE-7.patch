@@ -1,0 +1,58 @@
+From: Chow Loong Jin <hyperair@debian.org>
+Date: Sun, 9 Jun 2024 17:19:25 +0800
+Subject: Update OCCT_LIBS list to be compatible with OpenCASCADE 7.8.0
+ restructure
+
+---
+ src/occt_wrapper/CMakeLists.txt | 31 +++++++++++++++++++++++++++++--
+ 1 file changed, 29 insertions(+), 2 deletions(-)
+
+diff --git a/src/occt_wrapper/CMakeLists.txt b/src/occt_wrapper/CMakeLists.txt
+index 5b55c03..97977b8 100644
+--- a/src/occt_wrapper/CMakeLists.txt
++++ b/src/occt_wrapper/CMakeLists.txt
+@@ -21,7 +21,33 @@ generate_export_header(OCCTWrapper)
+ 
+ find_package(OpenCASCADE REQUIRED)
+ 
+-set(OCCT_LIBS
++if (OpenCASCADE_VERSION VERSION_GREATER_EQUAL 7.8.0)
++  set(OCCT_LIBS
++    TKDESTEP
++    TKXCAF
++    TKXSBase
++    TKVCAF
++    TKCAF
++    TKLCAF
++    TKCDF
++    TKV3d
++    TKService
++    TKMesh
++    TKBO
++    TKPrim
++    TKHLR
++    TKShHealing
++    TKTopAlgo
++    TKGeomAlgo
++    TKBRep
++    TKGeomBase
++    TKG3d
++    TKG2d
++    TKMath
++    TKernel
++  )
++else ()
++  set(OCCT_LIBS
+     TKXDESTEP
+     TKSTEP
+     TKSTEP209
+@@ -48,7 +74,8 @@ set(OCCT_LIBS
+     TKG2d
+     TKMath
+     TKernel
+-)
++  )
++endif ()
+ 
+ slic3r_remap_configs("${OCCT_LIBS}" RelWithDebInfo Release)
+ 

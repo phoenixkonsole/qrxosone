@@ -27,7 +27,7 @@ PS_WORK="$FC_WORK"; PS_DESTDIR="$FC_DESTDIR"; PS_PREFIX="$FC_PREFIX"; PS_STAGE="
 # our header fixes (qrx/include) before PawCAD's and the GIMP port's
 FC_OPT_CFLAGS="$FC_OPT_CFLAGS -isystem $PS_TOOLS/qrx/include"
 GIMP_OPT_CFLAGS="$FC_OPT_CFLAGS"
-# our C library additions (qrx/wscanf: swscanf), on every link line once they are built
-qrx_ps_libs() { [ -f "$PS_STAGE/lib/libqrxwscanf.a" ] && case " $QRX_EXTRA_LIBS " in *" -lqrxwscanf "*) ;; *) QRX_EXTRA_LIBS="$QRX_EXTRA_LIBS -lqrxwscanf";; esac; export QRX_EXTRA_LIBS; }
+# our C library additions (qrx/libc: swscanf, pause, cfmakeraw), on every link line once they are built
+qrx_ps_libs() { [ -f "$PS_STAGE/lib/libqrxlibc.a" ] && case " $QRX_EXTRA_LIBS " in *" -lqrxlibc "*) ;; *) QRX_EXTRA_LIBS="$QRX_EXTRA_LIBS -lqrxlibc";; esac; export QRX_EXTRA_LIBS; }
 qrx_ps_libs
 export PS_TOOLS PS_APP_ID PS_APP_NAME PS_VERSION PS_WORK PS_DESTDIR PS_PREFIX PS_STAGE FC_OPT_CFLAGS GIMP_OPT_CFLAGS

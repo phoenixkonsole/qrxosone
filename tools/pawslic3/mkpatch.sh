@@ -13,6 +13,11 @@ else file=$(awk -v p="$pkg" '$1==p{print $3}' "$FC_TOOLS/sources.list"); A="$QRX
 top=$(tar -tf "$A" | sed 's|^\./||' | cut -d/ -f1 | sort -u | grep -v '^$')
 if [ "$(echo "$top" | wc -l)" = 1 ]; then tar -xf "$A" -C "$T/a" --strip-components=1; else tar -xf "$A" -C "$T/a"; fi
 if [ -n "$base" ] && [ -d "$base" ]; then for p in "$base"/*.patch; do [ -f "$p" ] && patch -d "$T/a" -p1 -s < "$p"; done; fi
+# patches of others that we take unchanged (e.g. NN-debian-*.patch from Debian's package) come
+# before ours: qrx-aros.patch is the difference to the tree with them applied
+for p in "$PS_TOOLS/patches/$pkg"/*.patch; do
+  [ -f "$p" ] && [ "$(basename "$p")" != qrx-aros.patch ] && patch -d "$T/a" -p1 -s < "$p"
+done
 ln -s "$PS_WORK/src/$pkg" "$T/b"
 mkdir -p "$PS_TOOLS/patches/$pkg"
 EX=(); [ -f "$PS_TOOLS/patches/$pkg/mkpatch.exclude" ] && while read -r x; do [ -n "$x" ] && EX+=(-x "$x"); done < "$PS_TOOLS/patches/$pkg/mkpatch.exclude"
