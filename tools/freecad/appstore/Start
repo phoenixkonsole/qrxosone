@@ -1,5 +1,5 @@
 .key FILES/M
-; FreeCAD 1.1.3 for QRX OS One 64 (unofficial port), from the QRX App Store (APPS:freecad)
+; @APP_NAME@ (a fork of FreeCAD 1.1.3) for QRX OS One 64, from the QRX App Store (APPS:@APP_ID@)
 FailAt 21
 ; OpenCASCADE's algorithms recurse deeply
 Stack 16000000
@@ -20,11 +20,11 @@ Set XDG_CONFIG_HOME /SYS/Home/.config
 Set XDG_DATA_HOME /SYS/Home/.local/share
 Set XDG_CACHE_HOME /SYS/Home/.cache
 ; where FreeCAD finds itself (no /proc here), its Python, Qt's fonts and platform
-Set FREECAD_EXE /APPS/freecad/bin/FreeCAD
-Set PYTHONHOME /APPS/freecad
+Set FREECAD_EXE /APPS/@APP_ID@/bin/FreeCAD
+Set PYTHONHOME /APPS/@APP_ID@
 Set PYTHONDONTWRITEBYTECODE 1
 Set QT_QPA_PLATFORM aros
-Set QT_QPA_FONTDIR /APPS/freecad/lib/fonts
+Set QT_QPA_FONTDIR /APPS/@APP_ID@/lib/fonts
 ; Coin: the GL door has vertex buffer objects; keep Coin's own render caches on
 Set COIN_VBO 1
-APPS:freecad/bin/FreeCAD {FILES}
+APPS:@APP_ID@/bin/FreeCAD {FILES}

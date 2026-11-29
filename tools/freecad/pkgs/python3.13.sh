@@ -10,7 +10,7 @@ READELF="$CROSS/m68k64-aros-readelf" CFLAGS="$FC_OPT_CFLAGS" LDFLAGS="-L$FC_STAG
 "$S/configure" --host=m68k-unknown-aros --build=x86_64-pc-linux-gnu --prefix="$FC_PREFIX" \
   --disable-shared --with-build-python="$HOSTPY" --without-ensurepip --disable-test-modules \
   --with-pymalloc --without-mimalloc --without-doc-strings --disable-ipv6 --with-computed-gotos \
-  --with-lto=no --without-readline --with-tzpath=/APPS/freecad/share/zoneinfo
+  --with-lto=no --without-readline --with-tzpath="$FC_PREFIX/share/zoneinfo"
 make -j"$(nproc)" libpython3.13.a python
 make -j"$(nproc)" install DESTDIR="$FC_DESTDIR" PYTHON_FOR_BUILD="$HOSTPY" ENSUREPIP=no COMPILEALL_OPTS=-j0 || \
   make libinstall inclinstall LIBPL= DESTDIR="$FC_DESTDIR"
