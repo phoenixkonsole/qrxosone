@@ -1,0 +1,11 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/include/fmt/format.h b/include/fmt/format.h
+--- a/include/fmt/format.h	2024-12-28 09:00:52.000000000 +0000
++++ b/include/fmt/format.h	2026-11-29 01:58:48.846101707 +0000
+@@ -44,6 +44,7 @@
+ #  include <cmath>    // std::signbit
+ #  include <cstddef>  // std::byte
+ #  include <cstdint>  // uint32_t
++#  include <cstdlib>  // malloc, free (not pulled in by the other headers everywhere, e.g. AROS)
+ #  include <cstring>  // std::memcpy
+ #  include <limits>   // std::numeric_limits
+ #  include <new>      // std::bad_alloc
