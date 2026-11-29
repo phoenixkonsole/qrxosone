@@ -15,6 +15,14 @@ make -j"$(nproc)" libpython3.13.a python
 # checksharedmods would import the target's modules with the build machine's Python: skipped
 make -o checksharedmods -o sharedmods altbininstall libinstall inclinstall libainstall DESTDIR="$FC_DESTDIR" \
   ENSUREPIP=no COMPILEALL_OPTS=-j0
+# libpython for embedding: with the helper archives its built-in modules need (Python's own expat
+# for pyexpat, HACL* for hashlib), so one -lpython3.13 (and -lintl) is all a program links
+L="$FC_STAGE/lib/libpython3.13.a"
+rm -rf "$B/merge"; mkdir -p "$B/merge" && (cd "$B/merge" &&
+  for a in "$B/Modules/expat/libexpat.a" "$B/Modules/_hacl/libHacl_Hash_SHA2.a"; do
+    mkdir x && (cd x && m68k64-aros-ar x "$a" && for o in *.o; do mv "$o" "../pyhelper_$(basename "$a" .a)_$o"; done) && rmdir x
+  done)
+m68k64-aros-ar rs "$L" "$B"/merge/*.o
 # the standard library for the target: bytecode in lib/python313.zip (the package ships this, not
 # lib/python3.13, which stays in the staging root for building against)
 python3 -I "$FC_TOOLS/qrx/python/mkstdlibzip.py" "$FC_STAGE/lib/python3.13" "$FC_STAGE/lib/python313.zip"
