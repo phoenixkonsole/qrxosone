@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.21)
+project(qthello CXX)
+find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets)
+add_executable(qthello qthello.cpp)
+target_link_libraries(qthello PRIVATE Qt6::Widgets Qt6::OpenGLWidgets)

@@ -7,6 +7,7 @@
 #include "qrx_hostctl.h"
 #include "qrx_gl68k.h"
 #include "qrx_gl3.h"
+#include "qrx_ggml_door.h"
 #include <pthread.h>
 /* One GL stream at a time: the contexts belong to whichever core's thread calls. */
 static pthread_mutex_t gl_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -99,6 +100,10 @@ static void host_call(qec64_board *b, qec64_cpu *c, uint64_t addr)
     uint8_t *q = b->ram + addr;
     if (be32(q) == QRX_HOSTCTL_SERVICE) {          /* Wi-Fi, Bluetooth, power of the appliance */
         qrx_hostctl_call(b->ram, b->ram_size < UINT64_C(0x100000000) ? b->ram_size : UINT64_C(0x100000000), q);
+        return;
+    }
+    if (be32(q) == QRX_GGML_SERVICE) {           /* llama.cpp's matrix products (no lock: every core's own) */
+        if (b->ram_size - addr >= QRX_GGML_REQUEST_WORDS * 4) qrx_ggml_door_call(b->ram, b->ram_size, q);
         return;
     }
     if (be32(q) == QEC64_HOST_GL) {
@@ -228,13 +233,13 @@ bool qec64_board_mmio(qec64_cpu *c, uint64_t addr, unsigned size, bool write, ui
         *value = 48000; return true;
     case QEC64_HOST_FEATURES:
         if (write || size != 4) return false;
-#ifdef __APPLE__
-        *value = QEC64_FEATURE_NET | QEC64_FEATURE_GL;
-#else
         *value = QEC64_FEATURE_NET;
-#endif
+        pthread_mutex_lock(&gl_lock);
+        if (qrx_gl68k_available()) *value |= QEC64_FEATURE_GL;   /* the Mac's CGL, EGL on Linux */
+        pthread_mutex_unlock(&gl_lock);
         if (qrx_ec64_hostfs_mounted()) *value |= QEC64_FEATURE_HOSTFS;
         if (qrx_gl3_available()) *value |= QEC64_FEATURE_GL3;
+        if (qrx_ggml_door_available()) *value |= QEC64_FEATURE_GGML;
         return true;
     case QEC64_IDLE: {
         /* The idle task writes this in a loop. By default the core sleeps here until an interrupt

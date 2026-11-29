@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Modules/socketmodule.c b/Modules/socketmodule.c
 --- a/Modules/socketmodule.c	2025-08-14 11:12:11.000000000 +0000
-+++ b/Modules/socketmodule.c	2026-11-29 01:55:47.307217151 +0000
++++ b/Modules/socketmodule.c	2026-11-29 01:57:41.759131677 +0000
 @@ -256,6 +256,12 @@
  #define PySocket_BUILDING_SOCKET
  #include "socketmodule.h"
@@ -16,7 +16,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cac
  #ifndef MS_WINDOWS
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Modules/timemodule.c b/Modules/timemodule.c
 --- a/Modules/timemodule.c	2025-08-14 11:12:11.000000000 +0000
-+++ b/Modules/timemodule.c	2026-11-29 01:54:38.545600821 +0000
++++ b/Modules/timemodule.c	2026-11-29 01:57:41.759954386 +0000
 @@ -70,6 +70,18 @@
  /*[clinic end generated code: output=da39a3ee5e6b4b0d input=a668a08771581f36]*/
  
@@ -36,9 +36,26 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cac
  /* Forward declarations */
  static int pysleep(PyTime_t timeout);
  
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Python/bootstrap_hash.c b/Python/bootstrap_hash.c
+--- a/Python/bootstrap_hash.c	2025-08-14 11:12:11.000000000 +0000
++++ b/Python/bootstrap_hash.c	2026-11-29 02:17:16.717148826 +0000
+@@ -494,6 +494,13 @@
+ 
+ #ifdef MS_WINDOWS
+     return win32_urandom((unsigned char *)buffer, size, raise);
++#elif defined(__AROS__)
++    /* AROS has no /dev/urandom: libqrxaroscompat's arc4random_buf takes the host's entropy
++       through the board (tools/armithlon/rust/compat) */
++    (void)blocking;
++    (void)raise;
++    arc4random_buf(buffer, (size_t)size);
++    return 0;
+ #else
+ 
+ #if defined(PY_GETRANDOM) || defined(PY_GETENTROPY)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Python/pytime.c b/Python/pytime.c
 --- a/Python/pytime.c	2025-08-14 11:12:11.000000000 +0000
-+++ b/Python/pytime.c	2026-11-29 01:54:38.546045266 +0000
++++ b/Python/pytime.c	2026-11-29 01:57:41.760429537 +0000
 @@ -42,10 +42,25 @@
  #elif SIZEOF_TIME_T == SIZEOF_LONG
  #  define PY_TIME_T_MAX LONG_MAX
@@ -67,7 +84,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cac
  #endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/configure.ac b/configure.ac
 --- a/configure.ac	2025-08-14 11:12:11.000000000 +0000
-+++ b/configure.ac	2026-11-29 01:54:38.546738160 +0000
++++ b/configure.ac	2026-11-29 01:57:41.760623587 +0000
 @@ -339,6 +339,10 @@
  	*-*-wasi*)
  	    ac_sys_system=WASI

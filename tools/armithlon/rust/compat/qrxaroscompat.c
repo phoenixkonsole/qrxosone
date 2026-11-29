@@ -114,7 +114,7 @@ int pipe2(int fds[2], int flags)
 #include <signal.h>
 
 #define QRX_PID_BASE 0x51500000
-#define NCHILD 64
+#define NCHILD 256
 struct qchild { volatile int used, done, code; struct Process *proc; };
 static struct qchild children[NCHILD];
 int __get_default_file(int fd, long *fh);

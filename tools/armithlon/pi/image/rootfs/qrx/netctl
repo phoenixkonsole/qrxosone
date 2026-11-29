@@ -16,6 +16,7 @@
 #   mode dev|armithlon              the boot mode (developer mode: SSH, see qrx-dev), then restart
 #   reboot | poweroff
 #   store-catalog | store-get ID | store-status ID | store-remove ID   the App Store: /qrx/appstore/store
+#   aura-catalog | aura-get ID | aura-status ID | aura-remove ID | aura-free   Aura's models: /qrx/aura/models
 PATH=/usr/sbin:/usr/bin
 W="wpa_cli -p /run/wpa_supplicant -i wlan0"
 cmd=$1; shift 2>/dev/null
@@ -28,6 +29,7 @@ net_id() { $W list_networks | awk -F'\t' -v s="$1" 'NR>1 && $2==s {print $1; exi
 
 case "$cmd" in
 store-*) exec "${0%/*}/appstore/store" "$cmd" "$@" ;;      # the App Store (C:QRXAppStore), see that script
+aura-*) exec "${0%/*}/aura/models" "$cmd" "$@" ;;          # Aura's model downloads (SYS:Aura/Aura), tools/llama/host
 status)
     printf 'eth0\t%s\t%s\n' "$(cat /sys/class/net/eth0/operstate 2>/dev/null || echo none)" "$(addr_of eth0)"
     if [ -e /sys/class/net/wlan0 ]; then

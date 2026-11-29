@@ -50,6 +50,12 @@ with the native `qrxcode-server` for files, search on all cores and AROS shells,
 without WebAssembly, and an App Store package; upstream source in `upstream/code-oss`, patches and the
 QRX code separately in [tools/code-oss](tools/code-oss/README.md).
 
+llama.cpp (b12843) for QRX OS One 64 and **Aura**, the AI assistant on its desktop: a chat window that answers
+with a small language model running locally, the AI Assistant Settings (model, downloads of small chat models with
+a free-space check, answers, performance, personality), big endian GGUF loading, FPU math and ggml's matrix
+products on the host (board service 14); unchanged source in `upstream/llama.cpp`, patches and Aura separately
+in [tools/llama](tools/llama/README.md).
+
 QRXPPC PPC32 integer/FPU reference interpreter, Tier-1 PPC→68k-JIT with
 lazy CR0, CR0…CR7 compare forms, block chaining for direct, conditional and
 indirect branches, byte/halfword JIT accesses, guarded boundary checks,
