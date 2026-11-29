@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin-message.c b/app/plug-in/gimpplugin-message.c
 --- a/app/plug-in/gimpplugin-message.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/app/plug-in/gimpplugin-message.c	2026-11-28 23:40:55.836361785 +0000
++++ b/app/plug-in/gimpplugin-message.c	2026-11-29 00:23:51.745704390 +0000
 @@ -83,6 +83,11 @@
  gimp_plug_in_handle_message (GimpPlugIn      *plug_in,
                               GimpWireMessage *msg)
@@ -15,8 +15,38 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/g
    g_return_if_fail (msg != NULL);
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin.c b/app/plug-in/gimpplugin.c
 --- a/app/plug-in/gimpplugin.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/app/plug-in/gimpplugin.c	2026-11-28 23:40:55.836632488 +0000
-@@ -507,10 +507,27 @@
++++ b/app/plug-in/gimpplugin.c	2026-11-29 02:32:00.562003994 +0000
+@@ -434,20 +434,23 @@
+                    GimpPlugInCallMode  call_mode,
+                    gboolean            synchronous)
+ {
+-  gchar        *progname;
++  gchar        *progname = NULL;
+   gint          my_read[2];
+   gint          my_write[2];
+   gchar       **envp;
+-  const gchar  *args[10];
++  const gchar  *args[12];
+   gchar       **argv;
+   gint          argc;
+   gchar         protocol_version[8];
+-  gchar        *interp, *interp_arg;
+-  gchar        *his_read_fd, *his_write_fd;
++  gchar        *interp = NULL, *interp_arg = NULL;
++  gchar        *his_read_fd = NULL, *his_write_fd = NULL;
+   const gchar  *mode;
+-  gchar        *stm;
++  gchar        *stm = NULL;
+   GError       *error = NULL;
+-  gboolean      debug;
++  gboolean      debug = FALSE;
++#ifdef __AROS__
++  gchar        *multicall = NULL;
++#endif
+   guint         debug_flag;
+   guint         spawn_flags;
+ 
+@@ -507,10 +510,27 @@
  
    /* Remember the file descriptors for the pipes.
     */
@@ -44,7 +74,47 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/g
  
    switch (call_mode)
      {
-@@ -596,8 +613,10 @@
+@@ -551,6 +571,28 @@
+   g_snprintf (protocol_version, sizeof (protocol_version),
+               "%d", GIMP_PROTOCOL_VERSION);
+ 
++#ifdef __AROS__
++  /* QRX OS One 64: GIMP's own plug-ins are one program, lib/gimp/3.0/gimp-plugins, which picks
++   * the plug-in by the name in argv[0]; plug-ins/<name>/<name> is a small starter for it. Run
++   * that program directly, with the plug-in's path as argv[0]: one process, nothing between. */
++  if (! interp)
++    {
++      gchar *dir  = g_path_get_dirname (progname);
++      gchar *pdir = g_path_get_dirname (dir);
++      gchar *top  = g_path_get_dirname (pdir);
++      gchar *base = g_path_get_basename (pdir);
++
++      multicall = g_build_filename (top, "gimp-plugins", NULL);
++      if (strcmp (base, "plug-ins") != 0 ||
++          ! g_file_test (multicall, G_FILE_TEST_IS_REGULAR))
++        g_clear_pointer (&multicall, g_free);
++      else
++        args[argc++] = multicall;
++
++      g_free (dir); g_free (pdir); g_free (top); g_free (base);
++    }
++#endif
++
+   args[argc++] = progname;
+   args[argc++] = "-gimp";
+   args[argc++] = protocol_version;
+@@ -565,6 +607,10 @@
+   spawn_flags = (G_SPAWN_LEAVE_DESCRIPTORS_OPEN |
+                  G_SPAWN_DO_NOT_REAP_CHILD      |
+                  G_SPAWN_CHILD_INHERITS_STDIN);
++#ifdef __AROS__
++  if (multicall)
++    spawn_flags |= G_SPAWN_FILE_AND_ARGV_ZERO;
++#endif
+ 
+   debug = FALSE;
+ 
+@@ -596,8 +642,10 @@
        goto cleanup;
      }
  
@@ -55,7 +125,14 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/g
  
    if (! synchronous)
      {
-@@ -636,6 +655,16 @@
+@@ -632,10 +680,23 @@
+   g_free (interp);
+   g_free (interp_arg);
+   g_free (progname);
++#ifdef __AROS__
++  g_free (multicall);
++#endif
+ 
    return plug_in->open;
  }
  
@@ -74,7 +151,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/g
                      gboolean    kill_it)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin.h b/app/plug-in/gimpplugin.h
 --- a/app/plug-in/gimpplugin.h	2026-11-02 18:02:54.000000000 +0000
-+++ b/app/plug-in/gimpplugin.h	2026-11-28 23:40:55.836764068 +0000
++++ b/app/plug-in/gimpplugin.h	2026-11-29 00:23:51.745983755 +0000
 @@ -87,6 +87,9 @@
  gboolean      gimp_plug_in_open              (GimpPlugIn             *plug_in,
                                                GimpPlugInCallMode      call_mode,
@@ -85,9 +162,66 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/g
  void          gimp_plug_in_close             (GimpPlugIn             *plug_in,
                                                gboolean                kill_it);
  
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gimp-data/icons/hicolor/index.theme b/gimp-data/icons/hicolor/index.theme
+--- a/gimp-data/icons/hicolor/index.theme	2026-07-24 14:47:17.000000000 +0000
++++ b/gimp-data/icons/hicolor/index.theme	2026-11-29 03:52:24.583109278 +0000
+@@ -2,8 +2,12 @@
+ Name=Hicolor
+ Comment=Fallback icon theme
+ Hidden=true
++# QRX OS One 64: also the directories of GTK's own hicolor index. GTK finds its built-in
++# icons (image-missing and the like, in its resources) only in the directories of the hicolor
++# theme it loads; this file takes the place of its built-in index, and there is no other
++# icon theme (Adwaita) on the system to fall back to.
+ 
+-Directories=scalable/actions,scalable/status
++Directories=scalable/actions,scalable/status,16x16/actions,16x16/status,22x22/actions,24x24/actions,24x24/status,32x32/actions,32x32/status,48x48/status,64x64/actions
+ 
+ [scalable/actions]
+ Context=Actions
+@@ -18,3 +22,39 @@
+ MinSize=8
+ MaxSize=512
+ Type=Scalable
++
++[16x16/actions]
++Size=16
++Type=Threshold
++
++[16x16/status]
++Size=16
++Type=Threshold
++
++[22x22/actions]
++Size=22
++Type=Threshold
++
++[24x24/actions]
++Size=24
++Type=Threshold
++
++[24x24/status]
++Size=24
++Type=Threshold
++
++[32x32/actions]
++Size=32
++Type=Threshold
++
++[32x32/status]
++Size=32
++Type=Threshold
++
++[48x48/status]
++Size=48
++Type=Threshold
++
++[64x64/actions]
++Size=64
++Type=Threshold
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/gimp.c b/libgimp/gimp.c
 --- a/libgimp/gimp.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/libgimp/gimp.c	2026-11-28 23:40:55.836896564 +0000
++++ b/libgimp/gimp.c	2026-11-29 00:23:51.746100510 +0000
 @@ -20,6 +20,10 @@
  
  #include "config.h"
@@ -121,7 +255,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/gimp.
    write_channel = g_io_channel_unix_new (atoi (argv[ARG_WRITE_FD]));
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/meson.build b/libgimp/meson.build
 --- a/libgimp/meson.build	2026-11-02 18:02:54.000000000 +0000
-+++ b/libgimp/meson.build	2026-11-28 23:40:55.837026898 +0000
++++ b/libgimp/meson.build	2026-11-29 00:23:51.746207419 +0000
 @@ -732,7 +732,8 @@
    endif
  endif
@@ -134,7 +268,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/meson
    # Verify .def files for Windows linking (and for macOS too when -Wl,-exported_symbols_list is used).
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b/meson.build
 --- a/meson.build	2026-11-02 18:02:54.000000000 +0000
-+++ b/meson.build	2026-11-29 00:23:04.064845630 +0000
++++ b/meson.build	2026-11-29 00:23:51.746356961 +0000
 @@ -490,7 +490,8 @@
  # minimum requirement.
  add_project_arguments('-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_76', language: 'c')
@@ -213,7 +347,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b
  # Subdirs: part 2
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/common/meson.build b/plug-ins/common/meson.build
 --- a/plug-ins/common/meson.build	2026-11-02 18:02:54.000000000 +0000
-+++ b/plug-ins/common/meson.build	2026-11-28 23:40:55.837420510 +0000
++++ b/plug-ins/common/meson.build	2026-11-29 00:23:51.746546159 +0000
 @@ -36,9 +36,6 @@
    { 'name': 'file-paa', },
    { 'name': 'file-pat', },
@@ -239,7 +373,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/comm
      'deps': [ poppler, cairopdf ],
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c
 --- a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-28 23:40:55.837636645 +0000
++++ b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-29 00:23:51.746673986 +0000
 @@ -24,7 +24,14 @@
  
  #include <glib/gstdio.h>

@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gio/gunixmounts.c b/gio/gunixmounts.c
 --- a/gio/gunixmounts.c	2026-03-16 13:53:50.000000000 +0000
-+++ b/gio/gunixmounts.c	2026-11-28 22:09:35.415366851 +0000
++++ b/gio/gunixmounts.c	2026-11-29 02:01:21.858476229 +0000
 @@ -24,6 +24,10 @@
  
  /* Prologue {{{1 */
@@ -95,7 +95,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gio/gunixmoun
  }
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/glib-unix.c b/glib/glib-unix.c
 --- a/glib/glib-unix.c	2026-03-16 13:53:50.000000000 +0000
-+++ b/glib/glib-unix.c	2026-11-28 22:09:35.419715219 +0000
++++ b/glib/glib-unix.c	2026-11-29 02:01:21.858799319 +0000
 @@ -36,10 +36,17 @@
   * Authors: Colin Walters <walters@verbum.org>
   */
@@ -139,9 +139,28 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/glib-uni
  #else
    #error "g_unix_fd_query_path() not supported on this platform"
  #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/gmain.c b/glib/gmain.c
+--- a/glib/gmain.c	2026-03-16 13:53:50.000000000 +0000
++++ b/glib/gmain.c	2026-11-29 02:01:21.859153762 +0000
+@@ -5719,6 +5719,15 @@
+     if (child_watch_source->poll.fd >= 0)
+       return FALSE;
+ 
++#ifdef __AROS__
++    /* AROS sends no SIGCHLD for the processes of qrx_spawn: look with waitpid (WNOHANG) in
++     * the dispatch every 50 ms while the watch exists (waitpid there is a table lookup). */
++    g_atomic_int_set (&child_watch_source->child_maybe_exited, TRUE);
++    if (*timeout < 0 || *timeout > 50)
++      *timeout = 50;
++    return FALSE;
++#endif
++
+     return g_atomic_int_get (&child_watch_source->child_maybe_exited);
+   }
+ #endif /* G_OS_WIN32 */
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/gspawn-aros.c b/glib/gspawn-aros.c
 --- a/glib/gspawn-aros.c	1970-01-01 00:00:00.000000000 +0000
-+++ b/glib/gspawn-aros.c	2026-11-28 22:03:12.330992633 +0000
++++ b/glib/gspawn-aros.c	2026-11-29 02:01:21.859443522 +0000
 @@ -0,0 +1,268 @@
 +/* gspawn-aros.c - Process launching on AROS (QRX OS One 64)
 + *
@@ -411,9 +430,32 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/gspawn-a
 +{
 +  (void) pid;
 +}
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/gthread-posix.c b/glib/gthread-posix.c
+--- a/glib/gthread-posix.c	2026-03-16 13:53:50.000000000 +0000
++++ b/glib/gthread-posix.c	2026-11-29 03:07:13.326192204 +0000
+@@ -759,6 +759,19 @@
+     }
+ #endif /* HAVE_PTHREAD_ATTR_SETINHERITSCHED */
+ 
++#ifdef __AROS__
++  /* AROS waits at the end of a program for all its threads; GLib's and GEGL's workers never
++   * end: they are ended at exit (libqrxaroscompat, qrxthreads.c). */
++  {
++    static gsize registered = 0;
++    if (g_once_init_enter (&registered))
++      {
++        extern void qrx_pthread_end_all (void);
++        atexit (qrx_pthread_end_all);
++        g_once_init_leave (&registered, 1);
++      }
++  }
++#endif
+   ret = pthread_create (&thread->system_thread, &attr, (void* (*)(void*))proxy, thread);
+ 
+   posix_check_cmd (pthread_attr_destroy (&attr));
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/gthread.c b/glib/gthread.c
 --- a/glib/gthread.c	2026-03-16 13:53:50.000000000 +0000
-+++ b/glib/gthread.c	2026-11-28 22:03:12.331104343 +0000
++++ b/glib/gthread.c	2026-11-29 02:01:21.859598727 +0000
 @@ -1142,7 +1142,10 @@
  guint
  g_get_num_processors (void)
@@ -428,7 +470,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/gthread.
    DWORD_PTR process_cpus;
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/meson.build b/glib/meson.build
 --- a/glib/meson.build	2026-03-16 13:53:50.000000000 +0000
-+++ b/glib/meson.build	2026-11-28 22:03:12.331225611 +0000
++++ b/glib/meson.build	2026-11-29 02:01:21.859733938 +0000
 @@ -381,7 +381,10 @@
    endif
  else
@@ -443,7 +485,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/glib/meson.bu
      glib_sources += files('gspawn-unsupported.c')
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmodule-aros.c b/gmodule/gmodule-aros.c
 --- a/gmodule/gmodule-aros.c	1970-01-01 00:00:00.000000000 +0000
-+++ b/gmodule/gmodule-aros.c	2026-11-28 22:03:12.331307619 +0000
++++ b/gmodule/gmodule-aros.c	2026-11-29 02:01:21.859841330 +0000
 @@ -0,0 +1,116 @@
 +/* GMODULE - GLIB wrapper code for dynamic module loading
 + *
@@ -563,7 +605,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmodu
 +}
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmodule.c b/gmodule/gmodule.c
 --- a/gmodule/gmodule.c	2026-03-16 13:53:50.000000000 +0000
-+++ b/gmodule/gmodule.c	2026-11-28 22:03:12.331363148 +0000
++++ b/gmodule/gmodule.c	2026-11-29 02:01:21.859886218 +0000
 @@ -249,6 +249,8 @@
  #include "gmodule-win32.c"
  #elif	(G_MODULE_IMPL == G_MODULE_IMPL_AR)
@@ -575,7 +617,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmodu
  #define	SUPPORT_OR_RETURN(rv)	{ g_module_set_error ("dynamic modules are " \
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmoduleconf.h.in b/gmodule/gmoduleconf.h.in
 --- a/gmodule/gmoduleconf.h.in	2026-03-16 13:53:50.000000000 +0000
-+++ b/gmodule/gmoduleconf.h.in	2026-11-28 22:03:12.331568801 +0000
++++ b/gmodule/gmoduleconf.h.in	2026-11-29 02:01:21.859985692 +0000
 @@ -29,6 +29,7 @@
  #define	G_MODULE_IMPL_DL	1
  #define	G_MODULE_IMPL_WIN32	3
@@ -586,7 +628,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/gmodu
  #undef	G_MODULE_HAVE_DLERROR
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/meson.build b/gmodule/meson.build
 --- a/gmodule/meson.build	2026-03-16 13:53:50.000000000 +0000
-+++ b/gmodule/meson.build	2026-11-28 22:03:12.331624996 +0000
++++ b/gmodule/meson.build	2026-11-29 02:01:21.860054103 +0000
 @@ -15,6 +15,9 @@
  # dlopen() filepath must be of the form /path/libname.a(libname.so)
  elif host_system == 'aix'
@@ -599,7 +641,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gmodule/meson
  endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b/meson.build
 --- a/meson.build	2026-03-16 13:53:50.000000000 +0000
-+++ b/meson.build	2026-11-28 22:03:12.331755274 +0000
++++ b/meson.build	2026-11-29 02:01:21.860213883 +0000
 @@ -1792,8 +1792,14 @@
    glibconfig_conf.set('g_dir_separator', '\\\\')
    glibconfig_conf.set('g_searchpath_separator', ';')
