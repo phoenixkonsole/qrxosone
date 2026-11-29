@@ -573,7 +573,7 @@ static uint32_t open_lib(qrx_mos_t *m, uint32_t name_ptr, uint32_t version)
     base = qrx_mos_find_lib(m, name, version);
     if (base) {
         qrx_mos_wr16(m, base + 32, (uint16_t)(qrx_mos_rd16(m, base + 32) + 1));
-    } else {
+    } else if ((base = qrx_mos_native_open(m, name, version)) == 0) {
         qrx_mos_log(m, "OpenLibrary(\"%s\", %u): not available in QRXMorphOS",
                     name, version);
     }
@@ -593,7 +593,9 @@ static uint32_t f_oldopenlibrary(qrx_mos_t *m)
 static uint32_t f_closelibrary(qrx_mos_t *m)
 {
     uint32_t base = QRX_A(1);
-    if (base) {
+    if (base && qrx_mos_native_is(m, base)) {
+        qrx_mos_native_close(m, base);
+    } else if (base) {
         uint16_t c = qrx_mos_rd16(m, base + 32);
         if (c)
             qrx_mos_wr16(m, base + 32, (uint16_t)(c - 1));
