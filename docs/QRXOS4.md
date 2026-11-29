@@ -60,6 +60,7 @@ cc -O2 -I. qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c qrx_os4_gfx.c qrx_os4_png.c 
 | D 2.2 | 2019 | Starts; needs reactive.library (a third-party AmigaOS 4 library: loading those is not done yet) |
 | iTimeCalc 1.1 | 2006, pre-release SDK | Its IExec table differs from the released one: not supported |
 | Animal Keeper 0.2 | 2007 newlib, Picasso96, datatypes | Runs in QRX OS One 64 as a window on the Workbench: its PNG graphics, the 8x8 board, score line and timer bar (`docs/qrxos4-animalkeeper.png`); no sound (8SVX sounds through datatypes are not done) |
+| Hollywood Player 11.0 (hollywood-mal.com, 2026) | clib2, MUI, Picasso96, datatypes | Runs Hollywood applets in QRX OS One 64: its "Hollywood Startup" MUI dialog comes as a requester (Run/Cancel), then the applet's display opens as a Workbench window. **HollyMan.hwa** shows its title and menu (`docs/qrxos4-hollywood-hollyman.png`); AsyncFX.hwa stops at line 185 (DisplayBrushFX: "Unknown error code", under investigation); no sound (ahi.device) |
 | 5inarow | clib2, ReAction | Starts; needs window.class/layout.gadget (ReAction is not done) |
 | MineSweeper (2007) | LZMA-packed, MiniGL | The unpacked program needs minigl.library (OpenGL): not done |
 
@@ -68,6 +69,11 @@ DOS_EXAMINEDATA, ExamineObject(Tags), ObtainDirContext(Tags)/ExamineDir/ReleaseD
 FReadLine, GetFileSize, GetFilePosition, ChangeFilePosition.
 
 In QRX OS One 64: `build64.sh` builds `QRXOS4`; run it like `QRXOS4 --assign S=dir program args`.
+
+For Hollywood: exec AllocSysObject/GetCPUInfo, application.library and commodities stand-ins,
+BOOPSI in guest memory (`qrx_os4_boopsi.c`: rootclass, imageclass, sysiclass, pointerclass,
+gadgetclass, buttongclass and the program's own classes), a muimaster stand-in whose button
+dialogs become requesters, JPEG pictures (libjpeg, `build_jpeg.sh`) and datatypes from memory.
 
 Not yet: loading AmigaOS 4 libraries (ELF .library files), ReAction (window.class and the
 gadget classes), sound datatypes and AHI, MiniGL, self-unpacking (LZMA) executables, Hollywood Player.
