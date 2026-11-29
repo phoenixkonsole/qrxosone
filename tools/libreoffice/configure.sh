@@ -13,7 +13,12 @@ export CC="$GIMP_TOOLS/cross/m68k64-aros-cc" CXX="$GIMP_TOOLS/cross/m68k64-aros-
 export AR="$GIMP_TOOLS/cross/m68k64-aros-ar" RANLIB="$GIMP_TOOLS/cross/m68k64-aros-ranlib"
 export NM="$GIMP_TOOLS/cross/m68k64-aros-nm" OBJCOPY="$GIMP_TOOLS/cross/m68k64-aros-objcopy"
 export STRIP="$GIMP_TOOLS/cross/m68k64-aros-strip"
-export PKG_CONFIG="$GIMP_TOOLS/cross/m68k64-aros-pkg-config"
+# the prefix's .pc files with absolute paths, for pkg-config.sh
+rm -rf "$LO_WORK/pkgconfig"; mkdir -p "$LO_WORK/pkgconfig"
+for pc in "$LO_STAGE"/lib/pkgconfig/*.pc "$LO_STAGE"/share/pkgconfig/*.pc; do
+  [ -f "$pc" ] && sed "s|$GIMP_PREFIX|$LO_STAGE|g" "$pc" > "$LO_WORK/pkgconfig/$(basename "$pc")"
+done
+export PKG_CONFIG="$LO_TOOLS/pkg-config.sh"
 export CC_FOR_BUILD=gcc CXX_FOR_BUILD=g++
 cd "$LO_SRC"
 ./autogen.sh "${opts[@]}" --with-external-tar="$LO_TARBALLS" --with-parallelism="$(nproc)" "$@"

@@ -1537,6 +1537,26 @@ index f317d8727..983055e4f 100644
  AC_SUBST(BUILD_TYPE)
  
  AC_SUBST(SOLARINC)
+diff --git a/connectivity/source/commontools/dbmetadata.cxx b/connectivity/source/commontools/dbmetadata.cxx
+index 271c120c3..203705a13 100644
+--- a/connectivity/source/commontools/dbmetadata.cxx
++++ b/connectivity/source/commontools/dbmetadata.cxx
+@@ -271,12 +271,12 @@ namespace dbtools
+     {
+         lcl_checkConnected( *m_pImpl );
+ 
+-        bool restrict( false );
++        bool bRestrict( false ); // not "restrict": a macro in AROS's headers
+         Any setting;
+         if ( lcl_getConnectionSetting( u"EnableSQL92Check"_ustr, *m_pImpl, setting ) )
+-            if( ! (setting >>= restrict) )
++            if( ! (setting >>= bRestrict) )
+                 SAL_WARN("connectivity.commontools", "restrictIdentifiersToSQL92: unable to assign EnableSQL92Check");
+-        return restrict;
++        return bRestrict;
+     }
+ 
+ 
 diff --git a/desktop/Module_desktop.mk b/desktop/Module_desktop.mk
 index adda4bdce..43b7ef9e5 100644
 --- a/desktop/Module_desktop.mk
@@ -1870,6 +1890,72 @@ index 000000000..e3c061bda
 + };
 + 
 + file_content::file_content() :
+diff --git a/external/redland/UnpackedTarball_raptor.mk b/external/redland/UnpackedTarball_raptor.mk
+index 8491e104c..af2eebc85 100644
+--- a/external/redland/UnpackedTarball_raptor.mk
++++ b/external/redland/UnpackedTarball_raptor.mk
+@@ -28,6 +28,7 @@ $(eval $(call gb_UnpackedTarball_add_patches,raptor,\
+ 	external/redland/raptor/ubsan.patch \
+ 	$(if $(SYSTEM_LIBXML),,external/redland/raptor/rpath.patch) \
+ 	external/redland/raptor/xml2-config.patch \
++	external/redland/raptor/raptor-aros.patch.1 \
+ 	external/redland/raptor/raptor-libxml2-11.patch.1 \
+ 	$(if $(SYSTEM_ICU),,external/redland/raptor/raptor-icu.patch) \
+ 	external/redland/raptor/disable-libxml-cleanup.patch.1 \
+diff --git a/external/redland/raptor/raptor-aros.patch.1 b/external/redland/raptor/raptor-aros.patch.1
+new file mode 100644
+index 000000000..d8ddf2d79
+--- /dev/null
++++ b/external/redland/raptor/raptor-aros.patch.1
+@@ -0,0 +1,16 @@
++QRX OS One 64 (AROS defines AMIGA, but its qsort_r is the GNU one)
++
++--- a/src/sort_r.h
+++++ b/src/sort_r.h
++@@ -19,7 +19,10 @@
++             void *arg);
++ */
++ 
++-#if (defined __APPLE__ || defined __MACH__ || defined __DARWIN__ || \
+++#if defined __AROS__
+++/* QRX OS One 64: the POSIX layer (tools/gimp/qrx) has the GNU qsort_r */
+++#  define _SORT_R_LINUX
+++#elif (defined __APPLE__ || defined __MACH__ || defined __DARWIN__ || \
++      defined __FreeBSD__ || defined __BSD__ || defined __bsdi__ || \
++      defined OpenBSD3_1 || defined OpenBSD3_9 || defined __OpenBSD__ || \
++      defined __NetBSD__ || \
+diff --git a/include/LibreOfficeKit/LibreOfficeKitInit.h b/include/LibreOfficeKit/LibreOfficeKitInit.h
+index 2192322c7..c1a2b60dd 100644
+--- a/include/LibreOfficeKit/LibreOfficeKitInit.h
++++ b/include/LibreOfficeKit/LibreOfficeKitInit.h
+@@ -20,7 +20,8 @@
+ 
+ #if defined(__linux__) || defined (__FreeBSD__) ||\
+     defined(_WIN32) || defined(__APPLE__) || defined (__NetBSD__) ||\
+-    defined (__sun) || defined(__OpenBSD__) || defined(__EMSCRIPTEN__)
++    defined (__sun) || defined(__OpenBSD__) || defined(__EMSCRIPTEN__) ||\
++    defined(__AROS__)
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -305,7 +306,7 @@ typedef int             (LokHookPreInit)  ( const char *install_path, const char
+ // For client code directly accessing the exported lok_preinit_2 via lok_dlsym:
+ typedef int             (LokHookPreInit2) ( const char *install_path, const char *user_profile_url, LibreOfficeKit** kit);
+ 
+-#if defined(IOS) || defined(ANDROID) || defined(__EMSCRIPTEN__)
++#if defined(IOS) || defined(ANDROID) || defined(__EMSCRIPTEN__) || defined(__AROS__)
+ LibreOfficeKit *libreofficekit_hook_2(const char* install_path, const char* user_profile_path);
+ #endif
+ 
+@@ -328,7 +329,7 @@ LibreOfficeKit *libreofficekit_hook_2(const char* install_path, const char* user
+ 
+ static LibreOfficeKit *lok_init_2( const char *install_path,  const char *user_profile_url )
+ {
+-#if !defined(IOS) && !defined(ANDROID) && !defined(__EMSCRIPTEN__)
++#if !defined(IOS) && !defined(ANDROID) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+     void *dlhandle;
+     char *imp_lib;
+     LokHookFunction *pSym;
 diff --git a/include/osl/endian.h b/include/osl/endian.h
 index 00ad2352f..f4ce1e99f 100644
 --- a/include/osl/endian.h
@@ -2150,6 +2236,19 @@ index 000000000..39e6cde6e
 +#endif
 +
 +#endif /* QRX_LO_PTHREAD_H */
+diff --git a/tools/source/stream/strmunx.cxx b/tools/source/stream/strmunx.cxx
+index 8fc233e55..c7caa0450 100644
+--- a/tools/source/stream/strmunx.cxx
++++ b/tools/source/stream/strmunx.cxx
+@@ -102,7 +102,7 @@ static ErrCode GetSvError( int nErrno )
+ #if defined(NETBSD) || \
+     defined(FREEBSD) || defined(MACOSX) || defined(OPENBSD) || \
+     defined(__FreeBSD_kernel__) || defined(DRAGONFLY) || \
+-    defined(IOS) || defined(HAIKU)
++    defined(IOS) || defined(HAIKU) || defined(__AROS__)
+         { EDEADLK,      SVSTREAM_LOCKING_VIOLATION },
+ #else
+         { EDEADLOCK,    SVSTREAM_LOCKING_VIOLATION },
 diff --git a/uui/Library_uui.mk b/uui/Library_uui.mk
 index 0e82e131b..11dbe4c1c 100644
 --- a/uui/Library_uui.mk
@@ -3310,6 +3409,19 @@ index 000000000..4fbcf84eb
 +#endif
 +
 +/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/vcl/headless/svpinst.cxx b/vcl/headless/svpinst.cxx
+index 33f2ba9f8..5a7beb524 100644
+--- a/vcl/headless/svpinst.cxx
++++ b/vcl/headless/svpinst.cxx
+@@ -96,7 +96,7 @@ SvpSalInstance::SvpSalInstance(std::unique_ptr<SalYieldMutex> pMutex, SalData* p
+     m_MainThread = osl::Thread::getCurrentIdentifier();
+     if( s_pDefaultInstance == nullptr )
+         s_pDefaultInstance = this;
+-#if !defined(ANDROID) && !defined(IOS) && !defined(__EMSCRIPTEN__) && !defined(_WIN32)
++#if !defined(ANDROID) && !defined(IOS) && !defined(__EMSCRIPTEN__) && !defined(_WIN32) && !defined(__AROS__)
+     pthread_atfork(nullptr, nullptr, atfork_child);
+ #endif
+ #if defined __EMSCRIPTEN__
 diff --git a/vcl/inc/headless/svpframe.hxx b/vcl/inc/headless/svpframe.hxx
 index 5749ae787..955f49bb7 100644
 --- a/vcl/inc/headless/svpframe.hxx
