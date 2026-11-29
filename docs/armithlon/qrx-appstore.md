@@ -190,3 +190,24 @@ Bekannt:
 
 - `RPTAG_FgColor` wird von der Textausgabe dieser AROS-Version ignoriert. Der Text bekam die Farbe eines einzigen Stifts (orange). Die App nimmt deshalb `ObtainBestPen`.
 - Einzelne Glyphenspalten der Antialias-Schriften fehlen stellenweise („NSTALLED“). Das ist ein Darstellungsfehler der Schriftausgabe, nicht der App.
+
+## PawHub im Store (QRX OS One 64)
+
+PawHub 1.0: der Git-Client von GitHub Desktop 3.7.1 für QRX OS One 64, die Oberfläche in ThunderCat, Git selbst
+nativ in `pawhub-server` (libgit2 1.9.7, mbedTLS 3.6.8) – Port, Patches und Tests in [tools/pawhub](../../tools/pawhub/README.md).
+ID `pawhub`, Rubrik Develop, `arch` = `m68k64`; das Icon (die PawHub-Katze aus `tools/pawhub/branding`) ist in
+`QRXAppStore.c` (`icon_pawhub.h`). Braucht ThunderCat.
+
+| Feld | Wert |
+| --- | --- |
+| Datei | `pawhub-1.0-qrx64-1.tar.xz`, 2.855.244 Bytes, installiert 12.304.518 Bytes (auch in `dist/appstore/`) |
+| SHA-256 | `abe130a447922a02da7c0d8650bc3235cab1441791249e04a765aa54f3dcad1e` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawhub-1.0-1/pawhub-1.0-qrx64-1.tar.xz` |
+| Inhalt | `pawhub/`: `pawhub-server`, `web/` (die Oberfläche), Startskript `Start` (optional ein Repository: `Execute APPS:pawhub/Start Work:projekt`), `Browser`, ThunderCat-Profil, `cacert.pem` (Mozillas CA-Zertifikate), `logo.png`, `Start.info`, `README.txt`, Lizenzen |
+
+Einstellungen, Zugangsdaten, die globale Git-Konfiguration (`.gitconfig`) und das Browser-Profil liegen in
+`SYS:Home/PawHub` und bleiben bei Update oder Entfernen erhalten. Neu bauen: `tools/pawhub/build-deps.sh`,
+`build-server.sh`, `build-web.sh`, `package-appstore.sh OUT 1` (reproduzierbar).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawhub-1.0-1` anlegen und genau diese Datei anhängen.
+Kein Produkt von GitHub; „GitHub“ ist eine Marke von GitHub, Inc., „Git“ eine Marke der Software Freedom Conservancy.

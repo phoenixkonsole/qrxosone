@@ -26,6 +26,8 @@ for f in "$SRV"/*.c "$CO/util.c" "$CO/plat_aros.c" "$CO/aros_shm_stub.c"; do
   $CC $QRX_CFLAGS -Wall -Wno-unused-parameter -Wno-pointer-sign -I"$P/include" -c "$f" -o "$o"
   objs+=("$o")
 done
-$CC $QRX_CFLAGS -o "$B/pawhub-server" "${objs[@]}" "${LIBS[@]}"
+# nixmain.o: AROS's C library in Unix path mode (/Work/src/repo), as libgit2 and the UI use paths
+# (the GIMP port links it the same way); dos.library calls of the server keep AROS paths
+$CC $QRX_CFLAGS -o "$B/pawhub-server" "$QRX_SDK/lib/nixmain.o" "${objs[@]}" "${LIBS[@]}"
 "$QRX_LLVM/bin/llvm-strip" --strip-debug "$B/pawhub-server"
 ls -l "$B/pawhub-server"

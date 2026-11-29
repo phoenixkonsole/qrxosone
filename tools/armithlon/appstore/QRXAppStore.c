@@ -378,6 +378,7 @@ static void hit(int x, int y, int w, int h, int act, int arg)
 #include "icon_gimp.h"
 #include "icon_pawcad.h"
 #include "icon_kittyplay.h"
+#include "icon_pawhub.h"
 /* a 128 x 128 picture (0xAARRGGBB) scaled to s x s at x, y, each pixel the average of its source area */
 static void picture(const unsigned int *pic, int x, int y, int s)
 {
@@ -407,6 +408,13 @@ static void icon(const App *a, int x, int y, int s)
         rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(244, 240, 236), 255);
         int m = s * 6 / 100;
         picture(icon_kittyplay, x + m, y + m, s - 2 * m);
+        return;
+    }
+    if (!strcmp(a->id, "pawhub")) {
+        /* PawHub's cat on its glowing emblem (tools/pawhub/branding), on a white tile as drawn */
+        rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(240, 238, 248), 255);
+        int m = s * 4 / 100;
+        picture(icon_pawhub, x + m, y + m, s - 2 * m);
         return;
     }
     if (!strcmp(a->id, "thundercat")) {

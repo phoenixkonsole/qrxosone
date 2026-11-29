@@ -173,6 +173,8 @@ int gp_repo(gp_ctx *c)
 {
     if (c->repo) return 0;
     if (git_repository_open_ext(&c->repo, c->cwd, 0, NULL)) {
+        const git_error *e = git_error_last();
+        LOG("open %s: %s", c->cwd, e && e->message ? e->message : "?");
         git_error_clear();
         return gp_fatal(c, "not a git repository (or any of the parent directories): .git");
     }
@@ -390,7 +392,11 @@ int gp_git(const char *cwd, int argc, char **argv, const char *in, size_t inlen,
                    (!strcmp(c.argv[0], "config") && (gp_has(&c, "--global") || gp_has(&c, "--system")));
     rslot *s = uncached ? NULL : slot_take(dir);
     if (s) {
-        if (!s->repo && git_repository_open_ext(&s->repo, dir, 0, NULL)) { git_error_clear(); s->repo = NULL; }
+        if (!s->repo && git_repository_open_ext(&s->repo, dir, 0, NULL)) {
+            const git_error *e = git_error_last();
+            LOG("open %s: %s", dir, e && e->message ? e->message : "?");
+            git_error_clear(); s->repo = NULL;
+        }
         c.repo = s->repo;
         if (c.repo) {
             /* other programs may have changed the index or config since the last command */

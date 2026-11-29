@@ -450,6 +450,7 @@ static int cli_git(int argc, char **argv)
     char home[1024];
     snprintf(home, sizeof home, "%s", getenv("PAWHUB_HOME") ? getenv("PAWHUB_HOME") : (getenv("HOME") ? getenv("HOME") : "/tmp"));
     gp_git_init(home, getenv("PAWHUB_CA"));
+    if (getenv("PAWHUB_VERBOSE")) g_verbose = 1;
     buf_t in; buf_init(&in);
     if (getenv("PAWHUB_STDIN") && *getenv("PAWHUB_STDIN")) {
         char t[65536]; size_t n;
@@ -502,6 +503,17 @@ int main(int argc, char **argv)
     if (!g_ca[0]) snprintf(g_ca, sizeof g_ca, "%.1000s/../cacert.pem", g_web);
 #endif
     to_unix_path(g_home, sizeof g_home);
+#ifdef __AROS__
+    /* mbedTLS and libgit2 open the CA file with fopen(): in Unix path mode (nixmain.o) */
+    if (!strncmp(g_ca, "PROGDIR:", 8)) {
+        int qrx_program_path(char *buf, size_t n, int unix);
+        char prog[1024];
+        if (!qrx_program_path(prog, sizeof prog, 1)) {
+            char *sl = strrchr(prog, '/');
+            if (sl) { *sl = 0; char t[1100]; snprintf(t, sizeof t, "%s/%s", prog, g_ca + 8); snprintf(g_ca, sizeof g_ca, "%s", t); }
+        }
+    } else to_unix_path(g_ca, sizeof g_ca);
+#endif
     to_unix_path(g_repo, sizeof g_repo);
     size_t rl = strlen(g_repo);
     while (rl > 1 && g_repo[rl - 1] == '/') g_repo[--rl] = 0;

@@ -54,6 +54,12 @@ with the native `qrxcode-server` for files, search on all cores and AROS shells,
 without WebAssembly, and an App Store package; upstream source in `upstream/code-oss`, patches and the
 QRX code separately in [tools/code-oss](tools/code-oss/README.md).
 
+**PawHub**, the git client of QRX OS One 64: GitHub Desktop 3.7.1's interface in ThunderCat, with git itself
+running natively in `pawhub-server` (libgit2 1.9.7, mbedTLS 3.6.8; the git command lines Desktop issues,
+byte-identical to git, tested against git and in the EC64 guest), token sign-in to GitHub and an App Store
+package; upstream archives in `upstream/pawhub`, patches and the QRX code separately in
+[tools/pawhub](tools/pawhub/README.md).
+
 llama.cpp (b12843) for QRX OS One 64 and **Aura**, the AI assistant on its desktop: a chat window that answers
 with a small language model running locally, the AI Assistant Settings (model, downloads of small chat models with
 a free-space check, answers, performance, personality), big endian GGUF loading, FPU math and ggml's matrix

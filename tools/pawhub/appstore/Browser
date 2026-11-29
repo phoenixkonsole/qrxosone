@@ -1,0 +1,24 @@
+.key URL/A
+; started by pawhub-server with PawHub's address: ThunderCat with PawHub's own profile, as
+; APPS:thundercat/Start does it (fonts, T:, one process)
+FailAt 21
+Stack 2000000
+Assign >NIL: FONTS: EXISTS
+If WARN
+  Assign >NIL: FONTS: APPS:thundercat/Fonts
+Else
+  If NOT EXISTS FONTS:TrueType/VeraSans.ttf
+    Assign >NIL: FONTS: APPS:thundercat/Fonts ADD
+  EndIf
+EndIf
+Assign >NIL: T: EXISTS
+If WARN
+  If NOT EXISTS SYS:T
+    MakeDir >NIL: SYS:T
+  EndIf
+  Assign >NIL: T: SYS:T
+EndIf
+Set TMPDIR /T
+Set HOME /SYS/Home
+Set MOZ_FORCE_DISABLE_E10S 1
+APPS:thundercat/ThunderCat --profile /SYS/Home/PawHub/Browser --new-instance <URL>
