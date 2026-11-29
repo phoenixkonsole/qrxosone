@@ -19,7 +19,8 @@ checks every archive against `SHA256SUMS` before it unpacks anything. Built on x
 | `m68k-aros-gcc-10.5.0-linux-x86_64.tar.xz` | Deadwood AROS m68k cross toolchain, GCC 10.5.0 (32-bit QRX OS One, `.build/qrx-sdk/bin/aros-gcc`) | `toolchain-core-m68k/` (was `deadwood-aros-build/toolchain-core-m68k`) |
 | `m68k64-llvm-22.1.2-cxxrt-linux-x86_64.tar.xz` | LLVM 22.1.2 with the m68k64 backend (clang, lld, llc, llvm-mc, binutils tools), compiler-rt headers, and the C++ runtime for m68k64-unknown-aros (libc++, libc++abi, libunwind) | `ec64-llvm-22.1.2/` (was `ec64llvm/build`) |
 | `rust-1.100.0-m68k64-linux-x86_64.tar.xz` | rustc 1.100.0 (stage 1) against this LLVM, with the host std, cargo, and the library sources for `-Zbuild-std`: `library/` with the AROS std patch and `libc-aros` (`lib/rustlib/src/rust`) | `rust-1.100.0-m68k64/` (was `rust/rustc-1.100.0-src/build/host/stage1`) |
-| `aros64-5b5fd4c-qrx-m68k64.tar.xz` | AROS 5b5fd4c with the qrx-m68k64 patch: the 64-bit system tree with its SDK (`AROS/Development`), kernel and kickstart modules (`gen/rom`), host tools (collect-aros, elf2hunk) | `native-m68k64/`, `linux-x86_64/tools` (was `aros64/build-qrx/bin`) |
+| `aros64-5b5fd4c-qrx-m68k64.tar.xz` | AROS 5b5fd4c with the qrx-m68k64 and STACKED patches: the 64-bit system tree with its SDK (`AROS/Development`), kernel and kickstart modules (`gen/rom`), host tools (collect-aros, elf2hunk) | `native-m68k64/`, `linux-x86_64/tools` (was `aros64/build-qrx/bin`) |
+| `qrxos64-desktop-5b5fd4c-m68k64.tar.xz` | QRX OS One 64 ready to boot: `System64` (`build-qrxos64.sh`) with QRXDesktop, its wallpapers and design icons, Zune, QRXMorphOS and the Mac tools, the App Store, EC64Input, OpenWB, QRXInfo, QRXHostSocket; `kickstart/` (core.elf, modules, modules.txt); `run.sh QRX_EC64_RUN [options]` | `qrxos64/` |
 
 | Source | Checked against |
 | --- | --- |
@@ -72,3 +73,16 @@ Update (2026-11-29, afternoon): `aros64-5b5fd4c-qrx-m68k64` from `claude/qrx-22.
 D8-D15 and A9-A15 with each task (SpiderMonkey's JIT uses them; `tools/armithlon/aros-qrx/tests/ec64-regs.c` loses
 none of 900 rounds). `boot/run-tests.sh` passes; the 8-core selftest, which failed once in a run on a 4-core host,
 passed 5 of 5 times again (as with the kernel before; it is known to be flaky under host load).
+
+Update (2026-11-29, night): `aros64-5b5fd4c-qrx-m68k64` from `claude/qrx-22.5.11` 4795aa4, built from scratch
+(`build-linux.sh`, pthread SDK as before) with both patches: `aros-5b5fd4c-qrx-m68k64.patch` (with the pthread
+TLS and timer.device fixes of that day) and `aros-5b5fd4c-qrx-m68k64-stacked.patch`. The STACKED fields of
+method messages now sit at the end of their 8-byte slot, so DoMethod() works on the big-endian 64-bit CPU:
+Zune (muimaster.library, with rexxsyslib, commodities, datatypes and icon, now in the tree) and GadTools
+gadgets work. New: `qrxos64-desktop-5b5fd4c-m68k64`, the whole desktop system with wallpapers (Convergence,
+Horizon, Aurora from `desktop/gen-assets.py`, Inter instead of Avenir Next) and the m68k64 programs
+listed above, without qrx-win32. Checked: `boot/run-tests.sh` (selftest on 1, 2, 4, 8 cores, ColdReboot, fault,
+DOS boot, disk boot, C program) passes; QRXMorphOS's `test_mos_guest.sh`, `test_mos_gui.sh`, `test_mos_mui.sh`,
+`test_mos_gadgets.sh`, `test_mos_screen.sh` and `test_mos_mcc.sh` pass on it; `run.sh` boots to QRXDesktop with its
+wallpaper. Programs that fill BOOPSI message structures (`STACKED` fields) themselves and were built against
+the earlier SDK put MethodID at the other end of the slot: build them again with the new headers.

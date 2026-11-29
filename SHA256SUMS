@@ -1,4 +1,5 @@
-81eeff0178ee2c80018eaef852ec4f2bf3cebe86f87c8ece86f25c6d751121e9  aros64-5b5fd4c-qrx-m68k64.tar.xz
+a29a3eada2eac5af70e0d88f71edbe89d0347681947df9d4698a8d50f3312e4f  aros64-5b5fd4c-qrx-m68k64.tar.xz
+afe3669fcdabafff3ac7fe095037a77a31516b609ad5ba1e1672c96f3ba3f98c  qrxos64-desktop-5b5fd4c-m68k64.tar.xz
 39dd5cc5d33904a4c1bc50426ffedb7abc4c83fd871fb30947d80011b778d642  m68k-aros-gcc-10.5.0-linux-x86_64.tar.xz
 7f4d20fa1b411ccac38a8e6b2da82677f257310b4bda36756a92bd8d3fca9f6b  m68k64-llvm-22.1.2-cxxrt-linux-x86_64.tar.xz
 82ed4453063f78e356d3624cd995aec875669b7ed68c4f69f1e4f917a331557a  rust-1.100.0-m68k64-linux-x86_64.tar.xz
