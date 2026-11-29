@@ -2183,7 +2183,7 @@ index 12a8a7add..45e4ddd7b 100644
                  // osl::realpath() fails. So just use bootstrap_getExecutableFile() instead.
                  // Somewhat silly to use argv[0] and tediously figure out the absolute path from it
 diff --git a/sal/osl/unx/signal.cxx b/sal/osl/unx/signal.cxx
-index 70edcdf71..07099ca9f 100644
+index 70edcdf71..44a86210b 100644
 --- a/sal/osl/unx/signal.cxx
 +++ b/sal/osl/unx/signal.cxx
 @@ -48,6 +48,10 @@
@@ -2197,6 +2197,30 @@ index 70edcdf71..07099ca9f 100644
  namespace
  {
  extern "C" using Handler1_t = void (*)(int);
+@@ -152,6 +156,11 @@ bool is_unset_signal(int signal)
+ 
+ bool onInitSignal()
+ {
++#ifdef __AROS__
++    // QRX OS One 64: AROS's C library has no sigaction() (each call prints "not implemented"), and
++    // faults never arrive as signals: exec sends them to the task's tc_TrapCode
++    return true;
++#endif
+     if (sal::detail::isSoffice())
+     {
+         // WORKAROUND FOR SEGV HANDLER CONFLICT
+@@ -254,6 +263,11 @@ bool onInitSignal()
+ 
+ bool onDeInitSignal()
+ {
++#ifdef __AROS__
++    // QRX OS One 64: AROS's C library has no sigaction() (each call prints "not implemented"), and
++    // faults never arrive as signals: exec sends them to the task's tc_TrapCode
++    return true;
++#endif
+     struct sigaction act;
+ 
+     sigemptyset(&(act.sa_mask));
 diff --git a/sal/osl/unx/system.hxx b/sal/osl/unx/system.hxx
 index f349170ed..b6c985d0a 100644
 --- a/sal/osl/unx/system.hxx

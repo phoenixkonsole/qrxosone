@@ -34,10 +34,14 @@ if [ -n "${SEGRUN:-}" ]; then
   "$GIMP_TOOLS/cross/m68k64-aros-cc" -O1 "$(dirname "$0")/segrun.c" -o "$SYS/Apps/libreoffice/program/SegRun"
   RUN="APPS:libreoffice/program/SegRun $RUN"
 fi
+# QRX_GUEST_C: programs copied into C: (e.g. build-salprobe.sh's); QRX_GUEST_PRE: guest commands
+# (separated by ";") before LibreOffice
+for f in ${QRX_GUEST_C:-}; do cp "$f" "$SYS/C/"; done
+PRE=""; [ -n "${QRX_GUEST_PRE:-}" ] && PRE="$(printf '%s' "$QRX_GUEST_PRE" | sed 's/ *; */\\n/g')\\n"
 size_mb=$(( $(du -sm "$SYS" | cut -f1) + 60 ))
 python3 -I "$QRX_REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$SYS" "$W/lo.img" "$size_mb" QRXSYS >/dev/null
 echo "disk: $size_mb MB"
-CMD="$RUN"' --headless --convert-to pdf --outdir /T /SYS/hello.txt\nList T:\nshutdown\n'
+CMD="$PRE$RUN"' --headless --convert-to pdf --outdir /T /SYS/hello.txt\nList T:\nshutdown\n'
 QRXBOOT_DISK="$W/lo.img" QRXBOOT_CMDLINE="econsole-startup" QRXBOOT_INPUT="$CMD" \
   "$QRXBOOT" "$CORE" "$SECS" 2 ${QRX_RAM_MB:-2048} "$A/Libs/utility.library" "$A/Libs/aros.library" "$A/boot/native/Devs/battclock.resource" \
   "$A/boot/native/Devs/timer.device" "$A/boot/native/Libs/expansion.library" "$A/Devs/bootloader.resource" \

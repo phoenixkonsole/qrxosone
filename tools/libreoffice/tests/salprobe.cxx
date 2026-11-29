@@ -1,6 +1,6 @@
 // Probes the sal calls of LibreOffice's bootstrap on a file URL in the QRX OS One 64 guest, linked
 // against the build's sal (instdir/program/libuno_sal.a): which one fails for an ini file.
-// Build: tests/run-salprobe.sh
+// Build: tests/build-salprobe.sh OUT; run with run-headless.sh (QRX_GUEST_C, QRX_GUEST_PRE)
 #include <cstdio>
 #include <osl/file.hxx>
 #include <osl/process.h>
