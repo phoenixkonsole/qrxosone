@@ -8,6 +8,7 @@
 #define AURA_MODELS_DIR "SYS:Aura/Models"
 #define AURA_PREFS_FILE "SYS:Aura/Aura.prefs"
 #define AURA_CATALOG_FILE "SYS:Aura/models.tsv"
+#define AURA_KNOWLEDGE_FILE "SYS:Aura/knowledge.tsv"
 
 typedef struct aura_prefs {
     aura_params p;            /* what the engine uses */
@@ -20,6 +21,7 @@ int prefs_load(aura_prefs *ap);           /* 0 if read */
 int prefs_save(const aura_prefs *ap);     /* 0 if written */
 /* the system prompt the engine gets: the user's, with the language rule of `lang` */
 void prefs_engine_params(const aura_prefs *ap, aura_params *out);
+void prefs_match_language(aura_prefs *ap);    /* the built-in prompt in the chosen language */
 
 /* the model catalog (SYS:Aura/models.tsv, or the host's when it has one) */
 #define MAX_MODELS 24

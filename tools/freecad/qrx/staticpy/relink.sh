@@ -12,22 +12,31 @@ NM="$QRX_LLVM/bin/llvm-nm"
 MODS=()
 while read -r a; do
   case $(basename "$a") in libFreeCAD*|FreeCAD*) continue;; esac
-  if "$NM" --defined-only -g "$a" 2>/dev/null | grep -q " T PyInit_"; then MODS+=("$a"); fi
+  if "$NM" --defined-only -g "$a" 2>/dev/null | grep -c " T PyInit_" > /dev/null; then MODS+=("$a"); fi
 done < <(find "$B" -name '*.a' -not -path '*/qrx-static/*' | sort)
 [ ${#MODS[@]} -gt 0 ] || { echo "relink: no module archives in $B"; exit 1; }
-python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab.c" "${MODS[@]}"
-m68k64-aros-cc $FC_OPT_CFLAGS -I"$FC_STAGE/include/python3.13" -c "$W/inittab.c" -o "$W/inittab.o"
-# the GUI modules only into the GUI program
+# the GUI modules only into the GUI program; each program its own table
 CMD_MODS=(); for m in "${MODS[@]}"; do case $(basename "$m") in *Gui.a|*Gui.so) ;; *) CMD_MODS+=("$m");; esac; done
-relink() {   # relink TARGET OUTPUT MODULES...
-  local t=$1 out=$2; shift 2
+python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab.c" "${MODS[@]}"
+python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab-cmd.c" "${CMD_MODS[@]}"
+for t in inittab inittab-cmd; do
+  m68k64-aros-cc $FC_OPT_CFLAGS -I"$FC_STAGE/include/python3.13" -c "$W/$t.c" -o "$W/$t.o"
+done
+# what the modules link besides FreeCAD's own libraries (the core programs do not need them all):
+# OCCT, Coin3D, OpenGL, Xerces, libE57Format, zipios++, yaml-cpp, fmt, Boost; lld finds symbols in
+# archives regardless of their order
+DEPS=$(ls "$FC_STAGE"/lib/libTK*.a | tr '\n' ' ')
+DEPS="$DEPS -lQt6Concurrent -lQt6Svg -lQt6Gui -lQt6Xml -lQt6Core -lQt6BundledHarfbuzz -lQt6BundledPcre2 -lQt6BundledLibpng -lQt6BundledLibjpeg -lCoin -lGL -lGLU -lxerces-c -lE57Format -lzipios -lyaml-cpp -lfmt $(ls "$FC_STAGE"/lib/libboost_*.a | tr '\n' ' ')"
+relink() {   # relink TARGET OUTPUT TABLE MODULES...
+  local t=$1 out=$2 tab=$3; shift 3
   local cmd o; cmd=$(ninja -C "$B" -t commands "$t" | tail -1)
+  cmd=${cmd#: && }; cmd=${cmd% && :}      # ninja's wrapping of the link command
   o=$(sed -n 's/.* -o \([^ ]*\) .*/\1/p' <<<"$cmd" | head -1)
   # the link line with -o pointed at our output, the table and the modules (whole) added
-  (cd "$B" && eval "${cmd/ -o $o / -o $out } $W/inittab.o -Wl,--whole-archive $* -Wl,--no-whole-archive")
+  (cd "$B" && eval "${cmd/ -o $o / -o $out } $W/$tab.o -Wl,--whole-archive $* -Wl,--no-whole-archive $DEPS")
 }
-relink bin/FreeCAD "$W/FreeCAD" "${MODS[@]}"
-relink bin/FreeCADCmd "$W/FreeCADCmd" "${CMD_MODS[@]}"
+relink bin/FreeCAD "$W/FreeCAD" inittab "${MODS[@]}"
+relink bin/FreeCADCmd "$W/FreeCADCmd" inittab-cmd "${CMD_MODS[@]}"
 install -D -m755 "$W/FreeCAD" "$FC_STAGE/bin/FreeCAD"
 install -D -m755 "$W/FreeCADCmd" "$FC_STAGE/bin/FreeCADCmd"
 echo "relinked: ${#MODS[@]} modules"

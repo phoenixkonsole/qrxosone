@@ -11,7 +11,7 @@ greift deshalb unverändert und ohne Versatz. Was hier liegt, betrifft nur Thund
 
 | Teil | Ort | Inhalt |
 | --- | --- | --- |
-| Gecko für AROS | `../spidermonkey/spidermonkey-153.8.0-aros.patch`, `../spidermonkey/jit-m68k64/` | Unverändert von ThunderCat: Build-System, NSPR, NSS, SpiderMonkey mit m68k64-JIT, `widget/aros`, Grafik |
+| Gecko für AROS | `../spidermonkey/spidermonkey-153.8.0-aros.patch`, `../spidermonkey/jit-m68k64/` | Von ThunderCat (dort auch die NSS-Korrektur dieses Ports): Build-System, NSPR, NSS, SpiderMonkey mit m68k64-JIT, `widget/aros`, Grafik |
 | Thunderbird für AROS | `thunderraven-153.8.0-aros.patch` | Nur Dateien unter `comm/`, siehe unten |
 | Branding | `branding/` | Logo (`thunderraven-logo-source.png`), Namen (`files/`), `install-branding.sh` legt `comm/mail/branding/thunderraven` an |
 | Bau | `fetch.sh`, `mozconfig-mail`, `env.sh`, `configure-mail.sh`, `make-mail.sh`, `relink-mail.sh` | Wie bei ThunderCat, Objektverzeichnis `obj-mail` |
@@ -50,6 +50,8 @@ Nach Änderungen im Baum: `make-patch.py <Baum>` schreibt `thunderraven-153.8.0-
 | `comm/mail/branding/branding-common.mozbuild` | Fenster-Icons nach `chrome/icons/default` auch für das Toolkit `aros` |
 | `comm/mail/base/content/aboutDialog.xhtml` | Auf AROS der ThunderRaven-Text, Link auf qrx.rocks, keine Spenden- und Datenschutzlinks von Mozilla |
 | `comm/third_party/rust/{libc,getrandom,libloading,rustix,socket2,mtu,errno,parking_lot_core,quinn-udp}` | Thunderbird hat eigene Kopien der Rust-Crates (Workspace `comm/rust`). ThunderCats AROS-Änderungen an `third_party/rust` gelten dort nicht; sie stehen hier noch einmal, dieselben Versionen, ohne Fuzz übertragen. `fetch.sh` berechnet die Cargo-Prüfsummen neu |
+| `comm/mail/modules/ShortcutsManager.sys.mjs` | Plattformen ohne eigene Kürzelbelegung (AROS: `other`) nehmen die von Linux |
+| `comm/mail/app/nsMailApp.cpp` | Leere Tabelle `qrx_static_symbols` für das `dlopen` der compat-Bibliothek |
 | `comm/mail/extensions/openpgp/content/modules/RNP.sys.mjs` | Ohne js-ctypes meldet OpenPGP „nicht verfügbar“, statt mit `undefined` abzubrechen |
 
 ## Leistung
@@ -71,7 +73,7 @@ Dazu Thunderbird-eigene Vorgaben in `defaults/preferences/qrx-aros.js` (alle im 
 SMP: Gecko verteilt seine Threads (Netz, Bilddekodierung, Stylo, GC-Helfer, DOM-Worker) selbst. Wie viele Kerne
 sie bekommen, entscheidet der AROS-Scheduler. ThunderRaven braucht dafür keine eigene Einstellung.
 
-Gemessen ist davon noch nichts, siehe „Stand“.
+Gemessen ist bisher nur der Start (rund 130 s bis zum Mail-Fenster auf der x86-64-Referenzmaschine), siehe „Stand“.
 
 ## Grenzen
 
@@ -87,38 +89,54 @@ Gemessen ist davon noch nichts, siehe „Stand“.
 - **Profil:** `SYS:Home/ThunderRaven`, außerhalb des App-Ordners. Ein Update oder Entfernen im Store lässt die Mail stehen.
 - **Kein Mozilla-Update:** Sicherheitsupdates kommen als neue Store-Revision, wie bei ThunderCat.
 
-## Stand (28.11.2026)
+## Stand (29.11.2026)
 
-| Prüfung | Ergebnis |
+**Gebaut und im Gast gestartet.** Das App-Store-Archiv `thunderraven-153.8.0-qrx64-1.tar.xz` (97 MB, installiert
+595 MB, 7570 Dateien in `omni.ja`) startet in QRX OS One 64 (qrxboot, zwei EC64-Kerne, 2 GB) bis ins Mail-Fenster.
+
+| Prüfung (`tests/run-thunderraven.sh`, ohne Bildschirm, neues Profil) | Ergebnis |
 | --- | --- |
-| Quelle `thunderbird-153.8.0esr.source.tar.xz` | Geladen, SHA-256 gleich wie in Mozillas `SHA256SUMS` |
-| Gecko-Revision von Thunderbird 153.8.0 | `FIREFOX_153_8_0esr_BUILD1`, dieselbe wie ThunderCat |
-| ThunderCats Gecko-Patch auf dem Thunderbird-Baum | Greift vollständig, ohne Versatz und ohne Fuzz |
-| Thunderbird-Patch und Branding | Greifen (`fetch.sh`) |
-| Logo-Werkzeug | ThunderCats Ausgabe byte-gleich, ThunderRaven-Logo in allen Größen |
-| App Store mit ThunderRaven-Icon | Kompiliert mit dem m68k64-clang |
-| `configure-mail.sh` (vorgebaute Toolchain vom 24.11., Rust-`std` für AROS neu gebaut) | **Läuft durch**, Build-Backend für alle Verzeichnisse inklusive `comm/` erzeugt. `MOZ_APP_NAME` = `thunderraven`, Basisname und Profil `ThunderRaven`, Hersteller `QRX`, Branding `comm/mail/branding/thunderraven`, Toolkit `aros`, Ziel `m68k64`/`AROS`; `thunderraven` linkt `libxul` direkt (`-nix`, `--force-group-allocation`), `nsUserInfoUnix.cpp` ist im Bau, RNP nicht |
+| `--version` | `QRX ThunderRaven 153.8.0esr` |
+| Mail-Fenster (`mail-startup-done`) | Nach rund 130 s: „Home - ThunderRaven for AROS“ (3-Pane, Nachrichtenansicht, Erweiterungen geladen) |
+| Marke, Anwendung | `ThunderRaven for AROS`; `QRX ThunderRaven 153.8.0`, OS `AROS`, ABI `m68k64-gcc3` |
+| NSS (Passwortablage, TLS, S/MIME) | SDR verschlüsselt, `cert9.db` und `key4.db` im Profil; 170 Zertifikate, 118 Wurzeln für TLS vertraut |
+| Tastenkürzel von Thunderbird | `space-mail` = Ctrl+1 |
+| Speicher | rund 1,3 GB frei nach dem Start |
 
-Beim Einrichten gefunden: `collect-aros` sucht `ld.lld` im Verzeichnis des Compiler-Wrappers
-(`aros64/tc/bin`); dort muss also neben `clang` und `clang++` auch `ld.lld` liegen, sonst scheitert jeder Link-Test von configure.
-Das vorgebaute LLVM hat kein `libclang` („libclang for bindgen... not found“): bindgen braucht das LLVM von `../ec64-llvm/build.sh`.
+Toolchain wie ThunderCat: LLVM mit `libclang` (`../ec64-llvm/build.sh`), AROS 64 (`../aros-qrx/build-linux.sh`), libc++
+mit `../ec64-llvm/build-runtimes.sh`, rustc 1.100.0 neu gebaut (`../rust/build-rustc.sh`, für `proc_macro`), qrxboot mit
+Musashi (`upstream/armithlon/2.6/tools/fetch-musashi.sh`). `package-appstore.sh` braucht `QRX_AROS_SRC` auf dem
+AROS-Quellbaum (Schriften).
 
-Für den eigentlichen Bau fehlen noch, in dieser Reihenfolge: LLVM mit `libclang` auf dem Stand des Branches, AROS 64 mit dem
-aktuellen `aros-5b5fd4c-qrx-m68k64.patch` (die Header des vorgebauten SDK sind älter als ThunderCat), libc++ mit Lokalisierung
-(`build-runtimes-loc.sh`), dann `make-mail.sh`.
+Gefunden und behoben auf dem Weg:
 
-Erster Bauversuch (29.11., AROS 64 und libc++ neu gebaut): Die Proc-Macro-Crates scheiterten, weil dem vorgebauten
-rustc `proc_macro` für den Host fehlt (rustc wird mit `../rust/build-rustc.sh` neu gebaut), und Thunderbirds eigene
-Crate-Kopien hatten die AROS-Änderungen nicht (jetzt im Patch). Linkfehler gab es nur bei Hilfsprogrammen, die nicht
-ausgeliefert werden (`pingsender`, NSS-Werkzeuge wie `atob`).
+- **for...in auf Big Endian (Gecko-JIT, ThunderCats Patch).** `MacroAssembler::iteratorMore` erhöhte den 32-Bit-Cursor
+  von `NativeIterator` mit `addPtr`. Auf m68k64 trifft das das folgende Feld; die Schleife in `Console.sys.mjs`
+  (`for (let prop in this) this[prop] = this[prop].bind(this)`) lief endlos, jede Runde mit längerem Namen
+  („bound bound …“), bis die 2 GB voll waren. Danach hing exec: Low-Memory-Handler → Trap in `FreeMem` → `Alert` →
+  `AllocMem` auf die schon gehaltene Speichersperre. Behoben in ThunderCats Patch (`add32`, Commit `01cbc3d` der
+  ThunderCat-Sitzung); ThunderRaven ist mit diesem Stand gebaut.
+- **NSS ohne Software-Token (Gecko, ThunderCats Patch).** NSS lädt `libsoftokn3` und `libfreebl3` mit `PR_LoadLibrary`,
+  das es auf AROS nicht gibt: NSS startete nicht, also kein TLS, keine gespeicherten Passwörter. Jetzt sind beide ins
+  Programm gelinkt (`toolkit/library/moz.build`), nur mit den Symbolen ihres Versionsskripts global
+  (`config/aros-dso-exports.py`, `config/rules.mk`: `libssl3` und `libsoftokn3` tragen beide freebls Lader mit
+  freebls Funktionsnamen) und bei NSPR mit `PR_LoadStaticLibrary` angemeldet
+  (`security/manager/ssl/nsNSSComponent.cpp`). Das gilt auch für ThunderCat.
+- **Tastenkürzel (comm-Patch).** `AppConstants.platform` ist auf AROS `other`; `ShortcutsManager.sys.mjs` kennt nur
+  `win`, `macosx`, `linux` und warf bei jedem Kürzel. Unbekannte Plattformen nehmen jetzt die Linux-Belegung.
+- **`qrx_static_symbols`**: die compat-Bibliothek erwartet die Tabelle; `nsMailApp.cpp` legt eine leere an.
+- Hilfsprogramme, die nicht ausgeliefert werden (`pingsender`, `xpcshell`, `plugin-container`, `atob`, `btoa`,
+  `cmsutil`), linken nicht; `make-mail.sh` baut die Stufen danach (misc, libs, tools) trotzdem.
 
-libc++: Der Gecko-Weg (ThunderCat) baut sie mit `../ec64-llvm/build-runtimes.sh` (Lokalisierung seit Commit `d98ddd5`),
-gegen ein AROS-64-SDK mit den Header-Änderungen desselben Commits. `build-runtimes-loc.sh` mit
-`runtimes/libcxx-22.1.2-aros-locale.patch` (aus der GIMP-Arbeit) überschneidet sich mit dem Core-Patch und greift auf
-einem frisch gepatchten Baum nicht; die beiden Fassungen von `aros.h` sind verschieden.
+Werkzeuge zur Fehlersuche: `tests/run-thunderraven.sh` mit `QRXTEST_TRACE` (Zwischenmeldungen in `T:trace.txt`),
+`QRXTEST_USER_PREFS` (z. B. JIT-Stufen aus); `qrxboot` mit `QRXBOOT_TASKS=<SysBase>` listet jede Minute exec's
+Tasks (bereit, wartend, laufend, an Spinlocks) mit Stack und den freien Speicher.
 
-**Noch nicht erreicht:** ein vollständiger Bau, ein Lauf im Gast und damit ein Archiv mit SHA-256 für den Katalog.
-Der Katalog enthält ThunderRaven deshalb erst als Kommentar.
+Offen: `isBuiltInRoot` ist für keine der eingebauten Wurzeln gesetzt (`PK11_HasRootCerts`/`CKA_NSS_MOZILLA_CA_POLICY`
+im Trust-Anchors-Modul, wohl Big Endian). TLS-Prüfung geht über die Trust-Objekte; ohne die Markierung entfallen nur
+Key Pinning und „distrust after“ für eingebaute Wurzeln. IndexedDB (Quota-Manager meldet `NS_ERROR_STORAGE_IOERR` beim Anlegen von `storage.sqlite`; betrifft Remote
+Settings, nicht Mail), Kalender-Erinnerungen ohne System-Benachrichtigung und Klang, ein Test mit echtem Mailkonto
+über das Netz.
 
 ## Name und Marke
 

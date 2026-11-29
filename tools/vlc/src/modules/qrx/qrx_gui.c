@@ -1,5 +1,5 @@
 /*****************************************************************************
- * qrx_gui.c: the player window of VLC for QRX OS One 64
+ * qrx_gui.c: the player window of KittyPlay (VLC for QRX OS One 64)
  *****************************************************************************
  * Copyright (C) 2026 QRX OS One
  *
@@ -35,6 +35,7 @@
 #include <stdatomic.h>
 
 #include "qrx_ui.h"
+#include "kittyplay_logo.h"   /* tools/vlc/branding/make-branding.py */
 
 /* Library bases under our own names: under their usual names AROS's autoinit
  * would open the libraries at program start and complain when one (the
@@ -363,8 +364,18 @@ static void draw_idle(intf_sys_t *sys)
         return;
     FillPixelArray(sys->win->RPort, sys->win->BorderLeft, sys->win->BorderTop,
                    sys->iw, vh, 0x000000);
+    /* the KittyPlay emblem with the name under it, when there is room for both */
     const char *h = QRXVLC_APP_NAME;
-    text(sys, (sys->iw - text_w(sys, h)) / 2, vh / 2 - 8, C_SUB, h, 0);
+    const int ls = KITTYPLAY_LOGO_SIZE, gap = 6, th = 14;
+    if (vh >= ls + gap + th + 8 && sys->iw >= ls + 8)
+    {
+        int lx = (sys->iw - ls) / 2, ly = (vh - ls - gap - th) / 2;
+        WritePixelArray((APTR)kittyplay_logo, 0, 0, ls * 4, sys->win->RPort,
+                        sys->win->BorderLeft + lx, sys->win->BorderTop + ly, ls, ls, RECTFMT_ARGB);
+        text(sys, (sys->iw - text_w(sys, h)) / 2, ly + ls + gap, C_ACCENT, h, 0);
+    }
+    else
+        text(sys, (sys->iw - text_w(sys, h)) / 2, vh / 2 - 8, C_SUB, h, 0);
 }
 
 /* the video rectangle for qrx_vout, after a change of the window */
