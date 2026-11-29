@@ -375,7 +375,7 @@ static void hit(int x, int y, int w, int h, int act, int arg)
 
 #include "icon_thundercat.h"
 #include "icon_thunderraven.h"
-#include "icon_kittycad.h"
+#include "icon_pawcad.h"
 /* a 128 x 128 picture (0xAARRGGBB) scaled to s x s at x, y, each pixel the average of its source area */
 static void picture(const unsigned int *pic, int x, int y, int s)
 {
@@ -413,11 +413,11 @@ static void icon(const App *a, int x, int y, int s)
         picture(icon_thunderraven, x + m, y + m, s - 2 * m);
         return;
     }
-    if (!strcmp(a->id, "kittycad")) {
-        /* the KittyCAD logo is drawn on white: a white tile, as ThunderCat's */
+    if (!strcmp(a->id, "pawcad")) {
+        /* the PawCAD logo is drawn on white: a white tile, as ThunderCat's */
         rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(240, 240, 244), 255);
         int m = s * 4 / 100;
-        picture(icon_kittycad, x + m, y + m, s - 2 * m);
+        picture(icon_pawcad, x + m, y + m, s - 2 * m);
         return;
     }
     if (!strcmp(a->id, "blender")) {

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- @APP_NAME@, a fork of FreeCAD for QRX OS One 64: FreeCAD reads this file from its bin/ directory
+<!-- @APP_NAME@ (c) 2026 by Pascal Papara, based on FreeCAD, for QRX OS One 64: FreeCAD reads this file from its bin/ directory
      at start (App::Application, Branding) and takes each element as a configuration value. -->
 <Branding>
     <Application>@APP_NAME@</Application>
@@ -7,7 +7,7 @@
     <ExeName>@APP_NAME@</ExeName>
     <ExeVendor>@APP_NAME@</ExeVendor>
     <MaintainerUrl>https://github.com/phoenixkonsole/qrxosone</MaintainerUrl>
-    <CopyrightInfo>@APP_NAME@, a fork of FreeCAD 1.1.3 for QRX OS One 64. FreeCAD (c) Juergen Riegel, Werner Mayer, Yorik van Havre and others, LGPL-2.1-or-later.</CopyrightInfo>
+    <CopyrightInfo>@APP_NAME@ (c) 2026 by Pascal Papara, based on FreeCAD 1.1.3, for QRX OS One 64. FreeCAD (c) Juergen Riegel, Werner Mayer, Yorik van Havre and others, LGPL-2.1-or-later.</CopyrightInfo>
     <SplashScreen>share/@APP_ID@/splash.png</SplashScreen>
     <SplashAlignment>Bottom|Left</SplashAlignment>
     <SplashTextColor>#1E5FB4</SplashTextColor>

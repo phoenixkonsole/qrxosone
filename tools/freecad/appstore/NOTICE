@@ -1,5 +1,7 @@
-@APP_NAME@ - a fork of FreeCAD 1.1.3 for QRX OS One 64
-==============================================================
+@APP_NAME@ for QRX OS One 64
+============================
+
+@APP_NAME@ (c) 2026 by Pascal Papara, based on FreeCAD 1.1.3.
 
 @APP_NAME@ is a fork and unofficial port of FreeCAD (https://www.freecad.org), the open-source parametric
 3D CAD modeller, to QRX OS One 64 (64-bit AROS on the 68100EC64). It is built from the unchanged

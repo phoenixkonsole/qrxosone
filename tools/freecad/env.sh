@@ -9,10 +9,11 @@ QRX_REPO="${QRX_REPO:-$(cd "$FC_TOOLS/../.." && pwd)}"
 QRX_OPT="${QRX_OPT:-/opt/qrx-os-one}"
 FC_WORK="${FC_WORK:-$QRX_OPT/freecad-work}"          # unpacked sources, build trees, host tools
 FC_DESTDIR="${FC_DESTDIR:-$QRX_OPT/freecad-root}"    # staging root: $FC_DESTDIR$FC_PREFIX
-# The app's name and App Store id: one place. KittyCAD, a fork of FreeCAD (branding.xml, Start,
+# The app's name and App Store id: one place. PawCAD (c) 2026 by Pascal Papara, based on FreeCAD
+# (branding.xml, Start,
 # NOTICE and the archive take them from here: package-appstore.sh fills in @APP_ID@ and @APP_NAME@)
-FC_APP_ID="${FC_APP_ID:-kittycad}"
-FC_APP_NAME="${FC_APP_NAME:-KittyCAD}"
+FC_APP_ID="${FC_APP_ID:-pawcad}"
+FC_APP_NAME="${FC_APP_NAME:-PawCAD}"
 FC_PREFIX="${FC_PREFIX:-/APPS/$FC_APP_ID}"            # the prefix on QRX OS One 64 (APPS:<id>)
 FC_HOST="${FC_HOST:-$FC_WORK/host}"                  # programs for the build machine (Qt's moc, rcc, uic; Python)
 FC_VERSION=1.1.3
