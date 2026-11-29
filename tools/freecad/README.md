@@ -90,6 +90,9 @@ Gebaut am 29.11.2026 auf x86-64 (4 Kerne). Getestet im QRX-OS-One-64-Gast auf de
 
   Booleans und Verrundung (OCCT), parametrisches Dokument mit Recompute, STEP-Export und -Import, Speichern als
   `.FCStd`, Tessellierung. Das Kugelvolumen ist exakt 4/3·π·12³.
+- **Oberfläche** (`test/run-pawcad.sh "" 1800`): PawCAD startet mit Hauptfenster, Menüs, Startseite
+  („Welcome to PawCAD“), Berichtsansicht und Logo in der Statusleiste; nach 10 Minuten Emulatorzeit steht
+  das Fenster (`docs/armithlon/screenshots/pawcad-gui-start-2026-11-29.png`) und bleibt bis zum Ende stabil.
 - **Python allein** (`test/pytest.py`): Mathematik, struct, zlib, hashlib, 4 Threads, Dateien, große Allokationen;
   Ergebnisse gleich denen des Hosts.
 - **Qt** (`test/qthello`): Widgets und ein `QOpenGLWidget` auf der GL-Tür im Intuition-Fenster
