@@ -29,7 +29,7 @@ PPC_SRCS="qrx_ppc.c qrx_ppc_fpu.c qrx_ppc_jit.c"
 PEF_SRCS="qrx_pef.c qrx_macapp.c"
 MM_SRCS="qrx_toolbox.c qrx_mix.c"
 APP_SRCS="qrx_apprun.c qrx_appstub.c"
-MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c"
+MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c"
 
 MUSASHI="$BASE/../../upstream/armithlon/2.6/engine/third_party/Musashi"
 GEN_DIR=${MUSASHI_GEN:-$OUT_DIR/m68kgen}
@@ -68,6 +68,14 @@ build QRXAppRun qrx_ppc.c qrx_ppc_fpu.c $PEF_SRCS $MM_SRCS $APP_SRCS qrx-app.c
 # MorphOS PPC programs side by side with native ones (HLE, see docs/QRXMORPHOS.md).
 # Built with the 68100EC64 FPU; checked in the EC64 guest with tools/qrxppc/test_mos_guest.sh.
 EXTRA_CFLAGS=-mhard-float build QRXMorphOS $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-mos.c
+
+# AmigaOS 4 PPC programs (HLE on QRXMorphOS' base, see docs/QRXOS4.md). Needs os4gen/qrx_os4_gen.h
+# from gen_os4.py (generated from the AmigaOS 4.1 SDK, not in the repository).
+if [ -f "$BASE/os4gen/qrx_os4_gen.h" ]; then
+    EXTRA_CFLAGS=-mhard-float build QRXOS4 qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
+else
+    echo "note: QRXOS4 needs os4gen/qrx_os4_gen.h (gen_os4.py, AmigaOS 4.1 SDK)" >&2
+fi
 
 # 68k classic runtime (Musashi). The opcode table must already have been
 # generated (build.sh does it into .build/qrxppc/m68kgen); pass MUSASHI_GEN

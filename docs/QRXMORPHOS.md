@@ -60,8 +60,16 @@ Bibliothek, Offset, Registern und Aufrufer. So wächst die Abdeckung entlang ech
   Variablen (GetVar/SetVar/DeleteVar über `QRXMOS_*` in der Umgebung), AllocDosObject.
 - **utility.library:** Tags (FindTagItem, GetTagData, NextTagItem, PackBoolTags, Clone/Free/Filter),
   CallHookPkt, Datum (Amiga2Date, Date2Amiga, CheckDate), 32/64-Bit-Arithmetik, Stricmp/Strnicmp, ToUpper/ToLower.
-- **intuition.library:** EasyRequestArgs als Konsolentext, DisplayBeep; Fenster und Screens schlagen noch
-  sauber fehl (das Programm nimmt seinen Fehlerpfad).
+- **intuition.library** (`qrx_mos_gui.c`): echte AROS-Fenster auf dem Workbench-Screen –
+  OpenWindowTagList und OpenWindow (NewWindow), CloseWindow, ModifyIDCMP, SetWindowTitles, Activate/
+  Move/Size/ChangeWindowBox, WindowToFront/Back, WindowLimits, Begin/EndRefresh, RefreshWindowFrame,
+  LockPubScreen/UnlockPubScreen, Get/FreeScreenDrawInfo, EasyRequestArgs als echter Requester, DisplayBeep.
+- **graphics.library:** Pens und Zeichenmodi (SetAPen, SetBPen, SetDrMd, SetABPenDrMd, SetRPAttrsA,
+  GetRPAttrsA mit RPTAG_FgColor/BgColor/PenMode), Move/Draw/PolyDraw, RectFill, EraseRect, SetRast,
+  DrawEllipse, ScrollRaster, Read/WritePixel, WriteChunkyPixels, Text/TextLength, OpenFont/CloseFont/
+  SetFont, ObtainBestPenA/ReleasePen, GetBitMapAttr, WaitTOF.
+- **cybergraphics.library:** WritePixelArray, ReadPixelArray, FillPixelArray, Write/ReadRGBPixel,
+  GetCyberMapAttr (ohne direkten Bildspeicherzugriff).
 - **locale.library:** Kataloge fehlen, GetCatalogStr liefert den eingebauten Text.
 - **timer.device:** TR_ADDREQUEST, TR_GETSYSTIME, GetSysTime, ReadEClock, Add/Sub/CmpTime.
 - **Multitasking:** `CreateNewProc` (NP_Entry, NP_Name, NP_StackSize, NP_Input/Output/Error,
@@ -77,6 +85,31 @@ Bibliothek, Offset, Registern und Aufrufer. So wächst die Abdeckung entlang ech
 Pfade: `PROGDIR:` ist das Verzeichnis des Programms; `--assign NAME=dir` legt einen Datenträger oder eine
 Zuweisung auf ein Verzeichnis. Im QRX-OS-One-Gast gelten alle anderen Datenträgernamen unverändert (`SYS:`,
 `T:` …); auf dem Host liegen unbekannte Datenträger unter `--root dir/NAME`.
+
+## Fenster (QRX OS One 64)
+
+![MorphOS-Fenster neben einem nativen AROS-64-Programm](qrxmorphos-side-by-side.png)
+
+Links das MorphOS-PPC-Programm `mos-tests/gui.c` unter QRXMorphOS, rechts ein natives m68k64-Programm,
+beide auf dem Workbench-Screen von QRX OS One 64 (EC64, 4 Kerne, Bild von `qrx_ec64_run --capture`).
+
+- **Spiegelstrukturen:** Der Gast bekommt eigene 32-Bit-Strukturen `struct Window` (Position, Größe,
+  Ränder, Flags, IDCMPFlags, RPort, UserPort, WScreen, IFont, GZZ-Maße), `RastPort` (Pens, Zeichenmodus,
+  Stiftposition, Font, Textmaße, BitMap), `Screen` (Größe, Ränder, Font als TextAttr, ViewPort.ColorMap,
+  RastPort), `TextFont` und `DrawInfo`. Ein Verzeichnis ordnet jede davon dem AROS-Objekt zu.
+- **Ohne Kopie:** Zeichenketten, Pixelfelder (RGB, ARGB, LUT8 …) und WORD-Felder übergibt die Brücke
+  direkt, denn Gastspeicher ist gewöhnlicher Hostspeicher und der 68100EC64 ist wie der PowerPC big endian.
+- **IDCMP:** AROS-Nachrichten werden sofort beantwortet und als Gast-IntuiMessage (Class, Code,
+  Qualifier, Maus, Zeit, IDCMPWindow) an den Gast-UserPort gehängt; das signalisiert den Gast-Task. Die
+  Gast-ReplyMsg gibt die Kopie frei. Wartet jeder Gast-Task, wartet der Host-Task auf die Fenstersignale
+  und CTRL-C, statt eine Verklemmung zu melden; der Prozess verbraucht dabei keine Rechenzeit.
+- **Aufräumen:** Bricht ein Programm ab, schließt QRXMorphOS seine Fenster, gibt Screens, Fonts und
+  DrawInfos frei.
+- **Ohne Grafik:** intuition, graphics und cybergraphics werden erst bei Bedarf geöffnet. Auf einem System
+  ohne Grafik (oder auf dem Linux-/macOS-Host) schlagen Fenster sauber fehl, Requester erscheinen als Text.
+- **Offen:** Gadgets, BOOPSI/MUI (`NewObjectA`, Zune), Menüs, eigene Screens (`OpenScreenTagList`),
+  RastPorts ohne Fenster (eigene BitMaps, `AllocBitMap`/`BltBitMap`), Lock/UnlockBitMap und
+  diskfont.library.
 
 ## Korrekturen am QRXPPC-Kern
 
@@ -110,6 +143,7 @@ EC64-Gast (m68k64-Build).
 | `tools/qrxppc/test_mos.sh` (Host) | `hello`, `apitest` (38 Prüfungen exec/dos/utility/timer), `ReadArgs` inkl. Fehlerpfad, CPU-Differentialtest, Ablehnung von Nicht-ELF; mit `WAYFARER=…` das echte Wayfarer-Startprogramm | 0 Fehler |
 | `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`) | 0 Fehler |
 | `mos-tests/threads.c` | vier Prozesse über `CreateNewProc`, ein gemeinsamer Zähler unter einer Semaphore (Lesen-Ändern-Schreiben über mehrere Zeitscheiben), `Delay`, Ergebnisse per `PutMsg` an den Port des Haupttasks | Zähler 800/800, nie zwei Halter, Host und Gast |
+| `tools/qrxppc/test_mos_gui.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gui.c` öffnet ein Fenster, zeichnet mit Pens, RGB-Füllung, Farbverlauf (WritePixelArray), Ellipse, Polygon und Text, liest Pixel zurück; eingespeiste Ereignisse tippen „qrx“, klicken ins Fenster und aufs Schließen-Gadget | 10 Prüfungen, 0 Fehler |
 | `mos-tests/compute.c` | gleicher C-Quelltext nativ und als MorphOS-Programm: CRC32, Sortieren, Rekursion, Sprungtabellen, Bitoperationen, 64-Bit, float/double, `fmadd`/`fmadds`, gepackte (unausgerichtete) Strukturen | bitgleich, Host und Gast |
 
 Die Testprogramme baut `mos-tests/build.sh` mit `clang --target=powerpc-unknown-elf -mcpu=750` und
@@ -145,9 +179,8 @@ WebKit-Umfang: MUI, graphics, cybergraphics, bsdsocket, Threads.
 
 ## Grenzen und nächste Schritte
 
-1. **Fenster:** intuition/graphics/cybergraphics auf echte AROS-Fenster abbilden (32-Bit-Gaststrukturen ↔
-   AROS-64-Strukturen, Bitmaps über WritePixelArray), danach MUI-Klassen auf Zune. Dann erscheinen
-   MorphOS-Fenster neben den nativen auf der Workbench.
+1. **GUI-Ausbau:** Gadgets und Menüs, BOOPSI und MUI auf Zune (MorphOS-Programme sind fast alle
+   MUI-Programme), eigene BitMaps und Screens, diskfont.library.
 2. **Threads auf mehreren Kernen:** Die Tasks eines MorphOS-Programms laufen heute nacheinander in einem
    AROS-Prozess (mehrere Programme verteilen sich schon über die Kerne). Echte Parallelität innerhalb
    eines Programms bräuchte einen PPC-Kontext pro AROS-Task und atomare Reservierungen (`lwarx`/`stwcx.`)
