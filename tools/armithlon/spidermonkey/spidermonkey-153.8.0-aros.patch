@@ -2005,6 +2005,18 @@
  }
  
  void MacroAssembler::branchTestObjCompartment(Condition cond, Register obj,
+@@ -9911,8 +9913,9 @@
+                      NativeIterator::offsetOfFirstProperty());
+   loadPtr(propAddr, temp);
+ 
+-  // Increase the cursor.
+-  addPtr(Imm32(1), cursorAddr);
++  // Increase the cursor (a uint32_t: a pointer-sized add changes the next
++  // field on big endian).
++  add32(Imm32(1), cursorAddr);
+ 
+   // Check if the property has been deleted while iterating. Skip it if so.
+   branchTestPtr(Assembler::NonZero, temp,
 --- a/js/src/jit/MacroAssembler.h
 +++ b/js/src/jit/MacroAssembler.h
 @@ -17,6 +17,8 @@
@@ -2303,6 +2315,22 @@
               "multi-byte state is in its initial state when no conversion "
               "error occured");
  
+--- a/js/src/vm/Iteration.h
++++ b/js/src/vm/Iteration.h
+@@ -234,7 +234,13 @@
+   uint32_t ownPropertyCount_;  // initialized by constructor
+   HashNumber shapesHash_;      // initialized by constructor
+   uint16_t protoShapeCount_ = 0;
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++  // JIT code tests and changes the flags with 32-bit operations at
++  // offsetOfFlags(): on big endian they have to be the whole word (m68k64).
++  uint32_t flags_ = 0;
++#else
+   uint8_t flags_ = 0;
++#endif
+ 
+  public:
+   // For cacheable native iterators, whether the iterator is currently
 --- a/js/src/vm/JSFunction.h
 +++ b/js/src/vm/JSFunction.h
 @@ -461,6 +461,15 @@

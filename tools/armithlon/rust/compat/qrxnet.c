@@ -616,6 +616,10 @@ int fcntl(int fd, int cmd, ...)
             int e = errno;
             int fl = __fcntl_CrtBase_wrapper(fd, F_GETFL_);
             if (fl < 0) { fl = O_RDWR; errno = e; }      /* the handler does not answer: read/write */
+            /* AROS keeps no access mode for some handles (pipes of PIPE: report 0, which is
+             * neither O_RDONLY = 1 nor O_WRONLY = 2 here): GLib's channels would allow neither
+             * reading nor writing. Such a handle is read/write. */
+            if ((fl & O_ACCMODE) == 0) fl |= O_RDWR;
             if (cmd == F_GETFL_) return (fl & ~O_NONBLOCK_) | (file_nonblock[fd] ? O_NONBLOCK_ : 0);
             file_nonblock[fd] = (arg & O_NONBLOCK_) != 0;
             /* the other status flags (O_APPEND) still go to AROS where it takes them */

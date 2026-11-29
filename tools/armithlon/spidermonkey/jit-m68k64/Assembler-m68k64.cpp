@@ -6,6 +6,8 @@
 
 #include "mozilla/Maybe.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gc/Marking.h"
@@ -327,6 +329,21 @@ void Assembler::jumpTo(ImmPtr target, RelocationKind reloc) {
   }
   emit(enc::moveImm(uint64_t(uintptr_t(target.value)), R(ScratchAddrReg)));
   emit(enc::jmp(enc::Ea::ind(R(ScratchAddrReg))));
+}
+
+// AROS turns the ILLEGAL exception of a user program into a requester and leaves the task
+// waiting, which stops a test run in the guest. So the code first calls QrxJitBreakpoint, which
+// ends the program with abort() (with QRX_ABORT_EXIT set, an exit status); ILLEGAL stays behind it.
+static void QrxJitBreakpoint() {
+  fprintf(stderr, "m68k64 JIT: breakpoint reached\n");
+  fflush(stderr);
+  abort();
+}
+
+void Assembler::breakpoint() {
+  emit(enc::moveImm(uint64_t(uintptr_t(&QrxJitBreakpoint)), R(ScratchAddrReg)));
+  emit(enc::jsr(enc::Ea::ind(R(ScratchAddrReg))));
+  emit(enc::illegal());
 }
 
 void Assembler::callTo(ImmPtr target, RelocationKind reloc) {
