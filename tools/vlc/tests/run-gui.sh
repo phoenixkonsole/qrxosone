@@ -20,6 +20,8 @@ printf 'Handler = L:qrxpipe-handler\nStackSize = 16384\nPriority = 5\nGlobVec = 
 # QRX_GUI_EXTRA_C: a directory of more programs for C: (e.g. QRXDesktop), QRX_GUI_PRE: commands
 # before the player (e.g. "Run >NIL: C:QRXDesktop\nWait 20")
 [ -n "${QRX_GUI_EXTRA_C:-}" ] && cp "$QRX_GUI_EXTRA_C"/* $SYS/C/
+# QRX_GUI_EXTRA_QRX: a directory copied to SYS:QRX (the desktop's Wallpapers and Icons, gen-assets.py)
+[ -n "${QRX_GUI_EXTRA_QRX:-}" ] && mkdir -p $SYS/QRX && cp -R "$QRX_GUI_EXTRA_QRX"/. $SYS/QRX/
 cp "$1" $SYS/VLC/qrxvlc; chmod +x $SYS/VLC/qrxvlc
 cp "$2"/* $SYS/Media/
 cat > $SYS/S/Startup-Sequence <<SEQ
@@ -33,7 +35,7 @@ $(printf "${QRX_GUI_PRE:-}")
 SYS:VLC/qrxvlc --no-color $3
 Echo "QRXVLC-EXIT"
 SEQ
-python3 -I $REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py $SYS $W/t.img 128 QRXSYS >/dev/null
+python3 -I $REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py $SYS $W/t.img ${QRX_GUI_DISK_MB:-128} QRXSYS >/dev/null
 set --
 for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource \
          boot/native/Devs/timer.device boot/native/Libs/expansion.library Devs/bootloader.resource \
