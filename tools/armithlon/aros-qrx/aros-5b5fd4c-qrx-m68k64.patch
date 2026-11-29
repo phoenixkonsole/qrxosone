@@ -2684,10 +2684,10 @@ index 0000000000..9a7f1247e2
 +}
 diff --git a/arch/m68k64-native/kernel/intr.c b/arch/m68k64-native/kernel/intr.c
 new file mode 100644
-index 0000000000..aa2575bf99
+index 0000000000..e5b6d4b9eb
 --- /dev/null
 +++ b/arch/m68k64-native/kernel/intr.c
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,479 @@
 +/*
 +    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 +
@@ -2730,6 +2730,11 @@ index 0000000000..aa2575bf99
 +
 +/* The frame period of the core timer: 50 Hz, the VBlank rate exec schedules by */
 +#define M68K64_TIMER_US         20000
++/* Core 0 ticks 20 times as often (1 ms): timer.device takes every tick (its IRQ_TIMER handler, with
++ * the board's microsecond clock as its time), the VBlank work (INTB_VERTB: exec's quantum, graphics'
++ * WaitTOF, gameport) stays at 50 Hz, every 20th tick. */
++#define M68K64_TIMER0_US        1000
++#define M68K64_VBLANK_TICKS     (M68K64_TIMER_US / M68K64_TIMER0_US)
 +
 +void ictl_enable_irq(uint8_t irq, struct KernelBase *KernelBase)
 +{
@@ -2865,7 +2870,7 @@ index 0000000000..aa2575bf99
 +
 +void cpu_StartTimer(void)
 +{
-+    unsigned long period = M68K64_TIMER_US;
++    unsigned long period = (GetCPUNumber() == 0) ? M68K64_TIMER0_US : M68K64_TIMER_US;
 +
 +    /* movec d0,$80C: $4E7B $080C */
 +    asm volatile (
@@ -3056,13 +3061,20 @@ index 0000000000..aa2575bf99
 +        DIRQ(bug("[Kernel] timer\n"));
 +        if (GetCPUNumber() == 0)
 +        {
-+            /* Core 0 runs the VBlank servers, which also count its quantum */
++            static unsigned int vblank_ticks;
++
++            /* every tick (1 ms): the IRQ_TIMER handlers, timer.device's among them */
 +            if (KernelBase)
 +                krnRunIRQHandlers(KernelBase, IRQ_TIMER);
-+            if (m68k64_IdleDump && KernelBase)
-+                idle_watch(KernelBase);
-+            if (SysBase && (IDNESTCOUNT_GET < 0))
-+                core_Cause(INTB_VERTB, 1L << INTB_VERTB);
++            /* every 20th tick (50 Hz): the VBlank servers, which also count core 0's quantum */
++            if (++vblank_ticks >= M68K64_VBLANK_TICKS)
++            {
++                vblank_ticks = 0;
++                if (m68k64_IdleDump && KernelBase)
++                    idle_watch(KernelBase);
++                if (SysBase && (IDNESTCOUNT_GET < 0))
++                    core_Cause(INTB_VERTB, 1L << INTB_VERTB);
++            }
 +        }
 +        else
 +        {
@@ -8093,6 +8105,152 @@ index 0000000000..91f6d34603
 +DosType=0x51484601
 +Resident=QRXSys
 +##end handler
+diff --git a/arch/m68k64-native/timer/mmakefile.src b/arch/m68k64-native/timer/mmakefile.src
+new file mode 100644
+index 0000000000..a153b5549d
+--- /dev/null
++++ b/arch/m68k64-native/timer/mmakefile.src
+@@ -0,0 +1,10 @@
++include $(SRCDIR)/config/aros.cfg
++
++USER_INCLUDES := -I$(SRCDIR)/$(CURDIR) -I$(SRCDIR)/rom/timer
++
++%build_archspecific \
++  mainmmake=kernel-timer maindir=rom/timer \
++  arch=native-m68k64 modname=timer \
++  files="timer_init ticks" usesdks="private config"
++
++%common
+diff --git a/arch/m68k64-native/timer/ticks.c b/arch/m68k64-native/timer/ticks.c
+new file mode 100644
+index 0000000000..b69e40a389
+--- /dev/null
++++ b/arch/m68k64-native/timer/ticks.c
+@@ -0,0 +1,34 @@
++/*
++    Copyright (C) 2026, The AROS Development Team. All rights reserved.
++
++    timer.device on the 68100EC64: time comes from the board's microsecond clock, so it is
++    exact whenever it is read, between ticks too. Both times are computed from the clock, not
++    added up tick by tick: callers on any core may update them at once without losing time.
++*/
++
++#include "timer_intern.h"
++
++static void us_to_timeval(UQUAD us, struct timeval *tv)
++{
++    tv->tv_secs  = us / 1000000;
++    tv->tv_micro = us % 1000000;
++}
++
++void EClockUpdate(struct TimerBase *TimerBase)
++{
++    UQUAD now = EC64_BOARD_US();
++    UQUAD elapsed = now - TimerBase->tb_Platform.tbp_Start;
++
++    us_to_timeval(elapsed, &TimerBase->tb_Elapsed);
++    us_to_timeval(now + TimerBase->tb_Platform.tbp_Epoch, &TimerBase->tb_CurrentTime);
++    TimerBase->tb_ticks_total = elapsed;     /* the EClock runs at 1 MHz */
++}
++
++void EClockSet(struct TimerBase *TimerBase)
++{
++    /* SetSysTime() has written tb_CurrentTime: keep it as the offset to the board clock */
++    UQUAD now = EC64_BOARD_US();
++    UQUAD sys = (UQUAD)TimerBase->tb_CurrentTime.tv_secs * 1000000 + TimerBase->tb_CurrentTime.tv_micro;
++
++    TimerBase->tb_Platform.tbp_Epoch = sys - now;
++}
+diff --git a/arch/m68k64-native/timer/timer_init.c b/arch/m68k64-native/timer/timer_init.c
+new file mode 100644
+index 0000000000..5707c65cad
+--- /dev/null
++++ b/arch/m68k64-native/timer/timer_init.c
+@@ -0,0 +1,59 @@
++/*
++    Copyright (C) 2026, The AROS Development Team. All rights reserved.
++
++    timer.device on the 68100EC64 (QRX OS One 64).
++
++    The kernel ticks core 0 every millisecond and runs the IRQ_TIMER handlers on each tick; this
++    one returns the UNIT_MICROHZ/ECLOCK/WAITUNTIL requests that are due (before, the only source
++    was the 50 Hz VBlank: every wait took at least 20 ms). Time itself comes from the board's
++    microsecond clock (ticks.c). The UNIT_VBLANK requests stay on exec's VBlank servers.
++*/
++
++#include <aros/debug.h>
++#include <aros/symbolsets.h>
++#include <exec/execbase.h>
++#include <exec/interrupts.h>
++#include <proto/exec.h>
++#include <proto/kernel.h>
++
++#include "timer_intern.h"
++#include "timer_macros.h"
++
++#define EC64_IRQ_TIMER  5   /* the core timer's level (arch/m68k64-native/kernel/kernel_arch.h) */
++
++int vblank_Init(struct TimerBase *LIBBASE);
++
++static void TimerTick(struct TimerBase *TimerBase, struct ExecBase *SysBase)
++{
++    EClockUpdate(TimerBase);
++    handleMicroHZ(TimerBase, SysBase);
++}
++
++static int Timer_Init(struct TimerBase *TimerBase)
++{
++    /* an EClock of 1 MHz: the board clock's microseconds */
++    TimerBase->tb_eclock_rate = 1000000;
++    SysBase->ex_EClockFrequency = TimerBase->tb_eclock_rate;
++    if (SysBase->VBlankFrequency == 0)
++        SysBase->VBlankFrequency = 50;
++
++    TimerBase->tb_Platform.tbp_Start = EC64_BOARD_US();
++    TimerBase->tb_Platform.tbp_Epoch = 0 - TimerBase->tb_Platform.tbp_Start;   /* time 0 until SetSysTime */
++
++    TimerBase->tb_TimerIRQHandle = KrnAddIRQHandler(EC64_IRQ_TIMER, TimerTick, TimerBase, SysBase);
++    if (!TimerBase->tb_TimerIRQHandle)
++        return FALSE;
++
++    vblank_Init(TimerBase);
++    return TRUE;
++}
++
++static int Timer_Expunge(struct TimerBase *TimerBase)
++{
++    if (TimerBase->tb_TimerIRQHandle)
++        KrnRemIRQHandler(TimerBase->tb_TimerIRQHandle);
++    return TRUE;
++}
++
++ADD2INITLIB(Timer_Init, 0)
++ADD2EXPUNGELIB(Timer_Expunge, 0)
+diff --git a/arch/m68k64-native/timer/timer_platform.h b/arch/m68k64-native/timer/timer_platform.h
+new file mode 100644
+index 0000000000..65c8d0ed2b
+--- /dev/null
++++ b/arch/m68k64-native/timer/timer_platform.h
+@@ -0,0 +1,19 @@
++/*
++    Copyright (C) 2026, The AROS Development Team. All rights reserved.
++
++    timer.device on the 68100EC64 (QRX OS One 64): the board's microsecond clock.
++*/
++
++#define USE_VBLANK_INT      /* the VBLANK unit stays on exec's VBlank servers (50 Hz) */
++
++struct PlatformTimer
++{
++    UQUAD   tbp_Start;      /* board clock (us) when timer.device started: Elapsed = now - this */
++    UQUAD   tbp_Epoch;      /* system time (us since 1978) minus the board clock: CurrentTime  */
++};
++
++/* the board's monotonic clock in microseconds since the machine started ($300) */
++#define EC64_BOARD_US() (*(volatile UQUAD *)0xFFFFFFFF00000300UL)
++
++#undef KernelBase
++#define KernelBase TimerBase->tb_KernelBase
 diff --git a/compiler/arossupport/include/asmcall.h b/compiler/arossupport/include/asmcall.h
 index 2041aeea02..40035525a1 100644
 --- a/compiler/arossupport/include/asmcall.h
@@ -8617,7 +8775,7 @@ index 88cddcd418..2eca2e7329 100644
  
  #endif /* _POSIXC_TIME_H_ */
 diff --git a/compiler/crt/posixc/include/aros/posixc/unistd.h b/compiler/crt/posixc/include/aros/posixc/unistd.h
-index 3859d78bb8..05cc84d462 100644
+index 3859d78bb8..fa61c1aae7 100644
 --- a/compiler/crt/posixc/include/aros/posixc/unistd.h
 +++ b/compiler/crt/posixc/include/aros/posixc/unistd.h
 @@ -44,7 +44,7 @@
@@ -8629,7 +8787,42 @@ index 3859d78bb8..05cc84d462 100644
  #define _POSIX_NO_TRUNC                     1
  #define _POSIX_PRIORITIZED_IO               -1
  #define _POSIX_PRIORITY_SCHEDULING          -1
-@@ -431,14 +431,38 @@ char *getpass(const char *prompt);
+@@ -392,8 +392,16 @@ unsigned sleep(unsigned);
+ int unlink(const char *path);
+ ssize_t write(int fd, const void *buf, size_t nbytes);
+ 
++/* QRX: POSIX, XSI and GNU declarations follow the feature macros, as in other C libraries: with a
++ * strict -std=c11/c17, defining _POSIX_C_SOURCE, _XOPEN_SOURCE, _GNU_SOURCE, _BSD_SOURCE or
++ * _DEFAULT_SOURCE still makes them visible (before, __STRICT_ANSI__ hid them whatever was asked). */
++#if !defined(__STRICT_ANSI__) || defined(_POSIX_C_SOURCE) || defined(_POSIX_SOURCE) || \
++    defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE) || defined(_DEFAULT_SOURCE)
++#define __QRX_POSIX_VISIBLE 1
++#endif
++
+ /* POSIX.1-2001 and later */
+-#if defined(__cplusplus) || !defined(__STRICT_ANSI__)
++#if defined(__cplusplus) || defined(__QRX_POSIX_VISIBLE)
+ int execvp(const char *path, char *const argv[]);
+ int execlp(const char *path, const char *arg, ...);
+ char *getcwd(char *buf, size_t size);
+@@ -406,7 +414,7 @@ extern int optind, opterr, optopt;
+ #endif
+ 
+ /* POSIX.1-2008 and XSI (or available as extensions) */
+-#if defined(__cplusplus) || (!defined(__STRICT_ANSI__) && \
++#if defined(__cplusplus) || (defined(__QRX_POSIX_VISIBLE) && \
+     (!defined(_POSIX_SOURCE) || defined(_XOPEN_SOURCE)))
+ int ftruncate(int fd, off_t length);
+ int truncate(const char *path, off_t length);
+@@ -424,21 +432,45 @@ pid_t tcgetpgrp(int fd);
+ #endif
+ 
+ /* GNU or BSD extensions */
+-#if defined(__cplusplus) || (!defined(__STRICT_ANSI__) && \
++#if defined(__cplusplus) || (defined(__QRX_POSIX_VISIBLE) && \
+     (defined(_BSD_SOURCE) || defined(_GNU_SOURCE) || defined(_XOPEN_SOURCE)))
+ #include <aros/types/useconds_t.h>
+ char *getpass(const char *prompt);
  pid_t getpgid(pid_t);
  pid_t getpgrp(void);
  pid_t vfork(void);

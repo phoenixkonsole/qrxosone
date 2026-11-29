@@ -1,6 +1,6 @@
-# VLC media player 3.0.24 für QRX OS One 64 (m68k64-unknown-aros)
+# KittyPlay: VLC media player 3.0.24 für QRX OS One 64 (m68k64-unknown-aros)
 
-VLC 3.0.24 mit FFmpeg 7.1.1 als natives Programm für QRX OS One 64 (64-Bit-AROS auf dem 68100EC64, SMP),
+**KittyPlay** ist der Medienplayer von QRX OS One 64: VLC 3.0.24 mit FFmpeg 7.1.1 als natives Programm für QRX OS One 64 (64-Bit-AROS auf dem 68100EC64, SMP),
 mit eigenem Player-Fenster, Video- und Tonausgabe und einem Paket für den QRX App Store.
 
 Quellen und Änderungen sind getrennt:
@@ -28,10 +28,10 @@ tools/vlc/fetch.sh                           # Archive aus upstream/vlc prüfen,
 tools/vlc/build-ffmpeg.sh                    # FFmpeg statisch nach $VLC_WORK/sysroot
 tools/vlc/build-compat.sh                    # libqrxvlccompat.a
 tools/vlc/build-vlc.sh                       # bootstrap, configure, Kern und Module, Programm
-tools/vlc/package-appstore.sh OUT [rev]      # OUT/vlc-3.0.24-qrx-<rev>.tar.xz, Größe und SHA-256 für den Katalog
+tools/vlc/package-appstore.sh OUT [rev]      # OUT/kittyplay-1.0-qrx-<rev>.tar.xz, Größe und SHA-256 für den Katalog
 ```
 
-**Mit FPU** (Paket ab Revision 2): Der m68k64-clang muss `-mhard-float` können (ab `031f334`), und AROS 64 muss die
+**Mit FPU** (KittyPlay-Paket): Der m68k64-clang muss `-mhard-float` können (ab `031f334`), und AROS 64 muss die
 FPU bei jedem Taskwechsel sichern (ab `4507ebe`); beides gibt es noch nicht in `prebuilt-toolchains` (fb37e6d).
 Gebaut aus diesem Branch: LLVM mit `tools/armithlon/ec64-llvm/build.sh` (dazu `ninja llvm-as`) und
 `build-runtimes.sh`, AROS 64 mit `tools/armithlon/aros-qrx/build-linux.sh` (`QRX_BUILD_PTHREAD=1`). Dann:
@@ -39,7 +39,7 @@ Gebaut aus diesem Branch: LLVM mit `tools/armithlon/ec64-llvm/build.sh` (dazu `n
 ```sh
 export QRX_FPU=1 QRX_LLVM_BIN=<llvm build>/bin QRX_AROS64=<aros build>/bin/native-m68k64
 tools/vlc/fetch.sh && tools/vlc/build-ffmpeg.sh && tools/vlc/build-compat.sh && tools/vlc/build-vlc.sh
-tools/vlc/package-appstore.sh OUT 2
+tools/vlc/package-appstore.sh OUT 1
 ```
 
 Mit `QRX_FPU=1` kommen FFmpegs Float-Decoder für AAC, AC-3 und MP1/2/3 dazu (FFmpeg wählt sie vor den
@@ -103,7 +103,7 @@ Der 68100EC64 hat keine FPU: Jede Gleitkommaoperation ist ein Aufruf in die Soft
   `--avcodec-skiploopfilter=4`, `--avcodec-skip-frame=1`.
 
 **Gemessen am 29.11.2026** mit der Engine aus diesem Branch (Long-Mode-JIT, auf x86-64 aus dem AArch64-Code
-übersetzt), AROS 64 aus diesem Branch, zwei EC64-Kerne, FPU-Build (Revision 2):
+übersetzt), AROS 64 aus diesem Branch, zwei EC64-Kerne, FPU-Build (das heutige KittyPlay-Paket):
 
 | Test (H.264 320×180 + AAC 48 kHz, 60 s, im Fenster) | ohne SMP-Verteilung | `QRX_EC64_SMP_SPREAD=1` |
 | --- | --- | --- |
@@ -112,8 +112,8 @@ Der 68100EC64 hat keine FPU: Jede Gleitkommaoperation ist ein Aufruf in die Soft
 
 Mit dem AROS 64 aus `prebuilt-toolchains` (fb37e6d) war VLC unter `QRX_EC64_SMP_SPREAD=1` instabil (Ton brach ab,
 Blockfehler, Hänger). Behoben durch `69cdfb1` (m68k64-Atomics mit CAS statt `Disable()`, vorher lief auf SMP jedes
-`Signal()`/`Wait()` über das globale Forbid). Offen auf OS-Seite: zeitbegrenzte Wartezeiten und `nanosleep` haben
-20 ms Auflösung (timer.device am 50-Hz-VBlank, `tests/smp-timing.c`).
+`Signal()`/`Wait()` über das globale Forbid). Zeitbegrenzte Wartezeiten und `nanosleep` hatten 20 ms Auflösung (timer.device am 50-Hz-VBlank); seit dem
+1-ms-timer.device (`tools/armithlon/aros-qrx/README.md`) ist es 1 ms (`tests/smp-timing.c`: 5 ms dauern 6,0 ms).
 
 Früher gemessen auf der x86-64-Referenzmaschine (`qrxboot`/`qrx_ec64_run`, **Interpreter ohne JIT**, etwa 80 Millionen
 Befehle pro Sekunde): Ton allein (AAC 48 kHz Stereo, 60 s) läuft in Echtzeit und lückenlos (59,3 s Ton im Mitschnitt,
@@ -146,7 +146,9 @@ Nicht im Gast geprüft: ASL-Requester, Drag&Drop, Vollbild, Tastatur und Maus (d
    ist. Beides führte zu Abstürzen in `exec.library/Signal()`. Daher hat VLC hier eine eigene Thread-Schicht
    (`src/core/aros/thread.c`, nach VLCs Android-Port): Abbruch ohne `pthread_cancel`, alle Threads auf AROS-Ebene
    detached, Join über VLC-Semaphoren.
-3. **AROS-64-SDK:** Mit `_FILE_OFFSET_BITS=64` deklariert `stdc/stdio.h` `fopen` und `posixc/stdio.h` definiert es
+3. **AROS-64-SDK:** `aros/posixc/unistd.h` versteckte `sysconf`, `getcwd` und andere unter `__STRICT_ANSI__`,
+   auch mit `_GNU_SOURCE`/`_POSIX_C_SOURCE` (FFmpeg baut mit `-std=c17`); im AROS-Patch behoben, die Deklarationen
+   folgen jetzt den Feature-Makros. Mit `_FILE_OFFSET_BITS=64` deklariert `stdc/stdio.h` `fopen` und `posixc/stdio.h` definiert es
    danach statisch (clang lehnt das ab); `netdb.h` zieht die Makros der bsdsocket.library herein, die jeden Bezeichner
    `send`, `recv`, … zerlegen. Umgangen mit Header-Overrides im Staging-Sysroot (`sdk-overrides.py`).
 4. **collect-aros:** Mit `-Wl,--gc-sections` sieht es undefinierte Symbole nicht mehr – configure hält dann jede
@@ -155,15 +157,28 @@ Nicht im Gast geprüft: ASL-Requester, Drag&Drop, Vollbild, Tastatur und Maus (d
    `llvm-readelf` ins Leere (relativer Pfad mit doppeltem Verzeichnis); `collect-aros` sucht den Linker fest unter
    `/opt/qrx-os-one/aros64/tc/bin`. `env.sh` legt beides an.
 
-## Name und Marke
+## Name und Marke: KittyPlay
 
-„VLC“, „VideoLAN“ und das Kegel-Logo sind Marken von VideoLAN. Die GPL erlaubt die Portierung und Verbreitung, sie
-regelt aber keine Markenrechte. Das Paket benutzt das Logo nicht und sagt im README, dass der Port nicht von VideoLAN
-stammt. Ob es im App Store „VLC“ heißen darf, hängt von VideoLANs Markenrichtlinie ab
-(https://www.videolan.org/legal.html); vor einer Veröffentlichung unter dem Namen VLC die Erlaubnis von VideoLAN
-einholen oder einen eigenen Namen ohne „VLC“ wählen („… basiert auf VLC media player“ als Beschreibung). Der Name
-steht an einer Stelle: `QRXVLC_APP_NAME=... tools/vlc/build-vlc.sh link` für die Fenstertitel, dazu Name und
-Beschreibung der Katalogzeile.
+![KittyPlay auf dem QRXDesktop](../../docs/armithlon/screenshots/kittyplay-playing-qrxos64.png)
+
+Der Port heißt **KittyPlay**. „VLC“, „VideoLAN“ und das Kegel-Logo sind Marken von VideoLAN; die GPL erlaubt die
+Portierung und Verbreitung, regelt aber keine Markenrechte. KittyPlay trägt deshalb einen eigenen Namen und ein
+eigenes Logo, nennt VLC nur beschreibend („basiert auf VLC media player“) und sagt in README und Katalog, dass es
+nicht von VideoLAN stammt. `--version` zeigt weiter die Version von libVLC.
+
+| Wo | KittyPlay |
+| --- | --- |
+| Fenstertitel, Leerlauf-Bild | `QRXVLC_APP_NAME` (`src/modules/qrx/qrx_ui.h`, Vorgabe „KittyPlay“), Emblem `kittyplay_logo.h` |
+| Paket | `kittyplay-1.0-qrx-<rev>.tar.xz`, Ordner `kittyplay/` (`APPS:kittyplay`), Programm `KittyPlay`, `Start` mit `Start.info`, `logo.png` |
+| App Store | Katalog-ID `kittyplay`, Icon `tools/armithlon/appstore/icon_kittyplay.h` |
+| User-Agent, App-ID | `KittyPlay/1.0 LibVLC/3.0.24`, `org.qrxosone.kittyplay` |
+
+Das Logo liegt unverändert in `branding/kittyplay-logo.png` (Katze mit Player über dem Schriftzug, auf Weiß).
+`branding/make-branding.py OUT` macht daraus das freigestellte Emblem (ohne Schriftzug; weißer Hintergrund per
+Flood-Fill von den Rändern transparent, die schwarzen Konturen schützen das weiße Fell), `logo.png` (128 px),
+`Start.info` (64 px, AROS-PNG-Icon) und `kittyplay_logo.h` (112 px auf Schwarz für das Leerlauf-Bild);
+`package-appstore.sh` ruft es auf. Das App-Store-Icon: `tools/armithlon/appstore/make-icon-header.py
+OUT/emblem-512.png kittyplay > icon_kittyplay.h`.
 
 ## Lizenzen
 

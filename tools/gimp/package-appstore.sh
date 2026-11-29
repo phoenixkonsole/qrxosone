@@ -67,6 +67,9 @@ done < "$W/plugins/plugins.txt"
 mkdir -p "$W/gimp-data" && (cd "$W/gimp-data" && ar x "$QRX_REPO/upstream/gimp/gimp-data_3.2.8-1build1_all.deb" && tar -xf data.tar.*)
 cp -n "$W"/gimp-data/usr/share/gimp/3.0/images/* "$D/share/gimp/3.0/images/" 2>/dev/null || \
   { mkdir -p "$D/share/gimp/3.0/images" && cp "$W"/gimp-data/usr/share/gimp/3.0/images/* "$D/share/gimp/3.0/images/"; }
+# GSettings: GTK's schemas compiled (the gvdb file is read in either byte order); the Start
+# script points XDG_DATA_DIRS at share/ and uses the memory backend (no dconf here)
+glib-compile-schemas --strict "$D/share/glib-2.0/schemas"
 cp "$GIMP_TOOLS/appstore/Start" "$GIMP_TOOLS/appstore/NOTICE" "$D/"
 # Wilber as the program's and the Start script's AROS PNG icon, and as logo.png
 cp "$D/share/icons/hicolor/128x128/apps/gimp.png" "$D/logo.png"

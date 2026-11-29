@@ -136,6 +136,31 @@
      }
    },
  
+--- a/comm/mail/modules/ShortcutsManager.sys.mjs
++++ b/comm/mail/modules/ShortcutsManager.sys.mjs
+@@ -283,7 +283,9 @@
+     }
+ 
+     const shortcut = found[0];
+-    const mods = shortcut.modifiers[AppConstants.platform];
++    // QRX (ThunderRaven): platforms without their own set ("other", e.g. AROS) use Linux's
++    const mods =
++      shortcut.modifiers[AppConstants.platform] ?? shortcut.modifiers.linux;
+     // Return the shortcut if it doesn't require any modifier and no modifier
+     // is present in the key press event.
+     if (
+@@ -322,7 +324,10 @@
+       return null;
+     }
+ 
+-    const platform = AppConstants.platform;
++    const platform =
++      AppConstants.platform in shortcut.modifiers
++        ? AppConstants.platform
++        : "linux"; // QRX (ThunderRaven): as above
+     const string = [];
+     const aria = [];
+     if (shortcut.modifiers[platform].metaKey) {
 --- a/comm/mail/moz.configure
 +++ b/comm/mail/moz.configure
 @@ -5,12 +5,29 @@

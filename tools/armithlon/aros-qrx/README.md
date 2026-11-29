@@ -280,10 +280,27 @@ Two `bench` at once take as long on 4 cores as on 1: a new task stays on the cor
     are larger). A precaution: the Firefox crashes first suspected of a stack overflow (in IndexedDB's
     `DoDatabaseWork`) came from the compiler, frames over 32 KB (`tools/armithlon/ec64-llvm/README.md`).
 
+## timer.device: 1 ms (2026-11-29)
+
+Core 0's timer ticks every millisecond (`M68K64_TIMER0_US`, `arch/m68k64-native/kernel/intr.c`); the other cores
+stay at 20 ms. Each tick runs the `IRQ_TIMER` handlers; the VBlank work (`INTB_VERTB`: exec's quantum, graphics'
+`WaitTOF`, gameport) still comes every 20th tick, at 50 Hz. timer.device has its own platform part for this machine
+(`arch/m68k64-native/timer`): its time is the board's microsecond clock (`$300`), computed whenever it is read (so
+exact between ticks, and the same from every core), the EClock runs at 1 MHz, and its `IRQ_TIMER` handler returns the
+due `UNIT_MICROHZ`/`ECLOCK`/`WAITUNTIL` requests on every tick. Before, every wait took at least one VBlank.
+
+Measured (`tools/vlc/tests/smp-timing.c`, 2 cores, x86-64 JIT engine): a 5 ms timed condition wait took 19.9 ms
+and now 6.0 ms, `nanosleep(2 ms)` 20 ms and now 3 ms (the rest is the tick); the same with `QRX_EC64_SMP_SPREAD=1`.
+Host CPU of an idle guest over 30 s: 1.78 s before, 1.86 s after. `boot/run-tests.sh` passes (9 tests, 1 to 8 cores).
+
+`aros/posixc/unistd.h`: the POSIX, XSI and GNU declarations follow the feature macros
+(`_POSIX_C_SOURCE`, `_XOPEN_SOURCE`, `_GNU_SOURCE`, `_BSD_SOURCE`, `_DEFAULT_SOURCE`) also under a strict `-std=c11/c17`
+(`__STRICT_ANSI__`), which hid `sysconf`, `getcwd` and the rest whatever the program asked for.
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,
-  timer.device (VBlank based, 50 Hz), expansion.library, bootloader.resource, dos.library, dosboot, the
+  timer.device (VBlank based, 50 Hz; 1 ms since 2026-11-29, see above), expansion.library, bootloader.resource, dos.library, dosboot, the
   emergency console and the AROS shell with its 28 built-in commands, and from an FFS disk with
   `SYS:`, `C:` and `LIBS:` on it. C programs built with the m68k64 clang run with the C library from
   disk. `boot/run-tests.sh` passes all 8 tests: the selftest on 1, 2, 4 and 8 cores (also 40 of 40

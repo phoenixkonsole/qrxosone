@@ -243,6 +243,48 @@ static void *live_thread(void *arg)
                     }
                 }
             }
+            /* QRXBOOT_TASKS=<SysBase, hex, as the kernel prints it>: exec's ready and waiting tasks,
+             * each with its name, state, signals and the words on its saved stack that point into
+             * code; also IntExecBase's TaskRunning ($F70: on a core) and TaskSpinning ($FA0: waiting
+             * for a spin lock). Offsets of AROS 64's ExecBase, Node and Task: TaskReady $330, TaskWait $350,
+             * ln_Name $18, tc_State $21, tc_SigWait $28, tc_SigRecvd $2C, tc_SPReg $60, tc_SPUpper $70) */
+            static const char *tasks_env = (const char *)1;
+            if (tasks_env == (const char *)1) tasks_env = getenv("QRXBOOT_TASKS");
+            if (tasks_env) {
+                qec64_cpu *c0 = qec64_machine_core(live.m, 0);
+                const uint8_t *ram = c0->ram;
+                uint64_t rs = c0->ram_size, sb = strtoull(tasks_env, NULL, 16);
+#define RD64(a) ((a) + 8 <= rs ? ((uint64_t)ram[a] << 56 | (uint64_t)ram[(a) + 1] << 48 | (uint64_t)ram[(a) + 2] << 40 | (uint64_t)ram[(a) + 3] << 32 | \
+                 (uint64_t)ram[(a) + 4] << 24 | (uint64_t)ram[(a) + 5] << 16 | (uint64_t)ram[(a) + 6] << 8 | (uint64_t)ram[(a) + 7]) : 0)
+#define RD32(a) ((a) + 4 <= rs ? ((uint32_t)ram[a] << 24 | (uint32_t)ram[(a) + 1] << 16 | (uint32_t)ram[(a) + 2] << 8 | (uint32_t)ram[(a) + 3]) : 0)
+                /* exec's memory: each MemHeader of ExecBase->MemList ($270) with mh_Lower ($30),
+                 * mh_Upper ($38) and mh_Free ($40) */
+                for (uint64_t mh = RD64(sb + 0x270), n = 0; mh && RD64(mh) && n < 16; mh = RD64(mh), n++)
+                    fprintf(live.f, "[qrxboot %us] memory %016" PRIx64 "-%016" PRIx64 " free %" PRIu64 " MB\n", ticks,
+                            RD64(mh + 0x30), RD64(mh + 0x38), RD64(mh + 0x40) >> 20);
+                static const uint64_t lists[4] = { 0x330, 0x350, 0xf70, 0xfa0 };
+                static const char *lname[4] = { "ready", "waiting", "running", "spinning" };
+                for (int l = 0; l < 4; l++) {
+                    uint64_t t = RD64(sb + lists[l]);
+                    for (int n = 0; n < 200 && t && RD64(t); n++, t = RD64(t)) {
+                        uint64_t name = RD64(t + 0x18), sp = RD64(t + 0x60), up = RD64(t + 0x70);
+                        char nm[64] = "?";
+                        if (name && name < rs) { int i = 0; for (; i < 63 && name + i < rs && ram[name + i]; i++) nm[i] = (char)ram[name + i]; nm[i] = 0; }
+                        fprintf(live.f, "[qrxboot %us] task %s %016" PRIx64 " \"%s\" state %u wait %08x recvd %08x sp %016" PRIx64 " upper %016" PRIx64 "\n",
+                                ticks, lname[l], t, nm, ram[t + 0x21], RD32(t + 0x28), RD32(t + 0x2c), sp, up);
+                        unsigned shown = 0;
+                        for (uint64_t at = sp; sp && at + 8 <= rs && at < up && at < sp + 262144 && shown < 300; at += 2) {
+                            uint64_t v = RD64(at);
+                            if (v >= 0x100000 && v < rs && !(v & 1)) {
+                                fprintf(live.f, "[qrxboot %us]   task %016" PRIx64 " stack +%05" PRIx64 " %016" PRIx64 "\n", ticks, t, at - sp, v);
+                                shown++;
+                            }
+                        }
+                    }
+                }
+#undef RD64
+#undef RD32
+            }
             fflush(live.f);
         }
         sleep(1);

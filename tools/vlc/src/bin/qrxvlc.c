@@ -1,5 +1,5 @@
 /*****************************************************************************
- * qrxvlc.c: VLC media player for QRX OS One 64, the program
+ * qrxvlc.c: KittyPlay, the program (VLC media player 3.0.24 for QRX OS One 64)
  *****************************************************************************
  * Copyright (C) 2026 QRX OS One
  * Based on bin/vlc.c of VLC (Copyright (C) 1998-2008 the VideoLAN team).
@@ -74,8 +74,8 @@ int main(int argc, char **argv)
         return 20;
     }
     libvlc_set_exit_handler(vlc, exit_handler, NULL);
-    libvlc_set_user_agent(vlc, "VLC media player", "VLC/3.0.24 QRX-OS-One-64");
-    libvlc_set_app_id(vlc, "org.qrxosone.vlc", "3.0.24", "vlc");
+    libvlc_set_user_agent(vlc, "KittyPlay", "KittyPlay/1.0 LibVLC/3.0.24 QRX-OS-One-64");
+    libvlc_set_app_id(vlc, "org.qrxosone.kittyplay", "1.0", "kittyplay");
 
     if (libvlc_add_intf(vlc, NULL) != 0)
     {
