@@ -1,0 +1,2 @@
+/* Code - OSS's window: no tab bar, address bar or bookmarks bar, only the editor */
+#TabsToolbar, #nav-bar, #PersonalToolbar, #titlebar, #sidebar-box, #sidebar-main { visibility: collapse !important; }

@@ -1,0 +1,139 @@
+# Code - OSS 1.148.0 für QRX OS One 64 (m68k64-unknown-aros, SMP)
+
+Code - OSS (die Open-Source-Basis von Visual Studio Code, https://github.com/microsoft/vscode, MIT)
+als App für QRX OS One 64 (64-Bit-AROS auf dem 68100EC64, mehrere Kerne), mit einem Paket für den
+QRX App Store.
+
+## Aufbau
+
+Code - OSS ist eine Electron-Anwendung: Chromium mit V8 und Node.js. V8 hat kein m68k-Backend, also
+gibt es auf QRX OS One weder Electron noch Node.js. Was es gibt, ist **ThunderCat** (Gecko 153.8 für
+QRX OS One 64, `tools/armithlon/spidermonkey`) mit dem eigenen m68k64-JIT für SpiderMonkey. Der Port
+nimmt daher den Weg, den Code - OSS selbst für den Browser vorsieht, und ersetzt den Node.js-Teil durch
+ein natives Programm:
+
+```
+ThunderCat (Gecko, ein Prozess)                  qrxcode-server (C, AROS 64, nativ)
+ ├─ Workbench (vscode-web, minifiziert) ──HTTP──► statische Dateien (RAM-Cache, immutable)
+ ├─ Extension-Host (Web Worker)                   /api/<token>/…
+ │   └─ qrx-host (eingebaute Web-Extension) ────► Dateisystem  (dos.library: ExAll, Open/Read/Write)
+ │        FileSystemProvider "qrx:"               Überwachung  (Snapshot-Vergleich + eigene Events)
+ │        FileSearchProvider2 / TextSearchProvider2  Suche     (ein Thread pro Kern, Regex-Engine)
+ │        Terminal (Pseudoterminal)               Shells       (AROS-Shell über PIPE:)
+ └─ TextMate-Highlighting mit onig-js (ohne WebAssembly)
+```
+
+`qrx:/Work/src/main.c` ist `Work:src/main.c`; `qrx:/` listet Volumes und Assigns. Dateinamen sind
+auf AROS ISO-8859-1, in der Workbench UTF-8; der Server wandelt beides.
+
+## Getrennt: Upstream, Patches, eigener Code
+
+| Ort | Inhalt |
+| --- | --- |
+| `upstream/code-oss/` | unveränderte Quelle von Code - OSS 1.148.0 (`git archive` des Tags) und die npm-Archive für onig-js, mit `SHA256SUMS` |
+| `patches/0001-product-qrx-os-one.patch` | `product.json`: Name, Open VSX als Extension-Galerie, freigeschaltete API-Vorschläge für `qrx-host`, keine Webviews vom Microsoft-CDN, kein Voice-Dienst, keine Marketplace-Extensions im Build (Debugger-Begleiter für Node.js/Chrome) |
+| `patches/0002-web-build-without-unused-extensions.patch` | `build/lib/extensions.ts`: Mermaid (67 MB), GitHub-/Microsoft-Anmeldung und Simple Browser nicht im Web-Build |
+| `server/` | `qrxcode-server` (C): HTTP/1.1, Datei-API, Suche, Überwachung, Terminals; `plat_aros.c` / `plat_posix.c` (Host-Tests) |
+| `extension/qrx-host/` | die eingebaute Web-Extension (reines JavaScript, kein Build-Schritt) |
+| `qrx/web/` | Startseite und Start-Modul der Workbench (`vscode-web` bringt keins mit) |
+| `qrx/qrxcode.json` | Workbench-Konfiguration mit Leistungs-Voreinstellungen (Vorlage, der Server setzt Port/Token/Ordner ein) |
+| `onigjs/` | `onig-js`: `vscode-oniguruma`-Schnittstelle über `oniguruma-to-es` und native RegExp |
+| `appstore/` | `Start`, `Browser` (AmigaDOS-Skripte), ThunderCat-Profil (`user.js`, `userChrome.css`) |
+| `tests/` | `api-test.py` (HTTP-API), `run-guest-server.sh` (Server im EC64-Gast), `fs-test.c` (Dateisystem/Suche im Gast ohne Netz) |
+
+Bereits vorhandene Arbeit wird genutzt, nicht dupliziert: ThunderCat als Laufzeit, die vorgebauten
+Compiler (`prebuilt-toolchains`), `libqrxaroscompat` (Sockets über die Host-Tür, Pipes; aus
+`tools/armithlon/rust/compat`), die Header-Ergänzungen des VLC-Ports, das Gast-Startgerüst aus
+`tools/armithlon/rust/tests/run-guest.sh` und `aros-qrx/boot`.
+
+## Bauen
+
+Voraussetzungen: die Compiler aus `prebuilt-toolchains` unter `/opt/qrx-os-one`
+([docs/armithlon/prebuilt-toolchains.md](../../docs/armithlon/prebuilt-toolchains.md)), auf dem Bau-Rechner
+curl, xz, patch, ein C-Compiler; Netz zu nodejs.org und zur npm-Registry (nur für den Web-Build).
+
+```sh
+export CODE_WORK=/opt/src/qrxcode              # Arbeitsverzeichnis (Vorgabe)
+tools/code-oss/fetch.sh                        # Quelle prüfen, auspacken, Patches; Node.js 24.22.1 (SHA-256)
+tools/code-oss/build-web.sh                    # pnpm install (ohne Electron), gulp vscode-web-min, onig-js (~3 min)
+tools/code-oss/build-server.sh                 # qrxcode-server für m68k64-unknown-aros
+tools/code-oss/build-server.sh host            # dasselbe für den Bau-Rechner (Tests)
+tools/code-oss/package-appstore.sh OUT [rev]   # OUT/qrxcode-1.148.0-qrx64-<rev>.tar.xz, Größe und SHA-256
+```
+
+Der Web-Build ist JavaScript und damit architekturunabhängig; er läuft auf dem Bau-Rechner. Nur
+`qrxcode-server` wird für m68k64 übersetzt (`-O3 -mhard-float`, ohne Frame-Pointer und Stack-Protector,
+Frames unter 32 KB wie beim VLC-Port).
+
+## Tests
+
+```sh
+# Server auf dem Bau-Rechner, alle API-Aufrufe
+$CODE_WORK/build/qrxcode-server.host --token t --port 8341 --idle-exit 5 /tmp/p &
+python3 tools/code-oss/tests/api-test.py 8341 t host /tmp/p
+
+# Server im QRX-OS-One-64-Gast (qrxboot, 2 EC64-Kerne); der Host fragt über die Loopback-Tür an
+QRXBOOT=<engine-build>/qrxboot tools/code-oss/tests/run-guest-server.sh $CODE_WORK/build/qrxcode-server
+```
+
+`qrxboot` entsteht aus `upstream/armithlon/2.6/engine` (`cmake -DQRX_ENABLE_MUSASHI=ON`, Ziel `qrxboot`;
+unter Linux mit EGL-, GL-, Vulkan-, ALSA-, DRM- und SDL2-Headern).
+
+## Stand (29.11.2026)
+
+- **Gast (qrxboot, AROS 64 aus `prebuilt-toolchains`, 2 Kerne): API PASS.** `qrxcode-server` läuft
+  in QRX OS One 64 und beantwortet über die Host-Tür alle Aufrufe der Extension: stat, ls (auch `/`:
+  Volumes und Assigns), read/write mit Umlauten im Namen, mkdir, cp, mv, rm (rekursiv), Watch-Events,
+  grep (wörtlich, Regex, Wortgrenzen, Groß/klein, Include/Exclude-Globs) auf beiden Kernen, Dateisuche,
+  Seite mit Token-Cookie, Ablehnung fremder Host-Header und falscher Token, eine AROS-Shell mit Prompt
+  (`QRXSYS:Work/proj>`), Ende ohne Browser nach `--idle-exit`. Einzelne Aufrufe brauchen 10–60 ms.
+- **Workbench (Chromium mit abgeschaltetem WebAssembly, wie ThunderCat), aus dem fertigen Paket:**
+  Explorer nach ~2 s, Editor mit TextMate-Highlighting über onig-js, Textsuche über den Server,
+  Terminal („QRX: New Shell“).
+- **Noch nicht im Gast getestet:** die Workbench in ThunderCat selbst (dafür braucht der Test einen
+  ThunderCat-Build; der Gecko-Bau dauert Stunden). Gecko ist ein von Code - OSS unterstützter Browser;
+  die QRX-Besonderheiten (kein WebAssembly, ein Prozess, kein `fork`) sind abgedeckt. Zu prüfen:
+  Startzeit des 25-MB-Bundles mit dem m68k64-Baseline-JIT, Webviews (Service Worker).
+
+### Im Gast gefundene und behobene Punkte
+
+- **afs-handler des AROS-64-Builds:** `ExNext` beginnt nach dem letzten Eintrag wieder vorn
+  (endlose Verzeichnisliste). Der Server liest Verzeichnisse mit `ExAll` und bricht bei einem
+  wiederholten Namen ab (gilt für beide Wege). Gehört eigentlich in den Handler.
+- **Größe aus dem Verzeichnis:** kann hinter dem Dateiinhalt zurückliegen; Suche liest bis EOF.
+- **Kein `C:Shell` in AROS 64:** Shells startet der Server wie `NewShell` (`SystemTags` mit leerem
+  Befehl, `SYS_UserShell`) auf zwei `PIPE:`-Kanälen.
+- **Threads beim Programmende:** AROS mag keine Threads, die `main` überleben; der Server beendet
+  den Watcher und die Terminals, bevor er zurückkehrt.
+- **`libqrxaroscompat` in `prebuilt-toolchains`** ist älter als die Quellen (ohne `qrx_host_random`,
+  `qrx_pipe_name`); `build-server.sh` übersetzt die benötigten Teile aus `tools/armithlon/rust/compat`.
+
+## Leistung
+
+Was auf dem emulierten 68100EC64 Zeit kostet, ist vor allem das Parsen von JavaScript und Dateizugriffe
+durch den emulierten Handler. Deshalb:
+
+- **Bytecode-Cache von Gecko** (`user.js`: `dom.script_loader.bytecode_cache.strategy = -1`): der
+  kompilierte Bytecode der Workbench wird mit dem HTTP-Cache gespeichert; der Server liefert statische
+  Dateien mit `Cache-Control: immutable` unter einem Pfad, der sich mit jedem Build ändert.
+- **Minifizierter, gemangelter Build** (`vscode-web-min`), ohne das zweite 25-MB-Bundle (Agent Sessions),
+  ohne Source Maps, ohne Mermaid (67 MB) und weitere ungenutzte Extensions: 124 MB statt 237 MB, 1937 Dateien.
+- **Native Suche** in C auf allen Kernen (ein Walker, N Worker, Horspool für wörtliche Suche,
+  Backtracking-Regex mit Schrittbudget, Binärdateien übersprungen), Dateiliste für Quick Open gecacht.
+- **Verzeichnisse mit `ExAll`** (Typ, Größe, Datum für viele Einträge pro Paket), Dateien über
+  `dos.library` direkt, statische Dateien im RAM-Cache des Servers (`--cache`, Vorgabe 96 MB).
+- **Kein WebAssembly nötig:** onig-js übersetzt jede Grammatik-Regel einmal in eine native RegExp.
+- **Voreinstellungen für langsame Rechner** (`qrxcode.json`): keine Minimap, Animationen, Smooth
+  Scrolling, Code Lenses, semantisches Highlighting, Klammerfärbung, Sticky Scroll; Telemetrie und
+  KI-Funktionen aus; Terminal ohne GPU.
+- **Weniger Arbeit im Browser:** Kein Tab-/Adressleisten-Chrome (`userChrome.css`), kein Prefetch,
+  kein Safe Browsing, keine Updates.
+
+## Offen
+
+- Workbench in ThunderCat im Gast messen (Start mit/ohne Bytecode-Cache) und Gecko-spezifische
+  Fehler beheben.
+- ^C in der AROS-Shell (der Prozess hinter `SystemTags` ist dem Server nicht bekannt).
+- Webviews (Markdown-Vorschau) brauchen Service Worker in ThunderCat.
+- Dateiüberwachung über `StartNotify` statt Snapshots, wo der Handler es kann.
+- Ein Icon (`Start.info`) für das Paket.
