@@ -42,7 +42,7 @@ Der Name ARES AV statt „ClamAV“ ist **rechtlich nicht zwingend, aber richtig
 | `tools/aresav/patches/` | Änderungen an ClamAV und OpenSSL als je ein Patch (`make-patches.sh` schreibt sie) |
 | `tools/aresav/crates/` | `extract-hunks.py` (holt die AROS-Änderungen an errno, getrandom, rustix, libc aus dem ThunderRaven-Patch) und kleine eigene Crate-Patches (`filetime`) |
 | `tools/aresav/openssl/` | OpenSSL-Zielbeschreibung `qrx-aros-m68k64` |
-| `tools/aresav/src/` | ARES AVs eigener Code: `ARESAV.c` (Fenster, DAEMON, Port „ARES“), `ares_cli.c` (Shell), `ares_engine.c` (libclamav, Threads, Quarantäne, Einstellungen, Host), `ares_tls.c` (siehe „AROS-Fehler“), `ARESAntivirus.c` (alter Name), `ares_logo.h` |
+| `tools/aresav/src/` | ARES AVs eigener Code: `ARESAV.c` (Fenster, DAEMON, Port „ARES“), `ares_cli.c` (Shell), `ares_engine.c` (libclamav, Threads, Quarantäne, Einstellungen, Host), `ARESAntivirus.c` (alter Name), `ares_logo.h` |
 | `tools/aresav/branding/` | das ARES-AV-Logo und `make-logo-headers.py` (Emblem, Wortmarke, App-Store-Icon, `Start.info`) |
 | `tools/aresav/host/ares-signatures` | Host-Seite der Updates (`/qrx/netctl ares-…`, Dienst 11) |
 | `tools/aresav/tests/` | Gast-Tests (`run-guest.sh`, Testdateien, EICAR- und Hash-Testsignaturen) |
@@ -151,17 +151,19 @@ das Lesen über hostfs. Ein Fehler in AROS' pthread (siehe unten) ließ vorher d
 
 ## AROS-Fehler und Anpassungen
 
-1. **Deadlock beim Thread-Ende in AROS' pthread** (`compiler/pthread/pthread_create.c`, `StarterFunc`): AROS ruft
-   die TLS-Destruktoren auf, während es `tls_sem` geteilt hält. Ein Destruktor, der einen Key anlegt
-   (`pthread_key_create` will `tls_sem` exklusiv), wartet auf sich selbst. Rusts std tut genau das auf Zielen
-   ohne natives TLS: `thread_local::os::destroy_value` ruft `guard::enable()`, das beim ersten Mal seinen
-   `CLEANUP`-Key anlegt. Folge: Der erste Thread, der ein Rust-Thread-Local benutzt hat, endet nie, und
-   `tls_sem` bleibt gehalten, sodass weitere Threads beim nächsten `pthread_key_create` hängen (so blieb die
-   erste Prüfung im Fenster stehen: Der Lade-Thread hing beim Ende). **Umgangen** in `src/ares_tls.c`: ein Vorrat von 24 Keys,
-   beim Start im Hauptthread angelegt, mit Trampolin-Destruktoren; `pthread_key_create/_delete` sind per
-   `--wrap` darauf umgeleitet und nehmen `tls_sem` nie. **Richtige Korrektur** (betrifft jedes Rust-Programm mit
-   Threads auf QRX OS One 64): in `StarterFunc` den Destruktor unter `tls_sem` lesen, die Sperre vor dem Aufruf
-   freigeben; noch nicht im AROS-Patch, weil AROS 64 dafür neu gebaut und geprüft werden muss.
+1. **Deadlock beim Thread-Ende in AROS' pthread, in AROS behoben** (`compiler/pthread/pthread_create.c`,
+   `StarterFunc`): AROS rief die TLS-Destruktoren auf, während es `tls_sem` geteilt hielt. Ein Destruktor, der
+   einen Key anlegt (`pthread_key_create` will `tls_sem` exklusiv), wartete auf sich selbst. Rusts std tut genau
+   das auf Zielen ohne natives TLS: `thread_local::os::destroy_value` ruft `guard::enable()`, das beim ersten Mal
+   seinen `CLEANUP`-Key anlegt. Der erste Thread, der ein Rust-Thread-Local benutzt hatte, endete nie, und weil
+   `tls_sem` gehalten blieb, hingen danach alle Threads beim nächsten `pthread_key_create`. Betraf jedes
+   Rust-Programm mit Threads auf QRX OS One 64. **Korrektur** im AROS-Patch
+   (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64.patch`): die Sperre nur zum Lesen von Destruktor und Wert,
+   der Aufruf ohne sie. `libpthread.a` ist statisch: `tools/armithlon/aros-qrx/build-pthread.sh` baut nur sie
+   neu und setzt sie in ein vorhandenes AROS 64 ein; `build-deps.sh` tut das, wenn das SDK die Korrektur noch
+   nicht hat (Marke `lib/libpthread.qrx`). ARES AV braucht dafür keine eigene Umgehung mehr (vorher ein Vorrat
+   an Keys mit `--wrap`). Geprüft: ARES AV ohne Umgehung, drei Prüfungen mit Scanner-Threads nacheinander in
+   einem Systemstart, jeder Thread endet.
 2. **`readdir` liefert `d_ino` 0**: libclamav übersprang solche Einträge (keine Datenbank gefunden, Archive
    nicht entpackt). Makro `CLI_DENT_INO` in `others.h`.
 3. `stat64`/`O_LARGEFILE`: auf LP64 unnötig, abgeschaltet; `net/if.h` zieht unter AROS `exec/types.h` (Namens-
