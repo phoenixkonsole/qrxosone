@@ -70,6 +70,7 @@ typedef struct {
   struct Window *win;          /* NULL while hidden */
   gint x, y, width, height;    /* inner area, screen relative */
   gboolean is_temp;
+  gboolean borderless;          /* no Intuition frame: temporary windows, splash, undecorated */
   gboolean visible;
   gboolean modal;
   gint32 transient_for;
@@ -348,7 +349,7 @@ outer_borders (GdkArosServer *s, ArosWin *w, int *l, int *t, int *r, int *b)
     {
       *l = w->win->BorderLeft; *t = w->win->BorderTop; *r = w->win->BorderRight; *b = w->win->BorderBottom;
     }
-  else if (w->is_temp)
+  else if (w->is_temp || w->borderless)
     *l = *t = *r = *b = 0;
   else
     {
@@ -420,12 +421,12 @@ open_window (GdkArosServer *s, ArosWin *w)
   struct Window *win;
 
   outer_borders (s, w, &l, &t, &r, &b);
-  if (w->is_temp)
+  if (w->is_temp || w->borderless)
     win = OpenWindowTags (NULL,
                           WA_PubScreen, (IPTR) s->screen,
                           WA_Left, w->x, WA_Top, w->y,
                           WA_Width, w->width, WA_Height, w->height,
-                          WA_Borderless, TRUE, WA_Activate, FALSE,
+                          WA_Borderless, TRUE, WA_Activate, !w->is_temp,
                           WA_RMBTrap, TRUE, WA_ReportMouse, TRUE,
                           WA_SimpleRefresh, TRUE, WA_NoCareRefresh, FALSE,
                           WA_AutoAdjust, TRUE,
@@ -568,6 +569,23 @@ _gdk_aros_server_window_set_title (GdkArosServer *server, gint id, const char *t
     SetWindowTitles (w->win, (CONST_STRPTR) t, (CONST_STRPTR) ~0);
   g_free (w->title);
   w->title = t;     /* Intuition keeps the pointer */
+}
+
+/* frame or not: GTK says it before showing the window (decorations, type hint); for a window that
+ * is already open the frame changes by opening it again */
+void
+_gdk_aros_server_window_set_borderless (GdkArosServer *server, gint id, gboolean borderless)
+{
+  ArosWin *w = win_of (server, id);
+  if (!w || w->is_temp || w->borderless == borderless)
+    return;
+  w->borderless = borderless;
+  if (w->win)
+    {
+      close_window_safely (w->win);
+      w->win = NULL;
+      open_window (server, w);
+    }
 }
 
 void

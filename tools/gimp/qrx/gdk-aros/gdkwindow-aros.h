@@ -69,7 +69,10 @@ struct _GdkWindowImplAros
 
   gint8 toplevel_window_type;
   gboolean dirty;
-  cairo_region_t *dirty_region;  /* QRX OS One 64: painted since the last update; NULL with dirty: all */
+  cairo_region_t *dirty_region;
+  GdkWindowTypeHint type_hint;   /* QRX OS One 64: for the frame */
+  GdkWMDecoration decorations;
+  gboolean decorations_set;  /* QRX OS One 64: painted since the last update; NULL with dirty: all */
   gboolean last_synced;
 
   GdkGeometry geometry_hints;

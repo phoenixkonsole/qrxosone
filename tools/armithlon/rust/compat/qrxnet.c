@@ -624,9 +624,11 @@ int fcntl(int fd, int cmd, ...)
             return 0;
         }
         if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW) return file_lock(fd, cmd, (struct flock *)arg);
-        if (cmd == F_DUPFD) {
+        if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+            /* close-on-exec means nothing on AROS (no exec): F_DUPFD_CLOEXEC is F_DUPFD, which
+             * AROS's fcntl knows (fontconfig's temporary files use it) */
             qrx_fd_lock();
-            int r = __fcntl_CrtBase_wrapper(fd, cmd, arg), e = errno;
+            int r = __fcntl_CrtBase_wrapper(fd, F_DUPFD, arg), e = errno;
             qrx_fd_unlock();
             errno = e;
             return r;
