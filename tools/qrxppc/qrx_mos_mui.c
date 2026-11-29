@@ -69,6 +69,7 @@ static int __attribute__((unused)) attr_kind(uint32_t id)
 #define G(p) ((p) ? (void *)(m->mem + (p)) : NULL)
 
 struct Library *MUIMasterBase;
+extern struct IntuitionBase *IntuitionBase;   /* qrx_mos_gui.c, opened on demand */
 
 typedef struct {
     uint32_t guest;   /* proxy (guest object pointer) */
@@ -127,11 +128,15 @@ static int libs(qrx_mos_t *m)
     static int tried;
     if (!tried) {
         tried = 1;
+        /* SetAttrsA, GetAttr, NewObjectA... go through IntuitionBase: a MUI
+         * program may never touch the window layer that opens it */
+        if (!IntuitionBase)
+            IntuitionBase = (struct IntuitionBase *)OpenLibrary((CONST_STRPTR)"intuition.library", 39);
         MUIMasterBase = OpenLibrary((CONST_STRPTR)"muimaster.library", 19);
         if (!MUIMasterBase)
             qrx_mos_log(m, "muimaster.library (Zune) is not installed: no MUI");
     }
-    return MUIMasterBase != NULL;
+    return MUIMasterBase != NULL && IntuitionBase != NULL;
 }
 
 static void *keep(qrx_mos_t *m, size_t size)
@@ -297,6 +302,13 @@ static IPTR str_array(qrx_mos_t *m, uint32_t g)
     return (IPTR)a;
 }
 
+/* a 32-bit guest number for a 64-bit slot: small negative numbers keep
+ * their sign, everything else (IDs, masks, flags) is zero-extended */
+static IPTR num(uint32_t v)
+{
+    return v >= 0xFFFF0000u ? (IPTR)(SIPTR)(int32_t)v : (IPTR)v;
+}
+
 static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 {
     Object *o;
@@ -315,13 +327,13 @@ static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
     case MT_HOOK:
         return (IPTR)host_hook(m, v, 0);
     case MT_MIXED:
-        return (v >= 0x100000u && v < m->mem_size) ? (IPTR)G(v) : (IPTR)(SIPTR)(int32_t)v;
+        return (v >= 0x100000u && v < m->mem_size) ? (IPTR)G(v) : num(v);
     default: /* not a MUI attribute we know: guess */
         if ((o = host_obj(m, v)) != NULL)
             return (IPTR)o;
         if (looks_like_string(m, v))
             return (IPTR)G(v);
-        return (IPTR)v;
+        return num(v);
     }
 }
 
@@ -447,7 +459,7 @@ static uint32_t do_method(qrx_mos_t *m, Object *o, uint32_t msg)
             else if (looks_like_string(m, v))
                 h = (IPTR)G(v);
             else
-                h = (IPTR)(SIPTR)(int32_t)v;
+                h = num(v);
             a[5 + i] = h;
         }
         break;
@@ -518,7 +530,7 @@ static uint32_t do_method(qrx_mos_t *m, Object *o, uint32_t msg)
         for (i = 1; i < 9; i++) {
             uint32_t v = RD32(msg + i * 4);
             Object *h = host_obj(m, v);
-            a[i] = h ? (IPTR)h : (looks_like_string(m, v) ? (IPTR)G(v) : (IPTR)(SIPTR)(int32_t)v);
+            a[i] = h ? (IPTR)h : (looks_like_string(m, v) ? (IPTR)G(v) : num(v));
         }
         if (m->trace)
             qrx_mos_log(m, "MUI method 0x%08x passed with generic arguments", id);
@@ -529,7 +541,7 @@ static uint32_t do_method(qrx_mos_t *m, Object *o, uint32_t msg)
 
 uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint32_t msg)
 {
-    Object *o = host_obj(m, obj);
+    Object *o = libs(m) ? host_obj(m, obj) : NULL;
     (void)cls;
     if (!o) {
         qrx_mos_log(m, "DoMethod on 0x%08x: not a QRXMorphOS object", obj);
@@ -595,6 +607,8 @@ static uint32_t new_object(qrx_mos_t *m, Object *o, int is_app)
     if (!o)
         return 0;
     g = proxy(m, o);
+    if (m->trace)
+        qrx_mos_log(m, "MUI object %p -> proxy 0x%08x", (void *)o, g);
     if (is_app) {
         mui_t *s = state(m);
         uint32_t i, k;
@@ -728,7 +742,7 @@ static uint32_t mm_makeobject(qrx_mos_t *m)
 /* intuition's BOOPSI entry points for proxies */
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
 {
-    Object *o = host_obj(m, QRX_A(0));
+    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     struct TagItem *t;
     IPTR r;
     if (!o)
@@ -741,11 +755,15 @@ uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
 
 uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 {
-    Object *o = host_obj(m, QRX_A(0));
+    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     IPTR v = 0, r;
     if (!o)
         return 0;
+    if (m->trace)
+        qrx_mos_log(m, "GetAttr(0x%08x) on host object %p", QRX_D(0), (void *)o);
     r = GetAttr(QRX_D(0), o, &v);
+    if (m->trace)
+        qrx_mos_log(m, "  host value %p", (void *)v);
     if (QRX_A(1))
         WR32(QRX_A(1), value_to_guest(m, QRX_D(0), v));
     return (uint32_t)r;
@@ -753,7 +771,7 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 
 uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m)
 {
-    Object *o = host_obj(m, QRX_A(0));
+    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     if (!o)
         return 0;
     DisposeObject(o);
@@ -766,6 +784,8 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
     char cls[96];
     struct TagItem *t;
     Object *o;
+    if (!libs(m))
+        return 0;
     if (QRX_A(0)) {
         qrx_mos_log(m, "NewObjectA with a private class: not supported yet");
         return 0;

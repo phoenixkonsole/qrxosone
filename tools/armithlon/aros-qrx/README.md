@@ -12,7 +12,12 @@ savannah, GitHub's archives), `fetch-sources.sh WORK` puts the archives into `WO
 first, from the Ubuntu archive and git tags. The Linux build needs flex, netpbm, gperf and Python's mako.
 
 ```sh
-cd deadwood-AROS-5b5fd4c && git apply .../aros-5b5fd4c-qrx-m68k64.patch && autoconf && cd ..
+cd deadwood-AROS-5b5fd4c && git apply .../aros-5b5fd4c-qrx-m68k64.patch && \
+    git apply .../aros-5b5fd4c-qrx-m68k64-stacked.patch && autoconf && cd ..
+# The second patch places the scalar STACKED fields of method messages at the end of their
+# 8-byte slot (aros/cpu.h of m68k64): DoMethod() builds messages as IPTR arrays, and on this
+# big-endian 64-bit CPU a 32-bit MethodID at the start of the slot read 0. Without it Zune
+# (MUI), GadTools gadgets and every other DoMethod() user fail.
 mkdir build-qrx && cd build-qrx
 # tc/bin holds clang and clang++ wrappers that add --target=m68k64-unknown-aros, and links to the LLVM tools;
 # tc/lib/generic holds libclang_rt.builtins-m68k64.a from ../ec64-llvm/build-builtins.sh
