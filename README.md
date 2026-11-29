@@ -68,3 +68,7 @@ Link with `<dir>/linux-x86_64/tools` in `PATH` (collect-aros); collect-aros stil
 Update (2026-11-29, later): `aros64-5b5fd4c-qrx-m68k64` again, from `claude/qrx-22.5.11` d19fda1: timer.device to the
 millisecond (core 0 ticks every 1 ms, time from the board's microsecond clock; before, every wait took at least
 20 ms) and `aros/posixc/unistd.h` honouring the feature macros under a strict `-std`. `boot/run-tests.sh` passes.
+Update (2026-11-29, afternoon): `aros64-5b5fd4c-qrx-m68k64` from `claude/qrx-22.5.11` 4264b0e: the kernel also saves
+D8-D15 and A9-A15 with each task (SpiderMonkey's JIT uses them; `tools/armithlon/aros-qrx/tests/ec64-regs.c` loses
+none of 900 rounds). `boot/run-tests.sh` passes; the 8-core selftest, which failed once in a run on a 4-core host,
+passed 5 of 5 times again (as with the kernel before; it is known to be flaky under host load).
