@@ -1,0 +1,3 @@
+# lz4 1.10.0 (VTK's IOCore), static library only
+CMAKE_SRC="$S/build/cmake" cmake_build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
+  -DLZ4_BUILD_CLI=OFF -DLZ4_BUILD_LEGACY_LZ4C=OFF

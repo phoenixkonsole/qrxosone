@@ -1,0 +1,22 @@
+Description: Relax HDF5 version compatibility check
+ The HDF5 compatibility check incorrectly rejects HDF5 library versions
+ whose minor version is newer than the minimum reference version, even
+ when the complete HDF5 version is at or above the required version.
+ Compare the complete HDF5 version number instead of checking the minor
+ version separately.
+Author: Tobias Frost <tobi@debian.org>
+Last-Update: 2026-08-23
+---
+This patch header follows DEP-3: http://dep.debian.net/deps/dep3/
+--- a/src/ci/MEDfileCompatibility.c
++++ b/src/ci/MEDfileCompatibility.c
+@@ -70,7 +70,7 @@
+   _hversionMMR=10000*_hmajeur+100*_hmineur+_hrelease;
+   /* ISCRUTE(_hversionMMR); */
+   /* ISCRUTE(HDF_VERSION_NUM_REF); */
+-  if ( (_hversionMMR >= HDF_VERSION_NUM_REF) && (_hmineur >= HDF_VERSION_MINOR_REF) ) *hdfok = MED_TRUE;
++  if ( _hversionMMR >= HDF_VERSION_NUM_REF ) *hdfok = MED_TRUE;
+ 
+   /* TODO : Vérifier si la version mineure HDF du fichier est supérieure
+      à la version mineure de la bibliothèque HDF utilisée :
+

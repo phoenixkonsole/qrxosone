@@ -1,7 +1,8 @@
 # FreeCAD 1.1.3 with its GUI for QRX OS One 64. Static throughout: the libraries and modules become
 # relocatable objects (the wrapper's -shared), Python modules are built in (qrx/staticpy), the Qt
 # platform plugin "aros" is linked in by Qt's CMake. PySide6 (pkgs/pyside6.sh) is linked in too, for
-# the workbenches written in Python (Draft, BIM, CAM, the Python half of Measure).
+# the workbenches written in Python (Draft, BIM, CAM, FEM, the Python half of Measure). FEM meshes
+# with Netgen inside the program (SMESH, VTK) and solves with Z88 (pkgs/z88.sh, started via _qrxproc).
 cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG \
   "-DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG -isystem $FC_STAGE/include/E57Format -isystem $FC_STAGE/include/nlohmann" \
   -DCMAKE_PREFIX_PATH="$FC_STAGE;$FC_STAGE/lib/cmake" -DQT_HOST_PATH="$FC_HOST/qt6" -DQt6_DIR="$FC_STAGE/lib/cmake/Qt6" \
@@ -23,7 +24,7 @@ cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG \
   -DBUILD_PART=ON -DBUILD_PART_DESIGN=ON -DBUILD_SKETCHER=ON -DBUILD_MESH=ON -DBUILD_POINTS=ON \
   -DBUILD_SPREADSHEET=ON -DBUILD_MEASURE=ON -DBUILD_MATERIAL=ON -DBUILD_IMPORT=ON -DBUILD_SURFACE=ON \
   -DBUILD_TECHDRAW=ON -DBUILD_START=ON -DBUILD_SHOW=OFF -DBUILD_TEST=OFF \
-  -DBUILD_FEM=OFF -DBUILD_MESH_PART=ON -DBUILD_FLAT_MESH=OFF -DBUILD_SMESH=OFF -DBUILD_CAM=ON -DBUILD_ASSEMBLY=OFF \
+  -DBUILD_FEM=ON -DBUILD_FEM_NETGEN=ON -DBUILD_FEM_VTK_PYTHON=OFF -DBUILD_MESH_PART=ON -DBUILD_FLAT_MESH=OFF -DFREECAD_USE_EXTERNAL_SMESH=OFF -DVTK_DIR="$FC_STAGE/lib/cmake/vtk-9.6" -DNetgen_DIR="$FC_STAGE/lib/cmake/netgen" -DHDF5_DIR="$FC_STAGE/cmake" -DMEDFILE_INCLUDE_DIRS="$FC_STAGE/include" -DCMAKE_PROJECT_INCLUDE="$FC_TOOLS/qrx/cmake/find-zlib.cmake" -DBUILD_CAM=ON -DBUILD_ASSEMBLY=OFF \
   -DBUILD_BIM=ON -DBUILD_DRAFT=ON -DBUILD_OPENSCAD=OFF -DBUILD_PLOT=OFF -DBUILD_ADDONMGR=OFF -DBUILD_HELP=OFF \
   -DBUILD_IDF=OFF -DBUILD_INSPECTION=OFF -DBUILD_REVERSEENGINEERING=OFF -DBUILD_ROBOT=OFF -DBUILD_TUX=OFF \
   -DBUILD_WEB=OFF -DBUILD_CLOUD=OFF -DBUILD_VR=OFF -DBUILD_JTREADER=OFF -DBUILD_SANDBOX=OFF -DBUILD_TEMPLATE=OFF
