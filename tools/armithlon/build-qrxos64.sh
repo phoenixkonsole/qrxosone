@@ -5,8 +5,9 @@
 # The AROS build bin dir holds native-m68k64 (see tools/armithlon/aros-qrx/README.md).
 # QRX_CC64, if set, is the m68k64 clang (cc64): the App Store is built with it.
 # QRX_AURA, if set, is the output of tools/llama/build.sh: Aura goes into SYS:Aura.
+# QRX_ARES, if set, is the output of tools/aresav/build-ares.sh: ARES AV goes into SYS:ARES.
 # QRX64_EXTRA_C, if set, is a directory of more m68k64 programs for C: (QRXDesktop, QRXHostSocket,
-# EC64Input, EC64GLDemo, and the Mac tools from tools/qrxppc/build64.sh).
+# EC64Input, EC64GLDemo, and the Mac and MorphOS tools from tools/qrxppc/build64.sh).
 # Result in the bundle:
 #   ARMithlon.app/Contents/MacOS/qrx64-engine   the EC64 machine (qrx_ec64_run)
 #   ARMithlon.app/Contents/MacOS/launch64       starts it in a Mac window
@@ -74,6 +75,14 @@ if [ -n "${QRX_AURA:-}" ] && [ -x "$QRX_AURA/Aura" ]; then
     mkdir -p "$T/Aura/Models"
     cp "$QRX_AURA/Aura" "$QRX_AURA/aura-llm" "$QRX_AURA/models.tsv" "$QRX_AURA/knowledge.tsv" "$T/Aura/"
 fi
+# ARES AV, the antivirus with the ClamAV engine (tools/aresav): QRX_ARES is its output folder ($ARES_OUT:
+# ARESAV, Certs, Signatures, Quarantine). Signatures come later through the host (ARESAV UPDATE) or by hand.
+if [ -n "${QRX_ARES:-}" ] && [ -x "$QRX_ARES/ARESAV" ]; then
+    mkdir -p "$T/ARES"
+    cp -R "$QRX_ARES/." "$T/ARES/"
+    # the old name C:ARESAntivirus (QRX Web's download check, QRX:C/ARESAntivirus) hands on to ARES AV
+    [ -f "$T/ARES/C/ARESAntivirus" ] && mv "$T/ARES/C/ARESAntivirus" "$T/C/" && rmdir "$T/ARES/C" 2>/dev/null
+fi
 # The App Store (m68k64 build: shows only apps for QRX OS One 64), with QRX_CC64 = the m68k64 clang (cc64)
 if [ -n "${QRX_CC64:-}" ]; then
     "$QRX_CC64" -O2 -w "$REPO/tools/armithlon/appstore/QRXAppStore.c" -o "$T/C/QRXAppStore"
@@ -108,6 +117,7 @@ If EXISTS C:QRXHostSocket
 EndIf
 Echo "Windows programs: qrx-win32 PROGRAM.EXE (sound through the board)"
 Echo "Mac Classic: QRX68KRun, PowerPC: QRXAppRun, Mach-O: QRXMach"
+Echo "MorphOS programs: QRXMorphOS PROGRAM [arguments]"
 Echo "OpenGL: EC64GLDemo   Power off: Shutdown"
 EOF
 if [ $GUI = 1 ]; then cat >> "$T/S/Startup-Sequence" <<'EOF'
@@ -120,6 +130,11 @@ If EXISTS C:OpenWB
 EndIf
 If EXISTS C:QRXDesktop
   Run >NIL: C:QRXDesktop
+EndIf
+; ARES AV keeps its engine loaded from boot when "Keep ready from boot" is on (SYS:ARES/Autostart):
+; scans from the window, the shell and QRX Web's download check then start at once
+If EXISTS SYS:ARES/Autostart
+  Run >NIL: SYS:ARES/ARESAV DAEMON
 EndIf
 EOF
 fi

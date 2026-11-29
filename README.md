@@ -54,16 +54,32 @@ KittyPlay, the media player of QRX OS One 64: VLC media player 3.0.24 (with FFmp
 player window, video and board sound output, FPU build and an App Store package; upstream archives in `upstream/vlc`,
 patches, the QRX modules and the KittyPlay branding separately in [tools/vlc](tools/vlc/README.md).
 
+PawCast, the streaming and recording studio of QRX OS One 64: OBS Studio 32.2.2 with its Qt GUI (scenes, sources,
+preview on the host's GPU through the GL 3.3 door, recording, RTMP/RTMPS streaming, screen capture of the Workbench
+screen, x264 on all cores) and an App Store package; upstream archives in `upstream/obs-studio`, patches, the AROS
+parts and the PawCast branding (own name, as OBS's trademark policy asks) separately in [tools/obs](tools/obs/README.md).
+
 Code - OSS 1.148.0 (the open-source base of VS Code) for QRX OS One 64: the web workbench in ThunderCat,
 with the native `qrxcode-server` for files, search on all cores and AROS shells, syntax highlighting
 without WebAssembly, and an App Store package; upstream source in `upstream/code-oss`, patches and the
 QRX code separately in [tools/code-oss](tools/code-oss/README.md).
+
+**PawHub**, the git client of QRX OS One 64: GitHub Desktop 3.7.1's interface in ThunderCat, with git itself
+running natively in `pawhub-server` (libgit2 1.9.7, mbedTLS 3.6.8; the git command lines Desktop issues,
+byte-identical to git, tested against git and in the EC64 guest), token sign-in to GitHub and an App Store
+package; upstream archives in `upstream/pawhub`, patches and the QRX code separately in
+[tools/pawhub](tools/pawhub/README.md).
 
 llama.cpp (b12843) for QRX OS One 64 and **Aura**, the AI assistant on its desktop: a chat window that answers
 with a small language model running locally, the AI Assistant Settings (model, downloads of small chat models with
 a free-space check, answers, performance, personality), big endian GGUF loading, FPU math and ggml's matrix
 products on the host (board service 14); unchanged source in `upstream/llama.cpp`, patches and Aura separately
 in [tools/llama](tools/llama/README.md).
+
+**ARES AV**, the antivirus of QRX OS One 64: the ClamAV 1.5.4 engine (libclamav, C and Rust, with OpenSSL 3.5.5)
+with a light window of its own (start menu "ARES AV"), shell commands, quarantine, signature updates through the
+host and an App Store package; scanner threads on all cores, MD5/SHA hashing on the host (board service 15);
+unchanged sources in `upstream/clamav`, patches and the ARES code separately in [tools/aresav](tools/aresav/README.md).
 
 QRXPPC PPC32 integer/FPU reference interpreter, Tier-1 PPC→68k-JIT with
 lazy CR0, CR0…CR7 compare forms, block chaining for direct, conditional and
@@ -72,6 +88,14 @@ deterministic differential fuzzing
 (valid and fault paths, full 32-bit and boundary addresses), guest tests and a
 byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 [specification](docs/QRXPPC_SPEC.md), [build](tools/qrxppc/build.sh).
+
+**QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
+the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,
+intuition, locale and timer.device are implemented by the host (no MorphOS files needed). Each MorphOS
+program is an ordinary AROS process, so several run at once over the EC64's cores. Checked on the host and
+in the EC64 guest (2 and 4 cores): API suite, ReadArgs, a CPU differential test against native code, and
+Wayfarer's real loader stub (its payload is an encrypted container that only MorphOS' objdata.library opens):
+[docs/QRXMORPHOS.md](docs/QRXMORPHOS.md), [tests](tools/qrxppc/test_mos.sh).
 
 IPFS client with a complete guest-side CLI (`QRXIPFSPub`: add, ls, get,
 pin/unpin, version, repo), native local 68K node (`QRXIPFSD`), native

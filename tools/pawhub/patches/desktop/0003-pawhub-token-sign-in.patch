@@ -1,0 +1,13 @@
+diff -ruN a/app/src/lib/oauth-token.ts b/app/src/lib/oauth-token.ts
+--- a/app/src/lib/oauth-token.ts	2026-11-26 15:28:50.000000000 +0000
++++ b/app/src/lib/oauth-token.ts	2026-11-29 14:08:33.284616988 +0000
+@@ -125,6 +125,9 @@
+   htmlEndpoint: string,
+   code: string
+ ): Promise<IOAuthToken> {
++  if (__PAWHUB__ && code.startsWith('pawhub-token:')) {
++    return { accessToken: code.substring('pawhub-token:'.length) }
++  }
+   return requestOAuthToken(htmlEndpoint, { code }, false)
+ }
+ 

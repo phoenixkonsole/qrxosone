@@ -1,0 +1,83 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/build/cmake/init.cmake b/build/cmake/init.cmake
+--- a/build/cmake/init.cmake	2026-10-09 15:46:59.000000000 +0000
++++ b/build/cmake/init.cmake	2026-11-29 14:43:28.769348274 +0000
+@@ -437,7 +437,9 @@
+     endif()
+ 
+     # WXQT checks
+-    if(WXQT)
++    # QRX OS One 64 (AROS): the backend-independent wxWebView library, so programs written for it
++    # build; with no backend wxWebView::New() returns nullptr
++    if(WXQT AND NOT CMAKE_SYSTEM_NAME STREQUAL "AROS")
+         wx_option_force_value(wxUSE_WEBVIEW OFF)
+         wx_option_force_value(wxUSE_METAFILE OFF)
+         if(WIN32)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/include/wx/chkconf.h b/include/wx/chkconf.h
+--- a/include/wx/chkconf.h	2026-10-09 15:46:59.000000000 +0000
++++ b/include/wx/chkconf.h	2026-11-29 14:47:18.586950613 +0000
+@@ -2266,7 +2266,8 @@
+ #   endif
+ #endif /* wxUSE_TREELISTCTRL */
+ 
+-#if wxUSE_WEBVIEW && !(wxUSE_WEBVIEW_WEBKIT || wxUSE_WEBVIEW_WEBKIT2 || \
++/* QRX OS One 64 (AROS, wxQt): wxWebView without a backend, wxWebView::New() returns nullptr */
++#if wxUSE_WEBVIEW && !defined(__AROS__) && !(wxUSE_WEBVIEW_WEBKIT || wxUSE_WEBVIEW_WEBKIT2 || \
+                        wxUSE_WEBVIEW_IE || wxUSE_WEBVIEW_EDGE || \
+                        wxUSE_WEBVIEW_CHROMIUM)
+ #   ifdef wxABORT_ON_CONFIG_ERROR
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/include/wx/qt/webviewhistoryitem.h b/include/wx/qt/webviewhistoryitem.h
+--- a/include/wx/qt/webviewhistoryitem.h	1970-01-01 00:00:00.000000000 +0000
++++ b/include/wx/qt/webviewhistoryitem.h	2026-11-29 14:47:18.587432538 +0000
+@@ -0,0 +1,28 @@
++/////////////////////////////////////////////////////////////////////////////
++// Name:        include/wx/qt/webviewhistoryitem.h
++// Purpose:     wxWebViewHistoryItem for wxQt without a web view backend (QRX OS One 64)
++// Licence:     wxWindows licence
++/////////////////////////////////////////////////////////////////////////////
++
++#ifndef _WX_QT_WEBVIEWHISTORYITEM_H_
++#define _WX_QT_WEBVIEWHISTORYITEM_H_
++
++#include "wx/defs.h"
++
++#if wxUSE_WEBVIEW
++
++class WXDLLIMPEXP_WEBVIEW wxWebViewHistoryItem
++{
++public:
++    wxWebViewHistoryItem(const wxString& url, const wxString& title) :
++                     m_url(url), m_title(title) {}
++    wxString GetUrl() { return m_url; }
++    wxString GetTitle() { return m_title; }
++
++private:
++    wxString m_url, m_title;
++};
++
++#endif // wxUSE_WEBVIEW
++
++#endif // _WX_QT_WEBVIEWHISTORYITEM_H_
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/include/wx/webview.h b/include/wx/webview.h
+--- a/include/wx/webview.h	2026-10-09 15:46:59.000000000 +0000
++++ b/include/wx/webview.h	2026-11-29 14:47:18.587297571 +0000
+@@ -26,6 +26,8 @@
+     #include "wx/gtk/webviewhistoryitem_webkit.h"
+ #elif defined(__WXMSW__)
+     #include "wx/msw/webviewhistoryitem_ie.h"
++#elif defined(__WXQT__) && defined(__AROS__)
++    #include "wx/qt/webviewhistoryitem.h"
+ #else
+     #error "wxWebView not implemented on this platform."
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/common/wxcrt.cpp b/src/common/wxcrt.cpp
+--- a/src/common/wxcrt.cpp	2026-10-09 15:46:59.000000000 +0000
++++ b/src/common/wxcrt.cpp	2026-11-29 14:28:38.578166436 +0000
+@@ -233,6 +233,8 @@
+ #endif // wxNEED_WPRINTF
+ 
+ #ifdef wxNEED_VSWSCANF
++// AROS declares vswscanf() in <wchar.h> without having it: our own under another name
++#define vswscanf wx_vswscanf
+ static int vswscanf(const wchar_t *ws, const wchar_t *format, va_list argptr)
+ {
+     // The best we can do without proper Unicode support in glibc is to

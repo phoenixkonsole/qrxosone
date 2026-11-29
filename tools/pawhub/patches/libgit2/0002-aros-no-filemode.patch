@@ -1,0 +1,21 @@
+--- a/src/libgit2/config_cache.c
++++ b/src/libgit2/config_cache.c
+@@ -90,6 +90,18 @@
+ 
+ int git_config__configmap_lookup(int *out, git_config *config, git_configmap_item item)
+ {
++#ifdef __AROS__
++	/*
++	 * QRX OS One (AROS): the protection bits of a file are not Unix modes, every file
++	 * reads as executable. As git does on such file systems (core.filemode = false), the
++	 * executable bit of the work tree is not taken as a change; the index keeps its modes.
++	 */
++	if (item == GIT_CONFIGMAP_FILEMODE) {
++		*out = 0;
++		return 0;
++	}
++#endif
++
+ 	int error = 0;
+ 	struct map_data *data = &_configmaps[(int)item];
+ 	git_config_entry *entry;

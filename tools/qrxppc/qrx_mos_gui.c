@@ -1,0 +1,1836 @@
+/*
+ * QRXMorphOS: intuition, graphics and cybergraphics on real AROS windows.
+ *
+ * In QRX OS One a MorphOS window is a real window on the Workbench screen,
+ * next to the native ones.  The guest sees its own 32-bit structures
+ * (struct Window, RastPort, Screen, TextFont, DrawInfo, IntuiMessage) in
+ * guest memory; a registry maps each of them to the AROS object behind it.
+ * Strings, pixel arrays and WORD arrays are passed to AROS in place: guest
+ * memory is ordinary host memory, and the 68100EC64 is big endian like the
+ * PowerPC.
+ *
+ * IDCMP: AROS messages are replied at once and copied into guest
+ * IntuiMessages on the window's guest UserPort, which signals the guest
+ * task.  When every guest task waits, the host task waits for its windows
+ * (and CTRL-C) instead of reporting a dead lock.
+ *
+ * On other hosts (Linux, macOS) there is no display: windows fail cleanly
+ * and requesters are written to the console.
+ */
+#include "qrx_mos.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define RD32(a) qrx_mos_rd32(m, (a))
+#define WR32(a, v) qrx_mos_wr32(m, (a), (v))
+#define RD16(a) qrx_mos_rd16(m, (a))
+#define WR16(a, v) qrx_mos_wr16(m, (a), (uint16_t)(v))
+#define WR8(a, v) qrx_mos_wr8(m, (a), (uint8_t)(v))
+#define MEMF_CLEAR (1u << 16)
+
+#ifdef __AROS__
+#define QRX_MOS_HAVE_GUI 1
+#include <proto/exec.h>
+#include <dos/dos.h>
+#include <proto/intuition.h>
+#include <proto/graphics.h>
+#include <proto/cybergraphics.h>
+#include <proto/gadtools.h>
+#include <libraries/gadtools.h>
+#include <intuition/intuition.h>
+#include <intuition/screens.h>
+#include <graphics/rpattr.h>
+#include <graphics/text.h>
+#include <cybergraphx/cybergraphics.h>
+#else
+#define QRX_MOS_HAVE_GUI 0
+#endif
+
+static uint32_t any_nop(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+static uint32_t any_fail(qrx_mos_t *m)
+{
+    if (m->trace)
+        qrx_mos_log(m, "not available in QRXMorphOS");
+    return 0;
+}
+
+/* ------------------------------------------------------------- registry */
+
+enum { K_WIN = 1, K_SCR, K_FONT, K_CM, K_BM, K_DRI, K_MENU, K_ITEM, K_VI };
+
+typedef struct {
+    int kind;
+    uint32_t guest;
+    void *host;
+    uint32_t a, b, c;   /* WIN: rp, port, screen;  SCR: rp, cm, locks */
+} gobj_t;
+
+#define MAX_OBJ 512
+
+typedef struct {
+    gobj_t obj[MAX_OBJ];
+    uint32_t reply_port;   /* where replied guest IntuiMessages go */
+    uint32_t windows;
+    int warned_rp;
+} gui_t;
+
+#if QRX_MOS_HAVE_GUI
+static gui_t *gui(qrx_mos_t *m)
+{
+    if (!m->gui) {
+        gui_t *g = (gui_t *)calloc(1, sizeof(gui_t));
+        if (!g)
+            return NULL;
+        m->gui = g;
+        g->reply_port = qrx_mos_perm(m, 34, 4);
+        WR8(g->reply_port + 8, 4);
+        WR8(g->reply_port + 14, 2);  /* PA_IGNORE */
+        WR32(g->reply_port + 20, g->reply_port + 24);
+        WR32(g->reply_port + 28, g->reply_port + 20);
+    }
+    return (gui_t *)m->gui;
+}
+
+static gobj_t *find_guest(qrx_mos_t *m, int kind, uint32_t guest)
+{
+    gui_t *g = gui(m);
+    uint32_t i;
+    if (!g || !guest)
+        return NULL;
+    for (i = 0; i < MAX_OBJ; i++)
+        if (g->obj[i].kind == kind && g->obj[i].guest == guest)
+            return &g->obj[i];
+    return NULL;
+}
+
+static gobj_t *find_host(qrx_mos_t *m, int kind, void *host)
+{
+    gui_t *g = gui(m);
+    uint32_t i;
+    if (!g || !host)
+        return NULL;
+    for (i = 0; i < MAX_OBJ; i++)
+        if (g->obj[i].kind == kind && g->obj[i].host == host)
+            return &g->obj[i];
+    return NULL;
+}
+
+static gobj_t *add_obj(qrx_mos_t *m, int kind, uint32_t guest, void *host)
+{
+    gui_t *g = gui(m);
+    uint32_t i;
+    if (!g)
+        return NULL;
+    for (i = 0; i < MAX_OBJ; i++) {
+        if (!g->obj[i].kind) {
+            memset(&g->obj[i], 0, sizeof(g->obj[i]));
+            g->obj[i].kind = kind;
+            g->obj[i].guest = guest;
+            g->obj[i].host = host;
+            return &g->obj[i];
+        }
+    }
+    return NULL;
+}
+
+static void guest_add_tail(qrx_mos_t *m, uint32_t list, uint32_t node)
+{
+    uint32_t pred = RD32(list + 8);
+    WR32(node, list + 4);
+    WR32(node + 4, pred);
+    WR32(pred, node);
+    WR32(list + 8, node);
+}
+
+static uint32_t guest_rem_head(qrx_mos_t *m, uint32_t list)
+{
+    uint32_t head = RD32(list), succ;
+    if (!head || !(succ = RD32(head)))
+        return 0;
+    WR32(list, succ);
+    WR32(succ + 4, list);
+    return head;
+}
+
+/* A guest message port for a window: signal from the guest task. */
+static uint32_t new_guest_port(qrx_mos_t *m)
+{
+    uint32_t port = qrx_mos_alloc(m, 34, MEMF_CLEAR), i;
+    int sig = -1;
+    if (!port)
+        return 0;
+    for (i = 31; i >= 16; i--) {
+        if (!(m->sig_alloc & (1u << i))) {
+            sig = (int)i;
+            break;
+        }
+    }
+    if (sig < 0) {
+        qrx_mos_dealloc(m, port);
+        return 0;
+    }
+    m->sig_alloc |= 1u << sig;
+    WR32(m->process + 18, m->sig_alloc);
+    WR8(port + 8, 4);
+    WR8(port + 15, sig);
+    WR32(port + 16, m->process);
+    WR32(port + 20, port + 24);
+    WR32(port + 28, port + 20);
+    WR8(port + 32, 5);
+    return port;
+}
+
+#endif
+
+int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg)
+{
+    gui_t *g = (gui_t *)m->gui;
+    if (!g || RD32(msg + 14) != g->reply_port)
+        return 0;
+    qrx_mos_dealloc(m, msg);
+    return 1;
+}
+
+int qrx_mos_gui_active(qrx_mos_t *m)
+{
+    gui_t *g = (gui_t *)m->gui;
+    return g && g->windows;
+}
+
+#if QRX_MOS_HAVE_GUI
+
+#define G(p) ((p) ? (void *)(m->mem + (p)) : NULL)
+
+/* Opened on first use, not by AROS' autoinit: QRXMorphOS also runs on a
+ * system without graphics, where these libraries are missing. */
+struct IntuitionBase *IntuitionBase;
+struct GfxBase *GfxBase;
+struct Library *CyberGfxBase;
+struct Library *GadToolsBase;
+
+static int libs_ok(qrx_mos_t *m)
+{
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        IntuitionBase = (struct IntuitionBase *)OpenLibrary((CONST_STRPTR)"intuition.library", 39);
+        GfxBase = (struct GfxBase *)OpenLibrary((CONST_STRPTR)"graphics.library", 39);
+        CyberGfxBase = OpenLibrary((CONST_STRPTR)"cybergraphics.library", 40);
+        GadToolsBase = OpenLibrary((CONST_STRPTR)"gadtools.library", 39);
+        if ((!IntuitionBase || !GfxBase) && m->trace)
+            qrx_mos_log(m, "no intuition/graphics in this system: no windows");
+    }
+    return IntuitionBase && GfxBase;
+}
+
+/* ------------------------------------------------------------- mirrors */
+
+static uint32_t font_mirror(qrx_mos_t *m, struct TextFont *tf)
+{
+    gobj_t *o;
+    uint32_t f;
+    const char *name;
+    if (!tf)
+        return 0;
+    if ((o = find_host(m, K_FONT, tf)) != NULL)
+        return o->guest;
+    f = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+    if (!f)
+        return 0;
+    name = tf->tf_Message.mn_Node.ln_Name;
+    WR8(f + 8, 12); /* NT_FONT */
+    if (name) {
+        uint32_t n = qrx_mos_alloc(m, (uint32_t)strlen(name) + 1u, MEMF_CLEAR);
+        qrx_mos_put(m, n, name, (uint32_t)strlen(name));
+        WR32(f + 10, n);
+    }
+    WR16(f + 20, tf->tf_YSize);
+    WR8(f + 22, tf->tf_Style);
+    WR8(f + 23, tf->tf_Flags);
+    WR16(f + 24, tf->tf_XSize);
+    WR16(f + 26, tf->tf_Baseline);
+    WR16(f + 28, tf->tf_BoldSmear);
+    WR8(f + 32, tf->tf_LoChar);
+    WR8(f + 33, tf->tf_HiChar);
+    add_obj(m, K_FONT, f, tf);
+    return f;
+}
+
+static uint32_t token(qrx_mos_t *m, int kind, void *host, uint32_t size)
+{
+    gobj_t *o = find_host(m, kind, host);
+    uint32_t t;
+    if (!host)
+        return 0;
+    if (o)
+        return o->guest;
+    t = qrx_mos_alloc(m, size, MEMF_CLEAR);
+    if (t)
+        add_obj(m, kind, t, host);
+    return t;
+}
+
+static void sync_rp(qrx_mos_t *m, uint32_t grp, struct RastPort *rp)
+{
+    if (!grp || !rp)
+        return;
+    WR32(grp + 4, token(m, K_BM, rp->BitMap, 40));
+    WR8(grp + 25, GetAPen(rp));
+    WR8(grp + 26, GetBPen(rp));
+    WR8(grp + 28, GetDrMd(rp));
+    WR16(grp + 36, rp->cp_x);
+    WR16(grp + 38, rp->cp_y);
+    WR32(grp + 52, font_mirror(m, rp->Font));
+    WR16(grp + 58, rp->TxHeight);
+    WR16(grp + 60, rp->TxWidth);
+    WR16(grp + 62, rp->TxBaseline);
+}
+
+static uint32_t screen_mirror(qrx_mos_t *m, struct Screen *s)
+{
+    gobj_t *o = find_host(m, K_SCR, s);
+    uint32_t g, ta, cm;
+    if (!s)
+        return 0;
+    if (o)
+        return o->guest;
+    g = qrx_mos_alloc(m, 400, MEMF_CLEAR);
+    if (!g)
+        return 0;
+    WR16(g + 8, s->LeftEdge);
+    WR16(g + 10, s->TopEdge);
+    WR16(g + 12, s->Width);
+    WR16(g + 14, s->Height);
+    WR16(g + 20, s->Flags);
+    WR8(g + 30, s->BarHeight);
+    WR8(g + 31, s->BarVBorder);
+    WR8(g + 32, s->BarHBorder);
+    WR8(g + 33, s->MenuVBorder);
+    WR8(g + 34, s->MenuHBorder);
+    WR8(g + 35, s->WBorTop);
+    WR8(g + 36, s->WBorLeft);
+    WR8(g + 37, s->WBorRight);
+    WR8(g + 38, s->WBorBottom);
+    if (s->Font) { /* struct TextAttr */
+        ta = qrx_mos_alloc(m, 8 + 64, MEMF_CLEAR);
+        if (ta && s->Font->ta_Name) {
+            qrx_mos_put(m, ta + 8, s->Font->ta_Name, (uint32_t)strnlen((const char *)s->Font->ta_Name, 63));
+            WR32(ta, ta + 8);
+        }
+        WR16(ta + 4, s->Font->ta_YSize);
+        WR8(ta + 6, s->Font->ta_Style);
+        WR8(ta + 7, s->Font->ta_Flags);
+        WR32(g + 40, ta);
+    }
+    cm = token(m, K_CM, s->ViewPort.ColorMap, 64);
+    WR32(g + 44 + 4, cm);             /* ViewPort.ColorMap */
+    sync_rp(m, g + 84, &s->RastPort);  /* Screen.RastPort */
+    o = add_obj(m, K_SCR, g, s);
+    if (o) {
+        o->a = g + 84;
+        o->b = cm;
+    }
+    return g;
+}
+
+static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
+{
+    WR16(gw + 4, w->LeftEdge);
+    WR16(gw + 6, w->TopEdge);
+    WR16(gw + 8, w->Width);
+    WR16(gw + 10, w->Height);
+    WR16(gw + 12, w->MouseY);
+    WR16(gw + 14, w->MouseX);
+    WR16(gw + 16, w->MinWidth);
+    WR16(gw + 18, w->MinHeight);
+    WR16(gw + 20, w->MaxWidth);
+    WR16(gw + 22, w->MaxHeight);
+    WR32(gw + 24, (uint32_t)w->Flags);
+    WR8(gw + 54, w->BorderLeft);
+    WR8(gw + 55, w->BorderTop);
+    WR8(gw + 56, w->BorderRight);
+    WR8(gw + 57, w->BorderBottom);
+    WR32(gw + 82, (uint32_t)w->IDCMPFlags);
+    WR16(gw + 108, w->GZZMouseX);
+    WR16(gw + 110, w->GZZMouseY);
+    WR16(gw + 112, w->GZZWidth);
+    WR16(gw + 114, w->GZZHeight);
+}
+
+static struct RastPort *host_rp(qrx_mos_t *m, uint32_t grp)
+{
+    gui_t *g = gui(m);
+    uint32_t i;
+    if (!g || !grp)
+        return NULL;
+    for (i = 0; i < MAX_OBJ; i++) {
+        gobj_t *o = &g->obj[i];
+        if (o->kind == K_WIN && o->a == grp)
+            return ((struct Window *)o->host)->RPort;
+        if (o->kind == K_SCR && o->a == grp)
+            return &((struct Screen *)o->host)->RastPort;
+    }
+    if (!g->warned_rp) {
+        g->warned_rp = 1;
+        qrx_mos_log(m, "graphics on a RastPort without a window (0x%08x) is not supported yet", grp);
+    }
+    return NULL;
+}
+
+static struct Window *host_win(qrx_mos_t *m, uint32_t gw)
+{
+    gobj_t *o = find_guest(m, K_WIN, gw);
+    return o ? (struct Window *)o->host : NULL;
+}
+
+static struct Screen *host_scr(qrx_mos_t *m, uint32_t gs)
+{
+    gobj_t *o = find_guest(m, K_SCR, gs);
+    return o ? (struct Screen *)o->host : NULL;
+}
+
+static void sync_menus(qrx_mos_t *m, struct Menu *h);
+
+/* ---------------------------------------------------------------- IDCMP */
+
+static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
+{
+    gui_t *g = gui(m);
+    uint32_t port = o->b, msg;
+    if (!port)
+        return;
+    msg = qrx_mos_alloc(m, 52, MEMF_CLEAR);
+    if (!msg)
+        return;
+    WR8(msg + 8, 5);                 /* NT_MESSAGE */
+    WR32(msg + 14, g->reply_port);
+    WR16(msg + 18, 52);
+    WR32(msg + 20, (uint32_t)im->Class);
+    WR16(msg + 24, im->Code);
+    WR16(msg + 26, im->Qualifier);
+    WR32(msg + 28, 0);
+    WR16(msg + 32, im->MouseX);
+    WR16(msg + 34, im->MouseY);
+    WR32(msg + 36, (uint32_t)im->Seconds);
+    WR32(msg + 40, (uint32_t)im->Micros);
+    WR32(msg + 44, o->guest);
+    guest_add_tail(m, port + 20, msg);
+    qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
+}
+
+int qrx_mos_gui_pump(qrx_mos_t *m)
+{
+    gui_t *g = (gui_t *)m->gui;
+    uint32_t i, n = 0, msg;
+    if (!g)
+        return 0;
+    while ((msg = guest_rem_head(m, g->reply_port + 20)) != 0)
+        qrx_mos_dealloc(m, msg);
+    for (i = 0; i < MAX_OBJ; i++) {
+        gobj_t *o = &g->obj[i];
+        struct Window *w;
+        struct IntuiMessage *im;
+        if (o->kind != K_WIN)
+            continue;
+        w = (struct Window *)o->host;
+        if (!w->UserPort)
+            continue;
+        while ((im = (struct IntuiMessage *)GetMsg(w->UserPort)) != NULL) {
+            if (im->Class == IDCMP_MENUPICK && w->MenuStrip)
+                sync_menus(m, w->MenuStrip);   /* CHECKED and NextSelect */
+            deliver(m, o, im);
+            ReplyMsg((struct Message *)im);
+            n++;
+        }
+        sync_window(m, o->guest, w);
+    }
+    return (int)n;
+}
+
+int qrx_mos_gui_wait(qrx_mos_t *m)
+{
+    gui_t *g = (gui_t *)m->gui;
+    ULONG mask = SIGBREAKF_CTRL_C, got;
+    uint32_t i;
+    if (!g || !g->windows)
+        return 0;
+    for (i = 0; i < MAX_OBJ; i++) {
+        gobj_t *o = &g->obj[i];
+        if (o->kind == K_WIN && ((struct Window *)o->host)->UserPort)
+            mask |= 1UL << ((struct Window *)o->host)->UserPort->mp_SigBit;
+    }
+    fflush(stdout);
+    got = Wait(mask);
+    if (got & SIGBREAKF_CTRL_C)
+        qrx_mos_signal(m, m->tasks[0].process, 0x1000u);
+    qrx_mos_gui_pump(m);
+    return 1;
+}
+
+void qrx_mos_gui_cleanup(qrx_mos_t *m)
+{
+    gui_t *g = (gui_t *)m->gui;
+    uint32_t i;
+    if (!g)
+        return;
+    for (i = 0; i < MAX_OBJ; i++) {
+        gobj_t *o = &g->obj[i];
+        if (o->kind == K_WIN) {
+            CloseWindow((struct Window *)o->host);
+        } else if (o->kind == K_SCR && o->c) {
+            UnlockPubScreen(NULL, (struct Screen *)o->host);
+        } else if (o->kind == K_FONT && o->c) {
+            CloseFont((struct TextFont *)o->host);
+        } else if (o->kind == K_DRI) {
+            FreeScreenDrawInfo(NULL, (struct DrawInfo *)o->host);
+        }
+    }
+    free(g);
+    m->gui = NULL;
+}
+
+/* -------------------------------------------------------------- windows */
+
+#define WA_FIRST 0x80000064u
+#define WA_LAST 0x8000009Cu
+
+static int tag_passes(uint32_t t)
+{
+    switch (t) {
+    case 0x8000006Cu: /* WA_Gadgets */
+    case 0x8000006Du: /* WA_Checkmark */
+    case 0x80000071u: /* WA_SuperBitMap */
+    case 0x8000007Bu: /* WA_WindowName */
+    case 0x8000007Cu: /* WA_Colors */
+    case 0x8000007Fu: /* WA_BackFill */
+    case 0x8000008Bu: /* WA_WBenchWindow */
+    case 0x80000097u: /* WA_Pointer */
+    case 0x8000009Bu: /* WA_HelpGroup */
+    case 0x8000009Cu: /* WA_HelpGroupWindow */
+        return 0;
+    }
+    return t >= WA_FIRST && t <= WA_LAST;
+}
+
+static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
+{
+    struct TagItem ht[80];
+    unsigned n = 0;
+    uint32_t list = tags, guard = 0, gw, grp, gport = 0, idcmp = 0;
+    struct Window *w;
+    gobj_t *o;
+    char title[96] = "";
+
+    if (!libs_ok(m))
+        return 0;
+    if (nw) { /* struct NewWindow */
+        uint32_t t = RD32(nw + 26), scr = RD32(nw + 30);
+        ht[n].ti_Tag = WA_Left; ht[n++].ti_Data = (IPTR)(int16_t)RD16(nw + 0);
+        ht[n].ti_Tag = WA_Top; ht[n++].ti_Data = (IPTR)(int16_t)RD16(nw + 2);
+        ht[n].ti_Tag = WA_Width; ht[n++].ti_Data = (IPTR)(int16_t)RD16(nw + 4);
+        ht[n].ti_Tag = WA_Height; ht[n++].ti_Data = (IPTR)(int16_t)RD16(nw + 6);
+        ht[n].ti_Tag = WA_IDCMP; ht[n++].ti_Data = idcmp = RD32(nw + 10);
+        ht[n].ti_Tag = WA_Flags; ht[n++].ti_Data = RD32(nw + 14);
+        if (t) {
+            ht[n].ti_Tag = WA_Title;
+            ht[n++].ti_Data = (IPTR)G(t);
+        }
+        if ((RD16(nw + 46) & 0xF) == 0xF && host_scr(m, scr)) {
+            ht[n].ti_Tag = WA_CustomScreen;
+            ht[n++].ti_Data = (IPTR)host_scr(m, scr);
+        }
+        ht[n].ti_Tag = WA_MinWidth; ht[n++].ti_Data = RD16(nw + 38);
+        ht[n].ti_Tag = WA_MinHeight; ht[n++].ti_Data = RD16(nw + 40);
+        ht[n].ti_Tag = WA_MaxWidth; ht[n++].ti_Data = RD16(nw + 42);
+        ht[n].ti_Tag = WA_MaxHeight; ht[n++].ti_Data = RD16(nw + 44);
+    }
+    while (list && guard++ < 512 && n + 2 < sizeof(ht) / sizeof(ht[0])) {
+        uint32_t t = RD32(list), d = RD32(list + 4);
+        if (t == 0)
+            break;
+        if (t == 1) { list += 8; continue; }                 /* TAG_IGNORE */
+        if (t == 2) { list = d; continue; }                  /* TAG_MORE */
+        if (t == 3) { list += 8 * (d + 1); continue; }       /* TAG_SKIP */
+        list += 8;
+        if (!tag_passes(t))
+            continue;
+        switch (t) {
+        case 0x8000006Eu: /* WA_Title */
+        case 0x8000006Fu: /* WA_ScreenTitle */
+        case 0x80000078u: /* WA_PubScreenName */
+            ht[n].ti_Tag = t;
+            ht[n++].ti_Data = (IPTR)G(d);
+            if (t == 0x8000006Eu)
+                qrx_mos_str(m, d, title, sizeof(title));
+            break;
+        case 0x80000070u: /* WA_CustomScreen */
+        case 0x80000079u: /* WA_PubScreen */
+            if (host_scr(m, d)) {
+                ht[n].ti_Tag = t;
+                ht[n++].ti_Data = (IPTR)host_scr(m, d);
+            }
+            break;
+        case 0x8000007Du: /* WA_Zoom: WORD[4] */
+            ht[n].ti_Tag = t;
+            ht[n++].ti_Data = (IPTR)G(d);
+            break;
+        case 0x8000006Au: /* WA_IDCMP */
+            idcmp = d;
+            /* fall through */
+        default:
+            ht[n].ti_Tag = t;
+            ht[n++].ti_Data = (IPTR)(int32_t)d;
+            break;
+        }
+    }
+    ht[n].ti_Tag = TAG_DONE;
+    ht[n].ti_Data = 0;
+    w = OpenWindowTagList(NULL, ht);
+    if (!w) {
+        qrx_mos_log(m, "OpenWindowTagList(\"%s\") failed on the AROS side", title);
+        return 0;
+    }
+    gw = qrx_mos_alloc(m, 136 + 100 + 64, MEMF_CLEAR);
+    if (!gw) {
+        CloseWindow(w);
+        return 0;
+    }
+    grp = gw + 136;
+    if (idcmp)
+        gport = new_guest_port(m);
+    sync_window(m, gw, w);
+    WR32(gw + 32, w->Title ? (uint32_t)((const UBYTE *)w->Title - m->mem) : 0);
+    WR32(gw + 46, screen_mirror(m, w->WScreen));
+    WR32(gw + 50, grp);
+    WR32(gw + 86, gport);
+    WR32(gw + 124, gw + 236);          /* WLayer: a token */
+    WR32(gw + 128, font_mirror(m, w->IFont));
+    WR32(grp + 0, gw + 236);
+    sync_rp(m, grp, w->RPort);
+    o = add_obj(m, K_WIN, gw, w);
+    if (!o) {
+        CloseWindow(w);
+        return 0;
+    }
+    o->a = grp;
+    o->b = gport;
+    o->c = RD32(gw + 46);
+    gui(m)->windows++;
+    if (m->trace)
+        qrx_mos_log(m, "window \"%s\" open: guest 0x%08x", title, gw);
+    return gw;
+}
+
+static uint32_t i_openwindowtaglist(qrx_mos_t *m)
+{
+    return open_window(m, QRX_A(0), QRX_A(1));
+}
+
+static uint32_t i_openwindow(qrx_mos_t *m)
+{
+    return open_window(m, QRX_A(0), 0);
+}
+
+static uint32_t i_closewindow(qrx_mos_t *m)
+{
+    uint32_t gw = QRX_A(0), port, msg;
+    gobj_t *o = find_guest(m, K_WIN, gw);
+    if (!o)
+        return 0;
+    CloseWindow((struct Window *)o->host);
+    port = o->b;
+    if (port) {
+        while ((msg = guest_rem_head(m, port + 20)) != 0)
+            qrx_mos_dealloc(m, msg);
+        m->sig_alloc &= ~(1u << (qrx_mos_rd8(m, port + 15) & 31u));
+        qrx_mos_dealloc(m, port);
+    }
+    o->kind = 0;
+    gui(m)->windows--;
+    qrx_mos_dealloc(m, gw);
+    return 0;
+}
+
+static uint32_t i_modifyidcmp(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_WIN, QRX_A(0));
+    if (!o)
+        return 0;
+    if (QRX_D(0) && !o->b) {
+        o->b = new_guest_port(m);
+        WR32(o->guest + 86, o->b);
+    }
+    ModifyIDCMP((struct Window *)o->host, QRX_D(0));
+    WR32(o->guest + 82, QRX_D(0));
+    return 1;
+}
+
+static const UBYTE *title_arg(qrx_mos_t *m, uint32_t g)
+{
+    if (g == 0xFFFFFFFFu)
+        return (const UBYTE *)~(IPTR)0;
+    return (const UBYTE *)G(g);
+}
+
+static uint32_t i_setwindowtitles(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        SetWindowTitles(w, (CONST_STRPTR)title_arg(m, QRX_A(1)),
+                        (CONST_STRPTR)title_arg(m, QRX_A(2)));
+    return 0;
+}
+
+static uint32_t i_activatewindow(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        ActivateWindow(w);
+    return 0;
+}
+
+static uint32_t i_windowtofront(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        WindowToFront(w);
+    return 0;
+}
+
+static uint32_t i_windowtoback(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        WindowToBack(w);
+    return 0;
+}
+
+static uint32_t i_movewindow(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        MoveWindow(w, (WORD)QRX_D(0), (WORD)QRX_D(1));
+    return 0;
+}
+
+static uint32_t i_sizewindow(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        SizeWindow(w, (WORD)QRX_D(0), (WORD)QRX_D(1));
+    return 0;
+}
+
+static uint32_t i_changewindowbox(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        ChangeWindowBox(w, (WORD)QRX_D(0), (WORD)QRX_D(1), (WORD)QRX_D(2), (WORD)QRX_D(3));
+    return 0;
+}
+
+static uint32_t i_windowlimits(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    return w ? (uint32_t)WindowLimits(w, (WORD)QRX_D(0), (WORD)QRX_D(1),
+                                      (UWORD)QRX_D(2), (UWORD)QRX_D(3)) : 0;
+}
+
+static uint32_t i_beginrefresh(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        BeginRefresh(w);
+    return 0;
+}
+
+static uint32_t i_endrefresh(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        EndRefresh(w, QRX_D(0) ? TRUE : FALSE);
+    return 0;
+}
+
+static uint32_t i_refreshwindowframe(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        RefreshWindowFrame(w);
+    return 0;
+}
+
+/* -------------------------------------------------------------- screens */
+
+static uint32_t i_lockpubscreen(qrx_mos_t *m)
+{
+    struct Screen *s;
+    uint32_t g;
+    gobj_t *o;
+    if (!libs_ok(m))
+        return 0;
+    s = LockPubScreen((CONST_STRPTR)G(QRX_A(0)));
+    if (!s)
+        return 0;
+    g = screen_mirror(m, s);
+    o = find_guest(m, K_SCR, g);
+    if (o)
+        o->c++;
+    else
+        UnlockPubScreen(NULL, s);
+    return g;
+}
+
+static uint32_t i_unlockpubscreen(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_SCR, QRX_A(1));
+    if (o && o->c) {
+        o->c--;
+        UnlockPubScreen(NULL, (struct Screen *)o->host);
+    }
+    return 0;
+}
+
+static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    struct DrawInfo *d;
+    uint32_t g, pens, i, n;
+    if (!s || !(d = GetScreenDrawInfo(s)))
+        return 0;
+    n = d->dri_NumPens;
+    g = qrx_mos_alloc(m, 64 + (n + 1) * 2, MEMF_CLEAR);
+    if (!g) {
+        FreeScreenDrawInfo(s, d);
+        return 0;
+    }
+    pens = g + 64;
+    for (i = 0; i < n; i++)
+        WR16(pens + i * 2, d->dri_Pens[i]);
+    WR16(pens + n * 2, 0xFFFF);
+    WR16(g + 0, d->dri_Version);
+    WR16(g + 2, n);
+    WR32(g + 4, pens);
+    WR32(g + 8, font_mirror(m, d->dri_Font));
+    WR16(g + 12, d->dri_Depth);
+    WR16(g + 14, d->dri_Resolution.X);
+    WR16(g + 16, d->dri_Resolution.Y);
+    WR32(g + 18, (uint32_t)d->dri_Flags);
+    add_obj(m, K_DRI, g, d);
+    return g;
+}
+
+static uint32_t i_freescreendrawinfo(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_DRI, QRX_A(1));
+    if (!o)
+        return 0;
+    FreeScreenDrawInfo(host_scr(m, QRX_A(0)), (struct DrawInfo *)o->host);
+    o->kind = 0;
+    qrx_mos_dealloc(m, QRX_A(1));
+    return 0;
+}
+
+static uint32_t i_displaybeep(qrx_mos_t *m)
+{
+    if (libs_ok(m))
+        DisplayBeep(host_scr(m, QRX_A(0)));
+    return 0;
+}
+
+struct con_out {
+    FILE *fp;
+};
+
+static void con_putc(void *ctx, char c)
+{
+    fputc(c, ((struct con_out *)ctx)->fp);
+}
+
+static uint32_t console_request(qrx_mos_t *m)
+{
+    uint32_t es = QRX_A(1), args = QRX_A(3);
+    char title[128];
+    struct con_out o;
+    o.fp = stderr;
+    qrx_mos_str(m, RD32(es + 8), title, sizeof(title));
+    fprintf(stderr, "\n[%s]\n", title[0] ? title : "Request");
+    args = qrx_mos_rawfmt(m, RD32(es + 12), args, con_putc, &o);
+    fputs("\n[ ", stderr);
+    qrx_mos_rawfmt(m, RD32(es + 16), args, con_putc, &o);
+    fputs(" ]\n", stderr);
+    fflush(stderr);
+    return 0;
+}
+
+/* Formats the texts with the guest's RawDoFmt semantics, then shows a real
+ * requester. */
+struct sbuf {
+    char *p;
+    size_t n, cap;
+};
+
+static void sb_putc(void *ctx, char c)
+{
+    struct sbuf *b = (struct sbuf *)ctx;
+    if (b->n + 2 < b->cap) {
+        b->p[b->n++] = c;
+        if (c == '%')
+            b->p[b->n++] = '%';  /* AROS formats the text again */
+    }
+}
+
+static uint32_t i_easyrequestargs(qrx_mos_t *m)
+{
+    uint32_t es = QRX_A(1), args = QRX_A(3);
+    char title[128], text[1024], gads[256];
+    struct sbuf b;
+    struct EasyStruct hes;
+    if (!libs_ok(m))
+        return console_request(m);
+    qrx_mos_str(m, RD32(es + 8), title, sizeof(title));
+    b.p = text; b.n = 0; b.cap = sizeof(text);
+    args = qrx_mos_rawfmt(m, RD32(es + 12), args, sb_putc, &b);
+    text[b.n] = 0;
+    b.p = gads; b.n = 0; b.cap = sizeof(gads);
+    qrx_mos_rawfmt(m, RD32(es + 16), args, sb_putc, &b);
+    gads[b.n] = 0;
+    memset(&hes, 0, sizeof(hes));
+    hes.es_StructSize = sizeof(hes);
+    hes.es_Title = (CONST_STRPTR)(title[0] ? title : "Request");
+    hes.es_TextFormat = (CONST_STRPTR)text;
+    hes.es_GadgetFormat = (CONST_STRPTR)(gads[0] ? gads : "Ok");
+    return (uint32_t)EasyRequestArgs(host_win(m, QRX_A(0)), &hes, NULL, NULL);
+}
+
+
+/* ---------------------------------------------------------------- menus */
+
+/* Guest layouts: struct Menu is 30 bytes, struct MenuItem 34; GadTools keeps
+ * its user data in the APTR right after either. */
+#define GMENU_SIZE 30u
+#define GITEM_SIZE 34u
+
+static uint32_t guest_of_host_ptr(qrx_mos_t *m, const void *p)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    if (!b || b < m->mem || b >= m->mem + m->mem_size)
+        return 0;
+    return (uint32_t)(b - m->mem);
+}
+
+static uint32_t mirror_items(qrx_mos_t *m, struct MenuItem *h);
+
+static void sync_item(qrx_mos_t *m, uint32_t g, struct MenuItem *h)
+{
+    WR16(g + 4, h->LeftEdge);
+    WR16(g + 6, h->TopEdge);
+    WR16(g + 8, h->Width);
+    WR16(g + 10, h->Height);
+    WR16(g + 12, h->Flags);
+    WR32(g + 14, (uint32_t)h->MutualExclude);
+    WR8(g + 26, h->Command);
+    WR16(g + 32, h->NextSelect);  /* a menu number (UWORD), not a pointer */
+}
+
+static void sync_items(qrx_mos_t *m, struct MenuItem *h)
+{
+    for (; h; h = h->NextItem) {
+        gobj_t *o = find_host(m, K_ITEM, h);
+        if (o)
+            sync_item(m, o->guest, h);
+        sync_items(m, h->SubItem);
+    }
+}
+
+static void sync_menus(qrx_mos_t *m, struct Menu *h)
+{
+    for (; h; h = h->NextMenu) {
+        gobj_t *o = find_host(m, K_MENU, h);
+        if (o) {
+            WR16(o->guest + 4, h->LeftEdge);
+            WR16(o->guest + 6, h->TopEdge);
+            WR16(o->guest + 8, h->Width);
+            WR16(o->guest + 10, h->Height);
+            WR16(o->guest + 12, h->Flags);
+        }
+        sync_items(m, h->FirstItem);
+    }
+}
+
+static uint32_t mirror_items(qrx_mos_t *m, struct MenuItem *h)
+{
+    uint32_t first = 0, prev = 0;
+    for (; h; h = h->NextItem) {
+        uint32_t g = qrx_mos_alloc(m, 48, MEMF_CLEAR);
+        if (!g)
+            break;
+        add_obj(m, K_ITEM, g, h);
+        sync_item(m, g, h);
+        WR32(g + 28, mirror_items(m, h->SubItem));
+        WR32(g + GITEM_SIZE, (uint32_t)(IPTR)GTMENUITEM_USERDATA(h));
+        if (prev)
+            WR32(prev, g);
+        else
+            first = g;
+        prev = g;
+    }
+    return first;
+}
+
+static uint32_t mirror_menus(qrx_mos_t *m, struct Menu *h)
+{
+    uint32_t first = 0, prev = 0;
+    for (; h; h = h->NextMenu) {
+        uint32_t g = qrx_mos_alloc(m, 48, MEMF_CLEAR);
+        if (!g)
+            break;
+        add_obj(m, K_MENU, g, h);
+        WR32(g + 14, guest_of_host_ptr(m, h->MenuName));
+        WR32(g + 18, mirror_items(m, h->FirstItem));
+        WR32(g + GMENU_SIZE, (uint32_t)(IPTR)GTMENU_USERDATA(h));
+        if (prev)
+            WR32(prev, g);
+        else
+            first = g;
+        prev = g;
+    }
+    sync_menus(m, h);
+    return first;
+}
+
+static void unmirror_items(qrx_mos_t *m, struct MenuItem *h)
+{
+    for (; h; h = h->NextItem) {
+        gobj_t *o = find_host(m, K_ITEM, h);
+        unmirror_items(m, h->SubItem);
+        if (o) {
+            qrx_mos_dealloc(m, o->guest);
+            o->kind = 0;
+        }
+    }
+}
+
+static struct Menu *host_menu(qrx_mos_t *m, uint32_t g)
+{
+    gobj_t *o = find_guest(m, K_MENU, g);
+    return o ? (struct Menu *)o->host : NULL;
+}
+
+static uint32_t gt_createmenus(qrx_mos_t *m)
+{
+    uint32_t nm = QRX_A(0), n = 0, i;
+    struct NewMenu *hm;
+    struct Menu *menu;
+    if (!libs_ok(m) || !GadToolsBase || !nm)
+        return 0;
+    while (qrx_mos_rd8(m, nm + n * 20u) != NM_END && n < 4096)
+        n++;
+    hm = (struct NewMenu *)calloc(n + 1, sizeof(*hm));
+    if (!hm)
+        return 0;
+    for (i = 0; i < n; i++) {
+        uint32_t e = nm + i * 20u, label = RD32(e + 2), key = RD32(e + 6);
+        hm[i].nm_Type = qrx_mos_rd8(m, e);
+        hm[i].nm_Label = label == 0xFFFFFFFFu ? NM_BARLABEL : (CONST_STRPTR)G(label);
+        hm[i].nm_CommKey = (CONST_STRPTR)G(key);
+        hm[i].nm_Flags = RD16(e + 10);
+        hm[i].nm_MutualExclude = (LONG)RD32(e + 12);
+        hm[i].nm_UserData = (APTR)(IPTR)RD32(e + 16);
+    }
+    hm[n].nm_Type = NM_END;
+    menu = CreateMenusA(hm, NULL);
+    free(hm);
+    if (!menu)
+        return 0;
+    return mirror_menus(m, menu);
+}
+
+static uint32_t gt_freemenus(qrx_mos_t *m)
+{
+    struct Menu *h = host_menu(m, QRX_A(0)), *x;
+    if (!h)
+        return 0;
+    for (x = h; x; x = x->NextMenu) {
+        gobj_t *o = find_host(m, K_MENU, x);
+        unmirror_items(m, x->FirstItem);
+        if (o) {
+            qrx_mos_dealloc(m, o->guest);
+            o->kind = 0;
+        }
+    }
+    FreeMenus(h);
+    return 0;
+}
+
+static uint32_t gt_getvisualinfo(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    APTR vi;
+    if (!libs_ok(m) || !GadToolsBase || !s)
+        return 0;
+    vi = GetVisualInfoA(s, NULL);
+    return vi ? token(m, K_VI, vi, 16) : 0;
+}
+
+static uint32_t gt_freevisualinfo(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_VI, QRX_A(0));
+    if (!o)
+        return 0;
+    FreeVisualInfo(o->host);
+    o->kind = 0;
+    qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t gt_layoutmenus(qrx_mos_t *m)
+{
+    struct Menu *h = host_menu(m, QRX_A(0));
+    gobj_t *vi = find_guest(m, K_VI, QRX_A(1));
+    struct TagItem t[2];
+    BOOL ok;
+    if (!h || !vi)
+        return 0;
+    t[0].ti_Tag = GTMN_NewLookMenus;
+    t[0].ti_Data = TRUE;
+    t[1].ti_Tag = TAG_DONE;
+    ok = LayoutMenusA(h, vi->host, t);
+    sync_menus(m, h);
+    return ok ? 1 : 0;
+}
+
+static uint32_t gt_getimsg(qrx_mos_t *m)
+{
+    qrx_mos_gui_pump(m);
+    return guest_rem_head(m, QRX_A(0) + 20);
+}
+
+static uint32_t gt_replyimsg(qrx_mos_t *m)
+{
+    if (QRX_A(1) && !qrx_mos_gui_reply(m, QRX_A(1)))
+        qrx_mos_dealloc(m, QRX_A(1));
+    return 0;
+}
+
+static uint32_t gt_createcontext(qrx_mos_t *m)
+{
+    /* GadTools gadgets do not work on 64-bit big-endian AROS yet (BOOPSI
+     * method structures, see docs/QRXMORPHOS.md); hand out a context so
+     * programs reach CreateGadgetA and see it fail there. */
+    uint32_t g = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+    if (g && QRX_A(0))
+        WR32(QRX_A(0), g);
+    return g;
+}
+
+static uint32_t gt_creategadget(qrx_mos_t *m)
+{
+    qrx_mos_log(m, "GadTools CreateGadgetA(kind %u): GadTools gadgets are not available on AROS 64 yet",
+                QRX_D(0));
+    return 0;
+}
+
+static uint32_t gt_freegadgets(qrx_mos_t *m)
+{
+    qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t gt_beginrefresh(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        BeginRefresh(w);
+    return 0;
+}
+
+static uint32_t gt_endrefresh(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        EndRefresh(w, QRX_D(0) ? TRUE : FALSE);
+    return 0;
+}
+
+static uint32_t i_setmenustrip(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    struct Menu *h = host_menu(m, QRX_A(1));
+    if (!w || !h)
+        return 0;
+    return SetMenuStrip(w, h) ? 1 : 0;
+}
+
+static uint32_t i_resetmenustrip(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    struct Menu *h = host_menu(m, QRX_A(1));
+    if (!w || !h)
+        return 0;
+    return ResetMenuStrip(w, h) ? 1 : 0;
+}
+
+static uint32_t i_clearmenustrip(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        ClearMenuStrip(w);
+    return 0;
+}
+
+static uint32_t i_itemaddress(qrx_mos_t *m)
+{
+    struct Menu *h = host_menu(m, QRX_A(0));
+    struct MenuItem *it;
+    gobj_t *o;
+    if (!h)
+        return 0;
+    it = ItemAddress(h, (UWORD)QRX_D(0));
+    o = it ? find_host(m, K_ITEM, it) : NULL;
+    if (!o)
+        return 0;
+    sync_item(m, o->guest, it);
+    return o->guest;
+}
+
+static uint32_t i_onoffmenu(qrx_mos_t *m, int on)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (!w)
+        return 0;
+    if (on)
+        OnMenu(w, (UWORD)QRX_D(0));
+    else
+        OffMenu(w, (UWORD)QRX_D(0));
+    if (w->MenuStrip)
+        sync_menus(m, w->MenuStrip);
+    return 0;
+}
+
+static uint32_t i_onmenu(qrx_mos_t *m) { return i_onoffmenu(m, 1); }
+static uint32_t i_offmenu(qrx_mos_t *m) { return i_onoffmenu(m, 0); }
+
+/* ------------------------------------------------------------- graphics */
+
+#define RP_OR_RET(rp) struct RastPort *rp = host_rp(m, QRX_A(1)); if (!rp) return 0
+
+static uint32_t g_setapen(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    SetAPen(rp, QRX_D(0));
+    WR8(QRX_A(1) + 25, QRX_D(0));
+    return 0;
+}
+
+static uint32_t g_setbpen(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    SetBPen(rp, QRX_D(0));
+    WR8(QRX_A(1) + 26, QRX_D(0));
+    return 0;
+}
+
+static uint32_t g_setdrmd(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    SetDrMd(rp, QRX_D(0));
+    WR8(QRX_A(1) + 28, QRX_D(0));
+    return 0;
+}
+
+static uint32_t g_setabpendrmd(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    SetABPenDrMd(rp, QRX_D(0), QRX_D(1), QRX_D(2));
+    sync_rp(m, QRX_A(1), rp);
+    return 0;
+}
+
+static uint32_t g_move(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    Move(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
+    WR16(QRX_A(1) + 36, rp->cp_x);
+    WR16(QRX_A(1) + 38, rp->cp_y);
+    return 0;
+}
+
+static uint32_t g_draw(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    Draw(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
+    WR16(QRX_A(1) + 36, rp->cp_x);
+    WR16(QRX_A(1) + 38, rp->cp_y);
+    return 0;
+}
+
+static uint32_t g_rectfill(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    RectFill(rp, (WORD)QRX_D(0), (WORD)QRX_D(1), (WORD)QRX_D(2), (WORD)QRX_D(3));
+    return 0;
+}
+
+static uint32_t g_eraserect(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    EraseRect(rp, (WORD)QRX_D(0), (WORD)QRX_D(1), (WORD)QRX_D(2), (WORD)QRX_D(3));
+    return 0;
+}
+
+static uint32_t g_setrast(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    SetRast(rp, QRX_D(0));
+    return 0;
+}
+
+static uint32_t g_writepixel(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    return (uint32_t)WritePixel(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
+}
+
+static uint32_t g_readpixel(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    return (uint32_t)ReadPixel(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
+}
+
+static uint32_t g_drawellipse(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    DrawEllipse(rp, (WORD)QRX_D(0), (WORD)QRX_D(1), (WORD)QRX_D(2), (WORD)QRX_D(3));
+    return 0;
+}
+
+static uint32_t g_polydraw(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    if (QRX_D(0) && qrx_mos_valid(m, QRX_A(0), QRX_D(0) * 4))
+        PolyDraw(rp, (WORD)QRX_D(0), (WORD *)G(QRX_A(0)));
+    WR16(QRX_A(1) + 36, rp->cp_x);
+    WR16(QRX_A(1) + 38, rp->cp_y);
+    return 0;
+}
+
+static uint32_t g_scrollraster(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    ScrollRaster(rp, (WORD)QRX_D(0), (WORD)QRX_D(1), (WORD)QRX_D(2), (WORD)QRX_D(3),
+                 (WORD)QRX_D(4), (WORD)QRX_D(5));
+    return 0;
+}
+
+static uint32_t g_text(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    if (qrx_mos_valid(m, QRX_A(0), QRX_D(0)))
+        Text(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
+    WR16(QRX_A(1) + 36, rp->cp_x);
+    WR16(QRX_A(1) + 38, rp->cp_y);
+    return 0;
+}
+
+static uint32_t g_textlength(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    if (!qrx_mos_valid(m, QRX_A(0), QRX_D(0)))
+        return 0;
+    return (uint32_t)TextLength(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
+}
+
+/* TextExtent(rp A1, string A0, count D0, textExtent A2): struct TextExtent is te_Width,
+ * te_Height and te_Extent (MinX, MinY, MaxX, MaxY), all WORDs. */
+static uint32_t g_textextent(qrx_mos_t *m)
+{
+    struct TextExtent te;
+    uint32_t t = QRX_A(2);
+    RP_OR_RET(rp);
+    if (!t || !qrx_mos_valid(m, QRX_A(0), QRX_D(0)) || !qrx_mos_valid(m, t, 12))
+        return 0;
+    TextExtent(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0), &te);
+    WR16(t, te.te_Width);
+    WR16(t + 2, te.te_Height);
+    WR16(t + 4, te.te_Extent.MinX);
+    WR16(t + 6, te.te_Extent.MinY);
+    WR16(t + 8, te.te_Extent.MaxX);
+    WR16(t + 10, te.te_Extent.MaxY);
+    return 0;
+}
+
+static uint32_t g_openfont(qrx_mos_t *m)
+{
+    uint32_t ta = QRX_A(0), f;
+    struct TextAttr hta;
+    struct TextFont *tf;
+    gobj_t *o;
+    if (!libs_ok(m))
+        return 0;
+    hta.ta_Name = (STRPTR)G(RD32(ta));
+    hta.ta_YSize = RD16(ta + 4);
+    hta.ta_Style = qrx_mos_rd8(m, ta + 6);
+    hta.ta_Flags = qrx_mos_rd8(m, ta + 7);
+    tf = OpenFont(&hta);
+    if (!tf)
+        return 0;
+    f = font_mirror(m, tf);
+    o = find_guest(m, K_FONT, f);
+    if (o && o->c++) /* already open: AROS counted this OpenFont */
+        ;
+    return f;
+}
+
+static uint32_t g_closefont(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_FONT, QRX_A(1));
+    if (o && o->c) {
+        o->c--;
+        CloseFont((struct TextFont *)o->host);
+    }
+    return 0;
+}
+
+static uint32_t g_setfont(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_FONT, QRX_A(0));
+    RP_OR_RET(rp);
+    if (o) {
+        SetFont(rp, (struct TextFont *)o->host);
+        sync_rp(m, QRX_A(1), rp);
+    }
+    return 0;
+}
+
+static uint32_t g_waittof(qrx_mos_t *m)
+{
+    if (libs_ok(m))
+        WaitTOF();
+    return 0;
+}
+
+static uint32_t g_nop(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+static uint32_t g_obtainbestpen(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_CM, QRX_A(0));
+    if (!o)
+        return (uint32_t)-1;
+    return (uint32_t)ObtainBestPenA((struct ColorMap *)o->host, QRX_D(1), QRX_D(2),
+                                    QRX_D(3), NULL);
+}
+
+static uint32_t g_releasepen(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_CM, QRX_A(0));
+    if (o)
+        ReleasePen((struct ColorMap *)o->host, QRX_D(0));
+    return 0;
+}
+
+static uint32_t g_setrpattrs(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));
+    uint32_t list = QRX_A(1), guard = 0;
+    if (!rp)
+        return 0;
+    while (list && guard++ < 64) {
+        uint32_t t = RD32(list), d = RD32(list + 4);
+        struct TagItem one[2];
+        if (t == 0)
+            break;
+        list += 8;
+        one[0].ti_Tag = t;
+        one[0].ti_Data = (IPTR)d;
+        one[1].ti_Tag = TAG_DONE;
+        if (t == RPTAG_Font) {
+            gobj_t *o = find_guest(m, K_FONT, d);
+            if (!o)
+                continue;
+            one[0].ti_Data = (IPTR)o->host;
+        } else if (t == RPTAG_DrawBounds || t == RPTAG_ClipRectangle) {
+            continue;
+        }
+        SetRPAttrsA(rp, one);
+    }
+    sync_rp(m, QRX_A(0), rp);
+    return 0;
+}
+
+static uint32_t g_getrpattrs(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));
+    uint32_t list = QRX_A(1), guard = 0;
+    if (!rp)
+        return 0;
+    while (list && guard++ < 64) {
+        uint32_t t = RD32(list), d = RD32(list + 4);
+        IPTR v = 0;
+        struct TagItem one[2];
+        if (t == 0)
+            break;
+        list += 8;
+        one[0].ti_Tag = t;
+        one[0].ti_Data = (IPTR)&v;
+        one[1].ti_Tag = TAG_DONE;
+        if (t == RPTAG_DrawBounds || t == RPTAG_ClipRectangle)
+            continue;
+        GetRPAttrsA(rp, one);
+        if (t == RPTAG_Font)
+            v = font_mirror(m, (struct TextFont *)v);
+        WR32(d, (uint32_t)v);
+    }
+    return 0;
+}
+
+static uint32_t g_writechunkypixels(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));
+    if (rp)
+        WriteChunkyPixels(rp, QRX_D(0), QRX_D(1), QRX_D(2), QRX_D(3),
+                          (UBYTE *)G(QRX_A(2)), QRX_D(4));
+    return 0;
+}
+
+static uint32_t g_getbitmapattr(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_BM, QRX_A(0));
+    if (!o)
+        return 0;
+    return (uint32_t)GetBitMapAttr((struct BitMap *)o->host, QRX_D(1));
+}
+
+/* --------------------------------------------------------- cybergraphics */
+
+static uint32_t c_writepixelarray(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(1));
+    if (!rp || !QRX_A(0) || !CyberGfxBase)
+        return 0;
+    return (uint32_t)WritePixelArray(G(QRX_A(0)), (UWORD)QRX_D(0), (UWORD)QRX_D(1),
+                                     (UWORD)QRX_D(2), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4),
+                                     (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
+}
+
+static uint32_t c_readpixelarray(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(1));
+    if (!rp || !QRX_A(0) || !CyberGfxBase)
+        return 0;
+    return (uint32_t)ReadPixelArray(G(QRX_A(0)), (UWORD)QRX_D(0), (UWORD)QRX_D(1),
+                                    (UWORD)QRX_D(2), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4),
+                                    (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
+}
+
+static uint32_t c_fillpixelarray(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    if (!CyberGfxBase)
+        return 0;
+    return (uint32_t)FillPixelArray(rp, (UWORD)QRX_D(0), (UWORD)QRX_D(1), (UWORD)QRX_D(2),
+                                    (UWORD)QRX_D(3), QRX_D(4));
+}
+
+static uint32_t c_writergbpixel(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    if (!CyberGfxBase)
+        return 0;
+    return (uint32_t)WriteRGBPixel(rp, (UWORD)QRX_D(0), (UWORD)QRX_D(1), QRX_D(2));
+}
+
+static uint32_t c_readrgbpixel(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    if (!CyberGfxBase)
+        return 0;
+    return (uint32_t)ReadRGBPixel(rp, (UWORD)QRX_D(0), (UWORD)QRX_D(1));
+}
+
+static uint32_t c_getcybermapattr(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_BM, QRX_A(0));
+    if (!o || !CyberGfxBase)
+        return 0;
+    if (QRX_D(0) == CYBRMATTR_DISPADR)
+        return 0; /* no direct access to host frame buffers */
+    return (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
+}
+
+#else /* no display on this host */
+
+int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
+int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
+void qrx_mos_gui_cleanup(qrx_mos_t *m)
+{
+    free(m->gui);
+    m->gui = NULL;
+}
+
+struct con_out {
+    FILE *fp;
+};
+
+static void con_putc(void *ctx, char c)
+{
+    fputc(c, ((struct con_out *)ctx)->fp);
+}
+
+static uint32_t i_easyrequestargs(qrx_mos_t *m)
+{
+    uint32_t es = QRX_A(1), args = QRX_A(3);
+    char title[128];
+    struct con_out o;
+    o.fp = stderr;
+    qrx_mos_str(m, RD32(es + 8), title, sizeof(title));
+    fprintf(stderr, "\n[%s]\n", title[0] ? title : "Request");
+    args = qrx_mos_rawfmt(m, RD32(es + 12), args, con_putc, &o);
+    fputs("\n[ ", stderr);
+    qrx_mos_rawfmt(m, RD32(es + 16), args, con_putc, &o);
+    fputs(" ]\n", stderr);
+    fflush(stderr);
+    return 0; /* no user to ask: the rightmost gadget */
+}
+
+static uint32_t i_openwindowtaglist(qrx_mos_t *m)
+{
+    uint32_t tags = QRX_A(1), guard = 0;
+    char title[128] = "";
+    while (tags && guard++ < 256 && RD32(tags)) {
+        if (RD32(tags) == 0x8000006Eu)
+            qrx_mos_str(m, RD32(tags + 4), title, sizeof(title));
+        tags += 8;
+    }
+    qrx_mos_log(m, "OpenWindowTagList(\"%s\"): no display on this host (windows open in QRX OS One)",
+                title);
+    return 0;
+}
+
+static uint32_t i_fail(qrx_mos_t *m)
+{
+    if (m->trace)
+        qrx_mos_log(m, "intuition: no display on this host");
+    return 0;
+}
+
+static uint32_t i_nop(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+static uint32_t i_displaybeep(qrx_mos_t *m)
+{
+    (void)m;
+    fputc('\a', stderr);
+    return 0;
+}
+
+#define i_openwindow i_fail
+#define i_closewindow i_nop
+#define i_modifyidcmp i_nop
+#define i_setwindowtitles i_nop
+#define i_activatewindow i_nop
+#define i_windowtofront i_nop
+#define i_windowtoback i_nop
+#define i_movewindow i_nop
+#define i_sizewindow i_nop
+#define i_changewindowbox i_nop
+#define i_windowlimits i_nop
+#define i_beginrefresh i_nop
+#define i_endrefresh i_nop
+#define i_refreshwindowframe i_nop
+#define i_lockpubscreen i_fail
+#define i_unlockpubscreen i_nop
+#define i_getscreendrawinfo i_fail
+#define i_freescreendrawinfo i_nop
+#define g_setapen i_nop
+#define g_setbpen i_nop
+#define g_setdrmd i_nop
+#define g_setabpendrmd i_nop
+#define g_move i_nop
+#define g_draw i_nop
+#define g_rectfill i_nop
+#define g_eraserect i_nop
+#define g_setrast i_nop
+#define g_writepixel i_nop
+#define g_readpixel i_nop
+#define g_drawellipse i_nop
+#define g_polydraw i_nop
+#define g_scrollraster i_nop
+#define g_text i_nop
+#define g_textlength i_nop
+#define g_textextent i_nop
+#define g_openfont i_fail
+#define g_closefont i_nop
+#define g_setfont i_nop
+#define g_waittof i_nop
+#define g_nop i_nop
+#define g_obtainbestpen i_nop
+#define g_releasepen i_nop
+#define g_setrpattrs i_nop
+#define g_getrpattrs i_nop
+#define g_writechunkypixels i_nop
+#define g_getbitmapattr i_nop
+#define c_writepixelarray i_nop
+#define c_readpixelarray i_nop
+#define c_fillpixelarray i_nop
+#define c_writergbpixel i_nop
+#define c_readrgbpixel i_nop
+#define c_getcybermapattr i_nop
+#define gt_createmenus i_fail
+#define gt_freemenus i_nop
+#define gt_getvisualinfo i_fail
+#define gt_freevisualinfo i_nop
+#define gt_layoutmenus i_fail
+#define gt_createcontext i_fail
+#define gt_creategadget i_fail
+#define gt_freegadgets i_nop
+#define gt_beginrefresh i_nop
+#define gt_endrefresh i_nop
+#define i_setmenustrip i_fail
+#define i_resetmenustrip i_fail
+#define i_clearmenustrip i_nop
+#define i_itemaddress i_fail
+#define i_onmenu i_nop
+#define i_offmenu i_nop
+
+static uint32_t gt_getimsg(qrx_mos_t *m)
+{
+    uint32_t port = QRX_A(0), head = RD32(port + 20), succ;
+    if (!head || !(succ = RD32(head)))
+        return 0;
+    WR32(port + 20, succ);
+    WR32(succ + 4, port + 20);
+    return head;
+}
+
+static uint32_t gt_replyimsg(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+#endif
+
+/* --------------------------------------------------------------- tables */
+
+static const qrx_mos_func_t intuition_funcs[] = {
+    { -66, "CloseScreen", any_nop, 0 },
+    { -54, "ClearMenuStrip", i_clearmenustrip, 0 },
+    { -72, "CloseWindow", i_closewindow, 0 },
+    { -96, "DisplayBeep", i_displaybeep, 0 },
+    { -144, "ItemAddress", i_itemaddress, 0 },
+    { -150, "ModifyIDCMP", i_modifyidcmp, 0 },
+    { -168, "MoveWindow", i_movewindow, 0 },
+    { -180, "OffMenu", i_offmenu, 0 },
+    { -192, "OnMenu", i_onmenu, 0 },
+    { -198, "OpenScreen", any_fail, 0 },
+    { -204, "OpenWindow", i_openwindow, 0 },
+    { -264, "SetMenuStrip", i_setmenustrip, 0 },
+    { -276, "SetWindowTitles", i_setwindowtitles, 0 },
+    { -288, "SizeWindow", i_sizewindow, 0 },
+    { -306, "WindowToBack", i_windowtoback, 0 },
+    { -312, "WindowToFront", i_windowtofront, 0 },
+    { -318, "WindowLimits", i_windowlimits, 0 },
+    { -354, "BeginRefresh", i_beginrefresh, 0 },
+    { -366, "EndRefresh", i_endrefresh, 0 },
+    { -450, "ActivateWindow", i_activatewindow, 0 },
+    { -456, "RefreshWindowFrame", i_refreshwindowframe, 0 },
+    { -486, "ChangeWindowBox", i_changewindowbox, 0 },
+    { -510, "LockPubScreen", i_lockpubscreen, 0 },
+    { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
+    { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
+    { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
+    { -612, "OpenScreenTagList", any_fail, 0 },
+    { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
+    { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
+    { -702, "ResetMenuStrip", i_resetmenustrip, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_intuition_lib = {
+    "intuition.library", 51, 30, 128, intuition_funcs,
+    sizeof(intuition_funcs) / sizeof(intuition_funcs[0])
+};
+
+static const qrx_mos_func_t graphics_funcs[] = {
+    { -54, "TextLength", g_textlength, 0 },
+    { -60, "Text", g_text, 0 },
+    { -66, "SetFont", g_setfont, 0 },
+    { -72, "OpenFont", g_openfont, 0 },
+    { -78, "CloseFont", g_closefont, 0 },
+    { -180, "DrawEllipse", g_drawellipse, 0 },
+    { -228, "WaitBlit", g_nop, 0 },
+    { -234, "SetRast", g_setrast, 0 },
+    { -240, "Move", g_move, 0 },
+    { -246, "Draw", g_draw, 0 },
+    { -270, "WaitTOF", g_waittof, 0 },
+    { -306, "RectFill", g_rectfill, 0 },
+    { -318, "ReadPixel", g_readpixel, 0 },
+    { -324, "WritePixel", g_writepixel, 0 },
+    { -336, "PolyDraw", g_polydraw, 0 },
+    { -342, "SetAPen", g_setapen, 0 },
+    { -348, "SetBPen", g_setbpen, 0 },
+    { -354, "SetDrMd", g_setdrmd, 0 },
+    { -396, "ScrollRaster", g_scrollraster, 0 },
+    { -690, "TextExtent", g_textextent, 0 },
+    { -810, "EraseRect", g_eraserect, 0 },
+    { -840, "ObtainBestPenA", g_obtainbestpen, 0 },
+    { -894, "SetABPenDrMd", g_setabpendrmd, 0 },
+    { -948, "ReleasePen", g_releasepen, 0 },
+    { -960, "GetBitMapAttr", g_getbitmapattr, 0 },
+    { -1038, "SetRPAttrsA", g_setrpattrs, 0 },
+    { -1044, "GetRPAttrsA", g_getrpattrs, 0 },
+    { -1056, "WriteChunkyPixels", g_writechunkypixels, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_graphics_lib = {
+    "graphics.library", 51, 30, 256, graphics_funcs,
+    sizeof(graphics_funcs) / sizeof(graphics_funcs[0])
+};
+
+static const qrx_mos_func_t cgx_funcs[] = {
+    { -96, "GetCyberMapAttr", c_getcybermapattr, 0 },
+    { -108, "ReadRGBPixel", c_readrgbpixel, 0 },
+    { -114, "WriteRGBPixel", c_writergbpixel, 0 },
+    { -120, "ReadPixelArray", c_readpixelarray, 0 },
+    { -126, "WritePixelArray", c_writepixelarray, 0 },
+    { -150, "FillPixelArray", c_fillpixelarray, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_cybergraphics_lib = {
+    "cybergraphics.library", 50, 1, 64, cgx_funcs,
+    sizeof(cgx_funcs) / sizeof(cgx_funcs[0])
+};
+
+static const qrx_mos_func_t gadtools_funcs[] = {
+    { -30, "CreateGadgetA", gt_creategadget, 0 },
+    { -36, "FreeGadgets", gt_freegadgets, 0 },
+    { -48, "CreateMenusA", gt_createmenus, 0 },
+    { -54, "FreeMenus", gt_freemenus, 0 },
+    { -66, "LayoutMenusA", gt_layoutmenus, 0 },
+    { -72, "GT_GetIMsg", gt_getimsg, 0 },
+    { -78, "GT_ReplyIMsg", gt_replyimsg, 0 },
+    { -84, "GT_RefreshWindow", any_nop, 0 },
+    { -90, "GT_BeginRefresh", gt_beginrefresh, 0 },
+    { -96, "GT_EndRefresh", gt_endrefresh, 0 },
+    { -114, "CreateContext", gt_createcontext, 0 },
+    { -126, "GetVisualInfoA", gt_getvisualinfo, 0 },
+    { -132, "FreeVisualInfo", gt_freevisualinfo, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_gadtools_lib = {
+    "gadtools.library", 50, 1, 64, gadtools_funcs,
+    sizeof(gadtools_funcs) / sizeof(gadtools_funcs[0])
+};

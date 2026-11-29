@@ -1,0 +1,3 @@
+# NLopt 2.7: the optimizer of SLA support placement and auto-orientation; C/C++ only
+cmake_build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DNLOPT_PYTHON=OFF -DNLOPT_OCTAVE=OFF \
+  -DNLOPT_MATLAB=OFF -DNLOPT_GUILE=OFF -DNLOPT_SWIG=OFF -DNLOPT_TESTS=OFF -DNLOPT_FORTRAN=OFF

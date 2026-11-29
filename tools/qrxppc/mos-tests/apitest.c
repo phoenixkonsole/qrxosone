@@ -1,0 +1,208 @@
+/* exec/dos/utility conformance checks; returns the number of failures. */
+#include "mos.h"
+
+static int failures;
+
+static void check(const char *what, int ok)
+{
+    if (!ok)
+        failures++;
+    Printf("%s %s\n", (ULONG)(ok ? "PASS" : "FAIL"), (ULONG)what);
+}
+
+static char fmtbuf[128];
+
+static ULONG hook_func(void)
+{
+    /* PPC hook body: arguments arrive in the EmulHandle like on MorphOS */
+    struct Hook *h = (struct Hook *)REG_A0;
+    ULONG obj = REG_A2, msg = REG_A1;
+    return (ULONG)h->h_Data + obj * 10 + msg;
+}
+
+static const struct EmulLibEntry hook_gate = {
+    TRAP_LIB, 0, (void (*)(void))hook_func
+};
+
+static void test_memory(void)
+{
+    ULONG *a = AllocMem(1000, MEMF_CLEAR), *b, i, zero = 1;
+    APTR pool;
+    char *p[50];
+    for (i = 0; i < 250; i++)
+        if (a[i]) zero = 0;
+    check("AllocMem MEMF_CLEAR", a && zero && ((ULONG)a & 15) == 0);
+    b = AllocVec(64, 0);
+    check("AllocVec", b && b != a);
+    a[0] = 0x12345678;
+    FreeMem(a, 1000);
+    FreeVec(b);
+    a = AllocMem(1000, 0);
+    check("FreeMem then reuse", a != 0);
+    FreeMem(a, 1000);
+    pool = CreatePool(MEMF_CLEAR, 4096, 1024);
+    for (i = 0; i < 50; i++) {
+        p[i] = AllocPooled(pool, 100 + i);
+        if (p[i]) memset(p[i], (int)i, 100 + i);
+    }
+    check("AllocPooled", p[0] && p[49] && p[10][99] == 10);
+    for (i = 0; i < 50; i += 2)
+        FreePooled(pool, p[i], 100 + i);
+    DeletePool(pool);
+    check("DeletePool", 1);
+}
+
+static void test_lists(void)
+{
+    struct List l;
+    struct Node n[4];
+    static char *names[4] = { "low", "high", "mid", "first" };
+    int i;
+    l.lh_Head = (struct Node *)&l.lh_Tail;
+    l.lh_Tail = 0;
+    l.lh_TailPred = (struct Node *)&l.lh_Head;
+    for (i = 0; i < 4; i++) {
+        n[i].ln_Name = names[i];
+        n[i].ln_Pri = (signed char)(i == 1 ? 10 : i == 2 ? 5 : 0);
+    }
+    Enqueue(&l, &n[0]);
+    Enqueue(&l, &n[1]);
+    Enqueue(&l, &n[2]);
+    AddHead(&l, &n[3]);
+    check("Enqueue/AddHead order", l.lh_Head == &n[3] && n[3].ln_Succ == &n[1] &&
+          n[1].ln_Succ == &n[2] && n[2].ln_Succ == &n[0]);
+    check("FindName", FindName(&l, "mid") == &n[2] && FindName(&l, "none") == 0);
+    check("RemHead", RemHead(&l) == &n[3] && l.lh_Head == &n[1]);
+}
+
+static void test_signals_ports(void)
+{
+    APTR me = FindTask(0);
+    LONG sig = AllocSignal(-1);
+    APTR port;
+    struct { struct Node n; APTR reply; UWORD len; ULONG data; } msg;
+    check("AllocSignal", sig >= 16 && sig < 32);
+    SetSignal(0, 1UL << sig);
+    Signal(me, 1UL << sig);
+    check("Signal/Wait", Wait(1UL << sig) == (1UL << sig));
+    FreeSignal(sig);
+    port = CreateMsgPort();
+    check("CreateMsgPort", port != 0);
+    memset(&msg, 0, sizeof(msg));
+    msg.data = 77;
+    msg.reply = port;
+    PutMsg(port, &msg);
+    check("PutMsg/GetMsg", GetMsg(port) == &msg && GetMsg(port) == 0);
+    DeleteMsgPort(port);
+}
+
+static void test_format(void)
+{
+    ULONG args[4];
+    args[0] = (ULONG)-42;
+    args[1] = (ULONG)"str";
+    args[2] = 0xBEEF;
+    args[3] = 7;
+    RawDoFmt("%ld|%-5s|%08lx|%3ld", args, 0, fmtbuf);
+    check("RawDoFmt", strcmp(fmtbuf, "-42|str  |0000beef|  7") == 0);
+    {
+        UWORD w[2] = { 65535, 'Q' };
+        RawDoFmt("%d %c", w, 0, fmtbuf);
+        check("RawDoFmt WORD stream", strcmp(fmtbuf, "-1 Q") == 0);
+    }
+}
+
+static void test_utility(void)
+{
+    struct TagItem tags[] = {
+        { TAG_USER + 1, 11 }, { TAG_USER + 2, 22 }, { TAG_DONE, 0 }
+    };
+    struct Hook h;
+    check("GetTagData", GetTagData(TAG_USER + 2, 5, tags) == 22 &&
+          GetTagData(TAG_USER + 9, 5, tags) == 5);
+    check("FindTagItem", FindTagItem(TAG_USER + 1, tags) == &tags[0]);
+    check("Stricmp", Stricmp("MorphOS", "morphos") == 0 && Stricmp("a", "b") < 0);
+    check("UDivMod32", UDivMod32(1000, 7) == 142 && REG_D1 == 6);
+    memset(&h, 0, sizeof(h));
+    h.h_Entry = (APTR)&hook_gate;
+    h.h_Data = (APTR)1000;
+    check("CallHookPkt into PPC", CallHookPkt(&h, (APTR)3, (APTR)4) == 1034);
+}
+
+static void test_dos(void)
+{
+    static const char text[] = "line one\nline two\n";
+    char buf[64], name[128];
+    struct FileInfoBlock *fib = AllocMem(sizeof(*fib), MEMF_CLEAR);
+    BPTR f, l, old;
+    LONG n, found = 0;
+    struct DateStamp ds;
+
+    l = CreateDir("T:qrxmos-test");
+    check("CreateDir", l != 0);
+    old = CurrentDir(l);
+    f = Open("file.txt", MODE_NEWFILE);
+    check("Open new", f != 0);
+    check("Write", Write(f, text, sizeof(text) - 1) == (LONG)sizeof(text) - 1);
+    Close(f);
+    f = Open("file.txt", MODE_OLDFILE);
+    n = Read(f, buf, sizeof(buf));
+    check("Read back", n == (LONG)sizeof(text) - 1 && buf[9] == 'l');
+    check("Seek", Seek(f, 5, OFFSET_BEGINNING) == n && Read(f, buf, 3) == 3 &&
+          buf[0] == 'o' && buf[2] == 'e');
+    Close(f);
+    check("Open missing", Open("missing.txt", MODE_OLDFILE) == 0 && IoErr() == 205);
+    check("Examine dir", Examine(l, fib) && fib->fib_DirEntryType > 0);
+    while (ExNext(l, fib))
+        if (strcmp(fib->fib_FileName, "file.txt") == 0 && fib->fib_Size == n)
+            found = 1;
+    check("ExNext finds file", found && IoErr() == 232);
+    check("NameFromLock", NameFromLock(l, name, sizeof(name)) &&
+          strcmp(name, "T:qrxmos-test") == 0);
+    check("DeleteFile", DeleteFile("file.txt") && !Lock("file.txt", SHARED_LOCK));
+    CurrentDir(old);
+    UnLock(l);
+    check("DeleteFile dir", DeleteFile("T:qrxmos-test"));
+    memcpy(name, "SYS:a", 6);
+    check("AddPart", AddPart(name, "b/c", sizeof(name)) && strcmp(name, "SYS:a/b/c") == 0);
+    check("FilePart", strcmp(FilePart("SYS:a/b/c.txt"), "c.txt") == 0);
+    check("MatchPatternNoCase", MatchPatternNoCase("#?.TXT", "readme.txt") &&
+          !MatchPatternNoCase("#?.txt", "readme.doc"));
+    Fault(205, "open", buf, sizeof(buf));
+    check("Fault", strcmp(buf, "open: object not found") == 0);
+    DateStamp(&ds);
+    check("DateStamp", ds.ds_Days > 17000);
+    FreeMem(fib, sizeof(*fib));
+}
+
+static void test_timer(void)
+{
+    APTR port = CreateMsgPort();
+    struct { UBYTE msg[20]; APTR dev; APTR unit; UWORD cmd; UBYTE flags, err;
+             struct timeval_amiga tv; } *io;
+    io = CreateIORequest(port, sizeof(*io));
+    check("OpenDevice timer", OpenDevice("timer.device", 0, io, 0) == 0);
+    io->cmd = 10; /* TR_GETSYSTIME */
+    DoIO(io);
+    check("TR_GETSYSTIME", io->tv.tv_secs > 1400000000UL);
+    io->cmd = 9; /* TR_ADDREQUEST */
+    io->tv.tv_secs = 0;
+    io->tv.tv_micro = 1000;
+    check("TR_ADDREQUEST", DoIO(io) == 0);
+    CloseDevice(io);
+    DeleteIORequest(io);
+    DeleteMsgPort(port);
+}
+
+int main(char *args, ULONG len)
+{
+    test_memory();
+    test_lists();
+    test_signals_ports();
+    test_format();
+    test_utility();
+    test_dos();
+    test_timer();
+    Printf("apitest: %ld failure(s)\n", (ULONG)failures);
+    return failures ? 10 : 0;
+}
