@@ -8200,7 +8200,7 @@ new file mode 100644
 index 0000000000..5707c65cad
 --- /dev/null
 +++ b/arch/m68k64-native/timer/timer_init.c
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,73 @@
 +/*
 +    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 +
@@ -8218,6 +8218,7 @@ index 0000000000..5707c65cad
 +#include <exec/interrupts.h>
 +#include <proto/exec.h>
 +#include <proto/kernel.h>
++#include <proto/execlock.h>
 +
 +#include "timer_intern.h"
 +#include "timer_macros.h"
@@ -8234,6 +8235,19 @@ index 0000000000..5707c65cad
 +
 +static int Timer_Init(struct TimerBase *TimerBase)
 +{
++#if defined(__AROSEXEC_SMP__)
++    /* As rom/timer/timer_init.c, which this file replaces: the lock of the request lists. Without
++     * it, BeginIO()/AbortIO() on one core and the tick's handleMicroHZ() on core 0 changed the same
++     * list at once (Disable() is per core, and the global Forbid lets a core take its interrupts). */
++    {
++        struct ExecLockBase *ExecLockBase = OpenResource("execlock.resource");
++        if (ExecLockBase)
++        {
++            TimerBase->tb_ExecLockBase = ExecLockBase;
++            TimerBase->tb_ListLock = AllocLock();
++        }
++    }
++#endif
 +    /* an EClock of 1 MHz: the board clock's microseconds */
 +    TimerBase->tb_eclock_rate = 1000000;
 +    SysBase->ex_EClockFrequency = TimerBase->tb_eclock_rate;

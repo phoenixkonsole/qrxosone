@@ -162,12 +162,12 @@ und bleibt bei Update oder Entfernen erhalten.
 
 | Feld | Wert |
 | --- | --- |
-| Größe | 97110768 Bytes, installiert 595239721 Bytes |
-| SHA-256 | `8167e4ec0509e3c02ba19ece9452a380322b00c1f1ef9ff8ba028eb19d652144` |
+| Größe | 97160080 Bytes, installiert 595239026 Bytes |
+| SHA-256 | `7ca0457f5dffbca1da9174ece658145d704d2ebd7fd991cf07ebedb8f2df3511` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thunderraven-153.8.0-1/thunderraven-153.8.0-qrx64-1.tar.xz` |
 
 Im Gast geprüft (`tools/armithlon/thunderraven/tests/run-thunderraven.sh`): Das Mail-Fenster kommt nach rund
-130 s, NSS läuft (Passwortablage, 118 Wurzeln für TLS), OpenPGP meldet „nicht verfügbar“. Die Katalogzeile ist
+170 s, NSS läuft (Passwortablage, 118 Wurzeln für TLS), OpenPGP meldet „nicht verfügbar“. Die Katalogzeile ist
 eingetragen; das Release `appstore-thunderraven-153.8.0-1` mit genau dieser Datei muss noch angelegt werden, sonst
 schlägt die Installation fehl. Kein Produkt von Mozilla oder MZLA; „Thunderbird“ ist eine Marke der Mozilla Foundation.
 

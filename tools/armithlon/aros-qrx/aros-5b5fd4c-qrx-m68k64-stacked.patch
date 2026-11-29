@@ -2784,13 +2784,13 @@ diff --git a/rom/hidds/hidd/include/hidd.h b/rom/hidds/hidd/include/hidd.h
  #endif /* HIDD_HIDD_H */
 diff --git a/rom/intuition/findmonitor.c b/rom/intuition/findmonitor.c
 --- a/rom/intuition/findmonitor.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/rom/intuition/findmonitor.c	2026-11-29 19:52:57.142412984 +0000
++++ b/rom/intuition/findmonitor.c	2026-11-29 20:11:24.150203719 +0000
 @@ -79,7 +79,7 @@
   */
  void *FindBest3dMonitor(void *family, struct IntuitionBase *IntuitionBase)
  {
 -    STACKED ULONG capmsgID;
-+    STACKED_ULONG capmsgID;
++    STACKED IPTR capmsgID;
      void *ret = NULL;
      ULONG maxidx = 0;
      struct MinNode *n;
@@ -8545,13 +8545,13 @@ diff --git a/workbench/system/Workbook/classes.h b/workbench/system/Workbook/cla
  Class *WBWindow_MakeClass(struct WorkbookBase *wb);
 diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp.c
 --- a/workbench/system/Workbook/wbapp.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/workbench/system/Workbook/wbapp.c	2026-11-29 19:52:57.097739187 +0000
++++ b/workbench/system/Workbook/wbapp.c	2026-11-29 20:11:24.133395457 +0000
 @@ -116,7 +116,7 @@
  
      /* Get rid of the subwindows */
      while ((tmp = NextObject(&tstate))) {
 -        STACKED ULONG omrmethodID;
-+        STACKED_ULONG omrmethodID;
++        STACKED IPTR omrmethodID;
          omrmethodID = OM_REMOVE;
          DoMethodA(tmp, &omrmethodID);
          DisposeObject(obj);
@@ -8560,7 +8560,7 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
  static IPTR WBAppRemMember(Class *cl, Object *obj, struct opMember *opm)
  {
 -    STACKED ULONG omrmethodID;
-+    STACKED_ULONG omrmethodID;
++    STACKED IPTR omrmethodID;
      omrmethodID = OM_REMOVE;
      return DoMethodA(opm->opam_Object, &omrmethodID);
  }
@@ -8569,7 +8569,7 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
  
      if ((owin = wbLookupWindow(cl, obj, win))) {
 -        STACKED ULONG wbrefmethodID;
-+        STACKED_ULONG wbrefmethodID;
++        STACKED IPTR wbrefmethodID;
          wbrefmethodID = WBWM_REFRESH;
          DoMethodA(owin, &wbrefmethodID);
      }
@@ -8578,7 +8578,7 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
  
      if ((owin = wbLookupWindow(cl, obj, win))) {
 -        STACKED ULONG wbnewsmethodID;
-+        STACKED_ULONG wbnewsmethodID;
++        STACKED IPTR wbnewsmethodID;
          wbnewsmethodID = WBWM_NEWSIZE;
          DoMethodA(owin, &wbnewsmethodID);
      }
@@ -8587,7 +8587,7 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
  
      if ((owin = wbLookupWindow(cl, obj, win))) {
 -        STACKED ULONG wbintuitmethodID;
-+        STACKED_ULONG wbintuitmethodID;
++        STACKED IPTR wbintuitmethodID;
          wbintuitmethodID = WBWM_INTUITICK;
          DoMethodA(owin, &wbintuitmethodID);
      }
@@ -8611,25 +8611,25 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
      }
 diff --git a/workbench/system/Workbook/wbicon.c b/workbench/system/Workbook/wbicon.c
 --- a/workbench/system/Workbook/wbicon.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/workbench/system/Workbook/wbicon.c	2026-11-29 19:52:57.096990765 +0000
++++ b/workbench/system/Workbook/wbicon.c	2026-11-29 20:11:24.099854800 +0000
 @@ -248,7 +248,7 @@
  
      if (dclicked)
      {
 -        STACKED ULONG openmethodID;
-+        STACKED_ULONG openmethodID;
++        STACKED IPTR openmethodID;
          openmethodID = WBIM_Open;
          DoMethodA(obj, (Msg)&openmethodID);
      }
 diff --git a/workbench/system/Workbook/workbook.c b/workbench/system/Workbook/workbook.c
 --- a/workbench/system/Workbook/workbook.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/workbench/system/Workbook/workbook.c	2026-11-29 19:52:57.097198256 +0000
++++ b/workbench/system/Workbook/workbook.c	2026-11-29 20:11:24.116547613 +0000
 @@ -43,7 +43,7 @@
  
      wb->wb_App = NewObject(WBApp, NULL, TAG_END);
      if (wb->wb_App) {
 -        STACKED ULONG wbmethodID;
-+        STACKED_ULONG wbmethodID;
++        STACKED IPTR wbmethodID;
          wbmethodID = WBAM_WORKBENCH;
          DoMethodA(wb->wb_App, &wbmethodID);
          DisposeObject(wb->wb_App);
@@ -8718,7 +8718,7 @@ diff --git a/workbench/tools/Calculator.c b/workbench/tools/Calculator.c
  static char op2char(int op)
 diff --git a/workbench/tools/Edit/Search.c b/workbench/tools/Edit/Search.c
 --- a/workbench/tools/Edit/Search.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/workbench/tools/Edit/Search.c	2026-11-29 19:52:57.076810152 +0000
++++ b/workbench/tools/Edit/Search.c	2026-11-29 20:11:24.084192130 +0000
 @@ -467,7 +467,7 @@
  void ReplaceAllPat( Project p )
  {
@@ -8728,15 +8728,6 @@ diff --git a/workbench/tools/Edit/Search.c b/workbench/tools/Edit/Search.c
  		STRPTR occur;
  		STRPTR _find_, _replace_;
  	}	args;
-@@ -677,7 +677,7 @@
- /*** Search for the corresponding bracket under cursor ***/
- void match_bracket( Project p )
- {
--        STACKED UBYTE ch;
-+        STACKED_UBYTE ch;
- 	BYTE i;
- 
- 	/* Look if character under cursor is registered */
 diff --git a/workbench/tools/InstallAROS/ia_install.h b/workbench/tools/InstallAROS/ia_install.h
 --- a/workbench/tools/InstallAROS/ia_install.h	2026-10-02 09:26:44.000000000 +0000
 +++ b/workbench/tools/InstallAROS/ia_install.h	2026-11-29 19:52:57.073336600 +0000
