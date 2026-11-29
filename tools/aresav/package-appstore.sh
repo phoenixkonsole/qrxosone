@@ -32,6 +32,7 @@ python3 -I "$ARES_TOOLS/branding/make-logo-headers.py" "$ARES_TOOLS/branding/are
 cp "$S/brand/Start.info" "$S/brand/logo.png" "$D/"
 cp "$CLAMAV_SRC/COPYING.txt" "$D/COPYING-ClamAV-GPL-2.0.txt"
 cp "$OPENSSL_SRC/LICENSE.txt" "$D/COPYING-OpenSSL-Apache-2.0.txt"
+cp "$GIMP_WORK/src/libarchive/COPYING" "$D/COPYING-libarchive-BSD.txt"
 [ -d "$CLAMAV_SRC/COPYING" ] && for f in "$CLAMAV_SRC"/COPYING/COPYING.*; do cp "$f" "$D/COPYING-ClamAV-$(basename "$f" | sed 's/^COPYING\.//').txt"; done
 cp "$ARES_TOOLS/README-package.txt" "$D/README.txt"
 chmod 755 "$D/ARESAV" "$D/Start"; chmod 644 "$D/clamav.crt"

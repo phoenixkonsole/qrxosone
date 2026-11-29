@@ -42,14 +42,14 @@ Der Name ARES AV statt „ClamAV“ ist **rechtlich nicht zwingend, aber richtig
 | `tools/aresav/patches/` | Änderungen an ClamAV und OpenSSL als je ein Patch (`make-patches.sh` schreibt sie) |
 | `tools/aresav/crates/` | `extract-hunks.py` (holt die AROS-Änderungen an errno, getrandom, rustix, libc aus dem ThunderRaven-Patch) und kleine eigene Crate-Patches (`filetime`) |
 | `tools/aresav/openssl/` | OpenSSL-Zielbeschreibung `qrx-aros-m68k64` |
-| `tools/aresav/src/` | ARES AVs eigener Code: `ARESAV.c` (Fenster, DAEMON, Port „ARES“), `ares_cli.c` (Shell), `ares_engine.c` (libclamav, Threads, Quarantäne, Einstellungen, Host), `ARESAntivirus.c` (alter Name), `ares_logo.h` |
+| `tools/aresav/src/` | ARES AVs eigener Code: `ARESAV.c` (Fenster, DAEMON, Port „ARES“), `ares_cli.c` (Shell), `ares_engine.c` (libclamav, Threads, Quarantäne, Einstellungen, Host), `ares_unrar.c` (RAR über libarchive), `ARESAntivirus.c` (alter Name), `ares_logo.h` |
 | `tools/aresav/branding/` | das ARES-AV-Logo und `make-logo-headers.py` (Emblem, Wortmarke, App-Store-Icon, `Start.info`) |
 | `tools/aresav/host/ares-signatures` | Host-Seite der Updates (`/qrx/netctl ares-…`, Dienst 11) |
 | `tools/aresav/tests/` | Gast-Tests (`run-guest.sh`, Testdateien, EICAR- und Hash-Testsignaturen) |
 | `upstream/armithlon/2.6/engine/full68k/qrx_hash_door.c` | die Host-Tür der Engine: MD5/SHA-1/SHA-256/SHA-512 nativ (Dienst 15), Test `tests/hash_door_tests.c` |
 
 **Wiederverwendet statt neu gemacht:** die Compiler und AROS 64 aus `prebuilt-toolchains`; die Paket-Skripte des
-GIMP-Ports für zlib, bzip2, pcre2, libxml2, json-c und `qrx-iconv` (`tools/gimp/build.sh`, Archive aus
+GIMP-Ports für zlib, bzip2, xz, pcre2, libxml2, json-c, `qrx-iconv` und libarchive (RAR) (`tools/gimp/build.sh`, Archive aus
 `upstream/gimp`) samt seinen Cross-Wrappern und der CMake-Toolchain; der Rust-Port (`tools/armithlon/rust`:
 Zielbeschreibung, std, `libc`-AROS-Patch, `build-target-std.sh`); die AROS-Patches für rustix, getrandom, errno,
 libc aus dem ThunderRaven/Gecko-Port; der Zeichenstil von Aura/App Store; die Host-Steuerung (Dienst 11) und
@@ -149,6 +149,30 @@ Profil danach (`run-guest.sh` mit `PROFILE`, `tools/armithlon/ec64prof.py`): kei
 Mustersuche (`cli_bm_scanbuff`, `cli_ac_scanbuff`), Typerkennung, AROS' Speicherverwaltung und Spinlocks,
 das Lesen über hostfs. Ein Fehler in AROS' pthread (siehe unten) ließ vorher den ersten Scanner-Thread nie enden.
 
+## RAR (frei, mit libarchive)
+
+ClamAV entpackt RAR mit der UnRAR-Bibliothek von RARLAB. Deren Lizenz verbietet, den Code zum Nachbau eines
+RAR-Packers zu nutzen, und gilt deshalb als unfrei; Debians Archiv lässt sie weg. ARES AV nimmt stattdessen die
+RAR-Leser von **libarchive** (BSD-Lizenz, aus der Formatbeschreibung geschrieben, nicht aus RARLABs Code),
+schon im Repository für den GIMP-Port (`upstream/gimp/libarchive_3.8.11`, gebaut mit `tools/gimp/pkgs`):
+`src/ares_unrar.c` setzt ClamAVs UnRAR-Schnittstelle (`libclamunrar_iface`: öffnen, Kopf lesen, entpacken,
+überspringen, schließen) darauf um; libclamav ruft sie statisch gelinkt auf (`UNRAR_LINKED`), ohne Änderung an
+ClamAV selbst. CRC32 und Kompressionsmethode jedes Eintrags, die libclamav mit Container-Signaturen (`.cdb`)
+vergleicht, liest ein kleiner eigener Parser aus den RAR4- und RAR5-Dateiköpfen, weil libarchive sie nicht
+herausgibt.
+
+Geht: RAR 1.5 bis 4.x (auch RAR 2.9/3.x komprimiert, solid) und RAR5 (komprimiert, solid, mit Filtern),
+Verzeichnisse, verschachtelte Archive (ZIP im RAR …), CRC/Methode für `.cdb`. Verschlüsselte Einträge und
+Archive mit verschlüsselten Köpfen werden wie bei UnRAR als verschlüsselt gemeldet (für die Heuristik
+„verschlüsselte Archive“), aber nicht entpackt – UnRAR könnte das ohne Passwort auch nicht. Nicht: mehrteilige
+Archive über den ersten Teil hinaus, RAR-Kommentare.
+
+Geprüft im Gast (`tests/make-testfiles.sh`): EICAR in RAR4 und RAR5 (`tests/make-rar.py`, ein eigener kleiner
+Schreiber für gespeicherte Einträge nach der Formatbeschreibung, `bsdtar` liest sie), EICAR in einem ZIP in einem
+RAR5, und komprimierte Archive aus libarchives Testsuite (`tests/rar-samples.py`: RAR 3, RAR5, RAR5 solid),
+gefunden über Hash-Signaturen der Dateien *in* den Archiven (`tests/ares-test-rar.hsb`): das geht nur, wenn
+richtig entpackt wurde. CRC32 im Gast bitgleich mit dem Host.
+
 ## AROS-Fehler und Anpassungen
 
 1. **Deadlock beim Thread-Ende in AROS' pthread, in AROS behoben** (`compiler/pthread/pthread_create.c`,
@@ -179,8 +203,8 @@ das Lesen über hostfs. Ein Fehler in AROS' pthread (siehe unten) ließ vorher d
 - **Volle Signaturen im Gast noch nicht gemessen:** database.clamav.net war aus der Bauumgebung nicht erreichbar.
   Erwartet: rund 1 GB RAM nach dem Laden (2048 MB Vorgabe des Gasts reichen), Ladezeit im Minutenbereich auf dem
   emulierten EC64; dafür ist „beim Start bereithalten“ da.
-- **Kein RAR** (UnRAR hat eine unfreie Lizenz; Debians Archiv lässt es weg). Alles andere, was libclamav
-  entpackt, ist drin: ZIP, 7z, gzip, bzip2, xz, tar, CAB/CHM (libmspack), OLE2, PDF, HTML, Mail, PE/ELF/Mach-O,
+- **RAR ohne verschlüsselte Archive und ohne mehrteilige Sätze** (siehe „RAR“). Sonst entpackt libclamav alles
+  wie gewohnt: ZIP, 7z, gzip, bzip2, xz, tar, CAB/CHM (libmspack), OLE2, PDF, HTML, Mail, PE/ELF/Mach-O,
   OneNote, Bilder (Fuzzy-Hash).
 - **Kein Echtzeitschutz beim Dateizugriff:** AROS hat keine Datei-Ereignisse wie fanotify; stattdessen die
   Download-Prüfung über `C:ARESAntivirus`/Port und die geplante Prüfung über den DAEMON.

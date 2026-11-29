@@ -14,9 +14,9 @@ ares_link_lld
 B=$ARES_WORK/build/ares
 mkdir -p "$B" "$ARES_OUT/Certs" "$ARES_OUT/Signatures" "$ARES_OUT/Quarantine" "$ARES_OUT/C"
 CF=($ARES_OPT_CFLAGS -Wall -Wno-unused-function -I"$ARES_STAGE/include" -I"$ARES_TOOLS/src"
-    -DARES_VERSION_STR="\"$ARES_VERSION\"")
+    -DARES_VERSION_STR="\"$ARES_VERSION\"" -I"$CLAMAV_SRC/libclamunrar_iface")
 objs=()
-for c in ares_engine ares_cli ARESAV; do
+for c in ares_engine ares_cli ares_unrar ARESAV; do
   m68k64-aros-cc "${CF[@]}" -c "$ARES_TOOLS/src/$c.c" -o "$B/$c.o"
   objs+=("$B/$c.o")
 done
@@ -25,7 +25,7 @@ L=$ARES_STAGE/lib
 [ -f "$QRX_SDK/lib/libpthread.qrx" ] || { echo "AROS 64's libpthread.a lacks the TLS fix: run build-deps.sh"; exit 1; }
 m68k64-aros-cc -o "$B/ARESAV" "${objs[@]}" "$L/libclamav_static.a" "$L/libclamav_rust.a" "$L/libclamav_static.a" \
   "$L/libmspack.a" "$L/libssl.a" "$L/libcrypto.a" "$L/libxml2.a" "$L/libpcre2-8.a" "$L/libjson-c.a" \
-  "$L/libbz2.a" "$L/libz.a" "$L/libiconv.a" -lm
+  "$L/libarchive.a" "$L/liblzma.a" "$L/libbz2.a" "$L/libz.a" "$L/libiconv.a" -lm
 "$QRX_LLVM/bin/llvm-strip" --strip-debug -o "$ARES_OUT/ARESAV" "$B/ARESAV"
 cp "$CLAMAV_SRC/certs/clamav.crt" "$ARES_OUT/Certs/"
 m68k64-aros-cc $ARES_OPT_CFLAGS -Wall -I"$ARES_TOOLS/src" -o "$B/ARESAntivirus" "$ARES_TOOLS/src/ARESAntivirus.c"

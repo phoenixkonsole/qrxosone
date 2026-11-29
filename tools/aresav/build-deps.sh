@@ -12,7 +12,7 @@ if [ ! -f "$QRX_SDK/lib/libpthread.qrx" ]; then
   "$QRX_REPO/tools/armithlon/aros-qrx/build-pthread.sh" \
     "$QRX_REPO/upstream/aros-deadwood/source/deadwood-AROS-master-5b5fd4cfd4f0.tar.xz" "$QRX_LLVM/bin" "$QRX_AROS64"
 fi
-"$QRX_REPO/tools/gimp/build.sh" zlib bzip2 pcre2 libxml2 json-c qrx-iconv
+"$QRX_REPO/tools/gimp/build.sh" zlib bzip2 xz-utils pcre2 libxml2 json-c qrx-iconv libarchive
 [ -f "$ARES_STAGE/lib/libcrypto.a" ] || "$ARES_TOOLS/build-openssl.sh"
 if ! ls "$QRX_RUST/lib/rustlib/x86_64-unknown-linux-gnu/lib"/libproc_macro-*.rlib >/dev/null 2>&1; then
   QRX_STD_HOST=1 bash "$QRX_REPO/tools/armithlon/rust/build-target-std.sh" "$QRX_RUST"   # host proc_macro
