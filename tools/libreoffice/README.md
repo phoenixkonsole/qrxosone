@@ -106,7 +106,8 @@ kein Python, keine Erweiterungen, keine Datenbank, kein Skia/OpenGL, keine Hilfe
 | `configure` für `m68k64-unknown-aros` | läuft durch |
 | Linux-Werkzeuge (cross-toolset: cppumaker, svidl, …) | gebaut |
 | Bau für m68k64 | läuft; sal, Boost, ICU (mit Big-Endian-Daten) und die ersten Module übersetzen; siehe unten |
-| UNO-Brücke, VCL-Plugin | geschrieben, übersetzen noch nicht im Gesamtbau getestet, **im Gast nicht getestet** |
+| UNO-Brücke | übersetzt im Gesamtbau; **der ABI-Test läuft im Gast durch** (siehe unten) |
+| VCL-Plugin | geschrieben, im Gast nicht getestet |
 | Programm linken, im EC64-Gast starten | offen |
 | App-Store-Paket | Skript fertig (`package-appstore.sh`), Archiv gibt es erst nach dem Bau |
 
@@ -117,12 +118,33 @@ Ehrlich: Ein laufendes LibreOffice gibt es noch nicht. Offen in dieser Reihenfol
 2. Linken mit collect-aros: ein sehr großes statisches Programm; offene Symbole (z. B. aus `xmlsecurity` ohne
    Kryptographie) schließen.
 3. Im EC64-Gast: zuerst `soffice.bin --headless --convert-to pdf` (sal, UNO-Brücke, Filter, ohne Fenster), dann die
-   Oberfläche. Die Brücke ist der riskanteste Teil (ABI aus dem Compiler-Code abgeleitet, nicht gegen einen Test im
-   Gast geprüft).
+   Oberfläche. Für die Brücke ist der Assembler-Teil im Gast geprüft, die Anbindung an cppu noch nicht.
 4. Geschwindigkeit messen. Der EC64 rechnet Gleitkomma in Software; Calc wird das spüren. Ein Start dauert auf einem
    Interpreter-Kern lange, mit dem Long-Mode-JIT deutlich kürzer.
 5. Deutsch als Oberflächensprache (`--with-lang="en-US de"`, braucht `orig-translations` aus dem Ubuntu-Archiv),
    Kryptographie (OpenSSL 3.5 aus dem tor-Port) für Signaturen und verschlüsselte Dokumente.
+
+## Test der UNO-Brücke im Gast
+
+`tests/run-bridgeabi.sh` baut `tests/bridgeabi.cpp` mit `call.s` und `flush.c` der Brücke und startet es auf der
+EC64-Referenzmaschine (`qrxboot`, 2 Kerne, QRX OS One 64 von einer FFS-Platte):
+
+```sh
+QRXBOOT=<engine build>/qrxboot tools/libreoffice/tests/run-bridgeabi.sh /tmp/bridgeabi
+```
+
+Geprüft wird gegen Code, den der m68k64-clang selbst erzeugt:
+- UNO → C++: `qrxM68k64CallVirtual` ruft echte virtuelle Methoden mit Slots, wie `uno2cpp.cxx` sie baut: `long`,
+  `double`, `int`, `float`, `signed char`, `short`, `bool` gemischt, eine Struktur als Ergebnis (versteckter Zeiger,
+  D0 = dieser Zeiger), `double`/`float`/`int` als Ergebnis, eine C++-Ausnahme aus der Methode durch `call.s`;
+- C++ → UNO: übersetzter Code ruft über eine Vtable aus Code-Schnipseln (dieselben Bytes wie `cpp2uno.cxx`, danach
+  `CacheClearE`) in `qrxM68k64VtableSlotCall`; die Slots kommen richtig an, Struktur-Ergebnis mit dem 4-Byte-Pop
+  (auch mit lokalen Variablen um den Aufruf), Vorzeichenerweiterung, eine C++-Ausnahme aus der Brücke zum Aufrufer.
+
+Ergebnis (2026-11-29): `uno->C++ done, 0 failures`, `C++->uno done, 0 failures`, `PASS: m68k64 bridge ABI`.
+
+Den Emulator dafür baut man aus `upstream/armithlon/2.6/engine` (`-DQRX_ENABLE_MUSASHI=ON`, Musashi über
+`tools/fetch-musashi.sh`; auf Linux braucht CMake die Pakete für EGL/OpenGL, SDL2, ALSA, DRM und Vulkan-Header).
 
 ## Name: LibreOffice oder eigener Name?
 

@@ -1752,10 +1752,10 @@ index 92777dd33..300eb901e 100644
  $(eval $(call gb_UnpackedTarball_add_file,icu,source/data/brkitr/khmerdict.dict,external/icu/khmerdict.dict))
 diff --git a/external/icu/icu4c-aros.patch.1 b/external/icu/icu4c-aros.patch.1
 new file mode 100644
-index 000000000..b163741ed
+index 000000000..e89435248
 --- /dev/null
 +++ b/external/icu/icu4c-aros.patch.1
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,35 @@
 +QRX OS One 64 (AROS, m68k64-unknown-aros): a Unix like Linux for ICU's make fragment; IEEE doubles (soft float) for double-conversion
 +
 +--- a/source/acinclude.m4	2026-11-28 23:03:51.011198195 +0000
@@ -1780,6 +1780,17 @@ index 000000000..b163741ed
 + #define DOUBLE_CONVERSION_CORRECT_DOUBLE_OPERATIONS 1
 + #elif defined(__mc68000__) || \
 +     defined(__pnacl__) || defined(__native_client__)
++--- a/source/common/unicode/ptypes.h
+++++ b/source/common/unicode/ptypes.h
++@@ -56,7 +56,7 @@
++ // implementations (looking at you, Apple, spring 2024) actually do this, so
++ // ICU4C must detect and deal with that.
++ #if !defined(__cplusplus) && !defined(U_IN_DOXYGEN)
++-#   if U_HAVE_CHAR16_T
+++#   if U_HAVE_CHAR16_T && !defined(__AROS__) /* AROS has no uchar.h */
++ #       include <uchar.h>
++ #   else
++         typedef uint16_t char16_t;
 diff --git a/external/liborcus/UnpackedTarball_liborcus.mk b/external/liborcus/UnpackedTarball_liborcus.mk
 index 8183c8bb0..1f35382a8 100644
 --- a/external/liborcus/UnpackedTarball_liborcus.mk
@@ -2043,10 +2054,10 @@ index 000000000..22680fbdf
 +# vim: set noet sw=4 ts=4:
 diff --git a/solenv/gbuild/platform/aros/include/pthread.h b/solenv/gbuild/platform/aros/include/pthread.h
 new file mode 100644
-index 000000000..dbd124ce4
+index 000000000..39e6cde6e
 --- /dev/null
 +++ b/solenv/gbuild/platform/aros/include/pthread.h
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,92 @@
 +/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 +/*
 + * This file is part of the LibreOffice project.
@@ -2082,6 +2093,7 @@ index 000000000..dbd124ce4
 +#define StackSwapArgs __qrx_StackSwapArgs
 +#define StackSwapStruct __qrx_StackSwapStruct
 +#define TagItem __qrx_TagItem
++#define Tag __qrx_Tag
 +#define Task __qrx_Task
 +#endif
 +
@@ -2104,6 +2116,7 @@ index 000000000..dbd124ce4
 +#undef StackSwapArgs
 +#undef StackSwapStruct
 +#undef TagItem
++#undef Tag
 +#undef Task
 +#undef ADDHEAD
 +#undef ADDTAIL
@@ -2183,10 +2196,10 @@ index 17cf238fb..71a33d533 100644
      $(gb_OBJCXXFLAGS) \
 diff --git a/vcl/aros/arosinst.cxx b/vcl/aros/arosinst.cxx
 new file mode 100644
-index 000000000..347b8df0a
+index 000000000..61e3097c0
 --- /dev/null
 +++ b/vcl/aros/arosinst.cxx
-@@ -0,0 +1,555 @@
+@@ -0,0 +1,556 @@
 +/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 +/*
 + * This file is part of the LibreOffice project.
@@ -2216,6 +2229,7 @@ index 000000000..347b8df0a
 +#include <headless/CairoCommon.hxx>
 +#include <salwtype.hxx>
 +#include <unx/gendata.hxx>
++#include <vcl/event.hxx>
 +#include <vcl/keycodes.hxx>
 +#include <vcl/settings.hxx>
 +#include <vcl/svapp.hxx>
