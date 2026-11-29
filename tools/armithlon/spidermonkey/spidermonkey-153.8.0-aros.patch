@@ -343,7 +343,7 @@
  	$(call py_action,check_binary $(@F),$@)
  endif # WINNT && clang-cl
  
-@@ -528,8 +535,18 @@
+@@ -528,8 +535,23 @@
  	$(REPORT_BUILD)
  	$(call BUILDSTATUS,START_SharedLib $@)
  	$(RM) $@
@@ -354,6 +354,11 @@
 +# as a shared object would: hidden symbols stay inside it, each NSPR library keeps its own
 +# libVersionPoint, and the program's __cxa_pure_virtual wins over a library's copy
 +	$(or $(LLVM_OBJCOPY),llvm-objcopy) --localize-hidden --localize-symbol=libVersionPoint --weaken-symbol=__cxa_pure_virtual $@
++# NSS's softoken and freebl, which NSS loads itself (PR_LoadLibrary, on AROS from the program:
++# security/manager/ssl/nsNSSComponent.cpp): only what their version script exports stays global,
++# as in a shared object (libsoftokn3 and libssl3 both hold freebl's loader, whose functions have
++# the names of libfreebl3's)
++	$(if $(filter libsoftokn3$(DLL_SUFFIX) libfreebl3$(DLL_SUFFIX),$(notdir $@)),$(PYTHON3) $(topsrcdir)/config/aros-dso-exports.py $(or $(LLVM_OBJCOPY),llvm-objcopy) $@ $(EXTRA_DSO_LDOPTS))
 +	printf '%s\n' $(abspath $(SHARED_LIBS)) $(addprefix OS:,$(OS_LIBS)) > $@.deps
 +else
  	$(MKSHLIB) $(if $(filter clang-cl_WINNT,$(CC_TYPE)_$(OS_ARCH)),-IMPLIB:$(basename $(@F)).lib )$($(notdir $@)_OBJS) $(filter %.res,$^) $(RELRHACK_LDFLAGS) $(LDFLAGS) $(STATIC_LIBS) $(SHARED_LIBS) $(EXTRA_DSO_LDOPTS) $(MOZ_GLUE_LDFLAGS) $(OS_LIBS)
@@ -3009,6 +3014,71 @@
      manifest = reftest.ReftestManifest(finder=context._finder)
      manifest.load(path)
      return manifest
+--- a/security/manager/ssl/nsNSSComponent.cpp
++++ b/security/manager/ssl/nsNSSComponent.cpp
+@@ -89,6 +89,41 @@
+ // Forward declaration.
+ nsresult CommonInit();
+ 
++#ifdef __AROS__
++#  include "prlink.h"
++
++// QRX OS One 64: AROS has no dynamic linker. NSS loads its software token (libsoftokn3) and
++// softoken its crypto library (libfreebl3) with PR_LoadLibrary; both are linked into the program
++// (toolkit/library/moz.build) with only their exported symbols global (config/rules.mk), and NSPR
++// finds them here by their file names, with the symbols pk11load.c and loader.c look up.
++extern "C" {
++void FC_GetFunctionList();
++void FC_GetInterface();
++void NSC_GetFunctionList();
++void NSC_GetInterface();
++void NSC_ModuleDBFunc();
++void FREEBL_GetVector();
++}
++
++static void RegisterStaticNSSLibraries() {
++  static const bool sRegistered = [] {
++    static const PRStaticLinkTable sSoftokn[] = {
++        {"FC_GetFunctionList", (PRFuncPtr)FC_GetFunctionList},
++        {"FC_GetInterface", (PRFuncPtr)FC_GetInterface},
++        {"NSC_GetFunctionList", (PRFuncPtr)NSC_GetFunctionList},
++        {"NSC_GetInterface", (PRFuncPtr)NSC_GetInterface},
++        {"NSC_ModuleDBFunc", (PRFuncPtr)NSC_ModuleDBFunc},
++        {nullptr, nullptr}};
++    static const PRStaticLinkTable sFreebl[] = {
++        {"FREEBL_GetVector", (PRFuncPtr)FREEBL_GetVector}, {nullptr, nullptr}};
++    PR_LoadStaticLibrary(MOZ_DLL_PREFIX "softokn3" MOZ_DLL_SUFFIX, sSoftokn);
++    PR_LoadStaticLibrary(MOZ_DLL_PREFIX "freebl3" MOZ_DLL_SUFFIX, sFreebl);
++    return true;
++  }();
++  (void)sRegistered;
++}
++#endif
++
+ template <const glean::impl::QuantityMetric* metric>
+ class MOZ_RAII AutoGleanTimer {
+  public:
+@@ -145,6 +180,10 @@
+ // to ensure that NSS is initialized.
+ bool EnsureNSSInitializedChromeOrContent() {
+   static Atomic<bool> initialized(false);
++
++#ifdef __AROS__
++  RegisterStaticNSSLibraries();
++#endif
+ 
+   if (initialized) {
+     return true;
+@@ -1495,6 +1534,9 @@
+ 
+ nsresult nsNSSComponent::InitializeNSS() {
+   MOZ_LOG(gPIPNSSLog, LogLevel::Debug, ("nsNSSComponent::InitializeNSS\n"));
++#ifdef __AROS__
++  RegisterStaticNSSLibraries();
++#endif
+   AUTO_PROFILER_LABEL("nsNSSComponent::InitializeNSS", OTHER);
+   AUTO_PROFILER_MARKER("nsNSSComponent::InitializeNSS", OTHER);
+ 
 --- a/security/moz.build
 +++ b/security/moz.build
 @@ -147,6 +147,10 @@
@@ -6667,6 +6737,20 @@
      ):
          elf_note = """
  #include <elf.h>
+--- a/toolkit/library/moz.build
++++ b/toolkit/library/moz.build
+@@ -148,6 +148,11 @@
+     "js",
+ ]
+ 
++if CONFIG["OS_TARGET"] == "AROS":
++    # QRX OS One 64: NSS's software token and its crypto library, which NSS loads at run time
++    # elsewhere, go into the program (security/manager/ssl/nsNSSComponent.cpp)
++    USE_LIBS += ["freebl3", "softokn3"]
++
+ USE_LIBS += [
+     "abseil",
+     "gkcodecs",
 --- a/toolkit/moz.configure
 +++ b/toolkit/moz.configure
 @@ -529,6 +529,9 @@
@@ -7633,6 +7717,34 @@
 +for a in sys.argv[1:]:
 +    visit(a)
 +print(" ".join(order + oslibs))
+--- /dev/null
++++ b/config/aros-dso-exports.py
+@@ -0,0 +1,25 @@
++# QRX OS One 64: AROS has no dynamic linker, so Gecko's "shared libraries" are relocatable objects
++# (see config/rules.mk). This keeps only the symbols a library's version script exports global, as
++# a shared object would. usage: aros-dso-exports.py <llvm-objcopy> <library> <its link options>...
++# (the options hold -Wl,--version-script,<file>)
++import re
++import subprocess
++import sys
++
++objcopy, lib = sys.argv[1], sys.argv[2]
++scripts = [a.split(",", 2)[2] for a in sys.argv[3:] if a.startswith("-Wl,--version-script,")]
++if not scripts:
++    sys.exit("aros-dso-exports.py: %s has no version script" % lib)
++names, section = [], None
++for line in open(scripts[0]):
++    line = line.split("#", 1)[0].strip()
++    if line in ("global:", "local:"):
++        section = line
++    elif section == "global:" and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*;", line):
++        names.append(line[:-1])
++if not names:
++    sys.exit("aros-dso-exports.py: no exported symbols in " + scripts[0])
++keep = lib + ".exports"
++with open(keep, "w") as f:
++    f.write("\n".join(names) + "\n")
++subprocess.check_call([objcopy, "--keep-global-symbols=" + keep, lib])
 --- /dev/null
 +++ b/gfx/gl/GLContextProviderAROS.cpp
 @@ -0,0 +1,161 @@

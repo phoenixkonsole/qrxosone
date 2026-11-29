@@ -38,8 +38,8 @@ Linux i386 GUI work: [embedded X11 subset and AROS windows](docs/QRX_X11.md).
 Blender 2.79b as a 68k AROS program, headless stage with the second 68100 core:
 [plan, state and measurements](docs/BLENDER_AROS68K.md), [build](tools/blender/README.md).
 
-ThunderRaven for AROS, Thunderbird 153.8.0's source for QRX OS One 64 on ThunderCat's Gecko port
-(not built yet): [port, patches, App Store package, naming](tools/armithlon/thunderraven/README.md).
+ThunderRaven for AROS, Thunderbird 153.8.0's source for QRX OS One 64 on ThunderCat's Gecko port, starts to its
+mail window in the guest, with an App Store package: [port, patches, naming](tools/armithlon/thunderraven/README.md).
 
 VLC media player 3.0.24 (with FFmpeg 7.1.1) for QRX OS One 64, with its own player window, video and
 board sound output and an App Store package; upstream archives in `upstream/vlc`, patches and the QRX modules
