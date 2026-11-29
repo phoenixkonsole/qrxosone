@@ -21,6 +21,7 @@ void prefs_default(aura_prefs *ap)
     memset(ap, 0, sizeof *ap);
     aura_params_default(&ap->p);
     ap->lang = 1;                 /* German, with the German system prompt (aura_default_system) */
+    snprintf(ap->p.system, sizeof ap->p.system, "%s", aura_default_system(1));
     ap->autoload = 1;
 }
 
@@ -64,7 +65,7 @@ int prefs_save(const aura_prefs *ap)
     PF("temp_milli", p->temp); PF("top_p_milli", p->top_p); PF("min_p_milli", p->min_p); PF("repeat_penalty_milli", p->repeat_penalty);
     PI("top_k", p->top_k); PI("repeat_last_n", p->repeat_last_n); PI("seed", p->seed);
     PI("kv_f32", p->kv_f32); PI("flash_attn", p->flash_attn); PI("poll", p->poll);
-    PI("lang", ap->lang); PI("autoload", ap->autoload);
+    PI("lang", ap->lang); PI("autoload", ap->autoload); PI("knowledge", p->use_knowledge);
     put_esc(f, "name", p->name);
     put_esc(f, "system", p->system);
     Close(f);
@@ -103,20 +104,30 @@ int prefs_load(aura_prefs *ap)
         else if (!strcmp(line, "poll")) p->poll = v;
         else if (!strcmp(line, "lang")) ap->lang = v;
         else if (!strcmp(line, "autoload")) ap->autoload = v;
+        else if (!strcmp(line, "knowledge")) p->use_knowledge = v;
     }
     Close(f);
     if (!p->name[0]) snprintf(p->name, sizeof p->name, "Aura");
+    prefs_match_language(ap);
     return 0;
+}
+
+/* the built-in prompt follows the language: German with German, English otherwise (a prompt the user
+ * wrote stays as it is) */
+void prefs_match_language(aura_prefs *ap)
+{
+    const char *de = aura_default_system(1), *en = aura_default_system(0);
+    if (ap->lang == 1 && !strcmp(ap->p.system, en)) snprintf(ap->p.system, sizeof ap->p.system, "%s", de);
+    if (ap->lang != 1 && !strcmp(ap->p.system, de)) snprintf(ap->p.system, sizeof ap->p.system, "%s", en);
 }
 
 void prefs_engine_params(const aura_prefs *ap, aura_params *out)
 {
     *out = ap->p;
-    /* the built-in prompt, unchanged by the user: in German for German answers */
-    if (ap->lang == 1 && !strcmp(out->system, aura_default_system(0))) {
-        snprintf(out->system, sizeof out->system, "%s", aura_default_system(1));
-        return;
-    }
+    snprintf(out->knowledge, sizeof out->knowledge, "%s", AURA_KNOWLEDGE_FILE);
+    out->lang = ap->lang == 2 ? 2 : 1;
+    /* the German built-in prompt says the language itself */
+    if (!strcmp(out->system, aura_default_system(1))) return;
     const char *rule = ap->lang == 1 ? " Always answer in German." : ap->lang == 2 ? " Always answer in English." : "";
     size_t n = strlen(out->system);
     snprintf(out->system + n, sizeof out->system - n, "%s", rule);

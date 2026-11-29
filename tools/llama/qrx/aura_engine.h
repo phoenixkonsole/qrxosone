@@ -29,6 +29,9 @@ typedef struct aura_params {
     int poll;                 /* thread pool: busy wait 0..100 between steps */
     char name[32];            /* how the assistant introduces itself ("Aura") */
     char system[2048];        /* the system prompt; %s = name */
+    char knowledge[512];      /* the knowledge file (knowledge.tsv), "" for none */
+    int use_knowledge;        /* give matching entries to the model with the question */
+    int lang;                 /* 1 German, 2 English, 0 automatic: the language of the knowledge texts */
 } aura_params;
 
 void aura_params_default(aura_params *p);
@@ -56,6 +59,8 @@ typedef struct aura_snapshot_t {
     double prompt_ms, gen_ms;
     int context_reset;        /* the conversation was too long: it starts again after the system prompt */
     int host_door;            /* ggml's matrix products run on the host (68100EC64 board service 14) */
+    char knowledge_used[96];  /* ids of the knowledge entries given with the last question */
+    int knowledge_entries;    /* entries in the knowledge file */
 } aura_snapshot_t;
 
 typedef void (*aura_notify_fn)(void *user);
