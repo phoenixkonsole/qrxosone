@@ -16,4 +16,5 @@ done
 m68k64-aros-ar rcs libzipios.a *.o
 install -D -m644 libzipios.a "$FC_STAGE/lib/libzipios.a"
 mkdir -p "$FC_STAGE/include/zipios++"
-cp "$S"/zipios++/*.h zipios++/zipios-config.h "$FC_STAGE/include/zipios++/"
+# FreeCAD includes one of the library's own headers (backbuffer.h, with outputstringstream.h)
+cp "$S"/zipios++/*.h "$S"/src/backbuffer.h "$S"/src/outputstringstream.h "$S"/src/zipios_common.h zipios++/zipios-config.h "$FC_STAGE/include/zipios++/"

@@ -45,6 +45,18 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros
  #      include <byteswap.h>
  #    endif
  #  endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/CMakeLists.txt b/src/corelib/CMakeLists.txt
+--- a/src/corelib/CMakeLists.txt	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/CMakeLists.txt	2026-11-29 04:36:09.521078866 +0000
+@@ -1047,7 +1047,7 @@
+         io/qfilesystemiterator_win.cpp
+ )
+ 
+-qt_internal_extend_target(Core CONDITION QT_FEATURE_process AND UNIX
++qt_internal_extend_target(Core CONDITION QT_FEATURE_process AND UNIX AND NOT CMAKE_SYSTEM_NAME STREQUAL "AROS"
+     SOURCES
+         ../3rdparty/forkfd/forkfd.h
+         io/forkfd_qt.c
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/global/qprocessordetection.h b/src/corelib/global/qprocessordetection.h
 --- a/src/corelib/global/qprocessordetection.h	2025-02-13 17:45:28.000000000 +0000
 +++ b/src/corelib/global/qprocessordetection.h	2026-11-29 02:47:25.630437951 +0000
@@ -118,6 +130,162 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros
      if (flock(fd, LOCK_EX | LOCK_NB) == -1) // other threads, and other processes on a local fs
          return false;
  #else
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/io/qprocess_unix.cpp b/src/corelib/io/qprocess_unix.cpp
+--- a/src/corelib/io/qprocess_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/io/qprocess_unix.cpp	2026-11-29 04:36:09.520550675 +0000
+@@ -44,7 +44,7 @@
+ #  include <paths.h>
+ #endif
+ 
+-#if QT_CONFIG(process)
++#if QT_CONFIG(process) && !defined(Q_OS_AROS)
+ #include <forkfd.h>
+ #endif
+ 
+@@ -88,7 +88,7 @@
+ 
+ #endif // !defined(Q_OS_DARWIN)
+ 
+-#if QT_CONFIG(process)
++#if QT_CONFIG(process) && !defined(Q_OS_AROS)
+ 
+ namespace QtVforkSafe {
+ // Certain libc functions we need to call in the child process scenario aren't
+@@ -1384,6 +1384,134 @@
+     return success;
+ }
+ 
++#elif QT_CONFIG(process)
++// AROS (QRX OS One 64): there is no fork() and no exec(). QProcess is there, with its signals,
++// because programs use its interface (FreeCAD: external tools, downloads, thumbnails), but no
++// program can be started: every start ends with FailedToStart, as a missing program would.
++
++static QString arosNoProcesses()
++{
++    return QProcess::tr("Starting other programs is not supported on AROS");
++}
++
++void QProcessPrivate::destroyPipe(int *pipe)
++{
++    for (int i = 0; i < 2; ++i) {
++        if (pipe[i] != -1) {
++            qt_safe_close(pipe[i]);
++            pipe[i] = -1;
++        }
++    }
++}
++
++void QProcessPrivate::closeChannel(Channel *channel)
++{
++    delete channel->notifier;
++    channel->notifier = nullptr;
++    destroyPipe(channel->pipe);
++}
++
++void QProcessPrivate::cleanup()
++{
++    q_func()->setProcessState(QProcess::NotRunning);
++    closeChannels();
++    delete stateNotifier;
++    stateNotifier = nullptr;
++    destroyPipe(childStartedPipe);
++    pid = 0;
++}
++
++bool QProcessPrivate::openChannel(Channel &)
++{
++    return false;
++}
++
++void QProcessPrivate::commitChannels() const
++{
++}
++
++void QProcessPrivate::startProcess()
++{
++    setErrorAndEmit(QProcess::FailedToStart, arosNoProcesses());
++    cleanup();
++}
++
++void QProcess::failChildProcessModifier(const char *, int) noexcept
++{
++}
++
++bool QProcessPrivate::processStarted(QString *errorMessage)
++{
++    if (errorMessage)
++        *errorMessage = arosNoProcesses();
++    return false;
++}
++
++qint64 QProcessPrivate::bytesAvailableInChannel(const Channel *) const
++{
++    return 0;
++}
++
++qint64 QProcessPrivate::readFromChannel(const Channel *, char *, qint64)
++{
++    return -1;
++}
++
++qint64 QProcess::writeData(const char *, qint64)
++{
++    return -1;
++}
++
++bool QProcessPrivate::_q_canWrite()
++{
++    return false;
++}
++
++bool QProcessPrivate::writeToStdin()
++{
++    return false;
++}
++
++void QProcessPrivate::terminateProcess()
++{
++}
++
++void QProcessPrivate::killProcess()
++{
++}
++
++bool QProcessPrivate::waitForStarted(const QDeadlineTimer &)
++{
++    return false;
++}
++
++bool QProcessPrivate::waitForReadyRead(const QDeadlineTimer &)
++{
++    return false;
++}
++
++bool QProcessPrivate::waitForBytesWritten(const QDeadlineTimer &)
++{
++    return false;
++}
++
++bool QProcessPrivate::waitForFinished(const QDeadlineTimer &)
++{
++    return false;
++}
++
++void QProcessPrivate::waitForDeadChild()
++{
++}
++
++bool QProcessPrivate::startDetached(qint64 *pid)
++{
++    if (pid)
++        *pid = -1;
++    setErrorAndEmit(QProcess::FailedToStart, arosNoProcesses());
++    return false;
++}
++
+ #endif // QT_CONFIG(process)
+ 
+ QT_END_NAMESPACE
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/io/qstorageinfo_unix.cpp b/src/corelib/io/qstorageinfo_unix.cpp
 --- a/src/corelib/io/qstorageinfo_unix.cpp	2025-02-13 17:45:28.000000000 +0000
 +++ b/src/corelib/io/qstorageinfo_unix.cpp	2026-11-29 02:50:17.148921267 +0000
