@@ -29,10 +29,11 @@ FC_OPT_CFLAGS="${FC_OPT_CFLAGS:--O3 -fomit-frame-pointer -fno-stack-protector -f
 # our header fixes (qrx/include: limits.h with the right SSIZE_MAX) come after the GIMP port's
 # (the wrapper's -isystem) and before the SDK
 FC_OPT_CFLAGS="$FC_OPT_CFLAGS -isystem $FC_TOOLS/qrx/include"
-# FreeType (built as in the GIMP port) needs bzip2 and libpng; CMake's FindFreetype does not say so,
+# FreeType (built as in the GIMP port) needs bzip2 and libpng, Python's built-in _lzma liblzma;
+# CMake's FindFreetype and FindPython do not say so,
 # and the wrapper puts these after everything else on every program's link line (static libraries:
 # only what is still missing is taken)
-export QRX_EXTRA_LIBS="${QRX_EXTRA_LIBS:--lfreetype -lpng16 -lbz2 -lz}"
+export QRX_EXTRA_LIBS="${QRX_EXTRA_LIBS:--lfreetype -lpng16 -lbz2 -llzma -lz}"
 # the GIMP port's wrappers read these
 export GIMP_TOOLS="$QRX_REPO/tools/gimp"
 export GIMP_WORK="$FC_WORK" GIMP_DESTDIR="$FC_DESTDIR" GIMP_PREFIX="$FC_PREFIX" GIMP_OPT_CFLAGS="$FC_OPT_CFLAGS"
