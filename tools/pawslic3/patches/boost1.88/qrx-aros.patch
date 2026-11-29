@@ -11,6 +11,28 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/asio/CMa
      Boost::date_time
      Boost::system
      Boost::throw_exception
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp b/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp
+--- a/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp	2025-04-21 19:14:01.279162200 +0000
++++ b/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp	2026-11-29 14:57:13.096144786 +0000
+@@ -96,6 +96,18 @@
+ 
+ }}} // namespace boost::dll::detail
+ 
++#elif defined(__AROS__)
++
++// QRX OS One 64 (AROS): no shared libraries and no link maps; a handle has no path of its own
++#include <system_error>
++namespace boost { namespace dll { namespace detail {
++    inline boost::dll::fs::path path_from_handle(const void* handle, std::error_code &ec) {
++        (void)handle;
++        ec = std::make_error_code(std::errc::function_not_supported);
++        return boost::dll::fs::path();
++    }
++}}} // namespace boost::dll::detail
++
+ #else // #if BOOST_OS_MACOS || BOOST_OS_IOS || BOOST_OS_ANDROID
+ 
+ // for dlinfo
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/dll/include/boost/dll/detail/posix/program_location_impl.hpp b/libs/dll/include/boost/dll/detail/posix/program_location_impl.hpp
 --- a/libs/dll/include/boost/dll/detail/posix/program_location_impl.hpp	2025-04-21 19:14:01.279162200 +0000
 +++ b/libs/dll/include/boost/dll/detail/posix/program_location_impl.hpp	2026-11-29 14:25:34.996943696 +0000
