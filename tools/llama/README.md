@@ -138,6 +138,12 @@ Desktop fragt dafür den öffentlichen Port `AURA` (ein zweiter Start von Aura e
 laden; das Modell bleibt geladen. Für die Einstellungen wächst das Panel nach links oben. Avatar und
 Begrüßung zeigen das Logo (`aura/aura_logo.h`, erzeugt mit `aura/art/make-logo-headers.py`).
 
+| ![Desktop mit Aura unten rechts](../../docs/armithlon/screenshots/aura-desktop-corner.png) | ![Aura-Panel mit Antwort](../../docs/armithlon/screenshots/aura-panel-chat.png) | ![AI Assistant Settings](../../docs/armithlon/screenshots/aura-settings.png) |
+| --- | --- | --- |
+| QRXDesktop: Aura unten rechts | das Panel mit Qwen2.5 0.5B | die AI Assistant Settings |
+
+(QRX OS One 64 im EC64-Gast, 800 × 600, 29.11.2026, `tests/run-guest.sh` mit `--capture`.)
+
 **Chat:** Sprechblasen, die Antwort erscheint Wort für Wort; „Stopp“ bricht ab, „Neuer Chat“ vergisst das
 Gespräch. Aura stellt sich als Aura vor (Name und System-Prompt in den Einstellungen) und antwortet in der Sprache
 der Frage oder fest auf Deutsch/Englisch. Denkabschnitte (`<think>…</think>`, Qwen3) werden ausgeblendet.
