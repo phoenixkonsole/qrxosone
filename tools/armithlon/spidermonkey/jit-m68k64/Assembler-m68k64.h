@@ -567,11 +567,12 @@ class Assembler : public AssemblerShared {
   }
   static size_t ToggledCallSize(uint8_t* code) { return m68k64enc::kBranch32Bytes; }
 
-  // A jump that starts off (CMPI.L) and is turned on with ToggleToJmp.
+  // A jump that starts on (BRA.L), as on x86 and arm64: the code behind it (profiler, debugger,
+  // code coverage instrumentation) runs only once ToggleToCmp turns the jump off.
   CodeOffset toggledJump(Label* label) {
     CodeOffset offset(currentOffset());
     jSrc(Always, label);
-    WriteCode16(m_buffer.data() + offset.offset(), ToggleOffOp);
+    MOZ_ASSERT_IF(!oom(), ReadCode16(m_buffer.data() + offset.offset()) == ToggleJmpOp);
     return offset;
   }
   CodeOffset toggledCall(JitCode* target, bool enabled) {
