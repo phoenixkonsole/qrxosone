@@ -1,0 +1,19 @@
+GIMP 3.2.8 for QRX OS One 64 (m68k64 AROS), from the QRX App Store. Unofficial port, not made or
+endorsed by the GIMP team; support for this port: https://github.com/phoenixkonsole/qrxosone/issues
+
+GIMP is free software under the GNU General Public License version 3 or later (COPYING);
+libgimp and the other libraries under the GNU LGPL version 3 or later. The source of this build:
+the unchanged archives in upstream/gimp of https://github.com/phoenixkonsole/qrxosone (GIMP 3.2.8
+and every library it uses, SHA-256 in upstream/gimp/SHA256SUMS), the changes for AROS in
+tools/gimp/patches, and the code written for the port in tools/gimp/qrx; built with
+tools/gimp/build.sh and packed with tools/gimp/package-appstore.sh.
+
+Parts and their licences: GTK 3, GLib, Pango, ATK, gdk-pixbuf, babl, json-glib, gexiv2, libmypaint,
+librsvg (LGPL); GEGL (LGPL 3 / GPL 3); cairo (LGPL 2.1 / MPL 1.1); pixman, fontconfig, expat,
+libxml2, libffi, json-c, libarchive (MIT/BSD-style); FreeType (FTL); HarfBuzz, FriBidi;
+exiv2 (GPL 2+); libpng, zlib, bzip2, xz, libjpeg-turbo, libtiff, lcms2, libwebp, pcre2 (their
+permissive licences); mypaint-brushes (CC0); DejaVu fonts (Bitstream Vera licence); the GIMP data
+(brushes, patterns, icons: the GIMP licences as shipped).
+
+Not in this port: PDF import (no poppler), Python plug-ins (no Python on QRX OS One 64),
+extensions (.gex), the help browser.

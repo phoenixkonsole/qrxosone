@@ -1,5 +1,5 @@
 # bzip2 1.0.8 has only a Makefile: build the library directly
-mkdir -p "$B" && cd "$B"
+rm -rf "$B"; mkdir -p "$B" && cd "$B"
 for f in blocksort huffman crctable randtable compress decompress bzlib; do
   m68k64-aros-cc $GIMP_OPT_CFLAGS -D_FILE_OFFSET_BITS=64 -c "$S/$f.c" -o $f.o
 done

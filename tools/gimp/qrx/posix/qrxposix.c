@@ -1,10 +1,10 @@
 /* POSIX functions for the GIMP port to QRX OS One 64 that neither AROS's C library nor
  * libqrxaroscompat has. */
 #include <errno.h>
+#include <netdb.h>
 #include <resolv.h>
 #include <string.h>
 
-int h_errno;
 
 int res_init(void) { return 0; }
 
@@ -35,3 +35,7 @@ int dn_expand(const unsigned char *msg, const unsigned char *eom, const unsigned
   }
   return -1;
 }
+
+/* inet_aton (libqrxaroscompat has inet_pton) */
+#include <arpa/inet.h>
+int inet_aton(const char *cp, struct in_addr *inp) { return inet_pton(AF_INET, cp, inp) == 1; }

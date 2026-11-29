@@ -13,7 +13,7 @@ tools/armithlon/ec64-llvm/build-builtins.sh <llvm build> <llvm-project src> <out
 ```
 
 `build-builtins.sh` builds compiler-rt's generic builtins as `libclang_rt.builtins-m68k64.a` without
-CMake: soft float for `float` and `double` (the core has no FPU) and the 64- and 128-bit integer helpers.
+CMake: soft float for `float` and `double` (used unless `-mhard-float`) and the 64- and 128-bit integer helpers.
 `long double` is the same as `double` on m68k64.
 
 ## ABI, version 0
@@ -88,10 +88,83 @@ reached from (SP, unless they go through the frame pointer). The offsets are sig
 `getFrameIndexReference` hands negative ones back as 32-bit patterns. `tests/ctests.c` (`bigframe`)
 covers it.
 
+## Hardware floating point (-mhard-float)
+
+`clang --target=m68k64-unknown-aros -mhard-float` (backend feature `+hard-float`) uses the long mode
+FPU ([68100ec64.md](../../../docs/armithlon/68100ec64.md), "FPU") for `float` and `double`. Without
+the flag, or with `-msoft-float`, everything goes through compiler-rt's soft float as before. The
+flag defines `__m68k64_hard_float__`. The instructions are in `M68k64InstrFPU.td`.
+
+- **ABI:** unchanged (version 0). Arguments in 8-byte stack slots, a float at the slot's high
+  address. Results as raw bits in D0 (a float in the low 32 bits; a double also in A0). Code built
+  with and without the flag calls each other, and the soft float libraries (m.library, compiler-rt).
+- **Registers:** FP0 to FP7, all of them caller-saved: a function keeps no FP register across a call.
+  AROS task switches save them. They spill as 8 bytes (`fmove.d`). A float lives in an FP register as
+  the double of the same value. `long double` stays `double`.
+- **Instructions:** `fsadd`/`fdadd`, `fssub`/`fdsub`, `fsmul`/`fdmul`, `fsdiv`/`fddiv` (also with a
+  memory or immediate source), `fssqrt`/`fdsqrt`, `fsabs`/`fdabs`, `fsneg`/`fdneg`, `fsmove` (double
+  to float), `fintrz` (trunc, and casts to integers), `fint` (rint, nearbyint). floor and ceil are
+  `fintrz`, a compare and one add. Constants are `fmove.d #imm` or `fmove.s #imm`.
+- **Moves:** `fmove.d Dn,FPn` and back for the raw bits at calls and returns, `fmove.s` for floats.
+- **Conversions:** int32 and int64 to float or double with one rounding (`fmove.l`, `fmove.q`,
+  `fsmove.l`). int64 to float only when the value fits a double exactly (`fsmove.q` rounds twice
+  otherwise): other int64 and uint64 to float call `__floatdisf`/`__floatundisf`. uint64 to double
+  is LLVM's expansion. Casts to integers round toward zero (`fintrz`, then `fmove.l`/`fmove.q`).
+- **Compares:** `fcmp` with the 68881's IEEE conditions; every IR predicate is one condition, NaN
+  included. A compare and its `fbcc.l` or `fscc` stay together as one pseudo (`FBCC`, `FSETCC`) until
+  the asm printer writes them out: a register copy (`fmove.x`) sets the FPU's condition codes and
+  must not come between them. Selects on a floating-point compare are a branch around a block.
+- **Not done:** `fma`, `fmin`/`fmax`, `round`, `copysign` (integer bits), `fmod` and the
+  transcendental functions stay library calls or generic code. The assembler does not know the FPU
+  instructions (they are code generation only): `-S` output with them does not assemble, and inline
+  asm cannot use them.
+- `sqrt()` becomes `fdsqrt` only with `-fno-math-errno` (clang's default on AROS sets errno, so
+  it calls m.library). `__builtin_sqrt` likewise.
+
+Results differ from soft float only in the bits of NaNs: the FPU gives the host's (x86-64) default
+NaN, which is negative, where compiler-rt gives a positive one; with two NaN operands it returns the
+second, compiler-rt the first; a float signalling NaN becomes quiet when it is loaded into an FP
+register (also for copysign, fabs and negation). The FPU never traps.
+
+Tested:
+- `tests/run-fpu-tests.sh` builds `tests/fputests.c` twice, once with `-mhard-float` and once soft
+  float, and compares the bits: `+ - * /`, sqrt, fabs, negation, copysign, all IR compare predicates
+  as values, branches and selects, float to double and back, trunc, floor, ceil, rint, casts to
+  int32, uint32, int64 and uint64, int16, uint8, uint16, int32, uint32, int64 and uint64 to float and
+  double, a loop with 18 live values
+  (spills), a pixel blend, and calls between the two builds with float, double, int and varargs
+  arguments. Inputs: 45 doubles and 40 floats with zeros, denormals, infinities, NaNs and the
+  integer limits, all pairs, 3000 random pairs, and 32 + 3000 integers. The soft float build uses
+  integer reference versions of sqrt, trunc, floor, ceil and rint. In the reference core at
+  -O0, -O1, -O2, -O3 and -Os with `-verify-machineinstrs`: 249183 comparisons, 0 differences.
+  In the QRX OS One 64 guest (qrxboot, JIT, -O2): 249183 comparisons, 0 differences, 4129 results
+  NaN in both with other NaN bits (3808 of them sqrt of negative numbers). The prebuilt
+  `native-m68k64` of 2026-11-24 has no `qrxsys-handler`, which the current `run-guest.sh` loads:
+  `RUN_GUEST` names an older copy of that script.
+- `tests/run-rt-tests.sh` with `EC64_CFLAGS=-mhard-float`: `rttests.c` on the FPU gives the host's
+  IEEE results at every level. `run-c-tests.sh` with and without the flag, `run-tests.sh` and
+  `kernel/run.sh` pass as before.
+- printf of doubles and m.library calls (`pow`, `floor`, `atof`) from a `-mhard-float` program in the
+  guest give the soft float program's output.
+
+`tests/run-fpubench.sh` runs `tests/fpubench.c` in the guest (2 cores, JIT, x86-64 host with other
+load), 1000 times over 4096 elements, built three ways. The checksums agree. Times from
+`gettimeofday` (20 ms steps), instructions of both cores less a run that only starts the program:
+
+| loop | soft float | host FP (`$AFnn`) | FPU |
+| --- | --- | --- | --- |
+| `y = a*b + c` (float) | 2.88 s | 0.24 s | 0.14 s |
+| `sqrtf(a*a + b*b)` | 9.72 s | 0.36 s | 0.18 s |
+| float to int and back | 9.24 s | 0.66 s | 0.40 s |
+| RGBA "over" blend, clamp, to 8 bits | 54.68 s | 4.10 s | 2.24 s |
+| double rational polynomial | 28.26 s | 0.92 s | 0.36 s |
+| all | 104.8 s | 6.28 s | 3.32 s |
+| instructions | 23.36 billion | 2.39 billion | 0.62 billion |
+
 ## Not there yet
 
 Registers D8 to D15 and A8 to A15 in the allocator, the disassembler, the privileged instructions in the
-assembler, hardware floating point (the reference core has no FPU, floats go through the builtins), TLS,
+assembler, hardware floating point by default (it needs `-mhard-float`, see above), TLS,
 shared libraries in lld (no GOT and no PLT), DWARF relocations, C++.
 
 ## Tests
@@ -102,6 +175,7 @@ shared libraries in lld (no GOT and no PLT), DWARF relocations, C++.
 - `tests/run-rt-tests.sh` builds the builtins and runs `tests/rttests.c` the same way: `float` and
   `double` arithmetic, comparisons and conversions, and 128-bit multiply, divide and shifts. The results
   are bit patterns and must equal the Mac's IEEE results exactly.
+- `tests/run-fpu-tests.sh` and `tests/run-fpubench.sh`: see "Hardware floating point".
 - `tests/run-cxxloc.sh` runs `tests/cxxloc.cpp` in the QRX OS One 64 guest against the runtime of
   `build-runtimes-loc.sh`, once with AROS paths and once with `nixmain.o`.
 - `tests/kernel/run.sh` builds a small kernel with `llvm-mc`, `clang` and `ld.lld` and runs it on two
