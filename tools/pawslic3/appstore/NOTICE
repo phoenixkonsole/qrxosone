@@ -1,0 +1,50 @@
+@APP_NAME@ for QRX OS One 64
+=============================
+
+@APP_NAME@ (c) 2026 by Pascal Papara, based on PrusaSlicer 2.9.7.
+
+@APP_NAME@ is a fork and unofficial port of PrusaSlicer (https://github.com/prusa3d/PrusaSlicer), the
+open-source 3D printing slicer by Prusa Research, itself based on Slic3r by Alessandro Ranellucci and
+the RepRap community, to QRX OS One 64 (64-bit AROS on the 68100EC64). It is built from the unchanged
+PrusaSlicer 2.9.7 source (Debian's archive) with the changes in tools/pawslic3/patches of the QRX OS
+One repository (https://github.com/phoenixkonsole/qrxosone, branch claude/qrx-22.5.11).
+
+It is not made, tested, signed or endorsed by Prusa Research a.s. "Prusa", "PrusaSlicer", "Original
+Prusa" and the Prusa logos are trademarks of Prusa Research a.s.; this package does not use the
+PrusaSlicer logo. Printer and material names in the profiles only say which printers they are for.
+Get the official PrusaSlicer from https://www.prusa3d.com/prusaslicer/.
+
+Start: "Start" in this folder (the App Store's OPEN does that), or from a shell:
+    Execute APPS:@APP_ID@/Start [model.stl|model.3mf|model.step ...]
+
+In this port: the whole slicer (FFF and SLA), its GUI with the 3D scene and the G-code preview on the
+host's GPU through the machine's OpenGL door, slicing on all cores, STL/3MF/OBJ/STEP/AMF import,
+G-code and binary G-code export, the printer hosts over the network (OctoPrint, PrusaLink, Duet,
+FlashAir, AstroBox, Repetier, MKS) and the preset updates. Not in it: the built-in web pages (Prusa
+Connect, Printables, the Prusa Account login: wxWidgets on Qt has no web view), printing and
+firmware flashing over USB (QRX OS One 64 has no USB devices yet), the 3Dconnexion mouse,
+desktop integration.
+
+Settings are kept in SYS:Home/.config/@APP_NAME@ and survive updates and removal of the app.
+
+Licences (texts in the LICENSES folder):
+  PrusaSlicer / Slic3r         AGPL-3.0-or-later. The complete corresponding source of this program
+                               is in the repository named above (upstream/pawslic3, tools/pawslic3);
+                               `tools/pawslic3/build.sh` rebuilds it.
+  wxWidgets 3.3.4              wxWindows Library Licence 3.1
+  Qt 6.8.3                     LGPL-3.0. Qt is linked statically; everything needed to link this
+                               program again with a changed Qt is in the repository named above.
+  Open CASCADE Technology      LGPL-2.1 with the Open CASCADE Exception 1.0 (STEP import)
+  Boost 1.88                   BSL-1.0
+  oneTBB 2022.3                Apache-2.0
+  CGAL 6.2.1                   GPL-3.0-or-later / LGPL-3.0-or-later (parts)
+  GMP 6.3, MPFR 4.2            LGPL-3.0-or-later
+  OpenVDB 10.0.1               MPL-2.0;  Imath 3.1: BSD-3-Clause
+  NLopt 2.7.1                  MIT / LGPL-2.1 (parts);  Qhull 2020.2: Qhull licence
+  Z3 4.13.3                    MIT;  cereal 1.3.2: BSD-3-Clause;  nanosvg: zlib
+  libbgcode, heatshrink        AGPL-3.0 / ISC
+  curl 8.23.0                  curl licence;  Mbed TLS 3.6.8: Apache-2.0
+  GLEW 2.2.0                   BSD-3-Clause / MIT;  Eigen 3.4.0: MPL-2.0
+  FreeType, zlib, libpng, libjpeg-turbo, expat: their own licences
+  DejaVu fonts                 Bitstream Vera / DejaVu licence
+  Mozilla root certificates    MPL-2.0

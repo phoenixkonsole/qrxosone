@@ -1,0 +1,26 @@
+# pkg  component  archive  [pool directory, when not pkg]  (from archive.ubuntu.com/ubuntu/pool/<component>/<prefix>/<pool>/)
+# or:  pkg  url  archive  URL   (no Ubuntu package: the archive's SHA-256 is pinned in upstream/pawslic3/SHA256SUMS)
+# or:  pkg  repo archive  DIR   (an archive another port keeps in upstream/DIR, checked against its SHA256SUMS)
+# PrusaSlicer 2.9.7 (PawSlic3) for QRX OS One 64 and what it needs beyond the PawCAD and GIMP ports
+# (Qt 6, Boost, Eigen, Open CASCADE, nlohmann/json: upstream/freecad; zlib, libpng, libjpeg-turbo,
+# expat, freetype: upstream/gimp). fetch.sh checks every Ubuntu archive against the Checksums-Sha256
+# of its .dsc and all of them against upstream/pawslic3/SHA256SUMS.
+slic3r-prusa    universe slic3r-prusa_2.9.7+dfsg.orig.tar.xz
+wxwidgets3.3    url      wxWidgets-3.3.4.tar.bz2  https://github.com/wxWidgets/wxWidgets/releases/download/v3.3.4/wxWidgets-3.3.4.tar.bz2
+onetbb          universe onetbb_2022.3.0.orig.tar.xz
+curl            main     curl_8.23.0.orig.tar.gz
+mbedtls         repo     mbedtls-3.6.8.tar.xz  pawhub
+nlopt           universe nlopt_2.7.1.orig.tar.gz
+qhull           universe qhull_2020.2.orig.tar.gz
+gmp             main     gmp_6.3.0+dfsg.orig.tar.xz
+mpfr4           main     mpfr4_4.2.2.orig.tar.xz
+cgal            universe cgal_6.2.1.orig.tar.xz
+libcereal       universe libcereal_1.3.2+dfsg.orig.tar.xz
+glew            universe glew_2.2.0.orig.tar.xz
+heatshrink      universe heatshrink_0.4.1.orig.tar.gz
+libbgcode       universe libbgcode_0.0~git20260722.d4da907.orig.tar.xz
+nanosvg         universe nanosvg_0.0~git20260709.239e102.orig.tar.xz
+imath           universe imath_3.1.12.orig.tar.gz
+openvdb         universe openvdb_10.0.1.orig.tar.xz
+z3              universe z3_4.13.3.orig.tar.gz
+ca-certificates main     ca-certificates_20260816ubuntu0.26.10.2_all.deb

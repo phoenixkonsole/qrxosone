@@ -59,6 +59,12 @@ with the native `qrxcode-server` for files, search on all cores and AROS shells,
 without WebAssembly, and an App Store package; upstream source in `upstream/code-oss`, patches and the
 QRX code separately in [tools/code-oss](tools/code-oss/README.md).
 
+**PawHub**, the git client of QRX OS One 64: GitHub Desktop 3.7.1's interface in ThunderCat, with git itself
+running natively in `pawhub-server` (libgit2 1.9.7, mbedTLS 3.6.8; the git command lines Desktop issues,
+byte-identical to git, tested against git and in the EC64 guest), token sign-in to GitHub and an App Store
+package; upstream archives in `upstream/pawhub`, patches and the QRX code separately in
+[tools/pawhub](tools/pawhub/README.md).
+
 llama.cpp (b12843) for QRX OS One 64 and **Aura**, the AI assistant on its desktop: a chat window that answers
 with a small language model running locally, the AI Assistant Settings (model, downloads of small chat models with
 a free-space check, answers, performance, personality), big endian GGUF loading, FPU math and ggml's matrix
@@ -72,6 +78,14 @@ deterministic differential fuzzing
 (valid and fault paths, full 32-bit and boundary addresses), guest tests and a
 byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 [specification](docs/QRXPPC_SPEC.md), [build](tools/qrxppc/build.sh).
+
+**QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
+the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,
+intuition, locale and timer.device are implemented by the host (no MorphOS files needed). Each MorphOS
+program is an ordinary AROS process, so several run at once over the EC64's cores. Checked on the host and
+in the EC64 guest (2 and 4 cores): API suite, ReadArgs, a CPU differential test against native code, and
+Wayfarer's real loader stub (its payload is an encrypted container that only MorphOS' objdata.library opens):
+[docs/QRXMORPHOS.md](docs/QRXMORPHOS.md), [tests](tools/qrxppc/test_mos.sh).
 
 IPFS client with a complete guest-side CLI (`QRXIPFSPub`: add, ls, get,
 pin/unpin, version, repo), native local 68K node (`QRXIPFSD`), native

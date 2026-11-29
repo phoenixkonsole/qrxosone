@@ -1,0 +1,49 @@
+diff -ruN a/app/src/lib/editors/linux.ts b/app/src/lib/editors/linux.ts
+--- a/app/src/lib/editors/linux.ts	2026-11-26 15:28:50.000000000 +0000
++++ b/app/src/lib/editors/linux.ts	2026-11-29 14:08:34.022639263 +0000
+@@ -227,6 +227,9 @@
+   ReadonlyArray<IFoundEditor<string>>
+ > {
+   const results: Array<IFoundEditor<string>> = []
++  if (__PAWHUB__) {
++    return results
++  }
+ 
+   for (const editor of editors) {
+     const path = await getAvailablePath(editor.paths)
+diff -ruN a/app/src/lib/shells/linux.ts b/app/src/lib/shells/linux.ts
+--- a/app/src/lib/shells/linux.ts	2026-11-26 15:28:50.000000000 +0000
++++ b/app/src/lib/shells/linux.ts	2026-11-29 14:08:34.022704771 +0000
+@@ -87,6 +87,9 @@
+ export async function getAvailableShells(): Promise<
+   ReadonlyArray<FoundShell<Shell>>
+ > {
++  if (__PAWHUB__) {
++    return []
++  }
+   const [
+     gnomeTerminalPath,
+     gnomeConsolePath,
+diff -ruN a/app/src/lib/stats/stats-store.ts b/app/src/lib/stats/stats-store.ts
+--- a/app/src/lib/stats/stats-store.ts	2026-11-26 15:28:50.000000000 +0000
++++ b/app/src/lib/stats/stats-store.ts	2026-11-29 14:08:34.022499720 +0000
+@@ -705,6 +705,9 @@
+ }
+ 
+ const defaultPostImplementation = (body: StatsPayload) => {
++  if (__PAWHUB__) {
++    return Promise.resolve(new Response(null, { status: 204 }))
++  }
+   return fetch(StatsEndpoint, {
+     method: 'POST',
+     headers: {
+@@ -1550,6 +1553,9 @@
+     optOut: boolean,
+     previousValue: boolean | undefined
+   ): Promise<void> {
++    if (__PAWHUB__) {
++      return
++    }
+     // The analytics pipeline expects us to submit `optIn` but we track `optOut`
+     // so we need to invert the value before we send it.
+     const optIn = !optOut

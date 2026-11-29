@@ -8,7 +8,7 @@
 set -Eeuo pipefail
 . "$(dirname "$0")/env.sh"
 SRC=${1:?usage: build-cxxrt.sh <llvm-project source>}
-R="$(cd "$GIMP_TOOLS/../armithlon/ec64-llvm" && pwd)"
+R="$(cd "$LO_TOOLS/../armithlon/ec64-llvm" && pwd)"      # this repository's toolchain scripts
 W="$QRX_OPT/cxxrt-loc-build"
 SDK="$QRX_OPT/native-m68k64/AROS/Development"
 "$R/build-runtimes-loc.sh" "$QRX_OPT/ec64-llvm-22.1.2" "$SRC" "$SDK" "$W" "$QRX_CXXRT"
