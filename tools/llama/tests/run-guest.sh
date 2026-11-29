@@ -50,6 +50,9 @@ MODS="Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource
   Libs/cybergraphics.library Devs/Drivers/ec64gfx.hidd"
 for m in $MODS; do set -- "$@" "$A/$m"; done
 CAP=(); [ "${QRX_GUI:-0}" = 1 ] && CAP=(--capture "$OUT.ppm")
+# PROFILE=file: the engine's profile (tools/armithlon/ec64prof.py FILE LOG --program aura-llm);
+# the log goes to $PROFILE.log, and aura-llm prints its load base (QRX_PROFILE_ANCHOR)
+[ -n "${PROFILE:-}" ] && CAP+=(--profile "$PROFILE") && KEEP=$PROFILE.log
 "$RUN" --cores $CORES --ram $RAM --hostfs $SYS --cmdline econsole-startup --seconds $SECS "${CAP[@]}" "$CORE" "$@" > $W/out.txt 2>&1
 sed -n '/AURA-TEST-START/,/AURA-TEST-END/p' $W/out.txt
 grep -E "Software Failure|Alert|Guru|fault" $W/out.txt | head -5

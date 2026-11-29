@@ -13,6 +13,139 @@ diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b1284
      GGML_API size_t   gguf_get_alignment  (const struct gguf_context * ctx);
      GGML_API size_t   gguf_get_data_offset(const struct gguf_context * ctx);  // padded to gguf_get_alignment if and only if the gguf_context contains at least one tensor
  
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/ggml/src/ggml-cpu/ggml-cpu.c llama.cpp-b12843/ggml/src/ggml-cpu/ggml-cpu.c
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1193,6 +1193,79 @@
+ 
+ // ggml_compute_forward_mul_mat
+ 
++#if defined(__AROS__) && defined(__m68k64__)
++// QRX OS One 64: the matrix products on the host, through service 14 of the 68100EC64 board (the engine's
++// qrx_ggml_door.c). The board is mapped at 0xFFFFFFFF00000000; a request block's address written to
++// HOST_CALL ($400) runs the service before the write returns, on the host thread of the calling core.
++#define QRX_BOARD_ADDR      0xFFFFFFFF00000000UL
++#define QRX_BOARD_MAGIC     0x5152584543363442UL
++#define QRX_HOST_CALL       0x400
++#define QRX_HOST_FEATURES   0x408
++#define QRX_FEATURE_GGML    16u
++#define QRX_GGML_SERVICE    14u
++
++static int      qrx_door_state = -1;   // -1 not asked yet, 0 none, 1 there
++static uint32_t qrx_door_types;        // 1 << ggml_type of the weights it computes
++
++static void qrx_door_call(volatile uint32_t * q) {
++    __asm__ volatile("" ::: "memory");
++    *(volatile uint64_t *)(QRX_BOARD_ADDR + QRX_HOST_CALL) = (uint64_t)(uintptr_t)q;
++    __asm__ volatile("" ::: "memory");
++}
++
++static bool qrx_door_init(void) {
++    int st = 0;
++    const char * e = getenv("GGML_QRX_DOOR");
++    if ((!e || atoi(e) != 0) && *(volatile uint64_t *)QRX_BOARD_ADDR == QRX_BOARD_MAGIC &&
++        (*(volatile uint32_t *)(QRX_BOARD_ADDR + QRX_HOST_FEATURES) & QRX_FEATURE_GGML)) {
++        uint32_t q[24] __attribute__((aligned(16))) = {0};
++        q[0] = QRX_GGML_SERVICE;
++        q[3] = 1;                          // INFO
++        qrx_door_call(q);
++        if (q[12] >= 1) { qrx_door_types = q[13]; st = 1; }
++    }
++    qrx_door_state = st;
++    return st;
++}
++
++// 1 if ggml's matrix products run on the host, for programs that show it (Aura)
++int ggml_cpu_qrx_host_door(void) {
++    if (qrx_door_state < 0) qrx_door_init();
++    return qrx_door_state;
++}
++
++static bool qrx_door_usable(enum ggml_type type, enum ggml_type vec_dot_type) {
++    if (qrx_door_state < 0) qrx_door_init();
++    if (qrx_door_state != 1 || !(qrx_door_types & (1u << type))) return false;
++    switch (type) {
++        case GGML_TYPE_Q4_0: case GGML_TYPE_Q5_0: case GGML_TYPE_Q8_0: return vec_dot_type == GGML_TYPE_Q8_0;
++        case GGML_TYPE_Q4_1: case GGML_TYPE_Q5_1:                     return vec_dot_type == GGML_TYPE_Q8_1;
++        case GGML_TYPE_F16:                                           return vec_dot_type == GGML_TYPE_F32;
++        case GGML_TYPE_F32:                                           return vec_dot_type == GGML_TYPE_F32;
++        default:                                                      return false;
++    }
++}
++
++// rows [r0, r1) of the weights (row stride nb01) times one activation row into dst[r0..r1); false: not done
++static bool qrx_door_matvec(enum ggml_type type, enum ggml_type vec_dot_type, int64_t K, const char * x, size_t nb01,
++                            int64_t r0, int64_t r1, const char * y, float * dst) {
++    uint32_t q[24] __attribute__((aligned(16))) = {0};
++    q[0] = QRX_GGML_SERVICE;
++    q[3] = 2;                              // MATVEC
++    q[4] = (uint32_t) type;
++    q[5] = (uint32_t) vec_dot_type;
++    q[6] = (uint32_t) K;
++    q[7] = (uint32_t) ((uintptr_t) x >> 32);  q[8]  = (uint32_t) (uintptr_t) x;
++    q[9] = (uint32_t) nb01;
++    q[10] = (uint32_t) r0;                 q[11] = (uint32_t) r1;
++    q[12] = (uint32_t) ((uintptr_t) y >> 32); q[13] = (uint32_t) (uintptr_t) y;
++    q[14] = (uint32_t) ((uintptr_t) dst >> 32); q[15] = (uint32_t) (uintptr_t) dst;
++    q[16] = 1;
++    qrx_door_call(q);
++    return q[16] == 0;
++}
++#endif
++
+ static void ggml_compute_forward_mul_mat_one_chunk(
+     const struct ggml_compute_params * params,
+     struct ggml_tensor * dst,
+@@ -1236,6 +1309,32 @@
+ 
+     const size_t src1_col_stride = src1_cont || src1->type != vec_dot_type ? row_size : nb11;
+ 
++#if defined(__AROS__) && defined(__m68k64__)
++    // QRX OS One 64: a whole run of rows per activation column on the host (see qrx_door_matvec)
++    if (num_rows_per_vec_dot == 1 && nb0 == sizeof(float) && nb01 <= UINT32_MAX && ne00 <= INT32_MAX &&
++        qrx_door_usable(type, vec_dot_type)) {
++        for (int64_t ir1 = ir1_start; ir1 < ir1_end; ++ir1) {
++            const int64_t i13 = (ir1 / (ne12 * ne1));
++            const int64_t i12 = (ir1 - i13 * ne12 * ne1) / ne1;
++            const int64_t i11 = (ir1 - i13 * ne12 * ne1 - i12 * ne1);
++            const int64_t i03 = i13 / r3;
++            const int64_t i02 = i12 / r2;
++            const char * src0_row = (const char*)src0->data + (0 + i02 * nb02 + i03 * nb03);
++            const char * src1_col = (const char*)wdata +
++                (src1_cont || src1->type != vec_dot_type
++                    ? (i11 + i12 * ne11 + i13 * ne12 * ne11) * row_size
++                    : (i11 * nb11 + i12 * nb12 + i13 * nb13));
++            float * dst_col = (float*)((char*)dst->data + (i11 * nb1 + i12 * nb2 + i13 * nb3));
++            if (!qrx_door_matvec(type, vec_dot_type, ne00, src0_row, nb01, ir0_start, ir0_end, src1_col, dst_col)) {
++                for (int64_t ir0 = ir0_start; ir0 < ir0_end; ++ir0) {
++                    vec_dot(ne00, &dst_col[ir0], 0, src0_row + ir0 * nb01, 0, src1_col, 0, 1);
++                }
++            }
++        }
++        return;
++    }
++#endif
++
+     // attempt to reduce false-sharing (does not seem to make a difference)
+     // 16 * 2, accounting for mmla kernels
+     float tmp[32];
+@@ -3523,7 +3622,16 @@
+     for (int j = 1; j < tpp->n_threads; j++) {
+         ggml_thread_cpumask_next(tpp->cpumask, workers[j].cpumask, tpp->strict_cpu, &cpumask_iter);
+ 
++#if defined(__AROS__)
++        // AROS gives a thread a small stack, allocated in full: 1 MB for the compute kernels
++        pthread_attr_t attr;
++        pthread_attr_init(&attr);
++        pthread_attr_setstacksize(&attr, 1024*1024);
++        int32_t rc = ggml_thread_create(&workers[j].thrd, &attr, ggml_graph_compute_secondary_thread, &workers[j]);
++        pthread_attr_destroy(&attr);
++#else
+         int32_t rc = ggml_thread_create(&workers[j].thrd, NULL, ggml_graph_compute_secondary_thread, &workers[j]);
++#endif
+         GGML_ASSERT(rc == 0);
+     }
+ 
 diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/ggml/src/ggml-cpu/ggml-cpu.cpp llama.cpp-b12843/ggml/src/ggml-cpu/ggml-cpu.cpp
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
 +++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
@@ -39,78 +172,6 @@ diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b1284
  #else
      long pages = sysconf(_SC_PHYS_PAGES);
      long page_size = sysconf(_SC_PAGE_SIZE);
-diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/ggml/src/ggml-quants.c llama.cpp-b12843/ggml/src/ggml-quants.c
---- a/ggml/src/ggml-quants.c
-+++ b/ggml/src/ggml-quants.c
-@@ -3414,7 +3414,12 @@
-     float  waux[32];
-     uint8_t block_signs[4];
-     uint32_t q2[2*(QK_K/32)];
-+#if defined(__m68k64__) // the m68k64 backend miscompiles stack frames over 32 KB: the caches go to the heap
-+    iq2_neighbour_cache * neighbour_cache = (iq2_neighbour_cache *) malloc(4*sizeof(iq2_neighbour_cache));
-+    GGML_ASSERT(neighbour_cache);
-+#else
-     iq2_neighbour_cache neighbour_cache[4];
-+#endif
-     int8_t Laux_prev[32];
- 
-     for (int ibl = 0; ibl < nbl; ++ibl) {
-@@ -3570,6 +3575,9 @@
-         }
-         memcpy(y[ibl].qs, q2, QK_K/4);
-     }
-+#if defined(__m68k64__)
-+    free(neighbour_cache);
-+#endif
- }
- 
- static void quantize_row_iq2_xs_impl(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, int64_t n, const float * GGML_RESTRICT quant_weights) {
-@@ -3602,7 +3610,12 @@
-     bool   is_on_grid_aux[2];
-     uint8_t block_signs[2];
-     uint16_t q2[2*(QK_K/16)];
-+#if defined(__m68k64__) // the m68k64 backend miscompiles stack frames over 32 KB: the caches go to the heap
-+    iq2_neighbour_cache * neighbour_cache = (iq2_neighbour_cache *) malloc(2*sizeof(iq2_neighbour_cache));
-+    GGML_ASSERT(neighbour_cache);
-+#else
-     iq2_neighbour_cache neighbour_cache[2];
-+#endif
-     int8_t Laux_prev[16];
-     bool   is_on_grid_prev[2];
- 
-@@ -3760,6 +3773,9 @@
-         memcpy(y[ibl].qs, q2, QK_K/4);
- 
-     }
-+#if defined(__m68k64__)
-+    free(neighbour_cache);
-+#endif
- }
- 
- size_t quantize_iq2_xxs(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
-@@ -5252,7 +5268,12 @@
-     bool   is_on_grid[2];
-     bool   is_on_grid_aux[2];
-     uint8_t block_signs[2];
-+#if defined(__m68k64__) // the m68k64 backend miscompiles stack frames over 32 KB: the caches go to the heap
-+    iq2_neighbour_cache * neighbour_cache = (iq2_neighbour_cache *) malloc(2*sizeof(iq2_neighbour_cache));
-+    GGML_ASSERT(neighbour_cache);
-+#else
-     iq2_neighbour_cache neighbour_cache[2];
-+#endif
-     int8_t Laux_prev[16];
-     bool   is_on_grid_prev[2];
- 
-@@ -5401,6 +5422,9 @@
-             else y[ibl].scales[ib/2] |= (l << 4);
-         }
-     }
-+#if defined(__m68k64__)
-+    free(neighbour_cache);
-+#endif
- }
- 
- size_t quantize_iq2_s(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
 diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/ggml/src/gguf.cpp llama.cpp-b12843/ggml/src/gguf.cpp
 --- a/ggml/src/gguf.cpp
 +++ b/ggml/src/gguf.cpp
@@ -316,3 +377,35 @@ diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b1284
      bool no_alloc;
      bool load_mtp;
  
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/src/llama-sampler.cpp llama.cpp-b12843/src/llama-sampler.cpp
+--- a/src/llama-sampler.cpp
++++ b/src/llama-sampler.cpp
+@@ -338,7 +338,20 @@
+     cur_p->size = k;
+ }
+ 
++#if defined(__AROS__)
++extern "C" void arc4random_buf(void * buf, size_t n);   // libqrxaroscompat: the host's entropy
++#endif
++
+ static uint32_t get_rng_seed(uint32_t seed) {
++#if defined(__AROS__)
++    // QRX OS One 64: libc++ has no std::random_device here
++    if (seed == LLAMA_DEFAULT_SEED) {
++        uint32_t s = 0;
++        arc4random_buf(&s, sizeof s);
++        return s ? s : (uint32_t) std::chrono::system_clock::now().time_since_epoch().count();
++    }
++    return seed;
++#else
+     if (seed == LLAMA_DEFAULT_SEED) {
+         // use system clock if std::random_device is not a true RNG
+         static bool is_rd_prng = std::random_device().entropy() == 0;
+@@ -349,6 +362,7 @@
+         return rd();
+     }
+     return seed;
++#endif
+ }
+ 
+ // llama_sampler API

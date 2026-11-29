@@ -36,3 +36,8 @@ int qrx_usable_cores(void)
 /* microseconds of the board's monotonic clock ($300): one memory read, and finer than AROS's own
  * time (50 Hz); 0 off the board */
 uint64_t qrx_now_us(void) { return on_board() ? *(volatile uint64_t *)(QRX_BOARD + 0x300) : 0; }
+
+/* libqrxaroscompat's dlopen looks for modules linked into the program in this table (weak there);
+ * collect-aros refuses a weak symbol nobody defines. llama.cpp links no modules: an empty table. */
+struct qrx_static_symbol { const char *module; const char *symbol; void *address; };
+const struct qrx_static_symbol qrx_static_symbols[] = { { 0, 0, 0 } };

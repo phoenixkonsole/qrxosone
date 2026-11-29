@@ -18,10 +18,10 @@ LLAMA_OUT="${LLAMA_OUT:-$LLAMA_WORK/out}"                     # the finished pro
 #  -mhard-float: float and double in the long mode FPU; -fno-math-errno: sqrtf inline (fdsqrt)
 #  -O3, no frame pointer, no stack protector, no semantic interposition (one static program)
 #  -ffp-contract=off: there is no fused multiply-add, contraction would only call fma()
-#  -Wframe-larger-than=32000 as an error: frames above 32 KB are miscompiled by the m68k64 backend
-#   (16-bit stack displacements, see tools/vlc/README.md), such a function must not slip through
+#  Frames over 32 KB are fine with this compiler (LEA64far, tools/armithlon/ec64-llvm/README.md,
+#  "Frames larger than 32 KB"); tests/bigframe.c checks it in the guest.
 QRX_FPU_FLAGS="${QRX_FPU_FLAGS--mhard-float -fno-math-errno}"
-LLAMA_OPT_CFLAGS="${LLAMA_OPT_CFLAGS:--O3 -fomit-frame-pointer -fno-stack-protector -fno-semantic-interposition -ffp-contract=off -Wframe-larger-than=32000 -Werror=frame-larger-than}"
+LLAMA_OPT_CFLAGS="${LLAMA_OPT_CFLAGS:--O3 -fomit-frame-pointer -fno-stack-protector -fno-semantic-interposition -ffp-contract=off}"
 export LLAMA_TOOLS QRX_REPO QRX_OPT QRX_LLVM QRX_CXXRT QRX_AROS64 QRX_SDK QRX_HOSTTOOLS LLAMA_VERSION LLAMA_WORK \
   LLAMA_SRC LLAMA_BUILD LLAMA_OUT QRX_FPU_FLAGS LLAMA_OPT_CFLAGS
 export PATH="$LLAMA_TOOLS/cross:$QRX_HOSTTOOLS:$PATH"

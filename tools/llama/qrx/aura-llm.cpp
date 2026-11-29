@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdint>
 #include <iostream>
 #include <mutex>
 #include <string>
@@ -60,7 +61,14 @@ static bool answer(const std::string & q) {
     }
 }
 
+#if defined(__AROS__)
+extern "C" void qrx_bt_anchor(void);   // libqrxaroscompat: gives the load base to tools/armithlon/ec64prof.py
+#endif
+
 int main(int argc, char ** argv) {
+#if defined(__AROS__)
+    if (getenv("QRX_PROFILE_ANCHOR")) printf("QRXBT anchor %lx\n", (unsigned long)(uintptr_t)&qrx_bt_anchor);
+#endif
     aura_params p;
     aura_params_default(&p);
     std::vector<std::string> prompts;
