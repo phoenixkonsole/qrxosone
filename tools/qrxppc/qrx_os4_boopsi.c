@@ -46,7 +46,7 @@
 #define CL_SIZE 52u
 #define OBJ_HDR 12u          /* struct _Object: MinNode, o_Class */
 
-enum { B_ROOT, B_IMAGE, B_POINTER, B_MUI, B_COUNT };
+enum { B_ROOT, B_IMAGE, B_POINTER, B_MUI, B_SYSI, B_COUNT };
 #define MUIM_Application_Input 0x8042d0f5u
 #define MUIM_Application_NewInput 0x80423ba6u
 #define SIGBREAKF_CTRL_F 0x8000u
@@ -144,6 +144,9 @@ void qrx_os4_boopsi_init(qrx_mos_t *m, qrx_os4_t *o, uint32_t entry0)
     new_class(m, "pointerclass", root, 0, entry0 + 4u * B_POINTER, B_POINTER);
     /* the objects of the muimaster stand-in */
     new_class(m, "qrxos4.mui", root, 0, entry0 + 4u * B_MUI, B_MUI);
+    /* sysiclass: the window gadgets' images; an image of the Workbench's gadget size that
+     * draws nothing of its own (the AROS window has the real gadgets) */
+    new_class(m, "sysiclass", classes[B_IMAGE].cl, 0, entry0 + 4u * B_SYSI, B_SYSI);
 }
 
 /* Calls cl's dispatcher with (cl, obj, msg). */
@@ -321,6 +324,17 @@ static uint32_t builtin(qrx_mos_t *m, qrx_os4_t *o, int b, uint32_t cl, uint32_t
     }
     if (b == B_POINTER)
         return dispatch(m, o, RD32(cl + CL_SUPER), obj, msg);
+    if (b == B_SYSI) {
+        uint32_t r = dispatch(m, o, RD32(cl + CL_SUPER), obj, msg);
+        if (id == OM_NEW && r) {
+            uint32_t im = r;           /* struct Image at instance offset 0 */
+            if (!RD16(im + 4))
+                WR16(im + 4, 18);
+            if (!RD16(im + 6))
+                WR16(im + 6, 14);
+        }
+        return r;
+    }
     if (b == B_MUI) {
         /* an application that never gets input: NewInput hands back a signal to wait for
          * (CTRL-F, which nobody sends) and no return id */
