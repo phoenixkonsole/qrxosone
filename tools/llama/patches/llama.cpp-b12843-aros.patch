@@ -1,0 +1,453 @@
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/ggml/include/gguf.h llama.cpp-b12843/ggml/include/gguf.h
+--- a/ggml/include/gguf.h
++++ b/ggml/include/gguf.h
+@@ -92,6 +92,11 @@
+     GGML_API const char * gguf_type_name(enum gguf_type type);
+ 
+     GGML_API uint32_t gguf_get_version    (const struct gguf_context * ctx);
++
++    // true if the file has the other byte order than this host: its values were read swapped, its
++    // tensor data still has to be converted with gguf_bswap_tensor_data() (false for an unsupported type)
++    GGML_API bool gguf_get_byteswapped(const struct gguf_context * ctx);
++    GGML_API bool gguf_bswap_tensor_data(enum ggml_type type, void * data, size_t nbytes);
+     GGML_API size_t   gguf_get_alignment  (const struct gguf_context * ctx);
+     GGML_API size_t   gguf_get_data_offset(const struct gguf_context * ctx);  // padded to gguf_get_alignment if and only if the gguf_context contains at least one tensor
+ 
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/ggml/src/ggml-cpu/ggml-cpu.c llama.cpp-b12843/ggml/src/ggml-cpu/ggml-cpu.c
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1193,6 +1193,90 @@
+ 
+ // ggml_compute_forward_mul_mat
+ 
++#if defined(__AROS__) && defined(__m68k64__)
++// QRX OS One 64: the matrix products on the host, through service 14 of the 68100EC64 board (the engine's
++// qrx_ggml_door.c). The board is mapped at 0xFFFFFFFF00000000; a request block's address written to
++// HOST_CALL ($400) runs the service before the write returns, on the host thread of the calling core.
++#define QRX_BOARD_ADDR      0xFFFFFFFF00000000UL
++#define QRX_BOARD_MAGIC     0x5152584543363442UL
++#define QRX_HOST_CALL       0x400
++#define QRX_HOST_FEATURES   0x408
++#define QRX_FEATURE_GGML    16u
++#define QRX_GGML_SERVICE    14u
++
++static int      qrx_door_state = -1;   // -1 not asked yet, 0 none, 1 there
++static uint32_t qrx_door_types;        // 1 << ggml_type of the weights it computes
++static uint32_t qrx_door_version;      // 2: quantized weights take F32 activations (the host quantizes)
++
++static void qrx_door_call(volatile uint32_t * q) {
++    __asm__ volatile("" ::: "memory");
++    *(volatile uint64_t *)(QRX_BOARD_ADDR + QRX_HOST_CALL) = (uint64_t)(uintptr_t)q;
++    __asm__ volatile("" ::: "memory");
++}
++
++static bool qrx_door_init(void) {
++    int st = 0;
++    const char * e = getenv("GGML_QRX_DOOR");
++    if ((!e || atoi(e) != 0) && *(volatile uint64_t *)QRX_BOARD_ADDR == QRX_BOARD_MAGIC &&
++        (*(volatile uint32_t *)(QRX_BOARD_ADDR + QRX_HOST_FEATURES) & QRX_FEATURE_GGML)) {
++        uint32_t q[24] __attribute__((aligned(16))) = {0};
++        q[0] = QRX_GGML_SERVICE;
++        q[3] = 1;                          // INFO
++        qrx_door_call(q);
++        if (q[12] >= 1) { qrx_door_types = q[13]; qrx_door_version = q[12]; st = 1; }
++        // GGML_QRX_DOOR_VERSION=1: the guest quantizes the activations itself (measurements)
++        const char * v = getenv("GGML_QRX_DOOR_VERSION");
++        if (v && atoi(v) > 0 && (uint32_t) atoi(v) < qrx_door_version) qrx_door_version = (uint32_t) atoi(v);
++    }
++    qrx_door_state = st;
++    return st;
++}
++
++// 1 if ggml's matrix products run on the host, for programs that show it (Aura)
++int ggml_cpu_qrx_host_door(void) {
++    if (qrx_door_state < 0) qrx_door_init();
++    return qrx_door_state;
++}
++
++static bool qrx_door_usable(enum ggml_type type, enum ggml_type vec_dot_type) {
++    if (qrx_door_state < 0) qrx_door_init();
++    if (qrx_door_state != 1 || !(qrx_door_types & (1u << type))) return false;
++    switch (type) {
++        case GGML_TYPE_Q4_0: case GGML_TYPE_Q5_0: case GGML_TYPE_Q8_0: return vec_dot_type == GGML_TYPE_Q8_0;
++        case GGML_TYPE_Q4_1: case GGML_TYPE_Q5_1:                     return vec_dot_type == GGML_TYPE_Q8_1;
++        case GGML_TYPE_F16:                                           return vec_dot_type == GGML_TYPE_F32;
++        case GGML_TYPE_F32:                                           return vec_dot_type == GGML_TYPE_F32;
++        default:                                                      return false;
++    }
++}
++
++// the activations stay F32 and the host quantizes them (door version 2): for weights whose activation
++// type is Q8_0 or Q8_1, with F32 rows of contiguous elements
++static bool qrx_door_f32act(enum ggml_type type, enum ggml_type vec_dot_type, const struct ggml_tensor * src1) {
++    return qrx_door_usable(type, vec_dot_type) && qrx_door_version >= 2 && src1->type == GGML_TYPE_F32 &&
++           src1->nb[0] == sizeof(float) && (vec_dot_type == GGML_TYPE_Q8_0 || vec_dot_type == GGML_TYPE_Q8_1);
++}
++
++// rows [r0, r1) of the weights (row stride nb01) times one activation row into dst[r0..r1); false: not done
++static bool qrx_door_matvec(enum ggml_type type, enum ggml_type vec_dot_type, int64_t K, const char * x, size_t nb01,
++                            int64_t r0, int64_t r1, const char * y, float * dst) {
++    uint32_t q[24] __attribute__((aligned(16))) = {0};
++    q[0] = QRX_GGML_SERVICE;
++    q[3] = 2;                              // MATVEC
++    q[4] = (uint32_t) type;
++    q[5] = (uint32_t) vec_dot_type;
++    q[6] = (uint32_t) K;
++    q[7] = (uint32_t) ((uintptr_t) x >> 32);  q[8]  = (uint32_t) (uintptr_t) x;
++    q[9] = (uint32_t) nb01;
++    q[10] = (uint32_t) r0;                 q[11] = (uint32_t) r1;
++    q[12] = (uint32_t) ((uintptr_t) y >> 32); q[13] = (uint32_t) (uintptr_t) y;
++    q[14] = (uint32_t) ((uintptr_t) dst >> 32); q[15] = (uint32_t) (uintptr_t) dst;
++    q[16] = 1;
++    qrx_door_call(q);
++    return q[16] == 0;
++}
++#endif
++
+ static void ggml_compute_forward_mul_mat_one_chunk(
+     const struct ggml_compute_params * params,
+     struct ggml_tensor * dst,
+@@ -1236,6 +1320,48 @@
+ 
+     const size_t src1_col_stride = src1_cont || src1->type != vec_dot_type ? row_size : nb11;
+ 
++#if defined(__AROS__) && defined(__m68k64__)
++    // QRX OS One 64: a whole run of rows per activation column on the host (see qrx_door_matvec)
++    if (num_rows_per_vec_dot == 1 && nb0 == sizeof(float) && nb01 <= UINT32_MAX && ne00 <= INT32_MAX &&
++        qrx_door_usable(type, vec_dot_type)) {
++        const bool f32act = qrx_door_f32act(type, vec_dot_type, src1);
++        for (int64_t ir1 = ir1_start; ir1 < ir1_end; ++ir1) {
++            const int64_t i13 = (ir1 / (ne12 * ne1));
++            const int64_t i12 = (ir1 - i13 * ne12 * ne1) / ne1;
++            const int64_t i11 = (ir1 - i13 * ne12 * ne1 - i12 * ne1);
++            const int64_t i03 = i13 / r3;
++            const int64_t i02 = i12 / r2;
++            const char * src0_row = (const char*)src0->data + (0 + i02 * nb02 + i03 * nb03);
++            float * dst_col = (float*)((char*)dst->data + (i11 * nb1 + i12 * nb2 + i13 * nb3));
++            if (f32act) {
++                const char * src1_f32 = (const char*)src1->data + (i11 * nb11 + i12 * nb12 + i13 * nb13);
++                if (!qrx_door_matvec(type, GGML_TYPE_F32, ne00, src0_row, nb01, ir0_start, ir0_end, src1_f32, dst_col)) {
++                    // the host did not do it: quantize this row here and compute it (no variable length
++                    // array: a dynamic frame in this hot function is not worth it for a path that should not run)
++                    char * qrow = (char *) malloc(row_size);
++                    GGML_ASSERT(qrow);
++                    type_traits_cpu[vec_dot_type].from_float((const float *) src1_f32, qrow, ne00);
++                    for (int64_t ir0 = ir0_start; ir0 < ir0_end; ++ir0) {
++                        vec_dot(ne00, &dst_col[ir0], 0, src0_row + ir0 * nb01, 0, qrow, 0, 1);
++                    }
++                    free(qrow);
++                }
++                continue;
++            }
++            const char * src1_col = (const char*)wdata +
++                (src1_cont || src1->type != vec_dot_type
++                    ? (i11 + i12 * ne11 + i13 * ne12 * ne11) * row_size
++                    : (i11 * nb11 + i12 * nb12 + i13 * nb13));
++            if (!qrx_door_matvec(type, vec_dot_type, ne00, src0_row, nb01, ir0_start, ir0_end, src1_col, dst_col)) {
++                for (int64_t ir0 = ir0_start; ir0 < ir0_end; ++ir0) {
++                    vec_dot(ne00, &dst_col[ir0], 0, src0_row + ir0 * nb01, 0, src1_col, 0, 1);
++                }
++            }
++        }
++        return;
++    }
++#endif
++
+     // attempt to reduce false-sharing (does not seem to make a difference)
+     // 16 * 2, accounting for mmla kernels
+     float tmp[32];
+@@ -1416,7 +1542,13 @@
+ UseGgmlGemm1:;
+ #endif
+ 
+-    if (src1->type != vec_dot_type) {
++#if defined(__AROS__) && defined(__m68k64__)
++    // QRX OS One 64: the host quantizes the activations itself (door version 2)
++    const bool qrx_skip_convert = qrx_door_f32act(src0->type, vec_dot_type, src1);
++#else
++    const bool qrx_skip_convert = false;
++#endif
++    if (src1->type != vec_dot_type && !qrx_skip_convert) {
+         char * wdata = params->wdata;
+ 
+         const size_t nbw0 = ggml_type_size(vec_dot_type);
+@@ -3523,7 +3655,16 @@
+     for (int j = 1; j < tpp->n_threads; j++) {
+         ggml_thread_cpumask_next(tpp->cpumask, workers[j].cpumask, tpp->strict_cpu, &cpumask_iter);
+ 
++#if defined(__AROS__)
++        // AROS gives a thread a small stack, allocated in full: 1 MB for the compute kernels
++        pthread_attr_t attr;
++        pthread_attr_init(&attr);
++        pthread_attr_setstacksize(&attr, 1024*1024);
++        int32_t rc = ggml_thread_create(&workers[j].thrd, &attr, ggml_graph_compute_secondary_thread, &workers[j]);
++        pthread_attr_destroy(&attr);
++#else
+         int32_t rc = ggml_thread_create(&workers[j].thrd, NULL, ggml_graph_compute_secondary_thread, &workers[j]);
++#endif
+         GGML_ASSERT(rc == 0);
+     }
+ 
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/ggml/src/ggml-cpu/ggml-cpu.cpp llama.cpp-b12843/ggml/src/ggml-cpu/ggml-cpu.cpp
+--- a/ggml/src/ggml-cpu/ggml-cpu.cpp
++++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
+@@ -362,6 +362,11 @@
+     return ctx->description.c_str();
+ }
+ 
++#if defined(__AROS__)
++extern "C" unsigned long qrx_mem_total(void);
++extern "C" unsigned long qrx_mem_free(void);
++#endif
++
+ static void ggml_backend_cpu_device_get_memory(ggml_backend_dev_t dev, size_t * free, size_t * total) {
+ #ifdef _WIN32
+     MEMORYSTATUSEX status;
+@@ -369,6 +374,10 @@
+     GlobalMemoryStatusEx(&status);
+     *total = status.ullTotalPhys;
+     *free = status.ullAvailPhys;
++#elif defined(__AROS__)
++    // exec's memory lists (tools/llama/qrx/compat): all RAM, and what is free now
++    *total = qrx_mem_total();
++    *free = qrx_mem_free();
+ #else
+     long pages = sysconf(_SC_PHYS_PAGES);
+     long page_size = sysconf(_SC_PAGE_SIZE);
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/ggml/src/gguf.cpp llama.cpp-b12843/ggml/src/gguf.cpp
+--- a/ggml/src/gguf.cpp
++++ b/ggml/src/gguf.cpp
+@@ -227,6 +227,8 @@
+     size_t size      = 0; // size of `data` in bytes
+ 
+     void * data = nullptr;
++
++    bool byteswapped = false; // the file has the other byte order: values were swapped, tensor data is not yet
+ };
+ 
+ struct gguf_reader {
+@@ -272,9 +274,23 @@
+         if (size > nbytes_remain) {
+             return false;
+         }
+-        return read_raw(&dst, size) == size;
++        if (read_raw(&dst, size) != size) {
++            return false;
++        }
++        if constexpr ((std::is_arithmetic<T>::value || std::is_enum<T>::value) && sizeof(T) > 1) {
++            if (bswap) {
++                uint8_t * b = reinterpret_cast<uint8_t *>(&dst);
++                for (size_t i = 0; i < size/2; ++i) {
++                    std::swap(b[i], b[size - 1 - i]);
++                }
++            }
++        }
++        return true;
+     }
+ 
++    // a file of the other byte order: every number read from now on is swapped (not raw data)
++    mutable bool bswap = false;
++
+     template <typename T>
+     bool read(std::vector<T> & dst, const size_t n) const {
+         if (n > GGUF_MAX_ARRAY_ELEMENTS) {
+@@ -409,6 +425,63 @@
+     mutable uint64_t nbytes_remain = 0;
+ };
+ 
++// Byte order of tensor data: the fields wider than a byte in each block, as offset and width.
++// Quantized blocks keep their scales as fp16 (and Q5's high bits as a 32-bit word read natively);
++// the packed quants are bytes and stay as they are.
++bool gguf_bswap_tensor_data(enum ggml_type type, void * data, size_t nbytes) {
++    struct field { uint8_t offs, width; };
++    size_t bs = 0;
++    std::vector<field> f;
++    switch (type) {
++        case GGML_TYPE_F32: case GGML_TYPE_I32:  bs = 4;   f = {{0, 4}}; break;
++        case GGML_TYPE_F64: case GGML_TYPE_I64:  bs = 8;   f = {{0, 8}}; break;
++        case GGML_TYPE_F16: case GGML_TYPE_BF16:
++        case GGML_TYPE_I16:                      bs = 2;   f = {{0, 2}}; break;
++        case GGML_TYPE_I8:                       return true;
++        case GGML_TYPE_Q4_0:   bs = 18;  f = {{0, 2}}; break;
++        case GGML_TYPE_Q4_1:   bs = 20;  f = {{0, 2}, {2, 2}}; break;
++        case GGML_TYPE_Q5_0:   bs = 22;  f = {{0, 2}, {2, 4}}; break;
++        case GGML_TYPE_Q5_1:   bs = 24;  f = {{0, 2}, {2, 2}, {4, 4}}; break;
++        case GGML_TYPE_Q8_0:   bs = 34;  f = {{0, 2}}; break;
++        case GGML_TYPE_Q8_1:   bs = 36;  f = {{0, 2}, {2, 2}}; break;
++        case GGML_TYPE_Q2_K:   bs = 84;  f = {{80, 2}, {82, 2}}; break;
++        case GGML_TYPE_Q3_K:   bs = 110; f = {{108, 2}}; break;
++        case GGML_TYPE_Q4_K:   bs = 144; f = {{0, 2}, {2, 2}}; break;
++        case GGML_TYPE_Q5_K:   bs = 176; f = {{0, 2}, {2, 2}}; break;
++        case GGML_TYPE_Q6_K:   bs = 210; f = {{208, 2}}; break;
++        case GGML_TYPE_IQ4_NL: bs = 18;  f = {{0, 2}}; break;
++        case GGML_TYPE_IQ4_XS: bs = 136; f = {{0, 2}, {2, 2}}; break;
++        case GGML_TYPE_Q1_0:   bs = ggml_type_size(type); f = {{0, 2}}; break;
++        case GGML_TYPE_Q2_0:   bs = ggml_type_size(type); f = {{0, 2}}; break;
++        case GGML_TYPE_TQ1_0:  bs = 54;  f = {{52, 2}}; break;
++        case GGML_TYPE_TQ2_0:  bs = 66;  f = {{64, 2}}; break;
++        case GGML_TYPE_MXFP4:
++        case GGML_TYPE_NVFP4:
++        case GGML_TYPE_F8_E4M3: return true;    // single bytes only (as gguf-py's gguf_convert_endian.py)
++        default:
++            GGML_LOG_ERROR("%s: tensor type %s in a file of the other byte order is not supported\n", __func__, ggml_type_name(type));
++            return false;
++    }
++    if (bs != ggml_type_size(type) || nbytes % bs != 0) {
++        GGML_LOG_ERROR("%s: unexpected block size for %s\n", __func__, ggml_type_name(type));
++        return false;
++    }
++    uint8_t * p = static_cast<uint8_t *>(data);
++    for (size_t n = nbytes / bs; n--; p += bs) {
++        for (const field & x : f) {
++            uint8_t * b = p + x.offs;
++            for (int i = 0; i < x.width / 2; ++i) {
++                std::swap(b[i], b[x.width - 1 - i]);
++            }
++        }
++    }
++    return true;
++}
++
++bool gguf_get_byteswapped(const struct gguf_context * ctx) {
++    return ctx->byteswapped;
++}
++
+ struct gguf_context * gguf_init_empty(void) {
+     return new gguf_context;
+ }
+@@ -485,6 +558,13 @@
+          * the last 4 hexadecimal digits to check if the model is the same
+          * endianness as the host system.
+         */
++        // a little endian file on a big endian host (or the other way round): read it with the bytes of
++        // every value swapped; the tensor data is swapped by gguf_bswap_tensor_data() where it is read
++        if (ok && (ctx->version & 0x0000FFFF) == 0x00000000 && (ctx->version >> 24) >= 2 && (ctx->version >> 24) <= GGUF_VERSION) {
++            ctx->version = ctx->version >> 24;
++            ctx->byteswapped = true;
++            gr.bswap = true;
++        }
+         if (ok && (ctx->version & 0x0000FFFF) == 0x00000000) {
+             GGML_LOG_ERROR("%s: failed to load model: this GGUF file version %" PRIu32 " is extremely large, is there a mismatch between the host and model endianness?\n", __func__, ctx->version);
+             ok = false;
+@@ -871,6 +951,12 @@
+             // read the binary blob with the tensor data
+             ok = ok && gr.read(data->data, ctx->size);
+ 
++            // in the host's byte order
++            for (size_t i = 0; ok && ctx->byteswapped && i < ctx->info.size(); ++i) {
++                const ggml_tensor & t = ctx->info[i].t;
++                ok = gguf_bswap_tensor_data(t.type, (uint8_t *) data->data + ctx->info[i].offset, ggml_nbytes(&t));
++            }
++
+             if (!ok) {
+                 GGML_LOG_ERROR("%s: failed to read tensor data binary blob\n", __func__);
+                 ggml_free(ctx_data);
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/__init__.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/__init__.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/constants.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/constants.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/gguf_reader.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/gguf_reader.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/gguf_writer.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/gguf_writer.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/lazy.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/lazy.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/metadata.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/metadata.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/quants.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/quants.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/tensor_mapping.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/tensor_mapping.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/utility.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/utility.cpython-313.pyc differ
+Binary files llama.cpp-b12843.orig/gguf-py/gguf/__pycache__/vocab.cpython-313.pyc and llama.cpp-b12843/gguf-py/gguf/__pycache__/vocab.cpython-313.pyc differ
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/src/llama-model-loader.cpp llama.cpp-b12843/src/llama-model-loader.cpp
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -919,6 +919,13 @@
+         this->use_mmap = false;
+     }
+ 
++    // a file of the other byte order: the tensor data is converted as it is read, so it is read, not mapped
++    this->byteswapped = gguf_get_byteswapped(metadata);
++    if (this->byteswapped) {
++        LLAMA_LOG_INFO("%s: the file has the other byte order, its tensors are converted while loading\n", __func__);
++        this->use_mmap = false;
++    }
++
+     this->check_tensors = check_tensors;
+     this->no_alloc = no_alloc;
+     this->load_mtp = load_mtp;
+@@ -1721,6 +1728,9 @@
+         const auto & file = files.at(w.idx);
+         file->seek(w.offs + offs, SEEK_SET);
+         file->read_raw(buf, size);
++        if (byteswapped && !gguf_bswap_tensor_data(w.tensor->type, buf, size)) {
++            throw std::runtime_error(format("tensor '%s': cannot convert the byte order of type %s", ggml_get_name(w.tensor), ggml_type_name(w.tensor->type)));
++        }
+     }
+ 
+     if (check_tensors && !ggml_validate_row_data(w.tensor->type, data, size)) {
+@@ -1763,7 +1773,7 @@
+     std::vector<void *> host_ptrs;
+     size_t buffer_idx = 0; // buffer to use for async loads
+     ggml_backend_t upload_backend = [&](const char * func) -> ggml_backend_t {
+-        if (use_mmap || check_tensors) {
++        if (use_mmap || check_tensors || byteswapped) {
+             return nullptr;
+         }
+         // When not using mmaped io use async uploads from pinned memory to GPU memory.
+@@ -1923,6 +1933,9 @@
+             if (ggml_backend_buffer_is_host(cur->buffer)) {
+                 file->seek(weight->offs, SEEK_SET);
+                 file->read_raw(cur->data, n_size);
++                if (byteswapped && !gguf_bswap_tensor_data(cur->type, cur->data, n_size)) {
++                    throw std::runtime_error(format("tensor '%s': cannot convert the byte order of type %s", ggml_get_name(cur), ggml_type_name(cur->type)));
++                }
+                 if (check_tensors) {
+                     validation_result.emplace_back(std::async(std::launch::async, [cur, n_size] {
+                         return std::make_pair(cur, ggml_validate_row_data(cur->type, cur->data, n_size));
+@@ -2005,6 +2018,9 @@
+                     file->read_raw_unsafe(read_dst, read_size);
+ 
+                     const uint8_t * data = read_dst + pad;
++                    if (byteswapped && !gguf_bswap_tensor_data(cur->type, read_dst + pad, n_size)) {
++                        throw std::runtime_error(format("tensor '%s': cannot convert the byte order of type %s", ggml_get_name(cur), ggml_type_name(cur->type)));
++                    }
+                     ggml_backend_tensor_set(cur, data, 0, n_size);
+                     if (check_tensors && !ggml_validate_row_data(cur->type, data, n_size)) {
+                         throw std::runtime_error(format("tensor '%s' has invalid data", ggml_get_name(cur)));
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/src/llama-model-loader.h llama.cpp-b12843/src/llama-model-loader.h
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -80,6 +80,7 @@
+     bool use_mmap = false;
+     bool use_direct_io = false;
+     bool check_tensors;
++    bool byteswapped = false; // the file has the other byte order (gguf_bswap_tensor_data while reading)
+     bool no_alloc;
+     bool load_mtp;
+ 
+diff -ruN '--exclude=build' '--exclude=*.orig' '--exclude=*.rej' llama.cpp-b12843.orig/src/llama-sampler.cpp llama.cpp-b12843/src/llama-sampler.cpp
+--- a/src/llama-sampler.cpp
++++ b/src/llama-sampler.cpp
+@@ -338,7 +338,20 @@
+     cur_p->size = k;
+ }
+ 
++#if defined(__AROS__)
++extern "C" void arc4random_buf(void * buf, size_t n);   // libqrxaroscompat: the host's entropy
++#endif
++
+ static uint32_t get_rng_seed(uint32_t seed) {
++#if defined(__AROS__)
++    // QRX OS One 64: libc++ has no std::random_device here
++    if (seed == LLAMA_DEFAULT_SEED) {
++        uint32_t s = 0;
++        arc4random_buf(&s, sizeof s);
++        return s ? s : (uint32_t) std::chrono::system_clock::now().time_since_epoch().count();
++    }
++    return seed;
++#else
+     if (seed == LLAMA_DEFAULT_SEED) {
+         // use system clock if std::random_device is not a true RNG
+         static bool is_rd_prng = std::random_device().entropy() == 0;
+@@ -349,6 +362,7 @@
+         return rd();
+     }
+     return seed;
++#endif
+ }
+ 
+ // llama_sampler API

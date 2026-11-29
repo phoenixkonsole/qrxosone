@@ -17,10 +17,16 @@ B="$1"; SRC="$2"; SDK="$3"; W="$4"; P="$5"
 [ -x "$B/bin/clang" ] && [ -d "$SRC/runtimes" ] && [ -d "$SDK/include" ] && [ -n "$W" ] && [ -n "$P" ] || {
     echo "usage: $0 <llvm build> <llvm-project src> <AROS Development> <work dir> <prefix>"; exit 2; }
 PATCH="$HERE/runtimes/libcxx-22.1.2-aros-locale.patch"
-if patch -d "$SRC" -p1 -R -s -f --dry-run < "$PATCH" > /dev/null 2>&1; then
+# llvm-22.1.2-core.patch now carries part of it (aros.h, __config, locale_base_api.h, operations.cpp):
+# the rest is applied when its marker (aros_wchar.h) is missing, already applied hunks are skipped
+if [ -f "$SRC/libcxx/include/__locale_dir/support/aros_wchar.h" ]; then
   echo "aros-locale patch already applied"
 else
-  patch -d "$SRC" -p1 -s < "$PATCH"
+  patch -d "$SRC" -p1 -s -N -r - < "$PATCH" || true
+  [ -f "$SRC/libcxx/include/__locale_dir/support/aros_wchar.h" ] || { echo "aros-locale patch did not apply"; exit 1; }
+  # the header list may now name aros.h twice
+  awk '!(/__locale_dir\/support\/aros.h/ && seen++)' "$SRC/libcxx/include/CMakeLists.txt" > "$SRC/libcxx/include/CMakeLists.txt.new" &&
+    mv "$SRC/libcxx/include/CMakeLists.txt.new" "$SRC/libcxx/include/CMakeLists.txt"
 fi
 T=m68k64-unknown-aros
 cmake -G Ninja -S "$SRC/runtimes" -B "$W" -DCMAKE_BUILD_TYPE=Release \

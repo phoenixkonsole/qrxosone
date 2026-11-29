@@ -1,0 +1,103 @@
+#!/bin/sh
+# Aura's model downloads, host side: Aura (QRX OS One 64) calls this through the engine's host
+# control service (door service 11, /qrx/netctl aura-...), as the App Store does with
+# /qrx/appstore/store. Answers are plain text, one item per line, fields separated by tabs.
+# Runs with BusyBox only (wget, sha256sum, df).
+#
+#   aura-catalog            one line per model: id, name, parameters, quantization, file, bytes,
+#                           license, languages, state, description-de, description-en
+#                           (state: get | installed | loading | failed)
+#   aura-get ID             checks the free space, then downloads and checks in the background;
+#                           answers "started", or "space<TAB>needed<TAB>free" (bytes) with exit 4
+#   aura-status ID          state, bytes so far, bytes in all, message
+#   aura-remove ID          deletes the model file (only files of the catalog)
+#   aura-free               bytes free in the models folder, and the folder
+#
+# The models folder is $QRX_AURA_MODELS (default: next to the App Store's folder, Aura/Models in
+# QRX OS One 64's system directory, which the system sees as SYS:Aura/Models).
+# QRX_AURA_MIRROR=URL takes the files from URL/<file name> instead (tests, an offline copy).
+#
+# Trust: the catalog comes with the image and pins every file by SHA-256. BusyBox wget does not check
+# TLS certificates; the hash check keeps a changed or swapped file from being kept. The guest only
+# names an id from the catalog, never a URL or a path.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+CAT=${QRX_AURA_CATALOG:-/qrx/aura/models.tsv}
+if [ -n "$QRX_AURA_MODELS" ]; then DIR=$QRX_AURA_MODELS
+elif [ -n "$QRX_APPS_DIR" ]; then DIR=${QRX_APPS_DIR%/*}/Aura/Models
+else DIR=/data/qrx64/Aura/Models; fi
+WORK=$DIR/.aura
+TAB=$(printf '\t')
+MARGIN=${QRX_AURA_MARGIN:-67108864}   # bytes left free after a download (64 MB)
+cmd=$1; shift 2>/dev/null
+
+id_ok() { echo "$1" | grep -qE '^[a-z0-9][a-z0-9._-]{0,40}$'; }
+entry() { awk -F'\t' -v id="$1" '$1 == id && $1 !~ /^#/ { print; exit }' "$CAT"; }
+field() { echo "$1" | cut -d"$TAB" -f"$2"; }
+free_bytes() { df -Pk "$DIR" 2>/dev/null | awk 'NR == 2 { printf "%.0f\n", $4 * 1024 }'; }
+state_of() {   # id file bytes
+    if [ -f "$WORK/$1.status" ]; then
+        s=$(cut -d"$TAB" -f1 "$WORK/$1.status")
+        case "$s" in loading|failed) echo "$s"; return ;; esac
+    fi
+    if [ -f "$DIR/$2" ] && [ "$(wc -c < "$DIR/$2")" -eq "$3" ]; then echo installed; else echo get; fi
+}
+status() { printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" > "$WORK/$1.status"; }
+fetch() {    # url file
+    if command -v wget >/dev/null 2>&1; then wget -q -T 30 -O "$2" "$1"
+    else curl -fsSL --retry 3 -o "$2" "$1"; fi
+}
+
+[ -r "$CAT" ] || { echo "no catalog"; exit 1; }
+case "$cmd" in
+aura-catalog)
+    mkdir -p "$WORK" 2>/dev/null
+    grep -v '^#' "$CAT" | while IFS="$TAB" read -r id name par q file size sha url lic lang dde den; do
+        [ -n "$id" ] || continue
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$par" "$q" "$file" "$size" "$lic" "$lang" \
+            "$(state_of "$id" "$file" "$size")" "$dde" "$den"
+    done ;;
+aura-free)
+    mkdir -p "$DIR" 2>/dev/null
+    printf '%s\t%s\n' "$(free_bytes)" "$DIR" ;;
+aura-get)
+    id_ok "$1" || { echo "bad id"; exit 2; }
+    e=$(entry "$1"); [ -n "$e" ] || { echo "unknown model"; exit 1; }
+    mkdir -p "$WORK" || { echo "no models folder"; exit 1; }
+    file=$(field "$e" 5); size=$(field "$e" 6); sha=$(field "$e" 7); url=$(field "$e" 8)
+    [ "$(state_of "$1" "$file" "$size")" = loading ] && { echo "already loading"; exit 0; }
+    case "$url" in https://*) ;; *) echo "bad url"; exit 1 ;; esac
+    case "$file" in */*|.*|"") echo "bad file name"; exit 1 ;; esac
+    echo "$sha" | grep -qE '^[0-9a-f]{64}$' || { echo "bad hash"; exit 1; }
+    # enough room for the file and a margin (a partial download of this model counts as free)
+    free=$(free_bytes); [ -n "$free" ] || free=0
+    [ -f "$WORK/$1.part" ] && free=$((free + $(wc -c < "$WORK/$1.part")))
+    need=$((size + MARGIN))
+    if [ "$free" -lt "$need" ]; then printf 'space\t%s\t%s\n' "$need" "$free"; exit 4; fi
+    [ -n "$QRX_AURA_MIRROR" ] && url=$QRX_AURA_MIRROR/${url##*/}
+    status "$1" loading 0 "$size" "downloading"
+    (
+        part=$WORK/$1.part
+        rm -f "$part"
+        if ! fetch "$url" "$part"; then status "$1" failed 0 "$size" "download failed"; rm -f "$part"; exit 1; fi
+        got=$(sha256sum "$part" | cut -d' ' -f1)
+        if [ "$got" != "$sha" ]; then status "$1" failed 0 "$size" "checksum wrong, not kept"; rm -f "$part"; exit 1; fi
+        mv "$part" "$DIR/$file" && rm -f "$WORK/$1.status"
+        sync
+    ) </dev/null >/dev/null 2>&1 &
+    echo started ;;
+aura-status)
+    id_ok "$1" || { echo "bad id"; exit 2; }
+    e=$(entry "$1"); [ -n "$e" ] || { echo "unknown model"; exit 1; }
+    file=$(field "$e" 5); size=$(field "$e" 6)
+    if [ -f "$WORK/$1.status" ]; then
+        IFS="$TAB" read -r st done all msg < "$WORK/$1.status"
+        if [ "$st" = loading ] && [ -f "$WORK/$1.part" ]; then done=$(wc -c < "$WORK/$1.part"); fi
+        printf '%s\t%s\t%s\t%s\n' "$st" "${done:-0}" "${all:-$size}" "$msg"
+    else printf '%s\t0\t%s\t\n' "$(state_of "$1" "$file" "$size")" "$size"; fi ;;
+aura-remove)
+    id_ok "$1" || { echo "bad id"; exit 2; }
+    e=$(entry "$1"); [ -n "$e" ] || { echo "unknown model"; exit 1; }
+    file=$(field "$e" 5)
+    rm -f "$DIR/$file" "$WORK/$1.status" "$WORK/$1.part" && sync && echo ok ;;
+*) echo "unknown command"; exit 2 ;;
+esac
