@@ -121,7 +121,27 @@ anhängen. Das frühere Firefox-Archiv (`appstore-firefox-153.8.0-1`) ist durch 
 
 Kein Mozilla-Produkt; „Firefox“ ist eine Marke der Mozilla Foundation.
 
-## ThunderRaven for AROS (geplant, QRX OS One 64)
+## GIMP im Store (QRX OS One 64)
+
+GIMP 3.2.8 mit Oberfläche als natives m68k64-Programm (`tools/gimp`, Beschreibung in
+[gimp-qrx64.md](gimp-qrx64.md)). ID `gimp`, Rubrik Create, `arch` = `m68k64`; das Icon (Wilber aus GIMPs
+eigenen Icons) ist in `QRXAppStore.c` (`icon_gimp.h`).
+
+| | |
+|---|---|
+| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.847.840 Bytes, installiert 328,2 MB |
+| SHA-256 | `05741d765ec6c2e5d89e0e65a70bc17ffe7b129cea1e4803425dfc09ce325c9c` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz` |
+| Inhalt | `gimp/`: `bin/gimp`, `lib/gimp/3.0/gimp-plugins` (alle Plug-ins) mit den Starter-Dateien, `share/` (Daten, Icons, Schemas), Startskript `Start` (optional Dateien: `Execute APPS:gimp/Start Bild.png`), `logo.png`, `Start.info`, `NOTICE`, `COPYING` |
+
+`Start` setzt 4 MB Stack, legt Einstellungen und Caches nach `SYS:Home` (bleiben bei Update oder Entfernen
+erhalten) und startet GIMP. Neu bauen: `tools/gimp/build.sh`, `tools/gimp/package-appstore.sh OUT 1`
+(reproduzierbar), Katalogzeile mit `tools/armithlon/appstore/add-to-catalog.sh` (dazu die Spalte `m68k64`).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-gimp-3.2.8-1` anlegen und genau diese Datei anhängen.
+Inoffizieller Port, nicht vom GIMP-Projekt unterstützt.
+
+## ThunderRaven for AROS im Store (QRX OS One 64)
 
 ThunderRaven for AROS © 2026 by Pascal Papara, based on Thunderbird: der Mail-Client für QRX OS One 64, aus dem
 Quelltext von Thunderbird 153.8.0esr mit ThunderCats Gecko-Patch und einem eigenen Patch nur für `comm/`
@@ -133,9 +153,16 @@ Das Archiv `thunderraven-153.8.0-qrx64-1.tar.xz` (`tools/armithlon/thunderraven/
 mailto-Adresse), `logo.png`, AROS-PNG-Icons, `NOTICE`. Das Profil mit Konten und Mail liegt in `SYS:Home/ThunderRaven`
 und bleibt bei Update oder Entfernen erhalten.
 
-**Noch zu tun:** bauen, im Gast prüfen, Katalogzeile mit `add-to-catalog.sh` erzeugen, Release
-`appstore-thunderraven-153.8.0-1` mit genau dieser Datei anlegen. Bis dahin steht ThunderRaven nur als Kommentar
-im Katalog. Kein Produkt von Mozilla oder MZLA; „Thunderbird“ ist eine Marke der Mozilla Foundation.
+| Feld | Wert |
+| --- | --- |
+| Größe | 97110768 Bytes, installiert 595239721 Bytes |
+| SHA-256 | `8167e4ec0509e3c02ba19ece9452a380322b00c1f1ef9ff8ba028eb19d652144` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thunderraven-153.8.0-1/thunderraven-153.8.0-qrx64-1.tar.xz` |
+
+Im Gast geprüft (`tools/armithlon/thunderraven/tests/run-thunderraven.sh`): Das Mail-Fenster kommt nach rund
+130 s, NSS läuft (Passwortablage, 118 Wurzeln für TLS), OpenPGP meldet „nicht verfügbar“. Die Katalogzeile ist
+eingetragen; das Release `appstore-thunderraven-153.8.0-1` mit genau dieser Datei muss noch angelegt werden, sonst
+schlägt die Installation fehl. Kein Produkt von Mozilla oder MZLA; „Thunderbird“ ist eine Marke der Mozilla Foundation.
 
 ## Tests (Stand 2026-11-24)
 

@@ -22,10 +22,10 @@
 
 struct Window;
 
-/* The name in window titles. "VLC" is VideoLAN's trademark: see tools/vlc/README.md
- * ("Name und Marke") before an App Store release under that name. */
+/* The player's name: KittyPlay, QRX OS One's player built on VLC media player ("VLC" is
+ * VideoLAN's trademark, see tools/vlc/README.md, "Name und Marke"). */
 #ifndef QRXVLC_APP_NAME
-# define QRXVLC_APP_NAME "VLC media player"
+# define QRXVLC_APP_NAME "KittyPlay"
 #endif
 
 typedef struct qrx_ui

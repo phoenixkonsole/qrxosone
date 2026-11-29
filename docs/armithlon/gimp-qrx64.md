@@ -72,7 +72,13 @@ tools/gimp/package-appstore.sh OUT  # OUT/gimp-3.2.8-qrx64-1.tar.xz
 
 **Plug-ins**:
 - Alle Plug-ins sind ein Programm (`lib/gimp/3.0/gimp-plugins`), das `main` wählt der Name in `argv[0]`.
-- Im Plug-in-Verzeichnis liegt je ein kleiner Starter, der das Programm mit `LoadSeg`/`RunCommand` im eigenen Prozess startet.
+- GIMP startet dieses Programm direkt mit dem Pfad des Plug-ins als `argv[0]` (`G_SPAWN_FILE_AND_ARGV_ZERO`).
+  Im Plug-in-Verzeichnis liegt je ein kleiner Starter, damit GIMP das Plug-in findet und man es von Hand
+  starten kann.
+- AROS wartet am Programmende auf alle Threads; die Worker von GLib und GEGL enden nie. `qrx_pthread_end_all`
+  (`libqrxaroscompat`, von GLib per `atexit` angemeldet) bricht sie ab bzw. nimmt sie aus dem System, sonst
+  bliebe jeder Plug-in-Prozess mit rund 80 MB stehen.
+- AROS schickt kein `SIGCHLD`: GLibs Kind-Überwachung fragt auf AROS alle 50 ms mit `waitpid(WNOHANG)` nach.
 - GIMP übergibt dem Plug-in die `PIPE:`-Namen seiner Pipes statt Deskriptor-Nummern, weil AROS-Deskriptoren
   zu ihrem Prozess gehören.
 - Pixel gehen über POSIX-Shared-Memory (`shm_open`). Das ist im gemeinsamen Adressraum von AROS ohne Kopie.
@@ -84,6 +90,35 @@ tools/gimp/package-appstore.sh OUT  # OUT/gimp-3.2.8-qrx64-1.tar.xz
 - Hilfe-Browser.
 - GObject Introspection: Script-Fu holt seine Konstanten aus den GObject-Enum-Typen.
 
+**Icons und Einstellungen**: GIMPs `hicolor/index.theme` nennt zusätzlich GTKs eingebaute Verzeichnisse, sonst fehlt
+`image-missing` (es gibt kein Adwaita-Theme auf dem System). GTKs GSettings-Schemas liegen kompiliert in
+`share/glib-2.0/schemas`, das Start-Skript setzt `XDG_DATA_DIRS` und `GSETTINGS_BACKEND=memory` (kein dconf).
+
 ## Stand und Tests
 
-(wird mit den Messungen ergänzt)
+Getestet im Gast (`tools/gimp/test/run-gui.sh`, QRX OS One 64 von einem Host-Ordner über HostFS, 2 EC64-Kerne,
+2 GB) auf dem x86-64-Referenzrechner — dort ohne JIT, also deutlich langsamer als auf dem Board:
+
+- GLib-Testprogramme, libffi, Gleitkomma in der FPU, GTK-Fenster (`gtkhello`), Pango.
+- GIMP startet vollständig: Splash, Abfrage aller Plug-ins (98 von 102, siehe unten), Laden aller Daten
+  (Pinsel, Muster, Paletten, Verläufe, Schriften, Werkzeug-Voreinstellungen), dann Hauptfenster mit
+  Werkzeugkasten, Docks und Willkommensdialog:
+
+![GIMP 3.2 auf QRX OS One 64](gimp-main-qrxos64.png)
+
+- Erster Start auf dem Referenzrechner: etwa 25 Minuten Gastzeit bis zum Hauptfenster, davon rund 15 Minuten
+  für die einmalige Abfrage der Plug-ins (jedes lädt das 66-MB-Programm `gimp-plugins`). Danach steht alles in
+  `SYS:Home/.config/GIMP/3.2/pluginrc`; GIMP fragt erst nach einem Update wieder ab.
+
+Bekannte Einschränkungen:
+- `file-rawtherapee`, `file-darktable`, `file-another-rawtherapee` und `mail` melden sich nicht an (sie brauchen
+  externe Programme, die es auf QRX OS One 64 nicht gibt).
+- Kein Fenster-Icon (das SVG-Icon braucht einen SVG-Lader für gdk-pixbuf), `gimp-wilber-eek` fehlt als Ressource.
+- Warnungen zu D-Bus (`machine-id`) und `sigprocmask` sind harmlos.
+
+## Name
+
+Der Port darf „GIMP“ heißen. GIMP ist freie Software (GPL-3.0-or-later); der Name ist keine eingetragene Marke des
+Projekts, die einem unveränderten Bau aus den Originalquellen mit Patches entgegenstünde. Damit niemand ihn für
+eine offizielle Ausgabe hält, steht im Store „GIMP“ mit dem Hinweis „Unofficial port, not supported by the GIMP
+project“, und `NOTICE` nennt Quellen, Patches und Lizenzen.

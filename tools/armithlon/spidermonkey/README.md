@@ -96,3 +96,9 @@ the unofficial branding (`brand.ftl`, `brand.properties`, in the patch) and the 
   its own. ClearKey, Gecko's open EME, needs no licence. WebRTC is planned, after sound output
   (a cubeb backend for the board) and the media codecs.
 - Packaging: `package-appstore.sh OBJ OUT REV` (the App Store archive `thundercat-153.8.0-qrx64-REV`).
+
+NSS auf AROS (29.11., aus dem ThunderRaven-Port): NSS lädt `libsoftokn3` und `libfreebl3` mit `PR_LoadLibrary`,
+das es ohne dynamischen Linker nicht gibt; NSS startete deshalb nicht (kein TLS, kein Passwortspeicher). Beide sind
+jetzt ins Programm gelinkt (`toolkit/library/moz.build`), nur mit den Symbolen ihres Versionsskripts global
+(`config/aros-dso-exports.py` aus `config/rules.mk`), und bei NSPR statisch angemeldet
+(`security/manager/ssl/nsNSSComponent.cpp`). ThunderCat bekommt das mit dem nächsten Bau aus diesem Patch.

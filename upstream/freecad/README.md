@@ -19,6 +19,8 @@ geholt von `tools/freecad/fetch.sh` nach der Liste `tools/freecad/sources.list`.
 | `pycxx_7.1.8.orig.tar.gz` | PyCXX 7.1.8 (Debian removes FreeCAD's copy) | BSD |
 | `ms-gsl_4.2.1.orig.tar.gz` | Microsoft GSL 4.2.1, headers (Debian removes FreeCAD's submodule) | MIT |
 | `libe57format_3.4.0.orig.tar.gz` | libE57Format 3.4.0 (Debian removes FreeCAD's copy) | BSL-1.0 |
+| `libkdtree++_0.7.5.orig.tar.gz` | libkdtree++ 0.7.5, headers (Debian removes FreeCAD's copy) | Artistic-2.0 |
+| `nlohmann-json3_3.11.3.orig.tar.gz` | nlohmann/json 3.11.3, headers (Debian removes FreeCAD's copy) | MIT |
 | `zipios++_0.1.7.orig.tar.gz` | zipios++ 0.1.7 (Debian removes FreeCAD's copy) | LGPL-2.1-or-later |
 | `boost1.88_1.88.0.orig.tar.xz` | Boost 1.88 | BSL-1.0 |
 | `xerces-c_3.2.4+debian.orig.tar.xz` | Xerces-C++ 3.2.4 | Apache-2.0 |
