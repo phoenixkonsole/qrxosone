@@ -104,7 +104,63 @@ enum {
     K_MUL1,                          /* F7 /4-/7 on 32 bits: MUL, IMUL, DIV, IDIV of EDX:EAX (op = /n) */
     K_FPU,                           /* more x87, op = FP_*, rm = the ST index */
     K_FCMP,                          /* x87 compares: op = FC_*, rm = ST index, cc = pops, src_sz for memory */
-    K_SAHF                           /* SF ZF AF PF CF from AH into NZCV (NZ_SAHF); only while no lazy reader needs OF */
+    K_SAHF,                          /* SF ZF AF PF CF from AH into NZCV (NZ_SAHF); only while no lazy reader needs OF */
+    K_SSE                            /* SSE/SSE2 on NEON: op = SS_*, reg = xmm, rm = xmm or GPR, cc = NEON op index */
+};
+/* SSE forms the JIT runs natively. Everything else of MMX/SSE stays with the interpreter. */
+enum {
+    SS_LDQ, SS_STQ,                  /* 128 bits: movups/movaps/movdqu/movdqa/lddqu, and their stores */
+    SS_LDS, SS_STS,                  /* movss: memory load zeroes the rest, register form only lane 0 */
+    SS_LDD, SS_STD,                  /* movsd (memory load zeroes the rest) / movlps / movlpd stores: the low 64 bits */
+    SS_LDLO,                         /* movlps / movlpd load: the low 64 bits, the rest kept */
+    SS_MOVQ,                         /* F3 0F 7E movq xmm, xmm/m64: the rest zeroed */
+    SS_MOVD_TO, SS_MOVD_FROM,        /* 66 0F 6E / 66 0F 7E with a GPR or m32 */
+    SS_VBIN,                         /* xmm = op(xmm, xmm/m128), cc = index in xj_sse_vbin */
+    SS_FBIN, SS_FSQRT                /* float arithmetic: cc = 0 add 1 sub 2 mul 3 div; sz = 0 ps 1 pd 2 ss 3 sd */
+};
+/* NEON three-register forms (Q=1); "rev": operands swapped (PANDN = BIC src, dst) */
+static const struct { uint32_t ins; bool rev; } xj_sse_vbin[] = {
+    { 0x6E201C00u, false },          /* 0 eor     pxor xorps xorpd */
+    { 0x4EA01C00u, false },          /* 1 orr     por orps orpd */
+    { 0x4E201C00u, false },          /* 2 and     pand andps andpd */
+    { 0x4E601C00u, true },           /* 3 bic     pandn andnps andnpd */
+    { 0x4E208400u, false },          /* 4 add.16b paddb */
+    { 0x4E608400u, false },          /* 5 add.8h  paddw */
+    { 0x4EA08400u, false },          /* 6 add.4s  paddd */
+    { 0x4EE08400u, false },          /* 7 add.2d  paddq */
+    { 0x6E208400u, false },          /* 8 sub.16b psubb */
+    { 0x6E608400u, false },          /* 9 sub.8h  psubw */
+    { 0x6EA08400u, false },          /* 10 sub.4s psubd */
+    { 0x6EE08400u, false },          /* 11 sub.2d psubq */
+    { 0x6E208C00u, false },          /* 12 cmeq.16b pcmpeqb */
+    { 0x6E608C00u, false },          /* 13 cmeq.8h  pcmpeqw */
+    { 0x6EA08C00u, false },          /* 14 cmeq.4s  pcmpeqd */
+    { 0x4E203400u, false },          /* 15 cmgt.16b pcmpgtb */
+    { 0x4E603400u, false },          /* 16 cmgt.8h  pcmpgtw */
+    { 0x4EA03400u, false },          /* 17 cmgt.4s  pcmpgtd */
+    { 0x6E200C00u, false },          /* 18 uqadd.16b paddusb */
+    { 0x6E600C00u, false },          /* 19 uqadd.8h  paddusw */
+    { 0x6E202C00u, false },          /* 20 uqsub.16b psubusb */
+    { 0x6E602C00u, false },          /* 21 uqsub.8h  psubusw */
+    { 0x4E200C00u, false },          /* 22 sqadd.16b paddsb */
+    { 0x4E600C00u, false },          /* 23 sqadd.8h  paddsw */
+    { 0x4E202C00u, false },          /* 24 sqsub.16b psubsb */
+    { 0x4E602C00u, false },          /* 25 sqsub.8h  psubsw */
+    { 0x6E206C00u, false },          /* 26 umin.16b pminub */
+    { 0x6E206400u, false },          /* 27 umax.16b pmaxub */
+    { 0x4E606C00u, false },          /* 28 smin.8h  pminsw */
+    { 0x4E606400u, false },          /* 29 smax.8h  pmaxsw */
+    { 0x6E201400u, false },          /* 30 urhadd.16b pavgb */
+    { 0x6E601400u, false },          /* 31 urhadd.8h  pavgw */
+    { 0x4E609C00u, false },          /* 32 mul.8h  pmullw */
+    { 0x4E003800u, false },          /* 33 zip1.16b punpcklbw */
+    { 0x4E403800u, false },          /* 34 zip1.8h  punpcklwd */
+    { 0x4E803800u, false },          /* 35 zip1.4s  punpckldq unpcklps */
+    { 0x4EC03800u, false },          /* 36 zip1.2d  punpcklqdq unpcklpd */
+    { 0x4E007800u, false },          /* 37 zip2.16b punpckhbw */
+    { 0x4E407800u, false },          /* 38 zip2.8h  punpckhwd */
+    { 0x4E807800u, false },          /* 39 zip2.4s  punpckhdq unpckhps */
+    { 0x4EC07800u, false },          /* 40 zip2.2d  punpckhqdq unpckhpd */
 };
 enum { FC_FCOM, FC_FCOMI, FC_FNSTSW };
 enum { FP_LDST, FP_XCH, FP_STST, FP_STSTP, FP_CHS, FP_ABS, FP_SQRT, FP_LD1, FP_LDZ, FP_ILD32, FP_IST32, FP_ISTP32, FP_LDCW, FP_STCW, FP_D9MISC };
@@ -569,6 +625,55 @@ two_byte:
         x->next = eip + pos;
         return true;
     }
+    {
+        /* SSE: the mandatory prefix is the last F2/F3, else 66 */
+        int pf = rep == 0xF3 ? 3 : rep == 0xF2 ? 2 : osz == 16 ? 1 : 0;
+        int op = -1, k = 0, fsz = 0;
+        switch (b) {
+        case 0x10: op = pf == 3 ? SS_LDS : pf == 2 ? SS_LDD : SS_LDQ; break;
+        case 0x11: op = pf == 3 ? SS_STS : pf == 2 ? SS_STD : SS_STQ; break;
+        case 0x28: if (pf < 2) op = SS_LDQ; break;
+        case 0x29: case 0x2B: if (pf < 2) op = SS_STQ; break;
+        case 0x6F: if (pf == 1 || pf == 3) op = SS_LDQ; break;
+        case 0x7F: if (pf == 1 || pf == 3) op = SS_STQ; break;
+        case 0xE7: if (pf == 1) op = SS_STQ; break;
+        case 0xF0: if (pf == 2) op = SS_LDQ; break;
+        case 0x12: if (pf < 2) op = SS_LDLO; break;           /* movlps/movlpd (register form: movhlps, below) */
+        case 0x13: if (pf < 2) op = SS_STD; break;
+        case 0xD6: if (pf == 1) op = SS_STD; break;           /* movq m64, xmm (register form below) */
+        case 0x7E: op = pf == 3 ? SS_MOVQ : pf == 1 ? SS_MOVD_FROM : -1; break;
+        case 0x6E: if (pf == 1) op = SS_MOVD_TO; break;
+        case 0x57: k = 0; goto vb; case 0x56: k = 1; goto vb; case 0x54: k = 2; goto vb; case 0x55: k = 3; goto vb;
+        case 0xEF: k = 0; goto vi; case 0xEB: k = 1; goto vi; case 0xDB: k = 2; goto vi; case 0xDF: k = 3; goto vi;
+        case 0xFC: k = 4; goto vi; case 0xFD: k = 5; goto vi; case 0xFE: k = 6; goto vi; case 0xD4: k = 7; goto vi;
+        case 0xF8: k = 8; goto vi; case 0xF9: k = 9; goto vi; case 0xFA: k = 10; goto vi; case 0xFB: k = 11; goto vi;
+        case 0x74: k = 12; goto vi; case 0x75: k = 13; goto vi; case 0x76: k = 14; goto vi;
+        case 0x64: k = 15; goto vi; case 0x65: k = 16; goto vi; case 0x66: k = 17; goto vi;
+        case 0xDC: k = 18; goto vi; case 0xDD: k = 19; goto vi; case 0xD8: k = 20; goto vi; case 0xD9: k = 21; goto vi;
+        case 0xEC: k = 22; goto vi; case 0xED: k = 23; goto vi; case 0xE8: k = 24; goto vi; case 0xE9: k = 25; goto vi;
+        case 0xDA: k = 26; goto vi; case 0xDE: k = 27; goto vi; case 0xEA: k = 28; goto vi; case 0xEE: k = 29; goto vi;
+        case 0xE0: k = 30; goto vi; case 0xE3: k = 31; goto vi; case 0xD5: k = 32; goto vi;
+        case 0x60: k = 33; goto vi; case 0x61: k = 34; goto vi; case 0x62: k = 35; goto vi; case 0x6C: k = 36; goto vi;
+        case 0x68: k = 37; goto vi; case 0x69: k = 38; goto vi; case 0x6A: k = 39; goto vi; case 0x6D: k = 40; goto vi;
+        case 0x14: if (pf < 2) { k = pf ? 36 : 35; op = SS_VBIN; } break;
+        case 0x15: if (pf < 2) { k = pf ? 40 : 39; op = SS_VBIN; } break;
+        case 0x58: k = 0; goto fb; case 0x5C: k = 1; goto fb; case 0x59: k = 2; goto fb; case 0x5E: k = 3; goto fb;
+        case 0x51: op = SS_FSQRT; fsz = pf == 0 ? 0 : pf == 1 ? 1 : pf == 3 ? 2 : 3; break;
+        default: break;
+        vb: if (pf < 2) op = SS_VBIN; break;
+        vi: if (pf == 1) op = SS_VBIN; break;
+        fb: op = SS_FBIN; fsz = pf == 0 ? 0 : pf == 1 ? 1 : pf == 3 ? 2 : 3; break;
+        }
+        if (op >= 0) {
+            if (!xj_modrm(q, room, &pos, x, seg)) return false;
+            /* register forms that are other instructions or merge differently: interpreter */
+            if (!x->has_mem && (b == 0x12 || b == 0x13 || b == 0xD6 || b == 0xE7 || b == 0x2B || b == 0xF0))
+                { x->kind = K_FALL_END; return true; }
+            x->kind = K_SSE; x->op = (uint8_t)op; x->cc = (uint8_t)k; x->sz = (uint8_t)fsz;
+            x->next = eip + pos;
+            return true;
+        }
+    }
     x->kind = K_FALL_END;
     return true;
 }
@@ -601,7 +706,7 @@ static unsigned xj_peek_live(uint32_t addr) {
             return mask;
         case K_INCDEC: mask &= ~L_OTHER; addr = y.next; break;
         case K_MOV: case K_MOVX: case K_LEA: case K_PUSH: case K_POP: case K_NOT: case K_NOP: case K_CDQ: case K_CWDE:
-        case K_XCHG: case K_LEAVE: case K_FLD_M: case K_FSTP_M: case K_FARITH_M: case K_FARITH_ST: case K_FPU:
+        case K_XCHG: case K_LEAVE: case K_FLD_M: case K_FSTP_M: case K_FARITH_M: case K_FARITH_ST: case K_FPU: case K_SSE:
             addr = y.next;
             break;
         case K_JMP: addr = y.target; break;
@@ -1259,6 +1364,112 @@ static void gen_fcmp(XT *t, const XIns *x, int *nz) {
     for (unsigned k = 0; k < x->cc; k++) { fp_top(e, 1); fp_pop(e); }
 }
 
+/* ---- SSE on NEON ---- */
+/* XMM registers live in x86cpu (aligned to 16): q/d/s loads and stores with unsigned offsets. */
+#define XJ_XMM(r) (offsetof(x86cpu, xmm) + (size_t)(r) * 16u)
+_Static_assert(offsetof(x86cpu, xmm) % 16 == 0 && offsetof(x86cpu, xmm) + 128 < 16380, "xmm reachable by ldr s/d/q");
+static inline void ldq_cpu(XE *e, int vt, size_t off) { E(e, 0x3DC00000u | ((uint32_t)(off / 16) << 10) | (XCPU << 5) | (uint32_t)vt); }
+static inline void stq_cpu(XE *e, int vt, size_t off) { E(e, 0x3D800000u | ((uint32_t)(off / 16) << 10) | (XCPU << 5) | (uint32_t)vt); }
+static inline void ldd_cpu(XE *e, int vt, size_t off) { E(e, 0xFD400000u | ((uint32_t)(off / 8) << 10) | (XCPU << 5) | (uint32_t)vt); }
+static inline void std_cpu(XE *e, int vt, size_t off) { E(e, 0xFD000000u | ((uint32_t)(off / 8) << 10) | (XCPU << 5) | (uint32_t)vt); }
+static inline void lds_cpu(XE *e, int vt, size_t off) { E(e, 0xBD400000u | ((uint32_t)(off / 4) << 10) | (XCPU << 5) | (uint32_t)vt); }
+static inline void sts_cpu(XE *e, int vt, size_t off) { E(e, 0xBD000000u | ((uint32_t)(off / 4) << 10) | (XCPU << 5) | (uint32_t)vt); }
+/* guest memory through the page table: v = 0 q (16), 1 d (8), 2 s (4) */
+static void sse_load(XT *t, int vt, int addr, unsigned bytes) {
+    mem_check(t, addr, false, bytes);
+    E(&t->e, R3(bytes == 16 ? 0x3CE04800u : bytes == 8 ? 0xFC604800u : 0xBC604800u, vt, 16, addr));
+}
+static void sse_store(XT *t, int vt, int addr, unsigned bytes) {
+    mem_check(t, addr, true, bytes);
+    E(&t->e, R3(bytes == 16 ? 0x3CA04800u : bytes == 8 ? 0xFC204800u : 0xBC204800u, vt, 16, addr));
+}
+static int sse_ea(XT *t, const XIns *x) {
+    int addr = ea(t, &x->m);
+    if (addr == 0) { movr(&t->e, 5, 0); addr = 5; }
+    return addr;
+}
+/* v1 = the source operand: a register, or 16/8/4 bytes of memory */
+static void sse_src(XT *t, const XIns *x, unsigned bytes) {
+    if (x->has_mem) sse_load(t, 1, sse_ea(t, x), bytes);
+    else if (bytes == 16) ldq_cpu(&t->e, 1, XJ_XMM(x->rm));
+    else if (bytes == 8) ldd_cpu(&t->e, 1, XJ_XMM(x->rm));
+    else lds_cpu(&t->e, 1, XJ_XMM(x->rm));
+}
+static void gen_sse(XT *t, const XIns *x) {
+    XE *e = &t->e;
+    int addr;
+    size_t dst = XJ_XMM(x->reg);
+    host.simd_live = 1;              /* the door hands the registers back from now on */
+    switch (x->op) {
+    case SS_LDQ:
+        sse_src(t, x, 16); stq_cpu(e, 1, dst); break;
+    case SS_STQ:
+        ldq_cpu(e, 1, dst);
+        if (x->has_mem) sse_store(t, 1, sse_ea(t, x), 16); else stq_cpu(e, 1, XJ_XMM(x->rm));
+        break;
+    case SS_LDS: case SS_LDD:
+        if (x->has_mem) { sse_load(t, 1, sse_ea(t, x), x->op == SS_LDS ? 4 : 8); stq_cpu(e, 1, dst); }   /* s/d loads zero the rest */
+        else if (x->op == SS_LDS) { lds_cpu(e, 1, XJ_XMM(x->rm)); sts_cpu(e, 1, dst); }
+        else { ldd_cpu(e, 1, XJ_XMM(x->rm)); std_cpu(e, 1, dst); }
+        break;
+    case SS_LDLO:
+        sse_load(t, 1, sse_ea(t, x), 8); std_cpu(e, 1, dst); break;
+    case SS_STS: case SS_STD: {
+        unsigned n = x->op == SS_STS ? 4 : 8;
+        if (n == 4) lds_cpu(e, 1, dst); else ldd_cpu(e, 1, dst);
+        if (x->has_mem) sse_store(t, 1, sse_ea(t, x), n);
+        else if (n == 4) sts_cpu(e, 1, XJ_XMM(x->rm)); else std_cpu(e, 1, XJ_XMM(x->rm));
+        break; }
+    case SS_MOVQ:
+        sse_src(t, x, 8); stq_cpu(e, 1, dst); break;          /* a d load clears the upper half of v1 */
+    case SS_MOVD_TO:
+        if (x->has_mem) sse_load(t, 1, sse_ea(t, x), 4);
+        else E(e, 0x1E270000u | ((uint32_t)XR(x->rm) << 5) | 1u);   /* fmov s1,w */
+        stq_cpu(e, 1, dst);
+        break;
+    case SS_MOVD_FROM:
+        if (x->has_mem) { addr = sse_ea(t, x); ldr_cpu(e, 1, dst); store(t, 1, addr, 32); }
+        else ldr_cpu(e, XR(x->rm), dst);
+        break;
+    case SS_VBIN: {
+        uint32_t ins = xj_sse_vbin[x->cc].ins;
+        sse_src(t, x, 16);
+        ldq_cpu(e, 0, dst);
+        if (xj_sse_vbin[x->cc].rev) E(e, R3(ins, 0, 1, 0));   /* v0 = v1 op v0 */
+        else E(e, R3(ins, 0, 0, 1));                           /* v0 = v0 op v1 */
+        stq_cpu(e, 0, dst);
+        break; }
+    case SS_FBIN: case SS_FSQRT: {
+        /* Rounding other than to nearest, or a NaN result: the interpreter (x86 NaN rules) */
+        static const uint32_t vec[4] = { 0x4E20D400u, 0x4EA0D400u, 0x6E20DC00u, 0x6E20FC00u };
+        static const uint32_t sca[4] = { 0x1E202800u, 0x1E203800u, 0x1E200800u, 0x1E201800u };
+        bool packed = x->sz < 2;
+        uint32_t dbl = (x->sz & 1u) << 22;
+        ldr_cpu(e, 17, offsetof(x86cpu, mxcsr));
+        tbnz_stub(t, 17, 13);
+        tbnz_stub(t, 17, 14);
+        sse_src(t, x, packed ? 16 : (x->sz == 2 ? 4 : 8));
+        if (packed) {
+            if (x->op == SS_FSQRT) E(e, 0x6EA1F800u | dbl | (1u << 5) | 0u);           /* fsqrt v0, v1 */
+            else { ldq_cpu(e, 0, dst); E(e, R3(vec[x->cc] | dbl, 0, 0, 1)); }          /* v0 = v0 op v1 */
+            E(e, 0x4E20E400u | dbl | (0u << 16) | (0u << 5) | 2u);                      /* fcmeq v2, v0, v0 */
+            E(e, 0x6EB1A800u | (2u << 5) | 2u);                                         /* uminv s2, v2.4s */
+            E(e, 0x1E260000u | (2u << 5) | 17u);                                        /* fmov w17, s2 */
+            fix_add(t, 0x34000000u | 17u, 0);                                           /* cbz w17 -> stub */
+            stq_cpu(e, 0, dst);
+        } else {
+            uint32_t ty = x->sz == 3 ? (1u << 22) : 0;
+            if (x->op == SS_FSQRT) E(e, 0x1E21C000u | ty | (1u << 5) | 0u);           /* fsqrt s0/d0, s1/d1 */
+            else { if (ty) ldd_cpu(e, 0, dst); else lds_cpu(e, 0, dst); E(e, R3(sca[x->cc] | ty, 0, 0, 1)); }
+            E(e, 0x5E20E400u | ty | (2u) | (0u << 5));                                  /* fcmeq s2/d2, s0, s0 */
+            E(e, 0x1E260000u | (2u << 5) | 17u);                                        /* fmov w17, s2 */
+            fix_add(t, 0x34000000u | 17u, 0);                                           /* cbz w17 -> stub */
+            if (ty) std_cpu(e, 0, dst); else sts_cpu(e, 0, dst);                        /* only the low lane changes */
+        }
+        break; }
+    }
+}
+
 static void gen_ins(XT *t, XIns *x, int *nz, XOut *outs, int *nouts) {
     XE *e = &t->e;
     int addr, v;
@@ -1266,6 +1477,7 @@ static void gen_ins(XT *t, XIns *x, int *nz, XOut *outs, int *nouts) {
     case K_ALU: gen_alu(t, x, nz); break;
     case K_INCDEC: gen_incdec(t, x); *nz = NZ_INCDEC; break;
     case K_NOP: break;
+    case K_SSE: gen_sse(t, x); break;
     case K_MOV:
         if (x->has_imm) {
             uint32_t im = x->sz == 32 ? x->imm : x->imm & ((1u << x->sz) - 1u);
