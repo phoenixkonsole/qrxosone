@@ -32,7 +32,7 @@ static aura_snapshot_t wait_change() {
 static void usage() {
     fprintf(stderr, "usage: aura-llm -m MODEL.gguf [-t THREADS] [-c CTX] [-b BATCH] [-n TOKENS] [--temp T] [--top-k K]\n"
                     "                [--top-p P] [--min-p P] [--repeat-penalty R] [--seed S] [--kv-f32] [--fa]\n"
-                    "                [--poll N] [-s SYSTEM] [-p QUESTION ...]\n");
+                    "                [--poll N] [-s SYSTEM | --de] [-p QUESTION ...]\n");
 }
 
 // one answer: prints the text as it grows, then the statistics; false if it failed
@@ -90,6 +90,7 @@ int main(int argc, char ** argv) {
         else if (a == "--fa") p.flash_attn = 1;
         else if (a == "--poll") p.poll = atoi(next());
         else if (a == "-s") snprintf(p.system, sizeof p.system, "%s", next());
+        else if (a == "--de") snprintf(p.system, sizeof p.system, "%s", aura_default_system(1));   // Aura's German prompt
         else if (a == "-p") prompts.push_back(next());
         else { usage(); return 2; }
     }

@@ -32,6 +32,8 @@ typedef struct aura_params {
 } aura_params;
 
 void aura_params_default(aura_params *p);
+/* the built-in system prompt: English (answers in the user's language) or German (always German) */
+const char *aura_default_system(int german);
 
 enum aura_state {
     AURA_IDLE = 0,            /* no model */

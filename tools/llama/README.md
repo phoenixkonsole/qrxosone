@@ -140,7 +140,7 @@ Begrüßung zeigen das Logo (`aura/aura_logo.h`, erzeugt mit `aura/art/make-logo
 
 | ![Desktop mit Aura unten rechts](../../docs/armithlon/screenshots/aura-desktop-corner.png) | ![Aura-Panel mit Antwort](../../docs/armithlon/screenshots/aura-panel-chat.png) | ![AI Assistant Settings](../../docs/armithlon/screenshots/aura-settings.png) |
 | --- | --- | --- |
-| QRXDesktop: Aura unten rechts | das Panel mit Qwen2.5 0.5B | die AI Assistant Settings |
+| QRXDesktop: Aura unten rechts | das Panel mit Gemma 3 1B | die AI Assistant Settings |
 
 (QRX OS One 64 im EC64-Gast, 800 × 600, 29.11.2026, `tests/run-guest.sh` mit `--capture`.)
 
@@ -176,6 +176,16 @@ Download läuft deshalb wie beim App Store auf dem Host (BusyBox-sh, `wget`, `sh
 llama.cpp ist vom `SSIZE_MAX`-Fehler des AROS-64-SDK, den der PawCAD-Port gefunden hat, nicht betroffen (es
 benutzt `SSIZE_MAX` nicht).
 
+**Deutsch:** Kleine Modelle schreiben deutlich besseres Deutsch, wenn sie auf Deutsch angewiesen werden. Mit der
+Sprache „Deutsch“ (die Vorgabe) bekommt das Modell deshalb einen deutschen System-Prompt (`aura_default_system`,
+solange der Prompt nicht selbst geändert ist; `aura-llm --de`), und die Vorgabe-Temperatur ist 0,4. Verglichen
+auf dem Host mit denselben drei Fragen und dem deutschen Prompt: Qwen2.5 0.5B macht Grammatikfehler
+(„ein KI-Assistentin“, „kompatiert“), Qwen2.5 1.5B und Llama 3.2 1B erfinden mehr Fakten und schreiben holprig,
+**Gemma 3 1B** schreibt korrektes, natürliches Deutsch und ist mit 688 MB kleiner als die beiden. Im Gast mit
+Gemma 3 1B: „Ein Prozessor (CPU) ist das ‚Gehirn‘ deines Computers. Er führt Anweisungen aus, die dein System
+steuern …“, 2,0 Tokens/s Antwort, 3,8 Tokens/s Prompt (Interpreter, 2 Kerne; alle Gewichte Q4_0/Q4_1/Q8_0 über
+die Host-Tür). Emojis, die Gemma gern anhängt, kann die Schrift nicht zeigen; Aura lässt sie weg.
+
 **Der Katalog** (`aura/models.tsv`, Größen und Hashes von der Hugging-Face-API, 29.11.2026):
 
 | Modell | Datei | Größe | Lizenz | |
@@ -183,7 +193,8 @@ benutzt `SSIZE_MAX` nicht).
 | SmolLM2 135M Instruct | Q8_0 | 138 MB | Apache-2.0 | winzig, Englisch |
 | SmolLM2 360M Instruct | Q4_0 | 219 MB | Apache-2.0 | klein, Englisch |
 | Gemma 3 270M IT | Q8_0 | 278 MB | Gemma Terms of Use | mehrsprachig |
-| Qwen2.5 0.5B Instruct | Q4_0 | 409 MB | Apache-2.0 | **empfohlen**: Deutsch und Englisch |
+| Gemma 3 1B IT | Q4_0 | 688 MB | Gemma Terms of Use | **empfohlen für Deutsch**, etwa 1 GB RAM |
+| Qwen2.5 0.5B Instruct | Q4_0 | 409 MB | Apache-2.0 | für wenig Speicher; einfaches Deutsch |
 | Qwen3 0.6B | Q4_0 | 364 MB | Apache-2.0 | denkt vor der Antwort |
 | Qwen2.5 0.5B Instruct | Q8_0 | 644 MB | Apache-2.0 | genauer, mehr RAM |
 | TinyLlama 1.1B Chat | Q4_0 | 608 MB | Apache-2.0 | Englisch |
