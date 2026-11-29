@@ -45,6 +45,11 @@ VLC media player 3.0.24 (with FFmpeg 7.1.1) for QRX OS One 64, with its own play
 board sound output and an App Store package; upstream archives in `upstream/vlc`, patches and the QRX modules
 separately in [tools/vlc](tools/vlc/README.md).
 
+Code - OSS 1.148.0 (the open-source base of VS Code) for QRX OS One 64: the web workbench in ThunderCat,
+with the native `qrxcode-server` for files, search on all cores and AROS shells, syntax highlighting
+without WebAssembly, and an App Store package; upstream source in `upstream/code-oss`, patches and the
+QRX code separately in [tools/code-oss](tools/code-oss/README.md).
+
 QRXPPC PPC32 integer/FPU reference interpreter, Tier-1 PPC→68k-JIT with
 lazy CR0, CR0…CR7 compare forms, block chaining for direct, conditional and
 indirect branches, byte/halfword JIT accesses, guarded boundary checks,

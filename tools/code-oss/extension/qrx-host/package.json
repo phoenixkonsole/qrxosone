@@ -1,0 +1,65 @@
+{
+  "name": "qrx-host",
+  "displayName": "QRX OS One",
+  "description": "Files, search and shells of QRX OS One for Code - OSS (through qrxcode-server)",
+  "version": "1.0.0",
+  "publisher": "qrx",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "browser": "./extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "enabledApiProposals": [
+    "fileSearchProvider2",
+    "textSearchProvider2",
+    "textSearchComplete2"
+  ],
+  "activationEvents": [
+    "onFileSystem:qrx",
+    "onSearch:qrx",
+    "onTerminalProfile:qrx.shell",
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "qrx.openFolder",
+        "title": "Open Folder on QRX OS One...",
+        "category": "QRX"
+      },
+      {
+        "command": "qrx.newShell",
+        "title": "New Shell",
+        "category": "QRX"
+      }
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "qrx.shell",
+          "title": "QRX Shell",
+          "icon": "terminal"
+        }
+      ]
+    },
+    "resourceLabelFormatters": [
+      {
+        "scheme": "qrx",
+        "formatting": {
+          "label": "${path}",
+          "separator": "/",
+          "workspaceSuffix": "QRX"
+        }
+      }
+    ]
+  }
+}
