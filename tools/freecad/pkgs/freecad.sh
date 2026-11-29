@@ -3,7 +3,7 @@
 # platform plugin "aros" is linked in by Qt's CMake. No PySide/Shiboken (not ported): the C++
 # workbenches are in, the ones written in Python on PySide are left out.
 cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG \
-  "-DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG -isystem $FC_STAGE/include/E57Format" \
+  "-DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG -isystem $FC_STAGE/include/E57Format -isystem $FC_STAGE/include/nlohmann" \
   -DCMAKE_PREFIX_PATH="$FC_STAGE;$FC_STAGE/lib/cmake" -DQT_HOST_PATH="$FC_HOST/qt6" -DQt6_DIR="$FC_STAGE/lib/cmake/Qt6" \
   -DFREECAD_QT_VERSION=6 -DBUILD_GUI=ON -DFREECAD_USE_PCH=OFF -DFREECAD_USE_SHIBOKEN=OFF -DFREECAD_USE_PYSIDE=OFF \
   -DFREECAD_USE_EXTERNAL_PYCXX=OFF -DPYCXX_INCLUDE_DIR="$FC_STAGE/include/pycxx" \

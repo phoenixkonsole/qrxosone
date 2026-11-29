@@ -112,8 +112,8 @@ Der 68100EC64 hat keine FPU: Jede Gleitkommaoperation ist ein Aufruf in die Soft
 
 Mit dem AROS 64 aus `prebuilt-toolchains` (fb37e6d) war VLC unter `QRX_EC64_SMP_SPREAD=1` instabil (Ton brach ab,
 Blockfehler, Hänger). Behoben durch `69cdfb1` (m68k64-Atomics mit CAS statt `Disable()`, vorher lief auf SMP jedes
-`Signal()`/`Wait()` über das globale Forbid). Offen auf OS-Seite: zeitbegrenzte Wartezeiten und `nanosleep` haben
-20 ms Auflösung (timer.device am 50-Hz-VBlank, `tests/smp-timing.c`).
+`Signal()`/`Wait()` über das globale Forbid). Zeitbegrenzte Wartezeiten und `nanosleep` hatten 20 ms Auflösung (timer.device am 50-Hz-VBlank); seit dem
+1-ms-timer.device (`tools/armithlon/aros-qrx/README.md`) ist es 1 ms (`tests/smp-timing.c`: 5 ms dauern 6,0 ms).
 
 Früher gemessen auf der x86-64-Referenzmaschine (`qrxboot`/`qrx_ec64_run`, **Interpreter ohne JIT**, etwa 80 Millionen
 Befehle pro Sekunde): Ton allein (AAC 48 kHz Stereo, 60 s) läuft in Echtzeit und lückenlos (59,3 s Ton im Mitschnitt,
@@ -146,7 +146,9 @@ Nicht im Gast geprüft: ASL-Requester, Drag&Drop, Vollbild, Tastatur und Maus (d
    ist. Beides führte zu Abstürzen in `exec.library/Signal()`. Daher hat VLC hier eine eigene Thread-Schicht
    (`src/core/aros/thread.c`, nach VLCs Android-Port): Abbruch ohne `pthread_cancel`, alle Threads auf AROS-Ebene
    detached, Join über VLC-Semaphoren.
-3. **AROS-64-SDK:** Mit `_FILE_OFFSET_BITS=64` deklariert `stdc/stdio.h` `fopen` und `posixc/stdio.h` definiert es
+3. **AROS-64-SDK:** `aros/posixc/unistd.h` versteckte `sysconf`, `getcwd` und andere unter `__STRICT_ANSI__`,
+   auch mit `_GNU_SOURCE`/`_POSIX_C_SOURCE` (FFmpeg baut mit `-std=c17`); im AROS-Patch behoben, die Deklarationen
+   folgen jetzt den Feature-Makros. Mit `_FILE_OFFSET_BITS=64` deklariert `stdc/stdio.h` `fopen` und `posixc/stdio.h` definiert es
    danach statisch (clang lehnt das ab); `netdb.h` zieht die Makros der bsdsocket.library herein, die jeden Bezeichner
    `send`, `recv`, … zerlegen. Umgangen mit Header-Overrides im Staging-Sysroot (`sdk-overrides.py`).
 4. **collect-aros:** Mit `-Wl,--gc-sections` sieht es undefinierte Symbole nicht mehr – configure hält dann jede

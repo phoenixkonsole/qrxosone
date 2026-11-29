@@ -221,9 +221,12 @@ int getpwuid_r(uid_t uid, struct passwd *pw, char *buf, size_t len, struct passw
  * entry names a module as "<directory>/<file name without .so>" (for /APPS/gimp/lib/babl-0.1/cairo.so:
  * "babl-0.1/cairo"), a symbol and its address; the module "" is the program itself
  * (dlopen(NULL)). dlopen of a file finds its module there, dlsym its symbols. Without the table
- * (the weak reference is 0) dlopen fails as before. */
+ * dlopen fails as before: the empty table here is a weak definition that a program's own table
+ * replaces. (A weak reference with no definition, as before, makes collect-aros refuse every
+ * program without a table, among them every C++ program, since clang's AROS driver links this
+ * library in.) */
 struct qrx_static_symbol { const char *module; const char *symbol; void *address; };
-extern const struct qrx_static_symbol qrx_static_symbols[] __attribute__((weak));
+__attribute__((weak)) const struct qrx_static_symbol qrx_static_symbols[] = { { NULL, NULL, NULL } };
 static const struct qrx_static_symbol qrx_dl_self = { "", NULL, NULL };
 static const char *qrx_dl_err;
 static char qrx_dl_errbuf[320];
@@ -248,12 +251,11 @@ void *dlopen(const char *file, int mode)
     char key[256];
     (void)mode;
     if (!file) {
-        if (&qrx_static_symbols[0])
-            for (const struct qrx_static_symbol *s = qrx_static_symbols; s->module; s++)
-                if (!s->module[0]) return (void *)s;
+        for (const struct qrx_static_symbol *s = qrx_static_symbols; s->module; s++)
+            if (!s->module[0]) return (void *)s;
         return (void *)&qrx_dl_self;
     }
-    if (!&qrx_static_symbols[0]) {
+    if (!qrx_static_symbols[0].module) {
         qrx_dl_err = "dlopen: AROS has no dynamic linker for ELF shared objects";
         return NULL;
     }
@@ -268,9 +270,8 @@ void *dlsym(void *handle, const char *name)
 {
     const struct qrx_static_symbol *h = handle;
     const char *mod = h ? h->module : "";
-    if (&qrx_static_symbols[0])
-        for (const struct qrx_static_symbol *s = qrx_static_symbols; s->module; s++)
-            if (s->symbol && !strcmp(s->module, mod) && !strcmp(s->symbol, name)) return s->address;
+    for (const struct qrx_static_symbol *s = qrx_static_symbols; s->module; s++)
+        if (s->symbol && !strcmp(s->module, mod) && !strcmp(s->symbol, name)) return s->address;
     snprintf(qrx_dl_errbuf, sizeof qrx_dl_errbuf, "dlsym: %s not found", name);
     qrx_dl_err = qrx_dl_errbuf;
     return NULL;

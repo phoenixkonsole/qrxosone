@@ -20,7 +20,7 @@ void prefs_default(aura_prefs *ap)
 {
     memset(ap, 0, sizeof *ap);
     aura_params_default(&ap->p);
-    ap->lang = 0;
+    ap->lang = 1;                 /* German, with the German system prompt (aura_default_system) */
     ap->autoload = 1;
 }
 
@@ -112,6 +112,11 @@ int prefs_load(aura_prefs *ap)
 void prefs_engine_params(const aura_prefs *ap, aura_params *out)
 {
     *out = ap->p;
+    /* the built-in prompt, unchanged by the user: in German for German answers */
+    if (ap->lang == 1 && !strcmp(out->system, aura_default_system(0))) {
+        snprintf(out->system, sizeof out->system, "%s", aura_default_system(1));
+        return;
+    }
     const char *rule = ap->lang == 1 ? " Always answer in German." : ap->lang == 2 ? " Always answer in English." : "";
     size_t n = strlen(out->system);
     snprintf(out->system + n, sizeof out->system - n, "%s", rule);

@@ -8,7 +8,8 @@
 # staging root's APPS, i.e. APPS:gimp). QRX_PRE: shell lines before the program. QRX_CMD: run this
 # instead of C:T (e.g. "Execute APPS:gimp/Start"). QRX_CAPTURES: --capture-at list (T:FILE,...).
 # QRX_EC64_RUN (the machine), QRX_CORES (2), QRX_RAM (2048), QRX_LOG (default OUT.log),
-# QRX_KEEP_SYS: keep the system directory there.
+# QRX_KEEP_SYS: keep the system directory there. QRX_HOME: a directory copied into SYS:Home first
+# (e.g. Home of a kept system: GIMP's settings and pluginrc from an earlier start).
 set -Eeuo pipefail
 . "$(dirname "$0")/../env.sh"
 PROG=${1:?usage: run-gui.sh PROGRAM SECONDS OUT.ppm [ARGS...]}; SECS=${2:?}; OUT=${3:?}; shift 3
@@ -25,6 +26,7 @@ cp "$A/L/qrxpipe-handler" "$SYS/L/"
 printf 'Handler = L:qrxpipe-handler\nStackSize = 16384\nPriority = 5\nGlobVec = -1\n' > "$SYS/Devs/DOSDrivers/PIPE"
 APPSRC=${QRX_APPS:-$GIMP_DESTDIR/APPS}
 cp -a "$APPSRC/." "$SYS/Apps/"
+[ -n "${QRX_HOME:-}" ] && cp -a "$QRX_HOME/." "$SYS/Home/"
 cp "$PROG" "$SYS/C/T"; chmod +x "$SYS/C/T"
 ARGS=""; for a in "$@"; do ARGS="$ARGS \"$a\""; done
 cat > "$SYS/S/Startup-Sequence" <<EOS

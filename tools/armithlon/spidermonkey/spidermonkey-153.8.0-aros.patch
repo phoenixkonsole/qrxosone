@@ -2246,7 +2246,20 @@
          "loong64/Architecture-loong64.cpp",
 --- a/js/src/shell/OSObject.cpp
 +++ b/js/src/shell/OSObject.cpp
-@@ -1038,7 +1038,7 @@
+@@ -123,9 +123,10 @@
+     return nullptr;
+   }
+ 
+-#  ifdef __wasi__
++#  if defined(__wasi__) || defined(__AROS__)
+   // dirname() seems not to behave properly with wasi-libc; so we do our own
+-  // simple thing here.
++  // simple thing here. (QRX: AROS's dirname() turns "/SYS/x/y" into
++  // "../SYS/x" in its Unix path mode.)
+   char* p = dirName + strlen(dirName);
+   bool found = false;
+   while (p > dirName) {
+@@ -1038,7 +1039,7 @@
  #endif
  }
  
@@ -2255,7 +2268,7 @@
  static void ReportSysError(JSContext* cx, const char* prefix) {
    MOZ_ASSERT(JS::StringIsASCII(prefix));
  
-@@ -1229,7 +1229,7 @@
+@@ -1229,7 +1230,7 @@
  "getpid()",
  "  Return the current process id."),
  
@@ -2264,6 +2277,17 @@
      JS_FN_HELP("system", os_system, 1, 0,
  "system(command)",
  "  Execute command on the current host, returning result code or throwing an\n"
+--- a/js/src/shell/moz.build
++++ b/js/src/shell/moz.build
+@@ -63,3 +63,8 @@
+     LDFLAGS += [
+         "-Wl,-rpath=$ORIGIN",
+     ]
++
++if CONFIG["OS_TARGET"] == "AROS":
++    # QRX: AROS's Unix path mode (nixmain.o) as in the browser: "/SYS/x" is SYS:x, which the
++    # jit-tests' libdir and their relative paths ("../../tests/...") need
++    LDFLAGS += ["-nix"]
 --- a/js/src/util/Poison.h
 +++ b/js/src/util/Poison.h
 @@ -89,6 +89,8 @@
