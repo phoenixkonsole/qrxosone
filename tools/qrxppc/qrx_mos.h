@@ -350,6 +350,7 @@ extern const qrx_mos_libdef_t qrx_mos_locale_lib;
 extern const qrx_mos_libdef_t qrx_mos_timer_dev;
 extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
+extern const qrx_mos_libdef_t qrx_mos_diskfont_lib;
 
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
@@ -357,6 +358,14 @@ int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);
+/* guest mirrors of host objects the MUI layer hands to custom classes
+ * (only in QRX OS One, where there is a display) */
+uint32_t qrx_mos_gui_font(qrx_mos_t *m, void *textfont);
+uint32_t qrx_mos_gui_screen(qrx_mos_t *m, void *screen);
+uint32_t qrx_mos_gui_rastport(qrx_mos_t *m, void *rastport);
+uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *window);
+uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *drawinfo);
+void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
 
 /* MUI and BOOPSI (qrx_mos_mui.c). */
 extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;
