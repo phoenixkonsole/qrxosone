@@ -308,12 +308,53 @@ static void sync_signals(qrx_mos_t *m)
 
 static uint32_t f_findtask(qrx_mos_t *m)
 {
-    char name[128];
+    char name[128], other[128];
+    uint32_t i;
     if (QRX_A(1) == 0)
         return m->process;
     qrx_mos_str(m, QRX_A(1), name, sizeof(name));
-    if (strcmp(name, m->progname) == 0)
-        return m->process;
+    for (i = 0; i < QRX_MOS_MAX_TASKS; i++) {
+        uint32_t t = m->tasks[i].process;
+        if (m->tasks[i].state == QRX_MOS_TASK_FREE)
+            continue;
+        qrx_mos_str(m, RD32(t + LN_NAME), other, sizeof(other));
+        if (strcmp(name, other) == 0)
+            return t;
+    }
+    return 0;
+}
+
+static uint32_t f_addtask(qrx_mos_t *m)
+{
+    char name[64];
+    uint32_t task = QRX_A(1);
+    qrx_mos_str(m, RD32(task + LN_NAME), name, sizeof(name));
+    return qrx_mos_spawn(m, QRX_A(2), task, name, 0, RD32(task + 54));
+}
+
+static uint32_t f_remtask(qrx_mos_t *m)
+{
+    uint32_t task = QRX_A(1);
+    int i = task ? qrx_mos_task_index(m, task) : m->cur;
+    if (i == 0) {
+        m->exit_code = 0;
+        m->exited = 1;
+    } else if (i > 0) {
+        qrx_mos_end_task(m, i);
+    }
+    return 0;
+}
+
+static uint32_t f_forbid(qrx_mos_t *m)
+{
+    m->forbid++;
+    return 0;
+}
+
+static uint32_t f_permit(qrx_mos_t *m)
+{
+    if (m->forbid)
+        m->forbid--;
     return 0;
 }
 
@@ -347,6 +388,11 @@ static uint32_t f_wait(qrx_mos_t *m)
         sync_signals(m);
         return got;
     }
+    if (qrx_mos_can_block(m)) {
+        m->block = QRX_MOS_BLOCK_SIGNALS;
+        m->block_arg = mask;
+        return 0;
+    }
     /* Nothing else can send a signal to the only task. */
     qrx_mos_log(m, "Wait(0x%08x) would block forever (pending 0x%08x); returning CTRL-C",
                 mask, m->sig_recvd);
@@ -355,10 +401,7 @@ static uint32_t f_wait(qrx_mos_t *m)
 
 static uint32_t f_signal(qrx_mos_t *m)
 {
-    if (QRX_A(1) == m->process) {
-        m->sig_recvd |= QRX_D(0);
-        sync_signals(m);
-    }
+    qrx_mos_signal(m, QRX_A(1), QRX_D(0));
     return 0;
 }
 
@@ -402,10 +445,8 @@ static void put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg)
 {
     qrx_mos_wr8(m, msg + LN_TYPE, 5); /* NT_MESSAGE */
     node_add_tail(m, port + 20, msg);
-    if ((qrx_mos_rd8(m, port + 14) & 3u) == 0 && RD32(port + 16) == m->process) {
-        m->sig_recvd |= 1u << (qrx_mos_rd8(m, port + 15) & 31u);
-        sync_signals(m);
-    }
+    if ((qrx_mos_rd8(m, port + 14) & 3u) == 0 && RD32(port + 16))
+        qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
 }
 
 static uint32_t f_putmsg(qrx_mos_t *m)
@@ -436,6 +477,15 @@ static uint32_t f_waitport(qrx_mos_t *m)
     uint32_t port = QRX_A(0), head = RD32(port + 20);
     if (head && RD32(head + LN_SUCC))
         return head;
+    if (qrx_mos_can_block(m)) {
+        /* like exec's WaitPort, which Wait()s: consume the stale signal */
+        uint32_t bit = 1u << (qrx_mos_rd8(m, port + 15) & 31u);
+        m->sig_recvd &= ~bit;
+        sync_signals(m);
+        m->block = QRX_MOS_BLOCK_SIGNALS;
+        m->block_arg = bit;
+        return 0;
+    }
     qrx_mos_log(m, "WaitPort(0x%08x) on an empty port would block forever", port);
     return 0;
 }
@@ -566,7 +616,15 @@ static uint32_t f_initsemaphore(qrx_mos_t *m)
 
 static uint32_t f_obtainsemaphore(qrx_mos_t *m)
 {
-    uint32_t s = QRX_A(0);
+    uint32_t s = QRX_A(0), owner = RD32(s + 40);
+    if (qrx_mos_rd16(m, s + 14) && owner && owner != m->process) {
+        if (qrx_mos_can_block(m)) {
+            m->block = QRX_MOS_BLOCK_SEM;
+            m->block_arg = s;
+            return 0;
+        }
+        qrx_mos_log(m, "ObtainSemaphore(0x%08x): held by another task, cannot wait here", s);
+    }
     qrx_mos_wr16(m, s + 14, (uint16_t)(qrx_mos_rd16(m, s + 14) + 1));
     qrx_mos_wr16(m, s + 44, (uint16_t)(qrx_mos_rd16(m, s + 44) + 1));
     WR32(s + 40, m->process);
@@ -580,14 +638,19 @@ static uint32_t f_releasesemaphore(qrx_mos_t *m)
     if (n) {
         qrx_mos_wr16(m, s + 14, (uint16_t)(n - 1));
         qrx_mos_wr16(m, s + 44, (uint16_t)(qrx_mos_rd16(m, s + 44) - 1));
-        if (n == 1)
+        if (n == 1) {
             WR32(s + 40, 0);
+            qrx_mos_sem_released(m, s);
+        }
     }
     return 0;
 }
 
 static uint32_t f_attemptsemaphore(qrx_mos_t *m)
 {
+    uint32_t s = QRX_A(0), owner = RD32(s + 40);
+    if (qrx_mos_rd16(m, s + 14) && owner && owner != m->process)
+        return 0;
     f_obtainsemaphore(m);
     return 1;
 }
@@ -1030,8 +1093,8 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -96, "FindResident", f_findresident, 0 },
     { -120, "Disable", f_nop, 0 },
     { -126, "Enable", f_nop, 0 },
-    { -132, "Forbid", f_nop, 0 },
-    { -138, "Permit", f_nop, 0 },
+    { -132, "Forbid", f_forbid, 0 },
+    { -138, "Permit", f_permit, 0 },
     { -198, "AllocMem", f_allocmem, 0 },
     { -210, "FreeMem", f_freemem, 0 },
     { -216, "AvailMem", f_availmem, 0 },
@@ -1043,6 +1106,8 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -264, "RemTail", f_remtail, 0 },
     { -270, "Enqueue", f_enqueue, 0 },
     { -276, "FindName", f_findname, 0 },
+    { -282, "AddTask", f_addtask, 0 },
+    { -288, "RemTask", f_remtask, 0 },
     { -294, "FindTask", f_findtask, 0 },
     { -300, "SetTaskPri", f_settaskpri, 0 },
     { -306, "SetSignal", f_setsignal, 0 },

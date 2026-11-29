@@ -1,6 +1,260 @@
-diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/CMakeLists.txt b/src/CMakeLists.txt
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
++++ b/CMakeLists.txt	2026-11-29 14:59:10.051057573 +0000
+@@ -82,6 +82,11 @@
+     endif ()
+ endif ()
+ 
++if (CMAKE_CROSSCOMPILING)
++    # e.g. QRX OS One 64: the encoding checker and the tests cannot run on the build machine
++    set(IS_CROSS_COMPILE TRUE)
++endif ()
++
+ option(SLIC3R_BUILD_SANDBOXES   "Build development sandboxes" OFF)
+ option(SLIC3R_BUILD_TESTS       "Build unit tests" ON)
+ 
+@@ -615,7 +620,9 @@
+ add_subdirectory(src)
+ set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT PrusaSlicer_app_console)
+ 
+-add_dependencies(gettext_make_pot hintsToPot)
++if (TARGET hintsToPot)  # not when cross compiling (bundled_deps/CMakeLists.txt)
++    add_dependencies(gettext_make_pot hintsToPot)
++endif ()
+ 
+ if(SLIC3R_BUILD_SANDBOXES)
+     add_subdirectory(sandboxes)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/CMakeLists.txt b/bundled_deps/CMakeLists.txt
+--- a/bundled_deps/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
++++ b/bundled_deps/CMakeLists.txt	2026-11-29 14:59:10.051230981 +0000
+@@ -4,7 +4,10 @@
+ add_subdirectory(glu-libtess)
+ add_subdirectory(agg)
+ add_subdirectory(libigl)
+-add_subdirectory(hints)
++if (NOT CMAKE_CROSSCOMPILING)
++    # hintsToPot is a tool for the translators (gettext_make_pot), run on the build machine
++    add_subdirectory(hints)
++endif ()
+ add_subdirectory(libnest2d)
+ 
+ add_library(semver STATIC
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/avrdude/avrdude/bitbang.c b/bundled_deps/avrdude/avrdude/bitbang.c
+--- a/bundled_deps/avrdude/avrdude/bitbang.c	2026-11-02 09:48:11.000000000 +0000
++++ b/bundled_deps/avrdude/avrdude/bitbang.c	2026-11-29 15:02:06.792918848 +0000
+@@ -91,6 +91,11 @@
+                     progname);
+     delay_decrement = 100;
+   }
++#elif defined(__AROS__)
++  /* QRX OS One 64 (AROS): no setitimer(); the guessed stepping, as on Win32 without a counter */
++  avrdude_message(MSG_NOTICE2, "%s: Using guessed per-microsecond delay count for bitbang delays\n",
++                  progname);
++  delay_decrement = 100;
+ #else  /* !WIN32NATIVE */
+   struct itimerval itv;
+   volatile int i;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/avrdude/avrdude/ser_posix.c b/bundled_deps/avrdude/avrdude/ser_posix.c
+--- a/bundled_deps/avrdude/avrdude/ser_posix.c	2026-11-02 09:48:11.000000000 +0000
++++ b/bundled_deps/avrdude/avrdude/ser_posix.c	2026-11-29 15:02:06.783453109 +0000
+@@ -306,6 +306,12 @@
+ 
+ static int ser_set_dtr_rts(union filedescriptor *fdp, int is_on)
+ {
++#if !defined(TIOCMGET)
++  /* QRX OS One 64 (AROS): no modem control lines */
++  (void)fdp; (void)is_on;
++  avrdude_message(MSG_INFO, "%s: DTR/RTS cannot be set on this system\n", progname);
++  return -1;
++#else
+   unsigned int	ctl;
+   int           r;
+ 
+@@ -331,6 +337,7 @@
+   }
+ 
+   return 0;
++#endif
+ }
+ 
+ static int ser_open(char * port, union pinfo pinfo, union filedescriptor *fdp)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/avrdude/avrdude/serbb_posix.c b/bundled_deps/avrdude/avrdude/serbb_posix.c
+--- a/bundled_deps/avrdude/avrdude/serbb_posix.c	2026-11-02 09:48:11.000000000 +0000
++++ b/bundled_deps/avrdude/avrdude/serbb_posix.c	2026-11-29 15:02:06.787536721 +0000
+@@ -23,7 +23,7 @@
+  * Posix serial bitbanging interface for avrdude.
+  */
+ 
+-#if !defined(WIN32NATIVE)
++#if !defined(WIN32NATIVE) && !defined(__AROS__)
+ 
+ #include "ac_cfg.h"
+ 
+@@ -318,4 +318,27 @@
+   pgm->write_byte     = avr_write_byte_default;
+ }
+ 
++#elif defined(__AROS__)
++
++/* QRX OS One 64 (AROS): no modem control lines to bit-bang; the programmer type exists, its
++   port cannot be opened. */
++#include <string.h>
++#include "avrdude.h"
++#include "libavrdude.h"
++
++const char serbb_desc[] = "Serial port bitbanging (not available on QRX OS One 64)";
++
++static int serbb_open(PROGRAMMER *pgm, char *port)
++{
++  (void)pgm;
++  avrdude_message(MSG_INFO, "%s: serial bit-banging is not available on this system (%s)\n", progname, port);
++  return -1;
++}
++
++void serbb_initpgm(PROGRAMMER *pgm)
++{
++  strcpy(pgm->type, "SERBB");
++  pgm->open = serbb_open;
++}
++
+ #endif  /* WIN32NATIVE */
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/hidapi/CMakeLists.txt b/bundled_deps/hidapi/CMakeLists.txt
+--- a/bundled_deps/hidapi/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
++++ b/bundled_deps/hidapi/CMakeLists.txt	2026-11-29 14:59:10.051295306 +0000
+@@ -4,6 +4,11 @@
+     add_library(hidapi STATIC ${HIDAPI_IMPL})
+     target_include_directories(hidapi PUBLIC include)
+ 
++elseif (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # QRX OS One 64: no USB devices in the guest, hidapi without devices
++    add_library(hidapi STATIC aros/hid.c)
++    target_include_directories(hidapi PUBLIC include)
++
+ elseif (APPLE)
+     set(HIDAPI_IMPL mac/hid.c)
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/hidapi/aros/hid.c b/bundled_deps/hidapi/aros/hid.c
+--- a/bundled_deps/hidapi/aros/hid.c	1970-01-01 00:00:00.000000000 +0000
++++ b/bundled_deps/hidapi/aros/hid.c	2026-11-29 14:59:10.051917560 +0000
+@@ -0,0 +1,36 @@
++/* hidapi for QRX OS One 64 (AROS): the machine gives the guest no USB devices yet, so there are
++ * no HID devices. Every function answers as hidapi does on a system without any: an empty list,
++ * no device opened, -1 for I/O. PrusaSlicer's 3Dconnexion support then finds no mouse. */
++#include <stddef.h>
++#include <wchar.h>
++#include "hidapi.h"
++
++int HID_API_EXPORT HID_API_CALL hid_init(void) { return 0; }
++int HID_API_EXPORT HID_API_CALL hid_exit(void) { return 0; }
++struct hid_device_info HID_API_EXPORT * HID_API_CALL hid_enumerate(unsigned short vendor_id, unsigned short product_id)
++{ (void)vendor_id; (void)product_id; return NULL; }
++void HID_API_EXPORT HID_API_CALL hid_free_enumeration(struct hid_device_info *devs) { (void)devs; }
++HID_API_EXPORT hid_device * HID_API_CALL hid_open(unsigned short vendor_id, unsigned short product_id, const wchar_t *serial_number)
++{ (void)vendor_id; (void)product_id; (void)serial_number; return NULL; }
++HID_API_EXPORT hid_device * HID_API_CALL hid_open_path(const char *path) { (void)path; return NULL; }
++int HID_API_EXPORT HID_API_CALL hid_write(hid_device *dev, const unsigned char *data, size_t length)
++{ (void)dev; (void)data; (void)length; return -1; }
++int HID_API_EXPORT HID_API_CALL hid_read_timeout(hid_device *dev, unsigned char *data, size_t length, int milliseconds)
++{ (void)dev; (void)data; (void)length; (void)milliseconds; return -1; }
++int HID_API_EXPORT HID_API_CALL hid_read(hid_device *dev, unsigned char *data, size_t length)
++{ (void)dev; (void)data; (void)length; return -1; }
++int HID_API_EXPORT HID_API_CALL hid_set_nonblocking(hid_device *dev, int nonblock) { (void)dev; (void)nonblock; return -1; }
++int HID_API_EXPORT HID_API_CALL hid_send_feature_report(hid_device *dev, const unsigned char *data, size_t length)
++{ (void)dev; (void)data; (void)length; return -1; }
++int HID_API_EXPORT HID_API_CALL hid_get_feature_report(hid_device *dev, unsigned char *data, size_t length)
++{ (void)dev; (void)data; (void)length; return -1; }
++void HID_API_EXPORT HID_API_CALL hid_close(hid_device *dev) { (void)dev; }
++int HID_API_EXPORT_CALL hid_get_manufacturer_string(hid_device *dev, wchar_t *string, size_t maxlen)
++{ (void)dev; (void)string; (void)maxlen; return -1; }
++int HID_API_EXPORT_CALL hid_get_product_string(hid_device *dev, wchar_t *string, size_t maxlen)
++{ (void)dev; (void)string; (void)maxlen; return -1; }
++int HID_API_EXPORT_CALL hid_get_serial_number_string(hid_device *dev, wchar_t *string, size_t maxlen)
++{ (void)dev; (void)string; (void)maxlen; return -1; }
++int HID_API_EXPORT_CALL hid_get_indexed_string(hid_device *dev, int string_index, wchar_t *string, size_t maxlen)
++{ (void)dev; (void)string_index; (void)string; (void)maxlen; return -1; }
++HID_API_EXPORT const wchar_t* HID_API_CALL hid_error(hid_device *dev) { (void)dev; return L"no USB devices on QRX OS One 64"; }
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/localesutils/LocalesUtils.cpp b/bundled_deps/localesutils/LocalesUtils.cpp
+--- a/bundled_deps/localesutils/LocalesUtils.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/bundled_deps/localesutils/LocalesUtils.cpp	2026-11-29 14:59:10.051970160 +0000
+@@ -22,6 +22,8 @@
+     _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
+     m_orig_numeric_locale = std::setlocale(LC_NUMERIC, nullptr);
+     std::setlocale(LC_NUMERIC, "C");
++#elif defined(__AROS__)
++    // QRX OS One 64: only the "C" locale, LC_NUMERIC is "C" already
+ #elif __APPLE__
+     m_original_locale = uselocale((locale_t)0);
+     m_new_locale = newlocale(LC_NUMERIC_MASK, "C", m_original_locale);
+@@ -40,6 +42,7 @@
+ {
+ #ifdef _WIN32
+     std::setlocale(LC_NUMERIC, m_orig_numeric_locale.data());
++#elif defined(__AROS__)
+ #else
+     uselocale(m_original_locale);
+     freelocale(m_new_locale);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/localesutils/LocalesUtils.hpp b/bundled_deps/localesutils/LocalesUtils.hpp
+--- a/bundled_deps/localesutils/LocalesUtils.hpp	2026-11-02 09:48:11.000000000 +0000
++++ b/bundled_deps/localesutils/LocalesUtils.hpp	2026-11-29 14:59:10.052086912 +0000
+@@ -27,6 +27,8 @@
+ private:
+ #ifdef _WIN32
+     std::string m_orig_numeric_locale;
++#elif defined(__AROS__)
++    // QRX OS One 64: AROS's C library has only the "C" locale, nothing to switch
+ #else
+     locale_t m_original_locale;
+     locale_t m_new_locale;
+@@ -54,6 +56,8 @@
+ #ifdef _WIN32
+     _configthreadlocale(_ENABLE_PER_THREAD_LOCALE);
+     std::setlocale(LC_ALL, "C");
++#elif defined(__AROS__)
++    // QRX OS One 64: the "C" locale is the only one there is
+ #else
+     // We are leaking some memory here, because the newlocale() produced memory will never be released.
+     // This is not a problem though, as there will be a maximum one worker thread created per physical thread.
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/bundled_deps/miniz/miniz.c b/bundled_deps/miniz/miniz.c
+--- a/bundled_deps/miniz/miniz.c	2026-11-02 09:48:11.000000000 +0000
++++ b/bundled_deps/miniz/miniz.c	2026-11-29 14:59:10.052561183 +0000
+@@ -3044,7 +3044,7 @@
+ #define MZ_FFLUSH fflush
+ #define MZ_FREOPEN(f, m, s) freopen(f, m, s)
+ #define MZ_DELETE_FILE remove
+-#elif defined(__GNUC__) && defined(_LARGEFILE64_SOURCE)
++#elif defined(__GNUC__) && defined(_LARGEFILE64_SOURCE) && !defined(__AROS__) /* AROS 64: 64-bit off_t, no freopen64 */
+ #ifndef MINIZ_NO_TIME
+ #include <utime.h>
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/cmake/modules/FindwxWidgets.cmake b/cmake/modules/FindwxWidgets.cmake
+--- a/cmake/modules/FindwxWidgets.cmake	2026-11-02 09:48:11.000000000 +0000
++++ b/cmake/modules/FindwxWidgets.cmake	2026-11-29 14:59:10.053171045 +0000
+@@ -947,7 +947,12 @@
+   if("${_wx_lib_}" MATCHES "^-l(.*)")
+     set(_wx_lib_name "${CMAKE_MATCH_1}")
+     unset(_wx_lib_found CACHE)
+-    find_library(_wx_lib_found NAMES ${_wx_lib_name} HINTS ${wxWidgets_LIBRARY_DIRS})
++    if (CMAKE_CROSSCOMPILING)
++      # the -L directories of wx-config are already paths of the build machine (QRX OS One 64)
++      find_library(_wx_lib_found NAMES ${_wx_lib_name} HINTS ${wxWidgets_LIBRARY_DIRS} NO_CMAKE_FIND_ROOT_PATH)
++    else ()
++      find_library(_wx_lib_found NAMES ${_wx_lib_name} HINTS ${wxWidgets_LIBRARY_DIRS})
++    endif ()
+     if(_wx_lib_found STREQUAL _wx_lib_found-NOTFOUND)
+       list(APPEND _wx_lib_missing ${_wx_lib_name})
+     endif()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/CMakeLists.txt b/src/CMakeLists.txt
 --- a/src/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/src/CMakeLists.txt	2026-11-29 14:22:50.639276715 +0000
++++ b/src/CMakeLists.txt	2026-11-29 14:59:10.054123631 +0000
+@@ -4,7 +4,7 @@
+ add_subdirectory(clipper)
+ find_package(Qhull 7.2 REQUIRED)
+ add_library(qhull INTERFACE)
+-if(SLIC3R_STATIC)
++if(SLIC3R_STATIC OR CMAKE_SYSTEM_NAME STREQUAL "AROS")  # AROS: static libraries only
+     slic3r_remap_configs("Qhull::qhullcpp;Qhull::qhullstatic_r" RelWithDebInfo Release)
+     target_link_libraries(qhull INTERFACE Qhull::qhullcpp Qhull::qhullstatic_r)
+ else()
 @@ -83,7 +83,12 @@
      # libslic3r_gui will link to opengl anyway, so lets override wx
      list(FILTER wxWidgets_LIBRARIES EXCLUDE REGEX OpenGL)
@@ -15,9 +269,121 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/CMakeList
          list(APPEND wxWidgets_LIBRARIES X11 wayland-client wayland-egl EGL)
      endif ()
  #    list(REMOVE_ITEM wxWidgets_LIBRARIES oleacc)
-diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/slic3r/CMakeLists.txt b/src/slic3r/CMakeLists.txt
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/AABBTreeLines.hpp b/src/libslic3r/AABBTreeLines.hpp
+--- a/src/libslic3r/AABBTreeLines.hpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/libslic3r/AABBTreeLines.hpp	2026-11-29 15:02:41.594011306 +0000
+@@ -384,7 +384,7 @@
+ 
+     std::vector<size_t> all_lines_in_radius(const Vec<2, Scalar> &point, Floating radius) const
+     {
+-        return AABBTreeLines::all_lines_in_radius(this->lines, this->tree, point.template cast<Floating>(), radius * radius);
++        return AABBTreeLines::all_lines_in_radius(this->lines, this->tree, Vec<2, Floating>(point.template cast<Floating>()), radius * radius);
+     }
+ 
+     template<bool sorted> std::vector<std::pair<Vec<2, Scalar>, size_t>> intersections_with_line(const LineType &line) const
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/CMakeLists.txt b/src/libslic3r/CMakeLists.txt
+--- a/src/libslic3r/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
++++ b/src/libslic3r/CMakeLists.txt	2026-11-29 14:59:10.054682934 +0000
+@@ -660,7 +660,7 @@
+     prusa_fdm_mixer
+ )
+ 
+-if (APPLE)
++if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "AROS")
+     # TODO: we need to fix notarization with the separate shared library
+     target_link_libraries(libslic3r PUBLIC OCCTWrapper)
+ endif ()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/libslic3r/Format/STEP.cpp b/src/libslic3r/Format/STEP.cpp
+--- a/src/libslic3r/Format/STEP.cpp	2026-11-02 09:48:11.000000000 +0000
++++ b/src/libslic3r/Format/STEP.cpp	2026-11-29 14:59:10.055082044 +0000
+@@ -26,7 +26,7 @@
+ 
+ namespace Slic3r {
+ 
+-#if __APPLE__
++#if __APPLE__ || __AROS__  // AROS (QRX OS One 64): the wrapper is linked in
+ extern "C" bool load_step_internal(const char *path, OCCTResult* res, std::optional<std::pair<double, double>> deflections /*= std::nullopt*/);
+ #endif
+ 
+@@ -37,7 +37,7 @@
+ {
+     static LoadStepFn load_step_fn = nullptr;
+ 
+-#ifndef __APPLE__
++#if !__APPLE__ && !__AROS__
+     constexpr const char* fn_name = "load_step_internal";
+ #endif
+ 
+@@ -61,7 +61,7 @@
+             FreeLibrary(module);
+             throw;
+         }
+-#elif __APPLE__
++#elif __APPLE__ || __AROS__
+         load_step_fn = &load_step_internal;
+ #else
+         libpath /= "OCCTWrapper.so";
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/occt_wrapper/CMakeLists.txt b/src/occt_wrapper/CMakeLists.txt
+--- a/src/occt_wrapper/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
++++ b/src/occt_wrapper/CMakeLists.txt	2026-11-29 14:59:10.055567364 +0000
+@@ -1,8 +1,9 @@
+ cmake_minimum_required(VERSION 3.13)
+ project(OCCTWrapper)
+ 
+-if (APPLE)
++if (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "AROS")
+     # TODO: we need to fix notarization with the separate shared library
++    # (QRX OS One 64: AROS has no shared libraries, the wrapper is linked in)
+     add_library(OCCTWrapper STATIC OCCTWrapper.cpp)
+ else ()
+     add_library(OCCTWrapper MODULE OCCTWrapper.cpp)
+@@ -19,6 +20,35 @@
+ 
+ generate_export_header(OCCTWrapper)
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++# QRX OS One 64: PawCAD's Open CASCADE 7.8, where TKDESTEP holds the STEP toolkits of 7.6
++find_package(OpenCASCADE 7.8.1 EXACT REQUIRED)
++set(OCCT_LIBS
++    TKDESTEP
++    TKDE
++    TKXCAF
++    TKXSBase
++    TKVCAF
++    TKCAF
++    TKLCAF
++    TKCDF
++    TKV3d
++    TKService
++    TKMesh
++    TKBO
++    TKPrim
++    TKHLR
++    TKShHealing
++    TKTopAlgo
++    TKGeomAlgo
++    TKBRep
++    TKGeomBase
++    TKG3d
++    TKG2d
++    TKMath
++    TKernel
++)
++else ()
+ find_package(OpenCASCADE 7.6.1 REQUIRED)
+ 
+ set(OCCT_LIBS
+@@ -49,6 +79,7 @@
+     TKMath
+     TKernel
+ )
++endif ()
+ 
+ slic3r_remap_configs("${OCCT_LIBS}" RelWithDebInfo Release)
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/CMakeLists.txt b/src/slic3r/CMakeLists.txt
 --- a/src/slic3r/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
-+++ b/src/slic3r/CMakeLists.txt	2026-11-29 14:22:50.640407352 +0000
++++ b/src/slic3r/CMakeLists.txt	2026-11-29 14:59:10.055970211 +0000
 @@ -434,6 +434,11 @@
      list(APPEND SLIC3R_GUI_SOURCES
              GUI/WebViewPlatformUtilsWin32.cpp
@@ -39,9 +405,9 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/slic3r/CM
      find_package(GTK${SLIC3R_GTK} REQUIRED)
      find_package(PkgConfig REQUIRED)
  
-diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x version.inc a/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp
 --- a/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp	1970-01-01 00:00:00.000000000 +0000
-+++ b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp	2026-11-29 14:22:58.957476625 +0000
++++ b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp	2026-11-29 14:59:10.056120900 +0000
 @@ -0,0 +1,20 @@
 +// QRX OS One 64 (PawSlic3): wxWidgets' Qt toolkit has no wxWebView backend, so no web view is ever
 +// created (WebView::webview_new() returns nullptr and the callers say so). These functions keep the

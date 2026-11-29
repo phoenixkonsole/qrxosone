@@ -705,9 +705,87 @@ static uint32_t d_setioerr(qrx_mos_t *m)
 
 static uint32_t d_exit(qrx_mos_t *m)
 {
+    if (m->cur != 0) { /* Exit() ends the calling process only */
+        qrx_mos_end_task(m, m->cur);
+        return 0;
+    }
     m->exit_code = QRX_D(1);
     m->exited = 1;
     return 0;
+}
+
+/* NP_* tags (NP_Dummy = TAG_USER + 1000). */
+#define NP_SEGLIST 0x800003E9u
+#define NP_ENTRY 0x800003EBu
+#define NP_INPUT 0x800003ECu
+#define NP_OUTPUT 0x800003EDu
+#define NP_ERROR 0x800003F0u
+#define NP_CURRENTDIR 0x800003F2u
+#define NP_STACKSIZE 0x800003F3u
+#define NP_NAME 0x800003F4u
+#define NP_PRIORITY 0x800003F5u
+#define NP_ARGUMENTS 0x800003FDu
+
+static int tag_get(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t *val)
+{
+    uint32_t guard = 0;
+    while (list && guard++ < 4096) {
+        uint32_t t = RD32(list), d = RD32(list + 4);
+        if (t == 0)
+            return 0;
+        if (t == 2) { /* TAG_MORE */
+            list = d;
+            continue;
+        }
+        if (t == 3) { /* TAG_SKIP */
+            list += 8 * (d + 1);
+            continue;
+        }
+        if (t == tag) {
+            *val = d;
+            return 1;
+        }
+        list += 8;
+    }
+    return 0;
+}
+
+static uint32_t d_createnewproc(qrx_mos_t *m)
+{
+    uint32_t tags = QRX_D(1), entry = 0, v, p, stack = 256u * 1024u;
+    char name[64] = "New Process";
+    if (!tag_get(m, tags, NP_ENTRY, &entry)) {
+        if (tag_get(m, tags, NP_SEGLIST, &v))
+            qrx_mos_log(m, "CreateNewProc with NP_Seglist is not supported");
+        set_err(m, ERROR_OBJECT_WRONG_TYPE);
+        return 0;
+    }
+    if (tag_get(m, tags, NP_NAME, &v))
+        qrx_mos_str(m, v, name, sizeof(name));
+    if (tag_get(m, tags, NP_STACKSIZE, &v) && v > stack)
+        stack = v;
+    p = qrx_mos_spawn(m, entry, 0, name, stack, 0);
+    if (!p) {
+        set_err(m, ERROR_NO_FREE_STORE);
+        return 0;
+    }
+    if (tag_get(m, tags, NP_INPUT, &v))
+        WR32(p + 156, v);
+    if (tag_get(m, tags, NP_OUTPUT, &v))
+        WR32(p + 160, v);
+    if (tag_get(m, tags, NP_ERROR, &v))
+        WR32(p + 224, v);
+    if (tag_get(m, tags, NP_CURRENTDIR, &v)) {
+        int i = qrx_mos_task_index(m, p);
+        WR32(p + 152, v);
+        if (i >= 0)
+            m->tasks[i].cur_dir = v;
+    }
+    if (tag_get(m, tags, NP_PRIORITY, &v))
+        qrx_mos_wr8(m, p + 9, (uint8_t)v);
+    if (tag_get(m, tags, NP_ARGUMENTS, &v))
+        WR32(p + 204, v);
+    return p;
 }
 
 static uint32_t d_datestamp(qrx_mos_t *m)
@@ -729,6 +807,11 @@ static uint32_t d_delay(qrx_mos_t *m)
     struct timespec ts;
     if (ticks > 50u * 3600u)
         ticks = 50u * 3600u;
+    if (qrx_mos_can_block(m)) { /* let the other tasks run meanwhile */
+        m->block = QRX_MOS_BLOCK_SLEEP;
+        m->block_until = qrx_mos_now_ms() + (uint64_t)ticks * 20u;
+        return 0;
+    }
     ts.tv_sec = (time_t)(ticks / 50u);
     ts.tv_nsec = (long)(ticks % 50u) * 20000000L;
     fflush(stdout);
@@ -1825,6 +1908,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -468, "Fault", d_fault, 0 },
     { -474, "PrintFault", d_printfault, 0 },
     { -492, "Cli", d_cli, 0 },
+    { -498, "CreateNewProc", d_createnewproc, 0 },
     { -534, "GetArgStr", d_getargstr, 0 },
     { -540, "SetArgStr", d_setargstr, 0 },
     { -558, "SetCurrentDirName", d_setstub, 0 },

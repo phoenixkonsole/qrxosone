@@ -162,6 +162,9 @@ static inline LONG DoIO(APTR r) { REG_A1 = (ULONG)r; return (LONG)call_os(SysBas
 static inline void InitSemaphore(APTR s) { REG_A0 = (ULONG)s; call_os(SysBase, -558); }
 static inline void ObtainSemaphore(APTR s) { REG_A0 = (ULONG)s; call_os(SysBase, -564); }
 static inline void ReleaseSemaphore(APTR s) { REG_A0 = (ULONG)s; call_os(SysBase, -570); }
+static inline APTR WaitPort(APTR p) { REG_A0 = (ULONG)p; return (APTR)call_os(SysBase, -384); }
+static inline void Forbid(void) { call_os(SysBase, -132); }
+static inline void Permit(void) { call_os(SysBase, -138); }
 static inline APTR RawDoFmt(STRPTR f, APTR d, APTR pc, APTR pd) { REG_A0 = (ULONG)f; REG_A1 = (ULONG)d; REG_A2 = (ULONG)pc; REG_A3 = (ULONG)pd; return (APTR)call_os(SysBase, -522); }
 static inline void CopyMem(const void *s, void *d, ULONG n) { REG_A0 = (ULONG)s; REG_A1 = (ULONG)d; REG_D0 = n; call_os(SysBase, -624); }
 
@@ -186,6 +189,10 @@ static inline LONG FPuts(BPTR f, STRPTR s) { REG_D1 = (ULONG)f; REG_D2 = (ULONG)
 static inline LONG VFPrintf(BPTR f, STRPTR s, const void *a) { REG_D1 = (ULONG)f; REG_D2 = (ULONG)s; REG_D3 = (ULONG)a; return (LONG)call_os(DOSBase, -354); }
 static inline LONG NameFromLock(BPTR l, char *b, LONG n) { REG_D1 = (ULONG)l; REG_D2 = (ULONG)b; REG_D3 = (ULONG)n; return (LONG)call_os(DOSBase, -402); }
 static inline LONG Fault(LONG c, STRPTR h, char *b, LONG n) { REG_D1 = (ULONG)c; REG_D2 = (ULONG)h; REG_D3 = (ULONG)b; REG_D4 = (ULONG)n; return (LONG)call_os(DOSBase, -468); }
+static inline APTR CreateNewProc(const struct TagItem *t) { REG_D1 = (ULONG)t; return (APTR)call_os(DOSBase, -498); }
+#define NP_Entry (TAG_USER + 1003)
+#define NP_StackSize (TAG_USER + 1011)
+#define NP_Name (TAG_USER + 1012)
 static inline APTR ReadArgs(STRPTR t, LONG *a, APTR r) { REG_D1 = (ULONG)t; REG_D2 = (ULONG)a; REG_D3 = (ULONG)r; return (APTR)call_os(DOSBase, -798); }
 static inline void FreeArgs(APTR r) { REG_D1 = (ULONG)r; call_os(DOSBase, -858); }
 static inline LONG GetProgramName(char *b, LONG n) { REG_D1 = (ULONG)b; REG_D2 = (ULONG)n; return (LONG)call_os(DOSBase, -576); }
