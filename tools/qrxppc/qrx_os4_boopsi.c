@@ -169,6 +169,108 @@ static void image_set(qrx_mos_t *m, uint32_t obj, uint32_t tags)
     }
 }
 
+/* What the muimaster stand-in knows of its objects: enough to put a dialog of buttons
+ * (Text objects in button mode whose MUIA_Pressed notifies MUIM_Application_ReturnID) in front of
+ * the user as a requester once its window is open and its first button is enabled. */
+#define MUIA_Text_Contents 0x8042f8dcu
+#define MUIA_Window_Title 0x8042ad3du
+#define MUIA_Window_Open 0x80428aa0u
+#define MUIA_Disabled 0x80423661u
+#define MUIA_Pressed 0x80423535u
+#define MUIA_InputMode 0x8042fb04u
+#define MUIM_Notify 0x8042c9cbu
+#define MUIM_Application_ReturnID 0x804276efu
+typedef struct {
+    uint32_t obj;
+    int window, button, disabled, open, has_id;
+    int32_t retid;
+    char text[64];
+} muiobj_t;
+#define MAX_MUI 256
+static muiobj_t muis[MAX_MUI];
+static int mui_asked;
+
+static muiobj_t *mui_of(uint32_t obj)
+{
+    unsigned i;
+    for (i = 0; obj && i < MAX_MUI; i++)
+        if (muis[i].obj == obj)
+            return &muis[i];
+    return NULL;
+}
+
+static void mui_tags(qrx_mos_t *m, muiobj_t *u, uint32_t tags)
+{
+    uint32_t i;
+    for (i = 0; u && tags && i < 128; i++) {
+        uint32_t t = RD32(tags + 8u * i), v = RD32(tags + 8u * i + 4u);
+        if (t == 0)
+            break;
+        if (t == 2) { tags = v; i = (uint32_t)-1; continue; }
+        if (t == MUIA_Text_Contents && v)
+            qrx_mos_str(m, v, u->text, sizeof(u->text));
+        else if (t == MUIA_Window_Title) {
+            u->window = 1;
+            if (v)
+                qrx_mos_str(m, v, u->text, sizeof(u->text));
+        } else if (t == MUIA_InputMode)
+            u->button = v != 0;
+        else if (t == MUIA_Disabled)
+            u->disabled = v != 0;
+        else if (t == MUIA_Window_Open) {
+            u->open = v != 0;
+            mui_asked = 0;
+        }
+    }
+}
+
+/* NewInput: a requester for an open window whose buttons are all wired and enabled. */
+static int mui_dialog(qrx_mos_t *m, int32_t *id)
+{
+    muiobj_t *win = NULL, *btn[8];
+    unsigned i, n = 0;
+    char gad[256] = "";
+    uint32_t es, title, body, gads, r;
+    for (i = 0; i < MAX_MUI; i++) {
+        if (!muis[i].obj)
+            continue;
+        if (muis[i].window && muis[i].open)
+            win = &muis[i];
+        if (muis[i].button && muis[i].has_id && n < 8)
+            btn[n++] = &muis[i];
+    }
+    if (!win || !n || mui_asked || btn[0]->disabled)
+        return 0;
+    mui_asked = 1;
+    for (i = 0; i < n; i++) {
+        if (i)
+            strncat(gad, "|", sizeof(gad) - strlen(gad) - 1);
+        strncat(gad, btn[i]->text, sizeof(gad) - strlen(gad) - 1);
+    }
+    es = qrx_mos_alloc(m, 20, MEMF_CLEAR);
+    title = qrx_mos_perm_str(m, win->text);
+    body = qrx_mos_perm_str(m, win->text);
+    gads = qrx_mos_perm_str(m, gad);
+    if (!es)
+        return 0;
+    WR32(es, 20);
+    WR32(es + 8, title);
+    WR32(es + 12, body);
+    WR32(es + 16, gads);
+    {
+        uint32_t a[6] = { 0, es, 0, 0, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        r = qrx_os4_mos_call(m, "intuition.library", -588, NULL, a);      /* EasyRequestArgs */
+    }
+    qrx_mos_dealloc(m, es);
+    /* EasyRequest: 1, 2... from the left, 0 the rightmost */
+    i = r == 0 ? n - 1 : r - 1u;
+    if (i >= n)
+        i = n - 1;
+    qrx_mos_log(m, "MUI dialog \"%s\": %s -> \"%s\"", win->text, gad, btn[i]->text);
+    *id = btn[i]->retid;
+    return 1;
+}
+
 static uint32_t builtin(qrx_mos_t *m, qrx_os4_t *o, int b, uint32_t cl, uint32_t obj, uint32_t msg)
 {
     uint32_t id = msg ? RD32(msg) : 0;
@@ -220,7 +322,31 @@ static uint32_t builtin(qrx_mos_t *m, qrx_os4_t *o, int b, uint32_t cl, uint32_t
         /* an application that never gets input: NewInput hands back a signal to wait for
          * (CTRL-F, which nobody sends) and no return id */
         if (id == MUIM_Application_NewInput && RD32(msg + 4)) {
+            int32_t rid;
+            if (mui_dialog(m, &rid)) {
+                WR32(RD32(msg + 4), 0);
+                return (uint32_t)rid;
+            }
             WR32(RD32(msg + 4), SIGBREAKF_CTRL_F);
+            return 0;
+        }
+        if (id == OM_SET || id == OM_UPDATE) {
+            mui_tags(m, mui_of(obj), RD32(msg + 4));
+            return 0;
+        }
+        if (id == OM_DISPOSE) {
+            muiobj_t *u = mui_of(obj);
+            if (u)
+                memset(u, 0, sizeof(*u));
+            return dispatch(m, o, RD32(cl + CL_SUPER), obj, msg);
+        }
+        if (id == MUIM_Notify) {
+            /* { id, TrigAttr, TrigVal, DestObj, FollowParams, method, args... } */
+            muiobj_t *u = mui_of(obj);
+            if (u && RD32(msg + 4) == MUIA_Pressed && RD32(msg + 20) == MUIM_Application_ReturnID) {
+                u->retid = (int32_t)RD32(msg + 24);
+                u->has_id = 1;
+            }
             return 0;
         }
         if (id == MUIM_Application_Input && RD32(msg + 4)) {
@@ -454,17 +580,31 @@ uint32_t qrx_os4_mui_method(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         if (ARG(1) && slot == 5)
             qrx_mos_str(m, ARG(1), nm, sizeof(nm));
         qrx_mos_log(m, "muimaster slot %u (r4=%08x \"%s\") from 0x%08x", slot, ARG(1), nm, m->ppc.cpu.lr);
-        for (i = 0; m->trace && slot == 5 && i < 24; i++) {
-            uint32_t t = RD32(va + 8u * i);
-            qrx_mos_log(m, "   tag %08x = %08x", t, RD32(va + 8u * i + 4u));
+        for (i = 0; slot == 5 && i < 24; i++) {
+            uint32_t t = RD32(va + 8u * i), v = RD32(va + 8u * i + 4u);
+            char str[96] = "";
             if (!t)
                 break;
+            if ((t == 0x8042f8dcu || t == 0x8042ad3du || t == 0x804281b8u) && v)
+                qrx_mos_str(m, v, str, sizeof(str));
+            if (m->trace || str[0])
+                qrx_mos_log(m, "   tag %08x = %08x %s", t, v, str);
         }
     }
     msg = msg2(m, OM_NEW, 0, 0, 0);
     if (msg && ncls > B_MUI) {
         r = dispatch(m, o, classes[B_MUI].cl, classes[B_MUI].cl, msg);
         qrx_mos_dealloc(m, msg);
+    }
+    if (r && (slot == 4 || slot == 5)) {
+        /* MUI_NewObjectA(class, tags) / MUI_NewObject(class, tag, ...) */
+        unsigned i;
+        for (i = 0; i < MAX_MUI; i++)
+            if (!muis[i].obj) {
+                muis[i].obj = r;
+                mui_tags(m, &muis[i], slot == 5 ? qrx_os4_varargs(m) : ARG(2));
+                break;
+            }
     }
     return r;
 }

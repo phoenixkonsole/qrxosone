@@ -377,7 +377,19 @@ if(QRX_ENABLE_MUSASHI)
   # 68100EC64: its 32-bit mode against Musashi's 68040. Musashi with no options the bus needs.
   add_library(qrx_ec64 STATIC full68k/qrx68100ec64.c full68k/qrx68100ec64_jit.c full68k/qrx68100ec64_machine.c
     full68k/qrx_ec64_board.c full68k/qrx_ec64_boot.c full68k/qrx_hostnet.c full68k/qrx_netpolicy.c full68k/qrx_vault.c full68k/qrx_hostctl.c full68k/qrx_ec64_hostfs.c
-    full68k/qrx_ggml_door.c full68k/qrx_hash_door.c)
+    full68k/qrx_ggml_door.c full68k/qrx_hash_door.c full68k/qrx_hostenc.c)
+  # service 16: H.264 for PawCast on the host's libavcodec (hardware encoders where there are some)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(QRX_LIBAVCODEC QUIET IMPORTED_TARGET libavcodec libavutil)
+  endif()
+  if(QRX_LIBAVCODEC_FOUND)
+    target_compile_definitions(qrx_ec64 PRIVATE QRX_HOSTENC=1)
+    target_link_libraries(qrx_ec64 PUBLIC PkgConfig::QRX_LIBAVCODEC)
+    message(STATUS "68100EC64: video encoding on the host (service 16) with libavcodec ${QRX_LIBAVCODEC_libavcodec_VERSION}")
+  else()
+    message(STATUS "68100EC64: no libavcodec, no host video encoding (service 16)")
+  endif()
   target_include_directories(qrx_ec64 PUBLIC include)
   target_link_libraries(qrx_ec64 PUBLIC ${QRX_VAULT_CRYPTO})
   target_link_libraries(qrx_ec64 PUBLIC m)   # the FPU: sqrt, nearbyint
