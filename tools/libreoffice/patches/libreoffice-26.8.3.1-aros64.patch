@@ -1570,6 +1570,21 @@ index adda4bdce..43b7ef9e5 100644
  
  ifeq (,$(filter FUZZERS,$(BUILD_TYPE)))
  $(eval $(call gb_Module_add_targets,desktop,\
+diff --git a/desktop/source/app/officeipcthread.cxx b/desktop/source/app/officeipcthread.cxx
+index f216bb5de..813793d7b 100644
+--- a/desktop/source/app/officeipcthread.cxx
++++ b/desktop/source/app/officeipcthread.cxx
+@@ -668,7 +668,9 @@ RequestHandler::Status RequestHandler::Enable(bool ipc)
+     if( pGlobal.is() )
+         return IPC_STATUS_OK;
+ 
+-#if !HAVE_FEATURE_DESKTOP || HAVE_FEATURE_MACOSX_SANDBOX || defined(__EMSCRIPTEN__)
++// QRX OS One 64 (AROS): no Unix sockets for osl's pipes, so no second instance hands over its
++// arguments; the pipe error was reported as BE_PATHINFO_MISSING
++#if !HAVE_FEATURE_DESKTOP || HAVE_FEATURE_MACOSX_SANDBOX || defined(__EMSCRIPTEN__) || defined(__AROS__)
+     ipc = false;
+ #endif
+ 
 diff --git a/download.lst b/download.lst
 index 58fab63ab..6f8f874d8 100644
 --- a/download.lst
@@ -2055,10 +2070,10 @@ index 242dc3297..71ca692c2 100644
  ))
 diff --git a/sal/osl/unx/arosexe.c b/sal/osl/unx/arosexe.c
 new file mode 100644
-index 000000000..7e2f4e0db
+index 000000000..f47caaf42
 --- /dev/null
 +++ b/sal/osl/unx/arosexe.c
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,143 @@
 +/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
 +/*
 + * This file is part of the LibreOffice project.
@@ -2079,6 +2094,11 @@ index 000000000..7e2f4e0db
 +#include <dos/dos.h>
 +#include <proto/dos.h>
 +#include <string.h>
++#include <stdlib.h>
++#include <errno.h>
++#include <limits.h>
++#include <unistd.h>
++#include <sys/stat.h>
 +
 +int qrx_aros_executable_path(char* buf, unsigned long size)
 +{
@@ -2104,6 +2124,96 @@ index 000000000..7e2f4e0db
 +    buf[len + 1] = '/';
 +    strcpy(buf + len + 2, colon + 1);
 +    return 1;
++}
++
++/* realpath() of AROS's C library returns NULL with errno 0 even for existing files given as Unix
++   paths (/QRXSYS/dir/file). solenv/gbuild/platform/aros/include/stdlib.h sends every realpath() of
++   LibreOffice's own code here (sal's osl::realpath, file URLs, the executable's path). The path is
++   made absolute (getcwd) and normalized: "", "." and ".." components; it must exist (ENOENT
++   otherwise), as POSIX says. AROS's usual file systems have no symbolic links, so nothing else
++   needs resolving. resolved == NULL: the result is allocated with malloc. */
++#undef realpath
++char* qrx_lo_realpath(const char* path, char* resolved)
++{
++    char buf[PATH_MAX], out[PATH_MAX];
++    size_t n = 0;
++    const char* p;
++    struct stat st;
++    if (!path || !*path)
++    {
++        errno = path ? ENOENT : EINVAL;
++        return NULL;
++    }
++    if (path[0] == '/')
++    {
++        if (strlen(path) >= sizeof buf)
++        {
++            errno = ENAMETOOLONG;
++            return NULL;
++        }
++        strcpy(buf, path);
++    }
++    else
++    {
++        if (!getcwd(buf, sizeof buf))
++            return NULL;
++        if (strlen(buf) + 1 + strlen(path) >= sizeof buf)
++        {
++            errno = ENAMETOOLONG;
++            return NULL;
++        }
++        strcat(buf, "/");
++        strcat(buf, path);
++    }
++    out[0] = 0;
++    for (p = buf; *p;)
++    {
++        const char* e;
++        size_t len;
++        while (*p == '/')
++            p++;
++        if (!*p)
++            break;
++        e = strchr(p, '/');
++        len = e ? (size_t)(e - p) : strlen(p);
++        if (len == 1 && p[0] == '.')
++            ;
++        else if (len == 2 && p[0] == '.' && p[1] == '.')
++        {
++            while (n > 0 && out[n - 1] != '/')
++                n--;
++            if (n > 0)
++                n--;
++            out[n] = 0;
++        }
++        else
++        {
++            if (n + 1 + len >= sizeof out)
++            {
++                errno = ENAMETOOLONG;
++                return NULL;
++            }
++            out[n++] = '/';
++            memcpy(out + n, p, len);
++            n += len;
++            out[n] = 0;
++        }
++        p += len;
++    }
++    if (n == 0)
++    {
++        out[0] = '/';
++        out[1] = 0;
++    }
++    if (stat(out, &st) != 0)
++        return NULL;                    /* errno from stat */
++    if (!resolved && !(resolved = (char*)malloc(strlen(out) + 1)))
++    {
++        errno = ENOMEM;
++        return NULL;
++    }
++    strcpy(resolved, out);
++    return resolved;
 +}
 +
 +/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
@@ -2310,84 +2420,6 @@ index cf5473ff2..2e9d5e82f 100644
  #define STRUCT_TM_HAS_GMTOFF 1
  
  #elif defined(__sun)
-diff --git a/sal/osl/unx/uunxapi.cxx b/sal/osl/unx/uunxapi.cxx
-index a406b8e34..e9e9b344f 100644
---- a/sal/osl/unx/uunxapi.cxx
-+++ b/sal/osl/unx/uunxapi.cxx
-@@ -28,6 +28,9 @@
- #include "unixerrnostring.hxx"
- #include <limits.h>
- #include <rtl/ustring.hxx>
-+#include <rtl/strbuf.hxx>
-+#include <cstring>
-+#include <vector>
- #include <osl/thread.h>
- #include <sal/log.hxx>
- 
-@@ -219,6 +222,51 @@ template<> OString fromOString(OString const & s) { return s; }
- template<> OUString fromOString(OString const & s)
- { return OStringToOUString(s, osl_getThreadTextEncoding()); }
- 
-+#ifdef __AROS__
-+// QRX OS One 64: realpath() of AROS's C library returns NULL (errno 0) even for existing
-+// files given as Unix paths (/QRXSYS/dir/file, the form of programs linked with nixmain.o).
-+// The path is made absolute and normalized here (".", "..", "//"); it must exist. AROS has
-+// no symbolic links on its usual file systems, so nothing else needs resolving.
-+static bool aros_realpath(const char* path, char* out)
-+{
-+    OString p(path);
-+    if (!p.startsWith("/"))
-+    {
-+        char cwd[PATH_MAX];
-+        if (!getcwd(cwd, sizeof cwd))
-+            return false;
-+        p = OString(cwd) + "/" + p;
-+    }
-+    std::vector<OString> parts;
-+    sal_Int32 i = 0;
-+    do
-+    {
-+        OString seg = p.getToken(0, '/', i);
-+        if (seg.isEmpty() || seg == ".")
-+            continue;
-+        if (seg == "..")
-+        {
-+            if (!parts.empty())
-+                parts.pop_back();
-+            continue;
-+        }
-+        parts.push_back(seg);
-+    } while (i >= 0);
-+    OStringBuffer b;
-+    for (auto const& seg : parts)
-+        b.append("/" + seg);
-+    if (b.isEmpty())
-+        b.append('/');
-+    if (b.getLength() >= PATH_MAX)
-+        return false;
-+    struct stat st;
-+    if (stat(b.getStr(), &st) != 0)
-+        return false;
-+    strcpy(out, b.getStr());
-+    return true;
-+}
-+#endif
-+
- template<typename T> bool realpath_(const T& pstrFileName, T& ppstrResolvedName)
- {
-     OString fn = toOString(pstrFileName);
-@@ -245,7 +293,11 @@ template<typename T> bool realpath_(const T& pstrFileName, T& ppstrResolvedName)
-     accessFilePathState *state = prepare_to_access_file_path(fn.getStr());
- 
-     char  rp[PATH_MAX];
-+#ifdef __AROS__
-+    bool  bRet = aros_realpath(fn.getStr(), rp);
-+#else
-     bool  bRet = realpath(fn.getStr(), rp);
-+#endif
-     int   saved_errno = errno;
-     if (!bRet)
-         SAL_INFO("sal.file", "realpath(" << fn << "): " << UnixErrnoString(saved_errno));
 diff --git a/solenv/gbuild/platform/AROS_M68K64_GCC.mk b/solenv/gbuild/platform/AROS_M68K64_GCC.mk
 new file mode 100644
 index 000000000..193ef97a1
@@ -2564,6 +2596,43 @@ index 000000000..5ca995293
 +#undef NO_LINEAR_VARARGS
 +#undef UseExecstubs
 +#endif
+diff --git a/solenv/gbuild/platform/aros/include/stdlib.h b/solenv/gbuild/platform/aros/include/stdlib.h
+new file mode 100644
+index 000000000..49ef4eabe
+--- /dev/null
++++ b/solenv/gbuild/platform/aros/include/stdlib.h
+@@ -0,0 +1,31 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: realpath() of AROS's C library returns NULL with errno 0 even for existing Unix
++   paths; sal's osl_getAbsoluteFileURL then failed with osl_File_E_invalidError (45) for every
++   absolute path, and utl::Bootstrap took the installation for invalid (BE_USERINSTALL_FAILED).
++   All of LibreOffice's own code gets qrx_lo_realpath (sal/osl/unx/arosexe.c) instead. */
++
++#include_next <stdlib.h>
++
++#ifndef QRX_LO_STDLIB_H
++#define QRX_LO_STDLIB_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++char* qrx_lo_realpath(const char* path, char* resolved);
++#ifdef __cplusplus
++}
++#endif
++#define realpath(path, resolved) qrx_lo_realpath(path, resolved)
++
++#endif
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
 diff --git a/solenv/gbuild/platform/aros/include/unistd.h b/solenv/gbuild/platform/aros/include/unistd.h
 new file mode 100644
 index 000000000..15dd690dd
