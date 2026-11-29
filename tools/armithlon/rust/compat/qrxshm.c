@@ -178,7 +178,7 @@ int qrx_shm_fcntl(int fd, int cmd, long arg)
     case F_SETFD: fds[f].cloexec = (arg & FD_CLOEXEC) != 0; return 0;
     case F_GETFL: return fds[f].rdonly ? O_RDONLY : O_RDWR;
     case F_SETFL: return 0;
-    case F_DUPFD: return dup(fd);
+    case F_DUPFD: case F_DUPFD_CLOEXEC: return dup(fd);
     default: errno = EINVAL; return -1;
     }
 }
