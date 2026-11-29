@@ -91,7 +91,8 @@ byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 
 **QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
 the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,
-intuition, locale and timer.device are implemented by the host (no MorphOS files needed). Each MorphOS
+intuition, graphics, cybergraphics, gadtools menus, locale and timer.device are implemented by the host
+(no MorphOS files needed); MUI programs run on Zune (needs the AROS 64 STACKED patch). Each MorphOS
 program is an ordinary AROS process, so several run at once over the EC64's cores. Checked on the host and
 in the EC64 guest (2 and 4 cores): API suite, ReadArgs, a CPU differential test against native code, and
 Wayfarer's real loader stub (its payload is an encrypted container that only MorphOS' objdata.library opens):

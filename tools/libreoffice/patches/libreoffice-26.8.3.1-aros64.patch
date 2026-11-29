@@ -2292,6 +2292,39 @@ index 12a8a7add..45e4ddd7b 100644
                  // If we are called with a relative path in argv[0] in a sandboxed process
                  // osl::realpath() fails. So just use bootstrap_getExecutableFile() instead.
                  // Somewhat silly to use argv[0] and tediously figure out the absolute path from it
+diff --git a/sal/osl/unx/random.cxx b/sal/osl/unx/random.cxx
+index 35bc65911..49b01eca8 100644
+--- a/sal/osl/unx/random.cxx
++++ b/sal/osl/unx/random.cxx
+@@ -21,6 +21,20 @@ bool osl_get_system_random_data(char* buffer, size_t desired_len)
+ 
+     assert(buffer);
+ 
++#ifdef __AROS__
++    // QRX OS One 64: AROS has no /dev/urandom ("/dev" is a volume DEV:, and opening it puts up
++    // a requester that waits for the volume). getentropy() of libqrxaroscompat gives the host's
++    // random bytes through the board, as for libc++'s random_device; at most 256 bytes a call.
++    while (desired_len)
++    {
++        size_t const n = desired_len < 256 ? desired_len : 256;
++        if (getentropy(buffer, n) != 0)
++            return false;
++        buffer += n;
++        desired_len -= n;
++    }
++    return true;
++#else
+     static int (*lok_open_urandom)()
+         = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "lok_open_urandom"));
+     if (!lok_open_urandom || (fd = lok_open_urandom()) < 0)
+@@ -49,6 +63,7 @@ bool osl_get_system_random_data(char* buffer, size_t desired_len)
+         return true;
+     }
+     return false;
++#endif
+ }
+ 
+ /* vim:set shiftwidth=4 softtabstop=4 expandtab: */
 diff --git a/sal/osl/unx/security.cxx b/sal/osl/unx/security.cxx
 index 006869235..885767b53 100644
 --- a/sal/osl/unx/security.cxx

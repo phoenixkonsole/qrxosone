@@ -15393,7 +15393,7 @@
 +#endif
 --- /dev/null
 +++ b/widget/aros/components.conf
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,93 @@
 +# This Source Code Form is subject to the terms of the Mozilla Public
 +# License, v. 2.0. If a copy of the MPL was not distributed with this
 +# file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -15404,6 +15404,30 @@
 +UnloadFunc = 'nsWidgetAROSModuleDtor'
 +
 +Classes = [
++    {
++        # QRX OS One 64: no nsSound for AROS yet; Gecko's silent one (headless mode) answers, so
++        # that whoever asks for the service gets it (Thunderbird's calendar alarm monitor creates
++        # one at startup: without it the alarm service, and with it the rest of the mail window's
++        # startup, fails)
++        'cid': '{b148eed2-236d-11d3-b35c-00a0cc3c1cde}',
++        'contract_ids': ['@mozilla.org/sound;1'],
++        'type': 'mozilla::widget::HeadlessSound',
++        'headers': ['/widget/headless/HeadlessSound.h'],
++        'singleton': True,
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++    },
++    {
++        # QRX OS One 64: AROS has no system notification service; Gecko's own alert popups
++        # (toolkit/components/alerts) stand in, as nsAlertsService does without one. Thunderbird
++        # needs this contract (new mail, calendar alarms, closing a message's alert).
++        'cid': '{8b2e6a3c-5f41-4e0b-9d2a-3c7e1a9f4b61}',
++        'contract_ids': ['@mozilla.org/system-alerts-service;1'],
++        'type': 'nsXULAlerts',
++        'headers': ['/toolkit/components/alerts/nsXULAlerts.h'],
++        'constructor': 'nsXULAlerts::GetInstance',
++        'singleton': True,
++        'processes': ProcessSelector.MAIN_PROCESS_ONLY,
++    },
 +    {
 +        'cid': '{49f428e8-baf9-4ba3-b1b0-7d2fd3abbcea}',
 +        'contract_ids': ['@mozilla.org/widget/parent/clipboard;1'],

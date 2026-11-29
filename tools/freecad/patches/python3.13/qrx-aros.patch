@@ -1,6 +1,171 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Lib/subprocess.py b/Lib/subprocess.py
+--- a/Lib/subprocess.py	2025-08-14 11:12:11.000000000 +0000
++++ b/Lib/subprocess.py	2026-11-29 20:08:00.814398000 +0000
+@@ -75,7 +75,10 @@
+     _mswindows = True
+ 
+ # some platforms do not support subprocesses
+-_can_fork_exec = sys.platform not in {"emscripten", "wasi", "ios", "tvos", "watchos"}
++_can_fork_exec = sys.platform not in {"emscripten", "wasi", "ios", "tvos", "watchos", "aros"}
++# QRX OS One (AROS): no fork; Popen runs the program through dos.library's SystemTags (the
++# built-in module _qrxproc of the program embedding Python), synchronously
++_aros = sys.platform == "aros"
+ 
+ if _mswindows:
+     import _winapi
+@@ -824,7 +827,7 @@
+                  encoding=None, errors=None, text=None, umask=-1, pipesize=-1,
+                  process_group=None):
+         """Create new Popen instance."""
+-        if not _can_fork_exec:
++        if not _can_fork_exec and not _aros:
+             raise OSError(
+                 errno.ENOTSUP, f"{sys.platform} does not support processes."
+             )
+@@ -1192,6 +1195,9 @@
+         is triggered by setting any of text, encoding, errors or
+         universal_newlines.
+         """
++        if _aros:
++            return self._aros_communicate(input)
++
+ 
+         if self._communication_started and input:
+             raise ValueError("Cannot send input after starting communication")
+@@ -1701,10 +1707,120 @@
+         #
+         # POSIX methods
+         #
++        # QRX OS One (AROS). The program runs to its end inside Popen() (SystemTags is synchronous;
++        # other Python threads go on meanwhile). PIPE output goes to a temporary file that becomes
++        # self.stdout / self.stderr afterwards; stdin=PIPE gets NIL: (input after the start cannot
++        # reach the program).
++        def _aros_get_handles(self, stdin, stdout, stderr):
++            self._aros_files = {}
++            self._aros_fds = []
++            def target(spec, name, mode):
++                if spec is None:
++                    return -1
++                if spec == PIPE:
++                    if name == "stdin":
++                        return -1
++                    fd, path = __import__("tempfile").mkstemp(prefix="qrxproc")
++                    self._aros_files[name] = path
++                    self._aros_fds.append(fd)
++                    return fd
++                if spec == DEVNULL:
++                    return self._get_devnull()
++                if spec == STDOUT:
++                    return -2
++                if isinstance(spec, int):
++                    return spec
++                return spec.fileno()
++            p2cread = target(stdin, "stdin", "r")
++            c2pwrite = target(stdout, "stdout", "w")
++            errwrite = target(stderr, "stderr", "w")
++            if errwrite == -2:
++                errwrite = c2pwrite if c2pwrite != -1 else 1
++            return (p2cread, -1, -1, c2pwrite, -1, errwrite)
++
++        @staticmethod
++        def _aros_path(p):
++            """/APPS/x -> APPS:x (the C library's Unix paths), others unchanged"""
++            p = os.fsdecode(p)
++            if p.startswith("/") and len(p) > 1:
++                volume, _, rest = p[1:].partition("/")
++                return volume + ":" + rest
++            return p
++
++        @staticmethod
++        def _aros_quote(a):
++            if a and not any(c in a for c in ' "*\t\n;<>|'):
++                return a
++            return '"' + a.replace("*", "**").replace('"', '*"').replace("\n", "*n") + '"'
++
++        def _aros_execute_child(self, args, executable, cwd, env, shell,
++                                p2cread, c2pwrite, errwrite):
++            import _qrxproc
++            if isinstance(args, (str, bytes, os.PathLike)):
++                args = [os.fsdecode(args)]
++            else:
++                args = [os.fsdecode(a) for a in args]
++            if shell:
++                line = " ".join(args)
++            else:
++                prog = self._aros_path(executable if executable else args[0])
++                line = " ".join([self._aros_quote(prog)] + [self._aros_quote(a) for a in args[1:]])
++            saved = None
++            if env is not None:
++                # SystemTags passes the caller's local variables; set them for the run
++                saved = {k: os.environ.get(k) for k in env}
++                for k, v in env.items():
++                    os.environ[k] = v
++            try:
++                rc = _qrxproc.run(line, self._aros_path(cwd) if cwd is not None else None,
++                                  p2cread, c2pwrite, errwrite)
++            finally:
++                if saved is not None:
++                    for k, v in saved.items():
++                        if v is None:
++                            os.environ.pop(k, None)
++                        else:
++                            os.environ[k] = v
++                for fd in self._aros_fds:
++                    os.close(fd)
++            if rc == -1:
++                raise FileNotFoundError(errno.ENOENT, "cannot start", args[0])
++            self.pid = 0
++            self._child_created = True
++            self.returncode = rc
++            for name in ("stdout", "stderr"):
++                path = self._aros_files.get(name)
++                if path is None:
++                    continue
++                f = io.open(path, "rb")
++                if self.text_mode:
++                    f = io.TextIOWrapper(f, encoding=self.encoding, errors=self.errors)
++                setattr(self, name, f)
++
++        def _aros_communicate(self, input):
++            out = err = None
++            for name in ("stdout", "stderr"):
++                f = getattr(self, name)
++                if f is not None and name in self._aros_files:
++                    data = f.read()
++                    f.close()
++                    try:
++                        os.remove(self._aros_files[name])
++                    except OSError:
++                        pass
++                    if name == "stdout":
++                        out = data
++                    else:
++                        err = data
++            self.wait()
++            return (out, err)
++
+         def _get_handles(self, stdin, stdout, stderr):
+             """Construct and return tuple with IO objects:
+             p2cread, p2cwrite, c2pread, c2pwrite, errread, errwrite
+             """
++            if _aros:
++                return self._aros_get_handles(stdin, stdout, stderr)
+             p2cread, p2cwrite = -1, -1
+             c2pread, c2pwrite = -1, -1
+             errread, errwrite = -1, -1
+@@ -1815,6 +1931,9 @@
+                            gid, gids, uid, umask,
+                            start_new_session, process_group):
+             """Execute program (POSIX version)"""
++            if _aros:
++                return self._aros_execute_child(args, executable, cwd, env, shell,
++                                                p2cread, c2pwrite, errwrite)
+ 
+             if isinstance(args, (str, bytes)):
+                 args = [args]
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Modules/socketmodule.c b/Modules/socketmodule.c
 --- a/Modules/socketmodule.c	2025-08-14 11:12:11.000000000 +0000
-+++ b/Modules/socketmodule.c	2026-11-29 01:57:41.759131677 +0000
++++ b/Modules/socketmodule.c	2026-11-29 14:09:13.950282420 +0000
 @@ -256,6 +256,12 @@
  #define PySocket_BUILDING_SOCKET
  #include "socketmodule.h"
@@ -16,7 +181,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cac
  #ifndef MS_WINDOWS
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Modules/timemodule.c b/Modules/timemodule.c
 --- a/Modules/timemodule.c	2025-08-14 11:12:11.000000000 +0000
-+++ b/Modules/timemodule.c	2026-11-29 01:57:41.759954386 +0000
++++ b/Modules/timemodule.c	2026-11-29 14:09:13.950789676 +0000
 @@ -70,6 +70,18 @@
  /*[clinic end generated code: output=da39a3ee5e6b4b0d input=a668a08771581f36]*/
  
@@ -38,7 +203,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cac
  
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Python/bootstrap_hash.c b/Python/bootstrap_hash.c
 --- a/Python/bootstrap_hash.c	2025-08-14 11:12:11.000000000 +0000
-+++ b/Python/bootstrap_hash.c	2026-11-29 02:17:16.717148826 +0000
++++ b/Python/bootstrap_hash.c	2026-11-29 14:09:13.950942892 +0000
 @@ -494,6 +494,13 @@
  
  #ifdef MS_WINDOWS
@@ -55,7 +220,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cac
  #if defined(PY_GETRANDOM) || defined(PY_GETENTROPY)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Python/pytime.c b/Python/pytime.c
 --- a/Python/pytime.c	2025-08-14 11:12:11.000000000 +0000
-+++ b/Python/pytime.c	2026-11-29 01:57:41.760429537 +0000
++++ b/Python/pytime.c	2026-11-29 14:09:13.951079284 +0000
 @@ -42,10 +42,25 @@
  #elif SIZEOF_TIME_T == SIZEOF_LONG
  #  define PY_TIME_T_MAX LONG_MAX
@@ -84,7 +249,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cac
  #endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/configure.ac b/configure.ac
 --- a/configure.ac	2025-08-14 11:12:11.000000000 +0000
-+++ b/configure.ac	2026-11-29 01:57:41.760623587 +0000
++++ b/configure.ac	2026-11-29 14:09:13.951429499 +0000
 @@ -339,6 +339,10 @@
  	*-*-wasi*)
  	    ac_sys_system=WASI
