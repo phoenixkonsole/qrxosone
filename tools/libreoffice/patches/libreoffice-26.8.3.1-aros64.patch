@@ -1924,6 +1924,19 @@ index 000000000..d8ddf2d79
 +      defined __FreeBSD__ || defined __BSD__ || defined __bsdi__ || \
 +      defined OpenBSD3_1 || defined OpenBSD3_9 || defined __OpenBSD__ || \
 +      defined __NetBSD__ || \
+diff --git a/idl/source/objects/types.cxx b/idl/source/objects/types.cxx
+index 56ee05400..bef68149f 100644
+--- a/idl/source/objects/types.cxx
++++ b/idl/source/objects/types.cxx
+@@ -249,7 +249,7 @@ void SvMetaType::WriteSfxItem(
+ 
+     // write the implementation part
+     rOutStm.WriteOString( "#ifdef SFX_TYPEMAP" ) << endl;
+-    rOutStm.WriteOString( "#if !defined(_WIN32) && (defined(DISABLE_DYNLOADING) && (defined(ANDROID) || defined(IOS) || defined(__EMSCRIPTEN__) || defined(LINUX)))" ) << endl;
++    rOutStm.WriteOString( "#if !defined(_WIN32) && (defined(DISABLE_DYNLOADING) && (defined(ANDROID) || defined(IOS) || defined(__EMSCRIPTEN__) || defined(LINUX) || defined(__AROS__)))" ) << endl;
+     rOutStm.WriteOString( "__attribute__((__weak__))" ) << endl;
+     rOutStm.WriteOString( "#endif" ) << endl;
+     rOutStm.WriteOString( "constinit const " ).WriteOString( aTypeName ).WriteOString( aVarName )
 diff --git a/include/LibreOfficeKit/LibreOfficeKitInit.h b/include/LibreOfficeKit/LibreOfficeKitInit.h
 index 2192322c7..c1a2b60dd 100644
 --- a/include/LibreOfficeKit/LibreOfficeKitInit.h
