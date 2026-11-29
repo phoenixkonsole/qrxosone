@@ -4,9 +4,10 @@
  *   - nanosleep(2 ms) x 100.
  * Build: m68k64-aros-clang -O2 smp-timing.c -o smp-timing -lpthread (tools/vlc/env.sh), run with
  * tests/run-guest.sh smp-timing DIR "SYS:VLC/qrxvlc" 120 2, with and without QRX_EC64_SMP_SPREAD=1.
- * Measured 2026-11-29 (x86-64 JIT engine, AROS 64 of prebuilt-toolchains fb37e6d): 5 ms waits take
- * 19.9 ms, 2 ms sleeps 20 ms (timer.device on the 50 Hz VBlank); ping-pong 2000 rounds without loss,
- * also spread over the cores. */
+ * Measured 2026-11-29 (x86-64 JIT engine): AROS 64 of prebuilt-toolchains fb37e6d, 5 ms waits take
+ * 19.9 ms, 2 ms sleeps 20 ms (timer.device on the 50 Hz VBlank); with the 1 ms timer.device
+ * (tools/armithlon/aros-qrx/README.md) 6.0 ms and 3 ms. Ping-pong 2000 rounds without loss, also
+ * spread over the cores. */
 #include <stdio.h>
 #include <pthread.h>
 #include <time.h>
