@@ -71,7 +71,12 @@ int main(int argc, char** argv)
     struct CommandLineInterface* cli = Cli();
     ULONG stack = cli ? cli->cli_DefaultStack * sizeof(IPTR) : 65536;   /* in IPTR units on AROS */
     printf("RunCommand stack %lu: %s", (unsigned long)stack, args); fflush(stdout);
+    /* the program's own name for GetProgramName() (LibreOffice finds its ini files by it) */
+    static char oldname[512];
+    GetProgramName((STRPTR)oldname, sizeof oldname);
+    SetProgramName((CONST_STRPTR)argv[1]);
     LONG rc = RunCommand(seg, stack, (STRPTR)args, strlen(args));
+    SetProgramName((CONST_STRPTR)oldname);
     printf("return %ld\n", (long)rc);
     UnLoadSeg(seg);
     return 0;

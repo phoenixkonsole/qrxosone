@@ -2182,6 +2182,41 @@ index 12a8a7add..45e4ddd7b 100644
                  // If we are called with a relative path in argv[0] in a sandboxed process
                  // osl::realpath() fails. So just use bootstrap_getExecutableFile() instead.
                  // Somewhat silly to use argv[0] and tediously figure out the absolute path from it
+diff --git a/sal/osl/unx/security.cxx b/sal/osl/unx/security.cxx
+index 006869235..885767b53 100644
+--- a/sal/osl/unx/security.cxx
++++ b/sal/osl/unx/security.cxx
+@@ -287,6 +287,16 @@ static bool osl_psz_getHomeDir(oslSecurity Security, OString* pszDirectory)
+     if (pSecImpl == nullptr)
+         return false;
+ 
++#ifdef AROS
++    // QRX OS One 64: AROS has no home directories (getpwuid answers "/home", which is not there):
++    // $HOME when set, else the system volume
++    {
++        const char* pHome = getenv("HOME");
++        *pszDirectory = (pHome && pHome[0] && access(pHome, 0) == 0) ? OString(pHome) : "/SYS"_ostr;
++        return true;
++    }
++#endif
++
+ #ifdef HAIKU
+     dev_t volume = dev_for_path("/boot");
+     char homeDir[B_PATH_NAME_LENGTH + B_FILE_NAME_LENGTH];
+@@ -423,6 +433,13 @@ static bool osl_psz_getConfigDir(oslSecurity Security, OString* pszDirectory)
+ 
+     char *pStr = getenv("XDG_CONFIG_HOME");
+ 
++#ifdef AROS
++    // QRX OS One 64: the settings that last are in ENVARC: (SYS:Prefs/Env-Archive), the user
++    // installation becomes ENVARC:libreoffice/4
++    if ((pStr == nullptr || pStr[0] == '\0' || access(pStr, 0) != 0) && access("/ENVARC", 0) == 0)
++        pStr = const_cast<char*>("/ENVARC");
++#endif
++
+     if (pStr == nullptr || pStr[0] == '\0' || access(pStr, 0) != 0)
+     {
+         // a default equal to $HOME/.config should be used.
 diff --git a/sal/osl/unx/signal.cxx b/sal/osl/unx/signal.cxx
 index 70edcdf71..44a86210b 100644
 --- a/sal/osl/unx/signal.cxx

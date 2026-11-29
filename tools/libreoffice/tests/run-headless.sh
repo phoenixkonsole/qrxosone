@@ -11,7 +11,7 @@ ARCHIVE=${1:?usage: run-headless.sh ARCHIVE.tar.xz [work dir] [seconds]}
 W="${2:-$(mktemp -d)}"; SECS=${3:-7200}; mkdir -p "$W"
 B="$QRX_OPT/native-m68k64"; A="$B/AROS"; CORE="$B/gen/rom/boot/core.elf"
 QRXBOOT="${QRXBOOT:?set QRXBOOT to the qrxboot of the engine build}"
-SYS="$W/sys"; rm -rf "$SYS"; mkdir -p "$SYS/C" "$SYS/Libs" "$SYS/S" "$SYS/T" "$SYS/Apps"
+SYS="$W/sys"; rm -rf "$SYS"; mkdir -p "$SYS/C" "$SYS/Libs" "$SYS/S" "$SYS/T" "$SYS/Apps" "$SYS/Prefs/Env-Archive"
 echo m68k64 > "$SYS/AROS.boot"
 cp "$A"/Libs/*.library "$SYS/Libs/"
 cp "$A"/C/* "$SYS/C/"
@@ -25,6 +25,7 @@ cat > "$SYS/S/Startup-Sequence" <<'EOF'
 SetClock LOAD
 Assign APPS: SYS:Apps
 Assign T: SYS:T
+Assign ENVARC: SYS:Prefs/Env-Archive
 Stack 16000000
 Echo "Startup-Sequence done"
 EOF
