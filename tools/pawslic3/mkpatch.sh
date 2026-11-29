@@ -7,7 +7,8 @@ set -Eeuo pipefail
 . "$(dirname "$0")/env.sh"
 pkg=${1:?usage: mkpatch.sh PKG}
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; mkdir -p "$T/a"
-if file=$(awk -v p="$pkg" '$1==p{print $3; f=1} END{exit !f}' "$PS_TOOLS/sources.list"); then A="$QRX_REPO/upstream/pawslic3/$file"; base=
+if file=$(awk -v p="$pkg" '$1==p{print $3; f=1} END{exit !f}' "$PS_TOOLS/sources.list"); then
+  A="$QRX_REPO/upstream/$(awk -v p="$pkg" '$1==p{print ($2=="repo") ? $4 : "pawslic3"}' "$PS_TOOLS/sources.list")/$file"; base=
 else file=$(awk -v p="$pkg" '$1==p{print $3}' "$FC_TOOLS/sources.list"); A="$QRX_REPO/upstream/freecad/$file"; base="$FC_TOOLS/patches/$pkg"; fi
 top=$(tar -tf "$A" | sed 's|^\./||' | cut -d/ -f1 | sort -u | grep -v '^$')
 if [ "$(echo "$top" | wc -l)" = 1 ]; then tar -xf "$A" -C "$T/a" --strip-components=1; else tar -xf "$A" -C "$T/a"; fi
