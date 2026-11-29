@@ -1263,7 +1263,32 @@
      Chain = DAG.getCopyToReg(Chain, DL, RetValReg, Val, Glue);
      Glue = Chain.getValue(1);
  
-@@ -1343,8 +1443,8 @@
+@@ -1314,7 +1414,23 @@
+         if (VA.getLocInfo() == CCValAssign::Indirect)
+           return false;
+         if (!VA.isRegLoc()) {
+-          if (!MatchingStackOffset(Arg, VA.getLocMemOffset(), Flags, MFI, MRI,
++          // QRX: compare with where the callee reads the value, as LowerMemArgument places it:
++          // big endian, a narrow value sits at the high end of its 8-byte slot. A small struct
++          // passed byval lies at the slot start instead; with the plain slot offset an incoming
++          // 4-byte struct was taken for an outgoing int already in place, and the tail call
++          // passed the slot's stale upper half (LibreOffice: SwNodes::InsertNode forwarding its
++          // SwNodeOffset to BigPtrArray::Insert(int) got SysBase as the index).
++          int64_t ArgOffset = VA.getLocMemOffset();
++          if (!Flags.isByVal()) {
++            MVT V = VA.getValVT();
++            if (V == MVT::i8)
++              ArgOffset += 7;
++            else if (V == MVT::i16)
++              ArgOffset += 6;
++            else if (V == MVT::i32 || V == MVT::f32)
++              ArgOffset += 4;
++          }
++          if (!MatchingStackOffset(Arg, ArgOffset, Flags, MFI, MRI,
+                                    TII, VA))
+             return false;
+         }
+@@ -1343,8 +1459,8 @@
          switch (Reg) {
          default:
            break;
@@ -1274,7 +1299,7 @@
            if (++NumInRegs == MaxInRegs)
              return false;
            break;
-@@ -1392,6 +1492,12 @@
+@@ -1392,6 +1508,12 @@
      return LowerXALUO(Op, DAG);
    case ISD::SETCC:
      return LowerSETCC(Op, DAG);
@@ -1287,7 +1312,7 @@
    case ISD::SETCCCARRY:
      return LowerSETCCCARRY(Op, DAG);
    case ISD::SELECT:
-@@ -1417,6 +1523,10 @@
+@@ -1417,6 +1539,10 @@
      return LowerVASTART(Op, DAG);
    case ISD::DYNAMIC_STACKALLOC:
      return LowerDYNAMIC_STACKALLOC(Op, DAG);
@@ -1298,7 +1323,7 @@
    case ISD::SHL_PARTS:
      return LowerShiftLeftParts(Op, DAG);
    case ISD::SRA_PARTS:
-@@ -1448,10 +1558,10 @@
+@@ -1448,10 +1574,10 @@
  SDValue M68k64TargetLowering::getTLSGetAddr(GlobalAddressSDNode *GA,
                                            SelectionDAG &DAG,
                                            unsigned TargetFlags) const {
@@ -1311,7 +1336,7 @@
  
    PointerType *PtrTy = PointerType::get(*DAG.getContext(), 0);
  
-@@ -1476,22 +1586,22 @@
+@@ -1476,22 +1602,22 @@
    SDValue TGA =
        DAG.getTargetGlobalAddress(GA->getGlobal(), GA, GA->getValueType(0),
                                   GA->getOffset(), M68k64II::MO_TLSLD);
@@ -1339,7 +1364,7 @@
  }
  
  SDValue M68k64TargetLowering::LowerTLSLocalExec(GlobalAddressSDNode *GA,
-@@ -1500,7 +1610,7 @@
+@@ -1500,7 +1626,7 @@
    SDValue TGA =
        DAG.getTargetGlobalAddress(GA->getGlobal(), GA, GA->getValueType(0),
                                   GA->getOffset(), M68k64II::MO_TLSLE);
@@ -1348,7 +1373,7 @@
  }
  
  SDValue M68k64TargetLowering::LowerGlobalTLSAddress(SDValue Op,
-@@ -1508,6 +1618,9 @@
+@@ -1508,6 +1634,9 @@
    assert(Subtarget.isTargetELF());
  
    auto *GA = cast<GlobalAddressSDNode>(Op);
@@ -1358,7 +1383,7 @@
    TLSModel::Model AccessModel = DAG.getTarget().getTLSModel(GA->getGlobal());
  
    switch (AccessModel) {
-@@ -1658,6 +1771,18 @@
+@@ -1658,6 +1787,18 @@
    // that doing a bittest on the i32 value is ok.
    if (Src.getValueType() == MVT::i8 || Src.getValueType() == MVT::i16)
      Src = DAG.getNode(ISD::ANY_EXTEND, DL, MVT::i32, Src);
@@ -1377,7 +1402,7 @@
  
    // If the operand types disagree, extend the shift amount to match.  Since
    // BTST ignores high bits (like shifts) we can use anyextend.
-@@ -2140,6 +2265,94 @@
+@@ -2140,6 +2281,94 @@
    return SDValue();
  }
  
@@ -1472,7 +1497,7 @@
  SDValue M68k64TargetLowering::LowerSETCC(SDValue Op, SelectionDAG &DAG) const {
    MVT VT = Op.getSimpleValueType();
    assert(VT == MVT::i8 && "SetCC type must be 8-bit integer");
-@@ -2148,6 +2361,11 @@
+@@ -2148,6 +2377,11 @@
    SDValue Op1 = Op.getOperand(1);
    SDLoc DL(Op);
    ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(2))->get();
@@ -1484,7 +1509,7 @@
  
    // Optimize to BTST if possible.
    // Lower (X & (1 << N)) == 0 to BTST(X, N).
-@@ -2265,6 +2483,14 @@
+@@ -2265,6 +2499,14 @@
    SDValue Op2 = Op.getOperand(2);
    SDLoc DL(Op);
    SDValue CC;
@@ -1499,7 +1524,7 @@
  
    if (Cond.getOpcode() == ISD::SETCC) {
      if (SDValue NewCond = LowerSETCC(Cond, DAG))
-@@ -2455,6 +2681,23 @@
+@@ -2455,6 +2697,23 @@
    SDLoc DL(Op);
    SDValue CC;
    bool Inverted = false;
@@ -1523,7 +1548,7 @@
  
    if (Cond.getOpcode() == ISD::SETCC) {
      // Check for setcc([su]{add,sub}o == 0).
-@@ -3019,6 +3262,8 @@
+@@ -3019,6 +3278,8 @@
          return std::make_pair(0U, &M68k64::DR16RegClass);
        case MVT::i32:
          return std::make_pair(0U, &M68k64::DR32RegClass);
@@ -1532,7 +1557,7 @@
        default:
          break;
        }
-@@ -3029,6 +3274,8 @@
+@@ -3029,6 +3290,8 @@
          return std::make_pair(0U, &M68k64::AR16RegClass);
        case MVT::i32:
          return std::make_pair(0U, &M68k64::AR32RegClass);
@@ -1541,7 +1566,7 @@
        default:
          break;
        }
-@@ -3038,13 +3285,27 @@
+@@ -3038,13 +3301,27 @@
      }
    }
  
@@ -1571,7 +1596,7 @@
  }
  
  // Return true if it is OK for this CMOV pseudo-opcode to be cascaded
-@@ -3055,6 +3316,7 @@
+@@ -3055,6 +3332,7 @@
    case M68k64::CMOV8d:
    case M68k64::CMOV16d:
    case M68k64::CMOV32r:
@@ -1579,7 +1604,7 @@
      return true;
  
    default:
-@@ -3313,6 +3575,66 @@
+@@ -3313,6 +3591,66 @@
    return SinkMBB;
  }
  
@@ -1646,7 +1671,7 @@
  MachineBasicBlock *
  M68k64TargetLowering::EmitLoweredSegAlloca(MachineInstr &MI,
                                           MachineBasicBlock *BB) const {
-@@ -3328,7 +3650,15 @@
+@@ -3328,7 +3666,15 @@
    case M68k64::CMOV8d:
    case M68k64::CMOV16d:
    case M68k64::CMOV32r:
@@ -1662,7 +1687,7 @@
    case M68k64::SALLOCA:
      return EmitLoweredSegAlloca(MI, BB);
    }
-@@ -3376,6 +3706,33 @@
+@@ -3376,6 +3722,33 @@
  // bytes in one go. Touching the stack at 4K increments is necessary to ensure
  // that the guard pages used by the OS virtual memory manager are allocated in
  // correct sequence.
@@ -1696,7 +1721,7 @@
  SDValue M68k64TargetLowering::LowerDYNAMIC_STACKALLOC(SDValue Op,
                                                      SelectionDAG &DAG) const {
    MachineFunction &MF = DAG.getMachineFunction();
-@@ -3443,8 +3800,8 @@
+@@ -3443,8 +3816,8 @@
  
    SDValue Zero = DAG.getConstant(0, DL, VT);
    SDValue One = DAG.getConstant(1, DL, VT);
@@ -1707,7 +1732,7 @@
    SDValue ShamtMinusRegisterSize =
        DAG.getNode(ISD::ADD, DL, VT, Shamt, MinusRegisterSize);
    SDValue RegisterSizeMinus1Shamt =
-@@ -3495,8 +3852,8 @@
+@@ -3495,8 +3868,8 @@
  
    SDValue Zero = DAG.getConstant(0, DL, VT);
    SDValue One = DAG.getConstant(1, DL, VT);
@@ -1718,7 +1743,7 @@
    SDValue ShamtMinusRegisterSize =
        DAG.getNode(ISD::ADD, DL, VT, Shamt, MinusRegisterSize);
    SDValue RegisterSizeMinus1Shamt =
-@@ -3534,7 +3891,7 @@
+@@ -3534,7 +3907,7 @@
  // When legalizing carry, we create carries via add X, -1
  // If that comes from an actual carry, via setcc, we use the
  // carry directly.
@@ -1727,7 +1752,7 @@
    if (CCR.getOpcode() == M68k64ISD::ADD) {
      if (isAllOnesConstant(CCR.getOperand(1))) {
        SDValue Carry = CCR.getOperand(0);
-@@ -3547,8 +3904,15 @@
+@@ -3547,8 +3920,15 @@
          Carry = Carry.getOperand(0);
        if (Carry.getOpcode() == M68k64ISD::SETCC ||
            Carry.getOpcode() == M68k64ISD::SETCC_CARRY) {
@@ -1745,7 +1770,7 @@
        }
      }
    }
-@@ -3601,7 +3965,7 @@
+@@ -3601,7 +3981,7 @@
  }
  
  static SDValue combineSUBX(SDNode *N, SelectionDAG &DAG) {
@@ -1754,7 +1779,7 @@
      MVT VT = N->getSimpleValueType(0);
      SDVTList VTs = DAG.getVTList(VT, MVT::i32);
      return DAG.getNode(M68k64ISD::SUBX, SDLoc(N), VTs, N->getOperand(0),
-@@ -3614,7 +3978,7 @@
+@@ -3614,7 +3994,7 @@
  // Optimize RES, CCR = M68k64ISD::ADDX LHS, RHS, CCR
  static SDValue combineADDX(SDNode *N, SelectionDAG &DAG,
                             TargetLowering::DAGCombinerInfo &DCI) {
