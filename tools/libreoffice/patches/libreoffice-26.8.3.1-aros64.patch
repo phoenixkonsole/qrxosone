@@ -2095,7 +2095,7 @@ index cf5473ff2..2e9d5e82f 100644
  #elif defined(__sun)
 diff --git a/solenv/gbuild/platform/AROS_M68K64_GCC.mk b/solenv/gbuild/platform/AROS_M68K64_GCC.mk
 new file mode 100644
-index 000000000..af40298d2
+index 000000000..193ef97a1
 --- /dev/null
 +++ b/solenv/gbuild/platform/AROS_M68K64_GCC.mk
 @@ -0,0 +1,42 @@
@@ -2133,7 +2133,7 @@ index 000000000..af40298d2
 +gb_OSDEFS += -I$(SRCDIR)/solenv/gbuild/platform/aros/include
 +
 +# C++: AROS's aros/cpu.h macros with plain names are removed before any other header (see there)
-+gb_CXXFLAGS += -include $(SRCDIR)/solenv/gbuild/platform/aros/include/qrx-lo-prelude.h
++gb_LinkTarget_CXXFLAGS += -include $(SRCDIR)/solenv/gbuild/platform/aros/include/qrx-lo-prelude.h
 +
 +# The external libraries' configure scripts: most ship a config.sub that does not know the CPU
 +# m68k64 yet. Their sizes come from compile tests anyway, so they get the host name the GIMP
