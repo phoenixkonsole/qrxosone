@@ -415,6 +415,8 @@ static void icon(const App *a, int x, int y, int s)
     if (!strcmp(a->id, "pawcast")) {
         /* PawCast's paw with its broadcast waves (tools/obs/branding): the logo is its own tile */
         picture(icon_pawcast, x, y, s);
+        return;
+    }
     if (!strcmp(a->id, "pawhub")) {
         /* PawHub's cat on its glowing emblem (tools/pawhub/branding), on a white tile as drawn */
         rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(240, 238, 248), 255);
