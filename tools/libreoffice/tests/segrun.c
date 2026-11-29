@@ -23,7 +23,7 @@ int main(int argc, char** argv)
     for (int i = 2; i < argc; i++) { strcat(args, argv[i]); strcat(args, " "); }
     strcat(args, "\n");
     struct CommandLineInterface* cli = Cli();
-    ULONG stack = cli ? cli->cli_DefaultStack * 4 : 65536;
+    ULONG stack = cli ? cli->cli_DefaultStack * sizeof(IPTR) : 65536;   /* in IPTR units on AROS */
     printf("RunCommand stack %lu: %s", (unsigned long)stack, args); fflush(stdout);
     LONG rc = RunCommand(seg, stack, (STRPTR)args, strlen(args));
     printf("return %ld\n", (long)rc);

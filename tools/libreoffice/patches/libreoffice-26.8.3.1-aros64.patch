@@ -2505,6 +2505,41 @@ index 000000000..5ca995293
 +#undef NO_LINEAR_VARARGS
 +#undef UseExecstubs
 +#endif
+diff --git a/solenv/gbuild/platform/aros/include/unistd.h b/solenv/gbuild/platform/aros/include/unistd.h
+new file mode 100644
+index 000000000..15dd690dd
+--- /dev/null
++++ b/solenv/gbuild/platform/aros/include/unistd.h
+@@ -0,0 +1,29 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: AROS's C library answers 0 for sysconf(_SC_PAGESIZE) (it has no paged memory).
++   LibreOffice divides and rounds by the page size (sal's file buffer: osl_readLine divided by zero,
++   rtl's arenas, the bridges' vtable blocks, vcl's cache); 4096 is the page size of the 68100EC64's
++   MMU. Other sysconf names are passed on unchanged. */
++
++#include_next <unistd.h>
++
++#ifndef QRX_LO_UNISTD_H
++#define QRX_LO_UNISTD_H
++
++static inline long qrx_lo_sysconf(int name)
++{
++    long const n = (sysconf)(name);
++    return (name == _SC_PAGESIZE && n <= 0) ? 4096 : n;
++}
++#define sysconf(name) qrx_lo_sysconf(name)
++
++#endif
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
 diff --git a/tools/source/stream/strmunx.cxx b/tools/source/stream/strmunx.cxx
 index 8fc233e55..c7caa0450 100644
 --- a/tools/source/stream/strmunx.cxx
