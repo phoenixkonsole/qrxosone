@@ -65,3 +65,6 @@ cores) and a C++ program with `std::thread` run in the EC64 guest (x86-64 JIT en
 its std is soft float, which links with hard-float code: the ABI is the same).
 Link with `<dir>/linux-x86_64/tools` in `PATH` (collect-aros); collect-aros still looks for the linker at
 `/opt/qrx-os-one/aros64/tc/bin/ld.lld`: link `/opt/qrx-os-one/aros64/tc/bin` to `<dir>/ec64-llvm-22.1.2/bin`.
+Update (2026-11-29, later): `aros64-5b5fd4c-qrx-m68k64` again, from `claude/qrx-22.5.11` d19fda1: timer.device to the
+millisecond (core 0 ticks every 1 ms, time from the board's microsecond clock; before, every wait took at least
+20 ms) and `aros/posixc/unistd.h` honouring the feature macros under a strict `-std`. `boot/run-tests.sh` passes.
