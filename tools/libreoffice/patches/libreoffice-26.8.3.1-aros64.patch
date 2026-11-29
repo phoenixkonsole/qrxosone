@@ -2024,6 +2024,22 @@ index b2b71b262..826871935 100644
  #ifdef __EMSCRIPTEN__
  #define SAL_UNX
  #define SAL_DLLEXTENSION ".bc"
+diff --git a/sal/Library_sal.mk b/sal/Library_sal.mk
+index eef90ebf4..7037863e1 100644
+--- a/sal/Library_sal.mk
++++ b/sal/Library_sal.mk
+@@ -206,6 +206,11 @@ $(eval $(call gb_Library_add_cobjects,sal,\
+ 	sal/osl/unx/backtrace \
+ ))
+ endif
++ifeq ($(OS),AROS)
++$(eval $(call gb_Library_add_cobjects,sal,\
++	sal/osl/unx/arosexe \
++))
++endif
+ ifneq ($(filter SPARC64 SPARC,$(CPUNAME)),)
+ $(eval $(call gb_Library_add_asmobjects,sal,\
+ 	sal/osl/unx/asm/interlck_sparc \
 diff --git a/sal/Module_sal.mk b/sal/Module_sal.mk
 index 242dc3297..71ca692c2 100644
 --- a/sal/Module_sal.mk
@@ -2037,6 +2053,106 @@ index 242dc3297..71ca692c2 100644
  $(eval $(call gb_Module_add_targets,sal,\
  	Executable_osl_process_child \
  ))
+diff --git a/sal/osl/unx/arosexe.c b/sal/osl/unx/arosexe.c
+new file mode 100644
+index 000000000..7e2f4e0db
+--- /dev/null
++++ b/sal/osl/unx/arosexe.c
+@@ -0,0 +1,48 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64 (AROS): the program's own file as a Unix path. argv[0] is an AROS path
++   ("APPS:libreoffice/program/soffice.bin") or only a name, and there is no /proc/self/exe. dos.library
++   knows the program's directory (GetProgramDir, with assigns resolved by NameFromLock) and name;
++   "VOLUME:dir/file" becomes "/VOLUME/dir/file", the form of programs linked with nixmain.o.
++   In C: AROS's headers do not mix with sal's C++ headers. */
++
++#define QRX_AROS_NATIVE 1
++#include <exec/types.h>
++#include <dos/dos.h>
++#include <proto/dos.h>
++#include <string.h>
++
++int qrx_aros_executable_path(char* buf, unsigned long size)
++{
++    char dir[1024], name[256];
++    BPTR lock = GetProgramDir();
++    const char* colon;
++    size_t len;
++    if (!lock || !NameFromLock(lock, (STRPTR)dir, sizeof dir))
++        return 0;
++    if (!GetProgramName((STRPTR)name, sizeof name))
++        return 0;
++    if (!AddPart((STRPTR)dir, FilePart((CONST_STRPTR)name), sizeof dir))
++        return 0;
++    colon = strchr(dir, ':');
++    if (!colon)
++        return 0;
++    /* "VOL:rest" -> "/VOL/rest" */
++    len = (size_t)(colon - dir);
++    if (len + strlen(colon + 1) + 3 > size)
++        return 0;
++    buf[0] = '/';
++    memcpy(buf + 1, dir, len);
++    buf[len + 1] = '/';
++    strcpy(buf + len + 2, colon + 1);
++    return 1;
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/sal/osl/unx/process_impl.cxx b/sal/osl/unx/process_impl.cxx
+index 12a8a7add..45e4ddd7b 100644
+--- a/sal/osl/unx/process_impl.cxx
++++ b/sal/osl/unx/process_impl.cxx
+@@ -93,9 +93,27 @@ oslProcessError bootstrap_getExecutableFile(rtl_uString ** ppFileURL)
+ 
+ namespace {
+ 
++#ifdef __AROS__
++extern "C" int qrx_aros_executable_path(char* buf, unsigned long size); // arosexe.c
++#endif
++
+ oslProcessError bootstrap_getExecutableFile(rtl_uString ** ppFileURL)
+ {
+-#ifdef __EMSCRIPTEN__
++#if defined __AROS__
++    // QRX OS One 64: no /proc/self/exe, argv[0] is an AROS path; dos.library knows the program
++    char buf[PATH_MAX];
++    if (qrx_aros_executable_path(buf, sizeof buf))
++    {
++        OUString fileURL;
++        if (osl::File::getFileURLFromSystemPath(OUString::fromUtf8(buf), fileURL) == osl::File::E_None)
++        {
++            rtl_uString_acquire(fileURL.pData);
++            *ppFileURL = fileURL.pData;
++            return osl_Process_E_None;
++        }
++    }
++    return osl_Process_E_NotFound;
++#elif defined __EMSCRIPTEN__
+     // Just return some dummy file: URL for now to see what happens
+     OUString fileURL = "vnd.sun.star.pathname:/instdir/program/soffice";
+     rtl_uString_acquire(fileURL.pData);
+@@ -234,7 +252,11 @@ void SAL_CALL osl_setCommandArgs (int argc, char ** argv)
+             }
+             if (ppArgs[0] != nullptr)
+             {
+-#if HAVE_FEATURE_MACOSX_SANDBOX
++#if defined __AROS__
++                // QRX OS One 64: argv[0] is an AROS path ("APPS:libreoffice/program/soffice.bin"),
++                // realpath() of it fails; the file URL of the program comes from dos.library
++                bootstrap_getExecutableFile(&ppArgs[0]);
++#elif HAVE_FEATURE_MACOSX_SANDBOX
+                 // If we are called with a relative path in argv[0] in a sandboxed process
+                 // osl::realpath() fails. So just use bootstrap_getExecutableFile() instead.
+                 // Somewhat silly to use argv[0] and tediously figure out the absolute path from it
 diff --git a/sal/osl/unx/signal.cxx b/sal/osl/unx/signal.cxx
 index 70edcdf71..07099ca9f 100644
 --- a/sal/osl/unx/signal.cxx

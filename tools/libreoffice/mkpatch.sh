@@ -11,7 +11,7 @@ NEW=(bridges/source/cpp_uno/gcc3_aros_m68k64 vcl/aros vcl/vcl.common.component.a
      solenv/gbuild/platform/AROS_M68K64_GCC.mk solenv/gbuild/platform/aros
      external/boost/boost-aros.patch.0 external/epoxy/epoxy-aros.patch
      external/icu/icu4c-aros.patch.1 external/liborcus/orcus-aros.patch.1
-     external/redland/raptor/raptor-aros.patch.1)
+     external/redland/raptor/raptor-aros.patch.1 sal/osl/unx/arosexe.c)
 git add -N "${NEW[@]}"
 # tracked changes, minus what configure and autogen write
 git diff --no-color --no-ext-diff -- . ':(exclude)configure' ':(exclude)config_host*' \
