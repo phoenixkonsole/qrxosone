@@ -2,14 +2,17 @@
 # wxWidgets window is a Qt widget, Qt paints it into an Intuition window, wxGLCanvas is a
 # QOpenGLWidget on the board's GL door. Static. The image formats from the staging root (libpng,
 # libjpeg-turbo, zlib, expat); wxWebView without a backend (wxQt has none: wxWebView::New() returns
-# nothing, PrusaSlicer then says so), no media, sound, secret store or GStreamer.
+# nothing, PrusaSlicer then says so), no media, sound, secret store or GStreamer. NanoSVG is the
+# staging root's (with Debian's nsvgRasterizeXY), not wxWidgets' own copy: PrusaSlicer has the same
+# library compiled in (SL1_SVG.cpp), and two copies collide in a static link.
 cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG -DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG \
   -DQT_HOST_PATH="$FC_HOST/qt6" -DQt6_DIR="$PS_STAGE/lib/cmake/Qt6" -DCMAKE_PREFIX_PATH="$PS_STAGE" \
   -DwxBUILD_TOOLKIT=qt -DwxBUILD_SHARED=OFF -DwxBUILD_MONOLITHIC=OFF -DwxBUILD_SAMPLES=OFF -DwxBUILD_TESTS=OFF \
   -DwxBUILD_DEMOS=OFF -DwxBUILD_BENCHMARKS=OFF -DwxBUILD_INSTALL=ON -DwxBUILD_PRECOMP=OFF -DwxBUILD_STRIPPED_RELEASE=OFF \
   -DwxUSE_OPENGL=ON -DwxUSE_GLCANVAS_EGL=OFF -DwxUSE_WEBVIEW=ON -DwxUSE_WEBVIEW_CHROMIUM=OFF -DwxUSE_MEDIACTRL=OFF -DwxUSE_SOUND=OFF \
   -DwxUSE_LIBSDL=OFF -DwxUSE_SECRETSTORE=OFF -DwxUSE_LIBMSPACK=OFF -DwxUSE_LIBNOTIFY=OFF -DwxUSE_LIBGNOMEVFS=OFF \
-  -DwxUSE_LIBLZMA=OFF -DwxUSE_LIBTIFF=OFF -DwxUSE_LIBWEBP=OFF -DwxUSE_NANOSVG=builtin -DwxUSE_STC=OFF \
+  -DwxUSE_LIBLZMA=OFF -DwxUSE_LIBTIFF=OFF -DwxUSE_LIBWEBP=OFF -DwxUSE_NANOSVG=sys -DwxUSE_STC=OFF \
+  -DNanoSVG_DIR="$PS_STAGE/lib/cmake/NanoSVG" \
   -DwxUSE_LIBPNG=sys -DwxUSE_LIBJPEG=sys -DwxUSE_ZLIB=sys -DwxUSE_EXPAT=sys -DwxUSE_REGEX=builtin \
   -DwxUSE_SOCKETS=OFF -DwxUSE_IPC=OFF -DwxUSE_PROTOCOL=OFF -DwxUSE_URL=OFF -DwxUSE_FS_INET=OFF -DwxUSE_WEBREQUEST=OFF \
   -DwxUSE_UIACTIONSIMULATOR=OFF -DwxUSE_DETECT_SM=OFF -DwxUSE_JOYSTICK=OFF -DwxUSE_FSWATCHER=OFF \
