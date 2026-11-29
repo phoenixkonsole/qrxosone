@@ -24,13 +24,30 @@ for p in "$ARES_TOOLS"/patches/clamav-*.patch; do [ -f "$p" ] && patch -s -p1 -d
 for p in "$ARES_TOOLS"/patches/openssl-*.patch; do [ -f "$p" ] && patch -s -p1 -d "openssl-$OPENSSL_VERSION" < "$p"; done
 
 cd "$ARES_WORK/crates"
-rm -rf libc-* rustix-* getrandom-* errno-*
+rm -rf ./*/
 for c in "$U"/crates/*.crate; do tar xzf "$c"; done
 cp -a "$CLAMAV_SRC/.cargo/vendor/rustix" rustix-1.1.2
 patch -s -p2 -d libc-0.2.189 < "$QRX_REPO/tools/armithlon/rust/libc-0.2.189-aros.patch"
 TR=$QRX_REPO/tools/armithlon/thunderraven/thunderraven-153.8.0-aros.patch
+# libc's AROS module: the fuller one of the Gecko/ThunderRaven port (flock, AT_*, O_DIRECTORY, ...,
+# which rustix needs) in place of the first one of the Rust port
+rm libc-0.2.189/src/unix/aros/mod.rs
+python3 -I "$ARES_TOOLS/crates/extract-hunks.py" "$TR" comm/third_party/rust libc src/unix/aros/mod.rs | patch -s -p1 -d libc-0.2.189
+# (written for Gecko's older libc: in 0.2.189 the functions of safe_f! are "pub const safe fn",
+# those of f! "pub unsafe fn")
+sed -i -E -e 's/^(    pub const) fn (CMSG_|W[A-Z]+\()/\1 safe fn \2/' \
+    -e 's/^(    pub) fn (.*\{)$/\1 unsafe fn \2/' libc-0.2.189/src/unix/aros/mod.rs
 for c in rustix-1.1.2 getrandom-0.3.4 errno-0.3.14; do
   python3 -I "$ARES_TOOLS/crates/extract-hunks.py" "$TR" comm/third_party/rust "${c%-*}" | patch -s -p1 -d "$c"
+done
+
+# vendored crates with our own small AROS patches (crates/<name>-<version>-aros.patch)
+PATCHED=""
+for p in "$ARES_TOOLS"/crates/*-aros.patch; do
+  nv=$(basename "$p" -aros.patch); n=${nv%-*}
+  rm -rf "$nv"; cp -a "$CLAMAV_SRC/.cargo/vendor/$n" "$nv"; patch -s -p1 -d "$nv" < "$p"
+  PATCHED="$PATCHED$n = { path = \"$ARES_WORK/crates/$nv\" }
+"
 done
 
 # The target spec of the Rust port with the paths of this machine (linker, SDK, libraries)
@@ -49,7 +66,7 @@ libc = { path = "$ARES_WORK/crates/libc-0.2.189" }
 rustix = { path = "$ARES_WORK/crates/rustix-1.1.2" }
 getrandom = { path = "$ARES_WORK/crates/getrandom-0.3.4" }
 errno = { path = "$ARES_WORK/crates/errno-0.3.14" }
-
+$PATCHED
 [unstable]
 json-target-spec = true
 
@@ -58,4 +75,8 @@ opt-level = 3
 codegen-units = 1
 debug = false
 EOF
+# Cargo.lock to the patched crates (libc and getrandom are newer than the vendored ones)
+(cd "$CLAMAV_SRC" && CARGO_HOME="$ARES_WORK/cargo-home" RUSTC_BOOTSTRAP=1 \
+   cargo update --offline -p libc@0.2.177 -p getrandom@0.3.3 >/dev/null 2>&1)
+grep -q '^version = "0.2.189"' "$CLAMAV_SRC/Cargo.lock" || { echo "Cargo.lock: libc 0.2.189 not taken"; exit 1; }
 echo "sources ready in $ARES_WORK/src, crates in $ARES_WORK/crates"

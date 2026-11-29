@@ -35,7 +35,7 @@ if [ "$step" = all ] || [ "$step" = configure ]; then
     -DIconv_LIBRARY="$ARES_STAGE/lib/libiconv.a" -DIconv_INCLUDE_DIR="$QRX_REPO/tools/gimp/qrx/include" \
     -DIconv_IS_BUILT_IN=OFF \
     -DENABLE_EXTERNAL_MSPACK=ON -DMSPack_LIBRARY="$ARES_STAGE/lib/libmspack.a" -DMSPack_INCLUDE_DIR="$ARES_STAGE/include" \
-    -Dtest_run_result=1 -Dtest_run_result__TRYRUN_OUTPUT= \
+    -Dtest_run_result=1 -Dtest_run_result__TRYRUN_OUTPUT= -DHAVE_STAT64=0 -DSTAT64_OK=0 \
     > "$ARES_WORK/clamav-configure.log" 2>&1 || { tail -40 "$ARES_WORK/clamav-configure.log"; exit 1; }
   echo "configured: $B"
 fi

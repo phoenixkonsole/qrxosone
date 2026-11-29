@@ -8,6 +8,9 @@ set -eu
 ares_link_lld
 "$QRX_REPO/tools/gimp/build.sh" zlib bzip2 pcre2 libxml2 json-c qrx-iconv
 [ -f "$ARES_STAGE/lib/libcrypto.a" ] || "$ARES_TOOLS/build-openssl.sh"
+if ! ls "$QRX_RUST/lib/rustlib/x86_64-unknown-linux-gnu/lib"/libproc_macro-*.rlib >/dev/null 2>&1; then
+  QRX_STD_HOST=1 bash "$QRX_REPO/tools/armithlon/rust/build-target-std.sh" "$QRX_RUST"   # host proc_macro
+fi
 if ! ls "$QRX_RUST/lib/rustlib/m68k64-unknown-aros/lib"/libstd-*.rlib >/dev/null 2>&1; then
   bash "$QRX_REPO/tools/armithlon/rust/build-target-std.sh" "$QRX_RUST" "$ARES_RUST_TARGET_DIR"
 fi

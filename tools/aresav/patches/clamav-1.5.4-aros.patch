@@ -1,0 +1,26 @@
+diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav/mbox.c clamav-1.5.4/libclamav/mbox.c
+--- a/libclamav/mbox.c
++++ b/libclamav/mbox.c
+@@ -139,7 +139,9 @@
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+ #if !defined(C_BEOS) && !defined(C_INTERIX)
++#ifndef __AROS__ /* QRX OS One 64: AROS's net/if.h brings exec/types.h, whose TEXT clashes with mbox.h */
+ #include <net/if.h>
++#endif
+ #include <arpa/inet.h>
+ #endif
+ #endif
+diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' clamav-1.5.4.orig/libclamav_rust/Cargo.toml clamav-1.5.4/libclamav_rust/Cargo.toml
+--- a/libclamav_rust/Cargo.toml
++++ b/libclamav_rust/Cargo.toml
+@@ -19,7 +19,8 @@
+ base64 = "0.21"
+ sha1 = "0.10"
+ unicode-segmentation = "1.10"
+-bindgen = "0.65"
++# QRX OS One 64: bindgen is only needed by build.rs (build-dependencies); as a normal dependency it
++# pulled clang-sys, libloading and rustix 0.38 into the target build
+ onenote_parser = { git = "https://github.com/Cisco-Talos/onenote.rs.git", branch = "CLAM-2329-new-from-slice" }
+ hex-literal = "0.4"
+ bzip2-rs = "0.1"

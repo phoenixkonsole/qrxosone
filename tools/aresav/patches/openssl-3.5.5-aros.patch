@@ -1,4 +1,4 @@
-diff -ruN openssl-3.5.5.orig/crypto/o_str.c openssl-3.5.5/crypto/o_str.c
+diff -ruN '--exclude=build' '--exclude=target' '--exclude=*.orig' '--exclude=*.rej' '--exclude=Cargo.lock' '--exclude=configdata.pm' '--exclude=Makefile' '--exclude=*.o' '--exclude=*.a' '--exclude=*.d' openssl-3.5.5.orig/crypto/o_str.c openssl-3.5.5/crypto/o_str.c
 --- a/crypto/o_str.c
 +++ b/crypto/o_str.c
 @@ -363,7 +363,8 @@
