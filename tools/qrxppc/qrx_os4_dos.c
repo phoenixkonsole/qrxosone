@@ -402,6 +402,39 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         *r = 0;
         return 1;
     }
+    if (!strcmp(name, "SetCurrentDir")) {
+        /* the classic CurrentDir (-126): the old directory lock */
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", -126, d, NULL);
+        return 1;
+    }
+    if (!strcmp(name, "GetPID")) {
+        /* (process, which): GPID_PROCESS 1, GPID_PARENT 2 - one process per program here */
+        *r = qrx_os4_arg(m, 2) == 2 ? 0 : 1;
+        return 1;
+    }
+    if (!strcmp(name, "IsFileSystem")) {
+        *r = (uint32_t)-1;              /* every volume and assign is a file system here */
+        return 1;
+    }
+    if (!strcmp(name, "ScanVars")) {
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "ParentOfFH")) {
+        /* QRXMorphOS' file handles keep no path: the program's drawer, where its files are */
+        static const char progdir[] = "PROGDIR:";
+        uint32_t s0 = qrx_mos_alloc(m, sizeof(progdir), MEMF_CLEAR);
+        uint32_t d[8] = { 0xFFFFFFFFu, s0, (uint32_t)-2, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = 0;
+        if (s0) {
+            qrx_mos_put(m, s0, progdir, sizeof(progdir));
+            *r = qrx_os4_mos_call(m, "dos.library", LVO_LOCK, d, NULL);
+            qrx_mos_dealloc(m, s0);
+        }
+        return 1;
+    }
     if (!strcmp(name, "Delete")) {
         /* AmigaOS 4's name for DeleteFile (-72) */
         uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
