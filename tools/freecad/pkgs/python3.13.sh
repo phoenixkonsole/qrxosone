@@ -15,4 +15,4 @@ make -j"$(nproc)" libpython3.13.a python
 make -j"$(nproc)" install DESTDIR="$FC_DESTDIR" PYTHON_FOR_BUILD="$HOSTPY" ENSUREPIP=no COMPILEALL_OPTS=-j0 || \
   make libinstall inclinstall LIBPL= DESTDIR="$FC_DESTDIR"
 # the bytecode for the target, by the build machine's 3.13 (same magic number)
-"$HOSTPY" -m compileall -q -j0 -o 2 "$FC_STAGE/lib/python3.13" || true
+"$HOSTPY" -m compileall -q -j0 "$FC_STAGE/lib/python3.13" || true

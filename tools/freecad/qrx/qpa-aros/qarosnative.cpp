@@ -38,6 +38,8 @@
 #include <stdlib.h>
 #include "qarosnative.h"
 
+extern "C" int qrx_usable_cores(void);
+
 struct Library *KeymapBase;
 struct Library *CyberGfxBase;
 struct Library *LayersBase;
@@ -83,13 +85,7 @@ uint32_t qa_time_ms(void)
 
 int qa_cpu_count(void)
 {
-    if (!board_present())
-        return 1;
-    int n = (int)*(volatile uint32_t *)(QA_BOARD + 0x31C);
-    // tasks spread over the cores only when the kernel says so ($3C0 reads 1)
-    if (n > 1 && *(volatile uint32_t *)(QA_BOARD + 0x3C0) != 1)
-        return 1;
-    return n > 0 ? n : 1;
+    return qrx_usable_cores();   // tools/gimp/qrx/posix/qrxmisc.c
 }
 
 int qa_init(void)
