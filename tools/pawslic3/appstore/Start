@@ -1,0 +1,27 @@
+.key FILES/M
+; @APP_NAME@ (c) 2026 by Pascal Papara, based on PrusaSlicer 2.9.7, for QRX OS One 64, from the QRX App Store (APPS:@APP_ID@)
+FailAt 21
+; slicing recurses deeply (Clipper, CGAL, OpenVDB)
+Stack 16000000
+; settings, printer profiles and the downloaded vendor bundles outside the app's folder, so an update keeps them
+If NOT EXISTS SYS:Home
+  MakeDir >NIL: SYS:Home
+EndIf
+Assign >NIL: T: EXISTS
+If WARN
+  If NOT EXISTS SYS:T
+    MakeDir >NIL: SYS:T
+  EndIf
+  Assign >NIL: T: SYS:T
+EndIf
+Set TMPDIR /T
+Set HOME /SYS/Home
+Set XDG_CONFIG_HOME /SYS/Home/.config
+Set XDG_DATA_HOME /SYS/Home/.local/share
+Set XDG_CACHE_HOME /SYS/Home/.cache
+; Qt: the AROS platform plugin, the fonts that come with the app
+Set QT_QPA_PLATFORM aros
+Set QT_QPA_FONTDIR /APPS/@APP_ID@/lib/fonts
+; TLS for preset updates and the printer hosts (OctoPrint, PrusaLink): Mozilla's root certificates
+Set CURL_CA_BUNDLE /APPS/@APP_ID@/share/ca-certificates/cacert.pem
+APPS:@APP_ID@/bin/@APP_NAME@ {FILES}

@@ -1,0 +1,59 @@
+diff -ruN a/app/src/ui/app.tsx b/app/src/ui/app.tsx
+--- a/app/src/ui/app.tsx	2026-11-29 14:08:32.017624258 +0000
++++ b/app/src/ui/app.tsx	2026-11-29 14:08:32.594286908 +0000
+@@ -1393,8 +1393,8 @@
+    * on Windows.
+    */
+   private renderAppMenuBar() {
+-    // We only render the app menu bar on Windows
+-    if (!__WIN32__) {
++    // We only render the app menu bar on Windows (and in PawHub, which has no native menu)
++    if (!__WIN32__ && !__PAWHUB__) {
+       return null
+     }
+ 
+@@ -1447,7 +1447,7 @@
+ 
+     // As Linux still uses the classic Electron menu, we are opting out of the
+     // custom menu that is shown as part of the title bar below
+-    if (__LINUX__) {
++    if (__LINUX__ && !__PAWHUB__) {
+       return null
+     }
+ 
+diff -ruN a/app/styles/mixins/_platform.scss b/app/styles/mixins/_platform.scss
+--- a/app/styles/mixins/_platform.scss	2026-11-26 15:28:50.000000000 +0000
++++ b/app/styles/mixins/_platform.scss	2026-11-29 14:08:32.612564017 +0000
+@@ -63,3 +63,11 @@
+     @content;
+   }
+ }
++
++// PawHub draws the Windows title bar with its menu (no native menu in a browser)
++@mixin win32-or-pawhub {
++  body.platform-win32 &,
++  body.pawhub & {
++    @content;
++  }
++}
+diff -ruN a/app/styles/ui/window/_title-bar.scss b/app/styles/ui/window/_title-bar.scss
+--- a/app/styles/ui/window/_title-bar.scss	2026-11-26 15:28:50.000000000 +0000
++++ b/app/styles/ui/window/_title-bar.scss	2026-11-29 14:08:32.612690835 +0000
+@@ -15,7 +15,7 @@
+     border-bottom: 1px solid #000;
+   }
+ 
+-  @include win32 {
++  @include win32-or-pawhub {
+     height: var(--win32-title-bar-height);
+     background: var(--win32-title-bar-background-color);
+     border-bottom: 1px solid #000;
+@@ -127,7 +127,7 @@
+     border-bottom: none;
+   }
+ 
+-  @include win32 {
++  @include win32-or-pawhub {
+     background: transparent;
+     border-bottom: none;
+   }

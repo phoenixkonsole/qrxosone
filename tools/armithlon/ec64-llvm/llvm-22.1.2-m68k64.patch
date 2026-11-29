@@ -1972,7 +1972,22 @@
    );
  }
  
-@@ -729,6 +745,21 @@
+@@ -631,10 +647,14 @@
+   def "U"#NAME#"d32i16" : MxDiMuOp_DI<MN#"u", CMD, /*SIGNED*/false, MxDRD32, Mxi16imm>;
+ }
+ 
++// A divide by zero traps (vector 5). Without side effects MachineLICM would hoist a divide out of
++// a loop or a branch that guards its divisor, and the trap would fire where the source never divides.
++let hasSideEffects = 1 in {
+ defm DIV : MxDiMuOp<"div", 0x8>;
+ 
+ def SDIVd32d32 : MxDiMuOp_DD_Long<"divs.l", sdiv, 0x131, /*SIGNED*/true>;
+ def UDIVd32d32 : MxDiMuOp_DD_Long<"divu.l", udiv, 0x131, /*SIGNED*/false>;
++}
+ 
+ // This is used to cast immediates to 16-bits for operations which don't
+ // support smaller immediate sizes.
+@@ -729,6 +749,23 @@
  
  defm MUL : MxDiMuOp<"mul", 0xC>;
  
@@ -1987,14 +2002,16 @@
 +             (operand "$dst", 3))
 +  );
 +}
++let hasSideEffects = 1 in {
 +def SDIVd64d64 : MxDiMuOp_DD_Quad<"divs.q", sdiv, 0x131, /*SIGNED*/true>;
 +def UDIVd64d64 : MxDiMuOp_DD_Quad<"divu.q", udiv, 0x131, /*SIGNED*/false>;
++}
 +def SMULd64d64 : MxDiMuOp_DD_Quad<"muls.q", MxSMul, 0x130, /*SIGNED*/true>;
 +def UMULd64d64 : MxDiMuOp_DD_Quad<"mulu.q", MxUMul, 0x130, /*SIGNED*/false>;
  def SMULd32d32 : MxDiMuOp_DD_Long<"muls.l", MxSMul, 0x130, /*SIGNED*/true>;
  def UMULd32d32 : MxDiMuOp_DD_Long<"mulu.l", MxUMul, 0x130, /*SIGNED*/false>;
  
-@@ -749,6 +780,7 @@
+@@ -749,6 +786,7 @@
               MxSubRegIndex16Lo)>;
  
  def : Pat<(mul i32:$dst, i32:$opd), (SMULd32d32 $dst, $opd)>;
@@ -2002,7 +2019,7 @@
  
  
  // RI
-@@ -825,7 +857,7 @@
+@@ -825,7 +863,7 @@
  } // let Constraints
  } // let Defs = [CCR]
  
@@ -2011,7 +2028,7 @@
    def NEG#S#d  : MxNeg_D<!cast<MxType>("MxType"#S#"d")>;
    def NEGX#S#d : MxNegX_D<!cast<MxType>("MxType"#S#"d")>;
    def NOT#S#d  : MxNot_D<!cast<MxType>("MxType"#S#"d")>;
-@@ -834,12 +866,14 @@
+@@ -834,12 +872,14 @@
  def : Pat<(MxSub 0, i8 :$src), (NEG8d  MxDRD8 :$src)>;
  def : Pat<(MxSub 0, i16:$src), (NEG16d MxDRD16:$src)>;
  def : Pat<(MxSub 0, i32:$src), (NEG32d MxDRD32:$src)>;
@@ -2026,7 +2043,7 @@
  
  //===----------------------------------------------------------------------===//
  // no-CCR Patterns
-@@ -861,6 +895,8 @@
+@@ -861,6 +901,8 @@
              (ADD16dr MxXRD16:$src, MxDRD16:$opd)>;
    def : Pat<(!cast<SDNode>(N) i32:$src, i32:$opd),
              (ADD32dr MxXRD32:$src, MxDRD32:$opd)>;
@@ -2035,7 +2052,7 @@
  
    // add (An), reg
    def : Pat<(!cast<SDNode>(N) MxType8.VT:$src, (Mxloadi8 MxType8.JPat:$opd)),
-@@ -869,6 +905,8 @@
+@@ -869,6 +911,8 @@
              (ADD16dj MxDRD16:$src, MxType16.JOp:$opd)>;
    def : Pat<(!cast<SDNode>(N) MxType32.VT:$src, (Mxloadi32 MxType32.JPat:$opd)),
              (ADD32dj MxDRD32:$src, MxType32.JOp:$opd)>;
@@ -2044,7 +2061,7 @@
  
    // add (i,An), reg
    def : Pat<(!cast<SDNode>(N) MxType8.VT:$src, (Mxloadi8 MxType8.PPat:$opd)),
-@@ -877,6 +915,8 @@
+@@ -877,6 +921,8 @@
              (ADD16dp MxDRD16:$src, MxType16.POp:$opd)>;
    def : Pat<(!cast<SDNode>(N) MxType32.VT:$src, (Mxloadi32 MxType32.PPat:$opd)),
              (ADD32dp MxDRD32:$src, MxType32.POp:$opd)>;
@@ -2053,7 +2070,7 @@
  
    // add (i,An,Xn), reg
    def : Pat<(!cast<SDNode>(N) MxType8.VT:$src, (Mxloadi8 MxType8.FPat:$opd)),
-@@ -885,6 +925,8 @@
+@@ -885,6 +931,8 @@
              (ADD16df MxDRD16:$src, MxType16.FOp:$opd)>;
    def : Pat<(!cast<SDNode>(N) MxType32.VT:$src, (Mxloadi32 MxType32.FPat:$opd)),
              (ADD32df MxDRD32:$src, MxType32.FOp:$opd)>;
@@ -2062,7 +2079,7 @@
  
    // add reg, imm
    def : Pat<(!cast<SDNode>(N) i8: $src, Mxi8immSExt8:$opd),
-@@ -898,6 +940,8 @@
+@@ -898,6 +946,8 @@
    let AddedComplexity = 15 in {
    def : Pat<(!cast<SDNode>(N) i32:$src, Mxi32immSExt32:$opd),
              (ADD32di MxDRD32:$src, imm:$opd)>;
@@ -2071,7 +2088,7 @@
    } // AddedComplexity = 15
  
    // add imm, (An)
-@@ -910,12 +954,16 @@
+@@ -910,12 +960,16 @@
    def : Pat<(store (!cast<SDNode>(N) (load MxType32.JPat:$dst), MxType32.IPat:$opd),
                     MxType32.JPat:$dst),
              (ADD32ji MxType32.JOp:$dst, imm:$opd)>;
@@ -2088,7 +2105,7 @@
  
  
  
-@@ -928,6 +976,8 @@
+@@ -928,6 +982,8 @@
              (SUB16dd MxDRD16:$src, MxDRD16:$opd)>;
    def : Pat<(!cast<SDNode>(N) i32:$src, i32:$opd),
              (SUB32dd MxDRD32:$src, MxDRD32:$opd)>;
@@ -2097,7 +2114,7 @@
  
  
    // sub (An), reg
-@@ -937,6 +987,8 @@
+@@ -937,6 +993,8 @@
              (SUB16dj MxDRD16:$src, MxType16.JOp:$opd)>;
    def : Pat<(!cast<SDNode>(N) MxType32.VT:$src, (Mxloadi32 MxType32.JPat:$opd)),
              (SUB32dj MxDRD32:$src, MxType32.JOp:$opd)>;
@@ -2106,7 +2123,7 @@
  
    // sub (i,An), reg
    def : Pat<(!cast<SDNode>(N) MxType8.VT:$src, (Mxloadi8 MxType8.PPat:$opd)),
-@@ -945,6 +997,8 @@
+@@ -945,6 +1003,8 @@
              (SUB16dp MxDRD16:$src, MxType16.POp:$opd)>;
    def : Pat<(!cast<SDNode>(N) MxType32.VT:$src, (Mxloadi32 MxType32.PPat:$opd)),
              (SUB32dp MxDRD32:$src, MxType32.POp:$opd)>;
@@ -2115,7 +2132,7 @@
  
    // sub (i,An,Xn), reg
    def : Pat<(!cast<SDNode>(N) MxType8.VT:$src, (Mxloadi8 MxType8.FPat:$opd)),
-@@ -953,6 +1007,8 @@
+@@ -953,6 +1013,8 @@
              (SUB16df MxDRD16:$src, MxType16.FOp:$opd)>;
    def : Pat<(!cast<SDNode>(N) MxType32.VT:$src, (Mxloadi32 MxType32.FPat:$opd)),
              (SUB32df MxDRD32:$src, MxType32.FOp:$opd)>;
@@ -2124,7 +2141,7 @@
  
    // sub reg, imm
    def : Pat<(!cast<SDNode>(N) i8 :$src, Mxi8immSExt8 :$opd),
-@@ -961,6 +1017,8 @@
+@@ -961,6 +1023,8 @@
              (SUB16di MxDRD16:$src, imm:$opd)>;
    def : Pat<(!cast<SDNode>(N) i32:$src, Mxi32immSExt32:$opd),
              (SUB32di MxDRD32:$src, imm:$opd)>;
@@ -2133,7 +2150,7 @@
  
    // sub imm, (An)
    def : Pat<(store (!cast<SDNode>(N) (load MxType8.JPat:$dst), MxType8.IPat:$opd),
-@@ -972,12 +1030,16 @@
+@@ -972,12 +1036,16 @@
    def : Pat<(store (!cast<SDNode>(N) (load MxType32.JPat:$dst), MxType32.IPat:$opd),
                     MxType32.JPat:$dst),
              (SUB32ji MxType32.JOp:$dst, imm:$opd)>;
@@ -2150,7 +2167,7 @@
  
  multiclass BitwisePat<string INST, SDNode OP> {
    // op reg, reg
-@@ -987,6 +1049,8 @@
+@@ -987,6 +1055,8 @@
              (!cast<MxInst>(INST#"16dd") MxDRD16:$src, MxDRD16:$opd)>;
    def : Pat<(OP i32:$src, i32:$opd),
              (!cast<MxInst>(INST#"32dd") MxDRD32:$src, MxDRD32:$opd)>;
@@ -2159,7 +2176,7 @@
    // op reg, imm
    def : Pat<(OP i8: $src, Mxi8immSExt8 :$opd),
              (!cast<MxInst>(INST#"8di")  MxDRD8 :$src, imm:$opd)>;
-@@ -994,6 +1058,8 @@
+@@ -994,6 +1064,8 @@
              (!cast<MxInst>(INST#"16di") MxDRD16:$src, imm:$opd)>;
    def : Pat<(OP i32:$src, Mxi32immSExt32:$opd),
              (!cast<MxInst>(INST#"32di") MxDRD32:$src, imm:$opd)>;

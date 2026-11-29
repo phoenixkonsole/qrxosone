@@ -35,6 +35,11 @@ containers, all with synthetic guest tests:
 
 Linux i386 GUI work: [embedded X11 subset and AROS windows](docs/QRX_X11.md).
 
+LibreOffice 26.8.3.1 for QRX OS One 64 (m68k64-unknown-aros), work in progress: configure, the
+build tools and the first modules build; m68k64 UNO bridge and an Intuition VCL plugin (svp/cairo,
+damage-only blits) written, not yet run in the guest. Sources in `upstream/libreoffice`, patches and
+scripts in [tools/libreoffice](tools/libreoffice/README.md) (with the question of the name).
+
 Blender 2.79b as a 68k AROS program, headless stage with the second 68100 core:
 [plan, state and measurements](docs/BLENDER_AROS68K.md), [build](tools/blender/README.md).
 
@@ -53,6 +58,12 @@ Code - OSS 1.148.0 (the open-source base of VS Code) for QRX OS One 64: the web 
 with the native `qrxcode-server` for files, search on all cores and AROS shells, syntax highlighting
 without WebAssembly, and an App Store package; upstream source in `upstream/code-oss`, patches and the
 QRX code separately in [tools/code-oss](tools/code-oss/README.md).
+
+**PawHub**, the git client of QRX OS One 64: GitHub Desktop 3.7.1's interface in ThunderCat, with git itself
+running natively in `pawhub-server` (libgit2 1.9.7, mbedTLS 3.6.8; the git command lines Desktop issues,
+byte-identical to git, tested against git and in the EC64 guest), token sign-in to GitHub and an App Store
+package; upstream archives in `upstream/pawhub`, patches and the QRX code separately in
+[tools/pawhub](tools/pawhub/README.md).
 
 llama.cpp (b12843) for QRX OS One 64 and **Aura**, the AI assistant on its desktop: a chat window that answers
 with a small language model running locally, the AI Assistant Settings (model, downloads of small chat models with

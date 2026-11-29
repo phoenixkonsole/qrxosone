@@ -1,0 +1,58 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/openvdb/openvdb/io/Archive.cc b/openvdb/openvdb/io/Archive.cc
+--- a/openvdb/openvdb/io/Archive.cc	2022-11-29 21:33:33.000000000 +0000
++++ b/openvdb/openvdb/io/Archive.cc	2026-11-29 14:27:18.966118485 +0000
+@@ -55,6 +55,9 @@
+ #include <iostream>
+ #include <map>
+ #include <random>
++#ifdef __AROS__
++#include <stdlib.h> // arc4random_buf (QRX OS One 64)
++#endif
+ #include <set>
+ #include <sstream>
+ #include <system_error> // for std::error_code()
+@@ -1053,7 +1056,14 @@
+ 
+     // 6) Generate a new random 16-byte (128-bit) uuid and write it to the stream.
+     std::mt19937 ran;
++#ifdef __AROS__
++    // AROS' libc++ has no std::random_device: the host's entropy (libqrxaroscompat)
++    std::mt19937::result_type seed;
++    arc4random_buf(&seed, sizeof seed);
++    ran.seed(seed);
++#else
+     ran.seed(std::mt19937::result_type(std::random_device()() + std::time(nullptr)));
++#endif
+     boost::uuids::basic_random_generator<std::mt19937> gen(&ran);
+     mUuid = gen(); // mUuid is mutable
+     os << mUuid;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/openvdb/openvdb/tree/NodeManager.h b/openvdb/openvdb/tree/NodeManager.h
+--- a/openvdb/openvdb/tree/NodeManager.h	2022-11-29 21:33:33.000000000 +0000
++++ b/openvdb/openvdb/tree/NodeManager.h	2026-11-29 14:27:05.609885960 +0000
+@@ -327,7 +327,7 @@
+         void operator()(const NodeRange& range) const
+         {
+             for (typename NodeRange::Iterator it = range.begin(); it; ++it) {
+-                OpT::template eval(mNodeOp, it);
++                OpT::eval(mNodeOp, it);
+             }
+         }
+         const NodeOp mNodeOp;
+@@ -347,7 +347,7 @@
+         void operator()(const NodeRange& range) const
+         {
+             for (typename NodeRange::Iterator it = range.begin(); it; ++it) {
+-                OpT::template eval(mNodeOp, it);
++                OpT::eval(mNodeOp, it);
+             }
+         }
+         const NodeOp& mNodeOp;
+@@ -372,7 +372,7 @@
+         void operator()(const NodeRange& range)
+         {
+             for (typename NodeRange::Iterator it = range.begin(); it; ++it) {
+-                OpT::template eval(*mNodeOp, it);
++                OpT::eval(*mNodeOp, it);
+             }
+         }
+         void join(const NodeReducer& other)

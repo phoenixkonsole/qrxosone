@@ -1,0 +1,90 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/include/oneapi/tbb/detail/_config.h b/include/oneapi/tbb/detail/_config.h
+--- a/include/oneapi/tbb/detail/_config.h	2025-10-29 11:31:36.000000000 +0000
++++ b/include/oneapi/tbb/detail/_config.h	2026-11-29 14:05:34.908141422 +0000
+@@ -189,7 +189,8 @@
+ 
+ /** __TBB_DYNAMIC_LOAD_ENABLED describes the system possibility to load shared libraries at run time **/
+ #ifndef __TBB_DYNAMIC_LOAD_ENABLED
+-    #define __TBB_DYNAMIC_LOAD_ENABLED (!__EMSCRIPTEN__)
++    /* AROS has no shared libraries: no tbbbind, no tbbmalloc proxy, no libiomp */
++    #define __TBB_DYNAMIC_LOAD_ENABLED (!__EMSCRIPTEN__ && !__AROS__)
+ #endif
+ 
+ /** __TBB_WIN8UI_SUPPORT enables support of Windows* Store Apps and limit a possibility to load
+@@ -277,7 +278,7 @@
+     #define __TBB_CPP20_COMPARISONS_PRESENT 0
+ #endif
+ 
+-#define __TBB_RESUMABLE_TASKS                           (!__TBB_WIN8UI_SUPPORT && !__ANDROID__ && !__QNXNTO__ && (!__linux__ || __GLIBC__))
++#define __TBB_RESUMABLE_TASKS                           (!__TBB_WIN8UI_SUPPORT && !__ANDROID__ && !__QNXNTO__ && !__AROS__ && (!__linux__ || __GLIBC__)) /* AROS: no ucontext */
+ 
+ /* This macro marks incomplete code or comments describing ideas which are considered for the future.
+  * See also for plain comment with TODO and FIXME marks for small improvement opportunities.
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/include/oneapi/tbb/detail/_export.h b/include/oneapi/tbb/detail/_export.h
+--- a/include/oneapi/tbb/detail/_export.h	2025-10-29 11:31:36.000000000 +0000
++++ b/include/oneapi/tbb/detail/_export.h	2026-11-29 14:05:34.908453821 +0000
+@@ -21,7 +21,7 @@
+     #define __TBB_EXPORT __declspec(dllexport)
+ #elif defined(_WIN32) // Use .def files for these
+     #define __TBB_EXPORT
+-#elif defined(__unix__) || defined(__APPLE__) // Use .def files for these
++#elif defined(__unix__) || defined(__APPLE__) || defined(__AROS__) // Use .def files for these
+     #define __TBB_EXPORT __attribute__ ((visibility ("default")))
+ #else
+     #error "Unknown platform/compiler"
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/tbb/allocator.cpp b/src/tbb/allocator.cpp
+--- a/src/tbb/allocator.cpp	2025-10-29 11:31:36.000000000 +0000
++++ b/src/tbb/allocator.cpp	2026-11-29 14:06:10.669055554 +0000
+@@ -119,7 +119,7 @@
+ #define MALLOCLIB_NAME "tbbmalloc" DEBUG_SUFFIX ".dll"
+ #elif __APPLE__
+ #define MALLOCLIB_NAME "libtbbmalloc" DEBUG_SUFFIX ".2.dylib"
+-#elif __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __sun || _AIX || __ANDROID__
++#elif __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __sun || _AIX || __ANDROID__ || __AROS__ /* AROS: never loaded, static only */
+ #define MALLOCLIB_NAME "libtbbmalloc" DEBUG_SUFFIX ".so"
+ #elif __unix__  // Note that order of these #elif's is important!
+ #define MALLOCLIB_NAME "libtbbmalloc" DEBUG_SUFFIX ".so.2"
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/tbb/misc_ex.cpp b/src/tbb/misc_ex.cpp
+--- a/src/tbb/misc_ex.cpp	2025-10-29 11:31:36.000000000 +0000
++++ b/src/tbb/misc_ex.cpp	2026-11-29 14:05:34.908586321 +0000
+@@ -229,6 +229,16 @@
+     return (num_cpus > 0) ? num_cpus : 1;
+ }
+ 
++#elif __AROS__
++
++// QRX OS One 64: the cores the SMP machine lets this program use (the GIMP port's POSIX additions,
++// tools/gimp/qrx/posix/qrxmisc.c: the 68100EC64 board's core count when tasks are spread over cores)
++extern "C" int qrx_usable_cores(void);
++int AvailableHwConcurrency() {
++    int n = qrx_usable_cores();
++    return (n > 0) ? n : 1;
++}
++
+ #elif defined(_SC_NPROCESSORS_ONLN)
+ 
+ int AvailableHwConcurrency() {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/tbb/rml_tbb.cpp b/src/tbb/rml_tbb.cpp
+--- a/src/tbb/rml_tbb.cpp	2025-10-29 11:31:36.000000000 +0000
++++ b/src/tbb/rml_tbb.cpp	2026-11-29 14:06:10.671827564 +0000
+@@ -50,7 +50,7 @@
+ #define RML_SERVER_NAME "irml" DEBUG_SUFFIX ".dll"
+ #elif __APPLE__
+ #define RML_SERVER_NAME "libirml" DEBUG_SUFFIX ".1.dylib"
+-#elif __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __sun || _AIX
++#elif __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __sun || _AIX || __AROS__ /* AROS: never loaded, static only */
+ #define RML_SERVER_NAME "libirml" DEBUG_SUFFIX ".so"
+ #elif __unix__
+ #define RML_SERVER_NAME "libirml" DEBUG_SUFFIX ".so.1"
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/tbbmalloc/tbbmalloc.cpp b/src/tbbmalloc/tbbmalloc.cpp
+--- a/src/tbbmalloc/tbbmalloc.cpp	2025-10-29 11:31:36.000000000 +0000
++++ b/src/tbbmalloc/tbbmalloc.cpp	2026-11-29 14:06:10.669580785 +0000
+@@ -43,7 +43,7 @@
+ #define MALLOCLIB_NAME "tbbmalloc" DEBUG_SUFFIX ".dll"
+ #elif __APPLE__
+ #define MALLOCLIB_NAME "libtbbmalloc" DEBUG_SUFFIX ".2.dylib"
+-#elif __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __sun || _AIX || __ANDROID__
++#elif __FreeBSD__ || __NetBSD__ || __OpenBSD__ || __sun || _AIX || __ANDROID__ || __AROS__ /* AROS: never loaded, static only */
+ #define MALLOCLIB_NAME "libtbbmalloc" DEBUG_SUFFIX ".so"
+ #elif __unix__
+ #define MALLOCLIB_NAME "libtbbmalloc" DEBUG_SUFFIX  __TBB_STRING(.so.2)

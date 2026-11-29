@@ -1,0 +1,65 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
++++ b/src/CMakeLists.txt	2026-11-29 14:22:50.639276715 +0000
+@@ -83,7 +83,12 @@
+     # libslic3r_gui will link to opengl anyway, so lets override wx
+     list(FILTER wxWidgets_LIBRARIES EXCLUDE REGEX OpenGL)
+     
+-    if (UNIX AND NOT APPLE)
++    if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        # QRX OS One 64: wxWidgets on Qt 6 (wxQt), static. Linking Qt's CMake targets brings Qt's
++        # static plugins (the AROS platform plugin) and Qt's own dependencies into the program.
++        find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets PrintSupport Test)
++        list(APPEND wxWidgets_LIBRARIES Qt6::Widgets Qt6::OpenGLWidgets Qt6::OpenGL Qt6::PrintSupport Qt6::Test Qt6::Gui Qt6::Core)
++    elseif (UNIX AND NOT APPLE)
+         list(APPEND wxWidgets_LIBRARIES X11 wayland-client wayland-egl EGL)
+     endif ()
+ #    list(REMOVE_ITEM wxWidgets_LIBRARIES oleacc)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/slic3r/CMakeLists.txt b/src/slic3r/CMakeLists.txt
+--- a/src/slic3r/CMakeLists.txt	2026-11-02 09:48:11.000000000 +0000
++++ b/src/slic3r/CMakeLists.txt	2026-11-29 14:22:50.640407352 +0000
+@@ -434,6 +434,11 @@
+     list(APPEND SLIC3R_GUI_SOURCES
+             GUI/WebViewPlatformUtilsWin32.cpp
+     )
++elseif (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # QRX OS One 64: wxQt has no WebView backend, so there are no cookies to delete
++    list(APPEND SLIC3R_GUI_SOURCES
++            GUI/WebViewPlatformUtilsAROS.cpp
++    )
+ else() # Linux
+     list(APPEND SLIC3R_GUI_SOURCES
+             GUI/WebViewPlatformUtilsLinux.cpp
+@@ -496,7 +501,7 @@
+ # We need to implement some hacks for wxWidgets and touch the underlying GTK
+ # layer and sub-libraries. This forces us to use the include locations and
+ # link these libraries.
+-if (UNIX AND NOT APPLE)
++if (UNIX AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "AROS")
+     find_package(GTK${SLIC3R_GTK} REQUIRED)
+     find_package(PkgConfig REQUIRED)
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp
+--- a/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/src/slic3r/GUI/WebViewPlatformUtilsAROS.cpp	2026-11-29 14:22:58.957476625 +0000
+@@ -0,0 +1,20 @@
++// QRX OS One 64 (PawSlic3): wxWidgets' Qt toolkit has no wxWebView backend, so no web view is ever
++// created (WebView::webview_new() returns nullptr and the callers say so). These functions keep the
++// interface of WebViewPlatformUtils.hpp; with a web view they only do what wxWebView itself offers.
++#include "WebViewPlatformUtils.hpp"
++
++namespace Slic3r::GUI {
++
++void setup_webview_with_credentials(wxWebView*, const std::string&, const std::string&) {}
++void remove_webview_credentials(wxWebView*) {}
++void delete_cookies(wxWebView*, const std::string&) {}
++void delete_cookies_with_counter(wxWebView*, const std::string&, std::atomic<size_t>& counter) { counter++; }
++void add_request_authorization(wxWebView*, const wxString&, const std::string&) {}
++void remove_request_authorization(wxWebView*) {}
++void load_request(wxWebView* web_view, const std::string& address, const std::string&)
++{
++    if (web_view)
++        web_view->LoadURL(wxString::FromUTF8(address));
++}
++
++} // namespace Slic3r::GUI
