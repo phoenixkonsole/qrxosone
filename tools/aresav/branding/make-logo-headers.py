@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw
 
 src = Image.open(sys.argv[1]).convert("RGB")
 out = sys.argv[2]
+os.makedirs(out, exist_ok=True)
 emblem = src.crop((215, 25, 1039, 849))
 word = src.crop((60, 872, 1194, 1060))
 

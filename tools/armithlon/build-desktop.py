@@ -481,12 +481,13 @@ patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay
 (out/'qrx_desktop.armithlon.c').write_text(s)
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)
-# QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
-if os.environ.get('QRX_CC64'):
- subprocess.run([os.environ['QRX_CC64'],'-O2','-w','-Wno-incompatible-pointer-types','-Wno-int-conversion','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop64')],check=True)
+# the wallpaper header first: both builds include it (on a fresh checkout the 64-bit one came first)
 if not (out/'qrx_wallpaper.h').exists():
  generator=next((root/'qrx-os-one').glob('*/amiga-runtime-22.5.11/tests/desktop/gen-test-wallpaper.py'))
  subprocess.run([sys.executable,str(generator),str(out/'qrx_wallpaper.h')],check=True)
+# QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
+if os.environ.get('QRX_CC64'):
+ subprocess.run([os.environ['QRX_CC64'],'-O2','-w','-Wno-incompatible-pointer-types','-Wno-int-conversion','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop64')],check=True)
 sdk=root/'.build/qrx-sdk/bin'
 subprocess.run([str(sdk/'aros-gcc'),'-O2','-m68040','-fno-pic','-fno-PIC','-Wno-error=incompatible-pointer-types','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop')],check=True)
 subprocess.run([str(sdk/'elf2hunk'),str(out/'QRXDesktop'),str(out/'QRXDesktop.hunk')],check=True)
