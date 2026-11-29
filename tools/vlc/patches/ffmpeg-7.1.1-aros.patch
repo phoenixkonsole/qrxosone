@@ -1,0 +1,84 @@
+--- a/configure
++++ b/configure
+@@ -5970,6 +5970,11 @@
+         ;;
+     minix)
+         ;;
++    aros)
++        # QRX OS One 64 (m68k64-unknown-aros): AROS's C library declares the POSIX/XSI functions
++        # (mkstemp, fdopen, ...) only with _GNU_SOURCE or _XOPEN_SOURCE; there is no mmap.
++        add_cppflags -D_GNU_SOURCE
++        ;;
+     none)
+         ;;
+     *)
+--- a/libavcodec/aac/aacdec.c
++++ b/libavcodec/aac/aacdec.c
+@@ -538,7 +538,9 @@
+         }
+     }
+ 
+-    ff_aac_usac_reset_state(ac, &ac->oc[1]);
++    /* QRX: USAC is in the float decoder only (a build with aac_fixed alone has no aacdec_usac.o) */
++    if (CONFIG_AAC_DECODER)
++        ff_aac_usac_reset_state(ac, &ac->oc[1]);
+ }
+ 
+ /**
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -2082,15 +2082,22 @@
+             // this slice starts a new field
+             // first decode any pending queued slices
+             if (h->nb_slice_ctx_queued) {
+-                H264SliceContext tmp_ctx;
++                /* QRX OS One 64: swapped in pieces; a whole H264SliceContext
++                 * on the stack (36 KB) makes a frame the m68k64 compiler
++                 * cannot address (16-bit displacements) */
++                uint8_t tmp[4096];
++                uint8_t *a = (uint8_t *)h->slice_ctx, *b = (uint8_t *)sl;
+ 
+                 ret = ff_h264_execute_decode_slices(h);
+                 if (ret < 0 && (h->avctx->err_recognition & AV_EF_EXPLODE))
+                     return ret;
+ 
+-                memcpy(&tmp_ctx, h->slice_ctx, sizeof(tmp_ctx));
+-                memcpy(h->slice_ctx, sl, sizeof(tmp_ctx));
+-                memcpy(sl, &tmp_ctx, sizeof(tmp_ctx));
++                for (size_t off = 0; off < sizeof(*sl); off += sizeof(tmp)) {
++                    size_t n = FFMIN(sizeof(tmp), sizeof(*sl) - off);
++                    memcpy(tmp, a + off, n);
++                    memcpy(a + off, b + off, n);
++                    memcpy(b + off, tmp, n);
++                }
+                 sl = h->slice_ctx;
+             }
+ 
+--- a/libavcodec/aom_film_grain_template.c
++++ b/libavcodec/aom_film_grain_template.c
+@@ -545,8 +545,15 @@
+ static int FUNC(apply_film_grain)(AVFrame *out_frame, const AVFrame *in_frame,
+                                   const AVFilmGrainParams *params HBD_DECL)
+ {
+-    entry grain_lut[3][GRAIN_HEIGHT + 1][GRAIN_WIDTH];
+-    uint8_t scaling[3][SCALING_SIZE];
++    /* QRX OS One 64: on the heap, 49 KB do not fit a frame the m68k64
++     * compiler can address (16-bit displacements) */
++    entry (*grain_lut)[GRAIN_HEIGHT + 1][GRAIN_WIDTH] = av_malloc(sizeof(*grain_lut) * 3);
++    uint8_t (*scaling)[SCALING_SIZE] = av_malloc(sizeof(*scaling) * 3);
++    if (!grain_lut || !scaling) {
++        av_free(grain_lut);
++        av_free(scaling);
++        return AVERROR(ENOMEM);
++    }
+ 
+     const AVFilmGrainAOMParams *const data = &params->codec.aom;
+     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(out_frame->format);
+@@ -573,5 +580,7 @@
+                               params, row HBD_CALL);
+     }
+ 
++    av_free(grain_lut);
++    av_free(scaling);
+     return 0;
+ }

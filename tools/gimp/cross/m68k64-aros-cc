@@ -21,27 +21,34 @@ for a in "$@"; do
   esac
   args+=("$a")
 done
-CF=(--target=m68k64-unknown-aros --sysroot="$QRX_SDK" -isystem "$GIMP_TOOLS/qrx/include"
+CF=(--target=m68k64-unknown-aros --sysroot="$QRX_SDK" -isystem "$GIMP_TOOLS/qrx/include" ${QRX_FPU_FLAGS:-}
     -D__QRX_AROS64__ -D_GNU_SOURCE -DBSDSOCKET_NOLIBDEFINES -fno-common
     -Wno-error=int-conversion -Wno-error=incompatible-pointer-types)
 [ "$drv" = clang++ ] && CF+=(-nostdinc++ -isystem "$QRX_CXXRT/include/c++/v1")
 if [ $shared = 1 ]; then
-  # module: collect the object files of the command line into one relocatable object. Archives
-  # (the libraries the module uses) stay out: the program links them once.
+  # module: collect the object files of the command line into one relocatable object
   o=; skip=0; ins=()
   for a in "${args[@]}"; do
     if [ $skip = 1 ]; then o=$a; skip=0; continue; fi
-    case "$a" in -o) skip=1;; *.o|*.obj) ins+=("$a");; esac
+    case "$a" in
+      -o) skip=1;;
+      *.o|*.obj) ins+=("$a");;
+      # the module's own helper archives (GEGL's libnsgif, rgbe, ...) come along; libraries that are
+      # installed on their own (libgegl, libbabl, ...) stay out
+      *.a) [ -f "$GIMP_STAGE/lib/$(basename "$a")" ] || [ -f "$QRX_SDK/lib/$(basename "$a")" ] || ins+=("$a");;
+    esac
   done
   exec "$QRX_LLVM/bin/ld.lld" -r -o "$o" "${ins[@]}"
 fi
 if [ $link = 1 ]; then
+  # C programs that pull in C++ libraries (exiv2 through gexiv2) link with the C++ driver
+  case " ${args[*]} " in *exiv2*|*-lc++*|*libharfbuzz-subset*) drv=clang++;; esac
   LF=(-L"$GIMP_STAGE/lib" -L"$QRX_CXXRT/lib" -L"$QRX_LLVM/lib")
   # nixmain.o only once per program, and not for configure's link tests that bring their own
   # float and double operations through the host ($AFnn) instead of compiler-rt's soft float,
   # unless QRX_HOSTFP=0; the object's definitions win over the builtins library
   HFP=(); [ "${QRX_HOSTFP:-1}" = 1 ] && [ -f "$GIMP_STAGE/lib/qrx-hostfp.o" ] && HFP=("$GIMP_STAGE/lib/qrx-hostfp.o")
-  LIBS=("${HFP[@]}" ${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lpthread)
+  LIBS=("${HFP[@]}" ${QRX_EXTRA_LIBS:-} $( [ -f "$GIMP_STAGE/lib/libqrxposix.a" ] && echo -lqrxposix ) -lqrxaroscompat -lunwind -lpthread)
   log=$(mktemp); trap 'rm -f "$log" "${weak:-}" "${weak%.o}.s"' EXIT
   if "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" "${LIBS[@]}" 2>"$log"; then
     cat "$log" >&2; exit 0

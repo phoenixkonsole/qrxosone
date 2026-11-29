@@ -192,3 +192,20 @@ unsigned long qrx_mem_free(void) { return (unsigned long)AvailMem(MEMF_ANY); }
  * back as on file systems without hard links (fontconfig: a lock directory). This definition
  * comes before the C library's. */
 int link(const char *from, const char *to) { (void)from; (void)to; errno = EPERM; return -1; }
+
+/* "PIPE:<name>" of a pipe descriptor (newly allocated), or NULL: a child process opens the pipe
+ * again by that name (GIMP's plug-ins). qrx_pipe_name is libqrxaroscompat's. */
+#include <dos/dos.h>
+int __get_default_file(int fd, long *fh);
+int qrx_pipe_name(BPTR fh, char *buf, size_t n);
+char *qrx_fd_pipe_path(int fd)
+{
+  long fh = 0;
+  char name[120];
+  if (__get_default_file(fd, &fh) || !fh || qrx_pipe_name((BPTR)fh, name + 5, sizeof name - 5)) return NULL;
+  memcpy(name, "PIPE:", 5);
+  return strdup(name);
+}
+
+/* AROS has no directory descriptors */
+DIR *fdopendir(int fd) { (void)fd; errno = ENOSYS; return NULL; }

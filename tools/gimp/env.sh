@@ -3,7 +3,7 @@
 GIMP_TOOLS="${GIMP_TOOLS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 QRX_REPO="${QRX_REPO:-$(cd "$GIMP_TOOLS/../.." && pwd)}"
 QRX_OPT="${QRX_OPT:-/opt/qrx-os-one}"                        # prebuilt-toolchains unpacked here
-QRX_LLVM="${QRX_LLVM:-$QRX_OPT/ec64-llvm-22.1.2}"            # m68k64 clang, lld
+QRX_LLVM="${QRX_LLVM:-$QRX_OPT/ec64llvm-fpu/build}"          # m68k64 clang with -mhard-float (ec64-llvm/build.sh), lld
 QRX_CXXRT="${QRX_CXXRT:-$QRX_OPT/cxxrt-loc}"                  # libc++ with localization (build-cxxrt.sh)
 QRX_AROS64="${QRX_AROS64:-$QRX_OPT/aros64-work/build-qrx/bin/native-m68k64}"  # AROS 64 build (aros-qrx/build-linux.sh)
 QRX_SDK="${QRX_SDK:-$QRX_AROS64/AROS/Development}"            # its SDK (sysroot)
@@ -13,5 +13,6 @@ GIMP_DESTDIR="${GIMP_DESTDIR:-$QRX_OPT/gimp-root}"            # staging root: $G
 GIMP_PREFIX="${GIMP_PREFIX:-/APPS/gimp}"                      # the prefix on QRX OS One 64 (APPS:gimp)
 GIMP_STAGE="$GIMP_DESTDIR$GIMP_PREFIX"
 GIMP_OPT_CFLAGS="${GIMP_OPT_CFLAGS:--O2}"
-export QRX_AROS64 GIMP_TOOLS QRX_REPO QRX_OPT QRX_LLVM QRX_CXXRT QRX_SDK QRX_HOSTTOOLS GIMP_WORK GIMP_DESTDIR GIMP_PREFIX GIMP_STAGE GIMP_OPT_CFLAGS
+QRX_FPU_FLAGS="${QRX_FPU_FLAGS--mhard-float -fno-math-errno}"   # the EC64 FPU (cross/m68k64-aros-cc), sqrt inline; empty: soft float
+export QRX_FPU_FLAGS QRX_AROS64 GIMP_TOOLS QRX_REPO QRX_OPT QRX_LLVM QRX_CXXRT QRX_SDK QRX_HOSTTOOLS GIMP_WORK GIMP_DESTDIR GIMP_PREFIX GIMP_STAGE GIMP_OPT_CFLAGS
 export PATH="$GIMP_TOOLS/cross:$QRX_HOSTTOOLS:$PATH"

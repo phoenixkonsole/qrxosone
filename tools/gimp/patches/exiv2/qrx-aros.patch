@@ -1,28 +1,19 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/futils.cpp b/src/futils.cpp
 --- a/src/futils.cpp	2026-08-30 19:33:50.000000000 +0000
-+++ b/src/futils.cpp	2026-11-28 22:09:35.423175432 +0000
-@@ -1,6 +1,10 @@
++++ b/src/futils.cpp	2026-11-28 23:25:26.139781760 +0000
+@@ -1,6 +1,11 @@
  // SPDX-License-Identifier: GPL-2.0-or-later
  
  // included header files
 +/* QRX OS One 64: this file uses AROS headers (see tools/gimp/qrx/include/pthread.h) */
 +#ifdef __AROS__
 +#define QRX_AROS_NATIVE 1
++#include <proto/dos.h>   /* getProcessPath: GetProgramDir, NameFromLock */
 +#endif
  #include "futils.hpp"
  
  #include "config.h"
-@@ -367,6 +371,9 @@
-   return result;
- }
- 
-+#ifdef __AROS__
-+#include <proto/dos.h>
-+#endif
- std::string getProcessPath() {
- #ifdef EXV_ENABLE_FILESYSTEM
- #if defined(__FreeBSD__)
-@@ -402,10 +409,22 @@
+@@ -402,10 +407,22 @@
      auto path = fs::path(pathbuf);
  #elif defined(__sun__)
      auto path = fs::read_symlink(Internal::stringFormat("/proc/%d/path/a.out", getpid()));

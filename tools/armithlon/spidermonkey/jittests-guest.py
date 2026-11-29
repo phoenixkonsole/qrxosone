@@ -10,7 +10,7 @@ The tests are expected in <bundle>/System64/JS/jt (lib/, modules/, tests/ of js/
 assertion failure or crash ends the run of that test (QRX_ABORT_EXIT, qrxposix.c) instead of waiting on
 the console. The engine is /opt/qrx-os-one/armx86/build/qrx_ec64_run, the kernel and modules those of
 the bundle, as runjit-guest.sh uses them."""
-import argparse, os, re, subprocess, sys
+import time, argparse, os, re, subprocess, sys
 
 ap = argparse.ArgumentParser()
 ap.add_argument('mode', choices=['run', 'check'])
@@ -86,8 +86,17 @@ def run():
     cmd = ['/opt/qrx-os-one/armx86/build/qrx_ec64_run', '--cores', a.cores, '--ram', '2048',
            '--hostfs', os.path.join(a.bundle, 'System64'), '--cmdline', 'econsole-startup',
            '--seconds', str(a.seconds), os.path.join(K, 'core.elf')] + mods
+    # the guest does not end by itself: stop the emulator once the last test reported
     with open(a.log, 'w') as out:
-        subprocess.run(['timeout', str(a.seconds + 60)] + cmd, stdout=out, stderr=subprocess.STDOUT)
+        p = subprocess.Popen(['timeout', str(a.seconds + 60)] + cmd, stdout=out, stderr=subprocess.STDOUT)
+        while p.poll() is None:
+            time.sleep(5)
+            with open(a.log, errors='replace') as f:
+                if 'QJT done' in f.read():
+                    time.sleep(2)
+                    p.terminate()
+                    p.wait()
+                    break
     print(f'{len(tests) - skipped} run, {skipped} skipped; log {a.log}')
     check(a.log)
 

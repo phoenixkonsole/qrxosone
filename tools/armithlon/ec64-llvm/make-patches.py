@@ -10,6 +10,7 @@ CORE = ['llvm/CMakeLists.txt', 'llvm/include/llvm/TargetParser/Triple.h', 'llvm/
         'llvm/include/llvm/Object/ELFObjectFile.h', 'llvm/include/llvm/IR/RuntimeLibcalls.td',
         'clang/lib/Basic/Targets.cpp', 'clang/lib/Basic/Targets/M68k.h', 'clang/lib/CodeGen/CodeGenModule.cpp',
         'clang/lib/CodeGen/Targets/M68k.cpp', 'clang/lib/Driver/ToolChains/CommonArgs.cpp',
+        'clang/lib/Driver/ToolChains/Arch/M68k.cpp',   # -mhard-float for m68k64
         'lld/ELF/Arch/M68k64.cpp', 'lld/ELF/CMakeLists.txt', 'lld/ELF/Target.h', 'lld/ELF/Target.cpp',
         'lld/ELF/Driver.cpp', 'lld/ELF/InputFiles.cpp', 'lld/ELF/ScriptParser.cpp',
         # AROS as an OS (from AROS's tools/crosstools/llvm clang-20 and llvm-20 patches)

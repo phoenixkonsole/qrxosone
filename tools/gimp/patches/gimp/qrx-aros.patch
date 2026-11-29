@@ -1,6 +1,140 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin-message.c b/app/plug-in/gimpplugin-message.c
+--- a/app/plug-in/gimpplugin-message.c	2026-11-02 18:02:54.000000000 +0000
++++ b/app/plug-in/gimpplugin-message.c	2026-11-28 23:22:06.566648304 +0000
+@@ -83,6 +83,11 @@
+ gimp_plug_in_handle_message (GimpPlugIn      *plug_in,
+                              GimpWireMessage *msg)
+ {
++#ifdef __AROS__
++  if (plug_in->his_read || plug_in->his_write)
++    gimp_plug_in_aros_child_connected (plug_in);
++#endif
++
+   g_return_if_fail (GIMP_IS_PLUG_IN (plug_in));
+   g_return_if_fail (plug_in->open == TRUE);
+   g_return_if_fail (msg != NULL);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin.c b/app/plug-in/gimpplugin.c
+--- a/app/plug-in/gimpplugin.c	2026-11-02 18:02:54.000000000 +0000
++++ b/app/plug-in/gimpplugin.c	2026-11-28 23:25:26.139239758 +0000
+@@ -507,10 +507,27 @@
+ 
+   /* Remember the file descriptors for the pipes.
+    */
++#ifdef __AROS__
++  /* QRX OS One 64: descriptors belong to their AROS process, so the plug-in gets the pipes'
++   * PIPE: names and opens them itself. Our handles of its ends stay open until its first
++   * message has come (gimp_plug_in_aros_child_connected), else the pipes could be gone before
++   * it opens them. */
++  his_read_fd  = qrx_fd_pipe_path (g_io_channel_unix_get_fd (plug_in->his_read));
++  his_write_fd = qrx_fd_pipe_path (g_io_channel_unix_get_fd (plug_in->his_write));
++  if (! his_read_fd || ! his_write_fd)
++    {
++      gimp_message (plug_in->manager->gimp, NULL, GIMP_MESSAGE_ERROR,
++                    "Unable to run plug-in \"%s\"\n(%s)\n\nno PIPE: names for its pipes",
++                    gimp_object_get_name (plug_in),
++                    gimp_file_get_utf8_name (plug_in->file));
++      goto cleanup;
++    }
++#else
+   his_read_fd  = g_strdup_printf ("%d",
+                                   g_io_channel_unix_get_fd (plug_in->his_read));
+   his_write_fd = g_strdup_printf ("%d",
+                                   g_io_channel_unix_get_fd (plug_in->his_write));
++#endif
+ 
+   switch (call_mode)
+     {
+@@ -596,8 +613,10 @@
+       goto cleanup;
+     }
+ 
++#ifndef __AROS__
+   g_clear_pointer (&plug_in->his_read,  g_io_channel_unref);
+   g_clear_pointer (&plug_in->his_write, g_io_channel_unref);
++#endif
+ 
+   if (! synchronous)
+     {
+@@ -636,6 +655,16 @@
+   return plug_in->open;
+ }
+ 
++#ifdef __AROS__
++/* the plug-in has its own handles of the pipes now: ours go, so its end of file reaches us */
++void
++gimp_plug_in_aros_child_connected (GimpPlugIn *plug_in)
++{
++  g_clear_pointer (&plug_in->his_read,  g_io_channel_unref);
++  g_clear_pointer (&plug_in->his_write, g_io_channel_unref);
++}
++#endif
++
+ void
+ gimp_plug_in_close (GimpPlugIn *plug_in,
+                     gboolean    kill_it)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin.h b/app/plug-in/gimpplugin.h
+--- a/app/plug-in/gimpplugin.h	2026-11-02 18:02:54.000000000 +0000
++++ b/app/plug-in/gimpplugin.h	2026-11-28 23:22:06.566973135 +0000
+@@ -87,6 +87,9 @@
+ gboolean      gimp_plug_in_open              (GimpPlugIn             *plug_in,
+                                               GimpPlugInCallMode      call_mode,
+                                               gboolean                synchronous);
++#ifdef __AROS__
++void          gimp_plug_in_aros_child_connected (GimpPlugIn *plug_in);
++#endif
+ void          gimp_plug_in_close             (GimpPlugIn             *plug_in,
+                                               gboolean                kill_it);
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/gimp.c b/libgimp/gimp.c
+--- a/libgimp/gimp.c	2026-11-02 18:02:54.000000000 +0000
++++ b/libgimp/gimp.c	2026-11-28 23:22:06.567096139 +0000
+@@ -20,6 +20,10 @@
+ 
+ #include "config.h"
+ 
++#ifdef __AROS__
++#include <fcntl.h>
++#endif
++
+ #define _GNU_SOURCE  /* for the sigaction stuff */
+ 
+ #include <errno.h>
+@@ -495,6 +499,19 @@
+ #ifdef G_OS_WIN32
+   read_channel  = g_io_channel_win32_new_fd (atoi (argv[ARG_READ_FD]));
+   write_channel = g_io_channel_win32_new_fd (atoi (argv[ARG_WRITE_FD]));
++#elif defined (__AROS__)
++  /* QRX OS One 64: GIMP passes the pipes' PIPE: names (app/plug-in/gimpplugin.c); the write
++   * end opens with O_CREAT|O_TRUNC, which is a writer's open (MODE_NEWFILE) for PIPE: */
++  if (g_str_has_prefix (argv[ARG_READ_FD], "PIPE:"))
++    {
++      read_channel  = g_io_channel_unix_new (open (argv[ARG_READ_FD], O_RDONLY));
++      write_channel = g_io_channel_unix_new (open (argv[ARG_WRITE_FD], O_WRONLY | O_CREAT | O_TRUNC, 0644));
++    }
++  else
++    {
++      read_channel  = g_io_channel_unix_new (atoi (argv[ARG_READ_FD]));
++      write_channel = g_io_channel_unix_new (atoi (argv[ARG_WRITE_FD]));
++    }
+ #else
+   read_channel  = g_io_channel_unix_new (atoi (argv[ARG_READ_FD]));
+   write_channel = g_io_channel_unix_new (atoi (argv[ARG_WRITE_FD]));
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/meson.build b/libgimp/meson.build
+--- a/libgimp/meson.build	2026-11-02 18:02:54.000000000 +0000
++++ b/libgimp/meson.build	2026-11-28 23:25:39.839220280 +0000
+@@ -732,7 +732,8 @@
+   endif
+ endif
+ 
+-if host_machine.system() != 'emscripten'
++# not on AROS: the libraries are static there, defcheck.py looks for shared ones
++if host_machine.system() not in ['emscripten', 'aros']
+   nm = find_program('nm', required: false)
+ 
+   # Verify .def files for Windows linking (and for macOS too when -Wl,-exported_symbols_list is used).
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b/meson.build
 --- a/meson.build	2026-11-02 18:02:54.000000000 +0000
-+++ b/meson.build	2026-11-28 22:57:18.565705025 +0000
++++ b/meson.build	2026-11-28 23:22:06.567287402 +0000
 @@ -490,7 +490,8 @@
  # minimum requirement.
  add_project_arguments('-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_76', language: 'c')
@@ -67,7 +201,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b
  # Subdirs: part 2
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/common/meson.build b/plug-ins/common/meson.build
 --- a/plug-ins/common/meson.build	2026-11-02 18:02:54.000000000 +0000
-+++ b/plug-ins/common/meson.build	2026-11-28 22:56:48.861345642 +0000
++++ b/plug-ins/common/meson.build	2026-11-28 23:22:06.567509143 +0000
 @@ -36,9 +36,6 @@
    { 'name': 'file-paa', },
    { 'name': 'file-pat', },
@@ -93,7 +227,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/comm
      'deps': [ poppler, cairopdf ],
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c
 --- a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-28 22:56:48.861757343 +0000
++++ b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-28 23:22:06.567653339 +0000
 @@ -24,7 +24,14 @@
  
  #include <glib/gstdio.h>

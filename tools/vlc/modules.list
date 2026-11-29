@@ -1,0 +1,61 @@
+# The VLC modules linked into QRX VLC (static; lld has no shared objects for m68k64).
+# One module name per line. build-vlc.sh builds lib<name>_plugin.la for each, gen-modules.py writes
+# the table vlc_static_modules from this list. Chosen for the 68100EC64: no FPU, so integer and
+# fixed-point paths (integer mixer, ugly resampler, FFmpeg's fixed-point audio decoders); no Lua,
+# no Qt, no subtitles renderer (no FreeType yet).
+#
+# QRX OS One 64: our own modules (src/modules/)
+qrx_gui
+qrx_vout
+qrx_aout
+# access, stream filters
+filesystem
+prefetch
+cache_read
+cache_block
+skiptags
+# demuxers (no raw VC-1 demuxer: its entry vlc_entry__vc1 clashes with the VC-1 packetizer;
+# VC-1 in ASF, Matroska and MP4 is not affected). FFmpeg's libavformat in avcodec covers Matroska/WebM, Ogg, FLV, ASF and more)
+mp4
+avi
+ps
+es
+mpgv
+h26x
+wav
+flacsys
+playlist
+# packetizers
+packetizer_mpegvideo
+packetizer_mpeg4video
+packetizer_h264
+packetizer_hevc
+packetizer_vc1
+packetizer_mpeg4audio
+packetizer_mpegaudio
+packetizer_mlp
+packetizer_flac
+packetizer_a52
+packetizer_dts
+packetizer_copy
+# decoders: FFmpeg (video, compressed audio, and avformat as demuxer), PCM, LPCM, ADPCM
+avcodec
+araw
+lpcm
+adpcm
+# audio chain, all integer
+audio_format
+ugly_resampler
+trivial_channel_mixer
+simple_channel_mixer
+integer_mixer
+# video chain: C YUV to RGB with scaling (lookup tables, no float), swscale for the rest
+i420_rgb
+swscale
+# control
+hotkeys
+dummy
+console_logger
+# outputs that only count, for measurements without screen or sound (--vout=vdummy --aout=adummy)
+vdummy
+adummy

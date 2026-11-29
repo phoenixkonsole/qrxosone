@@ -1,5 +1,5 @@
 # appstream-lite (qrx/appstream-lite): GIMP's AppStream calls; extensions stay off
-mkdir -p "$B" && cd "$B"
+rm -rf "$B"; mkdir -p "$B" && cd "$B"
 m68k64-aros-cc $GIMP_OPT_CFLAGS $(m68k64-aros-pkg-config --cflags gio-2.0) -c "$S/appstream.c" -o appstream.o
 m68k64-aros-ar rcs libappstream.a appstream.o
 install -D -m644 libappstream.a "$GIMP_STAGE/lib/libappstream.a"

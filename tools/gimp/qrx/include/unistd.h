@@ -14,6 +14,8 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
                 const char *cwd, int *exec_errno);
 /* cores this program's threads can run on (qrx/posix/qrxmisc.c) */
 int qrx_usable_cores(void);
+/* "PIPE:<name>" of a pipe descriptor, malloc'd, or NULL (qrx/posix) */
+char *qrx_fd_pipe_path(int fd);
 #ifdef __cplusplus
 }
 #endif
