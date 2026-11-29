@@ -86,5 +86,12 @@ if [ -n "${WAYFARER:-}" ]; then
         ok "Wayfarer loader stub (real MorphOS binary)" || bad "Wayfarer (see $W/wayfarer.txt)"
 fi
 
+# library vectors against an AROS SDK's .fd files, when one is at hand
+if [ -n "${QRX_AROS_FD:-}" ]; then
+    python3 -I "$HERE/check_mos_lvos.py" "$QRX_AROS_FD" > "$W/lvos.txt" 2>&1 &&
+        ok "library vectors match the .fd files ($(tail -1 "$W/lvos.txt"))" ||
+        bad "library vectors (see $W/lvos.txt)"
+fi
+
 echo "$fail failure(s)"
 [ $fail -eq 0 ]
