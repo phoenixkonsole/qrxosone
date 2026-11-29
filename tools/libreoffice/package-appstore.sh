@@ -14,13 +14,18 @@ set -Eeuo pipefail
 . "$(dirname "$0")/env.sh"
 OUT=$(mkdir -p "$1" && cd "$1" && pwd); REV=${2:-1}
 I="$LO_SRC/instdir"
-[ -s "$I/program/soffice.bin" ] || { echo "no $I/program/soffice.bin: run build.sh first"; exit 1; }
+[ -s "$LO_WORK/soffice.bin" ] || { echo "no $LO_WORK/soffice.bin: run build.sh first"; exit 1; }
 S=$(mktemp -d "$LO_WORK/pkg.XXXXXX"); trap 'rm -rf "$S"' EXIT
 P="$S/libreoffice"
 mkdir -p "$P"
 # LibreOffice's own installation layout; no SDK, no debug data
-rsync -a --exclude '*.debug' --exclude 'sdk' --exclude 'help' "$I/" "$P/"
-"$QRX_OPT/ec64-llvm-22.1.2/bin/llvm-strip" --strip-debug "$P/program/soffice.bin"
+rsync -a --exclude '*.debug' --exclude 'sdk' --exclude 'help' --exclude '*.a' --exclude '*-gdb.py' \
+  --exclude soffice.bin "$I/" "$P/"
+cp "$LO_WORK/soffice.bin" "$P/program/soffice.bin"            # stripped by build.sh
+# fontconfig's configuration from the prefix (its paths are /APPS/libreoffice/...)
+mkdir -p "$P/etc" "$P/share"
+cp -a "$LO_STAGE/etc/fonts" "$P/etc/"
+[ -d "$LO_STAGE/share/fontconfig" ] && cp -a "$LO_STAGE/share/fontconfig" "$P/share/"
 # fonts: the 64-bit system has none; fontconfig finds share/fonts (see build-deps.sh, fontconfig)
 F="$LO_WORK/dejavu"
 if [ ! -f "$F/build/DejaVuSans.ttf" ]; then
