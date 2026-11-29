@@ -92,6 +92,27 @@ diff --git a/compiler/include/aros/cpu.h b/compiler/include/aros/cpu.h
  #ifndef AROS_HOST_BARRIER
  #define AROS_HOST_BARRIER
  #endif
+diff --git a/compiler/include/clib/alib_protos.h b/compiler/include/clib/alib_protos.h
+--- a/compiler/include/clib/alib_protos.h	2026-10-02 09:26:44.000000000 +0000
++++ b/compiler/include/clib/alib_protos.h	2026-11-29 20:23:49.988920605 +0000
+@@ -347,7 +347,7 @@
+         __ops.ops_GInfo    = (gadgetinfo);                                              \
+                                                                                         \
+         (cl) != NULL && (object) != NULL ?                                              \
+-            DoSuperMethodA((cl), (object), (Msg)&__ops.MethodID)                        \
++            DoSuperMethodA((cl), (object), (Msg)&__ops)                        \
+         :                                                                               \
+             0                                                                           \
+         ;                                                                               \
+@@ -361,7 +361,7 @@
+          __ops.ops_AttrList = (attrs);                                                  \
+          __ops.ops_GInfo    = NULL;                                                     \
+                                                                                         \
+-         DoSuperMethodA((cl), (object), (Msg) &__ops.MethodID);                         \
++         DoSuperMethodA((cl), (object), (Msg) &__ops);                         \
+      })
+ 
+ #    define SetSuperAttrs(cl, object, args...)                                          \
 diff --git a/compiler/include/datatypes/animationclass.h b/compiler/include/datatypes/animationclass.h
 --- a/compiler/include/datatypes/animationclass.h	2026-10-02 09:26:44.000000000 +0000
 +++ b/compiler/include/datatypes/animationclass.h	2026-11-29 19:52:57.216284919 +0000
@@ -988,6 +1009,36 @@ diff --git a/compiler/include/intuition/windecorclass.h b/compiler/include/intui
 +    STACKED_LONG        wdp_Width;
 +    STACKED_LONG        wdp_Height;
      STACKED IPTR        wdp_UserBuffer;
+ };
+ 
+diff --git a/compiler/include/libraries/amigaguide.h b/compiler/include/libraries/amigaguide.h
+--- a/compiler/include/libraries/amigaguide.h	2026-10-02 09:26:44.000000000 +0000
++++ b/compiler/include/libraries/amigaguide.h	2026-11-29 20:24:09.225954560 +0000
+@@ -179,7 +179,7 @@
+ /* HM_FINDNODE */
+ struct opFindHost
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     struct TagItem * ofh_Attrs;		/*  R: Additional attributes */
+     STRPTR ofh_Node;			/*  R: Name of node */
+     STRPTR ofh_TOC;			/*  W: Table of Contents */
+@@ -191,7 +191,7 @@
+ /* HM_OPENNODE, HM_CLOSENODE */
+ struct opNodeIO
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     struct TagItem * onm_Attrs;		/*  R: Additional attributes */
+     STRPTR onm_Node;			/*  R: Node name and arguments */
+     STRPTR onm_FileName;		/*  W: File name buffer */
+@@ -220,7 +220,7 @@
+ /* HM_EXPUNGE */
+ struct opExpungeNode
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     struct TagItem * oen_Attrs;		/*  R: Additional attributes */
  };
  
 diff --git a/compiler/include/libraries/realtime.h b/compiler/include/libraries/realtime.h
@@ -2689,6 +2740,146 @@ diff --git a/external/openurl/prefs/openurl.h b/external/openurl/prefs/openurl.h
  };
  
  /* Attributes */
+diff --git a/rom/devs/console/cdinputhandler.c b/rom/devs/console/cdinputhandler.c
+--- a/rom/devs/console/cdinputhandler.c	2026-10-02 09:26:44.000000000 +0000
++++ b/rom/devs/console/cdinputhandler.c	2026-11-29 20:24:09.221121154 +0000
+@@ -206,7 +206,7 @@
+     /* If unit is scheduled for deletion, then delete it */
+     if (ICU(o)->conFlags & CF_DISPOSE)
+     {
+-        ULONG mID = OM_REMOVE;
++        STACKULONG mID = OM_REMOVE;
+ 
+         /* Remove from list */
+         DoMethodA(o, (Msg) &mID);
+diff --git a/rom/devs/console/console.c b/rom/devs/console/console.c
+--- a/rom/devs/console/console.c	2026-10-02 09:26:44.000000000 +0000
++++ b/rom/devs/console/console.c	2026-11-29 20:24:09.219227958 +0000
+@@ -220,7 +220,7 @@
+ {
+     if (ioreq->io_Unit && ioreq->io_Unit != (struct Unit *)CONU_LIBRARY)
+     {
+-        ULONG mid = OM_REMOVE;
++        STACKULONG mid = OM_REMOVE;
+ 
+         /* Remove the consoe from the console list */
+         ObtainSemaphore(&ConsoleDevice->unitListLock);
+diff --git a/rom/devs/console/consoleif.h b/rom/devs/console/consoleif.h
+--- a/rom/devs/console/consoleif.h	2026-10-02 09:26:44.000000000 +0000
++++ b/rom/devs/console/consoleif.h	2026-11-29 20:24:09.225748180 +0000
+@@ -42,21 +42,21 @@
+ 
+ struct P_Console_ScrollDown
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     WORD LinePos;               /* Lines including this one will be scrolled */
+ 
+ };
+ 
+ struct P_Console_ScrollUp
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     WORD LinePos;               /* Lines including this one will be scrolled */
+ 
+ };
+ 
+ struct P_Console_DoCommand
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     BYTE Command;               /* Erase in display, scroll, next line etc.. */
+     UBYTE NumParams;
+     IPTR *Params;               /* The command's parameters */
+@@ -64,74 +64,74 @@
+ 
+ struct P_Console_Left
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     UWORD Num;
+ };
+ struct P_Console_Right
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     UWORD Num;
+ };
+ struct P_Console_Up
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     UWORD Num;
+ };
+ 
+ struct P_Console_Down
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     UWORD Num;
+ };
+ 
+ struct P_Console_RenderCursor
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+ };
+ 
+ struct P_Console_UnRenderCursor
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+ };
+ 
+ struct P_Console_ClearCell
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     WORD X;
+     WORD Y;
+ };
+ 
+ struct P_Console_NewWindowSize
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+ };
+ 
+ struct P_Console_Copy
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+ };
+ 
+ struct P_Console_Paste
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+ };
+ 
+ struct P_Console_HandleGadgets
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     struct InputEvent *Event;
+ };
+ 
+ struct P_Console_GetDefaultParams
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     BYTE Command;
+     IPTR *Params;
+ };
+ 
+ struct P_Console_GetColorPen
+ {
+-    ULONG MethodID;
++    STACKED_ULONG MethodID;
+     UWORD ColorIdx;
+     UBYTE *PenPtr;
+ };
 diff --git a/rom/hidds/gfx/include/gfx.h b/rom/hidds/gfx/include/gfx.h
 --- a/rom/hidds/gfx/include/gfx.h	2026-10-02 09:26:44.000000000 +0000
 +++ b/rom/hidds/gfx/include/gfx.h	2026-11-29 19:52:57.178950703 +0000
@@ -2782,21 +2973,63 @@ diff --git a/rom/hidds/hidd/include/hidd.h b/rom/hidds/hidd/include/hidd.h
  } hmFind;
  
  #endif /* HIDD_HIDD_H */
+diff --git a/rom/intuition/decoration.c b/rom/intuition/decoration.c
+--- a/rom/intuition/decoration.c	2026-10-02 09:26:44.000000000 +0000
++++ b/rom/intuition/decoration.c	2026-11-29 20:23:49.986873099 +0000
+@@ -159,7 +159,7 @@
+     msg.sdp_BarHeight   = screen->BarHeight;
+     msg.sdp_UserBuffer  = ((struct IntScreen *)screen)->DecorUserBuffer;
+ 
+-    ok = DoMethodA(GetPrivScreen(screen)->ScrDecorObj, &msg.MethodID);
++    ok = DoMethodA(GetPrivScreen(screen)->ScrDecorObj, (Msg)&msg);
+     if (ok)
+     {
+         screen->BarHeight     = msg.sdp_BarHeight;
+@@ -189,6 +189,6 @@
+         lmsg.sdp_Flags      = SDF_LSG_INITIAL | SDF_LSG_MULTIPLE;
+         lmsg.sdp_UserBuffer = ((struct IntScreen *)screen)->DecorUserBuffer;
+ 
+-        DoMethodA(((struct IntScreen *)(screen))->ScrDecorObj, &lmsg.MethodID);
++        DoMethodA(((struct IntScreen *)(screen))->ScrDecorObj, (Msg)&lmsg);
+     }
+ }
 diff --git a/rom/intuition/findmonitor.c b/rom/intuition/findmonitor.c
 --- a/rom/intuition/findmonitor.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/rom/intuition/findmonitor.c	2026-11-29 19:52:57.142412984 +0000
++++ b/rom/intuition/findmonitor.c	2026-11-29 20:11:24.150203719 +0000
 @@ -79,7 +79,7 @@
   */
  void *FindBest3dMonitor(void *family, struct IntuitionBase *IntuitionBase)
  {
 -    STACKED ULONG capmsgID;
-+    STACKED_ULONG capmsgID;
++    STACKED IPTR capmsgID;
      void *ret = NULL;
      ULONG maxidx = 0;
      struct MinNode *n;
+diff --git a/rom/intuition/groupgclass.c b/rom/intuition/groupgclass.c
+--- a/rom/intuition/groupgclass.c	2026-10-02 09:26:44.000000000 +0000
++++ b/rom/intuition/groupgclass.c	2026-11-29 20:24:09.224124299 +0000
+@@ -245,7 +245,7 @@
+     for(;;)
+     {
+         struct Gadget *member, *memberstate;
+-        ULONG method;
++        STACKULONG method;
+ 
+         memberstate = (struct Gadget *)data->memberlist.mlh_Head;
+         member = NextObject(&memberstate);
+diff --git a/rom/intuition/intuition_customize.h b/rom/intuition/intuition_customize.h
+--- a/rom/intuition/intuition_customize.h	2026-10-02 09:26:44.000000000 +0000
++++ b/rom/intuition/intuition_customize.h	2026-11-29 20:23:49.984911138 +0000
+@@ -22,5 +22,5 @@
+     semsg.sdp_UserBuffer = ((struct IntScreen *)screen)->DecorUserBuffer;
+     semsg.sdp_TrueColor  = (((struct IntScreen *)screen)->DInfo.dri_Flags & DRIF_DIRECTCOLOR) ? TRUE : FALSE;
+ 
+-    DoMethodA(((struct IntScreen *)screen)->ScrDecorObj, &semsg.MethodID);
++    DoMethodA(((struct IntScreen *)screen)->ScrDecorObj, (Msg)&semsg);
+ }
 diff --git a/rom/intuition/intuition_intern.h b/rom/intuition/intuition_intern.h
 --- a/rom/intuition/intuition_intern.h	2026-11-29 19:27:13.156546994 +0000
-+++ b/rom/intuition/intuition_intern.h	2026-11-29 19:52:57.144258024 +0000
++++ b/rom/intuition/intuition_intern.h	2026-11-29 20:24:36.642462303 +0000
 @@ -311,10 +311,10 @@
  #define GM_DOMAIN 7
  struct gpDomain
@@ -2810,6 +3043,18 @@ diff --git a/rom/intuition/intuition_intern.h b/rom/intuition/intuition_intern.h
      STACKED struct IBox          gpd_Domain; /* Resulting domain. */
      STACKED struct TagItem  	*gpd_Attrs;  /* Additional attributes. None defined,
                             yet. */
+diff --git a/rom/intuition/modelclass.c b/rom/intuition/modelclass.c
+--- a/rom/intuition/modelclass.c	2026-10-02 09:26:44.000000000 +0000
++++ b/rom/intuition/modelclass.c	2026-11-29 20:24:09.222728812 +0000
+@@ -53,7 +53,7 @@
+         /* free all member objects */
+ 
+         Object *member, *objstate;
+-        ULONG method;
++        STACKULONG method;
+ 
+         objstate = (Object *)data->memberlist.mlh_Head;
+         member = NextObject(&objstate);
 diff --git a/rom/intuition/monitorclass_private.h b/rom/intuition/monitorclass_private.h
 --- a/rom/intuition/monitorclass_private.h	2026-10-02 09:26:44.000000000 +0000
 +++ b/rom/intuition/monitorclass_private.h	2026-11-29 19:52:57.144906898 +0000
@@ -2942,6 +3187,69 @@ diff --git a/workbench/classes/datatypes/animation/animationclass.h b/workbench/
      STACKED struct AnimFrame *Frame;
      STACKED struct BitMap *Target;
  };
+diff --git a/workbench/classes/datatypes/sound/BoopsiStubs.h b/workbench/classes/datatypes/sound/BoopsiStubs.h
+--- a/workbench/classes/datatypes/sound/BoopsiStubs.h	2026-10-02 09:26:44.000000000 +0000
++++ b/workbench/classes/datatypes/sound/BoopsiStubs.h	2026-11-29 20:24:09.227723287 +0000
+@@ -90,7 +90,7 @@
+ 	({																				\
+ 		Class *_cl;																	\
+ 		ULONG _attrs[] = { attrs };													\
+-		ULONG _msg[] = { OM_NOTIFY, (ULONG)_attrs, (ULONG)gi, flags };				\
++		IPTR _msg[] = { OM_NOTIFY, (IPTR)_attrs, (IPTR)gi, flags };				\
+ 		ASSERT_VALIDNO0(o)															\
+ 		_cl = OCLASS(o);															\
+ 		ASSERT_VALIDNO0(_cl)														\
+@@ -103,7 +103,7 @@
+ 	({																				\
+ 		Class *_cl;																	\
+ 		ULONG _attrs[] = { attrs };													\
+-		ULONG _msg[] = { OM_UPDATE, (ULONG)_attrs, (ULONG)gi, flags };				\
++		IPTR _msg[] = { OM_UPDATE, (IPTR)_attrs, (IPTR)gi, flags };				\
+ 		ASSERT_VALIDNO0(o)															\
+ 		_cl = OCLASS(o);															\
+ 		ASSERT_VALIDNO0(_cl)														\
+diff --git a/workbench/classes/gadgets/colorwheel/BoopsiStubs.h b/workbench/classes/gadgets/colorwheel/BoopsiStubs.h
+--- a/workbench/classes/gadgets/colorwheel/BoopsiStubs.h	2026-10-02 09:26:44.000000000 +0000
++++ b/workbench/classes/gadgets/colorwheel/BoopsiStubs.h	2026-11-29 20:24:09.231231939 +0000
+@@ -90,7 +90,7 @@
+ 	({																				\
+ 		Class *_cl;																	\
+ 		ULONG _attrs[] = { attrs };													\
+-		ULONG _msg[] = { OM_NOTIFY, (ULONG)_attrs, (ULONG)gi, flags };				\
++		IPTR _msg[] = { OM_NOTIFY, (IPTR)_attrs, (IPTR)gi, flags };				\
+ 		ASSERT_VALIDNO0(o)															\
+ 		_cl = OCLASS(o);															\
+ 		ASSERT_VALIDNO0(_cl)														\
+@@ -103,7 +103,7 @@
+ 	({																				\
+ 		Class *_cl;																	\
+ 		ULONG _attrs[] = { attrs };													\
+-		ULONG _msg[] = { OM_UPDATE, (ULONG)_attrs, (ULONG)gi, flags };				\
++		IPTR _msg[] = { OM_UPDATE, (IPTR)_attrs, (IPTR)gi, flags };				\
+ 		ASSERT_VALIDNO0(o)															\
+ 		_cl = OCLASS(o);															\
+ 		ASSERT_VALIDNO0(_cl)														\
+diff --git a/workbench/classes/gadgets/gradientslider/BoopsiStubs.h b/workbench/classes/gadgets/gradientslider/BoopsiStubs.h
+--- a/workbench/classes/gadgets/gradientslider/BoopsiStubs.h	2026-10-02 09:26:44.000000000 +0000
++++ b/workbench/classes/gadgets/gradientslider/BoopsiStubs.h	2026-11-29 20:24:09.228552626 +0000
+@@ -90,7 +90,7 @@
+ 	({																				\
+ 		Class *_cl;																	\
+ 		ULONG _attrs[] = { attrs };													\
+-		ULONG _msg[] = { OM_NOTIFY, (ULONG)_attrs, (ULONG)gi, flags };				\
++		IPTR _msg[] = { OM_NOTIFY, (IPTR)_attrs, (IPTR)gi, flags };				\
+ 		ASSERT_VALIDNO0(o)															\
+ 		_cl = OCLASS(o);															\
+ 		ASSERT_VALIDNO0(_cl)														\
+@@ -103,7 +103,7 @@
+ 	({																				\
+ 		Class *_cl;																	\
+ 		ULONG _attrs[] = { attrs };													\
+-		ULONG _msg[] = { OM_UPDATE, (ULONG)_attrs, (ULONG)gi, flags };				\
++		IPTR _msg[] = { OM_UPDATE, (IPTR)_attrs, (IPTR)gi, flags };				\
+ 		ASSERT_VALIDNO0(o)															\
+ 		_cl = OCLASS(o);															\
+ 		ASSERT_VALIDNO0(_cl)														\
 diff --git a/workbench/classes/zune/betterstring/include/mui/BetterString_mcc.h b/workbench/classes/zune/betterstring/include/mui/BetterString_mcc.h
 --- a/workbench/classes/zune/betterstring/include/mui/BetterString_mcc.h	2026-10-02 09:26:44.000000000 +0000
 +++ b/workbench/classes/zune/betterstring/include/mui/BetterString_mcc.h	2026-11-29 19:52:57.060552417 +0000
@@ -8545,13 +8853,13 @@ diff --git a/workbench/system/Workbook/classes.h b/workbench/system/Workbook/cla
  Class *WBWindow_MakeClass(struct WorkbookBase *wb);
 diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp.c
 --- a/workbench/system/Workbook/wbapp.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/workbench/system/Workbook/wbapp.c	2026-11-29 19:52:57.097739187 +0000
++++ b/workbench/system/Workbook/wbapp.c	2026-11-29 20:11:24.133395457 +0000
 @@ -116,7 +116,7 @@
  
      /* Get rid of the subwindows */
      while ((tmp = NextObject(&tstate))) {
 -        STACKED ULONG omrmethodID;
-+        STACKED_ULONG omrmethodID;
++        STACKED IPTR omrmethodID;
          omrmethodID = OM_REMOVE;
          DoMethodA(tmp, &omrmethodID);
          DisposeObject(obj);
@@ -8560,7 +8868,7 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
  static IPTR WBAppRemMember(Class *cl, Object *obj, struct opMember *opm)
  {
 -    STACKED ULONG omrmethodID;
-+    STACKED_ULONG omrmethodID;
++    STACKED IPTR omrmethodID;
      omrmethodID = OM_REMOVE;
      return DoMethodA(opm->opam_Object, &omrmethodID);
  }
@@ -8569,7 +8877,7 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
  
      if ((owin = wbLookupWindow(cl, obj, win))) {
 -        STACKED ULONG wbrefmethodID;
-+        STACKED_ULONG wbrefmethodID;
++        STACKED IPTR wbrefmethodID;
          wbrefmethodID = WBWM_REFRESH;
          DoMethodA(owin, &wbrefmethodID);
      }
@@ -8578,7 +8886,7 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
  
      if ((owin = wbLookupWindow(cl, obj, win))) {
 -        STACKED ULONG wbnewsmethodID;
-+        STACKED_ULONG wbnewsmethodID;
++        STACKED IPTR wbnewsmethodID;
          wbnewsmethodID = WBWM_NEWSIZE;
          DoMethodA(owin, &wbnewsmethodID);
      }
@@ -8587,7 +8895,7 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
  
      if ((owin = wbLookupWindow(cl, obj, win))) {
 -        STACKED ULONG wbintuitmethodID;
-+        STACKED_ULONG wbintuitmethodID;
++        STACKED IPTR wbintuitmethodID;
          wbintuitmethodID = WBWM_INTUITICK;
          DoMethodA(owin, &wbintuitmethodID);
      }
@@ -8611,25 +8919,25 @@ diff --git a/workbench/system/Workbook/wbapp.c b/workbench/system/Workbook/wbapp
      }
 diff --git a/workbench/system/Workbook/wbicon.c b/workbench/system/Workbook/wbicon.c
 --- a/workbench/system/Workbook/wbicon.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/workbench/system/Workbook/wbicon.c	2026-11-29 19:52:57.096990765 +0000
++++ b/workbench/system/Workbook/wbicon.c	2026-11-29 20:11:24.099854800 +0000
 @@ -248,7 +248,7 @@
  
      if (dclicked)
      {
 -        STACKED ULONG openmethodID;
-+        STACKED_ULONG openmethodID;
++        STACKED IPTR openmethodID;
          openmethodID = WBIM_Open;
          DoMethodA(obj, (Msg)&openmethodID);
      }
 diff --git a/workbench/system/Workbook/workbook.c b/workbench/system/Workbook/workbook.c
 --- a/workbench/system/Workbook/workbook.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/workbench/system/Workbook/workbook.c	2026-11-29 19:52:57.097198256 +0000
++++ b/workbench/system/Workbook/workbook.c	2026-11-29 20:11:24.116547613 +0000
 @@ -43,7 +43,7 @@
  
      wb->wb_App = NewObject(WBApp, NULL, TAG_END);
      if (wb->wb_App) {
 -        STACKED ULONG wbmethodID;
-+        STACKED_ULONG wbmethodID;
++        STACKED IPTR wbmethodID;
          wbmethodID = WBAM_WORKBENCH;
          DoMethodA(wb->wb_App, &wbmethodID);
          DisposeObject(wb->wb_App);
@@ -8718,7 +9026,7 @@ diff --git a/workbench/tools/Calculator.c b/workbench/tools/Calculator.c
  static char op2char(int op)
 diff --git a/workbench/tools/Edit/Search.c b/workbench/tools/Edit/Search.c
 --- a/workbench/tools/Edit/Search.c	2026-10-02 09:26:44.000000000 +0000
-+++ b/workbench/tools/Edit/Search.c	2026-11-29 19:52:57.076810152 +0000
++++ b/workbench/tools/Edit/Search.c	2026-11-29 20:11:24.084192130 +0000
 @@ -467,7 +467,7 @@
  void ReplaceAllPat( Project p )
  {
@@ -8728,15 +9036,6 @@ diff --git a/workbench/tools/Edit/Search.c b/workbench/tools/Edit/Search.c
  		STRPTR occur;
  		STRPTR _find_, _replace_;
  	}	args;
-@@ -677,7 +677,7 @@
- /*** Search for the corresponding bracket under cursor ***/
- void match_bracket( Project p )
- {
--        STACKED UBYTE ch;
-+        STACKED_UBYTE ch;
- 	BYTE i;
- 
- 	/* Look if character under cursor is registered */
 diff --git a/workbench/tools/InstallAROS/ia_install.h b/workbench/tools/InstallAROS/ia_install.h
 --- a/workbench/tools/InstallAROS/ia_install.h	2026-10-02 09:26:44.000000000 +0000
 +++ b/workbench/tools/InstallAROS/ia_install.h	2026-11-29 19:52:57.073336600 +0000

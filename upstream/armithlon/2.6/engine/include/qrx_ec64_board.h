@@ -74,6 +74,8 @@
  * OpenSSL in tools/aresav) */
 #define QEC64_HOST_HASH         15u
 #define QEC64_FEATURE_HASH      32u
+#define QEC64_HOST_HOSTENC      16u  /* qrx_hostenc.h: H.264 encoding on the host (PawCast) */
+#define QEC64_FEATURE_HOSTENC   64u
 
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that

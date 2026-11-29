@@ -92,6 +92,16 @@ ARGB32-Bildschirm kommt als `GS_BGRA` mit vertauschten Kanälen an, `data/argb.e
 Umwandlung auf dem 68100EC64. Andere Formate über `ReadPixelArray`. Optional ein Mauszeiger (der Zeiger ist ein
 Sprite des Boards, nicht Teil der Bitmap). Daneben: Fensterliste für den automatischen Szenenwechsler aus Intuition.
 
+**Encoder: H.264 auf dem Host** (`plugins/qrx-hostenc`, Board-Dienst 16 in
+`upstream/armithlon/2.6/engine/full68k/qrx_hostenc.c`). x264 schafft im Gast ohne SIMD nur wenige Bilder pro Sekunde
+(gemessen: 640×480 „ultrafast“ 2,1 Bilder/s auf einem Kern, 3,6 auf zwei). Wie das Rendern geht deshalb auch das
+Encoding an den Host: OBS wandelt jedes Bild auf der GPU nach NV12 und liest es zurück; der Encoder übergibt die
+Adressen der Ebenen, der Host liest sie direkt aus dem Gast-RAM (keine Kopie) und codiert mit seiner libavcodec –
+mit einem Hardware-Encoder, wo es einen gibt (VideoToolbox auf dem Mac, V4L2 auf dem Raspberry Pi, VA-API), sonst
+libx264 mit SIMD; ein Paket je Bild, keine B-Frames. Im einfachen Ausgabemodus heißt er „Hardware (QRX-Host, H.264)“
+und ist Vorgabe, wenn die Engine ihn anbietet (Feature-Bit 64 in `$408`); ohne ihn (Engine ohne libavcodec) bleibt
+x264 im Gast. Die Engine sucht libavcodec beim Bau mit pkg-config (`libavcodec-dev` bzw. `brew install ffmpeg`).
+
 **Text** (`text-freetype2`): Schriften aus `FONTS:`, `SYS:Fonts` und `share/fonts` des Pakets (`find-font-aros.c`).
 
 **Netz.** RTMP und RTMPS (mbedTLS 3.6 mit der Entropie des Hosts), curl mit HTTPS; Sockets über die Host-Tür von
@@ -106,7 +116,11 @@ Sprite des Boards, nicht Teil der Bitmap). Daneben: Fensterliste für den automa
   über eine Arena in den Befehlsstrom, ohne den Strom auszuführen (die generierten Stubs würden bei jedem
   `glBufferSubData` warten); die Arena wird erst wiederverwendet, wenn der Strom gelaufen ist.
 - Farbraumwandlung (NV12/I420 für die Encoder), Skalierung und alle Effekte auf der GPU des Hosts.
-- x264 ohne Assembler, aber mit einem Thread je Kern (`qrx_usable_cores()`); FFmpegs Float-Dekoder und -Encoder mit FPU.
+- **Video-Encoding auf dem Host** (Dienst 16, siehe oben): mit libx264 des Hosts gemessen 20 von 20 Bildern/s bei
+  640×480 statt 0,3 mit x264 im Gast.
+- x264 im Gast (Ersatz ohne Host-Encoder) ohne Assembler, mit einem Thread je Kern (`qrx_usable_cores()`) und einer
+  verzweigungsfreien Quantisierung (`patches/x264`; vorher 30 % der Encoder-Zeit); Vorgaben „ultrafast“ und 20 FPS.
+- FFmpegs Float-Dekoder und -Encoder mit FPU.
 - Der Muxer als Thread statt als Prozess (siehe oben), die Zeit als ein Speicherzugriff (Board-Uhr).
 - Bildschirmaufnahme ohne Umwandlung auf der CPU.
 

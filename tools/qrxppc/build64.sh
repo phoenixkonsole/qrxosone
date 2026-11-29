@@ -72,8 +72,17 @@ EXTRA_CFLAGS=-mhard-float build QRXMorphOS $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx
 # AmigaOS 4 PPC programs (HLE on QRXMorphOS' base, see docs/QRXOS4.md). Needs os4gen/qrx_os4_gen.h
 # from gen_os4.py (generated from the AmigaOS 4.1 SDK, not in the repository).
 if [ -f "$BASE/os4gen/qrx_os4_gen.h" ]; then
-    EXTRA_CFLAGS=-mhard-float EXTRA_LIBS=-l:libz.static.a build QRXOS4 qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c \
-        qrx_os4_gfx.c qrx_os4_png.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
+    # JPEG pictures with the IJG libjpeg 9f of the AROS ports (build_jpeg.sh), when its source is there
+    JPEG_SRC=${JPEG_SRC:-$AROS_BIN/native-m68k64/Ports/jpeg/jpeg-9f}
+    OS4_CFLAGS=-mhard-float OS4_LIBS=-l:libz.static.a
+    if [ -f "$JPEG_SRC/jdhuff.c" ]; then
+        AR="$TC_BIN/llvm-ar" "$BASE/build_jpeg.sh" "$JPEG_SRC" "$OUT_DIR/libqjpeg.a" \
+            "$TC_BIN/clang --sysroot $AROS_BIN/native-m68k64/AROS/Development" -w -mhard-float
+        OS4_CFLAGS="$OS4_CFLAGS -DQRX_OS4_JPEG -I$JPEG_SRC"
+        OS4_LIBS="$OUT_DIR/libqjpeg.a $OS4_LIBS"
+    fi
+    EXTRA_CFLAGS=$OS4_CFLAGS EXTRA_LIBS=$OS4_LIBS build QRXOS4 qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c \
+        qrx_os4_gfx.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_boopsi.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
 else
     echo "note: QRXOS4 needs os4gen/qrx_os4_gen.h (gen_os4.py, AmigaOS 4.1 SDK)" >&2
 fi
