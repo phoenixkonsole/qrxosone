@@ -35,6 +35,11 @@ containers, all with synthetic guest tests:
 
 Linux i386 GUI work: [embedded X11 subset and AROS windows](docs/QRX_X11.md).
 
+LibreOffice 26.8.3.1 for QRX OS One 64 (m68k64-unknown-aros), work in progress: configure, the
+build tools and the first modules build; m68k64 UNO bridge and an Intuition VCL plugin (svp/cairo,
+damage-only blits) written, not yet run in the guest. Sources in `upstream/libreoffice`, patches and
+scripts in [tools/libreoffice](tools/libreoffice/README.md) (with the question of the name).
+
 Blender 2.79b as a 68k AROS program, headless stage with the second 68100 core:
 [plan, state and measurements](docs/BLENDER_AROS68K.md), [build](tools/blender/README.md).
 
