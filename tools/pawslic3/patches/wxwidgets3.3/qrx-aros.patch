@@ -1,0 +1,12 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/common/wxcrt.cpp b/src/common/wxcrt.cpp
+--- a/src/common/wxcrt.cpp	2026-10-09 15:46:59.000000000 +0000
++++ b/src/common/wxcrt.cpp	2026-11-29 14:15:09.336250486 +0000
+@@ -233,6 +233,8 @@
+ #endif // wxNEED_WPRINTF
+ 
+ #ifdef wxNEED_VSWSCANF
++// AROS declares vswscanf() in <wchar.h> without having it: our own under another name
++#define vswscanf wx_vswscanf
+ static int vswscanf(const wchar_t *ws, const wchar_t *format, va_list argptr)
+ {
+     // The best we can do without proper Unicode support in glibc is to

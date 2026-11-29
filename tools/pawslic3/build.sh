@@ -13,7 +13,7 @@ set -Eeuo pipefail
 # 1st stage: libraries without the extra link libraries (they are not built yet)
 BASE0=(qrx-hostfp qrx-posix qrx-iconv qrx-intl zlib bzip2 xz-utils libpng1.6 libjpeg-turbo freetype expat)
 BASE=(qrx-qgl eigen3 host-qt6 qt6-base qt6-svg opencascade)
-PACKAGES=(boost1.88 nlohmann-json3 onetbb mbedtls curl gmp mpfr4 cgal libcereal nlopt qhull glew heatshrink
+PACKAGES=(qrx-wscanf boost1.88 nlohmann-json3 onetbb mbedtls curl gmp mpfr4 cgal libcereal nlopt qhull glew heatshrink
           libbgcode nanosvg imath openvdb z3 wxwidgets3.3 slic3r-prusa)
 force=0; [ "${1:-}" = -f ] && { force=1; shift; }
 if [ $# -gt 0 ]; then PACKAGES=("$@"); else
@@ -62,6 +62,6 @@ for pkg in "${PACKAGES[@]}"; do
   echo "=== $pkg ($from, pawslic3/pkgs/$pkg.sh)"
   set +e; ( set -e; . "$PS_TOOLS/pkgs/$pkg.sh" ) > "$PS_WORK/build/$pkg.log" 2>&1; rc=$?; set -e
   [ $rc = 0 ] || { echo "FAILED: $pkg, see $PS_WORK/build/$pkg.log"; tail -30 "$PS_WORK/build/$pkg.log"; exit 1; }
-  touch "$st"
+  touch "$st"; qrx_ps_libs
 done
 echo "done: ${PACKAGES[*]}"
