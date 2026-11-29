@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin-message.c b/app/plug-in/gimpplugin-message.c
 --- a/app/plug-in/gimpplugin-message.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/app/plug-in/gimpplugin-message.c	2026-11-28 23:22:06.566648304 +0000
++++ b/app/plug-in/gimpplugin-message.c	2026-11-28 23:40:55.836361785 +0000
 @@ -83,6 +83,11 @@
  gimp_plug_in_handle_message (GimpPlugIn      *plug_in,
                               GimpWireMessage *msg)
@@ -15,7 +15,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/g
    g_return_if_fail (msg != NULL);
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin.c b/app/plug-in/gimpplugin.c
 --- a/app/plug-in/gimpplugin.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/app/plug-in/gimpplugin.c	2026-11-28 23:25:26.139239758 +0000
++++ b/app/plug-in/gimpplugin.c	2026-11-28 23:40:55.836632488 +0000
 @@ -507,10 +507,27 @@
  
    /* Remember the file descriptors for the pipes.
@@ -74,7 +74,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/g
                      gboolean    kill_it)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin.h b/app/plug-in/gimpplugin.h
 --- a/app/plug-in/gimpplugin.h	2026-11-02 18:02:54.000000000 +0000
-+++ b/app/plug-in/gimpplugin.h	2026-11-28 23:22:06.566973135 +0000
++++ b/app/plug-in/gimpplugin.h	2026-11-28 23:40:55.836764068 +0000
 @@ -87,6 +87,9 @@
  gboolean      gimp_plug_in_open              (GimpPlugIn             *plug_in,
                                                GimpPlugInCallMode      call_mode,
@@ -87,7 +87,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/g
  
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/gimp.c b/libgimp/gimp.c
 --- a/libgimp/gimp.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/libgimp/gimp.c	2026-11-28 23:22:06.567096139 +0000
++++ b/libgimp/gimp.c	2026-11-28 23:40:55.836896564 +0000
 @@ -20,6 +20,10 @@
  
  #include "config.h"
@@ -121,7 +121,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/gimp.
    write_channel = g_io_channel_unix_new (atoi (argv[ARG_WRITE_FD]));
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/meson.build b/libgimp/meson.build
 --- a/libgimp/meson.build	2026-11-02 18:02:54.000000000 +0000
-+++ b/libgimp/meson.build	2026-11-28 23:25:39.839220280 +0000
++++ b/libgimp/meson.build	2026-11-28 23:40:55.837026898 +0000
 @@ -732,7 +732,8 @@
    endif
  endif
@@ -134,7 +134,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/meson
    # Verify .def files for Windows linking (and for macOS too when -Wl,-exported_symbols_list is used).
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b/meson.build
 --- a/meson.build	2026-11-02 18:02:54.000000000 +0000
-+++ b/meson.build	2026-11-28 23:22:06.567287402 +0000
++++ b/meson.build	2026-11-29 00:23:04.064845630 +0000
 @@ -490,7 +490,8 @@
  # minimum requirement.
  add_project_arguments('-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_76', language: 'c')
@@ -168,7 +168,19 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b
  ]
  
  cairopdf_minver = '1.12.2'
-@@ -2105,11 +2108,18 @@
+@@ -1524,6 +1527,11 @@
+     cc.has_function(fn['v']) ? 1 : false
+   )
+ endforeach
++if host_machine.system() == 'aros'
++  # QRX OS One 64: AROS's vfork() returns without running the child; plug-ins start through
++  # g_spawn (GLib's gspawn-aros.c)
++  conf.set('HAVE_VFORK', false)
++endif
+ 
+ conf.set('HAVE_BIND_TEXTDOMAIN_CODESET',
+   cc.has_header_symbol('libintl.h', 'bind_textdomain_codeset') ? 1 : false
+@@ -2105,11 +2113,18 @@
    native_gimp_exe = find_program([gimpconsole_exe_name, gimpmain_exe_name],
                                   native: true, required: false)
  
@@ -189,7 +201,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b
    # This native GIMP is not the one we just (cross-)built: it can't load
    # plug-ins requested through $GIMP_TESTING_PLUG_INS (see in-build-gimp.py),
    # so ignore that variable and let it use its own bundled plug-ins. See: #16758
-@@ -2118,6 +2128,9 @@
+@@ -2118,6 +2133,9 @@
  endif
  
  gimp_exe = find_program('tools'/'in-build-gimp.py')
@@ -201,7 +213,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b
  # Subdirs: part 2
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/common/meson.build b/plug-ins/common/meson.build
 --- a/plug-ins/common/meson.build	2026-11-02 18:02:54.000000000 +0000
-+++ b/plug-ins/common/meson.build	2026-11-28 23:22:06.567509143 +0000
++++ b/plug-ins/common/meson.build	2026-11-28 23:40:55.837420510 +0000
 @@ -36,9 +36,6 @@
    { 'name': 'file-paa', },
    { 'name': 'file-pat', },
@@ -227,7 +239,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/comm
      'deps': [ poppler, cairopdf ],
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c
 --- a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-02 18:02:54.000000000 +0000
-+++ b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-28 23:22:06.567653339 +0000
++++ b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-28 23:40:55.837636645 +0000
 @@ -24,7 +24,14 @@
  
  #include <glib/gstdio.h>

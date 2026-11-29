@@ -1,0 +1,295 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/cmake/QtMkspecHelpers.cmake b/cmake/QtMkspecHelpers.cmake
+--- a/cmake/QtMkspecHelpers.cmake	2025-02-13 17:45:28.000000000 +0000
++++ b/cmake/QtMkspecHelpers.cmake	2026-11-29 02:47:25.630181468 +0000
+@@ -105,6 +105,8 @@
+                  set(QT_DEFAULT_MKSPEC solaris-cc)
+             endif()
+         endif()
++    elseif(AROS)
++        set(QT_DEFAULT_MKSPEC aros-clang)
+     elseif(HURD)
+         set(QT_DEFAULT_MKSPEC hurd-g++)
+     endif()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/cmake/QtPlatformSupport.cmake b/cmake/QtPlatformSupport.cmake
+--- a/cmake/QtPlatformSupport.cmake	2025-02-13 17:45:28.000000000 +0000
++++ b/cmake/QtPlatformSupport.cmake	2026-11-29 02:47:25.630331488 +0000
+@@ -22,6 +22,7 @@
+ qt_set01(WASM64 QT_QMAKE_TARGET_MKSPEC STREQUAL "wasm-emscripten-64")
+ qt_set01(SOLARIS CMAKE_SYSTEM_NAME STREQUAL "SunOS")
+ qt_set01(HURD CMAKE_SYSTEM_NAME STREQUAL "GNU")
++qt_set01(AROS CMAKE_SYSTEM_NAME STREQUAL "AROS")
+ 
+ # This is the only reliable way we can determine the webOS platform as the yocto recipe adds this
+ # compile definition into its generated toolchain.cmake file
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/3rdparty/double-conversion/double-conversion/utils.h b/src/3rdparty/double-conversion/double-conversion/utils.h
+--- a/src/3rdparty/double-conversion/double-conversion/utils.h	2025-02-13 17:45:28.000000000 +0000
++++ b/src/3rdparty/double-conversion/double-conversion/utils.h	2026-11-29 02:49:34.886781507 +0000
+@@ -137,7 +137,7 @@
+ // If it prints "correct" then the architecture should be here, in the "correct" section.
+ #if defined(_M_X64) || defined(__x86_64__) || \
+     defined(__ARMEL__) || defined(__avr32__) || defined(_M_ARM) || defined(_M_ARM64) || \
+-    defined(__hppa__) || defined(__ia64__) || \
++    defined(__hppa__) || defined(__ia64__) || defined(__m68k64__) || \
+     defined(__mips__) || \
+     defined(__loongarch__) || \
+     defined(__nios2__) || defined(__ghs) || \
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/3rdparty/sha3/brg_endian.h b/src/3rdparty/sha3/brg_endian.h
+--- a/src/3rdparty/sha3/brg_endian.h	2025-02-13 17:45:28.000000000 +0000
++++ b/src/3rdparty/sha3/brg_endian.h	2026-11-29 02:49:34.889177446 +0000
+@@ -42,7 +42,7 @@
+ #elif defined( __linux__ ) || defined( __GNUC__ ) || defined( __GNU_LIBRARY__ )
+ #  if !defined( __MINGW32__ ) && !defined( _AIX ) && !defined(Q_OS_QNX)
+ #    include <endian.h>
+-#    if !defined( __BEOS__ ) && !defined(Q_OS_RTEMS) && !defined(Q_OS_VXWORKS)
++#    if !defined( __BEOS__ ) && !defined(Q_OS_RTEMS) && !defined(Q_OS_VXWORKS) && !defined(__AROS__)
+ #      include <byteswap.h>
+ #    endif
+ #  endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/global/qprocessordetection.h b/src/corelib/global/qprocessordetection.h
+--- a/src/corelib/global/qprocessordetection.h	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/global/qprocessordetection.h	2026-11-29 02:47:25.630437951 +0000
+@@ -218,6 +218,11 @@
+ 
+     M68K is big-endian.
+ */
++#elif defined(__m68k64__)
++// the 68100EC64 (QRX OS One 64): 64-bit registers and addresses, big endian
++#  define Q_PROCESSOR_M68K
++#  define Q_PROCESSOR_WORDSIZE 8
++#  define Q_BYTE_ORDER Q_BIG_ENDIAN
+ #elif defined(__m68k__)
+ #  define Q_PROCESSOR_M68K
+ #  define Q_BYTE_ORDER Q_BIG_ENDIAN
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/global/qsystemdetection.h b/src/corelib/global/qsystemdetection.h
+--- a/src/corelib/global/qsystemdetection.h	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/global/qsystemdetection.h	2026-11-29 02:47:25.630533162 +0000
+@@ -96,6 +96,8 @@
+ #  define Q_OS_HPUX
+ #elif defined(__EMSCRIPTEN__)
+ #  define Q_OS_WASM
++#elif defined(__AROS__)
++#  define Q_OS_AROS
+ #elif defined(__linux__) || defined(__linux)
+ #  define Q_OS_LINUX
+ #elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__FreeBSD_kernel__)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/global/qtenvironmentvariables.cpp b/src/corelib/global/qtenvironmentvariables.cpp
+--- a/src/corelib/global/qtenvironmentvariables.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/global/qtenvironmentvariables.cpp	2026-11-29 02:49:34.887090708 +0000
+@@ -417,6 +417,9 @@
+         const auto locker = qt_scoped_lock(environmentMutex);
+         ok = _get_tzname(&s, name, 512, dstIndex) != 0;
+     }
++#elif defined(Q_OS_AROS)
++    // AROS has no tzname: the zone's abbreviation is unknown
++    ok = false;
+ #else
+     {
+         const auto locker = qt_scoped_lock(environmentMutex);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/io/qfilesystemengine_unix.cpp b/src/corelib/io/qfilesystemengine_unix.cpp
+--- a/src/corelib/io/qfilesystemengine_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/io/qfilesystemengine_unix.cpp	2026-11-29 02:49:34.888153694 +0000
+@@ -790,7 +790,7 @@
+ 
+ #if !defined(Q_OS_INTEGRITY) && !defined(Q_OS_WASM)
+     struct group *gr = nullptr;
+-#if QT_CONFIG(thread) && defined(_POSIX_THREAD_SAFE_FUNCTIONS) && !defined(Q_OS_OPENBSD) && !defined(Q_OS_VXWORKS) && (!defined(Q_OS_ANDROID) || defined(Q_OS_ANDROID) && (__ANDROID_API__ >= 24))
++#if QT_CONFIG(thread) && defined(_POSIX_THREAD_SAFE_FUNCTIONS) && !defined(Q_OS_OPENBSD) && !defined(Q_OS_VXWORKS) && !defined(Q_OS_AROS) && (!defined(Q_OS_ANDROID) || defined(Q_OS_ANDROID) && (__ANDROID_API__ >= 24))
+     size_max = sysconf(_SC_GETGR_R_SIZE_MAX);
+     if (size_max == -1)
+         size_max = 1024;
+@@ -1189,7 +1189,7 @@
+ 
+ #ifdef Q_OS_DARWIN
+ // see qfilesystemengine_mac.mm
+-#elif defined(QT_BOOTSTRAPPED) || !defined(AT_FDCWD) || defined(Q_OS_ANDROID) || defined(Q_OS_VXWORKS)
++#elif defined(QT_BOOTSTRAPPED) || !defined(AT_FDCWD) || defined(Q_OS_ANDROID) || defined(Q_OS_VXWORKS) || defined(Q_OS_AROS)
+ // bootstrapped tools don't need this, and we don't want QStorageInfo
+ //static
+ bool QFileSystemEngine::moveFileToTrash(const QFileSystemEntry &, QFileSystemEntry &,
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/io/qlockfile_unix.cpp b/src/corelib/io/qlockfile_unix.cpp
+--- a/src/corelib/io/qlockfile_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/io/qlockfile_unix.cpp	2026-11-29 02:49:34.888501239 +0000
+@@ -120,7 +120,7 @@
+     fl.l_len = 0;
+     if (fcntl(fd, F_SETLK, &fl) == -1)
+         return false;
+-#elif defined(LOCK_EX) && defined(LOCK_NB)
++#elif defined(LOCK_EX) && defined(LOCK_NB) && !defined(Q_OS_AROS)
+     if (flock(fd, LOCK_EX | LOCK_NB) == -1) // other threads, and other processes on a local fs
+         return false;
+ #else
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/io/qstorageinfo_unix.cpp b/src/corelib/io/qstorageinfo_unix.cpp
+--- a/src/corelib/io/qstorageinfo_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/io/qstorageinfo_unix.cpp	2026-11-29 02:50:17.148921267 +0000
+@@ -50,7 +50,7 @@
+ #  if !defined(_STATFS_F_FLAGS) && !defined(Q_OS_NETBSD)
+ #    define _STATFS_F_FLAGS 1
+ #  endif
+-#elif defined(Q_OS_HAIKU)
++#elif defined(Q_OS_HAIKU) || defined(Q_OS_AROS)
+ #  define QT_STATFSBUF struct statvfs
+ #  define QT_STATFS    ::statvfs
+ #else
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/kernel/qcore_unix.cpp b/src/corelib/kernel/qcore_unix.cpp
+--- a/src/corelib/kernel/qcore_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/kernel/qcore_unix.cpp	2026-11-29 02:47:25.630626340 +0000
+@@ -5,6 +5,9 @@
+ #include <QtCore/private/qglobal_p.h>
+ #include <QtCore/qbasicatomic.h>
+ #include "qcore_unix_p.h"
++#ifdef Q_OS_AROS
++#include <QtCore/qthread.h>
++#endif
+ 
+ #include <stdlib.h>
+ 
+@@ -118,8 +121,19 @@
+     using select(2) where necessary. In that case, returns -1 and sets errno
+     to EINVAL if passed any descriptor greater than or equal to FD_SETSIZE.
+ */
++#ifdef Q_OS_AROS
++// AROS: the GUI thread's dispatcher waits for Intuition messages too (the platform plugin's
++// QArosEventDispatcher sets these); AROS has no descriptor for a message port.
++Q_CORE_EXPORT int (*qt_aros_poll_hook)(struct pollfd *, nfds_t, QDeadlineTimer) = nullptr;
++Q_CORE_EXPORT void *qt_aros_poll_hook_thread = nullptr;
++#endif
++
+ int qt_safe_poll(struct pollfd *fds, nfds_t nfds, QDeadlineTimer deadline)
+ {
++#ifdef Q_OS_AROS
++    if (qt_aros_poll_hook && QThread::currentThreadId() == qt_aros_poll_hook_thread)
++        return qt_aros_poll_hook(fds, nfds, deadline);
++#endif
+     if (deadline.isForever()) {
+         // no timeout -> block forever
+         int ret;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/thread/qthread_unix.cpp b/src/corelib/thread/qthread_unix.cpp
+--- a/src/corelib/thread/qthread_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/thread/qthread_unix.cpp	2026-11-29 02:47:25.630735401 +0000
+@@ -476,11 +476,19 @@
+ int QThreadPrivate::idealThreadCount = 1;
+ #endif
+ 
++#if defined(Q_OS_AROS)
++// QRX OS One 64: the board's cores when AROS spreads tasks over them, else 1 (in the GIMP port's
++// libqrxposix, which every program links: tools/gimp/qrx/posix/qrxmisc.c)
++extern "C" int qrx_usable_cores(void);
++#endif
++
+ int QThread::idealThreadCount() noexcept
+ {
+     int cores = 1;
+ 
+-#if defined(Q_OS_HPUX)
++#if defined(Q_OS_AROS)
++    cores = qrx_usable_cores();
++#elif defined(Q_OS_HPUX)
+     // HP-UX
+     struct pst_dynamic psd;
+     if (pstat_getdynamic(&psd, sizeof(psd), 1, 0) == -1) {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/corelib/thread/qwaitcondition_unix.cpp b/src/corelib/thread/qwaitcondition_unix.cpp
+--- a/src/corelib/thread/qwaitcondition_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/thread/qwaitcondition_unix.cpp	2026-11-29 02:49:34.888926772 +0000
+@@ -21,8 +21,8 @@
+ QT_BEGIN_NAMESPACE
+ 
+ static constexpr clockid_t SteadyClockClockId =
+-#if !defined(CLOCK_MONOTONIC)
+-        // we don't know how to set the monotonic clock
++#if !defined(CLOCK_MONOTONIC) || defined(Q_OS_AROS)
++        // we don't know how to set the monotonic clock (AROS: no pthread_condattr_setclock)
+         CLOCK_REALTIME
+ #elif defined(_LIBCPP_VERSION) && defined(_LIBCPP_HAS_NO_MONOTONIC_CLOCK)
+         // libc++ falling back to system_clock
+@@ -55,7 +55,7 @@
+ {
+     pthread_condattr_t *attrp = nullptr;
+ 
+-#if defined(CLOCK_MONOTONIC) && !defined(Q_OS_DARWIN)
++#if defined(CLOCK_MONOTONIC) && !defined(Q_OS_DARWIN) && !defined(Q_OS_AROS)
+     pthread_condattr_t condattr;
+     attrp = &condattr;
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/gui/CMakeLists.txt b/src/gui/CMakeLists.txt
+--- a/src/gui/CMakeLists.txt	2025-02-13 17:45:28.000000000 +0000
++++ b/src/gui/CMakeLists.txt	2026-11-29 02:55:13.330405798 +0000
+@@ -673,6 +673,12 @@
+     )
+ endif()
+ 
++# QRX OS One 64: the AROS platform plugin's backing store is Qt's raster one
++qt_internal_extend_target(Gui CONDITION CMAKE_SYSTEM_NAME STREQUAL "AROS"
++    SOURCES
++        painting/qrasterbackingstore.cpp painting/qrasterbackingstore_p.h
++)
++
+ qt_internal_extend_target(Gui CONDITION ANDROID
+     SOURCES
+         platform/android/qandroidnativeinterface.cpp
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/network/socket/qnativesocketengine_unix.cpp b/src/network/socket/qnativesocketengine_unix.cpp
+--- a/src/network/socket/qnativesocketengine_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/network/socket/qnativesocketengine_unix.cpp	2026-11-29 02:54:03.581408303 +0000
+@@ -17,9 +17,21 @@
+ #include <time.h>
+ #include <errno.h>
+ #include <fcntl.h>
+-#ifdef Q_OS_INTEGRITY
++#if defined(Q_OS_INTEGRITY) || defined(Q_OS_AROS)
+ #include <sys/uio.h>
+ #endif
++#ifdef Q_OS_AROS
++// AROS' bsdsocket has no IPv6 packet information or hop limits: the names exist only so that this
++// file builds; setsockopt refuses them and no such control messages arrive
++#  include <sys/ioctl.h>
++#  ifndef IPV6_RECVPKTINFO
++struct in6_pktinfo { struct in6_addr ipi6_addr; unsigned int ipi6_ifindex; };
++#    define IPV6_RECVPKTINFO 49
++#    define IPV6_PKTINFO 50
++#    define IPV6_RECVHOPLIMIT 51
++#    define IPV6_HOPLIMIT 52
++#  endif
++#endif
+ 
+ #if defined QNATIVESOCKETENGINE_DEBUG
+ #include <private/qdebug_p.h>
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/network/socket/qnet_unix_p.h b/src/network/socket/qnet_unix_p.h
+--- a/src/network/socket/qnet_unix_p.h	2025-02-13 17:45:28.000000000 +0000
++++ b/src/network/socket/qnet_unix_p.h	2026-11-29 02:54:03.581643323 +0000
+@@ -29,6 +29,9 @@
+ // for inet_addr
+ #include <netdb.h>
+ #include <arpa/inet.h>
++#ifdef Q_OS_AROS
++#include <sys/ioctl.h>   // ioctl itself (FIONREAD) is in libqrxaroscompat
++#endif
+ #if defined(Q_OS_VXWORKS)
+ #  include <hostLib.h>
+ #else
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/plugins/platforms/CMakeLists.txt b/src/plugins/platforms/CMakeLists.txt
+--- a/src/plugins/platforms/CMakeLists.txt	2025-02-13 17:45:28.000000000 +0000
++++ b/src/plugins/platforms/CMakeLists.txt	2026-11-29 02:54:46.868182493 +0000
+@@ -4,6 +4,9 @@
+ if(ANDROID)
+     add_subdirectory(android)
+ endif()
++if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    add_subdirectory(aros)   # QRX OS One 64 (tools/freecad/qrx/qpa-aros)
++endif()
+ if(NOT ANDROID AND NOT WASM)
+     add_subdirectory(minimal)
+ endif()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros -x aros-clang a/src/widgets/dialogs/qfiledialog.cpp b/src/widgets/dialogs/qfiledialog.cpp
+--- a/src/widgets/dialogs/qfiledialog.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/widgets/dialogs/qfiledialog.cpp	2026-11-29 02:54:03.582322879 +0000
+@@ -1794,7 +1794,10 @@
+ 
+ long QFileDialogPrivate::maxNameLength(const QString &path)
+ {
+-#if defined(Q_OS_UNIX)
++#if defined(Q_OS_AROS)
++    Q_UNUSED(path);
++    return 107;   // the longest name of AROS' FFS and SFS; HostFS takes more
++#elif defined(Q_OS_UNIX)
+     return ::pathconf(QFile::encodeName(path).data(), _PC_NAME_MAX);
+ #elif defined(Q_OS_WIN)
+     DWORD maxLength;

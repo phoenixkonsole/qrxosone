@@ -581,12 +581,24 @@ static void
 gdk_aros_window_set_type_hint (GdkWindow        *window,
 				   GdkWindowTypeHint hint)
 {
+  GdkWindowImplAros *impl = GDK_WINDOW_IMPL_AROS (window->impl);
+  gboolean frameless;
+
+  impl->type_hint = hint;
+  /* QRX OS One 64: these get no Intuition frame */
+  frameless = hint == GDK_WINDOW_TYPE_HINT_SPLASHSCREEN || hint == GDK_WINDOW_TYPE_HINT_TOOLTIP ||
+              hint == GDK_WINDOW_TYPE_HINT_NOTIFICATION || hint == GDK_WINDOW_TYPE_HINT_DND ||
+              hint == GDK_WINDOW_TYPE_HINT_POPUP_MENU || hint == GDK_WINDOW_TYPE_HINT_DROPDOWN_MENU ||
+              hint == GDK_WINDOW_TYPE_HINT_COMBO || hint == GDK_WINDOW_TYPE_HINT_MENU ||
+              (impl->decorations_set && impl->decorations == 0);
+  _gdk_aros_server_window_set_borderless (GDK_AROS_DISPLAY (gdk_window_get_display (window))->server,
+                                          impl->id, frameless);
 }
 
 static GdkWindowTypeHint
 gdk_aros_window_get_type_hint (GdkWindow *window)
 {
-  return GDK_WINDOW_TYPE_HINT_NORMAL;
+  return GDK_WINDOW_IMPL_AROS (window->impl)->type_hint;
 }
 
 static void
@@ -1030,23 +1042,33 @@ static void
 gdk_aros_window_set_decorations (GdkWindow      *window,
 				     GdkWMDecoration decorations)
 {
+  GdkWindowImplAros *impl;
+
   if (GDK_WINDOW_DESTROYED (window) ||
       !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))
     return;
 
+  impl = GDK_WINDOW_IMPL_AROS (window->impl);
+  impl->decorations = decorations;
+  impl->decorations_set = TRUE;
+  gdk_aros_window_set_type_hint (window, impl->type_hint);
 }
 
 static gboolean
 gdk_aros_window_get_decorations (GdkWindow       *window,
 				     GdkWMDecoration *decorations)
 {
-  gboolean result = FALSE;
+  GdkWindowImplAros *impl;
 
   if (GDK_WINDOW_DESTROYED (window) ||
       !WINDOW_IS_TOPLEVEL_OR_FOREIGN (window))
     return FALSE;
 
-  return result;
+  impl = GDK_WINDOW_IMPL_AROS (window->impl);
+  if (!impl->decorations_set)
+    return FALSE;
+  *decorations = impl->decorations;
+  return TRUE;
 }
 
 static void

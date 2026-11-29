@@ -1,0 +1,150 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Modules/socketmodule.c b/Modules/socketmodule.c
+--- a/Modules/socketmodule.c	2025-08-14 11:12:11.000000000 +0000
++++ b/Modules/socketmodule.c	2026-11-29 01:57:41.759131677 +0000
+@@ -256,6 +256,12 @@
+ #define PySocket_BUILDING_SOCKET
+ #include "socketmodule.h"
+ 
++#ifdef __AROS__
++/* AROS has no struct iovec (sys/uio.h): no sendmsg/recvmsg and no ancillary data */
++#undef CMSG_LEN
++#undef CMSG_SPACE
++#endif
++
+ /* Addressing includes */
+ 
+ #ifndef MS_WINDOWS
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Modules/timemodule.c b/Modules/timemodule.c
+--- a/Modules/timemodule.c	2025-08-14 11:12:11.000000000 +0000
++++ b/Modules/timemodule.c	2026-11-29 01:57:41.759954386 +0000
+@@ -70,6 +70,18 @@
+ /*[clinic end generated code: output=da39a3ee5e6b4b0d input=a668a08771581f36]*/
+ 
+ 
++#if defined(__AROS__) && !defined(HAVE_CLOCK_GETRES)
++/* AROS has clock_gettime but not clock_getres; its clocks count microseconds */
++static int clock_getres(clockid_t clk, struct timespec *res)
++{
++    (void)clk;
++    res->tv_sec = 0;
++    res->tv_nsec = 1000;
++    return 0;
++}
++#define HAVE_CLOCK_GETRES 1
++#endif
++
+ /* Forward declarations */
+ static int pysleep(PyTime_t timeout);
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Python/bootstrap_hash.c b/Python/bootstrap_hash.c
+--- a/Python/bootstrap_hash.c	2025-08-14 11:12:11.000000000 +0000
++++ b/Python/bootstrap_hash.c	2026-11-29 02:17:16.717148826 +0000
+@@ -494,6 +494,13 @@
+ 
+ #ifdef MS_WINDOWS
+     return win32_urandom((unsigned char *)buffer, size, raise);
++#elif defined(__AROS__)
++    /* AROS has no /dev/urandom: libqrxaroscompat's arc4random_buf takes the host's entropy
++       through the board (tools/armithlon/rust/compat) */
++    (void)blocking;
++    (void)raise;
++    arc4random_buf(buffer, (size_t)size);
++    return 0;
+ #else
+ 
+ #if defined(PY_GETRANDOM) || defined(PY_GETENTROPY)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/Python/pytime.c b/Python/pytime.c
+--- a/Python/pytime.c	2025-08-14 11:12:11.000000000 +0000
++++ b/Python/pytime.c	2026-11-29 01:57:41.760429537 +0000
+@@ -42,10 +42,25 @@
+ #elif SIZEOF_TIME_T == SIZEOF_LONG
+ #  define PY_TIME_T_MAX LONG_MAX
+ #  define PY_TIME_T_MIN LONG_MIN
++#elif SIZEOF_TIME_T == SIZEOF_INT
++   /* AROS 64 (QRX OS One 64): a 32-bit time_t with 64-bit longs */
++#  define PY_TIME_T_MAX INT_MAX
++#  define PY_TIME_T_MIN INT_MIN
+ #else
+ #  error "unsupported time_t size"
+ #endif
+ 
++#if defined(__AROS__) && !defined(HAVE_CLOCK_GETRES)
++/* AROS has clock_gettime but not clock_getres; its clocks count microseconds */
++static int clock_getres(clockid_t clk, struct timespec *res)
++{
++    (void)clk;
++    res->tv_sec = 0;
++    res->tv_nsec = 1000;
++    return 0;
++}
++#endif
++
+ #if PY_TIME_T_MAX + PY_TIME_T_MIN != -1
+ #  error "time_t is not a two's complement integer type"
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x autom4te.cache -x configure -x configure~ a/configure.ac b/configure.ac
+--- a/configure.ac	2025-08-14 11:12:11.000000000 +0000
++++ b/configure.ac	2026-11-29 01:57:41.760623587 +0000
+@@ -339,6 +339,10 @@
+ 	*-*-wasi*)
+ 	    ac_sys_system=WASI
+ 	    ;;
++	*-*-aros*)
++	    dnl QRX OS One 64 (AROS on the 68100EC64)
++	    ac_sys_system=AROS
++	    ;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+@@ -777,6 +781,9 @@
+ 	wasm32-*-* | wasm64-*-*)
+ 		_host_ident=$host_cpu
+ 		;;
++	*-*-aros*)
++		_host_ident=m68k64
++		;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+@@ -7619,6 +7626,41 @@
+     )
+   ],
+   [CYGWIN*], [PY_STDLIB_MOD_SET_NA([_scproxy])],
++  [AROS*], [
++    dnl QRX OS One 64: no fork (subprocess, multiprocessing), no terminals, no user database
++    PY_STDLIB_MOD_SET_NA(
++      [_curses],
++      [_curses_panel],
++      [_dbm],
++      [_gdbm],
++      [_multiprocessing],
++      [_posixshmem],
++      [_posixsubprocess],
++      [_scproxy],
++      [_tkinter],
++      [grp],
++      [nis],
++      [pwd],
++      [readline],
++      [resource],
++      [spwd],
++      [syslog],
++      [termios],
++      dnl no libffi, no flock/mmap here; libmpdec's transpose needs stack frames the
++      dnl m68k64 backend cannot address (over 32 KB)
++      [_ctypes],
++      [_decimal],
++      [fcntl],
++      [mmap],
++      [_ctypes_test],
++      [_testexternalinspection],
++      [_testimportmultiple],
++      [_testmultiphase],
++      [_testsinglephase],
++      [xxlimited],
++      [xxlimited_35],
++    )
++  ],
+   [QNX*], [PY_STDLIB_MOD_SET_NA([_scproxy])],
+   [FreeBSD*], [PY_STDLIB_MOD_SET_NA([_scproxy])],
+   [Emscripten|WASI], [

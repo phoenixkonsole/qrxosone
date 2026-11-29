@@ -26,6 +26,27 @@
  
  USE_LIBS += ["mozglue"]
  SOURCES += ["nsMailApp.cpp"]
+--- a/comm/mail/app/nsMailApp.cpp
++++ b/comm/mail/app/nsMailApp.cpp
+@@ -95,6 +95,18 @@
+ #endif
+ 
+ using namespace mozilla;
++
++#ifdef __AROS__
++// QRX (ThunderRaven): libqrxaroscompat's dlopen/dlsym search a table of the modules linked into
++// the program, qrx_static_symbols, through a weak reference; AROS's collect-aros does not accept
++// it unresolved. ThunderRaven links no modules: an empty table, so dlopen fails as without one.
++struct qrx_static_symbol {
++  const char* module;
++  const char* symbol;
++  void* address;
++};
++extern "C" const qrx_static_symbol qrx_static_symbols[] = {{nullptr, nullptr, nullptr}};
++#endif
+ 
+ #define kDesktopFolder ""
+ 
 --- a/comm/mail/base/content/aboutDialog.xhtml
 +++ b/comm/mail/base/content/aboutDialog.xhtml
 @@ -25,7 +25,11 @@

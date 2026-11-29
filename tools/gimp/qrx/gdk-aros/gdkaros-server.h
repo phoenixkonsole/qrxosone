@@ -75,6 +75,9 @@ void               _gdk_aros_server_window_frame             (GdkArosServer  *se
 void               _gdk_aros_server_window_set_title         (GdkArosServer  *server,
 								  gint                id,
 								  const char         *title);
+void               _gdk_aros_server_window_set_borderless (GdkArosServer  *server,
+								  gint                id,
+								  gboolean            borderless);
 void               _gdk_aros_server_window_set_busy          (GdkArosServer  *server,
 								  gint                id,
 								  gboolean            busy);

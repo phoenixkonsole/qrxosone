@@ -14,6 +14,11 @@ mkdir -p "$S/src/aros"
 cp "$VLC_HERE"/src/core/aros/*.c "$S/src/aros/"
 cp -R "$VLC_HERE"/src/modules/. "$S/modules/"
 
+# the modules to link: modules.list, with the FPU also modules-fpu.list (our qrx_* are built below)
+qrx_modules() {
+  { cat "$VLC_HERE/modules.list"; [ "${QRX_FPU:-0}" = 1 ] && cat "$VLC_HERE/modules-fpu.list"; } |
+    grep -v '^#' | grep . | grep -v '^qrx_'
+}
 if [ "${1:-all}" = all ] || [ "${1:-all}" = configure ]; then
   (cd "$S" && ./bootstrap)
   # bootstrap installs the host's config.sub, which does not know the m68k64 CPU yet
@@ -26,7 +31,7 @@ if [ "${1:-all}" = all ] || [ "${1:-all}" = configure ]; then
   NM=m68k64-aros-nm STRIP=m68k64-aros-strip PKG_CONFIG=m68k64-aros-pkg-config BUILDCC=gcc \
   CFLAGS="$QRX_CFLAGS $QRX_FASTMATH" CXXFLAGS="$QRX_CFLAGS $QRX_FASTMATH" \
   CPPFLAGS="-include $PREFIX/include/qrx_posix.h -I$PREFIX/include" \
-  LDFLAGS="-L$PREFIX/lib $QRX_LDFLAGS" LIBS="-lqrxvlccompat -lpthread" \
+  LDFLAGS="-L$PREFIX/lib -L$LLVM/../lib -Wl,-u,qrx_static_symbols $QRX_LDFLAGS" LIBS="-lqrxvlccompat -lunwind -lpthread" \
   ac_cv_type_struct_if_nameindex=yes ac_cv_func_if_nameindex=no \
   ac_cv_func_sendmsg=yes ac_cv_func_recvmsg=yes \
   "$S/configure" --host=m68k64-aros --build=x86_64-pc-linux-gnu --prefix=/qrxvlc \
@@ -56,7 +61,7 @@ if [ "${1:-all}" = all ] || [ "${1:-all}" = make ]; then
   make -j"$(nproc)" $K -C src libvlccore.la
   make -j"$(nproc)" $K -C lib libvlc.la
   # only the modules in modules.list (the others are not linked, many need libraries AROS lacks)
-  make -j"$(nproc)" $K -C modules $(grep -v '^#' "$VLC_HERE/modules.list" | grep . | grep -v '^qrx_' | sed 's/.*/lib&_plugin.la/')
+  make -j"$(nproc)" $K -C modules $(qrx_modules | sed 's/.*/lib&_plugin.la/')
 fi
 
 if [ "${1:-all}" = all ] || [ "${1:-all}" = link ]; then
@@ -67,12 +72,13 @@ if [ "${1:-all}" = all ] || [ "${1:-all}" = link ]; then
   for m in qrx_gui qrx_vout qrx_aout; do
     m68k64-aros-clang $CF -DMODULE_NAME=$m -DMODULE_STRING=\"$m\" -c "$S/modules/qrx/$m.c" -o "$O/$m.o"
   done
-  MODS=$(grep -v '^#' "$VLC_HERE/modules.list" | grep . | grep -v '^qrx_' | sed "s|.*|$B/modules/.libs/lib&_plugin.a|")
+  MODS=$(qrx_modules | sed "s|.*|$B/modules/.libs/lib&_plugin.a|")
   m68k64-aros-nm "$O"/qrx_*.o $MODS 2>/dev/null | grep ' T vlc_entry__' | grep -v '_copyright__\|_license__' > "$O/entries.txt"
   python3 -I "$VLC_HERE/gen-modules.py" "$O/modules.h" "$O/entries.txt"
-  m68k64-aros-clang $QRX_CFLAGS -I$S/include -I"$O" -Wall -Wno-deprecated-declarations -c "$VLC_HERE/src/bin/qrxvlc.c" -o "$O/qrxvlc.o"
-  m68k64-aros-clang $QRX_LDFLAGS -o "$O/qrxvlc" "$O/qrxvlc.o" "$O"/qrx_*.o $MODS \
+  m68k64-aros-clang $QRX_CFLAGS ${QRX_FPU:+-DQRX_FPU=$QRX_FPU} -I$S/include -I"$O" -Wall -Wno-deprecated-declarations -c "$VLC_HERE/src/bin/qrxvlc.c" -o "$O/qrxvlc.o"
+  # -u: the empty dlopen table of libqrxvlccompat (a weak reference alone pulls in no archive member)
+  m68k64-aros-clang $QRX_LDFLAGS -Wl,-u,qrx_static_symbols -o "$O/qrxvlc" "$O/qrxvlc.o" "$O"/qrx_*.o $MODS \
     "$B/lib/.libs/libvlc.a" "$B/src/.libs/libvlccore.a" "$B/compat/.libs/libcompat.a" \
-    -L"$PREFIX/lib" -lavformat -lavcodec -lswscale -lswresample -lavutil -lqrxvlccompat -lz -lpthread -lm
+    -L"$PREFIX/lib" -lavformat -lavcodec -lswscale -lswresample -lavutil -L"$LLVM/../lib" -lqrxvlccompat -lunwind -lz -lpthread -lm
   ls -la "$O/qrxvlc"
 fi

@@ -616,6 +616,10 @@ int fcntl(int fd, int cmd, ...)
             int e = errno;
             int fl = __fcntl_CrtBase_wrapper(fd, F_GETFL_);
             if (fl < 0) { fl = O_RDWR; errno = e; }      /* the handler does not answer: read/write */
+            /* AROS keeps no access mode for some handles (pipes of PIPE: report 0, which is
+             * neither O_RDONLY = 1 nor O_WRONLY = 2 here): GLib's channels would allow neither
+             * reading nor writing. Such a handle is read/write. */
+            if ((fl & O_ACCMODE) == 0) fl |= O_RDWR;
             if (cmd == F_GETFL_) return (fl & ~O_NONBLOCK_) | (file_nonblock[fd] ? O_NONBLOCK_ : 0);
             file_nonblock[fd] = (arg & O_NONBLOCK_) != 0;
             /* the other status flags (O_APPEND) still go to AROS where it takes them */
@@ -624,9 +628,11 @@ int fcntl(int fd, int cmd, ...)
             return 0;
         }
         if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW) return file_lock(fd, cmd, (struct flock *)arg);
-        if (cmd == F_DUPFD) {
+        if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+            /* close-on-exec means nothing on AROS (no exec): F_DUPFD_CLOEXEC is F_DUPFD, which
+             * AROS's fcntl knows (fontconfig's temporary files use it) */
             qrx_fd_lock();
-            int r = __fcntl_CrtBase_wrapper(fd, cmd, arg), e = errno;
+            int r = __fcntl_CrtBase_wrapper(fd, F_DUPFD, arg), e = errno;
             qrx_fd_unlock();
             errno = e;
             return r;

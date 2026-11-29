@@ -22,4 +22,3 @@ geholt von `tools/freecad/fetch.sh` nach der Liste `tools/freecad/sources.list`.
 | `eigen3_3.4.0.orig.tar.bz2` | Eigen 3.4.0 | MPL-2.0 |
 | `fmtlib_11.1.1+ds1.orig.tar.xz` | {fmt} 11.1.1 | MIT |
 | `yaml-cpp_0.8.0+dfsg.orig.tar.xz` | yaml-cpp 0.8.0 | MIT |
-| `mesa_24.0.5.orig.tar.gz` | Mesa 24.0.5 (OSMesa mit softpipe, das letzte Mesa mit OSMesa ist 25.0) | MIT |

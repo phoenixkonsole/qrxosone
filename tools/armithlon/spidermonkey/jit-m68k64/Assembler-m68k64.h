@@ -626,7 +626,8 @@ class Assembler : public AssemblerShared {
       nop();
     }
   }
-  void breakpoint() { emit(m68k64enc::illegal()); }  // an exception AROS reports with a backtrace
+  // Code that must not be reached (assumeUnreachable, debug checks): see Assembler-m68k64.cpp.
+  void breakpoint();
   CodeOffset illegal() {
     CodeOffset off(currentOffset());
     emit(m68k64enc::illegal());

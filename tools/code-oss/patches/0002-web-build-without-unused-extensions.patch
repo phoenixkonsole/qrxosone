@@ -1,0 +1,17 @@
+diff --git a/build/lib/extensions.ts b/build/lib/extensions.ts
+index b2f0b914..89089ba8 100644
+--- a/build/lib/extensions.ts
++++ b/build/lib/extensions.ts
+@@ -374,6 +374,12 @@ const excludedExtensions = [
+ 	'vscode-test-resolver',
+ 	'ms-vscode.node-debug',
+ 	'ms-vscode.node-debug2',
++	// QRX OS One: not in the web build. Diagrams in Markdown previews (67 MB, the size is start-up
++	// time on the emulated core), accounts for GitHub and Microsoft, and a browser in a web view
++	'mermaid-markdown-features',
++	'github-authentication',
++	'microsoft-authentication',
++	'simple-browser',
+ ];
+ 
+ const marketplaceWebExtensionsExclude = new Set([

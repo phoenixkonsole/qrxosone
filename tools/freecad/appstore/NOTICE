@@ -1,0 +1,41 @@
+@APP_NAME@ for QRX OS One 64
+============================
+
+@APP_NAME@ (c) 2026 by Pascal Papara, based on FreeCAD 1.1.3.
+
+@APP_NAME@ is a fork and unofficial port of FreeCAD (https://www.freecad.org), the open-source parametric
+3D CAD modeller, to QRX OS One 64 (64-bit AROS on the 68100EC64). It is built from the unchanged
+FreeCAD 1.1.3 source with the changes in tools/freecad/patches of the QRX OS One repository
+(https://github.com/phoenixkonsole/qrxosone, branch claude/qrx-22.5.11). It is not made, tested,
+signed or endorsed by the FreeCAD project or the FreeCAD project association (FPA). "FreeCAD" and
+the FreeCAD logo are trademarks of the FPA; this package does not use the FreeCAD logo. Get the official
+FreeCAD for Windows, macOS and Linux from https://www.freecad.org.
+
+Start: "Start" in this folder (the App Store's OPEN does that), or from a shell:
+    Execute APPS:@APP_ID@/Start [file.FCStd ...]
+
+In this port: Part, PartDesign, Sketcher, Surface, Mesh, Points, Spreadsheet, Measure, Material,
+TechDraw, Import/Export (STEP, IGES, STL, OBJ, BREP) and the Start page, with the 3D view on the
+host's GPU through the machine's OpenGL door. Not in it: the workbenches written in Python on
+PySide (Draft, BIM, CAM, FEM, Assembly, OpenSCAD, Plot, the Addon Manager), because PySide is not
+ported yet, and anything that starts other programs (no fork on AROS).
+
+Settings are kept in SYS:Home/.config/@APP_NAME@ and survive updates and removal of the app.
+
+Licences (texts in the LICENSES folder):
+  FreeCAD                      LGPL-2.1-or-later
+  Open CASCADE Technology      LGPL-2.1 with the Open CASCADE Exception 1.0. This software uses
+                               Open CASCADE Technology (https://dev.opencascade.org).
+  Qt 6.8.3                     LGPL-3.0. Qt is linked statically; the complete source of this
+                               program and of Qt, and everything needed to link it again with a
+                               changed Qt, is in the repository named above (upstream/freecad,
+                               tools/freecad); `tools/freecad/build.sh` rebuilds it.
+  Coin3D 4.0.7                 BSD-3-Clause
+  CPython 3.13.7               PSF-2.0
+  PyCXX 7.1.8                  BSD
+  Boost 1.88                   BSL-1.0
+  Xerces-C++ 3.2.4             Apache-2.0
+  Eigen 3.4.0                  MPL-2.0
+  {fmt} 11.1.1, yaml-cpp 0.8.0 MIT
+  FreeType, zlib, libpng, libjpeg-turbo, expat, bzip2, xz: their own licences (LICENSES)
+  DejaVu fonts                 Bitstream Vera / DejaVu licence

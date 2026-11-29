@@ -51,6 +51,8 @@ struct msghdr;
 int accept4(int, struct sockaddr *, unsigned int *, int);
 ssize_t sendmsg(int, const struct msghdr *, int);
 ssize_t recvmsg(int, struct msghdr *, int);
+/* newer shared compat library (qrxposix.c): no advice taken; AROS's fcntl.h marks it NOTIMPL */
+int posix_fadvise(int, off_t, off_t, int);
 /* the rest of libqrxaroscompat */
 ssize_t pread(int, void *, size_t, off_t);
 ssize_t pwrite(int, const void *, size_t, off_t);

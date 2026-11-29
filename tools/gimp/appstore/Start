@@ -2,12 +2,8 @@
 ; GIMP 3.2.8 for QRX OS One 64, from the QRX App Store (APPS:gimp)
 FailAt 21
 Stack 4000000
-; PIPE: for GIMP's plug-ins (the wire to each plug-in is a pair of pipes)
-If NOT EXISTS PIPE:
-  If EXISTS DEVS:DOSDrivers/PIPE
-    Mount >NIL: DEVS:DOSDrivers/PIPE
-  EndIf
-EndIf
+; GIMP talks to its plug-ins through PIPE:, which the system mounts at boot (a second Mount
+; would stop here with a requester)
 ; settings and caches outside the app's folder, so an update keeps them
 If NOT EXISTS SYS:Home
   MakeDir >NIL: SYS:Home
