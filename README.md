@@ -52,3 +52,16 @@ compiled again) and with `L/qrxpipe-handler` (PIPE: for pipe() and std::process)
 archive predates the sockets, processes, pipes and host entropy of the working branch: run
 `tools/armithlon/rust/compat/build-compat.sh <ec64-llvm-22.1.2> <native-m68k64/AROS/Development>` after unpacking
 (a few seconds).
+
+Update (2026-11-29): `m68k64-llvm-22.1.2-cxxrt` and `aros64-5b5fd4c-qrx-m68k64` rebuilt from `claude/qrx-22.5.11`
+(commit 7c550f9 and before). The LLVM knows the 68100EC64's FPU (`-mhard-float`, 031f334), comes with the
+C++ runtime (`build-runtimes.sh`) and with `libqrxaroscompat.a` of that branch (all its files, with the empty
+weak `qrx_static_symbols` table, so programs without their own table link). AROS 64 (`build-linux.sh` with
+`QRX_BUILD_PTHREAD=1`, compiled with this LLVM) saves the FPU with each task (4507ebe), has the m68k64 atomics
+with CAS (69cdfb1: SMP with `QRX_EC64_SMP_SPREAD=1` works) and wakes an idle core for a ready task (e5f42b4).
+Checked after `unpack.sh`: a C program with `-mhard-float` and four threads (FPU context, also spread over two
+cores) and a C++ program with `std::thread` run in the EC64 guest (x86-64 JIT engine of that branch); VLC
+3.0.24 (`tools/vlc`) builds and plays with them. The Rust archive is unchanged (rustc has its LLVM built in;
+its std is soft float, which links with hard-float code: the ABI is the same).
+Link with `<dir>/linux-x86_64/tools` in `PATH` (collect-aros); collect-aros still looks for the linker at
+`/opt/qrx-os-one/aros64/tc/bin/ld.lld`: link `/opt/qrx-os-one/aros64/tc/bin` to `<dir>/ec64-llvm-22.1.2/bin`.
