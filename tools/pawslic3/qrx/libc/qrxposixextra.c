@@ -25,6 +25,13 @@ void cfmakeraw(struct termios *t)
     t->c_cc[VTIME] = 0;
 }
 
+/* cfsetspeed(): input and output speed together, as the BSDs and glibc have it */
+int cfsetspeed(struct termios *t, speed_t speed)
+{
+    if (cfsetispeed(t, speed) != 0) return -1;
+    return cfsetospeed(t, speed);
+}
+
 /* tcsendbreak(): no serial lines to send a break on (QRX OS One 64 has no serial devices yet) */
 int tcsendbreak(int fd, int duration)
 {
