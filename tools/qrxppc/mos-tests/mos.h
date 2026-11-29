@@ -129,7 +129,7 @@ struct FileInfoBlock {
 #define TAG_USER 0x80000000UL
 
 extern APTR SysBase, DOSBase, UtilityBase;
-extern APTR IntuitionBase, GfxBase, CyberGfxBase, GadToolsBase;
+extern APTR IntuitionBase, GfxBase, CyberGfxBase, GadToolsBase, MUIMasterBase;
 
 /* exec.library */
 static inline APTR FindTask(STRPTR n) { REG_A1 = (ULONG)n; return (APTR)call_os(SysBase, -294); }
@@ -295,6 +295,45 @@ static inline ULONG FillPixelArray(APTR rp, ULONG x, ULONG y, ULONG w, ULONG h, 
 static inline ULONG WritePixelArray(APTR src, ULONG sx, ULONG sy, ULONG mod, APTR rp, ULONG x, ULONG y, ULONG w, ULONG h, ULONG fmt) { REG_A0 = (ULONG)src; REG_D0 = sx; REG_D1 = sy; REG_D2 = mod; REG_A1 = (ULONG)rp; REG_D3 = x; REG_D4 = y; REG_D5 = w; REG_D6 = h; REG_D7 = fmt; return call_os(CyberGfxBase, -126); }
 static inline ULONG ReadRGBPixel(APTR rp, ULONG x, ULONG y) { REG_A1 = (ULONG)rp; REG_D0 = x; REG_D1 = y; return call_os(CyberGfxBase, -108); }
 #define RECTFMT_RGB 0
+
+/* muimaster.library and BOOPSI as MorphOS programs use them: DoMethod() is
+ * CallHookPkt() on the object's class (OCLASS(obj) = obj[-4]). */
+static inline APTR MUI_NewObjectA(STRPTR cls, const struct TagItem *t) { REG_A0 = (ULONG)cls; REG_A1 = (ULONG)t; return (APTR)call_os(MUIMasterBase, -30); }
+static inline void MUI_DisposeObject(APTR o) { REG_A0 = (ULONG)o; call_os(MUIMasterBase, -36); }
+static inline APTR MUI_MakeObjectA(ULONG type, const ULONG *params) { REG_D0 = type; REG_A0 = (ULONG)params; return (APTR)call_os(MUIMasterBase, -120); }
+static inline ULONG SetAttrsA(APTR o, const struct TagItem *t) { REG_A0 = (ULONG)o; REG_A1 = (ULONG)t; return call_os(IntuitionBase, -648); }
+static inline ULONG GetAttr(ULONG attr, APTR o, ULONG *store) { REG_D0 = attr; REG_A0 = (ULONG)o; REG_A1 = (ULONG)store; return call_os(IntuitionBase, -654); }
+static inline ULONG DoMethodA(APTR o, const ULONG *msg) { return CallHookPkt((struct Hook *)((APTR *)o)[-1], o, (APTR)msg); }
+#define DoMethod(o, ...) ({ ULONG _m[] = { __VA_ARGS__ }; DoMethodA((o), _m); })
+#define MUIA_Application_Title 0x804281B8UL
+#define MUIA_Application_Base 0x8042E07AUL
+#define MUIA_Application_Window 0x8042BFE0UL
+#define MUIA_Window_Title 0x8042AD3DUL
+#define MUIA_Window_ID 0x804201BDUL
+#define MUIA_Window_LeftEdge 0x80426C65UL
+#define MUIA_Window_TopEdge 0x80427C66UL
+#define MUIA_Window_RootObject 0x8042CBA5UL
+#define MUIA_Window_Open 0x80428AA0UL
+#define MUIA_Window_CloseRequest 0x8042E86EUL
+#define MUIA_Group_Child 0x804226E6UL
+#define MUIA_Text_Contents 0x8042F8DCUL
+#define MUIA_String_Contents 0x80428FFDUL
+#define MUIA_Frame 0x8042AC64UL
+#define MUIA_Pressed 0x80423535UL
+#define MUIM_Notify 0x8042C9CBUL
+#define MUIM_Set 0x8042549AUL
+#define MUIM_CallHook 0x8042B96BUL
+#define MUIM_Application_NewInput 0x80423BA6UL
+#define MUIM_Application_ReturnID 0x804276EFUL
+#define MUIV_Notify_Application 3
+#define MUIV_Notify_Self 1
+#define MUIV_EveryTime 0x49893131UL
+#define MUIV_TriggerValue 0x49893131UL
+#define MUIV_Application_ReturnID_Quit 0xFFFFFFFFUL
+#define MUIV_Frame_String 4
+#define MUIO_Button 2
+#define OM_GET 0x104
+#define OM_SET 0x103
 
 /* printf with RawDoFmt semantics: all arguments are passed as LONGs, so
  * use %ld/%lu/%lx/%s. */

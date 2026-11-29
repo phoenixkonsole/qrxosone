@@ -200,7 +200,7 @@ int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg)
 int qrx_mos_gui_active(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
-    return g && g->windows;
+    return (g && g->windows) || qrx_mos_mui_active(m);
 }
 
 #if QRX_MOS_HAVE_GUI
@@ -456,19 +456,20 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
 int qrx_mos_gui_wait(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
-    ULONG mask = SIGBREAKF_CTRL_C, got;
+    ULONG mask = qrx_mos_mui_sigmask(m), got;
     uint32_t i;
-    if (!g || !g->windows)
-        return 0;
-    for (i = 0; i < MAX_OBJ; i++) {
+    for (i = 0; g && i < MAX_OBJ; i++) {
         gobj_t *o = &g->obj[i];
         if (o->kind == K_WIN && ((struct Window *)o->host)->UserPort)
             mask |= 1UL << ((struct Window *)o->host)->UserPort->mp_SigBit;
     }
+    if (!mask)
+        return 0;
     fflush(stdout);
-    got = Wait(mask);
+    got = Wait(mask | SIGBREAKF_CTRL_C);
     if (got & SIGBREAKF_CTRL_C)
         qrx_mos_signal(m, m->tasks[0].process, 0x1000u);
+    qrx_mos_mui_got(m, got);
     qrx_mos_gui_pump(m);
     return 1;
 }
@@ -1754,6 +1755,10 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", any_fail, 0 },
+    { -636, "NewObjectA", qrx_mos_boopsi_newobject, 0 },
+    { -642, "DisposeObject", qrx_mos_boopsi_dispose, 0 },
+    { -648, "SetAttrsA", qrx_mos_boopsi_setattrs, 0 },
+    { -654, "GetAttr", qrx_mos_boopsi_getattr, 0 },
     { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
     { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
     { -702, "ResetMenuStrip", i_resetmenustrip, 0 },

@@ -58,7 +58,8 @@ rm -rf "$T"
 mkdir -p "$T/C" "$T/Libs" "$T/S" "$T/X86" "$T/Apps" "$T/Home" "$T/T"
 echo m68k64 > "$T/AROS.boot"
 cp "$A"/C/* "$T/C/"
-for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1; do
+for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 \
+         muimaster rexxsyslib commodities datatypes icon; do
     [ -f "$A/Libs/$l.library" ] && cp "$A/Libs/$l.library" "$T/Libs/"
 done
 cp "$QW" "$T/C/qrx-win32"

@@ -947,7 +947,6 @@ void qrx_bt_anchor(void);            /* libqrxaroscompat: the load base for tool
 int main(int argc, char **argv)
 {
     if (getenv("QRX_PROFILE_ANCHOR")) printf("QRXBT anchor %lx\n", (unsigned long)(IPTR)&qrx_bt_anchor);
-    ares_tls_init();                 /* before any library creates a pthread key (ares_tls.c) */
     int daemon = argc >= 2 && !strcasecmp(argv[1], "DAEMON");
     if (argc >= 2 && !daemon) return ares_cli_main(argc, argv);
     ares_prefs_load(&prefs);
