@@ -460,6 +460,16 @@ assert s.count('launch_native("QRX:C/QRXAI")')>=1
 # only when there is none (the program is large: loading it for every click would be slow).
 s=s.replace('launch_native("QRX:C/QRXAI")','(qrx_aura_toggle()?0:launch_native(qrx_ai_cmd()))')
 patch('''text_at(rp,PEN_TEXT,x-59,y+24,"QRXAI");}}''','''text_at(rp,PEN_TEXT,x-59,y+24,qrx_ai_name());}}''')
+# The antivirus: ARES AV (ClamAV, tools/aresav) on QRX OS One 64 where it is installed in SYS:ARES, else the
+# 32-bit ARESAntivirus. A running ARES AV (window or DAEMON with the engine loaded) is only asked through its
+# public port "ARES" to show its window (struct ares_msg of tools/aresav/src/ares_port.h, ARES_CMD_SHOW);
+# started anew only when there is none. Start menu ("ARES AV"), terminal ("ares", "antivirus").
+patch('''static void qrx_draw_win_start_menu(struct RastPort *rp){''','''static const char *qrx_ares_cmd(void){BPTR l=Lock((STRPTR)"SYS:ARES/ARESAV",ACCESS_READ);if(l){UnLock(l);return "SYS:ARES/ARESAV";}return "QRX:C/ARESAntivirus";}
+struct qrx_ares_msg{struct Message m;LONG cmd;LONG result;char path[512];char virus[128];};
+static int qrx_ares_show(void){struct MsgPort*p,*r;struct qrx_ares_msg am;if(qrx_ares_cmd()[0]!='S')return 0;r=CreateMsgPort();if(!r)return 0;memset(&am,0,sizeof am);am.m.mn_ReplyPort=r;am.m.mn_Length=sizeof am;am.cmd=5;Forbid();p=FindPort((STRPTR)"ARES");if(p)PutMsg(p,&am.m);Permit();if(p){WaitPort(r);GetMsg(r);}DeleteMsgPort(r);return p!=NULL;}
+static void qrx_draw_win_start_menu(struct RastPort *rp){''')
+assert s.count('launch_native("QRX:C/ARESAntivirus")')==2
+s=s.replace('launch_native("QRX:C/ARESAntivirus")','(qrx_ares_show()?0:launch_native(qrx_ares_cmd()))')
 # The corner button is Aura's: the round badge of the AURA logo (tools/llama/aura/art), 48 px, drawn with
 # cybergraphics; on screens of 8 bits or less the red button as before.
 patch('''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-40-50;''',
@@ -471,12 +481,13 @@ patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay
 (out/'qrx_desktop.armithlon.c').write_text(s)
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)
-# QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
-if os.environ.get('QRX_CC64'):
- subprocess.run([os.environ['QRX_CC64'],'-O2','-w','-Wno-incompatible-pointer-types','-Wno-int-conversion','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop64')],check=True)
+# the wallpaper header first: both builds include it (on a fresh checkout the 64-bit one came first)
 if not (out/'qrx_wallpaper.h').exists():
  generator=next((root/'qrx-os-one').glob('*/amiga-runtime-22.5.11/tests/desktop/gen-test-wallpaper.py'))
  subprocess.run([sys.executable,str(generator),str(out/'qrx_wallpaper.h')],check=True)
+# QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
+if os.environ.get('QRX_CC64'):
+ subprocess.run([os.environ['QRX_CC64'],'-O2','-w','-Wno-incompatible-pointer-types','-Wno-int-conversion','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop64')],check=True)
 sdk=root/'.build/qrx-sdk/bin'
 subprocess.run([str(sdk/'aros-gcc'),'-O2','-m68040','-fno-pic','-fno-PIC','-Wno-error=incompatible-pointer-types','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop')],check=True)
 subprocess.run([str(sdk/'elf2hunk'),str(out/'QRXDesktop'),str(out/'QRXDesktop.hunk')],check=True)
