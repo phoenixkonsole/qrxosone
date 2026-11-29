@@ -1643,7 +1643,17 @@
      case StubField::Type::RawPointer:
      case StubField::Type::ICScript:
      case StubField::Type::AllocSite:
-@@ -4600,7 +4608,7 @@
+@@ -4565,7 +4573,8 @@
+     return false;
+   }
+ 
+-  Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsSlot());
++  Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsSlot() +
++                             ValueInt32PayloadOffset);
+   masm.branchTest32(Assembler::Zero, flagsSlot,
+                     Imm32(BoundFunctionObject::IsConstructorFlag),
+                     failure->label());
+@@ -4600,7 +4609,7 @@
    }
  
    // Get the JSFunction flags and arg count.
@@ -1671,7 +1681,47 @@
    int32_t getStubRawInt32(ICCacheIRStub* stub, uint32_t offset) const {
 --- a/js/src/jit/CodeGenerator.cpp
 +++ b/js/src/jit/CodeGenerator.cpp
-@@ -10034,7 +10034,7 @@
+@@ -2910,7 +2910,8 @@
+     maybeTemp5 = regs.takeAny();
+   }
+ 
+-  Address flagsSlot(regexp, RegExpObject::offsetOfFlags());
++  Address flagsSlot(regexp,
++                    RegExpObject::offsetOfFlags() + ValueInt32PayloadOffset);
+   Address lastIndexSlot(regexp, RegExpObject::offsetOfLastIndex());
+ 
+   TempAllocator temp(&cx->tempLifoAlloc());
+@@ -3509,7 +3510,8 @@
+   Register temp2 = regs.takeAny();
+   Register temp3 = regs.takeAny();
+ 
+-  Address flagsSlot(regexp, RegExpObject::offsetOfFlags());
++  Address flagsSlot(regexp,
++                    RegExpObject::offsetOfFlags() + ValueInt32PayloadOffset);
+   Address lastIndexSlot(regexp, RegExpObject::offsetOfLastIndex());
+ 
+   // Load lastIndex and skip RegExp execution if needed.
+@@ -6967,7 +6969,8 @@
+                           vmCall);
+ 
+   Address targetSlot(calleeReg, BoundFunctionObject::offsetOfTargetSlot());
+-  Address flagsSlot(calleeReg, BoundFunctionObject::offsetOfFlagsSlot());
++  Address flagsSlot(calleeReg, BoundFunctionObject::offsetOfFlagsSlot() +
++                                   ValueInt32PayloadOffset);
+   Address thisSlot(calleeReg, BoundFunctionObject::offsetOfBoundThisSlot());
+   Address firstInlineArgSlot(
+       calleeReg, BoundFunctionObject::offsetOfFirstInlineBoundArg());
+@@ -9911,7 +9914,8 @@
+   Register obj = ToRegister(lir->object());
+ 
+   Label bail;
+-  Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsSlot());
++  Address flagsSlot(obj, BoundFunctionObject::offsetOfFlagsSlot() +
++                             ValueInt32PayloadOffset);
+   masm.branchTest32(Assembler::Zero, flagsSlot,
+                     Imm32(BoundFunctionObject::IsConstructorFlag), &bail);
+   bailoutFrom(&bail, lir->snapshot());
+@@ -10034,7 +10038,7 @@
    Label bail;
  
    // Get the JSFunction flags.
@@ -1680,6 +1730,26 @@
                output);
  
    // Functions with a SelfHostedLazyScript must be compiled with the slow-path
+@@ -10101,7 +10105,8 @@
+ 
+   // Note: |count| and |index| are stored as PrivateUint32Value. We use add32
+   // and store32 to change the payload.
+-  masm.add32(Imm32(1), Address(iter, TableIteratorObject::offsetOfCount()));
++  masm.add32(Imm32(1), Address(iter, TableIteratorObject::offsetOfCount() +
++                                         ValueInt32PayloadOffset));
+ 
+   masm.unboxInt32(Address(iter, TableIteratorObject::offsetOfIndex()), i);
+ 
+@@ -10121,7 +10126,8 @@
+                        JS_HASH_KEY_EMPTY, &seek);
+ 
+   masm.bind(&done);
+-  masm.store32(i, Address(iter, TableIteratorObject::offsetOfIndex()));
++  masm.store32(i, Address(iter, TableIteratorObject::offsetOfIndex() +
++                                    ValueInt32PayloadOffset));
+ }
+ 
+ // Corresponds to TableIteratorObject::finish.
 --- a/js/src/jit/CodeGenerator.h
 +++ b/js/src/jit/CodeGenerator.h
 @@ -21,6 +21,8 @@
@@ -1904,7 +1974,17 @@
      rshift32(Imm32(mozilla::FloorLog2(uint32_t(FunctionFlags::CONSTRUCTOR))),
               output);
      and32(Imm32(1), output);
-@@ -5885,7 +5885,7 @@
+@@ -5757,7 +5757,8 @@
+ void MacroAssembler::loadRegExpLastIndex(Register regexp, Register string,
+                                          Register lastIndex,
+                                          Label* notFoundZeroLastIndex) {
+-  Address flagsSlot(regexp, RegExpObject::offsetOfFlags());
++  Address flagsSlot(regexp,
++                    RegExpObject::offsetOfFlags() + ValueInt32PayloadOffset);
+   Address lastIndexSlot(regexp, RegExpObject::offsetOfLastIndex());
+   Address stringLength(string, JSString::offsetOfLength());
+ 
+@@ -5885,7 +5886,7 @@
    MOZ_ASSERT(func != output);
  
    // Get the JSFunction flags.
@@ -1913,7 +1993,7 @@
  
    // If the name was previously resolved, the name property may be shadowed.
    // If the function is an accessor with lazy name, AtomSlot contains the
-@@ -6021,8 +6021,9 @@
+@@ -6021,8 +6022,9 @@
                               shapeScratch, endScratch, spectreScratch, fail);
  
    // The shapeElements register points to the matched shape (if found).
@@ -1960,7 +2040,23 @@
  #elif defined(JS_CODEGEN_MIPS64)
  #  undef DEFINED_ON_mips64
  #  define DEFINED_ON_mips64 define
-@@ -615,8 +627,8 @@
+@@ -231,6 +243,15 @@
+ }  // namespace wasm
+ 
+ namespace jit {
++
++// The offset of an int32 payload (Int32Value, PrivateUint32Value) inside a Value slot: 32-bit
++// accesses to a slot (flag tests, add32 on a counter) must use it. Big-endian 64-bit targets
++// (m68k64) keep the payload in the slot's second half.
++#if defined(JS_PUNBOX64) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++static constexpr int32_t ValueInt32PayloadOffset = 4;
++#else
++static constexpr int32_t ValueInt32PayloadOffset = 0;
++#endif
+ 
+ // Defined in JitFrames.h
+ class FrameDescriptor;
+@@ -615,8 +636,8 @@
    // Push the return address and make a call. On platforms where this function
    // is not defined, push the link register (pushReturnAddress) at the entry
    // point of the callee.
