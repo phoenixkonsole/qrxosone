@@ -16,10 +16,14 @@ int main(int argc, char** argv)
     osl_setCommandArgs(argc, argv);
     // arguments starting with '%' ('%' stands for '$', which the AROS shell expands itself): print their expansion by rtl::Bootstrap (the program's fundamentalrc
     // and the other ini files of LibreOffice when SalProbe is in program/), then stop
-    if (argc > 1 && argv[1][0] == '%') {
+    // '+' before an argument: osl::Directory::createPath of its expansion
+    if (argc > 1 && (argv[1][0] == '%' || argv[1][0] == '+')) {
         for (int i = 1; i < argc; i++) {
-            OUString m = OUString::fromUtf8(argv[i]).replace('%', '$');
+            bool const mk = argv[i][0] == '+';
+            OUString m = OUString::fromUtf8(argv[i] + (mk ? 1 : 0)).replace('%', '$');
             rtl::Bootstrap::expandMacros(m);
+            if (mk)
+                std::printf("createPath '%s' %d\n", s(m), (int)osl::Directory::createPath(m));
             osl::DirectoryItem it;
             std::printf("%s = '%s' (DirectoryItem::get %d)\n", argv[i], s(m), (int)osl::DirectoryItem::get(m, it));
         }
