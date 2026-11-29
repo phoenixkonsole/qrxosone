@@ -4,7 +4,8 @@
 #   1. Gecko (Firefox ESR 153.8.0, the same revision FIREFOX_153_8_0esr_BUILD1 that Thunderbird 153.8.0
 #      pins in comm/.gecko_rev.yml) with ThunderCat's AROS patch and m68k64 JIT, unchanged, from
 #      ../spidermonkey: the Gecko port is maintained there once, for both programs;
-#   2. Thunderbird's own part (comm/) with thunderraven-153.8.0-aros.patch, which touches only comm/;
+#   2. Thunderbird's own part (comm/) with thunderraven-153.8.0-aros.patch, which touches only comm/
+#      (among it ThunderCat's AROS changes again for Thunderbird's own copies of the Rust crates);
 #   3. the ThunderRaven branding (branding/install-branding.sh).
 # Usage: fetch.sh WORKDIR
 set -e
@@ -29,5 +30,12 @@ for f in $(grep '^+++ b/' "$HERE/thunderraven-153.8.0-aros.patch" | sed 's|^+++ 
   [ -f "$V/$f" ] && sh "$GECKO/qorig.sh" "$V/$f"
 done
 patch -p1 -d $V < "$HERE/thunderraven-153.8.0-aros.patch"
+# the files the patch creates, for make-patch.py
+awk '/^--- \/dev\/null/ { getline; sub(/^\+\+\+ b\//, ""); sub(/\t.*/, ""); print }' \
+  "$HERE/thunderraven-153.8.0-aros.patch" >> $V/qrx-new-files.txt
+# Thunderbird vendors its own copies of the crates (comm/third_party/rust, used by comm/rust's
+# workspace); the patch carries ThunderCat's AROS changes for them too, and cargo checks their checksums
+python3 -I "$GECKO/fix-checksums.py" $(grep -o '^+++ b/comm/third_party/rust/[^/]*' "$HERE/thunderraven-153.8.0-aros.patch" |
+  sed 's|^+++ b/|'"$V"'/|' | sort -u)
 sh "$HERE/branding/install-branding.sh" $V
 echo "unpacked and patched: $W/$V"

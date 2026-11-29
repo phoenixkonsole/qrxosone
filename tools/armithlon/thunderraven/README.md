@@ -49,6 +49,7 @@ Nach Änderungen im Baum: `make-patch.py <Baum>` schreibt `thunderraven-153.8.0-
 | `comm/mailnews/base/src/moz.build` | `nsUserInfoUnix.cpp` auch für AROS (sonst fehlt der Benutzerinfo-Dienst beim Linken) |
 | `comm/mail/branding/branding-common.mozbuild` | Fenster-Icons nach `chrome/icons/default` auch für das Toolkit `aros` |
 | `comm/mail/base/content/aboutDialog.xhtml` | Auf AROS der ThunderRaven-Text, Link auf qrx.rocks, keine Spenden- und Datenschutzlinks von Mozilla |
+| `comm/third_party/rust/{libc,getrandom,libloading,rustix,socket2,mtu,errno,parking_lot_core,quinn-udp}` | Thunderbird hat eigene Kopien der Rust-Crates (Workspace `comm/rust`). ThunderCats AROS-Änderungen an `third_party/rust` gelten dort nicht; sie stehen hier noch einmal, dieselben Versionen, ohne Fuzz übertragen. `fetch.sh` berechnet die Cargo-Prüfsummen neu |
 | `comm/mail/extensions/openpgp/content/modules/RNP.sys.mjs` | Ohne js-ctypes meldet OpenPGP „nicht verfügbar“, statt mit `undefined` abzubrechen |
 
 ## Leistung
@@ -105,6 +106,16 @@ Das vorgebaute LLVM hat kein `libclang` („libclang for bindgen... not found“
 Für den eigentlichen Bau fehlen noch, in dieser Reihenfolge: LLVM mit `libclang` auf dem Stand des Branches, AROS 64 mit dem
 aktuellen `aros-5b5fd4c-qrx-m68k64.patch` (die Header des vorgebauten SDK sind älter als ThunderCat), libc++ mit Lokalisierung
 (`build-runtimes-loc.sh`), dann `make-mail.sh`.
+
+Erster Bauversuch (29.11., AROS 64 und libc++ neu gebaut): Die Proc-Macro-Crates scheiterten, weil dem vorgebauten
+rustc `proc_macro` für den Host fehlt (rustc wird mit `../rust/build-rustc.sh` neu gebaut), und Thunderbirds eigene
+Crate-Kopien hatten die AROS-Änderungen nicht (jetzt im Patch). Linkfehler gab es nur bei Hilfsprogrammen, die nicht
+ausgeliefert werden (`pingsender`, NSS-Werkzeuge wie `atob`).
+
+libc++: Der Gecko-Weg (ThunderCat) baut sie mit `../ec64-llvm/build-runtimes.sh` (Lokalisierung seit Commit `d98ddd5`),
+gegen ein AROS-64-SDK mit den Header-Änderungen desselben Commits. `build-runtimes-loc.sh` mit
+`runtimes/libcxx-22.1.2-aros-locale.patch` (aus der GIMP-Arbeit) überschneidet sich mit dem Core-Patch und greift auf
+einem frisch gepatchten Baum nicht; die beiden Fassungen von `aros.h` sind verschieden.
 
 **Noch nicht erreicht:** ein vollständiger Bau, ein Lauf im Gast und damit ein Archiv mit SHA-256 für den Katalog.
 Der Katalog enthält ThunderRaven deshalb erst als Kommentar.
