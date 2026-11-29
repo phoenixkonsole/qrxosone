@@ -4,6 +4,7 @@
 #include "llama.h"
 #include "ggml-cpu.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -51,6 +52,8 @@ extern "C" void aura_params_default(aura_params * p) {
     p->kv_f32 = 0;
     p->flash_attn = 0;
     p->poll = 50;
+    p->use_knowledge = 1;
+    p->lang = 1;
     snprintf(p->name, sizeof p->name, "Aura");
     snprintf(p->system, sizeof p->system, "%s",
         "You are %s, the AI assistant built into QRX OS One. QRX OS One is a desktop operating system "
@@ -78,6 +81,101 @@ extern "C" const char * aura_default_system(int german) {
 
 namespace {
 
+// ---------------------------------------------------------------- knowledge (knowledge.tsv)
+// Lower case, German umlauts as ae/oe/ue/ss (UTF-8), so "Prozessor" and "Menü" match "menue".
+std::string fold(const std::string & in) {
+    std::string o;
+    for (size_t i = 0; i < in.size(); i++) {
+        unsigned char c = (unsigned char) in[i];
+        if (c == 0xC3 && i + 1 < in.size()) {
+            unsigned char d = (unsigned char) in[i + 1];
+            const char * r = nullptr;
+            switch (d) {
+                case 0xA4: case 0x84: r = "ae"; break;
+                case 0xB6: case 0x96: r = "oe"; break;
+                case 0xBC: case 0x9C: r = "ue"; break;
+                case 0x9F: r = "ss"; break;
+            }
+            if (r) { o += r; i++; continue; }
+        }
+        o += (char) (c >= 'A' && c <= 'Z' ? c + 32 : c);
+    }
+    return o;
+}
+static bool word_char(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (unsigned char) c >= 0x80; }
+
+// general: keywords that start with "~" in the file; such an entry (QRX OS One, the Amiga, Aura) counts
+// half, so a more specific one wins when both match
+struct kb_entry { std::string id; std::vector<std::string> keys; std::string de, en; bool general = false; };
+
+std::vector<kb_entry> kb_load(const char * path) {
+    std::vector<kb_entry> kb;
+    FILE * f = path && *path ? fopen(path, "r") : nullptr;
+    if (!f) return kb;
+    char line[4096];
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] == '\n') continue;
+        std::string l(line);
+        while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+        std::vector<std::string> fld;
+        size_t a = 0, b;
+        while ((b = l.find('\t', a)) != std::string::npos) { fld.push_back(l.substr(a, b - a)); a = b + 1; }
+        fld.push_back(l.substr(a));
+        if (fld.size() < 4) continue;
+        kb_entry e;
+        e.id = fld[0];
+        std::string k = fold(fld[1]);
+        if (!k.empty() && k[0] == '~') { e.general = true; k.erase(0, 1); }
+        a = 0;
+        while (true) {
+            b = k.find(',', a);
+            std::string w = k.substr(a, b == std::string::npos ? std::string::npos : b - a);
+            while (!w.empty() && w[0] == ' ') w.erase(0, 1);
+            while (!w.empty() && w.back() == ' ') w.pop_back();
+            if (!w.empty()) e.keys.push_back(w);
+            if (b == std::string::npos) break;
+            a = b + 1;
+        }
+        e.de = fld[2];
+        e.en = fld[3];
+        kb.push_back(e);
+    }
+    fclose(f);
+    return kb;
+}
+
+// the entries that fit a question best: at most two, the second only if it scores half the first
+std::vector<const kb_entry *> kb_match(const std::vector<kb_entry> & kb, const std::string & question) {
+    std::string q = fold(question);
+    std::vector<std::pair<int, const kb_entry *>> scored;
+    for (const auto & e : kb) {
+        int score = 0, hits = 0;
+        // the longest keywords first; a keyword inside a place already matched does not count again
+        // ("qrx os one 64" is one match, not four)
+        std::vector<std::string> keys = e.keys;
+        std::sort(keys.begin(), keys.end(), [](const std::string & x, const std::string & y) { return x.size() > y.size(); });
+        std::vector<std::pair<size_t, size_t>> spans;
+        for (const auto & k : keys) {
+            for (size_t p = q.find(k); p != std::string::npos; p = q.find(k, p + 1)) {
+                bool inside = false;
+                for (auto & sp : spans) if (p >= sp.first && p + k.size() <= sp.second) inside = true;
+                if (inside) continue;
+                // at the start of a word; at its end too, unless the keyword is 4 letters or more (German
+                // forms: "programm" in "programme", "chip" in "chips")
+                bool before = p == 0 || !word_char(q[p - 1]) || !word_char(k[0]);
+                bool after = p + k.size() >= q.size() || !word_char(q[p + k.size()]) || !word_char(k.back()) || k.size() >= 4;
+                if (before && after) { score += 10 + (int) k.size(); hits++; spans.emplace_back(p, p + k.size()); break; }
+            }
+        }
+        if (score > 0) scored.emplace_back((score + (hits - 1) * 8) / (e.general ? 2 : 1), &e);
+    }
+    std::sort(scored.begin(), scored.end(), [](const auto & x, const auto & y) { return x.first > y.first; });
+    std::vector<const kb_entry *> out;
+    for (size_t i = 0; i < scored.size() && i < 2; i++)
+        if (i == 0 || scored[i].first * 2 >= scored[0].first) out.push_back(scored[i].second);
+    return out;
+}
+
 enum cmd_t { CMD_NONE, CMD_LOAD, CMD_ASK, CMD_NEWCHAT, CMD_QUIT };
 
 struct engine {
@@ -101,6 +199,7 @@ struct engine {
     ggml_threadpool * pool = nullptr;
     const llama_vocab * vocab = nullptr;
     std::vector<std::pair<std::string, std::string>> messages;   // role, content
+    std::vector<kb_entry> kb;
     int prev_len = 0;                   // characters of the formatted chat already in the KV cache
     std::vector<char> formatted;
 
@@ -204,6 +303,7 @@ struct engine {
         if (pool) llama_attach_threadpool(ctx, pool, pool);
 
         batch = llama_batch_ext_init(ctx);
+        kb = kb_load(p.knowledge);
         make_sampler();
         reset_chat();
 
@@ -216,6 +316,7 @@ struct engine {
             snap.ctx_size = (int)llama_n_ctx(ctx);
             snap.threads = n_threads;
             snap.host_door = ggml_cpu_qrx_host_door();
+            snap.knowledge_entries = (int) kb.size();
             snap.ctx_used = 0;
             snap.progress = 1000;
         }
@@ -263,7 +364,27 @@ struct engine {
             snap.context_reset = 0; snap.error[0] = 0;
         }
         set_state(AURA_THINKING);
-        messages.emplace_back("user", question);
+        // matching knowledge goes to the model with the question (the window shows the question only)
+        std::string content = question;
+        {
+            std::string used;
+            if (params.use_knowledge && !kb.empty()) {
+                auto hits = kb_match(kb, question);
+                if (!hits.empty()) {
+                    bool en = params.lang == 2;
+                    std::string bg = en ? "Use these facts for your answer:\n"
+                                        : "Nutze diese Fakten für deine Antwort:\n";
+                    for (auto * e : hits) {
+                        bg += "- " + (en ? e->en : e->de) + "\n";
+                        used += (used.empty() ? "" : ",") + e->id;
+                    }
+                    content = bg + (en ? "\nQuestion: " : "\nFrage: ") + question;
+                }
+            }
+            std::lock_guard<std::mutex> l(mu);
+            snprintf(snap.knowledge_used, sizeof snap.knowledge_used, "%s", used.c_str());
+        }
+        messages.emplace_back("user", content);
         int n = format(true);
         if (n < 0) { messages.pop_back(); fail("This model has no chat template llama.cpp knows.%s"); return; }
 
@@ -280,7 +401,7 @@ struct engine {
         int reserve = params.max_tokens > 0 ? params.max_tokens : 256;
         if (used + nt + reserve > n_ctx && used > 0) {
             // too long: start again with the system prompt and only this question
-            std::string q = question;
+            std::string q = content;
             reset_chat();
             messages.emplace_back("user", q);
             n = format(true);

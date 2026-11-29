@@ -72,7 +72,7 @@ fi
 # ($LLAMA_OUT: Aura, aura-llm, models.tsv); models go into SYS:Aura/Models (downloads: netctl aura-...)
 if [ -n "${QRX_AURA:-}" ] && [ -x "$QRX_AURA/Aura" ]; then
     mkdir -p "$T/Aura/Models"
-    cp "$QRX_AURA/Aura" "$QRX_AURA/aura-llm" "$QRX_AURA/models.tsv" "$T/Aura/"
+    cp "$QRX_AURA/Aura" "$QRX_AURA/aura-llm" "$QRX_AURA/models.tsv" "$QRX_AURA/knowledge.tsv" "$T/Aura/"
 fi
 # The App Store (m68k64 build: shows only apps for QRX OS One 64), with QRX_CC64 = the m68k64 clang (cc64)
 if [ -n "${QRX_CC64:-}" ]; then

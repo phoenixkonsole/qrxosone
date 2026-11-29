@@ -32,7 +32,8 @@ static aura_snapshot_t wait_change() {
 static void usage() {
     fprintf(stderr, "usage: aura-llm -m MODEL.gguf [-t THREADS] [-c CTX] [-b BATCH] [-n TOKENS] [--temp T] [--top-k K]\n"
                     "                [--top-p P] [--min-p P] [--repeat-penalty R] [--seed S] [--kv-f32] [--fa]\n"
-                    "                [--poll N] [-s SYSTEM | --de] [-p QUESTION ...]\n");
+                    "                [--poll N] [-s SYSTEM | --de | --en] [-k KNOWLEDGE.tsv]\n"
+                    "                [--no-knowledge] [-p QUESTION ...]\n");
 }
 
 // one answer: prints the text as it grows, then the statistics; false if it failed
@@ -52,6 +53,7 @@ static bool answer(const std::string & q) {
         if (s.state == AURA_ERROR) { fprintf(stderr, "\nerror: %s\n", s.error); return false; }
         if (started && s.state == AURA_READY) {
             printf("\n");
+            if (s.knowledge_used[0]) fprintf(stderr, "[knowledge: %s]\n", s.knowledge_used);
             fprintf(stderr, "[prompt %d tokens %.1f s (%.2f t/s), answer %d tokens %.1f s (%.2f t/s), context %d/%d, %d threads%s]\n",
                     s.prompt_tokens, s.prompt_ms / 1000, s.prompt_ms > 0 ? s.prompt_tokens * 1000.0 / s.prompt_ms : 0,
                     s.gen_tokens, s.gen_ms / 1000, s.gen_ms > 0 ? s.gen_tokens * 1000.0 / s.gen_ms : 0,
@@ -91,6 +93,9 @@ int main(int argc, char ** argv) {
         else if (a == "--poll") p.poll = atoi(next());
         else if (a == "-s") snprintf(p.system, sizeof p.system, "%s", next());
         else if (a == "--de") snprintf(p.system, sizeof p.system, "%s", aura_default_system(1));   // Aura's German prompt
+        else if (a == "--en") { snprintf(p.system, sizeof p.system, "%s", aura_default_system(0)); p.lang = 2; }
+        else if (a == "-k") snprintf(p.knowledge, sizeof p.knowledge, "%s", next());           // knowledge.tsv
+        else if (a == "--no-knowledge") p.use_knowledge = 0;
         else if (a == "-p") prompts.push_back(next());
         else { usage(); return 2; }
     }
@@ -102,8 +107,8 @@ int main(int argc, char ** argv) {
         aura_snapshot_t s = wait_change();
         if (s.state == AURA_ERROR) { fprintf(stderr, "error: %s\n", s.error); aura_shutdown(); return 1; }
         if (s.state == AURA_READY) {
-            fprintf(stderr, "[%s, context %d, %d threads%s]\n", s.model_desc, s.ctx_size, s.threads,
-                    s.host_door ? ", matrix products on the host" : "");
+            fprintf(stderr, "[%s, context %d, %d threads%s, %d knowledge entries]\n", s.model_desc, s.ctx_size, s.threads,
+                    s.host_door ? ", matrix products on the host" : "", s.knowledge_entries);
             break;
         }
     }
