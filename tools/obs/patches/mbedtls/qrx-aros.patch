@@ -1,0 +1,11 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x .git a/library/common.h b/library/common.h
+--- a/library/common.h	2026-07-02 15:37:17.059929800 +0000
++++ b/library/common.h	2026-11-29 10:42:42.807526538 +0000
+@@ -40,6 +40,7 @@
+     (defined(__APPLE__) && defined(__MACH__)) ||                  \
+     defined(__HAIKU__) ||                                         \
+     defined(__midipix__) ||                                       \
++    defined(__AROS__) || /* QRX OS One 64: POSIX through libqrxaroscompat */ \
+     /* Add other Unix-like platform indicators here ^^^^ */ 0
+ /* defined(MBEDTLS_PLATFORM_IS_UNIXLIKE) ==> we can include <unistd.h> */
+ #define MBEDTLS_PLATFORM_IS_UNIXLIKE

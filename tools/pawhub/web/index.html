@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>PawHub</title>
+    <link rel="icon" href="/logo.png" />
+    <!-- pawhub-server writes the boot configuration and the static prefix of this build -->
+    <script>window.BOOT = Object.assign({{PAWHUB_CONFIG}}, { static: '{{PAWHUB_BASE}}' })</script>
+    <link rel="stylesheet" href="{{PAWHUB_BASE}}renderer.css" />
+  </head>
+  <body>
+    <div id="desktop-app-container"></div>
+    <script src="{{PAWHUB_BASE}}renderer.js"></script>
+  </body>
+</html>

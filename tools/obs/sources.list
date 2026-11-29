@@ -1,0 +1,15 @@
+# pkg  component  archive  [pool directory, when not pkg]  (from archive.ubuntu.com/ubuntu/pool/<component>/<prefix>/<pool>/)
+# OBS Studio 32.2.2 for QRX OS One 64 (PawCast) and only what no other port of this repository has.
+# Qt 6.8.3 and nlohmann/json come from tools/freecad/sources.list (upstream/freecad), zlib, bzip2, xz,
+# libpng, FreeType, expat from tools/gimp/sources.list (upstream/gimp), FFmpeg 7.1.1 from
+# upstream/vlc (the KittyPlay port's archive and AROS patch).
+# fetch.sh checks every archive against the Checksums-Sha256 of its .dsc and against
+# upstream/obs-studio/SHA256SUMS, which pins what was fetched first.
+obs-studio      universe obs-studio_32.2.2+ds.orig.tar.xz
+simde           universe simde_0.8.2.orig.tar.xz
+uthash          universe uthash_2.3.0.orig.tar.gz
+jansson         main     jansson_2.14.orig.tar.gz
+x264            universe x264_0.165.3223+git20250910.0480cb0.orig.tar.xz
+curl            main     curl_8.23.0.orig.tar.gz
+speexdsp        main     speexdsp_1.2.1.orig.tar.gz
+mbedtls         universe mbedtls_3.6.7.orig.tar.bz2

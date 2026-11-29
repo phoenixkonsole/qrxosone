@@ -1,0 +1,366 @@
+/*
+ * QRXMorphOS - run MorphOS PowerPC applications next to native programs.
+ *
+ * This is a high-level emulation (HLE) layer in the spirit of Wine: a MorphOS
+ * executable (a relocatable ELF32 big-endian PowerPC object, marked with the
+ * absolute symbol __abox__) is loaded into a private 32-bit guest address
+ * space, relocated, and executed by the QRXPPC interpreter.  MorphOS system
+ * libraries are not emulated at the instruction level and no MorphOS binary
+ * is needed: library calls are intercepted and implemented by the host.
+ *
+ * MorphOS ABI as seen by the guest:
+ *   - r1 is the PPC stack, r2 points to the task's EmulHandle, r3/r4/r5 hold
+ *     the argument string, its length and SysBase at the entry point.
+ *   - address 4 holds SysBase (AbsExecBase).
+ *   - a 68k-ABI library call stores the 68k registers into the EmulHandle
+ *     (D0..D7 at 0..28, A0..A7 at 32..60), stores the library base into A6
+ *     and calls EmulHandle->EmulCallDirectOS (offset 100) with r3 = -LVO.
+ *   - code pointers handed to the OS (hooks, task entries) point to a 68k
+ *     "trap" word: 0xFF00 TRAP_LIB / 0xFF05 TRAP_LIBNR followed by the PPC
+ *     function address; the PPC function reads its arguments from the
+ *     EmulHandle again.
+ *
+ * Every EmulHandle service and every library jump-table slot points into a
+ * reserved address window above guest memory.  Executing there faults in the
+ * interpreter, and the fault address names the service; that is how host
+ * calls are dispatched without trampolines in guest memory.
+ *
+ * Each MorphOS program is its own host process (or, in QRX OS One, its own
+ * AROS task), so several MorphOS programs run side by side with native ones
+ * and are spread over the SMP cores by the host scheduler.
+ *
+ * Out of scope by design: MorphOS ROM/system binaries, 68k guest code (Trance),
+ * Altivec, and encrypted "\x7fMOS" executable containers (those are opened by
+ * MorphOS' own objdata.library; QRX does not circumvent that protection).
+ */
+#ifndef QRX_MOS_H
+#define QRX_MOS_H
+
+#include <stdint.h>
+#include <stdio.h>
+
+#include "qrx_ppc.h"
+
+#define QRX_MOS_DEFAULT_MEM (96u * 1024u * 1024u)
+#define QRX_MOS_STACK_SIZE (512u * 1024u)
+#define QRX_MOS_MAX_SECTIONS 64u
+#define QRX_MOS_MAX_FILES 64u
+#define QRX_MOS_MAX_LOCKS 256u
+#define QRX_MOS_MAX_ASSIGNS 32u
+#define QRX_MOS_MAX_LIBS 24u
+#define QRX_MOS_PATH 512u
+
+/* Reserved code window: never backed by guest memory. */
+#define QRX_MOS_MAGIC_BASE 0xF0000000u
+#define QRX_MOS_MAGIC_LIB(lib, lvo) \
+    (QRX_MOS_MAGIC_BASE | ((uint32_t)(lib) << 16) | ((uint32_t)(lvo) & 0xFFFFu))
+#define QRX_MOS_MAGIC_SVC 0xFFF00000u /* EmulHandle services and returns */
+
+enum {
+    QRX_MOS_SVC_EMULFUNC = 0x00,
+    QRX_MOS_SVC_CALLOS = 0x04,
+    QRX_MOS_SVC_CALL68K = 0x08,
+    QRX_MOS_SVC_CALLQUICK68K = 0x0C,
+    QRX_MOS_SVC_CALLDIRECTOS = 0x10,
+    QRX_MOS_SVC_CALLDIRECT68K = 0x14,
+    QRX_MOS_SVC_SPARE0 = 0x18,
+    QRX_MOS_SVC_SPARE1 = 0x1C,
+    QRX_MOS_SVC_EXIT = 0x80,   /* LR of the main entry */
+    QRX_MOS_SVC_RETURN = 0x84  /* LR of a host-to-guest call */
+};
+
+/* EmulHandle layout (offsets). */
+#define QRX_MOS_EH_D(n) ((uint32_t)(n) * 4u)
+#define QRX_MOS_EH_A(n) (32u + (uint32_t)(n) * 4u)
+#define QRX_MOS_EH_SIZE 256u
+
+typedef enum {
+    QRX_MOS_OK = 0,
+    QRX_MOS_ERR_IO,
+    QRX_MOS_ERR_FORMAT,     /* not an ELF32 BE PPC relocatable */
+    QRX_MOS_ERR_ENCRYPTED,  /* "\x7fMOS" container, see header comment */
+    QRX_MOS_ERR_RELOC,
+    QRX_MOS_ERR_UNDEFINED,
+    QRX_MOS_ERR_MEMORY
+} qrx_mos_status_t;
+
+typedef struct {
+    uint32_t base;   /* guest address of the section, 0 if not loaded */
+    uint32_t size;
+    uint32_t type;
+    uint32_t flags;
+    char name[24];
+} qrx_mos_section_t;
+
+typedef struct {
+    int used;
+    FILE *fp;
+    int is_std;          /* stdin/stdout/stderr: never fclose */
+    uint32_t guest;      /* guest struct FileHandle */
+    int interactive;
+    int ungot;           /* UnGetC character, -1 if none */
+} qrx_mos_file_t;
+
+typedef struct {
+    int used;
+    uint32_t guest;      /* guest struct FileLock */
+    char path[QRX_MOS_PATH];  /* host path */
+    char name[QRX_MOS_PATH];  /* guest-visible name (NameFromLock) */
+    void *dir;           /* DIR * during ExNext */
+} qrx_mos_lock_t;
+
+typedef struct {
+    char name[32];
+    char path[QRX_MOS_PATH];
+} qrx_mos_assign_t;
+
+#define QRX_MOS_MAX_TASKS 32u
+
+enum {
+    QRX_MOS_TASK_FREE = 0,
+    QRX_MOS_TASK_READY,
+    QRX_MOS_TASK_WAIT,     /* signals in sig_wait */
+    QRX_MOS_TASK_SEM,      /* semaphore in wait_obj */
+    QRX_MOS_TASK_SLEEP     /* until wake_ms */
+};
+
+/* How a blocking HLE call resumes: re-run the call (its result depends on
+ * state that changes, e.g. Wait) or return a fixed value (Delay). */
+enum {
+    QRX_MOS_BLOCK_NONE = 0,
+    QRX_MOS_BLOCK_SIGNALS, /* block_arg = mask, call is re-run */
+    QRX_MOS_BLOCK_SEM,     /* block_arg = semaphore, call is re-run */
+    QRX_MOS_BLOCK_SLEEP    /* block_until = host ms, returns 0 */
+};
+
+typedef struct {
+    int state;
+    qrx_ppc_state_t cpu;
+    uint32_t emul, process;
+    uint32_t sig_alloc, sig_recvd, sig_wait;
+    uint32_t wait_obj;
+    uint64_t wake_ms;
+    uint32_t stack;      /* heap block of the PPC stack, 0 for the main task */
+    uint32_t forbid;
+    uint32_t io_err, cur_dir;
+} qrx_mos_task_t;
+
+struct qrx_mos;
+typedef uint32_t (*qrx_mos_fn)(struct qrx_mos *m);
+
+typedef struct {
+    int16_t lvo;         /* negative library vector offset */
+    const char *name;
+    qrx_mos_fn fn;
+    uint8_t sysv;        /* PPC SysV ABI (r3..r10) instead of 68k registers */
+} qrx_mos_func_t;
+
+/* SysV arguments of a direct PPC library call. */
+#define QRX_R(n) (m->ppc.cpu.gpr[(n)])
+
+typedef struct {
+    const char *name;    /* "dos.library" */
+    uint16_t version;
+    uint16_t revision;
+    uint32_t pos_size;   /* bytes of library-private data after the base */
+    const qrx_mos_func_t *funcs;
+    uint32_t nfuncs;
+} qrx_mos_libdef_t;
+
+typedef struct {
+    const qrx_mos_libdef_t *def;
+    uint32_t base;       /* guest library base */
+    uint32_t calls;
+    uint32_t unknown;    /* calls of LVOs without an implementation */
+} qrx_mos_lib_t;
+
+typedef struct qrx_mos {
+    qrx_ppc_t ppc;
+    uint8_t *mem;
+    uint32_t mem_size;
+
+    /* Guest layout. */
+    uint32_t sysbase;
+    uint32_t emul;       /* EmulHandle of the (only) task */
+    uint32_t process;
+    uint32_t cli;
+    uint32_t stack_lo, stack_hi;
+    uint32_t stack68k;
+    uint32_t heap_lo, heap_hi;
+    uint32_t free_head;  /* sorted free list in guest memory */
+    uint32_t heap_used, heap_peak;
+    uint32_t brk;        /* bump pointer for permanent HLE objects */
+
+    /* Image. */
+    qrx_mos_section_t sec[QRX_MOS_MAX_SECTIONS];
+    uint32_t nsec;
+    uint32_t entry;
+    uint32_t sda_base;
+    int has_abox;
+    uint32_t relocs;
+
+    /* Libraries. */
+    qrx_mos_lib_t libs[QRX_MOS_MAX_LIBS];
+    uint32_t nlibs;
+
+    /* DOS. */
+    qrx_mos_file_t files[QRX_MOS_MAX_FILES];
+    qrx_mos_lock_t locks[QRX_MOS_MAX_LOCKS];
+    qrx_mos_assign_t assigns[QRX_MOS_MAX_ASSIGNS];
+    uint32_t nassigns;
+    uint32_t in_fh, out_fh, err_fh;   /* BPTRs */
+    uint32_t cur_dir;                 /* BPTR lock, 0 = launch directory */
+    uint32_t io_err;
+    char progdir[QRX_MOS_PATH];
+    char progname[128];
+    char root[QRX_MOS_PATH];          /* host directory for unknown volumes */
+    uint32_t argstr;
+    uint32_t arglen;
+    uint32_t prog_dir_lock;
+
+    /* Signals of the running task (copied to/from tasks[cur] on a switch). */
+    uint32_t sig_alloc;
+    uint32_t sig_recvd;
+
+    /* Tasks: each has its own PPC context, EmulHandle, Process and stack in
+     * the shared guest space.  Switches happen only at the top level (never
+     * inside a host-to-guest callback): at blocking calls and time slices. */
+    qrx_mos_task_t tasks[QRX_MOS_MAX_TASKS];
+    int cur;
+    uint32_t ntasks;     /* live tasks */
+    int block;           /* set by an HLE call that must wait (QRX_MOS_BLOCK_*) */
+    uint32_t block_arg;
+    uint64_t block_until;
+    uint32_t forbid;
+    uint32_t switches;
+    uint32_t slice_used; /* instructions of the running slice */
+    void *gui;           /* qrx_mos_gui.c state */
+
+    /* Run state. */
+    int trace;           /* log every library call to stderr */
+    int exited;
+    uint32_t exit_code;
+    uint32_t depth;      /* nested host-to-guest calls */
+    uint64_t insns;
+    uint32_t lib_calls;
+    char error[256];
+
+    /* Extension (e.g. the AmigaOS 4 layer): magic addresses with a library
+     * index >= QRX_MOS_EXT_LIB_FIRST (0xF8000000..0xFFEFFFFF) go to
+     * ext_magic, which returns r3; it may set m->block like any HLE call. */
+    uint32_t (*ext_magic)(struct qrx_mos *m, uint32_t pc);
+    void *ext;
+} qrx_mos_t;
+
+#define QRX_MOS_EXT_LIB_FIRST 0x800u
+
+/* Lifetime. */
+qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size);
+void qrx_mos_free(qrx_mos_t *m);
+
+/* Load an executable from a buffer; name is used for PROGDIR:/GetProgramName. */
+qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *data, uint32_t size);
+/* Returns non-zero if data looks like an encrypted MorphOS container. */
+int qrx_mos_is_encrypted(const uint8_t *data, uint32_t size);
+const char *qrx_mos_status_string(qrx_mos_status_t s);
+
+/* Host directory mapped to an Amiga volume or assign ("SYS", "T", ...). */
+int qrx_mos_assign(qrx_mos_t *m, const char *name, const char *host_path);
+
+/* Run the loaded program to completion; returns its exit code (or -1 when
+ * the guest stopped on a fault, in which case m->error says why). */
+int qrx_mos_run(qrx_mos_t *m, const char *args);
+
+/* ---- used by the library modules ------------------------------------ */
+uint32_t qrx_mos_rd32(qrx_mos_t *m, uint32_t a);
+uint16_t qrx_mos_rd16(qrx_mos_t *m, uint32_t a);
+uint8_t qrx_mos_rd8(qrx_mos_t *m, uint32_t a);
+void qrx_mos_wr32(qrx_mos_t *m, uint32_t a, uint32_t v);
+void qrx_mos_wr16(qrx_mos_t *m, uint32_t a, uint16_t v);
+void qrx_mos_wr8(qrx_mos_t *m, uint32_t a, uint8_t v);
+int qrx_mos_valid(qrx_mos_t *m, uint32_t a, uint32_t len);
+/* Copies a NUL-terminated guest string (truncated to size-1). */
+int qrx_mos_str(qrx_mos_t *m, uint32_t a, char *out, uint32_t size);
+uint32_t qrx_mos_strlen(qrx_mos_t *m, uint32_t a);
+void qrx_mos_put(qrx_mos_t *m, uint32_t a, const void *src, uint32_t len);
+void qrx_mos_get(qrx_mos_t *m, uint32_t a, void *dst, uint32_t len);
+
+uint32_t qrx_mos_reg(qrx_mos_t *m, unsigned off);  /* EmulHandle register */
+void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
+#define QRX_D(n) qrx_mos_reg(m, QRX_MOS_EH_D(n))
+#define QRX_A(n) qrx_mos_reg(m, QRX_MOS_EH_A(n))
+
+/* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
+uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
+void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr);
+uint32_t qrx_mos_alloc_size(qrx_mos_t *m, uint32_t addr);
+/* Permanent, never freed (library bases, HLE structures). */
+uint32_t qrx_mos_perm(qrx_mos_t *m, uint32_t size, uint32_t align);
+/* Guest copy of a host string, permanent. */
+uint32_t qrx_mos_perm_str(qrx_mos_t *m, const char *s);
+
+/* Call guest code from the host.  qrx_mos_call_ppc uses the SysV ABI
+ * (r3..r10); qrx_mos_call_68k calls a 68k-ABI code pointer with the given
+ * register file (D0..D7, A0..A6 in regs[0..14]); only PPC trap stubs are
+ * supported.  Both return r3/D0. */
+uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
+                          unsigned nargs);
+uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15]);
+/* Call a struct Hook: h_Entry with A0 = hook, A2 = object, A1 = message. */
+uint32_t qrx_mos_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj,
+                           uint32_t msg);
+
+void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...);
+/* Stop the program with a message (m->error). */
+void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...);
+/* Call library libi's LVO with the 68k registers in the EmulHandle. */
+uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo);
+
+/* Tasks (qrx_mos.c). */
+/* Start a task: code is a PPC function or an EmulLibEntry trap; task is an
+ * existing struct Task/Process to use (0 = allocate a Process).  Returns
+ * the task structure, 0 on failure. */
+uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
+                       const char *name, uint32_t stack_size, uint32_t sp);
+int qrx_mos_task_index(qrx_mos_t *m, uint32_t task);
+void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs);
+/* Can the current call block (top level and another task exists)? */
+int qrx_mos_can_block(qrx_mos_t *m);
+/* End the current task (not the main one) once the HLE call returns. */
+void qrx_mos_end_task(qrx_mos_t *m, int index);
+uint64_t qrx_mos_now_ms(void);
+void qrx_mos_sem_released(qrx_mos_t *m, uint32_t sem);
+uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version);
+
+/* RawDoFmt engine: 68k data stream (16-bit %d unless 'l').  Writes through
+ * putc(ctx, ch); returns the data pointer after the last argument. */
+uint32_t qrx_mos_rawfmt(qrx_mos_t *m, uint32_t fmt, uint32_t data,
+                        void (*putc)(void *ctx, char c), void *ctx);
+
+/* Library tables (qrx_mos_exec.c, qrx_mos_dos.c, qrx_mos_libs.c). */
+extern const qrx_mos_libdef_t qrx_mos_exec_lib;
+extern const qrx_mos_libdef_t qrx_mos_dos_lib;
+extern const qrx_mos_libdef_t qrx_mos_utility_lib;
+extern const qrx_mos_libdef_t qrx_mos_intuition_lib;
+extern const qrx_mos_libdef_t qrx_mos_graphics_lib;
+extern const qrx_mos_libdef_t qrx_mos_locale_lib;
+extern const qrx_mos_libdef_t qrx_mos_timer_dev;
+extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
+extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
+
+/* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
+int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
+int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
+int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
+int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
+void qrx_mos_gui_cleanup(qrx_mos_t *m);
+extern const qrx_mos_libdef_t *const qrx_mos_libraries[];
+extern const uint32_t qrx_mos_nlibraries;
+
+/* DOS setup hooks (qrx_mos_dos.c). */
+void qrx_mos_dos_init(qrx_mos_t *m);
+void qrx_mos_dos_cleanup(qrx_mos_t *m);
+/* Program path on the host: sets PROGDIR:, the task and command name. */
+void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);
+
+#endif

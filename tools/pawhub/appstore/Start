@@ -1,0 +1,30 @@
+.key REPOSITORY
+.bra {
+.ket }
+; PawHub for QRX OS One 64, from the QRX App Store (APPS:pawhub)
+; pawhub-server does git (libgit2), files and credentials natively and serves PawHub's window to
+; ThunderCat (APPS:thundercat); it ends by itself a few seconds after the window was closed.
+; Start [REPOSITORY]   e.g. Start Work:projects/hello  (an AROS path; it is added and opened)
+FailAt 21
+Stack 1000000
+If NOT EXISTS APPS:thundercat/ThunderCat
+  RequestChoice >NIL: "PawHub" "PawHub needs ThunderCat (the browser) from the App Store." "OK"
+  Quit 10
+EndIf
+; settings, credentials, the global git configuration and the browser profile live outside the
+; app's folder, so an update keeps them
+If NOT EXISTS SYS:Home
+  MakeDir >NIL: SYS:Home
+EndIf
+If NOT EXISTS SYS:Home/PawHub
+  MakeDir >NIL: SYS:Home/PawHub
+EndIf
+If NOT EXISTS SYS:Home/PawHub/Browser
+  MakeDir >NIL: SYS:Home/PawHub/Browser
+EndIf
+If NOT EXISTS SYS:Home/PawHub/Browser/chrome
+  MakeDir >NIL: SYS:Home/PawHub/Browser/chrome
+EndIf
+Copy >NIL: APPS:pawhub/profile/user.js SYS:Home/PawHub/Browser/user.js
+Copy >NIL: APPS:pawhub/profile/chrome/userChrome.css SYS:Home/PawHub/Browser/chrome/userChrome.css
+APPS:pawhub/pawhub-server --web APPS:pawhub/web --home SYS:Home/PawHub --ca APPS:pawhub/cacert.pem --idle-exit 15 --browser "Execute APPS:pawhub/Browser *"%u*"" --open "Execute APPS:thundercat/Start *"%u*"" {REPOSITORY}

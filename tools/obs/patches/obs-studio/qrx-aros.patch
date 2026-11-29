@@ -1,0 +1,1481 @@
+diff --git a/cmake/.CMakeBuildNumber b/cmake/.CMakeBuildNumber
+index 4cbdae9..a544b62 100644
+--- a/cmake/.CMakeBuildNumber
++++ b/cmake/.CMakeBuildNumber
+@@ -1 +1 @@
+-31845296735
+\ No newline at end of file
++31845296766
+\ No newline at end of file
+diff --git a/cmake/common/osconfig.cmake b/cmake/common/osconfig.cmake
+index 2dc6ded..74602e1 100644
+--- a/cmake/common/osconfig.cmake
++++ b/cmake/common/osconfig.cmake
+@@ -2,7 +2,13 @@
+ 
+ include_guard(GLOBAL)
+ 
+-if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
++if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++  # QRX OS One 64 (m68k64-unknown-aros), cross-built on Linux: its own modules first (cmake/aros),
++  # then the Linux ones (compiler options, helpers). OS_LINUX stays off: no X11, Wayland, PulseAudio.
++  set(CMAKE_CXX_EXTENSIONS FALSE)
++  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/aros" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/linux")
++  set(OS_AROS TRUE)
++elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+   set(CMAKE_C_EXTENSIONS FALSE)
+   set(CMAKE_CXX_EXTENSIONS FALSE)
+   list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/windows")
+diff --git a/cmake/linux/helpers.cmake b/cmake/linux/helpers.cmake
+index 494586d..9415c07 100644
+--- a/cmake/linux/helpers.cmake
++++ b/cmake/linux/helpers.cmake
+@@ -38,7 +38,10 @@ function(set_target_properties_obs target)
+     if(target STREQUAL obs-studio)
+       get_property(obs_executables GLOBAL PROPERTY _OBS_EXECUTABLES)
+       get_property(obs_modules GLOBAL PROPERTY OBS_MODULES_ENABLED)
+-      add_dependencies(${target} ${obs_executables} ${obs_modules})
++      # (QRX OS One 64 has neither: the muxer runs in a thread, modules are static archives)
++      if(obs_executables OR obs_modules)
++        add_dependencies(${target} ${obs_executables} ${obs_modules})
++      endif()
+ 
+       target_add_resource(${target} "${CMAKE_CURRENT_SOURCE_DIR}/../AUTHORS"
+                           "${OBS_DATA_DESTINATION}/obs-studio/authors"
+diff --git a/frontend/CMakeLists.txt b/frontend/CMakeLists.txt
+index f0cde6b..acdde33 100644
+--- a/frontend/CMakeLists.txt
++++ b/frontend/CMakeLists.txt
+@@ -77,13 +77,18 @@ elseif(OS_MACOS)
+   include(cmake/os-macos.cmake)
+ elseif(OS_LINUX)
+   include(cmake/os-linux.cmake)
++elseif(OS_AROS)
++  include(cmake/os-aros.cmake)
+ elseif(OS_FREEBSD OR OS_OPENBSD)
+   include(cmake/os-freebsd.cmake)
+ endif()
+ 
+ foreach(graphics_library IN ITEMS opengl metal d3d11)
+   string(TOUPPER ${graphics_library} graphics_library_U)
+-  if(TARGET OBS::libobs-${graphics_library})
++  if(OS_AROS AND TARGET OBS::libobs-${graphics_library})
++    # QRX OS One 64: the module linked into the program, found by name (libobs/obs-aros.c)
++    target_compile_definitions(obs-studio PRIVATE DL_${graphics_library_U}="libobs-${graphics_library}")
++  elseif(TARGET OBS::libobs-${graphics_library})
+     target_compile_definitions(
+       obs-studio
+       PRIVATE
+diff --git a/frontend/OBSApp.cpp b/frontend/OBSApp.cpp
+index 0d6d0e2..8717cd8 100644
+--- a/frontend/OBSApp.cpp
++++ b/frontend/OBSApp.cpp
+@@ -942,7 +942,9 @@ OBSApp::OBSApp(int &argc, char **argv, profiler_name_store_t *store)
+ 	connectSignal(sigAbrtFileDescriptor, sigAbrtNotifier, &OBSApp::processSigAbrt);
+ 	connectSignal(sigQuitFileDescriptor, sigQuitNotifier, &OBSApp::processSigQuit);
+ #endif
++#if QT_CONFIG(sessionmanager) /* not in Qt for QRX OS One 64 */
+ 	connect(qApp, &QGuiApplication::commitDataRequest, this, &OBSApp::commitData, Qt::DirectConnection);
++#endif
+ 
+ 	if (multi) {
+ 		crashHandler_ = std::make_unique<OBS::CrashHandler>();
+@@ -1228,7 +1230,7 @@ bool OBSApp::OBSInit()
+ 
+ 	qRegisterMetaType<VoidFunc>("VoidFunc");
+ 
+-#if !defined(_WIN32) && !defined(__APPLE__)
++#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__AROS__) /* QRX OS One 64: Qt's "aros" platform */
+ 	if (QApplication::platformName() == "xcb") {
+ #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+ 		auto native = qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
+@@ -1349,6 +1351,8 @@ string OBSApp::GetVersionString(bool platform) const
+ 		ver << "openbsd)";
+ #elif __FreeBSD__
+ 		ver << "freebsd)";
++#elif defined(__AROS__)
++		ver << "qrx os one 64)";
+ #else /* assume linux for the time being */
+ 		ver << "linux)";
+ #endif
+@@ -1980,6 +1984,7 @@ void OBSApp::processSigQuit()
+ }
+ #endif
+ 
++#if QT_CONFIG(sessionmanager)
+ void OBSApp::commitData(QSessionManager &manager)
+ {
+ 	OBSBasic *main = OBSBasic::Get();
+@@ -1991,6 +1996,7 @@ void OBSApp::commitData(QSessionManager &manager)
+ 		}
+ 	}
+ }
++#endif
+ 
+ void OBSApp::applicationShutdown() noexcept
+ {
+diff --git a/frontend/OBSApp.hpp b/frontend/OBSApp.hpp
+index fc5774e..3c87d8f 100644
+--- a/frontend/OBSApp.hpp
++++ b/frontend/OBSApp.hpp
+@@ -136,7 +136,9 @@ private:
+ #endif
+ 
+ private slots:
++#if QT_CONFIG(sessionmanager)
+ 	void commitData(QSessionManager &manager);
++#endif
+ 	void addLogLine(int logLevel, const QString &message);
+ 	void themeFileChanged(const QString &);
+ 	void applicationShutdown() noexcept;
+diff --git a/frontend/api/CMakeLists.txt b/frontend/api/CMakeLists.txt
+index a2fa52d..5248b63 100644
+--- a/frontend/api/CMakeLists.txt
++++ b/frontend/api/CMakeLists.txt
+@@ -22,4 +22,6 @@ if(OS_WINDOWS OR OS_MACOS)
+   set_property(TARGET obs-frontend-api PROPERTY PREFIX "")
+ endif()
+ 
+-target_export(obs-frontend-api)
++if(NOT OS_AROS)
++  target_export(obs-frontend-api)
++endif()
+diff --git a/frontend/data/locale/de-DE.ini b/frontend/data/locale/de-DE.ini
+index f2bc92f..702a2cb 100644
+--- a/frontend/data/locale/de-DE.ini
++++ b/frontend/data/locale/de-DE.ini
+@@ -1315,3 +1315,6 @@ PluginManager.Section.Discover="Durchsuchen"
+ PluginManager.Section.Manage="Installiert"
+ PluginManager.Section.Manage.Title="Aktive Plugins verwalten"
+ Accessible.Widget.Name.AlignmentSelector="Ausrichtungsauswahl"
++
++# QRX OS One 64 (PawCast)
++QRX.BasedOn="basiert auf OBS Studio %1, kein Produkt des OBS Project"
+diff --git a/frontend/data/locale/en-US.ini b/frontend/data/locale/en-US.ini
+index b5cc638..78220a5 100644
+--- a/frontend/data/locale/en-US.ini
++++ b/frontend/data/locale/en-US.ini
+@@ -1680,3 +1680,6 @@ PluginManager.Section.Manage.Title="Manage Enabled Plugins"
+ 
+ # Custom Widget Localization
+ Accessible.Widget.Name.AlignmentSelector="Alignment Selector"
++
++# QRX OS One 64 (PawCast)
++QRX.BasedOn="based on OBS Studio %1, not a product of the OBS Project"
+diff --git a/frontend/data/themes/Yami.obt b/frontend/data/themes/Yami.obt
+index e1f26ef..b64e773 100644
+--- a/frontend/data/themes/Yami.obt
++++ b/frontend/data/themes/Yami.obt
+@@ -2042,7 +2042,7 @@ QTableView::indicator:checked:disabled {
+ QCheckBox::indicator:unchecked:disabled,
+ QGroupBox::indicator:unchecked:disabled,
+ QTableView::indicator:unchecked:disabled {
+-    image: url(theme:Yami/checkbox_unchecked_disabled.svg);
++    image: url(theme:Yami/checkbox_unchecked_dis.svg);
+ }
+ 
+ /* Icon Checkboxes */
+diff --git a/frontend/data/themes/Yami_Light.ovt b/frontend/data/themes/Yami_Light.ovt
+index 82ff22f..73b9562 100644
+--- a/frontend/data/themes/Yami_Light.ovt
++++ b/frontend/data/themes/Yami_Light.ovt
+@@ -286,7 +286,7 @@ QTableView::indicator:checked:disabled {
+ QCheckBox::indicator:unchecked:disabled,
+ QGroupBox::indicator:unchecked:disabled,
+ QTableView::indicator:unchecked:disabled {
+-    image: url(theme:Light/checkbox_unchecked_disabled.svg);
++    image: url(theme:Light/checkbox_unchecked_dis.svg);
+ }
+ 
+ .indicator-lock::indicator:checked,
+diff --git a/frontend/dialogs/OBSAbout.cpp b/frontend/dialogs/OBSAbout.cpp
+index 9660008..91c3eda 100644
+--- a/frontend/dialogs/OBSAbout.cpp
++++ b/frontend/dialogs/OBSAbout.cpp
+@@ -30,6 +30,10 @@ OBSAbout::OBSAbout(QWidget *parent) : QDialog(parent), ui(new Ui::OBSAbout)
+ 	QString ver = obs_get_version_string();
+ 
+ 	ui->version->setText(ver + bitness);
++#ifdef QRX_APP_NAME
++	ui->name->setText(QRX_APP_NAME);
++	ui->version->setText(QString(QRX_APP_VERSION " – ") + QTStr("QRX.BasedOn").arg(ver) + bitness);
++#endif
+ 
+ 	ui->contribute->setText(QTStr("About.Contribute"));
+ 
+diff --git a/frontend/obs-main.cpp b/frontend/obs-main.cpp
+index df0ec63..836dabf 100644
+--- a/frontend/obs-main.cpp
++++ b/frontend/obs-main.cpp
+@@ -502,7 +502,9 @@ static int run_program(fstream &logFile, int argc, char *argv[])
+ 	QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
+ #endif
+ 
++#if QT_CONFIG(library) /* Qt for QRX OS One 64 loads no plugins: they are linked in */
+ 	QCoreApplication::addLibraryPath(".");
++#endif
+ 
+ #if __APPLE__
+ 	InstallNSApplicationSubclass();
+@@ -880,8 +882,15 @@ static void set_process_mitigation_policies()
+ #define ALLOW_PORTABLE_MODE 0
+ #endif
+ 
++#ifdef __AROS__
++extern "C" void qrx_bt_anchor(void); /* libqrxaroscompat: the load base for tools/armithlon/ec64prof.py */
++#endif
+ int main(int argc, char *argv[])
+ {
++#ifdef __AROS__
++	if (getenv("QRX_PROFILE_ANCHOR"))
++		printf("QRXBT anchor %lx\n", (unsigned long)(uintptr_t)&qrx_bt_anchor);
++#endif
+ #ifndef _WIN32
+ 	using SignalHandlerCallback = decltype(OBSApp::sigIntSignalHandler);
+ 
+@@ -910,11 +919,17 @@ int main(int argc, char *argv[])
+ 	// pthread_sigmask returns 0 on success
+ 	bool signalMaskChanged = pthread_sigmask(SIG_BLOCK, &sigpipeMask, &savedMask) == 0;
+ 
++#ifdef __AROS__
++	/* QRX OS One 64: AROS has no signal masks (sigprocmask is not implemented) and its sockets
++	 * raise no SIGPIPE; nothing to block */
++	(void)signalMaskChanged;
++#else
+ 	if (!signalMaskChanged) {
+ 		perror("Unexpected failure to add 'SIG_BLOCK' to 'SIGPIPE' signal mask.");
+ 		exit(1);
+ 	}
+ #endif
++#endif
+ 
+ #ifdef _WIN32
+ 	// Abort as early as possible if MSVC runtime is outdated
+diff --git a/frontend/widgets/OBSBasic.cpp b/frontend/widgets/OBSBasic.cpp
+index b6f5445..8a44e1b 100644
+--- a/frontend/widgets/OBSBasic.cpp
++++ b/frontend/widgets/OBSBasic.cpp
+@@ -752,7 +752,12 @@ bool OBSBasic::InitBasicConfigDefaults()
+ 	config_set_default_uint(activeConfiguration, "SimpleOutput", "VBitrate", 6000);
+ 	config_set_default_uint(activeConfiguration, "SimpleOutput", "ABitrate", 160);
+ 	config_set_default_bool(activeConfiguration, "SimpleOutput", "UseAdvanced", false);
++#ifdef __AROS__
++	/* QRX OS One 64: x264 runs without SIMD on the 68100EC64; its fastest preset by default */
++	config_set_default_string(activeConfiguration, "SimpleOutput", "Preset", "ultrafast");
++#else
+ 	config_set_default_string(activeConfiguration, "SimpleOutput", "Preset", "veryfast");
++#endif
+ 	config_set_default_string(activeConfiguration, "SimpleOutput", "NVENCPreset2", "p5");
+ 	config_set_default_string(activeConfiguration, "SimpleOutput", "RecQuality", "Stream");
+ 	config_set_default_bool(activeConfiguration, "SimpleOutput", "RecRB", false);
+@@ -853,7 +858,12 @@ bool OBSBasic::InitBasicConfigDefaults()
+ 	}
+ 
+ 	config_set_default_uint(activeConfiguration, "Video", "FPSType", 0);
++#ifdef __AROS__
++	/* QRX OS One 64: 20 frames per second by default (rendering, capture and encoding share the cores) */
++	config_set_default_string(activeConfiguration, "Video", "FPSCommon", "20");
++#else
+ 	config_set_default_string(activeConfiguration, "Video", "FPSCommon", "30");
++#endif
+ 	config_set_default_uint(activeConfiguration, "Video", "FPSInt", 30);
+ 	config_set_default_uint(activeConfiguration, "Video", "FPSNum", 30);
+ 	config_set_default_uint(activeConfiguration, "Video", "FPSDen", 1);
+@@ -2127,12 +2137,17 @@ void OBSBasic::UpdateTitleBar()
+ 	const char *profile = config_get_string(App()->GetUserConfig(), "Basic", "Profile");
+ 	const char *sceneCollection = config_get_string(App()->GetUserConfig(), "Basic", "SceneCollection");
+ 
++#ifdef QRX_APP_NAME
++	/* QRX OS One 64: the port has a name of its own (tools/obs/README.md, "Name und Marke") */
++	name << QRX_APP_NAME << " " << QRX_APP_VERSION << " (OBS Studio " << App()->GetVersionString(false) << ")";
++#else
+ 	name << "OBS ";
+ 	if (previewProgramMode) {
+ 		name << "Studio ";
+ 	}
+ 
+ 	name << App()->GetVersionString(false);
++#endif
+ 	if (safe_mode) {
+ 		name << " (" << Str("TitleBar.SafeMode") << ")";
+ 	}
+diff --git a/frontend/widgets/OBSBasic_Browser.cpp b/frontend/widgets/OBSBasic_Browser.cpp
+index 61dee0c..c755398 100644
+--- a/frontend/widgets/OBSBasic_Browser.cpp
++++ b/frontend/widgets/OBSBasic_Browser.cpp
+@@ -30,6 +30,9 @@ using namespace json11;
+ #endif
+ 
+ #include <random>
++#ifdef __AROS__
++extern "C" void arc4random_buf(void *buf, size_t n); /* libqrxaroscompat */
++#endif
+ 
+ struct QCef;
+ struct QCefCookieManager;
+@@ -165,8 +168,14 @@ void OBSBasic::AddExtraBrowserDock(const QString &title, const QString &url, con
+ 
+ static std::string GenId()
+ {
++#ifdef __AROS__ /* QRX OS One 64: libc++ without random_device; the host's entropy */
++	uint64_t seed;
++	arc4random_buf(&seed, sizeof seed);
++	std::mt19937_64 e2(seed);
++#else
+ 	std::random_device rd;
+ 	std::mt19937_64 e2(rd());
++#endif
+ 	std::uniform_int_distribution<uint64_t> dist(0, 0xFFFFFFFFFFFFFFFF);
+ 
+ 	uint64_t id = dist(e2);
+diff --git a/frontend/widgets/OBSQTDisplay.cpp b/frontend/widgets/OBSQTDisplay.cpp
+index 9e65f4d..d2775d7 100644
+--- a/frontend/widgets/OBSQTDisplay.cpp
++++ b/frontend/widgets/OBSQTDisplay.cpp
+@@ -3,9 +3,13 @@
+ #include <utility/display-helpers.hpp>
+ #include <utility/SurfaceEventFilter.hpp>
+ 
+-#if !defined(_WIN32) && !defined(__APPLE__)
++#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__AROS__)
+ #include <obs-nix-platform.h>
+ #endif
++#ifdef __AROS__
++#include <QPainter>
++#include <QPointer>
++#endif
+ 
+ #include <QWindow>
+ #ifdef ENABLE_WAYLAND
+@@ -40,7 +44,10 @@ static bool QTToGSWindow(QWindow *window, gs_window &gswindow)
+ {
+ 	bool success = true;
+ 
+-#ifdef _WIN32
++#ifdef __AROS__
++	UNUSED_PARAMETER(window);
++	UNUSED_PARAMETER(gswindow);
++#elif defined(_WIN32)
+ 	gswindow.hwnd = (HWND)window->winId();
+ #elif __APPLE__
+ 	gswindow.view = (id)window->winId();
+@@ -70,6 +77,65 @@ static bool QTToGSWindow(QWindow *window, gs_window &gswindow)
+ 	return success;
+ }
+ 
++#ifdef __AROS__
++void *OBSQTDisplay::LockFrame(void *param, uint32_t cx, uint32_t cy, uint32_t *linesize)
++{
++	OBSQTDisplay *d = static_cast<OBSQTDisplay *>(param);
++	QImage &back = d->frames[1 - d->front];
++	if (back.width() != (int)cx || back.height() != (int)cy)
++		back = QImage((int)cx, (int)cy, QImage::Format_RGB32); /* A R G B bytes on big endian */
++	if (back.isNull())
++		return nullptr;
++	*linesize = (uint32_t)back.bytesPerLine();
++	return back.bits();
++}
++
++void OBSQTDisplay::UnlockFrame(void *param, bool drawn)
++{
++	OBSQTDisplay *d = static_cast<OBSQTDisplay *>(param);
++	if (!drawn)
++		return;
++	{
++		QMutexLocker lock(&d->frameMutex);
++		d->front = 1 - d->front;
++	}
++	/* one repaint at a time: the GUI thread takes the newest frame when it gets to it */
++	if (!d->updatePending.exchange(true)) {
++		QPointer<OBSQTDisplay> self(d);
++		QMetaObject::invokeMethod(
++			d,
++			[self]() {
++				if (self) {
++					self->updatePending = false;
++					self->update();
++				}
++			},
++			Qt::QueuedConnection);
++	}
++}
++
++void OBSQTDisplay::showEvent(QShowEvent *event)
++{
++	QWidget::showEvent(event);
++	CreateDisplay();
++	if (display) {
++		QSize size = GetPixelSize(this);
++		obs_display_resize(display, size.width(), size.height());
++	}
++}
++
++void OBSQTDisplay::hideEvent(QHideEvent *event)
++{
++	QWidget::hideEvent(event);
++	display = nullptr;
++}
++
++OBSQTDisplay::OBSQTDisplay(QWidget *parent, Qt::WindowFlags flags) : QWidget(parent, flags)
++{
++	setAttribute(Qt::WA_OpaquePaintEvent);
++	setAttribute(Qt::WA_NoSystemBackground);
++}
++#else
+ OBSQTDisplay::OBSQTDisplay(QWidget *parent, Qt::WindowFlags flags) : QWidget(parent, flags)
+ {
+ 	setAttribute(Qt::WA_PaintOnScreen);
+@@ -107,6 +173,7 @@ OBSQTDisplay::OBSQTDisplay(QWidget *parent, Qt::WindowFlags flags) : QWidget(par
+ 
+ 	windowHandle()->installEventFilter(new SurfaceEventFilter(this));
+ }
++#endif
+ 
+ QColor OBSQTDisplay::GetDisplayBackgroundColor() const
+ {
+@@ -138,9 +205,14 @@ void OBSQTDisplay::CreateDisplay()
+ 		return;
+ 	}
+ 
++#ifdef __AROS__
++	if (!isVisible() || !window()->windowHandle() || !window()->windowHandle()->isExposed())
++		return;
++#else
+ 	if (!windowHandle()->isExposed()) {
+ 		return;
+ 	}
++#endif
+ 
+ 	QSize size = GetPixelSize(this);
+ 
+@@ -150,9 +222,15 @@ void OBSQTDisplay::CreateDisplay()
+ 	info.format = GS_BGRA;
+ 	info.zsformat = GS_ZS_NONE;
+ 
++#ifdef __AROS__
++	info.window.param = this;
++	info.window.lock_frame = LockFrame;
++	info.window.unlock_frame = UnlockFrame;
++#else
+ 	if (!QTToGSWindow(windowHandle(), info.window)) {
+ 		return;
+ 	}
++#endif
+ 
+ 	display = obs_display_create(&info, backgroundColor);
+ 
+@@ -163,7 +241,21 @@ void OBSQTDisplay::paintEvent(QPaintEvent *event)
+ {
+ 	CreateDisplay();
+ 
++#ifdef __AROS__
++	QPainter p(this);
++	QMutexLocker lock(&frameMutex);
++	const QImage &img = frames[front];
++	if (!img.isNull())
++		p.drawImage(0, 0, img);
++	/* what the frame does not cover (just resized): the background */
++	QColor bg = rgba_to_color(backgroundColor);
++	if (img.width() < width())
++		p.fillRect(img.width(), 0, width() - img.width(), height(), bg);
++	if (img.height() < height())
++		p.fillRect(0, img.height(), img.width(), height() - img.height(), bg);
++#else
+ 	QWidget::paintEvent(event);
++#endif
+ }
+ 
+ void OBSQTDisplay::moveEvent(QMoveEvent *event)
+@@ -204,7 +296,11 @@ void OBSQTDisplay::resizeEvent(QResizeEvent *event)
+ 
+ QPaintEngine *OBSQTDisplay::paintEngine() const
+ {
++#ifdef __AROS__
++	return QWidget::paintEngine();
++#else
+ 	return nullptr;
++#endif
+ }
+ 
+ void OBSQTDisplay::OnMove()
+diff --git a/frontend/widgets/OBSQTDisplay.hpp b/frontend/widgets/OBSQTDisplay.hpp
+index 94ad829..aadd2e8 100644
+--- a/frontend/widgets/OBSQTDisplay.hpp
++++ b/frontend/widgets/OBSQTDisplay.hpp
+@@ -3,6 +3,11 @@
+ #include <obs.hpp>
+ 
+ #include <QWidget>
++#ifdef __AROS__
++#include <QImage>
++#include <QMutex>
++#include <atomic>
++#endif
+ 
+ #define GREY_COLOR_BACKGROUND 0xFF4C4C4C
+ 
+@@ -14,6 +19,20 @@ class OBSQTDisplay : public QWidget {
+ 	OBSDisplay display;
+ 	bool destroying = false;
+ 
++#ifdef __AROS__
++	/* QRX OS One 64: no native child windows. libobs-opengl reads each frame back from the GL door
++	 * into back (gs_window.lock_frame, graphics thread); unlock swaps it with front, and paintEvent
++	 * draws front like any widget, so menus, docks and popups clip it as Qt does. */
++	QImage frames[2];
++	int front = 0;
++	QMutex frameMutex;
++	std::atomic<bool> updatePending{false};
++	static void *LockFrame(void *param, uint32_t cx, uint32_t cy, uint32_t *linesize);
++	static void UnlockFrame(void *param, bool drawn);
++	virtual void showEvent(QShowEvent *event) override;
++	virtual void hideEvent(QHideEvent *event) override;
++#endif
++
+ protected:
+ 	virtual void paintEvent(QPaintEvent *event) override;
+ 	virtual void moveEvent(QMoveEvent *event) override;
+diff --git a/libobs-opengl/CMakeLists.txt b/libobs-opengl/CMakeLists.txt
+index ca21d99..fa20b64 100644
+--- a/libobs-opengl/CMakeLists.txt
++++ b/libobs-opengl/CMakeLists.txt
+@@ -28,6 +28,7 @@ target_sources(
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:gl-nix.c>
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:gl-x11-egl.c>
+     $<$<PLATFORM_ID:Windows>:gl-windows.c>
++    $<$<PLATFORM_ID:AROS>:gl-aros.c>
+     gl-helpers.c
+     gl-helpers.h
+     gl-indexbuffer.c
+@@ -55,6 +56,7 @@ target_link_libraries(
+     OBS::glad
+     "$<$<PLATFORM_ID:Darwin>:$<LINK_LIBRARY:FRAMEWORK,Cocoa.framework>>"
+     "$<$<PLATFORM_ID:Darwin>:$<LINK_LIBRARY:FRAMEWORK,IOSurface.framework>>"
++    $<$<PLATFORM_ID:AROS>:QRX::qgl3>
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:Libdrm::Libdrm>
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:XCB::XCB>
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:X11::XCB>
+diff --git a/libobs-opengl/gl-helpers.c b/libobs-opengl/gl-helpers.c
+index 86ea4bd..da05d58 100644
+--- a/libobs-opengl/gl-helpers.c
++++ b/libobs-opengl/gl-helpers.c
+@@ -116,6 +116,12 @@ bool gl_copy_texture(struct gs_device *device, struct gs_texture *dst, uint32_t
+ }
+ 
+ bool gl_create_buffer(GLenum target, GLuint *buffer, GLsizeiptr size, const GLvoid *data, GLenum usage)
++{
++	return gl_create_buffer_elem(target, buffer, size, data, usage, 4);
++}
++
++bool gl_create_buffer_elem(GLenum target, GLuint *buffer, GLsizeiptr size, const GLvoid *data, GLenum usage,
++			   unsigned elem)
+ {
+ 	bool success;
+ 	if (!gl_gen_buffers(1, buffer))
+@@ -123,7 +129,12 @@ bool gl_create_buffer(GLenum target, GLuint *buffer, GLsizeiptr size, const GLvo
+ 	if (!gl_bind_buffer(target, *buffer))
+ 		return false;
+ 
++#ifdef __AROS__
++	qrx_gl_buffer_data(target, size, data, usage, elem);
++#else
++	UNUSED_PARAMETER(elem);
+ 	glBufferData(target, size, data, usage);
++#endif
+ 	success = gl_success("glBufferData");
+ 
+ 	gl_bind_buffer(target, 0);
+@@ -131,6 +142,11 @@ bool gl_create_buffer(GLenum target, GLuint *buffer, GLsizeiptr size, const GLvo
+ }
+ 
+ bool update_buffer(GLenum target, GLuint buffer, const void *data, size_t size)
++{
++	return update_buffer_elem(target, buffer, data, size, 4);
++}
++
++bool update_buffer_elem(GLenum target, GLuint buffer, const void *data, size_t size, unsigned elem)
+ {
+ 	void *ptr;
+ 	bool success = true;
+@@ -138,6 +154,16 @@ bool update_buffer(GLenum target, GLuint buffer, const void *data, size_t size)
+ 	if (!gl_bind_buffer(target, buffer))
+ 		return false;
+ 
++#ifdef __AROS__
++	/* no mapped buffers through the door: the data into the stream, without a round trip */
++	(void)ptr;
++	success = qrx_gl_buffer_upload(target, data, size, elem);
++	gl_bind_buffer(target, 0);
++	return success;
++#else
++	UNUSED_PARAMETER(elem);
++#endif
++
+ 	/* glMapBufferRange with these flags will actually give far better
+ 	 * performance than a plain glMapBuffer call */
+ 	ptr = glMapBufferRange(target, 0, size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+diff --git a/libobs-opengl/gl-helpers.h b/libobs-opengl/gl-helpers.h
+index be96368..7a48bbb 100644
+--- a/libobs-opengl/gl-helpers.h
++++ b/libobs-opengl/gl-helpers.h
+@@ -65,8 +65,20 @@ static const char *gl_error_to_str(GLenum errorcode)
+  * make a bunch of helper functions to make it a bit easier to handle errors
+  */
+ 
++#ifdef __AROS__
++/* QRX OS One 64: glGetError is a round trip through the GL door; asked only with
++ * QRX_OBS_GL_DEBUG=1 (gl-aros.c) */
++extern bool qrx_gl_check_errors;
++extern bool qrx_gl_buffer_upload(GLenum target, const void *data, size_t size, unsigned elem);
++extern void qrx_gl_buffer_data(GLenum target, GLsizeiptr size, const GLvoid *data, GLenum usage, unsigned elem);
++#endif
++
+ static inline bool gl_success(const char *funcname)
+ {
++#ifdef __AROS__
++	if (!qrx_gl_check_errors)
++		return true;
++#endif
+ 	GLenum errorcode = glGetError();
+ 	if (errorcode != GL_NO_ERROR) {
+ 		int attempts = 8;
+@@ -222,3 +234,8 @@ extern bool gl_copy_texture(struct gs_device *device, struct gs_texture *dst, ui
+ extern bool gl_create_buffer(GLenum target, GLuint *buffer, GLsizeiptr size, const GLvoid *data, GLenum usage);
+ 
+ extern bool update_buffer(GLenum target, GLuint buffer, const void *data, size_t size);
++/* buffers whose elements are elem bytes wide (vertex data 4, indices 2 or 4): on QRX OS One 64
++ * they go to the host little endian */
++extern bool gl_create_buffer_elem(GLenum target, GLuint *buffer, GLsizeiptr size, const GLvoid *data, GLenum usage,
++				  unsigned elem);
++extern bool update_buffer_elem(GLenum target, GLuint buffer, const void *data, size_t size, unsigned elem);
+diff --git a/libobs-opengl/gl-indexbuffer.c b/libobs-opengl/gl-indexbuffer.c
+index 5a9e8c8..f8a9928 100644
+--- a/libobs-opengl/gl-indexbuffer.c
++++ b/libobs-opengl/gl-indexbuffer.c
+@@ -22,7 +22,8 @@ static inline bool init_ib(struct gs_index_buffer *ib)
+ 	GLenum usage = ib->dynamic ? GL_DYNAMIC_DRAW : GL_STATIC_DRAW;
+ 	bool success;
+ 
+-	success = gl_create_buffer(GL_ELEMENT_ARRAY_BUFFER, &ib->buffer, ib->size, ib->data, usage);
++	success = gl_create_buffer_elem(GL_ELEMENT_ARRAY_BUFFER, &ib->buffer, ib->size, ib->data, usage,
++					 ib->type == GS_UNSIGNED_SHORT ? 2 : 4);
+ 
+ 	if (!ib->dynamic) {
+ 		bfree(ib->data);
+@@ -74,7 +75,8 @@ static inline void gs_indexbuffer_flush_internal(gs_indexbuffer_t *ib, const voi
+ 		goto fail;
+ 	}
+ 
+-	if (!update_buffer(GL_ELEMENT_ARRAY_BUFFER, ib->buffer, data, ib->size))
++	if (!update_buffer_elem(GL_ELEMENT_ARRAY_BUFFER, ib->buffer, data, ib->size,
++				ib->type == GS_UNSIGNED_SHORT ? 2 : 4))
+ 		goto fail;
+ 
+ 	return;
+diff --git a/libobs-opengl/gl-stagesurf.c b/libobs-opengl/gl-stagesurf.c
+index 4028a1e..76a038c 100644
+--- a/libobs-opengl/gl-stagesurf.c
++++ b/libobs-opengl/gl-stagesurf.c
+@@ -70,6 +70,9 @@ void gs_stagesurface_destroy(gs_stagesurf_t *stagesurf)
+ 	if (stagesurf) {
+ 		if (stagesurf->pack_buffer)
+ 			gl_delete_buffers(1, &stagesurf->pack_buffer);
++#ifdef __AROS__
++		bfree(stagesurf->staging);
++#endif
+ 
+ 		bfree(stagesurf);
+ 	}
+@@ -201,6 +204,24 @@ enum gs_color_format gs_stagesurface_get_color_format(const gs_stagesurf_t *stag
+ 
+ bool gs_stagesurface_map(gs_stagesurf_t *stagesurf, uint8_t **data, uint32_t *linesize)
+ {
++#ifdef __AROS__
++	/* QRX OS One 64: the pack buffer was filled on the GPU by device_stage_texture (frames ago);
++	 * one read of it into guest memory (the host's pack state swaps multi-byte elements to the
++	 * guest's order, bytes stay as they are) */
++	{
++		size_t row = (stagesurf->width * stagesurf->bytes_per_pixel + 3) & ~(size_t)3;
++		size_t size = row * stagesurf->height;
++		if (!stagesurf->staging)
++			stagesurf->staging = bmalloc(size);
++		if (!gl_bind_buffer(GL_PIXEL_PACK_BUFFER, stagesurf->pack_buffer))
++			goto fail;
++		glGetBufferSubData(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)size, stagesurf->staging);
++		gl_bind_buffer(GL_PIXEL_PACK_BUFFER, 0);
++		*data = stagesurf->staging;
++		*linesize = stagesurf->bytes_per_pixel * stagesurf->width;
++		return true;
++	}
++#endif
+ 	if (!gl_bind_buffer(GL_PIXEL_PACK_BUFFER, stagesurf->pack_buffer))
+ 		goto fail;
+ 
+@@ -220,6 +241,10 @@ fail:
+ 
+ void gs_stagesurface_unmap(gs_stagesurf_t *stagesurf)
+ {
++#ifdef __AROS__
++	UNUSED_PARAMETER(stagesurf);
++	return;
++#endif
+ 	if (!gl_bind_buffer(GL_PIXEL_PACK_BUFFER, stagesurf->pack_buffer))
+ 		return;
+ 
+diff --git a/libobs-opengl/gl-subsystem.h b/libobs-opengl/gl-subsystem.h
+index 8ed780c..d39ebbb 100644
+--- a/libobs-opengl/gl-subsystem.h
++++ b/libobs-opengl/gl-subsystem.h
+@@ -558,6 +558,9 @@ struct gs_texture_2d {
+ 	uint32_t height;
+ 	bool gen_mipmaps;
+ 	GLuint unpack_buffer;
++#ifdef __AROS__
++	uint8_t *staging; /* what gs_texture_map hands out (no mapped buffers through the GL door) */
++#endif
+ };
+ 
+ struct gs_texture_3d {
+@@ -588,6 +591,9 @@ struct gs_stage_surface {
+ 	GLint gl_internal_format;
+ 	GLenum gl_type;
+ 	GLuint pack_buffer;
++#ifdef __AROS__
++	uint8_t *staging; /* what gs_stagesurface_map hands out, read from the pack buffer */
++#endif
+ };
+ 
+ struct gs_zstencil_buffer {
+diff --git a/libobs-opengl/gl-texture2d.c b/libobs-opengl/gl-texture2d.c
+index 1c6251e..933fb76 100644
+--- a/libobs-opengl/gl-texture2d.c
++++ b/libobs-opengl/gl-texture2d.c
+@@ -97,8 +97,10 @@ gs_texture_t *device_texture_create(gs_device_t *device, uint32_t width, uint32_
+ 		goto fail;
+ 
+ 	if (!tex->base.is_dummy) {
++#ifndef __AROS__ /* QRX OS One 64: dynamic textures upload from guest memory (gs_texture_unmap) */
+ 		if (tex->base.is_dynamic && !create_pixel_unpack_buffer(tex))
+ 			goto fail;
++#endif
+ 		if (!upload_texture_2d(tex, data))
+ 			goto fail;
+ 	} else {
+@@ -141,6 +143,9 @@ void gs_texture_destroy(gs_texture_t *tex)
+ 			struct gs_texture_2d *tex2d = (struct gs_texture_2d *)tex;
+ 			if (tex2d->unpack_buffer)
+ 				gl_delete_buffers(1, &tex2d->unpack_buffer);
++#ifdef __AROS__
++			bfree(tex2d->staging);
++#endif
+ 		} else if (tex->type == GS_TEXTURE_3D) {
+ 			struct gs_texture_3d *tex3d = (struct gs_texture_3d *)tex;
+ 			if (tex3d->unpack_buffer)
+@@ -192,6 +197,16 @@ bool gs_texture_map(gs_texture_t *tex, uint8_t **ptr, uint32_t *linesize)
+ 		goto fail;
+ 	}
+ 
++#ifdef __AROS__
++	/* QRX OS One 64: the frame is written into guest memory and uploaded from there at unmap
++	 * (the door copies texels from guest memory, in the guest's byte order) */
++	*linesize = tex2d->width * gs_get_format_bpp(tex->format) / 8;
++	*linesize = (*linesize + 3) & 0xFFFFFFFC;
++	if (!tex2d->staging)
++		tex2d->staging = bmalloc((size_t)*linesize * tex2d->height);
++	*ptr = tex2d->staging;
++	return true;
++#else
+ 	if (!gl_bind_buffer(GL_PIXEL_UNPACK_BUFFER, tex2d->unpack_buffer))
+ 		goto fail;
+ 
+@@ -204,6 +219,7 @@ bool gs_texture_map(gs_texture_t *tex, uint8_t **ptr, uint32_t *linesize)
+ 	*linesize = tex2d->width * gs_get_format_bpp(tex->format) / 8;
+ 	*linesize = (*linesize + 3) & 0xFFFFFFFC;
+ 	return true;
++#endif
+ 
+ fail:
+ 	blog(LOG_ERROR, "gs_texture_map (GL) failed");
+@@ -216,6 +232,18 @@ void gs_texture_unmap(gs_texture_t *tex)
+ 	if (!is_texture_2d(tex, "gs_texture_unmap"))
+ 		goto failed;
+ 
++#ifdef __AROS__
++	if (!tex2d->staging || !gl_bind_texture(GL_TEXTURE_2D, tex2d->base.texture))
++		goto failed;
++	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
++	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex2d->width, tex2d->height, tex->gl_format, tex->gl_type,
++			tex2d->staging);
++	if (!gl_success("glTexSubImage2D"))
++		goto failed;
++	gl_bind_texture(GL_TEXTURE_2D, 0);
++	return;
++#endif
++
+ 	if (!gl_bind_buffer(GL_PIXEL_UNPACK_BUFFER, tex2d->unpack_buffer))
+ 		goto failed;
+ 
+diff --git a/libobs/CMakeLists.txt b/libobs/CMakeLists.txt
+index b20c2fa..fd9dd03 100644
+--- a/libobs/CMakeLists.txt
++++ b/libobs/CMakeLists.txt
+@@ -256,6 +256,8 @@ if(OS_WINDOWS)
+   include(cmake/os-windows.cmake)
+ elseif(OS_MACOS)
+   include(cmake/os-macos.cmake)
++elseif(OS_AROS)
++  include(cmake/os-aros.cmake)
+ elseif(OS_LINUX)
+   include(cmake/os-linux.cmake)
+ elseif(OS_FREEBSD OR OS_OPENBSD)
+@@ -384,4 +386,7 @@ set_target_properties_obs(
+              SOVERSION "${OBS_VERSION_MAJOR}"
+ )
+ 
+-target_export(libobs)
++# QRX OS One 64: static libraries linked into one program, no CMake package to export
++if(NOT OS_AROS)
++  target_export(libobs)
++endif()
+diff --git a/libobs/graphics/effect-parser.c b/libobs/graphics/effect-parser.c
+index e6298f0..f80587b 100644
+--- a/libobs/graphics/effect-parser.c
++++ b/libobs/graphics/effect-parser.c
+@@ -973,10 +973,10 @@ static inline int ep_parse_param_assign_intfloat(struct effect_parser *ep, struc
+ 			f = -f;
+ 		da_push_back_array(param->default_val, (uint8_t *)&f, sizeof(float));
+ 	} else {
+-		long l = strtol(ep->cfp.cur_token->str.array, NULL, 10);
++		int l = (int)strtol(ep->cfp.cur_token->str.array, NULL, 10);
+ 		if (is_negative)
+ 			l = -l;
+-		da_push_back_array(param->default_val, (uint8_t *)&l, sizeof(long));
++		da_push_back_array(param->default_val, (uint8_t *)&l, sizeof(int)); /* the int the parameter holds (a long gave its high half on big endian) */
+ 	}
+ 
+ 	return PARSE_SUCCESS;
+@@ -988,12 +988,12 @@ static inline int ep_parse_param_assign_bool(struct effect_parser *ep, struct ep
+ 		return PARSE_EOF;
+ 
+ 	if (cf_token_is(&ep->cfp, "true")) {
+-		long l = 1;
+-		da_push_back_array(param->default_val, (uint8_t *)&l, sizeof(long));
++		int l = 1;
++		da_push_back_array(param->default_val, (uint8_t *)&l, sizeof(int)); /* the int the parameter holds (a long gave its high half on big endian) */
+ 		return PARSE_SUCCESS;
+ 	} else if (cf_token_is(&ep->cfp, "false")) {
+-		long l = 0;
+-		da_push_back_array(param->default_val, (uint8_t *)&l, sizeof(long));
++		int l = 0;
++		da_push_back_array(param->default_val, (uint8_t *)&l, sizeof(int)); /* the int the parameter holds (a long gave its high half on big endian) */
+ 		return PARSE_SUCCESS;
+ 	}
+ 
+diff --git a/libobs/graphics/graphics.h b/libobs/graphics/graphics.h
+index 2b6c515..85d3db4 100644
+--- a/libobs/graphics/graphics.h
++++ b/libobs/graphics/graphics.h
+@@ -482,6 +482,13 @@ struct gs_window {
+ 	void *hwnd;
+ #elif defined(__APPLE__)
+ 	__unsafe_unretained id view;
++#elif defined(__AROS__)
++	/* QRX OS One 64: no window system surface. A swap chain's frames are read back from the GL
++	 * door into the buffer lock_frame hands out (A R G B bytes, top row first, linesize bytes per
++	 * row, at least cx by cy); unlock_frame(drawn) lets the display show it. */
++	void *param;
++	void *(*lock_frame)(void *param, uint32_t cx, uint32_t cy, uint32_t *linesize);
++	void (*unlock_frame)(void *param, bool drawn);
+ #elif defined(__linux__) || defined(__FreeBSD__)
+ 	/* I'm not sure how portable defining id to uint32_t is. */
+ 	uint32_t id;
+diff --git a/libobs/graphics/shader-parser.c b/libobs/graphics/shader-parser.c
+index 75a06a2..f267b4f 100644
+--- a/libobs/graphics/shader-parser.c
++++ b/libobs/graphics/shader-parser.c
+@@ -526,10 +526,10 @@ static inline int sp_parse_param_assign_intfloat(struct shader_parser *sp, struc
+ 			f = -f;
+ 		da_push_back_array(param->default_val, (uint8_t *)&f, sizeof(float));
+ 	} else {
+-		long l = strtol(sp->cfp.cur_token->str.array, NULL, 10);
++		int l = (int)strtol(sp->cfp.cur_token->str.array, NULL, 10);
+ 		if (is_negative)
+ 			l = -l;
+-		da_push_back_array(param->default_val, (uint8_t *)&l, sizeof(long));
++		da_push_back_array(param->default_val, (uint8_t *)&l, sizeof(int)); /* the int the parameter holds (a long gave its high half on big endian) */
+ 	}
+ 
+ 	return PARSE_SUCCESS;
+diff --git a/libobs/graphics/vec4.h b/libobs/graphics/vec4.h
+index 0794db0..f6e9004 100644
+--- a/libobs/graphics/vec4.h
++++ b/libobs/graphics/vec4.h
+@@ -186,6 +186,21 @@ static inline void vec4_ceil(struct vec4 *dst, const struct vec4 *v)
+ 	dst->w = ceilf(v->w);
+ }
+ 
++/* the bytes of a packed colour from the low one up (0xAABBGGRR: u[0] is red), on any byte order;
++ * a memcpy of the uint32_t gave them in the opposite order on big-endian machines */
++static inline void vec4_u32_to_u8x4(uint8_t u[4], uint32_t v)
++{
++	u[0] = (uint8_t)v;
++	u[1] = (uint8_t)(v >> 8);
++	u[2] = (uint8_t)(v >> 16);
++	u[3] = (uint8_t)(v >> 24);
++}
++
++static inline uint32_t vec4_u8x4_to_u32(const uint8_t u[4])
++{
++	return (uint32_t)u[0] | (uint32_t)u[1] << 8 | (uint32_t)u[2] << 16 | (uint32_t)u[3] << 24;
++}
++
+ static inline uint32_t vec4_to_rgba(const struct vec4 *src)
+ {
+ 	float f[4];
+@@ -193,7 +208,7 @@ static inline uint32_t vec4_to_rgba(const struct vec4 *src)
+ 	uint8_t u[4];
+ 	gs_float4_to_u8x4(u, f);
+ 	uint32_t val;
+-	memcpy(&val, u, sizeof(val));
++	val = vec4_u8x4_to_u32(u);
+ 	return val;
+ }
+ 
+@@ -207,21 +222,21 @@ static inline uint32_t vec4_to_bgra(const struct vec4 *src)
+ 	u[0] = u[2];
+ 	u[2] = temp;
+ 	uint32_t val;
+-	memcpy(&val, u, sizeof(val));
++	val = vec4_u8x4_to_u32(u);
+ 	return val;
+ }
+ 
+ static inline void vec4_from_rgba(struct vec4 *dst, uint32_t rgba)
+ {
+ 	uint8_t u[4];
+-	memcpy(u, &rgba, sizeof(u));
++	vec4_u32_to_u8x4(u, rgba);
+ 	gs_u8x4_to_float4(dst->ptr, u);
+ }
+ 
+ static inline void vec4_from_bgra(struct vec4 *dst, uint32_t bgra)
+ {
+ 	uint8_t u[4];
+-	memcpy(u, &bgra, sizeof(u));
++	vec4_u32_to_u8x4(u, bgra);
+ 	uint8_t temp = u[0];
+ 	u[0] = u[2];
+ 	u[2] = temp;
+diff --git a/libobs/obs-module.c b/libobs/obs-module.c
+index d623607..ecdef8f 100644
+--- a/libobs/obs-module.c
++++ b/libobs/obs-module.c
+@@ -713,6 +713,20 @@ static void process_found_module(struct obs_module_path *omp, const char *path,
+ 	dstr_free(&parsed_bin_path);
+ }
+ 
++#ifdef __AROS__
++extern void qrx_obs_enum_static_modules(const char *dir, void (*callback)(void *param, const char *path),
++					void *param);
++static void aros_found_module(void *param, const char *path)
++{
++	struct aros_find {
++		struct obs_module_path *omp;
++		obs_find_module_callback2_t callback;
++		void *param;
++	} *af = param;
++	process_found_module(af->omp, path, false, af->callback, af->param);
++}
++#endif
++
+ static void find_modules_in_path(struct obs_module_path *omp, obs_find_module_callback2_t callback, void *param)
+ {
+ 	struct dstr search_path = {0};
+@@ -731,6 +745,20 @@ static void find_modules_in_path(struct obs_module_path *omp, obs_find_module_ca
+ 	if (!dstr_is_empty(&search_path) && dstr_end(&search_path) != '/')
+ 		dstr_cat_ch(&search_path, '/');
+ 
++#ifdef __AROS__
++	/* QRX OS One 64: the modules are linked into the program; obs-aros.c lists them from the
++	 * static symbol table, with the file names dlopen maps back to them */
++	if (!search_directories) {
++		struct aros_find {
++			struct obs_module_path *omp;
++			obs_find_module_callback2_t callback;
++			void *param;
++		} af = {omp, callback, param};
++		qrx_obs_enum_static_modules(search_path.array, aros_found_module, &af);
++		dstr_free(&search_path);
++		return;
++	}
++#endif
+ 	dstr_cat_ch(&search_path, '*');
+ 	if (!search_directories)
+ 		dstr_cat(&search_path, get_module_extension());
+diff --git a/libobs/util/platform-nix.c b/libobs/util/platform-nix.c
+index 5648ca6..179ce01 100644
+--- a/libobs/util/platform-nix.c
++++ b/libobs/util/platform-nix.c
+@@ -24,10 +24,14 @@
+ #include <limits.h>
+ #include <dlfcn.h>
+ #include <unistd.h>
++#ifndef __AROS__
+ #include <glob.h>
++#endif
+ #include <time.h>
+ #include <signal.h>
++#ifndef __AROS__ /* QRX OS One 64: util/platform-aros.c */
+ #include <uuid/uuid.h>
++#endif
+ 
+ #include "obsconfig.h"
+ 
+@@ -48,11 +52,13 @@
+ #else
+ #include <sys/resource.h>
+ #endif
+-#if !defined(__OpenBSD__)
++#if !defined(__OpenBSD__) && !defined(__AROS__)
+ #include <sys/sysinfo.h>
+ #endif
++#ifndef __AROS__
+ #include <spawn.h>
+ #endif
++#endif
+ 
+ #include "darray.h"
+ #include "dstr.h"
+@@ -118,7 +124,7 @@ bool os_is_obs_plugin(const char *path)
+ 	return true;
+ }
+ 
+-#if !defined(__APPLE__)
++#if !defined(__APPLE__) && !defined(__AROS__) /* AROS: the board's idle counters, util/platform-aros.c */
+ 
+ struct os_cpu_usage_info {
+ 	clock_t last_cpu_time, last_sys_time, last_user_time;
+@@ -217,12 +223,14 @@ void os_sleep_ms(uint32_t duration)
+ 
+ #if !defined(__APPLE__)
+ 
++#ifndef __AROS__ /* the board's clock: util/platform-aros.c */
+ uint64_t os_gettime_ns(void)
+ {
+ 	struct timespec ts;
+ 	clock_gettime(CLOCK_MONOTONIC, &ts);
+ 	return ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec);
+ }
++#endif
+ 
+ /* should return $HOME/.config/[name] as default */
+ int os_get_config_path(char *dst, size_t size, const char *name)
+@@ -343,6 +351,7 @@ ssize_t os_openbsd_get_executable_path(char *epath)
+ }
+ #endif
+ 
++#ifndef __AROS__ /* GetProgramDir: util/platform-aros.c */
+ char *os_get_executable_path_ptr(const char *name)
+ {
+ 	char exe[PATH_MAX];
+@@ -389,6 +398,7 @@ bool os_get_emulation_status(void)
+ {
+ 	return false;
+ }
++#endif /* __AROS__ */
+ 
+ #endif
+ 
+@@ -505,6 +515,7 @@ int64_t os_get_free_space(const char *path)
+ }
+ #endif
+ 
++#ifndef __AROS__ /* opendir and fnmatch: util/platform-aros.c */
+ struct posix_glob_info {
+ 	struct os_glob_info base;
+ 	glob_t gl;
+@@ -549,6 +560,7 @@ void os_globfree(os_glob_t *pglob)
+ 		bfree(pgi);
+ 	}
+ }
++#endif
+ 
+ int os_unlink(const char *path)
+ {
+@@ -637,7 +649,7 @@ int os_chdir(const char *path)
+ 	return chdir(path);
+ }
+ 
+-#if !defined(__APPLE__)
++#if !defined(__APPLE__) && !defined(__AROS__) /* AROS: util/platform-aros.c */
+ 
+ #if defined(GIO_FOUND)
+ struct dbus_sleep_info;
+@@ -800,7 +812,7 @@ void os_oom()
+ 	raise(SIGTRAP);
+ }
+ 
+-#ifndef __APPLE__
++#if !defined(__APPLE__) && !defined(__AROS__) /* AROS: util/platform-aros.c */
+ static int physical_cores = 0;
+ static int logical_cores = 0;
+ static bool core_count_initialized = false;
+@@ -1097,6 +1109,7 @@ uint64_t os_get_free_disk_space(const char *dir)
+ }
+ #endif
+ 
++#ifndef __AROS__ /* util/platform-aros.c */
+ char *os_generate_uuid(void)
+ {
+ 	uuid_t uuid;
+@@ -1106,3 +1119,4 @@ char *os_generate_uuid(void)
+ 	uuid_unparse_lower(uuid, out);
+ 	return out;
+ }
++#endif
+diff --git a/libobs/util/platform.c b/libobs/util/platform.c
+index 548afc0..12ef733 100644
+--- a/libobs/util/platform.c
++++ b/libobs/util/platform.c
+@@ -799,7 +799,11 @@ static struct {
+ 
+ static void init_timespec_offset(void)
+ {
++#if defined(__AROS__) && !defined(TIME_UTC) /* QRX OS One 64: AROS's C library has no timespec_get */
++	timespec_offset.ts_valid = clock_gettime(CLOCK_REALTIME, &timespec_offset.ts) == 0;
++#else
+ 	timespec_offset.ts_valid = timespec_get(&timespec_offset.ts, TIME_UTC) == TIME_UTC;
++#endif
+ 	timespec_offset.timestamp = os_gettime_ns();
+ }
+ 
+diff --git a/libobs/util/threading-posix.c b/libobs/util/threading-posix.c
+index ebb0efe..5335303 100644
+--- a/libobs/util/threading-posix.c
++++ b/libobs/util/threading-posix.c
+@@ -213,6 +213,67 @@ int os_sem_wait(os_sem_t *sem)
+ 	return (semaphore_wait(sem->sem) == KERN_SUCCESS) ? 0 : -1;
+ }
+ 
++#elif defined(__AROS__)
++
++/* QRX OS One 64: AROS' POSIX semaphores live in exec structures that must not move, and the
++ * generic code below copies a sem_t from the stack into the heap (sem_wait then fails and every
++ * thread waiting on the semaphore, like the task queue's, ends). A counter under a mutex and a
++ * condition variable instead, created in place. */
++struct os_sem_data {
++	pthread_mutex_t mutex;
++	pthread_cond_t cond;
++	long count;
++};
++
++int os_sem_init(os_sem_t **sem, int value)
++{
++	struct os_sem_data *s = bzalloc(sizeof(struct os_sem_data));
++	if (pthread_mutex_init(&s->mutex, NULL) != 0) {
++		bfree(s);
++		return -1;
++	}
++	if (pthread_cond_init(&s->cond, NULL) != 0) {
++		pthread_mutex_destroy(&s->mutex);
++		bfree(s);
++		return -1;
++	}
++	s->count = value;
++	*sem = s;
++	return 0;
++}
++
++void os_sem_destroy(os_sem_t *sem)
++{
++	if (sem) {
++		pthread_cond_destroy(&sem->cond);
++		pthread_mutex_destroy(&sem->mutex);
++		bfree(sem);
++	}
++}
++
++int os_sem_post(os_sem_t *sem)
++{
++	if (!sem)
++		return -1;
++	pthread_mutex_lock(&sem->mutex);
++	sem->count++;
++	pthread_cond_signal(&sem->cond);
++	pthread_mutex_unlock(&sem->mutex);
++	return 0;
++}
++
++int os_sem_wait(os_sem_t *sem)
++{
++	if (!sem)
++		return -1;
++	pthread_mutex_lock(&sem->mutex);
++	while (sem->count <= 0)
++		pthread_cond_wait(&sem->cond, &sem->mutex);
++	sem->count--;
++	pthread_mutex_unlock(&sem->mutex);
++	return 0;
++}
++
+ #else
+ 
+ struct os_sem_data {
+diff --git a/libobs/util/utf8.c b/libobs/util/utf8.c
+index afcb903..650f184 100644
+--- a/libobs/util/utf8.c
++++ b/libobs/util/utf8.c
+@@ -258,7 +258,7 @@ size_t utf8_to_wchar(const char *in, size_t insize, wchar_t *out, size_t outsize
+ size_t wchar_to_utf8(const wchar_t *in, size_t insize, char *out, size_t outsize, int flags)
+ {
+ 	wchar_t *w, *wlim, ch = 0;
+-	unsigned char *p, *lim, *oc;
++	unsigned char *p, *lim, *oc, ocb[4];
+ 	size_t total, n;
+ 
+ 	if (in == NULL || (outsize == 0 && out != NULL))
+@@ -310,7 +310,13 @@ size_t wchar_to_utf8(const wchar_t *in, size_t insize, char *out, size_t outsize
+ 			return 0; /* no space left */
+ 
+ 		ch = *w;
+-		oc = (unsigned char *)&ch;
++		/* the bytes of the character from the low one up, on any byte order (taking them
++		 * through a pointer to ch gave the high bytes first on big-endian machines) */
++		ocb[0] = (unsigned char)(ch & 0xff);
++		ocb[1] = (unsigned char)((ch >> 8) & 0xff);
++		ocb[2] = (unsigned char)((ch >> 16) & 0xff);
++		ocb[3] = (unsigned char)((ch >> 24) & 0xff);
++		oc = ocb;
+ 		switch (n) {
+ 		case 1:
+ 			*p = oc[0];
+diff --git a/plugins/CMakeLists.txt b/plugins/CMakeLists.txt
+index 1bea2e4..ecabf14 100644
+--- a/plugins/CMakeLists.txt
++++ b/plugins/CMakeLists.txt
+@@ -9,6 +9,18 @@ endif()
+ 
+ set_property(GLOBAL APPEND PROPERTY OBS_FEATURES_ENABLED "Plugin Support")
+ 
++if(OS_AROS)
++  # QRX OS One 64 (PawCast): the plugins that need no other system's API, and the screen capture of
++  # AROS (qrx-capture). Linked into the program (tools/obs/pkgs/obs-studio.sh).
++  foreach(_aros_plugin IN ITEMS frontend-tools image-source obs-ffmpeg obs-filters obs-outputs obs-transitions obs-x264
++                                rtmp-services text-freetype2 qrx-capture)
++    add_subdirectory(${_aros_plugin})
++    # the frontend's list of core modules (SAFE_MODULES); static archives do not register themselves
++    set_property(GLOBAL APPEND PROPERTY OBS_MODULES_ENABLED ${_aros_plugin})
++  endforeach()
++  return()
++endif()
++
+ macro(check_obs_browser)
+   if((OS_WINDOWS AND CMAKE_VS_PLATFORM_NAME MATCHES "(ARM64|x64)") OR OS_MACOS OR OS_LINUX)
+     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/obs-browser/CMakeLists.txt")
+diff --git a/plugins/frontend-tools/CMakeLists.txt b/plugins/frontend-tools/CMakeLists.txt
+index c3927af..bd8441c 100644
+--- a/plugins/frontend-tools/CMakeLists.txt
++++ b/plugins/frontend-tools/CMakeLists.txt
+@@ -26,6 +26,7 @@ target_sources(
+   PRIVATE
+     $<$<PLATFORM_ID:Darwin>:auto-scene-switcher-osx.mm>
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:auto-scene-switcher-nix.cpp>
++    $<$<PLATFORM_ID:AROS>:auto-scene-switcher-aros.cpp>
+     $<$<PLATFORM_ID:Windows>:auto-scene-switcher-win.cpp>
+     $<$<PLATFORM_ID:Windows>:captions-handler.cpp>
+     $<$<PLATFORM_ID:Windows>:captions-handler.hpp>
+diff --git a/plugins/obs-ffmpeg/CMakeLists.txt b/plugins/obs-ffmpeg/CMakeLists.txt
+index 7d37eeb..fffe703 100644
+--- a/plugins/obs-ffmpeg/CMakeLists.txt
++++ b/plugins/obs-ffmpeg/CMakeLists.txt
+@@ -12,7 +12,9 @@ include(cmake/dependencies.cmake)
+ add_library(obs-ffmpeg MODULE)
+ add_library(OBS::ffmpeg ALIAS obs-ffmpeg)
+ 
+-add_subdirectory(ffmpeg-mux)
++if(NOT OS_AROS)
++  add_subdirectory(ffmpeg-mux)
++endif()
+ 
+ target_sources(
+   obs-ffmpeg
+@@ -41,6 +43,9 @@ target_sources(
+     obs-ffmpeg.c
+ )
+ 
++# QRX OS One 64: the muxer is part of the plugin (a thread, not a process)
++target_sources(obs-ffmpeg PRIVATE $<$<PLATFORM_ID:AROS>:ffmpeg-mux/ffmpeg-mux.c>)
++
+ target_compile_options(obs-ffmpeg PRIVATE $<$<COMPILE_LANG_AND_ID:C,AppleClang,Clang>:-Wno-shorten-64-to-32>)
+ target_compile_definitions(
+   obs-ffmpeg
+diff --git a/plugins/obs-ffmpeg/ffmpeg-mux/ffmpeg-mux.c b/plugins/obs-ffmpeg/ffmpeg-mux/ffmpeg-mux.c
+index 785bcff..d01f136 100644
+--- a/plugins/obs-ffmpeg/ffmpeg-mux/ffmpeg-mux.c
++++ b/plugins/obs-ffmpeg/ffmpeg-mux/ffmpeg-mux.c
+@@ -25,6 +25,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include "ffmpeg-mux.h"
++#ifdef __AROS__
++#include <util/pipe-aros.h>
++#endif
+ 
+ #include <util/threading.h>
+ #include <util/platform.h>
+@@ -607,7 +610,12 @@ static size_t safe_read(void *vdata, size_t size)
+ 	size_t total = size;
+ 
+ 	while (size > 0) {
++#ifdef __AROS__
++		/* QRX OS One 64: a thread of the program, its stdin is the in-process pipe (util/pipe-aros.c) */
++		size_t in_size = os_inprocess_read(data, size);
++#else
+ 		size_t in_size = fread(data, 1, size, stdin);
++#endif
+ 		if (in_size == 0)
+ 			return 0;
+ 
+@@ -1137,6 +1145,9 @@ static inline bool read_change_file(struct ffmpeg_mux *ffm, uint32_t size, struc
+ 
+ #ifdef _WIN32
+ int wmain(int argc, wchar_t *argv_w[])
++#elif defined(__AROS__)
++/* QRX OS One 64: linked into obs-ffmpeg and run as a thread (os_inprocess_register in obs-ffmpeg.c) */
++int ffmpeg_mux_main(int argc, char *argv[])
+ #else
+ int main(int argc, char *argv[])
+ #endif
+diff --git a/plugins/obs-ffmpeg/obs-ffmpeg.c b/plugins/obs-ffmpeg/obs-ffmpeg.c
+index d7880e5..d2b84fd 100644
+--- a/plugins/obs-ffmpeg/obs-ffmpeg.c
++++ b/plugins/obs-ffmpeg/obs-ffmpeg.c
+@@ -9,7 +9,7 @@
+ #include <dxgi.h>
+ #endif
+ 
+-#if !defined(_WIN32) && !defined(__APPLE__)
++#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__AROS__) /* no VA-API on QRX OS One 64 */
+ #include "vaapi-utils.h"
+ 
+ #define LIBAVUTIL_VAAPI_AVAILABLE
+@@ -341,8 +341,17 @@ static void register_encoder_if_available(struct obs_encoder_info *info, const c
+ 	}
+ }
+ 
++#ifdef __AROS__
++#include <util/pipe-aros.h>
++extern int ffmpeg_mux_main(int argc, char *argv[]);
++#endif
++
+ bool obs_module_load(void)
+ {
++#ifdef __AROS__
++	/* QRX OS One 64: recording without a second process: obs-ffmpeg-mux runs as a thread */
++	os_inprocess_register("obs-ffmpeg-mux", ffmpeg_mux_main);
++#endif
+ 	obs_register_source(&ffmpeg_source);
+ 	obs_register_output(&ffmpeg_output);
+ 	obs_register_output(&ffmpeg_muxer);
+diff --git a/plugins/obs-outputs/net-if.c b/plugins/obs-outputs/net-if.c
+index 43ad316..e887631 100644
+--- a/plugins/obs-outputs/net-if.c
++++ b/plugins/obs-outputs/net-if.c
+@@ -133,7 +133,13 @@ bool netif_str_to_addr(struct sockaddr_storage *out, int *addr_len, const char *
+ #endif
+ }
+ 
+-#ifndef _WIN32
++#if defined(__AROS__)
++/* QRX OS One 64: sockets go through the board to the host's network; there is nothing to choose */
++static inline void netif_get_addrs_nix(struct netif_saddr_data *ifaddrs)
++{
++	UNUSED_PARAMETER(ifaddrs);
++}
++#elif !defined(_WIN32)
+ static inline bool is_loopback(struct ifaddrs *ifa)
+ {
+ 	const char *n = ifa->ifa_name;
+diff --git a/plugins/obs-outputs/net-if.h b/plugins/obs-outputs/net-if.h
+index ff428fc..99fe364 100644
+--- a/plugins/obs-outputs/net-if.h
++++ b/plugins/obs-outputs/net-if.h
+@@ -36,7 +36,9 @@
+ #endif //_GNU_SOURCE
+ #endif //__FreeBSD__
+ 
++#ifndef __AROS__ /* QRX OS One 64: no getifaddrs; the host's network is one interface (net-if.c) */
+ #include <ifaddrs.h>
++#endif
+ #include <netdb.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+diff --git a/plugins/obs-transitions/transition-fade-to-color.c b/plugins/obs-transitions/transition-fade-to-color.c
+index f926cfc..5710641 100644
+--- a/plugins/obs-transitions/transition-fade-to-color.c
++++ b/plugins/obs-transitions/transition-fade-to-color.c
+@@ -62,7 +62,11 @@ static void fade_to_color_update(void *data, obs_data_t *settings)
+ static void *fade_to_color_create(obs_data_t *settings, obs_source_t *source)
+ {
+ 	struct fade_to_color_info *fade_to_color;
++#ifdef __AROS__ /* QRX OS One 64: Amiga file names have at most 30 characters (tools/obs/short-names.txt) */
++	char *file = obs_module_file("fade_to_color_trans.effect");
++#else
+ 	char *file = obs_module_file("fade_to_color_transition.effect");
++#endif
+ 	gs_effect_t *effect;
+ 
+ 	obs_enter_graphics();
+diff --git a/plugins/obs-transitions/transition-stinger.c b/plugins/obs-transitions/transition-stinger.c
+index fddeb93..279caf2 100644
+--- a/plugins/obs-transitions/transition-stinger.c
++++ b/plugins/obs-transitions/transition-stinger.c
+@@ -178,7 +178,11 @@ static void *stinger_create(obs_data_t *settings, obs_source_t *source)
+ 	s->mix_a = mix_a_fade_in_out;
+ 	s->mix_b = mix_b_fade_in_out;
+ 
++#ifdef __AROS__ /* QRX OS One 64: Amiga file names have at most 30 characters (tools/obs/short-names.txt) */
++	char *effect_file = obs_module_file("stinger_matte_trans.effect");
++#else
+ 	char *effect_file = obs_module_file("stinger_matte_transition.effect");
++#endif
+ 	char *error_string = NULL;
+ 	obs_enter_graphics();
+ 	s->matte_effect = gs_effect_create_from_file(effect_file, &error_string);
+diff --git a/plugins/text-freetype2/CMakeLists.txt b/plugins/text-freetype2/CMakeLists.txt
+index 8643dd0..b2806f4 100644
+--- a/plugins/text-freetype2/CMakeLists.txt
++++ b/plugins/text-freetype2/CMakeLists.txt
+@@ -24,7 +24,8 @@ target_sources(
+     $<$<PLATFORM_ID:Darwin>:find-font-cocoa.m>
+     $<$<PLATFORM_ID:Darwin>:find-font-iconv.c>
+     $<$<PLATFORM_ID:Linux,FreeBSD,OpenBSD>:find-font-unix.c>
+-    $<$<PLATFORM_ID:Windows,Darwin>:find-font.c>
++    $<$<PLATFORM_ID:AROS>:find-font-aros.c>
++    $<$<PLATFORM_ID:Windows,Darwin,AROS>:find-font.c>
+     $<$<PLATFORM_ID:Windows>:find-font-windows.c>
+     find-font.h
+     obs-convenience.c
+@@ -34,6 +35,8 @@ target_sources(
+     text-functionality.c
+ )
+ 
++target_compile_definitions(text-freetype2 PRIVATE $<$<PLATFORM_ID:AROS>:OBS_INSTALL_PREFIX="${OBS_INSTALL_PREFIX}">)
++
+ target_link_libraries(
+   text-freetype2
+   PRIVATE
+diff --git a/shared/happy-eyeballs/happy-eyeballs.c b/shared/happy-eyeballs/happy-eyeballs.c
+index ab5cfcb..1c75e91 100644
+--- a/shared/happy-eyeballs/happy-eyeballs.c
++++ b/shared/happy-eyeballs/happy-eyeballs.c
+@@ -42,6 +42,9 @@
+ #include <netdb.h>
+ #include <sys/socket.h>
+ #include <netinet/in.h>
++#ifndef AI_ADDRCONFIG /* QRX OS One 64: AROS's netdb.h has no AI_ADDRCONFIG */
++#define AI_ADDRCONFIG 0
++#endif
+ #define GetSockError() errno
+ #endif
+ 

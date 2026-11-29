@@ -1,0 +1,26 @@
+.key FILES/M
+; @APP_NAME@ @APP_VERSION@ for QRX OS One 64, based on OBS Studio @OBS_VERSION@ (not a product of the OBS
+; Project), from the QRX App Store (APPS:@APP_ID@)
+FailAt 21
+Stack 4000000
+; settings, scenes and profiles outside the app's folder, so an update keeps them
+If NOT EXISTS SYS:Home
+  MakeDir >NIL: SYS:Home
+EndIf
+Assign >NIL: T: EXISTS
+If WARN
+  If NOT EXISTS SYS:T
+    MakeDir >NIL: SYS:T
+  EndIf
+  Assign >NIL: T: SYS:T
+EndIf
+Set TMPDIR /T
+Set HOME /SYS/Home
+Set XDG_CONFIG_HOME /SYS/Home/.config
+Set QT_QPA_PLATFORM aros
+Set QT_QPA_FONTDIR /APPS/@APP_ID@/share/fonts
+; the language of the GUI (German when the system speaks German)
+If EXISTS ENV:Language
+  Set LANGUAGE `GetEnv Language`
+EndIf
+APPS:@APP_ID@/bin/@APP_ID@ {FILES}

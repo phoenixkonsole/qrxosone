@@ -1,0 +1,1425 @@
+/*
+ * QRXMorphOS core: guest memory, heap, ELF loader, run loop and the
+ * EmulHandle/library dispatch.  See qrx_mos.h for the overall design.
+ */
+#include "qrx_mos.h"
+
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#define LOW_PAGE 0x1000u
+#define PERM_SIZE (1024u * 1024u)
+#define STACK68K_SIZE (16u * 1024u)
+#define HDR 16u
+#define MAGIC_USED 0x51524D41u /* 'QRMA' */
+#define MAGIC_FREE 0x51524D46u /* 'QRMF' */
+#define MEMF_CLEAR (1u << 16)
+#define RUN_SLICE (1u << 20)
+#define TASK_SLICE 20000u   /* instructions per time slice with several tasks */
+#define BLOCK_END 100       /* m->block: end the current task */
+
+/* ------------------------------------------------------------------ memory */
+
+int qrx_mos_valid(qrx_mos_t *m, uint32_t a, uint32_t len)
+{
+    return a >= 4u && a <= m->mem_size &&
+           len <= m->mem_size - a;
+}
+
+uint32_t qrx_mos_rd32(qrx_mos_t *m, uint32_t a)
+{
+    const uint8_t *p;
+    if (!qrx_mos_valid(m, a, 4))
+        return 0;
+    p = m->mem + a;
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+uint16_t qrx_mos_rd16(qrx_mos_t *m, uint32_t a)
+{
+    if (!qrx_mos_valid(m, a, 2))
+        return 0;
+    return (uint16_t)((m->mem[a] << 8) | m->mem[a + 1]);
+}
+
+uint8_t qrx_mos_rd8(qrx_mos_t *m, uint32_t a)
+{
+    if (!qrx_mos_valid(m, a, 1))
+        return 0;
+    return m->mem[a];
+}
+
+void qrx_mos_wr32(qrx_mos_t *m, uint32_t a, uint32_t v)
+{
+    uint8_t *p;
+    if (!qrx_mos_valid(m, a, 4))
+        return;
+    p = m->mem + a;
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+void qrx_mos_wr16(qrx_mos_t *m, uint32_t a, uint16_t v)
+{
+    if (!qrx_mos_valid(m, a, 2))
+        return;
+    m->mem[a] = (uint8_t)(v >> 8);
+    m->mem[a + 1] = (uint8_t)v;
+}
+
+void qrx_mos_wr8(qrx_mos_t *m, uint32_t a, uint8_t v)
+{
+    if (qrx_mos_valid(m, a, 1))
+        m->mem[a] = v;
+}
+
+int qrx_mos_str(qrx_mos_t *m, uint32_t a, char *out, uint32_t size)
+{
+    uint32_t i = 0;
+    if (size == 0)
+        return 0;
+    if (a == 0) {
+        out[0] = 0;
+        return 0;
+    }
+    while (i + 1 < size && a + i < m->mem_size && m->mem[a + i]) {
+        out[i] = (char)m->mem[a + i];
+        i++;
+    }
+    out[i] = 0;
+    return (int)i;
+}
+
+uint32_t qrx_mos_strlen(qrx_mos_t *m, uint32_t a)
+{
+    uint32_t i = 0;
+    if (a == 0)
+        return 0;
+    while (a + i < m->mem_size && m->mem[a + i])
+        i++;
+    return i;
+}
+
+void qrx_mos_put(qrx_mos_t *m, uint32_t a, const void *src, uint32_t len)
+{
+    if (len && qrx_mos_valid(m, a, len))
+        memcpy(m->mem + a, src, len);
+}
+
+void qrx_mos_get(qrx_mos_t *m, uint32_t a, void *dst, uint32_t len)
+{
+    if (len && qrx_mos_valid(m, a, len))
+        memcpy(dst, m->mem + a, len);
+    else if (len)
+        memset(dst, 0, len);
+}
+
+uint32_t qrx_mos_reg(qrx_mos_t *m, unsigned off)
+{
+    return qrx_mos_rd32(m, m->emul + off);
+}
+
+void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v)
+{
+    qrx_mos_wr32(m, m->emul + off, v);
+}
+
+void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...)
+{
+    va_list ap;
+    (void)m;
+    fputs("[mos] ", stderr);
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+/* Interpreter access policy: the low page is unmapped like on MorphOS,
+ * except AbsExecBase at address 4, which is read-only. */
+static int mos_access(void *ctx, uint32_t addr, uint32_t size, unsigned access)
+{
+    (void)ctx;
+    if (addr >= LOW_PAGE)
+        return 1;
+    if (addr >= 4u && addr + size <= 8u && access == QRX_PPC_ACCESS_READ)
+        return 1;
+    return 0;
+}
+
+/* -------------------------------------------------------------------- heap */
+
+uint32_t qrx_mos_perm(qrx_mos_t *m, uint32_t size, uint32_t align)
+{
+    uint32_t a;
+    if (align < 4)
+        align = 4;
+    a = (m->brk + align - 1u) & ~(align - 1u);
+    if (a + size > LOW_PAGE + PERM_SIZE || a + size < a)
+        return 0;
+    m->brk = a + size;
+    memset(m->mem + a, 0, size);
+    return a;
+}
+
+uint32_t qrx_mos_perm_str(qrx_mos_t *m, const char *s)
+{
+    uint32_t len = (uint32_t)strlen(s) + 1u;
+    uint32_t a = qrx_mos_perm(m, len, 4);
+    if (a)
+        memcpy(m->mem + a, s, len);
+    return a;
+}
+
+/* Blocks: 16-byte header [size incl. header][magic][pool][link]. */
+static void heap_init(qrx_mos_t *m)
+{
+    uint32_t b = m->heap_lo;
+    qrx_mos_wr32(m, b, m->heap_hi - m->heap_lo);
+    qrx_mos_wr32(m, b + 4, MAGIC_FREE);
+    qrx_mos_wr32(m, b + 8, 0);
+    qrx_mos_wr32(m, b + 12, 0);
+    m->free_head = b;
+}
+
+uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
+{
+    uint32_t need, prev = 0, cur = m->free_head;
+
+    if (size > m->heap_hi - m->heap_lo)
+        return 0;
+    need = (size + HDR + 15u) & ~15u;
+    if (need < 32u)
+        need = 32u;
+    while (cur) {
+        uint32_t bsize = qrx_mos_rd32(m, cur);
+        uint32_t next = qrx_mos_rd32(m, cur + 12);
+        if (bsize >= need) {
+            uint32_t rest = bsize - need;
+            if (rest >= 32u) {
+                uint32_t nb = cur + need;
+                qrx_mos_wr32(m, nb, rest);
+                qrx_mos_wr32(m, nb + 4, MAGIC_FREE);
+                qrx_mos_wr32(m, nb + 8, 0);
+                qrx_mos_wr32(m, nb + 12, next);
+                next = nb;
+                bsize = need;
+            }
+            if (prev)
+                qrx_mos_wr32(m, prev + 12, next);
+            else
+                m->free_head = next;
+            qrx_mos_wr32(m, cur, bsize);
+            qrx_mos_wr32(m, cur + 4, MAGIC_USED);
+            qrx_mos_wr32(m, cur + 8, 0);
+            qrx_mos_wr32(m, cur + 12, 0);
+            m->heap_used += bsize;
+            if (m->heap_used > m->heap_peak)
+                m->heap_peak = m->heap_used;
+            if (flags & MEMF_CLEAR)
+                memset(m->mem + cur + HDR, 0, bsize - HDR);
+            return cur + HDR;
+        }
+        prev = cur;
+        cur = next;
+    }
+    return 0;
+}
+
+uint32_t qrx_mos_alloc_size(qrx_mos_t *m, uint32_t addr)
+{
+    uint32_t b = addr - HDR;
+    if (addr < m->heap_lo + HDR || addr >= m->heap_hi ||
+        qrx_mos_rd32(m, b + 4) != MAGIC_USED)
+        return 0;
+    return qrx_mos_rd32(m, b) - HDR;
+}
+
+void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
+{
+    uint32_t b, size, prev = 0, cur;
+
+    if (addr == 0)
+        return;
+    b = addr - HDR;
+    if (addr < m->heap_lo + HDR || addr >= m->heap_hi ||
+        qrx_mos_rd32(m, b + 4) != MAGIC_USED) {
+        if (m->trace)
+            qrx_mos_log(m, "free of a non-heap block 0x%08x ignored", addr);
+        return;
+    }
+    size = qrx_mos_rd32(m, b);
+    m->heap_used -= size;
+    qrx_mos_wr32(m, b + 4, MAGIC_FREE);
+    qrx_mos_wr32(m, b + 8, 0);
+    cur = m->free_head;
+    while (cur && cur < b) {
+        prev = cur;
+        cur = qrx_mos_rd32(m, cur + 12);
+    }
+    /* merge with the following block */
+    if (cur && b + size == cur) {
+        size += qrx_mos_rd32(m, cur);
+        cur = qrx_mos_rd32(m, cur + 12);
+    }
+    qrx_mos_wr32(m, b, size);
+    qrx_mos_wr32(m, b + 12, cur);
+    if (prev) {
+        uint32_t psize = qrx_mos_rd32(m, prev);
+        if (prev + psize == b) {
+            qrx_mos_wr32(m, prev, psize + size);
+            qrx_mos_wr32(m, prev + 12, cur);
+        } else {
+            qrx_mos_wr32(m, prev + 12, b);
+        }
+    } else {
+        m->free_head = b;
+    }
+}
+
+/* -------------------------------------------------------------- libraries */
+
+static uint32_t make_library(qrx_mos_t *m, const qrx_mos_libdef_t *def,
+                             uint32_t index)
+{
+    uint32_t max_lvo = 30u, i, neg, base, name;
+
+    for (i = 0; i < def->nfuncs; i++) {
+        uint32_t lvo = (uint32_t)(-(int32_t)def->funcs[i].lvo);
+        if (lvo > max_lvo)
+            max_lvo = lvo;
+    }
+    /* Room for vectors beyond the known ones: they still land in the
+     * magic window and are reported as unknown instead of crashing. */
+    max_lvo += 6u * 64u;
+    neg = (max_lvo + 6u + 3u) & ~3u;
+    base = qrx_mos_perm(m, neg + def->pos_size + 64u, 16);
+    if (!base)
+        return 0;
+    base += neg;
+    for (i = 6; i <= max_lvo; i += 6) {
+        qrx_mos_wr16(m, base - i, 0x4EF9);
+        qrx_mos_wr32(m, base - i + 2, QRX_MOS_MAGIC_LIB(index, i));
+    }
+    name = qrx_mos_perm_str(m, def->name);
+    qrx_mos_wr8(m, base + 8, 9);          /* NT_LIBRARY */
+    qrx_mos_wr32(m, base + 10, name);
+    qrx_mos_wr8(m, base + 14, 0x06);      /* LIBF_SUMUSED | LIBF_CHANGED */
+    qrx_mos_wr16(m, base + 16, (uint16_t)neg);
+    qrx_mos_wr16(m, base + 18, (uint16_t)(def->pos_size < 34u ? 34u : def->pos_size));
+    qrx_mos_wr16(m, base + 20, def->version);
+    qrx_mos_wr16(m, base + 22, def->revision);
+    qrx_mos_wr32(m, base + 24, name);
+    return base;
+}
+
+static void init_list(qrx_mos_t *m, uint32_t l, uint8_t type)
+{
+    qrx_mos_wr32(m, l, l + 4);
+    qrx_mos_wr32(m, l + 4, 0);
+    qrx_mos_wr32(m, l + 8, l);
+    qrx_mos_wr8(m, l + 12, type);
+}
+
+static void add_tail(qrx_mos_t *m, uint32_t list, uint32_t node)
+{
+    uint32_t pred = qrx_mos_rd32(m, list + 8);
+    qrx_mos_wr32(m, node, list + 4);
+    qrx_mos_wr32(m, node + 4, pred);
+    qrx_mos_wr32(m, pred, node);
+    qrx_mos_wr32(m, list + 8, node);
+}
+
+uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version)
+{
+    uint32_t i;
+    const char *slash = strrchr(name, '/');
+    const char *colon = strrchr(name, ':');
+    const char *base = name;
+
+    if (slash)
+        base = slash + 1;
+    else if (colon)
+        base = colon + 1;
+    for (i = 0; i < m->nlibs; i++) {
+        if (strcmp(m->libs[i].def->name, base) == 0) {
+            if (version > m->libs[i].def->version)
+                return 0;
+            return m->libs[i].base;
+        }
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------- lifetime */
+
+qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
+{
+    uint32_t i;
+
+    memset(m, 0, sizeof(*m));
+    if (mem_size < 8u * 1024u * 1024u)
+        mem_size = 8u * 1024u * 1024u;
+    m->mem = (uint8_t *)calloc(1, mem_size);
+    if (!m->mem)
+        return QRX_MOS_ERR_MEMORY;
+    m->mem_size = mem_size;
+    qrx_ppc_init(&m->ppc, m->mem, mem_size);
+    m->ppc.real_hw = 1;
+    m->ppc.access = mos_access;
+    m->ppc.access_ctx = m;
+
+    m->brk = LOW_PAGE;
+    m->stack_hi = mem_size;
+    m->stack_lo = mem_size - QRX_MOS_STACK_SIZE;
+    m->stack68k = m->stack_lo;                 /* 68k stack grows below */
+    m->heap_lo = LOW_PAGE + PERM_SIZE;
+    m->heap_hi = m->stack_lo - STACK68K_SIZE;
+    heap_init(m);
+
+    /* Libraries; exec.library is first so its base is SysBase. */
+    for (i = 0; i < qrx_mos_nlibraries && i < QRX_MOS_MAX_LIBS; i++) {
+        m->libs[i].def = qrx_mos_libraries[i];
+        m->libs[i].base = make_library(m, qrx_mos_libraries[i], i);
+        if (!m->libs[i].base)
+            return QRX_MOS_ERR_MEMORY;
+        m->nlibs++;
+    }
+    m->sysbase = m->libs[0].base;
+    m->mem[4] = (uint8_t)(m->sysbase >> 24);
+    m->mem[5] = (uint8_t)(m->sysbase >> 16);
+    m->mem[6] = (uint8_t)(m->sysbase >> 8);
+    m->mem[7] = (uint8_t)m->sysbase;
+    {
+        static const uint16_t lists[] = { 322, 336, 350, 364, 378, 392, 406, 420, 532 };
+        static const uint8_t types[] = { 10, 8, 3, 2, 9, 4, 1, 1, 15 };
+        uint32_t s = m->sysbase;
+        for (i = 0; i < sizeof(lists) / sizeof(lists[0]); i++)
+            init_list(m, s + lists[i], types[i]);
+        init_list(m, s + 616, 0);
+        qrx_mos_wr16(m, s + 296, 0x807F);  /* AttnFlags: 68010..68060, FPU */
+        qrx_mos_wr8(m, s + 530, 50);       /* VBlankFrequency */
+        qrx_mos_wr8(m, s + 531, 50);
+        qrx_mos_wr32(m, s + 568, 709379);  /* EClockFrequency */
+        qrx_mos_wr32(m, s + 62, m->heap_hi);   /* MaxLocMem */
+        for (i = 0; i < m->nlibs; i++)
+            add_tail(m, s + 378, m->libs[i].base);
+    }
+
+    /* EmulHandle. */
+    m->emul = qrx_mos_perm(m, QRX_MOS_EH_SIZE, 16);
+    qrx_mos_wr32(m, m->emul + QRX_MOS_EH_A(7), m->stack68k - 16u);
+    for (i = 0; i < 8; i++)
+        qrx_mos_wr32(m, m->emul + 84u + i * 4u, QRX_MOS_MAGIC_SVC + i * 4u);
+
+    /* Process and CLI. */
+    m->process = qrx_mos_perm(m, 512, 16);
+    m->cli = qrx_mos_perm(m, 128, 4);
+    {
+        uint32_t p = m->process;
+        qrx_mos_wr8(m, p + 8, 13);              /* NT_PROCESS */
+        qrx_mos_wr8(m, p + 15, 2);              /* TS_RUN */
+        qrx_mos_wr32(m, p + 18, 0x0000FFFFu);   /* tc_SigAlloc */
+        qrx_mos_wr32(m, p + 58, m->stack_lo);
+        qrx_mos_wr32(m, p + 62, m->stack_hi);
+        init_list(m, p + 74, 10);
+        /* pr_MsgPort */
+        qrx_mos_wr8(m, p + 92 + 8, 4);          /* NT_MSGPORT */
+        qrx_mos_wr8(m, p + 92 + 15, 8);         /* SIGB_DOS */
+        qrx_mos_wr32(m, p + 92 + 16, p);
+        init_list(m, p + 92 + 20, 5);
+        qrx_mos_wr32(m, p + 132, QRX_MOS_STACK_SIZE);
+        qrx_mos_wr32(m, p + 144, m->stack_hi >> 2);
+        qrx_mos_wr32(m, p + 172, m->cli >> 2);
+        init_list(m, p + 208, 0);
+        qrx_mos_wr32(m, m->sysbase + 276, p);   /* ThisTask */
+    }
+    m->sig_alloc = 0x0000FFFFu;
+    m->tasks[0].state = QRX_MOS_TASK_READY;
+    m->tasks[0].emul = m->emul;
+    m->tasks[0].process = m->process;
+    m->tasks[0].sig_alloc = m->sig_alloc;
+    m->cur = 0;
+    m->ntasks = 1;
+    qrx_mos_dos_init(m);
+    return QRX_MOS_OK;
+}
+
+void qrx_mos_free(qrx_mos_t *m)
+{
+    qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
+    qrx_mos_dos_cleanup(m);
+    free(m->mem);
+    m->mem = NULL;
+}
+
+const char *qrx_mos_status_string(qrx_mos_status_t s)
+{
+    switch (s) {
+    case QRX_MOS_OK: return "ok";
+    case QRX_MOS_ERR_IO: return "cannot read the executable";
+    case QRX_MOS_ERR_FORMAT: return "not a MorphOS PowerPC ELF executable";
+    case QRX_MOS_ERR_ENCRYPTED:
+        return "encrypted MorphOS executable container (needs MorphOS' own objdata.library)";
+    case QRX_MOS_ERR_RELOC: return "unsupported or invalid relocation";
+    case QRX_MOS_ERR_UNDEFINED: return "undefined symbol";
+    case QRX_MOS_ERR_MEMORY: return "out of guest memory";
+    }
+    return "?";
+}
+
+int qrx_mos_assign(qrx_mos_t *m, const char *name, const char *host_path)
+{
+    uint32_t i;
+    for (i = 0; i < m->nassigns; i++) {
+        if (strcmp(m->assigns[i].name, name) == 0)
+            break;
+    }
+    if (i == m->nassigns) {
+        if (m->nassigns >= QRX_MOS_MAX_ASSIGNS)
+            return 0;
+        m->nassigns++;
+    }
+    snprintf(m->assigns[i].name, sizeof(m->assigns[i].name), "%s", name);
+    snprintf(m->assigns[i].path, sizeof(m->assigns[i].path), "%s", host_path);
+    return 1;
+}
+
+/* ------------------------------------------------------------- ELF loader */
+
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint16_t be16(const uint8_t *p)
+{
+    return (uint16_t)((p[0] << 8) | p[1]);
+}
+
+int qrx_mos_is_encrypted(const uint8_t *data, uint32_t size)
+{
+    uint32_t shoff, shnum, end;
+    if (size < 52 || memcmp(data, "\177ELF", 4) != 0)
+        return size >= 4 && memcmp(data, "\177MOS", 4) == 0;
+    shoff = be32(data + 32);
+    shnum = be16(data + 48);
+    end = shoff + shnum * 40u;
+    /* The section table normally ends the object; a "\x7fMOS" block right
+     * after it is the encrypted payload of a protected executable. */
+    while (end + 4 <= size && end < shoff + shnum * 40u + 16u) {
+        if (memcmp(data + end, "\177MOS", 4) == 0)
+            return 1;
+        end++;
+    }
+    return 0;
+}
+
+#define SHT_PROGBITS 1
+#define SHT_SYMTAB 2
+#define SHT_STRTAB 3
+#define SHT_RELA 4
+#define SHT_NOBITS 8
+#define SHF_ALLOC 2
+#define SHF_EXECINSTR 4
+#define SHN_UNDEF 0
+#define SHN_ABS 0xFFF1
+#define SHN_COMMON 0xFFF2
+
+static int set_error(qrx_mos_t *m, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m->error, sizeof(m->error), fmt, ap);
+    va_end(ap);
+    return 0;
+}
+
+qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *d, uint32_t size)
+{
+    uint32_t shoff, shnum, shentsize, shstrndx, i;
+    uint32_t symtab = 0, symcount = 0, strtab_off = 0, strtab_size = 0;
+    uint32_t *symval = NULL;
+    const uint8_t *sh, *shstr;
+    uint32_t shstr_size;
+    uint32_t first_exec = 0xFFFFFFFFu;
+    uint32_t sdata = 0;
+    qrx_mos_status_t status = QRX_MOS_OK;
+
+    if (size < 52 || memcmp(d, "\177ELF", 4) != 0 || d[4] != 1 || d[5] != 2) {
+        if (qrx_mos_is_encrypted(d, size))
+            return QRX_MOS_ERR_ENCRYPTED;
+        set_error(m, "not an ELF32 big-endian object");
+        return QRX_MOS_ERR_FORMAT;
+    }
+    if (be16(d + 16) != 1 || be16(d + 18) != 20) {
+        set_error(m, "ELF type %u machine %u (need ET_REL, EM_PPC)",
+                  be16(d + 16), be16(d + 18));
+        return QRX_MOS_ERR_FORMAT;
+    }
+    shoff = be32(d + 32);
+    shentsize = be16(d + 46);
+    shnum = be16(d + 48);
+    shstrndx = be16(d + 50);
+    if (shentsize != 40 || shnum == 0 || shnum > QRX_MOS_MAX_SECTIONS ||
+        shoff > size || shnum * 40u > size - shoff || shstrndx >= shnum) {
+        set_error(m, "bad section header table");
+        return QRX_MOS_ERR_FORMAT;
+    }
+    sh = d + shoff;
+    if (be32(sh + shstrndx * 40 + 16) > size ||
+        be32(sh + shstrndx * 40 + 20) > size - be32(sh + shstrndx * 40 + 16)) {
+        set_error(m, "bad section name table");
+        return QRX_MOS_ERR_FORMAT;
+    }
+    shstr = d + be32(sh + shstrndx * 40 + 16);
+    shstr_size = be32(sh + shstrndx * 40 + 20);
+
+    /* Load SHF_ALLOC sections. */
+    m->nsec = shnum;
+    for (i = 0; i < shnum; i++) {
+        const uint8_t *s = sh + i * 40;
+        uint32_t name = be32(s), type = be32(s + 4), flags = be32(s + 8);
+        uint32_t off = be32(s + 16), ssize = be32(s + 20);
+        uint32_t align = be32(s + 32);
+        qrx_mos_section_t *sec = &m->sec[i];
+
+        sec->type = type;
+        sec->flags = flags;
+        sec->size = ssize;
+        if (name < shstr_size)
+            snprintf(sec->name, sizeof(sec->name), "%.*s",
+                     (int)strnlen((const char *)shstr + name, shstr_size - name),
+                     (const char *)shstr + name);
+        if (type == SHT_SYMTAB) {
+            uint32_t link = be32(s + 24);
+            if (off > size || ssize > size - off || link >= shnum)
+                return QRX_MOS_ERR_FORMAT;
+            symtab = off;
+            symcount = ssize / 16u;
+            strtab_off = be32(sh + link * 40 + 16);
+            strtab_size = be32(sh + link * 40 + 20);
+            if (strtab_off > size || strtab_size > size - strtab_off)
+                return QRX_MOS_ERR_FORMAT;
+        }
+        if (!(flags & SHF_ALLOC) || ssize == 0)
+            continue;
+        if (type != SHT_NOBITS && (off > size || ssize > size - off)) {
+            set_error(m, "section %s outside the file", sec->name);
+            return QRX_MOS_ERR_FORMAT;
+        }
+        if (align < 16)
+            align = 16;
+        if (align == 16) {
+            sec->base = qrx_mos_alloc(m, ssize, MEMF_CLEAR);
+        } else {
+            uint32_t raw = qrx_mos_alloc(m, ssize + align, MEMF_CLEAR);
+            sec->base = raw ? (raw + align - 1u) & ~(align - 1u) : 0;
+        }
+        if (!sec->base) {
+            set_error(m, "no guest memory for %s (%u bytes)", sec->name, ssize);
+            return QRX_MOS_ERR_MEMORY;
+        }
+        if (type != SHT_NOBITS)
+            memcpy(m->mem + sec->base, d + off, ssize);
+        if ((flags & SHF_EXECINSTR) && first_exec == 0xFFFFFFFFu)
+            first_exec = i;
+        if (!sdata && (strcmp(sec->name, ".sdata") == 0 ||
+                       strcmp(sec->name, ".sbss") == 0))
+            sdata = sec->base;
+    }
+    if (first_exec == 0xFFFFFFFFu) {
+        set_error(m, "no executable section");
+        return QRX_MOS_ERR_FORMAT;
+    }
+    m->entry = m->sec[first_exec].base;
+    m->sda_base = sdata ? sdata + 0x8000u : 0;
+
+    /* Symbols. */
+    if (symcount) {
+        symval = (uint32_t *)calloc(symcount, sizeof(uint32_t));
+        if (!symval)
+            return QRX_MOS_ERR_MEMORY;
+    }
+    for (i = 1; i < symcount; i++) {
+        const uint8_t *s = d + symtab + i * 16u;
+        uint32_t name = be32(s), value = be32(s + 4), ssize = be32(s + 8);
+        uint8_t info = s[12];
+        uint16_t shndx = be16(s + 14);
+        const char *nm = name < strtab_size ? (const char *)d + strtab_off + name : "";
+
+        if (strcmp(nm, "__abox__") == 0)
+            m->has_abox = 1;
+        if (shndx == SHN_ABS) {
+            symval[i] = value;
+        } else if (shndx == SHN_COMMON) {
+            uint32_t a = qrx_mos_alloc(m, ssize ? ssize : 4, MEMF_CLEAR);
+            if (!a) {
+                status = QRX_MOS_ERR_MEMORY;
+                goto out;
+            }
+            symval[i] = a;
+        } else if (shndx == SHN_UNDEF) {
+            if (strcmp(nm, "_SDA_BASE_") == 0) {
+                symval[i] = m->sda_base;
+            } else if ((info >> 4) == 2) { /* STB_WEAK */
+                symval[i] = 0;
+            } else {
+                set_error(m, "undefined symbol %s", nm);
+                status = QRX_MOS_ERR_UNDEFINED;
+                goto out;
+            }
+        } else if (shndx < shnum) {
+            symval[i] = m->sec[shndx].base + value;
+            if (strcmp(nm, "_SDA_BASE_") == 0)
+                m->sda_base = symval[i];
+        }
+        if ((info & 0xF) == 2 && (info >> 4) == 1 &&
+            (strcmp(nm, "__startup") == 0 || strcmp(nm, "_start") == 0) &&
+            shndx < shnum && m->sec[shndx].base)
+            m->entry = symval[i];
+    }
+
+    /* Relocations. */
+    for (i = 0; i < shnum; i++) {
+        const uint8_t *s = sh + i * 40;
+        uint32_t off = be32(s + 16), ssize = be32(s + 20);
+        uint32_t target = be32(s + 28), j, n;
+        uint32_t tbase;
+
+        if (be32(s + 4) != SHT_RELA)
+            continue;
+        if (target >= shnum || !m->sec[target].base)
+            continue;
+        if (off > size || ssize > size - off) {
+            status = QRX_MOS_ERR_FORMAT;
+            goto out;
+        }
+        tbase = m->sec[target].base;
+        n = ssize / 12u;
+        for (j = 0; j < n; j++) {
+            const uint8_t *r = d + off + j * 12u;
+            uint32_t roff = be32(r), info = be32(r + 4);
+            int32_t addend = (int32_t)be32(r + 8);
+            uint32_t sym = info >> 8, type = info & 0xFF;
+            uint32_t P = tbase + roff, S, V, insn;
+            int32_t delta;
+
+            if (roff > m->sec[target].size - 1u || sym >= symcount) {
+                set_error(m, "relocation %u of %s out of range", j,
+                          m->sec[target].name);
+                status = QRX_MOS_ERR_RELOC;
+                goto out;
+            }
+            S = symval[sym];
+            V = S + (uint32_t)addend;
+            delta = (int32_t)(V - P);
+            switch (type) {
+            case 0: /* R_PPC_NONE */
+                break;
+            case 1:  /* R_PPC_ADDR32 */
+            case 24: /* R_PPC_UADDR32 */
+                qrx_mos_wr32(m, P, V);
+                break;
+            case 2: /* R_PPC_ADDR24 */
+                insn = qrx_mos_rd32(m, P);
+                qrx_mos_wr32(m, P, (insn & ~0x03FFFFFCu) | (V & 0x03FFFFFCu));
+                break;
+            case 3:  /* R_PPC_ADDR16 */
+            case 25: /* R_PPC_UADDR16 */
+            case 4:  /* R_PPC_ADDR16_LO */
+                qrx_mos_wr16(m, P, (uint16_t)V);
+                break;
+            case 5: /* R_PPC_ADDR16_HI */
+                qrx_mos_wr16(m, P, (uint16_t)(V >> 16));
+                break;
+            case 6: /* R_PPC_ADDR16_HA */
+                qrx_mos_wr16(m, P, (uint16_t)((V + 0x8000u) >> 16));
+                break;
+            case 7: case 8: case 9: /* R_PPC_ADDR14* */
+                insn = qrx_mos_rd32(m, P);
+                qrx_mos_wr32(m, P, (insn & ~0xFFFCu) | (V & 0xFFFCu));
+                break;
+            case 10: /* R_PPC_REL24 */
+            case 18: /* R_PPC_PLTREL24 */
+            case 23: /* R_PPC_LOCAL24PC */
+                if (delta < -0x2000000 || delta >= 0x2000000) {
+                    set_error(m, "branch out of range at 0x%08x", P);
+                    status = QRX_MOS_ERR_RELOC;
+                    goto out;
+                }
+                insn = qrx_mos_rd32(m, P);
+                qrx_mos_wr32(m, P, (insn & ~0x03FFFFFCu) |
+                                       ((uint32_t)delta & 0x03FFFFFCu));
+                break;
+            case 11: case 12: case 13: /* R_PPC_REL14* */
+                if (delta < -0x8000 || delta >= 0x8000) {
+                    set_error(m, "conditional branch out of range at 0x%08x", P);
+                    status = QRX_MOS_ERR_RELOC;
+                    goto out;
+                }
+                insn = qrx_mos_rd32(m, P);
+                qrx_mos_wr32(m, P, (insn & ~0xFFFCu) | ((uint32_t)delta & 0xFFFCu));
+                break;
+            case 26: /* R_PPC_REL32 */
+                qrx_mos_wr32(m, P, (uint32_t)delta);
+                break;
+            case 32: /* R_PPC_SDAREL16 */
+                qrx_mos_wr16(m, P, (uint16_t)(V - m->sda_base));
+                break;
+            case 109: /* R_PPC_EMB_SDA21 */
+                insn = qrx_mos_rd32(m, P);
+                qrx_mos_wr32(m, P, (insn & 0xFFE00000u) | (13u << 16) |
+                                       ((V - m->sda_base) & 0xFFFFu));
+                break;
+            case 250: /* R_PPC_REL16_LO */
+                qrx_mos_wr16(m, P, (uint16_t)delta);
+                break;
+            case 251: /* R_PPC_REL16_HI */
+                qrx_mos_wr16(m, P, (uint16_t)((uint32_t)delta >> 16));
+                break;
+            case 252: /* R_PPC_REL16_HA */
+                qrx_mos_wr16(m, P, (uint16_t)(((uint32_t)delta + 0x8000u) >> 16));
+                break;
+            default:
+                set_error(m, "relocation type %u in %s", type, m->sec[target].name);
+                status = QRX_MOS_ERR_RELOC;
+                goto out;
+            }
+            m->relocs++;
+        }
+    }
+out:
+    free(symval);
+    return status;
+}
+
+/* -------------------------------------------------------------- run loop */
+
+static const qrx_mos_func_t *find_func(const qrx_mos_libdef_t *def, int32_t lvo)
+{
+    uint32_t i;
+    for (i = 0; i < def->nfuncs; i++) {
+        if (def->funcs[i].lvo == lvo)
+            return &def->funcs[i];
+    }
+    return NULL;
+}
+
+static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
+{
+    qrx_mos_lib_t *lib = &m->libs[libi];
+    const qrx_mos_func_t *f = find_func(lib->def, lvo);
+    uint32_t r;
+
+    lib->calls++;
+    m->lib_calls++;
+    if (!f || !f->fn) {
+        lib->unknown++;
+        qrx_mos_log(m, "%s LVO %d not implemented (D0=%08x D1=%08x A0=%08x A1=%08x) from 0x%08x",
+                    lib->def->name, (int)lvo, QRX_D(0), QRX_D(1), QRX_A(0),
+                    QRX_A(1), m->ppc.cpu.lr);
+        return 0;
+    }
+    if (m->trace)
+        qrx_mos_log(m, "%s/%s D0=%08x D1=%08x D2=%08x A0=%08x A1=%08x A2=%08x",
+                    lib->def->name, f->name, QRX_D(0), QRX_D(1), QRX_D(2),
+                    QRX_A(0), QRX_A(1), QRX_A(2));
+    r = f->fn(m);
+    if (m->trace)
+        qrx_mos_log(m, "  -> %08x", r);
+    return r;
+}
+
+static int find_lib_by_base(qrx_mos_t *m, uint32_t base)
+{
+    uint32_t i;
+    for (i = 0; i < m->nlibs; i++) {
+        if (m->libs[i].base == base)
+            return (int)i;
+    }
+    return -1;
+}
+
+static void stop(qrx_mos_t *m, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m->error, sizeof(m->error), fmt, ap);
+    va_end(ap);
+    m->exited = 2;
+}
+
+static uint32_t service(qrx_mos_t *m, uint32_t svc)
+{
+    switch (svc) {
+    case QRX_MOS_SVC_CALLDIRECTOS: {
+        uint32_t base = QRX_A(6);
+        int32_t lvo = (int32_t)m->ppc.cpu.gpr[3];
+        int li = find_lib_by_base(m, base);
+        uint32_t r;
+        if (li < 0) {
+            stop(m, "EmulCallDirectOS(%d) on unknown library base 0x%08x (lr 0x%08x)",
+                 (int)lvo, base, m->ppc.cpu.lr);
+            return 0;
+        }
+        r = lib_call(m, (uint32_t)li, lvo);
+        if (!m->block) /* a blocked call is re-run: keep its registers */
+            qrx_mos_setreg(m, QRX_MOS_EH_D(0), r);
+        return r;
+    }
+    case QRX_MOS_SVC_CALLDIRECT68K: {
+        uint32_t regs[15], i;
+        for (i = 0; i < 15; i++)
+            regs[i] = qrx_mos_reg(m, i * 4u);
+        return qrx_mos_call_68k(m, m->ppc.cpu.gpr[3], regs);
+    }
+    default:
+        stop(m, "EmulHandle service 0x%02x not supported (lr 0x%08x)", svc,
+             m->ppc.cpu.lr);
+        return 0;
+    }
+}
+
+
+void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m->error, sizeof(m->error), fmt, ap);
+    va_end(ap);
+    m->exited = 2;
+}
+
+uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
+{
+    if (libi >= m->nlibs)
+        return 0;
+    return lib_call(m, libi, lvo);
+}
+
+/* ------------------------------------------------------------------ tasks */
+
+uint64_t qrx_mos_now_ms(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000u + (uint64_t)tv.tv_usec / 1000u;
+}
+
+int qrx_mos_task_index(qrx_mos_t *m, uint32_t task)
+{
+    uint32_t i;
+    for (i = 0; i < QRX_MOS_MAX_TASKS; i++) {
+        if (m->tasks[i].state != QRX_MOS_TASK_FREE && m->tasks[i].process == task)
+            return (int)i;
+    }
+    return -1;
+}
+
+static void save_task(qrx_mos_t *m)
+{
+    qrx_mos_task_t *t = &m->tasks[m->cur];
+    t->cpu = m->ppc.cpu;
+    t->emul = m->emul;
+    t->process = m->process;
+    t->sig_alloc = m->sig_alloc;
+    t->sig_recvd = m->sig_recvd;
+    t->forbid = m->forbid;
+    t->io_err = m->io_err;
+    t->cur_dir = m->cur_dir;
+}
+
+static void load_task(qrx_mos_t *m, int i)
+{
+    qrx_mos_task_t *t = &m->tasks[i];
+    m->cur = i;
+    m->ppc.cpu = t->cpu;
+    m->ppc.resv_valid = 0;
+    m->emul = t->emul;
+    m->process = t->process;
+    m->sig_alloc = t->sig_alloc;
+    m->sig_recvd = t->sig_recvd;
+    m->forbid = t->forbid;
+    m->io_err = t->io_err;
+    m->cur_dir = t->cur_dir;
+    qrx_mos_wr32(m, m->sysbase + 276, m->process); /* ThisTask */
+    qrx_mos_wr8(m, m->process + 15, 2);           /* TS_RUN */
+}
+
+static void wake_if_signalled(qrx_mos_t *m, int i)
+{
+    qrx_mos_task_t *t = &m->tasks[i];
+    if (t->state == QRX_MOS_TASK_WAIT && (t->sig_recvd & t->sig_wait))
+        t->state = QRX_MOS_TASK_READY;
+}
+
+void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs)
+{
+    int i = qrx_mos_task_index(m, task);
+    if (i < 0)
+        return;
+    if (i == m->cur) {
+        m->sig_recvd |= sigs;
+        qrx_mos_wr32(m, task + 26, m->sig_recvd);
+        return;
+    }
+    m->tasks[i].sig_recvd |= sigs;
+    qrx_mos_wr32(m, task + 26, m->tasks[i].sig_recvd);
+    wake_if_signalled(m, i);
+}
+
+void qrx_mos_sem_released(qrx_mos_t *m, uint32_t sem)
+{
+    uint32_t i;
+    for (i = 0; i < QRX_MOS_MAX_TASKS; i++) {
+        if (m->tasks[i].state == QRX_MOS_TASK_SEM && m->tasks[i].wait_obj == sem)
+            m->tasks[i].state = QRX_MOS_TASK_READY;
+    }
+}
+
+int qrx_mos_can_block(qrx_mos_t *m)
+{
+    return m->depth == 0 && m->ntasks > 1;
+}
+
+static void free_task(qrx_mos_t *m, int i)
+{
+    qrx_mos_task_t *t = &m->tasks[i];
+    if (t->stack)
+        qrx_mos_dealloc(m, t->stack);
+    qrx_mos_wr8(m, t->process + 15, 6); /* TS_REMOVED */
+    memset(t, 0, sizeof(*t));
+    m->ntasks--;
+}
+
+void qrx_mos_end_task(qrx_mos_t *m, int index)
+{
+    if (index == m->cur)
+        m->block = BLOCK_END;
+    else if (index > 0)
+        free_task(m, index);
+}
+
+uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
+                       const char *name, uint32_t stack_size, uint32_t sp)
+{
+    uint32_t i, emul, stack = 0, func = code;
+    qrx_mos_task_t *t;
+
+    for (i = 1; i < QRX_MOS_MAX_TASKS; i++)
+        if (m->tasks[i].state == QRX_MOS_TASK_FREE)
+            break;
+    if (i == QRX_MOS_MAX_TASKS || !code)
+        return 0;
+    if ((qrx_mos_rd16(m, code) & 0xFFF0u) == 0xFF00u)
+        func = qrx_mos_rd32(m, code + 4);   /* EmulLibEntry */
+    emul = qrx_mos_alloc(m, QRX_MOS_EH_SIZE, 1u << 16);
+    if (!emul)
+        return 0;
+    memcpy(m->mem + emul + 84, m->mem + m->tasks[0].emul + 84, 32); /* services */
+    if (!task) {
+        task = qrx_mos_alloc(m, 512, 1u << 16);
+        if (!task) {
+            qrx_mos_dealloc(m, emul);
+            return 0;
+        }
+        qrx_mos_wr8(m, task + 8, 13);                  /* NT_PROCESS */
+        qrx_mos_wr32(m, task + 10, qrx_mos_alloc(m, (uint32_t)strlen(name) + 1u, 1u << 16));
+        qrx_mos_put(m, qrx_mos_rd32(m, task + 10), name, (uint32_t)strlen(name));
+        qrx_mos_wr8(m, task + 92 + 8, 4);              /* pr_MsgPort */
+        qrx_mos_wr8(m, task + 92 + 15, 8);
+        qrx_mos_wr32(m, task + 92 + 16, task);
+        init_list(m, task + 92 + 20, 5);
+        init_list(m, task + 208, 0);
+        qrx_mos_wr32(m, task + 132, stack_size);
+        /* inherit the standard streams and the directory */
+        qrx_mos_wr32(m, task + 156, qrx_mos_rd32(m, m->process + 156));
+        qrx_mos_wr32(m, task + 160, qrx_mos_rd32(m, m->process + 160));
+        qrx_mos_wr32(m, task + 224, qrx_mos_rd32(m, m->process + 224));
+        qrx_mos_wr32(m, task + 152, m->cur_dir);
+    }
+    init_list(m, task + 74, 10);
+    qrx_mos_wr32(m, task + 18, 0x0000FFFFu);
+    qrx_mos_wr32(m, task + 26, 0);
+    qrx_mos_wr8(m, task + 15, 3);                      /* TS_READY */
+    if (!sp) {
+        if (stack_size < 64u * 1024u)
+            stack_size = 64u * 1024u;
+        stack = qrx_mos_alloc(m, stack_size, 0);
+        if (!stack) {
+            qrx_mos_dealloc(m, emul);
+            return 0;
+        }
+        qrx_mos_wr32(m, task + 58, stack);
+        qrx_mos_wr32(m, task + 62, stack + stack_size);
+        sp = stack + stack_size;
+    }
+    sp = (sp - 64u) & ~15u;
+    qrx_mos_wr32(m, sp, 0);
+    qrx_mos_wr32(m, emul + QRX_MOS_EH_A(6), m->sysbase);
+    qrx_mos_wr32(m, emul + QRX_MOS_EH_A(7), m->stack68k - 16u);
+
+    t = &m->tasks[i];
+    memset(t, 0, sizeof(*t));
+    t->state = QRX_MOS_TASK_READY;
+    t->emul = emul;
+    t->process = task;
+    t->stack = stack;
+    t->sig_alloc = 0x0000FFFFu;
+    t->cur_dir = m->cur_dir;
+    t->cpu.gpr[1] = sp;
+    t->cpu.gpr[2] = emul;
+    t->cpu.gpr[3] = 0;
+    t->cpu.gpr[13] = m->sda_base;
+    t->cpu.lr = QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT;
+    t->cpu.pc = func;
+    t->cpu.msr = 0x2000u;
+    m->ntasks++;
+    if (m->trace)
+        qrx_mos_log(m, "task %u \"%s\" started at 0x%08x", i, name, func);
+    return task;
+}
+
+/* Next task to run after cur, or -1.  Sleepers are woken when due; with
+ * nothing runnable but sleepers, the host sleeps until the first is due. */
+static int pick_next(qrx_mos_t *m, int include_cur)
+{
+    for (;;) {
+        uint64_t now = qrx_mos_now_ms(), first = 0;
+        uint32_t k;
+        for (k = 1; k <= QRX_MOS_MAX_TASKS; k++) {
+            int i = (int)((m->cur + k) % QRX_MOS_MAX_TASKS);
+            qrx_mos_task_t *t = &m->tasks[i];
+            if (i == m->cur && !include_cur)
+                continue;
+            if (t->state == QRX_MOS_TASK_SLEEP) {
+                if (t->wake_ms <= now)
+                    t->state = QRX_MOS_TASK_READY;
+                else if (!first || t->wake_ms < first)
+                    first = t->wake_ms;
+            }
+            wake_if_signalled(m, i);
+            if (t->state == QRX_MOS_TASK_READY)
+                return i;
+        }
+        if (!first)
+            return -1;
+        {
+            struct timespec ts;
+            uint64_t d = first - now;
+            ts.tv_sec = (time_t)(d / 1000u);
+            ts.tv_nsec = (long)(d % 1000u) * 1000000L;
+            fflush(stdout);
+            nanosleep(&ts, NULL);
+        }
+    }
+}
+
+static void switch_to(qrx_mos_t *m, int i)
+{
+    if (i == m->cur)
+        return;
+    save_task(m);
+    load_task(m, i);
+    m->switches++;
+    m->slice_used = 0;
+}
+
+/* The current task blocked (m->block) or ended: run another one.
+ * Returns 0 when nothing can run any more (m->exited is then set). */
+static int reschedule(qrx_mos_t *m)
+{
+    qrx_mos_task_t *t = &m->tasks[m->cur];
+    int next;
+
+    switch (m->block) {
+    case QRX_MOS_BLOCK_SIGNALS:
+        t->state = QRX_MOS_TASK_WAIT;
+        t->sig_wait = m->block_arg;
+        break;
+    case QRX_MOS_BLOCK_SEM:
+        t->state = QRX_MOS_TASK_SEM;
+        t->wait_obj = m->block_arg;
+        break;
+    case QRX_MOS_BLOCK_SLEEP:
+        t->state = QRX_MOS_TASK_SLEEP;
+        t->wake_ms = m->block_until;
+        break;
+    default:
+        break;
+    }
+    m->block = 0;
+    save_task(m);
+    next = pick_next(m, 1);
+    while (next < 0 && qrx_mos_gui_active(m)) {
+        /* everyone waits: wait for the windows (or CTRL-C) */
+        qrx_mos_gui_wait(m);
+        next = pick_next(m, 1);
+    }
+    if (next < 0) {
+        /* Dead lock: wake the main task with CTRL-C if it waits for it,
+         * as a shell user would. */
+        qrx_mos_task_t *main_task = &m->tasks[0];
+        if (main_task->state == QRX_MOS_TASK_WAIT &&
+            (main_task->sig_wait & 0x1000u)) {
+            qrx_mos_log(m, "all tasks wait: sending CTRL-C to the main task");
+            main_task->sig_recvd |= 0x1000u;
+            main_task->state = QRX_MOS_TASK_READY;
+            next = 0;
+        } else {
+            stop(m, "all %u tasks wait for each other (dead lock)", m->ntasks);
+            return 0;
+        }
+    }
+    load_task(m, next);
+    m->switches++;
+    m->slice_used = 0;
+    return 1;
+}
+
+/* Run until the current host-to-guest call returns (1), the program ends
+ * (exited != 0) or a fault stops it. */
+static int exec_loop(qrx_mos_t *m)
+{
+    for (;;) {
+        qrx_ppc_status_t st;
+        uint32_t pc;
+
+        if (m->exited)
+            return 0;
+        st = qrx_ppc_run(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
+                                                : RUN_SLICE);
+        m->insns += m->ppc.insns;
+        m->slice_used += m->ppc.insns;
+        /* time slice over (counted across library calls): round robin at
+         * the top level */
+        if (m->gui && m->slice_used >= TASK_SLICE && m->depth == 0)
+            qrx_mos_gui_pump(m);
+        if (m->slice_used >= TASK_SLICE && m->ntasks > 1 && m->depth == 0 &&
+            m->forbid == 0 && st == QRX_PPC_OK) {
+            int next = pick_next(m, 0);
+            m->slice_used = 0;
+            if (next >= 0)
+                switch_to(m, next);
+            continue;
+        }
+        if (st == QRX_PPC_OK)
+            continue;
+        pc = m->ppc.cpu.pc;
+        if (st == QRX_PPC_FAULT && pc >= QRX_MOS_MAGIC_BASE &&
+            m->ppc.fault_addr == pc) {
+            uint32_t r;
+            if (pc >= QRX_MOS_MAGIC_SVC) {
+                uint32_t svc = pc - QRX_MOS_MAGIC_SVC;
+                if (svc == QRX_MOS_SVC_EXIT) {
+                    if (m->cur != 0 && m->depth == 0) { /* a task returned */
+                        if (m->trace)
+                            qrx_mos_log(m, "task %d ended", m->cur);
+                        free_task(m, m->cur);
+                        m->block = 0;
+                        {
+                            int next = pick_next(m, 1);
+                            if (next < 0) {
+                                stop(m, "no task left to run");
+                                return 0;
+                            }
+                            load_task(m, next);
+                        }
+                        continue;
+                    }
+                    m->exit_code = m->ppc.cpu.gpr[3];
+                    m->exited = 1;
+                    return 0;
+                }
+                if (svc == QRX_MOS_SVC_RETURN)
+                    return 1;
+                r = service(m, svc);
+            } else {
+                uint32_t li = (pc >> 16) & 0x0FFFu;
+                uint32_t lvo = pc & 0xFFFFu;
+                if (li >= QRX_MOS_EXT_LIB_FIRST && m->ext_magic) {
+                    r = m->ext_magic(m, pc);
+                    goto dispatched;
+                }
+                if (li >= m->nlibs) {
+                    stop(m, "jump into reserved address 0x%08x (lr 0x%08x)", pc,
+                         m->ppc.cpu.lr);
+                    return 0;
+                }
+                /* A direct jump through the library vector: SysV
+                 * functions take r3..r10; anything else is logged with
+                 * its PPC arguments, since the EmulHandle registers are
+                 * not meaningful for such a call. */
+                const qrx_mos_func_t *f =
+                    find_func(m->libs[li].def, -(int32_t)lvo);
+                if (f && f->sysv) {
+                    r = lib_call(m, li, -(int32_t)lvo);
+                } else {
+                    m->libs[li].unknown++;
+                    qrx_mos_log(m, "%s LVO -%u called directly (SysV r3=%08x r4=%08x r5=%08x r6=%08x) from 0x%08x: not implemented",
+                                m->libs[li].def->name, lvo, m->ppc.cpu.gpr[3],
+                                m->ppc.cpu.gpr[4], m->ppc.cpu.gpr[5],
+                                m->ppc.cpu.gpr[6], m->ppc.cpu.lr);
+                    r = 0;
+                }
+            }
+dispatched:
+            if (m->exited)
+                return 0;
+            if (m->block == BLOCK_END) {
+                m->block = 0;
+                m->ppc.cpu.pc = QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT;
+                continue;
+            }
+            if (m->block == QRX_MOS_BLOCK_SLEEP) {
+                m->ppc.cpu.gpr[3] = 0;           /* resumes after the call */
+                m->ppc.cpu.pc = m->ppc.cpu.lr;
+                if (!reschedule(m))
+                    return 0;
+                continue;
+            }
+            if (m->block) {                      /* re-run the call on wake-up */
+                if (!reschedule(m))
+                    return 0;
+                continue;
+            }
+            m->ppc.cpu.gpr[3] = r;
+            m->ppc.cpu.pc = m->ppc.cpu.lr;
+            continue;
+        }
+        switch (st) {
+        case QRX_PPC_HALT:
+            stop(m, "jump to address 0 (lr 0x%08x)", m->ppc.cpu.lr);
+            break;
+        case QRX_PPC_FAULT:
+            stop(m, "memory fault at 0x%08x, pc 0x%08x, lr 0x%08x",
+                 m->ppc.fault_addr, pc, m->ppc.cpu.lr);
+            break;
+        case QRX_PPC_ILLEGAL:
+            stop(m, "illegal instruction %08x at 0x%08x",
+                 qrx_mos_rd32(m, pc), pc);
+            break;
+        case QRX_PPC_TRAP:
+            stop(m, "trap at 0x%08x (instruction %08x)", m->ppc.cpu.srr0,
+                 qrx_mos_rd32(m, m->ppc.cpu.srr0));
+            break;
+        default:
+            stop(m, "interpreter status %d at 0x%08x", (int)st, pc);
+            break;
+        }
+        return 0;
+    }
+}
+
+uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
+                          unsigned nargs)
+{
+    qrx_ppc_state_t saved = m->ppc.cpu;
+    uint8_t regs[64];
+    uint32_t sp, r = 0;
+    unsigned i;
+
+    if (m->exited)
+        return 0;
+    if (m->depth > 64) {
+        stop(m, "host-to-guest calls nested too deeply");
+        return 0;
+    }
+    memcpy(regs, m->mem + m->emul, sizeof(regs));
+    sp = (m->ppc.cpu.gpr[1] - 128u) & ~15u;
+    qrx_mos_wr32(m, sp, m->ppc.cpu.gpr[1]);
+    m->ppc.cpu.gpr[1] = sp;
+    for (i = 0; i < nargs && i < 8; i++)
+        m->ppc.cpu.gpr[3 + i] = args[i];
+    m->ppc.cpu.lr = QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_RETURN;
+    m->ppc.cpu.pc = func;
+    m->depth++;
+    if (exec_loop(m))
+        r = m->ppc.cpu.gpr[3];
+    m->depth--;
+    if (m->exited)
+        return 0;
+    m->ppc.cpu = saved;
+    memcpy(m->mem + m->emul, regs, sizeof(regs));
+    return r;
+}
+
+uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
+{
+    uint16_t trap = qrx_mos_rd16(m, code);
+    uint8_t saved[64];
+    uint32_t i, r;
+
+    if ((trap & 0xFFF0u) != 0xFF00u) {
+        qrx_mos_log(m, "68k code at 0x%08x (%04x) cannot run: no 68k guest CPU",
+                    code, trap);
+        return 0;
+    }
+    memcpy(saved, m->mem + m->emul, sizeof(saved));
+    for (i = 0; i < 15; i++)
+        qrx_mos_setreg(m, i * 4u, regs[i]);
+    r = qrx_mos_call_ppc(m, qrx_mos_rd32(m, code + 4), NULL, 0);
+    if (!m->exited)
+        memcpy(m->mem + m->emul, saved, sizeof(saved));
+    return r;
+}
+
+uint32_t qrx_mos_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj,
+                           uint32_t msg)
+{
+    uint32_t regs[15] = { 0 };
+    uint32_t entry = qrx_mos_rd32(m, hook + 8);
+    regs[8 + 0] = hook;
+    regs[8 + 2] = obj;
+    regs[8 + 1] = msg;
+    regs[8 + 6] = qrx_mos_rd32(m, hook + 20); /* h_Data in A6? keep it visible */
+    return qrx_mos_call_68k(m, entry, regs);
+}
+
+int qrx_mos_run(qrx_mos_t *m, const char *args)
+{
+    uint32_t len = (uint32_t)strlen(args ? args : "");
+    uint32_t sp;
+
+    m->argstr = qrx_mos_alloc(m, len + 2u, MEMF_CLEAR);
+    if (!m->argstr) {
+        snprintf(m->error, sizeof(m->error), "no memory for the argument line");
+        return -1;
+    }
+    if (len)
+        memcpy(m->mem + m->argstr, args, len);
+    m->mem[m->argstr + len] = '\n';
+    m->arglen = len + 1u;
+    qrx_mos_wr32(m, m->process + 204, m->argstr);  /* pr_Arguments */
+
+    sp = (m->stack_hi - 64u) & ~15u;
+    qrx_mos_wr32(m, sp, 0);
+    memset(&m->ppc.cpu, 0, sizeof(m->ppc.cpu));
+    m->ppc.cpu.gpr[1] = sp;
+    m->ppc.cpu.gpr[2] = m->emul;
+    m->ppc.cpu.gpr[3] = m->argstr;
+    m->ppc.cpu.gpr[4] = m->arglen;
+    m->ppc.cpu.gpr[5] = m->sysbase;
+    m->ppc.cpu.gpr[13] = m->sda_base;
+    m->ppc.cpu.lr = QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT;
+    m->ppc.cpu.pc = m->entry;
+    m->ppc.cpu.msr = 0x2000u; /* FP available */
+    qrx_mos_setreg(m, QRX_MOS_EH_D(0), m->arglen);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(0), m->argstr);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->sysbase);
+
+    exec_loop(m);
+    if (m->exited == 1)
+        return (int)m->exit_code;
+    if (!m->error[0])
+        snprintf(m->error, sizeof(m->error), "stopped");
+    return -1;
+}

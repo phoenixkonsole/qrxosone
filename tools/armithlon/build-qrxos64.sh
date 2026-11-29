@@ -7,7 +7,7 @@
 # QRX_AURA, if set, is the output of tools/llama/build.sh: Aura goes into SYS:Aura.
 # QRX_ARES, if set, is the output of tools/aresav/build-ares.sh: ARES AV goes into SYS:ARES.
 # QRX64_EXTRA_C, if set, is a directory of more m68k64 programs for C: (QRXDesktop, QRXHostSocket,
-# EC64Input, EC64GLDemo, and the Mac tools from tools/qrxppc/build64.sh).
+# EC64Input, EC64GLDemo, and the Mac and MorphOS tools from tools/qrxppc/build64.sh).
 # Result in the bundle:
 #   ARMithlon.app/Contents/MacOS/qrx64-engine   the EC64 machine (qrx_ec64_run)
 #   ARMithlon.app/Contents/MacOS/launch64       starts it in a Mac window
@@ -117,6 +117,7 @@ If EXISTS C:QRXHostSocket
 EndIf
 Echo "Windows programs: qrx-win32 PROGRAM.EXE (sound through the board)"
 Echo "Mac Classic: QRX68KRun, PowerPC: QRXAppRun, Mach-O: QRXMach"
+Echo "MorphOS programs: QRXMorphOS PROGRAM [arguments]"
 Echo "OpenGL: EC64GLDemo   Power off: Shutdown"
 EOF
 if [ $GUI = 1 ]; then cat >> "$T/S/Startup-Sequence" <<'EOF'

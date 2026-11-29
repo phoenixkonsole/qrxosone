@@ -47,6 +47,10 @@ def main():
         subprocess.run([llvm + '/llvm-objcopy', '--redefine-syms=' + mapping, mod, obj], check=True)
         objs.append(obj)
         for s in syms:
+            # AROS's library markers (__aros_libreq_SysBase.0) are no C identifiers and nothing
+            # looks them up with dlsym: renamed with the rest, but left out of the table
+            if not re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', s):
+                continue
             decls.append('extern char %s%s[];' % (tag, s))
             entries.append('  { "%s", "%s", %s%s },' % (key, s, tag, s))
     if self_prog:

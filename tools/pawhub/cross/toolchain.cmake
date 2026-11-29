@@ -1,0 +1,22 @@
+# CMake toolchain for the PawHub libraries (mbedTLS, libgit2) on QRX OS One 64 (m68k64-unknown-aros).
+set(CMAKE_SYSTEM_NAME Generic)          # AROS: no shared libraries, no rpath
+set(CMAKE_SYSTEM_PROCESSOR m68k64)
+set(AROS TRUE)
+set(UNIX TRUE)                          # POSIX layer of AROS (posixc); libgit2 picks its unix code
+get_filename_component(_here "${CMAKE_CURRENT_LIST_FILE}" DIRECTORY)
+set(CMAKE_C_COMPILER "${_here}/m68k64-aros-cc")
+set(CMAKE_AR "$ENV{QRX_LLVM}/bin/llvm-ar" CACHE FILEPATH "")
+set(CMAKE_RANLIB "$ENV{QRX_LLVM}/bin/llvm-ranlib" CACHE FILEPATH "")
+set(CMAKE_NM "$ENV{QRX_LLVM}/bin/llvm-nm" CACHE FILEPATH "")
+set(CMAKE_STRIP "$ENV{QRX_LLVM}/bin/llvm-strip" CACHE FILEPATH "")
+set(CMAKE_FIND_ROOT_PATH "$ENV{QRX_SDK}" "$ENV{PAWHUB_WORK}/aros/prefix")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+set(CMAKE_EXECUTABLE_SUFFIX "")
+set(THREADS_PREFER_PTHREAD_FLAG OFF)
+set(CMAKE_THREAD_LIBS_INIT "-lpthread")
+set(CMAKE_HAVE_THREADS_LIBRARY 1)
+set(CMAKE_USE_PTHREADS_INIT 1)
+set(Threads_FOUND TRUE)
