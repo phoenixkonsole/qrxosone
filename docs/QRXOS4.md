@@ -41,10 +41,16 @@ cc -O2 -I. qrx_os4.c qrx_os4_newlib.c qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx
 
 | Program (OS4Depot) | Built | Result |
 | --- | --- | --- |
-| Colors 1.0 | 2016, GCC 4.2.4 newlib | Runs: the whole ANSI colour table, 2421 interface calls, none missing |
-| Fortune 1.0 | 2014 | Starts; needs the AmigaOS 4 DOS calls (ExamineObject, DOS_EXAMINEDATA) |
+| Colors 1.0 | 2016, GCC 4.2.4 newlib | Runs, on the Linux host and in QRX OS One 64 (EC64, 2 cores): the whole ANSI colour table, 2421 interface calls, none missing |
+| Fortune 1.0 | 2014 | Runs, on the host and in QRX OS One 64: reads its 700 KB file with FReadLine, prints a fortune; 77055 calls, none missing |
 | D 2.2 | 2019 | Starts; needs reactive.library (a third-party AmigaOS 4 library: loading those is not done yet) |
 | iTimeCalc 1.1 | 2006, pre-release SDK | Its IExec table differs from the released one: not supported |
 
-Not yet: the AmigaOS 4 additions to dos.library (ExamineObject, ExamineDir...), loading AmigaOS 4
+AmigaOS 4 dos.library additions done (`qrx_os4_dos.c`): AllocDosObject for DOS_FREADLINEDATA and
+DOS_EXAMINEDATA, ExamineObject(Tags), ObtainDirContext(Tags)/ExamineDir/ReleaseDirContext,
+FReadLine, GetFileSize, GetFilePosition, ChangeFilePosition.
+
+In QRX OS One 64: `build64.sh` builds `QRXOS4`; run it like `QRXOS4 --assign S=dir program args`.
+
+Not yet: loading AmigaOS 4
 libraries (ELF .library files), Intuition windows and ReAction, Hollywood Player.

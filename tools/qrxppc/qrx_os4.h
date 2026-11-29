@@ -92,6 +92,15 @@ int qrx_os4_is_os4(const uint8_t *data, uint32_t size);
 /* Opens a library and its interface as the program would (OpenLibrary + GetInterface). */
 uint32_t qrx_os4_open(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *iface, uint32_t *base);
 
+/* SysV argument n of the current call (0 = r3, the interface), and variable tag arguments from
+ * argument n on, copied into guest memory (free with qrx_mos_dealloc). */
+uint32_t qrx_os4_arg(qrx_mos_t *m, unsigned n);
+uint32_t qrx_os4_tags(qrx_mos_t *m, unsigned n);
+uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t def);
+
+/* dos.library methods AmigaOS 4 added (qrx_os4_dos.c): 1 if handled, result in *r. */
+int qrx_os4_dos_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
+
 /* newlib.library (qrx_os4_newlib.c): the C function at this byte offset, 0 when unknown. */
 uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,
                              int *handled);
