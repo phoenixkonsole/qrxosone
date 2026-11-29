@@ -402,6 +402,18 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         *r = 0;
         return 1;
     }
+    if (!strcmp(name, "Delete")) {
+        /* AmigaOS 4's name for DeleteFile (-72) */
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", -72, d, NULL);
+        return 1;
+    }
+    if (!strcmp(name, "GetProcSegList")) {
+        /* the program is no dos seglist here: clib2 then does without its ELF handle */
+        *r = 0;
+        return 1;
+    }
     if (!strcmp(name, "GetCliProgramName")) {
         /* the classic GetProgramName(buffer, length) */
         uint32_t buf = qrx_os4_arg(m, 1), len = qrx_os4_arg(m, 2), i = 0;

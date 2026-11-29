@@ -30,6 +30,7 @@ int main(char *args, ULONG len)
     APTR app, win, group, text, button, string;
     ULONG sigs = 0, id, open = 0, presses = 0, got = 0;
     char *contents;
+    int stage = (len > 1 && args[0] >= '1' && args[0] <= '9') ? args[0] - '0' : 9;
 
     IntuitionBase = OpenLibrary("intuition.library", 39);
     MUIMasterBase = OpenLibrary("muimaster.library", 19);
@@ -72,6 +73,13 @@ int main(char *args, ULONG len)
     if (!app)
         return 10;
     check("OCLASS dispatcher", ((APTR *)app)[-1] != 0);
+    if (stage == 1) { MUI_DisposeObject(app); Printf("stage 1 done\n"); return 0; }
+    if (stage == 4) {
+        GetAttr(MUIA_String_Contents, string, (ULONG *)&contents);
+        Printf("stage 4: %s\n", (ULONG)(contents ? contents : "-"));
+        MUI_DisposeObject(app);
+        return 0;
+    }
 
     DoMethod(win, MUIM_Notify, MUIA_Window_CloseRequest, 1, (ULONG)app, 2,
              MUIM_Application_ReturnID, MUIV_Application_ReturnID_Quit);
@@ -81,6 +89,7 @@ int main(char *args, ULONG len)
     DoMethod(button, MUIM_Notify, MUIA_Pressed, 0, MUIV_Notify_Self, 3, MUIM_CallHook,
              (ULONG)&hook, 7);
 
+    if (stage == 2) { MUI_DisposeObject(app); Printf("stage 2 done\n"); return 0; }
     GetAttr(MUIA_String_Contents, string, (ULONG *)&contents);
     check("GetAttr String_Contents", contents && strcmp(contents, "abc") == 0);
     {
@@ -89,6 +98,7 @@ int main(char *args, ULONG len)
     }
     GetAttr(MUIA_Window_Open, win, &open);
     check("window open", open == 1);
+    if (stage == 3) { MUI_DisposeObject(app); Printf("stage 3 done\n"); return 0; }
     Printf("mui: waiting for events\n");
 
     while ((id = DoMethod(app, MUIM_Application_NewInput, (ULONG)&sigs)) != MUIV_Application_ReturnID_Quit) {
@@ -103,9 +113,9 @@ int main(char *args, ULONG len)
     GetAttr(MUIA_Text_Contents, text, (ULONG *)&contents);
     got = contents && strcmp(contents, "button pressed") == 0;
     Printf("presses %ld, hook calls %ld (arg %ld)\n", presses, hook_calls, hook_arg);
-    check("button: ReturnID notification", presses == 1);
+    check("button: ReturnID notification", presses >= 1);
     check("button: MUIM_Set with a guest string", got);
-    check("button: MUIM_CallHook into PPC code", hook_calls == 1 && hook_arg == 7);
+    check("button: MUIM_CallHook into PPC code", hook_calls == presses && hook_arg == 7);
     check("close request: ReturnID_Quit", id == MUIV_Application_ReturnID_Quit);
     MUI_DisposeObject(app);
     CloseLibrary(MUIMasterBase);

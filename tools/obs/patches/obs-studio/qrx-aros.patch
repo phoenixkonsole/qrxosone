@@ -141,27 +141,29 @@ index a2fa52d..5248b63 100644
 +  target_export(obs-frontend-api)
 +endif()
 diff --git a/frontend/data/locale/de-DE.ini b/frontend/data/locale/de-DE.ini
-index f2bc92f..702a2cb 100644
+index f2bc92f..41c02d5 100644
 --- a/frontend/data/locale/de-DE.ini
 +++ b/frontend/data/locale/de-DE.ini
-@@ -1315,3 +1315,6 @@ PluginManager.Section.Discover="Durchsuchen"
+@@ -1315,3 +1315,7 @@ PluginManager.Section.Discover="Durchsuchen"
  PluginManager.Section.Manage="Installiert"
  PluginManager.Section.Manage.Title="Aktive Plugins verwalten"
  Accessible.Widget.Name.AlignmentSelector="Ausrichtungsauswahl"
 +
 +# QRX OS One 64 (PawCast)
 +QRX.BasedOn="basiert auf OBS Studio %1, kein Produkt des OBS Project"
++Basic.Settings.Output.Simple.Encoder.Hardware.QRX.H264="Hardware (QRX-Host, H.264)"
 diff --git a/frontend/data/locale/en-US.ini b/frontend/data/locale/en-US.ini
-index b5cc638..78220a5 100644
+index b5cc638..28a5b28 100644
 --- a/frontend/data/locale/en-US.ini
 +++ b/frontend/data/locale/en-US.ini
-@@ -1680,3 +1680,6 @@ PluginManager.Section.Manage.Title="Manage Enabled Plugins"
+@@ -1680,3 +1680,7 @@ PluginManager.Section.Manage.Title="Manage Enabled Plugins"
  
  # Custom Widget Localization
  Accessible.Widget.Name.AlignmentSelector="Alignment Selector"
 +
 +# QRX OS One 64 (PawCast)
 +QRX.BasedOn="based on OBS Studio %1, not a product of the OBS Project"
++Basic.Settings.Output.Simple.Encoder.Hardware.QRX.H264="Hardware (QRX host, H.264)"
 diff --git a/frontend/data/themes/Yami.obt b/frontend/data/themes/Yami.obt
 index e1f26ef..b64e773 100644
 --- a/frontend/data/themes/Yami.obt
@@ -251,8 +253,60 @@ index df0ec63..836dabf 100644
  
  #ifdef _WIN32
  	// Abort as early as possible if MSVC runtime is outdated
+diff --git a/frontend/settings/OBSBasicSettings.cpp b/frontend/settings/OBSBasicSettings.cpp
+index cace1de..c9d50a1 100644
+--- a/frontend/settings/OBSBasicSettings.cpp
++++ b/frontend/settings/OBSBasicSettings.cpp
+@@ -4951,6 +4951,8 @@ void OBSBasicSettings::FillSimpleRecordingValues()
+ 	ADD_QUALITY("HQ");
+ 	ADD_QUALITY("Lossless");
+ 
++	if (EncoderAvailable("qrx_host_h264"))
++		ui->simpleOutRecEncoder->addItem(ENCODER_STR("Hardware.QRX.H264"), QString(SIMPLE_ENCODER_QRX_HOST));
+ 	ui->simpleOutRecEncoder->addItem(ENCODER_STR("Software"), QString(SIMPLE_ENCODER_X264));
+ 	ui->simpleOutRecEncoder->addItem(ENCODER_STR("SoftwareLowCPU"), QString(SIMPLE_ENCODER_X264_LOWCPU));
+ 	if (EncoderAvailable("obs_qsv11")) {
+diff --git a/frontend/settings/OBSBasicSettings_Stream.cpp b/frontend/settings/OBSBasicSettings_Stream.cpp
+index 2217ccd..46d66b6 100644
+--- a/frontend/settings/OBSBasicSettings_Stream.cpp
++++ b/frontend/settings/OBSBasicSettings_Stream.cpp
+@@ -1748,6 +1748,8 @@ void OBSBasicSettings::ResetEncoders(bool streamOnly)
+ 
+ #define ENCODER_STR(str) QTStr("Basic.Settings.Output.Simple.Encoder." str)
+ 
++	if (service_supports_encoder(vcodecs, "qrx_host_h264"))
++		ui->simpleOutStrEncoder->addItem(ENCODER_STR("Hardware.QRX.H264"), QString(SIMPLE_ENCODER_QRX_HOST));
+ 	ui->simpleOutStrEncoder->addItem(ENCODER_STR("Software"), QString(SIMPLE_ENCODER_X264));
+ #ifdef _WIN32
+ 	if (service_supports_encoder(vcodecs, "obs_qsv11")) {
+diff --git a/frontend/utility/SimpleOutput.cpp b/frontend/utility/SimpleOutput.cpp
+index 718a363..7cb2b6e 100644
+--- a/frontend/utility/SimpleOutput.cpp
++++ b/frontend/utility/SimpleOutput.cpp
+@@ -114,6 +114,8 @@ const char *get_simple_output_encoder(const char *encoder)
+ #endif
+ 	} else if (strcmp(encoder, SIMPLE_ENCODER_NVENC_AV1) == 0) {
+ 		return "obs_nvenc_av1_tex";
++	} else if (strcmp(encoder, SIMPLE_ENCODER_QRX_HOST) == 0) {
++		return "qrx_host_h264";
+ 	} else if (strcmp(encoder, SIMPLE_ENCODER_APPLE_H264) == 0) {
+ 		return "com.apple.videotoolbox.videoencoder.ave.avc";
+ #ifdef ENABLE_HEVC
+@@ -566,6 +568,12 @@ void SimpleOutput::UpdateRecordingSettings()
+ 	} else if (videoEncoder == SIMPLE_ENCODER_NVENC_AV1) {
+ 		UpdateRecordingSettings_nvenc_hevc_av1(crf);
+ 
++	} else if (videoEncoder == SIMPLE_ENCODER_QRX_HOST) {
++		OBSDataAutoRelease settings = obs_data_create();
++		obs_data_set_string(settings, "rate_control", "CRF");
++		obs_data_set_int(settings, "crf", crf);
++		obs_encoder_update(videoRecording, settings);
++
+ 	} else if (videoEncoder == SIMPLE_ENCODER_APPLE_H264) {
+ 		/* These are magic numbers. 0 - 100, more is better. */
+ 		UpdateRecordingSettings_apple(ultra_hq ? 70 : 50);
 diff --git a/frontend/widgets/OBSBasic.cpp b/frontend/widgets/OBSBasic.cpp
-index b6f5445..8a44e1b 100644
+index b6f5445..a672f15 100644
 --- a/frontend/widgets/OBSBasic.cpp
 +++ b/frontend/widgets/OBSBasic.cpp
 @@ -752,7 +752,12 @@ bool OBSBasic::InitBasicConfigDefaults()
@@ -281,7 +335,25 @@ index b6f5445..8a44e1b 100644
  	config_set_default_uint(activeConfiguration, "Video", "FPSInt", 30);
  	config_set_default_uint(activeConfiguration, "Video", "FPSNum", 30);
  	config_set_default_uint(activeConfiguration, "Video", "FPSDen", 1);
-@@ -2127,12 +2137,17 @@ void OBSBasic::UpdateTitleBar()
+@@ -882,11 +892,13 @@ void OBSBasic::InitBasicConfigDefaults2()
+ {
+ 	bool oldEncDefaults = config_get_bool(App()->GetUserConfig(), "General", "Pre23Defaults");
+ 	bool useNV = EncoderAvailable("ffmpeg_nvenc") && !oldEncDefaults;
++	/* QRX OS One 64: the host encodes when the board offers it (x264 in the guest manages a few
++	 * frames per second) */
++	bool useQrxHost = EncoderAvailable("qrx_host_h264");
++	const char *defEnc = useQrxHost ? SIMPLE_ENCODER_QRX_HOST : useNV ? SIMPLE_ENCODER_NVENC : SIMPLE_ENCODER_X264;
+ 
+-	config_set_default_string(activeConfiguration, "SimpleOutput", "StreamEncoder",
+-				  useNV ? SIMPLE_ENCODER_NVENC : SIMPLE_ENCODER_X264);
+-	config_set_default_string(activeConfiguration, "SimpleOutput", "RecEncoder",
+-				  useNV ? SIMPLE_ENCODER_NVENC : SIMPLE_ENCODER_X264);
++	config_set_default_string(activeConfiguration, "SimpleOutput", "StreamEncoder", defEnc);
++	config_set_default_string(activeConfiguration, "SimpleOutput", "RecEncoder", defEnc);
+ 
+ 	const char *aac_default = "ffmpeg_aac";
+ 	if (EncoderAvailable("CoreAudio_AAC")) {
+@@ -2127,12 +2139,17 @@ void OBSBasic::UpdateTitleBar()
  	const char *profile = config_get_string(App()->GetUserConfig(), "Basic", "Profile");
  	const char *sceneCollection = config_get_string(App()->GetUserConfig(), "Basic", "SceneCollection");
  
@@ -299,6 +371,19 @@ index b6f5445..8a44e1b 100644
  	if (safe_mode) {
  		name << " (" << Str("TitleBar.SafeMode") << ")";
  	}
+diff --git a/frontend/widgets/OBSBasic.hpp b/frontend/widgets/OBSBasic.hpp
+index 4343e16..2706aee 100644
+--- a/frontend/widgets/OBSBasic.hpp
++++ b/frontend/widgets/OBSBasic.hpp
+@@ -83,6 +83,8 @@ enum class ItemPasteType { Invalid, Reference, Duplicate, Both };
+ #define SIMPLE_ENCODER_AMD_HEVC "amd_hevc"
+ #define SIMPLE_ENCODER_AMD_AV1 "amd_av1"
+ #define SIMPLE_ENCODER_APPLE_H264 "apple_h264"
++/* QRX OS One 64: H.264 encoded by the host (board service 16, plugins/qrx-hostenc) */
++#define SIMPLE_ENCODER_QRX_HOST "qrx_host"
+ #define SIMPLE_ENCODER_APPLE_HEVC "apple_hevc"
+ 
+ #define PREVIEW_EDGE_SIZE 10
 diff --git a/frontend/widgets/OBSBasic_Browser.cpp b/frontend/widgets/OBSBasic_Browser.cpp
 index 61dee0c..c755398 100644
 --- a/frontend/widgets/OBSBasic_Browser.cpp
@@ -1250,7 +1335,7 @@ index afcb903..650f184 100644
  		case 1:
  			*p = oc[0];
 diff --git a/plugins/CMakeLists.txt b/plugins/CMakeLists.txt
-index 1bea2e4..ecabf14 100644
+index 1bea2e4..5b28533 100644
 --- a/plugins/CMakeLists.txt
 +++ b/plugins/CMakeLists.txt
 @@ -9,6 +9,18 @@ endif()
@@ -1261,7 +1346,7 @@ index 1bea2e4..ecabf14 100644
 +  # QRX OS One 64 (PawCast): the plugins that need no other system's API, and the screen capture of
 +  # AROS (qrx-capture). Linked into the program (tools/obs/pkgs/obs-studio.sh).
 +  foreach(_aros_plugin IN ITEMS frontend-tools image-source obs-ffmpeg obs-filters obs-outputs obs-transitions obs-x264
-+                                rtmp-services text-freetype2 qrx-capture)
++                                rtmp-services text-freetype2 qrx-capture qrx-hostenc)
 +    add_subdirectory(${_aros_plugin})
 +    # the frontend's list of core modules (SAFE_MODULES); static archives do not register themselves
 +    set_property(GLOBAL APPEND PROPERTY OBS_MODULES_ENABLED ${_aros_plugin})

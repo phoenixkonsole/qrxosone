@@ -5,7 +5,8 @@
 #   build-linux.sh LLVM-BUILD LLVM-SRC AROS-SRC WORK
 #     LLVM-BUILD  the build dir of ../ec64-llvm/build.sh (bin/clang, ld.lld, llvm-ar, ...)
 #     LLVM-SRC    llvm-project-22.1.2.src (for compiler-rt's builtins)
-#     AROS-SRC    deadwood AROS at 5b5fd4c with aros-5b5fd4c-qrx-m68k64.patch applied, autoconf run
+#     AROS-SRC    deadwood AROS at 5b5fd4c with aros-5b5fd4c-qrx-m68k64.patch and then
+#                 aros-5b5fd4c-qrx-m68k64-stacked.patch applied, autoconf run
 #     WORK        tc/ (the toolchain wrappers) and build-qrx/ (the AROS build) go here
 # Result: WORK/build-qrx/bin/native-m68k64 (gen/rom/boot/core.elf, AROS/...), for
 # ../build-qrxos64.sh. The AROS build fetches some third-party archives (zlib and others) itself.
@@ -107,6 +108,12 @@ mkdir -p "$SRC/arch/m68k64-native/qrx/qrxhostfs"
 cp "$HERE/qrxhostfs/module/mmakefile.src" "$HERE/qrxhostfs/module/qrxsys.conf" "$HERE/qrxhostfs/qrxhostfs-handler.c" \
    "$SRC/arch/m68k64-native/qrx/qrxhostfs/"
 mk kernel-fs-qrxhostfs
+# Zune (MUI): muimaster.library and the libraries it opens (rexxsyslib, commodities, datatypes,
+# icon). It works only with the STACKED patch: without it every DoMethod() message reaches the
+# dispatcher with MethodID 0 on this big-endian 64-bit CPU.
+mk workbench-libs-rexxsyslib-quick workbench-libs-commodities-quick workbench-libs-datatypes-quick \
+   workbench-libs-icon-quick
+mk workbench-libs-muimaster-catalogs-quick workbench-libs-muimaster-quick
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
   # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers

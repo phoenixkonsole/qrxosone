@@ -3,7 +3,9 @@
 # installed as APPS:libreoffice on an FFS disk, then
 #   soffice.bin --headless --convert-to pdf --outdir /T /SYS/hello.txt
 # on the EC64 reference machine (qrxboot, two cores, 2 GB: qrxboot boots with up to 2048 MB). Prints the end of the guest console;
-# the test passes when "List T:" in the guest shows hello.pdf.
+# the test passes when "List T:" in the guest shows hello.pdf. qrxboot prints the guest console only when the
+# machine stops (guest.txt); while it runs, the console grows in <work dir>/live.txt (QRXBOOT_LIVE, qrxboot of
+# 2026-11-29 or later).
 #   QRXBOOT=<engine build>/qrxboot run-headless.sh ARCHIVE.tar.xz [work dir] [seconds]
 set -Eeuo pipefail
 . "$(dirname "$0")/../env.sh"
@@ -43,6 +45,7 @@ size_mb=$(( $(du -sm "$SYS" | cut -f1) + 60 ))
 python3 -I "$QRX_REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$SYS" "$W/lo.img" "$size_mb" QRXSYS >/dev/null
 echo "disk: $size_mb MB"
 CMD="$PRE$RUN"' --headless --convert-to pdf --outdir /T /SYS/hello.txt\nList T:\nshutdown\n'
+QRXBOOT_LIVE="${QRXBOOT_LIVE:-$W/live.txt}" \
 QRXBOOT_DISK="$W/lo.img" QRXBOOT_CMDLINE="econsole-startup" QRXBOOT_INPUT="$CMD" \
   "$QRXBOOT" "$CORE" "$SECS" 2 ${QRX_RAM_MB:-2048} "$A/Libs/utility.library" "$A/Libs/aros.library" "$A/boot/native/Devs/battclock.resource" \
   "$A/boot/native/Devs/timer.device" "$A/boot/native/Libs/expansion.library" "$A/Devs/bootloader.resource" \
