@@ -154,9 +154,12 @@ Adresse oder einen Pfad. Ohne den Host (QRX OS One 64 auf dem Mac) zeigt Aura de
 Dateien selbst nach `SYS:Aura/Models` zu kopieren.
 
 Python: Der Wunsch war, den Download über Python 3.5 zu machen. Python 3.5 gibt es in diesem Repository nur im
-Blender-Port für das **32-Bit**-QRX OS One (`tools/blender`); auf QRX OS One 64 gibt es kein Python
-(`docs/armithlon/gimp-qrx64.md`, „Ohne“). Der Download ist deshalb in C (Gast) und BusyBox-sh (Host) gebaut, nach
-dem Vorbild des App Store. Für QRX OS One 64 wäre Python ein eigener Port.
+Blender-Port für das **32-Bit**-QRX OS One (`tools/blender`). Auf QRX OS One 64 läuft seit dem PawCAD-Port
+Python 3.13 (`tools/freecad`), aber als Teil des PawCAD-Pakets aus dem App Store, nicht als Systemteil, auf das
+Aura sich verlassen könnte. Und Hugging Face liefert nur über HTTPS, das der Gast selbst nicht spricht. Der
+Download läuft deshalb wie beim App Store auf dem Host (BusyBox-sh, `wget`, `sha256sum`), gesteuert aus Aura (C).
+llama.cpp ist vom `SSIZE_MAX`-Fehler des AROS-64-SDK, den der PawCAD-Port gefunden hat, nicht betroffen (es
+benutzt `SSIZE_MAX` nicht).
 
 **Der Katalog** (`aura/models.tsv`, Größen und Hashes von der Hugging-Face-API, 29.11.2026):
 
