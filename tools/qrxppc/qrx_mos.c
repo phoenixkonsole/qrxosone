@@ -456,6 +456,7 @@ void qrx_mos_free(qrx_mos_t *m)
     qrx_mos_mui_cleanup(m);   /* MUI applications a stopped program left */
     qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
     qrx_mos_dos_cleanup(m);
+    qrx_mos_native_free(m);
     free(m->mem);
     m->mem = NULL;
 }
@@ -867,6 +868,11 @@ static uint32_t service(qrx_mos_t *m, uint32_t svc)
         int li = find_lib_by_base(m, base);
         uint32_t r;
         if (li < 0) {
+            if (qrx_mos_native_call(m, base, lvo, &r)) {   /* a library loaded from a file */
+                if (!m->exited)
+                    qrx_mos_setreg(m, QRX_MOS_EH_D(0), r);
+                return r;
+            }
             stop(m, "EmulCallDirectOS(%d) on unknown library base 0x%08x (lr 0x%08x)",
                  (int)lvo, base, m->ppc.cpu.lr);
             return 0;

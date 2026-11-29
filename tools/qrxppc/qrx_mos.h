@@ -235,6 +235,7 @@ typedef struct qrx_mos {
     uint32_t switches;
     uint32_t slice_used; /* instructions of the running slice */
     void *gui;           /* qrx_mos_gui.c state */
+    void *native;        /* qrx_mos_native.c: libraries loaded from files */
     void *mui;           /* qrx_mos_mui.c state */
 
     /* Run state. */
@@ -369,6 +370,14 @@ void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
 
 /* MUI and BOOPSI (qrx_mos_mui.c). */
 extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;
+
+/* Native MorphOS PPC libraries from files (qrx_mos_native.c). */
+uint32_t qrx_mos_native_open(qrx_mos_t *m, const char *name, uint32_t version);
+void qrx_mos_native_close(qrx_mos_t *m, uint32_t base);
+int qrx_mos_native_is(qrx_mos_t *m, uint32_t base);
+int qrx_mos_native_call(qrx_mos_t *m, uint32_t base, int32_t lvo, uint32_t *result);
+void qrx_mos_native_free(qrx_mos_t *m);
+int qrx_mos_host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size);
 uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint32_t msg);
 uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m);
 uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m);
