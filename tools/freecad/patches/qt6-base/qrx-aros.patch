@@ -81,6 +81,30 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/corelib/k
      if (deadline.isForever()) {
          // no timeout -> block forever
          int ret;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/corelib/thread/qthread_unix.cpp b/src/corelib/thread/qthread_unix.cpp
+--- a/src/corelib/thread/qthread_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/thread/qthread_unix.cpp	2026-11-29 01:17:16.101166707 +0000
+@@ -476,11 +476,19 @@
+ int QThreadPrivate::idealThreadCount = 1;
+ #endif
+ 
++#if defined(Q_OS_AROS)
++// QRX OS One 64: the board's cores when AROS spreads tasks over them, else 1 (in the GIMP port's
++// libqrxposix, which every program links: tools/gimp/qrx/posix/qrxmisc.c)
++extern "C" int qrx_usable_cores(void);
++#endif
++
+ int QThread::idealThreadCount() noexcept
+ {
+     int cores = 1;
+ 
+-#if defined(Q_OS_HPUX)
++#if defined(Q_OS_AROS)
++    cores = qrx_usable_cores();
++#elif defined(Q_OS_HPUX)
+     // HP-UX
+     struct pst_dynamic psd;
+     if (pstat_getdynamic(&psd, sizeof(psd), 1, 0) == -1) {
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/plugins/platforms/CMakeLists.txt b/src/plugins/platforms/CMakeLists.txt
 --- a/src/plugins/platforms/CMakeLists.txt	2025-02-13 17:45:28.000000000 +0000
 +++ b/src/plugins/platforms/CMakeLists.txt	2026-11-29 01:07:06.414592397 +0000

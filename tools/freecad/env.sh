@@ -9,7 +9,12 @@ QRX_REPO="${QRX_REPO:-$(cd "$FC_TOOLS/../.." && pwd)}"
 QRX_OPT="${QRX_OPT:-/opt/qrx-os-one}"
 FC_WORK="${FC_WORK:-$QRX_OPT/freecad-work}"          # unpacked sources, build trees, host tools
 FC_DESTDIR="${FC_DESTDIR:-$QRX_OPT/freecad-root}"    # staging root: $FC_DESTDIR$FC_PREFIX
-FC_PREFIX="${FC_PREFIX:-/APPS/freecad}"              # the prefix on QRX OS One 64 (APPS:freecad)
+# The app's name and App Store id: one place. PawCAD (c) 2026 by Pascal Papara, based on FreeCAD
+# (branding.xml, Start,
+# NOTICE and the archive take them from here: package-appstore.sh fills in @APP_ID@ and @APP_NAME@)
+FC_APP_ID="${FC_APP_ID:-pawcad}"
+FC_APP_NAME="${FC_APP_NAME:-PawCAD}"
+FC_PREFIX="${FC_PREFIX:-/APPS/$FC_APP_ID}"            # the prefix on QRX OS One 64 (APPS:<id>)
 FC_HOST="${FC_HOST:-$FC_WORK/host}"                  # programs for the build machine (Qt's moc, rcc, uic; Python)
 FC_VERSION=1.1.3
 
@@ -25,4 +30,4 @@ export GIMP_TOOLS="$QRX_REPO/tools/gimp"
 export GIMP_WORK="$FC_WORK" GIMP_DESTDIR="$FC_DESTDIR" GIMP_PREFIX="$FC_PREFIX" GIMP_OPT_CFLAGS="$FC_OPT_CFLAGS"
 . "$GIMP_TOOLS/env.sh"
 FC_STAGE="$GIMP_STAGE"
-export FC_TOOLS FC_WORK FC_DESTDIR FC_PREFIX FC_STAGE FC_HOST FC_OPT_CFLAGS FC_VERSION
+export FC_APP_ID FC_APP_NAME FC_TOOLS FC_WORK FC_DESTDIR FC_PREFIX FC_STAGE FC_HOST FC_OPT_CFLAGS FC_VERSION
