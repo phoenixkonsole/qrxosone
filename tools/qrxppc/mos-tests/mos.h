@@ -129,7 +129,7 @@ struct FileInfoBlock {
 #define TAG_USER 0x80000000UL
 
 extern APTR SysBase, DOSBase, UtilityBase;
-extern APTR IntuitionBase, GfxBase, CyberGfxBase, GadToolsBase, MUIMasterBase;
+extern APTR IntuitionBase, GfxBase, CyberGfxBase, GadToolsBase, MUIMasterBase, DiskfontBase;
 
 /* exec.library */
 static inline APTR FindTask(STRPTR n) { REG_A1 = (ULONG)n; return (APTR)call_os(SysBase, -294); }
@@ -334,6 +334,135 @@ static inline ULONG DoMethodA(APTR o, const ULONG *msg) { return CallHookPkt((st
 #define MUIO_Button 2
 #define OM_GET 0x104
 #define OM_SET 0x103
+
+/* screens, gadgets, bitmaps, fonts (screen.c, gadgets.c) */
+static inline APTR OpenScreenTagList(APTR ns, const struct TagItem *t) { REG_A0 = (ULONG)ns; REG_A1 = (ULONG)t; return (APTR)call_os(IntuitionBase, -612); }
+static inline ULONG CloseScreen(APTR s) { REG_A0 = (ULONG)s; return call_os(IntuitionBase, -66); }
+static inline void ScreenToFront(APTR s) { REG_A0 = (ULONG)s; call_os(IntuitionBase, -252); }
+static inline ULONG AddGList(APTR w, APTR g, ULONG pos, LONG n, APTR r) { REG_A0 = (ULONG)w; REG_A1 = (ULONG)g; REG_D0 = pos; REG_D1 = (ULONG)n; REG_A2 = (ULONG)r; return call_os(IntuitionBase, -438); }
+static inline void RefreshGList(APTR g, APTR w, APTR r, LONG n) { REG_A0 = (ULONG)g; REG_A1 = (ULONG)w; REG_A2 = (ULONG)r; REG_D0 = (ULONG)n; call_os(IntuitionBase, -432); }
+static inline ULONG RemoveGList(APTR w, APTR g, LONG n) { REG_A0 = (ULONG)w; REG_A1 = (ULONG)g; REG_D0 = (ULONG)n; return call_os(IntuitionBase, -444); }
+#define SA_Left (TAG_USER + 33)
+#define SA_Top (TAG_USER + 34)
+#define SA_Width (TAG_USER + 35)
+#define SA_Height (TAG_USER + 36)
+#define SA_Depth (TAG_USER + 37)
+#define SA_Title (TAG_USER + 40)
+#define SA_ErrorCode (TAG_USER + 42)
+#define SA_Type (TAG_USER + 45)
+#define SA_ShowTitle (TAG_USER + 54)
+#define SA_LikeWorkbench (TAG_USER + 71)
+#define CUSTOMSCREEN 0x000F
+#define WA_CustomScreen (TAG_USER + 112)
+#define WA_Width (TAG_USER + 102)
+#define WA_Height (TAG_USER + 103)
+#define WA_Borderless (TAG_USER + 136)
+#define WA_Backdrop (TAG_USER + 133)
+#define WA_Gadgets (TAG_USER + 108)
+#define IDCMP_GADGETUP 0x40UL
+#define IDCMP_GADGETDOWN 0x20UL
+#define IDCMP_REFRESHWINDOW 0x4UL
+#define SCR_RASTPORT(s) ((APTR)((char *)(s) + 84))
+#define SCR_VIEWPORT(s) ((APTR)((char *)(s) + 44))
+#define SCR_BITMAP(s) ((APTR)((char *)(s) + 184))
+#define SCR_COLORMAP(s) (*(APTR *)((char *)(s) + 48))
+#define SCR_WBORTOP(s) (*((UBYTE *)(s) + 35))
+#define SCR_WBORLEFT(s) (*((UBYTE *)(s) + 36))
+#define RP_BITMAP(rp) (*(APTR *)((char *)(rp) + 4))
+#define RP_FONT(rp) (*(APTR *)((char *)(rp) + 52))
+#define RP_TXHEIGHT(rp) (*(UWORD *)((char *)(rp) + 58))
+/* struct Gadget (44 bytes) */
+#define GAD_NEXT(g) (*(APTR *)(g))
+#define GAD_LEFT(g) (*(WORD *)((char *)(g) + 4))
+#define GAD_TOP(g) (*(WORD *)((char *)(g) + 6))
+#define GAD_WIDTH(g) (*(WORD *)((char *)(g) + 8))
+#define GAD_HEIGHT(g) (*(WORD *)((char *)(g) + 10))
+#define GAD_SPECIALINFO(g) (*(APTR *)((char *)(g) + 34))
+#define GAD_ID(g) (*(UWORD *)((char *)(g) + 38))
+#define GAD_USERDATA(g) (*(ULONG *)((char *)(g) + 40))
+#define SINFO_BUFFER(si) (*(char **)(si))
+#define SINFO_LONGINT(si) (*(LONG *)((char *)(si) + 28))
+struct NewGadget {
+    WORD ng_LeftEdge, ng_TopEdge, ng_Width, ng_Height;
+    STRPTR ng_GadgetText;
+    APTR ng_TextAttr;
+    UWORD ng_GadgetID;
+    ULONG ng_Flags;
+    APTR ng_VisualInfo, ng_UserData;
+} __attribute__((packed, aligned(2)));
+struct TextAttr {
+    STRPTR ta_Name;
+    UWORD ta_YSize;
+    UBYTE ta_Style, ta_Flags;
+};
+#define BUTTON_KIND 1
+#define CHECKBOX_KIND 2
+#define INTEGER_KIND 3
+#define LISTVIEW_KIND 4
+#define CYCLE_KIND 7
+#define SLIDER_KIND 11
+#define STRING_KIND 12
+#define TEXT_KIND 13
+#define PLACETEXT_IN 0x10
+#define PLACETEXT_LEFT 0x01
+#define GT_TagBase (TAG_USER + 0x80000)
+#define GTCB_Checked (GT_TagBase + 4)
+#define GTLV_Labels (GT_TagBase + 6)
+#define GTTX_Text (GT_TagBase + 11)
+#define GTCY_Labels (GT_TagBase + 14)
+#define GTCY_Active (GT_TagBase + 15)
+#define GTSL_Min (GT_TagBase + 38)
+#define GTSL_Max (GT_TagBase + 39)
+#define GTSL_Level (GT_TagBase + 40)
+#define GTST_String (GT_TagBase + 45)
+#define GTST_MaxChars (GT_TagBase + 46)
+#define GTIN_Number (GT_TagBase + 47)
+#define GT_VisualInfo (GT_TagBase + 52)
+#define GTLV_Selected (GT_TagBase + 54)
+#define GTBB_Recessed (GT_TagBase + 51)
+#define GTCB_Scaled (GT_TagBase + 68)
+#define GA_Disabled (TAG_USER + 0x30000 + 14)
+static inline APTR CreateContext(APTR *glist) { REG_A0 = (ULONG)glist; return (APTR)call_os(GadToolsBase, -114); }
+static inline APTR CreateGadgetA(ULONG kind, APTR prev, const struct NewGadget *ng, const struct TagItem *t) { REG_D0 = kind; REG_A0 = (ULONG)prev; REG_A1 = (ULONG)ng; REG_A2 = (ULONG)t; return (APTR)call_os(GadToolsBase, -30); }
+static inline void FreeGadgets(APTR g) { REG_A0 = (ULONG)g; call_os(GadToolsBase, -36); }
+static inline void GT_SetGadgetAttrsA(APTR g, APTR w, APTR r, const struct TagItem *t) { REG_A0 = (ULONG)g; REG_A1 = (ULONG)w; REG_A2 = (ULONG)r; REG_A3 = (ULONG)t; call_os(GadToolsBase, -42); }
+static inline LONG GT_GetGadgetAttrsA(APTR g, APTR w, APTR r, const struct TagItem *t) { REG_A0 = (ULONG)g; REG_A1 = (ULONG)w; REG_A2 = (ULONG)r; REG_A3 = (ULONG)t; return (LONG)call_os(GadToolsBase, -174); }
+static inline APTR GT_GetIMsg(APTR port) { REG_A0 = (ULONG)port; return (APTR)call_os(GadToolsBase, -72); }
+static inline void GT_ReplyIMsg(APTR m) { REG_A1 = (ULONG)m; call_os(GadToolsBase, -78); }
+static inline void GT_BeginRefresh(APTR w) { REG_A0 = (ULONG)w; call_os(GadToolsBase, -90); }
+static inline void GT_EndRefresh(APTR w, ULONG c) { REG_A0 = (ULONG)w; REG_D0 = c; call_os(GadToolsBase, -96); }
+static inline void GT_RefreshWindow(APTR w, APTR r) { REG_A0 = (ULONG)w; REG_A1 = (ULONG)r; call_os(GadToolsBase, -84); }
+static inline void DrawBevelBoxA(APTR rp, LONG l, LONG t, LONG w, LONG h, const struct TagItem *tags) { REG_A0 = (ULONG)rp; REG_D0 = l; REG_D1 = t; REG_D2 = w; REG_D3 = h; REG_A1 = (ULONG)tags; call_os(GadToolsBase, -120); }
+static inline APTR AllocBitMap(ULONG w, ULONG h, ULONG d, ULONG f, APTR fr) { REG_D0 = w; REG_D1 = h; REG_D2 = d; REG_D3 = f; REG_A0 = (ULONG)fr; return (APTR)call_os(GfxBase, -918); }
+static inline void FreeBitMap(APTR bm) { REG_A0 = (ULONG)bm; call_os(GfxBase, -924); }
+static inline ULONG GetBitMapAttr(APTR bm, ULONG a) { REG_A0 = (ULONG)bm; REG_D1 = a; return call_os(GfxBase, -960); }
+static inline void InitRastPort(APTR rp) { REG_A1 = (ULONG)rp; call_os(GfxBase, -198); }
+static inline void InitBitMap(APTR bm, LONG d, LONG w, LONG h) { REG_A0 = (ULONG)bm; REG_D0 = d; REG_D1 = w; REG_D2 = h; call_os(GfxBase, -390); }
+static inline APTR AllocRaster(ULONG w, ULONG h) { REG_D0 = w; REG_D1 = h; return (APTR)call_os(GfxBase, -492); }
+static inline void FreeRaster(APTR p, ULONG w, ULONG h) { REG_A0 = (ULONG)p; REG_D0 = w; REG_D1 = h; call_os(GfxBase, -498); }
+static inline void BltBitMapRastPort(APTR bm, LONG sx, LONG sy, APTR rp, LONG dx, LONG dy, LONG w, LONG h, ULONG mt) { REG_A0 = (ULONG)bm; REG_D0 = sx; REG_D1 = sy; REG_A1 = (ULONG)rp; REG_D2 = dx; REG_D3 = dy; REG_D4 = w; REG_D5 = h; REG_D6 = mt; call_os(GfxBase, -606); }
+static inline LONG BltBitMap(APTR s, LONG sx, LONG sy, APTR d, LONG dx, LONG dy, LONG w, LONG h, ULONG mt, ULONG mask, APTR tmp) { REG_A0 = (ULONG)s; REG_D0 = sx; REG_D1 = sy; REG_A1 = (ULONG)d; REG_D2 = dx; REG_D3 = dy; REG_D4 = w; REG_D5 = h; REG_D6 = mt; REG_D7 = mask; REG_A2 = (ULONG)tmp; return (LONG)call_os(GfxBase, -30); }
+static inline void SetRGB32(APTR vp, ULONG n, ULONG r, ULONG g, ULONG b) { REG_A0 = (ULONG)vp; REG_D0 = n; REG_D1 = r; REG_D2 = g; REG_D3 = b; call_os(GfxBase, -852); }
+static inline void GetRGB32(APTR cm, ULONG f, ULONG n, ULONG *t) { REG_A0 = (ULONG)cm; REG_D0 = f; REG_D1 = n; REG_A1 = (ULONG)t; call_os(GfxBase, -900); }
+static inline void SetFont(APTR rp, APTR f) { REG_A1 = (ULONG)rp; REG_A0 = (ULONG)f; call_os(GfxBase, -66); }
+static inline void CloseFont(APTR f) { REG_A1 = (ULONG)f; call_os(GfxBase, -78); }
+static inline void SetBPen(APTR rp, ULONG p) { REG_A1 = (ULONG)rp; REG_D0 = p; call_os(GfxBase, -348); }
+static inline APTR LockBitMapTagList(APTR bm, const struct TagItem *t) { REG_A0 = (ULONG)bm; REG_A1 = (ULONG)t; return (APTR)call_os(CyberGfxBase, -168); }
+static inline void UnLockBitMap(APTR h) { REG_A0 = (ULONG)h; call_os(CyberGfxBase, -174); }
+static inline APTR OpenDiskFont(const struct TextAttr *ta) { REG_A0 = (ULONG)ta; return (APTR)call_os(DiskfontBase, -30); }
+static inline LONG AvailFonts(APTR buf, LONG n, ULONG f) { REG_A0 = (ULONG)buf; REG_D0 = (ULONG)n; REG_D1 = f; return (LONG)call_os(DiskfontBase, -36); }
+#define BMF_CLEAR 1
+#define BMA_WIDTH 8
+#define BMA_DEPTH 4
+#define LBMI_WIDTH 0x84001001UL
+#define LBMI_HEIGHT 0x84001002UL
+#define LBMI_PIXFMT 0x84001004UL
+#define LBMI_BYTESPERPIX 0x84001005UL
+#define LBMI_BYTESPERROW 0x84001006UL
+#define LBMI_BASEADDRESS 0x84001007UL
+#define PIXFMT_ARGB32 11
+#define AFF_MEMORY 1
+#define AFF_DISK 2
 
 /* printf with RawDoFmt semantics: all arguments are passed as LONGs, so
  * use %ld/%lu/%lx/%s. */
