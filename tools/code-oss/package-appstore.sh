@@ -8,6 +8,9 @@
 #                         onig-js in place of vscode-oniguruma and qrx/ (the page and its start)
 #   qrx-host/             the built-in extension for files, search and shells
 #   profile/              ThunderCat settings for the editor (copied to SYS:Home/QRXCode)
+#   logo.png, Start.info  Code - OSS's own icon (resources/linux/code.png of the source, MIT; not
+#                         the Visual Studio Code logo, a Microsoft trademark), 128 and 64 pixels,
+#                         Start.info as an AROS PNG icon like the other App Store packages
 #   README.txt, LICENSE-Code-OSS.txt, ThirdPartyNotices.txt
 # usage: package-appstore.sh OUT [rev]       (needs ThunderCat installed on the target, APPS:thundercat)
 set -euo pipefail
@@ -42,6 +45,14 @@ cp "$CODE_HERE/README-package.txt" "$D/README.txt"
 cp "$SRC/LICENSE.txt" "$D/LICENSE-Code-OSS.txt"
 cp "$SRC/ThirdPartyNotices.txt" "$D/ThirdPartyNotices.txt"
 cp "$SRV" "$D/qrxcode-server"
+python3 -I - "$SRC/resources/linux/code.png" "$D" <<'EOP'
+import sys
+from PIL import Image
+src, d = sys.argv[1], sys.argv[2]
+im = Image.open(src).convert('RGBA')
+for size, name in ((128, 'logo.png'), (64, 'Start.info')):
+    im.resize((size, size), Image.LANCZOS).save(f'{d}/{name}', 'PNG', optimize=True)
+EOP
 chmod 755 "$D/qrxcode-server" "$D/Start" "$D/Browser"
 A=$OUT/qrxcode-$CODE_VERSION-qrx64-$REV.tar.xz
 # reproducible: fixed order, owner and times

@@ -46,6 +46,13 @@ Compiler (`prebuilt-toolchains`), `libqrxaroscompat` (Sockets über die Host-Tü
 `tools/armithlon/rust/compat`), die Header-Ergänzungen des VLC-Ports, das Gast-Startgerüst aus
 `tools/armithlon/rust/tests/run-guest.sh` und `aros-qrx/boot`.
 
+## Icon
+
+Das Paket nimmt das Icon von Code - OSS selbst (`resources/linux/code.png` der Quelle, MIT):
+`package-appstore.sh` erzeugt daraus `logo.png` (128 px) und `Start.info` (64 px, AROS-PNG-Icon wie
+bei GIMP und ThunderCat). Das Logo von Visual Studio Code ist eine Marke von Microsoft und gehört
+nur zu Microsofts eigenem Produkt; es ist nicht im Paket.
+
 ## Bauen
 
 Voraussetzungen: die Compiler aus `prebuilt-toolchains` unter `/opt/qrx-os-one`
@@ -136,4 +143,3 @@ durch den emulierten Handler. Deshalb:
 - ^C in der AROS-Shell (der Prozess hinter `SystemTags` ist dem Server nicht bekannt).
 - Webviews (Markdown-Vorschau) brauchen Service Worker in ThunderCat.
 - Dateiüberwachung über `StartNotify` statt Snapshots, wo der Handler es kann.
-- Ein Icon (`Start.info`) für das Paket.
