@@ -7,6 +7,16 @@ Die Grundlage ist der Gecko-Port von ThunderCat (`../spidermonkey`). Thunderbird
 Gecko-Revision mit wie Firefox 153.8.0esr (`comm/.gecko_rev.yml`: `FIREFOX_153_8_0esr_BUILD1`). ThunderCats Patch
 greift deshalb unverändert und ohne Versatz. Was hier liegt, betrifft nur Thunderbirds eigenen Teil (`comm/`).
 
+![ThunderRaven auf dem QRX-Desktop: Posteingang mit geöffneter Nachricht](../../../docs/armithlon/screenshots/thunderraven-mail-qrxos64.png)
+
+| Nachricht schreiben | Über ThunderRaven | QRX-Desktop vor dem Start |
+| --- | --- | --- |
+| ![Verfassen](../../../docs/armithlon/screenshots/thunderraven-compose-qrxos64.png) | ![Über-Dialog](../../../docs/armithlon/screenshots/thunderraven-about-qrxos64.png) | ![Desktop](../../../docs/armithlon/screenshots/thunderraven-desktop-start-qrxos64.png) |
+
+QRX OS One 64 auf der EC64-Maschine (zwei Kerne, 2 GB, 1280 × 900), QRXDesktop mit Wallpaper, ThunderRaven aus
+seinem App-Store-Archiv über sein Startskript gestartet, Demo-Profil mit einem POP3-Konto ohne Netz
+(`tests/run-desktop.sh`, Bilder von `qrx_ec64_run --capture-at`).
+
 ## Trennung der Quellen
 
 | Teil | Ort | Inhalt |
@@ -84,8 +94,8 @@ Gemessen ist bisher nur der Start (rund 130 s bis zum Mail-Fenster auf der x86-6
 - **OTR im Chat** fehlt aus demselben Grund (`chat.otr.enable = false`). DNS-SRV/MX-Abfragen über ctypes (`DNS.sys.mjs`)
   gehen nicht; die automatische Kontoeinrichtung nutzt dann Thunderbirds ISP-Datenbank und Standardnamen.
 - **Ein Prozess, keine Speichertrennung.** Wie bei ThunderCat. Mail-Inhalte werden ohnehin ohne Skripte dargestellt.
-- **Benachrichtigungen bei neuer Mail** über das System gibt es noch nicht (kein AROS-Gegenstück zu den GTK-, Windows- und
-  macOS-Diensten). Thunderbird zeigt seine eigenen Hinweise.
+- **Benachrichtigungen bei neuer Mail** kommen als Geckos eigene Hinweisfenster (kein AROS-Gegenstück zu den GTK-,
+  Windows- und macOS-Diensten), **Töne** gibt es noch keine (der Sound-Dienst ist stumm).
 - **Profil:** `SYS:Home/ThunderRaven`, außerhalb des App-Ordners. Ein Update oder Entfernen im Store lässt die Mail stehen.
 - **Kein Mozilla-Update:** Sicherheitsupdates kommen als neue Store-Revision, wie bei ThunderCat.
 
@@ -97,7 +107,8 @@ Gemessen ist bisher nur der Start (rund 130 s bis zum Mail-Fenster auf der x86-6
 | Prüfung (`tests/run-thunderraven.sh`, ohne Bildschirm, neues Profil) | Ergebnis |
 | --- | --- |
 | `--version` | `QRX ThunderRaven 153.8.0esr` |
-| Mail-Fenster (`mail-startup-done`) | Nach rund 130 s: „Home - ThunderRaven for AROS“ (3-Pane, Nachrichtenansicht, Erweiterungen geladen) |
+| Mail-Fenster (`mail-startup-done`) | Nach rund 170 s (mit Kalender-Start): „Home - ThunderRaven for AROS“ (3-Pane, Nachrichtenansicht, Erweiterungen, Bereichsleiste, Heute-Bereich) |
+| Auf dem QRX-Desktop (`tests/run-desktop.sh`) | Fenster auf QRXDesktop mit Wallpaper: Posteingang mit geöffneter Nachricht, Verfassen-Fenster, Über-Dialog mit Logo; Screenshots in `docs/armithlon/screenshots/thunderraven-*.png` |
 | Marke, Anwendung | `ThunderRaven for AROS`; `QRX ThunderRaven 153.8.0`, OS `AROS`, ABI `m68k64-gcc3` |
 | NSS (Passwortablage, TLS, S/MIME) | SDR verschlüsselt, `cert9.db` und `key4.db` im Profil; 170 Zertifikate, 118 Wurzeln für TLS vertraut |
 | Tastenkürzel von Thunderbird | `space-mail` = Ctrl+1 |
@@ -124,6 +135,19 @@ Gefunden und behoben auf dem Weg:
   (`security/manager/ssl/nsNSSComponent.cpp`). Das gilt auch für ThunderCat.
 - **Tastenkürzel (comm-Patch).** `AppConstants.platform` ist auf AROS `other`; `ShortcutsManager.sys.mjs` kennt nur
   `win`, `macosx`, `linux` und warf bei jedem Kürzel. Unbekannte Plattformen nehmen jetzt die Linux-Belegung.
+- **Fehlende Systemdienste (Gecko, `widget/aros/components.conf`).** Thunderbird erwartet einen Sound-Dienst und einen
+  System-Benachrichtigungsdienst. Ohne Sound warf der Alarmdienst des Kalenders beim Start; damit brach der Rest des
+  Fensterstarts ab (keine Bereichs- und Werkzeugleiste, keine Tab-Wiederherstellung). Ohne Benachrichtigungsdienst warf
+  die Nachrichtenansicht am Ende jeder geladenen Nachricht. Jetzt antworten Geckos stiller Sound-Dienst (`HeadlessSound`)
+  und seine eigenen Hinweisfenster (`nsXULAlerts`).
+- **Sporadische Abstürze kamen vom alten AROS 64.** Mit einem AROS-Bau vom Morgen des 29.11. stürzte ThunderRaven
+  etwa jeden zweiten Start ab (Semaphor „in an illegal state“, `ArraySortFromJit`, Sprung auf Unsinnsadressen,
+  `MOZ_CRASH` außerhalb des Hauptthreads, Rust „invalid timestamp“). Ursachen im Kernel bzw. Timer, behoben im
+  AROS-Patch: der Kernel sicherte D8-D15/A9-A15 nicht mit jeder Task (Korrektur einer anderen Sitzung), der Timer
+  lieferte auf zwei Kernen kurz `tv_micro = 1000000` (ebenso), und die neue EC64-Fassung von `timer.device`
+  (`arch/m68k64-native/timer/timer_init.c`) legte die Sperre ihrer Warteliste nicht an: `BeginIO()` auf einem Kern
+  und der 1-ms-Tick auf Kern 0 veränderten dieselbe Liste (behoben hier). Mit dem aktuellen AROS: alle Läufe sauber,
+  auch mit Baseline-JIT und WebRender auf der GL-Tür. **AROS 64 also aus dem aktuellen Patch bauen.**
 - **`qrx_static_symbols`**: die compat-Bibliothek erwartet die Tabelle; `nsMailApp.cpp` legt eine leere an.
 - Hilfsprogramme, die nicht ausgeliefert werden (`pingsender`, `xpcshell`, `plugin-container`, `atob`, `btoa`,
   `cmsutil`), linken nicht; `make-mail.sh` baut die Stufen danach (misc, libs, tools) trotzdem.
