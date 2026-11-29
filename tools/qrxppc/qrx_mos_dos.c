@@ -1,0 +1,1898 @@
+/*
+ * QRXMorphOS: dos.library on top of the host's C library.
+ *
+ * Amiga paths are translated to host paths: "PROGDIR:" is the directory of
+ * the executable, an assign or volume name ("SYS:", "T:", ...) maps to a host
+ * directory given with qrx_mos_assign(), and anything else is resolved
+ * relative to the current directory.  A leading '/' means "parent".  On QRX
+ * OS One (AROS) the same rules apply, so MorphOS volume names can be
+ * redirected per program while ordinary AROS paths keep working.
+ *
+ * File handles and locks are guest structures (struct FileHandle, struct
+ * FileLock); BPTRs to them are handed to the program and the host state is
+ * kept in tables indexed from the structure.
+ */
+#include "qrx_mos.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#define RD32(a) qrx_mos_rd32(m, (a))
+#define WR32(a, v) qrx_mos_wr32(m, (a), (v))
+#define MEMF_CLEAR (1u << 16)
+
+#define MODE_READWRITE 1004
+#define MODE_OLDFILE 1005
+#define MODE_NEWFILE 1006
+#define DOSTRUE 0xFFFFFFFFu
+
+#define ERROR_NO_FREE_STORE 103
+#define ERROR_BAD_TEMPLATE 114
+#define ERROR_BAD_NUMBER 115
+#define ERROR_REQUIRED_ARG_MISSING 116
+#define ERROR_KEY_NEEDS_ARG 117
+#define ERROR_TOO_MANY_ARGS 118
+#define ERROR_LINE_TOO_LONG 120
+#define ERROR_OBJECT_IN_USE 202
+#define ERROR_OBJECT_EXISTS 203
+#define ERROR_DIR_NOT_FOUND 204
+#define ERROR_OBJECT_NOT_FOUND 205
+#define ERROR_ACTION_NOT_KNOWN 209
+#define ERROR_INVALID_COMPONENT_NAME 210
+#define ERROR_OBJECT_WRONG_TYPE 212
+#define ERROR_DIRECTORY_NOT_EMPTY 216
+#define ERROR_SEEK_ERROR 219
+#define ERROR_WRITE_PROTECTED 223
+#define ERROR_NO_MORE_ENTRIES 232
+#define ERROR_NOT_IMPLEMENTED 236
+#define ERROR_BREAK 304
+
+static uint32_t set_err(qrx_mos_t *m, uint32_t e)
+{
+    m->io_err = e;
+    WR32(m->process + 148, e); /* pr_Result2 */
+    return e;
+}
+
+static uint32_t errno_to_dos(int e)
+{
+    switch (e) {
+    case ENOENT: return ERROR_OBJECT_NOT_FOUND;
+    case EEXIST: return ERROR_OBJECT_EXISTS;
+    case ENOTDIR: return ERROR_OBJECT_WRONG_TYPE;
+    case EISDIR: return ERROR_OBJECT_WRONG_TYPE;
+    case ENOTEMPTY: return ERROR_DIRECTORY_NOT_EMPTY;
+    case EACCES: case EPERM: case EROFS: return ERROR_WRITE_PROTECTED;
+    case ENOMEM: return ERROR_NO_FREE_STORE;
+    case EBUSY: return ERROR_OBJECT_IN_USE;
+    default: return ERROR_ACTION_NOT_KNOWN;
+    }
+}
+
+/* ------------------------------------------------------------ path mapping */
+
+static const char *lock_path(qrx_mos_t *m, uint32_t bptr);
+
+static void join(char *out, size_t size, const char *dir, const char *rest)
+{
+    size_t n;
+    if (!dir[0]) {
+        snprintf(out, size, "%s", rest[0] ? rest : ".");
+        return;
+    }
+    n = strlen(dir);
+    if (!rest[0])
+        snprintf(out, size, "%s", dir);
+    else if (dir[n - 1] == '/')
+        snprintf(out, size, "%s%s", dir, rest);
+    else
+        snprintf(out, size, "%s/%s", dir, rest);
+}
+
+/* Amiga relative path ("a/b", "/x", "//y") onto a host directory. */
+static void apply_relative(char *out, size_t size, const char *base,
+                           const char *rel)
+{
+    char tmp[QRX_MOS_PATH * 2];
+    size_t o = 0;
+    while (*rel == '/') { /* each leading '/' goes up one level */
+        if (o + 3 < sizeof(tmp)) {
+            memcpy(tmp + o, "../", 3);
+            o += 3;
+        }
+        rel++;
+    }
+    while (*rel && o + 1 < sizeof(tmp)) {
+        if (rel[0] == '/' && rel[1] == '/') { /* "a//b": parent of a */
+            if (o + 4 < sizeof(tmp)) {
+                memcpy(tmp + o, "/../", 4);
+                o += 4;
+            }
+            rel += 2;
+            continue;
+        }
+        tmp[o++] = *rel++;
+    }
+    tmp[o] = 0;
+    join(out, size, base, tmp);
+}
+
+static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
+{
+    const char *colon = strchr(amiga, ':');
+    char vol[64];
+    uint32_t i;
+
+    if (!colon) {
+        const char *cwd = m->cur_dir ? lock_path(m, m->cur_dir) : "";
+        apply_relative(out, size, cwd ? cwd : "", amiga);
+        return 1;
+    }
+    if ((size_t)(colon - amiga) >= sizeof(vol))
+        return 0;
+    memcpy(vol, amiga, (size_t)(colon - amiga));
+    vol[colon - amiga] = 0;
+    for (i = 0; vol[i]; i++)
+        vol[i] = (char)toupper((unsigned char)vol[i]);
+    if (strcmp(vol, "PROGDIR") == 0) {
+        apply_relative(out, size, m->progdir, colon + 1);
+        return 1;
+    }
+    for (i = 0; i < m->nassigns; i++) {
+        char up[32];
+        uint32_t k;
+        for (k = 0; m->assigns[i].name[k] && k + 1 < sizeof(up); k++)
+            up[k] = (char)toupper((unsigned char)m->assigns[i].name[k]);
+        up[k] = 0;
+        if (strcmp(up, vol) == 0) {
+            apply_relative(out, size, m->assigns[i].path, colon + 1);
+            return 1;
+        }
+    }
+    if (vol[0] == 0) { /* ":" is the root of the current volume */
+        apply_relative(out, size, m->root[0] ? m->root : "/", colon + 1);
+        return 1;
+    }
+#ifdef __AROS__
+    /* On AROS every other volume name is real. */
+    snprintf(out, size, "%s", amiga);
+    return 1;
+#else
+    if (m->root[0]) {
+        char dir[QRX_MOS_PATH + 64];
+        snprintf(dir, sizeof(dir), "%s/%s", m->root, vol);
+        apply_relative(out, size, dir, colon + 1);
+        return 1;
+    }
+    return 0;
+#endif
+}
+
+/* ------------------------------------------------------------- handles */
+
+static qrx_mos_file_t *fh_get(qrx_mos_t *m, uint32_t bptr)
+{
+    uint32_t g = bptr << 2, idx;
+    if (!bptr || !qrx_mos_valid(m, g, 44))
+        return NULL;
+    idx = RD32(g + 36); /* fh_Args */
+    if (idx == 0 || idx > QRX_MOS_MAX_FILES || !m->files[idx - 1].used ||
+        m->files[idx - 1].guest != g)
+        return NULL;
+    return &m->files[idx - 1];
+}
+
+static uint32_t fh_new(qrx_mos_t *m, FILE *fp, int is_std, int interactive)
+{
+    uint32_t i, g;
+    for (i = 0; i < QRX_MOS_MAX_FILES; i++) {
+        if (!m->files[i].used)
+            break;
+    }
+    if (i == QRX_MOS_MAX_FILES)
+        return 0;
+    g = is_std ? qrx_mos_perm(m, 44, 4) : qrx_mos_alloc(m, 44, MEMF_CLEAR);
+    if (!g)
+        return 0;
+    m->files[i].used = 1;
+    m->files[i].fp = fp;
+    m->files[i].is_std = is_std;
+    m->files[i].guest = g;
+    m->files[i].interactive = interactive;
+    m->files[i].ungot = -1;
+    WR32(g + 8, 0);                 /* fh_Type: no handler port */
+    WR32(g + 16, 0xFFFFFFFFu);      /* fh_Pos */
+    WR32(g + 20, 0xFFFFFFFFu);      /* fh_End */
+    WR32(g + 36, i + 1u);           /* fh_Args: host index */
+    return g >> 2;
+}
+
+static void fh_close(qrx_mos_t *m, qrx_mos_file_t *f)
+{
+    if (!f->is_std) {
+        fclose(f->fp);
+        WR32(f->guest + 36, 0);
+        qrx_mos_dealloc(m, f->guest);
+    } else {
+        fflush(f->fp);
+    }
+    memset(f, 0, sizeof(*f));
+}
+
+static qrx_mos_lock_t *lock_get(qrx_mos_t *m, uint32_t bptr)
+{
+    uint32_t g = bptr << 2, idx;
+    if (!bptr || !qrx_mos_valid(m, g, 20))
+        return NULL;
+    idx = RD32(g + 4); /* fl_Key */
+    if (idx == 0 || idx > QRX_MOS_MAX_LOCKS || !m->locks[idx - 1].used ||
+        m->locks[idx - 1].guest != g)
+        return NULL;
+    return &m->locks[idx - 1];
+}
+
+static const char *lock_path(qrx_mos_t *m, uint32_t bptr)
+{
+    qrx_mos_lock_t *l = lock_get(m, bptr);
+    return l ? l->path : NULL;
+}
+
+static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name,
+                         uint32_t access)
+{
+    uint32_t i, g;
+    for (i = 0; i < QRX_MOS_MAX_LOCKS; i++) {
+        if (!m->locks[i].used)
+            break;
+    }
+    if (i == QRX_MOS_MAX_LOCKS) {
+        set_err(m, ERROR_NO_FREE_STORE);
+        return 0;
+    }
+    g = qrx_mos_alloc(m, 20, MEMF_CLEAR);
+    if (!g) {
+        set_err(m, ERROR_NO_FREE_STORE);
+        return 0;
+    }
+    m->locks[i].used = 1;
+    m->locks[i].guest = g;
+    m->locks[i].dir = NULL;
+    snprintf(m->locks[i].path, sizeof(m->locks[i].path), "%s", host);
+    snprintf(m->locks[i].name, sizeof(m->locks[i].name), "%s", name);
+    WR32(g + 4, i + 1u);
+    WR32(g + 8, access);
+    return g >> 2;
+}
+
+static void lock_free(qrx_mos_t *m, uint32_t bptr)
+{
+    qrx_mos_lock_t *l = lock_get(m, bptr);
+    if (!l)
+        return;
+    if (l->dir)
+        closedir((DIR *)l->dir);
+    WR32(l->guest + 4, 0);
+    qrx_mos_dealloc(m, l->guest);
+    memset(l, 0, sizeof(*l));
+}
+
+/* Guest-visible full name for a path relative to the current directory. */
+static void amiga_full_name(qrx_mos_t *m, const char *amiga, char *out,
+                            size_t size)
+{
+    if (strchr(amiga, ':') || !m->cur_dir) {
+        snprintf(out, size, "%s", amiga);
+        return;
+    }
+    {
+        qrx_mos_lock_t *l = lock_get(m, m->cur_dir);
+        const char *base = l ? l->name : "";
+        size_t n = strlen(base);
+        if (!amiga[0])
+            snprintf(out, size, "%s", base);
+        else if (n && base[n - 1] != ':' && base[n - 1] != '/')
+            snprintf(out, size, "%s/%s", base, amiga);
+        else
+            snprintf(out, size, "%s%s", base, amiga);
+    }
+}
+
+/* ------------------------------------------------------------ setup */
+
+void qrx_mos_dos_init(qrx_mos_t *m)
+{
+    m->in_fh = fh_new(m, stdin, 1, isatty(0));
+    m->out_fh = fh_new(m, stdout, 1, isatty(1));
+    m->err_fh = fh_new(m, stderr, 1, isatty(2));
+    WR32(m->process + 156, m->in_fh);   /* pr_CIS */
+    WR32(m->process + 160, m->out_fh);  /* pr_COS */
+    WR32(m->process + 224, m->err_fh);  /* pr_CES */
+    WR32(m->cli + 28, m->in_fh);        /* cli_StandardInput */
+    WR32(m->cli + 32, m->in_fh);
+    WR32(m->cli + 48, m->out_fh);
+    WR32(m->cli + 56, m->out_fh);
+    WR32(m->cli + 52, QRX_MOS_STACK_SIZE / 4u);
+    WR32(m->cli + 20, 10);              /* cli_FailLevel */
+}
+
+void qrx_mos_dos_cleanup(qrx_mos_t *m)
+{
+    uint32_t i;
+    for (i = 0; i < QRX_MOS_MAX_FILES; i++) {
+        if (m->files[i].used) {
+            if (m->files[i].is_std)
+                fflush(m->files[i].fp);
+            else
+                fclose(m->files[i].fp);
+            m->files[i].used = 0;
+        }
+    }
+    for (i = 0; i < QRX_MOS_MAX_LOCKS; i++) {
+        if (m->locks[i].used && m->locks[i].dir)
+            closedir((DIR *)m->locks[i].dir);
+        m->locks[i].used = 0;
+    }
+}
+
+/* Called by the loader front end once the program path is known. */
+static void bstr_store(qrx_mos_t *m, uint32_t at, const char *s)
+{
+    size_t n = strlen(s);
+    uint32_t i;
+    if (n > 255)
+        n = 255;
+    qrx_mos_wr8(m, at, (uint8_t)n);
+    for (i = 0; i < n; i++)
+        qrx_mos_wr8(m, at + 1 + i, (uint8_t)s[i]);
+}
+
+/* ------------------------------------------------------------- files */
+
+static uint32_t d_open(qrx_mos_t *m)
+{
+    char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2];
+    uint32_t mode = QRX_D(2);
+    const char *fm;
+    FILE *fp;
+    uint32_t fh;
+
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if (strcmp(name, "*") == 0 || strcasecmp(name, "CONSOLE:") == 0)
+        return mode == MODE_OLDFILE ? m->in_fh : m->out_fh;
+    if (strncasecmp(name, "NIL:", 4) == 0) {
+        fp = fopen("/dev/null", mode == MODE_OLDFILE ? "rb" : "r+b");
+        if (!fp)
+            return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+        fh = fh_new(m, fp, 0, 0);
+        return fh;
+    }
+    if (strncasecmp(name, "CON:", 4) == 0 || strncasecmp(name, "RAW:", 4) == 0)
+        return m->out_fh;
+    if (!host_path(m, name, host, sizeof(host))) {
+        set_err(m, ERROR_DIR_NOT_FOUND);
+        return 0;
+    }
+    switch (mode) {
+    case MODE_NEWFILE: fm = "w+b"; break;
+    case MODE_READWRITE:
+        fm = "r+b";
+        fp = fopen(host, fm);
+        if (!fp)
+            fp = fopen(host, "w+b");
+        goto opened;
+    default: fm = "rb"; break;
+    }
+    fp = fopen(host, fm);
+opened:
+    if (!fp) {
+        set_err(m, errno_to_dos(errno));
+        if (m->trace)
+            qrx_mos_log(m, "Open(\"%s\" -> %s): %s", name, host, strerror(errno));
+        return 0;
+    }
+    {
+        struct stat st;
+        if (fstat(fileno(fp), &st) == 0 && S_ISDIR(st.st_mode)) {
+            fclose(fp);
+            set_err(m, ERROR_OBJECT_WRONG_TYPE);
+            return 0;
+        }
+    }
+    fh = fh_new(m, fp, 0, 0);
+    if (!fh) {
+        fclose(fp);
+        set_err(m, ERROR_NO_FREE_STORE);
+    }
+    return fh;
+}
+
+static uint32_t d_close(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (!f)
+        return 0;
+    fh_close(m, f);
+    return DOSTRUE;
+}
+
+static uint32_t d_read(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    uint32_t buf = QRX_D(2), len = QRX_D(3), got = 0;
+    if (!f)
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), (uint32_t)-1;
+    if (!qrx_mos_valid(m, buf, len))
+        return (uint32_t)-1;
+    if (len && f->ungot >= 0) {
+        m->mem[buf] = (uint8_t)f->ungot;
+        f->ungot = -1;
+        got = 1;
+    }
+    if (f->fp == stdin) {
+        fflush(stdout);
+        if (got < len && f->interactive) {
+            /* one line at a time, like a console */
+            /* fgets keeps one byte for its NUL, inside the buffer */
+            if (len - got > 1 &&
+                fgets((char *)m->mem + buf + got, (int)(len - got), stdin)) {
+                got += (uint32_t)strlen((char *)m->mem + buf + got);
+            }
+            return got;
+        }
+    }
+    got += (uint32_t)fread(m->mem + buf + got, 1, len - got, f->fp);
+    if (ferror(f->fp)) {
+        clearerr(f->fp);
+        return (uint32_t)-1;
+    }
+    return got;
+}
+
+static uint32_t d_write(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    uint32_t buf = QRX_D(2), len = QRX_D(3), n;
+    if (!f)
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), (uint32_t)-1;
+    if (!qrx_mos_valid(m, buf, len))
+        return (uint32_t)-1;
+    n = (uint32_t)fwrite(m->mem + buf, 1, len, f->fp);
+    if (f->is_std)
+        fflush(f->fp);
+    return n == len ? n : (uint32_t)-1;
+}
+
+static uint32_t d_input(qrx_mos_t *m)
+{
+    return RD32(m->process + 156);
+}
+
+static uint32_t d_output(qrx_mos_t *m)
+{
+    return RD32(m->process + 160);
+}
+
+static uint32_t d_seek(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    int32_t pos = (int32_t)QRX_D(2), mode = (int32_t)QRX_D(3);
+    long old;
+    int whence = mode < 0 ? SEEK_SET : mode > 0 ? SEEK_END : SEEK_CUR;
+    if (!f || f->is_std)
+        return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
+    f->ungot = -1;
+    old = ftell(f->fp);
+    if (fseek(f->fp, pos, whence) != 0)
+        return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
+    return (uint32_t)old;
+}
+
+static uint32_t d_deletefile(qrx_mos_t *m)
+{
+    char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2];
+    struct stat st;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if (!host_path(m, name, host, sizeof(host)))
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    if (stat(host, &st) != 0)
+        return set_err(m, errno_to_dos(errno)), 0;
+    if ((S_ISDIR(st.st_mode) ? rmdir(host) : unlink(host)) != 0)
+        return set_err(m, errno_to_dos(errno)), 0;
+    return DOSTRUE;
+}
+
+static uint32_t d_rename(qrx_mos_t *m)
+{
+    char a[QRX_MOS_PATH], b[QRX_MOS_PATH];
+    char ha[QRX_MOS_PATH * 2], hb[QRX_MOS_PATH * 2];
+    qrx_mos_str(m, QRX_D(1), a, sizeof(a));
+    qrx_mos_str(m, QRX_D(2), b, sizeof(b));
+    if (!host_path(m, a, ha, sizeof(ha)) || !host_path(m, b, hb, sizeof(hb)))
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    if (rename(ha, hb) != 0)
+        return set_err(m, errno_to_dos(errno)), 0;
+    return DOSTRUE;
+}
+
+static uint32_t d_lock(qrx_mos_t *m)
+{
+    char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2], full[QRX_MOS_PATH];
+    struct stat st;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if (!host_path(m, name, host, sizeof(host)))
+        return set_err(m, ERROR_DIR_NOT_FOUND), 0;
+    if (stat(host, &st) != 0) {
+        set_err(m, errno_to_dos(errno));
+        if (m->trace)
+            qrx_mos_log(m, "Lock(\"%s\" -> %s): %s", name, host, strerror(errno));
+        return 0;
+    }
+    amiga_full_name(m, name, full, sizeof(full));
+    return lock_new(m, host, full, QRX_D(2));
+}
+
+static uint32_t d_unlock(qrx_mos_t *m)
+{
+    if (QRX_D(1) == m->prog_dir_lock)
+        return 0;
+    lock_free(m, QRX_D(1));
+    return 0;
+}
+
+static uint32_t d_duplock(qrx_mos_t *m)
+{
+    qrx_mos_lock_t *l = lock_get(m, QRX_D(1));
+    if (!QRX_D(1))
+        return m->cur_dir ? lock_new(m, lock_path(m, m->cur_dir),
+                                     lock_get(m, m->cur_dir)->name, (uint32_t)-2)
+                          : lock_new(m, ".", "", (uint32_t)-2);
+    if (!l)
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    return lock_new(m, l->path, l->name, (uint32_t)-2);
+}
+
+static uint32_t amiga_days(time_t t, uint32_t *minute, uint32_t *tick)
+{
+    long s = (long)t - 252460800L;
+    if (s < 0)
+        s = 0;
+    if (minute)
+        *minute = (uint32_t)((s % 86400L) / 60L);
+    if (tick)
+        *tick = (uint32_t)((s % 60L) * 50L);
+    return (uint32_t)(s / 86400L);
+}
+
+static void fill_fib(qrx_mos_t *m, uint32_t fib, const char *name,
+                     const struct stat *st)
+{
+    uint32_t i, minute, tick, days;
+    int dir = S_ISDIR(st->st_mode);
+    uint32_t prot = 0;
+    for (i = 0; i < 260; i++)
+        qrx_mos_wr8(m, fib + i, 0);
+    WR32(fib + 0, (uint32_t)st->st_ino);
+    WR32(fib + 4, dir ? 2u : (uint32_t)-3);
+    bstr_store(m, fib + 8, name);
+    /* Amiga protection bits are active-low for RWED. */
+    if (!(st->st_mode & S_IRUSR)) prot |= 8;
+    if (!(st->st_mode & S_IWUSR)) prot |= 4 | 1;
+    if (!(st->st_mode & S_IXUSR) && !dir) prot |= 2;
+    WR32(fib + 116, prot);
+    WR32(fib + 120, dir ? 2u : (uint32_t)-3);
+    WR32(fib + 124, (uint32_t)st->st_size);
+    WR32(fib + 128, (uint32_t)((st->st_size + 511) / 512));
+    days = amiga_days(st->st_mtime, &minute, &tick);
+    WR32(fib + 132, days);
+    WR32(fib + 136, minute);
+    WR32(fib + 140, tick);
+    /* FileInfoBlock names are C strings at fib_FileName on MorphOS/AOS3
+     * (the BSTR form is the packet level); store the C form. */
+    {
+        size_t n = strlen(name);
+        if (n > 107)
+            n = 107;
+        qrx_mos_put(m, fib + 8, name, (uint32_t)n);
+        qrx_mos_wr8(m, fib + 8 + (uint32_t)n, 0);
+    }
+}
+
+static const char *base_name(const char *path)
+{
+    const char *s = strrchr(path, '/');
+    const char *c = strrchr(path, ':');
+    if (c && (!s || c > s))
+        s = c;
+    return s ? s + 1 : path;
+}
+
+static uint32_t d_examine(qrx_mos_t *m)
+{
+    qrx_mos_lock_t *l = lock_get(m, QRX_D(1));
+    struct stat st;
+    const char *nm;
+    if (!l)
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    if (stat(l->path, &st) != 0)
+        return set_err(m, errno_to_dos(errno)), 0;
+    nm = base_name(l->name);
+    if (!nm[0])
+        nm = base_name(l->path);
+    fill_fib(m, QRX_D(2), nm, &st);
+    if (l->dir) {
+        closedir((DIR *)l->dir);
+        l->dir = NULL;
+    }
+    return DOSTRUE;
+}
+
+static uint32_t d_exnext(qrx_mos_t *m)
+{
+    qrx_mos_lock_t *l = lock_get(m, QRX_D(1));
+    struct dirent *de;
+    if (!l)
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    if (!l->dir) {
+        l->dir = opendir(l->path);
+        if (!l->dir)
+            return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    }
+    while ((de = readdir((DIR *)l->dir)) != NULL) {
+        char p[QRX_MOS_PATH * 2];
+        struct stat st;
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+            continue;
+        join(p, sizeof(p), l->path, de->d_name);
+        if (stat(p, &st) != 0)
+            continue;
+        fill_fib(m, QRX_D(2), de->d_name, &st);
+        return DOSTRUE;
+    }
+    closedir((DIR *)l->dir);
+    l->dir = NULL;
+    set_err(m, ERROR_NO_MORE_ENTRIES);
+    return 0;
+}
+
+static uint32_t d_examinefh(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    struct stat st;
+    if (!f || fstat(fileno(f->fp), &st) != 0)
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    fill_fib(m, QRX_D(2), "", &st);
+    return DOSTRUE;
+}
+
+static uint32_t d_createdir(qrx_mos_t *m)
+{
+    char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2], full[QRX_MOS_PATH];
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if (!host_path(m, name, host, sizeof(host)))
+        return set_err(m, ERROR_DIR_NOT_FOUND), 0;
+    if (mkdir(host, 0777) != 0)
+        return set_err(m, errno_to_dos(errno)), 0;
+    amiga_full_name(m, name, full, sizeof(full));
+    return lock_new(m, host, full, (uint32_t)-1);
+}
+
+static uint32_t d_currentdir(qrx_mos_t *m)
+{
+    uint32_t old = m->cur_dir;
+    m->cur_dir = QRX_D(1);
+    WR32(m->process + 152, m->cur_dir);
+    return old;
+}
+
+static uint32_t d_ioerr(qrx_mos_t *m)
+{
+    return m->io_err;
+}
+
+static uint32_t d_setioerr(qrx_mos_t *m)
+{
+    uint32_t old = m->io_err;
+    set_err(m, QRX_D(1));
+    return old;
+}
+
+static uint32_t d_exit(qrx_mos_t *m)
+{
+    m->exit_code = QRX_D(1);
+    m->exited = 1;
+    return 0;
+}
+
+static uint32_t d_datestamp(qrx_mos_t *m)
+{
+    struct timeval tv;
+    uint32_t ds = QRX_D(1), minute, tick, days;
+    gettimeofday(&tv, NULL);
+    days = amiga_days(tv.tv_sec, &minute, &tick);
+    tick += (uint32_t)(tv.tv_usec / 20000);
+    WR32(ds, days);
+    WR32(ds + 4, minute);
+    WR32(ds + 8, tick);
+    return ds;
+}
+
+static uint32_t d_delay(qrx_mos_t *m)
+{
+    uint32_t ticks = QRX_D(1);
+    struct timespec ts;
+    if (ticks > 50u * 3600u)
+        ticks = 50u * 3600u;
+    ts.tv_sec = (time_t)(ticks / 50u);
+    ts.tv_nsec = (long)(ticks % 50u) * 20000000L;
+    fflush(stdout);
+    nanosleep(&ts, NULL);
+    return 0;
+}
+
+static uint32_t d_parentdir(qrx_mos_t *m)
+{
+    qrx_mos_lock_t *l = lock_get(m, QRX_D(1));
+    char host[QRX_MOS_PATH * 2], name[QRX_MOS_PATH];
+    char *s;
+    if (!l)
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    snprintf(name, sizeof(name), "%s", l->name);
+    s = strrchr(name, '/');
+    if (s)
+        *s = 0;
+    else if ((s = strchr(name, ':')) != NULL && s[1])
+        s[1] = 0;
+    else
+        return 0; /* root */
+    join(host, sizeof(host), l->path, "..");
+    return lock_new(m, host, name, (uint32_t)-2);
+}
+
+static uint32_t d_isinteractive(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    return f && f->interactive ? DOSTRUE : 0;
+}
+
+static uint32_t d_fgetc(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    int c;
+    if (!f)
+        return (uint32_t)-1;
+    if (f->ungot >= 0) {
+        c = f->ungot;
+        f->ungot = -1;
+        return (uint32_t)c;
+    }
+    if (f->fp == stdin)
+        fflush(stdout);
+    c = fgetc(f->fp);
+    return c == EOF ? (uint32_t)-1 : (uint32_t)c;
+}
+
+static uint32_t d_fputc(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (!f)
+        return (uint32_t)-1;
+    if (fputc((int)(QRX_D(2) & 0xFF), f->fp) == EOF)
+        return (uint32_t)-1;
+    return QRX_D(2) & 0xFF;
+}
+
+static uint32_t d_ungetc(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    int32_t c = (int32_t)QRX_D(2);
+    if (!f)
+        return 0;
+    if (c == -1)
+        return DOSTRUE; /* "unget the last character": not tracked */
+    f->ungot = c & 0xFF;
+    return (uint32_t)c;
+}
+
+static uint32_t d_fread(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    uint32_t buf = QRX_D(2), bs = QRX_D(3), n = QRX_D(4);
+    uint64_t total = (uint64_t)bs * n;
+    if (!f || !bs || total > 0xFFFFFFFFu || !qrx_mos_valid(m, buf, (uint32_t)total))
+        return 0;
+    if (f->fp == stdin)
+        fflush(stdout);
+    return (uint32_t)fread(m->mem + buf, bs, n, f->fp);
+}
+
+static uint32_t d_fwrite(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    uint32_t buf = QRX_D(2), bs = QRX_D(3), n = QRX_D(4), r;
+    uint64_t total = (uint64_t)bs * n;
+    if (!f || !bs || total > 0xFFFFFFFFu || !qrx_mos_valid(m, buf, (uint32_t)total))
+        return 0;
+    r = (uint32_t)fwrite(m->mem + buf, bs, n, f->fp);
+    if (f->is_std)
+        fflush(f->fp);
+    return r;
+}
+
+static uint32_t d_fgets(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    uint32_t buf = QRX_D(2), len = QRX_D(3);
+    if (!f || len == 0 || !qrx_mos_valid(m, buf, len))
+        return 0;
+    if (f->fp == stdin)
+        fflush(stdout);
+    if (!fgets((char *)m->mem + buf, (int)len, f->fp))
+        return 0;
+    return buf;
+}
+
+static uint32_t d_fputs(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    uint32_t len = qrx_mos_strlen(m, QRX_D(2));
+    if (!f)
+        return (uint32_t)-1;
+    if (fwrite(m->mem + QRX_D(2), 1, len, f->fp) != len)
+        return (uint32_t)-1;
+    if (f->is_std)
+        fflush(f->fp);
+    return 0;
+}
+
+struct fh_out {
+    qrx_mos_t *m;
+    FILE *fp;
+    uint32_t count;
+};
+
+static void fh_putc(void *ctx, char c)
+{
+    struct fh_out *o = (struct fh_out *)ctx;
+    fputc(c, o->fp);
+    o->count++;
+}
+
+static uint32_t vfprintf_to(qrx_mos_t *m, uint32_t fh, uint32_t fmt,
+                            uint32_t argv)
+{
+    qrx_mos_file_t *f = fh_get(m, fh);
+    struct fh_out o;
+    if (!f)
+        return (uint32_t)-1;
+    o.m = m;
+    o.fp = f->fp;
+    o.count = 0;
+    /* dos printf arguments are LONGs: emulate by promoting %d to %ld is
+     * wrong for RawDoFmt compatibility, so keep RawDoFmt semantics. */
+    qrx_mos_rawfmt(m, fmt, argv, fh_putc, &o);
+    if (f->is_std)
+        fflush(f->fp);
+    return o.count;
+}
+
+static uint32_t d_vfprintf(qrx_mos_t *m)
+{
+    return vfprintf_to(m, QRX_D(1), QRX_D(2), QRX_D(3));
+}
+
+static uint32_t d_vprintf(qrx_mos_t *m)
+{
+    return vfprintf_to(m, RD32(m->process + 160), QRX_D(1), QRX_D(2));
+}
+
+static uint32_t d_flush(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (f)
+        fflush(f->fp);
+    return DOSTRUE;
+}
+
+static uint32_t d_setvbuf(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+static uint32_t d_putstr(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, RD32(m->process + 160));
+    uint32_t len = qrx_mos_strlen(m, QRX_D(1));
+    if (!f)
+        return (uint32_t)-1;
+    fwrite(m->mem + QRX_D(1), 1, len, f->fp);
+    fflush(f->fp);
+    return 0;
+}
+
+static uint32_t d_writechars(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, RD32(m->process + 160));
+    uint32_t buf = QRX_D(1), len = QRX_D(2);
+    if (!f || !qrx_mos_valid(m, buf, len))
+        return (uint32_t)-1;
+    fwrite(m->mem + buf, 1, len, f->fp);
+    fflush(f->fp);
+    return len;
+}
+
+static uint32_t d_selectinput(qrx_mos_t *m)
+{
+    uint32_t old = RD32(m->process + 156);
+    WR32(m->process + 156, QRX_D(1));
+    return old;
+}
+
+static uint32_t d_selectoutput(qrx_mos_t *m)
+{
+    uint32_t old = RD32(m->process + 160);
+    WR32(m->process + 160, QRX_D(1));
+    return old;
+}
+
+static uint32_t d_namefromlock(qrx_mos_t *m)
+{
+    qrx_mos_lock_t *l = lock_get(m, QRX_D(1));
+    uint32_t buf = QRX_D(2), len = QRX_D(3);
+    const char *name;
+    size_t n;
+    if (!l)
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    name = l->name[0] ? l->name : "PROGDIR:";
+    n = strlen(name);
+    if (n + 1 > len)
+        return set_err(m, ERROR_LINE_TOO_LONG), 0;
+    qrx_mos_put(m, buf, name, (uint32_t)n + 1u);
+    return DOSTRUE;
+}
+
+static uint32_t d_namefromfh(qrx_mos_t *m)
+{
+    (void)m;
+    set_err(m, ERROR_ACTION_NOT_KNOWN);
+    return 0;
+}
+
+static uint32_t d_samelock(qrx_mos_t *m)
+{
+    const char *a = lock_path(m, QRX_D(1)), *b = lock_path(m, QRX_D(2));
+    struct stat sa, sb;
+    if (!a || !b || stat(a, &sa) || stat(b, &sb))
+        return (uint32_t)-1;
+    return (sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino) ? 0 : 1;
+}
+
+static uint32_t d_setfilesize(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    int32_t pos = (int32_t)QRX_D(2), mode = (int32_t)QRX_D(3);
+    long base;
+    if (!f)
+        return (uint32_t)-1;
+    fflush(f->fp);
+    if (mode < 0)
+        base = 0;
+    else if (mode == 0)
+        base = ftell(f->fp);
+    else {
+        struct stat st;
+        fstat(fileno(f->fp), &st);
+        base = (long)st.st_size;
+    }
+    if (ftruncate(fileno(f->fp), base + pos) != 0)
+        return (uint32_t)-1;
+    return (uint32_t)(base + pos);
+}
+
+static const char *fault_text(uint32_t code)
+{
+    switch (code) {
+    case ERROR_NO_FREE_STORE: return "not enough memory available";
+    case ERROR_BAD_TEMPLATE: return "bad template";
+    case ERROR_BAD_NUMBER: return "bad number";
+    case ERROR_REQUIRED_ARG_MISSING: return "required argument missing";
+    case ERROR_KEY_NEEDS_ARG: return "value after keyword missing";
+    case ERROR_TOO_MANY_ARGS: return "wrong number of arguments";
+    case ERROR_LINE_TOO_LONG: return "argument line invalid or too long";
+    case ERROR_OBJECT_IN_USE: return "object is in use";
+    case ERROR_OBJECT_EXISTS: return "object already exists";
+    case ERROR_DIR_NOT_FOUND: return "directory not found";
+    case ERROR_OBJECT_NOT_FOUND: return "object not found";
+    case ERROR_ACTION_NOT_KNOWN: return "packet request type unknown";
+    case ERROR_OBJECT_WRONG_TYPE: return "object is not of required type";
+    case ERROR_DIRECTORY_NOT_EMPTY: return "directory not empty";
+    case ERROR_SEEK_ERROR: return "seek error";
+    case ERROR_WRITE_PROTECTED: return "disk is write-protected";
+    case ERROR_NO_MORE_ENTRIES: return "no more entries in directory";
+    case ERROR_NOT_IMPLEMENTED: return "function not implemented";
+    case ERROR_BREAK: return "***Break";
+    }
+    return NULL;
+}
+
+static uint32_t d_fault(qrx_mos_t *m)
+{
+    char head[128], out[256];
+    uint32_t code = QRX_D(1), buf = QRX_D(3), len = QRX_D(4);
+    const char *t = fault_text(code);
+    size_t n;
+    qrx_mos_str(m, QRX_D(2), head, sizeof(head));
+    if (t)
+        snprintf(out, sizeof(out), "%s%s%s", head, head[0] ? ": " : "", t);
+    else
+        snprintf(out, sizeof(out), "%s%sError %u", head, head[0] ? ": " : "", code);
+    n = strlen(out);
+    if (!len)
+        return 0;
+    if (n + 1 > len)
+        n = len - 1;
+    qrx_mos_put(m, buf, out, (uint32_t)n);
+    qrx_mos_wr8(m, buf + (uint32_t)n, 0);
+    return (uint32_t)n;
+}
+
+static uint32_t d_printfault(qrx_mos_t *m)
+{
+    char head[128];
+    const char *t = fault_text(QRX_D(1));
+    qrx_mos_file_t *f = fh_get(m, m->err_fh);
+    qrx_mos_str(m, QRX_D(2), head, sizeof(head));
+    if (!f)
+        return 0;
+    if (t)
+        fprintf(f->fp, "%s%s%s\n", head, head[0] ? ": " : "", t);
+    else
+        fprintf(f->fp, "%s%sError %u\n", head, head[0] ? ": " : "", QRX_D(1));
+    fflush(f->fp);
+    return DOSTRUE;
+}
+
+static uint32_t d_cli(qrx_mos_t *m)
+{
+    return m->cli;
+}
+
+static uint32_t d_getargstr(qrx_mos_t *m)
+{
+    return m->argstr;
+}
+
+static uint32_t d_setargstr(qrx_mos_t *m)
+{
+    uint32_t old = m->argstr;
+    m->argstr = QRX_D(1);
+    return old;
+}
+
+static uint32_t copy_out(qrx_mos_t *m, const char *s, uint32_t buf, uint32_t len)
+{
+    size_t n = strlen(s);
+    if (!len)
+        return 0;
+    if (n + 1 > len) {
+        n = len - 1;
+        qrx_mos_put(m, buf, s, (uint32_t)n);
+        qrx_mos_wr8(m, buf + (uint32_t)n, 0);
+        set_err(m, ERROR_LINE_TOO_LONG);
+        return 0;
+    }
+    qrx_mos_put(m, buf, s, (uint32_t)n + 1u);
+    return DOSTRUE;
+}
+
+static uint32_t d_getprogramname(qrx_mos_t *m)
+{
+    return copy_out(m, m->progname, QRX_D(1), QRX_D(2));
+}
+
+static uint32_t d_getcurrentdirname(qrx_mos_t *m)
+{
+    qrx_mos_lock_t *l = m->cur_dir ? lock_get(m, m->cur_dir) : NULL;
+    return copy_out(m, l ? l->name : "", QRX_D(1), QRX_D(2));
+}
+
+static uint32_t d_getprogramdir(qrx_mos_t *m)
+{
+    return m->prog_dir_lock;
+}
+
+static uint32_t d_getprompt(qrx_mos_t *m)
+{
+    return copy_out(m, "> ", QRX_D(1), QRX_D(2));
+}
+
+static uint32_t d_setstub(qrx_mos_t *m)
+{
+    (void)m;
+    return DOSTRUE;
+}
+
+static uint32_t d_checksignal(qrx_mos_t *m)
+{
+    uint32_t mask = QRX_D(1), got = m->sig_recvd & mask;
+    m->sig_recvd &= ~got;
+    WR32(m->process + 26, m->sig_recvd);
+    return got;
+}
+
+static uint32_t d_strtolong(qrx_mos_t *m)
+{
+    char s[64], *end;
+    long v;
+    uint32_t i = 0;
+    qrx_mos_str(m, QRX_D(1), s, sizeof(s));
+    while (s[i] == ' ' || s[i] == '\t')
+        i++;
+    v = strtol(s + i, &end, 10);
+    if (end == s + i)
+        return (uint32_t)-1;
+    WR32(QRX_D(2), (uint32_t)v);
+    return (uint32_t)(end - s);
+}
+
+static uint32_t d_filepart(qrx_mos_t *m)
+{
+    uint32_t p = QRX_D(1), r = p, i;
+    char c;
+    for (i = 0; (c = (char)qrx_mos_rd8(m, p + i)) != 0; i++)
+        if (c == '/' || c == ':')
+            r = p + i + 1;
+    return r;
+}
+
+static uint32_t d_pathpart(qrx_mos_t *m)
+{
+    uint32_t p = QRX_D(1), r = p, i;
+    char c;
+    for (i = 0; (c = (char)qrx_mos_rd8(m, p + i)) != 0; i++) {
+        if (c == ':')
+            r = p + i + 1;
+        else if (c == '/')
+            r = p + i;
+    }
+    return r;
+}
+
+static uint32_t d_addpart(qrx_mos_t *m)
+{
+    char dir[QRX_MOS_PATH], file[QRX_MOS_PATH], out[QRX_MOS_PATH * 2];
+    size_t n;
+    qrx_mos_str(m, QRX_D(1), dir, sizeof(dir));
+    qrx_mos_str(m, QRX_D(2), file, sizeof(file));
+    if (strchr(file, ':'))
+        snprintf(out, sizeof(out), "%s", file);
+    else {
+        n = strlen(dir);
+        if (n == 0 || dir[n - 1] == ':' || dir[n - 1] == '/')
+            snprintf(out, sizeof(out), "%s%s", dir, file);
+        else
+            snprintf(out, sizeof(out), "%s/%s", dir, file);
+    }
+    return copy_out(m, out, QRX_D(1), QRX_D(3));
+}
+
+/* Environment variables live in the host environment, prefixed. */
+static uint32_t d_getvar(qrx_mos_t *m)
+{
+    char name[128], key[160];
+    const char *v;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    snprintf(key, sizeof(key), "QRXMOS_%s", name);
+    v = getenv(key);
+    if (!v) {
+        set_err(m, ERROR_OBJECT_NOT_FOUND);
+        return (uint32_t)-1;
+    }
+    if (!QRX_D(3))
+        return 0;
+    {
+        size_t n = strlen(v);
+        if (n + 1 > QRX_D(3))
+            n = QRX_D(3) - 1;
+        qrx_mos_put(m, QRX_D(2), v, (uint32_t)n);
+        qrx_mos_wr8(m, QRX_D(2) + (uint32_t)n, 0);
+        return (uint32_t)n;
+    }
+}
+
+static uint32_t d_setvar(qrx_mos_t *m)
+{
+    char name[128], key[160], val[1024];
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    qrx_mos_str(m, QRX_D(2), val, sizeof(val));
+    snprintf(key, sizeof(key), "QRXMOS_%s", name);
+    return setenv(key, val, 1) == 0 ? DOSTRUE : 0;
+}
+
+static uint32_t d_deletevar(qrx_mos_t *m)
+{
+    char name[128], key[160];
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    snprintf(key, sizeof(key), "QRXMOS_%s", name);
+    unsetenv(key);
+    return DOSTRUE;
+}
+
+/* AllocDosObject types: DOS_FILEHANDLE 0, DOS_EXALLCONTROL 1, DOS_FIB 2,
+ * DOS_STDPKT 3, DOS_CLI 4, DOS_RDARGS 5. */
+static uint32_t d_allocdosobject(qrx_mos_t *m)
+{
+    static const uint32_t sizes[] = { 44, 16, 260, 68, 64, 32 };
+    uint32_t t = QRX_D(1);
+    if (t >= sizeof(sizes) / sizeof(sizes[0]))
+        return set_err(m, ERROR_BAD_NUMBER), 0;
+    return qrx_mos_alloc(m, sizes[t], MEMF_CLEAR);
+}
+
+static uint32_t d_freedosobject(qrx_mos_t *m)
+{
+    qrx_mos_dealloc(m, QRX_D(2));
+    return 0;
+}
+
+/* ------------------------------------------------------------ ReadArgs */
+
+/* struct RDArgs: CSource {CS_Buffer 0, CS_Length 4, CS_CurChr 8} 0..11,
+ * RDA_DAList 12, RDA_Buffer 16, RDA_BufSiz 20, RDA_ExtHelp 24, RDA_Flags 28.
+ * The memory ReadArgs allocates is chained through RDA_DAList. */
+
+typedef struct {
+    char name[32];      /* first keyword */
+    char alias[4][32];
+    unsigned nalias;
+    int a, k, s, n, t, m, f;
+} tmpl_item_t;
+
+static int parse_template(const char *t, tmpl_item_t *items, int max)
+{
+    int n = 0;
+    while (*t && n < max) {
+        tmpl_item_t *it = &items[n];
+        char word[32];
+        size_t w = 0;
+        int first = 1;
+        memset(it, 0, sizeof(*it));
+        for (;;) {
+            if (*t == '=' || *t == '/' || *t == ',' || *t == 0) {
+                word[w] = 0;
+                if (first)
+                    snprintf(it->name, sizeof(it->name), "%s", word);
+                else if (it->nalias < 4)
+                    snprintf(it->alias[it->nalias++], 32, "%s", word);
+                first = 0;
+                w = 0;
+                if (*t == '=') {
+                    t++;
+                    continue;
+                }
+                break;
+            }
+            if (w + 1 < sizeof(word))
+                word[w++] = *t;
+            t++;
+        }
+        while (*t == '/') {
+            char c = (char)toupper((unsigned char)t[1]);
+            if (c == 'A') it->a = 1;
+            else if (c == 'K') it->k = 1;
+            else if (c == 'S') it->s = 1;
+            else if (c == 'N') it->n = 1;
+            else if (c == 'T') it->t = 1;
+            else if (c == 'M') it->m = 1;
+            else if (c == 'F') it->f = 1;
+            else return -1;
+            t += 2;
+        }
+        if (*t == ',')
+            t++;
+        n++;
+    }
+    return n;
+}
+
+static int kw_match(const tmpl_item_t *it, const char *word, size_t len)
+{
+    unsigned i;
+    if (strlen(it->name) == len && strncasecmp(it->name, word, len) == 0)
+        return 1;
+    for (i = 0; i < it->nalias; i++)
+        if (strlen(it->alias[i]) == len && strncasecmp(it->alias[i], word, len) == 0)
+            return 1;
+    return 0;
+}
+
+/* tokens of an argument line, with quotes and "*" escapes */
+static int next_token(const char **pp, char *out, size_t size, int *quoted)
+{
+    const char *p = *pp;
+    size_t o = 0;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == 0 || *p == '\n' || *p == ';') {
+        *pp = p;
+        return 0;
+    }
+    *quoted = 0;
+    if (*p == '"') {
+        *quoted = 1;
+        p++;
+        while (*p && *p != '"' && *p != '\n') {
+            char c = *p++;
+            if (c == '*' && *p) {
+                c = *p++;
+                if (c == 'N' || c == 'n') c = '\n';
+                else if (c == 'E' || c == 'e') c = 27;
+            }
+            if (o + 1 < size)
+                out[o++] = c;
+        }
+        if (*p == '"')
+            p++;
+    } else {
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n') {
+            if (o + 1 < size)
+                out[o++] = *p;
+            p++;
+        }
+    }
+    out[o] = 0;
+    *pp = p;
+    return 1;
+}
+
+static uint32_t rda_alloc(qrx_mos_t *m, uint32_t rda, uint32_t size)
+{
+    /* chained: [0] next, data at +4 */
+    uint32_t b = qrx_mos_alloc(m, size + 4, MEMF_CLEAR);
+    if (!b)
+        return 0;
+    WR32(b, RD32(rda + 12));
+    WR32(rda + 12, b);
+    return b + 4;
+}
+
+static uint32_t rda_str(qrx_mos_t *m, uint32_t rda, const char *s)
+{
+    uint32_t n = (uint32_t)strlen(s) + 1u;
+    uint32_t a = rda_alloc(m, rda, n);
+    if (a)
+        qrx_mos_put(m, a, s, n);
+    return a;
+}
+
+#define MAX_ITEMS 32
+#define MAX_TOKENS 128
+
+static uint32_t d_readargs(qrx_mos_t *m)
+{
+    char tmpl[512], line[2048];
+    tmpl_item_t items[MAX_ITEMS];
+    char *tok[MAX_TOKENS];
+    int quoted[MAX_TOKENS];
+    int used[MAX_TOKENS];
+    int ntok = 0, nitems, i, j;
+    uint32_t array = QRX_D(2), rda = QRX_D(3), src;
+    int own = 0, filled[MAX_ITEMS];
+    const char *p;
+    uint32_t err = 0;
+
+    qrx_mos_str(m, QRX_D(1), tmpl, sizeof(tmpl));
+    nitems = parse_template(tmpl, items, MAX_ITEMS);
+    if (nitems < 0)
+        return set_err(m, ERROR_BAD_TEMPLATE), 0;
+    if (!rda) {
+        rda = qrx_mos_alloc(m, 32, MEMF_CLEAR);
+        if (!rda)
+            return set_err(m, ERROR_NO_FREE_STORE), 0;
+        own = 1;
+        WR32(rda + 28, 0x80000000u); /* private: allocated by ReadArgs */
+    }
+    src = RD32(rda + 0);
+    if (src && RD32(rda + 4)) {
+        uint32_t len = RD32(rda + 4);
+        if (len >= sizeof(line))
+            len = sizeof(line) - 1;
+        qrx_mos_get(m, src, line, len);
+        line[len] = 0;
+    } else {
+        qrx_mos_str(m, m->argstr, line, sizeof(line));
+    }
+    p = line;
+    for (;;) {
+        char buf[1024];
+        int q;
+        if (ntok >= MAX_TOKENS)
+            break;
+        if (!next_token(&p, buf, sizeof(buf), &q))
+            break;
+        tok[ntok] = strdup(buf);
+        quoted[ntok] = q;
+        used[ntok] = 0;
+        ntok++;
+    }
+    if (ntok == 1 && !quoted[0] && strcmp(tok[0], "?") == 0) {
+        /* Template help: print and read a new line from stdin. */
+        qrx_mos_file_t *out = fh_get(m, m->out_fh);
+        if (out) {
+            fprintf(out->fp, "%s: ", tmpl);
+            fflush(out->fp);
+        }
+        free(tok[0]);
+        ntok = 0;
+        if (fgets(line, sizeof(line), stdin)) {
+            p = line;
+            for (;;) {
+                char buf[1024];
+                int q;
+                if (ntok >= MAX_TOKENS || !next_token(&p, buf, sizeof(buf), &q))
+                    break;
+                tok[ntok] = strdup(buf);
+                quoted[ntok] = q;
+                used[ntok] = 0;
+                ntok++;
+            }
+        }
+    }
+    memset(filled, 0, sizeof(filled));
+    /* keywords first */
+    for (j = 0; j < ntok; j++) {
+        const char *eq;
+        size_t klen;
+        if (used[j] || quoted[j])
+            continue;
+        eq = strchr(tok[j], '=');
+        klen = eq ? (size_t)(eq - tok[j]) : strlen(tok[j]);
+        for (i = 0; i < nitems; i++) {
+            if (!kw_match(&items[i], tok[j], klen))
+                continue;
+            used[j] = 1;
+            if (items[i].s || items[i].t) {
+                WR32(array + (uint32_t)i * 4u, DOSTRUE);
+                filled[i] = 1;
+            } else {
+                const char *val = NULL;
+                if (eq)
+                    val = eq + 1;
+                else if (j + 1 < ntok && !used[j + 1]) {
+                    used[j + 1] = 1;
+                    val = tok[j + 1];
+                }
+                if (!val) {
+                    err = ERROR_KEY_NEEDS_ARG;
+                    goto done;
+                }
+                if (items[i].n) {
+                    char *end;
+                    long v = strtol(val, &end, 10);
+                    uint32_t a;
+                    if (*end) {
+                        err = ERROR_BAD_NUMBER;
+                        goto done;
+                    }
+                    a = rda_alloc(m, rda, 4);
+                    WR32(a, (uint32_t)v);
+                    WR32(array + (uint32_t)i * 4u, a);
+                } else if (items[i].m) {
+                    /* a keyword /M takes the value plus following words */
+                    uint32_t cnt = 0, vec;
+                    int k;
+                    for (k = j + 1; k < ntok; k++)
+                        if (!used[k]) cnt++;
+                    vec = rda_alloc(m, rda, (cnt + 2) * 4);
+                    WR32(vec, rda_str(m, rda, val));
+                    cnt = 1;
+                    for (k = j + 1; k < ntok; k++) {
+                        if (used[k]) continue;
+                        used[k] = 1;
+                        WR32(vec + cnt * 4, rda_str(m, rda, tok[k]));
+                        cnt++;
+                    }
+                    WR32(vec + cnt * 4, 0);
+                    WR32(array + (uint32_t)i * 4u, vec);
+                } else {
+                    WR32(array + (uint32_t)i * 4u, rda_str(m, rda, val));
+                }
+                filled[i] = 1;
+            }
+            break;
+        }
+    }
+    /* positionals */
+    for (i = 0; i < nitems; i++) {
+        if (filled[i] || items[i].k || items[i].s || items[i].t)
+            continue;
+        if (items[i].f) {
+            char rest[2048];
+            size_t o = 0;
+            rest[0] = 0;
+            for (j = 0; j < ntok; j++) {
+                if (used[j]) continue;
+                used[j] = 1;
+                o += (size_t)snprintf(rest + o, sizeof(rest) - o, "%s%s",
+                                      o ? " " : "", tok[j]);
+                if (o >= sizeof(rest)) break;
+            }
+            if (rest[0]) {
+                WR32(array + (uint32_t)i * 4u, rda_str(m, rda, rest));
+                filled[i] = 1;
+            }
+            continue;
+        }
+        if (items[i].m) {
+            uint32_t cnt = 0, vec;
+            for (j = 0; j < ntok; j++)
+                if (!used[j]) cnt++;
+            /* leave arguments for later /A positionals */
+            {
+                int later = 0, k;
+                for (k = i + 1; k < nitems; k++)
+                    if (!filled[k] && items[k].a && !items[k].k && !items[k].s)
+                        later++;
+                cnt = cnt > (uint32_t)later ? cnt - (uint32_t)later : 0;
+            }
+            if (!cnt)
+                continue;
+            vec = rda_alloc(m, rda, (cnt + 1) * 4);
+            cnt = 0;
+            for (j = 0; j < ntok; j++) {
+                int later = 0, k, remaining = 0, l;
+                if (used[j]) continue;
+                for (k = i + 1; k < nitems; k++)
+                    if (!filled[k] && items[k].a && !items[k].k && !items[k].s)
+                        later++;
+                for (l = j; l < ntok; l++)
+                    if (!used[l]) remaining++;
+                if (remaining <= later)
+                    break;
+                used[j] = 1;
+                WR32(vec + cnt * 4, rda_str(m, rda, tok[j]));
+                cnt++;
+            }
+            WR32(vec + cnt * 4, 0);
+            WR32(array + (uint32_t)i * 4u, vec);
+            filled[i] = 1;
+            continue;
+        }
+        for (j = 0; j < ntok; j++) {
+            if (used[j])
+                continue;
+            used[j] = 1;
+            if (items[i].n) {
+                char *end;
+                long v = strtol(tok[j], &end, 10);
+                uint32_t a;
+                if (*end) {
+                    err = ERROR_BAD_NUMBER;
+                    goto done;
+                }
+                a = rda_alloc(m, rda, 4);
+                WR32(a, (uint32_t)v);
+                WR32(array + (uint32_t)i * 4u, a);
+            } else {
+                WR32(array + (uint32_t)i * 4u, rda_str(m, rda, tok[j]));
+            }
+            filled[i] = 1;
+            break;
+        }
+    }
+    for (j = 0; j < ntok; j++) {
+        if (!used[j]) {
+            err = ERROR_TOO_MANY_ARGS;
+            goto done;
+        }
+    }
+    for (i = 0; i < nitems; i++) {
+        if (items[i].a && !filled[i]) {
+            err = ERROR_REQUIRED_ARG_MISSING;
+            goto done;
+        }
+    }
+done:
+    for (j = 0; j < ntok; j++)
+        free(tok[j]);
+    if (err) {
+        uint32_t b = RD32(rda + 12);
+        while (b) {
+            uint32_t next = RD32(b);
+            qrx_mos_dealloc(m, b);
+            b = next;
+        }
+        WR32(rda + 12, 0);
+        if (own)
+            qrx_mos_dealloc(m, rda);
+        set_err(m, err);
+        return 0;
+    }
+    return rda;
+}
+
+static uint32_t d_freeargs(qrx_mos_t *m)
+{
+    uint32_t rda = QRX_D(1), b;
+    if (!rda)
+        return 0;
+    b = RD32(rda + 12);
+    while (b) {
+        uint32_t next = RD32(b);
+        qrx_mos_dealloc(m, b);
+        b = next;
+    }
+    WR32(rda + 12, 0);
+    if (RD32(rda + 28) & 0x80000000u)
+        qrx_mos_dealloc(m, rda);
+    return 0;
+}
+
+static uint32_t d_findarg(qrx_mos_t *m)
+{
+    char tmpl[512], word[128];
+    tmpl_item_t items[MAX_ITEMS];
+    int n, i;
+    qrx_mos_str(m, QRX_D(1), tmpl, sizeof(tmpl));
+    qrx_mos_str(m, QRX_D(2), word, sizeof(word));
+    n = parse_template(tmpl, items, MAX_ITEMS);
+    for (i = 0; i < n; i++)
+        if (kw_match(&items[i], word, strlen(word)))
+            return (uint32_t)i;
+    return (uint32_t)-1;
+}
+
+/* Execute/SystemTagList run host commands only when explicitly allowed. */
+static uint32_t d_systemtaglist(qrx_mos_t *m)
+{
+    char cmd[512];
+    qrx_mos_str(m, QRX_D(1), cmd, sizeof(cmd));
+    qrx_mos_log(m, "SystemTagList(\"%s\") refused: no Amiga shell in QRXMorphOS", cmd);
+    return (uint32_t)-1;
+}
+
+static uint32_t d_matchfirst(qrx_mos_t *m)
+{
+    (void)m;
+    return ERROR_NO_MORE_ENTRIES;
+}
+
+static uint32_t d_matchend(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+static uint32_t d_parsepattern(qrx_mos_t *m)
+{
+    /* Report "no wildcards": copy the pattern unchanged. */
+    char src[256];
+    uint32_t n = (uint32_t)qrx_mos_str(m, QRX_D(1), src, sizeof(src));
+    if (QRX_D(3) > n) {
+        qrx_mos_put(m, QRX_D(2), src, n + 1);
+        return (strchr(src, '#') || strchr(src, '?') || strchr(src, '*') ||
+                strchr(src, '[') || strchr(src, '|')) ? 1u : 0u;
+    }
+    return (uint32_t)-1;
+}
+
+static int pat_match(const char *p, const char *s, int nocase)
+{
+    /* subset: ? any char, #? any string, * like #? */
+    for (;;) {
+        if (*p == 0)
+            return *s == 0;
+        if (p[0] == '#' && p[1] == '?') {
+            p += 2;
+            for (;;) {
+                if (pat_match(p, s, nocase))
+                    return 1;
+                if (!*s)
+                    return 0;
+                s++;
+            }
+        }
+        if (*p == '*') {
+            p++;
+            for (;;) {
+                if (pat_match(p, s, nocase))
+                    return 1;
+                if (!*s)
+                    return 0;
+                s++;
+            }
+        }
+        if (!*s)
+            return 0;
+        if (*p != '?') {
+            char a = *p, b = *s;
+            if (nocase) {
+                a = (char)tolower((unsigned char)a);
+                b = (char)tolower((unsigned char)b);
+            }
+            if (a != b)
+                return 0;
+        }
+        p++;
+        s++;
+    }
+}
+
+static uint32_t d_matchpattern(qrx_mos_t *m)
+{
+    char p[256], s[256];
+    qrx_mos_str(m, QRX_D(1), p, sizeof(p));
+    qrx_mos_str(m, QRX_D(2), s, sizeof(s));
+    return pat_match(p, s, 0) ? DOSTRUE : 0;
+}
+
+static uint32_t d_matchpatternnocase(qrx_mos_t *m)
+{
+    char p[256], s[256];
+    qrx_mos_str(m, QRX_D(1), p, sizeof(p));
+    qrx_mos_str(m, QRX_D(2), s, sizeof(s));
+    return pat_match(p, s, 1) ? DOSTRUE : 0;
+}
+
+static uint32_t d_assignlock(qrx_mos_t *m)
+{
+    char name[64];
+    qrx_mos_lock_t *l = lock_get(m, QRX_D(2));
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if (!l)
+        return 0;
+    qrx_mos_assign(m, name, l->path);
+    lock_free(m, QRX_D(2));
+    return DOSTRUE;
+}
+
+static uint32_t d_waitforchar(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+static uint32_t d_comparedates(qrx_mos_t *m)
+{
+    uint32_t a = QRX_D(1), b = QRX_D(2), i;
+    for (i = 0; i < 12; i += 4) {
+        uint32_t x = RD32(a + i), y = RD32(b + i);
+        if (x != y)
+            return x < y ? 1u : (uint32_t)-1;
+    }
+    return 0;
+}
+
+static uint32_t d_setprotection(qrx_mos_t *m)
+{
+    (void)m;
+    return DOSTRUE;
+}
+
+static const qrx_mos_func_t dos_funcs[] = {
+    { -30, "Open", d_open, 0 },
+    { -36, "Close", d_close, 0 },
+    { -42, "Read", d_read, 0 },
+    { -48, "Write", d_write, 0 },
+    { -54, "Input", d_input, 0 },
+    { -60, "Output", d_output, 0 },
+    { -66, "Seek", d_seek, 0 },
+    { -72, "DeleteFile", d_deletefile, 0 },
+    { -78, "Rename", d_rename, 0 },
+    { -84, "Lock", d_lock, 0 },
+    { -90, "UnLock", d_unlock, 0 },
+    { -96, "DupLock", d_duplock, 0 },
+    { -102, "Examine", d_examine, 0 },
+    { -108, "ExNext", d_exnext, 0 },
+    { -120, "CreateDir", d_createdir, 0 },
+    { -126, "CurrentDir", d_currentdir, 0 },
+    { -132, "IoErr", d_ioerr, 0 },
+    { -144, "Exit", d_exit, 0 },
+    { -180, "SetComment", d_setstub, 0 },
+    { -186, "SetProtection", d_setprotection, 0 },
+    { -192, "DateStamp", d_datestamp, 0 },
+    { -198, "Delay", d_delay, 0 },
+    { -204, "WaitForChar", d_waitforchar, 0 },
+    { -210, "ParentDir", d_parentdir, 0 },
+    { -216, "IsInteractive", d_isinteractive, 0 },
+    { -228, "AllocDosObject", d_allocdosobject, 0 },
+    { -234, "FreeDosObject", d_freedosobject, 0 },
+    { -294, "SelectInput", d_selectinput, 0 },
+    { -300, "SelectOutput", d_selectoutput, 0 },
+    { -306, "FGetC", d_fgetc, 0 },
+    { -312, "FPutC", d_fputc, 0 },
+    { -318, "UnGetC", d_ungetc, 0 },
+    { -324, "FRead", d_fread, 0 },
+    { -330, "FWrite", d_fwrite, 0 },
+    { -336, "FGets", d_fgets, 0 },
+    { -342, "FPuts", d_fputs, 0 },
+    { -354, "VFPrintf", d_vfprintf, 0 },
+    { -360, "Flush", d_flush, 0 },
+    { -366, "SetVBuf", d_setvbuf, 0 },
+    { -390, "ExamineFH", d_examinefh, 0 },
+    { -402, "NameFromLock", d_namefromlock, 0 },
+    { -408, "NameFromFH", d_namefromfh, 0 },
+    { -420, "SameLock", d_samelock, 0 },
+    { -456, "SetFileSize", d_setfilesize, 0 },
+    { -462, "SetIoErr", d_setioerr, 0 },
+    { -468, "Fault", d_fault, 0 },
+    { -474, "PrintFault", d_printfault, 0 },
+    { -492, "Cli", d_cli, 0 },
+    { -534, "GetArgStr", d_getargstr, 0 },
+    { -540, "SetArgStr", d_setargstr, 0 },
+    { -558, "SetCurrentDirName", d_setstub, 0 },
+    { -564, "GetCurrentDirName", d_getcurrentdirname, 0 },
+    { -570, "SetProgramName", d_setstub, 0 },
+    { -576, "GetProgramName", d_getprogramname, 0 },
+    { -582, "SetPrompt", d_setstub, 0 },
+    { -588, "GetPrompt", d_getprompt, 0 },
+    { -594, "SetProgramDir", d_setstub, 0 },
+    { -600, "GetProgramDir", d_getprogramdir, 0 },
+    { -606, "SystemTagList", d_systemtaglist, 0 },
+    { -612, "AssignLock", d_assignlock, 0 },
+    { -738, "CompareDates", d_comparedates, 0 },
+    { -792, "CheckSignal", d_checksignal, 0 },
+    { -798, "ReadArgs", d_readargs, 0 },
+    { -804, "FindArg", d_findarg, 0 },
+    { -816, "StrToLong", d_strtolong, 0 },
+    { -822, "MatchFirst", d_matchfirst, 0 },
+    { -828, "MatchNext", d_matchfirst, 0 },
+    { -834, "MatchEnd", d_matchend, 0 },
+    { -840, "ParsePattern", d_parsepattern, 0 },
+    { -846, "MatchPattern", d_matchpattern, 0 },
+    { -858, "FreeArgs", d_freeargs, 0 },
+    { -870, "FilePart", d_filepart, 0 },
+    { -876, "PathPart", d_pathpart, 0 },
+    { -882, "AddPart", d_addpart, 0 },
+    { -900, "SetVar", d_setvar, 0 },
+    { -906, "GetVar", d_getvar, 0 },
+    { -912, "DeleteVar", d_deletevar, 0 },
+    { -936, "WriteChars", d_writechars, 0 },
+    { -942, "PutStr", d_putstr, 0 },
+    { -948, "VPrintf", d_vprintf, 0 },
+    { -960, "ParsePatternNoCase", d_parsepattern, 0 },
+    { -966, "MatchPatternNoCase", d_matchpatternnocase, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_dos_lib = {
+    "dos.library", 51, 60, 256, dos_funcs,
+    sizeof(dos_funcs) / sizeof(dos_funcs[0])
+};
+
+/* Front-end helper: program name, PROGDIR: and the CLI command name. */
+void qrx_mos_set_program(qrx_mos_t *m, const char *host_path)
+{
+    const char *slash = strrchr(host_path, '/');
+    char dir[QRX_MOS_PATH];
+    if (slash) {
+        size_t n = (size_t)(slash - host_path);
+        if (n >= sizeof(dir))
+            n = sizeof(dir) - 1;
+        memcpy(dir, host_path, n);
+        dir[n] = 0;
+        if (!dir[0])
+            snprintf(dir, sizeof(dir), "/");
+    } else {
+        snprintf(dir, sizeof(dir), ".");
+    }
+    snprintf(m->progdir, sizeof(m->progdir), "%s", dir);
+    snprintf(m->progname, sizeof(m->progname), "%s", slash ? slash + 1 : host_path);
+    qrx_mos_wr32(m, m->process + 10, qrx_mos_perm_str(m, m->progname));
+    {
+        uint32_t b = qrx_mos_perm(m, 260, 4);
+        bstr_store(m, b, m->progname);
+        WR32(m->cli + 16, b >> 2); /* cli_CommandName */
+        b = qrx_mos_perm(m, 260, 4);
+        bstr_store(m, b, "");
+        WR32(m->cli + 4, b >> 2);  /* cli_SetName */
+    }
+    m->prog_dir_lock = lock_new(m, m->progdir, "PROGDIR:", (uint32_t)-2);
+    WR32(m->process + 188, m->prog_dir_lock); /* pr_HomeDir */
+}

@@ -68,6 +68,14 @@ deterministic differential fuzzing
 byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 [specification](docs/QRXPPC_SPEC.md), [build](tools/qrxppc/build.sh).
 
+**QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
+the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,
+intuition, locale and timer.device are implemented by the host (no MorphOS files needed). Each MorphOS
+program is an ordinary AROS process, so several run at once over the EC64's cores. Checked on the host and
+in the EC64 guest (2 and 4 cores): API suite, ReadArgs, a CPU differential test against native code, and
+Wayfarer's real loader stub (its payload is an encrypted container that only MorphOS' objdata.library opens):
+[docs/QRXMORPHOS.md](docs/QRXMORPHOS.md), [tests](tools/qrxppc/test_mos.sh).
+
 IPFS client with a complete guest-side CLI (`QRXIPFSPub`: add, ls, get,
 pin/unpin, version, repo), native local 68K node (`QRXIPFSD`), native
 libp2p peer (`QRXIPFSP2P`: Noise, Yamux, Bitswap 1.2, Kademlia), public
