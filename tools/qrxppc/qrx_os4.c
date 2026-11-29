@@ -20,7 +20,9 @@
 #define IFD_POSSIZE 36u
 #define IFD_IEXEC 44u
 #define EXECBASE_PRIVATE07 670u   /* exec's private interface */
-#define QRX_OS4_DEF_EXECPRIVATE (-2)   /* read by the startup code of 2009's newlib */
+#define QRX_OS4_DEF_EXECPRIVATE (-2)
+#define QRX_OS4_DEF_BOOPSI (-3)        /* h_Entry of the system BOOPSI classes */
+#define QRX_OS4_DEF_MUI (-4)           /* muimaster.library: not in the AmigaOS 4 SDK */   /* read by the startup code of 2009's newlib */
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
@@ -148,11 +150,20 @@ qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint
             case 0:  /* NONE */
             case 10: /* REL24 */
             case 11: /* REL14 */
+            case 12: /* REL14_BRTAKEN */
+            case 13: /* REL14_BRNTAKEN */
+            case 18: /* PLTREL24: a branch, resolved by the static link */
+            case 23: /* LOCAL24PC */
             case 26: /* REL32 */
             case 32: /* SDAREL16 */
             case 109: /* EMB_SDA21 */
                 break;  /* relative: the whole image moves */
-            case 1:  qrx_mos_wr32(m, where, v); break;                               /* ADDR32 */
+            case 1:                                                                  /* ADDR32 */
+            case 24: qrx_mos_wr32(m, where, v); break;                               /* UADDR32 */
+            case 7:  /* ADDR14 */
+            case 8:  /* ADDR14_BRTAKEN */
+            case 9:  qrx_mos_wr32(m, where, (qrx_mos_rd32(m, where) & 0xFFFF0003u) | (v & 0xFFFCu)); break;
+            case 25: qrx_mos_wr16(m, where, (uint16_t)v); break;                     /* UADDR16 */
             case 2:  qrx_mos_wr32(m, where, (qrx_mos_rd32(m, where) & 0xFC000003u) | (v & 0x03FFFFFCu)); break;
             case 3:
             case 4:  qrx_mos_wr16(m, where, (uint16_t)v); break;                     /* ADDR16, _LO */
@@ -180,6 +191,16 @@ static int find_def(const char *openname, const char *iface)
         if (!strcmp(qrx_os4_ifacedefs[i].openname, openname) && !strcmp(qrx_os4_ifacedefs[i].iface, iface))
             return (int)i;
     return -1;
+}
+
+/* 1 if the SDK has interfaces for this library at all (application.library has no "main"). */
+static int find_openname(const char *openname)
+{
+    uint32_t i;
+    for (i = 0; i < QRX_OS4_NIFACEDEFS; i++)
+        if (!strcmp(qrx_os4_ifacedefs[i].openname, openname))
+            return 1;
+    return 0;
 }
 
 static int mos_lib_index(qrx_mos_t *m, const char *openname)
@@ -263,15 +284,24 @@ static uint32_t lib_by_name(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32
     if (q && (!p || q > p))
         p = q;
     snprintf(want, sizeof(want), "%s", p ? p + 1 : name);
+    if (!strcmp(want, "muimaster.library")) {
+        static uint32_t mui;
+        if (!mui)
+            mui = fake_library(m, "muimaster.library", 21);
+        return mui;
+    }
     if (!strcmp(want, "newlib.library")) {
         if (!o->newlib_base)
             o->newlib_base = fake_library(m, "newlib.library", 53);
         return o->newlib_base;
     }
+    /* AmigaOS 4 programs ask for V50-V54; QRXMorphOS' libraries say 50 or 51: any version */
     b = qrx_mos_find_lib(m, want, version);
+    if (!b)
+        b = qrx_mos_find_lib(m, want, 0);
     if (b)
         return b;
-    if (find_def(want, "main") >= 0) {
+    if (find_def(want, "main") >= 0 || find_openname(want)) {
         /* AmigaOS 4 libraries QRXMorphOS lacks: a base, so that their calls are logged */
         uint32_t i;
         static struct { char name[64]; uint32_t base; } known[32];
@@ -300,6 +330,8 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
         return make_iface(m, o, -1, base, (uint16_t)newlib_nslots(), "newlib.main");
     }
     lib_name_of(m, base, lname, sizeof(lname));
+    if (!strcmp(lname, "muimaster.library"))
+        return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MUI, base, 64, "muimaster.main");
     def = find_def(lname, iname);
     if (def < 0) {
         qrx_mos_log(m, "GetInterface(%s, \"%s\"): unknown interface", lname, iname);
@@ -340,6 +372,10 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o)
         qrx_mos_wr32(m, lib + 36u, m->sysbase);
         qrx_mos_wr32(m, m->sysbase + EXECBASE_PRIVATE07,
                      make_iface(m, o, QRX_OS4_DEF_EXECPRIVATE, lib, 64, "exec.private"));
+    }
+    {
+        uint32_t b = make_iface(m, o, QRX_OS4_DEF_BOOPSI, 0, 8, "boopsi.classes");
+        qrx_os4_boopsi_init(m, o, b ? qrx_mos_rd32(m, b + QRX_OS4_IFACE_DATA) : 0);
     }
     qrx_os4_newlib_init(m, o);
 }
@@ -405,6 +441,134 @@ uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t d
 #define AVT_ClearWithValue 0x80000069u
 
 /* Exec and other methods QRXOS4 handles itself, before the classic slots. */
+/* A QRXMorphOS library vector: d holds D0-D7, a A0-A5 (0xFFFFFFFF leaves a register). */
+uint32_t qrx_os4_mos_call(qrx_mos_t *m, const char *lib, int32_t lvo, const uint32_t d[8], const uint32_t a[6])
+{
+    int li = mos_lib_index(m, lib), i;
+    if (li < 0)
+        return 0;
+    for (i = 0; i < 8; i++)
+        if (d && d[i] != 0xFFFFFFFFu)
+            qrx_mos_setreg(m, QRX_MOS_EH_D(i), d[i]);
+    for (i = 0; i < 6; i++)
+        if (a && a[i] != 0xFFFFFFFFu)
+            qrx_mos_setreg(m, QRX_MOS_EH_A(i), a[i]);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[li].base);
+    return qrx_mos_lib_call(m, (uint32_t)li, lvo);
+}
+
+#define NO 0xFFFFFFFFu
+#define ASOT_IOREQUEST 0u
+#define ASOT_HOOK 1u
+#define ASOT_INTERRUPT 2u
+#define ASOT_LIST 3u
+#define ASOT_NODE 5u
+#define ASOT_PORT 6u
+#define ASOT_MESSAGE 7u
+#define ASOT_SEMAPHORE 8u
+#define ASOT_TAGLIST 9u
+#define ASOT_MEMPOOL 10u
+#define ASOT_MUTEX 13u
+
+/* AllocSysObject(type, tags): exec objects through their classic constructors. */
+static uint32_t alloc_sysobject(qrx_mos_t *m, uint32_t type, uint32_t tags)
+{
+    uint32_t TU = 0x80000000u, size = qrx_os4_tag_value(m, tags, TU + 10, 0), p;
+    switch (type) {
+    case ASOT_IOREQUEST: {
+        uint32_t d[8] = { size ? size : 48u, NO, NO, NO, NO, NO, NO, NO };
+        uint32_t a[6] = { qrx_os4_tag_value(m, tags, TU + 11, 0), NO, NO, NO, NO, NO };
+        uint32_t dup = qrx_os4_tag_value(m, tags, TU + 12, 0);
+        if (dup) {
+            uint32_t n = qrx_mos_alloc_size(m, dup);
+            p = qrx_mos_alloc(m, n ? n : 48u, MEMF_CLEAR);
+            if (p)
+                qrx_mos_put(m, p, m->mem + dup, n ? n : 48u);
+            return p;
+        }
+        if (!a[0]) {          /* no reply port yet: a plain IORequest, the port comes later */
+            p = qrx_mos_alloc(m, size ? size : 48u, MEMF_CLEAR);
+            if (p) {
+                qrx_mos_wr8(m, p + 8, 7);                    /* NT_REPLYMSG */
+                qrx_mos_wr16(m, p + 18, size ? size : 48u);  /* mn_Length */
+            }
+            return p;
+        }
+        return qrx_os4_mos_call(m, "exec.library", -654, d, a);
+    }
+    case ASOT_HOOK:
+        p = qrx_mos_alloc(m, size > 24 ? size : 24u, MEMF_CLEAR);
+        if (p) {
+            qrx_mos_wr32(m, p + 8, qrx_os4_tag_value(m, tags, TU + 11, 0));
+            qrx_mos_wr32(m, p + 12, qrx_os4_tag_value(m, tags, TU + 12, 0));
+            qrx_mos_wr32(m, p + 16, qrx_os4_tag_value(m, tags, TU + 13, 0));
+        }
+        return p;
+    case ASOT_LIST:
+        p = qrx_mos_alloc(m, size > 14 ? size : 14u, MEMF_CLEAR);
+        if (p) {
+            qrx_mos_wr32(m, p, p + 4u);
+            qrx_mos_wr32(m, p + 8, p);
+            qrx_mos_wr8(m, p + 12, (uint8_t)qrx_os4_tag_value(m, tags, TU + 11, 0));
+        }
+        return p;
+    case ASOT_NODE:
+    case ASOT_INTERRUPT:
+        return qrx_mos_alloc(m, size > 22 ? size : 22u, MEMF_CLEAR);
+    case ASOT_MESSAGE:
+        p = qrx_mos_alloc(m, size > 20 ? size : 20u, MEMF_CLEAR);
+        if (p) {
+            qrx_mos_wr8(m, p + 8, 5);                        /* NT_MESSAGE */
+            qrx_mos_wr32(m, p + 10, qrx_os4_tag_value(m, tags, TU + 13, 0));
+            qrx_mos_wr32(m, p + 14, qrx_os4_tag_value(m, tags, TU + 11, 0));
+            qrx_mos_wr16(m, p + 18, qrx_os4_tag_value(m, tags, TU + 12, size > 20 ? size : 20u));
+        }
+        return p;
+    case ASOT_PORT: {
+        p = qrx_os4_mos_call(m, "exec.library", -666, NULL, NULL);   /* CreateMsgPort */
+        if (p)
+            qrx_mos_wr32(m, p + 10, qrx_os4_tag_value(m, tags, TU + 14, 0));
+        return p;
+    }
+    case ASOT_SEMAPHORE:
+    case ASOT_MUTEX: {
+        uint32_t a[6];
+        p = qrx_mos_alloc(m, size > 46 ? size : 46u, MEMF_CLEAR);
+        if (!p)
+            return 0;
+        a[0] = p; a[1] = a[2] = a[3] = a[4] = a[5] = NO;
+        qrx_os4_mos_call(m, "exec.library", -558, NULL, a);       /* InitSemaphore */
+        qrx_mos_wr32(m, p + 10, qrx_os4_tag_value(m, tags, TU + 11, 0));
+        return p;
+    }
+    case ASOT_TAGLIST: {
+        uint32_t n = qrx_os4_tag_value(m, tags, TU + 10, 1);       /* ASOTAGS_NumEntries */
+        return qrx_mos_alloc(m, n * 8u + 8u, MEMF_CLEAR);
+    }
+    case ASOT_MEMPOOL: {
+        uint32_t d[8] = { qrx_os4_tag_value(m, tags, TU + 10, 0), qrx_os4_tag_value(m, tags, TU + 11, 8192),
+                          qrx_os4_tag_value(m, tags, TU + 12, 4096), NO, NO, NO, NO, NO };
+        return qrx_os4_mos_call(m, "exec.library", -696, d, NULL);  /* CreatePool */
+    }
+    default:
+        qrx_mos_log(m, "AllocSysObject type %u not supported", type);
+        return 0;
+    }
+}
+
+static void free_sysobject(qrx_mos_t *m, uint32_t type, uint32_t obj)
+{
+    uint32_t a[6] = { obj, NO, NO, NO, NO, NO };
+    if (!obj)
+        return;
+    if (type == ASOT_PORT)
+        qrx_os4_mos_call(m, "exec.library", -672, NULL, a);
+    else if (type == ASOT_MEMPOOL)
+        qrx_os4_mos_call(m, "exec.library", -702, NULL, a);
+    else if (qrx_mos_alloc_size(m, obj))
+        qrx_mos_dealloc(m, obj);
+}
+
 static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char *name,
                       uint32_t *r)
 {
@@ -431,8 +595,26 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     }
     if (qrx_os4_gfx_method(m, o, lib, name, r))
         return 1;
+    if (!strcmp(lib, "intuition") && qrx_os4_boopsi_method(m, o, name, r))
+        return 1;
+    if (!strcmp(lib, "utility") && !strcmp(name, "CallHookPkt")) {
+        *r = qrx_os4_call_hook(m, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3));
+        return 1;
+    }
     if (!strcmp(lib, "dos"))
         return qrx_os4_dos_method(m, o, name, r);
+    if (!strcmp(lib, "application")) {
+        /* application.library: registering works (an id), no other applications, no prefs */
+        static uint32_t next_app = 1;
+        if (!strcmp(name, "RegisterApplicationA"))
+            *r = next_app++;
+        else if (!strcmp(name, "UnregisterApplicationA") || !strcmp(name, "SetApplicationAttrsA") ||
+                 !strcmp(name, "SetAppLibAttrsA"))
+            *r = 1;
+        else
+            *r = 0;
+        return 1;
+    }
     if (strcmp(lib, "exec"))
         return 0;
     if (!strcmp(name, "OpenLibrary")) {
@@ -475,6 +657,50 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     if (!strcmp(name, "FreeVec")) {
         if (qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
             qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "AllocSysObject")) {
+        *r = alloc_sysobject(m, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2));
+        return 1;
+    }
+    if (!strcmp(name, "FreeSysObject")) {
+        free_sysobject(m, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2));
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "GetCPUInfo")) {
+        /* a single-core 7447 (G4) without AltiVec: QRXPPC has no vector unit */
+        uint32_t tags = qrx_os4_arg(m, 1), i, TU = 0x80000000u;
+        for (i = 0; tags && i < 64; i++) {
+            uint32_t t = qrx_mos_rd32(m, tags + 8u * i), p = qrx_mos_rd32(m, tags + 8u * i + 4u);
+            if (t == 0)
+                break;
+            if (!p)
+                continue;
+            if (t == TU + 1 || t == TU + 5)
+                qrx_mos_wr32(m, p, 1);                       /* CPUs, version */
+            else if (t == TU + 2)
+                qrx_mos_wr32(m, p, 3);                       /* CPUFAMILY_74XX */
+            else if (t == TU + 3)
+                qrx_mos_wr32(m, p, 10);                      /* CPUTYPE_PPC7447 */
+            else if (t == TU + 4 || t == TU + 6)
+                qrx_mos_wr32(m, p, qrx_mos_perm_str(m, t == TU + 4 ? "PPC7447 (QRXPPC)" : "1.0"));
+            else if (t == TU + 7 || t == TU + 8 || t == TU + 17) {
+                uint64_t hz = t == TU + 8 ? 1000000000ull : t == TU + 7 ? 133000000ull : 33250000ull;
+                qrx_mos_wr32(m, p, (uint32_t)(hz >> 32));
+                qrx_mos_wr32(m, p + 4, (uint32_t)hz);
+            } else if (t == TU + 9)
+                qrx_mos_wr32(m, p, 32768);
+            else if (t == TU + 10)
+                qrx_mos_wr32(m, p, 524288);
+            else if (t == TU + 14)
+                qrx_mos_wr32(m, p, 32);
+            else if (t == TU + 15 || t == TU + 16)
+                qrx_mos_wr32(m, p, 4096);
+            else
+                qrx_mos_wr32(m, p, 0);                       /* no L3, no vector unit... */
+        }
         *r = 0;
         return 1;
     }
@@ -546,6 +772,13 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
     f = &o->ifaces[idx];
     if (f->def == QRX_OS4_DEF_EXECPRIVATE)
         return exec_private(m, o, slot);
+    if (f->def == QRX_OS4_DEF_BOOPSI)
+        return qrx_os4_boopsi_entry(m, o, slot);
+    if (f->def == QRX_OS4_DEF_MUI) {
+        if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
+            return r;
+        return qrx_os4_mui_method(m, o, slot);
+    }
     if (f->def < 0) {                           /* newlib.library: the C library */
         uint32_t off = QRX_OS4_IFACE_DATA + slot * 4u, i;
         const char *name = NULL;

@@ -8,7 +8,7 @@
  * and hands it to QRXMorphOS' cybergraphics WritePixelArray, which puts it into the real window.
  *
  * A picture datatype object is the decoded picture (ARGB) in guest memory; PDTM_READPIXELARRAY
- * copies from it, PDTA_BitMap / PDTA_DestBitMap make a Picasso96 bitmap of it. PNG only so far.
+ * copies from it, PDTA_BitMap / PDTA_DestBitMap make a Picasso96 bitmap of it. PNG and JPEG.
  */
 #include "qrx_os4.h"
 
@@ -25,6 +25,7 @@
 #define ARG(n) qrx_os4_arg(m, (n))
 
 uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 
 /* RGBFTYPE */
 enum { RGBFB_NONE, RGBFB_CLUT, RGBFB_R8G8B8, RGBFB_B8G8R8, RGBFB_R5G6B5PC, RGBFB_R5G5B5PC,
@@ -70,31 +71,7 @@ static dtpic_t dts[MAX_DT];
 
 /* ------------------------------------------------------------ helpers */
 
-static int mos_lib(qrx_mos_t *m, const char *name)
-{
-    uint32_t i;
-    for (i = 0; i < m->nlibs; i++)
-        if (!strcmp(m->libs[i].def->name, name))
-            return (int)i;
-    return -1;
-}
-
-/* A QRXMorphOS library vector with the 68k registers d (D0-D7) and a (A0-A5); 0xFFFFFFFF
- * leaves a register as it is. */
-static uint32_t mos_call(qrx_mos_t *m, const char *lib, int32_t lvo, const uint32_t d[8], const uint32_t a[6])
-{
-    int li = mos_lib(m, lib), i;
-    if (li < 0)
-        return 0;
-    for (i = 0; i < 8; i++)
-        if (d && d[i] != 0xFFFFFFFFu)
-            qrx_mos_setreg(m, QRX_MOS_EH_D(i), d[i]);
-    for (i = 0; i < 6; i++)
-        if (a && a[i] != 0xFFFFFFFFu)
-            qrx_mos_setreg(m, QRX_MOS_EH_A(i), a[i]);
-    qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[li].base);
-    return qrx_mos_lib_call(m, (uint32_t)li, lvo);
-}
+#define mos_call qrx_os4_mos_call
 
 static unsigned fmt_bpp(uint32_t f)
 {
@@ -479,15 +456,24 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
 /* ------------------------------------------------------------ datatypes */
 
 /* The whole file name (guest string) through QRXMorphOS' dos.library, in a host buffer. */
+static uint8_t *read_fh(qrx_mos_t *m, uint32_t fh, size_t *len, int close);
+
 static uint8_t *read_file(qrx_mos_t *m, uint32_t name, size_t *len)
 {
     uint32_t d[8] = { 0xFFFFFFFFu, name, 1005u /* MODE_OLDFILE */, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
                       0xFFFFFFFFu, 0xFFFFFFFFu };
-    uint32_t fh = mos_call(m, "dos.library", -30, d, NULL), buf, got;
-    uint8_t *out = NULL;
-    size_t n = 0;
+    uint32_t fh = mos_call(m, "dos.library", -30, d, NULL);
     if (!fh)
         return NULL;
+    return read_fh(m, fh, len, 1);
+}
+
+/* The rest of an open file (a BPTR FileHandle), closed afterwards if close. */
+static uint8_t *read_fh(qrx_mos_t *m, uint32_t fh, size_t *len, int close)
+{
+    uint32_t buf, got;
+    uint8_t *out = NULL;
+    size_t n = 0;
     buf = qrx_mos_alloc(m, 65536, 0);
     while (buf) {
         uint32_t rd[8] = { 0xFFFFFFFFu, fh, buf, 65536, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
@@ -504,7 +490,7 @@ static uint8_t *read_file(qrx_mos_t *m, uint32_t name, size_t *len)
     }
     if (buf)
         qrx_mos_dealloc(m, buf);
-    {
+    if (close) {
         uint32_t cd[8] = { 0xFFFFFFFFu, fh, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
         mos_call(m, "dos.library", -36, cd, NULL);
     }
@@ -512,23 +498,48 @@ static uint8_t *read_file(qrx_mos_t *m, uint32_t name, size_t *len)
     return out;
 }
 
-static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name)
+#define DTA_SourceAddress (DTA_Dummy + 39)
+#define DTA_SourceSize (DTA_Dummy + 40)
+#define DTA_SourceType (DTA_Dummy + 101)
+#define DTA_Handle (DTA_Dummy + 102)
+#define DTST_FILE 2u
+#define DTST_MEMORY 5u
+
+/* NewDTObjectA(name, tags): a file by name, an open file (DTA_Handle) or memory
+ * (DTST_MEMORY with DTA_SourceAddress and DTA_SourceSize). */
+static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
 {
     size_t n = 0;
-    uint8_t *data = read_file(m, name, &n), *pix;
-    uint32_t w, h, i;
+    uint8_t *data = NULL, *pix;
+    uint32_t w, h, i, st = qrx_os4_tag_value(m, tags, DTA_SourceType, DTST_FILE);
     dtpic_t *p = NULL;
-    char nm[256];
-    qrx_mos_str(m, name, nm, sizeof(nm));
+    char nm[256] = "";
+    if (name)
+        qrx_mos_str(m, name, nm, sizeof(nm));
+    if (st == DTST_MEMORY) {
+        uint32_t a = qrx_os4_tag_value(m, tags, DTA_SourceAddress, 0), sz = qrx_os4_tag_value(m, tags, DTA_SourceSize, 0);
+        if (a && sz && qrx_mos_valid(m, a, sz) && (data = (uint8_t *)malloc(sz)) != NULL) {
+            memcpy(data, m->mem + a, sz);
+            n = sz;
+        }
+        snprintf(nm, sizeof(nm), "(memory %08x)", a);
+    } else if (!name && qrx_os4_tag_value(m, tags, DTA_Handle, 0)) {
+        data = read_fh(m, qrx_os4_tag_value(m, tags, DTA_Handle, 0), &n, 0);
+        snprintf(nm, sizeof(nm), "(file handle)");
+    } else if (name) {
+        data = read_file(m, name, &n);
+    }
     if (!data) {
         if (m->trace)
             qrx_mos_log(m, "NewDTObject(\"%s\"): no such file", nm);
         return 0;
     }
     pix = qrx_os4_png_decode(data, n, &w, &h);
+    if (!pix)
+        pix = qrx_os4_jpeg_decode(data, n, &w, &h);
     free(data);
     if (!pix) {
-        qrx_mos_log(m, "NewDTObject(\"%s\"): not a picture QRXOS4 can read (PNG only)", nm);
+        qrx_mos_log(m, "NewDTObject(\"%s\"): not a picture QRXOS4 can read (PNG and JPEG only)", nm);
         return 0;
     }
     for (i = 0; i < MAX_DT && !p; i++)
@@ -637,7 +648,7 @@ static int datatypes(qrx_mos_t *m, const char *name, uint32_t *r)
 {
 #define IS(x) (!strcmp(name, x))
     if (IS("NewDTObjectA")) {
-        *r = new_dtobject(m, ARG(1));
+        *r = new_dtobject(m, ARG(1), ARG(2));
         return 1;
     }
     if (IS("DisposeDTObject")) {
@@ -730,11 +741,58 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             return 1;
         }
         if (!strcmp(name, "AllocBitMap")) {
-            /* (sizex, sizey, depth, flags, friend): chunky ARGB for deep or friend bitmaps */
+            /* (sizex, sizey, depth, flags, friend): chunky ARGB in guest memory, whatever depth
+             * is asked for (QRXMorphOS has no bitmaps of its own to hand out) */
             softbm_t *f = soft(ARG(5));
-            if (!f && ARG(3) <= 8)
-                return 0;
             *r = new_bitmap(m, ARG(1), ARG(2), ARG(3), f ? f->fmt : RGBFB_A8R8G8B8, ARG(4) & 1u);
+            return 1;
+        }
+        if (!strcmp(name, "InitBitMap")) {
+            /* (bm, depth, width, height): the struct only, planes are the program's */
+            uint32_t bm = ARG(1);
+            if (bm) {
+                WR16(bm, ((ARG(3) + 15u) >> 4) * 2u);
+                WR16(bm + 2, ARG(4));
+                WR8(bm + 4, 0);
+                WR8(bm + 5, ARG(2));
+            }
+            *r = 0;
+            return 1;
+        }
+        if (!strcmp(name, "WritePixelArray8")) {
+            /* (rp, xstart, ystart, xstop, ystop, array, temprp): pens through the Workbench
+             * palette (GetRGB32's) as ARGB */
+            static const uint32_t wb[4] = { 0xFFAAAAAAu, 0xFF000000u, 0xFFFFFFFFu, 0xFF6688BBu };
+            int32_t x0 = (int16_t)ARG(2), y0 = (int16_t)ARG(3), x1 = (int16_t)ARG(4), y1 = (int16_t)ARG(5);
+            uint32_t w = (uint32_t)(x1 - x0 + 1), h = (uint32_t)(y1 - y0 + 1), arr = ARG(6), t, i;
+            uint32_t mod = (w + 15u) & ~15u;
+            *r = 0;
+            if (x1 < x0 || y1 < y0 || w > 4096 || h > 4096 || !arr)
+                return 1;
+            t = qrx_mos_alloc(m, w * h * 4u, 0);
+            if (!t)
+                return 1;
+            for (i = 0; i < w * h; i++) {
+                uint8_t pen = qrx_mos_rd8(m, arr + (i / w) * mod + i % w);
+                WR32(t + 4u * i, pen < 4 ? wb[pen] : 0xFF808080u);
+            }
+            argb_to_rp(m, t, w * 4u, 0, 0, ARG(1), x0, y0, w, h);
+            qrx_mos_dealloc(m, t);
+            *r = w * h;
+            return 1;
+        }
+        if (!strcmp(name, "GetRGB32")) {
+            /* (colormap, firstcolor, ncolors, table): the Workbench's four colours, then grey,
+             * as left-justified 32-bit R, G, B */
+            static const uint32_t wb[4] = { 0xAAAAAAu, 0x000000u, 0xFFFFFFu, 0x6688BBu };
+            uint32_t i, first = ARG(2), n = ARG(3), t = ARG(4);
+            for (i = 0; t && i < n && i < 256; i++) {
+                uint32_t c = first + i < 4 ? wb[first + i] : 0x808080u;
+                WR32(t + 12u * i, ((c >> 16) & 0xFFu) * 0x01010101u);
+                WR32(t + 12u * i + 4u, ((c >> 8) & 0xFFu) * 0x01010101u);
+                WR32(t + 12u * i + 8u, (c & 0xFFu) * 0x01010101u);
+            }
+            *r = 0;
             return 1;
         }
         if (!strcmp(name, "FreeBitMap") && soft(ARG(1))) {

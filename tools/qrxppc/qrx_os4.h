@@ -102,12 +102,22 @@ uint32_t qrx_os4_tags(qrx_mos_t *m, unsigned n);
 uint32_t qrx_os4_varargs(qrx_mos_t *m);
 uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t def);
 
+/* A QRXMorphOS library vector by library name: d holds D0-D7, a A0-A5, 0xFFFFFFFF leaves one. */
+uint32_t qrx_os4_mos_call(qrx_mos_t *m, const char *lib, int32_t lvo, const uint32_t d[8], const uint32_t a[6]);
+
 /* dos.library methods AmigaOS 4 added (qrx_os4_dos.c): 1 if handled, result in *r. */
 int qrx_os4_dos_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
 
 /* Picasso96API, datatypes pictures and their bitmaps in graphics/intuition (qrx_os4_gfx.c):
  * 1 if handled, result in *r. */
 int qrx_os4_gfx_method(qrx_mos_t *m, struct qrx_os4 *o, const char *lib, const char *name, uint32_t *r);
+
+/* BOOPSI (qrx_os4_boopsi.c): the system classes' h_Entry are entry0 + 4 * n. */
+void qrx_os4_boopsi_init(qrx_mos_t *m, struct qrx_os4 *o, uint32_t entry0);
+uint32_t qrx_os4_boopsi_entry(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
+int qrx_os4_boopsi_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
+uint32_t qrx_os4_mui_method(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
+uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t msg);
 
 /* newlib.library (qrx_os4_newlib.c): the C function at this byte offset, 0 when unknown. */
 uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,

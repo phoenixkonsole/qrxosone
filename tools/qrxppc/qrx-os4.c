@@ -8,7 +8,7 @@
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--mem MiB] [--root dir]\n"
+            "usage: %s [--info] [--trace] [--stats] [--mem MiB] [--root dir] [--log file]\n"
             "          [--assign NAME=dir]... <amigaos4-program> [arguments...]\n",
             argv0);
 }
@@ -58,6 +58,11 @@ int main(int argc, char **argv)
             mem_mb = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--root") && i + 1 < argc)
             root = argv[++i];
+        else if (!strcmp(argv[i], "--log") && i + 1 < argc) {
+            /* the trace and messages into a file (shells without stderr redirection) */
+            if (!freopen(argv[++i], "w", stderr))
+                return 2;
+        }
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassigns < (int)QRX_MOS_MAX_ASSIGNS)
             assigns[nassigns++] = argv[++i];
         else if (!strcmp(argv[i], "--")) {

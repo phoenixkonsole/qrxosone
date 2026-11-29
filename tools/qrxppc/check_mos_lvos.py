@@ -53,6 +53,8 @@ def main():
     hdr = open(os.path.join(HERE, "mos-tests", "mos.h")).read()
     for name, base, lvo in re.findall(
             r"static inline [^\n]*?\b(\w+)\([^\n]*?call_os\((\w+), (-\d+)\)", hdr):
+        if base not in BASES:          # a library without an .fd entry here (MUIMasterBase)
+            continue
         checked += 1
         if fds[BASES[base]].get(name) != int(lvo):
             print(f"FAIL mos.h {name}: {lvo}, fd {fds[BASES[base]].get(name)}")
