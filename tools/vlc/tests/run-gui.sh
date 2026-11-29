@@ -17,6 +17,9 @@ for l in crt stdlib m locale iffparse uuid z1 gadtools workbench diskfont asl co
 done
 cp $A/L/qrxpipe-handler $SYS/L/
 printf 'Handler = L:qrxpipe-handler\nStackSize = 16384\nPriority = 5\nGlobVec = -1\n' > $SYS/Devs/DOSDrivers/PIPE
+# QRX_GUI_EXTRA_C: a directory of more programs for C: (e.g. QRXDesktop), QRX_GUI_PRE: commands
+# before the player (e.g. "Run >NIL: C:QRXDesktop\nWait 20")
+[ -n "${QRX_GUI_EXTRA_C:-}" ] && cp "$QRX_GUI_EXTRA_C"/* $SYS/C/
 cp "$1" $SYS/VLC/qrxvlc; chmod +x $SYS/VLC/qrxvlc
 cp "$2"/* $SYS/Media/
 cat > $SYS/S/Startup-Sequence <<SEQ
@@ -26,6 +29,7 @@ Assign >NIL: DEVS: SYS:Devs
 Assign >NIL: T: SYS:T
 Mount >NIL: DEVS:DOSDrivers/PIPE
 Stack 1000000
+$(printf "${QRX_GUI_PRE:-}")
 SYS:VLC/qrxvlc --no-color $3
 Echo "QRXVLC-EXIT"
 SEQ
