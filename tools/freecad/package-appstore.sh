@@ -4,7 +4,7 @@
 # writes OUTDIR/<id>-1.1.3-qrx64-<rev>.tar.xz holding <id>/ (installed as APPS:<id>; id and name in env.sh):
 #   bin/FreeCAD, bin/FreeCADCmd   the programs, every module and Python linked in (stripped)
 #   Mod/, Ext/, share/, data/     FreeCAD's Python files, resources, materials, templates
-#   lib/python3.13                the standard library, as .pyc compiled on the build machine
+#   lib/python313.zip             the standard library, bytecode compiled on the build machine
 #   lib/fonts                     DejaVu (Qt's fonts, from the GIMP port's fonts-dejavu-core)
 #   Start, NOTICE, LICENSES/
 # Reproducible: the same build gives the same bytes. Prints size, installed size and SHA-256 for
@@ -20,9 +20,7 @@ rsync -a --exclude include --exclude '*.a' --exclude '*.la' --exclude '*.o' --ex
       --exclude 'bin' --exclude 'libexec' --exclude 'mkspecs' --exclude 'modules' --exclude 'metatypes' \
       --exclude 'share/man' --exclude 'share/doc' --exclude 'share/aclocal' --exclude 'share/pycxx' \
       --exclude 'share/eigen3' --exclude 'doc' --exclude 'sbom' --exclude '*.so' \
-      --exclude 'lib/python3.13/test' --exclude 'lib/python3.13/idlelib' --exclude 'lib/python3.13/tkinter' \
-      --exclude 'lib/python3.13/turtledemo' --exclude 'lib/python3.13/ensurepip' --exclude 'lib/python3.13/lib2to3' \
-      --exclude 'lib/python3.13/config-3.13*' --exclude '__pycache__/*.opt-1.pyc' \
+      --exclude 'lib/python3.13' \
       "$FC_STAGE/" "$D/"
 "$QRX_LLVM/bin/llvm-strip" --strip-debug -o "$D/bin/FreeCAD" "$FC_STAGE/bin/FreeCAD"
 "$QRX_LLVM/bin/llvm-strip" --strip-debug -o "$D/bin/FreeCADCmd" "$FC_STAGE/bin/FreeCADCmd"

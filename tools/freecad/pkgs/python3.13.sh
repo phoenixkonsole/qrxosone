@@ -1,6 +1,6 @@
-# CPython 3.13.7 for QRX OS One 64, embedded in FreeCAD: libpython3.13.a with every extension
-# module built in (MODULE_BUILDTYPE=static, no dynamic loading), and the standard library,
-# compiled to .pyc on the build machine (the same 3.13 bytecode) so the target only reads it.
+# CPython 3.13.7 for QRX OS One 64, embedded in PawCAD: libpython3.13.a with every extension
+# module built in (MODULE_BUILDTYPE=static, no dynamic loading), and the standard library as one
+# stored ZIP of bytecode compiled on the build machine (lib/python313.zip, qrx/python/mkstdlibzip.py).
 (cd "$S" && autoconf -f)
 rm -rf "$B"; mkdir -p "$B" && cd "$B"
 HOSTPY=$(command -v python3.13 || command -v python3)
@@ -15,5 +15,6 @@ make -j"$(nproc)" libpython3.13.a python
 # checksharedmods would import the target's modules with the build machine's Python: skipped
 make -o checksharedmods -o sharedmods altbininstall libinstall inclinstall libainstall DESTDIR="$FC_DESTDIR" \
   ENSUREPIP=no COMPILEALL_OPTS=-j0
-# the bytecode for the target, by the build machine's 3.13 (same magic number)
-"$HOSTPY" -m compileall -q -j0 "$FC_STAGE/lib/python3.13" || true
+# the standard library for the target: bytecode in lib/python313.zip (the package ships this, not
+# lib/python3.13, which stays in the staging root for building against)
+python3 -I "$FC_TOOLS/qrx/python/mkstdlibzip.py" "$FC_STAGE/lib/python3.13" "$FC_STAGE/lib/python313.zip"
