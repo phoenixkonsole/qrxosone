@@ -12,7 +12,7 @@ Quellen und Änderungen sind sauber getrennt:
 | `upstream/pawslic3/` | die unveränderten Quellarchive (PrusaSlicer, wxWidgets, oneTBB, CGAL, OpenVDB, Z3, …) mit `SHA256SUMS`, die Ubuntu-Archive geprüft gegen ihre `.dsc` |
 | `tools/pawslic3/sources.list`, `fetch.sh` | welche Archive, woher und wie sie geprüft werden |
 | `tools/pawslic3/patches/<paket>/qrx-aros.patch` | die Änderungen an den Upstream-Quellen, je Paket ein Patch (`mkpatch.sh <paket>` schreibt ihn) |
-| `tools/pawslic3/qrx/` | eigener Code: Header-Korrekturen (`include`), `swscanf`/`vswscanf` für AROS 64 (`wscanf`) |
+| `tools/pawslic3/qrx/` | eigener Code: Header-Korrekturen (`include`), fehlende libc-Funktionen für AROS 64 (`libc`: `swscanf`, `pause`, `cfmakeraw`, `tcsendbreak`), `std::random_device` |
 | `tools/pawslic3/pkgs/<paket>.sh` | die Bauschritte je Paket |
 | `tools/pawslic3/build.sh`, `env.sh` | der Bau in Reihenfolge |
 | `tools/pawslic3/package-appstore.sh`, `appstore/` | das App-Store-Paket: Startskript, NOTICE, Branding (Logo, Icons, Startbild) |

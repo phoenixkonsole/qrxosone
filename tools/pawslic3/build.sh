@@ -13,7 +13,7 @@ set -Eeuo pipefail
 # 1st stage: libraries without the extra link libraries (they are not built yet)
 BASE0=(qrx-hostfp qrx-posix qrx-iconv qrx-intl zlib bzip2 xz-utils libpng1.6 libjpeg-turbo freetype expat)
 BASE=(qrx-qgl eigen3 host-qt6 qt6-base qt6-svg opencascade)
-PACKAGES=(qrx-wscanf boost1.88 nlohmann-json3 onetbb mbedtls curl gmp mpfr4 cgal libcereal nlopt qhull glew heatshrink
+PACKAGES=(qrx-libc boost1.88 nlohmann-json3 onetbb mbedtls curl gmp mpfr4 cgal libcereal nlopt qhull glew heatshrink
           libbgcode nanosvg imath openvdb z3 wxwidgets3.3 ca-certificates slic3r-prusa)
 force=0; [ "${1:-}" = -f ] && { force=1; shift; }
 if [ $# -gt 0 ]; then PACKAGES=("$@"); else

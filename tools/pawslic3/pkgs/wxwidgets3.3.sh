@@ -19,3 +19,9 @@ cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG -DCMAKE_
   -DEXPAT_INCLUDE_DIR="$PS_STAGE/include" -DEXPAT_LIBRARY="$PS_STAGE/lib/libexpat.a" \
   -DOPENGL_INCLUDE_DIR="$PS_STAGE/include" -DOPENGL_gl_LIBRARY="$PS_STAGE/lib/libGL.a" \
   -DOPENGL_glu_LIBRARY="$PS_STAGE/lib/libGLU.a" -DOpenGL_GL_PREFERENCE=LEGACY
+# headers the installation leaves out but PrusaSlicer includes on toolkits with the generic
+# wxDataViewCtrl (wx/generic/private/markuptext.h), and our wxWebView history item for wxQt
+I="$PS_STAGE/include/wx-3.3/wx"
+mkdir -p "$I/generic/private" "$I/qt"
+cp "$S"/include/wx/generic/private/*.h "$I/generic/private/"
+cp "$S/include/wx/qt/webviewhistoryitem.h" "$I/qt/"

@@ -321,7 +321,7 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o)
 /* -------------------------------------------------------------- dispatch */
 
 /* SysV argument n (0 = r3): r3..r10, then the parameter save area of the caller's frame. */
-static uint32_t arg(qrx_mos_t *m, unsigned n)
+uint32_t qrx_os4_arg(qrx_mos_t *m, unsigned n)
 {
     if (n < 8)
         return m->ppc.cpu.gpr[3 + n];
@@ -330,11 +330,11 @@ static uint32_t arg(qrx_mos_t *m, unsigned n)
 
 /* A tag list from the variable arguments starting at argument n: copied into guest memory
  * (freed by the caller with qrx_mos_dealloc). TAG_DONE ends it, TAG_MORE's pointer too. */
-static uint32_t vararg_tags(qrx_mos_t *m, unsigned n)
+uint32_t qrx_os4_tags(qrx_mos_t *m, unsigned n)
 {
     uint32_t cnt = 0, list;
     while (cnt < 256) {
-        uint32_t tag = arg(m, n + cnt * 2u);
+        uint32_t tag = qrx_os4_arg(m, n + cnt * 2u);
         cnt++;
         if (tag == 0 || tag == 2 /* TAG_MORE */)
             break;
@@ -343,14 +343,14 @@ static uint32_t vararg_tags(qrx_mos_t *m, unsigned n)
     if (list) {
         uint32_t i;
         for (i = 0; i < cnt; i++) {
-            qrx_mos_wr32(m, list + i * 8u, arg(m, n + i * 2u));
-            qrx_mos_wr32(m, list + i * 8u + 4u, arg(m, n + i * 2u + 1u));
+            qrx_mos_wr32(m, list + i * 8u, qrx_os4_arg(m, n + i * 2u));
+            qrx_mos_wr32(m, list + i * 8u + 4u, qrx_os4_arg(m, n + i * 2u + 1u));
         }
     }
     return list;
 }
 
-static uint32_t tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t def)
+uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t def)
 {
     uint32_t i;
     for (i = 0; list && i < 256; i++) {
@@ -379,7 +379,7 @@ static uint32_t tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t de
 static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char *name,
                       uint32_t *r)
 {
-    uint32_t self = arg(m, 0);
+    uint32_t self = qrx_os4_arg(m, 0);
     const char *lib = f->def >= 0 ? qrx_os4_ifacedefs[f->def].lib : "newlib";
 
     if (!strcmp(name, "Obtain")) {
@@ -400,14 +400,16 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;
         return 1;
     }
+    if (!strcmp(lib, "dos"))
+        return qrx_os4_dos_method(m, o, name, r);
     if (strcmp(lib, "exec"))
         return 0;
     if (!strcmp(name, "OpenLibrary")) {
         char nm[128];
-        qrx_mos_str(m, arg(m, 1), nm, sizeof(nm));
-        *r = lib_by_name(m, o, nm, arg(m, 2));
+        qrx_mos_str(m, qrx_os4_arg(m, 1), nm, sizeof(nm));
+        *r = lib_by_name(m, o, nm, qrx_os4_arg(m, 2));
         if (m->trace)
-            qrx_mos_log(m, "OpenLibrary(\"%s\", %u) -> %08x", nm, arg(m, 2), *r);
+            qrx_mos_log(m, "OpenLibrary(\"%s\", %u) -> %08x", nm, qrx_os4_arg(m, 2), *r);
         return 1;
     }
     if (!strcmp(name, "CloseLibrary") || !strcmp(name, "DropInterface")) {
@@ -416,16 +418,16 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     }
     if (!strcmp(name, "GetInterface")) {
         char nm[64];
-        qrx_mos_str(m, arg(m, 2), nm, sizeof(nm));
-        *r = get_interface(m, o, arg(m, 1), nm);
+        qrx_mos_str(m, qrx_os4_arg(m, 2), nm, sizeof(nm));
+        *r = get_interface(m, o, qrx_os4_arg(m, 1), nm);
         if (m->trace)
-            qrx_mos_log(m, "GetInterface(%08x, \"%s\") -> %08x", arg(m, 1), nm, *r);
+            qrx_mos_log(m, "GetInterface(%08x, \"%s\") -> %08x", qrx_os4_arg(m, 1), nm, *r);
         return 1;
     }
     if (!strcmp(name, "AllocVecTags") || !strcmp(name, "AllocVecTagList")) {
-        uint32_t tags = !strcmp(name, "AllocVecTags") ? vararg_tags(m, 2) : arg(m, 2);
-        uint32_t size = arg(m, 1), fill = tag_value(m, tags, AVT_ClearWithValue, 0x100u);
-        uint32_t align = tag_value(m, tags, AVT_Alignment, 0);
+        uint32_t tags = !strcmp(name, "AllocVecTags") ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2);
+        uint32_t size = qrx_os4_arg(m, 1), fill = qrx_os4_tag_value(m, tags, AVT_ClearWithValue, 0x100u);
+        uint32_t align = qrx_os4_tag_value(m, tags, AVT_Alignment, 0);
         uint32_t p;
         if (!strcmp(name, "AllocVecTags") && tags)
             qrx_mos_dealloc(m, tags);
@@ -440,14 +442,14 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         return 1;
     }
     if (!strcmp(name, "FreeVec")) {
-        if (arg(m, 1) && qrx_mos_alloc_size(m, arg(m, 1)))
-            qrx_mos_dealloc(m, arg(m, 1));
+        if (qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
+            qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
         *r = 0;
         return 1;
     }
     if (!strcmp(name, "DebugPrintF")) {
         char fmt[256];
-        qrx_mos_str(m, arg(m, 1), fmt, sizeof(fmt));
+        qrx_mos_str(m, qrx_os4_arg(m, 1), fmt, sizeof(fmt));
         fprintf(stderr, "[os4 debug] %s", fmt);
         *r = 0;
         return 1;
@@ -481,7 +483,7 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         if (!handled) {
             o->unknown++;
             qrx_mos_log(m, "newlib %s (offset %u) not implemented (r3=%08x r4=%08x r5=%08x) from 0x%08x",
-                        name ? name : "?", off, arg(m, 0), arg(m, 1), arg(m, 2), m->ppc.cpu.lr);
+                        name ? name : "?", off, qrx_os4_arg(m, 0), qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), m->ppc.cpu.lr);
         }
         return r;
     }
@@ -491,8 +493,8 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
     }
     me = &qrx_os4_ifacedefs[f->def].m[slot];
     if (m->trace)
-        qrx_mos_log(m, "%s->%s(%08x, %08x, %08x, %08x)", f->name, me->name, arg(m, 1), arg(m, 2),
-                    arg(m, 3), arg(m, 4));
+        qrx_mos_log(m, "%s->%s(%08x, %08x, %08x, %08x)", f->name, me->name, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2),
+                    qrx_os4_arg(m, 3), qrx_os4_arg(m, 4));
     if (own_method(m, o, f, me->name, &r))
         return r;
     if (me->lvo && f->mos_lib >= 0 && !me->varargs) {
@@ -501,16 +503,16 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         for (i = 0; i < me->nargs && i < 12; i++) {
             uint8_t reg = me->regs[i];
             if (reg < 8)
-                qrx_mos_setreg(m, QRX_MOS_EH_D(reg), arg(m, 1 + i));
+                qrx_mos_setreg(m, QRX_MOS_EH_D(reg), qrx_os4_arg(m, 1 + i));
             else if (reg < 15)
-                qrx_mos_setreg(m, QRX_MOS_EH_A(reg - 8), arg(m, 1 + i));
+                qrx_mos_setreg(m, QRX_MOS_EH_A(reg - 8), qrx_os4_arg(m, 1 + i));
         }
         qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
         return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
     }
     o->unknown++;
     qrx_mos_log(m, "%s->%s not implemented (r4=%08x r5=%08x r6=%08x) from 0x%08x", f->name, me->name,
-                arg(m, 1), arg(m, 2), arg(m, 3), m->ppc.cpu.lr);
+                qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3), m->ppc.cpu.lr);
     return 0;
 }
 
