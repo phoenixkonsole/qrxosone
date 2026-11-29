@@ -14,11 +14,11 @@ FreeCAD for Windows, macOS and Linux from https://www.freecad.org.
 Start: "Start" in this folder (the App Store's OPEN does that), or from a shell:
     Execute APPS:@APP_ID@/Start [file.FCStd ...]
 
-In this port: Part, PartDesign, Sketcher, Surface, Mesh, Points, Spreadsheet, Measure, Material,
-TechDraw, Import/Export (STEP, IGES, STL, OBJ, BREP) and the Start page, with the 3D view on the
-host's GPU through the machine's OpenGL door. Not in it: the workbenches written in Python on
-PySide (Draft, BIM, CAM, FEM, Assembly, OpenSCAD, Plot, the Addon Manager), because PySide is not
-ported yet, and anything that starts other programs (no fork on AROS).
+In this port: Part, PartDesign, Sketcher, Surface, Mesh, MeshPart, Points, Spreadsheet, Measure,
+Material, TechDraw, Draft, BIM (without IFC), CAM, Import/Export (STEP, IGES, STL, OBJ, BREP, DXF, SVG)
+and the Start page, with the 3D view on the host's GPU through the machine's OpenGL door, and
+PySide6 for the workbenches written in Python. Not in it yet: FEM, Assembly, OpenSCAD, Plot, the
+Addon Manager, IFC, and anything that starts other programs.
 
 Settings are kept in SYS:Home/.config/@APP_NAME@ and survive updates and removal of the app.
 
@@ -30,6 +30,9 @@ Licences (texts in the LICENSES folder):
                                program and of Qt, and everything needed to link it again with a
                                changed Qt, is in the repository named above (upstream/freecad,
                                tools/freecad); `tools/freecad/build.sh` rebuilds it.
+  PySide6 / Shiboken6 6.8.3    LGPL-3.0 (PySide6, the shiboken6 module), GPL-3.0 with the Qt GPL
+                               exception (the generator, only used to build); linked statically
+                               like Qt, see above.
   Coin3D 4.0.7                 BSD-3-Clause
   CPython 3.13.7               PSF-2.0
   PyCXX 7.1.8                  BSD

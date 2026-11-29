@@ -89,7 +89,6 @@ int ares_quarantine_delete(const char *id);
 int ares_host_ctl(const char *a0, const char *a1, char *out, int outlen);   /* exit status, -1 no host */
 
 /* misc */
-void ares_tls_init(void);                           /* first thing in main(): see ares_tls.c */
 int  ares_cores(void);
 unsigned long ares_now_ms(void);
 void ares_log(const char *fmt, ...);

@@ -302,6 +302,21 @@ Host CPU of an idle guest over 30 s: 1.78 s before, 1.86 s after. `boot/run-test
 (`_POSIX_C_SOURCE`, `_XOPEN_SOURCE`, `_GNU_SOURCE`, `_BSD_SOURCE`, `_DEFAULT_SOURCE`) also under a strict `-std=c11/c17`
 (`__STRICT_ANSI__`), which hid `sysconf`, `getcwd` and the rest whatever the program asked for.
 
+## pthread: TLS destructors without the key lock (2026-11-30)
+
+`StarterFunc` (`compiler/pthread/pthread_create.c`) ran a thread's TLS destructors while it held `tls_sem` shared.
+A destructor that creates a key (`pthread_key_create` takes `tls_sem` exclusively) then waited for itself, and every
+other thread waited at its next `pthread_key_create`. Rust's std does exactly that on m68k64-unknown-aros (no native
+TLS): `thread_local::os::destroy_value` calls `guard::enable()`, which creates its `CLEANUP` key the first time. So
+the first thread that had used a Rust thread-local never ended (found with ARES AV, `tools/aresav`, whose
+scanner threads run libclamav's Rust part). Now `tls_sem` is taken only to read a key's destructor and value, the
+destructor runs without it.
+
+`libpthread.a` is a static library linked into the programs: `build-pthread.sh` rebuilds just it from the AROS
+archive and this patch, into an existing AROS 64 tree (`build-pthread.sh <AROS archive> <llvm bin> <native-m68k64>`,
+a few seconds; it keeps the old one as `libpthread.a.orig` and leaves the marker `lib/libpthread.qrx`). The exported
+symbols are the same as before. Programs relinked with it have the fix; the kernel and the kickstart are unchanged.
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,
