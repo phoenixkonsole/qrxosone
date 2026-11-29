@@ -11,6 +11,7 @@ python3 "$HERE/make-fork.py" "$V/llvm/lib/Target"
 patch -p1 -d "$V" <"$HERE/llvm-22.1.2-core.patch"
 patch -p1 -d "$V" <"$HERE/llvm-22.1.2-m68k64.patch"
 patch -p1 -d "$V" <"$HERE/llvm-22.1.2-m68k64-setcc-carry.patch"   # CMP does not set X (2026-11-29)
+patch -p1 -d "$V" <"$HERE/llvm-22.1.2-m68k64-dual-return-ssp.patch"   # D0/A0 with stack protector (2026-11-29)
 cmake -G Ninja -S "$V/llvm" -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_TARGETS_TO_BUILD= -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=M68k64 \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_OPTIMIZED_TABLEGEN=ON \

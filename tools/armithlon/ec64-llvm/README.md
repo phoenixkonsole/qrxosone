@@ -47,6 +47,18 @@ builtins (soft float), `libqrxaroscompat`, the ports. They need to be rebuilt wi
 Checked after the fix (2026-11-29): `tests/setcc_carry.cpp` in the guest gives `-1`, the LibreOffice
 bridge test (`tools/libreoffice/tests/run-bridgeabi.sh`) still passes with the rebuilt builtins.
 
+`llvm-22.1.2-m68k64-dual-return-ssp.patch` (applied after the SETCC patch, 2026-11-29): the dual
+return (a single 64-bit result in D0 and A0) read the result back from the register just written
+(CopyFromReg). With a stack protector, SelectionDAG splits the return block before the
+"terminator sequence" of copies into the return registers, and a copy from a physical register
+into a virtual one ends that sequence (findSplitPointForStackProtector): the copies before it stayed
+in the block before the guard check, where the physical register is not live out, and were
+deleted. Every function compiled with `-fstack-protector*` that returns a pointer returned it in D0
+only, and callers read A0. LibreOffice builds with `-fstack-protector-strong`; its
+`unordered_map::operator[]` in PathSettings handed back a stale A0 and soffice.bin crashed. The
+second register now gets the value through an explicit `movn.q` (MOVN64rr) of the result, whose
+output is a virtual register. `tests/dual_return_ssp.cpp` checks it in the guest.
+
 ## Not there yet
 
 Registers D8 to D15 and A8 to A15 in the allocator, the disassembler, the privileged instructions in the

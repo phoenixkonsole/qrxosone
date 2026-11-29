@@ -1,0 +1,27 @@
+m68k64: the dual return (D0 and A0) was lost in functions with a stack protector.
+Applies after llvm-22.1.2-m68k64.patch (to the M68k64 fork of make-fork.py).
+
+--- a/llvm/lib/Target/M68k64/M68k64ISelLowering.cpp
++++ b/llvm/lib/Target/M68k64/M68k64ISelLowering.cpp
+@@ -1144,11 +1144,16 @@
+     if (M68k64DualReturn && e == 1 && VA.getLocVT() == MVT::i64 &&
+         (VA.getLocReg() == M68k64::QA0 || VA.getLocReg() == M68k64::QD0)) {
+       unsigned Other = VA.getLocReg() == M68k64::QA0 ? M68k64::QD0 : M68k64::QA0;
+-      // Copy from the full register just written, not from ValToCopy: a zero extended 32-bit
+-      // value can come down as a 32-bit copy, which sign extends into an address register.
+-      SDValue Full = DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), MVT::i64, Glue);
+-      Chain = Full.getValue(1);
+-      Glue = Full.getValue(2);
++      // The second register gets the value through an explicit 64-bit MOVN, not through a COPY
++      // of ValToCopy: a zero extended 32-bit value can come down as a 32-bit copy, which sign
++      // extends into an address register. Not through a CopyFromReg of the register just
++      // written either: a copy from a physical register into a virtual one ends the terminator
++      // sequence that findSplitPointForStackProtector looks for, so with a stack protector the
++      // copies before it stayed in the block before the guard check, where the physical register
++      // is not live out, and were deleted: pointer results came back in D0 only (LibreOffice's
++      // operator[] of an unordered_map returned a stale A0). The MOVN's result is a virtual
++      // register and may cross into the check's successor block.
++      SDValue Full = SDValue(DAG.getMachineNode(M68k64::MOVN64rr, DL, MVT::i64, ValToCopy), 0);
+       Chain = DAG.getCopyToReg(Chain, DL, Other, Full, Glue);
+       Glue = Chain.getValue(1);
+       RetOps.push_back(DAG.getRegister(Other, MVT::i64));
