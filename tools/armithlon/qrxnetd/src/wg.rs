@@ -188,9 +188,14 @@ fn dns_query(id: u16, name: &str) -> Vec<u8> {
     q.extend_from_slice(&[0, 0, 1, 0, 1]);
     q
 }
-fn dns_answer(p: &[u8], id: u16) -> Option<Ipv4Addr> {
-    if p.len() < 12 || u16::from_be_bytes([p[0], p[1]]) != id || p[3] & 0x0F != 0 {
+/// The reply to query `id`: None when the packet is not that reply, Some(None) when the server
+/// answered without an address (NXDOMAIN, no A record), so that the lookup ends at once
+fn dns_answer(p: &[u8], id: u16) -> Option<Option<Ipv4Addr>> {
+    if p.len() < 12 || u16::from_be_bytes([p[0], p[1]]) != id || p[2] & 0x80 == 0 {
         return None;
+    }
+    if p[3] & 0x0F != 0 {
+        return Some(None);
     }
     let (qd, an) = (u16::from_be_bytes([p[4], p[5]]), u16::from_be_bytes([p[6], p[7]]));
     let mut i = 12;
@@ -211,11 +216,11 @@ fn dns_answer(p: &[u8], id: u16) -> Option<Ipv4Addr> {
         let len = u16::from_be_bytes([*p.get(i + 8)?, *p.get(i + 9)?]) as usize;
         i += 10;
         if t == 1 && len == 4 {
-            return Some(Ipv4Addr::new(p[i], p[i + 1], p[i + 2], p[i + 3]));
+            return Some(Some(Ipv4Addr::new(*p.get(i)?, *p.get(i + 1)?, *p.get(i + 2)?, *p.get(i + 3)?)));
         }
         i += len;
     }
-    None
+    Some(None)    // an answer, but no IPv4 address in it
 }
 
 fn send_net(udp: &UdpSocket, r: TunnResult) {
@@ -360,10 +365,10 @@ fn run(mut tunn: Tunn, udp: UdpSocket, address: Ipv4Addr, dns: Ipv4Addr, cmds: m
             }
             let s = sockets.get_mut::<udp::Socket>(q.handle);
             if let Ok((n, _)) = s.recv_slice(&mut buf) {
-                if let Some(ip) = dns_answer(&buf[..n], q.id) {
+                if let Some(answer) = dns_answer(&buf[..n], q.id) {
                     let (dummy, _) = oneshot::channel();
                     let reply = std::mem::replace(&mut q.reply, dummy);
-                    let _ = reply.send(Ok(ip));
+                    let _ = reply.send(answer.ok_or_else(|| anyhow!("{}: no address", q.name)));
                     sockets.remove(q.handle);
                     return false;
                 }

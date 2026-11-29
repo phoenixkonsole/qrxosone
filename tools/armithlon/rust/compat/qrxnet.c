@@ -31,7 +31,7 @@
 #include <dos/dosextens.h>
 #include <dos/record.h>
 
-#define QRX_SOCK_FD 0x40000
+#define QRX_SOCK_FD 0xF000   /* below 65536: Firefox 153 refuses larger descriptors (nsSocketTransportService, MOZ_RELEASE_ASSERT) */
 #define NSOCK 64
 
 #define BOARD_ID_REG 0xFFFFFFFF00000000UL
