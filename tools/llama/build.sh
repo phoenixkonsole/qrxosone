@@ -1,0 +1,61 @@
+#!/bin/bash
+# Builds llama.cpp for QRX OS One 64: the port's compat library (qrx/), ggml with its CPU backend and
+# libllama as static libraries (CMake, cross/toolchain.cmake), then the programs of qrx/ and aura/:
+#   aura-llm    the inference worker of the Aura assistant and a command line chat (qrx/aura-llm.cpp)
+#   llama-bench-qrx   tokens per second for a model (qrx/bench.cpp)
+#   Aura        the assistant's window (aura/Aura.c)
+# Result in $LLAMA_OUT (the SYS:Aura folder of QRX OS One 64).
+#   build.sh [configure|libs|progs|all]   (default all)
+set -eu
+. "$(dirname "$0")/env.sh"
+step=${1:-all}
+[ -d "$LLAMA_SRC" ] || "$LLAMA_TOOLS/fetch.sh"
+mkdir -p "$LLAMA_BUILD/qrx" "$LLAMA_OUT"
+CC="$LLAMA_TOOLS/cross/m68k64-aros-cc"; CXX="$LLAMA_TOOLS/cross/m68k64-aros-c++"
+AR="$QRX_LLVM/bin/llvm-ar"
+
+compat() {
+  local objs=()
+  for c in "$LLAMA_TOOLS"/qrx/compat/*.c; do
+    o="$LLAMA_BUILD/qrx/$(basename "${c%.c}").o"
+    "$CC" $LLAMA_OPT_CFLAGS -Wall -c "$c" -o "$o"
+    objs+=("$o")
+  done
+  rm -f "$LLAMA_BUILD/qrx/libqrxllama.a"; "$AR" rcs "$LLAMA_BUILD/qrx/libqrxllama.a" "${objs[@]}"
+}
+
+configure() {
+  compat
+  cmake -S "$LLAMA_SRC" -B "$LLAMA_BUILD/cmake" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$LLAMA_TOOLS/cross/toolchain.cmake" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_FLAGS_RELEASE="$LLAMA_OPT_CFLAGS -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="$LLAMA_OPT_CFLAGS -DNDEBUG" \
+    -DBUILD_SHARED_LIBS=OFF -DGGML_BACKEND_DL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF \
+    -DGGML_CPU_REPACK=OFF -DGGML_CPU_KLEIDIAI=OFF -DGGML_METAL=OFF -DGGML_BLAS=OFF \
+    -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_SUBPROCESS=OFF \
+    -DLLAMA_BUILD_IS_DEV=OFF -DLLAMA_ALL_WARNINGS=OFF
+}
+
+libs() { ninja -C "$LLAMA_BUILD/cmake" llama ggml ggml-base ggml-cpu; }
+
+progs() {
+  local B="$LLAMA_BUILD/cmake" inc=(-I"$LLAMA_SRC/include" -I"$LLAMA_SRC/ggml/include")
+  local L=("$B/src/libllama.a" "$B/ggml/src/libggml.a" "$B/ggml/src/libggml-cpu.a" "$B/ggml/src/libggml-base.a")
+  for p in aura-llm bench; do
+    "$CXX" -std=gnu++17 $LLAMA_OPT_CFLAGS "${inc[@]}" -I"$LLAMA_TOOLS/qrx" "$LLAMA_TOOLS/qrx/$p.cpp" "${L[@]}" \
+      -o "$LLAMA_OUT/$( [ $p = bench ] && echo llama-bench-qrx || echo $p )"
+  done
+  if [ -f "$LLAMA_TOOLS/aura/Aura.c" ]; then
+    "$CC" -O2 -Wall -DQRX_AROS_NATIVE "$LLAMA_TOOLS"/aura/*.c -o "$LLAMA_OUT/Aura"
+  fi
+  cp "$LLAMA_TOOLS/aura/models.tsv" "$LLAMA_OUT/" 2>/dev/null || true
+  ls -la "$LLAMA_OUT"
+}
+
+case $step in
+  configure) configure ;;
+  libs) libs ;;
+  progs) progs ;;
+  all) configure; libs; progs ;;
+  *) echo "usage: $0 [configure|libs|progs|all]"; exit 2 ;;
+esac

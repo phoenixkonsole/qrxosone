@@ -129,7 +129,12 @@ def main():
     shutil.copytree(BUNDLE / 'SystemFull', q / 'System', symlinks=True)
     # the appliance's own files: init scripts, settings service, configuration
     shutil.copytree(HERE / 'rootfs', OUT, symlinks=True, dirs_exist_ok=True)
-    for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'usr/share/udhcpc/default.script', 'qrx/netctl', 'qrx/appstore/store', 'usr/sbin/qrx-grow',
+    # Aura's model downloads (netctl aura-...): the host script and the catalog from tools/llama
+    llama = HERE.parents[2] / 'llama'
+    (OUT / 'qrx/aura').mkdir(parents=True, exist_ok=True)
+    shutil.copy2(llama / 'host/aura-models', OUT / 'qrx/aura/models')
+    shutil.copy2(llama / 'aura/models.tsv', OUT / 'qrx/aura/models.tsv')
+    for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'usr/share/udhcpc/default.script', 'qrx/netctl', 'qrx/appstore/store', 'qrx/aura/models', 'usr/sbin/qrx-grow',
               'usr/sbin/qrx-bootmenu', 'usr/sbin/qrx-dev', 'usr/sbin/qrx-mode', 'usr/sbin/qrx-start'):
         p = OUT / f
         if p.exists(): p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
