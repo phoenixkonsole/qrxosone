@@ -1835,7 +1835,7 @@ template <typename T>
 void MacroAssemblerM68k64::loadInt32OrDouble(const T& src, FloatRegister dest) {
   Label notInt32, end;
   asMasm().branchTestInt32(Assembler::NotEqual, src, &notInt32);
-  convertInt32ToDouble(ToPayloadOf(src), dest);
+  convertInt32ToDouble(src, dest);  // reads the payload half
   jump(&end);
   bind(&notInt32);
   loadDouble(src, dest);

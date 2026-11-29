@@ -392,8 +392,17 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
      setlocale(LC_NUMERIC, "C");
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainGui.cpp b/src/Main/MainGui.cpp
 --- a/src/Main/MainGui.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Main/MainGui.cpp	2026-11-29 04:41:13.736162494 +0000
-@@ -130,8 +130,20 @@
++++ b/src/Main/MainGui.cpp	2026-11-29 10:38:46.338452963 +0000
+@@ -36,6 +36,8 @@
+ #include <Build/Version.h>  // For FCCopyrightYear
+ 
+ #include <cstdio>
++#include <exception>
++#include <typeinfo>
+ #include <map>
+ #include <stdexcept>
+ 
+@@ -130,8 +132,39 @@
      }
  }
  
@@ -410,10 +419,69 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
 +    if (qrx_freecad_register_modules) {
 +        qrx_freecad_register_modules();
 +    }
++    // no debugger or core dump here: say what was not caught before the program ends
++    std::set_terminate([] {
++        try {
++            if (std::current_exception()) {
++                throw;
++            }
++        }
++        catch (const Base::Exception& e) {
++            fprintf(stderr, "PawCAD: uncaught %s: %s (%s:%d %s)\n", typeid(e).name(), e.what(),
++                    e.getFile().c_str(), e.getLine(), e.getFunction().c_str());
++        }
++        catch (const std::exception& e) {
++            fprintf(stderr, "PawCAD: uncaught %s: %s\n", typeid(e).name(), e.what());
++        }
++        catch (...) {
++            fprintf(stderr, "PawCAD: uncaught exception\n");
++        }
++        abort();
++    });
 +#endif
  #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
      setlocale(LC_ALL, "");       // use native environment settings
      setlocale(LC_NUMERIC, "C");  // except for numbers to not break XML import
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp b/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp
+--- a/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp	2026-11-29 11:23:22.381247434 +0000
+@@ -63,7 +63,11 @@
+ PROPERTY_SOURCE_WITH_EXTENSIONS(PartDesignGui::ViewProviderDatum, Gui::ViewProviderGeometryObject)
+ 
+ // static data
+-const double ViewProviderDatum::defaultSize = Gui::ViewProviderCoordinateSystem::defaultSize();
++double ViewProviderDatum::defaultSize()
++{
++    static const double size = Gui::ViewProviderCoordinateSystem::defaultSize();
++    return size;
++}
+ 
+ ViewProviderDatum::ViewProviderDatum()
+ {
+@@ -435,7 +439,8 @@
+ 
+ SbBox3f ViewProviderDatum::defaultBoundBox()
+ {
+-    return SbBox3f(-defaultSize, -defaultSize, -defaultSize, defaultSize, defaultSize, defaultSize);
++    const double size = defaultSize();
++    return SbBox3f(-size, -size, -size, size, size, size);
+ }
+ 
+ bool ViewProviderDatum::isPickable()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/PartDesign/Gui/ViewProviderDatum.h b/src/Mod/PartDesign/Gui/ViewProviderDatum.h
+--- a/src/Mod/PartDesign/Gui/ViewProviderDatum.h	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/PartDesign/Gui/ViewProviderDatum.h	2026-11-29 11:23:22.379971345 +0000
+@@ -110,7 +110,9 @@
+     );
+ 
+     /// Default size used to produce the default bbox
+-    static const double defaultSize;
++    // read from the preferences on first use: a static member read them when the module was loaded,
++    // which with the module linked into the program (QRX OS One 64) is before the preferences exist
++    static double defaultSize();
+ 
+     // Returned default bounding box if relevant is can't be used for some reason
+     static SbBox3f defaultBoundBox();
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/App/GeoEnum.h b/src/Mod/Sketcher/App/GeoEnum.h
 --- a/src/Mod/Sketcher/App/GeoEnum.h	2026-07-25 04:56:12.000000000 +0000
 +++ b/src/Mod/Sketcher/App/GeoEnum.h	2026-11-29 08:48:03.931128804 +0000
@@ -431,3 +499,113 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketc
  
      /** @brief inequality operator
       */
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp b/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp
+--- a/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp	2026-11-29 11:31:02.420262862 +0000
+@@ -41,6 +41,7 @@
+ 
+ #include <Base/Exception.h>
+ #include <Gui/Inventor/MarkerBitmaps.h>
++#include <Gui/ViewParams.h>
+ #include <Gui/Inventor/SoFCBoundingBox.h>
+ #include <Mod/Sketcher/App/Constraint.h>
+ #include <Mod/Sketcher/App/GeoList.h>
+@@ -909,6 +910,14 @@
+ 
+     editModeScenegraphNodes.RootCrossMaterials = new SoMaterial;
+     editModeScenegraphNodes.RootCrossMaterials->setName("RootCrossMaterials");
++#ifdef FC_OS_AROS
++    {   // the user's axis colours (see EditModeCoinManagerParameters.cpp)
++        Base::Color h(static_cast<uint32_t>(Gui::ViewParams::instance()->getAxisXColor()));
++        Base::Color v(static_cast<uint32_t>(Gui::ViewParams::instance()->getAxisYColor()));
++        drawingParameters.CrossColorH = SbColor(h.r, h.g, h.b);
++        drawingParameters.CrossColorV = SbColor(v.r, v.g, v.b);
++    }
++#endif
+     editModeScenegraphNodes.RootCrossMaterials->diffuseColor.set1Value(0, drawingParameters.CrossColorH);
+     editModeScenegraphNodes.RootCrossMaterials->diffuseColor.set1Value(1, drawingParameters.CrossColorV);
+     crossRoot->addChild(editModeScenegraphNodes.RootCrossMaterials);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp b/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp
+--- a/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp	2026-11-29 11:24:39.321675622 +0000
+@@ -56,10 +56,21 @@
+ 
+ namespace
+ {  // Anonymous namespace to avoid making those variables global
++#ifdef FC_OS_AROS
++// QRX OS One 64: the module is linked into the program and this runs before the preferences
++// exist; the defaults of ViewParams here, the user's colours are read when the scene is built
++// (EditModeCoinManager, refreshCrossColors)
++unsigned long HColorLong = 0xCC333300;
++#else
+ unsigned long HColorLong = Gui::ViewParams::instance()->getAxisXColor();
++#endif
+ Base::Color Hcolor = Base::Color(static_cast<uint32_t>(HColorLong));
+ 
++#ifdef FC_OS_AROS
++unsigned long VColorLong = 0x33CC3300;
++#else
+ unsigned long VColorLong = Gui::ViewParams::instance()->getAxisYColor();
++#endif
+ Base::Color Vcolor = Base::Color(static_cast<uint32_t>(VColorLong));
+ }  // namespace
+ SbColor DrawingParameters::CrossColorH(Hcolor.r, Hcolor.g, Hcolor.b);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/CommandCreateDims.cpp b/src/Mod/TechDraw/Gui/CommandCreateDims.cpp
+--- a/src/Mod/TechDraw/Gui/CommandCreateDims.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/TechDraw/Gui/CommandCreateDims.cpp	2026-11-29 09:43:59.946627364 +0000
+@@ -1103,7 +1103,7 @@
+             TechDraw::pointPair pp = dim->getLinearPoints();
+             float dx = pp.first().x - pp.second().x;
+             float dy = pp.first().y - pp.second().y;
+-            int alpha = std::round(Base::toDegrees(std::abs<float>(std::atan(type == "DistanceY" ? (dx / dy) : (dy / dx)))));
++            int alpha = std::round(Base::toDegrees(std::abs(float(std::atan(type == "DistanceY" ? (dx / dy) : (dy / dx))))));
+             std::string sAlpha = std::to_string(alpha);
+             std::string formatSpec = dim->FormatSpec.getStrValue();
+             formatSpec = formatSpec + " x" + sAlpha + "°";
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp b/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp
+--- a/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp	2026-11-29 09:43:59.945317866 +0000
+@@ -1984,7 +1984,7 @@
+         dim->Y.setValue(-yMax);
+         float dx = allVertexes[0].point.x - allVertexes[1].point.x;
+         float dy = allVertexes[0].point.y - allVertexes[1].point.y;
+-        float alpha = std::round(Base::toDegrees(std::abs<float>(std::atan(dy / dx))));
++        float alpha = std::round(Base::toDegrees(std::abs(float(std::atan(dy / dx)))));
+         std::string sAlpha = std::to_string((int)alpha);
+         std::string formatSpec = dim->FormatSpec.getStrValue();
+         formatSpec = formatSpec + " x" + sAlpha + "°";
+@@ -2050,7 +2050,7 @@
+         dim->Y.setValue(-mid.y);
+         float dx = allVertexes[0].point.x - allVertexes[1].point.x;
+         float dy = allVertexes[0].point.y - allVertexes[1].point.y;
+-        float alpha = std::round(Base::toDegrees(std::abs<float>(std::atan(dx / dy))));
++        float alpha = std::round(Base::toDegrees(std::abs(float(std::atan(dx / dy)))));
+         std::string sAlpha = std::to_string((int)alpha);
+         std::string formatSpec = dim->FormatSpec.getStrValue();
+         formatSpec = formatSpec + " x" + sAlpha + "°";
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/Rez.cpp b/src/Mod/TechDraw/Gui/Rez.cpp
+--- a/src/Mod/TechDraw/Gui/Rez.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/TechDraw/Gui/Rez.cpp	2026-11-29 11:24:39.322427420 +0000
+@@ -30,11 +30,22 @@
+ using namespace TechDrawGui;
+ 
+ //*** initial static var outside methods!
++#ifdef FC_OS_AROS
++// read on first use: with the module linked into the program (QRX OS One 64) a static
++// initializer runs before the preferences exist
++double Rez::m_rezFactor = -1.0;
++#else
+ double Rez::m_rezFactor = Rez::getParameter();
++#endif
+ //***
+ 
+ double Rez::getRezFactor()
+ {
++#ifdef FC_OS_AROS
++    if (Rez::m_rezFactor < 0.0) {
++        Rez::m_rezFactor = Rez::getParameter();
++    }
++#endif
+     return Rez::m_rezFactor;
+ }
+ 

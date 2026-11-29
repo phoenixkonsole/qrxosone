@@ -49,7 +49,7 @@ progs() {
     "$CC" -O2 -Wall -Wno-unused-function -I"$LLAMA_TOOLS/qrx" -I"$LLAMA_TOOLS/aura" -c "$LLAMA_TOOLS/aura/$c.c" -o "$O/$c.o"
   done
   "$CXX" "$O/Aura.o" "$O/aura_prefs.o" "$O/aura_engine.o" "${L[@]}" -o "$LLAMA_OUT/Aura"
-  cp "$LLAMA_TOOLS/aura/models.tsv" "$LLAMA_OUT/"
+  cp "$LLAMA_TOOLS/aura/models.tsv" "$LLAMA_TOOLS/aura/knowledge.tsv" "$LLAMA_OUT/"
   ls -la "$LLAMA_OUT"
 }
 

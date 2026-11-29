@@ -186,6 +186,21 @@ Gemma 3 1B: „Ein Prozessor (CPU) ist das ‚Gehirn‘ deines Computers. Er fü
 steuern …“, 2,0 Tokens/s Antwort, 3,8 Tokens/s Prompt (Interpreter, 2 Kerne; alle Gewichte Q4_0/Q4_1/Q8_0 über
 die Host-Tür). Emojis, die Gemma gern anhängt, kann die Schrift nicht zeigen; Aura lässt sie weg.
 
+**Wissen über Amiga, AROS und QRX OS One** (`aura/knowledge.tsv`, `SYS:Aura/knowledge.tsv`): 42 kurze Einträge auf
+Deutsch und Englisch, von Amiga-Modellen, Spezialchips, Chip- und Fast-RAM, AmigaOS, Exec, Shell-Befehlen,
+Pfaden, Assigns und Startup-Sequence über AROS, Wanderer, Deadwood, AmigaOS 4 und MorphOS bis zu QRX OS One:
+QRX OS One 64 und 68100EC64, ARMithlon, QRXDesktop, Looks, Apps, QRX Drive, App Store, Windows- und
+Mac-Programme, IPFS, HOST:, Einstellungen und Aura selbst. Die Einträge von QRXAIs Wissensbasis (`qrxai.kb`)
+sind übernommen und mit Umlauten neu geschrieben. Ein Modell neu zu trainieren ist auf diesem System nicht
+möglich; stattdessen sucht die Engine zu jeder Frage die passenden Einträge (Schlüsselwörter an Wortgrenzen, mit
+ä→ae gefaltet, deutsche Wortformen über Wortanfänge, allgemeine Einträge mit `~` zählen halb) und gibt die bis
+zu zwei besten als „Nutze diese Fakten für deine Antwort:“ vor der Frage mit. Das Fenster zeigt nur die Frage;
+`aura-llm -k datei` nennt die benutzten Einträge. Abschaltbar unter Persönlichkeit („Wissen über Amiga, AROS und
+QRX“); die Datei ist eine Textdatei und lässt sich erweitern. Kosten: etwa 60 bis 90 Prompt-Tokens je Frage
+(im Interpreter rund 20 Sekunden). Mit Gemma 3 1B getestet: App Store, Shell-Befehle, QRX OS One 64, Windows-
+Programme und AROS werden jetzt richtig beantwortet; ein 1B-Modell vertauscht aber noch Details (etwa welcher
+Spezialchip den Ton liefert).
+
 **Der Katalog** (`aura/models.tsv`, Größen und Hashes von der Hugging-Face-API, 29.11.2026):
 
 | Modell | Datei | Größe | Lizenz | |

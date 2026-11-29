@@ -572,7 +572,7 @@ static const char *tab_name(int t)
     return "";
 }
 enum { S_TEMP, S_TOPK, S_TOPP, S_MINP, S_REP, S_REPN, S_MAXTOK, S_SEED, S_THREADS, S_CTX, S_BATCH, S_KV, S_FA,
-       S_POLL, S_LANG, S_AUTOLOAD, S_N };
+       S_POLL, S_LANG, S_AUTOLOAD, S_KNOW, S_N };
 enum { FLD_NAME, FLD_SYSTEM };
 
 static void fmt_mb(char *b, int n, unsigned long bytes)
@@ -601,6 +601,7 @@ static void setting_value(int s, char *b, int n)
     case S_POLL: snprintf(b, n, "%d", p->poll); break;
     case S_LANG: snprintf(b, n, "%s", prefs.lang == 1 ? "Deutsch" : prefs.lang == 2 ? "English" : TR("wie die Frage", "as the question")); break;
     case S_AUTOLOAD: snprintf(b, n, "%s", prefs.autoload ? TR("ja", "yes") : TR("nein", "no")); break;
+    case S_KNOW: snprintf(b, n, "%s", prefs.p.use_knowledge ? TR("an", "on") : TR("aus", "off")); break;
     }
 }
 static int setting_needs_reload(int s) { return s == S_THREADS || s == S_CTX || s == S_BATCH || s == S_KV || s == S_FA || s == S_POLL; }
@@ -631,6 +632,7 @@ static void setting_step(int s, int d)
     case S_POLL: p->poll += d * 10; if (p->poll < 0) p->poll = 0; if (p->poll > 100) p->poll = 100; break;
     case S_LANG: prefs.lang = (prefs.lang + (d > 0 ? 1 : 2)) % 3; break;
     case S_AUTOLOAD: prefs.autoload = !prefs.autoload; break;
+    case S_KNOW: p->use_knowledge = !p->use_knowledge; break;
     }
 }
 static const char *setting_label(int s)
@@ -652,6 +654,7 @@ static const char *setting_label(int s)
     case S_POLL: return TR("Thread-Pool: aktives Warten", "Thread pool: busy wait");
     case S_LANG: return TR("Sprache", "Language");
     case S_AUTOLOAD: return TR("Modell beim Start laden", "Load the model at start");
+    case S_KNOW: return TR("Wissen über Amiga, AROS und QRX", "Knowledge of Amiga, AROS and QRX");
     }
     return "";
 }
@@ -664,6 +667,7 @@ static const char *setting_hint(int s)
     case S_CTX: return TR("Wie viel vom Gespräch das Modell sieht. Mehr braucht mehr RAM.", "How much of the conversation the model sees. More needs more RAM.");
     case S_KV: return TR("float spart Umrechnungen auf der CPU, braucht doppelt so viel RAM.", "float saves conversions on the CPU, needs twice the RAM.");
     case S_POLL: return TR("Höher = schnellere Antwort, mehr Last auf dem Host.", "Higher = faster answers, more load on the host.");
+    case S_KNOW: return TR("Passende Einträge aus SYS:Aura/knowledge.tsv gehen mit der Frage ans Modell.", "Matching entries of SYS:Aura/knowledge.tsv go to the model with the question.");
     }
     return NULL;
 }
@@ -675,7 +679,7 @@ static int setting_row(int x, int y, int w, int s)
     rrect(x, y, w, lh(F_BODY) + 18, 10, C_WHITE, C_WHITE, 255);
     text(F_BODY, x + 14, y + 9, C_TEXT, setting_label(s), w / 2);
     int bx = x + w - 14 - 28;
-    int toggle = s == S_KV || s == S_FA || s == S_AUTOLOAD;
+    int toggle = s == S_KV || s == S_FA || s == S_AUTOLOAD || s == S_KNOW;
     if (toggle) {
         int vw = tw(F_BODY, v) + 24;
         rrect(x + w - 14 - vw, y + 5, vw, lh(F_BODY) + 8, 10, C_PILL, C_PILL, 255);
@@ -844,7 +848,8 @@ static int draw_tab_persona(int x, int y, int w)
     draw_field(x, y, w, FLD_NAME, TR("Name des Assistenten", "The assistant's name"), prefs.p.name, 1);
     y += lh(F_BODY) * 2 + 28;
     y += setting_row(x, y, w, S_LANG);
-    y += setting_row(x, y, w, S_AUTOLOAD) + 4;
+    y += setting_row(x, y, w, S_AUTOLOAD);
+    y += setting_row(x, y, w, S_KNOW) + 4;
     draw_field(x, y, w, FLD_SYSTEM, TR("System-Prompt (%s = Name)", "System prompt (%s = name)"), prefs.p.system, 7);
     y += lh(F_BODY) * 8 + 30;
     button(x, y, TR("Standard wiederherstellen", "Restore the default"), 0, A_DEFAULTS, 0);
@@ -1074,6 +1079,9 @@ static int app_main(int argc, char **argv)
     if (host_ctl("aura-free", NULL, tmp, sizeof tmp) == 0) { host_free = strtoul(tmp, NULL, 10); char *t = strchr(tmp, '\t'); if (t) snprintf(host_dir, sizeof host_dir, "%s", t + 1); }
     /* no model chosen yet: the first installed one */
     if (!prefs.p.model[0]) {
+        /* Gemma 3 1B (the best German) when it is there, else the first installed model */
+        for (int i = 0; i < nmodels && !prefs.p.model[0]; i++)
+            if (!strcmp(models[i].id, "gemma3-1b-q4") && !strcmp(models[i].state, "installed")) model_path(&models[i], prefs.p.model, sizeof prefs.p.model);
         for (int i = 0; i < nmodels && !prefs.p.model[0]; i++) if (!strcmp(models[i].state, "installed")) model_path(&models[i], prefs.p.model, sizeof prefs.p.model);
         if (!prefs.p.model[0] && nlocal) snprintf(prefs.p.model, sizeof prefs.p.model, "%s/%s", AURA_MODELS_DIR, local_files[0]);
     }
@@ -1254,7 +1262,7 @@ static int app_main(int argc, char **argv)
                     case A_TAB: tab = arg; set_scroll = 0; banner[0] = 0; banner_act = 0; if (tab <= T_DOWNLOAD) models_load(); break;
                     case A_DEC: case A_INC: case A_CYCLE:
                         setting_step(arg, act == A_DEC ? -1 : 1);
-                        if (arg == S_LANG) apply_lang();
+                        if (arg == S_LANG) { apply_lang(); prefs_match_language(&prefs); }
                         if (setting_needs_reload(arg)) need_reload = 1;
                         prefs_save(&prefs);
                         { aura_params ep; prefs_engine_params(&prefs, &ep); aura_update_sampling(&ep); }
@@ -1276,7 +1284,7 @@ static int app_main(int argc, char **argv)
                     } break;
                     case A_RELOAD: msgs_clear(); banner[0] = 0; load_model(); break;
                     case A_UNLOAD: { aura_params empty; prefs_engine_params(&prefs, &empty); empty.model[0] = 0; } aura_shutdown(); aura_init(on_engine, NULL); msgs_clear(); break;
-                    case A_DEFAULTS: { aura_params d; aura_params_default(&d); memcpy(prefs.p.system, d.system, sizeof d.system); memcpy(prefs.p.name, d.name, sizeof d.name); prefs_save(&prefs); aura_params ep; prefs_engine_params(&prefs, &ep); aura_update_sampling(&ep); } break;
+                    case A_DEFAULTS: { aura_params d; aura_params_default(&d); snprintf(d.system, sizeof d.system, "%s", aura_default_system(prefs.lang == 1)); memcpy(prefs.p.system, d.system, sizeof d.system); memcpy(prefs.p.name, d.name, sizeof d.name); prefs_save(&prefs); aura_params ep; prefs_engine_params(&prefs, &ep); aura_update_sampling(&ep); } break;
                     case A_INPUT: break;
                     }
                     aura_snapshot(&snap);

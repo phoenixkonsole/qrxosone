@@ -982,17 +982,23 @@ class MacroAssemblerM68k64 : public Assembler {
   void convertInt32ToDouble(Register src, FloatRegister dest) {
     fopMem(m68k64enc::F_MOVE, FFmt::L, Rq(dsrc(src)), dest);
   }
+  // The shared code passes the address of a 64-bit slot (a Value, or a register it pushed) whose
+  // int32 is at +0 on little endian: here it is the slot's second half.
   void convertInt32ToDouble(const Address& src, FloatRegister dest) {
-    fopMem(m68k64enc::F_MOVE, FFmt::L, ea(src), dest);
+    fopMem(m68k64enc::F_MOVE, FFmt::L, ea(ToPayloadOf(src)), dest);
   }
+  // The shared code passes the address of a 64-bit slot (a Value, or a register it pushed) whose
+  // int32 is at +0 on little endian: here it is the slot's second half.
   void convertInt32ToDouble(const BaseIndex& src, FloatRegister dest) {
-    fopMem(m68k64enc::F_MOVE, FFmt::L, ea(src), dest);
+    fopMem(m68k64enc::F_MOVE, FFmt::L, ea(ToPayloadOf(src)), dest);
   }
   void convertInt32ToFloat32(Register src, FloatRegister dest) {
     fopMem(m68k64enc::F_SMOVE, FFmt::L, Rq(dsrc(src)), dest);
   }
+  // The shared code passes the address of a 64-bit slot (a Value, or a register it pushed) whose
+  // int32 is at +0 on little endian: here it is the slot's second half.
   void convertInt32ToFloat32(const Address& src, FloatRegister dest) {
-    fopMem(m68k64enc::F_SMOVE, FFmt::L, ea(src), dest);
+    fopMem(m68k64enc::F_SMOVE, FFmt::L, ea(ToPayloadOf(src)), dest);
   }
   void convertFloat32ToDouble(FloatRegister src, FloatRegister dest) { fmoveRR(src, dest); }
   void convertDoubleToFloat32(FloatRegister src, FloatRegister dest) {

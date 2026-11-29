@@ -10,16 +10,17 @@ READELF="$CROSS/m68k64-aros-readelf" CFLAGS="$FC_OPT_CFLAGS" LDFLAGS="-L$FC_STAG
 "$S/configure" --host=m68k-unknown-aros --build=x86_64-pc-linux-gnu --prefix="$FC_PREFIX" \
   --disable-shared --with-build-python="$HOSTPY" --without-ensurepip --disable-test-modules \
   --with-pymalloc --without-mimalloc --without-doc-strings --disable-ipv6 --with-computed-gotos \
-  --with-lto=no --without-readline --with-tzpath="$FC_PREFIX/share/zoneinfo"
+  --with-lto=no --without-readline --with-system-expat --with-tzpath="$FC_PREFIX/share/zoneinfo"
 make -j"$(nproc)" libpython3.13.a python
 # checksharedmods would import the target's modules with the build machine's Python: skipped
 make -o checksharedmods -o sharedmods altbininstall libinstall inclinstall libainstall DESTDIR="$FC_DESTDIR" \
   ENSUREPIP=no COMPILEALL_OPTS=-j0
-# libpython for embedding: with the helper archives its built-in modules need (Python's own expat
-# for pyexpat, HACL* for hashlib), so one -lpython3.13 (and -lintl) is all a program links
+# libpython for embedding: with the helper archive its built-in modules need (HACL* for hashlib),
+# so one -lpython3.13 (and -lintl, -lexpat) is all a program links. expat is the one of the
+# staging root (--with-system-expat): Python's own copy would clash with it in one program.
 L="$FC_STAGE/lib/libpython3.13.a"
 rm -rf "$B/merge"; mkdir -p "$B/merge" && (cd "$B/merge" &&
-  for a in "$B/Modules/expat/libexpat.a" "$B/Modules/_hacl/libHacl_Hash_SHA2.a"; do
+  for a in "$B/Modules/_hacl/libHacl_Hash_SHA2.a"; do
     mkdir x && (cd x && m68k64-aros-ar x "$a" && for o in *.o; do mv "$o" "../pyhelper_$(basename "$a" .a)_$o"; done) && rmdir x
   done)
 m68k64-aros-ar rs "$L" "$B"/merge/*.o

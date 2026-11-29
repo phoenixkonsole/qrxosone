@@ -71,6 +71,36 @@ Import/Export (STEP, IGES, STL, OBJ, BREP, E57), Start.
 Addon Manager), weil PySide/Shiboken noch nicht portiert ist; FEM und MeshPart (SMESH braucht VTK); alles, was
 andere Programme startet (kein `fork`).
 
+## Stand und Tests
+
+Gebaut am 29.11.2026 auf x86-64 (4 Kerne). Getestet im QRX-OS-One-64-Gast auf der x86-64-Engine
+(`qrx_ec64_run`, 2 Kerne, 2 GB, System per hostfs aus einem Host-Ordner wie auf dem Pi), mit `test/run-pawcad.sh`:
+
+- **Ohne Oberfläche** (`FreeCAD -c test/fctest.py`):
+
+  ```
+  FreeCAD 1.1.3 Python 3.13.7 platform aros
+  cut+fillet: volume 19895.989 area 5715.080 faces 11
+  sphere: volume 7238.229
+  STEP read back: volume 19895.989
+  tessellate: 404 points 808 triangles
+  time 35.3 s
+  FCTEST-OK
+  ```
+
+  Booleans und Verrundung (OCCT), parametrisches Dokument mit Recompute, STEP-Export und -Import, Speichern als
+  `.FCStd`, Tessellierung. Das Kugelvolumen ist exakt 4/3·π·12³.
+- **Oberfläche** (`test/run-pawcad.sh "" 1800`): PawCAD startet mit Hauptfenster, Menüs, Startseite
+  („Welcome to PawCAD“), Berichtsansicht und Logo in der Statusleiste; nach 10 Minuten Emulatorzeit steht
+  das Fenster (`docs/armithlon/screenshots/pawcad-gui-start-2026-11-29.png`) und bleibt bis zum Ende stabil.
+- **Python allein** (`test/pytest.py`): Mathematik, struct, zlib, hashlib, 4 Threads, Dateien, große Allokationen;
+  Ergebnisse gleich denen des Hosts.
+- **Qt** (`test/qthello`): Widgets und ein `QOpenGLWidget` auf der GL-Tür im Intuition-Fenster
+  (`docs/armithlon/screenshots/pawcad-qt-gl-test-2026-11-29.png`).
+
+Bekannt: AROS meldet beim Start mehrfach „Dos_15_UnLock() bogus FileLock!“ (aus dem Pfadauflösen der C-Bibliothek,
+harmlos), OCCT ruft das nicht vorhandene `times()` auf (Meldung, ohne Folgen).
+
 ## Fehler in Werkzeugen und System, unterwegs gefunden
 
 1. **AROS-64-SDK: `SSIZE_MAX` ist 32767** (`_POSIX_SSIZE_MAX`), nicht der Wertebereich von `ssize_t`. Python
@@ -82,7 +112,18 @@ andere Programme startet (kein `fork`).
    EGL-Kontext nur auf einem Thread aktuell sein kann (`upstream/armithlon/2.6/engine/full68k/qrx_gl68k.c`, `qrx_ec64_board.c`).
 3. **AROS-ELF-Loader:** Ein schwach undefiniertes Symbol, das der Compiler-Wrapper als absolut 0 definiert
    (`qrx_static_symbols`), wird beim Laden reloziert (0x100000). `dlsym` von `libqrxaroscompat` läuft dann durch das ROM.
-4. Der Wächter `-Wframe-larger-than` des VLC-Ports ist überholt: Das m68k64-Backend beherrscht Rahmen über 32 KB seit `LEA64far`.
+4. **Statische Initialisierer**: Mit eingebauten Modulen laufen deren statische Objekte vor `main()`. Drei lasen
+   Einstellungen, die es dann noch nicht gibt (PartDesign, Sketcher, TechDraw); jetzt erst bei Bedarf.
+   `qrx/staticpy/qrxearly.cpp` druckt bei einer unbehandelten Exception Text, Ort und Backtrace.
+5. **libc++ 22** vergleicht Map-Schlüssel beim `emplace` über `std::less<void>`; `std::abs<float>()` ist dort ungültig;
+   `std::char_traits` gibt es nur für Zeichentypen (PyCXX).
+6. **LLVM m68k64: Division aus der Schleife gezogen.** Die Divisionsbefehle (`divs`/`divu`, `.l` und `.q`)
+   hatten im Backend keine Seiteneffekte. MachineLICM durfte sie deshalb vor die Abfrage ziehen, die den
+   Teiler schützt. In Qts `qGeomCalc` lief so beim ersten Fensterlayout `fp_over / n` mit `n == 0`, und der
+   EC64 stoppte mit Division durch null (Status 4, Vektor 5). Behoben in
+   `tools/armithlon/ec64-llvm/llvm-22.1.2-m68k64.patch` (`hasSideEffects = 1`). Alles, was mit dem alten
+   Compiler gebaut wurde (GIMP, VLC, libc++), kann denselben Fehler enthalten und sollte neu gebaut werden.
+7. Der Wächter `-Wframe-larger-than` des VLC-Ports ist überholt: Das m68k64-Backend beherrscht Rahmen über 32 KB seit `LEA64far`.
 
 ## Name und Marke
 
