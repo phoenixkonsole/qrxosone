@@ -26,7 +26,8 @@ ac_add_options --disable-audio-backends
 ac_add_options --disable-ctypes
 ac_add_options --disable-accessibility
 ac_add_options --disable-ffmpeg
-ac_add_options --disable-negotiateauth
+# not --disable-negotiateauth (ThunderCat has it): Thunderbird's mail code calls nsIAuthModule for NTLM
+# and GSSAPI logins to mail servers (mailnews), and that lives in extensions/auth
 # OpenPGP: Thunderbird loads librnp at run time through js-ctypes. AROS has no dlopen and this build no
 # ctypes (no libffi for m68k64), so the in-tree RNP is not built; OpenPGP reports "not available",
 # S/MIME (NSS) works. See README.md.

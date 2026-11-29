@@ -56,10 +56,15 @@ def main():
                 entries.append('  { "", "%s", %s },' % (s, s))
     with open(os.path.join(out, 'table.c'), 'w') as f:
         f.write('/* made by tools/gimp/qrx/staticmod/mkstaticmod.py */\n')
+        # C linkage also when the program's link compiles this file as C++ (a const array would be
+        # internal there, and the weak reference in dlopen would stay 0)
+        f.write('#ifdef __cplusplus\nextern "C" {\n#endif\n')
         f.write('struct qrx_static_symbol { const char *module; const char *symbol; void *address; };\n')
         f.write('\n'.join(decls) + '\n')
+        f.write('extern const struct qrx_static_symbol qrx_static_symbols[];\n')
         f.write('const struct qrx_static_symbol qrx_static_symbols[] = {\n')
         f.write('\n'.join(entries) + '\n  { 0, 0, 0 }\n};\n')
+        f.write('#ifdef __cplusplus\n}\n#endif\n')
     print(' '.join(objs + [os.path.join(out, 'table.c')]))
 
 main()

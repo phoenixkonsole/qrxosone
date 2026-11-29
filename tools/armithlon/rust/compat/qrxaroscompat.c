@@ -185,6 +185,12 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
         seg = LoadSeg((CONST_STRPTR)c);
     }
     if (!seg) { errno = ENOENT; return -1; }
+    /* the program's own directory as the child's PROGDIR: (pr_HomeDir), as the shell gives it */
+    BPTR home = 0;
+    {
+        BPTR pl = Lock((CONST_STRPTR)prog, SHARED_LOCK);
+        if (pl) { home = ParentDir(pl); UnLock(pl); }
+    }
 
     size_t n = 0, cap = 4096;
     char *args = malloc(cap + 2);
@@ -215,6 +221,7 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
         if (cout > 0) Close(fout);
         if (cerr > 0) Close(ferr);
         if (dir) UnLock(dir);
+        if (home) UnLock(home);
         free(args); UnLoadSeg(seg); c->used = 0;
         errno = e;
         return -1;
@@ -228,6 +235,7 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
         NP_Output, (IPTR)fout, NP_CloseOutput, cout > 0,
         NP_Error, (IPTR)ferr, NP_CloseError, cerr > 0,
         NP_CurrentDir, (IPTR)dir,
+        NP_HomeDir, (IPTR)home,
         NP_Cli, TRUE,
         NP_StackSize, 262144,
         NP_ExitCode, (IPTR)child_exit, NP_ExitData, (IPTR)c,
@@ -237,7 +245,7 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
         if (cin > 0) Close(fin);
         if (cout > 0) Close(fout);
         if (cerr > 0) Close(ferr);
-        UnLock(dir); UnLoadSeg(seg); c->used = 0;
+        UnLock(dir); if (home) UnLock(home); UnLoadSeg(seg); c->used = 0;
         errno = ENOMEM;
         return -1;
     }

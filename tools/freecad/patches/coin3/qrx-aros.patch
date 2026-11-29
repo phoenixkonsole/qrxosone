@@ -1,0 +1,40 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-01-18 19:36:59.000000000 +0000
++++ b/CMakeLists.txt	2026-11-29 01:07:49.057764296 +0000
+@@ -855,6 +855,10 @@
+ if(HAVE_WINDLL_RUNTIME_BINDING OR HAVE_DYLD_RUNTIME_BINDING OR HAVE_DLD_LIB OR HAVE_DL_LIB)
+   set(HAVE_DYNAMIC_LINKING 1)
+ endif()
++# AROS (QRX OS One 64): GL functions by name from the GL door (src/glue/gl.cpp), without dlopen
++if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++  set(HAVE_DYNAMIC_LINKING 1)
++endif()
+ 
+ check_cxx_source_compiles("
+   #define TEST_QUOTE(str) #str
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/glue/gl.cpp b/src/glue/gl.cpp
+--- a/src/glue/gl.cpp	2026-01-18 19:36:59.000000000 +0000
++++ b/src/glue/gl.cpp	2026-11-29 01:07:41.201134662 +0000
+@@ -264,6 +264,9 @@
+ 
+ #include <Inventor/C/errors/debugerror.h>
+ #include <Inventor/C/glue/dl.h>
++#ifdef __AROS__
++extern "C" void *qgl_GetProcAddress(const char *name);
++#endif
+ #include <Inventor/C/tidbits.h>
+ #include <Inventor/C/base/list.h>
+ 
+@@ -610,6 +613,12 @@
+ {
+   void * ptr = NULL;
+ 
++#ifdef __AROS__
++  /* QRX OS One 64: OpenGL is the board's GL door (tools/qrxgl68k/guest), which knows every
++     function it carries by name; there is no GLX, EGL or shared libGL */
++  ptr = qgl_GetProcAddress(symname);
++  if (ptr) goto returnpoint;
++#endif
+   // FIXME: also supply 'glue' to coin_[x]gl_getprocaddress()
+   ptr = coin_wgl_getprocaddress(glue, symname);
+   if (ptr) goto returnpoint;
