@@ -19,6 +19,9 @@ done < <(find "$B" -name '*.a' -not -path '*/qrx-static/*' | sort)
 CMD_MODS=(); for m in "${MODS[@]}"; do case $(basename "$m") in *Gui.a|*Gui.so) ;; *) CMD_MODS+=("$m");; esac; done
 python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab.c" "${MODS[@]}"
 python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab-cmd.c" "${CMD_MODS[@]}"
+# the terminate handler that runs before any other static object (qrxearly.cpp)
+m68k64-aros-c++ $FC_OPT_CFLAGS -std=gnu++20 -I"$B/src" -I"$FC_WORK/src/freecad/src" -I"$FC_STAGE/include/python3.13" \
+  -I"$FC_STAGE/include/pycxx" -c "$FC_TOOLS/qrx/staticpy/qrxearly.cpp" -o "$W/qrxearly.o"
 for t in inittab inittab-cmd; do
   m68k64-aros-cc $FC_OPT_CFLAGS -I"$FC_STAGE/include/python3.13" -c "$W/$t.c" -o "$W/$t.o"
 done
@@ -33,7 +36,7 @@ relink() {   # relink TARGET OUTPUT TABLE MODULES...
   cmd=${cmd#: && }; cmd=${cmd% && :}      # ninja's wrapping of the link command
   o=$(sed -n 's/.* -o \([^ ]*\) .*/\1/p' <<<"$cmd" | head -1)
   # the link line with -o pointed at our output, the table and the modules (whole) added
-  (cd "$B" && eval "${cmd/ -o $o / -o $out } $W/$tab.o -Wl,--whole-archive $* -Wl,--no-whole-archive $DEPS")
+  (cd "$B" && eval "${cmd/ -o $o / -o $out } $W/qrxearly.o $W/$tab.o -Wl,--whole-archive $* -Wl,--no-whole-archive $DEPS")
 }
 relink bin/FreeCAD "$W/FreeCAD" inittab "${MODS[@]}"
 relink bin/FreeCADCmd "$W/FreeCADCmd" inittab-cmd "${CMD_MODS[@]}"

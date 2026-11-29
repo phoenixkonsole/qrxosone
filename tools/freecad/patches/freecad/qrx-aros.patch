@@ -392,8 +392,17 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
      setlocale(LC_NUMERIC, "C");
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainGui.cpp b/src/Main/MainGui.cpp
 --- a/src/Main/MainGui.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Main/MainGui.cpp	2026-11-29 04:41:13.736162494 +0000
-@@ -130,8 +130,20 @@
++++ b/src/Main/MainGui.cpp	2026-11-29 10:38:46.338452963 +0000
+@@ -36,6 +36,8 @@
+ #include <Build/Version.h>  // For FCCopyrightYear
+ 
+ #include <cstdio>
++#include <exception>
++#include <typeinfo>
+ #include <map>
+ #include <stdexcept>
+ 
+@@ -130,8 +132,39 @@
      }
  }
  
@@ -410,6 +419,25 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
 +    if (qrx_freecad_register_modules) {
 +        qrx_freecad_register_modules();
 +    }
++    // no debugger or core dump here: say what was not caught before the program ends
++    std::set_terminate([] {
++        try {
++            if (std::current_exception()) {
++                throw;
++            }
++        }
++        catch (const Base::Exception& e) {
++            fprintf(stderr, "PawCAD: uncaught %s: %s (%s:%d %s)\n", typeid(e).name(), e.what(),
++                    e.getFile().c_str(), e.getLine(), e.getFunction().c_str());
++        }
++        catch (const std::exception& e) {
++            fprintf(stderr, "PawCAD: uncaught %s: %s\n", typeid(e).name(), e.what());
++        }
++        catch (...) {
++            fprintf(stderr, "PawCAD: uncaught exception\n");
++        }
++        abort();
++    });
 +#endif
  #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
      setlocale(LC_ALL, "");       // use native environment settings
