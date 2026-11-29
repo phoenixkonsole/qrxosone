@@ -453,6 +453,7 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
 
 void qrx_mos_free(qrx_mos_t *m)
 {
+    qrx_mos_mui_cleanup(m);   /* MUI applications a stopped program left */
     qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
     qrx_mos_dos_cleanup(m);
     free(m->mem);
@@ -1245,6 +1246,12 @@ static int exec_loop(qrx_mos_t *m)
             } else {
                 uint32_t li = (pc >> 16) & 0x0FFFu;
                 uint32_t lvo = pc & 0xFFFFu;
+                if (li == QRX_MOS_BOOPSI_LIB) {
+                    /* h_SubEntry called directly as PPC code */
+                    r = qrx_mos_boopsi_dispatch(m, m->ppc.cpu.gpr[3], m->ppc.cpu.gpr[4],
+                                                m->ppc.cpu.gpr[5]);
+                    goto dispatched;
+                }
                 if (li >= QRX_MOS_EXT_LIB_FIRST && m->ext_magic) {
                     r = m->ext_magic(m, pc);
                     goto dispatched;
@@ -1363,6 +1370,9 @@ uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
                     code, trap);
         return 0;
     }
+    if (qrx_mos_rd32(m, code + 4) == QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0))
+        /* a MUI proxy's class dispatcher: A0 class, A2 object, A1 message */
+        return qrx_mos_boopsi_dispatch(m, regs[8], regs[10], regs[9]);
     memcpy(saved, m->mem + m->emul, sizeof(saved));
     for (i = 0; i < 15; i++)
         qrx_mos_setreg(m, i * 4u, regs[i]);
