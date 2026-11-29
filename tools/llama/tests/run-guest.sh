@@ -23,6 +23,8 @@ done
 [ -f $A/L/qrxpipe-handler ] && cp $A/L/qrxpipe-handler $SYS/L/ &&
   printf 'Handler = L:qrxpipe-handler\nStackSize = 16384\nPriority = 5\nGlobVec = -1\n' > $SYS/Devs/DOSDrivers/PIPE
 cp "$LLAMA_OUT"/* $SYS/Aura/ 2>/dev/null
+# EXTRA_C: a directory of more programs for C: (e.g. QRXDesktop for a test with the desktop)
+[ -n "${EXTRA_C:-}" ] && cp "$EXTRA_C"/* $SYS/C/
 [ -n "$MODEL" ] && ln "$MODEL" $SYS/Aura/Models/ 2>/dev/null || { [ -n "$MODEL" ] && cp "$MODEL" $SYS/Aura/Models/; }
 [ -n "${AURA_PREFS:-}" ] && cp "$AURA_PREFS" $SYS/Aura/Aura.prefs
 cat > $SYS/S/Startup-Sequence <<SEQ
@@ -33,6 +35,7 @@ Assign >NIL: T: SYS:T
 If EXISTS DEVS:DOSDrivers/PIPE
   Mount >NIL: DEVS:DOSDrivers/PIPE
 EndIf
+Assign >NIL: QRX: SYS:
 Stack 1000000
 Echo "AURA-TEST-START"
 $CMD

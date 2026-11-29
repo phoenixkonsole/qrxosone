@@ -39,8 +39,15 @@ struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *DiskfontBase, *CyberGfxBase;
 
-/* the window's inner size: 780 x 560, smaller on a smaller screen (set in app_main) */
-static int WIN_W = 780, WIN_H = 560;
+/* Aura is the small assistant in the desktop's bottom right corner: a borderless panel above the
+ * corner button (PANEL_W x PANEL_H); for the settings it grows to the left and up (FULL_W x FULL_H),
+ * both bounded by the screen. WIN_W, WIN_H: the current size. */
+#define PANEL_W 420
+#define PANEL_H 540
+#define FULL_W 780
+#define FULL_H 560
+static int WIN_W = PANEL_W, WIN_H = PANEL_H;
+static int panel_w = PANEL_W, panel_h = PANEL_H, full_w = FULL_W, full_h = FULL_H;
 #define HEAD_H 60
 #define INPUT_H 56
 #define TAB_W 196
@@ -320,7 +327,7 @@ static int para(int f, int x, int y, int w, ULONG c, const char *utf8)
 #define C_PILL   RGB(236, 236, 242)
 
 enum { A_NONE, A_SEND, A_STOP, A_NEW, A_SETTINGS, A_BACK, A_TAB, A_INPUT, A_DEC, A_INC, A_CYCLE, A_FIELD,
-       A_USE, A_LOCALUSE, A_GET, A_REMOVE, A_RELOAD, A_FORCE, A_DEFAULTS, A_UNLOAD, A_GOTODL, A_REFRESH };
+       A_USE, A_LOCALUSE, A_GET, A_REMOVE, A_RELOAD, A_FORCE, A_DEFAULTS, A_UNLOAD, A_GOTODL, A_REFRESH, A_CLOSE, A_DRAG };
 static struct { int x, y, w, h, act, arg; } hits[96];
 static int nhits;
 static void hit(int x, int y, int w, int h, int act, int arg)
@@ -380,14 +387,58 @@ static const char *state_text(void)
     return "";
 }
 
-/* Aura's sign: a glowing disc in violet and blue with two eyes; pulse 0..7 while busy */
+/* the AURA logo (art/aura-logo.png, art/make-logo-headers.py) */
+#include "aura_logo.h"
+/* an n x n picture (0xAARRGGBB) at x, y, scaled to s x s (each pixel the alpha weighted average of its area) */
+static void picture(const unsigned int *pic, int n, int x, int y, int s)
+{
+    CLAMP_Y(y, y + s - 1);
+    CLAMP_X(x, x + s - 1);
+    for (int py = ya; py <= yb; py++) {
+        int dy = py - y, sy0 = dy * n / s, sy1 = (dy + 1) * n / s;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (int px = xa; px <= xb; px++) {
+            int dx = px - x, sx0 = dx * n / s, sx1 = (dx + 1) * n / s;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            unsigned r = 0, g = 0, b = 0, al = 0, cnt = 0;
+            for (int sy = sy0; sy < sy1; sy++)
+                for (int sx = sx0; sx < sx1; sx++) {
+                    unsigned p = pic[sy * n + sx], pa = p >> 24;
+                    r += ((p >> 16) & 255) * pa; g += ((p >> 8) & 255) * pa; b += (p & 255) * pa; al += pa; cnt++;
+                }
+            if (al) blend(px, py, RGB(r / al, g / al, b / al), (int)(al / cnt));
+        }
+    }
+}
+/* Aura: the cat of the logo in its round badge; pulse 0..7: a glow while she works */
 static void avatar(int x, int y, int s, int pulse)
 {
-    int cx = x * Q + s * Q / 2, cy = y * Q + s * Q / 2;
-    if (pulse >= 0) disc16(cx, cy, s * Q / 2 + (pulse < 4 ? pulse : 8 - pulse) * Q, C_ACCENT, 50);
-    for (int i = 0; i < 6; i++) disc16(cx - i * Q / 3, cy - i * Q / 3, s * Q / 2 - i * s * Q / 14, lerp(C_ACCENT2, C_ACCENT, i * 50), 255);
-    disc16(cx - s * Q / 6, cy - s * Q / 14, s * Q / 12, C_WHITE, 255);
-    disc16(cx + s * Q / 6, cy - s * Q / 14, s * Q / 12, C_WHITE, 255);
+    if (pulse >= 0) {
+        int cx = x * Q + s * Q / 2, cy = y * Q + s * Q / 2;
+        disc16(cx, cy, s * Q / 2 + (2 + (pulse < 4 ? pulse : 8 - pulse)) * Q, C_ACCENT, 70);
+    }
+    if (s <= 28) picture(aura_badge_28, 28, x, y, s);
+    else if (s <= 40) picture(aura_badge_40, 40, x, y, s);
+    else picture(aura_badge_64, 64, x, y, s);
+}
+
+/* a round 28 px button with a drawn sign: '+' new chat, '*' settings (a gear), 'x' close */
+static void round_button(int x, int y, char sign, int act)
+{
+    int c = x * Q + 14 * Q, d = y * Q + 14 * Q;
+    disc16(c, d, 14 * Q, C_PILL, 255);
+    if (sign == '+') {
+        rect(x + 8, y + 13, 12, 2, C_ACCENT);
+        rect(x + 13, y + 8, 2, 12, C_ACCENT);
+    } else if (sign == 'x') {
+        for (int i = -5; i <= 5; i++) { disc16(c + i * Q, d + i * Q, Q * 11 / 10, C_ACCENT, 255); disc16(c + i * Q, d - i * Q, Q * 11 / 10, C_ACCENT, 255); }
+    } else {                                              /* gear: eight teeth, a ring, a hole */
+        static const int tx[8] = { 0, 7, 10, 7, 0, -7, -10, -7 }, ty[8] = { -10, -7, 0, 7, 10, 7, 0, -7 };
+        for (int i = 0; i < 8; i++) disc16(c + tx[i] * Q * 7 / 10, d + ty[i] * Q * 7 / 10, Q * 2, C_ACCENT, 255);
+        disc16(c, d, Q * 6, C_ACCENT, 255);
+        disc16(c, d, Q * 5 / 2, C_PILL, 255);
+    }
+    hit(x, y, 28, 28, act, 0);
 }
 
 static void draw_header(void)
@@ -400,17 +451,20 @@ static void draw_header(void)
     char st[200];
     if (snap.state == AURA_LOADING) snprintf(st, sizeof st, "%s %d %%", state_text(), snap.progress / 10);
     else snprintf(st, sizeof st, "%s", state_text());
-    text(F_SMALL, 66, 10 + lh(F_TITLE) + 2, snap.state == AURA_ERROR ? C_RED : C_GRAY, st, WIN_W - 66 - 260);
-    int x = WIN_W - 14;
+    text(F_SMALL, 66, 10 + lh(F_TITLE) + 2, snap.state == AURA_ERROR ? C_RED : C_GRAY, st, WIN_W - 66 - (view_settings ? 190 : 120));
+    int x = WIN_W - 12 - 28;
+    round_button(x, 16, 'x', A_CLOSE);
+    x -= 34;
     if (view_settings) {
-        x -= tw(F_BTN, TR("Zum Chat", "Back to chat")) + 24;
+        x -= tw(F_BTN, TR("Zum Chat", "Back to chat")) + 24 - 28;
         button(x, 16, TR("Zum Chat", "Back to chat"), 1, A_BACK, 0);
     } else {
-        x -= tw(F_BTN, TR("Einstellungen", "Settings")) + 24;
-        button(x, 16, TR("Einstellungen", "Settings"), 0, A_SETTINGS, 0);
-        x -= tw(F_BTN, TR("Neuer Chat", "New chat")) + 24 + 8;
-        button(x, 16, TR("Neuer Chat", "New chat"), 0, A_NEW, 0);
+        round_button(x, 16, '*', A_SETTINGS);
+        x -= 34;
+        round_button(x, 16, '+', A_NEW);
     }
+    /* the rest of the header moves the panel */
+    hit(0, 0, x - 4, HEAD_H, A_DRAG, 0);
 }
 
 /* the chat: bubbles from the bottom up, scrolled by scroll_px */
@@ -458,9 +512,9 @@ static void draw_chat(void)
     }
     max_scroll = total > bottom - top - 24 ? total - (bottom - top - 24) : 0;
     if (!nmsg) {
-        int cy = top + 40;
-        avatar(WIN_W / 2 - 40, cy, 80, -1);
-        cy += 100;
+        int ls = WIN_W - 40 < 176 ? WIN_W - 40 : 176, cy = top + 16;
+        picture(aura_logo_176, 176, (WIN_W - ls) / 2, cy, ls);
+        cy += ls + 12;
         const char *hello = TR("Hallo, ich bin Aura.", "Hello, I am Aura.");
         text(F_TITLE, (WIN_W - tw(F_TITLE, hello)) / 2, cy, C_TEXT, hello, 0);
         cy += lh(F_TITLE) + 10;
@@ -468,9 +522,10 @@ static void draw_chat(void)
             ? TR("Ich laufe komplett auf diesem Rechner, ohne Internet. Lade in den Einstellungen unter \"Modelle laden\" ein kleines Sprachmodell herunter - empfohlen: Qwen2.5 0.5B.",
                  "I run entirely on this computer, without internet. Download a small language model in the settings under \"Download models\" - recommended: Qwen2.5 0.5B.")
             : TR("Frag mich etwas - auf Deutsch oder Englisch.", "Ask me anything - in German or English.");
-        para(F_BODY, WIN_W / 2 - 250, cy, 500, C_GRAY, sub);
+        int pw = WIN_W - 48 < 500 ? WIN_W - 48 : 500;
+        cy += para(F_BODY, (WIN_W - pw) / 2, cy, pw, C_GRAY, sub) + 10;
         if (snap.state == AURA_IDLE || snap.state == AURA_ERROR)
-            button(WIN_W / 2 - 90, cy + 4 * lh(F_BODY) + 8, TR("Modelle laden", "Download models"), 1, A_GOTODL, 0);
+            button((WIN_W - tw(F_BTN, TR("Modelle laden", "Download models")) - 24) / 2, cy, TR("Modelle laden", "Download models"), 1, A_GOTODL, 0);
     }
     clip_y0 = saved0; clip_y1 = saved1;
 }
@@ -854,6 +909,9 @@ static void redraw_clip(int x0, int y0, int x1, int y1)
         if (y1 > HEAD_H && y0 < WIN_H - INPUT_H) draw_chat();
         if (y1 > WIN_H - INPUT_H) draw_input();
     }
+    /* the panel has no window border: a frame of its own */
+    rect(0, 0, WIN_W, 1, C_ACCENT); rect(0, WIN_H - 1, WIN_W, 1, C_ACCENT);
+    rect(0, 0, 1, WIN_H, C_ACCENT); rect(WIN_W - 1, 0, 1, WIN_H, C_ACCENT);
     WritePixelArray(cv, x0, y0, WIN_W * 4, rp, win->BorderLeft + x0, win->BorderTop + y0, x1 - x0, y1 - y0, RECTFMT_ARGB);
     flush_text();
 }
@@ -936,6 +994,44 @@ static void pull_answer(void)
     if (nmsg && !msgs[nmsg - 1].me) msg_set_last(answer_buf);
 }
 
+/* panel <-> settings: the window grows or shrinks around its bottom right corner */
+static int corner_r, corner_b;
+static void set_view(int settings)
+{
+    view_settings = settings;
+    int w = settings ? full_w : panel_w, h = settings ? full_h : panel_h;
+    if (!win || (w == WIN_W && h == WIN_H)) return;
+    corner_r = win->LeftEdge + win->Width;
+    corner_b = win->TopEdge + win->Height;
+    int l = corner_r - w, t = corner_b - h;
+    if (l < 0) l = 0;
+    if (t < 0) t = 0;
+    WIN_W = w; WIN_H = h;
+    ChangeWindowBox(win, l, t, w, h);
+}
+
+/* One Aura: a second start (the corner button, the home menu) asks the first through the public port
+ * "AURA" to come to the front, or to go back if it is in front already, and ends. */
+struct aura_msg { struct Message m; LONG cmd; };      /* 1: show or hide, 2: the settings */
+static struct MsgPort *aura_port;
+static int ask_running(int cmd)
+{
+    struct MsgPort *reply = CreateMsgPort();
+    if (!reply) return 0;
+    struct aura_msg am;
+    memset(&am, 0, sizeof am);
+    am.m.mn_ReplyPort = reply;
+    am.m.mn_Length = sizeof am;
+    am.cmd = cmd;
+    Forbid();
+    struct MsgPort *p = FindPort((STRPTR)"AURA");
+    if (p) PutMsg(p, &am.m);
+    Permit();
+    if (p) { WaitPort(reply); GetMsg(reply); }
+    DeleteMsgPort(reply);
+    return p != NULL;
+}
+
 static int app_main(int argc, char **argv);
 int main(int argc, char **argv)
 {
@@ -968,6 +1064,9 @@ static int app_main(int argc, char **argv)
         else if (!strcasecmp(argv[i], "GET") && i + 1 < argc) get_id = argv[++i];
         else if (!strcasecmp(argv[i], "SCROLL") && i + 1 < argc) set_scroll = atoi(argv[++i]);
     }
+    if (!ask_q && ask_running(view_settings ? 2 : 1)) return 0;
+    aura_port = CreateMsgPort();
+    if (aura_port) { aura_port->mp_Node.ln_Name = (char *)"AURA"; aura_port->mp_Node.ln_Pri = 0; AddPort(aura_port); }
     prefs_load(&prefs);
     apply_lang();
     models_load();
@@ -980,22 +1079,30 @@ static int app_main(int argc, char **argv)
     }
 
     struct Screen *scr = LockPubScreen(NULL);
-    if (scr) {
-        if (WIN_W > scr->Width - 24) WIN_W = scr->Width - 24;
-        if (WIN_H > scr->Height - scr->BarHeight - 48) WIN_H = scr->Height - scr->BarHeight - 48;
-        if (WIN_W < 560) WIN_W = 560;
-        if (WIN_H < 380) WIN_H = 380;
-    }
-    int left = scr ? (scr->Width - WIN_W) / 2 : 40, top = scr ? (scr->Height - WIN_H) / 2 - 20 : 30;
-    if (left < 0) left = 0;
-    if (top < 0) top = 0;
-    win = OpenWindowTags(NULL, WA_Title, (IPTR)"Aura", WA_Left, left, WA_Top, top, WA_InnerWidth, WIN_W, WA_InnerHeight, WIN_H,
-                         WA_PubScreen, (IPTR)scr, WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE, WA_Activate, TRUE,
-                         WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_MOUSEBUTTONS | IDCMP_INTUITICKS | IDCMP_VANILLAKEY | IDCMP_RAWKEY | IDCMP_REFRESHWINDOW,
+    int sw = scr ? scr->Width : 800, sh = scr ? scr->Height : 600, bar = scr ? scr->BarHeight + 1 : 12;
+    /* the space above the desktop's taskbar (40) and its corner button (48 and a margin) */
+    int room_h = sh - bar - 40 - 64 - 4;
+    if (panel_w > sw - 24) panel_w = sw - 24;
+    if (panel_h > room_h) panel_h = room_h;
+    if (panel_h < 360) panel_h = sh - bar - 8 < 360 ? sh - bar - 8 : 360;
+    if (full_w > sw - 24) full_w = sw - 24;
+    if (full_h > sh - bar - 48) full_h = sh - bar - 48;
+    if (full_h < panel_h) full_h = panel_h;
+    if (full_w < panel_w) full_w = panel_w;
+    WIN_W = view_settings ? full_w : panel_w;
+    WIN_H = view_settings ? full_h : panel_h;
+    /* the bottom right corner: just above the corner button */
+    corner_r = sw - 12;
+    corner_b = sh - 40 - 64;
+    if (corner_b - WIN_H < bar) corner_b = bar + WIN_H;
+    win = OpenWindowTags(NULL, WA_Left, corner_r - WIN_W, WA_Top, corner_b - WIN_H, WA_Width, WIN_W, WA_Height, WIN_H,
+                         WA_PubScreen, (IPTR)scr, WA_Borderless, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_ReportMouse, TRUE,
+                         WA_IDCMP, IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_INTUITICKS | IDCMP_VANILLAKEY | IDCMP_RAWKEY |
+                                   IDCMP_REFRESHWINDOW | IDCMP_NEWSIZE,
                          WA_SimpleRefresh, TRUE, TAG_DONE);
     if (scr) UnlockPubScreen(NULL, scr);
     if (!win) return 20;
-    cv = (ULONG *)AllocVec(WIN_W * WIN_H * 4, MEMF_ANY);
+    cv = (ULONG *)AllocVec(full_w * full_h * 4, MEMF_ANY);
     if (!cv) { CloseWindow(win); return 20; }
     rp = win->RPort;
     open_fonts();
@@ -1010,10 +1117,22 @@ static int app_main(int argc, char **argv)
 
     int done = 0, ticks = 0, asked = 0, last_state = -1, text_dirty = 0, last_text_tick = 0;
     ULONG wsig = 1UL << win->UserPort->mp_SigBit, esig = sig_engine >= 0 ? 1UL << sig_engine : 0;
+    ULONG psig = aura_port ? 1UL << aura_port->mp_SigBit : 0;
+    int dragging = 0, drag_dx = 0, drag_dy = 0;
     while (!done) {
-        ULONG got = Wait(wsig | esig | SIGBREAKF_CTRL_C);
+        ULONG got = Wait(wsig | esig | psig | SIGBREAKF_CTRL_C);
         int dirty = 0;
         if (got & SIGBREAKF_CTRL_C) done = 1;
+        if (got & psig) {
+            struct aura_msg *am;
+            while ((am = (struct aura_msg *)GetMsg(aura_port))) {
+                LONG cmd = am->cmd;
+                ReplyMsg(&am->m);
+                if (cmd == 2) { set_view(1); WindowToFront(win); ActivateWindow(win); dirty = 1; }
+                else if (!win->WLayer->front) WindowToBack(win);          /* in front: away with it */
+                else { WindowToFront(win); ActivateWindow(win); }
+            }
+        }
         if (got & esig) {
             aura_snapshot(&snap);
             if (snap.state == AURA_THINKING || snap.state == AURA_ANSWERING || (last_state == AURA_ANSWERING && snap.state == AURA_READY)) pull_answer();
@@ -1054,6 +1173,13 @@ static int app_main(int argc, char **argv)
             switch (cl) {
             case IDCMP_CLOSEWINDOW: done = 1; break;
             case IDCMP_REFRESHWINDOW: BeginRefresh(win); EndRefresh(win, TRUE); dirty = 1; break;
+            case IDCMP_NEWSIZE: WIN_W = win->Width; WIN_H = win->Height; dirty = 1; break;
+            case IDCMP_MOUSEMOVE:
+                if (dragging) {
+                    struct Screen *s2 = win->WScreen;
+                    MoveWindow(win, s2->MouseX - drag_dx - win->LeftEdge, s2->MouseY - drag_dy - win->TopEdge);
+                }
+                break;
             case IDCMP_INTUITICKS:
                 ticks++;
                 if ((snap.state == AURA_THINKING || snap.state == AURA_LOADING || (snap.state == AURA_ANSWERING && !answer_buf[0])) && ticks % 10 == 0) { busy_dots++; dirty = dirty ? dirty : 2; }
@@ -1098,7 +1224,7 @@ static int app_main(int argc, char **argv)
                     dirty = 1;
                     break;
                 }
-                if (view_settings) { if (code == 27) { view_settings = 0; dirty = 1; } break; }
+                if (view_settings) { if (code == 27) { set_view(0); dirty = 1; } break; }
                 if (code == 13) ask();
                 else if (code == 27) aura_stop();
                 else if (code == 8) { int l = (int)strlen(input); if (l) input[l - 1] = 0; }
@@ -1106,6 +1232,7 @@ static int app_main(int argc, char **argv)
                 dirty = 1;
                 break;
             case IDCMP_MOUSEBUTTONS:
+                if (code == SELECTUP) dragging = 0;
                 if (code != SELECTDOWN) break;
                 for (int i = nhits - 1; i >= 0; i--) {
                     if (mx < hits[i].x || my < hits[i].y || mx >= hits[i].x + hits[i].w || my >= hits[i].y + hits[i].h) continue;
@@ -1115,9 +1242,11 @@ static int app_main(int argc, char **argv)
                     case A_SEND: ask(); break;
                     case A_STOP: aura_stop(); break;
                     case A_NEW: aura_new_chat(); msgs_clear(); break;
-                    case A_SETTINGS: view_settings = 1; banner[0] = 0; banner_act = 0; models_load(); break;
-                    case A_BACK: view_settings = 0; break;
-                    case A_GOTODL: view_settings = 1; tab = T_DOWNLOAD; models_load(); break;
+                    case A_SETTINGS: set_view(1); banner[0] = 0; banner_act = 0; models_load(); break;
+                    case A_BACK: set_view(0); break;
+                    case A_GOTODL: set_view(1); tab = T_DOWNLOAD; models_load(); break;
+                    case A_CLOSE: done = 1; break;
+                    case A_DRAG: dragging = 1; drag_dx = mx; drag_dy = my; break;
                     case A_TAB: tab = arg; set_scroll = 0; banner[0] = 0; banner_act = 0; if (tab <= T_DOWNLOAD) models_load(); break;
                     case A_DEC: case A_INC: case A_CYCLE:
                         setting_step(arg, act == A_DEC ? -1 : 1);
@@ -1163,6 +1292,12 @@ static int app_main(int argc, char **argv)
         }
     }
     aura_shutdown();
+    if (aura_port) {
+        RemPort(aura_port);
+        struct Message *m;
+        while ((m = GetMsg(aura_port))) ReplyMsg(m);
+        DeleteMsgPort(aura_port);
+    }
     if (sig_engine >= 0) FreeSignal(sig_engine);
     for (int i = 0; i < npens; i++) ReleasePen(win->WScreen->ViewPort.ColorMap, pens[i].pen);
     CloseWindow(win);

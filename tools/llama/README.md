@@ -13,7 +13,7 @@ Quellen und Änderungen sind getrennt:
 | `upstream/llama.cpp/` | das unveränderte Release-Archiv von llama.cpp b12843 und `SHA256SUMS` |
 | `tools/llama/patches/` | die Änderungen an llama.cpp als ein Patch (`make-patches.sh` schreibt ihn) |
 | `tools/llama/qrx/` | eigener Code: Aura-Engine (`aura_engine.cpp`, C-Schnittstelle auf libllama), `aura-llm` (Kommandozeile), POSIX-Ergänzungen (`compat/`, `include/`) |
-| `tools/llama/aura/` | das Aura-Fenster (`Aura.c`), Einstellungen und Modellverwaltung (`aura_prefs.c`), der Modellkatalog (`models.tsv`) |
+| `tools/llama/aura/` | das Aura-Panel (`Aura.c`), Einstellungen und Modellverwaltung (`aura_prefs.c`), der Modellkatalog (`models.tsv`), das Logo (`art/`, daraus `aura_logo.h` und `aura_badge.h` für den Desktop) |
 | `tools/llama/host/aura-models` | die Host-Seite der Modell-Downloads (Dienst 11, `/qrx/netctl aura-…`) |
 | `tools/llama/cross/` | Compiler-Wrapper und CMake-Toolchain für m68k64 |
 | `tools/llama/tests/` | Tests im EC64-Gast (`run-guest.sh`) und der Test der Host-Tür (`run-door-test.sh`) |
@@ -129,6 +129,15 @@ ggml-Operationen (die Threads warten aufeinander, während die eigentliche Rechn
 
 ## Aura
 
+**Der kleine Assistent unten rechts:** Im QRXDesktop ist Aura der runde Knopf in der Ecke über der Taskleiste;
+er zeigt das AURA-Logo (die Katze aus `aura/art/aura-logo.png`, als 48-px-Abzeichen, `aura_badge.h`; auf
+Bildschirmen mit 8 Bit oder weniger der rote Knopf wie bisher). Ein Klick öffnet Aura als rahmenloses Panel
+direkt darüber (420 × 540, kleiner auf kleinen Bildschirmen), am Kopf verschiebbar, mit Knöpfen für neuen Chat,
+Einstellungen und Schließen. Ein weiterer Klick holt das laufende Aura nach vorn oder schickt es zurück: Der
+Desktop fragt dafür den öffentlichen Port `AURA` (ein zweiter Start von Aura ebenso), statt das Programm neu zu
+laden; das Modell bleibt geladen. Für die Einstellungen wächst das Panel nach links oben. Avatar und
+Begrüßung zeigen das Logo (`aura/aura_logo.h`, erzeugt mit `aura/art/make-logo-headers.py`).
+
 **Chat:** Sprechblasen, die Antwort erscheint Wort für Wort; „Stopp“ bricht ab, „Neuer Chat“ vergisst das
 Gespräch. Aura stellt sich als Aura vor (Name und System-Prompt in den Einstellungen) und antwortet in der Sprache
 der Frage oder fest auf Deutsch/Englisch. Denkabschnitte (`<think>…</think>`, Qwen3) werden ausgeblendet.
@@ -184,6 +193,9 @@ QRX_GUI=1 OUT=/tmp/aura tools/llama/tests/run-guest.sh MODELL.gguf 150 "SYS:Aura
 AURA_HOST=1 QRX_AURA_MIRROR=http://127.0.0.1:8765 QRX_GUI=1 OUT=/tmp/dl tools/llama/tests/run-guest.sh "" 60 \
   "SYS:Aura/Aura SETTINGS TAB 1 GET qwen2.5-0.5b-q4"    # Download über Dienst 11 (netctl, aura-models) im Gast
 ```
+
+Mit dem Desktop: `EXTRA_C=<Ordner mit QRXDesktop> QRX_GUI=1 … run-guest.sh … "Run >NIL: C:QRXDesktop\nWait 25\nRun >NIL: SYS:Aura/Aura ASK Hallo"`
+zeigt den Eckknopf mit dem Logo und das Panel darüber mit der Antwort.
 
 Geprüft (29.11.2026, zwei EC64-Kerne): `aura-llm` mit SmolLM2 135M Q8_0 und Q4_0 und Qwen2.5 0.5B Q4_0 (deutsch);
 das Fenster mit Frage und gestreamter Antwort; alle Einstellungsseiten; der Download über Dienst 11 mit
