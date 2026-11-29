@@ -1,0 +1,42 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/directory.cpp b/src/directory.cpp
+--- a/src/directory.cpp	2019-07-13 02:32:17.000000000 +0000
++++ b/src/directory.cpp	2026-11-29 04:18:05.290738191 +0000
+@@ -24,7 +24,7 @@
+ 
+ #include "directory.h"
+ 
+-#if defined(unix) || defined(__unix) || defined(__unix__)
++#if defined(unix) || defined(__unix) || defined(__unix__) || defined(__AROS__)
+ #  define BOOST_UNIX 1
+ #elif defined(_WINDOWS)
+ #  define BOOST_WINNT 1
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/directory.h b/src/directory.h
+--- a/src/directory.h	2019-07-13 02:32:17.000000000 +0000
++++ b/src/directory.h	2026-11-29 04:18:05.290908617 +0000
+@@ -36,7 +36,7 @@
+ // #include <boost.h>  Contents of boost.h
+ 
+ // Allow control over DLL version being built
+-#if defined(unix) || defined(__unix) || defined(__unix__)
++#if defined(unix) || defined(__unix) || defined(__unix__) || defined(__AROS__)
+ #  define BOOST_DECL
+ #elif defined(ZIPIOS_DLL)
+ #  ifdef ZIPIOS_EXPORTS
+@@ -49,7 +49,7 @@
+ #endif
+ // end of contents of boost.h
+ 
+-#if defined(unix) || defined(__unix) || defined(__unix__)
++#if defined(unix) || defined(__unix) || defined(__unix__) || defined(__AROS__)
+ #include <sys/types.h>
+ #endif
+ 
+@@ -233,7 +233,7 @@
+ 
+ #endif
+ 
+-#if defined(unix) || defined(__unix) || defined(__unix__)
++#if defined(unix) || defined(__unix) || defined(__unix__) || defined(__AROS__)
+ 
+ 		struct is_link { typedef bool value_type; };
+ 		template <> bool get<is_link>(dir_it const &);

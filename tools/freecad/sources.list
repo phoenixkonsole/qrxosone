@@ -15,4 +15,7 @@ qt6-base        universe qt6-base_6.8.3+dfsg.orig.tar.xz
 qt6-svg         universe qt6-svg_6.8.3.orig.tar.xz
 qt6-tools       universe qt6-tools_6.8.3.orig.tar.xz
 pycxx           universe pycxx_7.1.8.orig.tar.gz
+ms-gsl          universe ms-gsl_4.2.1.orig.tar.gz
+libe57format    universe libe57format_3.4.0.orig.tar.gz
+zipios++        universe zipios++_0.1.7.orig.tar.gz
 freecad         universe freecad_1.1.3+dfsg.orig.tar.xz
