@@ -28,3 +28,6 @@ I="$PS_STAGE/include/wx-3.3/wx"
 mkdir -p "$I/generic/private" "$I/qt"
 cp "$S"/include/wx/generic/private/*.h "$I/generic/private/"
 cp "$S/include/wx/qt/webviewhistoryitem.h" "$I/qt/"
+# wx-config names the system NanoSVG by its CMake targets (-lNanoSVG::nanosvg); the libraries are
+# libnanosvg.a and libnanosvgrast.a
+sed -i 's/-lNanoSVG::nanosvgrast/-lnanosvgrast/g; s/-lNanoSVG::nanosvg/-lnanosvg/g' "$PS_STAGE"/lib/wx/config/*
