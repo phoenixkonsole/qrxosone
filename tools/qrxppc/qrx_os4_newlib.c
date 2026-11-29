@@ -374,31 +374,17 @@ static int cmp_ctx_fn;
 static qrx_mos_t *cmp_m;
 static uint32_t cmp_size;
 
-uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,
-                             int *handled)
+uint32_t qrx_os4_newlib_start(qrx_mos_t *m, qrx_os4_t *o, uint32_t line, uint32_t len, uint32_t dosdst,
+                              uint32_t idosdst, uint32_t mainfn, uint32_t ctors, uint32_t dtors)
 {
-    sink_t s;
-    va_t v;
-    char a[1024], b[1024];
-    (void)offset;
-    *handled = 1;
-    memset(&s, 0, sizeof(s));
-    s.m = m;
-    if (m->trace)
-        qrx_mos_log(m, "newlib %s(%08x, %08x, %08x)", name, R(0), R(1), R(2));
-
-#define IS(x) (!strcmp(name, x))
-    /* ---- the private start of newlib.library (offset 80), which the startup code of libc.a
-     * (crtbegin) calls: r4/r5 the argument line, r6/r7 where DOSBase and IDOS go, r8 the function
-     * that calls main(argc, argv); its return value is the program's. */
-    if (offset == 80) {
+    {
         uint32_t dosbase = 0, idos = qrx_os4_open(m, o, "dos.library", "main", &dosbase);
-        uint32_t line = R(1), len = R(2), mainfn = R(5), argv, argc = 0, i, args[2], rc;
+        uint32_t argv, argc = 0, i, args[2], rc;
         char *buf = (char *)malloc(len + 1u), *p, *tok[64];
-        if (R(3))
-            qrx_mos_wr32(m, R(3), dosbase);
-        if (R(4))
-            qrx_mos_wr32(m, R(4), idos);
+        if (dosdst)
+            qrx_mos_wr32(m, dosdst, dosbase);
+        if (idosdst)
+            qrx_mos_wr32(m, idosdst, idos);
         qrx_mos_get(m, line, buf, len);
         buf[len] = 0;
         tok[argc++] = m->progname;
@@ -436,10 +422,8 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         for (i = 0; i < argc; i++)
             qrx_mos_wr32(m, argv + 4u * i, guest_strdup(m, tok[i]));
         free(buf);
-        /* the 10th and 11th arguments (caller's parameter save area): .ctors and .dtors, each
-         * { 0, functions..., 0 }; constructors run last to first, as GCC orders them */
+        /* constructors run last to first, as GCC orders them */
         {
-            uint32_t sp = m->ppc.cpu.gpr[1], ctors = qrx_mos_rd32(m, sp + 12), dtors = qrx_mos_rd32(m, sp + 16);
             uint32_t n = 0, k;
             while (ctors && n < 4096 && qrx_mos_rd32(m, ctors + 4u + 4u * n))
                 n++;
@@ -457,6 +441,31 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
             }
         }
         return rc;
+    }
+}
+
+uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,
+                             int *handled)
+{
+    sink_t s;
+    va_t v;
+    char a[1024], b[1024];
+    (void)offset;
+    *handled = 1;
+    memset(&s, 0, sizeof(s));
+    s.m = m;
+    if (m->trace)
+        qrx_mos_log(m, "newlib %s(%08x, %08x, %08x)", name, R(0), R(1), R(2));
+
+#define IS(x) (!strcmp(name, x))
+    /* ---- the private start of newlib.library (offset 80), which the startup code of libc.a
+     * (crtbegin) calls: r4/r5 the argument line, r6/r7 where DOSBase and IDOS go, r8 the function
+     * that calls main(argc, argv), and the 10th and 11th arguments (the caller's parameter save
+     * area) .ctors and .dtors; its return value is the program's. */
+    if (offset == 80) {
+        uint32_t sp = m->ppc.cpu.gpr[1];
+        return qrx_os4_newlib_start(m, o, R(1), R(2), R(3), R(4), R(5), qrx_mos_rd32(m, sp + 12),
+                                    qrx_mos_rd32(m, sp + 16));
     }
     /* ---- reent, errno, process */
     if (IS("__getreent") || IS("__errno") || IS("___errno"))

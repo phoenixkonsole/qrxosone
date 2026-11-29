@@ -36,6 +36,8 @@
 #include <proto/intuition.h>
 #include <proto/graphics.h>
 #include <proto/cybergraphics.h>
+#include <proto/gadtools.h>
+#include <libraries/gadtools.h>
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
 #include <graphics/rpattr.h>
@@ -60,7 +62,7 @@ static uint32_t any_fail(qrx_mos_t *m)
 
 /* ------------------------------------------------------------- registry */
 
-enum { K_WIN = 1, K_SCR, K_FONT, K_CM, K_BM, K_DRI };
+enum { K_WIN = 1, K_SCR, K_FONT, K_CM, K_BM, K_DRI, K_MENU, K_ITEM, K_VI };
 
 typedef struct {
     int kind;
@@ -198,7 +200,7 @@ int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg)
 int qrx_mos_gui_active(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
-    return g && g->windows;
+    return (g && g->windows) || qrx_mos_mui_active(m);
 }
 
 #if QRX_MOS_HAVE_GUI
@@ -210,6 +212,7 @@ int qrx_mos_gui_active(qrx_mos_t *m)
 struct IntuitionBase *IntuitionBase;
 struct GfxBase *GfxBase;
 struct Library *CyberGfxBase;
+struct Library *GadToolsBase;
 
 static int libs_ok(qrx_mos_t *m)
 {
@@ -219,6 +222,7 @@ static int libs_ok(qrx_mos_t *m)
         IntuitionBase = (struct IntuitionBase *)OpenLibrary((CONST_STRPTR)"intuition.library", 39);
         GfxBase = (struct GfxBase *)OpenLibrary((CONST_STRPTR)"graphics.library", 39);
         CyberGfxBase = OpenLibrary((CONST_STRPTR)"cybergraphics.library", 40);
+        GadToolsBase = OpenLibrary((CONST_STRPTR)"gadtools.library", 39);
         if ((!IntuitionBase || !GfxBase) && m->trace)
             qrx_mos_log(m, "no intuition/graphics in this system: no windows");
     }
@@ -391,6 +395,8 @@ static struct Screen *host_scr(qrx_mos_t *m, uint32_t gs)
     return o ? (struct Screen *)o->host : NULL;
 }
 
+static void sync_menus(qrx_mos_t *m, struct Menu *h);
+
 /* ---------------------------------------------------------------- IDCMP */
 
 static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
@@ -436,6 +442,8 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
         if (!w->UserPort)
             continue;
         while ((im = (struct IntuiMessage *)GetMsg(w->UserPort)) != NULL) {
+            if (im->Class == IDCMP_MENUPICK && w->MenuStrip)
+                sync_menus(m, w->MenuStrip);   /* CHECKED and NextSelect */
             deliver(m, o, im);
             ReplyMsg((struct Message *)im);
             n++;
@@ -448,19 +456,20 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
 int qrx_mos_gui_wait(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
-    ULONG mask = SIGBREAKF_CTRL_C, got;
+    ULONG mask = qrx_mos_mui_sigmask(m), got;
     uint32_t i;
-    if (!g || !g->windows)
-        return 0;
-    for (i = 0; i < MAX_OBJ; i++) {
+    for (i = 0; g && i < MAX_OBJ; i++) {
         gobj_t *o = &g->obj[i];
         if (o->kind == K_WIN && ((struct Window *)o->host)->UserPort)
             mask |= 1UL << ((struct Window *)o->host)->UserPort->mp_SigBit;
     }
+    if (!mask)
+        return 0;
     fflush(stdout);
-    got = Wait(mask);
+    got = Wait(mask | SIGBREAKF_CTRL_C);
     if (got & SIGBREAKF_CTRL_C)
         qrx_mos_signal(m, m->tasks[0].process, 0x1000u);
+    qrx_mos_mui_got(m, got);
     qrx_mos_gui_pump(m);
     return 1;
 }
@@ -901,6 +910,314 @@ static uint32_t i_easyrequestargs(qrx_mos_t *m)
     return (uint32_t)EasyRequestArgs(host_win(m, QRX_A(0)), &hes, NULL, NULL);
 }
 
+
+/* ---------------------------------------------------------------- menus */
+
+/* Guest layouts: struct Menu is 30 bytes, struct MenuItem 34; GadTools keeps
+ * its user data in the APTR right after either. */
+#define GMENU_SIZE 30u
+#define GITEM_SIZE 34u
+
+static uint32_t guest_of_host_ptr(qrx_mos_t *m, const void *p)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    if (!b || b < m->mem || b >= m->mem + m->mem_size)
+        return 0;
+    return (uint32_t)(b - m->mem);
+}
+
+static uint32_t mirror_items(qrx_mos_t *m, struct MenuItem *h);
+
+static void sync_item(qrx_mos_t *m, uint32_t g, struct MenuItem *h)
+{
+    WR16(g + 4, h->LeftEdge);
+    WR16(g + 6, h->TopEdge);
+    WR16(g + 8, h->Width);
+    WR16(g + 10, h->Height);
+    WR16(g + 12, h->Flags);
+    WR32(g + 14, (uint32_t)h->MutualExclude);
+    WR8(g + 26, h->Command);
+    WR16(g + 32, h->NextSelect);  /* a menu number (UWORD), not a pointer */
+}
+
+static void sync_items(qrx_mos_t *m, struct MenuItem *h)
+{
+    for (; h; h = h->NextItem) {
+        gobj_t *o = find_host(m, K_ITEM, h);
+        if (o)
+            sync_item(m, o->guest, h);
+        sync_items(m, h->SubItem);
+    }
+}
+
+static void sync_menus(qrx_mos_t *m, struct Menu *h)
+{
+    for (; h; h = h->NextMenu) {
+        gobj_t *o = find_host(m, K_MENU, h);
+        if (o) {
+            WR16(o->guest + 4, h->LeftEdge);
+            WR16(o->guest + 6, h->TopEdge);
+            WR16(o->guest + 8, h->Width);
+            WR16(o->guest + 10, h->Height);
+            WR16(o->guest + 12, h->Flags);
+        }
+        sync_items(m, h->FirstItem);
+    }
+}
+
+static uint32_t mirror_items(qrx_mos_t *m, struct MenuItem *h)
+{
+    uint32_t first = 0, prev = 0;
+    for (; h; h = h->NextItem) {
+        uint32_t g = qrx_mos_alloc(m, 48, MEMF_CLEAR);
+        if (!g)
+            break;
+        add_obj(m, K_ITEM, g, h);
+        sync_item(m, g, h);
+        WR32(g + 28, mirror_items(m, h->SubItem));
+        WR32(g + GITEM_SIZE, (uint32_t)(IPTR)GTMENUITEM_USERDATA(h));
+        if (prev)
+            WR32(prev, g);
+        else
+            first = g;
+        prev = g;
+    }
+    return first;
+}
+
+static uint32_t mirror_menus(qrx_mos_t *m, struct Menu *h)
+{
+    uint32_t first = 0, prev = 0;
+    for (; h; h = h->NextMenu) {
+        uint32_t g = qrx_mos_alloc(m, 48, MEMF_CLEAR);
+        if (!g)
+            break;
+        add_obj(m, K_MENU, g, h);
+        WR32(g + 14, guest_of_host_ptr(m, h->MenuName));
+        WR32(g + 18, mirror_items(m, h->FirstItem));
+        WR32(g + GMENU_SIZE, (uint32_t)(IPTR)GTMENU_USERDATA(h));
+        if (prev)
+            WR32(prev, g);
+        else
+            first = g;
+        prev = g;
+    }
+    sync_menus(m, h);
+    return first;
+}
+
+static void unmirror_items(qrx_mos_t *m, struct MenuItem *h)
+{
+    for (; h; h = h->NextItem) {
+        gobj_t *o = find_host(m, K_ITEM, h);
+        unmirror_items(m, h->SubItem);
+        if (o) {
+            qrx_mos_dealloc(m, o->guest);
+            o->kind = 0;
+        }
+    }
+}
+
+static struct Menu *host_menu(qrx_mos_t *m, uint32_t g)
+{
+    gobj_t *o = find_guest(m, K_MENU, g);
+    return o ? (struct Menu *)o->host : NULL;
+}
+
+static uint32_t gt_createmenus(qrx_mos_t *m)
+{
+    uint32_t nm = QRX_A(0), n = 0, i;
+    struct NewMenu *hm;
+    struct Menu *menu;
+    if (!libs_ok(m) || !GadToolsBase || !nm)
+        return 0;
+    while (qrx_mos_rd8(m, nm + n * 20u) != NM_END && n < 4096)
+        n++;
+    hm = (struct NewMenu *)calloc(n + 1, sizeof(*hm));
+    if (!hm)
+        return 0;
+    for (i = 0; i < n; i++) {
+        uint32_t e = nm + i * 20u, label = RD32(e + 2), key = RD32(e + 6);
+        hm[i].nm_Type = qrx_mos_rd8(m, e);
+        hm[i].nm_Label = label == 0xFFFFFFFFu ? NM_BARLABEL : (CONST_STRPTR)G(label);
+        hm[i].nm_CommKey = (CONST_STRPTR)G(key);
+        hm[i].nm_Flags = RD16(e + 10);
+        hm[i].nm_MutualExclude = (LONG)RD32(e + 12);
+        hm[i].nm_UserData = (APTR)(IPTR)RD32(e + 16);
+    }
+    hm[n].nm_Type = NM_END;
+    menu = CreateMenusA(hm, NULL);
+    free(hm);
+    if (!menu)
+        return 0;
+    return mirror_menus(m, menu);
+}
+
+static uint32_t gt_freemenus(qrx_mos_t *m)
+{
+    struct Menu *h = host_menu(m, QRX_A(0)), *x;
+    if (!h)
+        return 0;
+    for (x = h; x; x = x->NextMenu) {
+        gobj_t *o = find_host(m, K_MENU, x);
+        unmirror_items(m, x->FirstItem);
+        if (o) {
+            qrx_mos_dealloc(m, o->guest);
+            o->kind = 0;
+        }
+    }
+    FreeMenus(h);
+    return 0;
+}
+
+static uint32_t gt_getvisualinfo(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    APTR vi;
+    if (!libs_ok(m) || !GadToolsBase || !s)
+        return 0;
+    vi = GetVisualInfoA(s, NULL);
+    return vi ? token(m, K_VI, vi, 16) : 0;
+}
+
+static uint32_t gt_freevisualinfo(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_VI, QRX_A(0));
+    if (!o)
+        return 0;
+    FreeVisualInfo(o->host);
+    o->kind = 0;
+    qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t gt_layoutmenus(qrx_mos_t *m)
+{
+    struct Menu *h = host_menu(m, QRX_A(0));
+    gobj_t *vi = find_guest(m, K_VI, QRX_A(1));
+    struct TagItem t[2];
+    BOOL ok;
+    if (!h || !vi)
+        return 0;
+    t[0].ti_Tag = GTMN_NewLookMenus;
+    t[0].ti_Data = TRUE;
+    t[1].ti_Tag = TAG_DONE;
+    ok = LayoutMenusA(h, vi->host, t);
+    sync_menus(m, h);
+    return ok ? 1 : 0;
+}
+
+static uint32_t gt_getimsg(qrx_mos_t *m)
+{
+    qrx_mos_gui_pump(m);
+    return guest_rem_head(m, QRX_A(0) + 20);
+}
+
+static uint32_t gt_replyimsg(qrx_mos_t *m)
+{
+    if (QRX_A(1) && !qrx_mos_gui_reply(m, QRX_A(1)))
+        qrx_mos_dealloc(m, QRX_A(1));
+    return 0;
+}
+
+static uint32_t gt_createcontext(qrx_mos_t *m)
+{
+    /* GadTools gadgets do not work on 64-bit big-endian AROS yet (BOOPSI
+     * method structures, see docs/QRXMORPHOS.md); hand out a context so
+     * programs reach CreateGadgetA and see it fail there. */
+    uint32_t g = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+    if (g && QRX_A(0))
+        WR32(QRX_A(0), g);
+    return g;
+}
+
+static uint32_t gt_creategadget(qrx_mos_t *m)
+{
+    qrx_mos_log(m, "GadTools CreateGadgetA(kind %u): GadTools gadgets are not available on AROS 64 yet",
+                QRX_D(0));
+    return 0;
+}
+
+static uint32_t gt_freegadgets(qrx_mos_t *m)
+{
+    qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t gt_beginrefresh(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        BeginRefresh(w);
+    return 0;
+}
+
+static uint32_t gt_endrefresh(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        EndRefresh(w, QRX_D(0) ? TRUE : FALSE);
+    return 0;
+}
+
+static uint32_t i_setmenustrip(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    struct Menu *h = host_menu(m, QRX_A(1));
+    if (!w || !h)
+        return 0;
+    return SetMenuStrip(w, h) ? 1 : 0;
+}
+
+static uint32_t i_resetmenustrip(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    struct Menu *h = host_menu(m, QRX_A(1));
+    if (!w || !h)
+        return 0;
+    return ResetMenuStrip(w, h) ? 1 : 0;
+}
+
+static uint32_t i_clearmenustrip(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (w)
+        ClearMenuStrip(w);
+    return 0;
+}
+
+static uint32_t i_itemaddress(qrx_mos_t *m)
+{
+    struct Menu *h = host_menu(m, QRX_A(0));
+    struct MenuItem *it;
+    gobj_t *o;
+    if (!h)
+        return 0;
+    it = ItemAddress(h, (UWORD)QRX_D(0));
+    o = it ? find_host(m, K_ITEM, it) : NULL;
+    if (!o)
+        return 0;
+    sync_item(m, o->guest, it);
+    return o->guest;
+}
+
+static uint32_t i_onoffmenu(qrx_mos_t *m, int on)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    if (!w)
+        return 0;
+    if (on)
+        OnMenu(w, (UWORD)QRX_D(0));
+    else
+        OffMenu(w, (UWORD)QRX_D(0));
+    if (w->MenuStrip)
+        sync_menus(m, w->MenuStrip);
+    return 0;
+}
+
+static uint32_t i_onmenu(qrx_mos_t *m) { return i_onoffmenu(m, 1); }
+static uint32_t i_offmenu(qrx_mos_t *m) { return i_onoffmenu(m, 0); }
+
 /* ------------------------------------------------------------- graphics */
 
 #define RP_OR_RET(rp) struct RastPort *rp = host_rp(m, QRX_A(1)); if (!rp) return 0
@@ -1029,6 +1346,25 @@ static uint32_t g_textlength(qrx_mos_t *m)
     if (!qrx_mos_valid(m, QRX_A(0), QRX_D(0)))
         return 0;
     return (uint32_t)TextLength(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
+}
+
+/* TextExtent(rp A1, string A0, count D0, textExtent A2): struct TextExtent is te_Width,
+ * te_Height and te_Extent (MinX, MinY, MaxX, MaxY), all WORDs. */
+static uint32_t g_textextent(qrx_mos_t *m)
+{
+    struct TextExtent te;
+    uint32_t t = QRX_A(2);
+    RP_OR_RET(rp);
+    if (!t || !qrx_mos_valid(m, QRX_A(0), QRX_D(0)) || !qrx_mos_valid(m, t, 12))
+        return 0;
+    TextExtent(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0), &te);
+    WR16(t, te.te_Width);
+    WR16(t + 2, te.te_Height);
+    WR16(t + 4, te.te_Extent.MinX);
+    WR16(t + 6, te.te_Extent.MinY);
+    WR16(t + 8, te.te_Extent.MaxX);
+    WR16(t + 10, te.te_Extent.MaxY);
+    return 0;
 }
 
 static uint32_t g_openfont(qrx_mos_t *m)
@@ -1336,6 +1672,7 @@ static uint32_t i_displaybeep(qrx_mos_t *m)
 #define g_scrollraster i_nop
 #define g_text i_nop
 #define g_textlength i_nop
+#define g_textextent i_nop
 #define g_openfont i_fail
 #define g_closefont i_nop
 #define g_setfont i_nop
@@ -1353,6 +1690,38 @@ static uint32_t i_displaybeep(qrx_mos_t *m)
 #define c_writergbpixel i_nop
 #define c_readrgbpixel i_nop
 #define c_getcybermapattr i_nop
+#define gt_createmenus i_fail
+#define gt_freemenus i_nop
+#define gt_getvisualinfo i_fail
+#define gt_freevisualinfo i_nop
+#define gt_layoutmenus i_fail
+#define gt_createcontext i_fail
+#define gt_creategadget i_fail
+#define gt_freegadgets i_nop
+#define gt_beginrefresh i_nop
+#define gt_endrefresh i_nop
+#define i_setmenustrip i_fail
+#define i_resetmenustrip i_fail
+#define i_clearmenustrip i_nop
+#define i_itemaddress i_fail
+#define i_onmenu i_nop
+#define i_offmenu i_nop
+
+static uint32_t gt_getimsg(qrx_mos_t *m)
+{
+    uint32_t port = QRX_A(0), head = RD32(port + 20), succ;
+    if (!head || !(succ = RD32(head)))
+        return 0;
+    WR32(port + 20, succ);
+    WR32(succ + 4, port + 20);
+    return head;
+}
+
+static uint32_t gt_replyimsg(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
 
 #endif
 
@@ -1360,12 +1729,17 @@ static uint32_t i_displaybeep(qrx_mos_t *m)
 
 static const qrx_mos_func_t intuition_funcs[] = {
     { -66, "CloseScreen", any_nop, 0 },
+    { -54, "ClearMenuStrip", i_clearmenustrip, 0 },
     { -72, "CloseWindow", i_closewindow, 0 },
     { -96, "DisplayBeep", i_displaybeep, 0 },
+    { -144, "ItemAddress", i_itemaddress, 0 },
     { -150, "ModifyIDCMP", i_modifyidcmp, 0 },
     { -168, "MoveWindow", i_movewindow, 0 },
+    { -180, "OffMenu", i_offmenu, 0 },
+    { -192, "OnMenu", i_onmenu, 0 },
     { -198, "OpenScreen", any_fail, 0 },
     { -204, "OpenWindow", i_openwindow, 0 },
+    { -264, "SetMenuStrip", i_setmenustrip, 0 },
     { -276, "SetWindowTitles", i_setwindowtitles, 0 },
     { -288, "SizeWindow", i_sizewindow, 0 },
     { -306, "WindowToBack", i_windowtoback, 0 },
@@ -1381,8 +1755,13 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", any_fail, 0 },
+    { -636, "NewObjectA", qrx_mos_boopsi_newobject, 0 },
+    { -642, "DisposeObject", qrx_mos_boopsi_dispose, 0 },
+    { -648, "SetAttrsA", qrx_mos_boopsi_setattrs, 0 },
+    { -654, "GetAttr", qrx_mos_boopsi_getattr, 0 },
     { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
     { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
+    { -702, "ResetMenuStrip", i_resetmenustrip, 0 },
 };
 
 const qrx_mos_libdef_t qrx_mos_intuition_lib = {
@@ -1410,6 +1789,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -348, "SetBPen", g_setbpen, 0 },
     { -354, "SetDrMd", g_setdrmd, 0 },
     { -396, "ScrollRaster", g_scrollraster, 0 },
+    { -690, "TextExtent", g_textextent, 0 },
     { -810, "EraseRect", g_eraserect, 0 },
     { -840, "ObtainBestPenA", g_obtainbestpen, 0 },
     { -894, "SetABPenDrMd", g_setabpendrmd, 0 },
@@ -1437,4 +1817,25 @@ static const qrx_mos_func_t cgx_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_cybergraphics_lib = {
     "cybergraphics.library", 50, 1, 64, cgx_funcs,
     sizeof(cgx_funcs) / sizeof(cgx_funcs[0])
+};
+
+static const qrx_mos_func_t gadtools_funcs[] = {
+    { -30, "CreateGadgetA", gt_creategadget, 0 },
+    { -36, "FreeGadgets", gt_freegadgets, 0 },
+    { -48, "CreateMenusA", gt_createmenus, 0 },
+    { -54, "FreeMenus", gt_freemenus, 0 },
+    { -66, "LayoutMenusA", gt_layoutmenus, 0 },
+    { -72, "GT_GetIMsg", gt_getimsg, 0 },
+    { -78, "GT_ReplyIMsg", gt_replyimsg, 0 },
+    { -84, "GT_RefreshWindow", any_nop, 0 },
+    { -90, "GT_BeginRefresh", gt_beginrefresh, 0 },
+    { -96, "GT_EndRefresh", gt_endrefresh, 0 },
+    { -114, "CreateContext", gt_createcontext, 0 },
+    { -126, "GetVisualInfoA", gt_getvisualinfo, 0 },
+    { -132, "FreeVisualInfo", gt_freevisualinfo, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_gadtools_lib = {
+    "gadtools.library", 50, 1, 64, gadtools_funcs,
+    sizeof(gadtools_funcs) / sizeof(gadtools_funcs[0])
 };

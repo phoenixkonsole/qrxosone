@@ -26,14 +26,28 @@ No AmigaOS 4 system file is needed or used.
   quoting), then atexit functions and `.dtors`. printf and friends read SysV variable arguments
   (r3..r10, f1..f8, the caller's parameter save area, or a `va_list`); FILE streams are guest
   structures with `_r = _w = 0`, so the inline getc/putc macros always call into QRXOS4.
+  The startup code of 2007's newlib instead calls a private exec interface (`ExecBase+670`, method
+  +128) with start tags (3 &DOSBase, 4 &IDOS, 5 main); QRXOS4 runs the same start from there, with
+  `.ctors`/`.dtors` taken from the ELF section headers. IsNative is true for the program's image.
+- **Variable arguments**: AmigaOS 4's interfaces are compiled with `linearvarargs`: the variable
+  part of OpenWindowTags, NewDTObject, IDoMethod, Printf... is always one array in the caller's
+  parameter area (`8(r1)` on), whatever registers are free. QRXOS4 hands that array to the
+  method's fixed-argument sibling (OpenWindowTagList, NewDTObjectA, IDoMethodA, VPrintf).
+- **Windows**: intuition, graphics and cybergraphics go to QRXMorphOS' window bridge
+  (`qrx_mos_gui.c`): real AROS windows on the QRX OS One 64 Workbench.
+- **Picasso96 and pictures** (`qrx_os4_gfx.c`, `qrx_os4_png.c`): a Picasso96 bitmap is chunky
+  memory in guest memory in the RGB format asked for (the program may lock it and write pixels
+  itself); p96WritePixelArray, p96RectFill, BltBitMapRastPort... convert to ARGB and draw through
+  cybergraphics WritePixelArray. datatypes pictures: NewDTObject decodes PNG (zlib), GetDTAttrs
+  gives the BitMapHeader or a bitmap, PDTM_READPIXELARRAY copies the pixels. dos ExAll is there too.
 
 ## Build
 
 ```sh
 cd tools/qrxppc
 python3 gen_os4.py <SDK>/Include/interfaces <SDK newlib>/lib/libc.a os4gen/qrx_os4_gen.h <AROS source>
-cc -O2 -I. qrx_os4.c qrx_os4_newlib.c qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c \
-   qrx-os4.c qrx_ppc.c qrx_ppc_fpu.c -lm -o qrx-os4
+cc -O2 -I. qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c qrx_os4_gfx.c qrx_os4_png.c qrx_mos.c \
+   qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx-os4.c qrx_ppc.c qrx_ppc_fpu.c -lz -lm -o qrx-os4
 ./qrx-os4 [--trace] [--stats] [--assign NAME=dir]... program [arguments]
 ```
 
@@ -45,6 +59,9 @@ cc -O2 -I. qrx_os4.c qrx_os4_newlib.c qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx
 | Fortune 1.0 | 2014 | Runs, on the host and in QRX OS One 64: reads its 700 KB file with FReadLine, prints a fortune; 77055 calls, none missing |
 | D 2.2 | 2019 | Starts; needs reactive.library (a third-party AmigaOS 4 library: loading those is not done yet) |
 | iTimeCalc 1.1 | 2006, pre-release SDK | Its IExec table differs from the released one: not supported |
+| Animal Keeper 0.2 | 2007 newlib, Picasso96, datatypes | Runs in QRX OS One 64 as a window on the Workbench: its PNG graphics, the 8x8 board, score line and timer bar (`docs/qrxos4-animalkeeper.png`); no sound (8SVX sounds through datatypes are not done) |
+| 5inarow | clib2, ReAction | Starts; needs window.class/layout.gadget (ReAction is not done) |
+| MineSweeper (2007) | LZMA-packed, MiniGL | The unpacked program needs minigl.library (OpenGL): not done |
 
 AmigaOS 4 dos.library additions done (`qrx_os4_dos.c`): AllocDosObject for DOS_FREADLINEDATA and
 DOS_EXAMINEDATA, ExamineObject(Tags), ObtainDirContext(Tags)/ExamineDir/ReleaseDirContext,
@@ -52,5 +69,8 @@ FReadLine, GetFileSize, GetFilePosition, ChangeFilePosition.
 
 In QRX OS One 64: `build64.sh` builds `QRXOS4`; run it like `QRXOS4 --assign S=dir program args`.
 
-Not yet: loading AmigaOS 4
-libraries (ELF .library files), Intuition windows and ReAction, Hollywood Player.
+Not yet: loading AmigaOS 4 libraries (ELF .library files), ReAction (window.class and the
+gadget classes), sound datatypes and AHI, MiniGL, self-unpacking (LZMA) executables, Hollywood Player.
+
+The classic vectors from AROS' `.conf` files start at vector 5 (-30) except for exec and dos,
+which list their four standard vectors; locale.library has AmigaOS' private -30 in front.

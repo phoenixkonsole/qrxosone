@@ -68,3 +68,10 @@ SHA-256 to `SHA256SUMS.full`.
 game used for the DirectDraw demonstration: PrBoom-plus (Doom engine, GPL) with
 SDL 1.2 (LGPL) and the Freedoom IWAD (BSD) - sources, data and licences in
 `doom/README.md`.
+
+## obs-studio/
+
+OBS Studio 32.2.2 and what only its port needs (x264, mbedTLS, curl, Jansson, SpeexDSP, SIMDe, uthash), unchanged,
+for PawCast (`tools/obs`); see `obs-studio/README.md`. Qt, FFmpeg and the base libraries come from `freecad/`,
+`vlc/` and `gimp/`.
+

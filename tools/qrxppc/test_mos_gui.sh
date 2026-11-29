@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # QRXMorphOS windows in QRX OS One 64: boots the 64-bit AROS with graphics
 # (qrx_ec64_run, headless, booting from a host directory), runs the MorphOS
-# program mos-tests/gui, types "qrx", clicks into its window and on its close
-# gadget, and checks the console; the screen goes to WORK/gui.ppm.
+# program mos-tests/gui, types "qrx", clicks into its window, picks About,
+# Toggle and Quit from its GadTools menu, and checks the console; the screen
+# goes to WORK/gui.ppm.
 #   test_mos_gui.sh <QRXMorphOS for m68k64> <AROS bin dir> <EC64Input for m68k64> [work dir]
 # EC64Input: tools/armithlon/ec64input/EC64Input.c built with the m68k64 clang.
 # QRX_EC64_RUN: the engine's qrx_ec64_run (cmake -DQRX_ENABLE_MUSASHI=ON, ninja qrx_ec64_run).
@@ -33,8 +34,17 @@ Run >NIL: C:EC64Input
 Wait 2
 QRXMorphOS SYS:MorphOS/gui
 EOS
-# the window opens at 60,60: the close gadget is at its top left corner
-printf '14 text qrx\n15 move 250 200\n15.3 click 0\n16.5 move 66 67\n16.8 click 0\n' > "$W/events.txt"
+# right button held over the window, menu "Project" in the screen bar, items
+# About, Toggle and Quit 10 pixels apart
+{
+    printf '14 text qrx\n15 move 250 200\n15.3 click 0\n'
+    t=16
+    for y in 22 32 42; do
+        printf '%s move 250 200\n%s.2 down 1\n%s.5 move 25 6\n%s.9 move 30 %s\n' $t $t $t $t $y
+        printf '%s.2 move 32 %s\n%s.6 up 1\n' $((t + 1)) $((y + 1)) $((t + 1))
+        t=$((t + 3))
+    done
+} > "$W/events.txt"
 mods=()
 for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource boot/native/Devs/timer.device \
          boot/native/Libs/expansion.library Devs/bootloader.resource Libs/dos.library Devs/lddemon.resource \
@@ -47,14 +57,15 @@ for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resou
          Devs/Drivers/ec64gfx.hidd; do
     [ -f "$A/$m" ] && mods+=("$A/$m")
 done
-timeout 400 "$RUN" --cores 2 --ram 512 --hostfs "$SYS" --cmdline econsole-startup --seconds 24 \
+timeout 400 "$RUN" --cores 2 --ram 512 --hostfs "$SYS" --cmdline econsole-startup --seconds 28 \
     --events "$W/events.txt" --capture-at "13:$W/gui.ppm" "$CORE" "${mods[@]}" > "$W/gui.log" 2>&1
 fail=0
 for p in "PASS OpenWindowTagList" "PASS ReadRGBPixel after FillPixelArray" \
          "PASS ReadRGBPixel after WritePixelArray" "PASS RectFill with pen 1" 'typed "qrx", 1 click(s)' \
-         "PASS IDCMP_VANILLAKEY" "PASS IDCMP_MOUSEBUTTONS" "gui: 0 failure(s)"; do
+         "PASS GadTools menus" "PASS IDCMP_VANILLAKEY" "PASS IDCMP_MOUSEBUTTONS" \
+         "PASS IDCMP_MENUPICK (About, Toggle checked, Quit)" "gui: 0 failure(s)"; do
     grep -qF -- "$p" "$W/gui.log" || { echo "FAIL no '$p' (see $W/gui.log)" >&2; fail=$((fail + 1)); }
 done
-[ $fail -eq 0 ] && echo "ok   MorphOS window on the QRX OS One 64 desktop: drawing, keys, mouse, close gadget (screen: $W/gui.ppm)"
+[ $fail -eq 0 ] && echo "ok   MorphOS window on the QRX OS One 64 desktop: drawing, keys, mouse, GadTools menu (screen: $W/gui.ppm)"
 echo "$fail failures"
 exit $((fail != 0))
