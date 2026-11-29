@@ -19,7 +19,9 @@ EXTRA="$C -L$LO_STAGE/lib -llzma -lintl -liconv"
 # One AROS segment per section: without these the program has 449,066 sections (COMDAT groups and
 # one exception table per function) for LoadSeg to allocate and relocate; with them 19.
 EXTRA="-Wl,--force-group-allocation -Wl,-T,$LO_TOOLS/merge-except.ld $EXTRA"
-export QRX_EXTRA_LIBS="$( [ -f "$T" ] && echo "$T ")$EXTRA"
+# the RTTI table only for the final link (below): in every other program, configure's tests
+# included, its weak references would stay open
+export QRX_EXTRA_LIBS="$EXTRA"
 make "$@" || true
 mapfile -t archives < <(find workdir/LinkTarget instdir/program -name '*.a' -type f | sort)
 "$LO_TOOLS/mkrttitable.sh" "$T" "${archives[@]}"
