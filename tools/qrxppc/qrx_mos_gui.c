@@ -2316,6 +2316,104 @@ static uint32_t g_getbitmapattr(qrx_mos_t *m)
     return (uint32_t)GetBitMapAttr((struct BitMap *)o->host, QRX_D(1));
 }
 
+/* ------------------------------------------- mirrors for the MUI layer
+ * Zune's windows, RastPorts and DrawInfos as a custom class sees them
+ * (_window(obj), _rp(obj), _dri(obj)): mirrors of objects QRXMorphOS does
+ * not own. */
+
+uint32_t qrx_mos_gui_font(qrx_mos_t *m, void *tf)
+{
+    return libs_ok(m) ? font_mirror(m, (struct TextFont *)tf) : 0;
+}
+
+uint32_t qrx_mos_gui_screen(qrx_mos_t *m, void *s)
+{
+    return libs_ok(m) ? screen_mirror(m, (struct Screen *)s) : 0;
+}
+
+uint32_t qrx_mos_gui_rastport(qrx_mos_t *m, void *hrp)
+{
+    struct RastPort *rp = (struct RastPort *)hrp;
+    gobj_t *o;
+    uint32_t g;
+    if (!rp || !libs_ok(m))
+        return 0;
+    if ((o = find_host(m, K_RP, rp)) != NULL) {
+        sync_rp(m, o->guest, rp);
+        return o->guest;
+    }
+    g = qrx_mos_alloc(m, 100, MEMF_CLEAR);
+    if (!g || !(o = add_obj(m, K_RP, g, rp)))
+        return 0;
+    o->flags |= OF_FOREIGN;
+    sync_rp(m, g, rp);
+    return g;
+}
+
+uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *hw)
+{
+    struct Window *w = (struct Window *)hw;
+    gobj_t *o;
+    uint32_t gw;
+    if (!w || !libs_ok(m))
+        return 0;
+    if ((o = find_host(m, K_WIN, w)) != NULL) {
+        sync_window(m, o->guest, w);
+        return o->guest;
+    }
+    gw = qrx_mos_alloc(m, 136 + 64, MEMF_CLEAR);
+    if (!gw || !(o = add_obj(m, K_WIN, gw, w)))
+        return 0;
+    o->flags |= OF_FOREIGN;
+    sync_window(m, gw, w);
+    WR32(gw + 46, screen_mirror(m, w->WScreen));
+    WR32(gw + 50, qrx_mos_gui_rastport(m, w->RPort));
+    WR32(gw + 128, font_mirror(m, w->IFont));
+    o->a = RD32(gw + 50);
+    o->c = RD32(gw + 46);
+    return gw;
+}
+
+uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *hd)
+{
+    struct DrawInfo *d = (struct DrawInfo *)hd;
+    gobj_t *o;
+    uint32_t g, pens, i, n;
+    if (!d || !libs_ok(m))
+        return 0;
+    if ((o = find_host(m, K_DRI, d)) != NULL)
+        return o->guest;
+    n = d->dri_NumPens;
+    g = qrx_mos_alloc(m, 64 + (n + 1) * 2, MEMF_CLEAR);
+    if (!g || !(o = add_obj(m, K_DRI, g, d)))
+        return 0;
+    o->flags |= OF_FOREIGN;
+    pens = g + 64;
+    for (i = 0; i < n; i++)
+        WR16(pens + i * 2, d->dri_Pens[i]);
+    WR16(pens + n * 2, 0xFFFF);
+    WR16(g + 0, d->dri_Version);
+    WR16(g + 2, n);
+    WR32(g + 4, pens);
+    WR32(g + 8, font_mirror(m, d->dri_Font));
+    WR16(g + 12, d->dri_Depth);
+    return g;
+}
+
+/* a mirror whose host object went away (a Zune window closed) */
+void qrx_mos_gui_forget(qrx_mos_t *m, void *host)
+{
+    gui_t *g = (gui_t *)m->gui;
+    uint32_t i;
+    for (i = 0; g && i < MAX_OBJ; i++) {
+        gobj_t *o = &g->obj[i];
+        if (o->kind && o->host == host && (o->flags & OF_FOREIGN)) {
+            qrx_mos_dealloc(m, o->guest);
+            drop_obj(o);
+        }
+    }
+}
+
 /* ------------------------------------------------------ own screens */
 
 /* SA_* tags whose data is a pointer into guest memory the host may read in

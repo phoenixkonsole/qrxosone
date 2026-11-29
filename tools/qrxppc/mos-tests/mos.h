@@ -464,6 +464,61 @@ static inline LONG AvailFonts(APTR buf, LONG n, ULONG f) { REG_A0 = (ULONG)buf; 
 #define AFF_MEMORY 1
 #define AFF_DISK 2
 
+/* MUI custom classes (mcc.c) */
+static inline APTR MUI_CreateCustomClass(APTR base, STRPTR super, APTR supermcc, ULONG size, APTR disp) { REG_A0 = (ULONG)base; REG_A1 = (ULONG)super; REG_A2 = (ULONG)supermcc; REG_D0 = size; REG_A3 = (ULONG)disp; return (APTR)call_os(MUIMasterBase, -108); }
+static inline ULONG MUI_DeleteCustomClass(APTR mcc) { REG_A0 = (ULONG)mcc; return call_os(MUIMasterBase, -114); }
+static inline void MUI_Redraw(APTR o, ULONG f) { REG_A0 = (ULONG)o; REG_D0 = f; call_os(MUIMasterBase, -102); }
+static inline APTR NewObjectA(APTR cl, STRPTR id, const struct TagItem *t) { REG_A0 = (ULONG)cl; REG_A1 = (ULONG)id; REG_A2 = (ULONG)t; return (APTR)call_os(IntuitionBase, -636); }
+static inline void DisposeObject(APTR o) { REG_A0 = (ULONG)o; call_os(IntuitionBase, -642); }
+/* struct MUI_CustomClass: mcc_Super at 20, mcc_Class at 24; struct IClass: cl_Super at 24, cl_InstOffset at 32 */
+#define MCC_CLASS(mcc) (*(APTR *)((char *)(mcc) + 24))
+#define CL_SUPER(cl) (*(APTR *)((char *)(cl) + 24))
+#define INST_DATA(cl, o) ((void *)((char *)(o) + *(UWORD *)((char *)(cl) + 32)))
+static inline ULONG DoSuperMethodA(APTR cl, APTR o, const ULONG *msg) { return CallHookPkt((struct Hook *)CL_SUPER(cl), o, (APTR)msg); }
+/* MUI_NotifyData (28 bytes) and MUI_AreaData in front of the instance data */
+#define MUI_RI(o) (*(ULONG **)((char *)(o) + 28))
+#define _win(o) ((APTR)MUI_RI(o)[0])
+#define _pens(o) ((UWORD *)MUI_RI(o)[3])
+#define _rp(o) ((APTR)MUI_RI(o)[5])
+#define _left(o) (*(WORD *)((char *)(o) + 52))
+#define _top(o) (*(WORD *)((char *)(o) + 54))
+#define _width(o) (*(WORD *)((char *)(o) + 56))
+#define _height(o) (*(WORD *)((char *)(o) + 58))
+#define _mleft(o) (_left(o) + *((signed char *)(o) + 60))
+#define _mtop(o) (_top(o) + *((signed char *)(o) + 61))
+#define _mwidth(o) (_width(o) - *((signed char *)(o) + 62))
+#define _mheight(o) (_height(o) - *((signed char *)(o) + 63))
+#define _mright(o) (_mleft(o) + _mwidth(o) - 1)
+#define _mbottom(o) (_mtop(o) + _mheight(o) - 1)
+struct MUI_MinMax { WORD MinWidth, MinHeight, MaxWidth, MaxHeight, DefWidth, DefHeight; };
+struct MUI_EventHandlerNode {
+    APTR ehn_Node[2];
+    UBYTE ehn_Reserved, ehn_Priority;
+    UWORD ehn_Flags;
+    APTR ehn_Object, ehn_Class;
+    ULONG ehn_Events;
+};
+#define OM_NEW 0x101
+#define OM_DISPOSE 0x102
+#define MUIM_AskMinMax 0x80423874UL
+#define MUIM_Cleanup 0x8042D985UL
+#define MUIM_Draw 0x80426F3FUL
+#define MUIM_HandleEvent 0x80426D66UL
+#define MUIM_Setup 0x80428354UL
+#define MUIM_Window_AddEventHandler 0x804203B7UL
+#define MUIM_Window_RemEventHandler 0x8042679EUL
+#define MUIA_LeftEdge 0x8042BEC6UL
+#define MUIA_TopEdge 0x8042509BUL
+#define MUIA_Width 0x8042B59CUL
+#define MUIA_Height 0x80423237UL
+#define MUIA_Group_Horiz 0x8042536BUL
+#define MADF_DRAWOBJECT 1
+#define MPEN_SHINE 0
+#define MPEN_TEXT 5
+#define MPEN_FILL 6
+#define MUI_EventHandlerRC_Eat 1
+#define SELECTDOWN 0x68
+
 /* printf with RawDoFmt semantics: all arguments are passed as LONGs, so
  * use %ld/%lu/%lx/%s. */
 #define Printf(fmt, ...) do { ULONG _a[] = { 0, ##__VA_ARGS__ }; VPrintf(fmt, _a + 1); } while (0)
