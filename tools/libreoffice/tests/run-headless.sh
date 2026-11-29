@@ -22,6 +22,10 @@ tar -xJf "$ARCHIVE" -C "$SYS/Apps"
 # (dialog .ui files, templates; up to 37 characters); without a window they are not used.
 find "$SYS/Apps" -depth ! -type d | awk -F/ 'length($NF) > 30' | tee "$W/long-names.txt" | while read -r f; do rm -f "$f"; done
 echo "left out (names > 30 characters): $(wc -l < "$W/long-names.txt")"
+# fontconfig names its cache files "<md5>-be64.cache-9" (45 characters, its temporary files 56): on FFS the
+# AROS 64 of 2026-11-24 crashed its file system handler on them (fixed on this branch, 21aa2dd: an error
+# now). On the test disk fontconfig keeps no cache; the package itself is unchanged.
+sed -i '/<cachedir/d' "$SYS/Apps/libreoffice/etc/fonts/fonts.conf"
 printf 'Hello from LibreOffice on QRX OS One 64.\nZweite Zeile: Grüße.\n' > "$SYS/hello.txt"
 cat > "$SYS/S/Startup-Sequence" <<'EOF'
 SetClock LOAD
