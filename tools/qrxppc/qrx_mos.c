@@ -846,6 +846,22 @@ static void stop(qrx_mos_t *m, const char *fmt, ...)
     m->exited = 2;
 }
 
+void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m->error, sizeof(m->error), fmt, ap);
+    va_end(ap);
+    m->exited = 2;
+}
+
+uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
+{
+    if (libi >= m->nlibs)
+        return 0;
+    return lib_call(m, libi, lvo);
+}
+
 static uint32_t service(qrx_mos_t *m, uint32_t svc)
 {
     switch (svc) {
@@ -907,6 +923,14 @@ static int exec_loop(qrx_mos_t *m)
             } else {
                 uint32_t li = (pc >> 16) & 0x0FFFu;
                 uint32_t lvo = pc & 0xFFFFu;
+                if (li >= 0x800u && m->ext_magic) {
+                    r = m->ext_magic(m, pc);
+                    if (m->exited)
+                        return 0;
+                    m->ppc.cpu.gpr[3] = r;
+                    m->ppc.cpu.pc = m->ppc.cpu.lr;
+                    continue;
+                }
                 if (li >= m->nlibs) {
                     stop(m, "jump into reserved address 0x%08x (lr 0x%08x)", pc,
                          m->ppc.cpu.lr);

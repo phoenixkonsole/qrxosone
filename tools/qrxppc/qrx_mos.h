@@ -199,6 +199,10 @@ typedef struct qrx_mos {
     uint64_t insns;
     uint32_t lib_calls;
     char error[256];
+
+    /* Other HLE layers (QRXOS4): magic library indexes 0x800 and up go here. */
+    uint32_t (*ext_magic)(struct qrx_mos *m, uint32_t pc);
+    void *ext;
 } qrx_mos_t;
 
 /* Lifetime. */
@@ -258,6 +262,10 @@ uint32_t qrx_mos_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj,
                            uint32_t msg);
 
 void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...);
+/* Stops the guest with an error (m->error, exited = 2). */
+void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...);
+/* Calls library libi's function at the (negative) LVO with the EmulHandle registers. */
+uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo);
 uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version);
 
 /* RawDoFmt engine: 68k data stream (16-bit %d unless 'l').  Writes through
