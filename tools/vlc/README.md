@@ -31,6 +31,21 @@ tools/vlc/build-vlc.sh                       # bootstrap, configure, Kern und Mo
 tools/vlc/package-appstore.sh OUT [rev]      # OUT/vlc-3.0.24-qrx-<rev>.tar.xz, Größe und SHA-256 für den Katalog
 ```
 
+**Mit FPU** (Paket ab Revision 2): Der m68k64-clang muss `-mhard-float` können (ab `031f334`), und AROS 64 muss die
+FPU bei jedem Taskwechsel sichern (ab `4507ebe`); beides gibt es noch nicht in `prebuilt-toolchains` (fb37e6d).
+Gebaut aus diesem Branch: LLVM mit `tools/armithlon/ec64-llvm/build.sh` (dazu `ninja llvm-as`) und
+`build-runtimes.sh`, AROS 64 mit `tools/armithlon/aros-qrx/build-linux.sh` (`QRX_BUILD_PTHREAD=1`). Dann:
+
+```sh
+export QRX_FPU=1 QRX_LLVM_BIN=<llvm build>/bin QRX_AROS64=<aros build>/bin/native-m68k64
+tools/vlc/fetch.sh && tools/vlc/build-ffmpeg.sh && tools/vlc/build-compat.sh && tools/vlc/build-vlc.sh
+tools/vlc/package-appstore.sh OUT 2
+```
+
+Mit `QRX_FPU=1` kommen FFmpegs Float-Decoder für AAC, AC-3 und MP1/2/3 dazu (FFmpeg wählt sie vor den
+Festkomma-Varianten), außerdem `modules-fpu.list` (Zeitdehnung `scaletempo`, Equalizer, Float-Mixer). Das Programm
+enthält dann keine Soft-Float-Routinen mehr.
+
 `env.sh` legt die Cross-Compiler-Hüllen `m68k64-aros-*` an und schreibt einige POSIX-Header als Overrides in den
 Staging-Sysroot (`sdk-overrides.py`); das SDK selbst bleibt unverändert. `build-vlc.sh` kann einzeln
 `configure`, `make` oder `link` ausführen. Der komplette Bau aus einem leeren Arbeitsverzeichnis dauert auf
@@ -87,7 +102,20 @@ Der 68100EC64 hat keine FPU: Jede Gleitkommaoperation ist ein Aufruf in die Soft
   H.264-Deblocking auf Nicht-Referenzbildern), `--swscale-mode=0`. Mehr Tempo auf Kosten der Bildqualität:
   `--avcodec-skiploopfilter=4`, `--avcodec-skip-frame=1`.
 
-Gemessen auf der x86-64-Referenzmaschine (`qrxboot`/`qrx_ec64_run`, **Interpreter ohne JIT**, etwa 80 Millionen
+**Gemessen am 29.11.2026** mit der Engine aus diesem Branch (Long-Mode-JIT, auf x86-64 aus dem AArch64-Code
+übersetzt), AROS 64 aus diesem Branch, zwei EC64-Kerne, FPU-Build (Revision 2):
+
+| Test (H.264 320×180 + AAC 48 kHz, 60 s, im Fenster) | ohne SMP-Verteilung | `QRX_EC64_SMP_SPREAD=1` |
+| --- | --- | --- |
+| VLC allein | 59,3 s Ton lückenlos, keine verspäteten Bilder | 59,4 s, keine verspäteten Bilder |
+| VLC neben QRXDesktop mit Wallpaper | 59,4 s, keine verspäteten Bilder | 59,3 s, keine verspäteten Bilder, Last auf beiden Kernen |
+
+Mit dem AROS 64 aus `prebuilt-toolchains` (fb37e6d) war VLC unter `QRX_EC64_SMP_SPREAD=1` instabil (Ton brach ab,
+Blockfehler, Hänger). Behoben durch `69cdfb1` (m68k64-Atomics mit CAS statt `Disable()`, vorher lief auf SMP jedes
+`Signal()`/`Wait()` über das globale Forbid). Offen auf OS-Seite: zeitbegrenzte Wartezeiten und `nanosleep` haben
+20 ms Auflösung (timer.device am 50-Hz-VBlank, `tests/smp-timing.c`).
+
+Früher gemessen auf der x86-64-Referenzmaschine (`qrxboot`/`qrx_ec64_run`, **Interpreter ohne JIT**, etwa 80 Millionen
 Befehle pro Sekunde): Ton allein (AAC 48 kHz Stereo, 60 s) läuft in Echtzeit und lückenlos (59,3 s Ton im Mitschnitt,
 440-Hz-Testton als 444 Hz gezählt). H.264 320×180 mit Ton schafft der Interpreter nicht in Echtzeit: VLC verwirft
 Bilder, nach einigen Sekunden auch Ton. Mit dem Long-Mode-JIT des Hosts (AArch64) ist nicht gemessen worden.
@@ -101,7 +129,7 @@ tools/vlc/tests/run-guest.sh QRXVLC MEDIA "SYS:VLC/qrxvlc -I dummy --vout=vdummy
 tools/vlc/tests/run-gui.sh QRXVLC MEDIA "SYS:Media/x.mp4" 45 /tmp/gui      # /tmp/gui.ppm, /tmp/gui.wav, /tmp/gui.log
 ```
 
-Geprüft (28.11.2026, zwei EC64-Kerne): MP3, H.264/AAC (MP4), MPEG-4/AC-3 (AVI) und VP8/Opus (WebM) spielen bis zum Ende
+Geprüft (28.11.2026, Interpreter; 29.11.2026 FPU-Build mit JIT, mit und ohne SMP-Verteilung, zwei EC64-Kerne): MP3, H.264/AAC (MP4), MPEG-4/AC-3 (AVI) und VP8/Opus (WebM) spielen bis zum Ende
 und beenden sauber; das Fenster zeigt Video mit richtigen Farben und Seitenverhältnis, Titel, Zeiten und Balken.
 Nicht im Gast geprüft: ASL-Requester, Drag&Drop, Vollbild, Tastatur und Maus (der Test hat keine Eingaben).
 

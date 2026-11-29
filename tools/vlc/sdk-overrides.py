@@ -32,8 +32,11 @@ put("aros/features.h", s.replace(old, "#if 0 /* QRX: LP64, off_t is 64 bits; see
 
 s = read("netdb.h")
 m = re.search(r"#ifndef KERNEL\n\n#include <bsdsocket/socketbasetags.h>.*?#define h_errno .*?\n\n#endif\n", s, re.S)
-assert m, "netdb.h: bsdsocket block not found"
-s = s[:m.start()] + "extern int h_errno;\n" + s[m.end():]
+if m:        # AROS 64 of prebuilt-toolchains fb37e6d
+    s = s[:m.start()] + "extern int h_errno;\n" + s[m.end():]
+else:        # newer AROS 64 (claude/qrx-22.5.11): its own switch keeps proto/socket.h out
+    assert "BSDSOCKET_NOLIBDEFINES" in s, "netdb.h: neither the bsdsocket block nor BSDSOCKET_NOLIBDEFINES"
+    s = "#ifndef BSDSOCKET_NOLIBDEFINES\n#define BSDSOCKET_NOLIBDEFINES 1\n#endif\n" + s
 decl = """
 /* QRX OS One 64: POSIX resolver of libqrxaroscompat (tools/armithlon/rust/compat/qrxnet.c) and of
  * tools/vlc/src/compat/qrxvlccompat.c */
@@ -61,33 +64,34 @@ i = s.rindex("#endif /* !NETDB_H */")
 put("netdb.h", s[:i] + decl + "\n" + s[i:])
 
 s = read("sys/socket.h")
-decl = """
-/* QRX OS One 64: the POSIX socket functions of libqrxaroscompat (board network service) */
-#ifndef _KERNEL
-#include <sys/types.h>
-#ifdef __cplusplus
-extern "C" {
-#endif
-int socket(int, int, int);
-int socketpair(int, int, int, int[2]);
-int bind(int, const struct sockaddr *, socklen_t);
-int connect(int, const struct sockaddr *, socklen_t);
-int listen(int, int);
-int accept(int, struct sockaddr *, socklen_t *);
-int shutdown(int, int);
-ssize_t send(int, const void *, size_t, int);
-ssize_t recv(int, void *, size_t, int);
-ssize_t sendto(int, const void *, size_t, int, const struct sockaddr *, socklen_t);
-ssize_t recvfrom(int, void *, size_t, int, struct sockaddr *, socklen_t *);
-int getsockopt(int, int, int, void *, socklen_t *);
-int setsockopt(int, int, int, const void *, socklen_t);
-int getsockname(int, struct sockaddr *, socklen_t *);
-int getpeername(int, struct sockaddr *, socklen_t *);
-#ifdef __cplusplus
-}
-#endif
-#endif
-"""
+# The POSIX socket functions of libqrxaroscompat (board network service): each declared here unless
+# the SDK declares it (newer AROS 64 declares most of them itself).
+protos = [
+    ("socket", "int socket(int, int, int);"),
+    ("socketpair", "int socketpair(int, int, int, int[2]);"),
+    ("bind", "int bind(int, const struct sockaddr *, socklen_t);"),
+    ("connect", "int connect(int, const struct sockaddr *, socklen_t);"),
+    ("listen", "int listen(int, int);"),
+    ("accept", "int accept(int, struct sockaddr *, socklen_t *);"),
+    ("shutdown", "int shutdown(int, int);"),
+    ("send", "ssize_t send(int, const void *, size_t, int);"),
+    ("recv", "ssize_t recv(int, void *, size_t, int);"),
+    ("sendto", "ssize_t sendto(int, const void *, size_t, int, const struct sockaddr *, socklen_t);"),
+    ("recvfrom", "ssize_t recvfrom(int, void *, size_t, int, struct sockaddr *, socklen_t *);"),
+    ("getsockopt", "int getsockopt(int, int, int, void *, socklen_t *);"),
+    ("setsockopt", "int setsockopt(int, int, int, const void *, socklen_t);"),
+    ("getsockname", "int getsockname(int, struct sockaddr *, socklen_t *);"),
+    ("getpeername", "int getpeername(int, struct sockaddr *, socklen_t *);"),
+]
+if "BSDSOCKET_NOLIBDEFINES" in s:
+    # newer AROS 64: its POSIX declarations need the switch that keeps bsdsocket.library's macros out
+    s = "#ifndef BSDSOCKET_NOLIBDEFINES\n#define BSDSOCKET_NOLIBDEFINES 1\n#endif\n" + s
+missing = [d for n, d in protos if not re.search(r"\b" + n + r"\s*\(", s)]
+decl = ""
+if missing:
+    decl = ("\n/* QRX OS One 64: POSIX socket functions of libqrxaroscompat (tools/vlc/sdk-overrides.py) */\n"
+            "#ifndef _KERNEL\n#include <sys/types.h>\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+            + "\n".join(missing) + "\n#ifdef __cplusplus\n}\n#endif\n#endif\n")
 i = s.rindex("#endif")
 put("sys/socket.h", s[:i] + decl + "\n" + s[i:])
 # poll.h: the SDK has none; poll() is libqrxaroscompat's (qrxnet.c, same layout and values)

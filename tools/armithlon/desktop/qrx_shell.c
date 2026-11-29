@@ -721,6 +721,7 @@ static const struct sh_app sh_apps[] = {
     { "Sheet",      "QRX:C/QRXSpreadsheet", 0xFF16A34Au, "S"  },
     { "Presenter",  "QRX:C/QRXPresenter",   0xFFEA580Cu, "P"  },
     { "Web",        "QRX:C/QRXWeb",         0xFF0891B2u, "WB" },
+    { "Aura",       "SYS:Aura/Aura",        0xFF7C3AEDu, "AU" },  /* llama.cpp, QRX OS One 64 (tools/llama) */
     { "QRXAI",      "QRX:C/QRXAI",          0xFFDC2626u, "AI" },
     { "OpenGL",     "C:EC64GLDemo",         0xFF7C3AEDu, "3D" },
     { "Settings",   "QRX:C/QRXSettings",    0xFF64748Bu, "SE" },

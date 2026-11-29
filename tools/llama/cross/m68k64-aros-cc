@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# C/C++ compiler for the llama.cpp build on QRX OS One 64: the m68k64 clang with the AROS 64 SDK as
+# sysroot, the FPU flags, the POSIX additions of tools/llama/qrx/include, and at link time the port's
+# compat library (libqrxllama.a), libqrxaroscompat, libunwind and libpthread. Called as
+# m68k64-aros-cc or m68k64-aros-c++ (a link to this file).
+. "$(dirname "$0")/../env.sh"
+drv=clang; case "$(basename "$0")" in *++) drv=clang++;; esac
+args=(); link=1
+for a in "$@"; do
+  case "$a" in
+    -c|-S|-E|-M|-MM) link=0;;
+    -fPIC|-fpic|-fPIE|-fpie|-pie|-rdynamic|-pthread) continue;;
+    -Wl,--gc-sections|-Wl,--as-needed|-Wl,-z,*|-Wl,-rpath*|-Wl,--enable-new-dtags) continue;;
+    # AROS's headers hide POSIX under __STRICT_ANSI__: keep the language, take the GNU mode
+    -std=c11|-std=c17|-std=c99) args+=("-std=gnu${a#-std=c}"); continue;;
+    -std=c++17|-std=c++20) args+=("-std=gnu++${a#-std=c++}"); continue;;
+    -ldl|-lrt|-lpthread|-lm) continue;;
+  esac
+  args+=("$a")
+done
+CF=(--target=m68k64-unknown-aros --sysroot="$QRX_SDK" -isystem "$LLAMA_TOOLS/qrx/include" $QRX_FPU_FLAGS
+    -D__QRX_AROS64__ -D_GNU_SOURCE -DBSDSOCKET_NOLIBDEFINES -fno-common -Wno-unused-command-line-argument)
+[ "$drv" = clang++ ] && CF+=(-nostdinc++ -isystem "$QRX_CXXRT/include/c++/v1")
+if [ $link = 1 ]; then
+  LF=(-L"$LLAMA_BUILD/qrx" -L"$QRX_CXXRT/lib" -L"$QRX_LLVM/lib")
+  LIBS=(); [ -f "$LLAMA_BUILD/qrx/libqrxllama.a" ] && LIBS+=(-lqrxllama)
+  LIBS+=(-lqrxaroscompat -lunwind -lpthread)
+  exec "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "${LF[@]}" "${LIBS[@]}"
+fi
+exec "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}"

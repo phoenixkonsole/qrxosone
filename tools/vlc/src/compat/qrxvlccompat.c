@@ -3,6 +3,9 @@
  * (tools/armithlon/rust/compat) has, for m68k64-unknown-aros (QRX OS One 64).
  *
  * Copyright (C) 2026 QRX OS One. LGPL-2.1-or-later, like libvlccore.
+ *
+ * The shared QRX compat library (tools/armithlon/rust/compat) grows: each function here is built only
+ * when that library does not define it (build-compat.sh passes -DQRX_HAVE_<name> for those it does).
  */
 #include <errno.h>
 #include <string.h>
@@ -19,22 +22,29 @@ struct iovec { void *iov_base; size_t iov_len; };
 
 /* AROS tasks take no POSIX signals from other threads: a mask has nothing to hold back. VLC
  * blocks SIGPIPE around writes and tests sigismember on the old mask afterwards. */
+#ifndef QRX_HAVE_pthread_sigmask   /* not in the shared compat library */
 int pthread_sigmask(int how, const sigset_t *set, sigset_t *oset)
 {
     (void)how; (void)set;
     if (oset) sigemptyset(oset);
     return 0;
 }
+#endif
 
+#ifndef QRX_HAVE_sigwait   /* not in the shared compat library */
 int sigwait(const sigset_t *set, int *sig)
 {
     (void)set; (void)sig;
     return EINVAL;  /* never reached: pthread_sigmask holds nothing back, nothing is pending */
 }
+#endif
 
+#ifndef QRX_HAVE_if_nametoindex   /* not in the shared compat library */
 unsigned int if_nametoindex(const char *name) { (void)name; return 0; }
+#endif
 
 /* Numeric only: the board's network service resolves names forward, not back. */
+#ifndef QRX_HAVE_getnameinfo   /* not in the shared compat library */
 int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
                 char *serv, socklen_t servlen, int flags)
 {
@@ -53,13 +63,21 @@ int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_
     }
     return 0;
 }
+#endif
 
+#ifndef QRX_HAVE_gethostbyname   /* not in the shared compat library */
 struct hostent *gethostbyname(const char *name) { (void)name; errno = ENOSYS; return NULL; }
+#endif
+#ifndef QRX_HAVE_getservbyname   /* not in the shared compat library */
 struct servent *getservbyname(const char *n, const char *p) { (void)n; (void)p; return NULL; }
+#endif
+#ifndef QRX_HAVE_h_errno
 int h_errno;
+#endif
 
 /* There is no sys/uio.h: struct iovec comes from VLC's vlc_fixups.h. One write per piece; a
  * short write ends the call, as writev may. */
+#ifndef QRX_HAVE_writev   /* not in the shared compat library */
 ssize_t writev(int fd, const struct iovec *iov, int count)
 {
     ssize_t total = 0;
@@ -71,7 +89,9 @@ ssize_t writev(int fd, const struct iovec *iov, int count)
     }
     return total;
 }
+#endif
 
+#ifndef QRX_HAVE_readv   /* not in the shared compat library */
 ssize_t readv(int fd, const struct iovec *iov, int count)
 {
     ssize_t total = 0;
@@ -83,6 +103,7 @@ ssize_t readv(int fd, const struct iovec *iov, int count)
     }
     return total;
 }
+#endif
 
 /* sendmsg/recvmsg over sendto/recvfrom: the board's sockets take one buffer, so the pieces are
  * gathered into (or scattered from) one, on the stack up to 64 KiB. No control messages. */
@@ -96,6 +117,7 @@ struct qmsghdr {        /* AROS's struct msghdr (sys/socket.h) */
     int msg_flags;
 };
 
+#ifndef QRX_HAVE_sendmsg   /* not in the shared compat library */
 ssize_t sendmsg(int fd, const struct msghdr *m_, int flags)
 {
     const struct qmsghdr *m = (const struct qmsghdr *)m_;
@@ -114,7 +136,9 @@ ssize_t sendmsg(int fd, const struct msghdr *m_, int flags)
     if (buf != stackbuf) free(buf);
     return n;
 }
+#endif
 
+#ifndef QRX_HAVE_recvmsg   /* not in the shared compat library */
 ssize_t recvmsg(int fd, struct msghdr *m_, int flags)
 {
     struct qmsghdr *m = (struct qmsghdr *)m_;
@@ -144,3 +168,12 @@ ssize_t recvmsg(int fd, struct msghdr *m_, int flags)
     if (buf != stackbuf) free(buf);
     return n;
 }
+#endif
+
+#ifndef QRX_HAVE_qrx_static_symbols
+/* The shared library's dlopen() looks for linked-in modules in qrx_static_symbols through a weak
+ * reference; collect-aros refuses a weak reference that nothing defines. VLC's modules are found
+ * through vlc_static_modules, not dlopen: an empty table. */
+struct qrx_static_symbol { const char *module; const char *symbol; void *address; };
+const struct qrx_static_symbol qrx_static_symbols[] = { { 0, 0, 0 } };
+#endif

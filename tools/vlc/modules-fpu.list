@@ -1,0 +1,5 @@
+# Modules linked in addition to modules.list when the build uses the FPU (QRX_FPU=1):
+# the floating point audio DSP that is too slow in soft float.
+scaletempo
+equalizer
+float_mixer

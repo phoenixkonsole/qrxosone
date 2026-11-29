@@ -67,6 +67,9 @@
  * service 8, and [7] the context the stream draws with. */
 #define QEC64_HOST_GL3          13u
 #define QEC64_FEATURE_GL3       8u
+/* Service 14 is ggml's matrix products for llama.cpp (qrx_ggml_door.h, guest side tools/llama) */
+#define QEC64_HOST_GGML         14u
+#define QEC64_FEATURE_GGML      16u
 
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that

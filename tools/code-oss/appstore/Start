@@ -1,0 +1,34 @@
+.key FOLDER
+.bra {
+.ket }
+; Code - OSS for QRX OS One 64, from the QRX App Store (APPS:qrxcode)
+; qrxcode-server serves the editor to ThunderCat (APPS:thundercat) and gives it files, search
+; and shells; it ends by itself a few seconds after the editor's window was closed.
+; Start [FOLDER]   e.g. Start Work:projects/hello  (an AROS path; without one: the last folder)
+FailAt 21
+Stack 1000000
+If NOT EXISTS APPS:thundercat/ThunderCat
+  RequestChoice >NIL: "Code - OSS" "Code - OSS needs ThunderCat (the browser) from the App Store." "OK"
+  Quit 10
+EndIf
+; PIPE: for the shells
+If NOT EXISTS PIPE:
+  If EXISTS DEVS:DOSDrivers/PIPE
+    Mount >NIL: DEVS:DOSDrivers/PIPE
+  EndIf
+EndIf
+; the browser profile lives outside the app's folder, so an update keeps it; the settings that
+; make Gecko fast for the editor (user.js) and the window without browser bars (userChrome.css)
+; are copied on every start
+If NOT EXISTS SYS:Home
+  MakeDir >NIL: SYS:Home
+EndIf
+If NOT EXISTS SYS:Home/QRXCode
+  MakeDir >NIL: SYS:Home/QRXCode
+EndIf
+If NOT EXISTS SYS:Home/QRXCode/chrome
+  MakeDir >NIL: SYS:Home/QRXCode/chrome
+EndIf
+Copy >NIL: APPS:qrxcode/profile/user.js SYS:Home/QRXCode/user.js
+Copy >NIL: APPS:qrxcode/profile/chrome/userChrome.css SYS:Home/QRXCode/chrome/userChrome.css
+APPS:qrxcode/qrxcode-server --web APPS:qrxcode/web --ext APPS:qrxcode/qrx-host --config APPS:qrxcode/qrxcode.json --idle-exit 15 --browser "Execute APPS:qrxcode/Browser *"%u*"" {FOLDER}
