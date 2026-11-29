@@ -1,0 +1,60 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/configure.ac b/configure.ac
+--- a/configure.ac	2025-08-14 11:12:11.000000000 +0000
++++ b/configure.ac	2026-11-29 01:05:34.417149626 +0000
+@@ -339,6 +339,10 @@
+ 	*-*-wasi*)
+ 	    ac_sys_system=WASI
+ 	    ;;
++	*-*-aros*)
++	    dnl QRX OS One 64 (AROS on the 68100EC64)
++	    ac_sys_system=AROS
++	    ;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+@@ -777,6 +781,9 @@
+ 	wasm32-*-* | wasm64-*-*)
+ 		_host_ident=$host_cpu
+ 		;;
++	*-*-aros*)
++		_host_ident=m68k64
++		;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+@@ -7619,6 +7626,35 @@
+     )
+   ],
+   [CYGWIN*], [PY_STDLIB_MOD_SET_NA([_scproxy])],
++  [AROS*], [
++    dnl QRX OS One 64: no fork (subprocess, multiprocessing), no terminals, no user database
++    PY_STDLIB_MOD_SET_NA(
++      [_curses],
++      [_curses_panel],
++      [_dbm],
++      [_gdbm],
++      [_multiprocessing],
++      [_posixshmem],
++      [_posixsubprocess],
++      [_scproxy],
++      [_tkinter],
++      [grp],
++      [nis],
++      [pwd],
++      [readline],
++      [resource],
++      [spwd],
++      [syslog],
++      [termios],
++      [_ctypes_test],
++      [_testexternalinspection],
++      [_testimportmultiple],
++      [_testmultiphase],
++      [_testsinglephase],
++      [xxlimited],
++      [xxlimited_35],
++    )
++  ],
+   [QNX*], [PY_STDLIB_MOD_SET_NA([_scproxy])],
+   [FreeBSD*], [PY_STDLIB_MOD_SET_NA([_scproxy])],
+   [Emscripten|WASI], [

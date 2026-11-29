@@ -1,0 +1,28 @@
+# Paths of the FreeCAD build for QRX OS One 64 (m68k64-unknown-aros). Sourced by build.sh,
+# package-appstore.sh and the per-package scripts. Every path can be set from outside.
+#
+# The compiler wrappers, POSIX additions and base libraries are the GIMP port's (tools/gimp): this
+# file points them at FreeCAD's own staging root, so nothing is duplicated and GIMP's build stays as
+# it is.
+FC_TOOLS="${FC_TOOLS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+QRX_REPO="${QRX_REPO:-$(cd "$FC_TOOLS/../.." && pwd)}"
+QRX_OPT="${QRX_OPT:-/opt/qrx-os-one}"
+FC_WORK="${FC_WORK:-$QRX_OPT/freecad-work}"          # unpacked sources, build trees, host tools
+FC_DESTDIR="${FC_DESTDIR:-$QRX_OPT/freecad-root}"    # staging root: $FC_DESTDIR$FC_PREFIX
+FC_PREFIX="${FC_PREFIX:-/APPS/freecad}"              # the prefix on QRX OS One 64 (APPS:freecad)
+FC_HOST="${FC_HOST:-$FC_WORK/host}"                  # programs for the build machine (Qt's moc, rcc, uic; Python)
+FC_VERSION=1.1.3
+
+# Performance: the 68100EC64's FPU for float and double (-mhard-float, sqrt inline), -O3 with
+# inlining, no frame pointers, no stack protector, no semantic interposition. OCCT is double
+# arithmetic through and through; with soft float every operation is a call of 50-200 instructions.
+# -Wframe-larger-than=32000 as an error: the m68k64 backend addresses frames with 16-bit
+# displacements, a larger frame is silently miscompiled (tools/vlc/README.md).
+FC_OPT_CFLAGS="${FC_OPT_CFLAGS:--O3 -fomit-frame-pointer -fno-stack-protector -fno-semantic-interposition -fno-math-errno -ffp-contract=fast -Wframe-larger-than=32000 -Werror=frame-larger-than}"
+
+# the GIMP port's wrappers read these
+export GIMP_TOOLS="$QRX_REPO/tools/gimp"
+export GIMP_WORK="$FC_WORK" GIMP_DESTDIR="$FC_DESTDIR" GIMP_PREFIX="$FC_PREFIX" GIMP_OPT_CFLAGS="$FC_OPT_CFLAGS"
+. "$GIMP_TOOLS/env.sh"
+FC_STAGE="$GIMP_STAGE"
+export FC_TOOLS FC_WORK FC_DESTDIR FC_PREFIX FC_STAGE FC_HOST FC_OPT_CFLAGS FC_VERSION

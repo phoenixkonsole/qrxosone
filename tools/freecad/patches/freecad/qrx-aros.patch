@@ -1,0 +1,99 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Application.cpp b/src/App/Application.cpp
+--- a/src/App/Application.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/Application.cpp	2026-11-29 01:11:23.701479752 +0000
+@@ -3414,6 +3414,13 @@
+         size_t cb = sizeof(resolved);
+         sysctl(mib, 4, resolved, &cb, NULL, 0);
+         int nchars = strlen(resolved);
++#elif defined(FC_OS_AROS)
++        // no /proc: the program's path from its Start script (FREECAD_EXE), else where the App
++        // Store installs it (APPS:freecad, /APPS/freecad in Unix paths)
++        const char* exe = getenv("FREECAD_EXE");
++        strncpy(resolved, exe && *exe ? exe : "/APPS/freecad/bin/FreeCAD", PATH_MAX - 1);
++        resolved[PATH_MAX - 1] = '\0';
++        int nchars = strlen(resolved);
+ #else
+         int nchars = readlink("/proc/self/exe", resolved, PATH_MAX);
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/ApplicationDirectories.cpp b/src/App/ApplicationDirectories.cpp
+--- a/src/App/ApplicationDirectories.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/ApplicationDirectories.cpp	2026-11-29 01:11:23.700888439 +0000
+@@ -733,6 +733,13 @@
+         size_t cb = sizeof(resolved);
+         sysctl(mib, 4, resolved, &cb, NULL, 0);
+         int nchars = strlen(resolved);
++#elif defined(FC_OS_AROS)
++        // no /proc: the program's path from its Start script (FREECAD_EXE), else where the App
++        // Store installs it (APPS:freecad, /APPS/freecad in Unix paths)
++        const char* exe = getenv("FREECAD_EXE");
++        strncpy(resolved, exe && *exe ? exe : "/APPS/freecad/bin/FreeCAD", PATH_MAX - 1);
++        resolved[PATH_MAX - 1] = '\0';
++        int nchars = strlen(resolved);
+ #else
+         int nchars = readlink("/proc/self/exe", resolved, PATH_MAX);
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/FCConfig.h b/src/FCConfig.h
+--- a/src/FCConfig.h	2026-07-25 04:56:12.000000000 +0000
++++ b/src/FCConfig.h	2026-11-29 01:11:23.700522881 +0000
+@@ -57,6 +57,15 @@
+ #   ifndef FC_OS_MACOSX
+ #   define FC_OS_MACOSX
+ #   endif
++#elif defined(__AROS__)
++// QRX OS One 64 (AROS on the 68100EC64): a POSIX layer like Linux's; FC_OS_AROS marks where it
++// differs (no /proc, no fork, no shared libraries)
++#   ifndef FC_OS_AROS
++#   define FC_OS_AROS
++#   endif
++#   ifndef FC_OS_LINUX
++#   define FC_OS_LINUX
++#   endif
+ #elif defined(linux) || defined(__linux) || defined(__linux__) || defined(__GLIBC__)
+ #   ifndef FC_OS_LINUX
+ #   define FC_OS_LINUX
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainCmd.cpp b/src/Main/MainCmd.cpp
+--- a/src/Main/MainCmd.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Main/MainCmd.cpp	2026-11-29 01:11:23.700761799 +0000
+@@ -52,8 +52,18 @@
+     FCCopyrightYear
+ );
+ 
++#ifdef FC_OS_AROS
++// FreeCAD's linked-in Python modules, see MainGui.cpp
++extern "C" void qrx_freecad_register_modules(void) __attribute__((weak));
++#endif
++
+ int main(int argc, char** argv)
+ {
++#ifdef FC_OS_AROS
++    if (qrx_freecad_register_modules) {
++        qrx_freecad_register_modules();
++    }
++#endif
+     // Make sure that we use '.' as decimal point
+     setlocale(LC_ALL, "");
+     setlocale(LC_NUMERIC, "C");
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainGui.cpp b/src/Main/MainGui.cpp
+--- a/src/Main/MainGui.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Main/MainGui.cpp	2026-11-29 01:11:23.700679765 +0000
+@@ -130,8 +130,20 @@
+     }
+ }
+ 
++#ifdef FC_OS_AROS
++// QRX OS One 64 has no shared libraries: FreeCAD's Python modules (Part, PartGui, ...) are linked
++// into the program, and this function, written by tools/freecad/qrx/staticpy/mkinittab.py at the
++// final link, puts them into Python's table of built-in modules before the interpreter starts.
++extern "C" void qrx_freecad_register_modules(void) __attribute__((weak));
++#endif
++
+ int main(int argc, char** argv)
+ {
++#ifdef FC_OS_AROS
++    if (qrx_freecad_register_modules) {
++        qrx_freecad_register_modules();
++    }
++#endif
+ #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
+     setlocale(LC_ALL, "");       // use native environment settings
+     setlocale(LC_NUMERIC, "C");  // except for numbers to not break XML import

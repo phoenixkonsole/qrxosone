@@ -1,0 +1,120 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cmake/QtMkspecHelpers.cmake b/cmake/QtMkspecHelpers.cmake
+--- a/cmake/QtMkspecHelpers.cmake	2025-02-13 17:45:28.000000000 +0000
++++ b/cmake/QtMkspecHelpers.cmake	2026-11-29 01:07:01.065839115 +0000
+@@ -105,6 +105,8 @@
+                  set(QT_DEFAULT_MKSPEC solaris-cc)
+             endif()
+         endif()
++    elseif(AROS)
++        set(QT_DEFAULT_MKSPEC aros-clang)
+     elseif(HURD)
+         set(QT_DEFAULT_MKSPEC hurd-g++)
+     endif()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cmake/QtPlatformSupport.cmake b/cmake/QtPlatformSupport.cmake
+--- a/cmake/QtPlatformSupport.cmake	2025-02-13 17:45:28.000000000 +0000
++++ b/cmake/QtPlatformSupport.cmake	2026-11-29 01:07:01.065789778 +0000
+@@ -22,6 +22,7 @@
+ qt_set01(WASM64 QT_QMAKE_TARGET_MKSPEC STREQUAL "wasm-emscripten-64")
+ qt_set01(SOLARIS CMAKE_SYSTEM_NAME STREQUAL "SunOS")
+ qt_set01(HURD CMAKE_SYSTEM_NAME STREQUAL "GNU")
++qt_set01(AROS CMAKE_SYSTEM_NAME STREQUAL "AROS")
+ 
+ # This is the only reliable way we can determine the webOS platform as the yocto recipe adds this
+ # compile definition into its generated toolchain.cmake file
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/corelib/global/qprocessordetection.h b/src/corelib/global/qprocessordetection.h
+--- a/src/corelib/global/qprocessordetection.h	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/global/qprocessordetection.h	2026-11-29 01:07:01.065749684 +0000
+@@ -218,6 +218,11 @@
+ 
+     M68K is big-endian.
+ */
++#elif defined(__m68k64__)
++// the 68100EC64 (QRX OS One 64): 64-bit registers and addresses, big endian
++#  define Q_PROCESSOR_M68K
++#  define Q_PROCESSOR_WORDSIZE 8
++#  define Q_BYTE_ORDER Q_BIG_ENDIAN
+ #elif defined(__m68k__)
+ #  define Q_PROCESSOR_M68K
+ #  define Q_BYTE_ORDER Q_BIG_ENDIAN
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/corelib/global/qsystemdetection.h b/src/corelib/global/qsystemdetection.h
+--- a/src/corelib/global/qsystemdetection.h	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/global/qsystemdetection.h	2026-11-29 01:07:01.065638809 +0000
+@@ -96,6 +96,8 @@
+ #  define Q_OS_HPUX
+ #elif defined(__EMSCRIPTEN__)
+ #  define Q_OS_WASM
++#elif defined(__AROS__)
++#  define Q_OS_AROS
+ #elif defined(__linux__) || defined(__linux)
+ #  define Q_OS_LINUX
+ #elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__FreeBSD_kernel__)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/corelib/kernel/qcore_unix.cpp b/src/corelib/kernel/qcore_unix.cpp
+--- a/src/corelib/kernel/qcore_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/kernel/qcore_unix.cpp	2026-11-29 01:07:06.417134531 +0000
+@@ -5,6 +5,9 @@
+ #include <QtCore/private/qglobal_p.h>
+ #include <QtCore/qbasicatomic.h>
+ #include "qcore_unix_p.h"
++#ifdef Q_OS_AROS
++#include <QtCore/qthread.h>
++#endif
+ 
+ #include <stdlib.h>
+ 
+@@ -118,8 +121,19 @@
+     using select(2) where necessary. In that case, returns -1 and sets errno
+     to EINVAL if passed any descriptor greater than or equal to FD_SETSIZE.
+ */
++#ifdef Q_OS_AROS
++// AROS: the GUI thread's dispatcher waits for Intuition messages too (the platform plugin's
++// QArosEventDispatcher sets these); AROS has no descriptor for a message port.
++Q_CORE_EXPORT int (*qt_aros_poll_hook)(struct pollfd *, nfds_t, QDeadlineTimer) = nullptr;
++Q_CORE_EXPORT void *qt_aros_poll_hook_thread = nullptr;
++#endif
++
+ int qt_safe_poll(struct pollfd *fds, nfds_t nfds, QDeadlineTimer deadline)
+ {
++#ifdef Q_OS_AROS
++    if (qt_aros_poll_hook && QThread::currentThreadId() == qt_aros_poll_hook_thread)
++        return qt_aros_poll_hook(fds, nfds, deadline);
++#endif
+     if (deadline.isForever()) {
+         // no timeout -> block forever
+         int ret;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/corelib/thread/qthread_unix.cpp b/src/corelib/thread/qthread_unix.cpp
+--- a/src/corelib/thread/qthread_unix.cpp	2025-02-13 17:45:28.000000000 +0000
++++ b/src/corelib/thread/qthread_unix.cpp	2026-11-29 01:17:16.101166707 +0000
+@@ -476,11 +476,19 @@
+ int QThreadPrivate::idealThreadCount = 1;
+ #endif
+ 
++#if defined(Q_OS_AROS)
++// QRX OS One 64: the board's cores when AROS spreads tasks over them, else 1 (in the GIMP port's
++// libqrxposix, which every program links: tools/gimp/qrx/posix/qrxmisc.c)
++extern "C" int qrx_usable_cores(void);
++#endif
++
+ int QThread::idealThreadCount() noexcept
+ {
+     int cores = 1;
+ 
+-#if defined(Q_OS_HPUX)
++#if defined(Q_OS_AROS)
++    cores = qrx_usable_cores();
++#elif defined(Q_OS_HPUX)
+     // HP-UX
+     struct pst_dynamic psd;
+     if (pstat_getdynamic(&psd, sizeof(psd), 1, 0) == -1) {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/plugins/platforms/CMakeLists.txt b/src/plugins/platforms/CMakeLists.txt
+--- a/src/plugins/platforms/CMakeLists.txt	2025-02-13 17:45:28.000000000 +0000
++++ b/src/plugins/platforms/CMakeLists.txt	2026-11-29 01:07:06.414592397 +0000
+@@ -4,6 +4,9 @@
+ if(ANDROID)
+     add_subdirectory(android)
+ endif()
++if(AROS)
++    add_subdirectory(aros)   # QRX OS One 64 (tools/freecad/qrx/qpa-aros)
++endif()
+ if(NOT ANDROID AND NOT WASM)
+     add_subdirectory(minimal)
+ endif()

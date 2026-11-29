@@ -166,6 +166,15 @@ Big-endian bugs in the shared code found on the way, each fixed for big endian o
   pushed thousands of `undefined` arguments.
 - The m68k64 C ABI reads a struct passed by value at its stack slot's start, an integer in the slot's
   high half: the VM wrapper copies a 32-bit struct argument (`GCThingIndex`) into both halves.
+- Flags and counters that live as an int32 in a Value slot were tested with 32-bit accesses at the
+  slot's address, which on big endian is the tag. `ValueInt32PayloadOffset` (`MacroAssembler.h`, 4 on
+  big-endian 64-bit) now moves those accesses to the payload. The RegExp stubs' `Global`/`Sticky` test
+  (`RegExpObject::offsetOfFlags`, also used under Baseline) was the costly one: a global regexp never
+  advanced `lastIndex`, so `while (re.exec(s))` never ended. ThunderCat ran out of memory in such a
+  loop, then hung in AROS's low-memory handler. Also fixed: `BoundFunctionObject`'s
+  constructor flag and the Map/Set iterator's index and count (Ion).
+- Debug builds only: `checkStackAlignment()` checked the JIT's 16-byte alignment in C ABI code
+  (irregexp), which has 8, and hit its breakpoint on every native regexp.
 
 Assertion failures in the guest (`MOZ_ASSERT` in debug builds) wait on the console for an answer, so a
 failing test looks like a hang: `QRX_EC64_ENDREGS=1` (registers and stack of each core at the end) and
