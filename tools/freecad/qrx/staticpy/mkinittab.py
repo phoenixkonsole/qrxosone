@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Writes the table of FreeCAD's built-in Python modules for QRX OS One 64.
 
-AROS 64 has no shared libraries: each FreeCAD module (Part.so, PartGui.so, Sketcher.so, ...) is a
-relocatable object (tools/gimp/cross/m68k64-aros-cc turns -shared into ld -r) and is linked into
-the FreeCAD program. Python finds them as built-in modules: this script looks up the PyInit_<name>
+AROS 64 has no shared libraries: each FreeCAD module (Part, PartGui, Sketcher, ...) is a static
+archive (CMake builds FreeCAD's SHARED libraries as static ones on this platform) and is linked into
+the FreeCAD program whole (relink.sh). Python finds them as built-in modules: this script looks up the PyInit_<name>
 function each object defines (llvm-nm) and writes a C file whose qrx_freecad_register_modules()
 calls PyImport_AppendInittab for every one. FreeCAD's main() calls it before Python starts
 (patches/freecad). Built-in modules come first in Python's import order, so "import Part" gets the
 linked-in module and the Mod/Part directory keeps its Python files (Init.py, BOPTools, ...).
 
-    mkinittab.py NM OUT.c MODULE.so...
+    mkinittab.py NM OUT.c MODULE.a...
 """
 import subprocess, sys
 

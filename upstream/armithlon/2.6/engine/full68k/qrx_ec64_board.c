@@ -233,11 +233,10 @@ bool qec64_board_mmio(qec64_cpu *c, uint64_t addr, unsigned size, bool write, ui
         *value = 48000; return true;
     case QEC64_HOST_FEATURES:
         if (write || size != 4) return false;
-#ifdef __APPLE__
-        *value = QEC64_FEATURE_NET | QEC64_FEATURE_GL;
-#else
         *value = QEC64_FEATURE_NET;
-#endif
+        pthread_mutex_lock(&gl_lock);
+        if (qrx_gl68k_available()) *value |= QEC64_FEATURE_GL;   /* the Mac's CGL, EGL on Linux */
+        pthread_mutex_unlock(&gl_lock);
         if (qrx_ec64_hostfs_mounted()) *value |= QEC64_FEATURE_HOSTFS;
         if (qrx_gl3_available()) *value |= QEC64_FEATURE_GL3;
         if (qrx_ggml_door_available()) *value |= QEC64_FEATURE_GGML;

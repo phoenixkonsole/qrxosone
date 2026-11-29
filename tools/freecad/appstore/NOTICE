@@ -37,5 +37,8 @@ Licences (texts in the LICENSES folder):
   Xerces-C++ 3.2.4             Apache-2.0
   Eigen 3.4.0                  MPL-2.0
   {fmt} 11.1.1, yaml-cpp 0.8.0 MIT
+  Microsoft GSL 4.2.1          MIT
+  libE57Format 3.4.0           BSL-1.0
+  zipios++ 0.1.7               LGPL-2.1-or-later
   FreeType, zlib, libpng, libjpeg-turbo, expat, bzip2, xz: their own licences (LICENSES)
   DejaVu fonts                 Bitstream Vera / DejaVu licence
