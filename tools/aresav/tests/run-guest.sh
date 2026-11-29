@@ -25,7 +25,7 @@ done
   printf 'Handler = L:qrxpipe-handler\nStackSize = 16384\nPriority = 5\nGlobVec = -1\n' > $SYS/Devs/DOSDrivers/PIPE
 cp -r "$ARES_OUT"/. $SYS/ARES/
 if [ -n "${SIGS:-}" ]; then cp "$SIGS"/*.c[vl]d $SYS/ARES/Signatures/
-else cp "$ARES_TOOLS"/tests/ares-test.* $SYS/ARES/Signatures/; fi
+else cp "$ARES_TOOLS"/tests/ares-test.* "$ARES_TOOLS"/tests/ares-test-rar.* $SYS/ARES/Signatures/; fi
 AROS_TREE=$A "$ARES_TOOLS"/tests/make-testfiles.sh $SYS/Test
 [ -n "${EXTRA_C:-}" ] && cp "$EXTRA_C"/* $SYS/C/
 cat > $SYS/S/Startup-Sequence <<SEQ

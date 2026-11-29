@@ -11,6 +11,14 @@ cp "$D/eicar.com" "$T/eicar.com"
 (cd "$T" && python3 -I -c "import zipfile; z=zipfile.ZipFile('eicar.zip','w',zipfile.ZIP_DEFLATED); z.write('eicar.com'); z.close()")
 cp "$T/eicar.zip" "$D/sub/eicar.zip"
 tar czf "$D/sub/deeper/eicar.tgz" -C "$T" eicar.com
+# RAR (libarchive's readers, src/ares_unrar.c): EICAR stored in RAR4 and RAR5, a ZIP inside a RAR5, and
+# compressed samples from libarchive's tests (found by ares-test-rar.hsb: hashes of files inside them)
+mkdir -p "$D/rar"
+H=$(cd "$(dirname "$0")" && pwd)
+python3 -I "$H/make-rar.py" 4 "$D/rar/eicar4.rar" docs/readme.txt=/dev/null dir/eicar.com="$T/eicar.com"
+python3 -I "$H/make-rar.py" 5 "$D/rar/eicar5.rar" eicar.com="$T/eicar.com"
+python3 -I "$H/make-rar.py" 5 "$D/rar/zip-in-rar5.rar" inner/eicar.zip="$T/eicar.zip"
+python3 -I "$H/rar-samples.py" "$H/../../../upstream/gimp/libarchive_3.8.11.orig.tar.xz" "$D/rar"
 rm -rf "$T"
 # COUNT (default 40) clean files of 4 to 40 KB; BIG=1 adds copies of the system's programs and libraries
 # (real executables: what a scan meets most)

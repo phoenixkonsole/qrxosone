@@ -27,6 +27,11 @@ Without a host: copy the .cvd files into SYS:ARES/Signatures by hand.
 The full databases need about 1 GB of RAM once loaded and take a while to load on the EC64:
 "Keep ready from boot" loads them once in the background and every scan starts at once.
 
+RAR
+---
+RAR archives (1.5 to 4.x and RAR5, also solid) are unpacked with libarchive's free RAR readers instead of
+the non-free UnRAR. Encrypted RAR entries are reported as encrypted, not unpacked.
+
 Quarantine
 ----------
 Finds moved there are scrambled (XOR) in SYS:ARES/Quarantine: they cannot run and are not reported
@@ -42,4 +47,4 @@ Licences
 --------
 ARES AV is based on ClamAV(R), (c) Cisco Systems, Inc. and contributors, GPL-2.0 (COPYING-ClamAV-*).
 ClamAV is a registered trademark of Cisco Systems, Inc.; ARES AV is not made or endorsed by Cisco.
-OpenSSL 3.5.5: Apache-2.0. ARES AV's own code: GPL-2.0 like ClamAV.
+OpenSSL 3.5.5: Apache-2.0. libarchive 3.8.11 (RAR): BSD-2-Clause. ARES AV's own code: GPL-2.0 like ClamAV.
