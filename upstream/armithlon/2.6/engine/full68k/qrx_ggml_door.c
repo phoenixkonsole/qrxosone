@@ -130,6 +130,49 @@ static float dot_f32_f32(int K, const uint8_t *restrict x, const uint8_t *restri
     return (float)sumf;
 }
 
+/* Version 2: the activation row may come as F32 (big endian) for the quantized weights; it is quantized
+ * here to Q8_0 or Q8_1 exactly as ggml's quantize_row_q8_0_ref / q8_1_ref do (the same float
+ * operations, ggml's fp32 to fp16 rounding), into a buffer of the calling host thread. */
+static inline uint32_t f2bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static inline float bits2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static uint16_t f2h(float f)                    /* ggml_compute_fp32_to_fp16 */
+{
+    const float scale_to_inf = 0x1.0p+112f, scale_to_zero = 0x1.0p-110f;
+    float base = (fabsf(f) * scale_to_inf) * scale_to_zero;
+    const uint32_t w = f2bits(f), shl1_w = w + w, sign = w & 0x80000000u;
+    uint32_t bias = shl1_w & 0xFF000000u;
+    if (bias < 0x71000000u) bias = 0x71000000u;
+    base = bits2f((bias >> 1) + 0x07800000u) + base;
+    const uint32_t bits = f2bits(base);
+    const uint32_t exp_bits = (bits >> 13) & 0x00007C00u, mantissa_bits = bits & 0x00000FFFu;
+    return (uint16_t)((sign >> 16) | (shl1_w > 0xFF000000u ? 0x7E00u : exp_bits + mantissa_bits));
+}
+static void put_h(uint8_t *p, uint16_t h) { p[0] = (uint8_t)(h >> 8); p[1] = (uint8_t)h; }
+/* K floats (big endian) at y into blocks of 34 (Q8_0) or 36 (Q8_1) bytes, fp16 fields big endian */
+static void quantize_act(const uint8_t *y, int K, uint8_t *out, int q81)
+{
+    for (int i = 0; i < K / 32; i++, out += q81 ? 36 : 34) {
+        float x[32], amax = 0.0f;
+        for (int j = 0; j < 32; j++) { x[j] = bef(y + 4 * (i * 32 + j)); float a = fabsf(x[j]); amax = amax > a ? amax : a; }
+        const float d = amax / ((1 << 7) - 1);
+        const float id = d ? 1.0f / d : 0.0f;
+        put_h(out, f2h(d));
+        int8_t *qs = (int8_t *)(out + (q81 ? 4 : 2));
+        int sum = 0;
+        if (q81) {
+            for (int j = 0; j < 16; j++) {
+                qs[j] = (int8_t)roundf(x[j] * id);
+                qs[16 + j] = (int8_t)roundf(x[16 + j] * id);
+                sum += qs[j]; sum += qs[16 + j];
+            }
+            put_h(out + 2, f2h(sum * d));
+        } else
+            for (int j = 0; j < 32; j++) qs[j] = (int8_t)roundf(x[j] * id);
+    }
+}
+static __thread uint8_t *act_buf;
+static __thread size_t act_cap;
+
 typedef float (*dot_fn)(int, const uint8_t *, const uint8_t *);
 /* the kernel of a pair, its block (elements) and the bytes of a block of either row */
 static dot_fn kernel_of(uint32_t t0, uint32_t t1, int *blk, int *b0, int *b1)
@@ -153,22 +196,36 @@ void qrx_ggml_door_call(uint8_t *ram, uint64_t ram_size, uint8_t *q)
     pthread_once(&h2f_once, h2f_init);
     uint32_t op = be32(q + 12);
     if (!qrx_ggml_door_available()) { put_be32(q + 48, 0); put_be32(q + 52, 0); put_be32(q + 64, 1); return; }
-    if (op == QRX_GGML_OP_INFO) { put_be32(q + 48, 1); put_be32(q + 52, SUPPORTED); return; }
+    if (op == QRX_GGML_OP_INFO) { put_be32(q + 48, 2); put_be32(q + 52, SUPPORTED); return; }
     if (op != QRX_GGML_OP_MATVEC) return;
     put_be32(q + 64, 1);                         /* not done, until it is */
     uint32_t t0 = be32(q + 16), t1 = be32(q + 20), K = be32(q + 24), nb01 = be32(q + 36);
     uint32_t r0 = be32(q + 40), r1 = be32(q + 44);
     uint64_t xa = be64w(q + 28), ya = be64w(q + 48), da = be64w(q + 56);
     int blk, b0, b1;
+    /* an F32 activation row for quantized weights: quantize it here */
+    int act_q = 0;
+    if (t1 == T_F32 && (t0 == T_Q4_0 || t0 == T_Q5_0 || t0 == T_Q8_0)) { act_q = 1; t1 = T_Q8_0; }
+    else if (t1 == T_F32 && (t0 == T_Q4_1 || t0 == T_Q5_1)) { act_q = 2; t1 = T_Q8_1; }
     dot_fn f = kernel_of(t0, t1, &blk, &b0, &b1);
     if (!f || K == 0 || K % (uint32_t)blk || r1 <= r0 || r1 - r0 > (1u << 24)) return;
-    uint64_t row0 = (uint64_t)(K / blk) * b0, row1 = (uint64_t)(K / blk) * b1;
+    uint64_t row0 = (uint64_t)(K / blk) * b0, row1 = act_q ? (uint64_t)K * 4 : (uint64_t)(K / blk) * b1;
     /* everything inside guest RAM, no wrap */
     if (xa >= ram_size || ya >= ram_size || da >= ram_size) return;
     if ((uint64_t)nb01 < row0) return;
     if (xa + (uint64_t)(r1 - 1) * nb01 + row0 > ram_size || ya + row1 > ram_size || da + (uint64_t)r1 * 4 > ram_size) return;
     const uint8_t *y = ram + ya;
     uint8_t *d = ram + da;
+    if (act_q) {
+        size_t need = (size_t)(K / 32) * (act_q == 2 ? 36 : 34);
+        if (act_cap < need) {
+            uint8_t *nb = realloc(act_buf, need);
+            if (!nb) return;
+            act_buf = nb; act_cap = need;
+        }
+        quantize_act(y, (int)K, act_buf, act_q == 2);
+        y = act_buf;
+    }
     for (uint32_t r = r0; r < r1; r++) {
         float v = f((int)K, ram + xa + (uint64_t)r * nb01, y);
         uint32_t bits;

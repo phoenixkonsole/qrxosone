@@ -65,10 +65,14 @@ Im System liegt alles in `SYS:Aura`:
 2. **Host-Tür** (`ggml-cpu.c`, nur `__AROS__ && __m68k64__`): Matrix·Vektor-Produkte gehen über Dienst 14 der
    Platine an den Host (siehe unten); ohne Tür rechnet der Gast selbst wie bisher.
 3. **AROS:** Speichergröße über `AvailMem` (statt `sysconf(_SC_PHYS_PAGES)`), 1 MB Stack für ggmls Threads
-   (AROS legt Thread-Stacks fest und klein an), drei Quantisierungsfunktionen mit Stack-Rahmen über 32 KB holen
-   ihren Zwischenspeicher vom Heap (das m68k64-Backend übersetzt solche Rahmen falsch, siehe `tools/vlc/README.md`).
+   (AROS legt Thread-Stacks fest und klein an), der Zufalls-Seed aus `arc4random_buf` (libc++ hat hier kein
+   `std::random_device`).
 4. Eigene Header in `qrx/include`: `INFINITY` und `NAN` sind in AROS' `math.h` vom Typ `double` (C verlangt
-   `float`), `dlfcn.h` fehlt.
+   `float`), `dlfcn.h` fehlt, und `unistd.h` nimmt `_POSIX_MAPPED_FILES`/`_POSIX_MEMLOCK_RANGE` zurück, die AROS
+   als −1 („nicht unterstützt“) definiert, llama.cpp aber nur auf „definiert“ prüft.
+5. **Mathe auf der FPU** (`qrx/compat/qrxmath.c`): AROS 64s `m.library` ist für Soft-Float gebaut. `expf`,
+   `expm1f`, `logf`, `log2f`, `exp2f`, `sinf`, `cosf`, `tanhf`, `roundf`, `fmaxf`, `fminf` rechnen jetzt in
+   `double` auf der FPU, innerhalb 1 ULP der Host-libm (`tests/mathtest.c`).
 
 ## Leistung
 
@@ -84,13 +88,44 @@ Im System liegt alles in `SYS:Aura`:
   rechnet, auf dem Host-Thread des aufrufenden EC64-Kerns (die Kerne bleiben parallel). Die Daten bleiben im
   Gast-RAM in Gast-Byte-Reihenfolge; die Host-Kernels lesen fp16-Skalen und Floats getauscht. Typen: Q4_0, Q4_1,
   Q5_0, Q5_1, Q8_0 (mit Q8_0/Q8_1), F16 und F32 (mit F32). Andere Typen (K-Quants, IQ) rechnet der Gast.
-  `tests/run-door-test.sh` prüft alle Kernels gegen ggml (relative Abweichung unter 1e-4, die Summierreihenfolge).
-  `GGML_QRX_DOOR=0` im Gast oder `QRX_GGML_DOOR_OFF=1` auf dem Host schalten die Tür ab.
+  Ab Version 2 nimmt die Tür für quantisierte Gewichte die Aktivierungszeile als F32 und quantisiert sie selbst,
+  bitgleich zu ggmls `quantize_row_q8_0_ref`/`q8_1_ref` (gleiche Float-Operationen, ggmls fp16-Rundung).
+  `tests/run-door-test.sh` prüft alle Kernels und beide Wege gegen ggml (48 Fälle, relative Abweichung unter
+  1e-4 der Summandengröße: der Host-ggml summiert in anderer Reihenfolge).
+  `Set GGML_QRX_DOOR 0` im Gast oder `QRX_GGML_DOOR_OFF=1` auf dem Host schalten die Tür ab,
+  `Set GGML_QRX_DOOR_VERSION 1` lässt den Gast wieder selbst quantisieren.
 - **Q4_0 und Q8_0:** die Formate des Katalogs, die einfachsten Kernels im Gast und an der Tür.
 - **Gespräch im KV-Cache:** Aura liest bei jeder Frage nur den neuen Teil des Chat-Templates; der System-Prompt
   ist kurz gehalten, weil das Lesen eines Prompts auf dem Emulator teuer ist.
 
-(Messungen siehe unten.)
+### Messungen
+
+Gemessen am 29.11.2026 auf der x86-64-Referenzmaschine dieser Umgebung (`qrx_ec64_run`, **Interpreter ohne JIT**,
+2 EC64-Kerne, 2048 MB, Host mit 4 Kernen), `aura-llm … --temp 0`, Antwortlänge 64 bzw. 48 Tokens. Auf ARMithlon
+(Mac M1, Raspberry Pi 4) läuft der Gast mit dem Long-Mode-JIT; dort ist es noch nicht gemessen.
+
+| Schritt (SmolLM2 135M Q8_0) | Prompt | Antwort |
+| --- | --- | --- |
+| nur Gast, Soft-Float-`m.library` (`GGML_QRX_DOOR=0`) | 0,46 Token/s | 0,34 Token/s |
+| + Host-Tür (Matrixprodukte nativ) | 2,7 Token/s | 1,4 Token/s |
+| + eigene FPU-`expf`/`sinf`/`cosf`/`logf` | 5,1 Token/s | 3,6 Token/s |
+| + FPU-`roundf` (Quantisieren der Aktivierungen) | 15,5 Token/s | 6,9 Token/s |
+| + Host quantisiert die Aktivierungen (Tür Version 2) | 15,5 Token/s | **7,5 Token/s** |
+
+| Modell | Prompt | Antwort | |
+| --- | --- | --- | --- |
+| Qwen2.5 0.5B Q4_0, 2 Kerne | 6,6 Token/s | **3,2 Token/s** | „Hallo! Ich bin Aura, ein AI-Assistent für QRX OS One …“ |
+| Qwen2.5 0.5B Q4_0, 4 Kerne auf 4 Host-Kernen | 2,7 Token/s | 0,5 Token/s | überbucht: die Host-CPUs fehlen |
+
+Die Ausgabe ist mit und ohne Tür und mit beiden Tür-Versionen dieselbe; gegen natives llama.cpp auf dem Host
+stimmt sie über die ersten ~45 Tokens wortgleich überein (danach kleine Abweichungen durch die SIMD-Summierung des
+Hosts). Mehr EC64-Kerne als freie Host-Kerne machen es langsamer: höchstens Host-Kerne − 1 (auf dem Pi
+`cores64=2`, die Vorgabe).
+
+Was im Gast die Zeit kostete, zeigten Profile (`qrx_ec64_run --profile`, `tools/armithlon/ec64prof.py`;
+`run-guest.sh` mit `PROFILE=datei`): zuerst die Soft-Float-Mathebibliothek (`m.library`, vor allem `roundf`
+beim Quantisieren jeder Aktivierung und `expf` in Softmax und SiLU), jetzt die Barrieren zwischen den
+ggml-Operationen (die Threads warten aufeinander, während die eigentliche Rechnung auf dem Host läuft).
 
 ## Aura
 
@@ -140,9 +175,36 @@ dem Vorbild des App Store. Für QRX OS One 64 wäre Python ein eigener Port.
 
 ```sh
 tools/llama/tests/run-door-test.sh                                 # Host-Tür gegen ggml (auf dem Host)
+cc -O2 -DQRXM_PREFIX tools/llama/tests/mathtest.c tools/llama/qrx/compat/qrxmath.c -lm && ./a.out   # FPU-Mathe
 tools/llama/tests/run-guest.sh MODELL.gguf 1800 "SYS:Aura/aura-llm -m SYS:Aura/Models/MODELL.gguf -n 16 --temp 0 -p Hallo"
-QRX_GUI=1 OUT=/tmp/aura tools/llama/tests/run-guest.sh MODELL.gguf 1800 "SYS:Aura/Aura ASK Hallo QUIT"   # Fenster, /tmp/aura.ppm
+QRX_GUI=1 OUT=/tmp/aura tools/llama/tests/run-guest.sh MODELL.gguf 150 "SYS:Aura/Aura ASK Hallo"   # Fenster, /tmp/aura.ppm
+AURA_HOST=1 QRX_AURA_MIRROR=http://127.0.0.1:8765 QRX_GUI=1 OUT=/tmp/dl tools/llama/tests/run-guest.sh "" 60 \
+  "SYS:Aura/Aura SETTINGS TAB 1 GET qwen2.5-0.5b-q4"    # Download über Dienst 11 (netctl, aura-models) im Gast
 ```
+
+Geprüft (29.11.2026, zwei EC64-Kerne): `aura-llm` mit SmolLM2 135M Q8_0 und Q4_0 und Qwen2.5 0.5B Q4_0 (deutsch);
+das Fenster mit Frage und gestreamter Antwort; alle Einstellungsseiten; der Download über Dienst 11 mit
+Prüfsumme, die Platzprüfung (Host lehnt ab, Aura zeigt „Nicht genug Speicherplatz“), das automatische Laden des
+ersten Modells; `bigframe` (40-KB-Rahmen). Nicht im Gast geprüft: Eingaben über Tastatur und Maus (die Tests haben
+keine), der echte HTTPS-Download vom Pi (hier ein lokaler Spiegel; die Hashes sind gegen Hugging Face geprüft).
+
+```sh
+```
+
+## Bekannte Probleme
+
+- **Seltener Absturz beim Laden im Fenster:** Einmal in fünf Läufen von „Herunterladen und gleich laden“ starb der
+  Engine-Thread mit „Privilege violation“ in `exec.library/ReleaseSemaphore` (Kernel, zwei Kerne). Wiederholt
+  (mehrmals) trat es nicht wieder auf; die Kommandozeile lief in allen Messungen durch. Vermutlich eine Kante der
+  SMP-Semaphoren von AROS 64 (siehe die SMP-Befunde in [docs/armithlon/qrx64-umstieg.md](../../docs/armithlon/qrx64-umstieg.md)).
+- **m68k64-Backend:** Ein Array variabler Länge mit `aligned(8)` in `ggml_compute_forward_mul_mat_one_chunk` ließ
+  das Programm abstürzen, auch wenn sein Zweig nie lief (der Gast startete in einer Schleife neu). Der Port
+  benutzt dort `malloc`; vermutlich ein Fehler beim dynamischen Stack-Rahmen des Backends, nicht weiter
+  eingegrenzt.
+- **Stack-Rahmen über 32 KB** übersetzt der aktuelle Compiler richtig (`LEA64far`, `tests/bigframe.c` im Gast
+  geprüft); die Regel `-Werror=frame-larger-than=32000` aus dem VLC-Port ist mit ihm nicht mehr nötig.
+- `tools/armithlon/ec64-llvm/build-runtimes-loc.sh` scheiterte, weil `llvm-22.1.2-core.patch` inzwischen einen
+  Teil des Locale-Patches enthält; das Skript wendet jetzt nur noch den Rest an.
 
 ## Lizenzen
 
