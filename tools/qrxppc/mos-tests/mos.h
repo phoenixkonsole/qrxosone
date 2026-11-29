@@ -48,6 +48,9 @@ static inline struct EmulHandle *emul(void)
 #define REG_D2 (emul()->Dn[2])
 #define REG_D3 (emul()->Dn[3])
 #define REG_D4 (emul()->Dn[4])
+#define REG_D5 (emul()->Dn[5])
+#define REG_D6 (emul()->Dn[6])
+#define REG_D7 (emul()->Dn[7])
 #define REG_A0 (emul()->An[0])
 #define REG_A1 (emul()->An[1])
 #define REG_A2 (emul()->An[2])
@@ -126,6 +129,7 @@ struct FileInfoBlock {
 #define TAG_USER 0x80000000UL
 
 extern APTR SysBase, DOSBase, UtilityBase;
+extern APTR IntuitionBase, GfxBase, CyberGfxBase;
 
 /* exec.library */
 static inline APTR FindTask(STRPTR n) { REG_A1 = (ULONG)n; return (APTR)call_os(SysBase, -294); }
@@ -208,6 +212,60 @@ static inline ULONG GetTagData(ULONG t, ULONG d, const struct TagItem *l) { REG_
 static inline ULONG CallHookPkt(struct Hook *h, APTR o, APTR m) { REG_A0 = (ULONG)h; REG_A2 = (ULONG)o; REG_A1 = (ULONG)m; return call_os(UtilityBase, -102); }
 static inline LONG Stricmp(STRPTR a, STRPTR b) { REG_A0 = (ULONG)a; REG_A1 = (ULONG)b; return (LONG)call_os(UtilityBase, -162); }
 static inline ULONG UDivMod32(ULONG a, ULONG b) { REG_D0 = a; REG_D1 = b; return call_os(UtilityBase, -156); }
+
+/* intuition.library */
+static inline APTR OpenWindowTagList(APTR nw, const struct TagItem *t) { REG_A0 = (ULONG)nw; REG_A1 = (ULONG)t; return (APTR)call_os(IntuitionBase, -606); }
+static inline void CloseWindow(APTR w) { REG_A0 = (ULONG)w; call_os(IntuitionBase, -72); }
+static inline APTR LockPubScreen(STRPTR n) { REG_A0 = (ULONG)n; return (APTR)call_os(IntuitionBase, -510); }
+static inline void UnlockPubScreen(STRPTR n, APTR s) { REG_A0 = (ULONG)n; REG_A1 = (ULONG)s; call_os(IntuitionBase, -516); }
+static inline void SetWindowTitles(APTR w, STRPTR t, STRPTR s) { REG_A0 = (ULONG)w; REG_A1 = (ULONG)t; REG_A2 = (ULONG)s; call_os(IntuitionBase, -276); }
+#define WA_Left (TAG_USER + 100)
+#define WA_Top (TAG_USER + 101)
+#define WA_IDCMP (TAG_USER + 106)
+#define WA_Title (TAG_USER + 110)
+#define WA_InnerWidth (TAG_USER + 118)
+#define WA_InnerHeight (TAG_USER + 119)
+#define WA_PubScreen (TAG_USER + 121)
+#define WA_DepthGadget (TAG_USER + 131)
+#define WA_DragBar (TAG_USER + 130)
+#define WA_CloseGadget (TAG_USER + 132)
+#define WA_Activate (TAG_USER + 137)
+#define IDCMP_MOUSEBUTTONS 0x8UL
+#define IDCMP_CLOSEWINDOW 0x200UL
+#define IDCMP_VANILLAKEY 0x200000UL
+/* struct Window / Screen fields used by the tests (32-bit layout) */
+#define WIN_RPORT(w) (*(APTR *)((char *)(w) + 50))
+#define WIN_USERPORT(w) (*(APTR *)((char *)(w) + 86))
+#define WIN_BORDERLEFT(w) (*((UBYTE *)(w) + 54))
+#define WIN_BORDERTOP(w) (*((UBYTE *)(w) + 55))
+#define SCR_WIDTH(s) (*(WORD *)((char *)(s) + 12))
+#define SCR_HEIGHT(s) (*(WORD *)((char *)(s) + 14))
+struct IntuiMessage {
+    UBYTE msg[20];
+    ULONG Class;
+    UWORD Code, Qualifier;
+    APTR IAddress;
+    WORD MouseX, MouseY;
+    ULONG Seconds, Micros;
+    APTR IDCMPWindow, SpecialLink;
+};
+
+/* graphics.library */
+static inline void SetAPen(APTR rp, ULONG p) { REG_A1 = (ULONG)rp; REG_D0 = p; call_os(GfxBase, -342); }
+static inline void Move(APTR rp, LONG x, LONG y) { REG_A1 = (ULONG)rp; REG_D0 = x; REG_D1 = y; call_os(GfxBase, -240); }
+static inline void Draw(APTR rp, LONG x, LONG y) { REG_A1 = (ULONG)rp; REG_D0 = x; REG_D1 = y; call_os(GfxBase, -246); }
+static inline void RectFill(APTR rp, LONG a, LONG b, LONG c, LONG d) { REG_A1 = (ULONG)rp; REG_D0 = a; REG_D1 = b; REG_D2 = c; REG_D3 = d; call_os(GfxBase, -306); }
+static inline void Text(APTR rp, STRPTR s, ULONG n) { REG_A1 = (ULONG)rp; REG_A0 = (ULONG)s; REG_D0 = n; call_os(GfxBase, -60); }
+static inline ULONG TextLength(APTR rp, STRPTR s, ULONG n) { REG_A1 = (ULONG)rp; REG_A0 = (ULONG)s; REG_D0 = n; return call_os(GfxBase, -54); }
+static inline void DrawEllipse(APTR rp, LONG x, LONG y, LONG a, LONG b) { REG_A1 = (ULONG)rp; REG_D0 = x; REG_D1 = y; REG_D2 = a; REG_D3 = b; call_os(GfxBase, -180); }
+static inline void PolyDraw(APTR rp, LONG n, const WORD *xy) { REG_A1 = (ULONG)rp; REG_D0 = n; REG_A0 = (ULONG)xy; call_os(GfxBase, -336); }
+static inline LONG ReadPixel(APTR rp, LONG x, LONG y) { REG_A1 = (ULONG)rp; REG_D0 = x; REG_D1 = y; return (LONG)call_os(GfxBase, -318); }
+
+/* cybergraphics.library */
+static inline ULONG FillPixelArray(APTR rp, ULONG x, ULONG y, ULONG w, ULONG h, ULONG argb) { REG_A1 = (ULONG)rp; REG_D0 = x; REG_D1 = y; REG_D2 = w; REG_D3 = h; REG_D4 = argb; return call_os(CyberGfxBase, -150); }
+static inline ULONG WritePixelArray(APTR src, ULONG sx, ULONG sy, ULONG mod, APTR rp, ULONG x, ULONG y, ULONG w, ULONG h, ULONG fmt) { REG_A0 = (ULONG)src; REG_D0 = sx; REG_D1 = sy; REG_D2 = mod; REG_A1 = (ULONG)rp; REG_D3 = x; REG_D4 = y; REG_D5 = w; REG_D6 = h; REG_D7 = fmt; return call_os(CyberGfxBase, -126); }
+static inline ULONG ReadRGBPixel(APTR rp, ULONG x, ULONG y) { REG_A1 = (ULONG)rp; REG_D0 = x; REG_D1 = y; return call_os(CyberGfxBase, -108); }
+#define RECTFMT_RGB 0
 
 /* printf with RawDoFmt semantics: all arguments are passed as LONGs, so
  * use %ld/%lu/%lx/%s. */

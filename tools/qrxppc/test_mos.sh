@@ -14,7 +14,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 $CC -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" \
-    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" \
+    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" \
     "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lm -o "$W/QRXMorphOS"
 R="$W/QRXMorphOS"
 
@@ -66,6 +66,14 @@ case $out in
 *"counter 800 (expected 800), most holders at once 1, overlap yes"*"threads: 0 failure(s)"*)
     ok "multitasking (CreateNewProc, semaphore, ports, Delay)" ;;
 *) bad "threads: $out" ;;
+esac
+
+out=$("$R" "$P/gui" 2>&1) && rc=0 || rc=$?
+case $out in
+*"no public screen (no display on this host)"*) [ $rc -eq 5 ] && ok "intuition without a display: clean failure" ||
+    bad "gui exit code $rc" ;;
+*"gui: 0 failure(s)"*) ok "gui (a display is present)" ;;
+*) bad "gui: $out" ;;
 esac
 
 if "$R" "$HERE/mos-tests/compute.c" > "$W/notelf.txt" 2>&1; then bad "non-ELF accepted"

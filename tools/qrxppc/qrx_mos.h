@@ -234,6 +234,7 @@ typedef struct qrx_mos {
     uint32_t forbid;
     uint32_t switches;
     uint32_t slice_used; /* instructions of the running slice */
+    void *gui;           /* qrx_mos_gui.c state */
 
     /* Run state. */
     int trace;           /* log every library call to stderr */
@@ -344,6 +345,14 @@ extern const qrx_mos_libdef_t qrx_mos_intuition_lib;
 extern const qrx_mos_libdef_t qrx_mos_graphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_locale_lib;
 extern const qrx_mos_libdef_t qrx_mos_timer_dev;
+extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
+
+/* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
+int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
+int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
+int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
+int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
+void qrx_mos_gui_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t *const qrx_mos_libraries[];
 extern const uint32_t qrx_mos_nlibraries;
 

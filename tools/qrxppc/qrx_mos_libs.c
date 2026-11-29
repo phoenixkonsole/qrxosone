@@ -2,9 +2,7 @@
  * QRXMorphOS: utility.library, intuition.library, graphics.library and
  * locale.library, plus the table of libraries a program can open.
  *
- * The intuition layer has no windows yet: requesters are written to the
- * console (stderr), and window/screen calls fail cleanly so programs take
- * their "cannot open window" path instead of crashing.
+ * intuition, graphics and cybergraphics live in qrx_mos_gui.c.
  */
 #include "qrx_mos.h"
 
@@ -326,95 +324,11 @@ const qrx_mos_libdef_t qrx_mos_utility_lib = {
     sizeof(utility_funcs) / sizeof(utility_funcs[0])
 };
 
-/* ----------------------------------------------------------- intuition */
-
-struct con_out {
-    FILE *fp;
-};
-
-static void con_putc(void *ctx, char c)
-{
-    fputc(c, ((struct con_out *)ctx)->fp);
-}
-
-/* EasyStruct: es_StructSize 0, es_Flags 4, es_Title 8, es_TextFormat 12,
- * es_GadgetFormat 16.  The argument stream feeds both format strings. */
-static uint32_t i_easyrequestargs(qrx_mos_t *m)
-{
-    uint32_t es = QRX_A(1), args = QRX_A(3);
-    char title[128];
-    struct con_out o;
-    uint32_t gadgets = 1, g;
-    char c;
-
-    o.fp = stderr;
-    qrx_mos_str(m, RD32(es + 8), title, sizeof(title));
-    fprintf(stderr, "\n[%s]\n", title[0] ? title : "Request");
-    args = qrx_mos_rawfmt(m, RD32(es + 12), args, con_putc, &o);
-    fputs("\n[ ", stderr);
-    qrx_mos_rawfmt(m, RD32(es + 16), args, con_putc, &o);
-    fputs(" ]\n", stderr);
-    fflush(stderr);
-    for (g = RD32(es + 16); g && (c = (char)qrx_mos_rd8(m, g)) != 0; g++)
-        if (c == '|')
-            gadgets++;
-    /* No user to ask: choose the rightmost gadget (0, "cancel"). */
-    (void)gadgets;
-    return 0;
-}
-
-static uint32_t i_fail(qrx_mos_t *m)
-{
-    if (m->trace)
-        qrx_mos_log(m, "intuition: no display in this QRXMorphOS build");
-    return 0;
-}
-
-static uint32_t i_openwindowtaglist(qrx_mos_t *m)
-{
-    uint32_t tags = QRX_A(1), it;
-    char title[128] = "";
-    if ((it = find_tag(m, 0x8000006Eu, tags)) != 0) /* WA_Title */
-        qrx_mos_str(m, RD32(it + 4), title, sizeof(title));
-    qrx_mos_log(m, "OpenWindowTagList(\"%s\"): no display in this QRXMorphOS build",
-                title);
-    return 0;
-}
-
 static uint32_t i_nop(qrx_mos_t *m)
 {
     (void)m;
     return 0;
 }
-
-static uint32_t i_displaybeep(qrx_mos_t *m)
-{
-    (void)m;
-    fputc('\a', stderr);
-    return 0;
-}
-
-static const qrx_mos_func_t intuition_funcs[] = {
-    { -72, "CloseWindow", i_nop, 0 },
-    { -66, "CloseScreen", i_nop, 0 },
-    { -96, "DisplayBeep", i_displaybeep, 0 },
-    { -198, "OpenScreen", i_fail, 0 },
-    { -204, "OpenWindow", i_fail, 0 },
-    { -510, "LockPubScreen", i_fail, 0 },
-    { -516, "UnlockPubScreen", i_nop, 0 },
-    { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
-    { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
-    { -612, "OpenScreenTagList", i_fail, 0 },
-};
-
-const qrx_mos_libdef_t qrx_mos_intuition_lib = {
-    "intuition.library", 51, 30, 128, intuition_funcs,
-    sizeof(intuition_funcs) / sizeof(intuition_funcs[0])
-};
-
-const qrx_mos_libdef_t qrx_mos_graphics_lib = {
-    "graphics.library", 51, 30, 256, NULL, 0
-};
 
 /* -------------------------------------------------------------- locale */
 
@@ -456,6 +370,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_intuition_lib,
     &qrx_mos_graphics_lib,
     &qrx_mos_locale_lib,
+    &qrx_mos_cybergraphics_lib,
     &qrx_mos_timer_dev,
 };
 

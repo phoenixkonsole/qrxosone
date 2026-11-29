@@ -2,6 +2,7 @@
 #include "mos.h"
 
 APTR SysBase, DOSBase, UtilityBase;
+APTR IntuitionBase, GfxBase, CyberGfxBase;
 
 /* Entry point: MorphOS calls the start of the program with the argument
  * line in r3, its length in r4 and r2 = EmulHandle. */

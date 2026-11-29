@@ -453,6 +453,7 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
 
 void qrx_mos_free(qrx_mos_t *m)
 {
+    qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
     qrx_mos_dos_cleanup(m);
     free(m->mem);
     m->mem = NULL;
@@ -1158,6 +1159,11 @@ static int reschedule(qrx_mos_t *m)
     m->block = 0;
     save_task(m);
     next = pick_next(m, 1);
+    while (next < 0 && qrx_mos_gui_active(m)) {
+        /* everyone waits: wait for the windows (or CTRL-C) */
+        qrx_mos_gui_wait(m);
+        next = pick_next(m, 1);
+    }
     if (next < 0) {
         /* Dead lock: wake the main task with CTRL-C if it waits for it,
          * as a shell user would. */
@@ -1195,6 +1201,8 @@ static int exec_loop(qrx_mos_t *m)
         m->slice_used += m->ppc.insns;
         /* time slice over (counted across library calls): round robin at
          * the top level */
+        if (m->gui && m->slice_used >= TASK_SLICE && m->depth == 0)
+            qrx_mos_gui_pump(m);
         if (m->slice_used >= TASK_SLICE && m->ntasks > 1 && m->depth == 0 &&
             m->forbid == 0 && st == QRX_PPC_OK) {
             int next = pick_next(m, 0);
