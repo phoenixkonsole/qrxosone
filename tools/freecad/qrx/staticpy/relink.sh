@@ -23,6 +23,9 @@ for m in "$FC_STAGE"/lib/Qt*.cpython-313.a "$FC_STAGE"/lib/python3.13/site-packa
   [ -f "$m" ] && PYSIDE_MODS+=("$m")
 done
 CMD_MODS=(); for m in "${MODS[@]}"; do case $(basename "$m") in *Gui.a|*Gui.so|CAMSimulator.a) ;; *) CMD_MODS+=("$m");; esac; done
+# _qrxproc: starting programs (subprocess.Popen on AROS, patches/python3.13), in both programs
+m68k64-aros-cc $FC_OPT_CFLAGS -I"$FC_STAGE/include/python3.13" -c "$FC_TOOLS/qrx/staticpy/qrxproc.c" -o "$W/qrxproc.o"
+MODS+=("$W/qrxproc.o"); CMD_MODS+=("$W/qrxproc.o")
 python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab.c" "${MODS[@]}" "${PYSIDE_MODS[@]}"
 # Each PySide module brings its own copies of shared helpers (QIntList converters, the type tables
 # of the modules it uses, SbkPySide6_QtCoreTypeStructs, ...): private in a shared library, clashing

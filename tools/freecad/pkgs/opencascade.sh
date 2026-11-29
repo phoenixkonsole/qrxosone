@@ -13,3 +13,6 @@ cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG -DCMAKE_
   -D3RDPARTY_FREETYPE_DIR="$FC_STAGE" -D3RDPARTY_FREETYPE_INCLUDE_DIR_freetype2="$FC_STAGE/include/freetype2" \
   -D3RDPARTY_FREETYPE_INCLUDE_DIR_ft2build="$FC_STAGE/include/freetype2" \
   -D3RDPARTY_FREETYPE_LIBRARY="$FC_STAGE/lib/libfreetype.a"
+# OCCT 7.8's installed CMake package leaves ${OCCT_INSTALL_BIN_LETTER} unexpanded in the library paths
+# (Netgen and VTK-free users of find_package(OpenCASCADE) fail on it)
+sed -i 's|\${OCCT_INSTALL_BIN_LETTER}||g' "$FC_STAGE"/lib/cmake/opencascade/*.cmake

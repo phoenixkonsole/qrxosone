@@ -1,0 +1,12 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/ThirdParty/diy2/vtkdiy2/include/vtkdiy2/io/utils.hpp b/ThirdParty/diy2/vtkdiy2/include/vtkdiy2/io/utils.hpp
+--- a/ThirdParty/diy2/vtkdiy2/include/vtkdiy2/io/utils.hpp	2026-05-15 20:34:56.000000000 +0000
++++ b/ThirdParty/diy2/vtkdiy2/include/vtkdiy2/io/utils.hpp	2026-11-29 20:28:55.626273183 +0000
+@@ -117,7 +117,7 @@
+     s_template[filename.size()] = 0;
+ 
+     int handle = -1;
+-#if defined(__MACH__) || defined(__ANDROID_API__)
++#if defined(__MACH__) || defined(__ANDROID_API__) || defined(__AROS__) /* QRX: no mkostemp on AROS */
+     // TODO: figure out how to open with O_SYNC
+     handle = ::mkstemp(s_template.get());
+ #else
