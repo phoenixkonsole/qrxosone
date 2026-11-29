@@ -1,9 +1,8 @@
 #!/bin/bash
 # Builds llama.cpp for QRX OS One 64: the port's compat library (qrx/), ggml with its CPU backend and
 # libllama as static libraries (CMake, cross/toolchain.cmake), then the programs of qrx/ and aura/:
-#   aura-llm    the inference worker of the Aura assistant and a command line chat (qrx/aura-llm.cpp)
-#   llama-bench-qrx   tokens per second for a model (qrx/bench.cpp)
-#   Aura        the assistant's window (aura/Aura.c)
+#   aura-llm    Aura's engine as a command line chat, with tokens per second (qrx/aura-llm.cpp)
+#   Aura        the assistant's window with the AI Assistant Settings (aura/Aura.c, aura_prefs.c)
 # Result in $LLAMA_OUT (the SYS:Aura folder of QRX OS One 64).
 #   build.sh [configure|libs|progs|all]   (default all)
 set -eu
@@ -39,16 +38,18 @@ configure() {
 libs() { ninja -C "$LLAMA_BUILD/cmake" llama ggml ggml-base ggml-cpu; }
 
 progs() {
-  local B="$LLAMA_BUILD/cmake" inc=(-I"$LLAMA_SRC/include" -I"$LLAMA_SRC/ggml/include")
+  local B="$LLAMA_BUILD/cmake" O="$LLAMA_BUILD/obj" inc=(-I"$LLAMA_SRC/include" -I"$LLAMA_SRC/ggml/include" -I"$LLAMA_TOOLS/qrx")
   local L=("$B/src/libllama.a" "$B/ggml/src/libggml.a" "$B/ggml/src/libggml-cpu.a" "$B/ggml/src/libggml-base.a")
-  for p in aura-llm bench; do
-    "$CXX" -std=gnu++17 $LLAMA_OPT_CFLAGS "${inc[@]}" -I"$LLAMA_TOOLS/qrx" "$LLAMA_TOOLS/qrx/$p.cpp" "${L[@]}" \
-      -o "$LLAMA_OUT/$( [ $p = bench ] && echo llama-bench-qrx || echo $p )"
+  mkdir -p "$O"
+  "$CXX" -std=gnu++17 $LLAMA_OPT_CFLAGS "${inc[@]}" -c "$LLAMA_TOOLS/qrx/aura_engine.cpp" -o "$O/aura_engine.o"
+  "$CXX" -std=gnu++17 $LLAMA_OPT_CFLAGS "${inc[@]}" -c "$LLAMA_TOOLS/qrx/aura-llm.cpp" -o "$O/aura-llm.o"
+  "$CXX" "$O/aura-llm.o" "$O/aura_engine.o" "${L[@]}" -o "$LLAMA_OUT/aura-llm"
+  # the window: AROS C (intuition, graphics, cybergraphics), linked with the C++ engine
+  for c in Aura aura_prefs; do
+    "$CC" -O2 -Wall -Wno-unused-function -I"$LLAMA_TOOLS/qrx" -I"$LLAMA_TOOLS/aura" -c "$LLAMA_TOOLS/aura/$c.c" -o "$O/$c.o"
   done
-  if [ -f "$LLAMA_TOOLS/aura/Aura.c" ]; then
-    "$CC" -O2 -Wall -DQRX_AROS_NATIVE "$LLAMA_TOOLS"/aura/*.c -o "$LLAMA_OUT/Aura"
-  fi
-  cp "$LLAMA_TOOLS/aura/models.tsv" "$LLAMA_OUT/" 2>/dev/null || true
+  "$CXX" "$O/Aura.o" "$O/aura_prefs.o" "$O/aura_engine.o" "${L[@]}" -o "$LLAMA_OUT/Aura"
+  cp "$LLAMA_TOOLS/aura/models.tsv" "$LLAMA_OUT/"
   ls -la "$LLAMA_OUT"
 }
 

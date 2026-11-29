@@ -19,7 +19,9 @@
 extern "C" int qrx_usable_cores(void);
 extern "C" unsigned long qrx_mem_free(void);
 extern "C" uint64_t qrx_now_us(void);
+extern "C" int ggml_cpu_qrx_host_door(void);     // ggml-cpu.c (the port's patch)
 #else
+static int ggml_cpu_qrx_host_door(void) { return 0; }
 #include <unistd.h>
 static int qrx_usable_cores(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (int)n : 1; }
 static unsigned long qrx_mem_free(void) { return (unsigned long)sysconf(_SC_AVPHYS_PAGES) * (unsigned long)sysconf(_SC_PAGESIZE); }
@@ -197,6 +199,7 @@ struct engine {
                      (unsigned long long)(llama_model_size(model) / (1024 * 1024)));
             snap.ctx_size = (int)llama_n_ctx(ctx);
             snap.threads = n_threads;
+            snap.host_door = ggml_cpu_qrx_host_door();
             snap.ctx_used = 0;
             snap.progress = 1000;
         }

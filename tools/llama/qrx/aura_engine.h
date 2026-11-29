@@ -53,6 +53,7 @@ typedef struct aura_snapshot_t {
     int prompt_tokens, gen_tokens, ctx_used, ctx_size, threads;
     double prompt_ms, gen_ms;
     int context_reset;        /* the conversation was too long: it starts again after the system prompt */
+    int host_door;            /* ggml's matrix products run on the host (68100EC64 board service 14) */
 } aura_snapshot_t;
 
 typedef void (*aura_notify_fn)(void *user);

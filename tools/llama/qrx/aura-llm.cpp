@@ -93,7 +93,8 @@ int main(int argc, char ** argv) {
         aura_snapshot_t s = wait_change();
         if (s.state == AURA_ERROR) { fprintf(stderr, "error: %s\n", s.error); aura_shutdown(); return 1; }
         if (s.state == AURA_READY) {
-            fprintf(stderr, "[%s, context %d, %d threads]\n", s.model_desc, s.ctx_size, s.threads);
+            fprintf(stderr, "[%s, context %d, %d threads%s]\n", s.model_desc, s.ctx_size, s.threads,
+                    s.host_door ? ", matrix products on the host" : "");
             break;
         }
     }

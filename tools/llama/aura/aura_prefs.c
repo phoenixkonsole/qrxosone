@@ -333,11 +333,11 @@ unsigned long models_dir_free(void)
     if (!l) l = Lock((STRPTR)AURA_DIR, ACCESS_READ);
     if (!l) l = Lock((STRPTR)"SYS:", ACCESS_READ);
     if (!l) return 0;
-    struct InfoData *id = AllocDosObject(DOS_INFODATA, NULL);
+    struct InfoData *id = AllocVec(sizeof(struct InfoData), MEMF_ANY | MEMF_CLEAR);    /* longword aligned */
     unsigned long n = 0;
     if (id && Info(l, id) && id->id_NumBlocks > 0)
         n = (unsigned long)(id->id_NumBlocks - id->id_NumBlocksUsed) * (unsigned long)id->id_BytesPerBlock;
-    if (id) FreeDosObject(DOS_INFODATA, id);
+    if (id) FreeVec(id);
     UnLock(l);
     return n;
 }

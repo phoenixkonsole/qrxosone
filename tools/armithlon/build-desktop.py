@@ -448,6 +448,14 @@ patch('''        action = g_session_action;
 # half of it: it goes above the taskbar, drawing and click area alike.
 patch('''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-64;''','''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-40-50;''')
 patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-64;''','''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-40-50;''')
+# The AI assistant: Aura (llama.cpp, tools/llama) on QRX OS One 64 where it is installed in SYS:Aura,
+# else QRXAI. Every place that started QRXAI (floating button, start menus, taskbar) asks qrx_ai_cmd().
+patch('''static void qrx_draw_win_start_menu(struct RastPort *rp){''','''static const char *qrx_ai_cmd(void){BPTR l=Lock((STRPTR)"SYS:Aura/Aura",ACCESS_READ);if(l){UnLock(l);return "SYS:Aura/Aura";}return "QRX:C/QRXAI";}
+static const char *qrx_ai_name(void){return qrx_ai_cmd()[0]=='S'?"Aura":"QRXAI";}
+static void qrx_draw_win_start_menu(struct RastPort *rp){''')
+assert s.count('launch_native("QRX:C/QRXAI")')>=1
+s=s.replace('launch_native("QRX:C/QRXAI")','launch_native(qrx_ai_cmd())')
+patch('''text_at(rp,PEN_TEXT,x-59,y+24,"QRXAI");}}''','''text_at(rp,PEN_TEXT,x-59,y+24,qrx_ai_name());}}''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)
 # QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
