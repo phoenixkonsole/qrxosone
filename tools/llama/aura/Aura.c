@@ -519,8 +519,8 @@ static void draw_chat(void)
         text(F_TITLE, (WIN_W - tw(F_TITLE, hello)) / 2, cy, C_TEXT, hello, 0);
         cy += lh(F_TITLE) + 10;
         const char *sub = snap.state == AURA_IDLE || (snap.state == AURA_ERROR && !snap.model_desc[0])
-            ? TR("Ich laufe komplett auf diesem Rechner, ohne Internet. Lade in den Einstellungen unter \"Modelle laden\" ein kleines Sprachmodell herunter - empfohlen: Qwen2.5 0.5B.",
-                 "I run entirely on this computer, without internet. Download a small language model in the settings under \"Download models\" - recommended: Qwen2.5 0.5B.")
+            ? TR("Ich laufe komplett auf diesem Rechner, ohne Internet. Lade in den Einstellungen unter \"Modelle laden\" ein kleines Sprachmodell herunter - empfohlen: Gemma 3 1B, bei wenig Speicher Qwen2.5 0.5B.",
+                 "I run entirely on this computer, without internet. Download a small language model in the settings under \"Download models\" - recommended: Gemma 3 1B, with little memory Qwen2.5 0.5B.")
             : TR("Frag mich etwas - auf Deutsch oder Englisch.", "Ask me anything - in German or English.");
         int pw = WIN_W - 48 < 500 ? WIN_W - 48 : 500;
         cy += para(F_BODY, (WIN_W - pw) / 2, cy, pw, C_GRAY, sub) + 10;
@@ -1115,7 +1115,7 @@ static int app_main(int argc, char **argv)
     if (get_id) for (int i = 0; i < nmodels; i++) if (!strcmp(models[i].id, get_id)) start_download(i, 0);
     redraw();
 
-    int done = 0, ticks = 0, asked = 0, last_state = -1, text_dirty = 0, last_text_tick = 0;
+    int done = 0, ticks = 0, asked = 0, last_state = -1, text_dirty = 0, last_text_tick = 0, head_dirty = 0;
     ULONG wsig = 1UL << win->UserPort->mp_SigBit, esig = sig_engine >= 0 ? 1UL << sig_engine : 0;
     ULONG psig = aura_port ? 1UL << aura_port->mp_SigBit : 0;
     int dragging = 0, drag_dx = 0, drag_dy = 0;
@@ -1160,8 +1160,9 @@ static int app_main(int argc, char **argv)
             }
             /* a new state: everything; only more text: the chat, a few times a second (the ggml
              * threads need the cores more than the window does) */
-            if (snap.state != last_state || view_settings) dirty = 1;
-            else text_dirty = 1;
+            if (snap.state != last_state) dirty = 1;
+            else if (snap.state == AURA_LOADING) head_dirty = 1;     /* only the progress in the header */
+            else if (!view_settings) text_dirty = 1;
             last_state = snap.state;
         }
         struct IntuiMessage *m;
@@ -1182,8 +1183,11 @@ static int app_main(int argc, char **argv)
                 break;
             case IDCMP_INTUITICKS:
                 ticks++;
-                if ((snap.state == AURA_THINKING || snap.state == AURA_LOADING || (snap.state == AURA_ANSWERING && !answer_buf[0])) && ticks % 10 == 0) { busy_dots++; dirty = dirty ? dirty : 2; }
+                if ((snap.state == AURA_THINKING || (snap.state == AURA_ANSWERING && !answer_buf[0])) && ticks % 10 == 0) { busy_dots++; dirty = dirty ? dirty : 2; }
+                if (snap.state == AURA_LOADING && ticks % 10 == 0) { busy_dots++; if (!dirty) dirty = 4; }
                 if (text_dirty && ticks - last_text_tick >= 4) { text_dirty = 0; last_text_tick = ticks; dirty = dirty == 1 ? 1 : 3; }
+                /* loading: the header once a second; the model's threads need the cores */
+                if (head_dirty && ticks % 10 == 0) { head_dirty = 0; if (!dirty) dirty = 4; }
                 if (ticks % 5 == 0 && models_any_loading()) {
                     int fin = 0;
                     for (int i = 0; i < nmodels; i++) if (!strcmp(models[i].state, "loading")) fin |= models_poll(i);
@@ -1289,6 +1293,7 @@ static int app_main(int argc, char **argv)
                 if (!view_settings && nmsg && (snap.state == AURA_THINKING || snap.state == AURA_ANSWERING)) redraw_clip(0, HEAD_H, WIN_W, WIN_H - INPUT_H);
             }
             else if (dirty == 3) redraw_clip(0, HEAD_H, WIN_W, WIN_H - INPUT_H);
+            else if (dirty == 4) redraw_clip(0, 0, WIN_W, HEAD_H);
         }
     }
     aura_shutdown();
