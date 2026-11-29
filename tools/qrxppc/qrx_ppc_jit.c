@@ -590,14 +590,15 @@ static int jit_branch_condition(qrx_ppc_t *ppc, uint32_t bo, uint32_t bi)
     int ctr_ok = 1;
     int cr_ok = 1;
 
-    if (bo == 20u)
+    if ((bo & 0x14u) == 0x14u)
         return 1;
-    if (bo & 0x10u) {
+    /* BO0 (0x10): ignore CR; BO2 (0x04): do not decrement CTR */
+    if (!(bo & 0x04u)) {
         ppc->cpu.ctr--;
         ctr_ok = (bo & 0x02u) ? (ppc->cpu.ctr == 0)
                               : (ppc->cpu.ctr != 0);
     }
-    if (bo & 0x04u) {
+    if (!(bo & 0x10u)) {
         int bit = (int)((ppc->cpu.cr >> (31u - (bi & 31u))) & 1u);
         int want = (bo & 0x08u) ? 1 : 0;
 
@@ -1087,21 +1088,22 @@ static int jtx_insn(jtx *x, uint32_t pc, uint32_t insn)
             je_alu_a0_d0(&x->e, M68_SUB_L_A0_D0, GPR_OFF(ra));
             jtx_store_result(x, rt, rc);
             return 1;
+        /* logical X-forms: rA = rS op rB (rS is the rt field) */
         case 28: /* and */
-            je_load_d0(&x->e, GPR_OFF(ra));
+            je_load_d0(&x->e, GPR_OFF(rt));
             je_alu_a0_d0(&x->e, M68_AND_L_A0_D0, GPR_OFF(rb));
-            jtx_store_result(x, rt, rc);
+            jtx_store_result(x, ra, rc);
             return 1;
         case 444: /* or */
-            je_load_d0(&x->e, GPR_OFF(ra));
+            je_load_d0(&x->e, GPR_OFF(rt));
             je_alu_a0_d0(&x->e, M68_OR_L_A0_D0, GPR_OFF(rb));
-            jtx_store_result(x, rt, rc);
+            jtx_store_result(x, ra, rc);
             return 1;
         case 316: /* xor */
-            je_load_d0(&x->e, GPR_OFF(ra));
+            je_load_d0(&x->e, GPR_OFF(rt));
             je_load_d1(&x->e, GPR_OFF(rb));
             je_w16(&x->e, M68_EOR_L_D1_D0);
-            jtx_store_result(x, rt, rc);
+            jtx_store_result(x, ra, rc);
             return 1;
         default:
             return 0;

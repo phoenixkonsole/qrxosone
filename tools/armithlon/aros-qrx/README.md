@@ -12,7 +12,12 @@ savannah, GitHub's archives), `fetch-sources.sh WORK` puts the archives into `WO
 first, from the Ubuntu archive and git tags. The Linux build needs flex, netpbm, gperf and Python's mako.
 
 ```sh
-cd deadwood-AROS-5b5fd4c && git apply .../aros-5b5fd4c-qrx-m68k64.patch && autoconf && cd ..
+cd deadwood-AROS-5b5fd4c && git apply .../aros-5b5fd4c-qrx-m68k64.patch && \
+    git apply .../aros-5b5fd4c-qrx-m68k64-stacked.patch && autoconf && cd ..
+# The second patch places the scalar STACKED fields of method messages at the end of their
+# 8-byte slot (aros/cpu.h of m68k64): DoMethod() builds messages as IPTR arrays, and on this
+# big-endian 64-bit CPU a 32-bit MethodID at the start of the slot read 0. Without it Zune
+# (MUI), GadTools gadgets and every other DoMethod() user fail.
 mkdir build-qrx && cd build-qrx
 # tc/bin holds clang and clang++ wrappers that add --target=m68k64-unknown-aros, and links to the LLVM tools;
 # tc/lib/generic holds libclang_rt.builtins-m68k64.a from ../ec64-llvm/build-builtins.sh
@@ -296,6 +301,21 @@ Host CPU of an idle guest over 30 s: 1.78 s before, 1.86 s after. `boot/run-test
 `aros/posixc/unistd.h`: the POSIX, XSI and GNU declarations follow the feature macros
 (`_POSIX_C_SOURCE`, `_XOPEN_SOURCE`, `_GNU_SOURCE`, `_BSD_SOURCE`, `_DEFAULT_SOURCE`) also under a strict `-std=c11/c17`
 (`__STRICT_ANSI__`), which hid `sysconf`, `getcwd` and the rest whatever the program asked for.
+
+## pthread: TLS destructors without the key lock (2026-11-30)
+
+`StarterFunc` (`compiler/pthread/pthread_create.c`) ran a thread's TLS destructors while it held `tls_sem` shared.
+A destructor that creates a key (`pthread_key_create` takes `tls_sem` exclusively) then waited for itself, and every
+other thread waited at its next `pthread_key_create`. Rust's std does exactly that on m68k64-unknown-aros (no native
+TLS): `thread_local::os::destroy_value` calls `guard::enable()`, which creates its `CLEANUP` key the first time. So
+the first thread that had used a Rust thread-local never ended (found with ARES AV, `tools/aresav`, whose
+scanner threads run libclamav's Rust part). Now `tls_sem` is taken only to read a key's destructor and value, the
+destructor runs without it.
+
+`libpthread.a` is a static library linked into the programs: `build-pthread.sh` rebuilds just it from the AROS
+archive and this patch, into an existing AROS 64 tree (`build-pthread.sh <AROS archive> <llvm bin> <native-m68k64>`,
+a few seconds; it keeps the old one as `libpthread.a.orig` and leaves the marker `lib/libpthread.qrx`). The exported
+symbols are the same as before. Programs relinked with it have the fix; the kernel and the kickstart are unchanged.
 
 ## State (2026-11-11)
 

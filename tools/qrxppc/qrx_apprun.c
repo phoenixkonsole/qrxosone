@@ -361,9 +361,9 @@ static uint32_t ar_stub_build(qrx_apprun_t *run, unsigned index,
     ar_put32(p, addr + 8u);            /* TVector: entry */
     ar_put32(p + 4u, run->toc);        /* TVector: TOC of the fragment */
     p += 8u;
-    for (r = 10; r >= 3; r--) {        /* or r(r+1),r(r),r(r) */
-        ar_put32(p, 0x7C000378u | ((uint32_t)(r + 1) << 21) |
-                    ((uint32_t)r << 16) | ((uint32_t)r << 11));
+    for (r = 10; r >= 3; r--) {        /* mr r(r+1),r(r) = or rA=r+1,rS=r,rB=r */
+        ar_put32(p, 0x7C000378u | ((uint32_t)r << 21) |
+                    ((uint32_t)(r + 1) << 16) | ((uint32_t)r << 11));
         p += 4u;
     }
     ar_put32(p, 0x38000000u);          /* li r0,0 (import 0) */

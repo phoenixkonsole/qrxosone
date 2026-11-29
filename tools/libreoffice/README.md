@@ -47,6 +47,15 @@ tools/libreoffice/package-appstore.sh OUT 1
 Hostpakete (Ubuntu 24.04): `meson` ≥ 1.4 (pip), `gperf flex bison xsltproc gawk nasm zip unzip libxml2-utils
 gettext libglib2.0-dev-bin libcairo2-dev fontforge python3-fontforge`.
 
+**Umgebung des Baus vom 2026-11-29** (auf diesem Zweig): der Compiler aus `tools/armithlon/ec64-llvm` dieses Zweigs
+(`llvm-22.1.2-core.patch` und `llvm-22.1.2-m68k64.patch`, Stand `10ccb6b`, inkrementell im vorhandenen LLVM-Baum
+gebaut und nach `ec64-llvm-22.1.2/bin` kopiert), damit neu gebaut: compiler-rt-Builtins, libc++, die 21 Bibliotheken
+und LibreOffice selbst. Noch ohne den Rest der Umgebung dieses Zweigs: AROS 64 und sein SDK vom 2026-11-24
+(`native-m68k64`), Gleitkomma in Software (kein `-mhard-float`), die GIMP-Werkzeuge im Stand vor GLib 2.88. Die libc++
+kommt deshalb aus dem älteren Quellbaum (`/opt/qrx-os-one/src/…`): die libc++-Header dieses Zweigs passen erst zum
+AROS 64 dieses Zweigs (`using ::FILE` in `cstdio` und `cwchar`). Nächster Schritt ist der Umstieg auf die ganze Umgebung
+(`tools/gimp/env.sh`: `QRX_AROS64`, `QRX_LLVM` mit FPU, `QRX_FPU_FLAGS`).
+
 Die Symlinks im Archiv `m68k64-llvm-22.1.2-cxxrt` zeigen auf `ec64-llvm-22.1.2/…` (Packfehler); nach dem Auspacken
 `ln -sfn clang-22 bin/clang` usw. `collect-aros` ruft `/opt/qrx-os-one/aros64/tc/bin/ld.lld`, dieser Pfad muss auf
 `ec64-llvm-22.1.2/bin` zeigen.

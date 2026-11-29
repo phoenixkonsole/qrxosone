@@ -10,6 +10,10 @@ MIRROR="${UBUNTU_MIRROR:-http://archive.ubuntu.com/ubuntu}"
 mkdir -p "$OUT"; touch "$SUMS"
 grep -v '^#' "$HERE/sources.list" | while read -r pkg comp file pool; do
   [ -n "$pkg" ] || continue
+  if [ "$comp" = repo ]; then   # kept by another port: check it there, fetch nothing
+    (cd "$REPO/upstream/$pool" && grep "  $file\$" SHA256SUMS | sha256sum -c --quiet) || { echo "MISMATCH: upstream/$pool/$file" >&2; exit 1; }
+    echo "ok $file (upstream/$pool)"; continue
+  fi
   dsc=
   if [ "$comp" = url ]; then url=$pool
   else

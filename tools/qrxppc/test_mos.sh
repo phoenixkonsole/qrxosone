@@ -1,0 +1,97 @@
+#!/bin/sh
+# Host test of QRXMorphOS: build it, run the MorphOS test programs, compare.
+#   ./test_mos.sh [work dir]
+# The programs are rebuilt with clang/ld.lld (PowerPC target) when available,
+# otherwise the prebuilt ones in mos-tests/bin are used.  Set WAYFARER to the
+# path of a Wayfarer executable to also run its (real MorphOS) loader stub.
+set -eu
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+W=${1:-$(mktemp -d)}
+mkdir -p "$W/T"
+CC=${CC:-cc}
+fail=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
+
+$CC -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" \
+    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" \
+    "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lm -o "$W/QRXMorphOS"
+R="$W/QRXMorphOS"
+
+P="$HERE/mos-tests/bin"
+if command -v "${CLANG:-clang}" >/dev/null 2>&1 && command -v "${LLD:-ld.lld}" >/dev/null 2>&1 &&
+   "$HERE/mos-tests/build.sh" "$W/mos" >/dev/null 2>&1; then
+    P="$W/mos"
+    echo "test programs rebuilt in $P"
+else
+    echo "using the prebuilt test programs in $P"
+fi
+
+out=$("$R" "$P/hello" eins "zwei drei")
+case $out in
+*"Hello from MorphOS PPC code on QRX!"*'eins "zwei drei"'*) ok "hello" ;;
+*) bad "hello: $out" ;;
+esac
+
+if "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest.txt" 2>&1 &&
+   grep -q "apitest: 0 failure(s)" "$W/apitest.txt"; then
+    ok "apitest ($(grep -c '^PASS' "$W/apitest.txt") checks)"
+else
+    bad "apitest (see $W/apitest.txt)"
+fi
+
+out=$("$R" "$P/args" report.txt COUNT=5 VERBOSE a b)
+[ "$out" = "FILE=report.txt
+COUNT=5
+VERBOSE=yes
+REST=a
+REST=b" ] && ok "ReadArgs" || bad "ReadArgs: $out"
+if "$R" "$P/args" > "$W/args.txt" 2>&1; then bad "ReadArgs without FILE/A"
+elif grep -q "required argument missing" "$W/args.txt"; then ok "ReadArgs /A error"
+else bad "ReadArgs /A error text"; fi
+
+"$R" "$P/compute" > "$W/compute.txt"
+if [ -n "$(command -v "$CC")" ] &&
+   $CC -O2 -ffp-contract=off -fno-builtin -DQRX_NATIVE "$HERE/mos-tests/compute.c" -lm -o "$W/compute-native" 2>/dev/null; then
+    "$W/compute-native" > "$W/compute-native.txt"
+    EXP="$W/compute-native.txt"
+else
+    EXP="$HERE/mos-tests/compute.expected"
+fi
+cmp -s "$W/compute.txt" "$EXP" && ok "CPU differential (compute.c, PPC vs native)" ||
+    bad "compute differs: diff $EXP $W/compute.txt"
+
+out=$("$R" "$P/threads" 2>&1)
+case $out in
+*"counter 800 (expected 800), most holders at once 1, overlap yes"*"threads: 0 failure(s)"*)
+    ok "multitasking (CreateNewProc, semaphore, ports, Delay)" ;;
+*) bad "threads: $out" ;;
+esac
+
+out=$("$R" "$P/gui" 2>&1) && rc=0 || rc=$?
+case $out in
+*"no public screen (no display on this host)"*) [ $rc -eq 5 ] && ok "intuition without a display: clean failure" ||
+    bad "gui exit code $rc" ;;
+*"gui: 0 failure(s)"*) ok "gui (a display is present)" ;;
+*) bad "gui: $out" ;;
+esac
+
+if "$R" "$HERE/mos-tests/compute.c" > "$W/notelf.txt" 2>&1; then bad "non-ELF accepted"
+else ok "non-ELF refused"; fi
+
+if [ -n "${WAYFARER:-}" ]; then
+    "$R" "$WAYFARER" > "$W/wayfarer.txt" 2>&1 || true
+    grep -q "Wayfarer requires MorphOS 3.21+ to run" "$W/wayfarer.txt" &&
+        grep -q "encrypted" "$W/wayfarer.txt" &&
+        ok "Wayfarer loader stub (real MorphOS binary)" || bad "Wayfarer (see $W/wayfarer.txt)"
+fi
+
+# library vectors against an AROS SDK's .fd files, when one is at hand
+if [ -n "${QRX_AROS_FD:-}" ]; then
+    python3 -I "$HERE/check_mos_lvos.py" "$QRX_AROS_FD" > "$W/lvos.txt" 2>&1 &&
+        ok "library vectors match the .fd files ($(tail -1 "$W/lvos.txt"))" ||
+        bad "library vectors (see $W/lvos.txt)"
+fi
+
+echo "$fail failure(s)"
+[ $fail -eq 0 ]

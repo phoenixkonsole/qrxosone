@@ -13,8 +13,8 @@ set -Eeuo pipefail
 # 1st stage: libraries without the extra link libraries (they are not built yet)
 BASE0=(qrx-hostfp qrx-posix qrx-iconv qrx-intl zlib bzip2 xz-utils libpng1.6 libjpeg-turbo freetype expat)
 BASE=(qrx-qgl eigen3 host-qt6 qt6-base qt6-svg opencascade)
-PACKAGES=(qrx-wscanf boost1.88 nlohmann-json3 onetbb mbedtls curl gmp mpfr4 cgal libcereal nlopt qhull glew heatshrink
-          libbgcode nanosvg imath openvdb z3 wxwidgets3.3 slic3r-prusa)
+PACKAGES=(qrx-libc boost1.88 nlohmann-json3 onetbb mbedtls curl gmp mpfr4 cgal libcereal nlopt qhull glew heatshrink
+          libbgcode nanosvg imath openvdb z3 wxwidgets3.3 ca-certificates slic3r-prusa)
 force=0; [ "${1:-}" = -f ] && { force=1; shift; }
 if [ $# -gt 0 ]; then PACKAGES=("$@"); else
   QRX_EXTRA_LIBS=" " "$FC_TOOLS/build.sh" "${BASE0[@]}"
@@ -50,7 +50,11 @@ for pkg in "${PACKAGES[@]}"; do
   if [ $force = 0 ] && [ -f "$st" ]; then continue; fi
   B="$PS_WORK/build/$pkg"; S="$PS_WORK/src/$pkg"
   if file=$(awk -v p="$pkg" '$1==p{print $3; f=1} END{exit !f}' "$PS_TOOLS/sources.list"); then
-    unpack "$QRX_REPO/upstream/pawslic3/$file" "$S"; from=pawslic3
+    dir=$(awk -v p="$pkg" '$1==p{print ($2=="repo") ? $4 : "pawslic3"}' "$PS_TOOLS/sources.list")
+    case $file in
+      *.deb) rm -rf "$S"; mkdir -p "$S"; (cd "$S" && ar x "$QRX_REPO/upstream/$dir/$file" && tar -xf data.tar.*);;
+      *) unpack "$QRX_REPO/upstream/$dir/$file" "$S";;
+    esac; from=$dir
   elif file=$(awk -v p="$pkg" '$1==p{print $3; f=1} END{exit !f}' "$FC_TOOLS/sources.list"); then
     unpack "$QRX_REPO/upstream/freecad/$file" "$S"; from=freecad
     # PawCAD's patch for this package, if there is one, then ours

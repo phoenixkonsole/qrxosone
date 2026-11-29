@@ -16,8 +16,25 @@ while read -r a; do
 done < <(find "$B" -name '*.a' -not -path '*/qrx-static/*' | sort)
 [ ${#MODS[@]} -gt 0 ] || { echo "relink: no module archives in $B"; exit 1; }
 # the GUI modules only into the GUI program; each program its own table
-CMD_MODS=(); for m in "${MODS[@]}"; do case $(basename "$m") in *Gui.a|*Gui.so) ;; *) CMD_MODS+=("$m");; esac; done
-python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab.c" "${MODS[@]}"
+# PySide6 and shiboken6 (pkgs/pyside6.sh) into the GUI program too: FreeCAD's Python workbenches
+PYSIDE_MODS=()
+for m in "$FC_STAGE"/lib/Qt*.cpython-313.a "$FC_STAGE"/lib/python3.13/site-packages/shiboken6/Shiboken.cpython-313.a; do
+  case $(basename "$m") in QtExampleIcons*) continue;; esac
+  [ -f "$m" ] && PYSIDE_MODS+=("$m")
+done
+CMD_MODS=(); for m in "${MODS[@]}"; do case $(basename "$m") in *Gui.a|*Gui.so|CAMSimulator.a) ;; *) CMD_MODS+=("$m");; esac; done
+python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab.c" "${MODS[@]}" "${PYSIDE_MODS[@]}"
+# Each PySide module brings its own copies of shared helpers (QIntList converters, the type tables
+# of the modules it uses, SbkPySide6_QtCoreTypeStructs, ...): private in a shared library, clashing
+# when all are linked into one program. One relocatable object per module, every symbol but its
+# PyInit_<name> made local, keeps them apart as the shared libraries do.
+PYSIDE_OBJS=()
+for m in "${PYSIDE_MODS[@]}"; do
+  n=$(basename "$m" .cpython-313.a)
+  "$QRX_LLVM/bin/ld.lld" -r --whole-archive "$m" -o "$W/py-$n.o"
+  "$QRX_LLVM/bin/llvm-objcopy" --keep-global-symbol="PyInit_$n" "$W/py-$n.o"
+  PYSIDE_OBJS+=("$W/py-$n.o")
+done
 python3 -I "$FC_TOOLS/qrx/staticpy/mkinittab.py" "$NM" "$W/inittab-cmd.c" "${CMD_MODS[@]}"
 # the terminate handler that runs before any other static object (qrxearly.cpp)
 m68k64-aros-c++ $FC_OPT_CFLAGS -std=gnu++20 -I"$B/src" -I"$FC_WORK/src/freecad/src" -I"$FC_STAGE/include/python3.13" \
@@ -29,7 +46,10 @@ done
 # OCCT, Coin3D, OpenGL, Xerces, libE57Format, zipios++, yaml-cpp, fmt, Boost; lld finds symbols in
 # archives regardless of their order
 DEPS=$(ls "$FC_STAGE"/lib/libTK*.a | tr '\n' ' ')
-DEPS="$DEPS -lQt6Concurrent -lQt6Svg -lQt6Gui -lQt6Xml -lQt6Core -lQt6BundledHarfbuzz -lQt6BundledPcre2 -lQt6BundledLibpng -lQt6BundledLibjpeg -lCoin -lGL -lGLU -lxerces-c -lE57Format -lzipios -lyaml-cpp -lfmt $(ls "$FC_STAGE"/lib/libboost_*.a | tr '\n' ' ')"
+# helper libraries of the modules that are not modules themselves (CAM's libarea)
+for l in $(find "$B" -name 'libarea-native.a' -not -path '*/qrx-static/*'); do DEPS="$DEPS $l"; done
+PYSIDE_LIBS=; [ ${#PYSIDE_MODS[@]} -gt 0 ] && PYSIDE_LIBS="-lpyside6uiplugin -lpyside6.cpython-313 -lshiboken6.cpython-313"
+DEPS="$DEPS $PYSIDE_LIBS -lQt6UiTools -lQt6PrintSupport -lQt6OpenGLWidgets -lQt6OpenGL -lQt6SvgWidgets -lQt6Widgets -lQt6Concurrent -lQt6Svg -lQt6Gui -lQt6Xml -lQt6Core -lQt6BundledHarfbuzz -lQt6BundledPcre2 -lQt6BundledLibpng -lQt6BundledLibjpeg -lCoin -lGL -lGLU -lxerces-c -lE57Format -lzipios -lyaml-cpp -lfmt $(ls "$FC_STAGE"/lib/libboost_*.a | tr '\n' ' ')"
 relink() {   # relink TARGET OUTPUT TABLE MODULES...
   local t=$1 out=$2 tab=$3; shift 3
   local cmd o; cmd=$(ninja -C "$B" -t commands "$t" | tail -1)
@@ -38,7 +58,7 @@ relink() {   # relink TARGET OUTPUT TABLE MODULES...
   # the link line with -o pointed at our output, the table and the modules (whole) added
   (cd "$B" && eval "${cmd/ -o $o / -o $out } $W/qrxearly.o $W/$tab.o -Wl,--whole-archive $* -Wl,--no-whole-archive $DEPS")
 }
-relink bin/FreeCAD "$W/FreeCAD" inittab "${MODS[@]}"
+relink bin/FreeCAD "$W/FreeCAD" inittab "${MODS[@]}" "${PYSIDE_OBJS[@]}"
 relink bin/FreeCADCmd "$W/FreeCADCmd" inittab-cmd "${CMD_MODS[@]}"
 install -D -m755 "$W/FreeCAD" "$FC_STAGE/bin/FreeCAD"
 install -D -m755 "$W/FreeCADCmd" "$FC_STAGE/bin/FreeCADCmd"

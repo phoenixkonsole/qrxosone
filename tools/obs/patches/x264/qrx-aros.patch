@@ -1,0 +1,63 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x .git a/common/cpu.c b/common/cpu.c
+--- a/common/cpu.c	2025-09-10 01:40:56.000000000 +0000
++++ b/common/cpu.c	2026-11-29 14:48:27.089298301 +0000
+@@ -639,6 +639,12 @@
+ #elif SYS_WINDOWS
+     return x264_pthread_num_processors_np();
+ 
++#elif defined(__QRX_AROS64__)
++    /* QRX OS One 64: the cores AROS 64 schedules on (tools/gimp/qrx/posix, board register $31C) */
++    extern int qrx_usable_cores( void );
++    int n = qrx_usable_cores();
++    return n > 0 ? n : 1;
++
+ #elif SYS_LINUX
+     cpu_set_t p_aff;
+     memset( &p_aff, 0, sizeof(p_aff) );
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x .git a/common/quant.c b/common/quant.c
+--- a/common/quant.c	2025-09-10 01:40:56.000000000 +0000
++++ b/common/quant.c	2026-11-29 15:57:13.677010071 +0000
+@@ -47,6 +47,19 @@
+ #   include "loongarch/quant.h"
+ #endif
+ 
++#ifdef __QRX_AROS64__
++/* QRX OS One 64 (no SIMD, a JIT that pays for every branch): without a branch per coefficient. The
++ * magnitude through the sign mask, the sign back the same way, and 0 stays 0, as in x264's own SSSE3
++ * quant (pabsw/psignw). */
++#define QUANT_ONE( coef, mf, f ) \
++{ \
++    int32_t c_ = (coef); \
++    int32_t s_ = c_ >> 31; \
++    uint32_t q_ = ((f) + (uint32_t)((c_ ^ s_) - s_)) * (mf) >> 16; \
++    (coef) = (((int32_t)q_ ^ s_) - s_) & -(int32_t)(c_ != 0); \
++    nz |= (coef); \
++}
++#else
+ #define QUANT_ONE( coef, mf, f ) \
+ { \
+     if( (coef) > 0 ) \
+@@ -55,6 +68,7 @@
+         (coef) = -(int32_t)(((f) + (uint32_t)(-coef)) * (mf) >> 16); \
+     nz |= (coef); \
+ }
++#endif
+ 
+ static int quant_8x8( dctcoef dct[64], udctcoef mf[64], udctcoef bias[64] )
+ {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x .git a/configure b/configure
+--- a/configure	2025-09-10 01:40:56.000000000 +0000
++++ b/configure	2026-11-29 14:48:27.089623708 +0000
+@@ -752,6 +752,12 @@
+     *haiku*)
+         SYS="HAIKU"
+         ;;
++    *aros*)
++        # QRX OS One 64 (m68k64-unknown-aros): posix_memalign, pthreads, core count from
++        # qrx_usable_cores() (common/cpu.c)
++        SYS="AROS"
++        libm="-lm"
++        ;;
+     *)
+         die "Unknown system $host, edit the configure"
+         ;;

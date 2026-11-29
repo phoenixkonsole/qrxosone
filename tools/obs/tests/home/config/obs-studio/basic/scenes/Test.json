@@ -1,0 +1,96 @@
+{
+  "name": "Test",
+  "current_scene": "Scene",
+  "current_program_scene": "Scene",
+  "scene_order": [
+    {
+      "name": "Scene"
+    }
+  ],
+  "sources": [
+    {
+      "id": "scene",
+      "versioned_id": "scene",
+      "name": "Scene",
+      "uuid": "8f2e4b5a-0c1d-4e2f-9a3b-1c2d3e4f5a60",
+      "settings": {
+        "id_counter": 2,
+        "items": [
+          {
+            "name": "Screen",
+            "source_uuid": "6b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d40",
+            "visible": true,
+            "id": 1,
+            "pos": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5
+          },
+          {
+            "name": "Hello",
+            "source_uuid": "7c2d3e4f-5a6b-4c7d-9e8f-0a1b2c3d4e50",
+            "visible": true,
+            "id": 2,
+            "pos": {
+              "x": 40.0,
+              "y": 420.0
+            },
+            "scale": {
+              "x": 1.0,
+              "y": 1.0
+            },
+            "rot": 0.0,
+            "align": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "qrx_screen_capture",
+      "versioned_id": "qrx_screen_capture",
+      "name": "Screen",
+      "uuid": "6b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d40",
+      "settings": {
+        "show_cursor": true
+      }
+    },
+    {
+      "id": "text_ft2_source",
+      "versioned_id": "text_ft2_source_v2",
+      "name": "Hello",
+      "uuid": "7c2d3e4f-5a6b-4c7d-9e8f-0a1b2c3d4e50",
+      "settings": {
+        "text": "PawCast on QRX OS One 64",
+        "font": {
+          "face": "DejaVu Sans",
+          "style": "Bold",
+          "size": 48,
+          "flags": 1
+        },
+        "color1": 4278255615,
+        "color2": 4278222847,
+        "outline": true,
+        "drop_shadow": true
+      }
+    }
+  ],
+  "modules": {
+    "output-timer": {
+      "recordTimerHours": 0,
+      "recordTimerMinutes": 3,
+      "recordTimerSeconds": 0,
+      "autoStartRecordTimer": true,
+      "streamTimerHours": 0,
+      "streamTimerMinutes": 0,
+      "streamTimerSeconds": 0,
+      "autoStartStreamTimer": false,
+      "pauseRecordTimer": true
+    }
+  }
+}

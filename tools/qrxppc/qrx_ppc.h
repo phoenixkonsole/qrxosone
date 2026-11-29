@@ -57,6 +57,14 @@ typedef struct {
     uint32_t insns;
     uint32_t fault_addr;
     qrx_ppc_status_t status;
+    /* Real-hardware semantics (QRXMorphOS): misaligned integer and FP
+     * accesses are allowed, divide by zero gives 0 instead of a fault, and
+     * mftb reads a time base that counts executed instructions.  Off by
+     * default so the Mac paths keep their strict checks. */
+    int real_hw;
+    uint64_t tb;
+    uint32_t resv_addr;  /* lwarx reservation */
+    int resv_valid;
 } qrx_ppc_t;
 
 void qrx_ppc_init(qrx_ppc_t *ppc, uint8_t *mem, uint32_t size);
