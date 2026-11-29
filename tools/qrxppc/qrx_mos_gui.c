@@ -1031,6 +1031,25 @@ static uint32_t g_textlength(qrx_mos_t *m)
     return (uint32_t)TextLength(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
 }
 
+/* TextExtent(rp A1, string A0, count D0, textExtent A2): struct TextExtent is te_Width,
+ * te_Height and te_Extent (MinX, MinY, MaxX, MaxY), all WORDs. */
+static uint32_t g_textextent(qrx_mos_t *m)
+{
+    struct TextExtent te;
+    uint32_t t = QRX_A(2);
+    RP_OR_RET(rp);
+    if (!t || !qrx_mos_valid(m, QRX_A(0), QRX_D(0)) || !qrx_mos_valid(m, t, 12))
+        return 0;
+    TextExtent(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0), &te);
+    WR16(t, te.te_Width);
+    WR16(t + 2, te.te_Height);
+    WR16(t + 4, te.te_Extent.MinX);
+    WR16(t + 6, te.te_Extent.MinY);
+    WR16(t + 8, te.te_Extent.MaxX);
+    WR16(t + 10, te.te_Extent.MaxY);
+    return 0;
+}
+
 static uint32_t g_openfont(qrx_mos_t *m)
 {
     uint32_t ta = QRX_A(0), f;
@@ -1336,6 +1355,7 @@ static uint32_t i_displaybeep(qrx_mos_t *m)
 #define g_scrollraster i_nop
 #define g_text i_nop
 #define g_textlength i_nop
+#define g_textextent i_nop
 #define g_openfont i_fail
 #define g_closefont i_nop
 #define g_setfont i_nop
@@ -1410,6 +1430,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -348, "SetBPen", g_setbpen, 0 },
     { -354, "SetDrMd", g_setdrmd, 0 },
     { -396, "ScrollRaster", g_scrollraster, 0 },
+    { -690, "TextExtent", g_textextent, 0 },
     { -810, "EraseRect", g_eraserect, 0 },
     { -840, "ObtainBestPenA", g_obtainbestpen, 0 },
     { -894, "SetABPenDrMd", g_setabpendrmd, 0 },

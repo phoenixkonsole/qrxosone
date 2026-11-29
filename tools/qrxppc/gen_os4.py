@@ -42,7 +42,13 @@ def aros_vectors(aros, openname):
     if '##begin functionlist' not in t:
         return {}
     body = t[t.index('##begin functionlist'):t.index('##end functionlist')].splitlines()[1:]
-    res, slot = {}, 1
+    # exec and dos list their Open/Close/Expunge/Null vectors; other libraries leave these
+    # four out, so their list starts at vector 5 (-30)
+    first = next((l.strip() for l in body if l.strip() and not l.strip().startswith(('#', '.version'))), '')
+    fm = re.match(r'.*?(\w+)\s*\(', first)
+    res, slot = {}, 1 if fm and fm.group(1).lower() in ('open', 'openlib') else 5
+    if openname == 'locale.library':
+        slot = 6          # AmigaOS' private -30 (LocalePrefsUpdate) has no line in locale.conf
     for line in body:
         line = line.strip()
         if not line or line.startswith('#'):

@@ -19,7 +19,8 @@
 #define IFD_FLAGS 28u
 #define IFD_POSSIZE 36u
 #define IFD_IEXEC 44u
-#define EXECBASE_PRIVATE07 670u   /* read by the startup code of 2009's newlib */
+#define EXECBASE_PRIVATE07 670u   /* exec's private interface */
+#define QRX_OS4_DEF_EXECPRIVATE (-2)   /* read by the startup code of 2009's newlib */
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
@@ -43,6 +44,7 @@ static qrx_mos_status_t fail(qrx_mos_t *m, qrx_mos_status_t st, const char *fmt,
 
 static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o);
 static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc);
+static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_t slot);
 
 qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint32_t size)
 {
@@ -101,6 +103,21 @@ qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint
                 if (nm < size && !strcmp((const char *)d + nm, "_SDA_BASE_"))
                     m->sda_base = be32(s + 4) + o->delta;
             }
+        }
+    }
+
+    /* .ctors and .dtors: the startup code of older newlibs leaves them to newlib.library */
+    if (be16(d + 50) < shnum) {
+        const uint8_t *strsh = d + shoff + be16(d + 50) * shentsize;
+        for (i = 0; i < shnum; i++) {
+            const uint8_t *sh = d + shoff + i * shentsize;
+            uint32_t nm = be32(strsh + 16) + be32(sh);
+            if (nm >= size || !(be32(sh + 8) & 2u))
+                continue;
+            if (!strcmp((const char *)d + nm, ".ctors"))
+                o->ctors = be32(sh + 12) + o->delta;
+            else if (!strcmp((const char *)d + nm, ".dtors"))
+                o->dtors = be32(sh + 12) + o->delta;
         }
     }
 
@@ -314,7 +331,16 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o)
     iexec = make_iface(m, o, def, m->sysbase, qrx_os4_ifacedefs[def].nmethods, "exec.main");
     qrx_mos_wr32(m, m->sysbase + QRX_OS4_EXEC_MAININTERFACE, iexec);
     qrx_mos_wr32(m, iexec + IFD_IEXEC, iexec);
-    qrx_mos_wr32(m, m->sysbase + EXECBASE_PRIVATE07, qrx_mos_perm(m, 256, 16));
+    {
+        /* ExecBase's private interface (Private07). The startup code of 2007's newlib reads
+         * its library (+16), subtracts ExecBase from that library's +36 to index its start
+         * tags, and calls the method at +128 with a hook and those tags: that starts the
+         * program (exec_private_start). The library's +36 is ExecBase, so the index is 0. */
+        uint32_t lib = qrx_mos_perm(m, 64, 16);
+        qrx_mos_wr32(m, lib + 36u, m->sysbase);
+        qrx_mos_wr32(m, m->sysbase + EXECBASE_PRIVATE07,
+                     make_iface(m, o, QRX_OS4_DEF_EXECPRIVATE, lib, 64, "exec.private"));
+    }
     qrx_os4_newlib_init(m, o);
 }
 
@@ -330,23 +356,26 @@ uint32_t qrx_os4_arg(qrx_mos_t *m, unsigned n)
 
 /* A tag list from the variable arguments starting at argument n: copied into guest memory
  * (freed by the caller with qrx_mos_dealloc). TAG_DONE ends it, TAG_MORE's pointer too. */
+uint32_t qrx_os4_varargs(qrx_mos_t *m)
+{
+    return m->ppc.cpu.gpr[1] + 8u;
+}
+
 uint32_t qrx_os4_tags(qrx_mos_t *m, unsigned n)
 {
-    uint32_t cnt = 0, list;
+    /* AmigaOS 4's interfaces are compiled with linearvarargs: the variable arguments are in
+     * the caller's parameter area (8(r1) on), whatever the fixed ones left of r3-r10 */
+    uint32_t src = qrx_os4_varargs(m), cnt = 0, list;
+    (void)n;
     while (cnt < 256) {
-        uint32_t tag = qrx_os4_arg(m, n + cnt * 2u);
+        uint32_t tag = qrx_mos_rd32(m, src + cnt * 8u);
         cnt++;
         if (tag == 0 || tag == 2 /* TAG_MORE */)
             break;
     }
     list = qrx_mos_alloc(m, cnt * 8u + 8u, MEMF_CLEAR);
-    if (list) {
-        uint32_t i;
-        for (i = 0; i < cnt; i++) {
-            qrx_mos_wr32(m, list + i * 8u, qrx_os4_arg(m, n + i * 2u));
-            qrx_mos_wr32(m, list + i * 8u + 4u, qrx_os4_arg(m, n + i * 2u + 1u));
-        }
-    }
+    if (list)
+        qrx_mos_put(m, list, m->mem + src, cnt * 8u);
     return list;
 }
 
@@ -400,6 +429,8 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;
         return 1;
     }
+    if (qrx_os4_gfx_method(m, o, lib, name, r))
+        return 1;
     if (!strcmp(lib, "dos"))
         return qrx_os4_dos_method(m, o, name, r);
     if (strcmp(lib, "exec"))
@@ -447,6 +478,22 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;
         return 1;
     }
+    if (!strcmp(name, "NewList")) {
+        /* lh_Head = &lh_Tail, lh_Tail = 0, lh_TailPred = &lh_Head */
+        uint32_t l = qrx_os4_arg(m, 1);
+        qrx_mos_wr32(m, l, l + 4u);
+        qrx_mos_wr32(m, l + 4u, 0);
+        qrx_mos_wr32(m, l + 8u, l);
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "IsNative")) {
+        /* PowerPC code is the program's image and the interfaces; elsewhere (a 68k trampoline
+         * built on the stack) it is not */
+        uint32_t a = qrx_os4_arg(m, 1);
+        *r = (a >= o->image && a < o->image + o->image_size) || a >= QRX_MOS_MAGIC_BASE;
+        return 1;
+    }
     if (!strcmp(name, "DebugPrintF")) {
         char fmt[256];
         qrx_mos_str(m, qrx_os4_arg(m, 1), fmt, sizeof(fmt));
@@ -457,12 +504,39 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     return 0;
 }
 
+/* Exec's private interface: slot 17 (+128) is the start of 2007's newlib programs, r4 a hook,
+ * r5 the start tags { 1 ?, 2 version, 3 &DOSBase, 4 &IDOS, 5 main, 6 stdio window, 7 ?,
+ * 8 image }. Every other slot returns 0. */
+static uint32_t exec_private(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
+{
+    uint32_t tags = qrx_os4_arg(m, 2), t, dosdst = 0, idosdst = 0, mainfn = 0, n;
+    if (slot != 17) {
+        if (m->trace)
+            qrx_mos_log(m, "exec.private slot %u (r4=%08x) -> 0", slot, qrx_os4_arg(m, 1));
+        return 0;
+    }
+    for (n = 0; n < 64 && (t = qrx_mos_rd32(m, tags + 8u * n)) != 0; n++) {
+        uint32_t v = qrx_mos_rd32(m, tags + 8u * n + 4u);
+        if (t == 3)
+            dosdst = v;
+        else if (t == 4)
+            idosdst = v;
+        else if (t == 5)
+            mainfn = v;
+    }
+    if (!mainfn) {
+        qrx_mos_stop(m, "exec.private start without a main function (tags at 0x%08x)", tags);
+        return 0;
+    }
+    return qrx_os4_newlib_start(m, o, m->argstr, m->argstr ? (uint32_t)strlen((const char *)m->mem + m->argstr) : 0,
+                                dosdst, idosdst, mainfn, o->ctors, o->dtors);
+}
+
 static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
 {
     qrx_os4_t *o = (qrx_os4_t *)m->ext;
     uint32_t idx = ((pc >> 16) & 0xFFFu) - QRX_OS4_MAGIC_FIRST, slot = (pc & 0xFFFFu) / 4u, r = 0;
     qrx_os4_iface_t *f;
-    const qrx_os4_method_t *me;
 
     o->calls++;
     if (idx >= o->nifaces) {
@@ -470,6 +544,8 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         return 0;
     }
     f = &o->ifaces[idx];
+    if (f->def == QRX_OS4_DEF_EXECPRIVATE)
+        return exec_private(m, o, slot);
     if (f->def < 0) {                           /* newlib.library: the C library */
         uint32_t off = QRX_OS4_IFACE_DATA + slot * 4u, i;
         const char *name = NULL;
@@ -491,7 +567,76 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         qrx_mos_stop(m, "%s: method slot %u beyond the interface (lr 0x%08x)", f->name, slot, m->ppc.cpu.lr);
         return 0;
     }
-    me = &qrx_os4_ifacedefs[f->def].m[slot];
+    return dispatch(m, o, f, slot);
+}
+
+/* The method of the same interface named name, -1 none. */
+static int find_method(const qrx_os4_iface_t *f, const char *name)
+{
+    const qrx_os4_ifacedef_t *d = &qrx_os4_ifacedefs[f->def];
+    unsigned i;
+    for (i = 0; i < d->nmethods; i++)
+        if (!strcmp(d->m[i].name, name))
+            return (int)i;
+    return -1;
+}
+
+/* A variable-argument method (OpenWindowTags, NewObject, EasyRequest, Printf) through its
+ * fixed-argument sibling (OpenWindowTagList, NewObjectA, EasyRequestArgs, VPrintf): the
+ * arguments after the fixed ones become a tag list or an argument array. 1 if done. */
+static int varargs_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const qrx_os4_method_t *me,
+                          uint32_t *r)
+{
+    static const char *const tagsuffix[][2] = { { "Tags", "TagList" }, { "Tags", "A" }, { "", "A" },
+                                                { "", "TagList" }, { "Tags", "" } };
+    static const char *const argsuffix[][2] = { { "", "Args" }, { "", "A" } };
+    char nm[96];
+    size_t len = strlen(me->name);
+    unsigned fixed = me->nargs, k;
+    int sib = -1, tags = 1;
+    uint32_t list, save;
+
+    if (fixed > 6)
+        return 0;
+    for (k = 0; sib < 0 && k < sizeof(tagsuffix) / sizeof(tagsuffix[0]); k++) {
+        size_t sl = strlen(tagsuffix[k][0]);
+        if (len < sl || strcmp(me->name + len - sl, tagsuffix[k][0]))
+            continue;
+        snprintf(nm, sizeof(nm), "%.*s%s", (int)(len - sl), me->name, tagsuffix[k][1]);
+        if (strcmp(nm, me->name))
+            sib = find_method(f, nm);
+    }
+    /* format functions: Printf -> VPrintf, EasyRequest -> EasyRequestArgs */
+    if (sib < 0 || qrx_os4_ifacedefs[f->def].m[sib].nargs != fixed + 1u) {
+        sib = -1;
+        snprintf(nm, sizeof(nm), "V%s", me->name);
+        sib = find_method(f, nm);
+        for (k = 0; sib < 0 && k < sizeof(argsuffix) / sizeof(argsuffix[0]); k++) {
+            snprintf(nm, sizeof(nm), "%s%s", me->name, argsuffix[k][1]);
+            sib = find_method(f, nm);
+        }
+        tags = 0;
+    }
+    if (sib < 0 || qrx_os4_ifacedefs[f->def].m[sib].nargs != fixed + 1u ||
+        qrx_os4_ifacedefs[f->def].m[sib].varargs)
+        return 0;
+    if (strstr(me->name, "Method"))
+        tags = 0;                       /* DoMethod and friends: the arguments are the message */
+    /* linearvarargs: the variable arguments (tags, format arguments, a method's message) are
+     * one array in the caller's parameter area already */
+    (void)tags;   /* kept: which sibling was found */
+    list = qrx_os4_varargs(m);
+    save = m->ppc.cpu.gpr[4 + fixed];
+    m->ppc.cpu.gpr[4 + fixed] = list;
+    *r = dispatch(m, o, f, (uint32_t)sib);
+    m->ppc.cpu.gpr[4 + fixed] = save;
+    return 1;
+}
+
+static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_t slot)
+{
+    const qrx_os4_method_t *me = &qrx_os4_ifacedefs[f->def].m[slot];
+    uint32_t r = 0;
     if (m->trace)
         qrx_mos_log(m, "%s->%s(%08x, %08x, %08x, %08x)", f->name, me->name, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2),
                     qrx_os4_arg(m, 3), qrx_os4_arg(m, 4));
@@ -510,6 +655,8 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
         return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
     }
+    if (me->varargs && varargs_method(m, o, f, me, &r))
+        return r;
     o->unknown++;
     qrx_mos_log(m, "%s->%s not implemented (r4=%08x r5=%08x r6=%08x) from 0x%08x", f->name, me->name,
                 qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3), m->ppc.cpu.lr);

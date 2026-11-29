@@ -1938,11 +1938,11 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -900, "SetVar", d_setvar, 0 },
     { -906, "GetVar", d_getvar, 0 },
     { -912, "DeleteVar", d_deletevar, 0 },
-    { -936, "WriteChars", d_writechars, 0 },
-    { -942, "PutStr", d_putstr, 0 },
-    { -948, "VPrintf", d_vprintf, 0 },
-    { -960, "ParsePatternNoCase", d_parsepattern, 0 },
-    { -966, "MatchPatternNoCase", d_matchpatternnocase, 0 },
+    { -942, "WriteChars", d_writechars, 0 },
+    { -948, "PutStr", d_putstr, 0 },
+    { -954, "VPrintf", d_vprintf, 0 },
+    { -966, "ParsePatternNoCase", d_parsepattern, 0 },
+    { -972, "MatchPatternNoCase", d_matchpatternnocase, 0 },
 };
 
 const qrx_mos_libdef_t qrx_mos_dos_lib = {

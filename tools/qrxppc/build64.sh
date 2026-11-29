@@ -54,7 +54,7 @@ build()
         clang $OPT $INC -c "$src" -o "$obj"
         objs="$objs $obj"
     done
-    clang -o "$OUT_DIR/$out" $objs
+    clang -o "$OUT_DIR/$out" $objs ${EXTRA_LIBS:-}
     rm -f $objs
 }
 
@@ -72,7 +72,8 @@ EXTRA_CFLAGS=-mhard-float build QRXMorphOS $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx
 # AmigaOS 4 PPC programs (HLE on QRXMorphOS' base, see docs/QRXOS4.md). Needs os4gen/qrx_os4_gen.h
 # from gen_os4.py (generated from the AmigaOS 4.1 SDK, not in the repository).
 if [ -f "$BASE/os4gen/qrx_os4_gen.h" ]; then
-    EXTRA_CFLAGS=-mhard-float build QRXOS4 qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
+    EXTRA_CFLAGS=-mhard-float EXTRA_LIBS=-l:libz.static.a build QRXOS4 qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c \
+        qrx_os4_gfx.c qrx_os4_png.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
 else
     echo "note: QRXOS4 needs os4gen/qrx_os4_gen.h (gen_os4.py, AmigaOS 4.1 SDK)" >&2
 fi

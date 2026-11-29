@@ -202,9 +202,9 @@ static inline void FreeArgs(APTR r) { REG_D1 = (ULONG)r; call_os(DOSBase, -858);
 static inline LONG GetProgramName(char *b, LONG n) { REG_D1 = (ULONG)b; REG_D2 = (ULONG)n; return (LONG)call_os(DOSBase, -576); }
 static inline STRPTR FilePart(STRPTR p) { REG_D1 = (ULONG)p; return (STRPTR)call_os(DOSBase, -870); }
 static inline LONG AddPart(char *d, STRPTR f, ULONG n) { REG_D1 = (ULONG)d; REG_D2 = (ULONG)f; REG_D3 = n; return (LONG)call_os(DOSBase, -882); }
-static inline LONG PutStr(STRPTR s) { REG_D1 = (ULONG)s; return (LONG)call_os(DOSBase, -942); }
-static inline LONG VPrintf(STRPTR s, const void *a) { REG_D1 = (ULONG)s; REG_D2 = (ULONG)a; return (LONG)call_os(DOSBase, -948); }
-static inline LONG MatchPatternNoCase(STRPTR p, STRPTR s) { REG_D1 = (ULONG)p; REG_D2 = (ULONG)s; return (LONG)call_os(DOSBase, -966); }
+static inline LONG PutStr(STRPTR s) { REG_D1 = (ULONG)s; return (LONG)call_os(DOSBase, -948); }
+static inline LONG VPrintf(STRPTR s, const void *a) { REG_D1 = (ULONG)s; REG_D2 = (ULONG)a; return (LONG)call_os(DOSBase, -954); }
+static inline LONG MatchPatternNoCase(STRPTR p, STRPTR s) { REG_D1 = (ULONG)p; REG_D2 = (ULONG)s; return (LONG)call_os(DOSBase, -972); }
 
 /* utility.library */
 static inline struct TagItem *FindTagItem(ULONG t, const struct TagItem *l) { REG_D0 = t; REG_A0 = (ULONG)l; return (struct TagItem *)call_os(UtilityBase, -30); }
