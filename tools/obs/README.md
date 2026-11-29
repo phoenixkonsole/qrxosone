@@ -116,8 +116,8 @@ x264 im Gast. Die Engine sucht libavcodec beim Bau mit pkg-config (`libavcodec-d
   über eine Arena in den Befehlsstrom, ohne den Strom auszuführen (die generierten Stubs würden bei jedem
   `glBufferSubData` warten); die Arena wird erst wiederverwendet, wenn der Strom gelaufen ist.
 - Farbraumwandlung (NV12/I420 für die Encoder), Skalierung und alle Effekte auf der GPU des Hosts.
-- **Video-Encoding auf dem Host** (Dienst 16, siehe oben): mit libx264 des Hosts gemessen 20 von 20 Bildern/s bei
-  640×480 statt 0,3 mit x264 im Gast.
+- **Video-Encoding auf dem Host** (Dienst 16, siehe oben): bei 640×480 und 20 FPS überspringt der Encoder 0,3 % der
+  Bilder (x264 im Gast schaffte etwa 0,3 Bilder/s); siehe „Gemessen“.
 - x264 im Gast (Ersatz ohne Host-Encoder) ohne Assembler, mit einem Thread je Kern (`qrx_usable_cores()`) und einer
   verzweigungsfreien Quantisierung (`patches/x264`; vorher 30 % der Encoder-Zeit); Vorgaben „ultrafast“ und 20 FPS.
 - FFmpegs Float-Dekoder und -Encoder mit FPU.
@@ -144,9 +144,38 @@ keinen Toneingang), globale Hotkeys.
 
 ```sh
 tools/obs/tests/run-gui.sh "" 600 /tmp/pc        # startet PawCast, /tmp/pc.ppm (Bildschirm), .wav, .log
+# Aufnahmetest: Szene mit Bildschirmaufnahme und Text (tests/home), 3 Minuten per Ausgabe-Timer, Datei nach HOST:
+HOME_DIR=tools/obs/tests/home HOST_DIR=/tmp/out tools/obs/tests/run-gui.sh "--startrecording" 1200 /tmp/rec 1
 ```
 
-Ergebnisse siehe unten („Gemessen“).
+`tests/home` enthält Profil und Szenensammlung `Test` (640×480, 20 FPS, Host-H.264 2500 kbit/s, MKV nach `/HOST`)
+unter `config/` statt `.config/`, weil `mkffsimg.py` Punkt-Dateien auslässt (`XDG_CONFIG_HOME` zeigt dorthin).
+
+## Gemessen (29.11.2026)
+
+Engine dieses Branches (Long-Mode-JIT auf x86-64), AROS 64 aus `prebuilt-toolchains` (4fab819), Host-OpenGL Mesa
+llvmpipe (Software-GPU auf denselben 4 Host-Kernen wie der Emulator), Bildschirm 800×600.
+
+| | Ergebnis |
+| --- | --- |
+| Start bis Hauptfenster | etwa 8–10 Minuten (erste Inbetriebnahme mit Profil- und Szenenanlage; llvmpipe teilt sich die CPU mit dem Emulator) |
+| Vorschau | 20,00 / 20,00 FPS (Statusleiste), Bildschirmaufnahme mit Textoverlay, Farben richtig |
+| Aufnahme, Host-H.264 (libx264 des Hosts), 1 Kern | 3:00 min Aufnahme per Ausgabe-Timer, sauber beendet: 3612 Bilder, 180,6 s, H.264 640×480 + AAC 48 kHz Stereo; 0,3 % wegen Encoding übersprungen, 32,8 % Bilder wegen Render-Verzug wiederholt |
+| dasselbe, 2 Kerne mit `QRX_EC64_SMP_SPREAD=0` | 3:00 min sauber beendet: 3596 Bilder; 1,9 % wegen Encoding übersprungen, 33,5 % Render-Verzug |
+| Aufnahme, x264 im Gast, 2 Kerne | etwa 0,3 Bilder/s – nicht echtzeitfähig (x264 allein: 2,1 Bilder/s auf 1 Kern, 3,6 auf 2) |
+| Profil während der Aufnahme mit x264 im Gast | 95 % x264 (davon 30 % `quant_4x4x4` vor der verzweigungsfreien Fassung); Rendern und GL-Tür unter 1 % |
+
+![PawCast mit laufender Aufnahme](../../docs/armithlon/screenshots/pawcast-recording-qrxos64.png)
+
+Ein Bild aus der aufgenommenen Datei (Host-H.264):
+![Bild aus der Aufnahme](../../docs/armithlon/screenshots/pawcast-recorded-frame.png)
+
+**Bekanntes Problem: SMP-Hänger im AROS-64-Kernel.** Mit zwei Kernen und Host-Encoder bleibt das System nach 30–40 s
+Aufnahme stehen: beide Kerne laufen zu 100 % im Kernel (`KrnSpinLock` 50 %, `Exec_Signal`, `m68k64_KickLowerCores`,
+`m68k64_SpinTry`), kein Programmcode; der Haupt-Thread wartet bereit (TS_READY) in `poll`. Mit einem Kern tritt es nicht
+auf, ebenso wenig mit zwei Kernen ohne Verteilung neuer Tasks (`QRX_EC64_SMP_SPREAD=0` für die Engine): die
+kernübergreifende Task-Verteilung ist der Auslöser. Bis der Kernel das behebt, ist das die empfohlene Einstellung für
+PawCast. Ein Fall für den Kernel (`tools/armithlon/aros-qrx`), gefunden mit `ec64prof.py`/`ec64offcpu.py`.
 
 ## Fehler in Werkzeugen, System und OBS, unterwegs gefunden
 
