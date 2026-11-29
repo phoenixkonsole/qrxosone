@@ -5,7 +5,9 @@ G="$QRX_REPO/tools/qrxgl68k/guest"
 rm -rf "$B"; mkdir -p "$B" && cd "$B"
 for f in qgl qgl_gen; do m68k64-aros-cc $FC_OPT_CFLAGS -w -c "$G/$f.c" -o $f.o; done
 m68k64-aros-cc $FC_OPT_CFLAGS -w -c "$G/qgl_glu.c" -o qgl_glu.o
-m68k64-aros-ar rcs libGL.a qgl.o qgl_gen.o
+# the ARB buffer functions under their own names (qrx/qgl/qglarb.c)
+m68k64-aros-cc $FC_OPT_CFLAGS -c "$FC_TOOLS/qrx/qgl/qglarb.c" -o qglarb.o
+m68k64-aros-ar rcs libGL.a qgl.o qgl_gen.o qglarb.o
 m68k64-aros-ar rcs libGLU.a qgl_glu.o
 install -D -m644 libGL.a "$FC_STAGE/lib/libGL.a"
 install -D -m644 libGLU.a "$FC_STAGE/lib/libGLU.a"
