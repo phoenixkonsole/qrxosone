@@ -61,6 +61,13 @@ fi
 cmp -s "$W/compute.txt" "$EXP" && ok "CPU differential (compute.c, PPC vs native)" ||
     bad "compute differs: diff $EXP $W/compute.txt"
 
+out=$("$R" "$P/threads" 2>&1)
+case $out in
+*"counter 800 (expected 800), most holders at once 1, overlap yes"*"threads: 0 failure(s)"*)
+    ok "multitasking (CreateNewProc, semaphore, ports, Delay)" ;;
+*) bad "threads: $out" ;;
+esac
+
 if "$R" "$HERE/mos-tests/compute.c" > "$W/notelf.txt" 2>&1; then bad "non-ELF accepted"
 else ok "non-ELF refused"; fi
 

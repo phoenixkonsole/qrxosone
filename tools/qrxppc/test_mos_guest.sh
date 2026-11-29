@@ -5,7 +5,7 @@
 #   test_mos_guest.sh <QRXMorphOS for m68k64 (build64.sh)> <AROS bin dir> [work dir]
 # The AROS bin dir holds native-m68k64 (prebuilt-toolchains: aros64-*.tar.xz).
 # QRXBOOT is the engine's qrxboot (cmake -DQRX_ENABLE_MUSASHI=ON, ninja qrxboot).
-# Checks: the test programs on two cores, then three MorphOS programs at the
+# Checks: the test programs on two cores, then four MorphOS programs at the
 # same time next to the native shell on four cores (QRX_EC64_SMP_SPREAD=1).
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -46,17 +46,19 @@ boot() {   # cores, input
         "$A/Devs/shellcommands.resource" "$A/Devs/dosboot.resource"
 }
 mapfile -t expect < "$HERE/mos-tests/compute.expected"
-boot 2 'cd SYS:MorphOS\nQRXMorphOS hello eins "zwei drei"\nQRXMorphOS apitest\nQRXMorphOS args report.txt COUNT=5 VERBOSE a b\nQRXMorphOS args\nQRXMorphOS compute\nshutdown\n' \
+boot 2 'cd SYS:MorphOS\nQRXMorphOS hello eins "zwei drei"\nQRXMorphOS apitest\nQRXMorphOS args report.txt COUNT=5 VERBOSE a b\nQRXMorphOS args\nQRXMorphOS compute\nQRXMorphOS threads\nshutdown\n' \
     > "$W/guest.txt" 2>&1
 check "hello, two EC64 cores" "$W/guest.txt" "Hello from MorphOS PPC code on QRX!" 'eins "zwei drei"'
 check "apitest in the guest" "$W/guest.txt" "apitest: 0 failure(s)"
 check "ReadArgs in the guest" "$W/guest.txt" "FILE=report.txt" "COUNT=5" "VERBOSE=yes" "REST=b" \
     "args: required argument missing"
 check "CPU differential in the guest" "$W/guest.txt" "${expect[@]}"
+check "multitasking in the guest" "$W/guest.txt" "counter 800 (expected 800), most holders at once 1, overlap yes" \
+    "threads: 0 failure(s)"
 check "power off" "$W/guest.txt" "=== power off"
-QRX_EC64_SMP_SPREAD=1 boot 4 'cd SYS:MorphOS\nRun QRXMorphOS compute\nRun QRXMorphOS apitest\nRun QRXMorphOS args parallel.txt VERBOSE\nEcho "native shell keeps working"\nWait 8\nshutdown\n' \
+QRX_EC64_SMP_SPREAD=1 boot 4 'cd SYS:MorphOS\nRun QRXMorphOS compute\nRun QRXMorphOS apitest\nRun QRXMorphOS args parallel.txt VERBOSE\nRun QRXMorphOS threads\nEcho "native shell keeps working"\nWait 8\nshutdown\n' \
     > "$W/smp.txt" 2>&1
-check "three MorphOS programs side by side, four cores" "$W/smp.txt" "native shell keeps working" \
-    "apitest: 0 failure(s)" "FILE=parallel.txt" "${expect[@]}" "=== power off"
+check "four MorphOS programs side by side, four cores" "$W/smp.txt" "native shell keeps working" \
+    "apitest: 0 failure(s)" "FILE=parallel.txt" "threads: 0 failure(s)" "${expect[@]}" "=== power off"
 echo "$fail failures"
 exit $((fail != 0))

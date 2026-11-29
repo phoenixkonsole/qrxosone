@@ -64,6 +64,15 @@ Bibliothek, Offset, Registern und Aufrufer. So wächst die Abdeckung entlang ech
   sauber fehl (das Programm nimmt seinen Fehlerpfad).
 - **locale.library:** Kataloge fehlen, GetCatalogStr liefert den eingebauten Text.
 - **timer.device:** TR_ADDREQUEST, TR_GETSYSTIME, GetSysTime, ReadEClock, Add/Sub/CmpTime.
+- **Multitasking:** `CreateNewProc` (NP_Entry, NP_Name, NP_StackSize, NP_Input/Output/Error,
+  NP_CurrentDir, NP_Priority, NP_Arguments), `AddTask`/`RemTask`, `Exit` im Unterprozess. Jeder Task hat
+  einen eigenen PPC-Kontext, einen EmulHandle, eine Process-Struktur und einen Stack im gemeinsamen
+  Gastspeicher. Ein Scheduler im QRXMorphOS-Prozess wechselt an blockierenden Aufrufen (`Wait`,
+  `WaitPort`, `ObtainSemaphore` bei fremdem Besitzer, `Delay`) und nach Zeitscheiben von 20 000 Befehlen,
+  die über Bibliotheksaufrufe hinweg zählen. `Forbid`/`Permit` sperren den Wechsel. Wechsel finden nur auf
+  oberster Ebene statt, nie in einem Rückruf aus dem Host (Hook, PutChProc). Ein blockierter Aufruf wird
+  beim Aufwachen neu ausgeführt; `Delay` kehrt mit 0 zurück. Warten alle Tasks aufeinander, bekommt der
+  Haupttask CTRL-C, falls er darauf wartet; sonst endet das Programm mit einer Verklemmungsmeldung.
 
 Pfade: `PROGDIR:` ist das Verzeichnis des Programms; `--assign NAME=dir` legt einen Datenträger oder eine
 Zuweisung auf ein Verzeichnis. Im QRX-OS-One-Gast gelten alle anderen Datenträgernamen unverändert (`SYS:`,
@@ -99,7 +108,8 @@ EC64-Gast (m68k64-Build).
 | Test | Prüft | Ergebnis |
 | --- | --- | --- |
 | `tools/qrxppc/test_mos.sh` (Host) | `hello`, `apitest` (38 Prüfungen exec/dos/utility/timer), `ReadArgs` inkl. Fehlerpfad, CPU-Differentialtest, Ablehnung von Nicht-ELF; mit `WAYFARER=…` das echte Wayfarer-Startprogramm | 0 Fehler |
-| `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann drei MorphOS-Programme gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`) | 0 Fehler |
+| `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`) | 0 Fehler |
+| `mos-tests/threads.c` | vier Prozesse über `CreateNewProc`, ein gemeinsamer Zähler unter einer Semaphore (Lesen-Ändern-Schreiben über mehrere Zeitscheiben), `Delay`, Ergebnisse per `PutMsg` an den Port des Haupttasks | Zähler 800/800, nie zwei Halter, Host und Gast |
 | `mos-tests/compute.c` | gleicher C-Quelltext nativ und als MorphOS-Programm: CRC32, Sortieren, Rekursion, Sprungtabellen, Bitoperationen, 64-Bit, float/double, `fmadd`/`fmadds`, gepackte (unausgerichtete) Strukturen | bitgleich, Host und Gast |
 
 Die Testprogramme baut `mos-tests/build.sh` mit `clang --target=powerpc-unknown-elf -mcpu=750` und
@@ -138,9 +148,10 @@ WebKit-Umfang: MUI, graphics, cybergraphics, bsdsocket, Threads.
 1. **Fenster:** intuition/graphics/cybergraphics auf echte AROS-Fenster abbilden (32-Bit-Gaststrukturen ↔
    AROS-64-Strukturen, Bitmaps über WritePixelArray), danach MUI-Klassen auf Zune. Dann erscheinen
    MorphOS-Fenster neben den nativen auf der Workbench.
-2. **Threads:** CreateNewProc/CreateTask als eigene AROS-Tasks mit eigenem PPC-Kontext auf gemeinsamem
-   Gastspeicher. Heute gibt es genau einen Task; `Wait()` ohne anstehendes Signal meldet die Verklemmung
-   und liefert CTRL-C.
+2. **Threads auf mehreren Kernen:** Die Tasks eines MorphOS-Programms laufen heute nacheinander in einem
+   AROS-Prozess (mehrere Programme verteilen sich schon über die Kerne). Echte Parallelität innerhalb
+   eines Programms bräuchte einen PPC-Kontext pro AROS-Task und atomare Reservierungen (`lwarx`/`stwcx.`)
+   über Kerne hinweg. `timer.device`-Anfragen mit SendIO laufen noch synchron.
 3. **Netz:** bsdsocket.library auf die QRX-Sockets.
 4. **Native MorphOS-Bibliotheken laden** (`LIBS:`-Pfad für PPC-ELF-Bibliotheken des Anwenders, wie
    „native DLLs“ bei Wine), dazu SysV-PPC-Bibliotheksfunktionen (Varargs-Varianten wie NewRawDoFmt).

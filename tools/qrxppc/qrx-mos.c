@@ -176,8 +176,8 @@ int main(int argc, char **argv)
     }
     if (stats) {
         uint32_t k;
-        fprintf(stderr, "QRXMorphOS: %llu instructions, %u library calls, heap peak %u KiB\n",
-                (unsigned long long)m.insns, m.lib_calls, m.heap_peak >> 10);
+        fprintf(stderr, "QRXMorphOS: %llu instructions, %u library calls, %u task switches, heap peak %u KiB\n",
+                (unsigned long long)m.insns, m.lib_calls, m.switches, m.heap_peak >> 10);
         for (k = 0; k < m.nlibs; k++) {
             if (m.libs[k].calls)
                 fprintf(stderr, "  %-20s %6u calls, %u unimplemented\n",

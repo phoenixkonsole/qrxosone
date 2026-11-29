@@ -114,6 +114,37 @@ typedef struct {
     char path[QRX_MOS_PATH];
 } qrx_mos_assign_t;
 
+#define QRX_MOS_MAX_TASKS 32u
+
+enum {
+    QRX_MOS_TASK_FREE = 0,
+    QRX_MOS_TASK_READY,
+    QRX_MOS_TASK_WAIT,     /* signals in sig_wait */
+    QRX_MOS_TASK_SEM,      /* semaphore in wait_obj */
+    QRX_MOS_TASK_SLEEP     /* until wake_ms */
+};
+
+/* How a blocking HLE call resumes: re-run the call (its result depends on
+ * state that changes, e.g. Wait) or return a fixed value (Delay). */
+enum {
+    QRX_MOS_BLOCK_NONE = 0,
+    QRX_MOS_BLOCK_SIGNALS, /* block_arg = mask, call is re-run */
+    QRX_MOS_BLOCK_SEM,     /* block_arg = semaphore, call is re-run */
+    QRX_MOS_BLOCK_SLEEP    /* block_until = host ms, returns 0 */
+};
+
+typedef struct {
+    int state;
+    qrx_ppc_state_t cpu;
+    uint32_t emul, process;
+    uint32_t sig_alloc, sig_recvd, sig_wait;
+    uint32_t wait_obj;
+    uint64_t wake_ms;
+    uint32_t stack;      /* heap block of the PPC stack, 0 for the main task */
+    uint32_t forbid;
+    uint32_t io_err, cur_dir;
+} qrx_mos_task_t;
+
 struct qrx_mos;
 typedef uint32_t (*qrx_mos_fn)(struct qrx_mos *m);
 
@@ -187,9 +218,22 @@ typedef struct qrx_mos {
     uint32_t arglen;
     uint32_t prog_dir_lock;
 
-    /* Signals of the single task. */
+    /* Signals of the running task (copied to/from tasks[cur] on a switch). */
     uint32_t sig_alloc;
     uint32_t sig_recvd;
+
+    /* Tasks: each has its own PPC context, EmulHandle, Process and stack in
+     * the shared guest space.  Switches happen only at the top level (never
+     * inside a host-to-guest callback): at blocking calls and time slices. */
+    qrx_mos_task_t tasks[QRX_MOS_MAX_TASKS];
+    int cur;
+    uint32_t ntasks;     /* live tasks */
+    int block;           /* set by an HLE call that must wait (QRX_MOS_BLOCK_*) */
+    uint32_t block_arg;
+    uint64_t block_until;
+    uint32_t forbid;
+    uint32_t switches;
+    uint32_t slice_used; /* instructions of the running slice */
 
     /* Run state. */
     int trace;           /* log every library call to stderr */
@@ -258,6 +302,21 @@ uint32_t qrx_mos_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj,
                            uint32_t msg);
 
 void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...);
+
+/* Tasks (qrx_mos.c). */
+/* Start a task: code is a PPC function or an EmulLibEntry trap; task is an
+ * existing struct Task/Process to use (0 = allocate a Process).  Returns
+ * the task structure, 0 on failure. */
+uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
+                       const char *name, uint32_t stack_size, uint32_t sp);
+int qrx_mos_task_index(qrx_mos_t *m, uint32_t task);
+void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs);
+/* Can the current call block (top level and another task exists)? */
+int qrx_mos_can_block(qrx_mos_t *m);
+/* End the current task (not the main one) once the HLE call returns. */
+void qrx_mos_end_task(qrx_mos_t *m, int index);
+uint64_t qrx_mos_now_ms(void);
+void qrx_mos_sem_released(qrx_mos_t *m, uint32_t sem);
 uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version);
 
 /* RawDoFmt engine: 68k data stream (16-bit %d unless 'l').  Writes through
