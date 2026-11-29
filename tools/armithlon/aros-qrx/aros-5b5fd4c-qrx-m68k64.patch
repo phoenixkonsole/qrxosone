@@ -2684,10 +2684,10 @@ index 0000000000..9a7f1247e2
 +}
 diff --git a/arch/m68k64-native/kernel/intr.c b/arch/m68k64-native/kernel/intr.c
 new file mode 100644
-index 0000000000..e5b6d4b9eb
+index 0000000000..ed87004393
 --- /dev/null
 +++ b/arch/m68k64-native/kernel/intr.c
-@@ -0,0 +1,479 @@
+@@ -0,0 +1,513 @@
 +/*
 +    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 +
@@ -2767,6 +2767,24 @@ index 0000000000..e5b6d4b9eb
 +    "   suba.q  #272, %sp\n"
 +    "   movem.q %d0-%d7, (0,%sp)\n"
 +    "   movem.q %a0-%a6, (128,%sp)\n"
++    /* D8-D15 and A9-A15 too (the context has room for all 16 + 16): the C compiler leaves them
++       alone, but JIT code (SpiderMonkey) keeps values in them, and another task may use them
++       before this one runs again. A8 is the core's TLS and stays. Prefix W+B: MOVE.Q D8+n/A8+n,(d16,SP) */
++    "   .short  0xA009, 0x2F40, 64\n"          /* move.q d8,(64,sp) */
++    "   .short  0xA009, 0x2F41, 72\n"          /* move.q d9,(72,sp) */
++    "   .short  0xA009, 0x2F42, 80\n"          /* move.q d10,(80,sp) */
++    "   .short  0xA009, 0x2F43, 88\n"          /* move.q d11,(88,sp) */
++    "   .short  0xA009, 0x2F44, 96\n"          /* move.q d12,(96,sp) */
++    "   .short  0xA009, 0x2F45, 104\n"          /* move.q d13,(104,sp) */
++    "   .short  0xA009, 0x2F46, 112\n"          /* move.q d14,(112,sp) */
++    "   .short  0xA009, 0x2F47, 120\n"          /* move.q d15,(120,sp) */
++    "   .short  0xA009, 0x2F49, 200\n"         /* move.q a9,(200,sp) */
++    "   .short  0xA009, 0x2F4A, 208\n"         /* move.q a10,(208,sp) */
++    "   .short  0xA009, 0x2F4B, 216\n"         /* move.q a11,(216,sp) */
++    "   .short  0xA009, 0x2F4C, 224\n"         /* move.q a12,(224,sp) */
++    "   .short  0xA009, 0x2F4D, 232\n"         /* move.q a13,(232,sp) */
++    "   .short  0xA009, 0x2F4E, 240\n"         /* move.q a14,(240,sp) */
++    "   .short  0xA009, 0x2F4F, 248\n"         /* move.q a15,(248,sp) */
 +    "   moveq   #16, %d1\n"
 +    "   move.w  (274,%sp), %d0\n"
 +    "   lsr.w   #8, %d0\n"
@@ -2841,6 +2859,22 @@ index 0000000000..e5b6d4b9eb
 +    "   move.l  #0, (4,%a0)\n"
 +    "   move.q  (256,%sp), %a1\n"
 +    "   move.q  %a1, (8,%a0)\n"
++    /* D8-D15 and A9-A15 back. Prefix W+R: MOVE.Q (d16,SP),D8+n / MOVEA.Q (d16,SP),A8+n */
++    "   .short  0xA00C, 0x202F, 64\n"          /* move.q (64,sp),d8 */
++    "   .short  0xA00C, 0x222F, 72\n"          /* move.q (72,sp),d9 */
++    "   .short  0xA00C, 0x242F, 80\n"          /* move.q (80,sp),d10 */
++    "   .short  0xA00C, 0x262F, 88\n"          /* move.q (88,sp),d11 */
++    "   .short  0xA00C, 0x282F, 96\n"          /* move.q (96,sp),d12 */
++    "   .short  0xA00C, 0x2A2F, 104\n"          /* move.q (104,sp),d13 */
++    "   .short  0xA00C, 0x2C2F, 112\n"          /* move.q (112,sp),d14 */
++    "   .short  0xA00C, 0x2E2F, 120\n"          /* move.q (120,sp),d15 */
++    "   .short  0xA00C, 0x226F, 200\n"         /* movea.q (200,sp),a9 */
++    "   .short  0xA00C, 0x246F, 208\n"         /* movea.q (208,sp),a10 */
++    "   .short  0xA00C, 0x266F, 216\n"         /* movea.q (216,sp),a11 */
++    "   .short  0xA00C, 0x286F, 224\n"         /* movea.q (224,sp),a12 */
++    "   .short  0xA00C, 0x2A6F, 232\n"         /* movea.q (232,sp),a13 */
++    "   .short  0xA00C, 0x2C6F, 240\n"         /* movea.q (240,sp),a14 */
++    "   .short  0xA00C, 0x2E6F, 248\n"         /* movea.q (248,sp),a15 */
 +    "   movem.q (0,%sp), %d0-%d7\n"
 +    "   movem.q (128,%sp), %a0-%a6\n"
 +    "   move.q  (184,%sp), %sp\n"
