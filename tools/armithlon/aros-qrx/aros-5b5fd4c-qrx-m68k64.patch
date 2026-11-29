@@ -8775,7 +8775,7 @@ index 88cddcd418..2eca2e7329 100644
  
  #endif /* _POSIXC_TIME_H_ */
 diff --git a/compiler/crt/posixc/include/aros/posixc/unistd.h b/compiler/crt/posixc/include/aros/posixc/unistd.h
-index 3859d78bb8..05cc84d462 100644
+index 3859d78bb8..fa61c1aae7 100644
 --- a/compiler/crt/posixc/include/aros/posixc/unistd.h
 +++ b/compiler/crt/posixc/include/aros/posixc/unistd.h
 @@ -44,7 +44,7 @@
@@ -8787,7 +8787,42 @@ index 3859d78bb8..05cc84d462 100644
  #define _POSIX_NO_TRUNC                     1
  #define _POSIX_PRIORITIZED_IO               -1
  #define _POSIX_PRIORITY_SCHEDULING          -1
-@@ -431,14 +431,38 @@ char *getpass(const char *prompt);
+@@ -392,8 +392,16 @@ unsigned sleep(unsigned);
+ int unlink(const char *path);
+ ssize_t write(int fd, const void *buf, size_t nbytes);
+ 
++/* QRX: POSIX, XSI and GNU declarations follow the feature macros, as in other C libraries: with a
++ * strict -std=c11/c17, defining _POSIX_C_SOURCE, _XOPEN_SOURCE, _GNU_SOURCE, _BSD_SOURCE or
++ * _DEFAULT_SOURCE still makes them visible (before, __STRICT_ANSI__ hid them whatever was asked). */
++#if !defined(__STRICT_ANSI__) || defined(_POSIX_C_SOURCE) || defined(_POSIX_SOURCE) || \
++    defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE) || defined(_DEFAULT_SOURCE)
++#define __QRX_POSIX_VISIBLE 1
++#endif
++
+ /* POSIX.1-2001 and later */
+-#if defined(__cplusplus) || !defined(__STRICT_ANSI__)
++#if defined(__cplusplus) || defined(__QRX_POSIX_VISIBLE)
+ int execvp(const char *path, char *const argv[]);
+ int execlp(const char *path, const char *arg, ...);
+ char *getcwd(char *buf, size_t size);
+@@ -406,7 +414,7 @@ extern int optind, opterr, optopt;
+ #endif
+ 
+ /* POSIX.1-2008 and XSI (or available as extensions) */
+-#if defined(__cplusplus) || (!defined(__STRICT_ANSI__) && \
++#if defined(__cplusplus) || (defined(__QRX_POSIX_VISIBLE) && \
+     (!defined(_POSIX_SOURCE) || defined(_XOPEN_SOURCE)))
+ int ftruncate(int fd, off_t length);
+ int truncate(const char *path, off_t length);
+@@ -424,21 +432,45 @@ pid_t tcgetpgrp(int fd);
+ #endif
+ 
+ /* GNU or BSD extensions */
+-#if defined(__cplusplus) || (!defined(__STRICT_ANSI__) && \
++#if defined(__cplusplus) || (defined(__QRX_POSIX_VISIBLE) && \
+     (defined(_BSD_SOURCE) || defined(_GNU_SOURCE) || defined(_XOPEN_SOURCE)))
+ #include <aros/types/useconds_t.h>
+ char *getpass(const char *prompt);
  pid_t getpgid(pid_t);
  pid_t getpgrp(void);
  pid_t vfork(void);

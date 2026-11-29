@@ -146,7 +146,9 @@ Nicht im Gast geprüft: ASL-Requester, Drag&Drop, Vollbild, Tastatur und Maus (d
    ist. Beides führte zu Abstürzen in `exec.library/Signal()`. Daher hat VLC hier eine eigene Thread-Schicht
    (`src/core/aros/thread.c`, nach VLCs Android-Port): Abbruch ohne `pthread_cancel`, alle Threads auf AROS-Ebene
    detached, Join über VLC-Semaphoren.
-3. **AROS-64-SDK:** Mit `_FILE_OFFSET_BITS=64` deklariert `stdc/stdio.h` `fopen` und `posixc/stdio.h` definiert es
+3. **AROS-64-SDK:** `aros/posixc/unistd.h` versteckte `sysconf`, `getcwd` und andere unter `__STRICT_ANSI__`,
+   auch mit `_GNU_SOURCE`/`_POSIX_C_SOURCE` (FFmpeg baut mit `-std=c17`); im AROS-Patch behoben, die Deklarationen
+   folgen jetzt den Feature-Makros. Mit `_FILE_OFFSET_BITS=64` deklariert `stdc/stdio.h` `fopen` und `posixc/stdio.h` definiert es
    danach statisch (clang lehnt das ab); `netdb.h` zieht die Makros der bsdsocket.library herein, die jeden Bezeichner
    `send`, `recv`, … zerlegen. Umgangen mit Header-Overrides im Staging-Sysroot (`sdk-overrides.py`).
 4. **collect-aros:** Mit `-Wl,--gc-sections` sieht es undefinierte Symbole nicht mehr – configure hält dann jede

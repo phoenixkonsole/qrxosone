@@ -293,6 +293,10 @@ Measured (`tools/vlc/tests/smp-timing.c`, 2 cores, x86-64 JIT engine): a 5 ms ti
 and now 6.0 ms, `nanosleep(2 ms)` 20 ms and now 3 ms (the rest is the tick); the same with `QRX_EC64_SMP_SPREAD=1`.
 Host CPU of an idle guest over 30 s: 1.78 s before, 1.86 s after. `boot/run-tests.sh` passes (9 tests, 1 to 8 cores).
 
+`aros/posixc/unistd.h`: the POSIX, XSI and GNU declarations follow the feature macros
+(`_POSIX_C_SOURCE`, `_XOPEN_SOURCE`, `_GNU_SOURCE`, `_BSD_SOURCE`, `_DEFAULT_SOURCE`) also under a strict `-std=c11/c17`
+(`__STRICT_ANSI__`), which hid `sysconf`, `getcwd` and the rest whatever the program asked for.
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,
