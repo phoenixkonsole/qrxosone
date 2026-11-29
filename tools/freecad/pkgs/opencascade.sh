@@ -1,7 +1,8 @@
 # Open CASCADE Technology 7.8.1, static: the modelling, data exchange (STEP, IGES, STL, glTF, OBJ)
 # and application framework (OCAF/XCAF) FreeCAD needs. Visualization only for its non-GL parts
 # (TKService/TKV3d for XCAF's colours and fonts); no TKOpenGl, no Draw, no Tcl/Tk.
-cmake_build -DBUILD_LIBRARY_TYPE=Static -DBUILD_MODULE_Draw=OFF -DBUILD_MODULE_Visualization=ON \
+# (OCCT installs a flags file named after the build type: Release, with our flags from the toolchain file)
+cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG -DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG -DBUILD_LIBRARY_TYPE=Static -DBUILD_MODULE_Draw=OFF -DBUILD_MODULE_Visualization=ON \
   -DBUILD_MODULE_ApplicationFramework=ON -DBUILD_MODULE_DataExchange=ON -DBUILD_MODULE_ModelingAlgorithms=ON \
   -DBUILD_MODULE_ModelingData=ON -DBUILD_MODULE_FoundationClasses=ON -DBUILD_MODULE_DETools=OFF \
   -DBUILD_DOC_Overview=OFF -DBUILD_SAMPLES_QT=OFF -DBUILD_Inspector=OFF -DBUILD_ADDITIONAL_TOOLKITS="" \

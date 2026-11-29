@@ -19,7 +19,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/BRepMesh/
  #endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Font/Font_FontMgr.cxx b/src/Font/Font_FontMgr.cxx
 --- a/src/Font/Font_FontMgr.cxx	2024-03-31 22:05:22.000000000 +0000
-+++ b/src/Font/Font_FontMgr.cxx	2026-11-29 02:25:45.423161985 +0000
++++ b/src/Font/Font_FontMgr.cxx	2026-11-29 02:46:01.517968526 +0000
 @@ -79,7 +79,7 @@
        NULL
      };
@@ -51,6 +51,24 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Font/Font
    if (FcConfig* aFcCfg = FcInitLoadConfig())
    {
      if (FcStrList* aFcFontDir = FcConfigGetFontDirs (aFcCfg))
+@@ -820,7 +826,7 @@
+   for (NCollection_Map<TCollection_AsciiString>::Iterator anIter (aMapOfFontsDirs);
+        anIter.More(); anIter.Next())
+   {
+-  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
++  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+     OSD_File aReadFile (anIter.Value() + "/fonts.dir");
+     if (!aReadFile.Exists())
+     {
+@@ -840,7 +846,7 @@
+         RegisterFonts (aFonts, false);
+       }
+ 
+-  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
++  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+       continue;
+     }
+ 
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/OSD/OSD_Directory.cxx b/src/OSD/OSD_Directory.cxx
 --- a/src/OSD/OSD_Directory.cxx	2024-03-31 22:05:22.000000000 +0000
 +++ b/src/OSD/OSD_Directory.cxx	2026-11-29 02:25:45.423422601 +0000
