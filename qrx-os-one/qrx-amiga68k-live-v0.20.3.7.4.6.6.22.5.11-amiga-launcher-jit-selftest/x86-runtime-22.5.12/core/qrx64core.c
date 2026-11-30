@@ -203,6 +203,7 @@ void x64_unmap(x64cpu *c, uint64_t addr, uint64_t size)
     }
 }
 int x64_is_mapped(x64cpu *c, uint64_t addr) { return pg(c, addr) != NULL; }
+x86page *x64_page(x64cpu *c, uint64_t addr) { return pg(c, addr); }
 void x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size)
 {
     uint64_t a = addr & ~(uint64_t)X86_PAGE_MASK, end = addr + size;
