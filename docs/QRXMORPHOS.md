@@ -317,9 +317,19 @@ Stand (2026-11-30):
   10 Threads) bis zur Oberfläche: libnix-Start mit Stapeltausch, ICU, XPCOM, SpiderMonkey, Profil
   (prefs.js, extensions.json, sqlite), Sockets, Timer. Dort ruft es `LockPubScreen`; ohne Bildschirm auf
   dem Host endet es geordnet.
-- **QRX OS One 64 (m68k64, EC64):** derselbe Weg, rund 45-mal langsamer (verschachtelte Emulation,
-  PPC-Interpreter auf dem 68100EC64); nach etwa 28 Minuten öffnet BlueFox den Workbench-Bildschirm und
-  fragt die Fensterfarben ab.
+- **QRX OS One 64 (m68k64, EC64):** derselbe Weg, rund 45-mal langsamer (verschachtelte Emulation:
+  der PPC-Interpreter schafft dort etwa 0,8 Mio. Instruktionen/s). Nach etwa 28 Minuten sperrt BlueFox
+  den Workbench-Bildschirm, nach 35 Minuten öffnet es sein Fenster (bildschirmfüllend, eigener IDCMP-Port)
+  und malt das erste Bild (weiß) über Back-Buffer, `LockBitMapTagList` und `BltBitMapRastPort`. Nach
+  58 Minuten zeichnete Gecko eigene XUL-Oberfläche: den Dialog „Unresponsive script“ mit Symbol,
+  Ankreuzfeld und Knöpfen (ohne TrueType-Schriften noch mit Ersatzkästchen statt Text). Die vollständige
+  Browser-Oberfläche braucht mehrere Milliarden Instruktionen; ein Lauf über zwei Stunden (4,7 Mrd.)
+  reichte noch nicht.
+  ![BlueFox' XUL-Dialog in QRX OS One 64](screenshots/qrxmorphos-bluefox-dialog.png)
+- **Für Läufe in QRX OS One:** TrueType-Schriften in `SYS:Fonts/_ttf` (BlueFox sucht nur dort und in
+  `MOSSYS:Fonts/_ttf`), und in der `user.js` des Profils `dom.max_chrome_script_run_time` und
+  `dom.max_script_run_time` auf 0, sonst hält der Dialog „Unresponsive script“ den Start an.
+  `QRXMorphOS --heartbeat 600` zeigt alle zehn Minuten Fortschritt und Taskzustände.
 
 Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
 
@@ -334,7 +344,13 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   bleiben Pfade Amiga-Pfade (kein `.`/`../`).
 - bsdsocket: echte Sockets des Hosts; ohne TCP/IP-Stack (QRX OS One ohne bsdsocket.library) laufen sie
   prozessintern über Loopback, was NSPRs Socket-Paar zum Wecken der Threads braucht.
-- intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`.
+- intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`,
+  `GetSkinInfoAttrA` (0).
+- exec: `AllocPooledAligned` (Gecko-Bildflächen); `random.library` liefert Zufallsbytes (NSS);
+  `pr_WindowPtr = -1`, damit fehlende Volumes wie `RANDOM:` keinen Requester aufmachen.
+- Offen: NSS meldet `SEC_ERROR_PKCS11_DEVICE_ERROR` (Krypto-Rechnung geprüft: SHA-256, Mehrwort-
+  Multiplikation, 64-Bit-Modexp stimmen mit nativ überein); sqlite-Dateien des Profils bleiben im Gast
+  bei 24 Nullbytes, obwohl `files64` (sqlites Dateimuster) dort besteht.
 
 ## Native MorphOS-Bibliotheken
 

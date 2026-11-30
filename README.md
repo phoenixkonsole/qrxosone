@@ -33,6 +33,10 @@ info, HFS wrapper) and AppleSingle/AppleDouble/MacBinary II/BinHex 4.0 fork
 containers, all with synthetic guest tests:
 [tools/armithlon/macimage](tools/armithlon/macimage).
 
+QRX OS One 64 runs the x86 code of Windows programs on the host (board service 17, with the door's
+JIT on AArch64), 8.8x faster than qrx-win32's own interpreter in the EC64 for `dxtest.exe`:
+[docs/armithlon/qrx64-umstieg.md](docs/armithlon/qrx64-umstieg.md).
+
 Windows benchmarks up to 2001 under qrx-win32: **Final Reality 1.01** installs with its own
 InstallShield setup and runs its whole benchmark (2D, Direct3D, results) in the 64-bit reference
 build with a software host GPU; five qrx-win32 fixes, an on-request installer (no proprietary files

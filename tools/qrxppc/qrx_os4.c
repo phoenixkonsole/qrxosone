@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <math.h>
 
 #include "os4gen/qrx_os4_gen.h"
 
@@ -25,6 +26,7 @@
 #define QRX_OS4_DEF_BOOPSI (-3)        /* h_Entry of the system BOOPSI classes */
 #define QRX_OS4_DEF_MUI (-4)
 #define QRX_OS4_DEF_DYNSTART (-5)          /* the entry of a dynamically linked program */
+#define QRX_OS4_DEF_MATH (-7)             /* clib4 math functions done natively */
 #define QRX_OS4_DEF_AFTERMAIN (-6)         /* where main returns to (newlib start) */           /* muimaster.library: not in the AmigaOS 4 SDK */   /* read by the startup code of 2009's newlib */
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -51,6 +53,7 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o);
 static uint32_t make_iface(qrx_mos_t *m, qrx_os4_t *o, int def, uint32_t libbase, uint16_t nslots,
                            const char *name);
 static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc);
+static void math_patch(qrx_mos_t *m, qrx_os4_t *o, uint32_t iface);
 
 typedef struct {
     uint32_t image, image_size, delta, ctors, dtors, sda, entry;
@@ -540,9 +543,164 @@ static uint32_t load_os4_library(qrx_mos_t *m, qrx_os4_t *o, const char *name, u
             return 0;
         }
     }
+    if (strstr(name, "clib4.library")) {
+        for (i = 0; i < L->nifaces; i++)
+            if (!strcmp(L->ifaces[i].name, "main"))
+                math_patch(m, o, L->ifaces[i].iface);
+    }
     if (m->trace)
         qrx_mos_log(m, "loaded %s (%u interfaces) -> base %08x", path, L->nifaces, base);
     return base;
+}
+
+
+/* clib4's math functions run as PowerPC code; the G4 has no fsqrt, so clib4 takes square roots
+ * bit by bit, and pixman (WebKit's software compositing) takes one per pixel of a gradient. The
+ * interface entries of the functions below go to native ones instead: each is first checked
+ * against clib4's own on a few values and only replaced when they agree (to the bit for the
+ * exact ones, within 2 units in the last place for the others). Arguments outside the plain
+ * domain (NaN, infinities, results that set errno) still go to clib4's code. */
+enum { MD1 = 1, MD2, MF1, MF2 };
+static const struct { const char *name; uint16_t off; uint8_t kind, exact; } mathfns[] = {
+    { "sqrt", 868, MD1, 1 }, { "sqrtf", 1032, MF1, 1 }, { "floor", 816, MD1, 1 }, { "ceil", 772, MD1, 1 },
+    { "floorf", 992, MF1, 1 }, { "ceilf", 972, MF1, 1 }, { "fmod", 820, MD2, 1 },
+    { "pow", 844, MD2, 0 }, { "powf", 1020, MF2, 0 }, { "cbrt", 1196, MD1, 0 }, { "cbrtf", 1056, MF1, 0 },
+    { "sin", 860, MD1, 0 }, { "cos", 776, MD1, 0 }, { "tan", 872, MD1, 0 }, { "atan", 764, MD1, 0 },
+    { "atan2", 768, MD2, 0 }, { "exp", 808, MD1, 0 }, { "log", 832, MD1, 0 }, { "log10", 836, MD1, 0 },
+    { "sinf", 1024, MF1, 0 }, { "cosf", 976, MF1, 0 }, { "tanf", 1036, MF1, 0 }, { "atanf", 964, MF1, 0 },
+    { "atan2f", 968, MF2, 0 }, { "expf", 984, MF1, 0 }, { "logf", 1008, MF1, 0 }, { "hypot", 1232, MD2, 0 },
+    { "hypotf", 1092, MF2, 0 }, { "acos", 756, MD1, 0 }, { "asin", 760, MD1, 0 },
+};
+#define NMATH (sizeof(mathfns) / sizeof(mathfns[0]))
+static uint32_t math_orig[NMATH], math_iface;
+
+static double math_native(unsigned i, double x, double y)
+{
+    const char *n = mathfns[i].name;
+    if (mathfns[i].kind == MF1 || mathfns[i].kind == MF2) {
+        float fx = (float)x, fy = (float)y, r;
+        if (!strcmp(n, "sqrtf")) r = sqrtf(fx);
+        else if (!strcmp(n, "floorf")) r = floorf(fx);
+        else if (!strcmp(n, "ceilf")) r = ceilf(fx);
+        else if (!strcmp(n, "powf")) r = powf(fx, fy);
+        else if (!strcmp(n, "cbrtf")) r = cbrtf(fx);
+        else if (!strcmp(n, "sinf")) r = sinf(fx);
+        else if (!strcmp(n, "cosf")) r = cosf(fx);
+        else if (!strcmp(n, "tanf")) r = tanf(fx);
+        else if (!strcmp(n, "atanf")) r = atanf(fx);
+        else if (!strcmp(n, "atan2f")) r = atan2f(fx, fy);
+        else if (!strcmp(n, "expf")) r = expf(fx);
+        else if (!strcmp(n, "logf")) r = logf(fx);
+        else r = hypotf(fx, fy);
+        return (double)r;
+    }
+    if (!strcmp(n, "sqrt")) return sqrt(x);
+    if (!strcmp(n, "floor")) return floor(x);
+    if (!strcmp(n, "ceil")) return ceil(x);
+    if (!strcmp(n, "fmod")) return fmod(x, y);
+    if (!strcmp(n, "pow")) return pow(x, y);
+    if (!strcmp(n, "cbrt")) return cbrt(x);
+    if (!strcmp(n, "sin")) return sin(x);
+    if (!strcmp(n, "cos")) return cos(x);
+    if (!strcmp(n, "tan")) return tan(x);
+    if (!strcmp(n, "atan")) return atan(x);
+    if (!strcmp(n, "atan2")) return atan2(x, y);
+    if (!strcmp(n, "exp")) return exp(x);
+    if (!strcmp(n, "log")) return log(x);
+    if (!strcmp(n, "log10")) return log10(x);
+    if (!strcmp(n, "hypot")) return hypot(x, y);
+    if (!strcmp(n, "acos")) return acos(x);
+    return asin(x);
+}
+
+static uint64_t dbits(double d) { uint64_t b; memcpy(&b, &d, 8); return b; }
+static double bitsd(uint64_t b) { double d; memcpy(&d, &b, 8); return d; }
+
+/* clib4's own function i on (x, y) */
+static double math_ppc(qrx_mos_t *m, unsigned i, double x, double y)
+{
+    /* qrx_mos_call_ppc gives back the caller's registers, f1 included: a stub calls the
+     * function (r4) and stores its f1 at r5 */
+    static const uint32_t code[] = {
+        0x9421FFE0u, 0x7C0802A6u, 0x90010024u, 0x90A10010u,   /* stwu r1,-32(r1); mflr r0; stw r0,36(r1); stw r5,16(r1) */
+        0x7C8903A6u, 0x4E800421u, 0x80A10010u, 0xD8250000u,   /* mtctr r4; bctrl; lwz r5,16(r1); stfd f1,0(r5) */
+        0x80010024u, 0x7C0803A6u, 0x38210020u, 0x4E800020u    /* lwz r0,36(r1); mtlr r0; addi r1,r1,32; blr */
+    };
+    static uint32_t stub, out;
+    uint32_t a[3], k;
+    uint64_t f1 = m->ppc.cpu.fpr[1], f2 = m->ppc.cpu.fpr[2], r;
+    if (!stub) {
+        stub = qrx_mos_perm(m, sizeof(code), 4);
+        out = qrx_mos_perm(m, 8, 8);
+        if (!stub || !out)
+            return math_native(i, x, y);
+        for (k = 0; k < sizeof(code) / sizeof(code[0]); k++)
+            qrx_mos_wr32(m, stub + 4u * k, code[k]);
+    }
+    a[0] = math_iface;
+    a[1] = math_orig[i];
+    a[2] = out;
+    m->ppc.cpu.fpr[1] = dbits(x);
+    m->ppc.cpu.fpr[2] = dbits(y);
+    qrx_mos_call_ppc(m, stub, a, 3);
+    r = (uint64_t)qrx_mos_rd32(m, out) << 32 | qrx_mos_rd32(m, out + 4);
+    m->ppc.cpu.fpr[1] = f1;
+    m->ppc.cpu.fpr[2] = f2;
+    return bitsd(r);
+}
+
+static void math_patch(qrx_mos_t *m, qrx_os4_t *o, uint32_t iface)
+{
+    static const double tx[4] = { 0.5, 2.0, 3.7, 0.123 }, ty[4] = { 2.0, 0.5, 1.7, 3.0 };
+    uint32_t magic = make_iface(m, o, QRX_OS4_DEF_MATH, 0, (uint16_t)NMATH, "clib4.math");
+    unsigned i, k, done = 0;
+    if (!magic || getenv("QRX_OS4_NO_NATIVE_MATH"))
+        return;
+    math_iface = iface;
+    for (i = 0; i < NMATH; i++) {
+        int ok = 1;
+        math_orig[i] = qrx_mos_rd32(m, iface + mathfns[i].off);
+        if (!math_orig[i] || math_orig[i] >= 0xF0000000u)
+            continue;
+        for (k = 0; k < 4 && ok; k++) {
+            double x = tx[k], y = ty[k], a, b;
+            int64_t d;
+            if (mathfns[i].kind == MF1 || mathfns[i].kind == MF2) {
+                x = (float)x;
+                y = (float)y;
+            }
+            a = math_ppc(m, i, x, y);
+            b = math_native(i, x, y);
+            d = (int64_t)(dbits(a) - dbits(b));
+            if (mathfns[i].kind == MF1 || mathfns[i].kind == MF2)
+                d >>= 29;                     /* float ulps */
+            if (mathfns[i].exact ? d != 0 : (d > 2 || d < -2))
+                ok = 0;
+        }
+        if (!ok) {
+            qrx_mos_log(m, "clib4 %s at +%u: differs from the native one, stays clib4's", mathfns[i].name,
+                        mathfns[i].off);
+            continue;
+        }
+        qrx_mos_wr32(m, iface + mathfns[i].off, qrx_mos_rd32(m, magic + QRX_OS4_IFACE_DATA + 4u * i));
+        done++;
+    }
+    if (m->trace)
+        qrx_mos_log(m, "clib4: %u math functions native", done);
+}
+
+static uint32_t math_call(qrx_mos_t *m, uint32_t slot)
+{
+    double x = bitsd(m->ppc.cpu.fpr[1]), y = bitsd(m->ppc.cpu.fpr[2]), r;
+    if (slot >= NMATH)
+        return m->ppc.cpu.gpr[3];
+    r = math_native(slot, x, y);
+    if (!isfinite(x) || !isfinite(y) || !isfinite(r) ||
+        ((!strcmp(mathfns[slot].name, "log") || !strcmp(mathfns[slot].name, "log10") ||
+          !strcmp(mathfns[slot].name, "logf")) && x <= 0.0))
+        r = math_ppc(m, slot, x, y);              /* errno and the special cases: clib4's */
+    m->ppc.cpu.fpr[1] = dbits(r);
+    return m->ppc.cpu.gpr[3];
 }
 
 /* What AmigaOS 4's CreateNewProc sets in a new struct Process besides QRXMorphOS': its own
@@ -1385,6 +1543,8 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         return qrx_os4_boopsi_entry(m, o, slot);
     if (f->def == QRX_OS4_DEF_AFTERMAIN)
         return qrx_os4_newlib_after_main(m, o);
+    if (f->def == QRX_OS4_DEF_MATH)
+        return math_call(m, slot);
     if (f->def == QRX_OS4_DEF_DYNSTART) {
         /* the libraries' init functions, then the program's _start(args, len, SysBase) with
          * the return to the exit service: a stub "lr = exit; ctr = entry; bctr" */
