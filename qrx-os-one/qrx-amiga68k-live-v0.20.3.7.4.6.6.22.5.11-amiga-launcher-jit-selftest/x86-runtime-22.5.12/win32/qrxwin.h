@@ -236,6 +236,7 @@ typedef struct qwin {
     uint32_t data_next;
     /* heap */
     uint32_t heap_top, heap_mapped;
+    uint32_t heap_limit;              /* 0: QW_HEAP_LIMIT (qrx-win64 uses 2-4 GB) */
     struct qblk *blocks;              /* allocation map */
     struct qblk *freel;
     /* kernel */
@@ -378,6 +379,8 @@ uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wc
 extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */
+extern const qhle qw_modern[]; /* modern.c */
+void qw_fs_map(qwin *w, const char *win, char *host, size_t max);
 extern const qhle qw_dx[];     /* dx.c: DirectDraw/DirectSound/DirectInput */
 extern const qhle qw_extra[];  /* extra.c */
 extern const qhle qw_compat[]; /* compat.c */
