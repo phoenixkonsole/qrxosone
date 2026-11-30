@@ -1,0 +1,4 @@
+; Installs Final Reality 1.01 with its own InstallShield setup (fetched by tools/armithlon/install-retrobench.sh).
+; The setup asks for the folder: keep C:\Program Files\Final Reality.
+CD APPS:windows_games/finalreality-setup
+C:qrx-win32 APPS:windows_games/finalreality-setup/SETUP.EXE

@@ -195,6 +195,10 @@ static int host_api_call(qwin *w, uint32_t op, uint32_t idx, const char *name)
 {
     static uint32_t block[7 + 16];
     static uint32_t scratch;
+#ifdef QRX_INPROC_HOSTAPI
+    extern int qw_inproc_api(qwin *w, uint32_t op, uint32_t idx, const char *name);
+    if (!w->cpu.door) return qw_inproc_api(w, op, idx, name);   /* host build: the APIs are linked in */
+#endif
     if (!w->cpu.door) return 0;
     if (!scratch) scratch = qw_alloc(w, 4096);
     block[0] = DOOR_SVC_API; block[3] = op; block[4] = idx; block[5] = scratch; block[6] = 0;
@@ -205,6 +209,16 @@ static int host_api_call(qwin *w, uint32_t op, uint32_t idx, const char *name)
 }
 int qw_host_bind(qwin *w, uint32_t idx) { return host_api_call(w, 1, idx, w->thunk_name[idx]); }
 int qw_host_has(qwin *w, const char *name) { return host_api_call(w, 0, 0, name); }
+/* Direct3D, OpenGL and Glide are drawn by the host: through the ARMithlon door, or linked in. */
+int qw_host_gpu(qwin *w)
+{
+#ifdef QRX_INPROC_HOSTAPI
+    (void)w;
+    return 1;
+#else
+    return w->cpu.door;
+#endif
+}
 /* -v: which API functions take the time, printed with the frame rate. */
 static uint32_t g_api_calls[QW_THUNK_MAX], g_api_ms[QW_THUNK_MAX];
 void qw_api_report(qwin *w)
@@ -241,6 +255,12 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     if (idx < QW_THUNK_MAX) w->prof_api_hits[idx]++;
 #endif
     w->api_calls++;
+#ifdef QRX_INPROC_HOSTAPI
+    {
+        extern int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx);
+        if (qw_inproc_call(w, c, idx)) return 1;
+    }
+#endif
     /* The door stops here for a thunk it does not know yet. If the host has the
      * function it takes this and all later calls without coming back. */
     if (!e && idx < w->nthunk && qw_host_bind(w, idx)) return 1;
@@ -412,7 +432,12 @@ int qw_run(qwin *w)
     pe_init_dlls(w);                              /* DllMain of DLLs loaded with the program */
     c->eip = w->image_base + w->entry;
     /* SetEnv QRX86_HOST 1 in the board's startup: QRX86 runs on the host CPU. */
+    /* QRX OS One 64: the board's x86 service is used unless QRX86_HOST=0. */
+#ifdef __m68k64__
+    if ((!getenv("QRX86_HOST") || strcmp(getenv("QRX86_HOST"), "0")) && x86_door_enable(c)) {
+#else
     if (getenv("QRX86_HOST") && x86_door_enable(c)) {
+#endif
         static uint32_t begin[3];
         c->door_alloc = door_alloc_cb;
         begin[0] = 7;                             /* a new process: the door forgets this page directory */

@@ -76,6 +76,10 @@
 #define QEC64_FEATURE_HASH      32u
 #define QEC64_HOST_HOSTENC      16u  /* qrx_hostenc.h: H.264 encoding on the host (PawCast) */
 #define QEC64_FEATURE_HOSTENC   64u
+/* Service 17 runs the x86 code of qrx-win32 on the host, with the door's JIT on AArch64
+ * (qrx_ec64_x86door.h, guest side qrx86core.c) */
+#define QEC64_HOST_X86          17u
+#define QEC64_FEATURE_X86       128u
 
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that

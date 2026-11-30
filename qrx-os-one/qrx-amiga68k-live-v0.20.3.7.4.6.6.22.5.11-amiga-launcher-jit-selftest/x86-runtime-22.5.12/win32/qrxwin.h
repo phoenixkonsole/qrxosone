@@ -300,6 +300,7 @@ uint32_t qw_gdi_RealizePalette(struct qwin *w, uint32_t *a);
 const uint32_t *qw_sys_palette(void);
 int qw_host_bind(qwin *w, uint32_t idx);
 int qw_host_has(qwin *w, const char *name);
+int qw_host_gpu(qwin *w);
 uint32_t qw_alloc(qwin *w, uint32_t n);
 void qw_free(qwin *w, uint32_t a);
 uint32_t qw_size(qwin *w, uint32_t a);

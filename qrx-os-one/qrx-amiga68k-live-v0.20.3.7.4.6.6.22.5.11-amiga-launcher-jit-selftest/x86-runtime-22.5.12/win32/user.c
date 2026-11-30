@@ -896,8 +896,8 @@ static uint32_t listbox_proc(qwin *w, uint32_t *a)
             return (uint32_t)at;
         }
         return 0xFFFFFFFFu; }
-    case 0x0199: return (int)a[2] < l->n ? l->data[a[2]] : 0xFFFFFFFFu;
-    case 0x019A: if ((int)a[2] < l->n) l->data[a[2]] = a[3]; return 0;
+    case 0x0199: return (int32_t)a[2] >= 0 && (int)a[2] < l->n ? l->data[a[2]] : 0xFFFFFFFFu;     /* LB_GETITEMDATA, -1 is LB_ERR */
+    case 0x019A: if ((int32_t)a[2] < 0 || (int)a[2] >= l->n) return 0xFFFFFFFFu; l->data[a[2]] = a[3]; return 0;
     case WM_LBUTTONDOWN: {
         int y = (int16_t)(a[3] >> 16), i = y / gdi_font_height(0);
         if (i < l->n) { l->sel = i; win_invalidate(w, x, 1); notify_parent(w, x, 1); }
