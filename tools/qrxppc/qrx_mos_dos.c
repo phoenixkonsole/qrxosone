@@ -90,7 +90,7 @@ static void join(char *out, size_t size, const char *dir, const char *rest)
     n = strlen(dir);
     if (!rest[0])
         snprintf(out, size, "%s", dir);
-    else if (dir[n - 1] == '/')
+    else if (dir[n - 1] == '/' || dir[n - 1] == ':')
         snprintf(out, size, "%s%s", dir, rest);
     else
         snprintf(out, size, "%s/%s", dir, rest);
@@ -173,6 +173,11 @@ static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
     }
     return 0;
 #endif
+}
+
+int qrx_mos_host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
+{
+    return host_path(m, amiga, out, size);
 }
 
 /* ------------------------------------------------------------- handles */
@@ -1964,10 +1969,21 @@ void qrx_mos_set_program(qrx_mos_t *m, const char *host_path)
         if (!dir[0])
             snprintf(dir, sizeof(dir), "/");
     } else {
+#ifdef __AROS__
+        /* AROS: "" is the current directory, "VOL:" a volume's root */
+        const char *colon = strrchr(host_path, ':');
+        size_t n = colon ? (size_t)(colon - host_path) + 1u : 0u;
+        if (n >= sizeof(dir))
+            n = sizeof(dir) - 1;
+        memcpy(dir, host_path, n);
+        dir[n] = 0;
+#else
         snprintf(dir, sizeof(dir), ".");
+#endif
     }
     snprintf(m->progdir, sizeof(m->progdir), "%s", dir);
-    snprintf(m->progname, sizeof(m->progname), "%s", slash ? slash + 1 : host_path);
+    snprintf(m->progname, sizeof(m->progname), "%s",
+             slash ? slash + 1 : strrchr(host_path, ':') ? strrchr(host_path, ':') + 1 : host_path);
     qrx_mos_wr32(m, m->process + 10, qrx_mos_perm_str(m, m->progname));
     {
         uint32_t b = qrx_mos_perm(m, 260, 4);

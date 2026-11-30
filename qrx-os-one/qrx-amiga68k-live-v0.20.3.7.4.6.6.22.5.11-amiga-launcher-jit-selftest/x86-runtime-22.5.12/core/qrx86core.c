@@ -1,7 +1,7 @@
 /* QRX OS One 22.5.12 - qrx86core: portable IA-32 user-mode interpreter.
  * See qrx86core.h.  Integer ISA (incl. BT*, SHLD/SHRD, CMPXCHG8B, BCD),
- * x87 FPU (host double precision), lazy arithmetic flags, FS/GS bases.
- * No SSE/MMX: CPUID reports a CMOV-capable i686 without them. */
+ * x87 FPU (host double precision), lazy arithmetic flags, FS/GS bases,
+ * MMX/SSE/SSE2/SSE3/SSSE3 (qrx86simd.h). */
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -80,6 +80,8 @@ void x86_init(x86cpu *c)
     c->eflags = 0x202u;
     c->fcw = 0x037F;
     c->ftw = 0xFFFF;
+    c->mxcsr = 0x1F80u;
+    { const char *lv = getenv("QRX86_CPU"); if (lv && !strcmp(lv, "i686")) c->cpu_level = 1; }
     c->sreg[X86_CS] = 0x23; c->sreg[X86_DS] = c->sreg[X86_ES] = c->sreg[X86_SS] = 0x2B;
 }
 
@@ -1123,6 +1125,7 @@ static const uint8_t prefix_tab[256] = {
 };
 
 #include "qrx86jit.h"
+#include "qrx86simd.h"
 
 /* inlined into run_loop only: keeps the CPU pointer and the loop state in registers */
 X86_INLINE void exec_one_mode(x86cpu *c,uint32_t stop_eip,int jit,int *did_native)
@@ -1439,9 +1442,19 @@ X86_INLINE void exec_one_mode(x86cpu *c,uint32_t stop_eip,int jit,int *did_nativ
     case 0x0D: case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: decode_modrm(c, &p, &m); return;  /* prefetch / hint NOP */
     case 0x31: { uint64_t t = x86_icount(c) * 4; c->r[X86_EAX] = (uint32_t)t; c->r[X86_EDX] = (uint32_t)(t >> 32); return; }
     case 0xA2: {
+        /* Core 2 class with SIMD: FPU TSC CX8 CMOV CLFSH MMX FXSR SSE SSE2, SSE3 SSSE3 (no SSE4,
+         * no AVX: those are not implemented).  QRX86_CPU=i686: the old FPU/TSC/CX8/CMOV i686. */
+        static const char brand[48] = "QRX86 Virtual CPU (SSE3/SSSE3)";
         uint32_t leaf = c->r[X86_EAX];
         if (leaf == 0) { c->r[X86_EAX] = 1; c->r[X86_EBX] = 0x756E6547u; c->r[X86_EDX] = 0x49656E69u; c->r[X86_ECX] = 0x6C65746Eu; }
-        else if (leaf == 1) { c->r[X86_EAX] = 0x00000633u; c->r[X86_EBX] = 0; c->r[X86_ECX] = 0; c->r[X86_EDX] = 0x00008111u; } /* FPU TSC CX8 CMOV */
+        else if (leaf == 1 && c->cpu_level) { c->r[X86_EAX] = 0x00000633u; c->r[X86_EBX] = 0; c->r[X86_ECX] = 0; c->r[X86_EDX] = 0x00008111u; }
+        else if (leaf == 1) { c->r[X86_EAX] = 0x000006F6u; c->r[X86_EBX] = 0x00010800u; c->r[X86_ECX] = 0x00000201u; c->r[X86_EDX] = 0x07888111u; }
+        else if (leaf == 0x80000000u) { c->r[X86_EAX] = 0x80000004u; c->r[X86_EBX] = c->r[X86_ECX] = c->r[X86_EDX] = 0; }
+        else if (leaf >= 0x80000002u && leaf <= 0x80000004u) {
+            const char *b = brand + (leaf - 0x80000002u) * 16; int k;
+            for (k = 0; k < 4; k++) c->r[k == 0 ? X86_EAX : k == 1 ? X86_EBX : k == 2 ? X86_ECX : X86_EDX] =
+                (uint32_t)(uint8_t)b[4 * k] | (uint32_t)(uint8_t)b[4 * k + 1] << 8 | (uint32_t)(uint8_t)b[4 * k + 2] << 16 | (uint32_t)(uint8_t)b[4 * k + 3] << 24;
+        }
         else { c->r[X86_EAX] = c->r[X86_EBX] = c->r[X86_ECX] = c->r[X86_EDX] = 0; }
         return; }
     case 0xA0: push(c, c->sreg[X86_FS], sz); return;
@@ -1520,6 +1533,7 @@ X86_INLINE void exec_one_mode(x86cpu *c,uint32_t stop_eip,int jit,int *did_nativ
         else { c->r[X86_EAX] = lo; c->r[X86_EDX] = hi; set_arith(c, X86_ZF, 0); }
         return; }
     }
+    if (!c->cpu_level && simd_exec(c, &p, op, start)) return;
     bad(c, "unsupported 0F opcode");
 }
 
@@ -1556,7 +1570,10 @@ struct door_req {
     uint32_t dir, map_serial, hle_base, hle_count, stop_eip, limit;
     uint32_t executed, status;
     uint32_t alloc, alloc_addr, alloc_done;
+    /* SIMD block (hosts that do not know it never read past alloc_done) */
+    uint32_t simd_magic, simd_live, mxcsr, xmm[8][4], mmx[8][2];
 } __attribute__((packed, aligned(4)));
+#define DOOR_SIMD_MAGIC 0x53494D44u     /* 'SIMD' */
 int x86_door_enable(x86cpu *c)
 {
     if (DOOR_REG_MAGIC != DOOR_MAGIC) return 0;
@@ -1592,8 +1609,13 @@ static int door_quantum(x86cpu *c, uint32_t stop_eip)
     q.stop_eip = stop_eip;
     q.limit = limit;
     q.executed = 0;
+    q.simd_magic = DOOR_SIMD_MAGIC;
+    q.simd_live = (uint32_t)c->simd_live;
+    if (c->simd_live) { q.mxcsr = c->mxcsr; memcpy(q.xmm, c->xmm, sizeof(q.xmm)); memcpy(q.mmx, c->mmx, sizeof(q.mmx)); }
     DOOR_REG_GO = (uint32_t)(uintptr_t)&q;
     __asm__ volatile("" ::: "memory");
+    /* the host sets simd_live once its copy of the program ran an MMX/SSE instruction */
+    if (q.simd_live) { c->simd_live = 1; c->mxcsr = q.mxcsr; memcpy(c->xmm, q.xmm, sizeof(q.xmm)); memcpy(c->mmx, q.mmx, sizeof(q.mmx)); }
     for (i = 0; i < 8; i++) { c->r[i] = q.r[i]; c->st[i] = q.st[i]; }
     c->eip = q.eip;
     x86_set_flags(c, q.eflags);

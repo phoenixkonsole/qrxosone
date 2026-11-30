@@ -6682,6 +6682,20 @@ diff --git a/workbench/libs/gadtools/gadtools_intern.h b/workbench/libs/gadtools
      STACKED struct IBox         gpd_Domain; /* Resulting domain. */
      STACKED struct TagItem    * gpd_Attrs;  /* Additional attributes. None defined,
                                         yet. */
+diff --git a/workbench/libs/muimaster/classes/application.c b/workbench/libs/muimaster/classes/application.c
+--- a/workbench/libs/muimaster/classes/application.c	2026-10-02 09:26:44.000000000 +0000
++++ b/workbench/libs/muimaster/classes/application.c	2026-11-29 20:33:54.453173785 +0000
+@@ -1897,7 +1897,9 @@
+     struct MUI_ApplicationData *data = INST_DATA(cl, obj);
+     struct MQNode *mq;
+     LONG i;
+-    IPTR *m = (IPTR *) &msg->count; /* FIXME: breaks on 64-bit BigEndian systems */
++    /* the start of count's slot (on big-endian 64-bit CPUs the field sits at
++     * the end of it, aros/cpu.h STACKED_ULONG) */
++    IPTR *m = (IPTR *)((IPTR)&msg->count & ~(IPTR)(sizeof(IPTR) - 1));
+     LONG count;
+ 
+     count = msg->count & 0xf; /* MUI4 uses count to pass additional info */
 diff --git a/workbench/libs/muimaster/classes/application.h b/workbench/libs/muimaster/classes/application.h
 --- a/workbench/libs/muimaster/classes/application.h	2026-10-02 09:26:44.000000000 +0000
 +++ b/workbench/libs/muimaster/classes/application.h	2026-11-29 19:52:56.990278823 +0000
@@ -7780,6 +7794,20 @@ diff --git a/workbench/libs/muimaster/classes/list.h b/workbench/libs/muimaster/
  };
  
  /*** Attributes *************************************************************/
+diff --git a/workbench/libs/muimaster/classes/notify.c b/workbench/libs/muimaster/classes/notify.c
+--- a/workbench/libs/muimaster/classes/notify.c	2026-10-02 09:26:44.000000000 +0000
++++ b/workbench/libs/muimaster/classes/notify.c	2026-11-29 20:33:54.452753285 +0000
+@@ -162,7 +162,9 @@
+ 
+     if ((nnode->nn_Params = (IPTR *) mui_alloc(paramsize * sizeof(IPTR))))
+     {
+-        IPTR *par = (IPTR *) & msg->FollowParams;
++        /* the start of FollowParams' slot: on big-endian 64-bit CPUs the
++         * field itself sits at the end of it (aros/cpu.h, STACKED_ULONG) */
++        IPTR *par = (IPTR *)((IPTR)&msg->FollowParams & ~(IPTR)(sizeof(IPTR) - 1));
+ 
+         for (i = 0; i < msg->FollowParams; i++)
+         {
 diff --git a/workbench/libs/muimaster/classes/notify.h b/workbench/libs/muimaster/classes/notify.h
 --- a/workbench/libs/muimaster/classes/notify.h	2026-10-02 09:26:44.000000000 +0000
 +++ b/workbench/libs/muimaster/classes/notify.h	2026-11-29 19:52:56.988116393 +0000

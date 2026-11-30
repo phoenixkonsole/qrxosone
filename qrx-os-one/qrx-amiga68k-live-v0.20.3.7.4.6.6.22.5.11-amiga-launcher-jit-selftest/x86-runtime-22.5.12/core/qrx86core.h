@@ -140,6 +140,16 @@ struct x86cpu {
     uint32_t cur_eip;                    /* eip of the instruction being executed */
     jmp_buf *jb;
     struct x86jit *jit;                 /* owned; NEVER share in a CPU clone */
+    /* SIMD (qrx86simd.h): xmm[r][i] = bits 32i..32i+31 of XMMr, host byte order */
+#if defined(__GNUC__)
+    uint32_t xmm[8][4] __attribute__((aligned(16)));   /* aligned: the host JIT loads them as NEON q registers */
+#else
+    uint32_t xmm[8][4];
+#endif
+    uint32_t mmx[8][2];
+    uint32_t mxcsr;
+    int simd_live;                      /* an MMX/SSE instruction ran: the door carries the registers */
+    int cpu_level;                      /* CPUID: 0 = with SIMD (default), 1 = plain i686 (QRX86_CPU=i686) */
 #ifdef QRX86_HOST_JIT
     uint32_t *xj_site;                  /* branch to link to the next block */
     int xj_abort;                       /* the block running may be stale */

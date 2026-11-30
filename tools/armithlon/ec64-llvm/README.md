@@ -23,7 +23,7 @@ CMake: soft float for `float` and `double` (used unless `-mhard-float`) and the 
 | Triple | `m68k64-unknown-unknown`, for AROS `m68k64-unknown-aros` |
 | Predefined | `__m68k64__`, `__mc68100ec64__`, `__LP64__`. Not `__m68k__` or `__mc68000`: code that tests those expects the 32-bit m68k ABI |
 | Data model | LP64, big endian, natural alignment, 8-byte stack alignment |
-| Arguments | On the stack, an 8-byte slot each, right to left. Small values at the slot's high address |
+| Arguments | On the stack, an 8-byte slot each, right to left. Small values at the slot's high address; a small struct passed by value (byval) at the slot's start |
 | Results | Integers in D0, D1. Pointers in A0 |
 | Kept by the callee | D2 to D7, A2 to A6 |
 | Code reach | PC relative, 32 bits: everything within 2 GB |
@@ -176,6 +176,13 @@ shared libraries in lld (no GOT and no PLT), DWARF relocations, C++.
   `double` arithmetic, comparisons and conversions, and 128-bit multiply, divide and shifts. The results
   are bit patterns and must equal the Mac's IEEE results exactly.
 - `tests/run-fpu-tests.sh` and `tests/run-fpubench.sh`: see "Hardware floating point".
+- `tests/sibcall-struct.sh` checks `tests/sibcall-struct.cpp` on the assembly (the program itself
+  prints PASS in the guest): a tail call that forwards a 4-byte struct argument as an `int`. The struct
+  lies byval at its slot's start, the `int` belongs in the slot's high half; `MatchingStackOffset`
+  compared the plain slot offset and took the slot as already in place, and the callee read the
+  stale upper half (LibreOffice: `SwNodes::InsertNode` → `BigPtrArray::Insert` got `SysBase` as its
+  index). The comparison now uses the offset `LowerMemArgument` reads from (+7, +6, +4 for i8, i16,
+  i32/f32).
 - `tests/run-cxxloc.sh` runs `tests/cxxloc.cpp` in the QRX OS One 64 guest against the runtime of
   `build-runtimes-loc.sh`, once with AROS paths and once with `nixmain.o`.
 - `tests/kernel/run.sh` builds a small kernel with `llvm-mc`, `clang` and `ld.lld` and runs it on two

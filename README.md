@@ -35,6 +35,10 @@ containers, all with synthetic guest tests:
 
 Linux i386 GUI work: [embedded X11 subset and AROS windows](docs/QRX_X11.md).
 
+MMX/SSE/SSE2/SSE3/SSSE3 for Windows and Linux x86 programs (CPUID now reports them), checked
+bit for bit against a real CPU and on big-endian m68k, carried through the ARMithlon door and
+partly translated to NEON by the ARM64 x86 JIT: [docs/QRX86_SIMD.md](docs/QRX86_SIMD.md).
+
 LibreOffice 26.8.3.1 for QRX OS One 64 (m68k64-unknown-aros), work in progress: configure, the
 build tools and the first modules build; m68k64 UNO bridge and an Intuition VCL plugin (svp/cairo,
 damage-only blits) written, not yet run in the guest. Sources in `upstream/libreoffice`, patches and
@@ -91,7 +95,10 @@ byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 
 **QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
 the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,
-intuition, locale and timer.device are implemented by the host (no MorphOS files needed). Each MorphOS
+intuition (windows, own screens, gadgets), graphics (bitmaps, blits, palette), cybergraphics, gadtools,
+diskfont, locale and timer.device are implemented by the host (no MorphOS files needed); MUI programs,
+custom classes with PPC dispatchers included, run on Zune (needs the AROS 64 STACKED patch). Native MorphOS
+PPC libraries load from files (PROGDIR:, MOSLIBS:), like Wine's native DLLs. Each MorphOS
 program is an ordinary AROS process, so several run at once over the EC64's cores. Checked on the host and
 in the EC64 guest (2 and 4 cores): API suite, ReadArgs, a CPU differential test against native code, and
 Wayfarer's real loader stub (its payload is an encrypted container that only MorphOS' objdata.library opens):
