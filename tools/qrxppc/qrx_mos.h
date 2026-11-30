@@ -175,6 +175,8 @@ typedef struct {
     uint32_t unknown;    /* calls of LVOs without an implementation */
 } qrx_mos_lib_t;
 
+#define QRX_MOS_HEAP_BINS 152u
+
 typedef struct qrx_mos {
     qrx_ppc_t ppc;
     uint8_t *mem;
@@ -188,7 +190,7 @@ typedef struct qrx_mos {
     uint32_t stack_lo, stack_hi;
     uint32_t stack68k;
     uint32_t heap_lo, heap_hi;
-    uint32_t free_head;  /* sorted free list in guest memory */
+    uint32_t free_head;  /* (unused: the bins below) */
     uint32_t heap_used, heap_peak;
     uint32_t brk;        /* bump pointer for permanent HLE objects */
 
@@ -261,6 +263,7 @@ typedef struct qrx_mos {
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
+    uint32_t bins[QRX_MOS_HEAP_BINS];   /* the heap's free blocks by size class */
     uint32_t mostrace_at, mostrace_done;
     uint64_t next_beat;
 } qrx_mos_t;
@@ -307,6 +310,8 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 
 /* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
+/* free heap memory in total, and its largest block */
+uint32_t qrx_mos_heap_avail(qrx_mos_t *m, uint32_t *largest);
 /* PPC code changed (CacheClearU, a library loaded): forget its translation */
 void qrx_mos_jit_flush(qrx_mos_t *m);
 /* the PPC code in [addr, addr + len) changed (CacheClearE) */
