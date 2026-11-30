@@ -1,6 +1,8 @@
 /* QRXOS4 front end: run an AmigaOS 4 PowerPC program like a native one (see qrx_os4.h). */
 #include "qrx_os4.h"
 
+int qrx_os4_trace_after_loadseg;
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +54,10 @@ int main(int argc, char **argv)
             info = 1;
         else if (!strcmp(argv[i], "--trace"))
             trace = 1;
+        else if (!strcmp(argv[i], "--trace-after-loadseg")) {
+            extern int qrx_os4_trace_after_loadseg;
+            qrx_os4_trace_after_loadseg = 1;   /* trace from the first LoadSeg on */
+        }
         else if (!strcmp(argv[i], "--trace-after-dialog")) {
             extern int qrx_os4_trace_after_dialog;
             qrx_os4_trace_after_dialog = 1;   /* trace from the first MUI dialog answered on */

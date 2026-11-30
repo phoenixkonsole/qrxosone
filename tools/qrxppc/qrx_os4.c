@@ -530,6 +530,11 @@ static uint32_t os4_loadseg(qrx_mos_t *m, qrx_os4_t *o, const char *path)
     segs[nsegs].dtors = img.dtors;
     nsegs++;
     qrx_mos_log(m, "LoadSeg(\"%s\"): %u bytes at 0x%08x, entry 0x%08x", path, img.image_size, img.image, img.entry);
+    {
+        extern int qrx_os4_trace_after_loadseg;
+        if (qrx_os4_trace_after_loadseg)
+            m->trace = 1;
+    }
     return (seg + 4u) >> 2;
 }
 
