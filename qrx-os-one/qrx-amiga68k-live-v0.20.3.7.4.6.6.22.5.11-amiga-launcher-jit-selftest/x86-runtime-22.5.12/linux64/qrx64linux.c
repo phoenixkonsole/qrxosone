@@ -128,6 +128,7 @@ typedef struct l64thr {
     uint64_t sigmask, pending, saved_mask;  /* signals: bit (n - 1) for signal n */
     int have_saved_mask, vfork_wait;
     uint64_t ss_sp, ss_size; int ss_flags;  /* sigaltstack */
+    struct { uint64_t nr, a1, a2, a3, r; } ring[16]; unsigned ring_n;   /* last calls, for fault reports */
 } l64thr;
 #define LX_NORET 0x8000000000000002ull     /* the handler set every register itself (rt_sigreturn, execve) */
 #define LX_BLOCK 0x8000000000000001ull     /* a handler's "wait and run me again" */
@@ -1543,6 +1544,7 @@ static uint64_t do_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint6
 typedef struct l64shm { uint64_t a, len; void *host; struct l64shm *next; } l64shm;
 static l64shm *g_shms;
 #endif
+static uint64_t sig_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int *done);
 static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, int *done)
 {
     char g[1024], g2[1024], hp[1600], hp2[1600];
@@ -1550,6 +1552,41 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
     l64file *f;
     *done = 1;
     switch (nr) {
+    case 27: {                                                   /* mincore: resident = mapped */
+        uint64_t n = (a2 + X86_PAGE_MASK) / X86_PAGE_SIZE, i;
+        for (i = 0; i < n; i++) { uint8_t v = x64_is_mapped(PCPU(p), a1 + i * X86_PAGE_SIZE) ? 1 : 0; if (!v) return NEG(L_ENOMEM); if (!x64_write_mem(PCPU(p), a3 + i, &v, 1)) return NEG(L_EFAULT); }
+        return 0; }
+    case 221: return 0;                                          /* fadvise64 */
+    case 73: return fget(p, a1) ? 0 : NEG(L_EBADF);              /* flock: one session, no other lockers */
+    case 285: {                                                  /* fallocate: grow the file */
+        struct stat st;
+        if (!(f = fget(p, a1)) || f->kind != F_HOST) return NEG(L_EBADF);
+        if (a2 & ~1ull) return NEG(L_EOPNOTSUPP);
+        if (fstat(f->hfd, &st)) return HERR();
+        if (!(a2 & 1) && (uint64_t)st.st_size < a3 + a4 && ftruncate(f->hfd, (off_t)(a3 + a4))) return HERR();
+        return 0; }
+    case 128: {                                                  /* rt_sigtimedwait(set, info, timeout) */
+        l64thr *t = p->cur;
+        uint64_t set = x64_rd64(PCPU(p), a1), d = (t->pending | p->pending) & set;
+        if (d) {
+            int sig = 1; uint8_t b[128];
+            while (!(d & (1ull << (sig - 1)))) sig++;
+            if (t->pending & (1ull << (sig - 1))) t->pending &= ~(1ull << (sig - 1)); else p->pending &= ~(1ull << (sig - 1));
+            if (a2) { memset(b, 0, sizeof b); wle(b, 0, (uint64_t)sig, 4); x64_write_mem(PCPU(p), a2, b, sizeof b); }
+            return (uint64_t)sig;
+        }
+        if (a3 && !x64_rd64(PCPU(p), a3) && !x64_rd64(PCPU(p), a3 + 8)) return NEG(L_EAGAIN);
+        if (timed_out(t)) return NEG(L_EAGAIN);
+        wait_deadline(t, a3 ? (int64_t)ts_ns(p, a3) : 50000000);  /* without a timeout: look again every 50 ms */
+        t->wait_kind = W_SLEEP;
+        return LX_BLOCK; }
+    case 297: case 129: {                                        /* rt_tgsigqueueinfo, rt_sigqueueinfo: as tgkill / kill */
+        int d; return sig_dispatch(p, nr == 297 ? 234 : 62, a1, nr == 297 ? a2 : a2, nr == 297 ? a3 : 0, 0, 0, &d); }
+    case 125: if (a2) { uint8_t z[24]; memset(z, 0, sizeof z); x64_write_mem(PCPU(p), a2, z, sizeof z); } return 0;   /* capget: no capabilities */
+    case 126: return 0;                                          /* capset */
+    case 143: if (a2) x64_wr32(PCPU(p), a2, 0); return 0;       /* sched_getparam */
+    case 145: return 0;                                          /* sched_getscheduler: SCHED_OTHER */
+    case 144: case 142: return 0;                                /* sched_setscheduler, sched_setparam */
     case 137: case 138: {                                        /* statfs, fstatfs: struct statfs of x86-64 Linux */
         uint8_t b[120];
         struct statvfs sv;
@@ -1660,6 +1697,7 @@ static void proc_terminate(l64proc *p, int wstatus)
     l64proc *q;
     int f;
     if (p->zombie) return;
+    if (getenv("QRX64_FAULTS") && p != g_procs) fprintf(stderr, "qrx-x64: pid %d ends, wait status %#x\n", p->pid, wstatus);
     for (t = p->threads; t; t = t->next) {
         if (!t->dead && t->clear_tid && t->cpu.mem) x64_wr32(&t->cpu, t->clear_tid, 0);
         t->dead = 1; t->wait_kind = W_NONE; t->cpu.stop = 1;
@@ -1782,7 +1820,9 @@ static int deliver_signals(l64thr *t)
         while (!(d & SIGBIT(sig))) sig++;
         if (t->pending & SIGBIT(sig)) t->pending &= ~SIGBIT(sig); else p->pending &= ~SIGBIT(sig);
         if (p->sa[sig].handler == 1 || (p->sa[sig].handler == 0 && sig_default_ignored(sig))) continue;
-        if (p->sa[sig].handler == 0) { proc_terminate(p, sig); return 0; }
+        if (p->sa[sig].handler == 0) {
+            if (getenv("QRX64_FAULTS")) fprintf(stderr, "qrx-x64: pid %d ends by signal %d (default action)\n", p->pid, sig);
+            proc_terminate(p, sig); return 0; }
         interrupt_wait(t, sig);
         if (!signal_frame(t, sig, 0, (uint64_t)p->pid)) { proc_terminate(p, 11); return 0; }
     }
@@ -1866,6 +1906,10 @@ static uint64_t do_execve(l64proc *p, uint64_t pa, uint64_t av, uint64_t ev)
     int argc, i, depth;
     const char *err;
     if (!gstr(p, pa, g, sizeof g)) return NEG(L_EFAULT);
+    {   char ab[1536];                                           /* /proc/self/exe: the program itself */
+        normalize(ab, sizeof ab, p->cwd, g);
+        if (!strcmp(ab, "/proc/self/exe") || !strcmp(ab, "/proc/thread-self/exe")) snprintf(g, sizeof g, "%s", p->exe);
+        else { int pid2; char tail[16]; if (sscanf(ab, "/proc/%d/ex%15s", &pid2, tail) == 2 && !strcmp(tail, "e") && proc_by_pid(pid2)) snprintf(g, sizeof g, "%s", proc_by_pid(pid2)->exe); } }
     if ((argc = read_strv(p, av, &argv)) < 0) return NEG(L_EFAULT);
     if (read_strv(p, ev, &envp) < 0) { free_strv(argv); return NEG(L_EFAULT); }
     for (depth = 0;; depth++) {
@@ -2348,6 +2392,8 @@ static int sys_hook(x64cpu *c)
     t->io_n = 0;
     r = syscall_dispatch(p, nr, c->r[X64_RDI], c->r[X64_RSI], c->r[X64_RDX], c->r[X64_R10], c->r[X64_R8], c->r[X64_R9]);
     if (p->zombie || t->dead) { c->stop = 1; return 1; }
+    {   unsigned k = t->ring_n++ & 15u;
+        t->ring[k].nr = nr; t->ring[k].a1 = c->r[X64_RDI]; t->ring[k].a2 = c->r[X64_RSI]; t->ring[k].a3 = c->r[X64_RDX]; t->ring[k].r = r; }
     if (r == LX_BLOCK) {                    /* wait: run this SYSCALL again when the thread resumes */
         t->in_wait = 1; t->wait_nr = nr;
         c->eip -= 2; c->r[X64_RAX] = nr;
@@ -2453,6 +2499,10 @@ static int schedule(const char *path)
                     char buf[512];
                     c->fault = f; x64_describe_fault(c, buf, sizeof buf); c->fault = X86_OK;
                     fprintf(stderr, "qrx-x64: pid %d thread %d: %s -> signal %d%s\n", q->pid, pick->tid, buf, sig, q->sa[sig].handler > 1 ? " to its handler" : "");
+                    {   unsigned k, n = pick->ring_n < 16 ? pick->ring_n : 16;
+                        for (k = pick->ring_n - n; k != pick->ring_n; k++) { unsigned i = k & 15u;
+                            fprintf(stderr, "    syscall %llu(%llx, %llx, %llx) = %lld\n", (unsigned long long)pick->ring[i].nr, (unsigned long long)pick->ring[i].a1,
+                                    (unsigned long long)pick->ring[i].a2, (unsigned long long)pick->ring[i].a3, (long long)pick->ring[i].r); } }
                 }
                 if (sig && q->sa[sig].handler > 1 && !(pick->sigmask & SIGBIT(sig))) {
                     if (!signal_frame(pick, sig, f == X86_FAULT_PAGE ? 1 : 0, c->fault_addr)) proc_terminate(q, sig);
