@@ -247,6 +247,8 @@ uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size)
     return 0;
 }
 
+unsigned long qrx_mos_sample_every;
+
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
 {
     uint32_t need, prev = 0, cur = m->free_head;
@@ -320,13 +322,17 @@ uint32_t qrx_mos_alloc_aligned(qrx_mos_t *m, uint32_t size, uint32_t flags, uint
         return qrx_mos_alloc(m, size, flags);
     if (align & (align - 1u))
         return 0;
-    raw = qrx_mos_alloc(m, size + align + HDR, flags);
+    raw = qrx_mos_alloc(m, size + align + HDR + 4u, flags);
     if (!raw)
         return 0;
-    a = (raw + HDR + align - 1u) & ~(align - 1u);
+    /* the real block's address sits in front of the header: header bytes
+     * 8..15 stay free for the pool fields (AllocPooledAligned) */
+    a = (raw + HDR + 4u + align - 1u) & ~(align - 1u);
+    qrx_mos_wr32(m, a - HDR - 4, raw);
     qrx_mos_wr32(m, a - HDR, size);
     qrx_mos_wr32(m, a - HDR + 4, MAGIC_ALIGNED);
-    qrx_mos_wr32(m, a - HDR + 8, raw);
+    qrx_mos_wr32(m, a - HDR + 8, 0);
+    qrx_mos_wr32(m, a - HDR + 12, 0);
     return a;
 }
 
@@ -339,7 +345,7 @@ void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
     b = addr - HDR;
     if (addr >= m->heap_lo + HDR && addr < m->heap_hi &&
         qrx_mos_rd32(m, b + 4) == MAGIC_ALIGNED) {
-        uint32_t raw = qrx_mos_rd32(m, b + 8);
+        uint32_t raw = qrx_mos_rd32(m, b - 4);
         qrx_mos_wr32(m, b + 4, 0);
         qrx_mos_dealloc(m, raw);
         return;
@@ -1252,6 +1258,51 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
     return task;
 }
 
+/* every task with its state, signals and the PPC pc/lr/back chain */
+void qrx_mos_dump_tasks(qrx_mos_t *m)
+{
+    int i;
+    for (i = 0; i < (int)QRX_MOS_MAX_TASKS; i++) {
+        qrx_mos_task_t *t = &m->tasks[i];
+        const qrx_ppc_state_t *c = i == m->cur ? &m->ppc.cpu : &t->cpu;
+        char name[48] = "?";
+        uint32_t sp, k;
+        if (t->state == QRX_MOS_TASK_FREE)
+            continue;
+        if (t->process)
+            qrx_mos_str(m, qrx_mos_rd32(m, t->process + 10), name, sizeof(name));
+        fprintf(stderr, "[task %d%s] %-24s st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
+                i, i == m->cur ? "*" : "", name, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
+                t->wait_obj, (unsigned long long)t->wake_ms, c->pc, c->lr);
+        sp = c->gpr[1];
+        for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
+            uint32_t next = qrx_mos_rd32(m, sp);
+            if (!next || next <= sp || !qrx_mos_valid(m, next + 4, 4))
+                break;
+            fprintf(stderr, " %08x", qrx_mos_rd32(m, next + 4));
+            sp = next;
+        }
+        fputc('\n', stderr);
+    }
+}
+
+/* --heartbeat: progress and the tasks every heartbeat_ms */
+static void heartbeat(qrx_mos_t *m)
+{
+    uint64_t now;
+    if (!m->heartbeat_ms)
+        return;
+    now = qrx_mos_now_ms();
+    if (!m->next_beat) {
+        m->next_beat = now + m->heartbeat_ms;
+    } else if (now >= m->next_beat) {
+        m->next_beat = now + m->heartbeat_ms;
+        fprintf(stderr, "[beat] %llu instructions, %u library calls, %u task switches, heap %u KiB\n",
+                (unsigned long long)m->insns, m->lib_calls, m->switches, m->heap_used >> 10);
+        qrx_mos_dump_tasks(m);
+    }
+}
+
 /* Next task to run after cur, or -1.  Sleepers are woken when due; with
  * nothing runnable but sleepers, the host sleeps until the first is due. */
 static int pick_next(qrx_mos_t *m, int include_cur)
@@ -1286,6 +1337,7 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             ts.tv_sec = (time_t)(d / 1000u);
             ts.tv_nsec = (long)(d % 1000u) * 1000000L;
             fflush(stdout);
+            heartbeat(m);
             nanosleep(&ts, NULL);
         }
     }
@@ -1368,10 +1420,23 @@ static int exec_loop(qrx_mos_t *m)
         st = qrx_ppc_run(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
                                                 : RUN_SLICE);
         m->insns += m->ppc.insns;
+        {
+            /* --sample N (qrx-os4): where the program is, every N million instructions */
+            extern unsigned long qrx_mos_sample_every;
+            static uint64_t next;
+            if (qrx_mos_sample_every && m->insns >= next) {
+                if (next)
+                    fprintf(stderr, "[sample] %llu M insns: task %d pc %08x lr %08x depth %d\n",
+                            (unsigned long long)(m->insns / 1000000u), m->cur,
+                            m->ppc.cpu.pc, m->ppc.cpu.lr, (int)m->depth);
+                next = m->insns + (uint64_t)qrx_mos_sample_every * 1000000u;
+            }
+        }
         m->slice_used += m->ppc.insns;
         /* time slice over (counted across library calls): round robin at
          * the top level */
         if (m->slice_used >= TASK_SLICE && m->depth == 0) {
+            heartbeat(m);
             qrx_mos_timers(m);
             if (m->gui)
                 qrx_mos_gui_pump(m);

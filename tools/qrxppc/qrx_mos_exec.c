@@ -244,14 +244,15 @@ static uint32_t f_createpool(qrx_mos_t *m)
     return p;
 }
 
-static uint32_t pool_alloc(qrx_mos_t *m, uint32_t pool, uint32_t size)
+static uint32_t pool_alloc(qrx_mos_t *m, uint32_t pool, uint32_t size, uint32_t align)
 {
     uint32_t b;
     if (RD32(pool) != POOL_MAGIC) {
         qrx_mos_log(m, "AllocPooled: 0x%08x is no pool (0x%08x)", pool, RD32(pool));
         return 0;
     }
-    b = qrx_mos_alloc(m, size, RD32(pool + 8));
+    b = align > 16u ? qrx_mos_alloc_aligned(m, size, RD32(pool + 8), align)
+                    : qrx_mos_alloc(m, size, RD32(pool + 8));
     if (!b) {
         qrx_mos_log(m, "AllocPooled(%u): out of guest memory", size);
         return 0;
@@ -299,7 +300,22 @@ static uint32_t f_deletepool(qrx_mos_t *m)
 
 static uint32_t f_allocpooled(qrx_mos_t *m)
 {
-    return pool_alloc(m, QRX_A(0), QRX_D(0));
+    return pool_alloc(m, QRX_A(0), QRX_D(0), 0);
+}
+
+/* AllocPooledAligned(pool r4, size r5, align r6, offset r7): SysV; the
+ * block start + offset is aligned (offset is 0 in practice) */
+static uint32_t f_allocpooledaligned(qrx_mos_t *m)
+{
+    uint32_t align = QRX_R(6), off = QRX_R(7), b;
+    if (align & (align - 1u))
+        return 0;
+    if (!off || align <= 16u)
+        return pool_alloc(m, QRX_R(4), QRX_R(5), align);
+    /* with an offset: align the block for size + align and step into it */
+    b = pool_alloc(m, QRX_R(4), QRX_R(5) + align, align);
+    qrx_mos_log(m, "AllocPooledAligned with offset %u: not freeable by FreePooled", off);
+    return b ? b + ((align - (off % align)) % align) : 0;
 }
 
 static uint32_t f_freepooled(qrx_mos_t *m)
@@ -1845,6 +1861,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -996, "FindTaskByPID", f_findtaskbypid, 1 },
     { -936, "AllocMemAligned", f_allocvecaligned, 1 },
     { -942, "AllocVecAligned", f_allocvecaligned, 1 },
+    { -984, "AllocPooledAligned", f_allocpooledaligned, 1 },
     { -1086, "TLSAllocA", f_tlsalloc, 1 },
     { -1092, "TLSFree", f_tlsfree, 1 },
     { -1098, "TLSGetValue", f_tlsgetvalue, 1 },

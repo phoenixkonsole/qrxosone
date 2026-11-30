@@ -10,3 +10,7 @@ mul64=ffffe000
 floats=aaa1db80
 strings=480b9eb0
 packed=e4bda7f0
+sha256=60910f86
+sha256h3=6a1df537
+mpmul=43ee6ae4
+modexp=4ecc53bd

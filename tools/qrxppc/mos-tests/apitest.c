@@ -185,6 +185,26 @@ static void test_dos(void)
     FreeMem(fib, sizeof(*fib));
 }
 
+static void test_pool_aligned(void)
+{
+    typedef APTR (*apa_t)(APTR, APTR, ULONG, ULONG, ULONG);
+    apa_t apa = *(apa_t *)((char *)SysBase - 984 + 2);
+    APTR pool, a, b;
+    REG_D0 = 0; REG_D1 = 4096; REG_D2 = 1024;
+    pool = (APTR)call_os(SysBase, -696);                  /* CreatePool */
+    a = apa(SysBase, pool, 12, 64, 0);
+    b = apa(SysBase, pool, 4000, 4096, 0);
+    check("AllocPooledAligned 64", a && !((ULONG)a & 63));
+    check("AllocPooledAligned 4096", b && !((ULONG)b & 4095));
+    memset(a, 0x55, 12);
+    memset(b, 0xAA, 4000);
+    REG_A0 = (ULONG)pool; REG_A1 = (ULONG)a; REG_D0 = 12;
+    call_os(SysBase, -714);                               /* FreePooled */
+    REG_A0 = (ULONG)pool;
+    call_os(SysBase, -702);                               /* DeletePool frees b */
+    check("aligned pool blocks freed", 1);
+}
+
 static void test_timer(void)
 {
     APTR port = CreateMsgPort();
@@ -276,6 +296,7 @@ int main(char *args, ULONG len)
     test_utility();
     test_dos();
     test_timer();
+    test_pool_aligned();
     test_socketpair();
     Printf("apitest: %ld failure(s)\n", (ULONG)failures);
     return failures ? 10 : 0;

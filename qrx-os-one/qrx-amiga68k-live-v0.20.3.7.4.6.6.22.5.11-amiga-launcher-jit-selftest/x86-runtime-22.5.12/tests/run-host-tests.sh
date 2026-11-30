@@ -81,6 +81,18 @@ if command -v git >/dev/null; then rm -rf gitn gite
   n="$(bash -c 'git init -q gitn && cd gitn && echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm m && git log --oneline | wc -l' 2>&1)"
   e="$(timeout 900 ./qrx-x64 /bin/bash -c 'git init -q gite && cd gite && echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm m && git log --oneline | wc -l' 2>&1)"
   [[ "$n" == "$e" ]] && ok "x86-64 git init/add/commit/log" || ko "x86-64 git: $e"; fi
+# Chromium (Playwright's chrome-headless-shell, when present): single-process and the normal
+# multi-process mode (zygote, GPU, renderer, network service), screenshot == native
+HS="$(ls /opt/pw-browsers/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell.real 2>/dev/null | head -1)"
+if [[ -n "$HS" ]]; then
+  for mode in single multi; do
+    extra=(); [[ $mode == single ]] && extra=(--single-process --disable-gpu)
+    rm -f cr-n.png cr-e.png
+    "$HS" --no-sandbox --headless "${extra[@]}" --screenshot="$WK/cr-n.png" --window-size=800,600 "file://$HERE/tests/x64/chromium-page.html" >/dev/null 2>&1
+    timeout 900 ./qrx-x64 -e HOME=/tmp "$HS" --no-sandbox --headless "${extra[@]}" --screenshot="$WK/cr-e.png" --window-size=800,600 "file://$HERE/tests/x64/chromium-page.html" >/dev/null 2>&1
+    [[ -s cr-e.png ]] && cmp -s cr-n.png cr-e.png && ok "x86-64 Chromium headless ($mode-process) screenshot == native" || ko "x86-64 Chromium headless ($mode-process)"
+  done
+else sk "x86-64 Chromium (no Playwright chrome-headless-shell)"; fi
 [[ -x /usr/bin/python3 ]] && { [[ "$(python3 "$HERE/tests/x64/web.py")" == "$(timeout 900 ./qrx-x64 /usr/bin/python3 "$HERE/tests/x64/web.py")" ]] && ok "x86-64 python3 threaded http.server + urllib == native" || ko "x86-64 python3 http"; }
 
 # 2. x87 differential test

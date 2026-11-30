@@ -5,6 +5,7 @@
  *   --info            print the loaded image and stop
  *   --trace           log every library call to stderr
  *   --stats           print instruction and call counts at exit
+ *   --heartbeat <s>   every s seconds: counts and every task's state and pc
  *   --mem <MiB>       guest memory size (default 96)
  *   --root <dir>      host directory holding unknown volumes as <dir>/<VOL>
  *   --assign N=<dir>  map the Amiga volume or assign N: to a host directory
@@ -34,33 +35,9 @@ static void toggle_trace(int sig)
 /* SIGUSR2: every task with its state, signals and the PPC pc/lr/back chain */
 static void dump_tasks(int sig)
 {
-    qrx_mos_t *m = trace_target;
-    int i;
     (void)sig;
-    if (!m)
-        return;
-    for (i = 0; i < (int)QRX_MOS_MAX_TASKS; i++) {
-        qrx_mos_task_t *t = &m->tasks[i];
-        const qrx_ppc_state_t *c = i == m->cur ? &m->ppc.cpu : &t->cpu;
-        char name[48] = "?";
-        uint32_t sp, k;
-        if (t->state == QRX_MOS_TASK_FREE)
-            continue;
-        if (t->process)
-            qrx_mos_str(m, qrx_mos_rd32(m, t->process + 10), name, sizeof(name));
-        fprintf(stderr, "[task %d%s] %-24s st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
-                i, i == m->cur ? "*" : "", name, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
-                t->wait_obj, (unsigned long long)t->wake_ms, c->pc, c->lr);
-        sp = c->gpr[1];
-        for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
-            uint32_t next = qrx_mos_rd32(m, sp);
-            if (!next || next <= sp || !qrx_mos_valid(m, next + 4, 4))
-                break;
-            fprintf(stderr, " %08x", qrx_mos_rd32(m, next + 4));
-            sp = next;
-        }
-        fputc('\n', stderr);
-    }
+    if (trace_target)
+        qrx_mos_dump_tasks(trace_target);
 }
 #endif
 
@@ -98,6 +75,7 @@ int main(int argc, char **argv)
 {
     static qrx_mos_t m;
     int info = 0, trace = 0, stats = 0, i, rc;
+    uint32_t heartbeat = 0;
     uint32_t mem_mb = QRX_MOS_DEFAULT_MEM >> 20;
     const char *root = NULL;
     const char *assigns[QRX_MOS_MAX_ASSIGNS];
@@ -114,6 +92,8 @@ int main(int argc, char **argv)
             info = 1;
         else if (strcmp(argv[i], "--trace") == 0)
             trace = 1;
+        else if (strcmp(argv[i], "--heartbeat") == 0 && i + 1 < argc)
+            heartbeat = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--stats") == 0)
             stats = 1;
         else if (strcmp(argv[i], "--mem") == 0 && i + 1 < argc)
@@ -170,6 +150,7 @@ int main(int argc, char **argv)
         return 20;
     }
     m.trace = trace;
+    m.heartbeat_ms = heartbeat * 1000u;
 #ifndef __AROS__
     trace_target = &m;
     signal(SIGUSR1, toggle_trace);

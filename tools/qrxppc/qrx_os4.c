@@ -1053,8 +1053,10 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;
         if (!strcmp(name, "ClearMem") && qrx_mos_valid(m, a1, a2))
             memset(m->mem + a1, 0, a2);
-        else if (!strcmp(name, "SetMem") && qrx_mos_valid(m, a1, a3))
+        else if (!strcmp(name, "SetMem") && qrx_mos_valid(m, a1, a3)) {
             memset(m->mem + a1, (int)a2, a3);
+            *r = a1;                    /* APTR SetMem(): the destination (clib4's memset returns it) */
+        }
         else if (!strcmp(name, "MoveMem") && qrx_mos_valid(m, a1, a3) && qrx_mos_valid(m, a2, a3))
             memmove(m->mem + a2, m->mem + a1, a3);
         return 1;
@@ -1170,6 +1172,26 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     if (!strcmp(name, "FreeVec")) {
         if (qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
             qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "AllocVecPooled")) {
+        /* (pool, size): AllocPooled with the size kept in front, as FreeVecPooled needs it */
+        uint32_t d[8] = { qrx_os4_arg(m, 2) + 8u }, a[6] = { qrx_os4_arg(m, 1) }, p;
+        p = d[0] > 8u ? qrx_os4_mos_call(m, "exec.library", -708, d, a) : 0;
+        if (p) {
+            qrx_mos_wr32(m, p, d[0]);
+            p += 8u;
+        }
+        *r = p;
+        return 1;
+    }
+    if (!strcmp(name, "FreeVecPooled")) {
+        uint32_t mem = qrx_os4_arg(m, 2);
+        if (mem && qrx_mos_valid(m, mem - 8u, 8)) {
+            uint32_t d[8] = { qrx_mos_rd32(m, mem - 8u) }, a[6] = { qrx_os4_arg(m, 1), mem - 8u };
+            qrx_os4_mos_call(m, "exec.library", -714, d, a);
+        }
         *r = 0;
         return 1;
     }
