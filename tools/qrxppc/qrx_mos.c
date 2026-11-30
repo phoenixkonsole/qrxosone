@@ -188,6 +188,55 @@ static void heap_init(qrx_mos_t *m)
     m->free_head = b;
 }
 
+/* Allocates exactly [addr, addr + size) (addr 16-aligned) out of a free block, as AllocAbs:
+ * for programs linked to a fixed address (AmigaOS 4's dynamically linked executables). Returns
+ * addr, 0 if that range is not free. Freed with qrx_mos_dealloc like any block. */
+uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size)
+{
+    uint32_t prev = 0, cur = m->free_head, start = addr - HDR, end;
+    if (addr & 15u || addr < m->heap_lo + HDR || size > m->heap_hi - addr)
+        return 0;
+    end = (addr + size + 15u) & ~15u;
+    while (cur) {
+        uint32_t bsize = qrx_mos_rd32(m, cur), next = qrx_mos_rd32(m, cur + 12);
+        if (cur <= start && cur + bsize >= end) {
+            uint32_t head = start - cur, tail = cur + bsize - end;
+            /* a front piece too small for a block of its own stays with the used block */
+            if (head && head < 32u)
+                return 0;
+            if (tail >= 32u) {
+                qrx_mos_wr32(m, end, tail);
+                qrx_mos_wr32(m, end + 4, MAGIC_FREE);
+                qrx_mos_wr32(m, end + 8, 0);
+                qrx_mos_wr32(m, end + 12, next);
+                next = end;
+            } else {
+                end = cur + bsize;
+            }
+            if (head) {
+                qrx_mos_wr32(m, cur, head);           /* the front stays free */
+                qrx_mos_wr32(m, cur + 12, next);
+            } else if (prev) {
+                qrx_mos_wr32(m, prev + 12, next);
+            } else {
+                m->free_head = next;
+            }
+            qrx_mos_wr32(m, start, end - start);
+            qrx_mos_wr32(m, start + 4, MAGIC_USED);
+            qrx_mos_wr32(m, start + 8, 0);
+            qrx_mos_wr32(m, start + 12, 0);
+            m->heap_used += end - start;
+            if (m->heap_used > m->heap_peak)
+                m->heap_peak = m->heap_used;
+            memset(m->mem + addr, 0, end - addr);
+            return addr;
+        }
+        prev = cur;
+        cur = next;
+    }
+    return 0;
+}
+
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
 {
     uint32_t need, prev = 0, cur = m->free_head;
