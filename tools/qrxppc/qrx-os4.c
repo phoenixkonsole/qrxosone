@@ -13,7 +13,8 @@ int qrx_os4_trace_after_loadseg;
 #include <string.h>
 #ifndef __AROS__
 #include <signal.h>
-static void on_term(int sig) { (void)sig; exit(130); }   /* atexit handlers (profiles) run */
+void qrx_os4_headless_dump(void);
+static void on_term(int sig) { (void)sig; qrx_os4_headless_dump(); exit(130); }   /* atexit handlers (profiles) run */
 #endif
 
 static void usage(const char *argv0)
@@ -53,7 +54,7 @@ int main(int argc, char **argv)
 #endif
     static qrx_mos_t m;
     static qrx_os4_t o;
-    int info = 0, trace = 0, stats = 0, i, rc, nassigns = 0;
+    int info = 0, trace = 0, stats = 0, nojit = 0, i, rc, nassigns = 0;
     uint32_t mem_mb = QRX_MOS_DEFAULT_MEM >> 20, size;
     const char *root = NULL, *assigns[QRX_MOS_MAX_ASSIGNS], *path;
     char args[4096];
@@ -78,6 +79,8 @@ int main(int argc, char **argv)
             extern unsigned long qrx_mos_sample_every;
             qrx_mos_sample_every = strtoul(argv[++i], NULL, 10);
         }
+        else if (!strcmp(argv[i], "--nojit"))
+            nojit = 1;                       /* PowerPC here, interpreted: no JIT, no door */
         else if (!strcmp(argv[i], "--stats"))
             stats = 1;
         else if (!strcmp(argv[i], "--mem") && i + 1 < argc)
@@ -171,6 +174,7 @@ int main(int argc, char **argv)
         qrx_mos_free(&m);
         return 0;
     }
+    m.no_jit = nojit;
     rc = qrx_mos_run(&m, args);
     fflush(stdout);
     if (rc < 0)

@@ -738,6 +738,12 @@ static void hl_dump(void)
     fclose(fp);
 }
 
+/* the window once more, when the program is ended from outside (qrx-os4's SIGTERM) */
+void qrx_os4_headless_dump(void)
+{
+    hl_dump();
+}
+
 static uint32_t hl_rastport(qrx_mos_t *m, uint32_t bm)
 {
     uint32_t rp = qrx_mos_alloc(m, 100, MEMF_CLEAR);

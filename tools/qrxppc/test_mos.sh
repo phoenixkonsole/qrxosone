@@ -14,7 +14,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 $CC -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" \
-    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_socket.c" \
+    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_ppc_door.c" \
     "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lm -o "$W/QRXMorphOS"
 R="$W/QRXMorphOS"
 
@@ -38,6 +38,15 @@ if "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest.txt" 2>&1 &&
     ok "apitest ($(grep -c '^PASS' "$W/apitest.txt") checks)"
 else
     bad "apitest (see $W/apitest.txt)"
+fi
+# the guest heap: random allocations and frees, everything merges again
+if cc -O2 -w -I"$HERE" "$HERE/test_heap.c" "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c \
+      "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c \
+      "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
+      "$HERE"/qrx_ppc_door.c -lm -o "$W/test_heap" 2>/dev/null && "$W/test_heap" > "$W/heap.txt" 2>&1; then
+    ok "heap ($(cat "$W/heap.txt"))"
+else
+    bad "heap (see $W/heap.txt)"
 fi
 # sqlite's file pattern: 64-bit seeks past the end, SetFileSize64, read back
 mkdir -p "$W/T"

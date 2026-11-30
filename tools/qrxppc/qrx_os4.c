@@ -191,6 +191,7 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
         }
     }
     img->entry = be32(d + 24) + img->delta;
+    qrx_mos_jit_flush(m);               /* new code: the guest JIT's old blocks may lie there */
     return QRX_MOS_OK;
 }
 
@@ -1004,8 +1005,12 @@ static uint32_t alloc_sysobject(qrx_mos_t *m, uint32_t type, uint32_t tags)
         if (dup) {
             uint32_t n = qrx_mos_alloc_size(m, dup);
             p = qrx_mos_alloc(m, n ? n : 48u, MEMF_CLEAR);
-            if (p)
+            if (p) {
                 qrx_mos_put(m, p, m->mem + dup, n ? n : 48u);
+                if (a[0])
+                    qrx_mos_wr32(m, p + 14, a[0]);           /* its own mn_ReplyPort */
+                qrx_mos_wr8(m, p + 8, 7);                    /* not in use: NT_REPLYMSG */
+            }
             return p;
         }
         if (!a[0]) {          /* no reply port yet: a plain IORequest, the port comes later */
@@ -1655,6 +1660,50 @@ static int varargs_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const 
     return 1;
 }
 
+
+/* bsdsocket.library's classic vectors and registers (AmiTCP/Roadshow bsdsocket.fd): the SDK's
+ * socket.xml names no 68k slots and AROS has no complete .conf, so ISocket methods find
+ * QRXMorphOS' bsdsocket functions through this table. Registers: 0-7 D0-D7, 8-14 A0-A6. */
+static const struct { const char *name; int16_t lvo; uint8_t n; uint8_t regs[6]; } bsd_vecs[] = {
+    { "socket", -30, 3, { 0, 1, 2 } }, { "bind", -36, 3, { 0, 8, 1 } }, { "listen", -42, 2, { 0, 1 } },
+    { "accept", -48, 3, { 0, 8, 9 } }, { "connect", -54, 3, { 0, 8, 1 } },
+    { "sendto", -60, 6, { 0, 8, 1, 2, 9, 3 } }, { "send", -66, 4, { 0, 8, 1, 2 } },
+    { "recvfrom", -72, 6, { 0, 8, 1, 2, 9, 10 } }, { "recv", -78, 4, { 0, 8, 1, 2 } },
+    { "shutdown", -84, 2, { 0, 1 } }, { "setsockopt", -90, 5, { 0, 1, 2, 8, 3 } },
+    { "getsockopt", -96, 5, { 0, 1, 2, 8, 9 } }, { "getsockname", -102, 3, { 0, 8, 9 } },
+    { "getpeername", -108, 3, { 0, 8, 9 } }, { "IoctlSocket", -114, 3, { 0, 1, 8 } },
+    { "CloseSocket", -120, 1, { 0 } }, { "WaitSelect", -126, 6, { 0, 8, 9, 10, 11, 1 } },
+    { "SetSocketSignals", -132, 3, { 0, 1, 2 } }, { "getdtablesize", -138, 0, { 0 } },
+    { "ObtainSocket", -144, 4, { 0, 1, 2, 3 } }, { "ReleaseSocket", -150, 2, { 0, 1 } },
+    { "ReleaseCopyOfSocket", -156, 2, { 0, 1 } }, { "Errno", -162, 0, { 0 } },
+    { "SetErrnoPtr", -168, 2, { 8, 0 } }, { "Inet_NtoA", -174, 1, { 0 } }, { "inet_addr", -180, 1, { 8 } },
+    { "Inet_LnaOf", -186, 1, { 0 } }, { "Inet_NetOf", -192, 1, { 0 } }, { "Inet_MakeAddr", -198, 2, { 0, 1 } },
+    { "inet_network", -204, 1, { 8 } }, { "gethostbyname", -210, 1, { 8 } },
+    { "gethostbyaddr", -216, 3, { 8, 0, 1 } }, { "getnetbyname", -222, 1, { 8 } },
+    { "getnetbyaddr", -228, 2, { 0, 1 } }, { "getservbyname", -234, 2, { 8, 9 } },
+    { "getservbyport", -240, 2, { 0, 8 } }, { "getprotobyname", -246, 1, { 8 } },
+    { "getprotobynumber", -252, 1, { 0 } }, { "vsyslog", -258, 3, { 0, 8, 9 } },
+    { "Dup2Socket", -264, 2, { 0, 1 } }, { "sendmsg", -270, 3, { 0, 8, 1 } }, { "recvmsg", -276, 3, { 0, 8, 1 } },
+    { "gethostname", -282, 2, { 8, 0 } }, { "gethostid", -288, 0, { 0 } },
+    { "SocketBaseTagList", -294, 1, { 8 } }, { "GetSocketEvents", -300, 1, { 8 } },
+};
+
+/* the classic vector of method name in library openname, from tables the generator lacks */
+static int classic_vector(const char *openname, const char *name, int32_t *lvo, const uint8_t **regs, unsigned *n)
+{
+    unsigned i;
+    if (!openname || strcmp(openname, "bsdsocket.library"))
+        return 0;
+    for (i = 0; i < sizeof(bsd_vecs) / sizeof(bsd_vecs[0]); i++)
+        if (!strcmp(bsd_vecs[i].name, name)) {
+            *lvo = bsd_vecs[i].lvo;
+            *regs = bsd_vecs[i].regs;
+            *n = bsd_vecs[i].n;
+            return 1;
+        }
+    return 0;
+}
+
 static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_t slot)
 {
     const qrx_os4_method_t *me = &qrx_os4_ifacedefs[f->def].m[slot];
@@ -1676,6 +1725,21 @@ static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_
         }
         qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
         return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
+    }
+    if (!me->lvo && f->mos_lib >= 0 && !me->varargs) {
+        int32_t lvo;
+        const uint8_t *regs;
+        unsigned n, i;
+        if (classic_vector(qrx_os4_ifacedefs[f->def].openname, me->name, &lvo, &regs, &n)) {
+            for (i = 0; i < n; i++) {
+                if (regs[i] < 8)
+                    qrx_mos_setreg(m, QRX_MOS_EH_D(regs[i]), qrx_os4_arg(m, 1 + i));
+                else
+                    qrx_mos_setreg(m, QRX_MOS_EH_A(regs[i] - 8), qrx_os4_arg(m, 1 + i));
+            }
+            qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
+            return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
+        }
     }
     if (me->varargs && varargs_method(m, o, f, me, &r))
         return r;

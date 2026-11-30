@@ -80,6 +80,11 @@
  * (qrx_ec64_x86door.h, guest side qrx86core.c) */
 #define QEC64_HOST_X86          17u
 #define QEC64_FEATURE_X86       128u
+#define QEC64_FEATURE_X86API    256u  /* and Direct3D, OpenGL, Glide drawn by the host GPU (operation 3) */
+/* Service 18 runs the PowerPC code of QRXOS4 and QRXMorphOS on the host (qrx_ec64_ppcdoor.h, request
+ * block tools/qrxppc/qrx_ppc_door.h, guest side tools/qrxppc/qrx_ppc_door.c) */
+#define QEC64_HOST_PPC          18u
+#define QEC64_FEATURE_PPC       512u
 
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that

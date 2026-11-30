@@ -1304,11 +1304,13 @@ static int door_quantum(x86cpu *c, uint32_t stop_eip)
 #define EC64_FEATURES 0x408u
 #define EC64_SVC_X86 17u
 #define EC64_FEATURE_X86 128u
+#define EC64_FEATURE_X86API 256u
 #define DOOR_QUANTUM 250000u
 enum { XQ_OP = 3, XQ_STATUS = 2, XQ_R = 4, XQ_EIP = 12, XQ_EFLAGS = 13, XQ_SREG = 14, XQ_SBASE = 20, XQ_TLS = 26,
        XQ_ST = 35, XQ_TOP = 51, XQ_FSW, XQ_FCW, XQ_FTW, XQ_DIR, XQ_DIR_LO, XQ_SERIAL, XQ_HLE_BASE, XQ_HLE_COUNT,
        XQ_STOP, XQ_LIMIT, XQ_EXECUTED, XQ_PGSIZE, XQ_PGFLAGS, XQ_SIMD_LIVE, XQ_MXCSR, XQ_XMM, XQ_MMX = XQ_XMM + 32,
-       XQ_WORDS = XQ_MMX + 16 };
+       XQ_ALLOC = XQ_MMX + 16, XQ_ALLOC_ADDR, XQ_ALLOC_DONE, XQ_API_OP, XQ_API_IDX, XQ_API_SCRATCH, XQ_API_RESULT,
+       XQ_API_NAME, XQ_WORDS = XQ_API_NAME + 16 };
 static uint32_t ec64_q[XQ_WORDS] __attribute__((aligned(8)));
 static void ec64_x86_call(x86cpu *c, uint32_t op)
 {
@@ -1321,20 +1323,34 @@ static void ec64_x86_call(x86cpu *c, uint32_t op)
     EC64_REG64(EC64_HOST_CALL) = (uint64_t)(uintptr_t)ec64_q;
     __asm__ volatile("" ::: "memory");
 }
+/* hostrun: 1 the code runs on the host, | 2 and its graphics APIs (Direct3D, OpenGL, Glide) too */
 int x86_door_enable(x86cpu *c)
 {
     static int ok = -1;
-    if (ok < 0) ok = EC64_REG64(0) == EC64_MAGIC && (EC64_REG32(EC64_FEATURES) & EC64_FEATURE_X86) != 0;
+    if (ok < 0) {
+        uint32_t f = EC64_REG64(0) == EC64_MAGIC ? EC64_REG32(EC64_FEATURES) : 0;
+        ok = !(f & EC64_FEATURE_X86) ? 0 : (f & EC64_FEATURE_X86API) ? 3 : 1;
+    }
     if (!ok) return 0;
-    c->hostrun = 1;
+    c->hostrun = ok;
     return 1;
 }
-/* Of the ARMithlon door's services only "a new program" (7) means something here. */
+/* Of the ARMithlon door's services these mean something here: "a new program" (7) and the
+ * host API binding (2: block[3] 0 ask, 1 bind; [4] thunk; [5] scratch; [6] result; name at [7]). */
 int x86_door_call(x86cpu *c, uint32_t *block)
 {
-    if (!c->hostrun || block[0] != 7u) return 0;
-    ec64_x86_call(c, 2u);
-    return 1;
+    if (!c->hostrun) return 0;
+    if (block[0] == 7u) { ec64_x86_call(c, 2u); return 1; }
+    if (block[0] == 2u && (c->hostrun & 2)) {
+        ec64_q[XQ_API_OP] = block[3]; ec64_q[XQ_API_IDX] = block[4]; ec64_q[XQ_API_SCRATCH] = block[5];
+        memcpy(&ec64_q[XQ_API_NAME], block + 7, 64);
+        ((char *)&ec64_q[XQ_API_NAME])[63] = 0;
+        ec64_q[XQ_API_RESULT] = 0;
+        ec64_x86_call(c, 3u);
+        block[6] = ec64_q[XQ_STATUS] == 0 ? ec64_q[XQ_API_RESULT] : 0;
+        return 1;
+    }
+    return 0;
 }
 static int door_quantum(x86cpu *c, uint32_t stop_eip)
 {
@@ -1352,6 +1368,7 @@ static int door_quantum(x86cpu *c, uint32_t stop_eip)
     q[XQ_SIMD_LIVE] = (uint32_t)c->simd_live;
     if (c->simd_live) { q[XQ_MXCSR] = c->mxcsr; memcpy(&q[XQ_XMM], c->xmm, sizeof(c->xmm)); memcpy(&q[XQ_MMX], c->mmx, sizeof(c->mmx)); }
     ec64_x86_call(c, 1u);
+    q[XQ_ALLOC_DONE] = 0;
     if (q[XQ_STATUS] == 0xFFFFFFFFu) { c->hostrun = 0; return 0; }   /* refused: interpret from here on */
     if (q[XQ_SIMD_LIVE]) { c->simd_live = 1; c->mxcsr = q[XQ_MXCSR]; memcpy(c->xmm, &q[XQ_XMM], sizeof(c->xmm)); memcpy(c->mmx, &q[XQ_MMX], sizeof(c->mmx)); }
     for (i = 0; i < 8; i++) { c->r[i] = q[XQ_R + i]; memcpy(&c->st[i], &q[XQ_ST + i * 2], 8); }
@@ -1360,6 +1377,12 @@ static int door_quantum(x86cpu *c, uint32_t stop_eip)
     for (i = 0; i < 6; i++) { c->sreg[i] = (uint16_t)q[XQ_SREG + i]; c->sbase[i] = q[XQ_SBASE + i]; }
     c->top = (int)q[XQ_TOP]; c->fsw = (uint16_t)q[XQ_FSW]; c->fcw = (uint16_t)q[XQ_FCW]; c->ftw = (uint16_t)q[XQ_FTW];
     c->left -= q[XQ_EXECUTED] < c->left ? q[XQ_EXECUTED] : c->left;
+    /* a host API function wants x86 memory: allocate it, and the host runs the call again */
+    if (q[XQ_ALLOC] && c->door_alloc) {
+        q[XQ_ALLOC_ADDR] = c->door_alloc(c, q[XQ_ALLOC]);
+        q[XQ_ALLOC_DONE] = q[XQ_ALLOC];
+        return 1;
+    }
     return 0;
 }
 #else
