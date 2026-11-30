@@ -199,6 +199,17 @@ static void test_timer(void)
     io->tv.tv_secs = 0;
     io->tv.tv_micro = 1000;
     check("TR_ADDREQUEST", DoIO(io) == 0);
+    {
+        /* asynchronous, already due when Wait runs (the only task): the
+         * reply's signal must wake Wait, not "block forever" */
+        ULONG sig = 1UL << ((UBYTE *)port)[15], got;
+        io->cmd = 9;
+        io->tv.tv_secs = 0;
+        io->tv.tv_micro = 0;
+        SendIO(io);
+        got = Wait(sig | (1UL << 12));
+        check("SendIO timer, Wait for the reply", got == sig);
+    }
     CloseDevice(io);
     DeleteIORequest(io);
     DeleteMsgPort(port);
