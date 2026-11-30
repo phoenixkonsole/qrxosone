@@ -65,6 +65,10 @@ typedef struct {
     uint64_t tb;
     uint32_t resv_addr;  /* lwarx reservation */
     int resv_valid;
+    /* With a callback: accesses at or above this address (inside mem) are
+     * allowed without calling it (0: always call).  QRXMorphOS sets its low
+     * page boundary, saving a call per instruction fetch and data access. */
+    uint32_t access_floor;
 } qrx_ppc_t;
 
 void qrx_ppc_init(qrx_ppc_t *ppc, uint8_t *mem, uint32_t size);
