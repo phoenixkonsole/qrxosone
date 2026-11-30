@@ -64,6 +64,35 @@ cc -O2 -I. qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c qrx_os4_gfx.c qrx_os4_png.c 
 | 5inarow | clib2, ReAction | Starts; needs window.class/layout.gadget (ReAction is not done) |
 | MineSweeper (2007) | LZMA-packed, MiniGL | The unpacked program needs minigl.library (OpenGL): not done |
 
+## Quasar (WebKit) and Allegro (2026-11-30)
+
+**Quasar 0.9.2** (quasar-browser.neocities.org: WebKit with Skia, clib4.library, a 180 MB
+engine `wk.engine.g4` started by a small launcher) runs as far as its start page:
+
+- clib4.library is loaded from its ELF file; a second process opening it (the engine) runs its
+  `Open` again, where clib4 builds that process' C context (heap, stdio, `pr_UID`).
+- `SetMem` returns its destination (clib4's `memset` returns it; libstdc++'s locale tables
+  depend on that), `AllocVecPooled`/`FreeVecPooled`, `timer.device GetUpTime` (clib4's clock).
+- dos: `GetDeviceProc` + `DoPkt(ACTION_LOCATE_OBJECT)` (clib4's `lstat`), `ExamineFH`, `Seek`,
+  `DupFileHandle` (NIL:, clib4's `pthread_create` needs three), per-process `GetPID`;
+  CreateNewProc copies `pr_UID` and sets `pr_EntryData`, so clib4's pthreads (WebKit's
+  threads) start.
+- graphics.library 4.1 `WritePixelArray`/`ReadPixelArray` (PIX_FMT) and `CompositeTagList`.
+
+On the Linux host, `QRX_OS4_HEADLESS=file.ppm qrx-os4 --mem 1200 Quasar` draws into an
+off-screen window and writes it to the file: the browser chrome and the start page
+(`docs/qrxos4-quasar-host-headless.png`), about 1 billion PowerPC instructions, 8 s.
+In QRX OS One 64 the launcher, its splash and the engine's window open on the desktop; the
+interpreter there runs at roughly 0.5-1.5 million PowerPC instructions per second, so the
+same page takes tens of minutes. A PowerPC JIT for the 68100EC64 would be needed for real use.
+
+**Allegro 4 (dynamically linked)**: Game of Life (OS4Depot) links `liballegro.so`, `libc.so`,
+`libstdc++.so`, `libgcc.so` and `libz.so` with `qrx_os4_dyn.c` and runs in its window on the
+desktop (menu, grid, cells placed with the mouse); slow for the same reason.
+
+Tools: `--sample N` logs the running task's pc/lr every N million instructions; on the host
+`QRX_OS4_GFXDEBUG=1` logs pixel transfers, SIGTERM ends the program through `exit` (gprof).
+
 AmigaOS 4 dos.library additions done (`qrx_os4_dos.c`): AllocDosObject for DOS_FREADLINEDATA and
 DOS_EXAMINEDATA, ExamineObject(Tags), ObtainDirContext(Tags)/ExamineDir/ReleaseDirContext,
 FReadLine, GetFileSize, GetFilePosition, ChangeFilePosition.

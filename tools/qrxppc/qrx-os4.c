@@ -11,6 +11,10 @@ int qrx_os4_trace_after_loadseg;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef __AROS__
+#include <signal.h>
+static void on_term(int sig) { (void)sig; exit(130); }   /* atexit handlers (profiles) run */
+#endif
 
 static void usage(const char *argv0)
 {
@@ -44,6 +48,9 @@ static uint8_t *read_file(const char *path, uint32_t *size)
 
 int main(int argc, char **argv)
 {
+#ifndef __AROS__
+    signal(SIGTERM, on_term);
+#endif
     static qrx_mos_t m;
     static qrx_os4_t o;
     int info = 0, trace = 0, stats = 0, i, rc, nassigns = 0;
