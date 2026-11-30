@@ -349,8 +349,9 @@ In beiden Läufen meldet `dxtest` „sound play cursor advances“ als FAIL (Cur
 Ohne Ton-Ausgabe (headless, ohne `--audio-wav`) leert niemand den Audio-Ring der Platine. Das ist
 unabhängig von der Tür.
 
-Nicht geprüft: ein ganzer EC64-Gast auf einem AArch64-Host. Der JIT-Pfad ist dort derselbe wie im
-Unit-Test, die Engine selbst war hier nur für x86-64 zu bauen. Mehrere Windows-Programme
+Raspberry Pi 4 (Zielplattform): Cross-Build der ganzen Engine mit `toolchain-aarch64-linux.cmake` und QRX OS One 64
+unter `qemu-aarch64 -cpu cortex-a72`. `dxtest.exe` läuft dort ganz über den JIT, mit gleichem Bild, 273 s statt 1026 s
+ohne Tür. Einzelheiten in `raspberry-pi-image.md`. Auf echter Pi-Hardware lief es noch nicht. Mehrere Windows-Programme
 gleichzeitig auf verschiedenen Kernen werden von einem Mutex hintereinander bedient.
 
 ## Reihenfolge
