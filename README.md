@@ -86,3 +86,12 @@ DOS boot, disk boot, C program) passes; QRXMorphOS's `test_mos_guest.sh`, `test_
 `test_mos_gadgets.sh`, `test_mos_screen.sh` and `test_mos_mcc.sh` pass on it; `run.sh` boots to QRXDesktop with its
 wallpaper. Programs that fill BOOPSI message structures (`STACKED` fields) themselves and were built against
 the earlier SDK put MethodID at the other end of the slot: build them again with the new headers.
+Update (2026-11-30): `m68k64-llvm-22.1.2-cxxrt` and `aros64-5b5fd4c-qrx-m68k64` rebuilt from `claude/qrx-22.5.11` 6c8af51.
+LLVM: the m68k64 fixes 10ccb6b (divides stay behind their guard) and c806671 (tail calls and small structs);
+C++ runtime and `libqrxaroscompat.a` (IPv6, WireGuard, compat fixes) rebuilt with it. AROS 64 from scratch with
+the current patch: SMP per-core data in one instruction and IPI senders that do not deadlock (87ebaa4), the
+timer.device list lock on SMP (b0673aa), pthread TLS destructors (0f78588), STACKED for big endian and Zune
+(muimaster, rexxsyslib, commodities, datatypes; c2258d4, b67a17a), commodities' InvertKeyMap fixed (6c8af51:
+it wrote 8 bytes past ie_TimeStamp and stopped build-linux.sh). Checked: boot/run-tests.sh 9 of 9, the 8-core
+selftest 5 of 5 more, ec64-regs.c no lost rounds, smp-timing.c 1 ms waits, a C++ program with std::thread, and
+KittyPlay (MP3, H.264/AAC, MPEG-4/AC-3, VP8/Opus; 60 s H.264 beside QRXDesktop) with QRX_EC64_SMP_SPREAD=1.
