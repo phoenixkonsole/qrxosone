@@ -291,6 +291,14 @@ geprüft.
 Die Zeiten unter qemu sagen nichts über den Pi selbst, weil qemu den erzeugten ARM-Code nachbildet.
 Aussagekräftig ist nur das Verhältnis. Auf echter Pi-Hardware lief es noch nicht.
 
+### Direct3D, OpenGL, Glide in QRX OS One 64 auf dem Pi (2026-11-30)
+
+Windows-Programme in QRX OS One 64 zeichnen jetzt über V3D (EGL, `linux/qrx_hostgpu_gl.c`). Das
+KMS-Fenster zeigt diese Bilder, solange sie kommen (`show_host_gpu` in `linux/qrx_ec64_window_kms.c`).
+Auf dem Cortex-A72-Modell mit Mesa llvmpipe statt V3D sind die Bilder von `d3d7test`, `d3d9test`,
+`gltest` und `glidetest` pixelgleich mit der Referenz. Die Fenstertests bestehen. Einzelheiten in
+`qrx64-umstieg.md`.
+
 ## 3D-Schnittstellen und Windows-Programme: Stand auf Linux/Pi
 
 | Teil | Was es ist | Stand auf dem Pi |
