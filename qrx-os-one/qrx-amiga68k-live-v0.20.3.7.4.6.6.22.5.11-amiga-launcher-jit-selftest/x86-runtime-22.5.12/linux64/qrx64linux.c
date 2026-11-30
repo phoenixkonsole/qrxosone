@@ -2686,6 +2686,12 @@ int lx64_run(const lx64opts *o, const char *path, int argc, char **argv, char **
     int status;
     if (!p) return 127;
     if (!(t = (l64thr *)calloc(1, sizeof(*t)))) { free(p); return 127; }
+    {   /* process ids differ from run to run, as on a real system: a lock file a previous run left
+         * behind ("host-1000", Chromium's SingletonLock) must not name this run's own process */
+        const char *e = getenv("QRX64_PID_BASE");
+        g_next_pid = e ? atoi(e) : 1000 + (int)((unsigned)getpid() % 400u) * 10000;
+        if (g_next_pid < 2) g_next_pid = 1000;
+    }
 #ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
 #endif
