@@ -958,6 +958,7 @@ static const char *exec_image(l64proc *p, const char *gpath, int argc, char **ar
     PCPU(p)->r[X64_RSP] = sp;
     PCPU(p)->eip = entry;
     PCPU(p)->syscall_hook = sys_hook;
+    PCPU(p)->yield_on_pause = 1;
     return NULL;
 }
 
@@ -2555,6 +2556,10 @@ static void dump_threads(void)
                 (unsigned long long)t->cpu.eip, (unsigned long long)t->ring[(t->ring_n - 1) & 15u].nr, q->exe);
     for (q = g_procs; q; q = q->next) if (!q->zombie) for (t = q->threads; t; t = t->next) if (!t->dead && t->wait_kind == W_NONE) {
         unsigned k, n = t->ring_n < 6 ? t->ring_n : 6;
+        {   uint8_t ib[12]; int k2; memset(ib, 0, sizeof ib); x64_read_mem(&t->cpu, t->cpu.eip, ib, sizeof ib);
+            fprintf(stderr, "  running tid %d at %llx: pauses %llu bytes", t->tid, (unsigned long long)t->cpu.eip, (unsigned long long)t->cpu.pauses);
+            for (k2 = 0; k2 < 12; k2++) fprintf(stderr, " %02x", ib[k2]);
+            fprintf(stderr, "\n"); }
         fprintf(stderr, "  running tid %d, last calls:", t->tid);
         for (k = t->ring_n - n; k != t->ring_n; k++) { unsigned i = k & 15u;
             fprintf(stderr, " %llu(%llx,%llx,%llx)=%lld", (unsigned long long)t->ring[i].nr, (unsigned long long)t->ring[i].a1, (unsigned long long)t->ring[i].a2, (unsigned long long)t->ring[i].a3, (long long)t->ring[i].r); }
