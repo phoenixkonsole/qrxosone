@@ -57,8 +57,20 @@ if [ $link = 1 ]; then
   # is missing, define them as absolute 0 and link again.
   if grep -q "There are undefined symbols" "$log" && ! grep -qE '^ +U ' "$log"; then
     weak=$(mktemp --suffix=.o)
-    grep -E '^ +w ' "$log" | awk '{print $2}' | sort -u | \
-      awk '{print ".weak " $1 "\n.set " $1 ", 0"}' > "${weak%.o}.s"
+    # collect-aros prints the names demangled ("thread-local initialization routine for x"): find
+    # the mangled name among the weak references of the input files
+    grep -E '^ +w ' "$log" | sed -E 's/^ +w //' | sort -u > "${weak%.o}.names"
+    map=$(mktemp)
+    for a in "${args[@]}"; do case $a in *.o|*.a) [ -f "$a" ] && "$QRX_LLVM/bin/llvm-nm" "$a" 2>/dev/null;; esac; done | \
+      awk '$1 ~ /^[wv]$/ {print $2}' | sort -u > "$map.m"
+    # the build machine's llvm-cxxfilt demangles like collect-aros' llvm-nm
+    CXXFILT=$(command -v llvm-cxxfilt || ls /usr/lib/llvm-*/bin/llvm-cxxfilt 2>/dev/null | tail -1 || true)
+    if [ -n "$CXXFILT" ]; then "$CXXFILT" < "$map.m" | paste - "$map.m" > "$map"; else paste "$map.m" "$map.m" > "$map"; fi
+    rm -f "$map.m"
+    while IFS= read -r n; do
+      case $n in *[!A-Za-z0-9_.\$]*) awk -F'\t' -v n="$n" '$1 == n {print $2; exit}' "$map";; *) echo "$n";; esac
+    done < "${weak%.o}.names" | sort -u | awk 'NF {print ".weak " $1 "\n.set " $1 ", 0"}' > "${weak%.o}.s"
+    rm -f "$map" "${weak%.o}.names"
     "$QRX_LLVM/bin/clang" --target=m68k64-unknown-aros -c "${weak%.o}.s" -o "$weak"
     "$QRX_LLVM/bin/$drv" "${CF[@]}" "${args[@]}" "$weak" "$QRX_SDK/lib/nixmain.o" "${LF[@]}" "${LIBS[@]}"
     exit $?
