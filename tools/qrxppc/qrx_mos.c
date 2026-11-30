@@ -251,8 +251,10 @@ uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
 {
     uint32_t need, prev = 0, cur = m->free_head;
 
-    if (size > m->heap_hi - m->heap_lo)
+    if (size > m->heap_hi - m->heap_lo) {
+        fprintf(stderr, "[mos] out of memory: %u bytes wanted (heap %u)\n", size, m->heap_hi - m->heap_lo);
         return 0;
+    }
     need = (size + HDR + 15u) & ~15u;
     if (need < 32u)
         need = 32u;
@@ -287,6 +289,12 @@ uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
         }
         prev = cur;
         cur = next;
+    }
+    {
+        static unsigned reported;
+        if (reported++ < 8)
+            fprintf(stderr, "[mos] out of memory: %u bytes wanted, %u of %u in use\n", size,
+                    m->heap_used, m->heap_hi - m->heap_lo);
     }
     return 0;
 }
