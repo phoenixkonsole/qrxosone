@@ -3328,7 +3328,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
     { -936, "GetDrawInfoAttr", i_getdrawinfoattr, 0 },
     { -942, "WindowAction", i_windowaction, 0 },
-    { -918, "GetSkinInfoAttrA", i_nop, 0 },          /* no skins: 0 */
+    { -918, "GetSkinInfoAttrA", g_nop, 0 },          /* no skins: 0 */
     { -102, "DoubleClick", i_doubleclick, 0 },
     { -702, "ResetMenuStrip", i_resetmenustrip, 0 },
 };
