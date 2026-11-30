@@ -45,7 +45,11 @@ static void dir_of(const char *path, char *dir, size_t max)
 }
 static int find_in(const char *dir, const char *name, char *out, size_t max)
 {
-    DIR *d = opendir(dir[0] ? dir : "");
+#ifdef __AROS__
+    DIR *d = opendir(dir[0] ? dir : "");            /* "" is the current directory on AROS */
+#else
+    DIR *d = opendir(dir[0] ? dir : ".");
+#endif
     struct dirent *e;
     size_t L = strlen(dir);
     if (!d) return 0;

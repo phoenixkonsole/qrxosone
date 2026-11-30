@@ -1300,6 +1300,9 @@ int x86_door_call(x86cpu *c, uint32_t *block) { (void)c; (void)block; return 0; 
 /* single = 1: exactly one instruction, no budget accounting (x86_step).
  * Preserve the established interpreter path independently of JIT tuning.  The loop tests only eip: faults longjmp out, and the
  * hook call sites in exec_one longjmp out when a hook set fault or stop. */
+#ifndef X86_YIELD_INTERVAL
+#define X86_YIELD_INTERVAL 65536u
+#endif
 static int run_loop(x86cpu *c, uint32_t stop_eip, int single)
 {
     jmp_buf jb, *old = c->jb;
@@ -1320,6 +1323,14 @@ static int run_loop(x86cpu *c, uint32_t stop_eip, int single)
                 if (door_quantum(c, stop_eip)) continue;
                 if (c->eip == stop_eip) break;
                 if (!c->left) continue;
+            }
+            /* Without the door, other guest threads (timeSetEvent callbacks, the sound service,
+               CreateThread) only got the CPU at API calls: a program that spins on a flag one of
+               them sets never left its loop. Final Reality waits so for its music timer. */
+            else if (c->yield_hook && !c->yield_left--) {
+                c->yield_left = X86_YIELD_INTERVAL;
+                c->yield_hook(c);
+                if (c->eip == stop_eip) break;
             }
             c->left--;                        /* counts the instruction: before exec_one, never wraps */
             exec_one(c);
