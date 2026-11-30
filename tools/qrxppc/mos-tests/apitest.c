@@ -205,6 +205,28 @@ static void test_pool_aligned(void)
     check("aligned pool blocks freed", 1);
 }
 
+/* code written at run time (as a JIT does): after icbi or CacheClearE the
+ * new instructions run, not an old translation */
+static void test_smc(void)
+{
+    static ULONG code[8];
+    typedef ULONG (*fn_t)(void);
+    fn_t f = (fn_t)(void *)code;
+    ULONG r1, r2, r3, k;
+    code[0] = 0x38600001; code[1] = 0x4E800020;            /* li r3,1; blr */
+    REG_A0 = (ULONG)code; REG_D0 = 8; REG_D1 = 0x808;
+    call_os(SysBase, -642);                                /* CacheClearE */
+    for (k = 0, r1 = 0; k < 3; k++) r1 += f();
+    code[0] = 0x38600002;                                  /* li r3,2 */
+    __asm__ volatile("dcbst 0,%0; sync; icbi 0,%0; isync" : : "r"(code) : "memory");
+    for (k = 0, r2 = 0; k < 3; k++) r2 += f();
+    code[0] = 0x38600003;                                  /* li r3,3 */
+    REG_A0 = (ULONG)code; REG_D0 = 8; REG_D1 = 0x808;
+    call_os(SysBase, -642);
+    for (k = 0, r3 = 0; k < 3; k++) r3 += f();
+    check("code changed at run time (icbi, CacheClearE)", r1 == 3 && r2 == 6 && r3 == 9);
+}
+
 static void test_timer(void)
 {
     APTR port = CreateMsgPort();
@@ -296,6 +318,7 @@ int main(char *args, ULONG len)
     test_utility();
     test_dos();
     test_timer();
+    test_smc();
     test_pool_aligned();
     test_socketpair();
     Printf("apitest: %ld failure(s)\n", (ULONG)failures);

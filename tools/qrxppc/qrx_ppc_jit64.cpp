@@ -38,6 +38,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef JIT64_DEBUG
+#include <stdio.h>
+#endif
 
 #if defined(__AROS__) && defined(__m68k64__)
 #define JIT64_NATIVE 1
@@ -57,16 +60,26 @@ struct Entry {
     uint32_t pc;        /* guest pc, kNoBlock: empty */
     uint32_t off;       /* code offset in the arena */
     uint32_t ninsns;    /* 0: run the interpreter for this pc */
+    uint32_t count;     /* ninsns 0: runs so far (cold code), kDead: not translatable */
 };
+/* Translation costs about as much as ~100 interpreted runs of the code (the
+ * translator itself runs emulated), so a block start is translated only
+ * once it has run this often: code that runs once stays interpreted. */
+const uint32_t kHot = 50;
+const uint32_t kDead = 0xFFFFFFFFu;
 
 const Reg rCtx = A(0), rMem = A(1);
 const Reg t0 = D(0), t1 = D(1), t2 = D(8), t3 = D(9), t4 = D(10);
+const Reg rCount = D(11);   /* instructions run since the C entry */
 
 struct Out {
     uint8_t *buf;
     uint32_t cap, len;
     bool bad;
     void put(const Insn &i) {
+#ifdef JIT64_DEBUG
+        if (!i.ok) fprintf(stderr, "jit64: refused encoding %04x %04x\n", i.n ? i.w[0] : 0, i.n > 1 ? i.w[1] : 0);
+#endif
         if (!i.ok) { bad = true; return; }
         for (unsigned k = 0; k < i.n; k++) w16(i.w[k]);
     }
@@ -102,15 +115,29 @@ struct JNode {
 };
 const unsigned kChainBits = 18;
 
+/* direct exits waiting for their target block (chaining) */
+struct Pend {
+    uint32_t target, stub, next;        /* stub: arena offset of the 6-byte slot; next: index + 1 */
+};
+const unsigned kPendBits = 14;
+
 struct qrx_jit64 {
     uint8_t *arena;
     uint32_t size, used;
+    uint32_t prologue;                  /* bytes from a block's C entry to its chain entry */
     Entry table[1u << kHashBits];
     uint32_t heads[1u << kChainBits];   /* node index + 1, 0: empty */
     JNode *nodes;
     uint32_t nnodes, cap;
+    uint32_t pheads[1u << kPendBits];
+    Pend *pend;
+    uint32_t npend, pcap;
+    uint32_t rheads[1u << kPendBits];   /* code page -> the blocks translated from it */
+    Pend *refs;                         /* (target: page, stub: node index) */
+    uint32_t nrefs, rcap;
     qrx_jit64_layout_t lay;
     qrx_jit64_stats_t st;
+    uint32_t interp_ops[64 * 1024];     /* interpreted instructions: opcode * 1024 + xo */
 };
 
 namespace {
@@ -125,12 +152,23 @@ uint32_t rd32(const qrx_ppc_t *p, uint32_t a)
 
 /* ------------------------------------------------------------ the emitter */
 
+/* a direct exit not yet chained: patched when its target is translated */
+struct Link { uint32_t stub; uint32_t target; };
+const unsigned kMaxLinks = 8;
+const uint32_t kChainLimit = 1024;   /* instructions before chained code returns */
+
 struct Tx {
     Out o;
     const qrx_jit64_layout_t *L;
     uint32_t floor, memsize;
     uint32_t pc0;       /* the block's first pc */
     unsigned n;         /* instructions translated so far */
+    /* chaining: the block's place in the arena, the existing blocks */
+    qrx_jit64 *J;
+    uint32_t start;     /* the block's offset in the arena */
+    uint32_t prologue;  /* bytes before the chain entry */
+    Link links[kMaxLinks];
+    unsigned nlinks;
 
     Ea gpr(unsigned r) const { return Ea::disp32(rCtx, int32_t(L->gpr + 4 * r)); }
     Ea fld(uint32_t off) const { return Ea::disp32(rCtx, int32_t(off)); }
@@ -141,20 +179,43 @@ struct Tx {
     /* rA, or 0 for rA = 0 (the D-form base) */
     void base(unsigned ra, Reg d) { if (ra) ld(ra, d); else o.put(moveq(0, d)); }
 
-    /* leave: pc = next, return count */
-    void exit_imm(uint32_t next, unsigned count) {
-        o.put(move(Size::L, Ea::immediate(next), fld(L->pc)));
-        o.put(moveImm(count, D(0)));
+    /* D11 counts the instructions run since the C entry (chained blocks too) */
+    void count(unsigned k) { if (k) o.put(aluImm(AluOp::Add, Size::L, k, Ea::reg(rCount))); }
+    void ret() {
+        o.put(move(Size::L, Ea::reg(rCount), Ea::reg(D(0))));
         o.put(rts());
+    }
+    /* leave for next (a known pc): straight into its block when it exists
+     * and the chain budget allows, else back to the dispatcher */
+    void exit_imm(uint32_t next, unsigned k) { exit_to(next, k, true); }
+    void exit_to(uint32_t next, unsigned k, bool chainable) {
+        count(k);
+        if (chainable && J) {
+            o.put(aluImm(AluOp::Cmp, Size::L, kChainLimit, Ea::reg(rCount)));
+            uint32_t full = o.bcc(CC_CC);                       /* count >= limit: return */
+            uint32_t at = o.len;                                /* 6 bytes: BRA.L or 3 NOPs */
+            int32_t entry = chain_entry(next);
+            if (entry >= 0) {
+                o.put(branch32(CC_T, int32_t(entry) - int32_t(start + at + 2)));
+            } else {
+                o.put(nop()); o.put(nop()); o.put(nop());
+                if (nlinks < kMaxLinks) { links[nlinks].stub = start + at; links[nlinks].target = next; nlinks++; }
+            }
+            o.bind(full);
+        }
+        o.put(move(Size::L, Ea::immediate(next), fld(L->pc)));
+        ret();
     }
     /* leave with the next pc in a data register */
-    void exit_reg(Reg next, unsigned count) {
+    void exit_reg(Reg next, unsigned k) {
+        count(k);
         o.put(move(Size::L, Ea::reg(next), fld(L->pc)));
-        o.put(moveImm(count, D(0)));
-        o.put(rts());
+        ret();
     }
     /* the instruction at pc is left to the interpreter: n instructions ran */
-    void side_exit_here(uint32_t pc) { exit_imm(pc, n); }
+    void side_exit_here(uint32_t pc) { exit_to(pc, n, false); }
+    /* the chain entry (arena offset) of the block at pc, -1: none yet */
+    int32_t chain_entry(uint32_t pc);
 
     /* rol.l #k,d (k 1..31) */
     void rol(unsigned k, Reg d, Reg tmp) {
@@ -176,7 +237,7 @@ struct Tx {
         shl(sh, v, t4, true);
         o.put(move(Size::L, fld(L->cr), Ea::reg(t4)));
         o.put(aluImm(AluOp::And, Size::L, ~(0xFu << sh), Ea::reg(t4)));
-        o.put(aluToEa(AluOp::Or, Size::L, v, Ea::reg(t4)));
+        o.put(alu(AluOp::Or, Size::L, Ea::reg(v), t4));
         o.put(move(Size::L, Ea::reg(t4), fld(L->cr)));
     }
     /* after a compare (flags of a - b, signed or unsigned): CR field f */
@@ -496,7 +557,19 @@ bool Tx::insn(uint32_t pc, uint32_t w, bool *ends)
     case 598: case 854: case 278: case 246: case 86: case 54:
         return true;   /* sync eieio dcbt dcbtst dcbf dcbst */
     }
-    if (oe) return false;                                           /* overflow forms: interpreter */
+    /* XO-form arithmetic (a 9-bit opcode; bit 10 is OE): the overflow forms
+     * go to the interpreter.  In X forms that bit is part of the opcode. */
+    switch (xo & 0x1FF) {
+    case 266: case 40: case 104: case 10: case 138: case 202: case 234: case 8:
+    case 136: case 200: case 232: case 235: case 491: case 459:
+        if (oe) return false;
+        break;
+    case 75: case 11:                                               /* mulhw(u): bit 10 reserved */
+        if (oe) return false;                                       /* (an invalid form: the interpreter) */
+        break;
+    default:
+        goto xform;
+    }
     switch (xo & 0x1FF) {
     case 266: case 40: /* add, subf (rB - rA) */
         ld(xo == 266 ? ra : rb, t0);
@@ -571,6 +644,7 @@ bool Tx::insn(uint32_t pc, uint32_t w, bool *ends)
         return true;
     }
     }
+xform:
     switch (xo) {
     case 28: case 60: case 444: case 412: case 316: case 124: case 476: case 284: { /* and andc or orc xor nor nand eqv */
         ld(rd, t0);                                                 /* rS */
@@ -772,8 +846,11 @@ void qrx_jit64_set_layout(qrx_jit64_t *j, const qrx_jit64_layout_t *l)
 
 void qrx_jit64_free(qrx_jit64_t *j)
 {
-    if (j)
+    if (j) {
         free(j->nodes);
+        free(j->pend);
+        free(j->refs);
+    }
     free(j);
 }
 
@@ -819,8 +896,145 @@ void qrx_jit64_flush(qrx_jit64_t *j)
         j->table[i].pc = kNoBlock;
     memset(j->heads, 0, sizeof(j->heads));
     j->nnodes = 0;
+    memset(j->pheads, 0, sizeof(j->pheads));
+    j->npend = 0;
+    memset(j->rheads, 0, sizeof(j->rheads));
+    j->nrefs = 0;
     j->used = 0;
     j->st.flushes++;
+}
+
+static void pend_add(qrx_jit64_t *j, uint32_t target, uint32_t stub)
+{
+    unsigned h = (target >> 2) & ((1u << kPendBits) - 1u);
+    if (j->npend == j->pcap) {
+        uint32_t cap = j->pcap ? j->pcap * 2u : 16384u;
+        Pend *n = (Pend *)realloc(j->pend, (size_t)cap * sizeof(Pend));
+        if (!n)
+            return;                     /* that exit just stays unchained */
+        j->pend = n;
+        j->pcap = cap;
+    }
+    Pend *pd = &j->pend[j->npend++];
+    pd->target = target;
+    pd->stub = stub;
+    pd->next = j->pheads[h];
+    j->pheads[h] = j->npend;
+}
+
+/* the blocks of each 4 KB code page, for invalidating a range */
+static void ref_add(qrx_jit64_t *j, uint32_t page, uint32_t node)
+{
+    unsigned h = page & ((1u << kPendBits) - 1u);
+    if (j->nrefs == j->rcap) {
+        uint32_t cap = j->rcap ? j->rcap * 2u : 65536u;
+        Pend *n = (Pend *)realloc(j->refs, (size_t)cap * sizeof(Pend));
+        if (!n)
+            return;
+        j->refs = n;
+        j->rcap = cap;
+    }
+    Pend *r = &j->refs[j->nrefs++];
+    r->target = page;
+    r->stub = node;
+    r->next = j->rheads[h];
+    j->rheads[h] = j->nrefs;
+}
+
+/* BRA.L at stub (arena offset) to the arena offset entry */
+static void patch_branch(qrx_jit64_t *j, uint32_t stub, uint32_t entry)
+{
+    uint8_t *b = j->arena + stub;
+    int32_t d = int32_t(entry) - int32_t(stub + 2);
+    b[0] = 0x60; b[1] = 0xFF;
+    b[2] = uint8_t(uint32_t(d) >> 24); b[3] = uint8_t(uint32_t(d) >> 16);
+    b[4] = uint8_t(uint32_t(d) >> 8); b[5] = uint8_t(d);
+}
+
+/* the block at pc exists now: the exits waiting for it jump there.
+ * Returns the lowest and highest patched offsets (for the cache flush). */
+static void pend_resolve(qrx_jit64_t *j, uint32_t pc, uint32_t entry, uint32_t *lo, uint32_t *hi)
+{
+    uint32_t k = j->pheads[(pc >> 2) & ((1u << kPendBits) - 1u)];
+    *lo = 0xFFFFFFFFu;
+    *hi = 0;
+    while (k) {
+        Pend *pd = &j->pend[k - 1];
+        if (pd->target == pc) {
+            patch_branch(j, pd->stub, entry);
+            pd->target = kNoBlock;
+            if (pd->stub < *lo) *lo = pd->stub;
+            if (pd->stub + 6u > *hi) *hi = pd->stub + 6u;
+        }
+        k = pd->next;
+    }
+}
+
+/* the block at node k is out of date: its chain entry becomes "back to
+ * the dispatcher at its pc" (blocks already chained to it get there), and
+ * the tables forget it so the next run translates the new code */
+static void kill_node(qrx_jit64_t *j, uint32_t k)
+{
+    JNode *nd = &j->nodes[k];
+    uint32_t pc = nd->pc;
+    Out o;
+    o.buf = j->arena + nd->off + j->prologue;
+    o.cap = 32;
+    o.len = 0;
+    o.bad = false;
+    o.put(move(Size::L, Ea::immediate(pc), Ea::disp32(rCtx, int32_t(j->lay.pc))));
+    o.put(move(Size::L, Ea::reg(rCount), Ea::reg(D(0))));
+    o.put(rts());
+#ifdef JIT64_NATIVE
+    CacheClearE((APTR)o.buf, o.len, CACRF_ClearI | CACRF_ClearD);
+#endif
+    if (j->table[slot(pc)].pc == pc)
+        j->table[slot(pc)].pc = kNoBlock;
+    uint32_t *link = &j->heads[chain_slot(pc)];
+    while (*link) {
+        if (*link - 1u == k) {
+            *link = nd->next;
+            break;
+        }
+        link = &j->nodes[*link - 1u].next;
+    }
+    nd->pc = kNoBlock;
+    j->st.invalidated++;
+}
+
+int32_t Tx::chain_entry(uint32_t pc)
+{
+    if (pc == pc0)
+        return int32_t(start + prologue);           /* a loop to itself */
+    JNode *nd = chain_find(J, pc);
+    if (!nd || !nd->ninsns)
+        return -1;
+    return int32_t(nd->off + J->prologue);
+}
+
+void qrx_jit64_invalidate(qrx_jit64_t *j, uint32_t addr, uint32_t len)
+{
+    uint32_t lo = addr, hi = addr + len < addr ? 0xFFFFFFFFu : addr + len;
+    if (!len)
+        return;
+    if (len >= (16u << 20)) {           /* most of the program: start over */
+        qrx_jit64_flush(j);
+        return;
+    }
+    for (uint32_t page = lo >> 12; page <= (hi - 1u) >> 12; page++) {
+        uint32_t r = j->rheads[page & ((1u << kPendBits) - 1u)];
+        while (r) {
+            Pend *ref = &j->refs[r - 1];
+            if (ref->target == page) {
+                JNode *nd = &j->nodes[ref->stub];
+                if (nd->pc != kNoBlock && nd->ninsns && nd->pc < hi && nd->pc + 4u * nd->ninsns > lo)
+                    kill_node(j, ref->stub);
+            }
+            r = ref->next;
+        }
+        if (page == 0xFFFFFu)
+            break;
+    }
 }
 
 const uint8_t *qrx_jit64_translate(qrx_jit64_t *j, const qrx_ppc_t *p, uint32_t pc,
@@ -829,11 +1043,20 @@ const uint8_t *qrx_jit64_translate(qrx_jit64_t *j, const qrx_ppc_t *p, uint32_t 
     Tx t;
     uint32_t start, cur = pc;
     bool ends = false;
+    j->st.tries++;
     *ninsns = 0;
     *nbytes = 0;
     if (j->size - j->used < 8192u)
         qrx_jit64_flush(j);
-    start = (j->used + 3u) & ~3u;
+    /* each block in 256-byte granules of its own: the EC64 engine tracks the
+     * code it translated in 256-byte granules (QEC64_CODE_SHIFT), and every
+     * store into one drops what it translated there.  Writing a new block next
+     * to a running one cost that one's translation every time. */
+    start = (j->used + 255u) & ~255u;
+    if (start >= j->size || j->size - start < 8192u) {
+        qrx_jit64_flush(j);
+        start = 0;
+    }
     t.o.buf = j->arena + start;
     t.o.cap = j->size - start;
     t.o.len = 0;
@@ -843,9 +1066,15 @@ const uint8_t *qrx_jit64_translate(qrx_jit64_t *j, const qrx_ppc_t *p, uint32_t 
     t.memsize = p->mem.size;
     t.pc0 = pc;
     t.n = 0;
-    /* prologue: A0 = p (the argument), A1 = p->mem.data */
+    t.J = j;
+    t.start = start;
+    t.nlinks = 0;
+    /* prologue: A0 = p (the argument), A1 = p->mem.data, D11 = 0; chained
+     * blocks enter after it */
     t.o.put(move(Size::Q, Ea::disp32(A(7), 8), Ea::reg(rCtx)));
     t.o.put(move(Size::Q, Ea::disp32(rCtx, int32_t(j->lay.mem_data)), Ea::reg(rMem)));
+    t.o.put(moveq(0, rCount));
+    t.prologue = j->prologue = t.o.len;
     while (t.n < kMaxBlockInsns && !ends) {
         uint32_t mark = t.o.len;
         if (cur < t.floor || cur > p->mem.size - 4u || (cur & 3u))
@@ -868,6 +1097,8 @@ const uint8_t *qrx_jit64_translate(qrx_jit64_t *j, const qrx_ppc_t *p, uint32_t 
     if (t.o.bad)
         return NULL;
     j->used = start + t.o.len;
+    for (unsigned k = 0; k < t.nlinks; k++)
+        pend_add(j, t.links[k].target, t.links[k].stub);
     j->st.blocks++;
     j->st.translated_insns += t.n;
     *ninsns = t.n;
@@ -880,6 +1111,26 @@ void qrx_jit64_get_stats(const qrx_jit64_t *j, qrx_jit64_stats_t *s)
     *s = j->st;
 }
 
+unsigned qrx_jit64_top_interp(const qrx_jit64_t *j, uint32_t *ops, uint32_t *counts, unsigned max)
+{
+    unsigned n = 0;
+    for (uint32_t i = 0; i < 64u * 1024u; i++) {
+        uint32_t c = j->interp_ops[i];
+        unsigned k;
+        if (!c)
+            continue;
+        for (k = n; k > 0 && counts[k - 1] < c; k--) {
+            if (k < max) { ops[k] = ops[k - 1]; counts[k] = counts[k - 1]; }
+        }
+        if (k < max) {
+            ops[k] = i;
+            counts[k] = c;
+            if (n < max) n++;
+        }
+    }
+    return n;
+}
+
 qrx_ppc_status_t qrx_ppc_run_jit64(qrx_ppc_t *p, qrx_jit64_t *j, uint32_t max_insns)
 {
 #ifdef JIT64_NATIVE
@@ -889,25 +1140,41 @@ qrx_ppc_status_t qrx_ppc_run_jit64(qrx_ppc_t *p, qrx_jit64_t *j, uint32_t max_in
     while (done < max_insns) {
         uint32_t pc = p->cpu.pc;
         Entry *e = &j->table[slot(pc)];
-        if (e->pc != pc) {
+        if (e->pc != pc) {                  /* not in the front table: the chains */
             JNode *nd = chain_find(j, pc);
             j->st.lookups_missed++;
-            if (!nd) {
-                uint32_t n = 0, bytes;
-                const uint8_t *code = NULL;
-                if (pc >= (p->access_floor ? p->access_floor : 0x1000u) && pc <= p->mem.size - 4u && !(pc & 3u)) {
-                    code = qrx_jit64_translate(j, p, pc, &n, &bytes);   /* (may flush everything) */
-                    if (code)
-                        CacheClearE((APTR)code, bytes, CACRF_ClearI | CACRF_ClearD);
-                }
-                if (!chain_add(j, pc, code ? (uint32_t)(code - j->arena) : 0, code ? n : 0))
-                    qrx_jit64_flush(j);
-                nd = chain_find(j, pc);
+            e->pc = pc;
+            e->ninsns = nd ? nd->ninsns : 0;
+            e->off = nd ? nd->off : 0;
+            e->count = nd ? (nd->ninsns ? 0 : kDead) : 0;
+        }
+        if (!e->ninsns && e->count != kDead && ++e->count >= kHot) {   /* hot: translate */
+            uint32_t n = 0, bytes;
+            const uint8_t *code = NULL;
+            JNode *nd;
+            if (pc >= (p->access_floor ? p->access_floor : 0x1000u) && pc <= p->mem.size - 4u && !(pc & 3u)) {
+                /* (no timing here: two gettimeofday calls per translation slowed
+                 * BlueFox by a quarter; --jitbench measures the translator) */
+                code = qrx_jit64_translate(j, p, pc, &n, &bytes);   /* (may flush everything) */
+                if (code)
+                    CacheClearE((APTR)code, bytes, CACRF_ClearI | CACRF_ClearD);
             }
+            if (!chain_add(j, pc, code ? (uint32_t)(code - j->arena) : 0, code ? n : 0))
+                qrx_jit64_flush(j);
+            else if (code) {                /* chain the exits that wait for it */
+                uint32_t lo, hi, pg;
+                for (pg = pc >> 12; pg <= (pc + 4u * n - 1u) >> 12; pg++)
+                    ref_add(j, pg, j->nnodes - 1u);
+                pend_resolve(j, pc, (uint32_t)(code - j->arena) + j->prologue, &lo, &hi);
+                if (lo < hi)
+                    CacheClearE((APTR)(j->arena + lo), hi - lo, CACRF_ClearI | CACRF_ClearD);
+            }
+            nd = chain_find(j, pc);
             e = &j->table[slot(pc)];
             e->pc = pc;
             e->ninsns = nd ? nd->ninsns : 0;
             e->off = nd ? nd->off : 0;
+            e->count = e->ninsns ? 0 : kDead;
         }
         if (e->ninsns) {
             uint32_t ran = ((block_fn)(void *)(j->arena + e->off))(p);
@@ -917,21 +1184,33 @@ qrx_ppc_status_t qrx_ppc_run_jit64(qrx_ppc_t *p, qrx_jit64_t *j, uint32_t max_in
             if (ran)
                 continue;
         }
-        /* the interpreter: one instruction */
+        /* the interpreter: cold code to the end of its basic block (its next
+         * block start is counted then), an untranslatable instruction alone */
         {
-            uint32_t w = (pc >= 0x1000u && pc <= p->mem.size - 4u)
-                             ? (uint32_t)p->mem.data[pc] << 24 | (uint32_t)p->mem.data[pc + 1] << 16 |
-                               (uint32_t)p->mem.data[pc + 2] << 8 | p->mem.data[pc + 3]
-                             : 0;
-            qrx_ppc_status_t s = qrx_ppc_step(p);
-            done++;
-            j->st.interp_insns++;
-            if ((w >> 26) == 31 && ((w >> 1) & 0x3FF) == 982)         /* icbi: code changed */
-                qrx_jit64_flush(j);
-            if (s != QRX_PPC_OK) {
-                p->insns = done;
-                p->tb += done;
-                return s;
+            bool cold = e->count != kDead;
+            for (;;) {
+                uint32_t ipc = p->cpu.pc;
+                uint32_t w = (ipc >= 0x1000u && ipc <= p->mem.size - 4u)
+                                 ? (uint32_t)p->mem.data[ipc] << 24 | (uint32_t)p->mem.data[ipc + 1] << 16 |
+                                   (uint32_t)p->mem.data[ipc + 2] << 8 | p->mem.data[ipc + 3]
+                                 : 0;
+                qrx_ppc_status_t s = qrx_ppc_step(p);
+                unsigned op = w >> 26;
+                done++;
+                j->st.interp_insns++;
+                j->interp_ops[op * 1024u + ((op == 31 || op == 19 || op == 63 || op == 59) ? (w >> 1) & 0x3FFu : 0)]++;
+                if (op == 31 && ((w >> 1) & 0x3FF) == 982) {         /* icbi: that line changed */
+                    uint32_t ra = (w >> 16) & 31, rb = (w >> 11) & 31;
+                    uint32_t ea = (ra ? p->cpu.gpr[ra] : 0) + p->cpu.gpr[rb];
+                    qrx_jit64_invalidate(j, ea & ~31u, 32);
+                }
+                if (s != QRX_PPC_OK) {
+                    p->insns = done;
+                    p->tb += done;
+                    return s;
+                }
+                if (!cold || op == 16 || op == 17 || op == 18 || op == 19 || done >= max_insns)
+                    break;
             }
         }
     }

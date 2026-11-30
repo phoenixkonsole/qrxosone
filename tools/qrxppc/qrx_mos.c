@@ -6,7 +6,7 @@
 #if defined(__AROS__) && defined(__m68k64__)
 #define QRX_MOS_JIT 1           /* PPC blocks as 68100EC64 code (qrx_ppc_jit64.cpp) */
 #include "qrx_ppc_jit64.h"
-#define JIT_ARENA (32u << 20)
+#define JIT_ARENA (64u << 20)
 #endif
 #include "qrx_mos_names.h"
 #include "qrx_ppc_door.h"
@@ -602,6 +602,16 @@ void qrx_mos_jit_flush(qrx_mos_t *m)
 #endif
 }
 
+void qrx_mos_jit_invalidate(qrx_mos_t *m, uint32_t addr, uint32_t len)
+{
+#ifdef QRX_MOS_JIT
+    if (m->jit)
+        qrx_jit64_invalidate((qrx_jit64_t *)m->jit, addr, len);
+#else
+    (void)m; (void)addr; (void)len;
+#endif
+}
+
 /* the JIT, the first time the program runs (after --nojit is known) */
 static void jit_start(qrx_mos_t *m)
 {
@@ -626,13 +636,48 @@ void qrx_mos_jit_report(qrx_mos_t *m)
     if (m->jit) {
         qrx_jit64_stats_t st;
         qrx_jit64_get_stats((qrx_jit64_t *)m->jit, &st);
-        fprintf(stderr, "QRXMorphOS JIT: %u blocks (%u instructions), %u flushes; ran %llu instructions in "
-                        "%llu blocks, %llu in the interpreter\n",
-                st.blocks, st.translated_insns, st.flushes, (unsigned long long)st.jit_insns,
-                (unsigned long long)st.block_runs, (unsigned long long)st.interp_insns);
+        fprintf(stderr, "QRXMorphOS JIT: %u blocks (%u instructions), %u flushes, %u invalidated; ran %llu "
+                        "instructions in %llu blocks, %llu in the interpreter; %u translations tried, %u table misses\n",
+                st.blocks, st.translated_insns, st.flushes, st.invalidated, (unsigned long long)st.jit_insns,
+                (unsigned long long)st.block_runs, (unsigned long long)st.interp_insns, st.tries, st.lookups_missed);
+        {
+            uint32_t ops[12], counts[12];
+            unsigned k, n = qrx_jit64_top_interp((qrx_jit64_t *)m->jit, ops, counts, 12);
+            fprintf(stderr, "  interpreted most:");
+            for (k = 0; k < n; k++)
+                fprintf(stderr, " %u/%u:%u", ops[k] >> 10, ops[k] & 1023u, counts[k]);
+            fputc('\n', stderr);
+        }
     }
 #else
     (void)m;
+#endif
+}
+
+void qrx_mos_jit_bench(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    static const uint32_t code[] = { 0x80830000u, 0x7C632214u, 0x2C030000u, 0x38A50001u, 0x90A30004u,
+                                     0x5463103Au, 0x7C841A14u, 0x41820010u };
+    uint32_t k, n = 0, bytes = 0, at = 0x200000u;
+    struct timeval t0, t1;
+    jit_start(m);
+    if (!m->jit)
+        return;
+    for (k = 0; k < sizeof(code) / sizeof(code[0]); k++)
+        qrx_mos_wr32(m, at + 4 * k, code[k]);
+    gettimeofday(&t0, NULL);
+    for (k = 0; k < 10000; k++) {
+        if (k % 1000 == 0)
+            qrx_jit64_flush((qrx_jit64_t *)m->jit);
+        qrx_jit64_translate((qrx_jit64_t *)m->jit, &m->ppc, at, &n, &bytes);
+    }
+    gettimeofday(&t1, NULL);
+    fprintf(stderr, "jitbench: 10000 translations of %u instructions (%u bytes) in %ld ms\n", n, bytes,
+            (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000));
+#else
+    (void)m;
+    fprintf(stderr, "jitbench: no JIT in this build\n");
 #endif
 }
 
@@ -1147,6 +1192,7 @@ uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 uint64_t qrx_mos_now_ms(void)
 {
     struct timeval tv;
+    /* (timer.device's GetSysTime instead measured slower inside QRX OS One 64) */
     gettimeofday(&tv, NULL);
     return (uint64_t)tv.tv_sec * 1000u + (uint64_t)tv.tv_usec / 1000u;
 }
@@ -1357,6 +1403,47 @@ void qrx_mos_dump_tasks(qrx_mos_t *m)
     }
 }
 
+/* --mostrace: a MorphOS program's own trace buffer ("MOSTRACE:" then
+ * entries ending in '|', as BlueFox's MorphOSTrace writes them), what was
+ * added since the last beat */
+static void mostrace(qrx_mos_t *m)
+{
+    uint32_t k, end;
+    if (!m->mostrace)
+        return;
+    if (!m->mostrace_at) {
+        for (k = 0; k < m->nsec && !m->mostrace_at; k++) {
+            uint32_t a = m->sec[k].base, e = a + m->sec[k].size;
+            if (!a || e > m->mem_size)
+                continue;
+            for (; a + 9 <= e; a += 4)
+                if (m->mem[a] == 'M' && memcmp(m->mem + a, "MOSTRACE:", 9) == 0) {
+                    m->mostrace_at = a;
+                    m->mostrace_done = 9;
+                    break;
+                }
+        }
+        if (!m->mostrace_at)
+            return;
+    }
+    end = m->mostrace_done;
+    while (end < 262144u && m->mostrace_at + end < m->mem_size && m->mem[m->mostrace_at + end])
+        end++;
+    while (end > m->mostrace_done && m->mem[m->mostrace_at + end - 1] != '|')
+        end--;                          /* whole entries only */
+    if (end > m->mostrace_done) {
+        uint32_t a;
+        fputs("[mostrace] ", stderr);
+        for (a = m->mostrace_done; a < end; a++) {
+            char c = (char)m->mem[m->mostrace_at + a];
+            fputc(c == '|' ? '\n' : c, stderr);
+            if (c == '|' && a + 1 < end)
+                fputs("[mostrace] ", stderr);
+        }
+        m->mostrace_done = end;
+    }
+}
+
 /* --heartbeat: progress and the tasks every heartbeat_ms */
 static void heartbeat(qrx_mos_t *m)
 {
@@ -1370,7 +1457,9 @@ static void heartbeat(qrx_mos_t *m)
         m->next_beat = now + m->heartbeat_ms;
         fprintf(stderr, "[beat] %llu instructions, %u library calls, %u task switches, heap %u KiB\n",
                 (unsigned long long)m->insns, m->lib_calls, m->switches, m->heap_used >> 10);
+        qrx_mos_jit_report(m);
         qrx_mos_dump_tasks(m);
+        mostrace(m);
     }
 }
 

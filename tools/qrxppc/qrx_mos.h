@@ -260,6 +260,8 @@ typedef struct qrx_mos {
     uint32_t heartbeat_ms;   /* --heartbeat: progress and task dump this often (0: off) */
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
+    int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
+    uint32_t mostrace_at, mostrace_done;
     uint64_t next_beat;
 } qrx_mos_t;
 
@@ -307,8 +309,12 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
 /* PPC code changed (CacheClearU, a library loaded): forget its translation */
 void qrx_mos_jit_flush(qrx_mos_t *m);
+/* the PPC code in [addr, addr + len) changed (CacheClearE) */
+void qrx_mos_jit_invalidate(qrx_mos_t *m, uint32_t addr, uint32_t len);
 /* --stats: what the JIT did */
 void qrx_mos_jit_report(qrx_mos_t *m);
+/* --jitbench: translations per second of a fixed PPC block */
+void qrx_mos_jit_bench(qrx_mos_t *m);
 /* every task: state, signals, pc/lr and the stack's return addresses (stderr) */
 void qrx_mos_dump_tasks(qrx_mos_t *m);
 uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size);

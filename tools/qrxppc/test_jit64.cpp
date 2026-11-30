@@ -87,7 +87,7 @@ static void run_block(State &s, const char *what)
     enum qec64_status st = qec64_run(&cpu, 10000000);
     uint32_t ran = uint32_t(cpu.d[0]);
     checks++;
-    if (st != QEC64_STOPPED || (cpu.pc != RET && cpu.pc != RET + 2) || ran > n) {
+    if (st != QEC64_STOPPED || (cpu.pc != RET && cpu.pc != RET + 2)) {
         printf("FAIL %s: m68k run status %d pc %llx ran %u of %u\n", what, int(st), (unsigned long long)cpu.pc, ran, n);
         failures++;
         return;
@@ -98,7 +98,9 @@ static void run_block(State &s, const char *what)
     ref.p.mem.data = ref.mem.data();
     for (uint32_t k = 0; k < ran; k++) {
         if (qrx_ppc_step(&ref.p) != QRX_PPC_OK) {
-            printf("FAIL %s: interpreter stopped at %08x\n", what, ref.p.cpu.pc);
+            printf("FAIL %s: interpreter stopped at %08x (status %d, after %u of %u):", what, ref.p.cpu.pc, int(ref.p.status), k, ran);
+            for (uint32_t q = 0; q < n && q < 16; q++) printf(" %08x", (uint32_t)(s.mem[s.p.cpu.pc + 4 * q] << 24 | s.mem[s.p.cpu.pc + 4 * q + 1] << 16 | s.mem[s.p.cpu.pc + 4 * q + 2] << 8 | s.mem[s.p.cpu.pc + 4 * q + 3]));
+            printf("\n");
             failures++;
             return;
         }
@@ -232,6 +234,41 @@ int main(int argc, char **argv)
         put_code(s, PPC_CODE, { 0x38600005u, 0x80830000u, 0x38A00007u });   /* li r3,5; lwz r4,0(r3); li r5,7 */
         s.p.cpu.pc = PPC_CODE;
         run_block(s, "low address side exit");
+    }
+    /* coverage: one of each translated kind must really be translated (an
+     * encoding the encoder refuses makes the instruction fall back silently) */
+    {
+        static const uint32_t each[] = {
+            0x38630001u, 0x3C630001u, 0x30630001u, 0x34630001u, 0x20630001u, 0x1C630007u,   /* addi addis addic(.) subfic mulli */
+            0x60630001u, 0x64630001u, 0x68630001u, 0x6C630001u, 0x70630001u, 0x74630001u, /* ori oris xori xoris andi. andis. */
+            0x2C030000u, 0x2C830005u, 0x28030000u, 0x7C032000u, 0x7C032040u,              /* cmpwi cmpwi cr1 cmplwi cmpw cmplw */
+            0x7C632214u, 0x7C632215u, 0x7C632050u, 0x7C6300D0u, 0x7C632014u, 0x7C632114u, /* add add. subf neg addc adde */
+            0x7C630194u, 0x7C6301D4u, 0x7C632010u, 0x7C632110u, 0x7C630190u, 0x7C6301D0u, /* addze addme subfc subfe subfze subfme */
+            0x7C6321D6u, 0x7C632096u, 0x7C632016u, 0x7C6323D6u, 0x7C632396u,              /* mullw mulhw mulhwu divw divwu */
+            0x7C632038u, 0x7C632078u, 0x7C632378u, 0x7C632338u, 0x7C632278u, 0x7C6320F8u, /* and andc or orc xor nor */
+            0x7C6323B8u, 0x7C632238u, 0x7C630774u, 0x7C630734u, 0x7C630034u,              /* nand eqv extsb extsh cntlzw */
+            0x7C632030u, 0x7C632430u, 0x7C631670u, 0x7C631671u,                           /* slw srw srawi srawi. */
+            0x5463103Au, 0x5063103Au, 0x5C63203Eu, 0x5463103Bu,                           /* rlwinm rlwimi rlwnm rlwinm. */
+            0x4C221A02u, 0x4C221B82u, 0x4C221182u, 0x4C2219C2u, 0x4C221842u,              /* crand cror crxor crnand crnor */
+            0x4C221A42u, 0x4C221902u, 0x4C221B42u, 0x4C840000u, 0x4C00012Cu,              /* creqv crandc crorc mcrf isync */
+            0x7C600026u, 0x7C6FF120u, 0x7C6802A6u, 0x7C6803A6u, 0x7C6902A6u, 0x7C6103A6u, /* mfcr mtcrf mflr mtlr mfctr mtxer */
+            0x80630000u, 0x84830004u, 0x88630000u, 0xA0630000u, 0xA8630000u,              /* lwz lwzu lbz lhz lha */
+            0x90830000u, 0x94830004u, 0x98830000u, 0xB0830000u, 0xBF830000u, 0xBB830000u, /* stw stwu stb sth stmw lmw */
+            0x7C83202Eu, 0x7C8320AEu, 0x7C83222Eu, 0x7C8322AEu, 0x7C83212Eu, 0x7C8321AEu, /* lwzx lbzx lhzx lhax stwx stbx */
+            0x7C83232Eu, 0x7C00186Cu, 0x7C0004ACu, 0x7C001A2Cu,                           /* sthx dcbst sync dcbt */
+        };
+        for (unsigned k = 0; k < sizeof(each) / sizeof(each[0]); k++) {
+            State s; init_state(s);
+            static uint8_t arena2[1 << 16];
+            static qrx_jit64_t *j2;
+            if (!j2) { j2 = qrx_jit64_new(arena2, sizeof(arena2)); qrx_jit64_set_layout(j2, &LAY); }
+            qrx_jit64_flush(j2);
+            put_code(s, PPC_CODE, { each[k], 0x48000000u });                 /* the instruction, b . */
+            uint32_t n = 0, b = 0;
+            qrx_jit64_translate(j2, &s.p, PPC_CODE, &n, &b);
+            checks++;
+            if (n != 2) { printf("FAIL coverage: %08x not translated (%u)\n", each[k], n); failures++; }
+        }
     }
     for (unsigned t = 0; t < count; t++) {
         State s; init_state(s);
