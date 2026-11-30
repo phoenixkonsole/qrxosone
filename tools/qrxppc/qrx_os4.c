@@ -203,6 +203,7 @@ qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint
     m->entry = img.entry;
     m->ext = o;
     m->ext_magic = os4_magic;
+    m->keep_tasks = 1;
     setup_interfaces(m, o);
     return QRX_MOS_OK;
 }
@@ -530,6 +531,11 @@ static uint32_t os4_loadseg(qrx_mos_t *m, qrx_os4_t *o, const char *path)
     segs[nsegs].dtors = img.dtors;
     nsegs++;
     qrx_mos_log(m, "LoadSeg(\"%s\"): %u bytes at 0x%08x, entry 0x%08x", path, img.image_size, img.image, img.entry);
+    {
+        extern int qrx_os4_trace_after_loadseg;
+        if (qrx_os4_trace_after_loadseg)
+            m->trace = 1;
+    }
     return (seg + 4u) >> 2;
 }
 
@@ -942,6 +948,25 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
             args = qrx_os4_tag_value(m, tags, 0x800003FDu, 0);
             if (!args)
                 args = qrx_mos_perm_str(m, "\n");
+            {
+                /* a CLI (pr_CLI, BPTR at 172), as with NP_Cli: without one the program's startup
+                 * code waits for a Workbench message */
+                uint32_t cli = qrx_mos_alloc(m, 64, MEMF_CLEAR), cn = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+                if (cli && cn) {
+                    const char *nm = "wkengine";
+                    char pn[60] = "";
+                    uint32_t pname = qrx_os4_tag_value(m, tags, 0x800003FEu, 0);   /* NP_CommandName */
+                    if (pname)
+                        qrx_mos_str(m, pname, pn, sizeof(pn));
+                    if (pn[0])
+                        nm = pn;
+                    qrx_mos_wr8(m, cn, (uint8_t)strlen(nm));
+                    qrx_mos_put(m, cn + 1, nm, (uint32_t)strlen(nm));
+                    qrx_mos_wr32(m, cli + 16, cn >> 2);                    /* cli_CommandName */
+                    qrx_mos_wr32(m, cli + 52, 16384);                      /* cli_DefaultStack (longs) */
+                    qrx_mos_wr32(m, p + 172, cli >> 2);
+                }
+            }
             if (ti >= 0) {
                 m->tasks[ti].cpu.gpr[3] = args;
                 m->tasks[ti].cpu.gpr[4] = (uint32_t)strlen((const char *)m->mem + args);
@@ -1154,6 +1179,14 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
             else
                 qrx_mos_wr32(m, p, 0);                       /* no L3, no vector unit... */
         }
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "NewMinList")) {
+        uint32_t l = qrx_os4_arg(m, 1);
+        qrx_mos_wr32(m, l, l + 4u);
+        qrx_mos_wr32(m, l + 4u, 0);
+        qrx_mos_wr32(m, l + 8u, l);
         *r = 0;
         return 1;
     }

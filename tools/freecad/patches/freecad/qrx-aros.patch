@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
 --- a/CMakeLists.txt	2026-07-25 04:56:12.000000000 +0000
-+++ b/CMakeLists.txt	2026-11-29 15:40:16.179672369 +0000
++++ b/CMakeLists.txt	2026-11-29 20:38:58.055536216 +0000
 @@ -78,7 +78,13 @@
  SetupLibFmt()
  SetupYamlCpp()
@@ -16,9 +16,28 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.tx
  if(NOT FREECAD_LIBPACK_USE OR FREECAD_LIBPACK_CHECKFILE_CLBUNDLER OR FREECAD_LIBPACK_CHECKFILE_VERSION)
      SetupPython()
      SetupPCL()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FindNETGEN.cmake b/cMake/FindNETGEN.cmake
+--- a/cMake/FindNETGEN.cmake	2026-07-25 04:56:12.000000000 +0000
++++ b/cMake/FindNETGEN.cmake	2026-11-29 21:52:27.069061049 +0000
+@@ -118,7 +118,15 @@
+             set(NETGEN_VERSION_MAJOR 6)
+             set(NETGEN_VERSION_MINOR 2)
+         ENDIF ()
++        # QRX: the patch level counts (6.2.2004 and later have another API); from NetgenConfig's version
+         set(NETGEN_VERSION_PATCH 0)
++        IF (NETGEN_VERSION)
++            string(REGEX MATCHALL "[0-9]+" NETGEN_VERSION_expr ${NETGEN_VERSION})
++            list(LENGTH NETGEN_VERSION_expr NETGEN_VERSION_COUNT)
++            IF (NETGEN_VERSION_COUNT GREATER 2)
++                list(GET NETGEN_VERSION_expr 2 NETGEN_VERSION_PATCH)
++            ENDIF ()
++        ENDIF ()
+     ENDIF ()
+ 
+     MATH(EXPR NETGEN_VERSION_C "(${NETGEN_VERSION_MAJOR} << 16) + (${NETGEN_VERSION_MINOR} << 8) + (${NETGEN_VERSION_PATCH})")
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake b/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake
 --- a/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake	2026-07-25 04:56:12.000000000 +0000
-+++ b/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake	2026-11-29 15:40:16.179831780 +0000
++++ b/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake	2026-11-29 20:38:58.055674403 +0000
 @@ -38,7 +38,11 @@
      REQUIRES_MODS(BUILD_ROBOT              BUILD_PART)
      REQUIRES_MODS(BUILD_SANDBOX            BUILD_PART BUILD_MESH)
@@ -34,7 +53,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FreeCAD
  endmacro(CheckInterModuleDependencies)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake b/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake
 --- a/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake	2026-07-25 04:56:12.000000000 +0000
-+++ b/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake	2026-11-29 15:40:16.179903381 +0000
++++ b/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake	2026-11-29 20:38:58.055761062 +0000
 @@ -180,7 +180,9 @@
          #set(FREECAD_USE_EXTERNAL_SMESH ON )
      endif (FREECAD_BUILD_DEBIAN)
@@ -46,9 +65,62 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FreeCAD
          set(FREECAD_USE_SMESH ON)
          if(FREECAD_USE_EXTERNAL_SMESH)
              set(BUILD_SMESH OFF)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp b/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp
+--- a/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp	2026-11-29 21:15:15.641341915 +0000
+@@ -29,8 +29,10 @@
+ #ifndef WIN32
+ #include <unistd.h>
+ #include <sys/stat.h>
++#ifndef __AROS__  // QRX: no execinfo on AROS
+ #include <execinfo.h>
+ #endif
++#endif
+ 
+ 
+ namespace Kernel_Utils
+@@ -114,8 +116,12 @@
+     char **strings;
+     size_t i;
+ 
++#ifdef __AROS__
++    size = 0; strings = nullptr; (void)array;
++#else
+     size = backtrace (array, 40);
+     strings = backtrace_symbols (array, size);
++#endif
+ 
+     for (i = 0; i < size; i++)
+       {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp
+--- a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp	2026-11-29 21:52:50.090622729 +0000
+@@ -4196,7 +4196,7 @@
+   TCollection_AsciiString aGenericName = (char*)aTmpDir.c_str();
+   aGenericName += "NETGEN_";
+ #ifndef WIN32
+-  aGenericName += getpid();
++  aGenericName += (int)getpid();  // QRX: pid_t is long on AROS
+ #else
+   aGenericName += _getpid();
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp b/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp
+--- a/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp	2026-11-29 22:03:51.169127307 +0000
+@@ -60,6 +60,10 @@
+ 
+ 
+ 
++#ifdef __AROS__  // QRX: linked statically together with SMDS, which has its own makeText
++#define makeText SMESH_makeText
++#endif
++
+ const char *makeText( const char *text, const char *fileName, const unsigned int lineNumber )
+ {
+ 	char *newText = 0 ;
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Application.cpp b/src/App/Application.cpp
 --- a/src/App/Application.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/Application.cpp	2026-11-29 15:40:16.180144890 +0000
++++ b/src/App/Application.cpp	2026-11-29 20:38:58.056002142 +0000
 @@ -1757,7 +1757,7 @@
  }
  #endif
@@ -99,7 +171,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Appli
  #endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/ApplicationDirectories.cpp b/src/App/ApplicationDirectories.cpp
 --- a/src/App/ApplicationDirectories.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/ApplicationDirectories.cpp	2026-11-29 15:40:16.180458197 +0000
++++ b/src/App/ApplicationDirectories.cpp	2026-11-29 20:38:58.056298857 +0000
 @@ -351,7 +351,11 @@
  fs::path ApplicationDirectories::getUserHome()
  {
@@ -132,7 +204,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Appli
  #endif
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Document.cpp b/src/App/Document.cpp
 --- a/src/App/Document.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/Document.cpp	2026-11-29 15:40:16.180678574 +0000
++++ b/src/App/Document.cpp	2026-11-29 20:38:58.056555478 +0000
 @@ -109,8 +109,13 @@
  
  DocumentP::DocumentP()
@@ -149,7 +221,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Docum
      // copying shape from other document. It is probably better to randomize
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/ElementMap.cpp b/src/App/ElementMap.cpp
 --- a/src/App/ElementMap.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/ElementMap.cpp	2026-11-29 15:40:16.180904473 +0000
++++ b/src/App/ElementMap.cpp	2026-11-29 20:38:58.056772786 +0000
 @@ -761,8 +761,13 @@
  #ifdef FC_DEBUG
      idx = index;
@@ -166,7 +238,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Eleme
      idx = _RDIST(_RGEN);
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Graphviz.cpp b/src/App/Graphviz.cpp
 --- a/src/App/Graphviz.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/App/Graphviz.cpp	2026-11-29 15:40:16.181033072 +0000
++++ b/src/App/Graphviz.cpp	2026-11-29 20:38:58.056937633 +0000
 @@ -101,7 +101,11 @@
      public:
          explicit GraphCreator(struct DocumentP* _d)
@@ -181,7 +253,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Graph
              build();
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Base/PreCompiled.h b/src/Base/PreCompiled.h
 --- a/src/Base/PreCompiled.h	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Base/PreCompiled.h	2026-11-29 15:40:16.181161818 +0000
++++ b/src/Base/PreCompiled.h	2026-11-29 20:38:58.057039521 +0000
 @@ -117,8 +117,10 @@
  #include <boost/tokenizer.hpp>
  
@@ -195,7 +267,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Base/PreC
  #include <QBuffer>
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Base/Tools.cpp b/src/Base/Tools.cpp
 --- a/src/Base/Tools.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Base/Tools.cpp	2026-11-29 15:40:16.181259579 +0000
++++ b/src/Base/Tools.cpp	2026-11-29 20:38:58.057135584 +0000
 @@ -22,8 +22,15 @@
   *                                                                         *
   ***************************************************************************/
@@ -279,7 +351,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Base/Tool
  {
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/CMakeLists.txt b/src/CMakeLists.txt
 --- a/src/CMakeLists.txt	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/CMakeLists.txt	2026-11-29 15:40:16.181325822 +0000
++++ b/src/CMakeLists.txt	2026-11-29 20:38:58.057215023 +0000
 @@ -21,5 +21,7 @@
  endif(BUILD_TEMPLATE)
  
@@ -291,7 +363,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/CMakeList
  
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/FCConfig.h b/src/FCConfig.h
 --- a/src/FCConfig.h	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/FCConfig.h	2026-11-29 15:40:16.181384477 +0000
++++ b/src/FCConfig.h	2026-11-29 20:38:58.057290506 +0000
 @@ -57,6 +57,15 @@
  #   ifndef FC_OS_MACOSX
  #   define FC_OS_MACOSX
@@ -310,7 +382,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/FCConfig.
  #   define FC_OS_LINUX
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/GuiApplication.cpp b/src/Gui/GuiApplication.cpp
 --- a/src/Gui/GuiApplication.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Gui/GuiApplication.cpp	2026-11-29 15:40:16.181458887 +0000
++++ b/src/Gui/GuiApplication.cpp	2026-11-29 20:38:58.057385689 +0000
 @@ -61,6 +61,7 @@
  GUIApplication::GUIApplication(int& argc, char** argv)
      : GUIApplicationNativeEventAware(argc, argv)
@@ -347,7 +419,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/GuiAp
  bool GUIApplication::event(QEvent* ev)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/StartupProcess.cpp b/src/Gui/StartupProcess.cpp
 --- a/src/Gui/StartupProcess.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Gui/StartupProcess.cpp	2026-11-29 15:40:16.181550818 +0000
++++ b/src/Gui/StartupProcess.cpp	2026-11-29 20:38:58.057507468 +0000
 @@ -138,7 +138,11 @@
      QString plugin;
      plugin = QString::fromStdString(App::Application::getHomePath());
@@ -362,7 +434,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/Start
  void StartupProcess::setStyleSheetPaths()
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/UiLoader.cpp b/src/Gui/UiLoader.cpp
 --- a/src/Gui/UiLoader.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Gui/UiLoader.cpp	2026-11-29 15:40:16.181644716 +0000
++++ b/src/Gui/UiLoader.cpp	2026-11-29 20:38:58.057613717 +0000
 @@ -513,6 +513,7 @@
  
  std::unique_ptr<UiLoader> UiLoader::newInstance(QObject* parent)
@@ -384,7 +456,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/UiLoa
  UiLoader::~UiLoader() = default;
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainCmd.cpp b/src/Main/MainCmd.cpp
 --- a/src/Main/MainCmd.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Main/MainCmd.cpp	2026-11-29 15:40:16.181964691 +0000
++++ b/src/Main/MainCmd.cpp	2026-11-29 20:38:58.057713784 +0000
 @@ -52,8 +52,18 @@
      FCCopyrightYear
  );
@@ -406,7 +478,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
      setlocale(LC_NUMERIC, "C");
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainGui.cpp b/src/Main/MainGui.cpp
 --- a/src/Main/MainGui.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Main/MainGui.cpp	2026-11-29 15:40:16.182060801 +0000
++++ b/src/Main/MainGui.cpp	2026-11-29 20:38:58.057803222 +0000
 @@ -36,6 +36,8 @@
  #include <Build/Version.h>  // For FCCopyrightYear
  
@@ -456,9 +528,29 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
  #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
      setlocale(LC_ALL, "");       // use native environment settings
      setlocale(LC_NUMERIC, "C");  // except for numbers to not break XML import
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Fem/App/HypothesisPy.cpp b/src/Mod/Fem/App/HypothesisPy.cpp
+--- a/src/Mod/Fem/App/HypothesisPy.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Fem/App/HypothesisPy.cpp	2026-11-29 22:04:15.264875678 +0000
+@@ -319,11 +319,16 @@
+ {
+     return (pyob && PyObject_TypeCheck(pyob, &(Fem::FemMeshPy::Type)));
+ }
++#ifdef __AROS__  // QRX: linked statically, Part's definition (PartPyCXX.cpp) is the one
++template<>
++bool TopoShape::accepts(PyObject* pyob) const;
++#else
+ template<>
+ bool TopoShape::accepts(PyObject* pyob) const
+ {
+     return (pyob && PyObject_TypeCheck(pyob, &(Part::TopoShapePy::Type)));
+ }
++#endif
+ }  // namespace Py
+ 
+ Py::Object StdMeshers_AutomaticLengthPy::getLength(const Py::Tuple& args)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/MeshPart/App/Mesher.cpp b/src/Mod/MeshPart/App/Mesher.cpp
 --- a/src/Mod/MeshPart/App/Mesher.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/MeshPart/App/Mesher.cpp	2026-11-29 15:48:42.395732884 +0000
++++ b/src/Mod/MeshPart/App/Mesher.cpp	2026-11-29 20:38:58.057915324 +0000
 @@ -428,6 +428,7 @@
  #endif  // HAVE_SMESH
  }
@@ -474,7 +566,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/MeshP
 +#endif  // HAVE_SMESH
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp b/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp
 --- a/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp	2026-11-29 15:40:16.182157089 +0000
++++ b/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp	2026-11-29 20:38:58.058024415 +0000
 @@ -63,7 +63,11 @@
  PROPERTY_SOURCE_WITH_EXTENSIONS(PartDesignGui::ViewProviderDatum, Gui::ViewProviderGeometryObject)
  
@@ -500,7 +592,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/PartD
  bool ViewProviderDatum::isPickable()
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/PartDesign/Gui/ViewProviderDatum.h b/src/Mod/PartDesign/Gui/ViewProviderDatum.h
 --- a/src/Mod/PartDesign/Gui/ViewProviderDatum.h	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/PartDesign/Gui/ViewProviderDatum.h	2026-11-29 15:40:16.182249056 +0000
++++ b/src/Mod/PartDesign/Gui/ViewProviderDatum.h	2026-11-29 20:38:58.058114290 +0000
 @@ -110,7 +110,9 @@
      );
  
@@ -514,7 +606,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/PartD
      static SbBox3f defaultBoundBox();
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/App/GeoEnum.h b/src/Mod/Sketcher/App/GeoEnum.h
 --- a/src/Mod/Sketcher/App/GeoEnum.h	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/Sketcher/App/GeoEnum.h	2026-11-29 15:40:16.182319320 +0000
++++ b/src/Mod/Sketcher/App/GeoEnum.h	2026-11-29 20:38:58.058205730 +0000
 @@ -113,6 +113,13 @@
      /** @brief equality operator
       */
@@ -531,7 +623,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketc
       */
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp b/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp
 --- a/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp	2026-11-29 15:40:16.182418049 +0000
++++ b/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp	2026-11-29 20:38:58.058318972 +0000
 @@ -41,6 +41,7 @@
  
  #include <Base/Exception.h>
@@ -557,7 +649,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketc
      crossRoot->addChild(editModeScenegraphNodes.RootCrossMaterials);
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp b/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp
 --- a/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp	2026-11-29 15:40:16.182522246 +0000
++++ b/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp	2026-11-29 20:38:58.058458701 +0000
 @@ -56,10 +56,21 @@
  
  namespace
@@ -582,7 +674,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketc
  SbColor DrawingParameters::CrossColorH(Hcolor.r, Hcolor.g, Hcolor.b);
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/CommandCreateDims.cpp b/src/Mod/TechDraw/Gui/CommandCreateDims.cpp
 --- a/src/Mod/TechDraw/Gui/CommandCreateDims.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/TechDraw/Gui/CommandCreateDims.cpp	2026-11-29 15:40:16.182650541 +0000
++++ b/src/Mod/TechDraw/Gui/CommandCreateDims.cpp	2026-11-29 20:38:58.058599845 +0000
 @@ -1103,7 +1103,7 @@
              TechDraw::pointPair pp = dim->getLinearPoints();
              float dx = pp.first().x - pp.second().x;
@@ -594,7 +686,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechD
              formatSpec = formatSpec + " x" + sAlpha + "°";
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp b/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp
 --- a/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp	2026-11-29 15:40:16.182848631 +0000
++++ b/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp	2026-11-29 20:38:58.058809663 +0000
 @@ -1984,7 +1984,7 @@
          dim->Y.setValue(-yMax);
          float dx = allVertexes[0].point.x - allVertexes[1].point.x;
@@ -615,7 +707,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechD
          formatSpec = formatSpec + " x" + sAlpha + "°";
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/Rez.cpp b/src/Mod/TechDraw/Gui/Rez.cpp
 --- a/src/Mod/TechDraw/Gui/Rez.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/Mod/TechDraw/Gui/Rez.cpp	2026-11-29 15:40:16.183805980 +0000
++++ b/src/Mod/TechDraw/Gui/Rez.cpp	2026-11-29 20:38:58.058944559 +0000
 @@ -30,11 +30,22 @@
  using namespace TechDrawGui;
  

@@ -23,8 +23,11 @@ enum {
     REQ_R=0, REQ_EIP=32, REQ_EFLAGS=36, REQ_SREG=40, REQ_SBASE=64, REQ_TLS=88,
     REQ_ST=124, REQ_TOP=188, REQ_FSW=192, REQ_FCW=196, REQ_FTW=200,
     REQ_DIR=204, REQ_SERIAL=208, REQ_HLE_BASE=212, REQ_HLE_COUNT=216,
-    REQ_STOP=220, REQ_LIMIT=224, REQ_EXECUTED=228, REQ_STATUS=232, REQ_ALLOC=236, REQ_ALLOC_ADDR=240, REQ_ALLOC_DONE=244, REQ_SIZE=248
+    REQ_STOP=220, REQ_LIMIT=224, REQ_EXECUTED=228, REQ_STATUS=232, REQ_ALLOC=236, REQ_ALLOC_ADDR=240, REQ_ALLOC_DONE=244, REQ_SIZE=248,
+    /* optional SIMD block of newer guests: magic, live flag, MXCSR, XMM0-7, MM0-7 */
+    REQ_SIMD_MAGIC=248, REQ_SIMD_LIVE=252, REQ_MXCSR=256, REQ_XMM=260, REQ_MMX=388, REQ_SIZE_SIMD=452
 };
+#define REQ_SIMD_MAGIC_VALUE 0x53494D44u
 static x86cpu host;
 static uint32_t shadow_serial, shadow_dir;
 static bool shadow_valid;
@@ -524,6 +527,20 @@ static void door_run(QRXFullCPU *c,uint32_t req){
     host.top=(int)rd32(q+REQ_TOP);host.fsw=(uint16_t)rd32(q+REQ_FSW);
     host.fcw=(uint16_t)rd32(q+REQ_FCW);host.ftw=(uint16_t)rd32(q+REQ_FTW);
     host.hle_base=rd32(q+REQ_HLE_BASE);host.hle_count=rd32(q+REQ_HLE_COUNT);
+    /* SIMD registers: big-endian longwords in the guest's request, host order here.
+     * A guest that never ran MMX/SSE has all of them zero and sends none. */
+    bool simd=(uint64_t)req+REQ_SIZE_SIMD<=c->vm.ram.size&&rd32(q+REQ_SIMD_MAGIC)==REQ_SIMD_MAGIC_VALUE;
+    if(simd){
+        if(rd32(q+REQ_SIMD_LIVE)){
+            host.mxcsr=rd32(q+REQ_MXCSR);
+            for(unsigned i=0;i<32;i++)host.xmm[i>>2][i&3]=rd32(q+REQ_XMM+i*4u);
+            for(unsigned i=0;i<16;i++)host.mmx[i>>1][i&1]=rd32(q+REQ_MMX+i*4u);
+            host.simd_live=1;
+        }else if(host.simd_live){
+            memset(host.xmm,0,sizeof host.xmm);memset(host.mmx,0,sizeof host.mmx);
+            host.mxcsr=0x1F80u;host.simd_live=0;
+        }
+    }
     host.hle_hook=door_hle_hook;host.int_hook=door_int_hook;
     if(rd32(q+REQ_ALLOC_DONE))qrx_hostapi_alloc_result(rd32(q+REQ_ALLOC_ADDR),rd32(q+REQ_ALLOC_DONE));
     uint32_t limit=rd32(q+REQ_LIMIT);
@@ -552,6 +569,14 @@ static void door_run(QRXFullCPU *c,uint32_t req){
     wr32(q+REQ_EFLAGS,x86_get_flags(&host));
     for(unsigned i=0;i<6;i++){wr32(q+REQ_SREG+i*4u,host.sreg[i]);wr32(q+REQ_SBASE+i*4u,host.sbase[i]);}
     wr32(q+REQ_TOP,(uint32_t)host.top);wr32(q+REQ_FSW,host.fsw);wr32(q+REQ_FCW,host.fcw);wr32(q+REQ_FTW,host.ftw);
+    if(simd){
+        wr32(q+REQ_SIMD_LIVE,(uint32_t)host.simd_live);
+        if(host.simd_live){
+            wr32(q+REQ_MXCSR,host.mxcsr);
+            for(unsigned i=0;i<32;i++)wr32(q+REQ_XMM+i*4u,host.xmm[i>>2][i&3]);
+            for(unsigned i=0;i<16;i++)wr32(q+REQ_MMX+i*4u,host.mmx[i>>1][i&1]);
+        }
+    }
     wr32(q+REQ_EXECUTED,executed);
     wr32(q+REQ_ALLOC,qrx_hostapi_alloc_request);
     qrx_hostapi_alloc_request=0;
