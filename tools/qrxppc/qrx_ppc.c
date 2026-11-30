@@ -731,8 +731,10 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         int32_t disp = (int32_t)(insn & 0x0000FFFCu);
         uint32_t target;
 
-        if (disp & 0x00002000)
-            disp |= (int32_t)0xFFFFC000u;
+        /* BD is bits 16..29: the 16-bit field (insn & 0xFFFC) has its sign
+         * at 0x8000 (checking 0x2000 broke every branch beyond 8 KB) */
+        if (disp & 0x00008000)
+            disp |= (int32_t)0xFFFF0000u;
         target = (insn & 2u) ? (uint32_t)disp
                              : (uint32_t)((int32_t)pc0 + disp);
         if (branch_condition(p, bo, bi))
@@ -1428,6 +1430,24 @@ void qrx_ppc_init(qrx_ppc_t *p, uint8_t *mem, uint32_t size)
     p->status = QRX_PPC_OK;
 }
 
+#ifdef QRX_PPC_DEBUG
+struct qrx_ppc_ring_ent { uint32_t pc, r[32]; };
+static struct qrx_ppc_ring_ent qrx_ppc_ring[1u << 20];
+static uint32_t qrx_ppc_ring_pos;
+#include <string.h>
+void qrx_ppc_dump_ring(unsigned n)
+{
+    unsigned i;
+    if (n > (1u << 20))
+        n = 1u << 20;
+    for (i = n; i > 0; i--) {
+        struct qrx_ppc_ring_ent *e = &qrx_ppc_ring[(qrx_ppc_ring_pos - i) & 0xFFFFFu];
+        fprintf(stderr, "RING %08x r3=%08x r4=%08x r5=%08x r6=%08x r9=%08x r10=%08x r26=%08x r27=%08x r28=%08x r29=%08x r30=%08x r31=%08x\n",
+                e->pc, e->r[3], e->r[4], e->r[5], e->r[6], e->r[9], e->r[10], e->r[26], e->r[27], e->r[28], e->r[29], e->r[30], e->r[31]);
+    }
+}
+#endif
+
 uint64_t qrx_ppc_host_tb(void)
 {
     static uint64_t last;
@@ -1451,6 +1471,11 @@ qrx_ppc_status_t qrx_ppc_run(qrx_ppc_t *p, uint32_t max_insns)
             p->status = QRX_PPC_HALT;
             return QRX_PPC_HALT;
         }
+#ifdef QRX_PPC_DEBUG   /* the last instructions, for qrx_ppc_dump_ring() */
+        qrx_ppc_ring[qrx_ppc_ring_pos & 0xFFFFFu].pc = p->cpu.pc;
+        memcpy(qrx_ppc_ring[qrx_ppc_ring_pos & 0xFFFFFu].r, p->cpu.gpr, sizeof(p->cpu.gpr));
+        qrx_ppc_ring_pos++;
+#endif
 #ifdef QRX_PPC_DEBUG   /* QRX_DBG_PC=hex: registers each time pc reaches it */
         { static uint32_t dbg_pc = 1; static int dbg_n;
           if (dbg_pc == 1) { const char *e = getenv("QRX_DBG_PC"); dbg_pc = e ? (uint32_t)strtoul(e, 0, 16) : 0; }

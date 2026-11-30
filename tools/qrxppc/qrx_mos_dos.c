@@ -227,6 +227,25 @@ static qrx_mos_file_t *fh_get(qrx_mos_t *m, uint32_t bptr)
     return &m->files[idx - 1];
 }
 
+/* The "handler" of every file and lock: a message port nothing reads.
+ * C libraries test fh_Type / fl_Task: 0 there means NIL:, no real file. */
+static uint32_t handler_port(qrx_mos_t *m)
+{
+    static qrx_mos_t *owner;
+    static uint32_t port;
+    if (owner != m) {
+        owner = m;
+        port = qrx_mos_perm(m, 40, 4);
+        if (port) {
+            qrx_mos_wr8(m, port + 8, 4);        /* NT_MSGPORT */
+            qrx_mos_wr8(m, port + 14, 2);       /* PA_IGNORE */
+            WR32(port + 20, port + 24);
+            WR32(port + 28, port + 20);
+        }
+    }
+    return port;
+}
+
 static uint32_t fh_new(qrx_mos_t *m, FILE *fp, int is_std, int interactive)
 {
     uint32_t i, g;
@@ -245,7 +264,7 @@ static uint32_t fh_new(qrx_mos_t *m, FILE *fp, int is_std, int interactive)
     m->files[i].guest = g;
     m->files[i].interactive = interactive;
     m->files[i].ungot = -1;
-    WR32(g + 8, 0);                 /* fh_Type: no handler port */
+    WR32(g + 8, handler_port(m));   /* fh_Type: a port, so the file is no NIL: */
     WR32(g + 16, 0xFFFFFFFFu);      /* fh_Pos */
     WR32(g + 20, 0xFFFFFFFFu);      /* fh_End */
     WR32(g + 36, i + 1u);           /* fh_Args: host index */
@@ -306,6 +325,7 @@ static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name,
     snprintf(m->locks[i].name, sizeof(m->locks[i].name), "%s", name);
     WR32(g + 4, i + 1u);
     WR32(g + 8, access);
+    WR32(g + 12, handler_port(m));   /* fl_Task */
     return g >> 2;
 }
 
@@ -409,6 +429,8 @@ static uint32_t d_open(qrx_mos_t *m)
         if (!fp)
             return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
         fh = fh_new(m, fp, 0, 0);
+        if (fh)
+            WR32((fh << 2) + 8, 0);   /* NIL: has no handler */
         return fh;
     }
     if (strncasecmp(name, "CON:", 4) == 0 || strncasecmp(name, "RAW:", 4) == 0)
@@ -447,6 +469,11 @@ opened:
     if (!fh) {
         fclose(fp);
         set_err(m, ERROR_NO_FREE_STORE);
+    }
+    if (m->trace) {
+        struct stat st;
+        fstat(fileno(fp), &st);
+        qrx_mos_log(m, "Open(\"%s\"): fh %08x, %lld bytes, fd %d", name, fh, (long long)st.st_size, fileno(fp));
     }
     return fh;
 }
@@ -825,6 +852,8 @@ static uint32_t d_seek64(qrx_mos_t *m)
         return 0xFFFFFFFFu;
     }
     QRX_R(4) = (uint32_t)(uint64_t)old;
+    if (m->trace)
+        qrx_mos_log(m, "Seek64(fh %08x fd %d, %lld, %d): old position %lld, now %lld", QRX_R(4), fileno(f->fp), (long long)pos, mode, (long long)old, (long long)ftello(f->fp));
     return (uint32_t)((uint64_t)old >> 32);
 }
 

@@ -292,7 +292,7 @@ static void test_loop(void)
         0x7C8903A6u, /* mtctr r4 */
         0x7C632214u, /* add r3,r3,r4 */
         0x3884FFFFu, /* addi r4,r4,-1 */
-        0x42003FF8u, /* bdnz loop */
+        0x4200FFF8u, /* bdnz loop */
         0x38C02000u, /* li r6,0x2000 */
         0x90660000u, /* stw r3,0(r6) */
         0x44000002u  /* sc */
@@ -329,6 +329,30 @@ static void test_compare_branch(void)
     expect_u32("branch cr", (ppc.cpu.cr >> 28) & 0xFu, 2);
     expect_u32("branch mem0", get32(DATA_BASE), 2);
     report("compare_branch", before);
+}
+
+/* bc with displacements beyond 8 KB, forward and backward: BD's sign is
+ * bit 15 of the 16-bit field */
+static void test_far_branch(void)
+{
+    static uint32_t code[0x1400];
+    unsigned before = failures, i;
+    for (i = 0; i < sizeof(code) / sizeof(code[0]); i++)
+        code[i] = 0x60000000u;            /* nop */
+    code[0] = 0x38600000u;                /* li r3,0 */
+    code[1] = 0x2C030000u;                /* cmpwi r3,0 */
+    code[2] = 0x41823000u;                /* beq +0x3000 -> word 2 + 0xC00 */
+    code[3] = 0x44000002u;                /* sc (wrong way) */
+    code[0xC02] = 0x38600001u;            /* li r3,1 */
+    code[0xC03] = 0x2C030001u;            /* cmpwi r3,1 */
+    code[0xC04] = 0x4182D000u;            /* beq -0x3000 -> word 0xC04 - 0xC00 = 4 */
+    code[0xC05] = 0x44000002u;            /* sc (wrong way) */
+    code[4] = 0x38800002u;                /* li r4,2 */
+    code[5] = 0x44000002u;                /* sc */
+    expect_status("far_branch", start(code, sizeof(code) / sizeof(code[0])), QRX_PPC_TRAP);
+    expect_u32("far_branch r3", ppc.cpu.gpr[3], 1);
+    expect_u32("far_branch r4", ppc.cpu.gpr[4], 2);
+    report("far_branch", before);
 }
 
 static void test_compare_cr(void)
@@ -1191,7 +1215,7 @@ static void test_jit_branch(void)
         0x38800003u, /* li r4,3 */
         0x7C8903A6u, /* mtctr r4 */
         0x38630001u, /* addi r3,r3,1 */
-        0x42003FFCu, /* bdnz loop */
+        0x4200FFFCu, /* bdnz loop */
         0x38C02000u, /* li r6,0x2000 */
         0x90660000u, /* stw r3,0(r6) */
         0x44000002u  /* sc */
@@ -1233,7 +1257,7 @@ static void test_jit_branch(void)
     expect_u32("jit_branch_ctr r3", ppc.cpu.gpr[3], 3);
     expect_u32("jit_branch_ctr ctr", ppc.cpu.ctr, 0);
     expect_u32("jit_branch_ctr mem", get32(DATA_BASE), 3);
-    expect_jit_source("jit_branch_ctr", 0x42003FFCu);
+    expect_jit_source("jit_branch_ctr", 0x4200FFFCu);
     report("jit_branch", before);
 }
 
@@ -6643,6 +6667,7 @@ int main(void)
     test_arithmetic();
     test_loop();
     test_compare_branch();
+    test_far_branch();
     test_compare_cr();
     test_load_store();
     test_mul_div();

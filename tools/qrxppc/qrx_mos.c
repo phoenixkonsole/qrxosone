@@ -902,13 +902,16 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
                     QRX_D(1), QRX_A(0), QRX_A(1), m->ppc.cpu.lr);
         return 0;
     }
-    if (m->trace)
+    if (m->trace && f->sysv)
+        qrx_mos_log(m, "%s/%s (SysV) r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x",
+                    lib->def->name, f->name, QRX_R(4), QRX_R(5), QRX_R(6), QRX_R(7), QRX_R(8));
+    else if (m->trace)
         qrx_mos_log(m, "%s/%s D0=%08x D1=%08x D2=%08x A0=%08x A1=%08x A2=%08x",
                     lib->def->name, f->name, QRX_D(0), QRX_D(1), QRX_D(2),
                     QRX_A(0), QRX_A(1), QRX_A(2));
     r = f->fn(m);
     if (m->trace)
-        qrx_mos_log(m, "  -> %08x", r);
+        qrx_mos_log(m, "  -> %08x%s", r, f->sysv ? " (SysV)" : "");
     return r;
 }
 
@@ -1433,10 +1436,32 @@ dispatched:
         case QRX_PPC_HALT:
             stop(m, "jump to address 0 (lr 0x%08x)", m->ppc.cpu.lr);
             break;
-        case QRX_PPC_FAULT:
-            stop(m, "memory fault at 0x%08x, pc 0x%08x, lr 0x%08x",
-                 m->ppc.fault_addr, pc, m->ppc.cpu.lr);
+        case QRX_PPC_FAULT: {
+            /* the callers, from the stack's back chain (SysV: LR at 4) */
+            char bt[200] = "";
+            uint32_t sp = m->ppc.cpu.gpr[1], k;
+            size_t n = 0;
+            for (k = 0; k < 10 && sp && qrx_mos_valid(m, sp, 8); k++) {
+                uint32_t next = qrx_mos_rd32(m, sp);
+                if (!next || next <= sp || !qrx_mos_valid(m, next + 4, 4))
+                    break;
+                n += (size_t)snprintf(bt + n, sizeof(bt) - n, " %08x", qrx_mos_rd32(m, next + 4));
+                if (n >= sizeof(bt))
+                    break;
+                sp = next;
+            }
+#ifdef QRX_PPC_DEBUG
+            {
+                extern void qrx_ppc_dump_ring(unsigned n);
+                const char *e = getenv("QRX_DBG_RING");
+                if (e)
+                    qrx_ppc_dump_ring((unsigned)atoi(e));
+            }
+#endif
+            stop(m, "memory fault at 0x%08x, pc 0x%08x, lr 0x%08x, callers%s",
+                 m->ppc.fault_addr, pc, m->ppc.cpu.lr, bt);
             break;
+        }
         case QRX_PPC_ILLEGAL:
             stop(m, "illegal instruction %08x at 0x%08x",
                  qrx_mos_rd32(m, pc), pc);
