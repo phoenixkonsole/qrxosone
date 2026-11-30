@@ -58,6 +58,30 @@ chk64 /bin/tar -cf - /etc/apt
 chk64 /bin/bash -c 'echo $((6*7)); for i in 1 2 3; do echo $i; done'
 [[ -x /usr/bin/python3 ]] && chk64 /usr/bin/python3 -c 'import json,hashlib,re; print(hashlib.sha1(json.dumps(list(range(50))).encode()).hexdigest(), re.sub("a+","-","baaac"))'
 [[ -x /usr/bin/perl ]] && chk64 /usr/bin/perl -e 'print join(",", map {$_**2} 1..20), "\n"'
+# threads (pthreads: mutex, condvar, barrier, TLS, atomics, timed wait) and sockets (TCP between
+# threads, nonblocking connect, SCM_RIGHTS, epoll, eventfd), native against qrx-x64
+gcc -O2 -pthread -o thr64 "$HERE/tests/x64/thr.c" && gcc -O2 -pthread -w -o net64 "$HERE/tests/x64/net.c"
+[[ "$(./thr64)" == "$(timeout 600 ./qrx-x64 ./thr64)" ]] && ok "x86-64 pthreads == native" || ko "x86-64 pthreads"
+[[ "$(./net64)" == "$(timeout 600 ./qrx-x64 ./net64)" ]] && ok "x86-64 sockets/epoll/eventfd/SCM_RIGHTS == native" || ko "x86-64 sockets"
+# processes and signals: fork/vfork/execve/wait, handlers, frames, sigreturn, EINTR, alarm, sigsuspend,
+# SIGSEGV/SIGFPE handlers, SIGPIPE, pipes between processes; then real programs that fork and exec
+gcc -O1 -pthread -w -o sig64 "$HERE/tests/x64/sig.c"
+[[ "$(./sig64 2>&1)" == "$(timeout 600 ./qrx-x64 ./sig64 2>&1)" ]] && ok "x86-64 signals and processes == native" || ko "x86-64 signals and processes"
+chk64 /bin/bash -c 'ls /etc | sort -r | head -3; x=$(echo hallo | tr a-z A-Z); echo $x; (exit 3); echo sub=$?'
+chk64 /bin/bash -c '{ for i in 1 2 3; do (echo job$i) & done; wait; } | sort; echo all done'
+chk64 /bin/bash -c 'seq 1 20 | xargs -P 4 -n 5 echo | sort; find /etc/apt -name "*.list" -exec wc -l {} \; | sort'
+printf '#!/bin/sh\necho script args: "$@"\nexit 5\n' > s64.sh; chmod +x s64.sh
+chk64 /bin/bash -c './s64.sh a b; echo exit=$?'
+[[ -x /usr/bin/python3 ]] && chk64 /usr/bin/python3 -c 'import subprocess, multiprocessing as m
+def f(x): return x*x
+if __name__=="__main__":
+    print(subprocess.run(["sort"], input=b"b\na\n", capture_output=True).stdout)
+    with m.Pool(3) as p: print(sum(p.map(f, range(200))))'
+if command -v git >/dev/null; then rm -rf gitn gite
+  n="$(bash -c 'git init -q gitn && cd gitn && echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm m && git log --oneline | wc -l' 2>&1)"
+  e="$(timeout 900 ./qrx-x64 /bin/bash -c 'git init -q gite && cd gite && echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm m && git log --oneline | wc -l' 2>&1)"
+  [[ "$n" == "$e" ]] && ok "x86-64 git init/add/commit/log" || ko "x86-64 git: $e"; fi
+[[ -x /usr/bin/python3 ]] && { [[ "$(python3 "$HERE/tests/x64/web.py")" == "$(timeout 900 ./qrx-x64 /usr/bin/python3 "$HERE/tests/x64/web.py")" ]] && ok "x86-64 python3 threaded http.server + urllib == native" || ko "x86-64 python3 http"; }
 
 # 2. x87 differential test
 gcc -m32 -static -O1 -mfpmath=387 -fno-pie -o fpu "$HERE/tests/fpu-diff.c" -lm

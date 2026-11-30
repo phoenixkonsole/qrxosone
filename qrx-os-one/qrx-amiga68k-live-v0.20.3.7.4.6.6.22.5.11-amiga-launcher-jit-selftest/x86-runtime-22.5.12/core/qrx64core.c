@@ -44,12 +44,19 @@ X86_INLINE void st16(uint8_t *q, uint16_t v) { memcpy(q, &v, 2); }
 X86_INLINE void st32(uint8_t *q, uint32_t v) { memcpy(q, &v, 4); }
 #endif
 
-static void tlb_flush(x64cpu *c)
+void x64_tlb_flush(x64cpu *c)
 {
     memset(c->tlb_rtag, 0, sizeof(c->tlb_rtag));
     memset(c->tlb_wtag, 0, sizeof(c->tlb_wtag));
     c->f_lim = 0;
+    c->mem_seen = c->mem->serial;
+}
+/* a mapping change: this thread's TLB now, the others when they run next */
+static void tlb_flush(x64cpu *c)
+{
     c->map_serial++;
+    c->mem->serial++;
+    x64_tlb_flush(c);
 }
 
 void x64_init(x64cpu *c)
@@ -60,6 +67,15 @@ void x64_init(x64cpu *c)
     c->ftw = 0xFFFF;
     c->mxcsr = 0x1F80u;
     c->sreg[X86_CS] = 0x33; c->sreg[X86_SS] = 0x2B;
+    c->mem = (x64mem *)calloc(1, sizeof(x64mem));
+    if (c->mem) c->mem->refs = 1;
+}
+void x64_share_mem(x64cpu *c, x64cpu *of)
+{
+    if (c->mem && !--c->mem->refs) free(c->mem);
+    c->mem = of->mem;
+    c->mem->refs++;
+    x64_tlb_flush(c);
 }
 
 static x86page *pg_slot(x64cpu *c, uint64_t a, int create)
@@ -68,12 +84,12 @@ static x86page *pg_slot(x64cpu *c, uint64_t a, int create)
     unsigned i1, i2;
     if (a >> X64_VA_BITS) return NULL;
     i1 = (unsigned)(a >> 36); i2 = (unsigned)(a >> 24) & (X64_L2 - 1u);
-    l2 = c->l1[i1];
+    l2 = c->mem->l1[i1];
     if (!l2) {
         if (!create) return NULL;
         l2 = (x86page **)calloc(X64_L2, sizeof(*l2));
         if (!l2) return NULL;
-        c->l1[i1] = l2;
+        c->mem->l1[i1] = l2;
     }
     l3 = l2[i2];
     if (!l3) {
@@ -86,21 +102,55 @@ static x86page *pg_slot(x64cpu *c, uint64_t a, int create)
 }
 static x86page *pg(x64cpu *c, uint64_t a) { x86page *p = pg_slot(c, a, 0); return p && p->mem ? p : NULL; }
 
-void x64_free(x64cpu *c)
+void x64_mem_release(x64mem *m)
 {
     unsigned i, j, k;
+    if (!m || --m->refs) return;                 /* other threads still use it */
     for (i = 0; i < X64_L1; i++) {
-        if (!c->l1[i]) continue;
+        if (!m->l1[i]) continue;
         for (j = 0; j < X64_L2; j++) {
-            x86page *t = c->l1[i][j];
+            x86page *t = m->l1[i][j];
             if (!t) continue;
             for (k = 0; k < X64_L3; k++) if (!(t[k].flags & X86_PG_EXT)) free(t[k].mem);
             free(t);
         }
-        free(c->l1[i]);
-        c->l1[i] = NULL;
+        free(m->l1[i]);
     }
-    tlb_flush(c);
+    free(m);
+}
+void x64_free(x64cpu *c)
+{
+    x64mem *m = c->mem;
+    c->mem = NULL;
+    x64_mem_release(m);
+}
+x64mem *x64_mem_clone(const x64mem *m)
+{
+    unsigned i, j, k;
+    x64mem *n = (x64mem *)calloc(1, sizeof(*n));
+    if (!n) return NULL;
+    n->refs = 1;
+    for (i = 0; i < X64_L1; i++) {
+        if (!m->l1[i]) continue;
+        if (!(n->l1[i] = (x86page **)calloc(X64_L2, sizeof(x86page *)))) goto oom;
+        for (j = 0; j < X64_L2; j++) {
+            const x86page *t = m->l1[i][j];
+            x86page *u;
+            if (!t) continue;
+            if (!(u = n->l1[i][j] = (x86page *)calloc(X64_L3, sizeof(x86page)))) goto oom;
+            for (k = 0; k < X64_L3; k++) {
+                if (!t[k].mem) continue;
+                u[k].flags = t[k].flags;
+                if (t[k].flags & X86_PG_EXT) { u[k].mem = t[k].mem; continue; }
+                if (!(u[k].mem = (uint8_t *)malloc(X86_PAGE_SIZE))) goto oom;
+                memcpy(u[k].mem, t[k].mem, X86_PAGE_SIZE);
+            }
+        }
+    }
+    return n;
+oom:
+    x64_mem_release(n);
+    return NULL;
 }
 
 int x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable)
@@ -112,6 +162,20 @@ int x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable)
         if (!t) return 0;
         if (!t->mem) { t->mem = (uint8_t *)calloc(1, X86_PAGE_SIZE); if (!t->mem) return 0; }
         t->flags = (t->flags & X86_PG_EXT) | (writable ? X86_PG_W : 0);
+    }
+    return 1;
+}
+int x64_map_ext(x64cpu *c, uint64_t addr, uint64_t size, uint8_t *host, int writable)
+{
+    uint64_t off;
+    if ((addr | size) & X86_PAGE_MASK) return 0;
+    tlb_flush(c);
+    for (off = 0; off < size; off += X86_PAGE_SIZE) {
+        x86page *t = pg_slot(c, addr + off, 1);
+        if (!t) return 0;
+        if (t->mem && !(t->flags & X86_PG_EXT)) free(t->mem);
+        t->mem = host + off;
+        t->flags = X86_PG_EXT | (writable ? X86_PG_W : 0);
     }
     return 1;
 }
@@ -140,19 +204,29 @@ void x64_unmap(x64cpu *c, uint64_t addr, uint64_t size)
 }
 int x64_is_mapped(x64cpu *c, uint64_t addr) { return pg(c, addr) != NULL; }
 uint8_t *x64_host_ptr(x64cpu *c, uint64_t a) { x86page *p = pg(c, a); return p ? p->mem + (a & X86_PAGE_MASK) : NULL; }
-int x64_write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n)
+static int write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n, int force)
 {
     const uint8_t *s = (const uint8_t *)src;
+    uint64_t a = addr, left = n;
+    /* check every page first: a guest's kernel call either writes everything or nothing */
+    while (left) {
+        x86page *p = pg(c, a);
+        uint64_t k = X86_PAGE_SIZE - (a & X86_PAGE_MASK);
+        if (!p || (!force && !(p->flags & X86_PG_W))) return 0;
+        if (k > left) k = left;
+        a += k; left -= k;
+    }
     while (n) {
         x86page *p = pg(c, addr);
         uint64_t off = addr & X86_PAGE_MASK, k = X86_PAGE_SIZE - off;
-        if (!p) return 0;
         if (k > n) k = n;
         memcpy(p->mem + off, s, (size_t)k);
         s += k; addr += k; n -= k;
     }
     return 1;
 }
+int x64_write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n) { return write_mem(c, addr, src, n, 0); }
+int x64_write_mem_force(x64cpu *c, uint64_t addr, const void *src, uint64_t n) { return write_mem(c, addr, src, n, 1); }
 int x64_read_mem(x64cpu *c, uint64_t addr, void *dst, uint64_t n)
 {
     uint8_t *d = (uint8_t *)dst;
@@ -734,6 +808,27 @@ static int simd64_exec(x64cpu *c, prefix_t *p, uint8_t op, uint64_t start)
     }
     (void)start;
     return 0;
+}
+
+int x64_save_fpu(x64cpu *c, uint64_t addr)
+{
+    jmp_buf jb, *old = c->jb;
+    int ok = 0, fault = c->fault;
+    uint64_t fe = c->fault_eip, fa = c->fault_addr;
+    c->jb = &jb;
+    if (!setjmp(jb)) { simd_fxsave(c, addr); ok = 1; }
+    c->jb = old; c->fault = fault; c->fault_eip = fe; c->fault_addr = fa;
+    return ok;
+}
+int x64_load_fpu(x64cpu *c, uint64_t addr)
+{
+    jmp_buf jb, *old = c->jb;
+    int ok = 0, fault = c->fault;
+    uint64_t fe = c->fault_eip, fa = c->fault_addr;
+    c->jb = &jb;
+    if (!setjmp(jb)) { simd_fxrstor(c, addr); ok = 1; }
+    c->jb = old; c->fault = fault; c->fault_eip = fe; c->fault_addr = fa;
+    return ok;
 }
 
 /* ======================================================================= execute */

@@ -203,6 +203,7 @@ qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint
     m->entry = img.entry;
     m->ext = o;
     m->ext_magic = os4_magic;
+    m->keep_tasks = 1;
     setup_interfaces(m, o);
     return QRX_MOS_OK;
 }
