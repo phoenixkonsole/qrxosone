@@ -14,13 +14,15 @@ linked-in module and the Mod/Part directory keeps its Python files (Init.py, BOP
 import os, subprocess, sys
 
 def qualified(name, archive):
-    """The import name: PySide6's modules (Qt*.cpython-313.a) live in the package PySide6,
-    shiboken6's (site-packages/shiboken6/Shiboken....a) in shiboken6; FreeCAD's are top level."""
+    """The import name: PySide6's modules (lib/Qt*.cpython-313.a) live in the package PySide6; a
+    module under site-packages in the package of its directory (shiboken6/Shiboken, pivy/_coin,
+    numpy/_core/_multiarray_umath, ...); FreeCAD's are top level."""
     base = os.path.basename(archive)
-    if base.startswith('Qt') and '.cpython-' in base:
+    if base.startswith('Qt') and '.cpython-' in base and '/site-packages/' not in archive:
         return 'PySide6.' + name
-    if os.path.basename(os.path.dirname(archive)) == 'shiboken6':
-        return 'shiboken6.' + name
+    if '/site-packages/' in archive:
+        pkg = os.path.dirname(archive.split('/site-packages/', 1)[1])
+        return '.'.join(pkg.split('/') + [name]) if pkg else name
     return name
 
 def main():

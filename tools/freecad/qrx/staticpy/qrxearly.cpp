@@ -53,7 +53,16 @@ void qrxTerminate()
 }
 struct Early
 {
-    Early() { std::set_terminate(qrxTerminate); }
+    Early()
+    {
+        std::set_terminate(qrxTerminate);
+        // QRX_FC_ANCHOR: where the program's .text lies, before any other static object is built
+        // (for a crash in a static initializer: tools/armithlon/aros-qrx/qrxbt.py-style naming)
+        if (getenv("QRX_FC_ANCHOR")) {
+            fprintf(stderr, "QRXBT anchor %p (qrxTerminate)\n", reinterpret_cast<void*>(&qrxTerminate));
+            fflush(stderr);
+        }
+    }
 };
 Early early __attribute__((init_priority(101)));
 }  // namespace

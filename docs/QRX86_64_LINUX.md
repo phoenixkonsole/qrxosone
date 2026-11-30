@@ -144,7 +144,17 @@ Unveränderte x86-64-Linux-Binärdateien von Chromium 158 (Chrome for Testing au
 | `chrome-headless-shell --no-sandbox --headless --disable-gpu --single-process --screenshot` | PNG **byte-identisch** zum nativen Lauf (12 s statt 0,5 s): `docs/qrx-x64-chromium-headless.png` |
 | volles `chrome --no-sandbox --single-process --no-zygote --disable-gpu` auf X11 (Xvfb) | Browserfenster mit Tabs, Adresszeile, Infoleisten und der gerenderten Seite inklusive JavaScript: `docs/qrx-x64-chromium-window.png` |
 
+| volles `chrome --no-sandbox --disable-gpu` **mit mehreren Prozessen** (Browser, Zygoten, Netzwerkdienst, Renderer, Crashpad) auf X11, dazu `--disable-extensions --disable-component-update --disable-background-networking` | Seite inklusive JavaScript nach rund 60 s im Fenster: `docs/qrx-x64-chromium-window-multiprocess.png` |
+
 ![Chromium im QRX-Interpreter](qrx-x64-chromium-window.png)
+
+![Chromium mit mehreren Prozessen im QRX-Interpreter](qrx-x64-chromium-window-multiprocess.png)
+
+Ohne die drei Schalter erscheint das Fenster mit Tabs und Adresszeile, die Seite bleibt aber auf
+„Loading...“. Dann laufen Erweiterungs-Renderer, Komponenten-Updates und Downloads im
+Hintergrund. Sie belegen den Interpreter, und der Netzwerkdienst beendet sich einmal und wird
+neu gestartet. Das ist noch offen. `QRX64_FAULTS=1` schreibt jetzt bei jedem `execve` die
+Kommandozeile ins Log, damit sich Prozessnummern ihren Rollen zuordnen lassen.
 
 Was dafür nötig war (alles in `linux64/qrx64linux.c`):
 

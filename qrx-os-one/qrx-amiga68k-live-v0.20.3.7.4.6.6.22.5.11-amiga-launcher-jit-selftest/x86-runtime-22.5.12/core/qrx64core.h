@@ -88,6 +88,8 @@ void     x64_share_mem(x64cpu *c, x64cpu *of);
 static inline void x64_sync_mem(x64cpu *c);
 int      x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable);   /* zero-filled */
 int      x64_is_mapped(x64cpu *c, uint64_t addr);
+/* MADV_DONTNEED: the private (not shared/host) pages of [addr, addr+size) read back as zero */
+void     x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size);
 /* map [addr, addr+size) (page aligned) onto host memory: shared memory, never freed here */
 int      x64_map_ext(x64cpu *c, uint64_t addr, uint64_t size, uint8_t *host, int writable);
 int      x64_protect(x64cpu *c, uint64_t addr, uint64_t size, int writable);

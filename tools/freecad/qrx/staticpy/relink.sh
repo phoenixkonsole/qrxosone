@@ -16,10 +16,13 @@ while read -r a; do
 done < <(find "$B" -name '*.a' -not -path '*/qrx-static/*' | sort)
 [ ${#MODS[@]} -gt 0 ] || { echo "relink: no module archives in $B"; exit 1; }
 # the GUI modules only into the GUI program; each program its own table
-# PySide6 and shiboken6 (pkgs/pyside6.sh) into the GUI program too: FreeCAD's Python workbenches
+# PySide6, shiboken6, pivy and numpy (pkgs/pyside6.sh, pivy.sh, numpy.sh) into the GUI program too:
+# FreeCAD's Python workbenches
 PYSIDE_MODS=()
-for m in "$FC_STAGE"/lib/Qt*.cpython-313.a "$FC_STAGE"/lib/python3.13/site-packages/shiboken6/Shiboken.cpython-313.a; do
+for m in "$FC_STAGE"/lib/Qt*.cpython-313.a $(find "$FC_STAGE/lib/python3.13/site-packages" -name '*.cpython-313.a' | sort); do
   case $(basename "$m") in QtExampleIcons*) continue;; esac
+  # numpy's test modules stay out
+  case $m in */numpy/_core/_*tests.cpython-313.a|*/numpy/_core/_simd.cpython-313.a) continue;; esac
   [ -f "$m" ] && PYSIDE_MODS+=("$m")
 done
 CMD_MODS=(); for m in "${MODS[@]}"; do case $(basename "$m") in *Gui.a|*Gui.so|CAMSimulator.a) ;; *) CMD_MODS+=("$m");; esac; done

@@ -1635,6 +1635,14 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
     l64file *f;
     *done = 1;
     switch (nr) {
+    case 28: {                                                   /* madvise */
+        /* MADV_DONTNEED/MADV_REMOVE: private pages read back as zero afterwards (glibc's arenas
+         * count on it when they shrink and grow again); shared pages keep their contents */
+        if (a3 == 4 || a3 == 9) {
+            if (a1 & X86_PAGE_MASK) return NEG(L_EINVAL);
+            x64_zero_private(PCPU(p), a1, (a2 + X86_PAGE_MASK) & ~(uint64_t)X86_PAGE_MASK);
+        }
+        return 0; }
     case 27: {                                                   /* mincore: resident = mapped */
         uint64_t n = (a2 + X86_PAGE_MASK) / X86_PAGE_SIZE, i;
         for (i = 0; i < n; i++) { uint8_t v = x64_is_mapped(PCPU(p), a1 + i * X86_PAGE_SIZE) ? 1 : 0; if (!v) return NEG(L_ENOMEM); if (!x64_write_mem(PCPU(p), a3 + i, &v, 1)) return NEG(L_EFAULT); }
@@ -2026,6 +2034,11 @@ static uint64_t do_execve(l64proc *p, uint64_t pa, uint64_t av, uint64_t ev)
         }
         free_strv(argv); free_strv(envp);
         return NEG(8);
+    }
+    if (p->o->trace || getenv("QRX64_FAULTS")) {                 /* which process is which */
+        fprintf(stderr, "qrx-x64: pid %d execve %s", p->pid, g);
+        for (i = 1; i < argc; i++) fprintf(stderr, " %.200s", argv[i]);
+        fputc('\n', stderr);
     }
     /* the point of no return */
     for (x = p->threads; x; x = x->next) if (x != t && !x->dead) { x->dead = 1; if (x->cpu.mem) x64_free(&x->cpu); }

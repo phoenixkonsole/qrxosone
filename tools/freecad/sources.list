@@ -32,3 +32,6 @@ utfcpp          universe utfcpp_4.0.9.orig.tar.gz
 # SMESH's MED files: HDF5 (1.14: no programs run at build time) and med-fichier with Debian's patches for it
 hdf5            universe hdf5_1.14.6+repack.orig.tar.gz
 med-fichier     universe med-fichier_4.1.0+repack.orig.tar.gz
+pivy            universe pivy_0.6.10.orig.tar.gz
+numpy           main     numpy_2.2.4+ds.orig.tar.xz
+python-packaging main     python-packaging_24.2.orig.tar.gz
