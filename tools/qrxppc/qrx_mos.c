@@ -1403,6 +1403,47 @@ void qrx_mos_dump_tasks(qrx_mos_t *m)
     }
 }
 
+/* --mostrace: a MorphOS program's own trace buffer ("MOSTRACE:" then
+ * entries ending in '|', as BlueFox's MorphOSTrace writes them), what was
+ * added since the last beat */
+static void mostrace(qrx_mos_t *m)
+{
+    uint32_t k, end;
+    if (!m->mostrace)
+        return;
+    if (!m->mostrace_at) {
+        for (k = 0; k < m->nsec && !m->mostrace_at; k++) {
+            uint32_t a = m->sec[k].base, e = a + m->sec[k].size;
+            if (!a || e > m->mem_size)
+                continue;
+            for (; a + 9 <= e; a += 4)
+                if (m->mem[a] == 'M' && memcmp(m->mem + a, "MOSTRACE:", 9) == 0) {
+                    m->mostrace_at = a;
+                    m->mostrace_done = 9;
+                    break;
+                }
+        }
+        if (!m->mostrace_at)
+            return;
+    }
+    end = m->mostrace_done;
+    while (end < 262144u && m->mostrace_at + end < m->mem_size && m->mem[m->mostrace_at + end])
+        end++;
+    while (end > m->mostrace_done && m->mem[m->mostrace_at + end - 1] != '|')
+        end--;                          /* whole entries only */
+    if (end > m->mostrace_done) {
+        uint32_t a;
+        fputs("[mostrace] ", stderr);
+        for (a = m->mostrace_done; a < end; a++) {
+            char c = (char)m->mem[m->mostrace_at + a];
+            fputc(c == '|' ? '\n' : c, stderr);
+            if (c == '|' && a + 1 < end)
+                fputs("[mostrace] ", stderr);
+        }
+        m->mostrace_done = end;
+    }
+}
+
 /* --heartbeat: progress and the tasks every heartbeat_ms */
 static void heartbeat(qrx_mos_t *m)
 {
@@ -1418,6 +1459,7 @@ static void heartbeat(qrx_mos_t *m)
                 (unsigned long long)m->insns, m->lib_calls, m->switches, m->heap_used >> 10);
         qrx_mos_jit_report(m);
         qrx_mos_dump_tasks(m);
+        mostrace(m);
     }
 }
 

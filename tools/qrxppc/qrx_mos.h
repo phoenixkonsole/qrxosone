@@ -260,6 +260,8 @@ typedef struct qrx_mos {
     uint32_t heartbeat_ms;   /* --heartbeat: progress and task dump this often (0: off) */
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
+    int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
+    uint32_t mostrace_at, mostrace_done;
     uint64_t next_beat;
 } qrx_mos_t;
 
