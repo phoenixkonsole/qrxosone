@@ -355,6 +355,23 @@ static void test_far_branch(void)
     report("far_branch", before);
 }
 
+static void test_add_overflow(void)
+{
+    static const uint32_t code[] = {
+        0x3CA07FFFu, /* lis r5,0x7fff */
+        0x60A5FFFFu, /* ori r5,r5,0xffff */
+        0x38C00001u, /* li r6,1 */
+        0x7C653615u, /* addo. r3,r5,r6 */
+        0x44000002u  /* sc */
+    };
+    unsigned before = failures;
+    expect_status("addo", start(code, 5), QRX_PPC_TRAP);
+    expect_u32("addo r3", ppc.cpu.gpr[3], 0x80000000u);
+    expect_u32("addo xer ov/so", ppc.cpu.xer & 0xC0000000u, 0xC0000000u);
+    expect_u32("addo cr0", ppc.cpu.cr >> 28, 0x9u);
+    report("add_overflow", before);
+}
+
 static void test_compare_cr(void)
 {
     static const uint32_t code[] = {
@@ -6668,6 +6685,7 @@ int main(void)
     test_loop();
     test_compare_branch();
     test_far_branch();
+    test_add_overflow();
     test_compare_cr();
     test_load_store();
     test_mul_div();

@@ -1407,6 +1407,26 @@ static uint32_t d_setstub(qrx_mos_t *m)
     return DOSTRUE;
 }
 
+/* Info(lock, InfoData): a validated DOS volume, 512-byte blocks,
+ * 8 GB with 2 GB used (the host volume's real numbers do not matter to
+ * programs; they only check that there is room) */
+static uint32_t d_info(qrx_mos_t *m)
+{
+    uint32_t id = QRX_D(2);
+    if (!id || !qrx_mos_valid(m, id, 36))
+        return 0;
+    WR32(id + 0, 0);                  /* id_NumSoftErrors */
+    WR32(id + 4, 0);                  /* id_UnitNumber */
+    WR32(id + 8, 82);                 /* id_DiskState: ID_VALIDATED */
+    WR32(id + 12, 16u * 1024u * 1024u); /* id_NumBlocks */
+    WR32(id + 16, 4u * 1024u * 1024u);  /* id_NumBlocksUsed */
+    WR32(id + 20, 512);               /* id_BytesPerBlock */
+    WR32(id + 24, 0x444F5300u);       /* id_DiskType: ID_DOS_DISK */
+    WR32(id + 28, 0);                 /* id_VolumeNode */
+    WR32(id + 32, 0);                 /* id_InUse */
+    return DOSTRUE;
+}
+
 static uint32_t d_checksignal(qrx_mos_t *m)
 {
     uint32_t mask = QRX_D(1), got = m->sig_recvd & mask;
@@ -2078,6 +2098,17 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -90, "UnLock", d_unlock, 0 },
     { -96, "DupLock", d_duplock, 0 },
     { -102, "Examine", d_examine, 0 },
+    { -114, "Info", d_info, 0 },
+    /* record locks: one program owns its files here, so every lock
+     * is granted at once */
+    { -270, "LockRecord", d_setstub, 0 },
+    { -276, "LockRecords", d_setstub, 0 },
+    { -282, "UnLockRecord", d_setstub, 0 },
+    { -288, "UnLockRecords", d_setstub, 0 },
+    { -1080, "LockRecord64", d_setstub, 1 },
+    { -1086, "LockRecords64", d_setstub, 1 },
+    { -1092, "UnLockRecord64", d_setstub, 1 },
+    { -1098, "UnLockRecords64", d_setstub, 1 },
     { -432, "ExAll", d_exall, 0 },
     { -990, "ExAllEnd", d_exallend, 0 },
     /* SystemV entries (the vector's address word 2 bytes further down) */
