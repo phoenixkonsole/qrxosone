@@ -786,11 +786,12 @@ static int pton6(const char *src, uint8_t *dst)
     uint16_t w[8] = { 0 };
     int n = 0, gap = -1;
     const char *p = src;
-    if (*p == ':') { if (p[1] != ':') return 0; p++; }
     while (*p) {
+        /* "::" (at the start, between groups or at the end): the one gap of zero words. A single
+           ':' only follows a group and is consumed there. */
         if (*p == ':') {
-            if (gap >= 0) return 0;
-            gap = n; p++;
+            if (p[1] != ':' || gap >= 0) return 0;
+            gap = n; p += 2;
             if (!*p) break;
             continue;
         }
@@ -810,7 +811,7 @@ static int pton6(const char *src, uint8_t *dst)
         }
         if (!k) return 0;
         w[n++] = (uint16_t)v;
-        if (*p == ':') { if (p[1] == ':') continue; p++; if (!*p) return 0; }
+        if (*p == ':') { if (p[1] == ':') continue; p++; if (!*p || *p == ':') return 0; }
         else if (*p) return 0;
     }
     if (gap >= 0) {
