@@ -1291,6 +1291,77 @@ static int door_quantum(x86cpu *c, uint32_t stop_eip)
     }
     return 0;
 }
+#elif defined(__m68k64__)
+#include <stddef.h>
+/* QRX OS One 64: the 68100EC64 board runs x86 code on the host (service 17, the engine's
+ * full68k/qrx_ec64_x86door.c, offsets in include/qrx_ec64_x86door.h), with the door's JIT on
+ * AArch64 hosts. Only the code: API thunks, INT n and faults come back here, and sound, network
+ * and MIDI stay with qrx-win32 itself (c->door stays 0, c->hostrun is set). */
+#define EC64_REG64(off) (*(volatile uint64_t *)(0xFFFFFFFF00000000ull + (off)))
+#define EC64_REG32(off) (*(volatile uint32_t *)(0xFFFFFFFF00000000ull + (off)))
+#define EC64_MAGIC 0x5152584543363442ull
+#define EC64_HOST_CALL 0x400u
+#define EC64_FEATURES 0x408u
+#define EC64_SVC_X86 17u
+#define EC64_FEATURE_X86 128u
+#define DOOR_QUANTUM 250000u
+enum { XQ_OP = 3, XQ_STATUS = 2, XQ_R = 4, XQ_EIP = 12, XQ_EFLAGS = 13, XQ_SREG = 14, XQ_SBASE = 20, XQ_TLS = 26,
+       XQ_ST = 35, XQ_TOP = 51, XQ_FSW, XQ_FCW, XQ_FTW, XQ_DIR, XQ_DIR_LO, XQ_SERIAL, XQ_HLE_BASE, XQ_HLE_COUNT,
+       XQ_STOP, XQ_LIMIT, XQ_EXECUTED, XQ_PGSIZE, XQ_PGFLAGS, XQ_SIMD_LIVE, XQ_MXCSR, XQ_XMM, XQ_MMX = XQ_XMM + 32,
+       XQ_WORDS = XQ_MMX + 16 };
+static uint32_t ec64_q[XQ_WORDS] __attribute__((aligned(8)));
+static void ec64_x86_call(x86cpu *c, uint32_t op)
+{
+    uint64_t dir = (uint64_t)(uintptr_t)c->dir;
+    ec64_q[0] = EC64_SVC_X86; ec64_q[XQ_OP] = op;
+    ec64_q[XQ_DIR] = (uint32_t)(dir >> 32); ec64_q[XQ_DIR_LO] = (uint32_t)dir;
+    ec64_q[XQ_SERIAL] = c->map_serial;
+    ec64_q[XQ_PGSIZE] = (uint32_t)sizeof(x86page); ec64_q[XQ_PGFLAGS] = (uint32_t)offsetof(x86page, flags);
+    __asm__ volatile("" ::: "memory");
+    EC64_REG64(EC64_HOST_CALL) = (uint64_t)(uintptr_t)ec64_q;
+    __asm__ volatile("" ::: "memory");
+}
+int x86_door_enable(x86cpu *c)
+{
+    static int ok = -1;
+    if (ok < 0) ok = EC64_REG64(0) == EC64_MAGIC && (EC64_REG32(EC64_FEATURES) & EC64_FEATURE_X86) != 0;
+    if (!ok) return 0;
+    c->hostrun = 1;
+    return 1;
+}
+/* Of the ARMithlon door's services only "a new program" (7) means something here. */
+int x86_door_call(x86cpu *c, uint32_t *block)
+{
+    if (!c->hostrun || block[0] != 7u) return 0;
+    ec64_x86_call(c, 2u);
+    return 1;
+}
+static int door_quantum(x86cpu *c, uint32_t stop_eip)
+{
+    uint32_t *q = ec64_q;
+    uint32_t limit = c->left < DOOR_QUANTUM ? c->left : DOOR_QUANTUM;
+    int i;
+    for (i = 0; i < 8; i++) { q[XQ_R + i] = c->r[i]; memcpy(&q[XQ_ST + i * 2], &c->st[i], 8); }
+    q[XQ_EIP] = c->eip;
+    q[XQ_EFLAGS] = x86_get_flags(c);
+    for (i = 0; i < 6; i++) { q[XQ_SREG + i] = c->sreg[i]; q[XQ_SBASE + i] = c->sbase[i]; }
+    for (i = 0; i < 3; i++) { q[XQ_TLS + i * 3] = c->tls[i].base; q[XQ_TLS + i * 3 + 1] = c->tls[i].limit; q[XQ_TLS + i * 3 + 2] = (uint32_t)c->tls[i].used; }
+    q[XQ_TOP] = (uint32_t)c->top; q[XQ_FSW] = c->fsw; q[XQ_FCW] = c->fcw; q[XQ_FTW] = c->ftw;
+    q[XQ_HLE_BASE] = c->hle_base; q[XQ_HLE_COUNT] = c->hle_count;
+    q[XQ_STOP] = stop_eip; q[XQ_LIMIT] = limit; q[XQ_EXECUTED] = 0;
+    q[XQ_SIMD_LIVE] = (uint32_t)c->simd_live;
+    if (c->simd_live) { q[XQ_MXCSR] = c->mxcsr; memcpy(&q[XQ_XMM], c->xmm, sizeof(c->xmm)); memcpy(&q[XQ_MMX], c->mmx, sizeof(c->mmx)); }
+    ec64_x86_call(c, 1u);
+    if (q[XQ_STATUS] == 0xFFFFFFFFu) { c->hostrun = 0; return 0; }   /* refused: interpret from here on */
+    if (q[XQ_SIMD_LIVE]) { c->simd_live = 1; c->mxcsr = q[XQ_MXCSR]; memcpy(c->xmm, &q[XQ_XMM], sizeof(c->xmm)); memcpy(c->mmx, &q[XQ_MMX], sizeof(c->mmx)); }
+    for (i = 0; i < 8; i++) { c->r[i] = q[XQ_R + i]; memcpy(&c->st[i], &q[XQ_ST + i * 2], 8); }
+    c->eip = q[XQ_EIP];
+    x86_set_flags(c, q[XQ_EFLAGS]);
+    for (i = 0; i < 6; i++) { c->sreg[i] = (uint16_t)q[XQ_SREG + i]; c->sbase[i] = q[XQ_SBASE + i]; }
+    c->top = (int)q[XQ_TOP]; c->fsw = (uint16_t)q[XQ_FSW]; c->fcw = (uint16_t)q[XQ_FCW]; c->ftw = (uint16_t)q[XQ_FTW];
+    c->left -= q[XQ_EXECUTED] < c->left ? q[XQ_EXECUTED] : c->left;
+    return 0;
+}
 #else
 int x86_door_enable(x86cpu *c) { (void)c; return 0; }
 int x86_door_call(x86cpu *c, uint32_t *block) { (void)c; (void)block; return 0; }
@@ -1318,7 +1389,7 @@ static int run_loop(x86cpu *c, uint32_t stop_eip, int single)
         while (c->eip != stop_eip) {
             if (!c->left && !budget_refill(c))
                 FAULT(c, X86_FAULT_BUDGET, c->eip, "instruction budget exhausted");
-            if (c->door) {
+            if (c->door || c->hostrun) {
                 if (c->yield_hook) c->yield_hook(c);
                 if (door_quantum(c, stop_eip)) continue;
                 if (c->eip == stop_eip) break;

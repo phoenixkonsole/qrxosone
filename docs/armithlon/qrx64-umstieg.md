@@ -307,6 +307,52 @@ Leerlauf), der JIT-Fehler zwischen den Blöcken, asl.library und zlib.
   Für echtes SMP fehlt ein `Forbid()` über alle Kerne: Der Kern mit `Forbid` hält die anderen
   an, bis `Permit`.
 
+## Stand 2026-11-30: x86 läuft auf dem Host (Board-Dienst 17)
+
+Bisher interpretierte qrx-win32 auf QRX OS One 64 den x86-Code selbst, und dieser Interpreter lief
+wiederum als m68k64-Code im EC64. Das sind zwei Schichten. Jetzt reicht qrx-win32 den x86-Code an
+den Host weiter, wie der 32-Bit-Gast über die ARMithlon-Tür:
+
+| Teil | Datei |
+| --- | --- |
+| Board-Dienst 17, Feature-Bit 128 (`QEC64_HOST_X86`) | `engine/full68k/qrx_ec64_x86door.c`, Offsets in `engine/include/qrx_ec64_x86door.h` |
+| Gast-Seite (`__m68k64__`) | `x86-runtime-22.5.12/core/qrx86core.c` (`door_quantum`, `x86_door_enable`), Feld `hostrun` |
+| Standard | An, sobald das Board den Dienst meldet. `SetEnv QRX86_HOST 0` schaltet ihn ab, `QRX_EC64_X86DOOR=0` auf dem Host ebenso |
+
+- **Ablauf:** Der Gast schickt in einem Anfrageblock die Register, die Adresse seines
+  Seitenverzeichnisses (64 Bit), `sizeof(x86page)` (16 Byte) und `offsetof(flags)` (8 Byte). Der Host
+  führt das Programm direkt im Gast-RAM aus, bis er auf etwas stößt, das nur der Gast kann: einen
+  API-Thunk, `INT n`, einen Fehler oder das Ende des Befehlsbudgets. Diesen einen Schritt macht dann
+  der Gast.
+- **JIT:** Auf AArch64-Hosts (Mac M1, Raspberry Pi) übersetzt der x86-JIT der Tür
+  (`qrx86_hostjit.c`) den Code, auf x86-64-Hosts läuft der native Interpreter.
+- **Neu übersetzen nach Gast-Schreibzugriffen:** Schreibt der Gast (m68k64) in x86-Code, den der JIT
+  übersetzt hat, muss die Übersetzung weg. Dazu markiert die Tür ihre Codeseiten in der Code-Map des
+  EC64-JIT. Vor jedem Lauf liest sie aus dem Ring von `code_gen`, welche Granules seitdem
+  beschrieben wurden, wie `jit_catch_up` des EC64-JIT. Ohne EC64-JIT (`QRX_EC64_JIT=0`) gibt es keine
+  Code-Map, und die Tür interpretiert.
+- **Nicht über die Tür:** Ton, Netz und MIDI erledigt qrx-win32 auf AROS 64 weiter selbst
+  (`c->door` bleibt 0). Auch Direct3D, OpenGL und Glide laufen auf QRX OS One 64 noch nicht über den
+  Host.
+
+Geprüft:
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| `tests/ec64_x86door_tests.c` auf x86-64 (Host-Interpreter) | 16 von 16: Schleife, Speicher über Seitengrenzen, Thunk-Stopp, x87 und SSE, umgezogene Seite, neues Programm, Fehlerfall |
+| Derselbe Test für AArch64 unter `qemu-aarch64` (JIT) | 16 von 16, 22 übersetzte Blöcke, 2 verworfene Seiten |
+| Gegenprobe ohne Meldung der Gast-Schreibzugriffe (`QRX_EC64_NO_HOSTWROTE=1`) | Der Test „Immediate vom Gast umgeschrieben“ schlägt fehl, wie er soll |
+| `dxtest.exe` im QRX-OS-One-64-Gast (2 Kerne, x86-64-Host) | Bild Byte für Byte gleich mit der Host-Referenz. Boot plus Test: 20,3 s mit der Tür (113 Mio. x86-Befehle auf dem Host, 3145 Läufe), 178,6 s ohne sie (`Set QRX86_HOST 0`), etwa 8,8-mal so schnell. Auf AArch64 kommt der JIT dazu |
+| `qrx_ec64_tests`, `qrx_ec64_board_tests` | Bestehen weiter |
+
+In beiden Läufen meldet `dxtest` „sound play cursor advances“ als FAIL (Cursor bleibt bei 1881).
+Ohne Ton-Ausgabe (headless, ohne `--audio-wav`) leert niemand den Audio-Ring der Platine. Das ist
+unabhängig von der Tür.
+
+Nicht geprüft: ein ganzer EC64-Gast auf einem AArch64-Host. Der JIT-Pfad ist dort derselbe wie im
+Unit-Test, die Engine selbst war hier nur für x86-64 zu bauen. Mehrere Windows-Programme
+gleichzeitig auf verschiedenen Kernen werden von einem Mutex hintereinander bedient.
+
 ## Reihenfolge
 
 1. **Classic:** Das 32-Bit-System als eigene Instanz in der 64-Bit-Maschine starten, mit gemeinsamem HostFS und Fenster auf dem Mac. Setzt voraus, dass der EC64 im Emulator läuft. Das ist Sache der AROS-64-Arbeit auf `claude/tor-browser-aros68k-343c56`.
@@ -314,5 +360,5 @@ Leerlauf), der JIT-Fehler zwischen den Blöcken, asl.library und zlib.
    - Freddi im 64-Bit-Mac-Build klären.
    - Die Host-Tests als 64-Bit-Lauf in die Regressionsprüfung aufnehmen.
 3. **Übersetzen:** qrx-win32 und den QRX86-Core mit `m68k64-clang` übersetzen, sobald die C-Bibliothek des 64-Bit-AROS steht. Zuerst ohne JIT und headless auf der EC64-Referenzmaschine.
-4. **Long-Mode-JIT** für QRX86. QRXPPC folgt in Absprache.
+4. ~~**Long-Mode-JIT** für QRX86~~: erledigt anders herum, der x86-Code läuft auf dem Host (Dienst 17, 2026-11-30). QRXPPC folgt in Absprache.
 5. **Backend:** CyberGraphics und AHI auf AROS 64. Danach läuft die Spieleliste nativ und wird mit der Survey gegen Classic verglichen.
