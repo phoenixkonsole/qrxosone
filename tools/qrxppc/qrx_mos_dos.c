@@ -448,7 +448,11 @@ static uint32_t d_open(qrx_mos_t *m)
     if (strcmp(name, "*") == 0 || strcasecmp(name, "CONSOLE:") == 0)
         return mode == MODE_OLDFILE ? m->in_fh : m->out_fh;
     if (strncasecmp(name, "NIL:", 4) == 0) {
+#ifdef __AROS__
+        fp = fopen("NIL:", mode == MODE_OLDFILE ? "rb" : "r+b");      /* no /dev/null on AROS */
+#else
         fp = fopen("/dev/null", mode == MODE_OLDFILE ? "rb" : "r+b");
+#endif
         if (!fp)
             return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
         fh = fh_new(m, fp, 0, 0);
