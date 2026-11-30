@@ -2581,12 +2581,13 @@ static int schedule(const char *path)
         for (q = g_procs; q; q = q->next)                  /* timers */
             if (!q->zombie && q->alarm_at && now >= q->alarm_at) { proc_signal(q, 14); q->alarm_at = q->alarm_every ? now + q->alarm_every : 0; }
         /* round robin over all threads of all processes, after the last one run */
-        FOR_THREADS(q, t) {
+        FOR_THREADS(q, t) {                                /* two nested loops: leave both with goto */
             l64thr *x = t;
             if (!first && thr_runnable(x, now)) first = x;
-            if (seen && thr_runnable(x, now)) { pick = x; break; }
+            if (seen && thr_runnable(x, now)) { pick = x; goto picked; }
             if (x == rr) seen = 1;
         }
+picked:
         if (!pick) pick = first;
         if (!pick) {
             /* everyone waits: sleep in the host until a descriptor or the first deadline */
