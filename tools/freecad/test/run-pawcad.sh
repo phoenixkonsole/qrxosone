@@ -9,10 +9,11 @@ set -Eeuo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/../env.sh"
 P="$FC_WORK/pkg"; [ -d "$P/$FC_APP_ID" ] || { echo "no packaged tree in $P: run package-appstore.sh first"; exit 1; }
-cp "$HERE/fctest.py" "$P/$FC_APP_ID/fctest.py"
+cp "$HERE"/*test.py "$P/$FC_APP_ID/"
 QRX_APPS="$P" QRX_LOG="$3.log" QRX_PRE="Stack 16000000
 Set PYTHONHOME /APPS/$FC_APP_ID
 Set FREECAD_EXE /APPS/$FC_APP_ID/bin/FreeCAD
+Set PATH /APPS/$FC_APP_ID/bin
 Set QT_QPA_PLATFORM aros
 Set QT_QPA_FONTDIR /APPS/$FC_APP_ID/lib/fonts
 ${QRX_PRE:-}" QRX_CMD="APPS:$FC_APP_ID/bin/FreeCAD $1" \

@@ -235,6 +235,8 @@ typedef struct qrx_mos {
     uint32_t switches;
     uint32_t slice_used; /* instructions of the running slice */
     void *gui;           /* qrx_mos_gui.c state */
+    void *native;        /* qrx_mos_native.c: libraries loaded from files */
+    void *mui;           /* qrx_mos_mui.c state */
 
     /* Run state. */
     int trace;           /* log every library call to stderr */
@@ -253,6 +255,8 @@ typedef struct qrx_mos {
 } qrx_mos_t;
 
 #define QRX_MOS_EXT_LIB_FIRST 0x800u
+/* pseudo library index of the BOOPSI dispatcher of MUI proxy objects */
+#define QRX_MOS_BOOPSI_LIB 0x7F0u
 
 /* Lifetime. */
 qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size);
@@ -346,6 +350,8 @@ extern const qrx_mos_libdef_t qrx_mos_graphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_locale_lib;
 extern const qrx_mos_libdef_t qrx_mos_timer_dev;
 extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
+extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
+extern const qrx_mos_libdef_t qrx_mos_diskfont_lib;
 
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
@@ -353,6 +359,34 @@ int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);
+/* guest mirrors of host objects the MUI layer hands to custom classes
+ * (only in QRX OS One, where there is a display) */
+uint32_t qrx_mos_gui_font(qrx_mos_t *m, void *textfont);
+uint32_t qrx_mos_gui_screen(qrx_mos_t *m, void *screen);
+uint32_t qrx_mos_gui_rastport(qrx_mos_t *m, void *rastport);
+uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *window);
+uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *drawinfo);
+void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
+
+/* MUI and BOOPSI (qrx_mos_mui.c). */
+extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;
+
+/* Native MorphOS PPC libraries from files (qrx_mos_native.c). */
+uint32_t qrx_mos_native_open(qrx_mos_t *m, const char *name, uint32_t version);
+void qrx_mos_native_close(qrx_mos_t *m, uint32_t base);
+int qrx_mos_native_is(qrx_mos_t *m, uint32_t base);
+int qrx_mos_native_call(qrx_mos_t *m, uint32_t base, int32_t lvo, uint32_t *result);
+void qrx_mos_native_free(qrx_mos_t *m);
+int qrx_mos_host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size);
+uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint32_t msg);
+uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m);
+uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m);
+uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m);
+uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m);
+uint32_t qrx_mos_mui_sigmask(qrx_mos_t *m);  /* host signals the MUI programs wait for */
+void qrx_mos_mui_got(qrx_mos_t *m, uint32_t got);
+int qrx_mos_mui_active(qrx_mos_t *m);
+void qrx_mos_mui_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t *const qrx_mos_libraries[];
 extern const uint32_t qrx_mos_nlibraries;
 

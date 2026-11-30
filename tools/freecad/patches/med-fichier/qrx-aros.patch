@@ -1,0 +1,29 @@
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -134,7 +134,11 @@
+ ## Sources 
+ ADD_SUBDIRECTORY(include)
+ ADD_SUBDIRECTORY(src)
+-ADD_SUBDIRECTORY(tools)
++# QRX OS One: the tools (mdump, medimport, ...) are not needed and medimport does not link statically
++OPTION (MEDFILE_BUILD_TOOLS "Build the MED-file tools" ON)
++IF(MEDFILE_BUILD_TOOLS)
++  ADD_SUBDIRECTORY(tools)
++ENDIF()
+ IF(MEDFILE_BUILD_TESTS)
+   ADD_SUBDIRECTORY(tests)
+ ENDIF()
+diff -ruN a/config/cmake_files/medMacros.cmake b/config/cmake_files/medMacros.cmake
+--- a/config/cmake_files/medMacros.cmake
++++ b/config/cmake_files/medMacros.cmake
+@@ -447,7 +447,8 @@
+     ##
+     ## Requires 1.10.x version
+     ##
+-    IF (NOT HDF_VERSION_MAJOR_REF EQUAL 1 OR NOT HDF_VERSION_MINOR_REF EQUAL 10 OR NOT HDF_VERSION_RELEASE_REF GREATER 1)
++    ## QRX OS One: 1.10.2 or later, 1.14 included (Debian's patches for HDF5 1.14 are applied)
++    IF (NOT HDF_VERSION_MAJOR_REF EQUAL 1 OR HDF_VERSION_MINOR_REF LESS 10 OR (HDF_VERSION_MINOR_REF EQUAL 10 AND NOT HDF_VERSION_RELEASE_REF GREATER 1))
+         MESSAGE(FATAL_ERROR "HDF5 version is ${HDF_VERSION_REF}. Only versions >= 1.10.2 are supported.")
+     ENDIF()
+     ##

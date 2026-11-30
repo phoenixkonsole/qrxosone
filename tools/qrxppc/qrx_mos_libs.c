@@ -371,6 +371,11 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_graphics_lib,
     &qrx_mos_locale_lib,
     &qrx_mos_cybergraphics_lib,
+    &qrx_mos_gadtools_lib,
+    &qrx_mos_diskfont_lib,
+#ifdef __AROS__
+    &qrx_mos_muimaster_lib,   /* Zune: only in QRX OS One */
+#endif
     &qrx_mos_timer_dev,
 };
 

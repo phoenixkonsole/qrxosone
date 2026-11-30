@@ -63,13 +63,34 @@ Bibliothek, Offset, Registern und Aufrufer. So wächst die Abdeckung entlang ech
 - **intuition.library** (`qrx_mos_gui.c`): echte AROS-Fenster auf dem Workbench-Screen –
   OpenWindowTagList und OpenWindow (NewWindow), CloseWindow, ModifyIDCMP, SetWindowTitles, Activate/
   Move/Size/ChangeWindowBox, WindowToFront/Back, WindowLimits, Begin/EndRefresh, RefreshWindowFrame,
-  LockPubScreen/UnlockPubScreen, Get/FreeScreenDrawInfo, EasyRequestArgs als echter Requester, DisplayBeep.
+  LockPubScreen/UnlockPubScreen, Get/FreeScreenDrawInfo, EasyRequestArgs als echter Requester, DisplayBeep;
+  eigene Screens (OpenScreen, OpenScreenTagList mit den SA_-Tags, CloseScreen, ScreenToFront/Back,
+  PubScreenStatus); Gadget-Listen (AddGList, RemoveGList, RefreshGList, RefreshGadgets, On/OffGadget,
+  ActivateGadget); BOOPSI (NewObjectA auch mit eigener MUI-Klasse, DisposeObject, SetAttrsA, GetAttr).
 - **graphics.library:** Pens und Zeichenmodi (SetAPen, SetBPen, SetDrMd, SetABPenDrMd, SetRPAttrsA,
   GetRPAttrsA mit RPTAG_FgColor/BgColor/PenMode), Move/Draw/PolyDraw, RectFill, EraseRect, SetRast,
   DrawEllipse, ScrollRaster, Read/WritePixel, WriteChunkyPixels, Text/TextLength, OpenFont/CloseFont/
-  SetFont, ObtainBestPenA/ReleasePen, GetBitMapAttr, WaitTOF.
+  SetFont, ObtainBestPenA/ReleasePen, GetBitMapAttr, WaitTOF; Bitmaps (AllocBitMap, FreeBitMap,
+  InitBitMap, AllocRaster/FreeRaster, InitRastPort auf eigenen RastPorts im Gastspeicher), Blitter
+  (BltBitMap, BltBitMapRastPort, BltMaskBitMapRastPort, ClipBlit), Palette (SetRGB32, SetRGB4,
+  LoadRGB32, LoadRGB4, GetRGB32, SetRGB32CM, ObtainPen, GetVPModeID), SetWriteMask, SetOutlinePen.
 - **cybergraphics.library:** WritePixelArray, ReadPixelArray, FillPixelArray, Write/ReadRGBPixel,
-  GetCyberMapAttr (ohne direkten Bildspeicherzugriff).
+  GetCyberMapAttr, LockBitMapTagList/UnLockBitMap: Der Bildspeicher liegt im Host, der Gast bekommt
+  eine Kopie in seinem Speicher (ARGB32, bei 8 Bit und weniger LUT8), UnLockBitMap schreibt sie zurück.
+- **diskfont.library:** OpenDiskFont, AvailFonts (Liste des Hosts, für den Gast mit 10- bzw.
+  14-Byte-Einträgen und den Namen dahinter neu geschrieben; „zu klein“ meldet die fehlenden Bytes).
+- **GadTools-Gadgets:** CreateContext, CreateGadgetA (alle Arten; Labels, Listen, TextAttr werden für
+  den Host übersetzt und leben mit dem Gadget), FreeGadgets, GT_SetGadgetAttrsA, GT_GetGadgetAttrsA,
+  GT_RefreshWindow, DrawBevelBoxA, WA_Gadgets. Die Gadgets sind AROS' eigene; der Gast sieht je Gadget
+  eine 32-Bit-`struct Gadget` (GadgetID, UserData, Lage, Flags) und bei String-/Integer-Gadgets eine
+  `StringInfo` mit Puffer und LongInt. IDCMP-Nachrichten tragen den Spiegel in IAddress; die
+  Nachrichten der Fenster holt QRXMorphOS mit GT_GetIMsg, damit GadTools Klicks wie im Original
+  aufbereitet.
+- **Menüs:** gadtools.library CreateMenusA, LayoutMenusA, FreeMenus, Get/FreeVisualInfo, GT_GetIMsg,
+  GT_ReplyIMsg, GT_Begin/EndRefresh; intuition SetMenuStrip, ClearMenuStrip, ResetMenuStrip,
+  ItemAddress, OnMenu/OffMenu. Der Gast bekommt gespiegelte 32-Bit-`struct Menu`/`MenuItem` mit der
+  GadTools-Benutzerangabe dahinter; CHECKED und NextSelect werden bei jedem `IDCMP_MENUPICK`
+  nachgezogen.
 - **locale.library:** Kataloge fehlen, GetCatalogStr liefert den eingebauten Text.
 - **timer.device:** TR_ADDREQUEST, TR_GETSYSTIME, GetSysTime, ReadEClock, Add/Sub/CmpTime.
 - **Multitasking:** `CreateNewProc` (NP_Entry, NP_Name, NP_StackSize, NP_Input/Output/Error,
@@ -107,9 +128,97 @@ beide auf dem Workbench-Screen von QRX OS One 64 (EC64, 4 Kerne, Bild von `qrx_e
   DrawInfos frei.
 - **Ohne Grafik:** intuition, graphics und cybergraphics werden erst bei Bedarf geöffnet. Auf einem System
   ohne Grafik (oder auf dem Linux-/macOS-Host) schlagen Fenster sauber fehl, Requester erscheinen als Text.
-- **Offen:** Gadgets, BOOPSI/MUI (`NewObjectA`, Zune), Menüs, eigene Screens (`OpenScreenTagList`),
-  RastPorts ohne Fenster (eigene BitMaps, `AllocBitMap`/`BltBitMap`), Lock/UnlockBitMap und
-  diskfont.library.
+- **Eigene RastPorts:** Legt ein Programm einen RastPort in seinem Speicher an (InitRastPort, dann
+  `rp.BitMap = AllocBitMap(...)`), bekommt der Host beim ersten Zeichenaufruf einen eigenen RastPort
+  auf dieselbe Bitmap; zeigt der Gast-RastPort später auf eine andere Bitmap, folgt der Host. Eine
+  planare Bitmap, die das Programm selbst baut (InitBitMap, AllocRaster), wird für den Host eingepackt:
+  ihre Planes zeigen in den Gastspeicher.
+
+![GadTools-Menü eines MorphOS-Programms](qrxmorphos-menu.png)
+
+![GadTools-Gadgets eines MorphOS-Programms](qrxmorphos-gadgets.png)
+
+`mos-tests/gadgets.c`: Knopf, Checkbox, Cycle, String (nach Klick und Eingabe „abcqrx“), Slider und
+Listview, dazu ein DrawBevelBox, alles aus PPC-Code über gadtools.library.
+
+![Eigener Screen eines MorphOS-Programms](qrxmorphos-screen.png)
+
+`mos-tests/screen.c` auf seinem eigenen 640×480-Screen: eine Bitmap aus AllocBitMap, mit eigenem RastPort
+bemalt und zweimal ins Fenster geblittet (rechts nach LockBitMapTagList mit dem blauen Balken, den das
+Programm direkt in die Pixel geschrieben hat), daneben eine selbst gebaute planare Bitmap in Farbe 1
+(per SetRGB32 gelb) und Text in topaz aus OpenDiskFont.
+
+### MUI (Zune) und der STACKED-Fehler im AROS-64-Port
+
+![MorphOS-MUI-Programm auf Zune](qrxmorphos-mui.png)
+
+`mos-tests/mui.c`, ein MorphOS-MUI-Programm (Application, Window, Text, Button, String), unter
+QRXMorphOS auf Zune in QRX OS One 64, nach dem Klick auf den Knopf.
+
+MorphOS-Programme sind fast alle MUI-Programme; die Brücke führt sie auf Zune, AROS' MUI:
+
+- **muimaster.library im Gast:** `MUI_NewObjectA`, `MUI_DisposeObject`, `MUI_RequestA`, `MUI_Error`,
+  `MUI_SetError`, `MUI_MakeObjectA`, dazu `NewObjectA`, `DisposeObject`, `SetAttrsA` und `GetAttr` in
+  intuition. Jedes Zune-Objekt bekommt ein Gast-Proxy-Objekt; vor ihm liegt (`obj[-4]`, wie bei BOOPSI)
+  eine Gast-`IClass`, deren `h_Entry` in den Host führt. Ruft das Programm `DoMethod` über den
+  Klassen-Dispatcher (CallHookPkt bzw. EmulCallDirect68k), landet das in `qrx_mos_mui.c`.
+- **Attribute:** Die Typen (Zahl, Zeichenkette, Objekt, Feld) erzeugt `gen_mos_mui.py` aus AROS'
+  `mui.h` (`qrx_mos_mui_tab.h`). Zeichenketten und Objekte werden zwischen Gast und Host übersetzt,
+  32-Bit-Zahlen vorzeichenrichtig erweitert.
+- **Methoden:** OM_SET/OM_GET, OM_ADDMEMBER, MUIM_Set/NoNotifySet, MUIM_Notify (auch mit
+  MUIM_CallHook auf Gast-Hooks, also PPC-Code), MUIM_CallHook, MUIM_Application_NewInput (eigenes
+  Gast-Signalbit je Application, Wait deckt es ab), MUIM_Window_SetCycleChain, List_Insert/
+  InsertSingle/GetEntry; andere Methoden reicht die Brücke mit übersetzten Objekt-Argumenten durch.
+- **Aufräumen:** Endet das Programm, entsorgt QRXMorphOS übrig gebliebene Applications und
+  danach seine eigenen Klassen.
+
+#### Eigene MUI-Klassen (MUI_CreateCustomClass)
+
+![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)
+
+`mos-tests/mcc.c`: zwei Objekte einer eigenen Unterklasse von Area.mui (das untere aus einer
+Unterklasse davon); ihr Inneres zeichnet der PPC-Dispatcher bei MUIM_Draw selbst.
+
+- **Zwei Klassen je Klasse:** Für den Host legt QRXMorphOS eine Zune-Klasse an, deren Dispatcher die
+  Nachricht in den Gast übersetzt und den PPC-Dispatcher des Programms aufruft. Der Gast bekommt eine
+  32-Bit-`struct IClass` mit seinem eigenen Dispatcher und `struct MUI_CustomClass` (mcc_Class,
+  mcc_Super, die Bibliotheksbasen). `cl_Super` zeigt auf eine Gast-Klasse, deren Dispatcher zurück in
+  den Host führt: `DoSuperMethodA` landet in der Zune-Oberklasse. Ist die Oberklasse selbst eine
+  Gast-Klasse, bleibt der Aufruf im Gast.
+- **Nachrichten:** Reicht der Dispatcher die Nachricht weiter, die Zune geschickt hat, geht Zunes eigene
+  Nachricht an die Oberklasse (danach werden MinMax und die Draw-Flags zurückgespiegelt). Eigene
+  Nachrichten des Gasts (`DoSuperNew`, OM_SET mit eigener Tagliste) werden übersetzt. OM_NEW, OM_SET,
+  OM_UPDATE, OM_GET, OM_DISPOSE, MUIM_Setup/Cleanup/Show/Hide, MUIM_AskMinMax, MUIM_Draw,
+  MUIM_HandleEvent/HandleInput haben feste Übersetzungen, eigene Methoden (etwa über MUIM_Notify)
+  gehen mit bis zu acht Argumenten durch.
+- **Objektdaten:** Ein Objekt einer eigenen Klasse trägt vor den Instanzdaten (`INST_DATA`,
+  `cl_InstOffset`) die Notify- und Area-Daten, die MUI-Makros lesen: `_mleft`, `_mwidth`, `_flags`,
+  `muiRenderInfo` mit `_rp`, `_pens`, `_win`, `_screen`, `_dri`, `_window`, `_font`, dazu `_app` über
+  MUI_GlobalInfo. Sie werden vor jedem Aufruf und nach jedem DoSuperMethod aus Zune nachgezogen.
+  RastPort, Fenster, Screen und DrawInfo sind Spiegel der Zune-Objekte; Zeichenaufrufe auf `_rp(obj)`
+  gehen an Zunes RastPort.
+- **Dazu:** MUI_DeleteCustomClass, MUI_Redraw, MUI_RequestIDCMP/RejectIDCMP, MUI_ObtainPen/ReleasePen,
+  MUI_AddClipping/RemoveClipping, MUI_BeginRefresh/EndRefresh, Ereignisbehandler
+  (MUIM_Window_Add/RemEventHandler mit `struct MUI_EventHandlerNode`, ehn_Class auf die eigene Klasse).
+
+Dafür musste ein Fehler im AROS-64-Port weg, der native Zune-Programme genauso traf: Jede über
+`DoMethod` gebaute Nachricht kam mit `MethodID 0` an. Die Nachrichtenstrukturen deklarieren
+`STACKED ULONG MethodID` (und rund 850 weitere `STACKED`-Felder) als 4-Byte-Feld am Anfang eines
+8-Byte-Slots; die Varargs-Makros (`DoMethod`, `DoSuperMethod`, `CoerceMethod`) bauen ein IPTR-Array.
+Auf dem little-endian x86-64 liest der Dispatcher zufällig die richtige Hälfte, auf dem big-endian
+m68k64 die obere, also null. Auch GadTools-Gadgets (`CreateGadget`) scheiterten daran.
+
+Behoben mit `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64-stacked.patch` (nach dem
+qrx-m68k64-Patch anzuwenden): In `arch/m68k64/include/aros/cpu.h` steht vor jedem `STACKED_*`-Feld ein
+unbenanntes Bitfeld, das das Feld an das Ende seines Slots schiebt
+(`#define STACKED_ULONG long : 0; long : 32; ULONG`); Initialisierer überspringen unbenannte Bitfelder,
+also bleibt jeder Quelltext gültig. Dazu kommen Stellen, die `&msg.MethodID` statt `(Msg)&msg`
+übergaben, Ein-Feld-Nachrichten als `ULONG` statt `STACKED`/`IPTR`, ULONG-Methodenfelder in
+BoopsiStubs, `consoleif.h` und `amigaguide.h`, und in Zune die Parameter von `MUIM_Notify` und
+`MUIM_Application_PushMethod`, die ab dem Slot-Anfang gelesen werden müssen. `build-linux.sh` baut
+Zune (`muimaster`, `commodities`, `datatypes`, `icon`, `rexxsyslib`; commodities braucht die
+`timeval32`-Korrektur des qrx-Patches) mit. Danach laufen native GadTools-Gadgets und Zune-Programme,
+und die QRX-Boot-, GadTools- und MUI-Tests sind grün.
 
 ## Korrekturen am QRXPPC-Kern
 
@@ -143,7 +252,12 @@ EC64-Gast (m68k64-Build).
 | `tools/qrxppc/test_mos.sh` (Host) | `hello`, `apitest` (38 Prüfungen exec/dos/utility/timer), `ReadArgs` inkl. Fehlerpfad, CPU-Differentialtest, Ablehnung von Nicht-ELF; mit `WAYFARER=…` das echte Wayfarer-Startprogramm | 0 Fehler |
 | `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`) | 0 Fehler |
 | `mos-tests/threads.c` | vier Prozesse über `CreateNewProc`, ein gemeinsamer Zähler unter einer Semaphore (Lesen-Ändern-Schreiben über mehrere Zeitscheiben), `Delay`, Ergebnisse per `PutMsg` an den Port des Haupttasks | Zähler 800/800, nie zwei Halter, Host und Gast |
-| `tools/qrxppc/test_mos_gui.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gui.c` öffnet ein Fenster, zeichnet mit Pens, RGB-Füllung, Farbverlauf (WritePixelArray), Ellipse, Polygon und Text, liest Pixel zurück; eingespeiste Ereignisse tippen „qrx“, klicken ins Fenster und aufs Schließen-Gadget | 10 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_gui.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gui.c` öffnet ein Fenster, zeichnet mit Pens, RGB-Füllung, Farbverlauf (WritePixelArray), Ellipse, Polygon und Text, liest Pixel zurück, hängt ein GadTools-Menü an; eingespeiste Ereignisse tippen „qrx“, klicken ins Fenster und wählen About, Toggle (Häkchen) und Quit | 12 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_mui.sh` (QRX OS One 64 mit Zune und STACKED-Patch) | `mos-tests/mui.c`: MUI-Objekte, Klassen-Dispatcher, GetAttr einer Zeichenkette, Fenster offen; eingespeiste Klicks lösen am Knopf ReturnID, MUIM_Set mit Gast-Zeichenkette und MUIM_CallHook in PPC-Code aus, das Schließgadget ReturnID_Quit | 8 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_gadgets.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gadgets.c`: sechs GadTools-Arten, Spiegel mit GadgetID/UserData/StringInfo, GT_Set/GetGadgetAttrs, Listview-Liste zurück; Klicks auf Knopf, Checkbox und Cycle, Eingabe in das String-Gadget | 13 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_screen.sh` (QRX OS One 64 mit Grafik) | `mos-tests/screen.c`: eigener Screen mit Fenster, Screen.BitMap, Palette, AllocBitMap mit eigenem RastPort, BltBitMapRastPort, LockBitMapTagList lesen und schreiben, planare Bitmap, OpenDiskFont, AvailFonts, CloseScreen | 17 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_mcc.sh` (QRX OS One 64 mit Zune) | `mos-tests/mcc.c`: eigene Klasse und Unterklasse mit PPC-Dispatchern: OM_NEW mit Instanzdaten, eigenes Attribut über GetAttr/SetAttrs, eigene Methode aus PPC-Code und über MUIM_Notify aus Zune, DoSuperMethod über zwei Stufen, AskMinMax, Setup, Draw mit `_rp`/`_pens`/`_mleft`, Ereignisbehandler, Cleanup, MUI_DeleteCustomClass | 15 Prüfungen, 0 Fehler |
+| `mos-tests/libtest.c` (in `test_mos.sh` und `test_mos_guest.sh`) | öffnet `qrxtest.library` (aus `testlib.c`, gebaut wie eine MorphOS-Bibliothek) aus PROGDIR:, ruft native und SystemV-Vektoren, prüft Open-Zähler, Versionsprüfung und Close | 9 Prüfungen, Host und Gast |
 | `mos-tests/compute.c` | gleicher C-Quelltext nativ und als MorphOS-Programm: CRC32, Sortieren, Rekursion, Sprungtabellen, Bitoperationen, 64-Bit, float/double, `fmadd`/`fmadds`, gepackte (unausgerichtete) Strukturen | bitgleich, Host und Gast |
 
 Die Testprogramme baut `mos-tests/build.sh` mit `clang --target=powerpc-unknown-elf -mcpu=750` und
@@ -174,20 +288,46 @@ FindResident("MorphOS") ab, öffnet dos- und intuition.library, sucht die ICU-Da
 „Wayfarer requires MorphOS 3.21+ to run“ und endet sauber, auf dem Host wie im Gast. Den Container zu
 entschlüsseln hieße, einen Kopierschutz zu umgehen. Das macht QRX nicht (siehe Roadmap 3.4). Damit
 Wayfarer selbst läuft, müsste MorphOS' eigene `objdata.library` den Container öffnen, aus einer legal
-vorhandenen MorphOS-Installation (Ladepfad für native Bibliotheken, siehe unten). Danach bräuchte es
-WebKit-Umfang: MUI, graphics, cybergraphics, bsdsocket, Threads.
+vorhandenen MorphOS-Installation. Den Ladepfad dafür gibt es jetzt (Abschnitt „Native MorphOS-Bibliotheken“):
+`QRXMorphOS --assign MOSLIBS=<Libs-Verzeichnis der eigenen MorphOS-Installation> Wayfarer` lädt
+`objdata.library` von dort, unverändert. Ob das reicht, ist ungeprüft: Eine MorphOS-Installation liegt hier
+nicht vor, und objdata.library dürfte selbst MorphOS-Interna erwarten. Danach bräuchte Wayfarer
+WebKit-Umfang: bsdsocket, Threads auf mehreren Kernen und weit mehr MUI.
+
+## Native MorphOS-Bibliotheken
+
+Wie Wine native DLLs lädt, lädt QRXMorphOS PPC-Bibliotheken aus Dateien, wenn es eine Bibliothek nicht
+selbst nachbildet (`qrx_mos_native.c`). OpenLibrary sucht `name.library` in `PROGDIR:Libs/`, `PROGDIR:`,
+`MOSLIBS:` (eine Zuweisung, etwa `--assign MOSLIBS=/pfad/zu/MorphOS/Libs`), `MOSSYS:Libs/` und `LIBS:`;
+AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
+
+- **Laden:** derselbe Lader wie für Programme (ELF-REL, Relokationen). Gesucht wird die `struct Resident`
+  (RTC_MATCHWORD, rt_MatchTag auf sich selbst); verlangt sind RTF_AUTOINIT und eine Init-Tabelle.
+- **Sprungtabelle:** aus dem Funktionsfeld im Format des MorphOS-SDK (`exec/libraries.h`):
+  FUNCARRAY_BEGIN … FUNCARRAY_END mit Blöcken FUNCARRAY_32BIT_NATIVE (und den QUICK/SR/D0D1/RESTORE-
+  Varianten), den NR-Varianten (TRAP_LIBNR), FUNCARRAY_32BIT_SYSTEMV (Eintrag `CODE_ILLEGAL, Funktion`,
+  PPC-Aufrufer rufen direkt), 68k-Zeigern und 16-Bit-relativen Feldern; auch die alten Formen ohne
+  BEGIN. Native Funktionen bekommen ein EmulLibEntry-Tor, der Vektor ein `JMP` dorthin.
+- **Init:** InitStruct, Library-Knoten (Name, Version, Revision aus RTF_EXTENDED, IdString), dann die
+  Init-Routine (bei RTF_PPC als SystemV-Funktion `(Basis, Segliste, SysBase)`), dann der Open-Vektor;
+  CloseLibrary ruft den Close-Vektor. EmulCallDirectOS auf einer solchen Basis führt den Vektor aus.
+- **Getestet** mit `mos-tests/testlib.c` → `qrxtest.library` (ROMTag mit RTF_PPC, nativer Block mit
+  Open/Close/Expunge/Reserved/Add/Greet, SystemV-Block mit Mul) und `libtest.c`, auf dem Host und im Gast.
+  Echte MorphOS-Systembibliotheken sind ungetestet: Es liegt keine vor.
 
 ## Grenzen und nächste Schritte
 
-1. **GUI-Ausbau:** Gadgets und Menüs, BOOPSI und MUI auf Zune (MorphOS-Programme sind fast alle
-   MUI-Programme), eigene BitMaps und Screens, diskfont.library.
+1. **GUI-Ausbau:** weitere MUI-Methoden und -Klassen nach Bedarf echter Programme (Listen mit
+   Display-Hooks, MUI-Menüs aus NewMenu, Datei-Requester über asl); öffentliche MCCs als native
+   Bibliotheken. ReAction gibt es unter MorphOS nicht (es ist AmigaOS 3.5/4); für QRXOS4 ist es dort
+   ein eigenes Vorhaben.
 2. **Threads auf mehreren Kernen:** Die Tasks eines MorphOS-Programms laufen heute nacheinander in einem
    AROS-Prozess (mehrere Programme verteilen sich schon über die Kerne). Echte Parallelität innerhalb
    eines Programms bräuchte einen PPC-Kontext pro AROS-Task und atomare Reservierungen (`lwarx`/`stwcx.`)
    über Kerne hinweg. `timer.device`-Anfragen mit SendIO laufen noch synchron.
 3. **Netz:** bsdsocket.library auf die QRX-Sockets.
-4. **Native MorphOS-Bibliotheken laden** (`LIBS:`-Pfad für PPC-ELF-Bibliotheken des Anwenders, wie
-   „native DLLs“ bei Wine), dazu SysV-PPC-Bibliotheksfunktionen (Varargs-Varianten wie NewRawDoFmt).
+4. **Native Bibliotheken:** Bibliotheken mit eigenem Small-Data-Bereich (r13) bekommen heute das r13
+   des Programms; SysV-Funktionen der nachgebildeten Bibliotheken (Varargs wie NewRawDoFmt) fehlen.
 5. **68k-Code** in MorphOS-Programmen über den vorhandenen Musashi-Kern (`qrx_m68k.c`).
 6. **Tempo:** Der PPC→68k-JIT ist abgeschaltet, solange die Zugriffsprüfung aktiv ist; für QRXMorphOS
    lohnt eine geprüfte Variante.

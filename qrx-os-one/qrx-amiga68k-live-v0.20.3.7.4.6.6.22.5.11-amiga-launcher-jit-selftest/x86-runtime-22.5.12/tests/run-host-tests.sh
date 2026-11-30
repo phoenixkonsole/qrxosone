@@ -27,10 +27,80 @@ for seed in 22512 1 2; do
   if python3 "$HERE/tests/compare-diff.py" t$seed.meta nat$seed.bin emu$seed.bin > cmp$seed.txt; then ok "integer differential seed $seed: $(tail -1 cmp$seed.txt)"; else ko "integer differential seed $seed"; head -20 cmp$seed.txt; fi
 done
 
+# 1b. SIMD differential test (MMX/SSE/SSE2/SSE3/SSSE3, several seeds)
+for seed in 22513 7 8; do
+  python3 "$HERE/tests/gen-simd-test.py" s$seed.S s$seed.meta $seed 4 >/dev/null
+  gcc -m32 -nostdlib -static -o s$seed s$seed.S
+  ./s$seed > snat$seed.bin && ./qrx-i386 ./s$seed > semu$seed.bin
+  if python3 "$HERE/tests/compare-simd.py" s$seed.meta snat$seed.bin semu$seed.bin > scmp$seed.txt; then ok "SIMD differential seed $seed: $(tail -1 scmp$seed.txt)"; else ko "SIMD differential seed $seed"; head -20 scmp$seed.txt; fi
+done
+# QRX86_CPU=i686: the old CPUID without SIMD still works (glibc takes its i686 paths)
+n="$(QRX86_CPU=i686 ./qrx-i386 ./t22512 | md5sum)"; [[ "$n" == "$(./qrx-i386 ./t22512 | md5sum)" ]] && ok "QRX86_CPU=i686 profile" || ko "QRX86_CPU=i686 profile"
+
+# 1c. x86-64 core (qrx-x64): integer, SIMD and x87 differential, real programs
+gcc "${CF[@]}" -Wno-unused-function -Wno-misleading-indentation -o qrx-x64 "$HERE"/core/qrx64core.c "$HERE"/linux64/*.c "$WK/libqmath.a" -lm && ok "build qrx-x64" || ko "build qrx-x64"
+for seed in 64 65; do
+  python3 "$HERE/tests/gen-diff-test64.py" d$seed.S d$seed.meta $seed 5 >/dev/null
+  gcc -nostdlib -static -o d$seed d$seed.S && ./d$seed > dn$seed.bin && ./qrx-x64 ./d$seed > de$seed.bin
+  if python3 "$HERE/tests/compare-diff64.py" d$seed.meta dn$seed.bin de$seed.bin > dc$seed.txt; then ok "x86-64 integer differential seed $seed: $(tail -1 dc$seed.txt)"; else ko "x86-64 integer differential seed $seed"; head -20 dc$seed.txt; fi
+  python3 "$HERE/tests/gen-simd-test64.py" x$seed.S x$seed.meta $seed 3 >/dev/null
+  gcc -nostdlib -static -o x$seed x$seed.S && ./x$seed > xn$seed.bin && ./qrx-x64 ./x$seed > xe$seed.bin
+  if python3 "$HERE/tests/compare-simd64.py" x$seed.meta xn$seed.bin xe$seed.bin > xc$seed.txt; then ok "x86-64 SIMD differential seed $seed: $(tail -1 xc$seed.txt)"; else ko "x86-64 SIMD differential seed $seed"; head -20 xc$seed.txt; fi
+done
+sed 's/pushfl\\n\\tpopl %0/pushfq\\n\\tpopq %q0/' "$HERE/tests/fpu-diff.c" > fpu-diff64.c
+gcc -static -O1 -mfpmath=387 -fno-pie -o fpu64 fpu-diff64.c -lm && ./fpu64 > f64n.txt && ./qrx-x64 ./fpu64 > f64e.txt
+if python3 "$HERE/tests/compare-fpu.py" f64n.txt f64e.txt > f64c.txt; then ok "x86-64 x87 differential: $(tail -1 f64c.txt)"; else ko "x86-64 x87 differential"; head f64c.txt; fi
+chk64(){ local n e; n="$("$@" 2>&1 | md5sum)"; e="$(timeout 600 ./qrx-x64 "$@" 2>&1 | md5sum)"; [[ "$n" == "$e" ]] && ok "x86-64 host program: $*" || ko "x86-64 host program: $*"; }
+chk64 /bin/ls /usr
+chk64 /usr/bin/sort /etc/passwd
+chk64 /bin/gzip -c /etc/services
+chk64 /bin/tar -cf - /etc/apt
+chk64 /bin/bash -c 'echo $((6*7)); for i in 1 2 3; do echo $i; done'
+[[ -x /usr/bin/python3 ]] && chk64 /usr/bin/python3 -c 'import json,hashlib,re; print(hashlib.sha1(json.dumps(list(range(50))).encode()).hexdigest(), re.sub("a+","-","baaac"))'
+[[ -x /usr/bin/perl ]] && chk64 /usr/bin/perl -e 'print join(",", map {$_**2} 1..20), "\n"'
+
 # 2. x87 differential test
 gcc -m32 -static -O1 -mfpmath=387 -fno-pie -o fpu "$HERE/tests/fpu-diff.c" -lm
 ./fpu > fnat.txt && ./qrx-i386 ./fpu > femu.txt
 if python3 "$HERE/tests/compare-fpu.py" fnat.txt femu.txt > fcmp.txt; then ok "x87 differential: $(tail -1 fcmp.txt)"; else ko "x87 differential"; head -20 fcmp.txt; fi
+
+# 2b. a vectorised program (gcc -O3 -msse2 -mssse3 -mfpmath=sse) and glibc's SSE2/SSSE3 string functions
+cat > vec.c <<'EOF2'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdint.h>
+#define N 4096
+static float a[N], b[N], cc[N]; static double da[N], db[N]; static int32_t ia[N], ib[N]; static uint8_t u8a[N], u8b[N];
+int main(void) {
+  unsigned s = 12345; double acc = 0; int64_t iacc = 0; int i, r;
+  for (i = 0; i < N; i++) { s = s * 1103515245u + 12345u; a[i] = (float)(s >> 8) / 65536.0f - 128.0f; s = s * 1103515245u + 12345u;
+    b[i] = (float)(s >> 9) / 4096.0f + 0.5f; da[i] = a[i] * 1.0000001; db[i] = sqrt(fabs(b[i])); ia[i] = (int32_t)s; ib[i] = (int32_t)(s >> 3); u8a[i] = s >> 11; u8b[i] = s >> 19; }
+  for (r = 0; r < 4; r++) {
+    for (i = 0; i < N; i++) cc[i] = a[i] * b[i] + cc[i] * 0.5f - sqrtf(b[i]);
+    for (i = 0; i < N; i++) { da[i] = da[i] * 0.999 + db[i] / (1.0 + fabs(da[i])); acc += da[i]; }
+    for (i = 0; i < N; i++) { ia[i] = ia[i] * 3 + (ib[i] >> 2) - (ia[i] > ib[i] ? 7 : 1); iacc += ia[i]; }
+    for (i = 0; i < N; i++) { u8a[i] = (uint8_t)((u8a[i] + u8b[i] + 1) >> 1); u8b[i] = u8a[i] > u8b[i] ? u8a[i] - u8b[i] : 0; }
+    for (i = 0; i < N; i++) iacc += (int)lrintf(cc[i] * 3.0f) + (int)(cc[i]);
+  }
+  char *buf = malloc(1 << 18); memset(buf, 'q', (1 << 18) - 1); buf[(1 << 18) - 1] = 0;
+  size_t tot = 0; for (r = 0; r < 10; r++) { memmove(buf + 1, buf, 100000); tot += strlen(buf + r) + (size_t)(strchr(buf, 0) - buf); }
+  double f = 0; for (i = 0; i < N; i++) f += cc[i];
+  printf("acc=%.10g iacc=%lld f=%.6f tot=%zu u8=%u %u %.17g\n", acc, (long long)iacc, f, tot, u8a[17], u8b[1000], exp(acc / 1e7));
+  return 0;
+}
+EOF2
+gcc -m32 -static -O3 -msse2 -mssse3 -mfpmath=sse -o vec32 vec.c -lm
+gcc -static -O3 -mssse3 -o vec64 vec.c -lm
+[[ "$(./vec64)" == "$(./qrx-x64 ./vec64)" ]] && ok "vectorised x86-64 program (SSE2/SSSE3) == native" || ko "vectorised x86-64 program"
+n="$(./vec32)"; e="$(./qrx-i386 ./vec32)"
+[[ "$n" == "$e" ]] && ok "vectorised SSE2/SSSE3 i386 program == native" || ko "vectorised program: '$n' vs '$e'"
+if command -v i686-w64-mingw32-gcc >/dev/null; then
+  i686-w64-mingw32-gcc -O3 -msse2 -mssse3 -mfpmath=sse -o vecw.exe vec.c
+  w="$(./qrx-win32 vecw.exe 2>/dev/null)"
+  [[ "$w" == "$n" ]] && ok "vectorised SSE2/SSSE3 Win32 PE (MinGW) == native" || ko "vectorised Win32 PE: '$w' vs '$n'"
+else sk "vectorised Win32 PE (no mingw)"; fi
 
 # 3. static glibc program
 cat > hello.c <<'EOF'

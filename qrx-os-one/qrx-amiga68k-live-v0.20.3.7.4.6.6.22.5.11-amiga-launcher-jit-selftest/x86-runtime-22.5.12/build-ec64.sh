@@ -24,3 +24,6 @@ bash "$HERE/qmath/build-qmath.sh" "$OUT/cc64" "$(dirname "$CLANG")/llvm-ar" "$OU
     "$HERE"/win32/{hle,ne,pe,kernel,user,gdi,ansi,files,dx,extra,threads,compat,net,dplay,sound_ec64,backend_headless,backend_aros,qrx_win32_main}.c \
     "$OUT/libqmath.a" -lcybergraphics
 echo "qrx-win32 for m68k64: $OUT/qrx-win32"
+"$OUT/cc64" -O2 -std=gnu99 -Wall -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
+    -o "$OUT/qrx-x64" "$HERE/core/qrx64core.c" "$HERE"/linux64/*.c "$OUT/libqmath.a"
+echo "qrx-x64 for m68k64: $OUT/qrx-x64"

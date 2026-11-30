@@ -28,6 +28,13 @@ AROS_CONF = {
     'exec.library': 'rom/exec/exec.conf', 'dos.library': 'rom/dos/dos.conf',
     'intuition.library': 'rom/intuition/intuition.conf', 'graphics.library': 'rom/graphics/graphics.conf',
     'utility.library': 'rom/utility/utility.conf', 'locale.library': 'workbench/libs/locale/locale.conf',
+    'timer.device': 'rom/timer/timer.conf', 'cybergraphics.library': 'workbench/libs/cgfx/cybergraphics.conf',
+    'gadtools.library': 'workbench/libs/gadtools/gadtools.conf', 'icon.library': 'workbench/libs/icon/icon.conf',
+    'keymap.library': 'rom/keymap/keymap.conf', 'layers.library': 'rom/hyperlayers/layers.conf',
+    'asl.library': 'workbench/libs/asl/asl.conf', 'diskfont.library': 'workbench/libs/diskfont/diskfont.conf',
+    'workbench.library': 'workbench/libs/workbench/workbench.conf',
+    'iffparse.library': 'workbench/libs/iffparse/iffparse.conf',
+    'commodities.library': 'workbench/libs/commodities/commodities.conf',
 }
 
 
@@ -42,10 +49,19 @@ def aros_vectors(aros, openname):
     if '##begin functionlist' not in t:
         return {}
     body = t[t.index('##begin functionlist'):t.index('##end functionlist')].splitlines()[1:]
-    res, slot = {}, 1
+    # exec and dos list their Open/Close/Expunge/Null vectors; other libraries leave these
+    # four out, so their list starts at vector 5 (-30)
+    first = next((l.strip() for l in body if l.strip() and not l.strip().startswith(('#', '.version'))), '')
+    fm = re.match(r'.*?(\w+)\s*\(', first)
+    res, slot = {}, 1 if fm and fm.group(1).lower() in ('open', 'openlib') else 5
+    if openname.endswith('.device') and slot == 5:
+        slot = 7          # a device's BeginIO (-30) and AbortIO (-36) come first
     for line in body:
         line = line.strip()
-        if not line or line.startswith('#'):
+        if not line:
+            slot += 1     # genmodule: an empty line is an unused vector
+            continue
+        if line.startswith('#'):
             continue
         if line.startswith('.skip'):
             slot += int(line.split()[1])

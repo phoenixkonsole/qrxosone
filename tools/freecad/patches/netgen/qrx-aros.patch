@@ -1,0 +1,59 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2024-06-12 18:10:06.000000000 +0000
++++ b/CMakeLists.txt	2026-11-29 21:17:53.043579897 +0000
+@@ -404,7 +404,8 @@
+         find_library( FREETYPE NAMES freetype HINTS ${OpenCASCADE_LIBRARY_DIR})
+         list(APPEND OCC_LIBRARIES ${FREETYPE})
+         target_link_libraries(occ_libs INTERFACE ${FREETYPE})
+-        if(UNIX AND NOT APPLE)
++        # QRX OS One (AROS): OCCT is built without fontconfig
++        if(UNIX AND NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "AROS")
+           find_package(Fontconfig REQUIRED)
+           target_link_libraries(occ_libs INTERFACE ${Fontconfig_LIBRARIES})
+         endif()
+@@ -521,7 +522,10 @@
+ # include instead of add_subdirectory to recognize the generated source files properly
+ include(rules/CMakeLists.txt)
+ 
+-add_subdirectory(windows)
++# QRX: Debian's archive leaves the windows directory out
++if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/windows)
++  add_subdirectory(windows)
++endif()
+ add_subdirectory(libsrc)
+ add_subdirectory(ng)
+ add_subdirectory(tutorials)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/core/exception.cpp b/libsrc/core/exception.cpp
+--- a/libsrc/core/exception.cpp	2024-06-12 18:10:06.000000000 +0000
++++ b/libsrc/core/exception.cpp	2026-11-29 21:17:53.043773304 +0000
+@@ -36,7 +36,7 @@
+ 
+ 
+ // ********* STUFF FOR GETBACKTRACE ***************************
+-#if defined __GNUC__ && !defined __EMSCRIPTEN__
++#if defined __GNUC__ && !defined __EMSCRIPTEN__ && !defined __AROS__  // QRX: no execinfo/dladdr on AROS
+ 
+ #include <execinfo.h>
+ #include <string.h>
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/meshing/python_mesh.cpp b/libsrc/meshing/python_mesh.cpp
+--- a/libsrc/meshing/python_mesh.cpp	2024-06-12 18:10:06.000000000 +0000
++++ b/libsrc/meshing/python_mesh.cpp	2026-11-29 21:18:43.268849810 +0000
+@@ -1,5 +1,5 @@
++#ifdef NG_PYTHON  // QRX: pybind11 only with the Python interface
+ #include "pybind11/pytypes.h"
+-#ifdef NG_PYTHON
+ 
+ #include <regex>
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/rules/CMakeLists.txt b/rules/CMakeLists.txt
+--- a/rules/CMakeLists.txt	2024-06-12 18:10:06.000000000 +0000
++++ b/rules/CMakeLists.txt	2026-11-29 21:17:53.043826924 +0000
+@@ -1,7 +1,7 @@
+ # this file is included from the parent directory (otherwise generated source files are not recognized properly by cmake)
+ 
+ # generate .cpp files containing the string of the .rls meshing rule files
+-if(EMSCRIPTEN)
++if(EMSCRIPTEN OR CMAKE_CROSSCOMPILING)  # QRX: the generator runs on the build machine
+   add_custom_command(OUTPUT makerls
+     COMMAND g++ ${CMAKE_CURRENT_SOURCE_DIR}/rules/makerlsfile.cpp -o ${CMAKE_CURRENT_BINARY_DIR}/makerls
+     )

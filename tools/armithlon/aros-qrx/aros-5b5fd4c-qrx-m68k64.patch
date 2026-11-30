@@ -8200,7 +8200,7 @@ new file mode 100644
 index 0000000000..5707c65cad
 --- /dev/null
 +++ b/arch/m68k64-native/timer/timer_init.c
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,73 @@
 +/*
 +    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 +
@@ -8218,6 +8218,7 @@ index 0000000000..5707c65cad
 +#include <exec/interrupts.h>
 +#include <proto/exec.h>
 +#include <proto/kernel.h>
++#include <proto/execlock.h>
 +
 +#include "timer_intern.h"
 +#include "timer_macros.h"
@@ -8234,6 +8235,19 @@ index 0000000000..5707c65cad
 +
 +static int Timer_Init(struct TimerBase *TimerBase)
 +{
++#if defined(__AROSEXEC_SMP__)
++    /* As rom/timer/timer_init.c, which this file replaces: the lock of the request lists. Without
++     * it, BeginIO()/AbortIO() on one core and the tick's handleMicroHZ() on core 0 changed the same
++     * list at once (Disable() is per core, and the global Forbid lets a core take its interrupts). */
++    {
++        struct ExecLockBase *ExecLockBase = OpenResource("execlock.resource");
++        if (ExecLockBase)
++        {
++            TimerBase->tb_ExecLockBase = ExecLockBase;
++            TimerBase->tb_ListLock = AllocLock();
++        }
++    }
++#endif
 +    /* an EClock of 1 MHz: the board clock's microseconds */
 +    TimerBase->tb_eclock_rate = 1000000;
 +    SysBase->ex_EClockFrequency = TimerBase->tb_eclock_rate;
@@ -9471,10 +9485,48 @@ index e9ef9799f1..35f5a5f5c0 100644
      return 0;
  }
 diff --git a/compiler/pthread/pthread_create.c b/compiler/pthread/pthread_create.c
-index 55281387ac..73ddd269b7 100644
+index 55281387ac..c85ded312c 100644
 --- a/compiler/pthread/pthread_create.c
 +++ b/compiler/pthread/pthread_create.c
-@@ -135,7 +135,9 @@ static void StarterFunc(void)
+@@ -113,29 +113,43 @@
+ 
+     // destroy all non-NULL TLS key values
+     // since the destructors can set the keys themselves, we have to do multiple iterations
+-    ObtainSemaphoreShared(&tls_sem);
++    /* QRX: tls_sem is held only to read a key's destructor, never while it runs. A destructor may
++     * create or delete keys (pthread_key_create takes tls_sem exclusively): Rust's std does that on
++     * targets without native TLS (thread_local::os::destroy_value -> guard::enable creates its
++     * CLEANUP key), and the thread waited for itself forever, holding tls_sem for every other thread. */
+     for (j = 0; foundkey && j < PTHREAD_DESTRUCTOR_ITERATIONS; j++)
+     {
+         foundkey = FALSE;
+         for (i = 0; i < PTHREAD_KEYS_MAX; i++)
+         {
++            void (*destructor)(void *) = NULL;
++            void *oldvalue = NULL;
++
++            ObtainSemaphoreShared(&tls_sem);
+             if (tlskeys[i].used && tlskeys[i].destructor && inf->tlsvalues[i])
+             {
+-                void *oldvalue = inf->tlsvalues[i];
++                destructor = tlskeys[i].destructor;
++                oldvalue = inf->tlsvalues[i];
+                 inf->tlsvalues[i] = NULL;
+-                tlskeys[i].destructor(oldvalue);
++            }
++            ReleaseSemaphore(&tls_sem);
++
++            if (destructor)
++            {
++                destructor(oldvalue);
+                 foundkey = TRUE;
+             }
+         }
+     }
+-    ReleaseSemaphore(&tls_sem);
+ 
+     if (!inf->detached)
+     {
          // tell the parent thread that we are done
          Forbid();
          inf->finished = TRUE;
@@ -9485,7 +9537,7 @@ index 55281387ac..73ddd269b7 100644
      }
      else
      {
-@@ -174,7 +176,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)
+@@ -174,7 +188,7 @@
      inf->start = start;
      inf->arg = arg;
      inf->parent = GET_THIS_TASK;

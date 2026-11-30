@@ -81,6 +81,7 @@ typedef struct qrx_os4 {
     uint32_t atexit_fn[32];
     uint32_t natexit;
     uint32_t image, image_size, delta;
+    uint32_t ctors, dtors;     /* the image's .ctors and .dtors sections, 0 none */
 } qrx_os4_t;
 
 /* Loads an AmigaOS 4 executable into m (initialised with qrx_mos_init) and sets up the
@@ -92,18 +93,41 @@ int qrx_os4_is_os4(const uint8_t *data, uint32_t size);
 /* Opens a library and its interface as the program would (OpenLibrary + GetInterface). */
 uint32_t qrx_os4_open(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *iface, uint32_t *base);
 
-/* SysV argument n of the current call (0 = r3, the interface), and variable tag arguments from
- * argument n on, copied into guest memory (free with qrx_mos_dealloc). */
+/* SysV argument n of the current call (0 = r3, the interface), and the variable tag arguments
+ * of an interface method, copied into guest memory (free with qrx_mos_dealloc); n is unused,
+ * the variable arguments are always in the caller's parameter area. */
 uint32_t qrx_os4_arg(qrx_mos_t *m, unsigned n);
 uint32_t qrx_os4_tags(qrx_mos_t *m, unsigned n);
+/* The variable arguments of an interface method (linearvarargs): their array in guest memory. */
+uint32_t qrx_os4_varargs(qrx_mos_t *m);
 uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t def);
+
+/* A QRXMorphOS library vector by library name: d holds D0-D7, a A0-A5, 0xFFFFFFFF leaves one. */
+uint32_t qrx_os4_mos_call(qrx_mos_t *m, const char *lib, int32_t lvo, const uint32_t d[8], const uint32_t a[6]);
 
 /* dos.library methods AmigaOS 4 added (qrx_os4_dos.c): 1 if handled, result in *r. */
 int qrx_os4_dos_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
+
+/* Picasso96API, datatypes pictures and their bitmaps in graphics/intuition (qrx_os4_gfx.c):
+ * 1 if handled, result in *r. */
+int qrx_os4_gfx_method(qrx_mos_t *m, struct qrx_os4 *o, const char *lib, const char *name, uint32_t *r);
+
+/* BOOPSI (qrx_os4_boopsi.c): the system classes' h_Entry are entry0 + 4 * n. */
+void qrx_os4_boopsi_init(qrx_mos_t *m, struct qrx_os4 *o, uint32_t entry0);
+uint32_t qrx_os4_boopsi_entry(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
+int qrx_os4_boopsi_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
+uint32_t qrx_os4_seg_entry(qrx_mos_t *m, uint32_t bptr, uint32_t *sda);
+uint32_t qrx_os4_mui_method(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
+uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t msg);
 
 /* newlib.library (qrx_os4_newlib.c): the C function at this byte offset, 0 when unknown. */
 uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,
                              int *handled);
 void qrx_os4_newlib_init(qrx_mos_t *m, qrx_os4_t *o);
+/* Starts the program as newlib.library does: argc/argv from the argument line, DOSBase and
+ * IDOS stored where asked (0 none), constructors, main(argc, argv), atexit functions and
+ * destructors. ctors and dtors are { 0 or -1, functions..., 0 } lists, 0 none. */
+uint32_t qrx_os4_newlib_start(qrx_mos_t *m, qrx_os4_t *o, uint32_t line, uint32_t len, uint32_t dosdst,
+                              uint32_t idosdst, uint32_t mainfn, uint32_t ctors, uint32_t dtors);
 
 #endif

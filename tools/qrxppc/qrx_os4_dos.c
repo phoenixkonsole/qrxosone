@@ -327,5 +327,156 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         *r = fp && fseek(fp, (long)pos, whence) == 0 ? (uint32_t)-1 : 0;   /* DOSTRUE */
         return 1;
     }
+    if (!strcmp(name, "OBSOLETEExAll") || !strcmp(name, "ExAll")) {
+        /* ExAll(lock, buffer, size, type, control): struct ExAllData records up to type
+         * (ED_NAME 1 ... ED_OWNER 7); eac_LastKey counts the entries already given. DOSTRUE
+         * while more follow, else DOSFALSE with ERROR_NO_MORE_ENTRIES. */
+        static const uint32_t fixed[8] = { 0, 8, 12, 16, 20, 32, 36, 40 };
+        uint32_t lock = qrx_os4_arg(m, 1), buf = qrx_os4_arg(m, 2), size = qrx_os4_arg(m, 3);
+        uint32_t type = qrx_os4_arg(m, 4), eac = qrx_os4_arg(m, 5), key, skip, n = 0, at = buf, prev = 0;
+        const char *dir = lock_hostpath(m, lock);
+        DIR *dp;
+        struct dirent *de;
+        int more = 0;
+        if (!dir || !eac || type < 1 || type > 7) {
+            set_ioerr(m, ERROR_OBJECT_NOT_FOUND);
+            *r = 0;
+            return 1;
+        }
+        key = qrx_mos_rd32(m, eac + 4);
+        skip = key;
+        dp = opendir(dir);
+        while (dp && (de = readdir(dp)) != NULL) {
+            char full[QRX_MOS_PATH];
+            struct stat st;
+            uint32_t nl = (uint32_t)strlen(de->d_name), need, e;
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+                continue;
+            if (skip) {
+                skip--;
+                continue;
+            }
+            snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
+            if (stat(full, &st) != 0)
+                continue;
+            need = (fixed[type] + nl + 1u + 3u) & ~3u;
+            if (at + need > buf + size) {
+                more = 1;
+                break;
+            }
+            e = at;
+            memset(m->mem + e, 0, need);
+            qrx_mos_wr32(m, e + 4, e + fixed[type]);                       /* ed_Name */
+            qrx_mos_put(m, e + fixed[type], de->d_name, nl + 1u);
+            if (type >= 2)
+                qrx_mos_wr32(m, e + 8, S_ISDIR(st.st_mode) ? 2u : (uint32_t)-3);   /* ST_USERDIR / ST_FILE */
+            if (type >= 3)
+                qrx_mos_wr32(m, e + 12, (uint32_t)st.st_size);
+            if (type >= 5) {
+                long t = (long)st.st_mtime - 252460800L;                    /* since 1978 */
+                if (t < 0)
+                    t = 0;
+                qrx_mos_wr32(m, e + 20, (uint32_t)(t / 86400));
+                qrx_mos_wr32(m, e + 24, (uint32_t)(t % 86400 / 60));
+                qrx_mos_wr32(m, e + 28, (uint32_t)(t % 60 * 50));
+            }
+            if (prev)
+                qrx_mos_wr32(m, prev, e);                                  /* ed_Next */
+            prev = e;
+            at += need;
+            n++;
+        }
+        if (dp)
+            closedir(dp);
+        qrx_mos_wr32(m, eac, n);                                           /* eac_Entries */
+        qrx_mos_wr32(m, eac + 4, key + n);
+        if (!more) {
+            set_ioerr(m, ERROR_NO_MORE_ENTRIES);
+            qrx_mos_wr32(m, eac + 4, 0);
+        }
+        *r = more ? (uint32_t)-1 : 0;
+        return 1;
+    }
+    if (!strcmp(name, "OBSOLETEExAllEnd") || !strcmp(name, "ExAllEnd")) {
+        qrx_mos_wr32(m, qrx_os4_arg(m, 5), 0);
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "SetCurrentDir")) {
+        /* the classic CurrentDir (-126): the old directory lock */
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", -126, d, NULL);
+        return 1;
+    }
+    if (!strcmp(name, "GetPID")) {
+        /* (process, which): GPID_PROCESS 1, GPID_PARENT 2 - one process per program here */
+        *r = qrx_os4_arg(m, 2) == 2 ? 0 : 1;
+        return 1;
+    }
+    if (!strcmp(name, "IsFileSystem")) {
+        *r = (uint32_t)-1;              /* every volume and assign is a file system here */
+        return 1;
+    }
+    if (!strcmp(name, "ScanVars")) {
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "ParentOfFH")) {
+        /* QRXMorphOS' file handles keep no path: the program's drawer, where its files are */
+        static const char progdir[] = "PROGDIR:";
+        uint32_t s0 = qrx_mos_alloc(m, sizeof(progdir), MEMF_CLEAR);
+        uint32_t d[8] = { 0xFFFFFFFFu, s0, (uint32_t)-2, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = 0;
+        if (s0) {
+            qrx_mos_put(m, s0, progdir, sizeof(progdir));
+            *r = qrx_os4_mos_call(m, "dos.library", LVO_LOCK, d, NULL);
+            qrx_mos_dealloc(m, s0);
+        }
+        return 1;
+    }
+    if (!strcmp(name, "Delete")) {
+        /* AmigaOS 4's name for DeleteFile (-72) */
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", -72, d, NULL);
+        return 1;
+    }
+    if (!strcmp(name, "GetProcSegList")) {
+        /* the program is no dos seglist here: clib2 then does without its ELF handle */
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "GetCliProgramName")) {
+        /* the classic GetProgramName(buffer, length) */
+        uint32_t buf = qrx_os4_arg(m, 1), len = qrx_os4_arg(m, 2), i = 0;
+        const char *pn = m->progname;
+        if (!buf || !len) { *r = 0; return 1; }
+        for (; pn[i] && i + 1 < len; i++)
+            qrx_mos_wr8(m, buf + i, (uint8_t)pn[i]);
+        qrx_mos_wr8(m, buf + i, 0);
+        *r = (uint32_t)-1;
+        return 1;
+    }
+    if (!strcmp(name, "ErrorOutput")) {
+        /* pr_CES; QRXMorphOS's processes have none, so it is the output stream */
+        qrx_os4_iface_t *f = NULL;
+        for (uint32_t i = 0; i < o->nifaces; i++)
+            if (o->ifaces[i].mos_lib >= 0 && !strcmp(o->ifaces[i].name, "dos.main"))
+                f = &o->ifaces[i];
+        *r = 0;
+        if (f) {
+            qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
+            *r = qrx_mos_lib_call(m, (uint32_t)f->mos_lib, -60);   /* Output() */
+        }
+        return 1;
+    }
+    if (!strcmp(name, "SetProcWindow")) {
+        /* pr_WindowPtr: where requesters go; the old value is returned */
+        static uint32_t winptr;
+        *r = winptr;
+        winptr = qrx_os4_arg(m, 1);
+        return 1;
+    }
     return 0;
 }

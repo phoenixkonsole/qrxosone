@@ -2217,6 +2217,24 @@ index 000000000..f47caaf42
 +}
 +
 +/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/sal/osl/unx/file_misc.cxx b/sal/osl/unx/file_misc.cxx
+index 500a26a04..f40587260 100644
+--- a/sal/osl/unx/file_misc.cxx
++++ b/sal/osl/unx/file_misc.cxx
+@@ -525,6 +525,13 @@ static oslFileError create_dir_recursively_(
+     if (osl_error != osl_File_E_NOENT)
+         return osl_error;
+ 
++#ifdef __AROS__
++    // QRX OS One 64: "/a_dir" is the volume a_dir: on AROS, and a missing volume gives ENOENT
++    // too; stepping back from there recursed without end (the stack overflowed)
++    if (rtl_str_lastIndexOfChar(dir_path, '/') <= 0)
++        return osl_error;
++#endif
++
+     // we step back until '/a_dir' at maximum because
+     // we should get an error unequal ENOENT when
+     // we try to create 'a_dir' at '/' and would so
 diff --git a/sal/osl/unx/module.cxx b/sal/osl/unx/module.cxx
 index 0da54f475..eded45f76 100644
 --- a/sal/osl/unx/module.cxx
@@ -2292,6 +2310,39 @@ index 12a8a7add..45e4ddd7b 100644
                  // If we are called with a relative path in argv[0] in a sandboxed process
                  // osl::realpath() fails. So just use bootstrap_getExecutableFile() instead.
                  // Somewhat silly to use argv[0] and tediously figure out the absolute path from it
+diff --git a/sal/osl/unx/random.cxx b/sal/osl/unx/random.cxx
+index 35bc65911..49b01eca8 100644
+--- a/sal/osl/unx/random.cxx
++++ b/sal/osl/unx/random.cxx
+@@ -21,6 +21,20 @@ bool osl_get_system_random_data(char* buffer, size_t desired_len)
+ 
+     assert(buffer);
+ 
++#ifdef __AROS__
++    // QRX OS One 64: AROS has no /dev/urandom ("/dev" is a volume DEV:, and opening it puts up
++    // a requester that waits for the volume). getentropy() of libqrxaroscompat gives the host's
++    // random bytes through the board, as for libc++'s random_device; at most 256 bytes a call.
++    while (desired_len)
++    {
++        size_t const n = desired_len < 256 ? desired_len : 256;
++        if (getentropy(buffer, n) != 0)
++            return false;
++        buffer += n;
++        desired_len -= n;
++    }
++    return true;
++#else
+     static int (*lok_open_urandom)()
+         = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "lok_open_urandom"));
+     if (!lok_open_urandom || (fd = lok_open_urandom()) < 0)
+@@ -49,6 +63,7 @@ bool osl_get_system_random_data(char* buffer, size_t desired_len)
+         return true;
+     }
+     return false;
++#endif
+ }
+ 
+ /* vim:set shiftwidth=4 softtabstop=4 expandtab: */
 diff --git a/sal/osl/unx/security.cxx b/sal/osl/unx/security.cxx
 index 006869235..885767b53 100644
 --- a/sal/osl/unx/security.cxx
@@ -2407,6 +2458,24 @@ index f349170ed..b6c985d0a 100644
  #   error "Target platform not specified!"
  #endif
  
+diff --git a/sal/osl/unx/tempfile.cxx b/sal/osl/unx/tempfile.cxx
+index bce5b6fd3..3730cf8bd 100644
+--- a/sal/osl/unx/tempfile.cxx
++++ b/sal/osl/unx/tempfile.cxx
+@@ -46,7 +46,13 @@ oslFileError SAL_CALL osl_getTempDirURL( rtl_uString** pustrTempDir )
+         pValue = getenv( "TMP" );
+ 
+     if ( !pValue )
++#ifdef __AROS__
++        // QRX OS One 64: AROS keeps temporary files in T: (an assign every system has); "/tmp" is
++        // the volume TMP:, which does not exist
++        pValue = "/T";
++#else
+         pValue = "/tmp";
++#endif
+ 
+     auto nLen = strlen(pValue);
+     while (nLen > 1 && pValue[nLen - 1] == '/') // Allow path consisting of single "/"
 diff --git a/sal/osl/unx/time.cxx b/sal/osl/unx/time.cxx
 index cf5473ff2..2e9d5e82f 100644
 --- a/sal/osl/unx/time.cxx

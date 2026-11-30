@@ -35,6 +35,15 @@ containers, all with synthetic guest tests:
 
 Linux i386 GUI work: [embedded X11 subset and AROS windows](docs/QRX_X11.md).
 
+MMX/SSE/SSE2/SSE3/SSSE3 for Windows and Linux x86 programs (CPUID now reports them), checked
+bit for bit against a real CPU and on big-endian m68k, carried through the ARMithlon door and
+partly translated to NEON by the ARM64 x86 JIT: [docs/QRX86_SIMD.md](docs/QRX86_SIMD.md).
+
+Linux x86-64 programs: a long-mode interpreter (`qrx64core`, sharing the x87 and SIMD units)
+and `qrx-x64`, which runs unmodified dynamically linked Ubuntu binaries (bash, python3, perl,
+tar, xz …) bit for bit like a real CPU, also built for m68k and AArch64:
+[docs/QRX86_64_LINUX.md](docs/QRX86_64_LINUX.md).
+
 LibreOffice 26.8.3.1 for QRX OS One 64 (m68k64-unknown-aros), work in progress: configure, the
 build tools and the first modules build; m68k64 UNO bridge and an Intuition VCL plugin (svp/cairo,
 damage-only blits) written, not yet run in the guest. Sources in `upstream/libreoffice`, patches and
@@ -54,6 +63,11 @@ KittyPlay, the media player of QRX OS One 64: VLC media player 3.0.24 (with FFmp
 player window, video and board sound output, FPU build and an App Store package; upstream archives in `upstream/vlc`,
 patches, the QRX modules and the KittyPlay branding separately in [tools/vlc](tools/vlc/README.md).
 
+PawCast, the streaming and recording studio of QRX OS One 64: OBS Studio 32.2.2 with its Qt GUI (scenes, sources,
+preview on the host's GPU through the GL 3.3 door, recording, RTMP/RTMPS streaming, screen capture of the Workbench
+screen, x264 on all cores) and an App Store package; upstream archives in `upstream/obs-studio`, patches, the AROS
+parts and the PawCast branding (own name, as OBS's trademark policy asks) separately in [tools/obs](tools/obs/README.md).
+
 Code - OSS 1.148.0 (the open-source base of VS Code) for QRX OS One 64: the web workbench in ThunderCat,
 with the native `qrxcode-server` for files, search on all cores and AROS shells, syntax highlighting
 without WebAssembly, and an App Store package; upstream source in `upstream/code-oss`, patches and the
@@ -71,6 +85,11 @@ a free-space check, answers, performance, personality), big endian GGUF loading,
 products on the host (board service 14); unchanged source in `upstream/llama.cpp`, patches and Aura separately
 in [tools/llama](tools/llama/README.md).
 
+**ARES AV**, the antivirus of QRX OS One 64: the ClamAV 1.5.4 engine (libclamav, C and Rust, with OpenSSL 3.5.5)
+with a light window of its own (start menu "ARES AV"), shell commands, quarantine, signature updates through the
+host and an App Store package; scanner threads on all cores, MD5/SHA hashing on the host (board service 15);
+unchanged sources in `upstream/clamav`, patches and the ARES code separately in [tools/aresav](tools/aresav/README.md).
+
 QRXPPC PPC32 integer/FPU reference interpreter, Tier-1 PPC→68k-JIT with
 lazy CR0, CR0…CR7 compare forms, block chaining for direct, conditional and
 indirect branches, byte/halfword JIT accesses, guarded boundary checks,
@@ -81,7 +100,10 @@ byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 
 **QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
 the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,
-intuition, locale and timer.device are implemented by the host (no MorphOS files needed). Each MorphOS
+intuition (windows, own screens, gadgets), graphics (bitmaps, blits, palette), cybergraphics, gadtools,
+diskfont, locale and timer.device are implemented by the host (no MorphOS files needed); MUI programs,
+custom classes with PPC dispatchers included, run on Zune (needs the AROS 64 STACKED patch). Native MorphOS
+PPC libraries load from files (PROGDIR:, MOSLIBS:), like Wine's native DLLs. Each MorphOS
 program is an ordinary AROS process, so several run at once over the EC64's cores. Checked on the host and
 in the EC64 guest (2 and 4 cores): API suite, ReadArgs, a CPU differential test against native code, and
 Wayfarer's real loader stub (its payload is an encrypted container that only MorphOS' objdata.library opens):

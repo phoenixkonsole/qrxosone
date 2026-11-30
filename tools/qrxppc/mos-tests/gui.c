@@ -1,5 +1,5 @@
 /* A MorphOS window: drawing through graphics and cybergraphics, pixels read
- * back, and IDCMP events (keys, mouse buttons, the close gadget). */
+ * back, a GadTools menu, and IDCMP events (keys, mouse buttons, menus). */
 #include "mos.h"
 
 static int failures;
@@ -13,24 +13,33 @@ static void check(const char *what, int ok)
 
 static UBYTE gradient[96 * 64 * 3];
 
+static const struct NewMenu newmenu[] = {
+    { NM_TITLE, 0, "Project", 0, 0, 0, 0 },
+    { NM_ITEM, 0, "About", "A", 0, 0, (APTR)1 },
+    { NM_ITEM, 0, "Toggle", "T", CHECKIT | MENUTOGGLE, 0, (APTR)3 },
+    { NM_ITEM, 0, "Quit", "Q", 0, 0, (APTR)2 },
+    { NM_END, 0, 0, 0, 0, 0, 0 }
+};
+
 int main(char *args, ULONG len)
 {
-    APTR scr, win, rp, port;
+    APTR scr, win, rp, port, vi, menu;
     struct TagItem tags[] = {
         { WA_Left, 60 }, { WA_Top, 60 }, { WA_InnerWidth, 360 }, { WA_InnerHeight, 220 },
         { WA_Title, (ULONG)"MorphOS window (QRXMorphOS)" },
         { WA_DragBar, 1 }, { WA_DepthGadget, 1 }, { WA_CloseGadget, 1 }, { WA_Activate, 1 },
-        { WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_VANILLAKEY | IDCMP_MOUSEBUTTONS },
+        { WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_VANILLAKEY | IDCMP_MOUSEBUTTONS | IDCMP_MENUPICK },
         { WA_PubScreen, 0 }, { TAG_DONE, 0 }
     };
     static const WORD tri[] = { 300, 120, 340, 200, 260, 200, 300, 120 };
-    ULONG x, y, bl, bt, done = 0, keys = 0, clicks = 0;
+    ULONG x, y, bl, bt, done = 0, keys = 0, clicks = 0, about = 0, toggled = 0, quit = 0;
     char typed[32];
 
     IntuitionBase = OpenLibrary("intuition.library", 39);
     GfxBase = OpenLibrary("graphics.library", 39);
     CyberGfxBase = OpenLibrary("cybergraphics.library", 40);
-    check("libraries", IntuitionBase && GfxBase && CyberGfxBase);
+    GadToolsBase = OpenLibrary("gadtools.library", 39);
+    check("libraries", IntuitionBase && GfxBase && CyberGfxBase && GadToolsBase);
     scr = LockPubScreen(0);
     if (!scr) {
         Printf("gui: no public screen (no display on this host)\n");
@@ -39,6 +48,7 @@ int main(char *args, ULONG len)
     Printf("screen %ld x %ld\n", (LONG)SCR_WIDTH(scr), (LONG)SCR_HEIGHT(scr));
     tags[10].ti_Data = (ULONG)scr;
     win = OpenWindowTagList(0, tags);
+    vi = GetVisualInfoA(scr, 0);
     UnlockPubScreen(0, scr);
     check("OpenWindowTagList", win != 0);
     if (!win)
@@ -48,6 +58,8 @@ int main(char *args, ULONG len)
     bl = WIN_BORDERLEFT(win);
     bt = WIN_BORDERTOP(win);
     check("window has a RastPort and a UserPort", rp && port && bt > 0);
+    menu = CreateMenusA(newmenu, 0);
+    check("GadTools menus", vi && menu && LayoutMenusA(menu, vi, 0) && SetMenuStrip(win, menu));
 
     SetAPen(rp, 1);
     RectFill(rp, bl + 10, bt + 10, bl + 110, bt + 60);
@@ -94,6 +106,24 @@ int main(char *args, ULONG len)
                     Printf("click at %ld,%ld\n", (LONG)im->MouseX, (LONG)im->MouseY);
                 }
                 break;
+            case IDCMP_MENUPICK: {
+                UWORD code = im->Code;
+                while (code != MENUNULL) {
+                    APTR item = ItemAddress(menu, code);
+                    if (!item)
+                        break;
+                    Printf("menu item %ld%s\n", ITEM_USERDATA(item),
+                           (ULONG)((ITEM_FLAGS(item) & CHECKED) ? " (checked)" : ""));
+                    if (ITEM_USERDATA(item) == 1)
+                        about++;
+                    else if (ITEM_USERDATA(item) == 3)
+                        toggled = (ITEM_FLAGS(item) & CHECKED) != 0;
+                    else if (ITEM_USERDATA(item) == 2)
+                        quit = done = 1;
+                    code = ITEM_NEXTSELECT(item);
+                }
+                break;
+            }
             case IDCMP_CLOSEWINDOW:
                 done = 1;
                 break;
@@ -105,7 +135,12 @@ int main(char *args, ULONG len)
     Printf("typed \"%s\", %ld click(s)\n", (ULONG)typed, clicks);
     check("IDCMP_VANILLAKEY", keys >= 3 && typed[0] == 'q' && typed[1] == 'r' && typed[2] == 'x');
     check("IDCMP_MOUSEBUTTONS", clicks >= 1);
+    check("IDCMP_MENUPICK (About, Toggle checked, Quit)", about == 1 && toggled && quit);
+    ClearMenuStrip(win);
+    FreeMenus(menu);
+    FreeVisualInfo(vi);
     CloseWindow(win);
+    CloseLibrary(GadToolsBase);
     CloseLibrary(CyberGfxBase);
     CloseLibrary(GfxBase);
     CloseLibrary(IntuitionBase);

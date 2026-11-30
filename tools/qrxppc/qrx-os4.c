@@ -1,6 +1,8 @@
 /* QRXOS4 front end: run an AmigaOS 4 PowerPC program like a native one (see qrx_os4.h). */
 #include "qrx_os4.h"
 
+int qrx_os4_trace_after_loadseg;
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,7 +10,7 @@
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--mem MiB] [--root dir]\n"
+            "usage: %s [--info] [--trace] [--stats] [--mem MiB] [--root dir] [--log file]\n"
             "          [--assign NAME=dir]... <amigaos4-program> [arguments...]\n",
             argv0);
 }
@@ -52,12 +54,25 @@ int main(int argc, char **argv)
             info = 1;
         else if (!strcmp(argv[i], "--trace"))
             trace = 1;
+        else if (!strcmp(argv[i], "--trace-after-loadseg")) {
+            extern int qrx_os4_trace_after_loadseg;
+            qrx_os4_trace_after_loadseg = 1;   /* trace from the first LoadSeg on */
+        }
+        else if (!strcmp(argv[i], "--trace-after-dialog")) {
+            extern int qrx_os4_trace_after_dialog;
+            qrx_os4_trace_after_dialog = 1;   /* trace from the first MUI dialog answered on */
+        }
         else if (!strcmp(argv[i], "--stats"))
             stats = 1;
         else if (!strcmp(argv[i], "--mem") && i + 1 < argc)
             mem_mb = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--root") && i + 1 < argc)
             root = argv[++i];
+        else if (!strcmp(argv[i], "--log") && i + 1 < argc) {
+            /* the trace and messages into a file (shells without stderr redirection) */
+            if (!freopen(argv[++i], "w", stderr))
+                return 2;
+        }
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassigns < (int)QRX_MOS_MAX_ASSIGNS)
             assigns[nassigns++] = argv[++i];
         else if (!strcmp(argv[i], "--")) {

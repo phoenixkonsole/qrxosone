@@ -11,7 +11,17 @@ linked-in module and the Mod/Part directory keeps its Python files (Init.py, BOP
 
     mkinittab.py NM OUT.c MODULE.a...
 """
-import subprocess, sys
+import os, subprocess, sys
+
+def qualified(name, archive):
+    """The import name: PySide6's modules (Qt*.cpython-313.a) live in the package PySide6,
+    shiboken6's (site-packages/shiboken6/Shiboken....a) in shiboken6; FreeCAD's are top level."""
+    base = os.path.basename(archive)
+    if base.startswith('Qt') and '.cpython-' in base:
+        return 'PySide6.' + name
+    if os.path.basename(os.path.dirname(archive)) == 'shiboken6':
+        return 'shiboken6.' + name
+    return name
 
 def main():
     nm, out, objs = sys.argv[1], sys.argv[2], sys.argv[3:]
@@ -33,9 +43,9 @@ def main():
         for n, _ in sorted(names):
             f.write(f'extern PyObject *PyInit_{n}(void);\n')
         f.write('\nvoid qrx_freecad_register_modules(void)\n{\n')
-        for n, _ in sorted(names):
-            f.write(f'    PyImport_AppendInittab("{n}", PyInit_{n});\n')
+        for n, o in sorted(names):
+            f.write(f'    PyImport_AppendInittab("{qualified(n, o)}", PyInit_{n});\n')
         f.write('}\n')
-    print(f'{len(names)} modules: ' + ' '.join(sorted(n for n, _ in names)))
+    print(f'{len(names)} modules: ' + ' '.join(sorted(qualified(n, o) for n, o in names)))
 
 main()

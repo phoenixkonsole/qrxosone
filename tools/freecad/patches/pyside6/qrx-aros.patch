@@ -1,0 +1,99 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/sources/pyside6/PySide6/QtCore/CMakeLists.txt b/sources/pyside6/PySide6/QtCore/CMakeLists.txt
+--- a/sources/pyside6/PySide6/QtCore/CMakeLists.txt	2025-03-24 09:13:54.000000000 +0000
++++ b/sources/pyside6/PySide6/QtCore/CMakeLists.txt	2026-11-29 15:28:30.741323683 +0000
+@@ -95,7 +95,6 @@
+ ${QtCore_GEN_DIR}/qjsonparseerror_wrapper.cpp
+ ${QtCore_GEN_DIR}/qjsonvalue_wrapper.cpp
+ ${QtCore_GEN_DIR}/qkeycombination_wrapper.cpp
+-${QtCore_GEN_DIR}/qlibrary_wrapper.cpp
+ ${QtCore_GEN_DIR}/qlibraryinfo_wrapper.cpp
+ ${QtCore_GEN_DIR}/qline_wrapper.cpp
+ ${QtCore_GEN_DIR}/qlinef_wrapper.cpp
+@@ -120,7 +119,6 @@
+ ${QtCore_GEN_DIR}/qmodelroledata_wrapper.cpp
+ ${QtCore_GEN_DIR}/qmodelroledataspan_wrapper.cpp
+ ${QtCore_GEN_DIR}/qmutex_wrapper.cpp
+-${QtCore_GEN_DIR}/qnativeipckey_wrapper.cpp
+ ${QtCore_GEN_DIR}/qobject_wrapper.cpp
+ ${QtCore_GEN_DIR}/qoperatingsystemversion_wrapper.cpp
+ ${QtCore_GEN_DIR}/qoperatingsystemversionbase_wrapper.cpp
+@@ -166,7 +164,6 @@
+ ${QtCore_GEN_DIR}/qstringencoder_wrapper.cpp
+ ${QtCore_GEN_DIR}/qstringlistmodel_wrapper.cpp
+ ${QtCore_GEN_DIR}/qsysinfo_wrapper.cpp
+-${QtCore_GEN_DIR}/qsystemsemaphore_wrapper.cpp
+ ${QtCore_GEN_DIR}/qt_wrapper.cpp
+ ${QtCore_GEN_DIR}/qtcorehelper_qdirlistingiterator_wrapper.cpp
+ ${QtCore_GEN_DIR}/qtcorehelper_qgenericargumentholder_wrapper.cpp
+@@ -235,6 +232,30 @@
+     list(APPEND QtCore_SRC ${QtCore_GEN_DIR}/qsharedmemory_wrapper.cpp)
+ endif()
+ 
++# QRX: Qt for AROS is built without "library"
++if("library" IN_LIST QtCore_disabled_features)
++    list(APPEND QtCore_DROPPED_ENTRIES QLibrary)
++    message(STATUS "Qt${QT_MAJOR_VERSION}Core: Dropping QLibrary")
++else()
++    list(APPEND QtCore_SRC ${QtCore_GEN_DIR}/qlibrary_wrapper.cpp)
++endif()
++
++# QRX: Qt for AROS is built without "systemsemaphore"
++if("systemsemaphore" IN_LIST QtCore_disabled_features)
++    list(APPEND QtCore_DROPPED_ENTRIES QSystemSemaphore)
++    message(STATUS "Qt${QT_MAJOR_VERSION}Core: Dropping QSystemSemaphore")
++else()
++    list(APPEND QtCore_SRC ${QtCore_GEN_DIR}/qsystemsemaphore_wrapper.cpp)
++endif()
++
++# QRX: QNativeIpcKey only with shared memory or system semaphores
++if("sharedmemory" IN_LIST QtCore_disabled_features AND "systemsemaphore" IN_LIST QtCore_disabled_features)
++    list(APPEND QtCore_DROPPED_ENTRIES QNativeIpcKey)
++    message(STATUS "Qt${QT_MAJOR_VERSION}Core: Dropping QNativeIpcKey")
++else()
++    list(APPEND QtCore_SRC ${QtCore_GEN_DIR}/qnativeipckey_wrapper.cpp)
++endif()
++
+ configure_file("${QtCore_SOURCE_DIR}/QtCore_global.post.h.in"
+                "${QtCore_BINARY_DIR}/QtCore_global.post.h" @ONLY)
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/sources/pyside6/PySide6/QtGui/CMakeLists.txt b/sources/pyside6/PySide6/QtGui/CMakeLists.txt
+--- a/sources/pyside6/PySide6/QtGui/CMakeLists.txt	2025-03-24 09:13:54.000000000 +0000
++++ b/sources/pyside6/PySide6/QtGui/CMakeLists.txt	2026-11-29 15:28:30.741774306 +0000
+@@ -214,7 +214,6 @@
+ ${QtGui_GEN_DIR}/qrgba64_wrapper.cpp
+ ${QtGui_GEN_DIR}/qregion_wrapper.cpp
+ ${QtGui_GEN_DIR}/qresizeevent_wrapper.cpp
+-${QtGui_GEN_DIR}/qsessionmanager_wrapper.cpp
+ ${QtGui_GEN_DIR}/qshortcutevent_wrapper.cpp
+ ${QtGui_GEN_DIR}/qshowevent_wrapper.cpp
+ ${QtGui_GEN_DIR}/qsinglepointevent_wrapper.cpp
+@@ -326,6 +325,16 @@
+     endif()
+ endif()
+ 
++get_property(QtGui_disabled_features TARGET Qt${QT_MAJOR_VERSION}::Gui
++             PROPERTY QT_DISABLED_PUBLIC_FEATURES)
++# QRX: Qt for AROS is built without "sessionmanager"
++if("sessionmanager" IN_LIST QtGui_disabled_features)
++    list(APPEND QtGui_DROPPED_ENTRIES QSessionManager)
++    message(STATUS "Qt${QT_MAJOR_VERSION}Gui: Dropping QSessionManager")
++else()
++    list(APPEND QtGui_SRC ${QtGui_GEN_DIR}/qsessionmanager_wrapper.cpp)
++endif()
++
+ configure_file("${QtGui_SOURCE_DIR}/QtGui_global.post.h.in"
+                "${QtGui_BINARY_DIR}/QtGui_global.post.h" @ONLY)
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/sources/pyside6/PySide6/__init__.py.in b/sources/pyside6/PySide6/__init__.py.in
+--- a/sources/pyside6/PySide6/__init__.py.in	2025-03-24 09:13:54.000000000 +0000
++++ b/sources/pyside6/PySide6/__init__.py.in	2026-11-29 15:38:53.192140877 +0000
+@@ -105,6 +105,9 @@
+     files = os.listdir(location)
+     unordered = set(name[: name.find(".")] for name in files if name.startswith("Qt") and (
+                                                                 name.endswith((".pyd", ".so"))))
++    # QRX OS One: the Qt modules are linked into the program (built-in modules, no files)
++    unordered |= set(name.split(".", 1)[1] for name in sys.builtin_module_names
++                     if name.startswith("PySide6.Qt"))
+     ordered_part = __pre_all__
+     result = []
+     for name in ordered_part:
