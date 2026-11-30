@@ -39,6 +39,13 @@ if "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest.txt" 2>&1 &&
 else
     bad "apitest (see $W/apitest.txt)"
 fi
+# the same without a TCP stack: bsdsocket on in-process loopback sockets
+if QRX_MOS_VSOCK=1 "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest-vsock.txt" 2>&1 &&
+   grep -q "apitest: 0 failure(s)" "$W/apitest-vsock.txt"; then
+    ok "apitest with in-process sockets (no TCP stack)"
+else
+    bad "apitest with in-process sockets (see $W/apitest-vsock.txt)"
+fi
 
 out=$("$R" "$P/args" report.txt COUNT=5 VERBOSE a b)
 [ "$out" = "FILE=report.txt

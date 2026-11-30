@@ -427,13 +427,18 @@ static uint32_t f_wait(qrx_mos_t *m)
         return 0;
     }
     /* The only task: its timer requests, windows (and CTRL-C) can still wake it. */
-    while (!m->exited && sleep_for_timer(m)) {
+    /* (a timer that is already due is replied inside sleep_for_timer even
+     * when it then reports none left: look at the signals every time) */
+    while (!m->exited) {
+        int more = sleep_for_timer(m);
         got = m->sig_recvd & mask;
         if (got) {
             m->sig_recvd &= ~got;
             sync_signals(m);
             return got;
         }
+        if (!more)
+            break;
     }
     while (m->depth == 0 && qrx_mos_gui_active(m) && !m->exited) {
         qrx_mos_gui_wait(m);
@@ -544,10 +549,13 @@ static uint32_t f_waitport(qrx_mos_t *m)
         m->block_arg = bit;
         return 0;
     }
-    while (!m->exited && sleep_for_timer(m)) {
+    while (!m->exited) {
+        int more = sleep_for_timer(m);
         head = RD32(port + 20);
         if (head && RD32(head + LN_SUCC))
             return head;
+        if (!more)
+            break;
     }
     while (m->depth == 0 && qrx_mos_gui_active(m) && !m->exited) {
         qrx_mos_gui_wait(m);

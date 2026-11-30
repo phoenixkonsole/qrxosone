@@ -199,9 +199,72 @@ static void test_timer(void)
     io->tv.tv_secs = 0;
     io->tv.tv_micro = 1000;
     check("TR_ADDREQUEST", DoIO(io) == 0);
+    {
+        /* asynchronous, already due when Wait runs (the only task): the
+         * reply's signal must wake Wait, not "block forever" */
+        ULONG sig = 1UL << ((UBYTE *)port)[15], got;
+        io->cmd = 9;
+        io->tv.tv_secs = 0;
+        io->tv.tv_micro = 0;
+        SendIO(io);
+        got = Wait(sig | (1UL << 12));
+        check("SendIO timer, Wait for the reply", got == sig);
+    }
     CloseDevice(io);
     DeleteIORequest(io);
     DeleteMsgPort(port);
+}
+
+/* bsdsocket: a TCP socket pair on 127.0.0.1, the way NSPR builds one (real
+ * host sockets, or QRXMorphOS' in-process ones without a TCP stack) */
+static APTR SocketBase;
+static LONG sk(LONG lvo) { return (LONG)call_os(SocketBase, lvo); }
+
+static void test_socketpair(void)
+{
+    UBYTE sa[16], peer[16], c = 0;
+    LONG l, a, b, srv, n, len = 16;
+    ULONG rd[2], tv[2];
+    SocketBase = OpenLibrary("bsdsocket.library", 4);
+    check("bsdsocket.library", SocketBase != 0);
+    if (!SocketBase)
+        return;
+    REG_D0 = 2; REG_D1 = 1; REG_D2 = 0;
+    l = sk(-30);                                    /* socket */
+    memset(sa, 0, sizeof(sa));
+    sa[0] = 16; sa[1] = 2; sa[4] = 127; sa[7] = 1;  /* 127.0.0.1:0 */
+    REG_D0 = l; REG_A0 = (ULONG)sa; REG_D1 = 16;
+    check("socket/bind", l >= 0 && sk(-36) == 0);
+    REG_D0 = l; REG_D1 = 1;
+    check("listen", sk(-42) == 0);
+    REG_D0 = l; REG_A0 = (ULONG)sa; REG_A1 = (ULONG)&len;
+    check("getsockname (a port)", sk(-102) == 0 && (sa[2] | sa[3]));
+    REG_D0 = 2; REG_D1 = 1; REG_D2 = 0;
+    a = sk(-30);
+    REG_D0 = a; REG_A0 = (ULONG)sa; REG_D1 = 16;
+    check("connect", a >= 0 && sk(-54) == 0);
+    len = 16;
+    REG_D0 = l; REG_A0 = (ULONG)peer; REG_A1 = (ULONG)&len;
+    srv = sk(-48);                                  /* accept */
+    check("accept", srv >= 0);
+    REG_D0 = (ULONG)srv; REG_A0 = (ULONG)"Q"; REG_D1 = 1; REG_D2 = 0;
+    check("send", sk(-66) == 1);
+    rd[0] = rd[1] = 0;
+    rd[a / 32] |= 1UL << (a % 32);
+    tv[0] = 1; tv[1] = 0;
+    REG_D0 = (ULONG)(a + 1); REG_A0 = (ULONG)rd; REG_A1 = 0; REG_A2 = 0;
+    REG_A3 = (ULONG)tv; REG_D1 = 0;
+    n = sk(-126);                                   /* WaitSelect */
+    check("WaitSelect sees the byte", n == 1 && (rd[a / 32] & (1UL << (a % 32))));
+    REG_D0 = (ULONG)a; REG_A0 = (ULONG)&c; REG_D1 = 1; REG_D2 = 0;
+    check("recv", sk(-78) == 1 && c == 'Q');
+    REG_D0 = (ULONG)srv; sk(-120);                  /* CloseSocket */
+    REG_D0 = (ULONG)a; REG_A0 = (ULONG)&c; REG_D1 = 1; REG_D2 = 0;
+    b = sk(-78);
+    check("recv after the peer closed: 0", b == 0);
+    REG_D0 = (ULONG)a; sk(-120);
+    REG_D0 = (ULONG)l; sk(-120);
+    CloseLibrary(SocketBase);
 }
 
 int main(char *args, ULONG len)
@@ -213,6 +276,7 @@ int main(char *args, ULONG len)
     test_utility();
     test_dos();
     test_timer();
+    test_socketpair();
     Printf("apitest: %ld failure(s)\n", (ULONG)failures);
     return failures ? 10 : 0;
 }

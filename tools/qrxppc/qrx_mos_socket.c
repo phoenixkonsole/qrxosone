@@ -862,24 +862,450 @@ static uint32_t s_dup2socket(qrx_mos_t *m)
     return (uint32_t)fd;
 }
 
+/* ------------------------------------------- loopback without a TCP stack
+ *
+ * QRX OS One may run without bsdsocket.library (no TCP/IP stack).  Programs
+ * still use sockets inside themselves: NSPR (BlueFox) wakes its threads
+ * through a TCP socket pair on 127.0.0.1.  Then these calls work on
+ * in-process stream sockets: bind/listen/connect/accept pair them by port,
+ * send/recv move bytes between them, WaitSelect sees what is readable.
+ * Other addresses get ENETUNREACH.  QRX_MOS_VSOCK=1 forces this on a host. */
+
+#define VS_MAX 64
+#define VS_BASE 3            /* first descriptor */
+#define VS_BUF 65536u
+
+typedef struct {
+    int used, type, listening, peer, peer_gone, nbio, shut_wr;
+    uint16_t port;           /* bound port, host order */
+    uint32_t addr;           /* bound address, host order */
+    int backlog[16], nback;
+    uint8_t *buf;            /* received bytes */
+    uint32_t head, len;
+} vsock_t;
+
+static vsock_t vs[VS_MAX];
+static uint16_t vs_next_port = 40000;
+
+static int vmode(qrx_mos_t *m)
+{
+    static int forced = -1;
+    if (forced < 0) {
+        const char *e = getenv("QRX_MOS_VSOCK");
+        forced = e && *e == '1';
+    }
+    if (forced)
+        return 1;
+#ifdef __AROS__
+    return !lib_ok(m);
+#else
+    (void)m;
+    return 0;
+#endif
+}
+
+static vsock_t *vget(qrx_mos_t *m, uint32_t fd)
+{
+    (void)m;
+    if (fd < VS_BASE || fd >= VS_BASE + VS_MAX || !vs[fd - VS_BASE].used)
+        return NULL;
+    return &vs[fd - VS_BASE];
+}
+
+static int vnew(int type)
+{
+    int i;
+    for (i = 0; i < VS_MAX; i++)
+        if (!vs[i].used) {
+            memset(&vs[i], 0, sizeof(vs[i]));
+            vs[i].buf = (uint8_t *)malloc(VS_BUF);
+            if (!vs[i].buf)
+                return -1;
+            vs[i].used = 1;
+            vs[i].type = type;
+            vs[i].peer = -1;
+            return i;
+        }
+    return -1;
+}
+
+static uint32_t verr(qrx_mos_t *m, int32_t e)
+{
+    set_errno(m, e);
+    return 0xFFFFFFFFu;
+}
+
+#define VFD(fd) ((uint32_t)((fd) + VS_BASE))
+
+static uint32_t v_socket(qrx_mos_t *m)
+{
+    int i;
+    if (D(0) != 2)                     /* AF_INET only */
+        return verr(m, 47);
+    i = vnew((int)D(1));
+    return i < 0 ? verr(m, 24) : VFD(i);
+}
+
+static uint32_t v_bind(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    uint16_t port;
+    if (!v)
+        return verr(m, 9);
+    if (!A(0) || D(1) < 8)
+        return verr(m, 22);
+    port = qrx_mos_rd16(m, A(0) + 2);
+    v->addr = RD32(A(0) + 4);
+    if (v->addr && v->addr != 0x7F000001u)
+        return verr(m, 49);            /* EADDRNOTAVAIL: only loopback here */
+    v->port = port ? port : vs_next_port++;
+    return 0;
+}
+
+static uint32_t v_listen(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    if (!v)
+        return verr(m, 9);
+    if (!v->port)
+        v->port = vs_next_port++;
+    v->listening = 1;
+    return 0;
+}
+
+static void v_name(qrx_mos_t *m, uint16_t port, uint32_t ga, uint32_t glenp)
+{
+    uint8_t b[16];
+    uint32_t n = 16;
+    if (!ga || !glenp)
+        return;
+    memset(b, 0, sizeof(b));
+    b[0] = 16;
+    b[1] = 2;
+    b[2] = (uint8_t)(port >> 8);
+    b[3] = (uint8_t)port;
+    b[4] = 127;
+    b[7] = 1;
+    if (RD32(glenp) < n)
+        n = RD32(glenp);
+    qrx_mos_put(m, ga, b, n);
+    WR32(glenp, n);
+}
+
+static uint32_t v_connect(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    uint32_t addr;
+    uint16_t port;
+    int i, srv;
+    if (!v)
+        return verr(m, 9);
+    if (v->peer >= 0)
+        return verr(m, 56);            /* EISCONN */
+    if (!A(0) || D(1) < 8)
+        return verr(m, 22);
+    port = qrx_mos_rd16(m, A(0) + 2);
+    addr = RD32(A(0) + 4);
+    if (addr != 0x7F000001u && addr != 0)
+        return verr(m, 51);            /* ENETUNREACH: no network */
+    for (i = 0; i < VS_MAX; i++)
+        if (vs[i].used && vs[i].listening && vs[i].port == port)
+            break;
+    if (i == VS_MAX || vs[i].nback >= 16)
+        return verr(m, 61);            /* ECONNREFUSED */
+    srv = vnew(v->type);
+    if (srv < 0)
+        return verr(m, 55);
+    vs[srv].port = port;
+    vs[srv].peer = (int)(v - vs);
+    if (!v->port)
+        v->port = vs_next_port++;
+    v->peer = srv;
+    vs[i].backlog[vs[i].nback++] = srv;
+    return 0;
+}
+
+static uint32_t v_accept(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    int c, k;
+    if (!v)
+        return verr(m, 9);
+    if (!v->listening)
+        return verr(m, 22);
+    if (!v->nback) {
+        if (v->nbio)
+            return verr(m, 35);
+        wait_again(m, st(m) ? st(m)->breakmask : 0x1000u);
+        return 0;
+    }
+    c = v->backlog[0];
+    for (k = 1; k < v->nback; k++)
+        v->backlog[k - 1] = v->backlog[k];
+    v->nback--;
+    v_name(m, vs[vs[c].peer].port, A(0), A(1));
+    return VFD(c);
+}
+
+static uint32_t v_send(qrx_mos_t *m, uint32_t fd, uint32_t buf, uint32_t len)
+{
+    vsock_t *v = vget(m, fd), *p;
+    uint32_t room, k;
+    if (!v)
+        return verr(m, 9);
+    if (v->peer < 0 || v->peer_gone || v->shut_wr)
+        return verr(m, v->peer_gone ? 32 : 57);   /* EPIPE / ENOTCONN */
+    if (!qrx_mos_valid(m, buf, len))
+        return verr(m, 14);
+    p = &vs[v->peer];
+    room = VS_BUF - p->len;
+    if (!room) {
+        if (v->nbio)
+            return verr(m, 35);
+        wait_again(m, st(m) ? st(m)->breakmask : 0x1000u);
+        return 0;
+    }
+    if (len > room)
+        len = room;
+    for (k = 0; k < len; k++)
+        p->buf[(p->head + p->len + k) % VS_BUF] = m->mem[buf + k];
+    p->len += len;
+    return len;
+}
+
+static uint32_t v_recv(qrx_mos_t *m, uint32_t fd, uint32_t buf, uint32_t len, uint32_t flags)
+{
+    vsock_t *v = vget(m, fd);
+    uint32_t k;
+    if (!v)
+        return verr(m, 9);
+    if (!qrx_mos_valid(m, buf, len))
+        return verr(m, 14);
+    if (!v->len) {
+        if (v->peer < 0 && !v->peer_gone)
+            return verr(m, 57);
+        if (v->peer_gone || (v->peer >= 0 && vs[v->peer].shut_wr))
+            return 0;                  /* the other end closed */
+        if (v->nbio || (flags & 0x80u)) /* MSG_DONTWAIT */
+            return verr(m, 35);
+        wait_again(m, st(m) ? st(m)->breakmask : 0x1000u);
+        return 0;
+    }
+    if (len > v->len)
+        len = v->len;
+    for (k = 0; k < len; k++)
+        m->mem[buf + k] = v->buf[(v->head + k) % VS_BUF];
+    if (!(flags & 0x2u)) {             /* not MSG_PEEK */
+        v->head = (v->head + len) % VS_BUF;
+        v->len -= len;
+    }
+    return len;
+}
+
+static uint32_t v_s_send(qrx_mos_t *m) { return v_send(m, D(0), A(0), D(1)); }
+static uint32_t v_s_sendto(qrx_mos_t *m) { return v_send(m, D(0), A(0), D(1)); }
+static uint32_t v_s_recv(qrx_mos_t *m) { return v_recv(m, D(0), A(0), D(1), D(2)); }
+static uint32_t v_s_recvfrom(qrx_mos_t *m)
+{
+    uint32_t r = v_recv(m, D(0), A(0), D(1), D(2));
+    vsock_t *v = vget(m, D(0));
+    if (r != 0xFFFFFFFFu && A(1) && v && v->peer >= 0)
+        v_name(m, vs[v->peer].port, A(1), A(2));
+    return r;
+}
+
+static uint32_t v_shutdown(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    if (!v)
+        return verr(m, 9);
+    if (D(1) >= 1)
+        v->shut_wr = 1;
+    return 0;
+}
+
+static uint32_t v_close(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    int k;
+    if (!v)
+        return verr(m, 9);
+    if (v->peer >= 0) {
+        vs[v->peer].peer_gone = 1;
+        vs[v->peer].peer = -1;
+    }
+    for (k = 0; k < v->nback; k++) {   /* connections nobody accepted */
+        vsock_t *c = &vs[v->backlog[k]];
+        if (c->peer >= 0) {
+            vs[c->peer].peer_gone = 1;
+            vs[c->peer].peer = -1;
+        }
+        free(c->buf);
+        memset(c, 0, sizeof(*c));
+    }
+    free(v->buf);
+    memset(v, 0, sizeof(*v));
+    return 0;
+}
+
+static uint32_t v_setsockopt(qrx_mos_t *m)
+{
+    return vget(m, D(0)) ? 0 : verr(m, 9);
+}
+
+static uint32_t v_getsockopt(qrx_mos_t *m)
+{
+    if (!vget(m, D(0)))
+        return verr(m, 9);
+    if (A(0))
+        WR32(A(0), D(2) == 0x1008u ? 1u : 0u);   /* SO_TYPE stream, SO_ERROR 0, ... */
+    if (A(1))
+        WR32(A(1), 4);
+    return 0;
+}
+
+static uint32_t v_getsockname(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    if (!v)
+        return verr(m, 9);
+    v_name(m, v->port, A(0), A(1));
+    return 0;
+}
+
+static uint32_t v_getpeername(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    if (!v)
+        return verr(m, 9);
+    if (v->peer < 0)
+        return verr(m, 57);
+    v_name(m, vs[v->peer].port, A(0), A(1));
+    return 0;
+}
+
+static uint32_t v_ioctl(qrx_mos_t *m)
+{
+    vsock_t *v = vget(m, D(0));
+    if (!v)
+        return verr(m, 9);
+    if (D(1) == 0x8004667Eu) {         /* FIONBIO */
+        v->nbio = A(0) && RD32(A(0)) != 0;
+        return 0;
+    }
+    if (D(1) == 0x4004667Fu) {         /* FIONREAD */
+        if (A(0))
+            WR32(A(0), v->len);
+        return 0;
+    }
+    if (D(1) == 0x8004667Du)
+        return 0;
+    return verr(m, 22);
+}
+
+static int v_ready(int i, int what)
+{
+    vsock_t *v = &vs[i];
+    if (!v->used)
+        return 0;
+    if (what == 0)
+        return v->len || v->peer_gone || (v->listening && v->nback) ||
+               (v->peer >= 0 && vs[v->peer].shut_wr);
+    if (what == 1)
+        return v->peer >= 0 && !v->peer_gone && vs[v->peer].len < VS_BUF;
+    return 0;
+}
+
+/* WaitSelect on the in-process sockets: the same time-out and signal rules */
+static uint32_t v_waitselect(qrx_mos_t *m)
+{
+    sock_t *s = st(m);
+    uint32_t nfds = D(0), sp = D(1), sigs = sp ? RD32(sp) : 0, got, set[3], fd;
+    uint32_t out[3][VS_MAX / 32 + 2];
+    int n = 0, w;
+    uint64_t now = qrx_mos_now_ms();
+    if (!s)
+        return 0;
+    set[0] = A(0); set[1] = A(1); set[2] = A(2);
+    memset(out, 0, sizeof(out));
+    for (w = 0; w < 3; w++) {
+        if (!set[w])
+            continue;
+        for (fd = VS_BASE; fd < nfds && fd < VS_BASE + VS_MAX; fd++)
+            if ((RD32(set[w] + (fd / 32u) * 4u) & (1u << (fd % 32u))) &&
+                v_ready((int)(fd - VS_BASE), w)) {
+                out[w][fd / 32u] |= 1u << (fd % 32u);
+                n++;
+            }
+    }
+    got = m->sig_recvd & sigs;
+    if (!n && !got) {
+        if (!s->deadline[m->cur]) {
+            uint64_t t = 0xFFFFFFFFFFFFFFFFull;
+            if (A(3))
+                t = now + (uint64_t)RD32(A(3)) * 1000u + RD32(A(3) + 4) / 1000u;
+            s->deadline[m->cur] = t;
+        }
+        if (now < s->deadline[m->cur]) {
+            wait_again(m, sigs);
+            return 0;
+        }
+    }
+    s->deadline[m->cur] = 0;
+    for (w = 0; w < 3; w++) {
+        uint32_t k;
+        if (!set[w])
+            continue;
+        for (k = 0; k < (nfds + 31u) / 32u; k++)
+            WR32(set[w] + k * 4u, k < VS_MAX / 32 + 2 ? out[w][k] : 0);
+    }
+    if (got) {
+        m->sig_recvd &= ~got;
+        WR32(m->process + 26, m->sig_recvd);
+    }
+    if (sp)
+        WR32(sp, got);
+    return (uint32_t)n;
+}
+
+#define VSW(name, vfn) \
+    static uint32_t w_##name(qrx_mos_t *m) { return vmode(m) ? vfn(m) : s_##name(m); }
+VSW(socket, v_socket)
+VSW(bind, v_bind)
+VSW(listen, v_listen)
+VSW(accept, v_accept)
+VSW(connect, v_connect)
+VSW(sendto, v_s_sendto)
+VSW(send, v_s_send)
+VSW(recvfrom, v_s_recvfrom)
+VSW(recv, v_s_recv)
+VSW(shutdown, v_shutdown)
+VSW(setsockopt, v_setsockopt)
+VSW(getsockopt, v_getsockopt)
+VSW(getsockname, v_getsockname)
+VSW(getpeername, v_getpeername)
+VSW(ioctlsocket, v_ioctl)
+VSW(closesocket, v_close)
+VSW(waitselect, v_waitselect)
+
 static const qrx_mos_func_t bsdsocket_funcs[] = {
-    { -30, "socket", s_socket, 0 },
-    { -36, "bind", s_bind, 0 },
-    { -42, "listen", s_listen, 0 },
-    { -48, "accept", s_accept, 0 },
-    { -54, "connect", s_connect, 0 },
-    { -60, "sendto", s_sendto, 0 },
-    { -66, "send", s_send, 0 },
-    { -72, "recvfrom", s_recvfrom, 0 },
-    { -78, "recv", s_recv, 0 },
-    { -84, "shutdown", s_shutdown, 0 },
-    { -90, "setsockopt", s_setsockopt, 0 },
-    { -96, "getsockopt", s_getsockopt, 0 },
-    { -102, "getsockname", s_getsockname, 0 },
-    { -108, "getpeername", s_getpeername, 0 },
-    { -114, "IoctlSocket", s_ioctlsocket, 0 },
-    { -120, "CloseSocket", s_closesocket, 0 },
-    { -126, "WaitSelect", s_waitselect, 0 },
+    { -30, "socket", w_socket, 0 },
+    { -36, "bind", w_bind, 0 },
+    { -42, "listen", w_listen, 0 },
+    { -48, "accept", w_accept, 0 },
+    { -54, "connect", w_connect, 0 },
+    { -60, "sendto", w_sendto, 0 },
+    { -66, "send", w_send, 0 },
+    { -72, "recvfrom", w_recvfrom, 0 },
+    { -78, "recv", w_recv, 0 },
+    { -84, "shutdown", w_shutdown, 0 },
+    { -90, "setsockopt", w_setsockopt, 0 },
+    { -96, "getsockopt", w_getsockopt, 0 },
+    { -102, "getsockname", w_getsockname, 0 },
+    { -108, "getpeername", w_getpeername, 0 },
+    { -114, "IoctlSocket", w_ioctlsocket, 0 },
+    { -120, "CloseSocket", w_closesocket, 0 },
+    { -126, "WaitSelect", w_waitselect, 0 },
     { -132, "SetSocketSignals", s_setsocketsignals, 0 },
     { -138, "getdtablesize", s_getdtablesize, 0 },
     { -162, "Errno", s_errno, 0 },

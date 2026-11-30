@@ -84,7 +84,17 @@ static void join(char *out, size_t size, const char *dir, const char *rest)
 {
     size_t n;
     if (!dir[0]) {
-        snprintf(out, size, "%s", rest[0] ? rest : ".");
+        if (rest[0])
+            snprintf(out, size, "%s", rest);
+#ifdef __AROS__
+        /* AROS' C library takes Amiga paths: "." would be a file of that
+         * name; the current directory by its full name instead */
+        else if (!getcwd(out, size))
+            snprintf(out, size, "%s", "");
+#else
+        else
+            snprintf(out, size, "%s", ".");
+#endif
         return;
     }
     n = strlen(dir);
@@ -96,12 +106,25 @@ static void join(char *out, size_t size, const char *dir, const char *rest)
         snprintf(out, size, "%s/%s", dir, rest);
 }
 
+/* The host name of the current directory ("." here, the full Amiga path on AROS) */
+static const char *cwd_host(void)
+{
+    static char buf[QRX_MOS_PATH];
+    join(buf, sizeof(buf), "", "");
+    return buf;
+}
+
 /* Amiga relative path ("a/b", "/x", "//y") onto a host directory. */
 static void apply_relative(char *out, size_t size, const char *base,
                            const char *rel)
 {
     char tmp[QRX_MOS_PATH * 2];
     size_t o = 0;
+#ifdef __AROS__
+    /* AROS paths are Amiga paths: "/" and "//" already mean the parent */
+    join(out, size, base, rel);
+    return;
+#endif
     while (*rel == '/') { /* each leading '/' goes up one level */
         if (o + 3 < sizeof(tmp)) {
             memcpy(tmp + o, "../", 3);
@@ -617,7 +640,7 @@ static uint32_t d_duplock(qrx_mos_t *m)
     if (!QRX_D(1))
         return m->cur_dir ? lock_new(m, lock_path(m, m->cur_dir),
                                      lock_get(m, m->cur_dir)->name, (uint32_t)-2)
-                          : lock_new(m, ".", "", (uint32_t)-2);
+                          : lock_new(m, cwd_host(), "", (uint32_t)-2);
     if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
     return lock_new(m, l->path, l->name, (uint32_t)-2);
@@ -2247,6 +2270,8 @@ void qrx_mos_set_program(qrx_mos_t *m, const char *host_path)
             n = sizeof(dir) - 1;
         memcpy(dir, host_path, n);
         dir[n] = 0;
+        if (!dir[0])
+            snprintf(dir, sizeof(dir), "%s", cwd_host());
 #else
         snprintf(dir, sizeof(dir), ".");
 #endif
