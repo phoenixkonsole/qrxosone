@@ -1,6 +1,13 @@
 /* QRXOS4 front end: run an AmigaOS 4 PowerPC program like a native one (see qrx_os4.h). */
 #include "qrx_os4.h"
 
+#ifdef __AROS__
+#include <proto/exec.h>
+#include <dos/dosextens.h>
+#endif
+
+int qrx_os4_trace_after_loadseg;
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +59,10 @@ int main(int argc, char **argv)
             info = 1;
         else if (!strcmp(argv[i], "--trace"))
             trace = 1;
+        else if (!strcmp(argv[i], "--trace-after-loadseg")) {
+            extern int qrx_os4_trace_after_loadseg;
+            qrx_os4_trace_after_loadseg = 1;   /* trace from the first LoadSeg on */
+        }
         else if (!strcmp(argv[i], "--trace-after-dialog")) {
             extern int qrx_os4_trace_after_dialog;
             qrx_os4_trace_after_dialog = 1;   /* trace from the first MUI dialog answered on */
@@ -66,6 +77,7 @@ int main(int argc, char **argv)
             /* the trace and messages into a file (shells without stderr redirection) */
             if (!freopen(argv[++i], "w", stderr))
                 return 2;
+            setvbuf(stderr, NULL, _IOLBF, 0);   /* each line at once: the log of a crash is whole */
         }
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassigns < (int)QRX_MOS_MAX_ASSIGNS)
             assigns[nassigns++] = argv[++i];
@@ -125,6 +137,14 @@ int main(int argc, char **argv)
             name[n - 1] = 0;
         qrx_mos_assign(&m, name, eq + 1);
     }
+#ifdef __AROS__
+    {
+        /* QRXOS4 looks for libraries and shared objects in places that may not exist
+         * (SObjs:): no "insert volume" requesters for that */
+        struct Process *self = (struct Process *)FindTask(NULL);
+        self->pr_WindowPtr = (APTR)-1;
+    }
+#endif
     qrx_mos_set_program(&m, path);
     st = qrx_os4_load(&m, &o, data, size);
     free(data);

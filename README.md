@@ -35,6 +35,18 @@ containers, all with synthetic guest tests:
 
 Linux i386 GUI work: [embedded X11 subset and AROS windows](docs/QRX_X11.md).
 
+MMX/SSE/SSE2/SSE3/SSSE3 for Windows and Linux x86 programs (CPUID now reports them), checked
+bit for bit against a real CPU and on big-endian m68k, carried through the ARMithlon door and
+partly translated to NEON by the ARM64 x86 JIT: [docs/QRX86_SIMD.md](docs/QRX86_SIMD.md).
+
+Linux x86-64 programs: a long-mode interpreter (`qrx64core`, sharing the x87 and SIMD units)
+and `qrx-x64`, which runs unmodified dynamically linked Ubuntu binaries (bash, python3, perl,
+tar, xz, git, make …) bit for bit like a real CPU, with processes (fork, vfork, execve, wait),
+real signal delivery, shared memory (MAP_SHARED, SysV, MIT-SHM), threads, sockets (TCP, AF_UNIX
+with SCM_RIGHTS, epoll, eventfd) and X11 to the host (Mesa OpenGL 4.5 / Vulkan 1.4 in software), also built for
+m68k and AArch64:
+[docs/QRX86_64_LINUX.md](docs/QRX86_64_LINUX.md).
+
 LibreOffice 26.8.3.1 for QRX OS One 64 (m68k64-unknown-aros), work in progress: configure, the
 build tools and the first modules build; m68k64 UNO bridge and an Intuition VCL plugin (svp/cairo,
 damage-only blits) written, not yet run in the guest. Sources in `upstream/libreoffice`, patches and
@@ -70,6 +82,12 @@ byte-identical to git, tested against git and in the EC64 guest), token sign-in 
 package; upstream archives in `upstream/pawhub`, patches and the QRX code separately in
 [tools/pawhub](tools/pawhub/README.md).
 
+**PawSlic3**, the 3D printing slicer of QRX OS One 64: PrusaSlicer 2.9.7 with its GUI on wxWidgets 3.3 (Qt toolkit,
+on PawCAD's Qt 6 port), slicing on all cores with the FPU (3DBenchy to G-code in the EC64 guest), the 3D view on the
+host GPU and an App Store package; unchanged archives in `upstream/pawslic3`, Debian's and our patches and the QRX
+code separately in [tools/pawslic3](tools/pawslic3/README.md) (also: name and trademark, USB). IPv6 in the guest's
+socket layer (address parser fix, multicast groups, IP options): [tools/armithlon/rust/README.md](tools/armithlon/rust/README.md).
+
 llama.cpp (b12843) for QRX OS One 64 and **Aura**, the AI assistant on its desktop: a chat window that answers
 with a small language model running locally, the AI Assistant Settings (model, downloads of small chat models with
 a free-space check, answers, performance, personality), big endian GGUF loading, FPU math and ggml's matrix
@@ -91,8 +109,10 @@ byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 
 **QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
 the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,
-intuition, graphics, cybergraphics, gadtools menus, locale and timer.device are implemented by the host
-(no MorphOS files needed); MUI programs run on Zune (needs the AROS 64 STACKED patch). Each MorphOS
+intuition (windows, own screens, gadgets), graphics (bitmaps, blits, palette), cybergraphics, gadtools,
+diskfont, locale and timer.device are implemented by the host (no MorphOS files needed); MUI programs,
+custom classes with PPC dispatchers included, run on Zune (needs the AROS 64 STACKED patch). Native MorphOS
+PPC libraries load from files (PROGDIR:, MOSLIBS:), like Wine's native DLLs. Each MorphOS
 program is an ordinary AROS process, so several run at once over the EC64's cores. Checked on the host and
 in the EC64 guest (2 and 4 cores): API suite, ReadArgs, a CPU differential test against native code, and
 Wayfarer's real loader stub (its payload is an encrypted container that only MorphOS' objdata.library opens):

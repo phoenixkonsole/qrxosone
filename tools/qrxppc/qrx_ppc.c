@@ -1,3 +1,6 @@
+#include <stdio.h>
+#include <sys/time.h>
+#include <stdlib.h>
 /*
  * QRXPPC - portable PPC32 interpreter core (P1.3 reference).
  *
@@ -167,7 +170,8 @@ static unsigned get_ca(const qrx_ppc_t *p)
 
 static void set_ov(qrx_ppc_t *p, int ov)
 {
-    p->cpu.xer = (p->cpu.xer & ~XER_OV) | (ov ? XER_OV : 0);
+    /* OV is set or cleared; SO is sticky (set with OV, cleared only by mtxer/mcrxr) */
+    p->cpu.xer = (p->cpu.xer & ~XER_OV) | (ov ? (XER_OV | XER_SO) : 0);
 }
 
 static uint32_t add_carry(uint32_t a, uint32_t b, uint32_t cin, unsigned *ca)
@@ -706,8 +710,7 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
     case 12:
     case 13: {
         unsigned ca;
-        uint32_t base = RA ? p->cpu.gpr[RA] : 0u;
-        uint32_t r = add_carry(base, (uint32_t)SIMM, 0, &ca);
+        uint32_t r = add_carry(p->cpu.gpr[RA], (uint32_t)SIMM, 0, &ca);   /* no RA=0 rule */
         p->cpu.gpr[RT] = r;
         set_ca(p, ca);
         if (op == 13)
@@ -729,8 +732,10 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         int32_t disp = (int32_t)(insn & 0x0000FFFCu);
         uint32_t target;
 
-        if (disp & 0x00002000)
-            disp |= (int32_t)0xFFFFC000u;
+        /* BD is bits 16..29: the 16-bit field (insn & 0xFFFC) has its sign
+         * at 0x8000 (checking 0x2000 broke every branch beyond 8 KB) */
+        if (disp & 0x00008000)
+            disp |= (int32_t)0xFFFF0000u;
         target = (insn & 2u) ? (uint32_t)disp
                              : (uint32_t)((int32_t)pc0 + disp);
         if (branch_condition(p, bo, bi))
@@ -952,6 +957,19 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         uint32_t s = p->cpu.gpr[RS];  /* source of logical/shift forms */
         uint32_t r = 0;
 
+        /* XO-form arithmetic with OE=1 (addo, subfo, mullwo, ...): bit 10
+         * is part of the 10-bit X-form field; the cases test OE themselves */
+        if (xo & 0x200u) {
+            switch (xo & 0x1FFu) {
+            case 8: case 10: case 40: case 104: case 136: case 138:
+            case 200: case 202: case 232: case 234: case 235: case 266:
+            case 459: case 491:
+                xo &= 0x1FFu;
+                break;
+            default:
+                break;
+            }
+        }
         switch (xo) {
         case 0: { /* cmp */
             unsigned field = (insn >> 23) & 7u;
@@ -1166,7 +1184,8 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         }
         case 371: { /* mftb (TBL 268, TBU 269) */
             uint32_t tbr = ((insn >> 16) & 0x1Fu) | ((insn >> 6) & 0x3E0u);
-            uint64_t tb = p->real_hw ? p->tb + p->insns : 0u;
+            /* real_hw: the time base runs at QRX_PPC_TB_HZ of host time */
+            uint64_t tb = p->real_hw ? qrx_ppc_host_tb() : 0u;
             p->cpu.gpr[RT] = tbr == 269u ? (uint32_t)(tb >> 32) : (uint32_t)tb;
             break;
         }
@@ -1425,6 +1444,37 @@ void qrx_ppc_init(qrx_ppc_t *p, uint8_t *mem, uint32_t size)
     p->status = QRX_PPC_OK;
 }
 
+#ifdef QRX_PPC_DEBUG
+struct qrx_ppc_ring_ent { uint32_t pc, r[32]; };
+static struct qrx_ppc_ring_ent qrx_ppc_ring[1u << 20];
+static uint32_t qrx_ppc_ring_pos;
+#include <string.h>
+void qrx_ppc_dump_ring(unsigned n)
+{
+    unsigned i;
+    if (n > (1u << 20))
+        n = 1u << 20;
+    for (i = n; i > 0; i--) {
+        struct qrx_ppc_ring_ent *e = &qrx_ppc_ring[(qrx_ppc_ring_pos - i) & 0xFFFFFu];
+        fprintf(stderr, "RING %08x r3=%08x r4=%08x r5=%08x r6=%08x r9=%08x r10=%08x r26=%08x r27=%08x r28=%08x r29=%08x r30=%08x r31=%08x\n",
+                e->pc, e->r[3], e->r[4], e->r[5], e->r[6], e->r[9], e->r[10], e->r[26], e->r[27], e->r[28], e->r[29], e->r[30], e->r[31]);
+    }
+}
+#endif
+
+uint64_t qrx_ppc_host_tb(void)
+{
+    static uint64_t last;
+    struct timeval tv;
+    uint64_t t;
+    gettimeofday(&tv, NULL);
+    t = ((uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec) * (QRX_PPC_TB_HZ / 1000000u);
+    if (t <= last)
+        t = last + 1;   /* never backwards, never the same twice */
+    last = t;
+    return t;
+}
+
 qrx_ppc_status_t qrx_ppc_run(qrx_ppc_t *p, uint32_t max_insns)
 {
     qrx_ppc_status_t status = QRX_PPC_OK;
@@ -1435,6 +1485,18 @@ qrx_ppc_status_t qrx_ppc_run(qrx_ppc_t *p, uint32_t max_insns)
             p->status = QRX_PPC_HALT;
             return QRX_PPC_HALT;
         }
+#ifdef QRX_PPC_DEBUG   /* the last instructions, for qrx_ppc_dump_ring() */
+        qrx_ppc_ring[qrx_ppc_ring_pos & 0xFFFFFu].pc = p->cpu.pc;
+        memcpy(qrx_ppc_ring[qrx_ppc_ring_pos & 0xFFFFFu].r, p->cpu.gpr, sizeof(p->cpu.gpr));
+        qrx_ppc_ring_pos++;
+#endif
+#ifdef QRX_PPC_DEBUG   /* QRX_DBG_PC=hex: registers each time pc reaches it */
+        { static uint32_t dbg_pc = 1; static int dbg_n;
+          if (dbg_pc == 1) { const char *e = getenv("QRX_DBG_PC"); dbg_pc = e ? (uint32_t)strtoul(e, 0, 16) : 0; }
+          if (dbg_pc && p->cpu.pc == dbg_pc && dbg_n++ < 40)
+              fprintf(stderr, "DBG pc %08x r1 %08x r3 %08x r4 %08x r5 %08x r6 %08x lr %08x\n", p->cpu.pc,
+                      p->cpu.gpr[1], p->cpu.gpr[3], p->cpu.gpr[4], p->cpu.gpr[5], p->cpu.gpr[6], p->cpu.lr); }
+#endif
         status = qrx_ppc_step(p);
         p->insns++;
         if (status != QRX_PPC_OK) {

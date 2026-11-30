@@ -46,10 +46,11 @@ boot() {   # cores, input
         "$A/Devs/shellcommands.resource" "$A/Devs/dosboot.resource"
 }
 mapfile -t expect < "$HERE/mos-tests/compute.expected"
-boot 2 'cd SYS:MorphOS\nQRXMorphOS hello eins "zwei drei"\nQRXMorphOS apitest\nQRXMorphOS args report.txt COUNT=5 VERBOSE a b\nQRXMorphOS args\nQRXMorphOS compute\nQRXMorphOS threads\nshutdown\n' \
+boot 2 'cd SYS:MorphOS\nQRXMorphOS hello eins "zwei drei"\nQRXMorphOS apitest\nQRXMorphOS args report.txt COUNT=5 VERBOSE a b\nQRXMorphOS args\nQRXMorphOS compute\nQRXMorphOS threads\nQRXMorphOS libtest\nshutdown\n' \
     > "$W/guest.txt" 2>&1
 check "hello, two EC64 cores" "$W/guest.txt" "Hello from MorphOS PPC code on QRX!" 'eins "zwei drei"'
 check "apitest in the guest" "$W/guest.txt" "apitest: 0 failure(s)"
+check "native MorphOS PPC library in the guest" "$W/guest.txt" "libtest: 0 failure(s)"
 check "ReadArgs in the guest" "$W/guest.txt" "FILE=report.txt" "COUNT=5" "VERBOSE=yes" "REST=b" \
     "args: required argument missing"
 check "CPU differential in the guest" "$W/guest.txt" "${expect[@]}"

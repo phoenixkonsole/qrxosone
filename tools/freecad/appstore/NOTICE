@@ -15,10 +15,11 @@ Start: "Start" in this folder (the App Store's OPEN does that), or from a shell:
     Execute APPS:@APP_ID@/Start [file.FCStd ...]
 
 In this port: Part, PartDesign, Sketcher, Surface, Mesh, MeshPart, Points, Spreadsheet, Measure,
-Material, TechDraw, Draft, BIM (without IFC), CAM, Import/Export (STEP, IGES, STL, OBJ, BREP, DXF, SVG)
-and the Start page, with the 3D view on the host's GPU through the machine's OpenGL door, and
-PySide6 for the workbenches written in Python. Not in it yet: FEM, Assembly, OpenSCAD, Plot, the
-Addon Manager, IFC, and anything that starts other programs.
+Material, TechDraw, Draft, BIM (without IFC), CAM, FEM, Import/Export (STEP, IGES, STL, OBJ, BREP,
+DXF, SVG) and the Start page, with the 3D view on the host's GPU through the machine's OpenGL door,
+and PySide6 for the workbenches written in Python. FEM meshes with Netgen inside the program and
+solves with Z88 (bin/z88r, started by PawCAD); CalculiX, Elmer and Gmsh are not in it. Not in it
+either: Assembly, OpenSCAD, Plot, the Addon Manager, IFC.
 
 Settings are kept in SYS:Home/.config/@APP_NAME@ and survive updates and removal of the app.
 
@@ -33,6 +34,13 @@ Licences (texts in the LICENSES folder):
   PySide6 / Shiboken6 6.8.3    LGPL-3.0 (PySide6, the shiboken6 module), GPL-3.0 with the Qt GPL
                                exception (the generator, only used to build); linked statically
                                like Qt, see above.
+  VTK 9.6.2                    BSD-3-Clause
+  Netgen 6.2.2404              LGPL-2.1
+  HDF5 1.14.6                  BSD-3-Clause (HDF5 licence)
+  med-fichier 4.1.0            LGPL-3.0; linked statically like Qt, see above
+  Z88OS 15 (bin/z88r)          GPL-2.0, a separate program; its source is in the repository named
+                               above (upstream/freecad, tools/freecad)
+  lz4, utf8cpp, pybind11       BSD-2-Clause, BSL-1.0, BSD-3-Clause
   Coin3D 4.0.7                 BSD-3-Clause
   CPython 3.13.7               PSF-2.0
   PyCXX 7.1.8                  BSD

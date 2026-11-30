@@ -120,7 +120,7 @@ static int errno_of(uint32_t w)
     case 10054: return ECONNRESET;   case 10056: return EISCONN;      case 10057: return ENOTCONN;
     case 10060: return ETIMEDOUT;    case 10061: return ECONNREFUSED; case 10065: return EHOSTUNREACH;
     case 10022: return EINVAL;       case 10013: return EACCES;       case 10024: return EMFILE;
-    case 10014: return EFAULT;
+    case 10014: return EFAULT;       case 10042: return ENOPROTOOPT;  case 10047: return EAFNOSUPPORT;
     default: return EIO;
     }
 }
@@ -388,8 +388,15 @@ int setsockopt(int fd, int level, int name, const void *v, qsocklen_t l)
     if (level == SOL_SOCKET_ && name == SO_SNDTIMEO_) { sk[s].snd_ms = tv_ms(v, l); return 0; }
     int val = 0;
     if (v && l >= sizeof(int)) memcpy(&val, v, sizeof val);
+    else if (v && l == 1) val = *(const uint8_t *)v;    /* IP_MULTICAST_TTL/LOOP as u_char */
     BLOCK(q);
     q[4] = (uint32_t)s; q[5] = (uint32_t)level; q[6] = (uint32_t)name; q[7] = (uint32_t)val;
+    /* IPPROTO_IP/IPPROTO_IPV6 options with a structure (ip_mreq, ipv6_mreq: multicast groups): the
+       host reads it from guest memory (q[8] its address, q[9] its size) */
+    if ((level == 0 || level == 41) && v && l > sizeof(int)) {
+        if ((uintptr_t)v >> 32 || l > 64) { errno = EFAULT; return -1; }
+        q[8] = (uint32_t)(uintptr_t)v; q[9] = (uint32_t)l;
+    }
     return net(q, NET_SETOPT) < 0 ? -1 : 0;     /* the host ignores options it does not know */
 }
 int getsockopt(int fd, int level, int name, void *v, qsocklen_t *l)
@@ -786,11 +793,12 @@ static int pton6(const char *src, uint8_t *dst)
     uint16_t w[8] = { 0 };
     int n = 0, gap = -1;
     const char *p = src;
-    if (*p == ':') { if (p[1] != ':') return 0; p++; }
     while (*p) {
+        /* "::" (at the start, between groups or at the end): the one gap of zero words. A single
+           ':' only follows a group and is consumed there. */
         if (*p == ':') {
-            if (gap >= 0) return 0;
-            gap = n; p++;
+            if (p[1] != ':' || gap >= 0) return 0;
+            gap = n; p += 2;
             if (!*p) break;
             continue;
         }
@@ -810,7 +818,7 @@ static int pton6(const char *src, uint8_t *dst)
         }
         if (!k) return 0;
         w[n++] = (uint16_t)v;
-        if (*p == ':') { if (p[1] == ':') continue; p++; if (!*p) return 0; }
+        if (*p == ':') { if (p[1] == ':') continue; p++; if (!*p || *p == ':') return 0; }
         else if (*p) return 0;
     }
     if (gap >= 0) {

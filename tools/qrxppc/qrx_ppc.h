@@ -71,4 +71,9 @@ void qrx_ppc_init(qrx_ppc_t *ppc, uint8_t *mem, uint32_t size);
 qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *ppc);
 qrx_ppc_status_t qrx_ppc_run(qrx_ppc_t *ppc, uint32_t max_insns);
 
+/* The time base of real_hw mode: host time at this rate (MorphOS reads it
+ * as SYSTEMINFOTYPE_TBCLOCKFREQUENCY). */
+#define QRX_PPC_TB_HZ 33000000u
+uint64_t qrx_ppc_host_tb(void);
+
 #endif /* QRX_PPC_H */

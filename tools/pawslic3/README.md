@@ -40,7 +40,9 @@ NanoSVG, curl und die Wurzelzertifikate.
 ## Bauen
 
 Voraussetzungen (alles aus diesem Repository):
-- die fertigen Compiler aus dem Zweig `prebuilt-toolchains`, ausgepackt nach `/opt/qrx-os-one`
+- die fertigen Compiler aus dem Zweig `prebuilt-toolchains`, ausgepackt nach `/opt/qrx-os-one`, und danach
+  `tools/armithlon/rust/compat/build-compat.sh <ec64-llvm-22.1.2> <native-m68k64/AROS/Development>`: das
+  `libqrxaroscompat.a` des Archivs ist älter (ohne die IPv6-Korrekturen und `qrx_program_path`)
   ([docs/armithlon/prebuilt-toolchains.md](../../docs/armithlon/prebuilt-toolchains.md)). `env.sh` erkennt
   diese Anordnung (`ec64-llvm-22.1.2`, `native-m68k64`) selbst. `collect-aros` sucht `ld.lld` unter
   `/opt/qrx-os-one/aros64/tc/bin`; dort reicht ein symbolischer Link auf `ec64-llvm-22.1.2/bin`.
@@ -74,21 +76,61 @@ Gelinkt werden die CMake-Ziele von Qt, damit Qts statische Plugins (`qpa-aros`) 
 `WebViewPlatformUtilsAROS.cpp` ersetzt die WebKit-Teile. Name und App-Schlüssel setzt `pkgs/slic3r-prusa.sh`
 aus `env.sh`. Das Einstellungsverzeichnis heißt deshalb `SYS:Home/.config/PawSlic3`.
 
-### Änderungen an den Bibliotheken (je Paket ein Patch)
+### Änderungen an den Quellen (je Paket ein Patch)
 
 | Paket | Änderung |
 | --- | --- |
-| Boost 1.88 | Asio ohne Pflicht auf Boost.Context; kein `posix_fadvise`, kein `O_LARGEFILE`/`mmap64` (64-Bit-`off_t`); Boost.Log nimmt `clock_gettime`; `boost::dll::program_location()` über `qrx_program_path()` |
+| PrusaSlicer | **von Debian übernommen** (`patches/slic3r-prusa/0N-debian-*.patch`, unverändert): CGAL 6, Asio-API ab Boost 1.87, Boost.Process-Include, Boost.System, OCCT 7.8 (STEP-Bibliotheken), fehlender OCCT-Include, imgui-Absturz mit wxWidgets ≥ 3.2 |
+| PrusaSlicer | **eigene Änderungen** (`qrx-aros.patch`): CMake für AROS/wxQt (Qt-Ziele, kein GTK/WebKit/D-Bus/X11, statisches Qhull, kein `BOOST_LOG_DYN_LINK`, Cross-Build ohne Kodierungsprüfung und `hintsToPot`); STEP-Wrapper fest gelinkt statt `dlopen`; hidapi ohne Geräte; Plattform „AROS“; Einstellungen unter `$XDG_CONFIG_HOME`; nur „C“-Locale; SHA-256 aus Mbed TLS statt OpenSSL; kein WLAN-Scan, keine Wechseldatenträger-Suche, keine Nachbearbeitungsskripte und kein Öffnen in anderen Programmen (kein `fork`); avrdude ohne Modemleitungen; Instanzprüfung ohne D-Bus; Clang-22-/libc++-Feinheiten (Eigen-Ausdrücke in `Line.hpp`, Mehrdeutigkeiten) |
+| Boost 1.88 | Boost.Filesystem: `unique_path` mit `arc4random_buf`, Verzeichnisse über `opendir`/`readdir` (AROS hat `fdopendir` nur als Stub); Asio ohne Pflicht auf Boost.Context; Asio-Ereignisse auf der Echtzeituhr (kein `pthread_condattr_setclock`); Boost.Process ohne die Statusprüfungen, die AROS' konstante `wait`-Makros nicht erfüllen; kein `posix_fadvise`, kein `O_LARGEFILE`/`mmap64` (64-Bit-`off_t`); Boost.Log nimmt `clock_gettime`; `boost::dll::program_location()` über `qrx_program_path()` |
 | oneTBB | AROS als Plattform: Export-Makro, keine dynamisch geladenen Bibliotheken, keine `ucontext`-Tasks, Kernzahl von `qrx_usable_cores()` |
 | Mbed TLS | AROS als Unix-artig (`clock_gettime`), Entropie vom Host über `arc4random_buf` |
 | GMP | erkennt AROS' `stdio.h` (sonst fehlen die `FILE`-Funktionen) |
-| GLEW | Einstiegspunkte über `qgl_GetProcAddress` der GL-Tür, kein GLX |
+| GLEW | Einstiegspunkte über `qrx_gl_proc_address` (der GL-Kontext des Programms, also die GL-Tür mit OpenGL 2.1), kein GLX |
+| NanoSVG | von Debian übernommen: `nsvgRasterizeXY` (nicht-quadratische Skalierung, braucht PrusaSlicer) |
 | OpenVDB | Zufall für UUIDs vom Host (libc++ auf AROS hat kein `std::random_device`); Clang-22-Syntax |
 | Z3 | kein `pthread_atfork` (AROS hat kein `fork`) |
-| wxWidgets | eigenes `vswscanf` unter anderem Namen (AROS deklariert es, hat es aber nicht) |
+| wxWidgets | wxWebView ohne Backend auf wxQt; wxQt merkt sich Farben noch nicht erzeugter Fenster, statt ein `nullptr`-QWidget zu benutzen (ein Fehler von wxQt); eigenes `vswscanf` unter anderem Namen (AROS deklariert es, hat es aber nicht); NanoSVG aus dem Staging-Baum statt der eingebauten Kopie |
 
-Dazu `qrx/include`: `IF_NAMESIZE` in `net/if.h` und die BSD-Socket-Fehler in `errno.h` (für Asio),
-`qrx/wscanf`: `swscanf`/`vswscanf` für alle Programme.
+Dazu eigener Code in `qrx/`:
+- `include/`: `IF_NAMESIZE` (`net/if.h`), BSD-Socket-Fehler (`errno.h`), `IPPROTO_ICMPV6` (`netinet/in.h`),
+  `CRTSCTS`, `cfmakeraw`, `cfsetspeed`, `tcsendbreak` (`termios.h`), `pause` (`unistd.h`) für Asio und die
+  serielle Schnittstelle; `qrx_random_device.hpp`: `std::random_device` aus der Host-Entropie, vor jeder
+  C++-Datei von PawSlic3 eingebunden.
+- `libc/`: die Umsetzung dieser Funktionen und `swscanf`/`vswscanf`, gelinkt in jedes Programm (`libqrxlibc.a`);
+  ein leeres `libdl.a` wie bei musl.
+
+Weitere Änderungen außerhalb der Bibliotheken: Qts JPEG-Plugin wird nicht gelinkt (sein libjpeg stößt sich
+statisch mit libjpeg-turbo, wxQt liest JPEGs dann mit wxWidgets' Handler); GLEW holt seine Funktionen über den
+aktuellen Qt-GL-Kontext (`GLProcAddressAROS.cpp`), damit es die OpenGL-2.1-Sicht der Tür bekommt; gelinkt wird
+wie `soffice.bin` mit zusammengeführten Abschnitten (8 statt 42.505 Segmente).
+
+## Stand und Tests (30.11.2026, x86-64-Engine `qrx_ec64_run`, 2 Kerne, 2048 MB)
+
+| Test | Ergebnis |
+| --- | --- |
+| `test/slice.sh`: 3DBenchy über die Kommandozeile zu G-Code | **läuft**: 3 MB G-Code, 122.791 Zeilen, geschätzte Druckzeit 1 h 29 min, 4,14 m Filament; **17 min 23 s** im Gast auf 2 Kernen |
+| `PawSlic3 --help` | vollständige Hilfe, Name PawSlic3 |
+| Oberfläche (`test/run-pawslic3.sh`) | Startbild mit PawSlic3-Logo, Hauptfenster, Einstellungsdialog, OpenGL über die GL-Tür (2.1), Konfigurationsassistent öffnet sich |
+| Konfigurationsassistent beim ersten Start | lädt die Profil-Datenbank aus dem Netz; in der Testumgebung ohne Internet hängt dieser Schritt (Namensauflösung über den Host), einmal lief er nach 20 s mit „Failed to get online archive“ weiter. Mit Netz und auf echter Hardware **noch nicht getestet** |
+| Bedienung, 3D-Ansicht mit Modell, Slicen aus der Oberfläche | **noch nicht getestet** (braucht den Assistenten oder ein vorbereitetes Profil) |
+
+Gefunden und behoben auf dem Weg (je mit Rückverfolgung im Gast, `test/symbolize.py`):
+statischer Initialisierer mit IPv6-Adresse (Parserfehler in `libqrxaroscompat`, jetzt behoben, siehe
+`tools/armithlon/rust/README.md`, IPv6), Qts JPEG-Plugin gegen libjpeg-turbo (kaputter `longjmp`),
+`unique_path` und `directory_iterator` von Boost.Filesystem, Farben noch nicht erzeugter wxQt-Fenster,
+GLEW mit der Host-GL-Version statt der der Tür.
+
+Grenzen der Testumgebung: Mit 3072 MB Gast-RAM startet das System nicht (Engine), 2048 MB reichen. Das Programm
+ist 345 MB groß (`.text` 158 MB, `-O3` mit CGAL, Boost, Qt, wxWidgets) und lädt über den Host-Ordner in
+wenigen Minuten. Kleiner würde es mit `-Os` für die Oberfläche (Qt, wxWidgets, GUI) bei `-O3` für den Slicer.
+
+### Diagnose im Gast
+
+- `test/symbolize.py LOG SECTIONS SYMBOLS`: ordnet Adressen aus SegRuns Bericht (`tools/libreoffice/tests/segrun.c`)
+  und `bt N: 0x…`-Zeilen Funktionen zu (`llvm-readelf -S -W` / `-s -W` des ungestrippten Programms).
+- Uncaught exceptions: ein Objekt mit `std::set_terminate`, das per `_Unwind_Backtrace` die Rücksprungadressen
+  ausgibt, nur dazugelinkt (nicht im Paket).
 
 ## Name und Marke
 

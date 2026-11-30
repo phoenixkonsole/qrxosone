@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Put QRX OS One 64 (64-bit AROS on the 68100EC64) into the ARMithlon bundle, next to the 32-bit
 # system. Nothing of the 32-bit system changes.
-#   build-qrxos64.sh <AROS build bin dir> <qrx_ec64_run> <qrx-win32 for m68k64> [bundle] [image MB]
+#   build-qrxos64.sh <AROS build bin dir> <qrx_ec64_run> <qrx-win32 for m68k64 | -> [bundle] [image MB]
+# ("-" for qrx-win32: a system without the Windows runtime)
 # The AROS build bin dir holds native-m68k64 (see tools/armithlon/aros-qrx/README.md).
 # QRX_CC64, if set, is the m68k64 clang (cc64): the App Store is built with it.
 # QRX_AURA, if set, is the output of tools/llama/build.sh: Aura goes into SYS:Aura.
@@ -62,7 +63,7 @@ for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 \
          muimaster rexxsyslib commodities datatypes icon; do
     [ -f "$A/Libs/$l.library" ] && cp "$A/Libs/$l.library" "$T/Libs/"
 done
-cp "$QW" "$T/C/qrx-win32"
+[ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
     mkdir -p "$T/L" "$T/Devs/DOSDrivers"
@@ -116,7 +117,9 @@ Echo "QRX OS One 64 - 64-bit SMP AROS on the 68100EC64"
 If EXISTS C:QRXHostSocket
   Run >NIL: C:QRXHostSocket
 EndIf
-Echo "Windows programs: qrx-win32 PROGRAM.EXE (sound through the board)"
+If EXISTS C:qrx-win32
+  Echo "Windows programs: qrx-win32 PROGRAM.EXE (sound through the board)"
+EndIf
 Echo "Mac Classic: QRX68KRun, PowerPC: QRXAppRun, Mach-O: QRXMach"
 Echo "MorphOS programs: QRXMorphOS PROGRAM [arguments]"
 Echo "OpenGL: EC64GLDemo   Power off: Shutdown"

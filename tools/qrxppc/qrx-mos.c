@@ -16,6 +16,50 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef __AROS__
+#include <signal.h>
+
+/* debugging on a host: SIGUSR1 switches the call trace on and off */
+static qrx_mos_t *trace_target;
+static void toggle_trace(int sig)
+{
+    (void)sig;
+    if (trace_target)
+        trace_target->trace = !trace_target->trace;
+}
+
+/* SIGUSR2: every task with its state, signals and the PPC pc/lr/back chain */
+static void dump_tasks(int sig)
+{
+    qrx_mos_t *m = trace_target;
+    int i;
+    (void)sig;
+    if (!m)
+        return;
+    for (i = 0; i < (int)QRX_MOS_MAX_TASKS; i++) {
+        qrx_mos_task_t *t = &m->tasks[i];
+        const qrx_ppc_state_t *c = i == m->cur ? &m->ppc.cpu : &t->cpu;
+        char name[48] = "?";
+        uint32_t sp, k;
+        if (t->state == QRX_MOS_TASK_FREE)
+            continue;
+        if (t->process)
+            qrx_mos_str(m, qrx_mos_rd32(m, t->process + 10), name, sizeof(name));
+        fprintf(stderr, "[task %d%s] %-24s st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
+                i, i == m->cur ? "*" : "", name, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
+                t->wait_obj, (unsigned long long)t->wake_ms, c->pc, c->lr);
+        sp = c->gpr[1];
+        for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
+            uint32_t next = qrx_mos_rd32(m, sp);
+            if (!next || next <= sp || !qrx_mos_valid(m, next + 4, 4))
+                break;
+            fprintf(stderr, " %08x", qrx_mos_rd32(m, next + 4));
+            sp = next;
+        }
+        fputc('\n', stderr);
+    }
+}
+#endif
 
 static void usage(const char *argv0)
 {
@@ -117,6 +161,11 @@ int main(int argc, char **argv)
         return 20;
     }
     m.trace = trace;
+#ifndef __AROS__
+    trace_target = &m;
+    signal(SIGUSR1, toggle_trace);
+    signal(SIGUSR2, dump_tasks);
+#endif
     if (root)
         snprintf(m.root, sizeof(m.root), "%s", root);
     for (i = 0; i < nassigns; i++) {

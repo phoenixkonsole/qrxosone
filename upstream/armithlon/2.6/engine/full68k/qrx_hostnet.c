@@ -62,6 +62,8 @@ static uint32_t wsa_of(int e)
     case ENOTSOCK: case EBADF: return 10038;
     case EMSGSIZE: return 10040;
     case EPROTONOSUPPORT: return 10043;
+    case ENOPROTOOPT: return 10042;
+    case EAFNOSUPPORT: return 10047;
     case EOPNOTSUPP: return 10045;
     case EADDRINUSE: return 10048;
     case EADDRNOTAVAIL: return 10049;
@@ -162,6 +164,62 @@ static bool rec_loopback(const uint8_t *r)
     bool v4;
     uint32_t ip = rec_v4(r, &v4);
     return v4 ? loopback(ip) : !memcmp(r, lo, 16);
+}
+
+/* IPPROTO_IP (0) and IPPROTO_IPV6 (41) options of a guest socket, in the guest's (BSD) numbering:
+ * TOS, TTL, multicast interface/TTL/loop, joining and leaving multicast groups (IPv4 and IPv6),
+ * unicast/multicast hop limits, IPV6_V6ONLY, traffic class. a[3] is an int option's value; for
+ * the group structures (ip_mreq, ipv6_mreq) a[4] is their address in guest memory, a[5] their size.
+ * The guest's interface numbers are not the host's: an IPv6 interface index becomes 0 (the host's
+ * default route chooses), an IPv4 interface address is passed on. Options the host socket cannot
+ * take (IPv6 ones on the IPv4 socket of a host without IPv6) fail with ENOPROTOOPT. */
+static int set_ip_option(const uint32_t *a, int fd, uint8_t *ram)
+{
+    int v = (int)a[3];
+    const uint8_t *st = a[5] && a[5] <= 64 && a[4] + a[5] > a[4] ? ram + a[4] : NULL;
+    if (a[1] == 0) {
+        switch (a[2]) {
+        case 3: return setsockopt(fd, IPPROTO_IP, IP_TOS, &v, sizeof v);
+        case 4: return setsockopt(fd, IPPROTO_IP, IP_TTL, &v, sizeof v);
+        case 9: { struct in_addr in; in.s_addr = htonl(a[3]); return setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &in, sizeof in); }
+        case 10: { unsigned char c = (unsigned char)v; return setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &c, sizeof c); }
+        case 11: { unsigned char c = v != 0; return setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP, &c, sizeof c); }
+        case 12: case 13: {
+            if (!st || a[5] < 8) { errno = EFAULT; return -1; }
+            struct ip_mreq m;
+            memcpy(&m.imr_multiaddr.s_addr, st, 4);
+            memcpy(&m.imr_interface.s_addr, st + 4, 4);
+            return setsockopt(fd, IPPROTO_IP, a[2] == 12 ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &m, sizeof m);
+        }
+        }
+        return 0;   /* others: ignored, as before */
+    }
+    if (v4only[a[0]]) {
+        if (a[2] == 26 && v == 0) return 0;     /* IPV6_V6ONLY off: what this IPv4 socket does anyway */
+        errno = ENOPROTOOPT; return -1;
+    }
+    switch (a[2]) {
+    case 4: return setsockopt(fd, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &v, sizeof v);
+    case 9: { unsigned idx = 0; return setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &idx, sizeof idx); }
+    case 10: return setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &v, sizeof v);
+    case 11: { unsigned u = v != 0; return setsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &u, sizeof u); }
+    case 12: case 13: {
+        if (!st || a[5] < 16) { errno = EFAULT; return -1; }
+        struct ipv6_mreq m;
+        memcpy(&m.ipv6mr_multiaddr, st, 16);
+        m.ipv6mr_interface = 0;
+#ifdef IPV6_ADD_MEMBERSHIP
+        return setsockopt(fd, IPPROTO_IPV6, a[2] == 12 ? IPV6_ADD_MEMBERSHIP : IPV6_DROP_MEMBERSHIP, &m, sizeof m);
+#else
+        return setsockopt(fd, IPPROTO_IPV6, a[2] == 12 ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, &m, sizeof m);
+#endif
+    }
+    case 26: return setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v, sizeof v);
+#ifdef IPV6_TCLASS
+    case 61: return setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &v, sizeof v);
+#endif
+    }
+    return 0;
 }
 
 void qrx_hostnet_call(uint32_t op, uint32_t *a, uint8_t *ram)
@@ -379,6 +437,7 @@ void qrx_hostnet_call(uint32_t op, uint32_t *a, uint8_t *ram)
                        a[2] == 0x1001 ? SO_SNDBUF : a[2] == 0x1002 ? SO_RCVBUF : -1;
             if (name >= 0) r = setsockopt(fd, SOL_SOCKET, name, &v, sizeof v);
         } else if (a[1] == 6 && a[2] == 1) r = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &v, sizeof v);
+        else if (a[1] == 0 || a[1] == 41) r = set_ip_option(a, fd, ram);
         result(a, r);
         break;
     }
