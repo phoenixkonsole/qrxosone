@@ -228,14 +228,20 @@ unter der Düse) ist in `QRXAppStore.c` (`icon_pawslic3.h`).
 
 | | |
 |---|---|
-| Datei | `pawslic3-2.9.7-qrx64-1.tar.xz`, 79.911.732 Bytes, installiert 468.803.098 Bytes |
-| SHA-256 | `a48067641b49367421481115154c25af277692da4f6110e5554ba97092b05ad8` |
+| Datei | `pawslic3-2.9.7-qrx64-1.tar.xz`, 79.878.616 Bytes, installiert 468.804.187 Bytes |
+| SHA-256 | `bfcca570154cafe96a242773e988b4cc7fa0c9a5c468507237c2aa64131b054d` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawslic3-2.9.7-1/pawslic3-2.9.7-qrx64-1.tar.xz` |
 | Inhalt | `pawslic3/`: `bin/PawSlic3`, `resources/` (Profile, Shader, Icons, Übersetzungen; Logo und Startbild von PawSlic3), `lib/fonts` (DejaVu), `share/ca-certificates`, Startskript `Start` (optional Modelle: `Execute APPS:pawslic3/Start Modell.stl`), `logo.png`, `NOTICE`, `LICENSES/` |
 
 `Start` setzt 16 MB Stack, legt Einstellungen und Profile nach `SYS:Home/.config/PawSlic3` (bleiben bei Update
 oder Entfernen erhalten) und startet PawSlic3. Neu bauen: `tools/pawslic3/build.sh`,
 `tools/pawslic3/package-appstore.sh OUT 1` (reproduzierbar), Katalogzeile mit `add-to-catalog.sh` (Spalte `m68k64`).
+
+Erster Start: Der Einrichtungsassistent fragt, ob die aktuellen Profile aus dem Netz geladen werden sollen; ohne
+Internet „Nein“, dann gelten die mitgelieferten Profile (104 Hersteller). `PAWSLIC3_SETUP_DOWNLOAD` (1/0) beantwortet
+die Frage vorab. Mit 2 Kernen braucht PawSlic3 den SMP-Kernelfix von AROS 64 (87ebaa4, `tools/armithlon/aros-qrx`,
+Abschnitt „SMP: per-core data in one instruction“): Mit dem AROS aus `prebuilt-toolchains` (4fab819) hing der Gast im
+Assistenten („ObtainSemaphore called in supervisor mode“) oder die Engine stürzte ab.
 
 **Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawslic3-2.9.7-1` anlegen und genau diese Datei anhängen.
 Kein Produkt von Prusa Research; „PrusaSlicer“ und „Prusa“ sind Marken von Prusa Research a.s.
