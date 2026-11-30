@@ -25,6 +25,7 @@
 #include <ctype.h>
 #include <time.h>
 #include <dirent.h>
+#include <sys/stat.h>
 #include "../core/qrx_bigstack.h"
 #include "../win32/qrxwin.h"
 #include "../core/qrx64core.h"
@@ -114,6 +115,8 @@ static w64stub g_stub[W64_STUB_MAX];
 static uint32_t g_nstub;
 static const w64api *find_x64_api(const char *dll, const char *name);
 static const char *vmod_name(uint64_t h);
+extern const char *qw_hle_module_name(qwin *w, uint32_t h);
+#define qw_hle_module_name_x qw_hle_module_name
 static uint64_t vmod_handle(const char *name);
 
 static uint64_t stub_for(qwin *w, const char *dll, const char *name)
@@ -153,6 +156,25 @@ static uint64_t stub_for(qwin *w, const char *dll, const char *name)
     i = g_nstub++;
     g_stub[i].ov = ov;
     if (!ov) { g_stub[i].hle_idx = t - QW_THUNK_BASE; g_stub[i].hle = w->thunk[g_stub[i].hle_idx]; }
+    snprintf(g_stub[i].name, sizeof g_stub[i].name, "%s", name);
+    code[1] = (uint8_t)i; code[2] = (uint8_t)(i >> 8);
+    x64_write_mem_force(&g_thr[0].c, W64_STUB_BASE + i * 16u, code, 16);
+    return W64_STUB_BASE + i * 16u;
+}
+
+/* a stub for a host function that has no name in x64_api (vtables of host COM objects) */
+static w64api g_dynapi[2048];
+static int g_ndynapi;
+static uint64_t stub_fn(qwin *w, const char *name, w64fn fn)
+{
+    uint32_t i;
+    uint8_t code[16] = { 0xB8, 0, 0, 0, 0, 0xCD, 0x2E, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC };
+    w64api *e;
+    if (g_ndynapi >= 2048 || g_nstub >= W64_STUB_MAX) return 0;
+    e = &g_dynapi[g_ndynapi++];
+    e->dll = "hostcom"; e->name = strdup(name); e->fn = fn;
+    i = g_nstub++;
+    g_stub[i].ov = e; g_stub[i].hle = NULL;
     snprintf(g_stub[i].name, sizeof g_stub[i].name, "%s", name);
     code[1] = (uint8_t)i; code[2] = (uint8_t)(i >> 8);
     x64_write_mem_force(&g_thr[0].c, W64_STUB_BASE + i * 16u, code, 16);
@@ -320,7 +342,7 @@ static uint64_t block_again(x64cpu *c) { c->eip -= 7; c->stop = 1; return c->r[X
 /* ------------------------------------------------------------------ PE32+ */
 #define W64_MAXMOD 64
 typedef struct { char name[64]; uint32_t base, size, entry, exp_rva, exp_size; int is_dll, inited;
-    uint64_t tls_start, tls_end, tls_cb; uint32_t tls_zero; int tls_index; uint32_t pdata, pdata_size; } m64;   /* static TLS: index -1 = none */
+    uint64_t tls_start, tls_end, tls_cb; uint32_t tls_zero; int tls_index; uint32_t pdata, pdata_size; char file[128]; } m64;   /* static TLS: index -1 = none */
 static m64 g_mod[W64_MAXMOD];
 static int g_nmod;
 static uint32_t g_dll_next = QW_DLL_BASE;
@@ -413,6 +435,7 @@ static m64 *load_image(qwin *w, const char *path, const char *name, int is_dll)
     m = &g_mod[g_nmod++];
     memset(m, 0, sizeof *m);
     lower(m->name, name, sizeof m->name);
+    {   const char *f = strrchr(path, '/'); snprintf(m->file, sizeof m->file, "%s", f ? f + 1 : path); }   /* the file's own spelling */
     m->base = base; m->size = size; m->entry = le32(opt + 16); m->is_dll = is_dll;
     m->exp_rva = le32(opt + 112); m->exp_size = le32(opt + 116);
     m->pdata = le32(opt + 112 + 24); m->pdata_size = le32(opt + 112 + 28);
@@ -653,8 +676,11 @@ static uint64_t k_CloseHandle(qwin *w, x64cpu *c, uint64_t *a)
     const qhle *e;
     uint32_t a32[16] = { (uint32_t)A(0) };
     if (t) return 1;
+    if ((A(0) & 0xFF000000u) == 0x7A000000u || (A(0) & 0xFF000000u) == 0x7B000000u || A(0) == 0x6F00) return 1;   /* the bridge's keys, tokens, snapshots */
     e = qw_find_hle("kernel32.dll", "CloseHandle");
-    return e ? e->fn(w, a32) : 1;
+    if (e && e->fn(w, a32)) return 1;
+    if (!A(0) || A(0) == ~0ull) { w->last_error = 6; return 0; }
+    return 1;                                                        /* an object the HLE does not track (soft stubs): closed */
 }
 /* CRITICAL_SECTION, 64-bit layout: DebugInfo, LockCount(+8), RecursionCount(+12), OwningThread(+16), LockSemaphore, SpinCount */
 static uint64_t k_InitializeCriticalSection(qwin *w, x64cpu *c, uint64_t *a) { int i; for (i = 0; i < 40; i += 8) wr64(A(0) + (uint64_t)i, 0); wr32(A(0) + 8, 0xFFFFFFFFu); return 1; }
@@ -1334,6 +1360,25 @@ static uint64_t k_CopyFile2(qwin *w, x64cpu *c, uint64_t *a)
 /* GetFileInformationByHandleEx: FileBasicInfo (0), FileStandardInfo (1) from BY_HANDLE_FILE_INFORMATION */
 static uint64_t k_GetFileInformationByHandleEx(qwin *w, x64cpu *c, uint64_t *a)
 {
+    if (A(1) == 18 || A(1) == 2) {                                   /* FileIdInfo, FileNameInfo: from the host file */
+        const char *h = qw_file_host((uint32_t)A(0));
+        struct stat st;
+        if (!h || stat(h, &st)) { w->last_error = 6; return 0; }
+        if (A(1) == 18) {
+            if (A(3) < 24) { w->last_error = 122; return 0; }
+            wr64(A(2), (uint64_t)st.st_dev); wr64(A(2) + 8, (uint64_t)st.st_ino); wr64(A(2) + 16, 0);
+            return 1;
+        } else {                                                     /* the name without the drive: \dir\file */
+            char win[600]; wchar16 t[600]; uint32_t n, i;
+            const char *base = strrchr(h, '/');
+            snprintf(win, sizeof win, "\\%s", base ? base + 1 : h);
+            a2w(t, win, 600); n = (uint32_t)wlen16(t);
+            if (A(3) < 4 + n * 2u) { w->last_error = 234; wr32(A(2), n * 2u); return 0; }
+            wr32(A(2), n * 2u);
+            for (i = 0; i < n; i++) x64_write_mem(c, A(2) + 4 + i * 2u, (const uint8_t[2]){ (uint8_t)t[i], (uint8_t)(t[i] >> 8) }, 2);
+            return 1;
+        }
+    }
     uint32_t t = tmp32(w, 64), ok = hle_call(w, "kernel32", "GetFileInformationByHandle", 2, (uint32_t)A(0), t);
     uint64_t o = A(2);
     if (ok && A(1) == 0 && A(3) >= 40) {
@@ -1461,6 +1506,7 @@ static uint64_t hc_Release(qwin *w, x64cpu *c, uint64_t *a) { uint64_t n = rd64(
 static uint64_t hc_GetIids(qwin *w, x64cpu *c, uint64_t *a) { if (A(1)) wr32(A(1), 0); if (A(2)) wr64(A(2), 0); return 0; }
 static uint64_t hc_GetRuntimeClassName(qwin *w, x64cpu *c, uint64_t *a) { if (A(1)) wr64(A(1), 0); return 0; }
 static uint64_t hc_GetTrustLevel(qwin *w, x64cpu *c, uint64_t *a) { if (A(1)) wr32(A(1), 0); return 0; }
+#include "winrt_json.inc"
 static uint64_t new_hstring(qwin *w, x64cpu *c, const char *s)
 {
     uint32_t n = (uint32_t)strlen(s), buf = tmp32(w, n * 2u + 2u), i;
@@ -1493,6 +1539,9 @@ static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
 {
     char cn[200];
     hstr_name(w, A(0), cn, sizeof cn);
+    {   uint64_t f = json_factory(w, cn);
+        if (f) { uint64_t q[3] = { f, A(1), A(2) }; return j_QueryInterface(w, c, q); }
+    }
     if (!strcmp(cn, "Windows.System.UserProfile.GlobalizationPreferences")) {
         static uint64_t vt;
         static const char *const n[] = { "QueryInterface", "AddRef", "Release", "GetIids", "GetRuntimeClassName", "GetTrustLevel",
@@ -2292,6 +2341,75 @@ static uint64_t com_no_class(qwin *w, x64cpu *c, uint64_t *a) { if (A(1)) wr64(A
 static uint64_t s_GetSecurityDescriptorControl(qwin *w, x64cpu *c, uint64_t *a) { if (A(1)) x64_write_mem(c, A(1), (const uint8_t[2]){ 0x04, 0x80 }, 2); if (A(2)) wr32(A(2), 1); return 1; }
 static uint64_t n_RtlCaptureStackBackTrace(qwin *w, x64cpu *c, uint64_t *a) { if (A(3)) wr32(A(3), 0); return 0; }
 
+static uint64_t s_GetSecurityDescriptorOwner(qwin *w, x64cpu *c, uint64_t *a) { if (A(1)) wr64(A(1), user_sid(w, c)); if (A(2)) wr32(A(2), 0); return 1; }
+
+/* not a packaged (Store) app */
+static uint64_t k_no_package(qwin *w, x64cpu *c, uint64_t *a) { if (A(0) && A(0) < 0x10000000000ull && x64_is_mapped(c, A(0))) wr32(A(0), 0); return 15700; }   /* APPMODEL_ERROR_NO_PACKAGE */
+static uint64_t k_GetProcessTimes(qwin *w, x64cpu *c, uint64_t *a)
+{
+    struct timespec ts; uint64_t now, cpu;
+    clock_gettime(CLOCK_REALTIME, &ts); now = (uint64_t)ts.tv_sec * 10000000u + (uint64_t)ts.tv_nsec / 100u + 116444736000000000ull;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts); cpu = (uint64_t)ts.tv_sec * 10000000u + (uint64_t)ts.tv_nsec / 100u;
+    if (A(1)) wr64(A(1), now - cpu); if (A(2)) wr64(A(2), 0); if (A(3)) wr64(A(3), cpu / 10); if (A(4)) wr64(A(4), cpu - cpu / 10);
+    return 1;
+}
+static uint64_t o_CoIncrementMTAUsage(qwin *w, x64cpu *c, uint64_t *a) { if (A(0)) wr64(A(0), 0x7C0000F0u); return 0; }
+
+/* GetModuleFileName: the program's path, or a DLL's next to it */
+static int module_path(qwin *w, uint64_t h, char *out, size_t n)
+{
+    const char *b = strrchr(w->exe_path, '/');
+    char exe[600];
+    int i;
+    if (w->exe_win[0]) snprintf(exe, sizeof exe, "%s", w->exe_win); else snprintf(exe, sizeof exe, "C:\\%s", b ? b + 1 : w->exe_path);
+    if (!h || h == w->image_base) { snprintf(out, n, "%s", exe); return 1; }
+    for (i = 0; i < g_nmod; i++) if (g_mod[i].base == h) {
+        char *bs = strrchr(exe, '\\');
+        if (bs) bs[1] = 0;
+        snprintf(out, n, "%s%s", exe, g_mod[i].file);
+        return 1;
+    }
+    {   const char *hn = qw_hle_module_name_x(w, (uint32_t)h);
+        if (hn) { snprintf(out, n, "C:\\windows\\system32\\%s.dll", hn); return 1; } }
+    return 0;
+}
+static uint64_t k_GetModuleFileNameW(qwin *w, x64cpu *c, uint64_t *a)
+{
+    char p[600]; wchar16 t[600]; uint32_t n;
+    if (!module_path(w, A(0), p, sizeof p)) { w->last_error = 126; return 0; }
+    a2w(t, p, 600);
+    n = (uint32_t)wlen16(t);
+    if (A(2) <= n) { if (A(2)) { t[A(2) - 1] = 0; wrwstr(A(1), t, (int)A(2)); } w->last_error = 122; return A(2); }
+    wrwstr(A(1), t, (int)A(2));
+    return n;
+}
+static uint64_t k_GetModuleFileNameA(qwin *w, x64cpu *c, uint64_t *a)
+{
+    char p[600]; uint32_t n;
+    if (!module_path(w, A(0), p, sizeof p)) { w->last_error = 126; return 0; }
+    n = (uint32_t)strlen(p);
+    if (A(2) <= n) { if (A(2)) { p[A(2) - 1] = 0; x64_write_mem(c, A(1), p, A(2)); } w->last_error = 122; return A(2); }
+    x64_write_mem(c, A(1), p, n + 1);
+    return n;
+}
+
+/* CompareStringOrdinal(s1, n1, s2, n2, ignore case): CSTR_LESS_THAN 1, EQUAL 2, GREATER 3 */
+static uint64_t k_CompareStringOrdinal(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int32_t n1 = (int32_t)A(1), n2 = (int32_t)A(3);
+    uint64_t i;
+    if (n1 < 0) { n1 = 0; while (rd32(A(0) + (uint64_t)n1 * 2) & 0xFFFF) n1++; }
+    if (n2 < 0) { n2 = 0; while (rd32(A(2) + (uint64_t)n2 * 2) & 0xFFFF) n2++; }
+    for (i = 0; i < (uint64_t)n1 && i < (uint64_t)n2; i++) {
+        uint32_t x = rd32(A(0) + i * 2) & 0xFFFF, y = rd32(A(2) + i * 2) & 0xFFFF;
+        if (A(4)) { if (x >= 'a' && x <= 'z') x -= 32; if (y >= 'a' && y <= 'z') y -= 32; if (x >= 0xE0 && x <= 0xFE && x != 0xF7) x -= 32; if (y >= 0xE0 && y <= 0xFE && y != 0xF7) y -= 32; }
+        if (x != y) return x < y ? 1 : 3;
+    }
+    return n1 == n2 ? 2 : n1 < n2 ? 1 : 3;
+}
+
+static uint64_t k_GetCurrentThreadStackLimits(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), rd64(g_cur->teb + 0x10)); wr64(A(1), rd64(g_cur->teb + 8)); return 0; }
+
 static const w64api x64_api[] = {
     { "kernel32", "ExitProcess", k_ExitProcess }, { "kernel32", "ExitThread", k_ExitThread },
     { "kernel32", "GetLastError", k_GetLastError }, { "kernel32", "SetLastError", k_SetLastError },
@@ -2375,6 +2493,17 @@ static const w64api x64_api[] = {
     { "crypt32", "CertGetCertificateContextProperty", cr_CertGetCertificateContextProperty }, { "crypt32", "CertFreeCertificateContext", m_one },
     { "advapi32", "IsValidSecurityDescriptor", s_one }, { "advapi32", "IsValidAcl", s_one },
     { "advapi32", "GetSecurityDescriptorControl", s_GetSecurityDescriptorControl }, { "kernel32", "RtlCaptureStackBackTrace", n_RtlCaptureStackBackTrace },
+    { "advapi32", "GetSecurityDescriptorOwner", s_GetSecurityDescriptorOwner }, { "advapi32", "GetSecurityDescriptorGroup", s_GetSecurityDescriptorOwner },
+    { "kernel32", "GetCurrentPackageFullName", k_no_package }, { "kernel32", "GetCurrentPackageId", k_no_package },
+    { "kernel32", "GetCurrentPackageFamilyName", k_no_package }, { "kernel32", "GetCurrentPackagePath", k_no_package },
+    { "kernel32", "GetCurrentApplicationUserModelId", k_no_package }, { "kernel32", "GetPackageFamilyName", k_no_package },
+    { "kernel32", "GetProcessTimes", k_GetProcessTimes }, { "ole32", "CoIncrementMTAUsage", o_CoIncrementMTAUsage },
+    { "ole32", "CoInitializeSecurity", n_ok }, { "ole32", "CoDecrementMTAUsage", n_ok },
+    { "kernel32", "AppPolicyGetProcessTerminationMethod", n_ok },
+    { "kernel32", "GetModuleFileNameW", k_GetModuleFileNameW }, { "kernel32", "GetModuleFileNameA", k_GetModuleFileNameA },
+    { "kernel32", "CompareStringOrdinal", k_CompareStringOrdinal },
+    { "kernel32", "GetCurrentThreadStackLimits", k_GetCurrentThreadStackLimits }, { "kernel32", "SetThreadInformation", m_one },
+    { "kernel32", "SetProcessInformation", m_one }, { "kernel32", "GetThreadInformation", m_one },
     { "kernel32", "FlsAlloc", k_FlsAlloc }, { "kernel32", "FlsFree", k_FlsFree }, { "kernel32", "FlsGetValue", k_FlsGetValue }, { "kernel32", "FlsSetValue", k_FlsSetValue },
     { "kernel32", "RtlPcToFileHeader", k_RtlPcToFileHeader }, { "kernel32", "VerSetConditionMask", k_VerSetConditionMask },
     { "kernel32", "FormatMessageW", k_FormatMessageW }, { "kernel32", "FormatMessageA", k_FormatMessageA },
