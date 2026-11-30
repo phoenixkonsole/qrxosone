@@ -246,13 +246,23 @@ keine), der echte HTTPS-Download vom Pi (hier ein lokaler Spiegel; die Hashes si
   ist inzwischen im AROS-64-Kernel behoben (Commit 87ebaa4, „SMP: per-core data in one instruction“ in
   `tools/armithlon/aros-qrx/README.md`): Eine Task, die zwischen dem Lesen von A8 und dem Zugriff auf einen anderen
   Kern wechselte, las dessen Supervisor-Tiefe, und `Obtain/ReleaseSemaphore` hielten sich für im Supervisor-Modus.
-  Die Messungen hier liefen noch mit dem AROS ohne diesen Fix; mit einem neu gebauten AROS 64 nicht erneut geprüft.
+  Nachgeprüft am 30.11.2026 mit einem neu gebauten AROS 64 (Patch-Stand mit dem Fix) gegen das alte, jeweils paarweise
+  gleichzeitig: Aura starten, Qwen2.5 0.5B über Dienst 11 laden, sofort laden, eine Frage beantworten. Neues AROS
+  9 von 9 Läufen fehlerfrei, altes AROS 8 von 8. Der Absturz ließ sich also auch mit dem alten Kernel nicht wieder
+  auslösen; dass der Fix ihn beseitigt, ist damit plausibel, aber nicht bewiesen. Aura läuft auf dem neuen Kernel
+  ohne Rückschritt.
 - **m68k64-Backend:** Ein Array variabler Länge mit `aligned(8)` in `ggml_compute_forward_mul_mat_one_chunk` ließ
   das Programm abstürzen, auch wenn sein Zweig nie lief (der Gast startete in einer Schleife neu). Der Port
   benutzt dort `malloc`; vermutlich ein Fehler beim dynamischen Stack-Rahmen des Backends, nicht weiter
   eingegrenzt.
 - **Stack-Rahmen über 32 KB** übersetzt der aktuelle Compiler richtig (`LEA64far`, `tests/bigframe.c` im Gast
   geprüft); die Regel `-Werror=frame-larger-than=32000` aus dem VLC-Port ist mit ihm nicht mehr nötig.
+- `tools/armithlon/aros-qrx/build-linux.sh` (Stand 30.11.2026): Ein Parallel-Rennen beim ersten Einlesen kann den
+  mmake-Cache beschädigen („readcachedir … No such file“); danach überspringt mmake viele Ziele still („Nothing known
+  about target kernel-aros-quick“) und das Skript endet trotzdem mit Erfolg, aber ohne aros.library, graphics und
+  Intuition. Abhilfe: `mmake.cache` im Bauverzeichnis löschen und das Skript erneut starten. Danach bricht es in
+  `workbench-libs-commodities-quick` ab (`invertkeymap.c`: `struct timeval32 *` an `struct timeval *`); für Aura
+  ist commodities nicht nötig.
 - `tools/armithlon/ec64-llvm/build-runtimes-loc.sh` scheiterte, weil `llvm-22.1.2-core.patch` inzwischen einen
   Teil des Locale-Patches enthält; das Skript wendet jetzt nur noch den Rest an.
 

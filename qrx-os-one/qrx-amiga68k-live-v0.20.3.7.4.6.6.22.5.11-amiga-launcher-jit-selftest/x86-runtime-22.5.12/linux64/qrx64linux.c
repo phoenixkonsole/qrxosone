@@ -25,6 +25,9 @@
 #include <sys/time.h>
 #include <sys/types.h>
 #include <poll.h>
+#ifdef __linux__
+#include <sys/eventfd.h>
+#endif
 #include <signal.h>
 #if !defined(__AROS__) && !defined(QRX_NO_HOST_SOCKETS)
 #define QRX_HOST_SOCKETS 1
@@ -106,7 +109,8 @@ typedef struct {
     int nonblock;           /* the guest asked for O_NONBLOCK */
     int sock;
     int acc;                /* O_ACCMODE as opened: 0 read, 1 write, 2 both */
-    int passcred;           /* SO_PASSCRED: recvmsg adds SCM_CREDENTIALS with the guest pid */
+    int passcred;
+    int acc_host;           /* access mode unknown here (received with SCM_RIGHTS): ask the host */           /* SO_PASSCRED: recvmsg adds SCM_CREDENTIALS with the guest pid */
     int append;
     uint32_t seals;         /* memfd F_ADD_SEALS */
     char **vlist; int vn, vpos;  /* a directory made up here (/proc/<pid>/fd, task) */
@@ -358,7 +362,7 @@ static uint64_t getfl(const l64file *f)
 {
     int acc = f->acc, app = f->append;
     if (f->kind == F_DIR) return 0300000u;
-    if (f->kind == F_HOST) {
+    if (f->kind == F_HOST && f->acc_host) {
         int hfl = fcntl(f->hfd, F_GETFL);
         if (hfl >= 0) { acc = (hfl & O_ACCMODE) == O_RDONLY ? 0 : (hfl & O_ACCMODE) == O_WRONLY ? 1 : 2; app = (hfl & O_APPEND) != 0; }
     }
@@ -1496,7 +1500,7 @@ static uint64_t do_msg(l64proc *p, uint64_t fd, uint64_t msg, uint64_t flags, in
                     struct stat st;
                     if (g < 0) { close(hf[k]); g = -1; }
                     else {
-                        p->fd[g].kind = F_HOST; p->fd[g].hfd = hf[k];
+                        p->fd[g].kind = F_HOST; p->fd[g].hfd = hf[k]; p->fd[g].acc_host = 1;
                         if (!fstat(hf[k], &st) && (S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode))) { p->fd[g].sock = S_ISSOCK(st.st_mode); p->fd[g].nbio = 1; set_host_nonblock(hf[k]); }
                     }
                     x64_wr32(PCPU(p), ctl + outctl + 16 + 4 * (uint64_t)k, (uint32_t)g);
@@ -2198,6 +2202,21 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
     case 284: case 290: {                                        /* eventfd, eventfd2 */
         uint64_t fd;
         if (nr == 290 && ((uint32_t)a2 & ~(1u | 04000u | 02000000u))) return NEG(L_EINVAL);
+#if defined(__linux__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        {   /* a real host eventfd: it can go to other guest processes with SCM_RIGHTS (Mojo does)
+             * and its 8-byte values are already in guest byte order */
+            int g = falloc(p, 0), h;
+            if (g < 0) return NEG(L_EMFILE);
+            h = eventfd((unsigned)a1, (nr == 290 && (a2 & 1)) ? EFD_SEMAPHORE : 0);
+            if (h >= 0) {
+                set_host_nonblock(h);
+                p->fd[g].kind = F_HOST; p->fd[g].hfd = h; p->fd[g].nbio = 1; p->fd[g].acc = 2;
+                p->fd[g].nonblock = nr == 290 && (a2 & 04000); p->fd[g].cloexec = nr == 290 && (a2 & 02000000u);
+                p->fd[g].gpath = strdup("anon_inode:[eventfd]");
+                return (uint64_t)g;
+            }
+        }
+#endif
         fd = new_obj_fd(p, F_EVENT, nr == 290 ? a2 : 0);
         if ((int64_t)fd < 0) return fd;
         p->fd[fd].obj->count = (uint32_t)a1; p->fd[fd].obj->sema = nr == 290 && (a2 & 1);

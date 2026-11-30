@@ -16,7 +16,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef __AROS__
+#ifdef __AROS__
+#include <proto/exec.h>
+#include <dos/dosextens.h>
+#else
 #include <signal.h>
 
 /* debugging on a host: SIGUSR1 switches the call trace on and off */
@@ -155,6 +158,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "--mem must be 8..2048\n");
         return 2;
     }
+#ifdef __AROS__
+    /* no "insert volume" requesters for the guest's paths (RANDOM:, a
+     * MorphOS volume that is not there): they fail like on a real system
+     * without the volume, instead of waiting for a click */
+    ((struct Process *)FindTask(NULL))->pr_WindowPtr = (APTR)-1;
+#endif
     st = qrx_mos_init(&m, mem_mb << 20);
     if (st != QRX_MOS_OK) {
         fprintf(stderr, "QRXMorphOS: %s\n", qrx_mos_status_string(st));
