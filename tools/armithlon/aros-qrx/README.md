@@ -345,8 +345,7 @@ Measured, PawCast recording 3 minutes with the host's H.264 encoder, 2 cores, ta
 before, 4 of 5 runs hung (AROS from `prebuilt-toolchains`, 4fab819); with the timer lock and the IPI change 2 of 3
 ran through, the third stopped at the start with the semaphore message; with all three changes 4 of 4 ran through
 (3598 to 3602 frames, 2.2 to 2.3 % frames repeated for rendering lag, against 8 to 33 % before). `boot/run-tests.sh`
-passes (9 tests, 1 to 8 cores). The AROS archive in `prebuilt-toolchains` needs a rebuild from this patch to have the
-fixes.
+passes (9 tests, 1 to 8 cores). The AROS archive in `prebuilt-toolchains` has the fixes from f5fa148 on.
 
 ## State (2026-11-11)
 
