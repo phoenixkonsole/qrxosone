@@ -10,6 +10,7 @@
 # QRX_EXTRA_C: m68k64 programs for C: (QRXDesktop from tools/armithlon/build-desktop.py with QRX_CC64,
 # EC64Input and OpenWB from tools/armithlon/ec64input), QRX_ASSETS: output of
 # tools/armithlon/desktop/gen-assets.py (Wallpapers, Icons). QRX_VIEW: screen size (1280x900).
+# QRX_WIN: the main window "x; y; width; height; maximized" (24; 36; 1232; 812; 0).
 # QRX_PRE: Shell lines before the start (e.g. "Set QRX_PROFILE_ANCHOR 1" for qrx_ec64_run --profile and
 # tools/armithlon/ec64prof.py). QRX_AROS64: the AROS 64 tree (native-m68k64; with the SMP fix of 87ebaa4 for 2 cores), QRX_EC64_RUN: the engine.
 set -u
@@ -35,13 +36,14 @@ tar -xJf "$ARCHIVE" -C $SYS/Apps
 M=$(basename "$MODEL"); cp "$SYS/Apps/pawslic3/$MODEL" "$SYS/Models/$M"
 # settings: no wizard (a config file and a printer of the user), no update checks
 C=$SYS/Home/.config/PawSlic3; mkdir -p $C/printer $C/print $C/filament
-cat > $C/PawSlic3.ini <<'EOC'
+cat > $C/PawSlic3.ini <<EOC
 version = 2.9.7
 version_check = 0
 preset_update = 0
 show_splash_screen = 1
 show_hints = 0
-restore_win_position = 0
+restore_win_position = 1
+window_mainframe = ${QRX_WIN:-24; 36; 1232; 812; 0}
 
 [presets]
 printer = QRX Drucker 250
