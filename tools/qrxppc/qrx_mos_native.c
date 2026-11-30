@@ -271,6 +271,7 @@ static uint32_t load_library(qrx_mos_t *m, const char *host, const char *name)
         qrx_mos_log(m, "%s: no struct Resident", host);
         return 0;
     }
+    qrx_mos_jit_flush(m);   /* new PPC code, maybe where translated code was */
     flags = RD8(rt + 10);
     if (!(flags & RTF_AUTOINIT)) {
         qrx_mos_log(m, "%s: not an auto-init library (flags 0x%02x)", host, flags);

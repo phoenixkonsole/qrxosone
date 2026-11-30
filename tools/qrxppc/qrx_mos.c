@@ -3,6 +3,11 @@
  * EmulHandle/library dispatch.  See qrx_mos.h for the overall design.
  */
 #include "qrx_mos.h"
+#if defined(__AROS__) && defined(__m68k64__)
+#define QRX_MOS_JIT 1           /* PPC blocks as 68100EC64 code (qrx_ppc_jit64.cpp) */
+#include "qrx_ppc_jit64.h"
+#define JIT_ARENA (32u << 20)
+#endif
 #include "qrx_mos_names.h"
 
 #include <stdarg.h>
@@ -582,8 +587,66 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
     return QRX_MOS_OK;
 }
 
+void qrx_mos_jit_flush(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    if (m->jit)
+        qrx_jit64_flush((qrx_jit64_t *)m->jit);
+#else
+    (void)m;
+#endif
+}
+
+/* the JIT, the first time the program runs (after --nojit is known) */
+static void jit_start(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    void *arena;
+    if (m->jit || m->no_jit)
+        return;
+    arena = malloc(JIT_ARENA);          /* AROS: no memory protection, executable */
+    if (!arena)
+        return;
+    m->jit = qrx_jit64_new(arena, JIT_ARENA);
+    if (!m->jit)
+        free(arena);
+#else
+    (void)m;
+#endif
+}
+
+void qrx_mos_jit_report(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    if (m->jit) {
+        qrx_jit64_stats_t st;
+        qrx_jit64_get_stats((qrx_jit64_t *)m->jit, &st);
+        fprintf(stderr, "QRXMorphOS JIT: %u blocks (%u instructions), %u flushes; ran %llu instructions in "
+                        "%llu blocks, %llu in the interpreter\n",
+                st.blocks, st.translated_insns, st.flushes, (unsigned long long)st.jit_insns,
+                (unsigned long long)st.block_runs, (unsigned long long)st.interp_insns);
+    }
+#else
+    (void)m;
+#endif
+}
+
+static void jit_stop(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    if (m->jit) {
+        /* (the arena stays allocated: it goes with the process) */
+        qrx_jit64_free((qrx_jit64_t *)m->jit);
+        m->jit = NULL;
+    }
+#else
+    (void)m;
+#endif
+}
+
 void qrx_mos_free(qrx_mos_t *m)
 {
+    jit_stop(m);
     qrx_mos_mui_cleanup(m);   /* MUI applications a stopped program left */
     qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
     qrx_mos_dos_cleanup(m);
@@ -1420,6 +1483,12 @@ static int exec_loop(qrx_mos_t *m)
 
         if (m->exited)
             return 0;
+#ifdef QRX_MOS_JIT
+        if (m->jit)
+            st = qrx_ppc_run_jit64(&m->ppc, (qrx_jit64_t *)m->jit,
+                                   m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE : RUN_SLICE);
+        else
+#endif
         st = qrx_ppc_run(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
                                                 : RUN_SLICE);
         m->insns += m->ppc.insns;
@@ -1679,6 +1748,7 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
     uint32_t len = (uint32_t)strlen(args ? args : "");
     uint32_t sp;
 
+    jit_start(m);
     m->argstr = qrx_mos_alloc(m, len + 2u, MEMF_CLEAR);
     if (!m->argstr) {
         snprintf(m->error, sizeof(m->error), "no memory for the argument line");

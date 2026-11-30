@@ -1491,7 +1491,8 @@ static uint32_t f_nop(qrx_mos_t *m)
 
 static uint32_t f_cacheclear(qrx_mos_t *m)
 {
-    (void)m;
+    /* a program that wrote PPC code (a loader, a JIT) clears the caches */
+    qrx_mos_jit_flush(m);
     return 0;
 }
 
