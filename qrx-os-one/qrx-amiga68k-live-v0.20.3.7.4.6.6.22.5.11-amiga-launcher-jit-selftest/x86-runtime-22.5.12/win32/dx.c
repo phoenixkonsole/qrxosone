@@ -1469,6 +1469,8 @@ FN(lg_EnumDevices23) {                     /* (this, callback, ctx) */
     hal_desc(w, hal);
     for (i = 0; i < 252; i += 4) WR32(hel + i, 0);
     WR32(hel, 252);
+    /* IDirect3D2 is DirectX 5: its D3DDEVICEDESC has 204 bytes, and programs copy dwSize of it */
+    if (a[0] && RD32(a[0]) == g_vt[9]) { WR32(hal, 204); WR32(hel, 204); }   /* VT_D3D2 */
     args[0] = guid; args[1] = guest_str(w, "QRX host GPU"); args[2] = guest_str(w, "Direct3D HAL");
     args[3] = hal; args[4] = hel; args[5] = a[2];
     x86_call(C, a[1], 6, args, &ok);
@@ -1663,9 +1665,19 @@ FN(lg_VP_GetViewport) {
 }
 FN(lg_Dev_SetCurrentViewport) { g_vp_current = a[1]; if (a[1]) lg_apply_viewport(w, a[1]); return DD_OK; }
 FN(lg_Dev_GetCurrentViewport) { WR32(a[1], g_vp_current); return g_vp_current ? DD_OK : E_FAIL_; }
+/* D3DDEVICEDESC grew with each version (DirectX 3: 172 bytes, 5: 204, 6: 252): only as much as the
+   program's dwSize says, the rest of its memory is not ours (Final Reality, DirectX 5). */
 FN(lg_Dev_GetCaps23) {
-    if (a[1]) hal_desc(w, a[1]);
-    if (a[2]) { uint32_t i; for (i = 4; i < 252; i += 4) WR32(a[2] + i, 0); }
+    uint32_t i, n;
+    if (a[1]) {
+        uint32_t t = qw_alloc(w, 252);
+        n = RD32(a[1]);
+        if (n < 4 || n > 252) n = 252;
+        hal_desc(w, t);
+        for (i = 4; i + 4 <= n; i += 4) WR32(a[1] + i, RD32(t + i));
+        qw_free(w, t);
+    }
+    if (a[2]) { n = RD32(a[2]); if (n < 4 || n > 252) n = 252; for (i = 4; i + 4 <= n; i += 4) WR32(a[2] + i, 0); }
     return DD_OK;
 }
 FN(lg_Dev7_SetViewport) {
@@ -1784,22 +1796,22 @@ static const vslot vt_d3d7[] = { LG_COM, VG("EnumDevices", lg_EnumDevices7, 3), 
 static const vslot vt_dev2[] = { LG_COM, VG("GetCaps", lg_Dev_GetCaps23, 3), VD("SwapTextureHandles", 3), VD("GetStats", 2), VD("AddViewport", 2), VD("DeleteViewport", 2),
     VD("NextViewport", 4), VG("EnumTextureFormats", lg_EnumTextureFormatsDesc, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2),
     VG("SetCurrentViewport", lg_Dev_SetCurrentViewport, 2), VG("GetCurrentViewport", lg_Dev_GetCurrentViewport, 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2),
-    VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VD("GetRenderState", 3), VH("SetRenderState", LG("SetRenderState"), 3),
-    VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VD("GetTransform", 3), VD("MultiplyTransform", 3),
+    VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VH("GetRenderState", LG("GetRenderState"), 3), VH("SetRenderState", LG("SetRenderState"), 3),
+    VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3), VD("MultiplyTransform", 3),
     VH("DrawPrimitive", LG("Draw2"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexed2"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_dev3[] = { LG_COM, VG("GetCaps", lg_Dev_GetCaps23, 3), VD("GetStats", 2), VD("AddViewport", 2), VD("DeleteViewport", 2), VD("NextViewport", 4),
     VG("EnumTextureFormats", lg_EnumTextureFormatsPF, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2),
     VG("SetCurrentViewport", lg_Dev_SetCurrentViewport, 2), VG("GetCurrentViewport", lg_Dev_GetCurrentViewport, 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2),
-    VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VD("GetRenderState", 3), VH("SetRenderState", LG("SetRenderState"), 3),
-    VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VD("GetTransform", 3), VD("MultiplyTransform", 3),
+    VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VH("GetRenderState", LG("GetRenderState"), 3), VH("SetRenderState", LG("SetRenderState"), 3),
+    VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3), VD("MultiplyTransform", 3),
     VH("DrawPrimitive", LG("DrawFVF"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexedFVF"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2),
     VD("DrawPrimitiveStrided", 6), VD("DrawIndexedPrimitiveStrided", 8), VH("DrawPrimitiveVB", LG("DrawVB"), 6), VH("DrawIndexedPrimitiveVB", LG("DrawIndexedVB3"), 6),
     VD("ComputeSphereVisibility", 6), VD("GetTexture", 3), VH("SetTexture", LG("SetTexture3"), 3), VD("GetTextureStageState", 4), VH("SetTextureStageState", LG("TextureStage"), 4),
     VD("ValidateDevice", 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_dev7[] = { LG_COM, VD("GetCaps", 2), VG("EnumTextureFormats", lg_EnumTextureFormatsPF, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1),
-    VD("GetDirect3D", 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2), VH("Clear", LG("Clear"), 7), VH("SetTransform", LG("SetTransform"), 3), VD("GetTransform", 3),
+    VD("GetDirect3D", 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2), VH("Clear", LG("Clear"), 7), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3),
     VG("SetViewport", lg_Dev7_SetViewport, 2), VD("MultiplyTransform", 3), VD("GetViewport", 2), VD("SetMaterial", 2), VD("GetMaterial", 2), VD("SetLight", 3), VD("GetLight", 3),
-    VH("SetRenderState", LG("SetRenderState"), 3), VD("GetRenderState", 3), VD("BeginStateBlock", 1), VD("EndStateBlock", 2), VD("PreLoad", 2),
+    VH("SetRenderState", LG("SetRenderState"), 3), VH("GetRenderState", LG("GetRenderState"), 3), VD("BeginStateBlock", 1), VD("EndStateBlock", 2), VD("PreLoad", 2),
     VH("DrawPrimitive", LG("DrawFVF"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexedFVF"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2),
     VD("DrawPrimitiveStrided", 6), VD("DrawIndexedPrimitiveStrided", 8), VH("DrawPrimitiveVB", LG("DrawVB"), 6), VH("DrawIndexedPrimitiveVB", LG("DrawIndexedVB7"), 8),
     VD("ComputeSphereVisibility", 6), VD("GetTexture", 3), VH("SetTexture", LG("SetTexture7"), 3), VD("GetTextureStageState", 4), VH("SetTextureStageState", LG("TextureStage"), 4),
