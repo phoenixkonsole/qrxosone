@@ -76,7 +76,6 @@ SIMD war die Voraussetzung, nicht das Ende. Ehrlich der Stand:
   (`win32/threads.c` hat bisher einen Gast-Thread), mehrere Prozesse mit Mojo-IPC über
   Named Pipes, sehr viele ntdll/kernel32-Funktionen, Winsock mit TLS, und aktuelle
   Spotify-Versionen gibt es nur noch für x64 und ARM64.
-* **Linux**: Spotify für Linux gibt es nur als x86-64. Dafür braucht es einen
-  x86-64-Kern (Long Mode: 16 64-Bit-Register, REX, RIP-relativ, 16 XMM-Register,
-  `syscall`), die x86-64-Linux-Systemaufrufe, Threads (`clone` mit `CLONE_VM`, futex),
-  Sockets, epoll/eventfd, und X11/GL.
+* **Linux**: Spotify für Linux gibt es nur als x86-64. Kern und Persönlichkeit dafür gibt es
+  jetzt (`docs/QRX86_64_LINUX.md`); es fehlen Threads (`clone` mit `CLONE_VM`, futex),
+  Sockets, epoll/eventfd und X11/GL.

@@ -19,6 +19,19 @@
  * MMX registers are separate from the x87 stack (an MMX instruction empties
  * nothing and EMMS marks the x87 tags empty, as programs expect). */
 
+#ifndef SIMD_ADDR
+#define SIMD_ADDR uint32_t               /* guest address type of the including core */
+#endif
+#ifndef SIMD_HAS66
+#define SIMD_HAS66(p) ((p)->osz == 16)   /* the 66 prefix (the x86-64 core keeps it apart from REX.W) */
+#endif
+#ifndef SIMD_MASKMOV_ADDR
+#define SIMD_MASKMOV_ADDR(c, p) (seg_base(c, p, X86_DS) + ((p)->asz == 16 ? ((c)->r[X86_EDI] & 0xFFFF) : (c)->r[X86_EDI]))
+#endif
+#ifndef SIMD_NXMM
+#define SIMD_NXMM 8
+#endif
+
 #define SIMD_F_NAN(u)  (((u) & 0x7FFFFFFFu) > 0x7F800000u)
 #define SIMD_D_NAN(u)  (((u) & 0x7FFFFFFFFFFFFFFFull) > 0x7FF0000000000000ull)
 #define SIMD_F_QNAN    0xFFC00000u
@@ -34,7 +47,7 @@ X86_INLINE void simd_setb(uint32_t *v, int i, uint32_t x) { int s = (i & 3) * 8;
 X86_INLINE void simd_setw(uint32_t *v, int i, uint32_t x) { int s = (i & 1) * 16; v[i >> 1] = (v[i >> 1] & ~(0xFFFFu << s)) | ((x & 0xFFFFu) << s); }
 
 /* ---------------------------------------------------------------- memory */
-static void simd_load(x86cpu *c, uint32_t a, uint32_t *v, int bytes)
+static void simd_load(x86cpu *c, SIMD_ADDR a, uint32_t *v, int bytes)
 {
     if ((a & X86_PAGE_MASK) <= X86_PAGE_SIZE - (uint32_t)bytes) {
         const uint8_t *q = rptr(c, a);
@@ -47,7 +60,7 @@ static void simd_load(x86cpu *c, uint32_t a, uint32_t *v, int bytes)
     if (bytes >= 8) v[1] = m_r32(c, a + 4);
     if (bytes == 16) { v[2] = m_r32(c, a + 8); v[3] = m_r32(c, a + 12); }
 }
-static void simd_store(x86cpu *c, uint32_t a, const uint32_t *v, int bytes)
+static void simd_store(x86cpu *c, SIMD_ADDR a, const uint32_t *v, int bytes)
 {
     if ((a & X86_PAGE_MASK) <= X86_PAGE_SIZE - (uint32_t)bytes) {
         uint8_t *q = wptr(c, a);
@@ -67,7 +80,7 @@ static void simd_store(x86cpu *c, uint32_t a, const uint32_t *v, int bytes)
 X86_INLINE void simd_src(x86cpu *c, const modrm_t *m, int x, int bytes, uint32_t *v)
 {
     if (m->isreg) {
-        const uint32_t *r = x ? c->xmm[m->rm] : c->mmx[m->rm];
+        const uint32_t *r = x ? c->xmm[m->rm] : c->mmx[m->rm & 7];
         v[0] = r[0]; v[1] = r[1];
         if (x) { v[2] = r[2]; v[3] = r[3]; } else v[2] = v[3] = 0;
         return;
@@ -206,7 +219,18 @@ static uint32_t simd_d2f_dir(double d, unsigned rc)
     return simd_d2f_rc(d, rc);
 #endif
 }
-/* exact a*b = p + e (Veltkamp/Dekker, no FMA needed; normal range) */
+/* exact a*b = p + e: the host FMA where there is one (AArch64), else Veltkamp/Dekker
+ * (normal range), compiled without FMA contraction, which would break it */
+#if defined(__FP_FAST_FMA)
+static void simd_two_prod(double a, double b, double *p, double *e)
+{
+    *p = a * b;
+    *e = __builtin_fma(a, b, -*p);
+}
+#else
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("fp-contract=off")))
+#endif
 static void simd_two_prod(double a, double b, double *p, double *e)
 {
     const double split = 134217729.0;           /* 2^27 + 1 */
@@ -216,6 +240,7 @@ static void simd_two_prod(double a, double b, double *p, double *e)
     t = split * b; bh = t - (t - b); bl = b - bh;
     *e = ((ah * bh - *p) + ah * bl + al * bh) + al * bl;
 }
+#endif
 static uint64_t simd_dnext(uint64_t u, int up)       /* next double toward +inf (up) or -inf */
 {
     if (!(u << 1)) return up ? 1u : 0x8000000000000001ull;
@@ -523,7 +548,7 @@ static void simd_ssse3(x86cpu *c, uint8_t op, uint32_t *d, const uint32_t *s, in
 }
 
 /* ---------------------------------------------------------------- FXSAVE / FXRSTOR */
-static void simd_fxsave(x86cpu *c, uint32_t a)
+static void simd_fxsave(x86cpu *c, SIMD_ADDR a)
 {
     uint32_t z[4] = { 0, 0, 0, 0 };
     int i;
@@ -538,10 +563,10 @@ static void simd_fxsave(x86cpu *c, uint32_t a)
     m_w32(c, a + 24, c->mxcsr);
     m_w32(c, a + 28, 0x0000FFFFu);
     for (i = 0; i < 8; i++) { st80(c, a + 32 + (uint32_t)i * 16, c->st[(c->top + i) & 7]); m_w32(c, a + 42 + (uint32_t)i * 16, 0); m_w16(c, a + 46 + (uint32_t)i * 16, 0); }
-    for (i = 0; i < 8; i++) simd_store(c, a + 160 + (uint32_t)i * 16, c->xmm[i], 16);
-    for (i = 288; i < 512; i += 16) simd_store(c, a + (uint32_t)i, z, 16);
+    for (i = 0; i < SIMD_NXMM; i++) simd_store(c, a + 160 + (uint32_t)i * 16, c->xmm[i], 16);
+    for (i = 160 + 16 * SIMD_NXMM; i < 512; i += 16) simd_store(c, a + (uint32_t)i, z, 16);
 }
-static void simd_fxrstor(x86cpu *c, uint32_t a)
+static void simd_fxrstor(x86cpu *c, SIMD_ADDR a)
 {
     int i;
     uint32_t tw;
@@ -553,7 +578,7 @@ static void simd_fxrstor(x86cpu *c, uint32_t a)
     for (i = 0; i < 8; i++) if (!(tw & (1u << i))) c->ftw |= (uint16_t)(3u << (2 * i));
     c->mxcsr = m_r32(c, a + 24) & 0xFFFFu;
     for (i = 0; i < 8; i++) { c->st[(c->top + i) & 7] = ld80(c, a + 32 + (uint32_t)i * 16); c->st_exact[(c->top + i) & 7] = 0; }
-    for (i = 0; i < 8; i++) simd_load(c, a + 160 + (uint32_t)i * 16, c->xmm[i], 16);
+    for (i = 0; i < SIMD_NXMM; i++) simd_load(c, a + 160 + (uint32_t)i * 16, c->xmm[i], 16);
 }
 
 /* ---------------------------------------------------------------- dispatcher */
@@ -562,7 +587,7 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
 {
     modrm_t m;
     uint32_t s[4], *d;
-    int pf = p->rep == 0xF3 ? PF_F3 : p->rep == 0xF2 ? PF_F2 : p->osz == 16 ? PF_66 : PF_NONE;
+    int pf = p->rep == 0xF3 ? PF_F3 : p->rep == 0xF2 ? PF_F2 : SIMD_HAS66(p) ? PF_66 : PF_NONE;
     int i;
     (void)start;
     c->simd_live = 1;
@@ -605,21 +630,21 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
     case 0x6E: decode_modrm(c, p, &m); {
         uint32_t v = m.isreg ? c->r[m.rm] : m_r32(c, m.addr);
         if (pf == PF_66) { d = c->xmm[m.reg]; d[0] = v; d[1] = d[2] = d[3] = 0; }
-        else { d = c->mmx[m.reg]; d[0] = v; d[1] = 0; }
+        else { d = c->mmx[m.reg & 7]; d[0] = v; d[1] = 0; }
         return 1; }
     case 0x7E: decode_modrm(c, p, &m);
         if (pf == PF_F3) { simd_src(c, &m, 1, 8, s); d = c->xmm[m.reg]; d[0] = s[0]; d[1] = s[1]; d[2] = d[3] = 0; return 1; }
-        { uint32_t v = pf == PF_66 ? c->xmm[m.reg][0] : c->mmx[m.reg][0];
+        { uint32_t v = pf == PF_66 ? c->xmm[m.reg][0] : c->mmx[m.reg & 7][0];
           if (m.isreg) c->r[m.rm] = v; else m_w32(c, m.addr, v); }
         return 1;
     case 0x6F: decode_modrm(c, p, &m);
-        if (pf == PF_NONE) { simd_src(c, &m, 0, 8, s); c->mmx[m.reg][0] = s[0]; c->mmx[m.reg][1] = s[1]; }
+        if (pf == PF_NONE) { simd_src(c, &m, 0, 8, s); c->mmx[m.reg & 7][0] = s[0]; c->mmx[m.reg & 7][1] = s[1]; }
         else { simd_src(c, &m, 1, 16, s); for (i = 0; i < 4; i++) c->xmm[m.reg][i] = s[i]; }
         return 1;
     case 0x7F: case 0xE7: decode_modrm(c, p, &m);
         if (pf == PF_NONE) {
-            if (m.isreg) { c->mmx[m.rm][0] = c->mmx[m.reg][0]; c->mmx[m.rm][1] = c->mmx[m.reg][1]; }
-            else simd_store(c, m.addr, c->mmx[m.reg], 8);
+            if (m.isreg) { c->mmx[m.rm & 7][0] = c->mmx[m.reg & 7][0]; c->mmx[m.rm & 7][1] = c->mmx[m.reg & 7][1]; }
+            else simd_store(c, m.addr, c->mmx[m.reg & 7], 8);
         } else {
             if (m.isreg) { if (op == 0xE7) FAULT(c, X86_FAULT_UD, c->cur_eip, "movntdq to register"); for (i = 0; i < 4; i++) c->xmm[m.rm][i] = c->xmm[m.reg][i]; }
             else simd_store(c, m.addr, c->xmm[m.reg], 16);
@@ -629,8 +654,8 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
         if (pf == PF_66) {
             if (m.isreg) { d = c->xmm[m.rm]; d[0] = c->xmm[m.reg][0]; d[1] = c->xmm[m.reg][1]; d[2] = d[3] = 0; }
             else simd_store(c, m.addr, c->xmm[m.reg], 8);
-        } else if (pf == PF_F3 && m.isreg) { d = c->xmm[m.reg]; d[0] = c->mmx[m.rm][0]; d[1] = c->mmx[m.rm][1]; d[2] = d[3] = 0; }   /* movq2dq */
-        else if (pf == PF_F2 && m.isreg) { c->mmx[m.reg][0] = c->xmm[m.rm][0]; c->mmx[m.reg][1] = c->xmm[m.rm][1]; }              /* movdq2q */
+        } else if (pf == PF_F3 && m.isreg) { d = c->xmm[m.reg]; d[0] = c->mmx[m.rm & 7][0]; d[1] = c->mmx[m.rm & 7][1]; d[2] = d[3] = 0; }   /* movq2dq */
+        else if (pf == PF_F2 && m.isreg) { c->mmx[m.reg & 7][0] = c->xmm[m.rm][0]; c->mmx[m.reg & 7][1] = c->xmm[m.rm][1]; }              /* movdq2q */
         else FAULT(c, X86_FAULT_UD, c->cur_eip, "0F D6");
         return 1;
     case 0xF0: decode_modrm(c, p, &m);                                                     /* lddqu */
@@ -650,30 +675,30 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
         return 1;
     case 0xD7: decode_modrm(c, p, &m);                                                     /* pmovmskb */
         if (!m.isreg) FAULT(c, X86_FAULT_UD, c->cur_eip, "pmovmskb from memory");
-        { int nb = pf == PF_66 ? 16 : 8; uint32_t v = 0; d = pf == PF_66 ? c->xmm[m.rm] : c->mmx[m.rm];
+        { int nb = pf == PF_66 ? 16 : 8; uint32_t v = 0; d = pf == PF_66 ? c->xmm[m.rm] : c->mmx[m.rm & 7];
           for (i = 0; i < nb; i++) v |= ((d[i >> 2] >> ((i & 3) * 8 + 7)) & 1u) << i;
           c->r[m.reg] = v; }
         return 1;
     case 0xF7: decode_modrm(c, p, &m);                                                     /* maskmovq / maskmovdqu */
         if (!m.isreg) FAULT(c, X86_FAULT_UD, c->cur_eip, "maskmov from memory");
-        { int nb = pf == PF_66 ? 16 : 8; uint32_t *v = pf == PF_66 ? c->xmm[m.reg] : c->mmx[m.reg], *k = pf == PF_66 ? c->xmm[m.rm] : c->mmx[m.rm];
-          uint32_t a = seg_base(c, p, X86_DS) + (p->asz == 16 ? (c->r[X86_EDI] & 0xFFFF) : c->r[X86_EDI]);
+        { int nb = pf == PF_66 ? 16 : 8; uint32_t *v = pf == PF_66 ? c->xmm[m.reg] : c->mmx[m.reg & 7], *k = pf == PF_66 ? c->xmm[m.rm] : c->mmx[m.rm & 7];
+          SIMD_ADDR a = SIMD_MASKMOV_ADDR(c, p);
           for (i = 0; i < nb; i++) if (simd_b(k, i) & 0x80) m_w8(c, a + (uint32_t)i, (uint8_t)simd_b(v, i)); }
         return 1;
     case 0xC4: decode_modrm(c, p, &m); {                                                   /* pinsrw */
         uint32_t v = m.isreg ? c->r[m.rm] : m_r16(c, m.addr), k = fetch8(c);
-        if (pf == PF_66) simd_setw(c->xmm[m.reg], (int)(k & 7), v); else simd_setw(c->mmx[m.reg], (int)(k & 3), v);
+        if (pf == PF_66) simd_setw(c->xmm[m.reg], (int)(k & 7), v); else simd_setw(c->mmx[m.reg & 7], (int)(k & 3), v);
         return 1; }
     case 0xC5: decode_modrm(c, p, &m); {                                                   /* pextrw */
         uint32_t k = fetch8(c);
         if (!m.isreg) FAULT(c, X86_FAULT_UD, c->cur_eip, "pextrw from memory");
-        c->r[m.reg] = pf == PF_66 ? simd_w(c->xmm[m.rm], (int)(k & 7)) : simd_w(c->mmx[m.rm], (int)(k & 3));
+        c->r[m.reg] = pf == PF_66 ? simd_w(c->xmm[m.rm], (int)(k & 7)) : simd_w(c->mmx[m.rm & 7], (int)(k & 3));
         return 1; }
     case 0x70: decode_modrm(c, p, &m); {                                                   /* pshufw/d/lw/hw */
         uint32_t k;
         simd_src(c, &m, pf != PF_NONE, pf == PF_NONE ? 8 : 16, s);
         k = fetch8(c);
-        if (pf == PF_NONE) { uint32_t t[2] = { 0, 0 }; for (i = 0; i < 4; i++) simd_setw(t, i, simd_w(s, (int)((k >> (2 * i)) & 3))); c->mmx[m.reg][0] = t[0]; c->mmx[m.reg][1] = t[1]; }
+        if (pf == PF_NONE) { uint32_t t[2] = { 0, 0 }; for (i = 0; i < 4; i++) simd_setw(t, i, simd_w(s, (int)((k >> (2 * i)) & 3))); c->mmx[m.reg & 7][0] = t[0]; c->mmx[m.reg & 7][1] = t[1]; }
         else if (pf == PF_66) { d = c->xmm[m.reg]; for (i = 0; i < 4; i++) d[i] = s[(k >> (2 * i)) & 3]; }
         else { uint32_t t[4]; int base = pf == PF_F3 ? 4 : 0; for (i = 0; i < 4; i++) t[i] = s[i];
             for (i = 0; i < 4; i++) simd_setw(t, base + i, simd_w(s, base + (int)((k >> (2 * i)) & 3)));
@@ -690,7 +715,7 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
         uint32_t k = fetch8(c);
         int x = pf == PF_66, n = x ? 4 : 2;
         if (!m.isreg) FAULT(c, X86_FAULT_UD, c->cur_eip, "SIMD shift group with memory");
-        d = x ? c->xmm[m.rm] : c->mmx[m.rm];
+        d = x ? c->xmm[m.rm] : c->mmx[m.rm & 7];
         if (op == 0x73 && x && (m.reg == 3 || m.reg == 7)) { simd_bshift(d, k, m.reg == 7); return 1; }
         if (m.reg != 2 && m.reg != 6 && !(m.reg == 4 && op != 0x73)) FAULT(c, X86_FAULT_UD, c->cur_eip, "SIMD shift group");
         simd_shift(d, n, m.reg == 2 ? 0 : m.reg == 4 ? 1 : 2, op == 0x71 ? 16 : op == 0x72 ? 32 : 64, k);
@@ -700,7 +725,7 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
         uint64_t cnt;
         decode_modrm(c, p, &m); simd_src(c, &m, x, x ? 16 : 8, s);
         cnt = simd_q(s, 0);
-        d = x ? c->xmm[m.reg] : c->mmx[m.reg];
+        d = x ? c->xmm[m.reg] : c->mmx[m.reg & 7];
         simd_shift(d, x ? 4 : 2, op < 0xE0 ? 0 : op < 0xF0 ? 1 : 2, (op & 3) == 1 ? 16 : (op & 3) == 2 ? 32 : 64, cnt);
         return 1; }
     case 0x77: c->ftw = 0xFFFF; return 1;                                                  /* emms */
@@ -788,8 +813,8 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
         else if (pf == PF_F2) { uint64_t v; simd_src(c, &m, 1, 8, s); v = simd_q(s, 0); c->r[m.reg] = SIMD_D_NAN(v) ? 0x80000000u : simd_d2i32(c, simd_u2d(v), tr); }
         else if (pf == PF_66) { uint32_t r0, r1; uint64_t v0, v1; simd_src(c, &m, 1, 16, s); v0 = simd_q(s, 0); v1 = simd_q(s, 1);
             r0 = SIMD_D_NAN(v0) ? 0x80000000u : simd_d2i32(c, simd_u2d(v0), tr); r1 = SIMD_D_NAN(v1) ? 0x80000000u : simd_d2i32(c, simd_u2d(v1), tr);
-            c->mmx[m.reg][0] = r0; c->mmx[m.reg][1] = r1; }
-        else { simd_src(c, &m, 1, 8, s); c->mmx[m.reg][0] = simd_f2i32(c, s[0], tr); c->mmx[m.reg][1] = simd_f2i32(c, s[1], tr); }
+            c->mmx[m.reg & 7][0] = r0; c->mmx[m.reg & 7][1] = r1; }
+        else { simd_src(c, &m, 1, 8, s); c->mmx[m.reg & 7][0] = simd_f2i32(c, s[0], tr); c->mmx[m.reg & 7][1] = simd_f2i32(c, s[1], tr); }
         return 1; }
     case 0x5A: decode_modrm(c, p, &m); d = c->xmm[m.reg];
         switch (pf) {
@@ -817,7 +842,7 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
         int x = pf == PF_66;
         if (pf == PF_F2 || pf == PF_F3) FAULT(c, X86_FAULT_UD, c->cur_eip, "0F 38 with F2/F3 (SSE4.2/MOVBE not provided)");
         decode_modrm(c, p, &m); simd_src(c, &m, x, x ? 16 : 8, s);
-        simd_ssse3(c, o2, x ? c->xmm[m.reg] : c->mmx[m.reg], s, x ? 4 : 2);
+        simd_ssse3(c, o2, x ? c->xmm[m.reg] : c->mmx[m.reg & 7], s, x ? 4 : 2);
         return 1; }
     case 0x3A: {
         uint8_t o2 = fetch8(c);
@@ -825,7 +850,7 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
         uint32_t k, t[8];
         if (o2 != 0x0F) FAULT(c, X86_FAULT_UD, c->cur_eip, "0F 3A opcode (SSE4.1 not provided)");
         decode_modrm(c, p, &m); simd_src(c, &m, x, nb, s); k = fetch8(c);
-        d = x ? c->xmm[m.reg] : c->mmx[m.reg];
+        d = x ? c->xmm[m.reg] : c->mmx[m.reg & 7];
         /* palignr: (dest:src) >> k bytes */
         for (i = 0; i < nb / 4; i++) { t[i] = s[i]; t[nb / 4 + i] = d[i]; }
         for (i = 0; i < nb; i++) { unsigned b = (unsigned)i + k; simd_setb(d, i, b < (unsigned)(2 * nb) ? simd_b(t, (int)b) : 0); }
@@ -837,7 +862,7 @@ static int simd_exec(x86cpu *c, const prefix_t *p, uint8_t op, uint32_t start)
             decode_modrm(c, p, &m);
             /* MMX punpckl* read 32 bits of memory */
             simd_src(c, &m, x, x ? 16 : (op >= 0x60 && op <= 0x62) ? 4 : 8, s);
-            simd_int_op(c, op, x ? c->xmm[m.reg] : c->mmx[m.reg], s, x ? 4 : 2);
+            simd_int_op(c, op, x ? c->xmm[m.reg] : c->mmx[m.reg & 7], s, x ? 4 : 2);
             return 1;
         }
         return 0;

@@ -37,6 +37,28 @@ done
 # QRX86_CPU=i686: the old CPUID without SIMD still works (glibc takes its i686 paths)
 n="$(QRX86_CPU=i686 ./qrx-i386 ./t22512 | md5sum)"; [[ "$n" == "$(./qrx-i386 ./t22512 | md5sum)" ]] && ok "QRX86_CPU=i686 profile" || ko "QRX86_CPU=i686 profile"
 
+# 1c. x86-64 core (qrx-x64): integer, SIMD and x87 differential, real programs
+gcc "${CF[@]}" -Wno-unused-function -Wno-misleading-indentation -o qrx-x64 "$HERE"/core/qrx64core.c "$HERE"/linux64/*.c "$WK/libqmath.a" -lm && ok "build qrx-x64" || ko "build qrx-x64"
+for seed in 64 65; do
+  python3 "$HERE/tests/gen-diff-test64.py" d$seed.S d$seed.meta $seed 5 >/dev/null
+  gcc -nostdlib -static -o d$seed d$seed.S && ./d$seed > dn$seed.bin && ./qrx-x64 ./d$seed > de$seed.bin
+  if python3 "$HERE/tests/compare-diff64.py" d$seed.meta dn$seed.bin de$seed.bin > dc$seed.txt; then ok "x86-64 integer differential seed $seed: $(tail -1 dc$seed.txt)"; else ko "x86-64 integer differential seed $seed"; head -20 dc$seed.txt; fi
+  python3 "$HERE/tests/gen-simd-test64.py" x$seed.S x$seed.meta $seed 3 >/dev/null
+  gcc -nostdlib -static -o x$seed x$seed.S && ./x$seed > xn$seed.bin && ./qrx-x64 ./x$seed > xe$seed.bin
+  if python3 "$HERE/tests/compare-simd64.py" x$seed.meta xn$seed.bin xe$seed.bin > xc$seed.txt; then ok "x86-64 SIMD differential seed $seed: $(tail -1 xc$seed.txt)"; else ko "x86-64 SIMD differential seed $seed"; head -20 xc$seed.txt; fi
+done
+sed 's/pushfl\\n\\tpopl %0/pushfq\\n\\tpopq %q0/' "$HERE/tests/fpu-diff.c" > fpu-diff64.c
+gcc -static -O1 -mfpmath=387 -fno-pie -o fpu64 fpu-diff64.c -lm && ./fpu64 > f64n.txt && ./qrx-x64 ./fpu64 > f64e.txt
+if python3 "$HERE/tests/compare-fpu.py" f64n.txt f64e.txt > f64c.txt; then ok "x86-64 x87 differential: $(tail -1 f64c.txt)"; else ko "x86-64 x87 differential"; head f64c.txt; fi
+chk64(){ local n e; n="$("$@" 2>&1 | md5sum)"; e="$(timeout 600 ./qrx-x64 "$@" 2>&1 | md5sum)"; [[ "$n" == "$e" ]] && ok "x86-64 host program: $*" || ko "x86-64 host program: $*"; }
+chk64 /bin/ls /usr
+chk64 /usr/bin/sort /etc/passwd
+chk64 /bin/gzip -c /etc/services
+chk64 /bin/tar -cf - /etc/apt
+chk64 /bin/bash -c 'echo $((6*7)); for i in 1 2 3; do echo $i; done'
+[[ -x /usr/bin/python3 ]] && chk64 /usr/bin/python3 -c 'import json,hashlib,re; print(hashlib.sha1(json.dumps(list(range(50))).encode()).hexdigest(), re.sub("a+","-","baaac"))'
+[[ -x /usr/bin/perl ]] && chk64 /usr/bin/perl -e 'print join(",", map {$_**2} 1..20), "\n"'
+
 # 2. x87 differential test
 gcc -m32 -static -O1 -mfpmath=387 -fno-pie -o fpu "$HERE/tests/fpu-diff.c" -lm
 ./fpu > fnat.txt && ./qrx-i386 ./fpu > femu.txt
@@ -70,6 +92,8 @@ int main(void) {
 }
 EOF2
 gcc -m32 -static -O3 -msse2 -mssse3 -mfpmath=sse -o vec32 vec.c -lm
+gcc -static -O3 -mssse3 -o vec64 vec.c -lm
+[[ "$(./vec64)" == "$(./qrx-x64 ./vec64)" ]] && ok "vectorised x86-64 program (SSE2/SSSE3) == native" || ko "vectorised x86-64 program"
 n="$(./vec32)"; e="$(./qrx-i386 ./vec32)"
 [[ "$n" == "$e" ]] && ok "vectorised SSE2/SSSE3 i386 program == native" || ko "vectorised program: '$n' vs '$e'"
 if command -v i686-w64-mingw32-gcc >/dev/null; then
