@@ -4,7 +4,8 @@ AROS loads every allocated ELF section of a program as a segment of its own (in 
 SegRun (tools/libreoffice/tests/segrun.c) prints them as "segment N: data ADDR size S". With the
 section table and symbol table of the program (llvm-readelf -S -W / -s -W), each address becomes
 section + offset + symbol.
-  symbolize.py GUEST.log SECTIONS.txt SYMBOLS.txt [ADDR ...]   (default: the "bt N: 0x..." lines)"""
+  symbolize.py GUEST.log SECTIONS.txt SYMBOLS.txt [ADDR ...]   (default: the "bt N: 0x..." lines,
+  and SegRun's fault report: "pc ... = text+0x..." and "stack+...: text+0x..." offsets into .text)"""
 import re, sys, bisect
 log, secf, symf = sys.argv[1:4]
 segs = []
@@ -26,6 +27,14 @@ for v in bysec.values(): v.sort()
 addrs = [int(a, 16) for a in sys.argv[4:]] or [int(m.group(1), 16) for m in
          (re.search(r'bt \d+: 0x([0-9a-f]+)', l) for l in open(log, errors='replace')) if m]
 starts = sorted(segs)
+# SegRun's report gives offsets into the first segment (.text) directly
+text_sec = alloc[0] if alloc else None
+for l in open(log, errors='replace'):
+    m = re.search(r'text\+0x([0-9a-f]+)', l)
+    if m and text_sec is not None and not sys.argv[4:]:
+        off = int(m.group(1), 16); syms = bysec.get(text_sec, [])
+        j = bisect.bisect_right([x[0] for x in syms], off) - 1
+        print(f"{l.strip()[:40]:40}  .text +{off:#x}  {syms[j][1] if j >= 0 else '?'}")
 for a in addrs:
     i = bisect.bisect_right([s[0] for s in starts], a) - 1
     if i < 0 or a >= starts[i][0] + starts[i][1] + 16:
