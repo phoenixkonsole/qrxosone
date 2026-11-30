@@ -61,6 +61,7 @@ static unsigned osz(void) {
 static void imm_sz(unsigned sz) { if (sz == 8) c8(rnd()); else if (sz == 16) { c8(rnd()); c8(rnd()); } else c32(pick(4) ? rnd() : pick(8)); }
 
 static void gen_one(void);
+static void gen_sse_case(void);
 static void gen_flagged(void) {
     /* Something that sets flags, then something that reads them. */
     unsigned sz;
@@ -90,8 +91,54 @@ static void gen_flagged(void) {
     }
     }
 }
+/* MMX/SSE/SSE2/SSE3/SSSE3: the JIT leaves them to the interpreter inside its blocks; the
+ * registers must come out the same, between integer code that the JIT does translate. */
+static void gen_sse_case(void) {
+    /* prefix (0, 0x66, 0xF2, 0xF3), opcode, kind: 0 xmm,xmm/m  1 +imm8  2 reg=GPR dest  3 rm=GPR/m32 src
+     * 4 rm register only (+imm8)  5 store form  6 flags (comis)  7 rm register only, reg = GPR */
+    static const struct { uint8_t pf, op, kind; } t[] = {
+        {0,0x58,0},{0xF3,0x58,0},{0x66,0x58,0},{0xF2,0x58,0},{0,0x59,0},{0xF2,0x59,0},{0,0x5C,0},{0x66,0x5C,0},
+        {0,0x5D,0},{0xF3,0x5F,0},{0,0x5E,0},{0xF2,0x5E,0},{0,0x51,0},{0x66,0x51,0},{0,0x54,0},{0,0x55,0},{0x66,0x56,0},{0,0x57,0},
+        {0,0x14,0},{0x66,0x15,0},{0,0x10,0},{0xF3,0x10,0},{0xF2,0x10,0},{0,0x11,5},{0xF3,0x11,5},{0xF2,0x11,5},
+        {0x66,0x6F,0},{0xF3,0x6F,0},{0x66,0x7F,5},{0xF3,0x7F,5},{0,0x6F,0},{0,0x7F,5},
+        {0x66,0xFE,0},{0x66,0xFD,0},{0x66,0xFC,0},{0x66,0xFA,0},{0x66,0xF9,0},{0x66,0xF8,0},{0x66,0xDB,0},{0x66,0xEB,0},
+        {0x66,0xEF,0},{0x66,0x74,0},{0x66,0x75,0},{0x66,0x76,0},{0x66,0x64,0},{0x66,0xD5,0},{0x66,0xE5,0},{0x66,0xF4,0},
+        {0x66,0xF5,0},{0x66,0x60,0},{0x66,0x61,0},{0x66,0x62,0},{0x66,0x6A,0},{0x66,0x63,0},{0x66,0x6B,0},{0x66,0x67,0},
+        {0x66,0x6C,0},{0x66,0x6D,0},{0x66,0xD4,0},{0x66,0xDA,0},{0x66,0xE0,0},{0x66,0xF6,0},{0x66,0xEC,0},{0x66,0xD8,0},
+        {0,0xFE,0},{0,0xFC,0},{0,0xE5,0},{0,0x60,0},{0,0xEF,0},{0,0x75,0},
+        {0x66,0x70,1},{0xF2,0x70,1},{0xF3,0x70,1},{0,0xC6,1},{0x66,0xC6,1},{0,0xC2,1},{0xF2,0xC2,1},
+        {0,0x5A,0},{0x66,0x5A,0},{0xF3,0x5A,0},{0xF2,0x5A,0},{0,0x5B,0},{0x66,0x5B,0},{0xF3,0x5B,0},{0xF3,0xE6,0},{0x66,0xE6,0},
+        {0xF3,0x2A,3},{0xF2,0x2A,3},{0x66,0x6E,3},{0xF3,0x2C,2},{0xF2,0x2D,2},{0xF3,0x2D,2},{0,0x2E,6},{0x66,0x2F,6},
+        {0x66,0x7E,3},{0x66,0xD7,7},{0,0x50,7},{0x66,0xC5,7},{0x66,0xC4,3},
+        {0x66,0x71,4},{0x66,0x72,4},{0x66,0x73,4},{0,0x71,4},{0x66,0xD1,0},{0x66,0xE2,0},{0x66,0xF3,0},
+        {0xF2,0x7C,0},{0x66,0x7D,0},{0xF2,0xD0,0},{0xF3,0x16,0},{0xF2,0x12,0},
+    };
+    unsigned k = pick(sizeof t / sizeof t[0]);
+    if (pick(6) == 0) {                                                  /* SSSE3 */
+        static const uint8_t o38[] = { 0x00, 0x01, 0x02, 0x04, 0x05, 0x08, 0x0B, 0x1C, 0x1D, 0x1E };
+        c8(0x66); c8(0x0F); c8(0x38); c8(o38[pick(sizeof o38)]); modrm(pick(8), 32, true); return;
+    }
+    if (pick(12) == 0) { c8(0x66); c8(0x0F); c8(0x3A); c8(0x0F); modrm(pick(8), 32, true); c8(pick(32)); return; }  /* palignr */
+    if (t[k].pf) c8(t[k].pf);
+    c8(0x0F); c8(t[k].op);
+    switch (t[k].kind) {
+    case 0: modrm(pick(8), 32, true); break;
+    case 1: modrm(pick(8), 32, true); c8(t[k].op == 0xC2 ? pick(8) : pick(256)); break;
+    case 2: modrm(r32(), 32, true); break;                               /* cvt*2si: GPR destination, xmm/m source */
+    case 3: modrm(pick(8), 32, true); if (t[k].op == 0xC4) c8(pick(8)); break;
+    case 4: c8(0xC0 | ((unsigned[]){ 2, 4, 6, 3, 7 })[pick(t[k].op == 0x73 ? 5 : 3)] << 3 | pick(8));
+            if (t[k].op == 0x73 && (code[cp - 1] & 0x38) == (4u << 3)) code[cp - 1] ^= 0x10;   /* no psraq */
+            c8(pick(40)); break;
+    case 5: modrm(pick(8), 32, true); break;
+    case 6: modrm(pick(8), 32, true);
+            { unsigned at; c8(0x70 | pick(16)); at = cp; c8(0); c8(0xB8 | r32()); c32(rnd()); code[at] = (uint8_t)(cp - at - 1); }
+            break;
+    default: c8(0xC0 | r32() << 3 | pick(8)); if (t[k].op == 0xC5) c8(pick(8)); break;
+    }
+}
 static void gen_one(void) {
     unsigned sz;
+    if (pick(8) == 0) { gen_sse_case(); return; }
     switch (pick(40)) {
     case 0: case 1: sz = osz(); c8((pick(8) << 3) | (pick(2) << 1) | (sz != 8)); modrm(rsz(sz), sz, true); break;
     case 2: sz = osz(); c8(sz == 8 ? 0x80 : 0x81); modrm(pick(8), sz, true); imm_sz(sz); break;
@@ -302,6 +349,15 @@ static void reset(x86cpu *c, uint32_t seed) {
     x86_set_flags(c, 0x202 | (seed & 1) | ((seed & 2) << 5));
     c->top = 0; c->ftw = 0xFFFF; c->fsw = 0; c->fcw = 0x37F;
     memset(c->st, 0, sizeof c->st);
+    /* SIMD registers: floats, doubles and integers of all kinds */
+    for (unsigned i = 0; i < 8; i++) for (unsigned j = 0; j < 4; j++) {
+        static const uint32_t pool[8] = { 0x3F800000u, 0xC0490FDBu, 0x7FC00000u, 0x00000000u, 0x80000000u, 0x40590000u, 0xFFFFFFFFu, 0x7F800000u };
+        s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+        c->xmm[i][j] = (s & 3) ? pool[(s >> 8) & 7] : (uint32_t)(s >> 20);
+        if (j < 2) c->mmx[i][j] = (uint32_t)(s >> 28);
+    }
+    c->mxcsr = 0x1F80u | ((seed % 5 == 0) ? (seed / 5 % 4) << 13 : 0);
+    c->simd_live = 0;
     c->fault = 0; c->stop = 0;
     c->left = c->lbase = 1000000; c->budget = 0;
 }
@@ -317,6 +373,10 @@ static void show(uint32_t seed, x86cpu *a, x86cpu *b) {
     printf(" flags %03x %03x\n", x86_get_flags(a) & 0x8D5, x86_get_flags(b) & 0x8D5);
     printf(" top %u %u ftw %04x %04x fsw %04x %04x\n", a->top, b->top, a->ftw, b->ftw, a->fsw, b->fsw);
     for (int i = 0; i < 8; i++) if (memcmp(&a->st[i], &b->st[i], 8)) printf(" st[%d] %.17g %.17g <\n", i, a->st[i], b->st[i]);
+    for (int i = 0; i < 8; i++) if (memcmp(a->xmm[i], b->xmm[i], 16)) printf(" xmm%d %08x%08x%08x%08x %08x%08x%08x%08x <\n", i,
+        a->xmm[i][3], a->xmm[i][2], a->xmm[i][1], a->xmm[i][0], b->xmm[i][3], b->xmm[i][2], b->xmm[i][1], b->xmm[i][0]);
+    for (int i = 0; i < 8; i++) if (memcmp(a->mmx[i], b->mmx[i], 8)) printf(" mm%d differs\n", i);
+    if (a->mxcsr != b->mxcsr) printf(" mxcsr %08x %08x\n", a->mxcsr, b->mxcsr);
     if (!same_mem(a, b, DATA, 0x2000)) printf(" DATA differs\n");
     if (!same_mem(a, b, STACK, 0x1000)) printf(" STACK differs\n");
     printf(" code:");
@@ -346,6 +406,7 @@ static int run_case(uint32_t seed) {
     bool ok = ref.fault == host.fault && ref.eip == host.eip && !memcmp(ref.r, host.r, sizeof ref.r) &&
               (x86_get_flags(&ref) & X86_ARITH) == (x86_get_flags(&host) & X86_ARITH) &&
               ref.top == host.top && ref.ftw == host.ftw && !memcmp(ref.st, host.st, sizeof ref.st) &&
+              !memcmp(ref.xmm, host.xmm, sizeof ref.xmm) && !memcmp(ref.mmx, host.mmx, sizeof ref.mmx) && ref.mxcsr == host.mxcsr &&
               same_mem(&ref, &host, DATA, 0x2000) && same_mem(&ref, &host, STACK, 0x1000);
     if (!ok) { show(seed, &ref, &host); return 1; }
     return 0;
@@ -479,6 +540,55 @@ static void test_rep_large(void) {
     assert(host.r[X86_EDI] == BIG + BYTES);
     puts("large REP string instructions complete");
 }
+/* An SSE2 loop as memcpy/blit code has it: unaligned 16-byte loads and stores (some across
+ * pages: the interpreter stub), integer and float lanes. JIT and interpreter must agree; the
+ * time of both is printed. */
+static double now_s(void);
+static void test_sse_loop(void) {
+    enum { BIG = 0x800000u, BYTES = 0x100000u, N = 0x7FF0u / 1 };
+    x86_map(&host, BIG, BYTES, 1);
+    x86_map(&ref, BIG, BYTES, 1);
+    for (uint32_t a = BIG; a < BIG + BYTES; a += 0x1000) xj_table_page(a >> 12, pg(&host, a));
+    cp = 0;
+    memset(code, 0x90, sizeof code);
+    c8(0xBE); c32(BIG + 4);                                  /* mov esi,BIG+4: unaligned */
+    c8(0xBF); c32(BIG + BYTES / 2 + 8);                      /* mov edi */
+    c8(0xB9); c32(N);                                        /* mov ecx,N */
+    unsigned loop = cp;
+    c8(0xF3); c8(0x0F); c8(0x6F); c8(0x06);                  /* movdqu xmm0,[esi] */
+    c8(0x66); c8(0x0F); c8(0xFE); c8(0xC2);                  /* paddd xmm0,xmm2 */
+    c8(0x66); c8(0x0F); c8(0xEF); c8(0xC3);                  /* pxor xmm0,xmm3 */
+    c8(0x66); c8(0x0F); c8(0xDC); c8(0xE0);                  /* paddusb xmm4,xmm0 */
+    c8(0x66); c8(0x0F); c8(0x60); c8(0xC8);                  /* punpcklbw xmm1,xmm0 */
+    c8(0xF3); c8(0x0F); c8(0x7F); c8(0x07);                  /* movdqu [edi],xmm0 */
+    c8(0x0F); c8(0x59); c8(0xEE);                            /* mulps xmm5,xmm6 */
+    c8(0x0F); c8(0x58); c8(0xEF);                            /* addps xmm5,xmm7 */
+    c8(0xF2); c8(0x0F); c8(0x59); c8(0xF7);                  /* mulsd xmm6,xmm7 */
+    c8(0x83); c8(0xC6); c8(0x10);                            /* add esi,16 */
+    c8(0x83); c8(0xC7); c8(0x10);                            /* add edi,16 */
+    c8(0x49);                                                /* dec ecx */
+    c8(0x0F); c8(0x85); c32(loop - (cp + 4));                /* jnz loop */
+    c8(0xE9); c32(END - (CODE + cp + 4));
+    double t[2];
+    for (int k = 0; k < 2; k++) {
+        x86cpu *c = k ? &host : &ref;
+        static const float f[3][4] = { { 1.5f, -2.0f, 0.25f, 3.0f }, { 1.0001f, 0.9999f, 1.0f, 1.00001f }, { 0.5f, -0.25f, 1e-3f, 2.0f } };
+        reset(c, 7);
+        memcpy(c->xmm[5], f[0], 16); memcpy(c->xmm[6], f[1], 16); memcpy(c->xmm[7], f[2], 16);
+        c->left = c->lbase = 0x7FFFFFFF;
+        if (k) { xj_kill_page(CODE >> 12); xj.page_kills[CODE >> 12] = 0; }
+        for (uint32_t a = 0; a < BYTES / 2; a += 4) { x86_wr32(c, BIG + a, a * 2654435761u); x86_wr32(c, BIG + BYTES / 2 + a, 0); }
+        double t0 = now_s();
+        (void)(k ? xj_run(c, END) : x86_run(c, END));
+        t[k] = now_s() - t0;
+        assert(!c->fault);
+    }
+    assert(!memcmp(ref.xmm, host.xmm, sizeof ref.xmm));
+    assert(!memcmp(ref.r, host.r, sizeof ref.r));
+    for (uint32_t a = BIG + BYTES / 2; a < BIG + BYTES; a += 4)
+        if (x86_rd32(&ref, a) != x86_rd32(&host, a)) { fprintf(stderr, "SSE2 loop: memory at %08x: %08x %08x\n", a, x86_rd32(&ref, a), x86_rd32(&host, a)); assert(0); }
+    printf("SSE2 loop (%u iterations): interpreter %.1f ms, JIT %.1f ms, %.1fx\n", (unsigned)N, t[0] * 1e3, t[1] * 1e3, t[0] / t[1]);
+}
 /* qrx86_jit_tests bench: REP STOSD, REP MOVSD and REP MOVSB over 4 MiB through the JIT, in MB/s
  * (for the Pi: what a game's frame buffer copies and clears cost). */
 static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
@@ -538,6 +648,7 @@ int main(int argc, char **argv) {
     test_budget();
     test_api_thunks();
     test_rep_large();
+    test_sse_loop();
     xj_report();
     printf("%u cases, %u differ\n", cases, failed);
     return failed != 0;

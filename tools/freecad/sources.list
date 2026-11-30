@@ -25,7 +25,7 @@ pyside6         universe pyside6_6.8.3.orig.tar.xz
 pybind11        universe pybind11_2.13.6.orig.tar.gz
 # FEM: VTK (SMESH and FEM post-processing), Netgen (meshing, in the program), Z88 (solver, in C)
 vtk9            universe vtk9_9.6.2+dfsg1.orig.tar.xz
-netgen          universe netgen_6.2.2606+dfsg1.orig.tar.xz
+netgen          universe netgen_6.2.2404+dfsg1.orig.tar.xz
 z88             universe z88_15+dfsg.orig.tar.xz
 lz4             main     lz4_1.10.0.orig.tar.gz
 utfcpp          universe utfcpp_4.0.9.orig.tar.gz

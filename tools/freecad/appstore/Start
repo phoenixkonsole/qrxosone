@@ -21,6 +21,8 @@ Set XDG_DATA_HOME /SYS/Home/.local/share
 Set XDG_CACHE_HOME /SYS/Home/.cache
 ; where FreeCAD finds itself (no /proc here), its Python, Qt's fonts and platform
 Set FREECAD_EXE /APPS/@APP_ID@/bin/FreeCAD
+; the FEM solver z88r (Python looks programs up in PATH)
+Set PATH /APPS/@APP_ID@/bin
 Set PYTHONHOME /APPS/@APP_ID@
 Set PYTHONDONTWRITEBYTECODE 1
 Set QT_QPA_PLATFORM aros
