@@ -13,6 +13,7 @@
 #define _DEFAULT_SOURCE
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -429,10 +430,18 @@ FN(f_SearchPathA) {
 }
 FN(f_GetFileAttributesW) { return file_attrs(w, a[0], 1); }
 FN(f_SetFileAttributesA) { UNUSED; return 1; }
-static uint32_t del_file(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return remove(host) == 0; }
+static uint32_t del_file(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); if (remove(host) == 0) return 1; w->last_error = errno == ENOENT ? 2u : 5u; return 0; }
 FN(f_DeleteFileA) { return del_file(w, a[0], 0); }
 FN(f_DeleteFileW) { return del_file(w, a[0], 1); }
-static uint32_t mk_dir(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return mkdir(host, 0777) == 0; }
+static uint32_t mk_dir(qwin *w, uint32_t p, int wide)
+{
+    char win[600], host[1200];
+    rd_path(w, p, wide, win, sizeof(win));
+    map_path(w, win, host, sizeof(host));
+    if (mkdir(host, 0777) == 0) return 1;
+    w->last_error = errno == EEXIST ? 183u : errno == ENOENT ? 3u : 5u;   /* ALREADY_EXISTS, PATH_NOT_FOUND, ACCESS_DENIED */
+    return 0;
+}
 FN(f_CreateDirectoryA) { return mk_dir(w, a[0], 0); }
 FN(f_CreateDirectoryW) { return mk_dir(w, a[0], 1); }
 FN(f_RemoveDirectoryA) { char win[600], host[1200]; rd_path(w, a[0], 0, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return rmdir(host) == 0; }
