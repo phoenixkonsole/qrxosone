@@ -1,0 +1,106 @@
+/* QRX OS One 64: PowerPC code of QRXOS4 and QRXMorphOS runs on the host (board service 18).
+ *
+ * The guest's QRXPPC hands its registers over in a request block (tools/qrxppc/qrx_ppc_door.h);
+ * the host runs tools/qrxppc/qrx_ppc.c, the same interpreter, natively on the PowerPC memory in
+ * the EC64's RAM, and gives the registers back when the program needs the guest. Each call has its
+ * own qrx_ppc_t, so the cores of the EC64 can use the door at the same time.
+ * QRX_EC64_PPCDOOR=0 turns it off (the guest then interprets as before). */
+#include "qrx68100ec64.h"
+#include "qrx_ec64_board.h"
+#include "qrx_ppc.h"
+#include "qrx_ppc_door.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
+static inline void wr32(uint8_t *p, uint32_t x) { uint32_t v = __builtin_bswap32(x); memcpy(p, &v, 4); }
+
+static _Atomic uint64_t door_calls, door_insns;
+static _Atomic uint64_t cleared_base;      /* the region whose old m68k translations were dropped */
+
+bool qrx_ec64_ppcdoor_available(void)
+{
+    const char *e = getenv("QRX_EC64_PPCDOOR");
+    return !(e && !strcmp(e, "0"));
+}
+
+/* QRXMorphOS' policy (mos_access in qrx_mos.c): its low page faults, but for ExecBase at 4 */
+static int door_access(void *ctx, uint32_t addr, uint32_t size, unsigned access)
+{
+    uint32_t floor = (uint32_t)(uintptr_t)ctx;
+    if (addr >= floor)
+        return 1;
+    return addr >= 4u && addr + size <= 8u && access == QRX_PPC_ACCESS_READ;
+}
+
+void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_t *q)
+{
+    qrx_ppc_t p;
+    uint64_t base = (uint64_t)rd32(q + QRX_PPCD_MEM) << 32 | rd32(q + QRX_PPCD_MEM + 4);
+    uint32_t size = rd32(q + QRX_PPCD_MEMSIZE), floor = rd32(q + QRX_PPCD_FLOOR), i;
+    wr32(q + QRX_PPCD_STATUS, 0xFFFFFFFFu);
+    if (rd32(q + QRX_PPCD_OP) != QRX_PPC_DOOR_OP_RUN || !size || base >= ram_size || ram_size - base < size)
+        return;
+    if (atomic_exchange(&cleared_base, base) != base)
+        qec64_host_wrote(c, base, size);   /* m68k code once translated there is gone */
+    memset(&p, 0, sizeof p);
+    p.mem.data = ram + base;
+    p.mem.size = size;
+    if (floor) {
+        p.access = door_access;
+        p.access_ctx = (void *)(uintptr_t)floor;
+        p.access_floor = floor;
+    }
+    p.real_hw = (int)rd32(q + QRX_PPCD_REALHW);
+    p.tb = (uint64_t)rd32(q + QRX_PPCD_TB) << 32 | rd32(q + QRX_PPCD_TB + 4);
+    p.resv_addr = rd32(q + QRX_PPCD_RESV);
+    p.resv_valid = (int)rd32(q + QRX_PPCD_RESV + 4);
+    for (i = 0; i < 32; i++) {
+        p.cpu.gpr[i] = rd32(q + QRX_PPCD_GPR + 4 * i);
+        p.cpu.fpr[i] = (uint64_t)rd32(q + QRX_PPCD_FPR + 8 * i) << 32 | rd32(q + QRX_PPCD_FPR + 8 * i + 4);
+    }
+    p.cpu.pc = rd32(q + QRX_PPCD_PC);
+    p.cpu.lr = rd32(q + QRX_PPCD_LR);
+    p.cpu.ctr = rd32(q + QRX_PPCD_CTR);
+    p.cpu.cr = rd32(q + QRX_PPCD_CR);
+    p.cpu.xer = rd32(q + QRX_PPCD_XER);
+    p.cpu.msr = rd32(q + QRX_PPCD_MSR);
+    p.cpu.srr0 = rd32(q + QRX_PPCD_SRR0);
+    p.cpu.srr1 = rd32(q + QRX_PPCD_SRR1);
+    p.cpu.fpscr = rd32(q + QRX_PPCD_FPSCR);
+
+    qrx_ppc_status_t st = qrx_ppc_run(&p, rd32(q + QRX_PPCD_MAX));
+
+    for (i = 0; i < 32; i++) {
+        wr32(q + QRX_PPCD_GPR + 4 * i, p.cpu.gpr[i]);
+        wr32(q + QRX_PPCD_FPR + 8 * i, (uint32_t)(p.cpu.fpr[i] >> 32));
+        wr32(q + QRX_PPCD_FPR + 8 * i + 4, (uint32_t)p.cpu.fpr[i]);
+    }
+    wr32(q + QRX_PPCD_PC, p.cpu.pc);
+    wr32(q + QRX_PPCD_LR, p.cpu.lr);
+    wr32(q + QRX_PPCD_CTR, p.cpu.ctr);
+    wr32(q + QRX_PPCD_CR, p.cpu.cr);
+    wr32(q + QRX_PPCD_XER, p.cpu.xer);
+    wr32(q + QRX_PPCD_MSR, p.cpu.msr);
+    wr32(q + QRX_PPCD_SRR0, p.cpu.srr0);
+    wr32(q + QRX_PPCD_SRR1, p.cpu.srr1);
+    wr32(q + QRX_PPCD_FPSCR, p.cpu.fpscr);
+    wr32(q + QRX_PPCD_TB, (uint32_t)(p.tb >> 32));
+    wr32(q + QRX_PPCD_TB + 4, (uint32_t)p.tb);
+    wr32(q + QRX_PPCD_RESV, p.resv_addr);
+    wr32(q + QRX_PPCD_RESV + 4, (uint32_t)p.resv_valid);
+    wr32(q + QRX_PPCD_FAULT, p.fault_addr);
+    wr32(q + QRX_PPCD_EXECUTED, p.insns);
+    wr32(q + QRX_PPCD_STATUS, (uint32_t)st);
+    atomic_fetch_add(&door_calls, 1);
+    atomic_fetch_add(&door_insns, p.insns);
+}
+
+void qrx_ec64_ppcdoor_report(void)
+{
+    if (door_calls)
+        fprintf(stderr, "[EC64-PPC] runs=%llu ppc=%llu (host interpreter)\n",
+                (unsigned long long)door_calls, (unsigned long long)door_insns);
+}
