@@ -1928,6 +1928,31 @@ static int schedule(qwin *w)
     return g_exit_code;
 }
 
+/* Started by another Windows program (compat.c): everything is in the file it wrote. */
+static char g_status[80];
+static char g_cmdline[1100];
+static int read_child_file(qwin *w, const char *file, char **argv)
+{
+    static char host[1200];
+    char root[1024], cwd[512], log[600], num[32];
+    int report = 0;
+    FILE *f = fopen(file, "r");
+#define LINE(buf) do { if (!fgets(buf, sizeof(buf), f)) { fclose(f); return 0; } buf[strcspn(buf, "\r\n")] = 0; } while (0)
+    if (!f) return 0;
+    LINE(host); LINE(w->exe_win); LINE(root); LINE(cwd); LINE(g_cmdline); LINE(log);
+    LINE(num); w->windowed = atoi(num);
+    LINE(num); w->verbose = atoi(num);
+    LINE(num); report = atoi(num);
+#undef LINE
+    fclose(f);
+    if (log[0]) { FILE *lf = fopen(log, "w"); if (lf) { w->log = lf; snprintf(w->log_path, sizeof(w->log_path), "%s", log); } }
+    qw_fs_inherit(root, cwd);
+    if (report) snprintf(g_status, sizeof(g_status), "%s.x", file);
+    remove(file);
+    argv[0] = host;
+    return 1;
+}
+
 static int run_main(int argc, char **argv)
 {
     qwin *w = &g_w;
@@ -1943,6 +1968,12 @@ static int run_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-v")) w->verbose = 1;
         else if (!strcmp(argv[i], "-T")) w->trace = 1;
         else if (!strcmp(argv[i], "-e") && i + 1 < argc) { char kv[300], *eq; snprintf(kv, sizeof kv, "%s", argv[++i]); eq = strchr(kv, '='); if (eq) { *eq = 0; qw_env_set(kv, eq + 1); } }
+        else if (!strcmp(argv[i], "-P") && i + 1 < argc) {
+            static char *child_argv[2];
+            if (!read_child_file(w, argv[i + 1], child_argv)) return 2;
+            argv = child_argv; argc = 1; i = 0;
+            break;
+        }
         else { fprintf(stderr, "usage: qrx-win64 [-s SCRIPT] [-o OUTDIR] [-L LOGFILE] [-v] [-T] PROGRAM.EXE [ARGS...]\n"); return 2; }
         i++;
     }
@@ -1955,6 +1986,7 @@ static int run_main(int argc, char **argv)
     if (script && !headless_set_script(w, script)) { fprintf(stderr, "qrx-win64: cannot open script %s\n", script); return 2; }
     if (!w->be->init(w)) { fprintf(stderr, "qrx-win64: backend %s unavailable\n", w->be->name); return 20; }
     if (!setup(w, argv[i], argc - i, argv + i)) return 127;
+    if (g_cmdline[0]) a2w(w->cmdline, g_cmdline, 512);
     rc = g_exit ? g_exit_code : schedule(w);
     fflush(stdout);
     if (w->be->shutdown) w->be->shutdown(w);
@@ -1962,4 +1994,11 @@ static int run_main(int argc, char **argv)
     return rc;
 }
 
-QRX_BIGSTACK_MAIN(run_main)
+static int real_main(int argc, char **argv)
+{
+    int rc = run_main(argc, argv);
+    if (g_status[0]) { FILE *f = fopen(g_status, "w"); if (f) { fprintf(f, "%u\n", (unsigned)rc); fclose(f); } }
+    return rc;
+}
+
+QRX_BIGSTACK_MAIN(real_main)

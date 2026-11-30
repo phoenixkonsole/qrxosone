@@ -3,6 +3,7 @@
  * file mappings, old-style file calls, multimedia files, waveOut and many small GDI and USER
  * functions. This table is searched first, so it replaces older single-thread versions. */
 #include "qrxwin.h"
+#include <unistd.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,6 +227,25 @@ int qw_proc_close(uint32_t h)
     }
     return 1;
 }
+/* x86-64 (PE32+) programs run in qrx-win64, the others in qrx-win32 */
+static int child_is_x64(const char *file)
+{
+    char host[1200];
+    uint8_t b[64], pe[6];
+    FILE *f = fopen(file, "r"), *e;
+    int x64 = 0;
+    if (!f) return 0;
+    if (!fgets(host, sizeof(host), f)) { fclose(f); return 0; }
+    fclose(f);
+    host[strcspn(host, "\r\n")] = 0;
+    if (!(e = fopen(host, "rb"))) return 0;
+    if (fread(b, 1, 64, e) == 64 && b[0] == 'M' && b[1] == 'Z') {
+        long off = (long)b[60] | (long)b[61] << 8 | (long)b[62] << 16 | (long)b[63] << 24;
+        if (off > 0 && !fseek(e, off, SEEK_SET) && fread(pe, 1, 6, e) == 6 && !memcmp(pe, "PE\0\0", 4) && pe[4] == 0x64 && pe[5] == 0x86) x64 = 1;
+    }
+    fclose(e);
+    return x64;
+}
 static int proc_start(qwin *w, qproc *p)
 {
 #ifdef __AROS__
@@ -233,9 +253,23 @@ static int proc_start(qwin *w, qproc *p)
     BPTR in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE), out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
     LONG r;
     (void)w;
-    snprintf(cmd, sizeof(cmd), "C:qrx-win32 -P \"%s\"", p->file);
+    snprintf(cmd, sizeof(cmd), "C:%s -P \"%s\"", child_is_x64(p->file) ? "qrx-win64" : "qrx-win32", p->file);
     r = SystemTags((CONST_STRPTR)cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out, SYS_Asynch, TRUE, TAG_END);
     if (r == -1) { Close(in); Close(out); return 0; }
+    p->started = 1;
+    return 1;
+#elif defined(__linux__)
+    /* a host build: the sibling binary next to this one, as its own process */
+    char self[1024], bin[1100];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    pid_t pid;
+    (void)w;
+    if (n <= 0) return 0;
+    self[n] = 0;
+    if (strrchr(self, '/')) *strrchr(self, '/') = 0;
+    snprintf(bin, sizeof(bin), "%s/%s", self, child_is_x64(p->file) ? "qrx-win64" : "qrx-win32");
+    if ((pid = fork()) < 0) return 0;
+    if (!pid) { execl(bin, bin, "-P", p->file, (char *)NULL); _exit(127); }
     p->started = 1;
     return 1;
 #else
