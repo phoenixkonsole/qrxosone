@@ -146,8 +146,12 @@ Proben in `tests/`:
 Offen in dieser Reihenfolge:
 
 1. Der Absturz beim Beenden nach der Umwandlung: in `DeInitVCL()` beim Abbau der Schriftsammlung
-   (`PhysicalFontFace` → `hb_face_destroy` → `free`), nachdem die PDF-Datei geschrieben ist. Selten hängt ein Lauf
-   vorher in einer Schleife außerhalb des Programms (PC-Proben mit `QRX_EC64_PCSAMPLE`).
+   (`PhysicalFontFace` → `hb_face_destroy` → `free`), nachdem die PDF-Datei geschrieben ist; der freigegebene Zeiger
+   liegt im statischen Speicher des Programms. Die mmap-Nachbildung des GIMP-Stapels allein ist es nicht
+   (`tests/mmapprobe.c`: `posix_memalign`/`free` und `mmap`/`munmap` einer Schriftdatei laufen). Selten hängt ein
+   Lauf vorher in einer Schleife außerhalb des Programms: dazu passen die SMP-Fehler im AROS-64-Kern, die dieser
+   Zweig in 87ebaa4 behoben hat (Per-Kern-Daten über eine veraltete A8-Kopie, gegenseitige IPIs); das AROS 64 dieses
+   Rechners ist älter. Beides erst mit dem AROS 64 dieses Zweigs wieder prüfen.
 2. Die Oberfläche im Fenster (`vcl/aros`) auf dem 64-Bit-Desktop.
 3. **Lange Dateinamen**: Paket (19 Dateien über 30 Zeichen) und Benutzerprofil (bis 64 Zeichen) brauchen ein
    Dateisystem mit langen Namen. Im Test ist das HostFS (`qrxhostfs-handler` und `qrxboot` dieses Zweigs); der App

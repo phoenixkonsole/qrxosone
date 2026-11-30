@@ -251,8 +251,10 @@ uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
 {
     uint32_t need, prev = 0, cur = m->free_head;
 
-    if (size > m->heap_hi - m->heap_lo)
+    if (size > m->heap_hi - m->heap_lo) {
+        fprintf(stderr, "[mos] out of memory: %u bytes wanted (heap %u)\n", size, m->heap_hi - m->heap_lo);
         return 0;
+    }
     need = (size + HDR + 15u) & ~15u;
     if (need < 32u)
         need = 32u;
@@ -288,6 +290,12 @@ uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
         prev = cur;
         cur = next;
     }
+    {
+        static unsigned reported;
+        if (reported++ < 8)
+            fprintf(stderr, "[mos] out of memory: %u bytes wanted, %u of %u in use\n", size,
+                    m->heap_used, m->heap_hi - m->heap_lo);
+    }
     return 0;
 }
 
@@ -312,13 +320,17 @@ uint32_t qrx_mos_alloc_aligned(qrx_mos_t *m, uint32_t size, uint32_t flags, uint
         return qrx_mos_alloc(m, size, flags);
     if (align & (align - 1u))
         return 0;
-    raw = qrx_mos_alloc(m, size + align + HDR, flags);
+    raw = qrx_mos_alloc(m, size + align + HDR + 4u, flags);
     if (!raw)
         return 0;
-    a = (raw + HDR + align - 1u) & ~(align - 1u);
+    /* the real block's address sits in front of the header: header bytes
+     * 8..15 stay free for the pool fields (AllocPooledAligned) */
+    a = (raw + HDR + 4u + align - 1u) & ~(align - 1u);
+    qrx_mos_wr32(m, a - HDR - 4, raw);
     qrx_mos_wr32(m, a - HDR, size);
     qrx_mos_wr32(m, a - HDR + 4, MAGIC_ALIGNED);
-    qrx_mos_wr32(m, a - HDR + 8, raw);
+    qrx_mos_wr32(m, a - HDR + 8, 0);
+    qrx_mos_wr32(m, a - HDR + 12, 0);
     return a;
 }
 
@@ -331,7 +343,7 @@ void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
     b = addr - HDR;
     if (addr >= m->heap_lo + HDR && addr < m->heap_hi &&
         qrx_mos_rd32(m, b + 4) == MAGIC_ALIGNED) {
-        uint32_t raw = qrx_mos_rd32(m, b + 8);
+        uint32_t raw = qrx_mos_rd32(m, b - 4);
         qrx_mos_wr32(m, b + 4, 0);
         qrx_mos_dealloc(m, raw);
         return;

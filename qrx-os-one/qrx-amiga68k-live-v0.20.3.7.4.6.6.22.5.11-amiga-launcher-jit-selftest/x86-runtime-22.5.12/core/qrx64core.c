@@ -951,7 +951,13 @@ X86_INLINE void exec_one(x64cpu *c)
     case 0x8D: decode_modrm_x(c, &p, &m, 1); if (m.isreg) bad(c, "LEA reg"); reg_set(c, m.reg, sz, m.addr); return;
     case 0x8E: decode_modrm(c, &p, &m); if (m.reg > 5 || m.reg == X86_CS) bad(c, "bad sreg load"); c->sreg[m.reg] = (uint16_t)rm_get(c, &p, &m, 16); return;
     case 0x8F: { uint64_t v = pop(c, sz == 16 ? 16 : 64); decode_modrm(c, &p, &m); rm_set(c, &p, &m, sz == 16 ? 16 : 64, v); return; }
-    case 0x90: if (p.rex & 1) { uint64_t t = reg_get(c, X64_RAX, sz); reg_set(c, X64_RAX, sz, reg_get(c, 8, sz)); reg_set(c, 8, sz, t); } return;
+    case 0x90:
+        if (p.rep == 0xF3 && !(p.rex & 1)) {                 /* PAUSE: a spin-wait */
+            c->pauses++;
+            if (c->yield_on_pause) { c->stop = 1; longjmp(*c->jb, 1); }
+            return;
+        }
+        if (p.rex & 1) { uint64_t t = reg_get(c, X64_RAX, sz); reg_set(c, X64_RAX, sz, reg_get(c, 8, sz)); reg_set(c, 8, sz, t); } return;
     case 0x91 ... 0x97: { int r = (op & 7) | ((p.rex & 1) << 3); uint64_t t = reg_get(c, X64_RAX, sz); reg_set(c, X64_RAX, sz, reg_get(c, r, sz)); reg_set(c, r, sz, t); return; }
     case 0x98: if (sz == 64) c->r[X64_RAX] = (uint64_t)(int64_t)(int32_t)c->r[X64_RAX];
         else if (sz == 32) c->r[X64_RAX] = (uint32_t)(int32_t)(int16_t)c->r[X64_RAX];
