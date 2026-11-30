@@ -254,6 +254,9 @@ typedef struct qrx_mos {
      * ext_magic, which returns r3; it may set m->block like any HLE call. */
     uint32_t (*ext_magic)(struct qrx_mos *m, uint32_t pc);
     void *ext;
+    /* QRXOS4: the main program may end while processes it started run on */
+    int keep_tasks;
+    int main_ended;
 } qrx_mos_t;
 
 #define QRX_MOS_EXT_LIB_FIRST 0x800u

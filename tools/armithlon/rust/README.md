@@ -73,16 +73,40 @@ Was dafür nötig war:
 | Teil | Wie | Geprüft |
 | --- | --- | --- |
 | `std::net` | Die Sockets gehen über den Netzdienst 4 des Boards an den Host (`qrx_hostnet.c` der Engine, wie `QRXHostSocket`). Socket-Deskriptoren liegen ab `0xF000` (unter 65536: Firefox 153 bricht bei größeren Deskriptoren ab); `read`/`write`/`close`/`fcntl`/`ioctl` der Bibliothek nehmen Sockets und geben alles andere an AROS weiter. Blockieren = Warten auf den Poll des Hosts. Timeouts (`SO_RCVTIMEO`/`SO_SNDTIMEO`) werden hier verwaltet. | TCP-Listener und -Client im Gast, Echo, Lese-Timeout, nicht blockierendes `accept`, `connect_timeout`, abgelehnte Verbindung, UDP, `localhost` |
-| Namensauflösung | `getaddrinfo` über den Host (nur IPv4, Ports nur als Zahl) | `localhost:80` |
+| Namensauflösung | `getaddrinfo` über den Host, IPv4 und IPv6 (`NET_RESOLVE6`, Ports nur als Zahl) | `localhost:80`, numerisch `2001:db8::7` |
 | `std::process` | `qrx_spawn`: `LoadSeg` + `CreateNewProc`, Argumente nach AROS-Regeln gequotet, Rückgabewert über `NP_ExitCode`; eigene `waitpid`/`kill` für diese Kinder. AROS' `vfork` gibt auf dem 68100EC64 die PID 1 zurück und startet das Kind nie, deshalb nicht `vfork`. `Stdio::null()` ist `NIL:`. | `C:Echo` mit `output()`, das eigene Programm als Kind mit stdin/stdout/stderr über Pipes und Exitcode 3, fehlendes Programm → `NotFound`, `try_wait` |
 | Pipes | `qrxpipe-handler` (neu, 64-Bit-sauber; AROS' alter `pipe-handler` startet hier nicht). Für das Kind wird ein Pipe-Ende über seinen Namen neu geöffnet, die Eltern dürfen ihres sofort schließen, der Leser sieht das Ende, wenn das Kind fertig ist. | über die Prozesstests |
 | `poll` | Sockets über den Host, Pipes über das private Paket `ACTION_QRX_PIPE_AVAIL` des Handlers, Konsolen über `WaitForChar`, Dateien sind immer bereit | Pipe: 0 vor dem Schreiben, 1 nach 20 ms |
 | Zufall | `arc4random_buf`/`getentropy` holen Bytes vom `getentropy()` des Hosts (Op 19), **kryptografisch**. Ohne Host-Tür bricht das Programm ab, statt mit erratbaren Zahlen weiterzulaufen. | zwei HashMap-Startwerte verschieden |
 
-Grenzen: höchstens 64 Sockets für das ganze System (Tabelle des Hosts), kein IPv6, kein `sendmsg`/`recvmsg`;
+Grenzen: höchstens 64 Sockets für das ganze System (Tabelle des Hosts), kein `sendmsg`/`recvmsg`;
 Puffer über 4 GB gehen über einen Zwischenpuffer (der Dienst nimmt 32-Bit-Adressen). Ein Kindprozess bekommt keine
 eigene Umgebung (AROS-Prozesse teilen ihre Variablen); `pre_exec` und Prozessgruppen gibt es nicht; `kill` schickt
 Ctrl-C. Im Tor-Modus der Engine gehen TCP-Verbindungen über `qrxnetd`, UDP verlässt den Rechner dann nicht.
+
+### IPv6 (30.11.2026)
+
+`AF_INET6`-Sockets laufen über `NET_SOCKET6` als Dual-Stack-Sockets des Hosts (`IPV6_V6ONLY` aus), v4-gemappte
+Adressen (`::ffff:a.b.c.d`) erreichen IPv4-Ziele. Hat der Host kein IPv6, legt die Engine einen IPv4-Socket an;
+v4-gemappte Ziele gehen dann weiter, IPv6-Optionen antworten `ENOPROTOOPT`.
+
+- `inet_pton(AF_INET6)` lehnte jede Adresse ab, in der vor `::` eine Gruppe steht (`fe80::1`, `2001:db8::1`,
+  `ff02::fb`): Vom `::` wurde nur ein Doppelpunkt verbraucht, der zweite galt als zweite Lücke. Behoben.
+  Boost.Asio warf deshalb bei `make_address_v6("ff02::fb")` (PawSlic3s Bonjour, beim Programmstart).
+- Optionen der IP-Schichten gehen jetzt zum Host (Gast `setsockopt`, Engine `set_ip_option` in
+  `full68k/qrx_hostnet.c`): `IP_TOS`, `IP_TTL`, `IP_MULTICAST_IF/TTL/LOOP`, `IP_ADD/DROP_MEMBERSHIP`,
+  `IPV6_UNICAST_HOPS`, `IPV6_MULTICAST_IF/HOPS/LOOP`, `IPV6_JOIN/LEAVE_GROUP`, `IPV6_V6ONLY`, `IPV6_TCLASS`.
+  Strukturen (`ip_mreq`, `ipv6_mreq`) liest der Host aus dem Gastspeicher. Eine IPv6-Interfacenummer des Gasts
+  wird 0 (der Host wählt), weil die Nummern des Gasts nicht die des Hosts sind. Vorher kam nur ein `int` an und
+  der Host kannte nur `SOL_SOCKET` und `TCP_NODELAY`: Multicast (mDNS, Bonjour) ging nicht.
+- `ENOPROTOOPT` und `EAFNOSUPPORT` kommen beim Gast als solche an (vorher `EIO`).
+
+Tests: `compat/tests/test-inet6-host.sh` vergleicht `inet_pton`/`inet_ntop` mit der C-Bibliothek des
+Bau-Rechners (0 Abweichungen; der alte Parser: 7). `compat/tests/run-inet6test.sh` läuft im EC64-Gast: Parser
+auf dem 68k, `getaddrinfo` numerisch, Multicast-Beitritt 224.0.0.251 und ff02::fb, `IPV6_V6ONLY`, ein
+TCP-Austausch über einen `AF_INET6`-Socket mit einem Server auf dem Host (27 von 27 bestanden; der Bau-Rechner
+hatte kein IPv6, deshalb über `::ffff:127.0.0.1`; mit IPv6 prüft der Test zusätzlich `::1`). Nicht getestet:
+echtes IPv6 ins Netz und mDNS-Antworten aus einem Netz mit Druckern.
 
 ### Geckos Crates (`tests/rcrates` → `CRATES ALL PASS`, 25.11.2026)
 

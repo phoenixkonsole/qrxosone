@@ -1333,7 +1333,13 @@ static int exec_loop(qrx_mos_t *m)
             if (pc >= QRX_MOS_MAGIC_SVC) {
                 uint32_t svc = pc - QRX_MOS_MAGIC_SVC;
                 if (svc == QRX_MOS_SVC_EXIT) {
-                    if (m->cur != 0 && m->depth == 0) { /* a task returned */
+                    if (m->depth == 0 && (m->cur != 0 || (m->keep_tasks && m->ntasks > 1))) {
+                        /* a task returned; with keep_tasks the main program too, while
+                         * processes it started run on (AmigaOS 4: a starter that exits) */
+                        if (m->cur == 0) {
+                            m->exit_code = m->ppc.cpu.gpr[3];
+                            m->main_ended = 1;
+                        }
                         if (m->trace)
                             qrx_mos_log(m, "task %d ended", m->cur);
                         free_task(m, m->cur);
@@ -1341,6 +1347,10 @@ static int exec_loop(qrx_mos_t *m)
                         {
                             int next = pick_next(m, 1);
                             if (next < 0) {
+                                if (m->main_ended) {
+                                    m->exited = 1;
+                                    return 0;
+                                }
                                 stop(m, "no task left to run");
                                 return 0;
                             }

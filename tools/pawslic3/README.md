@@ -74,21 +74,29 @@ Gelinkt werden die CMake-Ziele von Qt, damit Qts statische Plugins (`qpa-aros`) 
 `WebViewPlatformUtilsAROS.cpp` ersetzt die WebKit-Teile. Name und App-Schlüssel setzt `pkgs/slic3r-prusa.sh`
 aus `env.sh`. Das Einstellungsverzeichnis heißt deshalb `SYS:Home/.config/PawSlic3`.
 
-### Änderungen an den Bibliotheken (je Paket ein Patch)
+### Änderungen an den Quellen (je Paket ein Patch)
 
 | Paket | Änderung |
 | --- | --- |
-| Boost 1.88 | Asio ohne Pflicht auf Boost.Context; kein `posix_fadvise`, kein `O_LARGEFILE`/`mmap64` (64-Bit-`off_t`); Boost.Log nimmt `clock_gettime`; `boost::dll::program_location()` über `qrx_program_path()` |
+| PrusaSlicer | **von Debian übernommen** (`patches/slic3r-prusa/0N-debian-*.patch`, unverändert): CGAL 6, Asio-API ab Boost 1.87, Boost.Process-Include, Boost.System, OCCT 7.8 (STEP-Bibliotheken), fehlender OCCT-Include, imgui-Absturz mit wxWidgets ≥ 3.2 |
+| PrusaSlicer | **eigene Änderungen** (`qrx-aros.patch`): CMake für AROS/wxQt (Qt-Ziele, kein GTK/WebKit/D-Bus/X11, statisches Qhull, kein `BOOST_LOG_DYN_LINK`, Cross-Build ohne Kodierungsprüfung und `hintsToPot`); STEP-Wrapper fest gelinkt statt `dlopen`; hidapi ohne Geräte; Plattform „AROS“; Einstellungen unter `$XDG_CONFIG_HOME`; nur „C“-Locale; SHA-256 aus Mbed TLS statt OpenSSL; kein WLAN-Scan, keine Wechseldatenträger-Suche, keine Nachbearbeitungsskripte und kein Öffnen in anderen Programmen (kein `fork`); avrdude ohne Modemleitungen; Instanzprüfung ohne D-Bus; Clang-22-/libc++-Feinheiten (Eigen-Ausdrücke in `Line.hpp`, Mehrdeutigkeiten) |
+| Boost 1.88 | Asio ohne Pflicht auf Boost.Context; Asio-Ereignisse auf der Echtzeituhr (kein `pthread_condattr_setclock`); Boost.Process ohne die Statusprüfungen, die AROS' konstante `wait`-Makros nicht erfüllen; kein `posix_fadvise`, kein `O_LARGEFILE`/`mmap64` (64-Bit-`off_t`); Boost.Log nimmt `clock_gettime`; `boost::dll::program_location()` über `qrx_program_path()` |
 | oneTBB | AROS als Plattform: Export-Makro, keine dynamisch geladenen Bibliotheken, keine `ucontext`-Tasks, Kernzahl von `qrx_usable_cores()` |
 | Mbed TLS | AROS als Unix-artig (`clock_gettime`), Entropie vom Host über `arc4random_buf` |
 | GMP | erkennt AROS' `stdio.h` (sonst fehlen die `FILE`-Funktionen) |
 | GLEW | Einstiegspunkte über `qgl_GetProcAddress` der GL-Tür, kein GLX |
+| NanoSVG | von Debian übernommen: `nsvgRasterizeXY` (nicht-quadratische Skalierung, braucht PrusaSlicer) |
 | OpenVDB | Zufall für UUIDs vom Host (libc++ auf AROS hat kein `std::random_device`); Clang-22-Syntax |
 | Z3 | kein `pthread_atfork` (AROS hat kein `fork`) |
-| wxWidgets | eigenes `vswscanf` unter anderem Namen (AROS deklariert es, hat es aber nicht) |
+| wxWidgets | wxWebView ohne Backend auf wxQt; eigenes `vswscanf` unter anderem Namen (AROS deklariert es, hat es aber nicht) |
 
-Dazu `qrx/include`: `IF_NAMESIZE` in `net/if.h` und die BSD-Socket-Fehler in `errno.h` (für Asio),
-`qrx/wscanf`: `swscanf`/`vswscanf` für alle Programme.
+Dazu eigener Code in `qrx/`:
+- `include/`: `IF_NAMESIZE` (`net/if.h`), BSD-Socket-Fehler (`errno.h`), `IPPROTO_ICMPV6` (`netinet/in.h`),
+  `CRTSCTS`, `cfmakeraw`, `cfsetspeed`, `tcsendbreak` (`termios.h`), `pause` (`unistd.h`) für Asio und die
+  serielle Schnittstelle; `qrx_random_device.hpp`: `std::random_device` aus der Host-Entropie, vor jeder
+  C++-Datei von PawSlic3 eingebunden.
+- `libc/`: die Umsetzung dieser Funktionen und `swscanf`/`vswscanf`, gelinkt in jedes Programm (`libqrxlibc.a`);
+  ein leeres `libdl.a` wie bei musl.
 
 ## Name und Marke
 
