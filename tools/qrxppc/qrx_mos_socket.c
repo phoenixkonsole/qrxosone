@@ -850,7 +850,11 @@ static uint32_t s_dup2socket(qrx_mos_t *m)
     int fd;
     if (!valid_fd(m, D(0)) || (int32_t)D(1) != -1)
         return set_errno(m, 22), 0xFFFFFFFFu;
+#ifdef __AROS__
+    fd = lib_ok(m) ? Dup2Socket((LONG)D(0), -1) : -1;
+#else
     fd = dup((int)D(0));
+#endif
     if (fd < 0 || fd >= MAX_SOCK)
         return fail(m);
     s->open[fd] = 1;

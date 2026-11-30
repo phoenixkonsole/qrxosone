@@ -1284,6 +1284,37 @@ static uint32_t d_setfilesize(qrx_mos_t *m)
     return (uint32_t)(base + pos);
 }
 
+/* SetFileSize64(base r3, fh r4, pos r5:r6, mode r7): the new size in r3:r4, -1 on failure */
+static uint32_t d_setfilesize64(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_R(4));
+    int64_t pos = (int64_t)(((uint64_t)QRX_R(5) << 32) | QRX_R(6));
+    int32_t mode = (int32_t)QRX_R(7);
+    off_t base;
+    if (!f || f->is_std) {
+        set_err(m, ERROR_SEEK_ERROR);
+        QRX_R(4) = 0xFFFFFFFFu;
+        return 0xFFFFFFFFu;
+    }
+    fflush(f->fp);
+    if (mode < 0) {
+        base = 0;
+    } else if (mode == 0) {
+        base = ftello(f->fp);
+    } else {
+        struct stat st;
+        fstat(fileno(f->fp), &st);
+        base = st.st_size;
+    }
+    if (base + pos < 0 || ftruncate(fileno(f->fp), base + (off_t)pos) != 0) {
+        set_err(m, errno_to_dos(errno));
+        QRX_R(4) = 0xFFFFFFFFu;
+        return 0xFFFFFFFFu;
+    }
+    QRX_R(4) = (uint32_t)(uint64_t)(base + pos);
+    return (uint32_t)((uint64_t)(base + pos) >> 32);
+}
+
 static const char *fault_text(uint32_t code)
 {
     switch (code) {
@@ -2113,6 +2144,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -990, "ExAllEnd", d_exallend, 0 },
     /* SystemV entries (the vector's address word 2 bytes further down) */
     { -1068, "Seek64", d_seek64, 1 },
+    { -1074, "SetFileSize64", d_setfilesize64, 1 },
     { -1146, "Examine64", d_examine64, 1 },
     { -1152, "ExNext64", d_exnext64, 1 },
     { -1158, "ExamineFH64", d_examinefh64, 1 },
