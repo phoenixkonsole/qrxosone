@@ -112,7 +112,9 @@ wie `soffice.bin` mit zusammengeführten Abschnitten (8 statt 42.505 Segmente).
 | `test/slice.sh`: 3DBenchy über die Kommandozeile zu G-Code | **läuft**: 3 MB G-Code, 122.791 Zeilen, geschätzte Druckzeit 1 h 29 min, 4,14 m Filament; **17 min 23 s** im Gast auf 2 Kernen |
 | `PawSlic3 --help` | vollständige Hilfe, Name PawSlic3 |
 | Oberfläche (`test/run-pawslic3.sh`) | Startbild mit PawSlic3-Logo, Hauptfenster, Einstellungsdialog, OpenGL über die GL-Tür (2.1), Konfigurationsassistent öffnet sich |
-| Konfigurationsassistent beim ersten Start | lädt die Profil-Datenbank aus dem Netz; in der Testumgebung ohne Internet hängt dieser Schritt (Namensauflösung über den Host), einmal lief er nach 20 s mit „Failed to get online archive“ weiter. Mit Netz und auf echter Hardware **noch nicht getestet** |
+| Konfigurationsassistent ohne Download (`PAWSLIC3_SETUP_DOWNLOAD 0`) | **läuft**: mitgelieferte Profile geladen, Willkommensseite mit PawSlic3-Logo nach gut 3 min, nach 15 min weiter bedienbereit, kein Hänger, kein Absturz (AROS 64 mit SMP-Fix, siehe unten) |
+| Konfigurationsassistent mit Download (`PAWSLIC3_SETUP_DOWNLOAD 1`, HTTPS über den Proxy der Sandbox) | **läuft**: Liste der Profilquellen (`ArchiveRepositoryManifest.json`) und 35 Herstellerindizes von `preset-repo-api.prusa3d.com` geladen, Assistent nach gut 2 min, nach 20 min weiter bedienbereit. Ein erster Lauf blieb vor dem Assistenten stehen (15 min ohne Fenster, Gast fast untätig, vermutlich eine hängende Verbindung); noch nicht nachgestellt |
+| Rückfrage „Profile herunterladen?“ | Dialog erscheint und zeichnet richtig; Antworten über Tasten in der Testumgebung nicht möglich (`--events` bringt input.device der Engine zu Fall), daher die Umgebungsvariable |
 | Bedienung, 3D-Ansicht mit Modell, Slicen aus der Oberfläche | **noch nicht getestet** (braucht den Assistenten oder ein vorbereitetes Profil) |
 
 Gefunden und behoben auf dem Weg (je mit Rückverfolgung im Gast, `test/symbolize.py`):
@@ -120,6 +122,20 @@ statischer Initialisierer mit IPv6-Adresse (Parserfehler in `libqrxaroscompat`, 
 `tools/armithlon/rust/README.md`, IPv6), Qts JPEG-Plugin gegen libjpeg-turbo (kaputter `longjmp`),
 `unique_path` und `directory_iterator` von Boost.Filesystem, Farben noch nicht erzeugter wxQt-Fenster,
 GLEW mit der Host-GL-Version statt der der Tür.
+
+**SMP-Kernelfehler von AROS 64.** Mit dem AROS aus `prebuilt-toolchains` (4fab819) und 2 Kernen hing der Gast im
+Assistenten („ObtainSemaphore/ReleaseSemaphore called in supervisor mode!!!“ für `slic3r_main`), oder die Engine
+stürzte nach etwa 3 min ab (Sprung auf Adresse 0 aus JIT-Code eines Kern-Threads, Core-Dump ausgewertet). Ursache
+ist der Kernelfehler, den die PawCast-Session behoben hat (87ebaa4, `tools/armithlon/aros-qrx/README.md`, „SMP:
+per-core data in one instruction“): veraltete Kopie von A8 für die Daten pro Kern. Mit `core.elf` und
+`timer.device` aus dem gepatchten AROS (nur diese beiden Module neu gebaut, `build-linux.sh` bis `kernel-timer`)
+liefen alle vier Läufe (2× ohne Download, je mit und ohne JIT-Verkettung, 2× mit Download) 15 bis 20 min ohne
+Absturz; nur der erste Lauf mit Download kam nicht bis zum Assistenten (siehe Tabelle). Für QRX OS One 64 heißt das: Das AROS-Archiv in `prebuilt-toolchains` muss neu gebaut
+werden, sonst ist PawSlic3 (wie jedes Programm mit vielen Threads) auf 2 und mehr Kernen instabil.
+
+Offen: Die Meldung „Bundled workflows file is missing“ (`resources/workflows/workflows.json`, nur für
+SLA-Harzdrucker). Datei, JSON-Parser, Versionsprüfung und Ressourcenpfad funktionieren im Gast einzeln
+(Testprogramme), der Grund im Programm ist noch nicht gefunden.
 
 Grenzen der Testumgebung: Mit 3072 MB Gast-RAM startet das System nicht (Engine), 2048 MB reichen. Das Programm
 ist 345 MB groß (`.text` 158 MB, `-O3` mit CGAL, Boost, Qt, wxWidgets) und lädt über den Host-Ordner in
