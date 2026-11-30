@@ -301,6 +301,7 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 
 /* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
+uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size);
 void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr);
 uint32_t qrx_mos_alloc_aligned(qrx_mos_t *m, uint32_t size, uint32_t flags, uint32_t align);
 uint32_t qrx_mos_alloc_size(qrx_mos_t *m, uint32_t addr);

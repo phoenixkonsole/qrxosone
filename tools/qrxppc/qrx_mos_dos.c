@@ -84,7 +84,17 @@ static void join(char *out, size_t size, const char *dir, const char *rest)
 {
     size_t n;
     if (!dir[0]) {
-        snprintf(out, size, "%s", rest[0] ? rest : ".");
+        if (rest[0])
+            snprintf(out, size, "%s", rest);
+#ifdef __AROS__
+        /* AROS' C library takes Amiga paths: "." would be a file of that
+         * name; the current directory by its full name instead */
+        else if (!getcwd(out, size))
+            snprintf(out, size, "%s", "");
+#else
+        else
+            snprintf(out, size, "%s", ".");
+#endif
         return;
     }
     n = strlen(dir);
@@ -96,12 +106,25 @@ static void join(char *out, size_t size, const char *dir, const char *rest)
         snprintf(out, size, "%s/%s", dir, rest);
 }
 
+/* The host name of the current directory ("." here, the full Amiga path on AROS) */
+static const char *cwd_host(void)
+{
+    static char buf[QRX_MOS_PATH];
+    join(buf, sizeof(buf), "", "");
+    return buf;
+}
+
 /* Amiga relative path ("a/b", "/x", "//y") onto a host directory. */
 static void apply_relative(char *out, size_t size, const char *base,
                            const char *rel)
 {
     char tmp[QRX_MOS_PATH * 2];
     size_t o = 0;
+#ifdef __AROS__
+    /* AROS paths are Amiga paths: "/" and "//" already mean the parent */
+    join(out, size, base, rel);
+    return;
+#endif
     while (*rel == '/') { /* each leading '/' goes up one level */
         if (o + 3 < sizeof(tmp)) {
             memcpy(tmp + o, "../", 3);
@@ -425,7 +448,11 @@ static uint32_t d_open(qrx_mos_t *m)
     if (strcmp(name, "*") == 0 || strcasecmp(name, "CONSOLE:") == 0)
         return mode == MODE_OLDFILE ? m->in_fh : m->out_fh;
     if (strncasecmp(name, "NIL:", 4) == 0) {
+#ifdef __AROS__
+        fp = fopen("NIL:", mode == MODE_OLDFILE ? "rb" : "r+b");      /* no /dev/null on AROS */
+#else
         fp = fopen("/dev/null", mode == MODE_OLDFILE ? "rb" : "r+b");
+#endif
         if (!fp)
             return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
         fh = fh_new(m, fp, 0, 0);
@@ -617,7 +644,7 @@ static uint32_t d_duplock(qrx_mos_t *m)
     if (!QRX_D(1))
         return m->cur_dir ? lock_new(m, lock_path(m, m->cur_dir),
                                      lock_get(m, m->cur_dir)->name, (uint32_t)-2)
-                          : lock_new(m, ".", "", (uint32_t)-2);
+                          : lock_new(m, cwd_host(), "", (uint32_t)-2);
     if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
     return lock_new(m, l->path, l->name, (uint32_t)-2);
@@ -1282,6 +1309,37 @@ static uint32_t d_setfilesize(qrx_mos_t *m)
     if (ftruncate(fileno(f->fp), base + pos) != 0)
         return (uint32_t)-1;
     return (uint32_t)(base + pos);
+}
+
+/* SetFileSize64(base r3, fh r4, pos r5:r6, mode r7): the new size in r3:r4, -1 on failure */
+static uint32_t d_setfilesize64(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_R(4));
+    int64_t pos = (int64_t)(((uint64_t)QRX_R(5) << 32) | QRX_R(6));
+    int32_t mode = (int32_t)QRX_R(7);
+    off_t base;
+    if (!f || f->is_std) {
+        set_err(m, ERROR_SEEK_ERROR);
+        QRX_R(4) = 0xFFFFFFFFu;
+        return 0xFFFFFFFFu;
+    }
+    fflush(f->fp);
+    if (mode < 0) {
+        base = 0;
+    } else if (mode == 0) {
+        base = ftello(f->fp);
+    } else {
+        struct stat st;
+        fstat(fileno(f->fp), &st);
+        base = st.st_size;
+    }
+    if (base + pos < 0 || ftruncate(fileno(f->fp), base + (off_t)pos) != 0) {
+        set_err(m, errno_to_dos(errno));
+        QRX_R(4) = 0xFFFFFFFFu;
+        return 0xFFFFFFFFu;
+    }
+    QRX_R(4) = (uint32_t)(uint64_t)(base + pos);
+    return (uint32_t)((uint64_t)(base + pos) >> 32);
 }
 
 static const char *fault_text(uint32_t code)
@@ -2113,6 +2171,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -990, "ExAllEnd", d_exallend, 0 },
     /* SystemV entries (the vector's address word 2 bytes further down) */
     { -1068, "Seek64", d_seek64, 1 },
+    { -1074, "SetFileSize64", d_setfilesize64, 1 },
     { -1146, "Examine64", d_examine64, 1 },
     { -1152, "ExNext64", d_exnext64, 1 },
     { -1158, "ExamineFH64", d_examinefh64, 1 },
@@ -2215,6 +2274,8 @@ void qrx_mos_set_program(qrx_mos_t *m, const char *host_path)
             n = sizeof(dir) - 1;
         memcpy(dir, host_path, n);
         dir[n] = 0;
+        if (!dir[0])
+            snprintf(dir, sizeof(dir), "%s", cwd_host());
 #else
         snprintf(dir, sizeof(dir), ".");
 #endif

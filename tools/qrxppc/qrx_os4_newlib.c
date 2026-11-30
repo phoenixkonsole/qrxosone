@@ -21,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 
 #define MEMF_CLEAR (1u << 16)
 #define R(n) (m->ppc.cpu.gpr[3 + (n)])
@@ -429,18 +430,20 @@ uint32_t qrx_os4_newlib_start(qrx_mos_t *m, qrx_os4_t *o, uint32_t line, uint32_
                 n++;
             for (k = n; k > 0 && !m->exited; k--)
                 qrx_mos_call_ppc(m, qrx_mos_rd32(m, ctors + 4u * k), NULL, 0);
-            args[0] = argc;
-            args[1] = argv;
-            rc = m->exited ? 0 : qrx_mos_call_ppc(m, mainfn, args, 2);
-            if (!m->exited) {
-                while (o->natexit)
-                    qrx_mos_call_ppc(m, o->atexit_fn[--o->natexit], NULL, 0);
-                for (k = 1; dtors && k < 4096 && qrx_mos_rd32(m, dtors + 4u * k) && !m->exited; k++)
-                    qrx_mos_call_ppc(m, qrx_mos_rd32(m, dtors + 4u * k), NULL, 0);
-                fflush(stdout);
-            }
+            (void)args;
+            (void)rc;
+            if (m->exited)
+                return 0;
+            /* main(argc, argv) runs at the top level, not nested in this call: there the
+             * program's processes can take turns (a nested call cannot wait). It returns to
+             * the after-main service (qrx_os4_newlib_after_main), which runs the atexit
+             * functions and .dtors and then returns to this call's caller. */
+            o->start_lr = m->ppc.cpu.lr;
+            o->start_dtors = dtors;
+            m->ppc.cpu.gpr[4] = argv;
+            m->ppc.cpu.lr = qrx_os4_jump_stub(m, o->after_main, mainfn);
         }
-        return rc;
+        return argc;
     }
 }
 
@@ -486,6 +489,38 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
             o->atexit_fn[o->natexit++] = R(0);
         return 0;
     }
+    if (IS("stat") || IS("lstat")) {
+        /* newlib's struct stat on PowerPC: st_mode at 4, st_size at 16, st_mtime at 28 */
+        struct stat st;
+        uint32_t sb = R(1);
+        host_path(m, R(0), a, sizeof(a));
+        if (stat(a, &st) != 0 || !sb) {
+            qrx_mos_wr32(m, o->reent, 2);              /* errno ENOENT */
+            return (uint32_t)-1;
+        }
+        memset(m->mem + sb, 0, 60);
+        qrx_mos_wr16(m, sb + 2, (uint16_t)st.st_ino);
+        qrx_mos_wr32(m, sb + 4, (uint32_t)st.st_mode);
+        qrx_mos_wr16(m, sb + 8, 1);
+        qrx_mos_wr32(m, sb + 16, (uint32_t)st.st_size);
+        qrx_mos_wr32(m, sb + 20, (uint32_t)st.st_atime);
+        qrx_mos_wr32(m, sb + 28, (uint32_t)st.st_mtime);
+        qrx_mos_wr32(m, sb + 36, (uint32_t)st.st_ctime);
+        qrx_mos_wr32(m, sb + 44, 4096);
+        qrx_mos_wr32(m, sb + 48, (uint32_t)((st.st_size + 511) / 512));
+        return 0;
+    }
+    if (IS("gettimeofday")) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        if (R(0)) {
+            qrx_mos_wr32(m, R(0), (uint32_t)tv.tv_sec);
+            qrx_mos_wr32(m, R(0) + 4, (uint32_t)tv.tv_usec);
+        }
+        return 0;
+    }
+    if (IS("geteuid") || IS("getuid") || IS("getegid") || IS("getgid"))
+        return 0;
     if (IS("getenv")) {
         const char *e;
         qrx_mos_str(m, R(0), a, sizeof(a));
@@ -959,4 +994,19 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
 #undef IS
     *handled = 0;
     return 0;
+}
+
+/* main returned (r3): atexit functions, .dtors, then back to the caller of the start. */
+uint32_t qrx_os4_newlib_after_main(qrx_mos_t *m, qrx_os4_t *o)
+{
+    uint32_t rc = m->ppc.cpu.gpr[3], k, dtors = o->start_dtors;
+    if (!m->exited) {
+        while (o->natexit)
+            qrx_mos_call_ppc(m, o->atexit_fn[--o->natexit], NULL, 0);
+        for (k = 1; dtors && k < 4096 && qrx_mos_rd32(m, dtors + 4u * k) && !m->exited; k++)
+            qrx_mos_call_ppc(m, qrx_mos_rd32(m, dtors + 4u * k), NULL, 0);
+        fflush(stdout);
+    }
+    m->ppc.cpu.lr = o->start_lr;
+    return rc;
 }
