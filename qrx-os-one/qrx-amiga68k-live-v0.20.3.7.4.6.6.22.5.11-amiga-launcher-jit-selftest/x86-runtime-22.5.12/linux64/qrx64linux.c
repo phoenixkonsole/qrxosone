@@ -2420,6 +2420,7 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
             if (sscanf(g, "/proc/%d/ex%15s", &pid2, tail) == 2 && !strcmp(tail, "e") && proc_by_pid(pid2)) {
                 const char *x = proc_by_pid(pid2)->exe;
                 L = strlen(x); if (L > sz) L = (size_t)sz; x64_write_mem(c, buf, x, L); return L; }
+            if (sscanf(g, "/proc/%d", &pid2) == 1 && !proc_by_pid(pid2)) return NEG(L_ENOENT);   /* no such process */
             if (!strncmp(g, "/proc/", 6)) return NEG(L_EINVAL);
             hostpath(p, g, hp, sizeof hp);                      /* a real symbolic link */
             if ((k = readlink(hp, out, sizeof out)) < 0) return HERR();
