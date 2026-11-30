@@ -2535,8 +2535,21 @@ static int sys_hook(x64cpu *c)
     }
     if (t->have_saved_mask && t->wait_kind != W_SIGSUSPEND) { t->sigmask = t->saved_mask; t->have_saved_mask = 0; }
     t->wait_kind = W_NONE;
-    if (p->o->trace) fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx) = %lld\n", p->pid, t->tid, (unsigned long long)nr,
-                             (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX], (long long)r);
+    if (p->o->trace) {
+        /* file syscalls: the path too (from the argument registers, which hold the guest's values still) */
+        char ps[256]; uint64_t pa = 0;
+        ps[0] = 0;
+        switch (nr) {
+        case 2: case 4: case 6: case 21: case 59: case 76: case 80: case 82: case 83: case 84: case 85: case 86: case 87: case 88: case 89:
+        case 90: case 92: case 132: case 133: case 137: case 161: case 188: case 191: case 194: case 197: pa = c->r[X64_RDI]; break;
+        case 257: case 258: case 259: case 260: case 262: case 263: case 264: case 265: case 266: case 267: case 268: case 269:
+        case 280: case 316: case 322: case 332: case 437: case 439: pa = c->r[X64_RSI]; break;
+        }
+        if (pa && !gstr(p, pa, ps, sizeof ps)) ps[0] = 0;
+        fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx) = %lld%s%s%s\n", p->pid, t->tid, (unsigned long long)nr,
+                (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX], (long long)r,
+                ps[0] ? "  \"" : "", ps, ps[0] ? "\"" : "");
+    }
     if (r == LX_NORET) { c->stop = 1; return 1; }
     c->r[X64_RAX] = r;
     if (r == NEG(L_EPIPE) && (nr == 1 || nr == 18 || nr == 20 || (nr == 44 && !(a4 & 0x4000)) || (nr == 46 && !(a3 & 0x4000)))) {

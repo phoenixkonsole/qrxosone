@@ -21,7 +21,14 @@ static int real_main(int argc, char **argv)
         if (!strcmp(argv[i], "-r") && i + 1 < argc) o.root = argv[++i];
         else if (!strcmp(argv[i], "-t")) o.trace = 1;
         else if (!strcmp(argv[i], "-b") && i + 1 < argc) o.budget = strtoull(argv[++i], NULL, 0);
-        else if (!strcmp(argv[i], "-e") && i + 1 < argc && envc < 63) env[envc++] = argv[++i];
+        else if (!strcmp(argv[i], "-e") && i + 1 < argc && envc < 63) {
+            const char *v = argv[++i], *eq = strchr(v, '=');
+            size_t n = eq ? (size_t)(eq - v) + 1 : strlen(v);
+            int k;
+            for (k = 0; k < envc; k++) if (!strncmp(env[k], v, n)) break;   /* -e HOME=... replaces the default */
+            env[k] = (char *)v;
+            if (k == envc) envc++;
+        }
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else { fprintf(stderr, "usage: qrx-x64 [-r ROOT] [-t] [-b BUDGET] [-e VAR=VALUE]... PROGRAM [ARGS...]\n"); return 2; }
         i++;
