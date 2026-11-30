@@ -143,8 +143,10 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v)
 void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...)
 {
     va_list ap;
-    (void)m;
-    fputs("[mos] ", stderr);
+    if (m && m->trace && m->ntasks > 1)
+        fprintf(stderr, "[mos %d] ", m->cur);   /* with --trace: which task */
+    else
+        fputs("[mos] ", stderr);
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
     va_end(ap);

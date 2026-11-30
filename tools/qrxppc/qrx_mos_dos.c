@@ -23,6 +23,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -436,6 +437,49 @@ static void bstr_store(qrx_mos_t *m, uint32_t at, const char *s)
 
 /* ------------------------------------------------------------- files */
 
+/* PIPE:name[/size/...][/NOBLOCK] (clib4's pipe(): the writer opens it first, then the reader).
+ * In QRX OS One AROS' PIPE: handler does it; on a host two ends of a host pipe, joined by name.
+ * Both unbuffered; NOBLOCK makes the ends non-blocking. */
+static FILE *pipe_open(qrx_mos_t *m, const char *name, uint32_t mode)
+{
+    int writer = mode != MODE_OLDFILE;
+    FILE *fp;
+#ifdef __AROS__
+    (void)m;
+    fp = fopen(name, writer ? "wb" : "rb");
+#else
+    static struct { char name[96]; int fd[2]; int taken[2]; } pipes[32];
+    char key[96];
+    const char *slash = strchr(name + 5, '/');
+    int nonblock = strstr(name, "/NOBLOCK") != NULL || strstr(name, "/noblock") != NULL;
+    unsigned i, free_i = 32;
+    (void)m;
+    snprintf(key, sizeof(key), "%.*s", slash ? (int)(slash - name) : (int)strlen(name), name);
+    for (i = 0; i < 32; i++) {
+        if (pipes[i].name[0] && !strcasecmp(pipes[i].name, key) && !pipes[i].taken[writer])
+            break;
+        if (!pipes[i].name[0] && free_i == 32)
+            free_i = i;
+    }
+    if (i == 32) {
+        if (free_i == 32 || pipe(pipes[free_i].fd) != 0)
+            return NULL;
+        i = free_i;
+        snprintf(pipes[i].name, sizeof(pipes[i].name), "%s", key);
+        pipes[i].taken[0] = pipes[i].taken[1] = 0;
+    }
+    if (nonblock)
+        fcntl(pipes[i].fd[writer], F_SETFL, fcntl(pipes[i].fd[writer], F_GETFL) | O_NONBLOCK);
+    fp = fdopen(pipes[i].fd[writer], writer ? "wb" : "rb");
+    pipes[i].taken[writer] = 1;
+    if (pipes[i].taken[0] && pipes[i].taken[1])
+        pipes[i].name[0] = 0;               /* both ends handed out */
+#endif
+    if (fp)
+        setvbuf(fp, NULL, _IONBF, 0);
+    return fp;
+}
+
 static uint32_t d_open(qrx_mos_t *m)
 {
     char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2];
@@ -462,6 +506,15 @@ static uint32_t d_open(qrx_mos_t *m)
     }
     if (strncasecmp(name, "CON:", 4) == 0 || strncasecmp(name, "RAW:", 4) == 0)
         return m->out_fh;
+    if (strncasecmp(name, "PIPE:", 5) == 0) {
+        fp = pipe_open(m, name, mode);
+        if (!fp)
+            return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+        fh = fh_new(m, fp, 0, 0);
+        if (m->trace)
+            qrx_mos_log(m, "Open(\"%s\"): pipe, fh %08x", name, fh);
+        return fh;
+    }
     if (!host_path(m, name, host, sizeof(host))) {
         set_err(m, ERROR_DIR_NOT_FOUND);
         return 0;

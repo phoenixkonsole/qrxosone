@@ -13,7 +13,8 @@ int qrx_os4_trace_after_loadseg;
 #include <string.h>
 #ifndef __AROS__
 #include <signal.h>
-static void on_term(int sig) { (void)sig; exit(130); }   /* atexit handlers (profiles) run */
+void qrx_os4_headless_dump(void);
+static void on_term(int sig) { (void)sig; qrx_os4_headless_dump(); exit(130); }   /* atexit handlers (profiles) run */
 #endif
 
 static void usage(const char *argv0)
