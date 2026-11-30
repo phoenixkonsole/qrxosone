@@ -82,9 +82,14 @@ engine `wk.engine.g4` started by a small launcher) runs as far as its start page
 On the Linux host, `QRX_OS4_HEADLESS=file.ppm qrx-os4 --mem 1200 Quasar` draws into an
 off-screen window and writes it to the file: the browser chrome and the start page
 (`docs/qrxos4-quasar-host-headless.png`), about 1 billion PowerPC instructions, 8 s.
-In QRX OS One 64 the launcher, its splash and the engine's window open on the desktop; the
-interpreter there runs at roughly 0.5-1.5 million PowerPC instructions per second, so the
-same page takes tens of minutes. A PowerPC JIT for the 68100EC64 would be needed for real use.
+In QRX OS One 64 the launcher, its splash and the browser window open on the desktop, and
+the start page appears in it (`docs/qrxos4-desktop-quasar.png`, 2 cores, 2 GB): about 1.5
+billion PowerPC instructions, which the interpreter there runs at roughly 0.5 million per
+second, so it takes about 50 minutes. Two things made that possible: clib4's math functions
+run natively (the G4 has no fsqrt; clib4 takes square roots bit by bit and pixman takes one per
+gradient pixel), and aligned instruction fetches and data accesses are single word accesses.
+For real use a PowerPC JIT for the 68100EC64 would be needed. (The labels "Home" and "Search"
+above the window are the engine's tooltips drawn at screen positions.)
 
 **Allegro 4 (dynamically linked)**: Game of Life (OS4Depot) links `liballegro.so`, `libc.so`,
 `libstdc++.so`, `libgcc.so` and `libz.so` with `qrx_os4_dyn.c` and runs in its window on the
