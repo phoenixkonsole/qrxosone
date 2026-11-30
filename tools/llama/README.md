@@ -260,9 +260,11 @@ keine), der echte HTTPS-Download vom Pi (hier ein lokaler Spiegel; die Hashes si
 - `tools/armithlon/aros-qrx/build-linux.sh` (Stand 30.11.2026): Ein Parallel-Rennen beim ersten Einlesen kann den
   mmake-Cache beschädigen („readcachedir … No such file“); danach überspringt mmake viele Ziele still („Nothing known
   about target kernel-aros-quick“) und das Skript endet trotzdem mit Erfolg, aber ohne aros.library, graphics und
-  Intuition. Abhilfe: `mmake.cache` im Bauverzeichnis löschen und das Skript erneut starten. Danach bricht es in
-  `workbench-libs-commodities-quick` ab (`invertkeymap.c`: `struct timeval32 *` an `struct timeval *`); für Aura
-  ist commodities nicht nötig.
+  Intuition. Abhilfe: `mmake.cache` im Bauverzeichnis löschen und das Skript erneut starten. `commodities.library` baute
+  nicht (`invertkeymap.c` gab `GetSysTime()` das `struct timeval32`-Feld `ie_TimeStamp` statt einer `struct timeval`;
+  auf AROS 64 haben beide dasselbe Layout, clang 22 lehnt den fremden Zeigertyp aber ab). Behoben im AROS-Patch
+  (`aros-5b5fd4c-qrx-m68k64.patch`): eine lokale `timeval`, feldweise kopiert. Danach baut `build-linux.sh`
+  vollständig durch.
 - `tools/armithlon/ec64-llvm/build-runtimes-loc.sh` scheiterte, weil `llvm-22.1.2-core.patch` inzwischen einen
   Teil des Locale-Patches enthält; das Skript wendet jetzt nur noch den Rest an.
 

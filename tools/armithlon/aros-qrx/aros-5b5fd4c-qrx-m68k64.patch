@@ -32917,3 +32917,22 @@ index b083557db6..5dff85f2d1 100644
  void openlog(const char *, int, int);
  void closelog(void);
  int setlogmask(int);
+diff --git a/workbench/libs/commodities/invertkeymap.c b/workbench/libs/commodities/invertkeymap.c
+--- a/workbench/libs/commodities/invertkeymap.c
++++ b/workbench/libs/commodities/invertkeymap.c
+@@ -75,7 +75,14 @@
+ 
+     event->ie_SubClass = 0;
+ 
+-    GetSysTime(&event->ie_TimeStamp);
++    /* ie_TimeStamp is a struct timeval32, GetSysTime() fills a struct timeval: copy the fields
++       (clang refuses the pointer of the other type, and timeval may become 64-bit) */
++    {
++        struct timeval tv;
++        GetSysTime(&tv);
++        event->ie_TimeStamp.tv_secs = tv.tv_secs;
++        event->ie_TimeStamp.tv_micro = tv.tv_micro;
++    }
+ 
+     event->ie_EventAddress = NULL;
+     event->ie_Class = IECLASS_RAWKEY;
