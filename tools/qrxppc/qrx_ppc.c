@@ -36,11 +36,51 @@ static int mem_allowed(qrx_ppc_t *p, uint32_t addr, uint32_t bytes,
                        unsigned access)
 {
     if (addr > p->mem.size || bytes > p->mem.size - addr ||
-        (p->access && !p->access(p->access_ctx, addr, bytes, access))) {
+        (p->access && !(p->access_floor && addr >= p->access_floor) &&
+         !p->access(p->access_ctx, addr, bytes, access))) {
         p->fault_addr = addr;
         return 0;
     }
     return 1;
+}
+
+/* Aligned big-endian words of guest memory: one load on a big-endian host
+ * (the 68k of QRX OS One), a load and a byte swap on a little-endian one. */
+static inline uint32_t be_ld32(const uint8_t *d)
+{
+    uint32_t v;
+    memcpy(&v, __builtin_assume_aligned(d, 4), 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    v = __builtin_bswap32(v);
+#endif
+    return v;
+}
+
+static inline uint32_t be_ld16(const uint8_t *d)
+{
+    uint16_t v;
+    memcpy(&v, __builtin_assume_aligned(d, 2), 2);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    v = __builtin_bswap16(v);
+#endif
+    return v;
+}
+
+static inline void be_st32(uint8_t *d, uint32_t v)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    v = __builtin_bswap32(v);
+#endif
+    memcpy(__builtin_assume_aligned(d, 4), &v, 4);
+}
+
+static inline void be_st16(uint8_t *d, uint32_t x)
+{
+    uint16_t v = (uint16_t)x;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    v = __builtin_bswap16(v);
+#endif
+    memcpy(__builtin_assume_aligned(d, 2), &v, 2);
 }
 
 static int mem_read(qrx_ppc_t *p, uint32_t addr, unsigned bytes, uint32_t *out)
@@ -52,8 +92,13 @@ static int mem_read(qrx_ppc_t *p, uint32_t addr, unsigned bytes, uint32_t *out)
         p->fault_addr = addr;
         return 0;
     }
-    for (i = 0; i < bytes; i++)
-        v = (v << 8) | p->mem.data[addr + i];
+    if (bytes == 4 && !(addr & 3u))
+        v = be_ld32(p->mem.data + addr);
+    else if (bytes == 2 && !(addr & 1u))
+        v = be_ld16(p->mem.data + addr);
+    else
+        for (i = 0; i < bytes; i++)
+            v = (v << 8) | p->mem.data[addr + i];
     *out = v;
     return 1;
 }
@@ -66,8 +111,13 @@ static int mem_write(qrx_ppc_t *p, uint32_t addr, unsigned bytes, uint32_t v)
         p->fault_addr = addr;
         return 0;
     }
-    for (i = 0; i < bytes; i++)
-        p->mem.data[addr + bytes - 1 - i] = (uint8_t)(v >> (i * 8));
+    if (bytes == 4 && !(addr & 3u))
+        be_st32(p->mem.data + addr, v);
+    else if (bytes == 2 && !(addr & 1u))
+        be_st16(p->mem.data + addr, v);
+    else
+        for (i = 0; i < bytes; i++)
+            p->mem.data[addr + bytes - 1 - i] = (uint8_t)(v >> (i * 8));
     return 1;
 }
 
@@ -637,10 +687,13 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
     if (!mem_allowed(p, pc0, 4u, QRX_PPC_ACCESS_EXEC))
         return fail_at(p, QRX_PPC_FAULT, pc0);
     /* An execute-only segment need not also have read permission. */
-    insn = ((uint32_t)p->mem.data[pc0] << 24) |
-           ((uint32_t)p->mem.data[pc0 + 1u] << 16) |
-           ((uint32_t)p->mem.data[pc0 + 2u] << 8) |
-           (uint32_t)p->mem.data[pc0 + 3u];
+    if (!(pc0 & 3u))
+        insn = be_ld32(p->mem.data + pc0);
+    else
+        insn = ((uint32_t)p->mem.data[pc0] << 24) |
+               ((uint32_t)p->mem.data[pc0 + 1u] << 16) |
+               ((uint32_t)p->mem.data[pc0 + 2u] << 8) |
+               (uint32_t)p->mem.data[pc0 + 3u];
 
     p->cpu.pc = pc0 + 4;
     op = insn >> 26;

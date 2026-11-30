@@ -409,9 +409,102 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         *r = qrx_os4_mos_call(m, "dos.library", -126, d, NULL);
         return 1;
     }
+    if (!strcmp(name, "OBSOLETEExamineFH") || !strcmp(name, "ExamineFH")) {
+        /* the classic ExamineFH (-390): (fh, fib) */
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", -390, d, NULL);
+        return 1;
+    }
+    if (!strcmp(name, "GetDeviceProc") || !strcmp(name, "GetDeviceProcFlags")) {
+        /* (name, prev): a struct DevProc whose port stands for QRXMorphOS' file system; DoPkt
+         * on it does what a handler would (clib4's lstat/readlink locate objects this way).
+         * No multi-assigns: a second call for the same name ends the list. */
+        static uint32_t fsport;
+        uint32_t dvp;
+        if (qrx_os4_arg(m, 2)) {
+            *r = 0;
+            return 1;
+        }
+        if (!fsport)
+            fsport = qrx_mos_perm(m, 34, 4);
+        dvp = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+        if (dvp)
+            qrx_mos_wr32(m, dvp, fsport);             /* dvp_Port; dvp_Lock 0, flags 0 */
+        *r = dvp;
+        return 1;
+    }
+    if (!strcmp(name, "FreeDeviceProc")) {
+        if (qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
+            qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "DoPkt") || !strcmp(name, "DoPkt0") || !strcmp(name, "DoPkt1") || !strcmp(name, "DoPkt2") ||
+        !strcmp(name, "DoPkt3") || !strcmp(name, "DoPkt4")) {
+        /* (port, action, arg1..arg5): ACTION_LOCATE_OBJECT (8) as Lock(); others unknown */
+        uint32_t action = qrx_os4_arg(m, 2);
+        uint32_t d[8] = { 0xFFFFFFFFu, 0, 0, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        if (action == 8) {
+            uint32_t bname = qrx_os4_arg(m, 4) << 2, len = qrx_mos_rd8(m, bname), str, rel = qrx_os4_arg(m, 3), old = 0;
+            str = qrx_mos_alloc(m, len + 1u, MEMF_CLEAR);
+            if (!str) {
+                *r = 0;
+                return 1;
+            }
+            memcpy(m->mem + str, m->mem + bname + 1, len);
+            if (rel) {
+                d[1] = rel;
+                old = qrx_os4_mos_call(m, "dos.library", -126, d, NULL);     /* CurrentDir */
+            }
+            d[1] = str;
+            d[2] = qrx_os4_arg(m, 5);
+            *r = qrx_os4_mos_call(m, "dos.library", -84, d, NULL);           /* Lock */
+            if (rel) {
+                uint32_t e[8] = { 0xFFFFFFFFu, old, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                                  0xFFFFFFFFu, 0xFFFFFFFFu };
+                qrx_os4_mos_call(m, "dos.library", -126, e, NULL);
+            }
+            qrx_mos_dealloc(m, str);
+            return 1;
+        }
+        d[1] = 209;                                                           /* ERROR_ACTION_NOT_KNOWN */
+        qrx_os4_mos_call(m, "dos.library", -462, d, NULL);                    /* SetIoErr */
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "ReadSoftLink")) {
+        *r = (uint32_t)-1;                  /* no soft links here */
+        return 1;
+    }
+    if (!strcmp(name, "OBSOLETESeek")) {
+        /* the classic Seek (-66): (fh, position, mode) -> old position */
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3), 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", -66, d, NULL);
+        return 1;
+    }
+    if (!strcmp(name, "DupFileHandle")) {
+        /* a second handle for a process' stdin/out/err (clib4's pthread_create needs three):
+         * NIL:, there is no second handle on one file here */
+        static uint32_t nil;
+        uint32_t d[8] = { 0xFFFFFFFFu, 0, 1005, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu };
+        if (!nil)
+            nil = qrx_mos_perm_str(m, "NIL:");
+        d[1] = nil;
+        *r = qrx_os4_mos_call(m, "dos.library", -30, d, NULL);         /* Open("NIL:", MODE_OLDFILE) */
+        return 1;
+    }
     if (!strcmp(name, "GetPID")) {
-        /* (process, which): GPID_PROCESS 1, GPID_PARENT 2 - one process per program here */
-        *r = qrx_os4_arg(m, 2) == 2 ? 0 : 1;
+        /* (process, which): GPID_PROCESS 1, GPID_PARENT 2 - pr_ProcessID/pr_ParentID as
+         * QRXOS4's CreateNewProc sets them; the first process is 1 */
+        uint32_t pr = qrx_os4_arg(m, 1) ? qrx_os4_arg(m, 1) : m->process;
+        if (!qrx_mos_rd32(m, m->process + 248))
+            qrx_mos_wr32(m, m->process + 248, 1);
+        *r = qrx_mos_rd32(m, pr + (qrx_os4_arg(m, 2) == 2 ? 244 : 248));
+        if (!*r && qrx_os4_arg(m, 2) != 2)
+            *r = 1;
         return 1;
     }
     if (!strcmp(name, "IsFileSystem")) {

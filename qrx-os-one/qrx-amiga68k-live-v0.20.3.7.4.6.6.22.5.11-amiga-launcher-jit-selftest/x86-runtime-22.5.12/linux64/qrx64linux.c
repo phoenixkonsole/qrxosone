@@ -2035,6 +2035,11 @@ static uint64_t do_execve(l64proc *p, uint64_t pa, uint64_t av, uint64_t ev)
         free_strv(argv); free_strv(envp);
         return NEG(8);
     }
+    if (p->o->trace || getenv("QRX64_FAULTS")) {                 /* which process is which */
+        fprintf(stderr, "qrx-x64: pid %d execve %s", p->pid, g);
+        for (i = 1; i < argc; i++) fprintf(stderr, " %.200s", argv[i]);
+        fputc('\n', stderr);
+    }
     /* the point of no return */
     for (x = p->threads; x; x = x->next) if (x != t && !x->dead) { x->dead = 1; if (x->cpu.mem) x64_free(&x->cpu); }
     p->nthreads = 1;
@@ -2411,9 +2416,22 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
 #endif
             L = strlen(out); if (L > sz) L = (size_t)sz; x64_write_mem(c, buf, out, L); return L;
         }
-        return NEG(L_EINVAL); }
+        {   int pid2; char tail[16], out[1100], hp[1600]; ssize_t k; size_t L;
+            if (sscanf(g, "/proc/%d/ex%15s", &pid2, tail) == 2 && !strcmp(tail, "e") && proc_by_pid(pid2)) {
+                const char *x = proc_by_pid(pid2)->exe;
+                L = strlen(x); if (L > sz) L = (size_t)sz; x64_write_mem(c, buf, x, L); return L; }
+            if (sscanf(g, "/proc/%d", &pid2) == 1 && !proc_by_pid(pid2)) return NEG(L_ENOENT);   /* no such process */
+            if (!strncmp(g, "/proc/", 6)) return NEG(L_EINVAL);
+            hostpath(p, g, hp, sizeof hp);                      /* a real symbolic link */
+            if ((k = readlink(hp, out, sizeof out)) < 0) return HERR();
+            L = (size_t)k; if (L > sz) L = (size_t)sz;
+            if (!x64_write_mem(c, buf, out, L)) return NEG(L_EFAULT);
+            return L; } }
     case 63: {                                                   /* uname */
-        static const char *f[6] = { "Linux", "qrx", "6.1.0-qrx64", "#1 QRX OS One", "x86_64", "(none)" };
+        const char *f[6] = { "Linux", "qrx", "6.1.0-qrx64", "#1 QRX OS One", "x86_64", "(none)" };
+        static char hn[65];
+        if (!hn[0] && gethostname(hn, sizeof hn - 1)) strcpy(hn, "qrx");
+        f[1] = hn;                                               /* the host's name: lock files (Chromium's SingletonLock) carry it */
         uint8_t b[390]; int i;
         memset(b, 0, sizeof b);
         for (i = 0; i < 6; i++) memcpy(b + i * 65, f[i], strlen(f[i]));
@@ -2517,8 +2535,21 @@ static int sys_hook(x64cpu *c)
     }
     if (t->have_saved_mask && t->wait_kind != W_SIGSUSPEND) { t->sigmask = t->saved_mask; t->have_saved_mask = 0; }
     t->wait_kind = W_NONE;
-    if (p->o->trace) fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx) = %lld\n", p->pid, t->tid, (unsigned long long)nr,
-                             (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX], (long long)r);
+    if (p->o->trace) {
+        /* file syscalls: the path too (from the argument registers, which hold the guest's values still) */
+        char ps[256]; uint64_t pa = 0;
+        ps[0] = 0;
+        switch (nr) {
+        case 2: case 4: case 6: case 21: case 59: case 76: case 80: case 82: case 83: case 84: case 85: case 86: case 87: case 88: case 89:
+        case 90: case 92: case 132: case 133: case 137: case 161: case 188: case 191: case 194: case 197: pa = c->r[X64_RDI]; break;
+        case 257: case 258: case 259: case 260: case 262: case 263: case 264: case 265: case 266: case 267: case 268: case 269:
+        case 280: case 316: case 322: case 332: case 437: case 439: pa = c->r[X64_RSI]; break;
+        }
+        if (pa && !gstr(p, pa, ps, sizeof ps)) ps[0] = 0;
+        fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx) = %lld%s%s%s\n", p->pid, t->tid, (unsigned long long)nr,
+                (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX], (long long)r,
+                ps[0] ? "  \"" : "", ps, ps[0] ? "\"" : "");
+    }
     if (r == LX_NORET) { c->stop = 1; return 1; }
     c->r[X64_RAX] = r;
     if (r == NEG(L_EPIPE) && (nr == 1 || nr == 18 || nr == 20 || (nr == 44 && !(a4 & 0x4000)) || (nr == 46 && !(a3 & 0x4000)))) {
@@ -2669,6 +2700,12 @@ int lx64_run(const lx64opts *o, const char *path, int argc, char **argv, char **
     int status;
     if (!p) return 127;
     if (!(t = (l64thr *)calloc(1, sizeof(*t)))) { free(p); return 127; }
+    {   /* process ids differ from run to run, as on a real system: a lock file a previous run left
+         * behind ("host-1000", Chromium's SingletonLock) must not name this run's own process */
+        const char *e = getenv("QRX64_PID_BASE");
+        g_next_pid = e ? atoi(e) : 1000 + (int)((unsigned)getpid() % 400u) * 10000;
+        if (g_next_pid < 2) g_next_pid = 1000;
+    }
 #ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
 #endif
