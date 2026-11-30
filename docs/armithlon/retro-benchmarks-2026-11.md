@@ -124,6 +124,12 @@ tools/armithlon/install-retrobench.sh [--yes] [--from 3dmark2001.exe]... [Apps-O
 - **3DMark99/2000/2001 SE:** im Browser von https://benchmarks.ul.com/legacy-benchmarks laden und
   mit `--from` übergeben.
 
+## Nachtrag: JIT auf QRX OS One 64
+
+Die Tests oben liefen im Interpreter. Auf QRX OS One 64 läuft der x86-Code jetzt auf dem Host, über
+Board-Dienst 17 (auf AArch64 mit JIT, siehe `qrx64-umstieg.md`, Stand 2026-11-30). Final Reality
+braucht dort außerdem Direct3D über den Host, und das gibt es auf QRX OS One 64 noch nicht.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
