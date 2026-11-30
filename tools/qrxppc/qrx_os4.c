@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 
 #include "os4gen/qrx_os4_gen.h"
 
@@ -544,6 +545,22 @@ static uint32_t load_os4_library(qrx_mos_t *m, qrx_os4_t *o, const char *name, u
     return base;
 }
 
+/* What AmigaOS 4's CreateNewProc sets in a new struct Process besides QRXMorphOS': its own
+ * process ID (pr_ProcessID 248, pr_ParentID 244), the parent's pr_UID (320: clib4 keeps its
+ * C context there, its pthreads share it) and NP_EntryCode/NP_EntryData (296/300). */
+static void os4_newproc(qrx_mos_t *m, uint32_t p, uint32_t tags)
+{
+    static uint32_t next_pid = 2;
+    uint32_t parent = m->process;
+    if (!qrx_mos_rd32(m, parent + 248))
+        qrx_mos_wr32(m, parent + 248, 1);
+    qrx_mos_wr32(m, p + 244, qrx_mos_rd32(m, parent + 248));
+    qrx_mos_wr32(m, p + 248, next_pid++);
+    qrx_mos_wr32(m, p + 320, qrx_mos_rd32(m, parent + 320));
+    qrx_mos_wr32(m, p + 296, qrx_os4_tag_value(m, tags, 0x80000408u, 0));
+    qrx_mos_wr32(m, p + 300, qrx_os4_tag_value(m, tags, 0x80000409u, 0));
+}
+
 /* LoadSeg of an AmigaOS 4 program: the image loaded and relocated, a one-segment seglist
  * { size, next = 0, 'QOS4', entry } whose BPTR the program gets; RunCommand and CreateNewProc
  * find the entry there. */
@@ -988,6 +1005,8 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
             /* NP_UserData (NP_Dummy + 26): the new task's tc_UserData */
             if (*r && qrx_os4_tag_value(m, tags, 0x80000402u, 0))
                 qrx_mos_wr32(m, *r + 88, qrx_os4_tag_value(m, tags, 0x80000402u, 0));
+            if (*r)
+                os4_newproc(m, *r, tags);
             return 1;
         }
         while (n < 128 && qrx_mos_rd32(m, tags + 8u * n))
@@ -1011,6 +1030,7 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         qrx_mos_dealloc(m, copy);
         if (p) {
             int ti = qrx_mos_task_index(m, p);
+            os4_newproc(m, p, tags);
             args = qrx_os4_tag_value(m, tags, 0x800003FDu, 0);
             if (!args)
                 args = qrx_mos_perm_str(m, "\n");
@@ -1047,6 +1067,21 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     }
     if (!strcmp(lib, "dos"))
         return qrx_os4_dos_method(m, o, name, r);
+    if (!strcmp(lib, "timer") && (!strcmp(name, "GetUpTime") || !strcmp(name, "MicroDelay"))) {
+        /* GetUpTime(struct TimeVal *): the time since QRXOS4 started; MicroDelay(us) returns */
+        static struct timeval t0;
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        if (!t0.tv_sec)
+            t0 = tv;
+        if (!strcmp(name, "GetUpTime") && qrx_mos_valid(m, qrx_os4_arg(m, 1), 8)) {
+            long long us = (long long)(tv.tv_sec - t0.tv_sec) * 1000000 + (tv.tv_usec - t0.tv_usec);
+            qrx_mos_wr32(m, qrx_os4_arg(m, 1), (uint32_t)(us / 1000000));
+            qrx_mos_wr32(m, qrx_os4_arg(m, 1) + 4, (uint32_t)(us % 1000000));
+        }
+        *r = 0;
+        return 1;
+    }
     if (!strcmp(lib, "utility") && (!strcmp(name, "ClearMem") || !strcmp(name, "SetMem") ||
                                     !strcmp(name, "MoveMem"))) {
         uint32_t a1 = qrx_os4_arg(m, 1), a2 = qrx_os4_arg(m, 2), a3 = qrx_os4_arg(m, 3);
