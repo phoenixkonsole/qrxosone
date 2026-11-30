@@ -43,7 +43,8 @@ Linux x86-64 programs: a long-mode interpreter (`qrx64core`, sharing the x87 and
 and `qrx-x64`, which runs unmodified dynamically linked Ubuntu binaries (bash, python3, perl,
 tar, xz, git, make …) bit for bit like a real CPU, with processes (fork, vfork, execve, wait),
 real signal delivery, shared memory (MAP_SHARED, SysV, MIT-SHM), threads, sockets (TCP, AF_UNIX
-with SCM_RIGHTS, epoll, eventfd) and X11 to the host (Mesa OpenGL 4.5 / Vulkan 1.4 in software), also built for
+with SCM_RIGHTS, epoll, eventfd) and X11 to the host – unmodified Chromium 158 runs in it and
+renders pages (headless screenshot byte-identical to native, and the full browser window on X11) (Mesa OpenGL 4.5 / Vulkan 1.4 in software), also built for
 m68k and AArch64:
 [docs/QRX86_64_LINUX.md](docs/QRX86_64_LINUX.md).
 

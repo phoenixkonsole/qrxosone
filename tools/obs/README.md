@@ -162,6 +162,7 @@ llvmpipe (Software-GPU auf denselben 4 Host-Kernen wie der Emulator), Bildschirm
 | Vorschau | 20,00 / 20,00 FPS (Statusleiste), Bildschirmaufnahme mit Textoverlay, Farben richtig |
 | Aufnahme, Host-H.264 (libx264 des Hosts), 1 Kern | 3:00 min Aufnahme per Ausgabe-Timer, sauber beendet: 3612 Bilder, 180,6 s, H.264 640×480 + AAC 48 kHz Stereo; 0,3 % wegen Encoding übersprungen, 32,8 % Bilder wegen Render-Verzug wiederholt |
 | dasselbe, 2 Kerne mit `QRX_EC64_SMP_SPREAD=0` | 3:00 min sauber beendet: 3596 Bilder; 1,9 % wegen Encoding übersprungen, 33,5 % Render-Verzug |
+| dasselbe, 2 Kerne mit Task-Verteilung, AROS mit den SMP-Fixes (30.11.2026) | 4 von 4 Läufen sauber beendet: 3598–3602 Bilder, 2,2–2,3 % Render-Verzug |
 | Aufnahme, x264 im Gast, 2 Kerne | etwa 0,3 Bilder/s – nicht echtzeitfähig (x264 allein: 2,1 Bilder/s auf 1 Kern, 3,6 auf 2) |
 | Profil während der Aufnahme mit x264 im Gast | 95 % x264 (davon 30 % `quant_4x4x4` vor der verzweigungsfreien Fassung); Rendern und GL-Tür unter 1 % |
 
@@ -170,12 +171,21 @@ llvmpipe (Software-GPU auf denselben 4 Host-Kernen wie der Emulator), Bildschirm
 Ein Bild aus der aufgenommenen Datei (Host-H.264):
 ![Bild aus der Aufnahme](../../docs/armithlon/screenshots/pawcast-recorded-frame.png)
 
-**Bekanntes Problem: SMP-Hänger im AROS-64-Kernel.** Mit zwei Kernen und Host-Encoder bleibt das System nach 30–40 s
-Aufnahme stehen: beide Kerne laufen zu 100 % im Kernel (`KrnSpinLock` 50 %, `Exec_Signal`, `m68k64_KickLowerCores`,
-`m68k64_SpinTry`), kein Programmcode; der Haupt-Thread wartet bereit (TS_READY) in `poll`. Mit einem Kern tritt es nicht
-auf, ebenso wenig mit zwei Kernen ohne Verteilung neuer Tasks (`QRX_EC64_SMP_SPREAD=0` für die Engine): die
-kernübergreifende Task-Verteilung ist der Auslöser. Bis der Kernel das behebt, ist das die empfohlene Einstellung für
-PawCast. Ein Fall für den Kernel (`tools/armithlon/aros-qrx`), gefunden mit `ec64prof.py`/`ec64offcpu.py`.
+**Behoben: SMP-Hänger im AROS-64-Kernel.** Mit zwei Kernen, Task-Verteilung und Host-Encoder blieb das System mit dem
+AROS aus `prebuilt-toolchains` (4fab819) in etwa 4 von 5 Läufen nach 30–40 s Aufnahme stehen: beide Kerne zu 100 % im
+Kernel (`KrnSpinLock`, `Exec_Signal`, `m68k64_KickLowerCores`), oder exec meldete „ReleaseSemaphore called in supervisor
+mode“. Drei Kernelfehler, behoben im AROS-Patch (`tools/armithlon/aros-qrx/README.md`, Abschnitt „SMP: per-core data in
+one instruction“):
+1. Per-Kern-Daten über eine veraltete Kopie von A8: Eine zwischen zwei Instruktionen auf den anderen Kern verschobene
+   Task las dessen `ThisTask`/`SuperDepth` und zählte dessen `Forbid()`/`Disable()`-Ebene hoch. Jetzt ist jeder Zugriff
+   eine einzige Instruktion direkt über A8.
+2. `core_DoCallIPI`: Zwei Kerne, die sich bei gesperrten Interrupts gegenseitig IPIs schickten, warteten ewig
+   aufeinander. Ein wartender Sender führt jetzt die für ihn anstehenden Hooks selbst aus.
+3. Die Anforderungslisten von timer.device hatten auf SMP kein Lock (b0673aa).
+
+Mit dem neu gebauten AROS liefen 4 von 4 Aufnahmen über 3 Minuten mit 2 Kernen und Task-Verteilung sauber durch:
+3598–3602 Bilder, 2,2–2,3 % Render-Verzug statt 8–33 %. `QRX_EC64_SMP_SPREAD=0` ist nicht mehr nötig. Das
+AROS-Archiv in `prebuilt-toolchains` muss dafür aus dem aktuellen Patch neu gebaut werden.
 
 ## Fehler in Werkzeugen, System und OBS, unterwegs gefunden
 
