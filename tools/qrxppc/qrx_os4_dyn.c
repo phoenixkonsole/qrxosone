@@ -361,6 +361,7 @@ qrx_mos_status_t qrx_os4_dyn_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *dat
         if (dso_lookup(m, &dsos[0], "_SDA_BASE_", &v, NULL))
             *sda = v;
     }
+    qrx_mos_jit_flush(m);               /* the objects are new code for the guest JIT */
     return QRX_MOS_OK;
 }
 

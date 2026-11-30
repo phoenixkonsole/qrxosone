@@ -940,10 +940,18 @@ static void msg_to32(uint64_t s, uint32_t d)
 {
     W32(d, R64(s)); W32(d + 4, R32(s + 8)); W32(d + 8, R64(s + 16)); W32(d + 12, R64(s + 24)); W32(d + 16, R32(s + 32)); W32(d + 20, R32(s + 36)); W32(d + 24, R32(s + 40));
 }
+static int others_alive(void) { int i; for (i = 0; i < W64_MAXTHR; i++) if (g_thr[i].used && !g_thr[i].done && &g_thr[i] != g_cur && g_thr[i].waiting != 2) return 1; return 0; }
 static uint64_t u_GetMessage(qwin *w, x64cpu *c, uint64_t *a, const char *name)
 {
     uint32_t t = qw_alloc(w, 32), r;
     after_hle(c);
+    if (!g_depth && others_alive()) {                                /* other threads work: look, and give way when empty */
+        r = hle_call(w, "user32", name[10] == 'W' ? "PeekMessageW" : "PeekMessageA", 5, t, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3), 1);
+        if (!r) { tfree(w, t); return block_again(c); }
+        msg_to64(t, A(0));
+        tfree(w, t);
+        return rd32(A(0) + 8) == 0x12 ? 0 : 1;                       /* WM_QUIT */
+    }
     r = hle_call(w, "user32", name, 4, t, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3));
     if (!g_exit && !c->stop) msg_to64(t, A(0));
     tfree(w, t);
@@ -1888,6 +1896,15 @@ static int schedule(qwin *w)
         }
         (void)idle;
         rr = (unsigned)(t - g_thr) + 1u;
+        {   static uint64_t last; static int on = -1;                  /* QRX_W64_PROGRESS: where the threads are, every 30 s */
+            if (on < 0) on = getenv("QRX_W64_PROGRESS") != NULL;
+            if (on && now_ms() - last > 30000) {
+                int k; last = now_ms();
+                for (k = 0; k < W64_MAXTHR; k++) if (g_thr[k].used && !g_thr[k].done)
+                    qw_log(w, "thread %u: rip %llx, %llu instructions%s%s", g_thr[k].tid, (unsigned long long)g_thr[k].c.eip, (unsigned long long)x64_icount(&g_thr[k].c),
+                           g_thr[k].wake_ms ? " (waits)" : "", g_thr[k].cv_state == 1 ? " (condition variable)" : "");
+            }
+        }
         g_cur = t;
         w->last_error = t->last_error;
         t->c.stop = 0; t->c.fault = X86_OK;
@@ -1928,6 +1945,31 @@ static int schedule(qwin *w)
     return g_exit_code;
 }
 
+/* Started by another Windows program (compat.c): everything is in the file it wrote. */
+static char g_status[80];
+static char g_cmdline[1100];
+static int read_child_file(qwin *w, const char *file, char **argv)
+{
+    static char host[1200];
+    char root[1024], cwd[512], log[600], num[32];
+    int report = 0;
+    FILE *f = fopen(file, "r");
+#define LINE(buf) do { if (!fgets(buf, sizeof(buf), f)) { fclose(f); return 0; } buf[strcspn(buf, "\r\n")] = 0; } while (0)
+    if (!f) return 0;
+    LINE(host); LINE(w->exe_win); LINE(root); LINE(cwd); LINE(g_cmdline); LINE(log);
+    LINE(num); w->windowed = atoi(num);
+    LINE(num); w->verbose = atoi(num);
+    LINE(num); report = atoi(num);
+#undef LINE
+    fclose(f);
+    if (log[0]) { FILE *lf = fopen(log, "w"); if (lf) { w->log = lf; snprintf(w->log_path, sizeof(w->log_path), "%s", log); } }
+    qw_fs_inherit(root, cwd);
+    if (report) snprintf(g_status, sizeof(g_status), "%s.x", file);
+    remove(file);
+    argv[0] = host;
+    return 1;
+}
+
 static int run_main(int argc, char **argv)
 {
     qwin *w = &g_w;
@@ -1943,6 +1985,12 @@ static int run_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-v")) w->verbose = 1;
         else if (!strcmp(argv[i], "-T")) w->trace = 1;
         else if (!strcmp(argv[i], "-e") && i + 1 < argc) { char kv[300], *eq; snprintf(kv, sizeof kv, "%s", argv[++i]); eq = strchr(kv, '='); if (eq) { *eq = 0; qw_env_set(kv, eq + 1); } }
+        else if (!strcmp(argv[i], "-P") && i + 1 < argc) {
+            static char *child_argv[2];
+            if (!read_child_file(w, argv[i + 1], child_argv)) return 2;
+            argv = child_argv; argc = 1; i = 0;
+            break;
+        }
         else { fprintf(stderr, "usage: qrx-win64 [-s SCRIPT] [-o OUTDIR] [-L LOGFILE] [-v] [-T] PROGRAM.EXE [ARGS...]\n"); return 2; }
         i++;
     }
@@ -1955,6 +2003,7 @@ static int run_main(int argc, char **argv)
     if (script && !headless_set_script(w, script)) { fprintf(stderr, "qrx-win64: cannot open script %s\n", script); return 2; }
     if (!w->be->init(w)) { fprintf(stderr, "qrx-win64: backend %s unavailable\n", w->be->name); return 20; }
     if (!setup(w, argv[i], argc - i, argv + i)) return 127;
+    if (g_cmdline[0]) a2w(w->cmdline, g_cmdline, 512);
     rc = g_exit ? g_exit_code : schedule(w);
     fflush(stdout);
     if (w->be->shutdown) w->be->shutdown(w);
@@ -1962,4 +2011,11 @@ static int run_main(int argc, char **argv)
     return rc;
 }
 
-QRX_BIGSTACK_MAIN(run_main)
+static int real_main(int argc, char **argv)
+{
+    int rc = run_main(argc, argv);
+    if (g_status[0]) { FILE *f = fopen(g_status, "w"); if (f) { fprintf(f, "%u\n", (unsigned)rc); fclose(f); } }
+    return rc;
+}
+
+QRX_BIGSTACK_MAIN(real_main)

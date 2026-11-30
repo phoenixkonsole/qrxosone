@@ -191,6 +191,7 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
         }
     }
     img->entry = be32(d + 24) + img->delta;
+    qrx_mos_jit_flush(m);               /* new code: the guest JIT's old blocks may lie there */
     return QRX_MOS_OK;
 }
 

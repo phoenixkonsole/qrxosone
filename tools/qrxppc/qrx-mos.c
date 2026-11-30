@@ -6,6 +6,7 @@
  *   --trace           log every library call to stderr
  *   --stats           print instruction and call counts at exit
  *   --heartbeat <s>   every s seconds: counts and every task's state and pc
+ *   --nojit           QRX OS One 64: interpret all PPC code (no 68100EC64 JIT)
  *   --mem <MiB>       guest memory size (default 96)
  *   --root <dir>      host directory holding unknown volumes as <dir>/<VOL>
  *   --assign N=<dir>  map the Amiga volume or assign N: to a host directory
@@ -81,6 +82,7 @@ int main(int argc, char **argv)
     static qrx_mos_t m;
     int info = 0, trace = 0, stats = 0, i, rc;
     uint32_t heartbeat = 0;
+    int nojit = 0;
     uint32_t mem_mb = QRX_MOS_DEFAULT_MEM >> 20;
     const char *root = NULL;
     const char *assigns[QRX_MOS_MAX_ASSIGNS];
@@ -99,6 +101,8 @@ int main(int argc, char **argv)
             trace = 1;
         else if (strcmp(argv[i], "--heartbeat") == 0 && i + 1 < argc)
             heartbeat = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--nojit") == 0)
+            nojit = 1;
         else if (strcmp(argv[i], "--stats") == 0)
             stats = 1;
         else if (strcmp(argv[i], "--mem") == 0 && i + 1 < argc)
@@ -156,6 +160,7 @@ int main(int argc, char **argv)
     }
     m.trace = trace;
     m.heartbeat_ms = heartbeat * 1000u;
+    m.no_jit = nojit;
     if (heartbeat)
         fprintf(stderr, "QRXBT anchor %p\n", (void *)qrx_bt_anchor);
 #ifndef __AROS__
@@ -224,6 +229,7 @@ int main(int argc, char **argv)
         uint32_t k;
         fprintf(stderr, "QRXMorphOS: %llu instructions, %u library calls, %u task switches, heap peak %u KiB\n",
                 (unsigned long long)m.insns, m.lib_calls, m.switches, m.heap_peak >> 10);
+        qrx_mos_jit_report(&m);
         for (k = 0; k < m.nlibs; k++) {
             if (m.libs[k].calls)
                 fprintf(stderr, "  %-20s %6u calls, %u unimplemented\n",
