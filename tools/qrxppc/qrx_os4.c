@@ -1175,6 +1175,26 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;
         return 1;
     }
+    if (!strcmp(name, "AllocVecPooled")) {
+        /* (pool, size): AllocPooled with the size kept in front, as FreeVecPooled needs it */
+        uint32_t d[8] = { qrx_os4_arg(m, 2) + 8u }, a[6] = { qrx_os4_arg(m, 1) }, p;
+        p = d[0] > 8u ? qrx_os4_mos_call(m, "exec.library", -708, d, a) : 0;
+        if (p) {
+            qrx_mos_wr32(m, p, d[0]);
+            p += 8u;
+        }
+        *r = p;
+        return 1;
+    }
+    if (!strcmp(name, "FreeVecPooled")) {
+        uint32_t mem = qrx_os4_arg(m, 2);
+        if (mem && qrx_mos_valid(m, mem - 8u, 8)) {
+            uint32_t d[8] = { qrx_mos_rd32(m, mem - 8u) }, a[6] = { qrx_os4_arg(m, 1), mem - 8u };
+            qrx_os4_mos_call(m, "exec.library", -714, d, a);
+        }
+        *r = 0;
+        return 1;
+    }
     if (!strcmp(name, "AddResource") || !strcmp(name, "OpenResource") || !strcmp(name, "RemResource")) {
         /* resources a program or library adds (clib4.resource), found again by name */
         static struct { char name[48]; uint32_t res; } res[16];
