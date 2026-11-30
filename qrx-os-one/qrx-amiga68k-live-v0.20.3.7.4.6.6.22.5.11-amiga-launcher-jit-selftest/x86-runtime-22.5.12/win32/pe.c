@@ -401,9 +401,11 @@ int pe_load(qwin *w, const uint8_t *b, size_t n)
     {
         char dll[1400];
         const char *sl = strrchr(w->exe_path, '/');
-        size_t dl = sl ? (size_t)(sl - w->exe_path) : 0;
+        size_t dl;
+        if (!sl) sl = strrchr(w->exe_path, ':');           /* a program in the root of an AmigaDOS volume */
+        dl = sl ? (size_t)(sl - w->exe_path) : 0;
         /* Only beside the program: the search also looks in the shared system folders. */
-        g_native_crt = sl && find_dll_file(w, "msvcrt.dll", dll, sizeof(dll)) && !strncmp(dll, w->exe_path, dl) && dll[dl] == '/';
+        g_native_crt = sl && find_dll_file(w, "msvcrt.dll", dll, sizeof(dll)) && !strncmp(dll, w->exe_path, dl) && dll[dl] == *sl;
         if (g_native_crt) qw_log(w, "running on the program's own MSVCRT.DLL");
     }
     m = pe_map(w, b, n, name, 0);

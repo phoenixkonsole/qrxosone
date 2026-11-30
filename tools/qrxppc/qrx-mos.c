@@ -41,6 +41,11 @@ static void dump_tasks(int sig)
 }
 #endif
 
+/* profiling inside QRX OS One (tools/armithlon/ec64prof.py): its address
+ * gives the program's load base; printed with --heartbeat */
+void qrx_bt_anchor(void);
+void qrx_bt_anchor(void) {}
+
 static void usage(const char *argv0)
 {
     fprintf(stderr,
@@ -151,6 +156,8 @@ int main(int argc, char **argv)
     }
     m.trace = trace;
     m.heartbeat_ms = heartbeat * 1000u;
+    if (heartbeat)
+        fprintf(stderr, "QRXBT anchor %p\n", (void *)qrx_bt_anchor);
 #ifndef __AROS__
     trace_target = &m;
     signal(SIGUSR1, toggle_trace);

@@ -1,0 +1,137 @@
+# Windows-Benchmarks bis 2001 unter QRX OS One 64 (qrx-win32)
+
+Stand 2026-11-30, Branch `claude/qrx-22.5.11`.
+
+Ziel: prüfen, wie weit die Windows-Schicht von QRX OS One 64 (`qrx-win32` mit dem QRX86-Core)
+bekannte Windows-Benchmarks der Jahre 1997 bis 2001 ausführt, angefangen mit Final Reality.
+
+## Kurzfassung
+
+| Programm | Ergebnis |
+| --- | --- |
+| Final Reality 1.01 (Remedy/VNU, 1997), Installer | Das originale InstallShield-3-Setup läuft durch bis „Setup Complete“ und installiert alle 31 Dateien |
+| Final Reality 1.01, Benchmark | **Läuft vollständig**: Lizenzdialog, Hauptmenü, alle 2D- und 3D-Tests, Bus-Transfer-Test, Abspann, Ergebnisseite mit Reality Marks |
+| 3DMark99 MAX, 3DMark2000, 3DMark2001 SE | **Nicht getestet**: UL lehnt Downloads ab, die nicht aus einem Browser kommen (HTTP 403). Mit `--from` lassen sie sich nach einem Download im Browser einspielen |
+| Weitere (Quake II, Unreal, Expendable, SiSoft Sandra 2001, Super PI …) | Nicht getestet: Ihre Quellen (meist archive.org) sind aus dieser Umgebung gesperrt |
+
+Fünf Fehler in `qrx-win32` wurden auf dem Weg gefunden und behoben. Zwei davon betreffen
+QRX OS One 64 direkt, einer davon auch den 32-Bit-Gast (siehe unten).
+
+## Testaufbau
+
+Weder ein Mac mit ARMithlon noch die EC64-Maschine waren in dieser Umgebung verfügbar. Getestet
+wurde deshalb mit dem **64-Bit-Referenzbuild** von `qrx-win32`, also demselben C-Code als
+LP64-Programm auf Linux x86-64. `qrx64-umstieg.md` beschreibt diesen Build als Referenz für den EC64:
+Fflush lief dort Byte für Byte gleich.
+
+Direct3D, OpenGL und Glide gehen in QRX OS One an den Host (`full68k/qrx_hostapi_*.c` der Engine,
+auf dem Mac Metal). Für den Host-Build gibt es dafür jetzt zwei neue Teile:
+
+- `win32/hostapi_inproc.c` (nur mit `-DQRX_INPROC_HOSTAPI`): bindet die Host-APIs direkt in
+  `qrx-win32` ein, so wie `full68k/qrx86_door.c` es über die Tür tut.
+- `tools/qrx86/retrobench/qrx_hostgpu_soft.c`: ein Software-Renderer für `qrx_hostgpu.h`. Er braucht
+  weder EGL noch Metal oder ein Fenster und kann Bilder mit `QRX_HG_CAPTURE` /
+  `QRX_HG_CAPTURE_EVERY` speichern.
+
+Gebaut wird beides mit `tools/qrx86/retrobench/build-host.sh OUTDIR`. Das ergibt `qrx-win32` (wie
+bisher) und `qrx-win32-hg` (mit Direct3D 2-9, OpenGL und Glide in Software). Vulkan ist nicht
+enthalten.
+
+Final Reality wurde mit dem Headless-Backend und einem Skript bedient: Lizenz mit Enter
+bestätigen, dann `clickid 1050` (Run benchmark). Danach lief es ohne Eingriff.
+
+```
+QRX_HG_CAPTURE=hg.ppm QRX_HG_CAPTURE_EVERY=50 qrx-win32-hg -v -s skript.txt -o . ./FR.exe
+```
+
+## Final Reality 1.01
+
+![3D-Tests](screenshots/finalreality-qrxwin32-3d.png)
+
+Oben: Flying Robots mit Texture Mapping, Environment Mapping, beidem zusammen und Transparenz.
+Unten: City, das 3D-Logo, Robots auf dem Holzboden und der Abspann. Alle Bilder kommen aus
+Direct3D (IDirect3D2, `DrawIndexedPrimitive`) über den Software-Renderer.
+
+![Ergebnis](screenshots/finalreality-qrxwin32-results.png)
+
+**Die Zahlen sind keine Leistungsmessung.** Der x86-Code läuft im Interpreter des Hosts, die Uhr
+ist teils virtuell, und gerendert wird in Software. Final Reality erkennt die CPU deshalb als
+„33 MHz Pentium II“. Der Bus-Transfer-Wert (185,57) ist ein Artefakt, weil Kopien in Surfaces hier
+nur Speicherkopien sind, und er bestimmt die Gesamtpunktzahl (328,9). Aussagekräftig ist nur,
+*dass* alles durchläuft.
+
+Laufzeit des ganzen Benchmarks auf dem Linux-Host: etwa 25 Minuten. Der Installer braucht etwa
+19 Minuten. Er endet sauber (Exit 0). Vor den Korrekturen stürzte er am Ende ab (Exit 139).
+
+Was Final Reality braucht und jetzt funktioniert:
+
+- **InstallShield 3:** Der 16-Bit-Starter `SETUP.EXE` wird durch die 32-Bit-Engine ersetzt
+  (`ne.c`). Dazu kommen Dialoge, Bitmaps und das Kopieren der Dateien.
+- **Eigene Laufzeit-DLLs neben dem Programm:** MSVCRT, MSVCP50, MFC42 und MSVCIRT.
+- **DirectDraw:** Moduswechsel auf 640×480×16 mit Flip-Kette und 16-Bit-Offscreen-Surfaces.
+- **Direct3D 5 (IDirect3D2):** Geräteliste und Texturen über `IDirect3DTexture2::Load`, mit
+  Mipmap-Ketten (neu, siehe unten). Dazu Z-Buffer, Blending, Gouraud und Environment Mapping.
+- **Musik und Effekte:** Zwei XM-Module über einen Multimedia-Timer (`timeSetEvent`, siehe unten).
+- **MFC-Property-Sheet** für die Ergebnisse.
+
+Offen:
+
+- In der Szene „Double sided transparent dual texture with gouraud“ ist das Raumschiff nicht zu
+  sehen, nur der Tunnel. Ob das an einem Blend-Modus des Renderers liegt, ist nicht untersucht.
+- Die Tab-Beschriftungen des Ergebnis-Property-Sheets werden abgeschnitten („erall performar“),
+  weil die Breiten der AROS-Schriften nicht passen. Das ist nur kosmetisch.
+- Der Ton-Mischer von Final Reality meldet „Timing screwed: Playing old buffer again“, weil der
+  Interpreter zu langsam ist. Ausgegeben wird der Ton im Host-Build nicht.
+- Nicht geprüft: der AGP-Test, „Advanced options“ und „Save results to file“.
+- **Nicht im Gast geprüft:** Ein Lauf auf dem EC64 bzw. unter ARMithlon steht noch aus.
+  Erwartet wird, dass der Gast sich gleich verhält, da es derselbe Code ist (Big Endian ist für
+  Fflush belegt, für Final Reality nicht).
+
+## Behobene Fehler
+
+| Datei | Fehler | Betrifft |
+| --- | --- | --- |
+| `core/qrx86core.c`, `core/qrx86core.h` | Ohne ARMithlon-Tür bekamen andere Gast-Threads die CPU nur bei API-Aufrufen. Final Reality wartet in einer Schleife ohne API-Aufruf, bis sein `timeSetEvent`-Callback ein Flag löscht, und hing deshalb für immer. Jetzt läuft `yield_hook` alle 65536 Befehle (`X86_YIELD_INTERVAL`) | **QRX OS One 64 (EC64, ohne Tür)** und jeden Host-Build. Der 32-Bit-Gast mit Tür war nicht betroffen. Der experimentelle 68k-JIT-Loop (`run_loop_jit`) hat die Änderung noch nicht |
+| `win32/user.c` | `LB_GETITEMDATA`/`LB_SETITEMDATA` mit Index −1 lasen bzw. schrieben vor dem Array (`(int)a[2] < l->n` ist für −1 wahr). Final Reality fragt so nach. Auf dem Host stürzte das Programm ab, im Gast kam ein falscher Wert zurück. Jetzt gibt es `LB_ERR` | alle |
+| `win32/dx.c` | `DDSCAPS_MIPMAP | DDSCAPS_COMPLEX` legte nur eine Stufe an, und `GetAttachedSurface` antwortete mit `DDERR_NOTFOUND`. Final Reality bricht dann mit „texture:GetAttachedSurface DDERR_NOTFOUND“ ab. Jetzt entsteht die ganze Kette (oder `dwMipMapCount` Stufen); `Release` gibt sie frei, `GetSurfaceDesc` meldet die Anzahl | alle |
+| `win32/pe.c` | Das eigene MSVCRT.DLL wurde nur erkannt, wenn der Programmpfad einen `/` enthielt. `DH0:FR.exe` (Volume-Wurzel) oder ein Aufruf ohne Pfad banden dann die eingebaute CRT, die z. B. `operator new` nicht hat. Jetzt gilt auch `:` | AROS (Volume-Wurzel), Host |
+| `win32/files.c`, `win32/ne.c` | Host-Builds: `C:\WINDOWS` fehlte, und das Setup scheiterte mit „not enough space“, weil es `uninst.exe` dort anlegt. `opendir("")` heißt nur auf AROS „aktuelles Verzeichnis“ | nur Host-Builds (AROS unverändert, `#ifdef`) |
+
+Regression: Der DirectX-3-Test (`dxtest.exe`, `RESULT PASS`) gibt mit dem alten Build, dem neuen
+Build und `qrx-win32-hg` dasselbe Bild aus (gleicher MD5). Die QRXClock-Infoseite ist gleich. Die
+Bilder der analogen und digitalen Uhr zeigen die Uhrzeit und unterscheiden sich daher.
+Die 32-Bit-Differentialtests aus `run-host-tests.sh` liefen hier nicht, weil gcc-multilib fehlt.
+Die Core-Änderung greift nur, wenn ein `yield_hook` gesetzt ist. Das tut nur `qrx-win32` mit
+Threads, nicht `qrx-i386`.
+
+## Benchmarks in QRX OS One einspielen
+
+Die Programme gehören **nicht** in die Distribution und nicht in dieses Repository:
+
+- Final Reality, `help/licence.html`: „a personal, non-transferable and non-exclusive licence … You will not copy, reproduce …“
+- 3DMark (UL, Legacy-Seite): nur zur Unterhaltung, ohne Support, mit Freischaltschlüsseln von UL.
+
+Wie bei der DirectX-Laufzeit (`install-directx.sh`) lädt deshalb ein Skript sie auf Wunsch des Nutzers:
+
+```
+tools/armithlon/install-retrobench.sh [--yes] [--from 3dmark2001.exe]... [Apps-Ordner]
+```
+
+- **Final Reality:** wird von scene.org geladen und per SHA-256 geprüft
+  (`d27ac77087bc7757b881b993a2b19a87df8e8150022097dde0820e96e8526a4b`), dann nach
+  `APPS:windows_games/finalreality-setup` entpackt. In QRX OS One: `Execute S:FinalReality-Setup`,
+  danach `Execute S:FinalReality`. Die Skripte liegen in `tools/armithlon/FinalReality*`.
+- **3DMark99/2000/2001 SE:** im Browser von https://benchmarks.ul.com/legacy-benchmarks laden und
+  mit `--from` übergeben.
+
+## Nächste Schritte
+
+1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
+   Bilder mit dem Software-Renderer vergleichen.
+2. 3DMark99 MAX (Direct3D 6), 3DMark2000 (Direct3D 7) und 3DMark2001 SE (Direct3D 8), sobald die
+   Setups vorliegen. Die Engine kennt Direct3D 7 und 8 schon, mit Lücken (siehe
+   `performance-2026-11-03.md`).
+3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
+   SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
+   legt die Setups bereit.
+4. Den `yield_hook` auch in `run_loop_jit` aufrufen, wenn der 68k-JIT wieder eingeschaltet wird.
