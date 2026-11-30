@@ -458,6 +458,18 @@ static uint32_t s_shutdown(qrx_mos_t *m)
 /* BSD socket option numbers -> host */
 static int opt_to_host(uint32_t level, uint32_t name, int *hl, int *hn)
 {
+    /* IPPROTO_TCP 3, 4, 5 are TCP_KEEPIDLE/KEEPINTVL/KEEPCNT in AmigaOS 4's (clib4's, Roadshow's)
+     * numbering; on BSD stacks 4 is TCP_NOPUSH and on Linux 3 is TCP_CORK, both of which hold
+     * sent data back (curl sets them for keep-alive) */
+    if (level == 6 && name >= 3 && name <= 5) {
+#if defined(TCP_KEEPIDLE) && !defined(__AROS__)
+        *hl = IPPROTO_TCP;
+        *hn = name == 3 ? TCP_KEEPIDLE : name == 4 ? TCP_KEEPINTVL : TCP_KEEPCNT;
+        return 1;
+#else
+        return 0;           /* keep-alive timing: accepted, the stack's own is used */
+#endif
+    }
 #ifdef __AROS__
     *hl = (int)level;
     *hn = (int)name;
