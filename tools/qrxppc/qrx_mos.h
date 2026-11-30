@@ -47,7 +47,7 @@
 #define QRX_MOS_MAX_FILES 64u
 #define QRX_MOS_MAX_LOCKS 256u
 #define QRX_MOS_MAX_ASSIGNS 32u
-#define QRX_MOS_MAX_LIBS 24u
+#define QRX_MOS_MAX_LIBS 48u
 #define QRX_MOS_PATH 512u
 
 /* Reserved code window: never backed by guest memory. */
@@ -66,7 +66,8 @@ enum {
     QRX_MOS_SVC_SPARE0 = 0x18,
     QRX_MOS_SVC_SPARE1 = 0x1C,
     QRX_MOS_SVC_EXIT = 0x80,   /* LR of the main entry */
-    QRX_MOS_SVC_RETURN = 0x84  /* LR of a host-to-guest call */
+    QRX_MOS_SVC_RETURN = 0x84, /* LR of a host-to-guest call */
+    QRX_MOS_SVC_STACKRET = 0x88 /* LR of a function NewPPCStackSwap called */
 };
 
 /* EmulHandle layout (offsets). */
@@ -229,6 +230,7 @@ typedef struct qrx_mos {
     int cur;
     uint32_t ntasks;     /* live tasks */
     int block;           /* set by an HLE call that must wait (QRX_MOS_BLOCK_*) */
+    int jumped;          /* the HLE call set pc, r1, lr itself (NewPPCStackSwap) */
     uint32_t block_arg;
     uint64_t block_until;
     uint32_t forbid;
@@ -297,6 +299,7 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 /* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
 void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr);
+uint32_t qrx_mos_alloc_aligned(qrx_mos_t *m, uint32_t size, uint32_t flags, uint32_t align);
 uint32_t qrx_mos_alloc_size(qrx_mos_t *m, uint32_t addr);
 /* Permanent, never freed (library bases, HLE structures). */
 uint32_t qrx_mos_perm(qrx_mos_t *m, uint32_t size, uint32_t align);
@@ -319,6 +322,7 @@ void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...);
 void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...);
 /* Call library libi's LVO with the 68k registers in the EmulHandle. */
 uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo);
+const char *qrx_mos_lvo_name(const char *lib, int32_t lvo);
 
 /* Tasks (qrx_mos.c). */
 /* Start a task: code is a PPC function or an EmulLibEntry trap; task is an
@@ -333,6 +337,7 @@ int qrx_mos_can_block(qrx_mos_t *m);
 /* End the current task (not the main one) once the HLE call returns. */
 void qrx_mos_end_task(qrx_mos_t *m, int index);
 uint64_t qrx_mos_now_ms(void);
+uint64_t qrx_mos_timers(qrx_mos_t *m);   /* replies due timer requests; next due time or 0 */
 void qrx_mos_sem_released(qrx_mos_t *m, uint32_t sem);
 uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version);
 
@@ -352,6 +357,20 @@ extern const qrx_mos_libdef_t qrx_mos_timer_dev;
 extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
 extern const qrx_mos_libdef_t qrx_mos_diskfont_lib;
+/* not implemented yet: they open and report each call (qrx_mos_stubs.c) */
+extern const qrx_mos_libdef_t qrx_mos_icon_lib;
+extern const qrx_mos_libdef_t qrx_mos_workbench_lib;
+extern const qrx_mos_libdef_t qrx_mos_asl_lib;
+extern const qrx_mos_libdef_t qrx_mos_keymap_lib;
+extern const qrx_mos_libdef_t qrx_mos_clipboard_lib;
+extern const qrx_mos_libdef_t qrx_mos_usergroup_lib;
+extern const qrx_mos_libdef_t qrx_mos_tinygl_lib;
+extern const qrx_mos_libdef_t qrx_mos_screennotify_lib;
+extern const qrx_mos_libdef_t qrx_mos_random_lib;
+extern const qrx_mos_libdef_t qrx_mos_openurl_lib;
+extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
+extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
+
 
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */

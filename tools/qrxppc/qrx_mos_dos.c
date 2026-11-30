@@ -124,11 +124,44 @@ static void apply_relative(char *out, size_t size, const char *base,
     join(out, size, base, tmp);
 }
 
+static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size);
+
 static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 {
+    int r = host_path_(m, amiga, out, size);
+    if (m->trace)
+        qrx_mos_log(m, "  path \"%s\" -> \"%s\"", amiga, r ? out : "-");
+    return r;
+}
+
+static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size)
+{
     const char *colon = strchr(amiga, ':');
-    char vol[64];
+    char vol[64], fixed[QRX_MOS_PATH];
     uint32_t i;
+
+    /* Unix devices MorphOS programs open by name */
+    if (strcmp(amiga, "/dev/urandom") == 0 || strcmp(amiga, "/dev/random") == 0 ||
+        strcmp(amiga, "/dev/null") == 0) {
+#ifdef __AROS__
+        snprintf(out, size, "%s", strcmp(amiga, "/dev/null") == 0 ? "NIL:" : "RANDOM:");
+#else
+        snprintf(out, size, "%s", amiga);
+#endif
+        return 1;
+    }
+    /* "VOL:/name": MorphOS programs build paths as dir + "/" + name; with an
+     * assign such as PROGDIR: the result means the drawer itself, not its
+     * parent (BlueFox: "PROGDIR:/icudt78b.dat") */
+    if (colon && colon[1] == '/' && colon[2] != '/' && colon[2]) {
+        size_t n = (size_t)(colon - amiga) + 1u;
+        if (n + strlen(colon + 2) < sizeof(fixed)) {
+            memcpy(fixed, amiga, n);
+            strcpy(fixed + n, colon + 2);
+            amiga = fixed;
+            colon = amiga + n - 1;
+        }
+    }
 
     if (!colon) {
         const char *cwd = m->cur_dir ? lock_path(m, m->cur_dir) : "";
@@ -594,6 +627,11 @@ static void fill_fib(qrx_mos_t *m, uint32_t fib, const char *name,
     WR32(fib + 120, dir ? 2u : (uint32_t)-3);
     WR32(fib + 124, (uint32_t)st->st_size);
     WR32(fib + 128, (uint32_t)((st->st_size + 511) / 512));
+    /* fib_Size64 and fib_NumBlocks64 (MorphOS V51) in fib_Reserved */
+    WR32(fib + 228, (uint32_t)((uint64_t)st->st_size >> 32));
+    WR32(fib + 232, (uint32_t)st->st_size);
+    WR32(fib + 236, (uint32_t)(((uint64_t)st->st_size + 511) / 512 >> 32));
+    WR32(fib + 240, (uint32_t)(((uint64_t)st->st_size + 511) / 512));
     days = amiga_days(st->st_mtime, &minute, &tick);
     WR32(fib + 132, days);
     WR32(fib + 136, minute);
@@ -676,6 +714,120 @@ static uint32_t d_examinefh(qrx_mos_t *m)
     return DOSTRUE;
 }
 
+/* ExAll(lock D1, buffer D2, size D3, type D4, control D5): as many
+ * ExAllData entries as fit; DOSTRUE while more remain. */
+static uint32_t d_exall(qrx_mos_t *m)
+{
+    static const uint32_t esize[] = { 0, 8, 12, 16, 20, 32, 36, 40 };
+    qrx_mos_lock_t *l = lock_get(m, QRX_D(1));
+    uint32_t buf = QRX_D(2), size = QRX_D(3), type = QRX_D(4), ctl = QRX_D(5);
+    uint32_t pos = 0, prev = 0, count = 0, fixed;
+    struct dirent *de;
+    if (!l || !buf || type < 1 || type > 7) {
+        set_err(m, type > 7 ? ERROR_BAD_NUMBER : ERROR_OBJECT_NOT_FOUND);
+        return 0;
+    }
+    fixed = esize[type];
+    if (!l->dir && !(l->dir = opendir(l->path)))
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    for (;;) {
+        long here = telldir((DIR *)l->dir);
+        char p[QRX_MOS_PATH * 2];
+        struct stat st;
+        uint32_t e, nlen, need, minute, tick, days;
+        if (!(de = readdir((DIR *)l->dir)))
+            break;
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
+            continue;
+        join(p, sizeof(p), l->path, de->d_name);
+        if (stat(p, &st) != 0)
+            continue;
+        nlen = (uint32_t)strlen(de->d_name) + 1u;
+        need = (fixed + nlen + 3u + (type >= 6 ? 1u : 0u)) & ~3u;
+        if (pos + need > size) {
+            seekdir((DIR *)l->dir, here);   /* the next call starts with it */
+            if (!count) {
+                set_err(m, ERROR_NO_FREE_STORE);
+                return 0;
+            }
+            if (ctl)
+                WR32(ctl, count);
+            return DOSTRUE;
+        }
+        e = buf + pos;
+        memset(m->mem + e, 0, need);
+        WR32(e + 4, e + fixed);
+        qrx_mos_put(m, e + fixed, de->d_name, nlen);
+        if (type >= 2) WR32(e + 8, S_ISDIR(st.st_mode) ? 2u : (uint32_t)-3);
+        if (type >= 3) WR32(e + 12, (uint32_t)st.st_size);
+        if (type >= 5) {
+            days = amiga_days(st.st_mtime, &minute, &tick);
+            WR32(e + 20, days);
+            WR32(e + 24, minute);
+            WR32(e + 28, tick);
+        }
+        if (type >= 6) WR32(e + 32, e + fixed + nlen - 1u);   /* an empty comment */
+        if (prev)
+            WR32(prev, e);
+        prev = e;
+        pos += need;
+        count++;
+    }
+    closedir((DIR *)l->dir);
+    l->dir = NULL;
+    if (ctl)
+        WR32(ctl, count);
+    set_err(m, ERROR_NO_MORE_ENTRIES);
+    return 0;
+}
+
+static uint32_t d_exallend(qrx_mos_t *m)
+{
+    qrx_mos_lock_t *l = lock_get(m, QRX_D(1));
+    if (l && l->dir) {
+        closedir((DIR *)l->dir);
+        l->dir = NULL;
+    }
+    return 0;
+}
+
+/* MorphOS' 64-bit calls: SystemV entries, r3 = DOSBase.  The 32-bit
+ * functions do the work, with their register arguments set. */
+static uint32_t sysv2(qrx_mos_t *m, uint32_t (*fn)(qrx_mos_t *))
+{
+    qrx_mos_setreg(m, QRX_MOS_EH_D(1), QRX_R(4));
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), QRX_R(5));
+    return fn(m);
+}
+
+static uint32_t d_examine64(qrx_mos_t *m) { return sysv2(m, d_examine); }
+static uint32_t d_exnext64(qrx_mos_t *m) { return sysv2(m, d_exnext); }
+static uint32_t d_examinefh64(qrx_mos_t *m) { return sysv2(m, d_examinefh); }
+
+/* Seek64(fh r4, position r5:r6, mode r7): the old position in r3:r4 */
+static uint32_t d_seek64(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_R(4));
+    int64_t pos = (int64_t)(((uint64_t)QRX_R(5) << 32) | QRX_R(6));
+    int32_t mode = (int32_t)QRX_R(7);
+    int whence = mode < 0 ? SEEK_SET : mode > 0 ? SEEK_END : SEEK_CUR;
+    off_t old;
+    if (!f || f->is_std) {
+        set_err(m, ERROR_SEEK_ERROR);
+        QRX_R(4) = 0xFFFFFFFFu;
+        return 0xFFFFFFFFu;
+    }
+    f->ungot = -1;
+    old = ftello(f->fp);
+    if (fseeko(f->fp, (off_t)pos, whence) != 0) {
+        set_err(m, ERROR_SEEK_ERROR);
+        QRX_R(4) = 0xFFFFFFFFu;
+        return 0xFFFFFFFFu;
+    }
+    QRX_R(4) = (uint32_t)(uint64_t)old;
+    return (uint32_t)((uint64_t)old >> 32);
+}
+
 static uint32_t d_createdir(qrx_mos_t *m)
 {
     char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2], full[QRX_MOS_PATH];
@@ -730,6 +882,10 @@ static uint32_t d_exit(qrx_mos_t *m)
 #define NP_NAME 0x800003F4u
 #define NP_PRIORITY 0x800003F5u
 #define NP_ARGUMENTS 0x800003FDu
+#define NP_USERDATA 0x80000403u
+#define NP_TASKMSGPORT 0x80000405u
+#define NP_PPC_ARG1 0x8000044Du    /* ..NP_PPC_ARG8 = +7: r3..r10 of a PPC entry */
+#define NP_PPCSTACKSIZE 0x80000455u
 
 static int tag_get(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t *val)
 {
@@ -769,10 +925,25 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
         qrx_mos_str(m, v, name, sizeof(name));
     if (tag_get(m, tags, NP_STACKSIZE, &v) && v > stack)
         stack = v;
+    if (tag_get(m, tags, NP_PPCSTACKSIZE, &v) && v > stack)
+        stack = v;
     p = qrx_mos_spawn(m, entry, 0, name, stack, 0);
     if (!p) {
         set_err(m, ERROR_NO_FREE_STORE);
         return 0;
+    }
+    {
+        int i = qrx_mos_task_index(m, p), k;
+        for (k = 0; k < 8 && i >= 0; k++)
+            if (tag_get(m, tags, NP_PPC_ARG1 + (uint32_t)k, &v))
+                m->tasks[i].cpu.gpr[3 + k] = v;
+    }
+    if (tag_get(m, tags, NP_USERDATA, &v))
+        WR32(p + 88, v);                       /* tc_UserData */
+    if (tag_get(m, tags, NP_TASKMSGPORT, &v) && v) {
+        /* a message port for the new task, its pointer stored for the caller
+         * (the task's own pr_MsgPort serves) */
+        WR32(v, p + 92);
     }
     if (tag_get(m, tags, NP_INPUT, &v))
         WR32(p + 156, v);
@@ -1878,6 +2049,13 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -90, "UnLock", d_unlock, 0 },
     { -96, "DupLock", d_duplock, 0 },
     { -102, "Examine", d_examine, 0 },
+    { -432, "ExAll", d_exall, 0 },
+    { -990, "ExAllEnd", d_exallend, 0 },
+    /* SystemV entries (the vector's address word 2 bytes further down) */
+    { -1068, "Seek64", d_seek64, 1 },
+    { -1146, "Examine64", d_examine64, 1 },
+    { -1152, "ExNext64", d_exnext64, 1 },
+    { -1158, "ExamineFH64", d_examinefh64, 1 },
     { -108, "ExNext", d_exnext, 0 },
     { -120, "CreateDir", d_createdir, 0 },
     { -126, "CurrentDir", d_currentdir, 0 },

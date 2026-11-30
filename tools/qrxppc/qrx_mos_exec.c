@@ -189,6 +189,12 @@ static uint32_t f_allocvec(qrx_mos_t *m)
     return qrx_mos_alloc(m, QRX_D(0), QRX_D(1));
 }
 
+/* AllocVecAligned(size r4, flags r5, align r6), AllocMemAligned likewise: SystemV */
+static uint32_t f_allocvecaligned(qrx_mos_t *m)
+{
+    return qrx_mos_alloc_aligned(m, QRX_R(4), QRX_R(5), QRX_R(6));
+}
+
 static uint32_t f_freevec(qrx_mos_t *m)
 {
     qrx_mos_dealloc(m, QRX_A(1));
@@ -241,11 +247,15 @@ static uint32_t f_createpool(qrx_mos_t *m)
 static uint32_t pool_alloc(qrx_mos_t *m, uint32_t pool, uint32_t size)
 {
     uint32_t b;
-    if (RD32(pool) != POOL_MAGIC)
+    if (RD32(pool) != POOL_MAGIC) {
+        qrx_mos_log(m, "AllocPooled: 0x%08x is no pool (0x%08x)", pool, RD32(pool));
         return 0;
+    }
     b = qrx_mos_alloc(m, size, RD32(pool + 8));
-    if (!b)
+    if (!b) {
+        qrx_mos_log(m, "AllocPooled(%u): out of guest memory", size);
         return 0;
+    }
     WR32(b - 8, pool);
     WR32(b - 4, RD32(pool + 4));
     WR32(pool + 4, b);
@@ -380,6 +390,29 @@ static uint32_t f_setexcept(qrx_mos_t *m)
     return old;
 }
 
+/* Nothing else can run: sleep until the next timer request is due (or a
+ * window event), then reply it.  0 when there is nothing to wait for. */
+static int sleep_for_timer(qrx_mos_t *m)
+{
+    uint64_t next = qrx_mos_timers(m), now;
+    if (!next)
+        return 0;
+    now = qrx_mos_now_ms();
+    if (next > now) {
+        struct timespec ts;
+        uint64_t d = next - now;
+        if (d > 50u && m->depth == 0 && qrx_mos_gui_active(m))
+            d = 50u;   /* keep the windows going */
+        ts.tv_sec = (time_t)(d / 1000u);
+        ts.tv_nsec = (long)(d % 1000u) * 1000000L;
+        nanosleep(&ts, NULL);
+        if (m->gui)
+            qrx_mos_gui_pump(m);
+    }
+    qrx_mos_timers(m);
+    return 1;
+}
+
 static uint32_t f_wait(qrx_mos_t *m)
 {
     uint32_t mask = QRX_D(0), got = m->sig_recvd & mask;
@@ -393,7 +426,15 @@ static uint32_t f_wait(qrx_mos_t *m)
         m->block_arg = mask;
         return 0;
     }
-    /* The only task: its windows (and CTRL-C) can still wake it. */
+    /* The only task: its timer requests, windows (and CTRL-C) can still wake it. */
+    while (!m->exited && sleep_for_timer(m)) {
+        got = m->sig_recvd & mask;
+        if (got) {
+            m->sig_recvd &= ~got;
+            sync_signals(m);
+            return got;
+        }
+    }
     while (m->depth == 0 && qrx_mos_gui_active(m) && !m->exited) {
         qrx_mos_gui_wait(m);
         got = m->sig_recvd & mask;
@@ -502,6 +543,11 @@ static uint32_t f_waitport(qrx_mos_t *m)
         m->block = QRX_MOS_BLOCK_SIGNALS;
         m->block_arg = bit;
         return 0;
+    }
+    while (!m->exited && sleep_for_timer(m)) {
+        head = RD32(port + 20);
+        if (head && RD32(head + LN_SUCC))
+            return head;
     }
     while (m->depth == 0 && qrx_mos_gui_active(m) && !m->exited) {
         qrx_mos_gui_wait(m);
@@ -894,25 +940,84 @@ static void now_tv(uint32_t *secs, uint32_t *micro, int eclock)
     *micro = (uint32_t)tv.tv_usec;
 }
 
+/* Pending timer requests (SendIO of TR_ADDREQUEST): replied when due by
+ * qrx_mos_timers(), which the scheduler calls. */
+#define MAX_TIMERS 256
+static struct { qrx_mos_t *m; uint32_t io; uint64_t due; } timers[MAX_TIMERS];
+
+/* when a TR_ADDREQUEST is due, in host milliseconds */
+static uint64_t timer_due(qrx_mos_t *m, uint32_t io)
+{
+    uint32_t s = RD32(io + 32), us = RD32(io + 36), unit = RD32(io + 24);
+    uint64_t now = qrx_mos_now_ms(), d;
+    if (unit == 2 || unit == 4) {   /* UNIT_WAITUNTIL / UNIT_WAITECLOCK: absolute */
+        uint32_t ns, nus;
+        int64_t diff;
+        now_tv(&ns, &nus, unit == 4);
+        diff = ((int64_t)s - (int64_t)ns) * 1000 + ((int64_t)us - (int64_t)nus) / 1000;
+        return diff > 0 ? now + (uint64_t)diff : now;
+    }
+    d = (uint64_t)s * 1000u + us / 1000u;
+    if (d > 3600u * 1000u * 24u)
+        d = 3600u * 1000u * 24u;
+    return now + d;
+}
+
+static void reply_io(qrx_mos_t *m, uint32_t io)
+{
+    uint32_t port = RD32(io + 14);
+    if (port)
+        put_msg(m, port, io);
+    qrx_mos_wr8(m, io + LN_TYPE, 7);   /* NT_REPLYMSG */
+}
+
+uint64_t qrx_mos_timers(qrx_mos_t *m)
+{
+    uint64_t now = qrx_mos_now_ms(), next = 0;
+    int i;
+    for (i = 0; i < MAX_TIMERS; i++) {
+        if (timers[i].m != m || !timers[i].io)
+            continue;
+        if (timers[i].due <= now) {
+            uint32_t io = timers[i].io;
+            timers[i].io = 0;
+            timers[i].m = NULL;
+            reply_io(m, io);
+        } else if (!next || timers[i].due < next) {
+            next = timers[i].due;
+        }
+    }
+    return next;
+}
+
+static int timer_pending(qrx_mos_t *m, uint32_t io)
+{
+    int i;
+    for (i = 0; i < MAX_TIMERS; i++)
+        if (timers[i].m == m && timers[i].io == io)
+            return i;
+    return -1;
+}
+
+static int is_timer_add(qrx_mos_t *m, uint32_t io)
+{
+    uint32_t dev = RD32(io + 20);
+    return dev && dev == timer_base(m) && qrx_mos_rd16(m, io + 28) == 9;
+}
+
 static void do_io(qrx_mos_t *m, uint32_t io)
 {
     uint32_t dev = RD32(io + 20);
     uint16_t cmd = qrx_mos_rd16(m, io + 28);
     qrx_mos_wr8(m, io + 31, 0);
     if (dev && dev == timer_base(m)) {
-        if (cmd == 9) { /* TR_ADDREQUEST */
-            uint32_t s = RD32(io + 32), us = RD32(io + 36);
-            uint32_t unit = RD32(io + 24);
-            if (unit == 2 || unit == 4) { /* UNIT_WAITUNTIL/WAITECLOCK */
-                s = 0;
-                us = 0;
-            }
-            if (s > 3600u)
-                s = 3600u;
-            {
+        if (cmd == 9) { /* TR_ADDREQUEST, synchronous (DoIO with one task) */
+            uint64_t due = timer_due(m, io), now = qrx_mos_now_ms();
+            if (due > now) {
                 struct timespec ts;
-                ts.tv_sec = (time_t)s + us / 1000000u;
-                ts.tv_nsec = (long)(us % 1000000u) * 1000L;
+                uint64_t d = due - now;
+                ts.tv_sec = (time_t)(d / 1000u);
+                ts.tv_nsec = (long)(d % 1000u) * 1000000L;
                 nanosleep(&ts, NULL);
             }
             return;
@@ -983,28 +1088,72 @@ static uint32_t f_closedevice(qrx_mos_t *m)
 static uint32_t f_doio(qrx_mos_t *m)
 {
     uint32_t io = QRX_A(1);
+    if (is_timer_add(m, io) && qrx_mos_can_block(m)) {
+        /* the other tasks run meanwhile; the call returns 0 when woken */
+        qrx_mos_wr8(m, io + 31, 0);
+        m->block = QRX_MOS_BLOCK_SLEEP;
+        m->block_until = timer_due(m, io);
+        return 0;
+    }
     do_io(m, io);
     return (uint32_t)(int32_t)(int8_t)qrx_mos_rd8(m, io + 31);
 }
 
 static uint32_t f_sendio(qrx_mos_t *m)
 {
-    uint32_t io = QRX_A(1), port = RD32(io + 14);
+    uint32_t io = QRX_A(1);
+    if (is_timer_add(m, io)) {
+        int i;
+        for (i = 0; i < MAX_TIMERS; i++)
+            if (!timers[i].io)
+                break;
+        if (i < MAX_TIMERS) {
+            qrx_mos_wr8(m, io + 31, 0);
+            qrx_mos_wr8(m, io + LN_TYPE, 5);   /* NT_MESSAGE: in progress */
+            timers[i].m = m;
+            timers[i].io = io;
+            timers[i].due = timer_due(m, io);
+            return 0;
+        }
+    }
     do_io(m, io);
-    if (port)
-        put_msg(m, port, io);
-    qrx_mos_wr8(m, io + LN_TYPE, 7);
+    reply_io(m, io);
     return 0;
 }
 
 static uint32_t f_checkio(qrx_mos_t *m)
 {
-    return QRX_A(1);
+    uint32_t io = QRX_A(1);
+    qrx_mos_timers(m);
+    return timer_pending(m, io) >= 0 ? 0 : io;
 }
 
 static uint32_t f_waitio(qrx_mos_t *m)
 {
     uint32_t io = QRX_A(1);
+    int i = timer_pending(m, io);
+    if (i >= 0) {
+        if (qrx_mos_can_block(m)) {
+            /* wait for the reply's signal (or the time it is due); the call
+             * then runs again and takes the reply off the port */
+            uint32_t port = RD32(io + 14);
+            m->block = QRX_MOS_BLOCK_SIGNALS;
+            m->block_arg = port ? 1u << (qrx_mos_rd8(m, port + 15) & 31u) : 0;
+            m->block_until = timers[i].due;
+            return 0;
+        }
+        {
+            uint64_t now = qrx_mos_now_ms();
+            if (timers[i].due > now) {
+                struct timespec ts;
+                uint64_t d = timers[i].due - now;
+                ts.tv_sec = (time_t)(d / 1000u);
+                ts.tv_nsec = (long)(d % 1000u) * 1000000L;
+                nanosleep(&ts, NULL);
+            }
+            qrx_mos_timers(m);
+        }
+    }
     if (qrx_mos_rd8(m, io + LN_TYPE) == 7 && RD32(io + LN_SUCC) &&
         RD32(io + LN_PRED))
         node_remove(m, io);
@@ -1013,7 +1162,14 @@ static uint32_t f_waitio(qrx_mos_t *m)
 
 static uint32_t f_abortio(qrx_mos_t *m)
 {
-    (void)m;
+    uint32_t io = QRX_A(1);
+    int i = timer_pending(m, io);
+    if (i >= 0) {
+        timers[i].io = 0;
+        timers[i].m = NULL;
+        qrx_mos_wr8(m, io + 31, (uint8_t)-2);   /* IOERR_ABORTED */
+        reply_io(m, io);
+    }
     return 0;
 }
 
@@ -1126,10 +1282,261 @@ static uint32_t f_getcc(qrx_mos_t *m)
 /* MorphOS NewGetSystemAttrsA(Data A0, DataSize D0, Type D1, Tags A1). */
 static uint32_t f_newgetsystemattrs(qrx_mos_t *m)
 {
+    uint32_t data = QRX_A(0), size = QRX_D(0);
+    uint64_t v;
+    switch (QRX_D(1)) {
+    case 0x0: {   /* SYSTEM: a string */
+        static const char sys[] = "MorphOS (QRXMorphOS)";
+        uint32_t n = (uint32_t)sizeof(sys);
+        if (!data || !size)
+            return 0;
+        if (n > size)
+            n = size;
+        qrx_mos_put(m, data, sys, n);
+        qrx_mos_wr8(m, data + n - 1, 0);
+        return n;
+    }
+    case 0x1: v = 0; break;                     /* MACHINE: unknown */
+    case 0x2: v = 0x000C; break;                /* CPUVERSION: 7400 (G4) */
+    case 0x3: v = 0x0209; break;
+    case 0x4: v = 1000000000u; break;           /* CPUCLOCK */
+    case 0x5: v = 133000000u; break;            /* BUSCLOCK */
+    case 0x10: case 0x13: v = 32768; break;     /* L1 sizes */
+    case 0x11: case 0x14: v = 1024; break;
+    case 0x12: case 0x15: case 0x22: case 0x25: v = 32; break;   /* line sizes */
+    case 0x20: case 0x23: v = 1048576; break;   /* L2 */
+    case 0x21: case 0x24: v = 32768; break;
+    case 0x50: v = 1; break;                    /* FPU */
+    case 0x51: case 0x52: case 0x53: case 0x63: v = 0; break;   /* no AltiVec etc. */
+    case 0x60: v = 32; break;                   /* RESERVATIONSIZE */
+    case 0x61: v = QRX_PPC_TB_HZ; break;
+    case 0x100: v = 4096; break;                /* PAGESIZE */
+    case 0x101: v = 1; break;                   /* CPUCOUNT */
+    case 0x200: v = QRX_PPC_TB_HZ; break;       /* TBCLOCKFREQUENCY */
+    case 0x201: v = qrx_ppc_host_tb(); break;   /* UPTIMETICKS */
+    case 0x217: v = QRX_MOS_EH_SIZE; break;     /* EMULHANDLESIZE */
+    default:
+        if (m->trace)
+            qrx_mos_log(m, "NewGetSystemAttrsA type 0x%x size %u: unknown", QRX_D(1), size);
+        return 0;
+    }
+    if (!data)
+        return 0;
+    if (size >= 8) {
+        WR32(data, (uint32_t)(v >> 32));
+        WR32(data + 4, (uint32_t)v);
+    } else if (size >= 4) {
+        WR32(data, (uint32_t)v);
+    } else if (size == 2) {
+        qrx_mos_wr16(m, data, (uint16_t)v);
+    } else if (size == 1) {
+        qrx_mos_wr8(m, data, (uint8_t)v);
+    }
+    return 1;
+}
+
+/* MorphOS NewGetTaskAttrsA(Task A0, Data A1, DataSize D0, Type D1, Tags A2):
+ * the attributes programs ask for (stack size and bounds, name, signals) */
+static uint32_t f_newgettaskattrs(qrx_mos_t *m)
+{
+    uint32_t task = QRX_A(0) ? QRX_A(0) : m->tasks[m->cur].process, data = QRX_A(1), v;
+    uint32_t lo = RD32(task + 58), hi = RD32(task + 62);
+    if (!data)
+        return 0;
+    switch (QRX_D(1)) {
+    case 0x1: v = RD32(task + 10); break;                 /* NAME */
+    case 0x2: v = (uint32_t)(int32_t)(int8_t)qrx_mos_rd8(m, task + 9); break;   /* PRI */
+    case 0x3: v = qrx_mos_rd8(m, task + 8); break;        /* TYPE */
+    case 0x4: v = 2; break;                               /* STATE: running */
+    case 0x6: v = m->sig_alloc; break;
+    case 0x7: v = m->tasks[m->cur].sig_wait; break;
+    case 0x8: v = m->sig_recvd; break;
+    case 0xE: case 0xF: v = hi - lo; break;               /* STACKSIZE(_M68K) */
+    case 0x10: case 0x11: v = hi - m->ppc.cpu.gpr[1]; break;   /* USEDSTACKSIZE */
+    case 0x26: case 0x28: v = lo; break;                  /* SPLOWER */
+    case 0x27: case 0x29: v = hi; break;                  /* SPUPPER */
+    case 0x2B: v = RD32(task + 88); break;                /* USERDATA: tc_UserData */
+    case 0x2D: {                                          /* EMULHANDLE */
+        int k = qrx_mos_task_index(m, task);
+        v = k >= 0 ? m->tasks[k].emul : m->emul;
+        break;
+    }
+    case 0x33: {                                          /* PID: task index + 1 */
+        int k = qrx_mos_task_index(m, task);
+        v = (uint32_t)(k >= 0 ? k : 0) + 1u;
+        break;
+    }
+    default:
+        if (m->trace)
+            qrx_mos_log(m, "NewGetTaskAttrsA type 0x%x: unknown", QRX_D(1));
+        return 0;
+    }
+    if (QRX_D(0) >= 4)
+        WR32(data, v);
+    else if (QRX_D(0) == 2)
+        qrx_mos_wr16(m, data, (uint16_t)v);
+    else if (QRX_D(0) == 1)
+        qrx_mos_wr8(m, data, (uint8_t)v);
+    return 1;
+}
+
+/* MorphOS NewPPCStackSwap(StackSwapStruct A0, function A1, PPCStackSwapArgs A2):
+ * the function runs on the new stack with args[0..7] in r3..r10; when it
+ * returns, QRX_MOS_SVC_STACKRET goes back.  Done in the guest itself, not as
+ * a nested call, so the task can still be switched while it runs. */
+static uint32_t f_newppcstackswap(qrx_mos_t *m)
+{
+    uint32_t sss = QRX_A(0), func = QRX_A(1), args = QRX_A(2), task = m->tasks[m->cur].process;
+    uint32_t sp, f, i;
+    if (!sss || !func)
+        return 0;
+    sp = RD32(sss + 8);
+    if (!sp || sp <= RD32(sss) || sp > RD32(sss + 4))
+        sp = RD32(sss + 4);      /* stk_Pointer unset: the top of the new stack */
     if (m->trace)
-        qrx_mos_log(m, "NewGetSystemAttrsA type %u size %u: unknown", QRX_D(1),
-                    QRX_D(0));
+        qrx_mos_log(m, "NewPPCStackSwap: stack %08x..%08x sp %08x, function %08x",
+                    RD32(sss), RD32(sss + 4), RD32(sss + 8), func);
+    /* 256 bytes of room above the first frame: code may store into its
+     * caller's frame (argument save area) */
+    f = (sp - 256u) & ~15u;
+    qrx_mos_wr32(m, f, 0);                         /* back chain */
+    qrx_mos_wr32(m, f + 8, m->ppc.cpu.lr);         /* where the caller continues */
+    qrx_mos_wr32(m, f + 12, m->ppc.cpu.gpr[1]);
+    qrx_mos_wr32(m, f + 16, RD32(task + 58));
+    qrx_mos_wr32(m, f + 20, RD32(task + 62));
+    qrx_mos_wr32(m, task + 58, RD32(sss));
+    qrx_mos_wr32(m, task + 62, RD32(sss + 4));
+    for (i = 0; i < 8; i++)
+        m->ppc.cpu.gpr[3 + i] = args ? RD32(args + i * 4) : 0;
+    m->ppc.cpu.gpr[1] = f;
+    m->ppc.cpu.lr = QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_STACKRET;
+    m->ppc.cpu.pc = func;
+    m->jumped = 1;
     return 0;
+}
+
+/* ------------------------------------------------------------------ TLS
+ * MorphOS 3 thread-local storage (TLSAllocA, TLSFree, TLSGetValue,
+ * TLSSetValue, TLSCallDestructors): SystemV entries, r3 = SysBase.  The
+ * slots are per QRXMorphOS task. */
+#define TLS_SLOTS 256
+
+typedef struct {
+    uint8_t used[TLS_SLOTS];
+    uint32_t destructor[TLS_SLOTS], userdata[TLS_SLOTS];
+    uint32_t value[QRX_MOS_MAX_TASKS][TLS_SLOTS];
+} tls_t;
+
+static tls_t *tls(qrx_mos_t *m)
+{
+    static qrx_mos_t *owner;
+    static tls_t *t;
+    if (owner != m) {   /* one program per QRXMorphOS process */
+        free(t);
+        t = (tls_t *)calloc(1, sizeof(*t));
+        owner = m;
+    }
+    return t;
+}
+
+static uint32_t f_tlsalloc(qrx_mos_t *m)
+{
+    tls_t *t = tls(m);
+    uint32_t i, list = QRX_R(4), guard = 0;
+    for (i = 1; t && i < TLS_SLOTS; i++)
+        if (!t->used[i])
+            break;
+    if (!t || i == TLS_SLOTS)
+        return 0xFFFFFFFFu;   /* TLS_INVALID_INDEX */
+    t->used[i] = 1;
+    t->destructor[i] = t->userdata[i] = 0;
+    while (list && guard++ < 64 && RD32(list)) {   /* TLSTAG_DESTRUCTOR, TLSTAG_USERDATA */
+        if (RD32(list) == 0x80120000u)
+            t->destructor[i] = RD32(list + 4);
+        else if (RD32(list) == 0x80120001u)
+            t->userdata[i] = RD32(list + 4);
+        list += 8;
+    }
+    {
+        int k;
+        for (k = 0; k < (int)QRX_MOS_MAX_TASKS; k++)
+            t->value[k][i] = 0;
+    }
+    return i;
+}
+
+static uint32_t f_tlsfree(qrx_mos_t *m)
+{
+    tls_t *t = tls(m);
+    uint32_t i = QRX_R(4);
+    if (!t || i == 0 || i >= TLS_SLOTS || !t->used[i])
+        return 0;
+    t->used[i] = 0;
+    return 1;   /* TRUE on success */
+}
+
+static uint32_t f_tlsgetvalue(qrx_mos_t *m)
+{
+    tls_t *t = tls(m);
+    uint32_t i = QRX_R(4);
+    return (t && i < TLS_SLOTS && t->used[i]) ? t->value[m->cur][i] : 0;
+}
+
+static uint32_t f_tlssetvalue(qrx_mos_t *m)
+{
+    tls_t *t = tls(m);
+    uint32_t i = QRX_R(4);
+    if (!t || i == 0 || i >= TLS_SLOTS || !t->used[i])
+        return 0;
+    t->value[m->cur][i] = QRX_R(5);
+    return 1;   /* TRUE on success: libnix frees its block on 0 */
+}
+
+static uint32_t f_tlscalldestructors(qrx_mos_t *m)
+{
+    tls_t *t = tls(m);
+    int k = QRX_R(4) ? qrx_mos_task_index(m, QRX_R(4)) : m->cur;
+    uint32_t i;
+    if (!t || k < 0)
+        return 0;
+    for (i = 1; i < TLS_SLOTS; i++) {
+        uint32_t v = t->value[k][i];
+        if (t->used[i] && v && t->destructor[i]) {
+            uint32_t args[2];
+            args[0] = v;
+            args[1] = t->userdata[i];
+            t->value[k][i] = 0;
+            qrx_mos_call_ppc(m, t->destructor[i], args, 2);
+        }
+    }
+    return 0;
+}
+
+/* NewSetTaskAttrsA(Task A0, Data A1, DataSize D0, Type D1, Tags A2) */
+static uint32_t f_newsettaskattrs(qrx_mos_t *m)
+{
+    uint32_t task = QRX_A(0) ? QRX_A(0) : m->tasks[m->cur].process, data = QRX_A(1);
+    uint32_t v = data ? (QRX_D(0) >= 4 ? RD32(data) : QRX_D(0) == 2 ? qrx_mos_rd16(m, data)
+                                                                     : qrx_mos_rd8(m, data)) : 0;
+    switch (QRX_D(1)) {
+    case 0x1: WR32(task + 10, v); break;                  /* NAME */
+    case 0x2: qrx_mos_wr8(m, task + 9, (uint8_t)v); break;   /* PRI */
+    case 0x2B: WR32(task + 88, v); break;                 /* USERDATA */
+    default:   /* trap ports and code, exception handlers: accepted, unused */
+        if (m->trace)
+            qrx_mos_log(m, "NewSetTaskAttrsA type 0x%x ignored", QRX_D(1));
+        break;
+    }
+    return 1;
+}
+
+/* FindTaskByPID(pid r4), SystemV: our PIDs are task index + 1 */
+static uint32_t f_findtaskbypid(qrx_mos_t *m)
+{
+    uint32_t pid = QRX_R(4);
+    if (pid == 0 || pid > QRX_MOS_MAX_TASKS || m->tasks[pid - 1].state == QRX_MOS_TASK_FREE)
+        return 0;
+    return m->tasks[pid - 1].process;
 }
 
 static uint32_t f_findresident(qrx_mos_t *m)
@@ -1214,9 +1621,21 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -708, "AllocPooled", f_allocpooled, 0 },
     { -714, "FreePooled", f_freepooled, 0 },
     { -720, "AttemptSemaphoreShared", f_attemptsemaphore, 0 },
+    { -738, "NewGetTaskAttrsA", f_newgettaskattrs, 0 },
+    { -744, "NewSetTaskAttrsA", f_newsettaskattrs, 0 },
     { -762, "CachePreDMA", f_nop, 0 },
+    { -804, "NewPPCStackSwap", f_newppcstackswap, 0 },
     { -768, "CachePostDMA", f_nop, 0 },
     { -906, "NewGetSystemAttrsA", f_newgetsystemattrs, 0 },
+    /* SystemV entries: PPC callers read the function from the vector's address word */
+    { -996, "FindTaskByPID", f_findtaskbypid, 1 },
+    { -936, "AllocMemAligned", f_allocvecaligned, 1 },
+    { -942, "AllocVecAligned", f_allocvecaligned, 1 },
+    { -1086, "TLSAllocA", f_tlsalloc, 1 },
+    { -1092, "TLSFree", f_tlsfree, 1 },
+    { -1098, "TLSGetValue", f_tlsgetvalue, 1 },
+    { -1104, "TLSSetValue", f_tlssetvalue, 1 },
+    { -1110, "TLSCallDestructors", f_tlscalldestructors, 1 },
 };
 
 const qrx_mos_libdef_t qrx_mos_exec_lib = {
