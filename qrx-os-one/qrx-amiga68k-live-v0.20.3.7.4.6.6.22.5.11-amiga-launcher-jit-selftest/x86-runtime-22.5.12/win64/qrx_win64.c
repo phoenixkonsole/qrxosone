@@ -462,7 +462,7 @@ static t64 *new_thread(qwin *w, uint64_t start, uint64_t param, uint32_t stack_s
     for (i = 0; i < W64_MAXTHR; i++) if (!g_thr[i].used) { t = &g_thr[i]; break; }
     if (!t) return NULL;
     if (!main_thread) { x64_init(&t->c); x64_share_mem(&t->c, &g_thr[0].c); }
-    t->used = 1; t->done = 0; t->tid = 0x100 + (uint32_t)i * 4u; t->handle = 0x6400 + (uint32_t)i; t->last_error = 0; t->wake_ms = 0;
+    t->used = 1; t->done = 0; t->tid = 0x100 + (uint32_t)i * 4u; t->handle = 0x6E000000u + (uint32_t)i * 4u; t->last_error = 0; t->wake_ms = 0;
     t->c.user = w; t->c.int_hook = api_hook; t->c.cpu_level = g_thr[0].c.cpu_level;
     teb = t->teb = W64_TEB_BASE + (uint32_t)i * 0x2000u;
     x86_map(&w->cpu, teb, 0x2000, 1);
@@ -1225,7 +1225,40 @@ static uint64_t k_GetFileInformationByHandleEx(qwin *w, x64cpu *c, uint64_t *a)
     tfree(w, t);
     return ok;
 }
-static uint64_t k_SetFileInformationByHandle(qwin *w, x64cpu *c, uint64_t *a) { return 1; }
+/* SetFileInformationByHandle: rename (FileRenameInfo 3 / Ex 22), delete (FileDispositionInfo 4 / Ex 21), end of file (6) */
+static uint64_t k_SetFileInformationByHandle(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t cls = (uint32_t)A(1);
+    uint64_t in = A(2);
+    if (cls == 3 || cls == 22) {
+        wchar16 wn[600]; char win[600], host[1200];
+        uint32_t n = rd32(in + 16) / 2u, i, e;
+        int replace = cls == 22 ? (rd32(in) & 1) : (rd32(in) & 0xFF) != 0;
+        if (n > 599) n = 599;
+        for (i = 0; i < n; i++) wn[i] = (wchar16)(rd32(in + 20 + i * 2u) & 0xFFFF);
+        wn[n] = 0;
+        w2a(win, wn, 600);
+        qw_fs_map(w, win, host, sizeof host);
+        if ((e = (uint32_t)qw_file_rename((uint32_t)A(0), host, replace)) != 0) { w->last_error = e; return 0; }
+        return 1;
+    }
+    if (cls == 4) return qw_file_delete_on_close((uint32_t)A(0), (rd32(in) & 0xFF) != 0);
+    if (cls == 21) {
+        const char *h = qw_file_host((uint32_t)A(0));
+        if ((rd32(in) & 3) == 3 && h) { remove(h); return 1; }       /* DELETE | POSIX_SEMANTICS: gone now */
+        return qw_file_delete_on_close((uint32_t)A(0), rd32(in) & 1);
+    }
+    if (cls == 6) {
+        uint64_t size = rd64(in);
+        uint32_t hi = tmp32(w, 4), r;
+        wr32(hi, (uint32_t)(size >> 32));
+        hle_call(w, "kernel32", "SetFilePointer", 4, (uint32_t)A(0), (uint32_t)size, hi, 0);
+        r = hle_call(w, "kernel32", "SetEndOfFile", 1, (uint32_t)A(0));
+        tfree(w, hi);
+        return r;
+    }
+    return 1;
+}
 static uint64_t k_GetSystemTimePrecise(qwin *w, x64cpu *c, uint64_t *a) { return k_GetSystemTimeAsFileTime(w, c, a); }
 static uint64_t u_SendMessageTimeout(qwin *w, x64cpu *c, uint64_t *a, const char *name)
 {

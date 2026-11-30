@@ -27,7 +27,7 @@
 #define WR32(x, v) x86_wr32(C, (x), (v))
 #define UNUSED (void)w; (void)a
 
-#define QF_MAX 64
+#define QF_MAX 512
 #define QF_HBASE 0x00006000u                  /* kernel32 file / find handles */
 enum { QF_FREE, QF_FILE, QF_FIND };
 typedef struct qfile {
@@ -40,6 +40,8 @@ typedef struct qfile {
     DIR *d;
     char dir[1024], pat[256];
     int wide;
+    char host[1100];                          /* CreateFile: its host path (rename, delete on close) */
+    int del_on_close;
 } qfile;
 static qfile g_f[QF_MAX];
 static char g_root[1024];                     /* host directory of drive C: */
@@ -274,11 +276,30 @@ int qw_file_close(qwin *w, uint32_t h)
 {
     qfile *f = by_handle(h, QF_FILE);
     (void)w;
-    if (f) { if (f->f) fclose(f->f); f->type = QF_FREE; return 1; }
+    if (f) {
+        if (f->f) fclose(f->f);
+        if (f->del_on_close && f->host[0]) remove(f->host);
+        f->type = QF_FREE; f->host[0] = 0; f->del_on_close = 0;
+        return 1;
+    }
     f = by_handle(h, QF_FIND);
     if (f) { if (f->d) closedir(f->d); f->type = QF_FREE; return 1; }
     return 0;
 }
+
+/* the host path behind a file handle; rename it (to a host path) or delete it when it closes */
+const char *qw_file_host(uint32_t h) { qfile *f = by_handle(h, QF_FILE); return f && f->host[0] ? f->host : NULL; }
+int qw_file_rename(uint32_t h, const char *host, int replace)
+{
+    qfile *f = by_handle(h, QF_FILE);
+    struct stat st;
+    if (!f || !f->host[0]) return 6;                                  /* ERROR_INVALID_HANDLE */
+    if (!replace && !stat(host, &st)) return 183;                     /* ERROR_ALREADY_EXISTS */
+    if (rename(f->host, host)) return 5;
+    snprintf(f->host, sizeof(f->host), "%s", host);
+    return 0;
+}
+int qw_file_delete_on_close(uint32_t h, int on) { qfile *f = by_handle(h, QF_FILE); if (!f) return 0; f->del_on_close = on; return 1; }
 
 /* --------------------------------------------------------------- kernel32 files */
 #define INVALID_HANDLE 0xFFFFFFFFu
@@ -294,7 +315,15 @@ static uint32_t create_file(qwin *w, uint32_t *a, int wide)
     if (!strncmp(win, "\\\\.\\", 4) || ieq(win, "CON") || ieq(win, "NUL")) { w->last_error = 2; return INVALID_HANDLE; }
     map_path(w, win, host, sizeof(host));
     exists = stat(host, &st) == 0;
-    if (exists && S_ISDIR(st.st_mode)) { w->last_error = 5; return INVALID_HANDLE; }
+    if (exists && S_ISDIR(st.st_mode)) {
+        if (!(a[5] & 0x02000000u)) { w->last_error = 5; return INVALID_HANDLE; }
+        /* FILE_FLAG_BACKUP_SEMANTICS: a handle to the directory itself */
+        if ((i = slot_new(QF_FILE)) < 0 || !(g_f[i].f = fopen("/dev/null", "rb"))) { if (i >= 0) g_f[i].type = QF_FREE; w->last_error = 4; return INVALID_HANDLE; }
+        snprintf(g_f[i].host, sizeof(g_f[i].host), "%s", host);
+        g_f[i].del_on_close = 0;
+        w->last_error = 0;
+        return handle_of(i);
+    }
     switch (disp) {
     case 1: if (exists) { w->last_error = 80; return INVALID_HANDLE; } mode = "w+b"; break;     /* CREATE_NEW */
     case 2: mode = "w+b"; break;                                                               /* CREATE_ALWAYS */
@@ -310,6 +339,8 @@ static uint32_t create_file(qwin *w, uint32_t *a, int wide)
     i = slot_new(QF_FILE);
     if (i < 0) { fclose(fp); w->last_error = 4; return INVALID_HANDLE; }
     g_f[i].f = fp;
+    snprintf(g_f[i].host, sizeof(g_f[i].host), "%s", host);
+    g_f[i].del_on_close = (a[5] & 0x04000000u) != 0;                  /* FILE_FLAG_DELETE_ON_CLOSE */
     w->last_error = (disp == 2 || disp == 4) && exists ? 183 : 0;
     if (w->verbose) qw_log(w, "CreateFile(%s) -> %s", win, host);
     return handle_of(i);
