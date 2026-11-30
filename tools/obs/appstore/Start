@@ -1,4 +1,6 @@
 .key FILES/M
+.bra {
+.ket }
 ; @APP_NAME@ @APP_VERSION@ for QRX OS One 64, based on OBS Studio @OBS_VERSION@ (not a product of the OBS
 ; Project), from the QRX App Store (APPS:@APP_ID@)
 FailAt 21
