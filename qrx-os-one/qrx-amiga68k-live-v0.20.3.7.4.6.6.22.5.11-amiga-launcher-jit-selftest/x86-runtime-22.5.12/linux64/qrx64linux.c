@@ -2416,9 +2416,21 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
 #endif
             L = strlen(out); if (L > sz) L = (size_t)sz; x64_write_mem(c, buf, out, L); return L;
         }
-        return NEG(L_EINVAL); }
+        {   int pid2; char tail[16], out[1100], hp[1600]; ssize_t k; size_t L;
+            if (sscanf(g, "/proc/%d/ex%15s", &pid2, tail) == 2 && !strcmp(tail, "e") && proc_by_pid(pid2)) {
+                const char *x = proc_by_pid(pid2)->exe;
+                L = strlen(x); if (L > sz) L = (size_t)sz; x64_write_mem(c, buf, x, L); return L; }
+            if (!strncmp(g, "/proc/", 6)) return NEG(L_EINVAL);
+            hostpath(p, g, hp, sizeof hp);                      /* a real symbolic link */
+            if ((k = readlink(hp, out, sizeof out)) < 0) return HERR();
+            L = (size_t)k; if (L > sz) L = (size_t)sz;
+            if (!x64_write_mem(c, buf, out, L)) return NEG(L_EFAULT);
+            return L; } }
     case 63: {                                                   /* uname */
-        static const char *f[6] = { "Linux", "qrx", "6.1.0-qrx64", "#1 QRX OS One", "x86_64", "(none)" };
+        const char *f[6] = { "Linux", "qrx", "6.1.0-qrx64", "#1 QRX OS One", "x86_64", "(none)" };
+        static char hn[65];
+        if (!hn[0] && gethostname(hn, sizeof hn - 1)) strcpy(hn, "qrx");
+        f[1] = hn;                                               /* the host's name: lock files (Chromium's SingletonLock) carry it */
         uint8_t b[390]; int i;
         memset(b, 0, sizeof b);
         for (i = 0; i < 6; i++) memcpy(b + i * 65, f[i], strlen(f[i]));
