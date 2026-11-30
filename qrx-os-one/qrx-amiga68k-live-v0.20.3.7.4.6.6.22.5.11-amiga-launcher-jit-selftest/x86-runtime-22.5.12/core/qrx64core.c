@@ -203,6 +203,14 @@ void x64_unmap(x64cpu *c, uint64_t addr, uint64_t size)
     }
 }
 int x64_is_mapped(x64cpu *c, uint64_t addr) { return pg(c, addr) != NULL; }
+void x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size)
+{
+    uint64_t a = addr & ~(uint64_t)X86_PAGE_MASK, end = addr + size;
+    for (; a < end; a += X86_PAGE_SIZE) {
+        x86page *t = pg(c, a);
+        if (t && !(t->flags & X86_PG_EXT)) memset(t->mem, 0, X86_PAGE_SIZE);
+    }
+}
 uint8_t *x64_host_ptr(x64cpu *c, uint64_t a) { x86page *p = pg(c, a); return p ? p->mem + (a & X86_PAGE_MASK) : NULL; }
 static int write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n, int force)
 {
