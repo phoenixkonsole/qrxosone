@@ -39,6 +39,14 @@ if "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest.txt" 2>&1 &&
 else
     bad "apitest (see $W/apitest.txt)"
 fi
+# sqlite's file pattern: 64-bit seeks past the end, SetFileSize64, read back
+mkdir -p "$W/T"
+if "$R" --assign "T=$W/T" "$P/files64" > "$W/files64.txt" 2>&1 &&
+   grep -q "files64: 0 failure(s)" "$W/files64.txt"; then
+    ok "files64 ($(grep -c '^PASS' "$W/files64.txt") checks)"
+else
+    bad "files64 (see $W/files64.txt)"
+fi
 # the same without a TCP stack: bsdsocket on in-process loopback sockets
 if QRX_MOS_VSOCK=1 "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest-vsock.txt" 2>&1 &&
    grep -q "apitest: 0 failure(s)" "$W/apitest-vsock.txt"; then

@@ -427,8 +427,20 @@ static uint32_t load_os4_library(qrx_mos_t *m, qrx_os4_t *o, const char *name, u
     os4img_t img;
     os4lib_t *L;
     for (i = 0; i < nos4libs; i++)
-        if (!strcmp(os4libs[i].name, name))
-            return os4libs[i].base;
+        if (!strcmp(os4libs[i].name, name)) {
+            /* opened again (by another process): its Open runs for that opener too, as exec's
+             * OpenLibrary does; clib4 makes each opener's C context (its heap...) there */
+            L = &os4libs[i];
+            if (L->libiface && qrx_mos_rd32(m, L->libiface + QRX_OS4_IFACE_DATA + 16u) != qrx_os4_ret0_stub(m)) {
+                uint32_t a[2] = { L->libiface, version };
+                r = qrx_mos_call_ppc(m, qrx_mos_rd32(m, L->libiface + QRX_OS4_IFACE_DATA + 16u), a, 2);
+                if (!r) {
+                    qrx_mos_log(m, "%s: Open(%u) failed", name, version);
+                    return 0;
+                }
+            }
+            return L->base;
+        }
     if (nos4libs >= MAX_OS4LIBS)
         return 0;
     for (i = 0; !data && i < sizeof(where) / sizeof(where[0]); i++) {
@@ -1041,8 +1053,10 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;
         if (!strcmp(name, "ClearMem") && qrx_mos_valid(m, a1, a2))
             memset(m->mem + a1, 0, a2);
-        else if (!strcmp(name, "SetMem") && qrx_mos_valid(m, a1, a3))
+        else if (!strcmp(name, "SetMem") && qrx_mos_valid(m, a1, a3)) {
             memset(m->mem + a1, (int)a2, a3);
+            *r = a1;                    /* APTR SetMem(): the destination (clib4's memset returns it) */
+        }
         else if (!strcmp(name, "MoveMem") && qrx_mos_valid(m, a1, a3) && qrx_mos_valid(m, a2, a3))
             memmove(m->mem + a2, m->mem + a1, a3);
         return 1;

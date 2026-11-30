@@ -12,7 +12,7 @@ CFLAGS="--target=powerpc-unknown-elf -mcpu=750 -O2 -ffreestanding -fno-builtin -
 mkdir -p "$OUT"
 $CC $CFLAGS -c "$HERE/rt.c" -o "$OUT/rt.o"
 $CC --target=powerpc-unknown-elf -c "$HERE/abox.s" -o "$OUT/abox.o"
-for t in hello apitest args compute threads gui mui gadgets screen mcc libtest; do
+for t in hello apitest args compute threads gui mui gadgets screen mcc libtest files64; do
     $CC $CFLAGS -c "$HERE/$t.c" -o "$OUT/$t.o"
     $LD -r -o "$OUT/$t" "$OUT/rt.o" "$OUT/$t.o" "$OUT/abox.o"
     rm -f "$OUT/$t.o"
