@@ -161,6 +161,108 @@ static u32 unaligned(void)
     return r;
 }
 
+
+/* crypto-style code: what NSS' self-tests run (carry chains, mulhwu, rotates) */
+static u32 rotr(u32 x, u32 n) { return (x >> n) | (x << (32 - n)); }
+
+static u32 sha256_words(const unsigned char *msg, u32 len, u32 *h)
+{
+    static const u32 k[64] = {
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
+    static unsigned char blk[128];
+    u32 w[64], a, b, c, d, e, f, g, hh, i, j, t1, t2, nblk = (len + 9 + 63) / 64, bl;
+    h[0]=0x6a09e667; h[1]=0xbb67ae85; h[2]=0x3c6ef372; h[3]=0xa54ff53a;
+    h[4]=0x510e527f; h[5]=0x9b05688c; h[6]=0x1f83d9ab; h[7]=0x5be0cd19;
+    for (bl = 0; bl < nblk; bl++) {
+        for (i = 0; i < 64; i++) {
+            u32 pos = bl * 64 + i;
+            blk[i] = pos < len ? msg[pos] : pos == len ? 0x80 : 0;
+        }
+        if (bl == nblk - 1) {
+            u64 bits = (u64)len * 8;
+            for (i = 0; i < 8; i++)
+                blk[63 - i] = (unsigned char)(bits >> (8 * i));
+        }
+        for (i = 0; i < 16; i++)
+            w[i] = (u32)blk[i*4] << 24 | (u32)blk[i*4+1] << 16 | (u32)blk[i*4+2] << 8 | blk[i*4+3];
+        for (i = 16; i < 64; i++) {
+            u32 s0 = rotr(w[i-15], 7) ^ rotr(w[i-15], 18) ^ (w[i-15] >> 3);
+            u32 s1 = rotr(w[i-2], 17) ^ rotr(w[i-2], 19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16] + s0 + w[i-7] + s1;
+        }
+        a=h[0]; b=h[1]; c=h[2]; d=h[3]; e=h[4]; f=h[5]; g=h[6]; hh=h[7];
+        for (j = 0; j < 64; j++) {
+            t1 = hh + (rotr(e,6) ^ rotr(e,11) ^ rotr(e,25)) + ((e & f) ^ (~e & g)) + k[j] + w[j];
+            t2 = (rotr(a,2) ^ rotr(a,13) ^ rotr(a,22)) + ((a & b) ^ (a & c) ^ (b & c));
+            hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+        }
+        h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+    }
+    return h[0] ^ h[7];
+}
+
+/* multi-word multiply with 64-bit partial products and carries */
+static u32 mpmul(void)
+{
+    u32 x[8], y[8], z[16], i, j, r = 0;
+    for (i = 0; i < 8; i++) {
+        x[i] = 0xFFFFFFFFu - i * 0x01010101u;
+        y[i] = 0xF0E1D2C3u ^ (i * 0x9E3779B9u);
+    }
+    for (i = 0; i < 16; i++)
+        z[i] = 0;
+    for (i = 0; i < 8; i++) {
+        u64 carry = 0;
+        for (j = 0; j < 8; j++) {
+            u64 t = (u64)x[i] * y[j] + z[i + j] + carry;
+            z[i + j] = (u32)t;
+            carry = t >> 32;
+        }
+        z[i + 8] = (u32)carry;
+    }
+    for (i = 0; i < 16; i++)
+        r = r * 0x01000193u ^ z[i];
+    return r;
+}
+
+/* 64-bit modular exponentiation, as in prime tests (u64 % u64: __umoddi3) */
+static u64 mulmod(u64 a, u64 b, u64 m)
+{
+    u64 r = 0;
+    a %= m;
+    while (b) {
+        if (b & 1) {
+            r += a;
+            if (r >= m || r < a)
+                r -= m;
+        }
+        a <<= 1;
+        if (a >= m)
+            a -= m;
+        b >>= 1;
+    }
+    return r;
+}
+
+static u32 modexp(void)
+{
+    u64 m = 0xFFFFFFFFFFFFFFC5ull, b = 0x123456789ABCDEFull, e = 0xFEDCBA9876543ull, r = 1;
+    while (e) {
+        if (e & 1)
+            r = mulmod(r, b, m);
+        b = mulmod(b, b, m);
+        e >>= 1;
+    }
+    return (u32)r ^ (u32)(r >> 32) ^ (u32)(0xFFFFFFFFFFFFull / 0x12345ull);
+}
+
 static int run(void)
 {
     static unsigned char buf[4096];
@@ -192,6 +294,13 @@ static int run(void)
     out("floats", floats());
     out("strings", strings());
     out("packed", unaligned());
+    {
+        u32 h[8];
+        out("sha256", sha256_words((const unsigned char *)"The quick brown fox jumps over the lazy dog, twice over the lazy dog.", 69, h));
+        out("sha256h3", h[3]);
+    }
+    out("mpmul", mpmul());
+    out("modexp", modexp());
     return 0;
 }
 
