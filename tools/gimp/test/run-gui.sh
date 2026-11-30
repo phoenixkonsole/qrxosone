@@ -7,7 +7,8 @@
 # PROGRAM is copied to C:T. QRX_APPS: a directory whose contents go into SYS:Apps (default: the
 # staging root's APPS, i.e. APPS:gimp). QRX_PRE: shell lines before the program. QRX_CMD: run this
 # instead of C:T (e.g. "Execute APPS:gimp/Start"). QRX_CAPTURES: --capture-at list (T:FILE,...).
-# QRX_EC64_RUN (the machine), QRX_CORES (2), QRX_RAM (2048), QRX_LOG (default OUT.log),
+# QRX_EVENTS: an --events file (keyboard and mouse at set times). QRX_EC64_RUN (the machine),
+# QRX_CORES (2), QRX_RAM (2048), QRX_LOG (default OUT.log),
 # QRX_KEEP_SYS: keep the system directory there. QRX_HOME: a directory copied into SYS:Home first
 # (e.g. Home of a kept system: GIMP's settings and pluginrc from an earlier start).
 set -Eeuo pipefail
@@ -57,9 +58,10 @@ for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resou
 done
 LOG=${QRX_LOG:-${OUT%.ppm}.log}
 CAP=(); [ -n "${QRX_CAPTURES:-}" ] && CAP=(--capture-at "$QRX_CAPTURES")
+EV=(); [ -n "${QRX_EVENTS:-}" ] && EV=(--events "$QRX_EVENTS")   # keyboard/mouse at set times (qrx_ec64_main.c)
 set +e
 timeout $((SECS * 4 + 300)) "$RUN" --cores "${QRX_CORES:-2}" --ram "${QRX_RAM:-2048}" --hostfs "$SYS" \
-  --cmdline econsole-startup --seconds "$SECS" --capture "$OUT" "${CAP[@]}" "$CORE" "${mods[@]}" > "$LOG" 2>&1
+  --cmdline econsole-startup --seconds "$SECS" --capture "$OUT" "${CAP[@]}" "${EV[@]}" "$CORE" "${mods[@]}" > "$LOG" 2>&1
 rc=$?
 set -e
 [ -n "${QRX_KEEP_SYS:-}" ] && { rm -rf "$QRX_KEEP_SYS"; mv "$SYS" "$QRX_KEEP_SYS"; }
