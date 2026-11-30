@@ -188,3 +188,36 @@ kooperativ auf einem), Audio (PulseAudio/ALSA-Gerät), GPU-Beschleunigung, AVX (
 gemeldet), seccomp/Namespaces (Sandbox: `--no-sandbox`), auf AROS Sockets und SysV-Speicher.
 Leistung: Chromium braucht hier etwa das 25-fache der nativen Zeit; der nächste große Schritt
 ist ein x86-64-JIT (AArch64 für den Pi, und Direktausführung auf dem x86-64-ARMithlon-Host).
+
+## Spotify für Linux (Stand 2026-11-30)
+
+Getestet mit dem offiziellen Paket `spotify-client 1.3.8.620` (amd64, CEF/Chromium) aus
+`repository.spotify.com`, entpackt, Aufruf:
+`qrx-x64 -e HOME=… -e DISPLAY=:99 …/usr/share/spotify/spotify --no-zygote --disable-gpu`.
+
+**Ergebnis: Im Interpreter kommt Spotify genau so weit wie nativ auf demselben Rechner.**
+Beide starten CEF, den GPU- und die Utility-Prozesse und kommen durch `cef_init`,
+`browser_init`, `core_init` und `autologin` bis `main_view_init`/`cef_context_init`. Dort warten
+beide auf das Client-Token von `clienttoken.spotify.com`. In der Cloud-Testumgebung gibt es
+kein DNS und nur einen HTTPS-Proxy, den Spotifys eigener Netzwerk-Stack nicht nutzt (auch nicht
+über `network.proxy.*` in `prefs`). Ohne Token zeigt Spotify kein Fenster an, nativ ebenso.
+Auf einem Rechner mit normalem Internet (Pi 4, ARMithlon-x64) entfällt diese Hürde. Der
+nächste Test gehört dorthin; zum Abspielen braucht es außerdem ein Spotify-Konto.
+
+Was Spotify in qrx-x64 aufgedeckt hat (behoben):
+
+* `readlink` lieferte für echte Symlinks EINVAL statt des Ziels. `/proc/<pid>/exe` eines
+  unbekannten Prozesses gibt jetzt ENOENT wie Linux. Daran hängt die Instanzsperre
+  (`SingletonLock`) von Chromium und CEF.
+* `uname` meldet den Rechnernamen des Hosts, nicht „qrx“. Eine Sperre mit fremdem Namen gilt
+  als Sperre eines anderen Computers, das Programm bricht dann ab.
+* Prozessnummern sind je Lauf verschieden (`QRX64_PID_BASE` setzt sie fest). Sonst zeigte eine
+  liegengebliebene Sperre „host-1000“ auf den neuen Prozess selbst.
+* `fd`, `prot` und `flags` sind C-`int`s: Die obere Registerhälfte wird ignoriert wie im
+  Kernel. Spotifys `mmap` auf `/dev/shm` übergab den Deskriptor mit Müll oben und bekam
+  EBADF, danach ein CHECK.
+* `qrx-x64 -e VAR=…` ersetzt jetzt die Vorgabe (vorher blieb `HOME=/` aktiv).
+* `-t` zeigt bei Datei-Systemaufrufen den Pfad, `QRX64_FAULTS=1` bei jedem `execve` die
+  Kommandozeile.
+
+Host-Testsuite danach: 42 bestanden, 0 fehlgeschlagen (3 übersprungen: BusyBox/ReactOS nicht angegeben).

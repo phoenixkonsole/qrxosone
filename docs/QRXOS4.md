@@ -88,7 +88,8 @@ same page takes tens of minutes. A PowerPC JIT for the 68100EC64 would be needed
 
 **Allegro 4 (dynamically linked)**: Game of Life (OS4Depot) links `liballegro.so`, `libc.so`,
 `libstdc++.so`, `libgcc.so` and `libz.so` with `qrx_os4_dyn.c` and runs in its window on the
-desktop (menu, grid, cells placed with the mouse); slow for the same reason.
+desktop (menu, grid, cells placed with the mouse, `docs/qrxos4-desktop-allegro-life.png`); slow
+for the same reason (mouse clicks take seconds to show).
 
 Tools: `--sample N` logs the running task's pc/lr every N million instructions; on the host
 `QRX_OS4_GFXDEBUG=1` logs pixel transfers, SIGTERM ends the program through `exit` (gprof).
