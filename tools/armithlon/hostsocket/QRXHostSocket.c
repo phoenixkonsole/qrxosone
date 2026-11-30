@@ -322,7 +322,7 @@ ULONG c_CloseSocket(int s)
 #define WORD(n) ((n) / NB)
 #define BIT(n) (1UL << ((n) % NB))
 static int fd_isset(unsigned long *set, int n) { return set && (set[WORD(n)] & BIT(n)) != 0; }
-struct timeval_ { unsigned long secs, micro; };   /* AROS's timeval: two longs */
+struct timeval_ { uint32_t secs, micro; };   /* AROS's timeval: two 32-bit fields (aros/types/timeval_s.h), also on m68k64 */
 ULONG c_WaitSelect(int nfds, unsigned long *rd, unsigned long *wr, unsigned long *ex, struct timeval_ *tv, ULONG *sigmask)
 {
     uint8_t r_in[MAXSOCK], w_in[MAXSOCK];
