@@ -91,7 +91,8 @@ int      x64_map_ext(x64cpu *c, uint64_t addr, uint64_t size, uint8_t *host, int
 int      x64_protect(x64cpu *c, uint64_t addr, uint64_t size, int writable);
 void     x64_unmap(x64cpu *c, uint64_t addr, uint64_t size);
 uint8_t *x64_host_ptr(x64cpu *c, uint64_t addr);
-int      x64_write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n);
+int      x64_write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n);   /* 0 if not mapped writable */
+int      x64_write_mem_force(x64cpu *c, uint64_t addr, const void *src, uint64_t n);  /* loaders: read-only pages too */
 int      x64_read_mem(x64cpu *c, uint64_t addr, void *dst, uint64_t n);
 uint64_t x64_rd64(x64cpu *c, uint64_t a);              /* no fault: 0 if unmapped */
 uint32_t x64_rd32(x64cpu *c, uint64_t a);
