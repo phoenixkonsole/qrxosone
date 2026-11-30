@@ -199,7 +199,7 @@ static int host_api_call(qwin *w, uint32_t op, uint32_t idx, const char *name)
     extern int qw_inproc_api(qwin *w, uint32_t op, uint32_t idx, const char *name);
     if (!w->cpu.door) return qw_inproc_api(w, op, idx, name);   /* host build: the APIs are linked in */
 #endif
-    if (!w->cpu.door) return 0;
+    if (!w->cpu.door && !(w->cpu.hostrun & 2)) return 0;      /* QRX OS One 64: the board's service 17 */
     if (!scratch) scratch = qw_alloc(w, 4096);
     block[0] = DOOR_SVC_API; block[3] = op; block[4] = idx; block[5] = scratch; block[6] = 0;
     memset(block + 7, 0, 64);
@@ -216,7 +216,7 @@ int qw_host_gpu(qwin *w)
     (void)w;
     return 1;
 #else
-    return w->cpu.door;
+    return w->cpu.door || (w->cpu.hostrun & 2);
 #endif
 }
 /* -v: which API functions take the time, printed with the frame rate. */

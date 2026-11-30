@@ -31,12 +31,22 @@
 #define QRX_X86_MXCSR      264u
 #define QRX_X86_XMM        268u   /* 32 words */
 #define QRX_X86_MMX        396u   /* 16 words */
-#define QRX_X86_SIZE       460u
+#define QRX_X86_ALLOC      460u   /* out: a host API function wants this many bytes of x86 memory */
+#define QRX_X86_ALLOC_ADDR 464u   /* in: where the guest put them (qw_alloc) */
+#define QRX_X86_ALLOC_DONE 468u   /* in: their size, 0 for none */
+#define QRX_X86_API_OP     472u   /* operation 3: 0 has the host this function, 1 bind it */
+#define QRX_X86_API_IDX    476u   /* the thunk number to bind */
+#define QRX_X86_API_SCRATCH 480u  /* 4 KiB of x86 memory the host may fill (returned strings) */
+#define QRX_X86_API_RESULT 484u   /* out: 1 the host has it */
+#define QRX_X86_API_NAME   488u   /* 64 bytes: the function's name, NUL-terminated */
+#define QRX_X86_SIZE       552u
 #define QRX_X86_OP_RUN 1u
 #define QRX_X86_OP_NEW 2u         /* a new program: forget its page directory's shadow and code */
+#define QRX_X86_OP_API 3u         /* the host's graphics APIs (Direct3D, OpenGL, Glide) */
 
 struct qec64_cpu;
 bool qrx_ec64_x86door_available(void);
+bool qrx_ec64_x86door_api_available(void);   /* QEC64_FEATURE_X86API */
 void qrx_ec64_x86door_call(struct qec64_cpu *c, uint8_t *request);
 void qrx_ec64_x86door_report(void);
 #endif

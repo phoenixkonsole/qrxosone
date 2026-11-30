@@ -15,17 +15,23 @@
  *  - code written by the guest (m68k64 stores into x86 code pages) is found through the EC64's own
  *    code map: pages with translated x86 code are marked there like the EC64 JIT's own, and the
  *    granules written since the last request are read from code_gen's ring before each run;
- *  - no API thunks, sound, network or MIDI here: qrx-win32 on AROS 64 does those itself.
+ *  - the host's graphics APIs (Direct3D 2-9, OpenGL, Glide: qrx_hostapi*.c) bind to thunks as in the
+ *    32-bit door (operation 3) and then run here, drawn by the host GPU (qrx_hostgpu: Metal, on
+ *    Linux and the Raspberry Pi EGL/Mesa); sound, network and MIDI stay with qrx-win32 itself.
  *
- * Request block (big-endian words, QRX_X86_* offsets below); [0] service 17, [3] operation:
- * 1 run, 2 a new program (forget what is known about its page directory).
+ * Request block (big-endian words, QRX_X86_* offsets in qrx_ec64_x86door.h); [0] service 17,
+ * [3] operation: 1 run, 2 a new program (forget what is known about its page directory),
+ * 3 look up or bind a host API function.
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   /* dladdr on Linux (the JIT's profiler) */
 #endif
+/* Before any header: x86cpu has the JIT's fields only in the host build of the interpreter. */
+#define QRX86_HOST_JIT 1
 #include "qrx68100ec64.h"
 #include "qrx_ec64_board.h"
 #include "qrx_ec64_x86door.h"
+#include "qrx_gl68k.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -33,18 +39,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* What qrx86_hostjit.c needs of the 32-bit machine, here the EC64's RAM. wpage is the 32-bit
- * 68k JIT's write gate; the EC64 has its code map instead (xj_gate_extra). */
-typedef struct QRXFullCPU {
+#include "qrx_hostapi.h"       /* the graphics APIs; it brings the 32-bit machine's header */
+/* What qrx86_hostjit.c needs of the 32-bit machine (QRXFullCPU there), here the EC64's RAM. wpage
+ * is the 32-bit 68k JIT's write gate; the EC64 has its code map instead (xj_gate_extra). */
+#undef QRX_WPAGE_SHIFT
+#define QRX_WPAGE_SHIFT 12u
+#define QRXFullCPU QRXEc64View
+#define qrx_x86code_notify ec64_x86code_notify
+#define qrx_x86code_regate ec64_x86code_regate
+typedef struct QRXEc64View {
     uint8_t *ram_owned;
     struct { struct { uint64_t size; } ram; } vm;
     uint8_t *wpage, *rpage;
-} QRXFullCPU;
-#define QRX_WPAGE_SHIFT 12u
+} QRXEc64View;
 static void (*qrx_x86code_notify)(QRXFullCPU *, uint32_t addr, uint32_t len);
 static void (*qrx_x86code_regate)(QRXFullCPU *);
 
-#define QRX86_HOST_JIT 1
 #include "qrx86core.c"
 static x86cpu host;
 static uint32_t shadow_serial;
@@ -115,6 +125,9 @@ static void shadow_rebuild(uint64_t dir, unsigned pg_size, unsigned pg_flags)
 /* ---- one slot per program (page directory), as in qrx86_door.c: two Windows programs at the
  * same addresses keep their own page shadows and translations */
 #define SLOTS 8u
+#define THUNKS 4096u
+/* host API functions bound to a program's thunk numbers (operation 3) */
+static const QRXHostApi *slot_api[SLOTS][THUNKS];
 static x86page *slot_dir[SLOTS][1024];
 static uint64_t slot_owner[SLOTS], slot_shadow_dir[SLOTS];
 static uint32_t slot_serial[SLOTS];
@@ -154,13 +167,24 @@ static void slot_select(uint64_t dir, bool fresh)
     static unsigned victim;
     int free_k = -1;
     for (unsigned k = 0; k < SLOTS; k++) {
-        if (slot_owner[k] == dir) { slot_switch(k); if (fresh) slot_clear(); return; }
+        if (slot_owner[k] == dir) {
+            slot_switch(k);
+            if (fresh) { slot_clear(); memset(slot_api[k], 0, sizeof slot_api[k]); }
+            return;
+        }
         if (!slot_owner[k] && free_k < 0) free_k = (int)k;
     }
     if (free_k < 0) { do { free_k = (int)victim; victim = (victim + 1u) % SLOTS; } while ((unsigned)free_k == cur_slot && SLOTS > 1); }
     slot_switch((unsigned)free_k);
     slot_clear();
+    memset(slot_api[free_k], 0, sizeof slot_api[free_k]);
     slot_owner[free_k] = dir;
+}
+static const QRXHostApi *bound(uint32_t index)
+{
+    const QRXHostApi *f = index < THUNKS ? slot_api[cur_slot][index] : NULL;
+    if (!f && index < THUNKS) f = qrx_d3d_thunks[index];
+    return f;
 }
 
 #ifdef QRX86_HOST_JIT_ACTIVE
@@ -168,7 +192,7 @@ _Static_assert(SLOTS <= XJ_CTX, "one JIT per slot");
 /* A guest write reached RAM with translated x86 code: every slot's JIT that has code there. */
 static void xj_notify_all(QRXFullCPU *c, uint32_t addr, uint32_t len) { (void)c; (void)addr; (void)len; }
 static void xj_regate_all(QRXFullCPU *c) { (void)c; }
-static bool door_thunk_bound(uint32_t index) { (void)index; return false; }
+static bool door_thunk_bound(uint32_t index) { return bound(index) != NULL; }
 static void ram_written_all(uint64_t addr, uint64_t len)
 {
     unsigned home = cur_slot;
@@ -238,13 +262,54 @@ static void init_once(qec64_cpu *c)
 #endif
 }
 
-static int door_hle_hook(x86cpu *h, uint32_t index) { (void)index; h->stop = 1; return 1; }
+/* A thunk: a bound host API function runs here (stdcall, or cdecl with nargs 0); anything else
+ * stops the run with eip on the thunk, and the guest calls its own implementation. */
+static int door_hle_hook(x86cpu *h, uint32_t index)
+{
+    const QRXHostApi *f = bound(index);
+    if (!f) { h->stop = 1; return 1; }
+    uint32_t sp = h->r[X86_ESP], a[16];
+    uint32_t ret = x86_rd32(h, sp);
+    for (unsigned i = 0; i < 16; i++) a[i] = x86_rd32(h, sp + 4u + i * 4u);
+    uint32_t result = f->fn(h, a);
+    {
+        extern uint32_t qrx_d3d_unimpl(x86cpu *, const uint32_t *);
+        static int log_on = -1;
+        if (log_on < 0) log_on = getenv("QRX_D3D_LOG") != NULL;
+        if (log_on && f->fn == qrx_d3d_unimpl) fprintf(stderr, "[D3D] %s is not implemented\n", f->name ? f->name : "?");
+        else if (log_on && (result >> 28) == 8u) fprintf(stderr, "[D3D] %s failed: %08x\n", f->name ? f->name : "?", (unsigned)result);
+    }
+    /* needs guest memory: eip stays on the thunk, the guest allocates and runs us again */
+    if (qrx_hostapi_alloc_request) { h->stop = 1; return 1; }
+    h->r[X86_EAX] = result;
+    h->r[X86_ESP] = sp + 4u + (f->nargs > 0 ? (uint32_t)f->nargs * 4u : 0u);
+    h->eip = ret;
+    return 1;
+}
 static int door_int_hook(x86cpu *h, int vector) { (void)vector; h->eip = h->cur_eip; h->stop = 1; return 1; }
 
 bool qrx_ec64_x86door_available(void)
 {
     const char *e = getenv("QRX_EC64_X86DOOR");
     return !(e && !strcmp(e, "0"));
+}
+/* The graphics APIs: the door, and a host GPU (the GL door's check: CGL on the Mac, EGL on Linux) */
+bool qrx_ec64_x86door_api_available(void)
+{
+    const char *e = getenv("QRX_EC64_HOSTAPI");
+    if (!qrx_ec64_x86door_available() || (e && !strcmp(e, "0"))) return false;
+    return qrx_gl68k_available() != 0;
+}
+/* operation 3: [API_OP] 0 asks whether the host has the function, 1 binds it to thunk [API_IDX] */
+static void api_service(uint8_t *q)
+{
+    char name[64];
+    memcpy(name, q + QRX_X86_API_NAME, 63); name[63] = 0;
+    uint32_t op = rd32(q + QRX_X86_API_OP), idx = rd32(q + QRX_X86_API_IDX);
+    const QRXHostApi *f = qrx_ec64_x86door_api_available() ? qrx_hostapi_find(name) : NULL;
+    qrx_hostapi_context(NULL, &host, rd32(q + QRX_X86_API_SCRATCH));
+    if (f && op == 1 && idx < THUNKS) slot_api[cur_slot][idx] = f;
+    wr32(q + QRX_X86_API_RESULT, f ? 1u : 0u);
 }
 
 void qrx_ec64_x86door_call(qec64_cpu *c, uint8_t *q)
@@ -261,6 +326,14 @@ void qrx_ec64_x86door_call(qec64_cpu *c, uint8_t *q)
     }
     if (op == QRX_X86_OP_NEW) {
         slot_select(dir, true);
+        qrx_d3d_new_process();               /* Direct3D 8/9 vtables are written again into this program */
+        wr32(q + QRX_X86_STATUS, 0);
+        pthread_mutex_unlock(&door_lock);
+        return;
+    }
+    if (op == QRX_X86_OP_API) {
+        slot_select(dir, false);
+        api_service(q);
         wr32(q + QRX_X86_STATUS, 0);
         pthread_mutex_unlock(&door_lock);
         return;
@@ -296,6 +369,7 @@ void qrx_ec64_x86door_call(qec64_cpu *c, uint8_t *q)
         host.mxcsr = 0x1F80u; host.simd_live = 0;
     }
     host.hle_hook = door_hle_hook; host.int_hook = door_int_hook;
+    if (rd32(q + QRX_X86_ALLOC_DONE)) qrx_hostapi_alloc_result(rd32(q + QRX_X86_ALLOC_ADDR), rd32(q + QRX_X86_ALLOC_DONE));
     uint32_t limit = rd32(q + QRX_X86_LIMIT), stop_eip = rd32(q + QRX_X86_STOP);
     host.fault = X86_OK; host.stop = 0;
     host.icount = 0; host.left = limit; host.lbase = limit; host.budget = limit;
@@ -326,6 +400,8 @@ void qrx_ec64_x86door_call(qec64_cpu *c, uint8_t *q)
         for (unsigned i = 0; i < 16; i++) wr32(q + QRX_X86_MMX + i * 4u, host.mmx[i >> 1][i & 1]);
     }
     wr32(q + QRX_X86_EXECUTED, executed);
+    wr32(q + QRX_X86_ALLOC, qrx_hostapi_alloc_request);
+    qrx_hostapi_alloc_request = 0;
     wr32(q + QRX_X86_STATUS, (uint32_t)host.fault);
     door_calls++; door_x86 += executed;
     pthread_mutex_unlock(&door_lock);
