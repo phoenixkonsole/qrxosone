@@ -380,6 +380,9 @@ extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */
 extern const qhle qw_modern[]; /* modern.c */
+const char *qw_file_host(uint32_t h);
+int qw_file_rename(uint32_t h, const char *host, int replace);
+int qw_file_delete_on_close(uint32_t h, int on);
 void qw_fs_map(qwin *w, const char *win, char *host, size_t max);
 extern const qhle qw_dx[];     /* dx.c: DirectDraw/DirectSound/DirectInput */
 extern const qhle qw_extra[];  /* extra.c */
