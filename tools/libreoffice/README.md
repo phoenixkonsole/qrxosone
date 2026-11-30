@@ -116,9 +116,9 @@ kein Python, keine Erweiterungen, keine Datenbank, kein Skia/OpenGL, keine Hilfe
 | Linux-Werkzeuge (cross-toolset) | gebaut |
 | Bau für m68k64: alle Bibliotheken | **gebaut** |
 | `soffice.bin` linken | **gelinkt**: 208 MB Code, 64 MB Rodata; 19 statt 449.066 Abschnitte (`merge-except.ld`, `--force-group-allocation`), gestrippt 492 MB |
-| App-Store-Archiv | `libreoffice-26.8.3.1-qrx64-1.tar.xz`, 80,6 MB, installiert 575 MB (noch nicht im Katalog, noch kein Release) |
+| App-Store-Archiv | `libreoffice-26.8.3.1-qrx64-1.tar.xz`, 80,6 MB, installiert 575 MB, SHA-256 `4aea4d91…` (Bau vom 2026-11-30; noch nicht im Katalog, noch kein Release) |
 | UNO-Brücke | ABI-Test im Gast: PASS |
-| **Start im Gast** (EC64-Referenzmaschine, 2 Kerne, 2 GB) | Bootstrap, Konfiguration und Benutzerprofil laufen durch; `Desktop::Main` erreicht die Dienste (`RegisterServices`, `PathSettings`). Behoben auf dem Weg, siehe unten; weiter siehe `tests/run-headless.sh` |
+| **Start im Gast** (EC64-Referenzmaschine, 2 Kerne, 2 GB, HostFS) | **läuft**: `soffice.bin --headless --convert-to pdf` schreibt `hello.pdf` (2026-11-30, 13.759 Bytes, eine Seite, Text und Umlaute richtig, „LibreOffice 26.8.3.1 (M68K64)“); danach ein Absturz beim Beenden (`tests/run-headless.sh`, `QRX_HOSTFS=1`) |
 | VCL-Plugin (Fenster) | übersetzt und gelinkt, im Gast nicht getestet |
 
 Im Gast gefunden und behoben (2026-11-29), jeweils mit `tests/segrun.c` (Rückverfolgung bei einem Absturz) und den
@@ -135,13 +135,21 @@ Proben in `tests/`:
   Stack-Schutz ging die Zweitkopie des Ergebnisses nach A0 verloren (`unordered_map::operator[]` in `PathSettings`
   gab einen falschen Zeiger zurück, Test `ssp-return`). LibreOffice muss mit dem Compiler dieses Zweigs gebaut sein.
 
+- Kein `/dev/urandom` (ein Datenträger DEV: unter AROS): Zufall über `getentropy()`; Temporärverzeichnis `T:` statt
+  `/tmp`; `createPath` lief bei einem fehlenden Datenträger in eine Endlosrekursion (Stapelüberlauf).
+- FFS kann LibreOffice nicht tragen: das Benutzerprofil hat Namen bis 64 Zeichen, und das AROS 64 vom 2026-11-24
+  stürzte bei Namen über 40 Zeichen im Dateisystem ab (auf diesem Zweig behoben, 21aa2dd). Der Test läuft auf HostFS.
+- Ein dritter Compilerfehler, behoben in `llvm-22.1.2-m68k64.patch` (Test `sibcall-struct`): ein Tail-Call gab ein
+  kleines Struct-Argument als `int` ungeändert weiter (falsche Slot-Hälfte); `SwNodes::InsertNode` reichte so `SysBase`
+  als Index an `BigPtrArray::Insert` weiter.
+
 Offen in dieser Reihenfolge:
 
-1. `soffice.bin --headless --convert-to pdf` im Gast bis zur PDF-Datei (`tests/run-headless.sh`).
+1. Der Absturz beim Beenden nach der Umwandlung (`SegRun`: im Heap, beim Abbau statischer Objekte).
 2. Die Oberfläche im Fenster (`vcl/aros`) auf dem 64-Bit-Desktop.
-3. **Lange Dateinamen**: 19 Dateien des Pakets haben Namen über 30 Zeichen (Dialog-`.ui`, Vorlagen). FFS (DOS\1) kann
-   das nicht; installiert werden muss auf ein Dateisystem mit langen Namen (HostFS wie im 32-Bit-System, SFS) —
-   für das 64-Bit-System braucht die EC64-Engine dafür noch die HostFS-Freigabe (siehe `docs/armithlon/qrx-appstore.md`).
+3. **Lange Dateinamen**: Paket (19 Dateien über 30 Zeichen) und Benutzerprofil (bis 64 Zeichen) brauchen ein
+   Dateisystem mit langen Namen. Im Test ist das HostFS (`qrxhostfs-handler` und `qrxboot` dieses Zweigs); der App
+   Store muss LibreOffice dorthin (oder auf SFS) installieren, nicht auf FFS.
 4. **Speicher**: `qrxboot` startet das 64-Bit-System nur mit bis zu 2048 MB (3072 MB und mehr bleiben vor der ersten
    Ausgabe stehen); LibreOffice braucht davon etwa 600 MB für das Programm.
 5. Geschwindigkeit messen; Gleitkomma in Hardware (`-mhard-float`, die FPU des 68100EC64, Compiler dieses Zweigs)
