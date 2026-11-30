@@ -2035,6 +2035,11 @@ static uint64_t do_execve(l64proc *p, uint64_t pa, uint64_t av, uint64_t ev)
         free_strv(argv); free_strv(envp);
         return NEG(8);
     }
+    if (p->o->trace || getenv("QRX64_FAULTS")) {                 /* which process is which */
+        fprintf(stderr, "qrx-x64: pid %d execve %s", p->pid, g);
+        for (i = 1; i < argc; i++) fprintf(stderr, " %.200s", argv[i]);
+        fputc('\n', stderr);
+    }
     /* the point of no return */
     for (x = p->threads; x; x = x->next) if (x != t && !x->dead) { x->dead = 1; if (x->cpu.mem) x64_free(&x->cpu); }
     p->nthreads = 1;
