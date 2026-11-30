@@ -32,11 +32,12 @@
 #define UIMM (insn & 0xFFFFu)
 #define SIMM ((int32_t)(int16_t)(insn & 0xFFFFu))
 
-static int mem_allowed(qrx_ppc_t *p, uint32_t addr, uint32_t bytes,
+static inline int mem_allowed(qrx_ppc_t *p, uint32_t addr, uint32_t bytes,
                        unsigned access)
 {
     if (addr > p->mem.size || bytes > p->mem.size - addr ||
-        (p->access && !p->access(p->access_ctx, addr, bytes, access))) {
+        (p->access && (addr < p->access_floor || !p->access_floor) &&
+         !p->access(p->access_ctx, addr, bytes, access))) {
         p->fault_addr = addr;
         return 0;
     }

@@ -65,6 +65,9 @@ typedef struct {
     uint64_t tb;
     uint32_t resv_addr;  /* lwarx reservation */
     int resv_valid;
+    /* Accesses at or above this address (inside mem) skip the access
+     * callback: the policy allows them anyway.  0: always ask it. */
+    uint32_t access_floor;
 } qrx_ppc_t;
 
 void qrx_ppc_init(qrx_ppc_t *ppc, uint8_t *mem, uint32_t size);

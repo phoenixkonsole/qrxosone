@@ -495,6 +495,9 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
     m->ppc.real_hw = 1;
     m->ppc.access = mos_access;
     m->ppc.access_ctx = m;
+#ifndef QRX_PPC_DEBUG   /* (the debug build watches writes in mos_access) */
+    m->ppc.access_floor = LOW_PAGE;   /* mos_access allows everything from here */
+#endif
 
     m->brk = LOW_PAGE;
     m->stack_hi = mem_size;
