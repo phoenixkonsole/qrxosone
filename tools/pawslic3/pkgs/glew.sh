@@ -1,5 +1,6 @@
-# GLEW 2.2 over the GL door: glewInit takes the entry points from qrx_gl_get_proc_address (patch,
-# instead of glXGetProcAddress); only what the door has reports as present. Static, no GLU.
+# GLEW 2.2 over the GL door: glewInit takes the entry points from qrx_gl_proc_address (patch,
+# instead of glXGetProcAddress), which the program provides: PawSlic3 asks its current Qt context,
+# whose AROS plugin reports the door's OpenGL 2.1 and its extensions, not the host's. Static, no GLU.
 rm -rf "$B"; mkdir -p "$B" && cd "$B"
 m68k64-aros-cc $FC_OPT_CFLAGS -DGLEW_STATIC -DGLEW_NO_GLU -DQRX_AROS_GL -I"$S/include" -I"$PS_STAGE/include" -c "$S/src/glew.c" -o glew.o
 m68k64-aros-ar rcs libGLEW.a glew.o

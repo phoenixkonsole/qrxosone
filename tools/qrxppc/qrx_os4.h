@@ -82,6 +82,9 @@ typedef struct qrx_os4 {
     uint32_t natexit;
     uint32_t image, image_size, delta;
     uint32_t ctors, dtors;     /* the image's .ctors and .dtors sections, 0 none */
+    uint32_t dyn_entry;        /* a dynamically linked program's _start */
+    uint32_t after_main;       /* the service main returns to (newlib start) */
+    uint32_t start_lr, start_dtors;
 } qrx_os4_t;
 
 /* Loads an AmigaOS 4 executable into m (initialised with qrx_mos_init) and sets up the
@@ -116,6 +119,15 @@ int qrx_os4_gfx_method(qrx_mos_t *m, struct qrx_os4 *o, const char *lib, const c
 void qrx_os4_boopsi_init(qrx_mos_t *m, struct qrx_os4 *o, uint32_t entry0);
 uint32_t qrx_os4_boopsi_entry(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
 int qrx_os4_boopsi_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
+/* The whole file through QRXMorphOS' dos.library (malloc'ed), and a PowerPC "li r3,0; blr". */
+uint8_t *qrx_os4_read_all(qrx_mos_t *m, const char *path, uint32_t *len);
+uint32_t qrx_os4_ret0_stub(qrx_mos_t *m);
+/* Dynamically linked programs (qrx_os4_dyn.c): 1 if data has a PT_INTERP; load links the program
+ * and its shared objects and runs their init functions; *entry and *sda for the program. */
+int qrx_os4_dyn_is_dynamic(const uint8_t *data, uint32_t size);
+qrx_mos_status_t qrx_os4_dyn_load(qrx_mos_t *m, struct qrx_os4 *o, const uint8_t *data, uint32_t size,
+                                  uint32_t *entry, uint32_t *sda);
+void qrx_os4_dyn_init(qrx_mos_t *m, struct qrx_os4 *o);
 uint32_t qrx_os4_seg_entry(qrx_mos_t *m, uint32_t bptr, uint32_t *sda);
 uint32_t qrx_os4_mui_method(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
 uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t msg);
@@ -124,6 +136,9 @@ uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t m
 uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,
                              int *handled);
 void qrx_os4_newlib_init(qrx_mos_t *m, qrx_os4_t *o);
+uint32_t qrx_os4_newlib_after_main(qrx_mos_t *m, qrx_os4_t *o);
+/* A PowerPC stub "lr = lr; ctr = target; bctr" (the arguments in r3-r10 stay). */
+uint32_t qrx_os4_jump_stub(qrx_mos_t *m, uint32_t lr, uint32_t target);
 /* Starts the program as newlib.library does: argc/argv from the argument line, DOSBase and
  * IDOS stored where asked (0 none), constructors, main(argc, argv), atexit functions and
  * destructors. ctors and dtors are { 0 or -1, functions..., 0 } lists, 0 none. */

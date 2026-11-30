@@ -218,3 +218,24 @@ Einstellungen, Zugangsdaten, die globale Git-Konfiguration (`.gitconfig`) und da
 
 **Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawhub-1.0-1` anlegen und genau diese Datei anhängen.
 Kein Produkt von GitHub; „GitHub“ ist eine Marke von GitHub, Inc., „Git“ eine Marke der Software Freedom Conservancy.
+
+## PawSlic3 im Store (QRX OS One 64)
+
+PawSlic3 © 2026 by Pascal Papara, based on PrusaSlicer: der Slicer für 3D-Drucker, PrusaSlicer 2.9.7 mit
+Oberfläche (wxWidgets auf Qt 6) als natives m68k64-Programm (`tools/pawslic3`, Beschreibung, Patches, Tests und
+Name/Marke dort im README). ID `pawslic3`, Rubrik Create, `arch` = `m68k64`; das Icon (der gedruckte Katzenkopf
+unter der Düse) ist in `QRXAppStore.c` (`icon_pawslic3.h`).
+
+| | |
+|---|---|
+| Datei | `pawslic3-2.9.7-qrx64-1.tar.xz`, 79.911.732 Bytes, installiert 468.803.098 Bytes |
+| SHA-256 | `a48067641b49367421481115154c25af277692da4f6110e5554ba97092b05ad8` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawslic3-2.9.7-1/pawslic3-2.9.7-qrx64-1.tar.xz` |
+| Inhalt | `pawslic3/`: `bin/PawSlic3`, `resources/` (Profile, Shader, Icons, Übersetzungen; Logo und Startbild von PawSlic3), `lib/fonts` (DejaVu), `share/ca-certificates`, Startskript `Start` (optional Modelle: `Execute APPS:pawslic3/Start Modell.stl`), `logo.png`, `NOTICE`, `LICENSES/` |
+
+`Start` setzt 16 MB Stack, legt Einstellungen und Profile nach `SYS:Home/.config/PawSlic3` (bleiben bei Update
+oder Entfernen erhalten) und startet PawSlic3. Neu bauen: `tools/pawslic3/build.sh`,
+`tools/pawslic3/package-appstore.sh OUT 1` (reproduzierbar), Katalogzeile mit `add-to-catalog.sh` (Spalte `m68k64`).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawslic3-2.9.7-1` anlegen und genau diese Datei anhängen.
+Kein Produkt von Prusa Research; „PrusaSlicer“ und „Prusa“ sind Marken von Prusa Research a.s.
