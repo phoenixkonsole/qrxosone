@@ -245,6 +245,15 @@ bisherigen, selbst kodierten Tests nicht sahen:
 Die bestehenden Suiten sind danach grün: QRXPPC (alle Tests) und QRXMachTest auf dem Host und im
 EC64-Gast (m68k64-Build).
 
+BlueFox (UXP, mehrere Millionen Zeilen gcc-Code) fand weitere Fehler im Kern:
+
+- **Sprungweite von `bc`:** Das 14-Bit-Feld BD wurde ab Bit 13 (0x2000) statt ab Bit 15 (0x8000) mit
+  Vorzeichen erweitert. Jeder bedingte Sprung über mehr als 8 KB ging damit in die falsche Richtung
+  (Interpreter und JIT); in BlueFox brach so zlibs `inflate` ab. Die `bdnz`-Kodierungen der Tests waren
+  passend zum Fehler geschrieben; korrigiert und um `far_branch` ergänzt.
+- **XO-Formen mit OE=1** (`addo.`, `subfo`, `mullwo` …) wurden nicht dekodiert (illegale Instruktion);
+  ein Überlauf setzt jetzt auch das klebende XER[SO] (Test `add_overflow`).
+
 ## Tests
 
 | Test | Prüft | Ergebnis |
