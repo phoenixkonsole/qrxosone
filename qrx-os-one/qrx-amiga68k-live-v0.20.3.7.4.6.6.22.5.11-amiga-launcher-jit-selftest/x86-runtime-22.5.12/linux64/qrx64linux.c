@@ -2542,6 +2542,25 @@ static void io_poll(int timeout_ms)
     n = 0;
     FOR_THREADS(q, t) if (t->wait_kind == W_IO) for (i = 0; i < t->io_n && n < 512; i++, n++) if (fds[n].revents) t->io_ready = 1;
 }
+/* SIGUSR1 to qrx-x64: a table of every guest thread (instructions, wait state, rip) */
+static volatile sig_atomic_t g_dump;
+static void on_usr1(int s) { (void)s; g_dump = 1; }
+static void dump_threads(void)
+{
+    l64proc *q; l64thr *t;
+    static const char *wk[] = { "run", "futex", "io", "sleep", "child", "vfork", "sigsuspend" };
+    fprintf(stderr, "qrx-x64 threads:\n");
+    for (q = g_procs; q; q = q->next) if (!q->zombie) for (t = q->threads; t; t = t->next) if (!t->dead)
+        fprintf(stderr, "  pid %d tid %d %-10s icount %12llu rip %012llx last syscall %llu  %s\n", q->pid, t->tid, wk[t->wait_kind], (unsigned long long)x64_icount(&t->cpu),
+                (unsigned long long)t->cpu.eip, (unsigned long long)t->ring[(t->ring_n - 1) & 15u].nr, q->exe);
+    for (q = g_procs; q; q = q->next) if (!q->zombie) for (t = q->threads; t; t = t->next) if (!t->dead && t->wait_kind == W_NONE) {
+        unsigned k, n = t->ring_n < 6 ? t->ring_n : 6;
+        fprintf(stderr, "  running tid %d, last calls:", t->tid);
+        for (k = t->ring_n - n; k != t->ring_n; k++) { unsigned i = k & 15u;
+            fprintf(stderr, " %llu(%llx,%llx,%llx)=%lld", (unsigned long long)t->ring[i].nr, (unsigned long long)t->ring[i].a1, (unsigned long long)t->ring[i].a2, (unsigned long long)t->ring[i].a3, (long long)t->ring[i].r); }
+        fprintf(stderr, "\n");
+    }
+}
 static const int fault_sig[] = { 0, 11, 4, 8, 11, 0, 0, 5 };   /* page, #UD, #DE, #GP, budget, host, INT3 */
 static int schedule(const char *path)
 {
@@ -2552,7 +2571,8 @@ static int schedule(const char *path)
         uint64_t now = now_ns(1);
         l64thr *pick = NULL, *first = NULL;
         int seen = 0;
-        if (!(++rounds & 15)) io_poll(0);                  /* sockets and pipes that became ready meanwhile */
+        if (!(++rounds & 15)) io_poll(0);
+        if (g_dump) { g_dump = 0; dump_threads(); }                  /* sockets and pipes that became ready meanwhile */
         for (q = g_procs; q; q = q->next)                  /* timers */
             if (!q->zombie && q->alarm_at && now >= q->alarm_at) { proc_signal(q, 14); q->alarm_at = q->alarm_every ? now + q->alarm_every : 0; }
         /* round robin over all threads of all processes, after the last one run */
@@ -2631,6 +2651,9 @@ int lx64_run(const lx64opts *o, const char *path, int argc, char **argv, char **
     if (!(t = (l64thr *)calloc(1, sizeof(*t)))) { free(p); return 127; }
 #ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
+#endif
+#ifdef SIGUSR1
+    signal(SIGUSR1, on_usr1);
 #endif
     x64_init(&t->cpu);
     p->pid = t->tid = g_next_pid++;
