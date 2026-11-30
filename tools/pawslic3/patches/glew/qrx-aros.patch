@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/glew.c b/src/glew.c
 --- a/src/glew.c	2020-09-26 16:41:58.000000000 +0000
-+++ b/src/glew.c	2026-11-29 11:22:34.022161710 +0000
++++ b/src/glew.c	2026-11-30 07:34:48.512722756 +0000
 @@ -51,7 +51,7 @@
  #    undef NOGDI
  #  endif
@@ -10,18 +10,20 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/glew.c b/
  #  include <GL/glxew.h>
  #endif
  
-@@ -170,6 +170,10 @@
+@@ -170,6 +170,12 @@
  #  define glewGetProcAddress(name) NSGLGetProcAddress(name)
  #elif defined(__sgi) || defined(__sun) || defined(__HAIKU__)
  #  define glewGetProcAddress(name) dlGetProcAddress(name)
 +#elif defined(__AROS__)
-+/* QRX OS One 64: the entry points of the board's GL door (tools/qrxgl68k/guest) */
-+extern void *qgl_GetProcAddress(const char *name);
-+#  define glewGetProcAddress(name) qgl_GetProcAddress((const char *)name)
++/* QRX OS One 64: the entry points of the board's GL door (tools/qrxgl68k/guest), through the
++   program's GL context (qrx_gl_proc_address): Qt's AROS platform plugin reports what the door can
++   do (OpenGL 2.1, the extensions whose functions it has), not the host's GL version */
++extern void *qrx_gl_proc_address(const char *name);
++#  define glewGetProcAddress(name) qrx_gl_proc_address((const char *)name)
  #elif defined(__ANDROID__)
  #  define glewGetProcAddress(name) NULL /* TODO */
  #elif defined(__native_client__)
-@@ -21975,7 +21979,7 @@
+@@ -21975,7 +21981,7 @@
    return GLEW_OK;
  }
  
@@ -30,7 +32,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/glew.c b/
  
  PFNGLXGETCURRENTDISPLAYPROC __glewXGetCurrentDisplay = NULL;
  
-@@ -23064,7 +23068,7 @@
+@@ -23064,7 +23070,7 @@
    return GLEW_OK;
  }
  
@@ -39,7 +41,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/glew.c b/
  
  /* ------------------------------------------------------------------------ */
  
-@@ -23111,7 +23115,7 @@
+@@ -23111,7 +23117,7 @@
  #if defined(GLEW_EGL)
    getCurrentDisplay = (PFNEGLGETCURRENTDISPLAYPROC) glewGetProcAddress("eglGetCurrentDisplay");
    return eglewInit(getCurrentDisplay());
@@ -48,7 +50,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/glew.c b/
    return r;
  #elif defined(_WIN32)
    return wglewInit();
-@@ -30228,7 +30232,7 @@
+@@ -30228,7 +30234,7 @@
    return ret;
  }
  
