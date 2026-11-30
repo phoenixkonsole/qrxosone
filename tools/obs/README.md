@@ -185,7 +185,7 @@ one instruction“):
 
 Mit dem neu gebauten AROS liefen 4 von 4 Aufnahmen über 3 Minuten mit 2 Kernen und Task-Verteilung sauber durch:
 3598–3602 Bilder, 2,2–2,3 % Render-Verzug statt 8–33 %. `QRX_EC64_SMP_SPREAD=0` ist nicht mehr nötig. Das
-AROS-Archiv in `prebuilt-toolchains` muss dafür aus dem aktuellen Patch neu gebaut werden.
+AROS-Archiv in `prebuilt-toolchains` enthält die Fixes ab f5fa148.
 
 ## Fehler in Werkzeugen, System und OBS, unterwegs gefunden
 
