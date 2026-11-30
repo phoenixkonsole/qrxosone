@@ -2330,7 +2330,13 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
             uint64_t from = (p->brk_cur + X86_PAGE_MASK) & ~(uint64_t)X86_PAGE_MASK, to = (a1 + X86_PAGE_MASK) & ~(uint64_t)X86_PAGE_MASK;
             if (to > from && !x64_map(c, from, to - from, 1)) return p->brk_cur;
             p->brk_cur = a1;
-        } else if (a1 >= p->brk_base && a1 <= p->brk_cur) p->brk_cur = a1;
+        } else if (a1 >= p->brk_base && a1 <= p->brk_cur) {
+            /* as Linux: the whole pages above the new break go away, so that growing again gives
+             * zero pages (glibc's calloc counts on it for memory from sbrk) */
+            uint64_t from = (a1 + X86_PAGE_MASK) & ~(uint64_t)X86_PAGE_MASK, to = (p->brk_cur + X86_PAGE_MASK) & ~(uint64_t)X86_PAGE_MASK;
+            if (to > from) x64_unmap(c, from, to - from);
+            p->brk_cur = a1;
+        }
         return p->brk_cur;
     case 13: if (a3) { uint8_t z[32]; memset(z, 0, sizeof z); x64_write_mem(c, a3, z, sizeof z); } return 0;   /* rt_sigaction */
     case 14: if (a3) { uint8_t z[8]; memset(z, 0, 8); x64_write_mem(c, a3, z, 8); } return 0;              /* rt_sigprocmask */
