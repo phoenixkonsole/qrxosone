@@ -242,8 +242,11 @@ keine), der echte HTTPS-Download vom Pi (hier ein lokaler Spiegel; die Hashes si
 
 - **Seltener Absturz beim Laden im Fenster:** Einmal in fünf Läufen von „Herunterladen und gleich laden“ starb der
   Engine-Thread mit „Privilege violation“ in `exec.library/ReleaseSemaphore` (Kernel, zwei Kerne). Wiederholt
-  (mehrmals) trat es nicht wieder auf; die Kommandozeile lief in allen Messungen durch. Vermutlich eine Kante der
-  SMP-Semaphoren von AROS 64 (siehe die SMP-Befunde in [docs/armithlon/qrx64-umstieg.md](../../docs/armithlon/qrx64-umstieg.md)).
+  (mehrmals) trat es nicht wieder auf; die Kommandozeile lief in allen Messungen durch. Die wahrscheinliche Ursache
+  ist inzwischen im AROS-64-Kernel behoben (Commit 87ebaa4, „SMP: per-core data in one instruction“ in
+  `tools/armithlon/aros-qrx/README.md`): Eine Task, die zwischen dem Lesen von A8 und dem Zugriff auf einen anderen
+  Kern wechselte, las dessen Supervisor-Tiefe, und `Obtain/ReleaseSemaphore` hielten sich für im Supervisor-Modus.
+  Die Messungen hier liefen noch mit dem AROS ohne diesen Fix; mit einem neu gebauten AROS 64 nicht erneut geprüft.
 - **m68k64-Backend:** Ein Array variabler Länge mit `aligned(8)` in `ggml_compute_forward_mul_mat_one_chunk` ließ
   das Programm abstürzen, auch wenn sein Zweig nie lief (der Gast startete in einer Schleife neu). Der Port
   benutzt dort `malloc`; vermutlich ein Fehler beim dynamischen Stack-Rahmen des Backends, nicht weiter
