@@ -409,6 +409,19 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         *r = qrx_os4_mos_call(m, "dos.library", -126, d, NULL);
         return 1;
     }
+    if (!strcmp(name, "OBSOLETEExamineFH") || !strcmp(name, "ExamineFH")) {
+        /* the classic ExamineFH (-390): (fh, fib) */
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", -390, d, NULL);
+        return 1;
+    }
+    if (!strcmp(name, "DupFileHandle")) {
+        /* no second handle on one file here (no DupLockFromFH/OpenFromLock): callers
+         * (clib4's dup of stdin/out/err) go on with their own */
+        *r = 0;
+        return 1;
+    }
     if (!strcmp(name, "GetPID")) {
         /* (process, which): GPID_PROCESS 1, GPID_PARENT 2 - one process per program here */
         *r = qrx_os4_arg(m, 2) == 2 ? 0 : 1;

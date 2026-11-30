@@ -247,6 +247,8 @@ uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size)
     return 0;
 }
 
+unsigned long qrx_mos_sample_every;
+
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
 {
     uint32_t need, prev = 0, cur = m->free_head;
@@ -1418,6 +1420,18 @@ static int exec_loop(qrx_mos_t *m)
         st = qrx_ppc_run(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
                                                 : RUN_SLICE);
         m->insns += m->ppc.insns;
+        {
+            /* --sample N (qrx-os4): where the program is, every N million instructions */
+            extern unsigned long qrx_mos_sample_every;
+            static uint64_t next;
+            if (qrx_mos_sample_every && m->insns >= next) {
+                if (next)
+                    fprintf(stderr, "[sample] %llu M insns: task %d pc %08x lr %08x depth %d\n",
+                            (unsigned long long)(m->insns / 1000000u), m->cur,
+                            m->ppc.cpu.pc, m->ppc.cpu.lr, (int)m->depth);
+                next = m->insns + (uint64_t)qrx_mos_sample_every * 1000000u;
+            }
+        }
         m->slice_used += m->ppc.insns;
         /* time slice over (counted across library calls): round robin at
          * the top level */

@@ -23,25 +23,25 @@ try:
     mesh.MaxSize = 10; mesh.SecondOrder = True; mesh.Fineness = "Moderate"; mesh.Optimize = True
     analysis.addObject(mesh)
     doc.recompute()
-    print("mesh: %d nodes, %d volumes (Netgen %.1f s)" % (mesh.FemMesh.NodeCount, mesh.FemMesh.VolumeCount, time.time() - t0))
+    print("mesh: %d nodes, %d volumes (Netgen %.1f s)" % (mesh.FemMesh.NodeCount, mesh.FemMesh.VolumeCount, time.time() - t0), flush=True)
     import subprocess
     r = subprocess.run(["z88r", "-h"], capture_output=True, text=True)
-    print("subprocess z88r: return code %d, %d bytes of output" % (r.returncode, len(r.stdout) + len(r.stderr)))
+    print("subprocess z88r: return code %d, %d bytes of output" % (r.returncode, len(r.stdout) + len(r.stderr)), flush=True)
     t1 = time.time()
     from femsolver.run import run_fem_solver
     work = "/T/pawcad-fem"; os.makedirs(work, exist_ok=True)
     run_fem_solver(solver, work)
     res = [o for o in analysis.Group if o.isDerivedFrom("Fem::FemResultObject")]
-    print("results:", len(res), "(Z88 %.1f s)" % (time.time() - t1))
+    print("results:", len(res), "(Z88 %.1f s)" % (time.time() - t1), flush=True)
     if res:
         d = max(res[0].DisplacementLengths)
         # beam theory: F L^3 / (3 E I), I = b h^3 / 12 -> 1000*200^3/(3*210000*13333.3) = 0.952 mm
-        print("max displacement %.4f mm (beam theory 0.952 mm)" % d)
+        print("max displacement %.4f mm (beam theory 0.952 mm)" % d, flush=True)
         ok = 0.7 < d < 1.2
     else:
         ok = False
 except Exception:
     ok = False
     traceback.print_exc()
-print("time %.1f s" % (time.time() - t0))
-print("FEMTEST-OK" if ok else "FEMTEST-FAILED")
+print("time %.1f s" % (time.time() - t0), flush=True)
+print("FEMTEST-OK" if ok else "FEMTEST-FAILED", flush=True)

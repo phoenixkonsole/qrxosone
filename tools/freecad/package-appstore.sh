@@ -6,7 +6,7 @@
 #   bin/z88r                      the FEM solver Z88;
 #                                 FreeCAD -c is the console mode, so FreeCADCmd is left out
 #   Mod/, Ext/, share/, data/     FreeCAD's Python files, resources, materials, templates
-#   Ext/PySide6, Ext/shiboken6    PySide6's Python half (its Qt modules are linked into bin/FreeCAD)
+#   Ext/PySide6, shiboken6, pivy, numpy  their Python half (their C modules are in bin/FreeCAD)
 #   lib/python313.zip             the standard library, bytecode compiled on the build machine
 #   lib/fonts                     DejaVu (Qt's fonts, from the GIMP port's fonts-dejavu-core)
 #   Start, NOTICE, LICENSES/
@@ -26,8 +26,9 @@ rsync -a --exclude include --exclude '*.a' --exclude '*.la' --exclude '*.o' --ex
       --exclude 'lib/python3.13' --exclude '*.prl' --exclude 'objects-*' --exclude 'lib/libpng' --exclude plugins --exclude 'share/PySide6' \
       "$FC_STAGE/" "$D/"
 SP="$FC_STAGE/lib/python3.13/site-packages"
-for p in PySide6 shiboken6; do
-  [ -d "$SP/$p" ] && rsync -a --exclude '*.a' --exclude '*.pyi' --exclude 'py.typed' --exclude '__pycache__' "$SP/$p" "$D/Ext/"
+for p in PySide6 shiboken6 pivy numpy packaging; do
+  [ -d "$SP/$p" ] && rsync -a --exclude '*.a' --exclude '*.pyi' --exclude 'py.typed' --exclude '__pycache__' --exclude 'tests' \
+        --exclude '*.c' --exclude '*.h' --exclude '*.pxd' --exclude '*.pyx' "$SP/$p" "$D/Ext/"
 done
 "$QRX_LLVM/bin/llvm-strip" --strip-debug -o "$D/bin/FreeCAD" "$FC_STAGE/bin/FreeCAD"
 # the FEM solver Z88 (pkgs/z88.sh), started by FEM through subprocess (_qrxproc)
@@ -57,6 +58,8 @@ lic PySide6-LGPL-3.0.txt "$S/pyside6/LICENSES/LGPL-3.0-only.txt"; lic Shiboken6-
 lic VTK.txt "$S/vtk9/Copyright.txt"; lic Netgen-LGPL-2.1.txt "$S/netgen/LICENSE"; lic HDF5.txt "$S/hdf5/COPYING"
 lic med-fichier-LGPL-3.0.txt "$S/med-fichier/COPYING.LESSER"; lic Z88OS-GPL-2.0.txt "$S/z88/LICENSE"
 lic lz4.txt "$S/lz4/LICENSE"; lic utf8cpp.txt "$S/utfcpp/LICENSE"; lic pybind11.txt "$S/pybind11/LICENSE"
+lic pivy.txt "$S/pivy/LICENSE"; lic NumPy.txt "$S/numpy/LICENSE.txt"; lic NumPy-bundled.txt "$S/numpy/LICENSES_bundled.txt"
+lic packaging-Apache-2.0.txt "$S/python-packaging/LICENSE.APACHE"; lic packaging-BSD.txt "$S/python-packaging/LICENSE.BSD"
 lic DejaVu.txt "$W/dejavu/usr/share/doc/fonts-dejavu-core/copyright"
 chmod 755 "$D/Start" "$D"/bin/FreeCAD "$D"/bin/z88r 2>/dev/null || chmod 755 "$D/Start" "$D/bin/FreeCAD"
 # 4. the archive: fixed dates, owners and order

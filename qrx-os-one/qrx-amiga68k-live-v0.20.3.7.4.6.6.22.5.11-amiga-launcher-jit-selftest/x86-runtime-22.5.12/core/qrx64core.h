@@ -54,6 +54,8 @@ struct x64cpu {
     uint32_t mmx[8][2];
     uint32_t mxcsr;
     int simd_live, cpu_level;
+    int yield_on_pause;         /* PAUSE ends the run (c->stop): a spin-wait lets other guest threads go first */
+    uint64_t pauses;
     x64mem *mem;
     uint32_t mem_seen;
     uint64_t tlb_rtag[X64_TLB], tlb_wtag[X64_TLB];
@@ -86,6 +88,8 @@ void     x64_share_mem(x64cpu *c, x64cpu *of);
 static inline void x64_sync_mem(x64cpu *c);
 int      x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable);   /* zero-filled */
 int      x64_is_mapped(x64cpu *c, uint64_t addr);
+/* MADV_DONTNEED: the private (not shared/host) pages of [addr, addr+size) read back as zero */
+void     x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size);
 /* map [addr, addr+size) (page aligned) onto host memory: shared memory, never freed here */
 int      x64_map_ext(x64cpu *c, uint64_t addr, uint64_t size, uint8_t *host, int writable);
 int      x64_protect(x64cpu *c, uint64_t addr, uint64_t size, int writable);

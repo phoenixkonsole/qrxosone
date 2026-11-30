@@ -41,6 +41,9 @@ Licences (texts in the LICENSES folder):
   Z88OS 15 (bin/z88r)          GPL-2.0, a separate program; its source is in the repository named
                                above (upstream/freecad, tools/freecad)
   lz4, utf8cpp, pybind11       BSD-2-Clause, BSL-1.0, BSD-3-Clause
+  NumPy 2.2.4                  BSD-3-Clause (bundled parts: LICENSES)
+  pivy 0.6.10                  ISC
+  packaging 24.2               Apache-2.0 or BSD-2-Clause
   Coin3D 4.0.7                 BSD-3-Clause
   CPython 3.13.7               PSF-2.0
   PyCXX 7.1.8                  BSD

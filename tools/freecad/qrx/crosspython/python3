@@ -1,0 +1,6 @@
+#!/bin/sh
+# the build machine's python3 with the target's sysconfig (see sitecustomize.py next to this)
+here=$(cd "$(dirname "$0")" && pwd)
+export _PYTHON_SYSCONFIGDATA_NAME=_sysconfigdata__aros_
+export PYTHONPATH="$here:$QRX_CROSS_PYTHON_STAGE/lib/python3.13${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 "$@"
