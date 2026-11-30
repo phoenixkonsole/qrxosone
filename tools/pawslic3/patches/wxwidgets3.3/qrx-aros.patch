@@ -81,10 +81,64 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/common/wx
  static int vswscanf(const wchar_t *ws, const wchar_t *format, va_list argptr)
  {
      // The best we can do without proper Unicode support in glibc is to
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/qt/toplevel.cpp b/src/qt/toplevel.cpp
+--- a/src/qt/toplevel.cpp	2026-10-09 15:46:59.000000000 +0000
++++ b/src/qt/toplevel.cpp	2026-11-30 16:55:28.650992298 +0000
+@@ -61,6 +61,15 @@
+ {
+     QWidget *widget = GetHandle();
+ 
++    // A hidden window only remembers the state (as in wxGTK and wxMSW): showMaximized() would show
++    // it, e.g. a settings frame that is restored maximized at startup and shown only on demand
++    if ( !widget->isVisible() )
++    {
++        widget->setWindowState(maximize ? (widget->windowState() | Qt::WindowMaximized)
++                                        : (widget->windowState() & ~Qt::WindowMaximized));
++        return;
++    }
++
+     if ( maximize )
+     {
+         widget->showMaximized();
+@@ -80,6 +89,13 @@
+ {
+     QWidget *widget = GetHandle();
+ 
++    if ( !widget->isVisible() )
++    {
++        widget->setWindowState(iconize ? (widget->windowState() | Qt::WindowMinimized)
++                                       : (widget->windowState() & ~Qt::WindowMinimized));
++        return;
++    }
++
+     if ( iconize )
+     {
+         widget->showMinimized();
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/qt/window.cpp b/src/qt/window.cpp
 --- a/src/qt/window.cpp	2026-10-09 15:46:59.000000000 +0000
-+++ b/src/qt/window.cpp	2026-11-30 06:51:22.387682278 +0000
-@@ -1421,9 +1421,11 @@
++++ b/src/qt/window.cpp	2026-11-30 17:26:01.544536658 +0000
+@@ -12,6 +12,7 @@
+ #include <QtGui/QPicture>
+ #include <QtGui/QPainter>
+ #include <QtGui/QWindow>
++#include <QtWidgets/QLabel>
+ #include <QtWidgets/QScrollBar>
+ #include <QtWidgets/QGridLayout>
+ #include <QtWidgets/QApplication>
+@@ -1360,8 +1361,10 @@
+     {
+         if (m_backgroundStyle == wxBG_STYLE_PAINT)
+         {
+-            // wx paint handler will draw the invalidated region completely:
+-            widget->setAttribute(Qt::WA_OpaquePaintEvent);
++            // wx paint handler will draw the invalidated region completely; not for a QLabel
++            // (wxStaticText), which draws only its text: its background would stay unpainted (black)
++            if ( !qobject_cast<QLabel*>(widget) )
++                widget->setAttribute(Qt::WA_OpaquePaintEvent);
+         }
+         else if (m_backgroundStyle == wxBG_STYLE_TRANSPARENT)
+         {
+@@ -1421,9 +1424,11 @@
      if ( !wxWindowBase::SetBackgroundColour(colour) )
          return false;
  
@@ -98,7 +152,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/qt/window
          wxQtChangeRoleColour(widget->backgroundRole(), widget, colour);
      }
  
-@@ -1436,7 +1438,8 @@
+@@ -1436,7 +1441,8 @@
          return false;
  
      QWidget *widget = QtGetParentWidget();
