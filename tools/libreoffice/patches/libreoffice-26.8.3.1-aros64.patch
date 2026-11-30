@@ -1570,6 +1570,36 @@ index adda4bdce..43b7ef9e5 100644
  
  ifeq (,$(filter FUZZERS,$(BUILD_TYPE)))
  $(eval $(call gb_Module_add_targets,desktop,\
+diff --git a/desktop/source/app/main.c b/desktop/source/app/main.c
+index fdd2eb350..f1345fa88 100644
+--- a/desktop/source/app/main.c
++++ b/desktop/source/app/main.c
+@@ -18,6 +18,10 @@
+  */
+ 
+ #include <sal/main.h>
++#ifdef __AROS__
++#include <stdio.h>
++#include <unistd.h>
++#endif
+ 
+ #include "sofficemain.h"
+ 
+@@ -49,6 +53,14 @@ __attribute__((visibility("default"))) void xmlCleanupParser(void)
+ SAL_IMPLEMENT_MAIN()
+ {
+     int ret = soffice_main();
++#ifdef __AROS__
++    /* QRX OS One 64: LibreOffice has shut down (documents, configuration, temporary files). The
++       static destructors that exit() would run next free memory after AROS's C library has torn
++       down its memory pool, and soffice.bin crashed after writing its PDF. AROS frees the
++       program's memory itself: flush the streams and leave without them. */
++    fflush(NULL);
++    _exit(ret);
++#endif
+ #ifndef NOTEST_xmlCleanupParser
+ #ifdef DBG_UTIL
+ #ifdef __gnu_linux__
 diff --git a/desktop/source/app/officeipcthread.cxx b/desktop/source/app/officeipcthread.cxx
 index f216bb5de..813793d7b 100644
 --- a/desktop/source/app/officeipcthread.cxx
