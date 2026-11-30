@@ -568,6 +568,13 @@ static uint32_t module_handle(qwin *w, const char *n, int load)
     if (load) { qw_log(w, "LoadLibrary(%s): not available in QRX (program continues without it)", n); w->last_error = 126; }
     return 0;
 }
+/* qrx-win64: the HLE DLL behind a pseudo module handle */
+const char *qw_hle_module_name(qwin *w, uint32_t h)
+{
+    uint32_t idx = (h - QW_MODBASE) / 0x10000u;
+    (void)w;
+    return h >= QW_MODBASE && idx < QW_NKNOWN && !((h - QW_MODBASE) & 0xFFFFu) ? known_dlls[idx] : NULL;
+}
 FN(k_GetModuleHandleA) { char n[64]; if (!a[0]) return w->image_base; qw_rd_str(w, a[0], n, 64); return module_handle(w, n, 0); }
 FN(k_GetModuleHandleW) { wchar16 t[64]; char n[64]; if (!a[0]) return w->image_base; qw_rd_wstr(w, a[0], t, 64); w2a(n, t, 64); return module_handle(w, n, 0); }
 FN(k_LoadLibraryA) { char n[128]; qw_rd_str(w, a[0], n, 128); return module_handle(w, n, 1); }

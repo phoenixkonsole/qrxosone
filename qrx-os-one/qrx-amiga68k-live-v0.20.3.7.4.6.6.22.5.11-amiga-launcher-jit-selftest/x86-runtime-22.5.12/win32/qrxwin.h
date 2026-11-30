@@ -281,6 +281,8 @@ typedef struct qwin {
     unsigned bench_frame_start,bench_frame_end;
     char bench_marker_dir[256]; /* Optional host-monotonic benchmark markers. */
     void (*fb_lost)(struct qwin *w, qwnd *top);   /* set by DirectDraw while it uses fb_open buffers */
+    /* qrx-win64: guest callbacks (window procedures, thread starts) run on the x86-64 CPU */
+    uint32_t (*call_hook)(struct qwin *w, uint32_t fn, int n, const uint32_t *args);
 } qwin;
 
 /* hle.c */
