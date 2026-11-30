@@ -197,6 +197,18 @@ static void map_path(qwin *w, const char *win, char *host, size_t max)
         memcpy(g_root, keep, sizeof(keep));
         return;
     }
+#else
+    /* Host builds: C:\WINDOWS lies below the program's folder. It exists on every Windows, and
+       installers (InstallShield 3 puts uninst.exe there) fail when it is missing. */
+    if (!g_above && !strncasecmp(rel, "windows", 7) && (rel[7] == 0 || rel[7] == '/')) {
+        static int made;
+        if (!made) {
+            char d[1200];
+            made = 1;
+            host_path("WINDOWS", d, sizeof(d)); mkdir(d, 0777);
+            host_path("WINDOWS/SYSTEM", d, sizeof(d)); mkdir(d, 0777);
+        }
+    }
 #endif
     /* An installer running elsewhere stored C:\\GAMES\\X, and C:\\ here is GAMES\\X itself:
        drop what the program's own folder already says. */

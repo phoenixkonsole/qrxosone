@@ -48,6 +48,7 @@ typedef struct dxobj {
     uint32_t pal_mirror, gen;        /* host side: palette in guest memory, content generation */
     int attached;                    /* next surface of the flip chain */
     int nback;                       /* primary: back buffers in its chain */
+    int nmip;                        /* mipmap: levels after this one in its chain (via attached) */
     int pal;                         /* palette object index or -1 */
     int ck_on; uint32_t ck_lo, ck_hi;
     uint32_t ownmem;                 /* SetSurfaceDesc: the program's memory replaced ours (keep ours to free) */
@@ -412,7 +413,7 @@ FN(dd_QueryInterface) {
         WR32(a[2], g);
         return DD_OK;
     }
-    if (w->cpu.door) {
+    if (qw_host_gpu(w)) {
         int ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : 0;
         if (ver) { WR32(a[2], d3d_new_root(w, ver)); return DD_OK; }
     }
@@ -456,6 +457,7 @@ static void fill_desc(qwin *w, uint32_t d, dxobj *s, uint32_t surfptr)
     WR32(d + 4, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | (surfptr ? 0x800u : 0u));   /* CAPS HEIGHT WIDTH PITCH PIXELFORMAT [LPSURFACE] */
     WR32(d + 8, (uint32_t)s->sh); WR32(d + 12, (uint32_t)s->sw); WR32(d + 16, (uint32_t)s->pitch);
     if (s->primary && s->attached >= 0) { WR32(d + 4, RD32(d + 4) | 0x20); WR32(d + 20, (uint32_t)(s->nback ? s->nback : 1)); }
+    if (s->nmip) { WR32(d + 4, RD32(d + 4) | 0x20000u); WR32(d + 24, (uint32_t)s->nmip + 1u); }   /* MIPMAPCOUNT */
     WR32(d + 36, surfptr);
     if (s->ck_on) { WR32(d + 64, s->ck_lo); WR32(d + 68, s->ck_hi); WR32(d + 4, RD32(d + 4) | 0x10000); }
     fill_pf(w, d + 72, s->bpp);
@@ -514,6 +516,32 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
             s->rm = RD32(d + 88); s->gm = RD32(d + 92); s->bm = RD32(d + 96);
             s->am = (RD32(d + 76) & 1u) ? RD32(d + 100) : 0;
             publish(w, s);
+        }
+        /* MIPMAP | COMPLEX: the smaller levels come with it, each attached to the one before;
+           programs walk them with GetAttachedSurface (Final Reality does). Without a count the
+           chain goes down to 1x1. Direct3D draws with the top level. */
+        if ((caps & 0x400008u) == 0x400008u) {
+            int levels = 1, x = sw, y = sh;
+            dxobj *last = s;
+            while (x > 1 || y > 1) { levels++; x = x > 1 ? x / 2 : 1; y = y > 1 ? y / 2 : 1; }
+            if ((flags & 0x20000u) && RD32(d + 24) >= 1 && (int)RD32(d + 24) < levels) levels = (int)RD32(d + 24);
+            x = sw; y = sh;
+            while (s->nmip < levels - 1) {
+                uint32_t mid;
+                dxobj *m;
+                x = x > 1 ? x / 2 : 1; y = y > 1 ? y / 2 : 1;
+                mid = new_surface(w, idx_of(dd), x, y, bpp, ((caps | 0x800) & ~0x4000u) & ~0x200u);
+                if (!mid) break;
+                m = &g_o[mid - 1];
+                m->offscreen = 1;
+                m->ck_on = s->ck_on; m->ck_lo = s->ck_lo; m->ck_hi = s->ck_hi;
+                m->rm = s->rm; m->gm = s->gm; m->bm = s->bm; m->am = s->am;
+                if (m->rm | m->gm | m->bm) publish(w, m);
+                last->attached = (int)mid - 1;
+                last = m;
+                s->nmip++;
+            }
+            if (w->verbose) qw_log(w, "DirectDraw: %dx%d mipmap with %d levels", sw, sh, s->nmip + 1);
         }
     }
     WR32(a[2], s->guest);
@@ -679,6 +707,14 @@ FN(s_Release) {
     dxobj *s = sf(w, a[0]);
     if (!s) return 0;
     if (--s->refs > 0) return (uint32_t)s->refs;
+    if (s->nmip) {
+        int k = s->attached, n;
+        for (n = 0; n < s->nmip && k >= 0 && g_o[k].type == OB_SURF; n++) {
+            int next = g_o[k].attached;
+            obj_free(w, &g_o[k]);
+            k = next;
+        }
+    }
     if (s->primary) {
         int k = s->attached, n;
         for (n = 0; n < s->nback && k >= 0 && g_o[k].type == OB_SURF && k != idx_of(s); n++) {
