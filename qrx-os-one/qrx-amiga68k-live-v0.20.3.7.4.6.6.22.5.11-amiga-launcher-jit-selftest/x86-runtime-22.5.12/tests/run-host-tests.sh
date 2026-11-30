@@ -58,6 +58,12 @@ chk64 /bin/tar -cf - /etc/apt
 chk64 /bin/bash -c 'echo $((6*7)); for i in 1 2 3; do echo $i; done'
 [[ -x /usr/bin/python3 ]] && chk64 /usr/bin/python3 -c 'import json,hashlib,re; print(hashlib.sha1(json.dumps(list(range(50))).encode()).hexdigest(), re.sub("a+","-","baaac"))'
 [[ -x /usr/bin/perl ]] && chk64 /usr/bin/perl -e 'print join(",", map {$_**2} 1..20), "\n"'
+# threads (pthreads: mutex, condvar, barrier, TLS, atomics, timed wait) and sockets (TCP between
+# threads, nonblocking connect, SCM_RIGHTS, epoll, eventfd), native against qrx-x64
+gcc -O2 -pthread -o thr64 "$HERE/tests/x64/thr.c" && gcc -O2 -pthread -w -o net64 "$HERE/tests/x64/net.c"
+[[ "$(./thr64)" == "$(timeout 600 ./qrx-x64 ./thr64)" ]] && ok "x86-64 pthreads == native" || ko "x86-64 pthreads"
+[[ "$(./net64)" == "$(timeout 600 ./qrx-x64 ./net64)" ]] && ok "x86-64 sockets/epoll/eventfd/SCM_RIGHTS == native" || ko "x86-64 sockets"
+[[ -x /usr/bin/python3 ]] && { [[ "$(python3 "$HERE/tests/x64/web.py")" == "$(timeout 900 ./qrx-x64 /usr/bin/python3 "$HERE/tests/x64/web.py")" ]] && ok "x86-64 python3 threaded http.server + urllib == native" || ko "x86-64 python3 http"; }
 
 # 2. x87 differential test
 gcc -m32 -static -O1 -mfpmath=387 -fno-pie -o fpu "$HERE/tests/fpu-diff.c" -lm

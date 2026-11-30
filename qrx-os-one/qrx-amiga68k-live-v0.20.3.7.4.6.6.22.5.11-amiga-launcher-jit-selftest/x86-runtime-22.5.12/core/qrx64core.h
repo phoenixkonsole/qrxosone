@@ -21,6 +21,12 @@ enum { X64_RAX, X64_RCX, X64_RDX, X64_RBX, X64_RSP, X64_RBP, X64_RSI, X64_RDI,
 #define X64_TLB 256u
 
 typedef struct x64cpu x64cpu;
+/* guest address space: shared by the threads of a process */
+typedef struct x64mem {
+    x86page **l1[X64_L1];       /* l1[a >> 36][(a >> 24) & 4095] -> 4096 pages */
+    uint32_t serial;            /* bumped on every unmap/protect: other threads flush their TLBs */
+    int refs;
+} x64mem;
 typedef int (*x64_hook_fn)(x64cpu *c);               /* SYSCALL: return 0 to fault */
 typedef int (*x64_int_fn)(x64cpu *c, int vector);    /* INT n: return 0 to fault */
 
@@ -48,8 +54,8 @@ struct x64cpu {
     uint32_t mmx[8][2];
     uint32_t mxcsr;
     int simd_live, cpu_level;
-    /* memory: l1[a >> 36][(a >> 24) & 4095] -> 4096 pages */
-    x86page **l1[X64_L1];
+    x64mem *mem;
+    uint32_t mem_seen;
     uint64_t tlb_rtag[X64_TLB], tlb_wtag[X64_TLB];
     uint8_t *tlb_rptr[X64_TLB], *tlb_wptr[X64_TLB];
     uint64_t f_lo;              /* instruction fetch window, as in qrx86core */
@@ -71,6 +77,10 @@ struct x64cpu {
 
 void     x64_init(x64cpu *c);
 void     x64_free(x64cpu *c);
+/* a thread: c shares the address space of 'of' (call after x64_init(c)) */
+void     x64_share_mem(x64cpu *c, x64cpu *of);
+/* before a thread runs again: drop translations another thread made stale */
+static inline void x64_sync_mem(x64cpu *c);
 int      x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable);   /* zero-filled */
 int      x64_is_mapped(x64cpu *c, uint64_t addr);
 int      x64_protect(x64cpu *c, uint64_t addr, uint64_t size, int writable);
@@ -87,6 +97,8 @@ void     x64_set_flags(x64cpu *c, uint32_t f);
 int      x64_run(x64cpu *c, uint64_t stop_rip);         /* returns c->fault */
 int      x64_step(x64cpu *c);
 void     x64_describe_fault(x64cpu *c, char *buf, size_t n);
+void     x64_tlb_flush(x64cpu *c);
+static inline void x64_sync_mem(x64cpu *c) { if (c->mem_seen != c->mem->serial) x64_tlb_flush(c); }
 static inline uint64_t x64_icount(const x64cpu *c) { return c->icount + (uint32_t)(c->lbase - c->left); }
 
 #endif

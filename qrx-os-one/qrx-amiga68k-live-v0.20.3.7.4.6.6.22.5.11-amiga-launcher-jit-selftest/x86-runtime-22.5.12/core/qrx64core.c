@@ -44,12 +44,19 @@ X86_INLINE void st16(uint8_t *q, uint16_t v) { memcpy(q, &v, 2); }
 X86_INLINE void st32(uint8_t *q, uint32_t v) { memcpy(q, &v, 4); }
 #endif
 
-static void tlb_flush(x64cpu *c)
+void x64_tlb_flush(x64cpu *c)
 {
     memset(c->tlb_rtag, 0, sizeof(c->tlb_rtag));
     memset(c->tlb_wtag, 0, sizeof(c->tlb_wtag));
     c->f_lim = 0;
+    c->mem_seen = c->mem->serial;
+}
+/* a mapping change: this thread's TLB now, the others when they run next */
+static void tlb_flush(x64cpu *c)
+{
     c->map_serial++;
+    c->mem->serial++;
+    x64_tlb_flush(c);
 }
 
 void x64_init(x64cpu *c)
@@ -60,6 +67,15 @@ void x64_init(x64cpu *c)
     c->ftw = 0xFFFF;
     c->mxcsr = 0x1F80u;
     c->sreg[X86_CS] = 0x33; c->sreg[X86_SS] = 0x2B;
+    c->mem = (x64mem *)calloc(1, sizeof(x64mem));
+    if (c->mem) c->mem->refs = 1;
+}
+void x64_share_mem(x64cpu *c, x64cpu *of)
+{
+    if (c->mem && !--c->mem->refs) free(c->mem);
+    c->mem = of->mem;
+    c->mem->refs++;
+    x64_tlb_flush(c);
 }
 
 static x86page *pg_slot(x64cpu *c, uint64_t a, int create)
@@ -68,12 +84,12 @@ static x86page *pg_slot(x64cpu *c, uint64_t a, int create)
     unsigned i1, i2;
     if (a >> X64_VA_BITS) return NULL;
     i1 = (unsigned)(a >> 36); i2 = (unsigned)(a >> 24) & (X64_L2 - 1u);
-    l2 = c->l1[i1];
+    l2 = c->mem->l1[i1];
     if (!l2) {
         if (!create) return NULL;
         l2 = (x86page **)calloc(X64_L2, sizeof(*l2));
         if (!l2) return NULL;
-        c->l1[i1] = l2;
+        c->mem->l1[i1] = l2;
     }
     l3 = l2[i2];
     if (!l3) {
@@ -89,18 +105,20 @@ static x86page *pg(x64cpu *c, uint64_t a) { x86page *p = pg_slot(c, a, 0); retur
 void x64_free(x64cpu *c)
 {
     unsigned i, j, k;
+    x64mem *m = c->mem;
+    c->mem = NULL;
+    if (!m || --m->refs) return;                 /* other threads still use it */
     for (i = 0; i < X64_L1; i++) {
-        if (!c->l1[i]) continue;
+        if (!m->l1[i]) continue;
         for (j = 0; j < X64_L2; j++) {
-            x86page *t = c->l1[i][j];
+            x86page *t = m->l1[i][j];
             if (!t) continue;
             for (k = 0; k < X64_L3; k++) if (!(t[k].flags & X86_PG_EXT)) free(t[k].mem);
             free(t);
         }
-        free(c->l1[i]);
-        c->l1[i] = NULL;
+        free(m->l1[i]);
     }
-    tlb_flush(c);
+    free(m);
 }
 
 int x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable)
