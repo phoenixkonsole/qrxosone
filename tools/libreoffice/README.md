@@ -145,7 +145,9 @@ Proben in `tests/`:
 
 Offen in dieser Reihenfolge:
 
-1. Der Absturz beim Beenden nach der Umwandlung (`SegRun`: im Heap, beim Abbau statischer Objekte).
+1. Der Absturz beim Beenden nach der Umwandlung: in `DeInitVCL()` beim Abbau der Schriftsammlung
+   (`PhysicalFontFace` → `hb_face_destroy` → `free`), nachdem die PDF-Datei geschrieben ist. Selten hängt ein Lauf
+   vorher in einer Schleife außerhalb des Programms (PC-Proben mit `QRX_EC64_PCSAMPLE`).
 2. Die Oberfläche im Fenster (`vcl/aros`) auf dem 64-Bit-Desktop.
 3. **Lange Dateinamen**: Paket (19 Dateien über 30 Zeichen) und Benutzerprofil (bis 64 Zeichen) brauchen ein
    Dateisystem mit langen Namen. Im Test ist das HostFS (`qrxhostfs-handler` und `qrxboot` dieses Zweigs); der App
