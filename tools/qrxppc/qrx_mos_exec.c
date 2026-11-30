@@ -922,6 +922,210 @@ static uint32_t f_rawdofmt(qrx_mos_t *m)
     return r;
 }
 
+/* NewRawDoFmt / VNewRawDoFmt (SysV, V50): like RawDoFmt, but the arguments
+ * are the PowerPC SysV varargs (32-bit integers by default, "ll" 64-bit)
+ * and PutChProc is a SysV function: data = proc(data, char). */
+struct sysv_args {
+    qrx_mos_t *m;
+    uint32_t gpr;       /* next of the 8 argument registers (r3 = 0) */
+    uint32_t regs;      /* guest save area of r3..r10, or 0: live registers */
+    uint32_t overflow;  /* the stack words after the registers */
+};
+
+static uint32_t va_word(struct sysv_args *a)
+{
+    uint32_t v;
+    if (a->gpr < 8u) {
+        v = a->regs ? qrx_mos_rd32(a->m, a->regs + a->gpr * 4u)
+                    : a->m->ppc.cpu.gpr[3 + a->gpr];
+        a->gpr++;
+        return v;
+    }
+    v = qrx_mos_rd32(a->m, a->overflow);
+    a->overflow += 4u;
+    return v;
+}
+
+static uint64_t va_dword(struct sysv_args *a)
+{
+    uint32_t hi, lo;
+    if (a->gpr < 8u) {
+        a->gpr += a->gpr & 1u;         /* an odd/even register pair (r3:r4, r5:r6...) */
+        if (a->gpr < 7u) {
+            hi = va_word(a);
+            lo = va_word(a);
+            return ((uint64_t)hi << 32) | lo;
+        }
+        a->gpr = 8u;
+    }
+    a->overflow = (a->overflow + 7u) & ~7u;
+    hi = va_word(a);
+    lo = va_word(a);
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static void newfmt_putc(void *ctx, char c)
+{
+    struct fmt_buf *b = (struct fmt_buf *)ctx;
+    if (b->mode == 3) {
+        uint32_t args[2];
+        args[0] = b->data;
+        args[1] = (uint8_t)c;
+        b->data = qrx_mos_call_ppc(b->m, b->proc, args, 2);
+        return;
+    }
+    fmt_putc(ctx, c);
+}
+
+static void newrawdofmt(qrx_mos_t *m, uint32_t fmt, struct sysv_args *a, struct fmt_buf *b)
+{
+    uint32_t p = fmt;
+    char c;
+    while (fmt && (c = (char)qrx_mos_rd8(m, p++)) != 0) {
+        int left = 0, width = 0, limit = -1, size = 0, plus = 0, alt = 0;
+        char pad = ' ', buf[64];
+        if (c != '%') {
+            newfmt_putc(b, c);
+            continue;
+        }
+        c = (char)qrx_mos_rd8(m, p++);
+        for (;; c = (char)qrx_mos_rd8(m, p++)) {
+            if (c == '-') left = 1;
+            else if (c == '0') pad = '0';
+            else if (c == '+') plus = 1;
+            else if (c == '#') alt = 1;
+            else if (c != ' ') break;
+        }
+        if (c == '*') {
+            width = (int)va_word(a);
+            c = (char)qrx_mos_rd8(m, p++);
+        }
+        while (c >= '0' && c <= '9') {
+            width = width * 10 + (c - '0');
+            c = (char)qrx_mos_rd8(m, p++);
+        }
+        if (c == '.') {
+            limit = 0;
+            c = (char)qrx_mos_rd8(m, p++);
+            if (c == '*') {
+                limit = (int)va_word(a);
+                c = (char)qrx_mos_rd8(m, p++);
+            }
+            while (c >= '0' && c <= '9') {
+                limit = limit * 10 + (c - '0');
+                c = (char)qrx_mos_rd8(m, p++);
+            }
+        }
+        while (c == 'l' || c == 'L' || c == 'h' || c == 'q' || c == 'z' || c == 't' || c == 'j') {
+            if (c == 'h')
+                size = -1;
+            else if (c == 'q' || c == 'j' || (c == 'l' && size == 1) || c == 'L')
+                size = 2;
+            else if (c == 'l')
+                size = 1;
+            c = (char)qrx_mos_rd8(m, p++);
+        }
+        switch (c) {
+        case 'd': case 'D': case 'i': case 'u': case 'U':
+        case 'x': case 'X': case 'o': case 'p': case 'P': {
+            uint64_t v = size == 2 ? va_dword(a) : va_word(a);
+            int sgn = c == 'd' || c == 'D' || c == 'i';
+            if (size == -1)
+                v = sgn ? (uint64_t)(int64_t)(int16_t)v : (v & 0xFFFFu);
+            else if (size != 2 && sgn)
+                v = (uint64_t)(int64_t)(int32_t)v;
+            if (sgn)
+                snprintf(buf, sizeof(buf), plus ? "%+lld" : "%lld", (long long)v);
+            else if (c == 'u' || c == 'U')
+                snprintf(buf, sizeof(buf), "%llu", (unsigned long long)v);
+            else if (c == 'o')
+                snprintf(buf, sizeof(buf), "%llo", (unsigned long long)v);
+            else if (c == 'p' || c == 'P')
+                snprintf(buf, sizeof(buf), "%08llx", (unsigned long long)v);
+            else
+                snprintf(buf, sizeof(buf), c == 'x' ? (alt ? "0x%llx" : "%llx")
+                                                    : (alt ? "0X%llX" : "%llX"),
+                         (unsigned long long)v);
+            emit_num(newfmt_putc, b, buf, left, pad, width);
+            break;
+        }
+        case 'c': case 'C':
+            buf[0] = (char)va_word(a);
+            buf[1] = 0;
+            emit_num(newfmt_putc, b, buf, left, ' ', width);
+            break;
+        case 's': case 'b': {
+            uint32_t sp = va_word(a), len, i;
+            if (c == 'b') {
+                sp <<= 2;
+                len = sp ? qrx_mos_rd8(m, sp) : 0;
+                sp++;
+            } else {
+                len = sp ? qrx_mos_strlen(m, sp) : 0;
+            }
+            if (limit >= 0 && (uint32_t)limit < len)
+                len = (uint32_t)limit;
+            if (!left)
+                for (i = len; (int)i < width; i++)
+                    newfmt_putc(b, ' ');
+            for (i = 0; i < len; i++)
+                newfmt_putc(b, (char)qrx_mos_rd8(m, sp + i));
+            if (left)
+                for (i = len; (int)i < width; i++)
+                    newfmt_putc(b, ' ');
+            break;
+        }
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G':
+            /* floating point goes in the FPRs; formatted as 0 */
+            emit_num(newfmt_putc, b, "0", left, pad, width);
+            break;
+        case 0:
+            p--;
+            break;
+        default:
+            newfmt_putc(b, c);
+            break;
+        }
+    }
+    newfmt_putc(b, 0);   /* PutChProc gets the NUL too; the string ends with it */
+}
+
+static uint32_t newrawdofmt_call(qrx_mos_t *m, struct sysv_args *a)
+{
+    struct fmt_buf b;
+    uint32_t proc = QRX_R(5);
+    b.m = m;
+    b.data = QRX_R(6);
+    b.proc = proc;
+    b.mode = proc <= 2u ? proc : 3u;
+    newrawdofmt(m, QRX_R(4), a, &b);
+    return b.data;
+}
+
+/* NewRawDoFmt(base r3, fmt r4, proc r5, data r6, ...) */
+static uint32_t f_newrawdofmt(qrx_mos_t *m)
+{
+    struct sysv_args a;
+    a.m = m;
+    a.gpr = 4;                         /* r7 */
+    a.regs = 0;
+    a.overflow = m->ppc.cpu.gpr[1] + 8u;
+    return newrawdofmt_call(m, &a);
+}
+
+/* VNewRawDoFmt(base r3, fmt r4, proc r5, data r6, va_list r7): the SysV
+ * va_list is { u8 gpr, u8 fpr, u16, overflow_arg_area, reg_save_area } */
+static uint32_t f_vnewrawdofmt(qrx_mos_t *m)
+{
+    struct sysv_args a;
+    uint32_t va = QRX_R(7);
+    a.m = m;
+    a.gpr = qrx_mos_rd8(m, va);
+    a.overflow = qrx_mos_rd32(m, va + 4);
+    a.regs = qrx_mos_rd32(m, va + 8);
+    return newrawdofmt_call(m, &a);
+}
+
 /* --------------------------------------------------------------- devices */
 
 /* IORequest: Message 0..19, io_Device 20, io_Unit 24, io_Command 28,
@@ -1594,6 +1798,8 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -480, "AbortIO", f_abortio, 0 },
     { -498, "OpenResource", f_openresource, 0 },
     { -522, "RawDoFmt", f_rawdofmt, 0 },
+    { -822, "VNewRawDoFmt", f_vnewrawdofmt, 1 },
+    { -924, "NewRawDoFmt", f_newrawdofmt, 1 },
     { -528, "GetCC", f_getcc, 0 },
     { -534, "TypeOfMem", f_typeofmem, 0 },
     { -552, "OpenLibrary", f_openlibrary, 0 },

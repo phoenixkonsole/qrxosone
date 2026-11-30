@@ -1321,7 +1321,10 @@ static int exec_loop(qrx_mos_t *m)
         }
         if (m->slice_used >= TASK_SLICE && m->ntasks > 1 && m->depth == 0 &&
             m->forbid == 0 && st == QRX_PPC_OK) {
-            int next = pick_next(m, 0);
+            /* the running task stays a candidate (last in the round
+             * robin): without it, a slice end with only time-out waiters
+             * elsewhere slept until their deadline instead of running on */
+            int next = pick_next(m, 1);
             m->slice_used = 0;
             if (next >= 0)
                 switch_to(m, next);

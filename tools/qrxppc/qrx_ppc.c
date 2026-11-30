@@ -170,7 +170,8 @@ static unsigned get_ca(const qrx_ppc_t *p)
 
 static void set_ov(qrx_ppc_t *p, int ov)
 {
-    p->cpu.xer = (p->cpu.xer & ~XER_OV) | (ov ? XER_OV : 0);
+    /* OV is set or cleared; SO is sticky (set with OV, cleared only by mtxer/mcrxr) */
+    p->cpu.xer = (p->cpu.xer & ~XER_OV) | (ov ? (XER_OV | XER_SO) : 0);
 }
 
 static uint32_t add_carry(uint32_t a, uint32_t b, uint32_t cin, unsigned *ca)
@@ -956,6 +957,19 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         uint32_t s = p->cpu.gpr[RS];  /* source of logical/shift forms */
         uint32_t r = 0;
 
+        /* XO-form arithmetic with OE=1 (addo, subfo, mullwo, ...): bit 10
+         * is part of the 10-bit X-form field; the cases test OE themselves */
+        if (xo & 0x200u) {
+            switch (xo & 0x1FFu) {
+            case 8: case 10: case 40: case 104: case 136: case 138:
+            case 200: case 202: case 232: case 234: case 235: case 266:
+            case 459: case 491:
+                xo &= 0x1FFu;
+                break;
+            default:
+                break;
+            }
+        }
         switch (xo) {
         case 0: { /* cmp */
             unsigned field = (insn >> 23) & 7u;
