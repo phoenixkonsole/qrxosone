@@ -135,10 +135,46 @@ Windows-Programm unter Linux noch nicht (siehe `docs/armithlon/raspberry-pi-imag
 | Python: `subprocess.run`, `check_output(shell=True)`, `multiprocessing.Pool(3)` | = nativ |
 | `git init/add/commit/log/status` | = nativ |
 
-## Noch nicht da (für Spotify/Chromium nötig)
+## Chromium (2026-11-30)
 
-`/proc/self/*` außer `exe` (Chromium liest maps/status/fd), timerfd/signalfd/inotify, `prctl`-
-und Sandbox-Mechanismen (seccomp, Namespaces: Chromium braucht `--no-sandbox`), echte
-Parallelität über mehrere Host-Kerne (alles läuft kooperativ auf einem), GPU-Beschleunigung
-für x86-64-Programme, AVX (wird nicht gemeldet). Auf AROS fehlen Sockets und SysV-Speicher
-noch (posixc ohne beides).
+Unveränderte x86-64-Linux-Binärdateien von Chromium 158 (Chrome for Testing aus Playwright):
+
+| Lauf | Ergebnis |
+| --- | --- |
+| `chrome-headless-shell --no-sandbox --headless --disable-gpu --single-process --screenshot` | PNG **byte-identisch** zum nativen Lauf (12 s statt 0,5 s): `docs/qrx-x64-chromium-headless.png` |
+| volles `chrome --no-sandbox --single-process --no-zygote --disable-gpu` auf X11 (Xvfb) | Browserfenster mit Tabs, Adresszeile, Infoleisten und der gerenderten Seite inklusive JavaScript: `docs/qrx-x64-chromium-window.png` |
+
+![Chromium im QRX-Interpreter](qrx-x64-chromium-window.png)
+
+Was dafür nötig war (alles in `linux64/qrx64linux.c`):
+
+* ein eigenes `/proc` für die Gastprozesse (`self`, `<pid>`, `thread-self`; `fd/N` öffnet die
+  Datei des Gast-Deskriptors neu mit eigenem Zugriffsmodus, `fd/` und `task/` als Listen,
+  `maps` aus der Seitentabelle, `status`, `stat`, `statm`, `cmdline`, `comm`, `environ`, `auxv`,
+  `cpuinfo` passend zur emulierten CPU, `oom_score_adj` u. a.), der Rest vom Host;
+* Zugriffsmodus und O_APPEND für `F_GETFL`, memfd-Seals, eine einzige tiefe Kopierfunktion für
+  dup/fcntl/fork/neu öffnen (behob eine doppelte Freigabe), 1024 Deskriptoren je Prozess;
+* kernelgenaue Prüfungen, auf die Chromium testet: Schreibzugriffe aus Systemaufrufen beachten
+  den Seitenschutz (EFAULT; PartitionAlloc prüft das mit `getrlimit`), ungültige Flags bei
+  memfd_create/eventfd2/epoll_create1/pipe2/inotify_init1 geben EINVAL (Mojo prüft das);
+* `execve("/proc/self/exe")` startet das Programm selbst (Chromiums Kindprozesse);
+* statfs/fstatfs, creat, capget/capset, sched_*, mincore, fadvise, fallocate, flock,
+  rt_sigtimedwait, rt_tgsigqueueinfo, ein ruhendes inotify;
+* Diagnose: `QRX64_FAULTS=1` meldet CPU-Fehler (auch abgefangene) mit den letzten 16
+  Systemaufrufen des Threads, und das Ende jedes Kindprozesses.
+
+Offen im **Mehrprozess-Modus** (ohne `--single-process`): Die Zygote braucht die echte PID
+des Absenders über `SCM_CREDENTIALS`, die es in einer gemeinsamen Host-Prozess-Emulation so
+nicht gibt (mit `--no-zygote` umgangen); der GPU-Prozess findet kein SwiftShader-Vulkan (mit
+`--in-process-gpu` umgangen); der Netzwerk-Dienstprozess beendet sich nach der ersten
+IPC-Nachricht selbst – noch nicht gefunden. Das volle Chromium lief einmal in einen
+timingabhängigen CHECK, der mit Trace nicht auftritt.
+
+## Noch nicht da (für Spotify nötig)
+
+Spotify ist eine CEF-Anwendung (Chromium); die Bausteine dafür laufen jetzt. Es fehlen noch:
+der Mehrprozess-Modus (siehe oben), echte Parallelität über mehrere Host-Kerne (alles läuft
+kooperativ auf einem), Audio (PulseAudio/ALSA-Gerät), GPU-Beschleunigung, AVX (wird nicht
+gemeldet), seccomp/Namespaces (Sandbox: `--no-sandbox`), auf AROS Sockets und SysV-Speicher.
+Leistung: Chromium braucht hier etwa das 25-fache der nativen Zeit; der nächste große Schritt
+ist ein x86-64-JIT (AArch64 für den Pi, und Direktausführung auf dem x86-64-ARMithlon-Host).
