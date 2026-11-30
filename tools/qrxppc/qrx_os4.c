@@ -1053,8 +1053,10 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;
         if (!strcmp(name, "ClearMem") && qrx_mos_valid(m, a1, a2))
             memset(m->mem + a1, 0, a2);
-        else if (!strcmp(name, "SetMem") && qrx_mos_valid(m, a1, a3))
+        else if (!strcmp(name, "SetMem") && qrx_mos_valid(m, a1, a3)) {
             memset(m->mem + a1, (int)a2, a3);
+            *r = a1;                    /* APTR SetMem(): the destination (clib4's memset returns it) */
+        }
         else if (!strcmp(name, "MoveMem") && qrx_mos_valid(m, a1, a3) && qrx_mos_valid(m, a2, a3))
             memmove(m->mem + a2, m->mem + a1, a3);
         return 1;
