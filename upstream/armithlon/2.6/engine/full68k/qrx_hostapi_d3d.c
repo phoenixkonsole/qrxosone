@@ -4,6 +4,7 @@
  * method the host lacks returns D3DERR_INVALIDCALL with the right stack cleanup. */
 #include "qrx_hostapi.h"
 #include "qrx_hostgpu.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define DF(n) static uint32_t n(x86cpu *c,const uint32_t *a)
@@ -671,8 +672,57 @@ static uint32_t legacy_texture(x86cpu *c,uint32_t surface){
 }
 static uint32_t legacy_cur;
 static void legacy_bind(x86cpu *c,uint32_t surface){legacy_cur=surface;(void)c;}
-DF(L_Open){NOARGS;bb_w=a[0];bb_h=a[1];qrx_hg_open(bb_w,bb_h);ensure_state();is8=false;return D3D_OK;}
-DF(L_Present){NOARGS;qrx_hg_present();return D3D_OK;}
+/* QRX_D3D_TRACE=first:last: the Direct3D 5-7 render states and draws of those frames on stderr */
+static uint64_t lg_frame;
+static bool lg_tracing(void){
+    static int have;static uint64_t lo,hi;
+    if(!have){const char *e=getenv("QRX_D3D_TRACE");have=1;if(e){lo=strtoull(e,NULL,0);const char *c=strchr(e,':');hi=c?strtoull(c+1,NULL,0):lo;}else{lo=1;hi=0;}}
+    return lg_frame>=lo&&lg_frame<=hi;
+}
+/* The render states as the program set them, for GetRenderState: programs keep a cache of them
+ * and set only what they read back as different (Final Reality asks about 1200 times a frame).
+ * Defaults as Direct3D 5-7 has them. */
+static uint32_t lg_rs[256];
+static M4 lg_tf[4];               /* GetTransform: world, view, projection as set */
+static void lg_rs_defaults(void){
+    memset(lg_rs,0,sizeof lg_rs);
+    lg_rs[3]=1;                   /* TEXTUREADDRESS: WRAP */
+    lg_rs[4]=1;                   /* TEXTUREPERSPECTIVE */
+    lg_rs[7]=1;                   /* ZENABLE */
+    lg_rs[8]=3;                   /* FILLMODE: SOLID */
+    lg_rs[9]=2;                   /* SHADEMODE: GOURAUD */
+    lg_rs[12]=13;                 /* ROP2: R2_COPYPEN */
+    lg_rs[13]=0xFFFFFFFFu;        /* PLANEMASK */
+    lg_rs[14]=1;                  /* ZWRITEENABLE */
+    lg_rs[16]=1;                  /* LASTPIXEL */
+    lg_rs[17]=1;lg_rs[18]=1;      /* TEXTUREMAG, TEXTUREMIN: NEAREST */
+    lg_rs[19]=2;lg_rs[20]=1;      /* SRCBLEND ONE, DESTBLEND ZERO */
+    lg_rs[21]=2;                  /* TEXTUREMAPBLEND: MODULATE */
+    lg_rs[22]=3;                  /* CULLMODE: CCW */
+    lg_rs[23]=4;                  /* ZFUNC: LESSEQUAL */
+    lg_rs[25]=8;                  /* ALPHAFUNC: ALWAYS */
+    lg_rs[37]=0x3F800000u;        /* FOGTABLEEND 1.0f */
+    lg_rs[38]=0x3F800000u;        /* FOGTABLEDENSITY 1.0f */
+    lg_rs[43]=1;lg_rs[44]=1;      /* TEXTUREADDRESSU, TEXTUREADDRESSV: WRAP */
+    for(int i=0;i<4;i++)lg_tf[i]=(M4)M_ID_INIT;
+}
+DF(L_Open){NOARGS;bb_w=a[0];bb_h=a[1];qrx_hg_open(bb_w,bb_h);ensure_state();is8=false;lg_rs_defaults();return D3D_OK;}
+/* (this, state, DWORD *value) */
+DF(L_GetRenderState){
+    static bool init;
+    if(!init){init=true;lg_rs_defaults();}
+    if(!a[2])return D3DERR_INVALIDCALL;
+    x86_wr32(c,a[2],a[1]<256u?lg_rs[a[1]]:0u);
+    return D3D_OK;
+}
+/* (this, D3DTRANSFORMSTATETYPE, D3DMATRIX *) */
+DF(L_GetTransform){
+    uint32_t k=a[1]==2?2u:a[1]==3?3u:1u;
+    if(!a[2])return D3DERR_INVALIDCALL;
+    for(uint32_t i=0;i<16;i++){float f=lg_tf[k].m[i];uint32_t u;memcpy(&u,&f,4);x86_wr32(c,a[2]+i*4u,u);}
+    return D3D_OK;
+}
+DF(L_Present){NOARGS;qrx_hg_present();lg_frame++;if(lg_tracing())fprintf(stderr,"[D3DT] ---- frame %llu\n",(unsigned long long)lg_frame);return D3D_OK;}
 DF(L_Scene){NOARGS;return D3D_OK;}
 DF(L_Viewport){NOARGS;ensure_state();st.vx=(int)a[0];st.vy=(int)a[1];st.vw=(int)a[2];st.vh=(int)a[3];return D3D_OK;}
 DF(L_SetTransform){
@@ -682,14 +732,20 @@ DF(L_SetTransform){
     if(a[1]==2)m_view=m;
     else if(a[1]==3)m_proj=m;
     else if(a[1]==1||a[1]==256)m_world=m;
+    lg_tf[a[1]==2?2:a[1]==3?3:1]=m;
     return D3D_OK;
 }
 DF(L_SetRenderState){
     ensure_state();
     uint32_t v=a[2];
+    if(lg_tracing())fprintf(stderr,"[D3DT] rs %u = %u (%08x)\n",(unsigned)a[1],(unsigned)v,(unsigned)v);
+    {static bool init;if(!init){init=true;lg_rs_defaults();}}
+    if(a[1]<256u)lg_rs[a[1]]=v;
     switch(a[1]){
     case 1:legacy_bind(c,v);break;                        /* TEXTUREHANDLE */
-    case 21:st.env=v==1?HG_ENV_REPLACE:v==2?HG_ENV_MODULATE:v==3?HG_ENV_DECAL:HG_ENV_MODULATE;break; /* TEXTUREMAPBLEND */
+    /* TEXTUREMAPBLEND: DECAL 1, MODULATE 2, DECALALPHA 3, MODULATEALPHA 4, DECALMASK 5, MODULATEMASK 6,
+       COPY 7, ADD 8 (drawn as MODULATE) */
+    case 21:st.env=v==1||v==5||v==7?HG_ENV_REPLACE:v==3?HG_ENV_DECAL:HG_ENV_MODULATE;break;
     case 41:lg_colorkey_on=v!=0;break;                    /* COLORKEYENABLE */
     case 7:st.depth_test=v!=0;break;
     case 14:st.depth_write=v!=0;break;
@@ -728,6 +784,13 @@ static void legacy_draw(x86cpu *c,uint32_t type,uint32_t f,uint32_t verts,uint32
     int vx=st.vx,vy=st.vy,vw=st.vw,vh=st.vh;
     /* Transformed vertices are screen coordinates: the viewport does not apply. */
     if((f&0xEu)==4){st.vx=st.vy=st.vw=st.vh=0;}
+    if(lg_tracing()){
+        fprintf(stderr,"[D3DT] draw type %u fvf %03x prims %u tex %u(%08x) blend %d %u/%u cull %u z %d/%d/%u at %d/%u/%.2f env %u\n",(unsigned)type,(unsigned)f,(unsigned)prims,(unsigned)tex,(unsigned)legacy_cur,
+            st.blend,st.src,st.dst,st.cull,st.depth_test,st.depth_write,st.depth_func,st.alpha_test,st.alpha_func,st.alpha_ref,st.env);
+        uint32_t i0=idx?x86_rd16(c,idx):0;
+        uint32_t vp=verts+i0*stride;
+        fprintf(stderr,"[D3DT]   v0 %.3f %.3f %.3f %.3f col %08x\n",api_float(x86_rd32(c,vp)),api_float(x86_rd32(c,vp+4)),api_float(x86_rd32(c,vp+8)),api_float(x86_rd32(c,vp+12)),(unsigned)x86_rd32(c,vp+16));
+    }
     draw_verts_tex(c,type,prims,verts,stride,idx,tex);
     st.vx=vx;st.vy=vy;st.vw=vw;st.vh=vh;
     st.alpha_test=at;st.alpha_func=af;st.alpha_ref=ar;
@@ -777,7 +840,7 @@ static const Impl impls[]={
 };
 const QRXHostApi qrx_api_d3d[]={
     {"D3DL_Open",2,L_Open},{"D3DL_Present",1,L_Present},{"D3DL_Scene",1,L_Scene},{"D3DL_Viewport",4,L_Viewport},{"D3DL_Clear",7,Clear},
-    {"D3DL_SetTransform",3,L_SetTransform},{"D3DL_SetRenderState",3,L_SetRenderState},{"D3DL_SetTexture3",3,L_SetTexture3},{"D3DL_SetTexture7",3,L_SetTexture7},
+    {"D3DL_SetTransform",3,L_SetTransform},{"D3DL_SetRenderState",3,L_SetRenderState},{"D3DL_GetRenderState",3,L_GetRenderState},{"D3DL_GetTransform",3,L_GetTransform},{"D3DL_SetTexture3",3,L_SetTexture3},{"D3DL_SetTexture7",3,L_SetTexture7},
     {"D3DL_TextureStage",4,L_TextureStage},{"D3DL_Draw2",6,L_Draw2},{"D3DL_DrawIndexed2",8,L_DrawIndexed2},{"D3DL_DrawFVF",6,L_DrawFVF},
     {"D3DL_DrawIndexedFVF",8,L_DrawIndexedFVF},{"D3DL_DrawVB",6,L_DrawVB},{"D3DL_DrawIndexedVB3",6,L_DrawIndexedVB3},{"D3DL_DrawIndexedVB7",8,L_DrawIndexedVB7},
     {"Direct3DCreate9",1,Direct3DCreate9},{"Direct3DCreate8",1,Direct3DCreate8},

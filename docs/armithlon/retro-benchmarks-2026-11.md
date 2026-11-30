@@ -76,8 +76,19 @@ Was Final Reality braucht und jetzt funktioniert:
 
 Offen:
 
-- In der Szene „Double sided transparent dual texture with gouraud“ ist das Raumschiff nicht zu
-  sehen, nur der Tunnel. Ob das an einem Blend-Modus des Renderers liegt, ist nicht untersucht.
+- ~~Raumschiff fehlt in „Double sided transparent dual texture with gouraud“~~: Es fehlt nicht. Das
+  gläserne Schiff fliegt nur in den Bildern 280–288 durchs Bild, und die Aufnahmen alle 50 Bilder
+  lagen daneben (Aufnahme alle 4 Bilder, 2026-11-30). Die Beschriftung bleibt danach über dem
+  nächsten Demo-Teil stehen (im `verbose`-Protokoll: „radial deInit“, dann lädt „mech“). Bei der
+  Suche gefunden und behoben:
+  - `IDirect3DDevice2/3/7::GetRenderState` und `GetTransform` waren Platzhalter, die `D3D_OK`
+    meldeten, aber keinen Wert schrieben. Final Reality fragt etwa 1200-mal pro Bild ab (State-Cache)
+    und las Zufallswerte. Jetzt hält der Host die gesetzten Werte, mit den Standardwerten von D3D.
+  - `IDirect3DDevice2::GetCaps` schrieb immer 252 Bytes (D3D6), auch in die 204 Byte große
+    `D3DDEVICEDESC` eines DirectX-5-Programms, und zerstörte damit dessen Daten. Jetzt gilt `dwSize`.
+    `IDirect3D2::EnumDevices` meldet 204 Bytes.
+  - `TEXTUREMAPBLEND` COPY und DECALMASK zeichnen wie DECAL.
+  - Diagnose: `QRX_D3D_TRACE=von:bis` gibt Render-States und Zeichenaufrufe dieser Bilder aus.
 - Die Tab-Beschriftungen des Ergebnis-Property-Sheets werden abgeschnitten („erall performar“),
   weil die Breiten der AROS-Schriften nicht passen. Das ist nur kosmetisch.
 - Der Ton-Mischer von Final Reality meldet „Timing screwed: Playing old buffer again“, weil der
