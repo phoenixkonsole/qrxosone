@@ -257,6 +257,8 @@ typedef struct qrx_mos {
     /* QRXOS4: the main program may end while processes it started run on */
     int keep_tasks;
     int main_ended;
+    uint32_t heartbeat_ms;   /* --heartbeat: progress and task dump this often (0: off) */
+    uint64_t next_beat;
 } qrx_mos_t;
 
 #define QRX_MOS_EXT_LIB_FIRST 0x800u
@@ -301,6 +303,8 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 
 /* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
+/* every task: state, signals, pc/lr and the stack's return addresses (stderr) */
+void qrx_mos_dump_tasks(qrx_mos_t *m);
 uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size);
 void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr);
 uint32_t qrx_mos_alloc_aligned(qrx_mos_t *m, uint32_t size, uint32_t flags, uint32_t align);

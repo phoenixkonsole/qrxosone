@@ -1256,6 +1256,51 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
     return task;
 }
 
+/* every task with its state, signals and the PPC pc/lr/back chain */
+void qrx_mos_dump_tasks(qrx_mos_t *m)
+{
+    int i;
+    for (i = 0; i < (int)QRX_MOS_MAX_TASKS; i++) {
+        qrx_mos_task_t *t = &m->tasks[i];
+        const qrx_ppc_state_t *c = i == m->cur ? &m->ppc.cpu : &t->cpu;
+        char name[48] = "?";
+        uint32_t sp, k;
+        if (t->state == QRX_MOS_TASK_FREE)
+            continue;
+        if (t->process)
+            qrx_mos_str(m, qrx_mos_rd32(m, t->process + 10), name, sizeof(name));
+        fprintf(stderr, "[task %d%s] %-24s st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
+                i, i == m->cur ? "*" : "", name, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
+                t->wait_obj, (unsigned long long)t->wake_ms, c->pc, c->lr);
+        sp = c->gpr[1];
+        for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
+            uint32_t next = qrx_mos_rd32(m, sp);
+            if (!next || next <= sp || !qrx_mos_valid(m, next + 4, 4))
+                break;
+            fprintf(stderr, " %08x", qrx_mos_rd32(m, next + 4));
+            sp = next;
+        }
+        fputc('\n', stderr);
+    }
+}
+
+/* --heartbeat: progress and the tasks every heartbeat_ms */
+static void heartbeat(qrx_mos_t *m)
+{
+    uint64_t now;
+    if (!m->heartbeat_ms)
+        return;
+    now = qrx_mos_now_ms();
+    if (!m->next_beat) {
+        m->next_beat = now + m->heartbeat_ms;
+    } else if (now >= m->next_beat) {
+        m->next_beat = now + m->heartbeat_ms;
+        fprintf(stderr, "[beat] %llu instructions, %u library calls, %u task switches, heap %u KiB\n",
+                (unsigned long long)m->insns, m->lib_calls, m->switches, m->heap_used >> 10);
+        qrx_mos_dump_tasks(m);
+    }
+}
+
 /* Next task to run after cur, or -1.  Sleepers are woken when due; with
  * nothing runnable but sleepers, the host sleeps until the first is due. */
 static int pick_next(qrx_mos_t *m, int include_cur)
@@ -1290,6 +1335,7 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             ts.tv_sec = (time_t)(d / 1000u);
             ts.tv_nsec = (long)(d % 1000u) * 1000000L;
             fflush(stdout);
+            heartbeat(m);
             nanosleep(&ts, NULL);
         }
     }
@@ -1376,6 +1422,7 @@ static int exec_loop(qrx_mos_t *m)
         /* time slice over (counted across library calls): round robin at
          * the top level */
         if (m->slice_used >= TASK_SLICE && m->depth == 0) {
+            heartbeat(m);
             qrx_mos_timers(m);
             if (m->gui)
                 qrx_mos_gui_pump(m);
