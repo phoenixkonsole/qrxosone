@@ -29,7 +29,7 @@ PPC_SRCS="qrx_ppc.c qrx_ppc_fpu.c qrx_ppc_jit.c"
 PEF_SRCS="qrx_pef.c qrx_macapp.c"
 MM_SRCS="qrx_toolbox.c qrx_mix.c"
 APP_SRCS="qrx_apprun.c qrx_appstub.c"
-MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx_mos_mui.c qrx_mos_native.c qrx_mos_stubs.c qrx_mos_socket.c"
+MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx_mos_mui.c qrx_mos_native.c qrx_mos_stubs.c qrx_mos_socket.c qrx_ppc_jit64.cpp"
 
 MUSASHI="$BASE/../../upstream/armithlon/2.6/engine/third_party/Musashi"
 GEN_DIR=${MUSASHI_GEN:-$OUT_DIR/m68kgen}
@@ -44,6 +44,8 @@ build()
         i=$((i + 1))
         obj="$OUT_DIR/.$out-$i.o"
         if [ "$f" = "qrx_toolbox.c" ]; then OPT="-O1"; else OPT="-O2"; fi
+        # C++ (the PPC JIT's 68100EC64 encoder) without the C++ runtime
+        case $f in *.cpp) OPT="$OPT -std=c++17 -fno-exceptions -fno-rtti" ;; esac
         INC="-I$BASE -I$BASE/.. -I$MUSASHI -I$GEN_DIR -DM68K_ILLG_HAS_CALLBACK=1"
         OPT="$OPT ${EXTRA_CFLAGS:-}"
         src=$f

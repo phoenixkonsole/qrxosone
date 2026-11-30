@@ -345,9 +345,9 @@ static void do_branch(qrx_ppc_t *p, uint32_t target, int link)
 
 /*
  * BO bit meanings used by the PowerPC bc/bclr/bcctr forms:
- *   0x10: decrement CTR
- *   0x08: branch if the selected CR bit is true (with 0x04)
- *   0x04: test CR
+ *   0x10: ignore the CR bit
+ *   0x08: branch if the selected CR bit is true
+ *   0x04: leave CTR alone (else decrement it)
  *   0x02: after decrementing, branch if CTR == 0
  * BO=20 is the unconditional form used by blr/bctr.
  */
@@ -791,8 +791,11 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
             disp |= (int32_t)0xFFFF0000u;
         target = (insn & 2u) ? (uint32_t)disp
                              : (uint32_t)((int32_t)pc0 + disp);
+        /* LK=1 sets LR whether or not the branch is taken */
+        if (insn & 1u)
+            p->cpu.lr = pc0 + 4u;
         if (branch_condition(p, bo, bi))
-            do_branch(p, target, (int)(insn & 1u));
+            p->cpu.pc = target;
         break;
     }
     /* sc */
@@ -820,14 +823,19 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         unsigned xo = (insn >> 1) & 0x3FFu;
         uint32_t target;
 
+        /* the target is read before LK changes LR (blrl), and LK=1 sets LR
+         * whether or not it branches.  Its two low bits are kept (a real
+         * CPU ignores them): QRXMorphOS' HLE call addresses use them. */
         if (xo == 16)
             target = p->cpu.lr;
         else if (xo == 528)
             target = p->cpu.ctr;
         else
             return cr_form(p, insn, xo, pc0);
+        if (insn & 1u)
+            p->cpu.lr = pc0 + 4u;
         if (branch_condition(p, bo, bi))
-            do_branch(p, target, (int)(insn & 1u));
+            p->cpu.pc = target;
         break;
     }
     /* rlwimi */
@@ -1174,30 +1182,42 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
             }
             break;
         }
-        case 200: /* subfze */
-            r = ~a + get_ca(p);
+        case 200: { /* subfze: XER[CA] is the carry out */
+            unsigned ca;
+            r = add_carry(~a, 0u, get_ca(p), &ca);
+            set_ca(p, ca);
             p->cpu.gpr[RT] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 202: /* addze */
-            r = a + get_ca(p);
+        }
+        case 202: { /* addze: XER[CA] is the carry out */
+            unsigned ca;
+            r = add_carry(a, 0u, get_ca(p), &ca);
+            set_ca(p, ca);
             p->cpu.gpr[RT] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 232: /* subfme */
-            r = ~a + get_ca(p) - 1u;
+        }
+        case 232: { /* subfme: XER[CA] is the carry out */
+            unsigned ca;
+            r = add_carry(~a, 0xFFFFFFFFu, get_ca(p), &ca);
+            set_ca(p, ca);
             p->cpu.gpr[RT] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 234: /* addme */
-            r = a + get_ca(p) - 1u;
+        }
+        case 234: { /* addme: XER[CA] is the carry out */
+            unsigned ca;
+            r = add_carry(a, 0xFFFFFFFFu, get_ca(p), &ca);
+            set_ca(p, ca);
             p->cpu.gpr[RT] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
+        }
         case 235: { /* mullw */
             int64_t prod = (int64_t)(int32_t)a * (int32_t)b;
             r = (uint32_t)prod;

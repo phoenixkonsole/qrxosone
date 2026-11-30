@@ -380,6 +380,12 @@ static uint32_t lmode(const struct stat *st)
 #ifdef S_ISFIFO
     else if (S_ISFIFO(st->st_mode)) m |= 0010000u;
 #endif
+#ifdef S_ISSOCK
+    else if (S_ISSOCK(st->st_mode)) m |= 0140000u;      /* wine checks its server socket */
+#endif
+#ifdef S_ISBLK
+    else if (S_ISBLK(st->st_mode)) m |= 0060000u;
+#endif
     else m |= 0100000u;
     return m;
 }
@@ -1437,6 +1443,7 @@ static uint64_t do_msg(l64proc *p, uint64_t fd, uint64_t msg, uint64_t flags, in
     uint8_t *bufs[64];
     union { struct cmsghdr h; uint8_t b[CMSG_SPACE(sizeof(int) * 32)]; } cb;
     ssize_t r;
+    int tmpfd[32], ntmp = 0;                                     /* /dev/null opened just for sending */
     int hflags = (flags & 2 ? MSG_PEEK : 0) | (flags & 0x100 ? MSG_WAITALL : 0) | (flags & 0x20 ? MSG_TRUNC : 0);
 #ifdef MSG_NOSIGNAL
     hflags |= MSG_NOSIGNAL;
@@ -1467,10 +1474,15 @@ static uint64_t do_msg(l64proc *p, uint64_t fd, uint64_t msg, uint64_t flags, in
             mh.msg_control = cb.b; mh.msg_controllen = CMSG_SPACE(sizeof(int) * (size_t)n);
             cb.h.cmsg_level = SOL_SOCKET; cb.h.cmsg_type = SCM_RIGHTS; cb.h.cmsg_len = CMSG_LEN(sizeof(int) * (size_t)n);
             hf = (int *)CMSG_DATA(&cb.h);
-            for (k = 0; k < n; k++) { l64file *x = fget(p, x64_rd32(PCPU(p), ctl + 16 + 4 * (uint64_t)k)); hf[k] = x && x->kind == F_HOST ? x->hfd : -1; }
+            for (k = 0; k < n; k++) {
+                l64file *x = fget(p, x64_rd32(PCPU(p), ctl + 16 + 4 * (uint64_t)k));
+                hf[k] = !x ? -1 : x->kind == F_HOST ? x->hfd : x->kind == F_DIR && x->dir ? dirfd(x->dir) : -1;   /* wineserver passes directories */
+                if (x && x->kind == F_NULL) tmpfd[ntmp++] = hf[k] = open("/dev/null", x->acc == 1 ? O_WRONLY : x->acc == 2 ? O_RDWR : O_RDONLY);
+            }
         }
     } else if (!send_ && ctl && ctllen) { mh.msg_control = cb.b; mh.msg_controllen = sizeof cb.b; }
     r = send_ ? sendmsg(f->hfd, &mh, hflags) : recvmsg(f->hfd, &mh, hflags);
+    {   int e = errno; while (ntmp) close(tmpfd[--ntmp]); errno = e; }
     if (send_ && r >= 0) cred_sent(p, f->hfd);
     if (r < 0) {
         int e = errno;
@@ -1503,6 +1515,17 @@ static uint64_t do_msg(l64proc *p, uint64_t fd, uint64_t msg, uint64_t flags, in
                     else {
                         p->fd[g].kind = F_HOST; p->fd[g].hfd = hf[k]; p->fd[g].acc_host = 1;
                         if (!fstat(hf[k], &st) && (S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode))) { p->fd[g].sock = S_ISSOCK(st.st_mode); p->fd[g].nbio = 1; set_host_nonblock(hf[k]); }
+#ifdef __linux__
+                        else if (S_ISDIR(st.st_mode)) {                  /* a directory: the guest's directory kind */
+                            char hl[64], hp[1100]; ssize_t L;
+                            snprintf(hl, sizeof hl, "/proc/self/fd/%d", hf[k]);
+                            if ((L = readlink(hl, hp, sizeof hp - 1)) > 0) {
+                                hp[L] = 0;
+                                p->fd[g].kind = F_DIR; p->fd[g].hfd = -1; p->fd[g].acc_host = 0;
+                                p->fd[g].dir = fdopendir(hf[k]); p->fd[g].path = strdup(hp); p->fd[g].gpath = strdup(hp);
+                            }
+                        }
+#endif
                     }
                     x64_wr32(PCPU(p), ctl + outctl + 16 + 4 * (uint64_t)k, (uint32_t)g);
                 }
