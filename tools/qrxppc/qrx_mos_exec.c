@@ -203,16 +203,10 @@ static uint32_t f_freevec(qrx_mos_t *m)
 
 static uint32_t f_availmem(qrx_mos_t *m)
 {
-    uint32_t flags = QRX_D(1), cur = m->free_head, total = 0, largest = 0;
+    uint32_t flags = QRX_D(1), total, largest = 0;
     if (flags & MEMF_TOTAL)
         return m->heap_hi - m->heap_lo;
-    while (cur) {
-        uint32_t s = RD32(cur);
-        total += s;
-        if (s > largest)
-            largest = s;
-        cur = RD32(cur + 12);
-    }
+    total = qrx_mos_heap_avail(m, &largest);
     if (flags & MEMF_LARGEST)
         return largest > 16 ? largest - 16 : 0;
     return total;

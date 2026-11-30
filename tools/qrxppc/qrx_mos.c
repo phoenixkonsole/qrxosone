@@ -197,15 +197,95 @@ uint32_t qrx_mos_perm_str(qrx_mos_t *m, const char *s)
     return a;
 }
 
-/* Blocks: 16-byte header [size incl. header][magic][pool][link]. */
-static void heap_init(qrx_mos_t *m)
+/* Blocks: 16-byte header [size incl. header | PREV_FREE][magic][pool][link].
+ *
+ * Free blocks are in size-class bins (doubly linked through words 8 and 12)
+ * and repeat their size in their last word, so freeing merges with both
+ * neighbours at once (boundary tags, as dlmalloc): bit 0 of a block's size
+ * word says that the block before it is free.  (The single address-sorted
+ * free list this replaces made every AllocVec/FreeVec walk the heap; with
+ * BlueFox's 600 MB of fragments its garbage collector all but stopped.) */
+/* --sample N (qrx-os4): the running task's pc/lr every N million instructions */
+unsigned long qrx_mos_sample_every;
+
+#define PREV_FREE 1u
+#define BSIZE(w) ((w) & ~15u)
+
+static unsigned bin_of(uint32_t size)
 {
-    uint32_t b = m->heap_lo;
-    qrx_mos_wr32(m, b, m->heap_hi - m->heap_lo);
+    unsigned k = 0;
+    if (size < 2048u)
+        return size >> 4;                       /* 2..127: exactly that size */
+    size >>= 11;
+    while (size > 1u) {
+        size >>= 1;
+        k++;
+    }
+    k += 128u;
+    return k < QRX_MOS_HEAP_BINS ? k : QRX_MOS_HEAP_BINS - 1u;
+}
+
+static void free_unlink(qrx_mos_t *m, uint32_t b)
+{
+    uint32_t prev = qrx_mos_rd32(m, b + 8), next = qrx_mos_rd32(m, b + 12);
+    if (prev)
+        qrx_mos_wr32(m, prev + 12, next);
+    else
+        m->bins[bin_of(BSIZE(qrx_mos_rd32(m, b)))] = next;
+    if (next)
+        qrx_mos_wr32(m, next + 8, prev);
+}
+
+/* b..b+size is free now (its neighbours are not) */
+static void free_link(qrx_mos_t *m, uint32_t b, uint32_t size)
+{
+    unsigned k = bin_of(size);
+    uint32_t head = m->bins[k], next = b + size;
+    qrx_mos_wr32(m, b, size);                   /* (the block before a free one is in use) */
     qrx_mos_wr32(m, b + 4, MAGIC_FREE);
     qrx_mos_wr32(m, b + 8, 0);
-    qrx_mos_wr32(m, b + 12, 0);
-    m->free_head = b;
+    qrx_mos_wr32(m, b + 12, head);
+    if (head)
+        qrx_mos_wr32(m, head + 8, b);
+    m->bins[k] = b;
+    qrx_mos_wr32(m, b + size - 4u, size);       /* the boundary tag */
+    if (next < m->heap_hi)
+        qrx_mos_wr32(m, next, qrx_mos_rd32(m, next) | PREV_FREE);
+}
+
+/* b is in use now: the block after it learns that */
+static void mark_used_next(qrx_mos_t *m, uint32_t b, uint32_t size)
+{
+    uint32_t next = b + size;
+    if (next < m->heap_hi)
+        qrx_mos_wr32(m, next, qrx_mos_rd32(m, next) & ~PREV_FREE);
+}
+
+static void heap_init(qrx_mos_t *m)
+{
+    memset(m->bins, 0, sizeof(m->bins));
+    m->free_head = 0;
+    free_link(m, m->heap_lo, m->heap_hi - m->heap_lo);
+}
+
+/* free memory in total and the largest free block (AvailMem) */
+uint32_t qrx_mos_heap_avail(qrx_mos_t *m, uint32_t *largest)
+{
+    uint32_t total = 0, big = 0;
+    unsigned k;
+    for (k = 0; k < QRX_MOS_HEAP_BINS; k++) {
+        uint32_t cur = m->bins[k], guard = 0;
+        while (cur && guard++ < 1000000u) {
+            uint32_t sz = BSIZE(qrx_mos_rd32(m, cur));
+            total += sz;
+            if (sz > big)
+                big = sz;
+            cur = qrx_mos_rd32(m, cur + 12);
+        }
+    }
+    if (largest)
+        *largest = big;
+    return total;
 }
 
 /* Allocates exactly [addr, addr + size) (addr 16-aligned) out of a free block, as AllocAbs:
@@ -213,55 +293,52 @@ static void heap_init(qrx_mos_t *m)
  * addr, 0 if that range is not free. Freed with qrx_mos_dealloc like any block. */
 uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size)
 {
-    uint32_t prev = 0, cur = m->free_head, start = addr - HDR, end;
+    uint32_t cur = m->heap_lo, start = addr - HDR, end;
     if (addr & 15u || addr < m->heap_lo + HDR || size > m->heap_hi - addr)
         return 0;
     end = (addr + size + 15u) & ~15u;
-    while (cur) {
-        uint32_t bsize = qrx_mos_rd32(m, cur), next = qrx_mos_rd32(m, cur + 12);
-        if (cur <= start && cur + bsize >= end) {
-            uint32_t head = start - cur, tail = cur + bsize - end;
+    while (cur < m->heap_hi) {                  /* (rare: walk the blocks) */
+        uint32_t w = qrx_mos_rd32(m, cur), bsize = BSIZE(w);
+        if (!bsize)
+            return 0;
+        if (cur <= start && start < cur + bsize) {
+            uint32_t head = start - cur, tail;
+            if (qrx_mos_rd32(m, cur + 4) != MAGIC_FREE || end > cur + bsize)
+                return 0;
+            tail = cur + bsize - end;
             /* a front piece too small for a block of its own stays with the used block */
             if (head && head < 32u)
                 return 0;
-            if (tail >= 32u) {
-                qrx_mos_wr32(m, end, tail);
-                qrx_mos_wr32(m, end + 4, MAGIC_FREE);
-                qrx_mos_wr32(m, end + 8, 0);
-                qrx_mos_wr32(m, end + 12, next);
-                next = end;
-            } else {
+            free_unlink(m, cur);
+            if (tail < 32u) {
                 end = cur + bsize;
+                tail = 0;
             }
-            if (head) {
-                qrx_mos_wr32(m, cur, head);           /* the front stays free */
-                qrx_mos_wr32(m, cur + 12, next);
-            } else if (prev) {
-                qrx_mos_wr32(m, prev + 12, next);
-            } else {
-                m->free_head = next;
-            }
-            qrx_mos_wr32(m, start, end - start);
+            qrx_mos_wr32(m, start, (end - start) | (head ? PREV_FREE : 0));
             qrx_mos_wr32(m, start + 4, MAGIC_USED);
             qrx_mos_wr32(m, start + 8, 0);
             qrx_mos_wr32(m, start + 12, 0);
+            if (head)
+                free_link(m, cur, head);        /* (sets start's PREV_FREE again) */
+            if (tail)
+                free_link(m, end, tail);
+            else
+                mark_used_next(m, start, end - start);
             m->heap_used += end - start;
             if (m->heap_used > m->heap_peak)
                 m->heap_peak = m->heap_used;
             memset(m->mem + addr, 0, end - addr);
             return addr;
         }
-        prev = cur;
-        cur = next;
+        cur += bsize;
     }
     return 0;
 }
 
-unsigned long qrx_mos_sample_every;
-
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
 {
-    uint32_t need, prev = 0, cur = m->free_head;
+    uint32_t need;
+    unsigned k;
 
     if (size > m->heap_hi - m->heap_lo) {
         fprintf(stderr, "[mos] out of memory: %u bytes wanted (heap %u)\n", size, m->heap_hi - m->heap_lo);
@@ -270,25 +347,21 @@ uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
     need = (size + HDR + 15u) & ~15u;
     if (need < 32u)
         need = 32u;
-    while (cur) {
-        uint32_t bsize = qrx_mos_rd32(m, cur);
-        uint32_t next = qrx_mos_rd32(m, cur + 12);
-        if (bsize >= need) {
-            uint32_t rest = bsize - need;
-            if (rest >= 32u) {
-                uint32_t nb = cur + need;
-                qrx_mos_wr32(m, nb, rest);
-                qrx_mos_wr32(m, nb + 4, MAGIC_FREE);
-                qrx_mos_wr32(m, nb + 8, 0);
-                qrx_mos_wr32(m, nb + 12, next);
-                next = nb;
+    for (k = bin_of(need); k < QRX_MOS_HEAP_BINS; k++) {
+        uint32_t cur = m->bins[k];
+        /* exact bins: any block fits; the others: the first that does */
+        while (cur && BSIZE(qrx_mos_rd32(m, cur)) < need)
+            cur = qrx_mos_rd32(m, cur + 12);
+        if (cur) {
+            uint32_t bsize = BSIZE(qrx_mos_rd32(m, cur));
+            free_unlink(m, cur);
+            if (bsize - need >= 32u) {
+                free_link(m, cur + need, bsize - need);
                 bsize = need;
+            } else {
+                mark_used_next(m, cur, bsize);
             }
-            if (prev)
-                qrx_mos_wr32(m, prev + 12, next);
-            else
-                m->free_head = next;
-            qrx_mos_wr32(m, cur, bsize);
+            qrx_mos_wr32(m, cur, bsize);        /* (the block before a free one was in use) */
             qrx_mos_wr32(m, cur + 4, MAGIC_USED);
             qrx_mos_wr32(m, cur + 8, 0);
             qrx_mos_wr32(m, cur + 12, 0);
@@ -299,8 +372,6 @@ uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
                 memset(m->mem + cur + HDR, 0, bsize - HDR);
             return cur + HDR;
         }
-        prev = cur;
-        cur = next;
     }
     {
         static unsigned reported;
@@ -320,7 +391,7 @@ uint32_t qrx_mos_alloc_size(qrx_mos_t *m, uint32_t addr)
     if (addr < m->heap_lo + HDR || addr >= m->heap_hi ||
         qrx_mos_rd32(m, b + 4) != MAGIC_USED)
         return 0;
-    return qrx_mos_rd32(m, b) - HDR;
+    return BSIZE(qrx_mos_rd32(m, b)) - HDR;
 }
 
 /* An aligned block: a header of its own in front of the aligned address
@@ -348,7 +419,7 @@ uint32_t qrx_mos_alloc_aligned(qrx_mos_t *m, uint32_t size, uint32_t flags, uint
 
 void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
 {
-    uint32_t b, size, prev = 0, cur;
+    uint32_t b, size;
 
     if (addr == 0)
         return;
@@ -366,32 +437,26 @@ void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
             qrx_mos_log(m, "free of a non-heap block 0x%08x ignored", addr);
         return;
     }
-    size = qrx_mos_rd32(m, b);
-    m->heap_used -= size;
-    qrx_mos_wr32(m, b + 4, MAGIC_FREE);
-    qrx_mos_wr32(m, b + 8, 0);
-    cur = m->free_head;
-    while (cur && cur < b) {
-        prev = cur;
-        cur = qrx_mos_rd32(m, cur + 12);
-    }
-    /* merge with the following block */
-    if (cur && b + size == cur) {
-        size += qrx_mos_rd32(m, cur);
-        cur = qrx_mos_rd32(m, cur + 12);
-    }
-    qrx_mos_wr32(m, b, size);
-    qrx_mos_wr32(m, b + 12, cur);
-    if (prev) {
-        uint32_t psize = qrx_mos_rd32(m, prev);
-        if (prev + psize == b) {
-            qrx_mos_wr32(m, prev, psize + size);
-            qrx_mos_wr32(m, prev + 12, cur);
-        } else {
-            qrx_mos_wr32(m, prev + 12, b);
+    {
+        uint32_t w = qrx_mos_rd32(m, b), next;
+        size = BSIZE(w);
+        m->heap_used -= size;
+        qrx_mos_wr32(m, b + 4, 0);
+        next = b + size;
+        if (next < m->heap_hi && qrx_mos_rd32(m, next + 4) == MAGIC_FREE) {    /* merge the next one */
+            free_unlink(m, next);
+            size += BSIZE(qrx_mos_rd32(m, next));
         }
-    } else {
-        m->free_head = b;
+        if (w & PREV_FREE) {                                                     /* and the one before */
+            uint32_t psize = qrx_mos_rd32(m, b - 4u), p = b - psize;
+            if (psize && p >= m->heap_lo && qrx_mos_rd32(m, p + 4) == MAGIC_FREE &&
+                BSIZE(qrx_mos_rd32(m, p)) == psize) {
+                free_unlink(m, p);
+                b = p;
+                size += psize;
+            }
+        }
+        free_link(m, b, size);
     }
 }
 
@@ -1416,7 +1481,7 @@ static void mostrace(qrx_mos_t *m)
             uint32_t a = m->sec[k].base, e = a + m->sec[k].size;
             if (!a || e > m->mem_size)
                 continue;
-            for (; a + 9 <= e; a += 4)
+            for (; a + 9 <= e; a++)            /* (a char array: any alignment) */
                 if (m->mem[a] == 'M' && memcmp(m->mem + a, "MOSTRACE:", 9) == 0) {
                     m->mostrace_at = a;
                     m->mostrace_done = 9;
