@@ -41,8 +41,9 @@ partly translated to NEON by the ARM64 x86 JIT: [docs/QRX86_SIMD.md](docs/QRX86_
 
 Linux x86-64 programs: a long-mode interpreter (`qrx64core`, sharing the x87 and SIMD units)
 and `qrx-x64`, which runs unmodified dynamically linked Ubuntu binaries (bash, python3, perl,
-tar, xz …) bit for bit like a real CPU, with threads, sockets (TCP, AF_UNIX with SCM_RIGHTS,
-epoll, eventfd) and X11 to the host (Mesa OpenGL 4.5 / Vulkan 1.4 in software), also built for
+tar, xz, git, make …) bit for bit like a real CPU, with processes (fork, vfork, execve, wait),
+real signal delivery, shared memory (MAP_SHARED, SysV, MIT-SHM), threads, sockets (TCP, AF_UNIX
+with SCM_RIGHTS, epoll, eventfd) and X11 to the host (Mesa OpenGL 4.5 / Vulkan 1.4 in software), also built for
 m68k and AArch64:
 [docs/QRX86_64_LINUX.md](docs/QRX86_64_LINUX.md).
 

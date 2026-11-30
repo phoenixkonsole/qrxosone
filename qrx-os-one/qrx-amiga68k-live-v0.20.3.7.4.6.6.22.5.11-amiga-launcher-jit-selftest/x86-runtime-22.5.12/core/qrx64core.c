@@ -102,11 +102,9 @@ static x86page *pg_slot(x64cpu *c, uint64_t a, int create)
 }
 static x86page *pg(x64cpu *c, uint64_t a) { x86page *p = pg_slot(c, a, 0); return p && p->mem ? p : NULL; }
 
-void x64_free(x64cpu *c)
+void x64_mem_release(x64mem *m)
 {
     unsigned i, j, k;
-    x64mem *m = c->mem;
-    c->mem = NULL;
     if (!m || --m->refs) return;                 /* other threads still use it */
     for (i = 0; i < X64_L1; i++) {
         if (!m->l1[i]) continue;
@@ -120,6 +118,40 @@ void x64_free(x64cpu *c)
     }
     free(m);
 }
+void x64_free(x64cpu *c)
+{
+    x64mem *m = c->mem;
+    c->mem = NULL;
+    x64_mem_release(m);
+}
+x64mem *x64_mem_clone(const x64mem *m)
+{
+    unsigned i, j, k;
+    x64mem *n = (x64mem *)calloc(1, sizeof(*n));
+    if (!n) return NULL;
+    n->refs = 1;
+    for (i = 0; i < X64_L1; i++) {
+        if (!m->l1[i]) continue;
+        if (!(n->l1[i] = (x86page **)calloc(X64_L2, sizeof(x86page *)))) goto oom;
+        for (j = 0; j < X64_L2; j++) {
+            const x86page *t = m->l1[i][j];
+            x86page *u;
+            if (!t) continue;
+            if (!(u = n->l1[i][j] = (x86page *)calloc(X64_L3, sizeof(x86page)))) goto oom;
+            for (k = 0; k < X64_L3; k++) {
+                if (!t[k].mem) continue;
+                u[k].flags = t[k].flags;
+                if (t[k].flags & X86_PG_EXT) { u[k].mem = t[k].mem; continue; }
+                if (!(u[k].mem = (uint8_t *)malloc(X86_PAGE_SIZE))) goto oom;
+                memcpy(u[k].mem, t[k].mem, X86_PAGE_SIZE);
+            }
+        }
+    }
+    return n;
+oom:
+    x64_mem_release(n);
+    return NULL;
+}
 
 int x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable)
 {
@@ -130,6 +162,20 @@ int x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable)
         if (!t) return 0;
         if (!t->mem) { t->mem = (uint8_t *)calloc(1, X86_PAGE_SIZE); if (!t->mem) return 0; }
         t->flags = (t->flags & X86_PG_EXT) | (writable ? X86_PG_W : 0);
+    }
+    return 1;
+}
+int x64_map_ext(x64cpu *c, uint64_t addr, uint64_t size, uint8_t *host, int writable)
+{
+    uint64_t off;
+    if ((addr | size) & X86_PAGE_MASK) return 0;
+    tlb_flush(c);
+    for (off = 0; off < size; off += X86_PAGE_SIZE) {
+        x86page *t = pg_slot(c, addr + off, 1);
+        if (!t) return 0;
+        if (t->mem && !(t->flags & X86_PG_EXT)) free(t->mem);
+        t->mem = host + off;
+        t->flags = X86_PG_EXT | (writable ? X86_PG_W : 0);
     }
     return 1;
 }
@@ -752,6 +798,27 @@ static int simd64_exec(x64cpu *c, prefix_t *p, uint8_t op, uint64_t start)
     }
     (void)start;
     return 0;
+}
+
+int x64_save_fpu(x64cpu *c, uint64_t addr)
+{
+    jmp_buf jb, *old = c->jb;
+    int ok = 0, fault = c->fault;
+    uint64_t fe = c->fault_eip, fa = c->fault_addr;
+    c->jb = &jb;
+    if (!setjmp(jb)) { simd_fxsave(c, addr); ok = 1; }
+    c->jb = old; c->fault = fault; c->fault_eip = fe; c->fault_addr = fa;
+    return ok;
+}
+int x64_load_fpu(x64cpu *c, uint64_t addr)
+{
+    jmp_buf jb, *old = c->jb;
+    int ok = 0, fault = c->fault;
+    uint64_t fe = c->fault_eip, fa = c->fault_addr;
+    c->jb = &jb;
+    if (!setjmp(jb)) { simd_fxrstor(c, addr); ok = 1; }
+    c->jb = old; c->fault = fault; c->fault_eip = fe; c->fault_addr = fa;
+    return ok;
 }
 
 /* ======================================================================= execute */

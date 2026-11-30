@@ -102,9 +102,43 @@ der ARMithlon-Engine (`engine/full68k/qrx_hostapi_{d3d,glide,gl,vk}.c` mit der H
 DirectDraw ist mit `dxtest.exe` geprüft, die vier 3D-Schnittstellen mit einem echten
 Windows-Programm unter Linux noch nicht (siehe `docs/armithlon/raspberry-pi-image.md`).
 
+## Prozesse, Signale, geteilter Speicher (2026-11-30)
+
+* **Prozesse:** alle Gastprozesse einer Sitzung laufen im selben Host-Thread unter einem
+  gemeinsamen Scheduler. `fork` kopiert den Adressraum (`x64_mem_clone`), `vfork`/
+  `clone(CLONE_VM|CLONE_VFORK)` (posix_spawn) teilt ihn und lässt den Elternteil bis zum
+  `execve`/Ende warten. `execve` mit Prüfung vor dem Punkt ohne Rückkehr, `#!`-Skripte (bis
+  4 Stufen), CLOEXEC, zurückgesetzte Handler. `wait4`/`waitid` (WNOHANG, WNOWAIT), Zombies,
+  Waisen, `getppid`/`setsid`/Gruppen-Aufrufe. Die Sitzung endet mit dem ersten Prozess.
+* **Signale:** echte x86-64-`rt_sigframe` (ucontext, siginfo, FXSAVE-Abbild mit x87/MXCSR/
+  XMM0–15) und `rt_sigreturn`; `sigaction` mit SA_SIGINFO/SA_RESTART/SA_NODEFER/
+  SA_RESETHAND/SA_ONSTACK, `sigaltstack`, Masken je Thread, prozess- und threadgerichtete
+  Signale (`kill`, `tgkill`, `pthread_kill`), `sigpending`, `sigsuspend`/`pause`, `alarm`,
+  `setitimer(ITIMER_REAL)`. Wartende Aufrufe werden mit EINTR unterbrochen oder bei
+  SA_RESTART neu gestartet. Standardaktionen (Ende mit Signalstatus, Ignorieren), SIGPIPE bei
+  EPIPE, SIGCHLD an den Elternteil. CPU-Fehler werden Signale: Seitenfehler → SIGSEGV mit
+  `si_addr`, #UD → SIGILL, #DE → SIGFPE, INT3 → SIGTRAP; mit Handler kehrt das Programm zurück.
+* **Geteilter Speicher:** `MAP_SHARED` anonym (ein Host-Block, nach `fork` geteilt) und auf
+  Dateien (eine Host-Seite je Datei/Offset für alle Prozesse, zurückgeschrieben bei msync,
+  munmap und Prozessende); SysV-`shmget`/`shmat`/`shmdt`/`shmctl` auf echtem Host-SysV-Speicher
+  – dadurch läuft **X11 MIT-SHM mit dem Host-X-Server** (glxgears benutzt es). futexe werden
+  über die Host-Adresse des Wortes verschlüsselt, also auch zwischen Prozessen auf geteiltem
+  Speicher (Python-Semaphore).
+* Dazu: link/symlink(at), fchdir, chown/chmod-Familie, utimensat, set/getres[ug]id, die echte
+  Host-UID (git prüft den Besitzer), `dirfd` als 32-Bit-Wert (dash übergibt AT_FDCWD so).
+
+| Test | Ergebnis |
+| --- | --- |
+| `tests/x64/sig.c`: 15 Prüfungen (SA_SIGINFO, Masken/anstehend, SIGSEGV+siglongjmp mit si_addr, SIGFPE, sigaltstack, EINTR durch alarm, sigsuspend+setitimer, fork-Trennung, Exit-/Kill-/abort-/SIGPIPE-Status, SIGCHLD, Pipes zwischen Prozessen, pthread_kill, vfork+execl) | = nativ, auch mit `qrx-x64` für AArch64 und m68k |
+| bash: Pipelines, `$(...)`, Subshells, Hintergrundjobs + `wait`, `xargs -P 4`, `find -exec`, `#!`-Skript mit Exit-Code | = nativ |
+| `make` (posix_spawn von `/bin/sh`) | = nativ |
+| Python: `subprocess.run`, `check_output(shell=True)`, `multiprocessing.Pool(3)` | = nativ |
+| `git init/add/commit/log/status` | = nativ |
+
 ## Noch nicht da (für Spotify/Chromium nötig)
 
-`fork`/`execve` und mehrere Prozesse (Chromium startet Renderer-, GPU- und Netzwerkprozesse),
-Signalzustellung (Handler werden angenommen, aber nie aufgerufen), `/proc/self/*` außer `exe`,
-SysV-Shared-Memory, MAP_SHARED zwischen Prozessen, timerfd/signalfd/inotify, AVX (Chromium
-läuft mit SSE3, manche Bibliotheken bevorzugen AVX2, wenn CPUID es meldet – wir melden es nicht).
+`/proc/self/*` außer `exe` (Chromium liest maps/status/fd), timerfd/signalfd/inotify, `prctl`-
+und Sandbox-Mechanismen (seccomp, Namespaces: Chromium braucht `--no-sandbox`), echte
+Parallelität über mehrere Host-Kerne (alles läuft kooperativ auf einem), GPU-Beschleunigung
+für x86-64-Programme, AVX (wird nicht gemeldet). Auf AROS fehlen Sockets und SysV-Speicher
+noch (posixc ohne beides).
