@@ -35,8 +35,11 @@ qrx_jit64_t *qrx_jit64_new(void *arena, uint32_t arena_size);
 void qrx_jit64_set_layout(qrx_jit64_t *j, const qrx_jit64_layout_t *l);
 void qrx_jit64_free(qrx_jit64_t *j);
 
-/* Forget every translation (icbi, CacheClearU, code loaded over old code). */
+/* Forget every translation (CacheClearU, code loaded over old code). */
 void qrx_jit64_flush(qrx_jit64_t *j);
+/* Forget the translations of the PPC code in [addr, addr + len) (icbi,
+ * CacheClearE): only those blocks are translated again. */
+void qrx_jit64_invalidate(qrx_jit64_t *j, uint32_t addr, uint32_t len);
 
 /* Translate the block at pc.  Returns its code (inside the arena) and the
  * number of PPC instructions in it (0: the first instruction is not
@@ -52,10 +55,12 @@ qrx_ppc_status_t qrx_ppc_run_jit64(qrx_ppc_t *p, qrx_jit64_t *j, uint32_t max_in
 
 /* counters for --stats */
 typedef struct {
-    uint32_t blocks, translated_insns, flushes, lookups_missed;
+    uint32_t blocks, translated_insns, flushes, lookups_missed, invalidated, tries;
     uint64_t block_runs, jit_insns, interp_insns;
 } qrx_jit64_stats_t;
 void qrx_jit64_get_stats(const qrx_jit64_t *j, qrx_jit64_stats_t *s);
+/* the most interpreted instructions: opcode * 1024 + extended opcode */
+unsigned qrx_jit64_top_interp(const qrx_jit64_t *j, uint32_t *ops, uint32_t *counts, unsigned max);
 
 #ifdef __cplusplus
 }
