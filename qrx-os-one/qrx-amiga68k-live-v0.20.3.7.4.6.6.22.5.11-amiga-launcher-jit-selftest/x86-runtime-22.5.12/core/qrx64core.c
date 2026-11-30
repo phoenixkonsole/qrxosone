@@ -204,19 +204,29 @@ void x64_unmap(x64cpu *c, uint64_t addr, uint64_t size)
 }
 int x64_is_mapped(x64cpu *c, uint64_t addr) { return pg(c, addr) != NULL; }
 uint8_t *x64_host_ptr(x64cpu *c, uint64_t a) { x86page *p = pg(c, a); return p ? p->mem + (a & X86_PAGE_MASK) : NULL; }
-int x64_write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n)
+static int write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n, int force)
 {
     const uint8_t *s = (const uint8_t *)src;
+    uint64_t a = addr, left = n;
+    /* check every page first: a guest's kernel call either writes everything or nothing */
+    while (left) {
+        x86page *p = pg(c, a);
+        uint64_t k = X86_PAGE_SIZE - (a & X86_PAGE_MASK);
+        if (!p || (!force && !(p->flags & X86_PG_W))) return 0;
+        if (k > left) k = left;
+        a += k; left -= k;
+    }
     while (n) {
         x86page *p = pg(c, addr);
         uint64_t off = addr & X86_PAGE_MASK, k = X86_PAGE_SIZE - off;
-        if (!p) return 0;
         if (k > n) k = n;
         memcpy(p->mem + off, s, (size_t)k);
         s += k; addr += k; n -= k;
     }
     return 1;
 }
+int x64_write_mem(x64cpu *c, uint64_t addr, const void *src, uint64_t n) { return write_mem(c, addr, src, n, 0); }
+int x64_write_mem_force(x64cpu *c, uint64_t addr, const void *src, uint64_t n) { return write_mem(c, addr, src, n, 1); }
 int x64_read_mem(x64cpu *c, uint64_t addr, void *dst, uint64_t n)
 {
     uint8_t *d = (uint8_t *)dst;

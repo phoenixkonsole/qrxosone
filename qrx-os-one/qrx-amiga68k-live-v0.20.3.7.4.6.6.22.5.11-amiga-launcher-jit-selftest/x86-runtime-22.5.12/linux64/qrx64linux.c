@@ -39,6 +39,10 @@
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #endif
+#ifdef __linux__
+#include <sys/vfs.h>
+#endif
+#include <sys/statvfs.h>
 #include "qrx64linux.h"
 
 #define L_EPERM 1
@@ -85,7 +89,7 @@
 #define L_EALREADY 114
 #define L_EINPROGRESS 115
 
-#define LX_MAXFD 256
+#define LX_MAXFD 1024
 #define LX_STACK_TOP  0x7FFFFFFFF000ull
 #define LX_STACK_SIZE (8ull << 20)
 #define LX_MMAP_BASE  0x7F0000000000ull
@@ -101,6 +105,10 @@ typedef struct {
     int nbio;               /* host fd is non-blocking; a blocking guest read/write waits in the scheduler */
     int nonblock;           /* the guest asked for O_NONBLOCK */
     int sock;
+    int acc;                /* O_ACCMODE as opened: 0 read, 1 write, 2 both */
+    int append;
+    uint32_t seals;         /* memfd F_ADD_SEALS */
+    char **vlist; int vn, vpos;  /* a directory made up here (/proc/<pid>/fd, task) */
     DIR *dir; char *path, *gpath;
     l64obj *obj;
 } l64file;
@@ -142,10 +150,13 @@ typedef struct l64proc {
     int exited, status;
     uint32_t umask_v;
     uint64_t tid_addr;
+    char *cmdline, *environ_, *auxv; size_t cmdline_n, environ_n, auxv_n;   /* for /proc */
 } l64proc;
 #define PCPU(p) (&(p)->cur->cpu)
 static l64proc *g_procs;                 /* every process of the session, the first one first */
 static int g_next_pid = 1000;
+static l64proc *g_procs_fwd(void) { return g_procs; }
+static l64proc *proc_by_pid(int pid);
 
 #define NEG(e) ((uint64_t)-(int64_t)(e))
 static int lerr(int e)
@@ -271,6 +282,7 @@ static void fclose_(l64file *f)
     if (f->dir) closedir(f->dir);
     if (f->obj && !--f->obj->refs) { free(f->obj->v); free(f->obj); }
     free(f->path); free(f->gpath);
+    if (f->vlist) { int i; for (i = 0; i < f->vn; i++) free(f->vlist[i]); free(f->vlist); }
     memset(f, 0, sizeof(*f));
 }
 
@@ -324,6 +336,18 @@ static uint64_t event_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int w
     kick_io(p);
     return 8;
 }
+/* a second descriptor for the same open file: everything owned is copied or referenced */
+static void fd_clone(l64file *g, const l64file *f)
+{
+    *g = *f;
+    g->path = f->path ? strdup(f->path) : NULL;
+    g->gpath = f->gpath ? strdup(f->gpath) : NULL;
+    g->vlist = NULL;
+    if (f->vlist) { int k; g->vlist = (char **)calloc((size_t)f->vn + 1, sizeof(char *)); for (k = 0; k < f->vn; k++) g->vlist[k] = strdup(f->vlist[k]); }
+    if (f->obj) f->obj->refs++;
+    if (f->kind == F_HOST) g->hfd = f->hfd > 2 ? dup(f->hfd) : f->hfd;
+    g->dir = f->kind == F_DIR && f->path ? opendir(f->path) : NULL;
+}
 static uint32_t lmode(const struct stat *st)
 {
     uint32_t m = (uint32_t)st->st_mode & 07777u;
@@ -363,6 +387,175 @@ static void put_statx(l64proc *p, uint64_t a, const struct stat *st)
     wle(b, 136, (uint64_t)(st->st_dev >> 8), 4); wle(b, 140, (uint64_t)(st->st_dev & 0xFF), 4);
     x64_write_mem(PCPU(p), a, b, sizeof(b));
 }
+/* ---------------------------------------------------------------- /proc */
+static l64proc *g_procs_fwd(void);
+static l64proc *proc_by_pid(int pid);
+/* a file with made-up contents: an unlinked temporary file, so read/lseek/fstat/mmap just work */
+static int tmp_with(const char *data, size_t n)
+{
+    char tmpl[64];
+    int hf;
+#ifdef __AROS__
+    snprintf(tmpl, sizeof tmpl, "T:qrx-proc-XXXXXX");
+#else
+    snprintf(tmpl, sizeof tmpl, "/tmp/qrx-proc-XXXXXX");
+#endif
+    if ((hf = mkstemp(tmpl)) < 0) return -1;
+    unlink(tmpl);
+    if (n && write(hf, data, n) != (ssize_t)n) { close(hf); return -1; }
+    lseek(hf, 0, SEEK_SET);
+    return hf;
+}
+typedef struct { char *b; size_t n, cap; } l64sb;
+static void sbf(l64sb *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#include <stdarg.h>
+static void sbf(l64sb *s, const char *fmt, ...)
+{
+    va_list ap; int k;
+    if (s->cap - s->n < 512) { size_t nc = s->cap ? s->cap * 2 : 4096; char *nb = (char *)realloc(s->b, nc); if (!nb) return; s->b = nb; s->cap = nc; }
+    va_start(ap, fmt); k = vsnprintf(s->b + s->n, s->cap - s->n, fmt, ap); va_end(ap);
+    if (k > 0) s->n += (size_t)k < s->cap - s->n ? (size_t)k : s->cap - s->n - 1;
+}
+static void proc_maps(l64proc *q, l64sb *sb)
+{
+    x64mem *m = q->threads ? q->threads->cpu.mem : NULL;
+    unsigned i, j, k;
+    uint64_t run = 0, runend = 0; int runw = -1;
+    l64resv *r;
+    if (!m) return;
+    for (i = 0; i < X64_L1; i++) if (m->l1[i]) for (j = 0; j < X64_L2; j++) if (m->l1[i][j]) for (k = 0; k < X64_L3; k++) {
+        x86page *t = &m->l1[i][j][k];
+        uint64_t a = ((uint64_t)i << 36) | ((uint64_t)j << 24) | ((uint64_t)k << 12);
+        int w = t->mem ? (int)(t->flags & X86_PG_W) : -1;
+        if (w >= 0 && w == runw && a == runend) { runend += X86_PAGE_SIZE; continue; }
+        if (runw >= 0) sbf(sb, "%012llx-%012llx %s 00000000 00:00 0%s\n", (unsigned long long)run, (unsigned long long)runend, runw ? "rw-p" : "r-xp",
+                           run <= LX_STACK_TOP - 4096 && runend >= LX_STACK_TOP - 4096 ? "                          [stack]" : "");
+        runw = w; run = a; runend = a + X86_PAGE_SIZE;
+    }
+    if (runw >= 0) sbf(sb, "%012llx-%012llx %s 00000000 00:00 0%s\n", (unsigned long long)run, (unsigned long long)runend, runw ? "rw-p" : "r-xp",
+                       runend >= LX_STACK_TOP - 4096 && run <= LX_STACK_TOP - 4096 ? "                          [stack]" : "");
+    for (r = q->resv; r; r = r->next) sbf(sb, "%012llx-%012llx ---p 00000000 00:00 0\n", (unsigned long long)r->a, (unsigned long long)r->b);
+}
+static uint64_t proc_pages(l64proc *q)
+{
+    x64mem *m = q->threads ? q->threads->cpu.mem : NULL;
+    unsigned i, j, k; uint64_t n = 0;
+    if (!m) return 0;
+    for (i = 0; i < X64_L1; i++) if (m->l1[i]) for (j = 0; j < X64_L2; j++) if (m->l1[i][j]) for (k = 0; k < X64_L3; k++) if (m->l1[i][j][k].mem) n++;
+    return n;
+}
+static const char *comm_of(l64proc *q) { const char *b = strrchr(q->exe, '/'); return b ? b + 1 : q->exe; }
+/* /proc/... opened by a guest: -1 not ours (the host's /proc file then), else a guest fd or -errno */
+static int64_t proc_open(l64proc *p, const char *ab, uint64_t fl, int fd)
+{
+    char path[1536], rest[1536];
+    const char *s;
+    l64proc *q = p;
+    l64sb sb = { NULL, 0, 0 };
+    int pid = p->pid, tid = p->cur->tid, hf = -1, n;
+    if (strncmp(ab, "/proc/", 6)) return -1;
+    s = ab + 6;
+    if (!strncmp(s, "self", 4) && (!s[4] || s[4] == '/')) s += 4;
+    else if (!strncmp(s, "thread-self", 11) && (!s[11] || s[11] == '/')) { snprintf(rest, sizeof rest, "/task/%d%s", tid, s + 11); snprintf(path, sizeof path, "%s", rest); s = path; goto have; }
+    else if (*s >= '0' && *s <= '9') { pid = (int)strtol(s, (char **)&s, 10); if (!(q = proc_by_pid(pid))) return -(int64_t)L_ENOENT; }
+    else {
+        if (!strcmp(s, "cpuinfo")) {
+            int c;
+            for (c = 0; c < 1; c++) sbf(&sb, "processor\t: %d\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 15\nmodel name\t: QRX86-64 Virtual CPU (SSE3/SSSE3)\nstepping\t: 6\ncpu MHz\t\t: 1000.000\ncache size\t: 4096 KB\nphysical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: 1\nwp\t\t: yes\nflags\t\t: fpu tsc cx8 cmov clflush mmx fxsr sse sse2 syscall nx lm pni ssse3 cx16 lahf_lm\nbogomips\t: 2000.00\nclflush size\t: 64\naddress sizes\t: 39 bits physical, 48 bits virtual\n\n", c);
+            goto file;
+        }
+        return -1;                                                 /* meminfo, stat, uptime, sys/...: the host's */
+    }
+    snprintf(path, sizeof path, "%s", s);
+    s = path;
+have:
+    if (!*s || !strcmp(s, "/")) {                                  /* /proc/<pid> itself: a directory */
+        p->fd[fd].kind = F_DIR; p->fd[fd].gpath = strdup(ab); p->fd[fd].vlist = (char **)calloc(16, sizeof(char *));
+        { static const char *e[] = { ".", "..", "fd", "task", "maps", "status", "stat", "statm", "cmdline", "comm", "exe", "auxv", "environ" };
+          for (n = 0; n < 13; n++) p->fd[fd].vlist[n] = strdup(e[n]); p->fd[fd].vn = 13; }
+        return fd;
+    }
+    if (!strcmp(s, "/fd") || !strcmp(s, "/fd/") || !strcmp(s, "/task") || !strcmp(s, "/task/")) {
+        int task = s[1] == 't', cap = 8, k = 2, i;
+        char **v = (char **)calloc((size_t)cap, sizeof(char *)), num[24];
+        l64thr *x;
+        v[0] = strdup("."); v[1] = strdup("..");
+        if (task) { for (x = q->threads; x; x = x->next) if (!x->dead) { if (k + 1 >= cap) v = (char **)realloc(v, sizeof(char *) * (size_t)(cap *= 2)); snprintf(num, sizeof num, "%d", x->tid); v[k++] = strdup(num); } }
+        else for (i = 0; i < LX_MAXFD; i++) if (q->fd[i].kind || (q == p && i == fd)) { if (k + 1 >= cap) v = (char **)realloc(v, sizeof(char *) * (size_t)(cap *= 2)); snprintf(num, sizeof num, "%d", i); v[k++] = strdup(num); }
+        p->fd[fd].kind = F_DIR; p->fd[fd].gpath = strdup(ab); p->fd[fd].vlist = v; p->fd[fd].vn = k;
+        return fd;
+    }
+    if (!strncmp(s, "/fd/", 4)) {                                  /* open the file behind a descriptor again */
+        int g = atoi(s + 4);
+        l64file *f = g >= 0 && g < LX_MAXFD && q->fd[g].kind ? &q->fd[g] : NULL;
+        int acc = (int)(fl & 3);
+        if (!f) return -(int64_t)L_ENOENT;
+        {   int keep = f->kind == F_HOST ? f->hfd : -1;
+            fd_clone(&p->fd[fd], f);
+            if (keep >= 0 && p->fd[fd].hfd > 2) close(p->fd[fd].hfd);   /* reopened below instead */
+            p->fd[fd].hfd = keep; }
+        p->fd[fd].cloexec = (fl & 02000000u) != 0;
+        if (f->kind == F_HOST) {
+            char hp[64];
+            int nh = -1;
+#ifdef __linux__
+            snprintf(hp, sizeof hp, "/proc/self/fd/%d", f->hfd);
+            if (!f->sock) nh = open(hp, acc == 0 ? O_RDONLY : acc == 1 ? O_WRONLY : O_RDWR);
+#endif
+            if (nh < 0) nh = f->hfd > 2 ? dup(f->hfd) : f->hfd;
+            if (nh < 0) { memset(&p->fd[fd], 0, sizeof p->fd[fd]); return -(int64_t)lerr(errno); }
+            p->fd[fd].hfd = nh;
+            p->fd[fd].acc = acc;
+        }
+        return fd;
+    }
+    if (!strncmp(s, "/task/", 6)) {                                /* /proc/<pid>/task/<tid>/...: the process' own files */
+        const char *t = strchr(s + 6, '/');
+        snprintf(rest, sizeof rest, "/proc/%d%s", q->pid, t ? t : "");
+        return proc_open(p, rest, fl, fd);
+    }
+    if (!strcmp(s, "/maps") || !strcmp(s, "/smaps")) proc_maps(q, &sb);
+    else if (!strcmp(s, "/status")) {
+        l64thr *x; int nt = 0;
+        uint64_t kb = proc_pages(q) * 4;
+        for (x = q->threads; x; x = x->next) if (!x->dead) nt++;
+        sbf(&sb, "Name:\t%.15s\nUmask:\t%04o\nState:\tR (running)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%u\t%u\t%u\t%u\nGid:\t%u\t%u\t%u\t%u\nFDSize:\t%d\nGroups:\t\nVmPeak:\t%8llu kB\nVmSize:\t%8llu kB\nVmRSS:\t%8llu kB\nVmData:\t%8llu kB\nVmStk:\t     132 kB\nThreads:\t%d\nSigQ:\t0/63432\nSigPnd:\t0000000000000000\nShdPnd:\t%016llx\nSigBlk:\t%016llx\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\nCapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\nSeccomp:\t0\nCpus_allowed_list:\t0\nvoluntary_ctxt_switches:\t1\nnonvoluntary_ctxt_switches:\t1\n",
+            comm_of(q), q->umask_v, q->pid, q->pid, q->parent ? q->parent->pid : 1, (unsigned)getuid(), (unsigned)getuid(), (unsigned)getuid(), (unsigned)getuid(),
+            (unsigned)getgid(), (unsigned)getgid(), (unsigned)getgid(), (unsigned)getgid(), LX_MAXFD, (unsigned long long)kb, (unsigned long long)kb, (unsigned long long)kb, (unsigned long long)kb, nt,
+            (unsigned long long)q->pending, (unsigned long long)(q->threads ? q->threads->sigmask : 0));
+    } else if (!strcmp(s, "/stat")) {
+        l64thr *x; int nt = 0;
+        for (x = q->threads; x; x = x->next) if (!x->dead) nt++;
+        sbf(&sb, "%d (%.15s) R %d %d %d 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 %d 0 1 %llu %llu 18446744073709551615 0 0 %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            q->pid, comm_of(q), q->parent ? q->parent->pid : 1, g_procs_fwd()->pid, g_procs_fwd()->pid, nt, (unsigned long long)(proc_pages(q) * 4096), (unsigned long long)proc_pages(q),
+            (unsigned long long)(LX_STACK_TOP - 4096));
+    } else if (!strcmp(s, "/statm")) { uint64_t n2 = proc_pages(q); sbf(&sb, "%llu %llu 0 0 0 %llu 0\n", (unsigned long long)n2, (unsigned long long)n2, (unsigned long long)n2); }
+    else if (!strcmp(s, "/comm")) sbf(&sb, "%.15s\n", comm_of(q));
+    else if (!strcmp(s, "/cmdline") || !strcmp(s, "/environ") || !strcmp(s, "/auxv")) {
+        const char *d = s[1] == 'c' ? q->cmdline : s[1] == 'e' ? q->environ_ : q->auxv;
+        size_t dn = s[1] == 'c' ? q->cmdline_n : s[1] == 'e' ? q->environ_n : q->auxv_n;
+        hf = tmp_with(d ? d : "", d ? dn : 0);
+        goto fdhave;
+    }
+    else if (!strcmp(s, "/oom_score_adj") || !strcmp(s, "/oom_adj") || !strcmp(s, "/timerslack_ns") || !strcmp(s, "/setgroups") || !strcmp(s, "/uid_map") || !strcmp(s, "/gid_map")) {
+        if (fl & 3) { p->fd[fd].kind = F_NULL; p->fd[fd].acc = (int)(fl & 3); return fd; }
+        sbf(&sb, "0\n");
+    }
+    else if (!strcmp(s, "/limits")) sbf(&sb, "Limit                     Soft Limit           Hard Limit           Units     \nMax open files            %d                 %d                 files     \nMax stack size            8388608              unlimited            bytes     \n", LX_MAXFD, LX_MAXFD);
+    else if (!strcmp(s, "/mountinfo") || !strcmp(s, "/mounts")) sbf(&sb, "%s", s[2] == 'o' && s[6] == 'i' ? "1 0 0:1 / / rw - rootfs rootfs rw\n" : "rootfs / rootfs rw 0 0\n");
+    else if (!strcmp(s, "/cgroup")) sbf(&sb, "0::/\n");
+    else if (!strcmp(s, "/exe")) return -1;
+    else return -(int64_t)L_ENOENT;
+file:
+    hf = tmp_with(sb.b ? sb.b : "", sb.n);
+fdhave:
+    free(sb.b);
+    if (hf < 0) return -(int64_t)L_EIO;
+    p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf; p->fd[fd].acc = 0; p->fd[fd].gpath = strdup(ab);
+    p->fd[fd].cloexec = (fl & 02000000u) != 0;
+    return fd;
+}
+
 static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
 {
     char hp[1600], ab[1536];
@@ -372,6 +565,19 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
     fd = falloc(p, 0);
     if (fd < 0) return NEG(L_EMFILE);
     if (!strcmp(ab, "/dev/null") || !strcmp(ab, "/dev/zero")) { p->fd[fd].kind = F_NULL; p->fd[fd].zero = ab[5] == 'z'; return (uint64_t)fd; }
+    if (!strncmp(ab, "/proc/", 6)) {
+        int64_t r = proc_open(p, ab, fl, fd);
+        if (r >= 0) return (uint64_t)r;
+        if (r < -1) { memset(&p->fd[fd], 0, sizeof p->fd[fd]); return NEG(-r); }
+        if (strcmp(ab, "/proc/self/exe")) {                       /* the rest of /proc: the host's, read only */
+            int hf = open(ab, O_RDONLY);
+            struct stat st2;
+            if (hf < 0) return HERR();
+            if (!fstat(hf, &st2) && S_ISDIR(st2.st_mode)) { close(hf); p->fd[fd].dir = opendir(ab); if (!p->fd[fd].dir) return HERR(); p->fd[fd].kind = F_DIR; p->fd[fd].path = strdup(ab); p->fd[fd].gpath = strdup(ab); return (uint64_t)fd; }
+            p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf; p->fd[fd].cloexec = (fl & 02000000u) != 0;
+            return (uint64_t)fd;
+        }
+    }
     if (!strcmp(ab, "/dev/tty") || !strcmp(ab, "/dev/stdout") || !strcmp(ab, "/dev/stderr") || !strcmp(ab, "/dev/stdin")) {
         p->fd[fd].kind = F_HOST; p->fd[fd].hfd = !strcmp(ab, "/dev/stdin") ? 0 : !strcmp(ab, "/dev/stderr") ? 2 : 1; return (uint64_t)fd;
     }
@@ -391,6 +597,7 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
         hf = open(hp, hfl, (mode_t)(mode & 0777u & ~p->umask_v));
         if (hf < 0) return HERR();
         p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf;
+        p->fd[fd].acc = (int)(fl & 3); p->fd[fd].append = (fl & 02000u) != 0;
     }
     p->fd[fd].cloexec = (fl & 02000000u) != 0;
     return (uint64_t)fd;
@@ -399,6 +606,21 @@ static uint64_t do_getdents64(l64proc *p, l64file *f, uint64_t buf, uint64_t cnt
 {
     uint64_t pos = 0;
     if (!f || f->kind != F_DIR) return NEG(L_ENOTDIR);
+    if (f->vlist) {                                                /* made-up directory */
+        while (f->vpos < f->vn) {
+            uint8_t b[300];
+            size_t nl = strlen(f->vlist[f->vpos]), rl = (19 + nl + 1 + 7) & ~(size_t)7;
+            if (pos + rl > cnt) { if (!pos) return NEG(L_EINVAL); break; }
+            memset(b, 0, rl);
+            wle(b, 0, (uint64_t)f->vpos + 100, 8); wle(b, 8, (uint64_t)f->vpos + 1, 8); wle(b, 16, rl, 2);
+            b[18] = f->vpos < 2 ? 4 : 10;
+            memcpy(b + 19, f->vlist[f->vpos], nl);
+            x64_write_mem(PCPU(p), buf + pos, b, rl);
+            pos += rl; f->vpos++;
+        }
+        return pos;
+    }
+    if (!f->dir) return 0;
     for (;;) {
         long at = telldir(f->dir);
         struct dirent *d = readdir(f->dir);
@@ -499,16 +721,25 @@ static uint64_t find_space(l64proc *p, uint64_t len)
 }
 /* MAP_SHARED: one host page per (file, offset), shared by every process that maps it (fork shares
  * the host pages too); written back to the file on msync, munmap and at the end of a process */
-typedef struct l64spage { uint64_t dev, ino, pgoff; uint8_t *mem; int hfd; struct l64spage *next; } l64spage;
-static l64spage *g_spages[256];
+typedef struct l64sfile { uint64_t dev, ino; int hfd; struct l64sfile *next; } l64sfile;
+typedef struct l64spage { uint64_t dev, ino, pgoff; uint8_t *mem; l64sfile *file; struct l64spage *next; } l64spage;
+static l64spage *g_spages[4096];
+static l64sfile *g_sfiles;
 static uint8_t *spage_get(int hfd, uint64_t pgoff)
 {
     struct stat st;
     l64spage *sp;
+    l64sfile *sf;
     unsigned h;
     if (fstat(hfd, &st)) return NULL;
-    h = (unsigned)(((uint64_t)st.st_ino * 31u + pgoff) & 255u);
+    h = (unsigned)(((uint64_t)st.st_ino * 2654435761u + pgoff) & 4095u);
     for (sp = g_spages[h]; sp; sp = sp->next) if (sp->dev == (uint64_t)st.st_dev && sp->ino == (uint64_t)st.st_ino && sp->pgoff == pgoff) return sp->mem;
+    for (sf = g_sfiles; sf; sf = sf->next) if (sf->dev == (uint64_t)st.st_dev && sf->ino == (uint64_t)st.st_ino) break;
+    if (!sf) {                                     /* one host descriptor per file, for the write-back */
+        if (!(sf = (l64sfile *)calloc(1, sizeof(*sf)))) return NULL;
+        sf->dev = (uint64_t)st.st_dev; sf->ino = (uint64_t)st.st_ino; sf->hfd = dup(hfd);
+        sf->next = g_sfiles; g_sfiles = sf;
+    }
     if (!(sp = (l64spage *)calloc(1, sizeof(*sp)))) return NULL;
 #if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
     if (posix_memalign((void **)&sp->mem, 4096, X86_PAGE_SIZE)) sp->mem = NULL;
@@ -518,8 +749,7 @@ static uint8_t *spage_get(int hfd, uint64_t pgoff)
     if (!sp->mem) { free(sp); return NULL; }
     memset(sp->mem, 0, X86_PAGE_SIZE);
     if (pread(hfd, sp->mem, X86_PAGE_SIZE, (off_t)(pgoff * X86_PAGE_SIZE)) < 0) { }
-    sp->dev = (uint64_t)st.st_dev; sp->ino = (uint64_t)st.st_ino; sp->pgoff = pgoff;
-    sp->hfd = dup(hfd);
+    sp->dev = (uint64_t)st.st_dev; sp->ino = (uint64_t)st.st_ino; sp->pgoff = pgoff; sp->file = sf;
     sp->next = g_spages[h]; g_spages[h] = sp;
     return sp->mem;
 }
@@ -527,13 +757,14 @@ static void spage_flush(void)
 {
     unsigned h;
     l64spage *sp;
-    for (h = 0; h < 256; h++) for (sp = g_spages[h]; sp; sp = sp->next) {
+    for (h = 0; h < 4096; h++) for (sp = g_spages[h]; sp; sp = sp->next) {
         struct stat st;
         uint64_t at = sp->pgoff * X86_PAGE_SIZE, n;
-        if (sp->hfd < 0 || fstat(sp->hfd, &st) || (uint64_t)st.st_size <= at) continue;
+        int fd = sp->file ? sp->file->hfd : -1;
+        if (fd < 0 || fstat(fd, &st) || (uint64_t)st.st_size <= at) continue;
         n = (uint64_t)st.st_size - at;
         if (n > X86_PAGE_SIZE) n = X86_PAGE_SIZE;
-        if (pwrite(sp->hfd, sp->mem, (size_t)n, (off_t)at) < 0) { }
+        if (pwrite(fd, sp->mem, (size_t)n, (off_t)at) < 0) { }
     }
 }
 static uint64_t do_mmap(l64proc *p, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, int64_t fd, uint64_t off)
@@ -626,7 +857,7 @@ static const char *load_elf(l64proc *p, const uint8_t *b, size_t n, uint64_t bia
         if (type != 1) continue;
         if (off + fsz > n || fsz > msz) return "bad PT_LOAD";
         if (!x64_map(PCPU(p), va & ~(uint64_t)X86_PAGE_MASK, msz + (va & X86_PAGE_MASK), (fl & 2) != 0)) return "out of memory";
-        x64_write_mem(PCPU(p), va, b + off, fsz);
+        x64_write_mem_force(PCPU(p), va, b + off, fsz);
         if (va < lo) lo = va;
         if (va + msz > hi) hi = va + msz;
     }
@@ -686,6 +917,12 @@ static const char *exec_image(l64proc *p, const char *gpath, int argc, char **ar
       AUX(3, im.phdr); AUX(4, 56); AUX(5, im.phnum); AUX(6, X86_PAGE_SIZE); AUX(7, ii.base); AUX(8, 0); AUX(9, im.entry);
       AUX(11, 1000); AUX(12, 1000); AUX(13, 1000); AUX(14, 1000); AUX(16, 0x07888111u); AUX(17, 100);
       AUX(15, plat); AUX(23, 0); AUX(25, rnd); AUX(31, execfn); AUX(51, 2048); AUX(0, 0); }
+    {   size_t L = 0; free(p->cmdline); free(p->environ_); free(p->auxv);
+        for (i = 0; i < argc; i++) L += strlen(argv[i]) + 1;
+        if ((p->cmdline = (char *)malloc(L + 1))) { L = 0; for (i = 0; i < argc; i++) { strcpy(p->cmdline + L, argv[i]); L += strlen(argv[i]) + 1; } p->cmdline_n = L; }
+        L = 0; for (i = 0; i < envc; i++) L += strlen(envp[i]) + 1;
+        if ((p->environ_ = (char *)malloc(L + 1))) { L = 0; for (i = 0; i < envc; i++) { strcpy(p->environ_ + L, envp[i]); L += strlen(envp[i]) + 1; } p->environ_n = L; }
+        if ((p->auxv = (char *)malloc((size_t)k * 8))) { for (i = 0; i < k; i++) wle((uint8_t *)p->auxv, (unsigned)i * 8, ainfo[i], 8); p->auxv_n = (size_t)k * 8; } }
     sp &= ~15ull;
     if (((uint64_t)(1 + argc + 1 + envc + 1 + k) & 1)) sp -= 8;      /* rsp 16-byte aligned at entry */
     sp -= (uint64_t)k * 8; for (i = 0; i < k; i++) x64_wr64(PCPU(p), sp + (uint64_t)i * 8, ainfo[i]);
@@ -733,7 +970,7 @@ static uint64_t do_fstat(l64proc *p, uint64_t fd, uint64_t buf, int statx)
     if (!f) return NEG(L_EBADF);
     memset(&st, 0, sizeof st);
     if (f->kind == F_NULL) st.st_mode = S_IFCHR | 0666;
-    else if (f->kind == F_DIR) { if (stat(f->path, &st)) return HERR(); }
+    else if (f->kind == F_DIR) { if (!f->path) st.st_mode = S_IFDIR | 0555; else if (stat(f->path, &st)) return HERR(); }
     else if (fstat(f->hfd, &st)) return HERR();
     if (statx) put_statx(p, buf, &st); else put_stat(p, buf, &st);
     return 0;
@@ -945,7 +1182,7 @@ static uint64_t new_obj_fd(l64proc *p, int kind, uint64_t flags)
     if (fd < 0) return NEG(L_EMFILE);
     if (!(o = (l64obj *)calloc(1, sizeof(*o)))) return NEG(L_ENOMEM);
     o->refs = 1;
-    p->fd[fd].kind = kind; p->fd[fd].obj = o;
+    p->fd[fd].kind = kind; p->fd[fd].obj = o; p->fd[fd].acc = 2;
     p->fd[fd].nonblock = (flags & 04000) != 0; p->fd[fd].cloexec = (flags & 02000000) != 0;
     return (uint64_t)fd;
 }
@@ -1013,7 +1250,7 @@ static uint64_t do_memfd(l64proc *p)
     hf = mkstemp(tmpl);
     if (hf < 0) return HERR();
     unlink(tmpl);
-    p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf;
+    p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf; p->fd[fd].acc = 2;
     return (uint64_t)fd;
 }
 
@@ -1089,7 +1326,7 @@ static uint64_t sock_new_fd(l64proc *p, int hfd, uint64_t flags)
 #ifdef SO_NOSIGPIPE
     { int one = 1; setsockopt(hfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
 #endif
-    p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hfd; p->fd[fd].sock = 1; p->fd[fd].nbio = 1;
+    p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hfd; p->fd[fd].sock = 1; p->fd[fd].nbio = 1; p->fd[fd].acc = 2;
     p->fd[fd].nonblock = (flags & 04000) != 0; p->fd[fd].cloexec = (flags & 02000000) != 0;
     return (uint64_t)fd;
 }
@@ -1313,6 +1550,38 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
     l64file *f;
     *done = 1;
     switch (nr) {
+    case 137: case 138: {                                        /* statfs, fstatfs: struct statfs of x86-64 Linux */
+        uint8_t b[120];
+        struct statvfs sv;
+        uint64_t type = 0xEF53;                                  /* ext4 */
+        int r;
+        memset(b, 0, sizeof b);
+        if (nr == 137) { if ((e = at_path(p, AT_FDCWD_L, a1, g, sizeof g))) return e; hostpath(p, g, hp, sizeof hp); r = statvfs(hp, &sv);
+#ifdef __linux__
+            { struct statfs sf; if (!statfs(hp, &sf)) type = (uint64_t)sf.f_type; }
+#endif
+        } else {
+            if (!(f = fget(p, a1))) return NEG(L_EBADF);
+            if (f->kind != F_HOST) { memset(&sv, 0, sizeof sv); sv.f_bsize = 4096; sv.f_namemax = 255; r = 0; type = 0x01021994; }
+            else { r = fstatvfs(f->hfd, &sv);
+#ifdef __linux__
+                { struct statfs sf; if (!fstatfs(f->hfd, &sf)) type = (uint64_t)sf.f_type; }
+#endif
+            }
+        }
+        if (r) return HERR();
+        wle(b, 0, type, 8); wle(b, 8, (uint64_t)sv.f_bsize, 8); wle(b, 16, (uint64_t)sv.f_blocks, 8); wle(b, 24, (uint64_t)sv.f_bfree, 8);
+        wle(b, 32, (uint64_t)sv.f_bavail, 8); wle(b, 40, (uint64_t)sv.f_files, 8); wle(b, 48, (uint64_t)sv.f_ffree, 8);
+        wle(b, 64, (uint64_t)sv.f_namemax, 8); wle(b, 72, (uint64_t)(sv.f_frsize ? sv.f_frsize : sv.f_bsize), 8); wle(b, 80, (uint64_t)sv.f_flag, 8);
+        x64_write_mem(PCPU(p), nr == 137 ? a2 : a2, b, sizeof b);
+        return 0; }
+    case 253: case 294: {                                        /* inotify_init(1): a descriptor that never fires */
+        if (nr == 294 && ((uint32_t)a1 & ~(04000u | 02000000u))) return NEG(L_EINVAL);
+        uint64_t r = new_obj_fd(p, F_EVENT, nr == 294 ? a1 : 0);
+        return r; }
+    case 254: return 1;                                          /* inotify_add_watch: a watch number */
+    case 255: return 0;                                          /* inotify_rm_watch */
+    case 330: case 331: case 329: case 444: case 445: case 446: case 303: case 425: case 426: case 427: return NEG(L_ENOSYS);  /* pkeys, landlock, name_to_handle_at, io_uring */
     case 86: case 88: case 265: case 266: {                      /* link, symlink, linkat, symlinkat */
         int sym = nr == 88 || nr == 266;
         if (nr == 86 || nr == 88) { if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); if ((e = at_path(p, AT_FDCWD_L, a2, g2, sizeof g2))) return e; }
@@ -1381,6 +1650,7 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
 #define SIGBIT(n) (1ull << ((n) - 1))
 #define SIG_UNBLOCKABLE (SIGBIT(9) | SIGBIT(19))         /* SIGKILL, SIGSTOP */
 
+static l64proc *proc_by_pid(int pid) { l64proc *q; for (q = g_procs; q; q = q->next) if (q->pid == pid && !q->zombie) return q; return NULL; }
 static l64proc *proc_find(int pid) { l64proc *q; for (q = g_procs; q; q = q->next) if (q->pid == pid && !q->zombie) return q; return NULL; }
 
 /* the end of a process: threads gone, descriptors closed, memory freed; a zombie until waited for */
@@ -1523,15 +1793,7 @@ static int deliver_signals(l64thr *t)
 static void fd_copy_all(l64proc *dst, l64proc *src)
 {
     int i;
-    for (i = 0; i < LX_MAXFD; i++) {
-        l64file *f = &src->fd[i], *g = &dst->fd[i];
-        if (!f->kind) continue;
-        *g = *f;
-        if (f->kind == F_HOST) g->hfd = f->hfd > 2 ? dup(f->hfd) : f->hfd;
-        if (f->kind == F_DIR) { g->dir = opendir(f->path); g->path = strdup(f->path); g->gpath = f->gpath ? strdup(f->gpath) : NULL; }
-        else { g->path = f->path ? strdup(f->path) : NULL; g->gpath = f->gpath ? strdup(f->gpath) : NULL; }
-        if (f->obj) f->obj->refs++;
-    }
+    for (i = 0; i < LX_MAXFD; i++) if (src->fd[i].kind) fd_clone(&dst->fd[i], &src->fd[i]);
 }
 static uint64_t do_fork(l64proc *p, uint64_t flags, uint64_t stack, uint64_t ptid, uint64_t ctid, uint64_t tls, int vfork)
 {
@@ -1560,6 +1822,9 @@ static uint64_t do_fork(l64proc *p, uint64_t flags, uint64_t stack, uint64_t pti
     for (r = p->resv; r; r = r->next) resv_add(np, r->a, r->b);
     np->umask_v = p->umask_v;
     memcpy(np->sa, p->sa, sizeof np->sa);
+    if (p->cmdline && (np->cmdline = (char *)malloc(p->cmdline_n + 1))) { memcpy(np->cmdline, p->cmdline, p->cmdline_n); np->cmdline_n = p->cmdline_n; }
+    if (p->environ_ && (np->environ_ = (char *)malloc(p->environ_n + 1))) { memcpy(np->environ_, p->environ_, p->environ_n); np->environ_n = p->environ_n; }
+    if (p->auxv && (np->auxv = (char *)malloc(p->auxv_n + 1))) { memcpy(np->auxv, p->auxv, p->auxv_n); np->auxv_n = p->auxv_n; }
     fd_copy_all(np, p);
     if (flags & 0x100000) x64_wr32(PCPU(p), ptid, (uint32_t)np->pid);     /* CLONE_PARENT_SETTID */
     if (flags & 0x01000000) x64_wr32(&nt->cpu, ctid, (uint32_t)np->pid);  /* CLONE_CHILD_SETTID */
@@ -1801,32 +2066,45 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
     case 271: return do_poll(p, a1, a2, a3 ? (int64_t)ts_ns(p, a3) : -1);
     case 23: return do_select(p, a1, a2, a3, a4, a5 ? (int64_t)(x64_rd64(PCPU(p), a5) * 1000000000ull + x64_rd64(PCPU(p), a5 + 8) * 1000u) : -1);
     case 270: return do_select(p, a1, a2, a3, a4, a5 ? (int64_t)ts_ns(p, a5) : -1);
-    case 213: case 291: return new_obj_fd(p, F_EPOLL, nr == 291 ? (a1 & 02000000) : 0);
+    case 213: case 291:
+        if (nr == 291 && ((uint32_t)a1 & ~02000000u)) return NEG(L_EINVAL);
+        if (nr == 213 && (int32_t)a1 <= 0) return NEG(L_EINVAL);
+        return new_obj_fd(p, F_EPOLL, nr == 291 ? (a1 & 02000000) : 0);
     case 233: return do_epoll_ctl(p, a1, a2, a3, a4);
     case 232: case 281: return do_epoll_wait(p, a1, a2, a3, (int64_t)(int32_t)a4 < 0 ? -1 : (int64_t)(int32_t)a4 * 1000000);
     case 441: return do_epoll_wait(p, a1, a2, a3, a4 ? (int64_t)ts_ns(p, a4) : -1);
     case 284: case 290: {                                        /* eventfd, eventfd2 */
-        uint64_t fd = new_obj_fd(p, F_EVENT, nr == 290 ? a2 : 0);
+        uint64_t fd;
+        if (nr == 290 && ((uint32_t)a2 & ~(1u | 04000u | 02000000u))) return NEG(L_EINVAL);
+        fd = new_obj_fd(p, F_EVENT, nr == 290 ? a2 : 0);
         if ((int64_t)fd < 0) return fd;
         p->fd[fd].obj->count = (uint32_t)a1; p->fd[fd].obj->sema = nr == 290 && (a2 & 1);
         return fd; }
-    case 319: return do_memfd(p);
+    case 319: {                                                  /* memfd_create: flags as Linux checks them */
+        uint64_t r;
+        if ((uint32_t)a2 & ~(1u | 2u | 4u | 8u | 0x10u | (0x3Fu << 26))) return NEG(L_EINVAL);
+        if (((uint32_t)a2 & 8) && ((uint32_t)a2 & 0x10)) return NEG(L_EINVAL);
+        if ((uint32_t)a2 & 4) return NEG(L_EINVAL);              /* no huge pages */
+        r = do_memfd(p);
+        if ((int64_t)r >= 0) { p->fd[r].cloexec = (a2 & 1) != 0; if (!(a2 & 2)) p->fd[r].seals = 1; }   /* F_SEAL_SEAL without ALLOW_SEALING */
+        return r; }
     case 22: case 293: {                                         /* pipe, pipe2: host pipe, waits in the scheduler */
         int h[2], a, b;
+        if (nr == 293 && ((uint32_t)a2 & ~(04000u | 02000000u | 040000u | 0200000u))) return NEG(L_EINVAL);
         a = falloc(p, 0); if (a < 0) return NEG(L_EMFILE);
         p->fd[a].kind = F_NULL; b = falloc(p, 0); p->fd[a].kind = F_FREE;
         if (b < 0) return NEG(L_EMFILE);
         if (pipe(h)) return HERR();
         set_host_nonblock(h[0]); set_host_nonblock(h[1]);
         p->fd[a].kind = p->fd[b].kind = F_HOST; p->fd[a].hfd = h[0]; p->fd[b].hfd = h[1];
-        p->fd[a].nbio = p->fd[b].nbio = 1;
+        p->fd[a].nbio = p->fd[b].nbio = 1; p->fd[a].acc = 0; p->fd[b].acc = 1;
         p->fd[a].nonblock = p->fd[b].nonblock = nr == 293 && (a2 & 04000);
         p->fd[a].cloexec = p->fd[b].cloexec = nr == 293 && (a2 & 02000000u);
         x64_wr32(PCPU(p), a1, (uint32_t)a); x64_wr32(PCPU(p), a1 + 4, (uint32_t)b);
         return 0; }
     case 72:                                                     /* fcntl: the O_NONBLOCK part */
         if (!(f = fget(p, a1))) return NEG(L_EBADF);
-        if (a2 == 3) return (uint64_t)((f->kind == F_DIR ? 0200000u : 2u) | (f->nonblock ? 04000u : 0));
+        if (a2 == 3) return f->kind == F_DIR ? 0300000u : (uint64_t)(f->acc | (f->append ? 02000 : 0) | (f->nonblock ? 04000 : 0) | 0100000);
         if (a2 == 4) { f->nonblock = (a3 & 04000) != 0; return 0; }
         break;
     case 16:                                                     /* ioctl FIONBIO / FIONREAD */
@@ -1877,6 +2155,7 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         }
         return tot; }
     case 2: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); return do_open(p, g, a2, a3);
+    case 85: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); return do_open(p, g, 01101, a2);   /* creat */
     case 257: { uint64_t e = at_path(p, a1, a2, g, sizeof g); if (e) return e; return do_open(p, g, a3, a4); }
     case 3: { l64file *f = fget(p, a1); if (!f) return NEG(L_EBADF); fclose_(f); return 0; }
     case 4: return do_stat_path(p, a1, a2, 1, 0);
@@ -1932,9 +2211,7 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         if (!f) return NEG(L_EBADF);
         if (nr == 32) { nfd = falloc(p, 0); if (nfd < 0) return NEG(L_EMFILE); }
         else { if (a2 >= LX_MAXFD) return NEG(L_EBADF); if (a1 == a2) return a2; nfd = (int)a2; if (p->fd[nfd].kind) fclose_(&p->fd[nfd]); }
-        p->fd[nfd] = *f;
-        if (f->kind == F_HOST) p->fd[nfd].hfd = f->hfd > 2 ? dup(f->hfd) : f->hfd;
-        if (f->kind == F_DIR) { p->fd[nfd].dir = opendir(f->path); p->fd[nfd].path = strdup(f->path); p->fd[nfd].gpath = strdup(f->gpath); }
+        fd_clone(&p->fd[nfd], f);
         p->fd[nfd].cloexec = nr == 292 && (a3 & 02000000u);
         return (uint64_t)nfd; }
     case 72: {                                                   /* fcntl */
@@ -1942,12 +2219,13 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         if (!f) return NEG(L_EBADF);
         switch (a2) {
         case 0: case 1030: { int nfd = falloc(p, (int)a3); if (nfd < 0) return NEG(L_EMFILE);
-            p->fd[nfd] = *f; if (f->kind == F_HOST) p->fd[nfd].hfd = f->hfd > 2 ? dup(f->hfd) : f->hfd;
-            if (f->kind == F_DIR) { p->fd[nfd].dir = opendir(f->path); p->fd[nfd].path = strdup(f->path); p->fd[nfd].gpath = strdup(f->gpath); }
+            fd_clone(&p->fd[nfd], f);
             p->fd[nfd].cloexec = a2 == 1030; return (uint64_t)nfd; }
         case 1: return (uint64_t)f->cloexec;
         case 2: f->cloexec = (int)(a3 & 1); return 0;
-        case 3: return f->kind == F_DIR ? 0200000u : 2u;
+        case 3: return f->kind == F_DIR ? 0300000u : (uint64_t)(f->acc | (f->append ? 02000 : 0) | (f->nonblock ? 04000 : 0) | 0100000);
+        case 1033: if (f->seals & 1) return NEG(L_EPERM); f->seals |= (uint32_t)a3; return 0;   /* F_ADD_SEALS */
+        case 1034: return f->seals;                              /* F_GET_SEALS */
         default: return 0;
         } }
     case 78: case 217: return do_getdents64(p, fget(p, a1), a2, a3);  /* getdents (glibc uses 64) */
@@ -1961,6 +2239,22 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         uint64_t buf = nr == 89 ? a2 : a3, sz = nr == 89 ? a3 : a4, e;
         if ((e = nr == 89 ? at_path(p, AT_FDCWD_L, a1, g, sizeof g) : at_path(p, a1, a2, g, sizeof g))) return e;
         if (!strcmp(g, "/proc/self/exe")) { size_t L = strlen(p->exe); if (L > sz) L = (size_t)sz; x64_write_mem(c, buf, p->exe, L); return L; }
+        if (!strncmp(g, "/proc/self/fd/", 14) || !strncmp(g, "/proc/thread-self/fd/", 21)) {
+            l64file *f = fget(p, (uint64_t)atoi(strrchr(g, '/') + 1));
+            char out[1100]; size_t L;
+            if (!f) return NEG(L_ENOENT);
+            out[0] = 0;
+            if (f->gpath) snprintf(out, sizeof out, "%s", f->gpath);
+            else if (f->kind == F_HOST && f->sock) snprintf(out, sizeof out, "socket:[%d]", f->hfd);
+            else if (f->kind == F_HOST && f->nbio) snprintf(out, sizeof out, "pipe:[%d]", f->hfd);
+            else if (f->kind == F_EVENT) snprintf(out, sizeof out, "anon_inode:[eventfd]");
+            else if (f->kind == F_EPOLL) snprintf(out, sizeof out, "anon_inode:[eventpoll]");
+            else if (f->kind == F_NULL) snprintf(out, sizeof out, "/dev/null");
+#ifdef __linux__
+            else if (f->kind == F_HOST) { char hl[64]; ssize_t k; snprintf(hl, sizeof hl, "/proc/self/fd/%d", f->hfd); k = readlink(hl, out, sizeof out - 1); out[k > 0 ? k : 0] = 0; }
+#endif
+            L = strlen(out); if (L > sz) L = (size_t)sz; x64_write_mem(c, buf, out, L); return L;
+        }
         return NEG(L_EINVAL); }
     case 63: {                                                   /* uname */
         static const char *f[6] = { "Linux", "qrx", "6.1.0-qrx64", "#1 QRX OS One", "x86_64", "(none)" };
@@ -1980,7 +2274,7 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         return 0; }
     case 97: case 302: {                                         /* getrlimit / prlimit64 */
         uint64_t out = nr == 97 ? a2 : a4, res = nr == 97 ? a1 : a2;
-        if (out) { uint64_t cur = res == 3 ? LX_STACK_SIZE : ~0ull; x64_wr64(c, out, cur); x64_wr64(c, out + 8, res == 3 ? LX_STACK_SIZE : ~0ull); }
+        if (out) { uint8_t b[16]; uint64_t cur = res == 3 ? LX_STACK_SIZE : res == 7 ? (uint64_t)LX_MAXFD : ~0ull; wle(b, 0, cur, 8); wle(b, 8, cur, 8); if (!x64_write_mem(c, out, b, 16)) return NEG(L_EFAULT); }
         return 0; }
     case 98: { uint8_t z[144]; memset(z, 0, sizeof z); x64_write_mem(c, a2, z, sizeof z); return 0; }   /* getrusage */
     case 99: { uint8_t z[112]; memset(z, 0, sizeof z); wle(z, 32, 1ull << 31, 8); wle(z, 104, 1, 4); x64_write_mem(c, a1, z, sizeof z); return 0; }  /* sysinfo */
@@ -2155,6 +2449,11 @@ static int schedule(const char *path)
                 int sig = f < (int)(sizeof fault_sig / sizeof fault_sig[0]) ? fault_sig[f] : 11;
                 c->eip = c->fault_eip;
                 c->fault = X86_OK;
+                if (q->o->trace || getenv("QRX64_FAULTS")) {
+                    char buf[512];
+                    c->fault = f; x64_describe_fault(c, buf, sizeof buf); c->fault = X86_OK;
+                    fprintf(stderr, "qrx-x64: pid %d thread %d: %s -> signal %d%s\n", q->pid, pick->tid, buf, sig, q->sa[sig].handler > 1 ? " to its handler" : "");
+                }
                 if (sig && q->sa[sig].handler > 1 && !(pick->sigmask & SIGBIT(sig))) {
                     if (!signal_frame(pick, sig, f == X86_FAULT_PAGE ? 1 : 0, c->fault_addr)) proc_terminate(q, sig);
                 } else {
@@ -2197,6 +2496,7 @@ int lx64_run(const lx64opts *o, const char *path, int argc, char **argv, char **
     }
     p->fd[0].kind = p->fd[1].kind = p->fd[2].kind = F_HOST;
     p->fd[0].hfd = 0; p->fd[1].hfd = 1; p->fd[2].hfd = 2;
+    p->fd[0].acc = p->fd[1].acc = p->fd[2].acc = 2;
     if ((err = exec_image(p, path, argc, argv, envp))) { fprintf(stderr, "qrx-x64: %s: %s\n", path, err); x64_free(&t->cpu); free(t); free(p); return 127; }
     t->cpu.user = t;
     status = schedule(path);
