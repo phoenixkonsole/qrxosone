@@ -1817,7 +1817,7 @@ new file mode 100644
 index 0000000000..59a73f3709
 --- /dev/null
 +++ b/arch/m68k64-native/exec/exec_platform.h
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,95 @@
 +/*
 +    Copyright (C) 2023, The AROS Development Team. All rights reserved.
 +*/
@@ -1878,163 +1878,28 @@ index 0000000000..59a73f3709
 + * otherwise). A no-op on the core itself; engines older than it stop on it as unimplemented. */
 +#define QRX_GATE_POINT() __asm__ volatile(".short 0xAFF0" ::: "memory")
 +
-+#if defined(AROS_NO_ATOMIC_OPERATIONS)
-+#define IDNESTCOUNT_INC \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->IDNestCnt++; \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define IDNESTCOUNT_DEC \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->IDNestCnt--; \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define TDNESTCOUNT_INC \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->TDNestCnt++; \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define TDNESTCOUNT_DEC \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->TDNestCnt--; \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define FLAG_SCHEDQUANTUM_CLEAR \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->ScheduleFlags &= ~TLSSF_Quantum; \
-+    } while(0)
-+#define FLAG_SCHEDQUANTUM_SET \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->ScheduleFlags |= TLSSF_Quantum; \
-+    } while(0)
-+#define FLAG_SCHEDSWITCH_CLEAR \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->ScheduleFlags &= ~TLSSF_Switch; \
-+    } while(0)
-+#define FLAG_SCHEDSWITCH_SET \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->ScheduleFlags |= TLSSF_Switch; \
-+    } while(0)
-+#define FLAG_SCHEDDISPATCH_CLEAR \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->ScheduleFlags &= ~TLSSF_Dispatch; \
-+    } while(0)
-+#define FLAG_SCHEDDISPATCH_SET \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->ScheduleFlags |= TLSSF_Dispatch; \
-+    } while(0)
-+#else
-+#define IDNESTCOUNT_INC \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_INC(__tls->IDNestCnt); \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define IDNESTCOUNT_DEC \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_DEC(__tls->IDNestCnt); \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define TDNESTCOUNT_INC \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_INC(__tls->TDNestCnt); \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define TDNESTCOUNT_DEC \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_DEC(__tls->TDNestCnt); \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define FLAG_SCHEDQUANTUM_CLEAR \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_AND(__tls->ScheduleFlags, ~TLSSF_Quantum); \
-+    } while(0)
-+#define FLAG_SCHEDQUANTUM_SET \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_OR(__tls->ScheduleFlags, TLSSF_Quantum); \
-+    } while(0)
-+#define FLAG_SCHEDSWITCH_CLEAR \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_AND(__tls->ScheduleFlags, ~TLSSF_Switch); \
-+    } while(0)
-+#define FLAG_SCHEDSWITCH_SET \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_OR(__tls->ScheduleFlags, TLSSF_Switch); \
-+    } while(0)
-+#define FLAG_SCHEDDISPATCH_CLEAR \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_AND(__tls->ScheduleFlags, ~TLSSF_Dispatch); \
-+    } while(0)
-+#define FLAG_SCHEDDISPATCH_SET \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        AROS_ATOMIC_OR(__tls->ScheduleFlags, TLSSF_Dispatch); \
-+    } while(0)
-+#endif
-+#define IDNESTCOUNT_GET \
-+    ({ \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        LONG __ret = (__tls->IDNestCnt); \
-+        __ret;  \
-+    })
-+#define IDNESTCOUNT_SET(val) \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->IDNestCnt = val; \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define TDNESTCOUNT_GET \
-+    ({ \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        LONG __ret = (__tls->TDNestCnt); \
-+        __ret;  \
-+    })
-+#define TDNESTCOUNT_SET(val) \
-+    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        __tls->TDNestCnt = val; \
-+        QRX_GATE_POINT(); \
-+    } while(0)
-+#define FLAG_SCHEDQUANTUM_ISSET \
-+    ({ \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        BOOL __ret = (__tls->ScheduleFlags & TLSSF_Quantum); \
-+        __ret;  \
-+    })
-+#define FLAG_SCHEDSWITCH_ISSET \
-+    ({ \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        BOOL __ret = (__tls->ScheduleFlags & TLSSF_Switch); \
-+        __ret;  \
-+    })
-+#define FLAG_SCHEDDISPATCH_ISSET \
-+    ({ \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        BOOL __ret = (__tls->ScheduleFlags & TLSSF_Dispatch); \
-+        __ret;  \
-+    })
++/* QRX: each one instruction through A8 (tls.h): a task can change cores between two */
++#define IDNESTCOUNT_INC             do { TLS_INC_B(IDNestCnt); QRX_GATE_POINT(); } while (0)
++#define IDNESTCOUNT_DEC             do { TLS_DEC_B(IDNestCnt); QRX_GATE_POINT(); } while (0)
++#define TDNESTCOUNT_INC             do { TLS_INC_B(TDNestCnt); QRX_GATE_POINT(); } while (0)
++#define TDNESTCOUNT_DEC             do { TLS_DEC_B(TDNestCnt); QRX_GATE_POINT(); } while (0)
++#define FLAG_SCHEDQUANTUM_CLEAR     TLS_AND_L(ScheduleFlags, ~TLSSF_Quantum)
++#define FLAG_SCHEDQUANTUM_SET       TLS_OR_L(ScheduleFlags, TLSSF_Quantum)
++#define FLAG_SCHEDSWITCH_CLEAR      TLS_AND_L(ScheduleFlags, ~TLSSF_Switch)
++#define FLAG_SCHEDSWITCH_SET        TLS_OR_L(ScheduleFlags, TLSSF_Switch)
++#define FLAG_SCHEDDISPATCH_CLEAR    TLS_AND_L(ScheduleFlags, ~TLSSF_Dispatch)
++#define FLAG_SCHEDDISPATCH_SET      TLS_OR_L(ScheduleFlags, TLSSF_Dispatch)
++#define IDNESTCOUNT_GET             ((LONG)TLS_GET(IDNestCnt))
++#define IDNESTCOUNT_SET(val)        do { TLS_SET(IDNestCnt, (val)); QRX_GATE_POINT(); } while (0)
++#define TDNESTCOUNT_GET             ((LONG)TLS_GET(TDNestCnt))
++#define TDNESTCOUNT_SET(val)        do { TLS_SET(TDNestCnt, (val)); QRX_GATE_POINT(); } while (0)
++#define FLAG_SCHEDQUANTUM_ISSET     ((BOOL)((TLS_GET(ScheduleFlags) & TLSSF_Quantum) != 0))
++#define FLAG_SCHEDSWITCH_ISSET      ((BOOL)((TLS_GET(ScheduleFlags) & TLSSF_Switch) != 0))
++#define FLAG_SCHEDDISPATCH_ISSET    ((BOOL)((TLS_GET(ScheduleFlags) & TLSSF_Dispatch) != 0))
 +#define GET_THIS_TASK           TLS_GET(ThisTask)
 +/* On an SMP platform ExecBase has no Quantum and Elapsed: each core keeps its own */
 +#define SCHEDQUANTUM_SET(val)           TLS_SET(Quantum,(val))
-+#define SCHEDQUANTUM_GET                (TLS_PTR_GET()->Quantum)
++#define SCHEDQUANTUM_GET                TLS_GET(Quantum)
 +#define SCHEDELAPSED_SET(val)           TLS_SET(Elapsed,(val))
 +/* an lvalue: the VBlank server counts it down with -- */
 +#define SCHEDELAPSED_GET                (TLS_PTR_GET()->Elapsed)
@@ -3231,7 +3096,7 @@ index 0000000000..130a4216de
 +{
 +    AROS_LIBFUNC_INIT
 +
-+    return TLS_PTR_GET()->SuperDepth != 0;
++    return TLS_GET(SuperDepth) != 0;   /* one instruction: tls.h */
 +
 +    AROS_LIBFUNC_EXIT
 +}
@@ -4124,7 +3989,7 @@ new file mode 100644
 index 0000000000..3b834e1f82
 --- /dev/null
 +++ b/arch/m68k64-native/kernel/kernel_smp.c
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,298 @@
 +/*
 +    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 +
@@ -4304,7 +4169,7 @@ index 0000000000..3b834e1f82
 +    tls_t *mine = TLS_PTR_GET();
 +    struct KernelBase *KernelBase = (struct KernelBase *)mine->KernelBase;
 +    cpumask_t up = __atomic_load_n(&m68k64_CoresUp, __ATOMIC_ACQUIRE), allow = ~(cpumask_t)0, mask = 0;
-+    unsigned int me = mine->CPUNumber, n;
++    unsigned int me = TLS_GET(CPUNumber), n;   /* one instruction: tls.h */
 +    BYTE pri = task->tc_Node.ln_Pri;
 +
 +    if (task->tc_Flags & TF_ETASK)
@@ -4386,12 +4251,17 @@ index 0000000000..3b834e1f82
 +    if (!targets)
 +        return FALSE;
 +
-+    /* A free slot; the others free theirs as their cores run them */
++    /* A free slot; the others free theirs as their cores run them. While all are taken, this core
++     * runs the hooks waiting for it: two cores that fill the pool for each other with their
++     * interrupts off (Signal() from inside Disable(), or from an interrupt) would otherwise each wait
++     * for the other for ever. */
 +    for (i = 0;; i = (i + 1) % IPI_SLOTS)
 +    {
 +        ULONG free = 0;
 +        if (__atomic_compare_exchange_n(&ipi_SlotBusy[i], &free, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 +            break;
++        if (i == IPI_SLOTS - 1 && __atomic_load_n(&ipi_HooksFor[GetCPUNumber()], __ATOMIC_ACQUIRE))
++            ipi_RunHooks(GetCPUNumber());
 +    }
 +    ipi = &ipi_Slot[i];
 +    ipi->ih_Hook.h_Entry = hook->h_Entry;
@@ -4410,8 +4280,10 @@ index 0000000000..3b834e1f82
 +
 +    if (!async)
 +    {
++        /* the same while waiting for the other cores: they may be waiting for this one */
 +        while (__atomic_load_n(&ipi_SlotDone[i], __ATOMIC_ACQUIRE) != targets)
-+            ;
++            if (__atomic_load_n(&ipi_HooksFor[GetCPUNumber()], __ATOMIC_ACQUIRE))
++                ipi_RunHooks(GetCPUNumber());
 +        __atomic_store_n(&ipi_SlotBusy[i], 0, __ATOMIC_RELEASE);
 +    }
 +    return TRUE;
@@ -4722,7 +4594,7 @@ index 0000000000..7f8e567eb0
 +        if (__atomic_compare_exchange_n(&lock->lock, &old, SPINLOCKF_WRITE, 0,
 +                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 +        {
-+            TLS_PTR_GET()->SpinLocks++;
++            TLS_INC_B(SpinLocks);
 +            return lock;
 +        }
 +        return NULL;
@@ -4733,7 +4605,7 @@ index 0000000000..7f8e567eb0
 +    if (__atomic_compare_exchange_n(&lock->lock, &old, old + 1, 0,
 +                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
 +    {
-+        TLS_PTR_GET()->SpinLocks++;
++        TLS_INC_B(SpinLocks);
 +        return lock;
 +    }
 +    return NULL;
@@ -4755,7 +4627,7 @@ new file mode 100644
 index 0000000000..2a01170dd4
 --- /dev/null
 +++ b/arch/m68k64-native/kernel/spinunlock.c
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,34 @@
 +/*
 +    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 +
@@ -4780,10 +4652,8 @@ index 0000000000..2a01170dd4
 +
 +    unsigned int v = __atomic_load_n(&lock->lock, __ATOMIC_RELAXED);
 +
-+    {
-+        tls_t *t = TLS_PTR_GET();
-+        if (t->SpinLocks) t->SpinLocks--;
-+    }
++    if (TLS_GET(SpinLocks))
++        TLS_DEC_B(SpinLocks);   /* through A8: tls.h */
 +    lock->s_Owner = NULL;
 +    if (v & SPINLOCKF_WRITE)
 +        __atomic_store_n(&lock->lock, SPINLOCK_UNLOCKED, __ATOMIC_RELEASE);
@@ -4903,7 +4773,7 @@ new file mode 100644
 index 0000000000..47c18aac76
 --- /dev/null
 +++ b/arch/m68k64-native/kernel/tls.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,110 @@
 +#ifndef ASM_TLS_H
 +#define ASM_TLS_H
 +
@@ -4966,18 +4836,52 @@ index 0000000000..47c18aac76
 +        __asm__ volatile(".short 0xA00C\n\tmove.l %0,%%a0" : : "a"(__tls_set_ptr) : "memory"); \
 +    } while (0)
 +
++/*
++    A task that is not in Forbid() or Disable() can be stopped between any two instructions and go
++    on on the other core. A copy of A8 that it took before (TLS_PTR_GET()) is then the old core's:
++    it would read that core's ThisTask (FindTask(NULL)), SuperDepth (KrnIsSuper()), CPUNumber, or
++    count its Forbid() or Disable() level up there instead of here (that core then stays forbidden,
++    this one not). So whatever may run in a task goes through A8 in the instruction itself: one
++    instruction, on the core it runs on. The B prefix ($A001) makes the source register A8, R
++    ($A004) the destination's, W ($A008) makes .L a .Q. Kernel code that runs with the interrupts
++    off may still use TLS_PTR_GET().
++*/
++#define TLS_OFF(name)       __builtin_offsetof(tls_t, name)
++
 +#define TLS_GET(name) \
 +    ({ \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        typeof(__tls -> name) __ret = (__tls -> name); \
-+        __ret; \
++        unsigned long __r; \
++        if (sizeof(((tls_t *)0)->name) == 8) \
++            __asm__ volatile(".short 0xA009\n\tmove.l (%c1,%%a0),%0" : "=d"(__r) : "i"(TLS_OFF(name)) : "memory"); \
++        else if (sizeof(((tls_t *)0)->name) == 4) \
++            __asm__ volatile(".short 0xA001\n\tmove.l (%c1,%%a0),%0" : "=d"(__r) : "i"(TLS_OFF(name)) : "memory"); \
++        else if (sizeof(((tls_t *)0)->name) == 2) \
++            __asm__ volatile(".short 0xA001\n\tmove.w (%c1,%%a0),%0" : "=d"(__r) : "i"(TLS_OFF(name)) : "memory"); \
++        else \
++            __asm__ volatile(".short 0xA001\n\tmove.b (%c1,%%a0),%0" : "=d"(__r) : "i"(TLS_OFF(name)) : "memory"); \
++        (__typeof__(((tls_t *)0)->name))__r; \
 +    })
 +
 +#define TLS_SET(name, val) \
 +    do { \
-+        tls_t *__tls = TLS_PTR_GET(); \
-+        (__tls -> name) = val; \
-+    } while(0);
++        unsigned long __w = (unsigned long)(val); \
++        if (sizeof(((tls_t *)0)->name) == 8) \
++            __asm__ volatile(".short 0xA00C\n\tmove.l %0,(%c1,%%a0)" : : "d"(__w), "i"(TLS_OFF(name)) : "memory"); \
++        else if (sizeof(((tls_t *)0)->name) == 4) \
++            __asm__ volatile(".short 0xA004\n\tmove.l %0,(%c1,%%a0)" : : "d"(__w), "i"(TLS_OFF(name)) : "memory"); \
++        else if (sizeof(((tls_t *)0)->name) == 2) \
++            __asm__ volatile(".short 0xA004\n\tmove.w %0,(%c1,%%a0)" : : "d"(__w), "i"(TLS_OFF(name)) : "memory"); \
++        else \
++            __asm__ volatile(".short 0xA004\n\tmove.b %0,(%c1,%%a0)" : : "d"(__w), "i"(TLS_OFF(name)) : "memory"); \
++    } while (0)
++
++/* byte counters and the flag word, each changed by one instruction on the running core. The
++   assembler takes no immediate to memory with a displacement, so these are encoded here:
++   $5228/$5328 addq.b/subq.b #1,(d16,A0), $00A8/$02A8 ori.l/andi.l #imm,(d16,A0); then the B prefix */
++#define TLS_INC_B(name)     __asm__ volatile(".short 0xA001, 0x5228, %c0" : : "i"(TLS_OFF(name)) : "memory", "cc")
++#define TLS_DEC_B(name)     __asm__ volatile(".short 0xA001, 0x5328, %c0" : : "i"(TLS_OFF(name)) : "memory", "cc")
++#define TLS_OR_L(name, m)   __asm__ volatile(".short 0xA001, 0x00A8\n\t.long %c1\n\t.short %c0" : : "i"(TLS_OFF(name)), "i"((int)(m)) : "memory", "cc")
++#define TLS_AND_L(name, m)  __asm__ volatile(".short 0xA001, 0x02A8\n\t.long %c1\n\t.short %c0" : : "i"(TLS_OFF(name)), "i"((int)(m)) : "memory", "cc")
 +
 +#endif
 diff --git a/arch/m68k64-native/qrx/battclock/battclock_intern.h b/arch/m68k64-native/qrx/battclock/battclock_intern.h
@@ -30924,7 +30828,7 @@ new file mode 100644
 index 0000000000..3f297825cb
 --- /dev/null
 +++ b/rom/exec/exec_local.h
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,90 @@
 +/*
 +    QRX OS One 64: Forbid()/Permit() and Disable()/Enable() for exec code that guards its data with a
 +    spinlock as well (semaphores, message ports, memory lists). They count like the real ones on this
@@ -30947,25 +30851,25 @@ index 0000000000..3f297825cb
 +#pragma push_macro("KernelBase")
 +#undef KernelBase
 +#define QRX_LOCAL_KERNELBASE APTR KernelBase = PrivExecBase(SysBase)->KernelBase
++/* each count changed by one instruction through A8 (arch/m68k64-native/kernel/tls.h): until the
++ * Forbid()/Disable() level is up, the task may go on on the other core between two instructions */
 +static inline void qrx_local_forbid(void)
 +{
-+    tls_t *t = TLS_PTR_GET();
-+    t->TDNestCnt++;
++    TLS_INC_B(TDNestCnt);
 +    QRX_LOCAL_BARRIER();
-+    t->LocalTDNest++;
++    TLS_INC_B(LocalTDNest);
 +    QRX_LOCAL_BARRIER();
 +}
 +static inline void qrx_local_permit(struct ExecBase *SysBase)
 +{
 +    QRX_LOCAL_KERNELBASE;
-+    tls_t *t = TLS_PTR_GET();
 +    QRX_LOCAL_BARRIER();
-+    t->LocalTDNest--;
++    TLS_DEC_B(LocalTDNest);
 +    QRX_LOCAL_BARRIER();
-+    t->TDNestCnt--;
++    TLS_DEC_B(TDNestCnt);
 +    QRX_LOCAL_BARRIER();
 +    /* as Permit() */
-+    if (KernelBase && t->TDNestCnt < 0 && t->IDNestCnt < 0 && (t->ScheduleFlags & TLSSF_Switch) && !KrnIsSuper())
++    if (KernelBase && TLS_GET(TDNestCnt) < 0 && TLS_GET(IDNestCnt) < 0 && (TLS_GET(ScheduleFlags) & TLSSF_Switch) && !KrnIsSuper())
 +        KrnSchedule();
 +}
 +static inline void qrx_local_disable(struct ExecBase *SysBase)
@@ -30973,35 +30877,33 @@ index 0000000000..3f297825cb
 +    QRX_LOCAL_KERNELBASE;
 +    if (KernelBase)
 +        KrnCli();
-+    tls_t *t = TLS_PTR_GET();
-+    t->IDNestCnt++;
++    TLS_INC_B(IDNestCnt);
 +    QRX_LOCAL_BARRIER();
-+    t->LocalIDNest++;
++    TLS_INC_B(LocalIDNest);
 +    QRX_LOCAL_BARRIER();
 +}
 +static inline void qrx_local_enable(struct ExecBase *SysBase)
 +{
 +    QRX_LOCAL_KERNELBASE;
-+    tls_t *t = TLS_PTR_GET();
 +    QRX_LOCAL_BARRIER();
-+    t->LocalIDNest--;
++    TLS_DEC_B(LocalIDNest);
 +    QRX_LOCAL_BARRIER();
-+    t->IDNestCnt--;
++    TLS_DEC_B(IDNestCnt);
 +    QRX_LOCAL_BARRIER();
 +    /* as Enable() */
-+    if (KernelBase && t->IDNestCnt < 0 && !KrnIsSuper())
++    if (KernelBase && TLS_GET(IDNestCnt) < 0 && !KrnIsSuper())
 +    {
 +        KrnSti();
 +        if (SysBase->SysFlags & SFF_SoftInt)
 +            KrnCause();
-+        if (t->TDNestCnt < 0 && (t->ScheduleFlags & TLSSF_Switch))
++        if (TLS_GET(TDNestCnt) < 0 && (TLS_GET(ScheduleFlags) & TLSSF_Switch))
 +            KrnSchedule();
 +    }
 +}
 +#pragma pop_macro("KernelBase")
 +/* around a Wait() inside a qrx_local_forbid() section: the next task must not inherit the local part */
-+static inline void qrx_local_forbid_suspend(void) { tls_t *t = TLS_PTR_GET(); QRX_LOCAL_BARRIER(); t->LocalTDNest--; QRX_LOCAL_BARRIER(); }
-+static inline void qrx_local_forbid_resume(void) { tls_t *t = TLS_PTR_GET(); QRX_LOCAL_BARRIER(); t->LocalTDNest++; QRX_LOCAL_BARRIER(); }
++static inline void qrx_local_forbid_suspend(void) { QRX_LOCAL_BARRIER(); TLS_DEC_B(LocalTDNest); QRX_LOCAL_BARRIER(); }
++static inline void qrx_local_forbid_resume(void) { QRX_LOCAL_BARRIER(); TLS_INC_B(LocalTDNest); QRX_LOCAL_BARRIER(); }
 +#define LOCAL_FORBID()   qrx_local_forbid()
 +#define LOCAL_PERMIT()   qrx_local_permit(SysBase)
 +#define LOCAL_DISABLE()  qrx_local_disable(SysBase)
@@ -32822,6 +32724,27 @@ index cf5700f00f..3780afd1db 100644
  
  #MM includes-copy
  
+diff --git a/workbench/libs/commodities/invertkeymap.c b/workbench/libs/commodities/invertkeymap.c
+index 2ccafbbf08..612f71b1d6 100644
+--- a/workbench/libs/commodities/invertkeymap.c
++++ b/workbench/libs/commodities/invertkeymap.c
+@@ -75,7 +75,15 @@
+ 
+     event->ie_SubClass = 0;
+ 
+-    GetSysTime(&event->ie_TimeStamp);
++    {
++        /* ie_TimeStamp is a struct timeval32 (two ULONGs); GetSysTime() fills a struct timeval,
++           which is larger on 64-bit AROS: take it through a local one, as input.device does */
++        struct timeval tv;
++
++        GetSysTime(&tv);
++        event->ie_TimeStamp.tv_secs = tv.tv_secs;
++        event->ie_TimeStamp.tv_micro = tv.tv_micro;
++    }
+ 
+     event->ie_EventAddress = NULL;
+     event->ie_Class = IECLASS_RAWKEY;
 diff --git a/workbench/network/common/include/arpa/inet.h b/workbench/network/common/include/arpa/inet.h
 index cbd735c337..add9110cc4 100644
 --- a/workbench/network/common/include/arpa/inet.h

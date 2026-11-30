@@ -41,6 +41,7 @@
 #include <intuition/intuition.h>
 #include <intuition/screens.h>
 #include <intuition/gadgetclass.h>
+#include <intuition/extensions.h>
 #include <exec/lists.h>
 #include <proto/diskfont.h>
 #include <diskfont/diskfont.h>
@@ -81,6 +82,7 @@ typedef struct {
 #define OF_FOREIGN 2u   /* someone else's (a Zune window): never touch its port */
 #define OF_CONTEXT 4u   /* a GadTools context gadget: FreeGadgets on cleanup */
 #define OF_PLANAR 8u    /* a guest planar BitMap wrapped for the host */
+#define OF_USERPORT 16u /* WIN: the IDCMP port is the program's (WA_UserPort), shared */
 
 #define MAX_OBJ 2048
 
@@ -692,7 +694,7 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
 {
     struct TagItem ht[80];
     unsigned n = 0;
-    uint32_t list = tags, guard = 0, gw, grp, gport = 0, idcmp = 0;
+    uint32_t list = tags, guard = 0, gw, grp, gport = 0, idcmp = 0, user_port = 0;
     struct Window *w;
     gobj_t *o;
     char title[96] = "";
@@ -732,6 +734,10 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         if (t == 2) { list = d; continue; }                  /* TAG_MORE */
         if (t == 3) { list += 8 * (d + 1); continue; }       /* TAG_SKIP */
         list += 8;
+        if (t == 0x80000106u) {   /* WA_UserPort (MorphOS, OS4): the program's own port */
+            user_port = d;
+            continue;
+        }
         if (!tag_passes(t))
             continue;
         switch (t) {
@@ -762,7 +768,9 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
             break;
         case 0x8000006Au: /* WA_IDCMP */
             idcmp = d;
-            /* fall through */
+            ht[n].ti_Tag = t;
+            ht[n++].ti_Data = (IPTR)(int32_t)d;
+            break;
         default:
             ht[n].ti_Tag = t;
             ht[n++].ti_Data = (IPTR)(int32_t)d;
@@ -782,7 +790,9 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         return 0;
     }
     grp = gw + 136;
-    if (idcmp)
+    if (user_port)
+        gport = user_port;
+    else if (idcmp)
         gport = new_guest_port(m);
     sync_window(m, gw, w);
     WR32(gw + 32, w->Title ? (uint32_t)((const UBYTE *)w->Title - m->mem) : 0);
@@ -801,6 +811,8 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
     o->a = grp;
     o->b = gport;
     o->c = RD32(gw + 46);
+    if (user_port)
+        o->flags |= OF_USERPORT;
     gui(m)->windows++;
     if (m->trace)
         qrx_mos_log(m, "window \"%s\" open: guest 0x%08x", title, gw);
@@ -825,7 +837,18 @@ static uint32_t i_closewindow(qrx_mos_t *m)
         return 0;
     CloseWindow((struct Window *)o->host);
     port = o->b;
-    if (port) {
+    if (port && (o->flags & OF_USERPORT)) {
+        /* a shared port stays the program's: only this window's messages go */
+        uint32_t node = RD32(port + 20), next;
+        while (node && (next = RD32(node)) != 0) {
+            if (RD32(node + 44) == gw) {
+                WR32(RD32(node + 4), next);       /* pred->succ = next */
+                WR32(next + 4, RD32(node + 4));   /* next->pred = pred */
+                qrx_mos_dealloc(m, node);
+            }
+            node = next;
+        }
+    } else if (port) {
         while ((msg = guest_rem_head(m, port + 20)) != 0)
             qrx_mos_dealloc(m, msg);
         m->sig_alloc &= ~(1u << (qrx_mos_rd8(m, port + 15) & 31u));
@@ -865,6 +888,42 @@ static uint32_t i_setwindowtitles(qrx_mos_t *m)
         SetWindowTitles(w, (CONST_STRPTR)title_arg(m, QRX_A(1)),
                         (CONST_STRPTR)title_arg(m, QRX_A(2)));
     return 0;
+}
+
+/* WindowAction(window A0, action D0, tags A1) (V50): AROS has the same
+ * WAC_ numbers; the tags carry numbers (positions, sizes) */
+static uint32_t i_windowaction(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    struct TagItem ht[17];
+    uint32_t list = QRX_A(1), n = 0, guard = 0;
+    if (!w)
+        return 0;
+    while (list && guard++ < 64 && n < 16) {
+        uint32_t t = RD32(list), d = RD32(list + 4);
+        if (t == 0)
+            break;
+        list += 8;
+        if (t == 1)
+            continue;
+        if (t == 2) {
+            list = d;
+            continue;
+        }
+        ht[n].ti_Tag = t;
+        ht[n++].ti_Data = (IPTR)(int32_t)d;
+    }
+    ht[n].ti_Tag = TAG_DONE;
+    ht[n].ti_Data = 0;
+    if (QRX_D(0) == 10)                /* WAC_MOVEWINDOWINFRONTOF: a window in the tags */
+        return 0;
+    WindowAction(w, QRX_D(0), n ? ht : NULL);
+    return 0;
+}
+
+static uint32_t i_doubleclick(qrx_mos_t *m)
+{
+    return DoubleClick(QRX_D(0), QRX_D(1), QRX_D(2), QRX_D(3)) ? 1u : 0u;
 }
 
 static uint32_t i_activatewindow(qrx_mos_t *m)
@@ -1087,8 +1146,54 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     WR16(g + 14, d->dri_Resolution.X);
     WR16(g + 16, d->dri_Resolution.Y);
     WR32(g + 18, (uint32_t)d->dri_Flags);
-    add_obj(m, K_DRI, g, d);
+    {
+        gobj_t *o = add_obj(m, K_DRI, g, d);
+        if (o)
+            o->a = QRX_A(0);   /* the guest screen, for GetDrawInfoAttr's colours */
+    }
     return g;
+}
+
+/* GetDrawInfoAttr(drawinfo A0, attr D0, error A1) (V50): GDIA_* in the high
+ * 16 bits, a pen index in the low ones */
+static uint32_t i_getdrawinfoattr(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_DRI, QRX_A(0));
+    struct DrawInfo *d = o ? (struct DrawInfo *)o->host : NULL;
+    struct Screen *s = o ? host_scr(m, o->a) : NULL;
+    uint32_t what = QRX_D(0) & 0xFFFF0000u, idx = QRX_D(0) & 0xFFFFu, r = 0;
+    int ok = d != NULL;
+    if (ok) {
+        switch (what) {
+        case 0x00100000u: {            /* GDIA_Color: 0x00RRGGBB of the pen */
+            ULONG rgb[3] = { 0, 0, 0 };
+            if (idx >= d->dri_NumPens || !s || !s->ViewPort.ColorMap) {
+                ok = 0;
+                break;
+            }
+            GetRGB32(s->ViewPort.ColorMap, d->dri_Pens[idx], 1, rgb);
+            r = ((rgb[0] >> 24) << 16) | ((rgb[1] >> 24) << 8) | (rgb[2] >> 24);
+            break;
+        }
+        case 0x00200000u:              /* GDIA_Pen */
+            if (idx >= d->dri_NumPens)
+                ok = 0;
+            else
+                r = d->dri_Pens[idx];
+            break;
+        case 0x00300000u: r = d->dri_Version; break;
+        case 0x00400000u: r = d->dri_Depth > 8; break;          /* GDIA_DirectColor */
+        case 0x00500000u: r = d->dri_NumPens; break;
+        case 0x00600000u: r = font_mirror(m, d->dri_Font); break;
+        case 0x00700000u: r = d->dri_Depth; break;
+        case 0x00800000u: r = d->dri_Resolution.X; break;
+        case 0x00900000u: r = d->dri_Resolution.Y; break;
+        default: ok = 0; break;        /* CheckMark/MenuKey images: none here */
+        }
+    }
+    if (QRX_A(1))
+        WR32(QRX_A(1), ok ? 0 : 1);
+    return ok ? r : 0;
 }
 
 static uint32_t i_freescreendrawinfo(qrx_mos_t *m)
@@ -3053,6 +3158,9 @@ static uint32_t i_displaybeep(qrx_mos_t *m)
 #define i_unlockpubscreen i_nop
 #define i_getscreendrawinfo i_fail
 #define i_freescreendrawinfo i_nop
+#define i_getdrawinfoattr i_fail
+#define i_windowaction i_nop
+#define i_doubleclick i_fail
 #define g_setapen i_nop
 #define g_setbpen i_nop
 #define g_setdrmd i_nop
@@ -3218,6 +3326,9 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -654, "GetAttr", qrx_mos_boopsi_getattr, 0 },
     { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
     { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
+    { -936, "GetDrawInfoAttr", i_getdrawinfoattr, 0 },
+    { -942, "WindowAction", i_windowaction, 0 },
+    { -102, "DoubleClick", i_doubleclick, 0 },
     { -702, "ResetMenuStrip", i_resetmenustrip, 0 },
 };
 
