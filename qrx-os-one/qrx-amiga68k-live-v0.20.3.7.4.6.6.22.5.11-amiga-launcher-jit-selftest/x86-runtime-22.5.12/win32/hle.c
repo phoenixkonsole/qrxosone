@@ -86,7 +86,7 @@ uint32_t qw_alloc(qwin *w, uint32_t n)
             goto got;
         }
     }
-    if ((uint64_t)w->heap_top + n > QW_HEAP_LIMIT) return 0;
+    if ((uint64_t)w->heap_top + n > (w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT)) return 0;
     a = w->heap_top;
     if (a + n > w->heap_mapped) {
         uint32_t need = ((a + n - w->heap_mapped) + 0xFFFFu) & ~0xFFFFu;
@@ -148,7 +148,7 @@ uint32_t qw_data(qwin *w, uint32_t n)
 }
 
 /* ---------------------------------------------------------------- thunks */
-static const qhle *tables[] = { qw_compat, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, NULL };
+static const qhle *tables[] = { qw_compat, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, qw_modern, NULL };
 
 static int dllcmp(const char *a, const char *b)
 {
