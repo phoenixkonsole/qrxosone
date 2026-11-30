@@ -5,11 +5,13 @@
  *   - keys as macOS virtual key codes (what the board's input register carries; the Windows keys
  *     are the Amiga keys), typed text (US layout) for the console, the mouse in framebuffer
  *     pixels, sound from the board's ring.
- * Only a new frame or new console text is drawn. QRX_TEST_KEYS=seconds:linuxkey,... and
+ * While a Windows program draws with Direct3D, OpenGL or Glide (board service 17, the host GPU), its
+ * frames are shown instead of the framebuffer. Only a new frame or new console text is drawn. QRX_TEST_KEYS=seconds:linuxkey,... and
  * QRX_EC64_CAPTURE=path (the screen at QRX_EC64_CAPTURE_AT seconds; _REPEAT) for checks. */
 #include "../macos/qrx_ec64_window.h"
 #include "qrx_font8x8.h"
 #include "qrx_lio.h"
+#include "qrx_hostgpu.h"
 #include <linux/input.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -117,6 +119,32 @@ static int show_framebuffer(void)
     return 2;
 }
 
+/* ---- frames of the host GPU (qrx_hostgpu: Direct3D, OpenGL, Glide of a Windows program):
+ * 0 none are coming, 1 shown and unchanged, 2 a new one */
+static int showing_hg;
+static uint64_t shown_hg = UINT64_MAX;
+static int show_host_gpu(void)
+{
+    unsigned w, h, pitch;
+    if (!qrx_hg_active() || !qrx_hg_read_frame(NULL, &w, &h)) {
+        if (showing_hg) { showing_hg = 0; shown_frames = UINT32_MAX; console_dirty = 1; }
+        return 0;
+    }
+    uint64_t f = qrx_hg_frames();
+    if (showing_hg && f == shown_hg) return 1;
+    static uint8_t *rgba;
+    static size_t cap;
+    if ((size_t)w * h * 4 > cap) { free(rgba); rgba = malloc((size_t)w * h * 4); cap = rgba ? (size_t)w * h * 4 : 0; }
+    uint32_t *px;
+    if (!rgba || !qrx_hg_read_frame(rgba, &w, &h) || !(px = qrx_lio_frame_begin(w, h, &pitch))) return 1;
+    for (size_t i = 0; i < (size_t)w * h; i++)
+        px[i] = (uint32_t)rgba[i * 4] << 16 | (uint32_t)rgba[i * 4 + 1] << 8 | rgba[i * 4 + 2];
+    qrx_lio_frame_end(0, h);
+    showing_hg = 1;
+    shown_hg = f;
+    return 2;
+}
+
 /* ---- keys: Linux key codes -> macOS virtual key codes (Carbon kVK_*) */
 static unsigned mac_key(unsigned k)
 {
@@ -178,6 +206,7 @@ int qec64_window_open(const char *title, qec64_board *b, const qec64_window_inpu
     qrx_lio_screen(&sw, &sh);
     board->host_view = board->host_screen = sw << 16 | (sh & 0xFFFF);   /* the guest's display follows */
     qrx_lio_audio_open(audio_pull, NULL);
+    qrx_hg_set_layer(&board);                 /* the host GPU hands its frames over for this screen */
     t_open = now_s();
     return 1;
 }
@@ -216,8 +245,9 @@ int qec64_window_pump(void)
 {
     qrx_lio_event e;
     take_console_text();
-    int drawn = show_framebuffer() == 2;
-    if (!showing_fb && console_dirty) { draw_console(); console_dirty = 0; drawn = 1; }
+    int hg = show_host_gpu();
+    int drawn = hg ? hg == 2 : show_framebuffer() == 2;
+    if (!hg && !showing_fb && console_dirty) { draw_console(); console_dirty = 0; drawn = 1; }
     test_hooks();
     for (int wait = drawn ? 0 : 16; qrx_lio_poll(&e, wait); wait = 0) {
         switch (e.type) {
@@ -246,6 +276,7 @@ int qec64_window_pump(void)
 void qec64_window_close(void)
 {
     for (unsigned k = 0; k < 128; k++) if (keys_down[k]) key_event(QEC64_INPUT_KEY_UP, k);
+    qrx_hg_set_layer(NULL);
     qrx_lio_close();
     board = NULL;
 }

@@ -332,8 +332,7 @@ den Host weiter, wie der 32-Bit-Gast über die ARMithlon-Tür:
   beschrieben wurden, wie `jit_catch_up` des EC64-JIT. Ohne EC64-JIT (`QRX_EC64_JIT=0`) gibt es keine
   Code-Map, und die Tür interpretiert.
 - **Nicht über die Tür:** Ton, Netz und MIDI erledigt qrx-win32 auf AROS 64 weiter selbst
-  (`c->door` bleibt 0). Auch Direct3D, OpenGL und Glide laufen auf QRX OS One 64 noch nicht über den
-  Host.
+  (`c->door` bleibt 0). Direct3D, OpenGL und Glide: siehe den nächsten Abschnitt.
 
 Geprüft:
 
@@ -349,9 +348,59 @@ In beiden Läufen meldet `dxtest` „sound play cursor advances“ als FAIL (Cur
 Ohne Ton-Ausgabe (headless, ohne `--audio-wav`) leert niemand den Audio-Ring der Platine. Das ist
 unabhängig von der Tür.
 
-Nicht geprüft: ein ganzer EC64-Gast auf einem AArch64-Host. Der JIT-Pfad ist dort derselbe wie im
-Unit-Test, die Engine selbst war hier nur für x86-64 zu bauen. Mehrere Windows-Programme
+Raspberry Pi 4 (Zielplattform): Cross-Build der ganzen Engine mit `toolchain-aarch64-linux.cmake` und QRX OS One 64
+unter `qemu-aarch64 -cpu cortex-a72`. `dxtest.exe` läuft dort ganz über den JIT, mit gleichem Bild, 273 s statt 1026 s
+ohne Tür. Einzelheiten in `raspberry-pi-image.md`. Auf echter Pi-Hardware lief es noch nicht. Mehrere Windows-Programme
 gleichzeitig auf verschiedenen Kernen werden von einem Mutex hintereinander bedient.
+
+## Stand 2026-11-30 (Abend): Direct3D, OpenGL und Glide über die Host-GPU
+
+Dienst 17 bindet jetzt auch die Grafik-APIs, wie die 32-Bit-Tür (Operation 3, Feature-Bit 256):
+
+- `qrx-win32` bindet Funktionen aus `d3d8`, `d3d9`, `opengl32`, `glide2x`/`glide3x` sowie die
+  Direct3D-5/6/7-Methoden aus `dx.c` (`D3DL_*`) an seine Thunks. Ab dann ruft die Tür sie auf dem
+  Host auf (`qrx_hostapi*.c` der Engine).
+- Gezeichnet wird mit `qrx_hostgpu`: unter Linux mit EGL/Mesa, auf dem Raspberry Pi mit V3D, auf dem
+  Mac mit Metal. Braucht eine Funktion x86-Speicher, holt der Gast ihn mit `qw_alloc`, und der Host
+  ruft sie erneut auf (wie in der 32-Bit-Tür).
+- Die EC64-Fenster (`linux/qrx_ec64_window_kms.c` auf dem Pi, `…_sdl.c` auf dem Desktop) zeigen die
+  Bilder der Host-GPU, solange ein Programm zeichnet. Danach zeigen sie wieder den Framebuffer der
+  Platine.
+- `QRX_EC64_HOSTAPI=0` (Host) schaltet die Grafik-APIs ab.
+- Feature-Bit 256 gibt es nur, wenn der Host einen GL-Kontext anlegen kann (`qrx_gl68k_available`).
+
+Nebenbei behoben in qrx-win32:
+
+- Keine DOS-Requester mehr (`pr_WindowPtr = -1`). Ein Programm, das eine DLL in einem nicht
+  zugewiesenen `APPS:` suchte, wartete sonst ewig auf „Bitte Datenträger einlegen“.
+- Ein ohne Pfad gestartetes Programm (`qrx-win32 FR.exe` in seinem Ordner) findet seine eigene
+  `MSVCRT.DLL`.
+
+Geprüft im QRX-OS-One-64-Gast. Die Testprogramme sind `engine/guest/win32tests`, gebaut mit MinGW. Die
+Referenz kommt vom Host-Build mit Software-Renderer (`tools/qrx86/retrobench`):
+
+| Test | x86-64-Engine (Mesa llvmpipe) | Pi-4-Modell (`qemu-aarch64 -cpu cortex-a72`, x86-JIT) |
+| --- | --- | --- |
+| `d3d5test` (IDirect3D2) | 300 Bilder, Bild 200 pixelgleich | – |
+| `d3d7test` | 300 Bilder, pixelgleich | 300 Bilder, pixelgleich, alle 677 Läufe übersetzt |
+| `d3d8test` | 300 Bilder, pixelgleich | – |
+| `d3d9test` | 300 Bilder, pixelgleich | pixelgleich |
+| `gltest` (OpenGL) | 300 Bilder, pixelgleich | pixelgleich |
+| `glidetest` | 300 Bilder, pixelgleich | pixelgleich |
+
+Im ersten Pi-Durchgang waren die Bilder von Glide und D3D9 einmal schwarz. Damals lief gleichzeitig
+ein zweiter Engine-Prozess, und beide nutzten denselben Mesa-Shader-Cache. Fünf Wiederholungen
+(darunter voller JIT und JIT-Masken) waren alle pixelgleich. Mit dem Interpreter auf AArch64 war es
+ebenfalls korrekt. Auf dem Pi zeichnet V3D und nicht llvmpipe unter qemu. Das bleibt zu beobachten.
+
+Final Reality 1.01 (`retro-benchmarks-2026-11.md`) im QRX-OS-One-64-Gast auf der x86-64-Engine:
+
+- Es startet mit seiner eigenen MSVCRT und kommt über Lizenz und Hauptmenü in den Benchmark.
+- Es zeichnet über Direct3D und Mesa. Bild 1000 ist die Szene „Double sided transparent dual texture“,
+  wie im Host-Build.
+- Im 15 Minuten langen Testskript (virtuelle Zeit; 29 Minuten echt, 11 Mrd. x86-Befehle über die
+  Tür, Host-Interpreter) kam es nicht mehr bis zur Ergebnisseite. Auf AArch64 mit JIT ist das
+  schneller. Ein vollständiger Lauf auf dem Pi-Modell steht aus.
 
 ## Reihenfolge
 

@@ -258,6 +258,7 @@ bool qec64_board_mmio(qec64_cpu *c, uint64_t addr, unsigned size, bool write, ui
         if (qrx_hostenc_available()) *value |= QEC64_FEATURE_HOSTENC;
         if (qrx_hash_door_available()) *value |= QEC64_FEATURE_HASH;
         if (qrx_ec64_x86door_available()) *value |= QEC64_FEATURE_X86;
+        if (qrx_ec64_x86door_api_available()) *value |= QEC64_FEATURE_X86API;
         return true;
     case QEC64_IDLE: {
         /* The idle task writes this in a loop. By default the core sleeps here until an interrupt

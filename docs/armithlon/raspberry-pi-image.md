@@ -275,6 +275,30 @@ noch nicht gestartet.
 - Nicht geprüft: QRX OS One 64 selbst lief hier nicht (keine Systemdateien), nur sein Fenster
   im Test und die Session-Logik (Startbefehl, Kern- und RAM-Wahl) mit Platzhalterdateien.
 
+### qrx-win32 in QRX OS One 64 auf dem Pi: x86 über den JIT (2026-11-30)
+
+Windows-Programme in QRX OS One 64 geben ihren x86-Code an die Engine ab (Board-Dienst 17,
+`full68k/qrx_ec64_x86door.c`, siehe `qrx64-umstieg.md`). Auf dem Pi übersetzt ihn der x86-JIT der Tür
+nach AArch64. Er erzeugt nur ARMv8.0-Befehle und war für Classic schon auf dem Cortex-A72-Modell
+geprüft.
+
+| Lauf (Cross-Build mit `toolchain-aarch64-linux.cmake`, `qemu-aarch64 -cpu cortex-a72`) | Ergebnis |
+| --- | --- |
+| `qrx_ec64_x86door_tests` | 16 von 16, alle Läufe übersetzt, Codeänderungen des Gasts erkannt |
+| QRX OS One 64 (2 Kerne, EC64-JIT) mit `qrx-win32 dxtest.exe 60` | Bild Byte für Byte gleich mit der Referenz. 3145 von 3145 x86-Läufen übersetzt, 473 Blöcke, 138 KB Code, 113 Mio. x86-Befehle. Boot plus Test 273 s unter qemu, 1026 s ohne Tür (`Set QRX86_HOST 0`, gleiches Bild), etwa 3,8-mal so schnell |
+| `qrx_ec64_tests` | bestehen |
+
+Die Zeiten unter qemu sagen nichts über den Pi selbst, weil qemu den erzeugten ARM-Code nachbildet.
+Aussagekräftig ist nur das Verhältnis. Auf echter Pi-Hardware lief es noch nicht.
+
+### Direct3D, OpenGL, Glide in QRX OS One 64 auf dem Pi (2026-11-30)
+
+Windows-Programme in QRX OS One 64 zeichnen jetzt über V3D (EGL, `linux/qrx_hostgpu_gl.c`). Das
+KMS-Fenster zeigt diese Bilder, solange sie kommen (`show_host_gpu` in `linux/qrx_ec64_window_kms.c`).
+Auf dem Cortex-A72-Modell mit Mesa llvmpipe statt V3D sind die Bilder von `d3d7test`, `d3d9test`,
+`gltest` und `glidetest` pixelgleich mit der Referenz. Die Fenstertests bestehen. Einzelheiten in
+`qrx64-umstieg.md`.
+
 ## 3D-Schnittstellen und Windows-Programme: Stand auf Linux/Pi
 
 | Teil | Was es ist | Stand auf dem Pi |

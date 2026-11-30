@@ -377,7 +377,16 @@ if(QRX_ENABLE_MUSASHI)
   # 68100EC64: its 32-bit mode against Musashi's 68040. Musashi with no options the bus needs.
   add_library(qrx_ec64 STATIC full68k/qrx68100ec64.c full68k/qrx68100ec64_jit.c full68k/qrx68100ec64_machine.c
     full68k/qrx_ec64_board.c full68k/qrx_ec64_boot.c full68k/qrx_hostnet.c full68k/qrx_netpolicy.c full68k/qrx_vault.c full68k/qrx_hostctl.c full68k/qrx_ec64_hostfs.c
-    full68k/qrx_ggml_door.c full68k/qrx_hash_door.c full68k/qrx_hostenc.c full68k/qrx_ec64_x86door.c ${QRX86_QMATH_SOURCES})
+    full68k/qrx_ggml_door.c full68k/qrx_hash_door.c full68k/qrx_hostenc.c full68k/qrx_ec64_x86door.c ${QRX86_QMATH_SOURCES}
+    full68k/qrx_hostapi.c full68k/qrx_hostapi_gl.c full68k/qrx_hostapi_glide.c full68k/qrx_hostapi_d3d.c full68k/qrx_hostapi_vk.c)
+  # service 17's graphics APIs draw on the host GPU: EGL/Mesa on Linux (V3D on the Pi), Metal on the Mac
+  if(APPLE)
+    target_sources(qrx_ec64 PRIVATE macos/qrx_hostgpu.m)
+    set_source_files_properties(macos/qrx_hostgpu.m TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(qrx_ec64 PUBLIC "-framework Metal" "-framework QuartzCore")
+  else()
+    target_sources(qrx_ec64 PRIVATE ${QRX_LINUX_HOSTGPU})
+  endif()
   # service 16: H.264 for PawCast on the host's libavcodec (hardware encoders where there are some)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
@@ -392,7 +401,7 @@ if(QRX_ENABLE_MUSASHI)
   endif()
   target_include_directories(qrx_ec64 PUBLIC include)
   # service 17: the interpreter (and on AArch64 the door's JIT) of the x86 runtime, built for the host
-  target_include_directories(qrx_ec64 PRIVATE "${QRX86_RUNTIME_DIR}/core" full68k)
+  target_include_directories(qrx_ec64 PRIVATE "${QRX86_RUNTIME_DIR}/core" full68k "${QRX_VULKAN_INCLUDE}")
   set_source_files_properties(full68k/qrx_ec64_x86door.c TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-w;-std=gnu11")
   target_link_libraries(qrx_ec64 PUBLIC ${QRX_VAULT_CRYPTO})
   target_link_libraries(qrx_ec64 PUBLIC m)   # the FPU: sqrt, nearbyint

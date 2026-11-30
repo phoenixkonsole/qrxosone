@@ -412,6 +412,65 @@ FN(f_MoveFileA) {
     return rename(h1, h2) == 0;
 }
 
+/* Vista-era file calls: copy, move with flags, attributes with times and size */
+static uint64_t ft_of(time_t t) { return ((uint64_t)t + 11644473600ull) * 10000000ull; }
+static uint32_t copy_file(qwin *w, uint32_t s, uint32_t d, int wide, int fail_exists)
+{
+    char w1[600], w2[600], h1[1200], h2[1200], buf[65536];
+    FILE *in, *out;
+    size_t n;
+    struct stat st;
+    rd_path(w, s, wide, w1, sizeof(w1)); rd_path(w, d, wide, w2, sizeof(w2));
+    map_path(w, w1, h1, sizeof(h1)); map_path(w, w2, h2, sizeof(h2));
+    if (fail_exists && !stat(h2, &st)) { w->last_error = 80; return 0; }
+    if (!(in = fopen(h1, "rb"))) { w->last_error = 2; return 0; }
+    if (!(out = fopen(h2, "wb"))) { fclose(in); w->last_error = 5; return 0; }
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
+    fclose(in); fclose(out);
+    return 1;
+}
+FN(f_CopyFileA) { return copy_file(w, a[0], a[1], 0, (int)a[2]); }
+FN(f_CopyFileW) { return copy_file(w, a[0], a[1], 1, (int)a[2]); }
+static uint32_t move_file(qwin *w, uint32_t s, uint32_t d, int wide, uint32_t flags)
+{
+    char w1[600], w2[600], h1[1200], h2[1200];
+    struct stat st;
+    rd_path(w, s, wide, w1, sizeof(w1));
+    map_path(w, w1, h1, sizeof(h1));
+    if (!d) { if (flags & 4) return 1; return remove(h1) == 0; }        /* MOVEFILE_DELAY_UNTIL_REBOOT: nothing to do now */
+    rd_path(w, d, wide, w2, sizeof(w2));
+    map_path(w, w2, h2, sizeof(h2));
+    if (!(flags & 1) && !stat(h2, &st)) { w->last_error = 183; return 0; }   /* without REPLACE_EXISTING */
+    if (rename(h1, h2) == 0) return 1;
+    if (copy_file(w, s, d, wide, 0)) { remove(h1); return 1; }
+    w->last_error = 2;
+    return 0;
+}
+FN(f_MoveFileW) { return move_file(w, a[0], a[1], 1, 0); }
+FN(f_MoveFileExA) { return move_file(w, a[0], a[1], 0, a[2]); }
+FN(f_MoveFileExW) { return move_file(w, a[0], a[1], 1, a[2]); }
+/* WIN32_FILE_ATTRIBUTE_DATA: attributes, creation, access, write (FILETIME), size high, size low */
+static uint32_t attrs_ex(qwin *w, uint32_t p, int wide, uint32_t out)
+{
+    char win[600], host[1200];
+    struct stat st;
+    uint64_t c, m, at;
+    rd_path(w, p, wide, win, sizeof(win));
+    map_path(w, win, host, sizeof(host));
+    if (stat(host, &st)) { w->last_error = 2; return 0; }
+    c = ft_of(st.st_ctime); m = ft_of(st.st_mtime); at = ft_of(st.st_atime);
+    WR32(out, S_ISDIR(st.st_mode) ? 0x10u : 0x80u);
+    WR32(out + 4, (uint32_t)c); WR32(out + 8, (uint32_t)(c >> 32));
+    WR32(out + 12, (uint32_t)at); WR32(out + 16, (uint32_t)(at >> 32));
+    WR32(out + 20, (uint32_t)m); WR32(out + 24, (uint32_t)(m >> 32));
+    WR32(out + 28, (uint32_t)((uint64_t)st.st_size >> 32)); WR32(out + 32, (uint32_t)st.st_size);
+    return 1;
+}
+FN(f_GetFileAttributesExA) { return attrs_ex(w, a[0], 0, a[2]); }
+FN(f_GetFileAttributesExW) { return attrs_ex(w, a[0], 1, a[2]); }
+FN(f_SetFileAttributesW) { UNUSED; return 1; }
+FN(f_RemoveDirectoryW) { char win[600], host[1200]; rd_path(w, a[0], 1, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return rmdir(host) == 0; }
+
 /* current directory and full paths ("C:\" + relative path) */
 static int full_of(const char *rel, char *out, int max)
 {
@@ -791,6 +850,9 @@ const qhle qw_files[] = {
     K("GetFileAttributesA", f_GetFileAttributesA, 1), K("GetFileAttributesW", f_GetFileAttributesW, 1), K("SetFileAttributesA", f_SetFileAttributesA, 2),
     K("DeleteFileA", f_DeleteFileA, 1), K("DeleteFileW", f_DeleteFileW, 1), K("CreateDirectoryA", f_CreateDirectoryA, 2),
     K("CreateDirectoryW", f_CreateDirectoryW, 2), K("RemoveDirectoryA", f_RemoveDirectoryA, 1), K("MoveFileA", f_MoveFileA, 2),
+    K("MoveFileW", f_MoveFileW, 2), K("MoveFileExA", f_MoveFileExA, 3), K("MoveFileExW", f_MoveFileExW, 3),
+    K("CopyFileA", f_CopyFileA, 3), K("CopyFileW", f_CopyFileW, 3), K("RemoveDirectoryW", f_RemoveDirectoryW, 1),
+    K("GetFileAttributesExA", f_GetFileAttributesExA, 3), K("GetFileAttributesExW", f_GetFileAttributesExW, 3), K("SetFileAttributesW", f_SetFileAttributesW, 2),
     K("GetCurrentDirectoryA", f_GetCurrentDirectoryA, 2), K("GetCurrentDirectoryW", f_GetCurrentDirectoryW, 2),
     K("SetCurrentDirectoryA", f_SetCurrentDirectoryA, 1), K("SetCurrentDirectoryW", f_SetCurrentDirectoryW, 1),
     K("GetFullPathNameA", f_GetFullPathNameA, 4), K("GetFullPathNameW", f_GetFullPathNameW, 4),
