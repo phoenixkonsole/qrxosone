@@ -125,6 +125,24 @@ Grenzen der Testumgebung: Mit 3072 MB Gast-RAM startet das System nicht (Engine)
 ist 345 MB groß (`.text` 158 MB, `-O3` mit CGAL, Boost, Qt, wxWidgets) und lädt über den Host-Ordner in
 wenigen Minuten. Kleiner würde es mit `-Os` für die Oberfläche (Qt, wxWidgets, GUI) bei `-O3` für den Slicer.
 
+### Einrichtung ohne und mit Internet
+
+Beim ersten Start öffnet sich der Konfigurationsassistent. PawSlic3 fragt vorher, ob es die aktuellen Profile
+und Profilquellen herunterladen soll (Patch, `PresetUpdaterWrapper.cpp`). **Nein** nimmt PrusaSlicers eigenen
+Offline-Weg: Der Assistent arbeitet mit den mitgelieferten Profilen (`resources/profiles`, 104 Hersteller),
+sofort und ohne Fehlermeldung (vorher fünf Versuche ins Leere, dann eine Fehlermeldung). Herunterladen lässt sich
+später über den Assistenten. Ohne Rückfrage: `Set PAWSLIC3_SETUP_DOWNLOAD 1` (herunterladen) oder `0`
+(mitgelieferte Profile), z. B. für vorbereitete Systeme oder Tests.
+
+Dazu Debians Voreinstellungen (`09-debian-…`): keine automatische Profilaktualisierung und keine
+Versionsprüfung beim Start; die würde neue PrusaSlicer-Versionen melden, die für PawSlic3 nicht gelten.
+
+TLS: libcurl liest die Wurzelzertifikate aus dem Pfad, mit dem es gebaut ist
+(`APPS:pawslic3/share/ca-certificates/cacert.pem`), nicht aus `CURL_CA_BUNDLE`. Im Gast geprüft: HTTPS zu
+`preset-repo-api.prusa3d.com` mit Mbed TLS, HTTP 200. Tests hinter einem HTTPS-Proxy (z. B. der Bau-Sandbox):
+`QRX_USE_HOST_PROXY=1 test/run-pawslic3.sh …` setzt `https_proxy` im Gast und nimmt die CA des Proxys in eine
+Kopie des Zertifikatsbündels.
+
 ### Diagnose im Gast
 
 - `test/symbolize.py LOG SECTIONS SYMBOLS`: ordnet Adressen aus SegRuns Bericht (`tools/libreoffice/tests/segrun.c`)
