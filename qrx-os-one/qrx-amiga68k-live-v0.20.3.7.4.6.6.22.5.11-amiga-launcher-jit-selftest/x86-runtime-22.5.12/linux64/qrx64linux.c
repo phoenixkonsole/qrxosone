@@ -281,7 +281,7 @@ static int falloc(l64proc *p, int from)
     for (i = from; i < LX_MAXFD; i++) if (p->fd[i].kind == F_FREE) return i;
     return -1;
 }
-static l64file *fget(l64proc *p, uint64_t fd) { return fd < LX_MAXFD && p->fd[fd].kind != F_FREE ? &p->fd[fd] : NULL; }
+static l64file *fget(l64proc *p, uint64_t fd) { fd = (uint32_t)fd; return fd < LX_MAXFD && p->fd[fd].kind != F_FREE ? &p->fd[fd] : NULL; }   /* fds are C ints: the kernel ignores the upper half */
 static void fclose_(l64file *f)
 {
     if (f->kind == F_HOST && f->hfd > 2) close(f->hfd);
@@ -2327,7 +2327,7 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         return stat_g(p, g, buf, !(fl & 0x100), nr == 332); }
     case 8: { l64file *f = fget(p, a1); off_t r; if (!f) return NEG(L_EBADF); if (f->kind != F_HOST) return 0;
         r = lseek(f->hfd, (off_t)(int64_t)a2, a3 == 0 ? SEEK_SET : a3 == 1 ? SEEK_CUR : SEEK_END); return r < 0 ? HERR() : (uint64_t)r; }
-    case 9: return do_mmap(p, a1, a2, a3, a4, (int64_t)a5, a6);
+    case 9: return do_mmap(p, a1, a2, (uint32_t)a3, (uint32_t)a4, (int32_t)a5, a6);   /* prot, flags, fd: C ints, the upper half is ignored */
     case 10: {                                                   /* mprotect */
         uint64_t len = (a2 + X86_PAGE_MASK) & ~(uint64_t)X86_PAGE_MASK, x;
         if (a3 & 7) {
