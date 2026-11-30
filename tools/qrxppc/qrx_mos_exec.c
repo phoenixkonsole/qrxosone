@@ -203,16 +203,10 @@ static uint32_t f_freevec(qrx_mos_t *m)
 
 static uint32_t f_availmem(qrx_mos_t *m)
 {
-    uint32_t flags = QRX_D(1), cur = m->free_head, total = 0, largest = 0;
+    uint32_t flags = QRX_D(1), total, largest = 0;
     if (flags & MEMF_TOTAL)
         return m->heap_hi - m->heap_lo;
-    while (cur) {
-        uint32_t s = RD32(cur);
-        total += s;
-        if (s > largest)
-            largest = s;
-        cur = RD32(cur + 12);
-    }
+    total = qrx_mos_heap_avail(m, &largest);
     if (flags & MEMF_LARGEST)
         return largest > 16 ? largest - 16 : 0;
     return total;
@@ -1492,10 +1486,21 @@ static uint32_t f_nop(qrx_mos_t *m)
     return 0;
 }
 
+/* a program that wrote PPC code (a loader, a JIT) clears the caches:
+ * CacheClearU everything, CacheClearE(address A0, length D0, caches D1)
+ * that range (length ~0: everything) */
+static uint32_t f_cacheclearu(qrx_mos_t *m)
+{
+    qrx_mos_jit_flush(m);
+    return 0;
+}
+
 static uint32_t f_cacheclear(qrx_mos_t *m)
 {
-    /* a program that wrote PPC code (a loader, a JIT) clears the caches */
-    qrx_mos_jit_flush(m);
+    if (QRX_D(0) == 0xFFFFFFFFu)
+        qrx_mos_jit_flush(m);
+    else
+        qrx_mos_jit_invalidate(m, QRX_A(0), QRX_D(0));
     return 0;
 }
 
@@ -1840,7 +1845,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -606, "RemSemaphore", f_remsemaphore, 0 },
     { -624, "CopyMem", f_copymem, 0 },
     { -630, "CopyMemQuick", f_copymem, 0 },
-    { -636, "CacheClearU", f_cacheclear, 0 },
+    { -636, "CacheClearU", f_cacheclearu, 0 },
     { -642, "CacheClearE", f_cacheclear, 0 },
     { -648, "CacheControl", f_cachecontrol, 0 },
     { -654, "CreateIORequest", f_createiorequest, 0 },

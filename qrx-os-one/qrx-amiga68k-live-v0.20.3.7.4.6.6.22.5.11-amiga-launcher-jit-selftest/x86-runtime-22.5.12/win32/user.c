@@ -1279,6 +1279,11 @@ uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wc
     int lines = 1, i, maxw = 0, cur = 0, wd, ht, kind = (int)(type & 0xF), def = (int)((type >> 8) & 0xF), n, bw;
     if (kind > 5) kind = 0;
     n = kinds[kind].n;
+    {   char tt[160], tx[600];
+        w2a(tt, title, sizeof(tt)); w2a(tx, text, sizeof(tx));
+        qw_log(w, "MessageBox \"%s\": %s", tt, tx);
+        if (getenv("QRX_WIN_MSGBOX_AUTO")) return (uint32_t)kinds[kind].b[0].id;   /* unattended runs: the first button */
+    }
     if (def >= n) def = 0;
     bw = n * 76 + (n - 1) * 8;
     a2w(dn, "#32770", 8); a2w(bn, "Button", 8); a2w(sn, "Static", 8);

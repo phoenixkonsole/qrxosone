@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <stdio.h>
 #include "qrxwin.h"
 
 #define FN(name) static uint32_t name(qwin *w, uint32_t *a)
@@ -99,11 +101,36 @@ FN(m_GetFileVersionInfoW) { uint32_t n = to_ansi(w, a[0]), b[4] = { n, a[1], a[2
 FN(m_GetFileVersionInfoSizeExW) { uint32_t n = to_ansi(w, a[1]), b[2] = { n, a[2] }, r = fwd(w, "version", "GetFileVersionInfoSizeA", b); qw_free(w, n); return r; }
 FN(m_GetFileVersionInfoExW) { uint32_t n = to_ansi(w, a[1]), b[4] = { n, a[2], a[3], a[4] }, r = fwd(w, "version", "GetFileVersionInfoA", b); qw_free(w, n); return r; }
 
+/* locales by name: one user locale, en-US */
+FN(m_CompareStringEx) { uint32_t b[6] = { 0x409, a[1], a[2], a[3], a[4], a[5] }; return fwd(w, "kernel32", "CompareStringW", b); }
+FN(m_LocaleNameToLCID) { UNUSED; return 0x409; }
+FN(m_LCIDToLocaleName) { static const char n[] = "en-US"; uint32_t i; if (!a[1]) return 6; if (a[2] < 6) return 0; for (i = 0; i < 6; i++) x86_wr16(C, a[1] + i * 2u, (uint16_t)n[i]); return 6; }
+/* GetDateFormatW/GetTimeFormatW(lcid, flags, SYSTEMTIME *, format, buffer, size): the short forms */
+static uint32_t put_w(qwin *w, uint32_t buf, uint32_t n, const char *s)
+{
+    uint32_t L = (uint32_t)strlen(s) + 1, i;
+    if (!n) return L;
+    if (n < L) { w->last_error = 122; return 0; }
+    for (i = 0; i < L; i++) x86_wr16(C, buf + i * 2u, (uint8_t)s[i]);
+    return L;
+}
+static void sys_now(qwin *w, uint32_t st, int *y, int *mo, int *d, int *h, int *mi, int *se)
+{
+    if (st) { *y = x86_rd16(C, st); *mo = x86_rd16(C, st + 2); *d = x86_rd16(C, st + 6); *h = x86_rd16(C, st + 8); *mi = x86_rd16(C, st + 10); *se = x86_rd16(C, st + 12); }
+    else { time_t t = time(NULL); struct tm *tm = localtime(&t); *y = tm->tm_year + 1900; *mo = tm->tm_mon + 1; *d = tm->tm_mday; *h = tm->tm_hour; *mi = tm->tm_min; *se = tm->tm_sec; }
+}
+FN(m_GetDateFormatW) { char t[32]; int y, mo, d, h, mi, se; sys_now(w, a[2], &y, &mo, &d, &h, &mi, &se); snprintf(t, sizeof(t), "%d/%d/%04d", mo, d, y); return put_w(w, a[4], a[5], t); }
+FN(m_GetTimeFormatW) { char t[32]; int y, mo, d, h, mi, se; sys_now(w, a[2], &y, &mo, &d, &h, &mi, &se); snprintf(t, sizeof(t), "%d:%02d:%02d %s", h % 12 ? h % 12 : 12, mi, se, h < 12 ? "AM" : "PM"); return put_w(w, a[4], a[5], t); }
+FN(m_GetDateFormatEx) { uint32_t b[6] = { 0x409, a[1], a[2], a[3], a[4], a[5] }; return m_GetDateFormatW(w, b); }
+FN(m_GetTimeFormatEx) { uint32_t b[6] = { 0x409, a[1], a[2], a[3], a[4], a[5] }; return m_GetTimeFormatW(w, b); }
+
 #define K(n, f, c) { "kernel32", n, c, f }
 const qhle qw_modern[] = {
     K("OpenMutexW", m_OpenMutexW, 3), K("OpenEventW", m_OpenEventW, 3), K("MapViewOfFileEx", m_MapViewOfFileEx, 6),
     K("LCMapStringEx", m_LCMapStringEx, 9), K("GetLocaleInfoEx", m_GetLocaleInfoEx, 4), K("GetUserDefaultLocaleName", m_GetUserDefaultLocaleName, 2),
     K("IsValidLocaleName", m_IsValidLocaleName, 1), K("EnumSystemLocalesW", m_EnumSystemLocalesW, 2), K("EnumSystemLocalesEx", m_EnumSystemLocalesW, 4),
+    K("CompareStringEx", m_CompareStringEx, 9), K("LocaleNameToLCID", m_LocaleNameToLCID, 2), K("LCIDToLocaleName", m_LCIDToLocaleName, 4),
+    K("GetDateFormatW", m_GetDateFormatW, 6), K("GetTimeFormatW", m_GetTimeFormatW, 6), K("GetDateFormatEx", m_GetDateFormatEx, 7), K("GetTimeFormatEx", m_GetTimeFormatEx, 6),
     K("AreFileApisANSI", m_one, 0), K("ReadConsoleW", m_ReadConsoleW, 5), K("GetConsoleMode", m_GetConsoleMode, 2),
     K("GetConsoleScreenBufferInfo", m_zero, 2), K("SetConsoleTextAttribute", m_one, 2), K("SetConsoleCtrlHandler", m_one, 2),
     K("VerifyVersionInfoW", m_one, 4), K("VerifyVersionInfoA", m_one, 4), K("GetTempPathW", m_GetTempPathW, 2),

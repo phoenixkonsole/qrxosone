@@ -39,6 +39,15 @@ if "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest.txt" 2>&1 &&
 else
     bad "apitest (see $W/apitest.txt)"
 fi
+# the guest heap: random allocations and frees, everything merges again
+if cc -O2 -w -I"$HERE" "$HERE/test_heap.c" "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c \
+      "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c \
+      "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
+      "$HERE"/qrx_ppc_door.c -lm -o "$W/test_heap" 2>/dev/null && "$W/test_heap" > "$W/heap.txt" 2>&1; then
+    ok "heap ($(cat "$W/heap.txt"))"
+else
+    bad "heap (see $W/heap.txt)"
+fi
 # sqlite's file pattern: 64-bit seeks past the end, SetFileSize64, read back
 mkdir -p "$W/T"
 if "$R" --assign "T=$W/T" "$P/files64" > "$W/files64.txt" 2>&1 &&
