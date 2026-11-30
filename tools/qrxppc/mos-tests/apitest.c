@@ -110,6 +110,16 @@ static void test_format(void)
         RawDoFmt("%d %c", w, 0, fmtbuf);
         check("RawDoFmt WORD stream", strcmp(fmtbuf, "-1 Q") == 0);
     }
+    {
+        /* NewRawDoFmt (SysV varargs, 32-bit default): base in r3, the
+         * function pointer in the 6-byte vector at -924 */
+        typedef APTR (*nrdf_t)(APTR, const char *, APTR, APTR, ...);
+        nrdf_t nrdf = *(nrdf_t *)((char *)SysBase - 924 + 2);
+        char *end = nrdf(SysBase, "%s.t.%lu|%d|%5x|%lld|%c", 0, fmtbuf,
+                         "cache", 12345UL, -7, 0xab, 0x100000002LL, 'Z');
+        check("NewRawDoFmt", strcmp(fmtbuf, "cache.t.12345|-7|   ab|4294967298|Z") == 0);
+        check("NewRawDoFmt result", end == fmtbuf + strlen(fmtbuf) + 1);
+    }
 }
 
 static void test_utility(void)

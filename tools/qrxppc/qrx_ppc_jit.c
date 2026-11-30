@@ -998,8 +998,10 @@ static int jtx_insn(jtx *x, uint32_t pc, uint32_t insn)
         int32_t disp = (int32_t)(insn & 0x0000FFFCu);
         uint32_t target;
 
-        if (disp & 0x00002000)
-            disp |= (int32_t)0xFFFFC000u;
+        /* BD is bits 16..29: the 16-bit field (insn & 0xFFFC) has its sign
+         * at 0x8000 (checking 0x2000 broke every branch beyond 8 KB) */
+        if (disp & 0x00008000)
+            disp |= (int32_t)0xFFFF0000u;
         target = (insn & 2u) ? (uint32_t)disp
                              : (uint32_t)((int32_t)pc + disp);
         jtx_branch(x, bo, bi, target, pc + 4u, insn & 1u);

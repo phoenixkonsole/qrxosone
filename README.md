@@ -41,8 +41,9 @@ partly translated to NEON by the ARM64 x86 JIT: [docs/QRX86_SIMD.md](docs/QRX86_
 
 Linux x86-64 programs: a long-mode interpreter (`qrx64core`, sharing the x87 and SIMD units)
 and `qrx-x64`, which runs unmodified dynamically linked Ubuntu binaries (bash, python3, perl,
-tar, xz …) bit for bit like a real CPU, with threads, sockets (TCP, AF_UNIX with SCM_RIGHTS,
-epoll, eventfd) and X11 to the host (Mesa OpenGL 4.5 / Vulkan 1.4 in software), also built for
+tar, xz, git, make …) bit for bit like a real CPU, with processes (fork, vfork, execve, wait),
+real signal delivery, shared memory (MAP_SHARED, SysV, MIT-SHM), threads, sockets (TCP, AF_UNIX
+with SCM_RIGHTS, epoll, eventfd) and X11 to the host (Mesa OpenGL 4.5 / Vulkan 1.4 in software), also built for
 m68k and AArch64:
 [docs/QRX86_64_LINUX.md](docs/QRX86_64_LINUX.md).
 
@@ -80,6 +81,12 @@ running natively in `pawhub-server` (libgit2 1.9.7, mbedTLS 3.6.8; the git comma
 byte-identical to git, tested against git and in the EC64 guest), token sign-in to GitHub and an App Store
 package; upstream archives in `upstream/pawhub`, patches and the QRX code separately in
 [tools/pawhub](tools/pawhub/README.md).
+
+**PawSlic3**, the 3D printing slicer of QRX OS One 64: PrusaSlicer 2.9.7 with its GUI on wxWidgets 3.3 (Qt toolkit,
+on PawCAD's Qt 6 port), slicing on all cores with the FPU (3DBenchy to G-code in the EC64 guest), the 3D view on the
+host GPU and an App Store package; unchanged archives in `upstream/pawslic3`, Debian's and our patches and the QRX
+code separately in [tools/pawslic3](tools/pawslic3/README.md) (also: name and trademark, USB). IPv6 in the guest's
+socket layer (address parser fix, multicast groups, IP options): [tools/armithlon/rust/README.md](tools/armithlon/rust/README.md).
 
 llama.cpp (b12843) for QRX OS One 64 and **Aura**, the AI assistant on its desktop: a chat window that answers
 with a small language model running locally, the AI Assistant Settings (model, downloads of small chat models with
