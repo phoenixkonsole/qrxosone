@@ -940,10 +940,18 @@ static void msg_to32(uint64_t s, uint32_t d)
 {
     W32(d, R64(s)); W32(d + 4, R32(s + 8)); W32(d + 8, R64(s + 16)); W32(d + 12, R64(s + 24)); W32(d + 16, R32(s + 32)); W32(d + 20, R32(s + 36)); W32(d + 24, R32(s + 40));
 }
+static int others_alive(void) { int i; for (i = 0; i < W64_MAXTHR; i++) if (g_thr[i].used && !g_thr[i].done && &g_thr[i] != g_cur && g_thr[i].waiting != 2) return 1; return 0; }
 static uint64_t u_GetMessage(qwin *w, x64cpu *c, uint64_t *a, const char *name)
 {
     uint32_t t = qw_alloc(w, 32), r;
     after_hle(c);
+    if (!g_depth && others_alive()) {                                /* other threads work: look, and give way when empty */
+        r = hle_call(w, "user32", name[10] == 'W' ? "PeekMessageW" : "PeekMessageA", 5, t, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3), 1);
+        if (!r) { tfree(w, t); return block_again(c); }
+        msg_to64(t, A(0));
+        tfree(w, t);
+        return rd32(A(0) + 8) == 0x12 ? 0 : 1;                       /* WM_QUIT */
+    }
     r = hle_call(w, "user32", name, 4, t, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3));
     if (!g_exit && !c->stop) msg_to64(t, A(0));
     tfree(w, t);
@@ -1888,6 +1896,15 @@ static int schedule(qwin *w)
         }
         (void)idle;
         rr = (unsigned)(t - g_thr) + 1u;
+        {   static uint64_t last; static int on = -1;                  /* QRX_W64_PROGRESS: where the threads are, every 30 s */
+            if (on < 0) on = getenv("QRX_W64_PROGRESS") != NULL;
+            if (on && now_ms() - last > 30000) {
+                int k; last = now_ms();
+                for (k = 0; k < W64_MAXTHR; k++) if (g_thr[k].used && !g_thr[k].done)
+                    qw_log(w, "thread %u: rip %llx, %llu instructions%s%s", g_thr[k].tid, (unsigned long long)g_thr[k].c.eip, (unsigned long long)x64_icount(&g_thr[k].c),
+                           g_thr[k].wake_ms ? " (waits)" : "", g_thr[k].cv_state == 1 ? " (condition variable)" : "");
+            }
+        }
         g_cur = t;
         w->last_error = t->last_error;
         t->c.stop = 0; t->c.fault = X86_OK;

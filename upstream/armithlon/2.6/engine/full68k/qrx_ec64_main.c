@@ -36,6 +36,7 @@
 #include "qrx_ec64_hostfs.h"
 #include "qrx_gl3.h"
 #include "qrx_ec64_x86door.h"
+#include "qrx_ec64_ppcdoor.h"
 #if defined(__APPLE__) || defined(QRX_SDL_FRONTEND)
 #define QEC64_WINDOW 1
 #include "../macos/qrx_ec64_window.h"
@@ -531,6 +532,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "\n[EC64] end: status %d on core %u, value %#llx, %.2f s\n", r.st, r.who, code, t1 - t0);
         qrx_gl3_report();   /* [QRX-GL3] streams=... calls=...: what programs drew on the host's OpenGL 3.3 */
         qrx_ec64_x86door_report();   /* [EC64-X86] runs=... x86=...: Windows code the host ran */
+        qrx_ec64_ppcdoor_report();   /* [EC64-PPC] runs=... ppc=...: PowerPC code the host ran */
         if (show_stats || (r.st != QEC64_HALTED && r.st != QEC64_RUNNING)) {
             uint64_t total = 0;
             for (unsigned k = 0; k < cores; k++) {

@@ -1341,6 +1341,9 @@ static uint32_t f_sendio(qrx_mos_t *m)
             timers[i].m = m;
             timers[i].io = io;
             timers[i].due = timer_due(m, io);
+            if (m->trace)
+                qrx_mos_log(m, "SendIO TR_ADDREQUEST unit %u: %u s %u us, due in %lld ms", RD32(io + 24),
+                            RD32(io + 32), RD32(io + 36), (long long)(timers[i].due - qrx_mos_now_ms()));
             return 0;
         }
     }

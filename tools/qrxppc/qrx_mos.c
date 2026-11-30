@@ -9,6 +9,9 @@
 #define JIT_ARENA (64u << 20)
 #endif
 #include "qrx_mos_names.h"
+#include "qrx_ppc_door.h"
+qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns);
+int qrx_ppc_door_active(void);
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -140,8 +143,10 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v)
 void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...)
 {
     va_list ap;
-    (void)m;
-    fputs("[mos] ", stderr);
+    if (m && m->trace && m->ntasks > 1)
+        fprintf(stderr, "[mos %d] ", m->cur);   /* with --trace: which task */
+    else
+        fputs("[mos] ", stderr);
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
     va_end(ap);
@@ -612,7 +617,7 @@ static void jit_start(qrx_mos_t *m)
 {
 #ifdef QRX_MOS_JIT
     void *arena;
-    if (m->jit || m->no_jit)
+    if (m->jit || m->no_jit || qrx_ppc_door_active())   /* the host runs the code: no arena */
         return;
     arena = malloc(JIT_ARENA);          /* AROS: no memory protection, executable */
     if (!arena)
@@ -1530,6 +1535,11 @@ static int exec_loop(qrx_mos_t *m)
 
         if (m->exited)
             return 0;
+        /* QRX OS One 64 with board service 18: the host runs the PowerPC code (qrx_ppc_door.c) */
+        if (!m->no_jit && qrx_ppc_door_active())
+            st = qrx_ppc_run_door(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
+                                                          : RUN_SLICE);
+        else
 #ifdef QRX_MOS_JIT
         if (m->jit)
             st = qrx_ppc_run_jit64(&m->ppc, (qrx_jit64_t *)m->jit,
