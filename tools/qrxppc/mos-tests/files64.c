@@ -67,6 +67,8 @@ int main(char *args, ULONG len)
     check("read at the end: 2 bytes", Read(fh, buf, 16) == 2);
     Close(fh);
     DeleteFile((STRPTR)name);
+    /* a volume that is not there fails at once (no requester to wait on) */
+    check("open on a missing volume fails", Open((STRPTR)"QRXNOSUCHVOL:x", 1005) == 0);
     Printf("files64: %ld failure(s)\n", failures);
     return failures ? 10 : 0;
 }
