@@ -317,6 +317,37 @@ archive and this patch, into an existing AROS 64 tree (`build-pthread.sh <AROS a
 a few seconds; it keeps the old one as `libpthread.a.orig` and leaves the marker `lib/libpthread.qrx`). The exported
 symbols are the same as before. Programs relinked with it have the fix; the kernel and the kickstart are unchanged.
 
+## SMP: per-core data in one instruction, IPI senders that do not wait for each other (2026-11-30)
+
+Found with PawCast (`tools/obs`): with 2 cores and the tasks spread (`QRX_EC64_SMP_SPREAD`, the default), a
+recording stopped after 30 to 40 s in about 4 of 5 runs, both cores at 100 % in the kernel (`KrnSpinLock`, `Signal`,
+`m68k64_KickLowerCores`), or exec stopped with "ObtainSemaphore/ReleaseSemaphore called in supervisor mode!!!" for a
+pthread thread. Three causes:
+
+- **Per-core data through a stale copy of A8** (`arch/m68k64-native/kernel/tls.h`). `TLS_PTR_GET()` copies A8, the
+  core's TLS pointer, into a register; the field is read or changed by the next instruction. A task that is not in
+  `Forbid()`/`Disable()` can be preempted in between and go on on the other core, with the old core's pointer. It then
+  read that core's `ThisTask` (`FindTask(NULL)` gave the other core's task), its `SuperDepth` (`KrnIsSuper()` said
+  supervisor while that core was in an interrupt: the semaphore message), its `CPUNumber`; and worst, `Forbid()` and
+  `Disable()` (`TDNESTCOUNT_INC`, `IDNESTCOUNT_INC`, `LOCAL_FORBID()`/`LOCAL_DISABLE()`) counted up the *other* core's
+  level, so that core stayed forbidden or disabled and this one not. Now `TLS_GET`/`TLS_SET` and the counters and
+  flags (`TLS_INC_B`, `TLS_DEC_B`, `TLS_OR_L`, `TLS_AND_L`) are each one instruction that addresses A8 itself (the B
+  prefix `$A001` makes the source register A8, R `$A004` the destination's), so they act on the core they run on.
+  `exec_platform.h`, `exec_local.h`, `issuper.c`, the spinlock counters and `m68k64_KickLowerCores` use them; kernel code
+  with the interrupts off may still take `TLS_PTR_GET()`.
+- **IPI senders waiting for each other** (`core_DoCallIPI`, `kernel_smp.c`). A sender waits for a free one of the 32
+  hook slots, a synchronous one also until the others have run its hook. Two cores that do this with their interrupts
+  off (`Signal()` inside `Disable()` or from an interrupt) each waited for the other. A waiting sender now runs the hooks
+  that are waiting for its own core.
+- timer.device's request lists without a lock on SMP (b0673aa, `tb_ListLock` from execlock.resource).
+
+Measured, PawCast recording 3 minutes with the host's H.264 encoder, 2 cores, tasks spread, x86-64 JIT engine:
+before, 4 of 5 runs hung (AROS from `prebuilt-toolchains`, 4fab819); with the timer lock and the IPI change 2 of 3
+ran through, the third stopped at the start with the semaphore message; with all three changes 4 of 4 ran through
+(3598 to 3602 frames, 2.2 to 2.3 % frames repeated for rendering lag, against 8 to 33 % before). `boot/run-tests.sh`
+passes (9 tests, 1 to 8 cores). The AROS archive in `prebuilt-toolchains` needs a rebuild from this patch to have the
+fixes.
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,
