@@ -478,6 +478,10 @@ static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_
 if(qrx_icon_draw_argb(rp,(const uint32_t *)aura_badge_48,48,48,g_screen_width-60,g_screen_height-40-58,48,48)){if(g_ai_hover){fill(rp,PEN_PANEL,g_screen_width-130,y+8,g_screen_width-66,y+31);outline(rp,PEN_EDGE,g_screen_width-130,y+8,g_screen_width-66,y+31);text_at(rp,PEN_TEXT,g_screen_width-121,y+24,qrx_ai_name());}return;}''')
 patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-40-50;return x>=ax&&x<=ax+38&&y>=ay&&y<=ay+38;''',
       '''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-60,ay=g_screen_height-40-58;return x>=ax&&x<=ax+48&&y>=ay&&y<=ay+48;''')
+# The top bar's date and time were drawn only when the desktop was redrawn, so they kept the time
+# of the last redraw while the taskbar clock went on: the taskbar's clock is the one.
+patch('''    qrx_draw_datetime(rp);
+''','''''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)

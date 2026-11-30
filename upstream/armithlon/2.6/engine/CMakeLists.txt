@@ -405,6 +405,12 @@ if(QRX_ENABLE_MUSASHI)
   set_source_files_properties(full68k/qrx_ec64_x86door.c TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-w;-std=gnu11")
   target_link_libraries(qrx_ec64 PUBLIC ${QRX_VAULT_CRYPTO})
   target_link_libraries(qrx_ec64 PUBLIC m)   # the FPU: sqrt, nearbyint
+  # service 18: QRXPPC's interpreter (tools/qrxppc), built for the host, runs QRXOS4's PowerPC code
+  set(QRX_PPC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/qrxppc")
+  target_sources(qrx_ec64 PRIVATE full68k/qrx_ec64_ppcdoor.c "${QRX_PPC_DIR}/qrx_ppc.c" "${QRX_PPC_DIR}/qrx_ppc_fpu.c")
+  target_include_directories(qrx_ec64 PRIVATE "${QRX_PPC_DIR}")
+  set_source_files_properties(full68k/qrx_ec64_ppcdoor.c "${QRX_PPC_DIR}/qrx_ppc.c" "${QRX_PPC_DIR}/qrx_ppc_fpu.c"
+    TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-w;-std=gnu11")
   # the board's GL service (HOST_CALL service 8)
   target_sources(qrx_ec64 PRIVATE full68k/qrx_gl68k.c full68k/qrx_gl3.c)
   # generated code with unused locals; built without -Wall -Wextra elsewhere too
