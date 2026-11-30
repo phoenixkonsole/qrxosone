@@ -934,7 +934,8 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         return 1;
     if (!strcmp(lib, "intuition") && (!strcmp(name, "AddGadget") || !strcmp(name, "RemoveGadget") ||
                                       !strcmp(name, "AddGList") || !strcmp(name, "RemoveGList") ||
-                                      !strcmp(name, "RefreshGList") || !strcmp(name, "SetWindowPointerA"))) {
+                                      !strcmp(name, "RefreshGList") || !strcmp(name, "SetWindowPointerA") ||
+                                      !strcmp(name, "SetPointer") || !strcmp(name, "ClearPointer"))) {
         /* the program's own gadgets stay out of the AROS window; the system pointer stays */
         *r = !strcmp(name, "AddGadget") || !strcmp(name, "AddGList") ? 0xFFFFu : 0u;
         return 1;
