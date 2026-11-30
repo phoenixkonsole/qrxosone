@@ -303,6 +303,39 @@ vorhandenen MorphOS-Installation. Den Ladepfad dafür gibt es jetzt (Abschnitt �
 nicht vor, und objdata.library dürfte selbst MorphOS-Interna erwarten. Danach bräuchte Wayfarer
 WebKit-Umfang: bsdsocket, Threads auf mehreren Kernen und weit mehr MUI.
 
+## BlueFox
+
+BlueFox (<https://bluefox.morphos.me>, UXP/Gecko für MorphOS, quelloffen und unverschlüsselt) ersetzt
+Wayfarer als großes Zielprogramm. Das Archiv `BlueFox` (155 MB: `bluefox` 95 MB PPC-ELF, `omni.ja`,
+ICU-Daten) läuft unverändert unter QRXMorphOS:
+
+    cd BlueFox && QRXMorphOS --mem 1024 bluefox
+
+Stand (2026-11-30):
+
+- **Linux-Host:** BlueFox startet in rund 40 s (0,9 Mrd. PPC-Instruktionen, 0,85 Mio. Bibliotheksaufrufe,
+  10 Threads) bis zur Oberfläche: libnix-Start mit Stapeltausch, ICU, XPCOM, SpiderMonkey, Profil
+  (prefs.js, extensions.json, sqlite), Sockets, Timer. Dort ruft es `LockPubScreen`; ohne Bildschirm auf
+  dem Host endet es geordnet.
+- **QRX OS One 64 (m68k64, EC64):** derselbe Weg, rund 45-mal langsamer (verschachtelte Emulation,
+  PPC-Interpreter auf dem 68100EC64); nach etwa 28 Minuten öffnet BlueFox den Workbench-Bildschirm und
+  fragt die Fensterfarben ab.
+
+Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
+
+- exec: `NewRawDoFmt`/`VNewRawDoFmt` (SysV-Varargs), TLS, `NewGetTaskAttrsA`, `NewPPCStackSwap`,
+  asynchrone timer.device-Anfragen; ein `Wait` mit nur einem Task übersieht keinen schon fälligen
+  Timer mehr.
+- Scheduler: Am Ende einer Zeitscheibe bleibt der laufende Task Kandidat. Vorher schlief der Host bis
+  zur nächsten Wartefrist (10-ms-Socket-Abfragen), sobald kein anderer Task bereit war; BlueFox lief so
+  mit 9 % CPU.
+- dos: 64-Bit-Aufrufe (`Seek64`, `SetFileSize64`, `Examine64`, `ExamineFH64`, `ExNext64`), `Info`,
+  Satzsperren, Handler-Port in `fh_Type`/`fl_Task` (libnix hält 0 für NIL:), `"VOL:/name"`; auf AROS
+  bleiben Pfade Amiga-Pfade (kein `.`/`../`).
+- bsdsocket: echte Sockets des Hosts; ohne TCP/IP-Stack (QRX OS One ohne bsdsocket.library) laufen sie
+  prozessintern über Loopback, was NSPRs Socket-Paar zum Wecken der Threads braucht.
+- intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`.
+
 ## Native MorphOS-Bibliotheken
 
 Wie Wine native DLLs lädt, lädt QRXMorphOS PPC-Bibliotheken aus Dateien, wenn es eine Bibliothek nicht
