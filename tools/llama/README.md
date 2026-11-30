@@ -263,7 +263,8 @@ keine), der echte HTTPS-Download vom Pi (hier ein lokaler Spiegel; die Hashes si
   Intuition. Abhilfe: `mmake.cache` im Bauverzeichnis löschen und das Skript erneut starten. `commodities.library` baute
   nicht (`invertkeymap.c` gab `GetSysTime()` das `struct timeval32`-Feld `ie_TimeStamp` statt einer `struct timeval`;
   auf AROS 64 haben beide dasselbe Layout, clang 22 lehnt den fremden Zeigertyp aber ab). Behoben im AROS-Patch
-  (`aros-5b5fd4c-qrx-m68k64.patch`): eine lokale `timeval`, feldweise kopiert. Danach baut `build-linux.sh`
+  (`aros-5b5fd4c-qrx-m68k64.patch`, Commit 6c8af51 einer anderen Session, zeitgleich): eine lokale `timeval`,
+  feldweise kopiert. Danach baut `build-linux.sh`
   vollständig durch.
 - `tools/armithlon/ec64-llvm/build-runtimes-loc.sh` scheiterte, weil `llvm-22.1.2-core.patch` inzwischen einen
   Teil des Locale-Patches enthält; das Skript wendet jetzt nur noch den Rest an.
