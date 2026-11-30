@@ -158,6 +158,7 @@ static inline APTR GetMsg(APTR p) { REG_A0 = (ULONG)p; return (APTR)call_os(SysB
 static inline void ReplyMsg(APTR m) { REG_A1 = (ULONG)m; call_os(SysBase, -378); }
 static inline APTR OpenLibrary(STRPTR n, ULONG v) { REG_A1 = (ULONG)n; REG_D0 = v; return (APTR)call_os(SysBase, -552); }
 static inline void CloseLibrary(APTR b) { REG_A1 = (ULONG)b; call_os(SysBase, -414); }
+static inline void SendIO(APTR r) { REG_A1 = (ULONG)r; call_os(SysBase, -462); }
 static inline APTR CreateIORequest(APTR p, ULONG s) { REG_A0 = (ULONG)p; REG_D0 = s; return (APTR)call_os(SysBase, -654); }
 static inline void DeleteIORequest(APTR r) { REG_A0 = (ULONG)r; call_os(SysBase, -660); }
 static inline LONG OpenDevice(STRPTR n, ULONG u, APTR r, ULONG f) { REG_A0 = (ULONG)n; REG_D0 = u; REG_A1 = (ULONG)r; REG_D1 = f; return (LONG)call_os(SysBase, -444); }

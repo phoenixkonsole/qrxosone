@@ -83,6 +83,12 @@ byte-identical to git, tested against git and in the EC64 guest), token sign-in 
 package; upstream archives in `upstream/pawhub`, patches and the QRX code separately in
 [tools/pawhub](tools/pawhub/README.md).
 
+**PawSlic3**, the 3D printing slicer of QRX OS One 64: PrusaSlicer 2.9.7 with its GUI on wxWidgets 3.3 (Qt toolkit,
+on PawCAD's Qt 6 port), slicing on all cores with the FPU (3DBenchy to G-code in the EC64 guest), the 3D view on the
+host GPU and an App Store package; unchanged archives in `upstream/pawslic3`, Debian's and our patches and the QRX
+code separately in [tools/pawslic3](tools/pawslic3/README.md) (also: name and trademark, USB). IPv6 in the guest's
+socket layer (address parser fix, multicast groups, IP options): [tools/armithlon/rust/README.md](tools/armithlon/rust/README.md).
+
 llama.cpp (b12843) for QRX OS One 64 and **Aura**, the AI assistant on its desktop: a chat window that answers
 with a small language model running locally, the AI Assistant Settings (model, downloads of small chat models with
 a free-space check, answers, performance, personality), big endian GGUF loading, FPU math and ggml's matrix

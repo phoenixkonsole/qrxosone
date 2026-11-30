@@ -334,8 +334,16 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
                  a == P96BMA_MEMORY ? s->mem : a == P96BMA_BYTESPERROW ? s->bpr :
                  a == P96BMA_BYTESPERPIXEL ? fmt_bpp(s->fmt) : a == P96BMA_BITSPERPIXEL ? fmt_bpp(s->fmt) * 8u :
                  a == P96BMA_RGBFORMAT ? s->fmt : a == P96BMA_ISP96 ? 1u : 0u;
-        } else if (a == P96BMA_ISP96) {
-            *r = 0;
+        } else if (ARG(1)) {
+            /* a bitmap of the window bridge (the Workbench screen's): an RTG bitmap in ARGB,
+             * drawn through WritePixelArray; its memory is not the program's to lock */
+            uint32_t d[8] = { 0xFFFFFFFFu, a == P96BMA_HEIGHT ? 0u : 8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                              0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            uint32_t ad[6] = { ARG(1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            *r = a == P96BMA_ISP96 ? 1u : a == P96BMA_RGBFORMAT ? RGBFB_A8R8G8B8 : a == P96BMA_DEPTH ? 32u :
+                 a == P96BMA_BYTESPERPIXEL ? 4u : a == P96BMA_BITSPERPIXEL ? 32u :
+                 a == P96BMA_WIDTH || a == P96BMA_HEIGHT ? mos_call(m, "graphics.library", -960, d, ad) :
+                 a == P96BMA_BYTESPERROW ? 4u * mos_call(m, "graphics.library", -960, d, ad) : 0u;
         }
         return 1;
     }
@@ -439,7 +447,14 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
              fmt_bpp(ARG(1)) == 2 ? (uint32_t)b[0] << 8 | b[1] : b[0];
         return 1;
     }
-    if (IS("p96GetModeIDAttr") || IS("p96BestModeIDTagList") || IS("p96RequestModeIDTagList") ||
+    if (IS("p96GetModeIDAttr")) {
+        /* (DisplayID, attr): every mode is the Workbench's RTG mode, 32-bit ARGB */
+        static const uint32_t v[] = { 1024, 768, 32, 4, 32, RGBFB_A8R8G8B8, 1, 0, 4096 };
+        uint32_t a = ARG(2);
+        *r = a < sizeof(v) / sizeof(v[0]) ? v[a] : a == 9 ? qrx_mos_perm_str(m, "QRX OS One") : 0u;
+        return 1;
+    }
+    if (IS("p96BestModeIDTagList") || IS("p96RequestModeIDTagList") ||
         IS("p96AllocModeListTagList") || IS("p96OpenScreenTagList") || IS("p96PIP_OpenTagList") ||
         IS("p96GetRTGDataTagList") || IS("p96GetBoardDataTagList")) {
         *r = 0;              /* no screen modes of its own: windows on the Workbench */
