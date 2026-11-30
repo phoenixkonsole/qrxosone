@@ -31,8 +31,8 @@ threading.Event().wait()
 PY
 SRV=$!
 sleep 1
-ARGS="::ffff:127.0.0.1 $PORT"
-python3 -c "import socket; socket.socket(socket.AF_INET6)" 2>/dev/null && ARGS="$ARGS ::1 $PORT" || echo "build machine without IPv6: only the v4-mapped connection is tested"
-QRX_APPS="$T/apps" QRX_CMD="APPS:inet6/inet6test $ARGS" "$GIMP_TOOLS/test/run-gui.sh" /bin/true "${SECS:-150}" "$T/out.ppm" > /dev/null 2>&1 || true
+ARGS="::ffff:127.0.0.1 $PORT"; HOST6=0
+python3 -c "import socket; socket.socket(socket.AF_INET6)" 2>/dev/null && { ARGS="$ARGS ::1 $PORT"; HOST6=1; } || echo "build machine without IPv6: only the v4-mapped connection is tested"
+QRX_APPS="$T/apps" QRX_PRE="Set QRX_HOST_IPV6 $HOST6" QRX_CMD="APPS:inet6/inet6test $ARGS" "$GIMP_TOOLS/test/run-gui.sh" /bin/true "${SECS:-150}" "$T/out.ppm" > /dev/null 2>&1 || true
 grep -E "^(ok  |FAIL|inet6test:)" "$T/out.log"
 grep -q "inet6test: 0 failures" "$T/out.log"

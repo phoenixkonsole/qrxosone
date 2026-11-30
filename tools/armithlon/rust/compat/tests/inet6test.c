@@ -1,7 +1,11 @@
 /* IPv6 in QRX OS One 64's socket layer (qrxnet.c), in the guest:
  *  1. inet_pton/inet_ntop on the big-endian 68100EC64 (bytes and text against fixed answers)
  *  2. getaddrinfo with numeric IPv6 addresses (no resolver involved)
- *  3. an AF_INET6 TCP socket: connect to PORT at ADDR (argv), send "ping", expect "pong"
+ *  3. socket options of the IP layers: IPV6_V6ONLY, joining and leaving the mDNS groups
+ *     224.0.0.251 (IP_ADD_MEMBERSHIP) and ff02::fb (IPV6_JOIN_GROUP; on a host without IPv6 the
+ *     engine's AF_INET6 sockets are IPv4 ones, so this fails there with ENOPROTOOPT, and the test
+ *     takes that as the expected answer when QRX_HOST_IPV6 is not set to 1)
+ *  4. an AF_INET6 TCP socket: connect to PORT at ADDR (argv), send "ping", expect "pong"
  *     (ADDR ::ffff:127.0.0.1 works on every host: the engine falls back to IPv4 when the host has
  *     no IPv6; ::1 needs IPv6 on the host)
  * Prints "inet6test: N failures". Usage: inet6test [ADDR PORT]... */
@@ -13,6 +17,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <errno.h>
 
 static int fails;
 static void check(int ok, const char *what) { if (!ok) fails++; printf("%s %s\n", ok ? "ok  " : "FAIL", what); }
@@ -53,6 +58,26 @@ int main(int argc, char **argv)
           ntohs(((struct sockaddr_in6 *)res->ai_addr)->sin6_port) == 443 &&
           ((struct sockaddr_in6 *)res->ai_addr)->sin6_addr.s6_addr[15] == 7, "getaddrinfo numeric 2001:db8::7 port 443");
     if (res) freeaddrinfo(res);
+
+    int u4 = socket(AF_INET, SOCK_DGRAM, 0);
+    struct ip_mreq m4; memset(&m4, 0, sizeof m4);
+    inet_pton(AF_INET, "224.0.0.251", &m4.imr_multiaddr);
+    check(u4 >= 0 && setsockopt(u4, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m4, sizeof m4) == 0, "IP_ADD_MEMBERSHIP 224.0.0.251");
+    unsigned char ttl = 255;
+    check(u4 >= 0 && setsockopt(u4, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl) == 0, "IP_MULTICAST_TTL 255 (u_char)");
+    check(u4 >= 0 && setsockopt(u4, IPPROTO_IP, IP_DROP_MEMBERSHIP, &m4, sizeof m4) == 0, "IP_DROP_MEMBERSHIP 224.0.0.251");
+    if (u4 >= 0) close(u4);
+
+    const char *h6 = getenv("QRX_HOST_IPV6");
+    int host6 = h6 && *h6 == '1';
+    int u6 = socket(AF_INET6, SOCK_DGRAM, 0), off = 0;
+    check(u6 >= 0 && setsockopt(u6, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off) == 0, "IPV6_V6ONLY 0");
+    struct ipv6_mreq m6; memset(&m6, 0, sizeof m6);
+    inet_pton(AF_INET6, "ff02::fb", &m6.ipv6mr_multiaddr);
+    int r6 = u6 >= 0 ? setsockopt(u6, IPPROTO_IPV6, IPV6_JOIN_GROUP, &m6, sizeof m6) : -1;
+    check(host6 ? r6 == 0 : (r6 == 0 || errno == ENOPROTOOPT),
+          host6 ? "IPV6_JOIN_GROUP ff02::fb" : "IPV6_JOIN_GROUP ff02::fb (host without IPv6: ENOPROTOOPT)");
+    if (u6 >= 0) close(u6);
 
     for (int i = 1; i + 1 < argc; i += 2) {
         char w[128]; snprintf(w, sizeof w, "AF_INET6 TCP to [%s]:%s, ping/pong", argv[i], argv[i + 1]);
