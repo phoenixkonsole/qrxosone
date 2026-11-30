@@ -18,6 +18,7 @@
  *   blocking calls give way); GS points to each thread's 64-bit TEB.
  */
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -95,9 +96,25 @@ static uint64_t stub_for(qwin *w, const char *dll, const char *name)
     uint32_t i, t = 0;
     uint8_t code[16] = { 0xB8, 0, 0, 0, 0, 0xCD, 0x2E, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC };
     if (!ov) {
+        char alt[64];
+        const char *lp = strstr(name, "LongPtr");
+        if (lp && !qw_find_hle(dll, name) && (size_t)(lp - name) + 4 < sizeof alt) {   /* Get/SetWindowLongPtrW -> ...LongW */
+            snprintf(alt, sizeof alt, "%.*sLong%s", (int)(lp - name), name, lp + 7);
+            if (qw_find_hle(dll, alt)) name = alt;
+        }
         t = qw_thunk(w, dll, name);
         if (!t) return 0;
-        if (t - QW_THUNK_BASE >= QW_THUNK_MAX) return t;      /* a data export: its address */
+        if (t - QW_THUNK_BASE >= QW_THUNK_MAX) {               /* a data export: its address */
+            static const char *ptrvars[] = { "_acmdln", "_wcmdln", "__initenv", "__winitenv", "_environ", "_wenviron", NULL };
+            int q;
+            for (q = 0; ptrvars[q]; q++) if (!strcmp(ptrvars[q], name)) {   /* a pointer: 8 bytes in a 64-bit program */
+                uint32_t cell = qw_data(w, 8);
+                after_hle(&g_thr[0].c);
+                x64_wr64(&g_thr[0].c, cell, x64_rd32(&g_thr[0].c, t));
+                return cell;
+            }
+            return t;
+        }
     }
     for (i = 0; i < g_nstub; i++)
         if (g_stub[i].ov == ov && (ov || g_stub[i].hle_idx == t - QW_THUNK_BASE) && !strcmp(g_stub[i].name, name)) return W64_STUB_BASE + i * 16u;
@@ -157,6 +174,17 @@ static uint32_t call_hook(qwin *w, uint32_t fn, int n, const uint32_t *args)
         uint32_t a32[16] = { 0 };
         for (i = 0; i < n && i < 16; i++) a32[i] = args[i];
         if (s->hle) return s->hle->fn(w, a32);
+    }
+    if (n == 4 && (args[1] == 0x0001 || args[1] == 0x0081) && args[3]) {   /* WM_CREATE, WM_NCCREATE: CREATESTRUCT */
+        uint32_t s = args[3], t = qw_alloc(w, 80), r;
+        after_hle(&g_cur->c);
+        wr64(t, rd32(s)); wr64(t + 8, rd32(s + 4)); wr64(t + 16, rd32(s + 8)); wr64(t + 24, rd32(s + 12));
+        wr32(t + 32, rd32(s + 16)); wr32(t + 36, rd32(s + 20)); wr32(t + 40, rd32(s + 24)); wr32(t + 44, rd32(s + 28));
+        wr32(t + 48, rd32(s + 32)); wr32(t + 52, 0); wr64(t + 56, rd32(s + 36)); wr64(t + 64, rd32(s + 40)); wr32(t + 72, rd32(s + 44)); wr32(t + 76, 0);
+        a[3] = t;
+        r = (uint32_t)call64(w, fn, n, a);
+        qw_free(w, t); after_hle(&g_cur->c);
+        return r;
     }
     return (uint32_t)call64(w, fn, n, a);
 }
@@ -812,6 +840,163 @@ static uint64_t m_fflush(qwin *w, x64cpu *c, uint64_t *a) { FILE *h = host_file(
 static uint64_t m_setvbuf(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
 static uint64_t m_mb_cur_max(qwin *w, x64cpu *c, uint64_t *a) { return 1; }
 
+/* ---- structures with pointers and handles: 64-bit layout <-> the HLE's 32-bit layout */
+static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...)
+{
+    const qhle *e = qw_find_hle(dll, name);
+    uint32_t a32[16] = { 0 }, r;
+    va_list ap;
+    int i;
+    va_start(ap, n);
+    for (i = 0; i < n && i < 16; i++) a32[i] = va_arg(ap, uint32_t);
+    va_end(ap);
+    if (!e) { qw_log(w, "HLE has no %s!%s", dll, name); return 0; }
+    r = e->fn(w, a32);
+    after_hle(&g_cur->c);
+    return r;
+}
+static uint32_t tmp32(qwin *w, uint32_t n) { uint32_t p = qw_alloc(w, n); after_hle(&g_cur->c); return p; }
+static void tfree(qwin *w, uint32_t p) { qw_free(w, p); after_hle(&g_cur->c); }
+#define R64(a) rd64(a)
+#define R32(a) rd32(a)
+#define W32(a, v) wr32((a), (uint32_t)(v))
+#define W64(a, v) wr64((a), (uint64_t)(v))
+/* WNDCLASS: style, proc, clsextra, wndextra, inst, icon, cursor, brush, menu, class */
+static void wndclass_to32(uint64_t s, uint32_t d, int ex)
+{
+    uint64_t o = ex ? 8 : 0;                                        /* WNDCLASSEX: cbSize(4) style(4) first */
+    uint32_t q = ex ? 8 : 4;
+    if (ex) { W32(d, 48); W32(d + 4, R32(s + 4)); } else W32(d, R32(s));
+    W32(d + q, R64(s + 8 + (ex ? 0 : 0)));                          /* lpfnWndProc at +8 in both 64-bit forms */
+    W32(d + q + 4, R32(s + 16)); W32(d + q + 8, R32(s + 20));
+    W32(d + q + 12, R64(s + 24)); W32(d + q + 16, R64(s + 32)); W32(d + q + 20, R64(s + 40));
+    W32(d + q + 24, R64(s + 48)); W32(d + q + 28, R64(s + 56)); W32(d + q + 32, R64(s + 64));
+    if (ex) W32(d + 44, R64(s + 72));
+    (void)o;
+}
+static uint64_t u_RegisterClassW(qwin *w, x64cpu *c, uint64_t *a) { uint32_t t = tmp32(w, 48), r; wndclass_to32(A(0), t, 0); r = hle_call(w, "user32", "RegisterClassW", 1, t); tfree(w, t); return r; }
+static uint64_t u_RegisterClassA(qwin *w, x64cpu *c, uint64_t *a) { uint32_t t = tmp32(w, 48), r; wndclass_to32(A(0), t, 0); r = hle_call(w, "user32", "RegisterClassA", 1, t); tfree(w, t); return r; }
+static uint64_t u_RegisterClassExW(qwin *w, x64cpu *c, uint64_t *a) { uint32_t t = tmp32(w, 48), r; wndclass_to32(A(0), t, 1); r = hle_call(w, "user32", "RegisterClassExW", 1, t); tfree(w, t); return r; }
+static uint64_t u_RegisterClassExA(qwin *w, x64cpu *c, uint64_t *a) { uint32_t t = tmp32(w, 48), r; wndclass_to32(A(0), t, 1); r = hle_call(w, "user32", "RegisterClassExA", 1, t); tfree(w, t); return r; }
+/* MSG: hwnd(8) message(4) wParam(8, at 16) lParam(8, at 24) time(4, at 32) pt(8, at 36) | 32-bit: 7 dwords */
+static void msg_to64(uint32_t s, uint64_t d)
+{
+    W64(d, R32(s)); W32(d + 8, R32(s + 4)); W32(d + 12, 0); W64(d + 16, R32(s + 8)); W64(d + 24, (uint64_t)(int64_t)(int32_t)R32(s + 12));
+    W32(d + 32, R32(s + 16)); W32(d + 36, R32(s + 20)); W32(d + 40, R32(s + 24)); W32(d + 44, 0);
+}
+static void msg_to32(uint64_t s, uint32_t d)
+{
+    W32(d, R64(s)); W32(d + 4, R32(s + 8)); W32(d + 8, R64(s + 16)); W32(d + 12, R64(s + 24)); W32(d + 16, R32(s + 32)); W32(d + 20, R32(s + 36)); W32(d + 24, R32(s + 40));
+}
+static uint64_t u_GetMessage(qwin *w, x64cpu *c, uint64_t *a, const char *name)
+{
+    uint32_t t = qw_alloc(w, 32), r;
+    after_hle(c);
+    r = hle_call(w, "user32", name, 4, t, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3));
+    if (!g_exit && !c->stop) msg_to64(t, A(0));
+    tfree(w, t);
+    return r == 0xFFFFFFFFu ? ~0ull : r;
+}
+static uint64_t u_GetMessageW(qwin *w, x64cpu *c, uint64_t *a) { return u_GetMessage(w, c, a, "GetMessageW"); }
+static uint64_t u_GetMessageA(qwin *w, x64cpu *c, uint64_t *a) { return u_GetMessage(w, c, a, "GetMessageA"); }
+static uint64_t u_PeekMessage(qwin *w, x64cpu *c, uint64_t *a, const char *name)
+{
+    uint32_t t = qw_alloc(w, 32), r;
+    after_hle(c);
+    r = hle_call(w, "user32", name, 5, t, (uint32_t)A(1), (uint32_t)A(2), (uint32_t)A(3), (uint32_t)A(4));
+    if (r) msg_to64(t, A(0));
+    tfree(w, t);
+    return r;
+}
+static uint64_t u_PeekMessageW(qwin *w, x64cpu *c, uint64_t *a) { return u_PeekMessage(w, c, a, "PeekMessageW"); }
+static uint64_t u_PeekMessageA(qwin *w, x64cpu *c, uint64_t *a) { return u_PeekMessage(w, c, a, "PeekMessageA"); }
+static uint64_t u_msgcall(qwin *w, x64cpu *c, uint64_t *a, const char *name)
+{
+    uint32_t t = qw_alloc(w, 32), r;
+    after_hle(c);
+    msg_to32(A(0), t);
+    r = hle_call(w, "user32", name, 1, t);
+    tfree(w, t);
+    return r;
+}
+static uint64_t u_TranslateMessage(qwin *w, x64cpu *c, uint64_t *a) { return u_msgcall(w, c, a, "TranslateMessage"); }
+static uint64_t u_DispatchMessageW(qwin *w, x64cpu *c, uint64_t *a) { return u_msgcall(w, c, a, "DispatchMessageW"); }
+static uint64_t u_DispatchMessageA(qwin *w, x64cpu *c, uint64_t *a) { return u_msgcall(w, c, a, "DispatchMessageA"); }
+static uint64_t u_IsDialogMessageW(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t t = qw_alloc(w, 32), r;
+    after_hle(c); msg_to32(A(1), t);
+    r = hle_call(w, "user32", "IsDialogMessageW", 2, (uint32_t)A(0), t);
+    tfree(w, t);
+    return r;
+}
+static uint64_t u_TranslateAcceleratorW(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t t = qw_alloc(w, 32), r;
+    after_hle(c); msg_to32(A(2), t);
+    r = hle_call(w, "user32", "TranslateAcceleratorW", 3, (uint32_t)A(0), (uint32_t)A(1), t);
+    tfree(w, t);
+    return r;
+}
+/* PAINTSTRUCT: hdc(8) fErase(4) rcPaint(16) fRestore fIncUpdate rgbReserved[32] | 32-bit: hdc(4) ... */
+static uint64_t u_BeginPaint(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t t = tmp32(w, 64), r, i;
+    r = hle_call(w, "user32", "BeginPaint", 2, (uint32_t)A(0), t);
+    W64(A(1), R32(t));
+    for (i = 4; i < 64; i += 4) W32(A(1) + 4 + i, R32(t + i));
+    tfree(w, t);
+    return r;
+}
+static uint64_t u_EndPaint(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t t = tmp32(w, 64), r, i;
+    W32(t, R64(A(1)));
+    for (i = 4; i < 64; i += 4) W32(t + i, R32(A(1) + 4 + i));
+    r = hle_call(w, "user32", "EndPaint", 2, (uint32_t)A(0), t);
+    tfree(w, t);
+    return r;
+}
+/* STARTUPINFO: 104 bytes, pointers at 8, 16, 24 and handles at 80, 88, 96 */
+static uint64_t k_GetStartupInfo(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t s = A(0);
+    int i;
+    for (i = 0; i < 104; i += 8) W64(s + (uint64_t)i, 0);
+    W32(s, 104);
+    W64(s + 80, ~(uint64_t)9); W64(s + 88, ~(uint64_t)10); W64(s + 96, ~(uint64_t)11);   /* STD_INPUT/OUTPUT/ERROR handles */
+    return 0;
+}
+/* wsprintf: cdecl varargs */
+static uint64_t u_wsprintfW(qwin *w, x64cpu *c, uint64_t *a)
+{
+    static char b[4096];
+    wchar16 wb[1025];
+    argsrc s = { { A(2), A(3) }, 2, 0, c->r[X64_RSP] + 0x28 };
+    int n = format(w, b, 1025, A(1), &s, 1);
+    a2w(wb, b, 1025);
+    qw_wr_wstr(w, (uint32_t)A(0), wb, 1025);
+    return (uint64_t)n;
+}
+static uint64_t u_wsprintfA(qwin *w, x64cpu *c, uint64_t *a)
+{
+    static char b[4096];
+    argsrc s = { { A(2), A(3) }, 2, 0, c->r[X64_RSP] + 0x28 };
+    int n = format(w, b, 1025, A(1), &s, 0);
+    x64_write_mem(c, A(0), b, (uint64_t)n + 1);
+    return (uint64_t)n;
+}
+static uint64_t u_wvsprintfW(qwin *w, x64cpu *c, uint64_t *a)
+{
+    static char b[4096];
+    wchar16 wb[1025];
+    argsrc s = { { 0 }, 0, 0, A(2) };
+    int n = format(w, b, 1025, A(1), &s, 1);
+    a2w(wb, b, 1025);
+    qw_wr_wstr(w, (uint32_t)A(0), wb, 1025);
+    return (uint64_t)n;
+}
+
 static const w64api x64_api[] = {
     { "kernel32", "ExitProcess", k_ExitProcess }, { "kernel32", "ExitThread", k_ExitThread },
     { "kernel32", "GetLastError", k_GetLastError }, { "kernel32", "SetLastError", k_SetLastError },
@@ -836,6 +1021,15 @@ static const w64api x64_api[] = {
     { "kernel32", "RtlLookupFunctionEntry", k_RtlLookupFunctionEntry }, { "kernel32", "RtlVirtualUnwind", k_RtlVirtualUnwind },
     { "kernel32", "QueryPerformanceCounter", k_QueryPerformanceCounter }, { "kernel32", "QueryPerformanceFrequency", k_QueryPerformanceFrequency },
     { "kernel32", "GetTickCount64", k_GetTickCount64 }, { "kernel32", "GetSystemTimeAsFileTime", k_GetSystemTimeAsFileTime },
+    { "kernel32", "GetStartupInfoA", k_GetStartupInfo }, { "kernel32", "GetStartupInfoW", k_GetStartupInfo },
+    { "user32", "RegisterClassW", u_RegisterClassW }, { "user32", "RegisterClassA", u_RegisterClassA },
+    { "user32", "RegisterClassExW", u_RegisterClassExW }, { "user32", "RegisterClassExA", u_RegisterClassExA },
+    { "user32", "GetMessageW", u_GetMessageW }, { "user32", "GetMessageA", u_GetMessageA },
+    { "user32", "PeekMessageW", u_PeekMessageW }, { "user32", "PeekMessageA", u_PeekMessageA },
+    { "user32", "TranslateMessage", u_TranslateMessage }, { "user32", "DispatchMessageW", u_DispatchMessageW }, { "user32", "DispatchMessageA", u_DispatchMessageA },
+    { "user32", "IsDialogMessageW", u_IsDialogMessageW }, { "user32", "TranslateAcceleratorW", u_TranslateAcceleratorW },
+    { "user32", "BeginPaint", u_BeginPaint }, { "user32", "EndPaint", u_EndPaint },
+    { "user32", "wsprintfW", u_wsprintfW }, { "user32", "wsprintfA", u_wsprintfA }, { "user32", "wvsprintfW", u_wvsprintfW },
     { "msvcrt", "__getmainargs", m_getmainargs }, { "msvcrt", "__wgetmainargs", m_wgetmainargs },
     { "msvcrt", "__iob_func", m_iob_func }, { "msvcrt", "__acrt_iob_func", m_acrt_iob_func },
     { "msvcrt", "_initterm", m_initterm }, { "msvcrt", "_initterm_e", m_initterm_e },
