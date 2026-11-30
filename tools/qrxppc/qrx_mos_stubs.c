@@ -20,6 +20,40 @@ STUB(qrx_mos_clipboard_lib, "clipboard.library", 51, 120);
 STUB(qrx_mos_usergroup_lib, "usergroup.library", 4, 600);
 STUB(qrx_mos_tinygl_lib, "tinygl.library", 51, 3000);
 STUB(qrx_mos_screennotify_lib, "screennotify.library", 1, 120);
-STUB(qrx_mos_random_lib, "random.library", 51, 120);
+/* random.library: LVO -48 (SysV) fills a buffer, fn(base r3, buf r4, len r5);
+ * NSS seeds itself from it.  The bytes come from the system's random source
+ * (/dev/urandom; RANDOM: on AROS), else from a time-seeded generator. */
+static uint32_t r_fill(qrx_mos_t *m)
+{
+    static uint64_t x;
+    uint32_t buf = m->ppc.cpu.gpr[4], len = m->ppc.cpu.gpr[5], i = 0;
+    FILE *f;
+    if (!qrx_mos_valid(m, buf, len))
+        return 0;
+#ifdef __AROS__
+    f = fopen("RANDOM:", "rb");
+#else
+    f = fopen("/dev/urandom", "rb");
+#endif
+    if (f) {
+        i = (uint32_t)fread(m->mem + buf, 1, len, f);
+        fclose(f);
+    }
+    if (!x)
+        x = qrx_mos_now_ms() * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uintptr_t)&x;
+    for (; i < len; i++) {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        m->mem[buf + i] = (uint8_t)(x >> 24);
+    }
+    return len;
+}
+
+static const qrx_mos_func_t random_funcs[] = {
+    { -48, "RandomBytes", r_fill, 1 },
+    { -120, "", 0, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_random_lib = { "random.library", 51, 0, 256, random_funcs, 2 };
 STUB(qrx_mos_openurl_lib, "openurl.library", 7, 120);
 STUB(qrx_mos_charsets_lib, "charsets.library", 51, 400);

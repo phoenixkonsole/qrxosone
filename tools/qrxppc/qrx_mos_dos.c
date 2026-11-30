@@ -2157,6 +2157,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -96, "DupLock", d_duplock, 0 },
     { -102, "Examine", d_examine, 0 },
     { -114, "Info", d_info, 0 },
+    { -450, "ChangeMode", d_setstub, 0 },   /* shared/exclusive: no locking here */
     /* record locks: one program owns its files here, so every lock
      * is granted at once */
     { -270, "LockRecord", d_setstub, 0 },
