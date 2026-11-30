@@ -1428,10 +1428,20 @@ static int exec_loop(qrx_mos_t *m)
             extern unsigned long qrx_mos_sample_every;
             static uint64_t next;
             if (qrx_mos_sample_every && m->insns >= next) {
-                if (next)
-                    fprintf(stderr, "[sample] %llu M insns: task %d pc %08x lr %08x depth %d\n",
+                if (next) {
+                    /* and the callers: the saved LRs along the r1 back chain */
+                    uint32_t sp = m->ppc.cpu.gpr[1], n;
+                    fprintf(stderr, "[sample] %llu M insns: task %d pc %08x lr %08x depth %d callers",
                             (unsigned long long)(m->insns / 1000000u), m->cur,
                             m->ppc.cpu.pc, m->ppc.cpu.lr, (int)m->depth);
+                    for (n = 0; n < 10 && sp && qrx_mos_valid(m, sp, 8); n++) {
+                        sp = qrx_mos_rd32(m, sp);
+                        if (!sp || !qrx_mos_valid(m, sp, 8))
+                            break;
+                        fprintf(stderr, " %08x", qrx_mos_rd32(m, sp + 4));
+                    }
+                    fputc('\n', stderr);
+                }
                 next = m->insns + (uint64_t)qrx_mos_sample_every * 1000000u;
             }
         }

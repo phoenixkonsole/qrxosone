@@ -330,6 +330,7 @@ uint32_t qw_call(qwin *w, uint32_t fn, int n, uint32_t a0, uint32_t a1, uint32_t
         for (i = 0; i < 16; i++) a[i] = i < n ? args[i] : 0;
         return e->fn(w, a);
     }
+    if (w->call_hook) return w->call_hook(w, fn, n, args);
     if (w->exiting || w->cpu.fault) return 0;
     return x86_call(&w->cpu, fn, n, args, &ok);
 }
