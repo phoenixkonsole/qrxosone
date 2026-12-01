@@ -343,10 +343,37 @@ static uint32_t l_getcatalogstr(qrx_mos_t *m)
     return QRX_A(1);
 }
 
+/* OpenLocale(name): one struct Locale (168 bytes) for everybody, English in ISO-8859-1; programs
+ * read its number and date formats (AmiArcadia the group separator) */
 static uint32_t l_openlocale(qrx_mos_t *m)
 {
-    (void)m;
-    return 0;
+    static qrx_mos_t *owner;
+    static uint32_t loc;
+    static const struct { uint32_t off; const char *s; } strs[] = {
+        { 0, "english" }, { 4, "english.language" }, { 8, "english" },
+        { 72, "%A %e-%b-%Y %H:%M:%S" }, { 76, "%A %e-%b-%Y" }, { 80, "%H:%M:%S" },
+        { 84, "%e-%b-%y %H:%M" }, { 88, "%e-%b-%y" }, { 92, "%H:%M" },
+        { 96, "." }, { 100, "," }, { 104, "," }, { 108, "\003" }, { 112, "\003" },
+        { 116, "." }, { 120, "," }, { 124, "," }, { 128, "\003" }, { 132, "\003" },
+        { 140, "$" }, { 144, "c" }, { 148, "USD " }, { 152, "" }, { 160, "-" },
+    };
+    unsigned k;
+    if (owner == m && loc)
+        return loc;
+    loc = qrx_mos_perm(m, 168, 4);
+    if (!loc)
+        return 0;
+    owner = m;
+    for (k = 0; k < sizeof(strs) / sizeof(strs[0]); k++)
+        qrx_mos_wr32(m, loc + strs[k].off, qrx_mos_perm_str(m, strs[k].s));
+    qrx_mos_wr32(m, loc + 52, 4);                      /* loc_CodeSet: ISO-8859-1 */
+    qrx_mos_wr32(m, loc + 60, 44);                     /* loc_TelephoneCode */
+    qrx_mos_wr8(m, loc + 69, 1);                       /* loc_CalendarType: Monday first */
+    qrx_mos_wr8(m, loc + 136, 2);                      /* loc_MonFracDigits */
+    qrx_mos_wr8(m, loc + 137, 2);
+    qrx_mos_wr8(m, loc + 157, 1);                      /* loc_MonPositiveSignPos */
+    qrx_mos_wr8(m, loc + 165, 1);
+    return loc;
 }
 
 static const qrx_mos_func_t locale_funcs[] = {
