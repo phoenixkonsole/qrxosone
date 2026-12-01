@@ -243,16 +243,25 @@ GF(grConstantColorValue){
     col4(a[0],constant);
     return 0;
 }
+/* Only the alpha takes the texture while the colour is ZERO: a shadow blob (Turok 2). Modulating
+   black by the texture keeps it black, and the texture's alpha gives the shape. */
+static bool tex_alpha_only(void){return ccf[0]==0&&acf[3]==1&&acf[0]>=3;}
 /* func, factor, local, other, invert. other 1 = texture; local 1 = constant colour. */
 GF(grColorCombine){
     NOARGS;
     for(int k=0;k<5;k++)ccf[k]=a[k];
-    tex_on=a[3]==1&&a[0]>=3;
+    tex_on=(a[3]==1&&a[0]>=3)||tex_alpha_only();
     const_color=a[2]==1;
     st.env=(a[0]==3&&a[1]==8&&!a[4])?HG_ENV_REPLACE:HG_ENV_MODULATE;
     return 0;
 }
-GF(grAlphaCombine){NOARGS;for(int k=0;k<5;k++)acf[k]=a[k];const_alpha=a[2]==1;return 0;}
+GF(grAlphaCombine){
+    NOARGS;
+    for(int k=0;k<5;k++)acf[k]=a[k];
+    const_alpha=a[2]==1;
+    tex_on=(ccf[3]==1&&ccf[0]>=3)||tex_alpha_only();
+    return 0;
+}
 /* Texture memory is a key space: start address -> GPU texture. */
 #define SLOTS 8192u
 typedef struct { uint32_t start; uint32_t hg; unsigned w,h; bool used; } Slot;
