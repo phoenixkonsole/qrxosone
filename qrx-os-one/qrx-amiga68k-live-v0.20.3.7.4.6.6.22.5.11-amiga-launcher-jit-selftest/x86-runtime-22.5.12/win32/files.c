@@ -13,6 +13,7 @@
 #define _DEFAULT_SOURCE
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -83,6 +84,44 @@ static void adopt_install(qwin *w)
     if (w->verbose) qw_log(w, "installed program: %s, drive C: is %s", val, g_root);
 }
 
+/* A program below a folder that only exists on drive C: (users\<name>, Program Files,
+ * ProgramData) was installed there: drive C: is the folder above it. QRX_WIN_DRIVE_C names the
+ * drive's folder outright. */
+static void adopt_layout(qwin *w)
+{
+    static const char *tops[] = { "/users/", "/program files/", "/program files (x86)/", "/programdata/", NULL };
+    const char *env = getenv("QRX_WIN_DRIVE_C");
+    char low[sizeof(g_root)], *best = NULL;
+    size_t i, rl = strlen(g_root), dl;
+    int k;
+    if (env && *env) {
+        dl = strlen(env);
+        while (dl > 1 && env[dl - 1] == '/') dl--;
+        if (dl < rl && !strncmp(g_root, env, dl) && g_root[dl] == '/') {
+            snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + 1);
+            g_root[dl] = 0;
+        }
+    } else {
+        if (rl + 3 > sizeof(low)) return;
+        low[0] = '/';                                   /* "/" + root + "/": a relative root matches at its start too */
+        for (i = 0; i <= rl; i++) low[i + 1] = (char)tolower((unsigned char)g_root[i]);
+        strcat(low, "/");
+        for (k = 0; tops[k]; k++) { char *p = strstr(low, tops[k]); if (p && (!best || p < best)) best = p; }
+        if (!best) return;
+        dl = (size_t)(best - low);                      /* the length of the root's part before it */
+        if (g_root[0] == '/' && dl == 0) return;        /* /users/...: the host's own root, not a drive */
+        snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + (dl ? 1 : 0));
+        if (dl == 0) strcpy(g_root, "."); else g_root[dl] = 0;
+    }
+    {   char win[600];
+        const char *sl = strrchr(w->exe_path, '/');
+        snprintf(win, sizeof(win), "C:\\%s\\%s", g_cwd, sl ? sl + 1 : w->exe_path);
+        for (i = 0; win[i]; i++) if (win[i] == '/') win[i] = '\\';
+        snprintf(w->exe_win, sizeof(w->exe_win), "%s", win);
+    }
+    if (w->verbose) qw_log(w, "program below a drive-C: folder: %s, drive C: is %s", w->exe_win, g_root);
+}
+
 static void init_root(qwin *w)
 {
     const char *sl;
@@ -96,6 +135,7 @@ static void init_root(qwin *w)
         memcpy(g_root, w->exe_path, L); g_root[L] = 0;
     } else if (!getcwd(g_root, sizeof(g_root))) g_root[0] = 0;
     if (!w->exe_win[0]) adopt_install(w);
+    if (!w->exe_win[0]) adopt_layout(w);
 }
 
 static int ieq(const char *a, const char *b)
@@ -429,10 +469,18 @@ FN(f_SearchPathA) {
 }
 FN(f_GetFileAttributesW) { return file_attrs(w, a[0], 1); }
 FN(f_SetFileAttributesA) { UNUSED; return 1; }
-static uint32_t del_file(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return remove(host) == 0; }
+static uint32_t del_file(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); if (remove(host) == 0) return 1; w->last_error = errno == ENOENT ? 2u : 5u; return 0; }
 FN(f_DeleteFileA) { return del_file(w, a[0], 0); }
 FN(f_DeleteFileW) { return del_file(w, a[0], 1); }
-static uint32_t mk_dir(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return mkdir(host, 0777) == 0; }
+static uint32_t mk_dir(qwin *w, uint32_t p, int wide)
+{
+    char win[600], host[1200];
+    rd_path(w, p, wide, win, sizeof(win));
+    map_path(w, win, host, sizeof(host));
+    if (mkdir(host, 0777) == 0) return 1;
+    w->last_error = errno == EEXIST ? 183u : errno == ENOENT ? 3u : 5u;   /* ALREADY_EXISTS, PATH_NOT_FOUND, ACCESS_DENIED */
+    return 0;
+}
 FN(f_CreateDirectoryA) { return mk_dir(w, a[0], 0); }
 FN(f_CreateDirectoryW) { return mk_dir(w, a[0], 1); }
 FN(f_RemoveDirectoryA) { char win[600], host[1200]; rd_path(w, a[0], 0, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return rmdir(host) == 0; }

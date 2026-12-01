@@ -17,7 +17,7 @@
 #define UNUSED (void)w; (void)a
 
 static const char *known_dlls[] = { "lz32", "dsetup", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", NULL };
-#define QW_NKNOWN 27
+#define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
 #define QW_MODBASE 0x7E000000u
 
 static double argd(qwin *w, uint32_t addr) { uint64_t u = (uint64_t)RD32(addr) | ((uint64_t)RD32(addr + 4) << 32); double d; memcpy(&d, &u, 8); return d; }
@@ -483,6 +483,35 @@ FN(m_errno) { if (!g_errno) g_errno = qw_data(w, 4); UNUSED; return g_errno; }
 FN(m_p_fmode) { return qw_data_import(w, 0, "_fmode"); (void)a; }
 FN(m_p_initenv) { return qw_data_import(w, 0, "__initenv"); (void)a; }
 FN(m_p_mb_cur_max) { return qw_data_import(w, 0, "__mb_cur_max"); (void)a; }
+/* MinGW's runtime asks for it with GetProcAddress and calls what it gets (GLQuake, any newer MinGW
+   program): the ANSI code page of the C locale */
+FN(m_lc_codepage_func) { (void)w; (void)a; return 1252; }
+void qw_api_jump(void);
+/* setjmp/longjmp with MSVCRT's _JUMP_BUFFER: Ebp, Ebx, Edi, Esi, Esp, Eip, Registration (FS:[0]),
+   TryLevel ... The call itself is cdecl: Esp is the caller's stack after the return, Eip the return
+   address. longjmp puts all of it back and returns val (1 for 0) from the setjmp. Quake's Host_Frame
+   and every program with C error recovery use them. */
+FN(m_setjmp) {
+    x86cpu *c = C;
+    uint32_t sp = c->r[X86_ESP], jb = a[0];
+    (void)w;
+    WR32(jb, c->r[X86_EBP]); WR32(jb + 4, c->r[X86_EBX]); WR32(jb + 8, c->r[X86_EDI]); WR32(jb + 12, c->r[X86_ESI]);
+    WR32(jb + 16, sp + 4); WR32(jb + 20, RD32(sp));
+    WR32(jb + 24, c->sbase[X86_FS] ? RD32(c->sbase[X86_FS]) : 0); WR32(jb + 28, 0xFFFFFFFFu);
+    return 0;
+}
+FN(m_longjmp) {
+    x86cpu *c = C;
+    uint32_t jb = a[0], val = a[1] ? a[1] : 1u;
+    (void)w;
+    c->r[X86_EBP] = RD32(jb); c->r[X86_EBX] = RD32(jb + 4); c->r[X86_EDI] = RD32(jb + 8); c->r[X86_ESI] = RD32(jb + 12);
+    c->r[X86_ESP] = RD32(jb + 16);
+    if (c->sbase[X86_FS] && RD32(jb + 24)) WR32(c->sbase[X86_FS], RD32(jb + 24));   /* the SEH chain as at setjmp */
+    c->r[X86_EAX] = val;
+    c->eip = RD32(jb + 20);
+    qw_api_jump();
+    return val;
+}
 FN(m_islower) { UNUSED; return (uint32_t)islower((int)(a[0] & 0xFF)); }
 FN(m_isupper) { UNUSED; return (uint32_t)isupper((int)(a[0] & 0xFF)); }
 FN(m_get_osfhandle) { UNUSED; return a[0]; }
@@ -598,6 +627,8 @@ FN(k_GetProcAddress) {
     qw_rd_str(w, a[1], n, 64);
     e = qw_find_hle(known_dlls[idx], n);
     if (!e && qw_host_has(w, n)) return qw_thunk(w, known_dlls[idx], n);
+    /* data exports too (msvcrt's __lc_codepage, _iob ...), as an import would get them */
+    if (!e) { uint32_t d = qw_data_import(w, known_dlls[idx], n); if (d) return d; }
     if (!e) { if (w->verbose) qw_log(w, "GetProcAddress(%s, %s): not implemented", known_dlls[idx], n); return 0; }
     return qw_thunk(w, known_dlls[idx], n);
 }
@@ -1038,7 +1069,7 @@ FN(k_GetTimeZoneInformation) { uint32_t i; for (i = 0; i < 172; i += 4) WR32(a[0
  * returns WAIT_TIMEOUT for a finite timeout and is reported (and treated as
  * signalled) for INFINITE instead of hanging. */
 #define QW_SYNC_BASE 0x00005000u
-#define QW_MAXSYNC 64
+#define QW_MAXSYNC 1024                       /* handles 0x5000..0x5FFC, below the file handles */
 enum { SY_FREE, SY_MUTEX, SY_SEM, SY_EVENT };
 static struct { int type; int32_t count, max; int manual; } g_sync[QW_MAXSYNC];
 static uint32_t sync_new(int type, int32_t count, int32_t max, int manual)
@@ -1307,7 +1338,7 @@ const qhle qw_misc[] = {
     MS("sqrt", m_sqrt), MS("floor", m_floor), MS("ceil", m_ceil), MS("fabs", m_fabs), MS("pow", m_pow), MS("fmod", m_fmod), MS("modf", m_modf),
     MS("_ftol", m_ftol), MS("_CIpow", m_CIpow),
     MS("bsearch", m_bsearch), MS("qsort", m_qsort), MS("_errno", m_errno),
-    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("islower", m_islower), MS("isupper", m_isupper), MS("_get_osfhandle", m_get_osfhandle), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
+    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("isupper", m_isupper), MS("_get_osfhandle", m_get_osfhandle), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
     AD("RegOpenKeyExW", a_RegOpenKeyExW, 5), AD("RegCreateKeyExW", a_RegCreateKeyExW, 9), AD("RegCloseKey", a_RegCloseKey, 1),
     AD("RegQueryValueExW", a_RegQueryValueExW, 6), AD("RegSetValueExW", a_RegSetValueExW, 6),
     { "comctl32", "CreateStatusWindowW", 4, c_CreateStatusWindowW }, { "comctl32", "CreateStatusWindowA", 4, c_CreateStatusWindowA },
