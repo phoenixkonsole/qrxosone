@@ -326,6 +326,19 @@ Stand (2026-11-30):
   Browser-Oberfläche braucht mehrere Milliarden Instruktionen; ein Lauf über zwei Stunden (4,7 Mrd.)
   reichte noch nicht.
   ![BlueFox' XUL-Dialog in QRX OS One 64](screenshots/qrxmorphos-bluefox-dialog.png)
+- **Stand 2026-12-01, mit der PowerPC-Tür der EC64-Engine** (Board-Service 18: der Host rechnet den
+  PPC-Code mit qrx_ppc.c): Fenster nach etwa 75 s, Browser-Oberfläche geladen nach etwa 85 s. Nach einer
+  Größenänderung des Fensters zeichnet BlueFox seine vollständige Oberfläche (Menüleiste, Tab-Leiste,
+  Adress- und Suchfeld, Symbolleiste, DejaVu-Schrift):
+
+  ![BlueFox in QRX OS One 64](screenshots/qrxmorphos-bluefox-ui-full.png)
+
+  Gefunden auf dem Weg dahin: `WA_UserPort` ist `WA_Dummy + 162` = `0x80000105` (QRXMorphOS las
+  `0x80000106`, BlueFox bekam nie eine IDCMP-Nachricht); der Scheduler pumpt die Fenster jetzt auch,
+  wenn alle Tasks warten; der Heap hat Größenklassen statt einer sortierten Freiliste.
+  Offen: Gecko bringt spätere Zeichnungen (Eingaben, Seitenwechsel) nicht von selbst auf den
+  Bildschirm, erst eine Größenänderung zeichnet neu; BlueFox' Spur dazu (`--mostrace`,
+  `MOZ_MORPHOS_TRACE_PAINT`): „presshell-paint: empty transaction, nothing drawn“.
 - **Für Läufe in QRX OS One:** TrueType-Schriften in `SYS:Fonts/_ttf` (BlueFox sucht nur dort und in
   `MOSSYS:Fonts/_ttf`), und in der `user.js` des Profils `dom.max_chrome_script_run_time` und
   `dom.max_script_run_time` auf 0, sonst hält der Dialog „Unresponsive script“ den Start an.
