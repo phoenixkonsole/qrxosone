@@ -410,10 +410,24 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
 
   ![WebAudio in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-webaudio.png)
 
+  Auch `<audio>` spielt: eine WAV-Datei vom Host, mit Steuerleiste, bis zum Ende:
+
+  ![<audio> in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-audio-element.png)
+
+  Was dabei aus dem Audio-Ring kam: [Aufnahme](screenshots/qrxmorphos-bluefox-audio-wav.wav) (die
+  Tonleiter mit den Lücken der zu langsamen Wiedergabe, siehe unten).
+
+  Vorher endete es mit „error 4: Failed to open media“: Geckos MediaCache öffnet eine anonyme
+  Temporärdatei (`PROGDIR:tmp/mozilla-temp-…`) und löscht sie sofort (Unix-Art); QRXMorphOS löschte
+  sie auf dem Host-Dateisystem von AROS, und der offene Handle schrieb danach nicht mehr (`Seek64`:
+  `ERROR_SEEK_ERROR`). Jetzt geht eine noch offene Datei mit ihrem letzten `Close` (`apitest` prüft
+  das).
+
   Grenzen: Unter der verschachtelten Emulation rendert BlueFox' Audio-Graph nur etwa halb so schnell,
-  wie der Ton abläuft; 2 s Musik werden 3,7 s mit vielen kurzen Lücken (Unterläufe). Ein
-  `<audio>`-Element mit einer WAV-Datei lädt die Datei, startet aber keine Dekodierung (keine
-  Medien-Threads, ahi.device wird nicht geöffnet); das ist noch offen.
+  wie der Ton abläuft; 2 s WebAudio werden 3,7 s mit vielen kurzen Lücken (Unterläufe), und die
+  3,2 s des `<audio>`-Beispiels verteilen sich auf 45 s. Einmal stürzte QRXMorphOS während eines
+  solchen Laufs in exec `ReleaseSemaphore` ab (Privilege violation); ein zweiter Lauf lief durch, die
+  Ursache ist offen.
 - intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`,
   `GetSkinInfoAttrA` (0).
 - keymap.library (Version 51): `MapRawKey` und `MapRawKeyUCS4` übersetzen über AROS' `MapRawKey` mit

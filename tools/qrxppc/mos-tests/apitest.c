@@ -170,6 +170,20 @@ static void test_dos(void)
     check("NameFromLock", NameFromLock(l, name, sizeof(name)) &&
           strcmp(name, "T:qrxmos-test") == 0);
     check("DeleteFile", DeleteFile("file.txt") && !Lock("file.txt", SHARED_LOCK));
+    /* deleted while open (Gecko's anonymous temporary files): the handle keeps
+     * working, the file goes with the Close */
+    f = Open("temp.bin", MODE_NEWFILE);
+    n = DeleteFile("temp.bin");
+    check("DeleteFile while open", f != 0 && n != 0);
+    check("... and the handle still works", Write(f, text, 9) == 9 && Seek(f, 0, OFFSET_BEGINNING) == 9 &&
+          Read(f, buf, 9) == 9 && buf[5] == 'o');
+    Close(f);
+    {
+        BPTR t = Lock("temp.bin", SHARED_LOCK);
+        check("... gone after Close", t == 0);
+        if (t)
+            UnLock(t);
+    }
     CurrentDir(old);
     UnLock(l);
     check("DeleteFile dir", DeleteFile("T:qrxmos-test"));

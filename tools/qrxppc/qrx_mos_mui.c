@@ -410,6 +410,9 @@ static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
     case MT_STRARR:
         return str_array(m, v);
     case MT_HOOK:
+        /* special values (MUIV_List_ConstructHook_String = -1 ...) are no hooks */
+        if (v < 0x1000u || v >= 0xFFFFF000u)
+            return num(v);
         return (IPTR)host_hook(m, v, 0);
     case MT_MIXED:
         return (v >= 0x100000u && v < m->mem_size) ? (IPTR)G(v) : num(v);
@@ -454,10 +457,55 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
     return t;
 }
 
+/* A host list of objects (MUIA_Group_ChildList, MUIA_Family_List,
+ * MUIA_Application_WindowList) as a guest MinList of their proxies, linked
+ * through the MinNode in front of each proxy (as BOOPSI's _Object): the
+ * program walks it with NextObject.  One list head per host list. */
+static uint32_t guest_object_list(qrx_mos_t *m, struct List *l)
+{
+    static struct { qrx_mos_t *m; struct List *host; uint32_t head; } heads[64];
+    static unsigned next_slot;
+    uint32_t head = 0, prev, i;
+    APTR state;
+    Object *o;
+    if (!l)
+        return 0;
+    for (i = 0; i < 64; i++)
+        if (heads[i].m == m && heads[i].host == l)
+            head = heads[i].head;
+    if (!head) {
+        head = qrx_mos_alloc(m, 12, MEMF_CLEAR);
+        if (!head)
+            return 0;
+        i = next_slot++ % 64u;
+        heads[i].m = m;
+        heads[i].host = l;
+        heads[i].head = head;
+    }
+    /* MinList: mlh_Head 0, mlh_Tail 4 (0), mlh_TailPred 8 */
+    prev = head;
+    state = (APTR)l->lh_Head;
+    while ((o = NextObject(&state)) != NULL) {
+        uint32_t g = proxy(m, o);
+        if (!g)
+            continue;
+        WR32(prev, g - 12);                 /* prev->mln_Succ */
+        WR32(g - 12 + 4, prev);             /* node->mln_Pred */
+        prev = g - 12;
+    }
+    WR32(prev, head + 4);                   /* the last one's successor: the tail */
+    WR32(head + 4, 0);
+    WR32(head + 8, prev);
+    return head;
+}
+
 /* host attribute value -> guest */
 static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 {
     uint8_t *p = (uint8_t *)v;
+    if (attr == QRX_MUIA_Group_ChildList || attr == QRX_MUIA_Family_List ||
+        attr == QRX_MUIA_Application_WindowList)
+        return guest_object_list(m, (struct List *)v);
     switch (attr_kind(attr)) {
     case MT_OBJ:
         return proxy(m, (Object *)v);

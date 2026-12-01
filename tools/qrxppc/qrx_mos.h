@@ -100,6 +100,8 @@ typedef struct {
     uint32_t guest;      /* guest struct FileHandle */
     int interactive;
     int ungot;           /* UnGetC character, -1 if none */
+    char *host;          /* the host path of an opened file (malloc), or NULL */
+    int delete_on_close; /* DeleteFile while open: deleted with the last Close */
 } qrx_mos_file_t;
 
 typedef struct {
