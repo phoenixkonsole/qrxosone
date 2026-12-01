@@ -381,6 +381,7 @@ extern const qrx_mos_libdef_t qrx_mos_intuition_lib;
 extern const qrx_mos_libdef_t qrx_mos_graphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_locale_lib;
 extern const qrx_mos_libdef_t qrx_mos_timer_dev;
+extern const qrx_mos_libdef_t qrx_mos_ahi_dev;
 extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
 extern const qrx_mos_libdef_t qrx_mos_diskfont_lib;
@@ -444,5 +445,14 @@ void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);
 
 void qrx_mos_sync_tb(void);
 void qrx_mos_dump_timers(qrx_mos_t *m);
+void qrx_mos_reply_io(qrx_mos_t *m, uint32_t io);
+/* ahi.device (qrx_mos_ahi.c) */
+uint64_t qrx_mos_ahi_pump(qrx_mos_t *m);
+int qrx_mos_ahi_begin(qrx_mos_t *m, uint32_t io);
+int qrx_mos_ahi_pending(qrx_mos_t *m, uint32_t io);
+int qrx_mos_ahi_abort(qrx_mos_t *m, uint32_t io);
+void qrx_mos_ahi_close(qrx_mos_t *m, uint32_t io);
+int qrx_mos_ahi_board(void);
+extern unsigned long qrx_mos_ahi_frames;
 
 #endif
