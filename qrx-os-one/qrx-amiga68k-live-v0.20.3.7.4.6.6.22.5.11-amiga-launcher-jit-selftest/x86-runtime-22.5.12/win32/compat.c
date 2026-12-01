@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/time.h>
 #ifdef __AROS__
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -58,11 +59,15 @@ FN(c_arg0) { (void)w; return a[0]; }
 FN(c_fail_mm) { UNUSED; return 2u; /* MMSYSERR_BADDEVICEID */ }
 
 /* ================================================================ synchronisation */
-#define MAXSYNC 256
-#define SYNC_BASE 0x7E300000u
-enum { S_FREE, S_EVENT, S_MUTEX, S_SEM };
-typedef struct { int type, manual; int32_t count, max; uint32_t owner; int rec; char name[64]; } qsync;
+#define MAXSYNC 1024
+#define SYNC_BASE 0x7E310000u                   /* above the child-process handles (0x7E300000..) */
+enum { S_FREE, S_EVENT, S_MUTEX, S_SEM, S_TIMER };
+/* a timer is an event that becomes signalled when due (monotonic ms), again every period ms */
+typedef struct { int type, manual; int32_t count, max; uint32_t owner; int rec; char name[64]; uint64_t due, period; int refs; } qsync;   /* refs: handles to it (DuplicateHandle, Open*) */
 static qsync g_s[MAXSYNC];
+uint32_t qw_sync_cur_tid;                       /* qrx-win64: the calling thread of the x64 bridge (0: qrx-win32's own threads) */
+static uint32_t me_id(void) { extern uint32_t qw_thread_current_id(void); return qw_sync_cur_tid ? qw_sync_cur_tid : qw_thread_current_id(); }
+static uint64_t mono_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return (uint64_t)tv.tv_sec * 1000u + (uint64_t)(tv.tv_usec / 1000); }
 
 static uint32_t sync_new(qwin *w, int type, int32_t count, int32_t max, int manual, uint32_t nameptr)
 {
@@ -72,17 +77,32 @@ static uint32_t sync_new(qwin *w, int type, int32_t count, int32_t max, int manu
     if (name[0]) {
         for (i = 0; i < MAXSYNC; i++) if (g_s[i].type == type && !strcmp(g_s[i].name, name)) {
             w->last_error = 183;                 /* ERROR_ALREADY_EXISTS */
+            g_s[i].refs++;
             return SYNC_BASE + (uint32_t)i * 4u;
         }
     }
     w->last_error = 0;
     for (i = 0; i < MAXSYNC; i++) if (g_s[i].type == S_FREE) {
         memset(&g_s[i], 0, sizeof(g_s[i]));
-        g_s[i].type = type; g_s[i].count = count; g_s[i].max = max; g_s[i].manual = manual;
+        g_s[i].type = type; g_s[i].count = count; g_s[i].max = max; g_s[i].manual = manual; g_s[i].refs = 1;
         snprintf(g_s[i].name, sizeof(g_s[i].name), "%s", name);
         return SYNC_BASE + (uint32_t)i * 4u;
     }
     return 0;
+}
+/* the W forms: the name as ANSI in guest memory for sync_new */
+static uint32_t sync_new_w(qwin *w, int type, int32_t count, int32_t max, int manual, uint32_t wname)
+{
+    uint32_t r, tmp = 0;
+    if (wname) {
+        wchar16 t[64]; char n[64]; uint32_t i;
+        qw_rd_wstr(w, wname, t, 64); w2a(n, t, 64);
+        tmp = qw_alloc(w, (uint32_t)strlen(n) + 1);
+        for (i = 0; i <= strlen(n); i++) x86_wr8(C, tmp + i, (uint8_t)n[i]);
+    }
+    r = sync_new(w, type, count, max, manual, tmp);
+    if (tmp) qw_free(w, tmp);
+    return r;
 }
 static qsync *sync_of(uint32_t h)
 {
@@ -97,6 +117,56 @@ FN(c_CreateMutexA) {
     return h;
 }
 FN(c_CreateSemaphoreA) { return sync_new(w, S_SEM, (int32_t)a[1], (int32_t)a[2], 0, a[3]); }
+FN(c_CreateEventW) { return sync_new_w(w, S_EVENT, a[2] ? 1 : 0, 1, a[1] != 0, a[3]); }
+FN(c_CreateEventExW) { return sync_new_w(w, S_EVENT, (a[2] & 2) ? 1 : 0, 1, (a[2] & 1) != 0, a[1]); }   /* (sa, name, flags: MANUAL_RESET 1, INITIAL_SET 2, access) */
+FN(c_CreateMutexW) {
+    uint32_t h = sync_new_w(w, S_MUTEX, 1, 1, 0, a[2]);
+    qsync *s = sync_of(h);
+    if (s && a[1] && !s->owner) { s->owner = me_id(); s->rec = 1; s->count = 0; }
+    return h;
+}
+FN(c_CreateMutexExW) { uint32_t b[3] = { a[0], a[2] & 1, a[1] }; return c_CreateMutexW(w, b); }   /* (sa, name, flags: INITIAL_OWNER 1, access) */
+FN(c_CreateSemaphoreW) { return sync_new_w(w, S_SEM, (int32_t)a[1], (int32_t)a[2], 0, a[3]); }
+FN(c_CreateSemaphoreExW) { return sync_new_w(w, S_SEM, (int32_t)a[1], (int32_t)a[2], 0, a[3]); }
+/* OpenEventW/OpenMutexW/OpenSemaphoreW(access, inherit, name): an object of that name */
+static uint32_t sync_open_w(qwin *w, uint32_t wname, int type)
+{
+    wchar16 t[64]; char n[64]; int i;
+    qw_rd_wstr(w, wname, t, 64); w2a(n, t, 64);
+    for (i = 0; i < MAXSYNC; i++) if (g_s[i].type == type && n[0] && !strcmp(g_s[i].name, n)) { g_s[i].refs++; return SYNC_BASE + (uint32_t)i * 4u; }
+    w->last_error = 2;
+    return 0;
+}
+FN(c_OpenEventW) { return sync_open_w(w, a[2], S_EVENT); }
+FN(c_OpenMutexW) { return sync_open_w(w, a[2], S_MUTEX); }
+FN(c_OpenSemaphoreW) { return sync_open_w(w, a[2], S_SEM); }
+/* waitable timers: CreateWaitableTimerW(sa, manual, name), ...ExW(sa, name, flags: MANUAL_RESET 1, access) */
+FN(c_CreateWaitableTimerW) { return sync_new_w(w, S_TIMER, 0, 1, a[1] != 0, a[2]); }
+FN(c_CreateWaitableTimerExW) { return sync_new_w(w, S_TIMER, 0, 1, (a[2] & 1) != 0, a[1]); }
+/* SetWaitableTimer(h, LARGE_INTEGER *due, period, routine, arg, resume): due < 0 relative in 100 ns, else a FILETIME */
+FN(c_SetWaitableTimer) {
+    qsync *s = sync_of(a[0]);
+    int64_t due;
+    uint64_t ms;
+    if (!s || s->type != S_TIMER) { w->last_error = 6; return 0; }
+    due = (int64_t)((uint64_t)RD32(a[1]) | (uint64_t)RD32(a[1] + 4) << 32);
+    if (due < 0) ms = (uint64_t)(-due) / 10000u;
+    else {
+        struct timeval tv; uint64_t now;
+        gettimeofday(&tv, NULL);
+        now = ((uint64_t)tv.tv_sec + 11644473600ull) * 10000000ull + (uint64_t)tv.tv_usec * 10u;
+        ms = (uint64_t)due > now ? ((uint64_t)due - now) / 10000u : 0;
+    }
+    s->count = 0; s->due = mono_ms() + ms + (ms == 0); s->period = a[2];
+    return 1;
+}
+FN(c_CancelWaitableTimer) { qsync *s = sync_of(a[0]); UNUSED; if (!s || s->type != S_TIMER) return 0; s->due = 0; return 1; }
+static void timer_due(qsync *s)
+{
+    if (s->type != S_TIMER || !s->due || mono_ms() < s->due) return;
+    s->count = 1;
+    s->due = s->period ? mono_ms() + s->period : 0;
+}
 FN(c_SetEvent) { qsync *s = sync_of(a[0]); UNUSED; if (!s) return 0; s->count = 1; return 1; }
 FN(c_ResetEvent) { qsync *s = sync_of(a[0]); UNUSED; if (!s) return 0; s->count = 0; return 1; }
 FN(c_PulseEvent) {
@@ -111,7 +181,7 @@ FN(c_PulseEvent) {
 FN(c_ReleaseMutex) {
     qsync *s = sync_of(a[0]);
     UNUSED;
-    if (!s || s->type != S_MUTEX || s->owner != qw_thread_current_id()) return 0;
+    if (!s || s->type != S_MUTEX || s->owner != me_id()) return 0;
     if (--s->rec <= 0) { s->rec = 0; s->owner = 0; s->count = 1; }
     return 1;
 }
@@ -133,15 +203,27 @@ static int sig_try(qwin *w, uint32_t h, int take)
     if (t >= 0) return t;
     s = sync_of(h);
     if (!s) return 1;
+    timer_due(s);
     if (s->type == S_MUTEX) {
-        uint32_t me = qw_thread_current_id();
+        uint32_t me = me_id();
         if (s->owner && s->owner != me) return 0;
         if (take) { s->owner = me; s->rec++; s->count = 0; }
         return 1;
     }
     if (s->count <= 0) return 0;
-    if (take && !(s->type == S_EVENT && s->manual)) s->count--;
+    if (take && !((s->type == S_EVENT || s->type == S_TIMER) && s->manual)) s->count--;
     return 1;
+}
+/* qrx-win64: is h signalled for thread tid (taken when consume)? 1 yes, 0 no, -1 not an object of these */
+int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume)
+{
+    uint32_t keep = qw_sync_cur_tid;
+    int r;
+    if (!sync_of(h) && qw_proc_signalled(w, h) < 0) return -1;
+    qw_sync_cur_tid = tid;
+    r = sig_try(w, h, consume);
+    qw_sync_cur_tid = keep;
+    return r;
 }
 static uint32_t wait_many(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms)
 {
@@ -171,7 +253,7 @@ FN(c_WaitForMultipleObjects) {
 }
 FN(c_CloseHandle) {
     qsync *s = sync_of(a[0]);
-    if (s) { s->type = S_FREE; return 1; }
+    if (s) { if (--s->refs <= 0) s->type = S_FREE; return 1; }
     if (qw_thread_handle_index(a[0]) >= 0) return 1;
     if (qw_proc_close(a[0])) return 1;
     return qw_file_close(w, a[0]);
@@ -537,7 +619,7 @@ FN(c_LeaveCriticalSection) {
 }
 FN(c_TlsGetValue) { return a[0] < 64 ? RD32(qw_thread_current_teb() + 0x1000 + a[0] * 4) : 0; }
 FN(c_TlsSetValue) { if (a[0] < 64) WR32(qw_thread_current_teb() + 0x1000 + a[0] * 4, a[1]); return 1; }
-FN(c_DuplicateHandle) { if (a[3]) WR32(a[3], a[1] == 0xFFFFFFFEu ? qw_thread_current_handle(w) : a[1]); return 1; }
+FN(c_DuplicateHandle) { qsync *s = sync_of(a[1]); if (s && !(a[6] & 1)) s->refs++;   /* DUPLICATE_CLOSE_SOURCE: the same count */ if (a[3]) WR32(a[3], a[1] == 0xFFFFFFFEu ? qw_thread_current_handle(w) : a[1]); return 1; }
 
 /* ================================================================ registry */
 /* One registry for all programs, as on Windows: an installer's entries must reach the
@@ -2305,6 +2387,11 @@ const qhle qw_compat[] = {
     K("SuspendThread", qw_api_SuspendThread, 1), K("TerminateThread", qw_api_TerminateThread, 2), K("GetExitCodeThread", qw_api_GetExitCodeThread, 2),
     K("SetThreadPriority", c_SetThreadPriority, 2), K("GetThreadPriority", c_GetThreadPriority, 1), K("GetPriorityClass", c_GetPriorityClass, 1), K("SetPriorityClass", c_SetPriorityClass, 2), K("GlobalUnlock", c_GlobalUnlock, 1),
     K("CreateEventA", c_CreateEventA, 4), K("CreateMutexA", c_CreateMutexA, 3), K("CreateSemaphoreA", c_CreateSemaphoreA, 4),
+    K("CreateEventW", c_CreateEventW, 4), K("CreateEventExW", c_CreateEventExW, 4), K("CreateMutexW", c_CreateMutexW, 3), K("CreateMutexExW", c_CreateMutexExW, 4),
+    K("CreateSemaphoreW", c_CreateSemaphoreW, 4), K("CreateSemaphoreExW", c_CreateSemaphoreExW, 6),
+    K("OpenEventW", c_OpenEventW, 3), K("OpenMutexW", c_OpenMutexW, 3), K("OpenSemaphoreW", c_OpenSemaphoreW, 3),
+    K("CreateWaitableTimerW", c_CreateWaitableTimerW, 3), K("CreateWaitableTimerA", c_CreateWaitableTimerW, 3), K("CreateWaitableTimerExW", c_CreateWaitableTimerExW, 4),
+    K("SetWaitableTimer", c_SetWaitableTimer, 6), K("SetWaitableTimerEx", c_SetWaitableTimer, 7), K("CancelWaitableTimer", c_CancelWaitableTimer, 1),
     K("SetEvent", c_SetEvent, 1), K("ResetEvent", c_ResetEvent, 1), K("PulseEvent", c_PulseEvent, 1),
     K("ReleaseMutex", c_ReleaseMutex, 1), K("ReleaseSemaphore", c_ReleaseSemaphore, 3),
     K("WaitForSingleObject", c_WaitForSingleObject, 2), K("WaitForMultipleObjects", c_WaitForMultipleObjects, 4),

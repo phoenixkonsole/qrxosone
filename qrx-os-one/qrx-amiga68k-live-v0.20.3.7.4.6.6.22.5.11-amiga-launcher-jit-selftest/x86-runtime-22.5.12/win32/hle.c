@@ -11,10 +11,16 @@ void qw_log(qwin *w, const char *fmt, ...)
 {
     va_list ap;
     FILE *f = w && w->log ? w->log : stderr;
+    static long long written, cap = -1;                 /* QRX_WIN_LOG_MAX (MB, default 256): a runaway log stops there */
+    int n;
+    if (cap < 0) { const char *e = getenv("QRX_WIN_LOG_MAX"); cap = (e ? atoll(e) : 256) << 20; }
+    if (cap && written > cap) return;
     va_start(ap, fmt);
     fputs("qrx-win32: ", f);
-    vfprintf(f, fmt, ap);
+    n = vfprintf(f, fmt, ap);
     fputc('\n', f);
+    written += n > 0 ? n + 12 : 12;
+    if (cap && written > cap) fprintf(f, "qrx-win32: log limit (QRX_WIN_LOG_MAX=%lld MB) reached, no more log\n", cap >> 20);
     fflush(f);
     va_end(ap);
 }
