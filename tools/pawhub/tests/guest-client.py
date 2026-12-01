@@ -85,6 +85,21 @@ for args, stdin, mutates in CASES:
         fails += 1
         print('   guest:', code, out[:400], err[:300])
         print('   git:  ', exp[:400])
+# in parallel: 8 connections at once (one server thread each, on 2+ cores) on the same repository:
+# the repository cache's lock and condition, the static mutexes of the server and of libpthread
+import concurrent.futures
+PAR = [['--no-optional-locks', 'status', '--untracked-files=all', '--branch', '--porcelain=2', '-z'],
+       ['log', '--date=raw', '--max-count=100', '-z', LOG, '--no-show-signature', '--no-color', '--'],
+       ['for-each-ref', '--format=%00%(refname)%00%(objectname)%00', 'refs/heads'],
+       ['rev-list', '--left-right', '--count', '--end-of-options', 'main...from-guest', '--']]
+expect = {tuple(a): git_local(a)[1] for a in PAR}
+t0 = time.time()
+with concurrent.futures.ThreadPoolExecutor(8) as ex:
+    jobs = [ex.submit(git_remote, PAR[i % len(PAR)], b'', ENV) for i in range(32)]
+    res = [(PAR[i % len(PAR)], j.result()) for i, j in enumerate(jobs)]
+bad = sum(1 for a, r in res if r[0] != 0 or r[1] != expect[tuple(a)])
+print(f"{'ok  ' if not bad else 'FAIL'} {(time.time() - t0) * 1000:8.0f} ms  32 calls on 8 connections at once ({bad} wrong)")
+fails += 1 if bad else 0
 print('API PASS' if not fails else f'API FAIL ({fails})')
 try:
     urllib.request.urlopen(base + 'ping', timeout=5).read()

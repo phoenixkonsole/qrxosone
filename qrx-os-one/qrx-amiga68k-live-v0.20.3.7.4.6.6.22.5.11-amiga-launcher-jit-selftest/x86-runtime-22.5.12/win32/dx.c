@@ -268,6 +268,20 @@ static void present(qwin *w, dxobj *prim)
     /* No DirectDraw palette: the screen shows the system palette, which GDI programs set. */
     const uint32_t *pal = prim->pal >= 0 ? g_o[prim->pal].ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
     int x, y, ww, hh;
+    {   /* display gamma (QRX_GAMMA, see hle.c) on the colours an 8-bit screen shows */
+        static uint32_t gpal[256];
+        static uint8_t lut[256];
+        static float have = 1.f;
+        const char *e = getenv("QRX_GAMMA");
+        float g = e ? (float)atof(e) : 1.f;
+        if (!(g > 0.2f && g < 5.f)) g = 1.f;
+        if (g != have) { int i; have = g; for (i = 0; i < 256; i++) lut[i] = (uint8_t)(255.f * powf((float)i / 255.f, 1.f / g) + 0.5f); }
+        if (g != 1.f && pal) {
+            int i;
+            for (i = 0; i < 256; i++) { uint32_t v = pal[i]; gpal[i] = (v & 0xFF000000u) | (uint32_t)lut[v >> 16 & 255u] << 16 | (uint32_t)lut[v >> 8 & 255u] << 8 | lut[v & 255u]; }
+            pal = gpal;
+        }
+    }
     if (!t) return;
     t = win_top(w, t);
     if (!t) return;

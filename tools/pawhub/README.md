@@ -99,6 +99,13 @@ Device-Flow über eine **eigene** PawHub-OAuth-App. GitHub Desktops OAuth-App wi
   `tests/run-guest-server.sh`: 15 Aufrufe wie aus der Oberfläche (rev-parse, status, for-each-ref, log,
   Commit-Dateien, Diff, Tags, Branch anlegen, Stagen, Commit, Checkout, ahead/behind) sind gleich zu git
   auf einer Kopie, der Commit im Gast hat denselben SHA. Dauer je Aufruf im emulierten Gast: 16–460 ms.
+  Dazu 32 Aufrufe über 8 gleichzeitige Verbindungen (je ein Server-Thread) auf dasselbe Repository:
+  alle gleich zu git, ohne Fehler auf 2 und 4 Kernen.
+- **SMP und libpthread (1.12.2026):** `pawhub-server` nutzt statisch initialisierte Mutexe
+  (`PTHREAD_MUTEX_INITIALIZER`: Repository-Cache, Zugangsdaten, statische Dateien). AROS 64s libpthread
+  richtete solche Objekte beim ersten Gebrauch ohne Sperre ein; zwei Threads gleichzeitig konnten den
+  Semaphor zerstören und beide Kerne anhalten (`tools/armithlon/aros-qrx/README.md`, „pthread: statically
+  initialised mutexes on SMP“). Das Paket ist mit der behobenen libpthread gelinkt (`_pthread_*_lazyinit`).
 - **Oberfläche (Chromium mit abgeschaltetem WebAssembly wie ThunderCat, gegen `pawhub-server.host`):
   9/9 Schritte PASS.** `tests/ui-test.js`: Repository öffnen (Kommandozeilen-Argument), Änderungen, Diff
   mit Syntaxfarben, Commit, Verlauf, Branch-Liste, Menüleiste, neuer Branch über `Strg+Umschalt+N`,
