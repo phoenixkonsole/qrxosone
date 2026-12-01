@@ -153,7 +153,7 @@ kein Python, keine Erweiterungen, keine Datenbank, kein Skia/OpenGL, keine Hilfe
 | UNO-Brücke | ABI-Test im Gast: PASS |
 | Umwandeln ohne Fenster (`tests/run-headless.sh`, HostFS) | **läuft**: Text, RTF und Flat-ODT nach PDF und Text, sauberes Beenden |
 | **Writer im Fenster auf QRXDesktop** (`tests/run-desktop.sh`) | **läuft**: Dokument geladen und dargestellt, deutsche Oberfläche, nach etwa 90 s ab Systemstart (Bild oben) |
-| App-Store-Archiv | `pawoffice-26.8.3.1-qrx64-1.tar.xz`, im Katalog (`arch m68k64`) mit eigenem Symbol; das Archiv muss noch am Release `appstore-pawoffice-26.8.3.1-1` hängen |
+| App-Store-Archiv | `pawoffice-26.8.3.1-qrx64-1.tar.xz` (81,0 MB, installiert 575 MB, SHA-256 `1c6bd6b1…`), im Katalog (`arch m68k64`) mit eigenem Symbol; das Archiv muss noch am Release `appstore-pawoffice-26.8.3.1-1` hängen |
 
 Im Gast gefunden und behoben (2026-11-29 bis 2026-12-01), jeweils mit `tests/segrun.c` (Rückverfolgung bei einem
 Absturz), den Debug-Ausgaben in der Ladekette und den Proben in `tests/`:
