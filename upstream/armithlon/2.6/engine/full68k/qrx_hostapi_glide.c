@@ -43,7 +43,8 @@ GF(grSstOrigin){NOARGS;origin_lower=a[0]==1;return 0;}
 GF(grBufferClear){
     NOARGS;
     float z=(a[2]&0xFFFFu)/65535.f;
-    qrx_hg_clear(true,true,((a[0]>>16)&255u)/255.f,((a[0]>>8)&255u)/255.f,(a[0]&255u)/255.f,(a[1]&255u)/255.f,z);
+    /* as on a Voodoo: only the buffers whose writes are on (Quake II's MiniGL turns colour off to clear depth) */
+    qrx_hg_clear(st.color_write,st.depth_write,((a[0]>>16)&255u)/255.f,((a[0]>>8)&255u)/255.f,(a[0]&255u)/255.f,(a[1]&255u)/255.f,z);
     return 0;
 }
 GF(grBufferSwap){NOARGS;qrx_hg_present();return 0;}
@@ -80,8 +81,17 @@ static void make(x86cpu *c,uint32_t p,QRXHGVertex *v){
     v->v=(lay.st0<0?0.f:api_float(x86_rd32(c,p+(uint32_t)lay.st0+4u)))/tq*clip_scale_t;
 }
 static uint32_t cur_tex;
+static uint32_t glide_cull;
 static void draw(const QRXHGVertex *v,unsigned n){
     st.texture=tex_on?cur_tex:0;
+    /* Glide takes the sign of the area from the vertices' own x and y; with the origin in the
+       lower left those run up the screen, which turns the sign seen in rows around (Quake II's
+       MiniGL draws its world with GR_CULL_NEGATIVE and the origin there). */
+    {
+        uint32_t m=glide_cull;
+        if(origin_lower&&m)m^=3u;
+        st.cull=m==0?HG_CULL_NONE:m==1?HG_CULL_BACK:HG_CULL_FRONT;
+    }
     qrx_hg_triangles(&st,v,n);
 }
 GF(grDrawTriangle){
@@ -171,7 +181,7 @@ GF(grColorMask){NOARGS;st.color_write=a[0]!=0;return 0;}
 GF(grCullMode){
     NOARGS;
     /* NEGATIVE culls negative signed area, as seen in the screen coordinates. */
-    st.cull=a[0]==0?HG_CULL_NONE:a[0]==1?HG_CULL_BACK:HG_CULL_FRONT;
+    glide_cull=a[0];
     return 0;
 }
 static uint8_t blend(uint32_t f){
@@ -208,6 +218,13 @@ GF(grAlphaCombine){NOARGS;const_alpha=a[2]==1;return 0;}
 #define SLOTS 8192u
 typedef struct { uint32_t start; uint32_t hg; unsigned w,h; bool used; } Slot;
 static Slot slots[SLOTS];
+/* A slot per start address and size: MiniGLs (Quake II's 3dfxgl) download each mipmap level to the
+   same address with only largeLod changed, and the largest one must not be overwritten by the
+   1x1 level; grTexSource then asks for the size it wants. */
+static Slot *slot_for(uint32_t start,unsigned w,unsigned h){
+    uint32_t k=(start>>3)*2654435761u^(uint32_t)w*40503u^(uint32_t)h*9973u;
+    return &slots[k%SLOTS];
+}
 static uint32_t palette[256];
 static void tex_dims(int large,int aspect,unsigned *w,unsigned *h){
     int ls,ar;
@@ -247,7 +264,7 @@ GF(grTexDownloadMipMap){
     uint32_t fmt=x86_rd32(c,info+12),data=x86_rd32(c,info+16);
     unsigned w,h;
     tex_dims(large,aspect,&w,&h);
-    Slot *s=&slots[(start>>3)%SLOTS];
+    Slot *s=slot_for(start,w,h);
     uint8_t *px=malloc((size_t)w*h*4u);
     if(!px)return 0;
     decode(c,data,w,h,fmt,px);
@@ -261,8 +278,8 @@ GF(grTexSource){
     int large=(int)x86_rd32(c,info+4),aspect=(int)x86_rd32(c,info+8);
     unsigned w,h;
     tex_dims(large,aspect,&w,&h);
-    Slot *s=&slots[(start>>3)%SLOTS];
-    cur_tex=s->used?s->hg:0;
+    Slot *s=slot_for(start,w,h);
+    cur_tex=s->used&&s->start==start&&s->w==w&&s->h==h?s->hg:0;
     /* s and t run to 256 along the long side, whatever the texture's real size. */
     unsigned longest=w>h?w:h;
     clip_scale_s=(float)longest/(float)w/256.f;
@@ -361,7 +378,7 @@ GF(grTexDownloadMipMapLevelPartial){
     uint32_t first=a[8],last=a[9];
     if(first>last||first>=h)return 1;
     if(last>=h)last=h-1;
-    Slot *s=&slots[(a[1]>>3)%SLOTS];
+    Slot *s=slot_for(a[1],w,h);
     if(!s->used||s->start!=a[1]||s->w!=w||s->h!=h){
         s->hg=qrx_hg_texture(s->used?s->hg:0,w,h,NULL,true,true,true);
         s->start=a[1];s->w=w;s->h=h;s->used=true;
@@ -389,7 +406,7 @@ GF(guFogGenerateExp){fog_write(c,a[0],0,api_float(a[1]),0);return 0;}
 GF(guFogGenerateExp2){fog_write(c,a[0],1,api_float(a[1]),0);return 0;}
 GF(guFogGenerateLinear){fog_write(c,a[0],2,api_float(a[1]),api_float(a[2]));return 0;}
 /* grGlideGetState/SetState: the program's GrState block keeps a number of a state saved here */
-typedef struct { QRXHGState st; bool tex_on,const_color,const_alpha; float constant[4],css,cst; uint32_t cur_tex; } SavedState;
+typedef struct { QRXHGState st; bool tex_on,const_color,const_alpha; float constant[4],css,cst; uint32_t cur_tex,cull; } SavedState;
 #define SAVED_MAX 64u
 static SavedState saved[SAVED_MAX];
 static uint32_t saved_next;
@@ -397,7 +414,7 @@ GF(grGlideGetState){
     uint32_t i=saved_next++%SAVED_MAX;
     SavedState *v=&saved[i];
     v->st=st;v->tex_on=tex_on;v->const_color=const_color;v->const_alpha=const_alpha;memcpy(v->constant,constant,sizeof constant);
-    v->css=clip_scale_s;v->cst=clip_scale_t;v->cur_tex=cur_tex;
+    v->css=clip_scale_s;v->cst=clip_scale_t;v->cur_tex=cur_tex;v->cull=glide_cull;
     x86_wr32(c,a[0],0x51525853u);x86_wr32(c,a[0]+4,i);
     return 0;
 }
@@ -405,7 +422,7 @@ GF(grGlideSetState){
     if(x86_rd32(c,a[0])!=0x51525853u)return 0;
     const SavedState *v=&saved[x86_rd32(c,a[0]+4)%SAVED_MAX];
     st=v->st;tex_on=v->tex_on;const_color=v->const_color;const_alpha=v->const_alpha;memcpy(constant,v->constant,sizeof constant);
-    clip_scale_s=v->css;clip_scale_t=v->cst;cur_tex=v->cur_tex;
+    clip_scale_s=v->css;clip_scale_t=v->cst;cur_tex=v->cur_tex;glide_cull=v->cull;
     return 0;
 }
 #define API(n,na,f) {n,na,f}

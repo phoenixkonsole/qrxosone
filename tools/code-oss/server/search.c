@@ -234,7 +234,22 @@ typedef struct {
     emit_fn emit;
     void *ectx;
     long files, bytes;
+    pthread_t th[16];             /* workers, started as the queue fills (grep_enqueue) */
+    int nt, started;
 } grep_t;
+
+static void *grep_worker(void *arg);
+
+/* one more worker; with g->mu held. Starting a thread costs more on AROS than a small search, so
+ * a search starts with one and adds one each time the queue holds more than 8 files per worker */
+static void grep_spawn(grep_t *g)
+{
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 256 * 1024);
+    if (pthread_create(&g->th[g->started], &at, grep_worker, g) == 0) g->started++;
+    pthread_attr_destroy(&at);
+}
 
 static size_t u16_cols(const unsigned char *s, size_t n)
 {
@@ -438,6 +453,7 @@ static int grep_enqueue(void *ctx, const char *native, const char *rel, const fs
     if (!stop) {
         if (g->tail) g->tail->next = j; else g->head = j;
         g->tail = j; g->queued++;
+        if (g->started < g->nt && (g->started == 0 || g->queued > 8 * g->started)) grep_spawn(g);
         pthread_cond_signal(&g->cv);
     }
     pthread_mutex_unlock(&g->mu);
@@ -477,21 +493,15 @@ int search_text(const char *root, const grep_opts_t *o, emit_fn emit, void *ctx,
     int nt = o->threads > 0 ? o->threads : plat_cpu_count();
     if (nt < 1) nt = 1;
     if (nt > 16) nt = 16;
-    pthread_t th[16];
-    int started = 0;
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, 256 * 1024);
-    for (int i = 0; i < nt; i++) if (!pthread_create(&th[i], &at, grep_worker, g)) started++;
-    pthread_attr_destroy(&at);
-    if (!started) grep_worker(g);   /* no threads: search in this one after the walk */
+    g->nt = nt;
     walk(root, o->excludes, grep_enqueue, g, cancel, 2000000);
     pthread_mutex_lock(&g->mu);
     g->done_walking = 1;
+    int started = g->started;
     pthread_cond_broadcast(&g->cv);
     pthread_mutex_unlock(&g->mu);
-    if (!started) grep_worker(g);
-    for (int i = 0; i < started; i++) pthread_join(th[i], NULL);
+    if (!started) grep_worker(g);         /* no thread could be started: search in this one */
+    for (int i = 0; i < started; i++) pthread_join(g->th[i], NULL);
     buf_t b; buf_init(&b);
     buf_printf(&b, "{\"done\":1,\"limitHit\":%s,\"files\":%ld,\"bytes\":%ld}\n", g->limit_hit ? "true" : "false", g->files, g->bytes);
     emit(ctx, b.p, b.n);

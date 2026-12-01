@@ -2233,7 +2233,33 @@ FN(u_BeginPaint) {
 }
 FN(u_EndPaint) { dc_release(w, RD32(a[1])); return 1; }
 FN(u_WindowFromDC) { qdc *d = DCP(w, a[0]); return d ? d->win : 0; }
-FN(u_GetDC) { qwnd *x = W(w, a[0]); if (!x) x = active_top(w); if (!x) return 0; return dc_for_window(w, x, 1); }
+/* qrx-win64: programs that wait in MsgWaitForMultipleObjects and fetch with PeekMessage (Chromium) never
+   block in GetMessage, which is what moves the backend's clock (test scripts) on: this does, by ms */
+int qw_user_pump(qwin *w, uint32_t ms)
+{
+    qevent ev;
+    int r;
+    memset(&ev, 0, sizeof(ev));
+    r = qw_be_wait(w, ms, &ev);
+    if (r > 0) { script_event(w, &ev); return 1; }
+    if (r < 0) {                                         /* the script is over: close the program as GetMessage would */
+        qwnd *t = active_top(w);
+        if (!t) w->exiting = 1; else win_post(w, t->h, WM_CLOSE, 0, 0);
+        return -1;
+    }
+    return 0;
+}
+FN(u_GetDC) {
+    qwnd *x = W(w, a[0]);
+    if (!x) x = active_top(w);
+    if (!x && !a[0]) {                                   /* the screen before any window: a DC of the screen's format */
+        const qhle *e = qw_find_hle("gdi32", "CreateCompatibleDC");
+        uint32_t b[1] = { 0 };
+        return e ? e->fn(w, b) : 0;
+    }
+    if (!x) return 0;
+    return dc_for_window(w, x, 1);
+}
 FN(u_ReleaseDC) { dc_release(w, a[1]); return 1; }
 FN(u_InvalidateRect) {
     qwnd *x = W(w, a[0]);

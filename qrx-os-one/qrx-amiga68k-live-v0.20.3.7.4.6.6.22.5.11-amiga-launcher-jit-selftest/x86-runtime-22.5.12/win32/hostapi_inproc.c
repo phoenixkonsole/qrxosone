@@ -62,6 +62,12 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
         if (f->fn == qrx_d3d_unimpl) qw_log(w, "[D3D] %s is not implemented", f->name ? f->name : "?");
         else if ((r >> 28) == 8u) qw_log(w, "[D3D] %s failed: %08x", f->name ? f->name : "?", r);
     }
+    {   /* QRX_API_TRACE=prefix: the host API calls whose names start with it (e.g. "gr") */
+        static const char *pre = (const char *)1;
+        if (pre == (const char *)1) pre = getenv("QRX_API_TRACE");
+        if (pre && f->name && !strncmp(f->name, pre, strlen(pre)))
+            qw_log(w, "host %s(%08x, %08x, %08x, %08x, %08x, %08x) = %08x", f->name, a[0], a[1], a[2], a[3], a[4], a[5], r);
+    }
     if (w->trace) qw_log(w, "host %s(%08x, %08x, %08x, %08x) = %08x", f->name ? f->name : "?", a[0], a[1], a[2], a[3], r);
     if (c->fault) return 1;
     c->r[X86_EAX] = r;

@@ -14,7 +14,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 $CC -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" \
-    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_ppc_door.c" \
+    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_ppc_door.c" "$HERE/qrx_ppc_a64.c" \
     "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lm -o "$W/QRXMorphOS"
 R="$W/QRXMorphOS"
 

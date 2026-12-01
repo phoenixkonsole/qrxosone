@@ -117,6 +117,7 @@ static uint64_t p_WaitNamedPipeW(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t pipe_write(qwin *w, x64cpu *c, int i, uint64_t buf, uint32_t n, uint64_t written, uint64_t ov)
 {
+    if (g_iotrace > 0) qw_log(w, "io: write pipe %x %u bytes ov %llx", W64_PIPE_BASE + (uint32_t)i * 4u, n, (unsigned long long)ov);
     pipeend *p = &g_pipe[i];
     uint64_t h = W64_PIPE_BASE + (uint32_t)i * 4u;
     pipeend *q;
@@ -132,6 +133,7 @@ static uint64_t pipe_write(qwin *w, x64cpu *c, int i, uint64_t buf, uint32_t n, 
 }
 static uint64_t pipe_read(qwin *w, x64cpu *c, int i, uint64_t buf, uint32_t n, uint64_t nread, uint64_t ov)
 {
+    if (g_iotrace > 0) qw_log(w, "io: read pipe %x up to %u ov %llx (%u there)", W64_PIPE_BASE + (uint32_t)i * 4u, n, (unsigned long long)ov, (unsigned)g_pipe[i].len);
     pipeend *p = &g_pipe[i];
     uint64_t h = W64_PIPE_BASE + (uint32_t)i * 4u;
     if (nread) wr32(nread, 0);
@@ -167,6 +169,7 @@ static void pipe_cancel(qwin *w, int i, uint64_t ov)
 static void pipe_close(qwin *w, int i)
 {
     pipeend *p = &g_pipe[i];
+    if (g_iotrace > 0) qw_log(w, "io: close pipe %x (refs %d)", W64_PIPE_BASE + (uint32_t)i * 4u, p->refs);
     if (--p->refs > 0) return;
     pipe_cancel(w, i, 0);
     if (p->peer >= 0 && g_pipe[p->peer].used && g_pipe[p->peer].peer == i) { g_pipe[p->peer].peer_gone = 1; pipe_feed(w, p->peer); }
@@ -236,11 +239,20 @@ static uint64_t hle_fwd(qwin *w, x64cpu *c, const char *name, uint64_t *a)
     after_hle(c);
     return r32 == 0xFFFFFFFFu ? ~0ull : hi64(r32);
 }
+/* a file read or written with an OVERLAPPED: at its Offset/OffsetHigh (SQLite does all its I/O so) */
+static void ov_seek(qwin *w, x64cpu *c, uint64_t h, uint64_t ov)
+{
+    uint32_t hi = tmp32(w, 4);
+    wr32(hi, rd32(ov + 20));
+    hle_call(w, "kernel32", "SetFilePointer", 4, (uint32_t)h, rd32(ov + 16), hi, 0);
+    tfree(w, hi);
+}
 static uint64_t p_ReadFile(qwin *w, x64cpu *c, uint64_t *a)
 {
     int i = pipe_idx(A(0));
     if (i >= 0) return pipe_read(w, c, i, A(1), (uint32_t)A(2), A(3), A(4));
-    {   uint64_t r = hle_fwd(w, c, "ReadFile", a);
+    if (A(4)) ov_seek(w, c, A(0), A(4));
+    {   uint64_t b[16] = { A(0), A(1), A(2), A(3), 0 }, r = hle_fwd(w, c, "ReadFile", b);   /* the 64-bit OVERLAPPED stays here */
         if (r && A(4)) { wr64(A(4), 0); wr64(A(4) + 8, A(3) ? rd32(A(3)) : 0); ov_complete(w, A(0), A(4), 0, A(3) ? rd32(A(3)) : 0, 1); }   /* files finish at once */
         return r; }
 }
@@ -248,7 +260,8 @@ static uint64_t p_WriteFile(qwin *w, x64cpu *c, uint64_t *a)
 {
     int i = pipe_idx(A(0));
     if (i >= 0) return pipe_write(w, c, i, A(1), (uint32_t)A(2), A(3), A(4));
-    {   uint64_t r = hle_fwd(w, c, "WriteFile", a);
+    if (A(4)) ov_seek(w, c, A(0), A(4));
+    {   uint64_t b[16] = { A(0), A(1), A(2), A(3), 0 }, r = hle_fwd(w, c, "WriteFile", b);
         if (r && A(4)) ov_complete(w, A(0), A(4), 0, A(3) ? rd32(A(3)) : (uint32_t)A(2), 1);
         return r; }
 }
@@ -261,3 +274,12 @@ static uint64_t p_CreateFileW(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t p_GetFileType(qwin *w, x64cpu *c, uint64_t *a) { if (pipe_idx(A(0)) >= 0) return 3; return hle_fwd(w, c, "GetFileType", a); }   /* FILE_TYPE_PIPE */
 static uint64_t p_FlushFileBuffers(qwin *w, x64cpu *c, uint64_t *a) { if (pipe_idx(A(0)) >= 0) return 1; return hle_fwd(w, c, "FlushFileBuffers", a); }
+/* ReadDirectoryChangesW(dir, buf, len, subtree, filter, bytes*, ov, routine): no change notices
+   here; an overlapped call stays pending (until CancelIo or the handle closes), a plain one fails */
+static uint64_t p_ReadDirectoryChangesW(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (!A(6)) { w->last_error = 50; return 0; }                      /* ERROR_NOT_SUPPORTED */
+    wr64(A(6), 0x103); wr64(A(6) + 8, 0);
+    if (A(5)) wr32(A(5), 0);
+    return 1;
+}

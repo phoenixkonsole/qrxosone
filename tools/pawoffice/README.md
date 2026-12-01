@@ -50,7 +50,14 @@ tools/pawoffice/package-appstore.sh OUT 1
 Hostpakete (Ubuntu 24.04): `meson` ≥ 1.4 (pip), `gperf flex bison xsltproc gawk nasm zip unzip libxml2-utils
 gettext libglib2.0-dev-bin libcairo2-dev fontforge python3-fontforge`.
 
-**Umgebung des Baus vom 2026-11-29** (auf diesem Zweig): der Compiler aus `tools/armithlon/ec64-llvm` dieses Zweigs
+**Umgebung seit 2026-12-01:** AROS 64 aus `prebuilt-toolchains` f5fa148 (SMP-Korrekturen, lange Namen,
+HostFS), die GIMP-Werkzeuge dieses Zweigs (`tools/gimp`, ihre POSIX-Schicht liegt jetzt in `libqrxaroscompat`) mit
+der Hardware-FPU (`-mhard-float`), der Compiler dieses Zweigs; darauf neu gebaut: `libqrxaroscompat`, Builtins,
+libc++, die 21 Bibliotheken (Präfix `/APPS/pawoffice`) und PawOffice. Gegenüber dem Bau davor brauchte es nur
+`-lunwind` beim Linken, schwache Stack-Schutz-Symbole und eine `syslog.h`-Überlagerung (das SDK deklariert `syslog`
+ohne `extern "C"`).
+
+**Umgebung des Baus vom 2026-11-29** (abgelöst): der Compiler aus `tools/armithlon/ec64-llvm` dieses Zweigs
 (`llvm-22.1.2-core.patch` und `llvm-22.1.2-m68k64.patch`, Stand `10ccb6b`, inkrementell im vorhandenen LLVM-Baum
 gebaut und nach `ec64-llvm-22.1.2/bin` kopiert), damit neu gebaut: compiler-rt-Builtins, libc++, die 21 Bibliotheken
 und LibreOffice selbst. Noch ohne den Rest der Umgebung dieses Zweigs: AROS 64 und sein SDK vom 2026-11-24
@@ -121,7 +128,7 @@ kein Python, keine Erweiterungen, keine Datenbank, kein Skia/OpenGL, keine Hilfe
 | `soffice.bin` linken | **gelinkt**: 208 MB Code, 64 MB Rodata; 19 statt 449.066 Abschnitte (`merge-except.ld`, `--force-group-allocation`), gestrippt 492 MB |
 | App-Store-Archiv | `pawoffice-26.8.3.1-qrx64-1.tar.xz` (bis 2026-11-30 `libreoffice-…`: 80,6 MB, installiert 575 MB); noch nicht im Katalog, noch kein Release |
 | UNO-Brücke | ABI-Test im Gast: PASS |
-| **Start im Gast** (EC64-Referenzmaschine, 2 Kerne, 2 GB, HostFS) | **läuft**: `soffice.bin --headless --convert-to pdf` schreibt `hello.pdf` (2026-11-30, 13.759 Bytes, eine Seite, Text und Umlaute richtig, „LibreOffice 26.8.3.1 (M68K64)“); danach ein Absturz beim Beenden (`tests/run-headless.sh`, `QRX_HOSTFS=1`) |
+| **Start im Gast** (EC64-Referenzmaschine, 2 Kerne, 2 GB, HostFS) | **läuft**: `soffice.bin --headless --convert-to pdf` schreibt `hello.pdf` (2026-12-01: eine Seite, Text und Umlaute richtig, „PawOffice 26.8.3.1 (M68K64)“, vom Start bis zur Datei unter einer Minute); danach ein Absturz beim Beenden (`tests/run-headless.sh`, `QRX_HOSTFS=1`) |
 | VCL-Plugin (Fenster) | übersetzt und gelinkt, im Gast nicht getestet |
 
 Im Gast gefunden und behoben (2026-11-29), jeweils mit `tests/segrun.c` (Rückverfolgung bei einem Absturz) und den
@@ -152,9 +159,8 @@ Offen in dieser Reihenfolge:
    (`PhysicalFontFace` → `hb_face_destroy` → `free`), nachdem die PDF-Datei geschrieben ist; der freigegebene Zeiger
    liegt im statischen Speicher des Programms. Die mmap-Nachbildung des GIMP-Stapels allein ist es nicht
    (`tests/mmapprobe.c`: `posix_memalign`/`free` und `mmap`/`munmap` einer Schriftdatei laufen). Selten hängt ein
-   Lauf vorher in einer Schleife außerhalb des Programms: dazu passen die SMP-Fehler im AROS-64-Kern, die dieser
-   Zweig in 87ebaa4 behoben hat (Per-Kern-Daten über eine veraltete A8-Kopie, gegenseitige IPIs); das AROS 64 dieses
-   Rechners ist älter. Beides erst mit dem AROS 64 dieses Zweigs wieder prüfen.
+   Lauf vorher in einer Schleife außerhalb des Programms: dazu passten die SMP-Fehler im alten AROS-64-Kern (87ebaa4).
+   Mit dem AROS 64 aus f5fa148 bleibt der Absturz beim Beenden an derselben Stelle: er ist kein SMP-Fehler.
 2. Die Oberfläche im Fenster (`vcl/aros`) auf dem 64-Bit-Desktop.
 3. **Lange Dateinamen**: Paket (19 Dateien über 30 Zeichen) und Benutzerprofil (bis 64 Zeichen) brauchen ein
    Dateisystem mit langen Namen. Im Test ist das HostFS (`qrxhostfs-handler` und `qrxboot` dieses Zweigs); der App

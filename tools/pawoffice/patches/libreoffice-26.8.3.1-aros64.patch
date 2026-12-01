@@ -2702,6 +2702,34 @@ index 000000000..49ef4eabe
 +#endif
 +
 +/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/solenv/gbuild/platform/aros/include/syslog.h b/solenv/gbuild/platform/aros/include/syslog.h
+new file mode 100644
+index 000000000..4c511e08a
+--- /dev/null
++++ b/solenv/gbuild/platform/aros/include/syslog.h
+@@ -0,0 +1,22 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: the AROS 64 SDK of 2026-11-30 declares syslog() and openlog() (libqrxaroscompat)
++   in sys/syslog.h without extern "C"; sal's salinit.cxx then referenced C++ names that nothing
++   defines. Its declarations get C linkage here. */
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++#include_next <syslog.h>
++#ifdef __cplusplus
++}
++#endif
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
 diff --git a/solenv/gbuild/platform/aros/include/unistd.h b/solenv/gbuild/platform/aros/include/unistd.h
 new file mode 100644
 index 000000000..15dd690dd

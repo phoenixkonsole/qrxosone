@@ -353,3 +353,4 @@ void qrx_hg_texture_sampler(uint32_t id,bool linear,bool wrap_s,bool wrap_t){
 void qrx_hg_texture_free(uint32_t id){
     if(id<MAX_TEXTURES){textures[id].tex=nil;textures[id].sam=nil;curValid=false;}
 }
+void qrx_hg_release(void){}   /* Metal has no current context */
