@@ -139,6 +139,7 @@ typedef struct robj {
     int kind;
     uint32_t id, userdata;
     uint32_t text;                 /* guest string (GA_Text, LABEL_Text, CHOOSER_Title...) */
+    uint32_t image;                /* GA_Image: a label.image whose text a button shows */
     int disabled, selected, readonly;
     /* layout and page */
     int orient, bevel, inner, outer, even;
@@ -294,11 +295,13 @@ static int glyph_of(unsigned char ch)
     return ch < 32 ? 0 : ch - 32;
 }
 
+static int plain_text; /* 1 while drawing list entries: '_' is an ordinary letter there */
+
 static int text_w(const char *s)
 {
     int w = 0;
     for (; *s; s++)
-        if (*s != '_')
+        if (*s != '_' || plain_text)
             w += qrx_font_g[glyph_of((unsigned char)*s)].adv;
     return w;
 }
@@ -310,7 +313,7 @@ static int text(cv_t *c, int x, int y, const char *s, uint32_t col)
     int under = 0;
     for (; *s; s++) {
         int g, i, j;
-        if (*s == '_' && !under) {
+        if (*s == '_' && !under && !plain_text) {
             under = 1;
             continue;
         }
@@ -370,8 +373,13 @@ static void button_face(cv_t *c, int x, int y, int w, int h, int pressed)
 
 #define LINE_H (QRX_FONT_H + 2)
 
+
 static void label_text(qrx_mos_t *m, robj_t *r, char *out, size_t n)
 {
+    if (r && !r->text && r->image && R(r->image) && R(r->image) != r) {
+        gstr(m, R(r->image)->text, out, n);
+        return;
+    }
     gstr(m, r ? r->text : 0, out, n);
 }
 
@@ -434,6 +442,7 @@ static int list_count(qrx_mos_t *m, uint32_t list)
 #define LBN_FLAGS 20u
 #define LBN_USER 24u
 #define LBN_COL0 32u
+#define CI_SIZE 10u /* struct ColumnInfo, packed as in the OS4 SDK */
 #define LBNF_SELECTED 1u
 
 static void item_text(qrx_mos_t *m, robj_t *r, int i, char *out, size_t n)
@@ -728,14 +737,14 @@ static void draw_list(qrx_mos_t *m, cv_t *c, robj_t *r)
     bevel_in(c, r->x, r->y, r->w, r->h);
     fill(c, r->x + 1, r->y + 1, r->w - 2, r->h - 2, C_FIELD);
     if (r->colinfo) {
-        for (cols = 0; cols < 16 && (int16_t)RD16(r->colinfo + 12u * (uint32_t)cols) != -1; cols++)
-            tot += (int16_t)RD16(r->colinfo + 12u * (uint32_t)cols) > 0 ? (int16_t)RD16(r->colinfo + 12u * (uint32_t)cols) : 1;
+        for (cols = 0; cols < 16 && (int16_t)RD16(r->colinfo + CI_SIZE * (uint32_t)cols) != -1; cols++)
+            tot += (int16_t)RD16(r->colinfo + CI_SIZE * (uint32_t)cols) > 0 ? (int16_t)RD16(r->colinfo + CI_SIZE * (uint32_t)cols) : 1;
         if (!cols) cols = 1;
     }
     {
         int x = r->x + 3, avail = r->w - 6 - 14;
         for (i = 0; i < cols; i++) {
-            int wt = r->colinfo ? (int16_t)RD16(r->colinfo + 12u * (uint32_t)i) : 1;
+            int wt = r->colinfo ? (int16_t)RD16(r->colinfo + CI_SIZE * (uint32_t)i) : 1;
             if (wt <= 0) wt = 1;
             colx[i] = x;
             colw[i] = tot ? avail * wt / tot : avail / cols;
@@ -746,7 +755,7 @@ static void draw_list(qrx_mos_t *m, cv_t *c, robj_t *r)
     if (r->titles && r->colinfo) {
         vgrad(c, r->x + 1, y, r->w - 2, LINE_H + 2, 0xFFEDEEEFu, 0xFFCDD0D3u);
         for (i = 0; i < cols; i++) {
-            gstr(m, RD32(r->colinfo + 12u * (uint32_t)i + 4u), t, sizeof(t));
+            gstr(m, RD32(r->colinfo + CI_SIZE * (uint32_t)i + 2u), t, sizeof(t));
             text_in(c, colx[i] + 2, y, colw[i] - 4, LINE_H + 2, t, C_TEXT, 0);
             if (i) fill(c, colx[i] - 2, y + 2, 1, LINE_H - 2, C_SHADOW);
         }
@@ -762,7 +771,9 @@ static void draw_list(qrx_mos_t *m, cv_t *c, robj_t *r)
             fill(c, r->x + 1, y, r->w - 16, LINE_H, C_SEL);
         for (i = 0; i < cols && i < ncol && i < 16; i++) {
             gstr(m, RD32(nd + LBN_COL0 + 8u * (uint32_t)i), t, sizeof(t));
+            plain_text = 1;
             text_in(c, colx[i] + 2, y, colw[i] - 4, LINE_H, t, sel ? C_SELTEXT : C_TEXT, 0);
+            plain_text = 0;
         }
         y += LINE_H;
     }
@@ -1421,6 +1432,9 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         switch (t) {
         case GA_ID: r->id = v; break;
         case GA_UserData: r->userdata = v; break;
+        case GA_Image:
+            r->image = v;
+            break;
         case GA_Text: r->text = v; break;
         case GA_Disabled: r->disabled = v != 0; break;
         case GA_Selected: r->selected = v != 0; break;
@@ -1799,6 +1813,20 @@ static uint32_t new_node(qrx_mos_t *m, int cols)
     return n;
 }
 
+static void lb_copy_text(qrx_mos_t *m, uint32_t nd, uint32_t col)
+{
+    uint32_t s = RD32(nd + LBN_COL0 + 8u * col), cp;
+    char tmp[MAX_TEXT];
+    if (!s)
+        return;
+    gstr(m, s, tmp, sizeof(tmp));
+    cp = qrx_mos_alloc(m, (uint32_t)strlen(tmp) + 1u, 0);
+    if (cp) {
+        qrx_mos_put(m, cp, tmp, (uint32_t)strlen(tmp) + 1u);
+        WR32(nd + LBN_COL0 + 8u * col, cp);
+    }
+}
+
 static void lb_node_attrs(qrx_mos_t *m, uint32_t nd, uint32_t tags, int get)
 {
     uint32_t g = 0, col = 0, ncols = RD32(nd + LBN_COLS);
@@ -1813,20 +1841,16 @@ static void lb_node_attrs(qrx_mos_t *m, uint32_t nd, uint32_t tags, int get)
         else if (t == LBNA_Dummy + 3) { if (get) { if (v) WR32(v, RD32(nd + LBN_USER)); } else WR32(nd + LBN_USER, v); }
         else if (t == LBNA_Dummy + 5) {                                                         /* LBNCA_Text */
             if (get) { if (v) WR32(v, RD32(nd + LBN_COL0 + 8u * col)); }
-            else WR32(nd + LBN_COL0 + 8u * col, v);
-        } else if (t == LBNA_Dummy + 15 && !get) {                                              /* LBNCA_CopyText */
-            if (v) {
-                uint32_t s = RD32(nd + LBN_COL0 + 8u * col), cp;
-                if (s) {
-                    char tmp[MAX_TEXT];
-                    gstr(m, s, tmp, sizeof(tmp));
-                    cp = qrx_mos_alloc(m, (uint32_t)strlen(tmp) + 1u, 0);
-                    if (cp) {
-                        qrx_mos_put(m, cp, tmp, (uint32_t)strlen(tmp) + 1u);
-                        WR32(nd + LBN_COL0 + 8u * col, cp);
-                    }
-                }
+            else {
+                WR32(nd + LBN_COL0 + 8u * col, v);
+                if (RD32(nd + LBN_COL0 + 8u * col + 4u) & 1u)                               /* copy flag set before */
+                    lb_copy_text(m, nd, col);
             }
+        } else if (t == LBNA_Dummy + 15 && !get) {                                              /* LBNCA_CopyText */
+            /* the flag can come before or after LBNCA_Text: remember it for this column */
+            WR32(nd + LBN_COL0 + 8u * col + 4u, v ? (RD32(nd + LBN_COL0 + 8u * col + 4u) | 1u) : (RD32(nd + LBN_COL0 + 8u * col + 4u) & ~1u));
+            if (v)
+                lb_copy_text(m, nd, col);
         } else if ((t == LBNA_Dummy + 6 || t == LBNA_Dummy + 26) && !get && v) {                /* LBNCA_Integer */
             char tmp[32];
             uint32_t cp;
@@ -1980,23 +2004,23 @@ int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const c
         }
         if (IS("AllocLBColumnInfoA") || IS("AllocLBColumnInfo") || IS("SetLBColumnInfoAttrsA") ||
             IS("SetLBColumnInfoAttrs") || IS("GetLBColumnInfoAttrsA") || IS("GetLBColumnInfoAttrs")) {
-            /* struct ColumnInfo { WORD ci_Width; STRPTR ci_Title; ULONG ci_Flags } (12 bytes) per
+            /* struct ColumnInfo { WORD ci_Width; STRPTR ci_Title; ULONG ci_Flags } (10 bytes, packed) per
              * column, ci_Width -1 ends them; LBCIA_Column picks the one the next tags are for */
             int alloc = name[0] == 'A', get = name[0] == 'G', var = name[nl - 1] != 'A';
             uint32_t ci, tags, n, col = 0, g = 0, k;
             if (alloc) {
                 n = ARG(1) ? ARG(1) : 1u;
-                ci = qrx_mos_alloc(m, 12u * (n + 1u), MEMF_CLEAR);
+                ci = qrx_mos_alloc(m, CI_SIZE * (n + 1u), MEMF_CLEAR);
                 for (k = 0; ci && k < n; k++)
-                    WR16(ci + 12u * k, 1);
+                    WR16(ci + CI_SIZE * k, 1);
                 if (ci)
-                    WR16(ci + 12u * n, 0xFFFF);
+                    WR16(ci + CI_SIZE * n, 0xFFFF);
                 tags = var ? qrx_os4_varargs(m) : ARG(2);
             } else {
                 ci = ARG(1);
                 tags = var ? qrx_os4_varargs(m) : ARG(2);
             }
-            for (n = 0; ci && n < 64 && (int16_t)RD16(ci + 12u * n) != -1; n++)
+            for (n = 0; ci && n < 64 && (int16_t)RD16(ci + CI_SIZE * n) != -1; n++)
                 ;
             while (ci && tags && g++ < 512) {
                 uint32_t t = RD32(tags), v = RD32(tags + 4);
@@ -2005,19 +2029,19 @@ int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const c
                 if (t == 2) { tags = v; continue; }
                 if (t == LBNA_Dummy + 51) col = v < n ? v : 0;
                 else if (t == LBNA_Dummy + 52 || t == LBNA_Dummy + 65) {
-                    if (get) { if (v) WR32(v, RD32(ci + 12u * col + 4u)); }
-                    else if (t == LBNA_Dummy + 52) WR32(ci + 12u * col + 4u, v);
-                    else if (v && RD32(ci + 12u * col + 4u)) {
+                    if (get) { if (v) WR32(v, RD32(ci + CI_SIZE * col + 2u)); }
+                    else if (t == LBNA_Dummy + 52) WR32(ci + CI_SIZE * col + 2u, v);
+                    else if (v && RD32(ci + CI_SIZE * col + 2u)) {
                         char tmp[256];
                         uint32_t cp;
-                        gstr(m, RD32(ci + 12u * col + 4u), tmp, sizeof(tmp));
+                        gstr(m, RD32(ci + CI_SIZE * col + 2u), tmp, sizeof(tmp));
                         if ((cp = qrx_mos_alloc(m, (uint32_t)strlen(tmp) + 1u, 0)) != 0) {
                             qrx_mos_put(m, cp, tmp, (uint32_t)strlen(tmp) + 1u);
-                            WR32(ci + 12u * col + 4u, cp);
+                            WR32(ci + CI_SIZE * col + 2u, cp);
                         }
                     }
                 } else if ((t == LBNA_Dummy + 53 || t == LBNA_Dummy + 54) && !get && (int32_t)v > 0)
-                    WR16(ci + 12u * col, v > 30000u ? 30000u : v);
+                    WR16(ci + CI_SIZE * col, v > 30000u ? 30000u : v);
                 tags += 8;
             }
             *r = alloc ? ci : 0;

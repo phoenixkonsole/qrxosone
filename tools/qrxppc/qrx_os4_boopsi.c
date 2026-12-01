@@ -637,6 +637,11 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
         *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), ARG(2));
         return 1;
     }
+    if (IS("DoGadgetMethodA") && is_obj(ARG(1))) {
+        /* (gadget, window, requester, msg) */
+        *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), ARG(4));
+        return 1;
+    }
     if (IS("IDoSuperMethodA") || IS("ICoerceMethodA")) {
         /* (class, object, msg): the superclass' dispatcher, or the class' own */
         uint32_t cl = ARG(1);
