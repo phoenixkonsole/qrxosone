@@ -137,6 +137,13 @@ enum { RCPU = 19, RRAM = 20, RSIZE = 21, RMAP = 22, RDONE = 23, RFLAGS = 24, RLI
  * Only the way back to the dispatcher writes them to memory, and the prologue (the dispatcher's way
  * in) takes them from there. */
 enum { PEND_NONE, PEND_ADD, PEND_SUB, PEND_LOGIC };
+/* Lazy logic flags: N and Z of the low s bytes of temporary r, V = C = 0, not computed until something
+ * reads them (a condition, a stub, an exit, a call); a later flag setter drops them for nothing. The
+ * register stays reserved meanwhile (tmp). */
+#define PEND_LZ(r, s) (0x100 | (int)(r) | (int)(s) << 4)
+#define IS_LZ(p) (((p) & 0x100) != 0)
+#define LZ_REG(p) ((unsigned)(p) & 15)
+#define LZ_SIZE(p) (((unsigned)(p) >> 4) & 15)
 enum { C_EQ = 0, C_NE, C_HS, C_LO, C_MI, C_PL, C_VS, C_VC, C_HI, C_LS, C_GE, C_LT, C_GT, C_LE, C_AL };
 #define OFF_D(r) ((unsigned)offsetof(qec64_cpu, d) + (r) * 8u)
 #define OFF_A(r) ((unsigned)offsetof(qec64_cpu, a) + (r) * 8u)
@@ -166,7 +173,8 @@ typedef struct {
     int an[16];              /* host register with the new value of An in this instruction, or -1 */
     int dn[16];              /* host register with the new value of Dn (already merged), or -1 */
     int ccr;                 /* host register with the new CCR, or -1 */
-    int pend, pend_start;    /* pending flags now, and when this instruction began */
+    int pend, pend_start;    /* pending flags now, and when this instruction began (as its stubs see them) */
+    int pend_undo;           /* pending flags when this instruction began, to go back to */
     int x_cond;              /* a branch at the end: condition, taken target, fall through */
     uint64_t x_taken, x_next;
     unsigned done;
@@ -197,10 +205,11 @@ static void forget(T *t, bool areg, unsigned r)
 static void uncache_all(T *t) { for (unsigned r = 0; r < 16; r++) t->cd[r] = t->ca[r] = -1; t->pin = 0; }
 static unsigned tmp(T *t)
 {
-    uint32_t busy = (t->alloc | t->pin) & 0xFFFF;
+    uint32_t lz = (IS_LZ(t->pend) ? 1u << LZ_REG(t->pend) : 0) | (IS_LZ(t->pend_start) ? 1u << LZ_REG(t->pend_start) : 0);
+    uint32_t busy = (t->alloc | t->pin | lz) & 0xFFFF;
     if (busy == 0xFFFF && (t->pin & ~t->used & 0xFFFF)) {     /* give up a cached register this instruction has not read */
         uncache(t, 1u << __builtin_ctz(t->pin & ~t->used & 0xFFFF));
-        busy = (t->alloc | t->pin) & 0xFFFF;
+        busy = (t->alloc | t->pin | lz) & 0xFFFF;
     }
     if (busy == 0xFFFF) { t->bad = true; return 15; }
     unsigned h = (unsigned)__builtin_ctz(~busy & 0xFFFF);
@@ -511,9 +520,27 @@ static void st(T *t, const Loc *l, unsigned s, unsigned v)
 
 /* ------------------------------------------------------------------ flags */
 /* The pending flags into the CCR in memory; X stays as it is there. */
+/* host NZCV of lazy logic flags into RFLAGS */
+static void lz_compute(T *t, int pend)
+{
+    unsigned r = LZ_REG(pend), s = LZ_SIZE(pend);
+    if (s != 8) { lsl_i(t, S0, r, 64 - s * 8); r = S0; }
+    ands_r(t, true, ZR, r, r);
+    mrs_nzcv(t, RFLAGS);
+}
+/* Resolving the flags this instruction began with also changes what its later stubs see: a call may
+ * take the lazy register after this, RFLAGS (or the CCR, after flush_flags) has them then. */
+static void lz_resolve(T *t)
+{
+    if (!IS_LZ(t->pend)) return;
+    lz_compute(t, t->pend);
+    if (t->pend_start == t->pend) t->pend_start = PEND_LOGIC;
+    t->pend = PEND_LOGIC;
+}
 static void materialize(T *t, int pend)
 {
     if (pend == PEND_NONE) return;
+    if (IS_LZ(pend)) { lz_compute(t, pend); pend = PEND_LOGIC; }
     lsr_i(t, S0, RFLAGS, 28);                    /* host N Z C V in bits 3..0 */
     ubfx(t, S1, S0, 2, 2); lsl_i(t, S1, S1, 2);  /* N Z at 3, 2 */
     bfi(t, S1, S0, 1, 1);                        /* V at 1 */
@@ -524,7 +551,12 @@ static void materialize(T *t, int pend)
     ubfx(t, S0, S0, 4, 1); bfi(t, S1, S0, 4, 1); /* X as it is */
     strb_(t, S1, RCPU, OFF_CCR);
 }
-static void flush_flags(T *t) { materialize(t, t->pend); t->pend = PEND_NONE; }
+static void flush_flags(T *t)
+{
+    materialize(t, t->pend);
+    if (t->pend_start == t->pend) t->pend_start = PEND_NONE;
+    t->pend = PEND_NONE;
+}
 /* RFLAGS from the CCR in memory, in the ADD form */
 static void rflags_from_ccr(T *t)
 {
@@ -537,6 +569,7 @@ static void rflags_from_ccr(T *t)
 /* the flags into RFLAGS in the ADD form (a block exit): SUB's carry is the borrow's inverse */
 static void canon_flags(T *t)
 {
+    lz_resolve(t);
     if (t->pend == PEND_SUB) emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | RFLAGS);   /* eor x24, x24, #(1 << 29) */
     else if (t->pend == PEND_NONE) rflags_from_ccr(t);
     t->pend = PEND_ADD;
@@ -544,6 +577,7 @@ static void canon_flags(T *t)
 /* logic: N and Z of the low s bytes of v, V = C = 0, X kept */
 static void flags_logic(T *t, unsigned v, unsigned s)
 {
+    if (v < 16) { t->pend = PEND_LZ(v, s); return; }   /* computed when read */
     unsigned n = v;
     if (s != 8) { n = tmp(t); lsl_i(t, n, v, 64 - s * 8); }
     ands_r(t, true, ZR, n, n);
@@ -575,6 +609,7 @@ static unsigned arith(T *t, bool sub, unsigned a, unsigned b, unsigned s, bool f
 static const uint8_t cond_map[16] = { C_AL, 0xFF, C_HI, C_LS, C_HS, C_LO, C_NE, C_EQ, C_VC, C_VS, C_PL, C_MI, C_GE, C_LT, C_GT, C_LE };
 static void ccr_to_nzcv(T *t)
 {
+    lz_resolve(t);
     if (t->pend == PEND_SUB) { msr_nzcv(t, RFLAGS); return; }
     if (t->pend == PEND_ADD || t->pend == PEND_LOGIC) {   /* host C = 68k C there: the inverse is what the conditions want */
         emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | S0);   /* eor x16, x24, #(1 << 29) */
@@ -716,6 +751,7 @@ static void spill_pending(T *t)
 /* Calls fn with up to 4 arguments from temporaries; x0 and x1 have its results after. */
 static void call(T *t, void *fn, const unsigned *args, unsigned n)
 {
+    lz_resolve(t);                             /* its register is gone after the call; RFLAGS (x24) is not */
     unsigned stage[4], k = 0;                  /* the arguments through registers none of them is in */
     for (unsigned h = 15; k < n; h--) {
         bool arg = false;
@@ -1472,7 +1508,7 @@ static int translate_one(T *t)
     memcpy(keep_cd, t->cd, sizeof keep_cd); memcpy(keep_ca, t->ca, sizeof keep_ca);
     for (unsigned r = 0; r < 16; r++) { t->an[r] = -1; t->dn[r] = -1; }
     t->ccr = -1;
-    t->pend_start = t->pend;
+    t->pend_start = t->pend_undo = t->pend;
     t->pfx = 0;
     uint16_t op;
     if (!code16(t, &op)) { t->pc = t->start; return 0; }
@@ -1505,7 +1541,7 @@ static int translate_one(T *t)
     default: res = 0; break;
     }
     if (res == 0 || t->bad) {                               /* undo this instruction's code */
-        t->p = mark; t->nstub = nstub; t->pc = t->start; t->pend = t->pend_start; t->bad = t->p >= t->j->end;
+        t->p = mark; t->nstub = nstub; t->pc = t->start; t->pend = t->pend_undo; t->bad = t->p >= t->j->end;
         memcpy(t->cd, keep_cd, sizeof keep_cd); memcpy(t->ca, keep_ca, sizeof keep_ca); t->pin = keep_pin;   /* its loads are gone too */
         return 0;
     }
