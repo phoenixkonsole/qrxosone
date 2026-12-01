@@ -7,7 +7,7 @@
 # (a script with the s bit runs through Execute). Add a line with tools/armithlon/appstore/add-to-catalog.sh.
 #
 # KittyPlay 1.0 (VLC 3.0.24, QRX OS One 64): tools/vlc/package-appstore.sh (reproducible), the archive also in
-# dist/appstore/; to be attached to the GitHub release appstore-kittyplay-1.0-1 (until then the download fails).
+# dist/appstore/; to be attached to the GitHub release appstore-kittyplay-1.0-2 (until then the download fails).
 # Blender 2.79b: tools/blender/package-appstore.sh (reproducible), attached to the GitHub release
 # appstore-blender-2.79b-1; until that release exists the download fails and nothing is installed.
 # ThunderRaven for AROS 153.8.0 (Thunderbird 153.8.0 source) for QRX OS One 64:
@@ -21,7 +21,7 @@ blender	Blender	3D modelling, animation and rendering	Create	2.79b	10972976	4079
 # GIMP 3.2.8 for QRX OS One 64: tools/gimp/package-appstore.sh (reproducible); to be attached to the GitHub
 # release appstore-gimp-3.2.8-1 (until then the download fails and nothing is installed).
 gimp	GIMP	The image editor: photos, painting, graphics	Create	3.2.8	48853720	328203092	1eadbab33c87bd01d064f8c149f24b851b6dbf4d5bb13587ff35810586569e6f	https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz	Start	The GIMP Development Team; QRX port: Pascal Papara	GPL-3.0-or-later	GIMP 3.2.8, the GNU Image Manipulation Program, as a native program for QRX OS One 64: layers, masks, selections, paths, brushes and over 100 filters and file formats (PNG, JPEG, TIFF, WebP, PSD, GIF, BMP and more), with GEGL processing in the 68100EC64's hardware FPU. Unofficial port, not supported by the GIMP project. Source and patches: tools/gimp in the qrxosone repository.	m68k64
-kittyplay	KittyPlay	The media player: video and music	Play	1.0	3487288	18438821	f34a155777204a43fa68df88c31c0db1d86a3e514d7222e738bf08364b881c07	https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-kittyplay-1.0-1/kittyplay-1.0-qrx-1.tar.xz	Start	QRX, based on VLC media player by VideoLAN	GPL-2.0-or-later	KittyPlay, the media player of QRX OS One 64: MP4, MKV/WebM, AVI, MP3, AAC, FLAC, Opus and more in its own player window, with board sound, for the 68100EC64 FPU. Based on VLC media player 3.0.24 with FFmpeg 7.1.1; VLC is a trademark of VideoLAN, which does not make or endorse KittyPlay.	m68k64
+kittyplay	KittyPlay	The media player: video and music	Play	1.0	3433568	18430245	a68ecd5148c3164d578467cf5329887c8f24dad86f1f5ed13eece34557ebe8d8	https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-kittyplay-1.0-2/kittyplay-1.0-qrx-2.tar.xz	Start	QRX, based on VLC media player by VideoLAN	GPL-2.0-or-later	KittyPlay, the media player of QRX OS One 64: MP4, MKV/WebM, AVI, MP3, AAC, FLAC, Opus and more in its own player window, with board sound, for the 68100EC64 FPU. Based on VLC media player 3.0.24 with FFmpeg 7.1.1; VLC is a trademark of VideoLAN, which does not make or endorse KittyPlay.	m68k64
 # PawHub 1.0 (GitHub Desktop 3.7.1, libgit2 1.9.7) for QRX OS One 64: tools/pawhub/package-appstore.sh
 # (reproducible), the archive also in dist/appstore/; to be attached to the GitHub release
 # appstore-pawhub-1.0-1 (until then the download fails and nothing is installed).
