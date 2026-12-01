@@ -95,3 +95,10 @@ timer.device list lock on SMP (b0673aa), pthread TLS destructors (0f78588), STAC
 it wrote 8 bytes past ie_TimeStamp and stopped build-linux.sh). Checked: boot/run-tests.sh 9 of 9, the 8-core
 selftest 5 of 5 more, ec64-regs.c no lost rounds, smp-timing.c 1 ms waits, a C++ program with std::thread, and
 KittyPlay (MP3, H.264/AAC, MPEG-4/AC-3, VP8/Opus; 60 s H.264 beside QRXDesktop) with QRX_EC64_SMP_SPREAD=1.
+Update (2026-12-01): in `aros64-5b5fd4c-qrx-m68k64` only `AROS/Development/lib/libpthread.a` is new, built with
+`tools/armithlon/aros-qrx/build-pthread.sh` from `claude/qrx-22.5.11` (patch state c787bdd): static mutexes,
+conditions and rwlocks (`PTHREAD_*_INITIALIZER`) are initialized once, also when several cores use them for the
+first time together (`_pthread_mutex_lazyinit`, before: two semaphores, sporadic SMP hangs). Everything else in the
+archive is byte for byte the 2026-11-30 tree. Programs with static mutexes (Qt, std::mutex, KittyPlay) need only a
+relink. Checked: KittyPlay relinked (rev 2) plays MP3, H.264, MPEG-4/AVI and VP8/WebM on 4 cores and H.264 + VP8
+5 of 5 runs on 8 cores with QRX_EC64_SMP_SPREAD=1.
