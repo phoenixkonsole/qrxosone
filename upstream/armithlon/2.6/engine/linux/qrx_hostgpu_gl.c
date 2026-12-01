@@ -80,7 +80,12 @@ static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 static bool current(void)
 {
     if (ctx == EGL_NO_CONTEXT) return false;
-    if (eglGetCurrentContext() != ctx) eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx);
+    if (eglGetCurrentContext() != ctx && !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+        /* current in another thread: the GL calls of this one would go nowhere */
+        static int told;
+        if (!told++) fprintf(stderr, "[HG] eglMakeCurrent failed (%#x): the context is current in another thread\n", (unsigned)eglGetError());
+        return false;
+    }
     return true;
 }
 static GLuint shader(GLenum type, const char *src)
@@ -293,6 +298,12 @@ void qrx_hg_present(void)
     capture_frame();
 }
 uint64_t qrx_hg_frames(void) { return frames; }
+void qrx_hg_release(void)
+{
+    if (ctx == EGL_NO_CONTEXT || eglGetCurrentContext() != ctx) return;
+    flush_batch();                            /* the batch is drawn with this context, before it goes */
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
 void qrx_hg_set_layer(void *l) { layer = l; }
 bool qrx_hg_active(void) { uint64_t t = last_present_us; return t && now_us() - t < 500000u; }
 

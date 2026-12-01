@@ -125,9 +125,31 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/
      for (i = 0; i < size; i++)
        {
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp
---- a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp	2026-07-25 04:56:12.000000000 +0000
-+++ b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp	2026-11-29 21:52:50.090622729 +0000
-@@ -4196,7 +4196,7 @@
+--- a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp
++++ b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp
+@@ -701,6 +701,21 @@
+       }
+     }
+   }
++#if NETGEN_VERSION >= NETGEN_VERSION_STRING(6,2,2105)
++  // Netgen 6.2.21xx and later mesh through their own vertex/edge/face objects, which
++  // OCCGeometry::BuildFMap() makes from the shape maps; the maps above are filled here, so
++  // build those objects from them (BuildShapes: the second half of BuildFMap). Every edge
++  // of a face and every vertex of an edge must be in the maps for that.
++  for ( int i = 1; i <= occgeo.fmap.Extent(); ++i )
++    for ( TopExp_Explorer e( occgeo.fmap( i ), TopAbs_EDGE ); e.More(); e.Next() )
++      if ( !occgeo.emap.Contains( e.Current() ))
++        occgeo.emap.Add( e.Current() );
++  for ( int i = 1; i <= occgeo.emap.Extent(); ++i )
++    for ( TopExp_Explorer v( occgeo.emap( i ), TopAbs_VERTEX ); v.More(); v.Next() )
++      if ( !occgeo.vmap.Contains( v.Current() ))
++        occgeo.vmap.Add( v.Current() );
++  occgeo.BuildShapes();
++#endif
+   occgeo.facemeshstatus.SetSize (occgeo.fmap.Extent());
+   occgeo.facemeshstatus = 0;
+   occgeo.face_maxh_modified.SetSize(occgeo.fmap.Extent());
+@@ -4196,7 +4211,7 @@
    TCollection_AsciiString aGenericName = (char*)aTmpDir.c_str();
    aGenericName += "NETGEN_";
  #ifndef WIN32
@@ -136,6 +158,25 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/
  #else
    aGenericName += _getpid();
  #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_NETGEN_2D_ONLY.cpp b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_NETGEN_2D_ONLY.cpp
+--- a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_NETGEN_2D_ONLY.cpp
++++ b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_NETGEN_2D_ONLY.cpp
+@@ -104,7 +104,15 @@
+     if (perfstepsend == netgen::MESHCONST_OPTSURFACE) {
+       mparams.perfstepsend = netgen::MESHCONST_MESHSURFACE;
+     }
++    // Netgen's faces find the geometry through the mesh (OCCFace::GetBoundary casts
++    // mesh.GetGeometry() to OCCGeometry): give the mesh this geometry while it is meshed,
++    // without owning it (geo lives on the caller's stack)
++    if (!mesh)
++      mesh = make_shared<Mesh>();
++    mesh->SetGeometry(shared_ptr<NetgenGeometry>(&geo, [](NetgenGeometry*) {}));
+     auto result = geo.GenerateMesh(mesh, mparams);
++    if (mesh)
++      mesh->SetGeometry(nullptr);
+     mparams.perfstepsend = perfstepsend;
+     return result;
+   }
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp b/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp
 --- a/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp	2026-07-25 04:56:12.000000000 +0000
 +++ b/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp	2026-11-29 22:03:51.169127307 +0000

@@ -1,6 +1,7 @@
 /* OpenGL 1.1 for x86 programs on the host GPU: fixed function, immediate mode and
  * client arrays, textures, the matrix stacks. Lighting, display lists, and anything
  * newer are absent; calls to those stop the program with an "unimplemented" message. */
+#include <stdio.h>
 #include "qrx_hostapi.h"
 #include "qrx_hostgpu.h"
 #include <math.h>
@@ -272,8 +273,19 @@ GLF(gl_TexImage2D){
     int w=(int)a[3],h=(int)a[4];
     if(w<=0||h<=0||w>4096||h>4096)return 0;
     uint8_t *px=a[8]?to_rgba(c,a[8],w,h,a[6],a[7]):NULL;
+    {   /* QRX_GL_TEXLOG: name, size, format and a checksum of every texture */
+        static int on=-1;
+        if(on<0)on=getenv("QRX_GL_TEXLOG")!=NULL;
+        if(on){
+            uint32_t sum=0;
+            if(px)for(size_t i=0;i<(size_t)w*h*4;i++)sum=sum*31u+px[i];
+            fprintf(stderr,"[GL] tex %u %dx%d fmt %04x type %04x src %08x px %02x%02x%02x%02x sum %08x\n",(unsigned)bound_tex,w,h,(unsigned)a[6],(unsigned)a[7],(unsigned)a[8],
+                    px?px[0]:0,px?px[1]:0,px?px[2]:0,px?px[3]:0,(unsigned)sum);
+        }
+    }
     GLTex *t=&gltex[bound_tex];
     t->hg=qrx_hg_texture(t->hg,(unsigned)w,(unsigned)h,px,t->linear,t->wrap_s,t->wrap_t);
+    if(getenv("QRX_GL_TEXLOG"))fprintf(stderr,"[GL] tex %u -> host %u\n",(unsigned)bound_tex,(unsigned)t->hg);
     t->w=w;t->h=h;
     free(px);
     return 0;
