@@ -115,6 +115,19 @@ static void wb(X64 *x, unsigned r, unsigned h)
     if (x64_host[r] >= 0) mov_rr64(x, (unsigned)x64_host[r], h);
     else frame_st(x, r, h);
 }
+/* rd = rn op b (b: a host register holding the second operand; x86 opc 01 add, 29 sub, 21 and, 09 or,
+ * 31 xor), straight into rd's host register where it has one and b is not in it (or the op commutes).
+ * The x86 flags are the op's either way. */
+static void alu3(X64 *x, bool sf, unsigned opc, unsigned rd, unsigned rn, unsigned b, bool commutes)
+{
+    int dh = rd != 31 ? x64_host[rd] : -1;
+    unsigned a = src(x, rn, HRAX);
+    if (dh >= 0 && (unsigned)dh != b) { mov_rr64(x, (unsigned)dh, a); alu_rr(x, sf, opc, (unsigned)dh, b); return; }
+    if (dh >= 0 && commutes) { alu_rr(x, sf, opc, (unsigned)dh, a); return; }
+    mov_rr64(x, HRAX, a);
+    alu_rr(x, sf, opc, HRAX, b);
+    wb(x, rd, HRAX);
+}
 /* x86 condition code for an AArch64 one with x86 CF = not C; -1: always, -2: never */
 static int x64_cc_natural(unsigned c)
 {
@@ -336,6 +349,12 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             unsigned hw = (w >> 21) & 3;
             uint64_t v = (uint64_t)((w >> 5) & 0xFFFF) << (16 * hw);
             if ((w & 0xFF800000u) == 0x92800000u) v = ~v;
+            while (i + 1 < n && !target[i + 1] && (a[i + 1] & 0xFF80001Fu) == (0xF2800000u | rd)) {   /* the MOVKs after it: one constant */
+                uint32_t k = a[++i];
+                unsigned kh = (k >> 21) & 3;
+                v = (v & ~(UINT64_C(0xFFFF) << (16 * kh))) | (uint64_t)((k >> 5) & 0xFFFF) << (16 * kh);
+                xmap[i] = (uint32_t)(x->p - xbase);
+            }
             unsigned h = rd != 31 && x64_host[rd] >= 0 ? (unsigned)x64_host[rd] : HRAX;
             mov_ri64(x, h, v); if (h == HRAX) wb(x, rd, HRAX);
             continue;
@@ -405,11 +424,9 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             unsigned sh = (w >> 22) & 3, amt = (w >> 10) & 63;
             bool sub = (w >> 30) & 1, setf = (w >> 29) & 1;
             if (sh != 0 || (!sf && amt > 31)) return false;
-            mov_rr64(x, HRAX, src(x, rn, HRAX));
             unsigned b = src(x, rm, HRCX);
             if (amt) { mov_rr64(x, HRCX, b); sh_i(x, 4, HRCX, amt, sf); b = HRCX; }
-            alu_rr(x, sf, sub ? 0x29 : 0x01, HRAX, b);
-            wb(x, rd, HRAX);
+            alu3(x, sf, sub ? 0x29 : 0x01, rd, rn, b, !sub);
             if (setf) kind_for_next = x64_after_flags(x, a, n, i, live, target, sub ? XF_SUB : XF_ADD);
             continue;
         }
@@ -419,12 +436,19 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             bool neg = (w >> 21) & 1;
             if (sh != 0 || amt != 0) return false;
             if (neg && opc == 2) return false;               /* EON: not emitted */
-            mov_rr64(x, HRAX, src(x, rn, HRAX));
+            if (opc == 1 && !neg && rn == 31) {              /* ORR rd, ZR, rm: a move */
+                if (rd == 31) continue;
+                unsigned b = src(x, rm, HRAX);
+                int dh = x64_host[rd];
+                if (!sf) { op_rr(x, false, 0x89, b, dh >= 0 ? (unsigned)dh : HRAX); if (dh < 0) wb(x, rd, HRAX); }   /* mov r32: zero extends */
+                else if (dh >= 0) mov_rr64(x, (unsigned)dh, b);
+                else wb(x, rd, b);
+                continue;
+            }
             unsigned b = src(x, rm, HRCX);
             if (neg) { mov_rr64(x, HRCX, b); op_rr(x, sf, 0xF7, 2, HRCX); b = HRCX; }   /* not */
             static const unsigned ops[4] = { 0x21, 0x09, 0x31, 0x21 };
-            alu_rr(x, sf, ops[opc], HRAX, b);
-            wb(x, rd, HRAX);
+            alu3(x, sf, ops[opc], rd, rn, b, true);
             if (opc == 3) kind_for_next = x64_after_flags(x, a, n, i, live, target, XF_LOGIC);
             continue;
         }
@@ -434,9 +458,11 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             bool sub = (w >> 30) & 1, setf = (w >> 29) & 1;
             uint32_t imm = ((w >> 10) & 0xFFF) << (((w >> 22) & 1) ? 12 : 0);
             if (rn == 31 || (!setf && rd == 31)) return false;    /* SP: not emitted */
-            mov_rr64(x, HRAX, src(x, rn, HRAX));
-            alu_ri(x, sf, sub ? 5 : 0, HRAX, (int32_t)imm);
-            wb(x, rd, HRAX);
+            int dh = rd != 31 ? x64_host[rd] : -1;
+            unsigned h = dh >= 0 ? (unsigned)dh : HRAX;
+            mov_rr64(x, h, src(x, rn, h));
+            alu_ri(x, sf, sub ? 5 : 0, h, (int32_t)imm);
+            if (h == HRAX) wb(x, rd, HRAX);
             if (setf) kind_for_next = x64_after_flags(x, a, n, i, live, target, sub ? XF_SUB : XF_ADD);
             continue;
         }
@@ -445,11 +471,18 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             uint64_t m;
             if (!sf || !x64_bitmask(nbit, imms, immr, &m)) return false;
             if (rd == 31 && opc != 3) return false;          /* SP */
-            mov_rr64(x, HRAX, src(x, rn, HRAX));
-            mov_ri64(x, HRCX, m);
             static const unsigned ops[4] = { 0x21, 0x09, 0x31, 0x21 };
-            alu_rr(x, true, ops[opc], HRAX, HRCX);
-            wb(x, rd, HRAX);
+            if ((int64_t)m >= INT32_MIN && (int64_t)m <= INT32_MAX) {   /* an x86 immediate */
+                int dh = rd != 31 ? x64_host[rd] : -1;
+                unsigned h = dh >= 0 ? (unsigned)dh : HRAX;
+                mov_rr64(x, h, src(x, rn, h));
+                static const unsigned ext[4] = { 4, 1, 6, 4 };   /* and, or, xor */
+                alu_ri(x, true, ext[opc], h, (int32_t)m);
+                if (h == HRAX) wb(x, rd, HRAX);
+            } else {
+                mov_ri64(x, HRCX, m);
+                alu3(x, true, ops[opc], rd, rn, HRCX, true);
+            }
             if (opc == 3) kind_for_next = x64_after_flags(x, a, n, i, live, target, XF_LOGIC);
             continue;
         }

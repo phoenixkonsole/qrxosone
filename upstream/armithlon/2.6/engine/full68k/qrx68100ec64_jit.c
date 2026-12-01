@@ -161,6 +161,7 @@ typedef struct {
     int xstate;              /* X then: 0 in RX only, 1 in both, 2 in memory only */
     bool fpcc, fpiar;        /* FPSR's condition codes from d7 still to write; FPIAR still to write */
     uint64_t fpiar_pc;
+    bool hflags, xh;         /* the flags (and X) still in the host's NZCV only, see T */
 } Stub;
 
 typedef struct {
@@ -186,6 +187,9 @@ typedef struct {
     /* FPU state not yet in qec64_cpu: FPSR's condition codes of the result in d7 (fpcc), FPIAR = fpiar_pc */
     bool fpcc, fpiar, fpcc_undo, fpiar_undo;
     uint64_t fpiar_pc, fpiar_pc_undo;
+    /* hflags: the pending ADD/SUB flags are in the host's NZCV, RFLAGS is older (no mrs yet); xh: so is X
+     * (RX older). hsync writes both, which emit does before anything that changes NZCV. */
+    bool hflags, xh, hflags_undo, xh_undo;
     int x_cond;              /* a branch at the end: condition, taken target, fall through */
     uint64_t x_taken, x_next;
     unsigned done;
@@ -194,7 +198,20 @@ typedef struct {
     bool bad;
 } T;
 
-static void emit(T *t, uint32_t w) { if (t->p < t->j->end) *t->p++ = w; else t->bad = true; }
+static void hsync(T *t);
+/* instructions this JIT emits that change NZCV (as the lifter's x64_nzcv_use): flag setting ADD SUB AND,
+ * MSR NZCV, and calls */
+static bool sets_nzcv(uint32_t w)
+{
+    return (w & 0x7F200000u) == 0x2B000000u || (w & 0x7F200000u) == 0x6B000000u || (w & 0x7F200000u) == 0x6A000000u ||
+           (w & 0x7F800000u) == 0x31000000u || (w & 0x7F800000u) == 0x71000000u || (w & 0x7F800000u) == 0x72000000u ||
+           (w & 0xFFFFFFE0u) == 0xD51B4200u || (w & 0xFFFFFC1Fu) == 0xD63F0000u;
+}
+static void emit(T *t, uint32_t w)
+{
+    if (t->hflags && sets_nzcv(w)) hsync(t);    /* the pending flags out of NZCV first */
+    if (t->p < t->j->end) *t->p++ = w; else t->bad = true;
+}
 static void uncache(T *t, uint32_t hosts)
 {
     for (unsigned r = 0; r < 16; r++) {
@@ -224,6 +241,17 @@ static unsigned tmp(T *t)
     }
     if (busy == 0xFFFF) { t->bad = true; return 15; }
     unsigned h = (unsigned)__builtin_ctz(~busy & 0xFFFF);
+    t->alloc |= 1u << h;
+    return h;
+}
+/* A register for a guest register's value kept across instructions: from the top, so the short lived
+ * temporaries keep the low ones (the x86-64 lifter has host registers for x0-x4 only). */
+static unsigned tmp_keep(T *t)
+{
+    uint32_t lz = (IS_LZ(t->pend) ? 1u << LZ_REG(t->pend) : 0) | (IS_LZ(t->pend_start) ? 1u << LZ_REG(t->pend_start) : 0);
+    uint32_t busy = (t->alloc | t->pin | lz) & 0xFFFF;
+    if (busy == 0xFFFF) return tmp(t);           /* tmp evicts */
+    unsigned h = 31u - (unsigned)__builtin_clz(~busy & 0xFFFF);
     t->alloc |= 1u << h;
     return h;
 }
@@ -300,7 +328,7 @@ static void rev(T *t, unsigned rd, unsigned rn, unsigned s)
 static void leave_before(T *t, uint32_t *site)
 {
     if (t->nstub >= MAX_STUBS) { t->bad = true; return; }
-    t->stub[t->nstub++] = (Stub){ site, t->start, t->done, t->pend_start, t->xmem ? 2 : t->xsync ? 1 : 0, t->fpcc, t->fpiar, t->fpiar_pc };
+    t->stub[t->nstub++] = (Stub){ site, t->start, t->done, t->pend_start, t->xmem ? 2 : t->xsync ? 1 : 0, t->fpcc, t->fpiar, t->fpiar_pc, t->hflags, t->xh };
 }
 static bool ordered(const T *t);
 /* The address in ra must be inside RAM for s bytes (s <= 8; RSIZE holds the RAM size minus 8,
@@ -419,7 +447,7 @@ static unsigned get_a(T *t, unsigned r)
 {
     if (t->an[r] >= 0) return (unsigned)t->an[r];
     if (t->ca[r] >= 0) { t->used |= 1u << t->ca[r]; return (unsigned)t->ca[r]; }
-    unsigned h = tmp(t); ldr_x(t, h, RCPU, OFF_A(r));
+    unsigned h = tmp_keep(t); ldr_x(t, h, RCPU, OFF_A(r));
     t->ca[r] = (int)h; t->pin |= 1u << h; t->used |= 1u << h;
     return h;
 }
@@ -427,7 +455,7 @@ static unsigned get_d(T *t, unsigned r)
 {
     if (t->dn[r] >= 0) return (unsigned)t->dn[r];
     if (t->cd[r] >= 0) { t->used |= 1u << t->cd[r]; return (unsigned)t->cd[r]; }
-    unsigned h = tmp(t); ldr_x(t, h, RCPU, OFF_D(r));
+    unsigned h = tmp_keep(t); ldr_x(t, h, RCPU, OFF_D(r));
     t->cd[r] = (int)h; t->pin |= 1u << h; t->used |= 1u << h;
     return h;
 }
@@ -540,6 +568,22 @@ static void st(T *t, const Loc *l, unsigned s, unsigned v)
 
 /* ------------------------------------------------------------------ flags */
 /* The pending flags into the CCR in memory; X stays as it is there. */
+/* RFLAGS (and RX) from the host's NZCV (hflags, xh) */
+static void hsync_form(T *t, int pend, bool xh)
+{
+    emit(t, 0xD53B4200u | RFLAGS);               /* mrs x24, nzcv */
+    if (xh) {                                    /* X = C, SUB's C is the borrow's inverse */
+        if (pend == PEND_SUB) emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | RX);   /* eor x26, x24, #(1 << 29) */
+        else emit(t, 0xAA000000u | (RFLAGS << 16) | (ZR << 5) | RX);                      /* mov x26, x24 */
+    }
+}
+static void hsync(T *t)
+{
+    if (!t->hflags) return;
+    bool xh = t->xh;
+    t->hflags = t->xh = false;
+    hsync_form(t, t->pend, xh);
+}
 /* host NZCV of lazy logic flags into RFLAGS */
 static void lz_compute(T *t, int pend)
 {
@@ -579,12 +623,13 @@ static void materialize_x(T *t, int pend, int xstate)
     bfi(t, S1, S0, 4, 1);
     strb_(t, S1, RCPU, OFF_CCR);
 }
-static void materialize(T *t, int pend) { materialize_x(t, pend, t->xmem ? 2 : t->xsync ? 1 : 0); t->xsync = true; }
+static void materialize(T *t, int pend) { hsync(t); materialize_x(t, pend, t->xmem ? 2 : t->xsync ? 1 : 0); t->xsync = true; }
 /* RX from the CCR in memory */
 static void rx_from_ccr(T *t) { ldrb_(t, S0, RCPU, OFF_CCR); ubfx(t, S0, S0, 4, 1); lsl_i(t, RX, S0, 29); t->xsync = true; }
 /* X in bit 0 of rd, for an instruction that keeps it */
 static void read_x(T *t, unsigned rd)
 {
+    hsync(t);
     if (t->ccr >= 0) ubfx(t, rd, (unsigned)t->ccr, 4, 1);
     else if (t->xmem) { ldrb_(t, rd, RCPU, OFF_CCR); ubfx(t, rd, rd, 4, 1); }
     else ubfx(t, rd, RX, 29, 1);
@@ -607,6 +652,7 @@ static void rflags_from_ccr(T *t)
 /* the flags into RFLAGS in the ADD form (a block exit): SUB's carry is the borrow's inverse */
 static void canon_flags(T *t)
 {
+    hsync(t);
     lz_resolve(t);
     if (t->xmem) { rx_from_ccr(t); t->xmem = false; }
     if (t->pend == PEND_SUB) emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | RFLAGS);   /* eor x24, x24, #(1 << 29) */
@@ -616,6 +662,7 @@ static void canon_flags(T *t)
 /* logic: N and Z of the low s bytes of v, V = C = 0, X kept */
 static void flags_logic(T *t, unsigned v, unsigned s)
 {
+    if (t->hflags) { if (t->xh) hsync(t); else t->hflags = false; }   /* X of the flags in NZCV is still wanted; N Z V C are not */
     if (v < 16) { t->pend = PEND_LZ(v, s); return; }   /* computed when read */
     unsigned n = v;
     if (s != 8) { n = tmp(t); lsl_i(t, n, v, 64 - s * 8); }
@@ -628,23 +675,31 @@ static unsigned arith(T *t, bool sub, unsigned a, unsigned b, unsigned s, bool f
 {
     unsigned sh = 64 - s * 8, ta = a, tb = b, r = tmp(t);
     if (sh) { ta = tmp(t); tb = tmp(t); lsl_i(t, ta, a, sh); lsl_i(t, tb, b, sh); }
+    if (flags && t->hflags && (!keepx || !t->xh)) t->hflags = t->xh = false;   /* the old flags (and X) are overwritten: no need to keep them */
     if (sub) subs_r(t, true, r, ta, tb); else adds_r(t, true, r, ta, tb);
-    if (flags) {
-        mrs_nzcv(t, RFLAGS);
+    if (flags) {                                 /* NZCV keeps them until something needs RFLAGS (hsync) */
         t->pend = sub ? PEND_SUB : PEND_ADD;
-        if (!keepx) {                            /* X = C (RX bit 29; SUB's C is the borrow's inverse) */
-            if (sub) emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | RX);   /* eor x26, x24, #(1 << 29) */
-            else mov_r(t, RX, RFLAGS);
-            t->xmem = false; t->xsync = false;
-        }
+        t->hflags = true;
+        if (!keepx) { t->xh = true; t->xmem = false; t->xsync = false; }   /* X = C, from NZCV too */
     }
     if (sh) lsr_i(t, r, r, sh);
     return r;
 }
 /* host NZCV for a 68k condition, with host C = not 68k C: every 68k condition is one host condition */
 static const uint8_t cond_map[16] = { C_AL, 0xFF, C_HI, C_LS, C_HS, C_LO, C_NE, C_EQ, C_VC, C_VS, C_PL, C_MI, C_GE, C_LT, C_GT, C_LE };
+/* the 68k conditions that read C: HI LS CC CS */
+static bool cond_uses_c(unsigned cc) { return cc >= 2 && cc <= 5; }
+static void ccr_to_nzcv(T *t);
+/* host NZCV for 68k condition cc: the flags still in NZCV do when they are the SUB form, or when the
+ * condition does not read C */
+static void ccr_to_nzcv_cc(T *t, unsigned cc)
+{
+    if (t->hflags && (t->pend == PEND_SUB || (t->pend == PEND_ADD && !cond_uses_c(cc)))) return;
+    ccr_to_nzcv(t);
+}
 static void ccr_to_nzcv(T *t)
 {
+    hsync(t);
     lz_resolve(t);
     if (t->pend == PEND_SUB) { msr_nzcv(t, RFLAGS); return; }
     if (t->pend == PEND_ADD || t->pend == PEND_LOGIC) {   /* host C = 68k C there: the inverse is what the conditions want */
@@ -661,7 +716,7 @@ static void ccr_to_nzcv(T *t)
     msr_nzcv(t, w);
 }
 /* An instruction that writes the whole CCR itself (t->ccr) needs the X in memory only. */
-static void ccr_written(T *t) { t->pend = PEND_NONE; t->xmem = true; }
+static void ccr_written(T *t) { t->pend = PEND_NONE; t->xmem = true; t->hflags = t->xh = false; }
 
 /* ------------------------------------------------------------------ C helpers
  * For instructions with many cases. They follow qrx68100ec64.c line by line. A call clobbers
@@ -1158,7 +1213,7 @@ static int i_branch(T *t)
         return 3;
     }
     if (cc == 0) return 3;
-    ccr_to_nzcv(t);                                         /* host flags stay until the exits */
+    ccr_to_nzcv_cc(t, cc);                                  /* host flags stay until the exits */
     t->x_cond = cond_map[cc];
     return 3;
 }
@@ -1636,6 +1691,7 @@ static int translate_one(T *t)
     t->pend_start = t->pend_undo = t->pend;
     t->xmem_undo = t->xmem; t->xsync_undo = t->xsync;
     t->fpcc_undo = t->fpcc; t->fpiar_undo = t->fpiar; t->fpiar_pc_undo = t->fpiar_pc;
+    t->hflags_undo = t->hflags; t->xh_undo = t->xh;
     t->pfx = 0;
     uint16_t op;
     if (!code16(t, &op)) { t->pc = t->start; return 0; }
@@ -1669,7 +1725,8 @@ static int translate_one(T *t)
     }
     if (res == 0 || t->bad) {                               /* undo this instruction's code */
         t->p = mark; t->nstub = nstub; t->pc = t->start; t->pend = t->pend_undo; t->xmem = t->xmem_undo; t->xsync = t->xsync_undo;
-        t->fpcc = t->fpcc_undo; t->fpiar = t->fpiar_undo; t->fpiar_pc = t->fpiar_pc_undo; t->bad = t->p >= t->j->end;
+        t->fpcc = t->fpcc_undo; t->fpiar = t->fpiar_undo; t->fpiar_pc = t->fpiar_pc_undo;
+        t->hflags = t->hflags_undo; t->xh = t->xh_undo; t->bad = t->p >= t->j->end;
         memcpy(t->cd, keep_cd, sizeof keep_cd); memcpy(t->ca, keep_ca, sizeof keep_ca); t->pin = keep_pin;   /* its loads are gone too */
         return 0;
     }
@@ -1826,7 +1883,7 @@ static inline unsigned hash_pc(uint64_t pc) { return (unsigned)((pc >> 1) ^ (pc 
 static void exit_to(T *t, uint64_t target)
 {
     int pend = t->pend;
-    bool xmem = t->xmem, xsync = t->xsync, fpcc = t->fpcc, fpiar = t->fpiar;
+    bool xmem = t->xmem, xsync = t->xsync, fpcc = t->fpcc, fpiar = t->fpiar, hflags = t->hflags, xh = t->xh;
     fp_flush(t);                               /* the next block has the FPU state in memory */
     canon_flags(t);                            /* a chained block takes the flags in RFLAGS, X in RX */
     add_i(t, RDONE, RDONE, t->done);
@@ -1837,7 +1894,7 @@ static void exit_to(T *t, uint64_t target)
     patch(site, t->p);
     materialize(t, PEND_ADD);                  /* the dispatcher, and the interpreter after it, read the CCR */
     t->pend = pend; t->xmem = xmem; t->xsync = xsync;   /* as they were, for a second exit */
-    t->fpcc = fpcc; t->fpiar = fpiar;
+    t->fpcc = fpcc; t->fpiar = fpiar; t->hflags = hflags; t->xh = xh;
     mov_imm(t, S0, target);
     str_x(t, S0, RCPU, OFF_PC);
     mov_imm(t, S0, (uint64_t)(uintptr_t)&t->j->last_exit);
@@ -1868,6 +1925,7 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
     uint32_t *body = t.p;
     t.pend = PEND_ADD;
     t.xmem = false; t.xsync = false;              /* chained blocks come in here: X in RX, memory may be older */
+    t.hflags = t.xh = false;
 #if defined(QRX_EC64_JIT_PROFILE)
     {   /* count the entries of the block (blocks[nblocks] is the one this becomes) */
         uint64_t *hits = &j->blocks[j->nblocks].hits;
@@ -1905,13 +1963,15 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
             jc_ret = t.p - 1;                  /* its ret: the lifted code may look the next block up */
         } else exit_to(&t, t.pc);              /* falls into the next instruction */
         uint32_t *prev_stub = NULL, *stub_epi = NULL;
+        t.hflags = t.xh = false;               /* the stubs take their own state */
         for (unsigned i = 0; i < t.nstub; i++) {
             /* the checks of one instruction leave the same way: one stub for all of them */
             if (prev_stub && t.stub[i].pc == t.stub[i - 1].pc && t.stub[i].done == t.stub[i - 1].done &&
                 t.stub[i].pend == t.stub[i - 1].pend && t.stub[i].xstate == t.stub[i - 1].xstate &&
-                t.stub[i].fpcc == t.stub[i - 1].fpcc && t.stub[i].fpiar == t.stub[i - 1].fpiar && t.stub[i].fpiar_pc == t.stub[i - 1].fpiar_pc) { patch(t.stub[i].at, prev_stub); continue; }
+                t.stub[i].hflags == t.stub[i - 1].hflags && t.stub[i].xh == t.stub[i - 1].xh && t.stub[i].fpcc == t.stub[i - 1].fpcc && t.stub[i].fpiar == t.stub[i - 1].fpiar && t.stub[i].fpiar_pc == t.stub[i - 1].fpiar_pc) { patch(t.stub[i].at, prev_stub); continue; }
             prev_stub = t.p;
             patch(t.stub[i].at, t.p);
+            if (t.stub[i].hflags) hsync_form(&t, t.stub[i].pend, t.stub[i].xh);
             materialize_x(&t, t.stub[i].pend, t.stub[i].xstate);
             fp_write(&t, t.stub[i].fpcc, t.stub[i].fpiar, t.stub[i].fpiar_pc, 0, 1, 2, 3, 4);   /* all temporaries are free in a stub */
             mov_imm(&t, S0, t.stub[i].pc);
