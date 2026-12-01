@@ -341,6 +341,26 @@ Stand (2026-11-30):
 
   ![BlueFox' Startseite in QRX OS One 64](screenshots/qrxmorphos-bluefox-startpage.png)
 
+  Mit `user_pref("layout.frame_rate", 0);` in der `user.js` zeichnet BlueFox auch von selbst neu:
+  Adresse eingetippt, Return, und `about:license` erscheint ohne weiteres Zutun:
+
+  ![about:license in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-about-license.png)
+
+  Ohne diese Einstellung treibt Gecko' Software-Vsync-Thread (`SoftwareVsyncThread`, ein Chromium-
+  `base::Thread`) den Refresh-Driver; der bleibt nach dem Start in einem Warten ohne Frist stehen, und
+  spätere Änderungen kommen erst mit dem nächsten `IDCMP_REFRESHWINDOW` (Größenänderung) auf den
+  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen. Warum das
+  Wecken des Vsync-Threads ausbleibt, ist offen.
+  Auf dem Weg gefunden und behoben:
+  - timer.device: die Units waren verschoben. `UNIT_ECLOCK` (2) ist eine relative Wartezeit in
+    E-Clock-Takten, `UNIT_WAITUNTIL` (3) eine absolute Systemzeit, `UNIT_WAITECLOCK` (4) ein absoluter
+    E-Clock-Wert; QRXMorphOS las 2 als absolut und 3 als relativ (eine absolute Zeit als Wartezeit:
+    24 Stunden). `apitest` prüft beide.
+  - Zeitbasis: Gecko' `TimeStamp` liest auf MorphOS direkt `mftb`. Hinter der PowerPC-Tür zählt die
+    Uhr des Hosts, in QRXMorphOS die des Gasts; die beiden lagen 0,9 s auseinander, und `TimeStamp`
+    sprang beim Wechsel zurück. QRXMorphOS misst den Abstand beim Start (zwei `mftb` durch die Tür) und
+    gleicht seine Zeitbasis an (`qrx_ppc_tb_offset`); `--heartbeat` zeigt den Rest (±2 µs).
+
   Der Engpass davor war `FreePooled`: Die Blöcke eines Pools hingen in einer einfach verketteten
   Liste, jede Freigabe suchte sie linear; nach dem Laden der Startseite verbrachte QRXMorphOS fast
   seine ganze Zeit darin (Profil mit `qrx_ec64_run --profile` und `ec64prof.py`). Jetzt ist die Liste

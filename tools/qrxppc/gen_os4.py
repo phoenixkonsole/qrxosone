@@ -97,8 +97,12 @@ def interfaces(xmldir, aros=None):
                 slot = m.get('m68kslot')
                 varargs = m.find('vararg') is not None
                 lvo = -(bias + 6 * int(slot)) if slot is not None else 0
-                if not lvo and itf.get('name') == 'main' and m.get('name') in classic:
-                    lvo, cregs = classic[m.get('name')]
+                # AmigaOS 4.1 renamed some classic functions (dos' Examine is OBSOLETEExamine)
+                cname = m.get('name')
+                if cname not in classic and cname.startswith('OBSOLETE') and cname[8:] in classic:
+                    cname = cname[8:]
+                if not lvo and itf.get('name') == 'main' and cname in classic:
+                    lvo, cregs = classic[cname]
                     if len(cregs) == len(args):
                         regs = cregs
                     else:
