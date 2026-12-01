@@ -317,6 +317,26 @@ archive and this patch, into an existing AROS 64 tree (`build-pthread.sh <AROS a
 a few seconds; it keeps the old one as `libpthread.a.orig` and leaves the marker `lib/libpthread.qrx`). The exported
 symbols are the same as before. Programs relinked with it have the fix; the kernel and the kickstart are unchanged.
 
+## pthread: statically initialised mutexes on SMP (2026-12-01)
+
+Found with PawCAD (`tools/freecad`): its GUI hung at start in about 4 of 5 runs on 2 cores, both cores in
+`KrnSpinLock` on `ExecSemaphoreLock` and nothing else running. A RAM dump at the end (`QRX_EC64_DUMP`) and AROS' task
+lists showed why: the main task was in `pthread_cond_timedwait` → `pthread_mutex_unlock` → `ReleaseSemaphore`, which
+raised `AN_SemCorrupt`; the alert (`Alert` → `UserAlert` → `AllocMem` → `TaggedOpenLibrary` → lddemon's
+`ObtainSemaphore`) then waited for the spinlock `ReleaseSemaphore` itself held, and the other core waited for it too.
+
+The corrupt semaphore came from the lazy initialisation of statically initialised objects
+(`PTHREAD_MUTEX_INITIALIZER`, a C++ `std::mutex`, here the one in Qt's `QSemaphore` for parallel raster blending):
+`pthread_mutex_lock`/`unlock`/`trylock`, `pthread_cond_timedwait`/`broadcast` and the rwlock functions called
+`InitSemaphore` whenever `SemaphoreIsInvalid` said so, unlocked. Two threads that used such a mutex for the first time
+together both initialised it; the second wiped out the first one's ownership. Now `_pthread_mutex_lazyinit`,
+`_pthread_cond_lazyinit` and `_pthread_rwlock_lazyinit` (`pthread.c`) check again under a lock and make the semaphore
+valid (`ln_Type = NT_SIGNALSEM`) only after all its fields are written. `build-pthread.sh` puts the library into
+the SDK; programs need only a relink.
+
+Still open in exec: `ReleaseSemaphore` raises its alerts while it holds `ExecSemaphoreLock`, so any
+`AN_SemCorrupt` stops the whole machine instead of showing a requester.
+
 ## SMP: per-core data in one instruction, IPI senders that do not wait for each other (2026-11-30)
 
 Found with PawCast (`tools/obs`): with 2 cores and the tasks spread (`QRX_EC64_SMP_SPREAD`, the default), a
