@@ -414,6 +414,9 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
 
   ![<audio> in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-audio-element.png)
 
+  Was dabei aus dem Audio-Ring kam: [Aufnahme](screenshots/qrxmorphos-bluefox-audio-wav.wav) (die
+  Tonleiter mit den Lücken der zu langsamen Wiedergabe, siehe unten).
+
   Vorher endete es mit „error 4: Failed to open media“: Geckos MediaCache öffnet eine anonyme
   Temporärdatei (`PROGDIR:tmp/mozilla-temp-…`) und löscht sie sofort (Unix-Art); QRXMorphOS löschte
   sie auf dem Host-Dateisystem von AROS, und der offene Handle schrieb danach nicht mehr (`Seek64`:
