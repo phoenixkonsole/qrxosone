@@ -203,11 +203,11 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
 | Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
 | Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | Hauptfenster mit Menü, wartet auf Rennstart |
-| Monster Truck Madness, Hellbender | GDI/DirectDraw (MFC-MDI) | – | Fahrername angenommen, Rennen bzw. Level laden und laufen (Ton, Steuerung); das Bild bleibt schwarz |
+| Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
 | Rogue Squadron | Direct3D 6 | schwarz | schwarz: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
 | Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
-| Descent 3 Demo 2 | OpenGL | Meldung | **Läuft über OpenGL**: Logos, Pilotenmenü, Pilot angelegt (ohne Launcher, s. u.) |
+| Descent 3 Demo 2 | OpenGL, Glide 2.43 | Meldung | **Läuft über OpenGL und Glide** (ohne Launcher, s. u.): Logos, Pilot, Hauptmenü, neues Spiel, TelCom-Briefing |
 | Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
 
 ### Behoben auf dem Weg
@@ -248,9 +248,37 @@ Descent 3 ohne Launcher: in `QRXREG.TXT` `DetailLevelConfigured` = 1 und `Prefer
 (OpenGL) als DWORD eintragen und `main.exe -launched` starten. Mit Glide (4) fehlt die Glide-2.43-
 Funktion `ConvertAndDownloadRle`.
 
-Noch offen: MTM/Hellbender zeichnen in `OnPaint` nichts (Spielzustand „inaktiv“?), Rogue Squadrons
-Intro ist im Interpreter zu langsam, Descent 3 liest die Maus über DirectInput (Skript-Klicks treffen
-nicht), `ConvertAndDownloadRle` für Glide.
+### DISPDIB.DLL und VGA Mode X (Monster Truck Madness, Hellbender)
+
+Beide Spiele (Terminal-Reality-Engine, 1996) zeigen das Rennen nicht über GDI oder DirectDraw, sondern
+über **DISPDIB.DLL**, die Vollbild-Schnittstelle aus Windows 3.x/95: `LoadModule("DISPDIB.DLL")`, ein
+Fenster der Klasse `DisplayDibWindow`, das Format als `WM_COPYDATA` (`DDM_SETFMT`, BITMAPINFO mit
+Palette), `DDM_BEGIN`/`DDM_END`. Das Bild schreibt das Spiel danach selbst nach `0xA0000`, im
+**Mode X** (320×400, vier Ebenen über die Map Mask des Sequencers an Port `0x3C4/0x3C5`, Seitenwechsel
+über die Startadresse des CRTC an `0x3D4/0x3D5`).
+
+| Datei | Umsetzung |
+| --- | --- |
+| `core/qrx86core.c/.h` | `IN`/`OUT` (E4–E7, EC–EF) gehen an einen optionalen `io_hook`; ohne ihn bleibt es ein ungültiger Befehl |
+| `win32/compat.c` | `LoadModule` lädt nur `DISPDIB.DLL` (Rückgabe 33), sonst „nicht gefunden“ |
+| `win32/user.c` | Klasse `DisplayDibWindow`: Format und Palette aus `DDM_SETFMT`, `DDM_BEGIN` zeigt das Fenster. VGA: vier 64-KB-Ebenen, die Ebene der Map Mask liegt bei `0xA0000` (beim Programmstart eingeblendet, die Spiele prüfen die Adresse vorher), DAC-Palette, Retrace an `0x3DA`; jeder Schreibzugriff auf die CRTC-Startadresse zeichnet die Seite ins Fenster |
+
+Der Weg dorthin: `GetTopWindow` war ein Stub, `GetDlgItem` lieferte das Fenster selbst (MFC-Rekursion),
+`DeferWindowPos` tat nichts, die Views waren 0×0, `OnDraw` kehrte bei aktivem DisplayDib sofort zurück.
+
+### Descent 3 über Glide
+
+Descent 3 holt alle 118 Glide-Einsprünge mit `GetProcAddress` und bricht beim ersten fehlenden ab. Neu
+in `full68k/qrx_hostapi_glide.c`: `ConvertAndDownloadRle` (Descent-RLE über eine 16-Bit-Farbtabelle),
+`grTexDownloadMipMapLevel`, `grDrawPolygon`/`grDrawPlanarPolygon`, `grConstantColorValue4`, die
+`grAA*`-Varianten, `gu*`-Hilfen und Stubs mit der richtigen Argumentzahl; Glide-2-`grTexNCCTable` hat
+zwei Argumente. Ohne Launcher: in `QRXREG.TXT` `DetailLevelConfigured` = 1 und `PreferredRenderer`
+= 4 (Glide) oder 2 (OpenGL) als DWORD, dann `main.exe -launched`.
+
+Außerdem: `SetCursorPos` bewegt den Zeiger (Descent 3 und MTM zentrieren ihn jedes Bild), das
+Skript kennt `rmove`/`rdown`/`rup` (relativ) und `peek` (Gastspeicher ins Log).
+
+Turok 2: Die Schatten sind jetzt weiche, dunkle Flecken (die Form kommt aus dem Alpha der Textur).
 
 ## Nächste Schritte
 
