@@ -149,5 +149,8 @@ off). On x86 hosts the jit64 (`jit64.cpp`) stays in charge.
 Tested: `test_a64.sh` (random blocks, JIT against interpreter, register and memory state
 compared; 100,000 sequences without a difference, a deliberate error in one instruction shows up
 821 times); Colors gives the same output with and without the JIT; Quasar shows its start page
-with the JIT (qemu-aarch64, Cortex-A72 like the Pi 4). Not yet measured on a real Pi 4.
+with the JIT (qemu-aarch64, Cortex-A72 like the Pi 4), the same picture as without it. Speed
+cannot be judged under qemu: there the start page stood after 143 s with the JIT and 125 s
+without (qemu translates the interpreter well, while the JIT's code keeps the PowerPC registers in
+memory and checks every access). The real measurement belongs on a Pi 4.
 
