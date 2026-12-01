@@ -148,6 +148,9 @@ Gefunden und behoben auf dem Weg:
   (`arch/m68k64-native/timer/timer_init.c`) legte die Sperre ihrer Warteliste nicht an: `BeginIO()` auf einem Kern
   und der 1-ms-Tick auf Kern 0 veränderten dieselbe Liste (behoben hier). Mit dem aktuellen AROS: alle Läufe sauber,
   auch mit Baseline-JIT und WebRender auf der GL-Tür. **AROS 64 also aus dem aktuellen Patch bauen.**
+- **pthread (1.12.):** ThunderRaven ist mit dem korrigierten `libpthread.a` gelinkt (statisch initialisierte
+  Mutexe und Bedingungen werden auch bei gleichzeitigem ersten Zugriff nur einmal eingerichtet; `build-pthread.sh`).
+  `libpthread` steckt im Programm: Nach einer Korrektur dort ThunderRaven neu linken (`make-mail.sh -C comm/mail/app`).
 - **`qrx_static_symbols`**: die compat-Bibliothek erwartet die Tabelle; `nsMailApp.cpp` legt eine leere an.
 - Hilfsprogramme, die nicht ausgeliefert werden (`pingsender`, `xpcshell`, `plugin-container`, `atob`, `btoa`,
   `cmsutil`), linken nicht; `make-mail.sh` baut die Stufen danach (misc, libs, tools) trotzdem.

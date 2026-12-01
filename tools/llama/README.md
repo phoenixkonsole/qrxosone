@@ -251,6 +251,11 @@ keine), der echte HTTPS-Download vom Pi (hier ein lokaler Spiegel; die Hashes si
   9 von 9 Läufen fehlerfrei, altes AROS 8 von 8. Der Absturz ließ sich also auch mit dem alten Kernel nicht wieder
   auslösen; dass der Fix ihn beseitigt, ist damit plausibel, aber nicht bewiesen. Aura läuft auf dem neuen Kernel
   ohne Rückschritt.
+  Ein zweiter Kandidat kam am 01.12.2026 dazu: AROS 64s `libpthread` richtete statisch initialisierte Mutexe
+  (jedes C++-`std::mutex`, also auch die zwischen Auras Fenster und Engine-Thread) beim ersten Gebrauch ohne
+  Sperre ein; greifen zwei Kerne gleichzeitig zu, ist der Semaphor zerstört und `ReleaseSemaphore` schlägt Alarm
+  (behoben in Commit 4f568b4, `tools/armithlon/aros-qrx/build-pthread.sh`). Aura muss deshalb gegen das neue
+  `libpthread.a` gelinkt werden (`build.sh progs` genügt). So gebaut: 6 von 6 Läufen fehlerfrei.
 - **m68k64-Backend:** Ein Array variabler Länge mit `aligned(8)` in `ggml_compute_forward_mul_mat_one_chunk` ließ
   das Programm abstürzen, auch wenn sein Zweig nie lief (der Gast startete in einer Schleife neu). Der Port
   benutzt dort `malloc`; vermutlich ein Fehler beim dynamischen Stack-Rahmen des Backends, nicht weiter

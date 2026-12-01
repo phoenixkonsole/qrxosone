@@ -166,8 +166,8 @@ und bleibt bei Update oder Entfernen erhalten.
 
 | Feld | Wert |
 | --- | --- |
-| Größe | 97160080 Bytes, installiert 595239026 Bytes |
-| SHA-256 | `7ca0457f5dffbca1da9174ece658145d704d2ebd7fd991cf07ebedb8f2df3511` |
+| Größe | 97167768 Bytes, installiert 595239738 Bytes |
+| SHA-256 | `eb7f5b540c1583c96f8d5bff5f47e41137cf8325861e75829d3dd7730c27192e` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thunderraven-153.8.0-1/thunderraven-153.8.0-qrx64-1.tar.xz` |
 
 Im Gast geprüft (`tools/armithlon/thunderraven/tests/run-thunderraven.sh`): Das Mail-Fenster kommt nach rund
@@ -211,8 +211,8 @@ ID `pawhub`, Rubrik Develop, `arch` = `m68k64`; das Icon (die PawHub-Katze aus `
 
 | Feld | Wert |
 | --- | --- |
-| Datei | `pawhub-1.0-qrx64-1.tar.xz`, 2.855.244 Bytes, installiert 12.304.518 Bytes (auch in `dist/appstore/`) |
-| SHA-256 | `abe130a447922a02da7c0d8650bc3235cab1441791249e04a765aa54f3dcad1e` |
+| Datei | `pawhub-1.0-qrx64-1.tar.xz`, 2.853.512 Bytes, installiert 12.307.518 Bytes (auch in `dist/appstore/`) |
+| SHA-256 | `a4bdbc7bda281e944f8aa97a92d806c1e18f489560e5721624f6fd9604def8b8` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawhub-1.0-1/pawhub-1.0-qrx64-1.tar.xz` |
 | Inhalt | `pawhub/`: `pawhub-server`, `web/` (die Oberfläche), Startskript `Start` (optional ein Repository: `Execute APPS:pawhub/Start Work:projekt`), `Browser`, ThunderCat-Profil, `cacert.pem` (Mozillas CA-Zertifikate), `logo.png`, `Start.info`, `README.txt`, Lizenzen |
 

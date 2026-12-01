@@ -170,6 +170,13 @@ static void *watch_thread(void *arg)
     return NULL;
 }
 
+/* see search_init: explicit initialisation while the program has one thread */
+void watch_sync_init(void)
+{
+    pthread_mutex_init(&mu, NULL);
+    pthread_cond_init(&cv, NULL);
+}
+
 void watch_init(int interval_ms, int max_entries)
 {
     if (interval_ms > 0) interval = interval_ms;
