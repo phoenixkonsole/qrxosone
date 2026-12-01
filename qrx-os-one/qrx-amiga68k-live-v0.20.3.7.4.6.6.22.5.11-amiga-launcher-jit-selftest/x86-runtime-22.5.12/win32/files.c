@@ -84,6 +84,44 @@ static void adopt_install(qwin *w)
     if (w->verbose) qw_log(w, "installed program: %s, drive C: is %s", val, g_root);
 }
 
+/* A program below a folder that only exists on drive C: (users\<name>, Program Files,
+ * ProgramData) was installed there: drive C: is the folder above it. QRX_WIN_DRIVE_C names the
+ * drive's folder outright. */
+static void adopt_layout(qwin *w)
+{
+    static const char *tops[] = { "/users/", "/program files/", "/program files (x86)/", "/programdata/", NULL };
+    const char *env = getenv("QRX_WIN_DRIVE_C");
+    char low[sizeof(g_root)], *best = NULL;
+    size_t i, rl = strlen(g_root), dl;
+    int k;
+    if (env && *env) {
+        dl = strlen(env);
+        while (dl > 1 && env[dl - 1] == '/') dl--;
+        if (dl < rl && !strncmp(g_root, env, dl) && g_root[dl] == '/') {
+            snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + 1);
+            g_root[dl] = 0;
+        }
+    } else {
+        if (rl + 3 > sizeof(low)) return;
+        low[0] = '/';                                   /* "/" + root + "/": a relative root matches at its start too */
+        for (i = 0; i <= rl; i++) low[i + 1] = (char)tolower((unsigned char)g_root[i]);
+        strcat(low, "/");
+        for (k = 0; tops[k]; k++) { char *p = strstr(low, tops[k]); if (p && (!best || p < best)) best = p; }
+        if (!best) return;
+        dl = (size_t)(best - low);                      /* the length of the root's part before it */
+        if (g_root[0] == '/' && dl == 0) return;        /* /users/...: the host's own root, not a drive */
+        snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + (dl ? 1 : 0));
+        if (dl == 0) strcpy(g_root, "."); else g_root[dl] = 0;
+    }
+    {   char win[600];
+        const char *sl = strrchr(w->exe_path, '/');
+        snprintf(win, sizeof(win), "C:\\%s\\%s", g_cwd, sl ? sl + 1 : w->exe_path);
+        for (i = 0; win[i]; i++) if (win[i] == '/') win[i] = '\\';
+        snprintf(w->exe_win, sizeof(w->exe_win), "%s", win);
+    }
+    if (w->verbose) qw_log(w, "program below a drive-C: folder: %s, drive C: is %s", w->exe_win, g_root);
+}
+
 static void init_root(qwin *w)
 {
     const char *sl;
@@ -97,6 +135,7 @@ static void init_root(qwin *w)
         memcpy(g_root, w->exe_path, L); g_root[L] = 0;
     } else if (!getcwd(g_root, sizeof(g_root))) g_root[0] = 0;
     if (!w->exe_win[0]) adopt_install(w);
+    if (!w->exe_win[0]) adopt_layout(w);
 }
 
 static int ieq(const char *a, const char *b)

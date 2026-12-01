@@ -199,8 +199,9 @@ else sk "DirectX test (no mingw)"; sk "DirectDraw RTG direct (no mingw)"; fi
 
 # qrx-win64: 64-bit Windows programs (MinGW x86-64) on the same HLE, through the x64 bridge
 if command -v x86_64-w64-mingw32-gcc >/dev/null; then
+  FT=""; [ -f /usr/include/freetype2/ft2build.h ] && FT="-DQRX_FREETYPE -I/usr/include/freetype2 -lfreetype"   # DirectWrite
   gcc "${CF[@]}" -Wno-unused-function -Wno-misleading-indentation -Wno-parentheses -o qrx-win64 "$HERE"/core/qrx86core.c "$HERE"/core/qrx64core.c \
-      $(ls "$HERE"/win32/*.c | grep -v qrx_win32_main.c) "$HERE"/win64/qrx_win64.c "$HERE"/win64/authenticode.c "$WK/libqmath.a" -lm && ok "build qrx-win64" || ko "build qrx-win64"
+      $(ls "$HERE"/win32/*.c | grep -v qrx_win32_main.c) "$HERE"/win64/qrx_win64.c "$HERE"/win64/authenticode.c "$WK/libqmath.a" $FT -lm && ok "build qrx-win64" || ko "build qrx-win64"
   cat > w64hello.c <<'EOC'
 #include <windows.h>
 #include <stdio.h>
