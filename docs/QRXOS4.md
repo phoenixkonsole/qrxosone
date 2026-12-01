@@ -158,9 +158,9 @@ memory and checks every access). The real measurement belongs on a Pi 4.
 
 | Program (OS4Depot) | Kind | Result |
 | --- | --- | --- |
-| plasma 1.0 (demo/misc) | ptc, Picasso96, layers hook | Runs: the plasma effect in its window (host, headless) |
-| BoingDemo (demo/intro) | Picasso96, TrueType scroller, PNG, ahi.device | Runs: both Boing balls and the scroll text (host, headless); no sound |
-| LBreakout2 2.5beta (game/action) | SDL 1.2, threads, ahi.device | Starts to its main menu (host, headless); in QRX OS One 64 its window opens on the desktop |
+| plasma 1.0 (demo/misc) | SDL (ptc), Picasso96, layers hook | Runs in QRX OS One 64: the plasma effect animates in its window on the desktop (`docs/qrxos4-desktop-plasma.png`, about 5 pictures a second on one core) and on the host |
+| BoingDemo (demo/intro) | SDL, TrueType scroller, PNG, ahi.device | Runs on the host: both Boing balls and the scroll text (`docs/qrxos4-boingdemo-headless.png`); no sound; not yet seen in QRX OS One 64 |
+| LBreakout2 2.5beta (game/action) | SDL 1.2, threads, ahi.device | Runs on the host to its main menu (`docs/qrxos4-lbreakout2-headless.png`); in QRX OS One 64 it stops after starting its SDL thread (under investigation) |
 | OpenTyrian (game/shmup) | SDL 1.2, 8-bit display, audio thread | Starts, asks its Christmas question, initialises audio and draws its first screens; the intro stays dark (under investigation) |
 | MilkyTracker SDL2 (audio/tracker) | SDL 2 | Starts; its window needs minigl.library (OpenGL), not done |
 | Hurrican (game/action) | dynamically linked, libboostyGfx (Warp3D) | Needs Warp3D, not done |
@@ -174,6 +174,9 @@ setjmp/longjmp, getcwd/chdir, dos GetEntryData and DOS_ANCHORPATH, exec item poo
 NP_NotifyOnDeathSigTask, icon.library default icons, and in QRXMorphOS' scheduler: a signal for
 the current task while it waits wakes it, WaitIO uses up its port's signal. On the host, Amiga
 names are found whatever their case ("data" is "Data").
+
+In QRX OS One 64 the desktop runs with one core for these tests: with two, AROS of 2026-11-29
+reports "ReleaseSemaphore called in supervisor mode" and stops (the SMP fix in AROS 87ebaa4).
 
 Testing on the host without a display: `QRX_OS4_HEADLESS=file.ppm` (the window as a picture),
 `QRX_OS4_HEADLESS_SERIES=1` (also file.NNN.ppm every second), `QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y"`
