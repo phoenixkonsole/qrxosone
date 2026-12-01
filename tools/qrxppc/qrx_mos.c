@@ -154,6 +154,8 @@ void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
+    if (getenv("QRX_MOS_LOGFLUSH"))
+        fflush(stderr);      /* every line out before a crash can take the buffer with it */
 }
 
 /* Interpreter access policy: the low page is unmapped like on MorphOS,
@@ -2079,6 +2081,11 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
     return r;
 }
 
+/* the messages of the hook and dispatcher calls into an AmigaOS 4 program now running, innermost
+ * last (QRXOS4's IDoSuperMethod passes a dispatcher's own OM_NEW on as the one it was given) */
+uint32_t qrx_os4_hook_msgs[32];
+int qrx_os4_hook_depth;
+
 uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
 {
     uint16_t trap = qrx_mos_rd16(m, code);
@@ -2086,6 +2093,20 @@ uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
     uint32_t i, r;
 
     if ((trap & 0xFFF0u) != 0xFF00u) {
+        if (m->ext_magic) {
+            /* an AmigaOS 4 program (QRXOS4): hooks and class dispatchers are PowerPC
+             * functions taking (hook or class, object, message) in r3, r4, r5 */
+            uint32_t args[3] = { regs[8], regs[10], regs[9] }, r;
+            if (qrx_os4_hook_depth < 32)
+                qrx_os4_hook_msgs[qrx_os4_hook_depth] = regs[9];
+            qrx_os4_hook_depth++;
+            r = qrx_mos_call_ppc(m, code, args, 3);
+            qrx_os4_hook_depth--;
+            if (getenv("QRX_OS4_MUIDEBUG"))
+                qrx_mos_log(m, "hook %08x (%08x, %08x, msg %08x method %08x) -> %08x", code, regs[8], regs[10],
+                            regs[9], regs[9] ? qrx_mos_rd32(m, regs[9]) : 0, r);
+            return r;
+        }
         qrx_mos_log(m, "68k code at 0x%08x (%04x) cannot run: no 68k guest CPU",
                     code, trap);
         return 0;

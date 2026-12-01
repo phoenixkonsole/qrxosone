@@ -13,6 +13,7 @@
 #include "qrx_os4.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MEMF_CLEAR (1u << 16)
@@ -532,9 +533,435 @@ static uint32_t msg2(qrx_mos_t *m, uint32_t id, uint32_t a, uint32_t b, uint32_t
     return p;
 }
 
+/* ------------------------------------------------------------------ MUI on Zune (QRX OS One)
+ * In QRX OS One 64 the MUI calls of AmigaOS 4 programs go to QRXMorphOS' MUI bridge
+ * (qrx_mos_mui.c), which puts them on Zune: IMUIMaster's slots become muimaster's vectors, and
+ * IDoMethod and friends on Zune's proxy objects go to the bridge's dispatcher. The program's own
+ * classes (MUI_CreateCustomClass) keep their dispatcher, a PowerPC function (class, object,
+ * message), which the bridge calls through its hook calls. */
+#ifdef __AROS__
+extern uint32_t qrx_os4_hook_msgs[32];     /* qrx_mos.c: the messages of the hook calls now running */
+extern int qrx_os4_hook_depth;
+static uint32_t mui_ccls[64];       /* guest classes of the program's MUI custom classes */
+
+static int mui_gate(qrx_mos_t *m, uint32_t cl)
+{
+    uint32_t e;
+    if (!cl || !qrx_mos_valid(m, cl, 36))
+        return 0;
+    e = RD32(cl + 8);
+    return e && qrx_mos_valid(m, e, 8) && RD16(e) == 0xFF00u &&
+           RD32(e + 4) == QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0);
+}
+
+static int mui_class(qrx_mos_t *m, uint32_t cl)
+{
+    unsigned i;
+    if (!cl)
+        return 0;
+    for (i = 0; i < 64; i++)
+        if (mui_ccls[i] == cl)
+            return 1;
+    return mui_gate(m, cl);
+}
+
+static int mui_obj(qrx_mos_t *m, uint32_t obj)
+{
+    return obj && !is_obj(obj) && qrx_mos_valid(m, obj - 4u, 4) && mui_class(m, RD32(obj - 4u));
+}
+
+static uint32_t mui_dispatch(qrx_mos_t *m, uint32_t cl, uint32_t obj, uint32_t msg)
+{
+    uint32_t args[3] = { cl, obj, msg };
+    if (!cl || !msg)
+        return 0;
+    if (mui_gate(m, cl))
+        return qrx_mos_boopsi_dispatch(m, cl, obj, msg);
+    return RD32(cl + 8) ? qrx_mos_call_ppc(m, RD32(cl + 8), args, 3) : 0;
+}
+
+/* MUIA_Group_ChildList, MUIA_Family_List, MUIA_Application_WindowList: the bridge gives Zune's
+ * own list (host memory), which NextObject() cannot walk in the guest; until it gives one of
+ * proxies, an empty list (the program sees no children) */
+static void mui_list_fix(qrx_mos_t *m, uint32_t id, uint32_t st)
+{
+    static uint32_t empty;
+    if (!(id == 0x80424748u || id == 0x80424b9eu || id == 0x80429abeu) || !st || !RD32(st))
+        return;
+    if (!empty && (empty = qrx_mos_perm(m, 12, 4)) != 0) {
+        WR32(empty, empty + 4u);             /* lh_Head = &lh_Tail */
+        WR32(empty + 4u, 0);
+        WR32(empty + 8u, empty);             /* lh_TailPred = &lh_Head */
+    }
+    if (getenv("QRX_OS4_MUIDEBUG"))
+        qrx_mos_log(m, "MUI: attribute %08x gave a host list %08x: an empty one instead", id, RD32(st));
+    WR32(st, empty);
+}
+
+/* MUIV_List_ConstructHook_String and MUIV_List_DestructHook_String (-1) are no hooks, but the
+ * bridge makes every hook value a guest hook: for the call such tags are TAG_IGNORE (Zune's List
+ * then keeps the program's string pointers instead of copies); undo puts them back */
+static unsigned mui_hide_special(qrx_mos_t *m, uint32_t tags, uint32_t *saved, unsigned max)
+{
+    unsigned n = 0, g = 0;
+    while (tags && g++ < 512 && qrx_mos_valid(m, tags, 8)) {
+        uint32_t t = RD32(tags), v = RD32(tags + 4);
+        if (t == 0)
+            break;
+        if (t == 2) { tags = v; continue; }
+        if ((t == 0x8042894fu || t == 0x804297ceu) && v == 0xFFFFFFFFu && n < max) {
+            saved[2 * n] = tags;
+            saved[2 * n + 1] = t;
+            WR32(tags, 1);                                    /* TAG_IGNORE */
+            n++;
+        }
+        tags += 8;
+    }
+    return n;
+}
+
+static void mui_undo_special(qrx_mos_t *m, const uint32_t *saved, unsigned n)
+{
+    while (n--)
+        WR32(saved[2 * n], saved[2 * n + 1]);
+}
+
+/* intuition's BOOPSI calls on Zune objects; 0 for everything else */
+static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+    uint32_t msg;
+    if (!strcmp(name, "NewObjectA") || !strcmp(name, "NewObject")) {
+        /* (class, classID, tags): the program's MUI classes and Zune's by name, through
+         * QRXMorphOS' intuition (NewObjectA -636: a0 class, a1 classID, a2 tags) */
+        char id[64] = "";
+        uint32_t d[8], a[6], i;
+        if (ARG(2))
+            qrx_mos_str(m, ARG(2), id, sizeof(id));
+        if (!mui_class(m, ARG(1)) && !(!ARG(1) && (strstr(id, ".mui") || strstr(id, ".mcc"))))
+            return 0;
+        for (i = 0; i < 8; i++) d[i] = 0xFFFFFFFFu;
+        for (i = 0; i < 6; i++) a[i] = 0xFFFFFFFFu;
+        a[0] = ARG(1);
+        a[1] = ARG(2);
+        a[2] = name[9] ? ARG(3) : qrx_os4_varargs(m);
+        {
+            uint32_t sv[16];
+            unsigned ns = mui_hide_special(m, a[2], sv, 8);
+            *r = qrx_os4_mos_call(m, "intuition.library", -636, d, a);
+            mui_undo_special(m, sv, ns);
+        }
+        if (!*r || getenv("QRX_OS4_MUIDEBUG")) {
+            uint32_t k;
+            qrx_mos_log(m, "MUI: NewObject(%08x \"%s\") -> %08x (from 0x%08x)", ARG(1), id, *r, m->ppc.cpu.lr);
+            for (k = 0; a[2] && k < 40 && RD32(a[2] + 8u * k); k++)
+                qrx_mos_log(m, "   tag %08x = %08x", RD32(a[2] + 8u * k), RD32(a[2] + 8u * k + 4u));
+        }
+        return 1;
+    }
+    if (!strcmp(name, "IDoMethodA") || !strcmp(name, "IDoMethod")) {
+        uint32_t mg = name[9] ? ARG(2) : qrx_os4_varargs(m);
+        if (!mui_obj(m, ARG(1)))
+            return 0;
+        if (getenv("QRX_OS4_MUIDEBUG") && mg)
+            qrx_mos_log(m, "MUI: IDoMethod(%08x, %08x %08x %08x %08x) from 0x%08x", ARG(1), RD32(mg), RD32(mg + 4),
+                        RD32(mg + 8), RD32(mg + 12), m->ppc.cpu.lr);
+        *r = mui_dispatch(m, RD32(ARG(1) - 4u), ARG(1), mg);
+        if (mg && RD32(mg) == OM_GET)
+            mui_list_fix(m, RD32(mg + 4), RD32(mg + 8));
+        return 1;
+    }
+    if (!strcmp(name, "NextObject")) {
+        /* (APTR *state): the MinNode in front of each object (12 bytes before it) */
+        uint32_t st = ARG(1), node, succ;
+        *r = 0;
+        if (!st || !qrx_mos_valid(m, st, 4) || !(node = RD32(st)) || !qrx_mos_valid(m, node, 12))
+            return 1;
+        succ = RD32(node);
+        if (succ) {
+            WR32(st, succ);
+            *r = node + 12u;
+        }
+        return 1;
+    }
+    if (!strcmp(name, "IDoSuperMethodA") || !strcmp(name, "IDoSuperMethod") ||
+        !strcmp(name, "ICoerceMethodA") || !strcmp(name, "ICoerceMethod")) {
+        uint32_t cl = ARG(1);
+        int super = name[1] == 'D', lin = name[strlen(name) - 1] != 'A';
+        uint32_t mg = lin ? qrx_os4_varargs(m) : ARG(3);
+        if (!mui_class(m, cl))
+            return 0;
+        if (super && mg && RD32(mg) == OM_NEW && qrx_os4_hook_depth > 0 && qrx_os4_hook_depth <= 32) {
+            /* a dispatcher that sends OM_NEW with its own tags in front of the ones it got
+             * (DoSuperNew): the bridge creates the object only for the message Zune sent, so
+             * that one goes on (the dispatcher's own tags, init-time frames and the like, are
+             * lost) */
+            uint32_t g = qrx_os4_hook_msgs[qrx_os4_hook_depth - 1];
+            if (g && g != mg && RD32(g) == OM_NEW) {
+                *r = mui_dispatch(m, RD32(cl + 24), ARG(2), g);
+                if (getenv("QRX_OS4_MUIDEBUG"))
+                    qrx_mos_log(m, "MUI: DoSuperNew of class %08x: Zune's OM_NEW -> %08x", cl, *r);
+                return 1;
+            }
+        }
+        *r = mui_dispatch(m, super ? RD32(cl + 24) : cl, ARG(2), mg);
+        if (getenv("QRX_OS4_MUIDEBUG")) {
+            uint32_t mg = lin ? qrx_os4_varargs(m) : ARG(3);
+            qrx_mos_log(m, "MUI: %s(cl %08x super %08x gate %d, obj %08x, msg %08x method %08x) -> %08x", name, cl,
+                        RD32(cl + 24), mui_gate(m, RD32(cl + 24)), ARG(2), mg, mg ? RD32(mg) : 0, *r);
+            if (mg && RD32(mg) == OM_NEW && !*r) {
+                uint32_t t = RD32(mg + 4), k;
+                for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
+                    qrx_mos_log(m, "   super tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u));
+            }
+        }
+        return 1;
+    }
+    if (!strcmp(name, "DoGadgetMethodA")) {
+        if (!mui_obj(m, ARG(1)))
+            return 0;
+        *r = mui_dispatch(m, RD32(ARG(1) - 4u), ARG(1), ARG(4));
+        return 1;
+    }
+    if (!strcmp(name, "SetAttrsA") || !strcmp(name, "SetAttrs") ||
+        !strcmp(name, "SetGadgetAttrsA") || !strcmp(name, "SetGadgetAttrs")) {
+        int gad = name[3] == 'G', lin = name[strlen(name) - 1] != 'A';
+        uint32_t tags = lin ? qrx_os4_varargs(m) : ARG(gad ? 4 : 2);
+        if (!mui_obj(m, ARG(1)))
+            return 0;
+        if (getenv("QRX_OS4_MUIDEBUG") && tags)
+            qrx_mos_log(m, "MUI: SetAttrs(%08x, %08x = %08x ...) from 0x%08x", ARG(1), RD32(tags), RD32(tags + 4),
+                        m->ppc.cpu.lr);
+        msg = msg2(m, OM_SET, tags, 0, 0);
+        *r = mui_dispatch(m, RD32(ARG(1) - 4u), ARG(1), msg);
+        if (msg)
+            qrx_mos_dealloc(m, msg);
+        return 1;
+    }
+    if (!strcmp(name, "GetAttr")) {
+        uint32_t id = ARG(1), st = ARG(3);
+        if (!mui_obj(m, ARG(2)))
+            return 0;
+        msg = msg2(m, OM_GET, id, st, 0);
+        *r = mui_dispatch(m, RD32(ARG(2) - 4u), ARG(2), msg);
+        if (msg)
+            qrx_mos_dealloc(m, msg);
+        mui_list_fix(m, id, st);
+        return 1;
+    }
+    return 0;
+}
+
+/* MUI_NewObjectA through the bridge: class name and tags (tag, value pairs, n of them) put into
+ * guest memory for the call */
+static uint32_t mui_new(qrx_mos_t *m, const char *cls, const uint32_t *tv, unsigned n)
+{
+    uint32_t d[8], a[6], name, tags, r, i;
+    name = qrx_mos_alloc(m, (uint32_t)strlen(cls) + 1u, 0);
+    tags = qrx_mos_alloc(m, 8u * n + 8u, MEMF_CLEAR);
+    if (!name || !tags)
+        return 0;
+    qrx_mos_put(m, name, cls, (uint32_t)strlen(cls) + 1u);
+    for (i = 0; i < 2u * n; i++)
+        WR32(tags + 4u * i, tv[i]);
+    for (i = 0; i < 8; i++) d[i] = 0xFFFFFFFFu;
+    for (i = 0; i < 6; i++) a[i] = 0xFFFFFFFFu;
+    a[0] = name;
+    a[1] = tags;
+    r = qrx_os4_mos_call(m, "muimaster.library", -30, d, a);
+    qrx_mos_dealloc(m, tags);
+    qrx_mos_dealloc(m, name);
+    return r;
+}
+
+/* MUI_MakeObject(MUIO_MenustripNM, struct NewMenu *, flags): Menustrip, Menu and Menuitem objects
+ * from the gadtools NewMenu array (20 bytes each: Type, Label 2, CommKey 6, Flags 10,
+ * MutualExclude 12, UserData 16), children first, as MUIA_Family_Child is init-only */
+#define MUIA_Family_Child 0x8042c696u
+#define MUIA_UserData 0x80420313u
+#define MUIA_Menu_Title 0x8042a0e3u
+#define MUIA_Menu_Enabled 0x8042ed48u
+static uint32_t mui_menu_item(qrx_mos_t *m, uint32_t e, const uint32_t *kids, unsigned nk)
+{
+    uint32_t tv[2 * 80], fl = RD16(e + 10);
+    unsigned n = 0, k;
+    tv[2 * n] = 0x804218beu; tv[2 * n + 1] = RD32(e + 2); n++;              /* Title */
+    if (RD32(e + 6) && RD32(e + 2) != 0xFFFFFFFFu) {
+        tv[2 * n] = 0x80422030u; tv[2 * n + 1] = RD32(e + 6); n++;          /* Shortcut */
+    }
+    if (fl & 0x0001u) { tv[2 * n] = 0x80425aceu; tv[2 * n + 1] = 1; n++; } /* Checkit */
+    if (fl & 0x0100u) { tv[2 * n] = 0x8042562au; tv[2 * n + 1] = 1; n++; } /* Checked */
+    if (fl & 0x0008u) { tv[2 * n] = 0x80424d5cu; tv[2 * n + 1] = 1; n++; } /* Toggle */
+    if (fl & 0x0004u) { tv[2 * n] = 0x8042b9ccu; tv[2 * n + 1] = 1; n++; } /* CommandString */
+    if (fl & 0x0010u) { tv[2 * n] = 0x8042ae0fu; tv[2 * n + 1] = 0; n++; } /* Enabled */
+    if (RD32(e + 12)) { tv[2 * n] = 0x80420bc6u; tv[2 * n + 1] = RD32(e + 12); n++; } /* Exclude */
+    tv[2 * n] = MUIA_UserData; tv[2 * n + 1] = RD32(e + 16); n++;
+    for (k = 0; k < nk && n < 79; k++) {
+        tv[2 * n] = MUIA_Family_Child; tv[2 * n + 1] = kids[k]; n++;
+    }
+    return mui_new(m, "Menuitem.mui", tv, n);
+}
+
+static uint32_t mui_menustrip_nm(qrx_mos_t *m, uint32_t nm)
+{
+    uint32_t menus[40], items[80], subs[80], tv[2 * 82];
+    unsigned nmenus = 0, nitems = 0, nsubs = 0, n, k;
+    uint32_t title = 0, item = 0, e;
+    for (e = nm;; e += 20u) {
+        unsigned type = qrx_mos_rd8(m, e);
+        int end = type == 0;
+        if (type & 0x40u)                              /* NM_IGNORE */
+            continue;
+        /* close what this entry ends: the item with its subitems, the menu with its items */
+        if (item && (end || type == 1 || type == 2)) {
+            if (nitems < 80)
+                items[nitems++] = mui_menu_item(m, item, subs, nsubs);
+            nsubs = 0;
+            item = 0;
+        }
+        if (title && (end || type == 1)) {
+            n = 0;
+            tv[2 * n] = MUIA_Menu_Title; tv[2 * n + 1] = RD32(title + 2); n++;
+            if (RD16(title + 10) & 0x0001u) { tv[2 * n] = MUIA_Menu_Enabled; tv[2 * n + 1] = 0; n++; }
+            tv[2 * n] = MUIA_UserData; tv[2 * n + 1] = RD32(title + 16); n++;
+            for (k = 0; k < nitems && n < 81; k++) {
+                tv[2 * n] = MUIA_Family_Child; tv[2 * n + 1] = items[k]; n++;
+            }
+            if (nmenus < 40)
+                menus[nmenus++] = mui_new(m, "Menu.mui", tv, n);
+            nitems = 0;
+            title = 0;
+        }
+        if (end)
+            break;
+        if (type == 1) title = e;
+        else if (type == 2) item = e;
+        else if (type == 3 && item && nsubs < 80) subs[nsubs++] = mui_menu_item(m, e, NULL, 0);
+    }
+    for (n = 0; n < nmenus && n < 81; n++) {
+        tv[2 * n] = MUIA_Family_Child;
+        tv[2 * n + 1] = menus[n];
+    }
+    return mui_new(m, "Menustrip.mui", tv, n);
+}
+
+/* IMUIMaster's slots (the MUI SDK for AmigaOS 4: Obtain, Release, Expunge, Clone, then the
+ * library's vectors in order, each with its varargs twin) on muimaster's vectors */
+uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
+{
+    static const struct { int32_t lvo; const char *name; const char *regs; int va; } tab[] = {
+        [4] = { -30, "MUI_NewObjectA", "a0a1", 0 },
+        [5] = { -30, "MUI_NewObject", "a0a1", 2 },
+        [6] = { -36, "MUI_DisposeObject", "a0", 0 },
+        [7] = { -42, "MUI_RequestA", "d0d1d2a0a1a2a3", 0 },
+        [8] = { -42, "MUI_Request", "d0d1d2a0a1a2a3", 7 },
+        [9] = { 0, "MUI_AllocAslRequest", "", 0 },
+        [10] = { 0, "MUI_AllocAslRequestTags", "", 0 },
+        [11] = { 0, "MUI_AslRequest", "", 0 },
+        [12] = { 0, "MUI_AslRequestTags", "", 0 },
+        [13] = { 0, "MUI_FreeAslRequest", "", 0 },
+        [14] = { -66, "MUI_Error", "", 0 },
+        [15] = { -72, "MUI_SetError", "d0", 0 },
+        [16] = { 0, "MUI_GetClass", "", 0 },
+        [17] = { 0, "MUI_FreeClass", "", 0 },
+        [18] = { -90, "MUI_RequestIDCMP", "a0d0", 0 },
+        [19] = { -96, "MUI_RejectIDCMP", "a0d0", 0 },
+        [20] = { -102, "MUI_Redraw", "a0d0", 0 },
+        [21] = { -108, "MUI_CreateCustomClass", "a0a1a2d0a3", 0 },
+        [22] = { -114, "MUI_DeleteCustomClass", "a0", 0 },
+        [23] = { -120, "MUI_MakeObjectA", "d0a0", 0 },
+        [24] = { -120, "MUI_MakeObject", "d0a0", 2 },
+        [25] = { 0, "MUI_Layout", "", 0 },
+        [26] = { -156, "MUI_ObtainPen", "a0a1d0", 0 },
+        [27] = { -162, "MUI_ReleasePen", "a0d0", 0 },
+        [28] = { -168, "MUI_AddClipping", "a0d0d1d2d3", 0 },
+        [29] = { -174, "MUI_RemoveClipping", "a0d0", 0 },
+        [30] = { 0, "MUI_AddClipRegion", "", 0 },
+        [31] = { 0, "MUI_RemoveClipRegion", "", 0 },
+        [32] = { -192, "MUI_BeginRefresh", "a0d0", 0 },
+        [33] = { -198, "MUI_EndRefresh", "a0d0", 0 },
+    };
+    uint32_t d[8], a[6], r, i;
+    const char *p;
+    int n = 1;
+    (void)o;
+    if (slot >= sizeof(tab) / sizeof(tab[0]) || !tab[slot].name || !tab[slot].lvo) {
+        qrx_mos_log(m, "MUI: IMUIMaster slot %u (%s) not done (r4=%08x) from 0x%08x", slot,
+                    slot < sizeof(tab) / sizeof(tab[0]) && tab[slot].name ? tab[slot].name : "?",
+                    ARG(1), m->ppc.cpu.lr);
+        return 0;
+    }
+    if ((slot == 23 || slot == 24) && ARG(1) == 13u) {           /* MUIO_MenustripNM */
+        uint32_t par = slot == 24 ? qrx_os4_varargs(m) : ARG(2);
+        return par && RD32(par) ? mui_menustrip_nm(m, RD32(par)) : 0;
+    }
+    for (i = 0; i < 8; i++) d[i] = 0xFFFFFFFFu;
+    for (i = 0; i < 6; i++) a[i] = 0xFFFFFFFFu;
+    for (p = tab[slot].regs; *p; p += 2, n++) {
+        /* the varargs twin: the argument at position va is the linear varargs block */
+        uint32_t v = tab[slot].va == n ? qrx_os4_varargs(m) : ARG(n);
+        if (p[0] == 'd') d[p[1] - '0'] = v;
+        else a[p[1] - '0'] = v;
+    }
+    if ((slot == 4 || slot == 5) && getenv("QRX_OS4_MUIDEBUG")) {
+        char cn[64] = "";
+        uint32_t t = a[1], k;
+        if (a[0])
+            qrx_mos_str(m, a[0], cn, sizeof(cn));
+        qrx_mos_log(m, "MUI: about to MUI_NewObject(%s)", cn);
+        for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
+            qrx_mos_log(m, "   pre tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u));
+    }
+    if (slot == 4 || slot == 5) {
+        uint32_t sv[16];
+        unsigned ns = mui_hide_special(m, a[1], sv, 8);
+        r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
+        mui_undo_special(m, sv, ns);
+    } else {
+        r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
+    }
+    if (slot == 21 && getenv("QRX_OS4_MUIDEBUG")) {
+        char sn[64] = "";
+        if (ARG(2))
+            qrx_mos_str(m, ARG(2), sn, sizeof(sn));
+        qrx_mos_log(m, "MUI: MUI_CreateCustomClass(\"%s\", super mcc %08x) -> %08x class %08x", sn, ARG(3), r,
+                    r ? RD32(r + 24) : 0);
+    }
+    if (slot == 21 && r && qrx_mos_valid(m, r, 28)) {
+        for (i = 0; i < 64; i++)
+            if (!mui_ccls[i]) {
+                mui_ccls[i] = RD32(r + 24);           /* mcc_Class */
+                break;
+            }
+    } else if (slot == 22 && r && ARG(1) && qrx_mos_valid(m, ARG(1), 28)) {
+        for (i = 0; i < 64; i++)
+            if (mui_ccls[i] == RD32(ARG(1) + 24))
+                mui_ccls[i] = 0;
+    }
+    if ((slot == 4 || slot == 5 || slot == 23 || slot == 24) && (!r || getenv("QRX_OS4_MUIDEBUG"))) {
+        char cn[64] = "";
+        if ((slot == 4 || slot == 5) && ARG(1))
+            qrx_mos_str(m, ARG(1), cn, sizeof(cn));
+        qrx_mos_log(m, "MUI: %s(%s%s%u) -> %08x (from 0x%08x)", tab[slot].name, cn, cn[0] ? "" : "type ",
+                    cn[0] ? 0u : ARG(1), r, m->ppc.cpu.lr);
+        if (getenv("QRX_OS4_MUIDEBUG") && (slot == 4 || slot == 5)) {
+            uint32_t t = slot == 5 ? qrx_os4_varargs(m) : ARG(2), k;
+            for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
+                qrx_mos_log(m, "   tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u));
+        }
+    }
+    if (m->trace)
+        qrx_mos_log(m, "%s -> %08x", tab[slot].name, r);
+    return r;
+}
+#endif
+
 int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r)
 {
 #define IS(x) (!strcmp(name, x))
+#ifdef __AROS__
+    if (mui_intuition(m, name, r))
+        return 1;
+#endif
     if (IS("MakeClass")) {
         /* (classID, superClassID, superClassPtr, instanceSize, flags) */
         char id[48] = "";
@@ -591,6 +1018,10 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
             char nm[48] = "";
             if (ARG(2))
                 qrx_mos_str(m, ARG(2), nm, sizeof(nm));
+#ifdef __AROS__
+            if (strstr(nm, ".mui") || strstr(nm, ".mcc"))
+                return 0;              /* a MUI class: Zune's, through QRXMorphOS' intuition */
+#endif
             if (!ARG(1))
                 qrx_mos_log(m, "NewObject: class \"%s\" not available", nm);
             return ARG(1) ? 0 : 1;     /* a class QRXOS4 does not know: maybe the window bridge's */
