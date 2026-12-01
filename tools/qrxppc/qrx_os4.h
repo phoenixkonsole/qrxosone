@@ -130,6 +130,7 @@ qrx_mos_status_t qrx_os4_dyn_load(qrx_mos_t *m, struct qrx_os4 *o, const uint8_t
 void qrx_os4_dyn_init(qrx_mos_t *m, struct qrx_os4 *o);
 uint32_t qrx_os4_seg_entry(qrx_mos_t *m, uint32_t bptr, uint32_t *sda);
 uint32_t qrx_os4_mui_method(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
+uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);   /* QRX OS One: on Zune */
 uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t msg);
 /* ReAction (qrx_os4_reaction.c) on the BOOPSI of qrx_os4_boopsi.c */
 uint32_t qrx_os4_boopsi_rclass(qrx_mos_t *m, const char *id, int super, int rkind);

@@ -114,6 +114,23 @@ mk kernel-fs-qrxhostfs
 mk workbench-libs-rexxsyslib-quick workbench-libs-commodities-quick workbench-libs-datatypes-quick \
    workbench-libs-icon-quick
 mk workbench-libs-muimaster-catalogs-quick workbench-libs-muimaster-quick
+# Zune's classes outside the library (AROS/Classes/Zune): what MUI programs of AmigaOS 4 and
+# MorphOS ask for most (QRXOS4 and QRXMorphOS put their MUI calls on Zune)
+mk workbench-classes-zune-balance-quick workbench-classes-zune-virtgroup-quick \
+   workbench-classes-zune-scrollgroup-quick workbench-classes-zune-radio-quick \
+   workbench-classes-zune-title-quick workbench-classes-zune-popasl-quick \
+   workbench-classes-zune-poppen-quick workbench-classes-zune-floattext-quick
+mk workbench-classes-zune-aboutmui-quick workbench-classes-zune-boopsi-quick \
+   workbench-classes-zune-coloradjust-quick workbench-classes-zune-colorfield-quick \
+   workbench-classes-zune-popframe-quick workbench-classes-zune-popimage-quick \
+   workbench-classes-zune-settingsgroup-quick workbench-classes-zune-volumelist-quick \
+   workbench-classes-zune-dirlist-quick workbench-classes-zune-poplist-quick \
+   workbench-classes-zune-popscreen-quick workbench-classes-zune-crawling-quick \
+   workbench-classes-zune-levelmeter-quick
+# (one at a time: their makefiles race each other when run together)
+for c in dtpic palette process knob; do mk workbench-classes-zune-$c-quick; done
+mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
+   classes-zune-nfloattext-class-quick classes-zune-nbalance-class-quick
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
   # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers
