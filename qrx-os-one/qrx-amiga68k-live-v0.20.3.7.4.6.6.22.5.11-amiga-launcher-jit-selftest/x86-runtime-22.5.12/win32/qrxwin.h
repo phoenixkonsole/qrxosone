@@ -146,7 +146,7 @@ typedef struct qevent {
     char arg[256];
 } qevent;
 enum { QE_NONE = 0, QE_MOUSEDOWN, QE_MOUSEUP, QE_MOUSEMOVE, QE_KEYDOWN, QE_KEYUP, QE_CHAR, QE_MENU, QE_CLOSE,
-       QE_CLICKID, QE_SNAP, QE_TEXT, QE_EXPECT, QE_QUIT, QE_WAIT, QE_ACTIVATE, QE_MENUBAR };
+       QE_CLICKID, QE_SNAP, QE_TEXT, QE_EXPECT, QE_QUIT, QE_WAIT, QE_ACTIVATE, QE_MENUBAR, QE_SETTEXT };
 
 typedef struct qbackend {
     const char *name;

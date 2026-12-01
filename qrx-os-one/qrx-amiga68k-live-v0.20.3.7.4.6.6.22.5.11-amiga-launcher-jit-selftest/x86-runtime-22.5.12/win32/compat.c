@@ -228,6 +228,13 @@ int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume)
 }
 static uint32_t wait_many(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms)
 {
+    static int wlog = -1;
+    if (wlog < 0) wlog = getenv("QRX_WAIT_LOG") != NULL;
+    if (wlog) {
+        qsync *s = sync_of(hs[0]);
+        qw_log(w, "wait tid %u n %u h0 %08x type %d count %d owner %u ms %u", me_id(), n, hs[0],
+               s ? s->type : -1, s ? (int)s->count : 0, s ? s->owner : 0, ms);
+    }
     uint64_t end = ms == 0xFFFFFFFFu ? 0 : w->be->now(w) + ms;
     uint32_t i;
     for (;;) {
@@ -2277,7 +2284,6 @@ FN(c_FileVersionNone) { UNUSED; return 0; }
 FN(c_GetCharWidthA) { uint32_t i; for (i = a[1]; i <= a[2] && i - a[1] < 256; i++) WR32(a[3] + (i - a[1]) * 4, 8); return 1; }
 FN(c_CharPrevA) { (void)w; return a[1] > a[0] ? a[1] - 1 : a[0]; }
 FN(c_atom_add) { static uint32_t n = 0xC100; UNUSED; return n++; }
-FN(c_BeginDeferWindowPos) { UNUSED; return 0x7E900001u; }
 
 /* ================================================================ COM */
 FN(c_CoCreateInstance) { return qw_dx_cocreate(w, a); }   /* DirectX classes; else REGDB_E_CLASSNOTREG */
@@ -2444,7 +2450,7 @@ const qhle qw_compat[] = {
     K("LoadModule", c_ok0, 2),
     /* user32 */
     U("WaitForInputIdle", c_ok0, 2), U("GetUpdateRect", c_ok0, 3), U("GetUpdateRgn", c_ok0, 3), U("GetWindowThreadProcessId", c_GetWindowThreadProcessId, 2),
-    U("GetTopWindow", c_ok0, 1), U("EnumThreadWindows", c_ok1, 3), U("EnumWindows", c_ok1, 2), U("SetSysColors", c_ok1, 3),
+    U("EnumThreadWindows", c_ok1, 3), U("EnumWindows", c_ok1, 2), U("SetSysColors", c_ok1, 3),
     U("GetKeyNameTextA", c_GetKeyNameTextA, 3), U("CharUpperBuffA", c_CharUpperBuffA, 2), U("CharLowerBuffA", c_CharLowerBuffA, 2), U("CharToOemA", c_CharToOemA, 2), U("OemToCharA", c_CharToOemA, 2),
     U("mouse_event", c_ok0, 5), U("keybd_event", c_ok0, 4), U("GetCaretBlinkTime", c_ok1, 0), U("GetDoubleClickTime", c_ok1, 0),
     U("ShowWindowAsync", c_ok1, 2), U("CloseWindow", c_ok1, 1), U("SetScrollPos", c_ok0, 4), U("SetScrollRange", c_ok1, 5), U("GetScrollPos", c_ok0, 2),
@@ -2486,7 +2492,7 @@ const qhle qw_compat[] = {
     G("SetRectRgn", c_ok1, 5), G("CombineRgn", c_ok1, 4), G("CreateICA", c_ok0, 4), G("GetTextAlign", c_ok0, 1), G("GetNearestColor", c_ok0, 2),
     G("StartDocA", c_ok0, 2), G("StartPage", c_ok0, 1), G("EndPage", c_ok0, 1), G("EndDoc", c_ok0, 1), G("AbortDoc", c_ok0, 1), G("SetAbortProc", c_ok0, 2),
     G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("GetWindowOrgEx", c_ok1, 2), G("TabbedTextOutA", c_ok0, 8),
-    U("GetScrollRange", c_ok1, 4), U("ScrollWindow", c_ok1, 5), U("BeginDeferWindowPos", c_BeginDeferWindowPos, 1), U("DeferWindowPos", c_arg0, 8), U("EndDeferWindowPos", c_ok1, 1),
+    U("GetScrollRange", c_ok1, 4), U("ScrollWindow", c_ok1, 5),
     U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
     U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("SetParent", c_ok0, 2), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),

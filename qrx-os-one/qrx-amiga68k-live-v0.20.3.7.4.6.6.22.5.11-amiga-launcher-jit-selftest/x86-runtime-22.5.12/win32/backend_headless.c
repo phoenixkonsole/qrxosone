@@ -14,6 +14,7 @@
  *   snap FILE.ppm      render all windows (relative to the output directory)
  *   text ID            print the text of control ID (0 = active window title)
  *   expect ID TEXT     compare the text of control ID, counted as OK / FAIL
+ *   settext ID TEXT    WM_SETTEXT to control ID, looked for in every window
  *   close              WM_CLOSE to the active window
  *   quit               post WM_QUIT
  */
@@ -222,6 +223,14 @@ static int hl_wait(qwin *w, uint32_t timeout, qevent *ev)
         if (!strcmp(cmd, "type")) { snprintf(g_hl.typebuf, sizeof(g_hl.typebuf), "%s", rest); g_hl.typepos = 0; g_hl.typeup = 0; continue; }
         if (!strcmp(cmd, "menubar")) { ev->type = QE_MENUBAR; ev->x = atoi(rest); return 1; }
         if (!strcmp(cmd, "menu")) { ev->type = QE_MENU; ev->id = (int)strtol(rest, NULL, 0); return 1; }
+        if (!strcmp(cmd, "settext")) {                /* settext ID TEXT: WM_SETTEXT to that control (any window) */
+            char *e;
+            ev->id = (int)strtol(rest, &e, 0);
+            while (isspace((unsigned char)*e)) e++;
+            snprintf(ev->arg, sizeof(ev->arg), "%s", e);
+            ev->type = QE_SETTEXT;
+            return 1;
+        }
         if (!strcmp(cmd, "snap")) {
             ev->type = QE_SNAP;
             if (rest[0] == '/') snprintf(ev->arg, sizeof(ev->arg), "%s", rest);

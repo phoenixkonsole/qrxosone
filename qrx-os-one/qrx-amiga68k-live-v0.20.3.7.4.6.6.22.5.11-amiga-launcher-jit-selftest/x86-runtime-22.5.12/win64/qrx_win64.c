@@ -136,6 +136,7 @@ typedef struct { const qhle *hle; uint32_t hle_idx; const w64api *ov; char name[
 static w64stub g_stub[W64_STUB_MAX];
 static uint32_t g_nstub;
 static const w64api *find_x64_api(const char *dll, const char *name);
+static const char *x64_api_ordinal(const char *dll, const char *ord);
 static const char *vmod_name(uint64_t h);
 struct w64sec;
 static struct w64sec *sec_of(uint64_t h);
@@ -164,6 +165,7 @@ static uint64_t stub_for(qwin *w, const char *dll, const char *name)
         const qhle *any = qw_find_hle(NULL, name);
         if (any) dll = any->dll;
     }
+    if (dll && name[0] == '#') { const char *nm = x64_api_ordinal(dll, name); if (nm) name = nm; }   /* by ordinal ("#4") */
     const w64api *ov = find_x64_api(dll, name);
     uint32_t i, t = 0;
     uint8_t code[16] = { 0xB8, 0, 0, 0, 0, 0xCD, 0x2E, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC };
@@ -920,22 +922,13 @@ static uint64_t k_WaitForSingleObject(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t k_WaitForMultipleObjectsEx(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 0); }
 /* Winsock events are manual-reset events; WSAWaitForMultipleEvents(n, events, waitall, ms, alertable) waits
-   like WaitForMultipleObjects (WSA_WAIT_TIMEOUT is WAIT_TIMEOUT). WSAEventSelect remembers nothing: no socket
-   of the HLE becomes ready on its own (no network here), so the event only fires through WSASetEvent. */
+   like WaitForMultipleObjects (WSA_WAIT_TIMEOUT is WAIT_TIMEOUT). The sockets are in net64.inc. */
 static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...);
 static uint64_t ws_WSACreateEvent(qwin *w, x64cpu *c, uint64_t *a) { return hle_call(w, "kernel32", "CreateEventW", 4, 0, 1, 0, 0); }
 static uint64_t ws_WSACloseEvent(qwin *w, x64cpu *c, uint64_t *a) { return hle_call(w, "kernel32", "CloseHandle", 1, (uint32_t)A(0)); }
 static uint64_t ws_WSASetEvent(qwin *w, x64cpu *c, uint64_t *a) { return hle_call(w, "kernel32", "SetEvent", 1, (uint32_t)A(0)); }
 static uint64_t ws_WSAResetEvent(qwin *w, x64cpu *c, uint64_t *a) { return hle_call(w, "kernel32", "ResetEvent", 1, (uint32_t)A(0)); }
 static uint64_t ws_WSAWaitForMultipleEvents(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 0); }
-static uint64_t ws_WSAEventSelect(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
-static uint64_t ws_WSAEnumNetworkEvents(qwin *w, x64cpu *c, uint64_t *a)
-{   /* (socket, event, WSANETWORKEVENTS *): nothing happened; the event is reset */
-    int i;
-    if (A(1)) hle_call(w, "kernel32", "ResetEvent", 1, (uint32_t)A(1));
-    if (A(2)) for (i = 0; i < 44; i += 4) wr32(A(2) + (uint64_t)i, 0);
-    return 0;
-}
 /* MsgWaitForMultipleObjects(n, handles, waitall, ms, mask); ...Ex(n, handles, ms, mask, flags: MWMO_WAITALL 1) */
 static uint64_t u_MsgWaitForMultipleObjects(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 1); }
 static uint64_t u_MsgWaitForMultipleObjectsEx(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)((uint32_t)A(4) & 1), (uint32_t)A(2), 1); }
@@ -1061,6 +1054,7 @@ static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...)
 static uint32_t tmp32(qwin *w, uint32_t n);
 static void tfree(qwin *w, uint32_t p);
 #include "pipes.inc"
+#include "net64.inc"
 static uint64_t k_CloseHandle(qwin *w, x64cpu *c, uint64_t *a)
 {
     t64 *t = thread_by_handle(A(0));
@@ -3419,6 +3413,7 @@ static uint64_t s_MapGenericMask(qwin *w, x64cpu *c, uint64_t *a)
 static uint64_t s_AllocateLocallyUniqueId(qwin *w, x64cpu *c, uint64_t *a) { static uint32_t n = 0x1000; wr32(A(0), n++); wr32(A(0) + 4, 0); return 1; }
 #include <math.h>
 #include "dwrite.inc"
+#include "certstore.inc"
 static const w64api x64_api[] = {
     { "dwrite", "DWriteCreateFactory", dw_DWriteCreateFactory },
     { "user32", "GetWindowThreadProcessId", u_GetWindowThreadProcessId },
@@ -3458,7 +3453,28 @@ static const w64api x64_api[] = {
     { "user32", "MsgWaitForMultipleObjects", u_MsgWaitForMultipleObjects },
     { "ws2_32", "WSACreateEvent", ws_WSACreateEvent }, { "ws2_32", "WSACloseEvent", ws_WSACloseEvent }, { "ws2_32", "WSASetEvent", ws_WSASetEvent },
     { "ws2_32", "WSAResetEvent", ws_WSAResetEvent }, { "ws2_32", "WSAWaitForMultipleEvents", ws_WSAWaitForMultipleEvents },
-    { "ws2_32", "WSAEventSelect", ws_WSAEventSelect }, { "ws2_32", "WSAEnumNetworkEvents", ws_WSAEnumNetworkEvents }, { "user32", "MsgWaitForMultipleObjectsEx", u_MsgWaitForMultipleObjectsEx }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
+#ifdef QRX_NET64
+    { "ws2_32", "WSAEventSelect", ws_WSAEventSelect }, { "ws2_32", "WSAEnumNetworkEvents", ws_WSAEnumNetworkEvents },
+    { "ws2_32", "socket", ws_socket }, { "ws2_32", "WSASocketW", ws_WSASocketW }, { "ws2_32", "WSASocketA", ws_WSASocketW }, { "ws2_32", "closesocket", ws_closesocket },
+    { "ws2_32", "connect", ws_connect }, { "ws2_32", "WSAConnect", ws_connect }, { "ws2_32", "bind", ws_bind }, { "ws2_32", "listen", ws_listen }, { "ws2_32", "accept", ws_accept },
+    { "ws2_32", "send", ws_send }, { "ws2_32", "recv", ws_recv }, { "ws2_32", "sendto", ws_sendto }, { "ws2_32", "recvfrom", ws_recvfrom },
+    { "ws2_32", "WSASend", ws_WSASend }, { "ws2_32", "WSARecv", ws_WSARecv }, { "ws2_32", "WSASendTo", ws_WSASendTo }, { "ws2_32", "WSARecvFrom", ws_WSARecvFrom },
+    { "ws2_32", "WSAGetOverlappedResult", ws_WSAGetOverlappedResult }, { "ws2_32", "shutdown", ws_shutdown }, { "ws2_32", "ioctlsocket", ws_ioctlsocket },
+    { "ws2_32", "setsockopt", ws_setsockopt }, { "ws2_32", "getsockopt", ws_getsockopt }, { "ws2_32", "getsockname", ws_getsockname }, { "ws2_32", "getpeername", ws_getpeername },
+    { "ws2_32", "select", ws_select }, { "ws2_32", "__WSAFDIsSet", ws_WSAFDIsSet }, { "ws2_32", "WSAIoctl", ws_WSAIoctl },
+    { "mswsock", "AcceptEx", ws_AcceptEx }, { "mswsock", "GetAcceptExSockaddrs", ws_GetAcceptExSockaddrs },
+    { "ws2_32", "getaddrinfo", ws_getaddrinfo }, { "ws2_32", "GetAddrInfoW", ws_GetAddrInfoW }, { "ws2_32", "GetAddrInfoExW", ws_GetAddrInfoExW },
+    { "ws2_32", "GetAddrInfoExOverlappedResult", ws_GetAddrInfoExOverlappedResult }, { "ws2_32", "freeaddrinfo", ws_freeaddrinfo }, { "ws2_32", "FreeAddrInfoW", ws_freeaddrinfo },
+    { "ws2_32", "FreeAddrInfoExW", ws_FreeAddrInfoExW }, { "ws2_32", "gethostbyname", ws_gethostbyname }, { "ws2_32", "gethostname", ws_gethostname }, { "ws2_32", "GetHostNameW", ws_GetHostNameW },
+    { "ws2_32", "inet_pton", ws_inet_pton }, { "ws2_32", "InetPtonW", ws_InetPtonW }, { "ws2_32", "inet_ntop", ws_inet_ntop }, { "ws2_32", "InetNtopW", ws_InetNtopW },
+    { "ws2_32", "WSAAddressToStringW", ws_WSAAddressToStringW }, { "ws2_32", "WSAStringToAddressW", ws_WSAStringToAddressW },
+    { "ws2_32", "WSAStartup", ws_WSAStartup }, { "ws2_32", "WSACleanup", ws_WSACleanup }, { "ws2_32", "WSAGetLastError", ws_WSAGetLastError }, { "ws2_32", "WSASetLastError", ws_WSASetLastError },
+    { "ws2_32", "WSALookupServiceBeginW", ws_WSALookupServiceBeginW }, { "ws2_32", "WSALookupServiceNextW", ws_WSALookupServiceNextW }, { "ws2_32", "WSALookupServiceEnd", ws_WSALookupServiceEnd },
+    { "ws2_32", "ntohs", ws_ntohs }, { "ws2_32", "htons", ws_ntohs }, { "ws2_32", "ntohl", ws_ntohl }, { "ws2_32", "htonl", ws_ntohl },
+    { "iphlpapi", "GetAdaptersAddresses", ip_GetAdaptersAddresses }, { "iphlpapi", "NotifyAddrChange", ip_NotifyAddrChange },
+#endif
+    { "kernel32", "RegisterWaitForSingleObject", k_RegisterWaitForSingleObject }, { "kernel32", "UnregisterWaitEx", k_UnregisterWaitEx }, { "kernel32", "UnregisterWait", k_UnregisterWait },
+    { "user32", "MsgWaitForMultipleObjectsEx", u_MsgWaitForMultipleObjectsEx }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
     { "kernel32", "SwitchToThread", k_SwitchToThread }, { "kernel32", "CloseHandle", k_CloseHandle },
     { "kernel32", "InitializeCriticalSection", k_InitializeCriticalSection }, { "kernel32", "InitializeCriticalSectionAndSpinCount", k_InitializeCriticalSection },
     { "kernel32", "InitializeCriticalSectionEx", k_InitializeCriticalSectionEx }, { "kernel32", "DeleteCriticalSection", k_DeleteCriticalSection },
@@ -3542,6 +3558,12 @@ static const w64api x64_api[] = {
     { "wintrust", "CryptCATAdminReleaseContext", m_one }, { "wintrust", "CryptCATClose", m_one }, { "wintrust", "CryptCATOpen", wt_fail },
     { "wintrust", "CryptCATEnumerateMember", wt_fail }, { "wintrust", "CryptCATAdminEnumCatalogFromHash", wt_fail },
     { "crypt32", "CertGetCertificateContextProperty", cr_CertGetCertificateContextProperty }, { "crypt32", "CertFreeCertificateContext", m_one },
+    { "crypt32", "CertOpenStore", cr_CertOpenStore }, { "crypt32", "CertOpenSystemStoreW", cr_CertOpenSystemStoreW }, { "crypt32", "CertOpenSystemStoreA", cr_CertOpenSystemStoreA },
+    { "crypt32", "CertCloseStore", cr_CertCloseStore }, { "crypt32", "CertAddStoreToCollection", cr_CertAddStoreToCollection },
+    { "crypt32", "CertEnumCertificatesInStore", cr_CertEnumCertificatesInStore }, { "crypt32", "CertFindCertificateInStore", cr_CertFindCertificateInStore },
+    { "crypt32", "CertDuplicateCertificateContext", cr_CertDuplicateCertificateContext }, { "crypt32", "CertAddEncodedCertificateToStore", cr_CertAddEncodedCertificateToStore },
+    { "crypt32", "CertAddCertificateContextToStore", cr_CertAddCertificateContextToStore }, { "crypt32", "CertCreateCertificateContext", cr_CertCreateCertificateContext },
+    { "crypt32", "CertGetEnhancedKeyUsage", cr_CertGetEnhancedKeyUsage }, { "crypt32", "CertControlStore", cr_CertControlStore },
     { "advapi32", "IsValidSecurityDescriptor", s_one }, { "advapi32", "IsValidAcl", s_one },
     { "advapi32", "GetSecurityDescriptorControl", s_GetSecurityDescriptorControl }, { "kernel32", "RtlCaptureStackBackTrace", n_RtlCaptureStackBackTrace },
     { "advapi32", "GetSecurityDescriptorOwner", s_GetSecurityDescriptorOwner }, { "advapi32", "GetSecurityDescriptorGroup", s_GetSecurityDescriptorOwner },
@@ -3616,6 +3638,15 @@ static const w64api x64_api[] = {
     { "msvcrt", "puts", m_puts }, { "msvcrt", "putchar", m_putchar }, { "msvcrt", "fflush", m_fflush }, { "msvcrt", "setvbuf", m_setvbuf },
     { NULL, NULL, NULL }
 };
+/* an import by ordinal: the name of the HLE function behind it, when the bridge has its own of that name */
+static const char *x64_api_ordinal(const char *dll, const char *ord)
+{
+    const qhle *e = qw_find_hle(dll, ord), *q;
+    int k;
+    for (k = 0; e && x64_api[k].dll; k++)
+        if (find_x64_api(dll, x64_api[k].name) == &x64_api[k] && (q = qw_find_hle(dll, x64_api[k].name)) && q->fn == e->fn) return x64_api[k].name;
+    return NULL;
+}
 static const w64api *find_x64_api(const char *dll, const char *name)
 {
     char d[64], *dot;
@@ -3776,10 +3807,17 @@ static int schedule(qwin *w)
             int any = 0;
             for (i = 0; i < W64_MAXTHR; i++) if (g_thr[i].used && !g_thr[i].done && g_thr[i].waiting != 2) any = 1;
             if (!any) break;
+#ifdef QRX_NET64
+            net_tick(w, 1);                                          /* sockets wake it up sooner */
+#else
             {   struct timespec ts = { 0, 1000000 }; nanosleep(&ts, NULL); }
+#endif
             continue;
         }
         (void)idle;
+#ifdef QRX_NET64
+        net_tick(w, 0);                                              /* at most once per ms */
+#endif
         rr = (unsigned)(t - g_thr) + 1u;
         {   static uint64_t last; static int on = -1;                  /* QRX_W64_PROGRESS: where the threads are, every 30 s */
             if (on < 0) on = getenv("QRX_W64_PROGRESS") ? atoi(getenv("QRX_W64_PROGRESS")) : 0;   /* 2: with each thread's call stack */

@@ -1039,7 +1039,8 @@ int qw_seh_cpu_fault(qwin *w)
     WR32(ctx + 0xB8, c->fault_eip);
     WR32(ctx + 0xC0, c->eflags);
     WR32(rec + SEH_PTRS, rec); WR32(rec + SEH_PTRS + 4, ctx);
-    if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers", code, c->fault_eip, c->fault_addr);
+    if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers; esp %08x [esp] %08x %08x", code, c->fault_eip, c->fault_addr,
+                           sp, x86_is_mapped(c, sp) ? RD32(sp) : 0, x86_is_mapped(c, sp + 4) ? RD32(sp + 4) : 0);
     seh_dispatch(w, rec, head);
     return !w->exiting;
 }

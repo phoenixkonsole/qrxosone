@@ -223,6 +223,9 @@ EOC
   rm -f clock-analog.ppm clock-digital.ppm clock-info.ppm
   ./qrx-win64 -s "$HERE/../apps-22.5.12/x86/clock-test.txt" qrxclock64.exe >/dev/null 2>&1 && [[ -s clock-analog.ppm && -s clock-digital.ppm && -s clock-info.ppm ]] \
     && ok "qrx-win64: QRXClock x64 (window class, messages, paint, menu, timer, dialog)" || ko "qrx-win64 QRXClock"
+  x86_64-w64-mingw32-gcc -O2 -o w64net.exe "$HERE/tests/x64/w64net.c" -lws2_32 -lmswsock -lcrypt32
+  out="$(QRX_NET_PROXY=0 timeout 60 ./qrx-win64 w64net.exe 2>/dev/null)"; rc=$?
+  [[ "$out" == "net=127" && $rc == 0 ]] && ok "qrx-win64: Winsock (host sockets, WSAEventSelect, getaddrinfo, RegisterWaitForSingleObject, AcceptEx/ConnectEx on a completion port, ROOT certificate store)" || ko "qrx-win64 Winsock: '$out' rc=$rc"
 else sk "qrx-win64 (no x86_64-w64-mingw32-gcc)"; fi
 
 echo "QRX-X86-HOST-TESTS pass=$pass fail=$fail skip=$skip"

@@ -15,6 +15,7 @@ static bool stw_tmu0,w_buffer;      /* the texture unit has its own 1/w; depth c
 /* Vertex layout: Glide 2's fixed struct until grVertexLayout says otherwise. */
 static struct { int xy,z,q,a,rgb,pargb,st0,q0; } lay={0,24,32,28,12,-1,36,44};
 static bool tex_on,const_color,const_alpha;
+static uint32_t ccf[5]={3,1,0,1,0},acf[5]={3,1,0,1,0};
 static float constant[4]={1,1,1,1};
 static float clip_scale_s=1/256.f,clip_scale_t=1/256.f;
 static const unsigned res_w[]={320,320,400,512,640,640,640,640,800,960,856,512,1024,1280,1600};
@@ -79,18 +80,37 @@ static void make(x86cpu *c,uint32_t p,QRXHGVertex *v){
     float nx=2.f*x/(float)win_w-1.f,ny=2.f*y/(float)win_h-1.f;
     if(!origin_lower)ny=-ny;
     v->x=nx*w;v->y=ny*w;v->z=z*w;v->w=w;
-    if(const_color){v->r=constant[0];v->g=constant[1];v->b=constant[2];}
-    else if(lay.pargb>=0){
-        float f4[4];
-        col4(x86_rd32(c,p+(uint32_t)lay.pargb),f4);
-        v->r=f4[0];v->g=f4[1];v->b=f4[2];v->a=f4[3];
+    float it[4]={1,1,1,1};
+    if(lay.pargb>=0){
+        col4(x86_rd32(c,p+(uint32_t)lay.pargb),it);
     }else{
-        v->r=vf(c,p,lay.rgb,255)/255.f;
-        v->g=lay.rgb<0?1.f:api_float(x86_rd32(c,p+(uint32_t)lay.rgb+4u))/255.f;
-        v->b=lay.rgb<0?1.f:api_float(x86_rd32(c,p+(uint32_t)lay.rgb+8u))/255.f;
+        it[0]=vf(c,p,lay.rgb,255)/255.f;
+        it[1]=lay.rgb<0?1.f:api_float(x86_rd32(c,p+(uint32_t)lay.rgb+4u))/255.f;
+        it[2]=lay.rgb<0?1.f:api_float(x86_rd32(c,p+(uint32_t)lay.rgb+8u))/255.f;
+        it[3]=vf(c,p,lay.a,255)/255.f;
     }
-    if(lay.pargb<0)v->a=vf(c,p,lay.a,255)/255.f;
-    if(const_alpha)v->a=constant[3];
+    /* The combine unit, as far as a texture-modulating pipeline can follow it: the vertex carries
+       what the unit puts on top of the texture (or the whole result without one). */
+    for(int k=0;k<4;k++){
+        const uint32_t *f=k<3?ccf:acf;
+        float loc=f[2]==1?constant[k]:it[k];
+        float oth=f[3]==2?constant[k]:f[3]==1?1.f:it[k];
+        float la=acf[2]==1?constant[3]:it[3];
+        float fac;
+        switch(f[1]&7u){
+        case 0:fac=0;break;case 1:fac=loc;break;case 2:fac=f[3]==2?constant[3]:it[3];break;
+        case 3:fac=la;break;default:fac=1;break;
+        }
+        if(f[1]&8u)fac=1.f-fac;
+        float o;
+        switch(f[0]){
+        case 0:o=0;break;case 1:o=loc;break;case 2:o=la;break;
+        case 3:o=fac*oth;break;default:o=f[3]==1?loc:fac*oth+loc;break;
+        }
+        if(f[4])o=1.f-o;
+        if(o<0)o=0;if(o>1)o=1;
+        (&v->r)[k]=o;
+    }
     /* In Glide 2 the unit's own 1/w counts only after grHints said so. */
     float tq=glide3||stw_tmu0?vf(c,p,lay.q0,oow):oow;
     if(tq<=0)tq=oow;
@@ -223,16 +243,25 @@ GF(grConstantColorValue){
     col4(a[0],constant);
     return 0;
 }
+/* Only the alpha takes the texture while the colour is ZERO: a shadow blob (Turok 2). Modulating
+   black by the texture keeps it black, and the texture's alpha gives the shape. */
+static bool tex_alpha_only(void){return ccf[0]==0&&acf[3]==1&&acf[0]>=3;}
 /* func, factor, local, other, invert. other 1 = texture; local 1 = constant colour. */
 GF(grColorCombine){
     NOARGS;
-    tex_on=a[3]==1&&a[0]!=0&&a[0]!=1;
+    for(int k=0;k<5;k++)ccf[k]=a[k];
+    tex_on=(a[3]==1&&a[0]>=3)||tex_alpha_only();
     const_color=a[2]==1;
-    st.env=(a[1]==8)?HG_ENV_REPLACE:HG_ENV_MODULATE;
-    if(a[0]==1){tex_on=false;}
+    st.env=(a[0]==3&&a[1]==8&&!a[4])?HG_ENV_REPLACE:HG_ENV_MODULATE;
     return 0;
 }
-GF(grAlphaCombine){NOARGS;const_alpha=a[2]==1;return 0;}
+GF(grAlphaCombine){
+    NOARGS;
+    for(int k=0;k<5;k++)acf[k]=a[k];
+    const_alpha=a[2]==1;
+    tex_on=(ccf[3]==1&&ccf[0]>=3)||tex_alpha_only();
+    return 0;
+}
 /* Texture memory is a key space: start address -> GPU texture. */
 #define SLOTS 8192u
 typedef struct { uint32_t start; uint32_t hg; unsigned w,h; bool used; } Slot;
@@ -383,7 +412,7 @@ GF(gr3TexDownloadTable){
 }
 const QRXHostApi qrx_api_glide3[]={
     {"grTexDownloadTablePartial",4,gr3TexDownloadTablePartial},{"grTexDownloadTable",2,gr3TexDownloadTable},
-    {"grTexNCCTable",1,gr_noop},
+    {"grTexNCCTable",1,gr_noop},{"grSstWinClose",1,gr_noop},  /* Glide 3 closes a context */
     {NULL,0,NULL}
 };
 GF(grTriStats){if(a[0])x86_wr32(c,a[0],0);if(a[1])x86_wr32(c,a[1],0);return 0;}
@@ -481,14 +510,14 @@ GF(guFogGenerateExp){fog_write(c,a[0],0,api_float(a[1]),0);return 0;}
 GF(guFogGenerateExp2){fog_write(c,a[0],1,api_float(a[1]),0);return 0;}
 GF(guFogGenerateLinear){fog_write(c,a[0],2,api_float(a[1]),api_float(a[2]));return 0;}
 /* grGlideGetState/SetState: the program's GrState block keeps a number of a state saved here */
-typedef struct { QRXHGState st; bool tex_on,const_color,const_alpha; float constant[4],css,cst; uint32_t cur_tex,cull; } SavedState;
+typedef struct { QRXHGState st; bool tex_on,const_color,const_alpha; float constant[4],css,cst; uint32_t cur_tex,cull,ccf[5],acf[5]; } SavedState;
 #define SAVED_MAX 64u
 static SavedState saved[SAVED_MAX];
 static uint32_t saved_next;
 GF(grGlideGetState){
     uint32_t i=saved_next++%SAVED_MAX;
     SavedState *v=&saved[i];
-    v->st=st;v->tex_on=tex_on;v->const_color=const_color;v->const_alpha=const_alpha;memcpy(v->constant,constant,sizeof constant);
+    v->st=st;v->tex_on=tex_on;v->const_color=const_color;v->const_alpha=const_alpha;memcpy(v->constant,constant,sizeof constant);memcpy(v->ccf,ccf,sizeof ccf);memcpy(v->acf,acf,sizeof acf);
     v->css=clip_scale_s;v->cst=clip_scale_t;v->cur_tex=cur_tex;v->cull=glide_cull;
     x86_wr32(c,a[0],0x51525853u);x86_wr32(c,a[0]+4,i);
     return 0;
@@ -496,7 +525,7 @@ GF(grGlideGetState){
 GF(grGlideSetState){
     if(x86_rd32(c,a[0])!=0x51525853u)return 0;
     const SavedState *v=&saved[x86_rd32(c,a[0]+4)%SAVED_MAX];
-    st=v->st;tex_on=v->tex_on;const_color=v->const_color;const_alpha=v->const_alpha;memcpy(constant,v->constant,sizeof constant);
+    st=v->st;tex_on=v->tex_on;const_color=v->const_color;const_alpha=v->const_alpha;memcpy(constant,v->constant,sizeof constant);memcpy(ccf,v->ccf,sizeof ccf);memcpy(acf,v->acf,sizeof acf);
     clip_scale_s=v->css;clip_scale_t=v->cst;cur_tex=v->cur_tex;glide_cull=v->cull;
     return 0;
 }
