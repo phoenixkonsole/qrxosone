@@ -32,6 +32,7 @@
 #include "qrx_ec64_board.h"
 #include "qrx_ec64_x86door.h"
 #include "qrx_gl68k.h"
+#include "qrx_hostgpu.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -279,6 +280,12 @@ static int door_hle_hook(x86cpu *h, uint32_t index)
         if (log_on && f->fn == qrx_d3d_unimpl) fprintf(stderr, "[D3D] %s is not implemented\n", f->name ? f->name : "?");
         else if (log_on && (result >> 28) == 8u) fprintf(stderr, "[D3D] %s failed: %08x\n", f->name ? f->name : "?", (unsigned)result);
     }
+    {   /* QRX_API_TRACE=prefix: the host API calls whose names start with it, as in qrx-win32's host build */
+        static const char *pre = (const char *)1;
+        if (pre == (const char *)1) pre = getenv("QRX_API_TRACE");
+        if (pre && f->name && !strncmp(f->name, pre, strlen(pre)))
+            fprintf(stderr, "host %s(%08x, %08x, %08x, %08x, %08x, %08x) = %08x\n", f->name, a[0], a[1], a[2], a[3], a[4], a[5], (unsigned)result);
+    }
     /* needs guest memory: eip stays on the thunk, the guest allocates and runs us again */
     if (qrx_hostapi_alloc_request) { h->stop = 1; return 1; }
     h->r[X86_EAX] = result;
@@ -335,6 +342,7 @@ void qrx_ec64_x86door_call(qec64_cpu *c, uint8_t *q)
         slot_select(dir, false);
         api_service(q);
         wr32(q + QRX_X86_STATUS, 0);
+        qrx_hg_release();
         pthread_mutex_unlock(&door_lock);
         return;
     }
@@ -404,6 +412,10 @@ void qrx_ec64_x86door_call(qec64_cpu *c, uint8_t *q)
     qrx_hostapi_alloc_request = 0;
     wr32(q + QRX_X86_STATUS, (uint32_t)host.fault);
     door_calls++; door_x86 += executed;
+    /* The guest's x86 thread moves between the board's cores, so the next call may come from
+       another engine thread, and an EGL context is current in one thread at a time: without this,
+       GL calls from the other thread went nowhere (GLQuake's world textures stayed white). */
+    qrx_hg_release();
     pthread_mutex_unlock(&door_lock);
 }
 
