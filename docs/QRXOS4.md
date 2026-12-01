@@ -205,8 +205,8 @@ the host and in QRX OS One 64 (2 cores):
 | VagaFileManager | ReAction | Runs on the desktop (behind FjordSwarm in the same picture) |
 | Formbrod | ReAction, video editor, pthreads, ARexx | Runs on the desktop (`docs/qrxos4-desktop-formbrod.png`); its speedbar toolbar stays empty |
 | WebKitty | clib4 2.5, ReAction | Runs on the desktop to its first-start window ("Converting the ad filter list", progress bar); on the host the conversion stops at 77 % (a trap in the program, then a double free in the host process on the way out), not found yet |
-| Amigram | gadtools, Workbench start | Runs on the host (`QRX_OS4_WB=1`) |
-| OpenD2K | SDL | Runs on the host to its window; needs the original Dune 2000 data |
+| Amigram | gadtools, Workbench start | Runs on the desktop to its login page (QR code; the code from Telegram needs a direct connection, `docs/qrxos4-desktop-amigram.png`) |
+| OpenD2K | SDL 3 | Runs on the desktop to its data page (`docs/qrxos4-desktop-opend2k.png`); the game needs Dune 2000 data (no demo support; intuition GetWindowAttrs and HideWindow/ShowWindow done for SDL) |
 | LibreSprite | SDL, large C++ program | Runs on the host; in QRX OS One 64 still loading after 10 minutes |
 | 7-Zip with UI | clib4 | Exits with 20, cause not found |
 | AmiArcadia | ReAction | The OS4Depot archive lacks its sounds, icons and configurations (a separate Aminet archive) |
@@ -274,10 +274,9 @@ In QRX OS One 64 the MUI calls of AmigaOS 4 programs now go to QRXMorphOS' MUI b
 - MUIO_MenustripNM is built from the NewMenu array as Menustrip, Menu and Menuitem objects.
 - Worked around in QRXOS4 for now (reported to the MorphOS side): OM_NEW sent by a dispatcher
   with its own tags in front (DoSuperNew) gets 0 from the bridge, so Zune's own OM_NEW goes on
-  and the dispatcher's tags are lost; MUIV_List_ConstructHook/DestructHook_String (-1) would
-  become a guest hook at 0xFFFFFFFF and are left out (Zune's List keeps the strings' pointers);
-  MUIA_Group_ChildList, MUIA_Family_List and MUIA_Application_WindowList give Zune's own lists,
-  which a guest cannot walk (an empty list instead).
+  and the dispatcher's tags are lost. (The bridge now gives MUIA_Group_ChildList, MUIA_Family_List
+  and MUIA_Application_WindowList as guest lists of proxies and passes MUIV_List_*Hook_String
+  through, ab8fe9b; QRXOS4's workarounds for them are gone.)
 
 The system needed: Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup,
 Title, Dtpic, NList.mcc...: `build-linux.sh` builds them, `build-qrxos64.sh` copies them to
