@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
+#include <math.h>
 
 #include "os4gen/qrx_os4_gen.h"
 
@@ -24,6 +26,7 @@
 #define QRX_OS4_DEF_BOOPSI (-3)        /* h_Entry of the system BOOPSI classes */
 #define QRX_OS4_DEF_MUI (-4)
 #define QRX_OS4_DEF_DYNSTART (-5)          /* the entry of a dynamically linked program */
+#define QRX_OS4_DEF_MATH (-7)             /* clib4 math functions done natively */
 #define QRX_OS4_DEF_AFTERMAIN (-6)         /* where main returns to (newlib start) */           /* muimaster.library: not in the AmigaOS 4 SDK */   /* read by the startup code of 2009's newlib */
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -50,6 +53,7 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o);
 static uint32_t make_iface(qrx_mos_t *m, qrx_os4_t *o, int def, uint32_t libbase, uint16_t nslots,
                            const char *name);
 static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc);
+static void math_patch(qrx_mos_t *m, qrx_os4_t *o, uint32_t iface);
 
 typedef struct {
     uint32_t image, image_size, delta, ctors, dtors, sda, entry;
@@ -187,6 +191,7 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
         }
     }
     img->entry = be32(d + 24) + img->delta;
+    qrx_mos_jit_flush(m);               /* new code: the guest JIT's old blocks may lie there */
     return QRX_MOS_OK;
 }
 
@@ -427,8 +432,20 @@ static uint32_t load_os4_library(qrx_mos_t *m, qrx_os4_t *o, const char *name, u
     os4img_t img;
     os4lib_t *L;
     for (i = 0; i < nos4libs; i++)
-        if (!strcmp(os4libs[i].name, name))
-            return os4libs[i].base;
+        if (!strcmp(os4libs[i].name, name)) {
+            /* opened again (by another process): its Open runs for that opener too, as exec's
+             * OpenLibrary does; clib4 makes each opener's C context (its heap...) there */
+            L = &os4libs[i];
+            if (L->libiface && qrx_mos_rd32(m, L->libiface + QRX_OS4_IFACE_DATA + 16u) != qrx_os4_ret0_stub(m)) {
+                uint32_t a[2] = { L->libiface, version };
+                r = qrx_mos_call_ppc(m, qrx_mos_rd32(m, L->libiface + QRX_OS4_IFACE_DATA + 16u), a, 2);
+                if (!r) {
+                    qrx_mos_log(m, "%s: Open(%u) failed", name, version);
+                    return 0;
+                }
+            }
+            return L->base;
+        }
     if (nos4libs >= MAX_OS4LIBS)
         return 0;
     for (i = 0; !data && i < sizeof(where) / sizeof(where[0]); i++) {
@@ -527,9 +544,180 @@ static uint32_t load_os4_library(qrx_mos_t *m, qrx_os4_t *o, const char *name, u
             return 0;
         }
     }
+    if (strstr(name, "clib4.library")) {
+        for (i = 0; i < L->nifaces; i++)
+            if (!strcmp(L->ifaces[i].name, "main"))
+                math_patch(m, o, L->ifaces[i].iface);
+    }
     if (m->trace)
         qrx_mos_log(m, "loaded %s (%u interfaces) -> base %08x", path, L->nifaces, base);
     return base;
+}
+
+
+/* clib4's math functions run as PowerPC code; the G4 has no fsqrt, so clib4 takes square roots
+ * bit by bit, and pixman (WebKit's software compositing) takes one per pixel of a gradient. The
+ * interface entries of the functions below go to native ones instead: each is first checked
+ * against clib4's own on a few values and only replaced when they agree (to the bit for the
+ * exact ones, within 2 units in the last place for the others). Arguments outside the plain
+ * domain (NaN, infinities, results that set errno) still go to clib4's code. */
+enum { MD1 = 1, MD2, MF1, MF2 };
+static const struct { const char *name; uint16_t off; uint8_t kind, exact; } mathfns[] = {
+    { "sqrt", 868, MD1, 1 }, { "sqrtf", 1032, MF1, 1 }, { "floor", 816, MD1, 1 }, { "ceil", 772, MD1, 1 },
+    { "floorf", 992, MF1, 1 }, { "ceilf", 972, MF1, 1 }, { "fmod", 820, MD2, 1 },
+    { "pow", 844, MD2, 0 }, { "powf", 1020, MF2, 0 }, { "cbrt", 1196, MD1, 0 }, { "cbrtf", 1056, MF1, 0 },
+    { "sin", 860, MD1, 0 }, { "cos", 776, MD1, 0 }, { "tan", 872, MD1, 0 }, { "atan", 764, MD1, 0 },
+    { "atan2", 768, MD2, 0 }, { "exp", 808, MD1, 0 }, { "log", 832, MD1, 0 }, { "log10", 836, MD1, 0 },
+    { "sinf", 1024, MF1, 0 }, { "cosf", 976, MF1, 0 }, { "tanf", 1036, MF1, 0 }, { "atanf", 964, MF1, 0 },
+    { "atan2f", 968, MF2, 0 }, { "expf", 984, MF1, 0 }, { "logf", 1008, MF1, 0 }, { "hypot", 1232, MD2, 0 },
+    { "hypotf", 1092, MF2, 0 }, { "acos", 756, MD1, 0 }, { "asin", 760, MD1, 0 },
+};
+#define NMATH (sizeof(mathfns) / sizeof(mathfns[0]))
+static uint32_t math_orig[NMATH], math_iface;
+
+static double math_native(unsigned i, double x, double y)
+{
+    const char *n = mathfns[i].name;
+    if (mathfns[i].kind == MF1 || mathfns[i].kind == MF2) {
+        float fx = (float)x, fy = (float)y, r;
+        if (!strcmp(n, "sqrtf")) r = sqrtf(fx);
+        else if (!strcmp(n, "floorf")) r = floorf(fx);
+        else if (!strcmp(n, "ceilf")) r = ceilf(fx);
+        else if (!strcmp(n, "powf")) r = powf(fx, fy);
+        else if (!strcmp(n, "cbrtf")) r = cbrtf(fx);
+        else if (!strcmp(n, "sinf")) r = sinf(fx);
+        else if (!strcmp(n, "cosf")) r = cosf(fx);
+        else if (!strcmp(n, "tanf")) r = tanf(fx);
+        else if (!strcmp(n, "atanf")) r = atanf(fx);
+        else if (!strcmp(n, "atan2f")) r = atan2f(fx, fy);
+        else if (!strcmp(n, "expf")) r = expf(fx);
+        else if (!strcmp(n, "logf")) r = logf(fx);
+        else r = hypotf(fx, fy);
+        return (double)r;
+    }
+    if (!strcmp(n, "sqrt")) return sqrt(x);
+    if (!strcmp(n, "floor")) return floor(x);
+    if (!strcmp(n, "ceil")) return ceil(x);
+    if (!strcmp(n, "fmod")) return fmod(x, y);
+    if (!strcmp(n, "pow")) return pow(x, y);
+    if (!strcmp(n, "cbrt")) return cbrt(x);
+    if (!strcmp(n, "sin")) return sin(x);
+    if (!strcmp(n, "cos")) return cos(x);
+    if (!strcmp(n, "tan")) return tan(x);
+    if (!strcmp(n, "atan")) return atan(x);
+    if (!strcmp(n, "atan2")) return atan2(x, y);
+    if (!strcmp(n, "exp")) return exp(x);
+    if (!strcmp(n, "log")) return log(x);
+    if (!strcmp(n, "log10")) return log10(x);
+    if (!strcmp(n, "hypot")) return hypot(x, y);
+    if (!strcmp(n, "acos")) return acos(x);
+    return asin(x);
+}
+
+static uint64_t dbits(double d) { uint64_t b; memcpy(&b, &d, 8); return b; }
+static double bitsd(uint64_t b) { double d; memcpy(&d, &b, 8); return d; }
+
+/* clib4's own function i on (x, y) */
+static double math_ppc(qrx_mos_t *m, unsigned i, double x, double y)
+{
+    /* qrx_mos_call_ppc gives back the caller's registers, f1 included: a stub calls the
+     * function (r4) and stores its f1 at r5 */
+    static const uint32_t code[] = {
+        0x9421FFE0u, 0x7C0802A6u, 0x90010024u, 0x90A10010u,   /* stwu r1,-32(r1); mflr r0; stw r0,36(r1); stw r5,16(r1) */
+        0x7C8903A6u, 0x4E800421u, 0x80A10010u, 0xD8250000u,   /* mtctr r4; bctrl; lwz r5,16(r1); stfd f1,0(r5) */
+        0x80010024u, 0x7C0803A6u, 0x38210020u, 0x4E800020u    /* lwz r0,36(r1); mtlr r0; addi r1,r1,32; blr */
+    };
+    static uint32_t stub, out;
+    uint32_t a[3], k;
+    uint64_t f1 = m->ppc.cpu.fpr[1], f2 = m->ppc.cpu.fpr[2], r;
+    if (!stub) {
+        stub = qrx_mos_perm(m, sizeof(code), 4);
+        out = qrx_mos_perm(m, 8, 8);
+        if (!stub || !out)
+            return math_native(i, x, y);
+        for (k = 0; k < sizeof(code) / sizeof(code[0]); k++)
+            qrx_mos_wr32(m, stub + 4u * k, code[k]);
+    }
+    a[0] = math_iface;
+    a[1] = math_orig[i];
+    a[2] = out;
+    m->ppc.cpu.fpr[1] = dbits(x);
+    m->ppc.cpu.fpr[2] = dbits(y);
+    qrx_mos_call_ppc(m, stub, a, 3);
+    r = (uint64_t)qrx_mos_rd32(m, out) << 32 | qrx_mos_rd32(m, out + 4);
+    m->ppc.cpu.fpr[1] = f1;
+    m->ppc.cpu.fpr[2] = f2;
+    return bitsd(r);
+}
+
+static void math_patch(qrx_mos_t *m, qrx_os4_t *o, uint32_t iface)
+{
+    static const double tx[4] = { 0.5, 2.0, 3.7, 0.123 }, ty[4] = { 2.0, 0.5, 1.7, 3.0 };
+    uint32_t magic = make_iface(m, o, QRX_OS4_DEF_MATH, 0, (uint16_t)NMATH, "clib4.math");
+    unsigned i, k, done = 0;
+    if (!magic || getenv("QRX_OS4_NO_NATIVE_MATH"))
+        return;
+    math_iface = iface;
+    for (i = 0; i < NMATH; i++) {
+        int ok = 1;
+        math_orig[i] = qrx_mos_rd32(m, iface + mathfns[i].off);
+        if (!math_orig[i] || math_orig[i] >= 0xF0000000u)
+            continue;
+        for (k = 0; k < 4 && ok; k++) {
+            double x = tx[k], y = ty[k], a, b;
+            int64_t d;
+            if (mathfns[i].kind == MF1 || mathfns[i].kind == MF2) {
+                x = (float)x;
+                y = (float)y;
+            }
+            a = math_ppc(m, i, x, y);
+            b = math_native(i, x, y);
+            d = (int64_t)(dbits(a) - dbits(b));
+            if (mathfns[i].kind == MF1 || mathfns[i].kind == MF2)
+                d >>= 29;                     /* float ulps */
+            if (mathfns[i].exact ? d != 0 : (d > 2 || d < -2))
+                ok = 0;
+        }
+        if (!ok) {
+            qrx_mos_log(m, "clib4 %s at +%u: differs from the native one, stays clib4's", mathfns[i].name,
+                        mathfns[i].off);
+            continue;
+        }
+        qrx_mos_wr32(m, iface + mathfns[i].off, qrx_mos_rd32(m, magic + QRX_OS4_IFACE_DATA + 4u * i));
+        done++;
+    }
+    if (m->trace)
+        qrx_mos_log(m, "clib4: %u math functions native", done);
+}
+
+static uint32_t math_call(qrx_mos_t *m, uint32_t slot)
+{
+    double x = bitsd(m->ppc.cpu.fpr[1]), y = bitsd(m->ppc.cpu.fpr[2]), r;
+    if (slot >= NMATH)
+        return m->ppc.cpu.gpr[3];
+    r = math_native(slot, x, y);
+    if (!isfinite(x) || !isfinite(y) || !isfinite(r) ||
+        ((!strcmp(mathfns[slot].name, "log") || !strcmp(mathfns[slot].name, "log10") ||
+          !strcmp(mathfns[slot].name, "logf")) && x <= 0.0))
+        r = math_ppc(m, slot, x, y);              /* errno and the special cases: clib4's */
+    m->ppc.cpu.fpr[1] = dbits(r);
+    return m->ppc.cpu.gpr[3];
+}
+
+/* What AmigaOS 4's CreateNewProc sets in a new struct Process besides QRXMorphOS': its own
+ * process ID (pr_ProcessID 248, pr_ParentID 244), the parent's pr_UID (320: clib4 keeps its
+ * C context there, its pthreads share it) and NP_EntryCode/NP_EntryData (296/300). */
+static void os4_newproc(qrx_mos_t *m, uint32_t p, uint32_t tags)
+{
+    static uint32_t next_pid = 2;
+    uint32_t parent = m->process;
+    if (!qrx_mos_rd32(m, parent + 248))
+        qrx_mos_wr32(m, parent + 248, 1);
+    qrx_mos_wr32(m, p + 244, qrx_mos_rd32(m, parent + 248));
+    qrx_mos_wr32(m, p + 248, next_pid++);
+    qrx_mos_wr32(m, p + 320, qrx_mos_rd32(m, parent + 320));
+    qrx_mos_wr32(m, p + 296, qrx_os4_tag_value(m, tags, 0x80000408u, 0));
+    qrx_mos_wr32(m, p + 300, qrx_os4_tag_value(m, tags, 0x80000409u, 0));
 }
 
 /* LoadSeg of an AmigaOS 4 program: the image loaded and relocated, a one-segment seglist
@@ -817,8 +1005,12 @@ static uint32_t alloc_sysobject(qrx_mos_t *m, uint32_t type, uint32_t tags)
         if (dup) {
             uint32_t n = qrx_mos_alloc_size(m, dup);
             p = qrx_mos_alloc(m, n ? n : 48u, MEMF_CLEAR);
-            if (p)
+            if (p) {
                 qrx_mos_put(m, p, m->mem + dup, n ? n : 48u);
+                if (a[0])
+                    qrx_mos_wr32(m, p + 14, a[0]);           /* its own mn_ReplyPort */
+                qrx_mos_wr8(m, p + 8, 7);                    /* not in use: NT_REPLYMSG */
+            }
             return p;
         }
         if (!a[0]) {          /* no reply port yet: a plain IORequest, the port comes later */
@@ -976,6 +1168,8 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
             /* NP_UserData (NP_Dummy + 26): the new task's tc_UserData */
             if (*r && qrx_os4_tag_value(m, tags, 0x80000402u, 0))
                 qrx_mos_wr32(m, *r + 88, qrx_os4_tag_value(m, tags, 0x80000402u, 0));
+            if (*r)
+                os4_newproc(m, *r, tags);
             return 1;
         }
         while (n < 128 && qrx_mos_rd32(m, tags + 8u * n))
@@ -999,6 +1193,7 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         qrx_mos_dealloc(m, copy);
         if (p) {
             int ti = qrx_mos_task_index(m, p);
+            os4_newproc(m, p, tags);
             args = qrx_os4_tag_value(m, tags, 0x800003FDu, 0);
             if (!args)
                 args = qrx_mos_perm_str(m, "\n");
@@ -1035,14 +1230,31 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     }
     if (!strcmp(lib, "dos"))
         return qrx_os4_dos_method(m, o, name, r);
+    if (!strcmp(lib, "timer") && (!strcmp(name, "GetUpTime") || !strcmp(name, "MicroDelay"))) {
+        /* GetUpTime(struct TimeVal *): the time since QRXOS4 started; MicroDelay(us) returns */
+        static struct timeval t0;
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        if (!t0.tv_sec)
+            t0 = tv;
+        if (!strcmp(name, "GetUpTime") && qrx_mos_valid(m, qrx_os4_arg(m, 1), 8)) {
+            long long us = (long long)(tv.tv_sec - t0.tv_sec) * 1000000 + (tv.tv_usec - t0.tv_usec);
+            qrx_mos_wr32(m, qrx_os4_arg(m, 1), (uint32_t)(us / 1000000));
+            qrx_mos_wr32(m, qrx_os4_arg(m, 1) + 4, (uint32_t)(us % 1000000));
+        }
+        *r = 0;
+        return 1;
+    }
     if (!strcmp(lib, "utility") && (!strcmp(name, "ClearMem") || !strcmp(name, "SetMem") ||
                                     !strcmp(name, "MoveMem"))) {
         uint32_t a1 = qrx_os4_arg(m, 1), a2 = qrx_os4_arg(m, 2), a3 = qrx_os4_arg(m, 3);
         *r = 0;
         if (!strcmp(name, "ClearMem") && qrx_mos_valid(m, a1, a2))
             memset(m->mem + a1, 0, a2);
-        else if (!strcmp(name, "SetMem") && qrx_mos_valid(m, a1, a3))
+        else if (!strcmp(name, "SetMem") && qrx_mos_valid(m, a1, a3)) {
             memset(m->mem + a1, (int)a2, a3);
+            *r = a1;                    /* APTR SetMem(): the destination (clib4's memset returns it) */
+        }
         else if (!strcmp(name, "MoveMem") && qrx_mos_valid(m, a1, a3) && qrx_mos_valid(m, a2, a3))
             memmove(m->mem + a2, m->mem + a1, a3);
         return 1;
@@ -1158,6 +1370,26 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     if (!strcmp(name, "FreeVec")) {
         if (qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
             qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "AllocVecPooled")) {
+        /* (pool, size): AllocPooled with the size kept in front, as FreeVecPooled needs it */
+        uint32_t d[8] = { qrx_os4_arg(m, 2) + 8u }, a[6] = { qrx_os4_arg(m, 1) }, p;
+        p = d[0] > 8u ? qrx_os4_mos_call(m, "exec.library", -708, d, a) : 0;
+        if (p) {
+            qrx_mos_wr32(m, p, d[0]);
+            p += 8u;
+        }
+        *r = p;
+        return 1;
+    }
+    if (!strcmp(name, "FreeVecPooled")) {
+        uint32_t mem = qrx_os4_arg(m, 2);
+        if (mem && qrx_mos_valid(m, mem - 8u, 8)) {
+            uint32_t d[8] = { qrx_mos_rd32(m, mem - 8u) }, a[6] = { qrx_os4_arg(m, 1), mem - 8u };
+            qrx_os4_mos_call(m, "exec.library", -714, d, a);
+        }
         *r = 0;
         return 1;
     }
@@ -1316,6 +1548,8 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         return qrx_os4_boopsi_entry(m, o, slot);
     if (f->def == QRX_OS4_DEF_AFTERMAIN)
         return qrx_os4_newlib_after_main(m, o);
+    if (f->def == QRX_OS4_DEF_MATH)
+        return math_call(m, slot);
     if (f->def == QRX_OS4_DEF_DYNSTART) {
         /* the libraries' init functions, then the program's _start(args, len, SysBase) with
          * the return to the exit service: a stub "lr = exit; ctr = entry; bctr" */
@@ -1426,6 +1660,50 @@ static int varargs_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const 
     return 1;
 }
 
+
+/* bsdsocket.library's classic vectors and registers (AmiTCP/Roadshow bsdsocket.fd): the SDK's
+ * socket.xml names no 68k slots and AROS has no complete .conf, so ISocket methods find
+ * QRXMorphOS' bsdsocket functions through this table. Registers: 0-7 D0-D7, 8-14 A0-A6. */
+static const struct { const char *name; int16_t lvo; uint8_t n; uint8_t regs[6]; } bsd_vecs[] = {
+    { "socket", -30, 3, { 0, 1, 2 } }, { "bind", -36, 3, { 0, 8, 1 } }, { "listen", -42, 2, { 0, 1 } },
+    { "accept", -48, 3, { 0, 8, 9 } }, { "connect", -54, 3, { 0, 8, 1 } },
+    { "sendto", -60, 6, { 0, 8, 1, 2, 9, 3 } }, { "send", -66, 4, { 0, 8, 1, 2 } },
+    { "recvfrom", -72, 6, { 0, 8, 1, 2, 9, 10 } }, { "recv", -78, 4, { 0, 8, 1, 2 } },
+    { "shutdown", -84, 2, { 0, 1 } }, { "setsockopt", -90, 5, { 0, 1, 2, 8, 3 } },
+    { "getsockopt", -96, 5, { 0, 1, 2, 8, 9 } }, { "getsockname", -102, 3, { 0, 8, 9 } },
+    { "getpeername", -108, 3, { 0, 8, 9 } }, { "IoctlSocket", -114, 3, { 0, 1, 8 } },
+    { "CloseSocket", -120, 1, { 0 } }, { "WaitSelect", -126, 6, { 0, 8, 9, 10, 11, 1 } },
+    { "SetSocketSignals", -132, 3, { 0, 1, 2 } }, { "getdtablesize", -138, 0, { 0 } },
+    { "ObtainSocket", -144, 4, { 0, 1, 2, 3 } }, { "ReleaseSocket", -150, 2, { 0, 1 } },
+    { "ReleaseCopyOfSocket", -156, 2, { 0, 1 } }, { "Errno", -162, 0, { 0 } },
+    { "SetErrnoPtr", -168, 2, { 8, 0 } }, { "Inet_NtoA", -174, 1, { 0 } }, { "inet_addr", -180, 1, { 8 } },
+    { "Inet_LnaOf", -186, 1, { 0 } }, { "Inet_NetOf", -192, 1, { 0 } }, { "Inet_MakeAddr", -198, 2, { 0, 1 } },
+    { "inet_network", -204, 1, { 8 } }, { "gethostbyname", -210, 1, { 8 } },
+    { "gethostbyaddr", -216, 3, { 8, 0, 1 } }, { "getnetbyname", -222, 1, { 8 } },
+    { "getnetbyaddr", -228, 2, { 0, 1 } }, { "getservbyname", -234, 2, { 8, 9 } },
+    { "getservbyport", -240, 2, { 0, 8 } }, { "getprotobyname", -246, 1, { 8 } },
+    { "getprotobynumber", -252, 1, { 0 } }, { "vsyslog", -258, 3, { 0, 8, 9 } },
+    { "Dup2Socket", -264, 2, { 0, 1 } }, { "sendmsg", -270, 3, { 0, 8, 1 } }, { "recvmsg", -276, 3, { 0, 8, 1 } },
+    { "gethostname", -282, 2, { 8, 0 } }, { "gethostid", -288, 0, { 0 } },
+    { "SocketBaseTagList", -294, 1, { 8 } }, { "GetSocketEvents", -300, 1, { 8 } },
+};
+
+/* the classic vector of method name in library openname, from tables the generator lacks */
+static int classic_vector(const char *openname, const char *name, int32_t *lvo, const uint8_t **regs, unsigned *n)
+{
+    unsigned i;
+    if (!openname || strcmp(openname, "bsdsocket.library"))
+        return 0;
+    for (i = 0; i < sizeof(bsd_vecs) / sizeof(bsd_vecs[0]); i++)
+        if (!strcmp(bsd_vecs[i].name, name)) {
+            *lvo = bsd_vecs[i].lvo;
+            *regs = bsd_vecs[i].regs;
+            *n = bsd_vecs[i].n;
+            return 1;
+        }
+    return 0;
+}
+
 static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_t slot)
 {
     const qrx_os4_method_t *me = &qrx_os4_ifacedefs[f->def].m[slot];
@@ -1447,6 +1725,21 @@ static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_
         }
         qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
         return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
+    }
+    if (!me->lvo && f->mos_lib >= 0 && !me->varargs) {
+        int32_t lvo;
+        const uint8_t *regs;
+        unsigned n, i;
+        if (classic_vector(qrx_os4_ifacedefs[f->def].openname, me->name, &lvo, &regs, &n)) {
+            for (i = 0; i < n; i++) {
+                if (regs[i] < 8)
+                    qrx_mos_setreg(m, QRX_MOS_EH_D(regs[i]), qrx_os4_arg(m, 1 + i));
+                else
+                    qrx_mos_setreg(m, QRX_MOS_EH_A(regs[i] - 8), qrx_os4_arg(m, 1 + i));
+            }
+            qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
+            return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
+        }
     }
     if (me->varargs && varargs_method(m, o, f, me, &r))
         return r;

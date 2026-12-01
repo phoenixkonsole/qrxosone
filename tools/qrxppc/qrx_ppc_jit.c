@@ -613,19 +613,15 @@ uint32_t qrx_ppc_jit_branch(qrx_ppc_t *ppc, uint32_t bo, uint32_t bi,
 {
     uint32_t taken = (uint32_t)(jit_branch_condition(ppc, bo, bi) != 0);
 
-    if (taken) {
-        ppc->cpu.pc = target;
-        if (link)
-            ppc->cpu.lr = fallthrough;
-    } else {
-        ppc->cpu.pc = fallthrough;
-    }
+    /* LK=1 sets LR whether or not the branch is taken (as the interpreter) */
+    if (link)
+        ppc->cpu.lr = fallthrough;
+    ppc->cpu.pc = taken ? target : fallthrough;
     return taken;
 }
 
 /* bclr/bcctr: same condition logic as bc, but the target is read from LR or
- * CTR.  Like the interpreter's do_branch(), the target is used unchanged and
- * LR receives the sequential PC when the linked form is taken. */
+ * CTR (unchanged, as the interpreter), before LK changes LR. */
 uint32_t qrx_ppc_jit_branch_indirect(qrx_ppc_t *ppc, uint32_t bo, uint32_t bi,
                                      uint32_t from_ctr, uint32_t fallthrough,
                                      uint32_t link)
@@ -633,13 +629,9 @@ uint32_t qrx_ppc_jit_branch_indirect(qrx_ppc_t *ppc, uint32_t bo, uint32_t bi,
     uint32_t target = from_ctr ? ppc->cpu.ctr : ppc->cpu.lr;
     uint32_t taken = (uint32_t)(jit_branch_condition(ppc, bo, bi) != 0);
 
-    if (taken) {
-        ppc->cpu.pc = target;
-        if (link)
-            ppc->cpu.lr = fallthrough;
-    } else {
-        ppc->cpu.pc = fallthrough;
-    }
+    if (link)
+        ppc->cpu.lr = fallthrough;
+    ppc->cpu.pc = taken ? target : fallthrough;
     return taken;
 }
 

@@ -1,0 +1,47 @@
+/*
+ * The PowerPC door: board service 18 of the 68100EC64 (QRX OS One 64).
+ *
+ * QRXPPC in QRX OS One 64 (QRXOS4, QRXMorphOS) interprets PowerPC code in m68k64 code, which the
+ * EC64 interprets or translates in turn: two layers, about 0.5 million PowerPC instructions a
+ * second. Through the door the host runs the same interpreter (qrx_ppc.c) natively on the guest's
+ * PowerPC memory, which lies in the EC64's RAM, until the program needs the guest (a jump into the
+ * reserved address window of the HLE libraries, sc, a fault) or the instruction budget is spent;
+ * the guest then goes on exactly as after its own qrx_ppc_run. A PowerPC JIT for AArch64 (the
+ * Raspberry Pi 4, the Mac) belongs behind this same door, as the x86 one has (service 17).
+ *
+ * Request block: big-endian words at a 64-bit aligned guest address, written to QEC64_HOST_CALL.
+ */
+#ifndef QRX_PPC_DOOR_H
+#define QRX_PPC_DOOR_H
+
+#define QRX_PPC_DOOR_SERVICE   18u
+#define QRX_PPC_DOOR_FEATURE   512u      /* in QEC64_HOST_FEATURES */
+#define QRX_PPC_DOOR_OP_RUN    1u
+
+#define QRX_PPCD_SERVICE   0     /* 18 */
+#define QRX_PPCD_OP        4     /* 1: run */
+#define QRX_PPCD_STATUS    8     /* out: qrx_ppc_status_t; 0xFFFFFFFF: refused */
+#define QRX_PPCD_EXECUTED  12    /* out: instructions run (qrx_ppc_t.insns) */
+#define QRX_PPCD_MEM       16    /* guest address of the PowerPC memory, high and low word */
+#define QRX_PPCD_MEMSIZE   24
+#define QRX_PPCD_FLOOR     28    /* access policy: 0 flat memory; else QRXMorphOS': all at or above,
+                                    below only reads of 4..7 (ExecBase) */
+#define QRX_PPCD_MAX       32    /* instruction budget */
+#define QRX_PPCD_REALHW    36
+#define QRX_PPCD_TB        40    /* time base, high and low word, in and out */
+#define QRX_PPCD_RESV      48    /* lwarx reservation: address, valid; in and out */
+#define QRX_PPCD_FAULT     56    /* out: fault address */
+#define QRX_PPCD_GPR       64    /* 32 words */
+#define QRX_PPCD_PC        192
+#define QRX_PPCD_LR        196
+#define QRX_PPCD_CTR       200
+#define QRX_PPCD_CR        204
+#define QRX_PPCD_XER       208
+#define QRX_PPCD_MSR       212
+#define QRX_PPCD_SRR0      216
+#define QRX_PPCD_SRR1      220
+#define QRX_PPCD_FPSCR     224
+#define QRX_PPCD_FPR       232   /* 32 doubles, raw bits, high word first */
+#define QRX_PPCD_SIZE      488
+
+#endif /* QRX_PPC_DOOR_H */

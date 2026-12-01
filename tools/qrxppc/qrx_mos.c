@@ -3,7 +3,15 @@
  * EmulHandle/library dispatch.  See qrx_mos.h for the overall design.
  */
 #include "qrx_mos.h"
+#if defined(__AROS__) && defined(__m68k64__)
+#define QRX_MOS_JIT 1           /* PPC blocks as 68100EC64 code (qrx_ppc_jit64.cpp) */
+#include "qrx_ppc_jit64.h"
+#define JIT_ARENA (64u << 20)
+#endif
 #include "qrx_mos_names.h"
+#include "qrx_ppc_door.h"
+qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns);
+int qrx_ppc_door_active(void);
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -135,8 +143,10 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v)
 void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...)
 {
     va_list ap;
-    (void)m;
-    fputs("[mos] ", stderr);
+    if (m && m->trace && m->ntasks > 1)
+        fprintf(stderr, "[mos %d] ", m->cur);   /* with --trace: which task */
+    else
+        fputs("[mos] ", stderr);
     va_start(ap, fmt);
     vfprintf(stderr, fmt, ap);
     va_end(ap);
@@ -187,15 +197,95 @@ uint32_t qrx_mos_perm_str(qrx_mos_t *m, const char *s)
     return a;
 }
 
-/* Blocks: 16-byte header [size incl. header][magic][pool][link]. */
-static void heap_init(qrx_mos_t *m)
+/* Blocks: 16-byte header [size incl. header | PREV_FREE][magic][pool][link].
+ *
+ * Free blocks are in size-class bins (doubly linked through words 8 and 12)
+ * and repeat their size in their last word, so freeing merges with both
+ * neighbours at once (boundary tags, as dlmalloc): bit 0 of a block's size
+ * word says that the block before it is free.  (The single address-sorted
+ * free list this replaces made every AllocVec/FreeVec walk the heap; with
+ * BlueFox's 600 MB of fragments its garbage collector all but stopped.) */
+/* --sample N (qrx-os4): the running task's pc/lr every N million instructions */
+unsigned long qrx_mos_sample_every;
+
+#define PREV_FREE 1u
+#define BSIZE(w) ((w) & ~15u)
+
+static unsigned bin_of(uint32_t size)
 {
-    uint32_t b = m->heap_lo;
-    qrx_mos_wr32(m, b, m->heap_hi - m->heap_lo);
+    unsigned k = 0;
+    if (size < 2048u)
+        return size >> 4;                       /* 2..127: exactly that size */
+    size >>= 11;
+    while (size > 1u) {
+        size >>= 1;
+        k++;
+    }
+    k += 128u;
+    return k < QRX_MOS_HEAP_BINS ? k : QRX_MOS_HEAP_BINS - 1u;
+}
+
+static void free_unlink(qrx_mos_t *m, uint32_t b)
+{
+    uint32_t prev = qrx_mos_rd32(m, b + 8), next = qrx_mos_rd32(m, b + 12);
+    if (prev)
+        qrx_mos_wr32(m, prev + 12, next);
+    else
+        m->bins[bin_of(BSIZE(qrx_mos_rd32(m, b)))] = next;
+    if (next)
+        qrx_mos_wr32(m, next + 8, prev);
+}
+
+/* b..b+size is free now (its neighbours are not) */
+static void free_link(qrx_mos_t *m, uint32_t b, uint32_t size)
+{
+    unsigned k = bin_of(size);
+    uint32_t head = m->bins[k], next = b + size;
+    qrx_mos_wr32(m, b, size);                   /* (the block before a free one is in use) */
     qrx_mos_wr32(m, b + 4, MAGIC_FREE);
     qrx_mos_wr32(m, b + 8, 0);
-    qrx_mos_wr32(m, b + 12, 0);
-    m->free_head = b;
+    qrx_mos_wr32(m, b + 12, head);
+    if (head)
+        qrx_mos_wr32(m, head + 8, b);
+    m->bins[k] = b;
+    qrx_mos_wr32(m, b + size - 4u, size);       /* the boundary tag */
+    if (next < m->heap_hi)
+        qrx_mos_wr32(m, next, qrx_mos_rd32(m, next) | PREV_FREE);
+}
+
+/* b is in use now: the block after it learns that */
+static void mark_used_next(qrx_mos_t *m, uint32_t b, uint32_t size)
+{
+    uint32_t next = b + size;
+    if (next < m->heap_hi)
+        qrx_mos_wr32(m, next, qrx_mos_rd32(m, next) & ~PREV_FREE);
+}
+
+static void heap_init(qrx_mos_t *m)
+{
+    memset(m->bins, 0, sizeof(m->bins));
+    m->free_head = 0;
+    free_link(m, m->heap_lo, m->heap_hi - m->heap_lo);
+}
+
+/* free memory in total and the largest free block (AvailMem) */
+uint32_t qrx_mos_heap_avail(qrx_mos_t *m, uint32_t *largest)
+{
+    uint32_t total = 0, big = 0;
+    unsigned k;
+    for (k = 0; k < QRX_MOS_HEAP_BINS; k++) {
+        uint32_t cur = m->bins[k], guard = 0;
+        while (cur && guard++ < 1000000u) {
+            uint32_t sz = BSIZE(qrx_mos_rd32(m, cur));
+            total += sz;
+            if (sz > big)
+                big = sz;
+            cur = qrx_mos_rd32(m, cur + 12);
+        }
+    }
+    if (largest)
+        *largest = big;
+    return total;
 }
 
 /* Allocates exactly [addr, addr + size) (addr 16-aligned) out of a free block, as AllocAbs:
@@ -203,78 +293,75 @@ static void heap_init(qrx_mos_t *m)
  * addr, 0 if that range is not free. Freed with qrx_mos_dealloc like any block. */
 uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size)
 {
-    uint32_t prev = 0, cur = m->free_head, start = addr - HDR, end;
+    uint32_t cur = m->heap_lo, start = addr - HDR, end;
     if (addr & 15u || addr < m->heap_lo + HDR || size > m->heap_hi - addr)
         return 0;
     end = (addr + size + 15u) & ~15u;
-    while (cur) {
-        uint32_t bsize = qrx_mos_rd32(m, cur), next = qrx_mos_rd32(m, cur + 12);
-        if (cur <= start && cur + bsize >= end) {
-            uint32_t head = start - cur, tail = cur + bsize - end;
+    while (cur < m->heap_hi) {                  /* (rare: walk the blocks) */
+        uint32_t w = qrx_mos_rd32(m, cur), bsize = BSIZE(w);
+        if (!bsize)
+            return 0;
+        if (cur <= start && start < cur + bsize) {
+            uint32_t head = start - cur, tail;
+            if (qrx_mos_rd32(m, cur + 4) != MAGIC_FREE || end > cur + bsize)
+                return 0;
+            tail = cur + bsize - end;
             /* a front piece too small for a block of its own stays with the used block */
             if (head && head < 32u)
                 return 0;
-            if (tail >= 32u) {
-                qrx_mos_wr32(m, end, tail);
-                qrx_mos_wr32(m, end + 4, MAGIC_FREE);
-                qrx_mos_wr32(m, end + 8, 0);
-                qrx_mos_wr32(m, end + 12, next);
-                next = end;
-            } else {
+            free_unlink(m, cur);
+            if (tail < 32u) {
                 end = cur + bsize;
+                tail = 0;
             }
-            if (head) {
-                qrx_mos_wr32(m, cur, head);           /* the front stays free */
-                qrx_mos_wr32(m, cur + 12, next);
-            } else if (prev) {
-                qrx_mos_wr32(m, prev + 12, next);
-            } else {
-                m->free_head = next;
-            }
-            qrx_mos_wr32(m, start, end - start);
+            qrx_mos_wr32(m, start, (end - start) | (head ? PREV_FREE : 0));
             qrx_mos_wr32(m, start + 4, MAGIC_USED);
             qrx_mos_wr32(m, start + 8, 0);
             qrx_mos_wr32(m, start + 12, 0);
+            if (head)
+                free_link(m, cur, head);        /* (sets start's PREV_FREE again) */
+            if (tail)
+                free_link(m, end, tail);
+            else
+                mark_used_next(m, start, end - start);
             m->heap_used += end - start;
             if (m->heap_used > m->heap_peak)
                 m->heap_peak = m->heap_used;
             memset(m->mem + addr, 0, end - addr);
             return addr;
         }
-        prev = cur;
-        cur = next;
+        cur += bsize;
     }
     return 0;
 }
 
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
 {
-    uint32_t need, prev = 0, cur = m->free_head;
+    uint32_t need;
+    unsigned k;
 
-    if (size > m->heap_hi - m->heap_lo)
+    if (size > m->heap_hi - m->heap_lo) {
+        fprintf(stderr, "[mos] out of memory: %u bytes wanted (heap %u)\n", size, m->heap_hi - m->heap_lo);
         return 0;
+    }
     need = (size + HDR + 15u) & ~15u;
     if (need < 32u)
         need = 32u;
-    while (cur) {
-        uint32_t bsize = qrx_mos_rd32(m, cur);
-        uint32_t next = qrx_mos_rd32(m, cur + 12);
-        if (bsize >= need) {
-            uint32_t rest = bsize - need;
-            if (rest >= 32u) {
-                uint32_t nb = cur + need;
-                qrx_mos_wr32(m, nb, rest);
-                qrx_mos_wr32(m, nb + 4, MAGIC_FREE);
-                qrx_mos_wr32(m, nb + 8, 0);
-                qrx_mos_wr32(m, nb + 12, next);
-                next = nb;
+    for (k = bin_of(need); k < QRX_MOS_HEAP_BINS; k++) {
+        uint32_t cur = m->bins[k];
+        /* exact bins: any block fits; the others: the first that does */
+        while (cur && BSIZE(qrx_mos_rd32(m, cur)) < need)
+            cur = qrx_mos_rd32(m, cur + 12);
+        if (cur) {
+            uint32_t bsize = BSIZE(qrx_mos_rd32(m, cur));
+            free_unlink(m, cur);
+            if (bsize - need >= 32u) {
+                free_link(m, cur + need, bsize - need);
                 bsize = need;
+            } else {
+                mark_used_next(m, cur, bsize);
             }
-            if (prev)
-                qrx_mos_wr32(m, prev + 12, next);
-            else
-                m->free_head = next;
-            qrx_mos_wr32(m, cur, bsize);
+            qrx_mos_wr32(m, cur, bsize);        /* (the block before a free one was in use) */
             qrx_mos_wr32(m, cur + 4, MAGIC_USED);
             qrx_mos_wr32(m, cur + 8, 0);
             qrx_mos_wr32(m, cur + 12, 0);
@@ -285,8 +372,12 @@ uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
                 memset(m->mem + cur + HDR, 0, bsize - HDR);
             return cur + HDR;
         }
-        prev = cur;
-        cur = next;
+    }
+    {
+        static unsigned reported;
+        if (reported++ < 8)
+            fprintf(stderr, "[mos] out of memory: %u bytes wanted, %u of %u in use\n", size,
+                    m->heap_used, m->heap_hi - m->heap_lo);
     }
     return 0;
 }
@@ -300,7 +391,7 @@ uint32_t qrx_mos_alloc_size(qrx_mos_t *m, uint32_t addr)
     if (addr < m->heap_lo + HDR || addr >= m->heap_hi ||
         qrx_mos_rd32(m, b + 4) != MAGIC_USED)
         return 0;
-    return qrx_mos_rd32(m, b) - HDR;
+    return BSIZE(qrx_mos_rd32(m, b)) - HDR;
 }
 
 /* An aligned block: a header of its own in front of the aligned address
@@ -312,26 +403,30 @@ uint32_t qrx_mos_alloc_aligned(qrx_mos_t *m, uint32_t size, uint32_t flags, uint
         return qrx_mos_alloc(m, size, flags);
     if (align & (align - 1u))
         return 0;
-    raw = qrx_mos_alloc(m, size + align + HDR, flags);
+    raw = qrx_mos_alloc(m, size + align + HDR + 4u, flags);
     if (!raw)
         return 0;
-    a = (raw + HDR + align - 1u) & ~(align - 1u);
+    /* the real block's address sits in front of the header: header bytes
+     * 8..15 stay free for the pool fields (AllocPooledAligned) */
+    a = (raw + HDR + 4u + align - 1u) & ~(align - 1u);
+    qrx_mos_wr32(m, a - HDR - 4, raw);
     qrx_mos_wr32(m, a - HDR, size);
     qrx_mos_wr32(m, a - HDR + 4, MAGIC_ALIGNED);
-    qrx_mos_wr32(m, a - HDR + 8, raw);
+    qrx_mos_wr32(m, a - HDR + 8, 0);
+    qrx_mos_wr32(m, a - HDR + 12, 0);
     return a;
 }
 
 void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
 {
-    uint32_t b, size, prev = 0, cur;
+    uint32_t b, size;
 
     if (addr == 0)
         return;
     b = addr - HDR;
     if (addr >= m->heap_lo + HDR && addr < m->heap_hi &&
         qrx_mos_rd32(m, b + 4) == MAGIC_ALIGNED) {
-        uint32_t raw = qrx_mos_rd32(m, b + 8);
+        uint32_t raw = qrx_mos_rd32(m, b - 4);
         qrx_mos_wr32(m, b + 4, 0);
         qrx_mos_dealloc(m, raw);
         return;
@@ -342,32 +437,26 @@ void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
             qrx_mos_log(m, "free of a non-heap block 0x%08x ignored", addr);
         return;
     }
-    size = qrx_mos_rd32(m, b);
-    m->heap_used -= size;
-    qrx_mos_wr32(m, b + 4, MAGIC_FREE);
-    qrx_mos_wr32(m, b + 8, 0);
-    cur = m->free_head;
-    while (cur && cur < b) {
-        prev = cur;
-        cur = qrx_mos_rd32(m, cur + 12);
-    }
-    /* merge with the following block */
-    if (cur && b + size == cur) {
-        size += qrx_mos_rd32(m, cur);
-        cur = qrx_mos_rd32(m, cur + 12);
-    }
-    qrx_mos_wr32(m, b, size);
-    qrx_mos_wr32(m, b + 12, cur);
-    if (prev) {
-        uint32_t psize = qrx_mos_rd32(m, prev);
-        if (prev + psize == b) {
-            qrx_mos_wr32(m, prev, psize + size);
-            qrx_mos_wr32(m, prev + 12, cur);
-        } else {
-            qrx_mos_wr32(m, prev + 12, b);
+    {
+        uint32_t w = qrx_mos_rd32(m, b), next;
+        size = BSIZE(w);
+        m->heap_used -= size;
+        qrx_mos_wr32(m, b + 4, 0);
+        next = b + size;
+        if (next < m->heap_hi && qrx_mos_rd32(m, next + 4) == MAGIC_FREE) {    /* merge the next one */
+            free_unlink(m, next);
+            size += BSIZE(qrx_mos_rd32(m, next));
         }
-    } else {
-        m->free_head = b;
+        if (w & PREV_FREE) {                                                     /* and the one before */
+            uint32_t psize = qrx_mos_rd32(m, b - 4u), p = b - psize;
+            if (psize && p >= m->heap_lo && qrx_mos_rd32(m, p + 4) == MAGIC_FREE &&
+                BSIZE(qrx_mos_rd32(m, p)) == psize) {
+                free_unlink(m, p);
+                b = p;
+                size += psize;
+            }
+        }
+        free_link(m, b, size);
     }
 }
 
@@ -481,6 +570,9 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
     m->ppc.real_hw = 1;
     m->ppc.access = mos_access;
     m->ppc.access_ctx = m;
+#ifndef QRX_PPC_DEBUG                   /* (QRX_DBG_WATCH needs every write) */
+    m->ppc.access_floor = LOW_PAGE;     /* mos_access allows everything above */
+#endif
 
     m->brk = LOW_PAGE;
     m->stack_hi = mem_size;
@@ -565,8 +657,111 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
     return QRX_MOS_OK;
 }
 
+void qrx_mos_jit_flush(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    if (m->jit)
+        qrx_jit64_flush((qrx_jit64_t *)m->jit);
+#else
+    (void)m;
+#endif
+}
+
+void qrx_mos_jit_invalidate(qrx_mos_t *m, uint32_t addr, uint32_t len)
+{
+#ifdef QRX_MOS_JIT
+    if (m->jit)
+        qrx_jit64_invalidate((qrx_jit64_t *)m->jit, addr, len);
+#else
+    (void)m; (void)addr; (void)len;
+#endif
+}
+
+/* the JIT, the first time the program runs (after --nojit is known) */
+static void jit_start(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    void *arena;
+    if (m->jit || m->no_jit || qrx_ppc_door_active())   /* the host runs the code: no arena */
+        return;
+    arena = malloc(JIT_ARENA);          /* AROS: no memory protection, executable */
+    if (!arena)
+        return;
+    m->jit = qrx_jit64_new(arena, JIT_ARENA);
+    if (!m->jit)
+        free(arena);
+#else
+    (void)m;
+#endif
+}
+
+void qrx_mos_jit_report(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    if (m->jit) {
+        qrx_jit64_stats_t st;
+        qrx_jit64_get_stats((qrx_jit64_t *)m->jit, &st);
+        fprintf(stderr, "QRXMorphOS JIT: %u blocks (%u instructions), %u flushes, %u invalidated; ran %llu "
+                        "instructions in %llu blocks, %llu in the interpreter; %u translations tried, %u table misses\n",
+                st.blocks, st.translated_insns, st.flushes, st.invalidated, (unsigned long long)st.jit_insns,
+                (unsigned long long)st.block_runs, (unsigned long long)st.interp_insns, st.tries, st.lookups_missed);
+        {
+            uint32_t ops[12], counts[12];
+            unsigned k, n = qrx_jit64_top_interp((qrx_jit64_t *)m->jit, ops, counts, 12);
+            fprintf(stderr, "  interpreted most:");
+            for (k = 0; k < n; k++)
+                fprintf(stderr, " %u/%u:%u", ops[k] >> 10, ops[k] & 1023u, counts[k]);
+            fputc('\n', stderr);
+        }
+    }
+#else
+    (void)m;
+#endif
+}
+
+void qrx_mos_jit_bench(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    static const uint32_t code[] = { 0x80830000u, 0x7C632214u, 0x2C030000u, 0x38A50001u, 0x90A30004u,
+                                     0x5463103Au, 0x7C841A14u, 0x41820010u };
+    uint32_t k, n = 0, bytes = 0, at = 0x200000u;
+    struct timeval t0, t1;
+    jit_start(m);
+    if (!m->jit)
+        return;
+    for (k = 0; k < sizeof(code) / sizeof(code[0]); k++)
+        qrx_mos_wr32(m, at + 4 * k, code[k]);
+    gettimeofday(&t0, NULL);
+    for (k = 0; k < 10000; k++) {
+        if (k % 1000 == 0)
+            qrx_jit64_flush((qrx_jit64_t *)m->jit);
+        qrx_jit64_translate((qrx_jit64_t *)m->jit, &m->ppc, at, &n, &bytes);
+    }
+    gettimeofday(&t1, NULL);
+    fprintf(stderr, "jitbench: 10000 translations of %u instructions (%u bytes) in %ld ms\n", n, bytes,
+            (long)((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000));
+#else
+    (void)m;
+    fprintf(stderr, "jitbench: no JIT in this build\n");
+#endif
+}
+
+static void jit_stop(qrx_mos_t *m)
+{
+#ifdef QRX_MOS_JIT
+    if (m->jit) {
+        /* (the arena stays allocated: it goes with the process) */
+        qrx_jit64_free((qrx_jit64_t *)m->jit);
+        m->jit = NULL;
+    }
+#else
+    (void)m;
+#endif
+}
+
 void qrx_mos_free(qrx_mos_t *m)
 {
+    jit_stop(m);
     qrx_mos_mui_cleanup(m);   /* MUI applications a stopped program left */
     qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
     qrx_mos_dos_cleanup(m);
@@ -951,14 +1146,24 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
                     QRX_D(1), QRX_A(0), QRX_A(1), m->ppc.cpu.lr);
         return 0;
     }
-    if (m->trace && f->sysv)
-        qrx_mos_log(m, "%s/%s (SysV) r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x",
-                    lib->def->name, f->name, QRX_R(4), QRX_R(5), QRX_R(6), QRX_R(7), QRX_R(8));
-    else if (m->trace)
-        qrx_mos_log(m, "%s/%s D0=%08x D1=%08x D2=%08x A0=%08x A1=%08x A2=%08x",
-                    lib->def->name, f->name, QRX_D(0), QRX_D(1), QRX_D(2),
-                    QRX_A(0), QRX_A(1), QRX_A(2));
-    r = f->fn(m);
+    {
+        /* --tracelib: only these libraries' calls (a comma separated list) */
+        int was = m->trace;
+        if (!was && m->tracelib[0] && strstr(m->tracelib, lib->def->name))
+            m->trace = 1;
+        if (m->trace && f->sysv)
+            qrx_mos_log(m, "%s/%s (SysV) r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x",
+                        lib->def->name, f->name, QRX_R(4), QRX_R(5), QRX_R(6), QRX_R(7), QRX_R(8));
+        else if (m->trace)
+            qrx_mos_log(m, "%s/%s D0=%08x D1=%08x D2=%08x A0=%08x A1=%08x A2=%08x",
+                        lib->def->name, f->name, QRX_D(0), QRX_D(1), QRX_D(2),
+                        QRX_A(0), QRX_A(1), QRX_A(2));
+        r = f->fn(m);
+        if (m->trace)
+            qrx_mos_log(m, "  -> %08x%s", r, f->sysv ? " (SysV)" : "");
+        m->trace = was;
+        return r;
+    }
     if (m->trace)
         qrx_mos_log(m, "  -> %08x%s", r, f->sysv ? " (SysV)" : "");
     return r;
@@ -1062,6 +1267,7 @@ uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 uint64_t qrx_mos_now_ms(void)
 {
     struct timeval tv;
+    /* (timer.device's GetSysTime instead measured slower inside QRX OS One 64) */
     gettimeofday(&tv, NULL);
     return (uint64_t)tv.tv_sec * 1000u + (uint64_t)tv.tv_usec / 1000u;
 }
@@ -1244,6 +1450,105 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
     return task;
 }
 
+/* every task with its state, signals and the PPC pc/lr/back chain */
+void qrx_mos_dump_tasks(qrx_mos_t *m)
+{
+    int i;
+    for (i = 0; i < (int)QRX_MOS_MAX_TASKS; i++) {
+        qrx_mos_task_t *t = &m->tasks[i];
+        const qrx_ppc_state_t *c = i == m->cur ? &m->ppc.cpu : &t->cpu;
+        char name[48] = "?";
+        uint32_t sp, k;
+        if (t->state == QRX_MOS_TASK_FREE)
+            continue;
+        if (t->process)
+            qrx_mos_str(m, qrx_mos_rd32(m, t->process + 10), name, sizeof(name));
+        fprintf(stderr, "[task %d%s] %-24s st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
+                i, i == m->cur ? "*" : "", name, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
+                t->wait_obj, (unsigned long long)t->wake_ms, c->pc, c->lr);
+        sp = c->gpr[1];
+        for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
+            uint32_t next = qrx_mos_rd32(m, sp);
+            if (!next || next <= sp || !qrx_mos_valid(m, next + 4, 4))
+                break;
+            fprintf(stderr, " %08x", qrx_mos_rd32(m, next + 4));
+            sp = next;
+        }
+        fputc('\n', stderr);
+    }
+}
+
+/* --mostrace: a MorphOS program's own trace buffer ("MOSTRACE:" then
+ * entries ending in '|', as BlueFox's MorphOSTrace writes them), what was
+ * added since the last beat */
+static void mostrace(qrx_mos_t *m)
+{
+    uint32_t k, end;
+    if (!m->mostrace)
+        return;
+    if (!m->mostrace_at) {
+        for (k = 0; k < m->nsec && !m->mostrace_at; k++) {
+            uint32_t a = m->sec[k].base, e = a + m->sec[k].size;
+            if (!a || e > m->mem_size)
+                continue;
+            for (; a + 10 <= e; a++)           /* (a char array: any alignment; the
+                                                  * buffer, not the string constant) */
+                if (m->mem[a] == 'M' && memcmp(m->mem + a, "MOSTRACE:", 9) == 0 && m->mem[a + 9] == '[') {
+                    m->mostrace_at = a;
+                    m->mostrace_done = 9;
+                    break;
+                }
+        }
+        if (!m->mostrace_at) {           /* not in a section: anywhere in guest memory */
+            uint32_t a;
+            for (a = LOW_PAGE; a + 9 <= m->mem_size; a++)
+                if (m->mem[a] == 'M' && memcmp(m->mem + a, "MOSTRACE:", 9) == 0 && m->mem[a + 9] == '[') {
+                    m->mostrace_at = a;
+                    m->mostrace_done = 9;
+                    break;
+                }
+        }
+        if (!m->mostrace_at)
+            return;
+        fprintf(stderr, "[mostrace] buffer at 0x%08x\n", m->mostrace_at);
+    }
+    end = m->mostrace_done;
+    while (end < 262144u && m->mostrace_at + end < m->mem_size && m->mem[m->mostrace_at + end])
+        end++;
+    while (end > m->mostrace_done && m->mem[m->mostrace_at + end - 1] != '|')
+        end--;                          /* whole entries only */
+    if (end > m->mostrace_done) {
+        uint32_t a;
+        fputs("[mostrace] ", stderr);
+        for (a = m->mostrace_done; a < end; a++) {
+            char c = (char)m->mem[m->mostrace_at + a];
+            fputc(c == '|' ? '\n' : c, stderr);
+            if (c == '|' && a + 1 < end)
+                fputs("[mostrace] ", stderr);
+        }
+        m->mostrace_done = end;
+    }
+}
+
+/* --heartbeat: progress and the tasks every heartbeat_ms */
+static void heartbeat(qrx_mos_t *m)
+{
+    uint64_t now;
+    if (!m->heartbeat_ms)
+        return;
+    now = qrx_mos_now_ms();
+    if (!m->next_beat) {
+        m->next_beat = now + m->heartbeat_ms;
+    } else if (now >= m->next_beat) {
+        m->next_beat = now + m->heartbeat_ms;
+        fprintf(stderr, "[beat] %llu instructions, %u library calls, %u task switches, heap %u KiB\n",
+                (unsigned long long)m->insns, m->lib_calls, m->switches, m->heap_used >> 10);
+        qrx_mos_jit_report(m);
+        qrx_mos_dump_tasks(m);
+        mostrace(m);
+    }
+}
+
 /* Next task to run after cur, or -1.  Sleepers are woken when due; with
  * nothing runnable but sleepers, the host sleeps until the first is due. */
 static int pick_next(qrx_mos_t *m, int include_cur)
@@ -1270,14 +1575,24 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             if (t->state == QRX_MOS_TASK_READY)
                 return i;
         }
-        if (!first)
-            return -1;
+        /* nobody can run: windows' IDCMP messages may wake someone (the
+         * pump otherwise runs only at the end of a time slice, which tasks
+         * that mostly wait never complete: BlueFox never saw an IDCMP) */
         {
+            int windows = m->gui && qrx_mos_gui_active(m);
             struct timespec ts;
-            uint64_t d = first - now;
+            uint64_t d;
+            if (windows && qrx_mos_gui_pump(m) > 0)
+                continue;
+            if (!first && !windows)
+                return -1;
+            d = first ? first - now : 20u;
+            if (windows && d > 20u)
+                d = 20u;                /* look at the windows again soon */
             ts.tv_sec = (time_t)(d / 1000u);
             ts.tv_nsec = (long)(d % 1000u) * 1000000L;
             fflush(stdout);
+            heartbeat(m);
             nanosleep(&ts, NULL);
         }
     }
@@ -1357,13 +1672,47 @@ static int exec_loop(qrx_mos_t *m)
 
         if (m->exited)
             return 0;
+        /* QRX OS One 64 with board service 18: the host runs the PowerPC code (qrx_ppc_door.c) */
+        if (!m->no_jit && qrx_ppc_door_active())
+            st = qrx_ppc_run_door(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
+                                                          : RUN_SLICE);
+        else
+#ifdef QRX_MOS_JIT
+        if (m->jit)
+            st = qrx_ppc_run_jit64(&m->ppc, (qrx_jit64_t *)m->jit,
+                                   m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE : RUN_SLICE);
+        else
+#endif
         st = qrx_ppc_run(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
                                                 : RUN_SLICE);
         m->insns += m->ppc.insns;
+        {
+            /* --sample N (qrx-os4): where the program is, every N million instructions */
+            extern unsigned long qrx_mos_sample_every;
+            static uint64_t next;
+            if (qrx_mos_sample_every && m->insns >= next) {
+                if (next) {
+                    /* and the callers: the saved LRs along the r1 back chain */
+                    uint32_t sp = m->ppc.cpu.gpr[1], n;
+                    fprintf(stderr, "[sample] %llu M insns: task %d pc %08x lr %08x depth %d callers",
+                            (unsigned long long)(m->insns / 1000000u), m->cur,
+                            m->ppc.cpu.pc, m->ppc.cpu.lr, (int)m->depth);
+                    for (n = 0; n < 10 && sp && qrx_mos_valid(m, sp, 8); n++) {
+                        sp = qrx_mos_rd32(m, sp);
+                        if (!sp || !qrx_mos_valid(m, sp, 8))
+                            break;
+                        fprintf(stderr, " %08x", qrx_mos_rd32(m, sp + 4));
+                    }
+                    fputc('\n', stderr);
+                }
+                next = m->insns + (uint64_t)qrx_mos_sample_every * 1000000u;
+            }
+        }
         m->slice_used += m->ppc.insns;
         /* time slice over (counted across library calls): round robin at
          * the top level */
         if (m->slice_used >= TASK_SLICE && m->depth == 0) {
+            heartbeat(m);
             qrx_mos_timers(m);
             if (m->gui)
                 qrx_mos_gui_pump(m);
@@ -1603,6 +1952,7 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
     uint32_t len = (uint32_t)strlen(args ? args : "");
     uint32_t sp;
 
+    jit_start(m);
     m->argstr = qrx_mos_alloc(m, len + 2u, MEMF_CLEAR);
     if (!m->argstr) {
         snprintf(m->error, sizeof(m->error), "no memory for the argument line");

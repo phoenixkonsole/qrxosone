@@ -362,7 +362,7 @@ if(QRX_ENABLE_MUSASHI)
   target_compile_options(qrx68100_jit_diff_tests PRIVATE -UNDEBUG -Wall -Wextra)
   add_test(NAME jit_a64_differential_against_musashi COMMAND qrx68100_jit_diff_tests)
   # The test includes qrx86_door.c, which serves the GL door (service 8) from qrx_gl68k.c.
-  add_executable(qrx86_jit_tests tests/qrx86_jit_tests.c ${QRX_LINUX_HOSTGPU} full68k/qrx_gl68k.c ${QRX86_QMATH_SOURCES})
+  add_executable(qrx86_jit_tests tests/qrx86_jit_tests.c ${QRX_LINUX_HOSTGPU} full68k/qrx_gl68k.c full68k/qrx_hostapi.c full68k/qrx_hostapi_gl.c full68k/qrx_hostapi_glide.c full68k/qrx_hostapi_d3d.c full68k/qrx_hostapi_vk.c ${QRX86_QMATH_SOURCES})
   target_include_directories(qrx86_jit_tests PRIVATE "${QRX86_RUNTIME_DIR}/core" full68k include)
   target_link_libraries(qrx86_jit_tests PRIVATE qrx68100_full ${QRX_LINUX_GL_LIBS})
   if(APPLE)
@@ -377,7 +377,16 @@ if(QRX_ENABLE_MUSASHI)
   # 68100EC64: its 32-bit mode against Musashi's 68040. Musashi with no options the bus needs.
   add_library(qrx_ec64 STATIC full68k/qrx68100ec64.c full68k/qrx68100ec64_jit.c full68k/qrx68100ec64_machine.c
     full68k/qrx_ec64_board.c full68k/qrx_ec64_boot.c full68k/qrx_hostnet.c full68k/qrx_netpolicy.c full68k/qrx_vault.c full68k/qrx_hostctl.c full68k/qrx_ec64_hostfs.c
-    full68k/qrx_ggml_door.c full68k/qrx_hash_door.c full68k/qrx_hostenc.c)
+    full68k/qrx_ggml_door.c full68k/qrx_hash_door.c full68k/qrx_hostenc.c full68k/qrx_ec64_x86door.c ${QRX86_QMATH_SOURCES}
+    full68k/qrx_hostapi.c full68k/qrx_hostapi_gl.c full68k/qrx_hostapi_glide.c full68k/qrx_hostapi_d3d.c full68k/qrx_hostapi_vk.c)
+  # service 17's graphics APIs draw on the host GPU: EGL/Mesa on Linux (V3D on the Pi), Metal on the Mac
+  if(APPLE)
+    target_sources(qrx_ec64 PRIVATE macos/qrx_hostgpu.m)
+    set_source_files_properties(macos/qrx_hostgpu.m TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(qrx_ec64 PUBLIC "-framework Metal" "-framework QuartzCore")
+  else()
+    target_sources(qrx_ec64 PRIVATE ${QRX_LINUX_HOSTGPU})
+  endif()
   # service 16: H.264 for PawCast on the host's libavcodec (hardware encoders where there are some)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
@@ -391,8 +400,17 @@ if(QRX_ENABLE_MUSASHI)
     message(STATUS "68100EC64: no libavcodec, no host video encoding (service 16)")
   endif()
   target_include_directories(qrx_ec64 PUBLIC include)
+  # service 17: the interpreter (and on AArch64 the door's JIT) of the x86 runtime, built for the host
+  target_include_directories(qrx_ec64 PRIVATE "${QRX86_RUNTIME_DIR}/core" full68k "${QRX_VULKAN_INCLUDE}")
+  set_source_files_properties(full68k/qrx_ec64_x86door.c TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-w;-std=gnu11")
   target_link_libraries(qrx_ec64 PUBLIC ${QRX_VAULT_CRYPTO})
   target_link_libraries(qrx_ec64 PUBLIC m)   # the FPU: sqrt, nearbyint
+  # service 18: QRXPPC's interpreter (tools/qrxppc), built for the host, runs QRXOS4's PowerPC code
+  set(QRX_PPC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/qrxppc")
+  target_sources(qrx_ec64 PRIVATE full68k/qrx_ec64_ppcdoor.c "${QRX_PPC_DIR}/qrx_ppc.c" "${QRX_PPC_DIR}/qrx_ppc_fpu.c")
+  target_include_directories(qrx_ec64 PRIVATE "${QRX_PPC_DIR}")
+  set_source_files_properties(full68k/qrx_ec64_ppcdoor.c "${QRX_PPC_DIR}/qrx_ppc.c" "${QRX_PPC_DIR}/qrx_ppc_fpu.c"
+    TARGET_DIRECTORY qrx_ec64 PROPERTIES COMPILE_OPTIONS "-w;-std=gnu11")
   # the board's GL service (HOST_CALL service 8)
   target_sources(qrx_ec64 PRIVATE full68k/qrx_gl68k.c full68k/qrx_gl3.c)
   # generated code with unused locals; built without -Wall -Wextra elsewhere too
@@ -466,6 +484,10 @@ if(QRX_ENABLE_MUSASHI)
     add_executable(qrxboot EXCLUDE_FROM_ALL "${QRX_REFERENCE_BOOT_SOURCE}")
     target_link_libraries(qrxboot PRIVATE qrx_ec64 Threads::Threads)
   endif()
+  add_executable(qrx_ec64_x86door_tests tests/ec64_x86door_tests.c)
+  target_link_libraries(qrx_ec64_x86door_tests PRIVATE qrx_ec64)
+  target_compile_options(qrx_ec64_x86door_tests PRIVATE -UNDEBUG -Wall -Wextra)
+  add_test(NAME ec64_x86_door_runs_guest_x86_code_and_sees_guest_writes COMMAND qrx_ec64_x86door_tests)
   add_executable(qrx_hash_door_tests tests/hash_door_tests.c)
   target_link_libraries(qrx_hash_door_tests PRIVATE qrx_ec64)
   target_compile_options(qrx_hash_door_tests PRIVATE -UNDEBUG -Wall -Wextra)

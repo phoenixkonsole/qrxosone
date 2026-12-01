@@ -1,4 +1,6 @@
 .key FILES/M
+.bra {
+.ket }
 ; @APP_NAME@ (c) 2026 by Pascal Papara, based on PrusaSlicer 2.9.7, for QRX OS One 64, from the QRX App Store (APPS:@APP_ID@)
 FailAt 21
 ; slicing recurses deeply (Clipper, CGAL, OpenVDB)
@@ -22,6 +24,6 @@ Set XDG_CACHE_HOME /SYS/Home/.cache
 ; Qt: the AROS platform plugin, the fonts that come with the app
 Set QT_QPA_PLATFORM aros
 Set QT_QPA_FONTDIR /APPS/@APP_ID@/lib/fonts
-; TLS for preset updates and the printer hosts (OctoPrint, PrusaLink): Mozilla's root certificates
-Set CURL_CA_BUNDLE /APPS/@APP_ID@/share/ca-certificates/cacert.pem
+; TLS (profile downloads, printer hosts): curl reads Mozilla's root certificates from
+; APPS:@APP_ID@/share/ca-certificates/cacert.pem, the path it was built with
 APPS:@APP_ID@/bin/@APP_NAME@ {FILES}

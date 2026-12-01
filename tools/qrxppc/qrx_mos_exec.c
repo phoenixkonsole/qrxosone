@@ -203,16 +203,10 @@ static uint32_t f_freevec(qrx_mos_t *m)
 
 static uint32_t f_availmem(qrx_mos_t *m)
 {
-    uint32_t flags = QRX_D(1), cur = m->free_head, total = 0, largest = 0;
+    uint32_t flags = QRX_D(1), total, largest = 0;
     if (flags & MEMF_TOTAL)
         return m->heap_hi - m->heap_lo;
-    while (cur) {
-        uint32_t s = RD32(cur);
-        total += s;
-        if (s > largest)
-            largest = s;
-        cur = RD32(cur + 12);
-    }
+    total = qrx_mos_heap_avail(m, &largest);
     if (flags & MEMF_LARGEST)
         return largest > 16 ? largest - 16 : 0;
     return total;
@@ -244,14 +238,15 @@ static uint32_t f_createpool(qrx_mos_t *m)
     return p;
 }
 
-static uint32_t pool_alloc(qrx_mos_t *m, uint32_t pool, uint32_t size)
+static uint32_t pool_alloc(qrx_mos_t *m, uint32_t pool, uint32_t size, uint32_t align)
 {
     uint32_t b;
     if (RD32(pool) != POOL_MAGIC) {
         qrx_mos_log(m, "AllocPooled: 0x%08x is no pool (0x%08x)", pool, RD32(pool));
         return 0;
     }
-    b = qrx_mos_alloc(m, size, RD32(pool + 8));
+    b = align > 16u ? qrx_mos_alloc_aligned(m, size, RD32(pool + 8), align)
+                    : qrx_mos_alloc(m, size, RD32(pool + 8));
     if (!b) {
         qrx_mos_log(m, "AllocPooled(%u): out of guest memory", size);
         return 0;
@@ -299,7 +294,22 @@ static uint32_t f_deletepool(qrx_mos_t *m)
 
 static uint32_t f_allocpooled(qrx_mos_t *m)
 {
-    return pool_alloc(m, QRX_A(0), QRX_D(0));
+    return pool_alloc(m, QRX_A(0), QRX_D(0), 0);
+}
+
+/* AllocPooledAligned(pool r4, size r5, align r6, offset r7): SysV; the
+ * block start + offset is aligned (offset is 0 in practice) */
+static uint32_t f_allocpooledaligned(qrx_mos_t *m)
+{
+    uint32_t align = QRX_R(6), off = QRX_R(7), b;
+    if (align & (align - 1u))
+        return 0;
+    if (!off || align <= 16u)
+        return pool_alloc(m, QRX_R(4), QRX_R(5), align);
+    /* with an offset: align the block for size + align and step into it */
+    b = pool_alloc(m, QRX_R(4), QRX_R(5) + align, align);
+    qrx_mos_log(m, "AllocPooledAligned with offset %u: not freeable by FreePooled", off);
+    return b ? b + ((align - (off % align)) % align) : 0;
 }
 
 static uint32_t f_freepooled(qrx_mos_t *m)
@@ -1325,6 +1335,9 @@ static uint32_t f_sendio(qrx_mos_t *m)
             timers[i].m = m;
             timers[i].io = io;
             timers[i].due = timer_due(m, io);
+            if (m->trace)
+                qrx_mos_log(m, "SendIO TR_ADDREQUEST unit %u: %u s %u us, due in %lld ms", RD32(io + 24),
+                            RD32(io + 32), RD32(io + 36), (long long)(timers[i].due - qrx_mos_now_ms()));
             return 0;
         }
     }
@@ -1473,9 +1486,21 @@ static uint32_t f_nop(qrx_mos_t *m)
     return 0;
 }
 
+/* a program that wrote PPC code (a loader, a JIT) clears the caches:
+ * CacheClearU everything, CacheClearE(address A0, length D0, caches D1)
+ * that range (length ~0: everything) */
+static uint32_t f_cacheclearu(qrx_mos_t *m)
+{
+    qrx_mos_jit_flush(m);
+    return 0;
+}
+
 static uint32_t f_cacheclear(qrx_mos_t *m)
 {
-    (void)m;
+    if (QRX_D(0) == 0xFFFFFFFFu)
+        qrx_mos_jit_flush(m);
+    else
+        qrx_mos_jit_invalidate(m, QRX_A(0), QRX_D(0));
     return 0;
 }
 
@@ -1820,7 +1845,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -606, "RemSemaphore", f_remsemaphore, 0 },
     { -624, "CopyMem", f_copymem, 0 },
     { -630, "CopyMemQuick", f_copymem, 0 },
-    { -636, "CacheClearU", f_cacheclear, 0 },
+    { -636, "CacheClearU", f_cacheclearu, 0 },
     { -642, "CacheClearE", f_cacheclear, 0 },
     { -648, "CacheControl", f_cachecontrol, 0 },
     { -654, "CreateIORequest", f_createiorequest, 0 },
@@ -1845,6 +1870,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -996, "FindTaskByPID", f_findtaskbypid, 1 },
     { -936, "AllocMemAligned", f_allocvecaligned, 1 },
     { -942, "AllocVecAligned", f_allocvecaligned, 1 },
+    { -984, "AllocPooledAligned", f_allocpooledaligned, 1 },
     { -1086, "TLSAllocA", f_tlsalloc, 1 },
     { -1092, "TLSFree", f_tlsfree, 1 },
     { -1098, "TLSGetValue", f_tlsgetvalue, 1 },

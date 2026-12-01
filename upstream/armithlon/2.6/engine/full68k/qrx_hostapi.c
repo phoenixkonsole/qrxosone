@@ -1,4 +1,6 @@
 #include "qrx_hostapi.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 uint32_t qrx_hostapi_scratch;
 void qrx_hostapi_context(QRXFullCPU *cpu, x86cpu *x86, uint32_t scratch){
@@ -31,5 +33,11 @@ const QRXHostApi *qrx_hostapi_find(const char *name){
     for(unsigned t=0;tables[t];t++)
         for(const QRXHostApi *f=tables[t];f->name;f++)
             if(!strcmp(f->name,plain))return f;
-    return NULL;
+    /* the rest of OpenGL 1.1: does nothing, but with the right stack (qrx_hostapi_gl.c) */
+    {
+        extern const QRXHostApi *qrx_gl_rest_find(const char *name);
+        const QRXHostApi *f=qrx_gl_rest_find(plain);
+        if(f){static int log=-1;if(log<0)log=getenv("QRX_GL_LOG")!=NULL;if(log)fprintf(stderr,"[GL] %s does nothing here\n",plain);}
+        return f;
+    }
 }

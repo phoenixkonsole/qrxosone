@@ -1,0 +1,108 @@
+/*
+ * The guest side of the PowerPC door (qrx_ppc_door.h): on the 68100EC64 of QRX OS One 64 the
+ * host runs the PowerPC code natively, elsewhere qrx_ppc_run interprets it here.
+ * QRX_PPC_NODOOR (environment variable) keeps it here, for comparisons.
+ */
+#include "qrx_ppc_door.h"
+#include "qrx_ppc.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(__AROS__) && defined(__m68k64__)
+#define BOARD_Q(off) (*(volatile uint64_t *)(0xFFFFFFFF00000000UL + (off)))
+#define BOARD_L(off) (*(volatile uint32_t *)(0xFFFFFFFF00000000UL + (off)))
+#define BOARD_MAGIC 0x5152584543363442ULL      /* "QRXEC64B" at the board's offset 0 */
+#define HOST_CALL 0x0400u
+#define HOST_FEATURES 0x0408u
+
+static int door_state;                          /* 0 not asked, 1 there, -1 not there */
+static uint8_t req[QRX_PPCD_SIZE] __attribute__((aligned(8)));
+
+/* The guest is big-endian: the block's words are plain stores. */
+#define W(off) (*(uint32_t *)(req + (off)))
+
+static int door_there(void)
+{
+    if (!door_state)
+        door_state = !getenv("QRX_PPC_NODOOR") && BOARD_Q(0) == BOARD_MAGIC &&
+                     (BOARD_L(HOST_FEATURES) & QRX_PPC_DOOR_FEATURE) ? 1 : -1;
+    return door_state > 0;
+}
+
+qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
+{
+    unsigned i;
+    uint64_t mem = (uint64_t)(uintptr_t)p->mem.data;
+    if (!door_there())
+        return qrx_ppc_run(p, max_insns);
+    W(QRX_PPCD_SERVICE) = QRX_PPC_DOOR_SERVICE;
+    W(QRX_PPCD_OP) = QRX_PPC_DOOR_OP_RUN;
+    W(QRX_PPCD_MEM) = (uint32_t)(mem >> 32);
+    W(QRX_PPCD_MEM + 4) = (uint32_t)mem;
+    W(QRX_PPCD_MEMSIZE) = p->mem.size;
+    /* the only access policy in use here is QRXMorphOS': everything at or above its floor */
+    W(QRX_PPCD_FLOOR) = p->access ? p->access_floor : 0;
+    W(QRX_PPCD_MAX) = max_insns;
+    W(QRX_PPCD_REALHW) = (uint32_t)p->real_hw;
+    W(QRX_PPCD_TB) = (uint32_t)(p->tb >> 32);
+    W(QRX_PPCD_TB + 4) = (uint32_t)p->tb;
+    W(QRX_PPCD_RESV) = p->resv_addr;
+    W(QRX_PPCD_RESV + 4) = (uint32_t)p->resv_valid;
+    memcpy(req + QRX_PPCD_GPR, p->cpu.gpr, 128);
+    W(QRX_PPCD_PC) = p->cpu.pc;
+    W(QRX_PPCD_LR) = p->cpu.lr;
+    W(QRX_PPCD_CTR) = p->cpu.ctr;
+    W(QRX_PPCD_CR) = p->cpu.cr;
+    W(QRX_PPCD_XER) = p->cpu.xer;
+    W(QRX_PPCD_MSR) = p->cpu.msr;
+    W(QRX_PPCD_SRR0) = p->cpu.srr0;
+    W(QRX_PPCD_SRR1) = p->cpu.srr1;
+    W(QRX_PPCD_FPSCR) = p->cpu.fpscr;
+    for (i = 0; i < 32; i++) {
+        W(QRX_PPCD_FPR + 8 * i) = (uint32_t)(p->cpu.fpr[i] >> 32);
+        W(QRX_PPCD_FPR + 8 * i + 4) = (uint32_t)p->cpu.fpr[i];
+    }
+    __asm__ volatile("" ::: "memory");
+    BOARD_Q(HOST_CALL) = (uint64_t)(uintptr_t)req;
+    __asm__ volatile("" ::: "memory");
+    if (W(QRX_PPCD_STATUS) == 0xFFFFFFFFu) {    /* refused (memory outside RAM...): here then */
+        door_state = -1;
+        return qrx_ppc_run(p, max_insns);
+    }
+    memcpy(p->cpu.gpr, req + QRX_PPCD_GPR, 128);
+    p->cpu.pc = W(QRX_PPCD_PC);
+    p->cpu.lr = W(QRX_PPCD_LR);
+    p->cpu.ctr = W(QRX_PPCD_CTR);
+    p->cpu.cr = W(QRX_PPCD_CR);
+    p->cpu.xer = W(QRX_PPCD_XER);
+    p->cpu.msr = W(QRX_PPCD_MSR);
+    p->cpu.srr0 = W(QRX_PPCD_SRR0);
+    p->cpu.srr1 = W(QRX_PPCD_SRR1);
+    p->cpu.fpscr = W(QRX_PPCD_FPSCR);
+    for (i = 0; i < 32; i++)
+        p->cpu.fpr[i] = (uint64_t)W(QRX_PPCD_FPR + 8 * i) << 32 | W(QRX_PPCD_FPR + 8 * i + 4);
+    p->tb = (uint64_t)W(QRX_PPCD_TB) << 32 | W(QRX_PPCD_TB + 4);
+    p->resv_addr = W(QRX_PPCD_RESV);
+    p->resv_valid = (int)W(QRX_PPCD_RESV + 4);
+    p->fault_addr = W(QRX_PPCD_FAULT);
+    p->insns = W(QRX_PPCD_EXECUTED);
+    p->status = (qrx_ppc_status_t)W(QRX_PPCD_STATUS);
+    return p->status;
+}
+
+int qrx_ppc_door_active(void)
+{
+    return door_there();
+}
+#else
+qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
+{
+    return qrx_ppc_run(p, max_insns);
+}
+
+int qrx_ppc_door_active(void)
+{
+    return 0;
+}
+#endif

@@ -112,8 +112,11 @@ wie `soffice.bin` mit zusammengeführten Abschnitten (8 statt 42.505 Segmente).
 | `test/slice.sh`: 3DBenchy über die Kommandozeile zu G-Code | **läuft**: 3 MB G-Code, 122.791 Zeilen, geschätzte Druckzeit 1 h 29 min, 4,14 m Filament; **17 min 23 s** im Gast auf 2 Kernen |
 | `PawSlic3 --help` | vollständige Hilfe, Name PawSlic3 |
 | Oberfläche (`test/run-pawslic3.sh`) | Startbild mit PawSlic3-Logo, Hauptfenster, Einstellungsdialog, OpenGL über die GL-Tür (2.1), Konfigurationsassistent öffnet sich |
-| Konfigurationsassistent beim ersten Start | lädt die Profil-Datenbank aus dem Netz; in der Testumgebung ohne Internet hängt dieser Schritt (Namensauflösung über den Host), einmal lief er nach 20 s mit „Failed to get online archive“ weiter. Mit Netz und auf echter Hardware **noch nicht getestet** |
-| Bedienung, 3D-Ansicht mit Modell, Slicen aus der Oberfläche | **noch nicht getestet** (braucht den Assistenten oder ein vorbereitetes Profil) |
+| Konfigurationsassistent ohne Download (`PAWSLIC3_SETUP_DOWNLOAD 0`) | **läuft**: mitgelieferte Profile geladen, Willkommensseite mit PawSlic3-Logo nach gut 3 min, nach 15 min weiter bedienbereit, kein Hänger, kein Absturz (AROS 64 mit SMP-Fix, siehe unten) |
+| Konfigurationsassistent mit Download (`PAWSLIC3_SETUP_DOWNLOAD 1`, HTTPS über den Proxy der Sandbox) | **läuft**: Liste der Profilquellen (`ArchiveRepositoryManifest.json`) und 35 Herstellerindizes von `preset-repo-api.prusa3d.com` geladen, Assistent nach gut 2 min, nach 20 min weiter bedienbereit. Ein erster Lauf blieb vor dem Assistenten stehen (15 min ohne Fenster, Gast fast untätig, vermutlich eine hängende Verbindung); noch nicht nachgestellt |
+| Rückfrage „Profile herunterladen?“ | Dialog erscheint und zeichnet richtig; Antworten über Tasten in der Testumgebung nicht möglich (`--events` bringt input.device der Engine zu Fall), daher die Umgebungsvariable |
+| Auf dem QRXDesktop mit Modell (`test/run-desktop.sh`, vorbereitetes Profil ohne Assistent, `bunny.stl` aus den Ressourcen) | **läuft**: Startbild nach 30 s, Hauptfenster mit dem Modell auf dem Druckbett nach **60 s** (Gast-Zeit ab Systemstart), 3D-Ansicht mit Werkzeugen und Gizmos; Screenshot `docs/armithlon/screenshots/pawslic3-desktop-stl.png` |
+| Bedienung per Maus und Tastatur, Slicen aus der Oberfläche | **noch nicht getestet** (Eingaben lassen sich in der Testumgebung nicht einspielen) |
 
 Gefunden und behoben auf dem Weg (je mit Rückverfolgung im Gast, `test/symbolize.py`):
 statischer Initialisierer mit IPv6-Adresse (Parserfehler in `libqrxaroscompat`, jetzt behoben, siehe
@@ -121,13 +124,64 @@ statischer Initialisierer mit IPv6-Adresse (Parserfehler in `libqrxaroscompat`, 
 `unique_path` und `directory_iterator` von Boost.Filesystem, Farben noch nicht erzeugter wxQt-Fenster,
 GLEW mit der Host-GL-Version statt der der Tür.
 
+![PawSlic3 auf dem QRXDesktop](../../docs/armithlon/screenshots/pawslic3-desktop-stl.png)
+
+Gefunden und behoben beim Test auf dem QRXDesktop:
+- `Start` gab `{FILES}` wörtlich weiter (`.bra {`/`.ket }` fehlten; `Execute` ersetzt sonst nur `<…>`), PawSlic3
+  bekam die „Datei“ `{FILES}` und beendete sich. Dieselbe Vorlage steckt in den `Start`-Skripten von PawCAD
+  (`tools/freecad`) und PawCast (`tools/obs`).
+- Kein Dialog „Send system info“: PawSlic3 schickt keine Systemdaten an Prusa Research.
+- wxQt: `Maximize()` eines versteckten Fensters zeigte es an (das leere Fenster „Settings“ lag über dem
+  Hauptfenster); jetzt wird nur der Zustand gemerkt, wie bei wxGTK. Beschriftungen mit `wxBG_STYLE_PAINT` waren
+  schwarz (`WA_OpaquePaintEvent` auf einem `QLabel`).
+- wxQt: Die 3D-Ansicht blieb weiß. PrusaSlicer zeichnet außerhalb des Paint-Ereignisses und ruft dann
+  `SwapBuffers()` auf, das in wxQt nichts tat; ein `QOpenGLWidget` zeigt seinen (Multisample-)Framebuffer aber erst
+  nach einem eigenen Paint. `SwapBuffers()` fordert jetzt einen Paint an, der nur zusammensetzt.
+- Langsam war vor allem das: Mit diesen Fehlern dauerte es 10 bis 25 min bis zu einem (falschen) Bild, ohne sie
+  steht das Modell nach einer Minute. Diagnose mit `qrx_ec64_run --profile` und `tools/armithlon/ec64prof.py`
+  (`Set QRX_PROFILE_ANCHOR 1` gibt dafür die Ladeadresse aus) und `QRX_QPA_DEBUG=1`.
+- 3DBenchy (11 MB STL, 225.000 Dreiecke) lud in einem Lauf vor diesen Korrekturen nach 25 min noch; mit ihnen
+  nicht erneut gemessen.
+
+**SMP-Kernelfehler von AROS 64.** Mit dem AROS aus `prebuilt-toolchains` (4fab819) und 2 Kernen hing der Gast im
+Assistenten („ObtainSemaphore/ReleaseSemaphore called in supervisor mode!!!“ für `slic3r_main`), oder die Engine
+stürzte nach etwa 3 min ab (Sprung auf Adresse 0 aus JIT-Code eines Kern-Threads, Core-Dump ausgewertet). Ursache
+ist der Kernelfehler, den die PawCast-Session behoben hat (87ebaa4, `tools/armithlon/aros-qrx/README.md`, „SMP:
+per-core data in one instruction“): veraltete Kopie von A8 für die Daten pro Kern. Mit `core.elf` und
+`timer.device` aus dem gepatchten AROS (nur diese beiden Module neu gebaut, `build-linux.sh` bis `kernel-timer`)
+liefen alle vier Läufe (2× ohne Download, je mit und ohne JIT-Verkettung, 2× mit Download) 15 bis 20 min ohne
+Absturz; nur der erste Lauf mit Download kam nicht bis zum Assistenten (siehe Tabelle). Für QRX OS One 64 heißt das: Das AROS-Archiv in `prebuilt-toolchains` muss neu gebaut
+werden, sonst ist PawSlic3 (wie jedes Programm mit vielen Threads) auf 2 und mehr Kernen instabil.
+
+Offen: Die Meldung „Bundled workflows file is missing“ (`resources/workflows/workflows.json`, nur für
+SLA-Harzdrucker). Datei, JSON-Parser, Versionsprüfung und Ressourcenpfad funktionieren im Gast einzeln
+(Testprogramme), der Grund im Programm ist noch nicht gefunden.
+
 Grenzen der Testumgebung: Mit 3072 MB Gast-RAM startet das System nicht (Engine), 2048 MB reichen. Das Programm
 ist 345 MB groß (`.text` 158 MB, `-O3` mit CGAL, Boost, Qt, wxWidgets) und lädt über den Host-Ordner in
 wenigen Minuten. Kleiner würde es mit `-Os` für die Oberfläche (Qt, wxWidgets, GUI) bei `-O3` für den Slicer.
 
+### Einrichtung ohne und mit Internet
+
+Beim ersten Start öffnet sich der Konfigurationsassistent. PawSlic3 fragt vorher, ob es die aktuellen Profile
+und Profilquellen herunterladen soll (Patch, `PresetUpdaterWrapper.cpp`). **Nein** nimmt PrusaSlicers eigenen
+Offline-Weg: Der Assistent arbeitet mit den mitgelieferten Profilen (`resources/profiles`, 104 Hersteller),
+sofort und ohne Fehlermeldung (vorher fünf Versuche ins Leere, dann eine Fehlermeldung). Herunterladen lässt sich
+später über den Assistenten. Ohne Rückfrage: `Set PAWSLIC3_SETUP_DOWNLOAD 1` (herunterladen) oder `0`
+(mitgelieferte Profile), z. B. für vorbereitete Systeme oder Tests.
+
+Dazu Debians Voreinstellungen (`09-debian-…`): keine automatische Profilaktualisierung und keine
+Versionsprüfung beim Start; die würde neue PrusaSlicer-Versionen melden, die für PawSlic3 nicht gelten.
+
+TLS: libcurl liest die Wurzelzertifikate aus dem Pfad, mit dem es gebaut ist
+(`APPS:pawslic3/share/ca-certificates/cacert.pem`), nicht aus `CURL_CA_BUNDLE`. Im Gast geprüft: HTTPS zu
+`preset-repo-api.prusa3d.com` mit Mbed TLS, HTTP 200. Tests hinter einem HTTPS-Proxy (z. B. der Bau-Sandbox):
+`QRX_USE_HOST_PROXY=1 test/run-pawslic3.sh …` setzt `https_proxy` im Gast und nimmt die CA des Proxys in eine
+Kopie des Zertifikatsbündels.
+
 ### Diagnose im Gast
 
-- `test/symbolize.py LOG SECTIONS SYMBOLS`: ordnet Adressen aus SegRuns Bericht (`tools/libreoffice/tests/segrun.c`)
+- `test/symbolize.py LOG SECTIONS SYMBOLS`: ordnet Adressen aus SegRuns Bericht (`tools/pawoffice/tests/segrun.c`)
   und `bt N: 0x…`-Zeilen Funktionen zu (`llvm-readelf -S -W` / `-s -W` des ungestrippten Programms).
 - Uncaught exceptions: ein Objekt mit `std::set_terminate`, das per `_Unwind_Backtrace` die Rücksprungadressen
   ausgibt, nur dazugelinkt (nicht im Paket).

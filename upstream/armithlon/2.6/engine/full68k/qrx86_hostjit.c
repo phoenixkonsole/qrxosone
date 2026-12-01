@@ -1995,8 +1995,11 @@ static void xj_ram_written(QRXFullCPU *c, uint32_t addr, uint32_t len) {
         if (xj.ram_virt[rp]) xj_kill_page(xj.ram_virt[rp] - 1u);
     }
 }
+/* The EC64 x86 door (qrx_ec64_x86door.c): its machine finds guest writes through its own code map */
+static void (*xj_gate_extra)(uint32_t rampage);
 static void xj_gate_ram(uint32_t rampage, bool on) {
     QRXFullCPU *c = xj.cpu;
+    if (on && xj_gate_extra) xj_gate_extra(rampage);
     if (!on || !c->wpage) return;
     uint32_t first = rampage << (12u - QRX_WPAGE_SHIFT);
     for (uint32_t i = 0; i < (1u << (12u - QRX_WPAGE_SHIFT)); i++) c->wpage[first + i] = 0;

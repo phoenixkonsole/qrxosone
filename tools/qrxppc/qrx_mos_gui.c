@@ -734,8 +734,18 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         if (t == 2) { list = d; continue; }                  /* TAG_MORE */
         if (t == 3) { list += 8 * (d + 1); continue; }       /* TAG_SKIP */
         list += 8;
-        if (t == 0x80000106u) {   /* WA_UserPort (MorphOS, OS4): the program's own port */
+        if (m->trace)
+            qrx_mos_log(m, "  window tag 0x%08x = 0x%08x", t, d);
+        if (t == 0x80000105u) {   /* WA_UserPort (WA_Dummy + 162; MorphOS, OS4): the program's own port */
             user_port = d;
+            continue;
+        }
+        if (t == 0x8000007Fu && n < 78) {
+            /* WA_BackFill: a hook in guest code cannot run here; LAYERS_NOBACKFILL (1) stays,
+             * anything else becomes layers' plain backfill (colour 0, the window grey) instead
+             * of the system's default, which on QRX OS One's screen is its accent colour */
+            ht[n].ti_Tag = t;
+            ht[n++].ti_Data = d == 1 ? (IPTR)1 : (IPTR)0;
             continue;
         }
         if (!tag_passes(t))
@@ -815,7 +825,8 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         o->flags |= OF_USERPORT;
     gui(m)->windows++;
     if (m->trace)
-        qrx_mos_log(m, "window \"%s\" open: guest 0x%08x", title, gw);
+        qrx_mos_log(m, "window \"%s\" open: guest 0x%08x, IDCMP 0x%08x, host UserPort %p, guest port 0x%08x",
+                    title, gw, idcmp, (void *)w->UserPort, gport);
     return gw;
 }
 
@@ -2371,6 +2382,19 @@ static uint32_t g_setrpattrs(qrx_mos_t *m)
             one[0].ti_Data = (IPTR)o->host;
         } else if (t == RPTAG_DrawBounds || t == RPTAG_ClipRectangle) {
             continue;
+        } else if (t == 0x80000009u || t == 0x8000000Au) {
+            /* AmigaOS 4's RPTAG_APenColor/BPenColor (0xAARRGGBB): AROS' RPTAG_FgColor/BgColor
+             * with RPTAG_PenMode FALSE (its next SetAPen goes back to pens) */
+            struct TagItem two[3];
+            two[0].ti_Tag = RPTAG_PenMode;
+            two[0].ti_Data = FALSE;
+            two[1].ti_Tag = t == 0x80000009u ? RPTAG_FgColor : RPTAG_BgColor;
+            two[1].ti_Data = (IPTR)d;
+            two[2].ti_Tag = TAG_DONE;
+            SetRPAttrsA(rp, two);
+            continue;
+        } else if (t == 0x8000000Bu) {
+            continue;                       /* RPTAG_OPenColor: no AROS counterpart */
         }
         SetRPAttrsA(rp, one);
     }
@@ -3328,6 +3352,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
     { -936, "GetDrawInfoAttr", i_getdrawinfoattr, 0 },
     { -942, "WindowAction", i_windowaction, 0 },
+    { -918, "GetSkinInfoAttrA", g_nop, 0 },          /* no skins: 0 */
     { -102, "DoubleClick", i_doubleclick, 0 },
     { -702, "ResetMenuStrip", i_resetmenustrip, 0 },
 };

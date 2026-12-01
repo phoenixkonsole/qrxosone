@@ -81,6 +81,18 @@ if command -v git >/dev/null; then rm -rf gitn gite
   n="$(bash -c 'git init -q gitn && cd gitn && echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm m && git log --oneline | wc -l' 2>&1)"
   e="$(timeout 900 ./qrx-x64 /bin/bash -c 'git init -q gite && cd gite && echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm m && git log --oneline | wc -l' 2>&1)"
   [[ "$n" == "$e" ]] && ok "x86-64 git init/add/commit/log" || ko "x86-64 git: $e"; fi
+# Chromium (Playwright's chrome-headless-shell, when present): single-process and the normal
+# multi-process mode (zygote, GPU, renderer, network service), screenshot == native
+HS="$(ls /opt/pw-browsers/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell.real 2>/dev/null | head -1)"
+if [[ -n "$HS" ]]; then
+  for mode in single multi; do
+    extra=(); [[ $mode == single ]] && extra=(--single-process --disable-gpu)
+    rm -f cr-n.png cr-e.png
+    "$HS" --no-sandbox --headless "${extra[@]}" --screenshot="$WK/cr-n.png" --window-size=800,600 "file://$HERE/tests/x64/chromium-page.html" >/dev/null 2>&1
+    timeout 900 ./qrx-x64 -e HOME=/tmp "$HS" --no-sandbox --headless "${extra[@]}" --screenshot="$WK/cr-e.png" --window-size=800,600 "file://$HERE/tests/x64/chromium-page.html" >/dev/null 2>&1
+    [[ -s cr-e.png ]] && cmp -s cr-n.png cr-e.png && ok "x86-64 Chromium headless ($mode-process) screenshot == native" || ko "x86-64 Chromium headless ($mode-process)"
+  done
+else sk "x86-64 Chromium (no Playwright chrome-headless-shell)"; fi
 [[ -x /usr/bin/python3 ]] && { [[ "$(python3 "$HERE/tests/x64/web.py")" == "$(timeout 900 ./qrx-x64 /usr/bin/python3 "$HERE/tests/x64/web.py")" ]] && ok "x86-64 python3 threaded http.server + urllib == native" || ko "x86-64 python3 http"; }
 
 # 2. x87 differential test
@@ -184,6 +196,34 @@ if command -v i686-w64-mingw32-gcc >/dev/null; then
   grep -q "RESULT PASS" dxtest.log 2>/dev/null && cmp -s dx-frame.ppm dx-frame-rtg.ppm \
     && ok "DirectDraw RTG direct (surfaces mapped onto display buffers) == copying path" || ko "DirectDraw RTG direct vs copy"
 else sk "DirectX test (no mingw)"; sk "DirectDraw RTG direct (no mingw)"; fi
+
+# qrx-win64: 64-bit Windows programs (MinGW x86-64) on the same HLE, through the x64 bridge
+if command -v x86_64-w64-mingw32-gcc >/dev/null; then
+  FT=""; [ -f /usr/include/freetype2/ft2build.h ] && FT="-DQRX_FREETYPE -I/usr/include/freetype2 -lfreetype"   # DirectWrite
+  gcc "${CF[@]}" -Wno-unused-function -Wno-misleading-indentation -Wno-parentheses -o qrx-win64 "$HERE"/core/qrx86core.c "$HERE"/core/qrx64core.c \
+      $(ls "$HERE"/win32/*.c | grep -v qrx_win32_main.c) "$HERE"/win64/qrx_win64.c "$HERE"/win64/authenticode.c "$WK/libqmath.a" $FT -lm && ok "build qrx-win64" || ko "build qrx-win64"
+  cat > w64hello.c <<'EOC'
+#include <windows.h>
+#include <stdio.h>
+static DWORD WINAPI th(LPVOID p) { InterlockedAdd((LONG *)p, 21); Sleep(5); return 0; }
+int main(int argc, char **argv) {
+    LONG v = 0; HANDLE h[2]; SYSTEM_INFO si; CRITICAL_SECTION cs; char b[64];
+    InitializeCriticalSection(&cs); EnterCriticalSection(&cs); LeaveCriticalSection(&cs);
+    h[0] = CreateThread(NULL, 0, th, &v, 0, NULL); h[1] = CreateThread(NULL, 0, th, &v, 0, NULL);
+    WaitForMultipleObjects(2, h, TRUE, INFINITE);
+    GetNativeSystemInfo(&si); snprintf(b, sizeof b, "%s|%d", argv[1], argc);
+    printf("x64 threads=%ld arch=%u ptr=%zu args=%s f=%.3f ll=%lld\n", v, si.wProcessorArchitecture, sizeof(void *), b, 2.5, -1234567890123LL);
+    return 7;
+}
+EOC
+  x86_64-w64-mingw32-gcc -O2 -o w64hello.exe w64hello.c
+  out="$(./qrx-win64 w64hello.exe eins 2>/dev/null)"; rc=$?
+  [[ "$out" == "x64 threads=42 arch=9 ptr=8 args=eins|2 f=2.500 ll=-1234567890123" && $rc == 7 ]] && ok "qrx-win64: console program (threads, critical section, printf, exit code)" || ko "qrx-win64 console: '$out' rc=$rc"
+  x86_64-w64-mingw32-gcc -O2 -mwindows -o qrxclock64.exe "$HERE/win32/apps/qrxclock.c" -lgdi32
+  rm -f clock-analog.ppm clock-digital.ppm clock-info.ppm
+  ./qrx-win64 -s "$HERE/../apps-22.5.12/x86/clock-test.txt" qrxclock64.exe >/dev/null 2>&1 && [[ -s clock-analog.ppm && -s clock-digital.ppm && -s clock-info.ppm ]] \
+    && ok "qrx-win64: QRXClock x64 (window class, messages, paint, menu, timer, dialog)" || ko "qrx-win64 QRXClock"
+else sk "qrx-win64 (no x86_64-w64-mingw32-gcc)"; fi
 
 echo "QRX-X86-HOST-TESTS pass=$pass fail=$fail skip=$skip"
 [[ $fail == 0 ]]

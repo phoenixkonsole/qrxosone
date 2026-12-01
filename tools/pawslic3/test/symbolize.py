@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maps code addresses from a QRX OS One 64 guest log to functions of an unstripped program.
 AROS loads every allocated ELF section of a program as a segment of its own (in section order);
-SegRun (tools/libreoffice/tests/segrun.c) prints them as "segment N: data ADDR size S". With the
+SegRun (tools/pawoffice/tests/segrun.c) prints them as "segment N: data ADDR size S". With the
 section table and symbol table of the program (llvm-readelf -S -W / -s -W), each address becomes
 section + offset + symbol.
   symbolize.py GUEST.log SECTIONS.txt SYMBOLS.txt [ADDR ...]   (default: the "bt N: 0x..." lines,

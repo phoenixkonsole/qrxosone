@@ -3,6 +3,7 @@
  * file mappings, old-style file calls, multimedia files, waveOut and many small GDI and USER
  * functions. This table is searched first, so it replaces older single-thread versions. */
 #include "qrxwin.h"
+#include <unistd.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,6 +227,25 @@ int qw_proc_close(uint32_t h)
     }
     return 1;
 }
+/* x86-64 (PE32+) programs run in qrx-win64, the others in qrx-win32 */
+static int child_is_x64(const char *file)
+{
+    char host[1200];
+    uint8_t b[64], pe[6];
+    FILE *f = fopen(file, "r"), *e;
+    int x64 = 0;
+    if (!f) return 0;
+    if (!fgets(host, sizeof(host), f)) { fclose(f); return 0; }
+    fclose(f);
+    host[strcspn(host, "\r\n")] = 0;
+    if (!(e = fopen(host, "rb"))) return 0;
+    if (fread(b, 1, 64, e) == 64 && b[0] == 'M' && b[1] == 'Z') {
+        long off = (long)b[60] | (long)b[61] << 8 | (long)b[62] << 16 | (long)b[63] << 24;
+        if (off > 0 && !fseek(e, off, SEEK_SET) && fread(pe, 1, 6, e) == 6 && !memcmp(pe, "PE\0\0", 4) && pe[4] == 0x64 && pe[5] == 0x86) x64 = 1;
+    }
+    fclose(e);
+    return x64;
+}
 static int proc_start(qwin *w, qproc *p)
 {
 #ifdef __AROS__
@@ -233,9 +253,23 @@ static int proc_start(qwin *w, qproc *p)
     BPTR in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE), out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
     LONG r;
     (void)w;
-    snprintf(cmd, sizeof(cmd), "C:qrx-win32 -P \"%s\"", p->file);
+    snprintf(cmd, sizeof(cmd), "C:%s -P \"%s\"", child_is_x64(p->file) ? "qrx-win64" : "qrx-win32", p->file);
     r = SystemTags((CONST_STRPTR)cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out, SYS_Asynch, TRUE, TAG_END);
     if (r == -1) { Close(in); Close(out); return 0; }
+    p->started = 1;
+    return 1;
+#elif defined(__linux__)
+    /* a host build: the sibling binary next to this one, as its own process */
+    char self[1024], bin[1100];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    pid_t pid;
+    (void)w;
+    if (n <= 0) return 0;
+    self[n] = 0;
+    if (strrchr(self, '/')) *strrchr(self, '/') = 0;
+    snprintf(bin, sizeof(bin), "%s/%s", self, child_is_x64(p->file) ? "qrx-win64" : "qrx-win32");
+    if ((pid = fork()) < 0) return 0;
+    if (!pid) { execl(bin, bin, "-P", p->file, (char *)NULL); _exit(127); }
     p->started = 1;
     return 1;
 #else
@@ -1770,6 +1804,20 @@ FN(ole_VariantChangeType) { UNUSED; return 0x80020005u; }   /* DISP_E_TYPEMISMAT
  * Setup stops with "Internal error S104" when the SHFOLDR.DLL it unpacked has none. */
 #define VER_BLOCK 0x100u
 #define VER_FIXED 0x28u
+/* The core of Windows (kernel32, kernelbase, ntdll, user32): programs read the build of Windows
+   from it (Chromium: kernelbase.dll), so it has the version the system reports, 10.0.19041. */
+static int version_is_core(qwin *w, uint32_t path)
+{
+    static const char *const core[] = { "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "gdi32.dll", NULL };
+    char p[300];
+    const char *b;
+    int i;
+    rd_str(w, path, p, sizeof(p));
+    b = strrchr(p, '\\');
+    b = b ? b + 1 : p;
+    for (i = 0; core[i]; i++) if (!strcasecmp(b, core[i])) return 1;
+    return 0;
+}
 static int version_is_system(qwin *w, uint32_t path)
 {
     char p[300];
@@ -1778,6 +1826,7 @@ static int version_is_system(qwin *w, uint32_t path)
     b = strrchr(p, '\\');
     /* DDHELP.EXE and such are asked for too: all of the system folder has our version. */
     if (!strncasecmp(p, "C:\\WINDOWS\\SYSTEM", 17)) return 1;
+    if (version_is_core(w, path)) return 1;
     return qw_is_hle_dll(b ? b + 1 : p);
 }
 static uint32_t le32at(const uint8_t *d, uint32_t n, uint32_t o) { return o + 4u <= n && o + 4u > o ? (uint32_t)d[o] | (uint32_t)d[o + 1] << 8 | (uint32_t)d[o + 2] << 16 | (uint32_t)d[o + 3] << 24 : 0u; }
@@ -1864,9 +1913,25 @@ FN(c_GetFileVersionInfoA) {
     }
     if (a[2] < VER_BLOCK) return 0;
     for (i = 0; i < VER_BLOCK; i += 4) WR32(a[3] + i, 0);
-    WR32(a[3], VER_BLOCK | (0x34u << 16));
+    /* VS_VERSIONINFO as Windows has it: key "VS_VERSION_INFO", the fixed part at 0x28, then
+       VarFileInfo\Translation = 0409 04B0 (English, Unicode) */
+    {   static const char k0[] = "VS_VERSION_INFO", k1[] = "VarFileInfo", k2[] = "Translation";
+        uint32_t vf = VER_FIXED + 0x34u;
+        WR32(a[3], (vf + 68u) | (0x34u << 16));
+        for (i = 0; i < sizeof k0; i++) x86_wr16(C, a[3] + 6 + i * 2, (uint8_t)k0[i]);
+        WR32(a[3] + vf, 68u); x86_wr16(C, a[3] + vf + 4, 1);
+        for (i = 0; i < sizeof k1; i++) x86_wr16(C, a[3] + vf + 6 + i * 2, (uint8_t)k1[i]);
+        WR32(a[3] + vf + 32, 36u | (4u << 16));
+        for (i = 0; i < sizeof k2; i++) x86_wr16(C, a[3] + vf + 38 + i * 2, (uint8_t)k2[i]);
+        WR32(a[3] + vf + 64, 0x04B00409u);
+    }
     WR32(a[3] + VER_FIXED, 0xFEEF04BDu);
     WR32(a[3] + VER_FIXED + 4, 0x00010000u);
+    if (version_is_core(w, a[0])) {                     /* 10.0.19041.3636 */
+        WR32(a[3] + VER_FIXED + 8, 0x000A0000u); WR32(a[3] + VER_FIXED + 12, 0x4A610E34u);
+        WR32(a[3] + VER_FIXED + 16, 0x000A0000u); WR32(a[3] + VER_FIXED + 20, 0x4A610E34u);
+        return 1;
+    }
     /* 4.08.00.400, DirectX 8 */
     WR32(a[3] + VER_FIXED + 8, 0x00040008u); WR32(a[3] + VER_FIXED + 12, 0x00000190u);
     WR32(a[3] + VER_FIXED + 16, 0x00040008u); WR32(a[3] + VER_FIXED + 20, 0x00000190u);
