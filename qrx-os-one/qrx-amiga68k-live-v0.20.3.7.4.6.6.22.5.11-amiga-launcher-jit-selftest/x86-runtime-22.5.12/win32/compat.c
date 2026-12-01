@@ -2262,6 +2262,11 @@ FN(c_SetPriorityClass) { (void)w; g_prio_class = a[1]; return 1; }
 FN(c_GetPriorityClass) { UNUSED; return g_prio_class; }
 /* A process handle is not a thread: real Windows fails, and Fury3, which passes
  * GetCurrentProcess() by mistake, reads success here as an error. */
+/* Without an MDI client the frame and child defaults are DefWindowProc's (MFC's CFrameWnd sends
+   WM_NCCREATE there: 0 refused every Monster Truck Madness / Hellbender window) */
+uint32_t qw_def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp);
+FN(c_DefFrameProc) { return qw_def_window_proc(w, a[0], a[2], a[3], a[4]); }
+FN(c_DefMDIChildProc) { return qw_def_window_proc(w, a[0], a[1], a[2], a[3]); }
 FN(c_SetThreadAffinityMask) { (void)w; (void)a; return 1; }   /* the previous mask: one processor */
 FN(c_SetThreadPriority) { (void)w; if (a[0] == 0xFFFFFFFFu) return 0; g_thread_prio = a[1]; return 1; }
 FN(c_GetThreadPriority) { UNUSED; return g_thread_prio; }
@@ -2482,7 +2487,7 @@ const qhle qw_compat[] = {
     G("StartDocA", c_ok0, 2), G("StartPage", c_ok0, 1), G("EndPage", c_ok0, 1), G("EndDoc", c_ok0, 1), G("AbortDoc", c_ok0, 1), G("SetAbortProc", c_ok0, 2),
     G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("GetWindowOrgEx", c_ok1, 2), G("TabbedTextOutA", c_ok0, 8),
     U("GetScrollRange", c_ok1, 4), U("ScrollWindow", c_ok1, 5), U("BeginDeferWindowPos", c_BeginDeferWindowPos, 1), U("DeferWindowPos", c_arg0, 8), U("EndDeferWindowPos", c_ok1, 1),
-    U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_ok0, 4), U("DefFrameProcA", c_ok0, 5), U("TranslateMDISysAccel", c_ok0, 2),
+    U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
     U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("SetParent", c_ok0, 2), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
     U("SetPropA", c_ok1, 3), U("GetPropA", c_ok0, 2), U("RemovePropA", c_ok0, 2), U("SendNotifyMessageA", c_ok1, 4), U("GetWindowWord", c_ok0, 2), U("SetWindowWord", c_ok0, 3),

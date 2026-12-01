@@ -1015,6 +1015,35 @@ FN(k_RaiseException) {
     return 0;
 }
 
+/* A fault of the CPU (an access to unmapped memory, a division by zero) goes to the program's
+   exception handlers as on Windows, when it has any. Hellbender and Monster Truck Madness probe the
+   VGA window at 0xA0000 inside __try and take the __except branch on NT. 1: dispatched. */
+int qw_seh_cpu_fault(qwin *w)
+{
+    x86cpu *c = &w->cpu;
+    uint32_t teb = qw_thread_current_teb(), head, sp, rec, ctx, code, i;
+    if (!teb || (c->fault != X86_FAULT_PAGE && c->fault != X86_FAULT_DE)) return 0;
+    head = RD32(teb);
+    if (!head || head == SEH_NONE) return 0;
+    code = c->fault == X86_FAULT_PAGE ? 0xC0000005u : 0xC0000094u;   /* ACCESS_VIOLATION, INT_DIVIDE_BY_ZERO */
+    sp = c->r[X86_ESP];
+    rec = (sp - SEH_RESERVE) & ~3u; ctx = rec + SEH_CTX;
+    if (!x86_is_mapped(c, rec) || !x86_is_mapped(c, rec + SEH_BLOCK)) return 0;
+    c->fault = X86_OK; c->stop = 0;
+    for (i = 0; i < SEH_BLOCK; i += 4) WR32(rec + i, 0);
+    WR32(rec, code); WR32(rec + 12, c->fault_eip);
+    if (code == 0xC0000005u) { WR32(rec + 16, 2); WR32(rec + 20, strstr(c->fault_msg, "write") ? 1u : 0u); WR32(rec + 24, c->fault_addr); }
+    WR32(ctx, 0x10007u);
+    for (i = 0; i < sizeof(seh_regs) / sizeof(seh_regs[0]); i++) WR32(ctx + seh_regs[i].off, c->r[seh_regs[i].reg]);
+    WR32(ctx + 0xC4, sp);
+    WR32(ctx + 0xB8, c->fault_eip);
+    WR32(ctx + 0xC0, c->eflags);
+    WR32(rec + SEH_PTRS, rec); WR32(rec + SEH_PTRS + 4, ctx);
+    if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers", code, c->fault_eip, c->fault_addr);
+    seh_dispatch(w, rec, head);
+    return !w->exiting;
+}
+
 /* A handler returned: [esp] is still its first argument. */
 FN(k_SehReturn) {
     x86cpu *c = &w->cpu;
