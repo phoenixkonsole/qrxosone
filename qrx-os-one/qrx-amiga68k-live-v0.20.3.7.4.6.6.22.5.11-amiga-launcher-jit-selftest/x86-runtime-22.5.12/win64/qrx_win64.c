@@ -143,6 +143,7 @@ static void sec_close(uint64_t h);
 static uint64_t k_VirtualFree(qwin *w, x64cpu *c, uint64_t *a);
 static uint64_t k_VirtualAlloc(qwin *w, x64cpu *c, uint64_t *a);
 static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...);
+static uint32_t tmp32(qwin *w, uint32_t n);
 extern const char *qw_hle_module_name(qwin *w, uint32_t h);
 #define qw_hle_module_name_x qw_hle_module_name
 static uint64_t vmod_handle(const char *name);
@@ -718,6 +719,9 @@ static void big_free(qwin *w, x64cpu *c, int i)
 /* HeapAlloc(heap, flags, size) */
 static uint64_t h_HeapAlloc(qwin *w, x64cpu *c, uint64_t *a)
 {
+    {   static uint64_t cnt; static int left = 4;                       /* -v: where 80-byte blocks come from (leak hunt) */
+        if (w->verbose && A(2) > 64 && A(2) <= 80 && ++cnt % 2000000 == 0 && left-- > 0) { qw_log(w, "HeapAlloc(%llu) #%llu, thread %x:", (unsigned long long)A(2), (unsigned long long)cnt, g_cur->tid); log_stack(w, c); }
+    }
     if (A(2) >= W64_BIGHEAP) { uint64_t p = big_alloc(w, c, A(2)); if (!p) w->last_error = 8; return p; }
     return hle_call(w, "kernel32", "HeapAlloc", 3, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)A(2));
 }
@@ -751,6 +755,85 @@ static uint64_t h_HeapReAlloc(qwin *w, x64cpu *c, uint64_t *a)
     if (i >= 0) big_free(w, c, big_find(p)); else hle_call(w, "kernel32", "HeapFree", 3, (uint32_t)A(0), 0, (uint32_t)p);
     return q;
 }
+/* ---- fibers: a fiber is a CPU context of its own (registers, flags, x87/SSE state, stack) in the thread that
+ * runs it. The fiber object in guest memory starts with its parameter (GetFiberData reads it through
+ * TEB+0x20, GetCurrentFiber is TEB+0x20 itself); the rest lives here. SwitchToFiber keeps the running context
+ * (as if its call had returned) and loads the other one. */
+typedef struct { uint64_t obj, r[16], rip, fpu, stack_lo, stack_hi, stack_mem; uint32_t flags; int used, fresh; } fiber64;
+static fiber64 *g_fib; static int g_nfib;
+static fiber64 *fib_of(uint64_t o) { int i; for (i = 0; i < g_nfib; i++) if (g_fib[i].used && g_fib[i].obj == o) return &g_fib[i]; return NULL; }
+static fiber64 *fib_new(qwin *w, uint64_t param)
+{
+    int i;
+    for (i = 0; i < g_nfib && g_fib[i].used; i++) ;
+    if (i == g_nfib) { g_fib = realloc(g_fib, sizeof *g_fib * (size_t)(g_nfib + 1)); g_nfib++; }
+    memset(&g_fib[i], 0, sizeof g_fib[i]);
+    g_fib[i].used = 1;
+    g_fib[i].obj = tmp32(w, 0x40);
+    g_fib[i].fpu = tmp32(w, 512 + 16);
+    g_fib[i].fpu = (g_fib[i].fpu + 15u) & ~15ull;
+    wr64(g_fib[i].obj, param);
+    return &g_fib[i];
+}
+static uint64_t f_ConvertThreadToFiber(qwin *w, x64cpu *c, uint64_t *a)
+{
+    fiber64 *f;
+    if (rd64(g_cur->teb + 0x20) && fib_of(rd64(g_cur->teb + 0x20))) { w->last_error = 1280; return 0; }   /* ERROR_ALREADY_FIBER */
+    f = fib_new(w, A(0));
+    f->stack_hi = rd64(g_cur->teb + 0x08); f->stack_lo = rd64(g_cur->teb + 0x10);
+    wr64(g_cur->teb + 0x20, f->obj);
+    return f->obj;
+}
+/* CreateFiber(stack, start, param); CreateFiberEx(commit, reserve, flags, start, param) */
+static uint64_t fiber_create(qwin *w, x64cpu *c, uint64_t size, uint64_t start, uint64_t param)
+{
+    fiber64 *f = fib_new(w, param);
+    uint64_t n = size ? (size + 0xFFFF) & ~0xFFFFull : 0x100000, b[4] = { 0, n, 0x3000, 0x04 }, mem = k_VirtualAlloc(w, c, b), sp;
+    if (!mem) { f->used = 0; w->last_error = 8; return 0; }
+    f->stack_mem = mem; f->stack_lo = mem; f->stack_hi = mem + n;
+    sp = (mem + n - 0x40) & ~15ull;
+    sp -= 8; wr64(sp, stub_for(w, "kernel32.dll", "ExitThread"));       /* a start routine that returns ends the thread */
+    f->r[X64_RSP] = sp; f->r[X64_RCX] = param; f->rip = start; f->flags = 0x202; f->fresh = 1;
+    return f->obj;
+}
+static uint64_t f_CreateFiber(qwin *w, x64cpu *c, uint64_t *a) { return fiber_create(w, c, A(0), A(1), A(2)); }
+static uint64_t f_CreateFiberEx(qwin *w, x64cpu *c, uint64_t *a) { return fiber_create(w, c, A(1) ? A(1) : A(0), A(3), A(4)); }
+static uint64_t f_SwitchToFiber(qwin *w, x64cpu *c, uint64_t *a)
+{
+    fiber64 *to = fib_of(A(0)), *from = fib_of(rd64(g_cur->teb + 0x20));
+    int i;
+    if (!to || !from || to == from) return 0;
+    for (i = 0; i < 16; i++) from->r[i] = c->r[i];                     /* the running one, as after its call returned */
+    from->rip = rd64(c->r[X64_RSP]); from->r[X64_RSP] = c->r[X64_RSP] + 8;
+    from->flags = x64_get_flags(c);
+    x64_save_fpu(c, from->fpu);
+    from->stack_hi = rd64(g_cur->teb + 0x08); from->stack_lo = rd64(g_cur->teb + 0x10);
+    for (i = 0; i < 16; i++) c->r[i] = to->r[i];
+    c->eip = to->rip;
+    x64_set_flags(c, to->flags);
+    if (to->fresh) to->fresh = 0; else x64_load_fpu(c, to->fpu);
+    wr64(g_cur->teb + 0x08, to->stack_hi); wr64(g_cur->teb + 0x10, to->stack_lo);
+    wr64(g_cur->teb + 0x20, to->obj);
+    return c->r[X64_RAX];                                              /* api_hook puts this into RAX: the fiber's own */
+}
+static uint64_t f_DeleteFiber(qwin *w, x64cpu *c, uint64_t *a)
+{
+    fiber64 *f = fib_of(A(0));
+    if (!f) return 0;
+    if (rd64(g_cur->teb + 0x20) == A(0)) { g_cur->done = 1; g_cur->exit_code = 0; c->stop = 1; return 0; }   /* itself: the thread ends */
+    if (f->stack_mem) { uint64_t b[3] = { f->stack_mem, 0, 0x8000 }; k_VirtualFree(w, c, b); }
+    f->used = 0;
+    return 0;
+}
+static uint64_t f_ConvertFiberToThread(qwin *w, x64cpu *c, uint64_t *a)
+{
+    fiber64 *f = fib_of(rd64(g_cur->teb + 0x20));
+    if (!f) { w->last_error = 1281; return 0; }                       /* ERROR_ALREADY_THREAD */
+    f->used = 0;
+    wr64(g_cur->teb + 0x20, 0);
+    return 1;
+}
+static uint64_t f_IsThreadAFiber(qwin *w, x64cpu *c, uint64_t *a) { return fib_of(rd64(g_cur->teb + 0x20)) != NULL; }
 static uint64_t k_TerminateProcess(qwin *w, x64cpu *c, uint64_t *a)
 {
     if (A(0) == ~0ull || (uint32_t)A(0) == 0xFFFFFFFFu) {
@@ -3360,6 +3443,9 @@ static const w64api x64_api[] = {
     { "user32", "SetClassLongPtrW", u_SetClassLongPtrW }, { "user32", "GetClassLongPtrW", u_GetClassLongPtrW },
     { "kernel32", "ExitProcess", k_ExitProcess }, { "kernel32", "ExitThread", k_ExitThread },
     { "kernel32", "FreeLibraryAndExitThread", k_FreeLibraryAndExitThread },
+    { "kernel32", "ConvertThreadToFiber", f_ConvertThreadToFiber }, { "kernel32", "ConvertThreadToFiberEx", f_ConvertThreadToFiber },
+    { "kernel32", "CreateFiber", f_CreateFiber }, { "kernel32", "CreateFiberEx", f_CreateFiberEx }, { "kernel32", "SwitchToFiber", f_SwitchToFiber },
+    { "kernel32", "DeleteFiber", f_DeleteFiber }, { "kernel32", "ConvertFiberToThread", f_ConvertFiberToThread }, { "kernel32", "IsThreadAFiber", f_IsThreadAFiber },
     { "kernel32", "HeapAlloc", h_HeapAlloc }, { "kernel32", "HeapFree", h_HeapFree }, { "kernel32", "HeapSize", h_HeapSize }, { "kernel32", "HeapReAlloc", h_HeapReAlloc },
     { "kernel32", "RtlAllocateHeap", h_HeapAlloc }, { "kernel32", "RtlFreeHeap", h_HeapFree }, { "kernel32", "RtlSizeHeap", h_HeapSize }, { "kernel32", "RtlReAllocateHeap", h_HeapReAlloc },
     { "user32", "GetWindowDpiAwarenessContext", u_GetDpiAwarenessContext }, { "user32", "GetThreadDpiAwarenessContext", u_GetDpiAwarenessContext }, { "kernel32", "SetThreadDescription", k_SetThreadDescription }, { "kernel32", "TerminateProcess", k_TerminateProcess },
@@ -3701,6 +3787,8 @@ static int schedule(qwin *w)
             if (on && now_ms() - last > 30000) {
                 int k; last = now_ms();
                 if (g_prof) prof_dump(w);
+                {   extern uint64_t qw_heap_live, qw_heap_allocs, qw_heap_frees;
+                    qw_log(w, "heap: top %08x, %llu MB live, %llu allocations, %llu frees; 64-bit blocks %d", w->heap_top, (unsigned long long)(qw_heap_live >> 20), (unsigned long long)qw_heap_allocs, (unsigned long long)qw_heap_frees, g_nbig); }
                 for (k = 0; k < W64_MAXTHR; k++) if (g_thr[k].used && !g_thr[k].done)
                 {   uint64_t ip = g_thr[k].c.eip, ret = rd64(g_thr[k].c.r[X64_RSP]);
                     const char *api = ip - W64_STUB_BASE < (uint64_t)g_nstub * 16u ? g_stub[(ip - W64_STUB_BASE) / 16u].name : "";

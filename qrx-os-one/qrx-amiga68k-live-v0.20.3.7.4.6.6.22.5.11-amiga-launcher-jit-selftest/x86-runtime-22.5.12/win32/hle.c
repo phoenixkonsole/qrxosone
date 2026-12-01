@@ -75,6 +75,21 @@ static unsigned hb(uint32_t a) { return (a >> 4) & (QW_HBUCKETS - 1); }
    (first fit, split). One list for everything made every allocation a walk over all small holes. */
 #define QW_SMALL_MAX 4096u
 static qblk *g_small[QW_SMALL_MAX / 16u + 1u];
+uint64_t qw_heap_live, qw_heap_allocs, qw_heap_frees;       /* statistics (qrx-win64 -v progress) */
+static uint32_t g_cls_live[QW_SMALL_MAX / 16u + 2u];        /* live blocks per size class (last: bigger) */
+static void heap_report(qwin *w)
+{
+    int i, k;
+    qw_log(w, "heap: top %08x, %llu MB live, %llu allocations, %llu frees", w->heap_top, (unsigned long long)(qw_heap_live >> 20), (unsigned long long)qw_heap_allocs, (unsigned long long)qw_heap_frees);
+    for (k = 0; k < 6; k++) {
+        int best = -1; uint64_t bb = 0;
+        for (i = 0; i < (int)(QW_SMALL_MAX / 16u + 2u); i++) { uint64_t by = (uint64_t)g_cls_live[i] * (i <= (int)(QW_SMALL_MAX / 16u) ? (uint64_t)i * 16u : 65536u); if (by > bb) { bb = by; best = i; } }
+        if (best < 0) break;
+        qw_log(w, "  size %u: %u blocks live (%llu MB)", best <= (int)(QW_SMALL_MAX / 16u) ? best * 16 : 0, g_cls_live[best], (unsigned long long)(bb >> 20));
+        g_cls_live[best] = (uint32_t)-g_cls_live[best];                  /* (marked, restored below) */
+    }
+    for (i = 0; i < (int)(QW_SMALL_MAX / 16u + 2u); i++) if ((int32_t)g_cls_live[i] < 0) g_cls_live[i] = (uint32_t)-g_cls_live[i];
+}
 
 #ifdef __AROS__
 #include <proto/exec.h>
@@ -138,6 +153,9 @@ fresh:
 got:
     b = (qblk *)malloc(sizeof(*b));
     if (!b) return 0;
+    qw_heap_live += n; qw_heap_allocs++;
+    g_cls_live[n <= QW_SMALL_MAX ? n / 16u : QW_SMALL_MAX / 16u + 1u]++;
+    {   static uint32_t reported; if (w->verbose && (w->heap_top >> 28) > reported) { reported = w->heap_top >> 28; heap_report(w); } }
     b->a = a; b->n = n; b->next = g_hash[hb(a)]; g_hash[hb(a)] = b;
     {   /* fresh memory is zeroed (several programs rely on calloc-like behaviour) */
         static const uint8_t zero[4096];
@@ -163,6 +181,8 @@ void qw_free(qwin *w, uint32_t a)
         b = *pp;
         if (b->a == a) {
             *pp = b->next;
+            qw_heap_live -= b->n; qw_heap_frees++;
+            g_cls_live[b->n <= QW_SMALL_MAX ? b->n / 16u : QW_SMALL_MAX / 16u + 1u]--;
             if (b->n <= QW_SMALL_MAX) { b->next = g_small[b->n / 16u]; g_small[b->n / 16u] = b; }
             else { b->next = w->freel; w->freel = b; }
             return;
