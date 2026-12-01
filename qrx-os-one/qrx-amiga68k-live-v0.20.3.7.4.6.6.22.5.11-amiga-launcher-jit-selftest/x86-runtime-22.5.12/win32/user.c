@@ -2244,7 +2244,8 @@ FN(u_BeginPaint) {
     return hdc;
 }
 FN(u_EndPaint) { dc_release(w, RD32(a[1])); return 1; }
-FN(u_WindowFromDC) { qdc *d = DCP(w, a[0]); return d ? d->win : 0; }
+static uint32_t g_screen_dc;                             /* GetDC(NULL): one DC of the screen, its window the desktop */
+FN(u_WindowFromDC) { qdc *d; if (a[0] && a[0] == g_screen_dc) return 0x0000FFF0u; d = DCP(w, a[0]); return d ? d->win : 0; }
 /* qrx-win64: programs that wait in MsgWaitForMultipleObjects and fetch with PeekMessage (Chromium) never
    block in GetMessage, which is what moves the backend's clock (test scripts) on: this does, by ms */
 int qw_user_pump(qwin *w, uint32_t ms)
@@ -2268,12 +2269,13 @@ FN(u_GetDC) {
     if (!x && !a[0]) {                                   /* the screen before any window: a DC of the screen's format */
         const qhle *e = qw_find_hle("gdi32", "CreateCompatibleDC");
         uint32_t b[1] = { 0 };
-        return e ? e->fn(w, b) : 0;
+        if (!g_screen_dc && e) g_screen_dc = e->fn(w, b);
+        return g_screen_dc;
     }
     if (!x) return 0;
     return dc_for_window(w, x, 1);
 }
-FN(u_ReleaseDC) { dc_release(w, a[1]); return 1; }
+FN(u_ReleaseDC) { if (a[1] && a[1] == g_screen_dc) return 1; dc_release(w, a[1]); return 1; }   /* the screen DC stays */
 FN(u_InvalidateRect) {
     qwnd *x = W(w, a[0]);
     if (!a[0]) { int i; for (i = 1; i < QW_MAXWND; i++) if (w->wnd[i].used && !w->wnd[i].destroyed && !(w->wnd[i].style & WS_CHILD)) win_invalidate(w, &w->wnd[i], 1); return 1; }
@@ -2398,10 +2400,24 @@ FN(u_GetSystemMetrics) {
     case 61: case 62: return 1024;
     case 76: case 77: return 0; case 78: return 1024; case 79: return 768;  /* virtual screen */
     case 80: return 1;                                       /* SM_CMONITORS */
+    case 19: case 75: case 91: return 1;                     /* SM_MOUSEPRESENT, SM_MOUSEWHEELPRESENT, SM_MOUSEHORIZONTALWHEELPRESENT */
+    case 43: return 3;                                       /* SM_CMOUSEBUTTONS */
+    case 81: return 1;                                       /* SM_SAMEDISPLAYFORMAT */
     default: return 0;
     }
 }
 FN(u_GetDesktopWindow) { UNUSED; return 0x0000FFF0u; }
+/* GetWindowPlacement(hwnd, WINDOWPLACEMENT { length, flags, showCmd, ptMin, ptMax, rcNormal }) */
+FN(u_GetWindowPlacement) {
+    qwnd *x = W(w, a[0]);
+    if (!x || !a[1]) { w->last_error = 1400; return 0; }
+    WR32(a[1] + 4, 0);
+    WR32(a[1] + 8, x->visible ? 1u : 0u);               /* SW_SHOWNORMAL / SW_HIDE */
+    WR32(a[1] + 12, 0xFFFFFFFFu); WR32(a[1] + 16, 0xFFFFFFFFu); WR32(a[1] + 20, 0xFFFFFFFFu); WR32(a[1] + 24, 0xFFFFFFFFu);
+    WR32(a[1] + 28, (uint32_t)(x->x - x->nl)); WR32(a[1] + 32, (uint32_t)(x->y - x->nt));
+    WR32(a[1] + 36, (uint32_t)(x->x + x->cw + x->nr)); WR32(a[1] + 40, (uint32_t)(x->y + x->ch + x->nb));
+    return 1;
+}
 FN(u_GetParent) { qwnd *x = W(w, a[0]); if (!x) return 0; return (x->style & WS_CHILD) ? x->parent : x->owner; }
 FN(u_GetWindow) {
     qwnd *x = W(w, a[0]);
@@ -2619,7 +2635,22 @@ FN(u_SystemParametersInfoW) {
         return 1;
     }
     if (a[0] == 0x30) { WR32(a[2], 0); WR32(a[2] + 4, 0); WR32(a[2] + 8, 1024); WR32(a[2] + 12, 740); return 1; }
+    if (a[0] == 0x42 && a[2]) { uint32_t cb = RD32(a[2]), i; for (i = 4; i < cb && i < 24; i += 4) WR32(a[2] + i, 0); return 1; }   /* SPI_GETHIGHCONTRAST: off */
     if (a[2] && a[1] && a[1] < 1024) { uint32_t i; for (i = 0; i < a[1]; i += 4) WR32(a[2] + i, 0); }
+    /* the other SPI_GET... (0x0001..0x00FF, 0x1000..0x10FF, 0x2000..0x20FF): a plain value; Windows defaults */
+    if (a[2] && ((a[0] < 0x100 && (a[0] & 1) == 0) || (a[0] >= 0x1000 && a[0] < 0x1100 && !(a[0] & 1)) || (a[0] >= 0x2000 && a[0] < 0x2100 && !(a[0] & 1)) || a[0] == 0x4A)) {
+        uint32_t v = 0;
+        switch (a[0]) {
+        case 0x4A: v = 1; break;                             /* SPI_GETFONTSMOOTHING */
+        case 0x68: case 0x6C: v = 3; break;                  /* SPI_GETWHEELSCROLLLINES / CHARS */
+        case 0x200A: v = 2; break;                           /* SPI_GETFONTSMOOTHINGTYPE: ClearType */
+        case 0x200C: v = 1400; break;                        /* SPI_GETFONTSMOOTHINGCONTRAST */
+        case 0x1042: case 0x1002: v = 1; break;              /* SPI_GETCLIENTAREAANIMATION, SPI_GETMENUANIMATION */
+        case 0x16: v = 500; break;                           /* SPI_GETKEYBOARDDELAY... */
+        }
+        WR32(a[2], v);
+        return 1;
+    }
     UNUSED; return 0;
 }
 /* accelerators: table in guest memory (resource) -> handle = resource address */
@@ -3317,7 +3348,7 @@ const qhle qw_user32[] = {
     U("RedrawWindow", u_RedrawWindow, 4), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
-    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
+    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
     U("GetParent", u_GetParent, 1), U("GetWindow", u_GetWindow, 2), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
     U("IsWindowEnabled", u_IsWindowEnabled, 1), U("IsChild", u_IsChild, 2), U("IsIconic", u_IsIconic, 1), U("IsZoomed", u_IsIconic, 1),
     U("EnableWindow", u_EnableWindow, 2), U("GetDlgItem", u_GetDlgItem, 2), U("GetDlgCtrlID", u_GetDlgCtrlID, 1),
