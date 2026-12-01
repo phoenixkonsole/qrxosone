@@ -3311,6 +3311,24 @@ static uint32_t gt_replyimsg(qrx_mos_t *m)
 
 /* --------------------------------------------------------------- tables */
 
+/* NextObject(objectPtrPtr A0): the object of the current node of a list of
+ * BOOPSI objects (their MinNode is in front of the object, 12 bytes before
+ * it), and on to the next node; NULL at the list's end */
+static uint32_t i_nextobject(qrx_mos_t *m)
+{
+    uint32_t pp = QRX_A(0), node, succ;
+    if (!pp || !qrx_mos_valid(m, pp, 4))
+        return 0;
+    node = qrx_mos_rd32(m, pp);
+    if (!node || !qrx_mos_valid(m, node, 12))
+        return 0;
+    succ = qrx_mos_rd32(m, node);
+    if (!succ)
+        return 0;
+    qrx_mos_wr32(m, pp, succ);
+    return node + 12;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
     { -66, "CloseScreen", i_closescreen, 0 },
     { -174, "OffGadget", i_offgadget, 0 },
@@ -3357,6 +3375,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -642, "DisposeObject", qrx_mos_boopsi_dispose, 0 },
     { -648, "SetAttrsA", qrx_mos_boopsi_setattrs, 0 },
     { -654, "GetAttr", qrx_mos_boopsi_getattr, 0 },
+    { -666, "NextObject", i_nextobject, 0 },
     { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
     { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
     { -936, "GetDrawInfoAttr", i_getdrawinfoattr, 0 },
