@@ -41,6 +41,14 @@ static FILE *fh_file(qrx_mos_t *m, uint32_t bptr)
     return m->files[idx - 1].fp;
 }
 
+/* dir + "/" + name, without the slash after a ':' or '/' (under AROS "SYS:/x" means the
+ * parent of SYS:, so a directory listing of a volume root stat()ed nothing) */
+static void dir_join(char *out, size_t n, const char *dir, const char *name)
+{
+    size_t l = strlen(dir);
+    snprintf(out, n, "%s%s%s", dir, l && (dir[l - 1] == ':' || dir[l - 1] == '/') ? "" : "/", name);
+}
+
 static const char *lock_hostpath(qrx_mos_t *m, uint32_t bptr)
 {
     uint32_t g = bptr << 2, idx;
@@ -263,7 +271,7 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
             struct stat st;
             if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
                 continue;
-            snprintf(full, sizeof(full), "%s/%s", ctxs[i].path, de->d_name);
+            dir_join(full, sizeof(full), ctxs[i].path, de->d_name);
             if (stat(full, &st) != 0)
                 continue;
             fill_examinedata(m, ctxs[i].data, de->d_name, &st);
@@ -378,7 +386,7 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
                 skip--;
                 continue;
             }
-            snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
+            dir_join(full, sizeof(full), dir, de->d_name);
             if (stat(full, &st) != 0)
                 continue;
             need = (fixed[type] + nl + 1u + 3u) & ~3u;
@@ -501,9 +509,12 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
     }
     if (!strcmp(name, "OBSOLETESeek")) {
         /* the classic Seek (-66): (fh, position, mode) -> old position */
-        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3), 0xFFFFFFFFu,
-                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
-        *r = qrx_os4_mos_call(m, "dos.library", -66, d, NULL);
+        /* (the registers set here: qrx_os4_mos_call takes 0xFFFFFFFF as "leave it", while
+         * OFFSET_BEGINNING is -1; it went as OFFSET_END from the call before) */
+        qrx_mos_setreg(m, QRX_MOS_EH_D(1), qrx_os4_arg(m, 1));
+        qrx_mos_setreg(m, QRX_MOS_EH_D(2), qrx_os4_arg(m, 2));
+        qrx_mos_setreg(m, QRX_MOS_EH_D(3), qrx_os4_arg(m, 3));
+        *r = qrx_os4_mos_call(m, "dos.library", -66, NULL, NULL);
         return 1;
     }
     if (!strcmp(name, "DupFileHandle")) {

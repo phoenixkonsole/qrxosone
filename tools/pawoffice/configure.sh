@@ -21,4 +21,5 @@ done
 export PKG_CONFIG="$LO_TOOLS/pkg-config.sh"
 export CC_FOR_BUILD=gcc CXX_FOR_BUILD=g++
 cd "$LO_SRC"
-./autogen.sh "${opts[@]}" --with-external-tar="$LO_TARBALLS" --with-parallelism="$(nproc)" "$@"
+# PawOffice's own logo, About picture and splash (branding/)
+./autogen.sh "${opts[@]}" --with-branding="$LO_TOOLS/branding" --with-external-tar="$LO_TARBALLS" --with-parallelism="$(nproc)" "$@"

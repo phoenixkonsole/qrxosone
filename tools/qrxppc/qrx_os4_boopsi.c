@@ -46,7 +46,7 @@
 #define CL_SIZE 52u
 #define OBJ_HDR 12u          /* struct _Object: MinNode, o_Class */
 
-enum { B_ROOT, B_IMAGE, B_POINTER, B_MUI, B_SYSI, B_GADGET, B_BUTTON, B_COUNT };
+enum { B_ROOT, B_IMAGE, B_POINTER, B_MUI, B_SYSI, B_GADGET, B_BUTTON, B_REACTION, B_COUNT };
 #define GA_Dummy (0x80000000u + 0x30000u)
 #define MUIM_Application_Input 0x8042d0f5u
 #define MUIM_Application_NewInput 0x80423ba6u
@@ -57,6 +57,7 @@ typedef struct {
     char id[48];
     int builtin;          /* B_..., -1 a program's */
     int pub;              /* AddClass'ed */
+    int rkind;            /* B_REACTION: which class (qrx_os4_reaction.c) */
 } cls_t;
 
 #define MAX_CLS 128
@@ -132,9 +133,13 @@ static uint32_t new_class(qrx_mos_t *m, const char *id, uint32_t super, uint32_t
     return cl;
 }
 
+static uint32_t entry_base;
+static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
+
 void qrx_os4_boopsi_init(qrx_mos_t *m, qrx_os4_t *o, uint32_t entry0)
 {
     uint32_t root;
+    entry_base = entry0;
     (void)o;
     memset(classes, 0, sizeof(classes));
     memset(objs, 0, sizeof(objs));
@@ -152,6 +157,46 @@ void qrx_os4_boopsi_init(qrx_mos_t *m, qrx_os4_t *o, uint32_t entry0)
      * gadgets themselves stay out of the AROS window (AddGadget is a no-op) */
     new_class(m, "gadgetclass", root, 56, entry0 + 4u * B_GADGET, B_GADGET);
     new_class(m, "buttongclass", classes[B_GADGET].cl, 0, entry0 + 4u * B_BUTTON, B_BUTTON);
+    qrx_os4_reaction_init(m);
+}
+
+/* A ReAction class (qrx_os4_reaction.c): public, under gadgetclass (super 1), imageclass (2) or
+ * rootclass (0); its methods go to qrx_os4_reaction_dispatch with its kind. */
+uint32_t qrx_os4_boopsi_rclass(qrx_mos_t *m, const char *id, int super, int rkind)
+{
+    cls_t *c;
+    uint32_t sup = super == 1 ? classes[B_GADGET].cl : super == 2 ? classes[B_IMAGE].cl : classes[B_ROOT].cl, cl;
+    unsigned i;
+    for (i = 0; i < ncls; i++)
+        if (classes[i].builtin == B_REACTION && !strcmp(classes[i].id, id))
+            return classes[i].cl;
+    cl = new_class(m, id, sup, 0, entry_base + 4u * B_REACTION, B_REACTION);
+    if ((c = cls_of(cl)) != NULL) {
+        c->pub = 1;
+        c->rkind = rkind;
+    }
+    return cl;
+}
+
+int qrx_os4_boopsi_rkind(uint32_t cl)
+{
+    cls_t *c = cls_of(cl);
+    return c && c->builtin == B_REACTION ? c->rkind : -1;
+}
+
+uint32_t qrx_os4_boopsi_super(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg)
+{
+    return dispatch(m, o, RD32(cl + CL_SUPER), obj, msg);
+}
+
+uint32_t qrx_os4_boopsi_do(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj, uint32_t msg)
+{
+    return obj ? dispatch(m, o, RD32(obj - 4u), obj, msg) : 0;
+}
+
+int qrx_os4_boopsi_is_obj(uint32_t obj)
+{
+    return is_obj(obj);
 }
 
 /* Calls cl's dispatcher with (cl, obj, msg). */
@@ -329,6 +374,10 @@ static uint32_t builtin(qrx_mos_t *m, qrx_os4_t *o, int b, uint32_t cl, uint32_t
     }
     if (b == B_POINTER)
         return dispatch(m, o, RD32(cl + CL_SUPER), obj, msg);
+    if (b == B_REACTION) {
+        cls_t *c = cls_of(cl);
+        return qrx_os4_reaction_dispatch(m, o, c ? c->rkind : 0, cl, obj, msg);
+    }
     if (b == B_GADGET || b == B_BUTTON) {
         uint32_t r, tags, g, i;
         if (b == B_BUTTON || (id != OM_NEW && id != OM_SET && id != OM_UPDATE && id != OM_GET))
@@ -586,6 +635,11 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
             qrx_mos_log(m, "IDoMethodA(%08x) lr %08x: method %08x (%08x %08x %08x)", ARG(1), m->ppc.cpu.lr, RD32(ARG(2)), RD32(ARG(2) + 4),
                         RD32(ARG(2) + 8), RD32(ARG(2) + 12));
         *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), ARG(2));
+        return 1;
+    }
+    if (IS("DoGadgetMethodA") && is_obj(ARG(1))) {
+        /* (gadget, window, requester, msg) */
+        *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), ARG(4));
         return 1;
     }
     if (IS("IDoSuperMethodA") || IS("ICoerceMethodA")) {

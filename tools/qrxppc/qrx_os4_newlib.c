@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -282,11 +283,20 @@ static int file_slot(qrx_os4_t *o, uint32_t g)
     return -1;
 }
 
+/* fgetc's read buffer (FILE_BUF in the FILE, newlib's _p and _r at 0 and 4): bytes the host
+ * file is ahead of the program by, given back before any other use of the file */
+#define FILE_BUF 152u
+#define FILE_BUFSIZE 4096u
+
 static FILE *hostfp(qrx_mos_t *m, qrx_os4_t *o, uint32_t g)
 {
     int i = file_slot(o, g);
-    (void)m;
-    return i < 0 ? NULL : (FILE *)o->hostfp[i];
+    FILE *fp = i < 0 ? NULL : (FILE *)o->hostfp[i];
+    if (fp && (int32_t)qrx_mos_rd32(m, g + 4) > 0) {
+        fseek(fp, -(long)(int32_t)qrx_mos_rd32(m, g + 4), SEEK_CUR);
+        qrx_mos_wr32(m, g + 4, 0);
+    }
+    return fp;
 }
 
 static uint32_t new_file(qrx_mos_t *m, qrx_os4_t *o, FILE *fp, int fd, int perm)
@@ -440,6 +450,27 @@ uint32_t qrx_os4_newlib_start(qrx_mos_t *m, qrx_os4_t *o, uint32_t line, uint32_
              * functions and .dtors and then returns to this call's caller. */
             o->start_lr = m->ppc.cpu.lr;
             o->start_dtors = dtors;
+            if (getenv("QRX_OS4_WB")) {
+                /* started from the Workbench (QRX_OS4_WB): argc 0 and argv the WBStartup message,
+                 * sm_Process 20, sm_Segment 24, sm_NumArgs 28, sm_ToolWindow 32, sm_ArgList 36;
+                 * its one WBArg is the program: the lock of its drawer and its name */
+                uint32_t wb = qrx_mos_alloc(m, 64, MEMF_CLEAR), arg = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+                uint32_t d[8] = { 0 }, pd = guest_strdup(m, "PROGDIR:");
+                if (wb && arg && pd) {
+                    d[1] = pd;
+                    d[2] = (uint32_t)-2;                                   /* SHARED_LOCK */
+                    qrx_mos_wr8(m, wb + 8, 5);                             /* NT_MESSAGE */
+                    qrx_mos_wr16(m, wb + 18, 40);
+                    qrx_mos_wr32(m, wb + 20, m->process + 92);             /* pr_MsgPort */
+                    qrx_mos_wr32(m, wb + 28, 1);
+                    qrx_mos_wr32(m, wb + 36, arg);
+                    qrx_mos_wr32(m, arg, qrx_os4_mos_call(m, "dos.library", -84, d, NULL));   /* Lock */
+                    qrx_mos_wr32(m, arg + 4, guest_strdup(m, m->progname));
+                    argc = 0;
+                    argv = wb;
+                }
+            }
+            m->ppc.cpu.gpr[3] = argc;
             m->ppc.cpu.gpr[4] = argv;
             m->ppc.cpu.lr = qrx_os4_jump_stub(m, o->after_main, mainfn);
         }
@@ -455,10 +486,23 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
     char a[1024], b[1024];
     (void)offset;
     *handled = 1;
+    {
+        /* the 64-bit and "o" variants are the 32-bit functions here (files below 4 GB) */
+        static const char *const alias[][2] = { { "fopen64", "fopen" }, { "freopen64", "freopen" },
+                                                { "fseeko", "fseek" }, { "ftello", "ftell" },
+                                                { "stat64", "stat" }, { "fstat64", "fstat" },
+                                                { "lstat64", "lstat" }, { "tmpfile64", "tmpfile" } };
+        unsigned k;
+        for (k = 0; k < sizeof(alias) / sizeof(alias[0]); k++)
+            if (!strcmp(name, alias[k][0])) {
+                name = alias[k][1];
+                break;
+            }
+    }
     memset(&s, 0, sizeof(s));
     s.m = m;
     if (m->trace)
-        qrx_mos_log(m, "newlib %s(%08x, %08x, %08x)", name, R(0), R(1), R(2));
+        qrx_mos_log(m, "newlib %s(%08x, %08x, %08x) lr %08x", name, R(0), R(1), R(2), m->ppc.cpu.lr);
 
 #define IS(x) (!strcmp(name, x))
     /* ---- the private start of newlib.library (offset 80), which the startup code of libc.a
@@ -909,6 +953,86 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         return 0;
     }
 
+    /* ---- descriptors: the FILE whose _file (14) it is (fopen's, open's, 0-2 the standard ones) */
+    if (IS("open") || IS("open64")) {
+        /* (path, flags, mode): O_WRONLY 1, O_RDWR 2, O_APPEND 8, O_CREAT 0x200, O_TRUNC 0x400 */
+        uint32_t fl = R(1);
+        const char *md = (fl & 3u) == 0 ? "rb" : (fl & 0x400u) ? ((fl & 3u) == 2 ? "w+b" : "wb")
+                       : (fl & 8u) ? ((fl & 3u) == 2 ? "a+b" : "ab") : (fl & 3u) == 2 ? "r+b" : "r+b";
+        FILE *fp;
+        uint32_t g;
+        host_path(m, R(0), a, sizeof(a));
+        fp = fopen(a, md);
+        if (!fp && (fl & 0x200u))
+            fp = fopen(a, (fl & 3u) == 2 ? "w+b" : "wb");
+        if (!fp) {
+            set_errno(m, o, errno);
+            return (uint32_t)-1;
+        }
+        g = new_file(m, o, fp, fileno(fp), 0);
+        return g ? (uint32_t)qrx_mos_rd16(m, g + 14) : (uint32_t)-1;
+    }
+    if (IS("write") || IS("read") || IS("writev") || IS("readv") || IS("lseek") || IS("close") || IS("fsync")) {
+        uint32_t i;
+        FILE *fp = NULL;
+        int fd = (int)R(0), slot = -1;
+        for (i = 0; i < QRX_OS4_MAX_FILES; i++)
+            if (o->files[i] && qrx_mos_rd16(m, o->files[i] + 14) == (uint16_t)fd) {
+                slot = (int)i;
+                fp = hostfp(m, o, o->files[i]);
+                break;
+            }
+        if (!fp) {
+            set_errno(m, o, EBADF);
+            return (uint32_t)-1;
+        }
+        if (IS("write") || IS("read")) {
+            size_t n;
+            if (!qrx_mos_valid(m, R(1), R(2)))
+                return (uint32_t)-1;
+            n = IS("write") ? fwrite(m->mem + R(1), 1, R(2), fp) : fread(m->mem + R(1), 1, R(2), fp);
+            if (IS("write"))
+                fflush(fp);
+            return (uint32_t)n;
+        }
+        if (IS("writev") || IS("readv")) {
+            /* (fd, iov, count): struct iovec { base, len } */
+            uint32_t k, total = 0;
+            for (k = 0; k < R(2) && k < 1024u; k++) {
+                uint32_t base = qrx_mos_rd32(m, R(1) + 8u * k), len = qrx_mos_rd32(m, R(1) + 8u * k + 4u);
+                size_t n;
+                if (!len)
+                    continue;
+                if (!qrx_mos_valid(m, base, len))
+                    return (uint32_t)-1;
+                n = IS("writev") ? fwrite(m->mem + base, 1, len, fp) : fread(m->mem + base, 1, len, fp);
+                total += (uint32_t)n;
+                if (n < len)
+                    break;
+            }
+            if (IS("writev"))
+                fflush(fp);
+            return total;
+        }
+        if (IS("lseek")) {
+            if (fseek(fp, (long)(int32_t)R(1), (int)R(2)) != 0)
+                return (uint32_t)-1;
+            return (uint32_t)ftell(fp);
+        }
+        if (IS("fsync")) {
+            fflush(fp);
+            return 0;
+        }
+        /* close */
+        if (slot >= 3) {
+            fclose(fp);
+            if (qrx_mos_alloc_size(m, o->files[slot]))
+                qrx_mos_dealloc(m, o->files[slot]);
+            o->files[slot] = 0;
+        }
+        return 0;
+    }
+
     /* ---- files */
     if (IS("fopen")) {
         FILE *fp;
@@ -925,6 +1049,11 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         int i = file_slot(o, R(0));
         if (i < 0)
             return (uint32_t)-1;
+        if (qrx_mos_rd32(m, R(0) + FILE_BUF) && qrx_mos_alloc_size(m, qrx_mos_rd32(m, R(0) + FILE_BUF))) {
+            qrx_mos_dealloc(m, qrx_mos_rd32(m, R(0) + FILE_BUF));
+            qrx_mos_wr32(m, R(0) + FILE_BUF, 0);
+            qrx_mos_wr32(m, R(0) + 4, 0);
+        }
         if (i >= 3) {
             fclose((FILE *)o->hostfp[i]);
             if (qrx_mos_alloc_size(m, o->files[i]))
@@ -949,8 +1078,27 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         return R(0);
     }
     if (IS("fgetc") || IS("getc") || IS("__srget_r") || IS("__srget")) {
-        FILE *fp = hostfp(m, o, IS("__srget_r") ? R(1) : R(0));
-        return fp ? (uint32_t)fgetc(fp) : (uint32_t)-1;
+        uint32_t g = IS("__srget_r") ? R(1) : R(0), buf;
+        FILE *fp = hostfp(m, o, g);
+        size_t n;
+        if (!fp)
+            return (uint32_t)-1;
+        if (fp == stdin || ftell(fp) < 0)
+            return (uint32_t)fgetc(fp);
+        /* fill the FILE's buffer: the fast path (qrx_os4.c) reads the next ones itself */
+        buf = qrx_mos_rd32(m, g + FILE_BUF);
+        if (!buf) {
+            buf = qrx_mos_alloc(m, FILE_BUFSIZE, 0);
+            if (!buf)
+                return (uint32_t)fgetc(fp);
+            qrx_mos_wr32(m, g + FILE_BUF, buf);
+        }
+        n = fread(m->mem + buf, 1, FILE_BUFSIZE, fp);
+        if (!n)
+            return (uint32_t)-1;
+        qrx_mos_wr32(m, g, buf + 1u);
+        qrx_mos_wr32(m, g + 4, (uint32_t)n - 1u);
+        return m->mem[buf];
     }
     if (IS("getchar"))
         return (uint32_t)getchar();
@@ -971,6 +1119,19 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         if (fp)
             clearerr(fp);
         return 0;
+    }
+    if (IS("fseeko64")) {
+        /* (stream r3, 64-bit offset in r5:r6, whence r7) */
+        FILE *fp = hostfp(m, o, R(0));
+        int64_t off = (int64_t)((uint64_t)R(2) << 32 | R(3));
+        return fp ? (uint32_t)fseeko(fp, (off_t)off, (int)R(4)) : (uint32_t)-1;
+    }
+    if (IS("ftello64")) {
+        /* the 64-bit position in r3:r4 */
+        FILE *fp = hostfp(m, o, R(0));
+        int64_t pos = fp ? (int64_t)ftello(fp) : -1;
+        m->ppc.cpu.gpr[4] = (uint32_t)pos;
+        return (uint32_t)((uint64_t)pos >> 32);
     }
     if (IS("fseek")) {
         FILE *fp = hostfp(m, o, R(0));
@@ -1063,6 +1224,327 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         }
         free(tmp);
         return 0;
+    }
+
+    /* ---- the other math functions, double and float (a float is a double in an FPR too) */
+    {
+        static const char *const one[] = { "asin", "acos", "sinh", "cosh", "tanh", "exp2", "log2", "cbrt",
+                                           "round", "trunc", "rint", "nearbyint", "expm1", "log1p", "asinh",
+                                           "acosh", "atanh", "sqrt", "sin", "cos", "tan", "atan", "exp", "log",
+                                           "log10", "floor", "ceil", "fabs", 0 };
+        static const char *const two[] = { "hypot", "fmin", "fmax", "copysign", "pow", "atan2", "fmod",
+                                           "remainder", "fdim", 0 };
+        char base[32];
+        size_t nl = strlen(name);
+        int is_float = nl > 1 && nl < sizeof(base) && name[nl - 1] == 'f' && strcmp(name, "modf") &&
+                       strcmp(name, "erf") && strcmp(name, "fdim");
+        int k, found = 0, two_args = 0;
+        snprintf(base, sizeof(base), "%.*s", (int)(is_float ? nl - 1 : nl), name);
+        for (k = 0; one[k]; k++)
+            if (!strcmp(base, one[k]))
+                found = 1;
+        for (k = 0; two[k]; k++)
+            if (!strcmp(base, two[k]))
+                found = two_args = 1;
+        if (found && (is_float || (strcmp(base, "sqrt") && strcmp(base, "sin") && strcmp(base, "cos") &&
+                                   strcmp(base, "tan") && strcmp(base, "atan") && strcmp(base, "exp") &&
+                                   strcmp(base, "log") && strcmp(base, "log10") && strcmp(base, "floor") &&
+                                   strcmp(base, "ceil") && strcmp(base, "fabs") && strcmp(base, "pow") &&
+                                   strcmp(base, "atan2") && strcmp(base, "fmod")))) {
+            double x = fpr_arg(m, 0), y = fpr_arg(m, 1), r;
+            if (!strcmp(base, "asin")) r = asin(x); else if (!strcmp(base, "acos")) r = acos(x);
+            else if (!strcmp(base, "sinh")) r = sinh(x); else if (!strcmp(base, "cosh")) r = cosh(x);
+            else if (!strcmp(base, "tanh")) r = tanh(x); else if (!strcmp(base, "exp2")) r = exp2(x);
+            else if (!strcmp(base, "log2")) r = log2(x); else if (!strcmp(base, "cbrt")) r = cbrt(x);
+            else if (!strcmp(base, "round")) r = round(x); else if (!strcmp(base, "trunc")) r = trunc(x);
+            else if (!strcmp(base, "rint") || !strcmp(base, "nearbyint")) r = nearbyint(x);
+            else if (!strcmp(base, "expm1")) r = expm1(x); else if (!strcmp(base, "log1p")) r = log1p(x);
+            else if (!strcmp(base, "asinh")) r = asinh(x); else if (!strcmp(base, "acosh")) r = acosh(x);
+            else if (!strcmp(base, "atanh")) r = atanh(x); else if (!strcmp(base, "sqrt")) r = sqrt(x);
+            else if (!strcmp(base, "sin")) r = sin(x); else if (!strcmp(base, "cos")) r = cos(x);
+            else if (!strcmp(base, "tan")) r = tan(x); else if (!strcmp(base, "atan")) r = atan(x);
+            else if (!strcmp(base, "exp")) r = exp(x); else if (!strcmp(base, "log")) r = log(x);
+            else if (!strcmp(base, "log10")) r = log10(x); else if (!strcmp(base, "floor")) r = floor(x);
+            else if (!strcmp(base, "ceil")) r = ceil(x); else if (!strcmp(base, "fabs")) r = fabs(x);
+            else if (!strcmp(base, "hypot")) r = hypot(x, y); else if (!strcmp(base, "fmin")) r = fmin(x, y);
+            else if (!strcmp(base, "fmax")) r = fmax(x, y); else if (!strcmp(base, "copysign")) r = copysign(x, y);
+            else if (!strcmp(base, "pow")) r = pow(x, y); else if (!strcmp(base, "atan2")) r = atan2(x, y);
+            else if (!strcmp(base, "fmod")) r = fmod(x, y); else if (!strcmp(base, "remainder")) r = remainder(x, y);
+            else r = fdim(x, y);
+            (void)two_args;
+            set_fret(m, is_float ? (double)(float)r : r);
+            return 0;
+        }
+    }
+    /* ---- directories: newlib's DIR { numentries, allocatedentries, currententry, entries } with
+     * every struct dirent (264 bytes: d_ino, d_reclen, d_type, d_namlen, d_name[256]) read at once */
+    if (IS("opendir")) {
+        DIR *d;
+        struct dirent *e;
+        uint32_t dir, ents = 0, n = 0, cap = 0;
+        host_path(m, R(0), a, sizeof(a));
+        if (!(d = opendir(a))) {
+            set_errno(m, o, errno);
+            return 0;
+        }
+        dir = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+        while (dir && (e = readdir(d)) != NULL) {
+            uint32_t g;
+            size_t l = strlen(e->d_name);
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || l > 255)
+                continue;
+            if (n == cap) {
+                uint32_t bigger = qrx_mos_alloc(m, (cap ? cap * 2u : 16u) * 264u, MEMF_CLEAR);
+                if (!bigger)
+                    break;
+                if (ents) {
+                    memcpy(m->mem + bigger, m->mem + ents, n * 264u);
+                    qrx_mos_dealloc(m, ents);
+                }
+                ents = bigger;
+                cap = cap ? cap * 2u : 16u;
+            }
+            g = ents + n * 264u;
+            qrx_mos_wr32(m, g, (uint32_t)e->d_ino);
+            qrx_mos_wr16(m, g + 4, 264);
+            qrx_mos_wr8(m, g + 6, e->d_type == DT_DIR ? 4 : e->d_type == DT_REG ? 8 : 0);
+            qrx_mos_wr8(m, g + 7, (uint8_t)l);
+            qrx_mos_put(m, g + 8, e->d_name, (uint32_t)l + 1u);
+            n++;
+        }
+        closedir(d);
+        if (!dir)
+            return 0;
+        qrx_mos_wr32(m, dir, n);
+        qrx_mos_wr32(m, dir + 4, cap);
+        qrx_mos_wr32(m, dir + 12, ents);
+        return dir;
+    }
+    if (IS("readdir")) {
+        uint32_t dir = R(0), cur;
+        if (!dir)
+            return 0;
+        cur = qrx_mos_rd32(m, dir + 8);
+        if (cur >= qrx_mos_rd32(m, dir))
+            return 0;
+        qrx_mos_wr32(m, dir + 8, cur + 1u);
+        return qrx_mos_rd32(m, dir + 12) + cur * 264u;
+    }
+    if (IS("rewinddir")) {
+        if (R(0))
+            qrx_mos_wr32(m, R(0) + 8, 0);
+        return 0;
+    }
+    if (IS("telldir"))
+        return R(0) ? qrx_mos_rd32(m, R(0) + 8) : (uint32_t)-1;
+    if (IS("seekdir")) {
+        if (R(0))
+            qrx_mos_wr32(m, R(0) + 8, R(1));
+        return 0;
+    }
+    if (IS("closedir")) {
+        if (R(0)) {
+            if (qrx_mos_rd32(m, R(0) + 12))
+                qrx_mos_dealloc(m, qrx_mos_rd32(m, R(0) + 12));
+            qrx_mos_dealloc(m, R(0));
+        }
+        return 0;
+    }
+    if (IS("__assert") || IS("__assert_func")) {
+        /* (file, line, expression) or (file, line, function, expression) */
+        char f[256], e[512];
+        qrx_mos_str(m, R(0), f, sizeof(f));
+        qrx_mos_str(m, IS("__assert") ? R(2) : R(3), e, sizeof(e));
+        fprintf(stderr, "QRXOS4: assertion \"%s\" failed: file \"%s\", line %u\n", e, f, R(1));
+        qrx_mos_stop(m, "assertion failed");
+        return 0;
+    }
+    if (IS("sscanf") || IS("vsscanf")) {
+        /* each conversion by the host's sscanf (with %n), the results into the guest's pointers */
+        char in[2048], fmt[512], piece[64];
+        const char *f = fmt, *ip = in;
+        int got = 0;
+        va_t v;
+        qrx_mos_str(m, R(0), in, sizeof(in));
+        qrx_mos_str(m, R(1), fmt, sizeof(fmt));
+        if (IS("sscanf"))
+            va_direct(m, &v, 2);
+        else
+            va_from_list(m, &v, R(2));
+        while (*f) {
+            if (*f == '%' && f[1] == '%') {
+                while (*ip == ' ' || *ip == '\t' || *ip == '\n') ip++;
+                if (*ip != '%') break;
+                ip++;
+                f += 2;
+                continue;
+            }
+            if (*f != '%') {
+                if (*f == ' ' || *f == '\t' || *f == '\n') {
+                    while (*ip == ' ' || *ip == '\t' || *ip == '\n') ip++;
+                } else if (*ip == *f) {
+                    ip++;
+                } else
+                    break;
+                f++;
+                continue;
+            }
+            {
+                const char *start = f++;
+                int skip = 0, n = -1, longs = 0, k;
+                char conv;
+                if (*f == '*') { skip = 1; f++; }
+                while (*f >= '0' && *f <= '9') f++;
+                while (*f == 'l' || *f == 'h' || *f == 'L' || *f == 'z' || *f == 'j') { if (*f == 'l') longs++; f++; }
+                conv = *f;
+                if (conv == '[') {
+                    f++;
+                    if (*f == '^') f++;
+                    if (*f == ']') f++;
+                    while (*f && *f != ']') f++;
+                }
+                if (!*f) break;
+                f++;
+                k = (int)(f - start);
+                if (k > 40) break;
+                snprintf(piece, sizeof(piece), "%.*s%%n", k, start);
+                if (conv == 'n') {
+                    if (!skip) qrx_mos_wr32(m, va_int(m, &v), (uint32_t)(ip - in));
+                    continue;
+                }
+                if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
+                    long long val = 0;
+                    char p2[64];
+                    {
+                        const char *w = start + 1;
+                        int wl = 0;
+                        while (w[wl] >= '0' && w[wl] <= '9') wl++;
+                        snprintf(p2, sizeof(p2), "%%%.*sll%c%%n", wl, w, conv);
+                    }
+                    if (skip) snprintf(p2, sizeof(p2), "%%*%c%%n", conv);
+                    if ((skip ? sscanf(ip, p2, &n) : sscanf(ip, p2, &val, &n)) < (skip ? 0 : 1) || n < 0) break;
+                    if (!skip) {
+                        uint32_t dst = va_int(m, &v);
+                        if (longs >= 2) { qrx_mos_wr32(m, dst, (uint32_t)((unsigned long long)val >> 32)); qrx_mos_wr32(m, dst + 4, (uint32_t)val); }
+                        else if (strstr(start, "hh") && strstr(start, "hh") < f) qrx_mos_wr8(m, dst, (uint8_t)val);
+                        else if (strchr(start, 'h') && strchr(start, 'h') < f) qrx_mos_wr16(m, dst, (uint16_t)val);
+                        else qrx_mos_wr32(m, dst, (uint32_t)val);
+                        got++;
+                    }
+                } else if (conv == 'f' || conv == 'e' || conv == 'g' || conv == 'E' || conv == 'G' || conv == 'a') {
+                    double d = 0;
+                    if (skip) { if (sscanf(ip, "%*lf%n", &n) < 0 || n < 0) break; }
+                    else {
+                        uint32_t dst;
+                        if (sscanf(ip, "%lf%n", &d, &n) < 1 || n < 0) break;
+                        dst = va_int(m, &v);
+                        if (longs) { uint64_t b; memcpy(&b, &d, 8); qrx_mos_wr32(m, dst, (uint32_t)(b >> 32)); qrx_mos_wr32(m, dst + 4, (uint32_t)b); }
+                        else { float fl = (float)d; uint32_t b; memcpy(&b, &fl, 4); qrx_mos_wr32(m, dst, b); }
+                        got++;
+                    }
+                } else if (conv == 's' || conv == 'c' || conv == '[') {
+                    char out[2048];
+                    if (skip) {
+                        if (sscanf(ip, piece, &n) < 0 || n < 0) break;
+                    } else {
+                        char p2[80];
+                        uint32_t dst;
+                        snprintf(p2, sizeof(p2), "%.*s%%n", k, start);
+                        memset(out, 0, sizeof(out));
+                        if (sscanf(ip, p2, out, &n) < 1 || n < 0) break;
+                        dst = va_int(m, &v);
+                        qrx_mos_put(m, dst, out, conv == 'c' ? (uint32_t)(n > 0 ? n : 1) : (uint32_t)strlen(out) + 1u);
+                        got++;
+                    }
+                } else
+                    break;
+                ip += n;
+            }
+        }
+        return (uint32_t)(got ? got : (*in ? 0 : (uint32_t)-1));
+    }
+    {
+        /* <ctype.h> as functions (the C locale) */
+        static const char *const cls[] = { "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph",
+                                           "islower", "isprint", "ispunct", "isspace", "isupper", "isxdigit",
+                                           "isascii", 0 };
+        int k;
+        for (k = 0; cls[k]; k++)
+            if (IS(cls[k])) {
+                int c = (int)R(0), r = 0;
+                if (c >= 0 && c < 256) {
+                    switch (k) {
+                    case 0: r = isalnum(c); break;  case 1: r = isalpha(c); break;
+                    case 2: r = c == ' ' || c == '\t'; break;
+                    case 3: r = iscntrl(c); break;  case 4: r = isdigit(c); break;
+                    case 5: r = isgraph(c); break;  case 6: r = islower(c); break;
+                    case 7: r = isprint(c); break;  case 8: r = ispunct(c); break;
+                    case 9: r = isspace(c); break;  case 10: r = isupper(c); break;
+                    case 11: r = isxdigit(c); break; case 12: r = c < 128; break;
+                    }
+                }
+                return r != 0;
+            }
+        if (IS("toupper") || IS("tolower") || IS("toascii")) {
+            int c = (int)R(0);
+            if (c < 0 || c > 255) return (uint32_t)c;
+            return (uint32_t)(IS("toupper") ? toupper(c) : IS("tolower") ? tolower(c) : (c & 0x7F));
+        }
+    }
+    if (IS("wctob"))                        /* the C locale: one byte for 0..255 */
+        return R(0) < 256u ? R(0) : (uint32_t)-1;
+    if (IS("btowc"))
+        return (int32_t)R(0) >= 0 && R(0) < 256u ? R(0) : 0xFFFFFFFFu;
+    if (IS("wctype")) {
+        static const char *const cls[] = { "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print",
+                                           "punct", "space", "upper", "xdigit", 0 };
+        int k;
+        qrx_mos_str(m, R(0), a, sizeof(a));
+        for (k = 0; cls[k]; k++)
+            if (!strcmp(a, cls[k]))
+                return (uint32_t)k + 1u;
+        return 0;
+    }
+    if (IS("iswctype")) {
+        /* ctype for 0..255; above, letters (alnum, alpha, graph, print) */
+        uint32_t c = R(0);
+        int r = 0, big = c > 255u, b = (int)(c & 0xFFu);
+        switch (R(1)) {
+        case 1: r = big || isalnum(b); break;   case 2: r = big || isalpha(b); break;
+        case 3: r = !big && (b == ' ' || b == '\t'); break;
+        case 4: r = !big && iscntrl(b); break;  case 5: r = !big && isdigit(b); break;
+        case 6: r = big || isgraph(b); break;   case 7: r = !big && islower(b); break;
+        case 8: r = big || isprint(b); break;   case 9: r = !big && ispunct(b); break;
+        case 10: r = !big && isspace(b); break; case 11: r = !big && isupper(b); break;
+        case 12: r = !big && isxdigit(b); break;
+        }
+        return r != 0;
+    }
+    if (IS("mkdir")) {
+        host_path(m, R(0), a, sizeof(a));
+        return (uint32_t)mkdir(a, (mode_t)R(1));
+    }
+    if (IS("freopen")) {
+        /* (path, mode, stream): the stream's FILE goes on with the new file */
+        int i = file_slot(o, R(2));
+        FILE *fp;
+        if (i < 0)
+            return 0;
+        qrx_mos_str(m, R(1), b, sizeof(b));
+        if (!R(0))
+            return R(2);
+        host_path(m, R(0), a, sizeof(a));
+        fp = fopen(a, b);
+        if (!fp) {
+            set_errno(m, o, errno);
+            return 0;
+        }
+        hostfp(m, o, R(2));
+        if (i >= 3)
+            fclose((FILE *)o->hostfp[i]);
+        o->hostfp[i] = fp;
+        qrx_mos_wr16(m, R(2) + 14, (uint16_t)fileno(fp));
+        return R(2);
     }
 
     /* ---- math with double arguments in f1, f2 */

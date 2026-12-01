@@ -25,6 +25,8 @@
 #define QRX_OS4_DEF_EXECPRIVATE (-2)
 #define QRX_OS4_DEF_BOOPSI (-3)        /* h_Entry of the system BOOPSI classes */
 #define QRX_OS4_DEF_MUI (-4)
+#define QRX_OS4_DEF_PTHREADS (-9)            /* pthreads.library "main" (qrx_os4_pthreads.c) */
+#define QRX_OS4_DEF_PTSCHED (-10)            /* its "ptsched" */
 #define QRX_OS4_DEF_AHI (-8)               /* ahi.device's IAHI (no XML in the SDK) */
 static uint32_t ahi_method(qrx_mos_t *m, uint32_t slot);
 #define QRX_OS4_DEF_DYNSTART (-5)          /* the entry of a dynamically linked program */
@@ -240,11 +242,18 @@ qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint
 
 /* -------------------------------------------------------------- interfaces */
 
+/* a library's name in the SDK's tables, with or without its drawer ("gadgets/layout.gadget") */
+static int same_lib(const char *table, const char *name)
+{
+    const char *a = strrchr(table, '/'), *b = strrchr(name, '/');
+    return !strcmp(table, name) || !strcmp(a ? a + 1 : table, b ? b + 1 : name);
+}
+
 static int find_def(const char *openname, const char *iface)
 {
     uint32_t i;
     for (i = 0; i < QRX_OS4_NIFACEDEFS; i++)
-        if (!strcmp(qrx_os4_ifacedefs[i].openname, openname) && !strcmp(qrx_os4_ifacedefs[i].iface, iface))
+        if (same_lib(qrx_os4_ifacedefs[i].openname, openname) && !strcmp(qrx_os4_ifacedefs[i].iface, iface))
             return (int)i;
     return -1;
 }
@@ -254,7 +263,7 @@ static int find_openname(const char *openname)
 {
     uint32_t i;
     for (i = 0; i < QRX_OS4_NIFACEDEFS; i++)
-        if (!strcmp(qrx_os4_ifacedefs[i].openname, openname))
+        if (same_lib(qrx_os4_ifacedefs[i].openname, openname))
             return 1;
     return 0;
 }
@@ -804,6 +813,12 @@ static uint32_t lib_by_name(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32
             mui = fake_library(m, "muimaster.library", 21);
         return mui;
     }
+    if (!strcmp(want, "pthreads.library")) {
+        static uint32_t pt;
+        if (!pt)
+            pt = fake_library(m, "pthreads.library", 53);
+        return pt;
+    }
     if (!strcmp(want, "newlib.library")) {
         if (!o->newlib_base)
             o->newlib_base = fake_library(m, "newlib.library", 53);
@@ -818,7 +833,7 @@ static uint32_t lib_by_name(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32
     /* an AmigaOS 4 library of its own file (the program's drawer, LIBS:) */
     if ((b = load_os4_library(m, o, want, version)) != 0)
         return b;
-    if (find_def(want, "main") >= 0 || find_openname(want)) {
+    if (find_def(want, "main") >= 0 || find_openname(want) || qrx_os4_reaction_known(want)) {
         /* AmigaOS 4 libraries QRXMorphOS lacks: a base, so that their calls are logged */
         uint32_t i;
         static struct { char name[64]; uint32_t base; } known[32];
@@ -857,14 +872,57 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
     if (base == o->newlib_base && o->newlib_base) {
         if (strcmp(iname, "main"))
             return 0;
-        return make_iface(m, o, -1, base, (uint16_t)newlib_nslots(), "newlib.main");
+    {
+        uint32_t g = make_iface(m, o, -1, base, (uint16_t)newlib_nslots(), "newlib.main"), i, k;
+        /* fgetc/getc/feof: a PowerPC fast path reading the FILE's buffer (newlib's _p at 0, _r at 4,
+         * filled by the call itself, qrx_os4_newlib.c); only an empty buffer leaves the
+         * program (in QRX OS One 64 every call leaves the PowerPC door: programs reading a
+         * file byte by byte, BoingDemo its 3.4 MB module, took minutes) */
+        for (i = 0; g && i < QRX_OS4_NNEWLIB; i++) {
+            const char *n = qrx_os4_newlib_names[i].name;
+            uint32_t slot_addr = g + qrx_os4_newlib_names[i].offset, hle, stub;
+            static const uint32_t code[11] = {
+                0x80830004u, 0x2C040000u, 0x40810024u, 0x3884FFFFu, 0x90830004u, 0x80A30000u,
+                0x88C50000u, 0x38A50001u, 0x90A30000u, 0x7CC33378u, 0x4E800020u };
+            /* feof: bytes in the buffer, so not at the end: li r3,0; blr */
+            static const uint32_t eof[11] = {
+                0x80830004u, 0x2C040000u, 0x40810024u, 0x38600000u, 0x4E800020u, 0x60000000u,
+                0x60000000u, 0x60000000u, 0x60000000u, 0x60000000u, 0x60000000u };
+            int is_eof = !strcmp(n, "feof");
+            if (strcmp(n, "fgetc") && strcmp(n, "getc") && !is_eof)
+                continue;
+            if (qrx_mos_rd32(m, slot_addr) < 0xF0000000u)   /* (already one) */
+                continue;
+            hle = qrx_mos_rd32(m, slot_addr);
+            stub = qrx_mos_perm(m, 16 * 4, 16);
+            if (!stub)
+                continue;
+            for (k = 0; k < 11; k++)
+                qrx_mos_wr32(m, stub + 4 * k, is_eof ? eof[k] : code[k]);
+            qrx_mos_wr32(m, stub + 44, 0x3D800000u | (hle >> 16));          /* lis r12,hle@h */
+            qrx_mos_wr32(m, stub + 48, 0x618C0000u | (hle & 0xFFFFu));      /* ori r12,r12,hle@l */
+            qrx_mos_wr32(m, stub + 52, 0x7D8903A6u);                         /* mtctr r12 */
+            qrx_mos_wr32(m, stub + 56, 0x4E800420u);                         /* bctr */
+            qrx_mos_wr32(m, slot_addr, stub);
+        }
+        return g;
+    }
     }
     lib_name_of(m, base, lname, sizeof(lname));
+    if (!strcmp(lname, "pthreads.library")) {
+        if (!strcmp(iname, "main"))
+            return make_iface(m, o, QRX_OS4_DEF_PTHREADS, base, (uint16_t)qrx_os4_pthreads_slots(), "pthreads.main");
+        if (!strcmp(iname, "ptsched"))
+            return make_iface(m, o, QRX_OS4_DEF_PTSCHED, base, 16, "pthreads.ptsched");
+        return 0;
+    }
     if (!strcmp(lname, "ahi.device"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_AHI, base, 40, "ahi.main");
     if (!strcmp(lname, "muimaster.library"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MUI, base, 64, "muimaster.main");
     def = find_def(lname, iname);
+    if (def < 0 && !strcmp(iname, "main") && qrx_os4_reaction_known(lname))
+        def = find_def("gadgets/slider.gadget", "main");     /* (gradientslider: a ..._GetClass at 4) */
     if (def < 0) {
         qrx_mos_log(m, "GetInterface(%s, \"%s\"): unknown interface", lname, iname);
         return 0;
@@ -912,6 +970,14 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o)
     {
         uint32_t b = make_iface(m, o, QRX_OS4_DEF_BOOPSI, 0, 8, "boopsi.classes");
         qrx_os4_boopsi_init(m, o, b ? qrx_mos_rd32(m, b + QRX_OS4_IFACE_DATA) : 0);
+    }
+    {
+        /* AmigaOS 4.1's versions (53-54) in the library bases: programs check them themselves
+         * (7-Zip, AmiCommander end quietly with 20 below) */
+        uint32_t i;
+        for (i = 0; i < m->nlibs; i++)
+            if (qrx_mos_rd16(m, m->libs[i].base + 20) < 54)
+                qrx_mos_wr16(m, m->libs[i].base + 20, 54);
     }
     qrx_os4_newlib_init(m, o);
 }
@@ -1144,6 +1210,8 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     }
     if (qrx_os4_gfx_method(m, o, lib, name, r))
         return 1;
+    if (qrx_os4_reaction_method(m, o, lib, name, r))
+        return 1;
     if (!strcmp(lib, "intuition") && qrx_os4_boopsi_method(m, o, name, r))
         return 1;
     if (!strcmp(lib, "intuition") && (!strcmp(name, "AddGadget") || !strcmp(name, "RemoveGadget") ||
@@ -1305,6 +1373,16 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = v;
         return 1;
     }
+    if (!strcmp(lib, "exec") && !strcmp(name, "SetMethod")) {
+        /* (interface, offset, function): the old entry back */
+        uint32_t ifc = qrx_os4_arg(m, 1), off = qrx_os4_arg(m, 2);
+        *r = 0;
+        if (ifc && off < 4096u) {
+            *r = qrx_mos_rd32(m, ifc + off);
+            qrx_mos_wr32(m, ifc + off, qrx_os4_arg(m, 3));
+        }
+        return 1;
+    }
     if (!strcmp(lib, "exec") && !strncmp(name, "ItemPool", 8)) {
         uint32_t pool = qrx_os4_arg(m, 1);
         *r = 0;
@@ -1349,15 +1427,41 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;              /* AttachCxObj, ActivateCxObj, CxObjError (none), CxMsg... */
         return 1;
     }
+    if (!strcmp(lib, "amisslmaster")) {
+        /* no AmiSSL here: OpenAmiSSL fails (0 is success there), InitAmiSSLMaster says FALSE */
+        *r = !strcmp(name, "OpenAmiSSLTagList") || !strcmp(name, "OpenAmiSSLTags") ||
+             !strcmp(name, "OpenAmiSSL") ? (uint32_t)-1 : 0u;
+        return 1;
+    }
     if (!strcmp(lib, "application")) {
         /* application.library: registering works (an id), no other applications, no prefs */
-        static uint32_t next_app = 1;
-        if (!strcmp(name, "RegisterApplicationA"))
+        static uint32_t next_app = 1, port;
+        if (!strcmp(name, "RegisterApplicationA") || !strcmp(name, "RegisterApplication"))
             *r = next_app++;
         else if (!strcmp(name, "UnregisterApplicationA") || !strcmp(name, "SetApplicationAttrsA") ||
-                 !strcmp(name, "SetAppLibAttrsA"))
+                 !strcmp(name, "SetAppLibAttrsA") || !strcmp(name, "UnregisterApplication") ||
+                 !strcmp(name, "SetApplicationAttrs") || !strcmp(name, "SetAppLibAttrs"))
             *r = 1;
-        else
+        else if (!strcmp(name, "GetApplicationAttrsA") || !strcmp(name, "GetApplicationAttrs")) {
+            /* (appID, tags): APPATTR_Port a port of its own (nothing comes), the rest 0 */
+            uint32_t tags = !strcmp(name, "GetApplicationAttrs") ? qrx_os4_varargs(m) : qrx_os4_arg(m, 2), g = 0;
+            if (!port) {
+                uint32_t d[8], a[6];
+                memset(d, 0xFF, sizeof(d));
+                memset(a, 0xFF, sizeof(a));
+                port = qrx_os4_mos_call(m, "exec.library", -666, d, a);       /* CreateMsgPort */
+            }
+            while (tags && g++ < 64) {
+                uint32_t t = qrx_mos_rd32(m, tags), v = qrx_mos_rd32(m, tags + 4);
+                if (t == 0)
+                    break;
+                if (t == 2) { tags = v; continue; }
+                if (v && t != 1)
+                    qrx_mos_wr32(m, v, t == 0x80000001u ? port : 0);
+                tags += 8;
+            }
+            *r = 1;
+        } else
             *r = 0;
         return 1;
     }
@@ -1600,6 +1704,13 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         m->ppc.cpu.gpr[5] = a5;
         m->ppc.cpu.lr = stub;
         return a3;
+    }
+    if (f->def == QRX_OS4_DEF_PTHREADS || f->def == QRX_OS4_DEF_PTSCHED) {
+        if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
+            return r;
+        return qrx_os4_pthreads_method(m, o, f->def == QRX_OS4_DEF_PTSCHED, slot,
+                                       f->def == QRX_OS4_DEF_PTHREADS && 100u < f->nslots ?
+                                       qrx_mos_rd32(m, f->guest + QRX_OS4_IFACE_DATA + 4u * 100u) : 0);
     }
     if (f->def == QRX_OS4_DEF_AHI) {
         if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))

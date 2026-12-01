@@ -50,6 +50,8 @@ typedef struct t64 {
     uint32_t tid, handle, teb, stack, stack_lo;
     int used, done, started, closed;         /* closed: the program closed all its handles (with done: the slot is free again) */
     int hrefs;                                /* handles open to the thread (CreateThread, DuplicateHandle) */
+    int blocked;                              /* its last API call could not finish yet (block_again) */
+    uint64_t blk_gen, last_poll;              /* g_sig_gen when it blocked; real ms of its last try */
     unsigned gen;
     uint32_t exit_code, last_error;
     uint64_t wake_ms;                         /* Sleep / timed wait: 0 = none */
@@ -62,6 +64,8 @@ static t64 g_thr[W64_MAXTHR];
 static t64 *g_cur;
 static int g_exit, g_exit_code;
 static int g_depth;
+static void log_stack(qwin *w, x64cpu *c);
+static uint64_t g_sig_gen;                      /* API calls that finished (see block_again) */
 static int g_failed_callbacks;                 /* callbacks that ended in an unhandled fault */                           /* host -> guest calls in progress (cannot switch thread) */
 static uint32_t g_tls_used[2];                /* TlsAlloc bitmap, 64 slots */
 static uint32_t g_fls_used[4];                /* FlsAlloc bitmap, 128 slots */
@@ -137,6 +141,9 @@ struct w64sec;
 static struct w64sec *sec_of(uint64_t h);
 static void sec_close(uint64_t h);
 static uint64_t k_VirtualFree(qwin *w, x64cpu *c, uint64_t *a);
+static uint64_t k_VirtualAlloc(qwin *w, x64cpu *c, uint64_t *a);
+static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...);
+static uint32_t tmp32(qwin *w, uint32_t n);
 extern const char *qw_hle_module_name(qwin *w, uint32_t h);
 #define qw_hle_module_name_x qw_hle_module_name
 static uint64_t vmod_handle(const char *name);
@@ -151,6 +158,11 @@ static uint64_t stub_for(qwin *w, const char *dll, const char *name)
     if (dll && (!strncasecmp(dll, "api-ms-win-", 11) || !strncasecmp(dll, "ext-ms-", 7))) {
         const qhle *any = qw_find_hle(NULL, name);
         if (any && !find_x64_api(dll, name)) dll = any->dll;
+    }
+    /* kernel32's handle also stands for API sets LoadLibrary mapped onto it (api-ms-win-shcore-scaling: GetDpiForMonitor) */
+    if (dll && (!strncasecmp(dll, "kernel32", 8) || !strncasecmp(dll, "kernelbase", 10)) && !qw_find_hle(dll, name) && !find_x64_api(dll, name)) {
+        const qhle *any = qw_find_hle(NULL, name);
+        if (any) dll = any->dll;
     }
     const w64api *ov = find_x64_api(dll, name);
     uint32_t i, t = 0;
@@ -344,14 +356,21 @@ static int api_hook(x64cpu *c, int vec)
     qwin *w = &g_w;
     uint32_t k = (uint32_t)c->r[X64_RAX] & 0xFFFFu;
     uint64_t a[24], r;                                                 /* DirectWrite's GetGlyphPlacements has 22 arguments */
-    int i;
+    int i, retry;
     if (vec != 0x2E || k >= g_nstub) return 0;
     a[0] = c->r[X64_RCX]; a[1] = c->r[X64_RDX]; a[2] = c->r[X64_R8]; a[3] = c->r[X64_R9];
     for (i = 4; i < 24; i++) a[i] = x64_rd64(c, c->r[X64_RSP] + 0x28u + (uint64_t)(i - 4) * 8u);
     w->api_calls++;
     qw_sync_cur_tid = g_cur ? g_cur->tid : 0;
+    retry = g_cur && g_cur->blocked;                                   /* the same blocking call once more */
+    {   static const char *at = (const char *)1; static int left = 5;   /* QRX_W64_STACK_AT=api: its first 5 calls with the call stack */
+        if (at == (const char *)1) at = getenv("QRX_W64_STACK_AT");
+        static int tidf = -1; if (tidf < 0) tidf = getenv("QRX_W64_STACK_TID") ? (int)strtol(getenv("QRX_W64_STACK_TID"), NULL, 16) : 0;
+        if (at && left > 0 && !retry && !strcmp(at, g_stub[k].name) && (!tidf || (g_cur && (int)g_cur->tid == tidf))) { left--; qw_log(w, "%s(%llx, %llx, %llx, %llx), thread %x:", at, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], g_cur ? g_cur->tid : 0); log_stack(w, c); }
+    }
+    if (g_cur) g_cur->blocked = 0;
     if (g_stub[k].ov) {
-        if (w->trace) qw_log(w, "-> %s(%llx, %llx, %llx, %llx) from %llx", g_stub[k].name, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)x64_rd64(c, c->r[X64_RSP]));
+        if (w->trace && !retry) qw_log(w, "-> [%x] %s(%llx, %llx, %llx, %llx) from %llx", g_cur ? g_cur->tid : 0, g_stub[k].name, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)x64_rd64(c, c->r[X64_RSP]));
         {   uint32_t mark = g_win_next; int nmark = g_nwin;       /* windows an override opened with lo32: closed again */
             r = g_stub[k].ov->fn(w, c, a);
             if (g_win_next != mark || g_nwin != nmark) { r = hi64(r); win_release(w, mark, nmark); after_hle(c); } }
@@ -359,7 +378,7 @@ static int api_hook(x64cpu *c, int vec)
         uint32_t a32[16], r32, mark = g_win_next;
         int nmark = g_nwin;
         for (i = 0; i < 16; i++) a32[i] = lo32(w, a[i]);
-        if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x) from %llx", g_stub[k].name, a32[0], a32[1], a32[2], a32[3], (unsigned long long)x64_rd64(c, c->r[X64_RSP]));
+        if (w->trace && !retry) qw_log(w, "-> [%x] %s(%08x, %08x, %08x, %08x) from %llx", g_cur ? g_cur->tid : 0, g_stub[k].name, a32[0], a32[1], a32[2], a32[3], (unsigned long long)x64_rd64(c, c->r[X64_RSP]));
         r32 = g_stub[k].hle->fn(w, a32);
         r = r32 == 0xFFFFFFFFu ? ~0ull : hi64(r32);
         win_release(w, mark, nmark);
@@ -381,6 +400,8 @@ static int api_hook(x64cpu *c, int vec)
         else if (!strncmp(g_stub[k].name, "Nt", 2) || !strncmp(g_stub[k].name, "Zw", 2)) r = 0xC0000002ull;   /* STATUS_NOT_IMPLEMENTED, not STATUS_SUCCESS */
         else if (!strncmp(g_stub[k].name, "Co", 2) || !strncmp(g_stub[k].name, "Ro", 2) || strstr(g_stub[k].name, "Create")) r = 0x80004001ull;   /* E_NOTIMPL / FALSE-ish */
     }
+    if (g_cur && g_cur->blocked) { c->r[X64_RAX] = r; return 1; }    /* blocked: no log, no ring entry, no signal */
+    g_sig_gen++;
     if (w->trace) qw_log(w, "<- %s = %llx", g_stub[k].name, (unsigned long long)r);
     {   unsigned j = g_ringn++ & 15u; g_ring[j].k = k; g_ring[j].a0 = a[0]; g_ring[j].a1 = a[1]; g_ring[j].r = r; }
     if (w->exiting && !g_exit) { g_exit = 1; g_exit_code = (int)w->exit_code; }
@@ -389,7 +410,10 @@ static int api_hook(x64cpu *c, int vec)
     return 1;
 }
 /* a blocking call that cannot finish yet: run the stub again when the thread is picked again */
-static uint64_t block_again(x64cpu *c) { c->eip -= 7; c->stop = 1; return c->r[X64_RAX]; }
+/* every API call that finished counts as a possible signal (an event set, a message posted, a lock freed):
+   a blocked thread is tried again only after one, or 10 ms later, or when its timeout is up */
+static uint64_t real_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000); }
+static uint64_t block_again(x64cpu *c) { c->eip -= 7; c->stop = 1; if (g_cur) { g_cur->blocked = 1; g_cur->blk_gen = g_sig_gen; g_cur->last_poll = real_ms(); } return c->r[X64_RAX]; }
 
 /* ------------------------------------------------------------------ PE32+ */
 #define W64_MAXMOD 64
@@ -670,6 +694,146 @@ static uint64_t k_SetThreadDescription(qwin *w, x64cpu *c, uint64_t *a)
     if (w->verbose && t) { wchar16 n[64]; char s[64]; rdwstr(A(1), n, 64); w2a(s, n, 64); qw_log(w, "thread %x is \"%s\"", t->tid, s); }
     return 0;
 }
+/* DPI awareness contexts are pointer-sized: DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4 */
+static uint64_t u_GetDpiAwarenessContext(qwin *w, x64cpu *c, uint64_t *a) { return (uint64_t)-4; }
+/* ---- the process heap for 64-bit programs: blocks from 64 KB on live above 4 GB (VirtualAlloc), so that
+ * big buffers (SwiftShader, V8) do not use up the HLE heap's 2 GB below 4 GB; smaller ones go to the HLE heap */
+#define W64_BIGHEAP 65536u
+typedef struct { uint64_t a, n; } bigblk;
+static bigblk *g_big; static int g_nbig, g_capbig;
+static int big_find(uint64_t p) { int i; for (i = g_nbig - 1; i >= 0; i--) if (g_big[i].a == p) return i; return -1; }
+static uint64_t big_alloc(qwin *w, x64cpu *c, uint64_t n)
+{
+    uint64_t b[4] = { 0, (n + 0xFFFF) & ~0xFFFFull, 0x3000, 0x04 }, p = k_VirtualAlloc(w, c, b);
+    if (!p) return 0;
+    if (g_nbig == g_capbig) { g_capbig = g_capbig ? g_capbig * 2 : 256; g_big = realloc(g_big, sizeof *g_big * (size_t)g_capbig); }
+    g_big[g_nbig].a = p; g_big[g_nbig].n = n; g_nbig++;
+    return p;
+}
+static void big_free(qwin *w, x64cpu *c, int i)
+{
+    uint64_t b[3] = { g_big[i].a, 0, 0x8000 };
+    k_VirtualFree(w, c, b);
+    g_big[i] = g_big[--g_nbig];
+}
+/* HeapAlloc(heap, flags, size) */
+static uint64_t h_HeapAlloc(qwin *w, x64cpu *c, uint64_t *a)
+{
+    {   static uint64_t cnt; static int left = 4;                       /* -v: where 80-byte blocks come from (leak hunt) */
+        if (w->verbose && A(2) > 64 && A(2) <= 80 && ++cnt % 2000000 == 0 && left-- > 0) { qw_log(w, "HeapAlloc(%llu) #%llu, thread %x:", (unsigned long long)A(2), (unsigned long long)cnt, g_cur->tid); log_stack(w, c); }
+    }
+    if (A(2) >= W64_BIGHEAP) { uint64_t p = big_alloc(w, c, A(2)); if (!p) w->last_error = 8; return p; }
+    return hle_call(w, "kernel32", "HeapAlloc", 3, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)A(2));
+}
+static uint64_t h_HeapFree(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i = A(2) >> 32 ? big_find(A(2)) : -1;
+    if (i >= 0) { big_free(w, c, i); return 1; }
+    if (A(2) >> 32) return 1;                                         /* not ours: let it be */
+    return hle_call(w, "kernel32", "HeapFree", 3, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)A(2));
+}
+static uint64_t h_HeapSize(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i = A(2) >> 32 ? big_find(A(2)) : -1;
+    if (i >= 0) return g_big[i].n;
+    if (A(2) >> 32) return ~0ull;
+    return hle_call(w, "kernel32", "HeapSize", 3, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)A(2));
+}
+/* HeapReAlloc(heap, flags, p, size): moves between the two kinds as the size needs */
+static uint64_t h_HeapReAlloc(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t p = A(2), n = A(3), old, q;
+    int i = p >> 32 ? big_find(p) : -1;
+    if (i < 0 && n < W64_BIGHEAP && !(p >> 32)) return hle_call(w, "kernel32", "HeapReAlloc", 4, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)p, (uint32_t)n);
+    if (i >= 0 && n <= ((g_big[i].n + 0xFFFF) & ~0xFFFFull) && n >= W64_BIGHEAP) { g_big[i].n = n; return p; }   /* still fits its pages */
+    if (A(1) & 0x10) { w->last_error = 8; return 0; }                /* HEAP_REALLOC_IN_PLACE_ONLY */
+    old = i >= 0 ? g_big[i].n : hle_call(w, "kernel32", "HeapSize", 3, (uint32_t)A(0), 0, (uint32_t)p);
+    q = n >= W64_BIGHEAP ? big_alloc(w, c, n) : hle_call(w, "kernel32", "HeapAlloc", 3, (uint32_t)A(0), 0, (uint32_t)n);
+    if (!q) { w->last_error = 8; return 0; }
+    {   uint8_t buf[65536]; uint64_t k, m = old < n ? old : n;
+        for (k = 0; k < m; k += sizeof buf) { uint64_t t = m - k < sizeof buf ? m - k : sizeof buf; x64_read_mem(c, p + k, buf, (size_t)t); x64_write_mem(c, q + k, buf, (size_t)t); } }
+    if (i >= 0) big_free(w, c, big_find(p)); else hle_call(w, "kernel32", "HeapFree", 3, (uint32_t)A(0), 0, (uint32_t)p);
+    return q;
+}
+/* ---- fibers: a fiber is a CPU context of its own (registers, flags, x87/SSE state, stack) in the thread that
+ * runs it. The fiber object in guest memory starts with its parameter (GetFiberData reads it through
+ * TEB+0x20, GetCurrentFiber is TEB+0x20 itself); the rest lives here. SwitchToFiber keeps the running context
+ * (as if its call had returned) and loads the other one. */
+typedef struct { uint64_t obj, r[16], rip, fpu, stack_lo, stack_hi, stack_mem; uint32_t flags; int used, fresh; } fiber64;
+static fiber64 *g_fib; static int g_nfib;
+static fiber64 *fib_of(uint64_t o) { int i; for (i = 0; i < g_nfib; i++) if (g_fib[i].used && g_fib[i].obj == o) return &g_fib[i]; return NULL; }
+static fiber64 *fib_new(qwin *w, uint64_t param)
+{
+    int i;
+    for (i = 0; i < g_nfib && g_fib[i].used; i++) ;
+    if (i == g_nfib) { g_fib = realloc(g_fib, sizeof *g_fib * (size_t)(g_nfib + 1)); g_nfib++; }
+    memset(&g_fib[i], 0, sizeof g_fib[i]);
+    g_fib[i].used = 1;
+    g_fib[i].obj = tmp32(w, 0x40);
+    g_fib[i].fpu = tmp32(w, 512 + 16);
+    g_fib[i].fpu = (g_fib[i].fpu + 15u) & ~15ull;
+    wr64(g_fib[i].obj, param);
+    return &g_fib[i];
+}
+static uint64_t f_ConvertThreadToFiber(qwin *w, x64cpu *c, uint64_t *a)
+{
+    fiber64 *f;
+    if (rd64(g_cur->teb + 0x20) && fib_of(rd64(g_cur->teb + 0x20))) { w->last_error = 1280; return 0; }   /* ERROR_ALREADY_FIBER */
+    f = fib_new(w, A(0));
+    f->stack_hi = rd64(g_cur->teb + 0x08); f->stack_lo = rd64(g_cur->teb + 0x10);
+    wr64(g_cur->teb + 0x20, f->obj);
+    return f->obj;
+}
+/* CreateFiber(stack, start, param); CreateFiberEx(commit, reserve, flags, start, param) */
+static uint64_t fiber_create(qwin *w, x64cpu *c, uint64_t size, uint64_t start, uint64_t param)
+{
+    fiber64 *f = fib_new(w, param);
+    uint64_t n = size ? (size + 0xFFFF) & ~0xFFFFull : 0x100000, b[4] = { 0, n, 0x3000, 0x04 }, mem = k_VirtualAlloc(w, c, b), sp;
+    if (!mem) { f->used = 0; w->last_error = 8; return 0; }
+    f->stack_mem = mem; f->stack_lo = mem; f->stack_hi = mem + n;
+    sp = (mem + n - 0x40) & ~15ull;
+    sp -= 8; wr64(sp, stub_for(w, "kernel32.dll", "ExitThread"));       /* a start routine that returns ends the thread */
+    f->r[X64_RSP] = sp; f->r[X64_RCX] = param; f->rip = start; f->flags = 0x202; f->fresh = 1;
+    return f->obj;
+}
+static uint64_t f_CreateFiber(qwin *w, x64cpu *c, uint64_t *a) { return fiber_create(w, c, A(0), A(1), A(2)); }
+static uint64_t f_CreateFiberEx(qwin *w, x64cpu *c, uint64_t *a) { return fiber_create(w, c, A(1) ? A(1) : A(0), A(3), A(4)); }
+static uint64_t f_SwitchToFiber(qwin *w, x64cpu *c, uint64_t *a)
+{
+    fiber64 *to = fib_of(A(0)), *from = fib_of(rd64(g_cur->teb + 0x20));
+    int i;
+    if (!to || !from || to == from) return 0;
+    for (i = 0; i < 16; i++) from->r[i] = c->r[i];                     /* the running one, as after its call returned */
+    from->rip = rd64(c->r[X64_RSP]); from->r[X64_RSP] = c->r[X64_RSP] + 8;
+    from->flags = x64_get_flags(c);
+    x64_save_fpu(c, from->fpu);
+    from->stack_hi = rd64(g_cur->teb + 0x08); from->stack_lo = rd64(g_cur->teb + 0x10);
+    for (i = 0; i < 16; i++) c->r[i] = to->r[i];
+    c->eip = to->rip;
+    x64_set_flags(c, to->flags);
+    if (to->fresh) to->fresh = 0; else x64_load_fpu(c, to->fpu);
+    wr64(g_cur->teb + 0x08, to->stack_hi); wr64(g_cur->teb + 0x10, to->stack_lo);
+    wr64(g_cur->teb + 0x20, to->obj);
+    return c->r[X64_RAX];                                              /* api_hook puts this into RAX: the fiber's own */
+}
+static uint64_t f_DeleteFiber(qwin *w, x64cpu *c, uint64_t *a)
+{
+    fiber64 *f = fib_of(A(0));
+    if (!f) return 0;
+    if (rd64(g_cur->teb + 0x20) == A(0)) { g_cur->done = 1; g_cur->exit_code = 0; c->stop = 1; return 0; }   /* itself: the thread ends */
+    if (f->stack_mem) { uint64_t b[3] = { f->stack_mem, 0, 0x8000 }; k_VirtualFree(w, c, b); }
+    f->used = 0;
+    return 0;
+}
+static uint64_t f_ConvertFiberToThread(qwin *w, x64cpu *c, uint64_t *a)
+{
+    fiber64 *f = fib_of(rd64(g_cur->teb + 0x20));
+    if (!f) { w->last_error = 1281; return 0; }                       /* ERROR_ALREADY_THREAD */
+    f->used = 0;
+    wr64(g_cur->teb + 0x20, 0);
+    return 1;
+}
+static uint64_t f_IsThreadAFiber(qwin *w, x64cpu *c, uint64_t *a) { return fib_of(rd64(g_cur->teb + 0x20)) != NULL; }
 static uint64_t k_TerminateProcess(qwin *w, x64cpu *c, uint64_t *a)
 {
     if (A(0) == ~0ull || (uint32_t)A(0) == 0xFFFFFFFFu) {
@@ -1092,8 +1256,18 @@ static uint64_t k_LoadLibraryW(qwin *w, x64cpu *c, uint64_t *a)
         if (!r && qw_is_hle_dll(name)) r = (uint32_t)vmod_force(name);   /* the HLE has its functions but no module handle */
         return r; }
 }
-static uint64_t k_LoadLibraryExA(qwin *w, x64cpu *c, uint64_t *a) { return k_LoadLibraryA(w, c, a); }
-static uint64_t k_LoadLibraryExW(qwin *w, x64cpu *c, uint64_t *a) { return k_LoadLibraryW(w, c, a); }
+static uint64_t k_LoadLibraryExA(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t r = k_LoadLibraryA(w, c, a);
+    if (w->trace) { char t[300]; rdstr(A(0), t, sizeof t); qw_log(w, "LoadLibrary(%s) = %llx", t, (unsigned long long)r); }
+    return r;
+}
+static uint64_t k_LoadLibraryExW(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t r = k_LoadLibraryW(w, c, a);
+    if (w->trace) { wchar16 t[300]; char n[300]; rdwstr(A(0), t, 300); w2a(n, t, 300); qw_log(w, "LoadLibrary(%s) = %llx", n, (unsigned long long)r); }
+    return r;
+}
 static uint64_t k_QueryPerformanceCounter(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), now_ns() / 100u); return 1; }
 static uint64_t k_QueryPerformanceFrequency(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), 10000000u); return 1; }
 static uint64_t k_GetTickCount64(qwin *w, x64cpu *c, uint64_t *a) { return now_ms(); }
@@ -3268,7 +3442,13 @@ static const w64api x64_api[] = {
     { "user32", "GetWindowLongPtrW", u_GetWindowLongPtrW }, { "user32", "GetWindowLongPtrA", u_GetWindowLongPtrA },
     { "user32", "SetClassLongPtrW", u_SetClassLongPtrW }, { "user32", "GetClassLongPtrW", u_GetClassLongPtrW },
     { "kernel32", "ExitProcess", k_ExitProcess }, { "kernel32", "ExitThread", k_ExitThread },
-    { "kernel32", "FreeLibraryAndExitThread", k_FreeLibraryAndExitThread }, { "kernel32", "SetThreadDescription", k_SetThreadDescription }, { "kernel32", "TerminateProcess", k_TerminateProcess },
+    { "kernel32", "FreeLibraryAndExitThread", k_FreeLibraryAndExitThread },
+    { "kernel32", "ConvertThreadToFiber", f_ConvertThreadToFiber }, { "kernel32", "ConvertThreadToFiberEx", f_ConvertThreadToFiber },
+    { "kernel32", "CreateFiber", f_CreateFiber }, { "kernel32", "CreateFiberEx", f_CreateFiberEx }, { "kernel32", "SwitchToFiber", f_SwitchToFiber },
+    { "kernel32", "DeleteFiber", f_DeleteFiber }, { "kernel32", "ConvertFiberToThread", f_ConvertFiberToThread }, { "kernel32", "IsThreadAFiber", f_IsThreadAFiber },
+    { "kernel32", "HeapAlloc", h_HeapAlloc }, { "kernel32", "HeapFree", h_HeapFree }, { "kernel32", "HeapSize", h_HeapSize }, { "kernel32", "HeapReAlloc", h_HeapReAlloc },
+    { "kernel32", "RtlAllocateHeap", h_HeapAlloc }, { "kernel32", "RtlFreeHeap", h_HeapFree }, { "kernel32", "RtlSizeHeap", h_HeapSize }, { "kernel32", "RtlReAllocateHeap", h_HeapReAlloc },
+    { "user32", "GetWindowDpiAwarenessContext", u_GetDpiAwarenessContext }, { "user32", "GetThreadDpiAwarenessContext", u_GetDpiAwarenessContext }, { "kernel32", "SetThreadDescription", k_SetThreadDescription }, { "kernel32", "TerminateProcess", k_TerminateProcess },
     { "kernel32", "GetLastError", k_GetLastError }, { "kernel32", "SetLastError", k_SetLastError },
     { "kernel32", "GetCurrentThreadId", k_GetCurrentThreadId }, { "kernel32", "GetCurrentThread", k_GetCurrentThread },
     { "kernel32", "GetCurrentProcess", k_GetCurrentProcess },
@@ -3289,7 +3469,7 @@ static const w64api x64_api[] = {
     { "kernel32", "VirtualProtect", k_VirtualProtect2 }, { "kernel32", "VirtualQuery", k_VirtualQuery2 },
     { "kernel32", "VirtualAlloc", k_VirtualAlloc }, { "kernel32", "VirtualAlloc2", k_VirtualAlloc2 }, { "kernel32", "VirtualFree", k_VirtualFree },
     { "kernel32", "GetProcAddress", k_GetProcAddress }, { "kernel32", "GetModuleHandleA", k_GetModuleHandleA }, { "kernel32", "GetModuleHandleW", k_GetModuleHandleW },
-    { "kernel32", "LoadLibraryA", k_LoadLibraryA }, { "kernel32", "LoadLibraryW", k_LoadLibraryW },
+    { "kernel32", "LoadLibraryA", k_LoadLibraryExA }, { "kernel32", "LoadLibraryW", k_LoadLibraryExW },
     { "kernel32", "LoadLibraryExA", k_LoadLibraryExA }, { "kernel32", "LoadLibraryExW", k_LoadLibraryExW },
     { "kernel32", "SetUnhandledExceptionFilter", k_SetUnhandledExceptionFilter },
     { "kernel32", "RtlAddFunctionTable", k_RtlAddFunctionTable }, { "kernel32", "RtlCaptureContext", k_RtlCaptureContext },
@@ -3539,6 +3719,36 @@ static int setup(qwin *w, const char *path, int argc, char **argv)
     return 1;
 }
 
+/* QRX_W64_PROF=1: where the threads are when their time slice runs out (rip by 256 bytes, with the thread),
+   the top 25 with the progress lines */
+static int g_prof = -1;
+#define PROF_N 65536
+static struct { uint64_t ip; uint32_t tid, n; } g_profh[PROF_N];
+static void prof_hit(t64 *t)
+{
+    uint64_t ip = t->c.eip & ~0xFFull;
+    uint32_t h = (uint32_t)((ip >> 8) * 2654435761u ^ t->tid) % PROF_N, k;
+    for (k = 0; k < 64; k++) {
+        uint32_t j = (h + k) % PROF_N;
+        if (!g_profh[j].n) { g_profh[j].ip = ip; g_profh[j].tid = t->tid; g_profh[j].n = 1; return; }
+        if (g_profh[j].ip == ip && g_profh[j].tid == t->tid) { g_profh[j].n++; return; }
+    }
+}
+static void prof_dump(qwin *w)
+{
+    int i, k;
+    uint32_t total = 0;
+    for (i = 0; i < PROF_N; i++) total += g_profh[i].n;
+    qw_log(w, "profile: %u slices", total);
+    for (k = 0; k < 25; k++) {
+        int best = -1;
+        for (i = 0; i < PROF_N; i++) if (g_profh[i].n && (best < 0 || g_profh[i].n > g_profh[best].n)) best = i;
+        if (best < 0) break;
+        qw_log(w, "  %5u  %llx  thread %x", g_profh[best].n, (unsigned long long)g_profh[best].ip, g_profh[best].tid);
+        g_profh[best].n = 0;                                           /* (the dump starts the count afresh) */
+    }
+    memset(g_profh, 0, sizeof g_profh);
+}
 static int schedule(qwin *w)
 {
     int i, idle;
@@ -3552,29 +3762,40 @@ static int schedule(qwin *w)
         for (i = 0; i < W64_MAXTHR && !t; i++) {
             t64 *x = &g_thr[(rr + (unsigned)i) % W64_MAXTHR];
             if (!x->used || x->done || x->waiting == 2) continue;
-            if (x->wake_ms && x->wake_ms != ~0ull && now_ms() < x->wake_ms && !x->c.fault) {
-                /* a sleeping thread: skip it unless nothing else can run */
+            if (x->blocked && !x->c.fault && x->blk_gen == g_sig_gen                     /* nothing happened since it blocked */
+                && (!x->wake_ms || x->wake_ms == ~0ull || now_ms() < x->wake_ms)      /* its timeout is not up */
+                && real_ms() - x->last_poll < 10)                                      /* and it was tried only just now */
                 continue;
-            }
             t = x;
         }
-        if (!t) {                                                    /* everyone waits: let one retry (timeouts, other threads' exits) */
-            for (i = 0; i < W64_MAXTHR && !t; i++) { t64 *x = &g_thr[(rr + (unsigned)i) % W64_MAXTHR]; if (x->used && !x->done && x->waiting != 2) t = x; }
-            if (!t) break;
+        {   static uint64_t stop_at = 1;                              /* QRX_W64_EXIT_AFTER=s: end the program then (profiling) */
+            if (stop_at == 1) { const char *e = getenv("QRX_W64_EXIT_AFTER"); stop_at = e ? real_ms() + (uint64_t)atoi(e) * 1000u : 0; }
+            if (stop_at && real_ms() >= stop_at) { qw_log(w, "QRX_W64_EXIT_AFTER: time is up"); g_exit = 1; break; }
+        }
+        if (!t) {                                                    /* everyone waits: sleep a little */
+            int any = 0;
+            for (i = 0; i < W64_MAXTHR; i++) if (g_thr[i].used && !g_thr[i].done && g_thr[i].waiting != 2) any = 1;
+            if (!any) break;
             {   struct timespec ts = { 0, 1000000 }; nanosleep(&ts, NULL); }
+            continue;
         }
         (void)idle;
         rr = (unsigned)(t - g_thr) + 1u;
         {   static uint64_t last; static int on = -1;                  /* QRX_W64_PROGRESS: where the threads are, every 30 s */
-            if (on < 0) on = getenv("QRX_W64_PROGRESS") != NULL;
+            if (on < 0) on = getenv("QRX_W64_PROGRESS") ? atoi(getenv("QRX_W64_PROGRESS")) : 0;   /* 2: with each thread's call stack */
+            if (g_prof < 0) g_prof = getenv("QRX_W64_PROF") != NULL;
             if (on && now_ms() - last > 30000) {
                 int k; last = now_ms();
+                if (g_prof) prof_dump(w);
+                {   extern uint64_t qw_heap_live, qw_heap_allocs, qw_heap_frees;
+                    qw_log(w, "heap: top %08x, %llu MB live, %llu allocations, %llu frees; 64-bit blocks %d", w->heap_top, (unsigned long long)(qw_heap_live >> 20), (unsigned long long)qw_heap_allocs, (unsigned long long)qw_heap_frees, g_nbig); }
                 for (k = 0; k < W64_MAXTHR; k++) if (g_thr[k].used && !g_thr[k].done)
                 {   uint64_t ip = g_thr[k].c.eip, ret = rd64(g_thr[k].c.r[X64_RSP]);
                     const char *api = ip - W64_STUB_BASE < (uint64_t)g_nstub * 16u ? g_stub[(ip - W64_STUB_BASE) / 16u].name : "";
                     qw_log(w, "thread %u: rip %llx %s (from %llx), %llu instructions%s%s, args %llx %llx", g_thr[k].tid, (unsigned long long)ip, api, (unsigned long long)ret,
                            (unsigned long long)x64_icount(&g_thr[k].c), g_thr[k].wake_ms ? " (waits)" : "", g_thr[k].cv_state == 1 ? " (condition variable)" : "",
-                           (unsigned long long)g_thr[k].c.r[X64_RCX], (unsigned long long)g_thr[k].c.r[X64_RDX]); }
+                           (unsigned long long)g_thr[k].c.r[X64_RCX], (unsigned long long)g_thr[k].c.r[X64_RDX]);
+                    if (on >= 2 && *api) log_stack(w, &g_thr[k].c); }
             }
         }
         g_cur = t;
@@ -3604,6 +3825,7 @@ static int schedule(qwin *w)
             } else f = x64_run(&t->c, W64_CALLRET);
             t->last_error = w->last_error;
             if (t->c.eip == W64_CALLRET && !f) { t->done = 1; t->exit_code = (uint32_t)t->c.r[X64_RAX]; if (t == &g_thr[0]) { g_exit = 1; g_exit_code = (int)t->exit_code; } continue; }
+            if (f == X86_FAULT_BUDGET && g_prof) prof_hit(t);
             if (f == X86_FAULT_BUDGET || (!f && t->c.stop)) continue;
             if (f && f != X86_FAULT_HOST && cpu_fault_to_exception(w, t, f)) continue;
             if (f) {

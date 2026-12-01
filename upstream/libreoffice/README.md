@@ -10,6 +10,7 @@ Unveränderte Original-Archive. Die Anpassungen für AROS 64 liegen getrennt dav
 | `externals/icu4c-78.3-sources.tgz` | Ubuntus `icu_78.3.orig.tar.gz` | `.dsc`, und byte-gleich mit dem Archiv, das `download.lst` verlangt |
 | `externals/boost1.90_1.90.0.orig.tar.xz.part*` | Ubuntus `boost1.90` (LibreOffice 26.8 will 1.91, das es in Ubuntu noch nicht gibt) | `.dsc`; `tools/libreoffice/make-boost-tarball.sh` macht daraus reproduzierbar `boost_1_90_0.tar.xz` (SHA-256 `28fbf8e9…`, so im Patch in `download.lst` eingetragen) |
 | `externals/fonts-dejavu_2.37.orig.tar.bz2` | Ubuntu (`fonts-dejavu`), Quellen der DejaVu-Schriften | `.dsc`; die TTFs baut `package-appstore.sh` mit fontforge |
+| `libreoffice-translations-de-26.8.3.1.tar.xz` | der deutsche Teil (`translations/source/de`) von Ubuntus `libreoffice_26.8.3.1.orig-translations.tar.xz` (240 MB, alle Sprachen), für die deutsche Oberfläche (`--with-lang=de`) | `tools/pawoffice/make-translations-de.sh` prüft das Ursprungsarchiv gegen `Checksums-Sha256` der `.dsc` und schneidet den Auszug reproduzierbar heraus (SHA-256 in `SHA256SUMS`) |
 
 Alle Dateien (Teilstücke zusammengesetzt) stehen in `SHA256SUMS`. `tools/libreoffice/prepare.sh` setzt
 zusammen, prüft Prüfsummen und Signatur und packt aus; ein Download ist dafür nicht nötig.

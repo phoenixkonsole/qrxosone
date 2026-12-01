@@ -55,10 +55,11 @@ Protect T:fontconfig -w
 Assign ENVARC: SYS:Prefs/Env-Archive'
 fi
 # QRX_DOC: the document to convert (default: a two-line text file); its PDF is <name>.pdf
+# (QRX_TO: another target format, e.g. txt)
 DOCFILE=hello.txt
 if [ -n "${QRX_DOC:-}" ]; then DOCFILE=$(basename "$QRX_DOC"); cp "$QRX_DOC" "$SYS/$DOCFILE"
 else printf 'Hello from LibreOffice on QRX OS One 64.\nZweite Zeile: Grüße.\n' > "$SYS/hello.txt"; fi
-PDFNAME="${DOCFILE%.*}.pdf"
+PDFNAME="${DOCFILE%.*}.${QRX_TO:-pdf}"
 { echo "SetClock LOAD"; echo "$ASSIGNS"; echo "Stack 16000000"; echo 'Echo "Startup-Sequence done"'; } > "$SYS/S/Startup-Sequence"
 # SEGRUN=1: started through SegRun (tests/segrun.c), which prints the segment addresses for a crash PC
 RUN=APPS:pawoffice/program/soffice.bin
@@ -73,7 +74,7 @@ PRE=""; [ -n "${QRX_GUEST_PRE:-}" ] && PRE="$(printf '%s' "$QRX_GUEST_PRE" | sed
 size_mb=$(( $(du -sm "$SYS" | cut -f1) + 60 ))
 python3 -I "$QRX_REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$SYS" "$W/lo.img" "$size_mb" QRXSYS >/dev/null
 echo "disk: $size_mb MB"
-CMD="$PRE$RUN"' --headless --convert-to pdf --outdir /T /SYS/'"$DOCFILE"'\nList T:\nshutdown\n'
+CMD="$PRE$RUN"' --headless --convert-to '"${QRX_TO:-pdf}"' --outdir /T /SYS/'"$DOCFILE"'\nList T:\nshutdown\n'
 QRXBOOT_LIVE="${QRXBOOT_LIVE:-$W/live.txt}" \
 QRXBOOT_DISK="$W/lo.img" QRXBOOT_CMDLINE="econsole-startup" QRXBOOT_INPUT="$CMD" \
   "$QRXBOOT" "$CORE" "$SECS" ${QRX_CORES:-2} ${QRX_RAM_MB:-2048} "$A/Libs/utility.library" "$A/Libs/aros.library" "$A/boot/native/Devs/battclock.resource" \

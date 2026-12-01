@@ -159,9 +159,9 @@ memory and checks every access). The real measurement belongs on a Pi 4.
 | Program (OS4Depot) | Kind | Result |
 | --- | --- | --- |
 | plasma 1.0 (demo/misc) | SDL (ptc), Picasso96, layers hook | Runs in QRX OS One 64: the plasma effect animates in its window on the desktop (`docs/qrxos4-desktop-plasma.png`, about 5 pictures a second on one core) and on the host |
-| BoingDemo (demo/intro) | SDL, TrueType scroller, PNG, ahi.device | Runs on the host: both Boing balls and the scroll text (`docs/qrxos4-boingdemo-headless.png`); no sound; not yet seen in QRX OS One 64 |
-| LBreakout2 2.5beta (game/action) | SDL 1.2, threads, ahi.device | Runs on the host to its main menu (`docs/qrxos4-lbreakout2-headless.png`); in QRX OS One 64 it stops after starting its SDL thread (under investigation) |
-| OpenTyrian (game/shmup) | SDL 1.2, 8-bit display, audio thread | Starts, asks its Christmas question, initialises audio and draws its first screens; the intro stays dark (under investigation) |
+| BoingDemo (demo/intro) | SDL, TrueType scroller, PNG, IT module, ahi.device | Runs in QRX OS One 64 on the desktop (`docs/qrxos4-desktop-boingdemo.png`, 2 cores) and on the host (`docs/qrxos4-boingdemo-headless.png`); no sound |
+| LBreakout2 2.5beta (game/action) | SDL 1.2, threads, ahi.device | Runs in QRX OS One 64 to its main menu on the desktop (`docs/qrxos4-desktop-lbreakout2.png`, 2 cores) and on the host (`docs/qrxos4-lbreakout2-headless.png`) |
+| OpenTyrian (game/shmup) | SDL 1.2, 8-bit display, audio thread | Runs on the host to its title menu (Eclipse logo, then the menu, `docs/qrxos4-opentyrian-headless.png`) |
 | MilkyTracker SDL2 (audio/tracker) | SDL 2 | Starts; its window needs minigl.library (OpenGL), not done |
 | Hurrican (game/action) | dynamically linked, libboostyGfx (Warp3D) | Needs Warp3D, not done |
 
@@ -175,10 +175,51 @@ NP_NotifyOnDeathSigTask, icon.library default icons, and in QRXMorphOS' schedule
 the current task while it waits wakes it, WaitIO uses up its port's signal. On the host, Amiga
 names are found whatever their case ("data" is "Data").
 
-In QRX OS One 64 the desktop runs with one core for these tests: with two, AROS of 2026-11-29
-reports "ReleaseSemaphore called in supervisor mode" and stops (the SMP fix in AROS 87ebaa4).
+QRX OS One 64 needs the AROS of 2026-11-30 or later (the SMP fix 87ebaa4, prebuilt in
+`prebuilt-toolchains` f5fa148): with the kickstart of 2026-11-29 and two cores the system reports
+"ReleaseSemaphore called in supervisor mode" and stops. With the new kickstart the desktop runs
+these programs on two cores.
+
+Two more things the games showed: `Seek` to OFFSET_BEGINNING (-1) went to AROS' dos as the mode
+of the call before (the -1 was taken for "leave the register"), and every newlib call leaves the
+PowerPC door in QRX OS One 64, so fgetc/getc/feof now read a 4 KB buffer in the FILE on the
+PowerPC side (BoingDemo reads its 3.4 MB module a byte at a time). graphics WaitTOF lets the
+program's other tasks run until the next frame: SDL's thread waits in a WaitTOF loop, and as the
+host's WaitTOF holds every task of the program while the task keeps its time slice (counted in
+instructions), LBreakout2's main task never ran again.
 
 Testing on the host without a display: `QRX_OS4_HEADLESS=file.ppm` (the window as a picture),
 `QRX_OS4_HEADLESS_SERIES=1` (also file.NNN.ppm every second), `QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y"`
 (keys and mouse clicks for the window after it opened).
 
+
+### The amiga-news.de releases of late November 2026 (2026-12-01)
+
+The OS4Depot uploads listed by amiga-news.de (AN-2026-11-00174 and AN-2026-12-00001), tested on
+the host and in QRX OS One 64 (2 cores):
+
+| Release | Kind | Result |
+| --- | --- | --- |
+| AmiCommander 0.27.50 | ReAction, two file listers | Runs in QRX OS One 64 on the desktop with both directory listings, all buttons and the clock (`docs/qrxos4-desktop-amicommander.png`) |
+| FjordSwarm | ReAction, BitTorrent client | Runs on the desktop: the whole window with its queue, buttons and gauge (`docs/qrxos4-desktop-fjordswarm-vfm.png`) |
+| VagaFileManager | ReAction | Runs on the desktop (behind FjordSwarm in the same picture) |
+| Formbrod | ReAction, video editor, pthreads, ARexx | Runs on the desktop (`docs/qrxos4-desktop-formbrod.png`); its speedbar toolbar stays empty |
+| WebKitty | clib4 2.5, ReAction | Runs on the desktop to its first-start window ("Converting the ad filter list", progress bar); the browser window after it not reached in the test time |
+| Amigram | gadtools, Workbench start | Runs on the host (`QRX_OS4_WB=1`) |
+| OpenD2K | SDL | Runs on the host to its window; needs the original Dune 2000 data |
+| LibreSprite | SDL, large C++ program | Runs on the host; in QRX OS One 64 still loading after 10 minutes |
+| 7-Zip with UI | clib4 | Exits with 20, cause not found |
+| AmiArcadia | ReAction | The OS4Depot archive lacks its sounds, icons and configurations (a separate Aminet archive) |
+| The Battle for Wesnoth | SDL 2, C++ | Ends with a call through a wrong library base (workbench.library -270), not found yet |
+| Video Vortex 2.0 | YouTube front end | Crashes on a NULL pointer at its start; needs YT, FFmpeg and AmiSSL as well |
+| Accord, LumiGram, Installer LG, Vault 1.30 | MUI | MUI (an MUI to Zune bridge) is not done for QRXOS4; Accord also needs openssl |
+| Amelinium | needs asl/AmiSSL | Not working yet |
+| webp.datatype, ODFileSystem | datatype, file system | Not programs; QRXOS4 loads neither datatypes nor file systems |
+| clib4 2.5, pixman | shared libraries | Used for WebKitty and the tests (`LIBS:`) |
+
+What it took: dos DateToStr, intuition DoGadgetMethodA for ReAction objects, listbrowser columns
+in the SDK's packed `struct ColumnInfo` (10 bytes), LBNCA_CopyText before LBNCA_Text, list
+entries drawn without key marks ('_' is a letter there), buttons showing the text of their
+GA_Image label.image (AmiCommander builds its buttons that way when it finds AISS pictures), and
+directory listings of a volume root under AROS ("SYS:/name" is the parent of SYS: there, so every
+entry was skipped).

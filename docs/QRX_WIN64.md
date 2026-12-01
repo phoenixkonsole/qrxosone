@@ -57,49 +57,47 @@ Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
 
 ## Spotify (Stand 2026-12-01)
 
-Der Spotify-Installer (`SpotifyFullSetupX64.exe`) läuft vollständig durch. Spotify selbst läuft so:
+![Spotify auf qrx-win64](qrx-win64-spotify.png)
+
+Spotify für Windows x64 läuft auf qrx-win64 bis zu seinem Fenster: Chromium/CEF startet vollständig,
+die Oberfläche wird über ANGLE und SwiftShader (Vulkan auf der CPU, von Spotify mitgeliefert) gerendert,
+und Spotify zeigt sein Hauptfenster mit den eigenen Fenster-Schaltflächen. Weiter kommt es ohne Netz nicht:
+In der Sandbox gibt es keine Verbindung zu Spotifys Servern (Winsock der HLE läuft über die ARMithlon-Door).
 
 ```
-QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe \
-    --no-sandbox --single-process --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
-    --disable-gpu-compositing --ipc-connection-timeout=3600
+QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
+    --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --ipc-connection-timeout=3600 \
+    --force-device-scale-factor=1
 ```
 
 * `--single-process`: Renderer, GPU, Viz, Netzwerkdienst und Utility-Prozesse laufen als Threads im selben
-  Prozess (rund 85 Threads); Kindprozesse über Prozessgrenzen gibt es noch nicht.
-* ANGLE ist in libcef eingebaut; `--use-angle=swiftshader` rendert über `vk_swiftshader.dll`, das Spotify
-  mitliefert (Vulkan auf der CPU), ohne D3D11.
+  Prozess (rund 90 Threads); Kindprozesse über Prozessgrenzen gibt es noch nicht.
+* `--use-angle=swiftshader`: ANGLE ist in libcef eingebaut; ohne D3D11 bleibt nur SwiftShader.
 * `QRX_W64_TIME_SCALE`: Die Uhr des Programms (QPC, GetTickCount, alle Timeouts) läuft langsamer als die
-  echte, damit feste Zeitgrenzen (Chromium: 15 s bis ein Kindthread verbunden ist) auf der emulierten
-  Maschine reichen. Die Wanduhr bleibt echt.
+  echte, damit Chromiums feste Zeitgrenzen auf der emulierten Maschine reichen. Die Wanduhr bleibt echt.
+* `--ipc-connection-timeout`: Chromiums Frist für die Verbindung eines Kindthreads (Standard 15 s).
+* `--force-device-scale-factor=1`: Skalierung fest (DPI-Funktionen melden 96 DPI).
 
-Stand: Chromium startet vollständig (Profil, SQLite-Datenbanken, Caches, Mojo), Spotify lädt seine
-Oberfläche (`Apps/login.spa`), der Renderer führt das JavaScript aus (Milliarden Instruktionen). Das
-Hauptfenster wird angelegt, aber noch nicht gezeigt: Spotify wartet danach auf etwas, das noch fehlt.
-Netzwerk gibt es in der Sandbox nicht (Winsock der HLE läuft über die ARMithlon-Door); HTTP über WinRT
-wird mit 503 beantwortet.
+Was dafür nötig war (Auswahl):
 
-Neu in der Brücke und der HLE dafür:
-
-* **DirectWrite** (`win64/dwrite.inc`, mit FreeType, Build mit `-DQRX_FREETYPE -lfreetype`): Factory,
-  Systemschriften des Hosts unter Windows-Namen, Font/FontFace, Glyph-Run-Analyse, Outlines, Fallback,
-  GDI-Interop, eigene Font-Loader (Webfonts), Number Substitution.
+* **DirectWrite** (`win64/dwrite.inc`, FreeType, Build mit `-DQRX_FREETYPE -lfreetype`).
 * **Warten wie unter Windows**: eine Sync-Implementierung (compat.c) mit W/Ex-Formen, Waitable Timern,
   Mutex-Besitzern und Handle-Referenzen; echtes Blockieren in `WaitFor*`, `MsgWaitForMultipleObjects(Ex)`,
-  `WSAWaitForMultipleEvents` über den kooperativen Scheduler; Fensternachrichten, Timer und WM_PAINT gehen an
-  den Thread, dem das Fenster gehört.
-* **I/O Completion Ports** und **Named Pipes im Prozess** (`win64/pipes.inc`) mit overlapped I/O.
-* **Sections** mit Zugriffsrechten pro Handle und eigenen Adressen je View (Alias-Seiten), Referenzzählung;
-  `VirtualAlloc2` (Ausrichtung, Platzhalter); `VirtualQuery` für Thread-Stacks und Images.
-* **WinRT**: `HttpClient`/`Uri`/`HttpStringContent`, `BluetoothAdapter`, Media-Transport-Controls und
-  Timeline-Properties als „akzeptierende“ Klassen (`win64/winrt_accept.inc`), `CoGetObjectContext`.
-* 256 Threads mit Wiederverwendung, 64-Bit-`Get/SetWindowLongPtr`, ACLs, SDDL-SIDs, Known Folders,
-  `ReadFile`/`WriteFile` an OVERLAPPED-Offsets (SQLite), Versionsressourcen im Windows-Layout, Laufwerk C:
-  aus dem Installationsort, Log-Grenze (`QRX_WIN_LOG_MAX`).
+  `WSAWaitForMultipleEvents`; blockierte Threads werden nur nach einem möglichen Signal erneut versucht;
+  Nachrichten, Timer und WM_PAINT gehen an den Thread, dem das Fenster gehört.
+* **Fibers** (`CreateFiber(Ex)`, `SwitchToFiber`, ...): SwiftShaders Scheduler (marl) läuft auf Fibers.
+* **I/O Completion Ports**, **Named Pipes im Prozess** (`win64/pipes.inc`).
+* **Sections** mit Zugriffsrechten pro Handle und eigenen Adressen je View; `VirtualAlloc2`.
+* **Heap**: freigegebene Blöcke in Listen je Größenklasse (vorher kostete die Suche 94 % der Laufzeit);
+  Blöcke ab 64 KB eines 64-Bit-Programms liegen über 4 GB.
+* WinRT-Klassen (HttpClient, Uri, Bluetooth, Media-Transport-Controls), `SetEnvironmentVariableW` (ANGLE
+  findet so SwiftShaders Vulkan-ICD), Bildschirm-DC mit Desktop-Fenster, DPI-Funktionen, SPI-Standardwerte.
 
-Diagnose: `-v` protokolliert Fenster, Thread-Namen, Prozessende mit Stack; `QRX_W64_PROGRESS=1` zeigt alle
-30 s, wo jeder Thread steht; `QRX_W64_IOTRACE=1` die Pipe- und IOCP-Abläufe; `QRX_W64_WINRT_TRACE=Klasse`
-ein Spurobjekt für fehlende WinRT-Klassen.
+Diagnose: `-v` (Fenster, Thread-Namen, Prozessende mit Stack, Heap-Stand), `QRX_W64_PROGRESS=1|2`
+(Threads alle 30 s, mit 2 auch ihre Stacks), `QRX_W64_STACK_AT=api` und `QRX_W64_STACK_TID=tid`
+(Aufrufstacks einer API), `QRX_W64_BREAK=adresse`, `QRX_W64_PROF=1`, `QRX_W64_IOTRACE=1`,
+`QRX_W64_WINRT_TRACE=Klasse`, `QRX_W64_EXIT_AFTER=s` (z. B. für gprof), `QRX_WIN_LOG_MAX` (MB).
+Chromiums eigenes Log: `--log-severity=verbose`.
 
-Nächste Schritte: herausfinden, worauf Spotify vor dem Zeigen des Fensters wartet; Leistung (x86-64-JIT,
-die Emulation ist für Chromium noch sehr langsam).
+Nächste Schritte: Netzwerk (Winsock auf dem Host-TCP/IP), Leistung (der x86-64-Kern ist ein Interpreter;
+ein JIT würde SwiftShader und V8 am meisten helfen), echte Kindprozesse.

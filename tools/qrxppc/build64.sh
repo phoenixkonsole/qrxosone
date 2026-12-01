@@ -29,7 +29,7 @@ PPC_SRCS="qrx_ppc.c qrx_ppc_fpu.c qrx_ppc_jit.c"
 PEF_SRCS="qrx_pef.c qrx_macapp.c"
 MM_SRCS="qrx_toolbox.c qrx_mix.c"
 APP_SRCS="qrx_apprun.c qrx_appstub.c"
-MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx_mos_mui.c qrx_mos_native.c qrx_mos_stubs.c qrx_mos_socket.c qrx_ppc_jit64.cpp qrx_ppc_door.c qrx_ppc_a64.c"
+MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx_mos_mui.c qrx_mos_native.c qrx_mos_stubs.c qrx_mos_socket.c qrx_mos_ahi.c qrx_ppc_jit64.cpp qrx_ppc_door.c qrx_ppc_a64.c"
 
 MUSASHI="$BASE/../../upstream/armithlon/2.6/engine/third_party/Musashi"
 GEN_DIR=${MUSASHI_GEN:-$OUT_DIR/m68kgen}
@@ -84,7 +84,7 @@ if [ -f "$BASE/os4gen/qrx_os4_gen.h" ]; then
         OS4_LIBS="$OUT_DIR/libqjpeg.a $OS4_LIBS"
     fi
     EXTRA_CFLAGS=$OS4_CFLAGS EXTRA_LIBS=$OS4_LIBS build QRXOS4 qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c \
-        qrx_os4_gfx.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_boopsi.c qrx_os4_dyn.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
+        qrx_os4_gfx.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_boopsi.c qrx_os4_reaction.c qrx_os4_pthreads.c qrx_os4_dyn.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
 else
     echo "note: QRXOS4 needs os4gen/qrx_os4_gen.h (gen_os4.py, AmigaOS 4.1 SDK)" >&2
 fi

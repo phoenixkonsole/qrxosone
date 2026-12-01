@@ -59,21 +59,33 @@ die AROS nutzt. Pythons Standardbibliothek liegt als vorkompilierter Bytecode in
 - Tasten über die Amiga-Keymap, Mausrad über `NM_WHEEL`, implizites Grab bei gedrückter Taste.
 
 **Python 3.13** (statisch, alle Erweiterungsmodule eingebaut): Zufall vom Host (`arc4random_buf`), 32-Bit-`time_t`,
-kein `fork` (kein `subprocess`), ohne ctypes, decimal, fcntl, mmap.
+ohne ctypes, decimal, fcntl, mmap. Kein `fork`: `subprocess` hat einen AROS-Zweig (`patches/python3.13`), der
+Programme über `_qrxproc` (`qrx/staticpy/qrxproc.c`, `SystemTags`) synchron startet; Ausgaben per `PIPE` laufen
+über temporäre Dateien. Dazu eingebaut: **PySide6 6.8.3 / Shiboken6** (QtCore, QtGui, QtWidgets, QtSvg, QtOpenGL,
+QtPrintSupport, QtUiTools, QtXml, QtConcurrent; ohne QtNetwork), **NumPy 2.2.4** (ohne BLAS/SIMD), **pivy 0.6.10**
+(Coin aus Python) und **packaging 24.2**. Jedes Modul aus `site-packages` wird ein einziges Objekt mit nur seinem
+`PyInit_*` als globalem Symbol (`relink.sh`), damit gleichnamige Hilfsfunktionen nicht kollidieren.
 
 **FreeCAD**: Die Module (Part, Sketcher, PartDesign, …) sind statisch eingebunden und werden vor dem Start des
 Interpreters als eingebaute Python-Module registriert (`qrx/staticpy`). `FC_OS_AROS` gilt zusätzlich zu `FC_OS_LINUX`.
 `/proc/self/exe` ersetzt `FREECAD_EXE` aus dem Startskript. ICU ist durch Qts Unicode-Kategorien ersetzt.
 
-**Enthalten:** Part, PartDesign, Sketcher, Surface, Mesh, Points, Spreadsheet, Measure, Material, TechDraw,
-Import/Export (STEP, IGES, STL, OBJ, BREP, E57), Start.
-**Nicht enthalten:** die Workbenches in Python auf PySide (Draft, BIM, CAM, FEM, Assembly, OpenSCAD, Plot,
-Addon Manager), weil PySide/Shiboken noch nicht portiert ist; FEM und MeshPart (SMESH braucht VTK); alles, was
-andere Programme startet (kein `fork`).
+**FEM**: SMESH (in FreeCAD), VTK 9.6.2 (nur die nötigen Module), Netgen 6.2.2404 im Programm, HDF5 1.14.6 und
+MED 4.1.0; Löser ist **Z88 (Z88OS 15)** als eigenes Programm `bin/z88r`. CalculiX und Elmer sind Fortran und
+fehlen. Netgen 6.2.2404 statt der neueren 2606, deren API FreeCADs NETGENPlugin nicht mehr kennt; FreeCADs Plugin
+baut Netgens Formobjekte jetzt selbst auf (`OCCGeometry::BuildShapes`, Patch an beiden Seiten) und gibt dem Netz
+seine Geometrie mit.
+
+**Enthalten:** Part, PartDesign, Sketcher, Surface, Mesh, MeshPart, Points, Spreadsheet, Measure, Material, TechDraw,
+Draft, BIM (ohne IFC), CAM (mit libarea und Simulator), FEM (Netgen + Z88), Import/Export (STEP, IGES, STL, OBJ,
+BREP, E57), Start.
+**Nicht enthalten:** Assembly, OpenSCAD, Plot, Addon Manager, IFC (IfcOpenShell), FEM-Löser in Fortran
+(CalculiX, Elmer), VTK aus Python (Ergebnis-Filter der FEM).
 
 ## Stand und Tests
 
-Gebaut am 29.11.2026 auf x86-64 (4 Kerne). Getestet im QRX-OS-One-64-Gast auf der x86-64-Engine
+Gebaut am 29.11.2026 auf x86-64 (4 Kerne), Workbenches in Python und FEM am 1.12.2026. Die Tests ab dem 30.11.
+laufen auf dem AROS 64 mit der SMP-Korrektur (Commit 87ebaa4); auf dem älteren System blieb die Oberfläche hängen. Getestet im QRX-OS-One-64-Gast auf der x86-64-Engine
 (`qrx_ec64_run`, 2 Kerne, 2 GB, System per hostfs aus einem Host-Ordner wie auf dem Pi), mit `test/run-pawcad.sh`:
 
 - **Ohne Oberfläche** (`FreeCAD -c test/fctest.py`):
@@ -93,6 +105,23 @@ Gebaut am 29.11.2026 auf x86-64 (4 Kerne). Getestet im QRX-OS-One-64-Gast auf de
 - **Oberfläche** (`test/run-pawcad.sh "" 1800`): PawCAD startet mit Hauptfenster, Menüs, Startseite
   („Welcome to PawCAD“), Berichtsansicht und Logo in der Statusleiste; nach 10 Minuten Emulatorzeit steht
   das Fenster (`docs/armithlon/screenshots/pawcad-gui-start-2026-11-29.png`) und bleibt bis zum Ende stabil.
+- **Workbenches in Python** (`FreeCAD -c test/wbtest.py`): PySide6, Draft, BIM, CAM und MeshPart laden und
+  rechnen; `WBTEST-OK`.
+- **NumPy** (`test/nptest.py`): Summe, Skalarprodukt, `linalg.det`, FFT und Zufallszahlen wie auf dem Host;
+  `NPTEST-OK` nach 25 s.
+- **FEM** (`FreeCAD -c test/pawfemtest.py`): Kragbalken aus Stahl 200×20×20 mm, eingespannt, 1000 N am Ende:
+
+  ```
+  mesh: 865 nodes, 361 volumes (Netgen 107.4 s)
+  subprocess z88r: return code 0, 23 bytes of output
+  results: 1 (Z88 31.1 s)
+  max displacement 0.9514 mm (beam theory 0.952 mm)
+  time 138.6 s
+  FEMTEST-OK
+  ```
+
+  Netgen vernetzt im Programm (Tetraeder 2. Ordnung), Z88 läuft als eigener Prozess, die Durchbiegung trifft
+  die Balkentheorie F·L³/(3·E·I) auf 0,1 %.
 - **Python allein** (`test/pytest.py`): Mathematik, struct, zlib, hashlib, 4 Threads, Dateien, große Allokationen;
   Ergebnisse gleich denen des Hosts.
 - **Qt** (`test/qthello`): Widgets und ein `QOpenGLWidget` auf der GL-Tür im Intuition-Fenster
@@ -124,6 +153,16 @@ harmlos), OCCT ruft das nicht vorhandene `times()` auf (Meldung, ohne Folgen).
    `tools/armithlon/ec64-llvm/llvm-22.1.2-m68k64.patch` (`hasSideEffects = 1`). Alles, was mit dem alten
    Compiler gebaut wurde (GIMP, VLC, libc++), kann denselben Fehler enthalten und sollte neu gebaut werden.
 7. Der Wächter `-Wframe-larger-than` des VLC-Ports ist überholt: Das m68k64-Backend beherrscht Rahmen über 32 KB seit `LEA64far`.
+8. **AROS-pthread: statisch initialisierte Mutexe auf SMP.** Die Oberfläche hing beim Start in etwa 4 von 5 Läufen,
+   beide Kerne in `KrnSpinLock`. Zwei Threads initialisierten denselben `std::mutex` (in Qts `QSemaphore`) gleichzeitig;
+   das spätere Freigeben fand ein kaputtes Semaphor, und `ReleaseSemaphore` löste sein Alert aus, während es selbst
+   den Spinlock der Semaphore hielt. Behoben in `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64.patch` (einmalige
+   Initialisierung unter Sperre; `build-pthread.sh`, Programme nur neu linken). Gefunden über einen RAM-Abzug am Ende
+   (`QRX_EC64_DUMP`) und die Task-Listen von AROS. Offen in exec: Alerts unter gehaltenem Spinlock.
+9. **Netgen 6.2.2404 und FreeCADs NETGENPlugin** passen nicht mehr zusammen: Netgen vernetzt über eigene
+   Kanten-/Flächenobjekte, die das Plugin nie anlegte (Absturz in `OCCSetLocalMeshSize`), und erwartet die Geometrie
+   am Netz (`bad_cast` in `OCCFace::GetBoundary`). Behoben in `patches/netgen` und `patches/freecad`. Gilt auch für
+   FreeCAD auf anderen Systemen mit diesem Netgen.
 
 ## Name und Marke
 

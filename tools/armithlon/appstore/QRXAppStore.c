@@ -382,6 +382,7 @@ static void hit(int x, int y, int w, int h, int act, int arg)
 #include "icon_pawcast.h"
 #include "icon_pawhub.h"
 #include "icon_pawslic3.h"
+#include "icon_pawoffice.h"
 /* a 128 x 128 picture (0xAARRGGBB) scaled to s x s at x, y, each pixel the average of its source area */
 static void picture(const unsigned int *pic, int x, int y, int s)
 {
@@ -454,6 +455,13 @@ static void icon(const App *a, int x, int y, int s)
         /* PawSlic3's printed cat (tools/pawslic3/appstore/branding/pawslic3.svg) has its own light tile */
         rrect(x, y, s, s, r, RGB(253, 253, 255), RGB(230, 235, 245), 255);
         picture(icon_pawslic3, x, y, s);
+        return;
+    }
+    if (!strcmp(a->id, "pawoffice")) {
+        /* PawOffice's page with the paw (tools/pawoffice/branding/pawoffice-icon.svg), on a warm light tile */
+        rrect(x, y, s, s, r, RGB(255, 250, 245), RGB(246, 230, 216), 255);
+        int m = s * 4 / 100;
+        picture(icon_pawoffice, x + m, y + m, s - 2 * m);
         return;
     }
     if (!strcmp(a->id, "pawcad")) {
