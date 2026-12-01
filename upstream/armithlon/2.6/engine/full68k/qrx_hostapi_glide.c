@@ -333,6 +333,57 @@ GF(grTexDownloadMipMap){
     free(px);
     return 0;
 }
+/* ConvertAndDownloadRle (Glide 2.43, Descent 3): (tmu, start, thisLod, largeLod, aspect, format,
+   evenOdd, bm_data, bm_h, u0, v0, width, height, dest_width, dest_height, tlut). bm_data is a
+   Descent RLE bitmap: 4 bytes, then one length byte per row, then the rows; a byte 0xE0+n repeats
+   the next byte n times (n = 0 ends the row). The 8-bit indices go through tlut (16-bit texels
+   in format) into a dest_width x dest_height level, padded with the last column and row. */
+GF(ConvertAndDownloadRle){
+    uint32_t start=a[1],fmt=a[5],bm=a[7],bmh=a[8],u0=a[9],v0=a[10],wd=a[11],ht=a[12],dw=a[13],dh=a[14],tlut=a[15];
+    if(!dw||!dh||dw>2048||dh>2048||!bm||!tlut)return 0;
+    if((int)a[2]!=(int)a[3])return 0;                   /* only the largest level is kept here */
+    uint16_t *lv=calloc((size_t)dw*dh,2);
+    uint8_t *row=malloc(4096),*px=malloc((size_t)dw*dh*4u);
+    if(!lv||!row||!px){free(lv);free(row);free(px);return 0;}
+    uint32_t off=4u+bmh;
+    for(uint32_t i=0;i<v0;i++)off+=x86_rd8(c,bm+4u+i);
+    for(uint32_t y=0;y<ht&&y<dh;y++){
+        uint32_t p=bm+off,n=0;
+        while(n<4096){
+            uint8_t b=x86_rd8(c,p++);
+            if((b&0xE0u)==0xE0u){
+                uint32_t k=b&0x1Fu;
+                if(!k)break;
+                uint8_t v=x86_rd8(c,p++);
+                while(k--&&n<4096)row[n++]=v;
+            }else row[n++]=b;
+            if(n>=u0+wd)break;
+        }
+        for(uint32_t x=0;x<dw;x++){
+            uint32_t sx=x<wd?x:(wd?wd-1:0);
+            uint32_t idx=u0+sx<n?row[u0+sx]:0;
+            lv[y*dw+x]=x86_rd16(c,tlut+idx*2u);
+        }
+        off+=x86_rd8(c,bm+4u+v0+y);
+    }
+    for(uint32_t y=ht;y<dh;y++)if(ht)memcpy(lv+y*dw,lv+(ht-1)*dw,dw*2u);
+    /* the texels as if downloaded: through the common decoder, from a host copy */
+    for(uint32_t i=0;i<dw*dh;i++){
+        uint32_t v=lv[i],r=255,g=255,b=255,al=255;
+        switch(fmt){
+        case 0xA:r=(v>>11)*255/31;g=((v>>5)&63)*255/63;b=(v&31)*255/31;break;
+        case 0xB:al=(v>>15)?255:0;r=((v>>10)&31)*255/31;g=((v>>5)&31)*255/31;b=(v&31)*255/31;break;
+        case 0xC:al=(v>>12)*17;r=((v>>8)&15)*17;g=((v>>4)&15)*17;b=(v&15)*17;break;
+        default:r=(v>>11)*255/31;g=((v>>5)&63)*255/63;b=(v&31)*255/31;break;
+        }
+        px[i*4]=(uint8_t)r;px[i*4+1]=(uint8_t)g;px[i*4+2]=(uint8_t)b;px[i*4+3]=(uint8_t)al;
+    }
+    Slot *s=slot_for(start,dw,dh);
+    s->hg=qrx_hg_texture(s->used?s->hg:0,dw,dh,px,true,true,true);
+    s->start=start;s->w=dw;s->h=dh;s->used=true;
+    free(lv);free(row);free(px);
+    return 0;
+}
 GF(grTexSource){
     uint32_t start=a[1],info=a[3];
     int large=(int)x86_rd32(c,info+4),aspect=(int)x86_rd32(c,info+8);
@@ -495,6 +546,47 @@ GF(grTexDownloadMipMapLevelPartial){
     free(px);
     return 1;
 }
+/* (tmu, start, thisLod, largeLod, aspect, format, evenOdd, data): one whole level; only the
+   largest is kept (Descent 3). */
+GF(grTexDownloadMipMapLevel){
+    if(a[2]!=a[3])return 0;
+    unsigned w,h;
+    tex_dims((int)a[3],(int)a[4],&w,&h);
+    Slot *s=slot_for(a[1],w,h);
+    uint8_t *px=malloc((size_t)w*h*4u);
+    if(!px)return 0;
+    decode(c,a[7],w,h,a[5],px);
+    s->hg=qrx_hg_texture(s->used?s->hg:0,w,h,px,true,true,true);
+    s->start=a[1];s->w=w;s->h=h;s->used=true;
+    free(px);
+    return 0;
+}
+/* (n, index list, vertex list): a fan over vlist[ilist[i]] (Glide 2's vertices are 60 bytes) */
+GF(grDrawPolygon){
+    uint32_t n=a[0];
+    if(n<3||n>4096)return 0;
+    QRXHGVertex first,prev,cur;
+    make(c,a[2]+x86_rd32(c,a[1])*60u,&first);make(c,a[2]+x86_rd32(c,a[1]+4u)*60u,&prev);
+    unsigned o=0;
+    for(uint32_t i=2;i<n;i++){
+        make(c,a[2]+x86_rd32(c,a[1]+i*4u)*60u,&cur);
+        fan[o++]=first;fan[o++]=prev;fan[o++]=cur;
+        prev=cur;
+    }
+    draw(fan,o);
+    return 0;
+}
+GF(grConstantColorValue4){
+    NOARGS;
+    constant[3]=api_float(a[0])/255.f;constant[0]=api_float(a[1])/255.f;
+    constant[1]=api_float(a[2])/255.f;constant[2]=api_float(a[3])/255.f;
+    return 0;
+}
+GF(guEndianSwapBytes){NOARGS;return (a[0]>>8&0xFFu)|(a[0]&0xFFu)<<8;}
+GF(guEndianSwapWords){NOARGS;return a[0]>>16|a[0]<<16;}
+GF(guFogTableIndexToW){NOARGS;float f=fog_index_to_w(a[0]&63u);uint32_t r;memcpy(&r,&f,4);return r;}
+GF(guTexMemQueryAvail){NOARGS;return 4u*1024u*1024u;}
+GF(gr_minus1){NOARGS;return 0xFFFFFFFFu;}
 /* Glide 2's fog tables: 64 entries, entry i for w = fog_index_to_w(i) */
 static void fog_write(x86cpu *c,uint32_t table,int kind,float p0,float p1){
     for(unsigned i=0;i<64u;i++){
@@ -672,7 +764,20 @@ GF(grLfbUnlock){
 const QRXHostApi qrx_api_glide[]={
     API("grLfbWriteRegion",8,grLfbWriteRegion),API("grLfbReadRegion",7,grLfbReadRegion),API("grSstStatus",0,grSstStatus),API("grGammaCorrectionValue",1,gr_noop),
     API("grGetString",1,grGetString),API("grQueryResolutions",2,grQueryResolutions),
-    API("grTexCalcMemRequired",4,grTexCalcMemRequired),API("grTexDownloadMipMapLevelPartial",10,grTexDownloadMipMapLevelPartial),
+    API("grAADrawLine",2,gr_noop),API("grAADrawPoint",1,gr_noop),API("grAADrawPolygon",3,grDrawPolygon),
+    API("grAADrawPolygonVertexList",2,grDrawPlanarPolygonVertexList),API("grAADrawTriangle",6,grDrawTriangle),
+    API("grAlphaControlsITRGBLighting",1,gr_noop),API("grCheckForRoom",1,gr_noop),API("grConstantColorValue4",4,grConstantColorValue4),
+    API("grDisableAllEffects",0,gr_noop),API("grDrawPlanarPolygon",3,grDrawPolygon),API("grDrawPolygon",3,grDrawPolygon),
+    API("grGlideShamelessPlug",1,gr_noop),API("grLfbWriteColorFormat",1,gr_noop),API("grLfbWriteColorSwizzle",2,gr_noop),
+    API("grSplash",5,gr_noop),API("grSstVideoLine",0,gr_noop),API("grTexDetailControl",4,gr_noop),
+    API("grTexDownloadMipMapLevel",8,grTexDownloadMipMapLevel),API("grTexMultibase",2,gr_noop),API("grTexMultibaseAddress",5,gr_noop),
+    API("guAADrawTriangleWithClip",3,grDrawTriangle),API("guAlphaSource",1,gr_noop),API("guColorCombineFunction",1,gr_noop),
+    API("guDrawPolygonVertexListWithClip",2,grDrawPlanarPolygonVertexList),API("guEncodeRLE16",4,gr_noop),
+    API("guEndianSwapBytes",1,guEndianSwapBytes),API("guEndianSwapWords",1,guEndianSwapWords),API("guFogTableIndexToW",1,guFogTableIndexToW),
+    API("guTexChangeAttributes",12,gr_ok),API("guTexCombineFunction",2,gr_noop),API("guTexCreateColorMipMap",0,gr_noop),
+    API("guTexDownloadMipMapLevel",3,gr_noop),API("guTexGetCurrentMipMap",1,gr_minus1),API("guTexGetMipMapInfo",1,gr_noop),
+    API("guTexMemQueryAvail",1,guTexMemQueryAvail),API("grTexNCCTable",2,gr_noop),API("gu3dfGetInfo",2,gr_noop),API("gu3dfLoad",2,gr_noop),
+    API("grTexCalcMemRequired",4,grTexCalcMemRequired),API("ConvertAndDownloadRle",16,ConvertAndDownloadRle),API("grTexDownloadMipMapLevelPartial",10,grTexDownloadMipMapLevelPartial),
     API("guFogGenerateExp",2,guFogGenerateExp),API("guFogGenerateExp2",2,guFogGenerateExp2),API("guFogGenerateLinear",3,guFogGenerateLinear),
     API("grGlideGetState",1,grGlideGetState),API("grGlideSetState",1,grGlideSetState),API("grDrawPoint",1,gr_noop),
     API("grErrorSetCallback",1,gr_noop),API("grHints",2,grHints),API("grSstIdle",0,gr_noop),API("grBufferNumPending",0,gr_noop),API("grTriStats",2,grTriStats),API("grResetTriStats",0,gr_noop),

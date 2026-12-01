@@ -5,6 +5,7 @@
  *   wait MS            advance the virtual clock (timers fire, painting happens)
  *   click X Y [l|r|m]  mouse click at client coordinates of the active window
  *   down X Y [b] / up X Y [b] / move X Y
+ *   rmove DX DY / rdown [b] / rup [b]   relative to the pointer (games that re-centre it)
  *   clickid ID         click the centre of dialog control ID in the active window
  *   key VK [CHAR]      key press (VK hex like 0x0D or decimal), optional character
  *   type TEXT          type characters (digits, letters, + - * / . = etc.)
@@ -15,6 +16,7 @@
  *   text ID            print the text of control ID (0 = active window title)
  *   expect ID TEXT     compare the text of control ID, counted as OK / FAIL
  *   settext ID TEXT    WM_SETTEXT to control ID, looked for in every window
+ *   peek ADDR [N]      log N dwords of guest memory (ADDR may be *P+OFF: the dword at P, plus OFF)
  *   close              WM_CLOSE to the active window
  *   quit               post WM_QUIT
  */
@@ -186,6 +188,14 @@ static int hl_wait(qwin *w, uint32_t timeout, qevent *ev)
         while (isspace((unsigned char)*rest)) rest++;
         memset(ev, 0, sizeof(*ev));
         if (!strcmp(cmd, "wait")) { g_hl.pending = strtoull(rest, NULL, 0); if (!g_hl.pending) g_hl.pending = 1; continue; }
+        if (!strcmp(cmd, "rmove") || !strcmp(cmd, "rdown") || !strcmp(cmd, "rup")) {   /* relative to where the pointer is */
+            char b = 'l';
+            if (cmd[1] == 'm') sscanf(rest, "%d %d", &ev->x, &ev->y); else sscanf(rest, "%c", &b);
+            ev->button = b == 'r' ? 2 : b == 'm' ? 3 : 1;
+            ev->arg[0] = 'r';
+            ev->type = cmd[1] == 'm' ? QE_MOUSEMOVE : cmd[1] == 'd' ? QE_MOUSEDOWN : QE_MOUSEUP;
+            return 1;
+        }
         if (!strcmp(cmd, "click") || !strcmp(cmd, "down") || !strcmp(cmd, "up") || !strcmp(cmd, "move")) {
             char b = 'l';
             sscanf(rest, "%d %d %c", &ev->x, &ev->y, &b);
@@ -231,6 +241,7 @@ static int hl_wait(qwin *w, uint32_t timeout, qevent *ev)
             ev->type = QE_SETTEXT;
             return 1;
         }
+        if (!strcmp(cmd, "peek")) { ev->type = QE_PEEK; snprintf(ev->arg, sizeof(ev->arg), "%s", rest); return 1; }
         if (!strcmp(cmd, "snap")) {
             ev->type = QE_SNAP;
             if (rest[0] == '/') snprintf(ev->arg, sizeof(ev->arg), "%s", rest);

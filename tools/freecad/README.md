@@ -39,6 +39,11 @@ tools/freecad/build.sh                      # alles nach /opt/qrx-os-one/freecad
 tools/freecad/package-appstore.sh OUT 1     # OUT/pawcad-1.1.3-qrx64-1.tar.xz, Größe, SHA-256
 ```
 
+Das Paket von 2026-12-01: 128 682 648 Bytes, installiert 928 040 235 Bytes, SHA-256
+`556487d007288113a5c842d361a1f509482c9aac03d5eb7b0966e0731728aa95`; im Katalog des App Store
+(`tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv`, Kategorie Create). Es muss noch an das GitHub-Release
+`appstore-pawcad-1.1.3-1` gehängt werden; bis dahin schlägt der Download fehl und es wird nichts installiert.
+
 `build.sh -f PAKET` baut ein Paket neu. Name und App-ID stehen in `env.sh` (`FC_APP_NAME`, `FC_APP_ID`).
 
 ## Wie die Portierung aufgebaut ist
@@ -105,6 +110,19 @@ laufen auf dem AROS 64 mit der SMP-Korrektur (Commit 87ebaa4); auf dem älteren 
 - **Oberfläche** (`test/run-pawcad.sh "" 1800`): PawCAD startet mit Hauptfenster, Menüs, Startseite
   („Welcome to PawCAD“), Berichtsansicht und Logo in der Statusleiste; nach 10 Minuten Emulatorzeit steht
   das Fenster (`docs/armithlon/screenshots/pawcad-gui-start-2026-11-29.png`) und bleibt bis zum Ende stabil.
+- **BIM in der Oberfläche** (`test/run-pawcad.sh /APPS/pawcad/guitest.py 2400`): PawCAD aktiviert die
+  BIM-Workbench, legt ein Dokument „Haus“ mit einer Wand (Draft-Linienzug 4×3 m, 200 mm dick, 2,6 m hoch) und
+  einem Tisch an, schließt die Startseite und zeigt das Modell isometrisch in der 3D-Ansicht (Coin über die
+  GL-Tür, Navigationswürfel; `docs/armithlon/screenshots/pawcad-gui-bim-2026-12-01.png`):
+
+  ```
+  GUITEST: workbench BIMWorkbench
+  GUITEST: wall volume 7.28 m3, objects 3
+  GUITEST-OK
+  ```
+
+  Dafür nötig waren: der pthread-Fehler unter SMP (Befund 8), Coins Abfrage des aktuellen GL-Kontexts (Befund 10)
+  und BIM ohne Addon-Manager und IfcOpenShell (`ifc_openshell.py`, `ifc_observer.py`).
 - **Workbenches in Python** (`FreeCAD -c test/wbtest.py`): PySide6, Draft, BIM, CAM und MeshPart laden und
   rechnen; `WBTEST-OK`.
 - **NumPy** (`test/nptest.py`): Summe, Skalarprodukt, `linalg.det`, FFT und Zufallszahlen wie auf dem Host;
@@ -163,6 +181,10 @@ harmlos), OCCT ruft das nicht vorhandene `times()` auf (Meldung, ohne Folgen).
    Kanten-/Flächenobjekte, die das Plugin nie anlegte (Absturz in `OCCSetLocalMeshSize`), und erwartet die Geometrie
    am Netz (`bad_cast` in `OCCFace::GetBoundary`). Behoben in `patches/netgen` und `patches/freecad`. Gilt auch für
    FreeCAD auf anderen Systemen mit diesem Netgen.
+10. **Coin kennt den aktuellen GL-Kontext nur über GLX, WGL, EGL und CGL**: `coin_gl_current_context()` lieferte
+    auf AROS immer NULL, die erste 3D-Ansicht brach mit der Assertion „Must have a current GL context“ ab. Das
+    AROS-Plattform-Plugin von Qt merkt sich jetzt den Kontext, den es aktuell macht (`qrx_qgl_current`), Coin liest
+    ihn über eine schwache Referenz (`patches/coin3`, `qrx/qpa-aros/qarosglcontext.cpp`).
 
 ## Name und Marke
 

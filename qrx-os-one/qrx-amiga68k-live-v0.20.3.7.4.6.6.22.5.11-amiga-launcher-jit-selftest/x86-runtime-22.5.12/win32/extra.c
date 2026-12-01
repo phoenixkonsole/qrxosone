@@ -454,7 +454,7 @@ const qhle qw_extra[] = {
     U("ChangeDisplaySettingsA", x_ok0, 2), U("EnumDisplaySettingsA", x_EnumDisplaySettingsA, 3), U("ClipCursor", x_ok1, 1),
     U("CreateCursor", x_CreateCursor, 7), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
     U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
-    U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8), U("SetCursorPos", x_ok1, 2),
+    U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),
     U("ToUnicode", x_ToUnicode, 6), U("WindowFromPoint", x_WindowFromPoint, 2), U("GetLastActivePopup", x_GetLastActivePopup, 1),
     G("CreateDIBSection", x_CreateDIBSection, 6), G("GetDIBits", x_GetDIBits, 7), G("GetDeviceGammaRamp", x_ok0, 2),
     G("SetDeviceGammaRamp", x_ok0, 2), G("GetSystemPaletteEntries", qw_gdi_GetSystemPaletteEntries, 4), G("GetSystemPaletteUse", x_ok1, 1),
