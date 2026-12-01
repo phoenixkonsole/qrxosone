@@ -1,8 +1,13 @@
 # PawCAD with the GUI in QRX OS One 64: BIM and Draft workbenches, a small model in the 3D view
+import sys
 import FreeCAD as App, FreeCADGui as Gui, Part
-print("GUITEST: start")
+def say(text):   # print goes to the Report view in the GUI; this goes to the log too
+    print(text)
+    if sys.__stdout__:
+        sys.__stdout__.write(text + "\n"); sys.__stdout__.flush()
+say("GUITEST: start")
 Gui.activateWorkbench("BIMWorkbench")
-print("GUITEST: workbench", Gui.activeWorkbench().name())
+say("GUITEST: workbench " + Gui.activeWorkbench().name())
 doc = App.newDocument("Haus")
 import Arch, Draft
 line = Draft.make_wire([App.Vector(0, 0, 0), App.Vector(4000, 0, 0), App.Vector(4000, 3000, 0),
@@ -13,5 +18,5 @@ box.Placement.Base = App.Vector(1400, 1100, 0)
 doc.recompute()
 v = Gui.ActiveDocument.ActiveView
 v.viewIsometric(); v.fitAll()
-print("GUITEST: wall volume %.2f m3, objects %d" % (wall.Shape.Volume / 1e9, len(doc.Objects)))
-print("GUITEST-OK")
+say("GUITEST: wall volume %.2f m3, objects %d" % (wall.Shape.Volume / 1e9, len(doc.Objects)))
+say("GUITEST-OK")

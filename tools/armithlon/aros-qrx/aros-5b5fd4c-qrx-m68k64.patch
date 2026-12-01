@@ -9237,10 +9237,146 @@ index 6b67c3f433..1e2321a311 100644
  struct TagItem
  {
 diff --git a/compiler/pthread/pthread.c b/compiler/pthread/pthread.c
-index 11f4e00f78..b2c4921c91 100644
+index 11f4e00f78..a50bdc0ef4 100644
 --- a/compiler/pthread/pthread.c
 +++ b/compiler/pthread/pthread.c
-@@ -819,6 +819,13 @@ int pthread_attr_setstack(pthread_attr_t *attr, void *stackaddr, size_t stacksiz
+@@ -55,6 +55,85 @@ int SemaphoreIsInvalid(struct SignalSemaphore *sem)
+     return (!sem || sem->ss_Link.ln_Type != NT_SIGNALSEM || sem->ss_WaitQueue.mlh_Tail != NULL);
+ }
+ 
++/*
++ * QRX: statically initialised mutexes, condition variables and rwlocks (PTHREAD_*_INITIALIZER,
++ * std::mutex, ...) get their semaphore on first use. Two threads that came here at the same time
++ * both initialised it, on a SMP system: the second InitSemaphore() wiped out the first thread's
++ * ownership, and its unlock then found a corrupt semaphore (ReleaseSemaphore's AN_SemCorrupt).
++ * The initialisation is now made once, under a lock, and the semaphore becomes valid
++ * (ln_Type = NT_SIGNALSEM) only when all of it is written.
++ */
++static volatile int lazy_lock;
++
++static void lazy_enter(void)
++{
++    Forbid();
++    while (__atomic_exchange_n(&lazy_lock, 1, __ATOMIC_ACQUIRE))
++        ;
++}
++
++static void lazy_leave(void)
++{
++    __atomic_store_n(&lazy_lock, 0, __ATOMIC_RELEASE);
++    Permit();
++}
++
++static int lazy_needed(struct SignalSemaphore *sem)
++{
++    int invalid = SemaphoreIsInvalid(sem);
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    return invalid;
++}
++
++static void lazy_semaphore(struct SignalSemaphore *sem)
++{
++    __atomic_store_n(&sem->ss_Link.ln_Type, NT_UNKNOWN, __ATOMIC_RELAXED);
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++    sem->ss_WaitQueue.mlh_Head = (struct MinNode *)&sem->ss_WaitQueue.mlh_Tail;
++    sem->ss_WaitQueue.mlh_Tail = NULL;
++    sem->ss_WaitQueue.mlh_TailPred = (struct MinNode *)&sem->ss_WaitQueue.mlh_Head;
++    sem->ss_NestCount = 0;
++    sem->ss_Owner = NULL;
++    sem->ss_QueueCount = -1;
++    __atomic_store_n(&sem->ss_Link.ln_Type, NT_SIGNALSEM, __ATOMIC_RELEASE);
++}
++
++void _pthread_mutex_lazyinit(pthread_mutex_t *mutex)
++{
++    if (!lazy_needed(&mutex->semaphore))
++        return;
++    lazy_enter();
++    if (SemaphoreIsInvalid(&mutex->semaphore))
++    {
++        mutex->incond = 0;
++        lazy_semaphore(&mutex->semaphore);
++    }
++    lazy_leave();
++}
++
++void _pthread_cond_lazyinit(pthread_cond_t *cond)
++{
++    if (!lazy_needed(&cond->semaphore))
++        return;
++    lazy_enter();
++    if (SemaphoreIsInvalid(&cond->semaphore))
++    {
++        NEWLIST((struct List *)&cond->waiters);
++        lazy_semaphore(&cond->semaphore);
++    }
++    lazy_leave();
++}
++
++void _pthread_rwlock_lazyinit(pthread_rwlock_t *lock)
++{
++    if (!lazy_needed(&lock->semaphore))
++        return;
++    lazy_enter();
++    if (SemaphoreIsInvalid(&lock->semaphore))
++        lazy_semaphore(&lock->semaphore);
++    lazy_leave();
++}
++
+ int SemaphoreIsMine(struct SignalSemaphore *sem)
+ {
+     struct Task *me;
+@@ -553,8 +632,7 @@ int pthread_rwlock_tryrdlock(pthread_rwlock_t *lock)
+         return EINVAL;
+ 
+     // initialize static rwlocks
+-    if (SemaphoreIsInvalid(&lock->semaphore))
+-        pthread_rwlock_init(lock, NULL);
++    _pthread_rwlock_lazyinit(lock);
+ 
+     ret = AttemptSemaphoreShared(&lock->semaphore);
+ 
+@@ -571,8 +649,7 @@ int pthread_rwlock_trywrlock(pthread_rwlock_t *lock)
+         return EINVAL;
+ 
+     // initialize static rwlocks
+-    if (SemaphoreIsInvalid(&lock->semaphore))
+-        pthread_rwlock_init(lock, NULL);
++    _pthread_rwlock_lazyinit(lock);
+ 
+     ret = AttemptSemaphore(&lock->semaphore);
+ 
+@@ -589,8 +666,7 @@ int pthread_rwlock_rdlock(pthread_rwlock_t *lock)
+     pthread_testcancel();
+ 
+     // initialize static rwlocks
+-    if (SemaphoreIsInvalid(&lock->semaphore))
+-        pthread_rwlock_init(lock, NULL);
++    _pthread_rwlock_lazyinit(lock);
+ 
+     // "Results are undefined if the calling thread holds a write lock on rwlock at the time the call is made."
+     /*
+@@ -637,8 +713,7 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *lock)
+     pthread_testcancel();
+ 
+     // initialize static rwlocks
+-    if (SemaphoreIsInvalid(&lock->semaphore))
+-        pthread_rwlock_init(lock, NULL);
++    _pthread_rwlock_lazyinit(lock);
+ 
+     if (SemaphoreIsMine(&lock->semaphore))
+         return EDEADLK;
+@@ -679,8 +754,7 @@ int pthread_rwlock_unlock(pthread_rwlock_t *lock)
+         return EINVAL;
+ 
+     // initialize static rwlocks
+-    if (SemaphoreIsInvalid(&lock->semaphore))
+-        pthread_rwlock_init(lock, NULL);
++    _pthread_rwlock_lazyinit(lock);
+ 
+     //if (!SemaphoreIsMine(&lock->semaphore))
+     // if no one has obtained the semaphore don't unlock the rwlock
+@@ -819,6 +893,13 @@ int pthread_attr_setstack(pthread_attr_t *attr, void *stackaddr, size_t stacksiz
      if (attr == NULL || (stackaddr != NULL && stacksize == 0))
          return EINVAL;
  
@@ -9388,11 +9524,39 @@ index e9ef9799f1..35f5a5f5c0 100644
  
      return 0;
  }
+diff --git a/compiler/pthread/pthread_cond_broadcast.c b/compiler/pthread/pthread_cond_broadcast.c
+index f4feae2c01..de0ddc40ed 100644
+--- a/compiler/pthread/pthread_cond_broadcast.c
++++ b/compiler/pthread/pthread_cond_broadcast.c
+@@ -33,8 +33,7 @@ int _pthread_cond_broadcast(pthread_cond_t *cond, BOOL onlyfirst)
+         return EINVAL;
+ 
+     // initialize static conditions
+-    if (SemaphoreIsInvalid(&cond->semaphore))
+-        pthread_cond_init(cond, NULL);
++    _pthread_cond_lazyinit(cond);
+ 
+     // signal the waiting threads 
+     ObtainSemaphore(&cond->semaphore);
+diff --git a/compiler/pthread/pthread_cond_timedwait.c b/compiler/pthread/pthread_cond_timedwait.c
+index fdbb7288dd..2d5352931a 100644
+--- a/compiler/pthread/pthread_cond_timedwait.c
++++ b/compiler/pthread/pthread_cond_timedwait.c
+@@ -41,8 +41,7 @@ int _pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const
+         return EINVAL;
+ 
+     // initialize static conditions
+-    if (SemaphoreIsInvalid(&cond->semaphore))
+-        pthread_cond_init(cond, NULL);
++    _pthread_cond_lazyinit(cond);
+ 
+     task = GET_THIS_TASK;
+ 
 diff --git a/compiler/pthread/pthread_create.c b/compiler/pthread/pthread_create.c
 index 55281387ac..c85ded312c 100644
 --- a/compiler/pthread/pthread_create.c
 +++ b/compiler/pthread/pthread_create.c
-@@ -113,29 +113,43 @@
+@@ -113,29 +113,43 @@ static void StarterFunc(void)
  
      // destroy all non-NULL TLS key values
      // since the destructors can set the keys themselves, we have to do multiple iterations
@@ -9441,7 +9605,7 @@ index 55281387ac..c85ded312c 100644
      }
      else
      {
-@@ -174,7 +188,7 @@
+@@ -174,7 +188,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*start)
      inf->start = start;
      inf->arg = arg;
      inf->parent = GET_THIS_TASK;
@@ -9451,7 +9615,7 @@ index 55281387ac..c85ded312c 100644
          inf->attr = *attr;
      else
 diff --git a/compiler/pthread/pthread_intern.h b/compiler/pthread/pthread_intern.h
-index f91f3c55cf..1759b64529 100644
+index f91f3c55cf..6807aea17e 100644
 --- a/compiler/pthread/pthread_intern.h
 +++ b/compiler/pthread/pthread_intern.h
 @@ -1,3 +1,5 @@
@@ -9460,6 +9624,58 @@ index f91f3c55cf..1759b64529 100644
  /*
    Copyright (C) 2014 Szilard Biro
    Copyright (C) 2018 Harry Sintonen
+@@ -130,6 +132,9 @@ extern struct SignalSemaphore tls_sem;
+ /* .c */
+ extern int SemaphoreIsInvalid(struct SignalSemaphore *sem);
+ extern int SemaphoreIsMine(struct SignalSemaphore *sem);
++extern void _pthread_mutex_lazyinit(pthread_mutex_t *mutex);
++extern void _pthread_cond_lazyinit(pthread_cond_t *cond);
++extern void _pthread_rwlock_lazyinit(pthread_rwlock_t *lock);
+ extern ThreadInfo *GetThreadInfo(pthread_t thread);
+ extern pthread_t GetThreadId(struct Task *task);
+ 
+diff --git a/compiler/pthread/pthread_mutex_lock.c b/compiler/pthread/pthread_mutex_lock.c
+index da260330c7..bfe4514aa7 100644
+--- a/compiler/pthread/pthread_mutex_lock.c
++++ b/compiler/pthread/pthread_mutex_lock.c
+@@ -35,8 +35,7 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
+     sem = &mutex->semaphore;
+ 
+     // initialize static mutexes
+-    if (SemaphoreIsInvalid(sem))
+-        _pthread_mutex_init(mutex, NULL, TRUE);
++    _pthread_mutex_lazyinit(mutex);
+ 
+     // normal mutexes would simply deadlock here
+     if (mutex->kind == PTHREAD_MUTEX_ERRORCHECK && SemaphoreIsMine(sem))
+diff --git a/compiler/pthread/pthread_mutex_trylock.c b/compiler/pthread/pthread_mutex_trylock.c
+index a31a32812d..892ff3170c 100644
+--- a/compiler/pthread/pthread_mutex_trylock.c
++++ b/compiler/pthread/pthread_mutex_trylock.c
+@@ -33,8 +33,7 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex)
+         return EINVAL;
+ 
+     // initialize static mutexes
+-    if (SemaphoreIsInvalid(&mutex->semaphore))
+-        _pthread_mutex_init(mutex, NULL, TRUE);
++    _pthread_mutex_lazyinit(mutex);
+ 
+     if (mutex->kind != PTHREAD_MUTEX_RECURSIVE && SemaphoreIsMine(&mutex->semaphore))
+         return EBUSY;
+diff --git a/compiler/pthread/pthread_mutex_unlock.c b/compiler/pthread/pthread_mutex_unlock.c
+index 94bc2dc1a5..5575824883 100644
+--- a/compiler/pthread/pthread_mutex_unlock.c
++++ b/compiler/pthread/pthread_mutex_unlock.c
+@@ -31,8 +31,7 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
+         return EINVAL;
+ 
+     // initialize static mutexes
+-    if (SemaphoreIsInvalid(&mutex->semaphore))
+-        _pthread_mutex_init(mutex, NULL, TRUE);
++    _pthread_mutex_lazyinit(mutex);
+ 
+     if (mutex->kind != PTHREAD_MUTEX_NORMAL && !SemaphoreIsMine(&mutex->semaphore))
+         return EPERM;
 diff --git a/compiler/pthread/sched.c b/compiler/pthread/sched.c
 index b5274f008f..7facfc58cf 100644
 --- a/compiler/pthread/sched.c

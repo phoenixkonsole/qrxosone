@@ -37,5 +37,5 @@ rm -f "$W/libpthread.a"
 cp "$W/libpthread.a" "$SDK/lib/libpthread.a"
 cp pthread.h sched.h semaphore.h "$SDK/include/" 2>/dev/null || true
 # a marker for scripts that need this library (tools/aresav/build-deps.sh): TLS destructors run unlocked
-echo "qrx-pthread: TLS destructors without tls_sem (aros-5b5fd4c-qrx-m68k64.patch)" > "$SDK/lib/libpthread.qrx"
+echo "qrx-pthread: TLS destructors without tls_sem, static mutexes initialised once (aros-5b5fd4c-qrx-m68k64.patch)" > "$SDK/lib/libpthread.qrx"
 echo "libpthread.a: ${#objs[@]} objects -> $SDK/lib/libpthread.a"

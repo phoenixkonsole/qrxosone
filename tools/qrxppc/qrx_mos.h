@@ -42,7 +42,7 @@
 #include "qrx_ppc.h"
 
 #define QRX_MOS_DEFAULT_MEM (96u * 1024u * 1024u)
-#define QRX_MOS_STACK_SIZE (512u * 1024u)
+#define QRX_MOS_STACK_SIZE (2048u * 1024u)   /* AmigaOS 4 programs ask for up to 1-2 MB ($STACK:) */
 #define QRX_MOS_MAX_SECTIONS 64u
 #define QRX_MOS_MAX_FILES 64u
 #define QRX_MOS_MAX_LOCKS 256u

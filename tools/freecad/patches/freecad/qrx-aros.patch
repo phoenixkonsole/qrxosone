@@ -601,6 +601,21 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
  #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
      setlocale(LC_ALL, "");       // use native environment settings
      setlocale(LC_NUMERIC, "C");  // except for numbers to not break XML import
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/BIM/nativeifc/ifc_openshell.py b/src/Mod/BIM/nativeifc/ifc_openshell.py
+--- a/src/Mod/BIM/nativeifc/ifc_openshell.py
++++ b/src/Mod/BIM/nativeifc/ifc_openshell.py
+@@ -28,7 +28,10 @@
+ 
+ import FreeCAD
+ import FreeCADGui
+-from addonmanager_utilities import create_pip_call
++try:  # QRX: PawCAD ships without the Addon Manager (and without pip)
++    from addonmanager_utilities import create_pip_call
++except ImportError:
++    create_pip_call = None
+ 
+ translate = FreeCAD.Qt.translate
+ QT_TRANSLATE_NOOP = FreeCAD.Qt.QT_TRANSLATE_NOOP
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Fem/App/HypothesisPy.cpp b/src/Mod/Fem/App/HypothesisPy.cpp
 --- a/src/Mod/Fem/App/HypothesisPy.cpp	2026-07-25 04:56:12.000000000 +0000
 +++ b/src/Mod/Fem/App/HypothesisPy.cpp	2026-11-29 22:04:15.264875678 +0000

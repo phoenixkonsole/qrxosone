@@ -131,6 +131,22 @@ void qrx_os4_dyn_init(qrx_mos_t *m, struct qrx_os4 *o);
 uint32_t qrx_os4_seg_entry(qrx_mos_t *m, uint32_t bptr, uint32_t *sda);
 uint32_t qrx_os4_mui_method(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
 uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t msg);
+/* ReAction (qrx_os4_reaction.c) on the BOOPSI of qrx_os4_boopsi.c */
+uint32_t qrx_os4_boopsi_rclass(qrx_mos_t *m, const char *id, int super, int rkind);
+int qrx_os4_boopsi_rkind(uint32_t cl);
+uint32_t qrx_os4_boopsi_super(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
+uint32_t qrx_os4_boopsi_do(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj, uint32_t msg);
+int qrx_os4_boopsi_is_obj(uint32_t obj);
+uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_t cl, uint32_t obj, uint32_t msg);
+void qrx_os4_reaction_init(qrx_mos_t *m);
+uint32_t qrx_os4_pthreads_method(qrx_mos_t *m, qrx_os4_t *o, int sched, uint32_t slot, uint32_t tramp);
+uint32_t qrx_os4_pthreads_slots(void);
+int qrx_os4_reaction_known(const char *name);
+int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r);
+void qrx_os4_argb_to_rp(qrx_mos_t *m, uint32_t argb, uint32_t mod, uint32_t rp, int32_t dx, int32_t dy,
+                        uint32_t w, uint32_t h);
+int qrx_os4_intuition_call(qrx_mos_t *m, qrx_os4_t *o, const char *name, int32_t lvo, const uint32_t args[6],
+                           uint32_t *r);
 
 /* newlib.library (qrx_os4_newlib.c): the C function at this byte offset, 0 when unknown. */
 uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,
