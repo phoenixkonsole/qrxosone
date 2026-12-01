@@ -133,6 +133,21 @@ int main(int argc, char **argv)
             hb.cbData = hl; hb.pbData = h;
             if (f && f->cbCertEncoded == first->cbCertEncoded && CertFindCertificateInStore(st, X509_ASN_ENCODING, 0, CERT_FIND_SHA1_HASH, &hb, NULL) == first) ok |= 64;
             else printf("certs=%d subject=%p\n", n, (void *)f);
+            {   /* no usage restriction: TRUE, no identifiers, CRYPT_E_NOT_FOUND (Chromium's test for a trust anchor) */
+                DWORD sz = 0; BYTE ub[64]; PCERT_ENHKEY_USAGE u = (PCERT_ENHKEY_USAGE)ub;
+                if (!CertGetEnhancedKeyUsage(first, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, NULL, &sz) || sz > sizeof ub
+                    || !CertGetEnhancedKeyUsage(first, CERT_FIND_PROP_ONLY_ENHKEY_USAGE_FLAG, u, &sz) || u->cUsageIdentifier || GetLastError() != (DWORD)CRYPT_E_NOT_FOUND) { ok &= ~64; printf("eku\n"); }
+            }
+        }
+        {   /* a collection with ROOT twice (machine and user): the enumeration ends */
+            HCERTSTORE col = CertOpenStore(CERT_STORE_PROV_COLLECTION, 0, 0, 0, NULL);
+            int m = 0;
+            CertAddStoreToCollection(col, CertOpenSystemStoreW(0, L"ROOT"), 0, 0);
+            CertAddStoreToCollection(col, CertOpenSystemStoreW(0, L"ROOT"), 0, 0);
+            c = NULL;
+            while ((c = CertEnumCertificatesInStore(col, c)) && m < 100000) m++;
+            if (m != n) { ok &= ~64; printf("collection=%d of %d\n", m, n); }
+            CertCloseStore(col, 0);
         }
         if (st) CertCloseStore(st, 0);
     }

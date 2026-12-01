@@ -145,15 +145,17 @@ static uint64_t cr_CertOpenSystemStoreA(qwin *w, x64cpu *c, uint64_t *a) { uint6
 static uint64_t cr_CertCloseStore(qwin *w, x64cpu *c, uint64_t *a) { return 1; }
 static uint64_t cr_CertAddStoreToCollection(qwin *w, x64cpu *c, uint64_t *a)
 {
-    int s = cs_of(A(0)), m = cs_of(A(1));
+    int s = cs_of(A(0)), m = cs_of(A(1)), k;
     if (s < 0 || m < 0 || g_cs[s].nkid >= 16) { w->last_error = 87; return 0; }
+    for (k = 0; k < g_cs[s].nkid; k++) if (g_cs[s].kids[k] == m) return 1;   /* "ROOT" of the machine and of the user are one store here: once */
+    if (m == s) return 1;
     g_cs[s].kids[g_cs[s].nkid++] = m;
     return 1;
 }
 static uint64_t cr_CertEnumCertificatesInStore(qwin *w, x64cpu *c, uint64_t *a)
 {
     int s = cs_of(A(0)), i = A(1) ? cs_pos(s, (uint32_t)A(1)) + 1 : 0;
-    uint32_t r = s < 0 || i < 0 ? 0 : cs_nth(s, i, 0);
+    uint32_t r = s < 0 || (A(1) && i == 0) ? 0 : cs_nth(s, i, 0);       /* a previous one not in the store: the end */
     if (!r) w->last_error = 0x80092004u;                               /* CRYPT_E_NOT_FOUND */
     return r;
 }
@@ -163,7 +165,7 @@ static uint64_t cr_CertFindCertificateInStore(qwin *w, x64cpu *c, uint64_t *a)
     int s = cs_of(A(0)), i = A(5) ? cs_pos(s, (uint32_t)A(5)) + 1 : 0;
     uint32_t type = (uint32_t)A(3), ctx;
     uint8_t want[64]; uint32_t wn = 0;                                   /* the blob's length; want: its first 64 bytes */
-    if (s < 0 || i < 0) { w->last_error = 0x80092004u; return 0; }
+    if (s < 0 || (A(5) && i == 0)) { w->last_error = 0x80092004u; return 0; }
     if (A(4) && type != 0 && type != 0xD0000u) { wn = rd32(A(4)); x64_read_mem(c, rd64(A(4) + 8), want, wn < sizeof want ? wn : (uint32_t)sizeof want); }
     for (; (ctx = cs_nth(s, i, 0)); i++) {
         uint32_t n = rd32(ctx + 16), info = (uint32_t)rd64(ctx + 24);
@@ -235,6 +237,17 @@ static uint64_t cr_CertCreateCertificateContext(qwin *w, x64cpu *c, uint64_t *a)
     free(der);
     return ctx;
 }
-/* no usage restriction is set on a certificate: all uses */
-static uint64_t cr_CertGetEnhancedKeyUsage(qwin *w, x64cpu *c, uint64_t *a) { w->last_error = 0x80092004u; return 0; }
+/* CertGetEnhancedKeyUsage(ctx, flags, usage, *size): no usage restriction is set on a certificate, which
+   Windows reports as TRUE, an empty CERT_ENHKEY_USAGE { u32 count; char **ids } and CRYPT_E_NOT_FOUND: all uses */
+static uint64_t cr_CertGetEnhancedKeyUsage(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (!A(3)) { w->last_error = 87; return 0; }
+    if (A(2)) {
+        if (rd32(A(3)) < 16) { wr32(A(3), 16); w->last_error = 234; return 0; }
+        wr64(A(2), 0); wr64(A(2) + 8, 0);
+    }
+    wr32(A(3), 16);
+    w->last_error = 0x80092004u;
+    return 1;
+}
 static uint64_t cr_CertControlStore(qwin *w, x64cpu *c, uint64_t *a) { return 1; }
