@@ -45,9 +45,8 @@ qrx-win64 [-s SCRIPT] [-o OUTDIR] [-L LOGFILE] [-v] [-T] PROGRAMM.EXE [ARGUMENTE
 
 Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
 
-* **COM:** In 64 Bit haben die Vtables 8-Byte-Einträge, und `this` liegt in RCX. Davon hängt
-  DirectX (D3D11/DXGI), DirectWrite und die Shell ab. Als Nächstes wird eine COM-Brücke für die
-  COM-Objekte der HLE gebaut.
+* **COM:** In 64 Bit haben die Vtables 8-Byte-Einträge, und `this` liegt in RCX. DirectWrite
+  und einige WinRT-Klassen sind als eigene x64-COM-Objekte umgesetzt; D3D11/DXGI und die Shell fehlen noch.
 * **Weitere Strukturen:** Die Umsetzung muss Funktion für Funktion erweitert werden
   (Dateisuche, Registry, Prozesse, Sockets, Shell, Dialoge, Nachrichten mit Zeigern im
   `lParam`).
@@ -55,3 +54,30 @@ Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
   Chromium und CEF nutzen das.
 * **Threads, Netz, Grafik:** Echte Parallelität, Named Pipes für Mojo, Netz über Winsock/TLS
   und Grafik über D3D11 oder ANGLE/SwiftShader.
+
+## Spotify (Stand 2026-12-01)
+
+Der Spotify-Installer (`SpotifyFullSetupX64.exe`) läuft vollständig durch. `Spotify.exe --no-sandbox`
+läuft auf qrx-win64 durch den CEF-Start und Chromiums Browser-Initialisierung (Fenster,
+DirectWrite-Schriften, Netzwerkdienst-Setup, Profil unter `C:\users\qrx\AppData\Local\Spotify`) bis in
+Spotifys eigenen Code (Spotify.dll). Neu dafür:
+
+* **DirectWrite** (`win64/dwrite.inc`, mit FreeType, Build mit `-DQRX_FREETYPE -lfreetype`):
+  Factory, Systemschriften des Hosts unter Windows-Familiennamen (Segoe UI, Arial, Times New Roman,
+  Consolas, ... auf Noto/Liberation/DejaVu), Font/FontFace (Metriken, Glyph-Indizes, Tabellen,
+  Outlines an `ID2D1SimplifiedGeometrySink`), Glyph-Run-Analyse mit FreeType-Rasterung,
+  Font-Fallback, GDI-Interop, eigene Font-Loader des Programms (Webfonts).
+* **I/O Completion Ports** (`CreateIoCompletionPort`, `Post/GetQueuedCompletionStatus(Ex)`) und
+  **Named Pipes im Prozess** (`win64/pipes.inc`): overlapped `ReadFile`/`WriteFile`,
+  `ConnectNamedPipe`, `GetOverlappedResult`, `CancelIo(Ex)` für Chromiums Mojo.
+* 64-Bit-`Get/SetWindowLongPtr`, Fenster-Thread- und Prozess-IDs passend zur Brücke, Zeiger aus
+  Alias-Fenstern in Rückrufen zurück auf die Originaladresse.
+* ACLs (`InitializeAcl`, `AddAccessAllowedAce(Ex)`, `AddMandatoryAce`, `GetAce`, ...),
+  `SHGetKnownFolderPath`, `CoTaskMem*`, `EnumDisplayMonitors`, `CoGetObjectContext`,
+  `CoGetApartmentType`, WinRT-`BluetoothAdapter` (kein Adapter, als sofort fertige
+  `IAsyncOperation`), Versionsressourcen im echten Layout (Kern-DLLs melden 10.0.19041),
+  `GetTempPath2W`, 1024 Sync-Handles.
+* Laufwerk C: wird erkannt, wenn ein Programm unter `users\<name>`, `Program Files` oder
+  `ProgramData` liegt (oder per `QRX_WIN_DRIVE_C=<ordner>`).
+
+Nächster Schritt: `Windows.Web.Http.HttpClient` (WinRT), über das Spotify Anfragen stellt.
