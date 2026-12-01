@@ -141,6 +141,8 @@ struct w64sec;
 static struct w64sec *sec_of(uint64_t h);
 static void sec_close(uint64_t h);
 static uint64_t k_VirtualFree(qwin *w, x64cpu *c, uint64_t *a);
+static uint64_t k_VirtualAlloc(qwin *w, x64cpu *c, uint64_t *a);
+static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...);
 extern const char *qw_hle_module_name(qwin *w, uint32_t h);
 #define qw_hle_module_name_x qw_hle_module_name
 static uint64_t vmod_handle(const char *name);
@@ -155,6 +157,11 @@ static uint64_t stub_for(qwin *w, const char *dll, const char *name)
     if (dll && (!strncasecmp(dll, "api-ms-win-", 11) || !strncasecmp(dll, "ext-ms-", 7))) {
         const qhle *any = qw_find_hle(NULL, name);
         if (any && !find_x64_api(dll, name)) dll = any->dll;
+    }
+    /* kernel32's handle also stands for API sets LoadLibrary mapped onto it (api-ms-win-shcore-scaling: GetDpiForMonitor) */
+    if (dll && (!strncasecmp(dll, "kernel32", 8) || !strncasecmp(dll, "kernelbase", 10)) && !qw_find_hle(dll, name) && !find_x64_api(dll, name)) {
+        const qhle *any = qw_find_hle(NULL, name);
+        if (any) dll = any->dll;
     }
     const w64api *ov = find_x64_api(dll, name);
     uint32_t i, t = 0;
@@ -688,6 +695,62 @@ static uint64_t k_SetThreadDescription(qwin *w, x64cpu *c, uint64_t *a)
 }
 /* DPI awareness contexts are pointer-sized: DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4 */
 static uint64_t u_GetDpiAwarenessContext(qwin *w, x64cpu *c, uint64_t *a) { return (uint64_t)-4; }
+/* ---- the process heap for 64-bit programs: blocks from 64 KB on live above 4 GB (VirtualAlloc), so that
+ * big buffers (SwiftShader, V8) do not use up the HLE heap's 2 GB below 4 GB; smaller ones go to the HLE heap */
+#define W64_BIGHEAP 65536u
+typedef struct { uint64_t a, n; } bigblk;
+static bigblk *g_big; static int g_nbig, g_capbig;
+static int big_find(uint64_t p) { int i; for (i = g_nbig - 1; i >= 0; i--) if (g_big[i].a == p) return i; return -1; }
+static uint64_t big_alloc(qwin *w, x64cpu *c, uint64_t n)
+{
+    uint64_t b[4] = { 0, (n + 0xFFFF) & ~0xFFFFull, 0x3000, 0x04 }, p = k_VirtualAlloc(w, c, b);
+    if (!p) return 0;
+    if (g_nbig == g_capbig) { g_capbig = g_capbig ? g_capbig * 2 : 256; g_big = realloc(g_big, sizeof *g_big * (size_t)g_capbig); }
+    g_big[g_nbig].a = p; g_big[g_nbig].n = n; g_nbig++;
+    return p;
+}
+static void big_free(qwin *w, x64cpu *c, int i)
+{
+    uint64_t b[3] = { g_big[i].a, 0, 0x8000 };
+    k_VirtualFree(w, c, b);
+    g_big[i] = g_big[--g_nbig];
+}
+/* HeapAlloc(heap, flags, size) */
+static uint64_t h_HeapAlloc(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (A(2) >= W64_BIGHEAP) { uint64_t p = big_alloc(w, c, A(2)); if (!p) w->last_error = 8; return p; }
+    return hle_call(w, "kernel32", "HeapAlloc", 3, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)A(2));
+}
+static uint64_t h_HeapFree(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i = A(2) >> 32 ? big_find(A(2)) : -1;
+    if (i >= 0) { big_free(w, c, i); return 1; }
+    if (A(2) >> 32) return 1;                                         /* not ours: let it be */
+    return hle_call(w, "kernel32", "HeapFree", 3, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)A(2));
+}
+static uint64_t h_HeapSize(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i = A(2) >> 32 ? big_find(A(2)) : -1;
+    if (i >= 0) return g_big[i].n;
+    if (A(2) >> 32) return ~0ull;
+    return hle_call(w, "kernel32", "HeapSize", 3, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)A(2));
+}
+/* HeapReAlloc(heap, flags, p, size): moves between the two kinds as the size needs */
+static uint64_t h_HeapReAlloc(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t p = A(2), n = A(3), old, q;
+    int i = p >> 32 ? big_find(p) : -1;
+    if (i < 0 && n < W64_BIGHEAP && !(p >> 32)) return hle_call(w, "kernel32", "HeapReAlloc", 4, (uint32_t)A(0), (uint32_t)A(1), (uint32_t)p, (uint32_t)n);
+    if (i >= 0 && n <= ((g_big[i].n + 0xFFFF) & ~0xFFFFull) && n >= W64_BIGHEAP) { g_big[i].n = n; return p; }   /* still fits its pages */
+    if (A(1) & 0x10) { w->last_error = 8; return 0; }                /* HEAP_REALLOC_IN_PLACE_ONLY */
+    old = i >= 0 ? g_big[i].n : hle_call(w, "kernel32", "HeapSize", 3, (uint32_t)A(0), 0, (uint32_t)p);
+    q = n >= W64_BIGHEAP ? big_alloc(w, c, n) : hle_call(w, "kernel32", "HeapAlloc", 3, (uint32_t)A(0), 0, (uint32_t)n);
+    if (!q) { w->last_error = 8; return 0; }
+    {   uint8_t buf[65536]; uint64_t k, m = old < n ? old : n;
+        for (k = 0; k < m; k += sizeof buf) { uint64_t t = m - k < sizeof buf ? m - k : sizeof buf; x64_read_mem(c, p + k, buf, (size_t)t); x64_write_mem(c, q + k, buf, (size_t)t); } }
+    if (i >= 0) big_free(w, c, big_find(p)); else hle_call(w, "kernel32", "HeapFree", 3, (uint32_t)A(0), 0, (uint32_t)p);
+    return q;
+}
 static uint64_t k_TerminateProcess(qwin *w, x64cpu *c, uint64_t *a)
 {
     if (A(0) == ~0ull || (uint32_t)A(0) == 0xFFFFFFFFu) {
@@ -3297,6 +3360,8 @@ static const w64api x64_api[] = {
     { "user32", "SetClassLongPtrW", u_SetClassLongPtrW }, { "user32", "GetClassLongPtrW", u_GetClassLongPtrW },
     { "kernel32", "ExitProcess", k_ExitProcess }, { "kernel32", "ExitThread", k_ExitThread },
     { "kernel32", "FreeLibraryAndExitThread", k_FreeLibraryAndExitThread },
+    { "kernel32", "HeapAlloc", h_HeapAlloc }, { "kernel32", "HeapFree", h_HeapFree }, { "kernel32", "HeapSize", h_HeapSize }, { "kernel32", "HeapReAlloc", h_HeapReAlloc },
+    { "kernel32", "RtlAllocateHeap", h_HeapAlloc }, { "kernel32", "RtlFreeHeap", h_HeapFree }, { "kernel32", "RtlSizeHeap", h_HeapSize }, { "kernel32", "RtlReAllocateHeap", h_HeapReAlloc },
     { "user32", "GetWindowDpiAwarenessContext", u_GetDpiAwarenessContext }, { "user32", "GetThreadDpiAwarenessContext", u_GetDpiAwarenessContext }, { "kernel32", "SetThreadDescription", k_SetThreadDescription }, { "kernel32", "TerminateProcess", k_TerminateProcess },
     { "kernel32", "GetLastError", k_GetLastError }, { "kernel32", "SetLastError", k_SetLastError },
     { "kernel32", "GetCurrentThreadId", k_GetCurrentThreadId }, { "kernel32", "GetCurrentThread", k_GetCurrentThread },
@@ -3616,6 +3681,10 @@ static int schedule(qwin *w)
                 && real_ms() - x->last_poll < 10)                                      /* and it was tried only just now */
                 continue;
             t = x;
+        }
+        {   static uint64_t stop_at = 1;                              /* QRX_W64_EXIT_AFTER=s: end the program then (profiling) */
+            if (stop_at == 1) { const char *e = getenv("QRX_W64_EXIT_AFTER"); stop_at = e ? real_ms() + (uint64_t)atoi(e) * 1000u : 0; }
+            if (stop_at && real_ms() >= stop_at) { qw_log(w, "QRX_W64_EXIT_AFTER: time is up"); g_exit = 1; break; }
         }
         if (!t) {                                                    /* everyone waits: sleep a little */
             int any = 0;

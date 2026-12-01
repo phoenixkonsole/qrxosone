@@ -71,6 +71,10 @@ typedef struct qblk { uint32_t a, n; struct qblk *next; } qblk;
 static qblk *g_hash[QW_HBUCKETS];
 
 static unsigned hb(uint32_t a) { return (a >> 4) & (QW_HBUCKETS - 1); }
+/* freed blocks up to 4 KB: one list per 16-byte size class (taken back in O(1)); larger ones in w->freel
+   (first fit, split). One list for everything made every allocation a walk over all small holes. */
+#define QW_SMALL_MAX 4096u
+static qblk *g_small[QW_SMALL_MAX / 16u + 1u];
 
 #ifdef __AROS__
 #include <proto/exec.h>
@@ -83,6 +87,14 @@ uint32_t qw_alloc(qwin *w, uint32_t n)
     uint32_t a;
     if (!n) n = 1;
     n = (n + 15u) & ~15u;
+    if (n <= QW_SMALL_MAX && g_small[n / 16u]) {         /* a freed block of this size */
+        b = g_small[n / 16u];
+        g_small[n / 16u] = b->next;
+        a = b->a;
+        free(b);
+        goto got;
+    }
+    if (n <= QW_SMALL_MAX) goto fresh;                   /* small: new memory, not a cut from a big hole */
     for (pp = &w->freel; *pp; pp = &(*pp)->next) {       /* first fit */
         b = *pp;
         if (b->n >= n) {
@@ -92,7 +104,21 @@ uint32_t qw_alloc(qwin *w, uint32_t n)
             goto got;
         }
     }
-    if ((uint64_t)w->heap_top + n > (w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT)) return 0;
+fresh:
+    if ((uint64_t)w->heap_top + n > (w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT)) {
+        /* the heap is full: a small request may still fit a big hole */
+        if (n <= QW_SMALL_MAX) for (pp = &w->freel; *pp; pp = &(*pp)->next) {
+            b = *pp;
+            if (b->n >= n) {
+                a = b->a;
+                if (b->n - n >= 32) { b->a += n; b->n -= n; }
+                else { n = b->n; *pp = b->next; free(b); }
+                goto got;
+            }
+        }
+        if (w->verbose) { static int k; if (k++ < 20) qw_log(w, "heap: %u bytes do not fit (top %08x, limit %08x)", n, w->heap_top, w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT); }
+        return 0;
+    }
     a = w->heap_top;
     if (a + n > w->heap_mapped) {
         uint32_t need = ((a + n - w->heap_mapped) + 0xFFFFu) & ~0xFFFFu;
@@ -137,8 +163,8 @@ void qw_free(qwin *w, uint32_t a)
         b = *pp;
         if (b->a == a) {
             *pp = b->next;
-            b->next = w->freel;
-            w->freel = b;
+            if (b->n <= QW_SMALL_MAX) { b->next = g_small[b->n / 16u]; g_small[b->n / 16u] = b; }
+            else { b->next = w->freel; w->freel = b; }
             return;
         }
     }
