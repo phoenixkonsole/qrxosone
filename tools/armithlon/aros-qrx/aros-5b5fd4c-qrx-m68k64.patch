@@ -32940,27 +32940,6 @@ index cf5700f00f..3780afd1db 100644
  
  #MM includes-copy
  
-diff --git a/workbench/libs/commodities/invertkeymap.c b/workbench/libs/commodities/invertkeymap.c
-index 2ccafbbf08..612f71b1d6 100644
---- a/workbench/libs/commodities/invertkeymap.c
-+++ b/workbench/libs/commodities/invertkeymap.c
-@@ -75,7 +75,15 @@
- 
-     event->ie_SubClass = 0;
- 
--    GetSysTime(&event->ie_TimeStamp);
-+    {
-+        /* ie_TimeStamp is a struct timeval32 (two ULONGs); GetSysTime() fills a struct timeval,
-+           which is larger on 64-bit AROS: take it through a local one, as input.device does */
-+        struct timeval tv;
-+
-+        GetSysTime(&tv);
-+        event->ie_TimeStamp.tv_secs = tv.tv_secs;
-+        event->ie_TimeStamp.tv_micro = tv.tv_micro;
-+    }
- 
-     event->ie_EventAddress = NULL;
-     event->ie_Class = IECLASS_RAWKEY;
 diff --git a/workbench/network/common/include/arpa/inet.h b/workbench/network/common/include/arpa/inet.h
 index cbd735c337..add9110cc4 100644
 --- a/workbench/network/common/include/arpa/inet.h

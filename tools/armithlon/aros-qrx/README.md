@@ -335,12 +335,11 @@ together both initialised it; the second wiped out the first one's ownership. No
 valid (`ln_Type = NT_SIGNALSEM`) only after all its fields are written. `build-pthread.sh` puts the library into
 the SDK; programs need only a relink.
 
-The same race was fixed a second time in parallel (0fd8311: `Forbid()` around the initialisation in each caller);
-the merge kept both, and the patch then held two sections each for `pthread_mutex_lock/trylock/unlock.c` and
-`pthread_cond_broadcast/timedwait.c`, the second of which no longer applied. Kept: the `lazyinit` functions above,
-which cover mutexes, conditions and rwlocks (2026-12-01, found while relinking ARES AV, `tools/aresav`).
-`build-pthread.sh` now names the pthread part of this patch in `lib/libpthread.qrx` (a hash) and rebuilds only
-when that differs, so a later pthread fix reaches SDKs that have an older one.
+Found independently by the PawOffice session (0fd8311: the alert 0x81000008 in document conversions on two cores);
+its patch sections and these were both in the patch after a merge, which then no longer applied. Only this
+version is kept (it also covers rwlocks and makes the semaphore valid last).
+`build-pthread.sh` names the pthread part of this patch in `lib/libpthread.qrx` (a hash) and rebuilds only when that
+differs, so a later pthread fix reaches SDKs that have an older one (ARES AV, `tools/aresav/build-deps.sh`).
 
 Still open in exec: `ReleaseSemaphore` raises its alerts while it holds `ExecSemaphoreLock`, so any
 `AN_SemCorrupt` stops the whole machine instead of showing a requester.
