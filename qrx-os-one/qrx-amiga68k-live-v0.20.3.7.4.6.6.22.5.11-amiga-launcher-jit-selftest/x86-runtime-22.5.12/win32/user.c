@@ -2232,6 +2232,7 @@ FN(u_BeginPaint) {
     return hdc;
 }
 FN(u_EndPaint) { dc_release(w, RD32(a[1])); return 1; }
+FN(u_WindowFromDC) { qdc *d = DCP(w, a[0]); return d ? d->win : 0; }
 FN(u_GetDC) { qwnd *x = W(w, a[0]); if (!x) x = active_top(w); if (!x) return 0; return dc_for_window(w, x, 1); }
 FN(u_ReleaseDC) { dc_release(w, a[1]); return 1; }
 FN(u_InvalidateRect) {
@@ -3270,7 +3271,7 @@ const qhle qw_user32[] = {
     U("PostQuitMessage", u_PostQuitMessage, 1), U("GetMessageW", u_GetMessageW, 4), U("PeekMessageW", u_PeekMessageW, 5),
     U("WaitMessage", u_WaitMessage, 0), U("TranslateMessage", u_TranslateMessage, 1), U("DispatchMessageW", u_DispatchMessageW, 1),
     U("IsDialogMessageW", u_IsDialogMessageW, 2), U("BeginPaint", u_BeginPaint, 2), U("EndPaint", u_EndPaint, 2),
-    U("GetDC", u_GetDC, 1), U("GetWindowDC", u_GetDC, 1), U("ReleaseDC", u_ReleaseDC, 2),
+    U("GetDC", u_GetDC, 1), U("WindowFromDC", u_WindowFromDC, 1), U("GetWindowDC", u_GetDC, 1), U("ReleaseDC", u_ReleaseDC, 2),
     U("InvalidateRect", u_InvalidateRect, 3), U("InvalidateRgn", u_InvalidateRect, 3), U("ValidateRect", u_ValidateRect, 2),
     U("RedrawWindow", u_RedrawWindow, 4), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),

@@ -34,13 +34,14 @@
 #ifdef __AROS__
 #include <sys/socket.h>
 #include <netinet/in.h>
-/* AROS's socket headers declare bsdsocket.library calls only; with BSDSOCKET_NOLIBDEFINES the
- * plain C functions come from libqrxaroscompat (qrxnet.c: sockets over the board's host door) */
+/* With BSDSOCKET_NOLIBDEFINES the plain C socket functions come from libqrxaroscompat (qrxnet.c:
+ * sockets over the board's host door). Newer AROS 64 SDKs declare them in <sys/socket.h>; older
+ * ones only the bsdsocket.library calls, so they are declared here as well, with the same types. */
 int socket(int domain, int type, int protocol);
-int bind(int fd, const void *sa, uint32_t len);
+int bind(int fd, const struct sockaddr *sa, socklen_t len);
 int listen(int fd, int backlog);
-int accept(int fd, void *sa, uint32_t *len);
-int setsockopt(int fd, int level, int name, const void *v, uint32_t len);
+int accept(int fd, struct sockaddr *sa, socklen_t *len);
+int setsockopt(int fd, int level, int name, const void *v, socklen_t len);
 ssize_t send(int fd, const void *b, size_t n, int flags);
 ssize_t recv(int fd, void *b, size_t n, int flags);
 /* poll() of libqrxaroscompat (qrxnet.c: struct qpollfd); the AROS 64 SDK has no <poll.h> */

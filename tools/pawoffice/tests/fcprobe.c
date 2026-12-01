@@ -2,7 +2,7 @@
  * LibreOffice's fonts.conf: in the guest the file system handler (DH0) crashed right after
  * soffice.bin read the DejaVu fonts through FreeType (2026-11-29). Prints the fonts found.
  * Build: m68k64-aros-cc -O2 fcprobe.c $(pkg-config.sh --cflags --libs fontconfig) -o FcProbe
- * fontconfig finds LibreOffice's fonts.conf by its prefix (/APPS/libreoffice). "Set FC_DEBUG 1168" in the
+ * fontconfig finds LibreOffice's fonts.conf by its prefix (/APPS/pawoffice). "Set FC_DEBUG 1168" in the
  * guest's shell first shows the cache, scan and configuration steps. */
 #include <stdio.h>
 #include <fontconfig/fontconfig.h>

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# First test of LibreOffice in the QRX OS One 64 guest, without a window: the App Store archive
-# installed as APPS:libreoffice on an FFS disk, then
+# First test of PawOffice (LibreOffice) in the QRX OS One 64 guest, without a window: the App Store archive
+# installed as APPS:pawoffice on an FFS disk, then
 #   soffice.bin --headless --convert-to pdf --outdir /T /SYS/hello.txt
 # on the EC64 reference machine (qrxboot, two cores, 2 GB: qrxboot boots with up to 2048 MB). Prints the end of the guest console;
 # the test passes when "List T:" in the guest shows hello.pdf. qrxboot prints the guest console only when the
@@ -13,7 +13,7 @@ set -Eeuo pipefail
 . "$(dirname "$0")/../env.sh"
 ARCHIVE=${1:?usage: run-headless.sh ARCHIVE.tar.xz [work dir] [seconds]}
 W="${2:-$(mktemp -d)}"; SECS=${3:-7200}; mkdir -p "$W"
-B="$QRX_OPT/native-m68k64"; A="$B/AROS"; CORE="$B/gen/rom/boot/core.elf"
+B="${QRX_AROS64:-$QRX_OPT/native-m68k64}"; A="$B/AROS"; CORE="$B/gen/rom/boot/core.elf"   # QRX_AROS64: the AROS 64 tree
 QRXBOOT="${QRXBOOT:?set QRXBOOT to the qrxboot of the engine build}"
 SYS="$W/sys"; rm -rf "$SYS"; mkdir -p "$SYS/C" "$SYS/Libs" "$SYS/S" "$SYS/T" "$SYS/Apps" "$SYS/Prefs/Env-Archive"
 echo m68k64 > "$SYS/AROS.boot"
@@ -47,7 +47,7 @@ else
   # AROS 64 of 2026-11-24 crashed its file system handler on them (fixed on this branch, 21aa2dd: an error
   # now). On the test disk fontconfig writes no cache: its only cache directory, T:fontconfig, is not writable
   # (fontconfig skips it; without any <cachedir> it would add its defaults). The package itself is unchanged.
-  sed -i -e '/<cachedir/d' -e 's|</fontconfig>|\t<cachedir>/T/fontconfig</cachedir>\n</fontconfig>|' "$SYS/Apps/libreoffice/etc/fonts/fonts.conf"
+  sed -i -e '/<cachedir/d' -e 's|</fontconfig>|\t<cachedir>/T/fontconfig</cachedir>\n</fontconfig>|' "$SYS/Apps/pawoffice/etc/fonts/fonts.conf"
   ASSIGNS='Assign APPS: SYS:Apps
 Assign T: SYS:T
 MakeDir T:fontconfig
@@ -57,10 +57,10 @@ fi
 printf 'Hello from LibreOffice on QRX OS One 64.\nZweite Zeile: Grüße.\n' > "$SYS/hello.txt"
 { echo "SetClock LOAD"; echo "$ASSIGNS"; echo "Stack 16000000"; echo 'Echo "Startup-Sequence done"'; } > "$SYS/S/Startup-Sequence"
 # SEGRUN=1: started through SegRun (tests/segrun.c), which prints the segment addresses for a crash PC
-RUN=APPS:libreoffice/program/soffice.bin
+RUN=APPS:pawoffice/program/soffice.bin
 if [ -n "${SEGRUN:-}" ]; then
-  "$GIMP_TOOLS/cross/m68k64-aros-cc" -O1 "$(dirname "$0")/segrun.c" -o "$APPDIR/libreoffice/program/SegRun"
-  RUN="APPS:libreoffice/program/SegRun $RUN"
+  "$GIMP_TOOLS/cross/m68k64-aros-cc" -O1 "$(dirname "$0")/segrun.c" -o "$APPDIR/pawoffice/program/SegRun"
+  RUN="APPS:pawoffice/program/SegRun $RUN"
 fi
 # QRX_GUEST_C: programs copied into C: (e.g. build-salprobe.sh's); QRX_GUEST_PRE: guest commands
 # (separated by ";") before LibreOffice

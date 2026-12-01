@@ -734,7 +734,9 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         if (t == 2) { list = d; continue; }                  /* TAG_MORE */
         if (t == 3) { list += 8 * (d + 1); continue; }       /* TAG_SKIP */
         list += 8;
-        if (t == 0x80000106u) {   /* WA_UserPort (MorphOS, OS4): the program's own port */
+        if (m->trace)
+            qrx_mos_log(m, "  window tag 0x%08x = 0x%08x", t, d);
+        if (t == 0x80000105u) {   /* WA_UserPort (WA_Dummy + 162; MorphOS, OS4): the program's own port */
             user_port = d;
             continue;
         }
@@ -823,7 +825,8 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         o->flags |= OF_USERPORT;
     gui(m)->windows++;
     if (m->trace)
-        qrx_mos_log(m, "window \"%s\" open: guest 0x%08x", title, gw);
+        qrx_mos_log(m, "window \"%s\" open: guest 0x%08x, IDCMP 0x%08x, host UserPort %p, guest port 0x%08x",
+                    title, gw, idcmp, (void *)w->UserPort, gport);
     return gw;
 }
 

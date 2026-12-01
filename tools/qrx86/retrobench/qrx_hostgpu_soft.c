@@ -11,13 +11,21 @@
  * viewport rectangle. Colours, texture coordinates and the fog depth are interpolated
  * perspective-correctly. QRX_HG_CAPTURE=path and QRX_HG_CAPTURE_FRAME=n write that frame as a
  * PPM, as the GL and Metal versions do; QRX_HG_CAPTURE_EVERY=n also writes every n-th frame to
- * path with the frame number inserted before ".ppm". */
+ * path with the frame number inserted before ".ppm".
+ *
+ * Triangles are set up (clipped, projected) at once but drawn later by QRX_HG_THREADS threads
+ * (default: the number of CPUs, at most 16), each owning a band of rows and walking the queued
+ * triangles in order, so every pixel sees them in the order they were sent. The queue is drawn
+ * before a clear, a present, a frame read and any change to a texture. QRX_HG_THREADS=1 draws
+ * at once, as before. */
 #include "qrx_hostgpu.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
+#include <unistd.h>
 
 #define MAX_TEXTURES 16384u
 
@@ -39,10 +47,12 @@ void qrx_hg_state_default(QRXHGState *s)
     s->alpha_func = HG_CMP_ALWAYS; s->color_write = true; s->front_ccw = true;
 }
 
+static void flush(void);
 bool qrx_hg_open(unsigned width, unsigned height)
 {
     if (!width || !height || width > 8192 || height > 8192) return false;
     if (width == tw && height == th && color) return true;
+    flush();
     free(color); free(depth);
     color = malloc((size_t)width * height * 4);
     depth = malloc((size_t)width * height * sizeof(float));
@@ -54,9 +64,11 @@ bool qrx_hg_open(unsigned width, unsigned height)
 
 static uint8_t to8(float v) { if (!(v > 0.0f)) return 0; if (v >= 1.0f) return 255; return (uint8_t)(v * 255.0f + 0.5f); }
 
+
 void qrx_hg_clear(bool c, bool d, float r, float g, float b, float a, float z)
 {
     if (!tw) return;
+    flush();
     uint8_t q[4] = { to8(r), to8(g), to8(b), to8(a) };
     for (size_t i = 0; i < (size_t)tw * th; i++) {
         if (c) memcpy(color + i * 4, q, 4);
@@ -65,12 +77,15 @@ void qrx_hg_clear(bool c, bool d, float r, float g, float b, float a, float z)
 }
 
 /* ---------------------------------------------------------------- texturing */
+static float u8f[256];          /* k / 255 */
 static void texel(const STex *t, int x, int y, float out[4])
 {
-    if (t->wrap_s) { x %= (int)t->w; if (x < 0) x += (int)t->w; } else x = x < 0 ? 0 : x >= (int)t->w ? (int)t->w - 1 : x;
-    if (t->wrap_t) { y %= (int)t->h; if (y < 0) y += (int)t->h; } else y = y < 0 ? 0 : y >= (int)t->h ? (int)t->h - 1 : y;
+    if (t->wrap_s) { if (!(t->w & (t->w - 1))) x &= (int)t->w - 1; else { x %= (int)t->w; if (x < 0) x += (int)t->w; } }
+    else x = x < 0 ? 0 : x >= (int)t->w ? (int)t->w - 1 : x;
+    if (t->wrap_t) { if (!(t->h & (t->h - 1))) y &= (int)t->h - 1; else { y %= (int)t->h; if (y < 0) y += (int)t->h; } }
+    else y = y < 0 ? 0 : y >= (int)t->h ? (int)t->h - 1 : y;
     const uint8_t *p = t->px + ((size_t)y * t->w + (size_t)x) * 4;
-    out[0] = p[0] / 255.0f; out[1] = p[1] / 255.0f; out[2] = p[2] / 255.0f; out[3] = p[3] / 255.0f;
+    out[0] = u8f[p[0]]; out[1] = u8f[p[1]]; out[2] = u8f[p[2]]; out[3] = u8f[p[3]];
 }
 static void sample(const STex *t, float u, float v, float out[4])
 {
@@ -168,18 +183,33 @@ static void raster(const QRXHGState *s, const SV *A, const SV *B, const SV *C, c
     bool dwrite = s->depth_test && s->depth_write;
     uint8_t afunc = s->alpha_test ? s->alpha_func : HG_CMP_ALWAYS;
     (void)dtest_on;
-    triangles_drawn++;
+    { int fy = (int)floorf(miny); if (fy < 0) fy = 0; if (fy >= vy0 && fy < vy1) __atomic_fetch_add(&triangles_drawn, 1, __ATOMIC_RELAXED); }
+    /* w0 and w1 are linear in x: step them along the row, and only walk the part of the row
+       where all three can be inside (the rest of the bounding box is skipped). */
+    const float d0 = (B->sy - C->sy) * inv, d1 = (C->sy - A->sy) * inv, d2 = -d0 - d1;
+    const float eps = -1e-7f;
     for (int y = y0; y < y1; y++) {
-        float py = (float)y + 0.5f;
-        for (int x = x0; x < x1; x++) {
-            float px = (float)x + 0.5f;
-            float w0 = ((B->sx - px) * (C->sy - py) - (C->sx - px) * (B->sy - py)) * inv;
-            float w1 = ((C->sx - px) * (A->sy - py) - (A->sx - px) * (C->sy - py)) * inv;
+        float py = (float)y + 0.5f, px0 = (float)x0 + 0.5f;
+        float e0 = ((B->sx - px0) * (C->sy - py) - (C->sx - px0) * (B->sy - py)) * inv;
+        float e1 = ((C->sx - px0) * (A->sy - py) - (A->sx - px0) * (C->sy - py)) * inv;
+        float e2 = 1.0f - e0 - e1;
+        /* k range with e + d*k >= eps for each edge (one pixel of slack against rounding) */
+        float lo = 0.0f, hi = (float)(x1 - x0 - 1);
+        const float ev[3] = { e0, e1, e2 }, dv[3] = { d0, d1, d2 };
+        for (int k = 0; k < 3; k++) {
+            if (dv[k] > 0.0f) { float m = (eps - ev[k]) / dv[k] - 1.0f; if (m > lo) lo = m; }
+            else if (dv[k] < 0.0f) { float m = (eps - ev[k]) / dv[k] + 1.0f; if (m < hi) hi = m; }
+            else if (ev[k] < eps) { lo = 1.0f; hi = 0.0f; }
+        }
+        if (!(lo <= hi)) continue;
+        int xa = x0 + (int)ceilf(lo), xb = x0 + (int)floorf(hi) + 1;
+        if (xa < x0) xa = x0;
+        if (xb > x1) xb = x1;
+        for (int x = xa; x < xb; x++) {
+            float k = (float)(x - x0);
+            float w0 = e0 + d0 * k, w1 = e1 + d1 * k;
             float w2 = 1.0f - w0 - w1;
-            if (w0 < 0 || w1 < 0 || w2 < 0) {
-                /* top-left rule light: pixels exactly on an edge belong to one side only */
-                if (w0 < -1e-7f || w1 < -1e-7f || w2 < -1e-7f) continue;
-            }
+            if (w0 < eps || w1 < eps || w2 < eps) continue;
             size_t i = (size_t)y * tw + (size_t)x;
             float z = w0 * A->sz + w1 * B->sz + w2 * C->sz;
             if (!cmp(dfunc, z, depth[i])) continue;
@@ -208,7 +238,7 @@ static void raster(const QRXHGState *s, const SV *A, const SV *B, const SV *C, c
             uint8_t *p = color + i * 4;
             for (int k = 0; k < 4; k++) c[k] = c[k] < 0 ? 0 : c[k] > 1 ? 1 : c[k];
             if (s->blend) {
-                float d[4] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f, p[3] / 255.0f }, fs[4], fd[4];
+                float d[4] = { u8f[p[0]], u8f[p[1]], u8f[p[2]], u8f[p[3]] }, fs[4], fd[4];
                 factor(s->src, c, d, fs);
                 factor(s->dst, c, d, fd);
                 for (int k = 0; k < 4; k++) c[k] = c[k] * fs[k] + d[k] * fd[k];
@@ -218,15 +248,88 @@ static void raster(const QRXHGState *s, const SV *A, const SV *B, const SV *C, c
     }
 }
 
+/* ---------------------------------------------------------------- the queue and its threads */
+typedef struct { QRXHGState s; STex tex; bool has_tex; int cx0, cy0, cx1, cy1; } QState;
+typedef struct { SV v[3]; uint32_t st; } QTri;
+static QState *qstates; static size_t nqstates, capqstates;
+static QTri *qtris; static size_t nqtris, capqtris;
+static int nthreads = -1;
+static pthread_mutex_t qm = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t qgo = PTHREAD_COND_INITIALIZER, qdone = PTHREAD_COND_INITIALIZER;
+static unsigned qgen, qleft;
+#define QUEUE_MAX 65536u
+
+static void draw_band(int band)
+{
+    int b0 = (int)((uint64_t)th * (unsigned)band / (unsigned)nthreads), b1 = (int)((uint64_t)th * (unsigned)(band + 1) / (unsigned)nthreads);
+    for (size_t i = 0; i < nqtris; i++) {
+        const QTri *t = &qtris[i];
+        const QState *q = &qstates[t->st];
+        int y0 = q->cy0 > b0 ? q->cy0 : b0, y1 = q->cy1 < b1 ? q->cy1 : b1;
+        if (y0 >= y1) continue;
+        raster(&q->s, &t->v[0], &t->v[1], &t->v[2], q->has_tex ? &q->tex : NULL, q->cx0, y0, q->cx1, y1);
+    }
+}
+static void *worker(void *arg)
+{
+    int band = (int)(intptr_t)arg;
+    unsigned seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&qm);
+        while (qgen == seen) pthread_cond_wait(&qgo, &qm);
+        seen = qgen;
+        pthread_mutex_unlock(&qm);
+        draw_band(band);
+        pthread_mutex_lock(&qm);
+        if (--qleft == 0) pthread_cond_signal(&qdone);
+        pthread_mutex_unlock(&qm);
+    }
+    return NULL;
+}
+static void threads_init(void)
+{
+    if (nthreads >= 0) return;
+    const char *e = getenv("QRX_HG_THREADS");
+    long n = e ? atol(e) : sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 1) n = 1;
+    if (n > 16) n = 16;
+    nthreads = (int)n;
+    for (int k = 1; k < nthreads; k++) {
+        pthread_t t;
+        if (pthread_create(&t, NULL, worker, (void *)(intptr_t)k)) { nthreads = k; break; }
+        pthread_detach(t);
+    }
+}
+static void flush(void)
+{
+    if (!nqtris) { nqstates = 0; return; }
+    if (nthreads > 1) {
+        pthread_mutex_lock(&qm);
+        qleft = (unsigned)nthreads - 1u;
+        qgen++;
+        pthread_cond_broadcast(&qgo);
+        pthread_mutex_unlock(&qm);
+        draw_band(0);
+        pthread_mutex_lock(&qm);
+        while (qleft) pthread_cond_wait(&qdone, &qm);
+        pthread_mutex_unlock(&qm);
+    } else draw_band(0);
+    nqtris = 0; nqstates = 0;
+}
+
 void qrx_hg_triangles(const QRXHGState *s, const QRXHGVertex *v, unsigned count)
 {
     if (!tw || !count) return;
+    threads_init();
+    if (!u8f[255]) for (int k = 0; k < 256; k++) u8f[k] = (float)k / 255.0f;
     int vx0 = 0, vy0 = 0, vw = (int)tw, vh = (int)th;
     if (s->vw > 0 && s->vh > 0) { vx0 = s->vx; vy0 = s->vy; vw = s->vw; vh = s->vh; }
     int cx0 = vx0 < 0 ? 0 : vx0, cy0 = vy0 < 0 ? 0 : vy0;
     int cx1 = vx0 + vw > (int)tw ? (int)tw : vx0 + vw, cy1 = vy0 + vh > (int)th ? (int)th : vy0 + vh;
     const STex *tex = NULL;
     if (s->texture && s->texture < MAX_TEXTURES && textures[s->texture].px) tex = &textures[s->texture];
+    uint32_t st = 0;
+    bool have_st = false;
     for (unsigned t = 0; t + 3 <= count; t += 3) {
         CV a[9], b[9];
         int n = 3;
@@ -245,7 +348,33 @@ void qrx_hg_triangles(const QRXHGState *s, const QRXHGVertex *v, unsigned count)
             sv[k].rw = b[k].r * iw; sv[k].gw = b[k].g * iw; sv[k].bw = b[k].b * iw; sv[k].aw = b[k].a * iw;
             sv[k].ww = 1.0f;                        /* w * (1/w): the fog depth, interpolated like GL's varying */
         }
-        for (int k = 1; k + 1 < n; k++) raster(s, &sv[0], &sv[k], &sv[k + 1], tex, cx0, cy0, cx1, cy1);
+        if (nthreads <= 1) {
+            for (int k = 1; k + 1 < n; k++) raster(s, &sv[0], &sv[k], &sv[k + 1], tex, cx0, cy0, cx1, cy1);
+            continue;
+        }
+        for (int k = 1; k + 1 < n; k++) {
+            if (nqtris >= QUEUE_MAX) { flush(); have_st = false; }
+            if (!have_st) {
+                if (nqstates == capqstates) {
+                    size_t c = capqstates ? capqstates * 2 : 256;
+                    QState *p = realloc(qstates, c * sizeof *p);
+                    if (!p) return;
+                    qstates = p; capqstates = c;
+                }
+                QState *q = &qstates[nqstates];
+                q->s = *s; q->has_tex = tex != NULL; if (tex) q->tex = *tex;
+                q->cx0 = cx0; q->cy0 = cy0; q->cx1 = cx1; q->cy1 = cy1;
+                st = (uint32_t)nqstates++; have_st = true;
+            }
+            if (nqtris == capqtris) {
+                size_t c = capqtris ? capqtris * 2 : 4096;
+                QTri *p = realloc(qtris, c * sizeof *p);
+                if (!p) return;
+                qtris = p; capqtris = c;
+            }
+            QTri *q = &qtris[nqtris++];
+            q->v[0] = sv[0]; q->v[1] = sv[k]; q->v[2] = sv[k + 1]; q->st = st;
+        }
     }
 }
 
@@ -281,6 +410,7 @@ static void capture_frame(void)
 void qrx_hg_present(void)
 {
     if (!tw) return;
+    flush();
     frames++;
     last_present_us = now_us();
     capture_frame();
@@ -292,6 +422,7 @@ bool qrx_hg_active(void) { uint64_t t = last_present_us; return t && now_us() - 
 bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h)
 {
     if (!color) return false;
+    if (rgba) flush();
     *w = tw; *h = th;
     if (rgba) memcpy(rgba, color, (size_t)tw * th * 4);
     return true;
@@ -302,6 +433,7 @@ uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, b
 {
     if (!id) { if (next_texture >= MAX_TEXTURES) return 0; id = next_texture++; }
     if (id >= MAX_TEXTURES || !w || !h || w > 8192 || h > 8192) return 0;
+    flush();
     STex *t = &textures[id];
     uint8_t *px = malloc((size_t)w * h * 4);
     if (!px) return 0;
@@ -313,6 +445,7 @@ uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, b
 void qrx_hg_texture_sub(uint32_t id, unsigned x, unsigned y, unsigned w, unsigned h, const void *rgba)
 {
     if (id >= MAX_TEXTURES || !textures[id].px || !w || !h) return;
+    flush();
     STex *t = &textures[id];
     const uint8_t *s = rgba;
     for (unsigned r = 0; r < h && y + r < t->h; r++) {
@@ -328,6 +461,7 @@ void qrx_hg_texture_sampler(uint32_t id, bool linear, bool wrap_s, bool wrap_t)
 void qrx_hg_texture_free(uint32_t id)
 {
     if (id >= MAX_TEXTURES || !textures[id].px) return;
+    flush();
     free(textures[id].px);
     memset(&textures[id], 0, sizeof textures[id]);
 }

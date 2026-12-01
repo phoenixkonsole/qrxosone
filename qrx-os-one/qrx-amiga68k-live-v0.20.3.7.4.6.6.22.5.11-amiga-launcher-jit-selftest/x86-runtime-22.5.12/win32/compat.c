@@ -1804,6 +1804,20 @@ FN(ole_VariantChangeType) { UNUSED; return 0x80020005u; }   /* DISP_E_TYPEMISMAT
  * Setup stops with "Internal error S104" when the SHFOLDR.DLL it unpacked has none. */
 #define VER_BLOCK 0x100u
 #define VER_FIXED 0x28u
+/* The core of Windows (kernel32, kernelbase, ntdll, user32): programs read the build of Windows
+   from it (Chromium: kernelbase.dll), so it has the version the system reports, 10.0.19041. */
+static int version_is_core(qwin *w, uint32_t path)
+{
+    static const char *const core[] = { "kernel32.dll", "kernelbase.dll", "ntdll.dll", "user32.dll", "gdi32.dll", NULL };
+    char p[300];
+    const char *b;
+    int i;
+    rd_str(w, path, p, sizeof(p));
+    b = strrchr(p, '\\');
+    b = b ? b + 1 : p;
+    for (i = 0; core[i]; i++) if (!strcasecmp(b, core[i])) return 1;
+    return 0;
+}
 static int version_is_system(qwin *w, uint32_t path)
 {
     char p[300];
@@ -1812,6 +1826,7 @@ static int version_is_system(qwin *w, uint32_t path)
     b = strrchr(p, '\\');
     /* DDHELP.EXE and such are asked for too: all of the system folder has our version. */
     if (!strncasecmp(p, "C:\\WINDOWS\\SYSTEM", 17)) return 1;
+    if (version_is_core(w, path)) return 1;
     return qw_is_hle_dll(b ? b + 1 : p);
 }
 static uint32_t le32at(const uint8_t *d, uint32_t n, uint32_t o) { return o + 4u <= n && o + 4u > o ? (uint32_t)d[o] | (uint32_t)d[o + 1] << 8 | (uint32_t)d[o + 2] << 16 | (uint32_t)d[o + 3] << 24 : 0u; }
@@ -1898,9 +1913,25 @@ FN(c_GetFileVersionInfoA) {
     }
     if (a[2] < VER_BLOCK) return 0;
     for (i = 0; i < VER_BLOCK; i += 4) WR32(a[3] + i, 0);
-    WR32(a[3], VER_BLOCK | (0x34u << 16));
+    /* VS_VERSIONINFO as Windows has it: key "VS_VERSION_INFO", the fixed part at 0x28, then
+       VarFileInfo\Translation = 0409 04B0 (English, Unicode) */
+    {   static const char k0[] = "VS_VERSION_INFO", k1[] = "VarFileInfo", k2[] = "Translation";
+        uint32_t vf = VER_FIXED + 0x34u;
+        WR32(a[3], (vf + 68u) | (0x34u << 16));
+        for (i = 0; i < sizeof k0; i++) x86_wr16(C, a[3] + 6 + i * 2, (uint8_t)k0[i]);
+        WR32(a[3] + vf, 68u); x86_wr16(C, a[3] + vf + 4, 1);
+        for (i = 0; i < sizeof k1; i++) x86_wr16(C, a[3] + vf + 6 + i * 2, (uint8_t)k1[i]);
+        WR32(a[3] + vf + 32, 36u | (4u << 16));
+        for (i = 0; i < sizeof k2; i++) x86_wr16(C, a[3] + vf + 38 + i * 2, (uint8_t)k2[i]);
+        WR32(a[3] + vf + 64, 0x04B00409u);
+    }
     WR32(a[3] + VER_FIXED, 0xFEEF04BDu);
     WR32(a[3] + VER_FIXED + 4, 0x00010000u);
+    if (version_is_core(w, a[0])) {                     /* 10.0.19041.3636 */
+        WR32(a[3] + VER_FIXED + 8, 0x000A0000u); WR32(a[3] + VER_FIXED + 12, 0x4A610E34u);
+        WR32(a[3] + VER_FIXED + 16, 0x000A0000u); WR32(a[3] + VER_FIXED + 20, 0x4A610E34u);
+        return 1;
+    }
     /* 4.08.00.400, DirectX 8 */
     WR32(a[3] + VER_FIXED + 8, 0x00040008u); WR32(a[3] + VER_FIXED + 12, 0x00000190u);
     WR32(a[3] + VER_FIXED + 16, 0x00040008u); WR32(a[3] + VER_FIXED + 20, 0x00000190u);

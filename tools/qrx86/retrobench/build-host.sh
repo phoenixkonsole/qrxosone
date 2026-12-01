@@ -25,5 +25,5 @@ for f in qrx_hostapi qrx_hostapi_d3d qrx_hostapi_gl qrx_hostapi_glide; do
 done
 "$CC" -std=gnu11 -O2 -Wall -I"$ENG/include" -c "$HERE/qrx_hostgpu_soft.c" -o "$OUT/qrx_hostgpu_soft.o"
 "$CC" -std=gnu99 -O2 "${W[@]}" -DQRX_INPROC_HOSTAPI -I"$ENG/include" -I"$ENG/full68k" -I"$RT/core" -I"$RT/win32" \
-    -o "$OUT/qrx-win32-hg" "$RT/core/qrx86core.c" "$RT"/win32/*.c "${objs[@]}" "$OUT/qrx_hostgpu_soft.o" "$OUT/libqmath.a" -lm
+    -o "$OUT/qrx-win32-hg" "$RT/core/qrx86core.c" "$RT"/win32/*.c "${objs[@]}" "$OUT/qrx_hostgpu_soft.o" "$OUT/libqmath.a" -lm -pthread
 echo "qrx-win32 with host 3D APIs (software renderer): $OUT/qrx-win32-hg"

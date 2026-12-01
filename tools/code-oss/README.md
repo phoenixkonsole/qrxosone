@@ -86,6 +86,20 @@ QRXBOOT=<engine-build>/qrxboot tools/code-oss/tests/run-guest-server.sh $CODE_WO
 `qrxboot` entsteht aus `upstream/armithlon/2.6/engine` (`cmake -DQRX_ENABLE_MUSASHI=ON`, Ziel `qrxboot`;
 unter Linux mit EGL-, GL-, Vulkan-, ALSA-, DRM- und SDL2-Headern).
 
+## Stand (01.12.2026)
+
+- **SMP-Gegenprobe auf dem korrigierten AROS 64** (`prebuilt-toolchains` f5fa148 mit den SMP-Fixes
+  aus 87ebaa4, `qrxboot` aus dem aktuellen Engine-Stand): `run-guest-server.sh` 3× mit 2 Kernen,
+  2× mit 4, 1× mit 8 Kernen – **6/6 API PASS**, keine „supervisor mode“-Meldung, kein Software Failure.
+  Ein Lauf (Boot, alle Tests, Ende) dauert 22 s (2 Kerne) bis 32 s (8 Kerne).
+- Suche: Worker-Threads entstehen jetzt nach Bedarf (einer pro 8 wartende Dateien, höchstens einer
+  pro Kern) statt sofort einer pro Kern; kleine Suchen sparen den Thread-Start. Auf dem Host bleibt
+  die Parallelität für große Bäume (Code-OSS-`src`, warm: 1 Thread 197 ms, 4 Threads 85 ms).
+- Gemessene Einzelaufrufe im Gast: `stat` 13–17 ms, `grep` im Testprojekt 34–81 ms (2 Kerne). Mit 8
+  emulierten Kernen auf dem 4-CPU-Bau-Rechner wird alles ~10× langsamer, auch `stat`: die Kerne
+  teilen sich die Host-CPUs.
+- `qrxcode-server.c` baut mit beiden SDK-Ständen (das neue deklariert die Socket-Funktionen selbst).
+
 ## Stand (29.11.2026)
 
 - **Gast (qrxboot, AROS 64 aus `prebuilt-toolchains`, 2 Kerne): API PASS.** `qrxcode-server` läuft
