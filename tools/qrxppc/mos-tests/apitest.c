@@ -291,6 +291,39 @@ static void test_timer(void)
     DeleteMsgPort(port);
 }
 
+/* locale.library: a Locale and its character classes (libnix builds its ctype
+ * table from IsSpace, IsDigit ... once there is a Locale) */
+static void test_locale(void)
+{
+    APTR lb = OpenLibrary("locale.library", 38), loc;
+    int ok;
+    check("OpenLibrary locale.library", lb != 0);
+    if (!lb)
+        return;
+    REG_A0 = 0;
+    loc = (APTR)call_os(lb, -156);                   /* OpenLocale(NULL) */
+    check("OpenLocale", loc != 0);
+#define LCALL(lvo, ch) (REG_A0 = (ULONG)loc, REG_D0 = (ch), call_os(lb, (lvo)))
+    ok = LCALL(-132, ' ') && LCALL(-132, '\n') && !LCALL(-132, 'a') &&
+         LCALL(-102, '7') && !LCALL(-102, 'x') && LCALL(-144, 'F') && !LCALL(-144, 'g') &&
+         LCALL(-90, 0xE4) && LCALL(-114, 0xE4) && LCALL(-138, 'Q') && LCALL(-126, ',') &&
+         LCALL(-96, 1) && !LCALL(-120, 1) && LCALL(-84, '0');
+    check("locale IsSpace/IsDigit/IsXDigit/IsAlpha/IsLower/IsUpper/IsPunct/IsCntrl/IsPrint/IsAlNum", ok);
+    check("locale ConvToUpper/ConvToLower", LCALL(-54, 'a') == 'A' && LCALL(-54, 0xE4) == 0xC4 &&
+                                           LCALL(-48, 'Z') == 'z' && LCALL(-48, '1') == '1');
+    REG_A0 = (ULONG)loc; REG_D0 = 2;                 /* DAY_2 */
+    {
+        char *d = (char *)call_os(lb, -78);
+        check("locale GetLocaleStr", d && d[0] == 'M' && d[1] == 'o' && d[2] == 'n');
+    }
+    REG_A0 = (ULONG)loc; REG_A1 = (ULONG)"hello"; REG_A2 = (ULONG)"HELLO"; REG_D0 = 5; REG_D1 = 1;
+    check("locale StrnCmp ignores case (SC_COLLATE1)", call_os(lb, -180) == 0);
+#undef LCALL
+    REG_A0 = (ULONG)loc;
+    call_os(lb, -42);
+    CloseLibrary(lb);
+}
+
 /* ahi.device: two 0.15 s requests of a 440 Hz tone (44.1 kHz, 16-bit stereo), the
  * second linked to the first; both take their time, CheckIO says so, and an
  * aborted third one comes back IOERR_ABORTED */
@@ -423,6 +456,7 @@ int main(char *args, ULONG len)
     test_dos();
     test_timer();
     test_ahi();
+    test_locale();
     test_smc();
     test_pool_aligned();
     test_socketpair();

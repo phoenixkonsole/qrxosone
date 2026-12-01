@@ -376,12 +376,158 @@ static uint32_t l_openlocale(qrx_mos_t *m)
     return loc;
 }
 
+/* The character classes of the locale above (ISO-8859-1).  libnix builds its
+ * ctype table from them once a program has a Locale: without them every class
+ * was empty, and BlueFox' start-up parsing never found a digit or a space. */
+#define LC_UPPER 1u
+#define LC_LOWER 2u
+#define LC_DIGIT 4u
+#define LC_SPACE 8u
+#define LC_PUNCT 16u
+#define LC_CNTRL 32u
+#define LC_XDIGIT 64u
+#define LC_PRINT 128u
+
+static unsigned l_class(uint32_t c)
+{
+    unsigned k = 0;
+    c &= 0xFFu;
+    if (c < 0x80u) {
+        if (isupper((int)c)) k |= LC_UPPER;
+        if (islower((int)c)) k |= LC_LOWER;
+        if (isdigit((int)c)) k |= LC_DIGIT;
+        if (isspace((int)c)) k |= LC_SPACE;
+        if (ispunct((int)c)) k |= LC_PUNCT;
+        if (iscntrl((int)c)) k |= LC_CNTRL;
+        if (isxdigit((int)c)) k |= LC_XDIGIT;
+        if (isprint((int)c)) k |= LC_PRINT;
+        return k;
+    }
+    if (c < 0xA0u)
+        return LC_CNTRL;
+    k = LC_PRINT;
+    if (c == 0xA0u)
+        return k | LC_SPACE;
+    if (c >= 0xC0u && c <= 0xDEu && c != 0xD7u)
+        return k | LC_UPPER;
+    if (c >= 0xDFu && c != 0xF7u)
+        return k | LC_LOWER;
+    return k | LC_PUNCT;            /* the signs between: currency, quotes, ... */
+}
+
+#define L_IS(name, test) \
+    static uint32_t name(qrx_mos_t *m) { unsigned k = l_class(QRX_D(0)); return (test) ? 1u : 0u; }
+L_IS(l_isalnum, k & (LC_UPPER | LC_LOWER | LC_DIGIT))
+L_IS(l_isalpha, k & (LC_UPPER | LC_LOWER))
+L_IS(l_iscntrl, k & LC_CNTRL)
+L_IS(l_isdigit, k & LC_DIGIT)
+L_IS(l_isgraph, (k & LC_PRINT) && !(k & LC_SPACE))
+L_IS(l_islower, k & LC_LOWER)
+L_IS(l_isprint, k & LC_PRINT)
+L_IS(l_ispunct, k & LC_PUNCT)
+L_IS(l_isspace, k & LC_SPACE)
+L_IS(l_isupper, k & LC_UPPER)
+L_IS(l_isxdigit, k & LC_XDIGIT)
+
+static uint32_t l_lower(uint32_t c)
+{
+    c &= 0xFFu;
+    return (l_class(c) & LC_UPPER) ? c + 0x20u : c;
+}
+
+static uint32_t l_upper(uint32_t c)
+{
+    c &= 0xFFu;
+    return ((l_class(c) & LC_LOWER) && c != 0xDFu && c != 0xFFu) ? c - 0x20u : c;
+}
+
+static uint32_t l_convtolower(qrx_mos_t *m) { return l_lower(QRX_D(0)); }
+static uint32_t l_convtoupper(qrx_mos_t *m) { return l_upper(QRX_D(0)); }
+
+/* GetLocaleStr(locale, stringNum): the English strings of libraries/locale.h */
+static uint32_t l_getlocalestr(qrx_mos_t *m)
+{
+    static const char *const str[] = {
+        "", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+        "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+        "January", "February", "March", "April", "May", "June", "July", "August",
+        "September", "October", "November", "December",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        "Yes", "No", "AM", "PM", "\xAD", "-", "\"", "\"", "Yesterday", "Today", "Tomorrow", "Future",
+    };
+    static qrx_mos_t *owner;
+    static uint32_t addr[sizeof(str) / sizeof(str[0])];
+    uint32_t n = QRX_D(0);
+    if (owner != m) {
+        memset(addr, 0, sizeof(addr));
+        owner = m;
+    }
+    if (!n || n >= sizeof(str) / sizeof(str[0]))
+        return 0;
+    if (!addr[n])
+        addr[n] = qrx_mos_perm_str(m, str[n]);
+    return addr[n];
+}
+
+/* StrnCmp(locale, s1 A1, s2 A2, len D0, type D1): -1/0/1; SC_ASCII 0 and
+ * SC_COLLATE1 1 ignore case, SC_COLLATE2 2 does not */
+static uint32_t l_strncmp(qrx_mos_t *m)
+{
+    uint32_t a = QRX_A(1), b = QRX_A(2), n = QRX_D(0), type = QRX_D(1), i;
+    for (i = 0; n == 0xFFFFFFFFu || (int32_t)n < 0 || i < n; i++) {
+        uint32_t x = qrx_mos_rd8(m, a + i), y = qrx_mos_rd8(m, b + i);
+        if (type != 2) {
+            x = l_upper(x);
+            y = l_upper(y);
+        }
+        if (x != y)
+            return x < y ? (uint32_t)-1 : 1u;
+        if (!x)
+            break;
+    }
+    return 0;
+}
+
+/* StrConvert(locale, string A1, buffer A2, size D0, type D1): a copy (the
+ * sorting key of this locale is the string itself), the length */
+static uint32_t l_strconvert(qrx_mos_t *m)
+{
+    uint32_t s = QRX_A(1), d = QRX_A(2), size = QRX_D(0), i = 0;
+    if (!size)
+        return 0;
+    while (i + 1 < size) {
+        uint8_t c = qrx_mos_rd8(m, s + i);
+        if (!c)
+            break;
+        qrx_mos_wr8(m, d + i, c);
+        i++;
+    }
+    qrx_mos_wr8(m, d + i, 0);
+    return i;
+}
+
 static const qrx_mos_func_t locale_funcs[] = {
     { -36, "CloseCatalog", i_nop, 0 },
     { -42, "CloseLocale", i_nop, 0 },
+    { -48, "ConvToLower", l_convtolower, 0 },
+    { -54, "ConvToUpper", l_convtoupper, 0 },
     { -72, "GetCatalogStr", l_getcatalogstr, 0 },
+    { -78, "GetLocaleStr", l_getlocalestr, 0 },
+    { -84, "IsAlNum", l_isalnum, 0 },
+    { -90, "IsAlpha", l_isalpha, 0 },
+    { -96, "IsCntrl", l_iscntrl, 0 },
+    { -102, "IsDigit", l_isdigit, 0 },
+    { -108, "IsGraph", l_isgraph, 0 },
+    { -114, "IsLower", l_islower, 0 },
+    { -120, "IsPrint", l_isprint, 0 },
+    { -126, "IsPunct", l_ispunct, 0 },
+    { -132, "IsSpace", l_isspace, 0 },
+    { -138, "IsUpper", l_isupper, 0 },
+    { -144, "IsXDigit", l_isxdigit, 0 },
     { -150, "OpenCatalogA", l_opencatalog, 0 },
     { -156, "OpenLocale", l_openlocale, 0 },
+    { -174, "StrConvert", l_strconvert, 0 },
+    { -180, "StrnCmp", l_strncmp, 0 },
 };
 
 const qrx_mos_libdef_t qrx_mos_locale_lib = {
