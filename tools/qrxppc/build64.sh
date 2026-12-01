@@ -84,7 +84,7 @@ if [ -f "$BASE/os4gen/qrx_os4_gen.h" ]; then
         OS4_LIBS="$OUT_DIR/libqjpeg.a $OS4_LIBS"
     fi
     EXTRA_CFLAGS=$OS4_CFLAGS EXTRA_LIBS=$OS4_LIBS build QRXOS4 qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c \
-        qrx_os4_gfx.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_boopsi.c qrx_os4_reaction.c qrx_os4_pthreads.c qrx_os4_dyn.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
+        qrx_os4_gfx.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_boopsi.c qrx_os4_reaction.c qrx_os4_pthreads.c qrx_os4_system.c qrx_os4_dyn.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c
 else
     echo "note: QRXOS4 needs os4gen/qrx_os4_gen.h (gen_os4.py, AmigaOS 4.1 SDK)" >&2
 fi

@@ -340,7 +340,11 @@ static void host_path(qrx_mos_t *m, uint32_t gp, char *out, size_t n)
             return;
         }
     }
+#ifdef __AROS__
+    snprintf(out, n, "%s", p);           /* in QRX OS One, T:, SYS:, ENV:... are the system's own */
+#else
     snprintf(out, n, "%s/%.*s/%s", m->root[0] ? m->root : ".", (int)(colon - p), p, colon + 1);
+#endif
 }
 
 void qrx_os4_newlib_init(qrx_mos_t *m, qrx_os4_t *o)
@@ -1490,6 +1494,147 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
             if (c < 0 || c > 255) return (uint32_t)c;
             return (uint32_t)(IS("toupper") ? toupper(c) : IS("tolower") ? tolower(c) : (c & 0x7F));
         }
+    }
+    /* wide characters: wchar_t is 4 bytes; the C locale maps bytes 0..255 to the same code points
+     * (7-Zip keeps its names as wchar_t) */
+    if (IS("wmemcpy") || IS("wmemmove")) {
+        if (R(2))
+            memmove(m->mem + R(0), m->mem + R(1), (size_t)R(2) * 4u);
+        return R(0);
+    }
+    if (IS("wmemset")) {
+        uint32_t i;
+        for (i = 0; i < R(2); i++)
+            qrx_mos_wr32(m, R(0) + 4u * i, R(1));
+        return R(0);
+    }
+    if (IS("wmemcmp") || IS("wcsncmp") || IS("wcscmp") || IS("wcscoll")) {
+        int stop0 = !IS("wmemcmp");
+        uint32_t n = (IS("wcscmp") || IS("wcscoll")) ? 0xFFFFFFFFu : R(2), i;
+        for (i = 0; i < n; i++) {
+            int32_t x = (int32_t)qrx_mos_rd32(m, R(0) + 4u * i), y = (int32_t)qrx_mos_rd32(m, R(1) + 4u * i);
+            if (x != y)
+                return x < y ? 0xFFFFFFFFu : 1u;
+            if (stop0 && !x)
+                break;
+        }
+        return 0;
+    }
+    if (IS("wmemchr")) {
+        uint32_t i;
+        for (i = 0; i < R(2); i++)
+            if (qrx_mos_rd32(m, R(0) + 4u * i) == R(1))
+                return R(0) + 4u * i;
+        return 0;
+    }
+    if (IS("wcslen") || IS("wcsnlen")) {
+        uint32_t i, n = IS("wcsnlen") ? R(1) : 0xFFFFFFFFu;
+        for (i = 0; i < n && qrx_mos_rd32(m, R(0) + 4u * i); i++)
+            ;
+        return i;
+    }
+    if (IS("wcscpy") || IS("wcsncpy") || IS("wcscat") || IS("wcsncat")) {
+        int cat = IS("wcscat") || IS("wcsncat"), lim = IS("wcsncpy") || IS("wcsncat");
+        uint32_t d = R(0), i, c;
+        if (cat)
+            while (qrx_mos_rd32(m, d))
+                d += 4u;
+        for (i = 0; !lim || i < R(2); i++) {
+            c = qrx_mos_rd32(m, R(1) + 4u * i);
+            if (!c)
+                break;
+            qrx_mos_wr32(m, d + 4u * i, c);
+        }
+        if (IS("wcsncpy"))
+            for (; i < R(2); i++)
+                qrx_mos_wr32(m, d + 4u * i, 0);
+        else
+            qrx_mos_wr32(m, d + 4u * i, 0);
+        return R(0);
+    }
+    if (IS("wcschr") || IS("wcsrchr")) {
+        uint32_t p = R(0), last = 0, c;
+        for (;; p += 4u) {
+            c = qrx_mos_rd32(m, p);
+            if (c == R(1)) {
+                if (IS("wcschr"))
+                    return p;
+                last = p;
+            }
+            if (!c)
+                return last;
+        }
+    }
+    if (IS("wcsdup")) {
+        uint32_t n = 0, g;
+        while (qrx_mos_rd32(m, R(0) + 4u * n))
+            n++;
+        g = qrx_mos_alloc(m, 4u * (n + 1u), 0);
+        if (g)
+            memmove(m->mem + g, m->mem + R(0), 4u * (n + 1u));
+        return g;
+    }
+    if (IS("wcstombs") || IS("wcsrtombs")) {
+        /* (dst, src, n) / (dst, &src, n, state): code points above 255 become '?' */
+        uint32_t src = IS("wcsrtombs") ? qrx_mos_rd32(m, R(1)) : R(1), i, c;
+        for (i = 0;; i++) {
+            c = qrx_mos_rd32(m, src + 4u * i);
+            if (R(0) && i >= R(2))
+                return i;
+            if (R(0))
+                qrx_mos_wr8(m, R(0) + i, (uint8_t)(c < 256u ? c : '?'));
+            if (!c) {
+                if (IS("wcsrtombs") && R(0))
+                    qrx_mos_wr32(m, R(1), 0);
+                return i;
+            }
+        }
+    }
+    if (IS("mbstowcs") || IS("mbsrtowcs")) {
+        uint32_t src = IS("mbsrtowcs") ? qrx_mos_rd32(m, R(1)) : R(1), i, c;
+        for (i = 0;; i++) {
+            c = qrx_mos_rd8(m, src + i);
+            if (R(0) && i >= R(2))
+                return i;
+            if (R(0))
+                qrx_mos_wr32(m, R(0) + 4u * i, c);
+            if (!c) {
+                if (IS("mbsrtowcs") && R(0))
+                    qrx_mos_wr32(m, R(1), 0);
+                return i;
+            }
+        }
+    }
+    if (IS("mbtowc") || IS("mbrtowc")) {
+        /* (pwc, s, n[, state]): one byte */
+        uint32_t c;
+        if (!R(1))
+            return 0;
+        if (!R(2))
+            return 0xFFFFFFFEu;
+        c = qrx_mos_rd8(m, R(1));
+        if (R(0))
+            qrx_mos_wr32(m, R(0), c);
+        return c ? 1u : 0u;
+    }
+    if (IS("wctomb") || IS("wcrtomb")) {
+        if (!R(0))
+            return 0;
+        qrx_mos_wr8(m, R(0), (uint8_t)(R(1) < 256u ? R(1) : '?'));
+        return 1;
+    }
+    if (IS("mblen") || IS("mbrlen"))
+        return !R(0) ? 0 : qrx_mos_rd8(m, R(0)) ? 1u : 0u;
+    if (IS("mbsinit"))
+        return 1;
+    if (IS("wcwidth"))
+        return R(0) ? 1u : 0u;
+    if (IS("isatty"))                       /* the console streams are no terminal here */
+        return 0;
+    if (IS("sysconf")) {
+        /* newlib's _SC_OPEN_MAX (4), _SC_PAGESIZE (8), _SC_NPROCESSORS_CONF/ONLN (9/10) */
+        uint32_t k = R(0);
+        return k == 4 ? 64u : k == 8 ? 4096u : (k == 9 || k == 10) ? 1u : 0xFFFFFFFFu;
     }
     if (IS("wctob"))                        /* the C locale: one byte for 0..255 */
         return R(0) < 256u ? R(0) : (uint32_t)-1;
