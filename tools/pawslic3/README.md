@@ -115,13 +115,33 @@ wie `soffice.bin` mit zusammengeführten Abschnitten (8 statt 42.505 Segmente).
 | Konfigurationsassistent ohne Download (`PAWSLIC3_SETUP_DOWNLOAD 0`) | **läuft**: mitgelieferte Profile geladen, Willkommensseite mit PawSlic3-Logo nach gut 3 min, nach 15 min weiter bedienbereit, kein Hänger, kein Absturz (AROS 64 mit SMP-Fix, siehe unten) |
 | Konfigurationsassistent mit Download (`PAWSLIC3_SETUP_DOWNLOAD 1`, HTTPS über den Proxy der Sandbox) | **läuft**: Liste der Profilquellen (`ArchiveRepositoryManifest.json`) und 35 Herstellerindizes von `preset-repo-api.prusa3d.com` geladen, Assistent nach gut 2 min, nach 20 min weiter bedienbereit. Ein erster Lauf blieb vor dem Assistenten stehen (15 min ohne Fenster, Gast fast untätig, vermutlich eine hängende Verbindung); noch nicht nachgestellt |
 | Rückfrage „Profile herunterladen?“ | Dialog erscheint und zeichnet richtig; Antworten über Tasten in der Testumgebung nicht möglich (`--events` bringt input.device der Engine zu Fall), daher die Umgebungsvariable |
-| Bedienung, 3D-Ansicht mit Modell, Slicen aus der Oberfläche | **noch nicht getestet** (braucht den Assistenten oder ein vorbereitetes Profil) |
+| Auf dem QRXDesktop mit Modell (`test/run-desktop.sh`, vorbereitetes Profil ohne Assistent, `bunny.stl` aus den Ressourcen) | **läuft**: Startbild nach 30 s, Hauptfenster mit dem Modell auf dem Druckbett nach **60 s** (Gast-Zeit ab Systemstart), 3D-Ansicht mit Werkzeugen und Gizmos; Screenshot `docs/armithlon/screenshots/pawslic3-desktop-stl.png` |
+| Bedienung per Maus und Tastatur, Slicen aus der Oberfläche | **noch nicht getestet** (Eingaben lassen sich in der Testumgebung nicht einspielen) |
 
 Gefunden und behoben auf dem Weg (je mit Rückverfolgung im Gast, `test/symbolize.py`):
 statischer Initialisierer mit IPv6-Adresse (Parserfehler in `libqrxaroscompat`, jetzt behoben, siehe
 `tools/armithlon/rust/README.md`, IPv6), Qts JPEG-Plugin gegen libjpeg-turbo (kaputter `longjmp`),
 `unique_path` und `directory_iterator` von Boost.Filesystem, Farben noch nicht erzeugter wxQt-Fenster,
 GLEW mit der Host-GL-Version statt der der Tür.
+
+![PawSlic3 auf dem QRXDesktop](../../docs/armithlon/screenshots/pawslic3-desktop-stl.png)
+
+Gefunden und behoben beim Test auf dem QRXDesktop:
+- `Start` gab `{FILES}` wörtlich weiter (`.bra {`/`.ket }` fehlten; `Execute` ersetzt sonst nur `<…>`), PawSlic3
+  bekam die „Datei“ `{FILES}` und beendete sich. Dieselbe Vorlage steckt in den `Start`-Skripten von PawCAD
+  (`tools/freecad`) und PawCast (`tools/obs`).
+- Kein Dialog „Send system info“: PawSlic3 schickt keine Systemdaten an Prusa Research.
+- wxQt: `Maximize()` eines versteckten Fensters zeigte es an (das leere Fenster „Settings“ lag über dem
+  Hauptfenster); jetzt wird nur der Zustand gemerkt, wie bei wxGTK. Beschriftungen mit `wxBG_STYLE_PAINT` waren
+  schwarz (`WA_OpaquePaintEvent` auf einem `QLabel`).
+- wxQt: Die 3D-Ansicht blieb weiß. PrusaSlicer zeichnet außerhalb des Paint-Ereignisses und ruft dann
+  `SwapBuffers()` auf, das in wxQt nichts tat; ein `QOpenGLWidget` zeigt seinen (Multisample-)Framebuffer aber erst
+  nach einem eigenen Paint. `SwapBuffers()` fordert jetzt einen Paint an, der nur zusammensetzt.
+- Langsam war vor allem das: Mit diesen Fehlern dauerte es 10 bis 25 min bis zu einem (falschen) Bild, ohne sie
+  steht das Modell nach einer Minute. Diagnose mit `qrx_ec64_run --profile` und `tools/armithlon/ec64prof.py`
+  (`Set QRX_PROFILE_ANCHOR 1` gibt dafür die Ladeadresse aus) und `QRX_QPA_DEBUG=1`.
+- 3DBenchy (11 MB STL, 225.000 Dreiecke) lud in einem Lauf vor diesen Korrekturen nach 25 min noch; mit ihnen
+  nicht erneut gemessen.
 
 **SMP-Kernelfehler von AROS 64.** Mit dem AROS aus `prebuilt-toolchains` (4fab819) und 2 Kernen hing der Gast im
 Assistenten („ObtainSemaphore/ReleaseSemaphore called in supervisor mode!!!“ für `slic3r_main`), oder die Engine

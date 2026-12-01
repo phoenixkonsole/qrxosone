@@ -458,6 +458,18 @@ static uint32_t s_shutdown(qrx_mos_t *m)
 /* BSD socket option numbers -> host */
 static int opt_to_host(uint32_t level, uint32_t name, int *hl, int *hn)
 {
+    /* IPPROTO_TCP 3, 4, 5 are TCP_KEEPIDLE/KEEPINTVL/KEEPCNT in AmigaOS 4's (clib4's, Roadshow's)
+     * numbering; on BSD stacks 4 is TCP_NOPUSH and on Linux 3 is TCP_CORK, both of which hold
+     * sent data back (curl sets them for keep-alive) */
+    if (level == 6 && name >= 3 && name <= 5) {
+#if defined(TCP_KEEPIDLE) && !defined(__AROS__)
+        *hl = IPPROTO_TCP;
+        *hn = name == 3 ? TCP_KEEPIDLE : name == 4 ? TCP_KEEPINTVL : TCP_KEEPCNT;
+        return 1;
+#else
+        return 0;           /* keep-alive timing: accepted, the stack's own is used */
+#endif
+    }
 #ifdef __AROS__
     *hl = (int)level;
     *hn = (int)name;
@@ -630,7 +642,33 @@ static uint32_t s_waitselect(qrx_mos_t *m)
     n = 0;
     if (max >= 0 && lib_ok(m)) {
 #ifdef __AROS__
-        n = WaitSelect(max + 1, A(0) ? &r : NULL, A(1) ? &w : NULL, A(2) ? &e : NULL, &tv, NULL);
+        /* zero for 16 bytes: QRX OS One 64's bsdsocket read its timeval as two 64-bit longs
+         * before 2026-11-30, the time-out then came from whatever followed tv */
+        struct { struct timeval tv; uint32_t pad[2]; } t0;
+        /* bsdsocket's fd sets are words of a long (sys/net_types.h, QRXHostSocket); the posixc
+         * fd_set this file gets has 32-bit words: on m68k64 they differ */
+        unsigned long lr[MAX_SOCK / 64], lw[MAX_SOCK / 64], le[MAX_SOCK / 64];
+        int b;
+        memset(&t0, 0, sizeof(t0));
+        memset(lr, 0, sizeof(lr));
+        memset(lw, 0, sizeof(lw));
+        memset(le, 0, sizeof(le));
+        for (b = 0; b <= max; b++) {
+            if (A(0) && FD_ISSET(b, &r)) lr[b / 64] |= 1UL << (b % 64);
+            if (A(1) && FD_ISSET(b, &w)) lw[b / 64] |= 1UL << (b % 64);
+            if (A(2) && FD_ISSET(b, &e)) le[b / 64] |= 1UL << (b % 64);
+        }
+        n = WaitSelect(max + 1, A(0) ? (fd_set *)lr : NULL, A(1) ? (fd_set *)lw : NULL,
+                       A(2) ? (fd_set *)le : NULL, &t0.tv, NULL);
+        FD_ZERO(&r);
+        FD_ZERO(&w);
+        FD_ZERO(&e);
+        for (b = 0; n > 0 && b <= max; b++) {
+            if (lr[b / 64] & (1UL << (b % 64))) FD_SET(b, &r);
+            if (lw[b / 64] & (1UL << (b % 64))) FD_SET(b, &w);
+            if (le[b / 64] & (1UL << (b % 64))) FD_SET(b, &e);
+        }
+        (void)tv;
 #else
         n = select(max + 1, A(0) ? &r : NULL, A(1) ? &w : NULL, A(2) ? &e : NULL, &tv);
 #endif
