@@ -177,7 +177,8 @@ Absturz), den Debug-Ausgaben in der Ladekette und den Proben in `tests/`:
   Dokument mit Text lud.
 - „Semaphore in an illegal state“ (Alert `0x81000008`) beim Beenden: das statische Initialisieren von Mutex und
   Bedingungsvariable in AROS' `pthread` war nicht atomar (zwei Threads bauten dieselbe Semaphore). Behoben im
-  AROS-Patch (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64.patch`, unter `Forbid()` und erneut geprüft); der
+  AROS-Patch (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64.patch`, `_pthread_mutex_lazyinit` usw., zugleich in der
+  PawCAD-Arbeit gefunden; `libpthread.a` mit `build-pthread.sh`, PawOffice braucht nur einen Relink); der
   frühere „Absturz in `DeInitVCL()`“ war eine Folge von SegRun (die statischen Destruktoren liefen nach `UnLoadSeg`).
 
 Offen:
