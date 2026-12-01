@@ -1463,6 +1463,34 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         }
         return (uint32_t)(got ? got : (*in ? 0 : (uint32_t)-1));
     }
+    {
+        /* <ctype.h> as functions (the C locale) */
+        static const char *const cls[] = { "isalnum", "isalpha", "isblank", "iscntrl", "isdigit", "isgraph",
+                                           "islower", "isprint", "ispunct", "isspace", "isupper", "isxdigit",
+                                           "isascii", 0 };
+        int k;
+        for (k = 0; cls[k]; k++)
+            if (IS(cls[k])) {
+                int c = (int)R(0), r = 0;
+                if (c >= 0 && c < 256) {
+                    switch (k) {
+                    case 0: r = isalnum(c); break;  case 1: r = isalpha(c); break;
+                    case 2: r = c == ' ' || c == '\t'; break;
+                    case 3: r = iscntrl(c); break;  case 4: r = isdigit(c); break;
+                    case 5: r = isgraph(c); break;  case 6: r = islower(c); break;
+                    case 7: r = isprint(c); break;  case 8: r = ispunct(c); break;
+                    case 9: r = isspace(c); break;  case 10: r = isupper(c); break;
+                    case 11: r = isxdigit(c); break; case 12: r = c < 128; break;
+                    }
+                }
+                return r != 0;
+            }
+        if (IS("toupper") || IS("tolower") || IS("toascii")) {
+            int c = (int)R(0);
+            if (c < 0 || c > 255) return (uint32_t)c;
+            return (uint32_t)(IS("toupper") ? toupper(c) : IS("tolower") ? tolower(c) : (c & 0x7F));
+        }
+    }
     if (IS("wctob"))                        /* the C locale: one byte for 0..255 */
         return R(0) < 256u ? R(0) : (uint32_t)-1;
     if (IS("btowc"))

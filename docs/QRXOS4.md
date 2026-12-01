@@ -192,3 +192,34 @@ Testing on the host without a display: `QRX_OS4_HEADLESS=file.ppm` (the window a
 `QRX_OS4_HEADLESS_SERIES=1` (also file.NNN.ppm every second), `QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y"`
 (keys and mouse clicks for the window after it opened).
 
+
+### The amiga-news.de releases of late November 2026 (2026-12-01)
+
+The OS4Depot uploads listed by amiga-news.de (AN-2026-11-00174 and AN-2026-12-00001), tested on
+the host and in QRX OS One 64 (2 cores):
+
+| Release | Kind | Result |
+| --- | --- | --- |
+| AmiCommander 0.27.50 | ReAction, two file listers | Runs in QRX OS One 64 on the desktop with both directory listings, all buttons and the clock (`docs/qrxos4-desktop-amicommander.png`) |
+| FjordSwarm | ReAction, BitTorrent client | Runs on the desktop: the whole window with its queue, buttons and gauge (`docs/qrxos4-desktop-fjordswarm-vfm.png`) |
+| VagaFileManager | ReAction | Runs on the desktop (behind FjordSwarm in the same picture) |
+| Formbrod | ReAction, video editor, pthreads, ARexx | Runs on the desktop (`docs/qrxos4-desktop-formbrod.png`); its speedbar toolbar stays empty |
+| WebKitty | clib4 2.5, ReAction | Runs on the desktop to its first-start window ("Converting the ad filter list", progress bar); the browser window after it not reached in the test time |
+| Amigram | gadtools, Workbench start | Runs on the host (`QRX_OS4_WB=1`) |
+| OpenD2K | SDL | Runs on the host to its window; needs the original Dune 2000 data |
+| LibreSprite | SDL, large C++ program | Runs on the host; in QRX OS One 64 still loading after 10 minutes |
+| 7-Zip with UI | clib4 | Exits with 20, cause not found |
+| AmiArcadia | ReAction | The OS4Depot archive lacks its sounds, icons and configurations (a separate Aminet archive) |
+| The Battle for Wesnoth | SDL 2, C++ | Ends with a call through a wrong library base (workbench.library -270), not found yet |
+| Video Vortex 2.0 | YouTube front end | Crashes on a NULL pointer at its start; needs YT, FFmpeg and AmiSSL as well |
+| Accord, LumiGram, Installer LG, Vault 1.30 | MUI | MUI (an MUI to Zune bridge) is not done for QRXOS4; Accord also needs openssl |
+| Amelinium | needs asl/AmiSSL | Not working yet |
+| webp.datatype, ODFileSystem | datatype, file system | Not programs; QRXOS4 loads neither datatypes nor file systems |
+| clib4 2.5, pixman | shared libraries | Used for WebKitty and the tests (`LIBS:`) |
+
+What it took: dos DateToStr, intuition DoGadgetMethodA for ReAction objects, listbrowser columns
+in the SDK's packed `struct ColumnInfo` (10 bytes), LBNCA_CopyText before LBNCA_Text, list
+entries drawn without key marks ('_' is a letter there), buttons showing the text of their
+GA_Image label.image (AmiCommander builds its buttons that way when it finds AISS pictures), and
+directory listings of a volume root under AROS ("SYS:/name" is the parent of SYS: there, so every
+entry was skipped).

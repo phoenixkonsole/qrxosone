@@ -1427,6 +1427,12 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;              /* AttachCxObj, ActivateCxObj, CxObjError (none), CxMsg... */
         return 1;
     }
+    if (!strcmp(lib, "amisslmaster")) {
+        /* no AmiSSL here: OpenAmiSSL fails (0 is success there), InitAmiSSLMaster says FALSE */
+        *r = !strcmp(name, "OpenAmiSSLTagList") || !strcmp(name, "OpenAmiSSLTags") ||
+             !strcmp(name, "OpenAmiSSL") ? (uint32_t)-1 : 0u;
+        return 1;
+    }
     if (!strcmp(lib, "application")) {
         /* application.library: registering works (an id), no other applications, no prefs */
         static uint32_t next_app = 1, port;

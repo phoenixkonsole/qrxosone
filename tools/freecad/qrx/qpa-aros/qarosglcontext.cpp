@@ -55,6 +55,10 @@ QArosGLContext::~QArosGLContext()
         qgl_destroy_context(m_ctx);
 }
 
+// The context current in this program (0: none), for code below Qt that asks the platform, such as
+// Coin's coin_gl_current_context() (the GL door itself has no such query)
+extern "C" { unsigned qrx_qgl_current = 0; }
+
 bool QArosGLContext::makeCurrent(QPlatformSurface *surface)
 {
     if (!m_ctx)
@@ -69,6 +73,7 @@ bool QArosGLContext::makeCurrent(QPlatformSurface *surface)
     if (size.height() < 1) size.setHeight(1);
     m_size = size;
     const bool ok = qgl_make_current(m_ctx, size.width(), size.height()) != 0;
+    qrx_qgl_current = ok ? m_ctx : 0;
     if (glDebug())
         qDebug("qpa-aros: makeCurrent ctx %u %dx%d (%s) -> %d", m_ctx, size.width(), size.height(),
                surface->surface()->surfaceClass() == QSurface::Window ? "window" : "offscreen", ok);
@@ -78,6 +83,7 @@ bool QArosGLContext::makeCurrent(QPlatformSurface *surface)
 void QArosGLContext::doneCurrent()
 {
     qgl_make_current(0, 0, 0);
+    qrx_qgl_current = 0;
 }
 
 void QArosGLContext::swapBuffers(QPlatformSurface *surface)

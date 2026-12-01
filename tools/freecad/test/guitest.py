@@ -6,6 +6,8 @@ def say(text):   # print goes to the Report view in the GUI; this goes to the lo
     if sys.__stdout__:
         sys.__stdout__.write(text + "\n"); sys.__stdout__.flush()
 say("GUITEST: start")
+# the BIM welcome screen (first start) is modal and would stop the script
+App.ParamGet("User parameter:BaseApp/Preferences/Mod/BIM").SetBool("FirstTime", False)
 Gui.activateWorkbench("BIMWorkbench")
 say("GUITEST: workbench " + Gui.activeWorkbench().name())
 doc = App.newDocument("Haus")

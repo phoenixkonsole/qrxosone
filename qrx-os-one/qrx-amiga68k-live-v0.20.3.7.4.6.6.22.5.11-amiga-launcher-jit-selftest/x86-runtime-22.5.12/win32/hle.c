@@ -5,6 +5,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "qrxwin.h"
+const char *qw_cur_api;                         /* name of the HLE call in progress, for logs */
 
 /* ---------------------------------------------------------------- logging */
 void qw_log(qwin *w, const char *fmt, ...)
@@ -333,7 +334,8 @@ static int hle_hook(x86cpu *c, uint32_t idx)
      * writes it too: in before the call, out after it, to that thread's TEB. */
     teb = c->sbase[X86_FS];
     if (teb) w->last_error = x86_rd32(c, teb + 0x34);
-    if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret);
+    qw_cur_api = e->name;
+    if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
     if (w->verbose) {
         uint64_t t0 = w->be->now(w);
         r = e->fn(w, a);

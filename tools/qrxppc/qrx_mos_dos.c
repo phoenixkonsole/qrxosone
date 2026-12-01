@@ -2345,6 +2345,51 @@ static uint32_t d_comparedates(qrx_mos_t *m)
     return 0;
 }
 
+/* DateToStr(struct DateTime *): day name, date and time from a DateStamp */
+static void dt_put(qrx_mos_t *m, uint32_t dst, const char *s)
+{
+    if (!dst)
+        return;
+    do qrx_mos_wr8(m, dst++, (uint8_t)*s); while (*s++);
+}
+
+static uint32_t d_datetostr(qrx_mos_t *m)
+{
+    static const char *mon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    static const char *wd[] = { "Sunday", "Monday", "Tuesday", "Wednesday",
+                                "Thursday", "Friday", "Saturday" };
+    uint32_t dt = QRX_D(1), days, min, tick;
+    uint8_t fmt, flags;
+    char date[32], tim[16];
+    time_t t;
+    struct tm tm;
+    if (!dt)
+        return 0;
+    days = RD32(dt); min = RD32(dt + 4); tick = RD32(dt + 8);
+    fmt = qrx_mos_rd8(m, dt + 12); flags = qrx_mos_rd8(m, dt + 13);
+    t = 252460800L + (time_t)days * 86400 + (time_t)min * 60 + tick / 50;
+    gmtime_r(&t, &tm);
+    switch (fmt) {
+    case 1: snprintf(date, sizeof date, "%02d-%02d-%02d", tm.tm_year % 100, tm.tm_mon + 1, tm.tm_mday); break;
+    case 2: snprintf(date, sizeof date, "%02d-%02d-%02d", tm.tm_mon + 1, tm.tm_mday, tm.tm_year % 100); break;
+    case 3: snprintf(date, sizeof date, "%02d-%02d-%02d", tm.tm_mday, tm.tm_mon + 1, tm.tm_year % 100); break;
+    case 4: snprintf(date, sizeof date, "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday); break;
+    default: snprintf(date, sizeof date, "%02d-%s-%02d", tm.tm_mday, mon[tm.tm_mon], tm.tm_year % 100); break;
+    }
+    if (flags & 1) { /* DTF_SUBST */
+        uint32_t now_min, now_tick, today = amiga_days(time(NULL), &now_min, &now_tick);
+        if (days == today) strcpy(date, "Today");
+        else if (days + 1 == today) strcpy(date, "Yesterday");
+        else if (days == today + 1) strcpy(date, "Tomorrow");
+    }
+    snprintf(tim, sizeof tim, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    dt_put(m, RD32(dt + 14), wd[tm.tm_wday]);
+    dt_put(m, RD32(dt + 18), date);
+    dt_put(m, RD32(dt + 22), tim);
+    return (uint32_t)-1;
+}
+
 static uint32_t d_setprotection(qrx_mos_t *m)
 {
     (void)m;
@@ -2434,6 +2479,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -606, "SystemTagList", d_systemtaglist, 0 },
     { -612, "AssignLock", d_assignlock, 0 },
     { -738, "CompareDates", d_comparedates, 0 },
+    { -744, "DateToStr", d_datetostr, 0 },
     { -792, "CheckSignal", d_checksignal, 0 },
     { -798, "ReadArgs", d_readargs, 0 },
     { -804, "FindArg", d_findarg, 0 },
