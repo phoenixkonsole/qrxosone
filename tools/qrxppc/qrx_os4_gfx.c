@@ -1209,7 +1209,9 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
                 int32_t lx0 = (int16_t)RD16(layer + 16), ly0 = (int16_t)RD16(layer + 18);
                 x1 = (int16_t)RD16(layer + 20) - lx0;
                 y1 = (int16_t)RD16(layer + 22) - ly0;
-                if (!b)                                   /* the screen's bitmap: the layer's place on it */
+                if (x1 <= 0 || y1 <= 0)                   /* QRXMorphOS' window layer is a token */
+                    x1 = y1 = 0x7FFF;
+                else if (!b)                              /* the screen's bitmap: the layer's place on it */
                     ox = lx0, oy = ly0;
             } else {
                 x1 = b ? (int32_t)b->w - 1 : 0x7FFF;
@@ -1232,6 +1234,30 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             memcpy(m->mem + rp2, m->mem + rp, 100);
             WR32(rp2, 0);
             WR32(msg, layer);
+            if (!b) {
+                /* a bitmap of the system's (QRX OS One: AROS' window): the hook draws into a
+                 * chunky one in guest memory, which then goes to the window (SDL locks the
+                 * bitmap and writes into its memory) */
+                uint32_t w = (uint32_t)(x1 - x0 + 1), h = (uint32_t)(y1 - y0 + 1), tmp = w <= 4096 && h <= 4096 ?
+                         new_bitmap(m, w, h, 32, RGBFB_A8R8G8B8, 1) : 0;
+                softbm_t *t = tmp ? soft(tmp) : NULL;
+                if (t) {
+                    WR32(rp2 + 4, tmp);
+                    WR16(msg + 4, 0); WR16(msg + 6, 0);
+                    WR16(msg + 8, (uint16_t)(w - 1)); WR16(msg + 10, (uint16_t)(h - 1));
+                    WR32(msg + 12, (uint32_t)x0);
+                    WR32(msg + 16, (uint32_t)y0);
+                    if (getenv("QRX_OS4_GFXDEBUG"))
+                        fprintf(stderr, "[gfx] DoHookClipRects into a %ux%u bitmap, to the window at %d,%d\n", w, h,
+                                x0, y0);
+                    qrx_os4_call_hook(m, hook, rp2, msg);
+                    argb_to_rp(m, t->mem, t->bpr, 0, 0, rp, x0, y0, w, h);
+                    free_bitmap(m, tmp);
+                }
+                qrx_mos_dealloc(m, msg);
+                qrx_mos_dealloc(m, rp2);
+                return 1;
+            }
             WR16(msg + 4, (uint16_t)(x0 + ox)); WR16(msg + 6, (uint16_t)(y0 + oy));
             WR16(msg + 8, (uint16_t)(x1 + ox)); WR16(msg + 10, (uint16_t)(y1 + oy));
             WR32(msg + 12, (uint32_t)x0);

@@ -677,6 +677,8 @@ FN(g_DeleteObject) {
 }
 static int dib_get_bits(qwin *w, uint32_t h, uint32_t bytes, uint32_t out, uint32_t *done);
 static int dib_describe(qwin *w, uint32_t h, uint32_t bitmap);
+typedef struct qdib { uint32_t h, mem, stride; int w, h_, bpp, topdown; uint32_t pal[256]; } qdib;
+static qdib *dib_of(uint32_t h);
 /* (bitmap, bytes, buffer): rows of 32 bits per pixel, the depth GetObject reports */
 FN(g_GetBitmapBits) {
     qobj *o = O(w, a[0], GO_BITMAP);
@@ -699,7 +701,19 @@ FN(g_GetObjectW) {
         for (i = 0; i < 24; i += 4) WR32(a[2] + i, 0);
         WR32(a[2] + 4, (uint32_t)o->bmp.w); WR32(a[2] + 8, (uint32_t)o->bmp.h); WR32(a[2] + 12, (uint32_t)o->bmp.w * 4);
         x86_wr16(C, a[2] + 16, 1); x86_wr16(C, a[2] + 18, o->mono ? 1 : 32); if (o->mono) WR32(a[2] + 12, (uint32_t)((o->bmp.w + 15) / 16 * 2));
-        dib_describe(w, a[0], a[2]);
+        if (dib_describe(w, a[0], a[2]) && a[1] >= 84) {
+            /* DIBSECTION: BITMAP, BITMAPINFOHEADER, dsBitfields[3], dshSection, dsOffset (Hellbender
+               reads the header after a GetObject of 84 bytes) */
+            qdib *d = dib_of(a[0]);
+            uint32_t b = a[2] + 24;
+            for (i = 24; i < 84; i += 4) WR32(a[2] + i, 0);
+            WR32(b, 40); WR32(b + 4, (uint32_t)d->w); WR32(b + 8, d->topdown ? (uint32_t)-d->h_ : (uint32_t)d->h_);
+            x86_wr16(C, b + 12, 1); x86_wr16(C, b + 14, (uint16_t)d->bpp);
+            WR32(b + 20, d->stride * (uint32_t)d->h_);
+            if (d->bpp == 16) { WR32(a[2] + 64, 0x7C00u); WR32(a[2] + 68, 0x03E0u); WR32(a[2] + 72, 0x001Fu); }
+            if (d->bpp == 32) { WR32(a[2] + 64, 0xFF0000u); WR32(a[2] + 68, 0x00FF00u); WR32(a[2] + 72, 0x0000FFu); }
+            return 84;
+        }
         return 24;
     }
     return 0;
@@ -726,7 +740,7 @@ static uint32_t rop3(uint32_t rop, uint32_t s, uint32_t dd, uint32_t p)
 }
 /* DIB sections: the program writes pixels into guest memory; the bitmap object is
  * refreshed from it before it is used as a blit source */
-typedef struct { uint32_t h, mem, stride; int w, h_, bpp, topdown; uint32_t pal[256]; } qdib;
+
 static qdib g_dib[32];
 void qw_dib_register(qwin *w, uint32_t hbm, uint32_t mem, uint32_t bmi, int bw, int bh, int bpp, uint32_t stride)
 {

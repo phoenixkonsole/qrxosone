@@ -282,11 +282,20 @@ static int file_slot(qrx_os4_t *o, uint32_t g)
     return -1;
 }
 
+/* fgetc's read buffer (FILE_BUF in the FILE, newlib's _p and _r at 0 and 4): bytes the host
+ * file is ahead of the program by, given back before any other use of the file */
+#define FILE_BUF 152u
+#define FILE_BUFSIZE 4096u
+
 static FILE *hostfp(qrx_mos_t *m, qrx_os4_t *o, uint32_t g)
 {
     int i = file_slot(o, g);
-    (void)m;
-    return i < 0 ? NULL : (FILE *)o->hostfp[i];
+    FILE *fp = i < 0 ? NULL : (FILE *)o->hostfp[i];
+    if (fp && (int32_t)qrx_mos_rd32(m, g + 4) > 0) {
+        fseek(fp, -(long)(int32_t)qrx_mos_rd32(m, g + 4), SEEK_CUR);
+        qrx_mos_wr32(m, g + 4, 0);
+    }
+    return fp;
 }
 
 static uint32_t new_file(qrx_mos_t *m, qrx_os4_t *o, FILE *fp, int fd, int perm)
@@ -925,6 +934,11 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         int i = file_slot(o, R(0));
         if (i < 0)
             return (uint32_t)-1;
+        if (qrx_mos_rd32(m, R(0) + FILE_BUF) && qrx_mos_alloc_size(m, qrx_mos_rd32(m, R(0) + FILE_BUF))) {
+            qrx_mos_dealloc(m, qrx_mos_rd32(m, R(0) + FILE_BUF));
+            qrx_mos_wr32(m, R(0) + FILE_BUF, 0);
+            qrx_mos_wr32(m, R(0) + 4, 0);
+        }
         if (i >= 3) {
             fclose((FILE *)o->hostfp[i]);
             if (qrx_mos_alloc_size(m, o->files[i]))
@@ -949,8 +963,27 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         return R(0);
     }
     if (IS("fgetc") || IS("getc") || IS("__srget_r") || IS("__srget")) {
-        FILE *fp = hostfp(m, o, IS("__srget_r") ? R(1) : R(0));
-        return fp ? (uint32_t)fgetc(fp) : (uint32_t)-1;
+        uint32_t g = IS("__srget_r") ? R(1) : R(0), buf;
+        FILE *fp = hostfp(m, o, g);
+        size_t n;
+        if (!fp)
+            return (uint32_t)-1;
+        if (fp == stdin || ftell(fp) < 0)
+            return (uint32_t)fgetc(fp);
+        /* fill the FILE's buffer: the fast path (qrx_os4.c) reads the next ones itself */
+        buf = qrx_mos_rd32(m, g + FILE_BUF);
+        if (!buf) {
+            buf = qrx_mos_alloc(m, FILE_BUFSIZE, 0);
+            if (!buf)
+                return (uint32_t)fgetc(fp);
+            qrx_mos_wr32(m, g + FILE_BUF, buf);
+        }
+        n = fread(m->mem + buf, 1, FILE_BUFSIZE, fp);
+        if (!n)
+            return (uint32_t)-1;
+        qrx_mos_wr32(m, g, buf + 1u);
+        qrx_mos_wr32(m, g + 4, (uint32_t)n - 1u);
+        return m->mem[buf];
     }
     if (IS("getchar"))
         return (uint32_t)getchar();

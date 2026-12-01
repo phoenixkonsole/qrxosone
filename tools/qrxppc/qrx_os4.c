@@ -857,7 +857,41 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
     if (base == o->newlib_base && o->newlib_base) {
         if (strcmp(iname, "main"))
             return 0;
-        return make_iface(m, o, -1, base, (uint16_t)newlib_nslots(), "newlib.main");
+    {
+        uint32_t g = make_iface(m, o, -1, base, (uint16_t)newlib_nslots(), "newlib.main"), i, k;
+        /* fgetc/getc/feof: a PowerPC fast path reading the FILE's buffer (newlib's _p at 0, _r at 4,
+         * filled by the call itself, qrx_os4_newlib.c); only an empty buffer leaves the
+         * program (in QRX OS One 64 every call leaves the PowerPC door: programs reading a
+         * file byte by byte, BoingDemo its 3.4 MB module, took minutes) */
+        for (i = 0; g && i < QRX_OS4_NNEWLIB; i++) {
+            const char *n = qrx_os4_newlib_names[i].name;
+            uint32_t slot_addr = g + qrx_os4_newlib_names[i].offset, hle, stub;
+            static const uint32_t code[11] = {
+                0x80830004u, 0x2C040000u, 0x40810024u, 0x3884FFFFu, 0x90830004u, 0x80A30000u,
+                0x88C50000u, 0x38A50001u, 0x90A30000u, 0x7CC33378u, 0x4E800020u };
+            /* feof: bytes in the buffer, so not at the end: li r3,0; blr */
+            static const uint32_t eof[11] = {
+                0x80830004u, 0x2C040000u, 0x40810024u, 0x38600000u, 0x4E800020u, 0x60000000u,
+                0x60000000u, 0x60000000u, 0x60000000u, 0x60000000u, 0x60000000u };
+            int is_eof = !strcmp(n, "feof");
+            if (strcmp(n, "fgetc") && strcmp(n, "getc") && !is_eof)
+                continue;
+            if (qrx_mos_rd32(m, slot_addr) < 0xF0000000u)   /* (already one) */
+                continue;
+            hle = qrx_mos_rd32(m, slot_addr);
+            stub = qrx_mos_perm(m, 16 * 4, 16);
+            if (!stub)
+                continue;
+            for (k = 0; k < 11; k++)
+                qrx_mos_wr32(m, stub + 4 * k, is_eof ? eof[k] : code[k]);
+            qrx_mos_wr32(m, stub + 44, 0x3D800000u | (hle >> 16));          /* lis r12,hle@h */
+            qrx_mos_wr32(m, stub + 48, 0x618C0000u | (hle & 0xFFFFu));      /* ori r12,r12,hle@l */
+            qrx_mos_wr32(m, stub + 52, 0x7D8903A6u);                         /* mtctr r12 */
+            qrx_mos_wr32(m, stub + 56, 0x4E800420u);                         /* bctr */
+            qrx_mos_wr32(m, slot_addr, stub);
+        }
+        return g;
+    }
     }
     lib_name_of(m, base, lname, sizeof(lname));
     if (!strcmp(lname, "ahi.device"))
