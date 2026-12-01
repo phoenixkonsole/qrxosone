@@ -401,7 +401,19 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   wenn das Board ihren letzten Takt gespielt hat. Ohne Board (Linux-Host) dauern Anfragen so lange wie
   ihr Ton, still. Die Bibliotheksschnittstelle (`AHI_NO_UNIT` öffnet, `AHI_AllocAudioA` …) bleibt stumm. QRXOS4 nutzt dieselbe Umsetzung (vorher eine stille ahi.device).
   `apitest` spielt zwei verkettete Töne und bricht einen dritten ab; im Gast landen sie als 440-Hz-Ton
-  im WAV der Engine.
+  im WAV der Engine. Eine Anfrage kommt schon zurück, wenn noch 100 ms Ton vor ihr im Ring liegen
+  (`QRX_MOS_AHI_LEAD_MS`), damit Programme mit Doppelpuffer Zeit zum Nachlegen haben.
+
+  BlueFox spielt so WebAudio: eine Seite vom Host mit `AudioContext` und vier Oszillatoren (C-Dur-
+  Dreiklang mit Oktave) erzeugt die Töne sauber (Sinus, 523/659/784/1047 Hz), sie stehen im WAV der
+  Engine ([Ausschnitt](screenshots/qrxmorphos-bluefox-webaudio.wav)).
+
+  ![WebAudio in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-webaudio.png)
+
+  Grenzen: Unter der verschachtelten Emulation rendert BlueFox' Audio-Graph nur etwa halb so schnell,
+  wie der Ton abläuft; 2 s Musik werden 3,7 s mit vielen kurzen Lücken (Unterläufe). Ein
+  `<audio>`-Element mit einer WAV-Datei lädt die Datei, startet aber keine Dekodierung (keine
+  Medien-Threads, ahi.device wird nicht geöffnet); das ist noch offen.
 - intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`,
   `GetSkinInfoAttrA` (0).
 - keymap.library (Version 51): `MapRawKey` und `MapRawKeyUCS4` übersetzen über AROS' `MapRawKey` mit
