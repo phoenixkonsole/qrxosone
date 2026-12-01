@@ -252,6 +252,40 @@ static void test_timer(void)
         got = Wait(sig | (1UL << 12));
         check("SendIO timer, Wait for the reply", got == sig);
     }
+    {
+        /* UNIT_WAITUNTIL (3): an absolute system time 0.2 s ahead; UNIT_ECLOCK
+         * (2): 0.1 s in E-clock ticks.  Both are done after a 0.5 s wait. */
+        APTR port2 = CreateMsgPort(), port3 = CreateMsgPort();
+        typeof(io) io2 = CreateIORequest(port2, sizeof(*io));
+        typeof(io) io3 = CreateIORequest(port3, sizeof(*io));
+        int ok = OpenDevice("timer.device", 3, io2, 0) == 0 && OpenDevice("timer.device", 2, io3, 0) == 0;
+        io->cmd = 10;
+        DoIO(io);
+        io2->cmd = 9;
+        io2->tv.tv_secs = io->tv.tv_secs + (io->tv.tv_micro >= 800000 ? 1 : 0);
+        io2->tv.tv_micro = (io->tv.tv_micro + 200000) % 1000000;
+        SendIO(io2);
+        io3->cmd = 9;
+        io3->tv.tv_secs = 0;                  /* (EClockVal: ev_hi, ev_lo) */
+        io3->tv.tv_micro = 709379 / 10;
+        SendIO(io3);
+        io->cmd = 9;
+        io->tv.tv_secs = 0;
+        io->tv.tv_micro = 500000;
+        DoIO(io);
+        check("timer UNIT_WAITUNTIL is an absolute time", ok && CheckIO(io2) != 0);
+        check("timer UNIT_ECLOCK counts E-clock ticks", ok && CheckIO(io3) != 0);
+        if (!CheckIO(io2)) AbortIO(io2);
+        if (!CheckIO(io3)) AbortIO(io3);
+        WaitIO(io2);
+        WaitIO(io3);
+        CloseDevice(io2);
+        CloseDevice(io3);
+        DeleteIORequest(io2);
+        DeleteIORequest(io3);
+        DeleteMsgPort(port2);
+        DeleteMsgPort(port3);
+    }
     CloseDevice(io);
     DeleteIORequest(io);
     DeleteMsgPort(port);

@@ -1535,13 +1535,16 @@ void qrx_ppc_dump_ring(unsigned n)
 }
 #endif
 
+int64_t qrx_ppc_tb_offset;
+
 uint64_t qrx_ppc_host_tb(void)
 {
     static uint64_t last;
     struct timeval tv;
     uint64_t t;
     gettimeofday(&tv, NULL);
-    t = ((uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec) * (QRX_PPC_TB_HZ / 1000000u);
+    t = ((uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec) * (QRX_PPC_TB_HZ / 1000000u) +
+        (uint64_t)qrx_ppc_tb_offset;
     if (t <= last)
         t = last + 1;   /* never backwards, never the same twice */
     last = t;
