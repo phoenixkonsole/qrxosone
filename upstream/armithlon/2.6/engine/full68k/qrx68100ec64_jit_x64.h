@@ -93,6 +93,14 @@ static uint8_t *jcc32(X64 *x, unsigned cc) { xb(x, 0x0F); xb(x, 0x80 | cc); uint
 static uint8_t *jmp32(X64 *x) { xb(x, 0xE9); uint8_t *s = x->p; x32(x, 0); return s; }
 static void setcc(X64 *x, unsigned cc, unsigned r8) { rex(x, false, 0, 0, r8, r8 >= 4); xb(x, 0x0F); xb(x, 0x90 | cc); xb(x, 0xC0 | (r8 & 7)); }
 
+/* SSE2 register to register: pfx 0F op /r with xmm d (reg) and xmm or r64 s (r/m); w: REX.W */
+static void sse_rr(X64 *x, unsigned pfx, unsigned op, unsigned d, unsigned s, bool w)
+{
+    xb(x, pfx);
+    rex(x, w, d, 0, s, false);
+    xb(x, 0x0F); xb(x, op);
+    xb(x, 0xC0 | (d & 7) << 3 | (s & 7));
+}
 /* AArch64 register -> host register holding its value (scratch for the frame ones and XZR) */
 static unsigned src(X64 *x, unsigned r, unsigned scratch)
 {
@@ -556,6 +564,57 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             sh_i(x, 5, HRCX, 8, false); alu_ri(x, false, 4, HRCX, 0x00FF00FF);
             alu_rr(x, false, 0x09, HRAX, HRCX);
             wb(x, rd, HRAX);
+            continue;
+        }
+        /* ---- the FPU's scalar doubles (the 68100EC64's FPU): d0-d7 are xmm0-xmm7, xmm8 is the lifter's */
+        if ((w & 0xFFC00000u) == 0xFD400000u || (w & 0xFFC00000u) == 0xFD000000u) {   /* LDR/STR Dt, [Xn, #imm] */
+            if (rd > 7 || rn == 31) return false;
+            unsigned base = src(x, rn, HRCX);
+            op_rm(x, false, (w >> 22) & 1 ? 0x0F10 : 0x0F11, rd, base, -1, (int32_t)(((w >> 10) & 0xFFF) * 8), false, 0xF2);   /* movsd */
+            continue;
+        }
+        if ((w & 0xFFFFFC00u) == 0x9E670000u) {               /* FMOV Dd, Xn: movq xmm, r64 */
+            if (rd > 7) return false;
+            sse_rr(x, 0x66, 0x6E, rd, src(x, rn, HRAX), true);
+            continue;
+        }
+        if ((w & 0xFFFFFC00u) == 0x9E660000u) {               /* FMOV Xd, Dn: movq r64, xmm */
+            if (rn > 7) return false;
+            sse_rr(x, 0x66, 0x7E, rn, HRAX, true);
+            wb(x, rd, HRAX);
+            continue;
+        }
+        if ((w & 0xFFFFFC00u) == 0x9E620000u) {               /* SCVTF Dd, Xn: cvtsi2sd */
+            if (rd > 7) return false;
+            unsigned v = src(x, rn, HRAX);
+            sse_rr(x, 0x66, 0xEF, rd, rd, false);            /* pxor: no dependency on the old value */
+            sse_rr(x, 0xF2, 0x2A, rd, v, true);
+            continue;
+        }
+        if ((w & 0xFFE00C00u) == 0x1E600800u && ((w >> 12) & 0xF) <= 3) {   /* FMUL, FDIV, FADD, FSUB (double) */
+            static const uint8_t ops[4] = { 0x59, 0x5E, 0x58, 0x5C };      /* mulsd, divsd, addsd, subsd */
+            if (rd > 7 || rn > 7 || rm > 7) return false;
+            sse_rr(x, 0xF2, 0x10, 8, rn, false);             /* movsd xmm8, rn */
+            sse_rr(x, 0xF2, ops[(w >> 12) & 3], 8, rm, false);
+            sse_rr(x, 0xF2, 0x10, rd, 8, false);
+            continue;
+        }
+        if ((w & 0xFFFFFC00u) == 0x1E604000u || (w & 0xFFFFFC00u) == 0x1E61C000u || (w & 0xFFFFFC00u) == 0x1E60C000u ||
+            (w & 0xFFFFFC00u) == 0x1E614000u) {               /* FMOV, FSQRT, FABS, FNEG (double) */
+            if (rd > 7 || rn > 7) return false;
+            unsigned k = (w >> 15) & 3;                       /* 0 FMOV, 1 FABS, 2 FNEG, 3 FSQRT */
+            if (k == 0) sse_rr(x, 0xF2, 0x10, rd, rn, false);
+            else if (k == 3) sse_rr(x, 0xF2, 0x51, rd, rn, false);
+            else {                                            /* the sign bit, as AArch64 does it */
+                sse_rr(x, 0x66, 0x7E, rn, HRAX, true);
+                rex(x, true, 0, 0, HRAX, false); xb(x, 0x0F); xb(x, 0xBA); xb(x, 0xC0 | (k == 1 ? 6u : 7u) << 3 | HRAX); xb(x, 63);   /* btr/btc rax, 63 */
+                sse_rr(x, 0x66, 0x6E, rd, HRAX, true);
+            }
+            continue;
+        }
+        if ((w & 0xFFFFFC00u) == 0x1E624000u || (w & 0xFFFFFC00u) == 0x1E22C000u) {   /* FCVT Sd, Dn and Dd, Sn */
+            if (rd > 7 || rn > 7) return false;
+            sse_rr(x, (w & 0xFFFFFC00u) == 0x1E624000u ? 0xF2 : 0xF3, 0x5A, rd, rn, false);   /* cvtsd2ss, cvtss2sd */
             continue;
         }
         /* ---- calls and branches */
