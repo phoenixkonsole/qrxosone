@@ -1868,6 +1868,10 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
     if (f->def == QRX_OS4_DEF_MUI) {
         if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
             return r;
+#ifdef __AROS__
+        if (qrx_mos_find_lib(m, "muimaster.library", 0))
+            return qrx_os4_mui_bridge(m, o, slot);
+#endif
         return qrx_os4_mui_method(m, o, slot);
     }
     if (f->def < 0) {                           /* newlib.library: the C library */

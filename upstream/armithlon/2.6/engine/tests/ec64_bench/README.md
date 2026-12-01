@@ -19,3 +19,15 @@ aarch64-linux-gnu-gcc -O2 -static -Iinclude -Ifull68k -Itests/ec64_bench -o /tmp
 qemu-aarch64 /tmp/prof /tmp/bench.elf          # -k kernel, -d the hottest blocks
 QRX_EC64_JIT_VERIFY=1 /tmp/bh /tmp/bench.elf -j   # every block against the interpreter as well
 ```
+
+Results (2026-12-01, guest MIPS on an x86-64 host, Xeon 2.3 GHz; AArch64 instructions per guest
+instruction on the hot path, from the profile under qemu-aarch64):
+
+| kernel | x86-64 before | x86-64 after | AArch64 before | AArch64 after |
+| --- | ---: | ---: | ---: | ---: |
+| interp | 389 | 1591 | 11.7 | 5.6 |
+| hash | 334 | 1573 | 11.7 | 5.1 |
+| sort | 462 | 1649 | 10.4 | 4.3 |
+| bytes | 367 | 1672 | 13.6 | 6.0 |
+| calls | 487 | 1253 | 13.4 | 7.9 |
+| float | 221 | 1895 | 14.5 + C calls | 5.0 |

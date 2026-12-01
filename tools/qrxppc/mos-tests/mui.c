@@ -92,6 +92,25 @@ int main(char *args, ULONG len)
     if (stage == 2) { MUI_DisposeObject(app); Printf("stage 2 done\n"); return 0; }
     GetAttr(MUIA_String_Contents, string, (ULONG *)&contents);
     check("GetAttr String_Contents", contents && strcmp(contents, "abc") == 0);
+    {   /* MUIA_Group_ChildList, walked with NextObject (intuition -666) */
+        ULONG *l = 0;
+        APTR state, o;
+        int n = 0, order = 1;
+        GetAttr(0x80424748UL, group, (ULONG *)&l);
+        if (l) {
+            state = (APTR)l[0];
+            for (;;) {
+                REG_A0 = (ULONG)&state;
+                o = (APTR)call_os(IntuitionBase, -666);
+                if (!o || n > 10)
+                    break;
+                if ((n == 0 && o != text) || (n == 1 && o != button) || (n == 2 && o != string))
+                    order = 0;
+                n++;
+            }
+        }
+        check("Group_ChildList walked with NextObject", l && n == 3 && order);
+    }
     {
         struct TagItem t[] = { { MUIA_Window_Open, 1 }, { TAG_DONE, 0 } };
         SetAttrsA(win, t);

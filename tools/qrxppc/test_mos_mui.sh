@@ -54,7 +54,7 @@ done
 timeout 400 "$RUN" --cores 2 --ram 512 --hostfs "$SYS" --cmdline econsole-startup --seconds 28 \
     --events "$W/events.txt" --capture-at "15.6:$W/mui.ppm" "$CORE" "${mods[@]}" > "$W/mui.log" 2>&1
 fail=0
-for p in "PASS MUI objects" "PASS OCLASS dispatcher" "PASS GetAttr String_Contents" "PASS window open" \
+for p in "PASS MUI objects" "PASS OCLASS dispatcher" "PASS GetAttr String_Contents" "PASS Group_ChildList walked with NextObject" "PASS window open" \
          "PASS button: ReturnID notification" "PASS button: MUIM_Set with a guest string" \
          "PASS button: MUIM_CallHook into PPC code" "PASS close request: ReturnID_Quit" "mui: 0 failure(s)"; do
     grep -qF -- "$p" "$W/mui.log" || { echo "FAIL no '$p' (see $W/mui.log)" >&2; fail=$((fail + 1)); }

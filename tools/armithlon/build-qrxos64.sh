@@ -59,10 +59,16 @@ rm -rf "$T"
 mkdir -p "$T/C" "$T/Libs" "$T/S" "$T/X86" "$T/Apps" "$T/Home" "$T/T"
 echo m68k64 > "$T/AROS.boot"
 cp "$A"/C/* "$T/C/"
-for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 \
+for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 coolimages \
          muimaster rexxsyslib commodities datatypes icon; do
     [ -f "$A/Libs/$l.library" ] && cp "$A/Libs/$l.library" "$T/Libs/"
 done
+# Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup, Title, NList.mcc...):
+# found as LIBS:Zune/<class>, so the Startup-Sequence adds SYS:Classes to LIBS:
+if [ -d "$A/Classes/Zune" ]; then
+    mkdir -p "$T/Classes/Zune"
+    cp "$A"/Classes/Zune/* "$T/Classes/Zune/"
+fi
 [ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
@@ -106,6 +112,9 @@ SetClock LOAD
 Assign >NIL: L: SYS:L
 Assign >NIL: DEVS: SYS:Devs
 Assign >NIL: T: SYS:T
+If EXISTS SYS:Classes
+  Assign >NIL: LIBS: SYS:Classes ADD
+EndIf
 If EXISTS DEVS:DOSDrivers/PIPE
   Mount >NIL: DEVS:DOSDrivers/PIPE
 EndIf

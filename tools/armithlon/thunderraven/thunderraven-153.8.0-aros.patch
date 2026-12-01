@@ -28,7 +28,7 @@
  SOURCES += ["nsMailApp.cpp"]
 --- a/comm/mail/app/nsMailApp.cpp
 +++ b/comm/mail/app/nsMailApp.cpp
-@@ -95,6 +95,18 @@
+@@ -95,6 +95,21 @@
  #endif
  
  using namespace mozilla;
@@ -43,10 +43,26 @@
 +  void* address;
 +};
 +extern "C" const qrx_static_symbol qrx_static_symbols[] = {{nullptr, nullptr, nullptr}};
++// QRX: with QRX_PROFILE_ANCHOR set, the address of libqrxaroscompat's qrx_bt_anchor at startup: the
++// load base of this program for tools/armithlon/ec64prof.py (qrx_ec64_run --profile)
++extern "C" void qrx_bt_anchor(void);
 +#endif
  
  #define kDesktopFolder ""
  
+@@ -287,6 +302,12 @@
+ #endif
+ 
+ int main(int argc, char* argv[], char* envp[]) {
++#ifdef __AROS__
++  if (getenv("QRX_PROFILE_ANCHOR")) {
++    printf("QRXBT anchor %p\n", (void*)&qrx_bt_anchor);
++    fflush(stdout);
++  }
++#endif
+ #ifdef MOZ_BROWSER_CAN_BE_CONTENTPROC
+   if (argc > 1 && IsArg(argv[1], "contentproc")) {
+     // Set the process type and gecko child id.
 --- a/comm/mail/base/content/aboutDialog.xhtml
 +++ b/comm/mail/base/content/aboutDialog.xhtml
 @@ -25,7 +25,11 @@
