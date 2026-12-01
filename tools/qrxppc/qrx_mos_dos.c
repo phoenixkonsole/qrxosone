@@ -349,6 +349,27 @@ static int pipe_close(FILE *fp);
 
 static void fh_close(qrx_mos_t *m, qrx_mos_file_t *f)
 {
+    if (f->host) {
+        char *host = f->host;
+        int last = 1;
+        uint32_t i;
+        for (i = 0; i < QRX_MOS_MAX_FILES; i++)
+            if (m->files[i].used && &m->files[i] != f && m->files[i].host &&
+                !strcmp(m->files[i].host, host))
+                last = 0;
+        if (!f->is_std && !pipe_close(f->fp))
+            fclose(f->fp);
+        f->is_std = 1;                      /* (closed above) */
+        f->fp = NULL;
+        if (f->delete_on_close && last)
+            unlink(host);
+        free(host);
+        f->host = NULL;
+        WR32(f->guest + 36, 0);
+        qrx_mos_dealloc(m, f->guest);
+        memset(f, 0, sizeof(*f));
+        return;
+    }
     if (!f->is_std) {
         if (!pipe_close(f->fp))            /* a pipe's file goes with its last end */
             fclose(f->fp);
@@ -466,6 +487,12 @@ void qrx_mos_dos_cleanup(qrx_mos_t *m)
                 fflush(m->files[i].fp);
             else
                 fclose(m->files[i].fp);
+            if (m->files[i].host) {
+                if (m->files[i].delete_on_close)
+                    unlink(m->files[i].host);
+                free(m->files[i].host);
+                m->files[i].host = NULL;
+            }
             m->files[i].used = 0;
         }
     }
@@ -692,6 +719,10 @@ opened:
     if (!fh) {
         fclose(fp);
         set_err(m, ERROR_NO_FREE_STORE);
+    } else {
+        qrx_mos_file_t *f = fh_get(m, fh);
+        if (f)
+            f->host = strdup(host);
     }
     if (m->trace) {
         struct stat st;
@@ -804,6 +835,21 @@ static uint32_t d_deletefile(qrx_mos_t *m)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
     if (stat(host, &st) != 0)
         return set_err(m, errno_to_dos(errno)), 0;
+    if (!S_ISDIR(st.st_mode)) {
+        /* still open here: AmigaDOS would refuse (object in use) and a Unix
+         * program (Gecko's anonymous temporary files) expects the name to go
+         * while the file stays; it goes with its last Close.  Deleting it on
+         * the host now broke the open handle on AROS's host file system. */
+        uint32_t i;
+        int open = 0;
+        for (i = 0; i < QRX_MOS_MAX_FILES; i++)
+            if (m->files[i].used && m->files[i].host && !strcmp(m->files[i].host, host)) {
+                m->files[i].delete_on_close = 1;
+                open = 1;
+            }
+        if (open)
+            return DOSTRUE;
+    }
     if ((S_ISDIR(st.st_mode) ? rmdir(host) : unlink(host)) != 0)
         return set_err(m, errno_to_dos(errno)), 0;
     return DOSTRUE;
