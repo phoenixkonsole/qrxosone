@@ -107,7 +107,7 @@ Gemessen ist bisher nur der Start (rund 130 s bis zum Mail-Fenster auf der x86-6
 | Prüfung (`tests/run-thunderraven.sh`, ohne Bildschirm, neues Profil) | Ergebnis |
 | --- | --- |
 | `--version` | `QRX ThunderRaven 153.8.0esr` |
-| Mail-Fenster (`mail-startup-done`) | Nach rund 170 s (mit Kalender-Start): „Home - ThunderRaven for AROS“ (3-Pane, Nachrichtenansicht, Erweiterungen, Bereichsleiste, Heute-Bereich) |
+| Mail-Fenster (`mail-startup-done`) | Nach rund 170 s, mit dem schnelleren EC64-JIT der Engine (1.12.) nach 118 s (mit Kalender-Start): „Home - ThunderRaven for AROS“ (3-Pane, Nachrichtenansicht, Erweiterungen, Bereichsleiste, Heute-Bereich) |
 | Auf dem QRX-Desktop (`tests/run-desktop.sh`) | Fenster auf QRXDesktop mit Wallpaper: Posteingang mit geöffneter Nachricht, Verfassen-Fenster, Über-Dialog mit Logo; Screenshots in `docs/armithlon/screenshots/thunderraven-*.png` |
 | Marke, Anwendung | `ThunderRaven for AROS`; `QRX ThunderRaven 153.8.0`, OS `AROS`, ABI `m68k64-gcc3` |
 | NSS (Passwortablage, TLS, S/MIME) | SDR verschlüsselt, `cert9.db` und `key4.db` im Profil; 170 Zertifikate, 118 Wurzeln für TLS vertraut |
