@@ -399,7 +399,7 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   umgerechnet und gehen in QRX OS One 64 in den Audio-Ring des Boards (`QEC64_AUDIO_*`; die Engine
   spielt ihn auf dem Host ab, ohne Fenster in die `--audio-wav`-Datei); eine Anfrage kommt zurück,
   wenn das Board ihren letzten Takt gespielt hat. Ohne Board (Linux-Host) dauern Anfragen so lange wie
-  ihr Ton, still. Die Bibliotheksschnittstelle (`AHI_NO_UNIT`, `AHI_AllocAudioA` …) fehlt.
+  ihr Ton, still. Die Bibliotheksschnittstelle (`AHI_NO_UNIT` öffnet, `AHI_AllocAudioA` …) bleibt stumm. QRXOS4 nutzt dieselbe Umsetzung (vorher eine stille ahi.device).
   `apitest` spielt zwei verkettete Töne und bricht einen dritten ab; im Gast landen sie als 440-Hz-Ton
   im WAV der Engine.
 - intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`,

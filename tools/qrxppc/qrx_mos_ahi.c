@@ -11,8 +11,8 @@
  * A request is resampled to 48 kHz when it is queued, its frames go to the
  * ring as the ring has room, and it is replied once the board has played its
  * last frame.  Requests play one after another, in the order they came
- * (ahir_Link asks for exactly that).  AHI's library interface (AHI_NO_UNIT,
- * AHI_AllocAudioA ...) is not there.
+ * (ahir_Link asks for exactly that).  AHI's library interface (AHI_NO_UNIT
+ * opens, AHI_AllocAudioA ...) has no sound.
  */
 #include "qrx_mos.h"
 
