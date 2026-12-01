@@ -63,7 +63,8 @@ Spotify für Windows x64 läuft auf qrx-win64 bis zu seinem Fenster: Chromium/CE
 die Oberfläche wird über ANGLE und SwiftShader (Vulkan auf der CPU, von Spotify mitgeliefert) gerendert,
 und Spotify zeigt sein Hauptfenster mit den eigenen Fenster-Schaltflächen. Chromiums Netzwerkdienst und
 Spotifys eigener Kern (Boost.Asio auf Completion Ports) verbinden sich über Winsock der Brücke zu Spotifys
-Servern (apresolve, clienttoken, open.spotifycdn.com).
+Servern (apresolve, clienttoken, spclient, open.spotifycdn.com): TCP über den Proxy-Tunnel, TLS mit
+Chromiums normaler Zertifikatsprüfung gegen den `ROOT`-Speicher.
 
 ```
 QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
