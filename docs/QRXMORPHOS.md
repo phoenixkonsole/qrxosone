@@ -341,6 +341,26 @@ Stand (2026-11-30):
 
   ![BlueFox' Startseite in QRX OS One 64](screenshots/qrxmorphos-bluefox-startpage.png)
 
+  Mit `user_pref("layout.frame_rate", 0);` in der `user.js` zeichnet BlueFox auch von selbst neu:
+  Adresse eingetippt, Return, und `about:license` erscheint ohne weiteres Zutun:
+
+  ![about:license in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-about-license.png)
+
+  Ohne diese Einstellung treibt Gecko' Software-Vsync-Thread (`SoftwareVsyncThread`, ein Chromium-
+  `base::Thread`) den Refresh-Driver; der bleibt nach dem Start in einem Warten ohne Frist stehen, und
+  spätere Änderungen kommen erst mit dem nächsten `IDCMP_REFRESHWINDOW` (Größenänderung) auf den
+  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen. Warum das
+  Wecken des Vsync-Threads ausbleibt, ist offen.
+  Auf dem Weg gefunden und behoben:
+  - timer.device: die Units waren verschoben. `UNIT_ECLOCK` (2) ist eine relative Wartezeit in
+    E-Clock-Takten, `UNIT_WAITUNTIL` (3) eine absolute Systemzeit, `UNIT_WAITECLOCK` (4) ein absoluter
+    E-Clock-Wert; QRXMorphOS las 2 als absolut und 3 als relativ (eine absolute Zeit als Wartezeit:
+    24 Stunden). `apitest` prüft beide.
+  - Zeitbasis: Gecko' `TimeStamp` liest auf MorphOS direkt `mftb`. Hinter der PowerPC-Tür zählt die
+    Uhr des Hosts, in QRXMorphOS die des Gasts; die beiden lagen 0,9 s auseinander, und `TimeStamp`
+    sprang beim Wechsel zurück. QRXMorphOS misst den Abstand beim Start (zwei `mftb` durch die Tür) und
+    gleicht seine Zeitbasis an (`qrx_ppc_tb_offset`); `--heartbeat` zeigt den Rest (±2 µs).
+
   Der Engpass davor war `FreePooled`: Die Blöcke eines Pools hingen in einer einfach verketteten
   Liste, jede Freigabe suchte sie linear; nach dem Laden der Startseite verbrachte QRXMorphOS fast
   seine ganze Zeit darin (Profil mit `qrx_ec64_run --profile` und `ec64prof.py`). Jetzt ist die Liste
@@ -363,7 +383,37 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   Satzsperren, Handler-Port in `fh_Type`/`fl_Task` (libnix hält 0 für NIL:), `"VOL:/name"`; auf AROS
   bleiben Pfade Amiga-Pfade (kein `.`/`../`).
 - bsdsocket: echte Sockets des Hosts; ohne TCP/IP-Stack (QRX OS One ohne bsdsocket.library) laufen sie
-  prozessintern über Loopback, was NSPRs Socket-Paar zum Wecken der Threads braucht.
+  prozessintern über Loopback, was NSPRs Socket-Paar zum Wecken der Threads braucht. Mit
+  `C:QRXHostSocket` (bsdsocket.library auf dem Netzdienst des 68100EC64-Boards, also den Sockets des
+  Hosts; das Startskript von QRX OS One 64 startet es) hat BlueFox echtes Netz: Adresse eingetippt,
+  und die Seite kommt per HTTP vom Host:
+
+  ![BlueFox lädt eine Seite per HTTP in QRX OS One 64](screenshots/qrxmorphos-bluefox-http.png)
+
+  HTTPS scheitert noch an NSS (unten). Auf langsamen Läufen helfen
+  `browser.urlbar.autocomplete.enabled`/`browser.urlbar.suggest.*` = false: die Vorschläge der
+  Adressleiste rechnen nach jedem Zeichen lange.
+- ahi.device (`qrx_mos_ahi.c`): die Geräteschnittstelle von AHI, wie BlueFox' cubeb sie benutzt
+  (`CMD_WRITE` mit `AHIRequest`, `ahir_Link`, 8/16/32 Bit mono/stereo, Lautstärke, Panorama;
+  `CheckIO`/`WaitIO`/`AbortIO`, `BeginIO`/`AbortIO` am Gerät). Die Daten werden auf 48 kHz
+  umgerechnet und gehen in QRX OS One 64 in den Audio-Ring des Boards (`QEC64_AUDIO_*`; die Engine
+  spielt ihn auf dem Host ab, ohne Fenster in die `--audio-wav`-Datei); eine Anfrage kommt zurück,
+  wenn das Board ihren letzten Takt gespielt hat. Ohne Board (Linux-Host) dauern Anfragen so lange wie
+  ihr Ton, still. Die Bibliotheksschnittstelle (`AHI_NO_UNIT` öffnet, `AHI_AllocAudioA` …) bleibt stumm. QRXOS4 nutzt dieselbe Umsetzung (vorher eine stille ahi.device).
+  `apitest` spielt zwei verkettete Töne und bricht einen dritten ab; im Gast landen sie als 440-Hz-Ton
+  im WAV der Engine. Eine Anfrage kommt schon zurück, wenn noch 100 ms Ton vor ihr im Ring liegen
+  (`QRX_MOS_AHI_LEAD_MS`), damit Programme mit Doppelpuffer Zeit zum Nachlegen haben.
+
+  BlueFox spielt so WebAudio: eine Seite vom Host mit `AudioContext` und vier Oszillatoren (C-Dur-
+  Dreiklang mit Oktave) erzeugt die Töne sauber (Sinus, 523/659/784/1047 Hz), sie stehen im WAV der
+  Engine ([Ausschnitt](screenshots/qrxmorphos-bluefox-webaudio.wav)).
+
+  ![WebAudio in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-webaudio.png)
+
+  Grenzen: Unter der verschachtelten Emulation rendert BlueFox' Audio-Graph nur etwa halb so schnell,
+  wie der Ton abläuft; 2 s Musik werden 3,7 s mit vielen kurzen Lücken (Unterläufe). Ein
+  `<audio>`-Element mit einer WAV-Datei lädt die Datei, startet aber keine Dekodierung (keine
+  Medien-Threads, ahi.device wird nicht geöffnet); das ist noch offen.
 - intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`,
   `GetSkinInfoAttrA` (0).
 - keymap.library (Version 51): `MapRawKey` und `MapRawKeyUCS4` übersetzen über AROS' `MapRawKey` mit
@@ -406,7 +456,7 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
    AROS-Prozess (mehrere Programme verteilen sich schon über die Kerne). Echte Parallelität innerhalb
    eines Programms bräuchte einen PPC-Kontext pro AROS-Task und atomare Reservierungen (`lwarx`/`stwcx.`)
    über Kerne hinweg. `timer.device`-Anfragen mit SendIO laufen noch synchron.
-3. **Netz:** bsdsocket.library auf die QRX-Sockets.
+3. **Netz:** erledigt über `QRXHostSocket` (oben); offen ist HTTPS (NSS).
 4. **Native Bibliotheken:** Bibliotheken mit eigenem Small-Data-Bereich (r13) bekommen heute das r13
    des Programms; SysV-Funktionen der nachgebildeten Bibliotheken (Varargs wie NewRawDoFmt) fehlen.
 5. **68k-Code** in MorphOS-Programmen über den vorhandenen Musashi-Kern (`qrx_m68k.c`).

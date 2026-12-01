@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
@@ -150,9 +151,58 @@ static void apply_relative(char *out, size_t size, const char *base,
 
 static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size);
 
+#ifndef __AROS__
+/* Amiga names are not case sensitive, the host's are: a name that does not exist as written is
+ * looked up part by part in its directory ("PROGDIR:data/gfx" finds "Data/gfx"). A part that
+ * is not there stays as written (a file about to be made). */
+static void case_fix(char *path)
+{
+    struct stat st;
+    char *p;
+    if (!path[0] || stat(path, &st) == 0)
+        return;
+    p = path[0] == '/' ? path + 1 : path;
+    for (;;) {
+        char *slash = strchr(p, '/'), save = 0;
+        if (slash) {
+            save = *slash;
+            *slash = 0;
+        }
+        if (*p && stat(path, &st) != 0) {
+            DIR *d;
+            struct dirent *e;
+            char c = 0;
+            if (p > path) {
+                c = p[-1];
+                p[-1] = 0;
+            }
+            d = opendir(p > path ? (path[0] ? path : "/") : ".");
+            if (p > path)
+                p[-1] = c;
+            if (d) {
+                while ((e = readdir(d)) != NULL)
+                    if (!strcasecmp(e->d_name, p) && strlen(e->d_name) == strlen(p)) {
+                        memcpy(p, e->d_name, strlen(p));
+                        break;
+                    }
+                closedir(d);
+            }
+        }
+        if (!slash)
+            break;
+        *slash = save;
+        p = slash + 1;
+    }
+}
+#endif
+
 static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 {
     int r = host_path_(m, amiga, out, size);
+#ifndef __AROS__
+    if (r)
+        case_fix(out);
+#endif
     if (m->trace)
         qrx_mos_log(m, "  path \"%s\" -> \"%s\"", amiga, r ? out : "-");
     return r;

@@ -26,6 +26,8 @@ static uint32_t host_alloc(uint32_t size){
     return 0;
 }
 #define NEED(var,size) uint32_t var=host_alloc(size);if(!var)return 0
+/* for the other APIs (Glide's linear frame buffer): the same, outside this file */
+uint32_t qrx_hostapi_alloc(uint32_t size){return host_alloc(size);}
 
 /* ---- vtables */
 #define THUNK_BASE 0x7F000000u

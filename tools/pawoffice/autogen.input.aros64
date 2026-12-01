@@ -81,7 +81,8 @@
 --without-myspell-dicts
 --without-fonts
 --with-theme=colibre
---with-lang=en-US
+# the German user interface (and en-US, always built); the translations come from translations/ (prepare.sh)
+--with-lang=de
 # the name users see (README.md, "Name"); the files keep LibreOffice's names (soffice.bin, program/)
 --with-product-name=PawOffice
 --with-vendor=QRX OS One port

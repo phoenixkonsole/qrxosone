@@ -12,7 +12,44 @@
     static const qrx_mos_func_t var##_funcs[] = { { -(last), "", 0, 0 } };      \
     const qrx_mos_libdef_t var = { name, version, 0, 256, var##_funcs, 1 }
 
-STUB(qrx_mos_icon_lib, "icon.library", 51, 204);
+/* icon.library: no icons on disk here; GetDefDiskObject and GetDiskObjectNew give an empty
+ * struct DiskObject of the type asked for (SDL reads do_Type for its AppIcon) */
+static uint32_t i_defdiskobject(qrx_mos_t *m)
+{
+    uint32_t d = qrx_mos_alloc(m, 80, 1u << 16);
+    if (d) {
+        qrx_mos_wr16(m, d, 0xE310);                  /* WB_DISKMAGIC */
+        qrx_mos_wr16(m, d + 2, 1);                   /* WB_DISKVERSION */
+        qrx_mos_wr8(m, d + 48, (uint8_t)QRX_D(0));   /* do_Type (WBTOOL) */
+        qrx_mos_wr32(m, d + 58, 0x80000000u);        /* NO_ICON_POSITION */
+        qrx_mos_wr32(m, d + 62, 0x80000000u);
+        qrx_mos_wr32(m, d + 74, 4096);
+    }
+    return d;
+}
+
+static uint32_t i_diskobjectnew(qrx_mos_t *m)
+{
+    uint32_t d = i_defdiskobject(m);
+    if (d)
+        qrx_mos_wr8(m, d + 48, 3);
+    return d;
+}
+
+static uint32_t i_freediskobject(qrx_mos_t *m)
+{
+    if (QRX_A(0) && qrx_mos_alloc_size(m, QRX_A(0)))
+        qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static const qrx_mos_func_t qrx_mos_icon_lib_funcs[] = {
+    { -90, "FreeDiskObject", i_freediskobject, 0 },
+    { -120, "GetDefDiskObject", i_defdiskobject, 0 },
+    { -132, "GetDiskObjectNew", i_diskobjectnew, 0 },
+    { -204, "", 0, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_icon_lib = { "icon.library", 51, 0, 256, qrx_mos_icon_lib_funcs, 4 };
 STUB(qrx_mos_workbench_lib, "workbench.library", 51, 168);
 STUB(qrx_mos_asl_lib, "asl.library", 51, 96);
 /* keymap.library: qrx_mos_gui.c (MapRawKey, MapRawKeyUCS4 on the host's keymap) */

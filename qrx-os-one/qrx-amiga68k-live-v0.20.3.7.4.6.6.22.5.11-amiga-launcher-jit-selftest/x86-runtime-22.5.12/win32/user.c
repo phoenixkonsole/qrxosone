@@ -196,6 +196,7 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     qwnd *n = alloc_wnd(w), *p;
     uint32_t cs, r, h;
     if (!n || !cls) return 0;
+    if (w->verbose && !parent) { char cn[64], tn[64]; w2a(cn, cls->name, 64); if (title) w2a(tn, title, 64); else tn[0] = 0; qw_log(w, "CreateWindow(%s, \"%s\", style %08x ex %08x, %d,%d %dx%d) = %x", cn, tn, style, exstyle, x, y, cx, cy, n->h); }
     h = n->h;
     n->cls = cls;
     n->style = style;
@@ -1788,14 +1789,18 @@ int user_snapshot(qwin *w, const char *path)
         if (t->x + t->cw + t->nr + 20 > W0) W0 = t->x + t->cw + t->nr + 20;
         if (t->y + t->ch + t->nb + 20 > H0) H0 = t->y + t->ch + t->nb + 20;
     }
+    /* a window can claim any size (Fury3's launcher: 2 million pixels wide); the picture stops at 4096 */
+    if (W0 > 4096) W0 = 4096;
+    if (H0 > 4096) H0 = 4096;
     surf_resize(&desk, W0, H0);
+    if (!desk.pix) return 0;
     for (i = 0; i < W0 * H0; i++) desk.pix[i] = 0x3A6EA5;
     for (i = 1; i < QW_MAXWND; i++) {
         qwnd *t = &w->wnd[i];
         int fx, fy, fw, fh;
         if (!t->used || t->destroyed || (t->style & WS_CHILD) || !t->visible || !t->surf.pix) continue;
         fx = t->x - t->nl; fy = t->y - t->nt; fw = t->cw + t->nl + t->nr; fh = t->ch + t->nt + t->nb;
-        for (y = fy; y < fy + fh; y++) for (x = fx; x < fx + fw; x++)
+        for (y = fy; y < fy + fh && y < H0; y++) for (x = fx; x < fx + fw && x < W0; x++)
             if (x >= 0 && y >= 0 && x < W0 && y < H0) {
                 uint32_t c = 0xD4D0C8;
                 if (x == fx || y == fy) c = 0xFFFFFF;
@@ -1805,7 +1810,7 @@ int user_snapshot(qwin *w, const char *path)
         if ((t->style & WS_CAPTION) == WS_CAPTION) {
             int cy0 = fy + w->frame_w, cy1 = cy0 + w->caption_h - 1;
             uint32_t col = (w->active == t->h) ? 0x0A246A : 0x808080;
-            for (y = cy0; y < cy1; y++) for (x = fx + w->frame_w; x < fx + fw - w->frame_w; x++) if (x >= 0 && y >= 0 && x < W0 && y < H0) desk.pix[y * W0 + x] = col;
+            for (y = cy0; y < cy1 && y < H0; y++) for (x = fx + w->frame_w; x < fx + fw - w->frame_w && x < W0; x++) if (x >= 0 && y >= 0 && x < W0 && y < H0) desk.pix[y * W0 + x] = col;
             put_text_surf(&desk, fx + w->frame_w + 4, cy0 + 2, t->text, 0xFFFFFF, fx + fw - w->frame_w, w);
         }
         if (user_menubar_height(w, t)) {
@@ -1813,14 +1818,15 @@ int user_snapshot(qwin *w, const char *path)
             int mh = user_menubar_height(w, t);
             memset(&mb, 0, sizeof(mb));
             surf_resize(&mb, t->cw, mh);
-            user_render_menubar(w, t, &mb);
-            for (y = 0; y < mh; y++) for (x = 0; x < t->cw; x++) {
+            if (mb.pix) user_render_menubar(w, t, &mb);
+            if (mb.pix)
+            for (y = 0; y < mh; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
                 int dx = t->x + x, dy = t->y - mh + y;
                 if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0) desk.pix[dy * W0 + dx] = mb.pix[y * t->cw + x];
             }
             free(mb.pix);
         }
-        for (y = 0; y < t->ch; y++) for (x = 0; x < t->cw; x++) {
+        for (y = 0; y < t->ch && t->y + y < H0; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
             int dx = t->x + x, dy = t->y + y;
             if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0 && x < t->surf.w && y < t->surf.h) desk.pix[dy * W0 + dx] = t->surf.pix[y * t->surf.w + x];
         }
@@ -1914,6 +1920,10 @@ static qwnd *first_dirty(qwin *w, uint32_t parent, int top)
     return NULL;
 }
 
+/* qrx-win64: does a window belong to the calling thread? Messages, timers and painting of a window go
+   to the thread that made it, as on Windows (NULL: one thread, every window is its) */
+int (*qw_hwnd_mine)(uint32_t hwnd);
+#define MINE(h) (!qw_hwnd_mine || !(h) || qw_hwnd_mine(h))
 int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
 {
     int spins = 0;
@@ -1926,6 +1936,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         for (i = w->qh; i != w->qt; i = (i + 1) % QW_MAXQ) {
             qmsg *m = &w->q[i];
             if (filt && m->hwnd != filt) continue;
+            if (!MINE(m->hwnd)) continue;
             *out = *m;
             /* remove i */
             {
@@ -1943,7 +1954,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         now = w->be->now(w);
         for (i = 0; i < QW_MAXTIMER; i++) {
             qtimer *t = &w->timer[i];
-            if (t->used && now >= t->next && (!filt || t->hwnd == filt)) {
+            if (t->used && now >= t->next && (!filt || t->hwnd == filt) && MINE(t->hwnd)) {
                 t->next = now + (t->ms ? t->ms : 1);
                 memset(out, 0, sizeof(*out));
                 out->hwnd = t->hwnd; out->msg = WM_TIMER; out->wp = t->id; out->lp = t->proc; out->time = (uint32_t)now;
@@ -1952,7 +1963,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         }
         /* paint */
         dx = first_dirty(w, 0, 1);
-        if (dx) { memset(out, 0, sizeof(*out)); out->hwnd = dx->h; out->msg = WM_PAINT; return 1; }
+        if (dx && MINE(dx->h)) { memset(out, 0, sizeof(*out)); out->hwnd = dx->h; out->msg = WM_PAINT; return 1; }
         user_render_all(w);
         if (!block) {
             /* PeekMessage: poll the backend once so input (and test scripts) reach
@@ -2123,6 +2134,7 @@ FN(u_ShowWindow) {
     if (!x) return 0;
     was = x->visible;
     x->visible = a[1] != 0;
+    if (w->verbose && !x->parent && was != x->visible) qw_log(w, "ShowWindow(%x, %u)", a[0], a[1]);
     if (x->visible) { x->style |= WS_VISIBLE; show_top(w, x); win_invalidate(w, x, 1); }
     else {
         x->style &= ~WS_VISIBLE;
@@ -2146,7 +2158,50 @@ FN(u_UpdateWindow) {
     if (x && x->dirty && is_visible(w, x)) win_send(w, x->h, WM_PAINT, 0, 0);
     return 1;
 }
+/* The MDI client window: WM_MDICREATE makes a child of it (MFC's CMDIFrameWnd games create their
+   view so and then size it: Monster Truck Madness, Hellbender), WM_MDIGETACTIVE names the last one.
+   No cascading, tiling or window menu. */
+static uint32_t g_mdi_active;
+static void mdi_str(qwin *w, uint32_t p, wchar16 *out, int max)
+{
+    out[0] = 0;
+    if (p < 0x10000u) return;
+    if (x86_rd8(&w->cpu, p + 1)) {                            /* SendMessageA: an ANSI string */
+        char b[256]; int i;
+        for (i = 0; i < 255 && i < max - 1 && (b[i] = (char)x86_rd8(&w->cpu, p + (uint32_t)i)); i++) ;
+        b[i] = 0; a2w(out, b, max);
+    } else qw_rd_wstr(w, p, out, max);
+}
+FN(h_MDIClientProc) {
+    switch (a[1]) {
+    case 0x0220: {                                             /* WM_MDICREATE: MDICREATESTRUCT */
+        uint32_t mc = a[3], cn = mc ? RD32(mc) : 0, h;
+        qwnd *cl = W(w, a[0]);
+        qclass *c;
+        static wchar16 cname[64], title[QW_WTEXT];
+        int32_t x, y, cx, cy;
+        if (!mc || !cl) return 0;
+        if (cn < 0x10000u) c = find_class(w, cn, NULL);
+        else { mdi_str(w, cn, cname, 64); c = find_class(w, 0, cname); }
+        if (!c) { qw_log(w, "WM_MDICREATE: unknown class"); return 0; }
+        mdi_str(w, RD32(mc + 4), title, QW_WTEXT);
+        x = (int32_t)RD32(mc + 12); y = (int32_t)RD32(mc + 16); cx = (int32_t)RD32(mc + 20); cy = (int32_t)RD32(mc + 24);
+        if ((uint32_t)x == CW_USEDEFAULT) { x = 0; y = 0; }
+        if ((uint32_t)cx == CW_USEDEFAULT || cx <= 0) { cx = cl->cw; cy = cl->ch; }
+        h = create_window(w, 0x40u /* WS_EX_MDICHILD */, c, title, RD32(mc + 28) | WS_CHILD | WS_VISIBLE | 0x04000000u /* CLIPSIBLINGS */,
+                          x, y, cx, cy, a[0], 0, RD32(mc + 8), mc);
+        if (h) g_mdi_active = h;
+        return h; }
+    case 0x0221: if (a[2] == g_mdi_active) g_mdi_active = 0; { uint32_t b[1]; b[0] = a[2]; return u_DestroyWindow(w, b); }   /* WM_MDIDESTROY */
+    case 0x0222: if (W(w, a[2])) g_mdi_active = a[2]; return 0;                          /* WM_MDIACTIVATE */
+    case 0x0229: if (a[3]) WR32(a[3], 0); return W(w, g_mdi_active) ? g_mdi_active : 0;  /* WM_MDIGETACTIVE */
+    case 0x0223: case 0x0224: case 0x0225: case 0x0226: case 0x0227: case 0x0228:
+    case 0x0230: case 0x0234: return 0;                                              /* restore, next, maximize, tile ... menus */
+    default: return def_window_proc(w, a[0], a[1], a[2], a[3]);
+    }
+}
 FN(u_DefWindowProcW) { return def_window_proc(w, a[0], a[1], a[2], a[3]); }
+uint32_t qw_def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp) { return def_window_proc(w, h, msg, wp, lp); }
 FN(u_DefDlgProcW) { return dlg_proc(w, a); }
 FN(u_CallWindowProcW) { return qw_call(w, a[0], 4, a[1], a[2], a[3], a[4]); }
 FN(u_SendMessageW) { return win_send(w, a[0], a[1], a[2], a[3]); }
@@ -2232,7 +2287,8 @@ FN(u_BeginPaint) {
     return hdc;
 }
 FN(u_EndPaint) { dc_release(w, RD32(a[1])); return 1; }
-FN(u_WindowFromDC) { qdc *d = DCP(w, a[0]); return d ? d->win : 0; }
+static uint32_t g_screen_dc;                             /* GetDC(NULL): one DC of the screen, its window the desktop */
+FN(u_WindowFromDC) { qdc *d; if (a[0] && a[0] == g_screen_dc) return 0x0000FFF0u; d = DCP(w, a[0]); return d ? d->win : 0; }
 /* qrx-win64: programs that wait in MsgWaitForMultipleObjects and fetch with PeekMessage (Chromium) never
    block in GetMessage, which is what moves the backend's clock (test scripts) on: this does, by ms */
 int qw_user_pump(qwin *w, uint32_t ms)
@@ -2249,18 +2305,20 @@ int qw_user_pump(qwin *w, uint32_t ms)
     }
     return 0;
 }
+FN(u_WINNLSEnableIME) { (void)w; (void)a; return 0; }      /* no IME: it was off */
 FN(u_GetDC) {
     qwnd *x = W(w, a[0]);
     if (!x) x = active_top(w);
     if (!x && !a[0]) {                                   /* the screen before any window: a DC of the screen's format */
         const qhle *e = qw_find_hle("gdi32", "CreateCompatibleDC");
         uint32_t b[1] = { 0 };
-        return e ? e->fn(w, b) : 0;
+        if (!g_screen_dc && e) g_screen_dc = e->fn(w, b);
+        return g_screen_dc;
     }
     if (!x) return 0;
     return dc_for_window(w, x, 1);
 }
-FN(u_ReleaseDC) { dc_release(w, a[1]); return 1; }
+FN(u_ReleaseDC) { if (a[1] && a[1] == g_screen_dc) return 1; dc_release(w, a[1]); return 1; }   /* the screen DC stays */
 FN(u_InvalidateRect) {
     qwnd *x = W(w, a[0]);
     if (!a[0]) { int i; for (i = 1; i < QW_MAXWND; i++) if (w->wnd[i].used && !w->wnd[i].destroyed && !(w->wnd[i].style & WS_CHILD)) win_invalidate(w, &w->wnd[i], 1); return 1; }
@@ -2279,8 +2337,20 @@ FN(u_RedrawWindow) {
     }
     return 1;
 }
-FN(u_GetClientRect) { qwnd *x = W(w, a[0]); if (!x) return 0; wnd_rect(w, x, a[1], 1); return 1; }
-FN(u_GetWindowRect) { qwnd *x = W(w, a[0]); if (!x) return 0; wnd_rect(w, x, a[1], 0); return 1; }
+/* GetDesktopWindow's window is the screen: programs centre themselves with its rectangle
+   (Monster Truck Madness, Gex), and a failed call left them reading an unset RECT */
+FN(u_GetSystemMetrics);
+static int desktop_rect(qwin *w, uint32_t h, uint32_t r)
+{
+    uint32_t q[1];
+    if (h != 0x0000FFF0u || !r) return 0;
+    q[0] = 0; WR32(r + 8, u_GetSystemMetrics(w, q));
+    q[0] = 1; WR32(r + 12, u_GetSystemMetrics(w, q));
+    WR32(r, 0); WR32(r + 4, 0);
+    return 1;
+}
+FN(u_GetClientRect) { qwnd *x = W(w, a[0]); if (desktop_rect(w, a[0], a[1])) return 1; if (!x) return 0; wnd_rect(w, x, a[1], 1); return 1; }
+FN(u_GetWindowRect) { qwnd *x = W(w, a[0]); if (desktop_rect(w, a[0], a[1])) return 1; if (!x) return 0; wnd_rect(w, x, a[1], 0); return 1; }
 /* top-level windows: Windows clamps every size change to the WM_GETMINMAXINFO tracking limits */
 static void minmax_clamp(qwin *w, qwnd *x, int *ow, int *oh)
 {
@@ -2302,6 +2372,7 @@ FN(u_MoveWindow) {
     qwnd *x = W(w, a[0]);
     int ncw, nch, ow = (int32_t)a[3], oh = (int32_t)a[4];
     if (!x) return 0;
+    if (w->verbose && !x->parent) qw_log(w, "MoveWindow(%x, %d,%d %dx%d)", a[0], (int32_t)a[1], (int32_t)a[2], ow, oh);
     nc_metrics(w, x);
     if (!(x->style & WS_CHILD)) minmax_clamp(w, x, &ow, &oh);
     ncw = ow - x->nl - x->nr; nch = oh - x->nt - x->nb;
@@ -2322,6 +2393,7 @@ FN(u_SetWindowPos) {
     uint32_t fl = a[6];
     uint32_t b[6];
     if (!x) return 0;
+    if (w->verbose && !x->parent) qw_log(w, "SetWindowPos(%x, after %x, %d,%d %dx%d, flags %x)", a[0], a[1], (int32_t)a[2], (int32_t)a[3], (int32_t)a[4], (int32_t)a[5], fl);
     {
         int sx, sy;
         client_screen(w, x, &sx, &sy);
@@ -2383,10 +2455,24 @@ FN(u_GetSystemMetrics) {
     case 61: case 62: return 1024;
     case 76: case 77: return 0; case 78: return 1024; case 79: return 768;  /* virtual screen */
     case 80: return 1;                                       /* SM_CMONITORS */
+    case 19: case 75: case 91: return 1;                     /* SM_MOUSEPRESENT, SM_MOUSEWHEELPRESENT, SM_MOUSEHORIZONTALWHEELPRESENT */
+    case 43: return 3;                                       /* SM_CMOUSEBUTTONS */
+    case 81: return 1;                                       /* SM_SAMEDISPLAYFORMAT */
     default: return 0;
     }
 }
 FN(u_GetDesktopWindow) { UNUSED; return 0x0000FFF0u; }
+/* GetWindowPlacement(hwnd, WINDOWPLACEMENT { length, flags, showCmd, ptMin, ptMax, rcNormal }) */
+FN(u_GetWindowPlacement) {
+    qwnd *x = W(w, a[0]);
+    if (!x || !a[1]) { w->last_error = 1400; return 0; }
+    WR32(a[1] + 4, 0);
+    WR32(a[1] + 8, x->visible ? 1u : 0u);               /* SW_SHOWNORMAL / SW_HIDE */
+    WR32(a[1] + 12, 0xFFFFFFFFu); WR32(a[1] + 16, 0xFFFFFFFFu); WR32(a[1] + 20, 0xFFFFFFFFu); WR32(a[1] + 24, 0xFFFFFFFFu);
+    WR32(a[1] + 28, (uint32_t)(x->x - x->nl)); WR32(a[1] + 32, (uint32_t)(x->y - x->nt));
+    WR32(a[1] + 36, (uint32_t)(x->x + x->cw + x->nr)); WR32(a[1] + 40, (uint32_t)(x->y + x->ch + x->nb));
+    return 1;
+}
 FN(u_GetParent) { qwnd *x = W(w, a[0]); if (!x) return 0; return (x->style & WS_CHILD) ? x->parent : x->owner; }
 FN(u_GetWindow) {
     qwnd *x = W(w, a[0]);
@@ -2516,7 +2602,8 @@ FN(u_LoadImageW) {
 }
 FN(u_DestroyIcon) { UNUSED; return 1; }
 FN(u_SetCursor) { UNUSED; return 0; }
-FN(u_ShowCursor) { UNUSED; return 1; }
+/* The display counter (0 with a mouse): games loop "while (ShowCursor(FALSE) >= 0)", MDK too */
+FN(u_ShowCursor) { static int count; (void)w; count += a[0] ? 1 : -1; return (uint32_t)count; }
 FN(u_GetCursorPos) { WR32(a[0], (uint32_t)w->mouse_x); WR32(a[0] + 4, (uint32_t)w->mouse_y); return 1; }
 FN(u_MessageBoxW) {
     wchar16 t[1024], c[256];
@@ -2604,7 +2691,22 @@ FN(u_SystemParametersInfoW) {
         return 1;
     }
     if (a[0] == 0x30) { WR32(a[2], 0); WR32(a[2] + 4, 0); WR32(a[2] + 8, 1024); WR32(a[2] + 12, 740); return 1; }
+    if (a[0] == 0x42 && a[2]) { uint32_t cb = RD32(a[2]), i; for (i = 4; i < cb && i < 24; i += 4) WR32(a[2] + i, 0); return 1; }   /* SPI_GETHIGHCONTRAST: off */
     if (a[2] && a[1] && a[1] < 1024) { uint32_t i; for (i = 0; i < a[1]; i += 4) WR32(a[2] + i, 0); }
+    /* the other SPI_GET... (0x0001..0x00FF, 0x1000..0x10FF, 0x2000..0x20FF): a plain value; Windows defaults */
+    if (a[2] && ((a[0] < 0x100 && (a[0] & 1) == 0) || (a[0] >= 0x1000 && a[0] < 0x1100 && !(a[0] & 1)) || (a[0] >= 0x2000 && a[0] < 0x2100 && !(a[0] & 1)) || a[0] == 0x4A)) {
+        uint32_t v = 0;
+        switch (a[0]) {
+        case 0x4A: v = 1; break;                             /* SPI_GETFONTSMOOTHING */
+        case 0x68: case 0x6C: v = 3; break;                  /* SPI_GETWHEELSCROLLLINES / CHARS */
+        case 0x200A: v = 2; break;                           /* SPI_GETFONTSMOOTHINGTYPE: ClearType */
+        case 0x200C: v = 1400; break;                        /* SPI_GETFONTSMOOTHINGCONTRAST */
+        case 0x1042: case 0x1002: v = 1; break;              /* SPI_GETCLIENTAREAANIMATION, SPI_GETMENUANIMATION */
+        case 0x16: v = 500; break;                           /* SPI_GETKEYBOARDDELAY... */
+        }
+        WR32(a[2], v);
+        return 1;
+    }
     UNUSED; return 0;
 }
 /* accelerators: table in guest memory (resource) -> handle = resource address */
@@ -3302,7 +3404,7 @@ const qhle qw_user32[] = {
     U("RedrawWindow", u_RedrawWindow, 4), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
-    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetDesktopWindow", u_GetDesktopWindow, 0),
+    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
     U("GetParent", u_GetParent, 1), U("GetWindow", u_GetWindow, 2), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
     U("IsWindowEnabled", u_IsWindowEnabled, 1), U("IsChild", u_IsChild, 2), U("IsIconic", u_IsIconic, 1), U("IsZoomed", u_IsIconic, 1),
     U("EnableWindow", u_EnableWindow, 2), U("GetDlgItem", u_GetDlgItem, 2), U("GetDlgCtrlID", u_GetDlgCtrlID, 1),
@@ -3357,7 +3459,7 @@ const qhle qw_user32[] = {
     U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
     U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_EditProc", h_EditProc, 4),
     U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
-    U("qrx_MenuProc", h_MenuProc, 4),
+    U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4),
     { NULL, NULL, 0, NULL }
 };
 
@@ -3368,6 +3470,7 @@ void user_init(qwin *w)
         { "#32770", "qrx_DialogProc", B_DIALOG, 30 }, { "ListBox", "qrx_ListBoxProc", B_LISTBOX, 0 }, { "ScrollBar", "qrx_ScrollBarProc", B_SCROLLBAR, 0 },
         { "ComboBox", "qrx_ListBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
         { "msctls_progress32", "qrx_StaticProc", B_STATIC, 0 },          /* comctl32 progress bar: shown as an empty static for now */
+        { "MDIClient", "qrx_MDIClientProc", B_NONE, 0 },                  /* MFC's CMDIFrameWnd (Monster Truck Madness, Hellbender) */
     };
     unsigned i;
     w->caption_h = 19; w->frame_w = 3; w->menu_bar_h = 19;

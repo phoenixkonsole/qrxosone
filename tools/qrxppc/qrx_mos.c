@@ -610,8 +610,15 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
         qrx_mos_wr8(m, s + 531, 50);
         qrx_mos_wr32(m, s + 568, 709379);  /* EClockFrequency */
         qrx_mos_wr32(m, s + 62, m->heap_hi);   /* MaxLocMem */
-        for (i = 0; i < m->nlibs; i++)
-            add_tail(m, s + 378, m->libs[i].base);
+        for (i = 0; i < m->nlibs; i++) {
+            /* devices in DeviceList: AmigaOS 4 programs find timer.device's base there for ITimer */
+            const char *n = m->libs[i].def->name;
+            size_t nl = strlen(n);
+            int dev = nl > 7 && !strcmp(n + nl - 7, ".device");
+            if (dev)
+                qrx_mos_wr8(m, m->libs[i].base + 8, 3);   /* NT_DEVICE */
+            add_tail(m, s + (dev ? 350 : 378), m->libs[i].base);
+        }
     }
 
     /* EmulHandle. */
@@ -685,6 +692,11 @@ void qrx_mos_jit_invalidate(qrx_mos_t *m, uint32_t addr, uint32_t len)
 /* the JIT, the first time the program runs (after --nojit is known) */
 static void jit_start(qrx_mos_t *m)
 {
+    static int tb_synced;
+    if (!tb_synced) {
+        tb_synced = 1;
+        qrx_mos_sync_tb();
+    }
 #ifdef QRX_MOS_JIT
     void *arena;
     if (m->jit || m->no_jit || qrx_ppc_door_active())   /* the host runs the code: no arena */
@@ -1334,6 +1346,10 @@ void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs)
     if (i == m->cur) {
         m->sig_recvd |= sigs;
         qrx_mos_wr32(m, task + 26, m->sig_recvd);
+        /* the current task may be the one that blocked while the scheduler looks for the next
+         * (its state was saved): there the signal must wake it too */
+        m->tasks[i].sig_recvd |= sigs;
+        wake_if_signalled(m, i);
         return;
     }
     m->tasks[i].sig_recvd |= sigs;
@@ -1468,8 +1484,8 @@ void qrx_mos_dump_tasks(qrx_mos_t *m)
             continue;
         if (t->process)
             qrx_mos_str(m, qrx_mos_rd32(m, t->process + 10), name, sizeof(name));
-        fprintf(stderr, "[task %d%s] %-24s st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
-                i, i == m->cur ? "*" : "", name, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
+        fprintf(stderr, "[task %d%s] %-24s proc=%08x st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
+                i, i == m->cur ? "*" : "", name, t->process, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
                 t->wait_obj, (unsigned long long)t->wake_ms, c->pc, c->lr);
         sp = c->gpr[1];
         for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
@@ -1568,6 +1584,46 @@ static void mostrace(qrx_mos_t *m)
     }
 }
 
+/* How far the PPC door's time base (the host's clock) is ahead of ours (the
+ * guest's clock): two mftb run through the door, against the middle of the
+ * call; the fastest of a few tries. */
+static int64_t door_tb_skew(void)
+{
+    static uint32_t code[0x404] __attribute__((aligned(16)));   /* (pc 0x1000: past the null page) */
+    int64_t best = 0;
+    uint64_t best_call = ~0ull;
+    int k;
+    code[0x400] = 0x7C6D42E6u;          /* mftbu r3 */
+    code[0x401] = 0x7C8C42E6u;          /* mftb r4 */
+    for (k = 0; k < 5; k++) {
+        qrx_ppc_t q;
+        uint64_t before, after, door;
+        memset(&q, 0, sizeof q);
+        q.mem.data = (uint8_t *)code;
+        q.mem.size = sizeof code;
+        q.cpu.pc = 0x1000;
+        q.real_hw = 1;
+        before = qrx_ppc_host_tb();
+        if (qrx_ppc_run_door(&q, 2) != QRX_PPC_OK || q.insns != 2)
+            return 0;
+        after = qrx_ppc_host_tb();
+        door = (uint64_t)q.cpu.gpr[3] << 32 | q.cpu.gpr[4];
+        if (after - before < best_call) {
+            best_call = after - before;
+            best = (int64_t)(door - (before + (after - before) / 2u));
+        }
+    }
+    return best;
+}
+
+/* Gecko's TimeStamp reads the time base (mftb), mostly behind the door; the
+ * code that runs here must see the same clock. */
+void qrx_mos_sync_tb(void)
+{
+    if (qrx_ppc_door_active())
+        qrx_ppc_tb_offset += door_tb_skew();
+}
+
 /* --heartbeat: progress and the tasks every heartbeat_ms */
 static void heartbeat(qrx_mos_t *m)
 {
@@ -1581,7 +1637,28 @@ static void heartbeat(qrx_mos_t *m)
         m->next_beat = now + m->heartbeat_ms;
         fprintf(stderr, "[beat] %llu instructions, %u library calls, %u task switches, heap %u KiB\n",
                 (unsigned long long)m->insns, m->lib_calls, m->switches, m->heap_used >> 10);
+        {
+            extern unsigned long qrx_mos_timer_units[8], qrx_mos_timer_long;
+            fprintf(stderr, "[beat] ahi.device: %lu frames at 48 kHz%s\n", qrx_mos_ahi_frames,
+                    qrx_mos_ahi_board() ? " (the board's audio ring)" : "");
+            fprintf(stderr, "[beat] timer requests by unit: %lu %lu %lu %lu %lu %lu, %lu due in more than 10 s\n",
+                    qrx_mos_timer_units[0], qrx_mos_timer_units[1], qrx_mos_timer_units[2],
+                    qrx_mos_timer_units[3], qrx_mos_timer_units[4], qrx_mos_timer_units[5], qrx_mos_timer_long);
+            {
+                extern unsigned long qrx_mos_timer_task[32];
+                int k;
+                fprintf(stderr, "[beat] timer requests by task:");
+                for (k = 0; k < 32; k++)
+                    if (qrx_mos_timer_task[k])
+                        fprintf(stderr, " %d:%lu", k, qrx_mos_timer_task[k]);
+                fputc('\n', stderr);
+            }
+        }
+        if (qrx_ppc_door_active())
+            fprintf(stderr, "[beat] time base: door - here = %lld us\n",
+                    (long long)(door_tb_skew() / (int64_t)(QRX_PPC_TB_HZ / 1000000u)));
         qrx_mos_jit_report(m);
+        qrx_mos_dump_timers(m);
         qrx_mos_dump_tasks(m);
         mostrace(m);
     }
@@ -1594,6 +1671,9 @@ static int pick_next(qrx_mos_t *m, int include_cur)
     for (;;) {
         uint64_t first = qrx_mos_timers(m), now = qrx_mos_now_ms();
         uint32_t k;
+        int best = -1, best_pri = -129;
+        if (m->idle_pump)
+            m->idle_pump(m);
         for (k = 1; k <= QRX_MOS_MAX_TASKS; k++) {
             int i = (int)((m->cur + k) % QRX_MOS_MAX_TASKS);
             qrx_mos_task_t *t = &m->tasks[i];
@@ -1610,17 +1690,27 @@ static int pick_next(qrx_mos_t *m, int include_cur)
                 }
             }
             wake_if_signalled(m, i);
-            if (t->state == QRX_MOS_TASK_READY)
-                return i;
+            /* Exec's rule: the ready task of the highest priority (ln_Pri) runs, round robin
+             * among equals (SDL's audio thread has 15 and has to come before a program that
+             * draws without pause) */
+            if (t->state == QRX_MOS_TASK_READY &&
+                (best < 0 || (int8_t)qrx_mos_rd8(m, t->process + 9) > best_pri)) {
+                best = i;
+                best_pri = (int8_t)qrx_mos_rd8(m, t->process + 9);
+            }
         }
+        if (best >= 0)
+            return best;
         /* nobody can run: windows' IDCMP messages may wake someone (the
          * pump otherwise runs only at the end of a time slice, which tasks
          * that mostly wait never complete: BlueFox never saw an IDCMP) */
         {
-            int windows = m->gui && qrx_mos_gui_active(m);
+            int windows = (m->gui && qrx_mos_gui_active(m)) || m->idle_pump;
             struct timespec ts;
             uint64_t d;
-            if (windows && qrx_mos_gui_pump(m) > 0)
+            if (m->idle_pump && m->idle_pump(m) > 0)
+                continue;
+            if (m->gui && qrx_mos_gui_active(m) && qrx_mos_gui_pump(m) > 0)
                 continue;
             if (!first && !windows)
                 return -1;
@@ -1644,6 +1734,7 @@ static void switch_to(qrx_mos_t *m, int i)
     load_task(m, i);
     m->switches++;
     m->slice_used = 0;
+    m->slice_ms = 0;
 }
 
 /* The current task blocked (m->block) or ended: run another one.
@@ -1697,6 +1788,7 @@ static int reschedule(qrx_mos_t *m)
     load_task(m, next);
     m->switches++;
     m->slice_used = 0;
+    m->slice_ms = 0;
     return 1;
 }
 
@@ -1771,6 +1863,16 @@ static int exec_loop(qrx_mos_t *m)
             }
         }
         m->slice_used += m->ppc.insns;
+        /* a slice also ends after 10 ms: a task that spends its time in library calls (drawing
+         * through AROS in QRX OS One 64) uses few PowerPC instructions and kept the others,
+         * SDL's audio thread among them, waiting for a quarter of a second */
+        if (st != QRX_PPC_OK && m->ntasks > 1 && (++m->slice_calls & 7u) == 0) {
+            uint64_t now = qrx_mos_now_ms();
+            if (!m->slice_ms)
+                m->slice_ms = now;
+            else if (now - m->slice_ms >= 10u && m->slice_used < TASK_SLICE)
+                m->slice_used = TASK_SLICE;
+        }
         /* time slice over (counted across library calls): round robin at
          * the top level */
         if (m->slice_used >= TASK_SLICE && m->depth == 0) {
@@ -1786,6 +1888,7 @@ static int exec_loop(qrx_mos_t *m)
              * elsewhere slept until their deadline instead of running on */
             int next = pick_next(m, 1);
             m->slice_used = 0;
+            m->slice_ms = 0;
             if (next >= 0)
                 switch_to(m, next);
             continue;
@@ -1808,6 +1911,8 @@ static int exec_loop(qrx_mos_t *m)
                         }
                         if (m->trace)
                             qrx_mos_log(m, "task %d ended", m->cur);
+                        if (m->tasks[m->cur].death_sigs)
+                            qrx_mos_signal(m, m->tasks[m->cur].death_task, m->tasks[m->cur].death_sigs);
                         free_task(m, m->cur);
                         m->block = 0;
                         {

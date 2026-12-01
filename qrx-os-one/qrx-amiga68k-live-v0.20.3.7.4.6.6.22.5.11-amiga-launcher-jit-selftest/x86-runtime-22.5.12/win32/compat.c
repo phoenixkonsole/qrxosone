@@ -67,7 +67,8 @@ typedef struct { int type, manual; int32_t count, max; uint32_t owner; int rec; 
 static qsync g_s[MAXSYNC];
 uint32_t qw_sync_cur_tid;                       /* qrx-win64: the calling thread of the x64 bridge (0: qrx-win32's own threads) */
 static uint32_t me_id(void) { extern uint32_t qw_thread_current_id(void); return qw_sync_cur_tid ? qw_sync_cur_tid : qw_thread_current_id(); }
-static uint64_t mono_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return (uint64_t)tv.tv_sec * 1000u + (uint64_t)(tv.tv_usec / 1000); }
+uint64_t (*qw_clock_ms_hook)(void);              /* qrx-win64: the program's clock (time scale) for timers */
+static uint64_t mono_ms(void) { struct timeval tv; if (qw_clock_ms_hook) return qw_clock_ms_hook(); gettimeofday(&tv, NULL); return (uint64_t)tv.tv_sec * 1000u + (uint64_t)(tv.tv_usec / 1000); }
 
 static uint32_t sync_new(qwin *w, int type, int32_t count, int32_t max, int manual, uint32_t nameptr)
 {
@@ -2088,7 +2089,11 @@ FN(c_FindFirstFileA) {
         wr_str(w, a[1] + 44, 260, b);
         return FIND_FAKE;
     }
-    return call_api(w, "files-next", "FindFirstFileA", a);
+    {
+        uint32_t r = call_api(w, "files-next", "FindFirstFileA", a);
+        if (w->verbose && r == 0xFFFFFFFFu) qw_log(w, "FindFirstFile(%s): nothing found", p);
+        return r;
+    }
 }
 FN(c_FindClose) {
     if (a[0] == FIND_FAKE) return 1;
@@ -2257,6 +2262,12 @@ FN(c_SetPriorityClass) { (void)w; g_prio_class = a[1]; return 1; }
 FN(c_GetPriorityClass) { UNUSED; return g_prio_class; }
 /* A process handle is not a thread: real Windows fails, and Fury3, which passes
  * GetCurrentProcess() by mistake, reads success here as an error. */
+/* Without an MDI client the frame and child defaults are DefWindowProc's (MFC's CFrameWnd sends
+   WM_NCCREATE there: 0 refused every Monster Truck Madness / Hellbender window) */
+uint32_t qw_def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp);
+FN(c_DefFrameProc) { return qw_def_window_proc(w, a[0], a[2], a[3], a[4]); }
+FN(c_DefMDIChildProc) { return qw_def_window_proc(w, a[0], a[1], a[2], a[3]); }
+FN(c_SetThreadAffinityMask) { (void)w; (void)a; return 1; }   /* the previous mask: one processor */
 FN(c_SetThreadPriority) { (void)w; if (a[0] == 0xFFFFFFFFu) return 0; g_thread_prio = a[1]; return 1; }
 FN(c_GetThreadPriority) { UNUSED; return g_thread_prio; }
 /* A movable block that is no longer locked: 0, and no error. */
@@ -2385,6 +2396,7 @@ const qhle qw_compat[] = {
     /* threads and synchronisation */
     K("CreateThread", qw_api_CreateThread, 6), K("ExitThread", qw_api_ExitThread, 1), K("ResumeThread", qw_api_ResumeThread, 1),
     K("SuspendThread", qw_api_SuspendThread, 1), K("TerminateThread", qw_api_TerminateThread, 2), K("GetExitCodeThread", qw_api_GetExitCodeThread, 2),
+    K("SetThreadAffinityMask", c_SetThreadAffinityMask, 2),
     K("SetThreadPriority", c_SetThreadPriority, 2), K("GetThreadPriority", c_GetThreadPriority, 1), K("GetPriorityClass", c_GetPriorityClass, 1), K("SetPriorityClass", c_SetPriorityClass, 2), K("GlobalUnlock", c_GlobalUnlock, 1),
     K("CreateEventA", c_CreateEventA, 4), K("CreateMutexA", c_CreateMutexA, 3), K("CreateSemaphoreA", c_CreateSemaphoreA, 4),
     K("CreateEventW", c_CreateEventW, 4), K("CreateEventExW", c_CreateEventExW, 4), K("CreateMutexW", c_CreateMutexW, 3), K("CreateMutexExW", c_CreateMutexExW, 4),
@@ -2426,7 +2438,7 @@ const qhle qw_compat[] = {
     K("SetConsoleCtrlHandler", c_ok1, 2), K("GetComputerNameA", c_GetComputerNameA, 2), K("GetSystemDefaultLangID", c_LangId, 0),
     K("GetUserDefaultLangID", c_LangId, 0), K("GetSystemDefaultLCID", c_LangId, 0), K("GetThreadLocale", c_LangId, 0), K("SystemTimeToFileTime", c_SystemTimeToFileTime, 2),
     K("GetExitCodeProcess", c_GetExitCodeProcess, 2), K("WinExec", c_WinExec, 2), K("CreateProcessA", c_CreateProcessA, 10), K("GetNumberFormatA", c_GetNumberFormatA, 6), K("CreateProcessW", c_CreateProcessW, 10), K("TerminateProcess", c_TerminateProcess, 2), K("GetDateFormatA", c_FormatDT, 6), K("GetTimeFormatA", c_FormatDT, 6),
-    K("IsValidLocale", c_ok1, 2), K("IsValidCodePage", c_ok1, 1), K("SetEnvironmentVariableW", c_ok1, 2), K("UTRegister", c_ok0, 7), K("UTUnRegister", c_ok0, 1),
+    K("IsValidLocale", c_ok1, 2), K("IsValidCodePage", c_ok1, 1), K("UTRegister", c_ok0, 7), K("UTUnRegister", c_ok0, 1),
     K("GetOverlappedResult", c_ok0, 4), K("PeekNamedPipe", c_ok0, 6), K("GetCommState", c_ok0, 2), K("SetCommState", c_ok0, 2), K("SetCommTimeouts", c_ok0, 2),
     K("GetCommModemStatus", c_ok0, 2), K("GetCommProperties", c_ok0, 2), K("PurgeComm", c_ok0, 2), K("EscapeCommFunction", c_ok0, 2),
     K("LoadModule", c_ok0, 2),
@@ -2475,7 +2487,7 @@ const qhle qw_compat[] = {
     G("StartDocA", c_ok0, 2), G("StartPage", c_ok0, 1), G("EndPage", c_ok0, 1), G("EndDoc", c_ok0, 1), G("AbortDoc", c_ok0, 1), G("SetAbortProc", c_ok0, 2),
     G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("GetWindowOrgEx", c_ok1, 2), G("TabbedTextOutA", c_ok0, 8),
     U("GetScrollRange", c_ok1, 4), U("ScrollWindow", c_ok1, 5), U("BeginDeferWindowPos", c_BeginDeferWindowPos, 1), U("DeferWindowPos", c_arg0, 8), U("EndDeferWindowPos", c_ok1, 1),
-    U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_ok0, 4), U("DefFrameProcA", c_ok0, 5), U("TranslateMDISysAccel", c_ok0, 2),
+    U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
     U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("SetParent", c_ok0, 2), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
     U("SetPropA", c_ok1, 3), U("GetPropA", c_ok0, 2), U("RemovePropA", c_ok0, 2), U("SendNotifyMessageA", c_ok1, 4), U("GetWindowWord", c_ok0, 2), U("SetWindowWord", c_ok0, 3),
