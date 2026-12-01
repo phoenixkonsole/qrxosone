@@ -502,7 +502,7 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
     memset(&s, 0, sizeof(s));
     s.m = m;
     if (m->trace)
-        qrx_mos_log(m, "newlib %s(%08x, %08x, %08x)", name, R(0), R(1), R(2));
+        qrx_mos_log(m, "newlib %s(%08x, %08x, %08x) lr %08x", name, R(0), R(1), R(2), m->ppc.cpu.lr);
 
 #define IS(x) (!strcmp(name, x))
     /* ---- the private start of newlib.library (offset 80), which the startup code of libc.a
@@ -1358,6 +1358,110 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         fprintf(stderr, "QRXOS4: assertion \"%s\" failed: file \"%s\", line %u\n", e, f, R(1));
         qrx_mos_stop(m, "assertion failed");
         return 0;
+    }
+    if (IS("sscanf") || IS("vsscanf")) {
+        /* each conversion by the host's sscanf (with %n), the results into the guest's pointers */
+        char in[2048], fmt[512], piece[64];
+        const char *f = fmt, *ip = in;
+        int got = 0;
+        va_t v;
+        qrx_mos_str(m, R(0), in, sizeof(in));
+        qrx_mos_str(m, R(1), fmt, sizeof(fmt));
+        if (IS("sscanf"))
+            va_direct(m, &v, 2);
+        else
+            va_from_list(m, &v, R(2));
+        while (*f) {
+            if (*f == '%' && f[1] == '%') {
+                while (*ip == ' ' || *ip == '\t' || *ip == '\n') ip++;
+                if (*ip != '%') break;
+                ip++;
+                f += 2;
+                continue;
+            }
+            if (*f != '%') {
+                if (*f == ' ' || *f == '\t' || *f == '\n') {
+                    while (*ip == ' ' || *ip == '\t' || *ip == '\n') ip++;
+                } else if (*ip == *f) {
+                    ip++;
+                } else
+                    break;
+                f++;
+                continue;
+            }
+            {
+                const char *start = f++;
+                int skip = 0, n = -1, longs = 0, k;
+                char conv;
+                if (*f == '*') { skip = 1; f++; }
+                while (*f >= '0' && *f <= '9') f++;
+                while (*f == 'l' || *f == 'h' || *f == 'L' || *f == 'z' || *f == 'j') { if (*f == 'l') longs++; f++; }
+                conv = *f;
+                if (conv == '[') {
+                    f++;
+                    if (*f == '^') f++;
+                    if (*f == ']') f++;
+                    while (*f && *f != ']') f++;
+                }
+                if (!*f) break;
+                f++;
+                k = (int)(f - start);
+                if (k > 40) break;
+                snprintf(piece, sizeof(piece), "%.*s%%n", k, start);
+                if (conv == 'n') {
+                    if (!skip) qrx_mos_wr32(m, va_int(m, &v), (uint32_t)(ip - in));
+                    continue;
+                }
+                if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
+                    long long val = 0;
+                    char p2[64];
+                    {
+                        const char *w = start + 1;
+                        int wl = 0;
+                        while (w[wl] >= '0' && w[wl] <= '9') wl++;
+                        snprintf(p2, sizeof(p2), "%%%.*sll%c%%n", wl, w, conv);
+                    }
+                    if (skip) snprintf(p2, sizeof(p2), "%%*%c%%n", conv);
+                    if ((skip ? sscanf(ip, p2, &n) : sscanf(ip, p2, &val, &n)) < (skip ? 0 : 1) || n < 0) break;
+                    if (!skip) {
+                        uint32_t dst = va_int(m, &v);
+                        if (longs >= 2) { qrx_mos_wr32(m, dst, (uint32_t)((unsigned long long)val >> 32)); qrx_mos_wr32(m, dst + 4, (uint32_t)val); }
+                        else if (strstr(start, "hh") && strstr(start, "hh") < f) qrx_mos_wr8(m, dst, (uint8_t)val);
+                        else if (strchr(start, 'h') && strchr(start, 'h') < f) qrx_mos_wr16(m, dst, (uint16_t)val);
+                        else qrx_mos_wr32(m, dst, (uint32_t)val);
+                        got++;
+                    }
+                } else if (conv == 'f' || conv == 'e' || conv == 'g' || conv == 'E' || conv == 'G' || conv == 'a') {
+                    double d = 0;
+                    if (skip) { if (sscanf(ip, "%*lf%n", &n) < 0 || n < 0) break; }
+                    else {
+                        uint32_t dst;
+                        if (sscanf(ip, "%lf%n", &d, &n) < 1 || n < 0) break;
+                        dst = va_int(m, &v);
+                        if (longs) { uint64_t b; memcpy(&b, &d, 8); qrx_mos_wr32(m, dst, (uint32_t)(b >> 32)); qrx_mos_wr32(m, dst + 4, (uint32_t)b); }
+                        else { float fl = (float)d; uint32_t b; memcpy(&b, &fl, 4); qrx_mos_wr32(m, dst, b); }
+                        got++;
+                    }
+                } else if (conv == 's' || conv == 'c' || conv == '[') {
+                    char out[2048];
+                    if (skip) {
+                        if (sscanf(ip, piece, &n) < 0 || n < 0) break;
+                    } else {
+                        char p2[80];
+                        uint32_t dst;
+                        snprintf(p2, sizeof(p2), "%.*s%%n", k, start);
+                        memset(out, 0, sizeof(out));
+                        if (sscanf(ip, p2, out, &n) < 1 || n < 0) break;
+                        dst = va_int(m, &v);
+                        qrx_mos_put(m, dst, out, conv == 'c' ? (uint32_t)(n > 0 ? n : 1) : (uint32_t)strlen(out) + 1u);
+                        got++;
+                    }
+                } else
+                    break;
+                ip += n;
+            }
+        }
+        return (uint32_t)(got ? got : (*in ? 0 : (uint32_t)-1));
     }
     if (IS("wctob"))                        /* the C locale: one byte for 0..255 */
         return R(0) < 256u ? R(0) : (uint32_t)-1;

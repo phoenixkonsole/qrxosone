@@ -63,6 +63,7 @@ typedef struct {
     uint32_t argb, w, h;
     uint32_t bmh;       /* guest struct BitMapHeader */
     uint32_t bm;        /* bitmap made of it, 0 none */
+    uint32_t sample, slen, rate, vhdr;   /* a sound (8SVX): 8-bit signed samples in guest memory */
 } dtpic_t;
 
 #define MAX_BM 256
@@ -557,6 +558,49 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
             qrx_mos_log(m, "NewDTObject(\"%s\"): no such file", nm);
         return 0;
     }
+    if (n > 12 && !memcmp(data, "FORM", 4) && !memcmp(data + 8, "8SVX", 4)) {
+        /* sound.datatype's 8SVX: VHDR (samples per second at 12, volume at 16) and BODY */
+        size_t pos = 12;
+        uint32_t rate = 8363, body = 0, blen = 0, vh = 0;
+        while (pos + 8 <= n) {
+            uint32_t cl = (uint32_t)data[pos + 4] << 24 | (uint32_t)data[pos + 5] << 16 | (uint32_t)data[pos + 6] << 8 | data[pos + 7];
+            if (!memcmp(data + pos, "VHDR", 4) && cl >= 20 && pos + 8 + 20 <= n) {
+                rate = (uint32_t)data[pos + 20] << 8 | data[pos + 21];
+                vh = (uint32_t)pos + 8u;
+            } else if (!memcmp(data + pos, "BODY", 4)) {
+                body = (uint32_t)pos + 8u;
+                blen = cl;
+                if (body + blen > n)
+                    blen = (uint32_t)(n - body);
+            }
+            pos += 8 + cl + (cl & 1u);
+        }
+        for (i = 0; i < MAX_DT && !p; i++)
+            if (!dts[i].obj)
+                p = &dts[i];
+        if (!p || !body) {
+            free(data);
+            return 0;
+        }
+        memset(p, 0, sizeof(*p));
+        p->obj = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+        p->sample = qrx_mos_alloc(m, blen + 4u, MEMF_CLEAR);
+        p->vhdr = qrx_mos_alloc(m, 20, MEMF_CLEAR);
+        if (!p->obj || !p->sample || !p->vhdr) {
+            free(data);
+            memset(p, 0, sizeof(*p));
+            return 0;
+        }
+        qrx_mos_put(m, p->sample, data + body, blen);
+        if (vh)
+            qrx_mos_put(m, p->vhdr, data + vh, 20);
+        p->slen = blen;
+        p->rate = rate ? rate : 8363;
+        free(data);
+        if (m->trace)
+            qrx_mos_log(m, "NewDTObject(\"%s\") -> %08x (8SVX, %u bytes at %u Hz)", nm, p->obj, blen, p->rate);
+        return p->obj;
+    }
     pix = qrx_os4_png_decode(data, n, &w, &h);
     if (!pix)
         pix = qrx_os4_jpeg_decode(data, n, &w, &h);
@@ -616,6 +660,20 @@ static uint32_t dt_get(qrx_mos_t *m, dtpic_t *p, uint32_t tag, uint32_t store)
         v = p->h;
     else if (tag == PDTA_NumColors)
         v = 0;
+    else if (p->sample && (tag == DTA_Dummy + 502 || tag == DTA_Dummy + 513 || tag == DTA_Dummy + 514))
+        v = p->sample;                                   /* SDTA_Sample, LeftSample, RightSample */
+    else if (p->sample && tag == DTA_Dummy + 503)
+        v = p->slen;                                     /* SDTA_SampleLength */
+    else if (p->sample && tag == DTA_Dummy + 504)
+        v = 3579545u / p->rate;                          /* SDTA_Period */
+    else if (p->sample && tag == DTA_Dummy + 505)
+        v = 64;                                          /* SDTA_Volume */
+    else if (p->sample && tag == DTA_Dummy + 506)
+        v = 1;                                           /* SDTA_Cycles */
+    else if (p->sample && tag == DTA_Dummy + 511)
+        v = p->rate;                                     /* SDTA_SamplesPerSec */
+    else if (p->sample && tag == DTA_Dummy + 501)
+        v = p->vhdr;                                     /* SDTA_VoiceHeader */
     else
         return 0;
     if (store)

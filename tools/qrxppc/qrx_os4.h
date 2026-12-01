@@ -139,6 +139,9 @@ uint32_t qrx_os4_boopsi_do(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj, uint32_t ms
 int qrx_os4_boopsi_is_obj(uint32_t obj);
 uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_t cl, uint32_t obj, uint32_t msg);
 void qrx_os4_reaction_init(qrx_mos_t *m);
+uint32_t qrx_os4_pthreads_method(qrx_mos_t *m, qrx_os4_t *o, int sched, uint32_t slot, uint32_t tramp);
+uint32_t qrx_os4_pthreads_slots(void);
+int qrx_os4_reaction_known(const char *name);
 int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r);
 void qrx_os4_argb_to_rp(qrx_mos_t *m, uint32_t argb, uint32_t mod, uint32_t rp, int32_t dx, int32_t dy,
                         uint32_t w, uint32_t h);

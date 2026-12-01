@@ -104,6 +104,7 @@ static const struct { const char *id; int super; int kind; const char *lib; } rc
     { "space.gadget", 1, R_SPACE, "space" },
     { "scroller.gadget", 1, R_SCROLLER, "scroller" },
     { "slider.gadget", 1, R_SLIDER, "slider" },
+    { "gradientslider.gadget", 1, R_SLIDER, "gradientslider" },
     { "fuelgauge.gadget", 1, R_FUELGAUGE, "fuelgauge" },
     { "getfile.gadget", 1, R_GETFILE, "getfile" },
     { "radiobutton.gadget", 1, R_RADIO, "radiobutton" },
@@ -125,7 +126,8 @@ static const struct { const char *id; int super; int kind; const char *lib; } rc
     { "filler.image", 2, R_OTHERIMAGE, "filler" },
     { "drawlist.image", 2, R_OTHERIMAGE, "drawlist" },
     { "penmap.image", 2, R_OTHERIMAGE, "penmap" },
-    { "menuclass", 0, R_MENU, "" },                /* AmigaOS 4.1's BOOPSI menus: kept, not shown */
+    { "menuclass", 0, R_MENU, "" },
+    { "arexx.class", 0, R_MENU, "arexx" },          /* no ARexx here: a port nobody writes to */                /* AmigaOS 4.1's BOOPSI menus: kept, not shown */
 };
 #define NRCLASSES (sizeof(rclasses) / sizeof(rclasses[0]))
 
@@ -1744,6 +1746,18 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
 
 /* -------------------------------------------------------------------- the libraries */
 
+/* a ReAction class QRXOS4 has (its library opens even without an SDK interface table) */
+int qrx_os4_reaction_known(const char *name)
+{
+    const char *b = strrchr(name, '/');
+    unsigned k;
+    b = b ? b + 1 : name;
+    for (k = 0; k < NRCLASSES; k++)
+        if (!strcmp(rclasses[k].id, b))
+            return 1;
+    return 0;
+}
+
 /* all classes public from the start: programs also ask for them by name */
 void qrx_os4_reaction_init(qrx_mos_t *m)
 {
@@ -2018,7 +2032,8 @@ int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const c
         *r = 0;                     /* select all, children, column attributes: nothing to keep */
         return 1;
     }
-    if (!strcmp(lib, "chooser") || !strcmp(lib, "clicktab") || !strcmp(lib, "radiobutton")) {
+    if (!strcmp(lib, "chooser") || !strcmp(lib, "clicktab") || !strcmp(lib, "radiobutton") ||
+        !strcmp(lib, "speedbar")) {
         if (!strncmp(name, "Alloc", 5)) {
             uint32_t tags = name[nl - 1] == 'A' ? ARG(1) : qrx_os4_varargs(m);
             uint32_t n = qrx_mos_alloc(m, 40, MEMF_CLEAR);
