@@ -10,7 +10,7 @@ set -Eeuo pipefail
 SRC=${1:?usage: build-cxxrt.sh <llvm-project source>}
 R="$(cd "$LO_TOOLS/../armithlon/ec64-llvm" && pwd)"      # this repository's toolchain scripts
 W="$QRX_OPT/cxxrt-loc-build"
-SDK="$QRX_OPT/native-m68k64/AROS/Development"
+SDK="${QRX_SDK:-$QRX_OPT/native-m68k64/AROS/Development}"   # the AROS 64 SDK the program runs on
 "$R/build-runtimes-loc.sh" "$QRX_OPT/ec64-llvm-22.1.2" "$SRC" "$SDK" "$W" "$QRX_CXXRT"
 P="$LO_TOOLS/runtimes/libcxx-22.1.2-aros-random.patch"
 patch -d "$SRC" -p1 -R -s -f --dry-run < "$P" >/dev/null 2>&1 || patch -d "$SRC" -p1 -s < "$P"

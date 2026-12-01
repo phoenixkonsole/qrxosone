@@ -181,7 +181,7 @@ Kopie des Zertifikatsbündels.
 
 ### Diagnose im Gast
 
-- `test/symbolize.py LOG SECTIONS SYMBOLS`: ordnet Adressen aus SegRuns Bericht (`tools/libreoffice/tests/segrun.c`)
+- `test/symbolize.py LOG SECTIONS SYMBOLS`: ordnet Adressen aus SegRuns Bericht (`tools/pawoffice/tests/segrun.c`)
   und `bt N: 0x…`-Zeilen Funktionen zu (`llvm-readelf -S -W` / `-s -W` des ungestrippten Programms).
 - Uncaught exceptions: ein Objekt mit `std::set_terminate`, das per `_Unwind_Backtrace` die Rücksprungadressen
   ausgibt, nur dazugelinkt (nicht im Paket).

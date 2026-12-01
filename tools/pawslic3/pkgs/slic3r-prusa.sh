@@ -5,7 +5,7 @@
 # directory is SYS:Home/.config/<name> and the window titles say PawSlic3. Every C++ file gets
 # qrx/include/qrx_random_device.hpp first: std::random_device, which AROS 64's libc++ lacks.
 # Linked as the LibreOffice port links soffice.bin: COMDAT groups and the .gcc_except_table.*
-# sections merged (--force-group-allocation, tools/libreoffice/merge-except.ld), so AROS's LoadSeg
+# sections merged (--force-group-allocation, tools/pawoffice/merge-except.ld), so AROS's LoadSeg
 # loads 8 segments instead of 42,505.
 sed -i "s|^set(SLIC3R_APP_NAME .*|set(SLIC3R_APP_NAME \"$PS_APP_NAME\")|; s|^set(SLIC3R_APP_KEY .*|set(SLIC3R_APP_KEY \"$PS_APP_NAME\")|; s|^set(SLIC3R_BUILD_ID .*|set(SLIC3R_BUILD_ID \"$PS_APP_NAME-\${SLIC3R_VERSION}+QRX64\")|" "$S/version.inc"
 # OCCT 7.8.1 writes its imported targets with an escaped, never expanded ${OCCT_INSTALL_BIN_LETTER}
@@ -13,7 +13,7 @@ sed -i "s|^set(SLIC3R_APP_NAME .*|set(SLIC3R_APP_NAME \"$PS_APP_NAME\")|; s|^set
 sed -i 's|lib\\${OCCT_INSTALL_BIN_LETTER}/|lib/|g' "$PS_STAGE"/lib/cmake/opencascade/*Targets-*.cmake
 cmake_build -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE=-DNDEBUG -DCMAKE_CXX_FLAGS_RELEASE=-DNDEBUG \
   -DCMAKE_CXX_FLAGS="$FC_OPT_CFLAGS -include $PS_TOOLS/qrx/include/qrx_random_device.hpp" \
-  -DCMAKE_EXE_LINKER_FLAGS="-Wl,--force-group-allocation -Wl,-T,$QRX_REPO/tools/libreoffice/merge-except.ld" \
+  -DCMAKE_EXE_LINKER_FLAGS="-Wl,--force-group-allocation -Wl,-T,$QRX_REPO/tools/pawoffice/merge-except.ld" \
   -DSLIC3R_STATIC=OFF -DSLIC3R_GUI=ON -DSLIC3R_PCH=OFF -DSLIC3R_BUILD_TESTS=OFF -DSLIC3R_BUILD_SANDBOXES=OFF \
   -DSLIC3R_FHS=OFF -DSLIC3R_ENABLE_FORMAT_STEP=ON -DSLIC3R_DESKTOP_INTEGRATION=OFF -DSLIC3R_ASAN=OFF \
   -DQT_HOST_PATH="$FC_HOST/qt6" -DQt6_DIR="$PS_STAGE/lib/cmake/Qt6" -DCMAKE_PREFIX_PATH="$PS_STAGE" \
