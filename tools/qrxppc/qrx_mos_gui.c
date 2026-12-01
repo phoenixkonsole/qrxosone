@@ -738,6 +738,14 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
             user_port = d;
             continue;
         }
+        if (t == 0x8000007Fu && n < 78) {
+            /* WA_BackFill: a hook in guest code cannot run here; LAYERS_NOBACKFILL (1) stays,
+             * anything else becomes layers' plain backfill (colour 0, the window grey) instead
+             * of the system's default, which on QRX OS One's screen is its accent colour */
+            ht[n].ti_Tag = t;
+            ht[n++].ti_Data = d == 1 ? (IPTR)1 : (IPTR)0;
+            continue;
+        }
         if (!tag_passes(t))
             continue;
         switch (t) {
@@ -2371,6 +2379,19 @@ static uint32_t g_setrpattrs(qrx_mos_t *m)
             one[0].ti_Data = (IPTR)o->host;
         } else if (t == RPTAG_DrawBounds || t == RPTAG_ClipRectangle) {
             continue;
+        } else if (t == 0x80000009u || t == 0x8000000Au) {
+            /* AmigaOS 4's RPTAG_APenColor/BPenColor (0xAARRGGBB): AROS' RPTAG_FgColor/BgColor
+             * with RPTAG_PenMode FALSE (its next SetAPen goes back to pens) */
+            struct TagItem two[3];
+            two[0].ti_Tag = RPTAG_PenMode;
+            two[0].ti_Data = FALSE;
+            two[1].ti_Tag = t == 0x80000009u ? RPTAG_FgColor : RPTAG_BgColor;
+            two[1].ti_Data = (IPTR)d;
+            two[2].ti_Tag = TAG_DONE;
+            SetRPAttrsA(rp, two);
+            continue;
+        } else if (t == 0x8000000Bu) {
+            continue;                       /* RPTAG_OPenColor: no AROS counterpart */
         }
         SetRPAttrsA(rp, one);
     }

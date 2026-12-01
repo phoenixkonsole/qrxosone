@@ -785,6 +785,8 @@ static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
             if (t == 0)
                 break;
             if (t == 2) { tags = v; continue; }                  /* TAG_MORE */
+            if (getenv("QRX_OS4_GFXDEBUG"))
+                fprintf(stderr, "[gfx] window tag %08x = %08x\n", t, v);
             if (t == 0x80000064u) left = v;
             else if (t == 0x80000065u) top = v;
             else if (t == 0x80000066u) w = v;
