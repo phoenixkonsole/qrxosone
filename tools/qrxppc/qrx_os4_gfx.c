@@ -776,6 +776,43 @@ static int datatypes(qrx_mos_t *m, const char *name, uint32_t *r)
 
 
 /* ------------------------------------------------------------ headless (host) */
+/* intuition GetWindowAttr(win, attr, data, size) and GetWindowAttrsA(win, taglist) of AmigaOS 4:
+ * the position and sizes from the window (struct Window: LeftEdge 4, TopEdge 6, Width 8, Height 10,
+ * BorderLeft..BorderBottom 54..57); SDL asks for them */
+static int get_window_attrs(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+    uint32_t win = ARG(1);
+    int single = !strcmp(name, "GetWindowAttr");
+    uint32_t tags = single ? 0 : (!strcmp(name, "GetWindowAttrs") ? qrx_os4_varargs(m) : ARG(2)), g = 0;
+    if (!win)
+        return 0;
+    for (;;) {
+        uint32_t t = single ? ARG(2) : RD32(tags), p = single ? ARG(3) : RD32(tags + 4), v;
+        if (!single && (t == 0 || g++ > 64))
+            break;
+        if (!single && t == 2) {                                  /* TAG_MORE */
+            tags = p;
+            continue;
+        }
+        switch (t) {
+        case 0x80000064u: v = RD16(win + 4); break;                /* WA_Left */
+        case 0x80000065u: v = RD16(win + 6); break;                /* WA_Top */
+        case 0x80000066u: v = RD16(win + 8); break;                /* WA_Width */
+        case 0x80000067u: v = RD16(win + 10); break;               /* WA_Height */
+        case 0x80000076u: v = (uint32_t)((int)RD16(win + 8) - qrx_mos_rd8(m, win + 54) - qrx_mos_rd8(m, win + 56)); break;
+        case 0x80000077u: v = (uint32_t)((int)RD16(win + 10) - qrx_mos_rd8(m, win + 55) - qrx_mos_rd8(m, win + 57)); break;
+        default: v = 0; break;
+        }
+        if (p)
+            WR32(p, v);
+        if (single)
+            break;
+        tags += 8;
+    }
+    *r = 0;
+    return 1;
+}
+
 #ifndef __AROS__
 /* QRX_OS4_HEADLESS=file.ppm on a host without a display: a public screen and windows whose
  * RastPorts draw into chunky bitmaps in guest memory; the last window opened is written to
@@ -1002,35 +1039,8 @@ static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
         *r = 0;
         return 1;
     }
-    if (!strcmp(name, "GetWindowAttr") || !strcmp(name, "GetWindowAttrs") || !strcmp(name, "GetWindowAttrsA")) {
-        /* GetWindowAttr(win, attr, data, size); GetWindowAttrsA(win, taglist) */
-        uint32_t win = ARG(1);
-        int single = !strcmp(name, "GetWindowAttr");
-        uint32_t tags = single ? 0 : (!strcmp(name, "GetWindowAttrs") ? qrx_os4_varargs(m) : ARG(2)), g = 0;
-        if (!win)
-            return 0;
-        for (;;) {
-            uint32_t t = single ? ARG(2) : RD32(tags), p = single ? ARG(3) : RD32(tags + 4), v;
-            if (!single && (t == 0 || g++ > 64))
-                break;
-            switch (t) {
-            case 0x80000064u: v = RD16(win + 4); break;
-            case 0x80000065u: v = RD16(win + 6); break;
-            case 0x80000066u: v = RD16(win + 8); break;
-            case 0x80000067u: v = RD16(win + 10); break;
-            case 0x80000076u: v = RD16(win + 112); break;
-            case 0x80000077u: v = RD16(win + 114); break;
-            default: v = 0; break;
-            }
-            if (p)
-                WR32(p, v);
-            if (single)
-                break;
-            tags += 8;
-        }
-        *r = 0;
-        return 1;
-    }
+    if (!strcmp(name, "GetWindowAttr") || !strcmp(name, "GetWindowAttrs") || !strcmp(name, "GetWindowAttrsA"))
+        return get_window_attrs(m, name, r);
     if (!strcmp(name, "ModifyIDCMP") || !strcmp(name, "SetWindowTitles") || !strcmp(name, "ActivateWindow") ||
         !strcmp(name, "WindowToFront") || !strcmp(name, "WindowLimits") || !strcmp(name, "ScreenToFront") ||
         !strcmp(name, "SetWindowAttrsA") || !strcmp(name, "SetWindowAttrs") || !strcmp(name, "SetWindowAttr") ||
@@ -1541,6 +1551,13 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
 #endif
         if (!strcmp(name, "GetScreenAttr") || !strcmp(name, "GetScreenAttrsA") || !strcmp(name, "GetScreenAttrs"))
             return get_screen_attrs(m, name, r);
+        if (!strcmp(name, "GetWindowAttr") || !strcmp(name, "GetWindowAttrs") || !strcmp(name, "GetWindowAttrsA"))
+            return get_window_attrs(m, name, r);
+        if (!strcmp(name, "HideWindow") || !strcmp(name, "ShowWindow")) {
+            /* SDL opens its window hidden and shows it later; QRX's windows stay shown */
+            *r = 1;
+            return 1;
+        }
         if (!strcmp(name, "IDoMethodA") || !strcmp(name, "DoGadgetMethodA"))
             return dt_method(m, ARG(1), !strcmp(name, "IDoMethodA") ? ARG(2) : ARG(4), r);
         if (!strcmp(name, "DisposeObject") && dtpic(ARG(1)))

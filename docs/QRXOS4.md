@@ -205,8 +205,8 @@ the host and in QRX OS One 64 (2 cores):
 | VagaFileManager | ReAction | Runs on the desktop (behind FjordSwarm in the same picture) |
 | Formbrod | ReAction, video editor, pthreads, ARexx | Runs on the desktop (`docs/qrxos4-desktop-formbrod.png`); its speedbar toolbar stays empty |
 | WebKitty | clib4 2.5, ReAction | Runs on the desktop to its first-start window ("Converting the ad filter list", progress bar); on the host the conversion stops at 77 % (a trap in the program, then a double free in the host process on the way out), not found yet |
-| Amigram | gadtools, Workbench start | Runs on the host (`QRX_OS4_WB=1`) |
-| OpenD2K | SDL | Runs on the host to its window; needs the original Dune 2000 data |
+| Amigram | gadtools, Workbench start | Runs on the desktop to its login page (QR code; the code from Telegram needs a direct connection, `docs/qrxos4-desktop-amigram.png`) |
+| OpenD2K | SDL 3 | Runs on the desktop to its data page (`docs/qrxos4-desktop-opend2k.png`); the game needs Dune 2000 data (no demo support; intuition GetWindowAttrs and HideWindow/ShowWindow done for SDL) |
 | LibreSprite | SDL, large C++ program | Runs on the host; in QRX OS One 64 still loading after 10 minutes |
 | 7-Zip with UI | clib4 | Exits with 20, cause not found |
 | AmiArcadia | ReAction | The OS4Depot archive lacks its sounds, icons and configurations (a separate Aminet archive) |
