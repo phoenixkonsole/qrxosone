@@ -1846,6 +1846,34 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/meshin
      if(e.write) {
        string s = '\t'+e.format+"\t("+e.extensions[0];
        for(auto & ext : e.extensions.Range(1, e.extensions.Size()))
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/occ/occgeom.cpp b/libsrc/occ/occgeom.cpp
+--- a/libsrc/occ/occgeom.cpp
++++ b/libsrc/occ/occgeom.cpp
+@@ -1178,6 +1178,13 @@
+       face_sel_status.SetSize (fmap.Extent());
+       face_sel_status = 0;
+ 
++      BuildShapes();
++   }
++
++   // QRX: the second half of BuildFMap, on its own, for callers that fill the shape maps
++   // themselves (FreeCAD's NETGENPlugin): builds netgen's vertex, edge, face and solid objects.
++   void OCCGeometry :: BuildShapes()
++   {
+       fvispar.SetSize (fmap.Extent());
+       evispar.SetSize (emap.Extent());
+       vvispar.SetSize (vmap.Extent());
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/occ/occgeom.hpp b/libsrc/occ/occgeom.hpp
+--- a/libsrc/occ/occgeom.hpp
++++ b/libsrc/occ/occgeom.hpp
+@@ -269,6 +269,7 @@
+     void DoArchive(Archive& ar) override;
+ 
+     void BuildFMap();
++    void BuildShapes();
+ 
+     auto GetShape() const { return shape; }
+     Box<3> GetBoundingBox() const
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/rules/CMakeLists.txt b/rules/CMakeLists.txt
 --- a/rules/CMakeLists.txt	2024-06-12 18:10:06.000000000 +0000
 +++ b/rules/CMakeLists.txt	2026-11-30 08:31:19.160140405 +0000

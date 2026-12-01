@@ -133,6 +133,7 @@ FN(m_SHGetSpecialFolderPathW) { folder_path(w, a[2], a[1], 1); return 1; }
 FN(m_SHGetSpecialFolderPathA) { folder_path(w, a[2], a[1], 0); return 1; }
 FN(m_SHCreateDirectoryExW) { wchar16 t[600]; char s[600]; qw_rd_wstr(w, a[1], t, 600); w2a(s, t, 600); make_dirs(w, s); return 0; }
 FN(m_GetTempPathW) { static const char *p = "C:\\windows\\temp\\"; uint32_t i, n = (uint32_t)strlen(p); make_dirs(w, "C:\\windows\\temp"); if (a[0] <= n) return n + 1; for (i = 0; i <= n; i++) x86_wr16(C, a[1] + i * 2u, (uint8_t)p[i]); return n; }
+FN(m_GetGuiResources) { UNUSED; return 40; }                         /* GDI/USER objects in use: a few */
 FN(m_CoInitializeEx) { UNUSED; return 0; }
 FN(m_GetNamedSecurityInfoW) { int i; for (i = 3; i < 8; i++) if (a[i]) WR32(a[i], 0); return 0; }
 FN(m_SetEntriesInAclW) { if (a[3]) WR32(a[3], 0); return 0; }
@@ -173,7 +174,7 @@ FN(m_GetTimeFormatEx) { uint32_t b[6] = { 0x409, a[1], a[2], a[3], a[4], a[5] };
 
 #define K(n, f, c) { "kernel32", n, c, f }
 const qhle qw_modern[] = {
-    K("OpenMutexW", m_OpenMutexW, 3), K("OpenEventW", m_OpenEventW, 3), K("MapViewOfFileEx", m_MapViewOfFileEx, 6),
+    K("MapViewOfFileEx", m_MapViewOfFileEx, 6),
     K("LCMapStringEx", m_LCMapStringEx, 9), K("GetLocaleInfoEx", m_GetLocaleInfoEx, 4), K("GetUserDefaultLocaleName", m_GetUserDefaultLocaleName, 2),
     K("IsValidLocaleName", m_IsValidLocaleName, 1), K("EnumSystemLocalesW", m_EnumSystemLocalesW, 2), K("EnumSystemLocalesEx", m_EnumSystemLocalesW, 4),
     K("CompareStringEx", m_CompareStringEx, 9), K("LocaleNameToLCID", m_LocaleNameToLCID, 2), K("LCIDToLocaleName", m_LCIDToLocaleName, 4),
@@ -181,11 +182,11 @@ const qhle qw_modern[] = {
     K("AreFileApisANSI", m_one, 0), K("ReadConsoleW", m_ReadConsoleW, 5), K("GetConsoleMode", m_GetConsoleMode, 2),
     K("GetConsoleScreenBufferInfo", m_zero, 2), K("SetConsoleTextAttribute", m_one, 2), K("SetConsoleCtrlHandler", m_one, 2),
     K("VerifyVersionInfoW", m_one, 4), K("VerifyVersionInfoA", m_one, 4), K("GetTempPathW", m_GetTempPathW, 2), K("GetTempPath2W", m_GetTempPathW, 2),
-    K("SetThreadDescription", m_zero, 2), K("SetProcessDEPPolicy", m_one, 1), K("HeapSetInformation", m_one, 4),
+    K("SetThreadDescription", m_zero, 2), K("LockFileEx", m_one, 6), K("UnlockFileEx", m_one, 5), K("SetProcessDEPPolicy", m_one, 1), K("HeapSetInformation", m_one, 4),
     { "shell32", "SHGetFolderPathW", 5, m_SHGetFolderPathW }, { "shell32", "SHGetFolderPathA", 5, m_SHGetFolderPathA },
     { "shell32", "SHGetSpecialFolderPathW", 4, m_SHGetSpecialFolderPathW }, { "shell32", "SHGetSpecialFolderPathA", 4, m_SHGetSpecialFolderPathA },
     { "shell32", "SHCreateDirectoryExW", 3, m_SHCreateDirectoryExW }, { "shell32", "ShellExecuteW", 6, m_ShellExecuteW },
-    { "ole32", "CoInitializeEx", 2, m_CoInitializeEx }, { "shell32", "SHGetKnownFolderPath", 4, m_SHGetKnownFolderPath },
+    { "user32", "GetGuiResources", 2, m_GetGuiResources }, { "ole32", "CoInitializeEx", 2, m_CoInitializeEx }, { "shell32", "SHGetKnownFolderPath", 4, m_SHGetKnownFolderPath },
     { "ole32", "CoTaskMemAlloc", 1, m_CoTaskMemAlloc }, { "ole32", "CoTaskMemFree", 1, m_CoTaskMemFree }, { "ole32", "CoTaskMemRealloc", 2, m_CoTaskMemRealloc },
     { "combase", "CoTaskMemAlloc", 1, m_CoTaskMemAlloc }, { "combase", "CoTaskMemFree", 1, m_CoTaskMemFree },
     { "version", "GetFileVersionInfoSizeW", 2, m_GetFileVersionInfoSizeW }, { "version", "GetFileVersionInfoW", 4, m_GetFileVersionInfoW },

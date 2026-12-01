@@ -196,6 +196,7 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     qwnd *n = alloc_wnd(w), *p;
     uint32_t cs, r, h;
     if (!n || !cls) return 0;
+    if (w->verbose && !parent) { char cn[64], tn[64]; w2a(cn, cls->name, 64); if (title) w2a(tn, title, 64); else tn[0] = 0; qw_log(w, "CreateWindow(%s, \"%s\", style %08x ex %08x, %d,%d %dx%d) = %x", cn, tn, style, exstyle, x, y, cx, cy, n->h); }
     h = n->h;
     n->cls = cls;
     n->style = style;
@@ -1788,14 +1789,18 @@ int user_snapshot(qwin *w, const char *path)
         if (t->x + t->cw + t->nr + 20 > W0) W0 = t->x + t->cw + t->nr + 20;
         if (t->y + t->ch + t->nb + 20 > H0) H0 = t->y + t->ch + t->nb + 20;
     }
+    /* a window can claim any size (Fury3's launcher: 2 million pixels wide); the picture stops at 4096 */
+    if (W0 > 4096) W0 = 4096;
+    if (H0 > 4096) H0 = 4096;
     surf_resize(&desk, W0, H0);
+    if (!desk.pix) return 0;
     for (i = 0; i < W0 * H0; i++) desk.pix[i] = 0x3A6EA5;
     for (i = 1; i < QW_MAXWND; i++) {
         qwnd *t = &w->wnd[i];
         int fx, fy, fw, fh;
         if (!t->used || t->destroyed || (t->style & WS_CHILD) || !t->visible || !t->surf.pix) continue;
         fx = t->x - t->nl; fy = t->y - t->nt; fw = t->cw + t->nl + t->nr; fh = t->ch + t->nt + t->nb;
-        for (y = fy; y < fy + fh; y++) for (x = fx; x < fx + fw; x++)
+        for (y = fy; y < fy + fh && y < H0; y++) for (x = fx; x < fx + fw && x < W0; x++)
             if (x >= 0 && y >= 0 && x < W0 && y < H0) {
                 uint32_t c = 0xD4D0C8;
                 if (x == fx || y == fy) c = 0xFFFFFF;
@@ -1805,7 +1810,7 @@ int user_snapshot(qwin *w, const char *path)
         if ((t->style & WS_CAPTION) == WS_CAPTION) {
             int cy0 = fy + w->frame_w, cy1 = cy0 + w->caption_h - 1;
             uint32_t col = (w->active == t->h) ? 0x0A246A : 0x808080;
-            for (y = cy0; y < cy1; y++) for (x = fx + w->frame_w; x < fx + fw - w->frame_w; x++) if (x >= 0 && y >= 0 && x < W0 && y < H0) desk.pix[y * W0 + x] = col;
+            for (y = cy0; y < cy1 && y < H0; y++) for (x = fx + w->frame_w; x < fx + fw - w->frame_w && x < W0; x++) if (x >= 0 && y >= 0 && x < W0 && y < H0) desk.pix[y * W0 + x] = col;
             put_text_surf(&desk, fx + w->frame_w + 4, cy0 + 2, t->text, 0xFFFFFF, fx + fw - w->frame_w, w);
         }
         if (user_menubar_height(w, t)) {
@@ -1813,14 +1818,15 @@ int user_snapshot(qwin *w, const char *path)
             int mh = user_menubar_height(w, t);
             memset(&mb, 0, sizeof(mb));
             surf_resize(&mb, t->cw, mh);
-            user_render_menubar(w, t, &mb);
-            for (y = 0; y < mh; y++) for (x = 0; x < t->cw; x++) {
+            if (mb.pix) user_render_menubar(w, t, &mb);
+            if (mb.pix)
+            for (y = 0; y < mh; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
                 int dx = t->x + x, dy = t->y - mh + y;
                 if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0) desk.pix[dy * W0 + dx] = mb.pix[y * t->cw + x];
             }
             free(mb.pix);
         }
-        for (y = 0; y < t->ch; y++) for (x = 0; x < t->cw; x++) {
+        for (y = 0; y < t->ch && t->y + y < H0; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
             int dx = t->x + x, dy = t->y + y;
             if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0 && x < t->surf.w && y < t->surf.h) desk.pix[dy * W0 + dx] = t->surf.pix[y * t->surf.w + x];
         }
@@ -1914,6 +1920,10 @@ static qwnd *first_dirty(qwin *w, uint32_t parent, int top)
     return NULL;
 }
 
+/* qrx-win64: does a window belong to the calling thread? Messages, timers and painting of a window go
+   to the thread that made it, as on Windows (NULL: one thread, every window is its) */
+int (*qw_hwnd_mine)(uint32_t hwnd);
+#define MINE(h) (!qw_hwnd_mine || !(h) || qw_hwnd_mine(h))
 int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
 {
     int spins = 0;
@@ -1926,6 +1936,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         for (i = w->qh; i != w->qt; i = (i + 1) % QW_MAXQ) {
             qmsg *m = &w->q[i];
             if (filt && m->hwnd != filt) continue;
+            if (!MINE(m->hwnd)) continue;
             *out = *m;
             /* remove i */
             {
@@ -1943,7 +1954,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         now = w->be->now(w);
         for (i = 0; i < QW_MAXTIMER; i++) {
             qtimer *t = &w->timer[i];
-            if (t->used && now >= t->next && (!filt || t->hwnd == filt)) {
+            if (t->used && now >= t->next && (!filt || t->hwnd == filt) && MINE(t->hwnd)) {
                 t->next = now + (t->ms ? t->ms : 1);
                 memset(out, 0, sizeof(*out));
                 out->hwnd = t->hwnd; out->msg = WM_TIMER; out->wp = t->id; out->lp = t->proc; out->time = (uint32_t)now;
@@ -1952,7 +1963,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         }
         /* paint */
         dx = first_dirty(w, 0, 1);
-        if (dx) { memset(out, 0, sizeof(*out)); out->hwnd = dx->h; out->msg = WM_PAINT; return 1; }
+        if (dx && MINE(dx->h)) { memset(out, 0, sizeof(*out)); out->hwnd = dx->h; out->msg = WM_PAINT; return 1; }
         user_render_all(w);
         if (!block) {
             /* PeekMessage: poll the backend once so input (and test scripts) reach
@@ -2123,6 +2134,7 @@ FN(u_ShowWindow) {
     if (!x) return 0;
     was = x->visible;
     x->visible = a[1] != 0;
+    if (w->verbose && !x->parent && was != x->visible) qw_log(w, "ShowWindow(%x, %u)", a[0], a[1]);
     if (x->visible) { x->style |= WS_VISIBLE; show_top(w, x); win_invalidate(w, x, 1); }
     else {
         x->style &= ~WS_VISIBLE;
@@ -2233,7 +2245,34 @@ FN(u_BeginPaint) {
 }
 FN(u_EndPaint) { dc_release(w, RD32(a[1])); return 1; }
 FN(u_WindowFromDC) { qdc *d = DCP(w, a[0]); return d ? d->win : 0; }
-FN(u_GetDC) { qwnd *x = W(w, a[0]); if (!x) x = active_top(w); if (!x) return 0; return dc_for_window(w, x, 1); }
+/* qrx-win64: programs that wait in MsgWaitForMultipleObjects and fetch with PeekMessage (Chromium) never
+   block in GetMessage, which is what moves the backend's clock (test scripts) on: this does, by ms */
+int qw_user_pump(qwin *w, uint32_t ms)
+{
+    qevent ev;
+    int r;
+    memset(&ev, 0, sizeof(ev));
+    r = qw_be_wait(w, ms, &ev);
+    if (r > 0) { script_event(w, &ev); return 1; }
+    if (r < 0) {                                         /* the script is over: close the program as GetMessage would */
+        qwnd *t = active_top(w);
+        if (!t) w->exiting = 1; else win_post(w, t->h, WM_CLOSE, 0, 0);
+        return -1;
+    }
+    return 0;
+}
+FN(u_WINNLSEnableIME) { (void)w; (void)a; return 0; }      /* no IME: it was off */
+FN(u_GetDC) {
+    qwnd *x = W(w, a[0]);
+    if (!x) x = active_top(w);
+    if (!x && !a[0]) {                                   /* the screen before any window: a DC of the screen's format */
+        const qhle *e = qw_find_hle("gdi32", "CreateCompatibleDC");
+        uint32_t b[1] = { 0 };
+        return e ? e->fn(w, b) : 0;
+    }
+    if (!x) return 0;
+    return dc_for_window(w, x, 1);
+}
 FN(u_ReleaseDC) { dc_release(w, a[1]); return 1; }
 FN(u_InvalidateRect) {
     qwnd *x = W(w, a[0]);
@@ -2276,6 +2315,7 @@ FN(u_MoveWindow) {
     qwnd *x = W(w, a[0]);
     int ncw, nch, ow = (int32_t)a[3], oh = (int32_t)a[4];
     if (!x) return 0;
+    if (w->verbose && !x->parent) qw_log(w, "MoveWindow(%x, %d,%d %dx%d)", a[0], (int32_t)a[1], (int32_t)a[2], ow, oh);
     nc_metrics(w, x);
     if (!(x->style & WS_CHILD)) minmax_clamp(w, x, &ow, &oh);
     ncw = ow - x->nl - x->nr; nch = oh - x->nt - x->nb;
@@ -2296,6 +2336,7 @@ FN(u_SetWindowPos) {
     uint32_t fl = a[6];
     uint32_t b[6];
     if (!x) return 0;
+    if (w->verbose && !x->parent) qw_log(w, "SetWindowPos(%x, after %x, %d,%d %dx%d, flags %x)", a[0], a[1], (int32_t)a[2], (int32_t)a[3], (int32_t)a[4], (int32_t)a[5], fl);
     {
         int sx, sy;
         client_screen(w, x, &sx, &sy);
@@ -3276,7 +3317,7 @@ const qhle qw_user32[] = {
     U("RedrawWindow", u_RedrawWindow, 4), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
-    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetDesktopWindow", u_GetDesktopWindow, 0),
+    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
     U("GetParent", u_GetParent, 1), U("GetWindow", u_GetWindow, 2), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
     U("IsWindowEnabled", u_IsWindowEnabled, 1), U("IsChild", u_IsChild, 2), U("IsIconic", u_IsIconic, 1), U("IsZoomed", u_IsIconic, 1),
     U("EnableWindow", u_EnableWindow, 2), U("GetDlgItem", u_GetDlgItem, 2), U("GetDlgCtrlID", u_GetDlgCtrlID, 1),

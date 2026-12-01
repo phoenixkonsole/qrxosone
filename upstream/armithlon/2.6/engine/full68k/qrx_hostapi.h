@@ -20,6 +20,8 @@ extern uint32_t qrx_hostapi_scratch;
  * guest allocator and calls the function again. */
 extern uint32_t qrx_hostapi_alloc_request;
 void qrx_hostapi_alloc_result(uint32_t addr,uint32_t size);
+/* x86 memory for a host API function: 0 means "asked for, return and be run again" */
+uint32_t qrx_hostapi_alloc(uint32_t size);
 /* Vtable slots of host COM objects, indexed by thunk number. */
 extern const QRXHostApi *qrx_d3d_thunks[];
 void qrx_d3d_new_process(void);

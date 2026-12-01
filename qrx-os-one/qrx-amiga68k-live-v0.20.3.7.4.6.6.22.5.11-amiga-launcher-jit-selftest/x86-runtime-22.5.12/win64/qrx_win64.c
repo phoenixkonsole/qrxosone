@@ -34,12 +34,12 @@
 #define W64_STUB_BASE   0x7D000000u           /* import stubs, 16 bytes each */
 #define W64_STUB_MAX    8192u
 #define W64_CALLRET     (W64_STUB_BASE + W64_STUB_MAX * 16u)   /* return address of host->guest calls */
-#define W64_TEB_BASE    0x7FF00000u           /* TEB per thread, 0x2000 apart */
+#define W64_TEB_BASE    0x7CA00000u           /* TEB per thread, 0x2000 apart (256: up to 0x7CC00000) */
 #define W64_PEB         0x7FFC0000u
 #define W64_IMAGE_BASE  0x00400000u           /* where a program goes that cannot use its own base */
 #define W64_HEAP_BASE   0x80000000u           /* the HLE heap for 64-bit programs: 2 GB .. */
 #define W64_HEAP_LIMIT  0xFE000000u
-#define W64_MAXTHR      64
+#define W64_MAXTHR      256
 #define W64_SLICE       200000u
 
 static qwin g_w;
@@ -47,8 +47,10 @@ static qwin g_w;
 /* ------------------------------------------------------------------ threads */
 typedef struct t64 {
     x64cpu c;
-    uint32_t tid, handle, teb, stack;
-    int used, done, started;
+    uint32_t tid, handle, teb, stack, stack_lo;
+    int used, done, started, closed;         /* closed: the program closed all its handles (with done: the slot is free again) */
+    int hrefs;                                /* handles open to the thread (CreateThread, DuplicateHandle) */
+    unsigned gen;
     uint32_t exit_code, last_error;
     uint64_t wake_ms;                         /* Sleep / timed wait: 0 = none */
     int waiting;
@@ -59,11 +61,27 @@ typedef struct t64 {
 static t64 g_thr[W64_MAXTHR];
 static t64 *g_cur;
 static int g_exit, g_exit_code;
-static int g_depth;                           /* host -> guest calls in progress (cannot switch thread) */
+static int g_depth;
+static int g_failed_callbacks;                 /* callbacks that ended in an unhandled fault */                           /* host -> guest calls in progress (cannot switch thread) */
 static uint32_t g_tls_used[2];                /* TlsAlloc bitmap, 64 slots */
 static uint32_t g_fls_used[4];                /* FlsAlloc bitmap, 128 slots */
 
-static uint64_t now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000); }
+/* the program's clock (ms; QueryPerformanceCounter, GetTickCount, every timeout): the host's monotonic clock,
+ * slowed down by QRX_W64_TIME_SCALE (e.g. 0.1: one program second per ten real ones) so that programs with
+ * fixed timeouts (Chromium: 15 s for a child thread to connect) see the emulated machine as a fast one.
+ * The wall clock (GetSystemTime...) stays the real one. */
+static double g_tscale = -1;
+static uint64_t now_ns(void)
+{
+    static uint64_t t0;
+    struct timespec ts;
+    uint64_t r;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    r = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    if (g_tscale < 0) { const char *e = getenv("QRX_W64_TIME_SCALE"); g_tscale = e ? atof(e) : 1.0; if (g_tscale <= 0 || g_tscale > 1) g_tscale = 1.0; t0 = r; }
+    return g_tscale == 1.0 ? r : t0 + (uint64_t)((double)(r - t0) * g_tscale);
+}
+static uint64_t now_ms(void) { return now_ns() / 1000000u; }
 
 /* ------------------------------------------------------------------ memory */
 /* the HLE's 32-bit page directory: the same x86page entries as the x86-64 table */
@@ -117,6 +135,8 @@ static const w64api *find_x64_api(const char *dll, const char *name);
 static const char *vmod_name(uint64_t h);
 struct w64sec;
 static struct w64sec *sec_of(uint64_t h);
+static void sec_close(uint64_t h);
+static uint64_t k_VirtualFree(qwin *w, x64cpu *c, uint64_t *a);
 extern const char *qw_hle_module_name(qwin *w, uint32_t h);
 #define qw_hle_module_name_x qw_hle_module_name
 static uint64_t vmod_handle(const char *name);
@@ -219,6 +239,7 @@ static uint64_t call64(qwin *w, uint64_t fn, int n, const uint64_t *args)
             x64_describe_fault(c, d, sizeof d);
             if (cpu_fault_to_exception(w, g_cur, f)) { c->stop = 0; c->fault = X86_OK; continue; }
             qw_log(w, "callback %llx stopped: %s", (unsigned long long)fn, d);
+            if (++g_failed_callbacks >= 100) { qw_log(w, "100 callbacks failed: the program is stopped"); g_exit = 1; g_exit_code = 3; }
         }
         break;
     } while (1);
@@ -244,6 +265,7 @@ static void win_thread_set(uint32_t h, uint32_t tid)
     if (g_nwtid < 1024) { g_wtid[g_nwtid].h = h; g_wtid[g_nwtid].tid = tid; g_nwtid++; }
 }
 static uint32_t win_thread(uint32_t h) { int k; for (k = 0; k < g_nwtid; k++) if (g_wtid[k].h == h) return g_wtid[k].tid; return 0; }
+static int hwnd_mine(uint32_t h) { uint32_t t = win_thread(h); return !t || !g_cur || t == g_cur->tid; }
 static uint32_t call_hook(qwin *w, uint32_t fn, int n, const uint32_t *args)
 {
     uint64_t a[8];
@@ -321,15 +343,18 @@ static int api_hook(x64cpu *c, int vec)
 {
     qwin *w = &g_w;
     uint32_t k = (uint32_t)c->r[X64_RAX] & 0xFFFFu;
-    uint64_t a[16], r;
+    uint64_t a[24], r;                                                 /* DirectWrite's GetGlyphPlacements has 22 arguments */
     int i;
     if (vec != 0x2E || k >= g_nstub) return 0;
     a[0] = c->r[X64_RCX]; a[1] = c->r[X64_RDX]; a[2] = c->r[X64_R8]; a[3] = c->r[X64_R9];
-    for (i = 4; i < 16; i++) a[i] = x64_rd64(c, c->r[X64_RSP] + 0x28u + (uint64_t)(i - 4) * 8u);
+    for (i = 4; i < 24; i++) a[i] = x64_rd64(c, c->r[X64_RSP] + 0x28u + (uint64_t)(i - 4) * 8u);
     w->api_calls++;
+    qw_sync_cur_tid = g_cur ? g_cur->tid : 0;
     if (g_stub[k].ov) {
         if (w->trace) qw_log(w, "-> %s(%llx, %llx, %llx, %llx) from %llx", g_stub[k].name, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], (unsigned long long)x64_rd64(c, c->r[X64_RSP]));
-        r = g_stub[k].ov->fn(w, c, a);
+        {   uint32_t mark = g_win_next; int nmark = g_nwin;       /* windows an override opened with lo32: closed again */
+            r = g_stub[k].ov->fn(w, c, a);
+            if (g_win_next != mark || g_nwin != nmark) { r = hi64(r); win_release(w, mark, nmark); after_hle(c); } }
     } else if (g_stub[k].hle) {
         uint32_t a32[16], r32, mark = g_win_next;
         int nmark = g_nwin;
@@ -353,6 +378,7 @@ static int api_hook(x64cpu *c, int vec)
         w->last_error = 120;                                           /* ERROR_CALL_NOT_IMPLEMENTED */
         r = 0;
         if (!strcmp(g_stub[k].name, "DllGetActivationFactory") || !strcmp(g_stub[k].name, "DllGetClassObject")) r = com_no_class(w, c, a);
+        else if (!strncmp(g_stub[k].name, "Nt", 2) || !strncmp(g_stub[k].name, "Zw", 2)) r = 0xC0000002ull;   /* STATUS_NOT_IMPLEMENTED, not STATUS_SUCCESS */
         else if (!strncmp(g_stub[k].name, "Co", 2) || !strncmp(g_stub[k].name, "Ro", 2) || strstr(g_stub[k].name, "Create")) r = 0x80004001ull;   /* E_NOTIMPL / FALSE-ish */
     }
     if (w->trace) qw_log(w, "<- %s = %llx", g_stub[k].name, (unsigned long long)r);
@@ -595,17 +621,26 @@ static t64 *new_thread(qwin *w, uint64_t start, uint64_t param, uint32_t stack_s
     int i;
     t64 *t = NULL;
     uint32_t teb;
-    for (i = 0; i < W64_MAXTHR; i++) if (!g_thr[i].used) { t = &g_thr[i]; break; }
+    for (i = 0; i < W64_MAXTHR; i++) if (!g_thr[i].used || (g_thr[i].done && g_thr[i].closed && i)) { t = &g_thr[i]; break; }
     if (!t) return NULL;
+    if (t->used) {                                                 /* a finished thread's slot: its stack and TEB go */
+        unsigned gen = t->gen + 1;
+        uint32_t k;
+        if (t->stack_lo) qw_free(w, t->stack_lo);
+        memset(t, 0, sizeof *t);
+        t->gen = gen;
+        for (k = 0; k < 0x2000u; k += 8) wr64(W64_TEB_BASE + (uint32_t)i * 0x2000u + k, 0);
+    }
     if (!main_thread) { x64_init(&t->c); x64_share_mem(&t->c, &g_thr[0].c); }
-    t->used = 1; t->done = 0; t->tid = 0x100 + (uint32_t)i * 4u; t->handle = 0x6E000000u + (uint32_t)i * 4u; t->last_error = 0; t->wake_ms = 0;
+    t->used = 1; t->done = 0; t->closed = 0; t->hrefs = 1; t->tid = 0x100 + (uint32_t)i * 4u + ((t->gen & 0xFFFu) << 12);
+    t->handle = 0x6E000000u + (uint32_t)i * 4u + ((t->gen & 0xFFFu) << 12); t->last_error = 0; t->wake_ms = 0;
     t->c.user = w; t->c.int_hook = api_hook; t->c.cpu_level = g_thr[0].c.cpu_level;
     teb = t->teb = W64_TEB_BASE + (uint32_t)i * 0x2000u;
     x86_map(&w->cpu, teb, 0x2000, 1);
     if (!stack_size) stack_size = 0x100000u;
     stack_size = (stack_size + 0xFFFFu) & ~0xFFFFu;
     if (main_thread) t->stack = QW_STACK_TOP;
-    else { uint32_t lo = qw_alloc(w, stack_size + 0x10000u); if (!lo) return NULL; t->stack = (lo + stack_size + 0xFFF0u) & ~0xFFFu; }
+    else { uint32_t lo = qw_alloc(w, stack_size + 0x10000u); if (!lo) { t->used = 0; return NULL; } t->stack_lo = lo; t->stack = (lo + stack_size + 0xFFF0u) & ~0xFFFu; }
     after_hle(&t->c);
     wr64(teb + 0x08, t->stack); wr64(teb + 0x10, t->stack - stack_size);
     wr64(teb + 0x30, teb); wr64(teb + 0x40, 0x10); wr64(teb + 0x48, t->tid);
@@ -625,6 +660,26 @@ static t64 *thread_by_handle(uint64_t h) { int i; for (i = 0; i < W64_MAXTHR; i+
 /* ------------------------------------------------------------------ x64 versions of APIs */
 #define A(n) (a[n])
 static uint64_t k_ExitProcess(qwin *w, x64cpu *c, uint64_t *a) { g_exit = 1; g_exit_code = (int)(uint32_t)A(0); w->exit_code = (uint32_t)A(0); c->stop = 1; return 0; }
+static uint64_t k_FreeLibraryAndExitThread(qwin *w, x64cpu *c, uint64_t *a) { g_cur->done = 1; g_cur->exit_code = (uint32_t)A(1); c->stop = 1; return 0; }   /* DLLs stay loaded */
+/* TerminateProcess: the bridge's own process ends like ExitProcess (with where it came from in the log) */
+static void log_stack(qwin *w, x64cpu *c);
+/* SetThreadDescription(thread, name): logged with -v (which thread is which) */
+static uint64_t k_SetThreadDescription(qwin *w, x64cpu *c, uint64_t *a)
+{
+    t64 *t = (uint32_t)A(0) == 0xFFFFFFFEu ? g_cur : thread_by_handle(A(0));
+    if (w->verbose && t) { wchar16 n[64]; char s[64]; rdwstr(A(1), n, 64); w2a(s, n, 64); qw_log(w, "thread %x is \"%s\"", t->tid, s); }
+    return 0;
+}
+static uint64_t k_TerminateProcess(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (A(0) == ~0ull || (uint32_t)A(0) == 0xFFFFFFFFu) {
+        qw_log(w, "TerminateProcess(self, %u) from %llx (thread %x)", (unsigned)A(1), (unsigned long long)rd64(c->r[X64_RSP]), g_cur->tid);
+        if (w->verbose) log_stack(w, c);
+        g_exit = 1; g_exit_code = (int)(uint32_t)A(1); w->exit_code = (uint32_t)A(1); c->stop = 1;
+        return 1;
+    }
+    {   const qhle *e = qw_find_hle("kernel32", "TerminateProcess"); uint32_t a32[16] = { (uint32_t)A(0), (uint32_t)A(1) }, r = e ? e->fn(w, a32) : 0; after_hle(c); return r; }
+}
 static uint64_t k_ExitThread(qwin *w, x64cpu *c, uint64_t *a) { g_cur->done = 1; g_cur->exit_code = (uint32_t)A(0); c->stop = 1; return 0; }
 static uint64_t k_GetLastError(qwin *w, x64cpu *c, uint64_t *a) { return w->last_error; }
 static uint64_t k_SetLastError(qwin *w, x64cpu *c, uint64_t *a) { w->last_error = (uint32_t)A(0); return 0; }
@@ -641,49 +696,68 @@ static uint64_t k_CreateThread(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t k_ResumeThread(qwin *w, x64cpu *c, uint64_t *a) { t64 *t = thread_by_handle(A(0)); if (t && t->waiting == 2) { t->waiting = 0; return 1; } return 0; }
 static uint64_t k_GetExitCodeThread(qwin *w, x64cpu *c, uint64_t *a) { t64 *t = thread_by_handle(A(0)); if (!t) return 0; if (A(1)) wr32(A(1), t->done ? t->exit_code : 259); return 1; }
-static int all_done(int n, uint64_t hs, int all, int *which)
+/* is a handle signalled? threads: done; events, mutexes, semaphores, timers: the HLE's state (taken
+   when consume); everything else (processes, files, ...): signalled */
+static int handle_ready(qwin *w, uint64_t h, int consume)
 {
-    int i, any = -1, every = 1;
-    for (i = 0; i < n; i++) {
-        uint64_t h = rd64(hs + (uint64_t)i * 8u);
-        t64 *t = thread_by_handle(h);
-        int done = !t || t->done;
-        if (done && any < 0) any = i;
-        if (!done) every = 0;
-    }
-    *which = all ? 0 : any;
-    return all ? every : any >= 0;
+    t64 *t = thread_by_handle(h);
+    int r;
+    if (t) return t->done;
+    r = qw_sync_poll(w, (uint32_t)h, g_cur->tid, consume);
+    return r < 0 ? 1 : r;
 }
-static uint64_t wait_handles(qwin *w, x64cpu *c, int n, uint64_t hs, int all, uint32_t ms)
+/* a message for this thread's windows waiting (MsgWaitForMultipleObjects) */
+static int msg_waiting(qwin *w)
 {
-    int which = 0, i, mine = 1;
-    for (i = 0; i < n; i++) if (!thread_by_handle(rd64(hs + (uint64_t)i * 8u))) mine = 0;
-    if (!mine) {                                                   /* events, mutexes, ...: the HLE */
-        uint32_t a32[16] = { 0 }, tmp = qw_alloc(w, (uint32_t)n * 4u + 4u), r;
-        const qhle *e = qw_find_hle("kernel32.dll", "WaitForMultipleObjects");
-        for (i = 0; i < n; i++) x86_wr32(&w->cpu, tmp + (uint32_t)i * 4u, (uint32_t)rd64(hs + (uint64_t)i * 8u));
-        a32[0] = (uint32_t)n; a32[1] = tmp; a32[2] = (uint32_t)all; a32[3] = ms;
-        r = e ? e->fn(w, a32) : 0xFFFFFFFFu;
-        qw_free(w, tmp);
+    const qhle *e = qw_find_hle("user32", "PeekMessageW");
+    uint32_t m = qw_alloc(w, 32), a32[16] = { m, 0, 0, 0, 0 }, r;
+    r = e ? e->fn(w, a32) : 0;                                         /* PM_NOREMOVE */
+    qw_free(w, m);
+    after_hle(&g_cur->c);
+    return r != 0;
+}
+/* WaitFor(Multiple|Single)Object(s)(Ex) and MsgWaitForMultipleObjects(Ex): n handles of 8 bytes at hs;
+   it blocks (the call runs again when the thread is picked again) until done or ms passed */
+static uint64_t wait_core(qwin *w, x64cpu *c, int n, uint64_t hs, int all, uint32_t ms, int msgs)
+{
+    int i;
+    if (n < 0 || n > 64) { w->last_error = 87; return 0xFFFFFFFFull; }
+    if (all) {
+        for (i = 0; i < n && handle_ready(w, rd64(hs + (uint64_t)i * 8u), 0); i++) ;
+        if (i == n) { for (i = 0; i < n; i++) handle_ready(w, rd64(hs + (uint64_t)i * 8u), 1); g_cur->wake_ms = 0; return 0; }
+    } else
+        for (i = 0; i < n; i++) if (handle_ready(w, rd64(hs + (uint64_t)i * 8u), 1)) { g_cur->wake_ms = 0; return (uint64_t)i; }
+    if (msgs) {                                                        /* the backend's clock on by the real time passed */
+        static uint64_t last;
+        uint64_t now = now_ms(), el = last ? now - last : 0;
+        static int ended;
+        last = now;
+        if (el && !ended && qw_user_pump(w, (uint32_t)(el > 1000 ? 1000 : el)) < 0) ended = 1;
         after_hle(c);
-        return r;
+        if (msg_waiting(w)) { g_cur->wake_ms = 0; return (uint64_t)n; }
     }
-    if (all_done(n, hs, all, &which)) { g_cur->wake_ms = 0; return (uint64_t)which; }
-    if (!ms || g_depth) { g_cur->wake_ms = 0; return 0x102; }      /* WAIT_TIMEOUT */
+    if (!ms || g_depth) { g_cur->wake_ms = 0; return 0x102; }          /* WAIT_TIMEOUT */
     if (!g_cur->wake_ms) g_cur->wake_ms = ms == 0xFFFFFFFFu ? ~0ull : now_ms() + ms;
     else if (g_cur->wake_ms != ~0ull && now_ms() >= g_cur->wake_ms) { g_cur->wake_ms = 0; return 0x102; }
     return block_again(c);
 }
+static uint64_t wait_handles(qwin *w, x64cpu *c, int n, uint64_t hs, int all, uint32_t ms) { return wait_core(w, c, n, hs, all, ms, 0); }
 static uint64_t k_WaitForSingleObject(qwin *w, x64cpu *c, uint64_t *a)
 {
-    uint64_t cell = qw_alloc(w, 8);
-    uint64_t r;
-    after_hle(c);
-    wr64(cell, A(0));
-    r = wait_handles(w, c, 1, cell, 1, (uint32_t)A(1));
-    if (!c->stop) qw_free(w, (uint32_t)cell);
-    return r;
+    if (handle_ready(w, A(0), 1)) { g_cur->wake_ms = 0; return 0; }
+    if (!(uint32_t)A(1) || g_depth) { g_cur->wake_ms = 0; return 0x102; }
+    if (!g_cur->wake_ms) g_cur->wake_ms = (uint32_t)A(1) == 0xFFFFFFFFu ? ~0ull : now_ms() + (uint32_t)A(1);
+    else if (g_cur->wake_ms != ~0ull && now_ms() >= g_cur->wake_ms) {
+        g_cur->wake_ms = 0;
+        if ((uint32_t)A(1) >= 10000 && w->verbose) qw_log(w, "WaitForSingleObject(%llx, %u ms) timed out, from %llx (thread %x)", (unsigned long long)A(0), (unsigned)A(1), (unsigned long long)rd64(c->r[X64_RSP]), g_cur->tid);
+        return 0x102;
+    }
+    return block_again(c);
 }
+static uint64_t k_WaitForMultipleObjectsEx(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 0); }
+/* MsgWaitForMultipleObjects(n, handles, waitall, ms, mask); ...Ex(n, handles, ms, mask, flags: MWMO_WAITALL 1) */
+static uint64_t u_MsgWaitForMultipleObjects(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 1); }
+static uint64_t u_MsgWaitForMultipleObjectsEx(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)((uint32_t)A(4) & 1), (uint32_t)A(2), 1); }
 static uint64_t k_WaitForSingleObjectEx(qwin *w, x64cpu *c, uint64_t *a) { return k_WaitForSingleObject(w, c, a); }
 static uint64_t k_WaitForMultipleObjects(qwin *w, x64cpu *c, uint64_t *a) { return wait_handles(w, c, (int)A(0), A(1), (int)A(2), (uint32_t)A(3)); }
 static uint64_t k_Sleep(qwin *w, x64cpu *c, uint64_t *a)
@@ -700,6 +774,8 @@ static uint64_t k_SwitchToThread(qwin *w, x64cpu *c, uint64_t *a) { if (!g_depth
 /* ---- I/O completion ports: handles 0x76000000 + 4i, a queue of packets each; GetQueuedCompletionStatus
  * waits like WaitForSingleObject (the cooperative scheduler runs the other threads meanwhile) */
 static uint32_t nt_to_win32(uint32_t st);
+static void iocp_unbind(uint64_t file);
+static int g_iotrace = -1;
 #define W64_IOCP_BASE 0x76000000u
 #define W64_IOCP_MAX 64
 #define W64_IOCP_Q 4096
@@ -712,6 +788,7 @@ static int iocp_post_st(uint64_t port, uint32_t bytes, uint64_t key, uint64_t ov
     int i = iocp_idx(port);
     if (i < 0 || g_iocp[i].tail - g_iocp[i].head >= W64_IOCP_Q) return 0;
     g_iocp[i].q[g_iocp[i].tail % W64_IOCP_Q] = (iopkt){ key, ov, bytes, status };
+    if (g_iotrace > 0) qw_log(&g_w, "io: post port %llx key %llx ov %llx bytes %u status %x (thread %x)", (unsigned long long)port, (unsigned long long)key, (unsigned long long)ov, bytes, status, g_cur ? g_cur->tid : 0);
     g_iocp[i].tail++;
     return 1;
 }
@@ -727,6 +804,8 @@ static uint64_t k_CreateIoCompletionPort(qwin *w, x64cpu *c, uint64_t *a)
 {
     uint64_t port = A(1);
     int i;
+    if (g_iotrace < 0) g_iotrace = getenv("QRX_W64_IOTRACE") != NULL;
+    if (g_iotrace) qw_log(w, "io: bind %llx to port %llx key %llx", (unsigned long long)A(0), (unsigned long long)A(1), (unsigned long long)A(2));
     if (!g_iocp) g_iocp = calloc(W64_IOCP_MAX, sizeof *g_iocp);
     if (!port) {
         for (i = 0; i < W64_IOCP_MAX && g_iocp[i].used; i++) ;
@@ -734,6 +813,7 @@ static uint64_t k_CreateIoCompletionPort(qwin *w, x64cpu *c, uint64_t *a)
         g_iocp[i].used = 1; g_iocp[i].head = g_iocp[i].tail = 0;
         port = W64_IOCP_BASE + (uint32_t)i * 4u;
     } else if (iocp_idx(port) < 0) { w->last_error = 6; return 0; }
+    if (A(0) != ~0ull && A(0)) iocp_unbind(A(0));
     if (A(0) != ~0ull && A(0) && g_nioassoc < 256) { g_ioassoc[g_nioassoc].file = A(0); g_ioassoc[g_nioassoc].port = port; g_ioassoc[g_nioassoc].key = A(2); g_nioassoc++; }
     return port;
 }
@@ -760,6 +840,7 @@ static uint64_t k_GetQueuedCompletionStatus(qwin *w, x64cpu *c, uint64_t *a)
     if (!r) return block_again(c);
     if (r < 0) { if (A(3)) wr64(A(3), 0); w->last_error = 258; return 0; }   /* WAIT_TIMEOUT */
     p = g_iocp[i].q[g_iocp[i].head++ % W64_IOCP_Q];
+    if (g_iotrace > 0) qw_log(w, "io: get port %llx key %llx ov %llx bytes %u status %x (thread %x)", (unsigned long long)A(0), (unsigned long long)p.key, (unsigned long long)p.ov, p.bytes, p.status, g_cur->tid);
     if (A(1)) wr32(A(1), p.bytes);
     if (A(2)) wr64(A(2), p.key);
     if (A(3)) wr64(A(3), p.ov);
@@ -783,6 +864,11 @@ static uint64_t k_GetQueuedCompletionStatusEx(qwin *w, x64cpu *c, uint64_t *a)
     if (A(3)) wr32(A(3), n);
     return 1;
 }
+static void iocp_unbind(uint64_t file)
+{
+    int k;
+    for (k = 0; k < g_nioassoc; ) if (g_ioassoc[k].file == file) g_ioassoc[k] = g_ioassoc[--g_nioassoc]; else k++;
+}
 static void iocp_close(uint64_t h)
 {
     int i = iocp_idx(h), k;
@@ -791,17 +877,20 @@ static void iocp_close(uint64_t h)
     for (k = 0; k < g_nioassoc; ) if (g_ioassoc[k].port == h) g_ioassoc[k] = g_ioassoc[--g_nioassoc]; else k++;
 }
 static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...);
+static uint32_t tmp32(qwin *w, uint32_t n);
+static void tfree(qwin *w, uint32_t p);
 #include "pipes.inc"
 static uint64_t k_CloseHandle(qwin *w, x64cpu *c, uint64_t *a)
 {
     t64 *t = thread_by_handle(A(0));
     const qhle *e;
     uint32_t a32[16] = { lo32(w, A(0)) };
-    if (t) return 1;
+    if (t) { if (--t->hrefs <= 0) t->closed = 1; return 1; }
     if (iocp_idx(A(0)) >= 0) { iocp_close(A(0)); return 1; }
-    if (pipe_idx(A(0)) >= 0) { pipe_close(w, pipe_idx(A(0))); return 1; }
+    if (pipe_idx(A(0)) >= 0) { pipe_close(w, pipe_idx(A(0))); iocp_unbind(A(0)); return 1; }
+    iocp_unbind(A(0));                                               /* the number may come back for another file */
     if ((A(0) & 0xFF000000u) == 0x7A000000u || (A(0) & 0xFF000000u) == 0x7B000000u || A(0) == 0x6F00) return 1;   /* the bridge's keys, tokens, snapshots */
-    if (sec_of(A(0))) return 1;                                      /* sections stay (views may outlive the handle) */
+    if (sec_of(A(0))) { sec_close(A(0)); return 1; }                  /* the handle goes; the memory stays (views may outlive it) */
     e = qw_find_hle("kernel32.dll", "CloseHandle");
     if (e && e->fn(w, a32)) return 1;
     if (!A(0) || A(0) == ~0ull) { w->last_error = 6; return 0; }
@@ -886,7 +975,7 @@ static uint64_t k_GetProcAddress(qwin *w, x64cpu *c, uint64_t *a)
 static uint64_t k_LoadLibraryA(qwin *w, x64cpu *c, uint64_t *a);
 /* DLLs that exist only as x64 functions of the bridge (bcryptprimitives, ...): pseudo module handles */
 #define W64_VMOD_BASE 0x7C100000u
-static char g_vmod[32][32];
+static char g_vmod[128][32];                    /* pseudo modules at 0x7C100000 + 64 KB each, below the stubs (0x7D000000) */
 static int g_nvmod;
 static uint64_t vmod_handle(const char *name)
 {
@@ -904,7 +993,7 @@ static uint64_t vmod_handle(const char *name)
         qw_log(&g_w, "LoadLibrary(%s): not implemented, its functions return 0", name);
     }
     for (i = 0; i < g_nvmod; i++) if (!strcmp(g_vmod[i], n)) return W64_VMOD_BASE + (uint32_t)i * 0x10000u;
-    if (g_nvmod >= 32) return 0;
+    if (g_nvmod >= 128) return 0;
     snprintf(g_vmod[g_nvmod], sizeof g_vmod[0], "%s", n);
     return W64_VMOD_BASE + (uint32_t)(g_nvmod++) * 0x10000u;
 }
@@ -914,7 +1003,7 @@ static uint64_t vmod_force(const char *name)
     lower(n, name, sizeof n);
     if ((dot = strchr(n, '.'))) *dot = 0;
     for (i = 0; i < g_nvmod; i++) if (!strcmp(g_vmod[i], n)) return W64_VMOD_BASE + (uint32_t)i * 0x10000u;
-    if (g_nvmod >= 32) return 0;
+    if (g_nvmod >= 128) return 0;
     snprintf(g_vmod[g_nvmod], sizeof g_vmod[0], "%s", n);
     return W64_VMOD_BASE + (uint32_t)(g_nvmod++) * 0x10000u;
 }
@@ -988,7 +1077,7 @@ static uint64_t k_LoadLibraryW(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t k_LoadLibraryExA(qwin *w, x64cpu *c, uint64_t *a) { return k_LoadLibraryA(w, c, a); }
 static uint64_t k_LoadLibraryExW(qwin *w, x64cpu *c, uint64_t *a) { return k_LoadLibraryW(w, c, a); }
-static uint64_t k_QueryPerformanceCounter(qwin *w, x64cpu *c, uint64_t *a) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); wr64(A(0), (uint64_t)ts.tv_sec * 10000000u + (uint64_t)ts.tv_nsec / 100u); return 1; }
+static uint64_t k_QueryPerformanceCounter(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), now_ns() / 100u); return 1; }
 static uint64_t k_QueryPerformanceFrequency(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), 10000000u); return 1; }
 static uint64_t k_GetTickCount64(qwin *w, x64cpu *c, uint64_t *a) { return now_ms(); }
 static uint64_t k_GetSystemTimeAsFileTime(qwin *w, x64cpu *c, uint64_t *a)
@@ -1735,6 +1824,63 @@ static uint64_t null_async(qwin *w)
 static uint64_t bt_GetDeviceSelector(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), new_hstring(w, c, "System.Devices.InterfaceClassGuid:=\"{92383B0E-F90E-4AC9-8D44-8C2D0D0EBDA2}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True")); return 0; }
 static uint64_t bt_FromIdAsync(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(2), null_async(w)); return 0; }
 static uint64_t bt_GetDefaultAsync(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), null_async(w)); return 0; }
+/* QRX_W64_WINRT_TRACE: a class the bridge lacks answers with a tracing object, which logs every
+ * QueryInterface (IID) and method slot called on it and fails the method with E_NOTIMPL.
+ * Object: { vtbl, class name (host string), refs, last IID asked (two words) } */
+static char g_trname[64][96]; static int g_ntrname;
+static uint64_t trace_object(qwin *w, const char *cls);
+static uint64_t tr_QueryInterface(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint8_t g[16];
+    x64_read_mem(c, A(1), g, 16);
+    qw_log(w, "WinRT trace %s: QueryInterface %02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", g_trname[rd64(A(0) + 8) % 64],
+        g[3], g[2], g[1], g[0], g[5], g[4], g[7], g[6], g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
+    x64_write_mem(c, A(0) + 24, g, 16);
+    hc_AddRef(w, c, a); wr64(A(2), A(0));
+    return 0;
+}
+static uint64_t tr_slot(qwin *w, x64cpu *c, uint64_t *a, int k)
+{
+    qw_log(w, "WinRT trace %s: slot %d (%llx, %llx, %llx, %llx) from %llx", g_trname[rd64(A(0) + 8) % 64], k,
+        (unsigned long long)A(1), (unsigned long long)A(2), (unsigned long long)A(3), (unsigned long long)A(4), (unsigned long long)rd64(c->r[X64_RSP]));
+    if (!strcmp(g_trname[rd64(A(0) + 8) % 64], "Windows.Foundation.Uri") && (k == 6 || k == 7)) {
+        char s1[300], s2[300];
+        hstr_name(w, A(1), s1, sizeof s1); s2[0] = 0; if (k == 7) hstr_name(w, A(2), s2, sizeof s2);
+        qw_log(w, "  Uri(%s, %s)", s1, s2);
+        wr64(k == 6 ? A(2) : A(3), trace_object(w, "Uri(instance)"));
+        return 0;
+    }
+    if (!strcmp(g_trname[rd64(A(0) + 8) % 64], "Windows.Web.Http.HttpStringContent") && k >= 6 && k <= 8) { wr64(A(k - 5), trace_object(w, "HttpStringContent(instance)")); return 0; }
+    if (!strcmp(g_trname[rd64(A(0) + 8) % 64], "HttpClient(instance)") && k >= 6 && k <= 15) {
+        char u[64]; snprintf(u, sizeof u, "HttpClient async op (slot %d)", k);
+        wr64(k == 12 || k == 13 || k == 15 || k == 8 ? A(3) : A(2), trace_object(w, u));
+        return 0;
+    }
+    if (!strcmp(g_trname[rd64(A(0) + 8) % 64], "Windows.Web.Http.HttpClient") && k == 6) {   /* IHttpClientFactory::Create(filter, client*) */
+        uint64_t f = A(1), vt = f ? rd64(f) : 0;
+        qw_log(w, "  filter %llx vtbl %llx slots %llx %llx %llx %llx %llx %llx %llx", (unsigned long long)f, (unsigned long long)vt,
+            (unsigned long long)rd64(vt), (unsigned long long)rd64(vt + 8), (unsigned long long)rd64(vt + 16), (unsigned long long)rd64(vt + 24), (unsigned long long)rd64(vt + 32), (unsigned long long)rd64(vt + 40), (unsigned long long)rd64(vt + 48));
+        wr64(A(1), trace_object(w, "HttpClient(instance)"));
+        return 0;
+    }
+    return 0x80004001ull;
+}
+#define TRS(k) static uint64_t tr_s##k(qwin *w, x64cpu *c, uint64_t *a) { return tr_slot(w, c, a, k); }
+TRS(3) TRS(4) TRS(5) TRS(6) TRS(7) TRS(8) TRS(9) TRS(10) TRS(11) TRS(12) TRS(13) TRS(14) TRS(15) TRS(16) TRS(17) TRS(18) TRS(19) TRS(20) TRS(21) TRS(22) TRS(23) TRS(24) TRS(25)
+static uint64_t trace_object(qwin *w, const char *cls)
+{
+    static uint64_t vt;
+    static const w64fn f[] = { tr_QueryInterface, hc_AddRef, hc_Release, tr_s3, tr_s4, tr_s5, tr_s6, tr_s7, tr_s8, tr_s9, tr_s10, tr_s11, tr_s12, tr_s13, tr_s14,
+        tr_s15, tr_s16, tr_s17, tr_s18, tr_s19, tr_s20, tr_s21, tr_s22, tr_s23, tr_s24, tr_s25 };
+    uint32_t o = tmp32(w, 40), k;
+    if (!vt) { char n[32]; vt = tmp32(w, (uint32_t)(sizeof f / sizeof f[0]) * 8u); for (k = 0; k < sizeof f / sizeof f[0]; k++) { snprintf(n, sizeof n, "trace.%u", k); wr64(vt + k * 8u, stub_fn(w, n, f[k])); } }
+    for (k = 0; k < (uint32_t)g_ntrname; k++) if (!strcmp(g_trname[k], cls)) break;
+    if (k == (uint32_t)g_ntrname && g_ntrname < 64) snprintf(g_trname[g_ntrname++], 96, "%s", cls);
+    wr64(o, vt); wr64(o + 8, k); wr64(o + 16, 1); wr64(o + 24, 0); wr64(o + 32, 0);
+    return o;
+}
+#include "winrt_http.inc"
+#include "winrt_accept.inc"
 static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
 {
     char cn[200];
@@ -1759,6 +1905,9 @@ static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
         wr64(A(2), host_object(w, vt, 0));
         return 0;
     }
+    {   uint64_t f = winrt_http_factory(w, c, cn, A(1)); if (f) { wr64(A(2), f); return 0; } }
+    {   uint64_t f = accept_factory(w, c, cn, A(1)); if (f) { if (w->verbose) qw_log(w, "RoGetActivationFactory(%s): accepting object", cn); wr64(A(2), f); return 0; } }
+    if (getenv("QRX_W64_WINRT_TRACE") && strstr(getenv("QRX_W64_WINRT_TRACE"), cn)) { qw_log(w, "RoGetActivationFactory(%s): tracing object", cn); wr64(A(2), trace_object(w, cn)); return 0; }
     qw_log(w, "RoGetActivationFactory(%s): no WinRT class", cn);
     if (A(2)) wr64(A(2), 0);
     return 0x80040154ull;                                           /* REGDB_E_CLASSNOTREG */
@@ -1989,6 +2138,22 @@ static int raise_at(qwin *w, x64cpu *c, const uctx *u, uint32_t code, uint32_t f
     qw_log(w, "unhandled exception %08x at %llx", code, (unsigned long long)addr);
     return 0;
 }
+/* the caller's stack through the unwind tables (for the log) */
+static void log_stack(qwin *w, x64cpu *c)
+{
+    uctx v;
+    char line[600];
+    int k, L = 0;
+    caller_ctx(c, &v);
+    line[0] = 0;
+    for (k = 0; k < 24 && v.rip && v.rip != W64_CALLRET; k++) {
+        uint64_t ib, fe = lookup_entry(v.rip, &ib);
+        L += snprintf(line + L, sizeof line - (size_t)L, " %llx", (unsigned long long)v.rip);
+        if (fe) virtual_unwind(0, ib, v.rip, fe, &v, NULL, NULL); else { v.rip = rd64(v.r[X64_RSP]); v.r[X64_RSP] += 8; }
+        if (L > (int)sizeof line - 24) break;
+    }
+    qw_log(w, "  stack:%s", line);
+}
 static uint64_t k_RaiseException(qwin *w, x64cpu *c, uint64_t *a)
 {
     uctx u;
@@ -2130,7 +2295,7 @@ static uint64_t b_RtlGenRandom(qwin *w, x64cpu *c, uint64_t *a) { host_random(c,
  * Reservations are remembered; committed pages are mapped (zero-filled) when committed. Without
  * an address, a reservation goes above 4 GB (Chromium's PartitionAlloc reserves 16 GB pools). */
 typedef struct { uint64_t base, size; uint32_t prot; } vres;
-static vres g_vres[4096];
+static vres g_vres[16384];
 static int g_nvres;
 static uint64_t g_vnext = 0x100000000ull;
 static int vres_find(uint64_t a) { int i; for (i = 0; i < g_nvres; i++) if (a >= g_vres[i].base && a < g_vres[i].base + g_vres[i].size) return i; return -1; }
@@ -2165,7 +2330,7 @@ static uint64_t k_VirtualAlloc(qwin *w, x64cpu *c, uint64_t *a)
             for (addr = g_vnext; !vres_free_range(addr, n); addr += 0x10000) ;
             g_vnext = addr + n;
         }
-        if (g_nvres >= 4096) { w->last_error = 8; return 0; }
+        if (g_nvres >= 16384) { w->last_error = 8; return 0; }
         g_vres[g_nvres].base = addr; g_vres[g_nvres].size = n; g_vres[g_nvres].prot = prot; g_nvres++;
         if ((type & 0x1000) && prot != 1) commit(c, addr, n, prot);
         return addr;
@@ -2183,6 +2348,31 @@ static uint64_t k_VirtualAlloc(qwin *w, x64cpu *c, uint64_t *a)
     if (type & 0x80000) return addr;                                   /* MEM_RESET: keep */
     w->last_error = 87;
     return 0;
+}
+/* VirtualAlloc2(process, base, size, type, prot, params, count): VirtualAlloc with an alignment
+   (MEM_ADDRESS_REQUIREMENTS) and placeholders (reserved like any reservation; replacing one commits it) */
+static uint64_t k_VirtualAlloc2(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t base = A(1), n = (A(2) + 0xFFFF) & ~0xFFFFull, align = 0, lo = 0, hi = 0;
+    uint32_t type = (uint32_t)A(3), prot = (uint32_t)A(4), i;
+    if (A(0) != ~0ull && (uint32_t)A(0) != 0xFFFFFFFFu && A(0)) { w->last_error = 87; return 0; }   /* another process */
+    for (i = 0; A(5) && i < (uint32_t)A(6); i++) {
+        uint64_t t = rd64(A(5) + i * 16u) & 0xFF, ptr = rd64(A(5) + i * 16u + 8);
+        if (t == 1 && ptr) { lo = rd64(ptr); hi = rd64(ptr + 8); align = rd64(ptr + 16); }   /* MemExtendedParameterAddressRequirements */
+    }
+    if ((type & 0x4000) && base && vres_find(base) >= 0) {             /* MEM_REPLACE_PLACEHOLDER: the placeholder becomes the allocation */
+        if ((type & 0x1000) && prot != 1) commit(c, base, A(2), prot);
+        return base;
+    }
+    type &= ~(0x40000u | 0x4000u);                                      /* MEM_RESERVE_PLACEHOLDER: a reservation here */
+    if (!base && (align > 0x10000 || lo)) {
+        uint64_t at = lo > g_vnext ? lo : g_vnext;
+        if (!align) align = 0x10000;
+        at = (at + align - 1) & ~(align - 1);
+        while (!vres_free_range(at, n)) { at += align; if ((hi && at + n > hi + 1) || at >> 47) { w->last_error = 8; return 0; } }
+        base = at;
+    }
+    {   uint64_t b[4] = { base, A(2), type, prot }; return k_VirtualAlloc(w, c, b); }
 }
 static uint64_t k_VirtualFree(qwin *w, x64cpu *c, uint64_t *a)
 {
@@ -2215,8 +2405,39 @@ static uint64_t k_VirtualProtect2(qwin *w, x64cpu *c, uint64_t *a)
 static uint64_t k_VirtualQuery2(qwin *w, x64cpu *c, uint64_t *a)
 {
     uint64_t p = A(0) & ~0xFFFull, m = A(1), base, end, e;
-    int r = vres_find(p), mapped = x64_is_mapped(c, p);
+    int r = vres_find(p), mapped = x64_is_mapped(c, p), k;
     if (A(2) < 48) return 0;
+    for (k = 0; r < 0 && k < W64_MAXTHR; k++) {                        /* a thread's stack: one reservation, limit to base */
+        uint64_t lo, hi;
+        if (!g_thr[k].used || g_thr[k].done) continue;
+        lo = rd64(g_thr[k].teb + 0x10); hi = rd64(g_thr[k].teb + 0x08);
+        if (p >= lo && p < hi && mapped) {
+            for (e = p; e < hi && x64_is_mapped(c, e); e += 4096) ;
+            wr64(m, p); wr64(m + 8, lo); wr32(m + 16, 0x04); wr32(m + 20, 0); wr64(m + 24, e - p);
+            wr32(m + 32, 0x1000); wr32(m + 36, 0x04); wr32(m + 40, 0x20000); wr32(m + 44, 0);
+            return 48;
+        }
+    }
+    for (k = 0; r < 0 && mapped && k < g_nmod; k++) {                 /* a module: MEM_IMAGE, the section's protection */
+        uint64_t mb = g_mod[k].base, pe, sec;
+        uint32_t ns, j, rva = (uint32_t)(p - mb), prot = 0x02, s0 = 0, s1 = 0x1000;
+        if (p < mb || p >= mb + g_mod[k].size) continue;
+        pe = mb + rd32(mb + 0x3C); ns = rd32(pe + 4) >> 16; sec = pe + 24 + (rd32(pe + 20) & 0xFFFF);
+        for (j = 0; j < ns && j < 96; j++) {
+            uint32_t va = rd32(sec + j * 40u + 12), vs = rd32(sec + j * 40u + 8), ch = rd32(sec + j * 40u + 36);
+            vs = (vs + 0xFFFu) & ~0xFFFu;
+            if (rva >= va && rva < va + vs) {
+                s0 = va; s1 = va + vs;
+                prot = (ch & 0x20000000u) ? ((ch & 0x80000000u) ? 0x40 : 0x20) : ((ch & 0x80000000u) ? 0x04 : 0x02);
+                break;
+            }
+        }
+        if (j == ns) { s0 = 0; s1 = 0x1000; }                           /* the headers */
+        (void)s0;
+        wr64(m, p); wr64(m + 8, mb); wr32(m + 16, 0x80); wr32(m + 20, 0); wr64(m + 24, mb + s1 - p);
+        wr32(m + 32, 0x1000); wr32(m + 36, prot); wr32(m + 40, 0x1000000); wr32(m + 44, 0);
+        return 48;
+    }
     if (r >= 0) { base = g_vres[r].base; end = base + g_vres[r].size; }
     else { base = p; end = p + 0x10000000ull; }
     for (e = p; e < end && x64_is_mapped(c, e) == mapped; e += 4096) ;
@@ -2368,8 +2589,16 @@ static uint64_t s_ConvertSidToStringSidW(qwin *w, x64cpu *c, uint64_t *a)
 static uint64_t s_ConvertStringSidToSidW(qwin *w, x64cpu *c, uint64_t *a)
 {
     wchar16 wt[200]; char t[200], *p; uint32_t sub[15]; int n = 0, auth;
-    rdwstr(lo32(w, A(0)), wt, 200); w2a(t, wt, 200);
-    if (strncmp(t, "S-1-", 4)) { w->last_error = 1337; return 0; }
+    rdwstr(A(0), wt, 200); w2a(t, wt, 200);
+    {   /* SDDL's two-letter names */
+        static const char *const al[][2] = { { "WD", "S-1-1-0" }, { "SY", "S-1-5-18" }, { "BA", "S-1-5-32-544" }, { "BU", "S-1-5-32-545" },
+            { "AU", "S-1-5-11" }, { "LS", "S-1-5-19" }, { "NS", "S-1-5-20" }, { "AN", "S-1-5-7" }, { "IU", "S-1-5-4" }, { "CO", "S-1-3-0" },
+            { "CG", "S-1-3-1" }, { "OW", "S-1-3-4" }, { "RC", "S-1-5-12" }, { "AC", "S-1-15-2-1" }, { "LW", "S-1-16-4096" }, { "ME", "S-1-16-8192" },
+            { "HI", "S-1-16-12288" }, { "SI", "S-1-16-16384" }, { "WR", "S-1-5-33" }, { "BG", "S-1-5-32-546" }, { "PS", "S-1-5-10" } };
+        unsigned k;
+        for (k = 0; k < sizeof al / sizeof al[0]; k++) if (!strcmp(t, al[k][0])) { snprintf(t, sizeof t, "%s", al[k][1]); break; }
+    }
+    if (strncmp(t, "S-1-", 4)) { if (w->verbose) qw_log(w, "ConvertStringSidToSid(%s): not a SID", t); w->last_error = 1337; return 0; }
     auth = atoi(t + 4);
     for (p = strchr(t + 4, '-'); p && n < 15; p = strchr(p + 1, '-')) sub[n++] = (uint32_t)strtoul(p + 1, NULL, 10);
     wr64(A(1), make_sid(w, c, auth, n, sub));
@@ -2623,24 +2852,60 @@ static uint64_t k_GetCurrentThreadStackLimits(qwin *w, x64cpu *c, uint64_t *a) {
 /* ---- sections (CreateFileMapping) in the 64-bit address space: one block per section, every view
  * of it is that block (one process: views alias as on Windows); a file's contents are read in. */
 #define W64_SEC_BASE 0x79000000u
-struct w64sec { int used; uint64_t mem, size; char name[128]; int refs; };
+struct w64sec { int used; uint64_t mem, size; char name[128]; int refs, ro; };   /* one per handle: ro = no write access through it */
 typedef struct w64sec w64sec;
-static w64sec g_sec[512];
-static w64sec *sec_of(uint64_t h) { uint64_t i = (h - W64_SEC_BASE) / 4u; return h >= W64_SEC_BASE && i < 512 && g_sec[i].used ? &g_sec[i] : NULL; }
+#define W64_NSEC 4096
+static w64sec g_sec[W64_NSEC];
+static w64sec *sec_of(uint64_t h) { uint64_t i = (h - W64_SEC_BASE) / 4u; return h >= W64_SEC_BASE && i < W64_NSEC && g_sec[i].used ? &g_sec[i] : NULL; }
+/* NtQuerySection(h, SectionBasicInformation 0, info, len, retlen): { base, attributes (SEC_COMMIT), size } */
+static uint64_t n_NtQuerySection(qwin *w, x64cpu *c, uint64_t *a)
+{
+    w64sec *s = sec_of(A(0));
+    if (!s) return 0xC0000008ull;                                       /* STATUS_INVALID_HANDLE */
+    if ((uint32_t)A(1) != 0) return 0xC0000003ull;                     /* STATUS_INVALID_INFO_CLASS */
+    if ((uint32_t)A(3) < 24) return 0xC0000004ull;                     /* STATUS_INFO_LENGTH_MISMATCH */
+    wr64(A(2), s->mem); wr32(A(2) + 8, 0x08000000u); wr32(A(2) + 12, 0); wr64(A(2) + 16, s->size);
+    if (A(4)) wr32(A(4), 24);
+    return 0;
+}
+/* a section's memory: freed when no handle and no view is left */
+typedef struct { uint64_t mem, size; int refs, base_used; } secmem;   /* base_used: a view sits on the block itself */
+typedef struct { uint64_t va, n, mem; int alias; } secview;         /* alias: own addresses on the block's pages */
+static secview g_view[W64_NSEC]; static int g_nview;
+static secmem g_secmem[W64_NSEC]; static int g_nsecmem;
+static void secmem_ref(qwin *w, uint64_t mem, uint64_t size, int d)
+{
+    int i;
+    for (i = 0; i < g_nsecmem; i++) if (g_secmem[i].mem == mem) break;
+    if (i == g_nsecmem) { if (d < 0 || g_nsecmem == W64_NSEC) return; g_secmem[i].mem = mem; g_secmem[i].size = size; g_secmem[i].refs = 0; g_secmem[i].base_used = 0; g_nsecmem++; }
+    g_secmem[i].refs += d;
+    if (g_secmem[i].refs <= 0) {
+        uint64_t b[3] = { mem, 0, 0x8000 };                            /* MEM_RELEASE */
+        k_VirtualFree(w, &g_cur->c, b);
+        g_secmem[i] = g_secmem[--g_nsecmem];
+    }
+}
+static void sec_close(uint64_t h)
+{
+    w64sec *s = sec_of(h);
+    if (!s || --s->refs > 0) return;
+    s->used = 0;
+    secmem_ref(&g_w, s->mem, s->size, -1);
+}
 static uint64_t k_CreateFileMapping(qwin *w, x64cpu *c, uint64_t *a, int wide)
 {
     uint64_t size = (A(3) << 32) | (uint32_t)A(4), hf = A(0);
     char name[128] = "";
     int i;
     if (A(5)) { if (wide) { wchar16 t[128]; rdwstr(A(5), t, 128); w2a(name, t, 128); } else rdstr(A(5), name, sizeof name); }
-    if (name[0]) for (i = 0; i < 512; i++) if (g_sec[i].used && !strcmp(g_sec[i].name, name)) { g_sec[i].refs++; w->last_error = 183; return W64_SEC_BASE + (uint32_t)i * 4u; }
+    if (name[0]) for (i = 0; i < W64_NSEC; i++) if (g_sec[i].used && !strcmp(g_sec[i].name, name)) { g_sec[i].refs++; w->last_error = 183; return W64_SEC_BASE + (uint32_t)i * 4u; }
     if (hf != ~0ull && hf != 0xFFFFFFFFull && !size) {               /* a file, all of it */
         const char *h = qw_file_host((uint32_t)hf); struct stat st;
         if (h && !stat(h, &st)) size = (uint64_t)st.st_size;
     }
     if (!size) { w->last_error = 1006; return 0; }                   /* ERROR_FILE_INVALID */
-    for (i = 0; i < 512 && g_sec[i].used; i++) ;
-    if (i == 512) { w->last_error = 8; return 0; }
+    for (i = 0; i < W64_NSEC && g_sec[i].used; i++) ;
+    if (i == W64_NSEC) { w->last_error = 8; return 0; }
     {   uint64_t b[4] = { 0, (size + 0xFFFF) & ~0xFFFFull, 0x3000, 0x04 };
         uint64_t mem = k_VirtualAlloc(w, c, b);
         if (!mem) return 0;
@@ -2650,6 +2915,8 @@ static uint64_t k_CreateFileMapping(qwin *w, x64cpu *c, uint64_t *a, int wide)
             if (f) { uint8_t buf[65536]; size_t got; uint64_t at = 0; while ((got = fread(buf, 1, sizeof buf, f)) > 0 && at < size) { x64_write_mem(c, mem + at, buf, got); at += got; } fclose(f); }
         }
         g_sec[i].used = 1; g_sec[i].mem = mem; g_sec[i].size = size; g_sec[i].refs = 1;
+        secmem_ref(w, mem, size, 1);
+        g_sec[i].ro = ((uint32_t)A(2) & 0xFF) == 0x02 || ((uint32_t)A(2) & 0xFF) == 0x20;   /* PAGE_READONLY, PAGE_EXECUTE_READ */
         snprintf(g_sec[i].name, sizeof g_sec[i].name, "%s", name);
     }
     w->last_error = 0;
@@ -2661,7 +2928,7 @@ static uint64_t k_OpenFileMappingW(qwin *w, x64cpu *c, uint64_t *a)
 {
     wchar16 t[128]; char name[128]; int i;
     rdwstr(A(2), t, 128); w2a(name, t, 128);
-    for (i = 0; i < 512; i++) if (g_sec[i].used && name[0] && !strcmp(g_sec[i].name, name)) { g_sec[i].refs++; return W64_SEC_BASE + (uint32_t)i * 4u; }
+    for (i = 0; i < W64_NSEC; i++) if (g_sec[i].used && name[0] && !strcmp(g_sec[i].name, name)) { g_sec[i].refs++; return W64_SEC_BASE + (uint32_t)i * 4u; }
     w->last_error = 2;
     return 0;
 }
@@ -2677,15 +2944,67 @@ static uint64_t k_MapViewOfFile(qwin *w, x64cpu *c, uint64_t *a)
         return r;
     }
     if (off > s->size) { w->last_error = 87; return 0; }
-    return s->mem + off;
+    if (s->ro && ((uint32_t)A(1) & 2)) { if (w->verbose) qw_log(w, "MapViewOfFile(%llx, access %x): read-only handle", (unsigned long long)A(0), (unsigned)A(1)); w->last_error = 5; return 0; }   /* FILE_MAP_WRITE through a read-only handle */
+    {   /* every view its own addresses, as on Windows (Chromium keys its bookkeeping on them): the first one on
+           the block itself, the others in a reservation whose pages are the block's pages */
+        uint64_t len = A(4) ? A(4) : s->size - off, page0 = s->mem + (off & ~0xFFFull), n = (len + (off & 0xFFF) + 0xFFF) & ~0xFFFull, va, k;
+        int m, wr = !s->ro && ((uint32_t)A(1) & 2);
+        for (m = 0; m < g_nsecmem && g_secmem[m].mem != s->mem; m++) ;
+        if (g_nview == W64_NSEC) { w->last_error = 8; return 0; }
+        if (m < g_nsecmem && !g_secmem[m].base_used) {
+            g_secmem[m].base_used = 1;
+            va = page0;
+            g_view[g_nview].alias = 0;
+        } else {
+            uint64_t b[4] = { 0, n, 0x2000, 0x04 };
+            if (!(va = k_VirtualAlloc(w, c, b))) return 0;
+            for (k = 0; k < n; k += 4096) { x86page *e = x64_page(c, page0 + k); if (e) x64_map_ext(c, va + k, 4096, e->mem, wr || ((uint32_t)A(1) & 2)); }
+            c->mem->serial++;
+            g_view[g_nview].alias = 1;
+        }
+        g_view[g_nview].va = va; g_view[g_nview].n = n; g_view[g_nview].mem = s->mem; g_nview++;
+        secmem_ref(w, s->mem, s->size, 1);                             /* the view keeps the memory */
+        return va + (off & 0xFFF);
+    }
 }
 static uint64_t k_MapViewOfFileEx(qwin *w, x64cpu *c, uint64_t *a) { return k_MapViewOfFile(w, c, a); }
-static uint64_t k_UnmapViewOfFile(qwin *w, x64cpu *c, uint64_t *a) { return 1; }
+static uint64_t k_UnmapViewOfFile(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i, m;
+    for (i = 0; i < g_nview; i++) if (A(0) >= g_view[i].va && A(0) < g_view[i].va + g_view[i].n) break;
+    if (i == g_nview) return 1;
+    {   secview v = g_view[i];
+        g_view[i] = g_view[--g_nview];
+        if (v.alias) { uint64_t b[3] = { v.va, 0, 0x8000 }; k_VirtualFree(w, c, b); }   /* the alias pages go, not the block's */
+        else for (m = 0; m < g_nsecmem; m++) if (g_secmem[m].mem == v.mem) g_secmem[m].base_used = 0;
+        for (m = 0; m < g_nsecmem; m++) if (g_secmem[m].mem == v.mem) { secmem_ref(w, v.mem, g_secmem[m].size, -1); break; }
+    }
+    return 1;
+}
 static uint64_t k_DuplicateHandle(qwin *w, x64cpu *c, uint64_t *a)
 {
     uint64_t h = A(1);
     w64sec *s = sec_of(h);
-    if (s) s->refs++;
+    if (h == ~1ull || (uint32_t)h == 0xFFFFFFFEu || thread_by_handle(h)) {   /* a thread (GetCurrentThread too): its real handle */
+        t64 *t = (uint32_t)h == 0xFFFFFFFEu ? g_cur : thread_by_handle(h);
+        t->hrefs++;
+        if ((uint32_t)A(6) & 1) t->hrefs--;                            /* DUPLICATE_CLOSE_SOURCE */
+        if (A(3)) wr64(A(3), t->handle);
+        return 1;
+    }
+    if (h == ~0ull || (uint32_t)h == 0xFFFFFFFFu) { if (A(3)) wr64(A(3), ~0ull); return 1; }   /* the process itself */
+    if (s) {                                                           /* a section: a new handle with the access asked for */
+        int ro = ((uint32_t)A(6) & 2) ? s->ro : !((uint32_t)A(4) & 2), i;   /* DUPLICATE_SAME_ACCESS, else FILE_MAP_WRITE asked? */
+        if (w->verbose) qw_log(w, "DuplicateHandle(section %llx, access %x, options %x): %s", (unsigned long long)h, (unsigned)A(4), (unsigned)A(6), s->ro && !ro ? "denied (read-only)" : ro ? "read-only" : "writable");
+        if (s->ro && !ro) { w->last_error = 5; return 0; }              /* no write access from a read-only handle */
+        for (i = 0; i < W64_NSEC && g_sec[i].used; i++) ;
+        if (i == W64_NSEC) { w->last_error = 4; return 0; }
+        g_sec[i] = *s; g_sec[i].ro = ro; g_sec[i].name[0] = 0; g_sec[i].refs = 1;
+        secmem_ref(w, s->mem, s->size, 1);
+        if ((uint32_t)A(6) & 1) sec_close(h);                          /* DUPLICATE_CLOSE_SOURCE */
+        if (A(3)) wr64(A(3), W64_SEC_BASE + (uint32_t)i * 4u);
+        return 1;
+    }
     if (pipe_idx(h) >= 0) { g_pipe[pipe_idx(h)].refs++; if (A(3)) wr64(A(3), h); return 1; }
     if (!s && !thread_by_handle(h) && (h & 0xFF000000u) != 0x7A000000u && (h & 0xFF000000u) != 0x7B000000u) {
         const qhle *e = qw_find_hle("kernel32", "DuplicateHandle");
@@ -2912,6 +3231,7 @@ static uint64_t s_AllocateLocallyUniqueId(qwin *w, x64cpu *c, uint64_t *a) { sta
 static const w64api x64_api[] = {
     { "dwrite", "DWriteCreateFactory", dw_DWriteCreateFactory },
     { "user32", "GetWindowThreadProcessId", u_GetWindowThreadProcessId },
+    { "kernel32", "ReadDirectoryChangesW", p_ReadDirectoryChangesW }, { "kernel32", "ReadDirectoryChangesExW", p_ReadDirectoryChangesW },
     { "kernel32", "CreateNamedPipeW", p_CreateNamedPipeW }, { "kernel32", "ConnectNamedPipe", p_ConnectNamedPipe }, { "kernel32", "DisconnectNamedPipe", p_DisconnectNamedPipe },
     { "kernel32", "WaitNamedPipeW", p_WaitNamedPipeW }, { "kernel32", "CancelIo", p_CancelIo }, { "kernel32", "CancelIoEx", p_CancelIoEx }, { "kernel32", "PeekNamedPipe", p_PeekNamedPipe },
     { "kernel32", "SetFileCompletionNotificationModes", p_SetFileCompletionNotificationModes }, { "kernel32", "GetNamedPipeInfo", p_GetNamedPipeInfo },
@@ -2931,12 +3251,14 @@ static const w64api x64_api[] = {
     { "user32", "GetWindowLongPtrW", u_GetWindowLongPtrW }, { "user32", "GetWindowLongPtrA", u_GetWindowLongPtrA },
     { "user32", "SetClassLongPtrW", u_SetClassLongPtrW }, { "user32", "GetClassLongPtrW", u_GetClassLongPtrW },
     { "kernel32", "ExitProcess", k_ExitProcess }, { "kernel32", "ExitThread", k_ExitThread },
+    { "kernel32", "FreeLibraryAndExitThread", k_FreeLibraryAndExitThread }, { "kernel32", "SetThreadDescription", k_SetThreadDescription }, { "kernel32", "TerminateProcess", k_TerminateProcess },
     { "kernel32", "GetLastError", k_GetLastError }, { "kernel32", "SetLastError", k_SetLastError },
     { "kernel32", "GetCurrentThreadId", k_GetCurrentThreadId }, { "kernel32", "GetCurrentThread", k_GetCurrentThread },
     { "kernel32", "GetCurrentProcess", k_GetCurrentProcess },
     { "kernel32", "CreateThread", k_CreateThread }, { "kernel32", "ResumeThread", k_ResumeThread }, { "kernel32", "GetExitCodeThread", k_GetExitCodeThread },
     { "kernel32", "WaitForSingleObject", k_WaitForSingleObject }, { "kernel32", "WaitForSingleObjectEx", k_WaitForSingleObjectEx },
-    { "kernel32", "WaitForMultipleObjects", k_WaitForMultipleObjects }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
+    { "kernel32", "WaitForMultipleObjects", k_WaitForMultipleObjects }, { "kernel32", "WaitForMultipleObjectsEx", k_WaitForMultipleObjectsEx },
+    { "user32", "MsgWaitForMultipleObjects", u_MsgWaitForMultipleObjects }, { "user32", "MsgWaitForMultipleObjectsEx", u_MsgWaitForMultipleObjectsEx }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
     { "kernel32", "SwitchToThread", k_SwitchToThread }, { "kernel32", "CloseHandle", k_CloseHandle },
     { "kernel32", "InitializeCriticalSection", k_InitializeCriticalSection }, { "kernel32", "InitializeCriticalSectionAndSpinCount", k_InitializeCriticalSection },
     { "kernel32", "InitializeCriticalSectionEx", k_InitializeCriticalSectionEx }, { "kernel32", "DeleteCriticalSection", k_DeleteCriticalSection },
@@ -2945,7 +3267,7 @@ static const w64api x64_api[] = {
     { "kernel32", "TlsAlloc", k_TlsAlloc }, { "kernel32", "TlsFree", k_TlsFree }, { "kernel32", "TlsGetValue", k_TlsGetValue }, { "kernel32", "TlsSetValue", k_TlsSetValue },
     { "kernel32", "GetNativeSystemInfo", k_GetNativeSystemInfo }, { "kernel32", "GetSystemInfo", k_GetSystemInfo },
     { "kernel32", "VirtualProtect", k_VirtualProtect2 }, { "kernel32", "VirtualQuery", k_VirtualQuery2 },
-    { "kernel32", "VirtualAlloc", k_VirtualAlloc }, { "kernel32", "VirtualFree", k_VirtualFree },
+    { "kernel32", "VirtualAlloc", k_VirtualAlloc }, { "kernel32", "VirtualAlloc2", k_VirtualAlloc2 }, { "kernel32", "VirtualFree", k_VirtualFree },
     { "kernel32", "GetProcAddress", k_GetProcAddress }, { "kernel32", "GetModuleHandleA", k_GetModuleHandleA }, { "kernel32", "GetModuleHandleW", k_GetModuleHandleW },
     { "kernel32", "LoadLibraryA", k_LoadLibraryA }, { "kernel32", "LoadLibraryW", k_LoadLibraryW },
     { "kernel32", "LoadLibraryExA", k_LoadLibraryExA }, { "kernel32", "LoadLibraryExW", k_LoadLibraryExW },
@@ -2968,6 +3290,7 @@ static const w64api x64_api[] = {
     { "kernel32", "RoTransformError", m_one }, { "kernel32", "RoCaptureErrorContext", m_nop }, { "kernel32", "RoFailFastWithErrorContext", m_abort },
     { "kernel32", "GetRestrictedErrorInfo", o_GetErrorInfo }, { "kernel32", "SetRestrictedErrorInfo", o_SetErrorInfo },
     { "kernel32", "RoGetErrorReportingFlags", m_nop }, { "kernel32", "RoSetErrorReportingFlags", m_nop },
+    WINRT_HTTP_API
     { "hostcom", "ContextCallback::ContextCallback", cx_ContextCallback },
     { "hostcom", "AsyncOp::QueryInterface", ao_QueryInterface }, { "hostcom", "AsyncOp::put_Completed", ao_put_Completed }, { "hostcom", "AsyncOp::get_Completed", ao_get_Completed },
     { "hostcom", "AsyncOp::GetResults", ao_GetResults }, { "hostcom", "AsyncInfo::QueryInterface", ai_QueryInterface }, { "hostcom", "AsyncInfo::get_Id", ai_get_Id },
@@ -3034,6 +3357,7 @@ static const w64api x64_api[] = {
     { "kernel32", "SetProcessInformation", m_one }, { "kernel32", "GetThreadInformation", m_one },
     { "kernel32", "CreateFileMappingW", k_CreateFileMappingW }, { "kernel32", "CreateFileMappingA", k_CreateFileMappingA },
     { "kernel32", "OpenFileMappingW", k_OpenFileMappingW }, { "kernel32", "MapViewOfFile", k_MapViewOfFile }, { "kernel32", "MapViewOfFileEx", k_MapViewOfFileEx },
+    { "kernel32", "NtQuerySection", n_NtQuerySection },
     { "kernel32", "UnmapViewOfFile", k_UnmapViewOfFile }, { "kernel32", "UnmapViewOfFileEx", k_UnmapViewOfFile }, { "kernel32", "DuplicateHandle", k_DuplicateHandle },
     { "kernel32", "GetThreadPreferredUILanguages", k_GetPreferredUILanguages }, { "kernel32", "GetUserPreferredUILanguages", k_GetPreferredUILanguages },
     { "kernel32", "GetSystemPreferredUILanguages", k_GetPreferredUILanguages }, { "kernel32", "GetProcessPreferredUILanguages", k_GetPreferredUILanguages },
@@ -3154,7 +3478,9 @@ static int setup(qwin *w, const char *path, int argc, char **argv)
         for (i = 1; i < argc && L < (int)sizeof cl - 2; i++) L += snprintf(cl + L, sizeof cl - (size_t)L, " %s", argv[i]);
         a2w(w->cmdline, cl, 512); }
     g_argc_main = argc; g_argv_main = argv;
-    {   char r[1024], cw[600]; qw_fs_state(w, r, sizeof r, cw, sizeof cw); }   /* drive C: and the program's Windows path now */
+    {   char r[1024], cw[600]; qw_fs_state(w, r, sizeof r, cw, sizeof cw); }
+    qw_clock_ms_hook = now_ms;
+    qw_hwnd_mine = hwnd_mine;   /* drive C: and the program's Windows path now */
     user_init(w);
     gdi_init(w);
     g_cur = &g_thr[0];
@@ -3224,8 +3550,11 @@ static int schedule(qwin *w)
             if (on && now_ms() - last > 30000) {
                 int k; last = now_ms();
                 for (k = 0; k < W64_MAXTHR; k++) if (g_thr[k].used && !g_thr[k].done)
-                    qw_log(w, "thread %u: rip %llx, %llu instructions%s%s", g_thr[k].tid, (unsigned long long)g_thr[k].c.eip, (unsigned long long)x64_icount(&g_thr[k].c),
-                           g_thr[k].wake_ms ? " (waits)" : "", g_thr[k].cv_state == 1 ? " (condition variable)" : "");
+                {   uint64_t ip = g_thr[k].c.eip, ret = rd64(g_thr[k].c.r[X64_RSP]);
+                    const char *api = ip - W64_STUB_BASE < (uint64_t)g_nstub * 16u ? g_stub[(ip - W64_STUB_BASE) / 16u].name : "";
+                    qw_log(w, "thread %u: rip %llx %s (from %llx), %llu instructions%s%s, args %llx %llx", g_thr[k].tid, (unsigned long long)ip, api, (unsigned long long)ret,
+                           (unsigned long long)x64_icount(&g_thr[k].c), g_thr[k].wake_ms ? " (waits)" : "", g_thr[k].cv_state == 1 ? " (condition variable)" : "",
+                           (unsigned long long)g_thr[k].c.r[X64_RCX], (unsigned long long)g_thr[k].c.r[X64_RDX]); }
             }
         }
         g_cur = t;

@@ -392,6 +392,8 @@ FN(f_ReadFile) {
     uint32_t n = 0, chunk;
     uint8_t buf[4096];
     if (!f) { if (a[3]) WR32(a[3], 0); return 0; }
+    /* an OVERLAPPED gives the position (Offset +8, OffsetHigh +12); stdio wants a seek between writing and reading anyway */
+    if (a[4]) fseek(f->f, (long)((uint64_t)RD32(a[4] + 8) | (uint64_t)RD32(a[4] + 12) << 32), SEEK_SET); else fseek(f->f, 0, SEEK_CUR);
     while (n < a[2]) {
         size_t got;
         chunk = a[2] - n < sizeof(buf) ? a[2] - n : (uint32_t)sizeof(buf);
@@ -411,7 +413,14 @@ FN(f_WriteFile) {
         if (a[3]) WR32(a[3], a[2]);
         return 1;
     }
-    for (i = 0; i < a[2]; i++) fputc(x86_rd8(C, a[1] + i), f->f);
+    if (a[4]) fseek(f->f, (long)((uint64_t)RD32(a[4] + 8) | (uint64_t)RD32(a[4] + 12) << 32), SEEK_SET); else fseek(f->f, 0, SEEK_CUR);
+    for (i = 0; i < a[2]; ) {                   /* in blocks */
+        uint8_t buf[4096];
+        uint32_t k = a[2] - i < sizeof(buf) ? a[2] - i : (uint32_t)sizeof(buf);
+        x86_read_mem(C, a[1] + i, buf, k);
+        if (fwrite(buf, 1, k, f->f) != k) { w->last_error = 112; if (a[3]) WR32(a[3], i); return 0; }   /* ERROR_DISK_FULL */
+        i += k;
+    }
     if (a[3]) WR32(a[3], a[2]);
     return 1;
 }
