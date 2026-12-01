@@ -3,7 +3,7 @@
 # (no download):
 #   1. joins the parts, checks everything against upstream/libreoffice/SHA256SUMS,
 #   2. checks the source archive's signature with The Document Foundation's key (gpg),
-#   3. unpacks the source to $LO_SRC and applies patches/*.patch in name order,
+#   3. unpacks the source and its German translations to $LO_SRC and applies patches/*.patch in name order,
 #   4. puts the external archives LibreOffice builds into $LO_TARBALLS, with the Boost archive made
 #      from Ubuntu's by make-boost-tarball.sh (download.lst names it with its SHA-256).
 #   prepare.sh [-f]      -f: remove an existing $LO_SRC first
@@ -16,7 +16,7 @@ mkdir -p "$LO_WORK" "$LO_TARBALLS"
 J="$LO_WORK/.join"; rm -rf "$J"; mkdir -p "$J/externals"; trap 'rm -rf "$J"' EXIT
 cat "$U"/libreoffice_$LO_VERSION.orig.tar.xz.part* > "$J/libreoffice_$LO_VERSION.orig.tar.xz"
 cat "$U"/externals/boost1.90_1.90.0.orig.tar.xz.part* > "$J/externals/boost1.90_1.90.0.orig.tar.xz"
-for f in "$U"/*.asc "$U"/*.dsc; do ln -s "$f" "$J/"; done
+for f in "$U"/*.asc "$U"/*.dsc "$U"/libreoffice-translations-de-*.tar.xz; do ln -s "$f" "$J/"; done
 for f in "$U"/externals/*; do case $f in *.part[0-9]*) ;; *) ln -s "$f" "$J/externals/";; esac; done
 (cd "$J" && sha256sum --quiet -c "$U/SHA256SUMS")
 echo "checksums ok"
@@ -26,6 +26,12 @@ gpg -q --verify "$U/libreoffice_$LO_VERSION.orig.tar.xz.asc" "$J/libreoffice_$LO
   | grep -q "Good signature" || { gpg --verify "$U/libreoffice_$LO_VERSION.orig.tar.xz.asc" "$J/libreoffice_$LO_VERSION.orig.tar.xz"; exit 1; }
 rm -rf "$G"; echo "signature ok (LibreOffice Build Team, C2839ECAD9408FBE9531C3E9F434A1EFAFEEAEA3)"
 tar -xJf "$J/libreoffice_$LO_VERSION.orig.tar.xz" -C "$LO_WORK"
+# the German translations (translations/source/de, from make-translations-de.sh) for --with-lang=de,
+# where `make` expects LibreOffice's translations archive (src/libreoffice-translations-<version>), linked
+mkdir -p "$LO_SRC/src/libreoffice-translations-$LO_VERSION"
+tar -xJf "$U/libreoffice-translations-de-$LO_VERSION.tar.xz" -C "$LO_SRC/src/libreoffice-translations-$LO_VERSION" \
+  --strip-components=1
+ln -sfn "src/libreoffice-translations-$LO_VERSION/translations" "$LO_SRC/translations"
 for p in "$LO_TOOLS"/patches/*.patch; do echo "patch $(basename "$p")"; patch -d "$LO_SRC" -p1 -s < "$p"; done
 for f in "$U"/externals/*; do
   case $f in *.part[0-9]*|*.dsc|*/boost1.90_*) ;; *) cp -p "$f" "$LO_TARBALLS/";; esac

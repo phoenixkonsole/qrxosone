@@ -1787,11 +1787,11 @@ index 92777dd33..300eb901e 100644
  $(eval $(call gb_UnpackedTarball_add_file,icu,source/data/brkitr/khmerdict.dict,external/icu/khmerdict.dict))
 diff --git a/external/icu/icu4c-aros.patch.1 b/external/icu/icu4c-aros.patch.1
 new file mode 100644
-index 000000000..e89435248
+index 000000000..944a16f8d
 --- /dev/null
 +++ b/external/icu/icu4c-aros.patch.1
-@@ -0,0 +1,35 @@
-+QRX OS One 64 (AROS, m68k64-unknown-aros): a Unix like Linux for ICU's make fragment; IEEE doubles (soft float) for double-conversion
+@@ -0,0 +1,58 @@
++QRX OS One 64 (AROS, m68k64-unknown-aros): a Unix like Linux for ICU's make fragment; IEEE doubles (soft float) for double-conversion; the common-data table of contents (pkg_gencmn) takes the byte order of the compiling machine
 +
 +--- a/source/acinclude.m4	2026-11-28 23:03:51.011198195 +0000
 ++++ b/source/acinclude.m4	2026-11-28 23:03:51.013762139 +0000
@@ -1826,6 +1826,29 @@ index 000000000..e89435248
 + #       include <uchar.h>
 + #   else
 +         typedef uint16_t char16_t;
++--- a/source/tools/toolutil/pkg_gencmn.cpp
+++++ b/source/tools/toolutil/pkg_gencmn.cpp
++@@ -373,7 +373,9 @@
++             "} U_EXPORT2 %s_dat = {\n"
++             "    32, 0xda, 0x27, {\n"
++             "        %lu, 0,\n"
++-            "        %u, %u, %u, 0,\n"
+++            /* the byte order etc. of the machine that compiles this file, not of the one that writes it
+++               (cross builds: QRX OS One 64, big-endian m68k64, built on x86-64) */
+++            "        U_IS_BIG_ENDIAN, U_CHARSET_FAMILY, U_SIZEOF_UCHAR, 0,\n"
++             "        {0x54, 0x6f, 0x43, 0x50},\n"
++             "        {1, 0, 0, 0},\n"
++             "        {0, 0, 0, 0}\n"
++@@ -383,9 +385,6 @@
++             static_cast<unsigned long>(fileCount),
++             entrypointName,
++             static_cast<unsigned long>(sizeof(UDataInfo)),
++-            U_IS_BIG_ENDIAN,
++-            U_CHARSET_FAMILY,
++-            U_SIZEOF_UCHAR,
++             static_cast<unsigned long>(fileCount)
++         );
++         T_FileStream_writeLine(out, buffer);
 diff --git a/external/liborcus/UnpackedTarball_liborcus.mk b/external/liborcus/UnpackedTarball_liborcus.mk
 index 8183c8bb0..1f35382a8 100644
 --- a/external/liborcus/UnpackedTarball_liborcus.mk
@@ -1939,6 +1962,46 @@ index 000000000..d8ddf2d79
 +      defined __FreeBSD__ || defined __BSD__ || defined __bsdi__ || \
 +      defined OpenBSD3_1 || defined OpenBSD3_9 || defined __OpenBSD__ || \
 +      defined __NetBSD__ || \
+diff --git a/i18npool/CustomTarget_breakiterator.mk b/i18npool/CustomTarget_breakiterator.mk
+index b5389b418..7e1d58ba6 100644
+--- a/i18npool/CustomTarget_breakiterator.mk
++++ b/i18npool/CustomTarget_breakiterator.mk
+@@ -52,6 +52,8 @@ $(i18npool_BIDIR)/%_brk.c : $(i18npool_BIDIR)/%.brk $(call gb_ExternalExecutable
+ 			$(if $(findstring s,$(MAKEFLAGS)),> /dev/null))
+ 	$(call gb_Trace_EndRange,$(subst $(WORKDIR)/,,$@),CCD)
+ 
++# QRX OS One 64 (AROS, big-endian m68k64): genbrk runs on the build machine and writes its byte
++# order; ICU on the target rejects that data (U_INVALID_FORMAT_ERROR), so icupkg swaps it.
+ $(i18npool_BIDIR)/%.brk : $(SRCDIR)/i18npool/source/breakiterator/data/%.txt \
+ 		$(call gb_ExternalExecutable_get_dependencies,genbrk) \
+ 		| $(i18npool_BIDIR)/.dir
+@@ -60,7 +62,10 @@ $(i18npool_BIDIR)/%.brk : $(SRCDIR)/i18npool/source/breakiterator/data/%.txt \
+ 	$(call gb_Helper_abbreviate_dirs,\
+ 		$(call gb_ExternalExecutable_get_command,genbrk) \
+ 		$(if $(SYSTEM_ICU),,-i $(gb_UnpackedTarball_workdir)/icu/source/data/out/tmp) \
+-		-r $< -o $@ $(if $(findstring s,$(MAKEFLAGS)),> /dev/null))
++		-r $< -o $@ $(if $(findstring s,$(MAKEFLAGS)),> /dev/null) \
++		$(if $(filter AROS,$(OS)),&& $(gb_ICU_PRECOMMAND) \
++			$(WORKDIR_FOR_BUILD)/UnpackedTarball/icu/source/bin/icupkg$(gb_Executable_EXT_for_build) -tb $@ $@.be \
++			&& mv $@.be $@))
+ 	$(call gb_Trace_EndRange,$(subst $(WORKDIR)/,,$@),BRK)
+ 
+ # vim: set noet sw=4 ts=4:
+diff --git a/i18nutil/source/utility/paper.cxx b/i18nutil/source/utility/paper.cxx
+index 90fe36379..62e225bf6 100644
+--- a/i18nutil/source/utility/paper.cxx
++++ b/i18nutil/source/utility/paper.cxx
+@@ -241,7 +241,9 @@ PaperInfo PaperInfo::getSystemDefaultPaper()
+         if (bInitialized)
+             return aInstance;
+ 
+-#if ! defined(MACOSX) && ! defined(__EMSCRIPTEN__)
++// QRX OS One 64: no paperconf, and no pclose() in AROS's C library (the call aborted soffice.bin
++// when a document was created); the paper size comes from the locale below
++#if ! defined(MACOSX) && ! defined(__EMSCRIPTEN__) && ! defined(__AROS__)
+         // try libpaper
+         // #i78617# workaround missing paperconf command
+         FILE* pPipe = popen( "paperconf 2>/dev/null", "r" );
 diff --git a/idl/source/objects/types.cxx b/idl/source/objects/types.cxx
 index 56ee05400..bef68149f 100644
 --- a/idl/source/objects/types.cxx
@@ -3966,6 +4029,23 @@ index 5749ae787..955f49bb7 100644
      void PostPaint() const;
  
      const OUString& title() const { return m_sTitle; }
+diff --git a/vcl/unx/generic/printer/printerinfomanager.cxx b/vcl/unx/generic/printer/printerinfomanager.cxx
+index ff6970723..457bc1c30 100644
+--- a/vcl/unx/generic/printer/printerinfomanager.cxx
++++ b/vcl/unx/generic/printer/printerinfomanager.cxx
+@@ -834,6 +834,12 @@ void SystemQueueInfo::run()
+     char pBuffer[1024];
+     std::vector< OString > aLines;
+ 
++#ifdef __AROS__
++    // QRX OS One 64: no Unix print queues (lpstat, lpq) and no pclose() in AROS's C library: the
++    // unimplemented call aborted soffice.bin. The queue list stays empty.
++    (void)pBuffer;
++    return;
++#endif
+     /* Discover which command we can use to get a list of all printer queues */
+     for(const auto & rParm : aParms)
+     {
 diff --git a/vcl/vcl.common.component.aros b/vcl/vcl.common.component.aros
 new file mode 100644
 index 000000000..6f03bb105

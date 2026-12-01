@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- PawOffice's App Store icon: a page with a folded corner and the paw (128 px header: make-icon-header.py) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+ <path d="M120 40 H330 L410 120 V460 Q410 476 394 476 H120 Q104 476 104 460 V56 Q104 40 120 40 Z" fill="#FFFFFF" stroke="#C9C3BD" stroke-width="8"/>
+ <path d="M330 40 V108 Q330 120 342 120 H410 Z" fill="#F3E2D5" stroke="#C9C3BD" stroke-width="8" stroke-linejoin="round"/>
+ <g fill="#D8D2CC"><rect x="150" y="380" width="214" height="14" rx="7"/><rect x="150" y="414" width="160" height="14" rx="7"/></g>
+ <g transform="translate(152 120) scale(2.1)" fill="#E8772E">
+  <path d="M50 92 C30 92 18 80 22 66 C26 52 38 46 50 46 C62 46 74 52 78 66 C82 80 70 92 50 92 Z"/>
+  <ellipse cx="22" cy="38" rx="9" ry="12" transform="rotate(-25 22 38)"/>
+  <ellipse cx="40" cy="22" rx="9.5" ry="13" transform="rotate(-8 40 22)"/>
+  <ellipse cx="60" cy="22" rx="9.5" ry="13" transform="rotate(8 60 22)"/>
+  <ellipse cx="78" cy="38" rx="9" ry="12" transform="rotate(25 78 38)"/>
+ </g>
+</svg>

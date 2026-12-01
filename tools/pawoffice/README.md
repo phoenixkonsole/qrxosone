@@ -6,7 +6,12 @@ weil „LibreOffice“ eine Marke der The Document Foundation ist (siehe [Name](
 sind die von LibreOffice.
 
 Installiert als `APPS:pawoffice`, App-Store-Archiv `pawoffice-26.8.3.1-qrx64-<rev>.tar.xz`. Die Dateien innerhalb
-behalten die Namen von LibreOffice (`program/soffice.bin`, `share/…`). Stand und Fahrplan: [Stand](#stand-2026-11-29) unten.
+behalten die Namen von LibreOffice (`program/soffice.bin`, `share/…`). Stand und Fahrplan: [Stand](#stand-2026-12-01) unten.
+
+![PawOffice Writer auf QRXDesktop](../../docs/screenshots/pawoffice-writer-qrxdesktop.png)
+
+*PawOffice Writer auf QRXDesktop (QRX OS One 64, EC64-Referenzmaschine, 2 Kerne, 2 GB): ein Brief als Flat-ODT
+(`tests/Willkommen.fodt`) mit deutscher Oberfläche, aufgenommen mit `tests/run-desktop.sh` am 2026-12-01.*
 
 ## Aufbau
 
@@ -14,10 +19,12 @@ Quellen und Anpassungen sind getrennt:
 
 | Ort | Inhalt |
 | --- | --- |
-| `upstream/libreoffice/` | unveränderte Original-Archive (LibreOffice, 58 Fremdarchive, ICU, Boost, DejaVu), geprüft gegen Ubuntus `.dsc`, TDFs Signatur und LibreOffices `download.lst`, siehe dortiges README |
+| `upstream/libreoffice/` | unveränderte Original-Archive (LibreOffice, 58 Fremdarchive, ICU, Boost, DejaVu) und der deutsche Teil der Übersetzungen, geprüft gegen Ubuntus `.dsc`, TDFs Signatur und LibreOffices `download.lst`, siehe dortiges README |
 | `tools/pawoffice/patches/libreoffice-26.8.3.1-aros64.patch` | **alle** Änderungen an LibreOffice als ein Patch (erzeugt mit `mkpatch.sh`) |
 | `tools/pawoffice/runtimes/` | Patch für libc++: `std::random_device` auf AROS |
 | `tools/pawoffice/*.sh` | Bauskripte |
+| `tools/pawoffice/branding/` | eigene Bilder: Logo, Info-Dialog, Startbild (SVG, PNG daraus), App-Store-Symbol |
+| `tools/pawoffice/tests/` | Tests im Gast (`run-headless.sh`, `run-desktop.sh`, `Willkommen.fodt`) und Proben |
 
 Wiederverwendet, nicht kopiert:
 
@@ -46,6 +53,13 @@ tools/pawoffice/configure.sh         # autogen.input.aros64
 tools/pawoffice/build.sh             # Linux-Werkzeuge, dann alles für m68k64, RTTI-Tabelle, soffice.bin
 tools/pawoffice/package-appstore.sh OUT 1
 ```
+
+Deutsche Oberfläche: `autogen.input.aros64` baut `--with-lang=de` (dazu immer en-US). Die Übersetzungen liegen als
+Auszug in `upstream/libreoffice/libreoffice-translations-de-26.8.3.1.tar.xz`; `make-translations-de.sh` macht ihn
+reproduzierbar aus Ubuntus vollem Übersetzungsarchiv (geprüft gegen die `.dsc`), `prepare.sh` legt ihn dorthin, wo
+`make` das Übersetzungsarchiv erwartet (`src/libreoffice-translations-26.8.3.1`, Link `translations`). Das Start-Skript
+setzt `LANG=de_DE.UTF-8`, wenn `ENV:LANG` fehlt (`SetEnv LANG en_US.UTF-8` gibt die englische Oberfläche).
+Eigene Bilder (Logo, Info-Dialog, Startbild, App-Store-Symbol) in `branding/`, über `--with-branding` (`configure.sh`).
 
 Hostpakete (Ubuntu 24.04): `meson` ≥ 1.4 (pip), `gperf flex bison xsltproc gawk nasm zip unzip libxml2-utils
 gettext libglib2.0-dev-bin libcairo2-dev fontforge python3-fontforge`.
@@ -86,6 +100,18 @@ Die Symlinks im Archiv `m68k64-llvm-22.1.2-cxxrt` zeigen auf `ec64-llvm-22.1.2/�
 C-Code statt ELF-Objekt, weil `genccode` keine Big-Endian-Objekte vom x86-Host schreibt), epoxy (kein GLX/EGL),
 liborcus (Datei lesen statt `mmap`), argon2 (nur statisch).
 
+**Big Endian im Cross-Bau** (der Host ist x86-64, das Ziel m68k64): Werkzeuge, die auf dem Host Binärdaten für
+das Ziel schreiben, schreiben die Byte-Reihenfolge des Hosts. ICU lehnte die Umbruchdaten deshalb ab
+(`U_INVALID_FORMAT_ERROR`), jeder Wort- und Zeilenumbruch scheiterte, und Writer lud kein Dokument mit Text in einer
+Sprache: der Import lief, das Dokument blieb leer, die PDF-Ausgabe scheiterte mit `0xc10`, im Fenster schloss sich das
+Dokument wieder. Behoben: `i18npool/CustomTarget_breakiterator.mk` dreht die Regeln von `genbrk` mit `icupkg -tb` um,
+und `pkg_gencmn` (ICU-Patch) schreibt in die Inhaltstabelle der gemeinsamen Daten (ICUs eigene und die von
+LibreOffice) `U_IS_BIG_ENDIAN` usw. statt der Zahlen des Hosts. Noch offen ist dasselbe für die Sortierregeln von
+`gencoll_rule` (Katalanisch, Ungarisch, CJK u. a.; Deutsch braucht sie nicht).
+
+**Ohne `pclose()`** (die C-Bibliothek von AROS hat es nicht, der Aufruf bricht ab): keine Druckerwarteschlangen über
+`lpstat`/`lpq` (`printerinfomanager.cxx`), kein `paperconf` (`paper.cxx`, das Papierformat kommt aus dem Gebietsschema).
+
 **sal** (die Systemschicht): `osl/endian.h`, `sal/config.h`, `sal/alloca.h`, `sal/osl/unx/system.hxx`,
 `time.cxx` (`tm_gmtoff`), `signal.cxx`.
 
@@ -116,23 +142,21 @@ kein Python, keine Erweiterungen, keine Datenbank, kein Skia/OpenGL, keine Hilfe
 (keine Relokation von Bibliotheken beim Start); nur geänderte Pixel werden kopiert; Mausbewegungen werden zusammengefasst.
 `--enable-mergelibs` ist bewusst aus: es spart nur dynamische Relokationen, die es hier nicht gibt.
 
-## Stand (2026-11-29)
+## Stand (2026-12-01)
 
 | Schritt | Stand |
 | --- | --- |
-| Quellen beschaffen, prüfen (SHA-256, GPG), im Repository | fertig |
-| Toolchain, libc++ mit Lokalisierung und `random_device`, geteilte Bibliotheken (21) | gebaut |
-| `configure` für `m68k64-unknown-aros` | läuft durch |
-| Linux-Werkzeuge (cross-toolset) | gebaut |
-| Bau für m68k64: alle Bibliotheken | **gebaut** |
-| `soffice.bin` linken | **gelinkt**: 208 MB Code, 64 MB Rodata; 19 statt 449.066 Abschnitte (`merge-except.ld`, `--force-group-allocation`), gestrippt 492 MB |
-| App-Store-Archiv | `pawoffice-26.8.3.1-qrx64-1.tar.xz` (bis 2026-11-30 `libreoffice-…`: 80,6 MB, installiert 575 MB); noch nicht im Katalog, noch kein Release |
+| Quellen beschaffen, prüfen (SHA-256, GPG), im Repository | fertig, mit deutschen Übersetzungen |
+| Toolchain, libc++ mit Lokalisierung und `random_device`, geteilte Bibliotheken (21) | gebaut, mit Hardware-FPU |
+| `configure` für `m68k64-unknown-aros` | läuft durch (`--with-lang=de`, `--with-branding`) |
+| Bau für m68k64, `soffice.bin` | **gebaut**: 19 statt 449.066 Abschnitte (`merge-except.ld`, `--force-group-allocation`) |
 | UNO-Brücke | ABI-Test im Gast: PASS |
-| **Start im Gast** (EC64-Referenzmaschine, 2 Kerne, 2 GB, HostFS) | **läuft**: `soffice.bin --headless --convert-to pdf` schreibt `hello.pdf` (2026-12-01: eine Seite, Text und Umlaute richtig, „PawOffice 26.8.3.1 (M68K64)“, vom Start bis zur Datei unter einer Minute); danach ein Absturz beim Beenden (`tests/run-headless.sh`, `QRX_HOSTFS=1`) |
-| VCL-Plugin (Fenster) | übersetzt und gelinkt, im Gast nicht getestet |
+| Umwandeln ohne Fenster (`tests/run-headless.sh`, HostFS) | **läuft**: Text, RTF und Flat-ODT nach PDF und Text, sauberes Beenden |
+| **Writer im Fenster auf QRXDesktop** (`tests/run-desktop.sh`) | **läuft**: Dokument geladen und dargestellt, deutsche Oberfläche, nach etwa 90 s ab Systemstart (Bild oben) |
+| App-Store-Archiv | `pawoffice-26.8.3.1-qrx64-1.tar.xz`, im Katalog (`arch m68k64`) mit eigenem Symbol; das Archiv muss noch am Release `appstore-pawoffice-26.8.3.1-1` hängen |
 
-Im Gast gefunden und behoben (2026-11-29), jeweils mit `tests/segrun.c` (Rückverfolgung bei einem Absturz) und den
-Proben in `tests/`:
+Im Gast gefunden und behoben (2026-11-29 bis 2026-12-01), jeweils mit `tests/segrun.c` (Rückverfolgung bei einem
+Absturz), den Debug-Ausgaben in der Ladekette und den Proben in `tests/`:
 
 - Programmpfad von dos.library (`sal/osl/unx/arosexe.c`); `realpath()` von AROS liefert für jeden Unix-Pfad NULL mit
   errno 0: `solenv/gbuild/platform/aros/include/stdlib.h` leitet alle Aufrufe auf `qrx_lo_realpath` um (sonst war jede
@@ -140,38 +164,30 @@ Proben in `tests/`:
 - `sysconf(_SC_PAGESIZE)` ist 0 unter AROS: `osl_readLine` teilte durch null (`unistd.h`-Überlagerung, 4096).
 - Benutzerprofil in `ENVARC:libreoffice/4` (`XDG_CONFIG_HOME` oder ENVARC:, Heimat `HOME` oder SYS:); keine
   IPC-Pipe (keine Unix-Sockets; der Fehler kam als `BE_PATHINFO_MISSING`); keine Signal-Handler (kein `sigaction`).
-- Zwei Fehler im m68k64-Compiler, die dieser Zweig in `llvm-22.1.2-m68k64.patch` schon behoben hat:
-  `subx` nach `cmp` las ein veraltetes X-Flag (`indexOf` lieferte Unsinn, Tests `setcs-carry`), und mit
-  Stack-Schutz ging die Zweitkopie des Ergebnisses nach A0 verloren (`unordered_map::operator[]` in `PathSettings`
-  gab einen falschen Zeiger zurück, Test `ssp-return`). LibreOffice muss mit dem Compiler dieses Zweigs gebaut sein.
-
 - Kein `/dev/urandom` (ein Datenträger DEV: unter AROS): Zufall über `getentropy()`; Temporärverzeichnis `T:` statt
   `/tmp`; `createPath` lief bei einem fehlenden Datenträger in eine Endlosrekursion (Stapelüberlauf).
-- FFS kann LibreOffice nicht tragen: das Benutzerprofil hat Namen bis 64 Zeichen, und das AROS 64 vom 2026-11-24
-  stürzte bei Namen über 40 Zeichen im Dateisystem ab (auf diesem Zweig behoben, 21aa2dd). Der Test läuft auf HostFS.
-- Ein dritter Compilerfehler, behoben in `llvm-22.1.2-m68k64.patch` (Test `sibcall-struct`): ein Tail-Call gab ein
-  kleines Struct-Argument als `int` ungeändert weiter (falsche Slot-Hälfte); `SwNodes::InsertNode` reichte so `SysBase`
-  als Index an `BigPtrArray::Insert` weiter.
+- Drei Fehler im m68k64-Compiler, behoben in `llvm-22.1.2-m68k64.patch` dieses Zweigs: `subx` nach `cmp` las ein
+  veraltetes X-Flag (Test `setcs-carry`), mit Stack-Schutz ging die Zweitkopie des Ergebnisses nach A0 verloren (Test
+  `ssp-return`), und ein Tail-Call gab ein kleines Struct-Argument als `int` aus der falschen Slot-Hälfte weiter (Test
+  `sibcall-struct`; `SwNodes::InsertNode` reichte so `SysBase` als Index an `BigPtrArray::Insert`).
+- FFS kann LibreOffice nicht tragen: Namen bis 64 Zeichen im Benutzerprofil, das AROS 64 vom 2026-11-24 stürzte bei
+  Namen über 40 Zeichen im Dateisystem ab (behoben in 21aa2dd). Die Tests laufen auf HostFS.
+- `pclose()` fehlt (Abbruch beim Anlegen eines Dokuments): Druckerwarteschlangen und `paperconf` aus.
+- Byte-Reihenfolge der ICU-Daten (siehe [Was der Patch ändert](#was-der-patch-ändert)): der Grund, warum kein
+  Dokument mit Text lud.
+- „Semaphore in an illegal state“ (Alert `0x81000008`) beim Beenden: das statische Initialisieren von Mutex und
+  Bedingungsvariable in AROS' `pthread` war nicht atomar (zwei Threads bauten dieselbe Semaphore). Behoben im
+  AROS-Patch (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64.patch`, unter `Forbid()` und erneut geprüft); der
+  frühere „Absturz in `DeInitVCL()`“ war eine Folge von SegRun (die statischen Destruktoren liefen nach `UnLoadSeg`).
 
-Offen in dieser Reihenfolge:
+Offen:
 
-1. Der Absturz beim Beenden nach der Umwandlung: in `DeInitVCL()` beim Abbau der Schriftsammlung
-   (`PhysicalFontFace` → `hb_face_destroy` → `free`), nachdem die PDF-Datei geschrieben ist; der freigegebene Zeiger
-   liegt im statischen Speicher des Programms. Die mmap-Nachbildung des GIMP-Stapels allein ist es nicht
-   (`tests/mmapprobe.c`: `posix_memalign`/`free` und `mmap`/`munmap` einer Schriftdatei laufen). Selten hängt ein
-   Lauf vorher in einer Schleife außerhalb des Programms: dazu passten die SMP-Fehler im alten AROS-64-Kern (87ebaa4).
-   Mit dem AROS 64 aus f5fa148 bleibt der Absturz beim Beenden an derselben Stelle: er ist kein SMP-Fehler.
-2. Die Oberfläche im Fenster (`vcl/aros`) auf dem 64-Bit-Desktop.
-3. **Lange Dateinamen**: Paket (19 Dateien über 30 Zeichen) und Benutzerprofil (bis 64 Zeichen) brauchen ein
-   Dateisystem mit langen Namen. Im Test ist das HostFS (`qrxhostfs-handler` und `qrxboot` dieses Zweigs); der App
-   Store muss LibreOffice dorthin (oder auf SFS) installieren, nicht auf FFS.
-4. **Speicher**: `qrxboot` startet das 64-Bit-System nur mit bis zu 2048 MB (3072 MB und mehr bleiben vor der ersten
-   Ausgabe stehen); LibreOffice braucht davon etwa 600 MB für das Programm.
-5. Geschwindigkeit messen; Gleitkomma in Hardware (`-mhard-float`, die FPU des 68100EC64, Compiler dieses Zweigs)
-   statt in Software, dann auch für die Bibliotheken des GIMP-Stapels.
-6. Deutsch als Oberflächensprache, Kryptographie (OpenSSL), Stack-Schutz aus (`-fno-stack-protector`, kostet Zeit).
-7. liblangtag sucht seine Daten unter `/usr/local/share` (nur Warnungen); beim Erzeugen einer Fehlermeldung stürzt
-   `LanguageTag::getGlibcLocaleString` ab (erst nach dem Neubau mit dem Compiler dieses Zweigs wieder prüfen).
+1. **Lange Dateinamen**: Paket (19 Dateien über 30 Zeichen) und Benutzerprofil (bis 64 Zeichen) brauchen ein
+   Dateisystem mit langen Namen (HostFS, SFS oder FFS mit 21aa2dd); der App Store muss PawOffice dorthin installieren.
+2. **Speicher**: `qrxboot` startet das 64-Bit-System nur mit bis zu 2048 MB; PawOffice braucht davon etwa 600 MB.
+3. Sortierregeln aus `gencoll_rule` in Big Endian (siehe oben), Kryptographie (OpenSSL), Druck (kein CUPS: über
+   PDF-Export), `shellexec`/`cmdmail` (brauchen `pclose`), die deutsche Rechtschreibprüfung (Wörterbücher).
+4. Geschwindigkeit messen; Stack-Schutz aus (`-fno-stack-protector`, kostet Zeit).
 
 ## Test der UNO-Brücke im Gast
 
@@ -207,5 +223,6 @@ eine Distribution (neue Plattform, neue UNO-Brücke, neue Oberfläche, fehlende 
 Python); Abwandlungen wie Collabora tragen eigene Namen. Mit einem eigenen Namen und der Herkunftsangabe ist man auf
 der sicheren Seite. (Die Markenrichtlinie der TDF war aus der Bauumgebung nicht abrufbar.)
 
-Noch zu tun: die Bilder der Marke LibreOffice (Logo, Startbild, Info-Dialog unter `instdir/program`, das Branding
-aus `icon-themes`/`brand`) durch eigene ersetzen (`--with-branding=DIR`) – ohne Fenster werden sie nicht gezeigt.
+Die Bilder der Marke LibreOffice (Logo, Startbild, Info-Dialog) sind durch eigene ersetzt (`branding/`, Pfote statt
+LibreOffice-Logo, mit „basiert auf LibreOffice“), über `--with-branding` in `configure.sh`; das App-Store-Symbol
+(`branding/pawoffice-icon.svg`) liegt als `icon_pawoffice.h` in `tools/armithlon/appstore`.
