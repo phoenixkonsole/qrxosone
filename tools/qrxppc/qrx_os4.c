@@ -240,11 +240,18 @@ qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint
 
 /* -------------------------------------------------------------- interfaces */
 
+/* a library's name in the SDK's tables, with or without its drawer ("gadgets/layout.gadget") */
+static int same_lib(const char *table, const char *name)
+{
+    const char *a = strrchr(table, '/'), *b = strrchr(name, '/');
+    return !strcmp(table, name) || !strcmp(a ? a + 1 : table, b ? b + 1 : name);
+}
+
 static int find_def(const char *openname, const char *iface)
 {
     uint32_t i;
     for (i = 0; i < QRX_OS4_NIFACEDEFS; i++)
-        if (!strcmp(qrx_os4_ifacedefs[i].openname, openname) && !strcmp(qrx_os4_ifacedefs[i].iface, iface))
+        if (same_lib(qrx_os4_ifacedefs[i].openname, openname) && !strcmp(qrx_os4_ifacedefs[i].iface, iface))
             return (int)i;
     return -1;
 }
@@ -254,7 +261,7 @@ static int find_openname(const char *openname)
 {
     uint32_t i;
     for (i = 0; i < QRX_OS4_NIFACEDEFS; i++)
-        if (!strcmp(qrx_os4_ifacedefs[i].openname, openname))
+        if (same_lib(qrx_os4_ifacedefs[i].openname, openname))
             return 1;
     return 0;
 }
@@ -1178,6 +1185,8 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     }
     if (qrx_os4_gfx_method(m, o, lib, name, r))
         return 1;
+    if (qrx_os4_reaction_method(m, o, lib, name, r))
+        return 1;
     if (!strcmp(lib, "intuition") && qrx_os4_boopsi_method(m, o, name, r))
         return 1;
     if (!strcmp(lib, "intuition") && (!strcmp(name, "AddGadget") || !strcmp(name, "RemoveGadget") ||
@@ -1337,6 +1346,16 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         if (st)
             qrx_mos_wr32(m, st, v);
         *r = v;
+        return 1;
+    }
+    if (!strcmp(lib, "exec") && !strcmp(name, "SetMethod")) {
+        /* (interface, offset, function): the old entry back */
+        uint32_t ifc = qrx_os4_arg(m, 1), off = qrx_os4_arg(m, 2);
+        *r = 0;
+        if (ifc && off < 4096u) {
+            *r = qrx_mos_rd32(m, ifc + off);
+            qrx_mos_wr32(m, ifc + off, qrx_os4_arg(m, 3));
+        }
         return 1;
     }
     if (!strcmp(lib, "exec") && !strncmp(name, "ItemPool", 8)) {
