@@ -423,7 +423,10 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   `ERROR_SEEK_ERROR`). Jetzt geht eine noch offene Datei mit ihrem letzten `Close` (`apitest` prüft
   das).
 
-  Grenzen: Unter der verschachtelten Emulation rendert BlueFox' Audio-Graph nur etwa halb so schnell,
+  Mit dem schnelleren 68100EC64-JIT der Engine (Stand 2026-12-01 abends, `qrx_ec64_run` neu gebaut)
+  spielt der WebAudio-Test in Echtzeit: die vier Töne (523/659/784/1047 Hz, je 0,45 s) stehen in
+  1,88 s, ohne Unterläufe (die Aufnahme oben ist von diesem Lauf).
+  Vorher (älterer JIT): BlueFox' Audio-Graph rendert nur etwa halb so schnell,
   wie der Ton abläuft; 2 s WebAudio werden 3,7 s mit vielen kurzen Lücken (Unterläufe), und die
   3,2 s des `<audio>`-Beispiels verteilen sich auf 45 s. Einmal stürzte QRXMorphOS während eines
   solchen Laufs in exec `ReleaseSemaphore` ab (Privilege violation); ein zweiter Lauf lief durch, die
