@@ -31352,7 +31352,7 @@ index e1ee66f08a..d43150ab63 100644
      if (port->mp_SigTask)
      {
 diff --git a/rom/exec/releasesemaphore.c b/rom/exec/releasesemaphore.c
-index 8cdd3da954..ae20e5e80c 100644
+index 8cdd3da954..5c2222a819 100644
 --- a/rom/exec/releasesemaphore.c
 +++ b/rom/exec/releasesemaphore.c
 @@ -10,9 +10,40 @@
@@ -31396,7 +31396,16 @@ index 8cdd3da954..ae20e5e80c 100644
  /*****************************************************************************/
  #undef  Exec
  #ifdef UseExecstubs
-@@ -72,7 +103,8 @@
+@@ -60,6 +91,8 @@
+ 
+     struct TraceLocation tp = CURRENT_LOCATION("ReleaseSemaphore");
+     struct Task *ThisTask = GET_THIS_TASK;
++    ULONG alert = 0;   /* raised after the spinlock is dropped: the alert's own path (UserAlert ->
++                        * AllocMem -> OpenLibrary -> lddemon's ObtainSemaphore) takes it again */
+ 
+     /* We can be called from within exec's pre-init code. It's okay. */
+     if (!ThisTask)
+@@ -72,7 +105,8 @@
          return;
  
      /* Protect the semaphore structure from multiple access. */
@@ -31406,7 +31415,16 @@ index 8cdd3da954..ae20e5e80c 100644
  
      /* Release one on the nest count */
      sigSem->ss_NestCount--;
-@@ -135,6 +167,7 @@
+@@ -93,7 +127,7 @@
+                 If it is not, there is a chance that the semaphore
+                 is corrupt. It will be afterwards anyway :-)
+             */
+-            Alert( AN_SemCorrupt );
++            alert = AN_SemCorrupt;
+         }
+ #endif
+ 
+@@ -135,6 +169,7 @@
                      if( ((IPTR)sr->sr_Waiter & SM_SHARED) == SM_SHARED )
                      {
                          Remove((struct Node *)sr);
@@ -31414,7 +31432,7 @@ index 8cdd3da954..ae20e5e80c 100644
  
                          /* Clear the bit, and update the owner count */
                          sr->sr_Waiter = (APTR)((IPTR)sr->sr_Waiter & ~1);
-@@ -143,7 +176,8 @@
+@@ -143,7 +178,8 @@
                          if(sr->sr_Waiter != NULL)
                          {
                              /* This is a task, signal it */
@@ -31424,7 +31442,7 @@ index 8cdd3da954..ae20e5e80c 100644
                          }
                          else
                          {
-@@ -163,12 +197,14 @@
+@@ -163,12 +199,14 @@
  
                  /* Only awaken the first of the nodes */
                  Remove((struct Node *)sr);
@@ -31440,13 +31458,21 @@ index 8cdd3da954..ae20e5e80c 100644
                  }
                  else
                  {
-@@ -199,7 +235,8 @@
+@@ -195,11 +233,15 @@
+             This can't happen. It means that somebody has released
+             more times than they have obtained.
+         */
+-        Alert( AN_SemCorrupt );
++        alert = AN_SemCorrupt;
      }
  
      /* All done. */
 -    Permit();
 +    SEMAPHORE_UNLOCK();
 +    LOCAL_PERMIT();
++
++    if (alert)
++        Alert(alert);
  
      AROS_LIBFUNC_EXIT
  } /* ReleaseSemaphore */

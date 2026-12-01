@@ -341,8 +341,10 @@ version is kept (it also covers rwlocks and makes the semaphore valid last).
 `build-pthread.sh` names the pthread part of this patch in `lib/libpthread.qrx` (a hash) and rebuilds only when that
 differs, so a later pthread fix reaches SDKs that have an older one (ARES AV, `tools/aresav/build-deps.sh`).
 
-Still open in exec: `ReleaseSemaphore` raises its alerts while it holds `ExecSemaphoreLock`, so any
-`AN_SemCorrupt` stops the whole machine instead of showing a requester.
+Done (2026-12-01): `ReleaseSemaphore` raised its alerts while it held `ExecSemaphoreLock`, so any
+`AN_SemCorrupt` stopped the whole machine instead of showing a requester. It now notes the alert and raises it after
+`SEMAPHORE_UNLOCK()`/`LOCAL_PERMIT()` (`rom/exec/releasesemaphore.c`; the other users of the lock raise theirs
+outside it already). Kernel (core.elf) rebuilt and booted with two cores.
 
 ## SMP: per-core data in one instruction, IPI senders that do not wait for each other (2026-11-30)
 
