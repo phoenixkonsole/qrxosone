@@ -2158,7 +2158,50 @@ FN(u_UpdateWindow) {
     if (x && x->dirty && is_visible(w, x)) win_send(w, x->h, WM_PAINT, 0, 0);
     return 1;
 }
+/* The MDI client window: WM_MDICREATE makes a child of it (MFC's CMDIFrameWnd games create their
+   view so and then size it: Monster Truck Madness, Hellbender), WM_MDIGETACTIVE names the last one.
+   No cascading, tiling or window menu. */
+static uint32_t g_mdi_active;
+static void mdi_str(qwin *w, uint32_t p, wchar16 *out, int max)
+{
+    out[0] = 0;
+    if (p < 0x10000u) return;
+    if (x86_rd8(&w->cpu, p + 1)) {                            /* SendMessageA: an ANSI string */
+        char b[256]; int i;
+        for (i = 0; i < 255 && i < max - 1 && (b[i] = (char)x86_rd8(&w->cpu, p + (uint32_t)i)); i++) ;
+        b[i] = 0; a2w(out, b, max);
+    } else qw_rd_wstr(w, p, out, max);
+}
+FN(h_MDIClientProc) {
+    switch (a[1]) {
+    case 0x0220: {                                             /* WM_MDICREATE: MDICREATESTRUCT */
+        uint32_t mc = a[3], cn = mc ? RD32(mc) : 0, h;
+        qwnd *cl = W(w, a[0]);
+        qclass *c;
+        static wchar16 cname[64], title[QW_WTEXT];
+        int32_t x, y, cx, cy;
+        if (!mc || !cl) return 0;
+        if (cn < 0x10000u) c = find_class(w, cn, NULL);
+        else { mdi_str(w, cn, cname, 64); c = find_class(w, 0, cname); }
+        if (!c) { qw_log(w, "WM_MDICREATE: unknown class"); return 0; }
+        mdi_str(w, RD32(mc + 4), title, QW_WTEXT);
+        x = (int32_t)RD32(mc + 12); y = (int32_t)RD32(mc + 16); cx = (int32_t)RD32(mc + 20); cy = (int32_t)RD32(mc + 24);
+        if ((uint32_t)x == CW_USEDEFAULT) { x = 0; y = 0; }
+        if ((uint32_t)cx == CW_USEDEFAULT || cx <= 0) { cx = cl->cw; cy = cl->ch; }
+        h = create_window(w, 0x40u /* WS_EX_MDICHILD */, c, title, RD32(mc + 28) | WS_CHILD | WS_VISIBLE | 0x04000000u /* CLIPSIBLINGS */,
+                          x, y, cx, cy, a[0], 0, RD32(mc + 8), mc);
+        if (h) g_mdi_active = h;
+        return h; }
+    case 0x0221: if (a[2] == g_mdi_active) g_mdi_active = 0; { uint32_t b[1]; b[0] = a[2]; return u_DestroyWindow(w, b); }   /* WM_MDIDESTROY */
+    case 0x0222: if (W(w, a[2])) g_mdi_active = a[2]; return 0;                          /* WM_MDIACTIVATE */
+    case 0x0229: if (a[3]) WR32(a[3], 0); return W(w, g_mdi_active) ? g_mdi_active : 0;  /* WM_MDIGETACTIVE */
+    case 0x0223: case 0x0224: case 0x0225: case 0x0226: case 0x0227: case 0x0228:
+    case 0x0230: case 0x0234: return 0;                                              /* restore, next, maximize, tile ... menus */
+    default: return def_window_proc(w, a[0], a[1], a[2], a[3]);
+    }
+}
 FN(u_DefWindowProcW) { return def_window_proc(w, a[0], a[1], a[2], a[3]); }
+uint32_t qw_def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp) { return def_window_proc(w, h, msg, wp, lp); }
 FN(u_DefDlgProcW) { return dlg_proc(w, a); }
 FN(u_CallWindowProcW) { return qw_call(w, a[0], 4, a[1], a[2], a[3], a[4]); }
 FN(u_SendMessageW) { return win_send(w, a[0], a[1], a[2], a[3]); }
@@ -2292,8 +2335,20 @@ FN(u_RedrawWindow) {
     }
     return 1;
 }
-FN(u_GetClientRect) { qwnd *x = W(w, a[0]); if (!x) return 0; wnd_rect(w, x, a[1], 1); return 1; }
-FN(u_GetWindowRect) { qwnd *x = W(w, a[0]); if (!x) return 0; wnd_rect(w, x, a[1], 0); return 1; }
+/* GetDesktopWindow's window is the screen: programs centre themselves with its rectangle
+   (Monster Truck Madness, Gex), and a failed call left them reading an unset RECT */
+FN(u_GetSystemMetrics);
+static int desktop_rect(qwin *w, uint32_t h, uint32_t r)
+{
+    uint32_t q[1];
+    if (h != 0x0000FFF0u || !r) return 0;
+    q[0] = 0; WR32(r + 8, u_GetSystemMetrics(w, q));
+    q[0] = 1; WR32(r + 12, u_GetSystemMetrics(w, q));
+    WR32(r, 0); WR32(r + 4, 0);
+    return 1;
+}
+FN(u_GetClientRect) { qwnd *x = W(w, a[0]); if (desktop_rect(w, a[0], a[1])) return 1; if (!x) return 0; wnd_rect(w, x, a[1], 1); return 1; }
+FN(u_GetWindowRect) { qwnd *x = W(w, a[0]); if (desktop_rect(w, a[0], a[1])) return 1; if (!x) return 0; wnd_rect(w, x, a[1], 0); return 1; }
 /* top-level windows: Windows clamps every size change to the WM_GETMINMAXINFO tracking limits */
 static void minmax_clamp(qwin *w, qwnd *x, int *ow, int *oh)
 {
@@ -3373,7 +3428,7 @@ const qhle qw_user32[] = {
     U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
     U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_EditProc", h_EditProc, 4),
     U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
-    U("qrx_MenuProc", h_MenuProc, 4),
+    U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4),
     { NULL, NULL, 0, NULL }
 };
 
@@ -3384,6 +3439,7 @@ void user_init(qwin *w)
         { "#32770", "qrx_DialogProc", B_DIALOG, 30 }, { "ListBox", "qrx_ListBoxProc", B_LISTBOX, 0 }, { "ScrollBar", "qrx_ScrollBarProc", B_SCROLLBAR, 0 },
         { "ComboBox", "qrx_ListBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
         { "msctls_progress32", "qrx_StaticProc", B_STATIC, 0 },          /* comctl32 progress bar: shown as an empty static for now */
+        { "MDIClient", "qrx_MDIClientProc", B_NONE, 0 },                  /* MFC's CMDIFrameWnd (Monster Truck Madness, Hellbender) */
     };
     unsigned i;
     w->caption_h = 19; w->frame_w = 3; w->menu_bar_h = 19;

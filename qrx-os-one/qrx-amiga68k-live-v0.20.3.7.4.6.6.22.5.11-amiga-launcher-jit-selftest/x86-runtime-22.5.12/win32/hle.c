@@ -452,6 +452,11 @@ int qw_run(qwin *w)
         qw_log(w, "x86 runs on the host door");
     }
     f = w->cpu.fault ? w->cpu.fault : x86_run(c, 0xFFFFFFFFu);
+    {
+        extern int qw_seh_cpu_fault(qwin *w);
+        int n = 0;
+        while (f && !w->exiting && n++ < 100000 && qw_seh_cpu_fault(w)) f = x86_run(c, 0xFFFFFFFFu);
+    }
     if (f && !w->exiting) {
         char d[400];
         x86_describe_fault(c, d, sizeof(d));
