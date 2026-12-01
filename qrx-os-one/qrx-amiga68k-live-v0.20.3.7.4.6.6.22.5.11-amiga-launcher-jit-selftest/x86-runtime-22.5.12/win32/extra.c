@@ -16,8 +16,8 @@
 #define UNUSED (void)w; (void)a
 
 /* ------------------------------------------------------------------ environment */
-#define QW_MAXENV 64
-static char g_env[QW_MAXENV][256];
+#define QW_MAXENV 128
+static char g_env[QW_MAXENV][1024];
 static uint32_t g_envguest[QW_MAXENV];     /* getenv() results live in guest memory */
 
 static int env_find(const char *name)
@@ -77,6 +77,7 @@ FN(x_GetEnvironmentVariableA) {
 FN(x_GetEnvironmentVariableW) {
     wchar16 t[128];
     char n[128];
+    if (!a[0]) { w->last_error = 203; return 0; }
     const char *v;
     uint32_t L, k;
     qw_rd_wstr(w, a[0], t, 128); w2a(n, t, 128);
@@ -87,8 +88,16 @@ FN(x_GetEnvironmentVariableW) {
     for (k = 0; k <= L; k++) x86_wr16(C, a[1] + k * 2, (uint8_t)v[k]);
     return L;
 }
+FN(x_SetEnvironmentVariableW) {
+    wchar16 t[1000];
+    char n[128], v[1000];
+    qw_rd_wstr(w, a[0], t, 128); w2a(n, t, 128);
+    if (a[1]) { qw_rd_wstr(w, a[1], t, 1000); w2a(v, t, 1000); }
+    qw_env_set(n, a[1] ? v : NULL);
+    return 1;
+}
 FN(x_SetEnvironmentVariableA) {
-    char n[128], v[256];
+    char n[128], v[1000];
     qw_rd_str(w, a[0], n, sizeof(n));
     if (a[1]) qw_rd_str(w, a[1], v, sizeof(v));
     qw_env_set(n, a[1] ? v : NULL);
@@ -416,7 +425,7 @@ const qhle qw_extra[] = {
     K("DebugBreak", x_ok0, 0), K("lstrcatA", x_lstrcatA, 2), K("FileTimeToSystemTime", x_FileTimeToSystemTime, 2),
     K("CreateThread", x_CreateThread, 6), K("ExitThread", x_ExitThread, 1),
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),
-    U("WinHelpA", x_ok1, 4), U("PostThreadMessageA", x_ok1, 4), U("GetWindowPlacement", x_ok0, 2), U("SetWindowPlacement", x_ok1, 2),
+    U("WinHelpA", x_ok1, 4), U("PostThreadMessageA", x_ok1, 4), U("SetWindowPlacement", x_ok1, 2),
     { "comdlg32", "GetOpenFileNameA", 1, x_ok0 }, { "comdlg32", "GetSaveFileNameA", 1, x_ok0 }, { "comdlg32", "CommDlgExtendedError", 0, x_ok0 },
     K("GetEnvironmentStrings", x_GetEnvironmentStrings, 0), K("SetStdHandle", x_ok1, 2), K("GetConsoleMode", x_ok0, 2),
     K("SetConsoleMode", x_ok1, 2), K("WriteConsoleA", x_WriteConsoleA, 5), K("ReadConsoleInputA", x_ok0, 4),
@@ -431,7 +440,7 @@ const qhle qw_extra[] = {
     W_("midiOutPrepareHeader", x_MidiFail, 3), W_("midiOutUnprepareHeader", x_ok0, 3), W_("midiOutReset", x_ok0, 1),
 
     K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
-    K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("FormatMessageA", x_ok0, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
+    K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_ok0, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
     K("GetCPInfo", x_GetCPInfo, 2), K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),
     U("MapVirtualKeyExA", x_ok0, 3),
     K("IsDBCSLeadByteEx", x_ok0, 2), K("SetHandleInformation", x_ok1, 3), K("SetPriorityClass", x_ok1, 2),
