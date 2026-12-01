@@ -12,6 +12,9 @@
 #include "qrx_ppc_door.h"
 qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns);
 int qrx_ppc_door_active(void);
+void qrx_ppc_door_flush(void);
+#include "qrx_ppc_a64.h"
+static uint32_t a64_flush_gen;          /* qrx_mos_jit_flush: the AArch64 JIT's translations are stale */
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -659,6 +662,8 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
 
 void qrx_mos_jit_flush(qrx_mos_t *m)
 {
+    qrx_ppc_door_flush();               /* the host's translations behind the PowerPC door too */
+    a64_flush_gen++;
 #ifdef QRX_MOS_JIT
     if (m->jit)
         qrx_jit64_flush((qrx_jit64_t *)m->jit);
@@ -1146,14 +1151,24 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
                     QRX_D(1), QRX_A(0), QRX_A(1), m->ppc.cpu.lr);
         return 0;
     }
-    if (m->trace && f->sysv)
-        qrx_mos_log(m, "%s/%s (SysV) r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x",
-                    lib->def->name, f->name, QRX_R(4), QRX_R(5), QRX_R(6), QRX_R(7), QRX_R(8));
-    else if (m->trace)
-        qrx_mos_log(m, "%s/%s D0=%08x D1=%08x D2=%08x A0=%08x A1=%08x A2=%08x",
-                    lib->def->name, f->name, QRX_D(0), QRX_D(1), QRX_D(2),
-                    QRX_A(0), QRX_A(1), QRX_A(2));
-    r = f->fn(m);
+    {
+        /* --tracelib: only these libraries' calls (a comma separated list) */
+        int was = m->trace;
+        if (!was && m->tracelib[0] && strstr(m->tracelib, lib->def->name))
+            m->trace = 1;
+        if (m->trace && f->sysv)
+            qrx_mos_log(m, "%s/%s (SysV) r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x",
+                        lib->def->name, f->name, QRX_R(4), QRX_R(5), QRX_R(6), QRX_R(7), QRX_R(8));
+        else if (m->trace)
+            qrx_mos_log(m, "%s/%s D0=%08x D1=%08x D2=%08x A0=%08x A1=%08x A2=%08x",
+                        lib->def->name, f->name, QRX_D(0), QRX_D(1), QRX_D(2),
+                        QRX_A(0), QRX_A(1), QRX_A(2));
+        r = f->fn(m);
+        if (m->trace)
+            qrx_mos_log(m, "  -> %08x%s", r, f->sysv ? " (SysV)" : "");
+        m->trace = was;
+        return r;
+    }
     if (m->trace)
         qrx_mos_log(m, "  -> %08x%s", r, f->sysv ? " (SysV)" : "");
     return r;
@@ -1481,8 +1496,18 @@ static void mostrace(qrx_mos_t *m)
             uint32_t a = m->sec[k].base, e = a + m->sec[k].size;
             if (!a || e > m->mem_size)
                 continue;
-            for (; a + 9 <= e; a++)            /* (a char array: any alignment) */
-                if (m->mem[a] == 'M' && memcmp(m->mem + a, "MOSTRACE:", 9) == 0) {
+            for (; a + 10 <= e; a++)           /* (a char array: any alignment; the
+                                                  * buffer, not the string constant) */
+                if (m->mem[a] == 'M' && memcmp(m->mem + a, "MOSTRACE:", 9) == 0 && m->mem[a + 9] == '[') {
+                    m->mostrace_at = a;
+                    m->mostrace_done = 9;
+                    break;
+                }
+        }
+        if (!m->mostrace_at) {           /* not in a section: anywhere in guest memory */
+            uint32_t a;
+            for (a = LOW_PAGE; a + 9 <= m->mem_size; a++)
+                if (m->mem[a] == 'M' && memcmp(m->mem + a, "MOSTRACE:", 9) == 0 && m->mem[a + 9] == '[') {
                     m->mostrace_at = a;
                     m->mostrace_done = 9;
                     break;
@@ -1490,6 +1515,7 @@ static void mostrace(qrx_mos_t *m)
         }
         if (!m->mostrace_at)
             return;
+        fprintf(stderr, "[mostrace] buffer at 0x%08x\n", m->mostrace_at);
     }
     end = m->mostrace_done;
     while (end < 262144u && m->mostrace_at + end < m->mem_size && m->mem[m->mostrace_at + end])
@@ -1554,11 +1580,20 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             if (t->state == QRX_MOS_TASK_READY)
                 return i;
         }
-        if (!first)
-            return -1;
+        /* nobody can run: windows' IDCMP messages may wake someone (the
+         * pump otherwise runs only at the end of a time slice, which tasks
+         * that mostly wait never complete: BlueFox never saw an IDCMP) */
         {
+            int windows = m->gui && qrx_mos_gui_active(m);
             struct timespec ts;
-            uint64_t d = first - now;
+            uint64_t d;
+            if (windows && qrx_mos_gui_pump(m) > 0)
+                continue;
+            if (!first && !windows)
+                return -1;
+            d = first ? first - now : 20u;
+            if (windows && d > 20u)
+                d = 20u;                /* look at the windows again soon */
             ts.tv_sec = (time_t)(d / 1000u);
             ts.tv_nsec = (long)(d % 1000u) * 1000000L;
             fflush(stdout);
@@ -1642,6 +1677,27 @@ static int exec_loop(qrx_mos_t *m)
 
         if (m->exited)
             return 0;
+#if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__))
+        /* an AArch64 host (Raspberry Pi, Mac): its JIT (qrx_ppc_a64.c) */
+        if (!m->no_jit) {
+            static qrx_a64_t *a64;
+            static int tried;
+            if (!tried) {
+                tried = 1;
+                a64 = getenv("QRX_PPC_NOJIT") ? NULL : qrx_a64_new();
+            }
+            if (a64) {
+                static uint32_t seen;
+                if (seen != a64_flush_gen) {     /* code was loaded */
+                    qrx_a64_flush(a64);
+                    seen = a64_flush_gen;
+                }
+                st = qrx_ppc_run_a64(&m->ppc, a64, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
+                                                                 : RUN_SLICE);
+                goto ran;
+            }
+        }
+#endif
         /* QRX OS One 64 with board service 18: the host runs the PowerPC code (qrx_ppc_door.c) */
         if (!m->no_jit && qrx_ppc_door_active())
             st = qrx_ppc_run_door(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
@@ -1655,6 +1711,9 @@ static int exec_loop(qrx_mos_t *m)
 #endif
         st = qrx_ppc_run(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
                                                 : RUN_SLICE);
+#if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__))
+    ran:
+#endif
         m->insns += m->ppc.insns;
         {
             /* --sample N (qrx-os4): where the program is, every N million instructions */

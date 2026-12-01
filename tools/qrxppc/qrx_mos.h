@@ -263,6 +263,7 @@ typedef struct qrx_mos {
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
+    char tracelib[256];      /* --tracelib: trace only these libraries' calls */
     uint32_t bins[QRX_MOS_HEAP_BINS];   /* the heap's free blocks by size class */
     uint32_t mostrace_at, mostrace_done;
     uint64_t next_beat;

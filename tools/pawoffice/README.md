@@ -1,9 +1,12 @@
-# LibreOffice 26.8.3.1 für QRX OS One 64 (m68k64-unknown-aros)
+# PawOffice 26.8.3.1 für QRX OS One 64 (m68k64-unknown-aros) – basiert auf LibreOffice
 
-Nativer Port von LibreOffice (Writer, Calc, Impress, Draw, Math) auf das 64-Bit-AROS des 68100EC64,
-mit eigener Oberfläche im Intuition-Fenster und Paket für den QRX App Store.
+PawOffice ist LibreOffice 26.8.3.1 (Writer, Calc, Impress, Draw, Math), nativ portiert auf das 64-Bit-AROS des
+68100EC64, mit eigener Oberfläche im Intuition-Fenster und Paket für den QRX App Store. Es trägt einen eigenen Namen,
+weil „LibreOffice“ eine Marke der The Document Foundation ist (siehe [Name](#name)); Quelltext und Lizenz (MPL-2.0)
+sind die von LibreOffice.
 
-Stand und Fahrplan: [Stand](#stand-2026-11-28) unten. Zur Namensfrage: [Name](#name-libreoffice-oder-eigener-name).
+Installiert als `APPS:pawoffice`, App-Store-Archiv `pawoffice-26.8.3.1-qrx64-<rev>.tar.xz`. Die Dateien innerhalb
+behalten die Namen von LibreOffice (`program/soffice.bin`, `share/…`). Stand und Fahrplan: [Stand](#stand-2026-11-29) unten.
 
 ## Aufbau
 
@@ -12,9 +15,9 @@ Quellen und Anpassungen sind getrennt:
 | Ort | Inhalt |
 | --- | --- |
 | `upstream/libreoffice/` | unveränderte Original-Archive (LibreOffice, 58 Fremdarchive, ICU, Boost, DejaVu), geprüft gegen Ubuntus `.dsc`, TDFs Signatur und LibreOffices `download.lst`, siehe dortiges README |
-| `tools/libreoffice/patches/libreoffice-26.8.3.1-aros64.patch` | **alle** Änderungen an LibreOffice als ein Patch (erzeugt mit `mkpatch.sh`) |
-| `tools/libreoffice/runtimes/` | Patch für libc++: `std::random_device` auf AROS |
-| `tools/libreoffice/*.sh` | Bauskripte |
+| `tools/pawoffice/patches/libreoffice-26.8.3.1-aros64.patch` | **alle** Änderungen an LibreOffice als ein Patch (erzeugt mit `mkpatch.sh`) |
+| `tools/pawoffice/runtimes/` | Patch für libc++: `std::random_device` auf AROS |
+| `tools/pawoffice/*.sh` | Bauskripte |
 
 Wiederverwendet, nicht kopiert:
 
@@ -22,7 +25,7 @@ Wiederverwendet, nicht kopiert:
   (Sysroot, POSIX-Overlay, `-shared` → `ld -r`, `nixmain.o`), die POSIX-Schicht `qrx-posix` (u. a. `dlopen`/`dlsym`
   über die Tabelle `qrx_static_symbols`, `mmap`-Ersatz), iconv/intl und die Rezepte für zlib, bzip2, xz, libpng,
   libjpeg-turbo, libtiff, libwebp, lcms2, expat, freetype, fontconfig, pixman, cairo, glib, libxml2, harfbuzz.
-  `build-deps.sh` ruft `tools/gimp/build.sh` mit dem Präfix `/APPS/libreoffice` auf.
+  `build-deps.sh` ruft `tools/gimp/build.sh` mit dem Präfix `/APPS/pawoffice` auf.
 - **libc++ mit Lokalisierung** aus demselben Zweig (`build-runtimes-loc.sh`); `build-cxxrt.sh` schaltet in dessen
   CMake-Baum nur `random_device` dazu.
 - **Toolchain** aus dem Zweig `prebuilt-toolchains` (m68k64-clang 22.1.2, AROS-64-SDK, collect-aros),
@@ -36,12 +39,12 @@ Wiederverwendet, nicht kopiert:
 # einmal: Toolchain (docs/armithlon/prebuilt-toolchains.md), dann
 export GIMP_TOOLS=<Checkout mit tools/gimp>/tools/gimp
 tools/armithlon/rust/compat/build-compat.sh /opt/qrx-os-one/ec64-llvm-22.1.2 /opt/qrx-os-one/native-m68k64/AROS/Development
-tools/libreoffice/build-cxxrt.sh /opt/qrx-os-one/src/llvm-project-22.1.2.src   # mit llvm-22.1.2-core.patch
-tools/libreoffice/build-deps.sh        # die mit GIMP geteilten Bibliotheken
-tools/libreoffice/prepare.sh           # prüfen, auspacken, patchen
-tools/libreoffice/configure.sh         # autogen.input.aros64
-tools/libreoffice/build.sh             # Linux-Werkzeuge, dann alles für m68k64, RTTI-Tabelle, soffice.bin
-tools/libreoffice/package-appstore.sh OUT 1
+tools/pawoffice/build-cxxrt.sh /opt/qrx-os-one/src/llvm-project-22.1.2.src   # mit llvm-22.1.2-core.patch
+tools/pawoffice/build-deps.sh        # die mit GIMP geteilten Bibliotheken
+tools/pawoffice/prepare.sh           # prüfen, auspacken, patchen
+tools/pawoffice/configure.sh         # autogen.input.aros64
+tools/pawoffice/build.sh             # Linux-Werkzeuge, dann alles für m68k64, RTTI-Tabelle, soffice.bin
+tools/pawoffice/package-appstore.sh OUT 1
 ```
 
 Hostpakete (Ubuntu 24.04): `meson` ≥ 1.4 (pip), `gperf flex bison xsltproc gawk nasm zip unzip libxml2-utils
@@ -116,7 +119,7 @@ kein Python, keine Erweiterungen, keine Datenbank, kein Skia/OpenGL, keine Hilfe
 | Linux-Werkzeuge (cross-toolset) | gebaut |
 | Bau für m68k64: alle Bibliotheken | **gebaut** |
 | `soffice.bin` linken | **gelinkt**: 208 MB Code, 64 MB Rodata; 19 statt 449.066 Abschnitte (`merge-except.ld`, `--force-group-allocation`), gestrippt 492 MB |
-| App-Store-Archiv | `libreoffice-26.8.3.1-qrx64-1.tar.xz`, 80,6 MB, installiert 575 MB, SHA-256 `4aea4d91…` (Bau vom 2026-11-30; noch nicht im Katalog, noch kein Release) |
+| App-Store-Archiv | `pawoffice-26.8.3.1-qrx64-1.tar.xz` (bis 2026-11-30 `libreoffice-…`: 80,6 MB, installiert 575 MB); noch nicht im Katalog, noch kein Release |
 | UNO-Brücke | ABI-Test im Gast: PASS |
 | **Start im Gast** (EC64-Referenzmaschine, 2 Kerne, 2 GB, HostFS) | **läuft**: `soffice.bin --headless --convert-to pdf` schreibt `hello.pdf` (2026-11-30, 13.759 Bytes, eine Seite, Text und Umlaute richtig, „LibreOffice 26.8.3.1 (M68K64)“); danach ein Absturz beim Beenden (`tests/run-headless.sh`, `QRX_HOSTFS=1`) |
 | VCL-Plugin (Fenster) | übersetzt und gelinkt, im Gast nicht getestet |
@@ -170,7 +173,7 @@ Offen in dieser Reihenfolge:
 EC64-Referenzmaschine (`qrxboot`, 2 Kerne, QRX OS One 64 von einer FFS-Platte):
 
 ```sh
-QRXBOOT=<engine build>/qrxboot tools/libreoffice/tests/run-bridgeabi.sh /tmp/bridgeabi
+QRXBOOT=<engine build>/qrxboot tools/pawoffice/tests/run-bridgeabi.sh /tmp/bridgeabi
 ```
 
 Geprüft wird gegen Code, den der m68k64-clang selbst erzeugt:
@@ -186,23 +189,17 @@ Ergebnis (2026-11-29): `uno->C++ done, 0 failures`, `C++->uno done, 0 failures`,
 Den Emulator dafür baut man aus `upstream/armithlon/2.6/engine` (`-DQRX_ENABLE_MUSASHI=ON`, Musashi über
 `tools/fetch-musashi.sh`; auf Linux braucht CMake die Pakete für EGL/OpenGL, SDL2, ALSA, DRM und Vulkan-Header).
 
-## Name: LibreOffice oder eigener Name?
+## Name
 
-Das ist eine Markenfrage, keine Lizenzfrage. Die Lizenz (MPL-2.0) erlaubt den Port und die Verbreitung, solange der
-Quelltext der geänderten Dateien verfügbar ist; das ist mit `upstream/libreoffice` und dem Patch hier erfüllt.
+Entschieden (2026-12-01): **PawOffice**, mit dem Hinweis „basiert auf LibreOffice“. Der Name kommt aus `configure`
+(`--with-product-name=PawOffice` in `autogen.input.aros64`); Ordner und Archiv aus `PO_NAME`/`PO_PRODUCT` in `env.sh`.
 
-Den Namen „LibreOffice“ und das Logo hält The Document Foundation (TDF) als Marke. Ihre Markenrichtlinie
-(documentfoundation.org/foundation/trademark-policy) konnte ich aus der Bauumgebung nicht abrufen (Netz gesperrt),
-die folgenden Punkte sind daher **nicht am Text geprüft**:
+Hintergrund: Das ist eine Markenfrage, keine Lizenzfrage. Die Lizenz (MPL-2.0) erlaubt den Port und die Verbreitung,
+solange der Quelltext der geänderten Dateien verfügbar ist; das ist mit `upstream/libreoffice` und dem Patch hier
+erfüllt. Den Namen „LibreOffice“ und das Logo hält The Document Foundation (TDF) als Marke. Dieser Port geht weiter als
+eine Distribution (neue Plattform, neue UNO-Brücke, neue Oberfläche, fehlende Teile wie Datenbank, Signaturen, Java,
+Python); Abwandlungen wie Collabora tragen eigene Namen. Mit einem eigenen Namen und der Herkunftsangabe ist man auf
+der sicheren Seite. (Die Markenrichtlinie der TDF war aus der Bauumgebung nicht abrufbar.)
 
-- Linux-Distributionen (Debian, Ubuntu, Fedora) verbreiten ihre gepatchten Builds unter dem Namen LibreOffice;
-  Ubuntus Paket, aus dem diese Quellen stammen, ist ein Beispiel. Auf diese Praxis stützt sich die Annahme, dass ein
-  Port mit Plattform-Patches den Namen grundsätzlich tragen darf.
-- Dieser Port geht weiter als eine Distribution: neue Plattform, neue UNO-Brücke, neue Oberfläche, Funktionen fehlen
-  (Datenbank, Signaturen, Java, Python). Abwandlungen wie Collabora oder NeoOffice tragen eigene Namen.
-
-Empfehlung: Bis eine schriftliche Zustimmung der TDF vorliegt, im Store einen eigenen Namen verwenden und die
-Herkunft nennen, z. B. **„KittyOffice – basiert auf LibreOffice“**. „basiert auf LibreOffice“ beschreibt die Herkunft
-und ist üblich; ein eigener Name ist auch rechtlich der sichere Weg. Wer den Namen LibreOffice behalten will, fragt
-die TDF (Kontakt über die Markenrichtlinie) und beschreibt den Port. Technisch ist beides vorbereitet: der Produktname
-kommt aus `configure` (`--with-product-name=…`, `--with-vendor=…`), die App-ID im Store ist frei wählbar.
+Noch zu tun: die Bilder der Marke LibreOffice (Logo, Startbild, Info-Dialog unter `instdir/program`, das Branding
+aus `icon-themes`/`brand`) durch eigene ersetzen (`--with-branding=DIR`) – ohne Fenster werden sie nicht gezeigt.

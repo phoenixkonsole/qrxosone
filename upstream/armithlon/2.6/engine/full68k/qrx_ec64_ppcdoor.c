@@ -9,6 +9,8 @@
 #include "qrx_ec64_board.h"
 #include "qrx_ppc.h"
 #include "qrx_ppc_door.h"
+#include "qrx_ppc_a64.h"
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +19,13 @@
 static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
 static inline void wr32(uint8_t *p, uint32_t x) { uint32_t v = __builtin_bswap32(x); memcpy(p, &v, 4); }
 
-static _Atomic uint64_t door_calls, door_insns;
+static _Atomic uint64_t door_calls, door_insns, jit_calls;
+/* the AArch64 JIT (qrx_ppc_a64.c): one translation cache, used by one core at a time (the others
+ * interpret meanwhile); QRX_EC64_PPCJIT=0 turns it off */
+static pthread_mutex_t jit_lock = PTHREAD_MUTEX_INITIALIZER;
+static qrx_a64_t *jit;
+static int jit_state;                      /* 0 not tried, 1 on, -1 off */
+static uint32_t jit_gen;
 static _Atomic uint64_t cleared_base;      /* the region whose old m68k translations were dropped */
 
 bool qrx_ec64_ppcdoor_available(void)
@@ -71,7 +79,28 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
     p.cpu.srr1 = rd32(q + QRX_PPCD_SRR1);
     p.cpu.fpscr = rd32(q + QRX_PPCD_FPSCR);
 
-    qrx_ppc_status_t st = qrx_ppc_run(&p, rd32(q + QRX_PPCD_MAX));
+    qrx_ppc_status_t st;
+    if (!jit_state) {
+        const char *e = getenv("QRX_EC64_PPCJIT");
+        pthread_mutex_lock(&jit_lock);
+        if (!jit_state) {
+            jit = (e && !strcmp(e, "0")) ? NULL : qrx_a64_new();
+            jit_state = jit ? 1 : -1;
+        }
+        pthread_mutex_unlock(&jit_lock);
+    }
+    if (jit_state > 0 && pthread_mutex_trylock(&jit_lock) == 0) {
+        uint32_t gen = rd32(q + QRX_PPCD_FLUSH);
+        if (gen != jit_gen) {
+            qrx_a64_flush(jit);             /* the guest loaded code */
+            jit_gen = gen;
+        }
+        st = qrx_ppc_run_a64(&p, jit, rd32(q + QRX_PPCD_MAX));
+        pthread_mutex_unlock(&jit_lock);
+        atomic_fetch_add(&jit_calls, 1);
+    } else {
+        st = qrx_ppc_run(&p, rd32(q + QRX_PPCD_MAX));
+    }
 
     for (i = 0; i < 32; i++) {
         wr32(q + QRX_PPCD_GPR + 4 * i, p.cpu.gpr[i]);
@@ -100,7 +129,17 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
 
 void qrx_ec64_ppcdoor_report(void)
 {
-    if (door_calls)
-        fprintf(stderr, "[EC64-PPC] runs=%llu ppc=%llu (host interpreter)\n",
-                (unsigned long long)door_calls, (unsigned long long)door_insns);
+    if (door_calls) {
+        fprintf(stderr, "[EC64-PPC] runs=%llu ppc=%llu, %llu of the runs with the JIT%s\n",
+                (unsigned long long)door_calls, (unsigned long long)door_insns, (unsigned long long)jit_calls,
+                jit_state > 0 ? "" : " (host interpreter)");
+        if (jit) {
+            qrx_a64_stats_t s;
+            qrx_a64_stats(jit, &s);
+            fprintf(stderr, "[EC64-PPC] JIT: %llu blocks (%llu instructions), %llu flushes; %llu instructions "
+                            "translated, %llu interpreted\n", (unsigned long long)s.blocks,
+                    (unsigned long long)s.translated, (unsigned long long)s.flushes,
+                    (unsigned long long)s.jit_insns, (unsigned long long)s.interp_insns);
+        }
+    }
 }

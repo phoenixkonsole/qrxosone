@@ -43,12 +43,12 @@ Grenzen:
   mit `AROS.boot`, Kernelmodul `qrxsys`). Dann setzt `/qrx/session` `QRX_APPS_DIR=/data/qrx64/Apps`, und die
   Startup-Sequence weist `APPS:` auf `SYS:Apps`. Mit dem alten Image `QRXOS64.img` gibt es kein `APPS:`.
 
-## LibreOffice (QRX OS One 64, in Arbeit)
+## PawOffice (LibreOffice, QRX OS One 64, in Arbeit)
 
-`tools/libreoffice/package-appstore.sh OUT 1` packt den Bau als `libreoffice-26.8.3.1-qrx64-1.tar.xz` mit dem Ordner
-`libreoffice/` (Startskript `Start`, `program/soffice.bin`, `share/`, DejaVu-Schriften). Die Katalogzeile bekommt
-`m68k64` als 14. Spalte. Es gibt noch kein Archiv: der Bau ist nicht fertig, Stand in `tools/libreoffice/README.md`.
-Dort steht auch die offene Frage, ob die App „LibreOffice“ heißen darf.
+`tools/pawoffice/package-appstore.sh OUT 1` packt den Bau als `pawoffice-26.8.3.1-qrx64-1.tar.xz` mit dem Ordner
+`pawoffice/` (Startskript `Start`, `program/soffice.bin`, `share/`, DejaVu-Schriften); im Store als „PawOffice –
+basiert auf LibreOffice“. Die Katalogzeile bekommt `m68k64` als 14. Spalte. Installiert werden muss auf ein
+Dateisystem mit langen Namen (HostFS oder SFS, nicht FFS). Noch nicht im Katalog: Stand in `tools/pawoffice/README.md`.
 
 ## Sicherheit
 
@@ -136,8 +136,8 @@ eigenen Icons) ist in `QRXAppStore.c` (`icon_gimp.h`).
 
 | | |
 |---|---|
-| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.847.840 Bytes, installiert 328,2 MB |
-| SHA-256 | `05741d765ec6c2e5d89e0e65a70bc17ffe7b129cea1e4803425dfc09ce325c9c` |
+| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.853.720 Bytes, installiert 328,2 MB |
+| SHA-256 | `1eadbab33c87bd01d064f8c149f24b851b6dbf4d5bb13587ff35810586569e6f` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz` |
 | Inhalt | `gimp/`: `bin/gimp`, `lib/gimp/3.0/gimp-plugins` (alle Plug-ins) mit den Starter-Dateien, `share/` (Daten, Icons, Schemas), Startskript `Start` (optional Dateien: `Execute APPS:gimp/Start Bild.png`), `logo.png`, `Start.info`, `NOTICE`, `COPYING` |
 

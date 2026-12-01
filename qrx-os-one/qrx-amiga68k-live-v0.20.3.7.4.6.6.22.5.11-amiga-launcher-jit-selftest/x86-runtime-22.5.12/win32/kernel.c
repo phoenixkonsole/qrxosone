@@ -1069,7 +1069,7 @@ FN(k_GetTimeZoneInformation) { uint32_t i; for (i = 0; i < 172; i += 4) WR32(a[0
  * returns WAIT_TIMEOUT for a finite timeout and is reported (and treated as
  * signalled) for INFINITE instead of hanging. */
 #define QW_SYNC_BASE 0x00005000u
-#define QW_MAXSYNC 64
+#define QW_MAXSYNC 1024                       /* handles 0x5000..0x5FFC, below the file handles */
 enum { SY_FREE, SY_MUTEX, SY_SEM, SY_EVENT };
 static struct { int type; int32_t count, max; int manual; } g_sync[QW_MAXSYNC];
 static uint32_t sync_new(int type, int32_t count, int32_t max, int manual)

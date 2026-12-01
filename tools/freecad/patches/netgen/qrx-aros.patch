@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
 --- a/CMakeLists.txt	2024-06-12 18:10:06.000000000 +0000
-+++ b/CMakeLists.txt	2026-11-29 21:52:46.250990697 +0000
++++ b/CMakeLists.txt	2026-11-30 08:31:19.159102774 +0000
 @@ -404,7 +404,8 @@
          find_library( FREETYPE NAMES freetype HINTS ${OpenCASCADE_LIBRARY_DIR})
          list(APPEND OCC_LIBRARIES ${FREETYPE})
@@ -25,7 +25,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.tx
  add_subdirectory(tutorials)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/core/exception.cpp b/libsrc/core/exception.cpp
 --- a/libsrc/core/exception.cpp	2024-06-12 18:10:06.000000000 +0000
-+++ b/libsrc/core/exception.cpp	2026-11-29 21:52:46.251119975 +0000
++++ b/libsrc/core/exception.cpp	2026-11-30 08:31:19.159272192 +0000
 @@ -36,7 +36,7 @@
  
  
@@ -37,7 +37,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/core/e
  #include <string.h>
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/interface/writeuser.cpp b/libsrc/interface/writeuser.cpp
 --- a/libsrc/interface/writeuser.cpp	2024-06-12 18:10:06.000000000 +0000
-+++ b/libsrc/interface/writeuser.cpp	2026-11-30 08:31:12.419783268 +0000
++++ b/libsrc/interface/writeuser.cpp	2026-11-30 08:31:19.159572643 +0000
 @@ -1,807 +1,815 @@
 -//
 -//  Write user dependent output file
@@ -1663,7 +1663,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/interf
 +
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/interface/writeuser.hpp b/libsrc/interface/writeuser.hpp
 --- a/libsrc/interface/writeuser.hpp	2024-06-12 18:10:06.000000000 +0000
-+++ b/libsrc/interface/writeuser.hpp	2026-11-30 08:31:12.419068072 +0000
++++ b/libsrc/interface/writeuser.hpp	2026-11-30 08:31:19.159743265 +0000
 @@ -1,80 +1,82 @@
 -#ifndef WRITEUSER
 -#define WRITEUSER
@@ -1829,7 +1829,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/interf
 +
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/meshing/python_mesh.cpp b/libsrc/meshing/python_mesh.cpp
 --- a/libsrc/meshing/python_mesh.cpp	2024-06-12 18:10:06.000000000 +0000
-+++ b/libsrc/meshing/python_mesh.cpp	2026-11-30 08:31:12.420097948 +0000
++++ b/libsrc/meshing/python_mesh.cpp	2026-11-30 08:31:19.159919924 +0000
 @@ -1,5 +1,5 @@
 +#ifdef NG_PYTHON  // QRX: pybind11 only with the Python interface
  #include "pybind11/pytypes.h"
@@ -1848,7 +1848,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libsrc/meshin
        for(auto & ext : e.extensions.Range(1, e.extensions.Size()))
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/rules/CMakeLists.txt b/rules/CMakeLists.txt
 --- a/rules/CMakeLists.txt	2024-06-12 18:10:06.000000000 +0000
-+++ b/rules/CMakeLists.txt	2026-11-29 21:52:46.251394910 +0000
++++ b/rules/CMakeLists.txt	2026-11-30 08:31:19.160140405 +0000
 @@ -1,7 +1,7 @@
  # this file is included from the parent directory (otherwise generated source files are not recognized properly by cmake)
  

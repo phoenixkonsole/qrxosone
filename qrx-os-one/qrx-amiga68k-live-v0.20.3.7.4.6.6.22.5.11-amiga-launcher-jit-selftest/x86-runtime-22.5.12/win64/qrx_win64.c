@@ -122,6 +122,7 @@ extern const char *qw_hle_module_name(qwin *w, uint32_t h);
 static uint64_t vmod_handle(const char *name);
 static uint64_t vmod_force(const char *name);
 static uint32_t lo32(qwin *w, uint64_t p);
+static uint64_t hi64(uint64_t v);
 static void win_release(qwin *w, uint32_t mark, int nmark);
 
 static uint64_t stub_for(qwin *w, const char *dll, const char *name)
@@ -234,21 +235,31 @@ static uint64_t call64(qwin *w, uint64_t fn, int n, const uint64_t *args)
     c->eip = save_ip; x64_set_flags(c, save_fl);
     return r;
 }
+/* the thread that made a window (GetWindowThreadProcessId) */
+static struct { uint32_t h, tid; } g_wtid[1024]; static int g_nwtid;
+static void win_thread_set(uint32_t h, uint32_t tid)
+{
+    int k;
+    for (k = 0; k < g_nwtid; k++) if (g_wtid[k].h == h) { g_wtid[k].tid = tid; return; }
+    if (g_nwtid < 1024) { g_wtid[g_nwtid].h = h; g_wtid[g_nwtid].tid = tid; g_nwtid++; }
+}
+static uint32_t win_thread(uint32_t h) { int k; for (k = 0; k < g_nwtid; k++) if (g_wtid[k].h == h) return g_wtid[k].tid; return 0; }
 static uint32_t call_hook(qwin *w, uint32_t fn, int n, const uint32_t *args)
 {
     uint64_t a[8];
     int i;
-    for (i = 0; i < n && i < 8; i++) a[i] = args[i];
+    for (i = 0; i < n && i < 8; i++) a[i] = hi64(args[i]);        /* pointers of a window: the program's own */
     if (fn - W64_STUB_BASE < W64_STUB_MAX * 16u) {               /* a stub: the HLE function itself */
         const w64stub *s = &g_stub[(fn - W64_STUB_BASE) / 16u];
         uint32_t a32[16] = { 0 };
         for (i = 0; i < n && i < 16; i++) a32[i] = args[i];
         if (s->hle) return s->hle->fn(w, a32);
     }
+    if (n == 4 && args[1] == 0x0081) win_thread_set(args[0], g_cur ? g_cur->tid : 0x100);   /* WM_NCCREATE: the window's thread */
     if (n == 4 && (args[1] == 0x0001 || args[1] == 0x0081) && args[3]) {   /* WM_CREATE, WM_NCCREATE: CREATESTRUCT */
         uint32_t s = args[3], t = qw_alloc(w, 80), r;
         after_hle(&g_cur->c);
-        wr64(t, rd32(s)); wr64(t + 8, rd32(s + 4)); wr64(t + 16, rd32(s + 8)); wr64(t + 24, rd32(s + 12));
+        wr64(t, hi64(rd32(s))); wr64(t + 8, rd32(s + 4)); wr64(t + 16, rd32(s + 8)); wr64(t + 24, rd32(s + 12));
         wr32(t + 32, rd32(s + 16)); wr32(t + 36, rd32(s + 20)); wr32(t + 40, rd32(s + 24)); wr32(t + 44, rd32(s + 28));
         wr32(t + 48, rd32(s + 32)); wr32(t + 52, 0); wr64(t + 56, rd32(s + 36)); wr64(t + 64, rd32(s + 40)); wr32(t + 72, rd32(s + 44)); wr32(t + 76, 0);
         a[3] = t;
@@ -686,12 +697,109 @@ static uint64_t k_Sleep(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t k_SleepEx(qwin *w, x64cpu *c, uint64_t *a) { return k_Sleep(w, c, a); }
 static uint64_t k_SwitchToThread(qwin *w, x64cpu *c, uint64_t *a) { if (!g_depth) c->stop = 1; return 1; }
+/* ---- I/O completion ports: handles 0x76000000 + 4i, a queue of packets each; GetQueuedCompletionStatus
+ * waits like WaitForSingleObject (the cooperative scheduler runs the other threads meanwhile) */
+static uint32_t nt_to_win32(uint32_t st);
+#define W64_IOCP_BASE 0x76000000u
+#define W64_IOCP_MAX 64
+#define W64_IOCP_Q 4096
+typedef struct { uint64_t key, ov; uint32_t bytes, status; } iopkt;
+static struct { int used; iopkt q[W64_IOCP_Q]; unsigned head, tail; } *g_iocp;
+static struct { uint64_t file, port, key; } g_ioassoc[256]; static int g_nioassoc;
+static int iocp_idx(uint64_t h) { uint64_t i = (h - W64_IOCP_BASE) / 4u; return g_iocp && h >= W64_IOCP_BASE && !(h & 3) && i < W64_IOCP_MAX && g_iocp[i].used ? (int)i : -1; }
+static int iocp_post_st(uint64_t port, uint32_t bytes, uint64_t key, uint64_t ov, uint32_t status)
+{
+    int i = iocp_idx(port);
+    if (i < 0 || g_iocp[i].tail - g_iocp[i].head >= W64_IOCP_Q) return 0;
+    g_iocp[i].q[g_iocp[i].tail % W64_IOCP_Q] = (iopkt){ key, ov, bytes, status };
+    g_iocp[i].tail++;
+    return 1;
+}
+static int iocp_post(uint64_t port, uint32_t bytes, uint64_t key, uint64_t ov) { return iocp_post_st(port, bytes, key, ov, 0); }
+/* the port and key a file handle is bound to (overlapped I/O on it completes there) */
+static int iocp_of_file(uint64_t file, uint64_t *port, uint64_t *key)
+{
+    int k;
+    for (k = 0; k < g_nioassoc; k++) if (g_ioassoc[k].file == file) { *port = g_ioassoc[k].port; *key = g_ioassoc[k].key; return 1; }
+    return 0;
+}
+static uint64_t k_CreateIoCompletionPort(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t port = A(1);
+    int i;
+    if (!g_iocp) g_iocp = calloc(W64_IOCP_MAX, sizeof *g_iocp);
+    if (!port) {
+        for (i = 0; i < W64_IOCP_MAX && g_iocp[i].used; i++) ;
+        if (i == W64_IOCP_MAX) { w->last_error = 4; return 0; }
+        g_iocp[i].used = 1; g_iocp[i].head = g_iocp[i].tail = 0;
+        port = W64_IOCP_BASE + (uint32_t)i * 4u;
+    } else if (iocp_idx(port) < 0) { w->last_error = 6; return 0; }
+    if (A(0) != ~0ull && A(0) && g_nioassoc < 256) { g_ioassoc[g_nioassoc].file = A(0); g_ioassoc[g_nioassoc].port = port; g_ioassoc[g_nioassoc].key = A(2); g_nioassoc++; }
+    return port;
+}
+static uint64_t k_PostQueuedCompletionStatus(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (!iocp_post(A(0), (uint32_t)A(1), A(2), A(3))) { w->last_error = 6; return 0; }
+    return 1;
+}
+/* 1: a packet; 0: none yet and blocked (the call comes again); -1: timed out */
+static int iocp_wait(qwin *w, x64cpu *c, int i, uint32_t ms)
+{
+    if (g_iocp[i].head != g_iocp[i].tail) { g_cur->wake_ms = 0; return 1; }
+    if (!ms || g_depth) { g_cur->wake_ms = 0; return -1; }
+    if (!g_cur->wake_ms) g_cur->wake_ms = ms == 0xFFFFFFFFu ? ~0ull : now_ms() + ms;
+    else if (g_cur->wake_ms != ~0ull && now_ms() >= g_cur->wake_ms) { g_cur->wake_ms = 0; return -1; }
+    return 0;
+}
+static uint64_t k_GetQueuedCompletionStatus(qwin *w, x64cpu *c, uint64_t *a)
+{   /* (port, bytes*, key*, overlapped**, ms) */
+    int i = iocp_idx(A(0)), r;
+    iopkt p;
+    if (i < 0) { w->last_error = 6; if (A(3)) wr64(A(3), 0); return 0; }
+    r = iocp_wait(w, c, i, (uint32_t)A(4));
+    if (!r) return block_again(c);
+    if (r < 0) { if (A(3)) wr64(A(3), 0); w->last_error = 258; return 0; }   /* WAIT_TIMEOUT */
+    p = g_iocp[i].q[g_iocp[i].head++ % W64_IOCP_Q];
+    if (A(1)) wr32(A(1), p.bytes);
+    if (A(2)) wr64(A(2), p.key);
+    if (A(3)) wr64(A(3), p.ov);
+    if (p.status) { w->last_error = nt_to_win32(p.status); return 0; }   /* a failed operation: FALSE with its packet */
+    return 1;
+}
+static uint64_t k_GetQueuedCompletionStatusEx(qwin *w, x64cpu *c, uint64_t *a)
+{   /* (port, OVERLAPPED_ENTRY[], count, removed*, ms, alertable); an entry: key, overlapped, internal, bytes */
+    int i = iocp_idx(A(0)), r;
+    uint32_t n = 0;
+    if (i < 0) { w->last_error = 6; return 0; }
+    r = iocp_wait(w, c, i, (uint32_t)A(4));
+    if (!r) return block_again(c);
+    if (r < 0) { if (A(3)) wr32(A(3), 0); w->last_error = 258; return 0; }
+    while (n < (uint32_t)A(2) && g_iocp[i].head != g_iocp[i].tail) {
+        iopkt p = g_iocp[i].q[g_iocp[i].head++ % W64_IOCP_Q];
+        uint64_t e = A(1) + (uint64_t)n * 32u;
+        wr64(e, p.key); wr64(e + 8, p.ov); wr64(e + 16, p.status); wr32(e + 24, p.bytes); wr32(e + 28, 0);
+        n++;
+    }
+    if (A(3)) wr32(A(3), n);
+    return 1;
+}
+static void iocp_close(uint64_t h)
+{
+    int i = iocp_idx(h), k;
+    if (i < 0) return;
+    g_iocp[i].used = 0;
+    for (k = 0; k < g_nioassoc; ) if (g_ioassoc[k].port == h) g_ioassoc[k] = g_ioassoc[--g_nioassoc]; else k++;
+}
+static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...);
+#include "pipes.inc"
 static uint64_t k_CloseHandle(qwin *w, x64cpu *c, uint64_t *a)
 {
     t64 *t = thread_by_handle(A(0));
     const qhle *e;
     uint32_t a32[16] = { lo32(w, A(0)) };
     if (t) return 1;
+    if (iocp_idx(A(0)) >= 0) { iocp_close(A(0)); return 1; }
+    if (pipe_idx(A(0)) >= 0) { pipe_close(w, pipe_idx(A(0))); return 1; }
     if ((A(0) & 0xFF000000u) == 0x7A000000u || (A(0) & 0xFF000000u) == 0x7B000000u || A(0) == 0x6F00) return 1;   /* the bridge's keys, tokens, snapshots */
     if (sec_of(A(0))) return 1;                                      /* sections stay (views may outlive the handle) */
     e = qw_find_hle("kernel32.dll", "CloseHandle");
@@ -1568,6 +1676,65 @@ static uint64_t gp_Currencies(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), vect
 static uint64_t gp_Languages(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), vector_of(w, c, "en-US")); return 0; }
 static uint64_t gp_Region(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), new_hstring(w, c, "DE")); return 0; }
 static uint64_t gp_WeekStartsOn(qwin *w, x64cpu *c, uint64_t *a) { wr32(A(1), 1); return 0; }
+/* COM contexts: one apartment (the main STA); IContextCallback::ContextCallback calls straight through */
+static uint64_t cx_ContextCallback(qwin *w, x64cpu *c, uint64_t *a) { uint64_t b[1] = { A(2) }; return A(1) ? (uint32_t)call64(w, A(1), 1, b) : 0x80004003ull; }
+static uint64_t o_CoGetObjectContext(qwin *w, x64cpu *c, uint64_t *a)
+{
+    static uint64_t vt, obj;
+    static const char *const n[] = { "QueryInterface", "AddRef", "Release", "ContextCallback::ContextCallback" };
+    if (!vt) vt = host_vtbl(w, n, 4);
+    if (!obj) obj = host_object(w, vt, 0);
+    hc_AddRef(w, c, &obj);
+    wr64(A(1), obj);
+    return 0;
+}
+static uint64_t o_CoGetApartmentType(qwin *w, x64cpu *c, uint64_t *a) { wr32(A(0), g_cur == &g_thr[0] ? 3 : 1); wr32(A(1), 0); return 0; }   /* MAINSTA / MTA */
+/* WinRT async operations that are done at once with a null result (BluetoothAdapter.GetDefaultAsync on
+ * a PC without Bluetooth): IAsyncOperation<T> { IInspectable, put_Completed, get_Completed, GetResults }
+ * and its IAsyncInfo tear-off { IInspectable, get_Id, get_Status, get_ErrorCode, Cancel, Close } */
+static uint64_t ao_QueryInterface(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint8_t g[16], k[16];
+    x64_read_mem(c, A(1), g, 16);
+    guid_bytes("00000036-0000-0000-c000-000000000046", k);               /* IAsyncInfo: the tear-off */
+    if (!memcmp(g, k, 16)) { uint64_t o = rd64(A(0) + 8); hc_AddRef(w, c, &o); wr64(A(2), o); return 0; }
+    hc_AddRef(w, c, a); wr64(A(2), A(0));
+    return 0;
+}
+static uint64_t ai_QueryInterface(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint8_t g[16], k[16];
+    x64_read_mem(c, A(1), g, 16);
+    guid_bytes("00000036-0000-0000-c000-000000000046", k);
+    if (!memcmp(g, k, 16)) { hc_AddRef(w, c, a); wr64(A(2), A(0)); return 0; }
+    {   uint64_t q[3] = { rd64(A(0) + 8), A(1), A(2) }; return ao_QueryInterface(w, c, q); }
+}
+static uint64_t ao_put_Completed(qwin *w, x64cpu *c, uint64_t *a)
+{   /* the handler at once: Invoke(handler, operation, AsyncStatus.Completed) */
+    uint64_t h = A(1), b[3] = { h, A(0), 1 };
+    if (h) call64(w, rd64(rd64(h) + 3 * 8u), 3, b);
+    return 0;
+}
+static uint64_t ao_get_Completed(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), 0); return 0; }
+static uint64_t ao_GetResults(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), 0); return 0; }
+static uint64_t ai_get_Id(qwin *w, x64cpu *c, uint64_t *a) { wr32(A(1), 1); return 0; }
+static uint64_t ai_get_Status(qwin *w, x64cpu *c, uint64_t *a) { wr32(A(1), 1); return 0; }   /* Completed */
+static uint64_t ai_get_ErrorCode(qwin *w, x64cpu *c, uint64_t *a) { wr32(A(1), 0); return 0; }
+static uint64_t null_async(qwin *w)
+{
+    static uint64_t vo, vi;
+    static const char *const no[] = { "AsyncOp::QueryInterface", "AddRef", "Release", "GetIids", "GetRuntimeClassName", "GetTrustLevel", "AsyncOp::put_Completed", "AsyncOp::get_Completed", "AsyncOp::GetResults" };
+    static const char *const ni[] = { "AsyncInfo::QueryInterface", "AddRef", "Release", "GetIids", "GetRuntimeClassName", "GetTrustLevel", "AsyncInfo::get_Id", "AsyncInfo::get_Status", "AsyncInfo::get_ErrorCode", "AsyncInfo::Cancel", "AsyncInfo::Close" };
+    uint64_t op, info;
+    if (!vo) { vo = host_vtbl(w, no, 9); vi = host_vtbl(w, ni, 11); }
+    op = host_object(w, vo, 0); info = host_object(w, vi, op);
+    wr64(op + 8, info);
+    return op;
+}
+/* BluetoothAdapter statics: GetDeviceSelector, FromIdAsync, GetDefaultAsync */
+static uint64_t bt_GetDeviceSelector(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), new_hstring(w, c, "System.Devices.InterfaceClassGuid:=\"{92383B0E-F90E-4AC9-8D44-8C2D0D0EBDA2}\" AND System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True")); return 0; }
+static uint64_t bt_FromIdAsync(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(2), null_async(w)); return 0; }
+static uint64_t bt_GetDefaultAsync(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), null_async(w)); return 0; }
 static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
 {
     char cn[200];
@@ -1581,6 +1748,14 @@ static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
             "GlobalizationPreferences::get_Calendars", "GlobalizationPreferences::get_Clocks", "GlobalizationPreferences::get_Currencies",
             "GlobalizationPreferences::get_Languages", "GlobalizationPreferences::get_HomeGeographicRegion", "GlobalizationPreferences::get_WeekStartsOn" };
         if (!vt) vt = host_vtbl(w, n, 12);
+        wr64(A(2), host_object(w, vt, 0));
+        return 0;
+    }
+    if (!strcmp(cn, "Windows.Devices.Bluetooth.BluetoothAdapter")) {
+        static uint64_t vt;
+        static const char *const n[] = { "QueryInterface", "AddRef", "Release", "GetIids", "GetRuntimeClassName", "GetTrustLevel",
+            "BluetoothAdapter::GetDeviceSelector", "BluetoothAdapter::FromIdAsync", "BluetoothAdapter::GetDefaultAsync" };
+        if (!vt) vt = host_vtbl(w, n, 9);
         wr64(A(2), host_object(w, vt, 0));
         return 0;
     }
@@ -2511,6 +2686,7 @@ static uint64_t k_DuplicateHandle(qwin *w, x64cpu *c, uint64_t *a)
     uint64_t h = A(1);
     w64sec *s = sec_of(h);
     if (s) s->refs++;
+    if (pipe_idx(h) >= 0) { g_pipe[pipe_idx(h)].refs++; if (A(3)) wr64(A(3), h); return 1; }
     if (!s && !thread_by_handle(h) && (h & 0xFF000000u) != 0x7A000000u && (h & 0xFF000000u) != 0x7B000000u) {
         const qhle *e = qw_find_hle("kernel32", "DuplicateHandle");
         uint32_t cell = tmp32(w, 4), a32[16] = { (uint32_t)A(0), (uint32_t)A(1), (uint32_t)A(2), cell, (uint32_t)A(4), (uint32_t)A(5), (uint32_t)A(6) }, r;
@@ -2618,7 +2794,142 @@ static uint64_t k_GetPhysicallyInstalledSystemMemory(qwin *w, x64cpu *c, uint64_
 
 static uint64_t k_SetProcessDpiAwareness(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
 
+/* Get/SetWindowLongPtr, Get/SetClassLongPtr: the HLE keeps 32 bits, the upper half of a pointer here */
+static struct { uint32_t h; int32_t i; uint32_t hi; } *g_wlhi; static int g_nwlhi;
+static uint32_t *wl_hi(uint32_t h, int32_t i, int make)
+{
+    int k;
+    for (k = 0; k < g_nwlhi; k++) if (g_wlhi[k].h == h && g_wlhi[k].i == i) return &g_wlhi[k].hi;
+    if (!make) return NULL;
+    g_wlhi = realloc(g_wlhi, sizeof *g_wlhi * (size_t)(g_nwlhi + 1));
+    g_wlhi[g_nwlhi].h = h; g_wlhi[g_nwlhi].i = i; g_wlhi[g_nwlhi].hi = 0;
+    return &g_wlhi[g_nwlhi++].hi;
+}
+static uint64_t wl_set(qwin *w, uint64_t *a, const char *fn, int cls)
+{
+    uint32_t h = (uint32_t)A(0), *hi;
+    int32_t i = (int32_t)A(1);
+    uint64_t v = A(2), old;
+    old = hle_call(w, "user32", fn, 3, h, (uint32_t)i, (uint32_t)v);
+    hi = wl_hi(h | (cls ? 0x80000000u : 0), i, v >> 32 != 0);
+    if (hi) { old |= (uint64_t)*hi << 32; *hi = (uint32_t)(v >> 32); }
+    return old;
+}
+static uint64_t wl_get(qwin *w, uint64_t *a, const char *fn, int cls)
+{
+    uint32_t h = (uint32_t)A(0), *hi = wl_hi(h | (cls ? 0x80000000u : 0), (int32_t)A(1), 0);
+    uint64_t v = hle_call(w, "user32", fn, 2, h, (uint32_t)A(1));
+    return hi ? v | (uint64_t)*hi << 32 : v;
+}
+static uint64_t u_SetWindowLongPtrW(qwin *w, x64cpu *c, uint64_t *a) { return wl_set(w, a, "SetWindowLongW", 0); }
+static uint64_t u_SetWindowLongPtrA(qwin *w, x64cpu *c, uint64_t *a) { return wl_set(w, a, "SetWindowLongA", 0); }
+static uint64_t u_GetWindowLongPtrW(qwin *w, x64cpu *c, uint64_t *a) { return wl_get(w, a, "GetWindowLongW", 0); }
+static uint64_t u_GetWindowLongPtrA(qwin *w, x64cpu *c, uint64_t *a) { return wl_get(w, a, "GetWindowLongA", 0); }
+static uint64_t u_SetClassLongPtrW(qwin *w, x64cpu *c, uint64_t *a) { return wl_set(w, a, "SetClassLongW", 1); }
+static uint64_t u_GetClassLongPtrW(qwin *w, x64cpu *c, uint64_t *a) { return wl_get(w, a, "GetClassLongW", 1); }
+static uint64_t u_GetWindowThreadProcessId(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t t = win_thread((uint32_t)A(0));
+    if (!hle_call(w, "user32", "IsWindow", 1, (uint32_t)A(0))) return 0;
+    if (A(1)) wr32(A(1), 0x10);                                         /* GetCurrentProcessId */
+    return t ? t : 0x100;
+}
+/* SHGetKnownFolderPath: the HLE's path, the pointer as 8 bytes */
+static uint64_t s_SHGetKnownFolderPath(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t cell = tmp32(w, 4), g = lo32(w, A(0)), r;
+    r = hle_call(w, "shell32", "SHGetKnownFolderPath", 4, g, (uint32_t)A(1), 0, cell);
+    if (A(3)) wr64(A(3), rd32(cell));
+    tfree(w, cell);
+    return r;
+}
+/* EnumDisplayMonitors(hdc, clip, proc, data): the one monitor */
+static uint64_t u_EnumDisplayMonitors(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t rc = tmp32(w, 16), mon = hle_call(w, "user32", "MonitorFromWindow", 2, 0, 1), mi = tmp32(w, 40);
+    uint64_t args[4];
+    wr32(mi, 40); hle_call(w, "user32", "GetMonitorInfoW", 2, mon, mi);
+    wr32(rc, rd32(mi + 4)); wr32(rc + 4, rd32(mi + 8)); wr32(rc + 8, rd32(mi + 12)); wr32(rc + 12, rd32(mi + 16));
+    args[0] = mon; args[1] = A(0); args[2] = rc; args[3] = A(3);
+    if (A(2)) call64(w, A(2), 4, args);
+    tfree(w, rc); tfree(w, mi);
+    return 1;
+}
+static uint64_t k_GetProcessId(qwin *w, x64cpu *c, uint64_t *a) { return A(0) == ~0ull || (uint32_t)A(0) == 0xFFFFFFFFu ? 0x10 : 0x11; }
+static uint64_t u_RegisterDeviceNotification(qwin *w, x64cpu *c, uint64_t *a) { return 0x7C0D0000; }
+/* ACLs: { revision, 0, size16, count16, 0 } and ACEs { type, flags, size16, mask32, SID } after it */
+static uint64_t s_InitializeAcl(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if ((uint32_t)A(1) < 8) { w->last_error = 122; return 0; }
+    wr32(A(0), ((uint32_t)A(2) & 0xFF) | ((uint32_t)A(1) & 0xFFFF) << 16); wr32(A(0) + 4, 0);
+    return 1;
+}
+static uint64_t acl_add(qwin *w, uint64_t acl, uint32_t type, uint32_t flags, uint32_t mask, uint64_t sid)
+{
+    uint32_t h = rd32(acl), size = h >> 16, cnt = rd32(acl + 4) & 0xFFFF, end = 8, i, n = 8u + sid_len(sid);
+    uint8_t buf[76];
+    for (i = 0; i < cnt; i++) end += rd32(acl + end) >> 16;
+    if (end + n > size || sid_len(sid) > 68) { w->last_error = 1344; return 0; }   /* ERROR_ALLOTTED_SPACE_EXCEEDED */
+    wr32(acl + end, (type & 0xFF) | (flags & 0xFF) << 8 | n << 16); wr32(acl + end + 4, mask);
+    x64_read_mem(&g_cur->c, sid, buf, sid_len(sid)); x64_write_mem(&g_cur->c, acl + end + 8, buf, sid_len(sid));
+    wr32(acl + 4, (rd32(acl + 4) & 0xFFFF0000u) | (cnt + 1));
+    return 1;
+}
+static uint64_t s_AddAccessAllowedAce(qwin *w, x64cpu *c, uint64_t *a) { return acl_add(w, A(0), 0, 0, (uint32_t)A(2), A(3)); }
+static uint64_t s_AddAccessAllowedAceEx(qwin *w, x64cpu *c, uint64_t *a) { return acl_add(w, A(0), 0, (uint32_t)A(2), (uint32_t)A(3), A(4)); }
+static uint64_t s_AddAccessDeniedAce(qwin *w, x64cpu *c, uint64_t *a) { return acl_add(w, A(0), 1, 0, (uint32_t)A(2), A(3)); }
+static uint64_t s_AddAccessDeniedAceEx(qwin *w, x64cpu *c, uint64_t *a) { return acl_add(w, A(0), 1, (uint32_t)A(2), (uint32_t)A(3), A(4)); }
+static uint64_t s_AddMandatoryAce(qwin *w, x64cpu *c, uint64_t *a) { return acl_add(w, A(0), 0x11, (uint32_t)A(2), (uint32_t)A(3), A(4)); }
+static uint64_t s_GetAce(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t cnt = rd32(A(0) + 4) & 0xFFFF, off = 8, i;
+    if ((uint32_t)A(1) >= cnt) { w->last_error = 87; return 0; }
+    for (i = 0; i < (uint32_t)A(1); i++) off += rd32(A(0) + off) >> 16;
+    wr64(A(2), A(0) + off);
+    return 1;
+}
+static uint64_t s_GetAclInformation(qwin *w, x64cpu *c, uint64_t *a)
+{   /* AclSizeInformation (2): { count, bytes in use, bytes free }; AclRevisionInformation (1) */
+    uint32_t size = rd32(A(0)) >> 16, cnt = rd32(A(0) + 4) & 0xFFFF, end = 8, i;
+    for (i = 0; i < cnt; i++) end += rd32(A(0) + end) >> 16;
+    if ((uint32_t)A(3) == 2) { wr32(A(1), cnt); wr32(A(1) + 4, end); wr32(A(1) + 8, size - end); }
+    else wr32(A(1), rd32(A(0)) & 0xFF);
+    return 1;
+}
+static uint64_t s_GetSidSubAuthority(qwin *w, x64cpu *c, uint64_t *a) { return A(0) + 8u + 4u * (uint32_t)A(1); }
+static uint64_t s_GetSidSubAuthorityCount(qwin *w, x64cpu *c, uint64_t *a) { return A(0) + 1u; }
+static uint64_t s_GetSidIdentifierAuthority(qwin *w, x64cpu *c, uint64_t *a) { return A(0) + 2u; }
+static uint64_t s_MapGenericMask(qwin *w, x64cpu *c, uint64_t *a)
+{   /* GENERIC_READ/WRITE/EXECUTE/ALL -> the mapping's rights */
+    uint32_t m = rd32(A(0)), r = m & 0x0FFFFFFFu;
+    if (m & 0x80000000u) r |= rd32(A(1)); if (m & 0x40000000u) r |= rd32(A(1) + 4); if (m & 0x20000000u) r |= rd32(A(1) + 8); if (m & 0x10000000u) r |= rd32(A(1) + 12);
+    wr32(A(0), r);
+    return 0;
+}
+static uint64_t s_AllocateLocallyUniqueId(qwin *w, x64cpu *c, uint64_t *a) { static uint32_t n = 0x1000; wr32(A(0), n++); wr32(A(0) + 4, 0); return 1; }
+#include <math.h>
+#include "dwrite.inc"
 static const w64api x64_api[] = {
+    { "dwrite", "DWriteCreateFactory", dw_DWriteCreateFactory },
+    { "user32", "GetWindowThreadProcessId", u_GetWindowThreadProcessId },
+    { "kernel32", "CreateNamedPipeW", p_CreateNamedPipeW }, { "kernel32", "ConnectNamedPipe", p_ConnectNamedPipe }, { "kernel32", "DisconnectNamedPipe", p_DisconnectNamedPipe },
+    { "kernel32", "WaitNamedPipeW", p_WaitNamedPipeW }, { "kernel32", "CancelIo", p_CancelIo }, { "kernel32", "CancelIoEx", p_CancelIoEx }, { "kernel32", "PeekNamedPipe", p_PeekNamedPipe },
+    { "kernel32", "SetFileCompletionNotificationModes", p_SetFileCompletionNotificationModes }, { "kernel32", "GetNamedPipeInfo", p_GetNamedPipeInfo },
+    { "kernel32", "GetOverlappedResult", p_GetOverlappedResult }, { "kernel32", "GetOverlappedResultEx", p_GetOverlappedResultEx },
+    { "kernel32", "ReadFile", p_ReadFile }, { "kernel32", "WriteFile", p_WriteFile }, { "kernel32", "CreateFileW", p_CreateFileW },
+    { "kernel32", "GetFileType", p_GetFileType }, { "kernel32", "FlushFileBuffers", p_FlushFileBuffers }, { "kernel32", "SetNamedPipeHandleState", s_one },
+    { "kernel32", "CreateIoCompletionPort", k_CreateIoCompletionPort }, { "kernel32", "PostQueuedCompletionStatus", k_PostQueuedCompletionStatus },
+    { "kernel32", "GetQueuedCompletionStatus", k_GetQueuedCompletionStatus }, { "kernel32", "GetQueuedCompletionStatusEx", k_GetQueuedCompletionStatusEx },
+    { "advapi32", "InitializeAcl", s_InitializeAcl }, { "advapi32", "AddAccessAllowedAce", s_AddAccessAllowedAce }, { "advapi32", "AddAccessAllowedAceEx", s_AddAccessAllowedAceEx },
+    { "advapi32", "AddAccessDeniedAce", s_AddAccessDeniedAce }, { "advapi32", "AddAccessDeniedAceEx", s_AddAccessDeniedAceEx }, { "advapi32", "AddMandatoryAce", s_AddMandatoryAce },
+    { "advapi32", "GetAclInformation", s_GetAclInformation }, { "advapi32", "GetSidSubAuthority", s_GetSidSubAuthority }, { "advapi32", "GetSidSubAuthorityCount", s_GetSidSubAuthorityCount },
+    { "advapi32", "GetSidIdentifierAuthority", s_GetSidIdentifierAuthority }, { "advapi32", "MapGenericMask", s_MapGenericMask }, { "advapi32", "AllocateLocallyUniqueId", s_AllocateLocallyUniqueId },
+    { "shell32", "SHGetKnownFolderPath", s_SHGetKnownFolderPath }, { "user32", "EnumDisplayMonitors", u_EnumDisplayMonitors },
+    { "kernel32", "GetProcessId", k_GetProcessId }, { "user32", "RegisterDeviceNotificationW", u_RegisterDeviceNotification },
+    { "user32", "UnregisterDeviceNotification", u_RegisterDeviceNotification },
+    { "user32", "SetWindowLongPtrW", u_SetWindowLongPtrW }, { "user32", "SetWindowLongPtrA", u_SetWindowLongPtrA },
+    { "user32", "GetWindowLongPtrW", u_GetWindowLongPtrW }, { "user32", "GetWindowLongPtrA", u_GetWindowLongPtrA },
+    { "user32", "SetClassLongPtrW", u_SetClassLongPtrW }, { "user32", "GetClassLongPtrW", u_GetClassLongPtrW },
     { "kernel32", "ExitProcess", k_ExitProcess }, { "kernel32", "ExitThread", k_ExitThread },
     { "kernel32", "GetLastError", k_GetLastError }, { "kernel32", "SetLastError", k_SetLastError },
     { "kernel32", "GetCurrentThreadId", k_GetCurrentThreadId }, { "kernel32", "GetCurrentThread", k_GetCurrentThread },
@@ -2657,6 +2968,15 @@ static const w64api x64_api[] = {
     { "kernel32", "RoTransformError", m_one }, { "kernel32", "RoCaptureErrorContext", m_nop }, { "kernel32", "RoFailFastWithErrorContext", m_abort },
     { "kernel32", "GetRestrictedErrorInfo", o_GetErrorInfo }, { "kernel32", "SetRestrictedErrorInfo", o_SetErrorInfo },
     { "kernel32", "RoGetErrorReportingFlags", m_nop }, { "kernel32", "RoSetErrorReportingFlags", m_nop },
+    { "hostcom", "ContextCallback::ContextCallback", cx_ContextCallback },
+    { "hostcom", "AsyncOp::QueryInterface", ao_QueryInterface }, { "hostcom", "AsyncOp::put_Completed", ao_put_Completed }, { "hostcom", "AsyncOp::get_Completed", ao_get_Completed },
+    { "hostcom", "AsyncOp::GetResults", ao_GetResults }, { "hostcom", "AsyncInfo::QueryInterface", ai_QueryInterface }, { "hostcom", "AsyncInfo::get_Id", ai_get_Id },
+    { "hostcom", "AsyncInfo::get_Status", ai_get_Status }, { "hostcom", "AsyncInfo::get_ErrorCode", ai_get_ErrorCode },
+    { "hostcom", "AsyncInfo::Cancel", r_RoInitialize }, { "hostcom", "AsyncInfo::Close", r_RoInitialize },
+    { "hostcom", "BluetoothAdapter::GetDeviceSelector", bt_GetDeviceSelector }, { "hostcom", "BluetoothAdapter::FromIdAsync", bt_FromIdAsync },
+    { "hostcom", "BluetoothAdapter::GetDefaultAsync", bt_GetDefaultAsync },
+    { "ole32", "CoGetObjectContext", o_CoGetObjectContext }, { "ole32", "CoGetApartmentType", o_CoGetApartmentType },
+    { "combase", "CoGetObjectContext", o_CoGetObjectContext }, { "combase", "CoGetApartmentType", o_CoGetApartmentType },
     { "hostcom", "QueryInterface", hc_QueryInterface }, { "hostcom", "AddRef", hc_AddRef }, { "hostcom", "Release", hc_Release },
     { "hostcom", "GetIids", hc_GetIids }, { "hostcom", "GetRuntimeClassName", hc_GetRuntimeClassName }, { "hostcom", "GetTrustLevel", hc_GetTrustLevel },
     { "hostcom", "VectorView::GetAt", vv_GetAt }, { "hostcom", "VectorView::get_Size", vv_get_Size }, { "hostcom", "VectorView::IndexOf", vv_IndexOf }, { "hostcom", "VectorView::GetMany", vv_GetMany },
@@ -2688,7 +3008,7 @@ static const w64api x64_api[] = {
     { "advapi32", "GetNamedSecurityInfoW", s_GetSecurityInfo }, { "advapi32", "SetNamedSecurityInfoW", n_ok },
     { "advapi32", "CheckTokenMembership", s_one }, { "advapi32", "ImpersonateLoggedOnUser", s_one }, { "advapi32", "RevertToSelf", s_one },
     { "advapi32", "DuplicateToken", s_one }, { "advapi32", "DuplicateTokenEx", s_one }, { "advapi32", "SetTokenInformation", s_one },
-    { "advapi32", "GetSecurityDescriptorSacl", s_one }, { "advapi32", "GetSecurityDescriptorDacl", s_one }, { "advapi32", "GetAce", n_ok },
+    { "advapi32", "GetSecurityDescriptorSacl", s_one }, { "advapi32", "GetSecurityDescriptorDacl", s_one }, { "advapi32", "GetAce", s_GetAce },
     { "advapi32", "BuildExplicitAccessWithNameW", s_BuildExplicitAccessWithNameW }, { "advapi32", "BuildTrusteeWithSidW", s_BuildTrusteeWithSidW },
     { "advapi32", "BuildTrusteeWithNameW", s_BuildTrusteeWithSidW },
     { "shell32", "CommandLineToArgvW", sh_CommandLineToArgvW }, { "kernel32", "CommandLineToArgvW", sh_CommandLineToArgvW },
@@ -2780,9 +3100,13 @@ static const w64api *find_x64_api(const char *dll, const char *name)
     lower(d, dll, sizeof d);
     if ((dot = strchr(d, '.'))) *dot = 0;
     if (!strncmp(d, "api-ms-win-crt-", 15) || !strcmp(d, "ucrtbase") || !strncmp(d, "msvcr", 5)) strcpy(d, "msvcrt");
-    if (!strncmp(d, "api-ms-win-", 11) || !strncmp(d, "ext-ms-", 7) || !strcmp(d, "kernelbase") || !strcmp(d, "ntdll")) strcpy(d, "kernel32");
-    for (i = 0; x64_api[i].dll; i++)
-        if (!strcmp(x64_api[i].dll, d) && (!name || !strcmp(x64_api[i].name, name))) return &x64_api[i];
+    {   /* an API set (also behind kernel32's handle, which LoadLibrary gives for one): any DLL's function of that name */
+        int set = !strncmp(d, "api-ms-win-", 11) || !strncmp(d, "ext-ms-", 7) || !strcmp(d, "kernelbase") || !strcmp(d, "kernel32");
+        if (set || !strcmp(d, "ntdll")) strcpy(d, "kernel32");
+        for (i = 0; x64_api[i].dll; i++)
+            if (!strcmp(x64_api[i].dll, d) && (!name || !strcmp(x64_api[i].name, name))) return &x64_api[i];
+        if (set && name) for (i = 0; x64_api[i].dll; i++) if (!strcmp(x64_api[i].name, name) && strcmp(x64_api[i].dll, "msvcrt")) return &x64_api[i];
+    }
     return NULL;
 }
 
@@ -2830,6 +3154,7 @@ static int setup(qwin *w, const char *path, int argc, char **argv)
         for (i = 1; i < argc && L < (int)sizeof cl - 2; i++) L += snprintf(cl + L, sizeof cl - (size_t)L, " %s", argv[i]);
         a2w(w->cmdline, cl, 512); }
     g_argc_main = argc; g_argv_main = argv;
+    {   char r[1024], cw[600]; qw_fs_state(w, r, sizeof r, cw, sizeof cw); }   /* drive C: and the program's Windows path now */
     user_init(w);
     gdi_init(w);
     g_cur = &g_thr[0];
@@ -2940,6 +3265,7 @@ static int schedule(qwin *w)
             }
         }
     }
+    if (w->verbose) { qw_log(w, "program ended (%s), code %d; last calls:", g_exit ? "exit" : "no thread left", g_exit_code); ring_dump(w); }
     return g_exit_code;
 }
 

@@ -18,8 +18,23 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.tx
      SetupPCL()
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FindNETGEN.cmake b/cMake/FindNETGEN.cmake
 --- a/cMake/FindNETGEN.cmake	2026-07-25 04:56:12.000000000 +0000
-+++ b/cMake/FindNETGEN.cmake	2026-11-29 21:52:27.069061049 +0000
-@@ -118,7 +118,15 @@
++++ b/cMake/FindNETGEN.cmake	2026-12-01 06:42:21.136289708 +0000
+@@ -17,7 +17,13 @@
+ IF (Netgen_FOUND)
+     set(NGLIB_INCLUDE_DIR ${NETGEN_INCLUDE_DIRS})
+     set(NGLIB_LIBRARIES nglib)
+-    set(NETGEN_DEFINITIONS -DNO_PARALLEL_THREADS -DOCCGEOMETRY)
++    # QRX: a Netgen from its CMake package is built with threads; NO_PARALLEL_THREADS would make
++    # NgMutex an empty class here and a std::mutex in Netgen, so netgen::Mesh had two layouts
++    if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        set(NETGEN_DEFINITIONS -DOCCGEOMETRY)
++    else()
++        set(NETGEN_DEFINITIONS -DNO_PARALLEL_THREADS -DOCCGEOMETRY)
++    endif()
+     # for external smesh only the following two variables are needed:
+     set(NETGEN_FOUND True)
+     set(NETGEN_INCLUDE_DIRS ${NETGEN_INCLUDE_DIRS})
+@@ -118,7 +124,15 @@
              set(NETGEN_VERSION_MAJOR 6)
              set(NETGEN_VERSION_MINOR 2)
          ENDIF ()
@@ -65,6 +80,23 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FreeCAD
          set(FREECAD_USE_SMESH ON)
          if(FREECAD_USE_EXTERNAL_SMESH)
              set(BUILD_SMESH OFF)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/CMakeLists.txt b/src/3rdParty/salomesmesh/CMakeLists.txt
+--- a/src/3rdParty/salomesmesh/CMakeLists.txt	2026-07-25 04:56:12.000000000 +0000
++++ b/src/3rdParty/salomesmesh/CMakeLists.txt	2026-12-01 06:42:21.137858036 +0000
+@@ -305,7 +305,12 @@
+ 
+ SET_BIN_DIR(NETGENPlugin NETGENPlugin)
+ if(WIN32)
+-    set_target_properties(NETGENPlugin PROPERTIES COMPILE_FLAGS "-DNETGENPLUGIN_EXPORTS -DNO_PARALLEL_THREADS -DOCCGEOMETRY -DNETGEN_VERSION=${NETGEN_VERSION_C}")
++    # QRX: without NO_PARALLEL_THREADS on AROS (see cMake/FindNETGEN.cmake)
++    if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        set_target_properties(NETGENPlugin PROPERTIES COMPILE_FLAGS "-DNETGENPLUGIN_EXPORTS -DOCCGEOMETRY -DNETGEN_VERSION=${NETGEN_VERSION_C}")
++    else()
++        set_target_properties(NETGENPlugin PROPERTIES COMPILE_FLAGS "-DNETGENPLUGIN_EXPORTS -DNO_PARALLEL_THREADS -DOCCGEOMETRY -DNETGEN_VERSION=${NETGEN_VERSION_C}")
++    endif()
+ else()
+     set_target_properties(NETGENPlugin PROPERTIES COMPILE_FLAGS "${NETGEN_CXX_FLAGS}")
+ endif(WIN32)
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp b/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp
 --- a/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp	2026-07-25 04:56:12.000000000 +0000
 +++ b/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp	2026-11-29 21:15:15.641341915 +0000
@@ -548,6 +580,25 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Fem/A
  }  // namespace Py
  
  Py::Object StdMeshers_AutomaticLengthPy::getLength(const Py::Tuple& args)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Fem/femsolver/calculix/calculixtools.py b/src/Mod/Fem/femsolver/calculix/calculixtools.py
+--- a/src/Mod/Fem/femsolver/calculix/calculixtools.py	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Fem/femsolver/calculix/calculixtools.py	2026-11-30 17:41:21.232893284 +0000
+@@ -30,8 +30,13 @@
+ import os
+ import shutil
+ 
+-from vtkmodules.util import numpy_support as vtk_np
+-from vtkmodules.vtkCommonDataModel import vtkMultiBlockDataSet
++# QRX: VTK's Python modules are optional (only CalculiX results use them); femsolver.run imports
++# this module for every solver
++try:
++    from vtkmodules.util import numpy_support as vtk_np
++    from vtkmodules.vtkCommonDataModel import vtkMultiBlockDataSet
++except ImportError:
++    vtk_np = vtkMultiBlockDataSet = None
+ import numpy as np
+ 
+ import FreeCAD
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/MeshPart/App/Mesher.cpp b/src/Mod/MeshPart/App/Mesher.cpp
 --- a/src/Mod/MeshPart/App/Mesher.cpp	2026-07-25 04:56:12.000000000 +0000
 +++ b/src/Mod/MeshPart/App/Mesher.cpp	2026-11-29 20:38:58.057915324 +0000
