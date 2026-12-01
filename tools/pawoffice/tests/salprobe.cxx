@@ -31,7 +31,7 @@ int main(int argc, char** argv)
     }
     OUString exe;
     std::printf("osl_getExecutableFile %d %s\n", (int)osl_getExecutableFile(&exe.pData), s(exe));
-    OUString url = argc > 1 ? OUString::fromUtf8(argv[1]) : u"file:///QRXSYS/Apps/libreoffice/program/unorc"_ustr;
+    OUString url = argc > 1 ? OUString::fromUtf8(argv[1]) : u"file:///QRXSYS/Apps/pawoffice/program/unorc"_ustr;
     std::printf("url length %d '%s' first %d\n", (int)url.getLength(), s(url), url.isEmpty() ? -1 : (int)url[0]);
     OUString lit = u"file:///QRXSYS/x"_ustr;
     std::printf("literal length %d refCount %d '%s'\n", (int)lit.getLength(), (int)lit.pData->refCount, s(lit));

@@ -25,6 +25,13 @@ CF=(--target=m68k64-unknown-aros --sysroot="$QRX_SDK" -isystem "$GIMP_TOOLS/qrx/
     -D__QRX_AROS64__ -D_GNU_SOURCE -DBSDSOCKET_NOLIBDEFINES -fno-common
     -Wno-error=int-conversion -Wno-error=incompatible-pointer-types)
 [ "$drv" = clang++ ] && CF+=(-nostdinc++ -isystem "$QRX_CXXRT/include/c++/v1")
+# is archive $1 (relative to the current directory, meson's build root) one meson installs?
+installed_by_meson() {
+  local j=meson-info/intro-installed.json p
+  [ -f "$j" ] || return 1
+  p=$(readlink -f "$1")
+  grep -qF "\"$p\"" "$j"
+}
 if [ $shared = 1 ]; then
   # module: collect the object files of the command line into one relocatable object
   o=; skip=0; ins=()
@@ -35,7 +42,10 @@ if [ $shared = 1 ]; then
       *.o|*.obj) ins+=("$a");;
       # the module's own helper archives (GEGL's libnsgif, rgbe, ...) come along; libraries that are
       # installed on their own (libgegl, libbabl, ...) stay out
-      *.a) [ -f "$GIMP_STAGE/lib/$(basename "$a")" ] || [ -f "$QRX_SDK/lib/$(basename "$a")" ] || ins+=("$a");;
+      # (also when they are not installed yet, on a build from scratch: meson's list of what it
+      # installs names them; otherwise a module would carry its own copy of libgtk and the like)
+      *.a) [ -f "$GIMP_STAGE/lib/$(basename "$a")" ] || [ -f "$QRX_SDK/lib/$(basename "$a")" ] || \
+             installed_by_meson "$a" || ins+=("$a");;
     esac
   done
   exec "$QRX_LLVM/bin/ld.lld" -r -o "$o" "${ins[@]}"

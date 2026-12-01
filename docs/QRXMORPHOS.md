@@ -326,6 +326,26 @@ Stand (2026-11-30):
   Browser-Oberfläche braucht mehrere Milliarden Instruktionen; ein Lauf über zwei Stunden (4,7 Mrd.)
   reichte noch nicht.
   ![BlueFox' XUL-Dialog in QRX OS One 64](screenshots/qrxmorphos-bluefox-dialog.png)
+- **Stand 2026-12-01, mit der PowerPC-Tür der EC64-Engine** (Board-Service 18: der Host rechnet den
+  PPC-Code mit qrx_ppc.c): Fenster nach etwa 75 s, Browser-Oberfläche geladen nach etwa 85 s. Nach einer
+  Größenänderung des Fensters zeichnet BlueFox seine vollständige Oberfläche (Menüleiste, Tab-Leiste,
+  Adress- und Suchfeld, Symbolleiste, DejaVu-Schrift):
+
+  ![BlueFox in QRX OS One 64](screenshots/qrxmorphos-bluefox-ui-full.png)
+
+  Gefunden auf dem Weg dahin: `WA_UserPort` ist `WA_Dummy + 162` = `0x80000105` (QRXMorphOS las
+  `0x80000106`, BlueFox bekam nie eine IDCMP-Nachricht); der Scheduler pumpt die Fenster jetzt auch,
+  wenn alle Tasks warten; der Heap hat Größenklassen statt einer sortierten Freiliste.
+  Danach lädt BlueFox seine Startseite (`about:home`) und zeichnet sie; Tastatureingaben erscheinen
+  (hier im Suchfeld der Startseite):
+
+  ![BlueFox' Startseite in QRX OS One 64](screenshots/qrxmorphos-bluefox-startpage.png)
+
+  Der Engpass davor war `FreePooled`: Die Blöcke eines Pools hingen in einer einfach verketteten
+  Liste, jede Freigabe suchte sie linear; nach dem Laden der Startseite verbrachte QRXMorphOS fast
+  seine ganze Zeit darin (Profil mit `qrx_ec64_run --profile` und `ec64prof.py`). Jetzt ist die Liste
+  doppelt verkettet. `--mostrace` findet das Offset-Wort von BlueFox' Spurpuffer und setzt es nach
+  jedem Auslesen zurück, damit die 256 KiB nicht schon beim Start des JS-JIT voll sind.
 - **Für Läufe in QRX OS One:** TrueType-Schriften in `SYS:Fonts/_ttf` (BlueFox sucht nur dort und in
   `MOSSYS:Fonts/_ttf`), und in der `user.js` des Profils `dom.max_chrome_script_run_time` und
   `dom.max_script_run_time` auf 0, sonst hält der Dialog „Unresponsive script“ den Start an.
@@ -346,6 +366,9 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   prozessintern über Loopback, was NSPRs Socket-Paar zum Wecken der Threads braucht.
 - intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`,
   `GetSkinInfoAttrA` (0).
+- keymap.library (Version 51): `MapRawKey` und `MapRawKeyUCS4` übersetzen über AROS' `MapRawKey` mit
+  der eingestellten Tastaturbelegung (auf dem Host US-Belegung); vorher lieferte ein Platzhalter 0 und
+  Tippen erzeugte keine Zeichen.
 - exec: `AllocPooledAligned` (Gecko-Bildflächen); `random.library` liefert Zufallsbytes (NSS);
   `pr_WindowPtr = -1`, damit fehlende Volumes wie `RANDOM:` keinen Requester aufmachen.
 - Offen: NSS meldet `SEC_ERROR_PKCS11_DEVICE_ERROR` (Krypto-Rechnung geprüft: SHA-256, Mehrwort-
@@ -387,7 +410,15 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
 4. **Native Bibliotheken:** Bibliotheken mit eigenem Small-Data-Bereich (r13) bekommen heute das r13
    des Programms; SysV-Funktionen der nachgebildeten Bibliotheken (Varargs wie NewRawDoFmt) fehlen.
 5. **68k-Code** in MorphOS-Programmen über den vorhandenen Musashi-Kern (`qrx_m68k.c`).
-6. **Tempo:** Der PPC→68k-JIT ist abgeschaltet, solange die Zugriffsprüfung aktiv ist; für QRXMorphOS
-   lohnt eine geprüfte Variante.
+6. **Tempo:** In QRX OS One 64 gibt es drei Wege für den PPC-Code, in dieser Reihenfolge: die
+   PowerPC-Tür der EC64-Engine (Board-Service 18, der Host rechnet mit qrx_ppc.c; BlueFox nach 120 s
+   bei 1,9 Mrd. Instruktionen), der PPC→68100EC64-JIT `qrx_ppc_jit64.cpp` (Grundblöcke werden
+   68100EC64-Langmodus-Code, den die Engine ihrerseits übersetzt; 0,28 Mrd.) und der Interpreter
+   (0,1 Mrd.). Der JIT prüft jeden Speicherzugriff gegen `[access_floor, mem.size)` und gibt sonst an
+   den Interpreter ab, verkettet Blöcke, übersetzt erst ab 50 Läufen und verwirft bei `icbi`/
+   `CacheClearE` nur die betroffenen Blöcke. `test_jit64.sh` vergleicht ihn auf dem Host gegen den
+   Interpreter (generierter Code auf dem Referenz-Interpreter der Engine; 29 409 Zufallsblöcke ohne
+   Abweichung, dabei drei Interpreterfehler gefunden). `--nojit` schaltet ihn ab, `QRX_PPC_NODOOR` die
+   Tür.
 7. **Start ohne Präfix:** MorphOS-ELFs am `__abox__`-Marker erkennen und aus der Shell direkt starten
    (wie `binfmt_misc` für Wine).

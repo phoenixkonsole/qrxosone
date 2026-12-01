@@ -31,6 +31,7 @@
 #define QRX_PPCD_TB        40    /* time base, high and low word, in and out */
 #define QRX_PPCD_RESV      48    /* lwarx reservation: address, valid; in and out */
 #define QRX_PPCD_FAULT     56    /* out: fault address */
+#define QRX_PPCD_FLUSH     60    /* the guest's code generation: changes when code was loaded */
 #define QRX_PPCD_GPR       64    /* 32 words */
 #define QRX_PPCD_PC        192
 #define QRX_PPCD_LR        196

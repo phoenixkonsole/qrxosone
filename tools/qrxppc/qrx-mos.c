@@ -83,6 +83,7 @@ int main(int argc, char **argv)
     int info = 0, trace = 0, stats = 0, i, rc;
     uint32_t heartbeat = 0;
     int nojit = 0, jitbench = 0, mostrace_on = 0;
+    const char *tracelib = NULL;
     uint32_t mem_mb = QRX_MOS_DEFAULT_MEM >> 20;
     const char *root = NULL;
     const char *assigns[QRX_MOS_MAX_ASSIGNS];
@@ -101,6 +102,8 @@ int main(int argc, char **argv)
             trace = 1;
         else if (strcmp(argv[i], "--heartbeat") == 0 && i + 1 < argc)
             heartbeat = (uint32_t)atoi(argv[++i]);
+        else if (strcmp(argv[i], "--tracelib") == 0 && i + 1 < argc)
+            tracelib = argv[++i];
         else if (strcmp(argv[i], "--mostrace") == 0)
             mostrace_on = 1;
         else if (strcmp(argv[i], "--jitbench") == 0)
@@ -170,6 +173,8 @@ int main(int argc, char **argv)
     }
     m.no_jit = nojit;
     m.mostrace = mostrace_on;
+    if (tracelib)
+        snprintf(m.tracelib, sizeof(m.tracelib), "%s", tracelib);
     if (heartbeat)
         fprintf(stderr, "QRXBT anchor %p\n", (void *)qrx_bt_anchor);
 #ifndef __AROS__
