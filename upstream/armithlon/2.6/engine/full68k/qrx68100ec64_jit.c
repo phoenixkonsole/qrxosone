@@ -90,6 +90,9 @@ typedef struct Block {
 #if defined(__x86_64__)
     uint8_t *xcode, *xbody;  /* the lifted code: where code and body are in it */
 #endif
+#if defined(QRX_EC64_JIT_PROFILE)
+    uint64_t hits;           /* profiling builds: times the body was entered (tests/ec64_bench) */
+#endif
 } Block;
 
 typedef struct {
@@ -128,7 +131,11 @@ typedef struct { Jit *k[2]; unsigned cur; uint64_t switches; } JitSet;
 /* x23: instructions done in this call, x25: chain while x23 is below it */
 enum { RCPU = 19, RRAM = 20, RSIZE = 21, RMAP = 22, RDONE = 23, RFLAGS = 24, RLIMIT = 25, S0 = 16, S1 = 17, ZR = 31, SP_ = 31 };
 /* Flags not yet in the CCR: host NZCV of the last flag setting instruction is in RFLAGS.
- * X is always written at once, so the CCR in memory has the right X. */
+ * X is always written at once, so the CCR in memory has the right X.
+ * Between blocks the flags stay in RFLAGS: a block's body starts with them there in the ADD form
+ * (host C = 68k C), and its exits leave them so (canon_flags); the CCR in memory may be older then.
+ * Only the way back to the dispatcher writes them to memory, and the prologue (the dispatcher's way
+ * in) takes them from there. */
 enum { PEND_NONE, PEND_ADD, PEND_SUB, PEND_LOGIC };
 enum { C_EQ = 0, C_NE, C_HS, C_LO, C_MI, C_PL, C_VS, C_VC, C_HI, C_LS, C_GE, C_LT, C_GT, C_LE, C_AL };
 #define OFF_D(r) ((unsigned)offsetof(qec64_cpu, d) + (r) * 8u)
@@ -149,7 +156,13 @@ typedef struct {
     uint32_t *p;
     uint64_t pc, start;      /* decode position, start of the instruction */
     unsigned op, pfx;
-    unsigned ntmp;
+    uint32_t alloc;          /* temporaries (x0-x15) taken by this instruction */
+    /* Guest registers kept in temporaries across the instructions of a block: cd/ca the host register
+     * with the value of Dn/An as in memory (written through at once, so a stub or the interpreter needs
+     * nothing), or -1; pin: the host registers that hold such values; used: the ones this instruction
+     * has read, which an eviction leaves alone. */
+    int cd[16], ca[16];
+    uint32_t pin, used;
     int an[16];              /* host register with the new value of An in this instruction, or -1 */
     int dn[16];              /* host register with the new value of Dn (already merged), or -1 */
     int ccr;                 /* host register with the new CCR, or -1 */
@@ -163,7 +176,37 @@ typedef struct {
 } T;
 
 static void emit(T *t, uint32_t w) { if (t->p < t->j->end) *t->p++ = w; else t->bad = true; }
-static unsigned tmp(T *t) { if (t->ntmp >= 16) { t->bad = true; return 15; } return t->ntmp++; }
+static void uncache(T *t, uint32_t hosts)
+{
+    for (unsigned r = 0; r < 16; r++) {
+        if (t->cd[r] >= 0 && (hosts >> t->cd[r] & 1)) t->cd[r] = -1;
+        if (t->ca[r] >= 0 && (hosts >> t->ca[r] & 1)) t->ca[r] = -1;
+    }
+    t->pin &= ~hosts;
+}
+/* a guest register written in memory directly: its cached value is stale */
+static void forget(T *t, bool areg, unsigned r)
+{
+    int *e = areg ? &t->ca[r] : &t->cd[r];
+    if (*e < 0) return;
+    unsigned h = (unsigned)*e;
+    *e = -1;
+    for (unsigned q = 0; q < 16; q++) if (t->cd[q] == (int)h || t->ca[q] == (int)h) return;   /* still another's */
+    t->pin &= ~(1u << h);
+}
+static void uncache_all(T *t) { for (unsigned r = 0; r < 16; r++) t->cd[r] = t->ca[r] = -1; t->pin = 0; }
+static unsigned tmp(T *t)
+{
+    uint32_t busy = (t->alloc | t->pin) & 0xFFFF;
+    if (busy == 0xFFFF && (t->pin & ~t->used & 0xFFFF)) {     /* give up a cached register this instruction has not read */
+        uncache(t, 1u << __builtin_ctz(t->pin & ~t->used & 0xFFFF));
+        busy = (t->alloc | t->pin) & 0xFFFF;
+    }
+    if (busy == 0xFFFF) { t->bad = true; return 15; }
+    unsigned h = (unsigned)__builtin_ctz(~busy & 0xFFFF);
+    t->alloc |= 1u << h;
+    return h;
+}
 
 static void mov_imm(T *t, unsigned rd, uint64_t v)
 {
@@ -352,17 +395,24 @@ static unsigned wide(T *t, unsigned s) { return s == 4 && (t->pfx & PFX_W) ? 8 :
 static unsigned get_a(T *t, unsigned r)
 {
     if (t->an[r] >= 0) return (unsigned)t->an[r];
-    unsigned h = tmp(t); ldr_x(t, h, RCPU, OFF_A(r)); return h;
+    if (t->ca[r] >= 0) { t->used |= 1u << t->ca[r]; return (unsigned)t->ca[r]; }
+    unsigned h = tmp(t); ldr_x(t, h, RCPU, OFF_A(r));
+    t->ca[r] = (int)h; t->pin |= 1u << h; t->used |= 1u << h;
+    return h;
 }
 static unsigned get_d(T *t, unsigned r)
 {
     if (t->dn[r] >= 0) return (unsigned)t->dn[r];
-    unsigned h = tmp(t); ldr_x(t, h, RCPU, OFF_D(r)); return h;
+    if (t->cd[r] >= 0) { t->used |= 1u << t->cd[r]; return (unsigned)t->cd[r]; }
+    unsigned h = tmp(t); ldr_x(t, h, RCPU, OFF_D(r));
+    t->cd[r] = (int)h; t->pin |= 1u << h; t->used |= 1u << h;
+    return h;
 }
 static void set_a(T *t, unsigned r, unsigned h) { t->an[r] = (int)h; }
 /* dset: .B and .W keep the upper bits, .L clears them, .Q writes all */
 static void set_d(T *t, unsigned r, unsigned s, unsigned h)
 {
+    if (s == 8) { t->dn[r] = (int)h; return; }   /* registers are never changed in place: h itself will do */
     unsigned n = tmp(t);
     if (s == 1 || s == 2) { unsigned old = get_d(t, r); mov_r(t, n, old); bfi(t, n, h, 0, s * 8); }
     else zext(t, n, h, s);
@@ -438,6 +488,8 @@ static void check_loc(T *t, const Loc *l, unsigned s, bool write) { if (l->kind 
 /* value of a location, zero extended from s bytes */
 static unsigned ld(T *t, const Loc *l, unsigned s)
 {
+    if (s == 8 && l->kind == L_D) return get_d(t, l->reg);    /* the whole register: no copy */
+    if (s == 8 && l->kind == L_A) return get_a(t, l->reg);
     unsigned h = tmp(t);
     switch (l->kind) {
     case L_D: zext(t, h, get_d(t, l->reg), s); break;
@@ -450,7 +502,7 @@ static unsigned ld(T *t, const Loc *l, unsigned s)
 static void st(T *t, const Loc *l, unsigned s, unsigned v)
 {
     if (l->kind == L_D) set_d(t, l->reg, s, v);
-    else if (l->kind == L_A) { unsigned n = tmp(t); mov_r(t, n, v); set_a(t, l->reg, n); }
+    else if (l->kind == L_A) set_a(t, l->reg, v);
     else store(t, v, l->addr, s);
 }
 
@@ -470,11 +522,27 @@ static void materialize(T *t, int pend)
     strb_(t, S1, RCPU, OFF_CCR);
 }
 static void flush_flags(T *t) { materialize(t, t->pend); t->pend = PEND_NONE; }
+/* RFLAGS from the CCR in memory, in the ADD form */
+static void rflags_from_ccr(T *t)
+{
+    ldrb_(t, S0, RCPU, OFF_CCR);
+    ubfx(t, S1, S0, 2, 2); lsl_i(t, S1, S1, 30);     /* N Z */
+    bfi(t, S1, S0, 29, 1);                          /* C */
+    ubfx(t, S0, S0, 1, 1); bfi(t, S1, S0, 28, 1);   /* V */
+    mov_r(t, RFLAGS, S1);
+}
+/* the flags into RFLAGS in the ADD form (a block exit): SUB's carry is the borrow's inverse */
+static void canon_flags(T *t)
+{
+    if (t->pend == PEND_SUB) emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | RFLAGS);   /* eor x24, x24, #(1 << 29) */
+    else if (t->pend == PEND_NONE) rflags_from_ccr(t);
+    t->pend = PEND_ADD;
+}
 /* logic: N and Z of the low s bytes of v, V = C = 0, X kept */
 static void flags_logic(T *t, unsigned v, unsigned s)
 {
-    unsigned n = tmp(t);
-    lsl_i(t, n, v, 64 - s * 8);
+    unsigned n = v;
+    if (s != 8) { n = tmp(t); lsl_i(t, n, v, 64 - s * 8); }
     ands_r(t, true, ZR, n, n);
     mrs_nzcv(t, RFLAGS);
     t->pend = PEND_LOGIC;
@@ -482,8 +550,8 @@ static void flags_logic(T *t, unsigned v, unsigned s)
 /* r = a +/- b on s bytes with 68k flags; the result zero extended. keepx: CMP leaves X. */
 static unsigned arith(T *t, bool sub, unsigned a, unsigned b, unsigned s, bool flags, bool keepx)
 {
-    unsigned sh = 64 - s * 8, ta = tmp(t), tb = tmp(t), r = tmp(t);
-    lsl_i(t, ta, a, sh); lsl_i(t, tb, b, sh);
+    unsigned sh = 64 - s * 8, ta = a, tb = b, r = tmp(t);
+    if (sh) { ta = tmp(t); tb = tmp(t); lsl_i(t, ta, a, sh); lsl_i(t, tb, b, sh); }
     if (sub) subs_r(t, true, r, ta, tb); else adds_r(t, true, r, ta, tb);
     if (flags) {
         mrs_nzcv(t, RFLAGS);
@@ -497,7 +565,7 @@ static unsigned arith(T *t, bool sub, unsigned a, unsigned b, unsigned s, bool f
             strb_(t, x, RCPU, OFF_CCR);
         }
     }
-    lsr_i(t, r, r, sh);
+    if (sh) lsr_i(t, r, r, sh);
     return r;
 }
 /* host NZCV for a 68k condition, with host C = not 68k C: every 68k condition is one host condition */
@@ -505,6 +573,11 @@ static const uint8_t cond_map[16] = { C_AL, 0xFF, C_HI, C_LS, C_HS, C_LO, C_NE, 
 static void ccr_to_nzcv(T *t)
 {
     if (t->pend == PEND_SUB) { msr_nzcv(t, RFLAGS); return; }
+    if (t->pend == PEND_ADD || t->pend == PEND_LOGIC) {   /* host C = 68k C there: the inverse is what the conditions want */
+        emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | S0);   /* eor x16, x24, #(1 << 29) */
+        msr_nzcv(t, S0);
+        return;
+    }
     flush_flags(t);
     unsigned c = tmp(t), w = tmp(t), b = tmp(t);
     ldrb_(t, c, RCPU, OFF_CCR);
@@ -640,12 +713,19 @@ static void spill_pending(T *t)
 /* Calls fn with up to 4 arguments from temporaries; x0 and x1 have its results after. */
 static void call(T *t, void *fn, const unsigned *args, unsigned n)
 {
-    if (t->ntmp > 11) { t->bad = true; return; }
-    for (unsigned i = 0; i < n; i++) mov_r(t, 12 + i, args[i]);
-    for (unsigned i = 0; i < n; i++) mov_r(t, i, 12 + i);
+    unsigned stage[4], k = 0;                  /* the arguments through registers none of them is in */
+    for (unsigned h = 15; k < n; h--) {
+        bool arg = false;
+        for (unsigned i = 0; i < n; i++) if (args[i] == h) arg = true;
+        if (!arg) stage[k++] = h;
+    }
+    for (unsigned i = 0; i < n; i++) mov_r(t, stage[i], args[i]);
+    for (unsigned i = 0; i < n; i++) mov_r(t, i, stage[i]);
     mov_imm(t, S0, (uint64_t)(uintptr_t)fn);
     emit(t, 0xD63F0000u | (S0 << 5));          /* blr */
-    t->ntmp = 2;                               /* x0, x1 are the results */
+    uncache_all(t);                            /* the call took x0-x17, and may have written guest registers */
+    t->alloc = 3;                              /* x0, x1 are the results */
+    t->used = 0;
 }
 #define RKEEP 26
 
@@ -657,6 +737,14 @@ static void commit(T *t)
         if (t->an[r] >= 0) str_x(t, (unsigned)t->an[r], RCPU, OFF_A(r));
     }
     if (t->ccr >= 0) strb_(t, (unsigned)t->ccr, RCPU, OFF_CCR);
+    /* the new values stay in their registers for the next instructions */
+    for (unsigned r = 0; r < 16; r++) {
+        if (t->dn[r] >= 0) { t->cd[r] = t->dn[r]; t->pin |= 1u << t->dn[r]; }
+        if (t->an[r] >= 0) { t->ca[r] = t->an[r]; t->pin |= 1u << t->an[r]; }
+    }
+    uint32_t held = 0;                         /* registers no guest register is in any more */
+    for (unsigned r = 0; r < 16; r++) { if (t->cd[r] >= 0) held |= 1u << t->cd[r]; if (t->ca[r] >= 0) held |= 1u << t->ca[r]; }
+    t->pin &= held;
 }
 static bool alterable_ok(unsigned mode, unsigned reg) { return !(mode == 7 && reg > 3); }
 
@@ -669,8 +757,8 @@ static bool i_move(T *t)
     if (!ea(t, smode, sreg, s, &from)) return false;
     if (dmode == 1) {
         check_loc(t, &from, s, false);
-        unsigned v = ld(t, &from, s), n = tmp(t);
-        sext(t, n, v, s);
+        unsigned v = ld(t, &from, s), n = v;
+        if (s != 8) { n = tmp(t); sext(t, n, v, s); }
         set_a(t, regR(t, dreg), n);
         return true;
     }
@@ -846,12 +934,12 @@ static int i_line4(T *t)
             /* the registers' values before the instruction, An's too, as the interpreter stores */
             unsigned off = cnt * s;
             for (int i = 0; i < 16; i++) if (mask & (1u << i)) {
-                unsigned keep = t->ntmp;
+                uint32_t keep = t->alloc;
                 off -= s;
                 unsigned v = i < 8 ? get_a(t, 7 - (unsigned)i) : get_d(t, 15 - (unsigned)i);
                 add_i(t, ad, low, off);
                 store(t, v, ad, s);
-                t->ntmp = keep;
+                t->alloc = keep;
             }
             set_a(t, r, low);
             return 1;
@@ -863,7 +951,7 @@ static int i_line4(T *t)
         /* Nothing below can fail: registers are written at once. */
         unsigned off = 0, ad = tmp(t);
         for (int i = 0; i < 16; i++) if (mask & (1u << i)) {
-            unsigned keep = t->ntmp;
+            uint32_t keep = t->alloc;
             add_i(t, ad, base, off);
             unsigned v = tmp(t);
             if (to_regs) {
@@ -874,9 +962,10 @@ static int i_line4(T *t)
                 unsigned g = i < 8 ? get_d(t, (unsigned)i) : get_a(t, (unsigned)i - 8);
                 store(t, g, ad, s);
             }
-            t->ntmp = keep;
+            t->alloc = keep;
             off += s;
         }
+        if (to_regs) for (unsigned i = 0; i < 16; i++) if (mask & (1u << i)) forget(t, i >= 8, i & 7);
         if (mode == 3) { unsigned n = tmp(t); add_i(t, n, base, cnt * s); set_a(t, r, n); }
         return 1;
     }
@@ -930,6 +1019,7 @@ static int i_line5(T *t)
             sub_i(t, n, d, 1);
             mov_r(t, m, d); bfi(t, m, n, 0, 16);
             str_x(t, m, RCPU, OFF_D(r));
+            forget(t, false, r);
             unsigned lo = tmp(t), pc1 = tmp(t), pc2 = tmp(t);
             ubfx(t, lo, m, 0, 16);
             mov_imm(t, pc1, base + (uint64_t)disp);
@@ -1321,7 +1411,10 @@ static int i_fpu(T *t)
 static int translate_one(T *t)
 {
     t->start = t->pc;
-    t->ntmp = 0;
+    t->alloc = 0; t->used = 0;
+    int keep_cd[16], keep_ca[16];
+    uint32_t keep_pin = t->pin;
+    memcpy(keep_cd, t->cd, sizeof keep_cd); memcpy(keep_ca, t->ca, sizeof keep_ca);
     for (unsigned r = 0; r < 16; r++) { t->an[r] = -1; t->dn[r] = -1; }
     t->ccr = -1;
     t->pend_start = t->pend;
@@ -1358,6 +1451,7 @@ static int translate_one(T *t)
     }
     if (res == 0 || t->bad) {                               /* undo this instruction's code */
         t->p = mark; t->nstub = nstub; t->pc = t->start; t->pend = t->pend_start; t->bad = t->p >= t->j->end;
+        memcpy(t->cd, keep_cd, sizeof keep_cd); memcpy(t->ca, keep_ca, sizeof keep_ca); t->pin = keep_pin;   /* its loads are gone too */
         return 0;
     }
     commit(t);
@@ -1380,6 +1474,7 @@ static void prologue(T *t)
     ldr_x(t, RSIZE, RCPU, (unsigned)offsetof(qec64_cpu, ram_size));
     sub_i(t, RSIZE, RSIZE, 8);                    /* see check() */
     ldr_x(t, RMAP, RCPU, (unsigned)offsetof(qec64_cpu, code_map));
+    rflags_from_ccr(t);                           /* the body starts with the flags in RFLAGS */
 }
 static void epilogue(T *t)
 {
@@ -1510,13 +1605,16 @@ static inline unsigned hash_pc(uint64_t pc) { return (unsigned)((pc >> 1) ^ (pc 
  * else return to the dispatcher, which patches the branch once the target has code. */
 static void exit_to(T *t, uint64_t target)
 {
-    materialize(t, t->pend);
+    int pend = t->pend;
+    canon_flags(t);                            /* a chained block takes the flags in RFLAGS */
     add_i(t, RDONE, RDONE, t->done);
     cmp_r(t, RDONE, RLIMIT);
     uint32_t *full = bcond_site(t, C_HS);
     uint32_t *site = b_site(t);
     patch(full, t->p);
     patch(site, t->p);
+    materialize(t, PEND_ADD);                  /* the dispatcher, and the interpreter after it, read the CCR */
+    t->pend = pend;
     mov_imm(t, S0, target);
     str_x(t, S0, RCPU, OFF_PC);
     mov_imm(t, S0, (uint64_t)(uintptr_t)&t->j->last_exit);
@@ -1536,6 +1634,7 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
     static __thread T t;
     memset(&t, 0, offsetof(T, stub));
     t.c = c; t.j = j; t.p = j->pos; t.pc = pc; t.nstub = 0;
+    uncache_all(&t);
 #if defined(__APPLE__)
     pthread_jit_write_protect_np(0);
 #endif
@@ -1544,6 +1643,15 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
     (void)jc_ret;
     prologue(&t);
     uint32_t *body = t.p;
+    t.pend = PEND_ADD;
+#if defined(QRX_EC64_JIT_PROFILE)
+    {   /* count the entries of the block (blocks[nblocks] is the one this becomes) */
+        uint64_t *hits = &j->blocks[j->nblocks].hits;
+        mov_imm(&t, S0, (uint64_t)(uintptr_t)hits);
+        ldr_x(&t, S1, S0, 0); add_i(&t, S1, S1, 1); str_x(&t, S1, S0, 0);
+        j->blocks[j->nblocks].hits = 0;
+    }
+#endif
     int last = 0;
     while (t.done < qec64_jit_block_limit && !t.bad) {
         last = translate_one(&t);
@@ -1556,7 +1664,7 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
         b->code = NULL;
         t.p = code;
     } else {
-        t.ntmp = 0;
+        t.alloc = 0; uncache_all(&t);
         if (last == 3) {                       /* a branch: one or two fixed targets */
             if (t.x_cond != C_AL) {
                 uint32_t *taken = bcond_site(&t, t.x_cond);
@@ -1565,7 +1673,8 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
             }
             exit_to(&t, t.x_taken);
         } else if (last == 2) {                /* pc already written */
-            materialize(&t, t.pend);
+            canon_flags(&t);                   /* the lifted code's jump cache goes into the next body directly */
+            materialize(&t, PEND_ADD);
             add_i(&t, 0, RDONE, t.done);
             epilogue(&t);
             jc_ret = t.p - 1;                  /* its ret: the lifted code may look the next block up */
