@@ -192,3 +192,66 @@ Testing on the host without a display: `QRX_OS4_HEADLESS=file.ppm` (the window a
 `QRX_OS4_HEADLESS_SERIES=1` (also file.NNN.ppm every second), `QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y"`
 (keys and mouse clicks for the window after it opened).
 
+
+### The amiga-news.de releases of late November 2026 (2026-12-01)
+
+The OS4Depot uploads listed by amiga-news.de (AN-2026-11-00174 and AN-2026-12-00001), tested on
+the host and in QRX OS One 64 (2 cores):
+
+| Release | Kind | Result |
+| --- | --- | --- |
+| AmiCommander 0.27.50 | ReAction, two file listers | Runs in QRX OS One 64 on the desktop with both directory listings, all buttons and the clock (`docs/qrxos4-desktop-amicommander.png`) |
+| FjordSwarm | ReAction, BitTorrent client | Runs on the desktop: the whole window with its queue, buttons and gauge (`docs/qrxos4-desktop-fjordswarm-vfm.png`) |
+| VagaFileManager | ReAction | Runs on the desktop (behind FjordSwarm in the same picture) |
+| Formbrod | ReAction, video editor, pthreads, ARexx | Runs on the desktop (`docs/qrxos4-desktop-formbrod.png`); its speedbar toolbar stays empty |
+| WebKitty | clib4 2.5, ReAction | Runs on the desktop to its first-start window ("Converting the ad filter list", progress bar); on the host the conversion stops at 77 % (a trap in the program, then a double free in the host process on the way out), not found yet |
+| Amigram | gadtools, Workbench start | Runs on the host (`QRX_OS4_WB=1`) |
+| OpenD2K | SDL | Runs on the host to its window; needs the original Dune 2000 data |
+| LibreSprite | SDL, large C++ program | Runs on the host; in QRX OS One 64 still loading after 10 minutes |
+| 7-Zip with UI | clib4 | Exits with 20, cause not found |
+| AmiArcadia | ReAction | The OS4Depot archive lacks its sounds, icons and configurations (a separate Aminet archive) |
+| The Battle for Wesnoth | SDL 2, C++ | Ends with a call through a wrong library base (workbench.library -270), not found yet |
+| Video Vortex 2.0 | YouTube front end | Crashes on a NULL pointer at its start; needs YT, FFmpeg and AmiSSL as well |
+| Accord, LumiGram, Installer LG, Vault 1.30 | MUI | MUI (an MUI to Zune bridge) is not done for QRXOS4; Accord also needs openssl |
+| Amelinium 1.9.0 | browser, AmiSSL | Runs in QRX OS One 64 and loads a page over HTTPS with AmiSSL 6.1 (see below); on the host it stops at the screen mode requester (no asl.library there) |
+| webp.datatype, ODFileSystem | datatype, file system | Not programs; QRXOS4 loads neither datatypes nor file systems |
+| clib4 2.5, pixman | shared libraries | Used for WebKitty and the tests (`LIBS:`) |
+
+What it took: dos DateToStr, intuition DoGadgetMethodA for ReAction objects, listbrowser columns
+in the SDK's packed `struct ColumnInfo` (10 bytes), LBNCA_CopyText before LBNCA_Text, list
+entries drawn without key marks ('_' is a letter there), buttons showing the text of their
+GA_Image label.image (AmiCommander builds its buttons that way when it finds AISS pictures), and
+directory listings of a volume root under AROS ("SYS:/name" is the parent of SYS: there, so every
+entry was skipped).
+
+### AmiSSL 6.1 and window frames (2026-12-01)
+
+AmiSSL 6.1 for AmigaOS 4 (OS4Depot `library/misc/amissl.lha`) loads: put `amisslmaster.library`
+in `LIBS:` and `amissl_v41x.library` in `LIBS:AmiSSL/`. Amelinium 1.9.0 (the browser of the
+amiga-news.de list) fetches a page over HTTPS with it in QRX OS One 64: the TLS connection to a
+local test server with its own certificate (this environment reaches the internet only through a
+proxy), the page and its favicon request arrive, the tab shows the page's title and the status
+"Done" (`docs/qrxos4-desktop-amelinium-https.png`). The page itself is not drawn yet: Amelinium's
+drawing needs graphics functions QRXMorphOS lacks (BltTemplate, SetSoftStyle...). What AmiSSL needed:
+
+- the AmigaOS base-relative relocations R_PPC_AMIGAOS_BREL* (210-213): relative to the data
+  segment, so unchanged when the whole image moves;
+- a library's own drawer for its files ("AmiSSL/amissl_v41x.library" is found in `LIBS:AmiSSL`);
+- a seglist for CLT_InitFunc (amisslmaster skips its setup for a 0 one, which is what a
+  CreateLibrary copy gets), struct ExtendedLibrary after every base (MainIFace at +32), and the
+  interfaces' EnvironmentVector (r2 for `-mbaserel` code) at the start of the data segment;
+- exec CreateLibrary(Tags): AmiSSL gives every opener its own library base, and OpenLibrary now
+  returns what the library's Open returns (it was always the first base);
+- elf.library OpenElf, CopyDataSegment and FreeDataSegmentCopy and dos GetSegListInfo(Tags) with
+  GSLI_ElfHandle: each opener gets a copy of the data segment;
+- exec IsNative for code in every loaded image (AmiSSL runs callbacks it takes for 68k code
+  through Emulate), utility SNPrintf/VSNPrintf/ASPrintf/VASPrintf, dos FOpen/FClose/FOpenFromLock.
+
+ReAction windows now have their frame: window.class kept the program's WA_ tags (title, drag
+bar, close, depth and size gadgets) only as a pointer to the tag list, which was never set, so
+OpenWindowTagList got none of them. The taskbar shows the windows' titles now
+(`docs/qrxos4-desktop-frames.png`).
+
+OpenD2K and Dune 2000 data: OpenD2K has no support for the 1998 demo; it takes the "Dune 2000
+Gruntmods Edition" installer, an installed "Dune 2000" folder or a PS1 disc image. The installer
+is on gruntmods.com, which this environment's network does not reach.

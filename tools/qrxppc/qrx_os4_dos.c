@@ -41,6 +41,14 @@ static FILE *fh_file(qrx_mos_t *m, uint32_t bptr)
     return m->files[idx - 1].fp;
 }
 
+/* dir + "/" + name, without the slash after a ':' or '/' (under AROS "SYS:/x" means the
+ * parent of SYS:, so a directory listing of a volume root stat()ed nothing) */
+static void dir_join(char *out, size_t n, const char *dir, const char *name)
+{
+    size_t l = strlen(dir);
+    snprintf(out, n, "%s%s%s", dir, l && (dir[l - 1] == ':' || dir[l - 1] == '/') ? "" : "/", name);
+}
+
 static const char *lock_hostpath(qrx_mos_t *m, uint32_t bptr)
 {
     uint32_t g = bptr << 2, idx;
@@ -263,7 +271,7 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
             struct stat st;
             if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
                 continue;
-            snprintf(full, sizeof(full), "%s/%s", ctxs[i].path, de->d_name);
+            dir_join(full, sizeof(full), ctxs[i].path, de->d_name);
             if (stat(full, &st) != 0)
                 continue;
             fill_examinedata(m, ctxs[i].data, de->d_name, &st);
@@ -378,7 +386,7 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
                 skip--;
                 continue;
             }
-            snprintf(full, sizeof(full), "%s/%s", dir, de->d_name);
+            dir_join(full, sizeof(full), dir, de->d_name);
             if (stat(full, &st) != 0)
                 continue;
             need = (fixed[type] + nl + 1u + 3u) & ~3u;
@@ -422,6 +430,15 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
     if (!strcmp(name, "OBSOLETEExAllEnd") || !strcmp(name, "ExAllEnd")) {
         qrx_mos_wr32(m, qrx_os4_arg(m, 5), 0);
         *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "FOpen") || !strcmp(name, "FClose") || !strcmp(name, "FOpenFromLock")) {
+        /* the buffered opens of DOS 53: the classic Open (-30), Close (-36), OpenFromLock (-378);
+         * the buffer size is the file system's business here */
+        int32_t lvo = name[1] == 'C' ? -36 : name[5] == 'F' ? -378 : -30;
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), lvo == -30 ? qrx_os4_arg(m, 2) : 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", lvo, d, NULL);
         return 1;
     }
     if (!strcmp(name, "SetCurrentDir")) {

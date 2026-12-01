@@ -78,6 +78,12 @@ typedef struct dxobj {
 #define QRX_PAD_GUID1 0x51525831u            /* Data1 of the QRX gamepad's instance GUID ("QRX1") */
 int qw_dd_mode_bpp;                 /* the mode the program last set: GDI answers for it too */
 static dxobj g_o[DX_MAX];
+/* SetCursorPos moved the pointer: not a movement DirectInput reports (user.c) */
+void qw_di_cursor_moved(int dx, int dy)
+{
+    int i;
+    for (i = 0; i < DX_MAX; i++) if (g_o[i].type == OB_DID && g_o[i].kind == 2) { g_o[i].lastx += dx; g_o[i].lasty += dy; }
+}
 #define DD_VER_TAG 0x51520000u                /* +8 of an IDirectDraw interface: which version it is */
 static uint32_t g_vt[32];           /* guest vtables per interface */
 enum { VT_DD, VT_DD2, VT_SURF, VT_PAL, VT_CLIP, VT_DS, VT_DSB, VT_DI, VT_DID };
@@ -2160,7 +2166,8 @@ static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACE
     { vt_mat1, "ddraw", "IDirect3DMaterial" }, { vt_tex1, "ddraw", "IDirect3DTexture" }
 };
 static char g_names[NIFACES][VMAX][64];
-static uint32_t dx_unimpl(qwin *w, uint32_t *a) { (void)a; qw_log(w, "DirectX method not implemented"); return E_FAIL_; }
+extern const char *qw_cur_api;
+static uint32_t dx_unimpl(qwin *w, uint32_t *a) { (void)a; qw_log(w, "DirectX method not implemented: %s", qw_cur_api ? qw_cur_api : "?"); return E_FAIL_; }
 
 /* build the guest vtables on first use */
 static void dx_init(qwin *w)
