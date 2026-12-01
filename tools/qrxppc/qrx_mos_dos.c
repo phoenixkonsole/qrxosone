@@ -295,10 +295,13 @@ static uint32_t fh_new(qrx_mos_t *m, FILE *fp, int is_std, int interactive)
     return g >> 2;
 }
 
+static int pipe_close(FILE *fp);
+
 static void fh_close(qrx_mos_t *m, qrx_mos_file_t *f)
 {
     if (!f->is_std) {
-        fclose(f->fp);
+        if (!pipe_close(f->fp))            /* a pipe's file goes with its last end */
+            fclose(f->fp);
         WR32(f->guest + 36, 0);
         qrx_mos_dealloc(m, f->guest);
     } else {
@@ -438,46 +441,136 @@ static void bstr_store(qrx_mos_t *m, uint32_t at, const char *s)
 /* ------------------------------------------------------------- files */
 
 /* PIPE:name[/size/...][/NOBLOCK] (clib4's pipe(): the writer opens it first, then the reader).
- * In QRX OS One AROS' PIPE: handler does it; on a host two ends of a host pipe, joined by name.
- * Both unbuffered; NOBLOCK makes the ends non-blocking. */
+ * Inside this process, on every host: both ends share one temporary file with a write and a
+ * read position; a read with nothing written yet gives -1 and ERROR_WOULD_BLOCK (as a NOBLOCK
+ * pipe does), so no task blocks the one host thread all tasks share. */
+#define MAX_PIPES 32
+static struct {
+    char name[96];
+    FILE *fp;
+    long wpos, rpos;
+    int ends;               /* ends handed out */
+    char tmp[48];           /* its file in T: (AROS) */
+} pipes[MAX_PIPES];
+
+static int pipe_log(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("QRX_MOS_PIPELOG") != NULL;
+    return on;
+}
+
+static int pipe_of(FILE *fp)
+{
+    int i;
+    for (i = 0; fp && i < MAX_PIPES; i++)
+        if (pipes[i].fp == fp)
+            return i;
+    return -1;
+}
+
 static FILE *pipe_open(qrx_mos_t *m, const char *name, uint32_t mode)
 {
-    int writer = mode != MODE_OLDFILE;
-    FILE *fp;
-#ifdef __AROS__
-    (void)m;
-    fp = fopen(name, writer ? "wb" : "rb");
-#else
-    static struct { char name[96]; int fd[2]; int taken[2]; } pipes[32];
     char key[96];
     const char *slash = strchr(name + 5, '/');
-    int nonblock = strstr(name, "/NOBLOCK") != NULL || strstr(name, "/noblock") != NULL;
-    unsigned i, free_i = 32;
+    int i, free_i = -1;
     (void)m;
+    (void)mode;
     snprintf(key, sizeof(key), "%.*s", slash ? (int)(slash - name) : (int)strlen(name), name);
-    for (i = 0; i < 32; i++) {
-        if (pipes[i].name[0] && !strcasecmp(pipes[i].name, key) && !pipes[i].taken[writer])
-            break;
-        if (!pipes[i].name[0] && free_i == 32)
+    for (i = 0; i < MAX_PIPES; i++) {
+        if (pipes[i].fp && !strcasecmp(pipes[i].name, key) && pipes[i].ends < 2) {
+            pipes[i].ends++;
+            return pipes[i].fp;
+        }
+        if (!pipes[i].fp && free_i < 0)
             free_i = i;
     }
-    if (i == 32) {
-        if (free_i == 32 || pipe(pipes[free_i].fd) != 0)
-            return NULL;
-        i = free_i;
-        snprintf(pipes[i].name, sizeof(pipes[i].name), "%s", key);
-        pipes[i].taken[0] = pipes[i].taken[1] = 0;
+    if (pipe_log())
+        fprintf(stderr, "[pipe] open %s mode %u\n", name, mode);
+    {   /* diagnosis: trace from the first pipe on (QRX_MOS_PIPETRACE, or the file T:qrxos4.pipetrace) */
+        FILE *t = getenv("QRX_MOS_PIPETRACE") ? NULL : fopen("T:qrxos4.pipetrace", "rb");
+        if (t)
+            fclose(t);
+        if (t || getenv("QRX_MOS_PIPETRACE"))
+            m->trace = 1;
     }
-    if (nonblock)
-        fcntl(pipes[i].fd[writer], F_SETFL, fcntl(pipes[i].fd[writer], F_GETFL) | O_NONBLOCK);
-    fp = fdopen(pipes[i].fd[writer], writer ? "wb" : "rb");
-    pipes[i].taken[writer] = 1;
-    if (pipes[i].taken[0] && pipes[i].taken[1])
-        pipes[i].name[0] = 0;               /* both ends handed out */
+    if (free_i < 0)
+        return NULL;
+#ifdef __AROS__
+    {   /* no tmpfile() here: a file in T:, deleted when the last end closes. (AROS' PIPE:
+         * handler blocks a read of an empty NOBLOCK pipe, and with it every task.) */
+        static unsigned serial;
+        snprintf(pipes[free_i].tmp, sizeof(pipes[free_i].tmp), "T:qrxpipe.%lx.%u", (unsigned long)time(NULL),
+                 serial++);
+        pipes[free_i].fp = fopen(pipes[free_i].tmp, "w+b");
+    }
+#else
+    pipes[free_i].fp = tmpfile();
 #endif
-    if (fp)
-        setvbuf(fp, NULL, _IONBF, 0);
-    return fp;
+    if (!pipes[free_i].fp)
+        return NULL;
+    snprintf(pipes[free_i].name, sizeof(pipes[free_i].name), "%s", key);
+    pipes[free_i].wpos = pipes[free_i].rpos = 0;
+    pipes[free_i].ends = 1;
+    return pipes[free_i].fp;
+}
+
+/* Read/Write of a pipe end: -2 not a pipe */
+static long pipe_read(FILE *fp, uint8_t *buf, long len)
+{
+    int i = pipe_of(fp);
+    long n;
+    if (i < 0)
+        return -2;
+    if (pipe_log())
+        fprintf(stderr, "[pipe] read %ld of %s: w %ld r %ld ends %d\n", len, pipes[i].name, pipes[i].wpos,
+                pipes[i].rpos, pipes[i].ends);
+    if (pipes[i].wpos == pipes[i].rpos)
+        return pipes[i].ends < 2 && pipes[i].wpos ? 0 : -1;   /* the writer gone: EOF */
+    if (len > pipes[i].wpos - pipes[i].rpos)
+        len = pipes[i].wpos - pipes[i].rpos;
+    fseek(fp, pipes[i].rpos, SEEK_SET);
+    n = (long)fread(buf, 1, (size_t)len, fp);
+    if (n > 0)
+        pipes[i].rpos += n;
+    if (pipes[i].rpos == pipes[i].wpos) {          /* all read: start the file again */
+        pipes[i].rpos = pipes[i].wpos = 0;
+        fflush(fp);
+    }
+    return n;
+}
+
+static long pipe_write(FILE *fp, const uint8_t *buf, long len)
+{
+    int i = pipe_of(fp);
+    long n;
+    if (i < 0)
+        return -2;
+    fseek(fp, pipes[i].wpos, SEEK_SET);
+    n = (long)fwrite(buf, 1, (size_t)len, fp);
+    fflush(fp);
+    if (pipe_log())
+        fprintf(stderr, "[pipe] write %ld to %s: %ld\n", len, pipes[i].name, n);
+    if (n > 0)
+        pipes[i].wpos += n;
+    return n;
+}
+
+/* a pipe end closed: the file goes with the last one. 1 if it was a pipe. */
+static int pipe_close(FILE *fp)
+{
+    int i = pipe_of(fp);
+    if (i < 0)
+        return 0;
+    if (--pipes[i].ends <= 0) {
+        fclose(fp);
+        pipes[i].fp = NULL;
+#ifdef __AROS__
+        remove(pipes[i].tmp);
+#endif
+    }
+    return 1;
 }
 
 static uint32_t d_open(qrx_mos_t *m)
@@ -580,6 +673,14 @@ static uint32_t d_read(qrx_mos_t *m)
         f->ungot = -1;
         got = 1;
     }
+    {
+        long pr = pipe_read(f->fp, m->mem + buf + got, (long)(len - got));
+        if (pr != -2) {
+            if (pr < 0 && !got)
+                return set_err(m, 308), (uint32_t)-1;      /* ERROR_WOULD_BLOCK */
+            return got + (uint32_t)(pr > 0 ? pr : 0);
+        }
+    }
     if (f->fp == stdin) {
         fflush(stdout);
         if (got < len && f->interactive) {
@@ -608,6 +709,11 @@ static uint32_t d_write(qrx_mos_t *m)
         return set_err(m, ERROR_OBJECT_WRONG_TYPE), (uint32_t)-1;
     if (!qrx_mos_valid(m, buf, len))
         return (uint32_t)-1;
+    {
+        long pw = pipe_write(f->fp, m->mem + buf, (long)len);
+        if (pw != -2)
+            return (uint32_t)pw;
+    }
     n = (uint32_t)fwrite(m->mem + buf, 1, len, f->fp);
     if (f->is_std)
         fflush(f->fp);

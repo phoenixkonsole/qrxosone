@@ -101,6 +101,21 @@ for the same reason (mouse clicks take seconds to show).
 Tools: `--sample N` logs the running task's pc/lr every N million instructions; on the host
 `QRX_OS4_GFXDEBUG=1` logs pixel transfers, SIGTERM ends the program through `exit` (gprof).
 
+### Network (2026-11-30)
+
+AmigaOS 4 programs use bsdsocket.library through ISocket: QRXOS4 forwards the methods to
+QRXMorphOS' bsdsocket (host sockets on Linux/macOS, AROS' bsdsocket = QRXHostSocket in QRX OS
+One, which goes to the host through board service 4). Quasar loads pages over HTTP on the
+desktop (`docs/qrxos4-desktop-quasar-network.png`: a page from a local web server). What it
+took: ISocket's 68k vectors (a table, the SDK has none); `ASOIOR_Duplicate` keeping the new reply
+port; dos `PIPE:` inside the process (clib4's pipe(), curl's wake-up pipe; AROS' PIPE: handler
+blocks an empty NOBLOCK read and with it every task); AmigaOS' TCP_KEEPIDLE/INTVL/CNT numbers
+(3/4/5 were TCP_CORK on Linux, TCP_NOPUSH on BSD); and WaitSelect's fd sets in bsdsocket's
+format (words of a long, while AROS' posixc fd_set has 32-bit words). QRXHostSocket read AROS'
+timeval as two longs (fixed in its source; QRXMorphOS passes 16 zero bytes for older builds).
+HTTPS needs the site's certificates in Quasar's store; this environment only reaches the
+internet through a proxy, so the test page came from a local server.
+
 AmigaOS 4 dos.library additions done (`qrx_os4_dos.c`): AllocDosObject for DOS_FREADLINEDATA and
 DOS_EXAMINEDATA, ExamineObject(Tags), ObtainDirContext(Tags)/ExamineDir/ReleaseDirContext,
 FReadLine, GetFileSize, GetFilePosition, ChangeFilePosition.
