@@ -159,9 +159,9 @@ memory and checks every access). The real measurement belongs on a Pi 4.
 | Program (OS4Depot) | Kind | Result |
 | --- | --- | --- |
 | plasma 1.0 (demo/misc) | SDL (ptc), Picasso96, layers hook | Runs in QRX OS One 64: the plasma effect animates in its window on the desktop (`docs/qrxos4-desktop-plasma.png`, about 5 pictures a second on one core) and on the host |
-| BoingDemo (demo/intro) | SDL, TrueType scroller, PNG, ahi.device | Runs on the host: both Boing balls and the scroll text (`docs/qrxos4-boingdemo-headless.png`); no sound; not yet seen in QRX OS One 64 |
-| LBreakout2 2.5beta (game/action) | SDL 1.2, threads, ahi.device | Runs on the host to its main menu (`docs/qrxos4-lbreakout2-headless.png`); in QRX OS One 64 it stops after starting its SDL thread (under investigation) |
-| OpenTyrian (game/shmup) | SDL 1.2, 8-bit display, audio thread | Starts, asks its Christmas question, initialises audio and draws its first screens; the intro stays dark (under investigation) |
+| BoingDemo (demo/intro) | SDL, TrueType scroller, PNG, IT module, ahi.device | Runs in QRX OS One 64 on the desktop (`docs/qrxos4-desktop-boingdemo.png`, 2 cores) and on the host (`docs/qrxos4-boingdemo-headless.png`); no sound |
+| LBreakout2 2.5beta (game/action) | SDL 1.2, threads, ahi.device | Runs in QRX OS One 64 to its main menu on the desktop (`docs/qrxos4-desktop-lbreakout2.png`, 2 cores) and on the host (`docs/qrxos4-lbreakout2-headless.png`) |
+| OpenTyrian (game/shmup) | SDL 1.2, 8-bit display, audio thread | Runs on the host to its title menu (Eclipse logo, then the menu, `docs/qrxos4-opentyrian-headless.png`) |
 | MilkyTracker SDL2 (audio/tracker) | SDL 2 | Starts; its window needs minigl.library (OpenGL), not done |
 | Hurrican (game/action) | dynamically linked, libboostyGfx (Warp3D) | Needs Warp3D, not done |
 
@@ -175,8 +175,18 @@ NP_NotifyOnDeathSigTask, icon.library default icons, and in QRXMorphOS' schedule
 the current task while it waits wakes it, WaitIO uses up its port's signal. On the host, Amiga
 names are found whatever their case ("data" is "Data").
 
-In QRX OS One 64 the desktop runs with one core for these tests: with two, AROS of 2026-11-29
-reports "ReleaseSemaphore called in supervisor mode" and stops (the SMP fix in AROS 87ebaa4).
+QRX OS One 64 needs the AROS of 2026-11-30 or later (the SMP fix 87ebaa4, prebuilt in
+`prebuilt-toolchains` f5fa148): with the kickstart of 2026-11-29 and two cores the system reports
+"ReleaseSemaphore called in supervisor mode" and stops. With the new kickstart the desktop runs
+these programs on two cores.
+
+Two more things the games showed: `Seek` to OFFSET_BEGINNING (-1) went to AROS' dos as the mode
+of the call before (the -1 was taken for "leave the register"), and every newlib call leaves the
+PowerPC door in QRX OS One 64, so fgetc/getc/feof now read a 4 KB buffer in the FILE on the
+PowerPC side (BoingDemo reads its 3.4 MB module a byte at a time). graphics WaitTOF lets the
+program's other tasks run until the next frame: SDL's thread waits in a WaitTOF loop, and as the
+host's WaitTOF holds every task of the program while the task keeps its time slice (counted in
+instructions), LBreakout2's main task never ran again.
 
 Testing on the host without a display: `QRX_OS4_HEADLESS=file.ppm` (the window as a picture),
 `QRX_OS4_HEADLESS_SERIES=1` (also file.NNN.ppm every second), `QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y"`
