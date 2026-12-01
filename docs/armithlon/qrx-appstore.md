@@ -140,8 +140,8 @@ eigenen Icons) ist in `QRXAppStore.c` (`icon_gimp.h`).
 
 | | |
 |---|---|
-| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.853.720 Bytes, installiert 328,2 MB |
-| SHA-256 | `1eadbab33c87bd01d064f8c149f24b851b6dbf4d5bb13587ff35810586569e6f` |
+| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.854.596 Bytes, installiert 328,2 MB |
+| SHA-256 | `6378ca799a1d8e3a5118260ab135418b8d17dfa8de71872635c5c7310a9c7a2b` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz` |
 | Inhalt | `gimp/`: `bin/gimp`, `lib/gimp/3.0/gimp-plugins` (alle Plug-ins) mit den Starter-Dateien, `share/` (Daten, Icons, Schemas), Startskript `Start` (optional Dateien: `Execute APPS:gimp/Start Bild.png`), `logo.png`, `Start.info`, `NOTICE`, `COPYING` |
 
@@ -166,8 +166,8 @@ und bleibt bei Update oder Entfernen erhalten.
 
 | Feld | Wert |
 | --- | --- |
-| Größe | 97160080 Bytes, installiert 595239026 Bytes |
-| SHA-256 | `7ca0457f5dffbca1da9174ece658145d704d2ebd7fd991cf07ebedb8f2df3511` |
+| Größe | 97167768 Bytes, installiert 595239738 Bytes |
+| SHA-256 | `eb7f5b540c1583c96f8d5bff5f47e41137cf8325861e75829d3dd7730c27192e` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thunderraven-153.8.0-1/thunderraven-153.8.0-qrx64-1.tar.xz` |
 
 Im Gast geprüft (`tools/armithlon/thunderraven/tests/run-thunderraven.sh`): Das Mail-Fenster kommt nach rund

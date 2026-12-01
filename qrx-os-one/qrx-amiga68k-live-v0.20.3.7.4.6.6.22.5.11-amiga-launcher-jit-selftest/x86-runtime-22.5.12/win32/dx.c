@@ -969,15 +969,41 @@ FN(s_GetPixelFormat) {
     return DD_OK;
 }
 FN(s_GetSurfaceDesc) { dxobj *s = sf(w, a[0]); if (!s) return DDERR_INVALIDPARAMS; fill_desc(w, a[1], s, 0); return DD_OK; }
+/* With Direct3D on the host GPU the picture of the render target lives there. A program that locks
+   it to draw itself (Rogue Squadron's loading and intro screens) gets that picture in the surface
+   memory, and what it changes goes back over the frame on Unlock (D3DL_LockRT / D3DL_UnlockRT). */
+static int g_rt_locked = -1;
+static uint32_t rt_args(dxobj *s, uint32_t *args)
+{
+    args[0] = s->mem; args[1] = (uint32_t)s->sw; args[2] = (uint32_t)s->sh; args[3] = (uint32_t)s->pitch;
+    args[4] = s->bpp == 32 ? 2u : (s->rm == 0x7C00u ? 1u : 0u);
+    return 5;
+}
 FN(s_Lock) {                             /* (this, rect, desc, flags, event) */
     dxobj *s = sf(w, a[0]);
     int r[4];
     if (!s || !a[2]) return DDERR_INVALIDPARAMS;
     rect_of(w, a[1], r, s->sw, s->sh);
+    if (g_d3d_active && (s->primary || s->back) && s->bpp >= 15 && !(s->caps & 0x20000u)) {
+        uint32_t args[5];
+        call_host(w, "D3DL_LockRT", (int)rt_args(s, args), args);
+        g_rt_locked = (a[3] & 0x10u) ? -1 : idx_of(s);               /* DDLOCK_READONLY: nothing comes back */
+    }
     fill_desc(w, a[2], s, s->mem + (uint32_t)(r[1] * s->pitch + r[0] * (s->bpp / 8)));
     return DD_OK;
 }
-FN(s_Unlock) { dxobj *s = sf(w, a[0]); if (s) { publish(w, s); after_draw(w, s); } return DD_OK; }
+FN(s_Unlock) {
+    dxobj *s = sf(w, a[0]);
+    if (!s) return DD_OK;
+    if (g_d3d_active && g_rt_locked >= 0 && g_rt_locked == idx_of(s)) {
+        uint32_t args[5];
+        g_rt_locked = -1;
+        call_host(w, "D3DL_UnlockRT", (int)rt_args(s, args), args);
+        return DD_OK;
+    }
+    publish(w, s); after_draw(w, s);
+    return DD_OK;
+}
 FN(s_GetPalette) { dxobj *s = sf(w, a[0]); if (!s || s->pal < 0) { WR32(a[1], 0); return DDERR_NOPALETTEATTACHED; } addref(&g_o[s->pal]); WR32(a[1], g_o[s->pal].guest); return DD_OK; }
 FN(s_SetPalette) {
     dxobj *s = sf(w, a[0]), *p = a[1] ? ob(w, a[1], OB_PAL) : NULL;
@@ -1360,6 +1386,16 @@ FN(dv_SetProperty) {
     return DD_OK;
 }
 FN(dv_SetEventNotification) { dxobj *d = ob(w, a[0], OB_DID); if (d) d->event = a[1]; return DD_OK; }
+static int dev_pending(qwin *w, dxobj *d);
+/* compat.c's waits: an event handed to SetEventNotification is signalled while its device has
+   input the program has not read (Descent 3 waits on it in a thread, never polls) */
+int qw_di_event_pending(qwin *w, uint32_t h)
+{
+    int k;
+    if (!h) return 0;
+    for (k = 0; k < DX_MAX; k++) if (g_o[k].type == OB_DID && g_o[k].event == h && dev_pending(w, &g_o[k])) return 1;
+    return 0;
+}
 static int dev_pending(qwin *w, dxobj *d)
 {
     if (d->kind == 1) return d->kq_read != g_kq_write;

@@ -2836,13 +2836,14 @@ FN(u_SetCursor) { UNUSED; return 0; }
 /* The display counter (0 with a mouse): games loop "while (ShowCursor(FALSE) >= 0)", MDK too */
 FN(u_ShowCursor) { static int count; (void)w; count += a[0] ? 1 : -1; return (uint32_t)count; }
 FN(u_GetCursorPos) {
-    if (w->verbose > 1) { static int n; if (n++ % 200 == 0) qw_log(w, "GetCursorPos = %d,%d", w->mouse_x, w->mouse_y); }
+    if (w->verbose > 1) { static int n, lx = -1, ly = -1; if (n < 3000 && (w->mouse_x != lx || w->mouse_y != ly)) { n++; lx = w->mouse_x; ly = w->mouse_y; qw_log(w, "GetCursorPos = %d,%d", lx, ly); } }
     WR32(a[0], (uint32_t)w->mouse_x); WR32(a[0] + 4, (uint32_t)w->mouse_y); return 1;
 }
 /* Games that steer by the mouse put it back in the middle each frame and read how far it went
    (Descent 3, Monster Truck Madness): the pointer has to move. */
 FN(u_SetCursorPos) {
     extern void qw_di_cursor_moved(int dx, int dy);
+    if (w->verbose > 1 && ((int)a[0] != w->mouse_x || (int)a[1] != w->mouse_y)) { static int n; if (n++ < 3000) qw_log(w, "SetCursorPos %d,%d", (int)a[0], (int)a[1]); }
     qw_di_cursor_moved((int)a[0] - w->mouse_x, (int)a[1] - w->mouse_y);
     w->mouse_x = (int)a[0]; w->mouse_y = (int)a[1];
     return 1;

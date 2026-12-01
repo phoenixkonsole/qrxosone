@@ -424,6 +424,14 @@ void qrx_hg_present(void)
     capture_frame();
 }
 uint64_t qrx_hg_frames(void) { return frames; }
+bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h)
+{
+    if (!color) return false;
+    if (rgba) flush();
+    *w = tw; *h = th;
+    if (rgba) memcpy(rgba, color, (size_t)tw * th * 4);
+    return true;
+}
 uint64_t qrx_hg_soft_triangles(void) { return triangles_drawn; }
 void qrx_hg_set_layer(void *l) { (void)l; }
 void qrx_hg_release(void) {}
