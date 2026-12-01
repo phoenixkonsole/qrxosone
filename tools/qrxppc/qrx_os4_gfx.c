@@ -363,6 +363,13 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
         return 1;
     }
     if (IS("p96UnlockBitMap")) {
+        if (getenv("QRX_OS4_GFXDEBUG") && soft(ARG(1))) {
+            softbm_t *b = soft(ARG(1));
+            uint32_t nz = 0, i;
+            for (i = 0; i < b->bpr * b->h; i++)
+                nz += m->mem[b->mem + i] != 0;
+            fprintf(stderr, "[gfx] p96UnlockBitMap %08x: %u of %u bytes not 0\n", ARG(1), nz, b->bpr * b->h);
+        }
         *r = 0;
         return 1;
     }
@@ -725,8 +732,30 @@ static void hl_dump(void)
     softbm_t *s;
     FILE *fp;
     uint32_t x, y;
-    if (!m || !hl_win || !(s = soft(RD32(RD32(hl_win + 50) + 4))) || !(fp = fopen(hl_file, "wb")))
+    if (!m || !hl_win || !(s = soft(RD32(RD32(hl_win + 50) + 4))) || !(fp = fopen(hl_file, "wb"))) {
+        if (getenv("QRX_OS4_GFXDEBUG") && m && hl_win)
+            fprintf(stderr, "[headless] no picture: rp %08x bitmap %08x\n", RD32(hl_win + 50),
+                    RD32(RD32(hl_win + 50) + 4));
         return;
+    }
+    if (getenv("QRX_OS4_HEADLESS_SERIES")) {
+        /* also every picture numbered (file.NNN.ppm), for programs whose last picture is black */
+        static unsigned n;
+        char name[1100];
+        FILE *f2;
+        snprintf(name, sizeof(name), "%s.%03u.ppm", hl_file, n++);
+        if ((f2 = fopen(name, "wb")) != NULL) {
+            fprintf(f2, "P6\n%u %u\n255\n", s->w, s->h);
+            for (y = 0; y < s->h; y++)
+                for (x = 0; x < s->w; x++) {
+                    uint32_t c = get_px(m->mem + s->mem + y * s->bpr + x * fmt_bpp(s->fmt), s->fmt);
+                    fputc((int)(c >> 16 & 0xFF), f2);
+                    fputc((int)(c >> 8 & 0xFF), f2);
+                    fputc((int)(c & 0xFF), f2);
+                }
+            fclose(f2);
+        }
+    }
     fprintf(fp, "P6\n%u %u\n255\n", s->w, s->h);
     for (y = 0; y < s->h; y++)
         for (x = 0; x < s->w; x++) {
@@ -755,6 +784,82 @@ static uint32_t hl_rastport(qrx_mos_t *m, uint32_t bm)
     return rp;
 }
 
+/* Input for tests without a display: QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y,..." posts IDCMP_RAWKEY
+ * (key down, up 80 ms later) and mouse clicks (IDCMP_MOUSEBUTTONS at window position x,y) to the
+ * window, ms after it opened. */
+static uint64_t hl_open_ms;
+static struct { uint32_t ms, cls, code, x, y; } hl_ev[256];
+static int hl_nev = -1, hl_next;
+
+static void hl_post(qrx_mos_t *m, uint32_t cls, uint32_t code, uint32_t x, uint32_t y)
+{
+    uint32_t d[8] = { 0 }, a[6] = { 0 }, im = qrx_mos_alloc(m, 64, MEMF_CLEAR), port = RD32(hl_win + 86);
+    if (!im || !port)
+        return;
+    qrx_mos_wr8(m, im + 8, 5);                  /* NT_MESSAGE */
+    WR16(im + 18, 52);
+    WR32(im + 20, cls);
+    WR16(im + 24, code);
+    WR16(im + 32, x);
+    WR16(im + 34, y);
+    WR32(im + 44, hl_win);
+    WR16(hl_win + 12, y);                       /* Window.MouseY, MouseX */
+    WR16(hl_win + 14, x);
+    a[0] = port;
+    a[1] = im;
+    qrx_os4_mos_call(m, "exec.library", -366, d, a);   /* PutMsg */
+}
+
+static int hl_pump(qrx_mos_t *m)
+{
+    int n = 0;
+    if (hl_nev < 0) {
+        const char *e = getenv("QRX_OS4_KEYS");
+        hl_nev = 0;
+        while (e && *e && hl_nev < 250) {
+            unsigned ms, a1, a2 = 0;
+            char t;
+            if (sscanf(e, "%u:%c:%i:%i", &ms, &t, &a1, &a2) < 3)
+                break;
+            if (t == 'k') {
+                hl_ev[hl_nev].ms = ms; hl_ev[hl_nev].cls = 0x400u; hl_ev[hl_nev++].code = a1;
+                hl_ev[hl_nev].ms = ms + 80; hl_ev[hl_nev].cls = 0x400u; hl_ev[hl_nev++].code = a1 | 0x80u;
+            } else {
+                hl_ev[hl_nev].ms = ms; hl_ev[hl_nev].cls = 0x10u; hl_ev[hl_nev].x = a1; hl_ev[hl_nev++].y = a2;
+                hl_ev[hl_nev].ms = ms + 1; hl_ev[hl_nev].cls = 0x8u; hl_ev[hl_nev].code = 0x68;
+                hl_ev[hl_nev].x = a1; hl_ev[hl_nev++].y = a2;
+                hl_ev[hl_nev].ms = ms + 80; hl_ev[hl_nev].cls = 0x8u; hl_ev[hl_nev].code = 0xE8;
+                hl_ev[hl_nev].x = a1; hl_ev[hl_nev++].y = a2;
+            }
+            e = strchr(e, ',');
+            if (e)
+                e++;
+        }
+    }
+    if (!hl_win)
+        return 0;
+    if (!hl_open_ms)
+        hl_open_ms = qrx_mos_now_ms();
+    while (hl_next < hl_nev && qrx_mos_now_ms() - hl_open_ms >= hl_ev[hl_next].ms) {
+        hl_post(m, hl_ev[hl_next].cls, hl_ev[hl_next].code, hl_ev[hl_next].x, hl_ev[hl_next].y);
+        if (getenv("QRX_OS4_GFXDEBUG"))
+            fprintf(stderr, "[headless] input %08x code %02x at %u ms\n", hl_ev[hl_next].cls, hl_ev[hl_next].code,
+                    hl_ev[hl_next].ms);
+        hl_next++;
+        n++;
+    }
+    {
+        /* the picture to the file every second, also while the program only waits */
+        static uint64_t last;
+        uint64_t now = qrx_mos_now_ms();
+        if (now - last >= 1000u) {
+            last = now;
+            hl_dump();
+        }
+    }
+    return n;
+}
+
 static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
 {
     if (!strcmp(name, "LockPubScreen") || !strcmp(name, "GetDefaultPubScreen")) {
@@ -778,7 +883,7 @@ static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
     }
     if (!strcmp(name, "OpenWindowTagList") || !strcmp(name, "OpenWindowTags")) {
         uint32_t tags = !strcmp(name, "OpenWindowTags") ? qrx_os4_varargs(m) : ARG(2), g = 0;
-        uint32_t w = 640, h = 480, iw = 0, ih = 0, left = 0, top = 0, win, bm, rp, port, layer;
+        uint32_t w = 640, h = 480, iw = 0, ih = 0, left = 0, top = 0, win, bm, rp, port, layer, uport = 0;
         uint32_t d[8] = { 0 }, a[6] = { 0 };
         while (tags && g++ < 512) {
             uint32_t t = RD32(tags), v = RD32(tags + 4);
@@ -793,10 +898,14 @@ static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
             else if (t == 0x80000067u) h = v;
             else if (t == 0x80000076u) iw = v;
             else if (t == 0x80000077u) ih = v;
+            else if (t == 0x8000009Du) uport = v;          /* WA_UserPort: the program's own */
             tags += 8;
         }
         if (iw) w = iw + 8;
         if (ih) h = ih + 22;
+        /* the window's bitmap is its own here, while programs that draw into a locked bitmap
+         * (SDL) count from the screen's corner: the window sits at 0,0 */
+        left = top = 0;
         if (w > 4096 || h > 4096 || !w || !h)
             w = 640, h = 480;
         win = qrx_mos_alloc(m, 256, MEMF_CLEAR);
@@ -804,7 +913,7 @@ static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
         layer = qrx_mos_alloc(m, 200, MEMF_CLEAR);
         if (!win || !bm || !layer || !(rp = hl_rastport(m, bm)))
             return 0;
-        port = qrx_os4_mos_call(m, "exec.library", -666, d, a);    /* CreateMsgPort */
+        port = uport ? uport : qrx_os4_mos_call(m, "exec.library", -666, d, a);    /* CreateMsgPort */
         WR16(win + 4, left); WR16(win + 6, top); WR16(win + 8, w); WR16(win + 10, h);
         WR16(win + 16, 1); WR16(win + 18, 1); WR16(win + 20, 4096); WR16(win + 22, 4096);
         WR32(win + 46, hl_screen);
@@ -819,7 +928,9 @@ static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
         WR32(rp, layer);
         hl_win = win;
         hl_m = m;
-        fprintf(stderr, "[headless] window %ux%u opened\n", w, h);
+        hl_open_ms = qrx_mos_now_ms();
+        m->idle_pump = hl_pump;
+        fprintf(stderr, "[headless] window %ux%u opened (window %08x rp %08x bitmap %08x)\n", w, h, win, rp, bm);
         *r = win;
         return 1;
     }
@@ -1010,6 +1121,69 @@ static int g_composite(qrx_mos_t *m, uint32_t *r)
     return 1;
 }
 
+/* intuition 4.1 GetScreenAttr(screen, attr, data, size) and GetScreenAttrsA(screen, tags): from the
+ * struct Screen (LeftEdge 8, TopEdge 10, Width 12, Height 14, Title 22, Font 40, ViewPort 44,
+ * RastPort 84 with its BitMap); SDL and ptc programs ask for SA_DisplayID and SA_Depth */
+static uint32_t screen_attr(qrx_mos_t *m, uint32_t sc, uint32_t t, int *known)
+{
+    uint32_t bm = qrx_mos_valid(m, sc, 200) ? RD32(sc + 84 + 4) : 0;
+    softbm_t *b = bm ? soft(bm) : NULL;
+    *known = 1;
+    switch (t) {
+    case 0x80000021u: return (uint32_t)(int32_t)(int16_t)RD16(sc + 8);      /* SA_Left */
+    case 0x80000022u: return (uint32_t)(int32_t)(int16_t)RD16(sc + 10);     /* SA_Top */
+    case 0x80000023u: return RD16(sc + 12);                                 /* SA_Width */
+    case 0x80000024u: return RD16(sc + 14);                                 /* SA_Height */
+    case 0x80000025u:                                                       /* SA_Depth */
+        return b ? b->depth : bm && qrx_mos_valid(m, bm, 8) && qrx_mos_rd8(m, bm + 5) ? qrx_mos_rd8(m, bm + 5) : 32u;
+    case 0x80000028u: return RD32(sc + 22);                                 /* SA_Title */
+    case 0x8000002Bu: return RD32(sc + 40);                                 /* SA_Font */
+    case 0x8000002Eu: return bm;                                            /* SA_BitMap */
+    case 0x80000032u: {                                                     /* SA_DisplayID */
+        uint32_t d[8] = { 0 }, a[6] = { 0 }, id;
+        a[0] = sc + 44;
+        id = b ? 0xFFFFFFFFu : qrx_os4_mos_call(m, "graphics.library", -792, d, a);   /* GetVPModeID */
+        return id == 0xFFFFFFFFu || id == 0 ? 0x50001000u : id;
+    }
+    default:
+        *known = 0;
+        return 0;
+    }
+}
+
+static int get_screen_attrs(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+    uint32_t sc = ARG(1), g = 0, n = 0;
+    int known;
+    if (!strcmp(name, "GetScreenAttr")) {
+        uint32_t v = screen_attr(m, sc, ARG(2), &known), p = ARG(3), size = ARG(4);
+        *r = 0;
+        if (!sc || !known)
+            return 1;
+        if (p && size >= 4) WR32(p, v);
+        else if (p && size == 2) WR16(p, (uint16_t)v);
+        else if (p && size == 1) qrx_mos_wr8(m, p, (uint8_t)v);
+        *r = size ? size : 4;
+        return 1;
+    }
+    {
+        uint32_t tags = !strcmp(name, "GetScreenAttrs") ? qrx_os4_varargs(m) : ARG(2);
+        while (sc && tags && g++ < 128) {
+            uint32_t t = RD32(tags), p = RD32(tags + 4), v;
+            if (t == 0)
+                break;
+            if (t == 2) { tags = p; continue; }
+            if (t != 1 && t != 3 && t != 4) {
+                v = screen_attr(m, sc, t, &known);
+                if (known && p) { WR32(p, v); n++; }
+            }
+            tags += 8;
+        }
+    }
+    *r = n;
+    return 1;
+}
+
 int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r)
 {
     (void)o;
@@ -1017,6 +1191,82 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
         return p96(m, name, r);
     if (!strcmp(lib, "datatypes"))
         return datatypes(m, name, r);
+    if (!strcmp(lib, "layers")) {
+        if (!strcmp(name, "DoHookClipRects")) {
+            /* (hook, rp, rect): the hook is PowerPC code, so it is called here and not from the
+             * system's layers.library; once for the rectangle (layer-relative, the whole layer
+             * without one), with a copy of the RastPort without its Layer and the message
+             * { Layer, Bounds in bitmap coordinates, OffsetX, OffsetY (layer-relative) } */
+            uint32_t hook = ARG(1), rp = ARG(2), rect = ARG(3), layer = rp ? RD32(rp) : 0, bm, msg, rp2;
+            int32_t ox = 0, oy = 0, x0 = 0, y0 = 0, x1, y1;
+            softbm_t *b;
+            *r = 0;
+            if (!hook || !rp)
+                return 1;
+            bm = RD32(rp + 4);
+            b = soft(bm);
+            if (layer) {
+                int32_t lx0 = (int16_t)RD16(layer + 16), ly0 = (int16_t)RD16(layer + 18);
+                x1 = (int16_t)RD16(layer + 20) - lx0;
+                y1 = (int16_t)RD16(layer + 22) - ly0;
+                if (!b)                                   /* the screen's bitmap: the layer's place on it */
+                    ox = lx0, oy = ly0;
+            } else {
+                x1 = b ? (int32_t)b->w - 1 : 0x7FFF;
+                y1 = b ? (int32_t)b->h - 1 : 0x7FFF;
+            }
+            if (rect) {
+                int32_t a = (int16_t)RD16(rect), c = (int16_t)RD16(rect + 2), d = (int16_t)RD16(rect + 4),
+                        e = (int16_t)RD16(rect + 6);
+                if (a > x0) x0 = a;
+                if (c > y0) y0 = c;
+                if (d < x1) x1 = d;
+                if (e < y1) y1 = e;
+            }
+            if (x0 > x1 || y0 > y1)
+                return 1;
+            msg = qrx_mos_alloc(m, 24, MEMF_CLEAR);
+            rp2 = qrx_mos_alloc(m, 100, 0);
+            if (!msg || !rp2)
+                return 1;
+            memcpy(m->mem + rp2, m->mem + rp, 100);
+            WR32(rp2, 0);
+            WR32(msg, layer);
+            WR16(msg + 4, (uint16_t)(x0 + ox)); WR16(msg + 6, (uint16_t)(y0 + oy));
+            WR16(msg + 8, (uint16_t)(x1 + ox)); WR16(msg + 10, (uint16_t)(y1 + oy));
+            WR32(msg + 12, (uint32_t)x0);
+            WR32(msg + 16, (uint32_t)y0);
+            if (getenv("QRX_OS4_GFXDEBUG"))
+                fprintf(stderr, "[gfx] DoHookClipRects hook entry %08x rp %08x bm %08x rect %d,%d-%d,%d offset %d,%d\n",
+                        RD32(hook + 8), rp, bm, x0 + ox, y0 + oy, x1 + ox, y1 + oy, x0, y0);
+            qrx_os4_call_hook(m, hook, rp2, msg);
+            if (getenv("QRX_OS4_GFXDEBUG") && b) {
+                uint32_t yy, xx, first = 0xFFFFFFFFu, last = 0, cnt = 0;
+                for (yy = 0; yy < b->h; yy++)
+                    for (xx = 0; xx < b->w; xx++)
+                        if (get_px(m->mem + b->mem + yy * b->bpr + xx * fmt_bpp(b->fmt), b->fmt) & 0xFFFFFFu) {
+                            if (first == 0xFFFFFFFFu) first = yy;
+                            last = yy;
+                            cnt++;
+                        }
+                fprintf(stderr, "[gfx] after the hook: %u coloured pixels, rows %d..%u\n", cnt, (int)first, last);
+                if (getenv("QRX_OS4_HEADLESS_SERIES"))
+                    hl_dump();
+            }
+            qrx_mos_dealloc(m, msg);
+            qrx_mos_dealloc(m, rp2);
+            return 1;
+        }
+#ifndef __AROS__
+        if (hl_file && hl_file[0] && (!strcmp(name, "LockLayer") || !strcmp(name, "UnlockLayer") ||
+                                      !strcmp(name, "LockLayerInfo") || !strcmp(name, "UnlockLayerInfo") ||
+                                      !strcmp(name, "LockLayerRom") || !strcmp(name, "UnlockLayerRom"))) {
+            *r = 0;
+            return 1;
+        }
+#endif
+        return 0;
+    }
     if (!strcmp(lib, "intuition")) {
 #ifndef __AROS__
         if (!hl_file)
@@ -1024,6 +1274,8 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
         if (hl_file[0] && headless(m, name, r))
             return 1;
 #endif
+        if (!strcmp(name, "GetScreenAttr") || !strcmp(name, "GetScreenAttrsA") || !strcmp(name, "GetScreenAttrs"))
+            return get_screen_attrs(m, name, r);
         if (!strcmp(name, "IDoMethodA") || !strcmp(name, "DoGadgetMethodA"))
             return dt_method(m, ARG(1), !strcmp(name, "IDoMethodA") ? ARG(2) : ARG(4), r);
         if (!strcmp(name, "DisposeObject") && dtpic(ARG(1)))
@@ -1122,6 +1374,39 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
                 last = time(NULL);
                 hl_dump();
             }
+        }
+#endif
+#ifndef __AROS__
+        if (hl_file && hl_file[0] && (!strcmp(name, "FindDisplayInfo") || !strcmp(name, "NextDisplayInfo") ||
+                                      !strcmp(name, "GetDisplayInfoData"))) {
+            /* headless: one display mode, 1024x768 in 32 bits (SDL2 asks for its dimensions) */
+            if (!strcmp(name, "FindDisplayInfo")) {
+                *r = 0x0DA10000u;
+            } else if (!strcmp(name, "NextDisplayInfo")) {
+                *r = ARG(1) == 0xFFFFFFFFu ? 0x50001000u : 0xFFFFFFFFu;
+            } else {
+                /* (handle, buf, size, tagID, displayID): QueryHeader { StructID, DisplayID, SkipID, Length } */
+                uint32_t b = ARG(2), size = ARG(3), tag = ARG(4), n = size > 256 ? 256 : size;
+                *r = 0;
+                if (b && n >= 16 && qrx_mos_valid(m, b, n)) {
+                    memset(m->mem + b, 0, n);
+                    WR32(b, tag);
+                    WR32(b + 4, 0x50001000u);
+                    WR32(b + 8, 0x80000000u);
+                    WR32(b + 12, n / 8u);
+                    if (tag == 0x80001000u && n >= 66) {            /* DTAG_DIMS: DimensionInfo */
+                        WR16(b + 16, 32);                            /* MaxDepth */
+                        WR16(b + 18, 1); WR16(b + 20, 1); WR16(b + 22, 4096); WR16(b + 24, 4096);
+                        for (unsigned k = 26; k + 8 <= 66; k += 8) { /* Nominal, MaxOScan, VideoOScan, TxtOScan, StdOScan */
+                            WR16(b + k, 0); WR16(b + k + 2, 0); WR16(b + k + 4, 1023); WR16(b + k + 6, 767);
+                        }
+                    } else if (tag == 0x80003000u && n >= 48) {     /* DTAG_NAME */
+                        memcpy(m->mem + b + 16, "QRX headless 1024x768", 22);
+                    }
+                    *r = n;
+                }
+            }
+            return 1;
         }
 #endif
         if (!strcmp(name, "WritePixelArray"))

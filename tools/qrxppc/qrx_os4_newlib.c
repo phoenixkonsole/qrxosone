@@ -662,6 +662,39 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         return p ? (uint32_t)(p - m->mem) : 0;
     }
 
+    /* ---- setjmp/longjmp: both are here, so the buffer's layout is ours: r1, r2, r13..r31, lr, cr,
+     * then f14..f31 (236 of the 256 bytes of newlib's PowerPC jmp_buf) */
+    if (IS("setjmp") || IS("_setjmp") || IS("sigsetjmp")) {
+        uint32_t b = R(0), i;
+        if (!qrx_mos_valid(m, b, 236))
+            return 0;
+        qrx_mos_wr32(m, b, m->ppc.cpu.gpr[1]);
+        qrx_mos_wr32(m, b + 4, m->ppc.cpu.gpr[2]);
+        for (i = 13; i < 32; i++)
+            qrx_mos_wr32(m, b + 8 + (i - 13) * 4, m->ppc.cpu.gpr[i]);
+        qrx_mos_wr32(m, b + 84, m->ppc.cpu.lr);
+        qrx_mos_wr32(m, b + 88, m->ppc.cpu.cr);
+        for (i = 14; i < 32; i++) {
+            qrx_mos_wr32(m, b + 92 + (i - 14) * 8, (uint32_t)(m->ppc.cpu.fpr[i] >> 32));
+            qrx_mos_wr32(m, b + 96 + (i - 14) * 8, (uint32_t)m->ppc.cpu.fpr[i]);
+        }
+        return 0;
+    }
+    if (IS("longjmp") || IS("_longjmp") || IS("siglongjmp")) {
+        uint32_t b = R(0), v = R(1), i;
+        if (!qrx_mos_valid(m, b, 236))
+            return v;
+        m->ppc.cpu.gpr[1] = qrx_mos_rd32(m, b);
+        m->ppc.cpu.gpr[2] = qrx_mos_rd32(m, b + 4);
+        for (i = 13; i < 32; i++)
+            m->ppc.cpu.gpr[i] = qrx_mos_rd32(m, b + 8 + (i - 13) * 4);
+        m->ppc.cpu.lr = qrx_mos_rd32(m, b + 84);              /* the call "returns" from setjmp */
+        m->ppc.cpu.cr = qrx_mos_rd32(m, b + 88);
+        for (i = 14; i < 32; i++)
+            m->ppc.cpu.fpr[i] = (uint64_t)qrx_mos_rd32(m, b + 92 + (i - 14) * 8) << 32 | qrx_mos_rd32(m, b + 96 + (i - 14) * 8);
+        return v ? v : 1u;
+    }
+
     /* ---- strings: guest memory is one flat block, so the host functions work on it directly */
     if (IS("strlen"))
         return qrx_mos_strlen(m, R(0));
@@ -678,6 +711,26 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         if (n < k)
             memset(m->mem + R(0) + n, 0, k - n);
         return R(0);
+    }
+    if (IS("strlcpy")) {
+        /* (dst, src, size): returns strlen(src) */
+        uint32_t n = qrx_mos_strlen(m, R(1)), k = R(2);
+        if (k) {
+            uint32_t c = n < k - 1u ? n : k - 1u;
+            memmove(m->mem + R(0), m->mem + R(1), c);
+            qrx_mos_wr8(m, R(0) + c, 0);
+        }
+        return n;
+    }
+    if (IS("strlcat")) {
+        uint32_t dl = qrx_mos_strlen(m, R(0)), n = qrx_mos_strlen(m, R(1)), k = R(2);
+        if (dl < k) {
+            uint32_t c = n < k - dl - 1u ? n : k - dl - 1u;
+            memmove(m->mem + R(0) + dl, m->mem + R(1), c);
+            qrx_mos_wr8(m, R(0) + dl + c, 0);
+        } else
+            dl = k;
+        return dl + n;
     }
     if (IS("strcat")) {
         uint32_t d = R(0) + qrx_mos_strlen(m, R(0)), n = qrx_mos_strlen(m, R(1));
@@ -946,6 +999,39 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         host_path(m, R(0), a, sizeof(a));
         host_path(m, R(1), b, sizeof(b));
         return (uint32_t)rename(a, b);
+    }
+    if (IS("chdir")) {
+        /* dos Lock + CurrentDir: the program's relative names follow it */
+        uint32_t d[8] = { 0 }, l;
+        d[1] = R(0);
+        d[2] = (uint32_t)-2;                        /* SHARED_LOCK */
+        l = qrx_os4_mos_call(m, "dos.library", -84, d, NULL);
+        if (!l)
+            return (uint32_t)-1;
+        memset(d, 0, sizeof d);
+        d[1] = l;
+        qrx_os4_mos_call(m, "dos.library", -126, d, NULL);
+        return 0;
+    }
+    if (IS("getcwd")) {
+        /* (buf, size): NameFromLock of the current directory */
+        uint32_t d[8] = { 0 }, l, buf = R(0), size = R(1) ? R(1) : 1024u;
+        l = qrx_os4_mos_call(m, "dos.library", -126, d, NULL);   /* CurrentDir(0) gives it */
+        d[1] = l;
+        qrx_os4_mos_call(m, "dos.library", -126, d, NULL);       /* and back */
+        if (!buf && !(buf = qrx_mos_alloc(m, size, MEMF_CLEAR)))
+            return 0;
+        memset(d, 0, sizeof d);
+        d[1] = l;
+        d[2] = buf;
+        d[3] = size;
+        if (!l || !qrx_os4_mos_call(m, "dos.library", -402, d, NULL)) {
+            const char *pd = "PROGDIR:";
+            if (size <= strlen(pd))
+                return 0;
+            qrx_mos_put(m, buf, pd, (uint32_t)strlen(pd) + 1u);
+        }
+        return buf;
     }
     if (IS("access")) {
         host_path(m, R(0), a, sizeof(a));
