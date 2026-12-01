@@ -1885,6 +1885,23 @@ static int script_event(qwin *w, qevent *ev)
             win_post(w, c->h, WM_LBUTTONUP, 0, lp);
         }
         return 1; }
+    case QE_PEEK: {                               /* debugging: guest memory into the log */
+        const char *e = ev->arg;
+        uint32_t ad, n, i;
+        int ind = *e == '*';
+        if (ind) e++;
+        ad = (uint32_t)strtoul(e, (char **)&e, 0);
+        if (ind) {
+            ad = x86_is_mapped(C, ad) ? x86_rd32(C, ad) : 0;
+            if (*e == '+') ad += (uint32_t)strtoul(e + 1, (char **)&e, 0);
+        }
+        n = (uint32_t)strtoul(e, NULL, 0);
+        if (!n) n = 8;
+        for (i = 0; i < n; i++) {
+            uint32_t a = ad + i * 4u;
+            qw_log(w, "peek %08x: %08x", a, x86_is_mapped(C, a) ? x86_rd32(C, a) : 0xDEADDEADu);
+        }
+        return 1; }
     case QE_SNAP:
         user_render_all(w);
         if (user_snapshot(w, ev->arg)) qw_log(w, "snapshot %s", ev->arg);
@@ -2252,6 +2269,109 @@ FN(h_MDIClientProc) {
     default: return def_window_proc(w, a[0], a[1], a[2], a[3]);
     }
 }
+/* ---------------------------------------------------------------- DISPDIB.DLL and the VGA
+ * Monster Truck Madness and Hellbender show their races full screen through DISPDIB.DLL: its
+ * window takes the format (DDM_SETFMT, from Win32 in WM_COPYDATA), DDM_BEGIN switches to a
+ * VGA mode, and the game then writes the picture itself to 0xA0000 in "mode X" (four planes
+ * chosen through the sequencer's map mask, page flips through the CRTC start address).
+ * Here: four 64 KB planes, the plane the mask names mapped at 0xA0000, the ports that matter,
+ * and each page flip drawn into the DisplayDib window. */
+static uint8_t g_vga[4][65536];
+static struct { uint8_t seq_i, crtc_i, mask, dac_w, dac_c, retrace; uint8_t crtc[32]; uint8_t dac[3];
+                uint32_t pal[256]; int w, h, on, plane; uint32_t hwnd; } g_vg = { 0, 0, 15, 0, 0, 0, {0}, {0}, {0}, 320, 400, 0, -1, 0 };
+static void vga_map(qwin *w)
+{
+    int k = 0;
+    while (k < 3 && !(g_vg.mask & (1u << k))) k++;          /* several planes: the lowest one */
+    if (k == g_vg.plane) return;
+    g_vg.plane = k;
+    x86_map_ext(C, 0xA0000u, 0x10000u, g_vga[k], 1);
+}
+static void vga_present(qwin *w)
+{
+    qwnd *t = W(w, g_vg.hwnd);
+    uint32_t start = ((uint32_t)g_vg.crtc[0x0C] << 8) | g_vg.crtc[0x0D], row = (uint32_t)g_vg.w / 4u;
+    int x, y, sw, sh;
+    if (!t || g_vg.w <= 0 || g_vg.h <= 0) return;
+    if (t->cw <= 0 || t->ch <= 0) return;
+    surf_resize(&t->surf, t->cw, t->ch);
+    sw = t->surf.w; sh = t->surf.h;
+    for (y = 0; y < sh; y++) {
+        int sy = y * g_vg.h / sh;
+        uint32_t *d = t->surf.pix + (size_t)y * (size_t)sw;
+        for (x = 0; x < sw; x++) {
+            int sx = x * g_vg.w / sw;
+            uint32_t a = (start + (uint32_t)sy * row + (uint32_t)(sx >> 2)) & 0xFFFFu;
+            d[x] = g_vg.pal[g_vga[sx & 3][a]];
+        }
+    }
+    t->present = 1;
+    t->px0 = 0; t->py0 = 0; t->px1 = sw; t->py1 = sh;
+    w->frames++;
+    if (w->be->present) w->be->present(w, t);
+}
+static uint32_t vga_io(x86cpu *c, int out, uint32_t port, uint32_t val, int size)
+{
+    qwin *w = (qwin *)c->user;
+    if (w->verbose > 1) { static int n; if (n++ < 40) qw_log(w, "VGA %s port %x value %x (%d bit) at %08x", out ? "out" : "in", port, val, size, c->cur_eip); }
+    if (out && size == 16) { vga_io(c, 1, port, val & 255u, 8); vga_io(c, 1, port + 1, val >> 8 & 255u, 8); return 0; }
+    if (out && size == 32) { vga_io(c, 1, port, val & 0xFFFFu, 16); vga_io(c, 1, port + 2, val >> 16, 16); return 0; }
+    if (out) {
+        val &= 255u;
+        switch (port) {
+        case 0x3C4: g_vg.seq_i = (uint8_t)val; break;
+        case 0x3C5: if (g_vg.seq_i == 2) { g_vg.mask = (uint8_t)(val & 15u); vga_map(w); } break;
+        case 0x3D4: g_vg.crtc_i = (uint8_t)(val & 31u); break;
+        case 0x3D5: g_vg.crtc[g_vg.crtc_i] = (uint8_t)val; if (g_vg.crtc_i == 0x0C || g_vg.crtc_i == 0x0D) vga_present(w); break;   /* a page flip */
+        case 0x3C8: g_vg.dac_w = (uint8_t)val; g_vg.dac_c = 0; break;
+        case 0x3C9:
+            g_vg.dac[g_vg.dac_c++] = (uint8_t)(val & 63u);
+            if (g_vg.dac_c == 3) {
+                g_vg.pal[g_vg.dac_w] = ((uint32_t)(g_vg.dac[0] * 255 / 63) << 16) | ((uint32_t)(g_vg.dac[1] * 255 / 63) << 8) | (uint32_t)(g_vg.dac[2] * 255 / 63);
+                g_vg.dac_w++; g_vg.dac_c = 0;
+            }
+            break;
+        default: break;
+        }
+        return 0;
+    }
+    if (port == 0x3DA || port == 0x3BA) { g_vg.retrace ^= 9u; return g_vg.retrace; }   /* retrace comes and goes */
+    if (port == 0x3C5) return g_vg.seq_i == 2 ? g_vg.mask : 0;
+    if (port == 0x3D5) return g_vg.crtc[g_vg.crtc_i];
+    return 0xFF;
+}
+/* LoadModule("DISPDIB.DLL") switches the VGA on (compat.c). */
+void qw_vga_enable(qwin *w)
+{
+    int i;
+    if (g_vg.on) return;
+    g_vg.on = 1;
+    for (i = 0; i < 256; i++) g_vg.pal[i] = (uint32_t)i * 0x010101u;
+    g_vg.plane = -1;
+    vga_map(w);
+    C->io_hook = vga_io;
+}
+/* DISPDIB.DLL's window: DDM_SETFMT 0x400, DDM_DRAW 0x401, DDM_CLOSE 0x402, DDM_BEGIN 0x403,
+   DDM_END 0x404; Win32 programs send the format in WM_COPYDATA, dwData = the DDM_ code. */
+FN(h_DispDibProc) {
+    if (w->verbose > 1) qw_log(w, "DisplayDib %x: msg %x wp %x lp %x", a[0], a[1], a[2], a[3]);
+    if (a[1] == WM_CREATE) g_vg.hwnd = a[0];
+    if (a[1] == 0x4A && a[3] && RD32(a[3]) == 0x400 && RD32(a[3] + 8)) {      /* DDM_SETFMT: BITMAPINFO */
+        uint32_t bi = RD32(a[3] + 8), n = RD32(bi + 32), i;
+        int32_t hh = (int32_t)RD32(bi + 8);
+        g_vg.w = (int)RD32(bi + 4); g_vg.h = hh < 0 ? -hh : hh;
+        if (!n || n > 256) n = 256;
+        for (i = 0; i < n; i++) g_vg.pal[i] = RD32(bi + 40 + i * 4) & 0xFFFFFFu;
+        if (w->verbose) qw_log(w, "DisplayDib: %dx%d, %u colours", g_vg.w, g_vg.h, n);
+    }
+    if (a[1] == 0x403 || a[1] == 0x404) {                                  /* DDM_BEGIN / DDM_END: the screen is ours / back */
+        uint32_t b[2]; b[0] = a[0]; b[1] = a[1] == 0x403 ? 5u : 0u;
+        u_ShowWindow(w, b);
+    }
+    if (a[1] == 0x401 || a[1] == 0x403) vga_present(w);
+    if ((a[1] >= 0x400 && a[1] <= 0x404) || a[1] == 0x4A) return 0;     /* DISPLAYDIB_NOERROR */
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
 FN(u_DefWindowProcW) { return def_window_proc(w, a[0], a[1], a[2], a[3]); }
 uint32_t qw_def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp) { return def_window_proc(w, h, msg, wp, lp); }
 FN(u_DefDlgProcW) { return dlg_proc(w, a); }
@@ -2328,6 +2448,15 @@ FN(u_BeginPaint) {
     uint32_t hdc;
     int i;
     if (!x) return 0;
+    {   /* debugging MFC views: esi is the CView in CView::OnPaint; its vtable's OnDraw (+0xf4) */
+        static int pl = -1;
+        if (pl < 0) pl = getenv("QRX_PAINT_LOG") != NULL;
+        if (pl) {
+            uint32_t bp = C->r[X86_EBP], t = x86_is_mapped(C, bp + 8) ? x86_rd32(C, bp + 8) : 0, vt = x86_is_mapped(C, t) ? x86_rd32(C, t) : 0;
+            qw_log(w, "BeginPaint %x: view %08x vtable %08x OnPrepareDC %08x OnDraw %08x", a[0], t, vt,
+                   x86_is_mapped(C, vt + 0xe0) ? x86_rd32(C, vt + 0xe0) : 0, x86_is_mapped(C, vt + 0xf4) ? x86_rd32(C, vt + 0xf4) : 0);
+        }
+    }
     hdc = dc_for_window(w, x, 1);
     for (i = 0; i < 64; i += 4) WR32(a[1] + (uint32_t)i, 0);
     WR32(a[1], hdc);
@@ -3566,7 +3695,7 @@ const qhle qw_user32[] = {
     U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
     U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_EditProc", h_EditProc, 4),
     U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
-    U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4),
+    U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4), U("qrx_DispDibProc", h_DispDibProc, 4),
     { NULL, NULL, 0, NULL }
 };
 
@@ -3578,6 +3707,7 @@ void user_init(qwin *w)
         { "ComboBox", "qrx_ListBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
         { "msctls_progress32", "qrx_StaticProc", B_STATIC, 0 },          /* comctl32 progress bar: shown as an empty static for now */
         { "MDIClient", "qrx_MDIClientProc", B_NONE, 0 },                  /* MFC's CMDIFrameWnd (Monster Truck Madness, Hellbender) */
+        { "DisplayDibWindow", "qrx_DispDibProc", B_NONE, 0 },             /* DISPDIB.DLL's full-screen window */
     };
     unsigned i;
     w->caption_h = 19; w->frame_w = 3; w->menu_bar_h = 19;
@@ -3593,4 +3723,6 @@ void user_init(qwin *w)
         c->brush = bi[i].b == B_DIALOG ? 16 : 0;
         if (bi[i].b == B_DIALOG) c->atom = 0x8002u;
     }
+    /* VGA memory and ports from the start: programs test 0xA0000 before they load DISPDIB.DLL */
+    if (!x86_is_mapped(C, 0xA0000u)) qw_vga_enable(w);
 }

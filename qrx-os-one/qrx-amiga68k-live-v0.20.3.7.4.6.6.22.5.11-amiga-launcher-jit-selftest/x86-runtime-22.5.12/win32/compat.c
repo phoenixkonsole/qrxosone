@@ -253,6 +253,17 @@ static uint32_t wait_many(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t m
         }
     }
 }
+/* LoadModule: only DISPDIB.DLL "loads" (the 16-bit DisplayDib whose window class user.c provides;
+   Monster Truck Madness and Hellbender show their races through it). Others: file not found. */
+FN(c_LoadModule) {
+    char n[260];
+    size_t L;
+    rd_str(w, a[0], n, sizeof(n));
+    L = strlen(n);
+    if (L >= 11 && !strcasecmp(n + L - 11, "dispdib.dll")) { extern void qw_vga_enable(qwin *w); qw_vga_enable(w); return 33; }
+    qw_log(w, "LoadModule(%s): not supported", n);
+    return 2;
+}
 FN(c_WaitForSingleObject) { uint32_t h = a[0]; return wait_many(w, 1, &h, 0, a[1]); }
 FN(c_WaitForMultipleObjects) {
     uint32_t h[64], n = a[0] < 64 ? a[0] : 64, i;
@@ -2447,7 +2458,7 @@ const qhle qw_compat[] = {
     K("IsValidLocale", c_ok1, 2), K("IsValidCodePage", c_ok1, 1), K("UTRegister", c_ok0, 7), K("UTUnRegister", c_ok0, 1),
     K("GetOverlappedResult", c_ok0, 4), K("PeekNamedPipe", c_ok0, 6), K("GetCommState", c_ok0, 2), K("SetCommState", c_ok0, 2), K("SetCommTimeouts", c_ok0, 2),
     K("GetCommModemStatus", c_ok0, 2), K("GetCommProperties", c_ok0, 2), K("PurgeComm", c_ok0, 2), K("EscapeCommFunction", c_ok0, 2),
-    K("LoadModule", c_ok0, 2),
+    K("LoadModule", c_LoadModule, 2),
     /* user32 */
     U("WaitForInputIdle", c_ok0, 2), U("GetUpdateRect", c_ok0, 3), U("GetUpdateRgn", c_ok0, 3), U("GetWindowThreadProcessId", c_GetWindowThreadProcessId, 2),
     U("EnumThreadWindows", c_ok1, 3), U("EnumWindows", c_ok1, 2), U("SetSysColors", c_ok1, 3),

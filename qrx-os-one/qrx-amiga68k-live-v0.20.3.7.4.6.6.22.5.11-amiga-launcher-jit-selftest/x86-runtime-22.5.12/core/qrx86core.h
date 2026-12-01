@@ -162,6 +162,9 @@ struct x86cpu {
     uint32_t prof_sample_left, prof_pc_collisions;
     uint32_t prof_active_op,prof_operands[512][16];
 #endif
+    /* IN/OUT (Windows 95 lets programs reach the VGA ports): NULL = invalid opcode.
+     * Returns the value read for IN; size 8, 16 or 32. */
+    uint32_t (*io_hook)(x86cpu *c, int out, uint32_t port, uint32_t val, int size);
 };
 
 /* --- setup / memory --- */

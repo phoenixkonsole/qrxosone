@@ -1086,6 +1086,14 @@ X86_INLINE void exec_one_mode(x86cpu *c,uint32_t stop_eip,int jit,int *did_nativ
         default: bad(c, "far call/jmp");
         }
     case 0x0F: break;
+    case 0xE4: case 0xE5: case 0xE6: case 0xE7: case 0xEC: case 0xED: case 0xEE: case 0xEF: {
+        uint32_t port = (op & 8) ? (c->r[2] & 0xFFFFu) : fetch8(c);
+        int bits = (op & 1) ? sz : 8, out = (op & 2) != 0;
+        uint32_t mask = bits == 32 ? 0xFFFFFFFFu : ((1u << bits) - 1u);
+        if (!c->io_hook) bad(c, "IN/OUT");
+        if (out) c->io_hook(c, 1, port, c->r[0] & mask, bits);
+        else { uint32_t v = c->io_hook(c, 0, port, 0, bits) & mask; c->r[0] = (c->r[0] & ~mask) | v; }
+        return; }
     default: bad(c, "unsupported one-byte opcode");
     }
 

@@ -15,6 +15,7 @@
  *   text ID            print the text of control ID (0 = active window title)
  *   expect ID TEXT     compare the text of control ID, counted as OK / FAIL
  *   settext ID TEXT    WM_SETTEXT to control ID, looked for in every window
+ *   peek ADDR [N]      log N dwords of guest memory (ADDR may be *P+OFF: the dword at P, plus OFF)
  *   close              WM_CLOSE to the active window
  *   quit               post WM_QUIT
  */
@@ -231,6 +232,7 @@ static int hl_wait(qwin *w, uint32_t timeout, qevent *ev)
             ev->type = QE_SETTEXT;
             return 1;
         }
+        if (!strcmp(cmd, "peek")) { ev->type = QE_PEEK; snprintf(ev->arg, sizeof(ev->arg), "%s", rest); return 1; }
         if (!strcmp(cmd, "snap")) {
             ev->type = QE_SNAP;
             if (rest[0] == '/') snprintf(ev->arg, sizeof(ev->arg), "%s", rest);
