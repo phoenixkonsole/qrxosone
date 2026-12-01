@@ -67,7 +67,8 @@ typedef struct { int type, manual; int32_t count, max; uint32_t owner; int rec; 
 static qsync g_s[MAXSYNC];
 uint32_t qw_sync_cur_tid;                       /* qrx-win64: the calling thread of the x64 bridge (0: qrx-win32's own threads) */
 static uint32_t me_id(void) { extern uint32_t qw_thread_current_id(void); return qw_sync_cur_tid ? qw_sync_cur_tid : qw_thread_current_id(); }
-static uint64_t mono_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return (uint64_t)tv.tv_sec * 1000u + (uint64_t)(tv.tv_usec / 1000); }
+uint64_t (*qw_clock_ms_hook)(void);              /* qrx-win64: the program's clock (time scale) for timers */
+static uint64_t mono_ms(void) { struct timeval tv; if (qw_clock_ms_hook) return qw_clock_ms_hook(); gettimeofday(&tv, NULL); return (uint64_t)tv.tv_sec * 1000u + (uint64_t)(tv.tv_usec / 1000); }
 
 static uint32_t sync_new(qwin *w, int type, int32_t count, int32_t max, int manual, uint32_t nameptr)
 {

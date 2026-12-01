@@ -308,7 +308,9 @@ uint32_t qw_alloc(qwin *w, uint32_t n);
 void qw_free(qwin *w, uint32_t a);
 uint32_t qw_size(qwin *w, uint32_t a);
 int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume);
-int qw_user_pump(qwin *w, uint32_t ms);                            /* qrx-win64: the backend clock on by ms, script events */   /* qrx-win64: 1 signalled, 0 not, -1 not a sync object */
+int qw_user_pump(qwin *w, uint32_t ms);
+extern int (*qw_hwnd_mine)(uint32_t hwnd);                          /* qrx-win64: the window is the calling thread's */
+extern uint64_t (*qw_clock_ms_hook)(void);                          /* qrx-win64: the program's clock for the HLE's timers */                            /* qrx-win64: the backend clock on by ms, script events */   /* qrx-win64: 1 signalled, 0 not, -1 not a sync object */
 extern uint32_t qw_sync_cur_tid;
 uint32_t qw_data(qwin *w, uint32_t n);
 void qw_log(qwin *w, const char *fmt, ...);
