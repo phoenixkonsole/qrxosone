@@ -601,6 +601,21 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
  #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
      setlocale(LC_ALL, "");       // use native environment settings
      setlocale(LC_NUMERIC, "C");  // except for numbers to not break XML import
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/BIM/nativeifc/ifc_observer.py b/src/Mod/BIM/nativeifc/ifc_observer.py
+--- a/src/Mod/BIM/nativeifc/ifc_observer.py
++++ b/src/Mod/BIM/nativeifc/ifc_observer.py
+@@ -128,7 +128,10 @@
+ 
+     def slotRemoveDynamicProperty(self, obj, prop):
+ 
+-        from . import ifc_psets
++        try:
++            from . import ifc_psets
++        except ImportError:  # QRX: no IfcOpenShell in PawCAD, so no IFC objects either
++            return
+ 
+         ifc_psets.remove_property(obj, prop)
+ 
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/BIM/nativeifc/ifc_openshell.py b/src/Mod/BIM/nativeifc/ifc_openshell.py
 --- a/src/Mod/BIM/nativeifc/ifc_openshell.py
 +++ b/src/Mod/BIM/nativeifc/ifc_openshell.py

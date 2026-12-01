@@ -2349,7 +2349,15 @@ static int desktop_rect(qwin *w, uint32_t h, uint32_t r)
     WR32(r, 0); WR32(r + 4, 0);
     return 1;
 }
-FN(u_GetClientRect) { qwnd *x = W(w, a[0]); if (desktop_rect(w, a[0], a[1])) return 1; if (!x) return 0; wnd_rect(w, x, a[1], 1); return 1; }
+FN(u_GetClientRect) {
+    qwnd *x = W(w, a[0]);
+    static int logged;
+    if (desktop_rect(w, a[0], a[1])) return 1;
+    if (!x) return 0;
+    wnd_rect(w, x, a[1], 1);
+    if (w->verbose && !x->parent && logged < 40) { logged++; qw_log(w, "GetClientRect(%x) = %dx%d", a[0], (int32_t)RD32(a[1] + 8), (int32_t)RD32(a[1] + 12)); }
+    return 1;
+}
 FN(u_GetWindowRect) { qwnd *x = W(w, a[0]); if (desktop_rect(w, a[0], a[1])) return 1; if (!x) return 0; wnd_rect(w, x, a[1], 0); return 1; }
 /* top-level windows: Windows clamps every size change to the WM_GETMINMAXINFO tracking limits */
 static void minmax_clamp(qwin *w, qwnd *x, int *ow, int *oh)
