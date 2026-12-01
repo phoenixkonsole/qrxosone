@@ -211,8 +211,8 @@ ID `pawhub`, Rubrik Develop, `arch` = `m68k64`; das Icon (die PawHub-Katze aus `
 
 | Feld | Wert |
 | --- | --- |
-| Datei | `pawhub-1.0-qrx64-1.tar.xz`, 2.855.244 Bytes, installiert 12.304.518 Bytes (auch in `dist/appstore/`) |
-| SHA-256 | `abe130a447922a02da7c0d8650bc3235cab1441791249e04a765aa54f3dcad1e` |
+| Datei | `pawhub-1.0-qrx64-1.tar.xz`, 2.853.512 Bytes, installiert 12.307.518 Bytes (auch in `dist/appstore/`) |
+| SHA-256 | `a4bdbc7bda281e944f8aa97a92d806c1e18f489560e5721624f6fd9604def8b8` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawhub-1.0-1/pawhub-1.0-qrx64-1.tar.xz` |
 | Inhalt | `pawhub/`: `pawhub-server`, `web/` (die Oberfläche), Startskript `Start` (optional ein Repository: `Execute APPS:pawhub/Start Work:projekt`), `Browser`, ThunderCat-Profil, `cacert.pem` (Mozillas CA-Zertifikate), `logo.png`, `Start.info`, `README.txt`, Lizenzen |
 

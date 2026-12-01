@@ -531,6 +531,11 @@ static volatile int fl_gen;
 
 void search_invalidate(void) { fl_gen++; }
 
+/* AROS 64's libpthread set up statically initialised mutexes on first use without a lock: two
+ * threads at once destroyed the semaphore (fixed in aros-qrx 4f568b4, but programs linked with an
+ * older SDK keep the old code). Initialised here, while the program has only one thread. */
+void search_init(void) { pthread_mutex_init(&fl_mu, NULL); }
+
 static int fl_add(void *ctx, const char *native, const char *rel, const fstat_t *st)
 {
     (void)native; (void)st;
