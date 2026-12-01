@@ -236,6 +236,7 @@ typedef struct qwin {
     uint32_t data_next;
     /* heap */
     uint32_t heap_top, heap_mapped;
+    uint32_t heap_limit;              /* 0: QW_HEAP_LIMIT (qrx-win64 uses 2-4 GB) */
     struct qblk *blocks;              /* allocation map */
     struct qblk *freel;
     /* kernel */
@@ -281,6 +282,8 @@ typedef struct qwin {
     unsigned bench_frame_start,bench_frame_end;
     char bench_marker_dir[256]; /* Optional host-monotonic benchmark markers. */
     void (*fb_lost)(struct qwin *w, qwnd *top);   /* set by DirectDraw while it uses fb_open buffers */
+    /* qrx-win64: guest callbacks (window procedures, thread starts) run on the x86-64 CPU */
+    uint32_t (*call_hook)(struct qwin *w, uint32_t fn, int n, const uint32_t *args);
 } qwin;
 
 /* hle.c */
@@ -300,6 +303,7 @@ uint32_t qw_gdi_RealizePalette(struct qwin *w, uint32_t *a);
 const uint32_t *qw_sys_palette(void);
 int qw_host_bind(qwin *w, uint32_t idx);
 int qw_host_has(qwin *w, const char *name);
+int qw_host_gpu(qwin *w);
 uint32_t qw_alloc(qwin *w, uint32_t n);
 void qw_free(qwin *w, uint32_t a);
 uint32_t qw_size(qwin *w, uint32_t a);
@@ -375,6 +379,11 @@ uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wc
 extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */
+extern const qhle qw_modern[]; /* modern.c */
+const char *qw_file_host(uint32_t h);
+int qw_file_rename(uint32_t h, const char *host, int replace);
+int qw_file_delete_on_close(uint32_t h, int on);
+void qw_fs_map(qwin *w, const char *win, char *host, size_t max);
 extern const qhle qw_dx[];     /* dx.c: DirectDraw/DirectSound/DirectInput */
 extern const qhle qw_extra[];  /* extra.c */
 extern const qhle qw_compat[]; /* compat.c */

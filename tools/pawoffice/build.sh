@@ -15,7 +15,7 @@ T="$LO_WORK/qrxlortti.o"
 C="$LO_WORK/libqrxlocompat.a"
 m68k64-aros-cc -O2 -c "$LO_TOOLS/compat/qrxlocompat.c" -o "$LO_WORK/qrxlocompat.o"
 rm -f "$C"; m68k64-aros-ar rcs "$C" "$LO_WORK/qrxlocompat.o"
-EXTRA="$C -L$LO_STAGE/lib -llzma -lintl -liconv"
+EXTRA="$C -L$LO_STAGE/lib -llzma -lintl -liconv -lunwind"   # libqrxaroscompat's backtrace() needs libunwind
 # One AROS segment per section: without these the program has 449,066 sections (COMDAT groups and
 # one exception table per function) for LoadSeg to allocate and relocate; with them 19.
 EXTRA="-Wl,--force-group-allocation -Wl,-T,$LO_TOOLS/merge-except.ld $EXTRA"

@@ -12,7 +12,7 @@
 #include <sys/stat.h>
 int main(int argc, char **argv)
 {
-    const char *f = argc > 1 ? argv[1] : "/APPS/libreoffice/share/fonts/truetype/DejaVuSans.ttf";
+    const char *f = argc > 1 ? argv[1] : "/APPS/pawoffice/share/fonts/truetype/DejaVuSans.ttf";
     void *p = NULL;
     printf("posix_memalign 4096, 100000\n"); fflush(stdout);
     printf("  -> %d %p\n", posix_memalign(&p, 4096, 100000), p); fflush(stdout);

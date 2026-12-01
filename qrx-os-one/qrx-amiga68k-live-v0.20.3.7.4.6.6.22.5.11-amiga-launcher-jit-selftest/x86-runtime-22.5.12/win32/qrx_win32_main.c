@@ -10,6 +10,8 @@
 #include "qrxwin.h"
 #ifdef __AROS__
 #include <proto/dos.h>
+#include <proto/exec.h>
+#include <dos/dosextens.h>
 #endif
 
 static qwin g_w;
@@ -182,7 +184,18 @@ static int run_main(int argc, char **argv)
 
 static int real_main(int argc, char **argv)
 {
+#ifdef __AROS__
+    /* No "insert volume" requesters: a Windows program looks for DLLs in several places
+       (APPS:windows_system among them), and a missing volume must be a failed lookup, not a
+       wait for an answer nobody gives (headless, or the program's own full-screen window). */
+    struct Process *me = (struct Process *)FindTask(NULL);
+    APTR old_window = me->pr_WindowPtr;
+    me->pr_WindowPtr = (APTR)-1;
+#endif
     int rc = run_main(argc, argv);
+#ifdef __AROS__
+    me->pr_WindowPtr = old_window;
+#endif
     if (g_status[0]) {
         FILE *f = fopen(g_status, "w");
         if (f) { fprintf(f, "%u\n", (unsigned)rc); fclose(f); }

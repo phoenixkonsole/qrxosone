@@ -11,7 +11,7 @@
 #include <sys/stat.h>
 int main(int argc, char** argv)
 {
-    const char* p = argc > 1 ? argv[1] : "/QRXSYS/Apps/libreoffice/program/unorc";
+    const char* p = argc > 1 ? argv[1] : "/QRXSYS/Apps/pawoffice/program/unorc";
     struct stat st; char buf[64]; char rp[1024];
     int fd = open(p, O_RDONLY);
     printf("open %d errno %d\n", fd, fd < 0 ? errno : 0);
@@ -25,7 +25,7 @@ int main(int argc, char** argv)
     printf("lstat %d errno %d mode %o\n", lstat(p, &st), errno, (unsigned)st.st_mode);
     printf("access %d errno %d\n", access(p, R_OK), errno);
     printf("realpath %s errno %d\n", realpath(p, rp) ? rp : "(null)", errno);
-    DIR* d = opendir("/QRXSYS/Apps/libreoffice/program");
+    DIR* d = opendir("/QRXSYS/Apps/pawoffice/program");
     printf("opendir %p errno %d\n", (void*)d, errno);
     if (d) { int n = 0; while (readdir(d)) n++; printf("entries %d\n", n); closedir(d); }
     char cwd[512]; printf("getcwd %s\n", getcwd(cwd, sizeof cwd) ? cwd : "(null)");

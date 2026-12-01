@@ -203,6 +203,7 @@ void x64_unmap(x64cpu *c, uint64_t addr, uint64_t size)
     }
 }
 int x64_is_mapped(x64cpu *c, uint64_t addr) { return pg(c, addr) != NULL; }
+x86page *x64_page(x64cpu *c, uint64_t addr) { return pg(c, addr); }
 void x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size)
 {
     uint64_t a = addr & ~(uint64_t)X86_PAGE_MASK, end = addr + size;
@@ -1001,6 +1002,16 @@ X86_INLINE void exec_one(x64cpu *c)
         return; }
     case 0xC2: { uint16_t n = fetch16(c); c->eip = pop(c, sz == 16 ? 16 : 64); c->r[X64_RSP] += n; return; }
     case 0xC3: c->eip = pop(c, sz == 16 ? 16 : 64); return;
+    case 0xCB: case 0xCA: {                                       /* RETF (same privilege): RIP, CS */
+        uint16_t n = op == 0xCA ? fetch16(c) : 0; int w = sz == 64 ? 64 : sz == 16 ? 16 : 32;
+        uint64_t ip = pop(c, w); c->sreg[X86_CS] = (uint16_t)pop(c, w); c->eip = ip; c->r[X64_RSP] += n; return; }
+    case 0xCF: {                                                  /* IRETQ/IRETD: RIP, CS, RFLAGS, RSP, SS (Wine's return to user code) */
+        int w = sz == 64 ? 64 : sz == 16 ? 16 : 32;
+        uint64_t ip = pop(c, w), cs = pop(c, w), fl = pop(c, w), sp = pop(c, w), ss = pop(c, w);
+        c->eip = ip; c->sreg[X86_CS] = (uint16_t)cs; c->sreg[X86_SS] = (uint16_t)ss;
+        x64_set_flags(c, (uint32_t)fl);
+        c->r[X64_RSP] = w == 64 ? sp : (uint32_t)sp;
+        return; }
     case 0xC6: case 0xC7: { int s = op & 1 ? sz : 8; p.imm_after = (uint8_t)immbytes(s); decode_modrm(c, &p, &m);
         if (m.reg) bad(c, "C6/C7 /r"); rm_set(c, &p, &m, s, fetchimm(c, s)); return; }
     case 0xC8: { uint16_t frame = fetch16(c); uint8_t lvl = (uint8_t)(fetch8(c) & 31); uint64_t fp; int w = sz == 16 ? 16 : 64;

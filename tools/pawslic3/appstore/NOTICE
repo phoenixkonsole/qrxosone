@@ -25,6 +25,10 @@ Connect, Printables, the Prusa Account login: wxWidgets on Qt has no web view), 
 firmware flashing over USB (QRX OS One 64 has no USB devices yet), the 3Dconnexion mouse,
 desktop integration.
 
+First start: the setup wizard asks whether to download the current printer profiles. Without an
+Internet connection choose No: the profiles that come with @APP_NAME@ are used. Set
+PAWSLIC3_SETUP_DOWNLOAD to 1 or 0 to answer without being asked.
+
 Settings are kept in SYS:Home/.config/@APP_NAME@ and survive updates and removal of the app.
 
 Licences (texts in the LICENSES folder):

@@ -144,7 +144,17 @@ Unveränderte x86-64-Linux-Binärdateien von Chromium 158 (Chrome for Testing au
 | `chrome-headless-shell --no-sandbox --headless --disable-gpu --single-process --screenshot` | PNG **byte-identisch** zum nativen Lauf (12 s statt 0,5 s): `docs/qrx-x64-chromium-headless.png` |
 | volles `chrome --no-sandbox --single-process --no-zygote --disable-gpu` auf X11 (Xvfb) | Browserfenster mit Tabs, Adresszeile, Infoleisten und der gerenderten Seite inklusive JavaScript: `docs/qrx-x64-chromium-window.png` |
 
+| volles `chrome --no-sandbox --disable-gpu` **mit mehreren Prozessen** (Browser, Zygoten, Netzwerkdienst, Renderer, Crashpad) auf X11, dazu `--disable-extensions --disable-component-update --disable-background-networking` | Seite inklusive JavaScript nach rund 60 s im Fenster: `docs/qrx-x64-chromium-window-multiprocess.png` |
+
 ![Chromium im QRX-Interpreter](qrx-x64-chromium-window.png)
+
+![Chromium mit mehreren Prozessen im QRX-Interpreter](qrx-x64-chromium-window-multiprocess.png)
+
+Ohne die drei Schalter erscheint das Fenster mit Tabs und Adresszeile, die Seite bleibt aber auf
+„Loading...“. Dann laufen Erweiterungs-Renderer, Komponenten-Updates und Downloads im
+Hintergrund. Sie belegen den Interpreter, und der Netzwerkdienst beendet sich einmal und wird
+neu gestartet. Das ist noch offen. `QRX64_FAULTS=1` schreibt jetzt bei jedem `execve` die
+Kommandozeile ins Log, damit sich Prozessnummern ihren Rollen zuordnen lassen.
 
 Was dafür nötig war (alles in `linux64/qrx64linux.c`):
 
@@ -178,3 +188,36 @@ kooperativ auf einem), Audio (PulseAudio/ALSA-Gerät), GPU-Beschleunigung, AVX (
 gemeldet), seccomp/Namespaces (Sandbox: `--no-sandbox`), auf AROS Sockets und SysV-Speicher.
 Leistung: Chromium braucht hier etwa das 25-fache der nativen Zeit; der nächste große Schritt
 ist ein x86-64-JIT (AArch64 für den Pi, und Direktausführung auf dem x86-64-ARMithlon-Host).
+
+## Spotify für Linux (Stand 2026-11-30)
+
+Getestet mit dem offiziellen Paket `spotify-client 1.3.8.620` (amd64, CEF/Chromium) aus
+`repository.spotify.com`, entpackt, Aufruf:
+`qrx-x64 -e HOME=… -e DISPLAY=:99 …/usr/share/spotify/spotify --no-zygote --disable-gpu`.
+
+**Ergebnis: Im Interpreter kommt Spotify genau so weit wie nativ auf demselben Rechner.**
+Beide starten CEF, den GPU- und die Utility-Prozesse und kommen durch `cef_init`,
+`browser_init`, `core_init` und `autologin` bis `main_view_init`/`cef_context_init`. Dort warten
+beide auf das Client-Token von `clienttoken.spotify.com`. In der Cloud-Testumgebung gibt es
+kein DNS und nur einen HTTPS-Proxy, den Spotifys eigener Netzwerk-Stack nicht nutzt (auch nicht
+über `network.proxy.*` in `prefs`). Ohne Token zeigt Spotify kein Fenster an, nativ ebenso.
+Auf einem Rechner mit normalem Internet (Pi 4, ARMithlon-x64) entfällt diese Hürde. Der
+nächste Test gehört dorthin; zum Abspielen braucht es außerdem ein Spotify-Konto.
+
+Was Spotify in qrx-x64 aufgedeckt hat (behoben):
+
+* `readlink` lieferte für echte Symlinks EINVAL statt des Ziels. `/proc/<pid>/exe` eines
+  unbekannten Prozesses gibt jetzt ENOENT wie Linux. Daran hängt die Instanzsperre
+  (`SingletonLock`) von Chromium und CEF.
+* `uname` meldet den Rechnernamen des Hosts, nicht „qrx“. Eine Sperre mit fremdem Namen gilt
+  als Sperre eines anderen Computers, das Programm bricht dann ab.
+* Prozessnummern sind je Lauf verschieden (`QRX64_PID_BASE` setzt sie fest). Sonst zeigte eine
+  liegengebliebene Sperre „host-1000“ auf den neuen Prozess selbst.
+* `fd`, `prot` und `flags` sind C-`int`s: Die obere Registerhälfte wird ignoriert wie im
+  Kernel. Spotifys `mmap` auf `/dev/shm` übergab den Deskriptor mit Müll oben und bekam
+  EBADF, danach ein CHECK.
+* `qrx-x64 -e VAR=…` ersetzt jetzt die Vorgabe (vorher blieb `HOME=/` aktiv).
+* `-t` zeigt bei Datei-Systemaufrufen den Pfad, `QRX64_FAULTS=1` bei jedem `execve` die
+  Kommandozeile.
+
+Host-Testsuite danach: 42 bestanden, 0 fehlgeschlagen (3 übersprungen: BusyBox/ReactOS nicht angegeben).

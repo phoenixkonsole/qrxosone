@@ -150,6 +150,8 @@ struct x86cpu {
     uint32_t mxcsr;
     int simd_live;                      /* an MMX/SSE instruction ran: the door carries the registers */
     int cpu_level;                      /* CPUID: 0 = with SIMD (default), 1 = plain i686 (QRX86_CPU=i686) */
+    uint32_t yield_left;                /* without a door: instructions until yield_hook runs again */
+    int hostrun;                        /* QRX OS One 64: x86 code runs on the host (board service 17), nothing else */
 #ifdef QRX86_HOST_JIT
     uint32_t *xj_site;                  /* branch to link to the next block */
     int xj_abort;                       /* the block running may be stale */

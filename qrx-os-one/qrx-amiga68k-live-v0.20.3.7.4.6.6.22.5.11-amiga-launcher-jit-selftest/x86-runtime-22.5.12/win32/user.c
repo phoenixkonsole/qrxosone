@@ -896,8 +896,8 @@ static uint32_t listbox_proc(qwin *w, uint32_t *a)
             return (uint32_t)at;
         }
         return 0xFFFFFFFFu; }
-    case 0x0199: return (int)a[2] < l->n ? l->data[a[2]] : 0xFFFFFFFFu;
-    case 0x019A: if ((int)a[2] < l->n) l->data[a[2]] = a[3]; return 0;
+    case 0x0199: return (int32_t)a[2] >= 0 && (int)a[2] < l->n ? l->data[a[2]] : 0xFFFFFFFFu;     /* LB_GETITEMDATA, -1 is LB_ERR */
+    case 0x019A: if ((int32_t)a[2] < 0 || (int)a[2] >= l->n) return 0xFFFFFFFFu; l->data[a[2]] = a[3]; return 0;
     case WM_LBUTTONDOWN: {
         int y = (int16_t)(a[3] >> 16), i = y / gdi_font_height(0);
         if (i < l->n) { l->sel = i; win_invalidate(w, x, 1); notify_parent(w, x, 1); }
@@ -1279,6 +1279,11 @@ uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wc
     int lines = 1, i, maxw = 0, cur = 0, wd, ht, kind = (int)(type & 0xF), def = (int)((type >> 8) & 0xF), n, bw;
     if (kind > 5) kind = 0;
     n = kinds[kind].n;
+    {   char tt[160], tx[600];
+        w2a(tt, title, sizeof(tt)); w2a(tx, text, sizeof(tx));
+        qw_log(w, "MessageBox \"%s\": %s", tt, tx);
+        if (getenv("QRX_WIN_MSGBOX_AUTO")) return (uint32_t)kinds[kind].b[0].id;   /* unattended runs: the first button */
+    }
     if (def >= n) def = 0;
     bw = n * 76 + (n - 1) * 8;
     a2w(dn, "#32770", 8); a2w(bn, "Button", 8); a2w(sn, "Static", 8);
@@ -2227,6 +2232,7 @@ FN(u_BeginPaint) {
     return hdc;
 }
 FN(u_EndPaint) { dc_release(w, RD32(a[1])); return 1; }
+FN(u_WindowFromDC) { qdc *d = DCP(w, a[0]); return d ? d->win : 0; }
 FN(u_GetDC) { qwnd *x = W(w, a[0]); if (!x) x = active_top(w); if (!x) return 0; return dc_for_window(w, x, 1); }
 FN(u_ReleaseDC) { dc_release(w, a[1]); return 1; }
 FN(u_InvalidateRect) {
@@ -3265,7 +3271,7 @@ const qhle qw_user32[] = {
     U("PostQuitMessage", u_PostQuitMessage, 1), U("GetMessageW", u_GetMessageW, 4), U("PeekMessageW", u_PeekMessageW, 5),
     U("WaitMessage", u_WaitMessage, 0), U("TranslateMessage", u_TranslateMessage, 1), U("DispatchMessageW", u_DispatchMessageW, 1),
     U("IsDialogMessageW", u_IsDialogMessageW, 2), U("BeginPaint", u_BeginPaint, 2), U("EndPaint", u_EndPaint, 2),
-    U("GetDC", u_GetDC, 1), U("GetWindowDC", u_GetDC, 1), U("ReleaseDC", u_ReleaseDC, 2),
+    U("GetDC", u_GetDC, 1), U("WindowFromDC", u_WindowFromDC, 1), U("GetWindowDC", u_GetDC, 1), U("ReleaseDC", u_ReleaseDC, 2),
     U("InvalidateRect", u_InvalidateRect, 3), U("InvalidateRgn", u_InvalidateRect, 3), U("ValidateRect", u_ValidateRect, 2),
     U("RedrawWindow", u_RedrawWindow, 4), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
@@ -3335,6 +3341,7 @@ void user_init(qwin *w)
         { "Button", "qrx_ButtonProc", B_BUTTON, 0 }, { "Static", "qrx_StaticProc", B_STATIC, 0 }, { "Edit", "qrx_EditProc", B_EDIT, 0 },
         { "#32770", "qrx_DialogProc", B_DIALOG, 30 }, { "ListBox", "qrx_ListBoxProc", B_LISTBOX, 0 }, { "ScrollBar", "qrx_ScrollBarProc", B_SCROLLBAR, 0 },
         { "ComboBox", "qrx_ListBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
+        { "msctls_progress32", "qrx_StaticProc", B_STATIC, 0 },          /* comctl32 progress bar: shown as an empty static for now */
     };
     unsigned i;
     w->caption_h = 19; w->frame_w = 3; w->menu_bar_h = 19;
