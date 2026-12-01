@@ -185,7 +185,12 @@ void qw_thread_tick(qwin *w)
     if (w->be->now(w) - g_slice_start >= slice) {
         static int samp = -1;
         if (samp < 0) samp = getenv("QRX_EIP_SAMPLE") != NULL;
-        if (samp) { uint32_t bp = C->r[X86_EBP]; uint32_t r1 = x86_is_mapped(C, bp + 4) ? x86_rd32(C, bp + 4) : 0, bp2 = x86_is_mapped(C, bp) ? x86_rd32(C, bp) : 0; uint32_t r2 = x86_is_mapped(C, bp2 + 4) ? x86_rd32(C, bp2 + 4) : 0; qw_log(w, "sample thread %d eip %08x esp %08x ret %08x %08x", g_cur, C->eip, C->r[X86_ESP], r1, r2); }
+        if (samp) {
+            uint32_t bp = C->r[X86_EBP], rs[6] = { 0 };
+            int k;
+            for (k = 0; k < 6 && x86_is_mapped(C, bp) && x86_is_mapped(C, bp + 4); k++) { rs[k] = x86_rd32(C, bp + 4); bp = x86_rd32(C, bp); }
+            qw_log(w, "sample thread %d eip %08x esp %08x ret %08x %08x %08x %08x %08x %08x", g_cur, C->eip, C->r[X86_ESP], rs[0], rs[1], rs[2], rs[3], rs[4], rs[5]);
+        }
         qw_thread_yield(w);
     }
 }
