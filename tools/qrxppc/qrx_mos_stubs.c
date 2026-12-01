@@ -52,41 +52,7 @@ static const qrx_mos_func_t qrx_mos_icon_lib_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_icon_lib = { "icon.library", 51, 0, 256, qrx_mos_icon_lib_funcs, 4 };
 STUB(qrx_mos_workbench_lib, "workbench.library", 51, 168);
 STUB(qrx_mos_asl_lib, "asl.library", 51, 96);
-/* keymap.library MapRawKey(event a0, buffer a1, length d1, keymap a2): the US keymap's
- * printable keys, Return, Tab, Backspace, Escape; key-up events give nothing */
-static uint32_t k_maprawkey(qrx_mos_t *m)
-{
-    static const char lower[0x41] =
-        "`1234567890-=\\\0" "0qwertyuiop[]\0" "123asdfghjkl;'\0\0" "456\0zxcvbnm,./\0" ".789 ";
-    static const char upper[0x41] =
-        "~!@#$%^&*()_+|\0" "0QWERTYUIOP{}\0" "123ASDFGHJKL:\"\0\0" "456\0ZXCVBNM<>?\0" ".789 ";
-    uint32_t ev = QRX_A(0), buf = QRX_A(1), len = QRX_D(1);
-    uint16_t code, qual;
-    char c = 0;
-    if (!ev || !buf || !len)
-        return 0;
-    code = qrx_mos_rd16(m, ev + 6);
-    qual = qrx_mos_rd16(m, ev + 8);
-    if (code & 0x80)
-        return 0;
-    if (code < 0x41)
-        c = (qual & 3) ? upper[code] : lower[code];
-    else if (code == 0x41) c = 8;
-    else if (code == 0x42) c = 9;
-    else if (code == 0x43 || code == 0x44) c = 13;
-    else if (code == 0x45) c = 27;
-    else if (code == 0x46) c = 127;
-    if (!c)
-        return 0;
-    qrx_mos_wr8(m, buf, (uint8_t)c);
-    return 1;
-}
-
-static const qrx_mos_func_t qrx_mos_keymap_lib_funcs[] = {
-    { -42, "MapRawKey", k_maprawkey, 0 },
-    { -84, "", 0, 0 },
-};
-const qrx_mos_libdef_t qrx_mos_keymap_lib = { "keymap.library", 51, 0, 256, qrx_mos_keymap_lib_funcs, 2 };
+/* keymap.library: qrx_mos_gui.c (MapRawKey, MapRawKeyUCS4 on the host's keymap) */
 STUB(qrx_mos_clipboard_lib, "clipboard.library", 51, 120);
 STUB(qrx_mos_usergroup_lib, "usergroup.library", 4, 600);
 STUB(qrx_mos_tinygl_lib, "tinygl.library", 51, 3000);

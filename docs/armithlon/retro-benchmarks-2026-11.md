@@ -141,6 +141,51 @@ Die Tests oben liefen im Interpreter. Auf QRX OS One 64 läuft der x86-Code jetz
 Board-Dienst 17 (auf AArch64 mit JIT, siehe `qrx64-umstieg.md`, Stand 2026-11-30). Final Reality
 braucht dort außerdem Direct3D über den Host, und das gibt es auf QRX OS One 64 noch nicht.
 
+## 3D-Spieledemos 1996–1999: Glide, Direct3D/DirectDraw, OpenGL (Stand 2026-12-01)
+
+Die Demos der Mac-Sammlung (`test-apps/windows_games`, siehe
+`benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt`) lagen in dieser Umgebung nicht vor,
+und archive.org ist gesperrt. Getestet wurden deshalb frei erhältliche Demos bekannter Reihen von id
+Software, die alle drei APIs abdecken. Sie gehören nicht ins Repository.
+
+| Spiel | API | Ergebnis (Host-Build `qrx-win32-hg`, virtuelle Uhr) |
+| --- | --- | --- |
+| GLQuake (GPL-Quelle, MinGW-Build) + Quake-Shareware | OpenGL 1.1 | `timedemo demo1`: 969 Frames, 32,7 fps. Bild korrekt |
+| Quake II Demo 3.14 (`ref_soft`) | DirectDraw/GDI, Software-Renderer im Spiel | `timedemo` `q2demo1.dm2`: 633 Frames, 1,9 fps |
+| Quake II Demo 3.14 (`ref_gl`, `opengl32`) | OpenGL 1.1 | 633 Frames, 9,6 fps. Bild korrekt |
+| Quake II Demo 3.14 (`ref_gl`, `3dfxgl`) | **Glide 2** über 3Dfx' MiniGL | 633 Frames, 3,1 fps. Bild korrekt nach drei Glide-Fixes |
+| Quake III Arena Demo (1999) | OpenGL 1.1 | Originales Setup (unter Wine entpackt), Menü, QVM-Compiler (selbstmodifizierender x86-Code), `timedemo demo001`: 1346 Frames, 2,2 fps. Bild korrekt |
+| GLQuake in **QRX OS One 64** (EC64-Gast, x86 über die Host-Tür, OpenGL über EGL/Mesa) | OpenGL | Läuft durch (969 Frames, gleiche Werte); siehe EGL-Fix unten |
+
+Die fps-Werte stammen aus der virtuellen Uhr des Headless-Backends (`-s`). Sie beschreiben, wie viele
+Frames das Spiel in seiner Zeit zeichnet, nicht die Geschwindigkeit auf einem Pi.
+
+### Behoben
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/kernel.c` | `QW_NKNOWN` war fest 27 und schnitt `wsock32`/`ws2_32` ab (GLQuakes WIPX_Init sprang nach 0). `___lc_codepage_func`, `setjmp`/`_setjmp3`/`longjmp` fehlten. `GetProcAddress` liefert jetzt auch Daten-Exporte |
+| `win32/user.c` | `WindowFromDC` fehlte (3dfxgl) |
+| `full68k/qrx_hostapi_gl.c` | `glColor3ubv`, `glReadPixels`, `glGetBooleanv`, `glGetDoublev`. Alle übrigen OpenGL-1.1-Funktionen binden jetzt als No-op mit der richtigen Stdcall-Größe (`qrx_hostapi_gl_all.inc`). Quake II/III holen die ganze Tabelle mit `GetProcAddress`, und ein NULL darin ist ein Absturz |
+| `full68k/qrx_hostapi_glide.c` | Neu: `grTexCalcMemRequired`, `grTexDownloadMipMapLevelPartial`, `guFogGenerate*`, `grGlideGet/SetState`, `grDrawPoint`. `grBufferClear` löscht nur die Puffer mit offener Schreibmaske. Texturplätze gelten pro Adresse **und Größe**, weil 3dfxgl jede Mipmap-Stufe an dieselbe Adresse lädt. Mit `GR_ORIGIN_LOWER_LEFT` dreht sich die Cull-Richtung um, sonst wurde Quake IIs Welt komplett weggecullt |
+| `linux/qrx_hostgpu_gl.c`, `full68k/qrx_ec64_x86door.c` | **QRX OS One 64 mit 2 Kernen:** Der x86-Thread des Gasts wechselt den Kern, also kommen Tür-Aufrufe aus verschiedenen Engine-Threads. Ein EGL-Kontext ist nur in einem Thread aktuell, und die GL-Aufrufe des anderen gingen ins Leere (GLQuakes Welttexturen blieben weiß). Die Tür gibt den Kontext jetzt beim Verlassen frei (`qrx_hg_release`). `current()` meldet ein gescheitertes `eglMakeCurrent` |
+| `tools/qrx86/retrobench/qrx_hostgpu_soft.c` | Schneller: inkrementelle Kantenfunktionen mit Spans pro Zeile, Lookup-Tabellen, Zweierpotenz-Wrap per Maske, und Zeilenbänder auf `QRX_HG_THREADS` Threads. GLQuake 2,7-mal schneller, Bilder bitgleich zur Ein-Thread-Version |
+
+Hilfen zur Fehlersuche: `QRX_API_TRACE=gr` (oder `gl`, `Direct3D`…) protokolliert die Host-API-Aufrufe
+im Host-Build und in der EC64-Tür. `QRX_GL_TEXLOG=1` gibt jede OpenGL-Textur mit Prüfsumme aus.
+
+### Wo die Zeit hingeht
+
+Im Host-Build (x86-64, nur Interpreter, kein JIT) zeigt ein Stichproben-Profil:
+
+- GLQuake: vor der Optimierung rund 80 % im Software-Renderer des Testbuilds, danach verteilt
+  sich die Zeit auf 4 Threads; der x86-Interpreter ist rund 15–30 %.
+- Quake II `ref_soft`: rund 70 % x86-Interpreter (`run_loop`, `decode_modrm`), 15 % GDI-Blit.
+
+Auf dem Pi 4 läuft der x86-Code über den AArch64-JIT der Tür und das Zeichnen auf V3D. Die
+Interpreter-Zahlen hier sind deshalb eine Obergrenze für die CPU-Kosten, kein Pi-Ergebnis. Einen
+x86-64-JIT gibt es nicht. Er würde nur Host-Builds und EC64 auf x86-PCs beschleunigen, nicht den Pi.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
@@ -152,3 +197,7 @@ braucht dort außerdem Direct3D über den Host, und das gibt es auf QRX OS One 6
    SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
    legt die Setups bereit.
 4. Den `yield_hook` auch in `run_loop_jit` aufrufen, wenn der 68k-JIT wieder eingeschaltet wird.
+5. Die Direct3D-Spiele der Mac-Sammlung (Turok, Tomb Raider II, MDK, Rogue Squadron, Descent 3,
+   Shadows of the Empire, NFS II SE, Hellbender, Motocross Madness) mit denselben Werkzeugen prüfen,
+   sobald der Ordner freigegeben ist.
+6. Quake II/III und GLQuake auf dem Pi 4 (V3D, JIT) messen.

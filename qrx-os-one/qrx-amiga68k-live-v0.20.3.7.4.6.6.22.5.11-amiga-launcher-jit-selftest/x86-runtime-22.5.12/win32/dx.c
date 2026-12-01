@@ -65,7 +65,8 @@ typedef struct dxobj {
     int primbuf;
     int32_t vol, pan; uint32_t freq;
     /* DirectInput device */
-    int kind;                        /* 1 keyboard, 2 mouse */
+    int kind;                        /* 1 keyboard, 2 mouse, 3 the QRX gamepad */
+    int32_t jmin, jmax;              /* gamepad: DIPROP_RANGE of its axes */
     int lastx, lasty;
     uint8_t prevkeys[256];
     uint32_t event;                  /* SetEventNotification handle */
@@ -73,8 +74,10 @@ typedef struct dxobj {
     uint32_t kq_read;                /* keyboard: the next entry of g_kq this device reports */
 } dxobj;
 #define DX_MAX 1024
+#define QRX_PAD_GUID1 0x51525831u            /* Data1 of the QRX gamepad's instance GUID ("QRX1") */
 int qw_dd_mode_bpp;                 /* the mode the program last set: GDI answers for it too */
 static dxobj g_o[DX_MAX];
+#define DD_VER_TAG 0x51520000u                /* +8 of an IDirectDraw interface: which version it is */
 static uint32_t g_vt[24];           /* guest vtables per interface */
 enum { VT_DD, VT_DD2, VT_SURF, VT_PAL, VT_CLIP, VT_DS, VT_DSB, VT_DI, VT_DID };
 #define VT_B3D 20
@@ -400,15 +403,15 @@ FN(dd_QueryInterface) {
     dxobj *o = ob(w, a[0], OB_DD);
     if (!o) return E_NOINTERFACE;
     if (guid_is(w, a[1], 0xB3A6F3E0u)) {                 /* IID_IDirectDraw2: second vtable on the same object */
-        uint32_t g = qw_alloc(w, 8);
-        WR32(g, g_vt[VT_DD2]); WR32(g + 4, (uint32_t)idx_of(o));
+        uint32_t g = qw_alloc(w, 12);
+        WR32(g, g_vt[VT_DD2]); WR32(g + 4, (uint32_t)idx_of(o)); WR32(g + 8, DD_VER_TAG | 2u);
         o->refs++;
         WR32(a[2], g);
         return DD_OK;
     }
     if (guid_is(w, a[1], 0x9C59509Au) || guid_is(w, a[1], 0x15E65EC0u)) {   /* DD4, DD7: the DD2 table carries their methods */
-        uint32_t g = qw_alloc(w, 8);
-        WR32(g, g_vt[VT_DD2]); WR32(g + 4, (uint32_t)idx_of(o));
+        uint32_t g = qw_alloc(w, 12);
+        WR32(g, g_vt[VT_DD2]); WR32(g + 4, (uint32_t)idx_of(o)); WR32(g + 8, DD_VER_TAG | (guid_is(w, a[1], 0x15E65EC0u) ? 7u : 4u));
         o->refs++;
         WR32(a[2], g);
         return DD_OK;
@@ -582,6 +585,14 @@ FN(dd_GetCaps) {
         WR32(p + 12, 0x200);                        /* CKEYCAPS: SRCBLT */
         WR32(p + 24, 0x4 | 0x40);                   /* PALCAPS: 8BIT | PRIMARYSURFACE */
         WR32(p + 60, 8u << 20); WR32(p + 64, 8u << 20);
+        /* With the host GPU the driver (not the emulation caps) has 3D: games that pick their
+           device from DDCAPS_3D (Shadows of the Empire) otherwise find none and stop. */
+        if (i == 1 && qw_host_gpu(w)) {
+            uint32_t sz = RD32(p);
+            WR32(p + 4, RD32(p + 4) | 0x1u);                         /* DDCAPS_3D */
+            if (sz > 56) WR32(p + 56, 0x400u | 0x100u);              /* dwZBufferBitDepths: 16, 32 */
+            if (sz >= 136) WR32(p + 132, 0x1000u | 0x2000u | 0x4000u | 0x20000u);   /* ddsCaps: TEXTURE 3DDEVICE VIDEOMEMORY ZBUFFER */
+        }
     }
     return DD_OK;
 }
@@ -1290,10 +1301,21 @@ FN(dv_QueryInterface) {
     WR32(a[2], 0);
     return E_NOINTERFACE;
 }
+/* (this, guid-or-MAKEDIPROPERTY, DIPROPHEADER *): the gamepad keeps DIPROP_RANGE (4) to centre its axes */
+FN(dv_SetProperty) {
+    dxobj *d = ob(w, a[0], OB_DID);
+    if (d && d->kind == 3 && a[1] == 4u && a[2] && RD32(a[2] + 8) == 0 && RD32(a[2] + 12) == 0) {   /* DIPH_DEVICE: every axis */
+        d->jmin = (int32_t)RD32(a[2] + 16); d->jmax = (int32_t)RD32(a[2] + 20);
+    } else if (d && d->kind == 3 && a[1] == 4u && a[2]) {
+        d->jmin = (int32_t)RD32(a[2] + 16); d->jmax = (int32_t)RD32(a[2] + 20);
+    }
+    return DD_OK;
+}
 FN(dv_SetEventNotification) { dxobj *d = ob(w, a[0], OB_DID); if (d) d->event = a[1]; return DD_OK; }
 static int dev_pending(qwin *w, dxobj *d)
 {
     if (d->kind == 1) return d->kq_read != g_kq_write;
+    if (d->kind == 3) return 0;
     return w->mouse_x != d->lastx || w->mouse_y != d->lasty ||
            (w->keystate[1] & 0x80) != d->prevbtn[0] || (w->keystate[2] & 0x80) != d->prevbtn[1] || (w->keystate[4] & 0x80) != d->prevbtn[2];
 }
@@ -1313,26 +1335,56 @@ FN(di_AddRef) { return addref(ob(w, a[0], OB_DI)); }
 FN(di_Release) { dxobj *o = ob(w, a[0], OB_DI); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; obj_free(w, o); return 0; }
 FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
     uint32_t d1 = a[1] ? RD32(a[1]) : 0;
-    int i, kind = d1 == 0x6F1D2B61u ? 1 : d1 == 0x6F1D2B60u ? 2 : 0;    /* GUID_SysKeyboard / GUID_SysMouse */
+    int i, kind = d1 == 0x6F1D2B61u ? 1 : d1 == 0x6F1D2B60u ? 2 : d1 == QRX_PAD_GUID1 ? 3 : 0;    /* GUID_SysKeyboard / GUID_SysMouse / the QRX gamepad */
     if (!kind) { if (w->verbose) qw_log(w, "DirectInput: device %08x-... not available", d1); WR32(a[2], 0); return 0x80040154u; }   /* DIERR_DEVICENOTREG */
     i = obj_new(w, OB_DID, VT_DID);
     if (i < 0) return E_FAIL_;
     g_o[i].kind = kind;
+    g_o[i].jmin = 0; g_o[i].jmax = 65535;
     g_o[i].lastx = w->mouse_x; g_o[i].lasty = w->mouse_y;
     g_o[i].kq_read = g_kq_write;
     WR32(a[2], g_o[i].guest);
     return DD_OK;
 }
-FN(di_EnumDevices) { UNUSED; return DD_OK; }
+/* (this, type, callback(DIDEVICEINSTANCEA *, ref), ref, flags): keyboard, mouse and one gamepad.
+   Games of the time take joystick 0 for granted once they offer joystick control (the Turok 2 demo
+   reads it at "Start Turok"); the QRX gamepad stands still and has no buttons pressed. */
+FN(di_EnumDevices) {
+    static const struct { uint32_t d1; uint32_t type; const char *name; } dev[] = {
+        { 0x6F1D2B61u, 0x0403u, "Keyboard" }, { 0x6F1D2B60u, 0x0202u, "Mouse" }, { QRX_PAD_GUID1, 0x0504u, "QRX Gamepad" } };
+    uint32_t want = a[1] & 0xFF, buf = qw_alloc(w, 580), i, k;
+    if (!a[2]) return DDERR_INVALIDPARAMS;
+    for (i = 0; i < 3; i++) {
+        if (want && want != (dev[i].type & 0xFF)) continue;
+        for (k = 0; k < 580; k += 4) WR32(buf + k, 0);
+        WR32(buf, 580);
+        WR32(buf + 4, dev[i].d1); WR32(buf + 8, 0x11CFD5A0u);                  /* {d1-D5A0-11CF-BFC7-444553540000} */
+        WR32(buf + 12, 0x4544C7BFu); WR32(buf + 16, 0x00005453u);
+        for (k = 0; k < 16; k += 4) WR32(buf + 20 + k, RD32(buf + 4 + k));   /* guidProduct = guidInstance */
+        WR32(buf + 36, dev[i].type);
+        for (k = 0; dev[i].name[k]; k++) { WR8(buf + 40 + k, (uint8_t)dev[i].name[k]); WR8(buf + 300 + k, (uint8_t)dev[i].name[k]); }
+        if (!qw_call(w, a[2], 2, buf, a[3], 0, 0)) break;                     /* DIENUM_STOP */
+    }
+    qw_free(w, buf);
+    return DD_OK;
+}
 FN(di_GetDeviceStatus) { UNUSED; return DD_OK; }
 FN(dv_AddRef) { return addref(ob(w, a[0], OB_DID)); }
 FN(dv_Release) { dxobj *o = ob(w, a[0], OB_DID); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; obj_free(w, o); return 0; }
-FN(dv_GetCapabilities) { dxobj *d = ob(w, a[0], OB_DID); if (!d) return DDERR_INVALIDPARAMS; WR32(a[1] + 4, 1); WR32(a[1] + 8, d->kind == 1 ? 0x13u : 0x12u); WR32(a[1] + 12, d->kind == 1 ? 0 : 2); WR32(a[1] + 16, d->kind == 1 ? 128u : 2u); WR32(a[1] + 20, 0); return DD_OK; }
+FN(dv_GetCapabilities) { dxobj *d = ob(w, a[0], OB_DID); if (!d) return DDERR_INVALIDPARAMS; WR32(a[1] + 4, 1);
+    if (d->kind == 3) { WR32(a[1] + 8, 0x0504u); WR32(a[1] + 12, 2); WR32(a[1] + 16, 4); WR32(a[1] + 20, 0); return DD_OK; } WR32(a[1] + 8, d->kind == 1 ? 0x13u : 0x12u); WR32(a[1] + 12, d->kind == 1 ? 0 : 2); WR32(a[1] + 16, d->kind == 1 ? 128u : 2u); WR32(a[1] + 20, 0); return DD_OK; }
 FN(dv_ok) { UNUSED; return DD_OK; }
 FN(dv_GetDeviceState) {                  /* (this, size, data) */
     dxobj *d = ob(w, a[0], OB_DID);
     qw_input_poll(w);
     if (!d) return DDERR_INVALIDPARAMS;
+    if (d->kind == 3) {                       /* DIJOYSTATE / DIJOYSTATE2: axes centred, POVs centred, no buttons */
+        uint32_t i, c = (uint32_t)(int32_t)(((int64_t)d->jmin + d->jmax) / 2);
+        for (i = 0; i < a[1]; i++) x86_wr8(C, a[2] + i, 0);
+        for (i = 0; i < 32 && i + 4 <= a[1]; i += 4) WR32(a[2] + i, c);          /* lX lY lZ lRx lRy lRz rglSlider[2] */
+        for (i = 32; i < 48 && i + 4 <= a[1]; i += 4) WR32(a[2] + i, 0xFFFFFFFFu); /* rgdwPOV[4] */
+        return DD_OK;
+    }
     if (d->kind == 1) {
         uint8_t k[256];
         uint32_t i;
@@ -1356,6 +1408,7 @@ FN(dv_GetDeviceData) {                   /* (this, objsize, data, inout, flags):
     int i;
     if (!d) return DDERR_INVALIDPARAMS;
     qw_input_poll(w);
+    if (d->kind == 3) { if (a[3]) WR32(a[3], 0); return DD_OK; }     /* the gamepad never changes */
     if (d->kind != 1) {                              /* mouse: DIMOFS_X 0, _Y 4, _BUTTON0.. 12.. */
         int dx = w->mouse_x - d->lastx, dy = w->mouse_y - d->lasty, b;
         t = (uint32_t)now_ms(w);
@@ -1699,10 +1752,12 @@ static const vslot vt_dd[] = {
     V("RestoreDisplayMode", dd_RestoreDisplayMode, 1), V("SetCooperativeLevel", dd_SetCooperativeLevel, 3), V("SetDisplayMode", dd_SetDisplayMode, 4),
     V("WaitForVerticalBlank", dd_WaitForVerticalBlank, 3), { NULL, NULL, 0, NULL }
 };
+/* DDDEVICEIDENTIFIER (IDirectDraw4) has 1064 bytes, DDDEVICEIDENTIFIER2 (IDirectDraw7) 1068 with
+   dwWHQLLevel. Writing more ran over Turok 2's stack buffer into its return address. */
 FN(dd_GetDeviceIdentifier) {
-    uint32_t i;
+    uint32_t i, tag = RD32(a[0] + 8), size = tag == (DD_VER_TAG | 7u) ? 1068u : 1064u;
     static const char n[] = "QRX ARMithlon host GPU";
-    for (i = 0; i < 1072; i += 4) WR32(a[1] + i, 0);
+    for (i = 0; i < size; i += 4) WR32(a[1] + i, 0);
     for (i = 0; i < sizeof(n); i++) { WR8(a[1] + i, (uint8_t)n[i]); WR8(a[1] + 512 + i, (uint8_t)n[i]); }
     return DD_OK;
 }
@@ -1773,7 +1828,7 @@ static const vslot vt_di[] = {
 };
 static const vslot vt_did[] = {             /* IDirectInputDevice2A (prefix: IDirectInputDeviceA) */
     V("QueryInterface", dv_QueryInterface, 3), V("AddRef", dv_AddRef, 1), V("Release", dv_Release, 1),
-    V("GetCapabilities", dv_GetCapabilities, 2), V("EnumObjects", dv_ok, 4), V("GetProperty", dv_ok, 3), V("SetProperty", dv_ok, 3),
+    V("GetCapabilities", dv_GetCapabilities, 2), V("EnumObjects", dv_ok, 4), V("GetProperty", dv_ok, 3), V("SetProperty", dv_SetProperty, 3),
     V("Acquire", dv_ok, 1), V("Unacquire", dv_ok, 1), V("GetDeviceState", dv_GetDeviceState, 3), V("GetDeviceData", dv_GetDeviceData, 5),
     V("SetDataFormat", dv_ok, 2), V("SetEventNotification", dv_SetEventNotification, 2), V("SetCooperativeLevel", dv_ok, 3),
     V("GetObjectInfo", NULL, 4), V("GetDeviceInfo", NULL, 2), V("RunControlPanel", dv_ok, 3), V("Initialize", dv_ok, 4),
@@ -1911,6 +1966,7 @@ static uint32_t x_DirectDrawCreateEx_init(qwin *w, uint32_t *a)
     g = RD32(a[1]);
     i = (int)RD32(g + 4);
     WR32(g, g_vt[VT_DD2]);
+    WR32(g + 8, DD_VER_TAG | 7u);                 /* DirectDrawCreateEx: IDirectDraw7 */
     (void)i;
     return DD_OK;
 }

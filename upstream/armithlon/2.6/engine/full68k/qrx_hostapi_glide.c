@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdio.h>
 /* 3dfx Glide 2.x and 3.x for x86 programs on the host GPU. Vertices come in screen
  * space; the combine units reduce to texture on/off and modulate/replace. */
 #include "qrx_hostapi.h"
@@ -20,8 +21,22 @@ static const unsigned res_w[]={320,320,400,512,640,640,640,640,800,960,856,512,1
 static const unsigned res_h[]={200,240,256,384,200,350,400,480,600,720,480,256,768,1024,1200};
 GF(gr_ok){NOARGS;return 1;}
 GF(gr_noop){NOARGS;return 0;}
+/* The colour format of grSstWinOpen (ARGB 0, ABGR 1, RGBA 2, BGRA 3) holds for every colour the
+   program hands over: clear, constant, fog, packed vertex colours. Turok 2 uses RGBA. */
+static uint32_t cformat;
+static void col4(uint32_t v,float o[4]){
+    uint32_t r,g,b,al;
+    switch(cformat){
+    case 1:al=v>>24;b=(v>>16)&255u;g=(v>>8)&255u;r=v&255u;break;
+    case 2:r=v>>24;g=(v>>16)&255u;b=(v>>8)&255u;al=v&255u;break;
+    case 3:b=v>>24;g=(v>>16)&255u;r=(v>>8)&255u;al=v&255u;break;
+    default:al=v>>24;r=(v>>16)&255u;g=(v>>8)&255u;b=v&255u;break;
+    }
+    o[0]=r/255.f;o[1]=g/255.f;o[2]=b/255.f;o[3]=al/255.f;
+}
 GF(grSstWinOpen){
     NOARGS;
+    cformat=a[3]&3u;
     unsigned r=a[1]<15?a[1]:7;
     win_w=res_w[r];win_h=res_h[r];
     origin_lower=a[4]==1;
@@ -44,7 +59,8 @@ GF(grBufferClear){
     NOARGS;
     float z=(a[2]&0xFFFFu)/65535.f;
     /* as on a Voodoo: only the buffers whose writes are on (Quake II's MiniGL turns colour off to clear depth) */
-    qrx_hg_clear(st.color_write,st.depth_write,((a[0]>>16)&255u)/255.f,((a[0]>>8)&255u)/255.f,(a[0]&255u)/255.f,(a[1]&255u)/255.f,z);
+    float f4[4];col4(a[0],f4);
+    qrx_hg_clear(st.color_write,st.depth_write,f4[0],f4[1],f4[2],(a[1]&255u)/255.f,z);
     return 0;
 }
 GF(grBufferSwap){NOARGS;qrx_hg_present();return 0;}
@@ -65,8 +81,9 @@ static void make(x86cpu *c,uint32_t p,QRXHGVertex *v){
     v->x=nx*w;v->y=ny*w;v->z=z*w;v->w=w;
     if(const_color){v->r=constant[0];v->g=constant[1];v->b=constant[2];}
     else if(lay.pargb>=0){
-        uint32_t col=x86_rd32(c,p+(uint32_t)lay.pargb);
-        v->r=((col>>16)&255u)/255.f;v->g=((col>>8)&255u)/255.f;v->b=(col&255u)/255.f;v->a=(col>>24)/255.f;
+        float f4[4];
+        col4(x86_rd32(c,p+(uint32_t)lay.pargb),f4);
+        v->r=f4[0];v->g=f4[1];v->b=f4[2];v->a=f4[3];
     }else{
         v->r=vf(c,p,lay.rgb,255)/255.f;
         v->g=lay.rgb<0?1.f:api_float(x86_rd32(c,p+(uint32_t)lay.rgb+4u))/255.f;
@@ -145,8 +162,9 @@ GF(grVertexLayout){
     int off=a[2]?(int)a[1]:-1;
     switch(a[0]){
     case 0x01:lay.xy=off;break;case 0x02:lay.z=off;break;case 0x03:case 0x04:lay.q=off;break;
-    case 0x10:lay.a=off;break;case 0x30:lay.rgb=off;break;case 0x40:lay.pargb=off;break;
-    case 0x50:lay.st0=off;break;case 0x51:lay.q0=off;break;
+    /* glide.h: GR_PARAM_A 0x10, RGB 0x20 (three floats), PARGB 0x30 (packed), ST0 0x40, Q0 0x50 */
+    case 0x10:lay.a=off;break;case 0x20:lay.rgb=off;break;case 0x30:lay.pargb=off;break;
+    case 0x40:lay.st0=off;break;case 0x50:lay.q0=off;break;
     default:break;
     }
     return 0;
@@ -157,7 +175,8 @@ GF(grDepthBufferMode){NOARGS;st.depth_test=a[0]!=0;w_buffer=a[0]==2||a[0]==4;ret
 GF(grFogMode){NOARGS;st.fog=(a[0]&0xFFu)==2u;return 0;}
 GF(grFogColorValue){
     NOARGS;
-    st.fog_rgb[0]=((a[0]>>16)&255u)/255.f;st.fog_rgb[1]=((a[0]>>8)&255u)/255.f;st.fog_rgb[2]=(a[0]&255u)/255.f;
+    float f4[4];col4(a[0],f4);
+    st.fog_rgb[0]=f4[0];st.fog_rgb[1]=f4[1];st.fog_rgb[2]=f4[2];
     return 0;
 }
 static float fog_index_to_w(unsigned i){return ldexpf(1.f,3+(int)(i>>2))/(float)(8u-(i&3u));}
@@ -201,7 +220,7 @@ GF(grAlphaTestFunction){NOARGS;st.alpha_func=(uint8_t)(a[0]&7u);st.alpha_test=a[
 GF(grAlphaTestReferenceValue){NOARGS;st.alpha_ref=(a[0]&255u)/255.f;return 0;}
 GF(grConstantColorValue){
     NOARGS;
-    constant[0]=((a[0]>>16)&255u)/255.f;constant[1]=((a[0]>>8)&255u)/255.f;constant[2]=(a[0]&255u)/255.f;constant[3]=(a[0]>>24)/255.f;
+    col4(a[0],constant);
     return 0;
 }
 /* func, factor, local, other, invert. other 1 = texture; local 1 = constant colour. */
@@ -221,9 +240,20 @@ static Slot slots[SLOTS];
 /* A slot per start address and size: MiniGLs (Quake II's 3dfxgl) download each mipmap level to the
    same address with only largeLod changed, and the largest one must not be overwritten by the
    1x1 level; grTexSource then asks for the size it wants. */
+/* Open addressing: the hash takes all of the address (a multiplicative hash's high bits; the low
+   ones alone made textures 64 KB apart share a slot, and Need for Speed II lost its car and sky).
+   The slot for (start, w, h), or a free one; when the probe finds neither, the first slot probed. */
+#define SLOT_PROBE 32u
 static Slot *slot_for(uint32_t start,unsigned w,unsigned h){
-    uint32_t k=(start>>3)*2654435761u^(uint32_t)w*40503u^(uint32_t)h*9973u;
-    return &slots[k%SLOTS];
+    uint32_t k=((start>>3)^(uint32_t)w*40503u^(uint32_t)h*9973u)*2654435761u;
+    uint32_t i0=(k>>19)&(SLOTS-1u);
+    Slot *free_slot=NULL;
+    for(uint32_t n=0;n<SLOT_PROBE;n++){
+        Slot *s=&slots[(i0+n)&(SLOTS-1u)];
+        if(s->used&&s->start==start&&s->w==w&&s->h==h)return s;
+        if(!s->used&&!free_slot)free_slot=s;
+    }
+    return free_slot?free_slot:&slots[i0];
 }
 static uint32_t palette[256];
 static void tex_dims(int large,int aspect,unsigned *w,unsigned *h){
@@ -268,6 +298,7 @@ GF(grTexDownloadMipMap){
     uint8_t *px=malloc((size_t)w*h*4u);
     if(!px)return 0;
     decode(c,data,w,h,fmt,px);
+    {static int on=-1;if(on<0)on=getenv("QRX_GLIDE_TEXLOG")!=NULL;if(on)fprintf(stderr,"[Glide] tex %08x %ux%u fmt %u\n",(unsigned)start,w,h,(unsigned)fmt);}
     s->hg=qrx_hg_texture(s->used?s->hg:0,w,h,px,true,true,true);
     s->start=start;s->w=w;s->h=h;s->used=true;
     free(px);
@@ -280,6 +311,7 @@ GF(grTexSource){
     tex_dims(large,aspect,&w,&h);
     Slot *s=slot_for(start,w,h);
     cur_tex=s->used&&s->start==start&&s->w==w&&s->h==h?s->hg:0;
+    {static int on=-1;if(on<0)on=getenv("QRX_GLIDE_TEXLOG")!=NULL;if(on&&!cur_tex)fprintf(stderr,"[Glide] source %08x %ux%u: not downloaded\n",(unsigned)start,w,h);}
     /* s and t run to 256 along the long side, whatever the texture's real size. */
     unsigned longest=w>h?w:h;
     clip_scale_s=(float)longest/(float)w/256.f;
@@ -337,6 +369,23 @@ GF(grTexDownloadTablePartial){
     for(uint32_t i=a[3];i<=a[4]&&i<256u;i++)palette[i]=x86_rd32(c,a[2]+(i-a[3])*4u);
     return 0;
 }
+/* Glide 3 has the same names with fewer arguments (no tmu): qrx_hostapi_find picks these by the
+   import's stdcall size. (type, data, first, last) / (type, data) / (table) */
+GF(gr3TexDownloadTablePartial){
+    glide3=true;
+    for(uint32_t i=a[2];i<=a[3]&&i<256u;i++)palette[i]=x86_rd32(c,a[1]+(i-a[2])*4u);
+    return 0;
+}
+GF(gr3TexDownloadTable){
+    glide3=true;
+    if(a[0]==2)for(uint32_t i=0;i<256;i++)palette[i]=x86_rd32(c,a[1]+i*4u);
+    return 0;
+}
+const QRXHostApi qrx_api_glide3[]={
+    {"grTexDownloadTablePartial",4,gr3TexDownloadTablePartial},{"grTexDownloadTable",2,gr3TexDownloadTable},
+    {"grTexNCCTable",1,gr_noop},
+    {NULL,0,NULL}
+};
 GF(grTriStats){if(a[0])x86_wr32(c,a[0],0);if(a[1])x86_wr32(c,a[1],0);return 0;}
 GF(grTexDownloadTable){
     /* Glide 2: (tmu,type,data), Glide 3: (type,data). Palette: 256 ARGB dwords. */
@@ -344,19 +393,45 @@ GF(grTexDownloadTable){
     for(uint32_t i=0;i<256;i++)palette[i]=x86_rd32(c,data+i*4u);
     return 0;
 }
+/* grGet(pname, plength, params): Glide 3's constants (glide.h). The number of bytes written. */
 GF(grGet){
-    uint32_t v=0;
+    uint32_t v[4]={0,0,0,0},n=1;
     switch(a[0]){
-    case 0x01:v=16;break;           /* BITS_DEPTH */
-    case 0x0B:v=1;break;            /* NUM_BOARDS */
-    case 0x0E:v=1;break;
-    case 0x10:v=2;break;            /* NUM_TMU */
-    case 0x15:v=2;break;            /* MAX_TEXTURE_SIZE */
-    default:break;
+    case 0x01:v[0]=16;break;                                    /* GR_BITS_DEPTH */
+    case 0x02:v[0]=5;v[1]=6;v[2]=5;v[3]=0;n=4;break;            /* GR_BITS_RGBA */
+    case 0x03:n=2;break;                                        /* GR_FIFO_FULLNESS: empty */
+    case 0x04:v[0]=64;break;                                    /* GR_FOG_TABLE_ENTRIES */
+    case 0x05:v[0]=32;break;                                    /* GR_GAMMA_TABLE_ENTRIES */
+    case 0x06:v[0]=312;break;                                   /* GR_GLIDE_STATE_SIZE */
+    case 0x07:v[0]=256;break;                                   /* GR_GLIDE_VERTEXLAYOUT_SIZE */
+    case 0x08:v[0]=0;break;                                     /* GR_IS_BUSY */
+    case 0x09:v[0]=0;break;                                     /* GR_LFB_PIXEL_PIPE */
+    case 0x0A:v[0]=256;break;                                   /* GR_MAX_TEXTURE_SIZE */
+    case 0x0B:v[0]=3;break;                                     /* GR_MAX_TEXTURE_ASPECT_RATIO (log2, 8:1) */
+    case 0x0C:v[0]=4u<<20;break;                                /* GR_MEMORY_FB */
+    case 0x0D:v[0]=64u<<20;break;                               /* GR_MEMORY_TMU, as grTexMaxAddress */
+    case 0x0E:v[0]=0;break;                                     /* GR_MEMORY_UMA */
+    case 0x0F:v[0]=1;break;                                     /* GR_NUM_BOARDS */
+    case 0x10:v[0]=0;break;                                     /* GR_NON_POWER_OF_TWO_TEXTURES */
+    case 0x11:v[0]=1;break;                                     /* GR_NUM_FB */
+    case 0x12:v[0]=0;break;                                     /* GR_NUM_SWAP_HISTORY_BUFFER */
+    case 0x13:v[0]=2;break;                                     /* GR_NUM_TMU */
+    case 0x14:v[0]=0;break;                                     /* GR_PENDING_BUFFERSWAPS: none, the host has drawn */
+    case 0x15:case 0x16:v[0]=1;break;                           /* GR_REVISION_FB, _TMU */
+    /* 0x17-0x21: GR_STATS_*, 0 */
+    case 0x22:v[0]=0;break;                                     /* GR_SWAP_HISTORY */
+    case 0x23:v[0]=0;break;                                     /* GR_SUPPORTS_PASSTHRU */
+    case 0x24:v[0]=16;break;                                    /* GR_TEXTURE_ALIGN */
+    case 0x25:n=2;break;                                        /* GR_VIDEO_POSITION */
+    case 0x26:v[2]=win_w;v[3]=win_h;n=4;break;                  /* GR_VIEWPORT */
+    case 0x27:v[0]=0;v[1]=0xFFFF;n=2;break;                     /* GR_WDEPTH_MIN_MAX: nearest, farthest */
+    case 0x28:v[0]=0xFFFF;v[1]=0;n=2;break;                     /* GR_ZDEPTH_MIN_MAX: nearest, farthest (Turok 2 clears with it) */
+    case 0x2A:v[0]=8;break;                                     /* GR_BITS_GAMMA */
+    default:break;                                              /* statistics and the rest: 0 */
     }
-    if(a[0]==0x13||a[0]==0x14)v=256;
-    if(a[2])x86_wr32(c,a[2],v);
-    return 4;
+    if(a[1]<n*4u)n=a[1]/4u;
+    for(uint32_t i=0;i<n&&a[2];i++)x86_wr32(c,a[2]+i*4u,v[i]);
+    return n*4u;
 }
 /* (smallLod, largeLod, aspect, format): bytes of the levels from large down to small */
 GF(grTexCalcMemRequired){
@@ -425,14 +500,155 @@ GF(grGlideSetState){
     clip_scale_s=v->css;clip_scale_t=v->cst;cur_tex=v->cur_tex;glide_cull=v->cull;
     return 0;
 }
+/* Glide 3's strings, in the second half of the host API scratch page (OpenGL uses the first) */
+GF(grGetString){
+    const char *t;
+    switch(a[0]){
+    case 0xA0:t="";break;                       /* GR_EXTENSION */
+    case 0xA1:t="Voodoo2";break;                /* GR_HARDWARE */
+    case 0xA2:t="Glide";break;                  /* GR_RENDERER */
+    case 0xA3:t="3Dfx Interactive";break;       /* GR_VENDOR */
+    case 0xA4:t="3.10.00.0658";break;           /* GR_VERSION */
+    default:return 0;
+    }
+    uint32_t p=qrx_hostapi_scratch+2048u+(a[0]-0xA0u)*64u;
+    for(unsigned i=0;;i++){x86_wr8(c,p+i,(uint8_t)t[i]);if(!t[i])break;}
+    return p;
+}
+/* (template, output): GrResolution = resolution, refresh, colour buffers, aux buffers. The size in
+   bytes without an output, else the number written. GR_QUERY_ANY (~0) matches anything. */
+GF(grQueryResolutions){
+    static const uint32_t res[][4]={{7,0,2,1},{8,0,2,1},{0xC,0,2,1},{0xD,0,2,1}};   /* 640x480 ... 1280x1024, 60 Hz */
+    uint32_t n=0;
+    for(unsigned i=0;i<4;i++){
+        bool ok=true;
+        for(unsigned k=0;k<4&&a[0];k++){uint32_t want=x86_rd32(c,a[0]+k*4u);if(want!=0xFFFFFFFFu&&want!=res[i][k]&&!(k>=2&&want<=res[i][k]))ok=false;}
+        if(!ok)continue;
+        if(a[1])for(unsigned k=0;k<4;k++)x86_wr32(c,a[1]+n*16u+k*4u,res[i][k]);
+        n++;
+    }
+    return a[1]?n:n*16u;
+}
+/* Linear frame buffer regions (Need for Speed II SE): written as a textured quad over the frame,
+   read back from the host GPU's last frame. */
+static uint32_t lfb_tex;
+static uint32_t px565(uint32_t v){uint32_t r=(v>>11)&31u,g=(v>>5)&63u,b=v&31u;return (r*255u/31u)|((g*255u/63u)<<8)|((b*255u/31u)<<16)|0xFF000000u;}
+GF(grLfbWriteRegion){
+    /* (dst buffer, x, y, src format, w, h, stride, data) */
+    uint32_t x=a[1],y=a[2],fmt=a[3],w=a[4],h=a[5],stride=a[6],src=a[7];
+    if(!w||!h||w>2048||h>2048||!src)return 1;
+    uint32_t *px=malloc((size_t)w*h*4u);
+    if(!px)return 0;
+    for(uint32_t r=0;r<h;r++)for(uint32_t k=0;k<w;k++){
+        uint32_t o=src+r*stride,v;
+        switch(fmt){
+        case 1:v=x86_rd16(c,o+k*2u);v=(((v>>10)&31u)*255u/31u)|((((v>>5)&31u)*255u/31u)<<8)|(((v&31u)*255u/31u)<<16)|0xFF000000u;break;   /* 555 */
+        case 2:v=x86_rd16(c,o+k*2u);v=(((v>>10)&31u)*255u/31u)|((((v>>5)&31u)*255u/31u)<<8)|(((v&31u)*255u/31u)<<16)|((v>>15)?0xFF000000u:0);break; /* 1555 */
+        case 4:case 5:v=x86_rd32(c,o+k*4u);v=((v>>16)&255u)|(v&0xFF00u)|((v&255u)<<16)|(fmt==5?(v&0xFF000000u):0xFF000000u);break;      /* 888, 8888 */
+        default:v=px565(x86_rd16(c,o+k*2u));break;                                                                                  /* 565 */
+        }
+        px[r*w+k]=v;
+    }
+    lfb_tex=qrx_hg_texture(lfb_tex,w,h,px,false,false,false);
+    free(px);
+    QRXHGState q; qrx_hg_state_default(&q);
+    q.depth_test=false;q.depth_write=false;q.texture=lfb_tex;q.env=HG_ENV_REPLACE;q.cull=HG_CULL_NONE;
+    float x0=2.f*(float)x/(float)win_w-1.f,x1=2.f*(float)(x+w)/(float)win_w-1.f;
+    float y0=1.f-2.f*(float)y/(float)win_h,y1=1.f-2.f*(float)(y+h)/(float)win_h;
+    if(origin_lower){y0=-y0;y1=-y1;}
+    QRXHGVertex v[6]={{x0,y0,0,1,0,0,1,1,1,1},{x1,y0,0,1,1,0,1,1,1,1},{x1,y1,0,1,1,1,1,1,1,1},
+                      {x0,y0,0,1,0,0,1,1,1,1},{x1,y1,0,1,1,1,1,1,1,1},{x0,y1,0,1,0,1,1,1,1,1}};
+    qrx_hg_triangles(&q,v,6);
+    return 1;
+}
+GF(grLfbReadRegion){
+    /* (src buffer, x, y, w, h, stride, dst): RGB565 */
+    uint32_t x=a[1],y=a[2],w=a[3],h=a[4],stride=a[5],dst=a[6];
+    unsigned fw=0,fh=0;
+    uint8_t *f=NULL;
+    if(!w||!h||!dst)return 1;
+#ifndef __APPLE__
+    if(qrx_hg_read_frame(NULL,&fw,&fh)&&(f=malloc((size_t)fw*fh*4u))&&!qrx_hg_read_frame(f,&fw,&fh)){free(f);f=NULL;}
+#endif
+    for(uint32_t r=0;r<h;r++)for(uint32_t k=0;k<w;k++){
+        uint32_t sx=x+k,sy=origin_lower?(fh-1u-(y+r)):(y+r),v=0;
+        if(f&&sx<fw&&sy<fh){const uint8_t *p=f+((size_t)sy*fw+sx)*4u;v=((uint32_t)(p[0]>>3)<<11)|((uint32_t)(p[1]>>2)<<5)|(p[2]>>3);}
+        x86_wr16(c,dst+r*stride+k*2u,(uint16_t)v);
+    }
+    free(f);
+    return 1;
+}
+GF(grSstStatus){NOARGS;return 0x0FFFF03Fu;}    /* FIFO free, not busy, not in retrace */
+/* grLfbLock: a frame-sized RGB565 buffer in x86 memory holding the current picture. On unlocking a
+   write lock the pixels the program changed go over the frame, the rest stays as it was drawn. */
+static uint32_t lfb_mem,lfb_size,lfb_type,lfb_w,lfb_h;
+static bool lfb_lower;
+static uint16_t *lfb_shadow;
+GF(grLfbLock){
+    /* (type, buffer, write mode, origin, pixel pipeline, GrLfbInfo_t *) */
+    uint32_t need=win_w*win_h*2u;
+    if(lfb_size!=need){
+        uint32_t m=qrx_hostapi_alloc(need);
+        if(!m)return 0;                         /* the guest allocates, then this call runs again */
+        lfb_mem=m;lfb_size=need;free(lfb_shadow);lfb_shadow=malloc(need);
+    }
+    if(!lfb_shadow)return 0;
+    lfb_type=a[0]&1u;lfb_w=win_w;lfb_h=win_h;
+    unsigned fw=0,fh=0;
+    uint8_t *f=NULL;
+#ifndef __APPLE__
+    if(qrx_hg_read_frame(NULL,&fw,&fh)&&(f=malloc((size_t)fw*fh*4u))&&!qrx_hg_read_frame(f,&fw,&fh)){free(f);f=NULL;}
+#endif
+    bool lower=a[3]==1;
+    lfb_lower=lower;
+    for(uint32_t y=0;y<lfb_h;y++)for(uint32_t x=0;x<lfb_w;x++){
+        uint32_t sy=lower?lfb_h-1u-y:y;
+        uint16_t v=0;
+        if(f&&x<fw&&sy<fh){const uint8_t *p=f+((size_t)sy*fw+x)*4u;v=(uint16_t)(((p[0]>>3)<<11)|((p[1]>>2)<<5)|(p[2]>>3));}
+        lfb_shadow[y*lfb_w+x]=v;
+        x86_wr16(c,lfb_mem+(y*lfb_w+x)*2u,v);
+    }
+    free(f);
+    if(a[5]){
+        x86_wr32(c,a[5]+4,lfb_mem);x86_wr32(c,a[5]+8,lfb_w*2u);
+        x86_wr32(c,a[5]+12,0);x86_wr32(c,a[5]+16,lower?1u:0u);
+    }
+    return 1;
+}
+GF(grLfbUnlock){
+    NOARGS;
+    if(!lfb_mem||!lfb_shadow||lfb_type!=1)return 1;
+    uint32_t *px=malloc((size_t)lfb_w*lfb_h*4u);
+    if(!px)return 1;
+    bool any=false;
+    for(uint32_t i=0;i<lfb_w*lfb_h;i++){
+        uint16_t v=x86_rd16(c,lfb_mem+i*2u);
+        if(v==lfb_shadow[i]){px[i]=0;continue;}
+        px[i]=px565(v);any=true;
+    }
+    if(any){
+        lfb_tex=qrx_hg_texture(lfb_tex,lfb_w,lfb_h,px,false,false,false);
+        QRXHGState q;qrx_hg_state_default(&q);
+        q.depth_test=false;q.depth_write=false;q.texture=lfb_tex;q.env=HG_ENV_REPLACE;q.cull=HG_CULL_NONE;
+        q.alpha_test=true;q.alpha_func=HG_CMP_GREATER;q.alpha_ref=0.5f;
+        float t0=lfb_lower?1.f:0.f,t1=lfb_lower?0.f:1.f;    /* rows of a lower-left buffer run up */
+        QRXHGVertex v[6]={{-1,1,0,1,0,t0,1,1,1,1},{1,1,0,1,1,t0,1,1,1,1},{1,-1,0,1,1,t1,1,1,1,1},
+                          {-1,1,0,1,0,t0,1,1,1,1},{1,-1,0,1,1,t1,1,1,1,1},{-1,-1,0,1,0,t1,1,1,1,1}};
+        qrx_hg_triangles(&q,v,6);
+    }
+    free(px);
+    return 1;
+}
 #define API(n,na,f) {n,na,f}
 const QRXHostApi qrx_api_glide[]={
+    API("grLfbWriteRegion",8,grLfbWriteRegion),API("grLfbReadRegion",7,grLfbReadRegion),API("grSstStatus",0,grSstStatus),API("grGammaCorrectionValue",1,gr_noop),
+    API("grGetString",1,grGetString),API("grQueryResolutions",2,grQueryResolutions),
     API("grTexCalcMemRequired",4,grTexCalcMemRequired),API("grTexDownloadMipMapLevelPartial",10,grTexDownloadMipMapLevelPartial),
     API("guFogGenerateExp",2,guFogGenerateExp),API("guFogGenerateExp2",2,guFogGenerateExp2),API("guFogGenerateLinear",3,guFogGenerateLinear),
     API("grGlideGetState",1,grGlideGetState),API("grGlideSetState",1,grGlideSetState),API("grDrawPoint",1,gr_noop),
     API("grErrorSetCallback",1,gr_noop),API("grHints",2,grHints),API("grSstIdle",0,gr_noop),API("grBufferNumPending",0,gr_noop),API("grTriStats",2,grTriStats),API("grResetTriStats",0,gr_noop),
     API("grSstResetPerfStats",0,gr_noop),API("grSstPerfStats",1,gr_noop),API("grFogTable",1,grFogTable),API("grTexCombineFunction",2,gr_noop),API("grDrawLine",2,gr_noop),
-    API("grLfbLock",6,gr_noop),API("grLfbUnlock",2,gr_noop),                     /* FXFALSE: no access to the frame buffer */
+    API("grLfbLock",6,grLfbLock),API("grLfbUnlock",2,grLfbUnlock),
     API("guTexMemReset",0,guTexMemReset),API("guTexAllocateMemory",15,guTexAllocateMemory),API("guTexDownloadMipMap",3,guTexDownloadMipMap),API("guTexSource",1,guTexSource),
     API("guDrawTriangleWithClip",3,grDrawTriangle),API("grTexDownloadTablePartial",5,grTexDownloadTablePartial),
     API("grGlideInit",0,gr_noop),API("grGlideShutdown",0,gr_noop),API("grSstSelect",1,gr_noop),API("grSstWinClose",0,gr_noop),API("grSstWinOpen",7,grSstWinOpen),

@@ -268,6 +268,7 @@ typedef struct qrx_mos {
     char tracelib[256];      /* --tracelib: trace only these libraries' calls */
     uint32_t bins[QRX_MOS_HEAP_BINS];   /* the heap's free blocks by size class */
     uint32_t mostrace_at, mostrace_done;
+    uint32_t mostrace_off, mostrace_cand[32], mostrace_ncand, mostrace_cand_end; /* its append offset, once found */
     uint64_t next_beat;
 } qrx_mos_t;
 
@@ -442,5 +443,8 @@ void qrx_mos_dos_init(qrx_mos_t *m);
 void qrx_mos_dos_cleanup(qrx_mos_t *m);
 /* Program path on the host: sets PROGDIR:, the task and command name. */
 void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);
+
+void qrx_mos_sync_tb(void);
+void qrx_mos_dump_timers(qrx_mos_t *m);
 
 #endif

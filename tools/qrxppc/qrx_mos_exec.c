@@ -240,42 +240,52 @@ static uint32_t f_createpool(qrx_mos_t *m)
     return p;
 }
 
+/* A pooled block has its own 16 bytes in front: [-16] the heap block it lives
+ * in, [-12] its pool, [-8] previous and [-4] next block of the pool.  The
+ * doubly linked list makes FreePooled O(1) (Gecko frees hundreds of thousands
+ * of pooled blocks; walking a singly linked list stalled BlueFox for minutes). */
 static uint32_t pool_alloc(qrx_mos_t *m, uint32_t pool, uint32_t size, uint32_t align)
 {
-    uint32_t b;
+    uint32_t raw, b, head, pad = align > 16u ? align : 16u;
     if (RD32(pool) != POOL_MAGIC) {
         qrx_mos_log(m, "AllocPooled: 0x%08x is no pool (0x%08x)", pool, RD32(pool));
         return 0;
     }
-    b = align > 16u ? qrx_mos_alloc_aligned(m, size, RD32(pool + 8), align)
-                    : qrx_mos_alloc(m, size, RD32(pool + 8));
-    if (!b) {
+    if (size > 0xF0000000u - pad)
+        return 0;
+    raw = pad > 16u ? qrx_mos_alloc_aligned(m, size + pad, RD32(pool + 8), pad)
+                    : qrx_mos_alloc(m, size + pad, RD32(pool + 8));
+    if (!raw) {
         qrx_mos_log(m, "AllocPooled(%u): out of guest memory", size);
         return 0;
     }
-    WR32(b - 8, pool);
-    WR32(b - 4, RD32(pool + 4));
+    b = raw + pad;
+    head = RD32(pool + 4);
+    WR32(b - 16, raw);
+    WR32(b - 12, pool);
+    WR32(b - 8, 0);
+    WR32(b - 4, head);
+    if (head)
+        WR32(head - 8, b);
     WR32(pool + 4, b);
     return b;
 }
 
 static void pool_free(qrx_mos_t *m, uint32_t pool, uint32_t block)
 {
-    uint32_t prev = 0, cur;
-    if (!block || RD32(pool) != POOL_MAGIC || RD32(block - 8) != pool)
+    uint32_t prev, next;
+    if (!block || block < 16u || RD32(pool) != POOL_MAGIC || RD32(block - 12) != pool)
         return;
-    cur = RD32(pool + 4);
-    while (cur && cur != block) {
-        prev = cur;
-        cur = RD32(cur - 4);
-    }
-    if (!cur)
-        return;
+    prev = RD32(block - 8);
+    next = RD32(block - 4);
     if (prev)
-        WR32(prev - 4, RD32(block - 4));
+        WR32(prev - 4, next);
     else
-        WR32(pool + 4, RD32(block - 4));
-    qrx_mos_dealloc(m, block);
+        WR32(pool + 4, next);
+    if (next)
+        WR32(next - 8, prev);
+    WR32(block - 12, 0);                        /* (a second FreePooled finds no pool) */
+    qrx_mos_dealloc(m, RD32(block - 16));
 }
 
 static uint32_t f_deletepool(qrx_mos_t *m)
@@ -286,7 +296,7 @@ static uint32_t f_deletepool(qrx_mos_t *m)
     cur = RD32(pool + 4);
     while (cur) {
         uint32_t next = RD32(cur - 4);
-        qrx_mos_dealloc(m, cur);
+        qrx_mos_dealloc(m, RD32(cur - 16));
         cur = next;
     }
     WR32(pool, 0);
@@ -1182,17 +1192,43 @@ static void now_tv(uint32_t *secs, uint32_t *micro, int eclock)
 #define MAX_TIMERS 256
 static struct { qrx_mos_t *m; uint32_t io; uint64_t due; } timers[MAX_TIMERS];
 
-/* when a TR_ADDREQUEST is due, in host milliseconds */
+#define ECLOCK_HZ 709379u
+
+/* now on the E-clock (ReadEClock) */
+static uint64_t eclock_now(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * ECLOCK_HZ + (uint64_t)tv.tv_usec * ECLOCK_HZ / 1000000u;
+}
+
+/* when a TR_ADDREQUEST is due, in host milliseconds.  Units (devices/timer.h):
+ * 0 UNIT_MICROHZ, 1 UNIT_VBLANK: a timeval from now; 2 UNIT_ECLOCK: E-clock
+ * ticks from now; 3 UNIT_WAITUNTIL: a system time; 4 UNIT_WAITECLOCK: an
+ * E-clock value (both absolute). */
+unsigned long qrx_mos_timer_units[8], qrx_mos_timer_long, qrx_mos_timer_task[32];   /* (--heartbeat) */
+
+static uint64_t timer_due_(qrx_mos_t *m, uint32_t io);
 static int is_ahi_write(qrx_mos_t *m, uint32_t io);
 static uint64_t ahi_due(qrx_mos_t *m, uint32_t io);
-
 static uint64_t timer_due(qrx_mos_t *m, uint32_t io)
 {
-    if (is_ahi_write(m, io))
+    uint64_t due;
+    if (is_ahi_write(m, io))                 /* ahi.device's CMD_WRITE (see is_ahi_write) */
         return ahi_due(m, io);
+    due = timer_due_(m, io);
+    qrx_mos_timer_units[RD32(io + 24) & 7u]++;
+    qrx_mos_timer_task[m->cur & 31]++;
+    if (due > qrx_mos_now_ms() + 10000u)
+        qrx_mos_timer_long++;
+    return due;
+}
+
+static uint64_t timer_due_(qrx_mos_t *m, uint32_t io)
+{
     uint32_t s = RD32(io + 32), us = RD32(io + 36), unit = RD32(io + 24);
     uint64_t now = qrx_mos_now_ms(), d;
-    if (unit == 3) {                /* UNIT_WAITUNTIL: an absolute system time */
+    if (unit == 3) {
         uint32_t ns, nus;
         int64_t diff;
         now_tv(&ns, &nus, 0);
@@ -1201,20 +1237,16 @@ static uint64_t timer_due(qrx_mos_t *m, uint32_t io)
             diff = 3600 * 1000 * 24;
         return diff > 0 ? now + (uint64_t)diff : now;
     }
-    if (unit == 2 || unit == 4) {   /* UNIT_ECLOCK (a count), UNIT_WAITECLOCK (absolute): E-clock ticks */
-        uint64_t ticks = (uint64_t)s << 32 | us, cur;
-        struct timeval tv;
+    if (unit == 2 || unit == 4) {
+        uint64_t ticks = ((uint64_t)s << 32) | us, cur;
         if (unit == 4) {
-            gettimeofday(&tv, NULL);
-            cur = (uint64_t)tv.tv_sec * 709379u + (uint64_t)tv.tv_usec * 709379u / 1000000u;
+            cur = eclock_now();
             ticks = ticks > cur ? ticks - cur : 0;
         }
-        d = ticks * 1000u / 709379u;
-        if (d > 3600u * 1000u * 24u)
-            d = 3600u * 1000u * 24u;
-        return now + d;
+        d = ticks * 1000u / ECLOCK_HZ;
+    } else {
+        d = (uint64_t)s * 1000u + us / 1000u;
     }
-    d = (uint64_t)s * 1000u + us / 1000u;
     if (d > 3600u * 1000u * 24u)
         d = 3600u * 1000u * 24u;
     return now + d;
@@ -1245,6 +1277,20 @@ uint64_t qrx_mos_timers(qrx_mos_t *m)
         }
     }
     return next;
+}
+
+/* --heartbeat: the timer requests in flight */
+void qrx_mos_dump_timers(qrx_mos_t *m)
+{
+    uint64_t now = qrx_mos_now_ms();
+    int i;
+    for (i = 0; i < MAX_TIMERS; i++)
+        if (timers[i].m == m && timers[i].io) {
+            uint32_t port = RD32(timers[i].io + 14);
+            fprintf(stderr, "[timer] io 0x%08x port 0x%08x task 0x%08x sigbit %u due in %lld ms\n", timers[i].io, port,
+                    port ? RD32(port + 16) : 0, port ? qrx_mos_rd8(m, port + 15) : 0,
+                    (long long)(timers[i].due - now));
+        }
 }
 
 static int timer_pending(qrx_mos_t *m, uint32_t io)
@@ -1550,13 +1596,10 @@ static uint32_t t_cmptime(qrx_mos_t *m)
 
 static uint32_t t_readeclock(qrx_mos_t *m)
 {
-    struct timeval tv;
-    uint64_t ticks;
-    gettimeofday(&tv, NULL);
-    ticks = (uint64_t)tv.tv_sec * 709379u + (uint64_t)tv.tv_usec * 709379u / 1000000u;
+    uint64_t ticks = eclock_now();
     WR32(QRX_A(0), (uint32_t)(ticks >> 32));
     WR32(QRX_A(0) + 4, (uint32_t)ticks);
-    return 709379u;
+    return ECLOCK_HZ;
 }
 
 static uint32_t t_getsystime(qrx_mos_t *m)

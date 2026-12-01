@@ -147,7 +147,7 @@ static int dw_match(int fam, int weight, int stretch, int style)
 }
 
 /* ---- guest objects */
-enum { DW_FACTORY, DW_COLL, DW_FAMILY, DW_FONT, DW_STRS, DW_FACE, DW_FILE, DW_LOADER, DW_STREAM, DW_ANALYSIS, DW_PARAMS, DW_GDI, DW_FALLBACK, DW_LIST, DW_N };
+enum { DW_FACTORY, DW_COLL, DW_FAMILY, DW_FONT, DW_STRS, DW_FACE, DW_FILE, DW_LOADER, DW_STREAM, DW_ANALYSIS, DW_PARAMS, DW_GDI, DW_FALLBACK, DW_LIST, DW_NUMSUB, DW_N };
 static uint64_t g_dwvt[DW_N];
 static void dw_vtables(qwin *w);
 static uint64_t dw_new(qwin *w, int kind, uint32_t id, uint64_t extra)
@@ -208,6 +208,7 @@ static const struct { const char *iid; int kind; } g_dwiid[] = {
     { "6d4865fe-0ab8-4d91-8f62-5dd6be34a3e0", DW_STREAM }, { "08256209-099a-4b34-b86d-c22b110e7771", DW_STRS }, { "7d97dbf7-e085-42d4-81e3-6a883bded118", DW_ANALYSIS },
     { "2f0da53a-2add-47cd-82ee-d9ec34688e75", DW_PARAMS }, { "94413cf4-a6fc-4248-8b50-6674348fcad3", DW_PARAMS }, { "f9d711c3-9777-40ae-87e8-3e5af9bf0948", DW_PARAMS },
     { "1edd9491-9853-4299-898f-6432983b6f3a", DW_GDI }, { "efa008f9-f7a1-48bf-b05c-f224713cc0ff", DW_FALLBACK },
+    { "14885cc9-bab0-4f90-b6ed-5c366a2cd03d", DW_NUMSUB },
     { "00000000-0000-0000-c000-000000000046", -1 },
 };
 static uint64_t dw_QueryInterface(qwin *w, x64cpu *c, uint64_t *a)
@@ -311,6 +312,8 @@ static uint64_t dwf_CreateCustomRenderingParams1(qwin *w, x64cpu *c, uint64_t *a
 static uint64_t dwf_CreateCustomRenderingParams2(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(8), dwf_CreateCustomRenderingParams(w, c, a)); return 0; }
 static uint64_t dwf_GetGdiInterop(qwin *w, x64cpu *c, uint64_t *a) { if (!g_dwgdi) g_dwgdi = dw_new(w, DW_GDI, 0, 0); wr64(A(1), g_dwgdi); return 0; }
 static uint64_t dwf_GetSystemFontFallback(qwin *w, x64cpu *c, uint64_t *a) { if (!g_dwfallback) g_dwfallback = dw_new(w, DW_FALLBACK, 0, 0); wr64(A(1), g_dwfallback); return 0; }
+/* CreateNumberSubstitution(method, locale, ignoreUserOverride, out): an object that only carries its settings */
+static uint64_t dwf_CreateNumberSubstitution(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(4), dw_new(w, DW_NUMSUB, (uint32_t)A(1), 0)); return 0; }
 static uint64_t dwf_GetEudcFontCollection(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), 0); return 0x80004001ull; }
 
 /* glyph run analysis: the coverage of the whole run, rendered once */
@@ -758,7 +761,7 @@ static void dw_vtables(qwin *w)
     static const struct { int kind; int n; w64fn f[32]; } t[] = {
         { DW_FACTORY, 28, { dwf_GetSystemFontCollection, dw_notimpl, dwf_RegisterLoader, dwf_RegisterLoader, dwf_CreateFontFileReference, dwf_CreateCustomFontFileReference,
             dwf_CreateFontFace, dwf_CreateRenderingParams, dwf_CreateMonitorRenderingParams, dwf_CreateCustomRenderingParams0, dwf_RegisterLoader, dwf_RegisterLoader,
-            dw_notimpl, dw_notimpl, dwf_GetGdiInterop, dw_notimpl, dw_notimpl, dw_notimpl, dw_notimpl, dw_notimpl, dwf_CreateGlyphRunAnalysis,
+            dw_notimpl, dw_notimpl, dwf_GetGdiInterop, dw_notimpl, dw_notimpl, dw_notimpl, dw_notimpl, dwf_CreateNumberSubstitution, dwf_CreateGlyphRunAnalysis,
             dwf_GetEudcFontCollection, dwf_CreateCustomRenderingParams1, dwf_GetSystemFontFallback, dw_notimpl, dw_notimpl, dwf_CreateCustomRenderingParams2, dwf_CreateGlyphRunAnalysis2 } },
         { DW_COLL, 4, { dwc_GetFontFamilyCount, dwc_GetFontFamily, dwc_FindFamilyName, dwc_GetFontFromFontFace } },
         { DW_FAMILY, 6, { dwfam_GetFontCollection, dwfam_GetFontCount, dwfam_GetFont, dwfam_GetFamilyNames, dwfam_GetFirstMatchingFont, dwfam_GetMatchingFonts } },
@@ -778,6 +781,7 @@ static void dw_vtables(qwin *w)
         { DW_PARAMS, 5, { dwp_GetGamma, dwp_GetEnhancedContrast, dwp_GetClearTypeLevel, dwp_GetPixelGeometry, dwp_GetRenderingMode } },
         { DW_GDI, 5, { dwg_CreateFontFromLOGFONT, dwg_ConvertFontToLOGFONT, dwg_ConvertFontFaceToLOGFONT, dw_notimpl, dw_notimpl } },
         { DW_FALLBACK, 1, { dwfb_MapCharacters } },
+        { DW_NUMSUB, 0, { NULL } },
     };
     static const w64fn unk[3] = { dw_QueryInterface, dw_AddRef, dw_Release };
     unsigned i;

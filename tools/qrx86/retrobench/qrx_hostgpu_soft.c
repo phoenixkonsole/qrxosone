@@ -418,6 +418,7 @@ void qrx_hg_present(void)
 uint64_t qrx_hg_frames(void) { return frames; }
 uint64_t qrx_hg_soft_triangles(void) { return triangles_drawn; }
 void qrx_hg_set_layer(void *l) { (void)l; }
+void qrx_hg_release(void) {}
 bool qrx_hg_active(void) { uint64_t t = last_present_us; return t && now_us() - t < 500000u; }
 bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h)
 {
