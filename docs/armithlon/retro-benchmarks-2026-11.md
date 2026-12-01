@@ -280,6 +280,22 @@ Skript kennt `rmove`/`rdown`/`rup` (relativ) und `peek` (Gastspeicher ins Log).
 
 Turok 2: Die Schatten sind jetzt weiche, dunkle Flecken (die Form kommt aus dem Alpha der Textur).
 
+### Tomb Raider II: zu dunkel – Display-Gamma
+
+Die Direct3D-Ausgabe stimmt mit dem Spiel überein: TR2 rechnet die Eckenfarbe selbst als
+`(0x1FFF − shade) >> 4` (in der Demo-EXE bei `0x40a164`), und die Lichtwerte der Räume stehen so dunkel in
+den Leveldaten (Breakpoint im Raum-Licht bei `0x40215f`: Grundwerte um 0x1A00–0x1C00, kein Tiefennebel).
+Der Software-Modus des Spiels ist genauso dunkel; TR2 hat keine Helligkeitsoption (die Gamma-Option ist im
+Original eine leere Funktion). Auf den hell eingestellten Röhrenmonitoren der Zeit sah das anders aus.
+
+Deshalb gibt es jetzt ein **Display-Gamma**, das nur das fertige Bild ändert: `QRX_GAMMA` (z. B. 1.6;
+1.0 oder ungesetzt = unverändert) wirkt in der Host-GPU (Software-Renderer und GL/EGL für den Pi, beim
+Auslesen des Bildes, `include/qrx_hg_gamma.h`) und auf die Palette von 8-Bit-DirectDraw. Für
+`TOMB2.EXE` setzt qrx-win32 1.8, solange der Nutzer nichts anderes angibt.
+
+Debug-Hilfe dafür: Builds mit `-DQRX86_DEBUG_BRK` loggen mit `QRX_BRK=adr[,adr2]` (und
+`QRX_BRK_EVERY=n`) die Register an diesen Adressen; der normale Build prüft nichts.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

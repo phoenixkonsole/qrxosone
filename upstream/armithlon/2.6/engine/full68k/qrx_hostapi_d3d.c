@@ -791,7 +791,7 @@ static void legacy_draw(x86cpu *c,uint32_t type,uint32_t f,uint32_t verts,uint32
             st.blend,st.src,st.dst,st.cull,st.depth_test,st.depth_write,st.depth_func,st.alpha_test,st.alpha_func,st.alpha_ref,st.env);
         uint32_t i0=idx?x86_rd16(c,idx):0;
         uint32_t vp=verts+i0*stride;
-        fprintf(stderr,"[D3DT]   v0 %.3f %.3f %.3f %.3f col %08x\n",api_float(x86_rd32(c,vp)),api_float(x86_rd32(c,vp+4)),api_float(x86_rd32(c,vp+8)),api_float(x86_rd32(c,vp+12)),(unsigned)x86_rd32(c,vp+16));
+        fprintf(stderr,"[D3DT]   v0 %.3f %.3f %.3f %.3f col %08x spec %08x\n",api_float(x86_rd32(c,vp)),api_float(x86_rd32(c,vp+4)),api_float(x86_rd32(c,vp+8)),api_float(x86_rd32(c,vp+12)),(unsigned)x86_rd32(c,vp+16),(unsigned)x86_rd32(c,vp+20));
     }
     draw_verts_tex(c,type,prims,verts,stride,idx,tex);
     st.vx=vx;st.vy=vy;st.vw=vw;st.vh=vh;
