@@ -238,42 +238,52 @@ static uint32_t f_createpool(qrx_mos_t *m)
     return p;
 }
 
+/* A pooled block has its own 16 bytes in front: [-16] the heap block it lives
+ * in, [-12] its pool, [-8] previous and [-4] next block of the pool.  The
+ * doubly linked list makes FreePooled O(1) (Gecko frees hundreds of thousands
+ * of pooled blocks; walking a singly linked list stalled BlueFox for minutes). */
 static uint32_t pool_alloc(qrx_mos_t *m, uint32_t pool, uint32_t size, uint32_t align)
 {
-    uint32_t b;
+    uint32_t raw, b, head, pad = align > 16u ? align : 16u;
     if (RD32(pool) != POOL_MAGIC) {
         qrx_mos_log(m, "AllocPooled: 0x%08x is no pool (0x%08x)", pool, RD32(pool));
         return 0;
     }
-    b = align > 16u ? qrx_mos_alloc_aligned(m, size, RD32(pool + 8), align)
-                    : qrx_mos_alloc(m, size, RD32(pool + 8));
-    if (!b) {
+    if (size > 0xF0000000u - pad)
+        return 0;
+    raw = pad > 16u ? qrx_mos_alloc_aligned(m, size + pad, RD32(pool + 8), pad)
+                    : qrx_mos_alloc(m, size + pad, RD32(pool + 8));
+    if (!raw) {
         qrx_mos_log(m, "AllocPooled(%u): out of guest memory", size);
         return 0;
     }
-    WR32(b - 8, pool);
-    WR32(b - 4, RD32(pool + 4));
+    b = raw + pad;
+    head = RD32(pool + 4);
+    WR32(b - 16, raw);
+    WR32(b - 12, pool);
+    WR32(b - 8, 0);
+    WR32(b - 4, head);
+    if (head)
+        WR32(head - 8, b);
     WR32(pool + 4, b);
     return b;
 }
 
 static void pool_free(qrx_mos_t *m, uint32_t pool, uint32_t block)
 {
-    uint32_t prev = 0, cur;
-    if (!block || RD32(pool) != POOL_MAGIC || RD32(block - 8) != pool)
+    uint32_t prev, next;
+    if (!block || block < 16u || RD32(pool) != POOL_MAGIC || RD32(block - 12) != pool)
         return;
-    cur = RD32(pool + 4);
-    while (cur && cur != block) {
-        prev = cur;
-        cur = RD32(cur - 4);
-    }
-    if (!cur)
-        return;
+    prev = RD32(block - 8);
+    next = RD32(block - 4);
     if (prev)
-        WR32(prev - 4, RD32(block - 4));
+        WR32(prev - 4, next);
     else
-        WR32(pool + 4, RD32(block - 4));
-    qrx_mos_dealloc(m, block);
+        WR32(pool + 4, next);
+    if (next)
+        WR32(next - 8, prev);
+    WR32(block - 12, 0);                        /* (a second FreePooled finds no pool) */
+    qrx_mos_dealloc(m, RD32(block - 16));
 }
 
 static uint32_t f_deletepool(qrx_mos_t *m)
@@ -284,7 +294,7 @@ static uint32_t f_deletepool(qrx_mos_t *m)
     cur = RD32(pool + 4);
     while (cur) {
         uint32_t next = RD32(cur - 4);
-        qrx_mos_dealloc(m, cur);
+        qrx_mos_dealloc(m, RD32(cur - 16));
         cur = next;
     }
     WR32(pool, 0);

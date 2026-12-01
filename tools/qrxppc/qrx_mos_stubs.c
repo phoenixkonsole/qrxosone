@@ -15,7 +15,7 @@
 STUB(qrx_mos_icon_lib, "icon.library", 51, 204);
 STUB(qrx_mos_workbench_lib, "workbench.library", 51, 168);
 STUB(qrx_mos_asl_lib, "asl.library", 51, 96);
-STUB(qrx_mos_keymap_lib, "keymap.library", 51, 84);
+/* keymap.library: qrx_mos_gui.c (MapRawKey, MapRawKeyUCS4 on the host's keymap) */
 STUB(qrx_mos_clipboard_lib, "clipboard.library", 51, 120);
 STUB(qrx_mos_usergroup_lib, "usergroup.library", 4, 600);
 STUB(qrx_mos_tinygl_lib, "tinygl.library", 51, 3000);
