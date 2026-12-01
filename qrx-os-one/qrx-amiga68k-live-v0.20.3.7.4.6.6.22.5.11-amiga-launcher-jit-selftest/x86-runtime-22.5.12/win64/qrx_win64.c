@@ -132,7 +132,7 @@ static int rdwstr(uint64_t a, wchar16 *o, int max)
 typedef struct w64api w64api;
 typedef uint64_t (*w64fn)(qwin *w, x64cpu *c, uint64_t *a);
 struct w64api { const char *dll, *name; w64fn fn; };
-typedef struct { const qhle *hle; uint32_t hle_idx; const w64api *ov; char name[48]; int warned; } w64stub;
+typedef struct { const qhle *hle; uint32_t hle_idx; const w64api *ov; char name[48]; int warned; uint32_t calls; } w64stub;   /* calls: since the last QRX_W64_PROGRESS report */
 static w64stub g_stub[W64_STUB_MAX];
 static uint32_t g_nstub;
 static const w64api *find_x64_api(const char *dll, const char *name);
@@ -404,6 +404,7 @@ static int api_hook(x64cpu *c, int vec)
     }
     if (g_cur && g_cur->blocked) { c->r[X64_RAX] = r; return 1; }    /* blocked: no log, no ring entry, no signal */
     g_sig_gen++;
+    g_stub[k].calls++;
     if (w->trace) qw_log(w, "<- %s = %llx", g_stub[k].name, (unsigned long long)r);
     {   unsigned j = g_ringn++ & 15u; g_ring[j].k = k; g_ring[j].a0 = a[0]; g_ring[j].a1 = a[1]; g_ring[j].r = r; }
     if (w->exiting && !g_exit) { g_exit = 1; g_exit_code = (int)w->exit_code; }
@@ -2066,6 +2067,7 @@ static uint64_t trace_object(qwin *w, const char *cls)
 }
 #include "winrt_http.inc"
 #include "winrt_accept.inc"
+#include "nlm.inc"
 static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
 {
     char cn[200];
@@ -3471,7 +3473,7 @@ static const w64api x64_api[] = {
     { "ws2_32", "WSAStartup", ws_WSAStartup }, { "ws2_32", "WSACleanup", ws_WSACleanup }, { "ws2_32", "WSAGetLastError", ws_WSAGetLastError }, { "ws2_32", "WSASetLastError", ws_WSASetLastError },
     { "ws2_32", "WSALookupServiceBeginW", ws_WSALookupServiceBeginW }, { "ws2_32", "WSALookupServiceNextW", ws_WSALookupServiceNextW }, { "ws2_32", "WSALookupServiceEnd", ws_WSALookupServiceEnd },
     { "ws2_32", "ntohs", ws_ntohs }, { "ws2_32", "htons", ws_ntohs }, { "ws2_32", "ntohl", ws_ntohl }, { "ws2_32", "htonl", ws_ntohl },
-    { "iphlpapi", "GetAdaptersAddresses", ip_GetAdaptersAddresses }, { "iphlpapi", "NotifyAddrChange", ip_NotifyAddrChange },
+    { "iphlpapi", "GetAdaptersAddresses", ip_GetAdaptersAddresses }, { "ole32", "CoCreateInstance", o_CoCreateInstance }, { "iphlpapi", "NotifyAddrChange", ip_NotifyAddrChange },
 #endif
     { "kernel32", "RegisterWaitForSingleObject", k_RegisterWaitForSingleObject }, { "kernel32", "UnregisterWaitEx", k_UnregisterWaitEx }, { "kernel32", "UnregisterWait", k_UnregisterWait },
     { "user32", "MsgWaitForMultipleObjectsEx", u_MsgWaitForMultipleObjectsEx }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
@@ -3819,12 +3821,23 @@ static int schedule(qwin *w)
         net_tick(w, 0);                                              /* at most once per ms */
 #endif
         rr = (unsigned)(t - g_thr) + 1u;
-        {   static uint64_t last; static int on = -1;                  /* QRX_W64_PROGRESS: where the threads are, every 30 s */
+        {   static uint64_t last; static int on = -1;                  /* QRX_W64_PROGRESS: where the threads are, every 30 s (real time) */
             if (on < 0) on = getenv("QRX_W64_PROGRESS") ? atoi(getenv("QRX_W64_PROGRESS")) : 0;   /* 2: with each thread's call stack */
             if (g_prof < 0) g_prof = getenv("QRX_W64_PROF") != NULL;
-            if (on && now_ms() - last > 30000) {
-                int k; last = now_ms();
+            if (on && real_ms() - last > 30000) {           /* real time: the program's clock may run slower */
+                int k; last = real_ms();
                 if (g_prof) prof_dump(w);
+                {   char line[600]; int L = 0, q;                     /* the most called functions since the last report */
+                    for (q = 0; q < 12; q++) {
+                        uint32_t best = 0, bi = 0, j;
+                        for (j = 0; j < g_nstub; j++) if (g_stub[j].calls > best) { best = g_stub[j].calls; bi = j; }
+                        if (!best) break;
+                        L += snprintf(line + L, sizeof line - (size_t)L, " %s %u", g_stub[bi].name, best);
+                        g_stub[bi].calls = 0;
+                        if (L > 520) break;
+                    }
+                    for (uint32_t j = 0; j < g_nstub; j++) g_stub[j].calls = 0;
+                    qw_log(w, "calls:%s", line); }
                 {   extern uint64_t qw_heap_live, qw_heap_allocs, qw_heap_frees;
                     qw_log(w, "heap: top %08x, %llu MB live, %llu allocations, %llu frees; 64-bit blocks %d", w->heap_top, (unsigned long long)(qw_heap_live >> 20), (unsigned long long)qw_heap_allocs, (unsigned long long)qw_heap_frees, g_nbig); }
                 for (k = 0; k < W64_MAXTHR; k++) if (g_thr[k].used && !g_thr[k].done)
