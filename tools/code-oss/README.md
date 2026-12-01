@@ -99,6 +99,11 @@ unter Linux mit EGL-, GL-, Vulkan-, ALSA-, DRM- und SDL2-Headern).
   emulierten Kernen auf dem 4-CPU-Bau-Rechner wird alles ~10× langsamer, auch `stat`: die Kerne
   teilen sich die Host-CPUs.
 - `qrxcode-server.c` baut mit beiden SDK-Ständen (das neue deklariert die Socket-Funktionen selbst).
+- **Statische Mutexe:** AROS 64s libpthread richtete statisch initialisierte Mutexe/Condvars beim
+  ersten Gebrauch ohne Sperre ein (zwei Threads gleichzeitig: zerstörter Semaphor, Hänger auf 2+
+  Kernen; im SDK behoben mit aros-qrx 4f568b4). Der Server initialisiert alle seine Sync-Objekte
+  jetzt in `main`, bevor ein Thread startet, und ist damit mit jedem SDK sicher. Danach erneut
+  7/7 API PASS (4× 2 Kerne, 3× 4 Kerne).
 
 ## Stand (29.11.2026)
 
