@@ -79,5 +79,8 @@ qrx_ppc_status_t qrx_ppc_run(qrx_ppc_t *ppc, uint32_t max_insns);
  * as SYSTEMINFOTYPE_TBCLOCKFREQUENCY). */
 #define QRX_PPC_TB_HZ 33000000u
 uint64_t qrx_ppc_host_tb(void);
+/* added to qrx_ppc_host_tb(): lines this machine's time base up with another's
+ * (QRXMorphOS in QRX OS One 64: the PPC door's, which runs on the host clock) */
+extern int64_t qrx_ppc_tb_offset;
 
 #endif /* QRX_PPC_H */

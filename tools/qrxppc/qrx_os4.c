@@ -25,6 +25,8 @@
 #define QRX_OS4_DEF_EXECPRIVATE (-2)
 #define QRX_OS4_DEF_BOOPSI (-3)        /* h_Entry of the system BOOPSI classes */
 #define QRX_OS4_DEF_MUI (-4)
+#define QRX_OS4_DEF_AHI (-8)               /* ahi.device's IAHI (no XML in the SDK) */
+static uint32_t ahi_method(qrx_mos_t *m, uint32_t slot);
 #define QRX_OS4_DEF_DYNSTART (-5)          /* the entry of a dynamically linked program */
 #define QRX_OS4_DEF_MATH (-7)             /* clib4 math functions done natively */
 #define QRX_OS4_DEF_AFTERMAIN (-6)         /* where main returns to (newlib start) */           /* muimaster.library: not in the AmigaOS 4 SDK */   /* read by the startup code of 2009's newlib */
@@ -718,6 +720,15 @@ static void os4_newproc(qrx_mos_t *m, uint32_t p, uint32_t tags)
     qrx_mos_wr32(m, p + 320, qrx_mos_rd32(m, parent + 320));
     qrx_mos_wr32(m, p + 296, qrx_os4_tag_value(m, tags, 0x80000408u, 0));
     qrx_mos_wr32(m, p + 300, qrx_os4_tag_value(m, tags, 0x80000409u, 0));
+    {
+        /* NP_NotifyOnDeathSigTask (NULL: the parent), NP_NotifyOnDeathSignalBit (SIGB_CHILD 13) */
+        uint32_t st = qrx_os4_tag_value(m, tags, 0x80000405u, 0xDEADBEEFu);
+        int i = qrx_mos_task_index(m, p);
+        if (st != 0xDEADBEEFu && i >= 0) {
+            m->tasks[i].death_task = st ? st : parent;
+            m->tasks[i].death_sigs = 1u << (qrx_os4_tag_value(m, tags, 0x80000406u, 13) & 31u);
+        }
+    }
 }
 
 /* LoadSeg of an AmigaOS 4 program: the image loaded and relocated, a one-segment seglist
@@ -849,6 +860,8 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
         return make_iface(m, o, -1, base, (uint16_t)newlib_nslots(), "newlib.main");
     }
     lib_name_of(m, base, lname, sizeof(lname));
+    if (!strcmp(lname, "ahi.device"))
+        return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_AHI, base, 40, "ahi.main");
     if (!strcmp(lname, "muimaster.library"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MUI, base, 64, "muimaster.main");
     def = find_def(lname, iname);
@@ -991,6 +1004,7 @@ uint32_t qrx_os4_mos_call(qrx_mos_t *m, const char *lib, int32_t lvo, const uint
 #define ASOT_SEMAPHORE 8u
 #define ASOT_TAGLIST 9u
 #define ASOT_MEMPOOL 10u
+#define ASOT_ITEMPOOL 11u
 #define ASOT_MUTEX 13u
 
 /* AllocSysObject(type, tags): exec objects through their classic constructors. */
@@ -1077,6 +1091,14 @@ static uint32_t alloc_sysobject(qrx_mos_t *m, uint32_t type, uint32_t tags)
                           qrx_os4_tag_value(m, tags, TU + 12, 4096), NO, NO, NO, NO, NO };
         return qrx_os4_mos_call(m, "exec.library", -696, d, NULL);  /* CreatePool */
     }
+    case ASOT_ITEMPOOL:                       /* ItemPoolAlloc hands out items of one size */
+        p = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+        if (p) {
+            qrx_mos_wr32(m, p, 0x49504F4Cu);     /* 'IPOL' */
+            qrx_mos_wr32(m, p + 4, qrx_os4_tag_value(m, tags, TU + 11, 16));   /* ASOITEM_ItemSize */
+            qrx_mos_wr32(m, p + 8, qrx_os4_tag_value(m, tags, TU + 10, 0));    /* ASOITEM_MFlags */
+        }
+        return p;
     default:
         qrx_mos_log(m, "AllocSysObject type %u not supported", type);
         return 0;
@@ -1282,6 +1304,17 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
             qrx_mos_wr32(m, st, v);
         *r = v;
         return 1;
+    }
+    if (!strcmp(lib, "exec") && !strncmp(name, "ItemPool", 8)) {
+        uint32_t pool = qrx_os4_arg(m, 1);
+        *r = 0;
+        if (!pool || qrx_mos_rd32(m, pool) != 0x49504F4Cu)
+            return 1;
+        if (!strcmp(name, "ItemPoolAlloc"))
+            *r = qrx_mos_alloc(m, qrx_mos_rd32(m, pool + 4), qrx_mos_rd32(m, pool + 8));
+        else if (!strcmp(name, "ItemPoolFree") && qrx_os4_arg(m, 2) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 2)))
+            qrx_mos_dealloc(m, qrx_os4_arg(m, 2));
+        return 1;                              /* GC, Flush, Control: nothing to do */
     }
     if (!strcmp(lib, "exec") && (!strcmp(name, "MutexObtain") || !strcmp(name, "MutexRelease") ||
                                  !strcmp(name, "MutexAttempt"))) {
@@ -1568,6 +1601,11 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         m->ppc.cpu.lr = stub;
         return a3;
     }
+    if (f->def == QRX_OS4_DEF_AHI) {
+        if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
+            return r;
+        return ahi_method(m, slot);
+    }
     if (f->def == QRX_OS4_DEF_MUI) {
         if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
             return r;
@@ -1595,6 +1633,61 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         return 0;
     }
     return dispatch(m, o, f, slot);
+}
+
+/* IAHI without sound output (ahi.device is silent in QRXMorphOS, see is_ahi_write): audio
+ * control structures are handed out and the calls succeed, no player or sound hooks run. */
+static uint32_t ahi_method(qrx_mos_t *m, uint32_t slot)
+{
+    static const char *const names[] = {
+        "Obtain", "Release", "Expunge", "Clone", "AHI_AllocAudioA", "AHI_AllocAudio", "AHI_FreeAudio",
+        "AHI_KillAudio", "AHI_ControlAudioA", "AHI_ControlAudio", "AHI_SetVol", "AHI_SetFreq", "AHI_SetSound",
+        "AHI_SetEffect", "AHI_LoadSound", "AHI_UnloadSound", "AHI_NextAudioID", "AHI_GetAudioAttrsA",
+        "AHI_GetAudioAttrs", "AHI_BestAudioIDA", "AHI_BestAudioID", "AHI_AllocAudioRequestA",
+        "AHI_AllocAudioRequest", "AHI_AudioRequestA", "AHI_AudioRequest", "AHI_FreeAudioRequest", "AHI_PlayA",
+        "AHI_Play", "AHI_SampleFrameSize", "AHI_AddAudioMode", "AHI_RemoveAudioMode", "AHI_LoadModeFile" };
+    const char *n = slot < sizeof(names) / sizeof(names[0]) ? names[slot] : "?";
+    if (m->trace)
+        qrx_mos_log(m, "ahi.main->%s(%08x, %08x, %08x)", n, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3));
+    switch (slot) {
+    case 4: case 5: {                            /* AHI_AllocAudio: struct AHIAudioCtrl, ahiac_UserData at 0 */
+        uint32_t tags = slot == 5 ? qrx_os4_varargs(m) : qrx_os4_arg(m, 1);
+        uint32_t c = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+        if (c && tags)
+            qrx_mos_wr32(m, c, qrx_os4_tag_value(m, tags, 0x8008000Au, 0));   /* AHIA_UserData */
+        return c;
+    }
+    case 6: case 7:                              /* AHI_FreeAudio, AHI_KillAudio */
+        if (slot == 6 && qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
+            qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
+        return 0;
+    case 16:                                     /* AHI_NextAudioID: one mode */
+        return qrx_os4_arg(m, 1) == 0xFFFFFFFFu ? 0x00020004u : 0xFFFFFFFFu;
+    case 17: case 18: {                          /* AHI_GetAudioAttrs(id, ctrl, tags) */
+        uint32_t tags = slot == 18 ? qrx_os4_varargs(m) : qrx_os4_arg(m, 3), g = 0;
+        while (tags && g++ < 64) {
+            uint32_t t = qrx_mos_rd32(m, tags), p = qrx_mos_rd32(m, tags + 4);
+            if (t == 0)
+                break;
+            if (t == 2) { tags = p; continue; }
+            if (p && t != 1 && t != 3 && t != 4 && t != 0x8008002Bu)   /* (not AHIDB_Name: a buffer) */
+                qrx_mos_wr32(m, p, 0);
+            tags += 8;
+        }
+        return 1;
+    }
+    case 19: case 20:                            /* AHI_BestAudioID */
+        return 0x00020004u;
+    case 28: {                                   /* AHI_SampleFrameSize(type) */
+        static const uint8_t frame[16] = { 1, 2, 2, 4, 0, 0, 0, 0, 4, 0, 8 };
+        uint32_t t = qrx_os4_arg(m, 1);
+        return t < 16 ? frame[t] : 0;
+    }
+    case 21: case 22: case 23: case 24:          /* audio mode requesters: none */
+        return 0;
+    default:                                     /* AHIE_OK */
+        return 0;
+    }
 }
 
 /* The method of the same interface named name, -1 none. */

@@ -144,6 +144,7 @@ typedef struct {
     uint32_t stack;      /* heap block of the PPC stack, 0 for the main task */
     uint32_t forbid;
     uint32_t io_err, cur_dir;
+    uint32_t death_task, death_sigs;   /* signalled when the task ends (NP_NotifyOnDeathSigTask) */
 } qrx_mos_task_t;
 
 struct qrx_mos;
@@ -260,6 +261,7 @@ typedef struct qrx_mos {
     int keep_tasks;
     int main_ended;
     uint32_t heartbeat_ms;   /* --heartbeat: progress and task dump this often (0: off) */
+    int (*idle_pump)(struct qrx_mos *m);   /* a front end's input (QRXOS4 headless): >0 posted something */
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
@@ -441,5 +443,8 @@ void qrx_mos_dos_init(qrx_mos_t *m);
 void qrx_mos_dos_cleanup(qrx_mos_t *m);
 /* Program path on the host: sets PROGDIR:, the task and command name. */
 void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);
+
+void qrx_mos_sync_tb(void);
+void qrx_mos_dump_timers(qrx_mos_t *m);
 
 #endif

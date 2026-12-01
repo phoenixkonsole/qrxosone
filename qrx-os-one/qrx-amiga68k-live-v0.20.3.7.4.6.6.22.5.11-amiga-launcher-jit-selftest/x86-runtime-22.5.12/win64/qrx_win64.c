@@ -66,7 +66,22 @@ static int g_failed_callbacks;                 /* callbacks that ended in an unh
 static uint32_t g_tls_used[2];                /* TlsAlloc bitmap, 64 slots */
 static uint32_t g_fls_used[4];                /* FlsAlloc bitmap, 128 slots */
 
-static uint64_t now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000); }
+/* the program's clock (ms; QueryPerformanceCounter, GetTickCount, every timeout): the host's monotonic clock,
+ * slowed down by QRX_W64_TIME_SCALE (e.g. 0.1: one program second per ten real ones) so that programs with
+ * fixed timeouts (Chromium: 15 s for a child thread to connect) see the emulated machine as a fast one.
+ * The wall clock (GetSystemTime...) stays the real one. */
+static double g_tscale = -1;
+static uint64_t now_ns(void)
+{
+    static uint64_t t0;
+    struct timespec ts;
+    uint64_t r;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    r = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    if (g_tscale < 0) { const char *e = getenv("QRX_W64_TIME_SCALE"); g_tscale = e ? atof(e) : 1.0; if (g_tscale <= 0 || g_tscale > 1) g_tscale = 1.0; t0 = r; }
+    return g_tscale == 1.0 ? r : t0 + (uint64_t)((double)(r - t0) * g_tscale);
+}
+static uint64_t now_ms(void) { return now_ns() / 1000000u; }
 
 /* ------------------------------------------------------------------ memory */
 /* the HLE's 32-bit page directory: the same x86page entries as the x86-64 table */
@@ -250,6 +265,7 @@ static void win_thread_set(uint32_t h, uint32_t tid)
     if (g_nwtid < 1024) { g_wtid[g_nwtid].h = h; g_wtid[g_nwtid].tid = tid; g_nwtid++; }
 }
 static uint32_t win_thread(uint32_t h) { int k; for (k = 0; k < g_nwtid; k++) if (g_wtid[k].h == h) return g_wtid[k].tid; return 0; }
+static int hwnd_mine(uint32_t h) { uint32_t t = win_thread(h); return !t || !g_cur || t == g_cur->tid; }
 static uint32_t call_hook(qwin *w, uint32_t fn, int n, const uint32_t *args)
 {
     uint64_t a[8];
@@ -645,6 +661,25 @@ static t64 *thread_by_handle(uint64_t h) { int i; for (i = 0; i < W64_MAXTHR; i+
 #define A(n) (a[n])
 static uint64_t k_ExitProcess(qwin *w, x64cpu *c, uint64_t *a) { g_exit = 1; g_exit_code = (int)(uint32_t)A(0); w->exit_code = (uint32_t)A(0); c->stop = 1; return 0; }
 static uint64_t k_FreeLibraryAndExitThread(qwin *w, x64cpu *c, uint64_t *a) { g_cur->done = 1; g_cur->exit_code = (uint32_t)A(1); c->stop = 1; return 0; }   /* DLLs stay loaded */
+/* TerminateProcess: the bridge's own process ends like ExitProcess (with where it came from in the log) */
+static void log_stack(qwin *w, x64cpu *c);
+/* SetThreadDescription(thread, name): logged with -v (which thread is which) */
+static uint64_t k_SetThreadDescription(qwin *w, x64cpu *c, uint64_t *a)
+{
+    t64 *t = (uint32_t)A(0) == 0xFFFFFFFEu ? g_cur : thread_by_handle(A(0));
+    if (w->verbose && t) { wchar16 n[64]; char s[64]; rdwstr(A(1), n, 64); w2a(s, n, 64); qw_log(w, "thread %x is \"%s\"", t->tid, s); }
+    return 0;
+}
+static uint64_t k_TerminateProcess(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (A(0) == ~0ull || (uint32_t)A(0) == 0xFFFFFFFFu) {
+        qw_log(w, "TerminateProcess(self, %u) from %llx (thread %x)", (unsigned)A(1), (unsigned long long)rd64(c->r[X64_RSP]), g_cur->tid);
+        if (w->verbose) log_stack(w, c);
+        g_exit = 1; g_exit_code = (int)(uint32_t)A(1); w->exit_code = (uint32_t)A(1); c->stop = 1;
+        return 1;
+    }
+    {   const qhle *e = qw_find_hle("kernel32", "TerminateProcess"); uint32_t a32[16] = { (uint32_t)A(0), (uint32_t)A(1) }, r = e ? e->fn(w, a32) : 0; after_hle(c); return r; }
+}
 static uint64_t k_ExitThread(qwin *w, x64cpu *c, uint64_t *a) { g_cur->done = 1; g_cur->exit_code = (uint32_t)A(0); c->stop = 1; return 0; }
 static uint64_t k_GetLastError(qwin *w, x64cpu *c, uint64_t *a) { return w->last_error; }
 static uint64_t k_SetLastError(qwin *w, x64cpu *c, uint64_t *a) { w->last_error = (uint32_t)A(0); return 0; }
@@ -712,7 +747,11 @@ static uint64_t k_WaitForSingleObject(qwin *w, x64cpu *c, uint64_t *a)
     if (handle_ready(w, A(0), 1)) { g_cur->wake_ms = 0; return 0; }
     if (!(uint32_t)A(1) || g_depth) { g_cur->wake_ms = 0; return 0x102; }
     if (!g_cur->wake_ms) g_cur->wake_ms = (uint32_t)A(1) == 0xFFFFFFFFu ? ~0ull : now_ms() + (uint32_t)A(1);
-    else if (g_cur->wake_ms != ~0ull && now_ms() >= g_cur->wake_ms) { g_cur->wake_ms = 0; return 0x102; }
+    else if (g_cur->wake_ms != ~0ull && now_ms() >= g_cur->wake_ms) {
+        g_cur->wake_ms = 0;
+        if ((uint32_t)A(1) >= 10000 && w->verbose) qw_log(w, "WaitForSingleObject(%llx, %u ms) timed out, from %llx (thread %x)", (unsigned long long)A(0), (unsigned)A(1), (unsigned long long)rd64(c->r[X64_RSP]), g_cur->tid);
+        return 0x102;
+    }
     return block_again(c);
 }
 static uint64_t k_WaitForMultipleObjectsEx(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 0); }
@@ -1038,7 +1077,7 @@ static uint64_t k_LoadLibraryW(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t k_LoadLibraryExA(qwin *w, x64cpu *c, uint64_t *a) { return k_LoadLibraryA(w, c, a); }
 static uint64_t k_LoadLibraryExW(qwin *w, x64cpu *c, uint64_t *a) { return k_LoadLibraryW(w, c, a); }
-static uint64_t k_QueryPerformanceCounter(qwin *w, x64cpu *c, uint64_t *a) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); wr64(A(0), (uint64_t)ts.tv_sec * 10000000u + (uint64_t)ts.tv_nsec / 100u); return 1; }
+static uint64_t k_QueryPerformanceCounter(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), now_ns() / 100u); return 1; }
 static uint64_t k_QueryPerformanceFrequency(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), 10000000u); return 1; }
 static uint64_t k_GetTickCount64(qwin *w, x64cpu *c, uint64_t *a) { return now_ms(); }
 static uint64_t k_GetSystemTimeAsFileTime(qwin *w, x64cpu *c, uint64_t *a)
@@ -2098,6 +2137,22 @@ static int raise_at(qwin *w, x64cpu *c, const uctx *u, uint32_t code, uint32_t f
     }
     qw_log(w, "unhandled exception %08x at %llx", code, (unsigned long long)addr);
     return 0;
+}
+/* the caller's stack through the unwind tables (for the log) */
+static void log_stack(qwin *w, x64cpu *c)
+{
+    uctx v;
+    char line[600];
+    int k, L = 0;
+    caller_ctx(c, &v);
+    line[0] = 0;
+    for (k = 0; k < 24 && v.rip && v.rip != W64_CALLRET; k++) {
+        uint64_t ib, fe = lookup_entry(v.rip, &ib);
+        L += snprintf(line + L, sizeof line - (size_t)L, " %llx", (unsigned long long)v.rip);
+        if (fe) virtual_unwind(0, ib, v.rip, fe, &v, NULL, NULL); else { v.rip = rd64(v.r[X64_RSP]); v.r[X64_RSP] += 8; }
+        if (L > (int)sizeof line - 24) break;
+    }
+    qw_log(w, "  stack:%s", line);
 }
 static uint64_t k_RaiseException(qwin *w, x64cpu *c, uint64_t *a)
 {
@@ -3196,7 +3251,7 @@ static const w64api x64_api[] = {
     { "user32", "GetWindowLongPtrW", u_GetWindowLongPtrW }, { "user32", "GetWindowLongPtrA", u_GetWindowLongPtrA },
     { "user32", "SetClassLongPtrW", u_SetClassLongPtrW }, { "user32", "GetClassLongPtrW", u_GetClassLongPtrW },
     { "kernel32", "ExitProcess", k_ExitProcess }, { "kernel32", "ExitThread", k_ExitThread },
-    { "kernel32", "FreeLibraryAndExitThread", k_FreeLibraryAndExitThread },
+    { "kernel32", "FreeLibraryAndExitThread", k_FreeLibraryAndExitThread }, { "kernel32", "SetThreadDescription", k_SetThreadDescription }, { "kernel32", "TerminateProcess", k_TerminateProcess },
     { "kernel32", "GetLastError", k_GetLastError }, { "kernel32", "SetLastError", k_SetLastError },
     { "kernel32", "GetCurrentThreadId", k_GetCurrentThreadId }, { "kernel32", "GetCurrentThread", k_GetCurrentThread },
     { "kernel32", "GetCurrentProcess", k_GetCurrentProcess },
@@ -3423,7 +3478,9 @@ static int setup(qwin *w, const char *path, int argc, char **argv)
         for (i = 1; i < argc && L < (int)sizeof cl - 2; i++) L += snprintf(cl + L, sizeof cl - (size_t)L, " %s", argv[i]);
         a2w(w->cmdline, cl, 512); }
     g_argc_main = argc; g_argv_main = argv;
-    {   char r[1024], cw[600]; qw_fs_state(w, r, sizeof r, cw, sizeof cw); }   /* drive C: and the program's Windows path now */
+    {   char r[1024], cw[600]; qw_fs_state(w, r, sizeof r, cw, sizeof cw); }
+    qw_clock_ms_hook = now_ms;
+    qw_hwnd_mine = hwnd_mine;   /* drive C: and the program's Windows path now */
     user_init(w);
     gdi_init(w);
     g_cur = &g_thr[0];
