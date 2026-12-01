@@ -1,4 +1,4 @@
-# LibreOffice 26.8.3.1 for QRX OS One 64 (m68k64-unknown-aros). configure.sh passes these to
+# PawOffice: LibreOffice 26.8.3.1 for QRX OS One 64 (m68k64-unknown-aros). configure.sh passes these to
 # autogen.sh, one option per line; lines starting with # are comments.
 #
 # Goal: the four applications (Writer, Calc, Impress, Draw) and Math, fast on the EC64. Everything
@@ -82,6 +82,8 @@
 --without-fonts
 --with-theme=colibre
 --with-lang=en-US
+# the name users see (README.md, "Name"); the files keep LibreOffice's names (soffice.bin, program/)
+--with-product-name=PawOffice
 --with-vendor=QRX OS One port
 # the libraries built for QRX OS One 64 with tools/gimp (build-deps.sh)
 --with-system-zlib

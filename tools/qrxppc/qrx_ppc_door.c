@@ -17,6 +17,7 @@
 #define HOST_FEATURES 0x0408u
 
 static int door_state;                          /* 0 not asked, 1 there, -1 not there */
+static uint32_t flush_gen;                      /* translations on the host are stale when it changes */
 static uint8_t req[QRX_PPCD_SIZE] __attribute__((aligned(8)));
 
 /* The guest is big-endian: the block's words are plain stores. */
@@ -44,6 +45,7 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
     /* the only access policy in use here is QRXMorphOS': everything at or above its floor */
     W(QRX_PPCD_FLOOR) = p->access ? p->access_floor : 0;
     W(QRX_PPCD_MAX) = max_insns;
+    W(QRX_PPCD_FLUSH) = flush_gen;
     W(QRX_PPCD_REALHW) = (uint32_t)p->real_hw;
     W(QRX_PPCD_TB) = (uint32_t)(p->tb >> 32);
     W(QRX_PPCD_TB + 4) = (uint32_t)p->tb;
@@ -95,6 +97,11 @@ int qrx_ppc_door_active(void)
 {
     return door_there();
 }
+
+void qrx_ppc_door_flush(void)
+{
+    flush_gen++;
+}
 #else
 qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
 {
@@ -104,5 +111,9 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
 int qrx_ppc_door_active(void)
 {
     return 0;
+}
+
+void qrx_ppc_door_flush(void)
+{
 }
 #endif
