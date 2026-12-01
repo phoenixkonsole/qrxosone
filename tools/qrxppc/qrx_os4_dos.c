@@ -432,6 +432,15 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         *r = 0;
         return 1;
     }
+    if (!strcmp(name, "FOpen") || !strcmp(name, "FClose") || !strcmp(name, "FOpenFromLock")) {
+        /* the buffered opens of DOS 53: the classic Open (-30), Close (-36), OpenFromLock (-378);
+         * the buffer size is the file system's business here */
+        int32_t lvo = name[1] == 'C' ? -36 : name[5] == 'F' ? -378 : -30;
+        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), lvo == -30 ? qrx_os4_arg(m, 2) : 0xFFFFFFFFu,
+                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        *r = qrx_os4_mos_call(m, "dos.library", lvo, d, NULL);
+        return 1;
+    }
     if (!strcmp(name, "SetCurrentDir")) {
         /* the classic CurrentDir (-126): the old directory lock */
         uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
