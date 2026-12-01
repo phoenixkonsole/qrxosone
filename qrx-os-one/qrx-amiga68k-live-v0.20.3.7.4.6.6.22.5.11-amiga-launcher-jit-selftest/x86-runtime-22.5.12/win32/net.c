@@ -285,11 +285,13 @@ FN(n_gethostbyname) {
 FN(n_null) { (void)a; w->net_error = 11004; return 0; }
 
 #define N(name, ord, fn, args) { "wsock32", name, args, fn }, { "wsock32", "#" #ord, args, fn }, { "ws2_32", name, args, fn }, { "ws2_32", "#" #ord, args, fn }
+/* the same function at another ordinal in ws2_32 (wsock32: inet_addr 10, inet_ntoa 11, ioctlsocket 12; ws2_32: ioctlsocket 10, inet_addr 11, inet_ntoa 12) */
+#define N2(name, ord, ord2, fn, args) { "wsock32", name, args, fn }, { "wsock32", "#" #ord, args, fn }, { "ws2_32", name, args, fn }, { "ws2_32", "#" #ord2, args, fn }
 const qhle qw_net[] = {
     N("accept", 1, n_accept, 3), N("bind", 2, n_bind, 3), N("closesocket", 3, n_closesocket, 1), N("connect", 4, n_connect, 3),
     N("getpeername", 5, n_getpeername, 3), N("getsockname", 6, n_getsockname, 3), N("getsockopt", 7, n_getsockopt, 5),
-    N("htonl", 8, n_htonl, 1), N("htons", 9, n_htons, 1), N("inet_addr", 10, n_inet_addr, 1), N("inet_ntoa", 11, n_inet_ntoa, 1),
-    N("ioctlsocket", 12, n_ioctlsocket, 3), N("listen", 13, n_listen, 2), N("ntohl", 14, n_htonl, 1), N("ntohs", 15, n_htons, 1),
+    N("htonl", 8, n_htonl, 1), N("htons", 9, n_htons, 1), N2("inet_addr", 10, 11, n_inet_addr, 1), N2("inet_ntoa", 11, 12, n_inet_ntoa, 1),
+    N2("ioctlsocket", 12, 10, n_ioctlsocket, 3), N("listen", 13, n_listen, 2), N("ntohl", 14, n_htonl, 1), N("ntohs", 15, n_htons, 1),
     N("recv", 16, n_recv, 4), N("recvfrom", 17, n_recvfrom, 6), N("select", 18, n_select, 5), N("send", 19, n_send, 4),
     N("sendto", 20, n_sendto, 6), N("setsockopt", 21, n_setsockopt, 5), N("shutdown", 22, n_shutdown, 2), N("socket", 23, n_socket, 3),
     N("gethostbyaddr", 51, n_null, 3), N("gethostbyname", 52, n_gethostbyname, 1), N("getprotobyname", 53, n_null, 1),

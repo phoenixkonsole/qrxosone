@@ -176,8 +176,10 @@ static void pipe_close(qwin *w, int i)
     free(p->buf);
     memset(p, 0, sizeof *p);
 }
-static uint64_t p_CancelIo(qwin *w, x64cpu *c, uint64_t *a) { int i = pipe_idx(A(0)); if (i >= 0) pipe_cancel(w, i, 0); return 1; }
-static uint64_t p_CancelIoEx(qwin *w, x64cpu *c, uint64_t *a) { int i = pipe_idx(A(0)); if (i >= 0) pipe_cancel(w, i, A(1)); return 1; }
+static int ns_cancel_io(qwin *w, uint64_t h, uint64_t ov);   /* net64.inc: sockets */
+static int ns_set_skip(uint64_t h, int on);
+static uint64_t p_CancelIo(qwin *w, x64cpu *c, uint64_t *a) { int i = pipe_idx(A(0)); if (i >= 0) pipe_cancel(w, i, 0); else ns_cancel_io(w, A(0), 0); return 1; }
+static uint64_t p_CancelIoEx(qwin *w, x64cpu *c, uint64_t *a) { int i = pipe_idx(A(0)); if (i >= 0) pipe_cancel(w, i, A(1)); else ns_cancel_io(w, A(0), A(1)); return 1; }
 static uint64_t p_PeekNamedPipe(qwin *w, x64cpu *c, uint64_t *a)
 {   /* (h, buf, size, read*, avail*, left*) */
     int i = pipe_idx(A(0));
@@ -191,7 +193,7 @@ static uint64_t p_PeekNamedPipe(qwin *w, x64cpu *c, uint64_t *a)
     if (!g_pipe[i].len && g_pipe[i].peer_gone) { w->last_error = 109; return 0; }
     return 1;
 }
-static uint64_t p_SetFileCompletionNotificationModes(qwin *w, x64cpu *c, uint64_t *a) { int i = pipe_idx(A(0)); if (i >= 0) g_pipe[i].skip_ok = (A(1) & 1) != 0; return 1; }
+static uint64_t p_SetFileCompletionNotificationModes(qwin *w, x64cpu *c, uint64_t *a) { int i = pipe_idx(A(0)); if (i >= 0) g_pipe[i].skip_ok = (A(1) & 1) != 0; else ns_set_skip(A(0), (A(1) & 1) != 0); return 1; }
 static uint64_t p_GetNamedPipeInfo(qwin *w, x64cpu *c, uint64_t *a)
 {
     int i = pipe_idx(A(0));

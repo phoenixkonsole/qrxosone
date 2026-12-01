@@ -61,8 +61,9 @@ Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
 
 Spotify für Windows x64 läuft auf qrx-win64 bis zu seinem Fenster: Chromium/CEF startet vollständig,
 die Oberfläche wird über ANGLE und SwiftShader (Vulkan auf der CPU, von Spotify mitgeliefert) gerendert,
-und Spotify zeigt sein Hauptfenster mit den eigenen Fenster-Schaltflächen. Weiter kommt es ohne Netz nicht:
-In der Sandbox gibt es keine Verbindung zu Spotifys Servern (Winsock der HLE läuft über die ARMithlon-Door).
+und Spotify zeigt sein Hauptfenster mit den eigenen Fenster-Schaltflächen. Chromiums Netzwerkdienst und
+Spotifys eigener Kern (Boost.Asio auf Completion Ports) verbinden sich über Winsock der Brücke zu Spotifys
+Servern (apresolve, clienttoken, open.spotifycdn.com).
 
 ```
 QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
@@ -93,11 +94,20 @@ Was dafür nötig war (Auswahl):
 * WinRT-Klassen (HttpClient, Uri, Bluetooth, Media-Transport-Controls), `SetEnvironmentVariableW` (ANGLE
   findet so SwiftShaders Vulkan-ICD), Bildschirm-DC mit Desktop-Fenster, DPI-Funktionen, SPI-Standardwerte.
 
+**Netz** (`win64/net64.inc`): Winsock auf den Host-Sockets (nicht blockierend; ein blockierender Aufruf
+blockiert nur seinen Thread), `WSAEventSelect`/`WSAEnumNetworkEvents`, `select`, Overlapped-`WSASend`/`WSARecv`
+mit Event und Completion Port, `AcceptEx`/`ConnectEx`/`DisconnectEx` (auch über `WSAIoctl`), `getaddrinfo`,
+`GetAddrInfoW/ExW`, `RegisterWaitForSingleObject`. Hinter einem HTTP-Proxy (`QRX_NET_PROXY`, sonst
+`HTTPS_PROXY`; `QRX_NET_PROXY=0` schaltet ab) gibt es kein DNS: Namen bekommen Stellvertreter-Adressen aus
+198.18.0.0/15, und ein TCP-`connect` öffnet `CONNECT name:port` beim Proxy. Der Zertifikatsspeicher `ROOT`
+(`win64/certstore.inc`) enthält die Zertifikate, denen der Host vertraut (`QRX_WIN_ROOT_CERTS`, sonst
+`SSL_CERT_FILE`, sonst `/etc/ssl/certs/ca-certificates.crt`). `QRX_W64_NETTRACE=1` protokolliert die Sockets.
+
 Diagnose: `-v` (Fenster, Thread-Namen, Prozessende mit Stack, Heap-Stand), `QRX_W64_PROGRESS=1|2`
 (Threads alle 30 s, mit 2 auch ihre Stacks), `QRX_W64_STACK_AT=api` und `QRX_W64_STACK_TID=tid`
 (Aufrufstacks einer API), `QRX_W64_BREAK=adresse`, `QRX_W64_PROF=1`, `QRX_W64_IOTRACE=1`,
 `QRX_W64_WINRT_TRACE=Klasse`, `QRX_W64_EXIT_AFTER=s` (z. B. für gprof), `QRX_WIN_LOG_MAX` (MB).
 Chromiums eigenes Log: `--log-severity=verbose`.
 
-Nächste Schritte: Netzwerk (Winsock auf dem Host-TCP/IP), Leistung (der x86-64-Kern ist ein Interpreter;
+Nächste Schritte: Anmeldung und Wiedergabe über das Netz, Leistung (der x86-64-Kern ist ein Interpreter;
 ein JIT würde SwiftShader und V8 am meisten helfen), echte Kindprozesse.
