@@ -129,7 +129,10 @@ typedef struct { Jit *k[2]; unsigned cur; uint64_t switches; } JitSet;
 
 /* ------------------------------------------------------------------ AArch64 encoding */
 /* x23: instructions done in this call, x25: chain while x23 is below it */
-enum { RCPU = 19, RRAM = 20, RSIZE = 21, RMAP = 22, RDONE = 23, RFLAGS = 24, RLIMIT = 25, S0 = 16, S1 = 17, ZR = 31, SP_ = 31 };
+enum { RCPU = 19, RRAM = 20, RSIZE = 21, RMAP = 22, RDONE = 23, RFLAGS = 24, RLIMIT = 25, RX = 26, S0 = 16, S1 = 17, ZR = 31, SP_ = 31 };
+/* X: in RX bit 29 while translated code runs (prologue to the way back to the dispatcher), the CCR
+ * in memory has it only after materialize. xmem (T): an instruction wrote the whole CCR to memory,
+ * so memory's X is the one, until the next X writer or a block exit reloads RX. */
 /* Flags not yet in the CCR: host NZCV of the last flag setting instruction is in RFLAGS.
  * X is always written at once, so the CCR in memory has the right X.
  * Between blocks the flags stay in RFLAGS: a block's body starts with them there in the ADD form
@@ -155,6 +158,7 @@ typedef struct {
     uint64_t pc;             /* the instruction to leave before */
     unsigned done;           /* instructions completed before it */
     int pend;                /* flags pending at that point */
+    int xstate;              /* X then: 0 in RX only, 1 in both, 2 in memory only */
 } Stub;
 
 typedef struct {
@@ -175,6 +179,8 @@ typedef struct {
     int ccr;                 /* host register with the new CCR, or -1 */
     int pend, pend_start;    /* pending flags now, and when this instruction began (as its stubs see them) */
     int pend_undo;           /* pending flags when this instruction began, to go back to */
+    bool xmem, xmem_undo;    /* see RX */
+    bool xsync, xsync_undo;  /* the CCR in memory has RX's X too (nothing to write for it) */
     int x_cond;              /* a branch at the end: condition, taken target, fall through */
     uint64_t x_taken, x_next;
     unsigned done;
@@ -289,7 +295,7 @@ static void rev(T *t, unsigned rd, unsigned rn, unsigned s)
 static void leave_before(T *t, uint32_t *site)
 {
     if (t->nstub >= MAX_STUBS) { t->bad = true; return; }
-    t->stub[t->nstub++] = (Stub){ site, t->start, t->done, t->pend_start };
+    t->stub[t->nstub++] = (Stub){ site, t->start, t->done, t->pend_start, t->xmem ? 2 : t->xsync ? 1 : 0 };
 }
 static bool ordered(const T *t);
 /* The address in ra must be inside RAM for s bytes (s <= 8; RSIZE holds the RAM size minus 8,
@@ -537,9 +543,16 @@ static void lz_resolve(T *t)
     if (t->pend_start == t->pend) t->pend_start = PEND_LOGIC;
     t->pend = PEND_LOGIC;
 }
-static void materialize(T *t, int pend)
+static void materialize_x(T *t, int pend, int xstate)
 {
-    if (pend == PEND_NONE) return;
+    bool xmem = xstate == 2;
+    if (pend == PEND_NONE) {                     /* NZVC are there; X perhaps not */
+        if (xstate) return;
+        ldrb_(t, S1, RCPU, OFF_CCR);
+        ubfx(t, S0, RX, 29, 1); bfi(t, S1, S0, 4, 1);
+        strb_(t, S1, RCPU, OFF_CCR);
+        return;
+    }
     if (IS_LZ(pend)) { lz_compute(t, pend); pend = PEND_LOGIC; }
     lsr_i(t, S0, RFLAGS, 28);                    /* host N Z C V in bits 3..0 */
     ubfx(t, S1, S0, 2, 2); lsl_i(t, S1, S1, 2);  /* N Z at 3, 2 */
@@ -547,9 +560,20 @@ static void materialize(T *t, int pend)
     ubfx(t, S0, S0, 1, 1);                       /* C at 0: the carry, or for SUB the borrow */
     if (pend == PEND_SUB) emit(t, 0xD2400000u | (S0 << 5) | S0);
     bfi(t, S1, S0, 0, 1);
-    ldrb_(t, S0, RCPU, OFF_CCR);
-    ubfx(t, S0, S0, 4, 1); bfi(t, S1, S0, 4, 1); /* X as it is */
+    if (xmem) { ldrb_(t, S0, RCPU, OFF_CCR); ubfx(t, S0, S0, 4, 1); }   /* X as it is */
+    else ubfx(t, S0, RX, 29, 1);
+    bfi(t, S1, S0, 4, 1);
     strb_(t, S1, RCPU, OFF_CCR);
+}
+static void materialize(T *t, int pend) { materialize_x(t, pend, t->xmem ? 2 : t->xsync ? 1 : 0); t->xsync = true; }
+/* RX from the CCR in memory */
+static void rx_from_ccr(T *t) { ldrb_(t, S0, RCPU, OFF_CCR); ubfx(t, S0, S0, 4, 1); lsl_i(t, RX, S0, 29); t->xsync = true; }
+/* X in bit 0 of rd, for an instruction that keeps it */
+static void read_x(T *t, unsigned rd)
+{
+    if (t->ccr >= 0) ubfx(t, rd, (unsigned)t->ccr, 4, 1);
+    else if (t->xmem) { ldrb_(t, rd, RCPU, OFF_CCR); ubfx(t, rd, rd, 4, 1); }
+    else ubfx(t, rd, RX, 29, 1);
 }
 static void flush_flags(T *t)
 {
@@ -570,6 +594,7 @@ static void rflags_from_ccr(T *t)
 static void canon_flags(T *t)
 {
     lz_resolve(t);
+    if (t->xmem) { rx_from_ccr(t); t->xmem = false; }
     if (t->pend == PEND_SUB) emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | RFLAGS);   /* eor x24, x24, #(1 << 29) */
     else if (t->pend == PEND_NONE) rflags_from_ccr(t);
     t->pend = PEND_ADD;
@@ -593,13 +618,10 @@ static unsigned arith(T *t, bool sub, unsigned a, unsigned b, unsigned s, bool f
     if (flags) {
         mrs_nzcv(t, RFLAGS);
         t->pend = sub ? PEND_SUB : PEND_ADD;
-        if (!keepx) {                            /* X = C, at once */
-            unsigned c = tmp(t), x = tmp(t);
-            ubfx(t, c, RFLAGS, 29, 1);
-            if (sub) emit(t, 0xD2400000u | (c << 5) | c);
-            ldrb_(t, x, RCPU, OFF_CCR);
-            bfi(t, x, c, 4, 1);
-            strb_(t, x, RCPU, OFF_CCR);
+        if (!keepx) {                            /* X = C (RX bit 29; SUB's C is the borrow's inverse) */
+            if (sub) emit(t, 0xD2400000u | (35u << 16) | (RFLAGS << 5) | RX);   /* eor x26, x24, #(1 << 29) */
+            else mov_r(t, RX, RFLAGS);
+            t->xmem = false; t->xsync = false;
         }
     }
     if (sh) lsr_i(t, r, r, sh);
@@ -625,7 +647,7 @@ static void ccr_to_nzcv(T *t)
     msr_nzcv(t, w);
 }
 /* An instruction that writes the whole CCR itself (t->ccr) needs the X in memory only. */
-static void ccr_written(T *t) { t->pend = PEND_NONE; }
+static void ccr_written(T *t) { t->pend = PEND_NONE; t->xmem = true; }
 
 /* ------------------------------------------------------------------ C helpers
  * For instructions with many cases. They follow qrx68100ec64.c line by line. A call clobbers
@@ -952,8 +974,7 @@ static int i_line4(T *t)
         ubfx(t, out, lo, s * 8 - 1, 1); lsl_i(t, out, out, 3);
         cmp_i(t, lo, 0); cset(t, z, C_EQ); bfi(t, out, z, 2, 1);
         bfi(t, out, v, 1, 1);
-        if (t->ccr >= 0) mov_r(t, z, (unsigned)t->ccr); else ldrb_(t, z, RCPU, OFF_CCR);
-        ubfx(t, z, z, 4, 1); bfi(t, out, z, 4, 1);
+        read_x(t, z); bfi(t, out, z, 4, 1);
         t->ccr = (int)out;
         ccr_written(t);
         return 1;
@@ -1027,8 +1048,7 @@ static int i_line4(T *t)
     if (k == 2) {                                           /* CLR */
         unsigned z = tmp(t), c = tmp(t);
         mov_imm(t, z, 0);
-        if (t->ccr >= 0) mov_r(t, c, (unsigned)t->ccr); else ldrb_(t, c, RCPU, OFF_CCR);
-        ubfx(t, c, c, 4, 1); lsl_i(t, c, c, 4);
+        read_x(t, c); lsl_i(t, c, c, 4);
         emit(t, 0xB27E0000u | (c << 5) | c);                 /* orr c, c, #4 */
         t->ccr = (int)c;
         ccr_written(t);
@@ -1261,8 +1281,8 @@ static bool shift_native(T *t, unsigned s, unsigned r, bool left, bool arith_, u
     mrs_nzcv(t, w);
     bfi(t, w, cb, 29, 1);
     if (vb != ~0u) bfi(t, w, vb, 28, 1);
-    unsigned x = tmp(t);                                        /* X = C */
-    ldrb_(t, x, RCPU, OFF_CCR); bfi(t, x, cb, 4, 1); strb_(t, x, RCPU, OFF_CCR);
+    lsl_i(t, RX, cb, 29);                                       /* X = C */
+    t->xmem = false; t->xsync = false;
     mov_r(t, RFLAGS, w);
     t->pend = PEND_ADD;
     set_d(t, r, s, res);
@@ -1279,8 +1299,8 @@ static bool i_shift(T *t)
         Loc l; if (!ea(t, mode, reg, 2, &l)) return false;
         check(t, l.addr, 2, true);
         unsigned v = ld(t, &l, 2);
+        flush_flags(t);                                     /* X to memory first: RKEEP is RX */
         mov_r(t, RKEEP, l.addr);
-        flush_flags(t);
         spill_pending(t);
         unsigned n = tmp(t), meta = tmp(t), cc = tmp(t);
         mov_imm(t, n, 1); mov_imm(t, meta, 2u | kind << 4 | (left ? 0x100u : 0));
@@ -1509,6 +1529,7 @@ static int translate_one(T *t)
     for (unsigned r = 0; r < 16; r++) { t->an[r] = -1; t->dn[r] = -1; }
     t->ccr = -1;
     t->pend_start = t->pend_undo = t->pend;
+    t->xmem_undo = t->xmem; t->xsync_undo = t->xsync;
     t->pfx = 0;
     uint16_t op;
     if (!code16(t, &op)) { t->pc = t->start; return 0; }
@@ -1541,7 +1562,7 @@ static int translate_one(T *t)
     default: res = 0; break;
     }
     if (res == 0 || t->bad) {                               /* undo this instruction's code */
-        t->p = mark; t->nstub = nstub; t->pc = t->start; t->pend = t->pend_undo; t->bad = t->p >= t->j->end;
+        t->p = mark; t->nstub = nstub; t->pc = t->start; t->pend = t->pend_undo; t->xmem = t->xmem_undo; t->xsync = t->xsync_undo; t->bad = t->p >= t->j->end;
         memcpy(t->cd, keep_cd, sizeof keep_cd); memcpy(t->ca, keep_ca, sizeof keep_ca); t->pin = keep_pin;   /* its loads are gone too */
         return 0;
     }
@@ -1566,6 +1587,7 @@ static void prologue(T *t)
     sub_i(t, RSIZE, RSIZE, 8);                    /* see check() */
     ldr_x(t, RMAP, RCPU, (unsigned)offsetof(qec64_cpu, code_map));
     rflags_from_ccr(t);                           /* the body starts with the flags in RFLAGS */
+    rx_from_ccr(t);                               /* and X in RX */
 }
 static void epilogue(T *t)
 {
@@ -1697,7 +1719,8 @@ static inline unsigned hash_pc(uint64_t pc) { return (unsigned)((pc >> 1) ^ (pc 
 static void exit_to(T *t, uint64_t target)
 {
     int pend = t->pend;
-    canon_flags(t);                            /* a chained block takes the flags in RFLAGS */
+    bool xmem = t->xmem, xsync = t->xsync;
+    canon_flags(t);                            /* a chained block takes the flags in RFLAGS, X in RX */
     add_i(t, RDONE, RDONE, t->done);
     cmp_r(t, RDONE, RLIMIT);
     uint32_t *full = bcond_site(t, C_HS);
@@ -1705,7 +1728,7 @@ static void exit_to(T *t, uint64_t target)
     patch(full, t->p);
     patch(site, t->p);
     materialize(t, PEND_ADD);                  /* the dispatcher, and the interpreter after it, read the CCR */
-    t->pend = pend;
+    t->pend = pend; t->xmem = xmem; t->xsync = xsync;   /* as they were, for a second exit */
     mov_imm(t, S0, target);
     str_x(t, S0, RCPU, OFF_PC);
     mov_imm(t, S0, (uint64_t)(uintptr_t)&t->j->last_exit);
@@ -1735,6 +1758,7 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
     prologue(&t);
     uint32_t *body = t.p;
     t.pend = PEND_ADD;
+    t.xmem = false; t.xsync = false;              /* chained blocks come in here: X in RX, memory may be older */
 #if defined(QRX_EC64_JIT_PROFILE)
     {   /* count the entries of the block (blocks[nblocks] is the one this becomes) */
         uint64_t *hits = &j->blocks[j->nblocks].hits;
@@ -1774,10 +1798,10 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
         for (unsigned i = 0; i < t.nstub; i++) {
             /* the checks of one instruction leave the same way: one stub for all of them */
             if (prev_stub && t.stub[i].pc == t.stub[i - 1].pc && t.stub[i].done == t.stub[i - 1].done &&
-                t.stub[i].pend == t.stub[i - 1].pend) { patch(t.stub[i].at, prev_stub); continue; }
+                t.stub[i].pend == t.stub[i - 1].pend && t.stub[i].xstate == t.stub[i - 1].xstate) { patch(t.stub[i].at, prev_stub); continue; }
             prev_stub = t.p;
             patch(t.stub[i].at, t.p);
-            materialize(&t, t.stub[i].pend);
+            materialize_x(&t, t.stub[i].pend, t.stub[i].xstate);
             mov_imm(&t, S0, t.stub[i].pc);
             str_x(&t, S0, RCPU, OFF_PC);
             add_i(&t, 0, RDONE, t.stub[i].done);
