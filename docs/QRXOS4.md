@@ -274,10 +274,9 @@ In QRX OS One 64 the MUI calls of AmigaOS 4 programs now go to QRXMorphOS' MUI b
 - MUIO_MenustripNM is built from the NewMenu array as Menustrip, Menu and Menuitem objects.
 - Worked around in QRXOS4 for now (reported to the MorphOS side): OM_NEW sent by a dispatcher
   with its own tags in front (DoSuperNew) gets 0 from the bridge, so Zune's own OM_NEW goes on
-  and the dispatcher's tags are lost; MUIV_List_ConstructHook/DestructHook_String (-1) would
-  become a guest hook at 0xFFFFFFFF and are left out (Zune's List keeps the strings' pointers);
-  MUIA_Group_ChildList, MUIA_Family_List and MUIA_Application_WindowList give Zune's own lists,
-  which a guest cannot walk (an empty list instead).
+  and the dispatcher's tags are lost. (The bridge now gives MUIA_Group_ChildList, MUIA_Family_List
+  and MUIA_Application_WindowList as guest lists of proxies and passes MUIV_List_*Hook_String
+  through, ab8fe9b; QRXOS4's workarounds for them are gone.)
 
 The system needed: Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup,
 Title, Dtpic, NList.mcc...: `build-linux.sh` builds them, `build-qrxos64.sh` copies them to

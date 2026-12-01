@@ -580,52 +580,6 @@ static uint32_t mui_dispatch(qrx_mos_t *m, uint32_t cl, uint32_t obj, uint32_t m
     return RD32(cl + 8) ? qrx_mos_call_ppc(m, RD32(cl + 8), args, 3) : 0;
 }
 
-/* MUIA_Group_ChildList, MUIA_Family_List, MUIA_Application_WindowList: the bridge gives Zune's
- * own list (host memory), which NextObject() cannot walk in the guest; until it gives one of
- * proxies, an empty list (the program sees no children) */
-static void mui_list_fix(qrx_mos_t *m, uint32_t id, uint32_t st)
-{
-    static uint32_t empty;
-    if (!(id == 0x80424748u || id == 0x80424b9eu || id == 0x80429abeu) || !st || !RD32(st))
-        return;
-    if (!empty && (empty = qrx_mos_perm(m, 12, 4)) != 0) {
-        WR32(empty, empty + 4u);             /* lh_Head = &lh_Tail */
-        WR32(empty + 4u, 0);
-        WR32(empty + 8u, empty);             /* lh_TailPred = &lh_Head */
-    }
-    if (getenv("QRX_OS4_MUIDEBUG"))
-        qrx_mos_log(m, "MUI: attribute %08x gave a host list %08x: an empty one instead", id, RD32(st));
-    WR32(st, empty);
-}
-
-/* MUIV_List_ConstructHook_String and MUIV_List_DestructHook_String (-1) are no hooks, but the
- * bridge makes every hook value a guest hook: for the call such tags are TAG_IGNORE (Zune's List
- * then keeps the program's string pointers instead of copies); undo puts them back */
-static unsigned mui_hide_special(qrx_mos_t *m, uint32_t tags, uint32_t *saved, unsigned max)
-{
-    unsigned n = 0, g = 0;
-    while (tags && g++ < 512 && qrx_mos_valid(m, tags, 8)) {
-        uint32_t t = RD32(tags), v = RD32(tags + 4);
-        if (t == 0)
-            break;
-        if (t == 2) { tags = v; continue; }
-        if ((t == 0x8042894fu || t == 0x804297ceu) && v == 0xFFFFFFFFu && n < max) {
-            saved[2 * n] = tags;
-            saved[2 * n + 1] = t;
-            WR32(tags, 1);                                    /* TAG_IGNORE */
-            n++;
-        }
-        tags += 8;
-    }
-    return n;
-}
-
-static void mui_undo_special(qrx_mos_t *m, const uint32_t *saved, unsigned n)
-{
-    while (n--)
-        WR32(saved[2 * n], saved[2 * n + 1]);
-}
-
 /* intuition's BOOPSI calls on Zune objects; 0 for everything else */
 static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
 {
@@ -644,12 +598,7 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
         a[0] = ARG(1);
         a[1] = ARG(2);
         a[2] = name[9] ? ARG(3) : qrx_os4_varargs(m);
-        {
-            uint32_t sv[16];
-            unsigned ns = mui_hide_special(m, a[2], sv, 8);
-            *r = qrx_os4_mos_call(m, "intuition.library", -636, d, a);
-            mui_undo_special(m, sv, ns);
-        }
+        *r = qrx_os4_mos_call(m, "intuition.library", -636, d, a);
         if (!*r || getenv("QRX_OS4_MUIDEBUG")) {
             uint32_t k;
             qrx_mos_log(m, "MUI: NewObject(%08x \"%s\") -> %08x (from 0x%08x)", ARG(1), id, *r, m->ppc.cpu.lr);
@@ -666,8 +615,6 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
             qrx_mos_log(m, "MUI: IDoMethod(%08x, %08x %08x %08x %08x) from 0x%08x", ARG(1), RD32(mg), RD32(mg + 4),
                         RD32(mg + 8), RD32(mg + 12), m->ppc.cpu.lr);
         *r = mui_dispatch(m, RD32(ARG(1) - 4u), ARG(1), mg);
-        if (mg && RD32(mg) == OM_GET)
-            mui_list_fix(m, RD32(mg + 4), RD32(mg + 8));
         return 1;
     }
     if (!strcmp(name, "NextObject")) {
@@ -738,14 +685,12 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
         return 1;
     }
     if (!strcmp(name, "GetAttr")) {
-        uint32_t id = ARG(1), st = ARG(3);
         if (!mui_obj(m, ARG(2)))
             return 0;
-        msg = msg2(m, OM_GET, id, st, 0);
+        msg = msg2(m, OM_GET, ARG(1), ARG(3), 0);
         *r = mui_dispatch(m, RD32(ARG(2) - 4u), ARG(2), msg);
         if (msg)
             qrx_mos_dealloc(m, msg);
-        mui_list_fix(m, id, st);
         return 1;
     }
     return 0;
@@ -911,14 +856,7 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
             qrx_mos_log(m, "   pre tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u));
     }
-    if (slot == 4 || slot == 5) {
-        uint32_t sv[16];
-        unsigned ns = mui_hide_special(m, a[1], sv, 8);
-        r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
-        mui_undo_special(m, sv, ns);
-    } else {
-        r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
-    }
+    r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
     if (slot == 21 && getenv("QRX_OS4_MUIDEBUG")) {
         char sn[64] = "";
         if (ARG(2))
