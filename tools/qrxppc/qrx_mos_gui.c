@@ -2332,6 +2332,15 @@ static uint32_t g_setfont(qrx_mos_t *m)
 
 static uint32_t g_waittof(qrx_mos_t *m)
 {
+    /* with other tasks: they run until the next frame (a task in a loop of WaitTOF, SDL's
+     * thread, uses few instructions and would keep its time slice, while the host WaitTOF
+     * holds every task of the program) */
+    if (qrx_mos_can_block(m)) {
+        uint64_t now = qrx_mos_now_ms();
+        m->block = QRX_MOS_BLOCK_SLEEP;
+        m->block_until = now + 20u - now % 20u;
+        return 0;
+    }
     if (libs_ok(m))
         WaitTOF();
     return 0;

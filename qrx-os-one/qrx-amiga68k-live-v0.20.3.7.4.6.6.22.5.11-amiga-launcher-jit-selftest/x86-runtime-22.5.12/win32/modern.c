@@ -182,7 +182,7 @@ const qhle qw_modern[] = {
     K("AreFileApisANSI", m_one, 0), K("ReadConsoleW", m_ReadConsoleW, 5), K("GetConsoleMode", m_GetConsoleMode, 2),
     K("GetConsoleScreenBufferInfo", m_zero, 2), K("SetConsoleTextAttribute", m_one, 2), K("SetConsoleCtrlHandler", m_one, 2),
     K("VerifyVersionInfoW", m_one, 4), K("VerifyVersionInfoA", m_one, 4), K("GetTempPathW", m_GetTempPathW, 2), K("GetTempPath2W", m_GetTempPathW, 2),
-    K("SetThreadDescription", m_zero, 2), K("LockFileEx", m_one, 6), K("UnlockFileEx", m_one, 5), K("SetProcessDEPPolicy", m_one, 1), K("HeapSetInformation", m_one, 4),
+    K("SetThreadDescription", m_zero, 2), K("AllocConsole", m_one, 0), K("AttachConsole", m_one, 1), K("FreeConsole", m_one, 0), K("LockFileEx", m_one, 6), K("UnlockFileEx", m_one, 5), K("SetProcessDEPPolicy", m_one, 1), K("HeapSetInformation", m_one, 4),
     { "shell32", "SHGetFolderPathW", 5, m_SHGetFolderPathW }, { "shell32", "SHGetFolderPathA", 5, m_SHGetFolderPathA },
     { "shell32", "SHGetSpecialFolderPathW", 4, m_SHGetSpecialFolderPathW }, { "shell32", "SHGetSpecialFolderPathA", 4, m_SHGetSpecialFolderPathA },
     { "shell32", "SHCreateDirectoryExW", 3, m_SHCreateDirectoryExW }, { "shell32", "ShellExecuteW", 6, m_ShellExecuteW },

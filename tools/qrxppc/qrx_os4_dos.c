@@ -171,14 +171,36 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
             *r = qrx_mos_alloc(m, 40, MEMF_CLEAR);       /* struct FReadLineData */
             return 1;
         }
+        if (qrx_os4_arg(m, 1) == 6) {                 /* DOS_ANCHORPATH: the V50 struct AnchorPath */
+            int tags_alloc = !strcmp(name, "AllocDosObjectTags");
+            uint32_t tags = tags_alloc ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2), len, size, ap;
+            len = tags ? qrx_os4_tag_value(m, tags, 0x80000000u + 2006u, 0) : 0;   /* ADO_Strlen */
+            if (tags_alloc && tags)
+                qrx_mos_dealloc(m, tags);
+            if (len > 65536u)
+                len = 65536u;
+            size = 56u + 260u + 8u;
+            ap = qrx_mos_alloc(m, size + len + 1u, MEMF_CLEAR);
+            if (ap) {
+                qrx_mos_wr32(m, ap, size + len + 1u);   /* ap_StructSize */
+                qrx_mos_wr32(m, ap + 40, len);          /* ap_Strlen */
+                qrx_mos_wr32(m, ap + 44, len ? ap + size : 0);   /* ap_Buffer */
+            }
+            *r = ap;
+            return 1;
+        }
         if (qrx_os4_arg(m, 1) != DOS_EXAMINEDATA)
             return 0;                                  /* the classic types stay QRXMorphOS' */
         *r = new_examinedata(m);
         return 1;
     }
+    if (!strcmp(name, "GetEntryData")) {          /* NP_EntryData of this process (os4_newproc) */
+        *r = qrx_mos_rd32(m, m->process + 300);
+        return 1;
+    }
     if (!strcmp(name, "FreeDosObject")) {
         uint32_t t = qrx_os4_arg(m, 1), p = qrx_os4_arg(m, 2);
-        if (t != DOS_EXAMINEDATA && t != DOS_FREADLINEDATA)
+        if (t != DOS_EXAMINEDATA && t != DOS_FREADLINEDATA && t != 6)
             return 0;
         if (t == DOS_FREADLINEDATA && p && qrx_mos_rd32(m, p + 8) && qrx_mos_alloc_size(m, qrx_mos_rd32(m, p + 8)))
             qrx_mos_dealloc(m, qrx_mos_rd32(m, p + 8));
@@ -479,9 +501,12 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
     }
     if (!strcmp(name, "OBSOLETESeek")) {
         /* the classic Seek (-66): (fh, position, mode) -> old position */
-        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3), 0xFFFFFFFFu,
-                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
-        *r = qrx_os4_mos_call(m, "dos.library", -66, d, NULL);
+        /* (the registers set here: qrx_os4_mos_call takes 0xFFFFFFFF as "leave it", while
+         * OFFSET_BEGINNING is -1; it went as OFFSET_END from the call before) */
+        qrx_mos_setreg(m, QRX_MOS_EH_D(1), qrx_os4_arg(m, 1));
+        qrx_mos_setreg(m, QRX_MOS_EH_D(2), qrx_os4_arg(m, 2));
+        qrx_mos_setreg(m, QRX_MOS_EH_D(3), qrx_os4_arg(m, 3));
+        *r = qrx_os4_mos_call(m, "dos.library", -66, NULL, NULL);
         return 1;
     }
     if (!strcmp(name, "DupFileHandle")) {

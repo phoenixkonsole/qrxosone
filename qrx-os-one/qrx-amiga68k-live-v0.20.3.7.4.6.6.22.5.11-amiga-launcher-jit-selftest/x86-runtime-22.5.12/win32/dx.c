@@ -13,6 +13,7 @@
  * IDirectInputDeviceA.  Not implemented: Direct3D, overlays, DirectDraw4/7. */
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "qrxwin.h"
 
 #define FN(name) static uint32_t name(qwin *w, uint32_t *a)
@@ -78,7 +79,7 @@ typedef struct dxobj {
 int qw_dd_mode_bpp;                 /* the mode the program last set: GDI answers for it too */
 static dxobj g_o[DX_MAX];
 #define DD_VER_TAG 0x51520000u                /* +8 of an IDirectDraw interface: which version it is */
-static uint32_t g_vt[24];           /* guest vtables per interface */
+static uint32_t g_vt[32];           /* guest vtables per interface */
 enum { VT_DD, VT_DD2, VT_SURF, VT_PAL, VT_CLIP, VT_DS, VT_DSB, VT_DI, VT_DID };
 #define VT_B3D 20
 
@@ -417,7 +418,7 @@ FN(dd_QueryInterface) {
         return DD_OK;
     }
     if (qw_host_gpu(w)) {
-        int ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : 0;
+        int ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : guid_is(w, a[1], 0x3BBA0080u) ? 1 : 0;
         if (ver) { WR32(a[2], d3d_new_root(w, ver)); return DD_OK; }
     }
     if (guid_is(w, a[1], 0x6C14DB80u)) { addref(o); WR32(a[2], a[0]); return DD_OK; }   /* IID_IDirectDraw */
@@ -585,6 +586,14 @@ FN(dd_GetCaps) {
         WR32(p + 12, 0x200);                        /* CKEYCAPS: SRCBLT */
         WR32(p + 24, 0x4 | 0x40);                   /* PALCAPS: 8BIT | PRIMARYSURFACE */
         WR32(p + 60, 8u << 20); WR32(p + 64, 8u << 20);
+        /* With the host GPU the driver (not the emulation caps) has 3D: games that pick their
+           device from DDCAPS_3D (Shadows of the Empire) otherwise find none and stop. */
+        if (i == 1 && qw_host_gpu(w)) {
+            uint32_t sz = RD32(p);
+            WR32(p + 4, RD32(p + 4) | 0x1u);                         /* DDCAPS_3D */
+            if (sz > 56) WR32(p + 56, 0x400u | 0x100u);              /* dwZBufferBitDepths: 16, 32 */
+            if (sz >= 136) WR32(p + 132, 0x1000u | 0x2000u | 0x4000u | 0x20000u);   /* ddsCaps: TEXTURE 3DDEVICE VIDEOMEMORY ZBUFFER */
+        }
     }
     return DD_OK;
 }
@@ -700,6 +709,13 @@ FN(s_QueryInterface) {
     dxobj *s = sf(w, a[0]);
     uint32_t d1 = a[1] ? RD32(a[1]) : 0;
     if (s && (d1 == 0x2CDCD9E0u || d1 == 0x93281502u)) { WR32(a[2], d3d_new_texture(w, a[0], d1 == 0x93281502u)); return DD_OK; }
+    /* DirectX 3: the device is the render target's IID_IDirect3DHALDevice / RGB / MMX / Ramp face */
+    if (s && qw_host_gpu(w) && (d1 == 0x84E63DE0u || d1 == 0xA4665C60u || d1 == 0x881949A1u || d1 == 0xF2086B20u)) {
+        extern uint32_t qw_d3d1_device(qwin *w, uint32_t surface);
+        uint32_t d = qw_d3d1_device(w, a[0]);
+        WR32(a[2], d);
+        return d ? DD_OK : E_NOINTERFACE;
+    }
     if (s && (d1 == 0x6C14DB81u || d1 == 0x57805885u || d1 == 0xDA044E00u || d1 == 0x69C11C3Eu || d1 == 0x0B2B8630u || d1 == 0x06675A80u)) { addref(s); WR32(a[2], a[0]); return DD_OK; }  /* Surface, Surface2, Surface3 */
     if (w->verbose) qw_log(w, "IDirectDrawSurface::QueryInterface(%08x-...): not supported", d1);
     WR32(a[2], 0);
@@ -800,6 +816,8 @@ static void fill(qwin *w, dxobj *d, int *r, uint32_t color)
 }
 static void after_draw(qwin *w, dxobj *d) { publish(w, d); if (d->primary) present(w, d); }
 FN(s_SetClipper) { dxobj *d = sf(w, a[0]); if (d) d->clipper = a[1]; return DD_OK; }
+static int g_d3d_active;
+static uint32_t call_host(qwin *w, const char *name, int n, const uint32_t *args);
 FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags, fx) */
     dxobj *d = sf(w, a[0]), *s = a[2] ? sf(w, a[2]) : NULL;
     uint32_t fl = a[4], fx = a[5];
@@ -816,6 +834,25 @@ FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags
             dr[2] = (int32_t)RD32(a[1] + 8) - ox; dr[3] = (int32_t)RD32(a[1] + 12) - oy;
             if (dr[2] <= dr[0] || dr[3] <= dr[1]) return DD_OK;
         } else if (!rect_of(w, a[1], dr, d->sw, d->sh)) return DD_OK;
+    }
+    /* With Direct3D on the host GPU, the frame is the host's: a fill of the render target or of a
+       Z buffer is a Clear there (Shadows of the Empire clears its back buffer so) */
+    if (g_d3d_active && (fl & (0x400u | 0x20000u)) && !(d->caps & 0x1000u) && d->bpp >= 15) {
+        static uint32_t rect;
+        uint32_t args[7], v = fx ? RD32(fx + 80) : 0, col = 0xFF000000u, k, ch[3] = { 0, 0, 0 };
+        uint32_t m[3];
+        if (!rect) rect = qw_alloc(w, 16);
+        WR32(rect, (uint32_t)dr[0]); WR32(rect + 4, (uint32_t)dr[1]); WR32(rect + 8, (uint32_t)dr[2]); WR32(rect + 12, (uint32_t)dr[3]);
+        m[0] = d->rm ? d->rm : d->bpp == 16 ? 0xF800u : 0xFF0000u;
+        m[1] = d->gm ? d->gm : d->bpp == 16 ? 0x07E0u : 0x00FF00u;
+        m[2] = d->bm ? d->bm : d->bpp == 16 ? 0x001Fu : 0x0000FFu;
+        for (k = 0; k < 3; k++) if (m[k]) { uint32_t sh = 0, mx = m[k]; while (!(mx & 1u)) { mx >>= 1; sh++; } ch[k] = ((v & m[k]) >> sh) * 255u / mx; }
+        col |= ch[0] << 16 | ch[1] << 8 | ch[2];
+        args[0] = 0; args[1] = 1; args[2] = rect;
+        if ((fl & 0x20000u) || (d->caps & 0x20000u)) { args[3] = 2; args[4] = 0; args[5] = 0x3F800000u; }   /* D3DCLEAR_ZBUFFER, 1.0 */
+        else { args[3] = 1; args[4] = col; args[5] = 0x3F800000u; }                                         /* D3DCLEAR_TARGET */
+        args[6] = 0;
+        call_host(w, "D3DL_Clear", 7, args);
     }
     if (fl & 0x400) {                                                  /* COLORFILL */
         fill(w, d, dr, fx ? RD32(fx + 80) : 0);
@@ -845,7 +882,6 @@ FN(s_BltFast) {                          /* (this, x, y, src, srcrect, trans) */
     after_draw(w, d);
     return DD_OK;
 }
-static int g_d3d_active;
 static void d3d_host_present(qwin *w);
 FN(s_Flip) {
     dxobj *p = sf(w, a[0]), *b;
@@ -1516,6 +1552,7 @@ FN(lg_EnumDevices23) {                     /* (this, callback, ctx) */
     WR32(hel, 252);
     /* IDirect3D2 is DirectX 5: its D3DDEVICEDESC has 204 bytes, and programs copy dwSize of it */
     if (a[0] && RD32(a[0]) == g_vt[9]) { WR32(hal, 204); WR32(hel, 204); }   /* VT_D3D2 */
+    if (a[0] && RD32(a[0]) == g_vt[21]) { WR32(hal, 172); WR32(hel, 172); }  /* VT_D3D1: DirectX 3's D3DDEVICEDESC */
     args[0] = guid; args[1] = guest_str(w, "QRX host GPU"); args[2] = guest_str(w, "Direct3D HAL");
     args[3] = hal; args[4] = hel; args[5] = a[2];
     x86_call(C, a[1], 6, args, &ok);
@@ -1601,6 +1638,7 @@ static uint32_t lg_open_device(qwin *w, uint32_t surface, int vt)
     return dev;
 }
 enum { VT_D3D2 = 9, VT_D3D3, VT_D3D7, VT_DEV2, VT_DEV3, VT_DEV7, VT_VP3, VT_MAT3, VT_TEX2, VT_VB7, VT_LIGHT };
+enum { VT_D3D1 = 21, VT_DEV1, VT_EXEC, VT_MAT1, VT_TEX1 };    /* DirectX 3: execute buffers */
 FN(lg_CreateDevice2) { uint32_t d = lg_open_device(w, a[2], VT_DEV2); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
 FN(lg_CreateDevice3) { uint32_t d = lg_open_device(w, a[2], VT_DEV3); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
 FN(lg_CreateDevice7) { uint32_t d = lg_open_device(w, a[2], VT_DEV7); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
@@ -1627,16 +1665,16 @@ FN(lg_VB_Lock) {                          /* (this, flags, pp, size) */
     return DD_OK;
 }
 FN(lg_VB_GetDesc) { WR32(a[1], 16); WR32(a[1] + 4, 0); WR32(a[1] + 8, RD32(a[0] + 12)); WR32(a[1] + 12, RD32(a[0] + 16)); return DD_OK; }
-static uint32_t d3d_new_texture(qwin *w, uint32_t surface, int v2) { (void)v2; return com_new(w, VT_TEX2, surface); }
-static uint32_t d3d_new_root(qwin *w, int ver) { return com_new(w, ver == 7 ? VT_D3D7 : ver == 3 ? VT_D3D3 : VT_D3D2, 0); }
+static uint32_t d3d_new_texture(qwin *w, uint32_t surface, int v2) { return com_new(w, v2 ? VT_TEX2 : VT_TEX1, surface); }
+static uint32_t d3d_new_root(qwin *w, int ver) { return com_new(w, ver == 7 ? VT_D3D7 : ver == 3 ? VT_D3D3 : ver == 1 ? VT_D3D1 : VT_D3D2, 0); }
 /* (this, source): the system memory copy goes to the texture the card would hold. */
-FN(lg_Tex_Load) {
+static int tex_load_surfaces(qwin *w, uint32_t dsurf, uint32_t ssurf)
+{
     dxobj *d, *src;
     int y, h, n;
     uint8_t row[4096];
-    if (!a[1]) return E_FAIL_;
-    d = sf(w, RD32(a[0] + 8));
-    src = sf(w, RD32(a[1] + 8));
+    d = sf(w, dsurf);
+    src = sf(w, ssurf);
     if (!d || !src || !d->mem || !src->mem) return E_FAIL_;
     if (d->sw != src->sw || d->sh != src->sh || d->bpp != src->bpp) {
         qw_log(w, "Direct3D: Load between %dx%dx%d and %dx%dx%d", src->sw, src->sh, src->bpp, d->sw, d->sh, d->bpp);
@@ -1659,11 +1697,14 @@ FN(lg_Tex_Load) {
     publish(w, d);
     return DD_OK;
 }
+FN(lg_Tex_Load) { if (!a[1]) return E_FAIL_; return (uint32_t)tex_load_surfaces(w, RD32(a[0] + 8), RD32(a[1] + 8)); }
 FN(lg_Tex_GetHandle) { if (a[2]) WR32(a[2], RD32(a[0] + 8)); (void)w; return DD_OK; }  /* the surface is the handle */
 /* Materials: D3DMATERIAL {size, diffuse r,g,b,a ...}; the handle is the object. */
 FN(lg_Mat_SetMaterial) {
     uint32_t i;
-    for (i = 0; i < 4; i++) WR32(a[0] + 16 + i * 4, RD32(a[1] + 4 + i * 4));
+    for (i = 0; i < 4; i++) WR32(a[0] + 16 + i * 4, RD32(a[1] + 4 + i * 4));     /* diffuse */
+    for (i = 0; i < 4; i++) WR32(a[0] + 32 + i * 4, RD32(a[1] + 20 + i * 4));    /* ambient */
+    for (i = 0; i < 4; i++) WR32(a[0] + 48 + i * 4, RD32(a[1] + 52 + i * 4));    /* emissive */
     return DD_OK;
 }
 FN(lg_Mat_GetHandle) { if (a[2]) WR32(a[2], a[0]); (void)w; return DD_OK; }
@@ -1700,6 +1741,9 @@ static void lg_apply_viewport(qwin *w, uint32_t vp)
 FN(lg_VP_SetViewport) {
     uint32_t i;
     for (i = 0; i < 4; i++) WR32(a[0] + 32 + i * 4, RD32(a[1] + 4 + i * 4));
+    /* D3DVIEWPORT (44 bytes) has dvScaleX/Y; D3DVIEWPORT2 has a clip volume instead */
+    if (RD32(a[1]) == 44) { WR32(a[0] + 48, RD32(a[1] + 20)); WR32(a[0] + 52, RD32(a[1] + 24)); }
+    else { WR32(a[0] + 48, 0); WR32(a[0] + 52, 0); }
     if (a[0] == g_vp_current) lg_apply_viewport(w, a[0]);
     return DD_OK;
 }
@@ -1829,6 +1873,223 @@ static const vslot vt_did[] = {             /* IDirectInputDevice2A (prefix: IDi
     V("SendDeviceData", dv_ok, 5), { NULL, NULL, 0, NULL }
 };
 
+
+/* ================================================================== Direct3D 3: execute buffers */
+/* The program fills a buffer with vertices and instructions; Execute runs it. Vertices are
+ * transformed (and lit) here, at their PROCESSVERTICES, with the matrices of that moment: one
+ * buffer often moves the world matrix between objects and draws all their triangles at the end.
+ * What comes out are D3DTLVERTEXes, which the host draws as it draws DirectX 5's.
+ * Not done: clipping flags and extents (branches are never taken), lines, points, spans. */
+typedef struct { float m[16]; } m44;
+static m44 g_mw = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}}, g_mv = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}}, g_mp = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}};
+static uint32_t g_x_material, g_x_ambient;
+static uint32_t g_tl, g_tl_cap, g_ix, g_ix_cap;              /* guest memory: transformed vertices, indices */
+#define XLIGHTS 8
+static struct { uint32_t vp; uint32_t light[XLIGHTS]; int n; } g_vp_lights[16];
+static float rdf(qwin *w, uint32_t p) { uint32_t u = RD32(p); float f; memcpy(&f, &u, 4); return f; }
+static void wrf(qwin *w, uint32_t p, float f) { uint32_t u; memcpy(&u, &f, 4); WR32(p, u); }
+static m44 m_read(qwin *w, uint32_t p) { m44 m; int i; for (i = 0; i < 16; i++) m.m[i] = rdf(w, p + (uint32_t)i * 4u); return m; }
+static void m_write(qwin *w, uint32_t p, const m44 *m) { int i; for (i = 0; i < 16; i++) wrf(w, p + (uint32_t)i * 4u, m->m[i]); }
+static m44 m_mul(const m44 *a, const m44 *b)       /* row vectors: v * a * b */
+{
+    m44 r; int i, j, k;
+    for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) { float t = 0; for (k = 0; k < 4; k++) t += a->m[i * 4 + k] * b->m[k * 4 + j]; r.m[i * 4 + j] = t; }
+    return r;
+}
+static uint32_t grow(qwin *w, uint32_t *buf, uint32_t *cap, uint32_t need)
+{
+    if (need <= *cap) return *buf;
+    if (*buf) qw_free(w, *buf);
+    *cap = need + 4096u; *buf = qw_alloc(w, *cap);
+    return *buf;
+}
+/* DirectX 3 objects: the device is a com object whose +8 is its render target */
+uint32_t qw_d3d1_device(qwin *w, uint32_t surface) { return lg_open_device(w, surface, VT_DEV1); }
+FN(lg_CreateMaterial1) { WR32(a[1], com_new(w, VT_MAT1, 0)); return DD_OK; }
+/* (this, D3DLIGHT): the light keeps a copy, its +8 */
+FN(lg_Light_SetLight) {
+    uint32_t n = a[1] ? RD32(a[1]) : 0, c = RD32(a[0] + 8), i;
+    if (n < 64 || n > 128) n = 104;
+    if (!c) { c = qw_alloc(w, 128); WR32(a[0] + 8, c); }
+    for (i = 0; i < 128; i += 4) WR32(c + i, i < n ? RD32(a[1] + i) : 0);
+    return DD_OK;
+}
+FN(lg_Light_GetLight) { uint32_t c = RD32(a[0] + 8), n = a[1] ? RD32(a[1]) : 0, i; if (!c || !a[1]) return E_FAIL_; if (n < 64 || n > 128) n = 104; for (i = 4; i < n; i += 4) WR32(a[1] + i, RD32(c + i)); return DD_OK; }
+static int vp_lights(uint32_t vp, int make)
+{
+    int i;
+    for (i = 0; i < 16; i++) if (g_vp_lights[i].vp == vp) return i;
+    if (!make) return -1;
+    for (i = 0; i < 16; i++) if (!g_vp_lights[i].vp) { g_vp_lights[i].vp = vp; g_vp_lights[i].n = 0; return i; }
+    return -1;
+}
+FN(lg_VP_AddLight) { int k = vp_lights(a[0], 1); (void)w; if (k >= 0 && g_vp_lights[k].n < XLIGHTS) g_vp_lights[k].light[g_vp_lights[k].n++] = a[1]; return DD_OK; }
+FN(lg_VP_DeleteLight) {
+    int k = vp_lights(a[0], 0), i;
+    (void)w;
+    if (k < 0) return DD_OK;
+    for (i = 0; i < g_vp_lights[k].n; i++) if (g_vp_lights[k].light[i] == a[1]) { g_vp_lights[k].light[i] = g_vp_lights[k].light[--g_vp_lights[k].n]; break; }
+    return DD_OK;
+}
+/* matrices: the handle is guest memory holding the 16 floats */
+FN(lg_CreateMatrix) { uint32_t h = qw_alloc(w, 64); m44 id = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}}; m_write(w, h, &id); WR32(a[1], h); return DD_OK; }
+FN(lg_SetMatrix) { if (!a[1] || !a[2]) return E_FAIL_; { m44 m = m_read(w, a[2]); m_write(w, a[1], &m); } return DD_OK; }
+FN(lg_GetMatrix) { if (!a[1] || !a[2]) return E_FAIL_; { m44 m = m_read(w, a[1]); m_write(w, a[2], &m); } return DD_OK; }
+FN(lg_DeleteMatrix) { if (a[1]) qw_free(w, a[1]); return DD_OK; }
+/* execute buffers: +8 the data, +12 its size, +16 vertex offset, +20 count, +24 instruction offset, +28 length */
+FN(lg_CreateExecuteBuffer) {                /* (this, D3DEXECUTEBUFFERDESC, pp, outer) */
+    uint32_t size = RD32(a[1] + 12), data = 0, g;
+    if (!size) size = 65536;
+    if ((RD32(a[1] + 4) & 8u) && RD32(a[1] + 16)) data = RD32(a[1] + 16);   /* D3DDEB_LPDATA: the program's memory */
+    else data = qw_alloc(w, size);
+    g = com_new(w, VT_EXEC, data);
+    WR32(g + 12, size);
+    WR32(a[2], g);
+    return DD_OK;
+}
+FN(lg_EB_Lock) {
+    WR32(a[1] + 4, RD32(a[1] + 4) | 1u | 8u);  /* BUFSIZE, LPDATA */
+    WR32(a[1] + 12, RD32(a[0] + 12)); WR32(a[1] + 16, RD32(a[0] + 8));
+    return DD_OK;
+}
+FN(lg_EB_SetExecuteData) { uint32_t i; for (i = 0; i < 4; i++) WR32(a[0] + 16 + i * 4, RD32(a[1] + 4 + i * 4)); return DD_OK; }
+FN(lg_EB_GetExecuteData) { uint32_t i; WR32(a[1], 48); for (i = 0; i < 4; i++) WR32(a[1] + 4 + i * 4, RD32(a[0] + 16 + i * 4)); return DD_OK; }
+static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+/* D3DMATERIAL diffuse/ambient/emissive (kept at +16/+32/+48 of the material) with the viewport's lights */
+static uint32_t light_vertex(qwin *w, uint32_t vp, const float n[3])
+{
+    float dr = 0, dg = 0, db = 0, amb[3], r, g, b, al = 1;
+    int k = vp_lights(vp, 0), i;
+    uint32_t m = g_x_material;
+    amb[0] = ((g_x_ambient >> 16) & 255) / 255.f; amb[1] = ((g_x_ambient >> 8) & 255) / 255.f; amb[2] = (g_x_ambient & 255) / 255.f;
+    for (i = 0; k >= 0 && i < g_vp_lights[k].n; i++) {
+        uint32_t L = RD32(g_vp_lights[k].light[i] + 8), type;
+        float d[3], dot;
+        if (!L) continue;
+        type = RD32(L + 4);
+        if (type == 3) { d[0] = -rdf(w, L + 36); d[1] = -rdf(w, L + 40); d[2] = -rdf(w, L + 44); }   /* D3DLIGHT_DIRECTIONAL: dvDirection */
+        else { d[0] = -rdf(w, L + 36); d[1] = -rdf(w, L + 40); d[2] = -rdf(w, L + 44); if (type != 2) { d[0] = 0; d[1] = 1; d[2] = 0; } }
+        {
+            float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (l > 0) { d[0] /= l; d[1] /= l; d[2] /= l; }
+        }
+        dot = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+        if (dot <= 0) continue;
+        dr += rdf(w, L + 8) * dot; dg += rdf(w, L + 12) * dot; db += rdf(w, L + 16) * dot;
+    }
+    if (m) {
+        r = rdf(w, m + 48) + rdf(w, m + 32) * amb[0] + rdf(w, m + 16) * dr;
+        g = rdf(w, m + 52) + rdf(w, m + 36) * amb[1] + rdf(w, m + 20) * dg;
+        b = rdf(w, m + 56) + rdf(w, m + 40) * amb[2] + rdf(w, m + 24) * db;
+        al = rdf(w, m + 28);
+        if (!(al > 0)) al = 1;
+    } else { r = amb[0] + dr; g = amb[1] + dg; b = amb[2] + db; }
+    return ((uint32_t)(clamp01(al) * 255.f) << 24) | ((uint32_t)(clamp01(r) * 255.f) << 16) | ((uint32_t)(clamp01(g) * 255.f) << 8) | (uint32_t)(clamp01(b) * 255.f);
+}
+static void process_vertices(qwin *w, uint32_t vp, uint32_t src, uint32_t ops, uint32_t start, uint32_t dest, uint32_t count, uint32_t nverts)
+{
+    m44 wv = m_mul(&g_mw, &g_mv), mvp = m_mul(&wv, &g_mp);
+    float vx = (float)(int32_t)RD32(vp + 32), vy = (float)(int32_t)RD32(vp + 36), vw = (float)(int32_t)RD32(vp + 40), vh = (float)(int32_t)RD32(vp + 44);
+    float sxs = rdf(w, vp + 48), sys = rdf(w, vp + 52);
+    uint32_t i, op = ops & 7u;
+    if (!(sxs != 0)) sxs = vw / 2;
+    if (!(sys != 0)) sys = vh / 2;
+    for (i = 0; i < count; i++) {
+        uint32_t s = src + (start + i) * 32u, d = g_tl + (dest + i) * 32u, k;
+        if (start + i >= nverts) break;
+        if (op == 2) { for (k = 0; k < 32; k += 4) WR32(d + k, RD32(s + k)); continue; }   /* COPY: already D3DTLVERTEX */
+        {
+            float x = rdf(w, s), y = rdf(w, s + 4), z = rdf(w, s + 8), o[4];
+            for (k = 0; k < 4; k++) o[k] = x * mvp.m[k] + y * mvp.m[4 + k] + z * mvp.m[8 + k] + mvp.m[12 + k];
+            if (o[3] > -1e-6f && o[3] < 1e-6f) o[3] = o[3] < 0 ? -1e-6f : 1e-6f;
+            wrf(w, d, vx + vw / 2 + o[0] / o[3] * sxs);
+            wrf(w, d + 4, vy + vh / 2 - o[1] / o[3] * sys);
+            wrf(w, d + 8, o[2] / o[3]);
+            wrf(w, d + 12, 1.f / o[3]);
+        }
+        if (op == 0) {                        /* TRANSFORMLIGHT: D3DVERTEX x y z nx ny nz tu tv */
+            float n[3], t[3], l;
+            n[0] = rdf(w, s + 12); n[1] = rdf(w, s + 16); n[2] = rdf(w, s + 20);
+            for (k = 0; k < 3; k++) t[k] = n[0] * g_mw.m[k] + n[1] * g_mw.m[4 + k] + n[2] * g_mw.m[8 + k];
+            l = sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+            if (l > 0) { t[0] /= l; t[1] /= l; t[2] /= l; }
+            WR32(d + 16, (ops & 16u) ? 0xFFFFFFFFu : light_vertex(w, vp, t));   /* D3DPROCESSVERTICES_NOCOLOR */
+            WR32(d + 20, 0xFF000000u);
+        } else {                              /* TRANSFORM: D3DLVERTEX x y z reserved color specular tu tv */
+            WR32(d + 16, RD32(s + 16)); WR32(d + 20, RD32(s + 20));
+        }
+        WR32(d + 24, RD32(s + 24)); WR32(d + 28, RD32(s + 28));
+    }
+}
+static int tex_load_surfaces(qwin *w, uint32_t dst, uint32_t src);
+FN(lg_Execute) {                            /* (this, execute buffer, viewport, flags) */
+    uint32_t eb = a[1], vp = a[2], dev = a[0], data, verts, nverts, p, end, args[8];
+    if (!eb || !vp) return E_FAIL_;
+    data = RD32(eb + 8);
+    verts = data + RD32(eb + 16); nverts = RD32(eb + 20);
+    p = data + RD32(eb + 24); end = p + RD32(eb + 28);
+    if (!grow(w, &g_tl, &g_tl_cap, (nverts + 16u) * 32u)) return E_FAIL_;
+    g_vp_current = vp; lg_apply_viewport(w, vp);
+    while (p + 4 <= end) {
+        uint32_t op = x86_rd8(C, p), sz = x86_rd8(C, p + 1), n = x86_rd16(C, p + 2), body = p + 4, i;
+        uint32_t here = p;
+        p = body + sz * n;
+        switch (op) {
+        case 3: {                             /* D3DOP_TRIANGLE: D3DTRIANGLE {v1 v2 v3 flags} */
+            if (!n || !grow(w, &g_ix, &g_ix_cap, n * 6u + 16u)) break;
+            for (i = 0; i < n; i++) {
+                x86_wr16(C, g_ix + i * 6u, x86_rd16(C, body + i * sz));
+                x86_wr16(C, g_ix + i * 6u + 2, x86_rd16(C, body + i * sz + 2));
+                x86_wr16(C, g_ix + i * 6u + 4, x86_rd16(C, body + i * sz + 4));
+            }
+            args[0] = dev; args[1] = 4; args[2] = 3; args[3] = g_tl; args[4] = nverts; args[5] = g_ix; args[6] = n * 3u; args[7] = 0;
+            call_host(w, LG("DrawIndexed2"), 8, args);
+            break; }
+        case 4:                               /* D3DOP_MATRIXLOAD {dest, src} */
+            for (i = 0; i < n; i++) { uint32_t q = body + i * sz, d = RD32(q), sr = RD32(q + 4); if (d && sr) { m44 m = m_read(w, sr); m_write(w, d, &m); } }
+            break;
+        case 5:                               /* D3DOP_MATRIXMULTIPLY {dest, src1, src2} */
+            for (i = 0; i < n; i++) {
+                uint32_t q = body + i * sz, d = RD32(q), s1 = RD32(q + 4), s2 = RD32(q + 8);
+                if (d && s1 && s2) { m44 x = m_read(w, s1), y = m_read(w, s2), r = m_mul(&x, &y); m_write(w, d, &r); }
+            }
+            break;
+        case 6:                               /* D3DOP_STATETRANSFORM {WORLD 1 VIEW 2 PROJECTION 3, matrix handle} */
+            for (i = 0; i < n; i++) {
+                uint32_t q = body + i * sz, t = RD32(q), h = RD32(q + 4);
+                if (!h) continue;
+                if (t == 1) g_mw = m_read(w, h); else if (t == 2) g_mv = m_read(w, h); else if (t == 3) g_mp = m_read(w, h);
+            }
+            break;
+        case 7:                               /* D3DOP_STATELIGHT {MATERIAL 1, AMBIENT 2 ...} */
+            for (i = 0; i < n; i++) { uint32_t q = body + i * sz, t = RD32(q), v = RD32(q + 4); if (t == 1) g_x_material = v; else if (t == 2) g_x_ambient = v; }
+            break;
+        case 8:                               /* D3DOP_STATERENDER: render states, as SetRenderState */
+            for (i = 0; i < n; i++) { args[0] = dev; args[1] = RD32(body + i * sz); args[2] = RD32(body + i * sz + 4); call_host(w, LG("SetRenderState"), 3, args); }
+            break;
+        case 9:                               /* D3DOP_PROCESSVERTICES {flags, WORD start, WORD dest, count, reserved} */
+            for (i = 0; i < n; i++) {
+                uint32_t q = body + i * sz;
+                uint32_t dest = x86_rd16(C, q + 6), cnt = RD32(q + 8);
+                if (!grow(w, &g_tl, &g_tl_cap, (dest + cnt + 16u) * 32u)) break;
+                if (dest + cnt > nverts) nverts = dest + cnt;
+                process_vertices(w, vp, verts, RD32(q), x86_rd16(C, q + 4), dest, cnt, RD32(eb + 20));
+            }
+            break;
+        case 10:                              /* D3DOP_TEXTURELOAD {dest handle, src handle}: handles are surfaces */
+            for (i = 0; i < n; i++) tex_load_surfaces(w, RD32(body + i * sz), RD32(body + i * sz + 4));
+            break;
+        case 11: return DD_OK;                /* D3DOP_EXIT */
+        case 12: {                            /* D3DOP_BRANCHFORWARD {mask, value, negate, offset}: the status is 0 */
+            uint32_t q = body, take = ((0u & RD32(q)) == RD32(q + 4)) != (RD32(q + 8) != 0);
+            if (take) { if (!RD32(q + 12)) return DD_OK; p = here + RD32(q + 12); }
+            break; }
+        default: break;                       /* POINT, LINE, SPAN, SETSTATUS */
+        }
+        if (!sz && !n && op != 12) p = here + 4;
+    }
+    return DD_OK;
+}
 /* HLE table entries for the vtable slots ("ddraw", "IDirectDraw::CreateSurface" ...) */
 
 #define VD(n, c) VG(n, lg_ok, c)
@@ -1865,14 +2126,26 @@ static const vslot vt_dev7[] = { LG_COM, VD("GetCaps", 2), VG("EnumTextureFormat
     VD("ValidateDevice", 2), VD("ApplyStateBlock", 2), VD("CaptureStateBlock", 2), VD("DeleteStateBlock", 2), VD("CreateStateBlock", 3), VD("Load", 6), VD("LightEnable", 3),
     VD("GetLightEnable", 3), VD("SetClipPlane", 3), VD("GetClipPlane", 3), VD("GetInfo", 4), { NULL, NULL, 0, NULL } };
 static const vslot vt_vp3[] = { LG_COM, VD("Initialize", 2), VG("GetViewport", lg_VP_GetViewport, 2), VG("SetViewport", lg_VP_SetViewport, 2), VD("TransformVertices", 5), VD("LightElements", 3),
-    VG("SetBackground", lg_VP_SetBackground, 2), VD("GetBackground", 3), VD("SetBackgroundDepth", 2), VD("GetBackgroundDepth", 3), VG("Clear", lg_VP_Clear, 4), VD("AddLight", 2), VD("DeleteLight", 2),
+    VG("SetBackground", lg_VP_SetBackground, 2), VD("GetBackground", 3), VD("SetBackgroundDepth", 2), VD("GetBackgroundDepth", 3), VG("Clear", lg_VP_Clear, 4), VG("AddLight", lg_VP_AddLight, 2), VG("DeleteLight", lg_VP_DeleteLight, 2),
     VD("NextLight", 4), VG("GetViewport2", lg_VP_GetViewport, 2), VG("SetViewport2", lg_VP_SetViewport, 2), VD("SetBackgroundDepth2", 2), VD("GetBackgroundDepth2", 3), VG("Clear2", lg_VP_Clear2, 7), { NULL, NULL, 0, NULL } };
 static const vslot vt_mat3[] = { LG_COM, VG("SetMaterial", lg_Mat_SetMaterial, 2), VD("GetMaterial", 2), VG("GetHandle", lg_Mat_GetHandle, 3), { NULL, NULL, 0, NULL } };
 static const vslot vt_tex2[] = { LG_COM, VG("GetHandle", lg_Tex_GetHandle, 3), VD("PaletteChanged", 3), VG("Load", lg_Tex_Load, 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_vb7[] = { LG_COM, VG("Lock", lg_VB_Lock, 4), VD("Unlock", 1), VD("ProcessVertices", 8), VG("GetVertexBufferDesc", lg_VB_GetDesc, 2), VD("Optimize", 3), VD("ProcessVerticesStrided", 8), { NULL, NULL, 0, NULL } };
-static const vslot vt_light[] = { LG_COM, VD("Initialize", 2), VD("SetLight", 2), VD("GetLight", 2), { NULL, NULL, 0, NULL } };
+static const vslot vt_light[] = { LG_COM, VD("Initialize", 2), VG("SetLight", lg_Light_SetLight, 2), VG("GetLight", lg_Light_GetLight, 2), { NULL, NULL, 0, NULL } };
+/* DirectX 3 */
+static const vslot vt_d3d1[] = { LG_COM, VD("Initialize", 2), VG("EnumDevices", lg_EnumDevices23, 3), VG("CreateLight", lg_CreateLight, 3), VG("CreateMaterial", lg_CreateMaterial1, 3),
+    VG("CreateViewport", lg_CreateViewport, 3), VG("FindDevice", lg_FindDevice, 3), { NULL, NULL, 0, NULL } };
+static const vslot vt_dev1[] = { LG_COM, VD("Initialize", 3), VG("GetCaps", lg_Dev_GetCaps23, 3), VD("SwapTextureHandles", 3), VG("CreateExecuteBuffer", lg_CreateExecuteBuffer, 4),
+    VD("GetStats", 2), VG("Execute", lg_Execute, 4), VD("AddViewport", 2), VD("DeleteViewport", 2), VD("NextViewport", 4), VD("Pick", 5), VD("GetPickRecords", 3),
+    VG("EnumTextureFormats", lg_EnumTextureFormatsDesc, 3), VG("CreateMatrix", lg_CreateMatrix, 2), VG("SetMatrix", lg_SetMatrix, 3), VG("GetMatrix", lg_GetMatrix, 3),
+    VG("DeleteMatrix", lg_DeleteMatrix, 2), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2), { NULL, NULL, 0, NULL } };
+static const vslot vt_exec[] = { LG_COM, VD("Initialize", 3), VG("Lock", lg_EB_Lock, 2), VD("Unlock", 1), VG("SetExecuteData", lg_EB_SetExecuteData, 2),
+    VG("GetExecuteData", lg_EB_GetExecuteData, 2), VD("Validate", 4), VD("Optimize", 2), { NULL, NULL, 0, NULL } };
+static const vslot vt_mat1[] = { LG_COM, VD("Initialize", 2), VG("SetMaterial", lg_Mat_SetMaterial, 2), VD("GetMaterial", 2), VG("GetHandle", lg_Mat_GetHandle, 3),
+    VD("Reserve", 1), VD("Unreserve", 1), { NULL, NULL, 0, NULL } };
+static const vslot vt_tex1[] = { LG_COM, VD("Initialize", 3), VG("GetHandle", lg_Tex_GetHandle, 3), VD("PaletteChanged", 3), VG("Load", lg_Tex_Load, 2), VD("Unload", 1), { NULL, NULL, 0, NULL } };
 #define VMAX 60
-#define NIFACES 21
+#define NIFACES 26
 static qhle g_slots[NIFACES][VMAX];
 static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACES] = {
     { vt_dd, "ddraw", "IDirectDraw" }, { vt_dd2, "ddraw", "IDirectDraw2" }, { vt_surf, "ddraw", "IDirectDrawSurface" },
@@ -1882,7 +2155,9 @@ static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACE
     { vt_dev2, "ddraw", "IDirect3DDevice2" }, { vt_dev3, "ddraw", "IDirect3DDevice3" }, { vt_dev7, "ddraw", "IDirect3DDevice7" },
     { vt_vp3, "ddraw", "IDirect3DViewport3" }, { vt_mat3, "ddraw", "IDirect3DMaterial3" }, { vt_tex2, "ddraw", "IDirect3DTexture2" },
     { vt_vb7, "ddraw", "IDirect3DVertexBuffer7" }, { vt_light, "ddraw", "IDirect3DLight" },
-    { vt_b3d, "dsound", "IDirectSound3DBuffer" }                     /* index VT_B3D */
+    { vt_b3d, "dsound", "IDirectSound3DBuffer" },                    /* index VT_B3D */
+    { vt_d3d1, "ddraw", "IDirect3D" }, { vt_dev1, "ddraw", "IDirect3DDevice" }, { vt_exec, "ddraw", "IDirect3DExecuteBuffer" },
+    { vt_mat1, "ddraw", "IDirect3DMaterial" }, { vt_tex1, "ddraw", "IDirect3DTexture" }
 };
 static char g_names[NIFACES][VMAX][64];
 static uint32_t dx_unimpl(qwin *w, uint32_t *a) { (void)a; qw_log(w, "DirectX method not implemented"); return E_FAIL_; }

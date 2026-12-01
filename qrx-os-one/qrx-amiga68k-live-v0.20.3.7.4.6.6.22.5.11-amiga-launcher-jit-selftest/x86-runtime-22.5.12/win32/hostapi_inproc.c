@@ -66,7 +66,7 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
         static const char *pre = (const char *)1;
         if (pre == (const char *)1) pre = getenv("QRX_API_TRACE");
         if (pre && f->name && !strncmp(f->name, pre, strlen(pre)))
-            qw_log(w, "host %s(%08x, %08x, %08x, %08x, %08x, %08x) = %08x", f->name, a[0], a[1], a[2], a[3], a[4], a[5], r);
+            qw_log(w, "host %s(%08x, %08x, %08x, %08x, %08x, %08x) = %08x ret=%08x", f->name, a[0], a[1], a[2], a[3], a[4], a[5], r, ret);
     }
     if (w->trace) qw_log(w, "host %s(%08x, %08x, %08x, %08x) = %08x", f->name ? f->name : "?", a[0], a[1], a[2], a[3], r);
     if (c->fault) return 1;
