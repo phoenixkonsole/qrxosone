@@ -140,8 +140,8 @@ eigenen Icons) ist in `QRXAppStore.c` (`icon_gimp.h`).
 
 | | |
 |---|---|
-| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.853.720 Bytes, installiert 328,2 MB |
-| SHA-256 | `1eadbab33c87bd01d064f8c149f24b851b6dbf4d5bb13587ff35810586569e6f` |
+| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.854.596 Bytes, installiert 328,2 MB |
+| SHA-256 | `6378ca799a1d8e3a5118260ab135418b8d17dfa8de71872635c5c7310a9c7a2b` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz` |
 | Inhalt | `gimp/`: `bin/gimp`, `lib/gimp/3.0/gimp-plugins` (alle Plug-ins) mit den Starter-Dateien, `share/` (Daten, Icons, Schemas), Startskript `Start` (optional Dateien: `Execute APPS:gimp/Start Bild.png`), `logo.png`, `Start.info`, `NOTICE`, `COPYING` |
 
