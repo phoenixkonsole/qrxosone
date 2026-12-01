@@ -196,7 +196,7 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Demo | API | Mac (11/2026) | Jetzt |
 | --- | --- | --- | --- |
 | Tomb Raider II (2 Demos) | Direct3D | Fenster, kein Bild | **Spielt** in 3D |
-| Turok (D3D) `w95turokdemov101` | Direct3D | Absturz `004812e6` | **Spielt**: Intro, Menü, 3D |
+| Turok (D3D) `w95turokdemov101` | Direct3D | Absturz `004812e6` | **Spielt**: Intro, Menü, Level |
 | Turok 3Dfx `turok3dfx` | Glide 2 | Datei fehlt | **Spielt** über Glide |
 | Turok 2 | Glide 3 | – | **Spielt**: Intro, Level, Gegner, HUD (weiße Schatten-Quads offen) |
 | Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
@@ -204,7 +204,7 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
 | Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | Hauptfenster mit Menü, wartet auf Rennstart |
 | Monster Truck Madness, Hellbender | Direct3D (DX3) | – | starten, Hellbender stürzt später ab |
-| Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | Launcher; braucht `IDirect3D` (DirectX 3), das es noch nicht gibt |
+| Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl; das Level „Battle of Hoth“ startet im Test noch nicht |
 | Rogue Squadron | Direct3D 6 | schwarz | schwarz: wartet fast nur in `WaitForSingleObject` (Thread-Synchronisation) |
 | Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
 | Descent 3 Demo 2 | Glide/D3D/OpenGL | Meldung | Launcher; verlangt die Einrichtung im Setup |
@@ -221,9 +221,22 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | `win32/kernel.c`, `win32/hle.c` | CPU-Fehler gehen an die SEH-Handler des Programms (VGA-Test bei `0xA0000` in Hellbender/MTM) |
 | `win32/gdi.c` | `GetObject` einer DIB-Section mit 84 Bytes |
 
-Offen: Direct3D-Execute-Buffers (DirectX 3) für Shadows of the Empire (und vermutlich Hellbender/MTM im
-3D-Modus), die Thread-Synchronisation von Rogue Squadron, Turok 2s weiße Schatten und der Absturz beim
-Beenden, Descent 3s Setup.
+### Direct3D 3: Execute Buffers (`win32/dx.c`)
+
+`IDirect3D`, `IDirect3DDevice` (über `QueryInterface` der Render-Oberfläche mit der HAL-/RGB-/MMX-/
+Ramp-IID), `IDirect3DExecuteBuffer`, `IDirect3DMaterial`, `IDirect3DTexture` (v1), Matrix-Handles und
+Lichter. `Execute` interpretiert den Puffer im Gast: `PROCESSVERTICES` transformiert (und beleuchtet:
+Material, Umgebungslicht, gerichtete Lichter) mit den Matrizen *dieses* Moments, denn ein Puffer setzt
+oft zwischen Objekten die Weltmatrix um und zeichnet alle Dreiecke am Ende. Die Ergebnisse sind
+`D3DTLVERTEX`, die der Host wie bei DirectX 5 zeichnet (`D3DL_DrawIndexed2`). `STATERENDER` geht an
+`SetRenderState`, `STATETRANSFORM`/`STATELIGHT`/`MATRIXLOAD`/`MATRIXMULTIPLY`/`TEXTURELOAD` werden
+ausgeführt. Nicht umgesetzt: Clip-Status und Ausdehnungen (Verzweigungen werden nie genommen), Linien,
+Punkte, Spans. Außerdem: Mit aktivem Direct3D wird ein `Blt` mit Farb- oder Tiefenfüllung auf die
+Render-Oberfläche zum `Clear` auf der Host-GPU (Shadows löscht so).
+
+Offen: das Hoth-Level von Shadows, die Thread-Synchronisation von Rogue Squadron, Turok 2s weiße
+Schatten und der Absturz beim Beenden, Descent 3s Setup, Monster Truck Madness (Warndialog per Skript
+nicht bestätigt) und Hellbender (Absturz bei `00452cbd`).
 
 ## Nächste Schritte
 
