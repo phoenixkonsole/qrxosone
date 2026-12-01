@@ -1601,6 +1601,9 @@ static qwnd *child_at(qwin *w, qwnd *p, int x, int y)
     return NULL;
 }
 
+/* WM_CLOSEs sent since the script ended: a program that only hides what it is asked to close
+   (a modal dialog over a disabled frame) would otherwise get them forever */
+static int g_close_posts;
 static qwnd *active_top(qwin *w)
 {
     qwnd *t = W(w, w->active);
@@ -1866,7 +1869,7 @@ static int script_event(qwin *w, qevent *ev)
             qw_log(w, "script: control %d not found in the active window", ev->id); w->expect_fail++;
             if (w->verbose) for (i = 1; i < QW_MAXWND; i++) {
                 qwnd *x = &w->wnd[i];
-                if (x->used && !x->destroyed && (x->style & WS_CHILD)) qw_log(w, "  child %x of %x: id %d%s", x->h, x->parent, (int)x->id, x->visible ? "" : " (hidden)");
+                if (x->used && !x->destroyed && (x->style & WS_CHILD)) qw_log(w, "  child %x of %x: id %d %dx%d at %d,%d style %08x%s", x->h, x->parent, (int)x->id, x->cw, x->ch, x->x, x->y, x->style, x->visible ? "" : " (hidden)");
             }
             return 1;
         }
@@ -2021,7 +2024,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             if (r > 0) { spins++; script_event(w, &ev); continue; }
             if (r < 0) {
                 qwnd *t = active_top(w);
-                if (++spins > 3 || !t) { w->exiting = 1; continue; }
+                if (++spins > 3 || !t || ++g_close_posts > 64) { w->exiting = 1; continue; }
                 win_post(w, t->h, WM_CLOSE, 0, 0);
                 continue;
             }
@@ -2039,7 +2042,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             if (r < 0) {
                 /* backend finished (script end / window system gone): ask the program to close */
                 qwnd *t = active_top(w);
-                if (++spins > 3 || !t) { w->exiting = 1; w->exit_code = w->exit_code ? w->exit_code : 0; continue; }
+                if (++spins > 3 || !t || ++g_close_posts > 64) { w->exiting = 1; w->exit_code = w->exit_code ? w->exit_code : 0; continue; }
                 win_post(w, t->h, WM_CLOSE, 0, 0);
                 continue;
             }
@@ -2350,7 +2353,7 @@ int qw_user_pump(qwin *w, uint32_t ms)
     if (r > 0) { script_event(w, &ev); return 1; }
     if (r < 0) {                                         /* the script is over: close the program as GetMessage would */
         qwnd *t = active_top(w);
-        if (!t) w->exiting = 1; else win_post(w, t->h, WM_CLOSE, 0, 0);
+        if (!t || ++g_close_posts > 64) w->exiting = 1; else win_post(w, t->h, WM_CLOSE, 0, 0);
         return -1;
     }
     return 0;
@@ -2459,6 +2462,17 @@ FN(u_SetWindowPos) {
     if (fl & 0x80) { uint32_t s[2]; s[0] = a[0]; s[1] = 0; u_ShowWindow(w, s); }
     return 1;
 }
+/* DeferWindowPos applies at once: MFC lays out an MDI client and its views this way, and
+   a no-op left them 0x0 (Monster Truck Madness, Hellbender drew nothing). */
+FN(u_BeginDeferWindowPos) { UNUSED; return 0x7E900001u; }
+FN(u_DeferWindowPos) {
+    uint32_t b[7];
+    int i;
+    for (i = 0; i < 7; i++) b[i] = a[i + 1];
+    (void)u_SetWindowPos(w, b);
+    return a[0];
+}
+FN(u_EndDeferWindowPos) { UNUSED; return 1; }
 FN(u_AdjustWindowRectEx) {
     qwnd tmp;
     memset(&tmp, 0, sizeof(tmp));
@@ -3455,7 +3469,7 @@ const qhle qw_user32[] = {
     U("IsDialogMessageW", u_IsDialogMessageW, 2), U("BeginPaint", u_BeginPaint, 2), U("EndPaint", u_EndPaint, 2),
     U("GetDC", u_GetDC, 1), U("WindowFromDC", u_WindowFromDC, 1), U("GetWindowDC", u_GetDC, 1), U("ReleaseDC", u_ReleaseDC, 2),
     U("InvalidateRect", u_InvalidateRect, 3), U("InvalidateRgn", u_InvalidateRect, 3), U("ValidateRect", u_ValidateRect, 2),
-    U("RedrawWindow", u_RedrawWindow, 4), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
+    U("RedrawWindow", u_RedrawWindow, 4), U("BeginDeferWindowPos", u_BeginDeferWindowPos, 1), U("DeferWindowPos", u_DeferWindowPos, 8), U("EndDeferWindowPos", u_EndDeferWindowPos, 1), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
     U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
