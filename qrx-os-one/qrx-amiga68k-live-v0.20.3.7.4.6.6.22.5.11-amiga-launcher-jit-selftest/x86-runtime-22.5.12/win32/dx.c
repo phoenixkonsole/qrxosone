@@ -585,6 +585,14 @@ FN(dd_GetCaps) {
         WR32(p + 12, 0x200);                        /* CKEYCAPS: SRCBLT */
         WR32(p + 24, 0x4 | 0x40);                   /* PALCAPS: 8BIT | PRIMARYSURFACE */
         WR32(p + 60, 8u << 20); WR32(p + 64, 8u << 20);
+        /* With the host GPU the driver (not the emulation caps) has 3D: games that pick their
+           device from DDCAPS_3D (Shadows of the Empire) otherwise find none and stop. */
+        if (i == 1 && qw_host_gpu(w)) {
+            uint32_t sz = RD32(p);
+            WR32(p + 4, RD32(p + 4) | 0x1u);                         /* DDCAPS_3D */
+            if (sz > 56) WR32(p + 56, 0x400u | 0x100u);              /* dwZBufferBitDepths: 16, 32 */
+            if (sz >= 136) WR32(p + 132, 0x1000u | 0x2000u | 0x4000u | 0x20000u);   /* ddsCaps: TEXTURE 3DDEVICE VIDEOMEMORY ZBUFFER */
+        }
     }
     return DD_OK;
 }
