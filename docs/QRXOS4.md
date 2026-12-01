@@ -89,7 +89,7 @@ host runs them natively: the page stands less than 4 minutes after the start, of
 the 180 MB engine takes about 2 (before, interpreted in the guest at about 0.5 million
 instructions a second, it took about 50 minutes). clib4's math functions run natively too (the
 G4 has no fsqrt; clib4 takes square roots bit by bit and pixman one per gradient pixel).
-Next: a PowerPC JIT for AArch64 behind the door (Raspberry Pi 4, Mac), as the x86 door has.
+On AArch64 hosts (Raspberry Pi 4, Mac) a PowerPC JIT runs behind the door, see below.
 (The labels "Home" and "Search" above the window are the engine's tooltips drawn at screen
 positions.)
 
@@ -132,3 +132,22 @@ gadget classes), sound datatypes and AHI, MiniGL, self-unpacking (LZMA) executab
 
 The classic vectors from AROS' `.conf` files start at vector 5 (-30) except for exec and dos,
 which list their four standard vectors; locale.library has AmigaOS' private -30 in front.
+
+### PowerPC JIT for AArch64 (2026-12-01)
+
+`tools/qrxppc/qrx_ppc_a64.c` translates PowerPC blocks (up to 64 instructions) into AArch64 code:
+integer arithmetic and logic with carry and record forms, compares, rotates and shifts, the
+branches (b, bc, bclr, bcctr), loads and stores with their update forms, mfcr/mtcrf and
+XER/LR/CTR. Every memory access is checked against the memory size and the access floor of
+QRXMorphOS; a failing one, and every instruction not translated (floating point, AltiVec, sc,
+lwarx/stwcx.), goes to the interpreter (`qrx_ppc.c`), so the results are the interpreter's.
+Translations are dropped on icbi, when the program loads code (`qrx_mos_jit_flush`, sent through the
+door as a generation number, `QRX_PPCD_FLUSH`), and when the 32 MB cache is full.
+Where it runs: in the engine behind board service 18 (`qrx_ec64_ppcdoor.c`, `QRX_EC64_PPCJIT=0`
+turns it off) and in the host builds of QRXOS4/QRXMorphOS on AArch64 (`QRX_PPC_NOJIT=1` turns it
+off). On x86 hosts the jit64 (`jit64.cpp`) stays in charge.
+Tested: `test_a64.sh` (random blocks, JIT against interpreter, register and memory state
+compared; 100,000 sequences without a difference, a deliberate error in one instruction shows up
+821 times); Colors gives the same output with and without the JIT; Quasar shows its start page
+with the JIT (qemu-aarch64, Cortex-A72 like the Pi 4). Not yet measured on a real Pi 4.
+

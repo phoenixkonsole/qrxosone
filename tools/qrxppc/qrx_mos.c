@@ -12,6 +12,9 @@
 #include "qrx_ppc_door.h"
 qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns);
 int qrx_ppc_door_active(void);
+void qrx_ppc_door_flush(void);
+#include "qrx_ppc_a64.h"
+static uint32_t a64_flush_gen;          /* qrx_mos_jit_flush: the AArch64 JIT's translations are stale */
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -659,6 +662,8 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
 
 void qrx_mos_jit_flush(qrx_mos_t *m)
 {
+    qrx_ppc_door_flush();               /* the host's translations behind the PowerPC door too */
+    a64_flush_gen++;
 #ifdef QRX_MOS_JIT
     if (m->jit)
         qrx_jit64_flush((qrx_jit64_t *)m->jit);
@@ -1672,6 +1677,27 @@ static int exec_loop(qrx_mos_t *m)
 
         if (m->exited)
             return 0;
+#if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__))
+        /* an AArch64 host (Raspberry Pi, Mac): its JIT (qrx_ppc_a64.c) */
+        if (!m->no_jit) {
+            static qrx_a64_t *a64;
+            static int tried;
+            if (!tried) {
+                tried = 1;
+                a64 = getenv("QRX_PPC_NOJIT") ? NULL : qrx_a64_new();
+            }
+            if (a64) {
+                static uint32_t seen;
+                if (seen != a64_flush_gen) {     /* code was loaded */
+                    qrx_a64_flush(a64);
+                    seen = a64_flush_gen;
+                }
+                st = qrx_ppc_run_a64(&m->ppc, a64, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
+                                                                 : RUN_SLICE);
+                goto ran;
+            }
+        }
+#endif
         /* QRX OS One 64 with board service 18: the host runs the PowerPC code (qrx_ppc_door.c) */
         if (!m->no_jit && qrx_ppc_door_active())
             st = qrx_ppc_run_door(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
@@ -1685,6 +1711,9 @@ static int exec_loop(qrx_mos_t *m)
 #endif
         st = qrx_ppc_run(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
                                                 : RUN_SLICE);
+#if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__))
+    ran:
+#endif
         m->insns += m->ppc.insns;
         {
             /* --sample N (qrx-os4): where the program is, every N million instructions */
