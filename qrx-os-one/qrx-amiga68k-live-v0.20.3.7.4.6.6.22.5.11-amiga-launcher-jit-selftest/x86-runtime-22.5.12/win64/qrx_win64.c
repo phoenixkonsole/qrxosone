@@ -365,10 +365,11 @@ static int api_hook(x64cpu *c, int vec)
     w->api_calls++;
     qw_sync_cur_tid = g_cur ? g_cur->tid : 0;
     retry = g_cur && g_cur->blocked;                                   /* the same blocking call once more */
-    {   static const char *at = (const char *)1; static int left = 5;   /* QRX_W64_STACK_AT=api: its first 5 calls with the call stack */
+    {   static const char *at = (const char *)1; static int left = 5; { const char *e = getenv("QRX_W64_STACK_N"); if (e && left == 5 && at == (const char *)1) left = atoi(e); }   /* QRX_W64_STACK_AT=api: its first 5 calls with the call stack */
         if (at == (const char *)1) at = getenv("QRX_W64_STACK_AT");
         static int tidf = -1; if (tidf < 0) tidf = getenv("QRX_W64_STACK_TID") ? (int)strtol(getenv("QRX_W64_STACK_TID"), NULL, 16) : 0;
-        if (at && left > 0 && !retry && !strcmp(at, g_stub[k].name) && (!tidf || (g_cur && (int)g_cur->tid == tidf))) { left--; qw_log(w, "%s(%llx, %llx, %llx, %llx), thread %x:", at, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], g_cur ? g_cur->tid : 0); log_stack(w, c); }
+        static long skip = -1; if (skip < 0) skip = getenv("QRX_W64_STACK_SKIP") ? atol(getenv("QRX_W64_STACK_SKIP")) : 0;   /* ...after this many */
+        if (at && left > 0 && !retry && !strcmp(at, g_stub[k].name) && (!tidf || (g_cur && (int)g_cur->tid == tidf)) && skip-- <= 0) { left--; qw_log(w, "%s(%llx, %llx, %llx, %llx), thread %x:", at, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], g_cur ? g_cur->tid : 0); log_stack(w, c); }
     }
     if (g_cur) g_cur->blocked = 0;
     if (g_stub[k].ov) {

@@ -105,7 +105,7 @@ mit Event und Completion Port, `AcceptEx`/`ConnectEx`/`DisconnectEx` (auch über
 `SSL_CERT_FILE`, sonst `/etc/ssl/certs/ca-certificates.crt`). `QRX_W64_NETTRACE=1` protokolliert die Sockets.
 
 Diagnose: `-v` (Fenster, Thread-Namen, Prozessende mit Stack, Heap-Stand), `QRX_W64_PROGRESS=1|2`
-(Threads alle 30 s, mit 2 auch ihre Stacks), `QRX_W64_STACK_AT=api` und `QRX_W64_STACK_TID=tid`
+(Threads alle 30 s, mit 2 auch ihre Stacks), `QRX_W64_STACK_AT=api` und `QRX_W64_STACK_TID=tid` (mit `QRX_W64_STACK_SKIP=n` erst nach n Aufrufen, `QRX_W64_STACK_N=k` Stacks statt 5)
 (Aufrufstacks einer API), `QRX_W64_BREAK=adresse`, `QRX_W64_PROF=1`, `QRX_W64_IOTRACE=1`,
 `QRX_W64_WINRT_TRACE=Klasse`, `QRX_W64_EXIT_AFTER=s` (z. B. für gprof), `QRX_WIN_LOG_MAX` (MB).
 Chromiums eigenes Log: `--log-severity=verbose`.
