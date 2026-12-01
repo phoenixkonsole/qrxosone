@@ -610,8 +610,15 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
         qrx_mos_wr8(m, s + 531, 50);
         qrx_mos_wr32(m, s + 568, 709379);  /* EClockFrequency */
         qrx_mos_wr32(m, s + 62, m->heap_hi);   /* MaxLocMem */
-        for (i = 0; i < m->nlibs; i++)
-            add_tail(m, s + 378, m->libs[i].base);
+        for (i = 0; i < m->nlibs; i++) {
+            /* devices in DeviceList: AmigaOS 4 programs find timer.device's base there for ITimer */
+            const char *n = m->libs[i].def->name;
+            size_t nl = strlen(n);
+            int dev = nl > 7 && !strcmp(n + nl - 7, ".device");
+            if (dev)
+                qrx_mos_wr8(m, m->libs[i].base + 8, 3);   /* NT_DEVICE */
+            add_tail(m, s + (dev ? 350 : 378), m->libs[i].base);
+        }
     }
 
     /* EmulHandle. */
@@ -1339,6 +1346,10 @@ void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs)
     if (i == m->cur) {
         m->sig_recvd |= sigs;
         qrx_mos_wr32(m, task + 26, m->sig_recvd);
+        /* the current task may be the one that blocked while the scheduler looks for the next
+         * (its state was saved): there the signal must wake it too */
+        m->tasks[i].sig_recvd |= sigs;
+        wake_if_signalled(m, i);
         return;
     }
     m->tasks[i].sig_recvd |= sigs;
@@ -1658,6 +1669,8 @@ static int pick_next(qrx_mos_t *m, int include_cur)
     for (;;) {
         uint64_t first = qrx_mos_timers(m), now = qrx_mos_now_ms();
         uint32_t k;
+        if (m->idle_pump)
+            m->idle_pump(m);
         for (k = 1; k <= QRX_MOS_MAX_TASKS; k++) {
             int i = (int)((m->cur + k) % QRX_MOS_MAX_TASKS);
             qrx_mos_task_t *t = &m->tasks[i];
@@ -1681,10 +1694,12 @@ static int pick_next(qrx_mos_t *m, int include_cur)
          * pump otherwise runs only at the end of a time slice, which tasks
          * that mostly wait never complete: BlueFox never saw an IDCMP) */
         {
-            int windows = m->gui && qrx_mos_gui_active(m);
+            int windows = (m->gui && qrx_mos_gui_active(m)) || m->idle_pump;
             struct timespec ts;
             uint64_t d;
-            if (windows && qrx_mos_gui_pump(m) > 0)
+            if (m->idle_pump && m->idle_pump(m) > 0)
+                continue;
+            if (m->gui && qrx_mos_gui_active(m) && qrx_mos_gui_pump(m) > 0)
                 continue;
             if (!first && !windows)
                 return -1;
@@ -1872,6 +1887,8 @@ static int exec_loop(qrx_mos_t *m)
                         }
                         if (m->trace)
                             qrx_mos_log(m, "task %d ended", m->cur);
+                        if (m->tasks[m->cur].death_sigs)
+                            qrx_mos_signal(m, m->tasks[m->cur].death_task, m->tasks[m->cur].death_sigs);
                         free_task(m, m->cur);
                         m->block = 0;
                         {

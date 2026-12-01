@@ -57,27 +57,49 @@ Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
 
 ## Spotify (Stand 2026-12-01)
 
-Der Spotify-Installer (`SpotifyFullSetupX64.exe`) läuft vollständig durch. `Spotify.exe --no-sandbox`
-läuft auf qrx-win64 durch den CEF-Start und Chromiums Browser-Initialisierung (Fenster,
-DirectWrite-Schriften, Netzwerkdienst-Setup, Profil unter `C:\users\qrx\AppData\Local\Spotify`) bis in
-Spotifys eigenen Code (Spotify.dll). Neu dafür:
+Der Spotify-Installer (`SpotifyFullSetupX64.exe`) läuft vollständig durch. Spotify selbst läuft so:
 
-* **DirectWrite** (`win64/dwrite.inc`, mit FreeType, Build mit `-DQRX_FREETYPE -lfreetype`):
-  Factory, Systemschriften des Hosts unter Windows-Familiennamen (Segoe UI, Arial, Times New Roman,
-  Consolas, ... auf Noto/Liberation/DejaVu), Font/FontFace (Metriken, Glyph-Indizes, Tabellen,
-  Outlines an `ID2D1SimplifiedGeometrySink`), Glyph-Run-Analyse mit FreeType-Rasterung,
-  Font-Fallback, GDI-Interop, eigene Font-Loader des Programms (Webfonts).
-* **I/O Completion Ports** (`CreateIoCompletionPort`, `Post/GetQueuedCompletionStatus(Ex)`) und
-  **Named Pipes im Prozess** (`win64/pipes.inc`): overlapped `ReadFile`/`WriteFile`,
-  `ConnectNamedPipe`, `GetOverlappedResult`, `CancelIo(Ex)` für Chromiums Mojo.
-* 64-Bit-`Get/SetWindowLongPtr`, Fenster-Thread- und Prozess-IDs passend zur Brücke, Zeiger aus
-  Alias-Fenstern in Rückrufen zurück auf die Originaladresse.
-* ACLs (`InitializeAcl`, `AddAccessAllowedAce(Ex)`, `AddMandatoryAce`, `GetAce`, ...),
-  `SHGetKnownFolderPath`, `CoTaskMem*`, `EnumDisplayMonitors`, `CoGetObjectContext`,
-  `CoGetApartmentType`, WinRT-`BluetoothAdapter` (kein Adapter, als sofort fertige
-  `IAsyncOperation`), Versionsressourcen im echten Layout (Kern-DLLs melden 10.0.19041),
-  `GetTempPath2W`, 1024 Sync-Handles.
-* Laufwerk C: wird erkannt, wenn ein Programm unter `users\<name>`, `Program Files` oder
-  `ProgramData` liegt (oder per `QRX_WIN_DRIVE_C=<ordner>`).
+```
+QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe \
+    --no-sandbox --single-process --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+    --disable-gpu-compositing --ipc-connection-timeout=3600
+```
 
-Nächster Schritt: `Windows.Web.Http.HttpClient` (WinRT), über das Spotify Anfragen stellt.
+* `--single-process`: Renderer, GPU, Viz, Netzwerkdienst und Utility-Prozesse laufen als Threads im selben
+  Prozess (rund 85 Threads); Kindprozesse über Prozessgrenzen gibt es noch nicht.
+* ANGLE ist in libcef eingebaut; `--use-angle=swiftshader` rendert über `vk_swiftshader.dll`, das Spotify
+  mitliefert (Vulkan auf der CPU), ohne D3D11.
+* `QRX_W64_TIME_SCALE`: Die Uhr des Programms (QPC, GetTickCount, alle Timeouts) läuft langsamer als die
+  echte, damit feste Zeitgrenzen (Chromium: 15 s bis ein Kindthread verbunden ist) auf der emulierten
+  Maschine reichen. Die Wanduhr bleibt echt.
+
+Stand: Chromium startet vollständig (Profil, SQLite-Datenbanken, Caches, Mojo), Spotify lädt seine
+Oberfläche (`Apps/login.spa`), der Renderer führt das JavaScript aus (Milliarden Instruktionen). Das
+Hauptfenster wird angelegt, aber noch nicht gezeigt: Spotify wartet danach auf etwas, das noch fehlt.
+Netzwerk gibt es in der Sandbox nicht (Winsock der HLE läuft über die ARMithlon-Door); HTTP über WinRT
+wird mit 503 beantwortet.
+
+Neu in der Brücke und der HLE dafür:
+
+* **DirectWrite** (`win64/dwrite.inc`, mit FreeType, Build mit `-DQRX_FREETYPE -lfreetype`): Factory,
+  Systemschriften des Hosts unter Windows-Namen, Font/FontFace, Glyph-Run-Analyse, Outlines, Fallback,
+  GDI-Interop, eigene Font-Loader (Webfonts), Number Substitution.
+* **Warten wie unter Windows**: eine Sync-Implementierung (compat.c) mit W/Ex-Formen, Waitable Timern,
+  Mutex-Besitzern und Handle-Referenzen; echtes Blockieren in `WaitFor*`, `MsgWaitForMultipleObjects(Ex)`,
+  `WSAWaitForMultipleEvents` über den kooperativen Scheduler; Fensternachrichten, Timer und WM_PAINT gehen an
+  den Thread, dem das Fenster gehört.
+* **I/O Completion Ports** und **Named Pipes im Prozess** (`win64/pipes.inc`) mit overlapped I/O.
+* **Sections** mit Zugriffsrechten pro Handle und eigenen Adressen je View (Alias-Seiten), Referenzzählung;
+  `VirtualAlloc2` (Ausrichtung, Platzhalter); `VirtualQuery` für Thread-Stacks und Images.
+* **WinRT**: `HttpClient`/`Uri`/`HttpStringContent`, `BluetoothAdapter`, Media-Transport-Controls und
+  Timeline-Properties als „akzeptierende“ Klassen (`win64/winrt_accept.inc`), `CoGetObjectContext`.
+* 256 Threads mit Wiederverwendung, 64-Bit-`Get/SetWindowLongPtr`, ACLs, SDDL-SIDs, Known Folders,
+  `ReadFile`/`WriteFile` an OVERLAPPED-Offsets (SQLite), Versionsressourcen im Windows-Layout, Laufwerk C:
+  aus dem Installationsort, Log-Grenze (`QRX_WIN_LOG_MAX`).
+
+Diagnose: `-v` protokolliert Fenster, Thread-Namen, Prozessende mit Stack; `QRX_W64_PROGRESS=1` zeigt alle
+30 s, wo jeder Thread steht; `QRX_W64_IOTRACE=1` die Pipe- und IOCP-Abläufe; `QRX_W64_WINRT_TRACE=Klasse`
+ein Spurobjekt für fehlende WinRT-Klassen.
+
+Nächste Schritte: herausfinden, worauf Spotify vor dem Zeigen des Fensters wartet; Leistung (x86-64-JIT,
+die Emulation ist für Chromium noch sehr langsam).
