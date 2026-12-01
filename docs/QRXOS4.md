@@ -255,3 +255,38 @@ OpenWindowTagList got none of them. The taskbar shows the windows' titles now
 OpenD2K and Dune 2000 data: OpenD2K has no support for the 1998 demo; it takes the "Dune 2000
 Gruntmods Edition" installer, an installed "Dune 2000" folder or a PS1 disc image. The installer
 is on gruntmods.com, which this environment's network does not reach.
+
+### MUI on Zune (2026-12-01, in progress)
+
+In QRX OS One 64 the MUI calls of AmigaOS 4 programs now go to QRXMorphOS' MUI bridge
+(`qrx_mos_mui.c`), which puts them on Zune, AROS' MUI (`qrx_os4_boopsi.c`, `#ifdef __AROS__`):
+
+- IMUIMaster's slots (the AmigaOS 4 MUI SDK: Obtain, Release, Expunge, Clone, then muimaster's
+  vectors in order, each with its varargs twin: 4 MUI_NewObjectA, 5 MUI_NewObject ... 21
+  MUI_CreateCustomClass, 22 MUI_DeleteCustomClass, 23/24 MUI_MakeObject(A)) call muimaster's
+  vectors of QRXMorphOS; on the host (no Zune) the old stand-in stays.
+- IDoMethod(A), IDoSuperMethod(A), ICoerceMethod(A), DoGadgetMethodA, SetAttrs(A),
+  SetGadgetAttrs(A), GetAttr and NewObject(A) on Zune's proxies and on the program's MUI classes
+  go to the bridge's dispatcher; NextObject walks guest lists.
+- The program's classes (MUI_CreateCustomClass) keep their dispatcher, a PowerPC function
+  (class, object, message): `qrx_mos_call_68k` calls hooks and dispatchers without a trap word
+  that way for AmigaOS 4 programs (MorphOS programs are unchanged).
+- MUIO_MenustripNM is built from the NewMenu array as Menustrip, Menu and Menuitem objects.
+- Worked around in QRXOS4 for now (reported to the MorphOS side): OM_NEW sent by a dispatcher
+  with its own tags in front (DoSuperNew) gets 0 from the bridge, so Zune's own OM_NEW goes on
+  and the dispatcher's tags are lost; MUIV_List_ConstructHook/DestructHook_String (-1) would
+  become a guest hook at 0xFFFFFFFF and are left out (Zune's List keeps the strings' pointers);
+  MUIA_Group_ChildList, MUIA_Family_List and MUIA_Application_WindowList give Zune's own lists,
+  which a guest cannot walk (an empty list instead).
+
+The system needed: Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup,
+Title, Dtpic, NList.mcc...: `build-linux.sh` builds them, `build-qrxos64.sh` copies them to
+`SYS:Classes/Zune` and adds SYS:Classes to LIBS:, as AROS' Startup-Sequence does) and
+coolimages.library, without which muimaster.library does not open. The muimaster.library of the
+prebuilt AROS of 2026-11-30 lacks the STACKED patch (Area's OM_NEW fails); the one of
+2026-11-29 works, with that kickstart's commodities.library.
+
+State: LumiGram (OS4Depot) creates its application, its 24 custom classes, menus, groups and
+windows on Zune and then stops in Zune's Listview; Installer LG creates its window objects and
+stops in intuition's GetAttr called by a Zune Group (a child the bridge gives as a bad host
+pointer). No MUI window of an AmigaOS 4 program is on the screen yet.
