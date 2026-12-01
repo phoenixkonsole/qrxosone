@@ -2088,7 +2088,11 @@ FN(c_FindFirstFileA) {
         wr_str(w, a[1] + 44, 260, b);
         return FIND_FAKE;
     }
-    return call_api(w, "files-next", "FindFirstFileA", a);
+    {
+        uint32_t r = call_api(w, "files-next", "FindFirstFileA", a);
+        if (w->verbose && r == 0xFFFFFFFFu) qw_log(w, "FindFirstFile(%s): nothing found", p);
+        return r;
+    }
 }
 FN(c_FindClose) {
     if (a[0] == FIND_FAKE) return 1;
@@ -2257,6 +2261,7 @@ FN(c_SetPriorityClass) { (void)w; g_prio_class = a[1]; return 1; }
 FN(c_GetPriorityClass) { UNUSED; return g_prio_class; }
 /* A process handle is not a thread: real Windows fails, and Fury3, which passes
  * GetCurrentProcess() by mistake, reads success here as an error. */
+FN(c_SetThreadAffinityMask) { (void)w; (void)a; return 1; }   /* the previous mask: one processor */
 FN(c_SetThreadPriority) { (void)w; if (a[0] == 0xFFFFFFFFu) return 0; g_thread_prio = a[1]; return 1; }
 FN(c_GetThreadPriority) { UNUSED; return g_thread_prio; }
 /* A movable block that is no longer locked: 0, and no error. */
@@ -2385,6 +2390,7 @@ const qhle qw_compat[] = {
     /* threads and synchronisation */
     K("CreateThread", qw_api_CreateThread, 6), K("ExitThread", qw_api_ExitThread, 1), K("ResumeThread", qw_api_ResumeThread, 1),
     K("SuspendThread", qw_api_SuspendThread, 1), K("TerminateThread", qw_api_TerminateThread, 2), K("GetExitCodeThread", qw_api_GetExitCodeThread, 2),
+    K("SetThreadAffinityMask", c_SetThreadAffinityMask, 2),
     K("SetThreadPriority", c_SetThreadPriority, 2), K("GetThreadPriority", c_GetThreadPriority, 1), K("GetPriorityClass", c_GetPriorityClass, 1), K("SetPriorityClass", c_SetPriorityClass, 2), K("GlobalUnlock", c_GlobalUnlock, 1),
     K("CreateEventA", c_CreateEventA, 4), K("CreateMutexA", c_CreateMutexA, 3), K("CreateSemaphoreA", c_CreateSemaphoreA, 4),
     K("CreateEventW", c_CreateEventW, 4), K("CreateEventExW", c_CreateEventExW, 4), K("CreateMutexW", c_CreateMutexW, 3), K("CreateMutexExW", c_CreateMutexExW, 4),
