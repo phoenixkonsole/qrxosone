@@ -2531,7 +2531,8 @@ FN(u_LoadImageW) {
 }
 FN(u_DestroyIcon) { UNUSED; return 1; }
 FN(u_SetCursor) { UNUSED; return 0; }
-FN(u_ShowCursor) { UNUSED; return 1; }
+/* The display counter (0 with a mouse): games loop "while (ShowCursor(FALSE) >= 0)", MDK too */
+FN(u_ShowCursor) { static int count; (void)w; count += a[0] ? 1 : -1; return (uint32_t)count; }
 FN(u_GetCursorPos) { WR32(a[0], (uint32_t)w->mouse_x); WR32(a[0] + 4, (uint32_t)w->mouse_y); return 1; }
 FN(u_MessageBoxW) {
     wchar16 t[1024], c[256];
