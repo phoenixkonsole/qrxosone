@@ -334,6 +334,10 @@ together both initialised it; the second wiped out the first one's ownership. No
 valid (`ln_Type = NT_SIGNALSEM`) only after all its fields are written. `build-pthread.sh` puts the library into
 the SDK; programs need only a relink.
 
+Found independently by the PawOffice session (0fd8311: the alert 0x81000008 in document conversions on two cores);
+its patch sections and these were both in the patch after a merge, which then no longer applied. Only this
+version is kept (it also covers rwlocks and makes the semaphore valid last).
+
 Still open in exec: `ReleaseSemaphore` raises its alerts while it holds `ExecSemaphoreLock`, so any
 `AN_SemCorrupt` stops the whole machine instead of showing a requester.
 
