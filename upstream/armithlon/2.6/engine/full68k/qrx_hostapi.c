@@ -40,7 +40,7 @@ const QRXHostApi *qrx_hostapi_find(const char *name){
             if(!strcmp(f->name,plain)){
                 /* the import says how many bytes the callee pops; trust it over the table, or the
                    stack is off by the difference after every call */
-                if(bytes>=0&&f->nargs>0&&f->nargs*4!=bytes){
+                if(bytes>=0&&f->nargs*4!=bytes){
                     static QRXHostApi fixed[64];
                     static unsigned nfixed;
                     for(unsigned i=0;i<nfixed;i++)if(fixed[i].fn==f->fn&&fixed[i].nargs*4==bytes)return &fixed[i];

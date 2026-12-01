@@ -228,6 +228,13 @@ int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume)
 }
 static uint32_t wait_many(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms)
 {
+    static int wlog = -1;
+    if (wlog < 0) wlog = getenv("QRX_WAIT_LOG") != NULL;
+    if (wlog) {
+        qsync *s = sync_of(hs[0]);
+        qw_log(w, "wait tid %u n %u h0 %08x type %d count %d owner %u ms %u", me_id(), n, hs[0],
+               s ? s->type : -1, s ? (int)s->count : 0, s ? s->owner : 0, ms);
+    }
     uint64_t end = ms == 0xFFFFFFFFu ? 0 : w->be->now(w) + ms;
     uint32_t i;
     for (;;) {

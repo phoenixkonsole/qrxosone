@@ -429,6 +429,7 @@ static void button_paint(qwin *w, qwnd *x, uint32_t hdc)
 static void notify_parent(qwin *w, qwnd *x, uint32_t code)
 {
     qwnd *p = W(w, x->parent);
+    if (w->verbose > 1) qw_log(w, "control %x (id %d) notifies %x: code %u", x->h, (int)x->id, p ? p->h : 0, code);
     if (p) win_send(w, p->h, WM_COMMAND, (code << 16) | (x->id & 0xFFFF), x->h);
 }
 
@@ -1640,6 +1641,7 @@ static void mouse_event(qwin *w, qwnd *top, int type, int x, int y, int button)
             if (c->used && !c->destroyed && (c->tme & 2) && c != tgt) { c->tme = 0; win_post(w, c->h, WM_MOUSELEAVE, 0, 0); }
         }
     }
+    if (w->verbose > 1 && type != QE_MOUSEMOVE) qw_log(w, "mouse %x -> %x (capture %x) at %d,%d", msg, tgt->h, w->capture, lx, ly);
     win_post(w, tgt->h, msg, mk, ((uint32_t)(uint16_t)ly << 16) | (uint16_t)lx);
 }
 
@@ -1848,15 +1850,60 @@ static int script_event(qwin *w, qevent *ev)
     case QE_CLICKID: {
         qwnd *c = top ? find_ctl(w, top, (uint32_t)ev->id) : NULL;
         int ax, ay;
-        if (!c) { qw_log(w, "script: control %d not found in the active window", ev->id); w->expect_fail++; return 1; }
+        if (!c) {
+            /* deeper down (an MFC form view inside an MDI child): any visible control with that id,
+               clicked through its top-level window */
+            int i;
+            for (i = 1; i < QW_MAXWND && !c; i++) {
+                qwnd *x = &w->wnd[i], *t = x;
+                if (!x->used || x->destroyed || !(x->style & WS_CHILD) || x->id != (uint32_t)ev->id || !x->visible) continue;
+                while (t && (t->style & WS_CHILD)) t = W(w, t->parent);
+                if (t && t->visible && t->enabled) { c = x; top = t; }
+            }
+        }
+        if (!c) {
+            int i;
+            qw_log(w, "script: control %d not found in the active window", ev->id); w->expect_fail++;
+            if (w->verbose) for (i = 1; i < QW_MAXWND; i++) {
+                qwnd *x = &w->wnd[i];
+                if (x->used && !x->destroyed && (x->style & WS_CHILD)) qw_log(w, "  child %x of %x: id %d%s", x->h, x->parent, (int)x->id, x->visible ? "" : " (hidden)");
+            }
+            return 1;
+        }
         win_abs_origin(w, c, &ax, &ay);
-        mouse_event(w, top, QE_MOUSEDOWN, ax + c->cw / 2, ay + c->ch / 2, 1);
-        mouse_event(w, top, QE_MOUSEUP, ax + c->cw / 2, ay + c->ch / 2, 1);
+        if (w->verbose) qw_log(w, "script: clickid %d -> window %x in %x at %d,%d", ev->id, c->h, top->h, ax + c->cw / 2, ay + c->ch / 2);
+        if (ax + c->cw / 2 < top->cw && ay + c->ch / 2 < top->ch && ax >= 0 && ay >= 0) {
+            mouse_event(w, top, QE_MOUSEDOWN, ax + c->cw / 2, ay + c->ch / 2, 1);
+            mouse_event(w, top, QE_MOUSEUP, ax + c->cw / 2, ay + c->ch / 2, 1);
+        } else {                                  /* outside the window's client: straight to the control */
+            uint32_t lp = ((uint32_t)(uint16_t)(c->ch / 2) << 16) | (uint16_t)(c->cw / 2);
+            win_post(w, c->h, WM_LBUTTONDOWN, 1, lp);
+            win_post(w, c->h, WM_LBUTTONUP, 0, lp);
+        }
         return 1; }
     case QE_SNAP:
         user_render_all(w);
         if (user_snapshot(w, ev->arg)) qw_log(w, "snapshot %s", ev->arg);
         return 1;
+    case QE_SETTEXT: {
+        int i;
+        for (i = 1; i < QW_MAXWND; i++) {
+            qwnd *x = &w->wnd[i];
+            if (x->used && !x->destroyed && (x->style & WS_CHILD) && x->id == (uint32_t)ev->id) {
+                wchar16 t[256];
+                uint32_t g = qw_alloc(w, 512);
+                a2w(t, ev->arg, 256);
+                qw_wr_wstr(w, g, t, 256);
+                qw_log(w, "script: settext %d (window %x) \"%s\"", ev->id, x->h, ev->arg);
+                win_send(w, x->h, WM_SETTEXT, 0, g);    /* inside, messages carry UTF-16 */
+                qw_free(w, g);
+                /* as typing would: the parent hears of the change (CBN_EDITCHANGE / EN_CHANGE) */
+                x = &w->wnd[i];
+                if (x->cls && (x->cls->builtin == B_COMBOBOX || x->cls->builtin == B_EDIT))
+                    win_send(w, x->parent, WM_COMMAND, ((x->cls->builtin == B_COMBOBOX ? 5u : 0x300u) << 16) | (x->id & 0xFFFF), x->h);
+            }
+        }
+        return 1; }
     case QE_TEXT: case QE_EXPECT: {
         qwnd *c = top ? (ev->id ? find_ctl(w, top, (uint32_t)ev->id) : top) : NULL;
         char t[512];
@@ -2186,10 +2233,13 @@ FN(h_MDIClientProc) {
         if (!c) { qw_log(w, "WM_MDICREATE: unknown class"); return 0; }
         mdi_str(w, RD32(mc + 4), title, QW_WTEXT);
         x = (int32_t)RD32(mc + 12); y = (int32_t)RD32(mc + 16); cx = (int32_t)RD32(mc + 20); cy = (int32_t)RD32(mc + 24);
+        uint32_t style = RD32(mc + 28) | WS_CHILD | WS_VISIBLE | 0x04000000u /* CLIPSIBLINGS */;
         if ((uint32_t)x == CW_USEDEFAULT) { x = 0; y = 0; }
         if ((uint32_t)cx == CW_USEDEFAULT || cx <= 0) { cx = cl->cw; cy = cl->ch; }
-        h = create_window(w, 0x40u /* WS_EX_MDICHILD */, c, title, RD32(mc + 28) | WS_CHILD | WS_VISIBLE | 0x04000000u /* CLIPSIBLINGS */,
-                          x, y, cx, cy, a[0], 0, RD32(mc + 8), mc);
+        /* A maximized child fills the client, its frame and caption outside it (Monster Truck
+           Madness lays out its 640x480 screens so) */
+        if (style & 0x01000000u) { style &= ~(0x00C00000u | 0x00040000u | 0x00800000u); x = 0; y = 0; cx = cl->cw; cy = cl->ch; }
+        h = create_window(w, 0x40u /* WS_EX_MDICHILD */, c, title, style, x, y, cx, cy, a[0], 0, RD32(mc + 8), mc);
         if (h) g_mdi_active = h;
         return h; }
     case 0x0221: if (a[2] == g_mdi_active) g_mdi_active = 0; { uint32_t b[1]; b[0] = a[2]; return u_DestroyWindow(w, b); }   /* WM_MDIDESTROY */
@@ -2221,11 +2271,13 @@ FN(u_GetMessageW) {
 }
 FN(u_PeekMessageW) {
     qmsg m;
-    int qh = w->qh, qt = w->qt;
     if (!user_pump(w, 0, &m, a[1])) return 0;
     put_msg(w, a[0], &m);
-    if (!(a[4] & 1)) {   /* PM_NOREMOVE: put posted messages back */
-        if (m.msg != WM_PAINT && m.msg != WM_TIMER && m.msg != WM_QUIT) { w->qh = qh; w->qt = qt; }
+    /* PM_NOREMOVE: the posted message goes back to the front. Only that one: the queue's end stays,
+       or what the pump itself posted (script input, MFC's modal dialogs polling) was lost. */
+    if (!(a[4] & 1) && m.msg != WM_PAINT && m.msg != WM_TIMER && m.msg != WM_QUIT) {
+        int p = (w->qh - 1 + QW_MAXQ) % QW_MAXQ;
+        w->q[p] = m; w->qh = p;
     }
     if (m.msg == WM_QUIT && (a[4] & 1)) w->quit_posted = 0;
     return 1;
@@ -2763,7 +2815,13 @@ FN(u_DialogBoxParamW) {
     return (uint32_t)run_modal(w, h);
 }
 FN(u_DialogBoxIndirectParamW) { uint32_t h = create_dialog(w, a[1], a[2], a[3], a[4], a[0]); return h ? (uint32_t)run_modal(w, h) : 0xFFFFFFFFu; }
-FN(u_EndDialog) { qwnd *x = W(w, a[0]); if (!x) return 0; x->modal_done = 1; x->modal_result = (int)a[1]; if (!w->modal_depth) win_destroy(w, x); return 1; }
+FN(u_ShowWindow);
+FN(u_EndDialog) { qwnd *x = W(w, a[0]); if (w->verbose) qw_log(w, "EndDialog(%x, %d), modal depth %d", a[0], (int)a[1], w->modal_depth); if (!x) return 0; x->modal_done = 1; x->modal_result = (int)a[1];
+    /* A dialog of CreateDialog is only hidden: its owner destroys it (MFC's DoModal runs its own
+       loop and calls DestroyWindow afterwards; destroying it here, inside its WM_CLOSE, sent MFC
+       round in ever deeper loops until Hellbender's stack ran out) */
+    if (!w->modal_depth) { uint32_t b[2]; b[0] = a[0]; b[1] = 0; u_ShowWindow(w, b); }
+    return 1; }
 FN(u_GetNextDlgTabItem) { return dlg_next_tab(w, a[0], a[1], a[2] != 0); }
 FN(u_GetNextDlgGroupItem) { return dlg_next_group(w, a[0], a[1], a[2] != 0); }
 FN(u_MapDialogRect) {
