@@ -1533,6 +1533,39 @@ static void mostrace(qrx_mos_t *m)
         }
         m->mostrace_done = end;
     }
+    /* The buffer is append-only (an atomic offset, entries past 256 KiB are
+     * dropped) and BlueFox's JIT start alone nearly fills it.  Find the
+     * offset word - a 32-bit value in the program's sections that keeps
+     * equalling the end of the entries - and rewind it after each read. */
+    if (!m->mostrace_off && end > 64 && m->mostrace_done == end) {
+        uint32_t i, n = 0;
+        if (!m->mostrace_ncand) {
+            for (k = 0; k < m->nsec && n < 32; k++) {
+                uint32_t a = (m->sec[k].base + 3u) & ~3u, e = m->sec[k].base + m->sec[k].size;
+                if (!m->sec[k].base || e > m->mem_size)
+                    continue;
+                for (; a + 4 <= e && n < 32; a += 4)
+                    if (qrx_mos_rd32(m, a) == end)
+                        m->mostrace_cand[n++] = a;
+            }
+            m->mostrace_ncand = n ? n : 0xFFFFFFFFu;   /* none: stop looking */
+        } else if (m->mostrace_ncand != 0xFFFFFFFFu) {
+            for (i = 0; i < m->mostrace_ncand; i++)
+                if (qrx_mos_rd32(m, m->mostrace_cand[i]) == end)
+                    m->mostrace_cand[n++] = m->mostrace_cand[i];
+            m->mostrace_ncand = n ? n : 0xFFFFFFFFu;
+            if (n == 1 && end != m->mostrace_cand_end) {
+                m->mostrace_off = m->mostrace_cand[0];
+                fprintf(stderr, "[mostrace] offset word at 0x%08x\n", m->mostrace_off);
+            }
+        }
+        m->mostrace_cand_end = end;     /* (the end the candidates were checked at) */
+    }
+    if (m->mostrace_off && qrx_mos_rd32(m, m->mostrace_off) == end && end > 9) {
+        memset(m->mem + m->mostrace_at + 9, 0, end - 9);
+        qrx_mos_wr32(m, m->mostrace_off, 9);
+        m->mostrace_done = 9;
+    }
 }
 
 /* --heartbeat: progress and the tasks every heartbeat_ms */

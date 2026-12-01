@@ -266,6 +266,7 @@ typedef struct qrx_mos {
     char tracelib[256];      /* --tracelib: trace only these libraries' calls */
     uint32_t bins[QRX_MOS_HEAP_BINS];   /* the heap's free blocks by size class */
     uint32_t mostrace_at, mostrace_done;
+    uint32_t mostrace_off, mostrace_cand[32], mostrace_ncand, mostrace_cand_end; /* its append offset, once found */
     uint64_t next_beat;
 } qrx_mos_t;
 
