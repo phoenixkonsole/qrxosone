@@ -3447,3 +3447,88 @@ const qrx_mos_libdef_t qrx_mos_diskfont_lib = {
     "diskfont.library", 51, 1, 64, diskfont_funcs,
     sizeof(diskfont_funcs) / sizeof(diskfont_funcs[0])
 };
+
+/* ------------------------------------------------------------ keymap.library
+ * MapRawKey(event A0, buffer A1, length D1, keymap A2) and MapRawKeyUCS4
+ * (V51, the same with 32-bit characters) on the host's keymap: the guest's
+ * InputEvent (class 4, subclass 5, code 6, qualifier 8, the dead-key bytes
+ * 10..13) becomes a host one.  AROS' keymaps give Latin-1 bytes, which the
+ * UCS4 form widens. */
+#ifdef __AROS__
+#include <proto/keymap.h>
+#include <devices/inputevent.h>
+static int raw_map(qrx_mos_t *m, char *out, int room)
+{
+    struct InputEvent ie;
+    uint32_t g = QRX_A(0);
+    if (!g || !qrx_mos_valid(m, g, 14) || room <= 0)
+        return 0;
+    memset(&ie, 0, sizeof(ie));
+    ie.ie_Class = qrx_mos_rd8(m, g + 4);
+    ie.ie_SubClass = qrx_mos_rd8(m, g + 5);
+    ie.ie_Code = qrx_mos_rd16(m, g + 6);
+    ie.ie_Qualifier = qrx_mos_rd16(m, g + 8);
+    ie.ie_position.ie_dead.ie_prev1DownCode = qrx_mos_rd8(m, g + 10);
+    ie.ie_position.ie_dead.ie_prev1DownQual = qrx_mos_rd8(m, g + 11);
+    ie.ie_position.ie_dead.ie_prev2DownCode = qrx_mos_rd8(m, g + 12);
+    ie.ie_position.ie_dead.ie_prev2DownQual = qrx_mos_rd8(m, g + 13);
+    if (!KeymapBase)
+        KeymapBase = OpenLibrary((CONST_STRPTR)"keymap.library", 36);
+    if (!KeymapBase)
+        return 0;
+    return (int)MapRawKey(&ie, (STRPTR)out, room, NULL);
+}
+#else
+/* no host keymap: the US layout's printable keys (raw codes 0x00-0x3F) */
+static int raw_map(qrx_mos_t *m, char *out, int room)
+{
+    static const char lower[] = "`1234567890-=\\ 0qwertyuiop[] 123asdfghjkl;'  456 zxcvbnm,./ .789";
+    static const char upper[] = "~!@#$%^&*()_+| 0QWERTYUIOP{} 123ASDFGHJKL:\"  456 ZXCVBNM<>? .789";
+    uint32_t g = QRX_A(0);
+    unsigned code, qual;
+    if (!g || !qrx_mos_valid(m, g, 10) || room <= 0 || qrx_mos_rd8(m, g + 4) != 1)
+        return 0;
+    code = qrx_mos_rd16(m, g + 6);
+    qual = qrx_mos_rd16(m, g + 8);
+    if (code & 0x80)
+        return 0;                       /* key up */
+    if (code == 0x40) { out[0] = ' '; return 1; }
+    if (code == 0x44 || code == 0x43) { out[0] = '\r'; return 1; }
+    if (code == 0x41) { out[0] = 8; return 1; }
+    if (code == 0x42) { out[0] = 9; return 1; }
+    if (code == 0x45) { out[0] = 27; return 1; }
+    if (code >= 0x40)
+        return 0;
+    out[0] = (qual & 3) ? upper[code] : lower[code];
+    return out[0] != ' ' ? 1 : 0;
+}
+#endif
+
+static uint32_t k_maprawkey(qrx_mos_t *m)
+{
+    char buf[64];
+    int n = raw_map(m, buf, (int)(QRX_D(1) < sizeof(buf) ? QRX_D(1) : sizeof(buf)));
+    if (n > 0 && qrx_mos_valid(m, QRX_A(1), (uint32_t)n))
+        memcpy(m->mem + QRX_A(1), buf, (size_t)n);
+    return (uint32_t)(int32_t)n;
+}
+
+static uint32_t k_maprawkeyucs4(qrx_mos_t *m)
+{
+    char buf[64];
+    int k, n = raw_map(m, buf, (int)(QRX_D(1) < sizeof(buf) ? QRX_D(1) : sizeof(buf)));
+    if (n > 0 && qrx_mos_valid(m, QRX_A(1), 4u * (uint32_t)n))
+        for (k = 0; k < n; k++)
+            qrx_mos_wr32(m, QRX_A(1) + 4u * (uint32_t)k, (uint8_t)buf[k]);
+    return (uint32_t)(int32_t)n;
+}
+
+static const qrx_mos_func_t keymap_funcs[] = {
+    { -42, "MapRawKey", k_maprawkey, 0 },
+    { -54, "MapRawKeyUCS4", k_maprawkeyucs4, 0 },
+    { -84, "", 0, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_keymap_lib = {
+    "keymap.library", 51, 0, 256, keymap_funcs, sizeof(keymap_funcs) / sizeof(keymap_funcs[0])
+};
