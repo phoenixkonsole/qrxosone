@@ -159,8 +159,9 @@ typedef struct {
     unsigned done;           /* instructions completed before it */
     int pend;                /* flags pending at that point */
     int xstate;              /* X then: 0 in RX only, 1 in both, 2 in memory only */
-    bool fpcc, fpiar;        /* FPSR's condition codes from d7 still to write; FPIAR still to write */
+    bool fpcc, fpiar;        /* FPSR's condition codes from d(fpcc_reg) still to write; FPIAR still to write */
     uint64_t fpiar_pc;
+    unsigned fpcc_reg;
     bool hflags, xh;         /* the flags (and X) still in the host's NZCV only, see T */
 } Stub;
 
@@ -184,9 +185,11 @@ typedef struct {
     int pend_undo;           /* pending flags when this instruction began, to go back to */
     bool xmem, xmem_undo;    /* see RX */
     bool xsync, xsync_undo;  /* the CCR in memory has RX's X too (nothing to write for it) */
-    /* FPU state not yet in qec64_cpu: FPSR's condition codes of the result in d7 (fpcc), FPIAR = fpiar_pc */
+    /* FPU state not yet in qec64_cpu: FPSR's condition codes of the result in d(fpcc_reg) (fpcc), FPIAR = fpiar_pc */
     bool fpcc, fpiar, fpcc_undo, fpiar_undo;
     uint64_t fpiar_pc, fpiar_pc_undo;
+    unsigned fpcc_reg, fpcc_reg_undo;   /* the host d register with the value fpcc is about */
+    uint32_t fpv, fpv_undo;  /* FPn's value is in d(16 + n) (written through), bit n; calls drop it */
     /* hflags: the pending ADD/SUB flags are in the host's NZCV, RFLAGS is older (no mrs yet); xh: so is X
      * (RX older). hsync writes both, which emit does before anything that changes NZCV. */
     bool hflags, xh, hflags_undo, xh_undo;
@@ -328,7 +331,7 @@ static void rev(T *t, unsigned rd, unsigned rn, unsigned s)
 static void leave_before(T *t, uint32_t *site)
 {
     if (t->nstub >= MAX_STUBS) { t->bad = true; return; }
-    t->stub[t->nstub++] = (Stub){ site, t->start, t->done, t->pend_start, t->xmem ? 2 : t->xsync ? 1 : 0, t->fpcc, t->fpiar, t->fpiar_pc, t->hflags, t->xh };
+    t->stub[t->nstub++] = (Stub){ site, t->start, t->done, t->pend_start, t->xmem ? 2 : t->xsync ? 1 : 0, t->fpcc, t->fpiar, t->fpiar_pc, t->fpcc_reg, t->hflags, t->xh };
 }
 static bool ordered(const T *t);
 /* The address in ra must be inside RAM for s bytes (s <= 8; RSIZE holds the RAM size minus 8,
@@ -844,7 +847,7 @@ static void fp_flush(T *t);
 static void call(T *t, void *fn, const unsigned *args, unsigned n)
 {
     lz_resolve(t);                             /* its register is gone after the call; RFLAGS (x24) is not */
-    fp_flush(t);                               /* d7 is gone too, and the helper may read FPSR or FPIAR */
+    fp_flush(t);                               /* the d registers are gone too, and the helper may read FPSR or FPIAR */
     unsigned stage[4], k = 0;                  /* the arguments through registers none of them is in */
     for (unsigned h = 15; k < n; h--) {
         bool arg = false;
@@ -856,6 +859,7 @@ static void call(T *t, void *fn, const unsigned *args, unsigned n)
     mov_imm(t, S0, (uint64_t)(uintptr_t)fn);
     emit(t, 0xD63F0000u | (S0 << 5));          /* blr */
     uncache_all(t);                            /* the call took x0-x17, and may have written guest registers */
+    t->fpv = 0;                                /* and d16-d23, and FP registers */
     t->alloc = 3;                              /* x0, x1 are the results */
     t->used = 0;
 }
@@ -1536,12 +1540,12 @@ static bool fp_native(unsigned om)
     default: return false;
     }
 }
-/* FPSR bits 27-24 (N Z I NAN) for the double in d7, as fp_setcc (a NaN is NAN alone; the whole top byte
+/* FPSR bits 27-24 (N Z I NAN) for the double in d<dreg>, as fp_setcc (a NaN is NAN alone; the whole top byte
  * is written); then FPIAR. Registers b, m, c, z, k are free temporaries. */
-static void fp_write(T *t, bool cc, bool iar, uint64_t pc, unsigned b, unsigned m, unsigned c, unsigned z, unsigned k)
+static void fp_write(T *t, bool cc, unsigned dreg, bool iar, uint64_t pc, unsigned b, unsigned m, unsigned c, unsigned z, unsigned k)
 {
     if (cc) {
-        emit(t, 0x9E660000u | (7u << 5) | b);    /* fmov b, d7 */
+        emit(t, 0x9E660000u | (dreg << 5) | b);  /* fmov b, d<dreg> */
         lsl_i(t, m, b, 1);                       /* without the sign */
         ubfx(t, c, b, 63, 1); lsl_i(t, c, c, 3); /* N */
         cmp_i(t, m, 0); cset(t, z, C_EQ); bfi(t, c, z, 2, 1);
@@ -1556,15 +1560,22 @@ static void fp_write(T *t, bool cc, bool iar, uint64_t pc, unsigned b, unsigned 
 static void fp_flush(T *t)
 {
     if (!t->fpcc && !t->fpiar) return;
-    if (t->fpcc) { unsigned b = tmp(t), m = tmp(t), c = tmp(t), z = tmp(t), k = tmp(t); fp_write(t, true, t->fpiar, t->fpiar_pc, b, m, c, z, k); }
-    else { unsigned k = tmp(t); fp_write(t, false, true, t->fpiar_pc, k, k, k, k, k); }
+    if (t->fpcc) { unsigned b = tmp(t), m = tmp(t), c = tmp(t), z = tmp(t), k = tmp(t); fp_write(t, true, t->fpcc_reg, t->fpiar, t->fpiar_pc, b, m, c, z, k); }
+    else { unsigned k = tmp(t); fp_write(t, false, 0, true, t->fpiar_pc, k, k, k, k, k); }
     t->fpcc = t->fpiar = false;
 }
 static void fp_iar(T *t) { t->fpiar = true; t->fpiar_pc = t->start; }
-/* opmode om on FP[dst] with the source in d0: the result into FP[dst], FPSR, FPIAR */
-static void fp_op(T *t, unsigned om, unsigned dst)
+/* FPn in d(16 + n), loaded once per block */
+static unsigned get_fp(T *t, unsigned n)
 {
-    uint32_t dy = 0, mo = 0;                     /* dyadic: d7 = d1 op d0; monadic: d7 = op d0 */
+    if (!(t->fpv >> n & 1)) { ldr_d(t, 16 + n, OFF_FP(n)); t->fpv |= 1u << n; }
+    return 16 + n;
+}
+/* opmode om on FP[dst] with the source in d<src>: the result into FP[dst] (its register and memory),
+ * FPSR and FPIAR later */
+static void fp_op(T *t, unsigned om, unsigned dst, unsigned src)
+{
+    uint32_t dy = 0, mo = 0;                     /* dyadic: d = d op s; monadic: d = op s */
     switch (om) {
     case 0x20: case 0x60: case 0x64: dy = 0x1E601800u; break;   /* FDIV */
     case 0x22: case 0x62: case 0x66: dy = 0x1E602800u; break;   /* FADD */
@@ -1575,11 +1586,13 @@ static void fp_op(T *t, unsigned om, unsigned dst)
     case 0x1A: case 0x5A: case 0x5E: mo = 0x1E614000u; break;   /* FNEG */
     default: mo = 0x1E604000u; break;                           /* FMOVE */
     }
-    if (dy) { ldr_d(t, 1, OFF_FP(dst)); emit(t, dy | (0u << 16) | (1u << 5) | 7u); }
-    else emit(t, mo | (0u << 5) | 7u);           /* d7 = op d0 */
-    if ((om & 0x44) == 0x40) { emit(t, 0x1E624000u | (7u << 5) | 3u); emit(t, 0x1E22C000u | (3u << 5) | 7u); }   /* to single and back */
-    str_d(t, 7, OFF_FP(dst));
-    t->fpcc = true;                              /* FPSR from d7 when someone looks */
+    unsigned d = 16 + dst;
+    if (dy) { get_fp(t, dst); emit(t, dy | (src << 16) | (d << 5) | d); }
+    else emit(t, mo | (src << 5) | d);
+    t->fpv |= 1u << dst;
+    if ((om & 0x44) == 0x40) { emit(t, 0x1E624000u | (d << 5) | 3u); emit(t, 0x1E22C000u | (3u << 5) | d); }   /* to single and back */
+    str_d(t, d, OFF_FP(dst));
+    t->fpcc = true; t->fpcc_reg = d;             /* FPSR from it when someone looks */
     fp_iar(t);
 }
 static int i_fpu(T *t)
@@ -1654,8 +1667,7 @@ static int i_fpu(T *t)
     if (kind == 0) {
         if (mode | reg) return 0;
         if (fp_native(w2 & 0x7F)) {
-            ldr_d(t, 0, OFF_FP((w2 >> 10) & 7));
-            fp_op(t, w2 & 0x7F, (w2 >> 7) & 7);
+            fp_op(t, w2 & 0x7F, (w2 >> 7) & 7, get_fp(t, (w2 >> 10) & 7));
             return 1;
         }
         fpu_call(t, (void *)h_fpu_rr, w2, -1, true, NULL);
@@ -1673,7 +1685,7 @@ static int i_fpu(T *t)
             if (n != 8) { e = tmp(t); sext(t, e, v, n); }
             emit(t, 0x9E620000u | (e << 5) | 0u);                  /* scvtf d0, e */
         }
-        fp_op(t, w2 & 0x7F, (w2 >> 7) & 7);
+        fp_op(t, w2 & 0x7F, (w2 >> 7) & 7, 0);
         return 1;
     }
     fpu_call(t, (void *)h_fpu_ea, w2 | wbit, (int)v, true, NULL);
@@ -1692,6 +1704,7 @@ static int translate_one(T *t)
     t->xmem_undo = t->xmem; t->xsync_undo = t->xsync;
     t->fpcc_undo = t->fpcc; t->fpiar_undo = t->fpiar; t->fpiar_pc_undo = t->fpiar_pc;
     t->hflags_undo = t->hflags; t->xh_undo = t->xh;
+    t->fpv_undo = t->fpv; t->fpcc_reg_undo = t->fpcc_reg;
     t->pfx = 0;
     uint16_t op;
     if (!code16(t, &op)) { t->pc = t->start; return 0; }
@@ -1726,7 +1739,7 @@ static int translate_one(T *t)
     if (res == 0 || t->bad) {                               /* undo this instruction's code */
         t->p = mark; t->nstub = nstub; t->pc = t->start; t->pend = t->pend_undo; t->xmem = t->xmem_undo; t->xsync = t->xsync_undo;
         t->fpcc = t->fpcc_undo; t->fpiar = t->fpiar_undo; t->fpiar_pc = t->fpiar_pc_undo;
-        t->hflags = t->hflags_undo; t->xh = t->xh_undo; t->bad = t->p >= t->j->end;
+        t->hflags = t->hflags_undo; t->xh = t->xh_undo; t->fpv = t->fpv_undo; t->fpcc_reg = t->fpcc_reg_undo; t->bad = t->p >= t->j->end;
         memcpy(t->cd, keep_cd, sizeof keep_cd); memcpy(t->ca, keep_ca, sizeof keep_ca); t->pin = keep_pin;   /* its loads are gone too */
         return 0;
     }
@@ -1926,6 +1939,7 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
     t.pend = PEND_ADD;
     t.xmem = false; t.xsync = false;              /* chained blocks come in here: X in RX, memory may be older */
     t.hflags = t.xh = false;
+    t.fpv = 0;
 #if defined(QRX_EC64_JIT_PROFILE)
     {   /* count the entries of the block (blocks[nblocks] is the one this becomes) */
         uint64_t *hits = &j->blocks[j->nblocks].hits;
@@ -1968,12 +1982,12 @@ static Block *translate(qec64_cpu *c, Jit *j, uint64_t pc)
             /* the checks of one instruction leave the same way: one stub for all of them */
             if (prev_stub && t.stub[i].pc == t.stub[i - 1].pc && t.stub[i].done == t.stub[i - 1].done &&
                 t.stub[i].pend == t.stub[i - 1].pend && t.stub[i].xstate == t.stub[i - 1].xstate &&
-                t.stub[i].hflags == t.stub[i - 1].hflags && t.stub[i].xh == t.stub[i - 1].xh && t.stub[i].fpcc == t.stub[i - 1].fpcc && t.stub[i].fpiar == t.stub[i - 1].fpiar && t.stub[i].fpiar_pc == t.stub[i - 1].fpiar_pc) { patch(t.stub[i].at, prev_stub); continue; }
+                t.stub[i].hflags == t.stub[i - 1].hflags && t.stub[i].xh == t.stub[i - 1].xh && t.stub[i].fpcc == t.stub[i - 1].fpcc && t.stub[i].fpiar == t.stub[i - 1].fpiar && t.stub[i].fpiar_pc == t.stub[i - 1].fpiar_pc && t.stub[i].fpcc_reg == t.stub[i - 1].fpcc_reg) { patch(t.stub[i].at, prev_stub); continue; }
             prev_stub = t.p;
             patch(t.stub[i].at, t.p);
             if (t.stub[i].hflags) hsync_form(&t, t.stub[i].pend, t.stub[i].xh);
             materialize_x(&t, t.stub[i].pend, t.stub[i].xstate);
-            fp_write(&t, t.stub[i].fpcc, t.stub[i].fpiar, t.stub[i].fpiar_pc, 0, 1, 2, 3, 4);   /* all temporaries are free in a stub */
+            fp_write(&t, t.stub[i].fpcc, t.stub[i].fpcc_reg, t.stub[i].fpiar, t.stub[i].fpiar_pc, 0, 1, 2, 3, 4);   /* all temporaries are free in a stub */
             mov_imm(&t, S0, t.stub[i].pc);
             str_x(&t, S0, RCPU, OFF_PC);
             add_i(&t, 0, RDONE, t.stub[i].done);
