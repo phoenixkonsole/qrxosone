@@ -1250,8 +1250,10 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
                             cnt++;
                         }
                 fprintf(stderr, "[gfx] after the hook: %u coloured pixels, rows %d..%u\n", cnt, (int)first, last);
+#ifndef __AROS__
                 if (getenv("QRX_OS4_HEADLESS_SERIES"))
                     hl_dump();
+#endif
             }
             qrx_mos_dealloc(m, msg);
             qrx_mos_dealloc(m, rp2);
