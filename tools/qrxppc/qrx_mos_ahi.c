@@ -16,6 +16,7 @@
  */
 #include "qrx_mos.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,9 +31,9 @@
 #define AHIR_VOLUME 68
 #define AHIR_POSITION 72
 
-#define AHIST_M8S 0u
-#define AHIST_S8S 1u
-#define AHIST_M16S 2u
+#define AHIST_M8S 0u          /* devices/ahi.h: M8S 0, M16S 1, S8S 2, S16S 3, M32S 8, S32S 10 */
+#define AHIST_M16S 1u
+#define AHIST_S8S 2u
 #define AHIST_S16S 3u
 #define AHIST_M32S 8u
 #define AHIST_S32S 10u
@@ -152,6 +153,13 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
         return -3;                              /* AHIE_BADSAMPLETYPE */
     if (freq < 1000u || freq > 192000u)
         freq = OUT_HZ;
+    if (getenv("QRX_AHI_DEBUG")) {
+        static unsigned shown;
+        if (shown++ < 8 || shown % 100 == 0)
+            fprintf(stderr, "[ahi] %llu ms: CMD_WRITE %u, type %u, %u Hz, %u bytes, volume %08x, position %08x, link %08x\n",
+                    (unsigned long long)qrx_mos_now_ms() % 1000000u, shown, type, freq, len, (unsigned)vol,
+                    (unsigned)pos, RD32(io + 76));
+    }
     in = len / (ch * bps);
     if (in && !qrx_mos_valid(m, data, in * ch * bps))
         return -3;

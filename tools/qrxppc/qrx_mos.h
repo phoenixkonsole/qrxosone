@@ -239,6 +239,8 @@ typedef struct qrx_mos {
     uint32_t forbid;
     uint32_t switches;
     uint32_t slice_used; /* instructions of the running slice */
+    uint32_t slice_calls;            /* library calls of the running slice */
+    uint64_t slice_ms;               /* when the running slice began (host ms) */
     void *gui;           /* qrx_mos_gui.c state */
     void *native;        /* qrx_mos_native.c: libraries loaded from files */
     void *mui;           /* qrx_mos_mui.c state */
