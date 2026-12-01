@@ -389,6 +389,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_muimaster_lib,   /* Zune: only in QRX OS One */
 #endif
     &qrx_mos_timer_dev,
+    &qrx_mos_ahi_dev,
 };
 
 const uint32_t qrx_mos_nlibraries =

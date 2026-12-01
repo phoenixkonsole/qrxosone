@@ -1639,6 +1639,8 @@ static void heartbeat(qrx_mos_t *m)
                 (unsigned long long)m->insns, m->lib_calls, m->switches, m->heap_used >> 10);
         {
             extern unsigned long qrx_mos_timer_units[8], qrx_mos_timer_long;
+            fprintf(stderr, "[beat] ahi.device: %lu frames at 48 kHz%s\n", qrx_mos_ahi_frames,
+                    qrx_mos_ahi_board() ? " (the board's audio ring)" : "");
             fprintf(stderr, "[beat] timer requests by unit: %lu %lu %lu %lu %lu %lu, %lu due in more than 10 s\n",
                     qrx_mos_timer_units[0], qrx_mos_timer_units[1], qrx_mos_timer_units[2],
                     qrx_mos_timer_units[3], qrx_mos_timer_units[4], qrx_mos_timer_units[5], qrx_mos_timer_long);
@@ -1669,6 +1671,7 @@ static int pick_next(qrx_mos_t *m, int include_cur)
     for (;;) {
         uint64_t first = qrx_mos_timers(m), now = qrx_mos_now_ms();
         uint32_t k;
+        int best = -1, best_pri = -129;
         if (m->idle_pump)
             m->idle_pump(m);
         for (k = 1; k <= QRX_MOS_MAX_TASKS; k++) {
@@ -1687,9 +1690,17 @@ static int pick_next(qrx_mos_t *m, int include_cur)
                 }
             }
             wake_if_signalled(m, i);
-            if (t->state == QRX_MOS_TASK_READY)
-                return i;
+            /* Exec's rule: the ready task of the highest priority (ln_Pri) runs, round robin
+             * among equals (SDL's audio thread has 15 and has to come before a program that
+             * draws without pause) */
+            if (t->state == QRX_MOS_TASK_READY &&
+                (best < 0 || (int8_t)qrx_mos_rd8(m, t->process + 9) > best_pri)) {
+                best = i;
+                best_pri = (int8_t)qrx_mos_rd8(m, t->process + 9);
+            }
         }
+        if (best >= 0)
+            return best;
         /* nobody can run: windows' IDCMP messages may wake someone (the
          * pump otherwise runs only at the end of a time slice, which tasks
          * that mostly wait never complete: BlueFox never saw an IDCMP) */
@@ -1723,6 +1734,7 @@ static void switch_to(qrx_mos_t *m, int i)
     load_task(m, i);
     m->switches++;
     m->slice_used = 0;
+    m->slice_ms = 0;
 }
 
 /* The current task blocked (m->block) or ended: run another one.
@@ -1776,6 +1788,7 @@ static int reschedule(qrx_mos_t *m)
     load_task(m, next);
     m->switches++;
     m->slice_used = 0;
+    m->slice_ms = 0;
     return 1;
 }
 
@@ -1850,6 +1863,16 @@ static int exec_loop(qrx_mos_t *m)
             }
         }
         m->slice_used += m->ppc.insns;
+        /* a slice also ends after 10 ms: a task that spends its time in library calls (drawing
+         * through AROS in QRX OS One 64) uses few PowerPC instructions and kept the others,
+         * SDL's audio thread among them, waiting for a quarter of a second */
+        if (st != QRX_PPC_OK && m->ntasks > 1 && (++m->slice_calls & 7u) == 0) {
+            uint64_t now = qrx_mos_now_ms();
+            if (!m->slice_ms)
+                m->slice_ms = now;
+            else if (now - m->slice_ms >= 10u && m->slice_used < TASK_SLICE)
+                m->slice_used = TASK_SLICE;
+        }
         /* time slice over (counted across library calls): round robin at
          * the top level */
         if (m->slice_used >= TASK_SLICE && m->depth == 0) {
@@ -1865,6 +1888,7 @@ static int exec_loop(qrx_mos_t *m)
              * elsewhere slept until their deadline instead of running on */
             int next = pick_next(m, 1);
             m->slice_used = 0;
+            m->slice_ms = 0;
             if (next >= 0)
                 switch_to(m, next);
             continue;

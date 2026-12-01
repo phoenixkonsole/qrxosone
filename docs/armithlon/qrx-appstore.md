@@ -43,12 +43,16 @@ Grenzen:
   mit `AROS.boot`, Kernelmodul `qrxsys`). Dann setzt `/qrx/session` `QRX_APPS_DIR=/data/qrx64/Apps`, und die
   Startup-Sequence weist `APPS:` auf `SYS:Apps`. Mit dem alten Image `QRXOS64.img` gibt es kein `APPS:`.
 
-## PawOffice (LibreOffice, QRX OS One 64, in Arbeit)
+## PawOffice (LibreOffice, QRX OS One 64)
 
 `tools/pawoffice/package-appstore.sh OUT 1` packt den Bau als `pawoffice-26.8.3.1-qrx64-1.tar.xz` mit dem Ordner
 `pawoffice/` (Startskript `Start`, `program/soffice.bin`, `share/`, DejaVu-Schriften); im Store als „PawOffice –
-basiert auf LibreOffice“. Die Katalogzeile bekommt `m68k64` als 14. Spalte. Installiert werden muss auf ein
-Dateisystem mit langen Namen (HostFS oder SFS, nicht FFS). Noch nicht im Katalog: Stand in `tools/pawoffice/README.md`.
+basiert auf LibreOffice“ in der Kategorie Work, mit eigenem Symbol (`icon_pawoffice.h`, aus
+`tools/pawoffice/branding/pawoffice-icon.svg`). Die Katalogzeile hat `m68k64` als 14. Spalte, die App erscheint also
+nur im App Store von QRX OS One 64. Das Archiv gehört an das Release `appstore-pawoffice-26.8.3.1-1` (bis dahin
+schlägt der Download fehl, und nichts wird installiert). Installiert werden muss auf ein Dateisystem mit langen
+Namen (HostFS oder SFS, nicht FFS). Die Oberfläche ist deutsch (`ENV:LANG` überschreibt das). Stand in
+`tools/pawoffice/README.md`.
 
 ## Sicherheit
 

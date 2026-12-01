@@ -186,6 +186,58 @@ Auf dem Pi 4 läuft der x86-Code über den AArch64-JIT der Tür und das Zeichnen
 Interpreter-Zahlen hier sind deshalb eine Obergrenze für die CPU-Kosten, kein Pi-Ergebnis. Einen
 x86-64-JIT gibt es nicht. Er würde nur Host-Builds und EC64 auf x86-PCs beschleunigen, nicht den Pi.
 
+## Die Demo-Sammlung vom Mac (classicdosgames.com), Stand 2026-12-01
+
+Die Demos aus `benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt` gibt es mit denselben
+Dateinamen auf classicdosgames.com. Getestet wurden die 3D-Titel im Host-Build (`qrx-win32-hg`,
+virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` bedienen, Bilder nach
+10/30/60/120/240 s und alle 100 Host-GPU-Frames). Die Programme gehören nicht ins Repository.
+
+| Demo | API | Mac (11/2026) | Jetzt |
+| --- | --- | --- | --- |
+| Tomb Raider II (2 Demos) | Direct3D | Fenster, kein Bild | **Spielt** in 3D |
+| Turok (D3D) `w95turokdemov101` | Direct3D | Absturz `004812e6` | **Spielt**: Intro, Menü, Level |
+| Turok 3Dfx `turok3dfx` | Glide 2 | Datei fehlt | **Spielt** über Glide |
+| Turok 2 | Glide 3 | – | **Spielt**: Intro, Level, Gegner, HUD (weiße Schatten-Quads offen) |
+| Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
+| MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
+| Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
+| Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | Hauptfenster mit Menü, wartet auf Rennstart |
+| Monster Truck Madness, Hellbender | Direct3D (DX3) | – | starten, Hellbender stürzt später ab |
+| Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl; das Level „Battle of Hoth“ startet im Test noch nicht |
+| Rogue Squadron | Direct3D 6 | schwarz | schwarz: wartet fast nur in `WaitForSingleObject` (Thread-Synchronisation) |
+| Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
+| Descent 3 Demo 2 | Glide/D3D/OpenGL | Meldung | Launcher; verlangt die Einrichtung im Setup |
+| Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
+
+### Behoben auf dem Weg
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/dx.c` | DirectInput zählt jetzt Tastatur, Maus und ein stehendes „QRX Gamepad“ auf (Turok 2 liest Joystick 0 beim Start). `GetDeviceIdentifier` schrieb 1072 Bytes in die 1064 von `DDDEVICEIDENTIFIER` und traf Turok 2s Rücksprungadresse. DirectDraw meldet mit der Host-GPU `DDCAPS_3D` |
+| `full68k/qrx_hostapi_glide.c` | Glide 3: `grGet` mit den richtigen Konstanten (`GR_PENDING_BUFFERSWAPS` war 256, Turok 2 wartete ewig; `GR_ZDEPTH_MIN_MAX`), `grVertexLayout`-IDs (RGB 0x20, PARGB 0x30, ST0 0x40, Q0 0x50), Farbformat aus `grSstWinOpen`, `grGetString`, `grQueryResolutions`. Glide 2: echter LFB (`grLfbLock/Unlock`, `grLfbWriteRegion/ReadRegion`), `grSstStatus`. Texturplätze hashen die ganze Adresse (NFS verlor Auto und Himmel) |
+| `full68k/qrx_hostapi.c` | Gleichnamige Funktionen mit anderer Argumentzahl (Glide 3 vs. 2): Die Suche wählt nach der Stdcall-Größe des Imports |
+| `win32/user.c`, `win32/compat.c` | `DefFrameProc`/`DefMDIChildProc`, eingebaute `MDIClient`-Klasse mit `WM_MDICREATE`, `ShowCursor`-Zähler (MDK), Desktop-Rechteck, `WINNLSEnableIME`, Snapshot riesiger Fenster |
+| `win32/kernel.c`, `win32/hle.c` | CPU-Fehler gehen an die SEH-Handler des Programms (VGA-Test bei `0xA0000` in Hellbender/MTM) |
+| `win32/gdi.c` | `GetObject` einer DIB-Section mit 84 Bytes |
+
+### Direct3D 3: Execute Buffers (`win32/dx.c`)
+
+`IDirect3D`, `IDirect3DDevice` (über `QueryInterface` der Render-Oberfläche mit der HAL-/RGB-/MMX-/
+Ramp-IID), `IDirect3DExecuteBuffer`, `IDirect3DMaterial`, `IDirect3DTexture` (v1), Matrix-Handles und
+Lichter. `Execute` interpretiert den Puffer im Gast: `PROCESSVERTICES` transformiert (und beleuchtet:
+Material, Umgebungslicht, gerichtete Lichter) mit den Matrizen *dieses* Moments, denn ein Puffer setzt
+oft zwischen Objekten die Weltmatrix um und zeichnet alle Dreiecke am Ende. Die Ergebnisse sind
+`D3DTLVERTEX`, die der Host wie bei DirectX 5 zeichnet (`D3DL_DrawIndexed2`). `STATERENDER` geht an
+`SetRenderState`, `STATETRANSFORM`/`STATELIGHT`/`MATRIXLOAD`/`MATRIXMULTIPLY`/`TEXTURELOAD` werden
+ausgeführt. Nicht umgesetzt: Clip-Status und Ausdehnungen (Verzweigungen werden nie genommen), Linien,
+Punkte, Spans. Außerdem: Mit aktivem Direct3D wird ein `Blt` mit Farb- oder Tiefenfüllung auf die
+Render-Oberfläche zum `Clear` auf der Host-GPU (Shadows löscht so).
+
+Offen: das Hoth-Level von Shadows, die Thread-Synchronisation von Rogue Squadron, Turok 2s weiße
+Schatten und der Absturz beim Beenden, Descent 3s Setup, Monster Truck Madness (Warndialog per Skript
+nicht bestätigt) und Hellbender (Absturz bei `00452cbd`).
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

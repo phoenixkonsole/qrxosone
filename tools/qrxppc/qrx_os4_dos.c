@@ -501,9 +501,12 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
     }
     if (!strcmp(name, "OBSOLETESeek")) {
         /* the classic Seek (-66): (fh, position, mode) -> old position */
-        uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), qrx_os4_arg(m, 2), qrx_os4_arg(m, 3), 0xFFFFFFFFu,
-                          0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
-        *r = qrx_os4_mos_call(m, "dos.library", -66, d, NULL);
+        /* (the registers set here: qrx_os4_mos_call takes 0xFFFFFFFF as "leave it", while
+         * OFFSET_BEGINNING is -1; it went as OFFSET_END from the call before) */
+        qrx_mos_setreg(m, QRX_MOS_EH_D(1), qrx_os4_arg(m, 1));
+        qrx_mos_setreg(m, QRX_MOS_EH_D(2), qrx_os4_arg(m, 2));
+        qrx_mos_setreg(m, QRX_MOS_EH_D(3), qrx_os4_arg(m, 3));
+        *r = qrx_os4_mos_call(m, "dos.library", -66, NULL, NULL);
         return 1;
     }
     if (!strcmp(name, "DupFileHandle")) {

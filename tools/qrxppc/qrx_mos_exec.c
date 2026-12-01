@@ -1209,14 +1209,9 @@ static uint64_t eclock_now(void)
 unsigned long qrx_mos_timer_units[8], qrx_mos_timer_long, qrx_mos_timer_task[32];   /* (--heartbeat) */
 
 static uint64_t timer_due_(qrx_mos_t *m, uint32_t io);
-static int is_ahi_write(qrx_mos_t *m, uint32_t io);
-static uint64_t ahi_due(qrx_mos_t *m, uint32_t io);
 static uint64_t timer_due(qrx_mos_t *m, uint32_t io)
 {
-    uint64_t due;
-    if (is_ahi_write(m, io))                 /* ahi.device's CMD_WRITE (see is_ahi_write) */
-        return ahi_due(m, io);
-    due = timer_due_(m, io);
+    uint64_t due = timer_due_(m, io);
     qrx_mos_timer_units[RD32(io + 24) & 7u]++;
     qrx_mos_timer_task[m->cur & 31]++;
     if (due > qrx_mos_now_ms() + 10000u)
@@ -1252,7 +1247,7 @@ static uint64_t timer_due_(qrx_mos_t *m, uint32_t io)
     return now + d;
 }
 
-static void reply_io(qrx_mos_t *m, uint32_t io)
+void qrx_mos_reply_io(qrx_mos_t *m, uint32_t io)
 {
     uint32_t port = RD32(io + 14);
     if (port)
@@ -1262,7 +1257,7 @@ static void reply_io(qrx_mos_t *m, uint32_t io)
 
 uint64_t qrx_mos_timers(qrx_mos_t *m)
 {
-    uint64_t now = qrx_mos_now_ms(), next = 0;
+    uint64_t now = qrx_mos_now_ms(), next = qrx_mos_ahi_pump(m);
     int i;
     for (i = 0; i < MAX_TIMERS; i++) {
         if (timers[i].m != m || !timers[i].io)
@@ -1271,7 +1266,7 @@ uint64_t qrx_mos_timers(qrx_mos_t *m)
             uint32_t io = timers[i].io;
             timers[i].io = 0;
             timers[i].m = NULL;
-            reply_io(m, io);
+            qrx_mos_reply_io(m, io);
         } else if (!next || timers[i].due < next) {
             next = timers[i].due;
         }
@@ -1302,38 +1297,11 @@ static int timer_pending(qrx_mos_t *m, uint32_t io)
     return -1;
 }
 
-static uint32_t ahi_base;                 /* the silent ahi.device (null_device) */
-
-/* AHIRequest (ahi.device CMD_WRITE): io_Actual 32, io_Length 36, io_Data 40, ahir_Type 60,
- * ahir_Frequency 64. There is no sound output here yet: the samples are taken and the request is
- * replied when they would have been played, so programs keep their timing. */
-static int is_ahi_write(qrx_mos_t *m, uint32_t io)
-{
-    uint32_t dev = RD32(io + 20);
-    return ahi_base && dev == ahi_base && qrx_mos_rd16(m, io + 28) == 3;
-}
-
-static uint64_t ahi_due(qrx_mos_t *m, uint32_t io)
-{
-    static const uint8_t frame[16] = { 1, 2, 2, 4, 0, 0, 0, 0, 4, 0, 8 };
-    uint32_t type = RD32(io + 60), freq = RD32(io + 64), len = RD32(io + 36), fb = type < 16 ? frame[type] : 0;
-    uint64_t ms;
-    if (!fb)
-        fb = 4;
-    if (freq < 1000u || freq > 200000u)
-        freq = 44100u;
-    ms = (uint64_t)len / fb * 1000u / freq;
-    if (ms > 10000u)
-        ms = 10000u;
-    WR32(io + 32, len);
-    return qrx_mos_now_ms() + ms;
-}
-
-/* requests replied later: timer.device's TR_ADDREQUEST and ahi.device's CMD_WRITE */
+/* requests replied later: timer.device's TR_ADDREQUEST (ahi.device: qrx_mos_ahi.c) */
 static int is_timer_add(qrx_mos_t *m, uint32_t io)
 {
     uint32_t dev = RD32(io + 20);
-    return (dev && dev == timer_base(m) && qrx_mos_rd16(m, io + 28) == 9) || is_ahi_write(m, io);
+    return dev && dev == timer_base(m) && qrx_mos_rd16(m, io + 28) == 9;
 }
 
 static void do_io(qrx_mos_t *m, uint32_t io)
@@ -1341,18 +1309,6 @@ static void do_io(qrx_mos_t *m, uint32_t io)
     uint32_t dev = RD32(io + 20);
     uint16_t cmd = qrx_mos_rd16(m, io + 28);
     qrx_mos_wr8(m, io + 31, 0);
-    if (ahi_base && dev == ahi_base) {
-        if (cmd == 3) {                       /* CMD_WRITE: as long as playing would take */
-            uint64_t due = ahi_due(m, io), now = qrx_mos_now_ms();
-            if (due > now) {
-                struct timespec ts;
-                ts.tv_sec = (time_t)((due - now) / 1000u);
-                ts.tv_nsec = (long)((due - now) % 1000u) * 1000000L;
-                nanosleep(&ts, NULL);
-            }
-        }
-        return;                               /* CMD_FLUSH, CMD_RESET, CMD_STOP, CMD_START...: done */
-    }
     if (dev && dev == timer_base(m)) {
         if (cmd == 9) { /* TR_ADDREQUEST, synchronous (DoIO with one task) */
             uint64_t due = timer_due(m, io), now = qrx_mos_now_ms();
@@ -1397,22 +1353,49 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
     return devs[i].base;
 }
 
+/* ahi.device's base: the library of that name, or (where the program's
+ * library table has none, as in QRXOS4) a device base of its own name */
+static uint32_t ahi_null;
+
+static uint32_t ahi_base(qrx_mos_t *m)
+{
+    uint32_t b = qrx_mos_find_lib(m, "ahi.device", 0);
+    if (!b) {
+        if (!ahi_null)
+            ahi_null = null_device(m, "ahi.device");
+        b = ahi_null;
+    }
+    return b;
+}
+
+static int is_ahi(qrx_mos_t *m, uint32_t io)
+{
+    uint32_t dev = RD32(io + 20);
+    return dev && (dev == qrx_mos_find_lib(m, "ahi.device", 0) || (ahi_null && dev == ahi_null));
+}
+
 static uint32_t f_opendevice(qrx_mos_t *m)
 {
     char name[64];
     uint32_t io = QRX_A(1);
     qrx_mos_str(m, QRX_A(0), name, sizeof(name));
-    if (strcmp(name, "timer.device") == 0) {
-        WR32(io + 20, timer_base(m));
+    if (!strcmp(name, "ahi.device") || !strcmp(name, "devs:ahi.device") || !strcmp(name, "DEVS:ahi.device")) {
+        /* the device interface (units 0-3) plays; AHI_NO_UNIT (255, the library
+         * interface) opens, but its functions have no sound */
+        if ((QRX_D(0) > 3u && QRX_D(0) != 255u) || !ahi_base(m)) {
+            qrx_mos_log(m, "OpenDevice(\"ahi.device\", %u): no such unit", QRX_D(0));
+            qrx_mos_wr8(m, io + 31, (uint8_t)-1);
+            return (uint32_t)-1;
+        }
+        WR32(io + 20, ahi_base(m));
         WR32(io + 24, QRX_D(0));
+        qrx_mos_log(m, "OpenDevice(\"ahi.device\", %u)%s", QRX_D(0),
+                    qrx_mos_ahi_board() ? ": the board's audio ring" : ": silent (no board)");
         qrx_mos_wr8(m, io + 31, 0);
         return 0;
     }
-    if (!strcmp(name, "ahi.device")) {
-        /* silent: see is_ahi_write */
-        if (!ahi_base)
-            ahi_base = null_device(m, name);
-        WR32(io + 20, ahi_base);
+    if (strcmp(name, "timer.device") == 0) {
+        WR32(io + 20, timer_base(m));
         WR32(io + 24, QRX_D(0));
         qrx_mos_wr8(m, io + 31, 0);
         return 0;
@@ -1433,13 +1416,60 @@ static uint32_t f_opendevice(qrx_mos_t *m)
 
 static uint32_t f_closedevice(qrx_mos_t *m)
 {
+    if (is_ahi(m, QRX_A(1)))
+        qrx_mos_ahi_close(m, QRX_A(1));
     WR32(QRX_A(1) + 20, 0xFFFFFFFFu);
     return 0;
+}
+
+/* DoIO of a sound: the requests that wait in DoIO (it runs again when woken) */
+static struct { qrx_mos_t *m; uint32_t io; } ahi_doio[16];
+
+static uint32_t ahi_doio_call(qrx_mos_t *m, uint32_t io)
+{
+    unsigned i, free_i = 16;
+    for (i = 0; i < 16; i++) {
+        if (ahi_doio[i].m == m && ahi_doio[i].io == io)
+            break;
+        if (!ahi_doio[i].io && free_i == 16)
+            free_i = i;
+    }
+    if (i == 16) {                              /* the first call */
+        if (!qrx_mos_ahi_begin(m, io))
+            return (uint32_t)(int32_t)(int8_t)qrx_mos_rd8(m, io + 31);
+        if (!qrx_mos_can_block(m) || free_i == 16) {
+            while (qrx_mos_ahi_pending(m, io)) {    /* (no other task: wait right here) */
+                struct timespec ts = { 0, 5000000L };
+                nanosleep(&ts, NULL);
+                qrx_mos_ahi_pump(m);
+            }
+        } else {
+            ahi_doio[free_i].m = m;
+            ahi_doio[free_i].io = io;
+            i = free_i;
+        }
+    }
+    if (i < 16 && qrx_mos_ahi_pending(m, io)) {
+        uint32_t port = RD32(io + 14);
+        m->block = QRX_MOS_BLOCK_SIGNALS;
+        m->block_arg = port ? 1u << (qrx_mos_rd8(m, port + 15) & 31u) : 0;
+        m->block_until = qrx_mos_now_ms() + 5u;
+        return 0;
+    }
+    if (i < 16) {
+        ahi_doio[i].m = NULL;
+        ahi_doio[i].io = 0;
+    }
+    if (qrx_mos_rd8(m, io + LN_TYPE) == 7 && RD32(io + LN_SUCC) && RD32(io + LN_PRED))
+        node_remove(m, io);                     /* (the reply, off the port) */
+    return (uint32_t)(int32_t)(int8_t)qrx_mos_rd8(m, io + 31);
 }
 
 static uint32_t f_doio(qrx_mos_t *m)
 {
     uint32_t io = QRX_A(1);
+    if (is_ahi(m, io))
+        return ahi_doio_call(m, io);
     if (is_timer_add(m, io) && qrx_mos_can_block(m)) {
         /* the other tasks run meanwhile; the call returns 0 when woken */
         qrx_mos_wr8(m, io + 31, 0);
@@ -1454,6 +1484,12 @@ static uint32_t f_doio(qrx_mos_t *m)
 static uint32_t f_sendio(qrx_mos_t *m)
 {
     uint32_t io = QRX_A(1);
+    if (is_ahi(m, io)) {
+        qrx_mos_wr8(m, io + 30, qrx_mos_rd8(m, io + 30) & ~1u);     /* not IOF_QUICK */
+        if (!qrx_mos_ahi_begin(m, io))
+            qrx_mos_reply_io(m, io);
+        return 0;
+    }
     if (is_timer_add(m, io)) {
         int i;
         for (i = 0; i < MAX_TIMERS; i++)
@@ -1472,7 +1508,7 @@ static uint32_t f_sendio(qrx_mos_t *m)
         }
     }
     do_io(m, io);
-    reply_io(m, io);
+    qrx_mos_reply_io(m, io);
     return 0;
 }
 
@@ -1480,12 +1516,28 @@ static uint32_t f_checkio(qrx_mos_t *m)
 {
     uint32_t io = QRX_A(1);
     qrx_mos_timers(m);
+    if (is_ahi(m, io))
+        return qrx_mos_ahi_pending(m, io) ? 0 : io;
     return timer_pending(m, io) >= 0 ? 0 : io;
 }
 
 static uint32_t f_waitio(qrx_mos_t *m)
 {
     uint32_t io = QRX_A(1);
+    if (is_ahi(m, io) && qrx_mos_ahi_pending(m, io)) {
+        if (qrx_mos_can_block(m)) {
+            uint32_t port = RD32(io + 14);
+            m->block = QRX_MOS_BLOCK_SIGNALS;
+            m->block_arg = port ? 1u << (qrx_mos_rd8(m, port + 15) & 31u) : 0;
+            m->block_until = qrx_mos_now_ms() + 5u;
+            return 0;
+        }
+        while (qrx_mos_ahi_pending(m, io)) {
+            struct timespec ts = { 0, 5000000L };
+            nanosleep(&ts, NULL);
+            qrx_mos_ahi_pump(m);
+        }
+    }
     int i = timer_pending(m, io);
     if (i >= 0) {
         if (qrx_mos_can_block(m)) {
@@ -1524,12 +1576,16 @@ static uint32_t f_waitio(qrx_mos_t *m)
 static uint32_t f_abortio(qrx_mos_t *m)
 {
     uint32_t io = QRX_A(1);
+    if (is_ahi(m, io)) {
+        qrx_mos_ahi_abort(m, io);
+        return 0;
+    }
     int i = timer_pending(m, io);
     if (i >= 0) {
         timers[i].io = 0;
         timers[i].m = NULL;
         qrx_mos_wr8(m, io + 31, (uint8_t)-2);   /* IOERR_ABORTED */
-        reply_io(m, io);
+        qrx_mos_reply_io(m, io);
     }
     return 0;
 }
@@ -2022,6 +2078,16 @@ static const qrx_mos_func_t timer_funcs[] = {
     { -54, "CmpTime", t_cmptime, 0 },
     { -60, "ReadEClock", t_readeclock, 0 },
     { -66, "GetSysTime", t_getsystime, 0 },
+};
+
+/* ahi.device's own vectors: BeginIO (as SendIO) and AbortIO */
+static const qrx_mos_func_t ahi_funcs[] = {
+    { -30, "BeginIO", f_sendio, 0 },
+    { -36, "AbortIO", f_abortio, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_ahi_dev = {
+    "ahi.device", 6, 0, 64, ahi_funcs, sizeof(ahi_funcs) / sizeof(ahi_funcs[0])
 };
 
 const qrx_mos_libdef_t qrx_mos_timer_dev = {

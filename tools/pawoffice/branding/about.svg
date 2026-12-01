@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- PawOffice About picture (QRX OS One 64). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="372.724" height="354.728" viewBox="0 0 372.724 354.728">
+ <circle cx="186" cy="177" r="170" fill="#FBE3D2"/>
+ <circle cx="186" cy="177" r="128" fill="#F6C29C"/>
+ <g transform="translate(96 82) scale(1.8)"><g fill="#E8772E">
+  <path d="M50 92 C30 92 18 80 22 66 C26 52 38 46 50 46 C62 46 74 52 78 66 C82 80 70 92 50 92 Z"/>
+  <ellipse cx="22" cy="38" rx="9" ry="12" transform="rotate(-25 22 38)"/>
+  <ellipse cx="40" cy="22" rx="9.5" ry="13" transform="rotate(-8 40 22)"/>
+  <ellipse cx="60" cy="22" rx="9.5" ry="13" transform="rotate(8 60 22)"/>
+  <ellipse cx="78" cy="38" rx="9" ry="12" transform="rotate(25 78 38)"/>
+</g></g>
+</svg>

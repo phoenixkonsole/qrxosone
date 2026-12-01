@@ -58,11 +58,12 @@ renders pages (headless screenshot byte-identical to native, and the full browse
 m68k and AArch64:
 [docs/QRX86_64_LINUX.md](docs/QRX86_64_LINUX.md).
 
-PawOffice, based on LibreOffice 26.8.3.1, for QRX OS One 64 (m68k64-unknown-aros), work in progress:
-it builds completely, and in the guest `soffice.bin --headless --convert-to pdf` writes a correct PDF
-(HostFS, 2026-11-30); m68k64 UNO bridge and an Intuition VCL plugin (svp/cairo, damage-only blits),
-the window not yet run. Sources in `upstream/libreoffice`, patches and scripts in
-[tools/pawoffice](tools/pawoffice/README.md) (the name: LibreOffice is a trademark of The Document Foundation).
+PawOffice, based on LibreOffice 26.8.3.1, for QRX OS One 64 (m68k64-unknown-aros): Writer runs in its own
+window on QRXDesktop with a German user interface and opens documents (2026-12-01,
+[screenshot](docs/screenshots/pawoffice-writer-qrxdesktop.png)); headless conversion to PDF works too. m68k64 UNO
+bridge, an Intuition VCL plugin (svp/cairo, damage-only blits), its own branding and an App Store entry. Sources in
+`upstream/libreoffice`, patches and scripts in [tools/pawoffice](tools/pawoffice/README.md) (the name: LibreOffice is
+a trademark of The Document Foundation).
 
 Blender 2.79b as a 68k AROS program, headless stage with the second 68100 core:
 [plan, state and measurements](docs/BLENDER_AROS68K.md), [build](tools/blender/README.md).

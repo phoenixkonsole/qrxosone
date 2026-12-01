@@ -291,6 +291,76 @@ static void test_timer(void)
     DeleteMsgPort(port);
 }
 
+/* ahi.device: two 0.15 s requests of a 440 Hz tone (44.1 kHz, 16-bit stereo), the
+ * second linked to the first; both take their time, CheckIO says so, and an
+ * aborted third one comes back IOERR_ABORTED */
+static short ahi_buf[3][6615 * 2];
+
+static ULONG now_ms(APTR tio)
+{
+    struct { UBYTE msg[20]; APTR dev; APTR unit; UWORD cmd; UBYTE flags, err;
+             struct timeval_amiga tv; } *t = tio;
+    t->cmd = 10;
+    DoIO(t);
+    return t->tv.tv_secs * 1000UL + t->tv.tv_micro / 1000UL;
+}
+
+static void test_ahi(void)
+{
+    struct ahireq { UBYTE msg[20]; APTR dev; APTR unit; UWORD cmd; UBYTE flags, err;
+                    ULONG actual, length; APTR data; ULONG offset;
+                    UWORD version, pad; ULONG priv[2]; ULONG type, freq; LONG volume, position;
+                    struct ahireq *link; } *r[3];
+    APTR port = CreateMsgPort(), tport = CreateMsgPort(), tio;
+    ULONG t0, t1, i, k;
+    int ok = 1, quick;
+    tio = CreateIORequest(tport, 48);
+    OpenDevice("timer.device", 0, tio, 0);
+    for (i = 0; i < 6615; i++) {        /* (a triangle wave, no libm here) */
+        long ph = (long)((i * 440UL * 4UL * 8192UL / 44100UL) % 32768UL);
+        short v = (short)(ph < 16384 ? ph - 8192 : 24576 - ph) * 2;
+        for (k = 0; k < 3; k++) { ahi_buf[k][2 * i] = v; ahi_buf[k][2 * i + 1] = v; }
+    }
+    for (k = 0; k < 3; k++) {
+        r[k] = CreateIORequest(port, sizeof(*r[k]));
+        r[k]->version = 4;
+    }
+    check("OpenDevice ahi.device unit 0", OpenDevice("ahi.device", 0, r[0], 0) == 0);
+    r[1]->dev = r[2]->dev = r[0]->dev;
+    r[1]->unit = r[2]->unit = r[0]->unit;
+    t0 = now_ms(tio);
+    for (k = 0; k < 3; k++) {
+        r[k]->cmd = 3;                  /* CMD_WRITE */
+        r[k]->data = ahi_buf[k];
+        r[k]->length = sizeof(ahi_buf[k]);
+        r[k]->type = 3;                 /* AHIST_S16S */
+        r[k]->freq = 44100;
+        r[k]->volume = 0x10000;
+        r[k]->position = 0x8000;
+        r[k]->link = k ? r[k - 1] : 0;
+        SendIO(r[k]);
+    }
+    quick = CheckIO(r[0]) == 0 && CheckIO(r[1]) == 0;
+    AbortIO(r[2]);
+    WaitIO(r[2]);
+    ok = r[2]->err == (UBYTE)-2;
+    WaitIO(r[0]);
+    WaitIO(r[1]);
+    t1 = now_ms(tio);
+    check("ahi.device: CMD_WRITE is in progress until played", quick);
+    check("ahi.device: two linked requests take their time (0.3 s, back 0.1 s early)", t1 - t0 >= 150 && t1 - t0 < 3000);
+    check("ahi.device: both played in full", r[0]->err == 0 && r[0]->actual == sizeof(ahi_buf[0]) &&
+                                             r[1]->err == 0 && r[1]->actual == sizeof(ahi_buf[1]));
+    check("ahi.device: AbortIO", ok);
+    CloseDevice(r[0]);
+    for (k = 0; k < 3; k++)
+        DeleteIORequest(r[k]);
+    CloseDevice(tio);
+    DeleteIORequest(tio);
+    DeleteMsgPort(port);
+    DeleteMsgPort(tport);
+}
+
 /* bsdsocket: a TCP socket pair on 127.0.0.1, the way NSPR builds one (real
  * host sockets, or QRXMorphOS' in-process ones without a TCP stack) */
 static APTR SocketBase;
@@ -352,6 +422,7 @@ int main(char *args, ULONG len)
     test_utility();
     test_dos();
     test_timer();
+    test_ahi();
     test_smc();
     test_pool_aligned();
     test_socketpair();
