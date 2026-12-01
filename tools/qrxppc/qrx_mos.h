@@ -442,4 +442,7 @@ void qrx_mos_dos_cleanup(qrx_mos_t *m);
 /* Program path on the host: sets PROGDIR:, the task and command name. */
 void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);
 
+void qrx_mos_sync_tb(void);
+void qrx_mos_dump_timers(qrx_mos_t *m);
+
 #endif

@@ -685,6 +685,11 @@ void qrx_mos_jit_invalidate(qrx_mos_t *m, uint32_t addr, uint32_t len)
 /* the JIT, the first time the program runs (after --nojit is known) */
 static void jit_start(qrx_mos_t *m)
 {
+    static int tb_synced;
+    if (!tb_synced) {
+        tb_synced = 1;
+        qrx_mos_sync_tb();
+    }
 #ifdef QRX_MOS_JIT
     void *arena;
     if (m->jit || m->no_jit || qrx_ppc_door_active())   /* the host runs the code: no arena */
@@ -1468,8 +1473,8 @@ void qrx_mos_dump_tasks(qrx_mos_t *m)
             continue;
         if (t->process)
             qrx_mos_str(m, qrx_mos_rd32(m, t->process + 10), name, sizeof(name));
-        fprintf(stderr, "[task %d%s] %-24s st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
-                i, i == m->cur ? "*" : "", name, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
+        fprintf(stderr, "[task %d%s] %-24s proc=%08x st=%d wait=%08x recvd=%08x alloc=%08x obj=%08x wake=%llu pc=%08x lr=%08x bt:",
+                i, i == m->cur ? "*" : "", name, t->process, t->state, t->sig_wait, t->sig_recvd, t->sig_alloc,
                 t->wait_obj, (unsigned long long)t->wake_ms, c->pc, c->lr);
         sp = c->gpr[1];
         for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
@@ -1568,6 +1573,46 @@ static void mostrace(qrx_mos_t *m)
     }
 }
 
+/* How far the PPC door's time base (the host's clock) is ahead of ours (the
+ * guest's clock): two mftb run through the door, against the middle of the
+ * call; the fastest of a few tries. */
+static int64_t door_tb_skew(void)
+{
+    static uint32_t code[0x404] __attribute__((aligned(16)));   /* (pc 0x1000: past the null page) */
+    int64_t best = 0;
+    uint64_t best_call = ~0ull;
+    int k;
+    code[0x400] = 0x7C6D42E6u;          /* mftbu r3 */
+    code[0x401] = 0x7C8C42E6u;          /* mftb r4 */
+    for (k = 0; k < 5; k++) {
+        qrx_ppc_t q;
+        uint64_t before, after, door;
+        memset(&q, 0, sizeof q);
+        q.mem.data = (uint8_t *)code;
+        q.mem.size = sizeof code;
+        q.cpu.pc = 0x1000;
+        q.real_hw = 1;
+        before = qrx_ppc_host_tb();
+        if (qrx_ppc_run_door(&q, 2) != QRX_PPC_OK || q.insns != 2)
+            return 0;
+        after = qrx_ppc_host_tb();
+        door = (uint64_t)q.cpu.gpr[3] << 32 | q.cpu.gpr[4];
+        if (after - before < best_call) {
+            best_call = after - before;
+            best = (int64_t)(door - (before + (after - before) / 2u));
+        }
+    }
+    return best;
+}
+
+/* Gecko's TimeStamp reads the time base (mftb), mostly behind the door; the
+ * code that runs here must see the same clock. */
+void qrx_mos_sync_tb(void)
+{
+    if (qrx_ppc_door_active())
+        qrx_ppc_tb_offset += door_tb_skew();
+}
+
 /* --heartbeat: progress and the tasks every heartbeat_ms */
 static void heartbeat(qrx_mos_t *m)
 {
@@ -1581,7 +1626,26 @@ static void heartbeat(qrx_mos_t *m)
         m->next_beat = now + m->heartbeat_ms;
         fprintf(stderr, "[beat] %llu instructions, %u library calls, %u task switches, heap %u KiB\n",
                 (unsigned long long)m->insns, m->lib_calls, m->switches, m->heap_used >> 10);
+        {
+            extern unsigned long qrx_mos_timer_units[8], qrx_mos_timer_long;
+            fprintf(stderr, "[beat] timer requests by unit: %lu %lu %lu %lu %lu %lu, %lu due in more than 10 s\n",
+                    qrx_mos_timer_units[0], qrx_mos_timer_units[1], qrx_mos_timer_units[2],
+                    qrx_mos_timer_units[3], qrx_mos_timer_units[4], qrx_mos_timer_units[5], qrx_mos_timer_long);
+            {
+                extern unsigned long qrx_mos_timer_task[32];
+                int k;
+                fprintf(stderr, "[beat] timer requests by task:");
+                for (k = 0; k < 32; k++)
+                    if (qrx_mos_timer_task[k])
+                        fprintf(stderr, " %d:%lu", k, qrx_mos_timer_task[k]);
+                fputc('\n', stderr);
+            }
+        }
+        if (qrx_ppc_door_active())
+            fprintf(stderr, "[beat] time base: door - here = %lld us\n",
+                    (long long)(door_tb_skew() / (int64_t)(QRX_PPC_TB_HZ / 1000000u)));
         qrx_mos_jit_report(m);
+        qrx_mos_dump_timers(m);
         qrx_mos_dump_tasks(m);
         mostrace(m);
     }

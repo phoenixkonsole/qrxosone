@@ -1177,19 +1177,54 @@ static void now_tv(uint32_t *secs, uint32_t *micro, int eclock)
 #define MAX_TIMERS 256
 static struct { qrx_mos_t *m; uint32_t io; uint64_t due; } timers[MAX_TIMERS];
 
-/* when a TR_ADDREQUEST is due, in host milliseconds */
+#define ECLOCK_HZ 709379u
+
+/* now on the E-clock (ReadEClock) */
+static uint64_t eclock_now(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * ECLOCK_HZ + (uint64_t)tv.tv_usec * ECLOCK_HZ / 1000000u;
+}
+
+/* when a TR_ADDREQUEST is due, in host milliseconds.  Units (devices/timer.h):
+ * 0 UNIT_MICROHZ, 1 UNIT_VBLANK: a timeval from now; 2 UNIT_ECLOCK: E-clock
+ * ticks from now; 3 UNIT_WAITUNTIL: a system time; 4 UNIT_WAITECLOCK: an
+ * E-clock value (both absolute). */
+unsigned long qrx_mos_timer_units[8], qrx_mos_timer_long, qrx_mos_timer_task[32];   /* (--heartbeat) */
+
+static uint64_t timer_due_(qrx_mos_t *m, uint32_t io);
 static uint64_t timer_due(qrx_mos_t *m, uint32_t io)
+{
+    uint64_t due = timer_due_(m, io);
+    qrx_mos_timer_units[RD32(io + 24) & 7u]++;
+    qrx_mos_timer_task[m->cur & 31]++;
+    if (due > qrx_mos_now_ms() + 10000u)
+        qrx_mos_timer_long++;
+    return due;
+}
+
+static uint64_t timer_due_(qrx_mos_t *m, uint32_t io)
 {
     uint32_t s = RD32(io + 32), us = RD32(io + 36), unit = RD32(io + 24);
     uint64_t now = qrx_mos_now_ms(), d;
-    if (unit == 2 || unit == 4) {   /* UNIT_WAITUNTIL / UNIT_WAITECLOCK: absolute */
+    if (unit == 3) {
         uint32_t ns, nus;
         int64_t diff;
-        now_tv(&ns, &nus, unit == 4);
+        now_tv(&ns, &nus, 0);
         diff = ((int64_t)s - (int64_t)ns) * 1000 + ((int64_t)us - (int64_t)nus) / 1000;
         return diff > 0 ? now + (uint64_t)diff : now;
     }
-    d = (uint64_t)s * 1000u + us / 1000u;
+    if (unit == 2 || unit == 4) {
+        uint64_t ticks = ((uint64_t)s << 32) | us, cur;
+        if (unit == 4) {
+            cur = eclock_now();
+            ticks = ticks > cur ? ticks - cur : 0;
+        }
+        d = ticks * 1000u / ECLOCK_HZ;
+    } else {
+        d = (uint64_t)s * 1000u + us / 1000u;
+    }
     if (d > 3600u * 1000u * 24u)
         d = 3600u * 1000u * 24u;
     return now + d;
@@ -1220,6 +1255,20 @@ uint64_t qrx_mos_timers(qrx_mos_t *m)
         }
     }
     return next;
+}
+
+/* --heartbeat: the timer requests in flight */
+void qrx_mos_dump_timers(qrx_mos_t *m)
+{
+    uint64_t now = qrx_mos_now_ms();
+    int i;
+    for (i = 0; i < MAX_TIMERS; i++)
+        if (timers[i].m == m && timers[i].io) {
+            uint32_t port = RD32(timers[i].io + 14);
+            fprintf(stderr, "[timer] io 0x%08x port 0x%08x task 0x%08x sigbit %u due in %lld ms\n", timers[i].io, port,
+                    port ? RD32(port + 16) : 0, port ? qrx_mos_rd8(m, port + 15) : 0,
+                    (long long)(timers[i].due - now));
+        }
 }
 
 static int timer_pending(qrx_mos_t *m, uint32_t io)
@@ -1470,13 +1519,10 @@ static uint32_t t_cmptime(qrx_mos_t *m)
 
 static uint32_t t_readeclock(qrx_mos_t *m)
 {
-    struct timeval tv;
-    uint64_t ticks;
-    gettimeofday(&tv, NULL);
-    ticks = (uint64_t)tv.tv_sec * 709379u + (uint64_t)tv.tv_usec * 709379u / 1000000u;
+    uint64_t ticks = eclock_now();
     WR32(QRX_A(0), (uint32_t)(ticks >> 32));
     WR32(QRX_A(0) + 4, (uint32_t)ticks);
-    return 709379u;
+    return ECLOCK_HZ;
 }
 
 static uint32_t t_getsystime(qrx_mos_t *m)

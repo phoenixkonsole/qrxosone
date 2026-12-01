@@ -196,6 +196,7 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     qwnd *n = alloc_wnd(w), *p;
     uint32_t cs, r, h;
     if (!n || !cls) return 0;
+    if (w->verbose && !parent) { char cn[64], tn[64]; w2a(cn, cls->name, 64); if (title) w2a(tn, title, 64); else tn[0] = 0; qw_log(w, "CreateWindow(%s, \"%s\", style %08x ex %08x, %d,%d %dx%d) = %x", cn, tn, style, exstyle, x, y, cx, cy, n->h); }
     h = n->h;
     n->cls = cls;
     n->style = style;
@@ -1919,6 +1920,10 @@ static qwnd *first_dirty(qwin *w, uint32_t parent, int top)
     return NULL;
 }
 
+/* qrx-win64: does a window belong to the calling thread? Messages, timers and painting of a window go
+   to the thread that made it, as on Windows (NULL: one thread, every window is its) */
+int (*qw_hwnd_mine)(uint32_t hwnd);
+#define MINE(h) (!qw_hwnd_mine || !(h) || qw_hwnd_mine(h))
 int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
 {
     int spins = 0;
@@ -1931,6 +1936,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         for (i = w->qh; i != w->qt; i = (i + 1) % QW_MAXQ) {
             qmsg *m = &w->q[i];
             if (filt && m->hwnd != filt) continue;
+            if (!MINE(m->hwnd)) continue;
             *out = *m;
             /* remove i */
             {
@@ -1948,7 +1954,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         now = w->be->now(w);
         for (i = 0; i < QW_MAXTIMER; i++) {
             qtimer *t = &w->timer[i];
-            if (t->used && now >= t->next && (!filt || t->hwnd == filt)) {
+            if (t->used && now >= t->next && (!filt || t->hwnd == filt) && MINE(t->hwnd)) {
                 t->next = now + (t->ms ? t->ms : 1);
                 memset(out, 0, sizeof(*out));
                 out->hwnd = t->hwnd; out->msg = WM_TIMER; out->wp = t->id; out->lp = t->proc; out->time = (uint32_t)now;
@@ -1957,7 +1963,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
         }
         /* paint */
         dx = first_dirty(w, 0, 1);
-        if (dx) { memset(out, 0, sizeof(*out)); out->hwnd = dx->h; out->msg = WM_PAINT; return 1; }
+        if (dx && MINE(dx->h)) { memset(out, 0, sizeof(*out)); out->hwnd = dx->h; out->msg = WM_PAINT; return 1; }
         user_render_all(w);
         if (!block) {
             /* PeekMessage: poll the backend once so input (and test scripts) reach
@@ -2128,6 +2134,7 @@ FN(u_ShowWindow) {
     if (!x) return 0;
     was = x->visible;
     x->visible = a[1] != 0;
+    if (w->verbose && !x->parent && was != x->visible) qw_log(w, "ShowWindow(%x, %u)", a[0], a[1]);
     if (x->visible) { x->style |= WS_VISIBLE; show_top(w, x); win_invalidate(w, x, 1); }
     else {
         x->style &= ~WS_VISIBLE;
@@ -2308,6 +2315,7 @@ FN(u_MoveWindow) {
     qwnd *x = W(w, a[0]);
     int ncw, nch, ow = (int32_t)a[3], oh = (int32_t)a[4];
     if (!x) return 0;
+    if (w->verbose && !x->parent) qw_log(w, "MoveWindow(%x, %d,%d %dx%d)", a[0], (int32_t)a[1], (int32_t)a[2], ow, oh);
     nc_metrics(w, x);
     if (!(x->style & WS_CHILD)) minmax_clamp(w, x, &ow, &oh);
     ncw = ow - x->nl - x->nr; nch = oh - x->nt - x->nb;
@@ -2328,6 +2336,7 @@ FN(u_SetWindowPos) {
     uint32_t fl = a[6];
     uint32_t b[6];
     if (!x) return 0;
+    if (w->verbose && !x->parent) qw_log(w, "SetWindowPos(%x, after %x, %d,%d %dx%d, flags %x)", a[0], a[1], (int32_t)a[2], (int32_t)a[3], (int32_t)a[4], (int32_t)a[5], fl);
     {
         int sx, sy;
         client_screen(w, x, &sx, &sy);
