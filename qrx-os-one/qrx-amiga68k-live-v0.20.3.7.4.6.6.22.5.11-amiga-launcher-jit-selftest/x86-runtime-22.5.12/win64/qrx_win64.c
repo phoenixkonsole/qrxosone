@@ -755,6 +755,23 @@ static uint64_t k_WaitForSingleObject(qwin *w, x64cpu *c, uint64_t *a)
     return block_again(c);
 }
 static uint64_t k_WaitForMultipleObjectsEx(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 0); }
+/* Winsock events are manual-reset events; WSAWaitForMultipleEvents(n, events, waitall, ms, alertable) waits
+   like WaitForMultipleObjects (WSA_WAIT_TIMEOUT is WAIT_TIMEOUT). WSAEventSelect remembers nothing: no socket
+   of the HLE becomes ready on its own (no network here), so the event only fires through WSASetEvent. */
+static uint32_t hle_call(qwin *w, const char *dll, const char *name, int n, ...);
+static uint64_t ws_WSACreateEvent(qwin *w, x64cpu *c, uint64_t *a) { return hle_call(w, "kernel32", "CreateEventW", 4, 0, 1, 0, 0); }
+static uint64_t ws_WSACloseEvent(qwin *w, x64cpu *c, uint64_t *a) { return hle_call(w, "kernel32", "CloseHandle", 1, (uint32_t)A(0)); }
+static uint64_t ws_WSASetEvent(qwin *w, x64cpu *c, uint64_t *a) { return hle_call(w, "kernel32", "SetEvent", 1, (uint32_t)A(0)); }
+static uint64_t ws_WSAResetEvent(qwin *w, x64cpu *c, uint64_t *a) { return hle_call(w, "kernel32", "ResetEvent", 1, (uint32_t)A(0)); }
+static uint64_t ws_WSAWaitForMultipleEvents(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 0); }
+static uint64_t ws_WSAEventSelect(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
+static uint64_t ws_WSAEnumNetworkEvents(qwin *w, x64cpu *c, uint64_t *a)
+{   /* (socket, event, WSANETWORKEVENTS *): nothing happened; the event is reset */
+    int i;
+    if (A(1)) hle_call(w, "kernel32", "ResetEvent", 1, (uint32_t)A(1));
+    if (A(2)) for (i = 0; i < 44; i += 4) wr32(A(2) + (uint64_t)i, 0);
+    return 0;
+}
 /* MsgWaitForMultipleObjects(n, handles, waitall, ms, mask); ...Ex(n, handles, ms, mask, flags: MWMO_WAITALL 1) */
 static uint64_t u_MsgWaitForMultipleObjects(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)(uint32_t)A(2), (uint32_t)A(3), 1); }
 static uint64_t u_MsgWaitForMultipleObjectsEx(qwin *w, x64cpu *c, uint64_t *a) { return wait_core(w, c, (int)(uint32_t)A(0), A(1), (int)((uint32_t)A(4) & 1), (uint32_t)A(2), 1); }
@@ -3258,7 +3275,10 @@ static const w64api x64_api[] = {
     { "kernel32", "CreateThread", k_CreateThread }, { "kernel32", "ResumeThread", k_ResumeThread }, { "kernel32", "GetExitCodeThread", k_GetExitCodeThread },
     { "kernel32", "WaitForSingleObject", k_WaitForSingleObject }, { "kernel32", "WaitForSingleObjectEx", k_WaitForSingleObjectEx },
     { "kernel32", "WaitForMultipleObjects", k_WaitForMultipleObjects }, { "kernel32", "WaitForMultipleObjectsEx", k_WaitForMultipleObjectsEx },
-    { "user32", "MsgWaitForMultipleObjects", u_MsgWaitForMultipleObjects }, { "user32", "MsgWaitForMultipleObjectsEx", u_MsgWaitForMultipleObjectsEx }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
+    { "user32", "MsgWaitForMultipleObjects", u_MsgWaitForMultipleObjects },
+    { "ws2_32", "WSACreateEvent", ws_WSACreateEvent }, { "ws2_32", "WSACloseEvent", ws_WSACloseEvent }, { "ws2_32", "WSASetEvent", ws_WSASetEvent },
+    { "ws2_32", "WSAResetEvent", ws_WSAResetEvent }, { "ws2_32", "WSAWaitForMultipleEvents", ws_WSAWaitForMultipleEvents },
+    { "ws2_32", "WSAEventSelect", ws_WSAEventSelect }, { "ws2_32", "WSAEnumNetworkEvents", ws_WSAEnumNetworkEvents }, { "user32", "MsgWaitForMultipleObjectsEx", u_MsgWaitForMultipleObjectsEx }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
     { "kernel32", "SwitchToThread", k_SwitchToThread }, { "kernel32", "CloseHandle", k_CloseHandle },
     { "kernel32", "InitializeCriticalSection", k_InitializeCriticalSection }, { "kernel32", "InitializeCriticalSectionAndSpinCount", k_InitializeCriticalSection },
     { "kernel32", "InitializeCriticalSectionEx", k_InitializeCriticalSectionEx }, { "kernel32", "DeleteCriticalSection", k_DeleteCriticalSection },
