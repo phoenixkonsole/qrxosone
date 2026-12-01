@@ -1945,6 +1945,7 @@ static int script_event(qwin *w, qevent *ev)
     case QE_MOUSEDOWN: case QE_MOUSEUP: case QE_MOUSEMOVE: {
         qwnd *t = ev->win ? W(w, ev->win) : top;
         if (t && !ev->win && ev->arg[0] == 's') { /* screen coordinates */ }
+        if (t && ev->arg[0] == 'r') { ev->x += w->mouse_x - t->x; ev->y += w->mouse_y - t->y; }
         mouse_event(w, t, ev->type, ev->x, ev->y, ev->button);
         return 1; }
     case QE_KEYDOWN: case QE_KEYUP: case QE_CHAR: key_event(w, ev->type, ev->vk, ev->ch); return 1;
@@ -2834,7 +2835,18 @@ FN(u_DestroyIcon) { UNUSED; return 1; }
 FN(u_SetCursor) { UNUSED; return 0; }
 /* The display counter (0 with a mouse): games loop "while (ShowCursor(FALSE) >= 0)", MDK too */
 FN(u_ShowCursor) { static int count; (void)w; count += a[0] ? 1 : -1; return (uint32_t)count; }
-FN(u_GetCursorPos) { WR32(a[0], (uint32_t)w->mouse_x); WR32(a[0] + 4, (uint32_t)w->mouse_y); return 1; }
+FN(u_GetCursorPos) {
+    if (w->verbose > 1) { static int n; if (n++ % 200 == 0) qw_log(w, "GetCursorPos = %d,%d", w->mouse_x, w->mouse_y); }
+    WR32(a[0], (uint32_t)w->mouse_x); WR32(a[0] + 4, (uint32_t)w->mouse_y); return 1;
+}
+/* Games that steer by the mouse put it back in the middle each frame and read how far it went
+   (Descent 3, Monster Truck Madness): the pointer has to move. */
+FN(u_SetCursorPos) {
+    extern void qw_di_cursor_moved(int dx, int dy);
+    qw_di_cursor_moved((int)a[0] - w->mouse_x, (int)a[1] - w->mouse_y);
+    w->mouse_x = (int)a[0]; w->mouse_y = (int)a[1];
+    return 1;
+}
 FN(u_MessageBoxW) {
     wchar16 t[1024], c[256];
     qw_rd_wstr(w, a[1], t, 1024);
@@ -3654,7 +3666,7 @@ const qhle qw_user32[] = {
     U("SetForegroundWindow", u_one, 1), U("BringWindowToTop", u_one, 1), U("FindWindowW", u_FindWindowW, 2),
     U("LoadStringW", u_LoadStringW, 4), U("LoadIconW", u_LoadIconW, 2), U("LoadCursorW", u_LoadCursorW, 2), U("LoadCursorFromFileA", u_LoadCursorFromFile, 1), U("LoadCursorFromFileW", u_LoadCursorFromFile, 1), U("LoadCursorA", u_LoadCursorW, 2), U("LoadIconA", u_LoadIconW, 2), U("LoadBitmapW", u_LoadBitmapW, 2),
     U("LoadImageW", u_LoadImageW, 6), U("DestroyIcon", u_DestroyIcon, 1), U("DestroyCursor", u_DestroyIcon, 1), U("SetCursor", u_SetCursor, 1),
-    U("ShowCursor", u_ShowCursor, 1), U("GetCursorPos", u_GetCursorPos, 1), U("MessageBoxW", u_MessageBoxW, 4), U("MessageBeep", u_MessageBeep, 1),
+    U("ShowCursor", u_ShowCursor, 1), U("GetCursorPos", u_GetCursorPos, 1), U("SetCursorPos", u_SetCursorPos, 2), U("MessageBoxW", u_MessageBoxW, 4), U("MessageBeep", u_MessageBeep, 1),
     U("wsprintfW", u_wsprintfW, -1), U("wvsprintfW", u_wvsprintfW, 3), U("wsprintfA", u_wsprintfA, -1),
     U("CharNextW", u_CharNextW, 1), U("CharUpperW", u_CharUpperW, 1),
     U("GetKeyState", u_GetKeyState, 1), U("GetAsyncKeyState", u_GetAsyncKeyState, 1), U("GetKeyboardState", u_GetKeyboardState, 1),
