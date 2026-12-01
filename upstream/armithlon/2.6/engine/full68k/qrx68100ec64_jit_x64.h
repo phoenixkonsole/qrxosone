@@ -155,43 +155,70 @@ static int x64_cc(unsigned c, int k)
     if (c == 7) return -1;                /* VC */
     return x64_cc_natural(c);
 }
-/* The x86 flags of kind k as AArch64 NZCV into host register d (rax, rcx, rdx used) */
+/* Tables between x86 flags and AArch64 NZCV. x64_nzcv_tab[f][ah | of << 8]: the NZCV word (bits 31-28) for
+ * LAHF's AH (SF 7, ZF 6, CF 0) and OF, f = 1 when C is the inverse of CF (a subtraction).
+ * x64_flags_tab[nzcv >> 28]: AL = V (OF after ADD AL, 0x7F) and AH for SAHF with CF = not C. */
+static uint32_t x64_nzcv_tab[2][512];
+static uint16_t x64_flags_tab[16];
+static void x64_tabs(void)
+{
+    static bool done;
+    if (done) return;
+    for (unsigned f = 0; f < 2; f++)
+        for (unsigned i = 0; i < 512; i++) {
+            unsigned ah = i & 0xFF, of = i >> 8, cf = ah & 1, c = f ? !cf : cf;
+            x64_nzcv_tab[f][i] = (uint32_t)((ah >> 7) & 1) << 31 | (uint32_t)((ah >> 6) & 1) << 30 | (uint32_t)c << 29 | (uint32_t)of << 28;
+        }
+    for (unsigned v = 0; v < 16; v++) {          /* v: N Z C V at 3 2 1 0 */
+        unsigned ah = ((v >> 3) & 1) << 7 | ((v >> 2) & 1) << 6 | 2 | !((v >> 1) & 1);
+        x64_flags_tab[v] = (uint16_t)(ah << 8 | (v & 1));
+    }
+    done = true;
+}
+/* The x86 flags of kind k as AArch64 NZCV into host register d, without changing them (lahf, seto,
+ * a table): the next instruction may still use them. rax, rcx, rdx used. */
 static void nzcv_from_flags(X64 *x, int k, unsigned d)
 {
-    setcc(x, 8, HRAX);                           /* sets al: N */
-    xb(x, 0x0F); xb(x, 0x94); xb(x, 0xC4);       /* sete ah: Z */
-    if (k == XF_LOGIC) { mov_ri64(x, HRCX, 0); }
-    else {
-        setcc(x, k == XF_SUB ? 3 : 2, HRCX);     /* setae / setb cl: C */
-        xb(x, 0x0F); xb(x, 0x90); xb(x, 0xC5);   /* seto ch: V */
-    }
-    /* d = al << 31 | ah << 30 | cl << 29 | ch << 28 */
-    xb(x, 0x0F); xb(x, 0xB6); xb(x, 0xD0);       /* movzx edx, al */
-    sh_i(x, 4, HRDX, 31, false);
-    xb(x, 0x0F); xb(x, 0xB6); xb(x, 0xC4);       /* movzx eax, ah */
-    sh_i(x, 4, HRAX, 30, false); alu_rr(x, false, 0x09, HRDX, HRAX);
-    xb(x, 0x0F); xb(x, 0xB6); xb(x, 0xC1);       /* movzx eax, cl */
-    sh_i(x, 4, HRAX, 29, false); alu_rr(x, false, 0x09, HRDX, HRAX);
-    xb(x, 0x0F); xb(x, 0xB6); xb(x, 0xC5);       /* movzx eax, ch */
-    sh_i(x, 4, HRAX, 28, false); alu_rr(x, false, 0x09, HRDX, HRAX);
+    x64_tabs();
+    xb(x, 0x9F);                                 /* lahf */
+    xb(x, 0x88); xb(x, 0xE1);                    /* mov cl, ah */
+    xb(x, 0x0F); xb(x, 0x90); xb(x, 0xC5);       /* seto ch */
+    xb(x, 0x0F); xb(x, 0xB7); xb(x, 0xC9);       /* movzx ecx, cx */
+    mov_ri64(x, HRAX, (uint64_t)(uintptr_t)x64_nzcv_tab[k == XF_SUB]);
+    xb(x, 0x8B); xb(x, 0x14); xb(x, 0x88);       /* mov edx, [rax + rcx * 4] */
     mov_rr64(x, d, HRDX);
 }
 /* x86 flags from the NZCV slot, mapped the natural way (CF = not C) */
 static void flags_from_slot(X64 *x)
 {
+    x64_tabs();
     frame_ld(x, HRAX, X64_NZCV_SLOT);
-    sh_i(x, 5, HRAX, 24, false);                 /* N Z C V at 7 6 5 4 */
-    mov_rr64(x, HRDX, HRAX);
-    alu_ri(x, false, 4, HRDX, 0xC0);             /* N Z */
-    mov_rr64(x, HRCX, HRAX);
-    sh_i(x, 5, HRCX, 5, false); alu_ri(x, false, 4, HRCX, 1); alu_ri(x, false, 6, HRCX, 1);   /* not C */
-    alu_rr(x, false, 0x09, HRDX, HRCX);
-    sh_i(x, 5, HRAX, 4, false); alu_ri(x, false, 4, HRAX, 1);   /* V in al */
-    xb(x, 0x88); xb(x, 0xD4);                    /* mov ah, dl */
+    sh_i(x, 5, HRAX, 28, false);                 /* N Z C V at 3 2 1 0 */
+    mov_ri64(x, HRCX, (uint64_t)(uintptr_t)x64_flags_tab);
+    xb(x, 0x0F); xb(x, 0xB7); xb(x, 0x04); xb(x, 0x41);   /* movzx eax, word [rcx + rax * 2] */
     xb(x, 0x04); xb(x, 0x7F);                    /* add al, 0x7f: OF = V */
     xb(x, 0x9E);                                 /* sahf */
 }
-
+/* Words whose x86 code leaves the x86 flags as they are and that do not change NZCV (MRS reads it,
+ * with the code above): flags set before them still serve a reader after them. prev: the word before
+ * (a MOVK is merged into the MOVZ before it). */
+static bool x64_keeps_flags(uint32_t w, uint32_t prev)
+{
+    if ((w & 0x3FC00000u) == 0x39400000u || (w & 0x3FC00000u) == 0x39000000u) return true;   /* LDR/STR unsigned offset */
+    if ((w & 0x3FE0FC00u) == 0x38606800u || (w & 0x3FE0FC00u) == 0x38206800u) return true;   /* LDR/STR register offset */
+    if ((w & 0xFFC00000u) == 0xFD400000u || (w & 0xFFC00000u) == 0xFD000000u) return true;   /* LDR/STR D */
+    if ((w & 0xFF800000u) == 0xD2800000u || (w & 0xFF800000u) == 0x92800000u) return true;   /* MOVZ, MOVN */
+    if ((w & 0xFF800000u) == 0xF2800000u && ((prev & 0xFF800000u) == 0xD2800000u || (prev & 0xFF800000u) == 0x92800000u ||
+        (prev & 0xFF800000u) == 0xF2800000u) && (prev & 31) == (w & 31)) return true;          /* a MOVK of such a chain */
+    if ((w & 0x7FE0FFE0u) == 0x2A0003E0u) return true;                                       /* ORR rd, ZR, rm: mov */
+    if (w >> 10 == 0xDAC00C00u >> 10 || w >> 10 == 0x5AC00800u >> 10) return true;            /* REV: bswap */
+    if ((w & 0xFFFFFC00u) == 0x9E670000u || (w & 0xFFFFFC00u) == 0x9E660000u || (w & 0xFFFFFC00u) == 0x9E620000u) return true;   /* FMOV, SCVTF */
+    if ((w & 0xFFE00C00u) == 0x1E600800u && ((w >> 12) & 0xF) <= 3) return true;              /* FMUL FDIV FADD FSUB */
+    if ((w & 0xFFFFFC00u) == 0x1E604000u || (w & 0xFFFFFC00u) == 0x1E61C000u) return true;    /* FMOV, FSQRT */
+    if ((w & 0xFFFFFC00u) == 0x1E624000u || (w & 0xFFFFFC00u) == 0x1E22C000u) return true;    /* FCVT */
+    if ((w & 0xFFFFFFE0u) == 0xD53B4200u) return true;                                       /* MRS NZCV */
+    return false;
+}
 /* AArch64 bitmask immediates (DecodeBitMasks, 64-bit) */
 static bool x64_bitmask(unsigned n, unsigned imms, unsigned immr, uint64_t *out)
 {
@@ -240,17 +267,27 @@ static long x64_target(uint32_t w, long i)
 static int x64_after_flags(X64 *x, const uint32_t *a, unsigned n, unsigned i, const uint8_t *live, const uint8_t *target, int k)
 {
     if (!live[i]) return XF_SLOT;
-    if (i + 1 < n && !target[i + 1] && !live[i + 1]) {
-        uint32_t nw = a[i + 1];
-        if (x64_nzcv_use(nw) & 1) {
-            if ((nw & 0xFFFFFFE0u) == 0xD53B4200u) return k;
+    /* the first reader, past words that keep the x86 flags: it takes them directly */
+    int direct = 0;                              /* 1: a reader takes them, and nothing after it needs NZCV */
+    uint32_t prev = a[i];
+    for (unsigned j = i + 1; j < n && !target[j]; j++) {
+        uint32_t nw = a[j];
+        unsigned u = x64_nzcv_use(nw);
+        if ((u & 1) && (nw & 0xFFFFFFE0u) != 0xD53B4200u) {   /* B.cond, CSEL, CSINC */
             unsigned c = (nw & 0xFF000010u) == 0x54000000u ? (nw & 15) : (nw >> 12) & 15;
-            if (x64_cc(c, k) != -3) return k;
+            if (x64_cc(c, k) != -3) direct = live[j] ? 2 : 1;
+            break;
         }
+        if ((nw & 0xFFFFFFE0u) == 0xD53B4200u && !live[j]) { direct = 1; break; }   /* MRS, the last one */
+        if (u & 6) break;
+        if (!x64_keeps_flags(nw, prev)) break;
+        prev = nw;
     }
-    nzcv_from_flags(x, k, HRDX);
-    frame_st(x, X64_NZCV_SLOT, HRDX);
-    return XF_SLOT;
+    if (direct != 1) {                           /* someone else reads NZCV too: the slot, with the flags kept */
+        nzcv_from_flags(x, k, HRDX);
+        frame_st(x, X64_NZCV_SLOT, HRDX);
+    }
+    return direct ? k : XF_SLOT;
 }
 
 /* Lifts the AArch64 words [a, a + n) into x86 code at *xp (up to xend). xmap gets the x86 offset
@@ -299,9 +336,11 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
     for (unsigned i = 0; i < n && !x->bad; i++) {
         uint32_t w = a[i];
         int kind = kind_for_next;
-        kind_for_next = XF_SLOT;
         xmap[i] = (uint32_t)(x->p - xbase);
         if (target[i]) kind = XF_SLOT;
+        /* the x86 flags stay valid past words that keep them, and past the readers (jcc, cmov) */
+        kind_for_next = kind != XF_SLOT && (x64_keeps_flags(w, i ? a[i - 1] : 0) || (w & 0xFF000010u) == 0x54000000u ||
+                        (w & 0xFFE00C00u) == 0x9A800000u || (w & 0xFFE00C00u) == 0x9A800400u) ? kind : XF_SLOT;
         unsigned rd = w & 31, rn = (w >> 5) & 31, rm = (w >> 16) & 31;
         bool sf = w >> 31;
         /* ---- prologue, epilogue */
@@ -517,7 +556,7 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             continue;
         }
         /* ---- NZCV */
-        if ((w & 0xFFFFFFE0u) == 0xD53B4200u) {               /* MRS rd, NZCV */
+        if ((w & 0xFFFFFFE0u) == 0xD53B4200u) {               /* MRS rd, NZCV (the x86 flags stay) */
             if (kind != XF_SLOT) { nzcv_from_flags(x, kind, HRDX); wb(x, rd, HRDX); }
             else { frame_ld(x, HRAX, X64_NZCV_SLOT); wb(x, rd, HRAX); }
             continue;
