@@ -1,6 +1,6 @@
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
 --- a/CMakeLists.txt	2026-01-18 19:36:59.000000000 +0000
-+++ b/CMakeLists.txt	2026-11-29 01:07:49.057764296 +0000
++++ b/CMakeLists.txt	2026-11-29 14:27:54.265788199 +0000
 @@ -855,6 +855,10 @@
  if(HAVE_WINDLL_RUNTIME_BINDING OR HAVE_DYLD_RUNTIME_BINDING OR HAVE_DLD_LIB OR HAVE_DL_LIB)
    set(HAVE_DYNAMIC_LINKING 1)
@@ -14,7 +14,7 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.tx
    #define TEST_QUOTE(str) #str
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/glue/gl.cpp b/src/glue/gl.cpp
 --- a/src/glue/gl.cpp	2026-01-18 19:36:59.000000000 +0000
-+++ b/src/glue/gl.cpp	2026-11-29 01:07:41.201134662 +0000
++++ b/src/glue/gl.cpp	2026-12-01 15:42:06.796430121 +0000
 @@ -264,6 +264,9 @@
  
  #include <Inventor/C/errors/debugerror.h>
@@ -38,3 +38,26 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/glue/gl.c
    // FIXME: also supply 'glue' to coin_[x]gl_getprocaddress()
    ptr = coin_wgl_getprocaddress(glue, symname);
    if (ptr) goto returnpoint;
+@@ -5239,6 +5248,9 @@
+ }
+ 
+ /* ********************************************************************** */
++#ifdef __AROS__
++extern "C" unsigned qrx_qgl_current __attribute__((weak)); /* QRX: see below */
++#endif
+ 
+ void *
+ coin_gl_current_context(void)
+@@ -5273,6 +5285,12 @@
+   ctx = CGLGetCurrentContext();
+ #endif
+ 
++#ifdef __AROS__
++  /* QRX: the GL door has no query; the AROS Qt platform plugin records the context it made
++     current. A program without it (no Qt) is trusted to have one. */
++  ctx = &qrx_qgl_current ? (void *)(uintptr_t)qrx_qgl_current : (void *)1;
++#endif
++
+   return ctx;
+ }
+ 
