@@ -204,6 +204,7 @@ static int sig_try(qwin *w, uint32_t h, int take)
     if (t >= 0) return t;
     s = sync_of(h);
     if (!s) return 1;
+    { extern int qw_di_event_pending(qwin *w, uint32_t h); if (s->type == S_EVENT && qw_di_event_pending(w, h)) return 1; }
     timer_due(s);
     if (s->type == S_MUTEX) {
         uint32_t me = me_id();
@@ -226,15 +227,27 @@ int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume)
     qw_sync_cur_tid = keep;
     return r;
 }
+static uint32_t wait_many_inner(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms);
+/* QRX_WAIT_LOG=1: every wait as it starts; =2: the waits that took time, with the time */
 static uint32_t wait_many(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms)
 {
     static int wlog = -1;
-    if (wlog < 0) wlog = getenv("QRX_WAIT_LOG") != NULL;
-    if (wlog) {
+    uint64_t t0;
+    uint32_t r;
+    if (wlog < 0) { const char *e = getenv("QRX_WAIT_LOG"); wlog = e ? (atoi(e) == 2 ? 2 : 1) : 0; }
+    if (wlog == 1) {
         qsync *s = sync_of(hs[0]);
         qw_log(w, "wait tid %u n %u h0 %08x type %d count %d owner %u ms %u", me_id(), n, hs[0],
                s ? s->type : -1, s ? (int)s->count : 0, s ? s->owner : 0, ms);
     }
+    if (wlog != 2) return wait_many_inner(w, n, hs, all, ms);
+    t0 = w->be->now(w);
+    r = wait_many_inner(w, n, hs, all, ms);
+    if (w->be->now(w) - t0 >= 5) qw_log(w, "waited tid %u h0 %08x ms %u: %u ms -> %x", me_id(), hs[0], ms, (unsigned)(w->be->now(w) - t0), r);
+    return r;
+}
+static uint32_t wait_many_inner(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms)
+{
     uint64_t end = ms == 0xFFFFFFFFu ? 0 : w->be->now(w) + ms;
     uint32_t i;
     for (;;) {

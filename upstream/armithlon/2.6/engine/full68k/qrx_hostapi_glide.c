@@ -689,7 +689,7 @@ GF(grLfbReadRegion){
     uint8_t *f=NULL;
     if(!w||!h||!dst)return 1;
 #ifndef __APPLE__
-    if(qrx_hg_read_frame(NULL,&fw,&fh)&&(f=malloc((size_t)fw*fh*4u))&&!qrx_hg_read_frame(f,&fw,&fh)){free(f);f=NULL;}
+    if(qrx_hg_read_target(NULL,&fw,&fh)&&(f=malloc((size_t)fw*fh*4u))&&!qrx_hg_read_target(f,&fw,&fh)){free(f);f=NULL;}
 #endif
     for(uint32_t r=0;r<h;r++)for(uint32_t k=0;k<w;k++){
         uint32_t sx=x+k,sy=origin_lower?(fh-1u-(y+r)):(y+r),v=0;
@@ -718,7 +718,7 @@ GF(grLfbLock){
     unsigned fw=0,fh=0;
     uint8_t *f=NULL;
 #ifndef __APPLE__
-    if(qrx_hg_read_frame(NULL,&fw,&fh)&&(f=malloc((size_t)fw*fh*4u))&&!qrx_hg_read_frame(f,&fw,&fh)){free(f);f=NULL;}
+    if(qrx_hg_read_target(NULL,&fw,&fh)&&(f=malloc((size_t)fw*fh*4u))&&!qrx_hg_read_target(f,&fw,&fh)){free(f);f=NULL;}
 #endif
     bool lower=a[3]==1;
     lfb_lower=lower;
