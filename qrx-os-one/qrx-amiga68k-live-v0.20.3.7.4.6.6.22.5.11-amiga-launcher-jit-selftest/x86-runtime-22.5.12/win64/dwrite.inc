@@ -200,7 +200,7 @@ static void wr16(uint64_t a, uint32_t v) { uint8_t b[2] = { (uint8_t)v, (uint8_t
 
 /* ---- IUnknown for all of them */
 static const struct { const char *iid; int kind; } g_dwiid[] = {
-    { "b859ee5a-d838-4b5b-a2e8-1adc7d93db48", DW_FACTORY }, { "30572f99-dac6-41db-a16e-0486307e606a", DW_FACTORY }, { "0439fc60-ca44-4994-8dee-3a9af7b732ec", DW_FACTORY },
+    { "b859ee5a-d838-4b5b-a2e8-1adc7d93db48", DW_FACTORY }, { "30572f99-dac6-41db-a16e-0486307e606a", DW_FACTORY }, { "0439fc60-ca44-4994-8dee-3a9af7b732ec", DW_FACTORY }, { "9a1b41c3-d3bb-466a-87fc-fe67556a3b65", DW_FACTORY },
     { "a84cee02-3eea-4eee-a827-87c1a02a0fcc", DW_COLL }, { "da20d8ef-812a-4c43-9802-62ec4abd7add", DW_FAMILY }, { "1a0d8438-1d97-4ec1-aef9-a2fb86ed6acb", DW_LIST },
     { "acd16696-8c14-4f5d-877e-fe3fc1d32737", DW_FONT }, { "acd16696-8c14-4f5d-877e-fe3fc1d32738", DW_FONT }, { "29748ed6-8c9c-4a6a-be0b-d912e8538944", DW_FONT },
     { "5f49804d-7024-4d43-bfa9-d25984f53849", DW_FACE }, { "a71efdb4-9fdb-4838-ad90-cfc3be8c3daf", DW_FACE }, { "d8b768ff-64bc-4e66-982b-ec8e87f693f7", DW_FACE },
@@ -315,6 +315,11 @@ static uint64_t dwf_GetSystemFontFallback(qwin *w, x64cpu *c, uint64_t *a) { if 
 /* CreateNumberSubstitution(method, locale, ignoreUserOverride, out): an object that only carries its settings */
 static uint64_t dwf_CreateNumberSubstitution(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(4), dw_new(w, DW_NUMSUB, (uint32_t)A(1), 0)); return 0; }
 static uint64_t dwf_GetEudcFontCollection(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(1), 0); return 0x80004001ull; }
+/* IDWriteFactory3: font sets are not there (Chromium's local() font matching then finds nothing) */
+static uint64_t dwf_notimpl_out1(qwin *w, x64cpu *c, uint64_t *a) { if (A(1)) wr64(A(1), 0); return 0x80004001ull; }
+static uint64_t dwf_notimpl_out2(qwin *w, x64cpu *c, uint64_t *a) { if (A(2)) wr64(A(2), 0); return 0x80004001ull; }
+static uint64_t dwf_notimpl_out4(qwin *w, x64cpu *c, uint64_t *a) { if (A(4)) wr64(A(4), 0); return 0x80004001ull; }
+static uint64_t dwf_notimpl_out5(qwin *w, x64cpu *c, uint64_t *a) { if (A(5)) wr64(A(5), 0); return 0x80004001ull; }
 
 /* glyph run analysis: the coverage of the whole run, rendered once */
 typedef struct { int32_t l, t, r, b; uint8_t *cov; int aliased; } dwrun;
@@ -758,11 +763,14 @@ static uint64_t dwfb_MapCharacters(qwin *w, x64cpu *c, uint64_t *a)
 
 static void dw_vtables(qwin *w)
 {
-    static const struct { int kind; int n; w64fn f[32]; } t[] = {
-        { DW_FACTORY, 28, { dwf_GetSystemFontCollection, dw_notimpl, dwf_RegisterLoader, dwf_RegisterLoader, dwf_CreateFontFileReference, dwf_CreateCustomFontFileReference,
+    static const struct { int kind; int n; w64fn f[40]; } t[] = {
+        { DW_FACTORY, 37, { dwf_GetSystemFontCollection, dw_notimpl, dwf_RegisterLoader, dwf_RegisterLoader, dwf_CreateFontFileReference, dwf_CreateCustomFontFileReference,
             dwf_CreateFontFace, dwf_CreateRenderingParams, dwf_CreateMonitorRenderingParams, dwf_CreateCustomRenderingParams0, dwf_RegisterLoader, dwf_RegisterLoader,
             dw_notimpl, dw_notimpl, dwf_GetGdiInterop, dw_notimpl, dw_notimpl, dw_notimpl, dw_notimpl, dwf_CreateNumberSubstitution, dwf_CreateGlyphRunAnalysis,
-            dwf_GetEudcFontCollection, dwf_CreateCustomRenderingParams1, dwf_GetSystemFontFallback, dw_notimpl, dw_notimpl, dwf_CreateCustomRenderingParams2, dwf_CreateGlyphRunAnalysis2 } },
+            dwf_GetEudcFontCollection, dwf_CreateCustomRenderingParams1, dwf_GetSystemFontFallback, dw_notimpl, dw_notimpl, dwf_CreateCustomRenderingParams2, dwf_CreateGlyphRunAnalysis2,
+            /* IDWriteFactory3: CreateGlyphRunAnalysis, CreateCustomRenderingParams, CreateFontFaceReference (file), (path),
+               GetSystemFontSet, CreateFontSetBuilder, CreateFontCollectionFromFontSet, GetSystemFontCollection, GetFontDownloadQueue */
+            dw_notimpl, dw_notimpl, dwf_notimpl_out4, dwf_notimpl_out5, dwf_notimpl_out1, dwf_notimpl_out1, dwf_notimpl_out2, dwf_notimpl_out2, dwf_notimpl_out1 } },
         { DW_COLL, 4, { dwc_GetFontFamilyCount, dwc_GetFontFamily, dwc_FindFamilyName, dwc_GetFontFromFontFace } },
         { DW_FAMILY, 6, { dwfam_GetFontCollection, dwfam_GetFontCount, dwfam_GetFont, dwfam_GetFamilyNames, dwfam_GetFirstMatchingFont, dwfam_GetMatchingFonts } },
         { DW_LIST, 3, { dwfam_GetFontCollection, dwfam_GetFontCount, dwfam_GetFont } },

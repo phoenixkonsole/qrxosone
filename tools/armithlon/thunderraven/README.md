@@ -83,7 +83,21 @@ Dazu Thunderbird-eigene Vorgaben in `defaults/preferences/qrx-aros.js` (alle im 
 SMP: Gecko verteilt seine Threads (Netz, Bilddekodierung, Stylo, GC-Helfer, DOM-Worker) selbst. Wie viele Kerne
 sie bekommen, entscheidet der AROS-Scheduler. ThunderRaven braucht dafür keine eigene Einstellung.
 
-Gemessen ist bisher nur der Start (rund 130 s bis zum Mail-Fenster auf der x86-64-Referenzmaschine), siehe „Stand“.
+Gemessen (1.12., x86-64-Referenzmaschine, zwei EC64-Kerne, Engine mit dem schnelleren EC64-JIT), Zeit bis zum
+Mail-Fenster, ohne Bildschirm (`tests/run-thunderraven.sh`):
+
+| Fall | Zeit |
+| --- | --- |
+| Erster Start, mit Thunderbird Pro (Thundermail) | 118 s |
+| Erster Start, ohne Thunderbird Pro (Archiv ab 1.12.) | 105–110 s, auf dem Desktop 90 s |
+| Zweiter Start, mit Startup-Cache (`QRXTEST_PROFILE`) | 97 s |
+
+Profil des ersten Starts (`qrx_ec64_run --profile`, `tools/armithlon/ec64prof.py`; ThunderRaven nennt seine Ladeadresse
+mit `QRX_PROFILE_ANCHOR`): Die Kerne stehen rund 43 % der Zeit im Leerlauf, der Start hängt am Hauptthread (Kern 1
+zu 59 %, Kern 0 zu 30 % belegt). Dessen Zeit ist breit verteilt: JavaScript parsen und Bytecode erzeugen, CSS,
+`omni.ja` entpacken (zlib, CRC-32), SHA-256, Speicherverwaltung über exec (TLSF, Semaphore, Spinlocks, zusammen
+rund 6 %). Ein schnellerer JIT beschleunigt also nur die belegte Hälfte; mehr bringen weniger Warten im Hauptthread
+und weniger Arbeit beim Start.
 
 ## Grenzen
 
@@ -151,6 +165,9 @@ Gefunden und behoben auf dem Weg:
 - **pthread (1.12.):** ThunderRaven ist mit dem korrigierten `libpthread.a` gelinkt (statisch initialisierte
   Mutexe und Bedingungen werden auch bei gleichzeitigem ersten Zugriff nur einmal eingerichtet; `build-pthread.sh`).
   `libpthread` steckt im Programm: Nach einer Korrektur dort ThunderRaven neu linken (`make-mail.sh -C comm/mail/app`).
+- **Thunderbird Pro (Thundermail, Send) nicht im Paket.** Sein Hintergrundskript startet auf AROS nie fertig
+  („browser is not defined“), und Thunderbird wartete beim Beenden darauf. `package-mail.py` lässt das eingebaute
+  Add-on weg (und `mail.accounthub.thundermail.enabled = false`). Der Start wurde dadurch rund 20 % kürzer.
 - **`qrx_static_symbols`**: die compat-Bibliothek erwartet die Tabelle; `nsMailApp.cpp` legt eine leere an.
 - Hilfsprogramme, die nicht ausgeliefert werden (`pingsender`, `xpcshell`, `plugin-container`, `atob`, `btoa`,
   `cmsutil`), linken nicht; `make-mail.sh` baut die Stufen danach (misc, libs, tools) trotzdem.
@@ -159,7 +176,8 @@ Werkzeuge zur Fehlersuche: `tests/run-thunderraven.sh` mit `QRXTEST_TRACE` (Zwis
 `QRXTEST_USER_PREFS` (z. B. JIT-Stufen aus); `qrxboot` mit `QRXBOOT_TASKS=<SysBase>` listet jede Minute exec's
 Tasks (bereit, wartend, laufend, an Spinlocks) mit Stack und den freien Speicher.
 
-Offen: `isBuiltInRoot` ist für keine der eingebauten Wurzeln gesetzt (`PK11_HasRootCerts`/`CKA_NSS_MOZILLA_CA_POLICY`
+Offen: **Beenden hängt.** Nach `quit` wartet ThunderRaven auf etwas, das nicht kommt (Kerne im Leerlauf, Geckos
+„Shutdown Hang Terminator“ wartet wegen `toolkit.asyncshutdown.crash_timeout`); wie bei ThunderCat. `isBuiltInRoot` ist für keine der eingebauten Wurzeln gesetzt (`PK11_HasRootCerts`/`CKA_NSS_MOZILLA_CA_POLICY`
 im Trust-Anchors-Modul, wohl Big Endian). TLS-Prüfung geht über die Trust-Objekte; ohne die Markierung entfallen nur
 Key Pinning und „distrust after“ für eingebaute Wurzeln. IndexedDB (Quota-Manager meldet `NS_ERROR_STORAGE_IOERR` beim Anlegen von `storage.sqlite`; betrifft Remote
 Settings, nicht Mail), Kalender-Erinnerungen ohne System-Benachrichtigung und Klang, ein Test mit echtem Mailkonto
