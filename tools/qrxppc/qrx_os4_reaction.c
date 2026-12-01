@@ -165,6 +165,7 @@ typedef struct robj {
     int spacew, spaceh;
     /* window */
     uint32_t layout, title, wtags, win, menustrip, appport;
+    uint32_t wa[32][2]; int nwa;   /* the program's WA_ tags (border gadgets, title...) */
     int pos, open, wl, wt, ww, wh, wx0, wy0;
     uint32_t canvas, cw, ch;
     struct robj *focus, *pressed;
@@ -1057,18 +1058,11 @@ static uint32_t win_open(qrx_mos_t *m, qrx_os4_t *o, robj_t *w)
         return 0;
 #define TAG(tg, v) do { WR32(tags + 8u * (uint32_t)n, (tg)); WR32(tags + 8u * (uint32_t)n + 4u, (v)); n++; } while (0)
     /* the program's window tags first (WA_...), then ours */
-    if (w->wtags) {
-        uint32_t p = w->wtags;
-        for (k = 0; k < 256 && n < 40; k++) {
-            uint32_t tg = RD32(p), v = RD32(p + 4);
-            if (tg == 0)
-                break;
-            if (tg == 2) { p = v; k = -1; if (!p) break; continue; }
-            if (tg >= TU + 0x63u && tg <= TU + 0xC0u && tg != TU + 0x66u && tg != TU + 0x67u &&
-                tg != TU + 0x76u && tg != TU + 0x77u && tg != TU + 0x64u && tg != TU + 0x65u && tg != TU + 0x6Au)
-                TAG(tg, v);
-            p += 8;
-        }
+    for (k = 0; k < w->nwa && n < 40; k++) {
+        uint32_t tg = w->wa[k][0], v = w->wa[k][1];
+        if (tg != TU + 0x66u && tg != TU + 0x67u && tg != TU + 0x76u && tg != TU + 0x77u &&
+            tg != TU + 0x64u && tg != TU + 0x65u && tg != TU + 0x6Au)
+            TAG(tg, v);
     }
     {
         int bw = 8, bh = 22, ww = mw + bw, wh = mh + bh, l = w->wl, tp = w->wt;
@@ -1429,6 +1423,16 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         if (t == 1) { tags += 8; continue; }                         /* TAG_IGNORE */
         if (t == 2) { tags = v; continue; }                          /* TAG_MORE */
         if (t == 3) { tags += 8 * (v + 1); continue; }               /* TAG_SKIP */
+        if (r->kind == R_WINDOW && t >= TU + 0x63u && t <= TU + 0xC0u) {
+            /* keep the window's WA_ tags for OpenWindowTagList (the tag list itself is gone by then) */
+            for (i = 0; i < r->nwa && r->wa[i][0] != t; i++)
+                ;
+            if (i < 32) {
+                r->wa[i][0] = t;
+                r->wa[i][1] = v;
+                if (i == r->nwa) r->nwa++;
+            }
+        }
         switch (t) {
         case GA_ID: r->id = v; break;
         case GA_UserData: r->userdata = v; break;

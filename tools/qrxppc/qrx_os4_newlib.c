@@ -1578,3 +1578,23 @@ uint32_t qrx_os4_newlib_after_main(qrx_mos_t *m, qrx_os4_t *o)
     m->ppc.cpu.lr = o->start_lr;
     return rc;
 }
+
+/* utility.library's SNPrintf/VSNPrintf/ASPrintf: printf conversions with the arguments in one
+ * linear array (AmigaOS 4's linearvarargs); size 0 with buf 0 just counts. The length. */
+uint32_t qrx_os4_format_linear(qrx_mos_t *m, uint32_t buf, uint32_t size, uint32_t fmt, uint32_t args)
+{
+    sink_t s;
+    va_t v;
+    memset(&s, 0, sizeof(s));
+    memset(&v, 0, sizeof(v));
+    s.m = m;
+    s.buf = buf;
+    s.size = size;
+    v.gpr = 8;
+    v.fpr = 8;
+    v.ovf = args;
+    do_format(m, &s, fmt, &v);
+    if (buf && size)
+        qrx_mos_wr8(m, buf + (s.len < size ? s.len : size - 1u), 0);
+    return s.count;
+}
