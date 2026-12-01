@@ -154,3 +154,28 @@ cannot be judged under qemu: there the start page stood after 143 s with the JIT
 without (qemu translates the interpreter well, while the JIT's code keeps the PowerPC registers in
 memory and checks every access). The real measurement belongs on a Pi 4.
 
+### Games and demos from OS4Depot (2026-12-01)
+
+| Program (OS4Depot) | Kind | Result |
+| --- | --- | --- |
+| plasma 1.0 (demo/misc) | ptc, Picasso96, layers hook | Runs: the plasma effect in its window (host, headless) |
+| BoingDemo (demo/intro) | Picasso96, TrueType scroller, PNG, ahi.device | Runs: both Boing balls and the scroll text (host, headless); no sound |
+| LBreakout2 2.5beta (game/action) | SDL 1.2, threads, ahi.device | Starts to its main menu (host, headless); in QRX OS One 64 its window opens on the desktop |
+| OpenTyrian (game/shmup) | SDL 1.2, 8-bit display, audio thread | Starts, asks its Christmas question, initialises audio and draws its first screens; the intro stays dark (under investigation) |
+| MilkyTracker SDL2 (audio/tracker) | SDL 2 | Starts; its window needs minigl.library (OpenGL), not done |
+| Hurrican (game/action) | dynamically linked, libboostyGfx (Warp3D) | Needs Warp3D, not done |
+
+What it took: timer.device's units (UNIT_WAITUNTIL is 3), devices in ExecBase's DeviceList
+(programs find timer.device there for ITimer), a silent ahi.device (CMD_WRITE is replied when the
+samples would have played, so programs keep their timing) and its IAHI interface, layers
+DoHookClipRects calling the PowerPC hook itself (with a chunky bitmap in guest memory when the
+window's bitmap is the system's), intuition GetScreenAttr(s), newlib strlcpy/strlcat,
+setjmp/longjmp, getcwd/chdir, dos GetEntryData and DOS_ANCHORPATH, exec item pools,
+NP_NotifyOnDeathSigTask, icon.library default icons, and in QRXMorphOS' scheduler: a signal for
+the current task while it waits wakes it, WaitIO uses up its port's signal. On the host, Amiga
+names are found whatever their case ("data" is "Data").
+
+Testing on the host without a display: `QRX_OS4_HEADLESS=file.ppm` (the window as a picture),
+`QRX_OS4_HEADLESS_SERIES=1` (also file.NNN.ppm every second), `QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y"`
+(keys and mouse clicks for the window after it opened).
+
