@@ -63,7 +63,8 @@ Spotify für Windows x64 läuft auf qrx-win64 bis zu seinem Fenster: Chromium/CE
 die Oberfläche wird über ANGLE und SwiftShader (Vulkan auf der CPU, von Spotify mitgeliefert) gerendert,
 und Spotify zeigt sein Hauptfenster mit den eigenen Fenster-Schaltflächen. Chromiums Netzwerkdienst und
 Spotifys eigener Kern (Boost.Asio auf Completion Ports) verbinden sich über Winsock der Brücke zu Spotifys
-Servern (apresolve, clienttoken, open.spotifycdn.com).
+Servern (apresolve, clienttoken, spclient, open.spotifycdn.com): TCP über den Proxy-Tunnel, TLS mit
+Chromiums normaler Zertifikatsprüfung gegen den `ROOT`-Speicher.
 
 ```
 QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
@@ -110,4 +111,10 @@ Diagnose: `-v` (Fenster, Thread-Namen, Prozessende mit Stack, Heap-Stand), `QRX_
 Chromiums eigenes Log: `--log-severity=verbose`.
 
 Nächste Schritte: Anmeldung und Wiedergabe über das Netz, Leistung (der x86-64-Kern ist ein Interpreter;
+
+TODO (Leistung von qrx-win64, zurückgestellt):
+
+* x86-64-Kern: ein JIT statt des Interpreters (V8 und SwiftShader brauchen ihn am meisten).
+* Auf x86-64-Hosts: x86- und x86-64-Gastcode direkt auf der Host-CPU ausführen (eine x86-64-Door), statt
+  ihn zu übersetzen; die HLE-Aufrufe bleiben Übergänge in die Brücke.
 ein JIT würde SwiftShader und V8 am meisten helfen), echte Kindprozesse.

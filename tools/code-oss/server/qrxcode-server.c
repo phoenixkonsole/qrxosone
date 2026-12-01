@@ -812,6 +812,14 @@ int main(int argc, char **argv)
     const char *browser = NULL, *token = NULL;
     int poll_ms = 0;
     plat_init();
+    /* every mutex and condition variable is set up here, before the first thread: AROS 64's
+     * libpthread initialised static ones lazily without a lock (a race on 2+ cores, fixed in the
+     * SDK of aros-qrx 4f568b4); this way the server is safe with any SDK */
+    pthread_mutex_init(&g_conn_mu, NULL);
+    pthread_mutex_init(&s_mu, NULL);
+    pthread_mutex_init(&t_mu, NULL);
+    search_init();
+    watch_sync_init();
 #ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
 #endif

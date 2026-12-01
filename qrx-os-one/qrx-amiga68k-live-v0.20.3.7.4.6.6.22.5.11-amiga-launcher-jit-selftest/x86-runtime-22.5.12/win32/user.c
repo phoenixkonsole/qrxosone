@@ -2836,13 +2836,14 @@ FN(u_SetCursor) { UNUSED; return 0; }
 /* The display counter (0 with a mouse): games loop "while (ShowCursor(FALSE) >= 0)", MDK too */
 FN(u_ShowCursor) { static int count; (void)w; count += a[0] ? 1 : -1; return (uint32_t)count; }
 FN(u_GetCursorPos) {
-    if (w->verbose > 1) { static int n; if (n++ % 200 == 0) qw_log(w, "GetCursorPos = %d,%d", w->mouse_x, w->mouse_y); }
+    if (w->verbose > 1) { static int n, lx = -1, ly = -1; if (n < 3000 && (w->mouse_x != lx || w->mouse_y != ly)) { n++; lx = w->mouse_x; ly = w->mouse_y; qw_log(w, "GetCursorPos = %d,%d", lx, ly); } }
     WR32(a[0], (uint32_t)w->mouse_x); WR32(a[0] + 4, (uint32_t)w->mouse_y); return 1;
 }
 /* Games that steer by the mouse put it back in the middle each frame and read how far it went
    (Descent 3, Monster Truck Madness): the pointer has to move. */
 FN(u_SetCursorPos) {
     extern void qw_di_cursor_moved(int dx, int dy);
+    if (w->verbose > 1 && ((int)a[0] != w->mouse_x || (int)a[1] != w->mouse_y)) { static int n; if (n++ < 3000) qw_log(w, "SetCursorPos %d,%d", (int)a[0], (int)a[1]); }
     qw_di_cursor_moved((int)a[0] - w->mouse_x, (int)a[1] - w->mouse_y);
     w->mouse_x = (int)a[0]; w->mouse_y = (int)a[1];
     return 1;
@@ -3711,6 +3712,18 @@ const qhle qw_user32[] = {
     { NULL, NULL, 0, NULL }
 };
 
+#ifdef QRX86_DEBUG_BRK
+static void dbg_brk_hook(x86cpu *c)
+{
+    static unsigned n, every;
+    qwin *w = (qwin *)c->user;
+    if (!every) { const char *e = getenv("QRX_BRK_EVERY"); every = e && atoi(e) > 0 ? (unsigned)atoi(e) : 1u; }
+    if (n++ % every) return;
+    if (n / every > 4000) return;
+    qw_log(w, "brk %08x eax %08x ebx %08x ecx %08x edx %08x esi %08x edi %08x ebp %08x esp %08x", c->eip,
+           c->r[0], c->r[3], c->r[1], c->r[2], c->r[6], c->r[7], c->r[5], c->r[4]);
+}
+#endif
 void user_init(qwin *w)
 {
     static const struct { const char *name, *proc; int b; int extra; } bi[] = {
@@ -3735,6 +3748,19 @@ void user_init(qwin *w)
         c->brush = bi[i].b == B_DIALOG ? 16 : 0;
         if (bi[i].b == B_DIALOG) c->atom = 0x8002u;
     }
+#ifdef QRX86_DEBUG_BRK
+    {   /* debug builds: QRX_BRK=addr[,addr2] logs the registers there (every QRX_BRK_EVERY-th hit) */
+        extern uint32_t x86_debug_brk[2];
+        extern void (*x86_debug_hook)(x86cpu *c);
+        const char *e = getenv("QRX_BRK");
+        if (e) {
+            char *q;
+            x86_debug_brk[0] = (uint32_t)strtoul(e, &q, 0);
+            x86_debug_brk[1] = *q == ',' ? (uint32_t)strtoul(q + 1, NULL, 0) : 1u;
+            x86_debug_hook = dbg_brk_hook;
+        }
+    }
+#endif
     /* VGA memory and ports from the start: programs test 0xA0000 before they load DISPDIB.DLL */
     if (!x86_is_mapped(C, 0xA0000u)) qw_vga_enable(w);
 }

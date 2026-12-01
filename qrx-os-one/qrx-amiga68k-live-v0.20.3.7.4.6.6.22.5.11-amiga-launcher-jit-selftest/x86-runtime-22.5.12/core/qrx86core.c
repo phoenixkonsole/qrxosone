@@ -1405,6 +1405,10 @@ int x86_door_call(x86cpu *c, uint32_t *block) { (void)c; (void)block; return 0; 
 #ifndef X86_YIELD_INTERVAL
 #define X86_YIELD_INTERVAL 65536u
 #endif
+#ifdef QRX86_DEBUG_BRK
+uint32_t x86_debug_brk[2] = { 1, 1 };
+void (*x86_debug_hook)(x86cpu *c);
+#endif
 static int run_loop(x86cpu *c, uint32_t stop_eip, int single)
 {
     jmp_buf jb, *old = c->jb;
@@ -1435,6 +1439,10 @@ static int run_loop(x86cpu *c, uint32_t stop_eip, int single)
                 if (c->eip == stop_eip) break;
             }
             c->left--;                        /* counts the instruction: before exec_one, never wraps */
+#ifdef QRX86_DEBUG_BRK
+            /* debug builds only: QRX_BRK=addr[,addr2] calls x86_debug_hook there */
+            if ((c->eip == x86_debug_brk[0] || c->eip == x86_debug_brk[1]) && x86_debug_hook) x86_debug_hook(c);
+#endif
             exec_one(c);
         }
     }

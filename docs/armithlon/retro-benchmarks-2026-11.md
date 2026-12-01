@@ -280,6 +280,36 @@ Skript kennt `rmove`/`rdown`/`rup` (relativ) und `peek` (Gastspeicher ins Log).
 
 Turok 2: Die Schatten sind jetzt weiche, dunkle Flecken (die Form kommt aus dem Alpha der Textur).
 
+### Tomb Raider II: zu dunkel – Display-Gamma
+
+Die Direct3D-Ausgabe stimmt mit dem Spiel überein: TR2 rechnet die Eckenfarbe selbst als
+`(0x1FFF − shade) >> 4` (in der Demo-EXE bei `0x40a164`), und die Lichtwerte der Räume stehen so dunkel in
+den Leveldaten (Breakpoint im Raum-Licht bei `0x40215f`: Grundwerte um 0x1A00–0x1C00, kein Tiefennebel).
+Der Software-Modus des Spiels ist genauso dunkel; TR2 hat keine Helligkeitsoption (die Gamma-Option ist im
+Original eine leere Funktion). Auf den hell eingestellten Röhrenmonitoren der Zeit sah das anders aus.
+
+Deshalb gibt es jetzt ein **Display-Gamma**, das nur das fertige Bild ändert: `QRX_GAMMA` (z. B. 1.6;
+1.0 oder ungesetzt = unverändert) wirkt in der Host-GPU (Software-Renderer und GL/EGL für den Pi, beim
+Auslesen des Bildes, `include/qrx_hg_gamma.h`) und auf die Palette von 8-Bit-DirectDraw. Für
+`TOMB2.EXE` setzt qrx-win32 1.8, solange der Nutzer nichts anderes angibt.
+
+Debug-Hilfe dafür: Builds mit `-DQRX86_DEBUG_BRK` loggen mit `QRX_BRK=adr[,adr2]` (und
+`QRX_BRK_EVERY=n`) die Register an diesen Adressen; der normale Build prüft nichts.
+
+### Weitere Korrekturen (Stand 2026-12-01 abends)
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/dx.c`, `win32/compat.c` | Ein Event aus `IDirectInputDevice::SetEventNotification` gilt in `WaitForSingleObject`/`WaitForMultipleObjects` als gesetzt, solange das Gerät ungelesene Eingaben hat. Descent 3 wartet darauf in einem Thread und fragt nie ab: vorher kam keine Maus an (jetzt klickt das Skript im Pilotenmenü OK) |
+| `win32/dx.c`, `full68k/qrx_hostapi_d3d.c` | Sperrt ein Programm bei aktivem Direct3D den Render-Target-Puffer (`Lock` auf Primär-/Rückpuffer), bekommt es das bisher gezeichnete Bild (`D3DL_LockRT`), und was es ändert, kommt beim `Unlock` über das Bild (`D3DL_UnlockRT`, nur geänderte Pixel). Rogue Squadron zeichnet so seinen Mauszeiger |
+| `include/qrx_hostgpu.h`, Backends | `qrx_hg_read_target()`: das aktuelle Render-Target ohne Display-Gamma, für Glide-LFB, glReadPixels und den D3D-Lock (`qrx_hg_read_frame()` bleibt das angezeigte Bild) |
+| Diagnose | `QRX_WAIT_LOG=2` (nur Waits, die Zeit kosten, mit Dauer), `QRX_RT_DUMP=dir` (entsperrte Render-Targets als PPM), Cursor-Log mit `-vv` |
+
+Rogue Squadron, Stand: Der Spiel-Thread rechnet (RLE-Entpacker, 2D-Blitter), die Hilfs-Threads warten
+leer, das Frontend ruft keine einzige Zeichenfunktion auf (nur Clear/Present und den Mauszeiger per
+Lock). Es wartet offenbar auf Daten, die nie fertig werden; die Ursache ist noch offen. Ein langsamerer
+virtueller Takt (`QRX_HL_IPMS=200000`) ändert nichts.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

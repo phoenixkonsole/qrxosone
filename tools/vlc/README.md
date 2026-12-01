@@ -146,6 +146,10 @@ Nicht im Gast geprüft: ASL-Requester, Drag&Drop, Vollbild, Tastatur und Maus (d
    ist. Beides führte zu Abstürzen in `exec.library/Signal()`. Daher hat VLC hier eine eigene Thread-Schicht
    (`src/core/aros/thread.c`, nach VLCs Android-Port): Abbruch ohne `pthread_cancel`, alle Threads auf AROS-Ebene
    detached, Join über VLC-Semaphoren.
+   Außerdem initialisierte `libpthread.a` statische Mutexe und Bedingungen (`PTHREAD_MUTEX_INITIALIZER`) beim
+   ersten Zugriff ohne Sperre: greifen zwei Kerne gleichzeitig zu, entstanden zwei Semaphoren (sporadische
+   SMP-Hänger). Im AROS-Patch behoben (`_pthread_mutex_lazyinit`, `tools/armithlon/aros-qrx/build-pthread.sh`);
+   KittyPlay ab Paket-Revision 2 ist dagegen gelinkt.
 3. **AROS-64-SDK:** `aros/posixc/unistd.h` versteckte `sysconf`, `getcwd` und andere unter `__STRICT_ANSI__`,
    auch mit `_GNU_SOURCE`/`_POSIX_C_SOURCE` (FFmpeg baut mit `-std=c17`); im AROS-Patch behoben, die Deklarationen
    folgen jetzt den Feature-Makros. Mit `_FILE_OFFSET_BITS=64` deklariert `stdc/stdio.h` `fopen` und `posixc/stdio.h` definiert es

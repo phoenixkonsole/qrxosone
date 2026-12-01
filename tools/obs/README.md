@@ -163,6 +163,7 @@ llvmpipe (Software-GPU auf denselben 4 Host-Kernen wie der Emulator), Bildschirm
 | Aufnahme, Host-H.264 (libx264 des Hosts), 1 Kern | 3:00 min Aufnahme per Ausgabe-Timer, sauber beendet: 3612 Bilder, 180,6 s, H.264 640×480 + AAC 48 kHz Stereo; 0,3 % wegen Encoding übersprungen, 32,8 % Bilder wegen Render-Verzug wiederholt |
 | dasselbe, 2 Kerne mit `QRX_EC64_SMP_SPREAD=0` | 3:00 min sauber beendet: 3596 Bilder; 1,9 % wegen Encoding übersprungen, 33,5 % Render-Verzug |
 | dasselbe, 2 Kerne mit Task-Verteilung, AROS mit den SMP-Fixes (30.11.2026) | 4 von 4 Läufen sauber beendet: 3598–3602 Bilder, 2,2–2,3 % Render-Verzug |
+| dasselbe, neu gelinkt mit libpthread mit einmal initialisierten statischen Mutexen (01.12.2026) | 2 von 2 Läufen sauber beendet: 3597–3598 Bilder, 3,1–3,7 % Render-Verzug |
 | Aufnahme, x264 im Gast, 2 Kerne | etwa 0,3 Bilder/s – nicht echtzeitfähig (x264 allein: 2,1 Bilder/s auf 1 Kern, 3,6 auf 2) |
 | Profil während der Aufnahme mit x264 im Gast | 95 % x264 (davon 30 % `quant_4x4x4` vor der verzweigungsfreien Fassung); Rendern und GL-Tür unter 1 % |
 

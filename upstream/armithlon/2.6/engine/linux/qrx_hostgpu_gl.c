@@ -10,6 +10,7 @@
  * QRX_HG_CAPTURE_FRAME=n write that frame as a PPM, as on the Mac. A window frontend reads
  * finished frames with qrx_hg_read_frame(). */
 #define GL_GLEXT_PROTOTYPES 1
+#include "qrx_hg_gamma.h"
 #include "qrx_hostgpu.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -248,6 +249,12 @@ static bool gl_read(void *rgba)
     glReadPixels(0, 0, (GLsizei)tw, (GLsizei)th, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     return true;
 }
+bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h)
+{
+    if (!tw) return false;
+    *w = tw; *h = th;
+    return rgba ? gl_read(rgba) : true;
+}
 /* The last presented frame, from any thread (the window's) */
 bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h)
 {
@@ -265,6 +272,7 @@ static void hand_over(void)
     size_t n = (size_t)tw * th * 4;
     if (n > cap) { free(back); back = malloc(n); cap = back ? n : 0; }
     if (!back || !gl_read(back)) return;
+    qrx_hg_gamma_apply(back, (size_t)tw * th);
     pthread_mutex_lock(&frame_lock);
     uint8_t *t = frame_px;
     frame_px = back; frame_w = tw; frame_h = th;
@@ -280,6 +288,7 @@ static void capture_frame(void)
     uint8_t *px = malloc((size_t)tw * th * 4);
     FILE *o = fopen(getenv("QRX_HG_CAPTURE"), "wb");
     if (o && px && gl_read(px)) {
+        qrx_hg_gamma_apply(px, (size_t)tw * th);
         fprintf(o, "P6\n%u %u\n255\n", tw, th);
         for (size_t i = 0; i < (size_t)tw * th; i++) fwrite(px + i * 4, 1, 3, o);
         fprintf(stderr, "[HG] captured frame %llu, %ux%u\n", (unsigned long long)frames, tw, th);

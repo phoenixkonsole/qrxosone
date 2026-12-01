@@ -185,7 +185,9 @@ richtig entpackt wurde. CRC32 im Gast bitgleich mit dem Host.
    (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64.patch`): die Sperre nur zum Lesen von Destruktor und Wert,
    der Aufruf ohne sie. `libpthread.a` ist statisch: `tools/armithlon/aros-qrx/build-pthread.sh` baut nur sie
    neu und setzt sie in ein vorhandenes AROS 64 ein; `build-deps.sh` tut das, wenn das SDK die Korrektur noch
-   nicht hat (Marke `lib/libpthread.qrx`). ARES AV braucht dafür keine eigene Umgehung mehr (vorher ein Vorrat
+   nicht hat (Marke `lib/libpthread.qrx`: ein Hash des pthread-Teils des Patches, so kommt auch jede spätere
+   pthread-Korrektur an, etwa die für statisch initialisierte Mutexe auf SMP vom 1.12.2026, die ARES AV über
+   libclamav, OpenSSL und seine eigenen Sperren betrifft). ARES AV braucht dafür keine eigene Umgehung mehr (vorher ein Vorrat
    an Keys mit `--wrap`). Geprüft: ARES AV ohne Umgehung, drei Prüfungen mit Scanner-Threads nacheinander in
    einem Systemstart, jeder Thread endet.
 2. **`readdir` liefert `d_ino` 0**: libclamav übersprang solche Einträge (keine Datenbank gefunden, Archive

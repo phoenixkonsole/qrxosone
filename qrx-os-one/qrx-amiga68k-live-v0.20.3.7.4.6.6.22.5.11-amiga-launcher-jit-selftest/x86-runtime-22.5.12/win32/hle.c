@@ -3,6 +3,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 #include "qrxwin.h"
 const char *qw_cur_api;                         /* name of the HLE call in progress, for logs */
@@ -412,6 +413,15 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
         }
     }
     snprintf(w->exe_path, sizeof(w->exe_path), "%s", path);
+    {   /* Display gamma (QRX_GAMMA) for programs made for bright CRTs, unless the user set one:
+           Tomb Raider II's own light values are this dark (it has no brightness option). */
+        static const struct { const char *exe, *gamma; } dark[] = { { "tomb2.exe", "1.8" } };
+        const char *b = strrchr(path, '/');
+        unsigned k;
+        b = b ? b + 1 : path;
+        for (k = 0; k < sizeof(dark) / sizeof(dark[0]); k++)
+            if (!strcasecmp(b, dark[k].exe) && !getenv("QRX_GAMMA")) { setenv("QRX_GAMMA", dark[k].gamma, 0); qw_log(w, "display gamma %s for %s (QRX_GAMMA)", dark[k].gamma, b); }
+    }
     x86_init(c);
     c->user = w;
     c->hle_base = QW_THUNK_BASE;

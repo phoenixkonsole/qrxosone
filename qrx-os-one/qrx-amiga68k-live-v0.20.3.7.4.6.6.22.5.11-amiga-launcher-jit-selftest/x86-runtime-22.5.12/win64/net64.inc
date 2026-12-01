@@ -41,6 +41,7 @@ typedef struct {
     nsop op[8]; int nop;            /* pending overlapped operations */
     short last_rev;
     int skip;                       /* FILE_SKIP_COMPLETION_PORT_ON_SUCCESS */
+    uint64_t tx, rx;                /* bytes (QRX_W64_NETTRACE) */
 } nsock;
 static nsock *g_ns;
 static int g_nns;
@@ -235,10 +236,12 @@ static int ns_xfer(qwin *w, nsock *s, uint64_t bufs, uint32_t nbuf, int sending,
         for (i = 0; i < nbuf && off < tot; i++) { uint32_t l = rd32(bufs + i * 16u); if (l > tot - off) l = tot - off; x64_read_mem(&g_cur->c, rd64(bufs + i * 16u + 8), tmp + off, l); off += l; }
         n = to ? sendto(s->fd, tmp, tot, fl_host | MSG_NOSIGNAL, (struct sockaddr *)to, tol) : send(s->fd, tmp, tot, fl_host | MSG_NOSIGNAL);
         if (n < 0) { if (errno == EAGAIN) { s->wblocked = 1; return -1; } *err = errno_wsa(errno); return 0; }
+        s->tx += (uint64_t)n;
         return (int)n;
     }
     n = from ? recvfrom(s->fd, tmp, tot, fl_host, (struct sockaddr *)&fa, &fl) : recv(s->fd, tmp, tot, fl_host);
     if (n < 0) { if (errno == EAGAIN) return -1; *err = errno_wsa(errno); return 0; }
+    s->rx += (uint64_t)n;
     if (from) *fromn = sa_to_bytes((struct sockaddr *)&fa, from);
     for (i = 0; i < nbuf && off < (uint32_t)n; i++) { uint32_t l = rd32(bufs + i * 16u); if (l > (uint32_t)n - off) l = (uint32_t)n - off; x64_write_mem(&g_cur->c, rd64(bufs + i * 16u + 8), tmp + off, l); off += l; }
     if (n == 0 && s->type == SOCK_STREAM) s->peer_closed = 1;
@@ -390,7 +393,8 @@ static uint64_t ws_socket(qwin *w, x64cpu *c, uint64_t *a) { return ns_new(w, (i
 static uint64_t ws_WSASocketW(qwin *w, x64cpu *c, uint64_t *a) { return ns_new(w, (int)A(0), (int)A(1), (int)A(2)); }
 static uint64_t ws_closesocket(qwin *w, x64cpu *c, uint64_t *a)
 {
-    if (g_net_log > 0) { qw_log(w, "net: closesocket(%llx) from %llx", (unsigned long long)A(0), (unsigned long long)rd64(c->r[X64_RSP])); }
+    if (g_net_log > 0) { nsock *x = ns_of(A(0)); qw_log(w, "net: closesocket(%llx) from %llx: %s%s%s %llu bytes out, %llu in", (unsigned long long)A(0), (unsigned long long)rd64(c->r[X64_RSP]),
+        x && x->host[0] ? x->host : "", x && x->host[0] ? ", " : "", x && x->peer_closed ? "peer closed," : "", x ? (unsigned long long)x->tx : 0ull, x ? (unsigned long long)x->rx : 0ull); }
     nsock *s = ns_of(A(0));
     int k;
     if (!s) { wsa_err(w, 10038); return 0xFFFFFFFFull; }

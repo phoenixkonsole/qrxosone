@@ -18,6 +18,7 @@
  * triangles in order, so every pixel sees them in the order they were sent. The queue is drawn
  * before a clear, a present, a frame read and any change to a texture. QRX_HG_THREADS=1 draws
  * at once, as before. */
+#include "qrx_hg_gamma.h"
 #include "qrx_hostgpu.h"
 #include <math.h>
 #include <stdio.h>
@@ -384,7 +385,14 @@ static void write_ppm(const char *path)
     FILE *o = fopen(path, "wb");
     if (!o) return;
     fprintf(o, "P6\n%u %u\n255\n", tw, th);
-    for (size_t i = 0; i < (size_t)tw * th; i++) fwrite(color + i * 4, 1, 3, o);
+    {
+        const uint8_t *l = qrx_hg_gamma_lut();
+        for (size_t i = 0; i < (size_t)tw * th; i++) {
+            uint8_t p3[3] = { color[i * 4], color[i * 4 + 1], color[i * 4 + 2] };
+            if (l) { p3[0] = l[p3[0]]; p3[1] = l[p3[1]]; p3[2] = l[p3[2]]; }
+            fwrite(p3, 1, 3, o);
+        }
+    }
     fclose(o);
     fprintf(stderr, "[HG] captured frame %llu, %ux%u -> %s\n", (unsigned long long)frames, tw, th, path);
 }
@@ -416,6 +424,14 @@ void qrx_hg_present(void)
     capture_frame();
 }
 uint64_t qrx_hg_frames(void) { return frames; }
+bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h)
+{
+    if (!color) return false;
+    if (rgba) flush();
+    *w = tw; *h = th;
+    if (rgba) memcpy(rgba, color, (size_t)tw * th * 4);
+    return true;
+}
 uint64_t qrx_hg_soft_triangles(void) { return triangles_drawn; }
 void qrx_hg_set_layer(void *l) { (void)l; }
 void qrx_hg_release(void) {}
@@ -425,7 +441,7 @@ bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h)
     if (!color) return false;
     if (rgba) flush();
     *w = tw; *h = th;
-    if (rgba) memcpy(rgba, color, (size_t)tw * th * 4);
+    if (rgba) { memcpy(rgba, color, (size_t)tw * th * 4); qrx_hg_gamma_apply(rgba, (size_t)tw * th); }
     return true;
 }
 

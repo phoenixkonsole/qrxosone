@@ -378,7 +378,7 @@ GLF(gl_ReadPixels){
     unsigned fw=0,fh=0;
     uint8_t *px=NULL;
 #ifndef __APPLE__
-    if(qrx_hg_read_frame(NULL,&fw,&fh)&&(px=malloc((size_t)fw*fh*4))&&!qrx_hg_read_frame(px,&fw,&fh)){free(px);px=NULL;}
+    if(qrx_hg_read_target(NULL,&fw,&fh)&&(px=malloc((size_t)fw*fh*4))&&!qrx_hg_read_target(px,&fw,&fh)){free(px);px=NULL;}
 #endif
     for(int r=0;r<h;r++){
         int sy=(int)fh-1-(y+r);
