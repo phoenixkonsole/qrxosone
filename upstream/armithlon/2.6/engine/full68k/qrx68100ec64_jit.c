@@ -238,6 +238,9 @@ static void ands_r(T *t, bool x, unsigned rd, unsigned rn, unsigned rm) { emit(t
 static void ubfm(T *t, unsigned rd, unsigned rn, unsigned immr, unsigned imms) { emit(t, 0xD3400000u | (immr << 16) | (imms << 10) | (rn << 5) | rd); }
 static void sbfm(T *t, unsigned rd, unsigned rn, unsigned immr, unsigned imms) { emit(t, 0x93400000u | (immr << 16) | (imms << 10) | (rn << 5) | rd); }
 static void bfm(T *t, unsigned rd, unsigned rn, unsigned immr, unsigned imms) { emit(t, 0xB3400000u | (immr << 16) | (imms << 10) | (rn << 5) | rd); }
+static void lslv(T *t, unsigned rd, unsigned rn, unsigned rm) { emit(t, 0x9AC02000u | (rm << 16) | (rn << 5) | rd); }
+static void lsrv(T *t, unsigned rd, unsigned rn, unsigned rm) { emit(t, 0x9AC02400u | (rm << 16) | (rn << 5) | rd); }
+static void asrv(T *t, unsigned rd, unsigned rn, unsigned rm) { emit(t, 0x9AC02800u | (rm << 16) | (rn << 5) | rd); }
 static void lsl_i(T *t, unsigned rd, unsigned rn, unsigned n) { if (n) ubfm(t, rd, rn, (64 - n) & 63, 63 - n); else mov_r(t, rd, rn); }
 static void lsr_i(T *t, unsigned rd, unsigned rn, unsigned n) { ubfm(t, rd, rn, n, 63); }
 static void asr_i(T *t, unsigned rd, unsigned rn, unsigned n) { sbfm(t, rd, rn, n, 63); }
@@ -1178,6 +1181,57 @@ static bool i_immediate(T *t)
     st(t, &l, s, r);
     return true;
 }
+static unsigned jit_off(void);
+/* ASd and LSd of a data register by a count of 1 .. size-1 (an immediate, or Dn, where any other count
+ * leaves the block for the interpreter): N Z from the result, C and X the last bit out, V for ASL a
+ * sign change on the way. The flags go to RFLAGS in the ADD form, X to the CCR at once. */
+static bool shift_native(T *t, unsigned s, unsigned r, bool left, bool arith_, unsigned cnt, bool dyn)
+{
+    unsigned bits = s * 8, n = 0, k = 0;
+    if (dyn) {
+        unsigned c = get_d(t, regR(t, cnt));
+        n = tmp(t); ubfx(t, n, c, 0, 6);
+        emit(t, 0xB4000000u | n);                               /* cbz n: the interpreter */
+        leave_before(t, t->p - 1);
+        cmp_i(t, n, bits);
+        leave_before(t, bcond_site(t, C_HS));
+    } else {
+        k = cnt ? cnt : 8;
+        if (k >= bits) return false;
+    }
+    unsigned v = get_d(t, r), res = tmp(t), cb = tmp(t), w = tmp(t), vb = ~0u;   /* vb: V, for ASL */
+    if (left) {
+        if (dyn) { lslv(t, res, v, n); unsigned q = tmp(t); mov_imm(t, q, bits); sub_r(t, q, q, n); lsrv(t, cb, v, q); ubfx(t, cb, cb, 0, 1); }
+        else { lsl_i(t, res, v, k); ubfx(t, cb, v, bits - k, 1); }
+        if (s != 8) zext(t, res, res, s);
+        if (arith_) {                                           /* V: the top n + 1 bits were not all equal */
+            unsigned sv = tmp(t), x = tmp(t);
+            sext(t, sv, v, s);
+            if (dyn) { unsigned q = tmp(t); mov_imm(t, q, bits - 1); sub_r(t, q, q, n); asrv(t, x, sv, q); }
+            else asr_i(t, x, sv, bits - 1 - k);
+            vb = tmp(t);
+            add_i(t, x, x, 1); cmp_i(t, x, 1); cset(t, vb, C_HI);
+        }
+    } else {
+        unsigned src = tmp(t);
+        if (arith_) sext(t, src, v, s); else zext(t, src, v, s);
+        if (dyn) { if (arith_) asrv(t, res, src, n); else lsrv(t, res, src, n); unsigned q = tmp(t); sub_i(t, q, n, 1); lsrv(t, cb, src, q); ubfx(t, cb, cb, 0, 1); }
+        else { if (arith_) asr_i(t, res, src, k); else lsr_i(t, res, src, k); ubfx(t, cb, src, k - 1, 1); }
+        if (s != 8) zext(t, res, res, s);
+    }
+    unsigned tn = res;
+    if (s != 8) { tn = tmp(t); lsl_i(t, tn, res, 64 - bits); }
+    ands_r(t, true, ZR, tn, tn);                                /* N, Z; C = V = 0 */
+    mrs_nzcv(t, w);
+    bfi(t, w, cb, 29, 1);
+    if (vb != ~0u) bfi(t, w, vb, 28, 1);
+    unsigned x = tmp(t);                                        /* X = C */
+    ldrb_(t, x, RCPU, OFF_CCR); bfi(t, x, cb, 4, 1); strb_(t, x, RCPU, OFF_CCR);
+    mov_r(t, RFLAGS, w);
+    t->pend = PEND_ADD;
+    set_d(t, r, s, res);
+    return true;
+}
 static bool i_shift(T *t)
 {
     unsigned op = t->op, f = (op >> 6) & 3;
@@ -1204,6 +1258,7 @@ static bool i_shift(T *t)
         return true;
     }
     unsigned s = wide(t, 1u << f), r = regB(t, op & 7), kind = (op >> 3) & 3, cnt = (op >> 9) & 7;
+    if (kind <= 1 && !(jit_off() & 0x2000)) return shift_native(t, s, r, left, kind == 0, cnt, (op & 0x20) != 0);   /* QRX_EC64_JIT_OFF=0x2000: by the helper */
     unsigned v = get_d(t, r), n = tmp(t);
     if (op & 0x20) { ubfx(t, n, get_d(t, regR(t, cnt)), 0, 6); }
     else mov_imm(t, n, cnt ? cnt : 8);

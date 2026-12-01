@@ -528,10 +528,11 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             wb(x, rd, HRAX);
             continue;
         }
-        if ((w & 0xFFE0FC00u) == 0x9AC02000u) {               /* LSLV */
+        if ((w & 0xFFE0F000u) == 0x9AC02000u && ((w >> 10) & 3) != 3) {   /* LSLV, LSRV, ASRV (the count mod 64, as x86's) */
+            static const uint8_t ext[3] = { 0xE0, 0xE8, 0xF8 };              /* shl, shr, sar rax, cl */
             unsigned b = src(x, rm, HRCX); mov_rr64(x, HRCX, b);
             mov_rr64(x, HRAX, src(x, rn, HRAX));
-            rex(x, true, 0, 0, HRAX, false); xb(x, 0xD3); xb(x, 0xE0);   /* shl rax, cl */
+            rex(x, true, 0, 0, HRAX, false); xb(x, 0xD3); xb(x, ext[(w >> 10) & 3]);
             wb(x, rd, HRAX);
             continue;
         }
