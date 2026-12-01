@@ -362,7 +362,7 @@ if(QRX_ENABLE_MUSASHI)
   target_compile_options(qrx68100_jit_diff_tests PRIVATE -UNDEBUG -Wall -Wextra)
   add_test(NAME jit_a64_differential_against_musashi COMMAND qrx68100_jit_diff_tests)
   # The test includes qrx86_door.c, which serves the GL door (service 8) from qrx_gl68k.c.
-  add_executable(qrx86_jit_tests tests/qrx86_jit_tests.c ${QRX_LINUX_HOSTGPU} full68k/qrx_gl68k.c ${QRX86_QMATH_SOURCES})
+  add_executable(qrx86_jit_tests tests/qrx86_jit_tests.c ${QRX_LINUX_HOSTGPU} full68k/qrx_gl68k.c full68k/qrx_hostapi.c full68k/qrx_hostapi_gl.c full68k/qrx_hostapi_glide.c full68k/qrx_hostapi_d3d.c full68k/qrx_hostapi_vk.c ${QRX86_QMATH_SOURCES})
   target_include_directories(qrx86_jit_tests PRIVATE "${QRX86_RUNTIME_DIR}/core" full68k include)
   target_link_libraries(qrx86_jit_tests PRIVATE qrx68100_full ${QRX_LINUX_GL_LIBS})
   if(APPLE)

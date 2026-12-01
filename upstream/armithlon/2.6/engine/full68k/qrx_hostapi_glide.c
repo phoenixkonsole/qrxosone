@@ -341,8 +341,78 @@ GF(grGet){
     if(a[2])x86_wr32(c,a[2],v);
     return 4;
 }
+/* (smallLod, largeLod, aspect, format): bytes of the levels from large down to small */
+GF(grTexCalcMemRequired){
+    NOARGS;
+    unsigned w,h,sw,sh;
+    tex_dims((int)a[1],(int)a[2],&w,&h);
+    tex_dims((int)a[0],(int)a[2],&sw,&sh);
+    uint32_t total=0;
+    for(;;){total+=w*h*texel_bytes(a[3]);if(w<=sw&&h<=sh)break;if(w==1&&h==1)break;w=w>1?w/2:1;h=h>1?h/2:1;}
+    return (total+7u)&~7u;
+}
+/* (tmu, start, thisLod, largeLod, aspect, format, evenOdd, data, first row, last row): rows of one
+   level, data pointing at the first of them. Only the largest level is kept (the host GPU makes
+   its own smaller ones); Quake II's MiniGL updates lightmaps this way. */
+GF(grTexDownloadMipMapLevelPartial){
+    if(a[2]!=a[3])return 1;
+    unsigned w,h;
+    tex_dims((int)a[3],(int)a[4],&w,&h);
+    uint32_t first=a[8],last=a[9];
+    if(first>last||first>=h)return 1;
+    if(last>=h)last=h-1;
+    Slot *s=&slots[(a[1]>>3)%SLOTS];
+    if(!s->used||s->start!=a[1]||s->w!=w||s->h!=h){
+        s->hg=qrx_hg_texture(s->used?s->hg:0,w,h,NULL,true,true,true);
+        s->start=a[1];s->w=w;s->h=h;s->used=true;
+    }
+    unsigned rows=last-first+1;
+    uint8_t *px=malloc((size_t)w*rows*4u);
+    if(!px)return 1;
+    decode(c,a[7],w,rows,a[5],px);
+    qrx_hg_texture_sub(s->hg,0,first,w,rows,px);
+    free(px);
+    return 1;
+}
+/* Glide 2's fog tables: 64 entries, entry i for w = fog_index_to_w(i) */
+static void fog_write(x86cpu *c,uint32_t table,int kind,float p0,float p1){
+    for(unsigned i=0;i<64u;i++){
+        float w=fog_index_to_w(i),f;
+        if(kind==0)f=1.f-expf(-p0*w);
+        else if(kind==1){float d=p0*w;f=1.f-expf(-d*d);}
+        else f=p1>p0?(w-p0)/(p1-p0):1.f;
+        f=f<0.f?0.f:f>1.f?1.f:f;
+        x86_wr8(c,table+i,(uint8_t)(f*255.f+0.5f));
+    }
+}
+GF(guFogGenerateExp){fog_write(c,a[0],0,api_float(a[1]),0);return 0;}
+GF(guFogGenerateExp2){fog_write(c,a[0],1,api_float(a[1]),0);return 0;}
+GF(guFogGenerateLinear){fog_write(c,a[0],2,api_float(a[1]),api_float(a[2]));return 0;}
+/* grGlideGetState/SetState: the program's GrState block keeps a number of a state saved here */
+typedef struct { QRXHGState st; bool tex_on,const_color,const_alpha; float constant[4],css,cst; uint32_t cur_tex; } SavedState;
+#define SAVED_MAX 64u
+static SavedState saved[SAVED_MAX];
+static uint32_t saved_next;
+GF(grGlideGetState){
+    uint32_t i=saved_next++%SAVED_MAX;
+    SavedState *v=&saved[i];
+    v->st=st;v->tex_on=tex_on;v->const_color=const_color;v->const_alpha=const_alpha;memcpy(v->constant,constant,sizeof constant);
+    v->css=clip_scale_s;v->cst=clip_scale_t;v->cur_tex=cur_tex;
+    x86_wr32(c,a[0],0x51525853u);x86_wr32(c,a[0]+4,i);
+    return 0;
+}
+GF(grGlideSetState){
+    if(x86_rd32(c,a[0])!=0x51525853u)return 0;
+    const SavedState *v=&saved[x86_rd32(c,a[0]+4)%SAVED_MAX];
+    st=v->st;tex_on=v->tex_on;const_color=v->const_color;const_alpha=v->const_alpha;memcpy(constant,v->constant,sizeof constant);
+    clip_scale_s=v->css;clip_scale_t=v->cst;cur_tex=v->cur_tex;
+    return 0;
+}
 #define API(n,na,f) {n,na,f}
 const QRXHostApi qrx_api_glide[]={
+    API("grTexCalcMemRequired",4,grTexCalcMemRequired),API("grTexDownloadMipMapLevelPartial",10,grTexDownloadMipMapLevelPartial),
+    API("guFogGenerateExp",2,guFogGenerateExp),API("guFogGenerateExp2",2,guFogGenerateExp2),API("guFogGenerateLinear",3,guFogGenerateLinear),
+    API("grGlideGetState",1,grGlideGetState),API("grGlideSetState",1,grGlideSetState),API("grDrawPoint",1,gr_noop),
     API("grErrorSetCallback",1,gr_noop),API("grHints",2,grHints),API("grSstIdle",0,gr_noop),API("grBufferNumPending",0,gr_noop),API("grTriStats",2,grTriStats),API("grResetTriStats",0,gr_noop),
     API("grSstResetPerfStats",0,gr_noop),API("grSstPerfStats",1,gr_noop),API("grFogTable",1,grFogTable),API("grTexCombineFunction",2,gr_noop),API("grDrawLine",2,gr_noop),
     API("grLfbLock",6,gr_noop),API("grLfbUnlock",2,gr_noop),                     /* FXFALSE: no access to the frame buffer */
