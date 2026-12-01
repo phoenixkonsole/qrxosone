@@ -21,8 +21,8 @@
 
 enum { HRAX = 0, HRCX, HRDX, HRBX, HRSP, HRBP, HRSI, HRDI, HR8, HR9, HR10, HR11, HR12, HR13, HR14, HR15 };
 static const signed char x64_host[32] = {
-    HRDI, HRSI, HR10, HR11, HRBP, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-    HR8, HR9, -1, HRBX, HR12, HR13, HR14, HR15, -1, -1, -1, -1, -1, -1, -1, -1 };
+    HRDI, HRSI, HR10, HR11, HRBP, HR15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    HR8, HR9, -1, HRBX, HR12, HR13, HR14, -1, -1, -1, -1, -1, -1, -1, -1, -1 };   /* x23 (RDONE, used at exits only) in the frame */
 #define X64_NZCV_SLOT 32
 #define X64_FRAME (35u * 8u)       /* 32 registers, NZCV and a pad: with the return address and the six
                                      * pushes rsp is then 16-aligned for calls */
@@ -122,6 +122,7 @@ static void alu3(X64 *x, bool sf, unsigned opc, unsigned rd, unsigned rn, unsign
 {
     int dh = rd != 31 ? x64_host[rd] : -1;
     unsigned a = src(x, rn, HRAX);
+    if (rd == 31 && (opc == 0x29 || opc == 0x21)) { alu_rr(x, sf, opc == 0x29 ? 0x39 : 0x85, a, b); return; }   /* CMP, TST: the same flags */
     if (dh >= 0 && (unsigned)dh != b) { mov_rr64(x, (unsigned)dh, a); alu_rr(x, sf, opc, (unsigned)dh, b); return; }
     if (dh >= 0 && commutes) { alu_rr(x, sf, opc, (unsigned)dh, a); return; }
     mov_rr64(x, HRAX, a);
@@ -217,6 +218,8 @@ static bool x64_keeps_flags(uint32_t w, uint32_t prev)
     if ((w & 0xFFFFFC00u) == 0x1E604000u || (w & 0xFFFFFC00u) == 0x1E61C000u) return true;    /* FMOV, FSQRT */
     if ((w & 0xFFFFFC00u) == 0x1E624000u || (w & 0xFFFFFC00u) == 0x1E22C000u) return true;    /* FCVT */
     if ((w & 0xFFFFFFE0u) == 0xD53B4200u) return true;                                       /* MRS NZCV */
+    if (((w & 0xFFC00000u) == 0xD3400000u || (w & 0xFFC00000u) == 0x93400000u) && ((w >> 16) & 63) == 0 &&
+        (((w >> 10) & 63) == 7 || ((w >> 10) & 63) == 15 || ((w >> 10) & 63) == 31)) return true;   /* UXT*, SXT*: movzx, movsx */
     return false;
 }
 /* AArch64 bitmask immediates (DecodeBitMasks, 64-bit) */
@@ -357,9 +360,9 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             uint8_t *miss[4];
             unsigned nmiss = 0;
             if (lk && lk->jc && (long)i == lk->ret_index) {
-                mov_rr64(x, HR15, HRDI);                          /* RDONE = what the block has done */
+                frame_st(x, 23, HRDI);                            /* RDONE = what the block has done */
                 frame_ld(x, HRAX, 25);                            /* RLIMIT */
-                alu_rr(x, true, 0x39, HR15, HRAX);                /* cmp r15, rax */
+                alu_rr(x, true, 0x39, HRDI, HRAX);                /* cmp rdi, rax */
                 miss[nmiss++] = jcc32(x, 3);                      /* jae: budget used up */
                 op_rm(x, true, 0x8B, HRAX, HRBX, -1, (int32_t)lk->off_gate, false, 0);
                 alu_rr(x, true, 0x85, HRAX, HRAX);
@@ -526,6 +529,22 @@ static bool x64_lift(const uint32_t *a, unsigned n, uint8_t **xp, uint8_t *xend,
             continue;
         }
         /* ---- bit fields (64-bit) */
+        if (((w & 0xFFC00000u) == 0xD3400000u || (w & 0xFFC00000u) == 0x93400000u) && ((w >> 16) & 63) == 0 &&
+            (((w >> 10) & 63) == 7 || ((w >> 10) & 63) == 15 || ((w >> 10) & 63) == 31)) {   /* UXTB/H/W, SXTB/H/W: movzx, movsx */
+            unsigned imms = (w >> 10) & 63, a = src(x, rn, HRAX);
+            int dh = rd != 31 ? x64_host[rd] : -1;
+            unsigned h = dh >= 0 ? (unsigned)dh : HRAX;
+            bool sx = (w & 0xFFC00000u) == 0x93400000u;
+            if (imms == 31 && !sx) op_rr(x, false, 0x89, a, h);                    /* mov r32, r32 */
+            else if (imms == 31) op_rr(x, true, 0x63, h, a);                       /* movsxd */
+            else {
+                rex(x, sx, h, 0, a, imms == 7 && a >= 4 && a < 8);                 /* sil, dil, bpl need a REX */
+                xb(x, 0x0F); xb(x, (sx ? 0xBE : 0xB6) | (imms == 15 ? 1 : 0));     /* movsx/movzx r, r/m8 or r/m16 */
+                xb(x, 0xC0 | (h & 7) << 3 | (a & 7));
+            }
+            if (h == HRAX) wb(x, rd, HRAX);
+            continue;
+        }
         if ((w & 0xFFC00000u) == 0xD3400000u || (w & 0xFFC00000u) == 0x93400000u || (w & 0xFFC00000u) == 0xB3400000u) {
             unsigned immr = (w >> 16) & 63, imms = (w >> 10) & 63, opc = (w >> 29) & 3;
             mov_rr64(x, HRAX, src(x, rn, HRAX));
