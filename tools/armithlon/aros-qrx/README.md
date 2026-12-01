@@ -314,7 +314,8 @@ destructor runs without it.
 
 `libpthread.a` is a static library linked into the programs: `build-pthread.sh` rebuilds just it from the AROS
 archive and this patch, into an existing AROS 64 tree (`build-pthread.sh <AROS archive> <llvm bin> <native-m68k64>`,
-a few seconds; it keeps the old one as `libpthread.a.orig` and leaves the marker `lib/libpthread.qrx`). The exported
+a few seconds; it keeps the old one as `libpthread.a.orig` and leaves the marker `lib/libpthread.qrx`, a hash of the
+patch's pthread part: an SDK with that hash is left alone). The exported
 symbols are the same as before. Programs relinked with it have the fix; the kernel and the kickstart are unchanged.
 
 ## pthread: statically initialised mutexes on SMP (2026-12-01)
@@ -333,6 +334,13 @@ together both initialised it; the second wiped out the first one's ownership. No
 `_pthread_cond_lazyinit` and `_pthread_rwlock_lazyinit` (`pthread.c`) check again under a lock and make the semaphore
 valid (`ln_Type = NT_SIGNALSEM`) only after all its fields are written. `build-pthread.sh` puts the library into
 the SDK; programs need only a relink.
+
+The same race was fixed a second time in parallel (0fd8311: `Forbid()` around the initialisation in each caller);
+the merge kept both, and the patch then held two sections each for `pthread_mutex_lock/trylock/unlock.c` and
+`pthread_cond_broadcast/timedwait.c`, the second of which no longer applied. Kept: the `lazyinit` functions above,
+which cover mutexes, conditions and rwlocks (2026-12-01, found while relinking ARES AV, `tools/aresav`).
+`build-pthread.sh` now names the pthread part of this patch in `lib/libpthread.qrx` (a hash) and rebuilds only
+when that differs, so a later pthread fix reaches SDKs that have an older one.
 
 Still open in exec: `ReleaseSemaphore` raises its alerts while it holds `ExecSemaphoreLock`, so any
 `AN_SemCorrupt` stops the whole machine instead of showing a requester.
