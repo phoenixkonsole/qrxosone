@@ -1752,7 +1752,7 @@ static qwnd *find_ctl(qwin *w, qwnd *p, uint32_t id)
     for (i = 1; i < QW_MAXWND; i++) {
         qwnd *c = &w->wnd[i];
         if (c->used && !c->destroyed && (c->style & WS_CHILD) && c->id == id) {
-            qwnd *q = c;
+            qwnd *q = W(w, c->parent);              /* below p, never p itself */
             while (q && q != p && (q->style & WS_CHILD)) q = W(w, q->parent);
             if (q == p) return c;
         }
@@ -1872,10 +1872,11 @@ static int script_event(qwin *w, qevent *ev)
         }
         win_abs_origin(w, c, &ax, &ay);
         if (w->verbose) qw_log(w, "script: clickid %d -> window %x in %x at %d,%d", ev->id, c->h, top->h, ax + c->cw / 2, ay + c->ch / 2);
-        if (ax + c->cw / 2 < top->cw && ay + c->ch / 2 < top->ch && ax >= 0 && ay >= 0) {
+        if (ax + c->cw / 2 < top->cw && ay + c->ch / 2 < top->ch && ax >= 0 && ay >= 0 &&
+            child_at(w, top, ax + c->cw / 2, ay + c->ch / 2) == c) {
             mouse_event(w, top, QE_MOUSEDOWN, ax + c->cw / 2, ay + c->ch / 2, 1);
             mouse_event(w, top, QE_MOUSEUP, ax + c->cw / 2, ay + c->ch / 2, 1);
-        } else {                                  /* outside the window's client: straight to the control */
+        } else {                                  /* outside the client or covered: straight to the control */
             uint32_t lp = ((uint32_t)(uint16_t)(c->ch / 2) << 16) | (uint16_t)(c->cw / 2);
             win_post(w, c->h, WM_LBUTTONDOWN, 1, lp);
             win_post(w, c->h, WM_LBUTTONUP, 0, lp);
@@ -1890,13 +1891,11 @@ static int script_event(qwin *w, qevent *ev)
         for (i = 1; i < QW_MAXWND; i++) {
             qwnd *x = &w->wnd[i];
             if (x->used && !x->destroyed && (x->style & WS_CHILD) && x->id == (uint32_t)ev->id) {
-                wchar16 t[256];
-                uint32_t g = qw_alloc(w, 512);
-                a2w(t, ev->arg, 256);
-                qw_wr_wstr(w, g, t, 256);
+                /* straight into the control: a program's ANSI subclass would read a UTF-16
+                   WM_SETTEXT as one letter */
+                a2w(x->text, ev->arg, QW_WTEXT);
                 qw_log(w, "script: settext %d (window %x) \"%s\"", ev->id, x->h, ev->arg);
-                win_send(w, x->h, WM_SETTEXT, 0, g);    /* inside, messages carry UTF-16 */
-                qw_free(w, g);
+                win_invalidate(w, x, 1);
                 /* as typing would: the parent hears of the change (CBN_EDITCHANGE / EN_CHANGE) */
                 x = &w->wnd[i];
                 if (x->cls && (x->cls->builtin == B_COMBOBOX || x->cls->builtin == B_EDIT))
@@ -2519,11 +2518,28 @@ FN(u_GetWindow) {
         for (i = 1; i < QW_MAXWND; i++) if (w->wnd[i].used && !w->wnd[i].destroyed && (w->wnd[i].style & WS_CHILD) && w->wnd[i].parent == x->h) return w->wnd[i].h;
         return 0;
     }
-    if (a[1] == 2) {                                         /* GW_HWNDNEXT */
-        for (i = (int)((x->h - WND_BASE) >> 2) + 1; i < QW_MAXWND; i++) if (w->wnd[i].used && !w->wnd[i].destroyed && w->wnd[i].parent == x->parent && (w->wnd[i].style & WS_CHILD) == (x->style & WS_CHILD)) return w->wnd[i].h;
-        return 0;
+    {
+        /* siblings, in creation order: 0 GW_HWNDFIRST, 1 GW_HWNDLAST, 2 GW_HWNDNEXT, 3 GW_HWNDPREV */
+        int me = (int)((x->h - WND_BASE) >> 2), last = 0;
+#define SIB(k) (w->wnd[k].used && !w->wnd[k].destroyed && w->wnd[k].parent == x->parent && (w->wnd[k].style & WS_CHILD) == (x->style & WS_CHILD))
+        switch (a[1]) {
+        case 0: for (i = 1; i < QW_MAXWND; i++) if (SIB(i)) return w->wnd[i].h; return 0;
+        case 1: for (i = 1; i < QW_MAXWND; i++) if (SIB(i)) last = i; return last ? w->wnd[last].h : 0;
+        case 2: for (i = me + 1; i < QW_MAXWND; i++) if (SIB(i)) return w->wnd[i].h; return 0;
+        case 3: for (i = me - 1; i >= 1; i--) if (SIB(i)) return w->wnd[i].h; return 0;
+        }
+#undef SIB
     }
     return 0;
+}
+/* GetTopWindow(parent): its first child; with no parent, the first top-level window. */
+FN(u_GetTopWindow) {
+    int i;
+    if (!a[0]) {
+        for (i = 1; i < QW_MAXWND; i++) if (w->wnd[i].used && !w->wnd[i].destroyed && !(w->wnd[i].style & WS_CHILD)) return w->wnd[i].h;
+        return 0;
+    }
+    { uint32_t b[2]; b[0] = a[0]; b[1] = 5; return u_GetWindow(w, b); }
 }
 FN(u_IsWindow) { return W(w, a[0]) ? 1 : 0; }
 FN(u_IsWindowVisible) { qwnd *x = W(w, a[0]); return x && is_visible(w, x); }
@@ -2540,7 +2556,18 @@ FN(u_EnableWindow) {
     if (was == x->enabled) { win_send(w, x->h, WM_ENABLE, a[1], 0); win_invalidate(w, x, 1); }
     return (uint32_t)was;
 }
-FN(u_GetDlgItem) { qwnd *p = W(w, a[0]); qwnd *c = p ? find_ctl(w, p, a[1]) : NULL; return c ? c->h : 0; }
+/* A direct child first, as Windows does; then deeper (pages qrx-win32 nests inside frames). */
+FN(u_GetDlgItem) {
+    qwnd *p = W(w, a[0]), *c;
+    int i;
+    if (!p) return 0;
+    for (i = 1; i < QW_MAXWND; i++) {
+        c = &w->wnd[i];
+        if (c->used && !c->destroyed && (c->style & WS_CHILD) && c->parent == p->h && c->id == a[1]) return c->h;
+    }
+    c = find_ctl(w, p, a[1]);
+    return c ? c->h : 0;
+}
 FN(u_GetDlgCtrlID) { qwnd *x = W(w, a[0]); return x ? x->id : 0; }
 FN(u_SetWindowTextW) { return win_send(w, a[0], WM_SETTEXT, 0, a[1]); }
 FN(u_GetWindowTextW) { return win_send(w, a[0], WM_GETTEXT, a[2], a[1]); }
@@ -3432,7 +3459,7 @@ const qhle qw_user32[] = {
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
     U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
-    U("GetParent", u_GetParent, 1), U("GetWindow", u_GetWindow, 2), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
+    U("GetParent", u_GetParent, 1), U("GetWindow", u_GetWindow, 2), U("GetTopWindow", u_GetTopWindow, 1), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
     U("IsWindowEnabled", u_IsWindowEnabled, 1), U("IsChild", u_IsChild, 2), U("IsIconic", u_IsIconic, 1), U("IsZoomed", u_IsIconic, 1),
     U("EnableWindow", u_EnableWindow, 2), U("GetDlgItem", u_GetDlgItem, 2), U("GetDlgCtrlID", u_GetDlgCtrlID, 1),
     U("SetWindowTextW", u_SetWindowTextW, 2), U("GetWindowTextW", u_GetWindowTextW, 3), U("GetWindowTextLengthW", u_GetWindowTextLengthW, 1),
