@@ -42,5 +42,8 @@ void qrx_hg_release(void);
 #ifndef __APPLE__
 /* Linux: the finished frame as tightly packed RGBA8, row 0 on top; rgba NULL asks for the size. */
 bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h);
+/* The render target as drawn so far (no display gamma), for programs that lock it and read
+ * or change pixels (Glide LFB, a Direct3D back buffer). rgba NULL: only the size. */
+bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h);
 #endif
 #endif

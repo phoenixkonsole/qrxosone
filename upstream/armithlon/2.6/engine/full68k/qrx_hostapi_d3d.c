@@ -724,6 +724,77 @@ DF(L_GetTransform){
     for(uint32_t i=0;i<16;i++){float f=lg_tf[k].m[i];uint32_t u;memcpy(&u,&f,4);x86_wr32(c,a[2]+i*4u,u);}
     return D3D_OK;
 }
+/* A program that locks the Direct3D back buffer to draw on it itself (Rogue Squadron's loading and
+ * intro screens): LockRT puts the picture drawn so far into its memory, UnlockRT draws the pixels it
+ * changed over the frame. (mem, width, height, pitch, format: 0 RGB565, 1 RGB555, 2 XRGB8888) */
+static uint32_t *rt_shadow;
+static size_t rt_shadow_n;
+static uint32_t rt_tex;
+static uint32_t rt_px(uint32_t v,uint32_t fmt){            /* surface pixel -> 0xAABBGGRR bytes r,g,b,a */
+    uint32_t r,g,b;
+    if(fmt==2){r=(v>>16)&255u;g=(v>>8)&255u;b=v&255u;}
+    else if(fmt==1){r=((v>>10)&31u)*255u/31u;g=((v>>5)&31u)*255u/31u;b=(v&31u)*255u/31u;}
+    else{r=((v>>11)&31u)*255u/31u;g=((v>>5)&63u)*255u/63u;b=(v&31u)*255u/31u;}
+    return r|g<<8|b<<16|0xFF000000u;
+}
+DF(L_LockRT){
+    uint32_t mem=a[0],w=a[1],h=a[2],pitch=a[3],fmt=a[4];
+    unsigned fw=0,fh=0;
+    if(!mem||!w||!h||w>4096||h>4096)return D3D_OK;
+    if(rt_shadow_n<(size_t)w*h){free(rt_shadow);rt_shadow=malloc((size_t)w*h*4u);rt_shadow_n=rt_shadow?(size_t)w*h:0;}
+    if(!rt_shadow)return D3D_OK;
+    uint8_t *f=NULL;
+    if(qrx_hg_read_target(NULL,&fw,&fh)&&(f=malloc((size_t)fw*fh*4u))&&!qrx_hg_read_target(f,&fw,&fh)){free(f);f=NULL;}
+    for(uint32_t y=0;y<h;y++)for(uint32_t x=0;x<w;x++){
+        uint32_t v=0;
+        if(f){
+            uint32_t sx=fw==w?x:x*fw/w,sy=fh==h?y:y*fh/h;
+            const uint8_t *p=f+((size_t)sy*fw+sx)*4u;
+            if(fmt==2)v=(uint32_t)p[0]<<16|(uint32_t)p[1]<<8|p[2];
+            else if(fmt==1)v=(uint32_t)(p[0]>>3)<<10|(uint32_t)(p[1]>>3)<<5|(p[2]>>3);
+            else v=(uint32_t)(p[0]>>3)<<11|(uint32_t)(p[1]>>2)<<5|(p[2]>>3);
+        }
+        rt_shadow[(size_t)y*w+x]=v;
+        if(fmt==2)x86_wr32(c,mem+y*pitch+x*4u,v);else x86_wr16(c,mem+y*pitch+x*2u,(uint16_t)v);
+    }
+    free(f);
+    return D3D_OK;
+}
+DF(L_UnlockRT){
+    uint32_t mem=a[0],w=a[1],h=a[2],pitch=a[3],fmt=a[4];
+    if(!mem||!rt_shadow||rt_shadow_n<(size_t)w*h)return D3D_OK;
+    uint32_t *px=malloc((size_t)w*h*4u);
+    if(!px)return D3D_OK;
+    bool any=false;
+    for(uint32_t y=0;y<h;y++)for(uint32_t x=0;x<w;x++){
+        uint32_t v=fmt==2?x86_rd32(c,mem+y*pitch+x*4u)&0xFFFFFFu:x86_rd16(c,mem+y*pitch+x*2u);
+        size_t i=(size_t)y*w+x;
+        if(v==rt_shadow[i]){px[i]=0;continue;}
+        px[i]=rt_px(v,fmt);any=true;
+    }
+    {   /* QRX_RT_DUMP=dir: each unlocked surface as PPM, for debugging */
+        const char *dd=getenv("QRX_RT_DUMP");static unsigned nd;
+        if(dd&&nd<64){
+            char fn[512];snprintf(fn,sizeof fn,"%s/rt-%03u.ppm",dd,nd++);
+            FILE *o=fopen(fn,"wb");
+            if(o){fprintf(o,"P6\n%u %u\n255\n",w,h);
+                for(uint32_t y=0;y<h;y++)for(uint32_t x=0;x<w;x++){uint32_t v=fmt==2?x86_rd32(c,mem+y*pitch+x*4u):x86_rd16(c,mem+y*pitch+x*2u),q=rt_px(v,fmt);fputc(q&255,o);fputc(q>>8&255,o);fputc(q>>16&255,o);}
+                fclose(o);fprintf(stderr,"[D3D] unlock %ux%u fmt %u changed %d -> %s\n",w,h,fmt,any,fn);}
+        }
+    }
+    if(any){
+        ensure_state();
+        rt_tex=qrx_hg_texture(rt_tex,w,h,px,false,false,false);
+        QRXHGState q;qrx_hg_state_default(&q);
+        q.depth_test=false;q.depth_write=false;q.texture=rt_tex;q.env=HG_ENV_REPLACE;q.cull=HG_CULL_NONE;
+        q.alpha_test=true;q.alpha_func=HG_CMP_GREATER;q.alpha_ref=0.5f;
+        QRXHGVertex v[6]={{-1,1,0,1,0,0,1,1,1,1},{1,1,0,1,1,0,1,1,1,1},{1,-1,0,1,1,1,1,1,1,1},
+                          {-1,1,0,1,0,0,1,1,1,1},{1,-1,0,1,1,1,1,1,1,1},{-1,-1,0,1,0,1,1,1,1,1}};
+        qrx_hg_triangles(&q,v,6);
+    }
+    free(px);
+    return D3D_OK;
+}
 DF(L_Present){NOARGS;qrx_hg_present();lg_frame++;if(lg_tracing())fprintf(stderr,"[D3DT] ---- frame %llu\n",(unsigned long long)lg_frame);return D3D_OK;}
 DF(L_Scene){NOARGS;return D3D_OK;}
 DF(L_Viewport){NOARGS;ensure_state();st.vx=(int)a[0];st.vy=(int)a[1];st.vw=(int)a[2];st.vh=(int)a[3];return D3D_OK;}
@@ -841,7 +912,7 @@ static const Impl impls[]={
     {NULL,NULL,NULL}
 };
 const QRXHostApi qrx_api_d3d[]={
-    {"D3DL_Open",2,L_Open},{"D3DL_Present",1,L_Present},{"D3DL_Scene",1,L_Scene},{"D3DL_Viewport",4,L_Viewport},{"D3DL_Clear",7,Clear},
+    {"D3DL_Open",2,L_Open},{"D3DL_LockRT",5,L_LockRT},{"D3DL_UnlockRT",5,L_UnlockRT},{"D3DL_Present",1,L_Present},{"D3DL_Scene",1,L_Scene},{"D3DL_Viewport",4,L_Viewport},{"D3DL_Clear",7,Clear},
     {"D3DL_SetTransform",3,L_SetTransform},{"D3DL_SetRenderState",3,L_SetRenderState},{"D3DL_GetRenderState",3,L_GetRenderState},{"D3DL_GetTransform",3,L_GetTransform},{"D3DL_SetTexture3",3,L_SetTexture3},{"D3DL_SetTexture7",3,L_SetTexture7},
     {"D3DL_TextureStage",4,L_TextureStage},{"D3DL_Draw2",6,L_Draw2},{"D3DL_DrawIndexed2",8,L_DrawIndexed2},{"D3DL_DrawFVF",6,L_DrawFVF},
     {"D3DL_DrawIndexedFVF",8,L_DrawIndexedFVF},{"D3DL_DrawVB",6,L_DrawVB},{"D3DL_DrawIndexedVB3",6,L_DrawIndexedVB3},{"D3DL_DrawIndexedVB7",8,L_DrawIndexedVB7},

@@ -249,6 +249,12 @@ static bool gl_read(void *rgba)
     glReadPixels(0, 0, (GLsizei)tw, (GLsizei)th, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     return true;
 }
+bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h)
+{
+    if (!tw) return false;
+    *w = tw; *h = th;
+    return rgba ? gl_read(rgba) : true;
+}
 /* The last presented frame, from any thread (the window's) */
 bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h)
 {
