@@ -1389,6 +1389,8 @@ static uint32_t f_opendevice(qrx_mos_t *m)
         }
         WR32(io + 20, ahi_base(m));
         WR32(io + 24, QRX_D(0));
+        qrx_mos_log(m, "OpenDevice(\"ahi.device\", %u)%s", QRX_D(0),
+                    qrx_mos_ahi_board() ? ": the board's audio ring" : ": silent (no board)");
         qrx_mos_wr8(m, io + 31, 0);
         return 0;
     }

@@ -56,6 +56,7 @@ cat >> "$SYS/S/Startup-Sequence" <<SEQ
 Assign >NIL: ENVARC: SYS:Prefs/Env-Archive
 Wait 5
 Stack 16000000
+Set LANG ${PAW_LANG:-de_DE.UTF-8}
 CD APPS:$PO_NAME/program
 $RUNNER${PAW_ARGS:---nologo --norestore /SYS/Home/$DOCNAME}
 Echo "PawOffice ended, RC \$RC"

@@ -40,6 +40,11 @@
 
 #define OUT_HZ 48000u
 #define MAX_REQ 64
+/* A request comes back while this much of its sound (and what follows) is
+ * still ahead in the ring: double-buffering programs (cubeb) then have 100 ms
+ * to render the next one, which a guest under emulation needs, or the ring
+ * runs dry between requests.  QRX_MOS_AHI_LEAD_MS changes it. */
+#define LEAD_MS 100u
 
 #if defined(__AROS__) && defined(__m68k64__)
 #define BOARD_Q(off) (*(volatile uint64_t *)(0xFFFFFFFF00000000UL + (off)))
@@ -100,6 +105,18 @@ static uint64_t played(void)
         }
         return p;
     }
+}
+
+static uint64_t lead_frames(void)
+{
+    static long lead = -1;
+    if (lead < 0) {
+        const char *e = getenv("QRX_MOS_AHI_LEAD_MS");
+        lead = e ? atol(e) : (long)LEAD_MS;
+        if (lead < 0 || lead > 1000)
+            lead = LEAD_MS;
+    }
+    return (uint64_t)lead * (OUT_HZ / 1000u);
 }
 
 /* hands frames to the board; returns how many it took */
@@ -244,7 +261,7 @@ uint64_t qrx_mos_ahi_pump(qrx_mos_t *m)
         r->end = pushed_total;
         qrx_mos_ahi_frames += r->n;
     }
-    p = played();
+    p = played() + lead_frames();
     for (i = 0; i < nreqs;) {
         ahi_req_t *r = &reqs[i];
         if (r->m == m && r->pushed == r->n && r->end <= p) {

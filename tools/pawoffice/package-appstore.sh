@@ -43,6 +43,10 @@ cat > "$P/Start" <<EOF
 ; PawOffice $LO_VERSION for QRX OS One 64 (based on LibreOffice), installed by the App Store
 C:QRXMoreMemory >NIL:
 Stack 16000000
+; German user interface unless ENV:LANG says otherwise (en_US.UTF-8: English)
+If NOT EXISTS ENV:LANG
+  Set LANG de_DE.UTF-8
+EndIf
 CD APPS:$PO_NAME/program
 APPS:$PO_NAME/program/soffice.bin --nologo
 EOF

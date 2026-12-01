@@ -348,7 +348,7 @@ static void test_ahi(void)
     WaitIO(r[1]);
     t1 = now_ms(tio);
     check("ahi.device: CMD_WRITE is in progress until played", quick);
-    check("ahi.device: two linked requests take their time (0.3 s)", t1 - t0 >= 250 && t1 - t0 < 3000);
+    check("ahi.device: two linked requests take their time (0.3 s, back 0.1 s early)", t1 - t0 >= 150 && t1 - t0 < 3000);
     check("ahi.device: both played in full", r[0]->err == 0 && r[0]->actual == sizeof(ahi_buf[0]) &&
                                              r[1]->err == 0 && r[1]->actual == sizeof(ahi_buf[1]));
     check("ahi.device: AbortIO", ok);
