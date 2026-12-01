@@ -103,6 +103,7 @@ int search_text(const char *root_native, const grep_opts_t *o, emit_fn emit, voi
 int search_files(const char *root_native, const char *pattern, const char **includes,
                  const char **excludes, size_t max_results, emit_fn emit, void *ctx);
 void search_invalidate(void);
+void search_init(void);      /* before any thread starts */
 
 /* ---- regex (regex.c): a backtracking subset of JavaScript regular expressions ------------ */
 typedef struct rx rx_t;
@@ -115,6 +116,7 @@ void rx_free(rx_t *r);
 int glob_match(const char *glob, const char *path);
 
 /* ---- watches (watch.c) -------------------------------------------------------------------- */
+void watch_sync_init(void);  /* before any thread starts */
 void watch_init(int interval_ms, int max_entries);
 void watch_shutdown(void);
 int watch_add(const char *uri_path, int recursive, const char **excludes);  /* id or -1 */
