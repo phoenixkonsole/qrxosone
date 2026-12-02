@@ -48,7 +48,43 @@ static uint8_t *read_file(const char *path, uint32_t *size)
     return buf;
 }
 
+static int qrx_main(int argc, char **argv);
+
+#ifdef __AROS__
+/* The PowerPC program's hooks and MUI dispatchers run nested in QRXOS4's own C calls (Zune calls
+ * the bridge, the bridge the PowerPC dispatcher, that one Zune again...): a deep MUI layout needs
+ * far more than a shell's stack. QRXOS4 runs on its own stack of QRX_OS4_STACK bytes. */
+#define QRX_OS4_STACK (8u << 20)
+static IPTR stack_main(IPTR argc, IPTR argv)
+{
+    return (IPTR)qrx_main((int)argc, (char **)argv);
+}
+
 int main(int argc, char **argv)
+{
+    struct Task *me = FindTask(NULL);
+    struct StackSwapStruct sss;
+    struct StackSwapArgs a;
+    APTR stack;
+    if ((IPTR)me->tc_SPUpper - (IPTR)me->tc_SPLower >= QRX_OS4_STACK ||
+        !(stack = AllocVec(QRX_OS4_STACK, MEMF_ANY)))
+        return qrx_main(argc, argv);
+    sss.stk_Lower = stack;
+    sss.stk_Upper = (APTR)((IPTR)stack + QRX_OS4_STACK);
+    sss.stk_Pointer = (APTR)((IPTR)stack + QRX_OS4_STACK);
+    memset(&a, 0, sizeof(a));
+    a.Args[0] = (IPTR)argc;
+    a.Args[1] = (IPTR)argv;
+    return (int)NewStackSwap(&sss, (LONG_FUNC)stack_main, &a);
+}
+#else
+int main(int argc, char **argv)
+{
+    return qrx_main(argc, argv);
+}
+#endif
+
+static int qrx_main(int argc, char **argv)
 {
 #ifndef __AROS__
     signal(SIGTERM, on_term);
