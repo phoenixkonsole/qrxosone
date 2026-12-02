@@ -2221,6 +2221,7 @@ FN(ole_SafeArrayCreate) {                                        /* (vt, cDims, 
     int32_t lb[8];
     if (!a[1] || a[1] > 8) return 0;
     for (d = 0; d < a[1]; d++) { cnt[d] = RD32(a[2] + d * 8); lb[d] = (int32_t)RD32(a[2] + d * 8 + 4); }
+    if (w->verbose) qw_log(w, "SafeArrayCreate(vt %u, dims %u, count %u, lbound %d) from %08x", a[0], a[1], cnt[0], lb[0], x86_rd32(C, w->cpu.r[X86_ESP]));
     return sa_new(w, a[0] & 0xFFFu, a[1], cnt, lb);
 }
 FN(ole_SafeArrayCreateVector) {                                  /* (vt, lbound, count) */
@@ -2291,6 +2292,8 @@ FN(ole_SafeArrayCopy) {                                          /* (sa, out) */
     if (!sa) { WR32(a[1], 0); return 0; }
     dims = x86_rd16(C, sa); vt = sa_vt(w, sa);
     for (d = 0; d < dims && d < 8; d++) { uint32_t b = sa_bound(w, sa, d + 1); cnt[d] = RD32(b); lb[d] = (int32_t)RD32(b + 4); }
+    if (w->verbose) qw_log(w, "SafeArrayCopy(%08x): dims %u features %04x size %u locks %u data %08x count %u lbound %d vt %u [-4] %08x",
+                           sa, dims, x86_rd16(C, sa + 2), RD32(sa + 4), RD32(sa + 8), RD32(sa + 12), dims ? cnt[0] : 0, dims ? lb[0] : 0, vt, RD32(sa - 4));
     out = sa_new(w, vt, dims, cnt, lb);
     n = sa_count(w, sa); es = RD32(sa + 4); src = RD32(sa + 12); dst = RD32(out + 12);
     for (i = 0; i < n; i++) {
