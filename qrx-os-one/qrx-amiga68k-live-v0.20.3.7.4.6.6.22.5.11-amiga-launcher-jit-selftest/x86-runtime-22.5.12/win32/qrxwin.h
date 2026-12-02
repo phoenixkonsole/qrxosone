@@ -390,6 +390,8 @@ extern uint64_t (*qw_gpu_pixels)(void);
 extern uint64_t (*qw_gpu_frames)(void);       /* the host GPU's presented frames, or NULL */
 uint64_t qw_real_us(void);
 uint64_t qw_wall_ft(qwin *w);
+void qw_file_hold(const char *host);
+int qw_file_in_use(const char *host);
 void qw_ft_to_st(qwin *w, uint64_t ft, uint32_t p);
 int qw_st_to_ft(qwin *w, uint32_t p, uint64_t *ft);                    /* a monotonic real-time clock in microseconds */
 extern const qhle qw_misc[];

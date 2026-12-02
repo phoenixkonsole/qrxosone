@@ -150,8 +150,10 @@ static int clip(CV *in, int n, CV *out, int plane)
     int m = 0;
     for (int i = 0; i < n; i++) {
         const CV *p = &in[i], *q = &in[(i + 1) % n];
-        float dp = plane == 0 ? p->z : plane == 1 ? p->w - p->z : p->w - 1e-6f;
-        float dq = plane == 0 ? q->z : plane == 1 ? q->w - q->z : q->w - 1e-6f;
+        /* the far plane with a little slack: a vertex on it (z = w, as 2D layers are drawn)
+           must not be lost to rounding in the matrix product */
+        float dp = plane == 0 ? p->z : plane == 1 ? p->w * (1.0f + 1e-5f) - p->z : p->w - 1e-6f;
+        float dq = plane == 0 ? q->z : plane == 1 ? q->w * (1.0f + 1e-5f) - q->z : q->w - 1e-6f;
         if (dp >= 0) out[m++] = *p;
         if ((dp >= 0) != (dq >= 0)) out[m++] = lerp(p, q, dp / (dp - dq));
     }
@@ -354,7 +356,7 @@ void qrx_hg_triangles(const QRXHGState *s, const QRXHGVertex *v, unsigned count)
             float iw = 1.0f / b[k].w;
             sv[k].sx = (float)vx0 + (b[k].x * iw + 1.0f) * 0.5f * (float)vw;
             sv[k].sy = (float)vy0 + (1.0f - b[k].y * iw) * 0.5f * (float)vh;
-            sv[k].sz = b[k].z * iw;
+            sv[k].sz = fminf(b[k].z * iw, 1.0f);           /* the slack above stays on the far plane */
             sv[k].iw = iw;
             sv[k].uw = b[k].u * iw; sv[k].vw = b[k].v * iw;
             sv[k].rw = b[k].r * iw; sv[k].gw = b[k].g * iw; sv[k].bw = b[k].b * iw; sv[k].aw = b[k].a * iw;

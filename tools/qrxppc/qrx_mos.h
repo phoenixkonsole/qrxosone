@@ -120,7 +120,7 @@ typedef struct {
     char path[QRX_MOS_PATH];
 } qrx_mos_assign_t;
 
-#define QRX_MOS_MAX_TASKS 32u
+#define QRX_MOS_MAX_TASKS 128u   /* BlueFox with working sqlite: over 32 threads (its audio thread was #33) */
 
 enum {
     QRX_MOS_TASK_FREE = 0,
