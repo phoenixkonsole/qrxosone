@@ -1944,10 +1944,13 @@ static int pick_next(qrx_mos_t *m, int include_cur)
                     uint32_t q;
                     for (q = 0; q < QRX_MOS_MAX_TASKS; q++)
                         if (m->tasks[q].process)
-                            qrx_mos_log(m, "sched: task %u state %d sig_wait %08x sig_recvd %08x wake %lld (now %llu) cur %d depth %d",
+                            qrx_mos_log(m, "sched: task %u state %d sig_wait %08x sig_recvd %08x wake %lld (now %llu) cur %d depth %d pc %08x lr %08x obj %08x",
                                         q, m->tasks[q].state, m->tasks[q].sig_wait, m->tasks[q].sig_recvd,
                                         m->tasks[q].wake_ms ? (long long)(m->tasks[q].wake_ms - now) : -1LL,
-                                        (unsigned long long)now, m->cur, (int)m->depth);
+                                        (unsigned long long)now, m->cur, (int)m->depth,
+                                        q == (uint32_t)m->cur ? m->ppc.cpu.pc : m->tasks[q].cpu.pc,
+                                        q == (uint32_t)m->cur ? m->ppc.cpu.lr : m->tasks[q].cpu.lr,
+                                        m->tasks[q].wait_obj);
                 }
             }
             nanosleep(&ts, NULL);
@@ -2100,6 +2103,20 @@ static int exec_loop(qrx_mos_t *m)
 #endif
     ran68:
         m->insns += m->ppc.insns;
+        if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
+            /* the tasks' states every 500000 runs: a busy loop of short runs that never idles */
+            static unsigned long runs;
+            if (++runs % 500000u == 0) {
+                uint32_t q;
+                qrx_mos_log(m, "sched: %lu runs, %llu instructions, cur %d pc %08x lr %08x", runs,
+                            (unsigned long long)m->insns, m->cur, m->ppc.cpu.pc, m->ppc.cpu.lr);
+                for (q = 0; q < QRX_MOS_MAX_TASKS; q++)
+                    if (m->tasks[q].process && q != (uint32_t)m->cur)
+                        qrx_mos_log(m, "sched:   task %u state %d sig_wait %08x sig_recvd %08x obj %08x pc %08x lr %08x",
+                                    q, m->tasks[q].state, m->tasks[q].sig_wait, m->tasks[q].sig_recvd,
+                                    m->tasks[q].wait_obj, m->tasks[q].cpu.pc, m->tasks[q].cpu.lr);
+            }
+        }
         {
             /* --sample N (qrx-os4): where the program is, every N million instructions */
             extern unsigned long qrx_mos_sample_every;
@@ -2118,6 +2135,41 @@ static int exec_loop(qrx_mos_t *m)
                         fprintf(stderr, " %08x", qrx_mos_rd32(m, sp + 4));
                     }
                     fputc('\n', stderr);
+                    {   /* QRX_MOS_SAMPLEDUMP="A[/o...]:N,...": the registers and guest memory at each
+                         * sample (hex); A is an address or rN, a register; each /o follows a pointer:
+                         * a = rd32(a) + o */
+                        const char *e = getenv("QRX_MOS_SAMPLEDUMP");
+                        if (e) {
+                            unsigned g;
+                            fprintf(stderr, "[sample]   regs");
+                            for (g = 0; g < 32; g++)
+                                fprintf(stderr, " %08x", m->ppc.cpu.gpr[g]);
+                            fputc('\n', stderr);
+                        }
+                        while (e && *e) {
+                            char *end;
+                            uint32_t a, len = 16, i;
+                            if (*e == 'r') {    /* rN: a register's value */
+                                unsigned rn = (unsigned)strtoul(e + 1, &end, 10) & 31u;
+                                a = m->ppc.cpu.gpr[rn];
+                            } else
+                                a = (uint32_t)strtoul(e, &end, 16);
+                            int ok = 1;
+                            while (*end == '/') {
+                                uint32_t o = (uint32_t)strtoul(end + 1, &end, 16);
+                                if (!qrx_mos_valid(m, a, 4)) { ok = 0; break; }
+                                a = qrx_mos_rd32(m, a) + o;
+                            }
+                            if (*end == ':')
+                                len = (uint32_t)strtoul(end + 1, &end, 16);
+                            fprintf(stderr, "[sample]   %08x:", a);
+                            for (i = 0; ok && i < len && i < 256; i += 4)
+                                fprintf(stderr, qrx_mos_valid(m, a + i, 4) ? " %08x" : " ????????",
+                                        qrx_mos_valid(m, a + i, 4) ? qrx_mos_rd32(m, a + i) : 0);
+                            fputc('\n', stderr);
+                            e = *end == ',' ? end + 1 : NULL;
+                        }
+                    }
                 }
                 next = m->insns + (uint64_t)qrx_mos_sample_every * 1000000u;
             }
@@ -2301,6 +2353,19 @@ dispatched:
                     qrx_ppc_dump_ring((unsigned)atoi(e));
             }
 #endif
+            if (qrx_mos_env_on("QRX_MOS_FAULTDUMP")) {   /* the registers and the code around pc */
+                unsigned i;
+                for (i = 0; i < 32; i += 8)
+                    qrx_mos_log(m, "r%-2u %08x %08x %08x %08x %08x %08x %08x %08x", i,
+                                m->ppc.cpu.gpr[i], m->ppc.cpu.gpr[i + 1], m->ppc.cpu.gpr[i + 2],
+                                m->ppc.cpu.gpr[i + 3], m->ppc.cpu.gpr[i + 4], m->ppc.cpu.gpr[i + 5],
+                                m->ppc.cpu.gpr[i + 6], m->ppc.cpu.gpr[i + 7]);
+                for (i = 0; i < 24; i++) {
+                    uint32_t a = pc - 64 + 4 * i;
+                    if (qrx_mos_valid(m, a, 4))
+                        qrx_mos_log(m, "%08x: %08x%s", a, qrx_mos_rd32(m, a), a == pc ? " <" : "");
+                }
+            }
             stop(m, "memory fault at 0x%08x, pc 0x%08x, lr 0x%08x, callers%s",
                  m->ppc.fault_addr, pc, m->ppc.cpu.lr, bt);
             break;

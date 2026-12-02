@@ -354,7 +354,10 @@ static void *events_thread(void *arg)
     return NULL;
 }
 
-/* --audio-wav: drains the board's sound ring at 48 kHz, as the Mac's audio output would, into a file */
+/* --audio-wav: drains the board's sound ring at 48 kHz, as the Mac's audio output would, into a file.
+ * Without --audio-wav (and without a window) the same thread drains it into nothing: a ring nobody
+ * plays fills up, and then the guest's ahi.device never replies a request again (SDL's audio thread
+ * of Mupen64Plus waited in WaitIO for good, and its start with it). */
 typedef struct { qec64_board *board; FILE *f; } wav_out;
 static void wav_header(FILE *f, uint32_t frames)
 {
@@ -372,11 +375,12 @@ static void *wav_writer(void *arg)
     wav_out *w = arg;
     int16_t pcm[480 * 2];
     uint32_t frames = 0;
-    wav_header(w->f, 0);
+    if (w->f) wav_header(w->f, 0);
     for (;;) {
         struct timespec ts = { 0, 10 * 1000 * 1000 };
         nanosleep(&ts, NULL);
         size_t n = qec64_board_pull_audio(w->board, pcm, 480);
+        if (!w->f) continue;
         if (n < 480) memset(pcm + n * 2, 0, (480 - n) * 4);   /* an underrun plays as silence */
         fwrite(pcm, 4, 480, w->f);
         frames += 480;
@@ -482,10 +486,10 @@ int main(int argc, char **argv)
             pthread_create(&th, NULL, view_later, &va[v]);
         }
         static wav_out wav;
-        if (wav_path && !use_window && boot == 0) {
+        if (!use_window && boot == 0) {
             wav.board = board;
-            wav.f = fopen(wav_path, "wb");
-            if (wav.f) { pthread_t w; pthread_create(&w, NULL, wav_writer, &wav); }
+            wav.f = wav_path ? fopen(wav_path, "wb") : NULL;
+            if (wav.f || !wav_path) { pthread_t w; pthread_create(&w, NULL, wav_writer, &wav); }
         }
         static capture_run car;
         if (capture_at && !use_window && boot == 0) {
