@@ -79,6 +79,11 @@ static int in_image(uint32_t a)
     return 0;
 }
 
+int qrx_os4_in_image(uint32_t a)
+{
+    return in_image(a);
+}
+
 /* Loads an AmigaOS 4 ELF image (program or library) into one block of guest memory and applies
  * its relocations. */
 static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size, os4img_t *img)
@@ -2119,6 +2124,11 @@ static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_
                     qrx_mos_setreg(m, QRX_MOS_EH_A(regs[i] - 8), qrx_os4_arg(m, 1 + i));
             }
             qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
+            if (m->trace && !strcmp(me->name, "connect") && qrx_mos_valid(m, qrx_os4_arg(m, 2), 8)) {
+                uint32_t sa = qrx_os4_arg(m, 2);       /* sockaddr_in: len, family, port, address */
+                qrx_mos_log(m, "connect to %u.%u.%u.%u port %u", qrx_mos_rd8(m, sa + 4), qrx_mos_rd8(m, sa + 5),
+                            qrx_mos_rd8(m, sa + 6), qrx_mos_rd8(m, sa + 7), qrx_mos_rd16(m, sa + 2));
+            }
             return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
         }
     }

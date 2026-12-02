@@ -544,6 +544,13 @@ extern uint32_t qrx_os4_hook_msgs[32];     /* qrx_mos.c: the messages of the hoo
 extern int qrx_os4_hook_depth;
 static uint32_t mui_ccls[64];       /* guest classes of the program's MUI custom classes */
 
+/* debugging: a tag value that looks like a struct Hook of the program (h_Entry in its code) */
+static void mui_hookcheck(qrx_mos_t *m, uint32_t tag, uint32_t v)
+{
+    if (v >= 0x1000u && qrx_mos_valid(m, v, 20) && qrx_os4_in_image(RD32(v + 8)))
+        qrx_mos_log(m, "   ^ tag %08x: a Hook? (h_Entry %08x)", tag, RD32(v + 8));
+}
+
 static int mui_gate(qrx_mos_t *m, uint32_t cl)
 {
     uint32_t e;
@@ -603,7 +610,7 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
             uint32_t k;
             qrx_mos_log(m, "MUI: NewObject(%08x \"%s\") -> %08x (from 0x%08x)", ARG(1), id, *r, m->ppc.cpu.lr);
             for (k = 0; a[2] && k < 40 && RD32(a[2] + 8u * k); k++)
-                qrx_mos_log(m, "   tag %08x = %08x", RD32(a[2] + 8u * k), RD32(a[2] + 8u * k + 4u));
+                { qrx_mos_log(m, "   tag %08x = %08x", RD32(a[2] + 8u * k), RD32(a[2] + 8u * k + 4u)); mui_hookcheck(m, RD32(a[2] + 8u * k), RD32(a[2] + 8u * k + 4u)); }
         }
         return 1;
     }
@@ -698,6 +705,11 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
         if (getenv("QRX_OS4_MUIDEBUG") && tags)
             qrx_mos_log(m, "MUI: SetAttrs(%08x, %08x = %08x ...) from 0x%08x", ARG(1), RD32(tags), RD32(tags + 4),
                         m->ppc.cpu.lr);
+        if (getenv("QRX_OS4_MUIDEBUG") && tags) {
+            uint32_t k;
+            for (k = 0; k < 40 && RD32(tags + 8u * k) && RD32(tags + 8u * k) != 2u; k++)
+                mui_hookcheck(m, RD32(tags + 8u * k), RD32(tags + 8u * k + 4u));
+        }
         msg = msg2(m, OM_SET, tags, 0, 0);
         *r = mui_dispatch(m, RD32(ARG(1) - 4u), ARG(1), msg);
         if (msg)
@@ -874,7 +886,7 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
             qrx_mos_str(m, a[0], cn, sizeof(cn));
         qrx_mos_log(m, "MUI: about to MUI_NewObject(%s)", cn);
         for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
-            qrx_mos_log(m, "   pre tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u));
+            { qrx_mos_log(m, "   pre tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u)); mui_hookcheck(m, RD32(t + 8u * k), RD32(t + 8u * k + 4u)); }
     }
     r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
     if (slot == 21 && getenv("QRX_OS4_MUIDEBUG")) {
@@ -904,7 +916,7 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         if (getenv("QRX_OS4_MUIDEBUG") && (slot == 4 || slot == 5)) {
             uint32_t t = slot == 5 ? qrx_os4_varargs(m) : ARG(2), k;
             for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
-                qrx_mos_log(m, "   tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u));
+                { qrx_mos_log(m, "   tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u)); mui_hookcheck(m, RD32(t + 8u * k), RD32(t + 8u * k + 4u)); }
         }
     }
     if (m->trace)

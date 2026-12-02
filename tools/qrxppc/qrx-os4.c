@@ -64,6 +64,8 @@ int main(int argc, char **argv)
 {
     struct Task *me = FindTask(NULL);
     struct StackSwapStruct sss;
+    static char tname[] = "QRXOS4";
+    me->tc_Node.ln_Name = tname;          /* (Run names it "Shell": profilers find it by this) */
     struct StackSwapArgs a;
     APTR stack;
     if ((IPTR)me->tc_SPUpper - (IPTR)me->tc_SPLower >= QRX_OS4_STACK ||

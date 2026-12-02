@@ -224,13 +224,6 @@ static void finish_r9(em_t *e, uint32_t k)
     B(e, 0xC3);                                                    /* ret */
 }
 
-/* the end: p->cpu.pc = pc (a register or a constant), k instructions done, back to the dispatcher */
-static void finish_reg(em_t *e, unsigned r, uint32_t k)
-{
-    st(e, r, OFF_PC);
-    take(e, k);
-    B(e, 0xC3);
-}
 static void finish(em_t *e, uint32_t pc, uint32_t k)
 {
     sti(e, OFF_PC, pc);

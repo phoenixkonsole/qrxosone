@@ -107,6 +107,7 @@ uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t d
 
 /* A QRXMorphOS library vector by library name: d holds D0-D7, a A0-A5, 0xFFFFFFFF leaves one. */
 uint32_t qrx_os4_mos_call(qrx_mos_t *m, const char *lib, int32_t lvo, const uint32_t d[8], const uint32_t a[6]);
+int qrx_os4_in_image(uint32_t a);
 uint32_t qrx_os4_bsd_call(qrx_mos_t *m, const char *name, const uint32_t *args, int *found);
 
 /* dos.library methods AmigaOS 4 added (qrx_os4_dos.c): 1 if handled, result in *r. */

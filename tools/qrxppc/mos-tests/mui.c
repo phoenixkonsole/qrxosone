@@ -25,6 +25,64 @@ static ULONG hook_func(void)
 static const struct EmulLibEntry hook_gate = { TRAP_LIB, 0, (void (*)(void))hook_func };
 static struct Hook hook = { { 0, 0 }, (APTR)&hook_gate, 0, 0 };
 
+/* List hooks given as attributes: construct copies the string into the pool, destruct frees it,
+ * compare orders by the first character (Zune calls them with (hook A0, A2, A1)) */
+static ULONG constructs, destructs, compares;
+static ULONG construct_func(void)
+{
+    APTR pool = (APTR)REG_A2;
+    const char *src = (const char *)REG_A1;
+    char *e;
+    ULONG n = 0;
+    constructs++;
+    while (src[n]) n++;
+    e = AllocPooled(pool, n + 2);
+    if (e) { e[0] = '*'; memcpy(e + 1, src, n + 1); }
+    return (ULONG)e;
+}
+static ULONG destruct_func(void)
+{
+    destructs++;
+    FreePooled((APTR)REG_A2, (APTR)REG_A1, 8);
+    return 0;
+}
+static ULONG compare_func(void)
+{
+    const char *e2 = (const char *)REG_A2, *e1 = (const char *)REG_A1;
+    compares++;
+    return (ULONG)(LONG)(e1[1] - e2[1]);
+}
+static const struct EmulLibEntry construct_gate = { TRAP_LIB, 0, (void (*)(void))construct_func };
+static const struct EmulLibEntry destruct_gate = { TRAP_LIB, 0, (void (*)(void))destruct_func };
+static const struct EmulLibEntry compare_gate = { TRAP_LIB, 0, (void (*)(void))compare_func };
+static struct Hook construct_hook = { { 0, 0 }, (APTR)&construct_gate, 0, 0 };
+static struct Hook destruct_hook = { { 0, 0 }, (APTR)&destruct_gate, 0, 0 };
+static struct Hook compare_hook = { { 0, 0 }, (APTR)&compare_gate, 0, 0 };
+
+static void test_list_hooks(void)
+{
+    APTR list;
+    char *e0 = 0, *e1 = 0;
+    struct TagItem t[] = { { 0x8042894FUL, (ULONG)&construct_hook },     /* MUIA_List_ConstructHook */
+                           { 0x804297CEUL, (ULONG)&destruct_hook },      /* MUIA_List_DestructHook */
+                           { 0x80425C14UL, (ULONG)&compare_hook },       /* MUIA_List_CompareHook */
+                           { TAG_DONE, 0 } };
+    list = MUI_NewObjectA("List.mui", t);
+    check("List object with hooks", list != 0);
+    if (!list)
+        return;
+    DoMethod(list, 0x804254D5UL, (ULONG)"beta", (ULONG)-3);       /* MUIM_List_InsertSingle, bottom */
+    DoMethod(list, 0x804254D5UL, (ULONG)"alpha", (ULONG)-3);
+    DoMethod(list, 0x80422275UL);                                   /* MUIM_List_Sort */
+    DoMethod(list, 0x804280ECUL, 0, (ULONG)&e0);                    /* MUIM_List_GetEntry */
+    DoMethod(list, 0x804280ECUL, 1, (ULONG)&e1);
+    check("List ConstructHook: entries from the program's pool", constructs == 2 && e0 && e0[0] == '*');
+    check("List CompareHook: sorted", compares >= 1 && e0 && e1 && e0[1] == 'a' && e1[1] == 'b');
+    DoMethod(list, 0x8042AD89UL);                                   /* MUIM_List_Clear */
+    check("List DestructHook", destructs == 2);
+    MUI_DisposeObject(list);
+}
+
 int main(char *args, ULONG len)
 {
     APTR app, win, group, text, button, string;
@@ -73,6 +131,7 @@ int main(char *args, ULONG len)
     if (!app)
         return 10;
     check("OCLASS dispatcher", ((APTR *)app)[-1] != 0);
+    test_list_hooks();
     if (stage == 1) { MUI_DisposeObject(app); Printf("stage 1 done\n"); return 0; }
     if (stage == 4) {
         GetAttr(MUIA_String_Contents, string, (ULONG *)&contents);
