@@ -670,8 +670,8 @@ static uint32_t legacy_texture(x86cpu *c,uint32_t surface){
     }
     t->hg=qrx_hg_texture(t->hg,w,h,ltex_buf,true,true,true);
     {   /* QRX_TEX_DUMP=dir: each uploaded texture as PAM (RGBA), for debugging */
-        const char *dd=getenv("QRX_TEX_DUMP");static unsigned nd;
-        if(dd&&nd<600){
+        const char *dd=getenv("QRX_TEX_DUMP"),*df=getenv("QRX_TEX_DUMP_FROM");static unsigned nd;
+        if(dd&&nd<600&&(!df||(unsigned)t->hg>=(unsigned)atoi(df))){   /* QRX_TEX_DUMP_FROM=n: textures n and up */
             char fn[512];snprintf(fn,sizeof fn,"%s/tex-%04u-%u-%ux%u-bpp%u-a%08x.pam",dd,nd++,(unsigned)t->hg,w,h,bpp,am);
             FILE *o=fopen(fn,"wb");
             if(o){fprintf(o,"P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",w,h);fwrite(ltex_buf,4,(size_t)w*h,o);fclose(o);}
@@ -870,6 +870,7 @@ static void legacy_draw(x86cpu *c,uint32_t type,uint32_t f,uint32_t verts,uint32
             st.blend,st.src,st.dst,st.cull,st.depth_test,st.depth_write,st.depth_func,st.alpha_test,st.alpha_func,st.alpha_ref,st.env);
         uint32_t i0=idx?x86_rd16(c,idx):0;
         uint32_t vp=verts+i0*stride;
+        if(legacy_cur)fprintf(stderr,"[D3DT]   bound surface %ux%u bpp %u gen %u mem %08x\n",(unsigned)x86_rd32(c,legacy_cur+8),(unsigned)x86_rd32(c,legacy_cur+12),(unsigned)x86_rd32(c,legacy_cur+20),(unsigned)x86_rd32(c,legacy_cur+28),(unsigned)x86_rd32(c,legacy_cur+24));
         fprintf(stderr,"[D3DT]   v0 %.3f %.3f %.3f %.3f col %08x spec %08x\n",api_float(x86_rd32(c,vp)),api_float(x86_rd32(c,vp+4)),api_float(x86_rd32(c,vp+8)),api_float(x86_rd32(c,vp+12)),(unsigned)x86_rd32(c,vp+16),(unsigned)x86_rd32(c,vp+20));
     }
     draw_verts_tex(c,type,prims,verts,stride,idx,tex);
