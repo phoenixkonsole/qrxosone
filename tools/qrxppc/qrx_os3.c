@@ -403,6 +403,8 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
 static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
 {
     qrx_ppc_state_t *s = &m->ppc.cpu;
+    if (qrx_os3_bridge_call(m, libi, lvo, r))
+        return 1;
     if (libi == LIB_EXEC) {
         switch (lvo) {
         case -732: {   /* StackSwap(A0 struct StackSwapStruct): Lower, Upper, Pointer */
@@ -501,6 +503,18 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     return 0;
 }
 
+extern qrx_mos_libdef_t qrx_os3_blib_defs[];
+extern const unsigned qrx_os3_nblibs;
+
+void qrx_os3_prepare(void)
+{
+    unsigned k;
+    qrx_os3_bridge_defs();
+    qrx_mos_nextra = 0;
+    for (k = 0; k < qrx_os3_nblibs && k < 32; k++)
+        qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_blib_defs[k];
+}
+
 int qrx_os3_init(qrx_mos_t *m)
 {
     os3_t *o = (os3_t *)calloc(1, sizeof(*o));
@@ -512,6 +526,7 @@ int qrx_os3_init(qrx_mos_t *m)
     m->cpu68_run = run68;
     m->lib_override = lib_override;
     m->no_jit = 1;
+    qrx_os3_bridge_init(m);
     /* AttnFlags: a 68020 with a 68881 is what most programs check for; there is no FPU here
      * yet, so only the integer CPUs */
     qrx_mos_wr16(m, m->sysbase + 296, 0x0007u);   /* 68010, 68020, 68030 */

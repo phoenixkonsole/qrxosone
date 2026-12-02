@@ -47,7 +47,7 @@
 #define QRX_MOS_MAX_FILES 64u
 #define QRX_MOS_MAX_LOCKS 256u
 #define QRX_MOS_MAX_ASSIGNS 32u
-#define QRX_MOS_MAX_LIBS 48u
+#define QRX_MOS_MAX_LIBS 96u
 #define QRX_MOS_PATH 512u
 
 /* Reserved code window: never backed by guest memory. */
@@ -290,6 +290,9 @@ typedef struct qrx_mos {
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
      * differs from MorphOS'): returns 1 when it handled the call, its result in *r */
     int (*lib_override)(struct qrx_mos *m, uint32_t libi, int32_t lvo, uint32_t *r);
+    /* QRXOS3: 68k code that reached the extension window (library index >= QRX_MOS_EXT_LIB_FIRST, a
+     * BOOPSI class' h_Entry of qrx_os3_bridge.c), registers in the EmulHandle; returns D0 */
+    uint32_t (*ext68)(struct qrx_mos *m, uint32_t pc);
 } qrx_mos_t;
 
 /* QRXOS3's 68k registers inside qrx_ppc_state_t (see cpu68_run) */
@@ -475,6 +478,9 @@ int qrx_mos_mui_active(qrx_mos_t *m);
 void qrx_mos_mui_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t *const qrx_mos_libraries[];
 extern const uint32_t qrx_mos_nlibraries;
+/* more libraries a front end adds after the list (QRXOS3's class libraries), set before qrx_mos_init */
+extern const qrx_mos_libdef_t *qrx_mos_extra_libraries[32];
+extern uint32_t qrx_mos_nextra;
 
 /* DOS setup hooks (qrx_mos_dos.c). */
 void qrx_mos_dos_init(qrx_mos_t *m);

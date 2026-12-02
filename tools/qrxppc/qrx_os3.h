@@ -25,6 +25,14 @@
 int qrx_os3_init(qrx_mos_t *m);
 /* Load a HUNK executable; sets m->entry. Returns QRX_MOS_OK or an error (m->error says why). */
 qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *data, uint32_t size, uint32_t *seglist);
+/* ReAction, BOOPSI and datatypes pictures (qrx_os3_bridge.c): the class libraries' definitions
+ * (before qrx_mos_init, which then adds them: qrx_os3_prepare does both), the classes (after it, done
+ * by qrx_os3_init), and lib_override's part. */
+void qrx_os3_bridge_defs(void);
+void qrx_os3_bridge_init(qrx_mos_t *m);
+int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r);
+/* Before qrx_mos_init: the libraries QRXOS3 adds to QRXMorphOS' list. */
+void qrx_os3_prepare(void);
 /* Free the 68k CPU. */
 void qrx_os3_free(qrx_mos_t *m);
 /* Instructions run on the 68k CPU so far. */
