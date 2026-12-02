@@ -8,6 +8,27 @@
 #include "qrxwin.h"
 const char *qw_cur_api;                         /* name of the HLE call in progress, for logs */
 uint64_t (*qw_gpu_pixels)(void);                 /* see qrxwin.h */
+uint64_t (*qw_gpu_frames)(void);                 /* see qrxwin.h */
+/* QRX_FPS=1 (or -v): every 10 s of program time, the frames the host GPU presented, per second
+   of program time (what the program itself measures) and per second of real time (what this
+   machine does). */
+static void fps_report(qwin *w)
+{
+    static int on = -1;
+    static uint64_t last_p, last_r, last_f;
+    uint64_t now, f, r;
+    if (on < 0) on = (getenv("QRX_FPS") && atoi(getenv("QRX_FPS")) > 0) || w->verbose;
+    if (!on || !qw_gpu_frames) return;
+    now = w->be->now(w);
+    if (!last_p) { last_p = now; last_r = qw_real_us(); last_f = qw_gpu_frames(); return; }
+    if (now - last_p < 10000u) return;
+    f = qw_gpu_frames(); r = qw_real_us();
+    if (f > last_f && r > last_r)
+        qw_log(w, "fps: %llu frames in %.1f s program time = %.2f fps, in %.1f s real time = %.2f fps",
+               (unsigned long long)(f - last_f), (double)(now - last_p) / 1000.0, (double)(f - last_f) * 1000.0 / (double)(now - last_p),
+               (double)(r - last_r) / 1e6, (double)(f - last_f) * 1e6 / (double)(r - last_r));
+    last_p = now; last_r = r; last_f = f;
+}
 
 /* ---------------------------------------------------------------- logging */
 void qw_log(qwin *w, const char *fmt, ...)
@@ -377,6 +398,7 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     teb = c->sbase[X86_FS];
     if (teb) w->last_error = x86_rd32(c, teb + 0x34);
     qw_cur_api = e->name;
+    fps_report(w);
     if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
     if (w->verbose) {
         uint64_t t0 = w->be->now(w);

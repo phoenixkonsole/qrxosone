@@ -1389,7 +1389,7 @@ FN(di_QueryInterface) { UNUSED; WR32(a[2], 0); return E_NOINTERFACE; }
 FN(dv_QueryInterface) {
     dxobj *d = ob(w, a[0], OB_DID);
     uint32_t d1 = a[1] ? RD32(a[1]) : 0;
-    if (d && (d1 == 0x5944E680u || d1 == 0x5944E682u)) { addref(d); WR32(a[2], a[0]); return DD_OK; }
+    if (d && (d1 == 0x5944E680u || d1 == 0x5944E682u || d1 == 0x57D7C6BCu || d1 == 0x54D41080u)) { addref(d); WR32(a[2], a[0]); return DD_OK; }   /* also Device7A, Device8A */
     WR32(a[2], 0);
     return E_NOINTERFACE;
 }
@@ -1451,25 +1451,29 @@ FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
 /* (this, type, callback(DIDEVICEINSTANCEA *, ref), ref, flags): keyboard, mouse and one gamepad.
    Games of the time take joystick 0 for granted once they offer joystick control (the Turok 2 demo
    reads it at "Start Turok"); the QRX gamepad stands still and has no buttons pressed. */
-FN(di_EnumDevices) {
-    static const struct { uint32_t d1; uint32_t type; const char *name; } dev[] = {
-        { 0x6F1D2B61u, 0x0403u, "Keyboard" }, { 0x6F1D2B60u, 0x0202u, "Mouse" }, { QRX_PAD_GUID1, 0x0504u, "QRX Gamepad" } };
+static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
+{
+    static const struct { uint32_t d1; uint32_t type, type8, class8; const char *name; } dev[] = {
+        { 0x6F1D2B61u, 0x0403u, 0x0413u, 3, "Keyboard" }, { 0x6F1D2B60u, 0x0202u, 0x0212u, 2, "Mouse" },
+        { QRX_PAD_GUID1, 0x0504u, 0x0215u, 4, "QRX Gamepad" } };
     uint32_t want = a[1] & 0xFF, buf = qw_alloc(w, 580), i, k;
     if (!a[2]) return DDERR_INVALIDPARAMS;
     for (i = 0; i < 3; i++) {
-        if (want && want != (dev[i].type & 0xFF)) continue;
+        if (want && want != (v8 ? dev[i].class8 : dev[i].type & 0xFF)) continue;
         for (k = 0; k < 580; k += 4) WR32(buf + k, 0);
         WR32(buf, 580);
         WR32(buf + 4, dev[i].d1); WR32(buf + 8, 0x11CFD5A0u);                  /* {d1-D5A0-11CF-BFC7-444553540000} */
         WR32(buf + 12, 0x4544C7BFu); WR32(buf + 16, 0x00005453u);
         for (k = 0; k < 16; k += 4) WR32(buf + 20 + k, RD32(buf + 4 + k));   /* guidProduct = guidInstance */
-        WR32(buf + 36, dev[i].type);
+        WR32(buf + 36, v8 ? dev[i].type8 : dev[i].type);
         for (k = 0; dev[i].name[k]; k++) { WR8(buf + 40 + k, (uint8_t)dev[i].name[k]); WR8(buf + 300 + k, (uint8_t)dev[i].name[k]); }
         if (!qw_call(w, a[2], 2, buf, a[3], 0, 0)) break;                     /* DIENUM_STOP */
     }
     qw_free(w, buf);
     return DD_OK;
 }
+FN(di_EnumDevices) { return di_enum(w, a, 0); }
+FN(di8_EnumDevices) { return di_enum(w, a, 1); }      /* DI8DEVCLASS_POINTER 2, KEYBOARD 3, GAMECTRL 4 */
 FN(di_GetDeviceStatus) { UNUSED; return DD_OK; }
 FN(dv_AddRef) { return addref(ob(w, a[0], OB_DID)); }
 FN(dv_Release) { dxobj *o = ob(w, a[0], OB_DID); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; obj_free(w, o); return 0; }
@@ -1548,6 +1552,13 @@ FN(x_DirectInputCreateA) {               /* (hinst, version, pp, outer) */
     int i = obj_new(w, OB_DI, VT_DI);
     if (i < 0) return E_FAIL_;
     WR32(a[2], DXO(i).guest);
+    return DD_OK;
+}
+#define VT_DI8 27
+FN(x_DirectInput8Create) {               /* (hinst, version, riid, pp, outer) */
+    int i = obj_new(w, OB_DI, VT_DI8);
+    if (i < 0) { if (a[3]) WR32(a[3], 0); return E_FAIL_; }
+    if (a[3]) WR32(a[3], DXO(i).guest);
     return DD_OK;
 }
 
@@ -1961,7 +1972,17 @@ static const vslot vt_did[] = {             /* IDirectInputDevice2A (prefix: IDi
     V("GetObjectInfo", NULL, 4), V("GetDeviceInfo", NULL, 2), V("RunControlPanel", dv_ok, 3), V("Initialize", dv_ok, 4),
     V("CreateEffect", NULL, 5), V("EnumEffects", dv_ok, 4), V("GetEffectInfo", NULL, 3), V("GetForceFeedbackState", NULL, 2),
     V("SendForceFeedbackCommand", dv_ok, 2), V("EnumCreatedEffectObjects", dv_ok, 4), V("Escape", NULL, 2), V("Poll", dv_ok, 1),
-    V("SendDeviceData", dv_ok, 5), { NULL, NULL, 0, NULL }
+    V("SendDeviceData", dv_ok, 5),
+    /* IDirectInputDevice7 and 8 go on from here (DirectInput 8 programs get this table too) */
+    V("EnumEffectsInFile", dv_ok, 5), V("WriteEffectToFile", NULL, 5),
+    V("BuildActionMap", NULL, 4), V("SetActionMap", NULL, 4), V("GetImageInfo", NULL, 2), { NULL, NULL, 0, NULL }
+};
+/* IDirectInput8A: the same objects; devices are enumerated with DirectInput 8's classes and types. */
+static const vslot vt_di8[] = {
+    V("QueryInterface", di_QueryInterface, 3), V("AddRef", di_AddRef, 1), V("Release", di_Release, 1),
+    V("CreateDevice", di_CreateDevice, 4), V("EnumDevices", di8_EnumDevices, 5), V("GetDeviceStatus", di_GetDeviceStatus, 2),
+    V("RunControlPanel", dd_ok, 3), V("Initialize", dd_ok, 3), V("FindDevice", NULL, 4), V("EnumDevicesBySemantics", dd_ok, 6),
+    V("ConfigureDevices", NULL, 5), { NULL, NULL, 0, NULL }
 };
 
 
@@ -2247,7 +2268,7 @@ static const vslot vt_dmusic[] = { VG("QueryInterface", dm_QI, 3), VG("AddRef", 
     DM("SetMasterClock", 2), DM("Activate", 2), DM("GetDefaultPort", 2), DM("SetDirectSound", 3), DM("SetExternalMasterClock", 2),
     { NULL, NULL, 0, NULL } };
 #define VMAX 60
-#define NIFACES 27
+#define NIFACES 28
 static qhle g_slots[NIFACES][VMAX];
 static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACES] = {
     { vt_dd, "ddraw", "IDirectDraw" }, { vt_dd2, "ddraw", "IDirectDraw2" }, { vt_surf, "ddraw", "IDirectDrawSurface" },
@@ -2260,7 +2281,8 @@ static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACE
     { vt_b3d, "dsound", "IDirectSound3DBuffer" },                    /* index VT_B3D */
     { vt_d3d1, "ddraw", "IDirect3D" }, { vt_dev1, "ddraw", "IDirect3DDevice" }, { vt_exec, "ddraw", "IDirect3DExecuteBuffer" },
     { vt_mat1, "ddraw", "IDirect3DMaterial" }, { vt_tex1, "ddraw", "IDirect3DTexture" },
-    { vt_dmusic, "dmusic", "IDirectMusic" }                         /* index VT_DMUSIC */
+    { vt_dmusic, "dmusic", "IDirectMusic" },                        /* index VT_DMUSIC */
+    { vt_di8, "dinput8", "IDirectInput8A" }                         /* index VT_DI8 */
 };
 static char g_names[NIFACES][VMAX][64];
 extern const char *qw_cur_api;
@@ -2325,6 +2347,7 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
 }
 FN(x_DirectSoundCreate_init) { dx_init(w); return x_DirectSoundCreate(w, a); }
 FN(x_DirectInputCreateA_init) { dx_init(w); return x_DirectInputCreateA(w, a); }
+FN(x_DirectInput8Create_init) { dx_init(w); return x_DirectInput8Create(w, a); }
 
 static uint32_t x_DirectDrawCreateClipper_init(qwin *w, uint32_t *a)
 {
@@ -2367,6 +2390,6 @@ const qhle qw_dx[] = {
     { "ddraw", "DirectDrawEnumerateW", 2, x_DirectDrawEnumerateW },
     { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA },
     { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
-    { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init },
+    { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init }, { "dinput8", "DirectInput8Create", 5, x_DirectInput8Create_init },
     { NULL, NULL, 0, NULL }
 };
