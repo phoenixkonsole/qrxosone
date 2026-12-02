@@ -165,9 +165,14 @@ three; `QRX_OS3_NO68080=1` turns the 68080 off (AttnFlags then read 0x37 again).
   heap, so programs that touch CIA, custom or SAGA registers write into memory of their own. CIA-A's
   port reads with the buttons up, VPOSR/VHPOSR run with the host's clock (50 Hz, 313 lines), SAGA's
   clock counter ($DE0008) counts at 80 MHz. A frame buffer address written to SAGA's $DFF1EC is shown
-  on the program's screen 50 times a second (`qrx_mos_gui_saga`), in the format of SAGA's mode
-  register ($DFF1F4) or, as most programs leave it, in the depth and size the program asked for
-  (OpenScreen, BestCModeIDTagList: R5G6B5 for 16 bits).
+  on the program's screen 50 times a second (`qrx_mos_gui_saga`), brought to the front with its first
+  picture: in the resolution and format of SAGA's GFXMODE ($DFF1F4; the small resolutions doubled 2x2
+  as SAGA does) with its modulo ($DFF1E6), or, as most programs leave GFXMODE 0, in the size and depth
+  the program asked for (OpenScreen, BestCModeIDTagList: R5G6B5 for 16 bits); programs that asked
+  cybergraphics for the mode's format (SDL) in the depth they were told. The write-only registers read
+  back at $DFE000. BestCModeIDTagList falls back to the nearest native mode (the native display has
+  only deep ones).
+- serial.device and parallel.device open as null devices (Jake and Peppy needs one).
 - **Vertical blank**: `AddIntServer(INTB_VERTB)` servers run 50 times a second between two slices of
   the program (A1 is_Data, A5 is_Code, A6 SysBase), as exec calls them.
 - cybergraphics' `BestCModeIDTagList`, `IsCyberModeID` and `GetCyberIDAttr` on the native display
