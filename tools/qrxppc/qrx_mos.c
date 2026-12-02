@@ -1586,7 +1586,11 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
     for (i = 1; i < QRX_MOS_MAX_TASKS; i++)
         if (m->tasks[i].state == QRX_MOS_TASK_FREE)
             break;
-    if (i == QRX_MOS_MAX_TASKS || !code)
+    if (i == QRX_MOS_MAX_TASKS) {
+        qrx_mos_log(m, "new task \"%s\": all %u task slots in use", name ? name : "", QRX_MOS_MAX_TASKS);
+        return 0;
+    }
+    if (!code)
         return 0;
     if ((qrx_mos_rd16(m, code) & 0xFFF0u) == 0xFF00u)
         func = qrx_mos_rd32(m, code + 4);   /* EmulLibEntry */
