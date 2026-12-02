@@ -103,6 +103,7 @@ typedef struct qwnd {
     uint32_t h;                       /* handle */
     qclass *cls;
     uint32_t parent, owner, style, exstyle, id, menu, wndproc, userdata, hinst;
+    uint32_t zseq;                    /* top-level windows: higher = shown or activated later (snapshot order) */
     int x, y, cw, ch;                 /* client rect: x/y relative to parent client (screen for top-level) */
     int nl, nt, nr, nb;               /* non-client margins (frame/caption/menu), top-level only */
     wchar16 text[QW_WTEXT];           /* window text; an EDIT's whole contents */

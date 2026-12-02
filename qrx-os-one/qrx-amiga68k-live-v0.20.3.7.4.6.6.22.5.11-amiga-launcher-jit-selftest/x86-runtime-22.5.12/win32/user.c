@@ -179,12 +179,14 @@ static qwnd *alloc_wnd(qwin *w)
     return NULL;
 }
 
+static uint32_t g_zseq;
 static void show_top(qwin *w, qwnd *x)
 {
     if (x->style & WS_CHILD) return;
     if (!x->be && w->be->create) w->be->create(w, x);
     if (!w->main_wnd) w->main_wnd = x->h;
     w->active = x->h;
+    x->zseq = ++g_zseq;
 }
 
 #define QW_MAXCBT 4
@@ -1569,6 +1571,7 @@ static void activate_top(qwin *w, uint32_t h)
     old = w->active;
     if (old != x->h && W(w, old)) win_send(w, old, WM_ACTIVATE, 0, x->h);
     w->active = x->h;
+    x->zseq = ++g_zseq;
     if (!x->app_activated) {
         x->app_activated = 1;
         win_send(w, x->h, 0x001C /* WM_ACTIVATEAPP */, 1, 0);
@@ -1784,6 +1787,46 @@ static void put_text_surf(qsurf *s, int x, int y, const wchar16 *t, uint32_t col
     gdi_text(&d, x, y, t, wlen16(t), col);
 }
 
+/* one top-level window, frame, caption and menu bar included, into the snapshot */
+static void snap_window(qwin *w, qsurf *dk, qwnd *t, int W0, int H0)
+{
+    int x, y;
+    qsurf desk = *dk;
+    int fx, fy, fw, fh;
+    if (!t->surf.pix) return;
+    fx = t->x - t->nl; fy = t->y - t->nt; fw = t->cw + t->nl + t->nr; fh = t->ch + t->nt + t->nb;
+    for (y = fy; y < fy + fh && y < H0; y++) for (x = fx; x < fx + fw && x < W0; x++)
+        if (x >= 0 && y >= 0 && x < W0 && y < H0) {
+            uint32_t c = 0xD4D0C8;
+            if (x == fx || y == fy) c = 0xFFFFFF;
+            if (x == fx + fw - 1 || y == fy + fh - 1) c = 0x404040;
+            desk.pix[y * W0 + x] = c;
+        }
+    if ((t->style & WS_CAPTION) == WS_CAPTION) {
+        int cy0 = fy + w->frame_w, cy1 = cy0 + w->caption_h - 1;
+        uint32_t col = (w->active == t->h) ? 0x0A246A : 0x808080;
+        for (y = cy0; y < cy1 && y < H0; y++) for (x = fx + w->frame_w; x < fx + fw - w->frame_w && x < W0; x++) if (x >= 0 && y >= 0 && x < W0 && y < H0) desk.pix[y * W0 + x] = col;
+        put_text_surf(&desk, fx + w->frame_w + 4, cy0 + 2, t->text, 0xFFFFFF, fx + fw - w->frame_w, w);
+    }
+    if (user_menubar_height(w, t)) {
+        qsurf mb;
+        int mh = user_menubar_height(w, t);
+        memset(&mb, 0, sizeof(mb));
+        surf_resize(&mb, t->cw, mh);
+        if (mb.pix) user_render_menubar(w, t, &mb);
+        if (mb.pix)
+        for (y = 0; y < mh; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
+            int dx = t->x + x, dy = t->y - mh + y;
+            if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0) desk.pix[dy * W0 + dx] = mb.pix[y * t->cw + x];
+        }
+        free(mb.pix);
+    }
+    for (y = 0; y < t->ch && t->y + y < H0; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
+        int dx = t->x + x, dy = t->y + y;
+        if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0 && x < t->surf.w && y < t->surf.h) desk.pix[dy * W0 + dx] = t->surf.pix[y * t->surf.w + x];
+    }
+}
+
 int user_snapshot(qwin *w, const char *path)
 {
     int i, W0 = 640, H0 = 480, x, y;
@@ -1802,41 +1845,20 @@ int user_snapshot(qwin *w, const char *path)
     surf_resize(&desk, W0, H0);
     if (!desk.pix) return 0;
     for (i = 0; i < W0 * H0; i++) desk.pix[i] = 0x3A6EA5;
-    for (i = 1; i < QW_MAXWND; i++) {
-        qwnd *t = &w->wnd[i];
-        int fx, fy, fw, fh;
-        if (!t->used || t->destroyed || (t->style & WS_CHILD) || !t->visible || !t->surf.pix) continue;
-        fx = t->x - t->nl; fy = t->y - t->nt; fw = t->cw + t->nl + t->nr; fh = t->ch + t->nt + t->nb;
-        for (y = fy; y < fy + fh && y < H0; y++) for (x = fx; x < fx + fw && x < W0; x++)
-            if (x >= 0 && y >= 0 && x < W0 && y < H0) {
-                uint32_t c = 0xD4D0C8;
-                if (x == fx || y == fy) c = 0xFFFFFF;
-                if (x == fx + fw - 1 || y == fy + fh - 1) c = 0x404040;
-                desk.pix[y * W0 + x] = c;
-            }
-        if ((t->style & WS_CAPTION) == WS_CAPTION) {
-            int cy0 = fy + w->frame_w, cy1 = cy0 + w->caption_h - 1;
-            uint32_t col = (w->active == t->h) ? 0x0A246A : 0x808080;
-            for (y = cy0; y < cy1 && y < H0; y++) for (x = fx + w->frame_w; x < fx + fw - w->frame_w && x < W0; x++) if (x >= 0 && y >= 0 && x < W0 && y < H0) desk.pix[y * W0 + x] = col;
-            put_text_surf(&desk, fx + w->frame_w + 4, cy0 + 2, t->text, 0xFFFFFF, fx + fw - w->frame_w, w);
+    /* back to front: by when each was shown or activated; an owned window stays above its owner */
+    {
+        static int ord[QW_MAXWND];
+        static uint32_t key[QW_MAXWND];
+        int n = 0, k, j;
+        for (i = 1; i < QW_MAXWND; i++) {
+            qwnd *t = &w->wnd[i], *o;
+            if (!t->used || t->destroyed || (t->style & WS_CHILD) || !t->visible) continue;
+            key[i] = t->zseq;
+            for (o = W(w, t->owner), k = 0; o && k < 8; o = W(w, o->owner), k++) if (o->zseq >= key[i]) key[i] = o->zseq + 1;
+            ord[n++] = i;
         }
-        if (user_menubar_height(w, t)) {
-            qsurf mb;
-            int mh = user_menubar_height(w, t);
-            memset(&mb, 0, sizeof(mb));
-            surf_resize(&mb, t->cw, mh);
-            if (mb.pix) user_render_menubar(w, t, &mb);
-            if (mb.pix)
-            for (y = 0; y < mh; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
-                int dx = t->x + x, dy = t->y - mh + y;
-                if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0) desk.pix[dy * W0 + dx] = mb.pix[y * t->cw + x];
-            }
-            free(mb.pix);
-        }
-        for (y = 0; y < t->ch && t->y + y < H0; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
-            int dx = t->x + x, dy = t->y + y;
-            if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0 && x < t->surf.w && y < t->surf.h) desk.pix[dy * W0 + dx] = t->surf.pix[y * t->surf.w + x];
-        }
+        for (k = 1; k < n; k++) { int v = ord[k]; for (j = k; j > 0 && (key[ord[j - 1]] > key[v] || (key[ord[j - 1]] == key[v] && ord[j - 1] > v)); j--) ord[j] = ord[j - 1]; ord[j] = v; }
+        for (k = 0; k < n; k++) snap_window(w, &desk, &w->wnd[ord[k]], W0, H0);
     }
     f = fopen(path, "wb");
     if (!f) { free(desk.pix); return 0; }
@@ -2208,7 +2230,16 @@ FN(u_ShowWindow) {
     else {
         x->style &= ~WS_VISIBLE;
         if (x->style & WS_CHILD) { qwnd *p = W(w, x->parent); if (p) win_invalidate(w, p, 1); }
-        else if (x->be && w->be->destroy) { w->be->destroy(w, x); x->be = NULL; }
+        else {
+            int i;
+            if (x->be && w->be->destroy) { w->be->destroy(w, x); x->be = NULL; }
+            /* what it covered shows again: the other top-level windows paint anew
+               (Final Reality hides its main dialog over the results window) */
+            if (was) for (i = 0; i < QW_MAXWND; i++) {
+                qwnd *o = &w->wnd[i];
+                if (o->used && !o->destroyed && o != x && o->visible && !(o->style & WS_CHILD)) win_invalidate(w, o, 1);
+            }
+        }
     }
     if (was != x->visible) win_send(w, x->h, WM_SHOWWINDOW, (uint32_t)x->visible, 0);
     /* Showing a top-level window activates it, except SW_SHOWMINNOACTIVE, SW_SHOWNA and
