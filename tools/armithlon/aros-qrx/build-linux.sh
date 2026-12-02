@@ -45,10 +45,29 @@ J="-j${QRX_BUILD_JOBS:-4}"
 # target can stop with "Error 20" while generating includes, its include/{proto,clib,defines,inline}
 # directories under gen/ missing (README). A failed step runs again with one job, up to eight
 # times, after making the directories its error names.
+# MetaMake answers a target it does not know with "Nothing known about target" and exit code 0.
+# That happens when its mmake.cache lacks part of the tree (a fresh tree's first parallel scans
+# left out workbench/fs: qrxpipe-handler and qrxhostfs-handler were silently not built); it only
+# scans a directory again when its time stamp changes, so the cache is dropped and the step run
+# again, which scans the whole tree.
 mk() {
   echo "== gmake $*"
-  gmake $J "$@" && return
   local try out
+  out=$(mktemp)
+  # (the exit code through a file: under set -e and pipefail a failing gmake | tee would end the script)
+  { rc=0; gmake $J "$@" 2>&1 || rc=$?; echo "$rc" > "$out.rc"; } | tee "$out"
+  if [ "$(cat "$out.rc")" = 0 ]; then
+    if ! grep -q "Nothing known about target" "$out"; then rm -f "$out" "$out.rc"; return; fi
+    echo "== MetaMake does not know a target: mmake.cache scanned again"
+    rm -f mmake.cache
+    if gmake -j1 "$@" 2>&1 | tee "$out" && [ "${PIPESTATUS[0]}" = 0 ]; then
+      if grep -q "Nothing known about target" "$out"; then
+        echo "MetaMake knows no target $* (in no mmakefile of the tree)" >&2; rm -f "$out" "$out.rc"; return 1
+      fi
+      rm -f "$out" "$out.rc"; return
+    fi
+  fi
+  rm -f "$out" "$out.rc"
   for try in 1 2 3 4 5 6 7 8; do
     echo "== again with one job ($try): $*"
     out=$(mktemp)
