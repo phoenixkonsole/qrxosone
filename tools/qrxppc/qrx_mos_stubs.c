@@ -39,7 +39,6 @@ static const qrx_mos_func_t wb_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_workbench_lib = {
     "workbench.library", 51, 0, 256, wb_funcs, sizeof(wb_funcs) / sizeof(wb_funcs[0])
 };
-STUB(qrx_mos_asl_lib, "asl.library", 51, 96);
 /* keymap.library: qrx_mos_gui.c (MapRawKey, MapRawKeyUCS4 on the host's keymap) */
 STUB(qrx_mos_clipboard_lib, "clipboard.library", 51, 120);
 STUB(qrx_mos_usergroup_lib, "usergroup.library", 4, 600);

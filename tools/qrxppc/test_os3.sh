@@ -84,6 +84,14 @@ if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 
 else
     bad "libs: $out"
 fi
+# asl: a file requester as AmigaOS lays it out (fr_Drawer, fr_File); QRX_MOS_ASL answers it, empty cancels
+out=$(QRX_MOS_ASL="Work:dir|name.txt" "$R" "$HERE/os3-tests/asl" 2>&1; QRX_MOS_ASL= "$R" "$HERE/os3-tests/asl" 2>&1)
+if [ "$out" = "Work:dir / name.txt
+T: / " ]; then
+    ok "asl (AllocAslRequest, AslRequest answered and cancelled, FreeAslRequest)"
+else
+    bad "asl: $out"
+fi
 # reaction: window.class, layout.gadget, button.gadget, label.image from 68k code, WM_OPEN through h_Entry
 out=$(QRX_OS4_HEADLESS="$W/reaction.ppm" "$R" "$HERE/os3-tests/reaction" 2>&1)
 if printf '%s\n' "$out" | grep -q "window open -1 button id 42" && [ -s "$W/reaction.ppm" ]; then
