@@ -699,8 +699,8 @@ const char *qw_hle_module_name(qwin *w, uint32_t h)
 }
 FN(k_GetModuleHandleA) { char n[64]; if (!a[0]) return w->image_base; qw_rd_str(w, a[0], n, 64); return module_handle(w, n, 0); }
 FN(k_GetModuleHandleW) { wchar16 t[64]; char n[64]; if (!a[0]) return w->image_base; qw_rd_wstr(w, a[0], t, 64); w2a(n, t, 64); return module_handle(w, n, 0); }
-FN(k_LoadLibraryA) { char n[128]; qw_rd_str(w, a[0], n, 128); return module_handle(w, n, 1); }
-FN(k_LoadLibraryW) { wchar16 t[128]; char n[128]; qw_rd_wstr(w, a[0], t, 128); w2a(n, t, 128); return module_handle(w, n, 1); }
+FN(k_LoadLibraryA) { char n[300]; qw_rd_str(w, a[0], n, 300); return module_handle(w, n, 1); }
+FN(k_LoadLibraryW) { wchar16 t[300]; char n[300]; qw_rd_wstr(w, a[0], t, 300); w2a(n, t, 300); return module_handle(w, n, 1); }
 FN(k_QrxLauncherPlay) { UNUSED; return 1; }
 FN(k_GetProcAddress) {
     char n[96];
@@ -725,21 +725,29 @@ FN(k_GetProcAddress) {
     if (!e) { if (w->verbose) qw_log(w, "GetProcAddress(%s, %s): not implemented", known_dlls[idx], n); return 0; }
     return qw_thunk(w, known_dlls[idx], n);
 }
+/* the Windows path of a module: the program, a DLL by the path it was loaded with, an HLE DLL
+   in the system folder */
+static void module_path(qwin *w, uint32_t h, char *p, size_t n)
+{
+    const char *b = strrchr(w->exe_path, '/'), *hn;
+    qmod *m = h && h != w->image_base ? pe_find_module(w, h) : NULL;
+    if (m && m->win[0]) { snprintf(p, n, "%s", m->win); return; }
+    hn = h && h != w->image_base ? qw_hle_module_name(w, h) : NULL;
+    if (hn) { snprintf(p, n, "C:\\WINDOWS\\SYSTEM\\%s.dll", hn); return; }
+    if (w->exe_win[0]) snprintf(p, n, "%s", w->exe_win);
+    else snprintf(p, n, "C:\\%s", b ? b + 1 : w->exe_path);
+}
 FN(k_GetModuleFileNameW) {
-    const char *b = strrchr(w->exe_path, '/');
     char p[300]; wchar16 t[300];
     int n;
-    if (w->exe_win[0]) snprintf(p, sizeof(p), "%s", w->exe_win);
-    else snprintf(p, sizeof(p), "C:\\%s", b ? b + 1 : w->exe_path);
+    module_path(w, a[0], p, sizeof(p));
     a2w(t, p, 300);
     n = qw_wr_wstr(w, a[1], t, (int)a[2]);
     return (uint32_t)n;
 }
 FN(k_GetModuleFileNameA) {
-    const char *b = strrchr(w->exe_path, '/');
     char p[300]; uint32_t i;
-    if (w->exe_win[0]) snprintf(p, sizeof(p), "%s", w->exe_win);
-    else snprintf(p, sizeof(p), "C:\\%s", b ? b + 1 : w->exe_path);
+    module_path(w, a[0], p, sizeof(p));
     for (i = 0; p[i] && i + 1 < a[2]; i++) x86_wr8(C, a[1] + i, (uint8_t)p[i]);
     if (a[2]) x86_wr8(C, a[1] + i, 0);
     return i;

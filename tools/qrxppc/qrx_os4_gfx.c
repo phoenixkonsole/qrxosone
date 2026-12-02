@@ -27,6 +27,7 @@
 
 uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_os4_ilbm_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 
 /* RGBFTYPE */
 enum { RGBFB_NONE, RGBFB_CLUT, RGBFB_R8G8B8, RGBFB_B8G8R8, RGBFB_R5G6B5PC, RGBFB_R5G5B5PC,
@@ -531,6 +532,20 @@ static uint8_t *read_fh(qrx_mos_t *m, uint32_t fh, size_t *len, int close)
 
 /* NewDTObjectA(name, tags): a file by name, an open file (DTA_Handle) or memory
  * (DTST_MEMORY with DTA_SourceAddress and DTA_SourceSize). */
+/* A datatype object is a BOOPSI object: its class before it (OCLASS(o) = ((Class **)o)[-1]), so
+ * that DoMethod() of a 68k program reaches dt_method through the class' dispatcher (QRXOS3 sets
+ * qrx_os4_dt_class; AmiMatters' emoji went to a garbage h_Entry before) */
+uint32_t qrx_os4_dt_class;
+
+static uint32_t dt_obj_alloc(qrx_mos_t *m)
+{
+    uint32_t blk = qrx_mos_alloc(m, 68, MEMF_CLEAR);
+    if (!blk)
+        return 0;
+    WR32(blk, qrx_os4_dt_class);
+    return blk + 4u;
+}
+
 static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
 {
     size_t n = 0;
@@ -583,7 +598,7 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
             return 0;
         }
         memset(p, 0, sizeof(*p));
-        p->obj = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+        p->obj = dt_obj_alloc(m);
         p->sample = qrx_mos_alloc(m, blen + 4u, MEMF_CLEAR);
         p->vhdr = qrx_mos_alloc(m, 20, MEMF_CLEAR);
         if (!p->obj || !p->sample || !p->vhdr) {
@@ -604,9 +619,11 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
     pix = qrx_os4_png_decode(data, n, &w, &h);
     if (!pix)
         pix = qrx_os4_jpeg_decode(data, n, &w, &h);
+    if (!pix)
+        pix = qrx_os4_ilbm_decode(data, n, &w, &h);
     free(data);
     if (!pix) {
-        qrx_mos_log(m, "NewDTObject(\"%s\"): not a picture QRXOS4 can read (PNG and JPEG only)", nm);
+        qrx_mos_log(m, "NewDTObject(\"%s\"): not a picture QRXOS4 can read (PNG, JPEG and IFF ILBM)", nm);
         return 0;
     }
     for (i = 0; i < MAX_DT && !p; i++)
@@ -617,7 +634,7 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
         return 0;
     }
     memset(p, 0, sizeof(*p));
-    p->obj = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+    p->obj = dt_obj_alloc(m);
     p->argb = qrx_mos_alloc(m, w * h * 4u, 0);
     p->bmh = qrx_mos_alloc(m, 20, MEMF_CLEAR);
     if (!p->obj || !p->argb || !p->bmh) {
@@ -717,12 +734,17 @@ static int dt_method(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r)
             free_bitmap(m, p->bm);
         qrx_mos_dealloc(m, p->argb);
         qrx_mos_dealloc(m, p->bmh);
-        qrx_mos_dealloc(m, p->obj);
+        qrx_mos_dealloc(m, p->obj - 4u);
         memset(p, 0, sizeof(*p));
         return 1;
     }
     *r = id == DTM_PROCLAYOUT || id == DTM_FRAMEBOX ? 1u : 0u;
     return 1;
+}
+
+int qrx_os4_dt_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r)
+{
+    return dt_method(m, obj, msg, r);
 }
 
 static int datatypes(qrx_mos_t *m, const char *name, uint32_t *r)

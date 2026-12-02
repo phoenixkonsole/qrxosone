@@ -628,6 +628,10 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
     qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
 }
 
+/* QRX_MOS_GUIDEBUG: the windows' host messages and state in the log (read once: getenv goes through
+ * dos.library on AROS) */
+static int gui_debug = -1;
+
 int qrx_mos_gui_pump(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
@@ -643,6 +647,19 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
      * is cleared before the ports are emptied, so nothing that arrives in
      * between is missed); the windows' state is copied every 64th call */
     sync = (++g->pumps & 63u) == 0;
+    if (gui_debug < 0)
+        gui_debug = getenv("QRX_MOS_GUIDEBUG") != NULL;
+    if ((g->pumps & 0xFFFu) == 0 && gui_debug)
+        for (i = 0; i < g->top; i++) {
+            gobj_t *o = &g->obj[i];
+            if (o->kind == K_WIN && o->host) {
+                struct Window *w = (struct Window *)o->host;
+                qrx_mos_log(m, "gui: window \"%s\" at %d,%d %dx%d IDCMP 0x%08lx flags 0x%08lx port %p sig %d req %p",
+                            w->Title ? (const char *)w->Title : "", w->LeftEdge, w->TopEdge, w->Width, w->Height,
+                            (unsigned long)w->IDCMPFlags, (unsigned long)w->Flags, (void *)w->UserPort,
+                            w->UserPort ? w->UserPort->mp_SigBit : -1, (void *)w->FirstRequest);
+            }
+        }
     for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
         if (o->kind == K_WIN && !(o->flags & OF_FOREIGN) && ((struct Window *)o->host)->UserPort)
@@ -672,6 +689,10 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
         /* GT_GetIMsg: GadTools turns gadget clicks into proper messages */
         while ((im = GadToolsBase ? GT_GetIMsg(w->UserPort)
                                   : (struct IntuiMessage *)GetMsg(w->UserPort)) != NULL) {
+            if (gui_debug)
+                qrx_mos_log(m, "gui: host IDCMP 0x%08lx code %u at %d,%d for window 0x%08x (\"%s\")",
+                            (unsigned long)im->Class, (unsigned)im->Code, im->MouseX, im->MouseY, o->guest,
+                            w->Title ? (const char *)w->Title : "");
             if (im->Class == IDCMP_MENUPICK && w->MenuStrip)
                 sync_menus(m, w->MenuStrip);   /* CHECKED and NextSelect */
             if (im->Class == IDCMP_RAWKEY) {
@@ -2776,6 +2797,15 @@ uint32_t qrx_mos_gui_rastport(qrx_mos_t *m, void *hrp)
     return g;
 }
 
+void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port)
+{
+    gobj_t *o = m->gui ? find_guest(m, K_WIN, guest_window) : NULL;
+    if (!o || !port)
+        return;
+    o->b = port;
+    WR32(guest_window + 86, port);          /* Window->UserPort */
+}
+
 uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *hw)
 {
     struct Window *w = (struct Window *)hw;
@@ -2977,6 +3007,20 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
                 }
     }
     s = OpenScreenTagList(NULL, ht);
+    if (!s && (err == OSERR_UNKNOWNMODE || err == OSERR_NOMONITOR || err == OSERR_NOCHIPS)) {
+        /* a classic mode ID (PAL/NTSC HIRES|LACE...) the native display does not have: the
+         * screen in the asked size on the display's own mode instead */
+        uint32_t k, j = 0;
+        for (k = 0; k < n; k++)
+            if (ht[k].ti_Tag != SA_DisplayID && ht[k].ti_Tag != SA_MonitorName)
+                ht[j++] = ht[k];
+        ht[j].ti_Tag = TAG_DONE;
+        n = j;
+        qrx_mos_log(m, "OpenScreenTagList: mode not on this display (error %lu): the display's own mode",
+                    (unsigned long)err);
+        err = 0;
+        s = OpenScreenTagList(NULL, ht);
+    }
     free(cs);
     if (errstore)
         WR32(errstore, (uint32_t)err);
@@ -3862,6 +3906,7 @@ static uint32_t g_asksoftstyle(qrx_mos_t *m)
 #else /* no display on this host */
 
 int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
+void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
@@ -4112,6 +4157,105 @@ static uint32_t gt_replyimsg(qrx_mos_t *m)
 
 #endif
 
+/* AutoRequest(window A0, body A1, positive A2, negative A3, flags D0/D1, size D2/D3): the
+ * AmigaOS 1.x requester with struct IntuiText chains (IText 12, NextText 16). Shown as an
+ * EasyRequest: TRUE for the positive gadget, FALSE for the negative one. */
+static void itext_cat(qrx_mos_t *m, uint32_t it, char *out, size_t size, const char *sep)
+{
+    size_t n = strlen(out);
+    unsigned guard = 0;
+    for (; it && guard < 32 && qrx_mos_valid(m, it, 20); it = RD32(it + 16), guard++) {
+        char t[256], *p;
+        qrx_mos_str(m, RD32(it + 12), t, sizeof(t));
+        if (n && n + strlen(sep) < size) {
+            strcpy(out + n, sep);
+            n += strlen(sep);
+        }
+        for (p = t; *p && n + 2 < size; p++) {
+            if (*p == '%' || *p == '|')
+                out[n++] = *p == '%' ? '%' : '/';  /* EasyRequest formats again; '|' splits gadgets */
+            if (*p != '|')
+                out[n++] = *p;
+        }
+        out[n] = 0;
+    }
+}
+
+static uint32_t i_autorequest(qrx_mos_t *m)
+{
+    char text[1024] = "", pos[128] = "", neg[128] = "", gads[260];
+    itext_cat(m, QRX_A(1), text, sizeof(text), "\n");
+    itext_cat(m, QRX_A(2), pos, sizeof(pos), " ");
+    itext_cat(m, QRX_A(3), neg, sizeof(neg), " ");
+    if (!neg[0])
+        strcpy(neg, "Cancel");
+    snprintf(gads, sizeof(gads), pos[0] ? "%s|%s" : "%s%s", pos, neg);
+#if QRX_MOS_HAVE_GUI
+    if (libs_ok(m)) {
+        struct EasyStruct hes;
+        memset(&hes, 0, sizeof(hes));
+        hes.es_StructSize = sizeof(hes);
+        hes.es_Title = (CONST_STRPTR)"Request";
+        hes.es_TextFormat = (CONST_STRPTR)text;
+        hes.es_GadgetFormat = (CONST_STRPTR)gads;
+        return pos[0] && EasyRequestArgs(host_win(m, QRX_A(0)), &hes, NULL, NULL) == 1;
+    }
+#endif
+    fprintf(stderr, "\n[AutoRequest]\n%s\n[ %s ]\n", text, gads);
+    fflush(stderr);
+    return 0;   /* no user to ask: the negative gadget */
+}
+
+/* BestModeIDA(A0 tags): the native display database's answer for the numeric BIDTAG_s (sizes,
+ * depth, DIPF flags, monitor, colour bits); BIDTAG_ViewPort and BIDTAG_SourceID's mode stay out.
+ * When nothing fits, the Workbench's mode. */
+static uint32_t g_bestmodeida(qrx_mos_t *m)
+{
+#if QRX_MOS_HAVE_GUI
+    struct TagItem ht[16];
+    uint32_t list = QRX_A(0), n = 0, guard = 0;
+    ULONG id;
+    if (!libs_ok(m))
+        return 0xFFFFFFFFu;
+    while (list && guard++ < 64 && n + 1 < sizeof(ht) / sizeof(ht[0])) {
+        uint32_t t = RD32(list), d = RD32(list + 4);
+        if (t == 0) break;
+        if (t == 1) { list += 8; continue; }
+        if (t == 2) { list = d; continue; }
+        if (t == 3) { list += 8 * (d + 1); continue; }
+        list += 8;
+        if (t == 0x80000003u)                    /* BIDTAG_ViewPort: a guest pointer */
+            continue;
+        if (t >= 0x80000001u && t <= 0x8000000Eu) {
+            ht[n].ti_Tag = t;
+            ht[n++].ti_Data = d;
+        }
+    }
+    ht[n].ti_Tag = TAG_DONE;
+    id = BestModeIDA(ht);
+    if (id == INVALID_ID) {
+        struct Screen *wb = LockPubScreen(NULL);
+        if (wb) {
+            id = GetVPModeID(&wb->ViewPort);
+            UnlockPubScreen(NULL, wb);
+        }
+    }
+    if (m->trace)
+        qrx_mos_log(m, "BestModeIDA -> %08lx", (unsigned long)id);
+    return (uint32_t)id;
+#else
+    (void)m;
+    return 0xFFFFFFFFu;                          /* INVALID_ID: no display database */
+#endif
+}
+
+/* AttemptLockLayerRom(A5 layer): layers are not shared with another task here, always TRUE */
+static uint32_t g_attemptlocklayerrom(qrx_mos_t *m)
+{
+    (void)m;
+    return 1;
+}
+
 /* --------------------------------------------------------------- tables */
 
 /* NextObject(objectPtrPtr A0): the object of the current node of a list of
@@ -4172,6 +4316,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -510, "LockPubScreen", i_lockpubscreen, 0 },
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
+    { -348, "AutoRequest", i_autorequest, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", i_openscreentaglist, 0 },
     { -636, "NewObjectA", qrx_mos_boopsi_newobject, 0 },
@@ -4218,6 +4363,8 @@ static const qrx_mos_func_t graphics_funcs[] = {
     /* the guest's layers are drawn through the bridge one call at a time: nothing to lock */
     { -432, "LockLayerRom", g_nop, 0 },
     { -438, "UnlockLayerRom", g_nop, 0 },
+    { -654, "AttemptLockLayerRom", g_attemptlocklayerrom, 0 },
+    { -1050, "BestModeIDA", g_bestmodeida, 0 },
     { -690, "TextExtent", g_textextent, 0 },
     { -810, "EraseRect", g_eraserect, 0 },
     { -840, "ObtainBestPenA", g_obtainbestpen, 0 },

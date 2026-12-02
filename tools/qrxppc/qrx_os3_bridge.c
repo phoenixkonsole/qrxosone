@@ -129,7 +129,7 @@ int qrx_os4_in_image(uint32_t a)
 typedef struct {
     int16_t lvo;
     const char *name;
-    uint8_t regs[6];
+    uint8_t regs[8];
     uint8_t n;
 } vec_t;
 
@@ -186,12 +186,41 @@ static const vec_t v_radiobutton[] = {
     { -54, "GetRadioButtonNodeAttrsA", { A(0), A(1) }, 2 },
 };
 /* datatypes.library (its fd): the picture functions qrx_os4_gfx.c has */
+extern uint32_t qrx_os4_dt_class;
+int qrx_os4_dt_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r);
+
 static const vec_t v_datatypes[] = {
     { -48, "NewDTObjectA", { D(0), A(0) }, 2 },
     { -54, "DisposeDTObject", { A(0) }, 1 },
     { -60, "SetDTAttrsA", { A(0), A(1), A(2), A(3) }, 4 },
     { -66, "GetDTAttrsA", { A(0), A(2) }, 2 },
     { -90, "DoDTMethodA", { A(0), A(1), A(2), A(3) }, 4 },
+    { -96, "#Dispatch", { 0 }, 0 },     /* (no function: the h_Entry of the picture objects' class) */
+};
+
+/* Picasso96API.library (its fd; qrx_os4_gfx.c's p96 functions: bitmaps in guest memory, screens
+ * and windows through QRXMorphOS' intuition) */
+static const vec_t v_p96[] = {
+    { -30, "p96AllocBitMap", { D(0), D(1), D(2), D(3), A(0), D(7) }, 6 },
+    { -36, "p96FreeBitMap", { A(0) }, 1 },
+    { -42, "p96GetBitMapAttr", { A(0), D(0) }, 2 },
+    { -48, "p96LockBitMap", { A(0), A(1), D(0) }, 3 },
+    { -54, "p96UnlockBitMap", { A(0), D(0) }, 2 },
+    { -60, "p96BestModeIDTagList", { A(0) }, 1 },
+    { -66, "p96RequestModeIDTagList", { A(0) }, 1 },
+    { -72, "p96AllocModeListTagList", { A(0) }, 1 },
+    { -78, "p96FreeModeList", { A(0) }, 1 },
+    { -84, "p96GetModeIDAttr", { D(0), D(1) }, 2 },
+    { -90, "p96OpenScreenTagList", { A(0) }, 1 },
+    { -96, "p96CloseScreen", { A(0) }, 1 },
+    { -102, "p96WritePixelArray", { A(0), D(0), D(1), A(1), D(2), D(3), D(4), D(5) }, 8 },
+    { -108, "p96ReadPixelArray", { A(0), D(0), D(1), A(1), D(2), D(3), D(4), D(5) }, 8 },
+    { -114, "p96WritePixel", { A(1), D(0), D(1), D(2) }, 4 },
+    { -120, "p96ReadPixel", { A(1), D(0), D(1) }, 3 },
+    { -126, "p96RectFill", { A(1), D(0), D(1), D(2), D(3), D(4) }, 6 },
+    { -180, "p96GetRTGDataTagList", { A(0) }, 1 },
+    { -186, "p96GetBoardDataTagList", { D(0), A(0) }, 2 },
+    { -192, "p96EncodeColor", { D(0), D(1) }, 2 },
 };
 
 typedef struct {
@@ -232,6 +261,7 @@ static const blib_t blibs[] = {
     { "requester.class", "requester", V(v_getclass), 0 },
     { "arexx.class", "arexx", V(v_getclass), 0 },
     { "datatypes.library", "datatypes", V(v_datatypes), 1 },
+    { "Picasso96API.library", "Picasso96API", V(v_p96), 1 },
 };
 #define NBLIBS (sizeof(blibs) / sizeof(blibs[0]))
 
@@ -357,6 +387,12 @@ int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     const blib_t *b = blib_of(m, libi);
     unsigned i;
     if (b) {
+        if (b->gfx && lvo == -96) {
+            /* DoMethod() on a datatype object: h_Entry(A0 class, A2 object, A1 message) */
+            if (!qrx_os4_dt_dispatch(m, qrx_mos_reg(m, QRX_MOS_EH_A(2)), qrx_mos_reg(m, QRX_MOS_EH_A(1)), r))
+                *r = 0;
+            return 1;
+        }
         for (i = 0; i < b->nv; i++) {
             if (b->v[i].lvo != lvo)
                 continue;
@@ -419,6 +455,15 @@ void qrx_os3_bridge_init(qrx_mos_t *m)
     for (i = 0; i < m->nlibs; i++) {
         const blib_t *b = blib_of(m, i);
         uint32_t cl = 0;
+        if (b && b->gfx && !qrx_os4_dt_class) {
+            /* the picture objects' class: a struct Class whose dispatcher hook (h_Entry at 8) is
+             * datatypes.library's vector -96, which comes back here */
+            uint32_t c = qrx_mos_perm(m, 64, 4);
+            if (c) {
+                qrx_mos_wr32(m, c + 8u, m->libs[i].base - 96u);
+                qrx_os4_dt_class = c;
+            }
+        }
         if (!b || b->gfx)
             continue;
         qrx_os3_bridge_call(m, i, -30, &cl);

@@ -1,0 +1,408 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3f8aac3..ef4f03e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -8,6 +8,17 @@ endif()
+ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_LIST_DIR}/cmake)
+ 
+ project(Executor2000 VERSION 0.1.0)
++# QRX OS One 64 (cross build): build-time generators come from a native build tree
++set(EXECUTOR_HOST_TOOLS "" CACHE PATH "native Executor build dir with map_to_c, mk*table, syngen, powergenerator")
++function(executor_host_tool name relpath)
++    if(EXECUTOR_HOST_TOOLS)
++        add_executable(${name} IMPORTED GLOBAL)
++        set_property(TARGET ${name} PROPERTY IMPORTED_LOCATION "${EXECUTOR_HOST_TOOLS}/${relpath}")
++    else()
++        add_executable(${name} ${ARGN})
++    endif()
++endfunction()
++
+ 
+ if( NOT EXISTS "${CMAKE_SOURCE_DIR}/syn68k/CMakeLists.txt" )
+     message( FATAL_ERROR
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 490d7a6..e2e792a 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -141,6 +141,7 @@ add_subdirectory(config/front-ends/sdl2)
+ add_subdirectory(config/front-ends/qt)
+ add_subdirectory(config/front-ends/wayland)
+ add_subdirectory(config/front-ends/headless)
++add_subdirectory(config/front-ends/aros)
+ 
+ function(linkheader from to variant)
+     if(DEFINED ARGV3)
+@@ -152,8 +153,10 @@ function(linkheader from to variant)
+     configure_file(${from}/${variant}/${input} ${to} COPYONLY)
+ endfunction()
+ 
+-add_executable(map_to_c map_to_c/map_to_c.cpp)
+-target_include_directories(map_to_c PRIVATE .)
++executor_host_tool(map_to_c src/map_to_c map_to_c/map_to_c.cpp)
++if(NOT EXECUTOR_HOST_TOOLS)
++    target_include_directories(map_to_c PRIVATE .)
++endif()
+ 
+ set(MAP_FILES
+         wind/active.map                 ctl/arrow_down_inactive.map
+@@ -320,9 +323,9 @@ set(qd_sources
+ 
+ source_group(QuickDraw FILES ${qd_sources})
+ 
+-add_executable(mkseedtables quickdraw/mkseedtables/mkseedtables.c)
+-add_executable(mkultable quickdraw/mkultable/mkultable.c)
+-add_executable(mksspairtable quickdraw/mksspairtable/mksspairtable.c)
++executor_host_tool(mkseedtables src/mkseedtables quickdraw/mkseedtables/mkseedtables.c)
++executor_host_tool(mkultable src/mkultable quickdraw/mkultable/mkultable.c)
++executor_host_tool(mksspairtable src/mksspairtable quickdraw/mksspairtable/mksspairtable.c)
+ add_custom_command(OUTPUT seedtables.ctable COMMAND mkseedtables > seedtables.ctable)
+ add_custom_command(OUTPUT ultable.ctable COMMAND mkultable > ultable.ctable)
+ add_custom_command(OUTPUT sspairtable.ctable COMMAND mksspairtable > sspairtable.ctable)
+@@ -462,7 +465,10 @@ set(vdriver_sources
+     )
+ source_group(VDriver FILES ${vdriver_sources})
+ 
+-set(control_sources
++if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    set(EXECUTOR_CONTROL_SOURCES control/controlserver.h control/controlstub.cpp)
++else()
++    set(EXECUTOR_CONTROL_SOURCES
+         control/controlserver.h
+         control/controlserver.cpp
+         control/controlops.h
+@@ -471,7 +477,11 @@ set(control_sources
+         control/jobqueue.cpp
+         control/keymap.h
+         control/keymap.cpp
+-        control/thread_util.h
++        control/thread_util.h)
++endif()
++
++set(control_sources
++        ${EXECUTOR_CONTROL_SOURCES}
+     )
+ source_group(Control FILES ${control_sources})
+ 
+diff --git a/src/alias.cpp b/src/alias.cpp
+index 32053d8..2506af5 100644
+--- a/src/alias.cpp
++++ b/src/alias.cpp
+@@ -116,6 +116,8 @@ get_tmp_vref_and_dirid(INTEGER vref, INTEGER *tmp_vrefp, LONGINT *tmp_diridp)
+     // FIXME: temp directory for other volumes?
+ #ifdef _WIN32
+     auto spec = nativePathToFSSpec("C:/temp");
++#elif defined(__AROS__)
++    auto spec = nativePathToFSSpec("/T");     /* T:, AROS' temporary directory */
+ #else
+     auto spec = nativePathToFSSpec("/tmp");
+ #endif
+diff --git a/src/base/byteswap.h b/src/base/byteswap.h
+index a6b93c9..29f24ca 100644
+--- a/src/base/byteswap.h
++++ b/src/base/byteswap.h
+@@ -7,7 +7,7 @@
+ 
+ #if !defined(BIGENDIAN) & !defined(LITTLEENDIAN)
+ 
+-#if defined(powerpc) || defined(__ppc__)
++#if defined(powerpc) || defined(__ppc__) || defined(__m68k64__)
+ #define BIGENDIAN
+ #elif defined(i386) \
+      || defined(__x86_64) || defined(__x86_64__) \
+diff --git a/src/file/fileMisc.cpp b/src/file/fileMisc.cpp
+index b22e1c7..ba411f9 100644
+--- a/src/file/fileMisc.cpp
++++ b/src/file/fileMisc.cpp
+@@ -164,6 +164,10 @@ Executor::expandPath(std::string name)
+             auto home = getenv("USERPROFILE");
+ #else
+             auto home = getenv("HOME");
++#endif
++#if defined(__AROS__)
++            if(!home)
++                home = "/SYS/Home";       /* QRX OS One: SYS:Home */
+ #endif
+             if(home)
+             {
+diff --git a/src/file/localvolume/localvolume.cpp b/src/file/localvolume/localvolume.cpp
+index 8c5197e..93b9cb2 100644
+--- a/src/file/localvolume/localvolume.cpp
++++ b/src/file/localvolume/localvolume.cpp
+@@ -64,6 +64,12 @@ void ExtensionItemFactory::createFile(const fs::path& newPath)
+ static std::unique_ptr<CNIDMapper> createCNIDMapper(const fs::path& root,
+                                                     const mac_string& volumeName)
+ {
++#if defined(__AROS__)
++    /* LMDB needs a shared, writable mmap of its database file, which AROS' POSIX layer
++     * does not provide; file IDs live in memory for the session. */
++    (void)root;
++    return std::make_unique<SimpleCNIDMapper>(volumeName);
++#endif
+     try
+     {
+         return std::make_unique<LMDBCNIDMapper>(root, volumeName);
+@@ -1075,6 +1081,10 @@ static void MountLocalVolume(fs::path root)
+     vp->vcb.vcbVRefNum = ROMlib_nextvrn;
+ 
+     std::string rootName = root.root_name().string();
++#if defined(__AROS__)
++    if(rootName.empty() && root.has_filename())
++        rootName = root.filename().string();   /* the DOS volume's name */
++#endif
+     if(rootName.empty())
+         rootName = "vol";
+     else if(rootName.back() == ':')
+@@ -1119,6 +1129,42 @@ void Executor::MountLocalVolumes()
+             if(!ec)
+                 MountLocalVolume(path);
+         }
++#elif defined(__AROS__)
++    /* AROS' POSIX layer: "/NAME/..." is the DOS volume NAME:, and "/" is not a list of
++     * volumes (opendir("/") shows the current volume's root).  So every volume is mounted
++     * on its own, in the canonical spelling the layer hands back ("/qrx" for SYS: on QRX OS
++     * One's host share): the boot volume, the volume of $HOME, and the ones named in
++     * EXECUTOR_VOLUMES ("Work;RAM Disk"). */
++    std::vector<fs::path> roots;
++    auto add = [&roots](const std::string& p) {
++        boost::system::error_code ec;
++        fs::path c = fs::canonical(p, ec);
++        if(ec || c.empty())
++            return;
++        auto it = c.begin();
++        if(it == c.end() || ++it == c.end())
++            return;
++        fs::path root = fs::path("/") / *it;
++        if(std::find(roots.begin(), roots.end(), root) == roots.end())
++            roots.push_back(root);
++    };
++    if(const char *home = getenv("HOME"))
++        add(home);
++    add("/SYS");
++    if(const char *more = getenv("EXECUTOR_VOLUMES"))
++    {
++        std::string list = more;
++        size_t p = 0, q;
++        while((q = list.find(';', p)) != std::string::npos)
++        {
++            add("/" + list.substr(p, q - p));
++            p = q + 1;
++        }
++        if(p < list.size())
++            add("/" + list.substr(p));
++    }
++    for(const auto& r : roots)
++        MountLocalVolume(r);
+ #else
+     MountLocalVolume("/");
+ #endif
+diff --git a/src/hfs/hfsHelper.cpp b/src/hfs/hfsHelper.cpp
+index 3e3d8af..164e616 100644
+--- a/src/hfs/hfsHelper.cpp
++++ b/src/hfs/hfsHelper.cpp
+@@ -26,8 +26,10 @@
+ #else
+ #include <unistd.h>
+ #include <sys/socket.h>
++#if !defined(__AROS__)
+ #include <net/route.h>
+ #include <net/if.h>
++#endif
+ #if defined(MACOSX_)
+ #include <sys/disk.h>
+ #endif
+diff --git a/src/mactcp/mactcp.cpp b/src/mactcp/mactcp.cpp
+index 3389203..4a637bc 100644
+--- a/src/mactcp/mactcp.cpp
++++ b/src/mactcp/mactcp.cpp
+@@ -33,7 +33,7 @@
+  *     boundary is both necessary and sufficient.
+  */
+ 
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(__AROS__)
+ 
+ /* This driver is built on POSIX sockets (arpa/inet.h, poll, ifaddrs,
+  * writev, ...), which Windows does not provide.  Register nothing until
+diff --git a/src/osutil.cpp b/src/osutil.cpp
+index 5780385..fd6bbbd 100644
+--- a/src/osutil.cpp
++++ b/src/osutil.cpp
+@@ -346,7 +346,12 @@ OSErr Executor::SetDateTime(ULONGINT mactime)
+     thetime.tv_sec = MACTIMETOGUNIXTIME(mactime);
+     thetime.tv_usec = 0;
+ 
++#if defined(__AROS__)
++    (void)thetime;
++    if(1)
++#else
+     if(settimeofday(&thetime, 0) < 0)
++#endif
+         return (clkWrErr);
+     else
+         return (noErr);
+diff --git a/src/serial.cpp b/src/serial.cpp
+index 7af1ac5..15f0344 100644
+--- a/src/serial.cpp
++++ b/src/serial.cpp
+@@ -46,7 +46,7 @@
+ #include <termios.h>
+ #endif
+ 
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+ #include <sys/ioctl.h>
+ #endif
+ 
+@@ -61,7 +61,7 @@ using namespace Executor;
+  * list is narrow only because the sgtty fallback has never been retested,
+  * not because anything here is Linux-specific.  See the __APPLE__ block
+  * at the top of the file. */
+-#if defined(__alpha) || defined(__linux__)
++#if defined(__alpha) || defined(__linux__) || defined(__AROS__)
+ #define USE_TERMIOS
+ #endif
+ 
+@@ -257,7 +257,7 @@ static DCtlPtr otherdctl(ParmBlkPtr pbp)
+     return h ? *h : 0;
+ }
+ 
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+ 
+ /*
+  * NOTE:  Currently we're using cufa and cufb; we really should
+@@ -379,7 +379,7 @@ static OSErr C_ROMlib_serialopen(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+     OSErr err;
+     DCtlPtr otherp;
+     hiddenh h;
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+     const char *devname;
+ #endif
+ 
+@@ -396,7 +396,7 @@ static OSErr C_ROMlib_serialopen(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+         }
+         else
+         {
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+             err = permErr;
+             if((devname = specialname(pbp)))
+             {
+@@ -405,7 +405,7 @@ static OSErr C_ROMlib_serialopen(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+ #endif
+             if(err == noErr)
+             {
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+                 (*h)->fd = open(devname, O_RDWR, 0);
+                 if((*h)->fd < 0)
+                     err = ROMlib_maperrno();
+@@ -423,7 +423,7 @@ static OSErr C_ROMlib_serialopen(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+                     dcp->dCtlFlags |= OPENBIT;
+                     SerReset(pbp->cntrlParam.ioCRefNum,
+                              (pbp->cntrlParam.ioCRefNum == AINREFNUM || pbp->cntrlParam.ioCRefNum == AOUTREFNUM) ? LM(SPPortA) : LM(SPPortB));
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+                 }
+ #endif
+             }
+@@ -463,7 +463,7 @@ static OSErr C_ROMlib_serialprime(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+                 {
+ /* this may have to be changed since we aren't looking for
+ 		   parity and framing errors */
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+                     pbp->ioParam.ioActCount = read((*h)->fd, buf, req_count);
+ #elif defined(_WIN32)
+                     pbp->ioParam.ioActCount = serial_bios_read((*h)->fd, buf,
+@@ -488,7 +488,7 @@ static OSErr C_ROMlib_serialprime(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+                                        (LONGINT)req_count,
+                                        (LONGINT)(unsigned char)buf[0]);
+ #endif
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+                     pbp->ioParam.ioActCount = write((*h)->fd,
+                                                        buf, req_count);
+ #elif defined(_WIN32)
+@@ -971,7 +971,7 @@ static OSErr C_ROMlib_serialctl(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+             case kSERDSendXOn:
+                 err = controlErr; /* not supported */
+                 break;
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+             case kSERDSendXOnOut:
+             {
+                 char c = XONC;
+@@ -982,7 +982,7 @@ static OSErr C_ROMlib_serialctl(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+             case kSERDSendXOff:
+                 err = controlErr; /* not supported */
+                 break;
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+             case kSERDSendXOffOut:
+             {
+                 char c = XOFFC;
+@@ -1025,7 +1025,7 @@ static OSErr C_ROMlib_serialstatus(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+         switch(pbp->cntrlParam.csCode)
+         {
+             case kSERDInputCount:
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+                 if(ioctl((*h)->fd, FIONREAD, &n) < 0)
+ #else
+                 if(serial_bios_fionread((*h)->fd, &n) < 0)
+@@ -1041,7 +1041,7 @@ static OSErr C_ROMlib_serialstatus(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+                 }
+                 break;
+             case kSERDStatus:
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+                 if(ioctl((*h)->fd, FIONREAD, &n) < 0)
+ #else
+                 if(serial_bios_fionread((*h)->fd, &n) < 0)
+@@ -1071,7 +1071,7 @@ static OSErr C_ROMlib_serialstatus(ParmBlkPtr pbp, DCtlPtr dcp) /* INTERNAL */
+ 
+ static void restorecloseanddispose(hiddenh h)
+ {
+-#if defined(__linux__) || defined(__APPLE__)
++#if defined(__linux__) || defined(__APPLE__) || defined(__AROS__)
+ #if defined(USE_TERMIOS)
+     tcsetattr((*h)->fd, TCSADRAIN, &(*h)->state);
+ #else
+diff --git a/src/time/syncint.cpp b/src/time/syncint.cpp
+index 9976701..ebce466 100644
+--- a/src/time/syncint.cpp
++++ b/src/time/syncint.cpp
+@@ -10,7 +10,7 @@
+ #include <atomic>
+ #include <optional>
+ 
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(__AROS__)
+ #define USE_TIMER_THREAD 1
+ #define USE_SIGNALS 0
+ #else
+diff --git a/src/control/controlstub.cpp b/src/control/controlstub.cpp
+new file mode 100644
+index 0000000..40c9d9e
+--- /dev/null
++++ b/src/control/controlstub.cpp
+@@ -0,0 +1,17 @@
++/* QRX OS One 64 (AROS): no agent control socket.  Boost.Asio's POSIX back end
++ * needs serial ports, ifaddrs and pthread clocks AROS does not have; the
++ * guest is driven and captured through the board instead.  --control is
++ * accepted and reported as unavailable. */
++#include <control/controlserver.h>
++#include <cstdio>
++
++namespace Executor::control
++{
++void startServer(const std::string &endpoint)
++{
++    if(!endpoint.empty() && endpoint != "off")
++        std::fprintf(stderr, "control endpoint %s: not available on this system\n", endpoint.c_str());
++}
++void requestStop() {}
++void join() {}
++}

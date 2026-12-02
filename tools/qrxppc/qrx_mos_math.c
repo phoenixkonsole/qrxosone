@@ -241,3 +241,137 @@ static const qrx_mos_func_t singtrans_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib = {
     "mathieeesingtrans.library", 40, 0, 256, singtrans_funcs, sizeof(singtrans_funcs) / sizeof(singtrans_funcs[0])
 };
+
+/* -------------------------------------------------------- mathffp, mathtrans */
+/* Motorola Fast Floating Point: mantissa in bits 31..8 (normalised, its top bit set), the sign
+ * in bit 7, the exponent in bits 6..0 (excess 64): value = mantissa / 2^24 * 2^(exponent - 64).
+ * 0 is all zero bits. The arithmetic goes through doubles; overflow gives the largest number,
+ * underflow 0, as the ROM library does. N and Z come from the result's sign and zeroness. */
+static double ffp_get(uint32_t u)
+{
+    if (!(u & 0xFFFFFF00u))
+        return 0.0;
+    return ldexp((double)(u >> 8), (int)(u & 0x7Fu) - 64 - 24) * ((u & 0x80u) ? -1.0 : 1.0);
+}
+
+static uint32_t ffp_make(double d)
+{
+    uint32_t sign = 0, mant;
+    int e;
+    double f;
+    if (d != d || d == 0.0)
+        return 0;
+    if (d < 0) {
+        sign = 0x80u;
+        d = -d;
+    }
+    if (isinf(d))
+        return 0xFFFFFF7Fu | sign;
+    f = frexp(d, &e);                     /* d = f * 2^e, 0.5 <= f < 1 */
+    mant = (uint32_t)(f * 16777216.0 + 0.5);
+    if (mant >= 0x1000000u) {
+        mant >>= 1;
+        e++;
+    }
+    if (e + 64 > 127)
+        return 0xFFFFFF7Fu | sign;
+    if (e + 64 < 0)
+        return 0;
+    return mant << 8 | sign | (uint32_t)(e + 64);
+}
+
+static uint32_t ffp_ret(qrx_mos_t *m, double d)
+{
+    uint32_t u = ffp_make(d);
+    cc(m, !u ? 0 : (u & 0x80u) ? -1 : 1);
+    return u;
+}
+
+#define PA ffp_get(QRX_D(0))
+#define PB ffp_get(QRX_D(1))
+static uint32_t ffp_fix(qrx_mos_t *m) { return icc(m, sat(PA)); }
+static uint32_t ffp_flt(qrx_mos_t *m) { return ffp_ret(m, (double)(int32_t)QRX_D(0)); }
+static uint32_t ffp_cmp(qrx_mos_t *m)   /* SPCmp(D1 fnum1, D0 fnum2): +1 when fnum1 > fnum2 */
+{
+    double a = PB, b = PA;
+    return icc(m, a > b ? 1 : a < b ? -1 : 0);
+}
+static uint32_t ffp_tst(qrx_mos_t *m)   /* SPTst(D1 fnum) */
+{
+    double a = PB;
+    return icc(m, a > 0 ? 1 : a < 0 ? -1 : 0);
+}
+static uint32_t ffp_abs(qrx_mos_t *m) { return ffp_ret(m, fabs(PA)); }
+static uint32_t ffp_neg(qrx_mos_t *m) { return ffp_ret(m, -PA); }
+static uint32_t ffp_add(qrx_mos_t *m) { return ffp_ret(m, PB + PA); }
+static uint32_t ffp_sub(qrx_mos_t *m) { return ffp_ret(m, PA - PB); }   /* D0 - D1 */
+static uint32_t ffp_mul(qrx_mos_t *m) { return ffp_ret(m, PB * PA); }
+static uint32_t ffp_div(qrx_mos_t *m) { return ffp_ret(m, PB == 0 ? (PA < 0 ? -HUGE_VAL : HUGE_VAL) : PA / PB); }
+static uint32_t ffp_floor(qrx_mos_t *m) { return ffp_ret(m, floor(PA)); }
+static uint32_t ffp_ceil(qrx_mos_t *m) { return ffp_ret(m, ceil(PA)); }
+
+static const qrx_mos_func_t ffp_funcs[] = {
+    { -30, "SPFix", ffp_fix, 0 },
+    { -36, "SPFlt", ffp_flt, 0 },
+    { -42, "SPCmp", ffp_cmp, 0 },
+    { -48, "SPTst", ffp_tst, 0 },
+    { -54, "SPAbs", ffp_abs, 0 },
+    { -60, "SPNeg", ffp_neg, 0 },
+    { -66, "SPAdd", ffp_add, 0 },
+    { -72, "SPSub", ffp_sub, 0 },
+    { -78, "SPMul", ffp_mul, 0 },
+    { -84, "SPDiv", ffp_div, 0 },
+    { -90, "SPFloor", ffp_floor, 0 },
+    { -96, "SPCeil", ffp_ceil, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_mathffp_lib = {
+    "mathffp.library", 40, 0, 256, ffp_funcs, sizeof(ffp_funcs) / sizeof(ffp_funcs[0])
+};
+
+static uint32_t st_ffp_atan(qrx_mos_t *m) { return ffp_ret(m, atan(PA)); }
+static uint32_t st_ffp_sin(qrx_mos_t *m) { return ffp_ret(m, sin(PA)); }
+static uint32_t st_ffp_cos(qrx_mos_t *m) { return ffp_ret(m, cos(PA)); }
+static uint32_t st_ffp_tan(qrx_mos_t *m) { return ffp_ret(m, tan(PA)); }
+static uint32_t st_ffp_sincos(qrx_mos_t *m)   /* SPSincos(D1 &cos, D0 x): sin, cos stored */
+{
+    double x = PA;
+    uint32_t p = QRX_D(1);
+    if (p && qrx_mos_valid(m, p, 4))
+        qrx_mos_wr32(m, p, ffp_make(cos(x)));
+    return ffp_ret(m, sin(x));
+}
+static uint32_t st_ffp_sinh(qrx_mos_t *m) { return ffp_ret(m, sinh(PA)); }
+static uint32_t st_ffp_cosh(qrx_mos_t *m) { return ffp_ret(m, cosh(PA)); }
+static uint32_t st_ffp_tanh(qrx_mos_t *m) { return ffp_ret(m, tanh(PA)); }
+static uint32_t st_ffp_exp(qrx_mos_t *m) { return ffp_ret(m, exp(PA)); }
+static uint32_t st_ffp_log(qrx_mos_t *m) { return ffp_ret(m, log(PA)); }
+static uint32_t st_ffp_pow(qrx_mos_t *m) { return ffp_ret(m, pow(PA, PB)); }   /* SPPow(D1 power, D0 base) */
+static uint32_t st_ffp_sqrt(qrx_mos_t *m) { return ffp_ret(m, sqrt(PA)); }
+static uint32_t st_ffp_tieee(qrx_mos_t *m) { return fret(m, (float)PA); }
+static uint32_t st_ffp_fieee(qrx_mos_t *m) { return ffp_ret(m, (double)FA); }
+static uint32_t st_ffp_asin(qrx_mos_t *m) { return ffp_ret(m, asin(PA)); }
+static uint32_t st_ffp_acos(qrx_mos_t *m) { return ffp_ret(m, acos(PA)); }
+static uint32_t st_ffp_log10(qrx_mos_t *m) { return ffp_ret(m, log10(PA)); }
+
+static const qrx_mos_func_t ffptrans_funcs[] = {
+    { -30, "SPAtan", st_ffp_atan, 0 },
+    { -36, "SPSin", st_ffp_sin, 0 },
+    { -42, "SPCos", st_ffp_cos, 0 },
+    { -48, "SPTan", st_ffp_tan, 0 },
+    { -54, "SPSincos", st_ffp_sincos, 0 },
+    { -60, "SPSinh", st_ffp_sinh, 0 },
+    { -66, "SPCosh", st_ffp_cosh, 0 },
+    { -72, "SPTanh", st_ffp_tanh, 0 },
+    { -78, "SPExp", st_ffp_exp, 0 },
+    { -84, "SPLog", st_ffp_log, 0 },
+    { -90, "SPPow", st_ffp_pow, 0 },
+    { -96, "SPSqrt", st_ffp_sqrt, 0 },
+    { -102, "SPTieee", st_ffp_tieee, 0 },
+    { -108, "SPFieee", st_ffp_fieee, 0 },
+    { -114, "SPAsin", st_ffp_asin, 0 },
+    { -120, "SPAcos", st_ffp_acos, 0 },
+    { -126, "SPLog10", st_ffp_log10, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_mathtrans_lib = {
+    "mathtrans.library", 40, 0, 256, ffptrans_funcs, sizeof(ffptrans_funcs) / sizeof(ffptrans_funcs[0])
+};

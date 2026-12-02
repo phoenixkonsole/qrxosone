@@ -54,12 +54,15 @@ typedef struct {
     /* the chip registers (CIA, custom, SAGA): RAM the heap keeps free, see chipset_tick */
     int chipset;
     uint64_t chip_t0, chip_last, present_us;
+    uint64_t start_us;          /* when the program started (--seconds) */
     /* AddIntServer(INTB_VERTB): the program's vertical blank servers, run 50 times a second */
     uint32_t vbl[16];
     unsigned nvbl;
     int in_vbl;
     uint64_t vbl_last;
     uint64_t cia_next[2][2];   /* when the CIA timers (A, B of CIA-A, CIA-B) fire next, in us */
+    uint8_t cia_mark[2][2][2]; /* a stopped one-shot timer's latch bytes as left (lo, hi), see cia_run */
+    uint8_t cia_marked[2][2];
 } os3_t;
 
 static char os3_lastlib[160];   /* the last OpenLibrary that failed, for the message of a call through it */
@@ -119,6 +122,16 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
             uint32_t base = c ? 0xBFD000u : 0xBFE001u, cr = base + (k ? 0xF00u : 0xE00u);
             uint32_t is = m->cia_vec[c][k], latch, period;
             uint8_t crv = qrx_mos_rd8(m, cr);
+            uint32_t lo_a = base + (k ? 0x600u : 0x400u), hi_a = base + (k ? 0x700u : 0x500u);
+            if (is && (m->cia_able[c] & (1u << k)) && !(crv & 1u) && (crv & 8u) && o->cia_marked[c][k] &&
+                (qrx_mos_rd8(m, lo_a) != o->cia_mark[c][k][0] || qrx_mos_rd8(m, hi_a) != o->cia_mark[c][k][1])) {
+                /* the 8520: in one-shot mode a write to the latch starts the stopped timer (P61 restarts
+                 * its timer so). The latch bytes were left marked when the timer stopped: changed now. */
+                qrx_mos_wr8(m, cr, (uint8_t)(crv | 1u));
+                crv |= 1u;
+                o->cia_marked[c][k] = 0;
+                o->cia_next[c][k] = 0;
+            }
             if (!is || !(m->cia_able[c] & (1u << k)) || !(crv & 1u)) {
                 o->cia_next[c][k] = 0;
                 continue;
@@ -142,13 +155,28 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
                 qrx_os3_cia_calls++;
                 /* a one-shot timer stops when it runs out, before its handler (which may start it
                  * again: P61 alternates its tempo and its DMA wait so) */
-                if (oneshot)
+                if (oneshot) {
+                    uint8_t lo = qrx_mos_rd8(m, lo_a), hi = qrx_mos_rd8(m, hi_a);
                     qrx_mos_wr8(m, cr, (uint8_t)(qrx_mos_rd8(m, cr) & ~1u));
+                    /* mark the latch bytes, to see the handler (or anyone) write them */
+                    o->cia_mark[c][k][0] = (uint8_t)~lo;
+                    o->cia_mark[c][k][1] = (uint8_t)~hi;
+                    o->cia_marked[c][k] = 1;
+                    qrx_mos_wr8(m, lo_a, (uint8_t)~lo);
+                    qrx_mos_wr8(m, hi_a, (uint8_t)~hi);
+                }
                 /* the ICR reads what happened (IR and the timer's bit), as handlers check it */
                 qrx_mos_wr8(m, base + 0xD00u, (uint8_t)(0x80u | (1u << k)));
                 call_server(m, is);
                 if (oneshot) {
                     uint8_t now_cr = qrx_mos_rd8(m, cr);
+                    if (o->cia_marked[c][k] && (qrx_mos_rd8(m, lo_a) != o->cia_mark[c][k][0] ||
+                                                qrx_mos_rd8(m, hi_a) != o->cia_mark[c][k][1])) {
+                        now_cr |= 1u;                 /* the handler wrote the latch: started again */
+                        qrx_mos_wr8(m, cr, now_cr);
+                    }
+                    if (now_cr & 1u)
+                        o->cia_marked[c][k] = 0;
                     if (now_cr & 1u) {                /* started again: from now, with its new latch */
                         uint32_t l2 = (uint32_t)qrx_mos_rd8(m, base + (k ? 0x600u : 0x400u)) |
                                       (uint32_t)qrx_mos_rd8(m, base + (k ? 0x700u : 0x500u)) << 8;
@@ -167,6 +195,18 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
 /* the vertical blank servers (struct Interrupt: is_Data 14, is_Code 18), called as exec does:
  * A0 the custom chips, A1 is_Data, A5 is_Code, A6 SysBase. Between two slices of the running
  * task, on its stack, never nested; the AMMX registers are the task's again afterwards. */
+uint32_t qrx_os3_seconds;
+/* --seconds: the program's time is up */
+static int time_up(qrx_mos_t *m, os3_t *o)
+{
+    if (!qrx_os3_seconds || m->exited)
+        return 0;
+    if (now_us() - o->start_us < (uint64_t)qrx_os3_seconds * 1000000u)
+        return 0;
+    qrx_mos_stop(m, "time limit (--seconds %u)", qrx_os3_seconds);
+    return 1;
+}
+
 static void vbl_run(qrx_mos_t *m, os3_t *o)
 {
     uint64_t t;
@@ -201,6 +241,8 @@ static int os3_idle(qrx_mos_t *m)
 {
     os3_t *o = (os3_t *)m->cpu68;
     uint64_t before = o->vbl_last;
+    if (time_up(m, o))
+        return 1;
     vbl_run(m, o);
     if (o->chipset)
         qrx_os3_audio_tick(m);              /* the chips play on while the program waits */
@@ -255,6 +297,20 @@ static qrx_mos_status_t fail(qrx_mos_t *m, qrx_mos_status_t st, const char *fmt,
 }
 
 /* ------------------------------------------------------------- HUNK loader */
+
+static uint32_t ovl_pending;   /* an overlay file's first hunk, until qrx_os3_overlay */
+static uint32_t ovl_pos;       /* where LoadSeg stopped reading: after the overlay table */
+
+/* the overlay file just loaded stays open: its handle into the overlay supervisor's words */
+void qrx_os3_overlay(qrx_mos_t *m, const char *host_path)
+{
+    uint32_t fh;
+    if (!ovl_pending)
+        return;
+    fh = qrx_mos_dos_open_host(m, host_path, ovl_pos);
+    qrx_mos_wr32(m, ovl_pending + 8u, fh);
+    ovl_pending = 0;
+}
 
 qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uint32_t *seglist)
 {
@@ -392,6 +448,30 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
         default:
             return fail(m, QRX_MOS_ERR_FORMAT, "HUNK block 0x%x at %u is not supported", type, pos - 4u);
         }
+    }
+    /* an overlay file (HUNK_OVERLAY after the root hunks): the root's first hunk starts with
+     * BRA, $ABCD, then the overlay supervisor's words that LoadSeg fills: +8 the open file
+     * (qrx_os3_overlay sets it), +12 the overlay table, +16 the hunk table's BPTR (each hunk's
+     * BPTR, then 0; as AROS' LoadSeg). The program reads the rest of its file itself. */
+    ovl_pending = 0;
+    if (pos + 8u <= size && (be32(d + pos) & 0x3FFFFFFFu) == HUNK_OVERLAY && len[0] >= 20u &&
+        qrx_mos_rd32(m, base[0] + 4u) == 0xABCDu) {
+        uint32_t tsize, tab, ht;
+        pos += 4;
+        tsize = LONG() + 1u;
+        NEED(tsize * 4u);
+        tab = qrx_mos_alloc(m, tsize * 4u, 0);
+        ht = qrx_mos_alloc(m, (nh + 1u) * 4u, 0);
+        if (!tab || !ht)
+            return fail(m, QRX_MOS_ERR_MEMORY, "no memory for the overlay tables");
+        qrx_mos_put(m, tab, d + pos, tsize * 4u);
+        for (i = 0; i < nh; i++)
+            qrx_mos_wr32(m, ht + 4u * i, (base[i] - 4u) >> 2);
+        qrx_mos_wr32(m, ht + 4u * nh, 0);
+        qrx_mos_wr32(m, base[0] + 12u, tab);
+        qrx_mos_wr32(m, base[0] + 16u, ht >> 2);
+        ovl_pending = base[0];
+        ovl_pos = pos + tsize * 4u;
     }
     m->entry = base[0];
     m->nsec = 0;
@@ -639,6 +719,8 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         reached_magic(m, s->pc);
         return QRX_PPC_FAULT;
     }
+    if (time_up(m, o))
+        return QRX_PPC_OK;                  /* (m->exited: the loop ends with the message) */
     vbl_run(m, o);
     if (s->gpr[QRX_M68_PENDING] && s->gpr[1] == 1u) {
         /* Forbid, Permit, Disable, Enable: every register as it was (Blitz Basic relies on it) */
@@ -737,6 +819,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
             for (i = 0; i < 64; i++)
                 snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 32u + i));
             qrx_mos_log(m, "68k fault: code at 0x%08x: %s", pc - 32u, hex);
+            for (i = 0; i < 16; i++)
+                snprintf(hex + 9 * i, 10, "%08x ", qrx_mos_rd32(m, (uint32_t)c->a[7] + 4u * i));
+            qrx_mos_log(m, "68k fault: stack at 0x%08x: %s", (uint32_t)c->a[7], hex);
+            if (strtoul(getenv("QRX_OS3_FAULTDUMP"), NULL, 16) > 1) {
+                /* QRX_OS3_FAULTDUMP=address (hex): 64 bytes there too (code decrunched at run time) */
+                uint32_t at = (uint32_t)strtoul(getenv("QRX_OS3_FAULTDUMP"), NULL, 16);
+                for (i = 0; i < 64; i++)
+                    snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, at + i));
+                qrx_mos_log(m, "68k fault: memory at 0x%08x: %s", at, hex);
+            }
         }
         qrx_mos_stop(m, "68k: bus fault at 0x%08x, pc 0x%08x (D0 %08x A0 %08x A1 %08x A7 %08x)",
                      (uint32_t)c->fault_addr, (uint32_t)c->fault_pc, (uint32_t)c->d[0],
@@ -917,6 +1009,20 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
+    if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
+        /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
+         * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
+        char name[QRX_MOS_PATH];
+        if (lvo == -156) {
+            *r = 0xFFFFFFFFu;
+            return 1;
+        }
+        qrx_mos_str(m, s->gpr[QRX_M68_D(1)], name, sizeof(name));
+        *r = qrx_os3_loadseg(m, name);
+        if (m->trace)
+            qrx_mos_log(m, "LoadSeg(\"%s\") -> %08x", name, *r);
+        return 1;
+    }
     if (!strcmp(m->libs[libi].def->name, "lowlevel.library") && (lvo == -108 || lvo == -114)) {
         /* AddVBlankInt(A0 routine, A1 data): the routine runs with the vertical blank servers
          * (A1 = data), its handle an Interrupt structure; RemVBlankInt(A1 handle) */
@@ -1203,10 +1309,25 @@ int qrx_os3_init(qrx_mos_t *m)
     m->no_jit = 1;
     qrx_os3_bridge_init(m);
     chipset_init(m, o);
+    o->start_us = now_us();
     exec_stubs(m);
     qrx_os3_maggie_reset();
+    {   /* DOSBase->dl_TimeReq (58): a timerequest on timer.device; programs take TimerBase from its
+         * io_Device (AMPlayer, Amatrix, AmiNeoGeo: libnix' clock()) */
+        uint32_t dos = qrx_mos_find_lib(m, "dos.library", 0), tim = qrx_mos_find_lib(m, "timer.device", 0);
+        if (dos && tim && !qrx_mos_rd32(m, dos + 58u)) {
+            uint32_t tr = qrx_mos_perm(m, 40, 4);
+            if (tr) {
+                qrx_mos_wr8(m, tr + 8u, 5);         /* NT_MESSAGE */
+                qrx_mos_wr16(m, tr + 18u, 40);      /* mn_Length */
+                qrx_mos_wr32(m, tr + 20u, tim);     /* io_Device */
+                qrx_mos_wr32(m, dos + 58u, tr);
+            }
+        }
+    }
     if (!m->idle_pump)
         m->idle_pump = os3_idle;
+    qrx_mos_reqtools_init(m);
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
         qrx_os3_math_init(m);
     {
