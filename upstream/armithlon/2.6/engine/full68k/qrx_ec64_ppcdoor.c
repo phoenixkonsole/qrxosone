@@ -101,7 +101,8 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
     }
     /* QRXMorphOS' simple exec calls are answered here and the code runs on (qrx_mos_fast.h) */
     qrx_mos_fast_t fc;
-    int fast = rd32(q + QRX_PPCD_HLE) == QRX_MOS_FAST_MAGIC;
+    uint32_t hle = rd32(q + QRX_PPCD_HLE);
+    int fast = hle == QRX_MOS_FAST_MAGIC || hle == QRX_MOS_FAST_MAGIC2;
     uint32_t max = rd32(q + QRX_PPCD_MAX), done = 0;
     if (fast) {
         fc.execbase = rd32(q + QRX_PPCD_EXECBASE);
@@ -110,6 +111,20 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
         fc.forbid = rd32(q + QRX_PPCD_FORBID);
         fc.semwait = rd32(q + QRX_PPCD_SEMWAIT);
         fc.calls = 0;
+        fc.nl_pc = 0;
+        fc.gl_pc = 0;
+        fc.ram = ram;
+        fc.ram_size = ram_size;
+        if (hle == QRX_MOS_FAST_MAGIC2) {       /* and QRXOS4's newlib.library and mesa.library */
+            fc.gl_pc = rd32(q + QRX_PPCD_GLPC) & 0xFFFF0000u;
+            fc.gl_n = rd32(q + QRX_PPCD_GLN);
+            fc.gl_tab = (uint64_t)rd32(q + QRX_PPCD_GLTAB) << 32 | rd32(q + QRX_PPCD_GLTAB + 4);
+            fc.gl_cur = (uint64_t)rd32(q + QRX_PPCD_GLCUR) << 32 | rd32(q + QRX_PPCD_GLCUR + 4);
+            fc.gl_lim = (uint64_t)rd32(q + QRX_PPCD_GLLIM) << 32 | rd32(q + QRX_PPCD_GLLIM + 4);
+            fc.nl_pc = rd32(q + QRX_PPCD_NLPC) & 0xFFFF0000u;
+            for (i = 0; i < QRX_MOS_FAST_NL; i++)
+                fc.nl_slot[i] = (uint16_t)(rd32(q + QRX_PPCD_NLSLOT + 4 * (i / 2)) >> (i & 1 ? 0 : 16));
+        }
     }
     if (jit_state > 0 && pthread_mutex_trylock(&jit_lock) == 0) {
         uint32_t gen = rd32(q + QRX_PPCD_FLUSH);

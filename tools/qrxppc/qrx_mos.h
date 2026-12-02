@@ -281,6 +281,10 @@ typedef struct qrx_mos {
     int (*idle_pump)(struct qrx_mos *m);   /* a front end's input (QRXOS4 headless): >0 posted something */
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
+    uint32_t fast_nl_pc;     /* QRXOS4: newlib.library's call window for the door's host (qrx_mos_fast.h) */
+    uint16_t fast_nl_slot[16];
+    uint32_t fast_gl_pc, fast_gl_n;   /* QRXOS4: mesa.library's call window, the GL calls the host does */
+    uint64_t fast_gl_tab, fast_gl_cur, fast_gl_lim;
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
     char tracelib[256];      /* --tracelib: trace only these libraries' calls */
     uint32_t bins[QRX_MOS_HEAP_BINS];   /* the heap's free blocks by size class */
@@ -316,6 +320,17 @@ typedef struct qrx_mos {
 /* Lifetime. */
 qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size);
 void qrx_mos_free(qrx_mos_t *m);
+/* qrx_mos_rexxbridge.c: ARexx between QRXOS3/QRXMorphOS processes (AROS) */
+void qrx_mos_bridge_export(qrx_mos_t *m, uint32_t port);
+void qrx_mos_bridge_unexport(qrx_mos_t *m, uint32_t port);
+uint32_t qrx_mos_bridge_find(qrx_mos_t *m, const char *name);
+int qrx_mos_bridge_put(qrx_mos_t *m, uint32_t port, uint32_t msg);
+uint64_t qrx_mos_bridge_pump(qrx_mos_t *m);
+void qrx_mos_bridge_close(qrx_mos_t *m);
+/* exec's PutMsg, GetMsg and ReplyMsg on guest ports, for the bridge */
+void qrx_mos_put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg);
+uint32_t qrx_mos_get_msg(qrx_mos_t *m, uint32_t port);
+void qrx_mos_reply_msg(qrx_mos_t *m, uint32_t msg);
 
 /* Load an executable from a buffer; name is used for PROGDIR:/GetProgramName. */
 qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *data, uint32_t size);
@@ -449,6 +464,12 @@ extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_ciaa_res, qrx_mos_ciab_res;   /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_maggie_lib;   /* qrx_os3_maggie.c: the Vampire's 3D library */
 void qrx_os3_maggie_reset(void);
+/* qrx_mos_ahi.c: raw 48 kHz stereo frames ((left << 16) | right) into the board's audio ring */
+int qrx_mos_ahi_raw_queued(void);
+uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n);
+/* qrx_os3_audio.c: Paula and Arne, mixed into the ring as time goes by */
+void qrx_os3_audio_tick(qrx_mos_t *m);
+void qrx_os3_audio_regs(qrx_mos_t *m);   /* DMACON written: channels start or stop */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;

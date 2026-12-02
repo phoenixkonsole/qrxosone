@@ -334,3 +334,27 @@ Tools that found it: `QRX_MOS_FAULTDUMP` (registers and code around a memory fau
 `QRX_MOS_SAMPLEDUMP="A[/o...]:N,..."` with `--sample` (registers and guest memory at each sample;
 `rN` is a register, each `/o` follows a pointer), and `QRX_MOS_SCHEDDEBUG` (now also the tasks'
 pc and lr, and every 500000 runs the state of all tasks).
+
+### Mupen64Plus with a 3D homebrew game: goose64, 5 to 27 frames a second (2026-12-02)
+
+goose64 (github.com/jsdf/goose64: a demake of Untitled Goose Game, libultra and NuSystem, the
+F3DEX2 microcode, so the HLE plugins draw it) runs in Mupen64Plus (AmigaOS 4) on QRX OS One 64
+with Glide64mk2 on QRXOS4's mesa.library (docs/qrxos4-desktop-mupen64plus-goose64.png). It began
+at 5.3 frames a second; the 68100EC64 profile (`qrx_ec64_run --profile`) showed only a quarter of
+the time in the PowerPC code, the rest in the way calls left it. Step by step (frames a second as
+`QRX_OS4_MESADEBUG` counts them):
+
+| change | fps |
+|---|---|
+| start | 5.3 |
+| newlib.library calls: the name from a table by slot (not a search of 907), `IS()` compares two characters before a strcmp (about 200 strcmps into AROS' C library a call before) | 6.1 |
+| the door's host answers memcpy, memmove, memset, memcmp, strlen, strcmp, strncmp, strchr, strrchr, strcpy, sqrt(f), floor(f), ceil(f) itself (`qrx_mos_fast.h`, `QRX_OS4_NOFASTNL` off) | 8.3 |
+| the door's host writes the GL calls that only put scalars into the GL stream itself, big-endian at `qgl_cur` (466 of 1315 slots, the table from `gen_os4_mesa.py`; `QRX_OS4_NOFASTGL` off) | 11 |
+| `qrx_mos_now_ms` from the board's microsecond clock (gettimeofday went through timer.device); glGetUniformLocation answers kept until the program is linked again or deleted | 13.7 |
+| WaitIO/DoIO on ahi.device use up the port's signal, as WaitIO on the timer did: a signal left from an earlier reply woke SDL's audio thread at once, again and again (a million task switches) | 19.5 |
+| a time slice behind the door is 200000 instructions, not 20000 (a tenth of a millisecond there; every slice end ran the scheduler, the timers and the window pump) | 22 |
+| Glide64mk2's software depth buffer off (`--set "Video-Glide64mk2[fb_render]=0"`, a setting of the plugin: half of the PowerPC time was its Rasterize, which only games that read the depth buffer need) | 27 |
+
+`QRX_OS4_CALLSTAT` logs the most frequent interface calls every 2 million; `test_mos_fast.c` checks
+the newlib and GL answers of the host. The request block of the door grew (QRX_PPCD_SIZE 728,
+`QRX_MOS_FAST_MAGIC2`); an engine without it does no fast calls for such a guest at all.

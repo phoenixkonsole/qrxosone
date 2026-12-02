@@ -138,6 +138,8 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);   /
 int qrx_os4_mesa_available(void);
 uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot);
 unsigned qrx_os4_mesa_nslots(void);
+/* the door's host writes the simple GL calls of that interface's window into the GL stream */
+void qrx_os4_mesa_fast_setup(qrx_mos_t *m, uint32_t window);
 uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t msg);
 /* ReAction (qrx_os4_reaction.c) on the BOOPSI of qrx_os4_boopsi.c */
 uint32_t qrx_os4_boopsi_rclass(qrx_mos_t *m, const char *id, int super, int rkind);

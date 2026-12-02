@@ -5,6 +5,7 @@
  * intuition, graphics and cybergraphics live in qrx_mos_gui.c.
  */
 #include "qrx_mos.h"
+#include <stdint.h>
 
 #include <ctype.h>
 #include <string.h>
@@ -252,6 +253,94 @@ static uint32_t u_umult64(qrx_mos_t *m)
     return (uint32_t)r;
 }
 
+/* V47 (AmigaOS 3.2) ----------------------------------------------------------------------------- */
+
+/* VSNPrintf(buffer A0, bufsize D0, fmt A1, data A2): RawDoFmt's formats into a limited buffer, always
+ * NUL-terminated; returns the size the whole output needs, NUL included */
+struct vsn { qrx_mos_t *m; uint32_t buf, size, n; };
+
+static void vsn_putc(void *ctx, char c)
+{
+    struct vsn *v = (struct vsn *)ctx;
+    if (v->buf && v->n + 1u < v->size)
+        qrx_mos_wr8(v->m, v->buf + v->n, (uint8_t)c);
+    v->n++;
+}
+
+static uint32_t u_vsnprintf(qrx_mos_t *m)
+{
+    struct vsn v;
+    v.m = m;
+    v.buf = QRX_A(0);
+    v.size = QRX_D(0);
+    v.n = 0;
+    qrx_mos_rawfmt(m, QRX_A(1), QRX_A(2), vsn_putc, &v);
+    if (v.buf && v.size)
+        qrx_mos_wr8(m, v.buf + (v.n < v.size ? v.n : v.size - 1u), 0);
+    return v.n + 1u;
+}
+
+/* Strncpy / Strncat(dst A1, src A0, bufsize D0): the end (the NUL) of dst, or 0 if cut */
+static uint32_t strn_to(qrx_mos_t *m, uint32_t dst, uint32_t at, uint32_t src, uint32_t size)
+{
+    uint32_t i = at;
+    while (src) {
+        uint8_t c = qrx_mos_rd8(m, src++);
+        if (!c)
+            break;
+        if (i + 1u >= size) {
+            qrx_mos_wr8(m, dst + i, 0);
+            return 0;
+        }
+        qrx_mos_wr8(m, dst + i++, c);
+    }
+    qrx_mos_wr8(m, dst + i, 0);
+    return dst + i;
+}
+
+static uint32_t u_strncpy(qrx_mos_t *m)
+{
+    if (!QRX_A(1) || !QRX_D(0))
+        return 0;
+    return strn_to(m, QRX_A(1), 0, QRX_A(0), QRX_D(0));
+}
+
+static uint32_t u_strncat(qrx_mos_t *m)
+{
+    uint32_t dst = QRX_A(1), size = QRX_D(0), n;
+    if (!dst || !size)
+        return 0;
+    n = qrx_mos_strlen(m, dst);
+    if (n + 1u > size)
+        return 0;
+    return strn_to(m, dst, n, QRX_A(0), size);
+}
+
+/* UDivMod64 / SDivMod64(hi D1, lo D0, divisor D2): quotient in D0, remainder in D1; on overflow
+ * the registers stay as they are */
+static uint32_t u_udivmod64(qrx_mos_t *m)
+{
+    uint64_t n = (uint64_t)QRX_D(1) << 32 | QRX_D(0), q;
+    uint32_t d = QRX_D(2);
+    if (!d || (q = n / d) > 0xFFFFFFFFu)
+        return QRX_D(0);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(1), (uint32_t)(n % d));
+    return (uint32_t)q;
+}
+
+static uint32_t u_sdivmod64(qrx_mos_t *m)
+{
+    int64_t n = (int64_t)((uint64_t)QRX_D(1) << 32 | QRX_D(0)), q;
+    int32_t d = (int32_t)QRX_D(2);
+    if (!d || (d == -1 && n == INT64_MIN))
+        return QRX_D(0);
+    q = n / d;
+    if (q > INT32_MAX || q < INT32_MIN)
+        return QRX_D(0);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(1), (uint32_t)(int32_t)(n % d));
+    return (uint32_t)(int32_t)q;
+}
+
 static int stricmp_n(qrx_mos_t *m, uint32_t a, uint32_t b, uint32_t n)
 {
     uint32_t i;
@@ -317,6 +406,11 @@ static const qrx_mos_func_t utility_funcs[] = {
     { -198, "SMult64", u_smult64, 0 },
     { -204, "UMult64", u_umult64, 0 },
     { -270, "GetUniqueID", u_getuniqueid, 0 },
+    { -312, "VSNPrintf", u_vsnprintf, 0 },
+    { -438, "Strncpy", u_strncpy, 0 },
+    { -444, "Strncat", u_strncat, 0 },
+    { -450, "SDivMod64", u_sdivmod64, 0 },
+    { -456, "UDivMod64", u_udivmod64, 0 },
 };
 
 const qrx_mos_libdef_t qrx_mos_utility_lib = {
