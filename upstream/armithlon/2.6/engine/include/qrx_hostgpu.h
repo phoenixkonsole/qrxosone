@@ -33,6 +33,10 @@ void qrx_hg_texture_sampler(uint32_t id, bool linear, bool wrap_s, bool wrap_t);
 void qrx_hg_texture_free(uint32_t id);
 void qrx_hg_present(void);
 uint64_t qrx_hg_frames(void);
+/* Pixels drawn so far (triangle areas and clears; 0 where a backend does not count them). The
+ * headless backend charges them to its virtual clock at QRX_HG_MPIXELS, so programs see a GPU
+ * of finite speed. */
+uint64_t qrx_hg_pixels(void);
 /* Window side: the layer to show frames on, and whether frames are arriving. */
 void qrx_hg_set_layer(void *cametal_layer);
 bool qrx_hg_active(void);

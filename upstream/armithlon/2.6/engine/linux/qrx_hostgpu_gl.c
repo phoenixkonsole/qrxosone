@@ -307,6 +307,7 @@ void qrx_hg_present(void)
     capture_frame();
 }
 uint64_t qrx_hg_frames(void) { return frames; }
+uint64_t qrx_hg_pixels(void) { return 0; }   /* not counted on a real GPU */
 void qrx_hg_release(void)
 {
     if (ctx == EGL_NO_CONTEXT || eglGetCurrentContext() != ctx) return;

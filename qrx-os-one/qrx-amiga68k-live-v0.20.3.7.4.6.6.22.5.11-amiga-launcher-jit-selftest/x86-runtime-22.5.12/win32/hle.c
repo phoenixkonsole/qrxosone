@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include "qrxwin.h"
 const char *qw_cur_api;                         /* name of the HLE call in progress, for logs */
+uint64_t (*qw_gpu_pixels)(void);                 /* see qrxwin.h */
 
 /* ---------------------------------------------------------------- logging */
 void qw_log(qwin *w, const char *fmt, ...)
