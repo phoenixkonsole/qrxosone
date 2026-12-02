@@ -1018,34 +1018,51 @@ static l64spage *spage_find(l64sfile *sf, uint64_t pgoff)
         if (sp->file == sf && sp->pgoff == pgoff) return sp;
     return NULL;
 }
-static l64spage *spage_get(int hfd, uint64_t pgoff)
+static l64sfile *sfile_get(int hfd)                /* the shared pages' record of a host file (one fstat) */
 {
     struct stat st;
-    l64spage *sp;
     l64sfile *sf;
-    unsigned h;
     if (fstat(hfd, &st)) return NULL;
-    for (sf = g_sfiles; sf; sf = sf->next) if (sf->dev == (uint64_t)st.st_dev && sf->ino == (uint64_t)st.st_ino) break;
-    if (!sf) {                                     /* one host descriptor per file (it keeps the inode, so its number stays unique) */
-        if (!(sf = (l64sfile *)calloc(1, sizeof(*sf)))) return NULL;
-        sf->dev = (uint64_t)st.st_dev; sf->ino = (uint64_t)st.st_ino; sf->hfd = dup(hfd);
-        sf->next = g_sfiles; g_sfiles = sf; g_sgen++;
-    }
-    if ((sp = spage_find(sf, pgoff))) return sp;
-    h = (unsigned)((sf->ino * 2654435761u + pgoff) & 4095u);
-    if (!(sp = (l64spage *)calloc(1, sizeof(*sp)))) return NULL;
+    for (sf = g_sfiles; sf; sf = sf->next) if (sf->dev == (uint64_t)st.st_dev && sf->ino == (uint64_t)st.st_ino) return sf;
+    if (!(sf = (l64sfile *)calloc(1, sizeof(*sf)))) return NULL;   /* one host descriptor per file (it keeps the inode, so its number stays unique) */
+    sf->dev = (uint64_t)st.st_dev; sf->ino = (uint64_t)st.st_ino; sf->hfd = dup(hfd);
+    sf->next = g_sfiles; g_sfiles = sf; g_sgen++;
+    return sf;
+}
+static l64spage *spage_add(l64sfile *sf, uint64_t pgoff, const uint8_t *data)   /* a new page with these contents */
+{
+    unsigned h = (unsigned)((sf->ino * 2654435761u + pgoff) & 4095u);
+    l64spage *sp = (l64spage *)calloc(1, sizeof(*sp));
+    if (!sp) return NULL;
 #if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
     if (posix_memalign((void **)&sp->mem, 4096, X86_PAGE_SIZE)) sp->mem = NULL;
 #else
     sp->mem = (uint8_t *)malloc(X86_PAGE_SIZE);
 #endif
     if (!sp->mem) { free(sp); return NULL; }
-    memset(sp->mem, 0, X86_PAGE_SIZE);
-    if (pread(hfd, sp->mem, X86_PAGE_SIZE, (off_t)(pgoff * X86_PAGE_SIZE)) < 0) { }
+    memcpy(sp->mem, data, X86_PAGE_SIZE);
     sp->dev = sf->dev; sp->ino = sf->ino; sp->pgoff = pgoff; sp->file = sf;
     sp->next = g_spages[h]; g_spages[h] = sp;
     sp->fnext = sf->pages; sf->pages = sp;
     return sp;
+}
+/* the pages pgoff .. pgoff+n-1 of a file, made where missing: runs of missing pages are read with one
+ * pread each (on AROS every read is several DOS packets, and Chromium maps files of 10-20 MB shared) */
+static int spages_ensure(l64sfile *sf, uint64_t pgoff, uint64_t n)
+{
+    uint64_t i = 0;
+    while (i < n) {
+        uint64_t k = 0, j;
+        uint8_t *buf;
+        if (spage_find(sf, pgoff + i)) { i++; continue; }
+        while (i + k < n && k < 512 && !spage_find(sf, pgoff + i + k)) k++;
+        if (!(buf = (uint8_t *)calloc((size_t)k, X86_PAGE_SIZE))) return 0;
+        if (pread(sf->hfd, buf, (size_t)(k * X86_PAGE_SIZE), (off_t)((pgoff + i) * X86_PAGE_SIZE)) < 0) { }
+        for (j = 0; j < k; j++) if (!spage_add(sf, pgoff + i + j, buf + j * X86_PAGE_SIZE)) { free(buf); return 0; }
+        free(buf);
+        i += k;
+    }
+    return 1;
 }
 static l64sfile *sfile_of(l64file *f)              /* the shared pages of a descriptor's file, or NULL */
 {
@@ -1122,10 +1139,12 @@ static uint64_t do_mmap(l64proc *p, uint64_t addr, uint64_t len, uint64_t prot, 
             return a;
         } else {
             l64file *f = fget(p, (uint64_t)fd);
+            l64sfile *sf;
             if (!f || f->kind != F_HOST) return NEG(L_EBADF);
             if (off & X86_PAGE_MASK) return NEG(L_EINVAL);
+            if (!(sf = sfile_get(f->hfd)) || !spages_ensure(sf, off / X86_PAGE_SIZE, len / X86_PAGE_SIZE)) return NEG(L_ENOMEM);
             for (x = 0; x < len; x += X86_PAGE_SIZE) {
-                l64spage *sp = spage_get(f->hfd, off / X86_PAGE_SIZE + x / X86_PAGE_SIZE);
+                l64spage *sp = spage_find(sf, off / X86_PAGE_SIZE + x / X86_PAGE_SIZE);
                 if (!sp || !x64_map_ext(PCPU(p), a + x, X86_PAGE_SIZE, sp->mem, (prot & 2) != 0)) return NEG(L_ENOMEM);
                 if (prot & 2) sp->wr = sp->file->wr = 1;
             }
