@@ -252,6 +252,7 @@ typedef struct qrx_mos {
 
     /* Run state. */
     int trace;           /* log every library call to stderr */
+    int wb_start;        /* start as from the Workbench: pr_CLI 0, a WBStartup message on pr_MsgPort */
     int exited;
     uint32_t exit_code;
     uint32_t depth;      /* nested host-to-guest calls */
@@ -406,6 +407,8 @@ extern const qrx_mos_libdef_t qrx_mos_screennotify_lib;
 extern const qrx_mos_libdef_t qrx_mos_random_lib;
 extern const qrx_mos_libdef_t qrx_mos_openurl_lib;
 extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
+extern const qrx_mos_libdef_t qrx_mos_layers_lib;
+extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 
 
@@ -448,6 +451,8 @@ extern const uint32_t qrx_mos_nlibraries;
 
 /* DOS setup hooks (qrx_mos_dos.c). */
 void qrx_mos_dos_init(qrx_mos_t *m);
+/* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
+uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
 void qrx_mos_dos_cleanup(qrx_mos_t *m);
 /* Program path on the host: sets PROGDIR:, the task and command name. */
 void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);

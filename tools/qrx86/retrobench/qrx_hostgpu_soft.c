@@ -36,7 +36,7 @@ static uint32_t next_texture = 1;
 static uint8_t *color;        /* RGBA8, row 0 on top */
 static float *depth;
 static unsigned tw, th;
-static uint64_t frames, triangles_drawn;
+static uint64_t frames, triangles_drawn, pixels_drawn;
 static uint64_t last_present_us;
 
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u; }
@@ -71,6 +71,7 @@ void qrx_hg_clear(bool c, bool d, float r, float g, float b, float a, float z)
     if (!tw) return;
     flush();
     uint8_t q[4] = { to8(r), to8(g), to8(b), to8(a) };
+    pixels_drawn += (uint64_t)tw * th;
     for (size_t i = 0; i < (size_t)tw * th; i++) {
         if (c) memcpy(color + i * 4, q, 4);
         if (d) depth[i] = z;
@@ -184,7 +185,17 @@ static void raster(const QRXHGState *s, const SV *A, const SV *B, const SV *C, c
     bool dwrite = s->depth_test && s->depth_write;
     uint8_t afunc = s->alpha_test ? s->alpha_func : HG_CMP_ALWAYS;
     (void)dtest_on;
-    { int fy = (int)floorf(miny); if (fy < 0) fy = 0; if (fy >= vy0 && fy < vy1) __atomic_fetch_add(&triangles_drawn, 1, __ATOMIC_RELAXED); }
+    {   /* counted once, by the band that holds the top row: the triangle and its pixels (its
+           area, at most the bounding box inside the target) for qrx_hg_pixels() */
+        int fy = (int)floorf(miny); if (fy < 0) fy = 0;
+        if (fy >= 0 && (fy >= vy0 && fy < vy1)) {
+            float pa = fabsf(area) * 0.5f, bb = (fminf(maxx, (float)tw) - fmaxf(minx, 0.0f)) * (fminf(maxy, (float)th) - fmaxf(miny, 0.0f));
+            if (!(bb > 0.0f)) bb = 0.0f;
+            if (pa > bb) pa = bb;
+            __atomic_fetch_add(&triangles_drawn, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&pixels_drawn, (uint64_t)pa, __ATOMIC_RELAXED);
+        }
+    }
     /* w0 and w1 are linear in x: step them along the row, and only walk the part of the row
        where all three can be inside (the rest of the bounding box is skipped). */
     const float d0 = (B->sy - C->sy) * inv, d1 = (C->sy - A->sy) * inv, d2 = -d0 - d1;
@@ -424,6 +435,7 @@ void qrx_hg_present(void)
     capture_frame();
 }
 uint64_t qrx_hg_frames(void) { return frames; }
+uint64_t qrx_hg_pixels(void) { return pixels_drawn; }
 bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h)
 {
     if (!color) return false;

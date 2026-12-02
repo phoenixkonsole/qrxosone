@@ -27,6 +27,8 @@ typedef uint16_t wchar16;
 #define QW_STACK_SIZE   0x00100000u
 #define QW_HEAP_BASE    0x10000000u
 #define QW_HEAP_LIMIT   0x30000000u
+#define QW_VID_BASE     0x80000000u   /* big DirectDraw surfaces (qw_alloc_video), as Win9x's shared arena */
+#define QW_VID_LIMIT    0xC0000000u
 #define QW_FB_BASE      0x30000000u   /* DirectDraw surfaces mapped onto display buffers (RTG direct) */
 #define QW_FB_STRIDE    0x01000000u
 #define QW_TEB          0x7FFDE000u
@@ -306,6 +308,7 @@ int qw_host_bind(qwin *w, uint32_t idx);
 int qw_host_has(qwin *w, const char *name);
 int qw_host_gpu(qwin *w);
 uint32_t qw_alloc(qwin *w, uint32_t n);
+uint32_t qw_alloc_video(qwin *w, uint32_t n);
 void qw_free(qwin *w, uint32_t a);
 uint32_t qw_size(qwin *w, uint32_t a);
 int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume);
@@ -382,6 +385,8 @@ extern const qhle qw_kernel32[];
 int qw_format(qwin *w, uint32_t dst, int max, int dwide, uint32_t fmt, int fwide, uint32_t ap);
 uint32_t qw_data_import(qwin *w, const char *dll, const char *name);
 uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wchar16 *title, uint32_t type);
+/* The host GPU's pixels drawn so far (set when the host 3D APIs run in-process), or NULL. */
+extern uint64_t (*qw_gpu_pixels)(void);
 extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */

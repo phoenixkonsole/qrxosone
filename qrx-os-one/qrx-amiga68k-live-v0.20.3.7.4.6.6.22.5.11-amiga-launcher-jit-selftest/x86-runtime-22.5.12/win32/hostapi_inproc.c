@@ -27,6 +27,8 @@ const QRXHostApi qrx_api_vk_procs[] = { { NULL, 0, NULL } };
 int qw_inproc_api(qwin *w, uint32_t op, uint32_t idx, const char *name)
 {
     const QRXHostApi *f = qrx_hostapi_find(name);
+    extern uint64_t qrx_hg_pixels(void);
+    qw_gpu_pixels = qrx_hg_pixels;         /* the headless clock charges the GPU's work */
     if (!g_scratch) g_scratch = qw_alloc(w, 4096);
     qrx_hostapi_context(NULL, &w->cpu, g_scratch);
     if (f && op == 1 && idx < INPROC_THUNKS) {

@@ -77,6 +77,15 @@ COUNT=5
 VERBOSE=yes
 REST=a
 REST=b" ] && ok "ReadArgs" || bad "ReadArgs: $out"
+
+# a Workbench start: no CLI, the WBStartup message with the program's drawer and name
+out=$("$R" --wb "$P/wbstart" 2>&1 || true)
+case $out in
+"wbstart: from the Workbench, 1 argument, wbstart in "*) ok "Workbench start (--wb)" ;;
+*) bad "Workbench start: $out" ;;
+esac
+out=$("$R" "$P/wbstart" 2>&1 || true)
+case $out in *"started from a shell"*) ok "shell start without --wb" ;; *) bad "shell start: $out" ;; esac
 if "$R" "$P/args" > "$W/args.txt" 2>&1; then bad "ReadArgs without FILE/A"
 elif grep -q "required argument missing" "$W/args.txt"; then ok "ReadArgs /A error"
 else bad "ReadArgs /A error text"; fi

@@ -66,6 +66,12 @@ mk() {
 }
 
 # 3. the kernel and the kickstart modules
+# MetaMake and the first step with one job: parallel runs of MetaMake's configure, of
+# config/features.status and of the include copies in the same tree race ("PACKAGE_VERSION
+# undeclared" in mmake.c, "syntax error near fi" in features.status, exec/types.h not found),
+# and the retries in mk cannot repair a broken config.h or features.status
+[ -x bin/linux-x86_64/tools/mmake ] || gmake -j1 "$B/bin/linux-x86_64/tools/mmake"
+gmake -j1 kernel-utility
 mk kernel-utility kernel-qrx-m68k64
 mk linklibs-romhack kernel-dos kernel-timer kernel-bootloader kernel-shell
 # dosboot links hiddstubs, which README's order only builds later with the graphics (on a tree
@@ -130,7 +136,10 @@ mk workbench-classes-zune-aboutmui-quick workbench-classes-zune-boopsi-quick \
 # (one at a time: their makefiles race each other when run together)
 for c in dtpic palette process knob; do mk workbench-classes-zune-$c-quick; done
 mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
-   classes-zune-nfloattext-class-quick classes-zune-nbalance-class-quick
+   classes-zune-nfloattext-class-quick classes-zune-nbalance-class-quick \
+   classes-zune-nlisttree-class-quick
+# Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
+for c in listtree busy; do mk workbench-classes-zune-$c; done
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
   # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers
