@@ -51,8 +51,14 @@ code is emulated. Two existing parts fit almost as they are:
   again on wake-up even with one task; 68k tasks (`CreateNewProc` with `NP_Entry` or `NP_Seglist`),
   68k callbacks (`qrx_mos_call_68k`: hooks, `PutChProc`) and the start of the program.
 - **68k-specific calls** (`lib_override`): `StackSwap` (Velox runs its loader as a coroutine on its
-  own stack), `GetCC`, `SetSR`, `CacheClearU/E`, `Debug`; dos `GetVar`/`SetVar` on the system's real
-  `ENV:` (AmigaOS programs keep their settings there; QRXMorphOS maps them to host variables).
+  own stack), `Supervisor` (the function runs to its `RTE`; QRXOS3 builds a 68020 format-0 frame and
+  emulates `RTE`, which the 32-bit mode does not have), `Alert` (reported; a dead-end alert stops
+  the program), `GetCC`, `SetSR`, `CacheClearU/E`, `Debug`; dos `GetVar`/`SetVar` on the system's
+  real `ENV:` (AmigaOS programs keep their settings there; QRXMorphOS maps them to host variables);
+  `LockDosList`/`AttemptLockDosList`/`NextDosEntry`/`FindDosEntry`/`UnLockDosList` with an empty list.
+- **CPU addition** (`qrx68100ec64.c`, 32-bit mode only): the 68020 memory indirect addressing modes
+  `([bd,An,Xn],od)` and `([bd,An],Xn,od)` (also PC relative). `qrx_ec64_diff_tests` compares them
+  with Musashi's 68040 now: 0 differences, 2700 fewer cases skipped as not implemented.
 - **New in the shared HLE** (`qrx_mos_gui.c`), for AmigaOS 3 programs: graphics regions
   (`NewRegion`, `OrRectRegion`, `AndRectRegion`, `AndRegionRegion`, `OrRegionRegion`, `ClearRegion`,
   `DisposeRegion`), `BitMapScale`, `TextFit`, `SetSoftStyle`, `AskSoftStyle`, and a
@@ -120,6 +126,7 @@ C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
 | Program | Result |
 | --- | --- |
 | `os3-tests/hello` (vasm, 68020) | Runs on the host and in QRX OS One 64, through the door and without it |
+| `os3-tests/cpu` (vasm, 68020) | Supervisor/RTE, memory indirect addressing, Alert, DOS list: on the host and in QRX OS One 64 through the door |
 | Velox 0.1.5 (Aminet), CLI mode (`URL INFO`) | Fetches a page on the host: bsdsocket, Velox's own HTTP |
 | Velox 0.1.5, GUI | Runs on QRXDesktop in QRX OS One 64: window with its gadgets, tabs, the page laid out (HTML, CSS flexbox, tables, lists), PNG decoded in its image decoder process (a second 68k process), off-screen strip layer, clip regions |
 
@@ -134,5 +141,10 @@ Open:
 - `datatypes.library`, `rexxsyslib.library` and `amisslmaster.library` are not there (Velox runs
   without them: its own decoders, no ARexx port).
 - No FPU in the 32-bit mode (line F is unimplemented there); `AttnFlags` say 68020/68030 without FPU.
-- Memory indirect addressing modes (68020 `([bd,An],od)`) are not in the 68100EC64 yet.
+- Long mode still has no memory indirect addressing (its JIT does not translate it).
+- Triage of the Aminet uploads of November 2026 (session "Aminet releases compatibility checklist",
+  `docs/AMINET_2026-11-28.md`): exec `Allocate`/`Deallocate`/`AllocEntry` and the `mathieee*`
+  libraries are being done there; commodities, ReAction classes, rexxsyslib, lowlevel, xpkmaster and
+  muimaster for 68k code are open. AmiMatters calls a library vector on a NULL base (`JSR -30(A6)`
+  with A6 = 0, reported as EmulHandle service 0xfffe2).
 - No JIT for the 32-bit mode; the door interprets at host speed.

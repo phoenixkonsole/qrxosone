@@ -366,6 +366,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
                      (uint32_t)c->a[0], (uint32_t)c->a[1], (uint32_t)c->a[7]);
         return QRX_PPC_OK;
     case QEC64_UNIMPLEMENTED:
+        if (qrx_mos_rd16(m, (uint32_t)c->fault_pc) == 0x4E73u) {
+            /* RTE (the 32-bit mode has no exception frames of its own): a 68020 frame that
+             * Supervisor() or a trap built, SR, PC and the format word (format 0: 8 bytes,
+             * format 2: 12) */
+            uint32_t sp = s->gpr[QRX_M68_A(7)], fv = qrx_mos_rd16(m, sp + 6u);
+            s->cr = qrx_mos_rd16(m, sp) & 0x1Fu;
+            s->pc = qrx_mos_rd32(m, sp + 2u);
+            s->gpr[QRX_M68_A(7)] = sp + ((fv >> 12) == 2 ? 12u : 8u);
+            return QRX_PPC_OK;
+        }
         qrx_mos_stop(m, "68k: instruction %04x %04x at 0x%08x is not supported",
                      qrx_mos_rd16(m, (uint32_t)c->fault_pc), qrx_mos_rd16(m, (uint32_t)c->fault_pc + 2u),
                      (uint32_t)c->fault_pc);
@@ -408,6 +418,26 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
             return 1;
         }
+        case -30: {    /* Supervisor(A5 userFunction): it runs to an RTE, here on the same stack */
+            uint32_t sp = s->gpr[QRX_M68_A(7)] - 8u;
+            qrx_mos_wr16(m, sp, (uint16_t)(0x2000u | (s->cr & 0x1Fu)));   /* SR, supervisor */
+            qrx_mos_wr32(m, sp + 2u, s->lr);                               /* back to the caller */
+            qrx_mos_wr16(m, sp + 6u, 0x0020u);                             /* format 0, vector 8 */
+            s->gpr[QRX_M68_A(7)] = sp;
+            s->gpr[QRX_M68_PENDING] = 0;          /* the registers stay as the function leaves them */
+            s->pc = s->gpr[QRX_M68_A(5)];
+            m->jumped = 1;
+            *r = 0;
+            return 1;
+        }
+        case -108: {   /* Alert(D7): a dead-end alert ends the program, a recoverable one is reported */
+            uint32_t num = s->gpr[QRX_M68_D(7)];
+            qrx_mos_log(m, "Alert(0x%08x)%s", num, (num & 0x80000000u) ? ": dead-end, the program stops" : "");
+            if (num & 0x80000000u)
+                qrx_mos_stop(m, "dead-end Alert 0x%08x", num);
+            *r = 0;
+            return 1;
+        }
         case -114:     /* Debug */
         case -636:     /* CacheClearU */
         case -642:     /* CacheClearE */
@@ -423,6 +453,28 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = old;
             return 1;
         }
+        default:
+            break;
+        }
+    }
+    if (libi == LIB_DOS) {
+        /* the DOS list: programs that list volumes and assigns see an empty one (a list header
+         * to lock, no entries) instead of failing on the missing functions */
+        static uint32_t doslist;
+        switch (lvo) {
+        case -654:     /* LockDosList(D1 flags) */
+        case -666:     /* AttemptLockDosList */
+            if (!doslist)
+                doslist = qrx_mos_perm(m, 48, 4);
+            *r = doslist;
+            return 1;
+        case -660:     /* UnLockDosList */
+            *r = 0;
+            return 1;
+        case -684:     /* FindDosEntry */
+        case -690:     /* NextDosEntry */
+            *r = 0;
+            return 1;
         default:
             break;
         }

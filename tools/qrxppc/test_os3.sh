@@ -27,6 +27,14 @@ if printf '%s\n' "$out" | grep -q "Hello from AmigaOS 3.x 68k code on QRXOS3" &&
 else
     bad "hello: $out"
 fi
+# cpu: Supervisor() to an RTE, 68020 memory indirect addressing, Alert, the DOS list
+out=$("$R" "$HERE/os3-tests/cpu" 2>&1)
+if printf '%s\n' "$out" | grep -q "super 7555 indirect Q 22222222 doslist -1 next 0" &&
+   printf '%s\n' "$out" | grep -q "Alert(0x00010000)"; then
+    ok "cpu (Supervisor/RTE, ([bd,PC]) and ([bd,PC],Xn,od), Alert, DOS list)"
+else
+    bad "cpu: $out"
+fi
 "$R" --info "$HERE/os3-tests/hello" | grep -q "AmigaOS HUNK executable" && ok "HUNK loader" || bad "HUNK loader"
 printf 'not a program' > "$W/junk"
 "$R" "$W/junk" >/dev/null 2>&1 && bad "non-HUNK file accepted" || ok "non-HUNK refused"
