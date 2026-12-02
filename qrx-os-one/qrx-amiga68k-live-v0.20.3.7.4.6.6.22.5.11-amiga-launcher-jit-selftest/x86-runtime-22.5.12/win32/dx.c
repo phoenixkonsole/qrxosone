@@ -428,7 +428,7 @@ static uint32_t new_surface(qwin *w, int dd, int sw, int sh, int bpp, uint32_t c
     if (i < 0) return 0;
     s = &DXO(i);
     s->sw = sw; s->sh = sh; s->bpp = bpp; s->pitch = ((sw * bpp / 8) + 3) & ~3; s->caps = caps; s->dd = dd;
-    s->mem = qw_alloc(w, (uint32_t)(s->pitch * sh) + 16u);
+    s->mem = qw_alloc_video(w, (uint32_t)(s->pitch * sh) + 16u);
     if (!s->mem) { qw_log(w, "DirectDraw: no guest memory for %dx%d surface", sw, sh); s->type = OB_FREE; return 0; }
     return (uint32_t)i + 1;
 }

@@ -176,7 +176,35 @@ uint32_t qw_size(qwin *w, uint32_t a)
     return 0;
 }
 
+/* DirectDraw surface memory: on Windows it is video or AGP memory outside the program's heap
+ * (Win9x shows it in the shared arena above 2 GB). Here big surfaces get their own region,
+ * 0x80000000-0xBFFFFFFF, with the same allocator: the program's 512 MB stay its own. 3DMark2000
+ * keeps some 250 MB of textures. qrx-win64 (heap_limit set) has room enough in its heap. */
+static struct { uint32_t top, mapped; qblk *freel; } g_vid = { QW_VID_BASE, QW_VID_BASE, NULL };
+static void vid_swap(qwin *w)                       /* only while heap_limit is 0 (the default) */
+{
+    uint32_t t = w->heap_top, m = w->heap_mapped;
+    qblk *f = w->freel;
+    w->heap_top = g_vid.top; w->heap_mapped = g_vid.mapped; w->freel = g_vid.freel;
+    g_vid.top = t; g_vid.mapped = m; g_vid.freel = f;
+    w->heap_limit = w->heap_limit ? 0 : QW_VID_LIMIT;
+}
+uint32_t qw_alloc_video(qwin *w, uint32_t n)
+{
+    uint32_t a;
+    if (w->heap_limit || n <= QW_SMALL_MAX) return qw_alloc(w, n);
+    vid_swap(w);
+    a = qw_alloc(w, n);
+    vid_swap(w);
+    return a ? a : qw_alloc(w, n);                                /* full: the ordinary heap */
+}
+static void qw_free_in(qwin *w, uint32_t a);
 void qw_free(qwin *w, uint32_t a)
+{
+    if (a >= QW_VID_BASE && a < QW_VID_LIMIT && !w->heap_limit) { vid_swap(w); qw_free_in(w, a); vid_swap(w); return; }
+    qw_free_in(w, a);
+}
+static void qw_free_in(qwin *w, uint32_t a)
 {
     qblk **pp, *b;
     if (!a) return;
