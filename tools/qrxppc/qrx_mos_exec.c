@@ -172,9 +172,12 @@ static uint32_t f_findname(qrx_mos_t *m)
 
 /* --------------------------------------------------------------- memory */
 
+/* AllocMem(0) and AllocVec(0) give NULL, as exec does on MorphOS: programs grow arrays from a
+ * capacity of 0 and take NULL as "start with a real size" (LumiGram cleared 280 bytes into
+ * a 0-byte block and so into the objects after it) */
 static uint32_t f_allocmem(qrx_mos_t *m)
 {
-    uint32_t r = qrx_mos_alloc(m, QRX_D(0), QRX_D(1));
+    uint32_t r = QRX_D(0) ? qrx_mos_alloc(m, QRX_D(0), QRX_D(1)) : 0;
     if (!r && m->trace)
         qrx_mos_log(m, "AllocMem(%u) failed", QRX_D(0));
     return r;
@@ -188,7 +191,7 @@ static uint32_t f_freemem(qrx_mos_t *m)
 
 static uint32_t f_allocvec(qrx_mos_t *m)
 {
-    return qrx_mos_alloc(m, QRX_D(0), QRX_D(1));
+    return QRX_D(0) ? qrx_mos_alloc(m, QRX_D(0), QRX_D(1)) : 0;
 }
 
 /* AllocVecAligned(size r4, flags r5, align r6), AllocMemAligned likewise: SystemV */

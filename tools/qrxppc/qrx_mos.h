@@ -280,7 +280,24 @@ typedef struct qrx_mos {
     uint32_t mostrace_at, mostrace_done;
     uint32_t mostrace_off, mostrace_cand[32], mostrace_ncand, mostrace_cand_end; /* its append offset, once found */
     uint64_t next_beat;
+
+    /* QRXOS3 (qrx_os3.c): the program is classic AmigaOS 68k code. cpu68_run runs the current
+     * task's 68k code for up to budget instructions. Its registers live in ppc.cpu (D0-D7 in
+     * gpr[16..23], A0-A7 in gpr[24..31], the CCR in cr, gpr[0] marks a library call in progress),
+     * so tasks switch as before. A library vector or service reached comes back as QRX_PPC_FAULT
+     * with fault_addr == pc in the magic window, the 68k registers copied into the EmulHandle and
+     * the return address in lr; the call's result goes to gpr[3] as for PowerPC code. */
+    qrx_ppc_status_t (*cpu68_run)(struct qrx_mos *m, uint32_t budget);
+    void *cpu68;
+    /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
+     * differs from MorphOS'): returns 1 when it handled the call, its result in *r */
+    int (*lib_override)(struct qrx_mos *m, uint32_t libi, int32_t lvo, uint32_t *r);
 } qrx_mos_t;
+
+/* QRXOS3's 68k registers inside qrx_ppc_state_t (see cpu68_run) */
+#define QRX_M68_D(n) (16u + (unsigned)(n))
+#define QRX_M68_A(n) (24u + (unsigned)(n))
+#define QRX_M68_PENDING 0u
 
 #define QRX_MOS_EXT_LIB_FIRST 0x800u
 /* pseudo library index of the BOOPSI dispatcher of MUI proxy objects */
@@ -458,6 +475,8 @@ extern const uint32_t qrx_mos_nlibraries;
 void qrx_mos_dos_init(qrx_mos_t *m);
 /* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
+/* qrx_mos_gui.c: a public screen name as QRX OS One 64 has it ("Workbench" -> the default, NULL) */
+const char *qrx_mos_pubscreen_name(const char *name);
 void qrx_mos_dos_cleanup(qrx_mos_t *m);
 /* Program path on the host: sets PROGDIR:, the task and command name. */
 void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);

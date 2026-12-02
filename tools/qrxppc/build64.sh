@@ -89,6 +89,13 @@ else
     echo "note: QRXOS4 needs os4gen/qrx_os4_gen.h (gen_os4.py, AmigaOS 4.1 SDK)" >&2
 fi
 
+# AmigaOS 3.x 68k programs (QRXOS3, see docs/QRXOS3.md): QRXMorphOS' HLE libraries and the 68100EC64's
+# own 32-bit mode (upstream/armithlon/2.6/engine/full68k/qrx68100ec64.c); board service 19 runs the
+# 68k code on the host when the engine has it.
+EC64="$BASE/../../upstream/armithlon/2.6/engine"
+EXTRA_CFLAGS="-mhard-float -I$EC64/include -I$EC64/full68k -D_setjmp=setjmp -D_longjmp=longjmp" \
+    EXTRA_LIBS=-lpthread build QRXOS3 qrx_os3.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c "$EC64/full68k/qrx68100ec64.c" qrx-os3.c
+
 # 68k classic runtime (Musashi). The opcode table must already have been
 # generated (build.sh does it into .build/qrxppc/m68kgen); pass MUSASHI_GEN
 # to point elsewhere.
@@ -98,4 +105,4 @@ else
     echo "note: QRX68KRun needs Musashi + generated m68kops.c ($GEN_DIR/m68kops.c)" >&2
 fi
 
-echo "ok: $OUT_DIR/QRXMach $OUT_DIR/QRXMachTest $OUT_DIR/QRXPPC $OUT_DIR/QRXAppRun $OUT_DIR/QRXMorphOS"
+echo "ok: $OUT_DIR/QRXMach $OUT_DIR/QRXMachTest $OUT_DIR/QRXPPC $OUT_DIR/QRXAppRun $OUT_DIR/QRXMorphOS $OUT_DIR/QRXOS3"
