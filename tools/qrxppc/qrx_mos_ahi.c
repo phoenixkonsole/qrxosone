@@ -192,6 +192,22 @@ static uint32_t push(const uint32_t *f, uint32_t n)
     return n;
 }
 
+/* Frames mixed elsewhere (QRXOS3's Paula and Arne, qrx_os3_audio.c) into the same ring: how many
+ * frames are queued and not yet played (-1: no board, the sound goes nowhere), and the push. */
+int qrx_mos_ahi_raw_queued(void)
+{
+    if (!board_there())
+        return -1;
+    return (int)(pushed_total - played());
+}
+
+uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n)
+{
+    if (!board_there())
+        return n;
+    return push(f, n);
+}
+
 static int16_t clamp16(int32_t v)
 {
     return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);

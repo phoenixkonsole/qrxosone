@@ -895,6 +895,7 @@ void qrx_mos_free(qrx_mos_t *m)
     jit_stop(m);
     qrx_mos_mui_cleanup(m);   /* MUI applications a stopped program left */
     qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
+    qrx_mos_bridge_close(m);  /* native ARexx ports of this process */
     qrx_mos_dos_cleanup(m);
     qrx_mos_native_free(m);
     free(m->mem);
@@ -2071,7 +2072,9 @@ static int exec_loop(qrx_mos_t *m)
         if (m->exited)
             return 0;
         if (m->cpu68_run) {             /* QRXOS3: classic 68k code (qrx_os3.c) */
-            st = m->cpu68_run(m, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE : RUN_SLICE);
+            /* (QRXOS3: a call into the program from the host, an interrupt handler mostly, runs in short
+             * slices: handlers that wait for the beam see the chips' counters move between them) */
+            st = m->cpu68_run(m, m->depth ? 4000u : m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE : RUN_SLICE);
             goto ran68;
         }
 #if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__))

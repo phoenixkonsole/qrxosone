@@ -10,11 +10,12 @@
  * commodities: brokers and objects are guest blocks with their type, state and error; there is no
  * input handler, so no commodity message ever arrives (hotkeys do nothing; the program runs).
  *
- * lowlevel: game ports read as an idle joystick (the mouse on port 0), no key is down, interrupts
- * are accepted but not run, ElapsedTime measures with the host's clock.
+ * lowlevel: GetKey is AROS' own, port 1 a game controller made of keys (see l_readjoyport), the
+ * mouse on port 0; QRXOS3 runs the VBlank interrupts; ElapsedTime measures with the host's clock.
  */
 #include "qrx_mos.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
@@ -405,18 +406,44 @@ const qrx_mos_libdef_t qrx_mos_commodities_lib = {
 
 /* ----------------------------------------------------------------- lowlevel */
 
+#define JP_TYPE_GAMECTLR (1u << 28)
 #define JP_TYPE_MOUSE (2u << 28)
 #define JP_TYPE_JOYSTK (3u << 28)
 
+/* The keyboard from the program's windows (RAWKEY, kept in m->keys by the HLE's IDCMP pump):
+ * GetKey, QueryKeys, and a game controller in port 1 made of keys, as emulators do: cursor keys
+ * for the stick, Space, Return or Ctrl for red (A), Alt or Backspace for blue (B), H yellow, G
+ * green, P (or the keypad's Enter) play/start, Esc reverse/back. */
+static uint32_t ll_qual(qrx_mos_t *m)        /* IEQUALIFIER_* -> LLKB_*: the same low 8 bits */
+{
+    return m->key_qual & 0xFFu;
+}
 static uint32_t l_readjoyport(qrx_mos_t *m)
 {
-    return QRX_D(0) == 0 ? JP_TYPE_MOUSE : QRX_D(0) < 4 ? JP_TYPE_JOYSTK : 0;
+    uint32_t port = QRX_D(0), r = JP_TYPE_GAMECTLR;
+    const uint8_t *k = m->keys;
+    if (port == 0)
+        return JP_TYPE_MOUSE;
+    if (port != 1)
+        return port < 4 ? JP_TYPE_JOYSTK : 0;
+    if (k[0x4C]) r |= 8u;                                       /* up */
+    if (k[0x4D]) r |= 4u;                                       /* down */
+    if (k[0x4F]) r |= 2u;                                       /* left */
+    if (k[0x4E]) r |= 1u;                                       /* right */
+    if (k[0x40] || k[0x44] || k[0x63]) r |= 1u << 22;           /* Space, Return, Ctrl: red (A) */
+    if (k[0x41] || k[0x64] || k[0x65]) r |= 1u << 23;           /* Backspace, Alt: blue (B) */
+    if (k[0x25]) r |= 1u << 21;                                 /* H: yellow */
+    if (k[0x24]) r |= 1u << 20;                                 /* G: green */
+    if (k[0x19] || k[0x43]) r |= 1u << 17;                      /* P, Enter: play (start) */
+    if (k[0x45]) r |= 1u << 18;                                 /* Esc: reverse (back) */
+    return r;
 }
 
 static uint32_t l_getkey(qrx_mos_t *m)
 {
-    (void)m;
-    return 0xFFu;   /* no key down, no qualifiers */
+    /* the last key while it is down (0xFF: none), the qualifiers in the high word */
+    uint32_t key = m->last_key & 0x7Fu;
+    return (m->keys[key] ? key : 0xFFu) | ll_qual(m) << 16;
 }
 
 /* QueryKeys(array A0, count D1): struct KeyQuery { UWORD kq_KeyCode; UWORD kq_Pressed; } */
@@ -424,7 +451,7 @@ static uint32_t l_querykeys(qrx_mos_t *m)
 {
     uint32_t a = QRX_A(0), n = QRX_D(1) & 0xFFu, i;
     for (i = 0; a && i < n; i++)
-        WR16(a + 4 * i + 2, 0);
+        WR16(a + 4 * i + 2, m->keys[RD16(a + 4 * i) & 0x7F] ? 0xFFFF : 0);
     return 0;
 }
 
@@ -505,4 +532,68 @@ static const qrx_mos_func_t console_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_console_dev = {
     "console.device", 40, 1, 64, console_funcs,
     sizeof(console_funcs) / sizeof(console_funcs[0])
+};
+
+/* -------------------------------------------------------- ciaa/ciab.resource
+ * AddICRVector(D0 bit, A1 interrupt), RemICRVector(D0, A1), AbleICR(D0 mask), SetICR(D0 mask). A
+ * vector added is enabled, as on AmigaOS; QRXOS3 calls the timer A and B ones at the rate of the
+ * timer's latch in the chip registers (The Player 6.1's music, befehl's timing). */
+static int cia_of(qrx_mos_t *m)
+{
+    uint32_t i;
+    for (i = 0; i < m->nlibs; i++)
+        if (m->libs[i].base == QRX_A(6))
+            return !strcmp(m->libs[i].def->name, "ciab.resource");
+    return 0;
+}
+static uint32_t cia_addicrvector(qrx_mos_t *m)
+{
+    int c = cia_of(m);
+    uint32_t bit = QRX_D(0), is = QRX_A(1);
+    if (bit > 4)
+        return is;
+    if (m->cia_vec[c][bit] && m->cia_vec[c][bit] != is)
+        return m->cia_vec[c][bit];                 /* someone else's: refused */
+    m->cia_vec[c][bit] = is;
+    m->cia_able[c] |= (uint8_t)(1u << bit);
+    if (qrx_mos_env_on("QRX_OS3_AUDIODEBUG")) {
+        uint32_t code = RD32(is + 18), i;
+        char hex[200];
+        for (i = 0; i < 48; i++)
+            snprintf(hex + 4 * i, 5, "%04x", RD16(code + 2 * i));
+        qrx_mos_log(m, "cia%c AddICRVector(%u) code %08x data %08x: %s", c ? 'b' : 'a', bit, code, RD32(is + 14), hex);
+    }
+    return 0;
+}
+static uint32_t cia_remicrvector(qrx_mos_t *m)
+{
+    int c = cia_of(m);
+    uint32_t bit = QRX_D(0);
+    if (bit <= 4 && m->cia_vec[c][bit] == QRX_A(1)) {
+        m->cia_vec[c][bit] = 0;
+        m->cia_able[c] &= (uint8_t)~(1u << bit);
+    }
+    return 0;
+}
+static uint32_t cia_ableicr(qrx_mos_t *m)
+{
+    int c = cia_of(m);
+    uint32_t mask = QRX_D(0), old = m->cia_able[c];
+    if (mask & 0x80)
+        m->cia_able[c] |= (uint8_t)(mask & 0x1F);
+    else
+        m->cia_able[c] &= (uint8_t)~(mask & 0x1F);
+    return old;
+}
+static const qrx_mos_func_t cia_funcs[] = {
+    { -6, "AddICRVector", cia_addicrvector, 0 },
+    { -12, "RemICRVector", cia_remicrvector, 0 },
+    { -18, "AbleICR", cia_ableicr, 0 },
+    { -24, "SetICR", nop0, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_ciaa_res = {
+    "ciaa.resource", 37, 1, 64, cia_funcs, sizeof(cia_funcs) / sizeof(cia_funcs[0])
+};
+const qrx_mos_libdef_t qrx_mos_ciab_res = {
+    "ciab.resource", 37, 1, 64, cia_funcs, sizeof(cia_funcs) / sizeof(cia_funcs[0])
 };

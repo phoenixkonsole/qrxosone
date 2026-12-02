@@ -774,12 +774,19 @@ static void reg_save(void)
 {
     if (!reg_write(REG_FILE)) reg_write(REG_FILE_OLD);     /* a read-only system disk */
 }
+static int key_exists(const char *p);
 static void reg_load(void)
 {
     FILE *old;
     if (g_loaded) return;
     g_loaded = 1;
     reg_read(REG_FILE);
+    {   /* keys every Windows has: COM servers register below them (IKernel.exe opens HKCR\CLSID) */
+        static const char *const std_keys[] = { "hkcr\\clsid", "hkcr\\interface", "hkcr\\typelib", "hkcr\\appid",
+                                                "hklm\\software\\classes", "hkcu\\software" };
+        size_t i;
+        for (i = 0; i < sizeof(std_keys) / sizeof(std_keys[0]); i++) if (!key_exists(std_keys[i])) key_known(std_keys[i]);
+    }
     {   /* Programs read the DirectX version from here. */
         static const char ver[] = "4.09.00.0904";
         static const uint8_t inst[] = { 0, 0, 0, 4, 0, 9, 0, 0 };  
@@ -1946,6 +1953,41 @@ static uint32_t bstr_new(qwin *w, uint32_t from, uint32_t chars)
     return m + 4u;
 }
 FN(ole_SysAllocStringLen) { return bstr_new(w, a[0], a[1]); }
+/* Type libraries: LoadTypeLib gives an ITypeLib that knows nothing, enough for a COM server's
+   -RegServer (InstallShield 6's IKernel.exe) to register it; RegisterTypeLib does nothing. */
+FN(tl_QI) { if (a[2]) WR32(a[2], a[0]); return 0; }
+FN(tl_AddRef) { UNUSED; return 1; }
+FN(tl_Release) { UNUSED; return 0; }
+FN(tl_zero) { UNUSED; return 0; }
+FN(tl_notimpl) { UNUSED; return 0x80004001u; }                /* E_NOTIMPL */
+FN(tl_GetLibAttr) {                                            /* TLIBATTR: guid, lcid, syskind, versions, flags */
+    uint32_t m = qw_alloc(w, 32), i;
+    for (i = 0; i < 32; i += 4) WR32(m + i, 0);
+    WR32(m + 20, 1);                                            /* SYS_WIN32 */
+    WR32(a[1], m);
+    return 0;
+}
+FN(tl_ReleaseTLibAttr) { if (a[1]) qw_free(w, a[1]); return 0; }
+FN(ole_LoadTypeLib) {                                          /* (file, ITypeLib **) */
+    static const struct { const char *n; } m[] = {
+        { "ITypeLib::QueryInterface" }, { "ITypeLib::AddRef" }, { "ITypeLib::Release" }, { "ITypeLib::GetTypeInfoCount" },
+        { "ITypeLib::GetTypeInfo" }, { "ITypeLib::GetTypeInfoType" }, { "ITypeLib::GetTypeInfoOfGuid" }, { "ITypeLib::GetLibAttr" },
+        { "ITypeLib::GetTypeComp" }, { "ITypeLib::GetDocumentation" }, { "ITypeLib::IsName" }, { "ITypeLib::FindName" },
+        { "ITypeLib::ReleaseTLibAttr" },
+    };
+    static uint32_t vt;
+    uint32_t o, i;
+    if (!vt) {
+        vt = qw_alloc(w, (uint32_t)(sizeof(m) / sizeof(m[0])) * 4u);
+        for (i = 0; i < sizeof(m) / sizeof(m[0]); i++) WR32(vt + i * 4u, qw_thunk(w, "oleaut32", m[i].n));
+    }
+    o = qw_alloc(w, 8);
+    WR32(o, vt); WR32(o + 4, 1);
+    WR32(a[1], o);
+    return 0;
+}
+FN(ole_RegisterTypeLib) { UNUSED; return 0; }
+FN(ole_LoadRegTypeLib) { if (a[4]) WR32(a[4], 0); return 0x8002801Du; }   /* TYPE_E_LIBNOTREGISTERED */
 FN(ole_SysAllocString) {
     uint32_t n = 0;
     if (!a[0]) return 0;
@@ -2279,6 +2321,45 @@ FN(c_StringFromGUID2) {
     for (i = 0; i <= n; i++) x86_wr16(C, a[1] + (uint32_t)i * 2, (uint16_t)(uint8_t)t[i]);
     return (uint32_t)n + 1;
 }
+/* GUID <-> "{...}" strings (InstallShield 6's IKernel.exe registers itself with them) */
+static int guid_text(qwin *w, uint32_t g, char t[40])
+{
+    uint8_t b[16];
+    int i;
+    for (i = 0; i < 16; i++) b[i] = x86_rd8(C, g + (uint32_t)i);
+    return snprintf(t, 40, "{%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+                    b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+FN(c_StringFromCLSID) {                                        /* (clsid, LPOLESTR *out): CoTaskMem */
+    char t[40];
+    int i, n = guid_text(w, a[0], t);
+    uint32_t m = qw_alloc(w, (uint32_t)(n + 1) * 2u);
+    for (i = 0; i <= n; i++) x86_wr16(C, m + (uint32_t)i * 2u, (uint16_t)(uint8_t)t[i]);
+    WR32(a[1], m);
+    return 0;
+}
+FN(c_CLSIDFromString) {                                        /* (LPCOLESTR, CLSID *): "{8-4-4-4-12}" */
+    char t[64];
+    unsigned v[11];
+    int i;
+    for (i = 0; i < 63; i++) { uint16_t ch = a[0] ? x86_rd16(C, a[0] + (uint32_t)i * 2u) : 0; t[i] = (char)ch; if (!ch) break; }
+    t[63] = 0;
+    if (sscanf(t, "{%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x}", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10]) != 11)
+        return 0x800401F3u;                                    /* CO_E_CLASSSTRING */
+    WR32(a[1], v[0]); x86_wr16(C, a[1] + 4, (uint16_t)v[1]); x86_wr16(C, a[1] + 6, (uint16_t)v[2]);
+    for (i = 0; i < 8; i++) x86_wr8(C, a[1] + 8u + (uint32_t)i, (uint8_t)v[3 + i]);
+    return 0;
+}
+FN(c_CoCreateGuid) {
+    uint32_t i;
+    for (i = 0; i < 16; i++) x86_wr8(C, a[0] + i, (uint8_t)(rand() >> 7));
+    x86_wr8(C, a[0] + 7, (uint8_t)((x86_rd8(C, a[0] + 7) & 0x0F) | 0x40));      /* version 4 */
+    x86_wr8(C, a[0] + 8, (uint8_t)((x86_rd8(C, a[0] + 8) & 0x3F) | 0x80));
+    return 0;
+}
+FN(c_ProgIDFromCLSID) { UNUSED; return 0x80040154u; }          /* REGDB_E_CLASSNOTREG */
+FN(c_CoTreatAsClass) { UNUSED; return 0; }
+
 /* An event or mutex nobody created: not found, what a program checks for its running twin. */
 FN(c_OpenEventA) { UNUSED; w->last_error = 2; return 0; }
 FN(c_DdeInitializeA) { if (a[0]) WR32(a[0], 1); return 0; }
@@ -2688,6 +2769,17 @@ const qhle qw_compat[] = {
     { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
     { "imm32", "ImmGetContext", 1, c_ok0 }, { "imm32", "ImmReleaseContext", 2, c_ok1 }, { "imm32", "ImmSetOpenStatus", 2, c_ok1 }, { "imm32", "ImmGetOpenStatus", 1, c_ok0 },
     { "imm32", "ImmAssociateContext", 2, c_ok0 }, { "imm32", "ImmNotifyIME", 4, c_ok1 }, { "imm32", "ImmGetDefaultIMEWnd", 1, c_ok0 },
+    { "oleaut32", "LoadTypeLib", 2, ole_LoadTypeLib }, { "oleaut32", "#161", 2, ole_LoadTypeLib },
+    { "oleaut32", "LoadTypeLibEx", 3, ole_LoadTypeLib }, { "oleaut32", "#183", 3, ole_LoadTypeLib },
+    { "oleaut32", "RegisterTypeLib", 3, ole_RegisterTypeLib }, { "oleaut32", "#163", 3, ole_RegisterTypeLib },
+    { "oleaut32", "UnRegisterTypeLib", 5, ole_RegisterTypeLib }, { "oleaut32", "#186", 5, ole_RegisterTypeLib },
+    { "oleaut32", "LoadRegTypeLib", 5, ole_LoadRegTypeLib }, { "oleaut32", "#162", 5, ole_LoadRegTypeLib },
+    { "oleaut32", "ITypeLib::QueryInterface", 3, tl_QI }, { "oleaut32", "ITypeLib::AddRef", 1, tl_AddRef }, { "oleaut32", "ITypeLib::Release", 1, tl_Release },
+    { "oleaut32", "ITypeLib::GetTypeInfoCount", 1, tl_zero }, { "oleaut32", "ITypeLib::GetTypeInfo", 3, tl_notimpl },
+    { "oleaut32", "ITypeLib::GetTypeInfoType", 3, tl_notimpl }, { "oleaut32", "ITypeLib::GetTypeInfoOfGuid", 3, tl_notimpl },
+    { "oleaut32", "ITypeLib::GetLibAttr", 2, tl_GetLibAttr }, { "oleaut32", "ITypeLib::GetTypeComp", 2, tl_notimpl },
+    { "oleaut32", "ITypeLib::GetDocumentation", 6, tl_notimpl }, { "oleaut32", "ITypeLib::IsName", 4, tl_notimpl },
+    { "oleaut32", "ITypeLib::FindName", 6, tl_notimpl }, { "oleaut32", "ITypeLib::ReleaseTLibAttr", 2, tl_ReleaseTLibAttr },
     { "oleaut32", "SysAllocString", 1, ole_SysAllocString }, { "oleaut32", "#2", 1, ole_SysAllocString }, { "oleaut32", "SysAllocStringLen", 2, ole_SysAllocStringLen }, { "oleaut32", "#4", 2, ole_SysAllocStringLen },
     { "oleaut32", "SysReAllocStringLen", 3, ole_SysReAllocStringLen }, { "oleaut32", "#5", 3, ole_SysReAllocStringLen }, { "oleaut32", "SysFreeString", 1, ole_SysFreeString }, { "oleaut32", "#6", 1, ole_SysFreeString },
     { "oleaut32", "SysStringLen", 1, ole_SysStringLen }, { "oleaut32", "#7", 1, ole_SysStringLen }, { "oleaut32", "VariantInit", 1, ole_VariantInit }, { "oleaut32", "#8", 1, ole_VariantInit },
@@ -2725,7 +2817,9 @@ const qhle qw_compat[] = {
     { "user32", "DdeCreateStringHandleA", 3, c_ok0 }, { "user32", "DdeFreeStringHandle", 2, c_ok1 },
     { "user32", "DdeNameService", 4, c_ok0 }, { "user32", "DdeConnect", 4, c_ok0 }, { "user32", "DdeGetLastError", 1, c_ok0 },
     { "comctl32", "#6", 4, c_ok0 }, { "comctl32", "#16", 12, c_ok0 }, { "comctl32", "#8", 13, c_ok0 },
-    { "ole32", "StringFromGUID2", 3, c_StringFromGUID2 }, { "ole32", "CoRegisterClassObject", 5, c_CoRegisterClassObject },
+    { "ole32", "StringFromGUID2", 3, c_StringFromGUID2 }, { "ole32", "StringFromCLSID", 2, c_StringFromCLSID },
+    { "ole32", "StringFromIID", 2, c_StringFromCLSID }, { "ole32", "CLSIDFromString", 2, c_CLSIDFromString }, { "ole32", "IIDFromString", 2, c_CLSIDFromString },
+    { "ole32", "CoCreateGuid", 1, c_CoCreateGuid }, { "ole32", "ProgIDFromCLSID", 2, c_ProgIDFromCLSID }, { "ole32", "CoTreatAsClass", 2, c_CoTreatAsClass }, { "ole32", "CoRegisterClassObject", 5, c_CoRegisterClassObject },
     { "ole32", "CoRevokeClassObject", 1, c_ok0 },
     /* ole32 */
     { "ole32", "CoLoadLibrary", 2, c_CoLoadLibrary }, { "ole32", "CoFreeLibrary", 1, c_CoFreeLibrary },

@@ -748,7 +748,10 @@ qrx_a64_t *qrx_a64_new(void)
     qrx_a64_t *j;
     if (getenv("QRX_PPC_NOJIT"))
         return NULL;
-    no_chain = getenv("QRX_PPC_NOCHAIN") != NULL;
+    /* off unless QRX_PPC_CHAIN is set: with chaining, BlueFox in QRX OS One 64 crashed in 3 of 7
+     * runs (AROS semaphores destroyed, once the engine itself inside translated code); without it
+     * 4 of 4 ran through.  test_chain.c finds no difference, the cause is open. */
+    no_chain = getenv("QRX_PPC_CHAIN") == NULL || getenv("QRX_PPC_NOCHAIN") != NULL;
     j = (qrx_a64_t *)calloc(1, sizeof(*j));
     if (!j)
         return NULL;
