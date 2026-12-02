@@ -39,7 +39,8 @@
 typedef struct {
     qec64_cpu cpu;
     uint64_t insns;
-    uint32_t ctl[5];    /* MOVEC: the 68030's SFC, DFC, CACR, CAAR, MSP (ISP is A7 here) */
+    uint32_t ctl[13];   /* MOVEC: SFC, DFC, CACR, CAAR, MSP (ISP is A7 here), and with the 68080 (a 68040
+                         * for MOVEC) TC, ITT0, ITT1, DTT0, DTT1, MMUSR, URP, SRP */
     /* the 68080's AMMX registers of each task slot (the PPC state has no room for them): the core
      * holds those of ammx_cur; run68 swaps when another task runs */
     struct { uint32_t dhi[8], b[8]; uint64_t e[24]; uint32_t process; } ammx[QRX_MOS_MAX_TASKS];
@@ -467,10 +468,12 @@ static int trap_code(qrx_mos_t *m, uint32_t vector, uint32_t pc)
 }
 
 /* MOVEC Rc,Rn / Rn,Rc with the 68000's control registers (the core itself has USP and VBR): the CPU
- * detection of programs and MMU tools. QRXOS3 is a 68030 (AttnFlags): SFC, DFC, CACR, CAAR, MSP
- * keep what is written (CACR reads 0: no caches to switch), ISP is A7. The 68040/060 registers
- * (TC, ITT/DTT, BUSCR, MMUSR, URP, SRP, PCR) are an illegal instruction on a 68030: the task's trap
- * code gets it (probing code catches it there); without one they read 0 and writes are ignored. */
+ * detection of programs and MMU tools. SFC, DFC, CACR, CAAR, MSP keep what is written (CACR reads 0:
+ * no caches to switch), ISP is A7. With the 68080 (AttnFlags 68040 and 68080) the 68040's MMU
+ * registers (TC, ITT0/1, DTT0/1, MMUSR, URP, SRP) keep what is written too (TC 0: the MMU is off);
+ * without it (QRX_OS3_NO68080=1, a 68030) they are an illegal instruction. BUSCR and PCR (68060) are
+ * always one: the task's trap code gets it (probing code catches it there); without one they read
+ * 0 and writes are ignored. */
 static int movec68(qrx_mos_t *m, os3_t *o, uint32_t pc)
 {
     qrx_ppc_state_t *s = &m->ppc.cpu;
@@ -491,8 +494,14 @@ static int movec68(qrx_mos_t *m, os3_t *o, uint32_t pc)
             *rp = s->gpr[QRX_M68_A(7)];
         s->pc = pc + 4u;
         return 1;
-    case 0x003: case 0x004: case 0x005: case 0x006: case 0x007: case 0x008:
-    case 0x805: case 0x806: case 0x807: case 0x808:
+    case 0x003: case 0x004: case 0x005: case 0x006: case 0x007:
+    case 0x805: case 0x806: case 0x807:
+        if (o->cpu.ac68080) {        /* AttnFlags say 68040: its MMU registers (TC 0: the MMU is off) */
+            slot = cr < 0x800 ? 5u + (cr - 3u) : 10u + (cr - 0x805u);
+            break;
+        }
+        /* fall through: not on a 68030 */
+    case 0x008: case 0x808:          /* BUSCR, PCR: 68060 only */
         if (trap_code(m, 4u, pc))    /* illegal instruction, at the MOVEC */
             return 1;
         if (!to_cr)

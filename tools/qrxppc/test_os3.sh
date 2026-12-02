@@ -37,11 +37,17 @@ else
     bad "cpu: $out"
 fi
 # movec: CPU detection with MOVEC (a 68030: SFC kept, CACR 0; PCR and TC trap as illegal instructions)
-out=$("$R" "$HERE/os3-tests/movec" 2>&1)
+out=$(QRX_OS3_NO68080=1 "$R" "$HERE/os3-tests/movec" 2>&1)
 if printf '%s\n' "$out" | grep -q "movec sfc 5 cacr 0 pcr 4 tc 4"; then
-    ok "movec (68030 control registers, 68040/060 ones through tc_TrapCode)"
+    ok "movec as a 68030 (SFC kept, CACR 0; PCR and TC through tc_TrapCode)"
 else
-    bad "movec: $out"
+    bad "movec 68030: $out"
+fi
+out=$("$R" "$HERE/os3-tests/movec" 2>&1)
+if printf '%s\n' "$out" | grep -q "movec sfc 5 cacr 0 pcr 4 tc 0"; then
+    ok "movec with the 68080 (TC a 68040 register, PCR through tc_TrapCode)"
+else
+    bad "movec 68080: $out"
 fi
 # libs: rexxsyslib (argstrings, RexxMsg), commodities (brokers, NBU_UNIQUE), lowlevel (joystick, GetKey)
 out=$("$R" "$HERE/os3-tests/libs" 2>&1)
