@@ -442,7 +442,7 @@ Jeder Lauf allein auf der Maschine.
 | Final Reality 1.01 | 67,56 Reality Marks | **44,45 Reality Marks** (2D 1,56, 3D 5,77, Bus 272) | Mittel 31, Median 31, 3–60 | 9,7 min |
 | 3DMark99 MAX (800×600×16) | 138 3DMarks | **1029 3DMarks**, 1556 CPU 3DMarks | Mittel 16, Median 12, 0,3–49 | 7,8 min |
 | 3DMark2000 (1024×768×16) | 83 3DMarks | **504 3DMarks** | Median 3; Mittel 43 wegen des Image-Quality-Vorlaufs ohne Zeichnen | 16,8 min |
-| 3DMark2001 SE (1024×768×32) | – | **398 3DMarks** | Median 5, Spieltests 0,2–13 | 11,7 min |
+| 3DMark2001 SE (1024×768×32, DXTC) | – | **496 3DMarks** | Median 6, Spieltests 0,3–13 | 8,8 min |
 
 Die Werte von 3DMark99 und 3DMark2000 in Echtzeit liegen sechs- bis achtmal über denen der virtuellen Uhr: Der Host
 interpretiert schneller als 10 MIPS. Final Reality liegt darunter, weil seine 2D-Tests fast nur
@@ -466,31 +466,45 @@ richtig als „Not supported by hardware“, weil die Engine keine Pixel Shader 
 
 ![Tests](screenshots/3dmark2001-qrxwin32-tests.jpg)
 
-Ergebnis in Echtzeit: **398 3DMarks**.
+Ergebnis in Echtzeit, mit den Standardeinstellungen (1024×768, 32 Bit, DXT-komprimierte Texturen):
+**496 3DMarks**.
 
 ![Ergebnis](screenshots/3dmark2001-qrxwin32-score-realtime.png)
 
 | Test | Wert |
 | --- | --- |
-| Game 1 Car Chase, Low / High Detail | 4,1 / 0,2 fps |
-| Game 2 Dragothic, Low / High Detail | 10,3 / 5,4 fps |
-| Game 3 Lobby, Low / High Detail | 7,8 / 3,2 fps |
-| Fill Rate Single / Multi-Texturing | 81,6 / 77,4 MTexel/s |
-| High Polygon Count, 1 / 8 Lichter | 4,9 / 4,4 MTriangles/s |
-| Vertex Shader | 7,1 fps |
-| Point Sprites | 505,3 MSprites/s (zu hoch, siehe unten) |
+| Game 1 Car Chase, Low / High Detail | 6,7 / 0,3 fps |
+| Game 2 Dragothic, Low / High Detail | 12,1 / 6,7 fps |
+| Game 3 Lobby, Low / High Detail | 9,1 / 3,9 fps |
+| Fill Rate Single / Multi-Texturing | 96,9 / 101,5 MTexel/s |
+| High Polygon Count, 1 / 8 Lichter | 5,6 / 5,5 MTriangles/s |
+| Vertex Shader | 8,5 fps |
+| Point Sprites | 2,9 MSprites/s |
 
-Bis zu diesem Lauf stand bei jedem Test „1.$ fps“. So schreibt Microsofts C-Bibliothek unendlich
-mit einer Nachkommastelle. 3DMark2001 misst die Dauer jedes Tests ein zweites Mal über
-`GetSystemTime` und `SystemTimeToFileTime` (Schutz gegen verstellte Zeitgeber), und dieser Wert ersetzt
-die Zeit des Testtimers. `SystemTimeToFileTime` war ein Stub mit festem Datum, die Dauer also 0,
-und Bilder durch 0 ergab unendlich. Jetzt rechnen `SystemTimeToFileTime` und `FileTimeToSystemTime`
-richtig, und die Systemzeit läuft mit der Programmuhr (Startzeit des Hosts plus Programmzeit), auf
-der virtuellen wie auf der echten Uhr.
+Der Weg dorthin:
 
-Offen: Ab etwa dem 1400. Bild bleiben die meisten Bilder schwarz (Fill Rate, High Polygon, Point
-Sprites), obwohl die Tests laufen; der Point-Sprite-Wert ist deshalb unrealistisch hoch. „Not run
-using default settings“ meldet 3DMark noch; welche Einstellung es meint, ist nicht geklärt.
+1. **Kein Score („1.$ fps“).** So schreibt Microsofts C-Bibliothek unendlich mit einer
+   Nachkommastelle. 3DMark2001 misst die Dauer jedes Tests ein zweites Mal über `GetSystemTime` und
+   `SystemTimeToFileTime` (Schutz gegen verstellte Zeitgeber), und dieser Wert ersetzt die Zeit des
+   Testtimers. `SystemTimeToFileTime` war ein Stub mit festem Datum, die Dauer also 0. Jetzt rechnen
+   `SystemTimeToFileTime` und `FileTimeToSystemTime` richtig, und die Systemzeit läuft mit der
+   Programmuhr (Startzeit des Hosts plus Programmzeit). Erster Score: 398.
+2. **„Not run using default settings“.** Die Voreinstellung von 3DMark2001 sind DXT1- und
+   DXT3-komprimierte Texturen. Die Engine kennt jetzt DXT1 bis DXT5 (`CheckDeviceFormat`, Blockgrößen
+   beim Sperren und Kopieren, Dekodierung beim Hochladen). Die komprimierten Texturen erzeugt das
+   Setup selbst: Es ruft `TextureCompressor.dll` auf, das `original-textures.ras` über Direct3D in ein
+   46 MB großes `textures.ras` umwandelt. Weil das InstallShield-6-Setup noch nicht läuft (siehe unten),
+   übernimmt das `tools/qrx86/retrobench/texconv-3dmark2001.c`, ein kleines Win32-Programm, das die
+   DLL genauso aufruft. Dafür brauchte die DLL `IDirect3DResource8::GetDevice` und
+   `d3d8!DebugSetMute`, 3DMarks D3DX danach `GetDirect3D`, `GetDisplayMode` und weitere Get-Methoden.
+3. **Schwarze Bilder ab dem Point-Sprite-Test.** Punktlisten (und Linien) zeichnete die Engine gar
+   nicht. Jetzt werden Punkte zu Quadraten (Größe, Skalierung, Sprite-Koordinaten), Linien zu ein Pixel
+   breiten Vierecken, und 65 535 Sprites in einem Aufruf in Teilen. Vorher kamen 505 MSprites/s heraus.
+4. **Render to Texture direkt.** Der Software-Renderer zeichnet bei `SetRenderTarget` auf eine Textur
+   jetzt in deren Pixel (mit eigenem Tiefenpuffer), statt das ganze Bild beiseite und zurück zu
+   kopieren (`qrx_hg_render_target`, optional; GL und Metal kopieren weiter).
+
+Offen: Car Chase High Detail liegt bei 0,3 fps, alle anderen Tests zwischen 4 und 12 fps.
 
 | Datei | Fehler |
 | --- | --- |
@@ -498,6 +512,7 @@ using default settings“ meldet 3DMark noch; welche Einstellung es meint, ist n
 | `win32/hle.c` | BIOS-ROM bei 0xC0000–0xFFFFF, nur lesbar (die Systeminfo liest das BIOS-Datum) |
 | `win32/dx.c` | Platzhalter für `CLSID_DirectMusic` (sonst hält 3DMark DirectX für Version 6), `DirectInput8Create` mit DirectInput-8-Geräten |
 | `full68k/qrx_hostapi_d3d.c` | Direct3D 8: `GetType`, `CreateVertexShader` mit Deklaration als FVF, `SetRenderTarget` auf Texturen, Hardware-T&L-Caps (8 Lichter) |
+| `full68k/qrx_hostapi_d3d.c` | DXT1–5, Punkt- und Linienlisten, `GetDevice`, `GetDirect3D`, `GetDisplayMode`, Render- und Texture-Stage-State-Caches, `GetTransform`, `MultiplyTransform`, `GetViewport`, State-Blocks, `CreateRenderTarget`, `CreateDepthStencilSurface`, `GetDesc` der Puffer, `GetContainer`; Render to Texture ohne Kopien |
 | `win32/user.c` | `SysListView32` im Report-Stil: Spalten, Zeilen und Texte werden gehalten und als Tabelle gezeichnet, mit `-v` protokolliert |
 | `win32/kernel.c`, `compat.c`, `extra.c` | `SystemTimeToFileTime`/`FileTimeToSystemTime` rechnen echt; `GetSystemTime`, `GetLocalTime` und `GetSystemTimeAsFileTime` folgen der Programmuhr. Vorher war jede Testdauer 0 und jedes Ergebnis unendlich |
 
@@ -513,8 +528,10 @@ bekommen über `QRX_CHILD_SCRIPT="name=skript;…"` eigene Skripte.
 | --- | --- |
 | Final Reality 1.01 (InstallShield 3) | installiert vollständig |
 | 3DMark99 MAX (WinZip-Selbstentpacker + InstallShield 5) | installiert vollständig; die Dateien gleichen der Handinstallation (plus `Uninst.isu`). Neu: Entpacker für WinZip-SFX (Deflate) in `win32/ne.c` |
-| 3DMark2000 (InstallShield-Webpaket, IS5) | alle Dateien und die Registry („Thank You for installing 3DMark2000!“); auf der letzten Seite (Registrierung über `_ISUSER.DLL`) stürzt die Engine nach „Next“ ab. Das Programm läuft danach |
+| 3DMark2000 (InstallShield-Webpaket, IS5) | installiert vollständig bis „Setup Complete“ (Bild unten). Vorher stürzte die Engine nach der Registrierungsseite ab: `_ISDEL.EXE` hatte ihre `_WUTL951.DLL` gelöscht, während sie lief. Jetzt halten laufende Programme und geladene DLLs eine Sperre, und Löschen, Umbenennen oder Schreiben schlägt fehl wie unter Windows |
 | 3DMark2001 SE (InstallShield 6) | Setup legt `IKernel.exe` an und startet es mit `-R`; danach will es die Engine als COM-Server in einem eigenen Prozess (`CoCreateInstance` 0x80040154). Prozessübergreifendes COM gibt es noch nicht |
+
+![3DMark2000-Setup](screenshots/3dmark2000-qrxwin32-setup-complete.png)
 
 Für die Installer neu: `LZCopy`, `VerInstallFileA` (legt den Zielordner an), `FindResourceExA/W`,
 `EnumFontFamiliesExA`, `winspool` (`EnumPrintersA`, `EnumPortsA`, `OpenPrinterA`),
