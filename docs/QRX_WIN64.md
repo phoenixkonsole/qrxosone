@@ -55,7 +55,45 @@ Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
 * **Threads, Netz, Grafik:** Echte Parallelität, Named Pipes für Mojo, Netz über Winsock/TLS
   und Grafik über D3D11 oder ANGLE/SwiftShader.
 
-## Spotify (Stand 2026-12-01)
+## Spotify (Stand 2026-12-02)
+
+![Spotify auf qrx-win64: die Login-Seite](qrx-win64-spotify-login.png)
+
+Spotify zeigt seine Login-Seite vollständig (Text, QR-Code, Schaltflächen, der Player dahinter) und
+erreicht `accounts.spotify.com`. Bewährt hat sich: GPU über ANGLE/SwiftShader initialisieren, aber
+rastern und zusammensetzen in Software:
+
+```
+QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
+    --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+    --disable-gpu-rasterization --disable-gpu-compositing \
+    --ipc-connection-timeout=3600 --force-device-scale-factor=1
+```
+
+* `--disable-gpu-rasterization --disable-gpu-compositing`: Skia rastert auf der CPU, Viz setzt in Software
+  zusammen und gibt über GDI aus. Mit GPU-Rasterung bzw. -Compositing auf SwiftShader fehlen Texte und
+  manche Ebenen zeigen nur ihre erste Zeile, senkrecht wiederholt (offen, siehe unten). Die Software-Wege
+  sind hier außerdem schneller: der Prozess ist fast im Leerlauf, sobald die Seite steht.
+* `--disable-gpu` geht nicht: Chromium 156 braucht dann trotzdem einen GPU-Kanal, `EstablishGpuChannel`
+  scheitert ohne GL (`GpuChannel: Failed to create SharedImageStub`) und wird endlos wiederholt.
+
+Was für das erste Bild nötig war (2026-12-01/02):
+
+* `GetHandleInformation`: Mojo fragt sie für Handles, die mit einer Nachricht kommen, und schloss ohne
+  sie den Kanal zum Renderer-Compositor gleich nach dem Aufbau; der Renderer bekam danach keine
+  BeginFrames mehr (`requestAnimationFrame` lief nie, Viz drosselte ihn als "unresponsive client").
+* `dwmapi`: `DWMWA_CLOAKED` wird beantwortet (vorher S_OK ohne Wert), `DwmGetCompositionTimingInfo`
+  meldet keine Komposition (60 Hz).
+* RDTSC ist eine Uhr für alle Threads (Perfettos Tracing prüft, dass sie nie zurückgeht).
+* DirectWrite: `IDWriteFactory3` und `CreateCustomFontCollection` (Skias Weg zu Webfonts).
+* Netz: `GetAdaptersAddresses` mit einem Adapter, `CoCreateInstance(NetworkListManager)` meldet
+  Internet (sonst "No internet connection detected (accounts:4)").
+
+Offen: GPU-Rasterung/-Compositing auf SwiftShader (siehe oben); Proxy-Sperren einzelner Spotify-Hosts in
+dieser Umgebung (`guc3-spclient`, `widget-content`); Webfonts von login.app.spotify.com scheitern noch an OTS
+("Unable to instantiate font face"), die Seite nimmt dann die Ersatzschrift.
+
+### Stand 2026-12-01
 
 ![Spotify auf qrx-win64](qrx-win64-spotify.png)
 
