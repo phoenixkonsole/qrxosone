@@ -614,7 +614,7 @@ DF(CheckDeviceFormat){
 
 /* ---- Direct3D 5, 6, 7: called through thunks from objects that live in the guest. */
 #define D3DL_ARGS x86cpu *c,const uint32_t *a
-typedef struct { uint32_t surface,gen; uint32_t hg; } LegacyTex;
+typedef struct { uint32_t surface,gen; uint32_t hg; uint32_t w,h,mem; } LegacyTex;
 #define LTEX_MAX 2048u
 static LegacyTex ltex[LTEX_MAX];
 static uint32_t ltex_n;
@@ -632,15 +632,21 @@ static inline uint32_t mask_expand(uint32_t v,uint32_t m){
 static uint32_t legacy_texture(x86cpu *c,uint32_t surface){
     if(!surface)return 0;
     uint32_t gen=x86_rd32(c,surface+28);
+    uint32_t w=x86_rd32(c,surface+8),h=x86_rd32(c,surface+12),pitch=x86_rd32(c,surface+16),bpp=x86_rd32(c,surface+20),mem=x86_rd32(c,surface+24);
     LegacyTex *t=NULL;
     for(uint32_t i=0;i<ltex_n;i++)if(ltex[i].surface==surface){t=&ltex[i];break;}
     if(!t){
-        if(ltex_n>=LTEX_MAX)return 0;
-        t=&ltex[ltex_n++];t->surface=surface;t->hg=0;t->gen=gen-1u;
+        /* full: the entries are reused in turn (3DMark 99 makes thousands of surfaces) */
+        static uint32_t evict;
+        if(ltex_n<LTEX_MAX)t=&ltex[ltex_n++];
+        else{t=&ltex[evict++%LTEX_MAX];if(t->hg)qrx_hg_texture_free(t->hg);}
+        t->surface=surface;t->hg=0;t->gen=gen-1u;
     }
-    if(t->hg&&t->gen==gen)return t->hg;
-    uint32_t w=x86_rd32(c,surface+8),h=x86_rd32(c,surface+12),pitch=x86_rd32(c,surface+16),bpp=x86_rd32(c,surface+20),mem=x86_rd32(c,surface+24);
+    /* A released surface's object can come back as a new surface at the same address and with
+       the same generation: its size and memory tell them apart. */
+    if(t->hg&&t->gen==gen&&t->w==w&&t->h==h&&t->mem==mem)return t->hg;
     if(!w||!h||w>4096||h>4096||!mem)return 0;
+    t->w=w;t->h=h;t->mem=mem;
     uint32_t rm=x86_rd32(c,surface+32),gm=x86_rd32(c,surface+36),bm=x86_rd32(c,surface+40),am=x86_rd32(c,surface+44);
     uint32_t ck_on=x86_rd32(c,surface+48),ck=x86_rd32(c,surface+52),pal=x86_rd32(c,surface+56);
     if(!rm&&!gm&&!bm){
