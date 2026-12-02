@@ -38,6 +38,7 @@
 typedef struct {
     qec64_cpu cpu;
     uint64_t insns;
+    uint32_t ctl[5];    /* MOVEC: the 68030's SFC, DFC, CACR, CAAR, MSP (ISP is A7 here) */
 } os3_t;
 
 static uint32_t be32(const uint8_t *p)
@@ -335,6 +336,69 @@ static void reached_magic(qrx_mos_t *m, uint32_t pc)
     regs_to_emul(m);
 }
 
+/* An exception for the task's tc_TrapCode (Task+50), as exec delivers it on a 68020/030: a format 0
+ * frame (SR, the PC, the vector offset) with the vector number as a long on top. 0: no trap code. */
+static int trap_code(qrx_mos_t *m, uint32_t vector, uint32_t pc)
+{
+    qrx_ppc_state_t *s = &m->ppc.cpu;
+    uint32_t tc = qrx_mos_rd32(m, m->process + 50u), sp = s->gpr[QRX_M68_A(7)];
+    if (!tc || tc >= m->mem_size)
+        return 0;
+    sp -= 8u;
+    qrx_mos_wr16(m, sp, (uint16_t)(0x2000u | (s->cr & 0x1Fu)));
+    qrx_mos_wr32(m, sp + 2u, pc);
+    qrx_mos_wr16(m, sp + 6u, (uint16_t)(vector * 4u));
+    sp -= 4u;
+    qrx_mos_wr32(m, sp, vector);
+    s->gpr[QRX_M68_A(7)] = sp;
+    s->pc = tc;
+    return 1;
+}
+
+/* MOVEC Rc,Rn / Rn,Rc with the 68000's control registers (the core itself has USP and VBR): the CPU
+ * detection of programs and MMU tools. QRXOS3 is a 68030 (AttnFlags): SFC, DFC, CACR, CAAR, MSP
+ * keep what is written (CACR reads 0: no caches to switch), ISP is A7. The 68040/060 registers
+ * (TC, ITT/DTT, BUSCR, MMUSR, URP, SRP, PCR) are an illegal instruction on a 68030: the task's trap
+ * code gets it (probing code catches it there); without one they read 0 and writes are ignored. */
+static int movec68(qrx_mos_t *m, os3_t *o, uint32_t pc)
+{
+    qrx_ppc_state_t *s = &m->ppc.cpu;
+    uint16_t op = qrx_mos_rd16(m, pc), e = qrx_mos_rd16(m, pc + 2u);
+    unsigned rn = (e >> 12) & 15u, cr = e & 0xFFFu, slot;
+    uint32_t *rp = &s->gpr[rn < 8 ? QRX_M68_D(rn) : QRX_M68_A(rn - 8)];
+    int to_cr = op & 1;
+    switch (cr) {
+    case 0x000: slot = 0; break;     /* SFC */
+    case 0x001: slot = 1; break;     /* DFC */
+    case 0x002: slot = 2; break;     /* CACR */
+    case 0x802: slot = 3; break;     /* CAAR */
+    case 0x803: slot = 4; break;     /* MSP */
+    case 0x804:                      /* ISP: the one stack */
+        if (to_cr)
+            s->gpr[QRX_M68_A(7)] = *rp;
+        else
+            *rp = s->gpr[QRX_M68_A(7)];
+        s->pc = pc + 4u;
+        return 1;
+    case 0x003: case 0x004: case 0x005: case 0x006: case 0x007: case 0x008:
+    case 0x805: case 0x806: case 0x807: case 0x808:
+        if (trap_code(m, 4u, pc))    /* illegal instruction, at the MOVEC */
+            return 1;
+        if (!to_cr)
+            *rp = 0;
+        s->pc = pc + 4u;
+        return 1;
+    default:
+        return 0;
+    }
+    if (to_cr)
+        o->ctl[slot] = slot < 2 ? (*rp & 7u) : *rp;
+    else
+        *rp = slot == 2 ? 0u : o->ctl[slot];
+    s->pc = pc + 4u;
+    return 1;
+}
+
 static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
 {
     os3_t *o = (os3_t *)m->cpu68;
@@ -417,6 +481,8 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
             s->gpr[QRX_M68_A(7)] = sp + ((fv >> 12) == 2 ? 12u : 8u);
             return QRX_PPC_OK;
         }
+        if ((qrx_mos_rd16(m, (uint32_t)c->fault_pc) & 0xFFFEu) == 0x4E7Au && movec68(m, o, (uint32_t)c->fault_pc))
+            return QRX_PPC_OK;
         qrx_mos_stop(m, "68k: instruction %04x %04x at 0x%08x is not supported",
                      qrx_mos_rd16(m, (uint32_t)c->fault_pc), qrx_mos_rd16(m, (uint32_t)c->fault_pc + 2u),
                      (uint32_t)c->fault_pc);
@@ -426,19 +492,8 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
          * exception frame (format 0: SR, the PC after the TRAP, vector offset) with the trap
          * number as a long on top; it ends with RTE (emulated above). Blitz Basic programs run
          * their supervisor code this way. */
-        uint32_t tc = qrx_mos_rd32(m, m->process + 50u), sp = s->gpr[QRX_M68_A(7)];
-        if (!tc || tc >= m->mem_size) {
+        if (!trap_code(m, 32u + c->trap_number, s->pc))
             qrx_mos_stop(m, "68k: TRAP #%u at 0x%08x (no tc_TrapCode)", c->trap_number, (uint32_t)c->pc);
-            return QRX_PPC_OK;
-        }
-        sp -= 8u;
-        qrx_mos_wr16(m, sp, (uint16_t)(0x2000u | (s->cr & 0x1Fu)));
-        qrx_mos_wr32(m, sp + 2u, s->pc);
-        qrx_mos_wr16(m, sp + 6u, (uint16_t)((32u + c->trap_number) * 4u));
-        sp -= 4u;
-        qrx_mos_wr32(m, sp, 32u + c->trap_number);
-        s->gpr[QRX_M68_A(7)] = sp;
-        s->pc = tc;
         return QRX_PPC_OK;
     }
     case QEC64_DIVIDE_ZERO:

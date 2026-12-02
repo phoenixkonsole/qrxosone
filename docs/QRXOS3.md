@@ -142,6 +142,15 @@ AmiBench 2.0 (Aminet util/moni) finds the FPU and runs its FPU test, on the host
 through the door; the F-line stops of the Aminet uploads of November (AmiQuake, AmiQuake2, LayView,
 AAText) are gone.
 
+## MOVEC: CPU detection
+
+Programs and MMU tools find the CPU by MOVEC (StoneBench `movec pcr,d0`, MMULib `movec cacr,d2`).
+QRXOS3 is a 68030 (AttnFlags 0x37 with the FPU): SFC, DFC, CAAR and MSP keep what is written, CACR
+reads 0 (no caches to switch), ISP is A7 (one stack), USP and VBR are the core's own. The 68040/060
+registers (TC, ITT0/1, DTT0/1, BUSCR, MMUSR, URP, SRP, PCR) are an illegal instruction on a 68030:
+the task's tc_TrapCode gets vector 4 at the MOVEC, as probing code expects; without trap code they
+read 0 and writes are ignored. PMOVE (68030 MMU, F-line coprocessor 0) is not emulated.
+
 ## RAM above 2 GB
 
 The screenshot runs on AROS 64 rebuilt from this branch with `aros-5b5fd4c-qrx-m68k64.patch` as of
@@ -189,6 +198,7 @@ C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
 | `os3-tests/hello` (vasm, 68020) | Runs on the host and in QRX OS One 64, through the door and without it |
 | `os3-tests/reaction` (vasm) | window.class, layout.gadget, button.gadget, label.image; WM_OPEN through h_Entry: on the host (headless picture) and on QRXDesktop in QRX OS One 64 |
 | `os3-tests/libload` (vasm) | a 68k library from `PROGDIR:Libs`: RomTag, auto-init, InitStruct, its functions |
+| `os3-tests/movec` (vasm) | MOVEC as CPU detection uses it: a 68030's SFC/DFC/CACR/CAAR/MSP/ISP; PCR, TC and the other 68040/060 registers as an illegal instruction to tc_TrapCode (without one they read 0) |
 | Hangar 0.24.0 (Aminet) | 68k MUI on Zune: main window and requester on QRXDesktop ([screenshot](screenshots/qrxos3-hangar-qrxdesktop.png)) |
 | CrylicEdit 1.4, SkinPrefs (SkinPatch 1.3) | run on QRXDesktop ([screenshot](screenshots/qrxos3-skinprefs-crylicedit.png)) |
 | `os3-tests/libs` (vasm) | rexxsyslib, commodities (a second unique broker gets CBERR_DUP), lowlevel |

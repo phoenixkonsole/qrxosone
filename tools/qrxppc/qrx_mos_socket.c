@@ -368,6 +368,27 @@ static uint32_t s_accept(qrx_mos_t *m)
     return (uint32_t)fd;
 }
 
+/* 1 when the socket can be written now (a connect has finished), 0 when not yet, -1 on error */
+static int writable_now(int fd)
+{
+#ifdef __AROS__
+    unsigned long lw[MAX_SOCK / 64];
+    struct { struct timeval tv; uint32_t pad[2]; } t0;
+    memset(lw, 0, sizeof(lw));
+    memset(&t0, 0, sizeof(t0));
+    lw[fd / 64] |= 1UL << (fd % 64);
+    return WaitSelect(fd + 1, NULL, (fd_set *)lw, NULL, &t0.tv, NULL) > 0 ? 1 : 0;
+#else
+    fd_set w;
+    struct timeval tv = { 0, 0 };
+    int n;
+    FD_ZERO(&w);
+    FD_SET(fd, &w);
+    n = select(fd + 1, NULL, &w, NULL, &tv);
+    return n < 0 ? -1 : n > 0;
+#endif
+}
+
 static uint32_t s_connect(qrx_mos_t *m)
 {
     sock_t *s = st(m);
@@ -383,8 +404,33 @@ static uint32_t s_connect(qrx_mos_t *m)
         qrx_mos_log(m, "connect on %d: errno %d", fd, e);
     if (e == 56 && !s->guest_nbio[fd])      /* EISCONN: the connect run again found it done */
         return 0;
-    if (s->guest_nbio[fd] || (e != 36 && e != 37))
+    if (e != 36 && e != 37)
         return set_errno(m, e), 0xFFFFFFFFu;
+    if (s->guest_nbio[fd]) {
+        /* A non-blocking connect: until the host's sockets became non-blocking it completed at
+         * once, and BlueFox (NSPR) depends on that; it never asks for the socket's writability
+         * afterwards (no write set in any WaitSelect).  So wait for a short while, as the
+         * blocking host socket did, and only report it in progress when that is not enough. */
+        unsigned k;
+        for (k = 0; k < 250; k++) {
+            int w = writable_now(fd);
+            if (w > 0) {
+                int err = 0;
+                socklen_t el = sizeof(err);
+                getsockopt(fd, SOL_SOCKET, SO_ERROR, (void *)&err, &el);
+                if (err)
+                    return set_errno(m, bsd_errno(err)), 0xFFFFFFFFu;
+                return 0;
+            }
+            if (w < 0)
+                break;
+            {
+                struct timespec ts = { 0, 2000000L };   /* 2 ms, at most half a second */
+                nanosleep(&ts, NULL);
+            }
+        }
+        return set_errno(m, e), 0xFFFFFFFFu;
+    }
     /* a blocking connect in progress: wait until the socket is writable */
     {
 #ifdef __AROS__
