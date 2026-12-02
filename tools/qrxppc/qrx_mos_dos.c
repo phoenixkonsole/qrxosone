@@ -1106,7 +1106,14 @@ static uint32_t d_examine(qrx_mos_t *m)
     const char *nm;
     if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
-    fflush(NULL);   /* files open for writing: their size is up to date */
+    {   /* this file open for writing here: its size up to date (only these streams: flushing
+         * all of the C library's streams took every stream's lock on AROS) */
+        uint32_t i;
+        for (i = 0; i < QRX_MOS_MAX_FILES; i++)
+            if (m->files[i].used && !m->files[i].is_std && m->files[i].host &&
+                strcmp(m->files[i].host, l->path) == 0)
+                fflush(m->files[i].fp);
+    }
     if (stat(l->path, &st) != 0)
         return set_err(m, errno_to_dos(errno)), 0;
     nm = base_name(l->name);

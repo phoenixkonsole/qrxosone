@@ -1347,6 +1347,10 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
         int was = m->trace;
         if (!was && m->tracelib[0] && strstr(m->tracelib, lib->def->name))
             m->trace = 1;
+        if (!was && m->trace_left > 0 && m->cur == m->trace_task) {
+            m->trace = 1;
+            m->trace_left--;
+        }
         if (m->trace && f->sysv)
             qrx_mos_log(m, "%s/%s (SysV) r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x",
                         lib->def->name, f->name, QRX_R(4), QRX_R(5), QRX_R(6), QRX_R(7), QRX_R(8));
@@ -1582,7 +1586,11 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
     for (i = 1; i < QRX_MOS_MAX_TASKS; i++)
         if (m->tasks[i].state == QRX_MOS_TASK_FREE)
             break;
-    if (i == QRX_MOS_MAX_TASKS || !code)
+    if (i == QRX_MOS_MAX_TASKS) {
+        qrx_mos_log(m, "new task \"%s\": all %u task slots in use", name ? name : "", QRX_MOS_MAX_TASKS);
+        return 0;
+    }
+    if (!code)
         return 0;
     if ((qrx_mos_rd16(m, code) & 0xFFF0u) == 0xFF00u)
         func = qrx_mos_rd32(m, code + 4);   /* EmulLibEntry */

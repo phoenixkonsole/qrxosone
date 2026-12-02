@@ -1550,6 +1550,10 @@ static uint32_t f_opendevice(qrx_mos_t *m)
         qrx_mos_log(m, "OpenDevice(\"ahi.device\", %u)%s", QRX_D(0),
                     qrx_mos_ahi_board() ? ": the board's audio ring" : ": silent (no board)");
         qrx_mos_wr8(m, io + 31, 0);
+        if (qrx_mos_env_on("QRX_AHI_DEBUG")) {   /* what the program does next with the device */
+            m->trace_task = m->cur;
+            m->trace_left = 400;
+        }
         return 0;
     }
     if (strcmp(name, "timer.device") == 0) {
