@@ -35,6 +35,8 @@ typedef struct {
 } chan;
 
 static chan ch[16];
+static unsigned irq_pend;   /* Paula channels whose interrupt is due (raised outside the mixer) */
+static int in_irq;
 static uint16_t dmacon = 0x0200, dmacon2;   /* DMAEN is on, as the system leaves it */
 static uint64_t last_us;
 
@@ -80,6 +82,27 @@ static void load(qrx_mos_t *m, unsigned n)
     }
     if (!c->ptr || c->ptr >= m->mem_size || c->len_bytes > m->mem_size - c->ptr)
         c->len_bytes = 0;
+    if (n < 4 && !c->arne)
+        irq_pend |= 1u << n;        /* Paula: the buffer is latched, the registers are free again */
+}
+
+/* the due audio interrupts (not nested: a handler that starts DMA gets its next one later) */
+static void irq_run(qrx_mos_t *m)
+{
+    unsigned n;
+    if (in_irq || !irq_pend)
+        return;
+    in_irq = 1;
+    for (n = 0; n < 4; n++)
+        if (irq_pend & (1u << n)) {
+            int r = qrx_os3_paula_irq(m, n);
+            if (r < 0)
+                break;                          /* not now: still due */
+            irq_pend &= ~(1u << n);
+            if (r)
+                qrx_os3_audio_regs(m);
+        }
+    in_irq = 0;
 }
 
 /* DMACON / DMACON2 written since the last look: set or clear, then the word is cleared. Also called
@@ -155,6 +178,7 @@ static void mix(qrx_mos_t *m, unsigned n, int32_t *acc, uint32_t frames)
                 return;
             }
             load(m, n);                         /* the next buffer from the registers */
+            irq_run(m);                         /* (its interrupt queues the one after) */
             if (!c->len_bytes)
                 return;
             off = 0;
@@ -220,8 +244,10 @@ void qrx_os3_audio_tick(qrx_mos_t *m)
     else
         want = last_us ? (uint32_t)((t - last_us) * OUT_HZ / 1000000u) : 0;   /* no board: keep time */
     last_us = t;
-    if (!active || !want)
+    if (!active || !want) {
+        irq_run(m);                             /* (a channel started: its first interrupt) */
         return;
+    }
     if (want > CHUNK)
         want = CHUNK;
     {
@@ -234,4 +260,5 @@ void qrx_os3_audio_tick(qrx_mos_t *m)
             buf[i] = (uint32_t)(uint16_t)clip(acc[2 * i]) << 16 | (uint16_t)clip(acc[2 * i + 1]);
     }
     qrx_mos_ahi_raw_push(buf, want);
+    irq_run(m);
 }

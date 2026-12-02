@@ -476,6 +476,7 @@ uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n);
 /* qrx_os3_audio.c: Paula and Arne, mixed into the ring as time goes by */
 void qrx_os3_audio_tick(qrx_mos_t *m);
 void qrx_os3_audio_regs(qrx_mos_t *m);   /* DMACON written: channels start or stop */
+int qrx_os3_paula_irq(qrx_mos_t *m, unsigned n);   /* qrx_os3.c: AUDn's SetIntVector handler */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;
@@ -485,7 +486,8 @@ extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
-void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);   /* QRXOS3: SAGA's chunky display */
+void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
+void qrx_mos_gui_planar(qrx_mos_t *m);   /* QRXOS3: planar screens the program writes itself */   /* QRXOS3: SAGA's chunky display */
 int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);

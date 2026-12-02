@@ -94,6 +94,9 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
         qrx_mos_wr16(m, 0xDFF3FCu, 0x050Cu);
     o->chip_t0 = now_us();
 }
+/* SetIntVector's audio interrupts AUD0-AUD3 (struct Interrupt) */
+static uint32_t aud_vec[4];
+
 /* one interrupt server (struct Interrupt) as exec calls it: A1 is_Data, A5 is_Code, A6 SysBase */
 static void call_server(qrx_mos_t *m, uint32_t is)
 {
@@ -107,6 +110,42 @@ static void call_server(qrx_mos_t *m, uint32_t is)
         qrx_mos_call_68k(m, regs[13], regs);
     if (o->chipset)
         qrx_os3_audio_regs(m);              /* what the handler did to the audio DMA */
+}
+
+/* Paula's audio interrupt of channel n (qrx_os3_audio.c, when the channel took its next buffer):
+ * the handler as exec's interrupt dispatcher calls it, A0 the custom chips, A1 is_Data, A5 is_Code,
+ * D1 the request bit, A6 SysBase. Players set the following buffer's pointer and length in it. */
+int qrx_os3_paula_irq(qrx_mos_t *m, unsigned n)
+{
+    os3_t *o = (os3_t *)m->cpu68;
+    uint32_t is = n < 4 ? aud_vec[n] : 0, regs[15] = { 0 };
+    if (!is || !qrx_mos_rd32(m, is + 18u))
+        return 0;
+    if (o->in_vbl || m->depth)
+        return -1;                          /* inside another handler or a call: later */
+    o->in_vbl = 1;
+    regs[1] = 1u << (7 + n);
+    regs[8] = 0xDFF000u;
+    regs[9] = qrx_mos_rd32(m, is + 14u);
+    regs[13] = qrx_mos_rd32(m, is + 18u);
+    regs[14] = m->sysbase;
+    {
+        uint32_t r;
+        /* INTREQR ($DFF01E) and INTENAR ($DFF01C) as the handler reads them: this request, enabled */
+        qrx_mos_wr16(m, 0xDFF01Eu, (uint16_t)regs[1]);
+        qrx_mos_wr16(m, 0xDFF01Cu, (uint16_t)(qrx_mos_rd16(m, 0xDFF01Cu) | 0x4000u | regs[1]));
+        r = qrx_mos_call_68k(m, regs[13], regs);
+        o->in_vbl = 0;
+        qrx_mos_wr16(m, 0xDFF01Eu, 0);
+        static int dbg = -1;
+        static unsigned cnt;
+        if (dbg < 0)
+            dbg = qrx_mos_env_on("QRX_OS3_AUDIODEBUG");
+        if (dbg && cnt++ < 40)
+            qrx_mos_log(m, "audio: AUD%u interrupt %08x (code %08x) -> %08x, exited %d %s", n, is, regs[13], r,
+                        m->exited, m->error);
+    }
+    return 1;
 }
 
 /* The CIA timers with an interrupt (ciaa/ciab.resource AddICRVector): each fires every latch
@@ -283,6 +322,7 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
     o->chip_last = t;
     /* SAGA's write-only registers read back at $DFE000 (programs save GFXMODE and the pointer so) */
     memcpy(m->mem + 0xDFE000u, m->mem + 0xDFF000u, 0x200u);
+    qrx_mos_gui_planar(m);
     fb = qrx_mos_rd32(m, 0xDFF1ECu);
     if (fb) {
         qrx_mos_gui_saga(m, fb, qrx_mos_rd16(m, 0xDFF1F4u), (int16_t)qrx_mos_rd16(m, 0xDFF1E6u));
@@ -741,6 +781,9 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     if (time_up(m, o))
         return QRX_PPC_OK;                  /* (m->exited: the loop ends with the message) */
     vbl_run(m, o);
+    /* the chips' clock, before the task's registers go into the core: an audio interrupt the
+     * mixer raises runs 68k code of its own in between */
+    chipset_tick(m, o);
     if (s->gpr[QRX_M68_PENDING] && s->gpr[1] == 1u) {
         /* Forbid, Permit, Disable, Enable: every register as it was (Blitz Basic relies on it) */
         s->gpr[QRX_M68_PENDING] = 0;
@@ -781,7 +824,6 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         memcpy(c->e, o->ammx[k].e, sizeof c->e);
         o->ammx_cur = k;
     }
-    chipset_tick(m, o);
     {   /* QRX_OS3_SAMPLE=1 (also in ENV:): where the program is, every 5 s, into the log */
         static int on = -1;
         static uint64_t next;
@@ -1109,6 +1151,15 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
             return 1;
         }
+        case -162: {   /* SetIntVector(D0 intNumber, A1 interrupt): Paula's audio interrupts (7-10) */
+            uint32_t num = s->gpr[QRX_M68_D(0)];
+            *r = 0;
+            if (num >= 7u && num <= 10u) {
+                *r = aud_vec[num - 7u];
+                aud_vec[num - 7u] = s->gpr[QRX_M68_A(1)];
+            }
+            return 1;
+        }
         case -168:     /* AddIntServer(D0 intNumber, A1 interrupt): the vertical blank ones run */
         case -174: {   /* RemIntServer */
             os3_t *o = (os3_t *)m->cpu68;
@@ -1359,6 +1410,14 @@ int qrx_os3_init(qrx_mos_t *m)
         m->idle_pump = os3_idle;
     qrx_mos_reqtools_init(m);
     qrx_mos_input_devices(m);
+    {   /* GfxBase: ChipRevBits0 (236) the AGA chips (as a Vampire, whose SAGA is AGA compatible);
+         * DisplayFlags (206) PAL. OpenLara picks its 24-bit palette on AGA, 12-bit colours else. */
+        uint32_t gfx = qrx_mos_find_lib(m, "graphics.library", 0);
+        if (gfx) {
+            qrx_mos_wr8(m, gfx + 236u, 0x0F);   /* GFXF_HR_AGNUS | HR_DENISE | AA_ALICE | AA_LISA */
+            qrx_mos_wr16(m, gfx + 206u, 4);     /* PAL */
+        }
+    }
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
         qrx_os3_math_init(m);
     {
