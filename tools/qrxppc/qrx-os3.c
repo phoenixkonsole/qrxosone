@@ -114,6 +114,8 @@ int main(int argc, char **argv)
             nojit = 1;
         else if (strcmp(argv[i], "--stats") == 0)
             stats = 1;
+        else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc)
+            qrx_os3_seconds = (uint32_t)strtoul(argv[++i], NULL, 10);   /* end the program after so long */
         else if (strcmp(argv[i], "--mem") == 0 && i + 1 < argc)
             mem_mb = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc)
