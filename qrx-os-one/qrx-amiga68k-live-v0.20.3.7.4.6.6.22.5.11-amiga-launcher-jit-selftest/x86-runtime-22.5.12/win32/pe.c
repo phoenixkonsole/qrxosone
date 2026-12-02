@@ -80,7 +80,7 @@ static int g_native_crt;
 int qw_is_hle_dll(const char *dll)
 {
     static const char *hle[] = { "lz32", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll",
-                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", NULL };
+                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "winspool", NULL };
     char n[64];
     size_t k;
     int i;
@@ -137,6 +137,26 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         FILE *f;
         qw_fs_map(w, name, out, max);
         if ((f = fopen(out, "rb"))) { fclose(f); return 1; }
+        {   /* the folder as mapped, the name in any case (ZDATAI51.DLL is ZDataI51.dll on disk:
+               the InstallShield 5 engine) */
+            char fdir[1024];
+            const char *bs = strrchr(out, '/');
+            if (bs && (size_t)(bs - out) < sizeof(fdir)) {
+                DIR *fd;
+                memcpy(fdir, out, (size_t)(bs - out)); fdir[bs - out] = 0;
+                if ((fd = opendir(fdir)) != NULL) {
+                    struct dirent *fe;
+                    while ((fe = readdir(fd)) != NULL) {
+                        char low[256];
+                        size_t k;
+                        for (k = 0; fe->d_name[k] && k < 255; k++) low[k] = (char)tolower((unsigned char)fe->d_name[k]);
+                        low[k] = 0;
+                        if (!strcmp(low, want)) { snprintf(out, max, "%s/%s", fdir, fe->d_name); closedir(fd); return 1; }
+                    }
+                    closedir(fd);
+                }
+            }
+        }
     }
     if (sl) { size_t L = (size_t)(sl - w->exe_path); if (L >= sizeof(dir)) return 0; memcpy(dir, w->exe_path, L); dir[L] = 0; }
     else {

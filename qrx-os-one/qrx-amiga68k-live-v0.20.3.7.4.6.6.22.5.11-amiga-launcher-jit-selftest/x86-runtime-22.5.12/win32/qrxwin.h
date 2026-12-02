@@ -387,6 +387,8 @@ uint32_t qw_data_import(qwin *w, const char *dll, const char *name);
 uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wchar16 *title, uint32_t type);
 /* The host GPU's pixels drawn so far (set when the host 3D APIs run in-process), or NULL. */
 extern uint64_t (*qw_gpu_pixels)(void);
+extern uint64_t (*qw_gpu_frames)(void);       /* the host GPU's presented frames, or NULL */
+uint64_t qw_real_us(void);                    /* a monotonic real-time clock in microseconds */
 extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */

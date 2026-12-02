@@ -439,6 +439,7 @@ extern const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
+extern const qrx_mos_libdef_t qrx_mos_console_dev;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 
 
@@ -486,6 +487,8 @@ extern uint32_t qrx_mos_nextra;
 void qrx_mos_dos_init(qrx_mos_t *m);
 /* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
+/* the host path of an Amiga path, as dos.library resolves it (1 if it could) */
+int qrx_mos_dos_host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size);
 /* qrx_mos_gui.c: a public screen name as QRX OS One 64 has it ("Workbench" -> the default, NULL) */
 const char *qrx_mos_pubscreen_name(const char *name);
 void qrx_mos_dos_cleanup(qrx_mos_t *m);

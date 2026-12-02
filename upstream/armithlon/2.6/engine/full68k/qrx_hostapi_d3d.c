@@ -172,7 +172,10 @@ static void fill_caps(x86cpu *c,uint32_t caps){
     for(uint32_t i=0;i<size;i+=4)x86_wr32(c,caps+i,0);
     x86_wr32(c,caps,1);                       /* D3DDEVTYPE_HAL */
     x86_wr32(c,caps+20,0x80000001u);          /* PresentationIntervals: ONE, IMMEDIATE */
-    x86_wr32(c,caps+28,0x000807C0u);          /* DevCaps: TL vertices and textures in any memory, DRAWPRIM, HWRASTERIZATION */
+    /* DevCaps: TL vertices and textures in any memory, DRAWPRIM, HWRASTERIZATION, and hardware
+       transform and lighting as a GeForce2 has it (no vertex shaders): 3DMark2001 then draws its
+       game tests with the fixed-function pipeline instead of shaders. */
+    x86_wr32(c,caps+28,0x000807C0u|0x00010000u);
     x86_wr32(c,caps+36,0x00000020u|0x00000002u);
     x86_wr32(c,caps+40,0xFFu);                /* ZCmpCaps */
     x86_wr32(c,caps+44,0x1FFFu);              /* SrcBlendCaps */
@@ -187,6 +190,8 @@ static void fill_caps(x86cpu *c,uint32_t caps){
     x86_wr32(c,caps+108,1u);                  /* MaxAnisotropy */
     x86_wr32(c,caps+144,0x00FFFFFFu);         /* TextureOpCaps */
     x86_wr32(c,caps+148,2u);x86_wr32(c,caps+152,2u);       /* MaxTextureBlendStages, MaxSimultaneousTextures */
+    x86_wr32(c,caps+156,0x0000003Bu);         /* VertexProcessingCaps: TEXGEN, MATERIALSOURCE7, DIRECTIONALLIGHTS, POSITIONALLIGHTS, LOCALVIEWER */
+    x86_wr32(c,caps+160,8u);                  /* MaxActiveLights */
     x86_wr32(c,caps+180,0xFFFFu);             /* MaxPrimitiveCount */
     x86_wr32(c,caps+184,0xFFFFu);             /* MaxVertexIndex */
     x86_wr32(c,caps+188,1u);                  /* MaxStreams */
@@ -228,6 +233,62 @@ DF(Direct3DCreate8){
 }
 /* ---- device */
 DF(BeginEnd){NOARGS;return D3D_OK;}
+/* Render to texture (SetRenderTarget with a texture's surface) on a host that draws into one
+   target: the picture so far is kept aside, the texture's draws go to the target's top-left
+   corner, and on the way back that corner becomes the texture and the kept picture returns.
+   3DMark2001 renders its reflections and the car chase's shadows so. */
+static bool rtt_on;
+static uint32_t rtt_obj,rtt_w,rtt_h,rtt_save;
+static uint8_t *rtt_read(unsigned *w,unsigned *h){
+    uint8_t *f=NULL;
+    if(!qrx_hg_read_target(NULL,w,h)||!*w||!*h)return NULL;
+    if(!(f=malloc((size_t)*w**h*4u)))return NULL;
+    if(!qrx_hg_read_target(f,w,h)){free(f);return NULL;}
+    return f;
+}
+static void rtt_finish(void){
+    unsigned fw=0,fh=0;
+    uint8_t *f=rtt_read(&fw,&fh);
+    if(f&&rtt_obj&&objs[rtt_obj].hg){
+        uint32_t w=rtt_w<fw?rtt_w:fw,h=rtt_h<fh?rtt_h:fh;
+        uint8_t *t=malloc((size_t)rtt_w*rtt_h*4u);
+        if(t){
+            memset(t,0,(size_t)rtt_w*rtt_h*4u);
+            for(uint32_t y=0;y<h;y++)memcpy(t+(size_t)y*rtt_w*4u,f+(size_t)y*fw*4u,(size_t)w*4u);
+            objs[rtt_obj].hg=qrx_hg_texture(objs[rtt_obj].hg,rtt_w,rtt_h,t,true,true,true);
+            free(t);
+        }
+    }
+    free(f);
+}
+static void rtt_restore(void){
+    QRXHGState q;qrx_hg_state_default(&q);
+    q.depth_test=false;q.depth_write=false;q.texture=rtt_save;q.env=HG_ENV_REPLACE;q.cull=HG_CULL_NONE;
+    QRXHGVertex v[6]={{-1,1,0,1,0,0,1,1,1,1},{1,1,0,1,1,0,1,1,1,1},{1,-1,0,1,1,1,1,1,1,1},
+                      {-1,1,0,1,0,0,1,1,1,1},{1,-1,0,1,1,1,1,1,1,1},{-1,-1,0,1,0,1,1,1,1,1}};
+    if(rtt_save)qrx_hg_triangles(&q,v,6);
+}
+DF(SetRenderTarget){
+    /* this, render target surface, depth surface (D3D8); D3D9: this, index, surface */
+    uint32_t so=is8?a[1]:a[2],sh=so?HANDLE(so):0,tex=0;
+    ensure_state();
+    if(sh&&objs[sh].kind==4&&objs[sh].parent&&objs[objs[sh].parent].kind==3)tex=objs[sh].parent;
+    if(tex){
+        if(rtt_on)rtt_finish();
+        else{
+            unsigned fw=0,fh=0;
+            uint8_t *f=rtt_read(&fw,&fh);
+            if(f){rtt_save=qrx_hg_texture(rtt_save,fw,fh,f,false,false,false);free(f);}
+            rtt_on=true;
+        }
+        rtt_obj=tex;rtt_w=objs[tex].w;rtt_h=objs[tex].h;
+        st.vx=0;st.vy=0;st.vw=(int)rtt_w;st.vh=(int)rtt_h;
+    }else{
+        if(rtt_on){rtt_finish();rtt_restore();rtt_on=false;}
+        st.vx=st.vy=st.vw=st.vh=0;
+    }
+    return D3D_OK;
+}
 DF(Present){NOARGS;qrx_hg_present();return D3D_OK;}
 DF(Clear){
     /* this, count, rects, flags, color, z, stencil */
@@ -300,7 +361,54 @@ DF(SetTexture){
 }
 DF(SetFVF){NOARGS;fvf=a[1];return D3D_OK;}
 DF(GetFVF){x86_wr32(c,a[1],fvf);return D3D_OK;}
-DF(SetVertexShader8){NOARGS;if(a[1]<0x10000u)fvf=a[1];return D3D_OK;}
+/* Direct3D 8 vertex shaders. A declaration whose single stream has the FVF order (position,
+   blend weights, normal, point size, diffuse, specular, 2-float texture sets) is that FVF; without
+   a function it is the fixed-function pipeline with that layout. Programmable shaders are not run:
+   they are logged, and draw as the FVF of their declaration. */
+#define VS8_MAX 256u
+static struct { uint32_t fvf; bool program; } vs8[VS8_MAX];
+static unsigned vs8_n;
+static uint32_t decl_fvf(x86cpu *c,uint32_t decl,bool *ok){
+    uint32_t f=0,i;int next=0;bool pos=false;
+    *ok=true;
+    for(i=0;i<64;i++){
+        uint32_t t=x86_rd32(c,decl+i*4u),type=t>>29;
+        if(t==0xFFFFFFFFu||type==7)break;                        /* D3DVSD_END */
+        if(type==1){if((t&0xFu)!=0)*ok=false;continue;}          /* D3DVSD_STREAM: only stream 0 */
+        if(type==4){i+=((t>>25)&0xFu)*4u;continue;}               /* D3DVSD_CONST: count*4 dwords follow */
+        if(type!=2){continue;}
+        if(t&(1u<<28)){*ok=false;continue;}                      /* D3DVSD_SKIP */
+        {
+            uint32_t dt=(t>>16)&0xFu,reg=t&0x1Fu;
+            if(reg==0){if(dt==2){f|=2;pos=true;}else if(dt==3){f|=4;pos=true;}else *ok=false;next=1;}   /* XYZ, XYZRHW */
+            else if(reg==3&&next<=3){f|=0x10u;next=4;}
+            else if(reg==4&&next<=4){f|=0x20u;next=5;}
+            else if(reg==5&&next<=5){f|=0x40u;next=6;}
+            else if(reg==6&&next<=6){f|=0x80u;next=7;}
+            else if(reg>=7&&reg<=14&&(int)reg>=next){unsigned k=reg-7u;if(((f>>8)&15u)!=k)*ok=false;f=(f&~0xF00u)|((k+1u)<<8);if(dt!=1)f|=(uint32_t)(dt==0?3u:dt==2?1u:2u)<<(16+2*k);next=(int)reg+1;}
+            else *ok=false;
+        }
+    }
+    if(!pos)*ok=false;
+    return f;
+}
+DF(CreateVertexShader8){
+    /* this, declaration, function, handle out, usage */
+    NOARGS;
+    bool ok;uint32_t f=decl_fvf(c,a[1],&ok);
+    if(vs8_n>=VS8_MAX)return D3DERR_INVALIDCALL;
+    vs8[vs8_n].fvf=f;vs8[vs8_n].program=a[2]!=0;
+    if(a[2]||!ok){static unsigned logged;if(logged++<20)fprintf(stderr,"[D3D] CreateVertexShader: %s, declaration %s (fvf %03x)\n",a[2]?"program not run":"fixed function",ok?"as FVF":"not an FVF layout",(unsigned)f);}
+    x86_wr32(c,a[3],0x10001u+vs8_n*2u);
+    vs8_n++;
+    return D3D_OK;
+}
+DF(SetVertexShader8){
+    NOARGS;
+    if(a[1]<0x10000u)fvf=a[1];
+    else{uint32_t k=(a[1]-0x10001u)/2u;if(k<vs8_n)fvf=vs8[k].fvf;}
+    return D3D_OK;
+}
 DF(TestCooperativeLevel){NOARGS;return D3D_OK;}
 /* ---- geometry */
 static unsigned fvf_stride(uint32_t f){
@@ -464,7 +572,7 @@ static unsigned fmt_bytes(uint32_t f){
 }
 static uint32_t create_texture(x86cpu *c,uint32_t w,uint32_t h,uint32_t levels,uint32_t fmt,unsigned vt,uint32_t out){
     unsigned bytes=fmt_bytes(fmt);
-    if(!bytes||!w||!h)return D3DERR_INVALIDCALL;
+    if(!bytes||!w||!h){fprintf(stderr,"[D3D] CreateTexture %ux%u levels %u format %u: refused\n",(unsigned)w,(unsigned)h,(unsigned)levels,(unsigned)fmt);return D3DERR_INVALIDCALL;}
     uint32_t mem=alloc_block(w*h*bytes);
     if(!mem)return 0;
     uint32_t handle=next_obj;
@@ -479,6 +587,11 @@ static uint32_t create_texture(x86cpu *c,uint32_t w,uint32_t h,uint32_t levels,u
 }
 /* this,w,h,levels,usage,format,pool,out[,shared] */
 DF(CreateTexture){return create_texture(c,a[1],a[2],a[3],a[5],is8?VT_TEX8:VT_TEX9,a[7]);}
+/* IDirect3DResource8/9::GetType: D3DRTYPE_SURFACE 1, TEXTURE 3, VERTEXBUFFER 6, INDEXBUFFER 7.
+   D3DX (statically in 3DMark2001) asks before it loads a texture. */
+DF(GetType){
+    switch(objs[HANDLE(a[0])].kind){case 1:return 6;case 2:return 7;case 3:return 3;case 4:return 1;default:return 3;}
+}
 DF(GetLevelCount){
     const D3DObj *o=&objs[HANDLE(a[0])];
     uint32_t n=1,big=o->w>o->h?o->w:o->h;
@@ -926,16 +1039,16 @@ static const Impl impls[]={
     {"D3D9","CheckDepthStencilMatch",d3d_ok},{"D3D8","CheckDepthStencilMatch",d3d_ok},{"D3D9","CheckDeviceMultiSampleType",CheckDeviceMultiSampleType},{"D3D8","CheckDeviceMultiSampleType",CheckDeviceMultiSampleType},
     {"D3D9","GetDeviceCaps",GetDeviceCapsD3D},{"D3D8","GetDeviceCaps",GetDeviceCapsD3D},{"Dev9","GetDeviceCaps",GetDeviceCapsDev},{"Dev8","GetDeviceCaps",GetDeviceCapsDev},
     {"D3D9","CreateDevice",CreateDevice},{"D3D8","CreateDevice",CreateDevice},
-    {"","GetDepthStencilSurface",GetDepthStencilSurface},{"","GetRenderTarget",GetRenderTarget},{"","GetBackBuffer",GetBackBuffer},{"Dev8","ResourceManagerDiscardBytes",d3d_ok},
+    {"","SetRenderTarget",SetRenderTarget},{"","GetDepthStencilSurface",GetDepthStencilSurface},{"","GetRenderTarget",GetRenderTarget},{"","GetBackBuffer",GetBackBuffer},{"Dev8","ResourceManagerDiscardBytes",d3d_ok},
     {"","BeginScene",BeginEnd},{"","EndScene",BeginEnd},{"","Present",Present},{"","Clear",Clear},{"","SetViewport",SetViewport},{"","SetTransform",SetTransform},
     {"","SetRenderState",SetRenderState},{"","SetTextureStageState",SetTextureStageState},{"","SetSamplerState",SetSamplerState},{"","SetTexture",SetTexture},
-    {"","SetFVF",SetFVF},{"","GetFVF",GetFVF},{"Dev8","SetVertexShader",SetVertexShader8},{"Dev9","SetVertexShader",d3d_ok},{"","TestCooperativeLevel",TestCooperativeLevel},
+    {"","SetFVF",SetFVF},{"","GetFVF",GetFVF},{"Dev8","SetVertexShader",SetVertexShader8},{"Dev8","CreateVertexShader",CreateVertexShader8},{"Dev8","DeleteVertexShader",d3d_ok},{"Dev8","SetVertexShaderConstant",d3d_ok},{"Dev9","SetVertexShader",d3d_ok},{"","TestCooperativeLevel",TestCooperativeLevel},
     {"","DrawPrimitiveUP",DrawPrimitiveUP},{"Dev9","DrawIndexedPrimitiveUP",DrawIndexedPrimitiveUP9},{"","DrawPrimitive",DrawPrimitive},
     {"Dev9","DrawIndexedPrimitive",DrawIndexedPrimitive9},{"Dev8","DrawIndexedPrimitive",DrawIndexedPrimitive8},
     {"Dev9","SetStreamSource",SetStreamSource9},{"Dev8","SetStreamSource",SetStreamSource8},{"Dev9","SetIndices",SetIndices9},{"Dev8","SetIndices",SetIndices8},
     {"Dev9","CreateVertexBuffer",CreateVertexBuffer9},{"Dev8","CreateVertexBuffer",CreateVertexBuffer8},{"Dev9","CreateIndexBuffer",CreateIndexBuffer9},{"Dev8","CreateIndexBuffer",CreateIndexBuffer8},
     {"","CreateTexture",CreateTexture},{"VB9","Lock",Buffer_Lock9},{"IB9","Lock",Buffer_Lock9},{"VB8","Lock",Buffer_Lock9},{"IB8","Lock",Buffer_Lock9},{"VB9","Unlock",d3d_ok},{"IB9","Unlock",d3d_ok},{"VB8","Unlock",d3d_ok},{"IB8","Unlock",d3d_ok},
-    {"","LockRect",Texture_LockRect},{"","UnlockRect",Texture_UnlockRect},{"","PreLoad",d3d_ok},{"","SetLight",d3d_ok},{"","LightEnable",d3d_ok},{"","SetMaterial",d3d_ok},
+    {"","LockRect",Texture_LockRect},{"","UnlockRect",Texture_UnlockRect},{"","PreLoad",d3d_ok},{"","GetType",GetType},{"","SetLight",d3d_ok},{"","LightEnable",d3d_ok},{"","SetMaterial",d3d_ok},
     {NULL,NULL,NULL}
 };
 const QRXHostApi qrx_api_d3d[]={

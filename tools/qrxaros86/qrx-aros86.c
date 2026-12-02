@@ -1,0 +1,87 @@
+/*
+ * QRXAROS86 front end: run an AROS i386 or x86_64 program.
+ *
+ *   QRXAROS86 [--trace] [--stats] [--assign NAME=dir]... <program> [arguments...]
+ *
+ * The architecture comes from the program's ELF header. See docs/QRXAROS86.md.
+ */
+#include "qrx_aros86.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static uint8_t *slurp(const char *p, size_t *n)
+{
+    FILE *f = fopen(p, "rb");
+    uint8_t *b = NULL;
+    long sz;
+    if (!f) return NULL;
+    if (!fseek(f, 0, SEEK_END) && (sz = ftell(f)) > 0 && !fseek(f, 0, SEEK_SET) && (b = (uint8_t *)malloc((size_t)sz))) {
+        if (fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); b = NULL; }
+        *n = (size_t)sz;
+    }
+    fclose(f);
+    return b;
+}
+
+int main(int argc, char **argv)
+{
+    static qa_ctx q;
+    int i, trace = 0, stats = 0, rc, nassign = 0;
+    const char *assign[16];
+    char args[4096] = "";
+    size_t alen = 0, size = 0;
+    uint8_t *elf;
+    uint64_t entry;
+    const char *path, *slash;
+    for (i = 1; i < argc && !strncmp(argv[i], "--", 2); i++) {
+        if (!strcmp(argv[i], "--trace")) trace = 1;
+        else if (!strcmp(argv[i], "--stats")) stats = 1;
+        else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassign < 16) assign[nassign++] = argv[++i];
+        else if (!strcmp(argv[i], "--")) { i++; break; }
+        else break;
+    }
+    if (i >= argc) {
+        fprintf(stderr, "usage: %s [--trace] [--stats] [--assign NAME=dir]... <aros-i386-or-x86_64-program> [arguments...]\n", argv[0]);
+        return 2;
+    }
+    path = argv[i++];
+    for (; i < argc; i++) {
+        int quote = strchr(argv[i], ' ') != NULL || !argv[i][0];
+        int n = snprintf(args + alen, sizeof(args) - alen, "%s%s%s%s", alen ? " " : "", quote ? "\"" : "", argv[i], quote ? "\"" : "");
+        if (n < 0 || (size_t)n >= sizeof(args) - alen) { fprintf(stderr, "argument line too long\n"); return 2; }
+        alen += (size_t)n;
+    }
+    if (!(elf = slurp(path, &size))) { perror(path); return 20; }
+    if (size < 20 || memcmp(elf, "\177ELF", 4) || (elf[4] != 1 && elf[4] != 2)) {
+        fprintf(stderr, "QRXAROS86: %s is not an ELF program\n", path);
+        return 20;
+    }
+    if (qa_init(&q, elf[4] == 2)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
+    q.trace = trace;
+    slash = strrchr(path, '/');
+    if (!slash) slash = strrchr(path, ':');
+    snprintf(q.progname, sizeof(q.progname), "%s", slash ? slash + 1 : path);
+    if (slash) snprintf(q.progdir, sizeof(q.progdir), "%.*s", (int)(slash - path + (*slash == ':')), path);
+    else snprintf(q.progdir, sizeof(q.progdir), ".");
+    for (i = 0; i < nassign; i++) {
+        const char *eq = strchr(assign[i], '=');
+        if (!eq || q.nassign >= 16) continue;
+        snprintf(q.assign_name[q.nassign], sizeof(q.assign_name[0]), "%.*s", (int)(eq - assign[i]), assign[i]);
+        snprintf(q.assign_dir[q.nassign], sizeof(q.assign_dir[0]), "%s", eq + 1);
+        q.nassign++;
+    }
+    if (qa_load(&q, elf, size, &entry)) { fprintf(stderr, "QRXAROS86: %s: %s\n", path, q.error); return 20; }
+    free(elf);
+    rc = qa_run(&q, entry, args);
+    if (rc < 0 && q.error[0]) { fprintf(stderr, "QRXAROS86: %s stopped: %s\n", q.progname, q.error); rc = 20; }
+    if (stats) {
+        uint32_t k;
+        fprintf(stderr, "QRXAROS86 (%s): %llu instructions, %llu library calls\n", q.is64 ? "x86_64" : "i386",
+                (unsigned long long)(q.is64 ? x64_icount(&q.c64) : x86_icount(&q.c32)), (unsigned long long)q.lib_calls);
+        for (k = 0; k < q.nlibs; k++)
+            fprintf(stderr, "  %-22s %6u calls, %u not implemented\n", q.libs[k].def->name, q.libs[k].calls, q.libs[k].missing);
+    }
+    qa_free_all(&q);
+    return rc;
+}
