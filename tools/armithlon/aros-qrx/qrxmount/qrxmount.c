@@ -7,9 +7,10 @@
  * The image is a unit of fdsk.device (aros-5b5fd4c-qrx-fdsk-qrximage.patch: the unit opens the file
  * that the global variable QRXImage/Unit<n> names); QRXMount picks a free unit, sets the variable,
  * reads the image's geometry and file system and mounts each partition with C:Mount from a
- * mountlist in T:. OFS/FFS (DOS\0 to DOS\7) take afs-handler, SFS (SFS\0, SFS\2) sfs-handler.
+ * mountlist in T:. OFS/FFS (DOS\0 to DOS\7) take afs-handler, SFS (SFS\0, SFS\2) sfs-handler,
+ * PFS (PFS\1 to PFS\3, PDS\3) pfs3-handler.
  * EJECT takes the image's volumes away again (Inhibit, then TD_EJECT: fdsk closes the file).
- * FS SFS/FFS/OFS: the file system for a blank image (an empty file: `truncate`, or a new ADF);
+ * FS SFS/FFS/OFS/PFS3: the file system for a blank image (an empty file: `truncate`, or a new ADF);
  * FORMAT <volume name> formats it after mounting (only an image without a file system).
  * It prints the device names, one per line ("DF8:", "DH1:", "Workbench:").
  */
@@ -89,6 +90,9 @@ static const char *handler_of(ULONG dostype)
         return "afs-handler";
     if (dostype == 0x53465300UL || dostype == 0x53465302UL)
         return "sfs-handler";
+    if (dostype == 0x50465301UL || dostype == 0x50465302UL || dostype == 0x50465303UL ||
+        dostype == 0x50445303UL)                            /* PFS\1-3, PDS\3 */
+        return "pfs3-handler";
     return NULL;
 }
 
@@ -119,6 +123,25 @@ static void unique_name(const char *want, char *out, size_t size)
         snprintf(out, size, "%s%d", want, n);
 }
 
+/* A handler reads its disk on its own after Mount or an uninhibit: wait until the volume is there
+ * (at most 5 s), so the next command finds it; an unreadable or foreign disk ends the wait at once */
+static void wait_volume(const char *dev)
+{
+    int t;
+    for (t = 0; t < 50; t++) {
+        BPTR l = Lock((STRPTR)dev, ACCESS_READ);
+        LONG e;
+        if (l) {
+            UnLock(l);
+            return;
+        }
+        e = IoErr();
+        if (e == ERROR_NOT_A_DOS_DISK || e == ERROR_NO_DISK || e == ERROR_DEVICE_NOT_MOUNTED)
+            return;
+        Delay(5);
+    }
+}
+
 static int mount_part(const part_t *p, ULONG unit, int readonly)
 {
     char ml[64], cmd[256], ds[16];
@@ -126,7 +149,7 @@ static int mount_part(const part_t *p, ULONG unit, int readonly)
     BPTR f;
     if (!h) {
         dostype_str(p->dostype, ds);
-        pf("%s: file system %s is not supported (OFS/FFS and SFS are)\n", p->name, ds);
+        pf("%s: file system %s is not supported (OFS/FFS, SFS and PFS are)\n", p->name, ds);
         return 0;
     }
     snprintf(ml, sizeof(ml), "T:QRXMount.%s", p->name);
@@ -152,6 +175,11 @@ static int mount_part(const part_t *p, ULONG unit, int readonly)
         return 0;
     }
     (void)readonly;
+    {
+        char dev[40];
+        snprintf(dev, sizeof(dev), "%s:", p->name);
+        wait_volume(dev);
+    }
     pf("%s:\n", p->name);
     return 1;
 }
@@ -170,9 +198,10 @@ static int unit_has_device(int unit)
     return found;
 }
 
-/* A unit is in use while a DOS device is on it; the variable QRXImage/Unit<n> names its image ("-"
- * after EJECT). A variable without a device (left from an earlier boot when ENV: is on a disk)
- * does not count. */
+/* A unit is in use while a DOS device is on it or its variable QRXImage/Unit<n> is set: the image,
+ * or "-" after EJECT (fdsk.device keeps a unit, with its file name, until the next boot, so an
+ * ejected unit is not given to another image). The Startup-Sequence deletes the variables of the
+ * last boot. */
 static int find_unit(const char *path, int any_free)
 {
     char var[32], val[512];
@@ -181,7 +210,7 @@ static int find_unit(const char *path, int any_free)
         int has = unit_has_device(u);
         snprintf(var, sizeof(var), "QRXImage/Unit%d", u);
         if (any_free) {
-            if (!has)
+            if (!has && GetVar((STRPTR)var, (STRPTR)val, sizeof(val), GVF_GLOBAL_ONLY) <= 0)
                 return u;
         } else if (has && path && GetVar((STRPTR)var, (STRPTR)val, sizeof(val), GVF_GLOBAL_ONLY) > 0 &&
                    !strcmp(val, path))
@@ -366,9 +395,10 @@ int main(void)
     if (nparts == 1 && !handler_of(raw0) && raw0 != 0x5244534BUL && args[5]) {
         const char *fs = (const char *)args[5];
         ULONG t = !strcasecmp(fs, "SFS") ? 0x53465300UL : !strcasecmp(fs, "OFS") ? 0x444F5300UL :
-                  !strcasecmp(fs, "FFS") ? 0x444F5301UL : 0;
+                  !strcasecmp(fs, "FFS") ? 0x444F5301UL :
+                  !strcasecmp(fs, "PFS3") || !strcasecmp(fs, "PFS") ? 0x50465303UL : 0;
         if (!t) {
-            pf("QRXMount: FS %s: OFS, FFS or SFS\n", fs);
+            pf("QRXMount: FS %s: OFS, FFS, SFS or PFS3\n", fs);
             goto out;
         }
         parts[0].dostype = t;
@@ -428,17 +458,7 @@ int main(void)
         }
         Inhibit((STRPTR)dev, DOSFALSE);
         if (ok) {
-            /* the handler reads the new disk after the uninhibit, on its own: wait for the volume
-             * (at most 5 s), so the next command finds it */
-            int t;
-            for (t = 0; t < 25; t++) {
-                BPTR l = Lock((STRPTR)dev, ACCESS_READ);
-                if (l) {
-                    UnLock(l);
-                    break;
-                }
-                Delay(10);
-            }
+            wait_volume(dev);
             pf("%s formatted as %s\n", dev, (char *)args[6]);
         }
     }

@@ -94,6 +94,14 @@ struct qec64_cpu {
      * FMOVEM.X, FMOVECR, the transcendental operations, FDBcc and FSAVE/FRESTORE (null frames).
      * Values are kept as doubles. Long mode is unchanged either way. */
     bool fpu68881;
+    /* The Apollo 68080's AMMX in the 32-bit mode (QRXOS3, Vampire programs): off by default. On,
+     * line $FE00 (coprocessor id 7) runs the AMMX instructions on 32 64-bit registers: D0-D7 (their
+     * upper halves in dhi[], which the 32-bit integer instructions leave alone) and E0-E23; the
+     * <vea> modes with the A bit address through B0-B7. Condition codes are never changed. */
+    bool ac68080;
+    uint32_t dhi[8];
+    uint64_t e[24];
+    uint32_t b[8];
 };
 #define QEC64_CODE_SHIFT 8
 /* code_gen[0] is the generation. After it (in uint32 units): at QEC64_GEN_HEAD a 64-bit count of the

@@ -58,7 +58,26 @@ void qrx_ec64_m68kdoor_call(uint8_t *ram, uint64_t ram_size, uint8_t *q)
         c.fpsr = rd32(q + QRX_M68KD_FPSR);
         c.fpiar = rd32(q + QRX_M68KD_FPIAR);
     }
+    if (rd32(q + QRX_M68KD_AMMX) == 1) {          /* the 68080's AMMX (Vampire programs) */
+        c.ac68080 = true;
+        for (i = 0; i < 8; i++) {
+            c.dhi[i] = rd32(q + QRX_M68KD_DHI + 4 * i);
+            c.b[i] = rd32(q + QRX_M68KD_B + 4 * i);
+        }
+        for (i = 0; i < 24; i++)
+            c.e[i] = (uint64_t)rd32(q + QRX_M68KD_E + 8 * i) << 32 | rd32(q + QRX_M68KD_E + 8 * i + 4);
+    }
     st = qec64_run(&c, rd32(q + QRX_M68KD_MAX));
+    if (c.ac68080) {
+        for (i = 0; i < 8; i++) {
+            wr32(q + QRX_M68KD_DHI + 4 * i, c.dhi[i]);
+            wr32(q + QRX_M68KD_B + 4 * i, c.b[i]);
+        }
+        for (i = 0; i < 24; i++) {
+            wr32(q + QRX_M68KD_E + 8 * i, (uint32_t)(c.e[i] >> 32));
+            wr32(q + QRX_M68KD_E + 8 * i + 4, (uint32_t)c.e[i]);
+        }
+    }
     if (c.fpu68881) {
         for (i = 0; i < 8; i++) {
             uint64_t b;
