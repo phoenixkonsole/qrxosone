@@ -29,7 +29,7 @@ PPC_SRCS="qrx_ppc.c qrx_ppc_fpu.c qrx_ppc_jit.c"
 PEF_SRCS="qrx_pef.c qrx_macapp.c"
 MM_SRCS="qrx_toolbox.c qrx_mix.c"
 APP_SRCS="qrx_apprun.c qrx_appstub.c"
-MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx_mos_mui.c qrx_mos_native.c qrx_mos_stubs.c qrx_mos_socket.c qrx_mos_ahi.c qrx_mos_math.c qrx_ppc_jit64.cpp qrx_ppc_door.c qrx_ppc_a64.c"
+MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx_mos_mui.c qrx_mos_native.c qrx_mos_stubs.c qrx_mos_socket.c qrx_mos_ahi.c qrx_mos_math.c qrx_mos_os3libs.c qrx_ppc_jit64.cpp qrx_ppc_door.c qrx_ppc_a64.c"
 
 MUSASHI="$BASE/../../upstream/armithlon/2.6/engine/third_party/Musashi"
 GEN_DIR=${MUSASHI_GEN:-$OUT_DIR/m68kgen}
@@ -94,7 +94,8 @@ fi
 # 68k code on the host when the engine has it.
 EC64="$BASE/../../upstream/armithlon/2.6/engine"
 EXTRA_CFLAGS="-mhard-float -I$EC64/include -I$EC64/full68k -D_setjmp=setjmp -D_longjmp=longjmp" \
-    EXTRA_LIBS=-lpthread build QRXOS3 qrx_os3.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c "$EC64/full68k/qrx68100ec64.c" qrx-os3.c
+    EXTRA_LIBS="-l:libz.static.a -lpthread" build QRXOS3 qrx_os3.c qrx_os3_bridge.c qrx_os4_boopsi.c \
+    qrx_os4_reaction.c qrx_os4_gfx.c qrx_os4_png.c qrx_os4_jpeg.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c "$EC64/full68k/qrx68100ec64.c" qrx-os3.c
 
 # 68k classic runtime (Musashi). The opcode table must already have been
 # generated (build.sh does it into .build/qrxppc/m68kgen); pass MUSASHI_GEN

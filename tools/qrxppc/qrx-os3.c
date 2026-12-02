@@ -162,6 +162,7 @@ int main(int argc, char **argv)
      * without the volume, instead of waiting for a click */
     ((struct Process *)FindTask(NULL))->pr_WindowPtr = (APTR)-1;
 #endif
+    qrx_os3_prepare();      /* the class libraries and datatypes.library join QRXMorphOS' list */
     st = qrx_mos_init(&m, mem_mb << 20);
     if (st != QRX_MOS_OK) {
         fprintf(stderr, "QRXOS3: %s\n", qrx_mos_status_string(st));

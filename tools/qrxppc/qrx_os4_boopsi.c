@@ -195,6 +195,11 @@ uint32_t qrx_os4_boopsi_do(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj, uint32_t ms
     return obj ? dispatch(m, o, RD32(obj - 4u), obj, msg) : 0;
 }
 
+int qrx_os4_boopsi_known_class(uint32_t cl)
+{
+    return cls_of(cl) != NULL;
+}
+
 int qrx_os4_boopsi_is_obj(uint32_t obj)
 {
     return is_obj(obj);
