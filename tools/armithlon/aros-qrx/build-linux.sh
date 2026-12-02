@@ -66,6 +66,12 @@ mk() {
 }
 
 # 3. the kernel and the kickstart modules
+# MetaMake and the first step with one job: parallel runs of MetaMake's configure, of
+# config/features.status and of the include copies in the same tree race ("PACKAGE_VERSION
+# undeclared" in mmake.c, "syntax error near fi" in features.status, exec/types.h not found),
+# and the retries in mk cannot repair a broken config.h or features.status
+[ -x bin/linux-x86_64/tools/mmake ] || gmake -j1 "$B/bin/linux-x86_64/tools/mmake"
+gmake -j1 kernel-utility
 mk kernel-utility kernel-qrx-m68k64
 mk linklibs-romhack kernel-dos kernel-timer kernel-bootloader kernel-shell
 # dosboot links hiddstubs, which README's order only builds later with the graphics (on a tree
