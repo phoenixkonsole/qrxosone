@@ -322,6 +322,9 @@ int qrx_mos_run(qrx_mos_t *m, const char *args);
 
 /* ---- used by the library modules ------------------------------------ */
 uint32_t qrx_mos_rd32(qrx_mos_t *m, uint32_t a);
+/* environment switches read once: getenv is a dos.library GetVar on AROS, far too slow for
+ * the paths that ask (every recv, every Wait) */
+int qrx_mos_env_on(const char *name);
 uint16_t qrx_mos_rd16(qrx_mos_t *m, uint32_t a);
 uint8_t qrx_mos_rd8(qrx_mos_t *m, uint32_t a);
 void qrx_mos_wr32(qrx_mos_t *m, uint32_t a, uint32_t v);
@@ -472,6 +475,8 @@ extern const uint32_t qrx_mos_nlibraries;
 void qrx_mos_dos_init(qrx_mos_t *m);
 /* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
+/* qrx_mos_gui.c: a public screen name as QRX OS One 64 has it ("Workbench" -> the default, NULL) */
+const char *qrx_mos_pubscreen_name(const char *name);
 void qrx_mos_dos_cleanup(qrx_mos_t *m);
 /* Program path on the host: sets PROGDIR:, the task and command name. */
 void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);

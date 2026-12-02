@@ -170,7 +170,7 @@ static int would_block(void)
  * switch: the host sleeps and the guest's bctrl runs again. */
 static void wait_again(qrx_mos_t *m, uint32_t sigs)
 {
-    if (getenv("QRX_MOS_SCHEDDEBUG")) {
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
         static unsigned n;
         if (n++ % 200u == 0)
             qrx_mos_log(m, "socket wait #%u: can_block %d depth %d ntasks %d cur %d lr %08x insn %08x", n,
@@ -377,7 +377,7 @@ static uint32_t s_connect(qrx_mos_t *m)
     if (connect(fd, (struct sockaddr *)&h, l) == 0)
         return 0;
     e = bsd_errno(host_errno());
-    if (getenv("QRX_MOS_SCHEDDEBUG"))
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
         qrx_mos_log(m, "connect on %d: errno %d", fd, e);
     if (e == 56 && !s->guest_nbio[fd])      /* EISCONN: the connect run again found it done */
         return 0;
@@ -424,7 +424,7 @@ static uint32_t do_send(qrx_mos_t *m, uint32_t fd, uint32_t buf, uint32_t len, u
         return set_errno(m, 9), 0xFFFFFFFFu;
     r = to ? sendto((int)fd, (const char *)m->mem + buf, len, (int)flags, (struct sockaddr *)&h, l)
            : send((int)fd, (const char *)m->mem + buf, len, (int)flags);
-    if (getenv("QRX_MOS_SCHEDDEBUG"))
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
     {
         char hx[200] = "";
         uint32_t i;
@@ -452,9 +452,10 @@ static uint32_t do_recv(qrx_mos_t *m, uint32_t fd, uint32_t buf, uint32_t len, u
     if (!valid_fd(m, fd) || !qrx_mos_valid(m, buf, len))
         return set_errno(m, 9), 0xFFFFFFFFu;
     /* recv without an address: QRXHostSocket's recvfrom (NET_RECVFROM) brought no TCP data */
-    r = from ? recvfrom((int)fd, (char *)m->mem + buf, len, (int)flags, (struct sockaddr *)&h, &hl)
-             : recv((int)fd, (char *)m->mem + buf, len, (int)flags);
-    if (getenv("QRX_MOS_SCHEDDEBUG")) {
+    r = (from || qrx_mos_env_on("QRX_MOS_RECVFROM"))
+        ? recvfrom((int)fd, (char *)m->mem + buf, len, (int)flags, (struct sockaddr *)&h, &hl)
+        : recv((int)fd, (char *)m->mem + buf, len, (int)flags);
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
         static unsigned nr;
         if (r >= 0 || nr++ % 500u == 0)
             qrx_mos_log(m, "recv on %u: %u wanted -> %ld (errno %d)", fd, len, r, r < 0 ? (int)host_errno() : 0);

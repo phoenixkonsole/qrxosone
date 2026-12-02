@@ -34,6 +34,7 @@ static void test_memory(void)
     check("AllocMem MEMF_CLEAR", a && zero && ((ULONG)a & 15) == 0);
     b = AllocVec(64, 0);
     check("AllocVec", b && b != a);
+    check("AllocVec(0) and AllocMem(0) give NULL", !AllocVec(0, 0x10000) && !AllocMem(0, 0));
     a[0] = 0x12345678;
     FreeMem(a, 1000);
     FreeVec(b);

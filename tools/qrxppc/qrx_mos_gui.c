@@ -61,6 +61,32 @@ static uint32_t any_nop(qrx_mos_t *m)
     return 0;
 }
 
+/* "Workbench" names the system's main screen. In QRX OS One 64 that role is QRXDesktop's own
+ * public screen ("QRX"), which it makes the default; AROS' Workbench screen lies behind it.
+ * A program asking for "Workbench" (LumiGram's PUBSCREEN default) gets the default public
+ * screen instead (NULL), as long as that is not the Workbench screen itself. */
+const char *qrx_mos_pubscreen_name(const char *name)
+{
+#ifdef __AROS__
+    char def[MAXPUBSCREENNAME + 1];
+    const char *w = "workbench";
+    int i;
+    if (!name)
+        return NULL;
+    for (i = 0; w[i] && name[i] && (name[i] | 0x20) == w[i]; i++)
+        ;
+    if (w[i] || name[i])
+        return name;
+    def[0] = 0;
+    GetDefaultPubScreen((UBYTE *)def);
+    for (i = 0; w[i] && def[i] && (def[i] | 0x20) == w[i]; i++)
+        ;
+    return (w[i] || def[i]) ? NULL : name;
+#else
+    return name;
+#endif
+}
+
 /* ------------------------------------------------------------- registry */
 
 enum { K_WIN = 1, K_SCR, K_FONT, K_CM, K_BM, K_DRI, K_MENU, K_ITEM, K_VI, K_GAD, K_RP, K_LOCK,
@@ -794,9 +820,14 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         if (!tag_passes(t))
             continue;
         switch (t) {
+        case 0x80000078u: /* WA_PubScreenName: "Workbench" is the default public screen here */
+            if (qrx_mos_pubscreen_name((const char *)G(d))) {
+                ht[n].ti_Tag = t;
+                ht[n++].ti_Data = (IPTR)G(d);
+            }
+            break;
         case 0x8000006Eu: /* WA_Title */
         case 0x8000006Fu: /* WA_ScreenTitle */
-        case 0x80000078u: /* WA_PubScreenName */
             ht[n].ti_Tag = t;
             ht[n++].ti_Data = (IPTR)G(d);
             if (t == 0x8000006Eu)
@@ -1153,7 +1184,7 @@ static uint32_t i_lockpubscreen(qrx_mos_t *m)
     gobj_t *o;
     if (!libs_ok(m))
         return 0;
-    s = LockPubScreen((CONST_STRPTR)G(QRX_A(0)));
+    s = LockPubScreen((CONST_STRPTR)qrx_mos_pubscreen_name((const char *)G(QRX_A(0))));
     if (!s)
         return 0;
     g = screen_mirror(m, s);

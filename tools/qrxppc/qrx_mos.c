@@ -51,6 +51,21 @@ int qrx_mos_valid(qrx_mos_t *m, uint32_t a, uint32_t len)
            len <= m->mem_size - a;
 }
 
+int qrx_mos_env_on(const char *name)
+{
+    static struct { const char *name; int on; } seen[32];
+    static unsigned n;
+    unsigned i;
+    for (i = 0; i < n; i++)
+        if (seen[i].name == name || strcmp(seen[i].name, name) == 0)
+            return seen[i].on;
+    if (n == 32)
+        return getenv(name) != NULL;
+    seen[n].name = name;
+    seen[n].on = getenv(name) != NULL;
+    return seen[n++].on;
+}
+
 uint32_t qrx_mos_rd32(qrx_mos_t *m, uint32_t a)
 {
     const uint8_t *p;
@@ -202,7 +217,7 @@ void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fputc('\n', stderr);
-    if (getenv("QRX_MOS_LOGFLUSH"))
+    if (qrx_mos_env_on("QRX_MOS_LOGFLUSH"))
         fflush(stderr);      /* every line out before a crash can take the buffer with it */
 }
 
@@ -1892,7 +1907,7 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             ts.tv_nsec = (long)(d % 1000u) * 1000000L;
             fflush(stdout);
             heartbeat(m);
-            if (getenv("QRX_MOS_SCHEDDEBUG")) {
+            if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
                 /* who waits for what, every 10 s of idling */
                 static unsigned idle;
                 if (++idle % 500u == 0) {
@@ -2372,7 +2387,7 @@ uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
             qrx_os4_hook_depth++;
             r = qrx_mos_call_ppc(m, code, args, 3);
             qrx_os4_hook_depth--;
-            if (getenv("QRX_OS4_MUIDEBUG"))
+            if (qrx_mos_env_on("QRX_OS4_MUIDEBUG"))
                 qrx_mos_log(m, "hook %08x (%08x, %08x, msg %08x method %08x) -> %08x", code, regs[8], regs[10],
                             regs[9], regs[9] ? qrx_mos_rd32(m, regs[9]) : 0, r);
             return r;
