@@ -191,6 +191,9 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
     qrx_mos_wr16(m, 0xDFF004u, (uint16_t)(0x8000u | (line >> 8)));
     qrx_mos_wr16(m, 0xDFF006u, (uint16_t)((line & 0xFFu) << 8 | (uint32_t)(t % 64u) * 227u / 64u));
     qrx_mos_wr32(m, 0xDE0008u, (uint32_t)(t * 80u));
+    /* $DFF204: a counter that runs up through the frame and starts again at the vertical blank
+     * (Zelda ROTH's SDL waits for the next frame by watching it fall) */
+    qrx_mos_wr32(m, 0xDFF204u, (uint32_t)(t % 20000u) * 80u);
     if (t - o->chip_last < 20000u)
         return;
     o->chip_last = t;
@@ -644,6 +647,21 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         o->ammx_cur = k;
     }
     chipset_tick(m, o);
+    {   /* QRX_OS3_SAMPLE=1 (also in ENV:): where the program is, every 5 s, into the log */
+        static int on = -1;
+        static uint64_t next;
+        if (on < 0)
+            on = qrx_mos_env_on("QRX_OS3_SAMPLE");
+        if (on) {
+            uint64_t t = now_us();
+            if (t >= next) {
+                next = t + 5000000u;
+                qrx_mos_log(m, "sample: task %d pc %08x a7 %08x d0 %08x d1 %08x a0 %08x a1 %08x insns %llu calls %u",
+                            m->cur, (unsigned)c->pc, (unsigned)c->a[7], (unsigned)c->d[0], (unsigned)c->d[1],
+                            (unsigned)c->a[0], (unsigned)c->a[1], (unsigned long long)o->insns, m->lib_calls);
+            }
+        }
+    }
     before = c->instructions;
     st = cpu_run(m, c, budget ? budget : 1u);
     for (i = 0; i < 8; i++) {

@@ -179,9 +179,35 @@ three; `QRX_OS3_NO68080=1` turns the 68080 off (AttnFlags then read 0x37 again).
   database; exec's `AllocAbs` at any address (aligned buffers: Forbid, AllocMem, FreeMem, AllocAbs) and
   `TaggedOpenLibrary`; workbench's AppIcons, AppWindows and AppMenuItems (accepted, not shown).
 
-Not there: Paula (programs that write the audio registers play nothing), maggie.library (SAGA's 3D
-texture mapper) and the 68080's integer extensions beyond MOVE16 (none of the tested programs used
-them).
+- **CIA timers**: ciaa/ciab.resource (AddICRVector, RemICRVector, AbleICR, SetICR); the timer A/B
+  vectors run at the rate of the timer latch the program writes into the chip area (The Player 6.1
+  in befehl), and audio.device grants the channels asked for.
+- **Interrupts while waiting**: the scheduler's idle loop runs the due VBlank and CIA interrupts, so
+  a program that waits for its interrupt's signal goes on; lowlevel's AddVBlankInt runs with them.
+- **SAGA's frame counter** at $DFF204 runs up through each frame (SDL waits for the next frame on it).
+- **maggie.library** (`qrx_os3_maggie.c`): SAGA's 3D unit as a software renderer with the library's
+  API (Full Panic's MaggieLibrary, MIT): matrices, near clipping, culling, perspective-correct
+  textured polygons, the 16-bit w-buffer, DXT1/RGB/RGBA textures with mips, lighting, texgen,
+  sprites, immediate mode. A program that shows SAGA's picture without a screen of its own (it took
+  the display over) gets one.
+- **Input**: lowlevel's GetKey, QueryKeys and ReadJoyPort read the keys the program's windows saw
+  (RAWKEY; the host window always reports them): port 1 is a game controller made of keys (cursor
+  keys, Space/Return/Ctrl red, Alt/Backspace blue, H yellow, G green, P/Enter play, Esc back).
+
+## The IEEE math libraries on the 68881
+
+A program without an FPU calls mathieeedoubbas/-doubtrans (and the single libraries) for every
+floating point operation; each call leaves the 68k code for the HLE, which in QRX OS One 64 costs
+far more than the operation. With the 68881, QRXOS3 points their vectors at a few 68881
+instructions instead (`qrx_os3_math.c`; FP0 is saved and restored, doubles in D0/D1 and D2/D3,
+singles in D0/D1), which the 68k door runs like the program's own code: Fix, Flt, Cmp, Tst, Abs,
+Neg, Add, Sub, Mul, Div, Floor, Ceil, Sin, Cos, Tan, Atan, Asin, Acos, Sinh, Cosh, Tanh, Exp, Log,
+Log10, Sqrt, Tieee, Fieee (Pow and Sincos stay HLE). `os3-tests/mathfast.c` checks them on the
+EC64 (45 checks). `QRX_OS3_HLEMATH=1` keeps the HLE functions. exec's own vectors go through NOP+JMP
+stubs in RAM, so that programs can read the code behind a vector (CopyMemAIO's benchmarks).
+
+Not there: Paula and Arne (programs that write the audio registers play nothing) and the 68080's
+integer extensions beyond MOVE16 (none of the tested programs used them).
 
 ## MOVEC: CPU detection
 

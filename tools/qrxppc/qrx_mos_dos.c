@@ -1124,6 +1124,7 @@ static uint32_t d_examine(qrx_mos_t *m)
         closedir((DIR *)l->dir);
         l->dir = NULL;
     }
+    l->dir_done = 0;
     return DOSTRUE;
 }
 
@@ -1133,6 +1134,11 @@ static uint32_t d_exnext(qrx_mos_t *m)
     struct dirent *de;
     if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    /* past the last entry ExNext answers ERROR_NO_MORE_ENTRIES again, as AmigaOS does (the FIB
+     * stays at the end), until the next Examine; it started over before, and AmiBinkD's outbound
+     * scan, which calls it once more, went round for ever */
+    if (l->dir_done)
+        return set_err(m, ERROR_NO_MORE_ENTRIES), 0;
     if (!l->dir) {
         l->dir = opendir(l->path);
         if (!l->dir)
@@ -1151,6 +1157,7 @@ static uint32_t d_exnext(qrx_mos_t *m)
     }
     closedir((DIR *)l->dir);
     l->dir = NULL;
+    l->dir_done = 1;
     set_err(m, ERROR_NO_MORE_ENTRIES);
     return 0;
 }
