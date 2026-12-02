@@ -660,8 +660,20 @@ static void put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg)
 
 static uint32_t f_putmsg(qrx_mos_t *m)
 {
-    put_msg(m, QRX_A(0), QRX_A(1));
+    /* a stand-in for a port of another QRXOS3/QRXMorphOS process: the bridge carries it */
+    if (!qrx_mos_bridge_put(m, QRX_A(0), QRX_A(1)))
+        put_msg(m, QRX_A(0), QRX_A(1));
     return 0;
+}
+
+void qrx_mos_put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg)
+{
+    put_msg(m, port, msg);
+}
+
+uint32_t qrx_mos_get_msg(qrx_mos_t *m, uint32_t port)
+{
+    return list_rem_head(m, port + 20);
 }
 
 static uint32_t f_getmsg(qrx_mos_t *m)
@@ -683,6 +695,17 @@ static uint32_t f_replymsg(qrx_mos_t *m)
         qrx_mos_wr8(m, msg + LN_TYPE, 6); /* NT_FREEMSG */
     }
     return 0;
+}
+
+void qrx_mos_reply_msg(qrx_mos_t *m, uint32_t msg)
+{
+    uint32_t port = RD32(msg + 14);
+    if (port) {
+        put_msg(m, port, msg);
+        qrx_mos_wr8(m, msg + LN_TYPE, 7); /* NT_REPLYMSG */
+    } else {
+        qrx_mos_wr8(m, msg + LN_TYPE, 6);
+    }
 }
 
 static uint32_t f_waitport(qrx_mos_t *m)
@@ -755,11 +778,13 @@ static uint32_t f_addport(qrx_mos_t *m)
     uint32_t port = QRX_A(1);
     list_init(m, port + 20);
     node_add_tail(m, m->sysbase + 392, port);
+    qrx_mos_bridge_export(m, port);     /* (on AROS: for the other QRXOS3/QRXMorphOS programs too) */
     return 0;
 }
 
 static uint32_t f_remport(qrx_mos_t *m)
 {
+    qrx_mos_bridge_unexport(m, QRX_A(1));
     node_remove(m, QRX_A(1));
     return 0;
 }
@@ -767,8 +792,10 @@ static uint32_t f_remport(qrx_mos_t *m)
 static uint32_t f_findport(qrx_mos_t *m)
 {
     char name[256];
+    uint32_t p;
     qrx_mos_str(m, QRX_A(1), name, sizeof(name));
-    return list_find_name(m, m->sysbase + 392, name);
+    p = list_find_name(m, m->sysbase + 392, name);
+    return p ? p : qrx_mos_bridge_find(m, name);
 }
 
 /* ------------------------------------------------------------ libraries */
@@ -1415,8 +1442,10 @@ void qrx_mos_reply_io(qrx_mos_t *m, uint32_t io)
 
 uint64_t qrx_mos_timers(qrx_mos_t *m)
 {
-    uint64_t now, next = qrx_mos_ahi_pump(m);
+    uint64_t now, next = qrx_mos_ahi_pump(m), br = qrx_mos_bridge_pump(m);
     int i;
+    if (br && (!next || br < next))
+        next = br;
     while (timers_top > 0 && !timers[timers_top - 1].io)
         timers_top--;
     if (!timers_top)

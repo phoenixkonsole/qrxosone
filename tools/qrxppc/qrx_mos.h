@@ -316,6 +316,17 @@ typedef struct qrx_mos {
 /* Lifetime. */
 qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size);
 void qrx_mos_free(qrx_mos_t *m);
+/* qrx_mos_rexxbridge.c: ARexx between QRXOS3/QRXMorphOS processes (AROS) */
+void qrx_mos_bridge_export(qrx_mos_t *m, uint32_t port);
+void qrx_mos_bridge_unexport(qrx_mos_t *m, uint32_t port);
+uint32_t qrx_mos_bridge_find(qrx_mos_t *m, const char *name);
+int qrx_mos_bridge_put(qrx_mos_t *m, uint32_t port, uint32_t msg);
+uint64_t qrx_mos_bridge_pump(qrx_mos_t *m);
+void qrx_mos_bridge_close(qrx_mos_t *m);
+/* exec's PutMsg, GetMsg and ReplyMsg on guest ports, for the bridge */
+void qrx_mos_put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg);
+uint32_t qrx_mos_get_msg(qrx_mos_t *m, uint32_t port);
+void qrx_mos_reply_msg(qrx_mos_t *m, uint32_t msg);
 
 /* Load an executable from a buffer; name is used for PROGDIR:/GetProgramName. */
 qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *data, uint32_t size);

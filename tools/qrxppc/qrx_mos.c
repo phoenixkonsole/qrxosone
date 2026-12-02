@@ -881,6 +881,7 @@ void qrx_mos_free(qrx_mos_t *m)
     jit_stop(m);
     qrx_mos_mui_cleanup(m);   /* MUI applications a stopped program left */
     qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
+    qrx_mos_bridge_close(m);  /* native ARexx ports of this process */
     qrx_mos_dos_cleanup(m);
     qrx_mos_native_free(m);
     free(m->mem);
