@@ -4249,6 +4249,46 @@ static uint32_t g_bestmodeida(qrx_mos_t *m)
 #endif
 }
 
+/* InitTmpRas(A0 tmpras, A1 buffer, D0 size): the guest's TmpRas; Flood brings its own on the host */
+static uint32_t g_inittmpras(qrx_mos_t *m)
+{
+    uint32_t t = QRX_A(0);
+    if (t && qrx_mos_valid(m, t, 8)) {
+        qrx_mos_wr32(m, t, QRX_A(1));
+        qrx_mos_wr32(m, t + 4, QRX_D(0));
+    }
+    return t;
+}
+
+/* Flood(A1 rp, D2 mode, D0 x, D1 y): on the native RastPort, with a TmpRas the size of its bitmap */
+static uint32_t g_flood(qrx_mos_t *m)
+{
+#if QRX_MOS_HAVE_GUI
+    RP_OR_RET(rp);
+    {
+        struct TmpRas tr, *old = rp->TmpRas;
+        ULONG w = rp->BitMap ? GetBitMapAttr(rp->BitMap, BMA_WIDTH) : 0;
+        ULONG h = rp->BitMap ? GetBitMapAttr(rp->BitMap, BMA_HEIGHT) : 0;
+        ULONG sz = RASSIZE(w, h);
+        PLANEPTR buf = sz ? AllocVec(sz, MEMF_CHIP | MEMF_CLEAR) : NULL;
+        BOOL r = FALSE;
+        if (!buf)
+            return 0;
+        InitTmpRas(&tr, buf, sz);
+        rp->TmpRas = &tr;
+        r = Flood(rp, QRX_D(2), (WORD)QRX_D(0), (WORD)QRX_D(1));
+        rp->TmpRas = old;
+        FreeVec(buf);
+        return r;
+    }
+#else
+    (void)m;
+    return 0;
+#endif
+}
+
+/* OwnBlitter/DisownBlitter: no shared blitter to arbitrate */
+
 /* AttemptLockLayerRom(A5 layer): layers are not shared with another task here, always TRUE */
 static uint32_t g_attemptlocklayerrom(qrx_mos_t *m)
 {
@@ -4276,7 +4316,18 @@ static uint32_t i_nextobject(qrx_mos_t *m)
     return node + 12;
 }
 
+/* ViewPortAddress(A0 window): Window.WScreen (46) + Screen.ViewPort (44) */
+static uint32_t i_viewportaddress(qrx_mos_t *m)
+{
+    uint32_t w = QRX_A(0), s;
+    if (!w || !qrx_mos_valid(m, w + 46, 4))
+        return 0;
+    s = qrx_mos_rd32(m, w + 46);
+    return s ? s + 44 : 0;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
+    { -300, "ViewPortAddress", i_viewportaddress, 0 },
     { -66, "CloseScreen", i_closescreen, 0 },
     { -174, "OffGadget", i_offgadget, 0 },
     { -186, "OnGadget", i_ongadget, 0 },
@@ -4364,6 +4415,10 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -432, "LockLayerRom", g_nop, 0 },
     { -438, "UnlockLayerRom", g_nop, 0 },
     { -654, "AttemptLockLayerRom", g_attemptlocklayerrom, 0 },
+    { -468, "InitTmpRas", g_inittmpras, 0 },
+    { -330, "Flood", g_flood, 0 },
+    { -456, "OwnBlitter", g_nop, 0 },
+    { -462, "DisownBlitter", g_nop, 0 },
     { -1050, "BestModeIDA", g_bestmodeida, 0 },
     { -690, "TextExtent", g_textextent, 0 },
     { -810, "EraseRect", g_eraserect, 0 },

@@ -1542,11 +1542,36 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
         return 0;
     devs[i].m = m;
     snprintf(devs[i].name, sizeof(devs[i].name), "%s", name);
-    devs[i].base = qrx_mos_perm(m, 64, 4);
-    qrx_mos_wr8(m, devs[i].base + 8, 3);                          /* NT_DEVICE */
-    WR32(devs[i].base + 10, qrx_mos_perm_str(m, name));
-    qrx_mos_wr16(m, devs[i].base + 20, 50);                       /* lib_Version */
+    {
+        /* eight vectors (Open .. AbortIO) that return 0, then the base; it is in DeviceList
+         * (RedPillEditor walks that list for keyboard.device and does not stop at its end) */
+        uint32_t blk = qrx_mos_perm(m, 48 + 64, 4), b = blk + 48, k, list, pred;
+        for (k = 0; k < 8; k++) {
+            WR32(blk + 6 * k, 0x70004E75u);                       /* moveq #0,d0; rts */
+            qrx_mos_wr16(m, blk + 6 * k + 4, 0x4E71);
+        }
+        devs[i].base = b;
+        qrx_mos_wr8(m, b + 8, 3);                                 /* NT_DEVICE */
+        WR32(b + 10, qrx_mos_perm_str(m, name));
+        qrx_mos_wr16(m, b + 16, 48);                              /* lib_NegSize */
+        qrx_mos_wr16(m, b + 18, 64);                              /* lib_PosSize */
+        qrx_mos_wr16(m, b + 20, 50);                              /* lib_Version */
+        list = m->sysbase + 350;                                  /* AddTail(DeviceList) */
+        pred = RD32(list + 8);
+        WR32(b, list + 4);
+        WR32(b + 4, pred);
+        WR32(pred, b);
+        WR32(list + 8, b);
+    }
     return devs[i].base;
+}
+
+/* the input devices are in DeviceList from the start (as on AmigaOS, where they are resident) */
+void qrx_mos_input_devices(qrx_mos_t *m)
+{
+    null_device(m, "input.device");
+    null_device(m, "keyboard.device");
+    null_device(m, "gameport.device");
 }
 
 /* ahi.device's base: the library of that name, or (where the program's
