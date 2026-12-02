@@ -1,0 +1,516 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin-message.c b/app/plug-in/gimpplugin-message.c
+--- a/app/plug-in/gimpplugin-message.c	2026-11-02 18:02:54.000000000 +0000
++++ b/app/plug-in/gimpplugin-message.c	2026-11-29 00:23:51.745704390 +0000
+@@ -83,6 +83,11 @@
+ gimp_plug_in_handle_message (GimpPlugIn      *plug_in,
+                              GimpWireMessage *msg)
+ {
++#ifdef __AROS__
++  if (plug_in->his_read || plug_in->his_write)
++    gimp_plug_in_aros_child_connected (plug_in);
++#endif
++
+   g_return_if_fail (GIMP_IS_PLUG_IN (plug_in));
+   g_return_if_fail (plug_in->open == TRUE);
+   g_return_if_fail (msg != NULL);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin.c b/app/plug-in/gimpplugin.c
+--- a/app/plug-in/gimpplugin.c	2026-11-02 18:02:54.000000000 +0000
++++ b/app/plug-in/gimpplugin.c	2026-11-29 02:32:00.562003994 +0000
+@@ -434,20 +434,23 @@
+                    GimpPlugInCallMode  call_mode,
+                    gboolean            synchronous)
+ {
+-  gchar        *progname;
++  gchar        *progname = NULL;
+   gint          my_read[2];
+   gint          my_write[2];
+   gchar       **envp;
+-  const gchar  *args[10];
++  const gchar  *args[12];
+   gchar       **argv;
+   gint          argc;
+   gchar         protocol_version[8];
+-  gchar        *interp, *interp_arg;
+-  gchar        *his_read_fd, *his_write_fd;
++  gchar        *interp = NULL, *interp_arg = NULL;
++  gchar        *his_read_fd = NULL, *his_write_fd = NULL;
+   const gchar  *mode;
+-  gchar        *stm;
++  gchar        *stm = NULL;
+   GError       *error = NULL;
+-  gboolean      debug;
++  gboolean      debug = FALSE;
++#ifdef __AROS__
++  gchar        *multicall = NULL;
++#endif
+   guint         debug_flag;
+   guint         spawn_flags;
+ 
+@@ -507,10 +510,27 @@
+ 
+   /* Remember the file descriptors for the pipes.
+    */
++#ifdef __AROS__
++  /* QRX OS One 64: descriptors belong to their AROS process, so the plug-in gets the pipes'
++   * PIPE: names and opens them itself. Our handles of its ends stay open until its first
++   * message has come (gimp_plug_in_aros_child_connected), else the pipes could be gone before
++   * it opens them. */
++  his_read_fd  = qrx_fd_pipe_path (g_io_channel_unix_get_fd (plug_in->his_read));
++  his_write_fd = qrx_fd_pipe_path (g_io_channel_unix_get_fd (plug_in->his_write));
++  if (! his_read_fd || ! his_write_fd)
++    {
++      gimp_message (plug_in->manager->gimp, NULL, GIMP_MESSAGE_ERROR,
++                    "Unable to run plug-in \"%s\"\n(%s)\n\nno PIPE: names for its pipes",
++                    gimp_object_get_name (plug_in),
++                    gimp_file_get_utf8_name (plug_in->file));
++      goto cleanup;
++    }
++#else
+   his_read_fd  = g_strdup_printf ("%d",
+                                   g_io_channel_unix_get_fd (plug_in->his_read));
+   his_write_fd = g_strdup_printf ("%d",
+                                   g_io_channel_unix_get_fd (plug_in->his_write));
++#endif
+ 
+   switch (call_mode)
+     {
+@@ -551,6 +571,28 @@
+   g_snprintf (protocol_version, sizeof (protocol_version),
+               "%d", GIMP_PROTOCOL_VERSION);
+ 
++#ifdef __AROS__
++  /* QRX OS One 64: GIMP's own plug-ins are one program, lib/gimp/3.0/gimp-plugins, which picks
++   * the plug-in by the name in argv[0]; plug-ins/<name>/<name> is a small starter for it. Run
++   * that program directly, with the plug-in's path as argv[0]: one process, nothing between. */
++  if (! interp)
++    {
++      gchar *dir  = g_path_get_dirname (progname);
++      gchar *pdir = g_path_get_dirname (dir);
++      gchar *top  = g_path_get_dirname (pdir);
++      gchar *base = g_path_get_basename (pdir);
++
++      multicall = g_build_filename (top, "gimp-plugins", NULL);
++      if (strcmp (base, "plug-ins") != 0 ||
++          ! g_file_test (multicall, G_FILE_TEST_IS_REGULAR))
++        g_clear_pointer (&multicall, g_free);
++      else
++        args[argc++] = multicall;
++
++      g_free (dir); g_free (pdir); g_free (top); g_free (base);
++    }
++#endif
++
+   args[argc++] = progname;
+   args[argc++] = "-gimp";
+   args[argc++] = protocol_version;
+@@ -565,6 +607,10 @@
+   spawn_flags = (G_SPAWN_LEAVE_DESCRIPTORS_OPEN |
+                  G_SPAWN_DO_NOT_REAP_CHILD      |
+                  G_SPAWN_CHILD_INHERITS_STDIN);
++#ifdef __AROS__
++  if (multicall)
++    spawn_flags |= G_SPAWN_FILE_AND_ARGV_ZERO;
++#endif
+ 
+   debug = FALSE;
+ 
+@@ -596,8 +642,10 @@
+       goto cleanup;
+     }
+ 
++#ifndef __AROS__
+   g_clear_pointer (&plug_in->his_read,  g_io_channel_unref);
+   g_clear_pointer (&plug_in->his_write, g_io_channel_unref);
++#endif
+ 
+   if (! synchronous)
+     {
+@@ -632,10 +680,23 @@
+   g_free (interp);
+   g_free (interp_arg);
+   g_free (progname);
++#ifdef __AROS__
++  g_free (multicall);
++#endif
+ 
+   return plug_in->open;
+ }
+ 
++#ifdef __AROS__
++/* the plug-in has its own handles of the pipes now: ours go, so its end of file reaches us */
++void
++gimp_plug_in_aros_child_connected (GimpPlugIn *plug_in)
++{
++  g_clear_pointer (&plug_in->his_read,  g_io_channel_unref);
++  g_clear_pointer (&plug_in->his_write, g_io_channel_unref);
++}
++#endif
++
+ void
+ gimp_plug_in_close (GimpPlugIn *plug_in,
+                     gboolean    kill_it)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/app/plug-in/gimpplugin.h b/app/plug-in/gimpplugin.h
+--- a/app/plug-in/gimpplugin.h	2026-11-02 18:02:54.000000000 +0000
++++ b/app/plug-in/gimpplugin.h	2026-11-29 00:23:51.745983755 +0000
+@@ -87,6 +87,9 @@
+ gboolean      gimp_plug_in_open              (GimpPlugIn             *plug_in,
+                                               GimpPlugInCallMode      call_mode,
+                                               gboolean                synchronous);
++#ifdef __AROS__
++void          gimp_plug_in_aros_child_connected (GimpPlugIn *plug_in);
++#endif
+ void          gimp_plug_in_close             (GimpPlugIn             *plug_in,
+                                               gboolean                kill_it);
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/gimp-data/icons/hicolor/index.theme b/gimp-data/icons/hicolor/index.theme
+--- a/gimp-data/icons/hicolor/index.theme	2026-07-24 14:47:17.000000000 +0000
++++ b/gimp-data/icons/hicolor/index.theme	2026-11-29 03:52:24.583109278 +0000
+@@ -2,8 +2,12 @@
+ Name=Hicolor
+ Comment=Fallback icon theme
+ Hidden=true
++# QRX OS One 64: also the directories of GTK's own hicolor index. GTK finds its built-in
++# icons (image-missing and the like, in its resources) only in the directories of the hicolor
++# theme it loads; this file takes the place of its built-in index, and there is no other
++# icon theme (Adwaita) on the system to fall back to.
+ 
+-Directories=scalable/actions,scalable/status
++Directories=scalable/actions,scalable/status,16x16/actions,16x16/status,22x22/actions,24x24/actions,24x24/status,32x32/actions,32x32/status,48x48/status,64x64/actions
+ 
+ [scalable/actions]
+ Context=Actions
+@@ -18,3 +22,39 @@
+ MinSize=8
+ MaxSize=512
+ Type=Scalable
++
++[16x16/actions]
++Size=16
++Type=Threshold
++
++[16x16/status]
++Size=16
++Type=Threshold
++
++[22x22/actions]
++Size=22
++Type=Threshold
++
++[24x24/actions]
++Size=24
++Type=Threshold
++
++[24x24/status]
++Size=24
++Type=Threshold
++
++[32x32/actions]
++Size=32
++Type=Threshold
++
++[32x32/status]
++Size=32
++Type=Threshold
++
++[48x48/status]
++Size=48
++Type=Threshold
++
++[64x64/actions]
++Size=64
++Type=Threshold
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/gimp.c b/libgimp/gimp.c
+--- a/libgimp/gimp.c	2026-11-02 18:02:54.000000000 +0000
++++ b/libgimp/gimp.c	2026-11-29 00:23:51.746100510 +0000
+@@ -20,6 +20,10 @@
+ 
+ #include "config.h"
+ 
++#ifdef __AROS__
++#include <fcntl.h>
++#endif
++
+ #define _GNU_SOURCE  /* for the sigaction stuff */
+ 
+ #include <errno.h>
+@@ -495,6 +499,19 @@
+ #ifdef G_OS_WIN32
+   read_channel  = g_io_channel_win32_new_fd (atoi (argv[ARG_READ_FD]));
+   write_channel = g_io_channel_win32_new_fd (atoi (argv[ARG_WRITE_FD]));
++#elif defined (__AROS__)
++  /* QRX OS One 64: GIMP passes the pipes' PIPE: names (app/plug-in/gimpplugin.c); the write
++   * end opens with O_CREAT|O_TRUNC, which is a writer's open (MODE_NEWFILE) for PIPE: */
++  if (g_str_has_prefix (argv[ARG_READ_FD], "PIPE:"))
++    {
++      read_channel  = g_io_channel_unix_new (open (argv[ARG_READ_FD], O_RDONLY));
++      write_channel = g_io_channel_unix_new (open (argv[ARG_WRITE_FD], O_WRONLY | O_CREAT | O_TRUNC, 0644));
++    }
++  else
++    {
++      read_channel  = g_io_channel_unix_new (atoi (argv[ARG_READ_FD]));
++      write_channel = g_io_channel_unix_new (atoi (argv[ARG_WRITE_FD]));
++    }
+ #else
+   read_channel  = g_io_channel_unix_new (atoi (argv[ARG_READ_FD]));
+   write_channel = g_io_channel_unix_new (atoi (argv[ARG_WRITE_FD]));
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libgimp/meson.build b/libgimp/meson.build
+--- a/libgimp/meson.build	2026-11-02 18:02:54.000000000 +0000
++++ b/libgimp/meson.build	2026-11-29 00:23:51.746207419 +0000
+@@ -732,7 +732,8 @@
+   endif
+ endif
+ 
+-if host_machine.system() != 'emscripten'
++# not on AROS: the libraries are static there, defcheck.py looks for shared ones
++if host_machine.system() not in ['emscripten', 'aros']
+   nm = find_program('nm', required: false)
+ 
+   # Verify .def files for Windows linking (and for macOS too when -Wl,-exported_symbols_list is used).
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/meson.build b/meson.build
+--- a/meson.build	2026-11-02 18:02:54.000000000 +0000
++++ b/meson.build	2026-11-29 00:23:51.746356961 +0000
+@@ -490,7 +490,8 @@
+ # minimum requirement.
+ add_project_arguments('-DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_76', language: 'c')
+ 
+-gi                = dependency('gobject-introspection-1.0')
++# QRX OS One 64 (AROS): no GObject Introspection; Script-Fu takes its constants from GType
++gi                = dependency('gobject-introspection-1.0', required: host_machine.system() != 'aros')
+ 
+ gobject           = dependency('gobject-2.0',        version: '>='+glib_minver)
+ gmodule           = dependency('gmodule-no-export-2.0')
+@@ -580,7 +581,8 @@
+   pangoft2     = dependency('pangoft2',    version: '>='+pango_minver)
+ endif
+ 
+-if cc.run('''
++# QRX OS One 64: a cross build cannot run the test; Pango there has no libthai either way
++if meson.can_run_host_binaries() and cc.run('''
+   #include <pango/pango.h>
+   #include <string.h>
+   #include <stdlib.h>
+@@ -1062,9 +1064,10 @@
+ 
+ poppler_minver = '0.69.0'
+ poppler_data_minver = '0.4.9'
++# QRX OS One 64 (AROS): no poppler (PDF import); the PDF loader is left out there
+ poppler = [
+-  dependency('poppler-glib', version: '>='+poppler_minver),
+-  dependency('poppler-data', version: '>='+poppler_data_minver),
++  dependency('poppler-glib', version: '>='+poppler_minver, required: host_machine.system() != 'aros'),
++  dependency('poppler-data', version: '>='+poppler_data_minver, required: host_machine.system() != 'aros'),
+ ]
+ 
+ cairopdf_minver = '1.12.2'
+@@ -1524,6 +1527,11 @@
+     cc.has_function(fn['v']) ? 1 : false
+   )
+ endforeach
++if host_machine.system() == 'aros'
++  # QRX OS One 64: AROS's vfork() returns without running the child; plug-ins start through
++  # g_spawn (GLib's gspawn-aros.c)
++  conf.set('HAVE_VFORK', false)
++endif
+ 
+ conf.set('HAVE_BIND_TEXTDOMAIN_CODESET',
+   cc.has_header_symbol('libintl.h', 'bind_textdomain_codeset') ? 1 : false
+@@ -2105,11 +2113,18 @@
+   native_gimp_exe = find_program([gimpconsole_exe_name, gimpmain_exe_name],
+                                  native: true, required: false)
+ 
+-  if not native_gimp_exe.found()
++  if not native_gimp_exe.found() and host_machine.system() == 'aros'
++    # QRX OS One 64: the images GIMP renders with itself (logos, splash) come from the
++    # architecture-independent gimp-data package instead (tools/gimp/pkgs/gimp.sh)
++    warning('No native GIMP: the in-build images are not rendered')
++    no_in_build_gimp = true
++  elif not native_gimp_exe.found()
+     error('When cross-compiling, the build requires either an exe_wrapper or a native GIMP installed (@0@ or @1@).'.format(gimpconsole_exe_name, gimpmain_exe_name))
+   endif
+ 
+-  gimp_run_env.set('GIMP_SELF_IN_BUILD', native_gimp_exe.full_path())
++  if native_gimp_exe.found()
++    gimp_run_env.set('GIMP_SELF_IN_BUILD', native_gimp_exe.full_path())
++  endif
+   # This native GIMP is not the one we just (cross-)built: it can't load
+   # plug-ins requested through $GIMP_TESTING_PLUG_INS (see in-build-gimp.py),
+   # so ignore that variable and let it use its own bundled plug-ins. See: #16758
+@@ -2118,6 +2133,9 @@
+ endif
+ 
+ gimp_exe = find_program('tools'/'in-build-gimp.py')
++if get_variable('no_in_build_gimp', false)
++  gimp_exe = disabler()
++endif
+ 
+ ################################################################################
+ # Subdirs: part 2
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/common/meson.build b/plug-ins/common/meson.build
+--- a/plug-ins/common/meson.build	2026-11-02 18:02:54.000000000 +0000
++++ b/plug-ins/common/meson.build	2026-11-29 00:23:51.746546159 +0000
+@@ -36,9 +36,6 @@
+   { 'name': 'file-paa', },
+   { 'name': 'file-pat', },
+   { 'name': 'file-pcx', },
+-  { 'name': 'file-pdf-load',
+-    'deps': [ poppler ],
+-  },
+   { 'name': 'file-pix', },
+   { 'name': 'file-png',
+     'deps': [ libpng, lcms ],
+@@ -122,6 +119,12 @@
+   }
+ endif
+ 
++if poppler[0].found()
++  common_plugins_list += { 'name': 'file-pdf-load',
++    'deps': [ poppler ],
++  }
++endif
++
+ if cairopdf.found()
+   common_plugins_list += { 'name': 'file-pdf-export',
+     'deps': [ poppler, cairopdf ],
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c
+--- a/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-02 18:02:54.000000000 +0000
++++ b/plug-ins/script-fu/libscriptfu/scheme-wrapper.c	2026-11-29 00:23:51.746673986 +0000
+@@ -24,7 +24,14 @@
+ 
+ #include <glib/gstdio.h>
+ 
++#ifndef __AROS__
+ #include <girepository.h>
++#else
++/* QRX OS One 64: no GObject Introspection (no typelibs when cross-compiling, no ffi closures).
++ * The enum constants come from the registered GObject enum and flags types instead, which have
++ * the same value names (c:identifier) the typelibs carry. */
++typedef void GIRepository;
++#endif
+ 
+ #include <gtk/gtk.h>
+ 
+@@ -230,8 +237,10 @@
+                  gboolean  register_scripts)
+ {
+   GIRepository *repo;
++#ifndef __AROS__
+   GITypelib    *typelib;
+   GError       *error = NULL;
++#endif
+ 
+   /* init the interpreter */
+   if (! scheme_init (&sc))
+@@ -248,6 +257,9 @@
+   init_ftx (&sc);
+   script_fu_regex_init (&sc);
+ 
++#ifdef __AROS__
++  repo = NULL;
++#else
+   /* Fetch the typelib */
+   repo = g_irepository_get_default ();
+   typelib = g_irepository_require (repo, "Gimp", NULL, 0, &error);
+@@ -264,6 +276,7 @@
+       g_clear_error (&error);
+       return;
+     }
++#endif
+ 
+   /* register in the interpreter the gimp functions and types. */
+   ts_init_constants (&sc, repo);
+@@ -442,6 +455,87 @@
+   ts_define_constant_string (sc, "SEARCHPATH-SEPARATOR", G_SEARCHPATH_SEPARATOR_S);
+ }
+ 
++#ifdef __AROS__
++/* defines a Scheme constant for each value of the registered enum and flags types whose type
++ * name starts with prefix ("Gimp", "Gegl"), named as ts_init_enum below names them */
++static void
++ts_define_type_values (scheme     *sc,
++                       GType       parent,
++                       const char *prefix,
++                       const char *strip)
++{
++  guint  n, i, j;
++  GType *types = g_type_children (parent, &n);
++
++  for (i = 0; i < n; i++)
++    {
++      gpointer klass;
++      guint    n_values;
++
++      if (! g_str_has_prefix (g_type_name (types[i]), prefix))
++        continue;
++      klass = g_type_class_ref (types[i]);
++      n_values = parent == G_TYPE_ENUM ? G_ENUM_CLASS (klass)->n_values : G_FLAGS_CLASS (klass)->n_values;
++      for (j = 0; j < n_values; j++)
++        {
++          const char *c_identifier;
++          gint        int_value;
++          gchar      *scheme_name;
++          pointer     symbol;
++
++          if (parent == G_TYPE_ENUM)
++            {
++              c_identifier = G_ENUM_CLASS (klass)->values[j].value_name;
++              int_value    = G_ENUM_CLASS (klass)->values[j].value;
++            }
++          else
++            {
++              c_identifier = G_FLAGS_CLASS (klass)->values[j].value_name;
++              int_value    = (gint) G_FLAGS_CLASS (klass)->values[j].value;
++            }
++          if (strip && g_str_has_prefix (c_identifier, strip))
++            c_identifier += strlen (strip);
++          scheme_name = g_strdelimit (g_strdup (c_identifier), "_", '-');
++          symbol = sc->vptr->mk_symbol (sc, scheme_name);
++          sc->vptr->scheme_define (sc, sc->global_env, symbol, sc->vptr->mk_integer (sc, int_value));
++          sc->vptr->setimmutable (symbol);
++          g_free (scheme_name);
++        }
++      g_type_class_unref (klass);
++    }
++  g_free (types);
++}
++
++static void
++ts_init_enums (scheme       *sc,
++               GIRepository *repo,
++               const char   *namespace)
++{
++  if (g_strcmp0 (namespace, "Gimp") == 0)
++    {
++      /* registers every libgimp enum type */
++      gimp_enums_init ();
++      ts_define_type_values (sc, G_TYPE_ENUM, "Gimp", "GIMP_");
++      ts_define_type_values (sc, G_TYPE_FLAGS, "Gimp", "GIMP_");
++    }
++  else if (g_strcmp0 (namespace, "Gegl") == 0)
++    {
++      /* the GEGL enums of gegl-enums.h, registered first */
++      g_type_class_unref (g_type_class_ref (gegl_abyss_policy_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_access_mode_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_babl_variant_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_cache_policy_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_distance_metric_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_dither_method_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_orientation_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_rectangle_alignment_get_type ()));
++      g_type_class_unref (g_type_class_ref (gegl_sampler_type_get_type ()));
++      ts_define_type_values (sc, G_TYPE_ENUM, "Gegl", NULL);
++      ts_define_type_values (sc, G_TYPE_FLAGS, "Gegl", NULL);
++    }
++  /* "GimpUi": its types start with "Gimp" too and came with the "Gimp" call */
++}
++#else
+ static void
+ ts_init_enum (scheme     *sc,
+               GIEnumInfo *info,
+@@ -522,6 +616,7 @@
+       g_base_info_unref (info);
+     }
+ }
++#endif
+ 
+ /* Define a symbol into interpreter state,
+  * bound to a foreign function, language C, defined here in ScriptFu source.

@@ -307,6 +307,7 @@ void qrx_hg_present(void){
     framePool=NULL;
 }
 uint64_t qrx_hg_frames(void){return frames;}
+uint64_t qrx_hg_pixels(void) { return 0; }   /* not counted on a real GPU */
 void qrx_hg_set_layer(void *l){layer=(__bridge CAMetalLayer*)l;}
 bool qrx_hg_active(void){uint64_t t=lastPresentUs;return t&&now_us()-t<500000u;}
 static id<MTLSamplerState> sampler_for(bool linear,bool wrap_s,bool wrap_t){
@@ -353,3 +354,4 @@ void qrx_hg_texture_sampler(uint32_t id,bool linear,bool wrap_s,bool wrap_t){
 void qrx_hg_texture_free(uint32_t id){
     if(id<MAX_TEXTURES){textures[id].tex=nil;textures[id].sam=nil;curValid=false;}
 }
+void qrx_hg_release(void){}   /* Metal has no current context */

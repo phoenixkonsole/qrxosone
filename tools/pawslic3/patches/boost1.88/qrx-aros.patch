@@ -1,0 +1,183 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/asio/CMakeLists.txt b/libs/asio/CMakeLists.txt
+--- a/libs/asio/CMakeLists.txt	2025-04-21 19:14:00.091157400 +0000
++++ b/libs/asio/CMakeLists.txt	2026-11-29 11:52:56.527847916 +0000
+@@ -17,7 +17,8 @@
+     Boost::align
+     Boost::assert
+     Boost::config
+-    Boost::context
++    # QRX OS One 64: no Boost.Context (no m68k64 context switch); only asio::spawn needs it
++    $<$<TARGET_EXISTS:Boost::context>:Boost::context>
+     Boost::date_time
+     Boost::system
+     Boost::throw_exception
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/asio/include/boost/asio/detail/impl/posix_event.ipp b/libs/asio/include/boost/asio/detail/impl/posix_event.ipp
+--- a/libs/asio/include/boost/asio/detail/impl/posix_event.ipp	2025-04-21 19:14:00.159157800 +0000
++++ b/libs/asio/include/boost/asio/detail/impl/posix_event.ipp	2026-11-29 15:19:18.818217988 +0000
+@@ -33,7 +33,8 @@
+   : state_(0)
+ {
+ #if (defined(__MACH__) && defined(__APPLE__)) \
+-      || (defined(__ANDROID__) && (__ANDROID_API__ < 21))
++      || (defined(__ANDROID__) && (__ANDROID_API__ < 21)) \
++      || defined(__AROS__) // AROS: no pthread_condattr_setclock, the default (realtime) clock
+   int error = ::pthread_cond_init(&cond_, 0);
+ #else // (defined(__MACH__) && defined(__APPLE__))
+       // || (defined(__ANDROID__) && (__ANDROID_API__ < 21))
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/asio/include/boost/asio/detail/posix_event.hpp b/libs/asio/include/boost/asio/detail/posix_event.hpp
+--- a/libs/asio/include/boost/asio/detail/posix_event.hpp	2025-04-21 19:14:00.163157700 +0000
++++ b/libs/asio/include/boost/asio/detail/posix_event.hpp	2026-11-29 15:19:18.818399123 +0000
+@@ -140,7 +140,12 @@
+ #else // (defined(__MACH__) && defined(__APPLE__))
+       // || (defined(__ANDROID__) && (__ANDROID_API__ < 21)
+       //     && defined(HAVE_PTHREAD_COND_TIMEDWAIT_RELATIVE))
++#if defined(__AROS__)
++      // AROS: the condition variable waits on the realtime clock (posix_event.ipp)
++      if (::clock_gettime(CLOCK_REALTIME, &ts) == 0)
++#else
+       if (::clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
++#endif
+       {
+         ts.tv_sec += usec / 1000000;
+         ts.tv_nsec += (usec % 1000000) * 1000;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp b/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp
+--- a/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp	2025-04-21 19:14:01.279162200 +0000
++++ b/libs/dll/include/boost/dll/detail/posix/path_from_handle.hpp	2026-11-29 14:57:13.096144786 +0000
+@@ -96,6 +96,18 @@
+ 
+ }}} // namespace boost::dll::detail
+ 
++#elif defined(__AROS__)
++
++// QRX OS One 64 (AROS): no shared libraries and no link maps; a handle has no path of its own
++#include <system_error>
++namespace boost { namespace dll { namespace detail {
++    inline boost::dll::fs::path path_from_handle(const void* handle, std::error_code &ec) {
++        (void)handle;
++        ec = std::make_error_code(std::errc::function_not_supported);
++        return boost::dll::fs::path();
++    }
++}}} // namespace boost::dll::detail
++
+ #else // #if BOOST_OS_MACOS || BOOST_OS_IOS || BOOST_OS_ANDROID
+ 
+ // for dlinfo
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/dll/include/boost/dll/detail/posix/program_location_impl.hpp b/libs/dll/include/boost/dll/detail/posix/program_location_impl.hpp
+--- a/libs/dll/include/boost/dll/detail/posix/program_location_impl.hpp	2025-04-21 19:14:01.279162200 +0000
++++ b/libs/dll/include/boost/dll/detail/posix/program_location_impl.hpp	2026-11-29 14:25:34.996943696 +0000
+@@ -134,6 +134,26 @@
+     }
+ }}} // namespace boost::dll::detail
+ 
++#elif defined(__AROS__)
++
++// QRX OS One 64 (AROS): no /proc. The program's directory and name from dos.library, as a Unix
++// path (/Volume/dir/file), by qrx_program_path() of libqrxaroscompat.
++#include <cerrno>
++#include <cstddef>
++extern "C" int qrx_program_path(char *buf, std::size_t n, int unix_path);
++
++namespace boost { namespace dll { namespace detail {
++    inline boost::dll::fs::path program_location_impl(std::error_code &ec) {
++        char buf[1400];
++        if (qrx_program_path(buf, sizeof buf, 1) != 0) {
++            ec = std::make_error_code(std::errc::no_such_file_or_directory);
++            return boost::dll::fs::path();
++        }
++        ec.clear();
++        return boost::dll::fs::path(buf);
++    }
++}}} // namespace boost::dll::detail
++
+ #else  // BOOST_OS_LINUX || BOOST_OS_UNIX || BOOST_OS_HPUX || BOOST_OS_ANDROID
+ 
+ namespace boost { namespace dll { namespace detail {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/filesystem/src/operations.cpp b/libs/filesystem/src/operations.cpp
+--- a/libs/filesystem/src/operations.cpp	2025-04-21 19:14:01.451162800 +0000
++++ b/libs/filesystem/src/operations.cpp	2026-11-29 11:52:56.528198877 +0000
+@@ -120,7 +120,7 @@
+ 
+ #include <boost/scope/unique_fd.hpp>
+ 
+-#if defined(POSIX_FADV_SEQUENTIAL) && (!defined(__ANDROID__) || __ANDROID_API__ >= 21)
++#if defined(POSIX_FADV_SEQUENTIAL) && !defined(__AROS__) /* AROS: the constants, no posix_fadvise() */ && (!defined(__ANDROID__) || __ANDROID_API__ >= 21)
+ #define BOOST_FILESYSTEM_HAS_POSIX_FADVISE
+ #endif
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/filesystem/src/unique_path.cpp b/libs/filesystem/src/unique_path.cpp
+--- a/libs/filesystem/src/unique_path.cpp	2025-04-21 19:14:01.451162800 +0000
++++ b/libs/filesystem/src/unique_path.cpp	2026-11-29 21:40:08.373300061 +0000
+@@ -26,7 +26,8 @@
+ #if !defined(BOOST_FILESYSTEM_DISABLE_ARC4RANDOM)
+ #if BOOST_OS_BSD_OPEN >= BOOST_VERSION_NUMBER(2, 1, 0) || \
+     BOOST_OS_BSD_FREE >= BOOST_VERSION_NUMBER(8, 0, 0) || \
+-    BOOST_LIB_C_CLOUDABI
++    BOOST_LIB_C_CLOUDABI || \
++    defined(__AROS__) /* QRX OS One 64: arc4random_buf of libqrxaroscompat (the host's entropy), no /dev/urandom */
+ #include <stdlib.h>
+ #define BOOST_FILESYSTEM_HAS_ARC4RANDOM
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/iostreams/include/boost/iostreams/detail/config/rtl.hpp b/libs/iostreams/include/boost/iostreams/detail/config/rtl.hpp
+--- a/libs/iostreams/include/boost/iostreams/detail/config/rtl.hpp	2025-04-21 19:14:02.735167700 +0000
++++ b/libs/iostreams/include/boost/iostreams/detail/config/rtl.hpp	2026-11-29 11:52:56.528544809 +0000
+@@ -45,7 +45,7 @@
+ #  define BOOST_IOSTREAMS_FD_OFFSET  long
+ # endif
+ #else // Non-windows
+-# if defined(_LARGEFILE64_SOURCE) && !defined(__APPLE__) && \
++# if defined(_LARGEFILE64_SOURCE) && !defined(__APPLE__) && !defined(__AROS__) && \
+          (!defined(_FILE_OFFSET_BITS) || _FILE_OFFSET_BITS != 64) || \
+      defined(_AIX) && !defined(_LARGE_FILES) || \
+      defined(BOOST_IOSTREAMS_HAS_LARGE_FILE_EXTENSIONS)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/iostreams/src/file_descriptor.cpp b/libs/iostreams/src/file_descriptor.cpp
+--- a/libs/iostreams/src/file_descriptor.cpp	2025-04-21 19:14:02.743167600 +0000
++++ b/libs/iostreams/src/file_descriptor.cpp	2026-11-29 11:52:56.528671004 +0000
+@@ -221,7 +221,7 @@
+         else
+             oflag |= O_CREAT | O_TRUNC | O_WRONLY;
+     }
+-    #ifdef _LARGEFILE64_SOURCE
++    #if defined(_LARGEFILE64_SOURCE) && !defined(__AROS__)  /* AROS: off_t is 64 bits, no O_LARGEFILE */
+         oflag |= O_LARGEFILE;
+     #endif
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/iostreams/src/mapped_file.cpp b/libs/iostreams/src/mapped_file.cpp
+--- a/libs/iostreams/src/mapped_file.cpp	2025-04-21 19:14:02.743167600 +0000
++++ b/libs/iostreams/src/mapped_file.cpp	2026-11-29 11:52:56.528796274 +0000
+@@ -259,7 +259,7 @@
+     int flags = (readonly ? O_RDONLY : O_RDWR);
+     if (p.new_file_size != 0 && !readonly)
+         flags |= (O_CREAT | O_TRUNC);
+-    #ifdef _LARGEFILE64_SOURCE
++    #if defined(_LARGEFILE64_SOURCE) && !defined(__AROS__)  /* AROS: off_t is 64 bits, no O_LARGEFILE */
+         flags |= O_LARGEFILE;
+     #endif
+     errno = 0;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/log/src/timestamp.cpp b/libs/log/src/timestamp.cpp
+--- a/libs/log/src/timestamp.cpp	2025-04-21 19:14:03.271170000 +0000
++++ b/libs/log/src/timestamp.cpp	2026-11-29 11:52:56.529027964 +0000
+@@ -162,7 +162,7 @@
+ #endif // BOOST_USE_WINAPI_VERSION >= BOOST_WINAPI_VERSION_WIN6
+ 
+ #elif (defined(_POSIX_TIMERS) && (_POSIX_TIMERS+0) > 0)  /* POSIX timers supported */ \
+-      || defined(__GNU__) || defined(__OpenBSD__) || defined(__CloudABI__)  /* GNU Hurd, OpenBSD and Nuxi CloudABI don't support POSIX timers fully but do provide clock_gettime() */
++      || defined(__GNU__) || defined(__OpenBSD__) || defined(__CloudABI__) || defined(__AROS__)  /* GNU Hurd, OpenBSD, Nuxi CloudABI and AROS (QRX: CLOCK_MONOTONIC) don't support POSIX timers fully but do provide clock_gettime() */
+ 
+ BOOST_LOG_API int64_t duration::milliseconds() const
+ {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/process/include/boost/process/v2/exit_code.hpp b/libs/process/include/boost/process/v2/exit_code.hpp
+--- a/libs/process/include/boost/process/v2/exit_code.hpp	2025-04-21 19:14:05.507178500 +0000
++++ b/libs/process/include/boost/process/v2/exit_code.hpp	2026-11-29 15:19:18.818909388 +0000
+@@ -73,10 +73,12 @@
+ namespace detail
+ {
+ constexpr native_exit_code_type still_active = 0x17f;
++#if !defined(__AROS__) // AROS has no fork(): its wait-status macros are constants
+ static_assert(WIFSTOPPED(still_active), "Expected still_active to indicate WIFSTOPPED");
+ static_assert(!WIFEXITED(still_active), "Expected still_active to not indicate WIFEXITED");
+ static_assert(!WIFSIGNALED(still_active), "Expected still_active to not indicate WIFSIGNALED");
+ static_assert(!WIFCONTINUED(still_active), "Expected still_active to not indicate WIFCONTINUED");
++#endif
+ }
+ 
+ inline bool process_is_running(int code)

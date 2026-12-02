@@ -1,0 +1,37 @@
+# pkg  component  archive  [pool directory, when not pkg]  (from archive.ubuntu.com/ubuntu/pool/<component>/<prefix>/<pool>/)
+# FreeCAD 1.1.3 for QRX OS One 64 and what it needs beyond the libraries of the GIMP port
+# (zlib, libpng, freetype, expat, libxml2, ... come from tools/gimp/sources.list and upstream/gimp).
+# fetch.sh checks every archive against the Checksums-Sha256 of its .dsc and against
+# upstream/freecad/SHA256SUMS, which pins what was fetched first.
+python3.13      main     python3.13_3.13.7.orig.tar.xz
+boost1.88       main     boost1.88_1.88.0.orig.tar.xz
+eigen3          universe eigen3_3.4.0.orig.tar.bz2
+fmtlib          universe fmtlib_11.1.1+ds1.orig.tar.xz
+yaml-cpp        main     yaml-cpp_0.8.0+dfsg.orig.tar.xz
+xerces-c        universe xerces-c_3.2.4+debian.orig.tar.xz
+opencascade     universe opencascade_7.8.1+dfsg1.orig.tar.xz
+coin3           universe coin3_4.0.7+ds.orig.tar.xz
+qt6-base        universe qt6-base_6.8.3+dfsg.orig.tar.xz
+qt6-svg         universe qt6-svg_6.8.3.orig.tar.xz
+qt6-tools       universe qt6-tools_6.8.3.orig.tar.xz
+pycxx           universe pycxx_7.1.8.orig.tar.gz
+ms-gsl          universe ms-gsl_4.2.1.orig.tar.gz
+libe57format    universe libe57format_3.4.0.orig.tar.gz
+zipios++        universe zipios++_0.1.7.orig.tar.gz
+libkdtree++     universe libkdtree++_0.7.5.orig.tar.gz
+nlohmann-json3  main     nlohmann-json3_3.11.3.orig.tar.gz
+freecad         universe freecad_1.1.3+dfsg.orig.tar.xz
+pyside6         universe pyside6_6.8.3.orig.tar.xz
+pybind11        universe pybind11_2.13.6.orig.tar.gz
+# FEM: VTK (SMESH and FEM post-processing), Netgen (meshing, in the program), Z88 (solver, in C)
+vtk9            universe vtk9_9.6.2+dfsg1.orig.tar.xz
+netgen          universe netgen_6.2.2404+dfsg1.orig.tar.xz
+z88             universe z88_15+dfsg.orig.tar.xz
+lz4             main     lz4_1.10.0.orig.tar.gz
+utfcpp          universe utfcpp_4.0.9.orig.tar.gz
+# SMESH's MED files: HDF5 (1.14: no programs run at build time) and med-fichier with Debian's patches for it
+hdf5            universe hdf5_1.14.6+repack.orig.tar.gz
+med-fichier     universe med-fichier_4.1.0+repack.orig.tar.gz
+pivy            universe pivy_0.6.10.orig.tar.gz
+numpy           main     numpy_2.2.4+ds.orig.tar.xz
+python-packaging main     python-packaging_24.2.orig.tar.gz

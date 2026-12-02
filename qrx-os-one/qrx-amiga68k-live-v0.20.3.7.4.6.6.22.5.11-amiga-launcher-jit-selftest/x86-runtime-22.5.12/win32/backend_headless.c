@@ -5,6 +5,7 @@
  *   wait MS            advance the virtual clock (timers fire, painting happens)
  *   click X Y [l|r|m]  mouse click at client coordinates of the active window
  *   down X Y [b] / up X Y [b] / move X Y
+ *   rmove DX DY / rdown [b] / rup [b]   relative to the pointer (games that re-centre it)
  *   clickid ID         click the centre of dialog control ID in the active window
  *   key VK [CHAR]      key press (VK hex like 0x0D or decimal), optional character
  *   type TEXT          type characters (digits, letters, + - * / . = etc.)
@@ -14,6 +15,8 @@
  *   snap FILE.ppm      render all windows (relative to the output directory)
  *   text ID            print the text of control ID (0 = active window title)
  *   expect ID TEXT     compare the text of control ID, counted as OK / FAIL
+ *   settext ID TEXT    WM_SETTEXT to control ID, looked for in every window
+ *   peek ADDR [N]      log N dwords of guest memory (ADDR may be *P+OFF: the dword at P, plus OFF)
  *   close              WM_CLOSE to the active window
  *   quit               post WM_QUIT
  */
@@ -110,12 +113,48 @@ static uint64_t hl_ipms(void)       /* QRX_HL_IPMS: other CPU/clock ratios (e.g.
  * forever: then time is the real time, as on QRX OS One 64 where this is the only backend. */
 #if defined(__m68k64__)
 static uint64_t real_ms(void) { return *(volatile uint64_t *)0xFFFFFFFF00000300ull / 1000u; }   /* board clock */
+uint64_t qw_real_us(void) { return *(volatile uint64_t *)0xFFFFFFFF00000300ull; }
 #else
 #include <time.h>
 static uint64_t real_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u; }
+uint64_t qw_real_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u; }
 #endif
+/* QRX_HL_REALTIME=1: the clock is the real one also while a script runs, and its waits take
+ * real time. Benchmarks then measure what this machine does (the emulator, the renderer), not
+ * a virtual CPU of 10 million instructions a second with a GPU of QRX_HG_MPIXELS. */
+#define real_ms_fwd real_ms
+static int hl_realtime(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("QRX_HL_REALTIME"); v = e && atoi(e) > 0; }
+    return v;
+}
+static void hl_sleep_ms(uint64_t ms)
+{
+#if defined(__m68k64__)
+    uint64_t end = real_ms_fwd() + ms;
+    while (real_ms_fwd() < end) ;
+#else
+    struct timespec t;
+    t.tv_sec = (time_t)(ms / 1000u); t.tv_nsec = (long)(ms % 1000u) * 1000000L;
+    nanosleep(&t, NULL);
+#endif
+}
 static void hl_tick(qwin *w)
 {
+    if (hl_realtime() && g_hl.script && !g_hl.script_done) {
+        static uint64_t base;
+        uint64_t r = real_ms(), nn;
+        if (!base) base = r - g_hl.now;
+        nn = r - base;
+        if (nn > g_hl.now) {
+            uint64_t d = nn - g_hl.now;
+            g_hl.now = nn;
+            g_hl.pending = g_hl.pending > d ? g_hl.pending - d : 0;
+        }
+        qw_ec64_mix(w);
+        return;
+    }
     if (!g_hl.script || g_hl.script_done) {
         static uint64_t base;
         uint64_t r = real_ms();
@@ -125,6 +164,22 @@ static void hl_tick(qwin *w)
         return;
     }
     uint64_t ipms = hl_ipms(), d = (x86_icount(&w->cpu) - g_hl.ic) / ipms;
+    if (qw_gpu_pixels && !hl_realtime()) {
+        /* The GPU takes time too: its pixels at QRX_HG_MPIXELS million per second (200, a
+           graphics card of 1999). Otherwise a program sees an infinitely fast one, and a
+           fill-rate test draws thousands of frames in its few seconds. 0 turns it off. */
+        static uint64_t mpix = ~0ull, last, rest;
+        uint64_t p = qw_gpu_pixels();
+        if (mpix == ~0ull) { const char *e = getenv("QRX_HG_MPIXELS"); mpix = e ? strtoull(e, NULL, 0) : 200u; }
+        if (mpix && p > last) {
+            uint64_t ms;
+            rest += p - last;
+            ms = rest / (mpix * 1000u);
+            rest -= ms * mpix * 1000u;
+            if (ms) { g_hl.now += ms; g_hl.pending = g_hl.pending > ms ? g_hl.pending - ms : 0; }
+        }
+        last = p;
+    }
     if (!d) return;
     g_hl.ic += d * ipms;
     g_hl.now += d;
@@ -152,12 +207,16 @@ static int hl_wait(qwin *w, uint32_t timeout, qevent *ev)
     hl_tick(w);
     for (;;) {
         if (g_hl.waitfor[0]) {
-            if (!qw_user_has_window(w, g_hl.waitfor)) { g_hl.now += timeout; return 0; }
+            if (!qw_user_has_window(w, g_hl.waitfor)) {
+                if (hl_realtime()) { hl_sleep_ms(timeout < 20u ? timeout : 20u); hl_tick(w); return 0; }
+                g_hl.now += timeout; return 0;
+            }
             qw_log(w, "script: window \"%s\" is there", g_hl.waitfor);
             g_hl.waitfor[0] = 0;
         }
         if (g_hl.pending) {
             uint64_t adv = timeout < g_hl.pending ? timeout : g_hl.pending;
+            if (hl_realtime()) { hl_sleep_ms(adv < 20u ? adv : 20u); hl_tick(w); return 0; }
             g_hl.now += adv;
             g_hl.pending -= adv;
             return 0;
@@ -185,6 +244,14 @@ static int hl_wait(qwin *w, uint32_t timeout, qevent *ev)
         while (isspace((unsigned char)*rest)) rest++;
         memset(ev, 0, sizeof(*ev));
         if (!strcmp(cmd, "wait")) { g_hl.pending = strtoull(rest, NULL, 0); if (!g_hl.pending) g_hl.pending = 1; continue; }
+        if (!strcmp(cmd, "rmove") || !strcmp(cmd, "rdown") || !strcmp(cmd, "rup")) {   /* relative to where the pointer is */
+            char b = 'l';
+            if (cmd[1] == 'm') sscanf(rest, "%d %d", &ev->x, &ev->y); else sscanf(rest, "%c", &b);
+            ev->button = b == 'r' ? 2 : b == 'm' ? 3 : 1;
+            ev->arg[0] = 'r';
+            ev->type = cmd[1] == 'm' ? QE_MOUSEMOVE : cmd[1] == 'd' ? QE_MOUSEDOWN : QE_MOUSEUP;
+            return 1;
+        }
         if (!strcmp(cmd, "click") || !strcmp(cmd, "down") || !strcmp(cmd, "up") || !strcmp(cmd, "move")) {
             char b = 'l';
             sscanf(rest, "%d %d %c", &ev->x, &ev->y, &b);
@@ -222,6 +289,15 @@ static int hl_wait(qwin *w, uint32_t timeout, qevent *ev)
         if (!strcmp(cmd, "type")) { snprintf(g_hl.typebuf, sizeof(g_hl.typebuf), "%s", rest); g_hl.typepos = 0; g_hl.typeup = 0; continue; }
         if (!strcmp(cmd, "menubar")) { ev->type = QE_MENUBAR; ev->x = atoi(rest); return 1; }
         if (!strcmp(cmd, "menu")) { ev->type = QE_MENU; ev->id = (int)strtol(rest, NULL, 0); return 1; }
+        if (!strcmp(cmd, "settext")) {                /* settext ID TEXT: WM_SETTEXT to that control (any window) */
+            char *e;
+            ev->id = (int)strtol(rest, &e, 0);
+            while (isspace((unsigned char)*e)) e++;
+            snprintf(ev->arg, sizeof(ev->arg), "%s", e);
+            ev->type = QE_SETTEXT;
+            return 1;
+        }
+        if (!strcmp(cmd, "peek")) { ev->type = QE_PEEK; snprintf(ev->arg, sizeof(ev->arg), "%s", rest); return 1; }
         if (!strcmp(cmd, "snap")) {
             ev->type = QE_SNAP;
             if (rest[0] == '/') snprintf(ev->arg, sizeof(ev->arg), "%s", rest);

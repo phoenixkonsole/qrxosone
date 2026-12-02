@@ -57,10 +57,33 @@ typedef struct {
     uint32_t insns;
     uint32_t fault_addr;
     qrx_ppc_status_t status;
+    /* Real-hardware semantics (QRXMorphOS): misaligned integer and FP
+     * accesses are allowed, divide by zero gives 0 instead of a fault, and
+     * mftb reads a time base that counts executed instructions.  Off by
+     * default so the Mac paths keep their strict checks. */
+    int real_hw;
+    uint64_t tb;
+    uint32_t resv_addr;  /* lwarx reservation */
+    int resv_valid;
+    /* With a callback: accesses at or above this address (inside mem) are
+     * allowed without calling it (0: always call).  QRXMorphOS sets its low
+     * page boundary, saving a call per instruction fetch and data access. */
+    uint32_t access_floor;
+    /* the x86-64 JIT (qrx_ppc_x64.h): what is left of the instruction budget while chained
+     * blocks run; each block exit takes its instructions off */
+    int32_t jit_left;
 } qrx_ppc_t;
 
 void qrx_ppc_init(qrx_ppc_t *ppc, uint8_t *mem, uint32_t size);
 qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *ppc);
 qrx_ppc_status_t qrx_ppc_run(qrx_ppc_t *ppc, uint32_t max_insns);
+
+/* The time base of real_hw mode: host time at this rate (MorphOS reads it
+ * as SYSTEMINFOTYPE_TBCLOCKFREQUENCY). */
+#define QRX_PPC_TB_HZ 33000000u
+uint64_t qrx_ppc_host_tb(void);
+/* added to qrx_ppc_host_tb(): lines this machine's time base up with another's
+ * (QRXMorphOS in QRX OS One 64: the PPC door's, which runs on the host clock) */
+extern int64_t qrx_ppc_tb_offset;
 
 #endif /* QRX_PPC_H */

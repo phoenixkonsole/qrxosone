@@ -13,6 +13,7 @@
  * IDirectInputDeviceA.  Not implemented: Direct3D, overlays, DirectDraw4/7. */
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "qrxwin.h"
 
 #define FN(name) static uint32_t name(qwin *w, uint32_t *a)
@@ -34,7 +35,7 @@
 /* ------------------------------------------------------------------ host objects */
 enum { OB_FREE, OB_DD, OB_SURF, OB_PAL, OB_CLIP, OB_DS, OB_DSB, OB_DI, OB_DID };
 typedef struct dxobj {
-    int type, refs;
+    int type, refs, idx;
     uint32_t guest;                  /* guest COM object (vtable, index) */
     /* DirectDraw */
     uint32_t hwnd;
@@ -48,6 +49,7 @@ typedef struct dxobj {
     uint32_t pal_mirror, gen;        /* host side: palette in guest memory, content generation */
     int attached;                    /* next surface of the flip chain */
     int nback;                       /* primary: back buffers in its chain */
+    int nmip;                        /* mipmap: levels after this one in its chain (via attached) */
     int pal;                         /* palette object index or -1 */
     int ck_on; uint32_t ck_lo, ck_hi;
     uint32_t ownmem;                 /* SetSurfaceDesc: the program's memory replaced ours (keep ours to free) */
@@ -64,29 +66,52 @@ typedef struct dxobj {
     int primbuf;
     int32_t vol, pan; uint32_t freq;
     /* DirectInput device */
-    int kind;                        /* 1 keyboard, 2 mouse */
+    int kind;                        /* 1 keyboard, 2 mouse, 3 the QRX gamepad */
+    int32_t jmin, jmax;              /* gamepad: DIPROP_RANGE of its axes */
     int lastx, lasty;
     uint8_t prevkeys[256];
     uint32_t event;                  /* SetEventNotification handle */
     uint8_t prevbtn[3];
     uint32_t kq_read;                /* keyboard: the next entry of g_kq this device reports */
 } dxobj;
-#define DX_MAX 1024
+/* The objects live in blocks of DX_CHUNK, made as they are needed: 3DMark 99 keeps well over
+ * 1000 surfaces (mipmap levels) at once, 3DMark2000 over 4000. */
+#define DX_CHUNK 1024
+#define DX_MAX 32768
+#define QRX_PAD_GUID1 0x51525831u            /* Data1 of the QRX gamepad's instance GUID ("QRX1") */
 int qw_dd_mode_bpp;                 /* the mode the program last set: GDI answers for it too */
-static dxobj g_o[DX_MAX];
-static uint32_t g_vt[24];           /* guest vtables per interface */
+static dxobj *g_chunk[DX_MAX / DX_CHUNK];
+static int g_onum;                          /* slots made so far, a multiple of DX_CHUNK */
+#define DXO(i) (g_chunk[(i) / DX_CHUNK][(i) % DX_CHUNK])
+/* SetCursorPos moved the pointer: not a movement DirectInput reports (user.c) */
+void qw_di_cursor_moved(int dx, int dy)
+{
+    int i;
+    for (i = 0; i < g_onum; i++) if (DXO(i).type == OB_DID && DXO(i).kind == 2) { DXO(i).lastx += dx; DXO(i).lasty += dy; }
+}
+#define DD_VER_TAG 0x51520000u                /* +8 of an IDirectDraw interface: which version it is */
+static uint32_t g_vt[32];           /* guest vtables per interface */
 enum { VT_DD, VT_DD2, VT_SURF, VT_PAL, VT_CLIP, VT_DS, VT_DSB, VT_DI, VT_DID };
 #define VT_B3D 20
 
 static int obj_new(qwin *w, int type, int vt)
 {
-    int i;
-    for (i = 0; i < DX_MAX; i++) if (g_o[i].type == OB_FREE) {
-        memset(&g_o[i], 0, sizeof(g_o[i]));
-        g_o[i].type = type; g_o[i].refs = 1; g_o[i].pal = -1; g_o[i].attached = -1; g_o[i].dd = -1;
-        g_o[i].guest = qw_alloc(w, 64);     /* surfaces publish their layout to the host: see publish() */
-        WR32(g_o[i].guest, g_vt[vt]);
-        WR32(g_o[i].guest + 4, (uint32_t)i);
+    static int hint;
+    int i, n;
+    for (n = 0; n <= g_onum; n++) {
+        i = n < g_onum ? (hint + n) % g_onum : g_onum;
+        if (i == g_onum) {                  /* all taken: one more block */
+            if (g_onum >= DX_MAX || !(g_chunk[g_onum / DX_CHUNK] = calloc(DX_CHUNK, sizeof(dxobj)))) break;
+            g_onum += DX_CHUNK;
+        }
+        if (DXO(i).type != OB_FREE) continue;
+        hint = i + 1;
+        memset(&DXO(i), 0, sizeof(DXO(i)));
+        DXO(i).idx = i;
+        DXO(i).type = type; DXO(i).refs = 1; DXO(i).pal = -1; DXO(i).attached = -1; DXO(i).dd = -1;
+        DXO(i).guest = qw_alloc(w, 64);     /* surfaces publish their layout to the host: see publish() */
+        WR32(DXO(i).guest, g_vt[vt]);
+        WR32(DXO(i).guest + 4, (uint32_t)i);
         return i;
     }
     qw_log(w, "DirectX: too many objects");
@@ -97,10 +122,10 @@ static dxobj *ob(qwin *w, uint32_t guest, int type)
     uint32_t i;
     if (!guest) return NULL;
     i = RD32(guest + 4);
-    if (i >= DX_MAX || g_o[i].type != type) return NULL;
-    return &g_o[i];
+    if (i >= (uint32_t)g_onum || DXO(i).type != type) return NULL;
+    return &DXO(i);
 }
-static int idx_of(const dxobj *o) { return (int)(o - g_o); }
+static int idx_of(const dxobj *o) { return o->idx; }
 
 /* ------------------------------------------------------------------ RTG direct */
 /* In exclusive 8-bit mode the primary surface (and its back buffer) are the display
@@ -128,8 +153,8 @@ static void fb_detach(qwin *w, int close)
     int i, k;
     qwnd *t = g_fb.t;
     if (!g_fb.n) return;
-    for (k = 0; k < DX_MAX; k++) {                   /* surfaces keep their pixels in ordinary memory */
-        dxobj *s = &g_o[k];
+    for (k = 0; k < g_onum; k++) {                   /* surfaces keep their pixels in ordinary memory */
+        dxobj *s = &DXO(k);
         uint32_t m;
         uint8_t *tmp;
         if (s->type != OB_SURF || !s->rtg) continue;
@@ -171,7 +196,7 @@ static void fb_attach(qwin *w, dxobj *dd, dxobj *prim)
     g_fb.bytes = (uint32_t)pitch * (uint32_t)prim->sh;
     g_fb.full = g_fb.bytes & ~X86_PAGE_MASK;
     for (i = 0; i < n; i++) {
-        dxobj *s = i ? &g_o[prim->attached] : prim;
+        dxobj *s = i ? &DXO(prim->attached) : prim;
         g_fb.host[i] = buf[i];
         memset(buf[i], 0, g_fb.bytes);
         if (!fb_map(w, i)) { qw_log(w, "DirectDraw: mapping the display buffers failed"); fb_detach(w, 1); return; }
@@ -252,11 +277,25 @@ static void vsync_wait(qwin *w)
 }
 static void present(qwin *w, dxobj *prim)
 {
-    dxobj *dd = prim->dd >= 0 ? &g_o[prim->dd] : NULL;
+    dxobj *dd = prim->dd >= 0 ? &DXO(prim->dd) : NULL;
     qwnd *t = dd && dd->hwnd ? W(w, dd->hwnd) : NULL;
     /* No DirectDraw palette: the screen shows the system palette, which GDI programs set. */
-    const uint32_t *pal = prim->pal >= 0 ? g_o[prim->pal].ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
+    const uint32_t *pal = prim->pal >= 0 ? DXO(prim->pal).ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
     int x, y, ww, hh;
+    {   /* display gamma (QRX_GAMMA, see hle.c) on the colours an 8-bit screen shows */
+        static uint32_t gpal[256];
+        static uint8_t lut[256];
+        static float have = 1.f;
+        const char *e = getenv("QRX_GAMMA");
+        float g = e ? (float)atof(e) : 1.f;
+        if (!(g > 0.2f && g < 5.f)) g = 1.f;
+        if (g != have) { int i; have = g; for (i = 0; i < 256; i++) lut[i] = (uint8_t)(255.f * powf((float)i / 255.f, 1.f / g) + 0.5f); }
+        if (g != 1.f && pal) {
+            int i;
+            for (i = 0; i < 256; i++) { uint32_t v = pal[i]; gpal[i] = (v & 0xFF000000u) | (uint32_t)lut[v >> 16 & 255u] << 16 | (uint32_t)lut[v >> 8 & 255u] << 8 | lut[v & 255u]; }
+            pal = gpal;
+        }
+    }
     if (!t) return;
     t = win_top(w, t);
     if (!t) return;
@@ -378,7 +417,7 @@ static void publish(qwin *w, dxobj *s)
     if (s->bpp == 8 && s->pal >= 0) {
         uint32_t k;
         if (!s->pal_mirror) s->pal_mirror = qw_alloc(w, 1024);
-        for (k = 0; k < 256; k++) WR32(s->pal_mirror + k * 4, g_o[s->pal].ent[k]);
+        for (k = 0; k < 256; k++) WR32(s->pal_mirror + k * 4, DXO(s->pal).ent[k]);
         WR32(g + 56, s->pal_mirror);
     }
 }
@@ -387,9 +426,9 @@ static uint32_t new_surface(qwin *w, int dd, int sw, int sh, int bpp, uint32_t c
     int i = obj_new(w, OB_SURF, VT_SURF);
     dxobj *s;
     if (i < 0) return 0;
-    s = &g_o[i];
+    s = &DXO(i);
     s->sw = sw; s->sh = sh; s->bpp = bpp; s->pitch = ((sw * bpp / 8) + 3) & ~3; s->caps = caps; s->dd = dd;
-    s->mem = qw_alloc(w, (uint32_t)(s->pitch * sh) + 16u);
+    s->mem = qw_alloc_video(w, (uint32_t)(s->pitch * sh) + 16u);
     if (!s->mem) { qw_log(w, "DirectDraw: no guest memory for %dx%d surface", sw, sh); s->type = OB_FREE; return 0; }
     return (uint32_t)i + 1;
 }
@@ -399,21 +438,21 @@ FN(dd_QueryInterface) {
     dxobj *o = ob(w, a[0], OB_DD);
     if (!o) return E_NOINTERFACE;
     if (guid_is(w, a[1], 0xB3A6F3E0u)) {                 /* IID_IDirectDraw2: second vtable on the same object */
-        uint32_t g = qw_alloc(w, 8);
-        WR32(g, g_vt[VT_DD2]); WR32(g + 4, (uint32_t)idx_of(o));
+        uint32_t g = qw_alloc(w, 12);
+        WR32(g, g_vt[VT_DD2]); WR32(g + 4, (uint32_t)idx_of(o)); WR32(g + 8, DD_VER_TAG | 2u);
         o->refs++;
         WR32(a[2], g);
         return DD_OK;
     }
     if (guid_is(w, a[1], 0x9C59509Au) || guid_is(w, a[1], 0x15E65EC0u)) {   /* DD4, DD7: the DD2 table carries their methods */
-        uint32_t g = qw_alloc(w, 8);
-        WR32(g, g_vt[VT_DD2]); WR32(g + 4, (uint32_t)idx_of(o));
+        uint32_t g = qw_alloc(w, 12);
+        WR32(g, g_vt[VT_DD2]); WR32(g + 4, (uint32_t)idx_of(o)); WR32(g + 8, DD_VER_TAG | (guid_is(w, a[1], 0x15E65EC0u) ? 7u : 4u));
         o->refs++;
         WR32(a[2], g);
         return DD_OK;
     }
-    if (w->cpu.door) {
-        int ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : 0;
+    if (qw_host_gpu(w)) {
+        int ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : guid_is(w, a[1], 0x3BBA0080u) ? 1 : 0;
         if (ver) { WR32(a[2], d3d_new_root(w, ver)); return DD_OK; }
     }
     if (guid_is(w, a[1], 0x6C14DB80u)) { addref(o); WR32(a[2], a[0]); return DD_OK; }   /* IID_IDirectDraw */
@@ -424,15 +463,15 @@ FN(dd_QueryInterface) {
 FN(dd_AddRef) { return addref(ob(w, a[0], OB_DD)); }
 FN(dd_Release) { dxobj *o = ob(w, a[0], OB_DD); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; return 0; }
 FN(dd_ok) { UNUSED; return DD_OK; }
-FN(dd_CreateClipper) { int i = obj_new(w, OB_CLIP, VT_CLIP); if (i < 0) return E_FAIL_; WR32(a[2], g_o[i].guest); return DD_OK; }
+FN(dd_CreateClipper) { int i = obj_new(w, OB_CLIP, VT_CLIP); if (i < 0) return E_FAIL_; WR32(a[2], DXO(i).guest); return DD_OK; }
 FN(dd_CreatePalette) {                 /* (this, flags, entries, pp, outer) */
     int i = obj_new(w, OB_PAL, VT_PAL), k;
     if (i < 0) return E_FAIL_;
     for (k = 0; k < 256; k++) {
         uint32_t e = a[2] ? RD32(a[2] + (uint32_t)k * 4) : 0;   /* PALETTEENTRY r,g,b,flags */
-        g_o[i].ent[k] = ((e & 0xFF) << 16) | (e & 0xFF00) | ((e >> 16) & 0xFF);
+        DXO(i).ent[k] = ((e & 0xFF) << 16) | (e & 0xFF00) | ((e >> 16) & 0xFF);
     }
-    WR32(a[3], g_o[i].guest);
+    WR32(a[3], DXO(i).guest);
     return DD_OK;
 }
 static void fill_pf(qwin *w, uint32_t pf, int bpp)
@@ -456,6 +495,7 @@ static void fill_desc(qwin *w, uint32_t d, dxobj *s, uint32_t surfptr)
     WR32(d + 4, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | (surfptr ? 0x800u : 0u));   /* CAPS HEIGHT WIDTH PITCH PIXELFORMAT [LPSURFACE] */
     WR32(d + 8, (uint32_t)s->sh); WR32(d + 12, (uint32_t)s->sw); WR32(d + 16, (uint32_t)s->pitch);
     if (s->primary && s->attached >= 0) { WR32(d + 4, RD32(d + 4) | 0x20); WR32(d + 20, (uint32_t)(s->nback ? s->nback : 1)); }
+    if (s->nmip) { WR32(d + 4, RD32(d + 4) | 0x20000u); WR32(d + 24, (uint32_t)s->nmip + 1u); }   /* MIPMAPCOUNT */
     WR32(d + 36, surfptr);
     if (s->ck_on) { WR32(d + 64, s->ck_lo); WR32(d + 68, s->ck_hi); WR32(d + 4, RD32(d + 4) | 0x10000); }
     fill_pf(w, d + 72, s->bpp);
@@ -481,7 +521,7 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
     if (caps & 0x200) {                                                    /* PRIMARYSURFACE */
         id = new_surface(w, idx_of(dd), dd->mw, dd->mh, dd->mbpp, caps | 0x8000 | 0x4000 | ((caps & 0x10) ? 0x20 : 0));
         if (!id) return E_FAIL_;
-        s = &g_o[id - 1]; s->primary = 1;
+        s = &DXO(id - 1); s->primary = 1;
         /* A FLIP primary always has a back buffer, even if the count flag is unset. */
         if (((flags & 0x20) && RD32(d + 20) >= 1) || (caps & 0x10)) {                       /* back buffer(s): one is supported */
             /* A real flip chain: primary -> back 1 -> ... -> back n -> primary. */
@@ -492,9 +532,9 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
             for (k = 0; k < want; k++) {
                 uint32_t bid = new_surface(w, idx_of(dd), dd->mw, dd->mh, dd->mbpp, (k == 0 ? 0x4u : 0u) | 0x10 | 0x4000);
                 if (!bid) return E_FAIL_;
-                g_o[bid - 1].back = 1;
+                DXO(bid - 1).back = 1;
                 last->attached = (int)bid - 1;
-                last = &g_o[bid - 1];
+                last = &DXO(bid - 1);
             }
             if (want > 1) last->attached = idx_of(s);
             s->nback = (int)want;
@@ -507,13 +547,39 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
         if (sw <= 0 || sh <= 0 || sw > 4096 || sh > 4096) return DDERR_INVALIDPARAMS;
         id = new_surface(w, idx_of(dd), sw, sh, bpp, (caps | 0x800) & ~0x4000u);
         if (!id) return E_FAIL_;
-        s = &g_o[id - 1]; s->offscreen = 1;
+        s = &DXO(id - 1); s->offscreen = 1;
         if (flags & 0x10000) { s->ck_on = 1; s->ck_lo = RD32(d + 64); s->ck_hi = RD32(d + 68); }
         /* The format the program chose, usually one with alpha for its textures. */
         if ((flags & 0x1000) && (RD32(d + 76) & 0x40u) && bpp >= 16) {
             s->rm = RD32(d + 88); s->gm = RD32(d + 92); s->bm = RD32(d + 96);
             s->am = (RD32(d + 76) & 1u) ? RD32(d + 100) : 0;
             publish(w, s);
+        }
+        /* MIPMAP | COMPLEX: the smaller levels come with it, each attached to the one before;
+           programs walk them with GetAttachedSurface (Final Reality does). Without a count the
+           chain goes down to 1x1. Direct3D draws with the top level. */
+        if ((caps & 0x400008u) == 0x400008u) {
+            int levels = 1, x = sw, y = sh;
+            dxobj *last = s;
+            while (x > 1 || y > 1) { levels++; x = x > 1 ? x / 2 : 1; y = y > 1 ? y / 2 : 1; }
+            if ((flags & 0x20000u) && RD32(d + 24) >= 1 && (int)RD32(d + 24) < levels) levels = (int)RD32(d + 24);
+            x = sw; y = sh;
+            while (s->nmip < levels - 1) {
+                uint32_t mid;
+                dxobj *m;
+                x = x > 1 ? x / 2 : 1; y = y > 1 ? y / 2 : 1;
+                mid = new_surface(w, idx_of(dd), x, y, bpp, ((caps | 0x800) & ~0x4000u) & ~0x200u);
+                if (!mid) break;
+                m = &DXO(mid - 1);
+                m->offscreen = 1;
+                m->ck_on = s->ck_on; m->ck_lo = s->ck_lo; m->ck_hi = s->ck_hi;
+                m->rm = s->rm; m->gm = s->gm; m->bm = s->bm; m->am = s->am;
+                if (m->rm | m->gm | m->bm) publish(w, m);
+                last->attached = (int)mid - 1;
+                last = m;
+                s->nmip++;
+            }
+            if (w->verbose) qw_log(w, "DirectDraw: %dx%d mipmap with %d levels", sw, sh, s->nmip + 1);
         }
     }
     WR32(a[2], s->guest);
@@ -527,7 +593,10 @@ FN(dd_EnumDisplayModes) {               /* (this, flags, desc, ctx, callback) */
         { 320, 200, 8 }, { 320, 200, 16 }, { 320, 240, 8 }, { 320, 240, 16 },
         { 400, 300, 8 }, { 400, 300, 16 }, { 512, 384, 8 }, { 512, 384, 16 },
         { 640, 400, 8 }, { 640, 400, 16 }, { 640, 480, 8 }, { 640, 480, 16 },
-        { 800, 600, 8 }, { 800, 600, 16 }
+        { 800, 600, 8 }, { 800, 600, 16 },
+        /* added after the old list, so that its entries keep their places: 3DMark2000 starts
+           in 1024x768 with 32 bits and refuses to run without that mode */
+        { 640, 480, 32 }, { 800, 600, 32 }, { 1024, 768, 8 }, { 1024, 768, 16 }, { 1024, 768, 32 }
     };
     uint32_t d = qw_alloc(w, 108);
     dxobj tmp;
@@ -554,6 +623,15 @@ FN(dd_GetCaps) {
         WR32(p + 12, 0x200);                        /* CKEYCAPS: SRCBLT */
         WR32(p + 24, 0x4 | 0x40);                   /* PALCAPS: 8BIT | PRIMARYSURFACE */
         WR32(p + 60, 8u << 20); WR32(p + 64, 8u << 20);
+        /* With the host GPU the driver (not the emulation caps) has 3D: games that pick their
+           device from DDCAPS_3D (Shadows of the Empire) otherwise find none and stop. */
+        if (i == 1 && qw_host_gpu(w)) {
+            uint32_t sz = RD32(p);
+            WR32(p + 4, RD32(p + 4) | 0x1u);                         /* DDCAPS_3D */
+            if (sz > 56) WR32(p + 56, 0x400u | 0x100u);              /* dwZBufferBitDepths: 16, 32 */
+            if (sz >= 136) WR32(p + 132, 0x1000u | 0x2000u | 0x4000u | 0x20000u);   /* ddsCaps: TEXTURE 3DDEVICE VIDEOMEMORY ZBUFFER */
+            if (sz >= 380) WR32(p + 364, 0x1000u | 0x2000u | 0x4000u | 0x20000u);   /* DX6's ddsCaps (DDSCAPS2) at the end */
+        }
     }
     return DD_OK;
 }
@@ -633,8 +711,8 @@ static uint32_t set_mode(qwin *w, uint32_t self, uint32_t mw, uint32_t mh, uint3
 void qw_dd_toggle_window(qwin *w)
 {
     int i;
-    for (i = 0; i < DX_MAX; i++) {
-        dxobj *dd = &g_o[i];
+    for (i = 0; i < g_onum; i++) {
+        dxobj *dd = &DXO(i);
         qwnd *t;
         if (dd->type != OB_DD || !dd->exclusive || !dd->hwnd || !dd->mw) continue;
         t = W(w, dd->hwnd);
@@ -669,6 +747,13 @@ FN(s_QueryInterface) {
     dxobj *s = sf(w, a[0]);
     uint32_t d1 = a[1] ? RD32(a[1]) : 0;
     if (s && (d1 == 0x2CDCD9E0u || d1 == 0x93281502u)) { WR32(a[2], d3d_new_texture(w, a[0], d1 == 0x93281502u)); return DD_OK; }
+    /* DirectX 3: the device is the render target's IID_IDirect3DHALDevice / RGB / MMX / Ramp face */
+    if (s && qw_host_gpu(w) && (d1 == 0x84E63DE0u || d1 == 0xA4665C60u || d1 == 0x881949A1u || d1 == 0xF2086B20u)) {
+        extern uint32_t qw_d3d1_device(qwin *w, uint32_t surface);
+        uint32_t d = qw_d3d1_device(w, a[0]);
+        WR32(a[2], d);
+        return d ? DD_OK : E_NOINTERFACE;
+    }
     if (s && (d1 == 0x6C14DB81u || d1 == 0x57805885u || d1 == 0xDA044E00u || d1 == 0x69C11C3Eu || d1 == 0x0B2B8630u || d1 == 0x06675A80u)) { addref(s); WR32(a[2], a[0]); return DD_OK; }  /* Surface, Surface2, Surface3 */
     if (w->verbose) qw_log(w, "IDirectDrawSurface::QueryInterface(%08x-...): not supported", d1);
     WR32(a[2], 0);
@@ -679,11 +764,19 @@ FN(s_Release) {
     dxobj *s = sf(w, a[0]);
     if (!s) return 0;
     if (--s->refs > 0) return (uint32_t)s->refs;
+    if (s->nmip) {
+        int k = s->attached, n;
+        for (n = 0; n < s->nmip && k >= 0 && DXO(k).type == OB_SURF; n++) {
+            int next = DXO(k).attached;
+            obj_free(w, &DXO(k));
+            k = next;
+        }
+    }
     if (s->primary) {
         int k = s->attached, n;
-        for (n = 0; n < s->nback && k >= 0 && g_o[k].type == OB_SURF && k != idx_of(s); n++) {
-            int next = g_o[k].attached;
-            obj_free(w, &g_o[k]);
+        for (n = 0; n < s->nback && k >= 0 && DXO(k).type == OB_SURF && k != idx_of(s); n++) {
+            int next = DXO(k).attached;
+            obj_free(w, &DXO(k));
             k = next;
         }
     }
@@ -761,6 +854,8 @@ static void fill(qwin *w, dxobj *d, int *r, uint32_t color)
 }
 static void after_draw(qwin *w, dxobj *d) { publish(w, d); if (d->primary) present(w, d); }
 FN(s_SetClipper) { dxobj *d = sf(w, a[0]); if (d) d->clipper = a[1]; return DD_OK; }
+static int g_d3d_active;
+static uint32_t call_host(qwin *w, const char *name, int n, const uint32_t *args);
 FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags, fx) */
     dxobj *d = sf(w, a[0]), *s = a[2] ? sf(w, a[2]) : NULL;
     uint32_t fl = a[4], fx = a[5];
@@ -777,6 +872,25 @@ FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags
             dr[2] = (int32_t)RD32(a[1] + 8) - ox; dr[3] = (int32_t)RD32(a[1] + 12) - oy;
             if (dr[2] <= dr[0] || dr[3] <= dr[1]) return DD_OK;
         } else if (!rect_of(w, a[1], dr, d->sw, d->sh)) return DD_OK;
+    }
+    /* With Direct3D on the host GPU, the frame is the host's: a fill of the render target or of a
+       Z buffer is a Clear there (Shadows of the Empire clears its back buffer so) */
+    if (g_d3d_active && (fl & (0x400u | 0x20000u)) && !(d->caps & 0x1000u) && d->bpp >= 15) {
+        static uint32_t rect;
+        uint32_t args[7], v = fx ? RD32(fx + 80) : 0, col = 0xFF000000u, k, ch[3] = { 0, 0, 0 };
+        uint32_t m[3];
+        if (!rect) rect = qw_alloc(w, 16);
+        WR32(rect, (uint32_t)dr[0]); WR32(rect + 4, (uint32_t)dr[1]); WR32(rect + 8, (uint32_t)dr[2]); WR32(rect + 12, (uint32_t)dr[3]);
+        m[0] = d->rm ? d->rm : d->bpp == 16 ? 0xF800u : 0xFF0000u;
+        m[1] = d->gm ? d->gm : d->bpp == 16 ? 0x07E0u : 0x00FF00u;
+        m[2] = d->bm ? d->bm : d->bpp == 16 ? 0x001Fu : 0x0000FFu;
+        for (k = 0; k < 3; k++) if (m[k]) { uint32_t sh = 0, mx = m[k]; while (!(mx & 1u)) { mx >>= 1; sh++; } ch[k] = ((v & m[k]) >> sh) * 255u / mx; }
+        col |= ch[0] << 16 | ch[1] << 8 | ch[2];
+        args[0] = 0; args[1] = 1; args[2] = rect;
+        if ((fl & 0x20000u) || (d->caps & 0x20000u)) { args[3] = 2; args[4] = 0; args[5] = 0x3F800000u; }   /* D3DCLEAR_ZBUFFER, 1.0 */
+        else { args[3] = 1; args[4] = col; args[5] = 0x3F800000u; }                                         /* D3DCLEAR_TARGET */
+        args[6] = 0;
+        call_host(w, "D3DL_Clear", 7, args);
     }
     if (fl & 0x400) {                                                  /* COLORFILL */
         fill(w, d, dr, fx ? RD32(fx + 80) : 0);
@@ -806,7 +920,6 @@ FN(s_BltFast) {                          /* (this, x, y, src, srcrect, trans) */
     after_draw(w, d);
     return DD_OK;
 }
-static int g_d3d_active;
 static void d3d_host_present(qwin *w);
 FN(s_Flip) {
     dxobj *p = sf(w, a[0]), *b;
@@ -817,13 +930,13 @@ FN(s_Flip) {
     if (!(a[2] & 8u)) vsync_wait(w);
     if (g_d3d_active) { d3d_host_present(w); return DD_OK; }
     if (p->attached < 0) { present(w, p); return DD_OK; }
-    b = &g_o[p->attached];
+    b = &DXO(p->attached);
     if (p->nback > 1) {
         /* Each surface takes the memory of the next one; the last gets the old front. */
         dxobj *cur = p;
         int n;
         t = p->mem;
-        for (n = 0; n < p->nback; n++) { dxobj *next = &g_o[cur->attached]; cur->mem = next->mem; cur = next; }
+        for (n = 0; n < p->nback; n++) { dxobj *next = &DXO(cur->attached); cur->mem = next->mem; cur = next; }
         cur->mem = t;
         present(w, p);
         return DD_OK;
@@ -836,17 +949,17 @@ FN(s_Flip) {
 FN(s_GetAttachedSurface) {
     dxobj *s = sf(w, a[0]);
     if (!s || s->attached < 0) { WR32(a[2], 0); return DDERR_NOTFOUND; }
-    addref(&g_o[s->attached]);
-    WR32(a[2], g_o[s->attached].guest);
+    addref(&DXO(s->attached));
+    WR32(a[2], DXO(s->attached).guest);
     return DD_OK;
 }
 FN(s_EnumAttachedSurfaces) {             /* (this, ctx, callback(surface, desc, ctx)) */
     dxobj *s = sf(w, a[0]);
     if (s && s->attached >= 0) {
         uint32_t d = qw_alloc(w, 108);
-        fill_desc(w, d, &g_o[s->attached], 0);
-        addref(&g_o[s->attached]);
-        qw_call(w, a[2], 3, g_o[s->attached].guest, d, a[1], 0);
+        fill_desc(w, d, &DXO(s->attached), 0);
+        addref(&DXO(s->attached));
+        qw_call(w, a[2], 3, DXO(s->attached).guest, d, a[1], 0);
         qw_free(w, d);
     }
     return DD_OK;
@@ -874,22 +987,48 @@ FN(s_GetPixelFormat) {
     return DD_OK;
 }
 FN(s_GetSurfaceDesc) { dxobj *s = sf(w, a[0]); if (!s) return DDERR_INVALIDPARAMS; fill_desc(w, a[1], s, 0); return DD_OK; }
+/* With Direct3D on the host GPU the picture of the render target lives there. A program that locks
+   it to draw itself (Rogue Squadron's loading and intro screens) gets that picture in the surface
+   memory, and what it changes goes back over the frame on Unlock (D3DL_LockRT / D3DL_UnlockRT). */
+static int g_rt_locked = -1;
+static uint32_t rt_args(dxobj *s, uint32_t *args)
+{
+    args[0] = s->mem; args[1] = (uint32_t)s->sw; args[2] = (uint32_t)s->sh; args[3] = (uint32_t)s->pitch;
+    args[4] = s->bpp == 32 ? 2u : (s->rm == 0x7C00u ? 1u : 0u);
+    return 5;
+}
 FN(s_Lock) {                             /* (this, rect, desc, flags, event) */
     dxobj *s = sf(w, a[0]);
     int r[4];
     if (!s || !a[2]) return DDERR_INVALIDPARAMS;
     rect_of(w, a[1], r, s->sw, s->sh);
+    if (g_d3d_active && (s->primary || s->back) && s->bpp >= 15 && !(s->caps & 0x20000u)) {
+        uint32_t args[5];
+        call_host(w, "D3DL_LockRT", (int)rt_args(s, args), args);
+        g_rt_locked = (a[3] & 0x10u) ? -1 : idx_of(s);               /* DDLOCK_READONLY: nothing comes back */
+    }
     fill_desc(w, a[2], s, s->mem + (uint32_t)(r[1] * s->pitch + r[0] * (s->bpp / 8)));
     return DD_OK;
 }
-FN(s_Unlock) { dxobj *s = sf(w, a[0]); if (s) { publish(w, s); after_draw(w, s); } return DD_OK; }
-FN(s_GetPalette) { dxobj *s = sf(w, a[0]); if (!s || s->pal < 0) { WR32(a[1], 0); return DDERR_NOPALETTEATTACHED; } addref(&g_o[s->pal]); WR32(a[1], g_o[s->pal].guest); return DD_OK; }
+FN(s_Unlock) {
+    dxobj *s = sf(w, a[0]);
+    if (!s) return DD_OK;
+    if (g_d3d_active && g_rt_locked >= 0 && g_rt_locked == idx_of(s)) {
+        uint32_t args[5];
+        g_rt_locked = -1;
+        call_host(w, "D3DL_UnlockRT", (int)rt_args(s, args), args);
+        return DD_OK;
+    }
+    publish(w, s); after_draw(w, s);
+    return DD_OK;
+}
+FN(s_GetPalette) { dxobj *s = sf(w, a[0]); if (!s || s->pal < 0) { WR32(a[1], 0); return DDERR_NOPALETTEATTACHED; } addref(&DXO(s->pal)); WR32(a[1], DXO(s->pal).guest); return DD_OK; }
 FN(s_SetPalette) {
     dxobj *s = sf(w, a[0]), *p = a[1] ? ob(w, a[1], OB_PAL) : NULL;
     if (!s) return DDERR_INVALIDPARAMS;
     s->pal = p ? idx_of(p) : -1;
     if (p) p->refs++;
-    if (s->attached >= 0) g_o[s->attached].pal = s->pal;
+    if (s->attached >= 0) DXO(s->attached).pal = s->pal;
     publish(w, s);
     if (s->primary) present(w, s);
     return DD_OK;
@@ -904,10 +1043,10 @@ FN(s_GetDC) {                            /* memory DC on a 32-bit copy of the su
     int x, y;
     if (!s || !ccdc || !sel) return E_FAIL_;
     if (s->dc) { WR32(a[1], s->dc); return DD_OK; }
-    pal = s->pal >= 0 ? g_o[s->pal].ent : (s->primary || s->back || s->dd < 0) ? NULL : NULL;
+    pal = s->pal >= 0 ? DXO(s->pal).ent : (s->primary || s->back || s->dd < 0) ? NULL : NULL;
     if (!pal && s->bpp == 8 && s->dd >= 0) {               /* off-screen 8-bit: use the primary's palette */
         int i;
-        for (i = 0; i < DX_MAX; i++) if (g_o[i].type == OB_SURF && g_o[i].primary && g_o[i].pal >= 0) { pal = g_o[g_o[i].pal].ent; break; }
+        for (i = 0; i < g_onum; i++) if (DXO(i).type == OB_SURF && DXO(i).primary && DXO(i).pal >= 0) { pal = DXO(DXO(i).pal).ent; break; }
     }
     memset(b, 0, sizeof(b));
     dc = ccdc->fn(w, b);
@@ -948,8 +1087,8 @@ FN(s_ReleaseDC) {                        /* write back the pixels GDI changed */
     int x, y;
     if (!s || !s->dc) return DDERR_INVALIDPARAMS;
     o = O(w, s->dcbm, GO_BITMAP);
-    if (s->pal >= 0) pal = g_o[s->pal].ent;
-    else { int i; for (i = 0; i < DX_MAX; i++) if (g_o[i].type == OB_SURF && g_o[i].primary && g_o[i].pal >= 0) { pal = g_o[g_o[i].pal].ent; break; } }
+    if (s->pal >= 0) pal = DXO(s->pal).ent;
+    else { int i; for (i = 0; i < g_onum; i++) if (DXO(i).type == OB_SURF && DXO(i).primary && DXO(i).pal >= 0) { pal = DXO(DXO(i).pal).ent; break; } }
     if (o && o->bmp.pix && s->dcorig) {
         uint32_t lastc = 0xFFFFFFFFu; uint8_t lasti = 0;
         for (y = 0; y < s->sh; y++) for (x = 0; x < s->sw; x++) {
@@ -984,7 +1123,7 @@ FN(s_SetSurfaceDesc) {
     s->pitch = (fl & 8) ? (int)RD32(d + 16) : ((s->sw * s->bpp / 8) + 3) & ~3;
     return DD_OK;
 }
-FN(s_GetDDInterface) { dxobj *s = sf(w, a[0]); if (!s || s->dd < 0) return DDERR_INVALIDPARAMS; addref(&g_o[s->dd]); WR32(a[1], g_o[s->dd].guest); return DD_OK; }
+FN(s_GetDDInterface) { dxobj *s = sf(w, a[0]); if (!s || s->dd < 0) return DDERR_INVALIDPARAMS; addref(&DXO(s->dd)); WR32(a[1], DXO(s->dd).guest); return DD_OK; }
 
 /* ------------------------------------------------------------------ palettes, clippers */
 FN(p_QueryInterface) { UNUSED; WR32(a[2], 0); return E_NOINTERFACE; }
@@ -1004,7 +1143,7 @@ FN(p_SetEntries) {
     int k;
     if (!p) return DDERR_INVALIDPARAMS;
     for (i = 0; i < a[3] && a[2] + i < 256; i++) { uint32_t e = RD32(a[4] + i * 4); p->ent[a[2] + i] = ((e & 0xFF) << 16) | (e & 0xFF00) | ((e >> 16) & 0xFF); }
-    for (k = 0; k < DX_MAX; k++) if (g_o[k].type == OB_SURF && g_o[k].primary && g_o[k].pal == idx_of(p)) present(w, &g_o[k]);   /* palette animation */
+    for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_SURF && DXO(k).primary && DXO(k).pal == idx_of(p)) present(w, &DXO(k));   /* palette animation */
     return DD_OK;
 }
 FN(c_AddRef) { return addref(ob(w, a[0], OB_CLIP)); }
@@ -1016,8 +1155,8 @@ FN(c_GetHWnd) { dxobj *c = ob(w, a[0], OB_CLIP); WR32(a[1], c ? c->hwnd : 0); re
 FN(x_DirectDrawCreate) {                 /* (guid, pp, outer) */
     int i = obj_new(w, OB_DD, VT_DD);
     if (i < 0) return E_FAIL_;
-    WR32(a[1], g_o[i].guest);
-    if (w->verbose) qw_log(w, "DirectDrawCreate -> %08x", g_o[i].guest);
+    WR32(a[1], DXO(i).guest);
+    if (w->verbose) qw_log(w, "DirectDrawCreate -> %08x", DXO(i).guest);
     return DD_OK;
 }
 FN(x_DirectDrawEnumerateA) {             /* (callback(guid, desc, name, ctx), ctx) */
@@ -1100,7 +1239,7 @@ FN(ds_CreateSoundBuffer) {               /* (this, desc, pp, outer) */
     int i = obj_new(w, OB_DSB, VT_DSB);
     dxobj *b;
     if (i < 0 || !d) return DDERR_INVALIDPARAMS;
-    b = &g_o[i];
+    b = &DXO(i);
     fl = RD32(d + 4);
     b->size = RD32(d + 8);
     fmt = RD32(d + 16);
@@ -1124,9 +1263,9 @@ FN(ds_DuplicateSoundBuffer) {
     if (!s) return DDERR_INVALIDPARAMS;
     i = obj_new(w, OB_DSB, VT_DSB);
     if (i < 0) return E_FAIL_;
-    { uint32_t g = g_o[i].guest; g_o[i] = *s; g_o[i].guest = g; g_o[i].refs = 1; g_o[i].playing = 0; g_o[i].mem = qw_alloc(w, s->size + 16); }
-    { uint8_t tmp[4096]; uint32_t off; for (off = 0; off < s->size; off += sizeof(tmp)) { uint32_t n = s->size - off < sizeof(tmp) ? s->size - off : (uint32_t)sizeof(tmp); x86_read_mem(C, s->mem + off, tmp, n); x86_write_mem(C, g_o[i].mem + off, tmp, n); } }
-    WR32(a[2], g_o[i].guest);
+    { uint32_t g = DXO(i).guest; DXO(i) = *s; DXO(i).guest = g; DXO(i).refs = 1; DXO(i).playing = 0; DXO(i).mem = qw_alloc(w, s->size + 16); }
+    { uint8_t tmp[4096]; uint32_t off; for (off = 0; off < s->size; off += sizeof(tmp)) { uint32_t n = s->size - off < sizeof(tmp) ? s->size - off : (uint32_t)sizeof(tmp); x86_read_mem(C, s->mem + off, tmp, n); x86_write_mem(C, DXO(i).mem + off, tmp, n); } }
+    WR32(a[2], DXO(i).guest);
     return DD_OK;
 }
 FN(ds_GetSpeakerConfig) { UNUSED; WR32(a[1], 4); return DD_OK; }
@@ -1193,7 +1332,7 @@ FN(b_Unlock) { UNUSED; return DD_OK; }
 FN(x_DirectSoundCreate) {                /* (guid, pp, outer) */
     int i = obj_new(w, OB_DS, VT_DS);
     if (i < 0) return E_FAIL_;
-    WR32(a[1], g_o[i].guest);
+    WR32(a[1], DXO(i).guest);
     return DD_OK;
 }
 FN(x_DirectSoundEnumerateA) {            /* (callback(guid, desc, module, ctx), ctx) */
@@ -1250,14 +1389,35 @@ FN(di_QueryInterface) { UNUSED; WR32(a[2], 0); return E_NOINTERFACE; }
 FN(dv_QueryInterface) {
     dxobj *d = ob(w, a[0], OB_DID);
     uint32_t d1 = a[1] ? RD32(a[1]) : 0;
-    if (d && (d1 == 0x5944E680u || d1 == 0x5944E682u)) { addref(d); WR32(a[2], a[0]); return DD_OK; }
+    if (d && (d1 == 0x5944E680u || d1 == 0x5944E682u || d1 == 0x57D7C6BCu || d1 == 0x54D41080u)) { addref(d); WR32(a[2], a[0]); return DD_OK; }   /* also Device7A, Device8A */
     WR32(a[2], 0);
     return E_NOINTERFACE;
 }
+/* (this, guid-or-MAKEDIPROPERTY, DIPROPHEADER *): the gamepad keeps DIPROP_RANGE (4) to centre its axes */
+FN(dv_SetProperty) {
+    dxobj *d = ob(w, a[0], OB_DID);
+    if (d && d->kind == 3 && a[1] == 4u && a[2] && RD32(a[2] + 8) == 0 && RD32(a[2] + 12) == 0) {   /* DIPH_DEVICE: every axis */
+        d->jmin = (int32_t)RD32(a[2] + 16); d->jmax = (int32_t)RD32(a[2] + 20);
+    } else if (d && d->kind == 3 && a[1] == 4u && a[2]) {
+        d->jmin = (int32_t)RD32(a[2] + 16); d->jmax = (int32_t)RD32(a[2] + 20);
+    }
+    return DD_OK;
+}
 FN(dv_SetEventNotification) { dxobj *d = ob(w, a[0], OB_DID); if (d) d->event = a[1]; return DD_OK; }
+static int dev_pending(qwin *w, dxobj *d);
+/* compat.c's waits: an event handed to SetEventNotification is signalled while its device has
+   input the program has not read (Descent 3 waits on it in a thread, never polls) */
+int qw_di_event_pending(qwin *w, uint32_t h)
+{
+    int k;
+    if (!h) return 0;
+    for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).event == h && dev_pending(w, &DXO(k))) return 1;
+    return 0;
+}
 static int dev_pending(qwin *w, dxobj *d)
 {
     if (d->kind == 1) return d->kq_read != g_kq_write;
+    if (d->kind == 3) return 0;
     return w->mouse_x != d->lastx || w->mouse_y != d->lasty ||
            (w->keystate[1] & 0x80) != d->prevbtn[0] || (w->keystate[2] & 0x80) != d->prevbtn[1] || (w->keystate[4] & 0x80) != d->prevbtn[2];
 }
@@ -1269,7 +1429,7 @@ int qw_dinput_ready(qwin *w, uint32_t handles, uint32_t n)
     int k;
     for (i = 0; i < n && i < 64; i++) {
         uint32_t h = RD32(handles + i * 4);
-        for (k = 0; k < DX_MAX; k++) if (g_o[k].type == OB_DID && g_o[k].event == h && h && dev_pending(w, &g_o[k])) return (int)i;
+        for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).event == h && h && dev_pending(w, &DXO(k))) return (int)i;
     }
     return -1;
 }
@@ -1277,26 +1437,60 @@ FN(di_AddRef) { return addref(ob(w, a[0], OB_DI)); }
 FN(di_Release) { dxobj *o = ob(w, a[0], OB_DI); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; obj_free(w, o); return 0; }
 FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
     uint32_t d1 = a[1] ? RD32(a[1]) : 0;
-    int i, kind = d1 == 0x6F1D2B61u ? 1 : d1 == 0x6F1D2B60u ? 2 : 0;    /* GUID_SysKeyboard / GUID_SysMouse */
+    int i, kind = d1 == 0x6F1D2B61u ? 1 : d1 == 0x6F1D2B60u ? 2 : d1 == QRX_PAD_GUID1 ? 3 : 0;    /* GUID_SysKeyboard / GUID_SysMouse / the QRX gamepad */
     if (!kind) { if (w->verbose) qw_log(w, "DirectInput: device %08x-... not available", d1); WR32(a[2], 0); return 0x80040154u; }   /* DIERR_DEVICENOTREG */
     i = obj_new(w, OB_DID, VT_DID);
     if (i < 0) return E_FAIL_;
-    g_o[i].kind = kind;
-    g_o[i].lastx = w->mouse_x; g_o[i].lasty = w->mouse_y;
-    g_o[i].kq_read = g_kq_write;
-    WR32(a[2], g_o[i].guest);
+    DXO(i).kind = kind;
+    DXO(i).jmin = 0; DXO(i).jmax = 65535;
+    DXO(i).lastx = w->mouse_x; DXO(i).lasty = w->mouse_y;
+    DXO(i).kq_read = g_kq_write;
+    WR32(a[2], DXO(i).guest);
     return DD_OK;
 }
-FN(di_EnumDevices) { UNUSED; return DD_OK; }
+/* (this, type, callback(DIDEVICEINSTANCEA *, ref), ref, flags): keyboard, mouse and one gamepad.
+   Games of the time take joystick 0 for granted once they offer joystick control (the Turok 2 demo
+   reads it at "Start Turok"); the QRX gamepad stands still and has no buttons pressed. */
+static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
+{
+    static const struct { uint32_t d1; uint32_t type, type8, class8; const char *name; } dev[] = {
+        { 0x6F1D2B61u, 0x0403u, 0x0413u, 3, "Keyboard" }, { 0x6F1D2B60u, 0x0202u, 0x0212u, 2, "Mouse" },
+        { QRX_PAD_GUID1, 0x0504u, 0x0215u, 4, "QRX Gamepad" } };
+    uint32_t want = a[1] & 0xFF, buf = qw_alloc(w, 580), i, k;
+    if (!a[2]) return DDERR_INVALIDPARAMS;
+    for (i = 0; i < 3; i++) {
+        if (want && want != (v8 ? dev[i].class8 : dev[i].type & 0xFF)) continue;
+        for (k = 0; k < 580; k += 4) WR32(buf + k, 0);
+        WR32(buf, 580);
+        WR32(buf + 4, dev[i].d1); WR32(buf + 8, 0x11CFD5A0u);                  /* {d1-D5A0-11CF-BFC7-444553540000} */
+        WR32(buf + 12, 0x4544C7BFu); WR32(buf + 16, 0x00005453u);
+        for (k = 0; k < 16; k += 4) WR32(buf + 20 + k, RD32(buf + 4 + k));   /* guidProduct = guidInstance */
+        WR32(buf + 36, v8 ? dev[i].type8 : dev[i].type);
+        for (k = 0; dev[i].name[k]; k++) { WR8(buf + 40 + k, (uint8_t)dev[i].name[k]); WR8(buf + 300 + k, (uint8_t)dev[i].name[k]); }
+        if (!qw_call(w, a[2], 2, buf, a[3], 0, 0)) break;                     /* DIENUM_STOP */
+    }
+    qw_free(w, buf);
+    return DD_OK;
+}
+FN(di_EnumDevices) { return di_enum(w, a, 0); }
+FN(di8_EnumDevices) { return di_enum(w, a, 1); }      /* DI8DEVCLASS_POINTER 2, KEYBOARD 3, GAMECTRL 4 */
 FN(di_GetDeviceStatus) { UNUSED; return DD_OK; }
 FN(dv_AddRef) { return addref(ob(w, a[0], OB_DID)); }
 FN(dv_Release) { dxobj *o = ob(w, a[0], OB_DID); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; obj_free(w, o); return 0; }
-FN(dv_GetCapabilities) { dxobj *d = ob(w, a[0], OB_DID); if (!d) return DDERR_INVALIDPARAMS; WR32(a[1] + 4, 1); WR32(a[1] + 8, d->kind == 1 ? 0x13u : 0x12u); WR32(a[1] + 12, d->kind == 1 ? 0 : 2); WR32(a[1] + 16, d->kind == 1 ? 128u : 2u); WR32(a[1] + 20, 0); return DD_OK; }
+FN(dv_GetCapabilities) { dxobj *d = ob(w, a[0], OB_DID); if (!d) return DDERR_INVALIDPARAMS; WR32(a[1] + 4, 1);
+    if (d->kind == 3) { WR32(a[1] + 8, 0x0504u); WR32(a[1] + 12, 2); WR32(a[1] + 16, 4); WR32(a[1] + 20, 0); return DD_OK; } WR32(a[1] + 8, d->kind == 1 ? 0x13u : 0x12u); WR32(a[1] + 12, d->kind == 1 ? 0 : 2); WR32(a[1] + 16, d->kind == 1 ? 128u : 2u); WR32(a[1] + 20, 0); return DD_OK; }
 FN(dv_ok) { UNUSED; return DD_OK; }
 FN(dv_GetDeviceState) {                  /* (this, size, data) */
     dxobj *d = ob(w, a[0], OB_DID);
     qw_input_poll(w);
     if (!d) return DDERR_INVALIDPARAMS;
+    if (d->kind == 3) {                       /* DIJOYSTATE / DIJOYSTATE2: axes centred, POVs centred, no buttons */
+        uint32_t i, c = (uint32_t)(int32_t)(((int64_t)d->jmin + d->jmax) / 2);
+        for (i = 0; i < a[1]; i++) x86_wr8(C, a[2] + i, 0);
+        for (i = 0; i < 32 && i + 4 <= a[1]; i += 4) WR32(a[2] + i, c);          /* lX lY lZ lRx lRy lRz rglSlider[2] */
+        for (i = 32; i < 48 && i + 4 <= a[1]; i += 4) WR32(a[2] + i, 0xFFFFFFFFu); /* rgdwPOV[4] */
+        return DD_OK;
+    }
     if (d->kind == 1) {
         uint8_t k[256];
         uint32_t i;
@@ -1320,6 +1514,7 @@ FN(dv_GetDeviceData) {                   /* (this, objsize, data, inout, flags):
     int i;
     if (!d) return DDERR_INVALIDPARAMS;
     qw_input_poll(w);
+    if (d->kind == 3) { if (a[3]) WR32(a[3], 0); return DD_OK; }     /* the gamepad never changes */
     if (d->kind != 1) {                              /* mouse: DIMOFS_X 0, _Y 4, _BUTTON0.. 12.. */
         int dx = w->mouse_x - d->lastx, dy = w->mouse_y - d->lasty, b;
         t = (uint32_t)now_ms(w);
@@ -1356,7 +1551,14 @@ FN(dv_GetDeviceData) {                   /* (this, objsize, data, inout, flags):
 FN(x_DirectInputCreateA) {               /* (hinst, version, pp, outer) */
     int i = obj_new(w, OB_DI, VT_DI);
     if (i < 0) return E_FAIL_;
-    WR32(a[2], g_o[i].guest);
+    WR32(a[2], DXO(i).guest);
+    return DD_OK;
+}
+#define VT_DI8 27
+FN(x_DirectInput8Create) {               /* (hinst, version, riid, pp, outer) */
+    int i = obj_new(w, OB_DI, VT_DI8);
+    if (i < 0) { if (a[3]) WR32(a[3], 0); return E_FAIL_; }
+    if (a[3]) WR32(a[3], DXO(i).guest);
     return DD_OK;
 }
 
@@ -1389,7 +1591,21 @@ FN(lg_QI) {
     return E_NOINTERFACE;
 }
 FN(lg_AddRef) { uint32_t r = RD32(a[0] + 4) + 1; WR32(a[0] + 4, r); return r; }
-FN(lg_Release) { uint32_t r = RD32(a[0] + 4); if (r) r--; WR32(a[0] + 4, r); return r; }
+enum { VT_D3D2 = 9, VT_D3D3, VT_D3D7, VT_DEV2, VT_DEV3, VT_DEV7, VT_VP3, VT_MAT3, VT_TEX2, VT_VB7, VT_LIGHT };
+enum { VT_D3D1 = 21, VT_DEV1, VT_EXEC, VT_MAT1, VT_TEX1 };    /* DirectX 3: execute buffers */
+FN(lg_Release) {
+    uint32_t r = RD32(a[0] + 4), vt;
+    if (r) r--;
+    WR32(a[0] + 4, r);
+    if (r) return r;
+    /* The last reference: a vertex buffer gives back its vertices and itself, a
+       texture face itself (3DMark2000 makes thousands; the guest heap ran full). Devices,
+       viewports, materials and the roots stay: other objects may still point at them. */
+    vt = RD32(a[0]);
+    if (vt == g_vt[VT_VB7]) { qw_free(w, RD32(a[0] + 8)); WR32(a[0], 0); qw_free(w, a[0]); }
+    else if (vt == g_vt[VT_TEX2] || vt == g_vt[VT_TEX1]) { WR32(a[0], 0); qw_free(w, a[0]); }
+    return 0;
+}
 FN(lg_ok) { UNUSED; return DD_OK; }
 static const uint8_t HAL_GUID[16] = { 0xE0,0x3D,0xE6,0x84,0xAA,0x46,0xCF,0x11,0x81,0x6F,0x00,0x00,0xC0,0x20,0x15,0x6E };
 static void wr_mem(qwin *w, uint32_t p, const void *d, uint32_t n) { x86_write_mem(C, p, d, n); }
@@ -1433,6 +1649,9 @@ FN(lg_EnumDevices23) {                     /* (this, callback, ctx) */
     hal_desc(w, hal);
     for (i = 0; i < 252; i += 4) WR32(hel + i, 0);
     WR32(hel, 252);
+    /* IDirect3D2 is DirectX 5: its D3DDEVICEDESC has 204 bytes, and programs copy dwSize of it */
+    if (a[0] && RD32(a[0]) == g_vt[9]) { WR32(hal, 204); WR32(hel, 204); }   /* VT_D3D2 */
+    if (a[0] && RD32(a[0]) == g_vt[21]) { WR32(hal, 172); WR32(hel, 172); }  /* VT_D3D1: DirectX 3's D3DDEVICEDESC */
     args[0] = guid; args[1] = guest_str(w, "QRX host GPU"); args[2] = guest_str(w, "Direct3D HAL");
     args[3] = hal; args[4] = hel; args[5] = a[2];
     x86_call(C, a[1], 6, args, &ok);
@@ -1488,12 +1707,17 @@ static void enum_tex(qwin *w, uint32_t cb, uint32_t ctx, int as_desc)
 FN(lg_EnumTextureFormatsDesc) { enum_tex(w, a[1], a[2], 1); return DD_OK; }
 FN(lg_EnumTextureFormatsPF) { enum_tex(w, a[1], a[2], 0); return DD_OK; }
 FN(lg_EnumZBufferFormats) {               /* (this, clsid, cb, ctx) */
-    uint32_t p = qw_alloc(w, 32), i, args[2];
+    /* 16, 24 and 32 bits, as the device's Z depths say: a program can look up each one */
+    static const uint32_t z[3][2] = { {16, 0xFFFF}, {24, 0xFFFFFF}, {32, 0xFFFFFFFFu} };
+    uint32_t p = qw_alloc(w, 32 * 3), i, k, args[2];
     int ok;
-    for (i = 0; i < 32; i += 4) WR32(p + i, 0);
-    WR32(p, 32); WR32(p + 4, 0x400); WR32(p + 12, 16); WR32(p + 20, 0xFFFF);
-    args[0] = p; args[1] = a[3];
-    x86_call(C, a[2], 2, args, &ok);
+    for (k = 0; k < 3; k++) {
+        uint32_t q = p + k * 32;
+        for (i = 0; i < 32; i += 4) WR32(q + i, 0);
+        WR32(q, 32); WR32(q + 4, 0x400); WR32(q + 12, z[k][0]); WR32(q + 20, z[k][1]);
+        args[0] = q; args[1] = a[3];
+        if (!x86_call(C, a[2], 2, args, &ok) || !ok) break;
+    }
     return DD_OK;
 }
 FN(lg_FindDevice) {                       /* (this, search, result) */
@@ -1517,7 +1741,6 @@ static uint32_t lg_open_device(qwin *w, uint32_t surface, int vt)
     dev = com_new(w, vt, surface);
     return dev;
 }
-enum { VT_D3D2 = 9, VT_D3D3, VT_D3D7, VT_DEV2, VT_DEV3, VT_DEV7, VT_VP3, VT_MAT3, VT_TEX2, VT_VB7, VT_LIGHT };
 FN(lg_CreateDevice2) { uint32_t d = lg_open_device(w, a[2], VT_DEV2); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
 FN(lg_CreateDevice3) { uint32_t d = lg_open_device(w, a[2], VT_DEV3); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
 FN(lg_CreateDevice7) { uint32_t d = lg_open_device(w, a[2], VT_DEV7); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
@@ -1544,16 +1767,16 @@ FN(lg_VB_Lock) {                          /* (this, flags, pp, size) */
     return DD_OK;
 }
 FN(lg_VB_GetDesc) { WR32(a[1], 16); WR32(a[1] + 4, 0); WR32(a[1] + 8, RD32(a[0] + 12)); WR32(a[1] + 12, RD32(a[0] + 16)); return DD_OK; }
-static uint32_t d3d_new_texture(qwin *w, uint32_t surface, int v2) { (void)v2; return com_new(w, VT_TEX2, surface); }
-static uint32_t d3d_new_root(qwin *w, int ver) { return com_new(w, ver == 7 ? VT_D3D7 : ver == 3 ? VT_D3D3 : VT_D3D2, 0); }
+static uint32_t d3d_new_texture(qwin *w, uint32_t surface, int v2) { return com_new(w, v2 ? VT_TEX2 : VT_TEX1, surface); }
+static uint32_t d3d_new_root(qwin *w, int ver) { return com_new(w, ver == 7 ? VT_D3D7 : ver == 3 ? VT_D3D3 : ver == 1 ? VT_D3D1 : VT_D3D2, 0); }
 /* (this, source): the system memory copy goes to the texture the card would hold. */
-FN(lg_Tex_Load) {
+static int tex_load_surfaces(qwin *w, uint32_t dsurf, uint32_t ssurf)
+{
     dxobj *d, *src;
     int y, h, n;
     uint8_t row[4096];
-    if (!a[1]) return E_FAIL_;
-    d = sf(w, RD32(a[0] + 8));
-    src = sf(w, RD32(a[1] + 8));
+    d = sf(w, dsurf);
+    src = sf(w, ssurf);
     if (!d || !src || !d->mem || !src->mem) return E_FAIL_;
     if (d->sw != src->sw || d->sh != src->sh || d->bpp != src->bpp) {
         qw_log(w, "Direct3D: Load between %dx%dx%d and %dx%dx%d", src->sw, src->sh, src->bpp, d->sw, d->sh, d->bpp);
@@ -1576,11 +1799,14 @@ FN(lg_Tex_Load) {
     publish(w, d);
     return DD_OK;
 }
+FN(lg_Tex_Load) { if (!a[1]) return E_FAIL_; return (uint32_t)tex_load_surfaces(w, RD32(a[0] + 8), RD32(a[1] + 8)); }
 FN(lg_Tex_GetHandle) { if (a[2]) WR32(a[2], RD32(a[0] + 8)); (void)w; return DD_OK; }  /* the surface is the handle */
 /* Materials: D3DMATERIAL {size, diffuse r,g,b,a ...}; the handle is the object. */
 FN(lg_Mat_SetMaterial) {
     uint32_t i;
-    for (i = 0; i < 4; i++) WR32(a[0] + 16 + i * 4, RD32(a[1] + 4 + i * 4));
+    for (i = 0; i < 4; i++) WR32(a[0] + 16 + i * 4, RD32(a[1] + 4 + i * 4));     /* diffuse */
+    for (i = 0; i < 4; i++) WR32(a[0] + 32 + i * 4, RD32(a[1] + 20 + i * 4));    /* ambient */
+    for (i = 0; i < 4; i++) WR32(a[0] + 48 + i * 4, RD32(a[1] + 52 + i * 4));    /* emissive */
     return DD_OK;
 }
 FN(lg_Mat_GetHandle) { if (a[2]) WR32(a[2], a[0]); (void)w; return DD_OK; }
@@ -1617,6 +1843,9 @@ static void lg_apply_viewport(qwin *w, uint32_t vp)
 FN(lg_VP_SetViewport) {
     uint32_t i;
     for (i = 0; i < 4; i++) WR32(a[0] + 32 + i * 4, RD32(a[1] + 4 + i * 4));
+    /* D3DVIEWPORT (44 bytes) has dvScaleX/Y; D3DVIEWPORT2 has a clip volume instead */
+    if (RD32(a[1]) == 44) { WR32(a[0] + 48, RD32(a[1] + 20)); WR32(a[0] + 52, RD32(a[1] + 24)); }
+    else { WR32(a[0] + 48, 0); WR32(a[0] + 52, 0); }
     if (a[0] == g_vp_current) lg_apply_viewport(w, a[0]);
     return DD_OK;
 }
@@ -1627,9 +1856,19 @@ FN(lg_VP_GetViewport) {
 }
 FN(lg_Dev_SetCurrentViewport) { g_vp_current = a[1]; if (a[1]) lg_apply_viewport(w, a[1]); return DD_OK; }
 FN(lg_Dev_GetCurrentViewport) { WR32(a[1], g_vp_current); return g_vp_current ? DD_OK : E_FAIL_; }
+/* D3DDEVICEDESC grew with each version (DirectX 3: 172 bytes, 5: 204, 6: 252): only as much as the
+   program's dwSize says, the rest of its memory is not ours (Final Reality, DirectX 5). */
 FN(lg_Dev_GetCaps23) {
-    if (a[1]) hal_desc(w, a[1]);
-    if (a[2]) { uint32_t i; for (i = 4; i < 252; i += 4) WR32(a[2] + i, 0); }
+    uint32_t i, n;
+    if (a[1]) {
+        uint32_t t = qw_alloc(w, 252);
+        n = RD32(a[1]);
+        if (n < 4 || n > 252) n = 252;
+        hal_desc(w, t);
+        for (i = 4; i + 4 <= n; i += 4) WR32(a[1] + i, RD32(t + i));
+        qw_free(w, t);
+    }
+    if (a[2]) { n = RD32(a[2]); if (n < 4 || n > 252) n = 252; for (i = 4; i + 4 <= n; i += 4) WR32(a[2] + i, 0); }
     return DD_OK;
 }
 FN(lg_Dev7_SetViewport) {
@@ -1651,10 +1890,12 @@ static const vslot vt_dd[] = {
     V("RestoreDisplayMode", dd_RestoreDisplayMode, 1), V("SetCooperativeLevel", dd_SetCooperativeLevel, 3), V("SetDisplayMode", dd_SetDisplayMode, 4),
     V("WaitForVerticalBlank", dd_WaitForVerticalBlank, 3), { NULL, NULL, 0, NULL }
 };
+/* DDDEVICEIDENTIFIER (IDirectDraw4) has 1064 bytes, DDDEVICEIDENTIFIER2 (IDirectDraw7) 1068 with
+   dwWHQLLevel. Writing more ran over Turok 2's stack buffer into its return address. */
 FN(dd_GetDeviceIdentifier) {
-    uint32_t i;
+    uint32_t i, tag = RD32(a[0] + 8), size = tag == (DD_VER_TAG | 7u) ? 1068u : 1064u;
     static const char n[] = "QRX ARMithlon host GPU";
-    for (i = 0; i < 1072; i += 4) WR32(a[1] + i, 0);
+    for (i = 0; i < size; i += 4) WR32(a[1] + i, 0);
     for (i = 0; i < sizeof(n); i++) { WR8(a[1] + i, (uint8_t)n[i]); WR8(a[1] + 512 + i, (uint8_t)n[i]); }
     return DD_OK;
 }
@@ -1725,15 +1966,242 @@ static const vslot vt_di[] = {
 };
 static const vslot vt_did[] = {             /* IDirectInputDevice2A (prefix: IDirectInputDeviceA) */
     V("QueryInterface", dv_QueryInterface, 3), V("AddRef", dv_AddRef, 1), V("Release", dv_Release, 1),
-    V("GetCapabilities", dv_GetCapabilities, 2), V("EnumObjects", dv_ok, 4), V("GetProperty", dv_ok, 3), V("SetProperty", dv_ok, 3),
+    V("GetCapabilities", dv_GetCapabilities, 2), V("EnumObjects", dv_ok, 4), V("GetProperty", dv_ok, 3), V("SetProperty", dv_SetProperty, 3),
     V("Acquire", dv_ok, 1), V("Unacquire", dv_ok, 1), V("GetDeviceState", dv_GetDeviceState, 3), V("GetDeviceData", dv_GetDeviceData, 5),
     V("SetDataFormat", dv_ok, 2), V("SetEventNotification", dv_SetEventNotification, 2), V("SetCooperativeLevel", dv_ok, 3),
     V("GetObjectInfo", NULL, 4), V("GetDeviceInfo", NULL, 2), V("RunControlPanel", dv_ok, 3), V("Initialize", dv_ok, 4),
     V("CreateEffect", NULL, 5), V("EnumEffects", dv_ok, 4), V("GetEffectInfo", NULL, 3), V("GetForceFeedbackState", NULL, 2),
     V("SendForceFeedbackCommand", dv_ok, 2), V("EnumCreatedEffectObjects", dv_ok, 4), V("Escape", NULL, 2), V("Poll", dv_ok, 1),
-    V("SendDeviceData", dv_ok, 5), { NULL, NULL, 0, NULL }
+    V("SendDeviceData", dv_ok, 5),
+    /* IDirectInputDevice7 and 8 go on from here (DirectInput 8 programs get this table too) */
+    V("EnumEffectsInFile", dv_ok, 5), V("WriteEffectToFile", NULL, 5),
+    V("BuildActionMap", NULL, 4), V("SetActionMap", NULL, 4), V("GetImageInfo", NULL, 2), { NULL, NULL, 0, NULL }
+};
+/* IDirectInput8A: the same objects; devices are enumerated with DirectInput 8's classes and types. */
+static const vslot vt_di8[] = {
+    V("QueryInterface", di_QueryInterface, 3), V("AddRef", di_AddRef, 1), V("Release", di_Release, 1),
+    V("CreateDevice", di_CreateDevice, 4), V("EnumDevices", di8_EnumDevices, 5), V("GetDeviceStatus", di_GetDeviceStatus, 2),
+    V("RunControlPanel", dd_ok, 3), V("Initialize", dd_ok, 3), V("FindDevice", NULL, 4), V("EnumDevicesBySemantics", dd_ok, 6),
+    V("ConfigureDevices", NULL, 5), { NULL, NULL, 0, NULL }
 };
 
+
+/* ================================================================== Direct3D 3: execute buffers */
+/* The program fills a buffer with vertices and instructions; Execute runs it. Vertices are
+ * transformed (and lit) here, at their PROCESSVERTICES, with the matrices of that moment: one
+ * buffer often moves the world matrix between objects and draws all their triangles at the end.
+ * What comes out are D3DTLVERTEXes, which the host draws as it draws DirectX 5's.
+ * Not done: clipping flags and extents (branches are never taken), lines, points, spans. */
+typedef struct { float m[16]; } m44;
+static m44 g_mw = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}}, g_mv = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}}, g_mp = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}};
+static uint32_t g_x_material, g_x_ambient;
+static uint32_t g_tl, g_tl_cap, g_ix, g_ix_cap;              /* guest memory: transformed vertices, indices */
+#define XLIGHTS 8
+static struct { uint32_t vp; uint32_t light[XLIGHTS]; int n; } g_vp_lights[16];
+static float rdf(qwin *w, uint32_t p) { uint32_t u = RD32(p); float f; memcpy(&f, &u, 4); return f; }
+static void wrf(qwin *w, uint32_t p, float f) { uint32_t u; memcpy(&u, &f, 4); WR32(p, u); }
+static m44 m_read(qwin *w, uint32_t p) { m44 m; int i; for (i = 0; i < 16; i++) m.m[i] = rdf(w, p + (uint32_t)i * 4u); return m; }
+static void m_write(qwin *w, uint32_t p, const m44 *m) { int i; for (i = 0; i < 16; i++) wrf(w, p + (uint32_t)i * 4u, m->m[i]); }
+static m44 m_mul(const m44 *a, const m44 *b)       /* row vectors: v * a * b */
+{
+    m44 r; int i, j, k;
+    for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) { float t = 0; for (k = 0; k < 4; k++) t += a->m[i * 4 + k] * b->m[k * 4 + j]; r.m[i * 4 + j] = t; }
+    return r;
+}
+static uint32_t grow(qwin *w, uint32_t *buf, uint32_t *cap, uint32_t need)
+{
+    if (need <= *cap) return *buf;
+    if (*buf) qw_free(w, *buf);
+    *cap = need + 4096u; *buf = qw_alloc(w, *cap);
+    return *buf;
+}
+/* DirectX 3 objects: the device is a com object whose +8 is its render target */
+uint32_t qw_d3d1_device(qwin *w, uint32_t surface) { return lg_open_device(w, surface, VT_DEV1); }
+FN(lg_CreateMaterial1) { WR32(a[1], com_new(w, VT_MAT1, 0)); return DD_OK; }
+/* (this, D3DLIGHT): the light keeps a copy, its +8 */
+FN(lg_Light_SetLight) {
+    uint32_t n = a[1] ? RD32(a[1]) : 0, c = RD32(a[0] + 8), i;
+    if (n < 64 || n > 128) n = 104;
+    if (!c) { c = qw_alloc(w, 128); WR32(a[0] + 8, c); }
+    for (i = 0; i < 128; i += 4) WR32(c + i, i < n ? RD32(a[1] + i) : 0);
+    return DD_OK;
+}
+FN(lg_Light_GetLight) { uint32_t c = RD32(a[0] + 8), n = a[1] ? RD32(a[1]) : 0, i; if (!c || !a[1]) return E_FAIL_; if (n < 64 || n > 128) n = 104; for (i = 4; i < n; i += 4) WR32(a[1] + i, RD32(c + i)); return DD_OK; }
+static int vp_lights(uint32_t vp, int make)
+{
+    int i;
+    for (i = 0; i < 16; i++) if (g_vp_lights[i].vp == vp) return i;
+    if (!make) return -1;
+    for (i = 0; i < 16; i++) if (!g_vp_lights[i].vp) { g_vp_lights[i].vp = vp; g_vp_lights[i].n = 0; return i; }
+    return -1;
+}
+FN(lg_VP_AddLight) { int k = vp_lights(a[0], 1); (void)w; if (k >= 0 && g_vp_lights[k].n < XLIGHTS) g_vp_lights[k].light[g_vp_lights[k].n++] = a[1]; return DD_OK; }
+FN(lg_VP_DeleteLight) {
+    int k = vp_lights(a[0], 0), i;
+    (void)w;
+    if (k < 0) return DD_OK;
+    for (i = 0; i < g_vp_lights[k].n; i++) if (g_vp_lights[k].light[i] == a[1]) { g_vp_lights[k].light[i] = g_vp_lights[k].light[--g_vp_lights[k].n]; break; }
+    return DD_OK;
+}
+/* matrices: the handle is guest memory holding the 16 floats */
+FN(lg_CreateMatrix) { uint32_t h = qw_alloc(w, 64); m44 id = {{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}}; m_write(w, h, &id); WR32(a[1], h); return DD_OK; }
+FN(lg_SetMatrix) { if (!a[1] || !a[2]) return E_FAIL_; { m44 m = m_read(w, a[2]); m_write(w, a[1], &m); } return DD_OK; }
+FN(lg_GetMatrix) { if (!a[1] || !a[2]) return E_FAIL_; { m44 m = m_read(w, a[1]); m_write(w, a[2], &m); } return DD_OK; }
+FN(lg_DeleteMatrix) { if (a[1]) qw_free(w, a[1]); return DD_OK; }
+/* execute buffers: +8 the data, +12 its size, +16 vertex offset, +20 count, +24 instruction offset, +28 length */
+FN(lg_CreateExecuteBuffer) {                /* (this, D3DEXECUTEBUFFERDESC, pp, outer) */
+    uint32_t size = RD32(a[1] + 12), data = 0, g;
+    if (!size) size = 65536;
+    if ((RD32(a[1] + 4) & 8u) && RD32(a[1] + 16)) data = RD32(a[1] + 16);   /* D3DDEB_LPDATA: the program's memory */
+    else data = qw_alloc(w, size);
+    g = com_new(w, VT_EXEC, data);
+    WR32(g + 12, size);
+    WR32(a[2], g);
+    return DD_OK;
+}
+FN(lg_EB_Lock) {
+    WR32(a[1] + 4, RD32(a[1] + 4) | 1u | 8u);  /* BUFSIZE, LPDATA */
+    WR32(a[1] + 12, RD32(a[0] + 12)); WR32(a[1] + 16, RD32(a[0] + 8));
+    return DD_OK;
+}
+FN(lg_EB_SetExecuteData) { uint32_t i; for (i = 0; i < 4; i++) WR32(a[0] + 16 + i * 4, RD32(a[1] + 4 + i * 4)); return DD_OK; }
+FN(lg_EB_GetExecuteData) { uint32_t i; WR32(a[1], 48); for (i = 0; i < 4; i++) WR32(a[1] + 4 + i * 4, RD32(a[0] + 16 + i * 4)); return DD_OK; }
+static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+/* D3DMATERIAL diffuse/ambient/emissive (kept at +16/+32/+48 of the material) with the viewport's lights */
+static uint32_t light_vertex(qwin *w, uint32_t vp, const float n[3])
+{
+    float dr = 0, dg = 0, db = 0, amb[3], r, g, b, al = 1;
+    int k = vp_lights(vp, 0), i;
+    uint32_t m = g_x_material;
+    amb[0] = ((g_x_ambient >> 16) & 255) / 255.f; amb[1] = ((g_x_ambient >> 8) & 255) / 255.f; amb[2] = (g_x_ambient & 255) / 255.f;
+    for (i = 0; k >= 0 && i < g_vp_lights[k].n; i++) {
+        uint32_t L = RD32(g_vp_lights[k].light[i] + 8), type;
+        float d[3], dot;
+        if (!L) continue;
+        type = RD32(L + 4);
+        if (type == 3) { d[0] = -rdf(w, L + 36); d[1] = -rdf(w, L + 40); d[2] = -rdf(w, L + 44); }   /* D3DLIGHT_DIRECTIONAL: dvDirection */
+        else { d[0] = -rdf(w, L + 36); d[1] = -rdf(w, L + 40); d[2] = -rdf(w, L + 44); if (type != 2) { d[0] = 0; d[1] = 1; d[2] = 0; } }
+        {
+            float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (l > 0) { d[0] /= l; d[1] /= l; d[2] /= l; }
+        }
+        dot = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+        if (dot <= 0) continue;
+        dr += rdf(w, L + 8) * dot; dg += rdf(w, L + 12) * dot; db += rdf(w, L + 16) * dot;
+    }
+    if (m) {
+        r = rdf(w, m + 48) + rdf(w, m + 32) * amb[0] + rdf(w, m + 16) * dr;
+        g = rdf(w, m + 52) + rdf(w, m + 36) * amb[1] + rdf(w, m + 20) * dg;
+        b = rdf(w, m + 56) + rdf(w, m + 40) * amb[2] + rdf(w, m + 24) * db;
+        al = rdf(w, m + 28);
+        if (!(al > 0)) al = 1;
+    } else { r = amb[0] + dr; g = amb[1] + dg; b = amb[2] + db; }
+    return ((uint32_t)(clamp01(al) * 255.f) << 24) | ((uint32_t)(clamp01(r) * 255.f) << 16) | ((uint32_t)(clamp01(g) * 255.f) << 8) | (uint32_t)(clamp01(b) * 255.f);
+}
+static void process_vertices(qwin *w, uint32_t vp, uint32_t src, uint32_t ops, uint32_t start, uint32_t dest, uint32_t count, uint32_t nverts)
+{
+    m44 wv = m_mul(&g_mw, &g_mv), mvp = m_mul(&wv, &g_mp);
+    float vx = (float)(int32_t)RD32(vp + 32), vy = (float)(int32_t)RD32(vp + 36), vw = (float)(int32_t)RD32(vp + 40), vh = (float)(int32_t)RD32(vp + 44);
+    float sxs = rdf(w, vp + 48), sys = rdf(w, vp + 52);
+    uint32_t i, op = ops & 7u;
+    if (!(sxs != 0)) sxs = vw / 2;
+    if (!(sys != 0)) sys = vh / 2;
+    for (i = 0; i < count; i++) {
+        uint32_t s = src + (start + i) * 32u, d = g_tl + (dest + i) * 32u, k;
+        if (start + i >= nverts) break;
+        if (op == 2) { for (k = 0; k < 32; k += 4) WR32(d + k, RD32(s + k)); continue; }   /* COPY: already D3DTLVERTEX */
+        {
+            float x = rdf(w, s), y = rdf(w, s + 4), z = rdf(w, s + 8), o[4];
+            for (k = 0; k < 4; k++) o[k] = x * mvp.m[k] + y * mvp.m[4 + k] + z * mvp.m[8 + k] + mvp.m[12 + k];
+            if (o[3] > -1e-6f && o[3] < 1e-6f) o[3] = o[3] < 0 ? -1e-6f : 1e-6f;
+            wrf(w, d, vx + vw / 2 + o[0] / o[3] * sxs);
+            wrf(w, d + 4, vy + vh / 2 - o[1] / o[3] * sys);
+            wrf(w, d + 8, o[2] / o[3]);
+            wrf(w, d + 12, 1.f / o[3]);
+        }
+        if (op == 0) {                        /* TRANSFORMLIGHT: D3DVERTEX x y z nx ny nz tu tv */
+            float n[3], t[3], l;
+            n[0] = rdf(w, s + 12); n[1] = rdf(w, s + 16); n[2] = rdf(w, s + 20);
+            for (k = 0; k < 3; k++) t[k] = n[0] * g_mw.m[k] + n[1] * g_mw.m[4 + k] + n[2] * g_mw.m[8 + k];
+            l = sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+            if (l > 0) { t[0] /= l; t[1] /= l; t[2] /= l; }
+            WR32(d + 16, (ops & 16u) ? 0xFFFFFFFFu : light_vertex(w, vp, t));   /* D3DPROCESSVERTICES_NOCOLOR */
+            WR32(d + 20, 0xFF000000u);
+        } else {                              /* TRANSFORM: D3DLVERTEX x y z reserved color specular tu tv */
+            WR32(d + 16, RD32(s + 16)); WR32(d + 20, RD32(s + 20));
+        }
+        WR32(d + 24, RD32(s + 24)); WR32(d + 28, RD32(s + 28));
+    }
+}
+static int tex_load_surfaces(qwin *w, uint32_t dst, uint32_t src);
+FN(lg_Execute) {                            /* (this, execute buffer, viewport, flags) */
+    uint32_t eb = a[1], vp = a[2], dev = a[0], data, verts, nverts, p, end, args[8];
+    if (!eb || !vp) return E_FAIL_;
+    data = RD32(eb + 8);
+    verts = data + RD32(eb + 16); nverts = RD32(eb + 20);
+    p = data + RD32(eb + 24); end = p + RD32(eb + 28);
+    if (!grow(w, &g_tl, &g_tl_cap, (nverts + 16u) * 32u)) return E_FAIL_;
+    g_vp_current = vp; lg_apply_viewport(w, vp);
+    while (p + 4 <= end) {
+        uint32_t op = x86_rd8(C, p), sz = x86_rd8(C, p + 1), n = x86_rd16(C, p + 2), body = p + 4, i;
+        uint32_t here = p;
+        p = body + sz * n;
+        switch (op) {
+        case 3: {                             /* D3DOP_TRIANGLE: D3DTRIANGLE {v1 v2 v3 flags} */
+            if (!n || !grow(w, &g_ix, &g_ix_cap, n * 6u + 16u)) break;
+            for (i = 0; i < n; i++) {
+                x86_wr16(C, g_ix + i * 6u, x86_rd16(C, body + i * sz));
+                x86_wr16(C, g_ix + i * 6u + 2, x86_rd16(C, body + i * sz + 2));
+                x86_wr16(C, g_ix + i * 6u + 4, x86_rd16(C, body + i * sz + 4));
+            }
+            args[0] = dev; args[1] = 4; args[2] = 3; args[3] = g_tl; args[4] = nverts; args[5] = g_ix; args[6] = n * 3u; args[7] = 0;
+            call_host(w, LG("DrawIndexed2"), 8, args);
+            break; }
+        case 4:                               /* D3DOP_MATRIXLOAD {dest, src} */
+            for (i = 0; i < n; i++) { uint32_t q = body + i * sz, d = RD32(q), sr = RD32(q + 4); if (d && sr) { m44 m = m_read(w, sr); m_write(w, d, &m); } }
+            break;
+        case 5:                               /* D3DOP_MATRIXMULTIPLY {dest, src1, src2} */
+            for (i = 0; i < n; i++) {
+                uint32_t q = body + i * sz, d = RD32(q), s1 = RD32(q + 4), s2 = RD32(q + 8);
+                if (d && s1 && s2) { m44 x = m_read(w, s1), y = m_read(w, s2), r = m_mul(&x, &y); m_write(w, d, &r); }
+            }
+            break;
+        case 6:                               /* D3DOP_STATETRANSFORM {WORLD 1 VIEW 2 PROJECTION 3, matrix handle} */
+            for (i = 0; i < n; i++) {
+                uint32_t q = body + i * sz, t = RD32(q), h = RD32(q + 4);
+                if (!h) continue;
+                if (t == 1) g_mw = m_read(w, h); else if (t == 2) g_mv = m_read(w, h); else if (t == 3) g_mp = m_read(w, h);
+            }
+            break;
+        case 7:                               /* D3DOP_STATELIGHT {MATERIAL 1, AMBIENT 2 ...} */
+            for (i = 0; i < n; i++) { uint32_t q = body + i * sz, t = RD32(q), v = RD32(q + 4); if (t == 1) g_x_material = v; else if (t == 2) g_x_ambient = v; }
+            break;
+        case 8:                               /* D3DOP_STATERENDER: render states, as SetRenderState */
+            for (i = 0; i < n; i++) { args[0] = dev; args[1] = RD32(body + i * sz); args[2] = RD32(body + i * sz + 4); call_host(w, LG("SetRenderState"), 3, args); }
+            break;
+        case 9:                               /* D3DOP_PROCESSVERTICES {flags, WORD start, WORD dest, count, reserved} */
+            for (i = 0; i < n; i++) {
+                uint32_t q = body + i * sz;
+                uint32_t dest = x86_rd16(C, q + 6), cnt = RD32(q + 8);
+                if (!grow(w, &g_tl, &g_tl_cap, (dest + cnt + 16u) * 32u)) break;
+                if (dest + cnt > nverts) nverts = dest + cnt;
+                process_vertices(w, vp, verts, RD32(q), x86_rd16(C, q + 4), dest, cnt, RD32(eb + 20));
+            }
+            break;
+        case 10:                              /* D3DOP_TEXTURELOAD {dest handle, src handle}: handles are surfaces */
+            for (i = 0; i < n; i++) tex_load_surfaces(w, RD32(body + i * sz), RD32(body + i * sz + 4));
+            break;
+        case 11: return DD_OK;                /* D3DOP_EXIT */
+        case 12: {                            /* D3DOP_BRANCHFORWARD {mask, value, negate, offset}: the status is 0 */
+            uint32_t q = body, take = ((0u & RD32(q)) == RD32(q + 4)) != (RD32(q + 8) != 0);
+            if (take) { if (!RD32(q + 12)) return DD_OK; p = here + RD32(q + 12); }
+            break; }
+        default: break;                       /* POINT, LINE, SPAN, SETSTATUS */
+        }
+        if (!sz && !n && op != 12) p = here + 4;
+    }
+    return DD_OK;
+}
 /* HLE table entries for the vtable slots ("ddraw", "IDirectDraw::CreateSurface" ...) */
 
 #define VD(n, c) VG(n, lg_ok, c)
@@ -1748,36 +2216,59 @@ static const vslot vt_d3d7[] = { LG_COM, VG("EnumDevices", lg_EnumDevices7, 3), 
 static const vslot vt_dev2[] = { LG_COM, VG("GetCaps", lg_Dev_GetCaps23, 3), VD("SwapTextureHandles", 3), VD("GetStats", 2), VD("AddViewport", 2), VD("DeleteViewport", 2),
     VD("NextViewport", 4), VG("EnumTextureFormats", lg_EnumTextureFormatsDesc, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2),
     VG("SetCurrentViewport", lg_Dev_SetCurrentViewport, 2), VG("GetCurrentViewport", lg_Dev_GetCurrentViewport, 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2),
-    VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VD("GetRenderState", 3), VH("SetRenderState", LG("SetRenderState"), 3),
-    VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VD("GetTransform", 3), VD("MultiplyTransform", 3),
+    VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VH("GetRenderState", LG("GetRenderState"), 3), VH("SetRenderState", LG("SetRenderState"), 3),
+    VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3), VD("MultiplyTransform", 3),
     VH("DrawPrimitive", LG("Draw2"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexed2"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_dev3[] = { LG_COM, VG("GetCaps", lg_Dev_GetCaps23, 3), VD("GetStats", 2), VD("AddViewport", 2), VD("DeleteViewport", 2), VD("NextViewport", 4),
     VG("EnumTextureFormats", lg_EnumTextureFormatsPF, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2),
     VG("SetCurrentViewport", lg_Dev_SetCurrentViewport, 2), VG("GetCurrentViewport", lg_Dev_GetCurrentViewport, 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2),
-    VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VD("GetRenderState", 3), VH("SetRenderState", LG("SetRenderState"), 3),
-    VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VD("GetTransform", 3), VD("MultiplyTransform", 3),
+    VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VH("GetRenderState", LG("GetRenderState"), 3), VH("SetRenderState", LG("SetRenderState"), 3),
+    VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3), VD("MultiplyTransform", 3),
     VH("DrawPrimitive", LG("DrawFVF"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexedFVF"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2),
     VD("DrawPrimitiveStrided", 6), VD("DrawIndexedPrimitiveStrided", 8), VH("DrawPrimitiveVB", LG("DrawVB"), 6), VH("DrawIndexedPrimitiveVB", LG("DrawIndexedVB3"), 6),
     VD("ComputeSphereVisibility", 6), VD("GetTexture", 3), VH("SetTexture", LG("SetTexture3"), 3), VD("GetTextureStageState", 4), VH("SetTextureStageState", LG("TextureStage"), 4),
     VD("ValidateDevice", 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_dev7[] = { LG_COM, VD("GetCaps", 2), VG("EnumTextureFormats", lg_EnumTextureFormatsPF, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1),
-    VD("GetDirect3D", 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2), VH("Clear", LG("Clear"), 7), VH("SetTransform", LG("SetTransform"), 3), VD("GetTransform", 3),
+    VD("GetDirect3D", 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2), VH("Clear", LG("Clear"), 7), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3),
     VG("SetViewport", lg_Dev7_SetViewport, 2), VD("MultiplyTransform", 3), VD("GetViewport", 2), VD("SetMaterial", 2), VD("GetMaterial", 2), VD("SetLight", 3), VD("GetLight", 3),
-    VH("SetRenderState", LG("SetRenderState"), 3), VD("GetRenderState", 3), VD("BeginStateBlock", 1), VD("EndStateBlock", 2), VD("PreLoad", 2),
+    VH("SetRenderState", LG("SetRenderState"), 3), VH("GetRenderState", LG("GetRenderState"), 3), VD("BeginStateBlock", 1), VD("EndStateBlock", 2), VD("PreLoad", 2),
     VH("DrawPrimitive", LG("DrawFVF"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexedFVF"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2),
     VD("DrawPrimitiveStrided", 6), VD("DrawIndexedPrimitiveStrided", 8), VH("DrawPrimitiveVB", LG("DrawVB"), 6), VH("DrawIndexedPrimitiveVB", LG("DrawIndexedVB7"), 8),
     VD("ComputeSphereVisibility", 6), VD("GetTexture", 3), VH("SetTexture", LG("SetTexture7"), 3), VD("GetTextureStageState", 4), VH("SetTextureStageState", LG("TextureStage"), 4),
     VD("ValidateDevice", 2), VD("ApplyStateBlock", 2), VD("CaptureStateBlock", 2), VD("DeleteStateBlock", 2), VD("CreateStateBlock", 3), VD("Load", 6), VD("LightEnable", 3),
     VD("GetLightEnable", 3), VD("SetClipPlane", 3), VD("GetClipPlane", 3), VD("GetInfo", 4), { NULL, NULL, 0, NULL } };
 static const vslot vt_vp3[] = { LG_COM, VD("Initialize", 2), VG("GetViewport", lg_VP_GetViewport, 2), VG("SetViewport", lg_VP_SetViewport, 2), VD("TransformVertices", 5), VD("LightElements", 3),
-    VG("SetBackground", lg_VP_SetBackground, 2), VD("GetBackground", 3), VD("SetBackgroundDepth", 2), VD("GetBackgroundDepth", 3), VG("Clear", lg_VP_Clear, 4), VD("AddLight", 2), VD("DeleteLight", 2),
+    VG("SetBackground", lg_VP_SetBackground, 2), VD("GetBackground", 3), VD("SetBackgroundDepth", 2), VD("GetBackgroundDepth", 3), VG("Clear", lg_VP_Clear, 4), VG("AddLight", lg_VP_AddLight, 2), VG("DeleteLight", lg_VP_DeleteLight, 2),
     VD("NextLight", 4), VG("GetViewport2", lg_VP_GetViewport, 2), VG("SetViewport2", lg_VP_SetViewport, 2), VD("SetBackgroundDepth2", 2), VD("GetBackgroundDepth2", 3), VG("Clear2", lg_VP_Clear2, 7), { NULL, NULL, 0, NULL } };
 static const vslot vt_mat3[] = { LG_COM, VG("SetMaterial", lg_Mat_SetMaterial, 2), VD("GetMaterial", 2), VG("GetHandle", lg_Mat_GetHandle, 3), { NULL, NULL, 0, NULL } };
 static const vslot vt_tex2[] = { LG_COM, VG("GetHandle", lg_Tex_GetHandle, 3), VD("PaletteChanged", 3), VG("Load", lg_Tex_Load, 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_vb7[] = { LG_COM, VG("Lock", lg_VB_Lock, 4), VD("Unlock", 1), VD("ProcessVertices", 8), VG("GetVertexBufferDesc", lg_VB_GetDesc, 2), VD("Optimize", 3), VD("ProcessVerticesStrided", 8), { NULL, NULL, 0, NULL } };
-static const vslot vt_light[] = { LG_COM, VD("Initialize", 2), VD("SetLight", 2), VD("GetLight", 2), { NULL, NULL, 0, NULL } };
+static const vslot vt_light[] = { LG_COM, VD("Initialize", 2), VG("SetLight", lg_Light_SetLight, 2), VG("GetLight", lg_Light_GetLight, 2), { NULL, NULL, 0, NULL } };
+/* DirectX 3 */
+static const vslot vt_d3d1[] = { LG_COM, VD("Initialize", 2), VG("EnumDevices", lg_EnumDevices23, 3), VG("CreateLight", lg_CreateLight, 3), VG("CreateMaterial", lg_CreateMaterial1, 3),
+    VG("CreateViewport", lg_CreateViewport, 3), VG("FindDevice", lg_FindDevice, 3), { NULL, NULL, 0, NULL } };
+static const vslot vt_dev1[] = { LG_COM, VD("Initialize", 3), VG("GetCaps", lg_Dev_GetCaps23, 3), VD("SwapTextureHandles", 3), VG("CreateExecuteBuffer", lg_CreateExecuteBuffer, 4),
+    VD("GetStats", 2), VG("Execute", lg_Execute, 4), VD("AddViewport", 2), VD("DeleteViewport", 2), VD("NextViewport", 4), VD("Pick", 5), VD("GetPickRecords", 3),
+    VG("EnumTextureFormats", lg_EnumTextureFormatsDesc, 3), VG("CreateMatrix", lg_CreateMatrix, 2), VG("SetMatrix", lg_SetMatrix, 3), VG("GetMatrix", lg_GetMatrix, 3),
+    VG("DeleteMatrix", lg_DeleteMatrix, 2), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2), { NULL, NULL, 0, NULL } };
+static const vslot vt_exec[] = { LG_COM, VD("Initialize", 3), VG("Lock", lg_EB_Lock, 2), VD("Unlock", 1), VG("SetExecuteData", lg_EB_SetExecuteData, 2),
+    VG("GetExecuteData", lg_EB_GetExecuteData, 2), VD("Validate", 4), VD("Optimize", 2), { NULL, NULL, 0, NULL } };
+static const vslot vt_mat1[] = { LG_COM, VD("Initialize", 2), VG("SetMaterial", lg_Mat_SetMaterial, 2), VD("GetMaterial", 2), VG("GetHandle", lg_Mat_GetHandle, 3),
+    VD("Reserve", 1), VD("Unreserve", 1), { NULL, NULL, 0, NULL } };
+static const vslot vt_tex1[] = { LG_COM, VD("Initialize", 3), VG("GetHandle", lg_Tex_GetHandle, 3), VD("PaletteChanged", 3), VG("Load", lg_Tex_Load, 2), VD("Unload", 1), { NULL, NULL, 0, NULL } };
+/* DirectMusic, for programs that only look for it: 3DMark2001 (like the DirectX SDK's
+   GetDXVersion) takes a CoCreateInstance of CLSID_DirectMusic as the sign of DirectX 6.1 and stops
+   counting without it. The object answers QueryInterface with itself and every method with E_NOTIMPL. */
+#define VT_DMUSIC 26
+FN(dm_QI) { uint32_t r = RD32(a[0] + 4) + 1; (void)w; WR32(a[0] + 4, r); if (a[2]) WR32(a[2], a[0]); return 0; }
+FN(dm_notimpl) { UNUSED; return 0x80004001u; }
+#define DM(n, c) VG(n, dm_notimpl, c)
+static const vslot vt_dmusic[] = { VG("QueryInterface", dm_QI, 3), VG("AddRef", lg_AddRef, 1), VG("Release", lg_Release, 1),
+    DM("EnumPort", 3), DM("CreateMusicBuffer", 4), DM("CreatePort", 4), DM("EnumMasterClock", 3), DM("GetMasterClock", 3),
+    DM("SetMasterClock", 2), DM("Activate", 2), DM("GetDefaultPort", 2), DM("SetDirectSound", 3), DM("SetExternalMasterClock", 2),
+    { NULL, NULL, 0, NULL } };
 #define VMAX 60
-#define NIFACES 21
+#define NIFACES 28
 static qhle g_slots[NIFACES][VMAX];
 static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACES] = {
     { vt_dd, "ddraw", "IDirectDraw" }, { vt_dd2, "ddraw", "IDirectDraw2" }, { vt_surf, "ddraw", "IDirectDrawSurface" },
@@ -1787,10 +2278,15 @@ static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACE
     { vt_dev2, "ddraw", "IDirect3DDevice2" }, { vt_dev3, "ddraw", "IDirect3DDevice3" }, { vt_dev7, "ddraw", "IDirect3DDevice7" },
     { vt_vp3, "ddraw", "IDirect3DViewport3" }, { vt_mat3, "ddraw", "IDirect3DMaterial3" }, { vt_tex2, "ddraw", "IDirect3DTexture2" },
     { vt_vb7, "ddraw", "IDirect3DVertexBuffer7" }, { vt_light, "ddraw", "IDirect3DLight" },
-    { vt_b3d, "dsound", "IDirectSound3DBuffer" }                     /* index VT_B3D */
+    { vt_b3d, "dsound", "IDirectSound3DBuffer" },                    /* index VT_B3D */
+    { vt_d3d1, "ddraw", "IDirect3D" }, { vt_dev1, "ddraw", "IDirect3DDevice" }, { vt_exec, "ddraw", "IDirect3DExecuteBuffer" },
+    { vt_mat1, "ddraw", "IDirect3DMaterial" }, { vt_tex1, "ddraw", "IDirect3DTexture" },
+    { vt_dmusic, "dmusic", "IDirectMusic" },                        /* index VT_DMUSIC */
+    { vt_di8, "dinput8", "IDirectInput8A" }                         /* index VT_DI8 */
 };
 static char g_names[NIFACES][VMAX][64];
-static uint32_t dx_unimpl(qwin *w, uint32_t *a) { (void)a; qw_log(w, "DirectX method not implemented"); return E_FAIL_; }
+extern const char *qw_cur_api;
+static uint32_t dx_unimpl(qwin *w, uint32_t *a) { (void)a; qw_log(w, "DirectX method not implemented: %s", qw_cur_api ? qw_cur_api : "?"); return E_FAIL_; }
 
 /* build the guest vtables on first use */
 static void dx_init(qwin *w)
@@ -1828,7 +2324,16 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
     uint32_t tmp, c[3], q[3], r;
     int dd = guid_is(w, a[0], 0xD7B70EE0u), ds = guid_is(w, a[0], 0x47D4D946u);   /* CLSID_DirectDraw, CLSID_DirectSound */
     if (a[4]) WR32(a[4], 0);
-    if (!dd && !ds) return 0x80040154u;
+    if (guid_is(w, a[0], 0x636B9F10u)) {                       /* CLSID_DirectMusic */
+        dx_init(w);
+        if (a[4]) WR32(a[4], com_new(w, VT_DMUSIC, 0));
+        if (w->verbose) qw_log(w, "CoCreateInstance(CLSID_DirectMusic): a stand-in");
+        return DD_OK;
+    }
+    if (!dd && !ds) {
+        if (w->verbose && a[0]) qw_log(w, "CoCreateInstance: class %08x-%04x-%04x not registered", RD32(a[0]), x86_rd16(C, a[0] + 4), x86_rd16(C, a[0] + 6));
+        return 0x80040154u;
+    }
     dx_init(w);
     tmp = qw_alloc(w, 4);
     c[0] = 0; c[1] = tmp; c[2] = 0;
@@ -1842,6 +2347,7 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
 }
 FN(x_DirectSoundCreate_init) { dx_init(w); return x_DirectSoundCreate(w, a); }
 FN(x_DirectInputCreateA_init) { dx_init(w); return x_DirectInputCreateA(w, a); }
+FN(x_DirectInput8Create_init) { dx_init(w); return x_DirectInput8Create(w, a); }
 
 static uint32_t x_DirectDrawCreateClipper_init(qwin *w, uint32_t *a)
 {
@@ -1849,7 +2355,7 @@ static uint32_t x_DirectDrawCreateClipper_init(qwin *w, uint32_t *a)
     dx_init(w);
     i = obj_new(w, OB_CLIP, VT_CLIP);
     if (i < 0) return E_FAIL_;
-    WR32(a[1], g_o[i].guest);
+    WR32(a[1], DXO(i).guest);
     return DD_OK;
 }
 /* (guid, pp, iid, outer): the object has every method of IDirectDraw7 */
@@ -1863,6 +2369,7 @@ static uint32_t x_DirectDrawCreateEx_init(qwin *w, uint32_t *a)
     g = RD32(a[1]);
     i = (int)RD32(g + 4);
     WR32(g, g_vt[VT_DD2]);
+    WR32(g + 8, DD_VER_TAG | 7u);                 /* DirectDrawCreateEx: IDirectDraw7 */
     (void)i;
     return DD_OK;
 }
@@ -1883,6 +2390,6 @@ const qhle qw_dx[] = {
     { "ddraw", "DirectDrawEnumerateW", 2, x_DirectDrawEnumerateW },
     { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA },
     { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
-    { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init },
+    { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init }, { "dinput8", "DirectInput8Create", 5, x_DirectInput8Create_init },
     { NULL, NULL, 0, NULL }
 };

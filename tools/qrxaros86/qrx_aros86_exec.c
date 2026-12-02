@@ -1,0 +1,412 @@
+/*
+ * QRXAROS86: exec.library (and utility.library) for AROS x86 programs.
+ *
+ * One task runs (the program); Wait() on signals nobody can send ends with the signals already
+ * received, so a program that waits for a message that never comes does not hang the emulation.
+ * Memory pools are plain allocations remembered per pool. Semaphores are no-ops (one task).
+ */
+#include "qrx_aros86.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define A(i) qa_arg(q, (i))
+#define L (q->L)
+
+/* ---------------------------------------------------------------- libraries */
+static uint64_t e_openlibrary(qa_ctx *q)
+{
+    char name[128];
+    qa_str(q, A(0), name, sizeof(name));
+    return qa_open_library(q, name, (uint32_t)A(1));
+}
+static uint64_t e_oldopenlibrary(qa_ctx *q)
+{
+    char name[128];
+    qa_str(q, A(0), name, sizeof(name));
+    return qa_open_library(q, name, 0);
+}
+static uint64_t e_zero(qa_ctx *q) { (void)q; return 0; }
+
+/* ------------------------------------------------------------------- memory */
+static uint64_t e_allocmem(qa_ctx *q) { return A(0) ? qa_alloc(q, A(0), (A(1) & 0x10000) != 0) : 0; }
+static uint64_t e_freemem(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+static uint64_t e_allocvec(qa_ctx *q) { return A(0) ? qa_alloc(q, A(0), (A(1) & 0x10000) != 0) : 0; }
+static uint64_t e_freevec(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+static uint64_t e_availmem(qa_ctx *q)
+{
+    uint64_t free_ = q->heap_hi - q->heap_top;
+    (void)L;
+    return (A(0) & (1u << 19)) ? q->heap_hi - q->heap_lo : free_;        /* MEMF_TOTAL */
+}
+static uint64_t e_typeofmem(qa_ctx *q) { return A(0) ? 1 | 4 : 0; }      /* MEMF_PUBLIC|MEMF_FAST */
+static uint64_t e_copymem(qa_ctx *q)
+{
+    uint64_t src = A(0), dst = A(1), n = A(2), o;
+    uint8_t b[4096];
+    for (o = 0; o < n; o += sizeof(b)) {
+        uint64_t k = n - o < sizeof(b) ? n - o : sizeof(b);
+        qa_read(q, src + o, b, k);
+        qa_write(q, dst + o, b, k);
+    }
+    return 0;
+}
+
+/* pools: CreatePool(flags, puddle, thresh) -> a block holding the flags; AllocPooled takes from
+ * the heap and remembers the block in a host list of the pool */
+typedef struct pool { uint64_t id; uint32_t flags; uint64_t *blk; uint32_t n, cap; struct pool *next; } pool_t;
+static pool_t *pools;
+static pool_t *pool_of(uint64_t id) { pool_t *p; for (p = pools; p; p = p->next) if (p->id == id) return p; return NULL; }
+static uint64_t e_createpool(qa_ctx *q)
+{
+    pool_t *p = (pool_t *)calloc(1, sizeof(*p));
+    if (!p) return 0;
+    p->id = qa_alloc(q, 16, 1);
+    p->flags = (uint32_t)A(0);
+    p->next = pools;
+    pools = p;
+    return p->id;
+}
+static uint64_t e_deletepool(qa_ctx *q)
+{
+    pool_t **pp = &pools, *p;
+    uint32_t i;
+    while ((p = *pp) && p->id != A(0)) pp = &p->next;
+    if (!p) return 0;
+    for (i = 0; i < p->n; i++) qa_free(q, p->blk[i]);
+    qa_free(q, p->id);
+    *pp = p->next;
+    free(p->blk);
+    free(p);
+    return 0;
+}
+static uint64_t e_allocpooled(qa_ctx *q)
+{
+    pool_t *p = pool_of(A(0));
+    uint64_t a;
+    if (!p || !A(1)) return 0;
+    a = qa_alloc(q, A(1), (p->flags & 0x10000) != 0);
+    if (a && p->n == p->cap) {
+        uint64_t *nb = (uint64_t *)realloc(p->blk, (p->cap ? p->cap * 2 : 64) * sizeof(uint64_t));
+        if (!nb) return a;
+        p->blk = nb;
+        p->cap = p->cap ? p->cap * 2 : 64;
+    }
+    if (a) p->blk[p->n++] = a;
+    return a;
+}
+static uint64_t e_freepooled(qa_ctx *q)
+{
+    pool_t *p = pool_of(A(0));
+    uint32_t i;
+    if (p)
+        for (i = 0; i < p->n; i++)
+            if (p->blk[i] == A(1)) { p->blk[i] = p->blk[--p->n]; break; }
+    qa_free(q, A(1));
+    return 0;
+}
+
+/* -------------------------------------------------------------------- tasks */
+static uint64_t e_findtask(qa_ctx *q)
+{
+    char n[128];
+    if (!A(0)) return q->process;
+    qa_str(q, A(0), n, sizeof(n));
+    return 0;                                   /* no other tasks */
+}
+static uint64_t e_settaskpri(qa_ctx *q) { (void)q; return 0; }
+static uint64_t e_setsignal(qa_ctx *q)
+{
+    uint32_t old = q->sig_recvd;
+    q->sig_recvd = (q->sig_recvd & ~(uint32_t)A(1)) | ((uint32_t)A(0) & (uint32_t)A(1));
+    return old;
+}
+static uint64_t e_wait(qa_ctx *q)
+{
+    uint32_t got = q->sig_recvd & (uint32_t)A(0);
+    q->sig_recvd &= ~got;
+    return got;          /* one task: nobody else can signal; return what is there */
+}
+static uint64_t e_signal(qa_ctx *q) { if (A(0) == q->process) q->sig_recvd |= (uint32_t)A(1); return 0; }
+static uint64_t e_allocsignal(qa_ctx *q)
+{
+    int s = (int)(int32_t)A(0), i;
+    if (s >= 0 && s < 32) { if (q->sig_alloc & (1u << s)) return (uint64_t)-1; q->sig_alloc |= 1u << s; return (uint64_t)s; }
+    for (i = 31; i >= 16; i--) if (!(q->sig_alloc & (1u << i))) { q->sig_alloc |= 1u << i; return (uint64_t)i; }
+    return q->is64 ? (uint64_t)-1 : 0xFFFFFFFFu;
+}
+static uint64_t e_freesignal(qa_ctx *q) { int s = (int)(int32_t)A(0); if (s >= 0 && s < 32) q->sig_alloc &= ~(1u << s); return 0; }
+
+/* -------------------------------------------------------------------- lists */
+static uint64_t e_addhead(qa_ctx *q)
+{
+    uint64_t l = A(0), n = A(1), first = qa_rdptr(q, l + L->List_lh_Head);
+    qa_wrptr(q, n + L->Node_ln_Succ, first);
+    qa_wrptr(q, n + L->Node_ln_Pred, l + L->List_lh_Head);
+    qa_wrptr(q, first + L->Node_ln_Pred, n);
+    qa_wrptr(q, l + L->List_lh_Head, n);
+    return 0;
+}
+static uint64_t e_addtail(qa_ctx *q) { qa_addtail(q, A(0), A(1)); return 0; }
+static uint64_t e_remove(qa_ctx *q) { qa_remove(q, A(0)); return 0; }
+static uint64_t e_remhead(qa_ctx *q) { return qa_remhead(q, A(0)); }
+static uint64_t e_remtail(qa_ctx *q)
+{
+    uint64_t l = A(0), n = qa_rdptr(q, l + L->List_lh_TailPred);
+    if (!qa_rdptr(q, n + L->Node_ln_Pred)) return 0;
+    qa_remove(q, n);
+    return n;
+}
+static uint64_t e_enqueue(qa_ctx *q)
+{
+    uint64_t l = A(0), n = A(1), c;
+    int8_t pri = (int8_t)qa_rd8(q, n + L->Node_ln_Pri);
+    for (c = qa_rdptr(q, l + L->List_lh_Head); qa_rdptr(q, c + L->Node_ln_Succ); c = qa_rdptr(q, c + L->Node_ln_Succ))
+        if ((int8_t)qa_rd8(q, c + L->Node_ln_Pri) < pri) break;
+    {   /* insert before c */
+        uint64_t p = qa_rdptr(q, c + L->Node_ln_Pred);
+        qa_wrptr(q, n + L->Node_ln_Succ, c);
+        qa_wrptr(q, n + L->Node_ln_Pred, p);
+        qa_wrptr(q, p + L->Node_ln_Succ, n);
+        qa_wrptr(q, c + L->Node_ln_Pred, n);
+    }
+    return 0;
+}
+static uint64_t e_findname(qa_ctx *q)
+{
+    uint64_t c;
+    char want[128], have[128];
+    qa_str(q, A(1), want, sizeof(want));
+    for (c = qa_rdptr(q, A(0) + L->List_lh_Head); c && qa_rdptr(q, c + L->Node_ln_Succ); c = qa_rdptr(q, c + L->Node_ln_Succ)) {
+        qa_str(q, qa_rdptr(q, c + L->Node_ln_Name), have, sizeof(have));
+        if (!strcmp(want, have)) return c;
+    }
+    return 0;
+}
+
+/* -------------------------------------------------------------------- ports */
+static uint64_t e_createmsgport(qa_ctx *q)
+{
+    uint64_t p = qa_alloc(q, L->MsgPort_SIZE, 1);
+    if (!p) return 0;
+    qa_wr8(q, p + L->MsgPort_mp_Node + L->Node_ln_Type, 4);           /* NT_MSGPORT */
+    {   /* a free signal bit */
+        int i;
+        for (i = 31; i >= 16; i--) if (!(q->sig_alloc & (1u << i))) break;
+        q->sig_alloc |= 1u << i;
+        qa_wr8(q, p + L->MsgPort_mp_SigBit, (uint8_t)i);
+    }
+    qa_wrptr(q, p + L->MsgPort_mp_SigTask, q->process);
+    qa_newlist(q, p + L->MsgPort_mp_MsgList);
+    return p;
+}
+static uint64_t e_deletemsgport(qa_ctx *q)
+{
+    if (A(0)) { q->sig_alloc &= ~(1u << (qa_rd8(q, A(0) + L->MsgPort_mp_SigBit) & 31)); qa_free(q, A(0)); }
+    return 0;
+}
+static uint64_t e_putmsg(qa_ctx *q)
+{
+    uint64_t p = A(0), m = A(1);
+    qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 5);           /* NT_MESSAGE */
+    qa_addtail(q, p + L->MsgPort_mp_MsgList, m);
+    q->sig_recvd |= 1u << (qa_rd8(q, p + L->MsgPort_mp_SigBit) & 31);
+    return 0;
+}
+static uint64_t e_getmsg(qa_ctx *q) { return qa_remhead(q, A(0) + L->MsgPort_mp_MsgList); }
+static uint64_t e_replymsg(qa_ctx *q)
+{
+    uint64_t m = A(0), rp = qa_rdptr(q, m + L->Message_mn_ReplyPort);
+    if (rp) { qa_addtail(q, rp + L->MsgPort_mp_MsgList, m); qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 7); }
+    else qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 6);
+    return 0;
+}
+static uint64_t e_waitport(qa_ctx *q)
+{
+    uint64_t l = A(0) + L->MsgPort_mp_MsgList, first = qa_rdptr(q, l + L->List_lh_Head);
+    if (first && qa_rdptr(q, first + L->Node_ln_Succ)) return first;
+    qa_log(q, "WaitPort on an empty port: no other task could ever answer; the program stops");
+    q->exited = 1;
+    q->exit_code = 20;
+    return 0;
+}
+static uint64_t e_findport(qa_ctx *q) { (void)q; return 0; }
+
+/* ---------------------------------------------------------------- RawDoFmt */
+static uint64_t e_rawdofmt(qa_ctx *q)
+{
+    char fmt[1024], out[8192];
+    uint64_t end = 0, proc = A(2), data = A(3);
+    size_t n, i;
+    qa_str(q, A(0), fmt, sizeof(fmt));
+    n = qa_rawdofmt(q, fmt, A(1), out, sizeof(out), &end);
+    if (n >= sizeof(out)) n = sizeof(out) - 1;
+    if (proc == 0) qa_write(q, data, out, n + 1);                       /* RAWFMTFUNC_STRING */
+    else if (proc == 1) fwrite(out, 1, n, stderr);                       /* RAWFMTFUNC_SERIAL */
+    else if (proc == 2) qa_wr32(q, data, qa_rd32(q, data) + (uint32_t)n + 1);   /* RAWFMTFUNC_COUNT */
+    else
+        for (i = 0; i <= n; i++) {                                       /* PutChProc(ch, data) */
+            uint64_t a[2];
+            a[0] = (uint8_t)out[i]; a[1] = data;
+            qa_call_guest(q, proc, 2, a, NULL);
+        }
+    return end;
+}
+
+/* --------------------------------------------------------------- semaphores */
+static uint64_t e_initsemaphore(qa_ctx *q) { (void)q; return 0; }
+static uint64_t e_attemptsemaphore(qa_ctx *q) { (void)q; return 1; }
+
+static uint64_t e_cacheclear(qa_ctx *q)
+{
+    if (q->is64) x64_tlb_flush(&q->c64);
+    return 0;
+}
+
+const qa_func exec_funcs[] = {
+    { -120, "Disable", e_zero }, { -126, "Enable", e_zero }, { -132, "Forbid", e_zero }, { -138, "Permit", e_zero },
+    { -198, "AllocMem", e_allocmem }, { -210, "FreeMem", e_freemem }, { -216, "AvailMem", e_availmem },
+    { -240, "AddHead", e_addhead }, { -246, "AddTail", e_addtail }, { -252, "Remove", e_remove },
+    { -258, "RemHead", e_remhead }, { -264, "RemTail", e_remtail }, { -270, "Enqueue", e_enqueue },
+    { -276, "FindName", e_findname }, { -294, "FindTask", e_findtask }, { -300, "SetTaskPri", e_settaskpri },
+    { -306, "SetSignal", e_setsignal }, { -318, "Wait", e_wait }, { -324, "Signal", e_signal },
+    { -330, "AllocSignal", e_allocsignal }, { -336, "FreeSignal", e_freesignal },
+    { -366, "PutMsg", e_putmsg }, { -372, "GetMsg", e_getmsg }, { -378, "ReplyMsg", e_replymsg },
+    { -384, "WaitPort", e_waitport }, { -390, "FindPort", e_findport },
+    { -408, "OldOpenLibrary", e_oldopenlibrary }, { -414, "CloseLibrary", e_zero },
+    { -522, "RawDoFmt", e_rawdofmt }, { -534, "TypeOfMem", e_typeofmem },
+    { -552, "OpenLibrary", e_openlibrary }, { -558, "InitSemaphore", e_initsemaphore },
+    { -564, "ObtainSemaphore", e_zero }, { -570, "ReleaseSemaphore", e_zero },
+    { -576, "AttemptSemaphore", e_attemptsemaphore },
+    { -624, "CopyMem", e_copymem }, { -630, "CopyMemQuick", e_copymem },
+    { -636, "CacheClearU", e_cacheclear }, { -642, "CacheClearE", e_cacheclear },
+    { -666, "CreateMsgPort", e_createmsgport }, { -672, "DeleteMsgPort", e_deletemsgport },
+    { -678, "ObtainSemaphoreShared", e_zero },
+    { -684, "AllocVec", e_allocvec }, { -690, "FreeVec", e_freevec },
+    { -696, "CreatePool", e_createpool }, { -702, "DeletePool", e_deletepool },
+    { -708, "AllocPooled", e_allocpooled }, { -714, "FreePooled", e_freepooled },
+};
+const qa_libdef qa_exec_lib = { "exec.library", 51, exec_funcs, sizeof(exec_funcs) / sizeof(exec_funcs[0]), 0 };
+
+/* ------------------------------------------------------------ utility.library */
+static uint64_t u_findtagitem(qa_ctx *q)
+{
+    uint64_t tag = A(0) & 0xFFFFFFFFu, t = A(1);
+    int guard = 0;
+    while (t && guard++ < 4096) {
+        uint64_t tg = qa_rdptr(q, t + L->TagItem_ti_Tag) & 0xFFFFFFFFu, d = qa_rdptr(q, t + L->TagItem_ti_Data);
+        if (tg == 0) return 0;                                  /* TAG_DONE */
+        if (tg == 1) { t += L->TagItem_SIZE; continue; }        /* TAG_IGNORE */
+        if (tg == 2) { t = d; continue; }                       /* TAG_MORE */
+        if (tg == 3) { t += L->TagItem_SIZE * (d + 1); continue; }   /* TAG_SKIP */
+        if (tg == tag) return t;
+        t += L->TagItem_SIZE;
+    }
+    return 0;
+}
+static uint64_t u_gettagdata(qa_ctx *q)
+{
+    uint64_t t;
+    {
+        uint64_t tag = A(0) & 0xFFFFFFFFu, dflt = A(1), list = A(2);
+        int guard = 0;
+        t = list;
+        while (t && guard++ < 4096) {
+            uint64_t tg = qa_rdptr(q, t + L->TagItem_ti_Tag) & 0xFFFFFFFFu, d = qa_rdptr(q, t + L->TagItem_ti_Data);
+            if (tg == 0) break;
+            if (tg == 1) { t += L->TagItem_SIZE; continue; }
+            if (tg == 2) { t = d; continue; }
+            if (tg == 3) { t += L->TagItem_SIZE * (d + 1); continue; }
+            if (tg == tag) return d;
+            t += L->TagItem_SIZE;
+        }
+        return dflt;
+    }
+}
+/* NextTagItem(TagItem **): the next real tag, following TAG_MORE/IGNORE/SKIP */
+static uint64_t u_nexttagitem(qa_ctx *q)
+{
+    uint64_t pp = A(0), t = qa_rdptr(q, pp);
+    int guard = 0;
+    while (t && guard++ < 4096) {
+        uint64_t tg = qa_rdptr(q, t + L->TagItem_ti_Tag) & 0xFFFFFFFFu, d = qa_rdptr(q, t + L->TagItem_ti_Data);
+        if (tg == 0) { qa_wrptr(q, pp, 0); return 0; }
+        if (tg == 1) { t += L->TagItem_SIZE; continue; }
+        if (tg == 2) { t = d; continue; }
+        if (tg == 3) { t += L->TagItem_SIZE * (d + 1); continue; }
+        qa_wrptr(q, pp, t + L->TagItem_SIZE);
+        return t;
+    }
+    qa_wrptr(q, pp, 0);
+    return 0;
+}
+static uint64_t u_stricmp(qa_ctx *q)
+{
+    char a[1024], b[1024];
+    int i;
+    qa_str(q, A(0), a, sizeof(a));
+    qa_str(q, A(1), b, sizeof(b));
+    for (i = 0; a[i] && tolower((unsigned char)a[i]) == tolower((unsigned char)b[i]); i++) ;
+    return (uint64_t)(int64_t)(tolower((unsigned char)a[i]) - tolower((unsigned char)b[i]));
+}
+static uint64_t u_strnicmp(qa_ctx *q)
+{
+    char a[1024], b[1024];
+    int64_t n = (int64_t)(int32_t)A(2), i;
+    qa_str(q, A(0), a, sizeof(a));
+    qa_str(q, A(1), b, sizeof(b));
+    for (i = 0; i < n && i < 1023; i++) {
+        int d = tolower((unsigned char)a[i]) - tolower((unsigned char)b[i]);
+        if (d || !a[i]) return (uint64_t)(int64_t)d;
+    }
+    return 0;
+}
+static uint64_t u_toupper(qa_ctx *q) { return (uint64_t)toupper((int)(A(0) & 0xFF)); }
+static uint64_t u_tolower(qa_ctx *q) { return (uint64_t)tolower((int)(A(0) & 0xFF)); }
+/* CallHookPkt(hook, object, message): h_Entry is guest code taking (hook, object, message) */
+static uint64_t u_callhookpkt(qa_ctx *q)
+{
+    uint64_t h = A(0), a[3];
+    a[0] = h; a[1] = A(1); a[2] = A(2);
+    return h ? qa_call_guest(q, qa_rdptr(q, h + 2 * q->psize), 3, a, NULL) : 0;
+}
+
+static const qa_func utility_funcs[] = {
+    { -30, "FindTagItem", u_findtagitem }, { -36, "GetTagData", u_gettagdata },
+    { -48, "NextTagItem", u_nexttagitem }, { -102, "CallHookPkt", u_callhookpkt },
+    { -162, "Stricmp", u_stricmp }, { -168, "Strnicmp", u_strnicmp },
+    { -174, "ToUpper", u_toupper }, { -180, "ToLower", u_tolower },
+};
+const qa_libdef qa_utility_lib = { "utility.library", 51, utility_funcs, sizeof(utility_funcs) / sizeof(utility_funcs[0]), 0 };
+
+/* ------------------------------------------------------------- locale.library */
+/* no catalogs: programs fall back to their built-in strings; one default locale */
+static uint64_t l_openlocale(qa_ctx *q)
+{
+    static uint64_t loc;
+    if (!loc) loc = qa_alloc(q, 512, 1);              /* struct Locale: names empty, English defaults */
+    return loc;
+}
+static uint64_t l_getcatalogstr(qa_ctx *q) { return A(2); }
+static uint64_t l_convtolower(qa_ctx *q) { return (uint64_t)tolower((int)(A(1) & 0xFF)); }
+static uint64_t l_convtoupper(qa_ctx *q) { return (uint64_t)toupper((int)(A(1) & 0xFF)); }
+static uint64_t l_strncmp(qa_ctx *q)
+{
+    char a[1024], b[1024];
+    int64_t n = (int32_t)A(3), i;
+    qa_str(q, A(1), a, sizeof(a));
+    qa_str(q, A(2), b, sizeof(b));
+    if (n < 0) n = 1023;
+    for (i = 0; i < n && i < 1023; i++) {
+        int d = tolower((unsigned char)a[i]) - tolower((unsigned char)b[i]);
+        if (d || !a[i]) return (uint64_t)(int64_t)d;
+    }
+    return 0;
+}
+static const qa_func locale_funcs[] = {
+    { -36, "CloseCatalog", e_zero }, { -42, "CloseLocale", e_zero }, { -48, "ConvToLower", l_convtolower },
+    { -54, "ConvToUpper", l_convtoupper }, { -72, "GetCatalogStr", l_getcatalogstr },
+    { -150, "OpenCatalogA", e_zero }, { -156, "OpenLocale", l_openlocale }, { -180, "StrnCmp", l_strncmp },
+};
+const qa_libdef qa_locale_lib = { "locale.library", 51, locale_funcs, sizeof(locale_funcs) / sizeof(locale_funcs[0]), 0, 0, NULL, 0 };

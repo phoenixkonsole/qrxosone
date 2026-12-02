@@ -5,11 +5,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <time.h>
 #include "../core/qrx_bigstack.h"
 #include "qrxwin.h"
 #ifdef __AROS__
 #include <proto/dos.h>
+#include <proto/exec.h>
+#include <dos/dosextens.h>
 #endif
 
 static qwin g_w;
@@ -117,6 +120,29 @@ static int run_main(int argc, char **argv)
         strcmp(getenv("QRX86_JIT"), "experimental")) {
         fprintf(stderr,"qrx-win32: QRX86_JIT must be off or experimental\n");return 2;
     }
+    /* A program started by another one (-P) has no script of its own, and the headless backend
+     * ends at its first wait without one: the InstallShield engine an installer starts quit at
+     * once. QRX_CHILD_SCRIPT gives it one: "path" for every started program, or
+     * "part=path[;part=path]" for those whose file name holds that part (any case). */
+    {
+        static char cs[512];
+        const char *e = getenv("QRX_CHILD_SCRIPT");
+        if (child_argv[0] && !script && e && *e) {
+            char list[1024], *tok, *save = NULL;
+            snprintf(list, sizeof(list), "%s", e);
+            for (tok = strtok_r(list, ";", &save); tok; tok = strtok_r(NULL, ";", &save)) {
+                char *eq = strchr(tok, '=');
+                if (!eq) { snprintf(cs, sizeof(cs), "%s", tok); script = cs; break; }
+                *eq = 0;
+                {   char lo[512], part[128]; size_t k;
+                    snprintf(lo, sizeof(lo), "%s", argv[i]); snprintf(part, sizeof(part), "%s", tok);
+                    for (k = 0; lo[k]; k++) lo[k] = (char)tolower((unsigned char)lo[k]);
+                    for (k = 0; part[k]; k++) part[k] = (char)tolower((unsigned char)part[k]);
+                    if (strstr(lo, part)) { snprintf(cs, sizeof(cs), "%s", eq + 1); script = cs; break; }
+                }
+            }
+        }
+    }
     if (script && !headless_set_script(w, script)) { fprintf(stderr, "qrx-win32: cannot open script %s\n", script); return 2; }
     if (!w->be->init(w)) { fprintf(stderr, "qrx-win32: backend %s unavailable\n", w->be->name); return 20; }
     if (!qw_load(w, argv[i], argc - i, argv + i)) return 127;
@@ -182,7 +208,18 @@ static int run_main(int argc, char **argv)
 
 static int real_main(int argc, char **argv)
 {
+#ifdef __AROS__
+    /* No "insert volume" requesters: a Windows program looks for DLLs in several places
+       (APPS:windows_system among them), and a missing volume must be a failed lookup, not a
+       wait for an answer nobody gives (headless, or the program's own full-screen window). */
+    struct Process *me = (struct Process *)FindTask(NULL);
+    APTR old_window = me->pr_WindowPtr;
+    me->pr_WindowPtr = (APTR)-1;
+#endif
     int rc = run_main(argc, argv);
+#ifdef __AROS__
+    me->pr_WindowPtr = old_window;
+#endif
     if (g_status[0]) {
         FILE *f = fopen(g_status, "w");
         if (f) { fprintf(f, "%u\n", (unsigned)rc); fclose(f); }

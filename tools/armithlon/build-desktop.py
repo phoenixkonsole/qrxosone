@@ -448,14 +448,91 @@ patch('''        action = g_session_action;
 # half of it: it goes above the taskbar, drawing and click area alike.
 patch('''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-64;''','''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-40-50;''')
 patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-64;''','''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-40-50;''')
+# The AI assistant: Aura (llama.cpp, tools/llama) on QRX OS One 64 where it is installed in SYS:Aura,
+# else QRXAI. Every place that started QRXAI (floating button, start menus, taskbar) asks qrx_ai_cmd().
+patch('''static void qrx_draw_win_start_menu(struct RastPort *rp){''','''static const char *qrx_ai_cmd(void){BPTR l=Lock((STRPTR)"SYS:Aura/Aura",ACCESS_READ);if(l){UnLock(l);return "SYS:Aura/Aura";}return "QRX:C/QRXAI";}
+static const char *qrx_ai_name(void){return qrx_ai_cmd()[0]=='S'?"Aura":"QRXAI";}
+struct qrx_aura_msg{struct Message m;LONG cmd;};
+static int qrx_aura_toggle(void){struct MsgPort*p,*r=CreateMsgPort();struct qrx_aura_msg am;if(!r)return 0;memset(&am,0,sizeof am);am.m.mn_ReplyPort=r;am.m.mn_Length=sizeof am;am.cmd=1;Forbid();p=FindPort((STRPTR)"AURA");if(p)PutMsg(p,&am.m);Permit();if(p){WaitPort(r);GetMsg(r);}DeleteMsgPort(r);return p!=NULL;}
+static void qrx_draw_win_start_menu(struct RastPort *rp){''')
+assert s.count('launch_native("QRX:C/QRXAI")')>=1
+# A running Aura is only asked to come forward (or go back) through its public port "AURA"; started anew
+# only when there is none (the program is large: loading it for every click would be slow).
+s=s.replace('launch_native("QRX:C/QRXAI")','(qrx_aura_toggle()?0:launch_native(qrx_ai_cmd()))')
+patch('''text_at(rp,PEN_TEXT,x-59,y+24,"QRXAI");}}''','''text_at(rp,PEN_TEXT,x-59,y+24,qrx_ai_name());}}''')
+# The antivirus: ARES AV (ClamAV, tools/aresav) on QRX OS One 64 where it is installed in SYS:ARES, else the
+# 32-bit ARESAntivirus. A running ARES AV (window or DAEMON with the engine loaded) is only asked through its
+# public port "ARES" to show its window (struct ares_msg of tools/aresav/src/ares_port.h, ARES_CMD_SHOW);
+# started anew only when there is none. Start menu ("ARES AV"), terminal ("ares", "antivirus").
+patch('''static void qrx_draw_win_start_menu(struct RastPort *rp){''','''static const char *qrx_ares_cmd(void){BPTR l=Lock((STRPTR)"SYS:ARES/ARESAV",ACCESS_READ);if(l){UnLock(l);return "SYS:ARES/ARESAV";}return "QRX:C/ARESAntivirus";}
+struct qrx_ares_msg{struct Message m;LONG cmd;LONG result;char path[512];char virus[128];};
+static int qrx_ares_show(void){struct MsgPort*p,*r;struct qrx_ares_msg am;if(qrx_ares_cmd()[0]!='S')return 0;r=CreateMsgPort();if(!r)return 0;memset(&am,0,sizeof am);am.m.mn_ReplyPort=r;am.m.mn_Length=sizeof am;am.cmd=5;Forbid();p=FindPort((STRPTR)"ARES");if(p)PutMsg(p,&am.m);Permit();if(p){WaitPort(r);GetMsg(r);}DeleteMsgPort(r);return p!=NULL;}
+static void qrx_draw_win_start_menu(struct RastPort *rp){''')
+assert s.count('launch_native("QRX:C/ARESAntivirus")')==2
+s=s.replace('launch_native("QRX:C/ARESAntivirus")','(qrx_ares_show()?0:launch_native(qrx_ares_cmd()))')
+# The corner button is Aura's: the round badge of the AURA logo (tools/llama/aura/art), 48 px, drawn with
+# cybergraphics; on screens of 8 bits or less the red button as before.
+patch('''static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-40-50;''',
+      '''#include "aura_badge.h"
+static void qrx_draw_ai_float(struct RastPort *rp){WORD x=g_screen_width-54,y=g_screen_height-40-50;
+if(qrx_icon_draw_argb(rp,(const uint32_t *)aura_badge_48,48,48,g_screen_width-60,g_screen_height-40-58,48,48)){if(g_ai_hover){fill(rp,PEN_PANEL,g_screen_width-130,y+8,g_screen_width-66,y+31);outline(rp,PEN_EDGE,g_screen_width-130,y+8,g_screen_width-66,y+31);text_at(rp,PEN_TEXT,g_screen_width-121,y+24,qrx_ai_name());}return;}''')
+patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay=g_screen_height-40-50;return x>=ax&&x<=ax+38&&y>=ay&&y<=ay+38;''',
+      '''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-60,ay=g_screen_height-40-58;return x>=ax&&x<=ax+48&&y>=ay&&y<=ay+48;''')
+# The top bar's date and time were drawn only when the desktop was redrawn, so they kept the time
+# of the last redraw while the taskbar clock went on: the taskbar's clock is the one.
+patch('''    qrx_draw_datetime(rp);
+''','''''')
+# Amiga disk images: .adf and .hdf mount through C:QRXMount (QRX OS One 64: fdsk.device, every
+# partition of an RDB hardfile; tools/armithlon/aros-qrx/qrxmount) on double-click and from the context
+# menu, as .iso/.dmg do through QRXMountImage
+patch('''    if (qrx_ci_ends(name, ".iso") || qrx_ci_ends(name, ".dmg") ||
+        qrx_ci_ends(name, ".img") || qrx_ci_ends(name, ".dsk"))
+        return QRX_ARCH_IMAGE;''','''    if (qrx_ci_ends(name, ".iso") || qrx_ci_ends(name, ".dmg") ||
+        qrx_ci_ends(name, ".img") || qrx_ci_ends(name, ".dsk") ||
+        qrx_ci_ends(name, ".adf") || qrx_ci_ends(name, ".hdf"))
+        return QRX_ARCH_IMAGE;''')
+patch('''enum { QRX_IMAGE_NONE = 0, QRX_IMAGE_ISO, QRX_IMAGE_HFS };''',
+      '''enum { QRX_IMAGE_NONE = 0, QRX_IMAGE_ISO, QRX_IMAGE_HFS, QRX_IMAGE_AMIGA };
+static void redraw_desktop(void);   /* (the desktop shows the new volumes) */''')
+patch('''    if (qrx_ci_ends(name, ".iso")) return QRX_IMAGE_ISO;''','''    if (qrx_ci_ends(name, ".iso")) return QRX_IMAGE_ISO;
+    if (qrx_ci_ends(name, ".adf") || qrx_ci_ends(name, ".hdf")) return QRX_IMAGE_AMIGA;''')
+patch('''    qrx_join_path(full, sizeof(full), g_files_path, e->name);
+    device = qrx_image_device(e->name);
+    snprintf(command, sizeof(command), "Mount %s >NIL:", device);''','''    qrx_join_path(full, sizeof(full), g_files_path, e->name);
+    if (qrx_image_kind(e->name) == QRX_IMAGE_AMIGA) {
+        /* QRXMount prints the new devices (DF8:, DH8:, the RDB's partitions) */
+        snprintf(command, sizeof(command), "C:QRXMount \\"%s\\"", full);
+        if (execute_capture(command)) {
+            qrx_set_status("Amiga image mounted: its volumes are on the desktop and in QRX Drive.");
+            redraw_desktop();
+        }
+        else
+            qrx_set_status("Amiga image: QRXMount failed (see the terminal).");
+        return;
+    }
+    device = qrx_image_device(e->name);
+    snprintf(command, sizeof(command), "Mount %s >NIL:", device);''')
+patch('''    device = qrx_image_device(e->name);
+    snprintf(command, sizeof(command), "C:QRXMountImage %d --eject", qrx_image_unit(e->name));''','''    if (qrx_image_kind(e->name) == QRX_IMAGE_AMIGA) {
+        char full[FILE_PATH_LEN + 128];
+        qrx_join_path(full, sizeof(full), g_files_path, e->name);
+        snprintf(command, sizeof(command), "C:QRXMount \\"%s\\" EJECT", full);
+        qrx_set_status(execute_capture(command) ? "Amiga image ejected." : "Amiga image: not mounted.");
+        redraw_desktop();
+        return;
+    }
+    device = qrx_image_device(e->name);
+    snprintf(command, sizeof(command), "C:QRXMountImage %d --eject", qrx_image_unit(e->name));''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
+shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)
-# QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
-if os.environ.get('QRX_CC64'):
- subprocess.run([os.environ['QRX_CC64'],'-O2','-w','-Wno-incompatible-pointer-types','-Wno-int-conversion','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop64')],check=True)
+# the wallpaper header first: both builds include it (on a fresh checkout the 64-bit one came first)
 if not (out/'qrx_wallpaper.h').exists():
  generator=next((root/'qrx-os-one').glob('*/amiga-runtime-22.5.11/tests/desktop/gen-test-wallpaper.py'))
  subprocess.run([sys.executable,str(generator),str(out/'qrx_wallpaper.h')],check=True)
+# QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
+if os.environ.get('QRX_CC64'):
+ subprocess.run([os.environ['QRX_CC64'],'-O2','-w','-Wno-incompatible-pointer-types','-Wno-int-conversion','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop64')],check=True)
 sdk=root/'.build/qrx-sdk/bin'
 subprocess.run([str(sdk/'aros-gcc'),'-O2','-m68040','-fno-pic','-fno-PIC','-Wno-error=incompatible-pointer-types','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop')],check=True)
 subprocess.run([str(sdk/'elf2hunk'),str(out/'QRXDesktop'),str(out/'QRXDesktop.hunk')],check=True)

@@ -1,0 +1,4076 @@
+diff --git a/Makefile.fetch b/Makefile.fetch
+index f1bd1a0e8..eb403254e 100644
+--- a/Makefile.fetch
++++ b/Makefile.fetch
+@@ -139,7 +139,7 @@ $(WORKDIR)/download: $(BUILDDIR)/config_$(gb_Side).mk $(SRCDIR)/download.lst $(S
+ 		$(call fetch_Optional,HYPHEN,HYPHEN_TARBALL) \
+ 		$(if $(filter WNT,$(OS)),IACCESSIBLE2_TARBALL) \
+ 		$(call fetch_Optional,ICU,ICU_TARBALL) \
+-		$(call fetch_Optional,ICU,ICU_DATA_TARBALL) \
++		$(if $(filter WNT,$(OS)),$(call fetch_Optional,ICU,ICU_DATA_TARBALL)) \
+ 		$(call fetch_Optional,JAVA_WEBSOCKET,JAVA_WEBSOCKET_TARBALL) \
+ 		$(call fetch_Optional,JFREEREPORT,JFREEREPORT_FLOW_ENGINE_TARBALL) \
+ 		$(call fetch_Optional,JFREEREPORT,JFREEREPORT_FLUTE_TARBALL) \
+diff --git a/Repository.mk b/Repository.mk
+index 3a9b342e6..204abbc61 100644
+--- a/Repository.mk
++++ b/Repository.mk
+@@ -706,7 +706,7 @@ $(eval $(call gb_Helper_register_libraries_for_install,PLAINLIBS_OOO,ooo, \
+ 	ucppkg1 \
+     $(call gb_CondExeUnopkg,unopkgapp) \
+ 	xmlsecurity \
+-	xsec_xmlsec \
++	$(if $(ENABLE_NSS)$(ENABLE_OPENSSL),xsec_xmlsec) \
+ 	xstor \
+ 	$(if $(filter $(OS),MACOSX), \
+ 		macab1 \
+@@ -1051,7 +1051,7 @@ $(eval $(call gb_Helper_register_packages_for_install,ooo,\
+ 
+ $(eval $(call gb_Helper_register_packages_for_install,ooo_fonts,\
+ 	extras_fonts \
+-	$(if $(USING_X11)$(DISABLE_GUI)$(filter FONTCONFIG,$(BUILD_TYPE))$(filter ANDROID EMSCRIPTEN,$(OS)), \
++	$(if $(USING_X11)$(DISABLE_GUI)$(filter FONTCONFIG,$(BUILD_TYPE))$(filter ANDROID AROS EMSCRIPTEN,$(OS)), \
+ 		postprocess_fontconfig) \
+ 	$(call gb_Helper_optional,MORE_FONTS,\
+ 		fonts_alef \
+diff --git a/bridges/Library_cpp_uno.mk b/bridges/Library_cpp_uno.mk
+index 94f17f014..d9dea2fe5 100644
+--- a/bridges/Library_cpp_uno.mk
++++ b/bridges/Library_cpp_uno.mk
+@@ -95,6 +95,18 @@ $(eval $(call gb_Library_use_static_libraries,$(CPPU_ENV)_uno, \
+ ))
+ endif
+ 
++else ifeq ($(CPUNAME),M68K64)
++
++ifeq ($(OS),AROS)
++# QRX OS One 64 (m68k64-unknown-aros)
++bridges_SELECTED_BRIDGE := gcc3_aros_m68k64
++bridge_asm_objects := call
++bridge_exception_objects := abi cpp2uno uno2cpp
++$(eval $(call gb_Library_add_cobjects,$(CPPU_ENV)_uno, \
++    bridges/source/cpp_uno/gcc3_aros_m68k64/flush \
++))
++endif
++
+ else ifeq ($(CPUNAME),M68K)
+ 
+ ifneq ($(filter DRAGONFLY FREEBSD LINUX NETBSD OPENBSD,$(OS)),)
+diff --git a/bridges/source/cpp_uno/gcc3_aros_m68k64/abi.cxx b/bridges/source/cpp_uno/gcc3_aros_m68k64/abi.cxx
+new file mode 100644
+index 000000000..59fb14e73
+--- /dev/null
++++ b/bridges/source/cpp_uno/gcc3_aros_m68k64/abi.cxx
+@@ -0,0 +1,253 @@
++/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4; fill-column: 100 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ *
++ * This file incorporates work covered by the following license notice:
++ *
++ *   Licensed to the Apache Software Foundation (ASF) under one or more
++ *   contributor license agreements. See the NOTICE file distributed
++ *   with this work for additional information regarding copyright
++ *   ownership. The ASF licenses this file to you under the Apache
++ *   License, Version 2.0 (the "License"); you may not use this file
++ *   except in compliance with the License. You may obtain a copy of
++ *   the License at http://www.apache.org/licenses/LICENSE-2.0 .
++ */
++
++#include <sal/config.h>
++
++#include <cassert>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <typeinfo>
++
++#include <dlfcn.h>
++
++#include <com/sun/star/uno/RuntimeException.hpp>
++#include <com/sun/star/uno/genfunc.h>
++#include <o3tl/string_view.hxx>
++#include <rtl/strbuf.hxx>
++#include <rtl/ustrbuf.hxx>
++#include <rtl/ustring.hxx>
++#include <sal/types.h>
++#include <typelib/typeclass.h>
++#include <typelib/typedescription.h>
++#include <uno/any2.h>
++#include <uno/mapping.h>
++
++#include <types.hxx>
++
++#include "abi.hxx"
++#include <osl/mutex.hxx>
++#include <unordered_map>
++
++namespace {
++
++OUString toUnoName(char const * name) {
++    assert(name != nullptr);
++    OUStringBuffer b;
++    bool scoped = *name == 'N';
++    if (scoped) {
++        ++name;
++    }
++    for (;;) {
++        assert(*name >= '0' && *name <= '9');
++        std::size_t n = *name++ - '0';
++        while (*name >= '0' && *name <= '9') {
++            n = 10 * n + (*name++ - '0');
++        }
++        b.appendAscii(name, n);
++        name += n;
++        if (!scoped) {
++            assert(*name == 0);
++            break;
++        }
++        if (*name == 'E') {
++            assert(name[1] == 0);
++            break;
++        }
++        b.append('.');
++    }
++    return b.makeStringAndClear();
++}
++
++class Rtti {
++public:
++    Rtti(): app_(dlopen(nullptr, RTLD_LAZY)) {}
++
++    ~Rtti() { dlclose(app_); }
++
++    std::type_info * getRtti(typelib_TypeDescription const & type);
++
++private:
++    typedef std::unordered_map<OUString, std::type_info *> Map;
++
++    void * app_;
++
++    osl::Mutex mutex_;
++    Map map_;
++};
++
++std::type_info * Rtti::getRtti(typelib_TypeDescription const & type) {
++    OUString unoName(type.pTypeName);
++    osl::MutexGuard g(mutex_);
++    Map::iterator i(map_.find(unoName));
++    if (i == map_.end()) {
++        OStringBuffer b("_ZTIN");
++        for (sal_Int32 j = 0; j != -1;) {
++            OString t(
++                OUStringToOString(
++                    o3tl::getToken(unoName, 0, '.', j), RTL_TEXTENCODING_ASCII_US));
++            b.append(OString::number(t.getLength()) + t);
++        }
++        b.append('E');
++        OString sym(b.makeStringAndClear());
++        std::type_info * rtti = static_cast<std::type_info *>(
++            dlsym(app_, sym.getStr()));
++        if (rtti == nullptr) {
++            char const * rttiName = strdup(sym.getStr() + std::strlen("_ZTI"));
++            if (rttiName == nullptr) {
++                throw std::bad_alloc();
++            }
++            assert(type.eTypeClass == typelib_TypeClass_EXCEPTION);
++            typelib_CompoundTypeDescription const & ctd
++                = reinterpret_cast<typelib_CompoundTypeDescription const &>(
++                    type);
++            if (ctd.pBaseTypeDescription == nullptr) {
++                rtti = new __cxxabiv1::__class_type_info(rttiName);
++            } else {
++                std::type_info * base = getRtti(
++                    ctd.pBaseTypeDescription->aBase);
++                rtti = new __cxxabiv1::__si_class_type_info(
++                    rttiName,
++                    static_cast<__cxxabiv1::__class_type_info *>(base));
++            }
++        }
++        i = map_.insert(Map::value_type(unoName, rtti)).first;
++    }
++    return i->second;
++}
++
++struct theRttiFactory: public rtl::Static<Rtti, theRttiFactory> {};
++
++std::type_info * getRtti(typelib_TypeDescription const & type) {
++    return theRttiFactory::get().getRtti(type);
++}
++
++extern "C" void _GLIBCXX_CDTOR_CALLABI deleteException(void * exception) {
++    __cxxabiv1::__cxa_exception * header =
++        static_cast<__cxxabiv1::__cxa_exception *>(exception) - 1;
++#if !defined MACOSX && defined _LIBCPPABI_VERSION // detect libc++abi
++    // First, the libcxxabi commit
++    // <http://llvm.org/viewvc/llvm-project?view=revision&revision=303175>
++    // "[libcxxabi] Align unwindHeader on a double-word boundary" towards
++    // LLVM 5.0 changed the size of __cxa_exception by adding
++    //
++    //   __attribute__((aligned))
++    //
++    // to the final member unwindHeader, on x86-64 effectively adding a hole of
++    // size 8 in front of that member (changing its offset from 88 to 96,
++    // sizeof(__cxa_exception) from 120 to 128, and alignof(__cxa_exception)
++    // from 8 to 16); the "header1" hack below to dynamically determine whether we run against a
++    // LLVM 5 libcxxabi is to look at the exceptionDestructor member, which must
++    // point to this function (the use of __cxa_exception in mapException is
++    // unaffected, as it only accesses members towards the start of the struct,
++    // through a pointer known to actually point at the start).  The libcxxabi commit
++    // <https://github.com/llvm/llvm-project/commit/9ef1daa46edb80c47d0486148c0afc4e0d83ddcf>
++    // "Insert padding before the __cxa_exception header to ensure the thrown" in LLVM 6
++    // removes the need for this hack, so the "header1" hack can be removed again once we can be
++    // sure that we only run against libcxxabi from LLVM >= 6.
++    //
++    // Second, the libcxxabi commit
++    // <https://github.com/llvm/llvm-project/commit/674ec1eb16678b8addc02a4b0534ab383d22fa77>
++    // "[libcxxabi] Insert padding in __cxa_exception struct for compatibility" in LLVM 10 changed
++    // the layout of the start of __cxa_exception to
++    //
++    //  [8 byte  void *reserve]
++    //   8 byte  size_t referenceCount
++    //
++    // so the "header2" hack below to dynamically determine whether we run against a LLVM >= 10
++    // libcxxabi is to look whether the exceptionDestructor (with its known value) has increased its
++    // offset by 8.  As described in the definition of __cxa_exception
++    // (bridges/source/cpp_uno/gcc3_aros_m68k64/abi.hxx), the "header2" hack (together with the
++    // "#ifdef MACOSX" in the definition of __cxa_exception and the corresponding hack in call in
++    // bridges/source/cpp_uno/gcc3_aros_m68k64/uno2cpp.cxx) can be dropped once we can be sure
++    // that we only run against new libcxxabi that has the reserve member.
++    if (header->exceptionDestructor != &deleteException) {
++        auto const header1 = reinterpret_cast<__cxxabiv1::__cxa_exception *>(
++            reinterpret_cast<char *>(header) - 8);
++        if (header1->exceptionDestructor == &deleteException) {
++            header = header1;
++        } else {
++            auto const header2 = reinterpret_cast<__cxxabiv1::__cxa_exception *>(
++                reinterpret_cast<char *>(header) + 8);
++            if (header2->exceptionDestructor == &deleteException) {
++                header = header2;
++            } else {
++                assert(false);
++            }
++        }
++    }
++#endif
++    assert(header->exceptionDestructor == &deleteException);
++    OUString unoName(toUnoName(header->exceptionType->name()));
++    typelib_TypeDescription * td = nullptr;
++    typelib_typedescription_getByName(&td, unoName.pData);
++    assert(td != nullptr);
++    uno_destructData(exception, td, &css::uno::cpp_release);
++    typelib_typedescription_release(td);
++}
++
++
++}
++
++namespace abi_m68k64 {
++
++void mapException(
++    __cxxabiv1::__cxa_exception * exception, std::type_info const * type, uno_Any * any, uno_Mapping * mapping)
++{
++    assert(exception != nullptr);
++    assert(type != nullptr);
++    OUString unoName(toUnoName(type->name()));
++    typelib_TypeDescription * td = nullptr;
++    typelib_typedescription_getByName(&td, unoName.pData);
++    if (td == nullptr) {
++        css::uno::RuntimeException e("exception type not found: " + unoName);
++        uno_type_any_constructAndConvert(
++            any, &e,
++            cppu::UnoType<css::uno::RuntimeException>::get().getTypeLibType(),
++            mapping);
++    } else {
++        uno_any_constructAndConvert(any, exception->adjustedPtr, td, mapping);
++        typelib_typedescription_release(td);
++    }
++}
++
++void raiseException(uno_Any * any, uno_Mapping * mapping) {
++    typelib_TypeDescription * td = nullptr;
++    TYPELIB_DANGER_GET(&td, any->pType);
++    if (td == nullptr) {
++        throw css::uno::RuntimeException(
++            "no typedescription for " + OUString::unacquired(&any->pType->pTypeName));
++    }
++    void * exc = __cxxabiv1::__cxa_allocate_exception(td->nSize);
++    uno_copyAndConvertData(exc, any->pData, td, mapping);
++    uno_any_destruct(any, nullptr);
++    std::type_info * rtti = getRtti(*td);
++    TYPELIB_DANGER_RELEASE(td);
++    __cxxabiv1::__cxa_throw(exc, rtti, deleteException);
++}
++
++bool isIndirectReturn(typelib_TypeDescription const * type) {
++    // m68k64 (ABI version 0 of tools/armithlon/ec64-llvm): scalars come back in D0, every struct
++    // and class (any size, trivial or not) through the hidden pointer in the first stack slot.
++    return type != nullptr && !bridges::cpp_uno::shared::isSimpleType(type);
++}
++
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/bridges/source/cpp_uno/gcc3_aros_m68k64/abi.hxx b/bridges/source/cpp_uno/gcc3_aros_m68k64/abi.hxx
+new file mode 100644
+index 000000000..5a6cfd6ec
+--- /dev/null
++++ b/bridges/source/cpp_uno/gcc3_aros_m68k64/abi.hxx
+@@ -0,0 +1,153 @@
++/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ *
++ * This file incorporates work covered by the following license notice:
++ *
++ *   Licensed to the Apache Software Foundation (ASF) under one or more
++ *   contributor license agreements. See the NOTICE file distributed
++ *   with this work for additional information regarding copyright
++ *   ownership. The ASF licenses this file to you under the Apache
++ *   License, Version 2.0 (the "License"); you may not use this file
++ *   except in compliance with the License. You may obtain a copy of
++ *   the License at http://www.apache.org/licenses/LICENSE-2.0 .
++ */
++
++#pragma once
++
++#include <sal/config.h>
++
++#include <cstddef>
++#include <exception>
++#include <typeinfo>
++
++#include <cxxabi.h>
++#ifndef _GLIBCXX_CDTOR_CALLABI // new in GCC 4.7 cxxabi.h
++#define _GLIBCXX_CDTOR_CALLABI
++#endif
++#include <unwind.h>
++
++#include <config_cxxabi.h>
++#include <typelib/typedescription.h>
++#include <uno/any2.h>
++#include <uno/mapping.h>
++
++#if !HAVE_CXXABI_H_CLASS_TYPE_INFO
++// <https://mentorembedded.github.io/cxx-abi/abi.html>,
++// libstdc++-v3/libsupc++/cxxabi.h:
++namespace __cxxabiv1 {
++class __class_type_info: public std::type_info {
++public:
++    explicit __class_type_info(char const * n): type_info(n) {}
++    ~__class_type_info() override;
++};
++}
++#endif
++
++#if !HAVE_CXXABI_H_SI_CLASS_TYPE_INFO
++// <https://mentorembedded.github.io/cxx-abi/abi.html>,
++// libstdc++-v3/libsupc++/cxxabi.h:
++namespace __cxxabiv1 {
++class __si_class_type_info: public __class_type_info {
++public:
++    __class_type_info const * __base_type;
++    explicit __si_class_type_info(
++        char const * n, __class_type_info const *base):
++        __class_type_info(n), __base_type(base) {}
++    ~__si_class_type_info() override;
++};
++}
++#endif
++
++#if !HAVE_CXXABI_H_CXA_EXCEPTION
++// <https://mentorembedded.github.io/cxx-abi/abi-eh.html>,
++// libcxxabi/src/cxa_exception.hpp:
++namespace __cxxabiv1 {
++struct __cxa_exception {
++#if defined _LIBCPPABI_VERSION // detect libc++abi
++#if defined __LP64__ || LIBCXXABI_ARM_EHABI
++#if 0 // QRX OS One 64: the runtime check in uno2cpp.cxx decides (as on Linux)
++    // This is a new field added with LLVM 10
++    // <https://github.com/llvm/llvm-project/commit/674ec1eb16678b8addc02a4b0534ab383d22fa77>
++    // "[libcxxabi] Insert padding in __cxa_exception struct for compatibility".  For non-MACOSX,
++    // the HACK in call (bridges/source/cpp_uno/gcc3_aros_m68k64/uno2cpp.cxx) tries to find out at
++    // runtime whether a __cxa_exception has this member.  Once we can be sure that we only run
++    // against new libcxxabi that has this member, we can drop the "#ifdef MACOSX" here and drop the
++    // hack in call.
++
++    // Now _Unwind_Exception is marked with __attribute__((aligned)),
++    // which implies __cxa_exception is also aligned. Insert padding
++    // in the beginning of the struct, rather than before unwindHeader.
++    void *reserve;
++#endif
++    std::size_t referenceCount;
++#endif
++#endif
++    std::type_info * exceptionType;
++    void (* exceptionDestructor)(void *);
++    void (*unexpectedHandler)(); // std::unexpected_handler dropped from C++17
++    std::terminate_handler terminateHandler;
++    __cxa_exception * nextException;
++    int handlerCount;
++    int handlerSwitchValue;
++    char const * actionRecord;
++    char const * languageSpecificData;
++    void * catchTemp;
++    void * adjustedPtr;
++    _Unwind_Exception unwindHeader;
++};
++}
++#endif
++
++#if !HAVE_CXXABI_H_CXA_EH_GLOBALS
++// <https://mentorembedded.github.io/cxx-abi/abi-eh.html>:
++namespace __cxxabiv1 {
++struct __cxa_eh_globals {
++    __cxa_exception * caughtExceptions;
++    unsigned int uncaughtExceptions;
++};
++}
++#endif
++
++#if !HAVE_CXXABI_H_CXA_GET_GLOBALS
++namespace __cxxabiv1 {
++extern "C" __cxa_eh_globals * __cxa_get_globals() noexcept;
++}
++#endif
++
++#if !HAVE_CXXABI_H_CXA_CURRENT_EXCEPTION_TYPE
++namespace __cxxabiv1 {
++extern "C" std::type_info *__cxa_current_exception_type() throw();
++}
++#endif
++
++#if !HAVE_CXXABI_H_CXA_ALLOCATE_EXCEPTION
++namespace __cxxabiv1 {
++extern "C" void * __cxa_allocate_exception(std::size_t thrown_size) throw();
++}
++#endif
++
++#if !HAVE_CXXABI_H_CXA_THROW
++namespace __cxxabiv1 {
++extern "C" void __cxa_throw(
++    void * thrown_exception, void * tinfo, void (* dest)(void *))
++    __attribute__((noreturn));
++}
++#endif
++
++namespace abi_m68k64 {
++
++void mapException(
++    __cxxabiv1::__cxa_exception * exception, std::type_info const * type, uno_Any * any, uno_Mapping * mapping);
++
++void raiseException(uno_Any * any, uno_Mapping * mapping);
++
++bool isIndirectReturn(typelib_TypeDescription const * type);
++
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/bridges/source/cpp_uno/gcc3_aros_m68k64/call.hxx b/bridges/source/cpp_uno/gcc3_aros_m68k64/call.hxx
+new file mode 100644
+index 000000000..f37dc82d2
+--- /dev/null
++++ b/bridges/source/cpp_uno/gcc3_aros_m68k64/call.hxx
+@@ -0,0 +1,40 @@
++/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++#pragma once
++
++#include <sal/config.h>
++
++#include <cstddef>
++
++// call.s and flush.c (QRX OS One 64, m68k64)
++extern "C" {
++void qrxM68k64CallVirtual(unsigned long function, unsigned long const* slots, unsigned long count,
++                          unsigned long* result);
++
++// called by qrxM68k64VtableSlotCall; returns 1 for a struct result
++unsigned long qrxM68k64VtableCall(unsigned long packed, unsigned long* slots,
++                                  unsigned long* result);
++
++void qrxM68k64VtableSlotCall();
++
++// exec.library CacheClearE over the new code: the EC64's JIT translates code once
++void qrxM68k64FlushCode(void const* begin, std::size_t length);
++}
++
++namespace m68k64
++{
++// where a value of the given size sits in its 8-byte slot (big endian: at the high address)
++inline void* slotValue(unsigned long* slot, std::size_t size)
++{
++    return reinterpret_cast<char*>(slot) + (8 - size);
++}
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/bridges/source/cpp_uno/gcc3_aros_m68k64/call.s b/bridges/source/cpp_uno/gcc3_aros_m68k64/call.s
+new file mode 100644
+index 000000000..1ea01595e
+--- /dev/null
++++ b/bridges/source/cpp_uno/gcc3_aros_m68k64/call.s
+@@ -0,0 +1,99 @@
++/* -*- Mode: Asm; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* C++/UNO bridge for QRX OS One 64 (AROS on the 68100EC64, m68k64-unknown-aros).
++
++   The m68k64 ABI (version 0, tools/armithlon/ec64-llvm/README.md, checked against the code the
++   m68k64 clang emits):
++   - every argument is in an 8-byte stack slot, the first one at 8(%sp) on entry, values smaller
++     than 8 bytes at the slot's high address (big endian);
++   - float in the low 32 bits of its slot, double as its 64-bit pattern (soft float);
++   - a struct or class result goes through a hidden pointer in the first slot (before "this"); the
++     callee returns it in D0/A0 and pops 4 bytes of it on return (rts after moving the return
++     address up), the caller subtracts 4 from %sp again;
++   - scalar results in D0, pointers in D0 and A0 (dual return);
++   - D2-D7 and A2-A6 are kept by the callee, A8 holds AROS's per-core data and is never touched. */
++
++    .text
++
++/* extern "C" void qrxM68k64CallVirtual(unsigned long function, unsigned long const * slots,
++                                        unsigned long count, unsigned long * result);
++   Calls function with count stack slots copied from slots and stores D0 into *result.
++   %sp is restored from A4, which also undoes the 4-byte pop of a struct result. */
++    .globl  qrxM68k64CallVirtual
++qrxM68k64CallVirtual:
++    .cfi_startproc
++    suba.q  #32, %sp
++    .cfi_def_cfa_offset 40
++    movem.q %d2/%a2-%a4, (0,%sp)
++    .cfi_offset %d2, -40
++    .cfi_offset %a2, -32
++    .cfi_offset %a3, -24
++    .cfi_offset %a4, -16
++    movn.q  %sp, %a4
++    .cfi_def_cfa_register %a4
++    move.q  (40,%a4), %a1               /* function */
++    move.q  (48,%a4), %a2               /* slots */
++    move.q  (56,%a4), %d2               /* count */
++    movn.q  %d2, %d0
++    lsl.q   #3, %d0
++    suba.q  %d0, %sp
++    movn.q  %sp, %a3
++.Lcopy:
++    cmpi.q  #0, %d2
++    beq     .Lcall
++    move.q  (%a2), (%a3)
++    adda.q  #8, %a2
++    adda.q  #8, %a3
++    add.q   #-1, %d2
++    bra     .Lcopy
++.Lcall:
++    jsr     (%a1)
++    movn.q  %a4, %sp
++    .cfi_def_cfa_register %sp
++    move.q  (64,%sp), %a2               /* result */
++    move.q  %d0, (%a2)
++    movem.q (0,%sp), %d2/%a2-%a4
++    adda.q  #32, %sp
++    .cfi_def_cfa_offset 8
++    rts
++    .cfi_endproc
++
++/* The common target of the code snippets of the proxy vtables (cpp2uno.cxx). A snippet loads
++   D0 = functionIndex << 32 | vtableOffset and jumps here; the stack is the C++ caller's.
++   extern "C" unsigned long qrxM68k64VtableCall(unsigned long packed, unsigned long * slots,
++                                                unsigned long * result);
++   returns 1 when the method has a struct result (the hidden pointer in slots[0]). */
++    .globl  qrxM68k64VtableSlotCall
++qrxM68k64VtableSlotCall:
++    .cfi_startproc
++    suba.q  #32, %sp                    /* 3 argument slots, the result */
++    .cfi_def_cfa_offset 40
++    move.q  %d0, (%sp)
++    lea     (40,%sp), %a0               /* the caller's first slot */
++    move.q  %a0, (8,%sp)
++    lea     (24,%sp), %a0
++    move.q  %a0, (16,%sp)
++    jsr     (qrxM68k64VtableCall,%pc)
++    movn.q  %d0, %d1                    /* struct result? */
++    move.q  (24,%sp), %d0
++    movn.q  %d0, %a0
++    adda.q  #32, %sp
++    .cfi_def_cfa_offset 8
++    cmpi.q  #0, %d1
++    beq     .Lreturn
++    /* struct result: pop 4 bytes of the hidden pointer, as compiled code does */
++    move.q  (%sp), %a1
++    adda.q  #4, %sp
++    move.q  %a1, (%sp)
++.Lreturn:
++    rts
++    .cfi_endproc
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/bridges/source/cpp_uno/gcc3_aros_m68k64/cpp2uno.cxx b/bridges/source/cpp_uno/gcc3_aros_m68k64/cpp2uno.cxx
+new file mode 100644
+index 000000000..9624e2659
+--- /dev/null
++++ b/bridges/source/cpp_uno/gcc3_aros_m68k64/cpp2uno.cxx
+@@ -0,0 +1,417 @@
++/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ *
++ * This file incorporates work covered by the following license notice:
++ *
++ *   Licensed to the Apache Software Foundation (ASF) under one or more
++ *   contributor license agreements. See the NOTICE file distributed
++ *   with this work for additional information regarding copyright
++ *   ownership. The ASF licenses this file to you under the Apache
++ *   License, Version 2.0 (the "License"); you may not use this file
++ *   except in compliance with the License. You may obtain a copy of
++ *   the License at http://www.apache.org/licenses/LICENSE-2.0 .
++ */
++
++#include <sal/config.h>
++
++#include <cassert>
++#include <cstdarg>
++#include <cstddef>
++#include <cstdlib>
++#include <cstring>
++#include <typeinfo>
++
++
++#include <com/sun/star/uno/XInterface.hpp>
++#include <com/sun/star/uno/genfunc.hxx>
++#include <sal/alloca.h>
++#include <sal/types.h>
++#include <typelib/typeclass.h>
++#include <typelib/typedescription.h>
++#include <typelib/typedescription.hxx>
++
++#include <bridge.hxx>
++#include <cppinterfaceproxy.hxx>
++#include <types.hxx>
++#include <vtablefactory.hxx>
++
++#include "abi.hxx"
++#include "call.hxx"
++
++namespace {
++
++// slots: the C++ caller's stack slots, [hidden result pointer] this arguments...
++void call(
++    bridges::cpp_uno::shared::CppInterfaceProxy * proxy,
++    css::uno::TypeDescription const & description,
++    typelib_TypeDescriptionReference * returnType, sal_Int32 count,
++    typelib_MethodParameter * parameters, unsigned long * slots,
++    unsigned long * result)
++{
++    typelib_TypeDescription * rtd = nullptr;
++    if (returnType != nullptr) {
++        TYPELIB_DANGER_GET(&rtd, returnType);
++    }
++    bool const indirect = abi_m68k64::isIndirectReturn(rtd);
++    void * const indirectRet = indirect ? reinterpret_cast<void *>(slots[0]) : nullptr;
++    unsigned long * stack = slots + (indirect ? 2 : 1);
++    bool retConv = rtd != nullptr
++        && bridges::cpp_uno::shared::relatesToInterfaceType(rtd);
++    void * retin = indirect && !retConv
++        ? indirectRet : rtd == nullptr ? nullptr : alloca(rtd->nSize);
++    void ** args = static_cast< void ** >(alloca(count * sizeof (void *)));
++    void ** cppArgs = static_cast< void ** >(alloca(count * sizeof (void *)));
++    typelib_TypeDescription ** argtds = static_cast<typelib_TypeDescription **>(
++        alloca(count * sizeof (typelib_TypeDescription *)));
++    for (sal_Int32 i = 0; i != count; ++i) {
++        if (!parameters[i].bOut
++            && bridges::cpp_uno::shared::isSimpleType(parameters[i].pTypeRef))
++        {
++            switch (parameters[i].pTypeRef->eTypeClass) {
++            case typelib_TypeClass_BOOLEAN:
++            case typelib_TypeClass_BYTE:
++                args[i] = m68k64::slotValue(stack + i, 1);
++                break;
++            case typelib_TypeClass_SHORT:
++            case typelib_TypeClass_UNSIGNED_SHORT:
++            case typelib_TypeClass_CHAR:
++                args[i] = m68k64::slotValue(stack + i, 2);
++                break;
++            case typelib_TypeClass_LONG:
++            case typelib_TypeClass_UNSIGNED_LONG:
++            case typelib_TypeClass_ENUM:
++            case typelib_TypeClass_FLOAT:
++                args[i] = m68k64::slotValue(stack + i, 4);
++                break;
++            case typelib_TypeClass_HYPER:
++            case typelib_TypeClass_UNSIGNED_HYPER:
++            case typelib_TypeClass_DOUBLE:
++                args[i] = stack + i;
++                break;
++            default:
++                assert(false);
++            }
++            argtds[i] = nullptr;
++        } else {
++            cppArgs[i] = reinterpret_cast<void *>(stack[i]);
++            typelib_TypeDescription * ptd = nullptr;
++            TYPELIB_DANGER_GET(&ptd, parameters[i].pTypeRef);
++            if (!parameters[i].bIn) {
++                args[i] = alloca(ptd->nSize);
++                argtds[i] = ptd;
++            } else if (bridges::cpp_uno::shared::relatesToInterfaceType(ptd)) {
++                args[i] = alloca(ptd->nSize);
++                uno_copyAndConvertData(
++                    args[i], cppArgs[i], ptd, proxy->getBridge()->getCpp2Uno());
++                argtds[i] = ptd;
++            } else {
++                args[i] = cppArgs[i];
++                argtds[i] = nullptr;
++                TYPELIB_DANGER_RELEASE(ptd);
++            }
++        }
++    }
++    uno_Any exc;
++    uno_Any * pexc = &exc;
++    proxy->getUnoI()->pDispatcher(
++        proxy->getUnoI(), description.get(), retin, args, &pexc);
++    if (pexc != nullptr) {
++        for (sal_Int32 i = 0; i != count; ++i) {
++            if (argtds[i] != nullptr) {
++                if (parameters[i].bIn) {
++                    uno_destructData(args[i], argtds[i], nullptr);
++                }
++                TYPELIB_DANGER_RELEASE(argtds[i]);
++            }
++        }
++        if (rtd != nullptr) {
++            TYPELIB_DANGER_RELEASE(rtd);
++        }
++        abi_m68k64::raiseException(&exc, proxy->getBridge()->getUno2Cpp());
++    }
++    for (sal_Int32 i = 0; i != count; ++i) {
++        if (argtds[i] != nullptr) {
++            if (parameters[i].bOut) {
++                uno_destructData(
++                    cppArgs[i], argtds[i],
++                    reinterpret_cast<uno_ReleaseFunc>(css::uno::cpp_release));
++                uno_copyAndConvertData(
++                    cppArgs[i], args[i], argtds[i],
++                    proxy->getBridge()->getUno2Cpp());
++            }
++            uno_destructData(args[i], argtds[i], nullptr);
++            TYPELIB_DANGER_RELEASE(argtds[i]);
++        }
++    }
++    *result = 0;
++    if (indirect) {
++        // the callee hands the hidden pointer back in D0/A0
++        if (retConv) {
++            uno_copyAndConvertData(
++                indirectRet, retin, rtd, proxy->getBridge()->getUno2Cpp());
++            uno_destructData(retin, rtd, nullptr);
++        }
++        *result = reinterpret_cast<unsigned long>(indirectRet);
++    } else if (rtd != nullptr) {
++        // scalars in D0, extended to 64 bits as compiled code does
++        switch (rtd->eTypeClass) {
++        case typelib_TypeClass_VOID:
++            break;
++        case typelib_TypeClass_BOOLEAN:
++            *result = *static_cast<sal_Bool *>(retin) != 0;
++            break;
++        case typelib_TypeClass_BYTE:
++            *result = static_cast<unsigned long>(
++                static_cast<long>(*static_cast<sal_Int8 *>(retin)));
++            break;
++        case typelib_TypeClass_SHORT:
++            *result = static_cast<unsigned long>(
++                static_cast<long>(*static_cast<sal_Int16 *>(retin)));
++            break;
++        case typelib_TypeClass_UNSIGNED_SHORT:
++        case typelib_TypeClass_CHAR:
++            *result = *static_cast<sal_uInt16 *>(retin);
++            break;
++        case typelib_TypeClass_LONG:
++        case typelib_TypeClass_ENUM:
++            *result = static_cast<unsigned long>(
++                static_cast<long>(*static_cast<sal_Int32 *>(retin)));
++            break;
++        case typelib_TypeClass_UNSIGNED_LONG:
++        case typelib_TypeClass_FLOAT:
++            *result = *static_cast<sal_uInt32 *>(retin);
++            break;
++        case typelib_TypeClass_HYPER:
++        case typelib_TypeClass_UNSIGNED_HYPER:
++        case typelib_TypeClass_DOUBLE:
++            std::memcpy(result, retin, 8);
++            break;
++        default:
++            assert(false);
++        }
++    }
++    if (rtd != nullptr) {
++        TYPELIB_DANGER_RELEASE(rtd);
++    }
++}
++
++}
++
++// packed = functionIndex << 32 | indirect << 31 | vtableOffset (from the code snippet)
++unsigned long qrxM68k64VtableCall(
++    unsigned long packed, unsigned long * slots, unsigned long * result)
++{
++    sal_Int32 const functionIndex = static_cast<sal_Int32>(packed >> 32);
++    bool const indirect = (packed & 0x80000000) != 0;
++    sal_Int32 const vtableOffset = static_cast<sal_Int32>(packed & 0x7FFFFFFF);
++    bridges::cpp_uno::shared::CppInterfaceProxy * proxy
++        = bridges::cpp_uno::shared::CppInterfaceProxy::castInterfaceToProxy(
++            reinterpret_cast<char *>(slots[indirect ? 1 : 0]) - vtableOffset);
++    typelib_InterfaceTypeDescription * type = proxy->getTypeDescr();
++    assert(functionIndex < type->nMapFunctionIndexToMemberIndex);
++    sal_Int32 pos = type->pMapFunctionIndexToMemberIndex[functionIndex];
++    css::uno::TypeDescription desc(type->ppAllMembers[pos]);
++    switch (desc.get()->eTypeClass) {
++    case typelib_TypeClass_INTERFACE_ATTRIBUTE:
++        if (type->pMapMemberIndexToFunctionIndex[pos] == functionIndex) {
++            // Getter:
++            call(
++                proxy, desc,
++                reinterpret_cast<typelib_InterfaceAttributeTypeDescription *>(
++                    desc.get())->pAttributeTypeRef,
++                0, nullptr, slots, result);
++        } else {
++            // Setter:
++            typelib_MethodParameter param = {
++                nullptr,
++                reinterpret_cast<typelib_InterfaceAttributeTypeDescription *>(
++                    desc.get())->pAttributeTypeRef,
++                true, false };
++            call(proxy, desc, nullptr, 1, &param, slots, result);
++        }
++        break;
++    case typelib_TypeClass_INTERFACE_METHOD:
++        switch (functionIndex) {
++        case 1:
++            proxy->acquireProxy();
++            *result = 0;
++            break;
++        case 2:
++            proxy->releaseProxy();
++            *result = 0;
++            break;
++        case 0:
++            {
++                // queryInterface(Type const &) returns an Any: slots are [ret] this type
++                typelib_TypeDescription * td = nullptr;
++                TYPELIB_DANGER_GET(
++                    &td,
++                    (reinterpret_cast<css::uno::Type *>(slots[2])
++                     ->getTypeLibType()));
++                if (td != nullptr && td->eTypeClass == typelib_TypeClass_INTERFACE) {
++                    css::uno::XInterface * ifc = nullptr;
++                    proxy->getBridge()->getCppEnv()->getRegisteredInterface(
++                        proxy->getBridge()->getCppEnv(),
++                        reinterpret_cast<void **>(&ifc), proxy->getOid().pData,
++                        reinterpret_cast<typelib_InterfaceTypeDescription *>(
++                            td));
++                    if (ifc != nullptr) {
++                        uno_any_construct(
++                            reinterpret_cast<uno_Any *>(slots[0]), &ifc, td,
++                            reinterpret_cast<uno_AcquireFunc>(
++                                css::uno::cpp_acquire));
++                        ifc->release();
++                        TYPELIB_DANGER_RELEASE(td);
++                        *result = slots[0];
++                        break;
++                    }
++                    TYPELIB_DANGER_RELEASE(td);
++                }
++            }
++            [[fallthrough]];
++        default:
++            call(
++                proxy, desc,
++                reinterpret_cast<typelib_InterfaceMethodTypeDescription *>(
++                    desc.get())->pReturnTypeRef,
++                reinterpret_cast<typelib_InterfaceMethodTypeDescription *>(
++                    desc.get())->nParams,
++                reinterpret_cast<typelib_InterfaceMethodTypeDescription *>(
++                    desc.get())->pParams,
++                slots, result);
++        }
++        break;
++    default:
++        assert(false);
++    }
++    return indirect ? 1 : 0;
++}
++
++namespace {
++
++// move.q #packed, %d0 ; move.q #qrxM68k64VtableSlotCall, %a1 ; jmp (%a1) ; nop
++// (encodings from llvm-mc -triple=m68k64-unknown-aros --show-encoding)
++std::size_t const codeSnippetSize = 32;
++
++unsigned char * generateCodeSnippet(
++    unsigned char * code, sal_Int32 functionIndex, sal_Int32 vtableOffset,
++    typelib_TypeDescriptionReference * returnType)
++{
++    bool indirect = false;
++    if (returnType != nullptr) {
++        typelib_TypeDescription * rtd = nullptr;
++        TYPELIB_DANGER_GET(&rtd, returnType);
++        indirect = abi_m68k64::isIndirectReturn(rtd);
++        TYPELIB_DANGER_RELEASE(rtd);
++    }
++    assert(vtableOffset >= 0);
++    unsigned long const packed = (static_cast<unsigned long>(
++        static_cast<sal_uInt32>(functionIndex)) << 32)
++        | (indirect ? 0x80000000UL : 0)
++        | static_cast<sal_uInt32>(vtableOffset);
++    unsigned long const target = reinterpret_cast<unsigned long>(&qrxM68k64VtableSlotCall);
++    unsigned char * p = code;
++    *p++ = 0xA0; *p++ = 0x08; *p++ = 0x20; *p++ = 0x3C;    // move.q #imm64, %d0
++    for (int i = 56; i >= 0; i -= 8) *p++ = static_cast<unsigned char>(packed >> i);
++    *p++ = 0xA0; *p++ = 0x08; *p++ = 0x22; *p++ = 0x7C;    // move.q #imm64, %a1
++    for (int i = 56; i >= 0; i -= 8) *p++ = static_cast<unsigned char>(target >> i);
++    *p++ = 0x4E; *p++ = 0xD1;                              // jmp (%a1)
++    while (p != code + codeSnippetSize) {
++        *p++ = 0x4E; *p++ = 0x71;                          // nop
++    }
++    return code + codeSnippetSize;
++}
++
++}
++
++struct bridges::cpp_uno::shared::VtableFactory::Slot { void const * fn; };
++
++bridges::cpp_uno::shared::VtableFactory::Slot *
++bridges::cpp_uno::shared::VtableFactory::mapBlockToVtable(void * block) {
++    return static_cast<Slot *>(block) + 2;
++}
++
++std::size_t bridges::cpp_uno::shared::VtableFactory::getBlockSize(
++    sal_Int32 slotCount)
++{
++    return (slotCount + 2) * sizeof (Slot) + slotCount * codeSnippetSize;
++}
++
++namespace {
++// Some dummy type whose RTTI is used in the synthesized proxy vtables to make uses of dynamic_cast
++// on such proxy objects not crash:
++struct ProxyRtti {};
++}
++
++bridges::cpp_uno::shared::VtableFactory::Slot *
++bridges::cpp_uno::shared::VtableFactory::initializeBlock(
++    void * block, sal_Int32 slotCount, sal_Int32,
++    typelib_InterfaceTypeDescription *)
++{
++    Slot * slots = mapBlockToVtable(block);
++    slots[-2].fn = nullptr;
++    slots[-1].fn = &typeid(ProxyRtti);
++    return slots + slotCount;
++}
++
++unsigned char * bridges::cpp_uno::shared::VtableFactory::addLocalFunctions(
++    Slot ** slots, unsigned char * code,
++#ifdef USE_DOUBLE_MMAP
++    sal_PtrDiff writetoexecdiff,
++#endif
++    typelib_InterfaceTypeDescription const * type, sal_Int32 functionOffset,
++    sal_Int32 functionCount, sal_Int32 vtableOffset)
++{
++#ifndef USE_DOUBLE_MMAP
++    constexpr sal_PtrDiff writetoexecdiff = 0;
++#endif
++    (*slots) -= functionCount;
++    Slot * s = *slots;
++    for (sal_Int32 i = 0; i != type->nMembers; ++i) {
++        typelib_TypeDescription * td = nullptr;
++        TYPELIB_DANGER_GET(&td, type->ppMembers[i]);
++        assert(td != nullptr);
++        switch (td->eTypeClass) {
++        case typelib_TypeClass_INTERFACE_ATTRIBUTE:
++            {
++                typelib_InterfaceAttributeTypeDescription * atd
++                    = reinterpret_cast<
++                        typelib_InterfaceAttributeTypeDescription *>(td);
++                // Getter:
++                (s++)->fn = code + writetoexecdiff;
++                code = generateCodeSnippet(
++                    code, functionOffset++, vtableOffset, atd->pAttributeTypeRef);
++                // Setter:
++                if (!atd->bReadOnly) {
++                    (s++)->fn = code + writetoexecdiff;
++                    code = generateCodeSnippet(
++                        code, functionOffset++, vtableOffset, nullptr);
++                }
++                break;
++            }
++        case typelib_TypeClass_INTERFACE_METHOD:
++            (s++)->fn = code + writetoexecdiff;
++            code = generateCodeSnippet(
++                code, functionOffset++, vtableOffset,
++                reinterpret_cast<typelib_InterfaceMethodTypeDescription *>(td)->pReturnTypeRef);
++            break;
++        default:
++            assert(false);
++        }
++        TYPELIB_DANGER_RELEASE(td);
++    }
++    return code;
++}
++
++void bridges::cpp_uno::shared::VtableFactory::flushCode(
++    unsigned char const * begin, unsigned char const * end)
++{
++    qrxM68k64FlushCode(begin, end - begin);
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/bridges/source/cpp_uno/gcc3_aros_m68k64/flush.c b/bridges/source/cpp_uno/gcc3_aros_m68k64/flush.c
+new file mode 100644
+index 000000000..a8987b76b
+--- /dev/null
++++ b/bridges/source/cpp_uno/gcc3_aros_m68k64/flush.c
+@@ -0,0 +1,25 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: the bridge writes code snippets into heap memory (AROS has no memory protection,
++   the memory is executable as it is). The EC64's JIT translates code once and keeps it, so new
++   code must be announced: CacheClearE over the range, for the instruction and the data cache.
++   In C, because the AROS headers do not mix well with LibreOffice's C++ headers. */
++
++#include <stddef.h>
++
++#include <exec/execbase.h>
++#include <proto/exec.h>
++
++void qrxM68k64FlushCode(void const* begin, size_t length)
++{
++    CacheClearE((APTR)begin, (IPTR)length, CACRF_ClearI | CACRF_ClearD);
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/bridges/source/cpp_uno/gcc3_aros_m68k64/uno2cpp.cxx b/bridges/source/cpp_uno/gcc3_aros_m68k64/uno2cpp.cxx
+new file mode 100644
+index 000000000..f7facd9d5
+--- /dev/null
++++ b/bridges/source/cpp_uno/gcc3_aros_m68k64/uno2cpp.cxx
+@@ -0,0 +1,327 @@
++/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ *
++ * This file incorporates work covered by the following license notice:
++ *
++ *   Licensed to the Apache Software Foundation (ASF) under one or more
++ *   contributor license agreements. See the NOTICE file distributed
++ *   with this work for additional information regarding copyright
++ *   ownership. The ASF licenses this file to you under the Apache
++ *   License, Version 2.0 (the "License"); you may not use this file
++ *   except in compliance with the License. You may obtain a copy of
++ *   the License at http://www.apache.org/licenses/LICENSE-2.0 .
++ */
++
++#include <sal/config.h>
++
++#include <cassert>
++#include <cstring>
++#include <exception>
++#include <typeinfo>
++
++#include <bridge.hxx>
++#include <types.hxx>
++#include <unointerfaceproxy.hxx>
++#include <vtables.hxx>
++#include <com/sun/star/uno/Exception.hpp>
++#include <com/sun/star/uno/RuntimeException.hpp>
++#include <com/sun/star/uno/genfunc.hxx>
++#include <rtl/textenc.h>
++#include <rtl/ustring.hxx>
++#include <sal/alloca.h>
++#include <sal/types.h>
++#include <typelib/typeclass.h>
++#include <typelib/typedescription.h>
++#include <uno/any2.h>
++#include <uno/data.h>
++
++#include "abi.hxx"
++#include "call.hxx"
++
++namespace {
++
++// One 8-byte slot per argument, smaller values at the slot's high address (m68k64 is big endian).
++template<typename T> void pushSlot(unsigned long * const stack, sal_Int32 * const sp, T value)
++{
++    static_assert(sizeof (T) <= 8);
++    stack[*sp] = 0;
++    std::memcpy(m68k64::slotValue(stack + *sp, sizeof (T)), &value, sizeof (T));
++    ++*sp;
++}
++
++void call(
++    bridges::cpp_uno::shared::UnoInterfaceProxy * proxy,
++    bridges::cpp_uno::shared::VtableSlot slot,
++    typelib_TypeDescriptionReference * returnType, sal_Int32 count,
++    typelib_MethodParameter * parameters, void * returnValue, void ** arguments,
++    uno_Any ** exception)
++{
++    typelib_TypeDescription * rtd = nullptr;
++    TYPELIB_DANGER_GET(&rtd, returnType);
++    bool const indirect = abi_m68k64::isIndirectReturn(rtd);
++    bool retConv = bridges::cpp_uno::shared::relatesToInterfaceType(rtd);
++    void * ret = retConv ? alloca(rtd->nSize) : returnValue;
++    unsigned long ** thisPtr
++        = reinterpret_cast<unsigned long **>(proxy->getCppI()) + slot.offset;
++    // [hidden result pointer] this arguments...
++    unsigned long * stack = static_cast<unsigned long *>(
++        alloca((count + 2) * sizeof (unsigned long)));
++    sal_Int32 sp = 0;
++    if (indirect) {
++        stack[sp++] = reinterpret_cast<unsigned long>(ret);
++    }
++    stack[sp++] = reinterpret_cast<unsigned long>(thisPtr);
++    void ** cppArgs = static_cast<void **>(alloca(count * sizeof (void *)));
++    typelib_TypeDescription ** ptds =
++        static_cast<typelib_TypeDescription **>(
++            alloca(count * sizeof (typelib_TypeDescription *)));
++    for (sal_Int32 i = 0; i != count; ++i) {
++        if (!parameters[i].bOut &&
++            bridges::cpp_uno::shared::isSimpleType(parameters[i].pTypeRef))
++        {
++            cppArgs[i] = nullptr;
++            switch (parameters[i].pTypeRef->eTypeClass) {
++            case typelib_TypeClass_BOOLEAN:
++                pushSlot(stack, &sp, *static_cast<sal_Bool *>(arguments[i]));
++                break;
++            case typelib_TypeClass_BYTE:
++                pushSlot(stack, &sp, *static_cast<sal_Int8 *>(arguments[i]));
++                break;
++            case typelib_TypeClass_SHORT:
++            case typelib_TypeClass_UNSIGNED_SHORT:
++            case typelib_TypeClass_CHAR:
++                pushSlot(stack, &sp, *static_cast<sal_uInt16 *>(arguments[i]));
++                break;
++            case typelib_TypeClass_LONG:
++            case typelib_TypeClass_UNSIGNED_LONG:
++            case typelib_TypeClass_ENUM:
++            case typelib_TypeClass_FLOAT:
++                pushSlot(stack, &sp, *static_cast<sal_uInt32 *>(arguments[i]));
++                break;
++            case typelib_TypeClass_HYPER:
++            case typelib_TypeClass_UNSIGNED_HYPER:
++            case typelib_TypeClass_DOUBLE:
++                pushSlot(stack, &sp, *static_cast<sal_uInt64 *>(arguments[i]));
++                break;
++            default:
++                assert(false);
++            }
++        } else {
++            typelib_TypeDescription * ptd = nullptr;
++            TYPELIB_DANGER_GET(&ptd, parameters[i].pTypeRef);
++            if (!parameters[i].bIn) {
++                cppArgs[i] = alloca(ptd->nSize);
++                uno_constructData(cppArgs[i], ptd);
++                ptds[i] = ptd;
++                stack[sp++] = reinterpret_cast<unsigned long>(cppArgs[i]);
++            } else if (bridges::cpp_uno::shared::relatesToInterfaceType(ptd)) {
++                cppArgs[i] = alloca(ptd->nSize);
++                uno_copyAndConvertData(
++                    cppArgs[i], arguments[i], ptd,
++                    proxy->getBridge()->getUno2Cpp());
++                ptds[i] = ptd;
++                stack[sp++] = reinterpret_cast<unsigned long>(cppArgs[i]);
++            } else {
++                cppArgs[i] = nullptr;
++                stack[sp++] = reinterpret_cast<unsigned long>(arguments[i]);
++                TYPELIB_DANGER_RELEASE(ptd);
++            }
++        }
++    }
++    unsigned long d0 = 0;
++    try {
++        try {
++            qrxM68k64CallVirtual(
++                (*thisPtr)[slot.index], stack, sp, &d0);
++        } catch (css::uno::Exception &) {
++            throw;
++        } catch (std::exception & e) {
++            throw css::uno::RuntimeException(
++                "C++ code threw "
++                + OStringToOUString(typeid(e).name(), RTL_TEXTENCODING_UTF8)
++                + ": " + OStringToOUString(e.what(), RTL_TEXTENCODING_UTF8));
++        } catch (...) {
++            throw css::uno::RuntimeException(
++                "C++ code threw unknown exception");
++        }
++    } catch (css::uno::Exception &) {
++        __cxxabiv1::__cxa_exception * header = reinterpret_cast<__cxxabiv1::__cxa_eh_globals *>(
++            __cxxabiv1::__cxa_get_globals())->caughtExceptions;
++#if defined _LIBCPPABI_VERSION // detect libc++abi
++        // As on Linux/aarch64 (see there): find out whether this libcxxabi has the
++        // __cxa_exception::reserved member at the start (LLVM >= 10); reserve is null while
++        // referenceCount is not.
++        if (*reinterpret_cast<void **>(header) == nullptr) {
++            header = reinterpret_cast<__cxxabiv1::__cxa_exception*>(
++                reinterpret_cast<void **>(header) + 1);
++        }
++#endif
++        abi_m68k64::mapException(
++            header,
++            __cxxabiv1::__cxa_current_exception_type(), *exception,
++            proxy->getBridge()->getCpp2Uno());
++        for (sal_Int32 i = 0; i != count; ++i) {
++            if (cppArgs[i] != nullptr) {
++                uno_destructData(
++                    cppArgs[i], ptds[i],
++                    reinterpret_cast<uno_ReleaseFunc>(css::uno::cpp_release));
++                TYPELIB_DANGER_RELEASE(ptds[i]);
++            }
++        }
++        TYPELIB_DANGER_RELEASE(rtd);
++        return;
++    }
++    *exception = nullptr;
++    for (sal_Int32 i = 0; i != count; ++i) {
++        if (cppArgs[i] != nullptr) {
++            if (parameters[i].bOut) {
++                if (parameters[i].bIn) {
++                    uno_destructData(arguments[i], ptds[i], nullptr);
++                }
++                uno_copyAndConvertData(
++                    arguments[i], cppArgs[i], ptds[i],
++                    proxy->getBridge()->getCpp2Uno());
++            }
++            uno_destructData(
++                cppArgs[i], ptds[i],
++                reinterpret_cast<uno_ReleaseFunc>(css::uno::cpp_release));
++            TYPELIB_DANGER_RELEASE(ptds[i]);
++        }
++    }
++    if (!indirect) {
++        // the scalar is in D0; a value smaller than 8 bytes in its low bytes
++        switch (rtd->eTypeClass) {
++        case typelib_TypeClass_VOID:
++            break;
++        case typelib_TypeClass_BOOLEAN:
++            *static_cast<sal_Bool *>(ret) = (d0 & 0xFF) != 0;
++            break;
++        case typelib_TypeClass_BYTE:
++            *static_cast<sal_Int8 *>(ret) = static_cast<sal_Int8>(d0);
++            break;
++        case typelib_TypeClass_SHORT:
++        case typelib_TypeClass_UNSIGNED_SHORT:
++        case typelib_TypeClass_CHAR:
++            *static_cast<sal_uInt16 *>(ret) = static_cast<sal_uInt16>(d0);
++            break;
++        case typelib_TypeClass_LONG:
++        case typelib_TypeClass_UNSIGNED_LONG:
++        case typelib_TypeClass_ENUM:
++        case typelib_TypeClass_FLOAT:
++            *static_cast<sal_uInt32 *>(ret) = static_cast<sal_uInt32>(d0);
++            break;
++        case typelib_TypeClass_HYPER:
++        case typelib_TypeClass_UNSIGNED_HYPER:
++        case typelib_TypeClass_DOUBLE:
++            std::memcpy(ret, &d0, 8);
++            break;
++        default:
++            assert(false);
++        }
++    }
++    if (retConv) {
++        uno_copyAndConvertData(
++            returnValue, ret, rtd, proxy->getBridge()->getCpp2Uno());
++        uno_destructData(
++            ret, rtd, reinterpret_cast<uno_ReleaseFunc>(css::uno::cpp_release));
++    }
++    TYPELIB_DANGER_RELEASE(rtd);
++}
++
++}
++
++namespace bridges::cpp_uno::shared {
++
++void unoInterfaceProxyDispatch(
++    uno_Interface * pUnoI, typelib_TypeDescription const * pMemberDescr,
++    void * pReturn, void ** pArgs, uno_Any ** ppException)
++{
++    UnoInterfaceProxy * proxy = static_cast<UnoInterfaceProxy *>(pUnoI);
++    switch (pMemberDescr->eTypeClass) {
++    case typelib_TypeClass_INTERFACE_ATTRIBUTE:
++        {
++            typelib_InterfaceAttributeTypeDescription const * atd
++                = reinterpret_cast<
++                    typelib_InterfaceAttributeTypeDescription const *>(
++                        pMemberDescr);
++            VtableSlot slot(getVtableSlot(atd));
++            if (pReturn != nullptr) { // getter
++                call(
++                    proxy, slot, atd->pAttributeTypeRef, 0, nullptr, pReturn, pArgs,
++                    ppException);
++            } else { // setter
++                typelib_MethodParameter param = {
++                    nullptr, atd->pAttributeTypeRef, true, false };
++                typelib_TypeDescriptionReference * rtd = nullptr;
++                typelib_typedescriptionreference_new(
++                    &rtd, typelib_TypeClass_VOID, OUString("void").pData);
++                slot.index += 1;
++                call(proxy, slot, rtd, 1, &param, pReturn, pArgs, ppException);
++                typelib_typedescriptionreference_release(rtd);
++            }
++            break;
++        }
++    case typelib_TypeClass_INTERFACE_METHOD:
++        {
++            typelib_InterfaceMethodTypeDescription const * mtd
++                = reinterpret_cast<
++                    typelib_InterfaceMethodTypeDescription const *>(
++                        pMemberDescr);
++            VtableSlot slot(getVtableSlot(mtd));
++            switch (slot.index) {
++            case 1:
++                pUnoI->acquire(pUnoI);
++                *ppException = nullptr;
++                break;
++            case 2:
++                pUnoI->release(pUnoI);
++                *ppException = nullptr;
++                break;
++            case 0:
++                {
++                    typelib_TypeDescription * td = nullptr;
++                    TYPELIB_DANGER_GET(
++                        &td,
++                        (static_cast<css::uno::Type *>(pArgs[0])
++                         ->getTypeLibType()));
++                    if (td != nullptr) {
++                        uno_Interface * ifc = nullptr;
++                        proxy->pBridge->getUnoEnv()->getRegisteredInterface(
++                            proxy->pBridge->getUnoEnv(),
++                            reinterpret_cast<void **>(&ifc), proxy->oid.pData,
++                            reinterpret_cast<
++                                typelib_InterfaceTypeDescription *>(td));
++                        if (ifc != nullptr) {
++                            uno_any_construct(
++                                static_cast<uno_Any *>(pReturn), &ifc, td,
++                                nullptr);
++                            ifc->release(ifc);
++                            TYPELIB_DANGER_RELEASE(td);
++                            *ppException = nullptr;
++                            break;
++                        }
++                        TYPELIB_DANGER_RELEASE(td);
++                    }
++                }
++                [[fallthrough]];
++            default:
++                call(
++                    proxy, slot, mtd->pReturnTypeRef, mtd->nParams,
++                    mtd->pParams, pReturn, pArgs, ppException);
++                break;
++            }
++            break;
++        }
++    default:
++        assert(false);
++    }
++}
++
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/config.sub b/config.sub
+index baf1512b3..e91393c94 100644
+--- a/config.sub
++++ b/config.sub
+@@ -1209,7 +1209,7 @@ case $cpu-$vendor in
+ 			| lm32 \
+ 			| loongarch32 | loongarch64 \
+ 			| m32c | m32r | m32rle \
+-			| m5200 | m68000 | m680[012346]0 | m68360 | m683?2 | m68k \
++			| m5200 | m68000 | m680[012346]0 | m68360 | m683?2 | m68k | m68k64 \
+ 			| m6811 | m68hc11 | m6812 | m68hc12 | m68hcs12x \
+ 			| m88110 | m88k | maxq | mb | mcore | mep | metag \
+ 			| microblaze | microblazeel \
+diff --git a/configure.ac b/configure.ac
+index f317d8727..983055e4f 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -1265,6 +1265,44 @@ haiku*)
+     _os=Haiku
+     ;;
+ 
++aros*)
++    # QRX OS One 64 (AROS on the 68100EC64, m68k64-unknown-aros): no shared libraries, no fork,
++    # no X11. Everything is linked into one program (like iOS, Android and Emscripten); the GUI is
++    # the headless svp backend drawing with cairo, shown in an Intuition window (vcl/aros).
++    usable_dlapi=no
++    using_freetype_fontconfig=yes
++    using_x11=no
++    test_cpdb=no
++    test_cups=no
++    test_dbus=no
++    test_gtk3=no
++    test_gtk3_kde5=no
++    test_gtk4=no
++    test_kf5=no
++    test_kf6=no
++    test_qt5=no
++    test_qt6=no
++    test_gstreamer_1_0=no
++    test_openldap=no
++    test_randr=no
++    test_xrender=no
++    enable_compiler_plugins=no
++    enable_customtarget_components=yes
++    enable_odk=no
++    enable_python=no
++    enable_pdfium=no
++    enable_sdremote=no
++    enable_postgresql_sdbc=no
++    enable_firebird_sdbc=no
++    enable_mariadb_sdbc=no
++    enable_lpsolve=no
++    enable_coinmp=no
++    enable_skia=no
++    build_skia=no
++    with_theme="colibre"
++    _os=AROS
++    ;;
++
+ emscripten)
+     # API currently just exists in headers, not code
+     usable_dlapi=no
+@@ -3448,7 +3486,7 @@ dnl cross-compiling would imply a non-desktop OS.
+ if test $_os != iOS -a $_os != Android -a "$enable_fuzzers" != "yes"; then
+     BUILD_TYPE="$BUILD_TYPE DESKTOP"
+     AC_DEFINE(HAVE_FEATURE_DESKTOP)
+-    if test "$_os" != Emscripten; then
++    if test "$_os" != Emscripten -a "$_os" != AROS; then
+         AC_DEFINE(HAVE_FEATURE_MULTIUSER_ENVIRONMENT)
+     fi
+ fi
+@@ -3542,7 +3580,7 @@ else
+     SCPDEFS="$SCPDEFS -DDISABLE_SCRIPTING"
+ fi
+ 
+-if test $_os = iOS -o $_os = Android -o $_os = Emscripten; then
++if test $_os = iOS -o $_os = Android -o $_os = Emscripten -o $_os = AROS; then
+     # Disable dynamic_loading always for iOS and Android
+     enable_dynamic_loading=no
+ elif test -z "$enable_dynamic_loading"; then
+@@ -5873,6 +5911,24 @@ emscripten*)
+     PLATFORMID=linux_x86
+     ;;
+ 
++aros*)
++    COM=GCC
++    OS=AROS
++    RTL_OS=AROS
++    P_SEP=:
++
++    case "$host_cpu" in
++    m68k64)
++        CPUNAME=M68K64
++        RTL_ARCH=M68K64
++        PLATFORMID=aros_m68k64
++        ;;
++    *)
++        AC_MSG_ERROR([Unsupported host_cpu $host_cpu for host_os $host_os])
++        ;;
++    esac
++    ;;
++
+ *)
+     AC_MSG_ERROR([$host_os operating system is not suitable to build LibreOffice for!])
+     ;;
+@@ -12725,6 +12781,8 @@ elif test "$_os" = "iOS"; then
+     R="ios"
+ elif test "$_os" = Android; then
+     R="android"
++elif test "$_os" = AROS; then
++    R="aros"
+ fi
+ 
+ build_vcl_plugins="$R"
+@@ -16344,6 +16402,10 @@ AC_SUBST(WIN_GREP)
+ AC_SUBST(WIN_LS)
+ AC_SUBST(WIN_TOUCH)
+ 
++dnl xmlsec needs NSS or OpenSSL; without both (e.g. QRX OS One 64) there is no xmlsec to build
++if test -z "$ENABLE_NSS" -a -z "$ENABLE_OPENSSL"; then
++    BUILD_TYPE=`echo "$BUILD_TYPE" | $SED -e 's/ XMLSEC / /' -e 's/ XMLSEC$//'`
++fi
+ AC_SUBST(BUILD_TYPE)
+ 
+ AC_SUBST(SOLARINC)
+diff --git a/connectivity/source/commontools/dbmetadata.cxx b/connectivity/source/commontools/dbmetadata.cxx
+index 271c120c3..203705a13 100644
+--- a/connectivity/source/commontools/dbmetadata.cxx
++++ b/connectivity/source/commontools/dbmetadata.cxx
+@@ -271,12 +271,12 @@ namespace dbtools
+     {
+         lcl_checkConnected( *m_pImpl );
+ 
+-        bool restrict( false );
++        bool bRestrict( false ); // not "restrict": a macro in AROS's headers
+         Any setting;
+         if ( lcl_getConnectionSetting( u"EnableSQL92Check"_ustr, *m_pImpl, setting ) )
+-            if( ! (setting >>= restrict) )
++            if( ! (setting >>= bRestrict) )
+                 SAL_WARN("connectivity.commontools", "restrictIdentifiersToSQL92: unable to assign EnableSQL92Check");
+-        return restrict;
++        return bRestrict;
+     }
+ 
+ 
+diff --git a/desktop/Module_desktop.mk b/desktop/Module_desktop.mk
+index adda4bdce..43b7ef9e5 100644
+--- a/desktop/Module_desktop.mk
++++ b/desktop/Module_desktop.mk
+@@ -100,7 +100,7 @@ $(eval $(call gb_Module_add_targets,desktop,\
+     WinResTarget_swriter \
+ ))
+ 
+-else ifeq (,$(filter MACOSX ANDROID iOS HAIKU EMSCRIPTEN,$(OS)))
++else ifeq (,$(filter MACOSX ANDROID AROS iOS HAIKU EMSCRIPTEN,$(OS)))
+ 
+ ifeq (,$(filter FUZZERS,$(BUILD_TYPE)))
+ $(eval $(call gb_Module_add_targets,desktop,\
+diff --git a/desktop/source/app/officeipcthread.cxx b/desktop/source/app/officeipcthread.cxx
+index f216bb5de..813793d7b 100644
+--- a/desktop/source/app/officeipcthread.cxx
++++ b/desktop/source/app/officeipcthread.cxx
+@@ -668,7 +668,9 @@ RequestHandler::Status RequestHandler::Enable(bool ipc)
+     if( pGlobal.is() )
+         return IPC_STATUS_OK;
+ 
+-#if !HAVE_FEATURE_DESKTOP || HAVE_FEATURE_MACOSX_SANDBOX || defined(__EMSCRIPTEN__)
++// QRX OS One 64 (AROS): no Unix sockets for osl's pipes, so no second instance hands over its
++// arguments; the pipe error was reported as BE_PATHINFO_MISSING
++#if !HAVE_FEATURE_DESKTOP || HAVE_FEATURE_MACOSX_SANDBOX || defined(__EMSCRIPTEN__) || defined(__AROS__)
+     ipc = false;
+ #endif
+ 
+diff --git a/download.lst b/download.lst
+index 58fab63ab..6f8f874d8 100644
+--- a/download.lst
++++ b/download.lst
+@@ -14,8 +14,8 @@ ARGON2_TARBALL := phc-winner-argon2-20190702.tar.gz
+ # so that git cherry-pick
+ # will not run into conflicts
+ # please repack the tarball using external/boost/repack_tarball.sh
+-BOOST_SHA256SUM := 2f975c10da79511c2f218189fc8a12eef1a92e3bd18206e9841d406296d065eb
+-BOOST_TARBALL := boost_1_91_0.tar.xz
++BOOST_SHA256SUM := 28fbf8e93e6e2c7998b16bb35ec8b35aa841b51498578697a1c35db35307bb0b
++BOOST_TARBALL := boost_1_90_0.tar.xz
+ # three static lines
+ # so that git cherry-pick
+ # will not run into conflicts
+diff --git a/external/argon2/ExternalProject_argon2.mk b/external/argon2/ExternalProject_argon2.mk
+index 80d6b0596..98dfe5626 100644
+--- a/external/argon2/ExternalProject_argon2.mk
++++ b/external/argon2/ExternalProject_argon2.mk
+@@ -45,6 +45,7 @@ $(call gb_ExternalProject_get_state_target,argon2,build):
+ 		CFLAGS="$(CFLAGS) $(if $(filter-out WNT MACOSX,$(OS)),-fvisibility=hidden) -fPIC" \
+ 		MAKEFLAGS= $(MAKE) \
+ 			OPTTARGET=$(if $(filter X86_64,$(CPUNAME)),x86-64,forcefail) \
++			$(if $(filter AROS,$(OS)),libargon2.a) \
+ 		$(if $(CROSS_COMPILING),,&& $(MAKE) test) \
+ 	)
+ 	$(call gb_Trace_EndRange,argon2,EXTERNAL)
+diff --git a/external/boost/StaticLibrary_boost_filesystem.mk b/external/boost/StaticLibrary_boost_filesystem.mk
+index 000827e78..5588d4634 100644
+--- a/external/boost/StaticLibrary_boost_filesystem.mk
++++ b/external/boost/StaticLibrary_boost_filesystem.mk
+@@ -16,7 +16,7 @@ $(eval $(call gb_StaticLibrary_set_warnings_disabled,boost_filesystem))
+ # disable "auto link" "feature" on MSVC
+ $(eval $(call gb_StaticLibrary_add_defs,boost_filesystem,\
+ 	-DBOOST_ALL_NO_LIB \
+-	$(if $(filter-out MACOSX WNT,$(OS)),-DBOOST_FILESYSTEM_HAS_POSIX_AT_APIS) \
++	$(if $(filter-out AROS MACOSX WNT,$(OS)),-DBOOST_FILESYSTEM_HAS_POSIX_AT_APIS) \
+ ))
+ 
+ # See workdir/UnpackedTarball/boost/libs/filesystem/build/Jamfile.v2:
+diff --git a/external/boost/StaticLibrary_boost_iostreams.mk b/external/boost/StaticLibrary_boost_iostreams.mk
+index 0884a5aee..4e7e1940d 100644
+--- a/external/boost/StaticLibrary_boost_iostreams.mk
++++ b/external/boost/StaticLibrary_boost_iostreams.mk
+@@ -14,6 +14,7 @@ $(eval $(call gb_StaticLibrary_set_warnings_disabled,boost_iostreams))
+ # disable "auto link" "feature" on MSVC
+ $(eval $(call gb_StaticLibrary_add_defs,boost_iostreams,\
+ 	-DBOOST_ALL_NO_LIB \
++	$(if $(filter AROS,$(OS)),-DO_LARGEFILE=0) \
+ ))
+ 
+ $(eval $(call gb_StaticLibrary_use_unpacked,boost_iostreams,boost))
+diff --git a/external/boost/UnpackedTarball_boost.mk b/external/boost/UnpackedTarball_boost.mk
+index aa080dcd2..a21df454a 100644
+--- a/external/boost/UnpackedTarball_boost.mk
++++ b/external/boost/UnpackedTarball_boost.mk
+@@ -36,7 +36,8 @@ boost_patches += boost.spirit.noreturn.patch
+ 
+ boost_patches += 0001-Allow-fallthrough-of-Android-to-128-bit-float.patch.1
+ 
+-boost_patches += unreachable_code.patch.1
++# QRX OS One 64: Boost 1.90 (from Ubuntu) has no boost/optional/detail/union_optional.hpp yet
++# boost_patches += unreachable_code.patch.1
+ 
+ $(eval $(call gb_UnpackedTarball_UnpackedTarball,boost))
+ 
+@@ -47,6 +48,7 @@ $(eval $(call gb_UnpackedTarball_set_patchlevel,boost,3))
+ $(eval $(call gb_UnpackedTarball_add_patches,boost,\
+ 	$(foreach patch,$(boost_patches),external/boost/$(patch)) \
+     external/boost/boost-emscripten-nowasm.patch.0 \
++    external/boost/boost-aros.patch.0 \
+ ))
+ 
+ # vim: set noet sw=4 ts=4:
+diff --git a/external/boost/boost-aros.patch.0 b/external/boost/boost-aros.patch.0
+new file mode 100644
+index 000000000..eb7e4b688
+--- /dev/null
++++ b/external/boost/boost-aros.patch.0
+@@ -0,0 +1,24 @@
++# -*- Mode: Diff -*-
++# QRX OS One 64 (AROS): no pthread_condattr_setclock, no posix_fadvise
++--- boost/thread/detail/config.hpp
+++++ boost/thread/detail/config.hpp
++@@ -426,6 +426,8 @@
++   #define BOOST_THREAD_INTERNAL_CLOCK_IS_MONO
++ #elif defined(BOOST_THREAD_CHRONO_MAC_API)
++   #define BOOST_THREAD_HAS_MONO_CLOCK
+++#elif defined(__AROS__)
+++  // QRX OS One 64: AROS's pthreads have no pthread_condattr_setclock, waits use the real-time clock
++ #elif defined(__ANDROID__)
++   #define BOOST_THREAD_HAS_MONO_CLOCK
++   #if defined(__ANDROID_API__) && __ANDROID_API__ >= 21
++--- libs/filesystem/src/operations.cpp
+++++ libs/filesystem/src/operations.cpp
++@@ -120,7 +120,7 @@
++ 
++ #include <boost/scope/unique_fd.hpp>
++ 
++-#if defined(POSIX_FADV_SEQUENTIAL) && (!defined(__ANDROID__) || __ANDROID_API__ >= 21)
+++#if defined(POSIX_FADV_SEQUENTIAL) && (!defined(__ANDROID__) || __ANDROID_API__ >= 21) && !defined(__AROS__)
++ #define BOOST_FILESYSTEM_HAS_POSIX_FADVISE
++ #endif
++ 
+diff --git a/external/epoxy/Library_epoxy.mk b/external/epoxy/Library_epoxy.mk
+index 2c89f5ad3..bfe6541df 100644
+--- a/external/epoxy/Library_epoxy.mk
++++ b/external/epoxy/Library_epoxy.mk
+@@ -35,8 +35,8 @@ $(eval $(call gb_Library_add_generated_cobjects,epoxy,\
+ 	UnpackedTarball/epoxy/src/dispatch_wgl \
+ 	UnpackedTarball/epoxy/src/wgl_generated_dispatch \
+ ))
+-else ifneq ($(filter iOS MACOSX,$(OS)),)
+-# nothing
++else ifneq ($(filter AROS iOS MACOSX,$(OS)),)
++# nothing (QRX OS One 64: no OpenGL in this port)
+ else ifeq ($(OS),ANDROID)
+ $(eval $(call gb_Library_add_generated_cobjects,epoxy,\
+ 	UnpackedTarball/epoxy/src/dispatch_egl \
+diff --git a/external/epoxy/UnpackedTarball_epoxy.mk b/external/epoxy/UnpackedTarball_epoxy.mk
+index 7dd319988..65c00bb6c 100644
+--- a/external/epoxy/UnpackedTarball_epoxy.mk
++++ b/external/epoxy/UnpackedTarball_epoxy.mk
+@@ -33,6 +33,7 @@ $(eval $(call gb_UnpackedTarball_add_patches,epoxy, \
+     external/epoxy/epoxy.noegl.by.default.patch \
+     external/epoxy/clang-cl.patch \
+     external/epoxy/Wint-conversion.patch \
++    external/epoxy/epoxy-aros.patch \
+ ))
+ 
+ # vim: set noet sw=4 ts=4:
+diff --git a/external/epoxy/epoxy-aros.patch b/external/epoxy/epoxy-aros.patch
+new file mode 100644
+index 000000000..651a132ae
+--- /dev/null
++++ b/external/epoxy/epoxy-aros.patch
+@@ -0,0 +1,16 @@
++QRX OS One 64 (AROS): no window system GL
++
++--- src/dispatch_common.h
+++++ src/dispatch_common.h
++@@ -31,6 +31,11 @@
++ #define PLATFORM_HAS_EGL 0 
++ #define PLATFORM_HAS_GLX 0
++ #define PLATFORM_HAS_WGL 0
+++#elif defined(__AROS__)
+++/* QRX OS One 64: no GLX, EGL or WGL; LibreOffice does not use OpenGL there */
+++#define PLATFORM_HAS_EGL 0
+++#define PLATFORM_HAS_GLX 0
+++#define PLATFORM_HAS_WGL 0
++ #elif defined(ANDROID)
++ #define PLATFORM_HAS_EGL 1
++ #define PLATFORM_HAS_GLX 0
+diff --git a/external/icu/ExternalProject_icu.mk b/external/icu/ExternalProject_icu.mk
+index d7b45f4c0..cee45e3c8 100644
+--- a/external/icu/ExternalProject_icu.mk
++++ b/external/icu/ExternalProject_icu.mk
+@@ -13,7 +13,7 @@ $(eval $(call gb_ExternalProject_register_targets,icu,\
+ 	build \
+ ))
+ 
+-icu_CPPFLAGS:="-DHAVE_GCC_ATOMICS=$(if $(filter TRUE,$(GCC_HAVE_BUILTIN_ATOMIC)),1,0)"
++icu_CPPFLAGS:="-DHAVE_GCC_ATOMICS=$(if $(filter TRUE,$(GCC_HAVE_BUILTIN_ATOMIC)),1,0)$(if $(filter AROS,$(OS)), -DU_HAVE_TZNAME=0 -DU_HAVE_TIMEZONE=0 -DU_HAVE_CHAR16_T=0)"
+ 
+ $(call gb_ExternalProject_get_state_target,icu,build) : $(gb_UnpackedTarball_workdir)/icu/icu-uc-uninstalled.pc
+ 
+@@ -86,7 +86,8 @@ $(call gb_ExternalProject_get_state_target,icu,build) :
+ 				--with-cross-build=$(WORKDIR_FOR_BUILD)/UnpackedTarball/icu/source \
+ 				--disable-tools --disable-extras) \
+ 			AR="$(AR)" RANLIB="$(RANLIB)" \
+-		&& $(MAKE) $(if $(CROSS_COMPILING),DATASUBDIR=data) $(if $(verbose),VERBOSE=1) \
++		&& $(if $(filter AROS,$(OS)),PKGDATA_OPTS="-O ../data/icupkg.inc -w") \
++		$(MAKE) $(if $(CROSS_COMPILING),DATASUBDIR=data) $(if $(verbose),VERBOSE=1) \
+ 		$(if $(filter MACOSX,$(OS)), \
+ 			&& $(PERL) $(SRCDIR)/solenv/bin/macosx-change-install-names.pl shl \
+ 				URELIB \
+diff --git a/external/icu/UnpackedTarball_icu.mk b/external/icu/UnpackedTarball_icu.mk
+index 92777dd33..300eb901e 100644
+--- a/external/icu/UnpackedTarball_icu.mk
++++ b/external/icu/UnpackedTarball_icu.mk
+@@ -15,9 +15,11 @@ $(eval $(call gb_UnpackedTarball_update_autoconf_configs,icu,source))
+ 
+ # Data zip contains data/... and needs to end up in icu/source/data/...
+ # Only data/misc/icudata.rc is needed for a Cygwin/MSVC build.
++ifeq ($(OS),WNT)
+ $(eval $(call gb_UnpackedTarball_set_pre_action,icu,\
+ 	unzip -q -d source -o $(gb_UnpackedTarget_TARFILE_LOCATION)/$(ICU_DATA_TARBALL) data/misc/icudata.rc \
+ ))
++endif
+ 
+ $(eval $(call gb_UnpackedTarball_set_patchlevel,icu,0))
+ 
+@@ -40,6 +42,7 @@ $(eval $(call gb_UnpackedTarball_add_patches,icu,\
+ 	external/icu/icu4c-$(if $(filter ANDROID,$(OS)),android,rpath).patch.1 \
+ 	$(if $(filter-out ANDROID,$(OS)),external/icu/icu4c-icudata-stdlibs.patch.1) \
+ 	external/icu/no-python.patch \
++	external/icu/icu4c-aros.patch.1 \
+ ))
+ 
+ $(eval $(call gb_UnpackedTarball_add_file,icu,source/data/brkitr/khmerdict.dict,external/icu/khmerdict.dict))
+diff --git a/external/icu/icu4c-aros.patch.1 b/external/icu/icu4c-aros.patch.1
+new file mode 100644
+index 000000000..944a16f8d
+--- /dev/null
++++ b/external/icu/icu4c-aros.patch.1
+@@ -0,0 +1,58 @@
++QRX OS One 64 (AROS, m68k64-unknown-aros): a Unix like Linux for ICU's make fragment; IEEE doubles (soft float) for double-conversion; the common-data table of contents (pkg_gencmn) takes the byte order of the compiling machine
++
++--- a/source/acinclude.m4	2026-11-28 23:03:51.011198195 +0000
+++++ b/source/acinclude.m4	2026-11-28 23:03:51.013762139 +0000
++@@ -92,6 +92,7 @@
++ *-*-nto*)	icu_cv_host_frag=mh-qnx ;;
++ *-ncr-*)	icu_cv_host_frag=mh-mpras ;;
++ wasm*-*-emscripten*)	icu_cv_host_frag=mh-emscripten ;;
+++*-*-aros*)	icu_cv_host_frag=mh-linux ;;
++ *) 		icu_cv_host_frag=mh-unknown ;;
++ esac
++ 		]
++--- a/source/i18n/double-conversion-utils.h
+++++ b/source/i18n/double-conversion-utils.h
++@@ -160,7 +160,8 @@
++     defined(__riscv) || defined(__e2k__) || \
++     defined(__or1k__) || defined(__arc__) || defined(__ARC64__) || \
++     defined(__microblaze__) || defined(__XTENSA__) || \
++-    defined(__EMSCRIPTEN__) || defined(__wasm32__)
+++    defined(__EMSCRIPTEN__) || defined(__wasm32__) || \
+++    defined(__m68k64__)
++ #define DOUBLE_CONVERSION_CORRECT_DOUBLE_OPERATIONS 1
++ #elif defined(__mc68000__) || \
++     defined(__pnacl__) || defined(__native_client__)
++--- a/source/common/unicode/ptypes.h
+++++ b/source/common/unicode/ptypes.h
++@@ -56,7 +56,7 @@
++ // implementations (looking at you, Apple, spring 2024) actually do this, so
++ // ICU4C must detect and deal with that.
++ #if !defined(__cplusplus) && !defined(U_IN_DOXYGEN)
++-#   if U_HAVE_CHAR16_T
+++#   if U_HAVE_CHAR16_T && !defined(__AROS__) /* AROS has no uchar.h */
++ #       include <uchar.h>
++ #   else
++         typedef uint16_t char16_t;
++--- a/source/tools/toolutil/pkg_gencmn.cpp
+++++ b/source/tools/toolutil/pkg_gencmn.cpp
++@@ -373,7 +373,9 @@
++             "} U_EXPORT2 %s_dat = {\n"
++             "    32, 0xda, 0x27, {\n"
++             "        %lu, 0,\n"
++-            "        %u, %u, %u, 0,\n"
+++            /* the byte order etc. of the machine that compiles this file, not of the one that writes it
+++               (cross builds: QRX OS One 64, big-endian m68k64, built on x86-64) */
+++            "        U_IS_BIG_ENDIAN, U_CHARSET_FAMILY, U_SIZEOF_UCHAR, 0,\n"
++             "        {0x54, 0x6f, 0x43, 0x50},\n"
++             "        {1, 0, 0, 0},\n"
++             "        {0, 0, 0, 0}\n"
++@@ -383,9 +385,6 @@
++             static_cast<unsigned long>(fileCount),
++             entrypointName,
++             static_cast<unsigned long>(sizeof(UDataInfo)),
++-            U_IS_BIG_ENDIAN,
++-            U_CHARSET_FAMILY,
++-            U_SIZEOF_UCHAR,
++             static_cast<unsigned long>(fileCount)
++         );
++         T_FileStream_writeLine(out, buffer);
+diff --git a/external/liborcus/UnpackedTarball_liborcus.mk b/external/liborcus/UnpackedTarball_liborcus.mk
+index 8183c8bb0..1f35382a8 100644
+--- a/external/liborcus/UnpackedTarball_liborcus.mk
++++ b/external/liborcus/UnpackedTarball_liborcus.mk
+@@ -17,6 +17,7 @@ $(eval $(call gb_UnpackedTarball_add_patches,liborcus,\
+ 	external/liborcus/rpath.patch.0 \
+ 	external/liborcus/libtool.patch.0 \
+ 	external/liborcus/add-lt-operator.patch.1 \
++	external/liborcus/orcus-aros.patch.1 \
+ ))
+ 
+ ifeq ($(WITH_PARQUET_FILTER),TRUE)
+diff --git a/external/liborcus/orcus-aros.patch.1 b/external/liborcus/orcus-aros.patch.1
+new file mode 100644
+index 000000000..e3c061bda
+--- /dev/null
++++ b/external/liborcus/orcus-aros.patch.1
+@@ -0,0 +1,61 @@
++QRX OS One 64 (AROS): no memory-mapped files, read the file into the buffer
++
++--- a/src/parser/stream.cpp
+++++ b/src/parser/stream.cpp
++@@ -21,10 +21,18 @@
++ 
++ #include "filesystem_env.hpp"
++ 
+++#ifdef __AROS__
+++// QRX OS One 64: AROS has no memory-mapped files; the file is read into a buffer
+++#include <boost/cstdint.hpp>
+++#include <fstream>
+++#else
++ #include <boost/interprocess/file_mapping.hpp>
++ #include <boost/interprocess/mapped_region.hpp>
+++#endif
++ 
+++#ifndef __AROS__
++ namespace bip = boost::interprocess;
+++#endif
++ 
++ namespace orcus {
++ 
++@@ -160,8 +168,10 @@
++ struct file_content::impl
++ {
++     boost::uintmax_t content_size;
+++#ifndef __AROS__
++     bip::file_mapping mapped_file;
++     bip::mapped_region mapped_region;
+++#endif
++ 
++     std::string buffer; // its own buffer in case of stream conversion.
++ 
++@@ -169,6 +179,18 @@
++ 
++     impl() : content_size(0), content(nullptr) {}
++ 
+++#ifdef __AROS__
+++    impl(const fs::path& filepath) :
+++        content_size(fs::file_size(filepath)),
+++        content(nullptr)
+++    {
+++        std::ifstream file(filepath.c_str(), std::ios::binary);
+++        buffer.resize(content_size);
+++        if (content_size && !file.read(buffer.data(), content_size))
+++            throw std::runtime_error("failed to read " + filepath.string());
+++        content = buffer.data();
+++    }
+++#else
++     impl(const fs::path& filepath) :
++         content_size(fs::file_size(filepath)),
++         mapped_file(filepath.c_str(), bip::read_only),
++@@ -177,6 +199,7 @@
++     {
++         content = static_cast<const char*>(mapped_region.get_address());
++     }
+++#endif
++ };
++ 
++ file_content::file_content() :
+diff --git a/external/redland/UnpackedTarball_raptor.mk b/external/redland/UnpackedTarball_raptor.mk
+index 8491e104c..af2eebc85 100644
+--- a/external/redland/UnpackedTarball_raptor.mk
++++ b/external/redland/UnpackedTarball_raptor.mk
+@@ -28,6 +28,7 @@ $(eval $(call gb_UnpackedTarball_add_patches,raptor,\
+ 	external/redland/raptor/ubsan.patch \
+ 	$(if $(SYSTEM_LIBXML),,external/redland/raptor/rpath.patch) \
+ 	external/redland/raptor/xml2-config.patch \
++	external/redland/raptor/raptor-aros.patch.1 \
+ 	external/redland/raptor/raptor-libxml2-11.patch.1 \
+ 	$(if $(SYSTEM_ICU),,external/redland/raptor/raptor-icu.patch) \
+ 	external/redland/raptor/disable-libxml-cleanup.patch.1 \
+diff --git a/external/redland/raptor/raptor-aros.patch.1 b/external/redland/raptor/raptor-aros.patch.1
+new file mode 100644
+index 000000000..d8ddf2d79
+--- /dev/null
++++ b/external/redland/raptor/raptor-aros.patch.1
+@@ -0,0 +1,16 @@
++QRX OS One 64 (AROS defines AMIGA, but its qsort_r is the GNU one)
++
++--- a/src/sort_r.h
+++++ b/src/sort_r.h
++@@ -19,7 +19,10 @@
++             void *arg);
++ */
++ 
++-#if (defined __APPLE__ || defined __MACH__ || defined __DARWIN__ || \
+++#if defined __AROS__
+++/* QRX OS One 64: the POSIX layer (tools/gimp/qrx) has the GNU qsort_r */
+++#  define _SORT_R_LINUX
+++#elif (defined __APPLE__ || defined __MACH__ || defined __DARWIN__ || \
++      defined __FreeBSD__ || defined __BSD__ || defined __bsdi__ || \
++      defined OpenBSD3_1 || defined OpenBSD3_9 || defined __OpenBSD__ || \
++      defined __NetBSD__ || \
+diff --git a/i18npool/CustomTarget_breakiterator.mk b/i18npool/CustomTarget_breakiterator.mk
+index b5389b418..7e1d58ba6 100644
+--- a/i18npool/CustomTarget_breakiterator.mk
++++ b/i18npool/CustomTarget_breakiterator.mk
+@@ -52,6 +52,8 @@ $(i18npool_BIDIR)/%_brk.c : $(i18npool_BIDIR)/%.brk $(call gb_ExternalExecutable
+ 			$(if $(findstring s,$(MAKEFLAGS)),> /dev/null))
+ 	$(call gb_Trace_EndRange,$(subst $(WORKDIR)/,,$@),CCD)
+ 
++# QRX OS One 64 (AROS, big-endian m68k64): genbrk runs on the build machine and writes its byte
++# order; ICU on the target rejects that data (U_INVALID_FORMAT_ERROR), so icupkg swaps it.
+ $(i18npool_BIDIR)/%.brk : $(SRCDIR)/i18npool/source/breakiterator/data/%.txt \
+ 		$(call gb_ExternalExecutable_get_dependencies,genbrk) \
+ 		| $(i18npool_BIDIR)/.dir
+@@ -60,7 +62,10 @@ $(i18npool_BIDIR)/%.brk : $(SRCDIR)/i18npool/source/breakiterator/data/%.txt \
+ 	$(call gb_Helper_abbreviate_dirs,\
+ 		$(call gb_ExternalExecutable_get_command,genbrk) \
+ 		$(if $(SYSTEM_ICU),,-i $(gb_UnpackedTarball_workdir)/icu/source/data/out/tmp) \
+-		-r $< -o $@ $(if $(findstring s,$(MAKEFLAGS)),> /dev/null))
++		-r $< -o $@ $(if $(findstring s,$(MAKEFLAGS)),> /dev/null) \
++		$(if $(filter AROS,$(OS)),&& $(gb_ICU_PRECOMMAND) \
++			$(WORKDIR_FOR_BUILD)/UnpackedTarball/icu/source/bin/icupkg$(gb_Executable_EXT_for_build) -tb $@ $@.be \
++			&& mv $@.be $@))
+ 	$(call gb_Trace_EndRange,$(subst $(WORKDIR)/,,$@),BRK)
+ 
+ # vim: set noet sw=4 ts=4:
+diff --git a/i18nutil/source/utility/paper.cxx b/i18nutil/source/utility/paper.cxx
+index 90fe36379..62e225bf6 100644
+--- a/i18nutil/source/utility/paper.cxx
++++ b/i18nutil/source/utility/paper.cxx
+@@ -241,7 +241,9 @@ PaperInfo PaperInfo::getSystemDefaultPaper()
+         if (bInitialized)
+             return aInstance;
+ 
+-#if ! defined(MACOSX) && ! defined(__EMSCRIPTEN__)
++// QRX OS One 64: no paperconf, and no pclose() in AROS's C library (the call aborted soffice.bin
++// when a document was created); the paper size comes from the locale below
++#if ! defined(MACOSX) && ! defined(__EMSCRIPTEN__) && ! defined(__AROS__)
+         // try libpaper
+         // #i78617# workaround missing paperconf command
+         FILE* pPipe = popen( "paperconf 2>/dev/null", "r" );
+diff --git a/idl/source/objects/types.cxx b/idl/source/objects/types.cxx
+index 56ee05400..bef68149f 100644
+--- a/idl/source/objects/types.cxx
++++ b/idl/source/objects/types.cxx
+@@ -249,7 +249,7 @@ void SvMetaType::WriteSfxItem(
+ 
+     // write the implementation part
+     rOutStm.WriteOString( "#ifdef SFX_TYPEMAP" ) << endl;
+-    rOutStm.WriteOString( "#if !defined(_WIN32) && (defined(DISABLE_DYNLOADING) && (defined(ANDROID) || defined(IOS) || defined(__EMSCRIPTEN__) || defined(LINUX)))" ) << endl;
++    rOutStm.WriteOString( "#if !defined(_WIN32) && (defined(DISABLE_DYNLOADING) && (defined(ANDROID) || defined(IOS) || defined(__EMSCRIPTEN__) || defined(LINUX) || defined(__AROS__)))" ) << endl;
+     rOutStm.WriteOString( "__attribute__((__weak__))" ) << endl;
+     rOutStm.WriteOString( "#endif" ) << endl;
+     rOutStm.WriteOString( "constinit const " ).WriteOString( aTypeName ).WriteOString( aVarName )
+diff --git a/include/LibreOfficeKit/LibreOfficeKitInit.h b/include/LibreOfficeKit/LibreOfficeKitInit.h
+index 2192322c7..c1a2b60dd 100644
+--- a/include/LibreOfficeKit/LibreOfficeKitInit.h
++++ b/include/LibreOfficeKit/LibreOfficeKitInit.h
+@@ -20,7 +20,8 @@
+ 
+ #if defined(__linux__) || defined (__FreeBSD__) ||\
+     defined(_WIN32) || defined(__APPLE__) || defined (__NetBSD__) ||\
+-    defined (__sun) || defined(__OpenBSD__) || defined(__EMSCRIPTEN__)
++    defined (__sun) || defined(__OpenBSD__) || defined(__EMSCRIPTEN__) ||\
++    defined(__AROS__)
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -305,7 +306,7 @@ typedef int             (LokHookPreInit)  ( const char *install_path, const char
+ // For client code directly accessing the exported lok_preinit_2 via lok_dlsym:
+ typedef int             (LokHookPreInit2) ( const char *install_path, const char *user_profile_url, LibreOfficeKit** kit);
+ 
+-#if defined(IOS) || defined(ANDROID) || defined(__EMSCRIPTEN__)
++#if defined(IOS) || defined(ANDROID) || defined(__EMSCRIPTEN__) || defined(__AROS__)
+ LibreOfficeKit *libreofficekit_hook_2(const char* install_path, const char* user_profile_path);
+ #endif
+ 
+@@ -328,7 +329,7 @@ LibreOfficeKit *libreofficekit_hook_2(const char* install_path, const char* user
+ 
+ static LibreOfficeKit *lok_init_2( const char *install_path,  const char *user_profile_url )
+ {
+-#if !defined(IOS) && !defined(ANDROID) && !defined(__EMSCRIPTEN__)
++#if !defined(IOS) && !defined(ANDROID) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+     void *dlhandle;
+     char *imp_lib;
+     LokHookFunction *pSym;
+diff --git a/include/osl/endian.h b/include/osl/endian.h
+index 00ad2352f..f4ce1e99f 100644
+--- a/include/osl/endian.h
++++ b/include/osl/endian.h
+@@ -69,6 +69,13 @@ extern "C" {
+ #   endif
+ #elif defined __EMSCRIPTEN__
+ #   define OSL_LITENDIAN
++#elif defined __AROS__
++    /* QRX OS One 64 (m68k64): big endian; the compiler says so */
++#   if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#       define OSL_BIGENDIAN
++#   else
++#       define OSL_LITENDIAN
++#   endif
+ #else
+ #   error "Target platform not specified !"
+ #endif
+diff --git a/include/sal/alloca.h b/include/sal/alloca.h
+index 87df55c9f..adf605b95 100644
+--- a/include/sal/alloca.h
++++ b/include/sal/alloca.h
+@@ -25,7 +25,7 @@
+ #define INCLUDED_SAL_ALLOCA_H
+ 
+ #if defined(__sun) || defined(LINUX) || defined(ANDROID) || defined(HAIKU) || defined(MACOSX)      \
+-    || defined(IOS) || defined(__EMSCRIPTEN__)
++    || defined(IOS) || defined(__EMSCRIPTEN__) || defined(__AROS__)
+ 
+ #ifndef INCLUDED_ALLOCA_H
+ #include <alloca.h>
+diff --git a/include/sal/config.h b/include/sal/config.h
+index b2b71b262..826871935 100644
+--- a/include/sal/config.h
++++ b/include/sal/config.h
+@@ -83,6 +83,19 @@
+ #define SAL_CONFIGFILE(name) name "rc"
+ #endif
+ 
++#ifdef __AROS__
++/* QRX OS One 64: programs link nixmain.o, so paths are Unix paths (/SYS/..., /APPS/...);
++ * there are no shared libraries (everything is linked into one program) */
++#define SAL_UNX
++#define SAL_DLLEXTENSION ".so"
++#define SAL_EXEEXTENSION ""
++#define SAL_DLLPREFIX "lib"
++#define SAL_PATHSEPARATOR ':'
++#define SAL_PATHDELIMITER '/'
++#define SAL_NEWLINE_STRING "\n"
++#define SAL_CONFIGFILE(name) name "rc"
++#endif
++
+ #ifdef __EMSCRIPTEN__
+ #define SAL_UNX
+ #define SAL_DLLEXTENSION ".bc"
+diff --git a/sal/Library_sal.mk b/sal/Library_sal.mk
+index eef90ebf4..7037863e1 100644
+--- a/sal/Library_sal.mk
++++ b/sal/Library_sal.mk
+@@ -206,6 +206,11 @@ $(eval $(call gb_Library_add_cobjects,sal,\
+ 	sal/osl/unx/backtrace \
+ ))
+ endif
++ifeq ($(OS),AROS)
++$(eval $(call gb_Library_add_cobjects,sal,\
++	sal/osl/unx/arosexe \
++))
++endif
+ ifneq ($(filter SPARC64 SPARC,$(CPUNAME)),)
+ $(eval $(call gb_Library_add_asmobjects,sal,\
+ 	sal/osl/unx/asm/interlck_sparc \
+diff --git a/sal/Module_sal.mk b/sal/Module_sal.mk
+index 242dc3297..71ca692c2 100644
+--- a/sal/Module_sal.mk
++++ b/sal/Module_sal.mk
+@@ -19,7 +19,7 @@ $(eval $(call gb_Module_add_targets,sal,\
+ 
+ ifneq (,$(filter DESKTOP,$(BUILD_TYPE)))
+ 
+-ifneq (EMSCRIPTEN,$(OS))
++ifeq (,$(filter AROS EMSCRIPTEN,$(OS)))
+ $(eval $(call gb_Module_add_targets,sal,\
+ 	Executable_osl_process_child \
+ ))
+diff --git a/sal/osl/unx/arosexe.c b/sal/osl/unx/arosexe.c
+new file mode 100644
+index 000000000..f47caaf42
+--- /dev/null
++++ b/sal/osl/unx/arosexe.c
+@@ -0,0 +1,143 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64 (AROS): the program's own file as a Unix path. argv[0] is an AROS path
++   ("APPS:libreoffice/program/soffice.bin") or only a name, and there is no /proc/self/exe. dos.library
++   knows the program's directory (GetProgramDir, with assigns resolved by NameFromLock) and name;
++   "VOLUME:dir/file" becomes "/VOLUME/dir/file", the form of programs linked with nixmain.o.
++   In C: AROS's headers do not mix with sal's C++ headers. */
++
++#define QRX_AROS_NATIVE 1
++#include <exec/types.h>
++#include <dos/dos.h>
++#include <proto/dos.h>
++#include <string.h>
++#include <stdlib.h>
++#include <errno.h>
++#include <limits.h>
++#include <unistd.h>
++#include <sys/stat.h>
++
++int qrx_aros_executable_path(char* buf, unsigned long size)
++{
++    char dir[1024], name[256];
++    BPTR lock = GetProgramDir();
++    const char* colon;
++    size_t len;
++    if (!lock || !NameFromLock(lock, (STRPTR)dir, sizeof dir))
++        return 0;
++    if (!GetProgramName((STRPTR)name, sizeof name))
++        return 0;
++    if (!AddPart((STRPTR)dir, FilePart((CONST_STRPTR)name), sizeof dir))
++        return 0;
++    colon = strchr(dir, ':');
++    if (!colon)
++        return 0;
++    /* "VOL:rest" -> "/VOL/rest" */
++    len = (size_t)(colon - dir);
++    if (len + strlen(colon + 1) + 3 > size)
++        return 0;
++    buf[0] = '/';
++    memcpy(buf + 1, dir, len);
++    buf[len + 1] = '/';
++    strcpy(buf + len + 2, colon + 1);
++    return 1;
++}
++
++/* realpath() of AROS's C library returns NULL with errno 0 even for existing files given as Unix
++   paths (/QRXSYS/dir/file). solenv/gbuild/platform/aros/include/stdlib.h sends every realpath() of
++   LibreOffice's own code here (sal's osl::realpath, file URLs, the executable's path). The path is
++   made absolute (getcwd) and normalized: "", "." and ".." components; it must exist (ENOENT
++   otherwise), as POSIX says. AROS's usual file systems have no symbolic links, so nothing else
++   needs resolving. resolved == NULL: the result is allocated with malloc. */
++#undef realpath
++char* qrx_lo_realpath(const char* path, char* resolved)
++{
++    char buf[PATH_MAX], out[PATH_MAX];
++    size_t n = 0;
++    const char* p;
++    struct stat st;
++    if (!path || !*path)
++    {
++        errno = path ? ENOENT : EINVAL;
++        return NULL;
++    }
++    if (path[0] == '/')
++    {
++        if (strlen(path) >= sizeof buf)
++        {
++            errno = ENAMETOOLONG;
++            return NULL;
++        }
++        strcpy(buf, path);
++    }
++    else
++    {
++        if (!getcwd(buf, sizeof buf))
++            return NULL;
++        if (strlen(buf) + 1 + strlen(path) >= sizeof buf)
++        {
++            errno = ENAMETOOLONG;
++            return NULL;
++        }
++        strcat(buf, "/");
++        strcat(buf, path);
++    }
++    out[0] = 0;
++    for (p = buf; *p;)
++    {
++        const char* e;
++        size_t len;
++        while (*p == '/')
++            p++;
++        if (!*p)
++            break;
++        e = strchr(p, '/');
++        len = e ? (size_t)(e - p) : strlen(p);
++        if (len == 1 && p[0] == '.')
++            ;
++        else if (len == 2 && p[0] == '.' && p[1] == '.')
++        {
++            while (n > 0 && out[n - 1] != '/')
++                n--;
++            if (n > 0)
++                n--;
++            out[n] = 0;
++        }
++        else
++        {
++            if (n + 1 + len >= sizeof out)
++            {
++                errno = ENAMETOOLONG;
++                return NULL;
++            }
++            out[n++] = '/';
++            memcpy(out + n, p, len);
++            n += len;
++            out[n] = 0;
++        }
++        p += len;
++    }
++    if (n == 0)
++    {
++        out[0] = '/';
++        out[1] = 0;
++    }
++    if (stat(out, &st) != 0)
++        return NULL;                    /* errno from stat */
++    if (!resolved && !(resolved = (char*)malloc(strlen(out) + 1)))
++    {
++        errno = ENOMEM;
++        return NULL;
++    }
++    strcpy(resolved, out);
++    return resolved;
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/sal/osl/unx/file_misc.cxx b/sal/osl/unx/file_misc.cxx
+index 500a26a04..f40587260 100644
+--- a/sal/osl/unx/file_misc.cxx
++++ b/sal/osl/unx/file_misc.cxx
+@@ -525,6 +525,13 @@ static oslFileError create_dir_recursively_(
+     if (osl_error != osl_File_E_NOENT)
+         return osl_error;
+ 
++#ifdef __AROS__
++    // QRX OS One 64: "/a_dir" is the volume a_dir: on AROS, and a missing volume gives ENOENT
++    // too; stepping back from there recursed without end (the stack overflowed)
++    if (rtl_str_lastIndexOfChar(dir_path, '/') <= 0)
++        return osl_error;
++#endif
++
+     // we step back until '/a_dir' at maximum because
+     // we should get an error unequal ENOENT when
+     // we try to create 'a_dir' at '/' and would so
+diff --git a/sal/osl/unx/module.cxx b/sal/osl/unx/module.cxx
+index 0da54f475..eded45f76 100644
+--- a/sal/osl/unx/module.cxx
++++ b/sal/osl/unx/module.cxx
+@@ -31,10 +31,23 @@
+ #include <limits.h>
+ #include "file_url.hxx"
+ 
++#ifdef __AROS__
++extern "C" int qrx_aros_executable_path(char* buf, unsigned long size); // arosexe.c
++#endif
++
+ static bool getModulePathFromAddress(void * address, rtl_String ** path)
+ {
+     bool result = false;
+-#if HAVE_UNIX_DLAPI
++#if defined __AROS__
++    // QRX OS One 64: no shared objects, every address belongs to the program itself
++    (void) address;
++    char buf[PATH_MAX];
++    result = qrx_aros_executable_path(buf, sizeof buf) != 0;
++    if (result)
++    {
++        rtl_string_newFromStr(path, buf);
++    }
++#elif HAVE_UNIX_DLAPI
+     Dl_info dl_info;
+ 
+     result = dladdr(address, &dl_info) != 0;
+diff --git a/sal/osl/unx/process_impl.cxx b/sal/osl/unx/process_impl.cxx
+index 12a8a7add..45e4ddd7b 100644
+--- a/sal/osl/unx/process_impl.cxx
++++ b/sal/osl/unx/process_impl.cxx
+@@ -93,9 +93,27 @@ oslProcessError bootstrap_getExecutableFile(rtl_uString ** ppFileURL)
+ 
+ namespace {
+ 
++#ifdef __AROS__
++extern "C" int qrx_aros_executable_path(char* buf, unsigned long size); // arosexe.c
++#endif
++
+ oslProcessError bootstrap_getExecutableFile(rtl_uString ** ppFileURL)
+ {
+-#ifdef __EMSCRIPTEN__
++#if defined __AROS__
++    // QRX OS One 64: no /proc/self/exe, argv[0] is an AROS path; dos.library knows the program
++    char buf[PATH_MAX];
++    if (qrx_aros_executable_path(buf, sizeof buf))
++    {
++        OUString fileURL;
++        if (osl::File::getFileURLFromSystemPath(OUString::fromUtf8(buf), fileURL) == osl::File::E_None)
++        {
++            rtl_uString_acquire(fileURL.pData);
++            *ppFileURL = fileURL.pData;
++            return osl_Process_E_None;
++        }
++    }
++    return osl_Process_E_NotFound;
++#elif defined __EMSCRIPTEN__
+     // Just return some dummy file: URL for now to see what happens
+     OUString fileURL = "vnd.sun.star.pathname:/instdir/program/soffice";
+     rtl_uString_acquire(fileURL.pData);
+@@ -234,7 +252,11 @@ void SAL_CALL osl_setCommandArgs (int argc, char ** argv)
+             }
+             if (ppArgs[0] != nullptr)
+             {
+-#if HAVE_FEATURE_MACOSX_SANDBOX
++#if defined __AROS__
++                // QRX OS One 64: argv[0] is an AROS path ("APPS:libreoffice/program/soffice.bin"),
++                // realpath() of it fails; the file URL of the program comes from dos.library
++                bootstrap_getExecutableFile(&ppArgs[0]);
++#elif HAVE_FEATURE_MACOSX_SANDBOX
+                 // If we are called with a relative path in argv[0] in a sandboxed process
+                 // osl::realpath() fails. So just use bootstrap_getExecutableFile() instead.
+                 // Somewhat silly to use argv[0] and tediously figure out the absolute path from it
+diff --git a/sal/osl/unx/random.cxx b/sal/osl/unx/random.cxx
+index 35bc65911..49b01eca8 100644
+--- a/sal/osl/unx/random.cxx
++++ b/sal/osl/unx/random.cxx
+@@ -21,6 +21,20 @@ bool osl_get_system_random_data(char* buffer, size_t desired_len)
+ 
+     assert(buffer);
+ 
++#ifdef __AROS__
++    // QRX OS One 64: AROS has no /dev/urandom ("/dev" is a volume DEV:, and opening it puts up
++    // a requester that waits for the volume). getentropy() of libqrxaroscompat gives the host's
++    // random bytes through the board, as for libc++'s random_device; at most 256 bytes a call.
++    while (desired_len)
++    {
++        size_t const n = desired_len < 256 ? desired_len : 256;
++        if (getentropy(buffer, n) != 0)
++            return false;
++        buffer += n;
++        desired_len -= n;
++    }
++    return true;
++#else
+     static int (*lok_open_urandom)()
+         = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "lok_open_urandom"));
+     if (!lok_open_urandom || (fd = lok_open_urandom()) < 0)
+@@ -49,6 +63,7 @@ bool osl_get_system_random_data(char* buffer, size_t desired_len)
+         return true;
+     }
+     return false;
++#endif
+ }
+ 
+ /* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/sal/osl/unx/security.cxx b/sal/osl/unx/security.cxx
+index 006869235..885767b53 100644
+--- a/sal/osl/unx/security.cxx
++++ b/sal/osl/unx/security.cxx
+@@ -287,6 +287,16 @@ static bool osl_psz_getHomeDir(oslSecurity Security, OString* pszDirectory)
+     if (pSecImpl == nullptr)
+         return false;
+ 
++#ifdef AROS
++    // QRX OS One 64: AROS has no home directories (getpwuid answers "/home", which is not there):
++    // $HOME when set, else the system volume
++    {
++        const char* pHome = getenv("HOME");
++        *pszDirectory = (pHome && pHome[0] && access(pHome, 0) == 0) ? OString(pHome) : "/SYS"_ostr;
++        return true;
++    }
++#endif
++
+ #ifdef HAIKU
+     dev_t volume = dev_for_path("/boot");
+     char homeDir[B_PATH_NAME_LENGTH + B_FILE_NAME_LENGTH];
+@@ -423,6 +433,13 @@ static bool osl_psz_getConfigDir(oslSecurity Security, OString* pszDirectory)
+ 
+     char *pStr = getenv("XDG_CONFIG_HOME");
+ 
++#ifdef AROS
++    // QRX OS One 64: the settings that last are in ENVARC: (SYS:Prefs/Env-Archive), the user
++    // installation becomes ENVARC:libreoffice/4
++    if ((pStr == nullptr || pStr[0] == '\0' || access(pStr, 0) != 0) && access("/ENVARC", 0) == 0)
++        pStr = const_cast<char*>("/ENVARC");
++#endif
++
+     if (pStr == nullptr || pStr[0] == '\0' || access(pStr, 0) != 0)
+     {
+         // a default equal to $HOME/.config should be used.
+diff --git a/sal/osl/unx/signal.cxx b/sal/osl/unx/signal.cxx
+index 70edcdf71..44a86210b 100644
+--- a/sal/osl/unx/signal.cxx
++++ b/sal/osl/unx/signal.cxx
+@@ -48,6 +48,10 @@
+ #include <signal.h>
+ #include <unistd.h>
+ 
++#if defined(__AROS__) && !defined(SIGIOT)
++#define SIGIOT SIGABRT
++#endif
++
+ namespace
+ {
+ extern "C" using Handler1_t = void (*)(int);
+@@ -152,6 +156,11 @@ bool is_unset_signal(int signal)
+ 
+ bool onInitSignal()
+ {
++#ifdef __AROS__
++    // QRX OS One 64: AROS's C library has no sigaction() (each call prints "not implemented"), and
++    // faults never arrive as signals: exec sends them to the task's tc_TrapCode
++    return true;
++#endif
+     if (sal::detail::isSoffice())
+     {
+         // WORKAROUND FOR SEGV HANDLER CONFLICT
+@@ -254,6 +263,11 @@ bool onInitSignal()
+ 
+ bool onDeInitSignal()
+ {
++#ifdef __AROS__
++    // QRX OS One 64: AROS's C library has no sigaction() (each call prints "not implemented"), and
++    // faults never arrive as signals: exec sends them to the task's tc_TrapCode
++    return true;
++#endif
+     struct sigaction act;
+ 
+     sigemptyset(&(act.sa_mask));
+diff --git a/sal/osl/unx/system.hxx b/sal/osl/unx/system.hxx
+index f349170ed..b6c985d0a 100644
+--- a/sal/osl/unx/system.hxx
++++ b/sal/osl/unx/system.hxx
+@@ -226,12 +226,35 @@ int macxp_resolveAlias(char *path, int buflen);
+ #   define INIT_GROUPS(name, gid) false
+ #endif
+ 
++#ifdef __AROS__
++    /* QRX OS One 64: AROS with the POSIX layer of the C library and qrx-posix (tools/gimp/qrx) */
++#   include <pthread.h>
++#   include <signal.h>
++#   include <sys/ioctl.h>
++#   include <sys/uio.h>
++#   include <sys/time.h>
++#   include <netinet/in.h>
++#   define  IORESOURCE_TRANSFER_BSD
++#   define  IOCHANNEL_TRANSFER_BSD_RENO
++#   define  pthread_testcancel()
++#   define  NO_PTHREAD_PRIORITY
++#   define  NO_PTHREAD_RTL
++#   define  INIT_GROUPS(name, gid) false
++#   define  STRUCT_TM_HAS_GMTOFF
++#   ifndef SIGIOT
++#       define SIGIOT SIGABRT
++#   endif
++#   ifndef _PC_NAME_MAX
++#       define _PC_NAME_MAX 9 /* not implemented by AROS: pathconf fails, the field stays unset */
++#   endif
++#endif
++
+ #if !defined(_WIN32)  && \
+     !defined(LINUX)   && !defined(NETBSD) && !defined(FREEBSD) && \
+     !defined(__sun) && !defined(MACOSX) && \
+     !defined(OPENBSD) && !defined(DRAGONFLY) && \
+     !defined(IOS) && !defined(ANDROID) && \
+-    !defined(HAIKU) && !defined(__EMSCRIPTEN__)
++    !defined(HAIKU) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+ #   error "Target platform not specified!"
+ #endif
+ 
+diff --git a/sal/osl/unx/tempfile.cxx b/sal/osl/unx/tempfile.cxx
+index bce5b6fd3..3730cf8bd 100644
+--- a/sal/osl/unx/tempfile.cxx
++++ b/sal/osl/unx/tempfile.cxx
+@@ -46,7 +46,13 @@ oslFileError SAL_CALL osl_getTempDirURL( rtl_uString** pustrTempDir )
+         pValue = getenv( "TMP" );
+ 
+     if ( !pValue )
++#ifdef __AROS__
++        // QRX OS One 64: AROS keeps temporary files in T: (an assign every system has); "/tmp" is
++        // the volume TMP:, which does not exist
++        pValue = "/T";
++#else
+         pValue = "/tmp";
++#endif
+ 
+     auto nLen = strlen(pValue);
+     while (nLen > 1 && pValue[nLen - 1] == '/') // Allow path consisting of single "/"
+diff --git a/sal/osl/unx/time.cxx b/sal/osl/unx/time.cxx
+index cf5473ff2..2e9d5e82f 100644
+--- a/sal/osl/unx/time.cxx
++++ b/sal/osl/unx/time.cxx
+@@ -32,7 +32,7 @@
+ 
+ /* FIXME: detection should be done in configure script */
+ #if defined(MACOSX) || defined(IOS) || defined(FREEBSD) || defined(NETBSD) || \
+-    defined(LINUX) || defined(OPENBSD) || defined(DRAGONFLY)
++    defined(LINUX) || defined(OPENBSD) || defined(DRAGONFLY) || defined(__AROS__)
+ #define STRUCT_TM_HAS_GMTOFF 1
+ 
+ #elif defined(__sun)
+diff --git a/solenv/gbuild/platform/AROS_M68K64_GCC.mk b/solenv/gbuild/platform/AROS_M68K64_GCC.mk
+new file mode 100644
+index 000000000..193ef97a1
+--- /dev/null
++++ b/solenv/gbuild/platform/AROS_M68K64_GCC.mk
+@@ -0,0 +1,42 @@
++# -*- Mode: makefile-gmake; tab-width: 4; indent-tabs-mode: t -*-
++#
++# This file is part of the LibreOffice project.
++#
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++#
++
++# QRX OS One 64: AROS on the 68100EC64 (m68k64-unknown-aros), LP64, big endian.
++# AROS has no shared libraries: configure sets DISABLE_DYNLOADING, every Library is a static
++# archive and the programs link everything (like iOS and Emscripten). The compiler is the
++# m68k64 clang through the QRX cross wrappers (m68k64-aros-cc / -c++), which add the AROS SDK as
++# sysroot, the POSIX overlay and, when linking, nixmain.o (Unix paths) and the C++ runtime.
++
++include $(GBUILDDIR)/platform/unxgcc.mk
++
++# Speed over size: the EC64 runs this code, every instruction counts.
++gb_COMPILEROPTFLAGS := -O2
++
++# collect-aros links with lld for a relocatable AROS executable; there is no -z defs there
++# (and the wrappers filter -Wl,-z,* anyway).
++gb__LinkTarget_LDFLAGS_zdefs :=
++
++gb_Executable_EXT :=
++
++# AROS's C library shows the BSD part of errno.h, signal.h, ... only with __BSD_VISIBLE.
++# Boost does not know AROS: it has POSIX threads (libpthread of the AROS SDK).
++gb_OSDEFS += -D__BSD_VISIBLE=1 -DBOOST_HAS_PTHREADS -DBOOST_HAS_UNISTD_H
++
++# pthread.h without AROS's struct Task, Node, List, ... and exec macros (see the header)
++gb_OSDEFS += -I$(SRCDIR)/solenv/gbuild/platform/aros/include
++
++# C++: AROS's aros/cpu.h macros with plain names are removed before any other header (see there)
++gb_LinkTarget_CXXFLAGS += -include $(SRCDIR)/solenv/gbuild/platform/aros/include/qrx-lo-prelude.h
++
++# The external libraries' configure scripts: most ship a config.sub that does not know the CPU
++# m68k64 yet. Their sizes come from compile tests anyway, so they get the host name the GIMP
++# port uses for the same libraries (tools/gimp/build.sh); the compiler is the m68k64 one.
++gb_CONFIGURE_PLATFORMS := --build=$(BUILD_PLATFORM) --host=m68k-unknown-aros
++
++# vim: set noet sw=4 ts=4:
+diff --git a/solenv/gbuild/platform/aros/include/pthread.h b/solenv/gbuild/platform/aros/include/pthread.h
+new file mode 100644
+index 000000000..39e6cde6e
+--- /dev/null
++++ b/solenv/gbuild/platform/aros/include/pthread.h
+@@ -0,0 +1,92 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: AROS's pthread.h includes exec/semaphores.h, which brings global structs
++   (struct Task, Node, List, Message, MsgPort, ...) and macros (GetHead, REMOVE, TRUE, ...) into every
++   file that uses threads. LibreOffice has names of its own like these (vcl's class Task). The struct
++   tags get a prefix while the AROS headers are read, the macros are gone afterwards. The type names
++   (BYTE, LONG, ...) are handled by the POSIX overlay of the GIMP port this includes next. */
++
++#ifndef QRX_LO_PTHREAD_H
++#define QRX_LO_PTHREAD_H
++
++#if !defined(QRX_AROS_NATIVE) && !defined(EXEC_TYPES_H)
++#define QRX_LO_PTHREAD_HIDES
++#define ETask __qrx_ETask
++#define FullJumpVec __qrx_FullJumpVec
++#define JumpVec __qrx_JumpVec
++#define List __qrx_List
++#define Message __qrx_Message
++#define MinList __qrx_MinList
++#define MinNode __qrx_MinNode
++#define MsgPort __qrx_MsgPort
++#define Node __qrx_Node
++#define SemaphoreMessage __qrx_SemaphoreMessage
++#define SemaphoreRequest __qrx_SemaphoreRequest
++#define SignalSemaphore __qrx_SignalSemaphore
++#define StackSwapArgs __qrx_StackSwapArgs
++#define StackSwapStruct __qrx_StackSwapStruct
++#define TagItem __qrx_TagItem
++#define Tag __qrx_Tag
++#define Task __qrx_Task
++#endif
++
++#include_next <pthread.h>
++
++#ifdef QRX_LO_PTHREAD_HIDES
++#undef QRX_LO_PTHREAD_HIDES
++#undef ETask
++#undef FullJumpVec
++#undef JumpVec
++#undef List
++#undef Message
++#undef MinList
++#undef MinNode
++#undef MsgPort
++#undef Node
++#undef SemaphoreMessage
++#undef SemaphoreRequest
++#undef SignalSemaphore
++#undef StackSwapArgs
++#undef StackSwapStruct
++#undef TagItem
++#undef Tag
++#undef Task
++#undef ADDHEAD
++#undef ADDTAIL
++#undef ForeachNode
++#undef ForeachNodeSafe
++#undef GetETask
++#undef GetETaskID
++#undef GetHead
++#undef GetNodeName
++#undef GetPred
++#undef GetSucc
++#undef GetTail
++#undef GetTrapAble
++#undef GetTrapAlloc
++#undef IsListEmpty
++#undef IsMinListEmpty
++#undef IsMsgPortEmpty
++#undef ListLength
++#undef NEWLIST
++#undef REMHEAD
++#undef REMOVE
++#undef REMTAIL
++#undef SetNodeName
++#undef TAGLIST
++#undef STACKED
++#undef TRUE
++#undef FALSE
++#undef mp_SoftInt
++#undef tc_TrapAble
++#undef tc_TrapAlloc
++#endif
++
++#endif /* QRX_LO_PTHREAD_H */
+diff --git a/solenv/gbuild/platform/aros/include/qrx-lo-prelude.h b/solenv/gbuild/platform/aros/include/qrx-lo-prelude.h
+new file mode 100644
+index 000000000..5ca995293
+--- /dev/null
++++ b/solenv/gbuild/platform/aros/include/qrx-lo-prelude.h
+@@ -0,0 +1,24 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: included first into every C++ file (AROS_M68K64_GCC.mk). Every header of AROS's
++   C library reads aros/cpu.h, which defines macros with plain names (STACKED, ...) that LibreOffice
++   uses as identifiers (css::text::WritingMode2::STACKED). It is read once here, its guard keeps it
++   from coming back, and those macros are gone. restrict stays: AROS's prototypes need it empty. */
++
++#ifndef QRX_LO_PRELUDE_H
++#define QRX_LO_PRELUDE_H
++#include <aros/system.h>
++#include <aros/cpu.h>
++#undef STACKED
++#undef SP_OFFSET
++#undef LIB_VECTSIZE
++#undef NO_LINEAR_VARARGS
++#undef UseExecstubs
++#endif
+diff --git a/solenv/gbuild/platform/aros/include/stdlib.h b/solenv/gbuild/platform/aros/include/stdlib.h
+new file mode 100644
+index 000000000..49ef4eabe
+--- /dev/null
++++ b/solenv/gbuild/platform/aros/include/stdlib.h
+@@ -0,0 +1,31 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: realpath() of AROS's C library returns NULL with errno 0 even for existing Unix
++   paths; sal's osl_getAbsoluteFileURL then failed with osl_File_E_invalidError (45) for every
++   absolute path, and utl::Bootstrap took the installation for invalid (BE_USERINSTALL_FAILED).
++   All of LibreOffice's own code gets qrx_lo_realpath (sal/osl/unx/arosexe.c) instead. */
++
++#include_next <stdlib.h>
++
++#ifndef QRX_LO_STDLIB_H
++#define QRX_LO_STDLIB_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++char* qrx_lo_realpath(const char* path, char* resolved);
++#ifdef __cplusplus
++}
++#endif
++#define realpath(path, resolved) qrx_lo_realpath(path, resolved)
++
++#endif
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/solenv/gbuild/platform/aros/include/syslog.h b/solenv/gbuild/platform/aros/include/syslog.h
+new file mode 100644
+index 000000000..4c511e08a
+--- /dev/null
++++ b/solenv/gbuild/platform/aros/include/syslog.h
+@@ -0,0 +1,22 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: the AROS 64 SDK of 2026-11-30 declares syslog() and openlog() (libqrxaroscompat)
++   in sys/syslog.h without extern "C"; sal's salinit.cxx then referenced C++ names that nothing
++   defines. Its declarations get C linkage here. */
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++#include_next <syslog.h>
++#ifdef __cplusplus
++}
++#endif
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/solenv/gbuild/platform/aros/include/unistd.h b/solenv/gbuild/platform/aros/include/unistd.h
+new file mode 100644
+index 000000000..15dd690dd
+--- /dev/null
++++ b/solenv/gbuild/platform/aros/include/unistd.h
+@@ -0,0 +1,29 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* QRX OS One 64: AROS's C library answers 0 for sysconf(_SC_PAGESIZE) (it has no paged memory).
++   LibreOffice divides and rounds by the page size (sal's file buffer: osl_readLine divided by zero,
++   rtl's arenas, the bridges' vtable blocks, vcl's cache); 4096 is the page size of the 68100EC64's
++   MMU. Other sysconf names are passed on unchanged. */
++
++#include_next <unistd.h>
++
++#ifndef QRX_LO_UNISTD_H
++#define QRX_LO_UNISTD_H
++
++static inline long qrx_lo_sysconf(int name)
++{
++    long const n = (sysconf)(name);
++    return (name == _SC_PAGESIZE && n <= 0) ? 4096 : n;
++}
++#define sysconf(name) qrx_lo_sysconf(name)
++
++#endif
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/tools/source/stream/strmunx.cxx b/tools/source/stream/strmunx.cxx
+index 8fc233e55..c7caa0450 100644
+--- a/tools/source/stream/strmunx.cxx
++++ b/tools/source/stream/strmunx.cxx
+@@ -102,7 +102,7 @@ static ErrCode GetSvError( int nErrno )
+ #if defined(NETBSD) || \
+     defined(FREEBSD) || defined(MACOSX) || defined(OPENBSD) || \
+     defined(__FreeBSD_kernel__) || defined(DRAGONFLY) || \
+-    defined(IOS) || defined(HAIKU)
++    defined(IOS) || defined(HAIKU) || defined(__AROS__)
+         { EDEADLK,      SVSTREAM_LOCKING_VIOLATION },
+ #else
+         { EDEADLOCK,    SVSTREAM_LOCKING_VIOLATION },
+diff --git a/uui/Library_uui.mk b/uui/Library_uui.mk
+index 0e82e131b..11dbe4c1c 100644
+--- a/uui/Library_uui.mk
++++ b/uui/Library_uui.mk
+@@ -17,7 +17,7 @@ $(eval $(call gb_Library_set_include,uui,\
+ $(eval $(call gb_Library_set_componentfile,uui,uui/util/uui,services))
+ 
+ $(eval $(call gb_Library_use_external,uui,boost_headers))
+-$(eval $(call gb_Library_use_external,uui,curl))
++$(if $(ENABLE_CURL),$(eval $(call gb_Library_use_external,uui,curl)))
+ 
+ $(eval $(call gb_Library_use_custom_headers,uui,\
+     officecfg/registry \
+diff --git a/vcl/Library_vcl.mk b/vcl/Library_vcl.mk
+index 17cf238fb..71a33d533 100644
+--- a/vcl/Library_vcl.mk
++++ b/vcl/Library_vcl.mk
+@@ -29,6 +29,8 @@ else ifeq ($(OS),ANDROID)
+ $(eval $(call gb_Library_add_componentimpl,vcl,android))
+ else ifeq ($(OS),iOS)
+ $(eval $(call gb_Library_add_componentimpl,vcl,ios))
++else ifeq ($(OS),AROS)
++$(eval $(call gb_Library_add_componentimpl,vcl,aros))
+ else ifeq ($(DISABLE_GUI),TRUE)
+ $(eval $(call gb_Library_add_componentimpl,vcl,headless))
+ else
+@@ -802,6 +804,17 @@ $(eval $(call gb_Library_add_exception_objects,vcl,\
+ endif
+ 
+ 
++ifeq ($(OS),AROS)
++# QRX OS One 64: the svp backend (cairo) shown in Intuition windows, see vcl/aros/README
++$(eval $(call gb_Library_add_exception_objects,vcl,\
++    vcl/aros/arosinst \
++))
++$(eval $(call gb_Library_add_cobjects,vcl,\
++    vcl/aros/qrxaroswin \
++))
++endif
++
++
+ ifeq ($(OS),iOS)
+ $(eval $(call gb_Library_add_cxxflags,vcl,\
+     $(gb_OBJCXXFLAGS) \
+diff --git a/vcl/aros/arosinst.cxx b/vcl/aros/arosinst.cxx
+new file mode 100644
+index 000000000..61e3097c0
+--- /dev/null
++++ b/vcl/aros/arosinst.cxx
+@@ -0,0 +1,556 @@
++/* -*- Mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* The VCL plugin for QRX OS One 64 (AROS on the 68100EC64).
++
++   It is the svp ("headless") backend - VCL draws with cairo into one ARGB32 image per frame - with
++   every visible frame shown in an Intuition window on the public screen:
++   - a DamageHandler on each frame's cairo surface collects what changed; before the main loop
++     waits, the bounding box of the damage goes to the window with one WritePixelArray
++     (qrxaroswin.c). Nothing else is copied.
++   - an input task (qrxaroswin.c) queues the IDCMP events of all windows and wakes the main loop
++     through svp's wake-up pipe; DoYield hands them to VCL.
++   Top-level frames get decorated windows, floats (menus, popups, tooltips) borderless ones. */
++
++#include <sal/config.h>
++
++#include <headless/svpdummies.hxx>
++#include <headless/svpframe.hxx>
++#include <headless/svpgdi.hxx>
++#include <headless/svpinst.hxx>
++#include <headless/CairoCommon.hxx>
++#include <salwtype.hxx>
++#include <unx/gendata.hxx>
++#include <vcl/event.hxx>
++#include <vcl/keycodes.hxx>
++#include <vcl/settings.hxx>
++#include <vcl/svapp.hxx>
++#include <rtl/textenc.h>
++#include <rtl/ustring.hxx>
++
++#include <algorithm>
++#include <memory>
++#include <vector>
++
++#include <cairo.h>
++
++#include "qrxaroswin.h"
++
++namespace
++{
++class ArosSalFrame;
++
++class ArosSalInstance final : public SvpSalInstance
++{
++public:
++    explicit ArosSalInstance(std::unique_ptr<SalYieldMutex> pMutex)
++        : SvpSalInstance(std::move(pMutex), new GenericUnixSalData)
++    {
++        m_bIntuition = qrxaros_init(&ArosSalInstance::wake, this) != 0;
++    }
++
++    virtual ~ArosSalInstance() override
++    {
++        if (m_bIntuition)
++            qrxaros_exit();
++    }
++
++    static ArosSalInstance* get() { return static_cast<ArosSalInstance*>(GetSalInstance()); }
++
++    virtual SalFrame* CreateFrame(SalFrame* pParent, SalFrameStyleFlags nStyle) override;
++    virtual SalFrame* CreateChildFrame(SystemParentData*, SalFrameStyleFlags nStyle) override;
++    virtual void DestroyFrame(SalFrame* pFrame) override;
++
++    virtual bool DoYield(bool bWait, bool bHandleAllCurrentEvents) override
++    {
++        bool bEvents = dispatchEvents();
++        flushFrames();
++        bool bRet = SvpSalInstance::DoYield(bWait && !bEvents, bHandleAllCurrentEvents);
++        bEvents = dispatchEvents() || bEvents;
++        flushFrames();
++        return bRet || bEvents;
++    }
++
++    void addFrame(ArosSalFrame* p) { m_aFrames.push_back(p); }
++    void removeFrame(ArosSalFrame* p)
++    {
++        m_aFrames.erase(std::remove(m_aFrames.begin(), m_aFrames.end(), p), m_aFrames.end());
++    }
++    bool hasIntuition() const { return m_bIntuition; }
++
++private:
++    // input task -> main loop
++    static void wake(void* p) { static_cast<ArosSalInstance*>(p)->Wakeup(); }
++    bool dispatchEvents();
++    void flushFrames();
++
++    bool m_bIntuition = false;
++    std::vector<ArosSalFrame*> m_aFrames;
++};
++
++sal_uInt16 modifiers(unsigned q)
++{
++    sal_uInt16 n = 0;
++    if (q & QRXAROS_QUAL_SHIFT)
++        n |= KEY_SHIFT;
++    // Ctrl and the Amiga keys are both MOD1: Amiga+C copies, as everywhere on the Amiga
++    if (q & (QRXAROS_QUAL_CTRL | QRXAROS_QUAL_AMIGA))
++        n |= KEY_MOD1;
++    if (q & QRXAROS_QUAL_ALT)
++        n |= KEY_MOD2;
++    return n;
++}
++
++sal_uInt16 mouseButtons(unsigned q)
++{
++    sal_uInt16 n = 0;
++    if (q & QRXAROS_QUAL_LBUTTON)
++        n |= MOUSE_LEFT;
++    if (q & QRXAROS_QUAL_RBUTTON)
++        n |= MOUSE_RIGHT;
++    if (q & QRXAROS_QUAL_MBUTTON)
++        n |= MOUSE_MIDDLE;
++    return n;
++}
++
++// Amiga raw key codes (devices/rawkeycodes.h) without a character
++sal_uInt16 specialKey(unsigned raw)
++{
++    switch (raw)
++    {
++        case 0x40: return KEY_SPACE;
++        case 0x41: return KEY_BACKSPACE;
++        case 0x42: return KEY_TAB;
++        case 0x43: // numeric pad Enter
++        case 0x44: return KEY_RETURN;
++        case 0x45: return KEY_ESCAPE;
++        case 0x46: return KEY_DELETE;
++        case 0x47: return KEY_INSERT;
++        case 0x48: return KEY_PAGEUP;
++        case 0x49: return KEY_PAGEDOWN;
++        case 0x4B: return KEY_F11;
++        case 0x4C: return KEY_UP;
++        case 0x4D: return KEY_DOWN;
++        case 0x4E: return KEY_RIGHT;
++        case 0x4F: return KEY_LEFT;
++        case 0x5F: return KEY_HELP;
++        case 0x6F: return KEY_F12;
++        case 0x70: return KEY_HOME;
++        case 0x71: return KEY_END;
++        default:
++            if (raw >= 0x50 && raw <= 0x59)
++                return KEY_F1 + (raw - 0x50);
++            return 0;
++    }
++}
++
++sal_uInt16 charKey(unsigned c)
++{
++    if (c >= 'a' && c <= 'z')
++        return KEY_A + (c - 'a');
++    if (c >= 'A' && c <= 'Z')
++        return KEY_A + (c - 'A');
++    if (c >= '0' && c <= '9')
++        return KEY_0 + (c - '0');
++    switch (c)
++    {
++        case '+': return KEY_ADD;
++        case '-': return KEY_SUBTRACT;
++        case '*': return KEY_MULTIPLY;
++        case '/': return KEY_DIVIDE;
++        case '.': return KEY_POINT;
++        case ',': return KEY_COMMA;
++        case '<': return KEY_LESS;
++        case '>': return KEY_GREATER;
++        case '=': return KEY_EQUAL;
++        case '~': return KEY_TILDE;
++        case '`': return KEY_QUOTELEFT;
++        case '[': return KEY_BRACKETLEFT;
++        case ']': return KEY_BRACKETRIGHT;
++        case ';': return KEY_SEMICOLON;
++        case '\'': return KEY_QUOTERIGHT;
++        default: return 0;
++    }
++}
++
++OString latin1(const OUString& s)
++{
++    return OUStringToOString(s, RTL_TEXTENCODING_ISO_8859_1);
++}
++
++class ArosSalFrame final : public SvpSalFrame
++{
++public:
++    ArosSalFrame(ArosSalInstance& rInstance, SalFrame* pParent, SalFrameStyleFlags nStyle)
++        : SvpSalFrame(rInstance, pParent, nStyle)
++        , m_rInstance(rInstance)
++        , m_pParent(static_cast<ArosSalFrame*>(pParent))
++        , m_nStyle(nStyle)
++    {
++        m_aDamageHandler.handle = this;
++        m_aDamageHandler.damaged = &ArosSalFrame::damaged;
++        attachDamage();
++        rInstance.addFrame(this);
++    }
++
++    virtual ~ArosSalFrame() override
++    {
++        m_rInstance.removeFrame(this);
++        if (cairo_surface_t* pSurface = getSurface())
++            cairo_surface_set_user_data(pSurface, SvpSalGraphics::getDamageKey(), nullptr, nullptr);
++        qrxaros_close(m_pWin);
++    }
++
++    virtual void Show(bool bVisible, bool bNoActivate = false) override
++    {
++        SvpSalFrame::Show(bVisible, bNoActivate);
++        if (bVisible && !m_pWin && m_rInstance.hasIntuition()
++            && m_nStyle != SalFrameStyleFlags::NONE)
++        {
++            m_pWin = qrxaros_open(this, maGeometry.x(), maGeometry.y(), maGeometry.width(),
++                                  maGeometry.height(), isDecorated(), !bNoActivate && isDecorated(),
++                                  m_aTitle.getStr());
++            if (m_pWin)
++            {
++                long x, y;
++                qrxaros_client_origin(m_pWin, &x, &y);
++                maGeometry.setX(x);
++                maGeometry.setY(y);
++                applyLimits();
++                damageAll();
++            }
++        }
++        else if (!bVisible && m_pWin)
++        {
++            qrxaros_close(m_pWin);
++            m_pWin = nullptr;
++        }
++    }
++
++    virtual void SetPosSize(tools::Long nX, tools::Long nY, tools::Long nWidth,
++                            tools::Long nHeight, sal_uInt16 nFlags) override
++    {
++        // for child frames VCL gives the position relative to the parent's client area
++        if (m_pParent)
++        {
++            if (nFlags & SAL_FRAME_POSSIZE_X)
++                nX += m_pParent->maGeometry.x();
++            if (nFlags & SAL_FRAME_POSSIZE_Y)
++                nY += m_pParent->maGeometry.y();
++        }
++        cairo_surface_t* pBefore = getSurface();
++        SvpSalFrame::SetPosSize(nX, nY, nWidth, nHeight, nFlags);
++        if (getSurface() != pBefore)
++            attachDamage();
++        if (m_pWin && !m_bFromIntuition)
++            qrxaros_set_possize(m_pWin, maGeometry.x(), maGeometry.y(), maGeometry.width(),
++                                maGeometry.height());
++    }
++
++    virtual void SetTitle(const OUString& rTitle) override
++    {
++        SvpSalFrame::SetTitle(rTitle);
++        m_aTitle = latin1(rTitle);
++        qrxaros_set_title(m_pWin, m_aTitle.getStr());
++    }
++
++    virtual void SetMinClientSize(tools::Long nWidth, tools::Long nHeight) override
++    {
++        SvpSalFrame::SetMinClientSize(nWidth, nHeight);
++        m_nMinW = nWidth;
++        m_nMinH = nHeight;
++        applyLimits();
++    }
++
++    virtual void SetMaxClientSize(tools::Long nWidth, tools::Long nHeight) override
++    {
++        SvpSalFrame::SetMaxClientSize(nWidth, nHeight);
++        m_nMaxW = nWidth;
++        m_nMaxH = nHeight;
++        applyLimits();
++    }
++
++    virtual void ToTop(SalFrameToTop nFlags) override
++    {
++        SvpSalFrame::ToTop(nFlags);
++        qrxaros_to_front(m_pWin, !(nFlags & SalFrameToTop::GrabFocusOnly) ? 1 : 0);
++    }
++
++    virtual void GetWorkArea(AbsoluteScreenPixelRectangle& rRect) override
++    {
++        long x = 0, y = 0, w = 1024, h = 768;
++        if (m_rInstance.hasIntuition())
++            qrxaros_workarea(&x, &y, &w, &h);
++        rRect = AbsoluteScreenPixelRectangle(AbsoluteScreenPixelPoint(x, y),
++                                             AbsoluteScreenPixelSize(w, h));
++    }
++
++    virtual void Beep() override { qrxaros_beep(); }
++
++    virtual void Flush() override { flush(); }
++
++    virtual void UpdateSettings(AllSettings& rSettings) override
++    {
++        // The fonts that come with the App Store package (share/fonts); fontconfig falls back
++        // to them for every other name anyway.
++        vcl::Font aFont(u"DejaVu Sans"_ustr, Size(0, 9));
++        StyleSettings aStyle = rSettings.GetStyleSettings();
++        aStyle.SetAppFont(aFont);
++        aStyle.SetHelpFont(aFont);
++        aStyle.SetMenuFont(aFont);
++        aStyle.SetToolFont(aFont);
++        aStyle.SetLabelFont(aFont);
++        aStyle.SetRadioCheckFont(aFont);
++        aStyle.SetPushButtonFont(aFont);
++        aStyle.SetFieldFont(aFont);
++        aStyle.SetIconFont(aFont);
++        aStyle.SetTabFont(aFont);
++        aStyle.SetGroupFont(aFont);
++        // speed: no animations, windows are moved by Intuition
++        aStyle.SetDragFullOptions(DragFullOptions::NONE);
++        rSettings.SetStyleSettings(aStyle);
++    }
++
++    // the damaged part of the image to the window
++    void flush()
++    {
++        if (!m_bDamaged || !m_pWin)
++            return;
++        cairo_surface_t* pSurface = getSurface();
++        if (!pSurface)
++            return;
++        cairo_surface_flush(pSurface);
++        qrxaros_blit(m_pWin, cairo_image_surface_get_data(pSurface),
++                     cairo_image_surface_get_stride(pSurface), m_nDamageX0, m_nDamageY0,
++                     m_nDamageX1 - m_nDamageX0, m_nDamageY1 - m_nDamageY0);
++        m_bDamaged = false;
++    }
++
++    void handle(QrxArosEvent const& rEv)
++    {
++        switch (rEv.type)
++        {
++            case QRXAROS_EV_MOUSEMOVE:
++            {
++                SalMouseEvent aEvent;
++                aEvent.mnTime = rEv.time_ms;
++                aEvent.mnX = rEv.x;
++                aEvent.mnY = rEv.y;
++                aEvent.mnCode = modifiers(rEv.qualifiers) | mouseButtons(rEv.qualifiers);
++                aEvent.mnButton = 0;
++                CallCallback(SalEvent::MouseMove, &aEvent);
++                break;
++            }
++            case QRXAROS_EV_BUTTON:
++            {
++                SalMouseEvent aEvent;
++                aEvent.mnTime = rEv.time_ms;
++                aEvent.mnX = rEv.x;
++                aEvent.mnY = rEv.y;
++                aEvent.mnCode = modifiers(rEv.qualifiers) | mouseButtons(rEv.qualifiers);
++                aEvent.mnButton
++                    = rEv.button == 1 ? MOUSE_LEFT : rEv.button == 2 ? MOUSE_RIGHT : MOUSE_MIDDLE;
++                CallCallback(rEv.down ? SalEvent::MouseButtonDown : SalEvent::MouseButtonUp,
++                             &aEvent);
++                break;
++            }
++            case QRXAROS_EV_WHEEL:
++            {
++                SalWheelMouseEvent aEvent;
++                aEvent.mnTime = rEv.time_ms;
++                aEvent.mnX = rEv.x;
++                aEvent.mnY = rEv.y;
++                aEvent.mnCode = modifiers(rEv.qualifiers) | mouseButtons(rEv.qualifiers);
++                aEvent.mnDelta = rEv.delta * 120;
++                aEvent.mnNotchDelta = rEv.delta;
++                aEvent.mnScrollLines = 3;
++                aEvent.mbHorz = rEv.horizontal != 0;
++                CallCallback(SalEvent::WheelMouse, &aEvent);
++                break;
++            }
++            case QRXAROS_EV_KEY:
++                key(rEv);
++                break;
++            case QRXAROS_EV_RESIZE:
++            case QRXAROS_EV_MOVE:
++            {
++                m_bFromIntuition = true;
++                // the window's position is absolute; SetPosSize adds the parent's for children
++                long x = rEv.x, y = rEv.y;
++                if (m_pParent)
++                {
++                    x -= m_pParent->maGeometry.x();
++                    y -= m_pParent->maGeometry.y();
++                }
++                bool bSize = rEv.w != maGeometry.width() || rEv.h != maGeometry.height();
++                SetPosSize(x, y, rEv.w, rEv.h,
++                           SAL_FRAME_POSSIZE_X | SAL_FRAME_POSSIZE_Y | SAL_FRAME_POSSIZE_WIDTH
++                               | SAL_FRAME_POSSIZE_HEIGHT);
++                m_bFromIntuition = false;
++                if (bSize)
++                    damageAll();
++                else
++                    CallCallback(SalEvent::Move, nullptr);
++                break;
++            }
++            case QRXAROS_EV_CLOSE:
++                CallCallback(SalEvent::Close, nullptr);
++                break;
++            case QRXAROS_EV_ACTIVE:
++                GetFocus();
++                break;
++            case QRXAROS_EV_INACTIVE:
++                LoseFocus();
++                break;
++            default:
++                break;
++        }
++    }
++
++private:
++    bool isDecorated() const
++    {
++        return !(m_nStyle
++                 & (SalFrameStyleFlags::FLOAT | SalFrameStyleFlags::TOOLTIP
++                    | SalFrameStyleFlags::OWNERDRAWDECORATION | SalFrameStyleFlags::SYSTEMCHILD));
++    }
++
++    void key(QrxArosEvent const& rEv)
++    {
++        SalKeyEvent aEvent;
++        sal_uInt16 nMods = modifiers(rEv.qualifiers);
++        sal_uInt16 nCode = specialKey(rEv.rawkey);
++        sal_Unicode nChar = 0;
++        if (!nCode)
++            nCode = charKey(rEv.basechar);
++        if (rEv.unicode >= 0x20 && rEv.unicode != 0x7F
++            && !(rEv.qualifiers & (QRXAROS_QUAL_CTRL | QRXAROS_QUAL_AMIGA)))
++        {
++            nChar = static_cast<sal_Unicode>(rEv.unicode); // Latin-1 is the start of Unicode
++            // Alt makes the keymap's second characters (@, {, ...): text, not a modifier
++            if (rEv.unicode != rEv.basechar)
++                nMods &= ~KEY_MOD2;
++        }
++        else if (nCode == KEY_RETURN)
++            nChar = '\r';
++        else if (nCode == KEY_TAB)
++            nChar = '\t';
++        else if (nCode == KEY_BACKSPACE)
++            nChar = 8;
++        else if (nCode == KEY_ESCAPE)
++            nChar = 27;
++        if (!nCode && !nChar)
++            return;
++        aEvent.mnCode = nCode | nMods;
++        aEvent.mnCharCode = nChar;
++        aEvent.mnRepeat = (rEv.qualifiers & QRXAROS_QUAL_REPEAT) ? 1 : 0;
++        CallCallback(rEv.down ? SalEvent::KeyInput : SalEvent::KeyUp, &aEvent);
++    }
++
++    void applyLimits()
++    {
++        qrxaros_set_limits(m_pWin, m_nMinW, m_nMinH, m_nMaxW, m_nMaxH);
++    }
++
++    void attachDamage()
++    {
++        if (cairo_surface_t* pSurface = getSurface())
++        {
++            cairo_surface_set_user_data(pSurface, SvpSalGraphics::getDamageKey(),
++                                        &m_aDamageHandler, nullptr);
++            damageAll();
++        }
++    }
++
++    void damageAll()
++    {
++        m_bDamaged = true;
++        m_nDamageX0 = 0;
++        m_nDamageY0 = 0;
++        m_nDamageX1 = maGeometry.width();
++        m_nDamageY1 = maGeometry.height();
++    }
++
++    static void damaged(void* handle, sal_Int32 nX, sal_Int32 nY, sal_Int32 nWidth,
++                        sal_Int32 nHeight)
++    {
++        ArosSalFrame* pThis = static_cast<ArosSalFrame*>(handle);
++        if (nWidth <= 0 || nHeight <= 0)
++            return;
++        if (!pThis->m_bDamaged)
++        {
++            pThis->m_bDamaged = true;
++            pThis->m_nDamageX0 = nX;
++            pThis->m_nDamageY0 = nY;
++            pThis->m_nDamageX1 = nX + nWidth;
++            pThis->m_nDamageY1 = nY + nHeight;
++            return;
++        }
++        pThis->m_nDamageX0 = std::min<tools::Long>(pThis->m_nDamageX0, nX);
++        pThis->m_nDamageY0 = std::min<tools::Long>(pThis->m_nDamageY0, nY);
++        pThis->m_nDamageX1 = std::max<tools::Long>(pThis->m_nDamageX1, nX + nWidth);
++        pThis->m_nDamageY1 = std::max<tools::Long>(pThis->m_nDamageY1, nY + nHeight);
++    }
++
++    ArosSalInstance& m_rInstance;
++    ArosSalFrame* m_pParent;
++    SalFrameStyleFlags m_nStyle;
++    QrxArosWin* m_pWin = nullptr;
++    OString m_aTitle;
++    DamageHandler m_aDamageHandler;
++    bool m_bDamaged = false;
++    bool m_bFromIntuition = false;
++    tools::Long m_nDamageX0 = 0, m_nDamageY0 = 0, m_nDamageX1 = 0, m_nDamageY1 = 0;
++    tools::Long m_nMinW = 0, m_nMinH = 0, m_nMaxW = 0, m_nMaxH = 0;
++};
++
++SalFrame* ArosSalInstance::CreateFrame(SalFrame* pParent, SalFrameStyleFlags nStyle)
++{
++    return new ArosSalFrame(*this, pParent, nStyle);
++}
++
++SalFrame* ArosSalInstance::CreateChildFrame(SystemParentData*, SalFrameStyleFlags nStyle)
++{
++    return new ArosSalFrame(*this, nullptr, nStyle);
++}
++
++void ArosSalInstance::DestroyFrame(SalFrame* pFrame) { delete pFrame; }
++
++bool ArosSalInstance::dispatchEvents()
++{
++    bool bAny = false;
++    QrxArosEvent aEv;
++    while (qrxaros_next_event(&aEv))
++    {
++        ArosSalFrame* pFrame = static_cast<ArosSalFrame*>(aEv.owner);
++        // the frame may be gone already (events queued before its window closed)
++        if (std::find(m_aFrames.begin(), m_aFrames.end(), pFrame) != m_aFrames.end())
++        {
++            pFrame->handle(aEv);
++            bAny = true;
++        }
++    }
++    return bAny;
++}
++
++void ArosSalInstance::flushFrames()
++{
++    for (ArosSalFrame* pFrame : m_aFrames)
++        pFrame->flush();
++}
++
++} // namespace
++
++// the entry point of the plugin (vcl/source/app/salplug.cxx, linked in)
++extern "C" SalInstance* create_SalInstance()
++{
++    return new ArosSalInstance(std::make_unique<SvpSalYieldMutex>());
++}
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/vcl/aros/qrxaroswin.c b/vcl/aros/qrxaroswin.c
+new file mode 100644
+index 000000000..a65366b21
+--- /dev/null
++++ b/vcl/aros/qrxaroswin.c
+@@ -0,0 +1,446 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* Intuition windows for the QRX OS One 64 VCL plugin, see qrxaroswin.h.
++
++   Speed: VCL draws with cairo into one ARGB32 image per frame (the svp backend). Only the damaged
++   rectangles reach the screen, with one WritePixelArray each (cybergraphics), which on the EC64's
++   ec64gfx.hidd is a plain copy into the board's framebuffer. Windows are smart refresh, so Intuition
++   restores uncovered parts itself and LibreOffice never repaints for that.
++
++   Input: all windows share one IDCMP port that belongs to an input task. The task waits for
++   messages, converts them (MapRawKey for characters), replies at once, queues the events and
++   wakes VCL's main loop (the svp wake-up pipe). So the main loop never blocks Intuition and only
++   waits in one place, the svp poll. */
++
++/* AROS code: the POSIX overlay (tools/gimp/qrx/include/pthread.h) keeps the AROS types */
++#define QRX_AROS_NATIVE 1
++#include <exec/types.h>
++
++#include "qrxaroswin.h"
++
++#include <pthread.h>
++#include <sched.h>
++#include <sys/time.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <exec/types.h>
++#include <exec/memory.h>
++#include <exec/ports.h>
++#include <intuition/intuition.h>
++#include <intuition/intuitionbase.h>
++#include <intuition/screens.h>
++#include <devices/inputevent.h>
++#include <devices/rawkeycodes.h>
++#include <devices/timer.h>
++#include <cybergraphx/cybergraphics.h>
++#include <graphics/rastport.h>
++
++#include <proto/exec.h>
++#include <proto/intuition.h>
++#include <proto/graphics.h>
++#include <proto/cybergraphics.h>
++#include <proto/keymap.h>
++
++struct IntuitionBase* IntuitionBase;
++struct GfxBase* GfxBase;
++struct Library* CyberGfxBase;
++struct Library* KeymapBase;
++
++struct QrxArosWin
++{
++    struct Window* window;
++    void* owner;
++    int decorated;
++};
++
++#define QUEUE_SIZE 1024 /* a power of two */
++
++static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
++static QrxArosEvent queue[QUEUE_SIZE];
++static unsigned queue_head, queue_tail;
++
++static void (*wake_fn)(void*);
++static void* wake_arg;
++
++static pthread_t input_thread;
++static struct MsgPort* volatile shared_port;
++static struct Task* volatile input_task;
++static volatile int input_ready;
++static BYTE quit_signal = -1;
++
++static struct Screen* screen;
++
++static unsigned long long now_ms(void)
++{
++    struct timeval tv;
++    gettimeofday(&tv, 0);
++    return (unsigned long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
++}
++
++static void push(const QrxArosEvent* ev)
++{
++    pthread_mutex_lock(&queue_lock);
++    if (ev->type == QRXAROS_EV_MOUSEMOVE && queue_head != queue_tail)
++    {
++        /* coalesce mouse moves: only the newest position of a run matters */
++        QrxArosEvent* last = &queue[(queue_tail - 1) & (QUEUE_SIZE - 1)];
++        if (last->type == QRXAROS_EV_MOUSEMOVE && last->owner == ev->owner)
++        {
++            *last = *ev;
++            pthread_mutex_unlock(&queue_lock);
++            return;
++        }
++    }
++    if (((queue_tail + 1) & (QUEUE_SIZE - 1)) != queue_head)
++    {
++        queue[queue_tail] = *ev;
++        queue_tail = (queue_tail + 1) & (QUEUE_SIZE - 1);
++    }
++    pthread_mutex_unlock(&queue_lock);
++}
++
++int qrxaros_next_event(QrxArosEvent* ev)
++{
++    int got = 0;
++    pthread_mutex_lock(&queue_lock);
++    if (queue_head != queue_tail)
++    {
++        *ev = queue[queue_head];
++        queue_head = (queue_head + 1) & (QUEUE_SIZE - 1);
++        got = 1;
++    }
++    pthread_mutex_unlock(&queue_lock);
++    return got;
++}
++
++static unsigned qualifiers(UWORD q)
++{
++    unsigned r = 0;
++    if (q & (IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT | IEQUALIFIER_CAPSLOCK))
++        r |= QRXAROS_QUAL_SHIFT;
++    if (q & IEQUALIFIER_CONTROL)
++        r |= QRXAROS_QUAL_CTRL;
++    if (q & (IEQUALIFIER_LALT | IEQUALIFIER_RALT))
++        r |= QRXAROS_QUAL_ALT;
++    if (q & (IEQUALIFIER_LCOMMAND | IEQUALIFIER_RCOMMAND))
++        r |= QRXAROS_QUAL_AMIGA;
++    if (q & IEQUALIFIER_LEFTBUTTON)
++        r |= QRXAROS_QUAL_LBUTTON;
++    if (q & IEQUALIFIER_RBUTTON)
++        r |= QRXAROS_QUAL_RBUTTON;
++    if (q & IEQUALIFIER_MIDBUTTON)
++        r |= QRXAROS_QUAL_MBUTTON;
++    if (q & IEQUALIFIER_REPEAT)
++        r |= QRXAROS_QUAL_REPEAT;
++    return r;
++}
++
++static void client_rect(struct Window* w, long* x, long* y, long* cw, long* ch)
++{
++    *x = w->LeftEdge + w->BorderLeft;
++    *y = w->TopEdge + w->BorderTop;
++    *cw = w->Width - w->BorderLeft - w->BorderRight;
++    *ch = w->Height - w->BorderTop - w->BorderBottom;
++}
++
++static void convert(struct IntuiMessage* m)
++{
++    struct Window* w = m->IDCMPWindow;
++    QrxArosWin* qw = (QrxArosWin*)w->UserData;
++    QrxArosEvent ev;
++    if (!qw)
++        return;
++    memset(&ev, 0, sizeof ev);
++    ev.owner = qw->owner;
++    ev.x = m->MouseX - w->BorderLeft;
++    ev.y = m->MouseY - w->BorderTop;
++    ev.qualifiers = qualifiers(m->Qualifier);
++    ev.time_ms = now_ms();
++    switch (m->Class)
++    {
++        case IDCMP_MOUSEMOVE:
++            ev.type = QRXAROS_EV_MOUSEMOVE;
++            break;
++        case IDCMP_MOUSEBUTTONS:
++            ev.type = QRXAROS_EV_BUTTON;
++            switch (m->Code & ~IECODE_UP_PREFIX)
++            {
++                case IECODE_LBUTTON:
++                    ev.button = 1;
++                    break;
++                case IECODE_RBUTTON:
++                    ev.button = 2;
++                    break;
++                case IECODE_MBUTTON:
++                    ev.button = 3;
++                    break;
++                default:
++                    return;
++            }
++            ev.down = !(m->Code & IECODE_UP_PREFIX);
++            break;
++        case IDCMP_RAWKEY:
++        {
++            UWORD code = m->Code & ~IECODE_UP_PREFIX;
++            if (code >= RAWKEY_NM_WHEEL_UP && code <= RAWKEY_NM_WHEEL_RIGHT)
++            {
++                if (m->Code & IECODE_UP_PREFIX)
++                    return;
++                ev.type = QRXAROS_EV_WHEEL;
++                ev.delta = (code == RAWKEY_NM_WHEEL_UP || code == RAWKEY_NM_WHEEL_LEFT) ? 1 : -1;
++                ev.horizontal = code >= RAWKEY_NM_WHEEL_LEFT;
++                break;
++            }
++            ev.type = QRXAROS_EV_KEY;
++            ev.rawkey = code;
++            ev.down = !(m->Code & IECODE_UP_PREFIX);
++            if (ev.down)
++            {
++                struct InputEvent ie;
++                UBYTE buf[8];
++                memset(&ie, 0, sizeof ie);
++                ie.ie_Class = IECLASS_RAWKEY;
++                ie.ie_Code = m->Code;
++                ie.ie_Qualifier = m->Qualifier;
++                ie.ie_EventAddress = m->IAddress ? *(APTR*)m->IAddress : 0;
++                if (MapRawKey(&ie, (STRPTR)buf, sizeof buf, 0) == 1)
++                    ev.unicode = buf[0]; /* the keymap is Latin-1 */
++                ie.ie_Qualifier &= IEQUALIFIER_LSHIFT | IEQUALIFIER_RSHIFT | IEQUALIFIER_CAPSLOCK;
++                if (MapRawKey(&ie, (STRPTR)buf, sizeof buf, 0) == 1)
++                    ev.basechar = buf[0];
++            }
++            break;
++        }
++        case IDCMP_NEWSIZE:
++        case IDCMP_CHANGEWINDOW:
++            ev.type = m->Class == IDCMP_NEWSIZE ? QRXAROS_EV_RESIZE : QRXAROS_EV_MOVE;
++            client_rect(w, &ev.x, &ev.y, &ev.w, &ev.h);
++            break;
++        case IDCMP_CLOSEWINDOW:
++            ev.type = QRXAROS_EV_CLOSE;
++            break;
++        case IDCMP_ACTIVEWINDOW:
++            ev.type = QRXAROS_EV_ACTIVE;
++            break;
++        case IDCMP_INACTIVEWINDOW:
++            ev.type = QRXAROS_EV_INACTIVE;
++            break;
++        default:
++            return;
++    }
++    push(&ev);
++}
++
++static void* input_main(void* arg)
++{
++    (void)arg;
++    input_task = FindTask(0);
++    quit_signal = AllocSignal(-1);
++    shared_port = CreateMsgPort();
++    input_ready = 1;
++    if (!shared_port || quit_signal < 0)
++        return 0;
++    for (;;)
++    {
++        ULONG got = Wait((1UL << shared_port->mp_SigBit) | (1UL << quit_signal));
++        struct IntuiMessage* m;
++        int any = 0;
++        while ((m = (struct IntuiMessage*)GetMsg(shared_port)))
++        {
++            convert(m);
++            ReplyMsg(&m->ExecMessage);
++            any = 1;
++        }
++        if (any && wake_fn)
++            wake_fn(wake_arg);
++        if (got & (1UL << quit_signal))
++            break;
++    }
++    return 0;
++}
++
++int qrxaros_init(void (*wake)(void*), void* arg)
++{
++    IntuitionBase = (struct IntuitionBase*)OpenLibrary((CONST_STRPTR) "intuition.library", 39);
++    GfxBase = (struct GfxBase*)OpenLibrary((CONST_STRPTR) "graphics.library", 39);
++    CyberGfxBase = OpenLibrary((CONST_STRPTR) "cybergraphics.library", 41);
++    KeymapBase = OpenLibrary((CONST_STRPTR) "keymap.library", 37);
++    if (!IntuitionBase || !GfxBase || !CyberGfxBase || !KeymapBase)
++        return 0;
++    screen = LockPubScreen(0);
++    if (!screen)
++        return 0;
++    wake_fn = wake;
++    wake_arg = arg;
++    if (pthread_create(&input_thread, 0, input_main, 0) != 0)
++        return 0;
++    while (!input_ready)
++        sched_yield();
++    return shared_port != 0;
++}
++
++void qrxaros_exit(void)
++{
++    if (input_task && quit_signal >= 0)
++    {
++        Signal((struct Task*)input_task, 1UL << quit_signal);
++        pthread_join(input_thread, 0);
++    }
++    if (screen)
++        UnlockPubScreen(0, screen);
++}
++
++void qrxaros_workarea(long* x, long* y, long* w, long* h)
++{
++    long bar = screen->BarHeight + 1;
++    *x = 0;
++    *y = bar;
++    *w = screen->Width;
++    *h = screen->Height - bar;
++}
++
++int qrxaros_screen_depth(void)
++{
++    return (int)GetCyberMapAttr(screen->RastPort.BitMap, CYBRMATTR_DEPTH);
++}
++
++#define IDCMP_FLAGS                                                                               \
++    (IDCMP_MOUSEMOVE | IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY | IDCMP_NEWSIZE | IDCMP_CHANGEWINDOW     \
++     | IDCMP_CLOSEWINDOW | IDCMP_ACTIVEWINDOW | IDCMP_INACTIVEWINDOW)
++
++QrxArosWin* qrxaros_open(void* owner, long x, long y, long w, long h, int decorated, int activate,
++                         const char* title)
++{
++    QrxArosWin* qw = calloc(1, sizeof *qw);
++    long bl = 0, bt = 0;
++    if (!qw)
++        return 0;
++    if (decorated)
++    {
++        bl = screen->WBorLeft;
++        bt = screen->WBorTop + screen->Font->ta_YSize + 1;
++    }
++    qw->owner = owner;
++    qw->decorated = decorated;
++    qw->window = OpenWindowTags(
++        0, WA_PubScreen, (IPTR)screen, WA_Left, x - bl, WA_Top, y - bt, WA_InnerWidth, w,
++        WA_InnerHeight, h, WA_IDCMP, 0, WA_SmartRefresh, TRUE, WA_NoCareRefresh, TRUE,
++        WA_ReportMouse, TRUE, WA_RMBTrap, TRUE, WA_Activate, activate ? TRUE : FALSE,
++        WA_Borderless, decorated ? FALSE : TRUE, WA_DragBar, decorated ? TRUE : FALSE,
++        WA_DepthGadget, decorated ? TRUE : FALSE, WA_CloseGadget, decorated ? TRUE : FALSE,
++        WA_SizeGadget, decorated ? TRUE : FALSE, WA_SizeBBottom, decorated ? TRUE : FALSE,
++        WA_Title, (IPTR)(decorated ? title : 0), WA_MinWidth, 64, WA_MinHeight, 32, WA_MaxWidth,
++        ~0UL, WA_MaxHeight, ~0UL, TAG_DONE);
++    if (!qw->window)
++    {
++        free(qw);
++        return 0;
++    }
++    qw->window->UserData = (APTR)qw;
++    qw->window->UserPort = shared_port;
++    ModifyIDCMP(qw->window, IDCMP_FLAGS);
++    return qw;
++}
++
++/* the classic CloseWindowSafely: take this window's messages off the shared port first */
++void qrxaros_close(QrxArosWin* qw)
++{
++    struct IntuiMessage *m, *next;
++    if (!qw)
++        return;
++    Forbid();
++    for (m = (struct IntuiMessage*)shared_port->mp_MsgList.lh_Head;
++         (next = (struct IntuiMessage*)m->ExecMessage.mn_Node.ln_Succ); m = next)
++    {
++        if (m->IDCMPWindow == qw->window)
++        {
++            Remove(&m->ExecMessage.mn_Node);
++            ReplyMsg(&m->ExecMessage);
++        }
++    }
++    qw->window->UserPort = 0;
++    ModifyIDCMP(qw->window, 0);
++    Permit();
++    qw->window->UserData = 0;
++    CloseWindow(qw->window);
++    free(qw);
++}
++
++void qrxaros_set_title(QrxArosWin* qw, const char* title)
++{
++    static char keep[256];
++    if (!qw || !qw->decorated)
++        return;
++    /* Intuition keeps the pointer: one buffer per window would be better, the title of the
++       active document window is what matters */
++    strncpy(keep, title ? title : "", sizeof keep - 1);
++    SetWindowTitles(qw->window, (CONST_STRPTR)keep, (CONST_STRPTR)~0);
++}
++
++void qrxaros_set_possize(QrxArosWin* qw, long x, long y, long w, long h)
++{
++    struct Window* win;
++    if (!qw)
++        return;
++    win = qw->window;
++    ChangeWindowBox(win, x - win->BorderLeft, y - win->BorderTop,
++                    w + win->BorderLeft + win->BorderRight, h + win->BorderTop + win->BorderBottom);
++}
++
++void qrxaros_set_limits(QrxArosWin* qw, long minw, long minh, long maxw, long maxh)
++{
++    struct Window* win;
++    if (!qw)
++        return;
++    win = qw->window;
++    WindowLimits(win, minw > 0 ? minw + win->BorderLeft + win->BorderRight : 0,
++                 minh > 0 ? minh + win->BorderTop + win->BorderBottom : 0,
++                 maxw > 0 ? maxw + win->BorderLeft + win->BorderRight : ~0UL,
++                 maxh > 0 ? maxh + win->BorderTop + win->BorderBottom : ~0UL);
++}
++
++void qrxaros_to_front(QrxArosWin* qw, int activate)
++{
++    if (!qw)
++        return;
++    WindowToFront(qw->window);
++    if (activate)
++        ActivateWindow(qw->window);
++}
++
++void qrxaros_client_origin(QrxArosWin* qw, long* x, long* y)
++{
++    *x = qw->window->LeftEdge + qw->window->BorderLeft;
++    *y = qw->window->TopEdge + qw->window->BorderTop;
++}
++
++void qrxaros_blit(QrxArosWin* qw, const void* argb, size_t stride, long x, long y, long w, long h)
++{
++    struct Window* win;
++    long cw, ch;
++    if (!qw || w <= 0 || h <= 0)
++        return;
++    win = qw->window;
++    cw = win->Width - win->BorderLeft - win->BorderRight;
++    ch = win->Height - win->BorderTop - win->BorderBottom;
++    if (x < 0) { w += x; x = 0; }
++    if (y < 0) { h += y; y = 0; }
++    if (x + w > cw) w = cw - x;
++    if (y + h > ch) h = ch - y;
++    if (w <= 0 || h <= 0)
++        return;
++    WritePixelArray((APTR)argb, x, y, stride, win->RPort, win->BorderLeft + x, win->BorderTop + y,
++                    w, h, RECTFMT_ARGB);
++}
++
++void qrxaros_beep(void) { DisplayBeep(screen); }
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/vcl/aros/qrxaroswin.h b/vcl/aros/qrxaroswin.h
+new file mode 100644
+index 000000000..4fbcf84eb
+--- /dev/null
++++ b/vcl/aros/qrxaroswin.h
+@@ -0,0 +1,96 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This file is part of the LibreOffice project.
++ *
++ * This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
++ */
++
++/* The Intuition side of the QRX OS One 64 VCL plugin, in C: the AROS headers define macros
++   (SetPointer, CloseWindow, ...) that clash with VCL's C++ names, so arosinst.cxx only sees this
++   interface. One input task waits on the IDCMP port all windows share and queues the events;
++   the VCL main loop is woken through a callback and takes them with qrxaros_next_event. */
++
++#pragma once
++
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct QrxArosWin QrxArosWin;
++
++enum QrxArosEventType
++{
++    QRXAROS_EV_NONE,
++    QRXAROS_EV_MOUSEMOVE, /* x, y */
++    QRXAROS_EV_BUTTON, /* x, y, button (1 left, 2 right, 3 middle), down */
++    QRXAROS_EV_WHEEL, /* x, y, delta (+1 up/left, -1 down/right), horizontal */
++    QRXAROS_EV_KEY, /* rawkey (without the up bit), unicode (0 if none), down */
++    QRXAROS_EV_RESIZE, /* x, y, w, h: the client area on the screen */
++    QRXAROS_EV_MOVE, /* x, y, w, h */
++    QRXAROS_EV_CLOSE,
++    QRXAROS_EV_ACTIVE,
++    QRXAROS_EV_INACTIVE
++};
++
++/* IEQUALIFIER bits as VCL needs them */
++#define QRXAROS_QUAL_SHIFT 0x0001
++#define QRXAROS_QUAL_CTRL 0x0002
++#define QRXAROS_QUAL_ALT 0x0004
++#define QRXAROS_QUAL_AMIGA 0x0008
++#define QRXAROS_QUAL_LBUTTON 0x0010
++#define QRXAROS_QUAL_RBUTTON 0x0020
++#define QRXAROS_QUAL_MBUTTON 0x0040
++#define QRXAROS_QUAL_REPEAT 0x0080
++
++typedef struct QrxArosEvent
++{
++    int type;
++    void* owner; /* the owner given to qrxaros_open */
++    long x, y, w, h;
++    int button, down, delta, horizontal;
++    unsigned int rawkey;
++    unsigned int unicode; /* the character with all qualifiers (Latin-1), 0 if none */
++    unsigned int basechar; /* the character with Shift only: the key for shortcuts */
++    unsigned int qualifiers;
++    unsigned long long time_ms;
++} QrxArosEvent;
++
++/* Opens intuition, graphics, cybergraphics and keymap, starts the input task. wake is called
++   from the input task after it has queued events. Returns 0 on failure. */
++int qrxaros_init(void (*wake)(void*), void* wake_arg);
++void qrxaros_exit(void);
++
++/* The work area of the public screen (below its title bar), and its depth. */
++void qrxaros_workarea(long* x, long* y, long* w, long* h);
++int qrxaros_screen_depth(void);
++
++/* A window whose client area is x, y, w, h on the screen. decorated: title bar, close, depth
++   and size gadgets; otherwise a borderless window (menus, tooltips, popups). */
++QrxArosWin* qrxaros_open(void* owner, long x, long y, long w, long h, int decorated, int activate,
++                         const char* title_latin1);
++void qrxaros_close(QrxArosWin* win);
++void qrxaros_set_title(QrxArosWin* win, const char* title_latin1);
++void qrxaros_set_possize(QrxArosWin* win, long x, long y, long w, long h);
++void qrxaros_set_limits(QrxArosWin* win, long minw, long minh, long maxw, long maxh);
++void qrxaros_to_front(QrxArosWin* win, int activate);
++void qrxaros_client_origin(QrxArosWin* win, long* x, long* y);
++
++/* Copies a rectangle of a 32-bit ARGB (big endian, cairo's ARGB32 on m68k64) buffer into the
++   client area, at the same position. */
++void qrxaros_blit(QrxArosWin* win, const void* argb, size_t stride, long x, long y, long w,
++                  long h);
++
++void qrxaros_beep(void);
++
++/* Takes the next queued event; returns 0 when there is none. */
++int qrxaros_next_event(QrxArosEvent* ev);
++
++#ifdef __cplusplus
++}
++#endif
++
++/* vim:set shiftwidth=4 softtabstop=4 expandtab: */
+diff --git a/vcl/headless/svpinst.cxx b/vcl/headless/svpinst.cxx
+index 33f2ba9f8..5a7beb524 100644
+--- a/vcl/headless/svpinst.cxx
++++ b/vcl/headless/svpinst.cxx
+@@ -96,7 +96,7 @@ SvpSalInstance::SvpSalInstance(std::unique_ptr<SalYieldMutex> pMutex, SalData* p
+     m_MainThread = osl::Thread::getCurrentIdentifier();
+     if( s_pDefaultInstance == nullptr )
+         s_pDefaultInstance = this;
+-#if !defined(ANDROID) && !defined(IOS) && !defined(__EMSCRIPTEN__) && !defined(_WIN32)
++#if !defined(ANDROID) && !defined(IOS) && !defined(__EMSCRIPTEN__) && !defined(_WIN32) && !defined(__AROS__)
+     pthread_atfork(nullptr, nullptr, atfork_child);
+ #endif
+ #if defined __EMSCRIPTEN__
+diff --git a/vcl/inc/headless/svpframe.hxx b/vcl/inc/headless/svpframe.hxx
+index 5749ae787..955f49bb7 100644
+--- a/vcl/inc/headless/svpframe.hxx
++++ b/vcl/inc/headless/svpframe.hxx
+@@ -64,6 +64,10 @@ public:
+ 
+     void GetFocus();
+     void LoseFocus();
++#ifndef IOS
++    // QRX OS One 64 (vcl/aros): the plugin shows this image in an Intuition window
++    cairo_surface_t* getSurface() const { return m_pSurface; }
++#endif
+     void PostPaint() const;
+ 
+     const OUString& title() const { return m_sTitle; }
+diff --git a/vcl/unx/generic/printer/printerinfomanager.cxx b/vcl/unx/generic/printer/printerinfomanager.cxx
+index ff6970723..457bc1c30 100644
+--- a/vcl/unx/generic/printer/printerinfomanager.cxx
++++ b/vcl/unx/generic/printer/printerinfomanager.cxx
+@@ -834,6 +834,12 @@ void SystemQueueInfo::run()
+     char pBuffer[1024];
+     std::vector< OString > aLines;
+ 
++#ifdef __AROS__
++    // QRX OS One 64: no Unix print queues (lpstat, lpq) and no pclose() in AROS's C library: the
++    // unimplemented call aborted soffice.bin. The queue list stays empty.
++    (void)pBuffer;
++    return;
++#endif
+     /* Discover which command we can use to get a list of all printer queues */
+     for(const auto & rParm : aParms)
+     {
+diff --git a/vcl/vcl.common.component.aros b/vcl/vcl.common.component.aros
+new file mode 100644
+index 000000000..6f03bb105
+--- /dev/null
++++ b/vcl/vcl.common.component.aros
+@@ -0,0 +1,9 @@
++# This file is part of the LibreOffice project.
++#
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this
++# file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++com.sun.star.datatransfer.VCLGenericClipboard
++com.sun.star.frame.VCLSessionManagerClient
++vcl::FontIdentificator
+diff --git a/xmlsecurity/Library_xmlsecurity.mk b/xmlsecurity/Library_xmlsecurity.mk
+index 8507b4bab..00c7ce3d8 100644
+--- a/xmlsecurity/Library_xmlsecurity.mk
++++ b/xmlsecurity/Library_xmlsecurity.mk
+@@ -44,7 +44,7 @@ $(eval $(call gb_Library_use_libraries,xmlsecurity,\
+ 	vcl \
+ 	xo \
+ 	i18nlangtag \
+-	xsec_xmlsec \
++	$(if $(ENABLE_NSS)$(ENABLE_OPENSSL),xsec_xmlsec) \
+ ))
+ 
+ $(eval $(call gb_Library_add_exception_objects,xmlsecurity,\

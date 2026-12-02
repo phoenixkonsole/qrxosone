@@ -1,0 +1,22 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/librsvg.pc.in b/librsvg.pc.in
+--- a/librsvg.pc.in	2017-10-03 17:53:58.000000000 +0000
++++ b/librsvg.pc.in	2026-11-28 23:25:32.511782075 +0000
+@@ -10,6 +10,6 @@
+ Description: library that renders svg files
+ Version: @VERSION@
+ Requires: glib-2.0 gio-2.0 gdk-pixbuf-2.0 cairo
+-Requires.private:
++Requires.private: libcroco-0.6 libxml-2.0 pangocairo pangoft2   # QRX OS One 64: for static linking
+ Libs: -L${libdir} -lrsvg-@RSVG_API_MAJOR_VERSION@ -lm
+ Cflags: -I${includedir}/librsvg-@RSVG_API_VERSION@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/rsvg-private.h b/rsvg-private.h
+--- a/rsvg-private.h	2017-12-05 14:10:05.000000000 +0000
++++ b/rsvg-private.h	2026-11-28 23:19:11.999571574 +0000
+@@ -32,6 +32,7 @@
+ #include "rsvg.h"
+ 
+ #include <libxml/SAX.h>
++#include <libxml/parser.h>   /* libxml2 2.13+ no longer pulls this in through SAX.h */
+ #include <libxml/xmlmemory.h>
+ #include <pango/pango.h>
+ #include <glib.h>

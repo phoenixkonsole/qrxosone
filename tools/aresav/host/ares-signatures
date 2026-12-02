@@ -1,0 +1,90 @@
+#!/bin/sh
+# ARES AV's signature downloads, host side: ARES AV (QRX OS One 64) calls this through the engine's
+# host control service (door service 11, /qrx/netctl ares-...), as Aura does for its models
+# (tools/llama/host/aura-models). Answers are plain text, one line. Runs with BusyBox only
+# (wget or curl, nslookup, head, cut).
+#
+#   ares-update     checks the published versions and downloads in the background what is newer:
+#                   main.cvd, daily.cvd, bytecode.cvd; answers "started" or "current"
+#   ares-status     loading <file> <bytes so far> | done | current | failed <message>
+#   ares-dir        the signature folder on the host
+#
+# The folder is $QRX_ARES_DB (default: next to the App Store's folder, ARES/Signatures in
+# QRX OS One 64's system directory, which the system sees as SYS:ARES/Signatures).
+# QRX_ARES_MIRROR=URL takes the files from URL/<file> (a private mirror, cvdupdate, tests).
+#
+# Trust: the databases are signed by Cisco Talos (RSA, and .sign files from ClamAV 1.5 on); libclamav
+# in the guest checks the signature of every file when it loads it and refuses a changed one. This
+# script only fetches. Versions come from the DNS record current.cvd.clamav.net as for freshclam;
+# without DNS a file is fetched again only after 12 hours. ClamAV's mirror asks clients not to
+# check more often than once an hour: a newer check is answered with "current".
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+if [ -n "$QRX_ARES_DB" ]; then DIR=$QRX_ARES_DB
+elif [ -n "$QRX_APPS_DIR" ]; then DIR=${QRX_APPS_DIR%/*}/ARES/Signatures
+else DIR=/data/qrx64/ARES/Signatures; fi
+URL=${QRX_ARES_MIRROR:-https://database.clamav.net}
+WORK=$DIR/.ares
+UA="ARES-AV/1.0 (QRX OS One 64; libclamav 1.5.4)"
+cmd=$1; shift 2>/dev/null
+
+status() { printf '%s\n' "$*" > "$WORK/status"; }
+fetch() {    # url file
+    if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 2 -A "$UA" -o "$2" "$1"
+    else wget -q -T 60 -U "$UA" -O "$2" "$1"; fi
+}
+local_version() {   # file: the version in the CVD header "ClamAV-VDB:time:version:sigs:..."
+    [ -f "$1" ] || { echo 0; return; }
+    v=$(head -c 512 "$1" | cut -d: -f3 | tr -cd 0-9)
+    echo "${v:-0}"
+}
+remote_versions() { # "main daily bytecode" from the TXT record, empty without DNS
+    t=$(nslookup -type=TXT current.cvd.clamav.net 2>/dev/null | grep -o '"[^"]*"' | head -1 | tr -d '"')
+    [ -n "$t" ] && echo "$t" | awk -F: '{ print $2, $3, $8 }'
+}
+
+mkdir -p "$WORK" 2>/dev/null || { echo "no signature folder"; exit 1; }
+case "$cmd" in
+ares-dir) echo "$DIR" ;;
+ares-status)
+    if [ -f "$WORK/status" ]; then cat "$WORK/status"; else echo current; fi ;;
+ares-update)
+    if [ -f "$WORK/pid" ] && kill -0 "$(cat "$WORK/pid")" 2>/dev/null; then echo started; exit 0; fi
+    now=$(date +%s); last=$(cat "$WORK/last" 2>/dev/null || echo 0)
+    if [ -z "$QRX_ARES_MIRROR" ] && [ $((now - last)) -lt 3600 ] && [ -f "$DIR/daily.cvd" ]; then
+        status current; echo current; exit 0
+    fi
+    echo "$now" > "$WORK/last"
+    status loading checking 0
+    (
+        set -- $(remote_versions)
+        rm_main=${1:-}; rm_daily=${2:-}; rm_bc=${3:-}
+        got=0
+        for db in main daily bytecode; do
+            f=$db.cvd
+            eval want=\$rm_$( [ $db = bytecode ] && echo bc || echo $db )
+            have=$(local_version "$DIR/$f")
+            if [ -n "$want" ] && [ "$have" -ge "$want" ] 2>/dev/null; then continue; fi
+            if [ -z "$want" ] && [ -f "$DIR/$f" ] && [ $(( $(date +%s) - $(date -r "$DIR/$f" +%s 2>/dev/null || echo 0) )) -lt 43200 ]; then continue; fi
+            status loading "$f" 0
+            ( while sleep 1; do [ -f "$WORK/$f.part" ] && status loading "$f" "$(wc -c < "$WORK/$f.part")"; done ) &
+            mon=$!
+            if fetch "$URL/$f" "$WORK/$f.part"; then
+                kill $mon 2>/dev/null
+                if [ "$(head -c 11 "$WORK/$f.part")" != "ClamAV-VDB:" ]; then status failed "$f: not a ClamAV database"; rm -f "$WORK/$f.part"; exit 1; fi
+                # ClamAV 1.5 signs databases also in .cvd.sign files; the engine uses them when they are there
+                fetch "$URL/$f.sign" "$WORK/$f.sign.part" 2>/dev/null && mv -f "$WORK/$f.sign.part" "$DIR/$f.sign" || rm -f "$WORK/$f.sign.part"
+                [ -f "$DIR/$f" ] && mv -f "$DIR/$f" "$WORK/$f.old"
+                mv -f "$WORK/$f.part" "$DIR/$f"
+                got=1
+            else
+                kill $mon 2>/dev/null
+                rm -f "$WORK/$f.part"
+                status failed "$f: download failed"; exit 1
+            fi
+        done
+        if [ $got = 1 ]; then status done; else status current; fi
+    ) > /dev/null 2>&1 &
+    echo $! > "$WORK/pid"
+    echo started ;;
+*) echo "unknown command"; exit 2 ;;
+esac

@@ -1,0 +1,50 @@
+{
+	"folderUri": "${FOLDER_URI}",
+	"additionalBuiltinExtensions": [
+		{ "scheme": "http", "authority": "127.0.0.1:${PORT}", "path": "/ext/${TOKEN}/qrx-host" }
+	],
+	"enableWorkspaceTrust": false,
+	"callbackRoute": "/callback",
+	"windowIndicator": { "label": "$(vm) QRX OS One", "tooltip": "Code - OSS ${VERSION} on QRX OS One 64" },
+	"productConfiguration": {
+		"webviewContentExternalBaseUrlTemplate": "http://127.0.0.1:${PORT}/static/${STATIC}/out/vs/workbench/contrib/webview/browser/pre/",
+		"extensionEnabledApiProposals": {
+			"qrx.qrx-host": ["fileSearchProvider2", "textSearchProvider2", "textSearchComplete2"]
+		}
+	},
+	"configurationDefaults": {
+		"workbench.reduceMotion": "on",
+		"workbench.startupEditor": "none",
+		"workbench.tips.enabled": false,
+		"workbench.enableExperiments": false,
+		"workbench.list.smoothScrolling": false,
+		"workbench.welcomePage.walkthroughs.openOnInstall": false,
+		"workbench.colorTheme": "Default Dark Modern",
+		"editor.smoothScrolling": false,
+		"editor.cursorSmoothCaretAnimation": "off",
+		"editor.cursorBlinking": "solid",
+		"editor.minimap.enabled": false,
+		"editor.stickyScroll.enabled": false,
+		"editor.codeLens": false,
+		"editor.semanticHighlighting.enabled": false,
+		"editor.bracketPairColorization.enabled": false,
+		"editor.experimental.asyncTokenization": true,
+		"editor.hover.delay": 600,
+		"editor.quickSuggestionsDelay": 150,
+		"editor.wordBasedSuggestions": "currentDocument",
+		"editor.accessibilitySupport": "off",
+		"terminal.integrated.smoothScrolling": false,
+		"terminal.integrated.gpuAcceleration": "off",
+		"terminal.integrated.defaultProfile.linux": "QRX Shell",
+		"search.followSymlinks": false,
+		"search.searchOnType": false,
+		"files.watcherExclude": { "**/.git/**": true, "**/node_modules/**": true, "**/.hg/**": true },
+		"typescript.tsserver.web.projectWideIntellisense.enabled": false,
+		"telemetry.telemetryLevel": "off",
+		"update.mode": "none",
+		"extensions.autoCheckUpdates": false,
+		"extensions.autoUpdate": false,
+		"chat.disableAIFeatures": true,
+		"chat.commandCenter.enabled": false
+	}
+}

@@ -17,7 +17,7 @@
 #define UNUSED (void)w; (void)a
 
 static const char *known_dlls[] = { "lz32", "dsetup", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", NULL };
-#define QW_NKNOWN 27
+#define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
 #define QW_MODBASE 0x7E000000u
 
 static double argd(qwin *w, uint32_t addr) { uint64_t u = (uint64_t)RD32(addr) | ((uint64_t)RD32(addr + 4) << 32); double d; memcpy(&d, &u, 8); return d; }
@@ -261,10 +261,38 @@ static int fmt_to(qwin *w, uint32_t dst, int max, int dwide, uint32_t fmt, int f
 /* ====================================================================== msvcrt */
 static uint32_t g_iob, g_wcmdln, g_acmdln, g_winitenv, g_initenv, g_fmode, g_commode, g_errno, g_argc, g_wargv, g_argv;
 
+/* Windows starts a program with its full path as argv[0]; programs strip the name at the last
+ * backslash to find their folder ("3dmark.exe" alone would give "3dmark.exe\\3dmark.ras"). */
+static void fix_argv0(qwin *w)
+{
+    static int done;
+    char full[300], rest[1100];
+    wchar16 *s = w->cmdline;
+    int i, e, L;
+    if (done) return;
+    done = 1;
+    if (s[0] != '"') return;
+    for (e = 1; s[e] && s[e] != '"'; e++) if (s[e] == '\\' || s[e] == ':' || s[e] == '/') return;
+    if (s[e] != '"') return;
+    qw_fs_cwd_win(w, full, sizeof(full));          /* settles exe_win */
+    if (w->exe_win[0]) snprintf(full, sizeof(full), "%s", w->exe_win);
+    else {
+        const char *b = strrchr(w->exe_path, '/');
+        snprintf(full, sizeof(full), "C:\\%s", b ? b + 1 : w->exe_path);
+    }
+    for (i = e + 1, L = 0; s[i] && L < (int)sizeof(rest) - 1; i++) rest[L++] = (char)s[i];
+    rest[L] = 0;
+    {   char cl[1500];
+        snprintf(cl, sizeof(cl), "\"%s\"%s", full, rest);
+        a2w(w->cmdline, cl, 512);
+    }
+}
+
 uint32_t qw_data_import(qwin *w, const char *dll, const char *name)
 {
     (void)dll;
     if (!strcmp(name, "_iob")) { if (!g_iob) g_iob = qw_data(w, 32 * 20); return g_iob; }
+    if (!strcmp(name, "_wcmdln") || !strcmp(name, "_acmdln")) fix_argv0(w);
     if (!strcmp(name, "_wcmdln")) {
         if (!g_wcmdln) { uint32_t s = qw_data(w, 1024); qw_wr_wstr(w, s, w->cmdline, 512); g_wcmdln = qw_data(w, 4); WR32(g_wcmdln, s); }
         return g_wcmdln;
@@ -287,7 +315,9 @@ uint32_t qw_data_import(qwin *w, const char *dll, const char *name)
 static void build_args(qwin *w)
 {
     /* split the wide command line into argv (wide + narrow) */
-    wchar16 *s = w->cmdline;
+    wchar16 *s;
+    fix_argv0(w);
+    s = w->cmdline;
     uint32_t wv, av, i = 0, n = 0;
     uint32_t parts[32][2];
     int k = 0;
@@ -483,6 +513,35 @@ FN(m_errno) { if (!g_errno) g_errno = qw_data(w, 4); UNUSED; return g_errno; }
 FN(m_p_fmode) { return qw_data_import(w, 0, "_fmode"); (void)a; }
 FN(m_p_initenv) { return qw_data_import(w, 0, "__initenv"); (void)a; }
 FN(m_p_mb_cur_max) { return qw_data_import(w, 0, "__mb_cur_max"); (void)a; }
+/* MinGW's runtime asks for it with GetProcAddress and calls what it gets (GLQuake, any newer MinGW
+   program): the ANSI code page of the C locale */
+FN(m_lc_codepage_func) { (void)w; (void)a; return 1252; }
+void qw_api_jump(void);
+/* setjmp/longjmp with MSVCRT's _JUMP_BUFFER: Ebp, Ebx, Edi, Esi, Esp, Eip, Registration (FS:[0]),
+   TryLevel ... The call itself is cdecl: Esp is the caller's stack after the return, Eip the return
+   address. longjmp puts all of it back and returns val (1 for 0) from the setjmp. Quake's Host_Frame
+   and every program with C error recovery use them. */
+FN(m_setjmp) {
+    x86cpu *c = C;
+    uint32_t sp = c->r[X86_ESP], jb = a[0];
+    (void)w;
+    WR32(jb, c->r[X86_EBP]); WR32(jb + 4, c->r[X86_EBX]); WR32(jb + 8, c->r[X86_EDI]); WR32(jb + 12, c->r[X86_ESI]);
+    WR32(jb + 16, sp + 4); WR32(jb + 20, RD32(sp));
+    WR32(jb + 24, c->sbase[X86_FS] ? RD32(c->sbase[X86_FS]) : 0); WR32(jb + 28, 0xFFFFFFFFu);
+    return 0;
+}
+FN(m_longjmp) {
+    x86cpu *c = C;
+    uint32_t jb = a[0], val = a[1] ? a[1] : 1u;
+    (void)w;
+    c->r[X86_EBP] = RD32(jb); c->r[X86_EBX] = RD32(jb + 4); c->r[X86_EDI] = RD32(jb + 8); c->r[X86_ESI] = RD32(jb + 12);
+    c->r[X86_ESP] = RD32(jb + 16);
+    if (c->sbase[X86_FS] && RD32(jb + 24)) WR32(c->sbase[X86_FS], RD32(jb + 24));   /* the SEH chain as at setjmp */
+    c->r[X86_EAX] = val;
+    c->eip = RD32(jb + 20);
+    qw_api_jump();
+    return val;
+}
 FN(m_islower) { UNUSED; return (uint32_t)islower((int)(a[0] & 0xFF)); }
 FN(m_isupper) { UNUSED; return (uint32_t)isupper((int)(a[0] & 0xFF)); }
 FN(m_get_osfhandle) { UNUSED; return a[0]; }
@@ -507,20 +566,83 @@ FN(k_one) { UNUSED; return 1; }
 FN(k_zero) { UNUSED; return 0; }
 FN(k_GetTickCount) { UNUSED; return (uint32_t)w->be->now(w); }
 FN(k_Sleep) { (void)a; if (w->be->wait) { qevent ev; (void)ev; } return 0; }
-FN(k_QueryPerformanceCounter) { uint64_t t = w->be->now(w) * 1000u; WR32(a[0], (uint32_t)t); WR32(a[0] + 4, (uint32_t)(t >> 32)); return 1; }
+/* Microseconds. The clock only knows milliseconds, so within one the instructions run since it
+   began fill in the rest (10 per microsecond, the headless clock's ratio), and every call is
+   later than the one before, as on a real PC. */
+uint64_t qw_time_us(qwin *w)
+{
+    static uint64_t last, ms_seen, ic_base;
+    uint64_t ms = w->be->now(w), ic = x86_icount(C), sub, t;
+    if (ms != ms_seen) { ms_seen = ms; ic_base = ic; }
+    sub = (ic - ic_base) / 10u;
+    if (sub > 999u) sub = 999u;
+    t = ms * 1000u + sub;
+    if (t <= last) t = last + 1u;
+    last = t;
+    return t;
+}
+/* RDTSC of a 200 MHz Pentium on that clock. Counting executed instructions instead stood still
+   while every thread waited and the clock jumped: Rogue Squadron timed 50 ms timers with it,
+   measured 0 MHz and divided its frame time by that. */
+uint64_t qw_tsc(x86cpu *c) { return qw_time_us((qwin *)c->user) * 200u; }
+FN(k_QueryPerformanceCounter) { uint64_t t = qw_time_us(w); WR32(a[0], (uint32_t)t); WR32(a[0] + 4, (uint32_t)(t >> 32)); return 1; }
 FN(k_QueryPerformanceFrequency) { WR32(a[0], 1000000u); WR32(a[0] + 4, 0); return 1; }
 FN(k_GetSystemTimeAsFileTime) {
-    uint64_t ft = ((uint64_t)time(NULL) + 11644473600ull) * 10000000ull;
+    uint64_t ft = qw_wall_ft(w);
     WR32(a[0], (uint32_t)ft); WR32(a[0] + 4, (uint32_t)(ft >> 32)); return 0;
+}
+/* Wall clock as the program sees it: the host's time when it first asks, then advancing with
+   the program clock (virtual or real). GetSystemTime and its FILETIME stay consistent with
+   timeGetTime and QueryPerformanceCounter; 3DMark2001 checks each test's duration against it. */
+uint64_t qw_wall_ft(qwin *w)
+{
+    static int have;
+    static uint64_t host0, prog0;
+    if (!have) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        host0 = ((uint64_t)tv.tv_sec + 11644473600ull) * 10000000ull + (uint64_t)tv.tv_usec * 10u;
+        prog0 = qw_time_us(w);
+        have = 1;
+    }
+    return host0 + (qw_time_us(w) - prog0) * 10u;
+}
+/* FILETIME <-> SYSTEMTIME (UTC, proleptic Gregorian, days counted from 1601-01-01) */
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d);   /* below, with the CRT time functions */
+void qw_ft_to_st(qwin *w, uint64_t ft, uint32_t p)
+{
+    int64_t s = (int64_t)(ft / 10000000ull) - 11644473600ll, days = s >= 0 ? s / 86400 : (s - 86399) / 86400, z, era;
+    unsigned doe, yoe, doy, mp, sec = (unsigned)(s - days * 86400);
+    int y, m, dd;
+    z = days + 719468; era = (z >= 0 ? z : z - 146096) / 146097;
+    doe = (unsigned)(z - era * 146097); yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    y = (int)(yoe + era * 400); doy = doe - (365 * yoe + yoe / 4 - yoe / 100); mp = (5 * doy + 2) / 153;
+    dd = (int)(doy - (153 * mp + 2) / 5 + 1); m = (int)(mp < 10 ? mp + 3 : mp - 9); y += m <= 2;
+    x86_wr16(C, p, (uint16_t)y); x86_wr16(C, p + 2, (uint16_t)m);
+    x86_wr16(C, p + 4, (uint16_t)(((days % 7) + 11) % 7));                /* 1970-01-01 was a Thursday */
+    x86_wr16(C, p + 6, (uint16_t)dd); x86_wr16(C, p + 8, (uint16_t)(sec / 3600)); x86_wr16(C, p + 10, (uint16_t)(sec / 60 % 60));
+    x86_wr16(C, p + 12, (uint16_t)(sec % 60)); x86_wr16(C, p + 14, (uint16_t)(ft / 10000u % 1000u));
+}
+int qw_st_to_ft(qwin *w, uint32_t p, uint64_t *ft)
+{
+    int y = x86_rd16(C, p), m = x86_rd16(C, p + 2), d = x86_rd16(C, p + 6);
+    int64_t s;
+    if (y < 1601 || m < 1 || m > 12 || d < 1 || d > 31) return 0;
+    s = days_from_civil(y, (unsigned)m, (unsigned)d) * 86400 + x86_rd16(C, p + 8) * 3600 + x86_rd16(C, p + 10) * 60 + x86_rd16(C, p + 12);
+    *ft = (uint64_t)(s + 11644473600ll) * 10000000ull + (uint64_t)x86_rd16(C, p + 14) * 10000u;
+    return 1;
 }
 static void systime(qwin *w, uint32_t p, int local)
 {
-    time_t t = time(NULL);
-    struct tm tmv, *tm = local ? localtime_r(&t, &tmv) : gmtime_r(&t, &tmv);
-    x86_wr16(C, p, (uint16_t)(tm->tm_year + 1900)); x86_wr16(C, p + 2, (uint16_t)(tm->tm_mon + 1));
-    x86_wr16(C, p + 4, (uint16_t)tm->tm_wday); x86_wr16(C, p + 6, (uint16_t)tm->tm_mday);
-    x86_wr16(C, p + 8, (uint16_t)tm->tm_hour); x86_wr16(C, p + 10, (uint16_t)tm->tm_min);
-    x86_wr16(C, p + 12, (uint16_t)tm->tm_sec); x86_wr16(C, p + 14, (uint16_t)(w->be->now(w) % 1000));
+    uint64_t ft = qw_wall_ft(w);
+    if (local) {
+        time_t t = (time_t)(ft / 10000000ull - 11644473600ull);
+        struct tm g;
+        gmtime_r(&t, &g);
+        g.tm_isdst = -1;
+        ft += (uint64_t)(int64_t)(t - mktime(&g)) * 10000000ull;          /* local offset, no tm_gmtoff */
+    }
+    qw_ft_to_st(w, ft, p);
 }
 FN(k_GetLocalTime) { systime(w, a[0], 1); return 0; }
 FN(k_GetSystemTime) { systime(w, a[0], 0); return 0; }
@@ -568,10 +690,17 @@ static uint32_t module_handle(qwin *w, const char *n, int load)
     if (load) { qw_log(w, "LoadLibrary(%s): not available in QRX (program continues without it)", n); w->last_error = 126; }
     return 0;
 }
+/* qrx-win64: the HLE DLL behind a pseudo module handle */
+const char *qw_hle_module_name(qwin *w, uint32_t h)
+{
+    uint32_t idx = (h - QW_MODBASE) / 0x10000u;
+    (void)w;
+    return h >= QW_MODBASE && idx < QW_NKNOWN && !((h - QW_MODBASE) & 0xFFFFu) ? known_dlls[idx] : NULL;
+}
 FN(k_GetModuleHandleA) { char n[64]; if (!a[0]) return w->image_base; qw_rd_str(w, a[0], n, 64); return module_handle(w, n, 0); }
 FN(k_GetModuleHandleW) { wchar16 t[64]; char n[64]; if (!a[0]) return w->image_base; qw_rd_wstr(w, a[0], t, 64); w2a(n, t, 64); return module_handle(w, n, 0); }
-FN(k_LoadLibraryA) { char n[128]; qw_rd_str(w, a[0], n, 128); return module_handle(w, n, 1); }
-FN(k_LoadLibraryW) { wchar16 t[128]; char n[128]; qw_rd_wstr(w, a[0], t, 128); w2a(n, t, 128); return module_handle(w, n, 1); }
+FN(k_LoadLibraryA) { char n[300]; qw_rd_str(w, a[0], n, 300); return module_handle(w, n, 1); }
+FN(k_LoadLibraryW) { wchar16 t[300]; char n[300]; qw_rd_wstr(w, a[0], t, 300); w2a(n, t, 300); return module_handle(w, n, 1); }
 FN(k_QrxLauncherPlay) { UNUSED; return 1; }
 FN(k_GetProcAddress) {
     char n[96];
@@ -591,24 +720,34 @@ FN(k_GetProcAddress) {
     qw_rd_str(w, a[1], n, 64);
     e = qw_find_hle(known_dlls[idx], n);
     if (!e && qw_host_has(w, n)) return qw_thunk(w, known_dlls[idx], n);
+    /* data exports too (msvcrt's __lc_codepage, _iob ...), as an import would get them */
+    if (!e) { uint32_t d = qw_data_import(w, known_dlls[idx], n); if (d) return d; }
     if (!e) { if (w->verbose) qw_log(w, "GetProcAddress(%s, %s): not implemented", known_dlls[idx], n); return 0; }
     return qw_thunk(w, known_dlls[idx], n);
 }
+/* the Windows path of a module: the program, a DLL by the path it was loaded with, an HLE DLL
+   in the system folder */
+static void module_path(qwin *w, uint32_t h, char *p, size_t n)
+{
+    const char *b = strrchr(w->exe_path, '/'), *hn;
+    qmod *m = h && h != w->image_base ? pe_find_module(w, h) : NULL;
+    if (m && m->win[0]) { snprintf(p, n, "%s", m->win); return; }
+    hn = h && h != w->image_base ? qw_hle_module_name(w, h) : NULL;
+    if (hn) { snprintf(p, n, "C:\\WINDOWS\\SYSTEM\\%s.dll", hn); return; }
+    if (w->exe_win[0]) snprintf(p, n, "%s", w->exe_win);
+    else snprintf(p, n, "C:\\%s", b ? b + 1 : w->exe_path);
+}
 FN(k_GetModuleFileNameW) {
-    const char *b = strrchr(w->exe_path, '/');
     char p[300]; wchar16 t[300];
     int n;
-    if (w->exe_win[0]) snprintf(p, sizeof(p), "%s", w->exe_win);
-    else snprintf(p, sizeof(p), "C:\\%s", b ? b + 1 : w->exe_path);
+    module_path(w, a[0], p, sizeof(p));
     a2w(t, p, 300);
     n = qw_wr_wstr(w, a[1], t, (int)a[2]);
     return (uint32_t)n;
 }
 FN(k_GetModuleFileNameA) {
-    const char *b = strrchr(w->exe_path, '/');
     char p[300]; uint32_t i;
-    if (w->exe_win[0]) snprintf(p, sizeof(p), "%s", w->exe_win);
-    else snprintf(p, sizeof(p), "C:\\%s", b ? b + 1 : w->exe_path);
+    module_path(w, a[0], p, sizeof(p));
     for (i = 0; p[i] && i + 1 < a[2]; i++) x86_wr8(C, a[1] + i, (uint8_t)p[i]);
     if (a[2]) x86_wr8(C, a[1] + i, 0);
     return i;
@@ -963,6 +1102,24 @@ FN(m_EH_prolog) {
 FN(k_RaiseException) {
     x86cpu *c = &w->cpu;
     uint32_t sp = c->r[X86_ESP], rec = (sp - SEH_RESERVE) & ~3u, ctx = rec + SEH_CTX, n = a[2] > 15u ? 15u : a[2], i;
+    if (w->verbose && a[0] == 0xE06D7363u && n >= 3) {
+        /* a C++ throw: [1] the object, [2] its ThrowInfo -> catchable types -> type name */
+        uint32_t obj = RD32(a[3] + 4), ti = RD32(a[3] + 8), cta = ti ? RD32(ti + 12) : 0;
+        uint32_t ct = cta ? RD32(cta + 4) : 0, td = ct ? RD32(ct + 4) : 0;
+        char tn[64] = "?", os[64] = "";
+        if (td) qw_rd_str(w, td + 8, tn, sizeof(tn));
+        if (obj) {
+            /* a thrown pointer (".PAV..."): the first text in the object it points to */
+            uint32_t p0 = RD32(obj), k;
+            if (tn[0] == '.' && tn[1] == 'P' && p0 > 0x10000u)
+                for (k = 4; k < 0x240; k++) {
+                    uint8_t ch = (uint8_t)x86_rd8(C, p0 + k);
+                    if (ch >= 32 && ch < 127 && x86_rd8(C, p0 + k + 1) >= 32 && x86_rd8(C, p0 + k + 2) >= 32) { qw_rd_str(w, p0 + k, os, sizeof(os)); break; }
+                }
+        }
+        qw_log(w, "C++ throw %s from %08x (object %08x: %08x %08x \"%s\")", tn, RD32(c->r[X86_EBP] + 4), obj,
+               obj ? RD32(obj) : 0, obj ? RD32(obj + 4) : 0, os);
+    }
     for (i = 0; i < SEH_BLOCK; i += 4) WR32(rec + i, 0);
     WR32(rec, a[0]); WR32(rec + 4, a[1] & 1u); WR32(rec + 12, RD32(sp)); WR32(rec + 16, n);
     for (i = 0; i < n; i++) WR32(rec + 20 + i * 4, RD32(a[3] + i * 4));
@@ -975,6 +1132,36 @@ FN(k_RaiseException) {
     seh_dispatch(w, rec, RD32(qw_thread_current_teb()));
     qw_api_jump();
     return 0;
+}
+
+/* A fault of the CPU (an access to unmapped memory, a division by zero) goes to the program's
+   exception handlers as on Windows, when it has any. Hellbender and Monster Truck Madness probe the
+   VGA window at 0xA0000 inside __try and take the __except branch on NT. 1: dispatched. */
+int qw_seh_cpu_fault(qwin *w)
+{
+    x86cpu *c = &w->cpu;
+    uint32_t teb = qw_thread_current_teb(), head, sp, rec, ctx, code, i;
+    if (!teb || (c->fault != X86_FAULT_PAGE && c->fault != X86_FAULT_DE)) return 0;
+    head = RD32(teb);
+    if (!head || head == SEH_NONE) return 0;
+    code = c->fault == X86_FAULT_PAGE ? 0xC0000005u : 0xC0000094u;   /* ACCESS_VIOLATION, INT_DIVIDE_BY_ZERO */
+    sp = c->r[X86_ESP];
+    rec = (sp - SEH_RESERVE) & ~3u; ctx = rec + SEH_CTX;
+    if (!x86_is_mapped(c, rec) || !x86_is_mapped(c, rec + SEH_BLOCK)) return 0;
+    c->fault = X86_OK; c->stop = 0;
+    for (i = 0; i < SEH_BLOCK; i += 4) WR32(rec + i, 0);
+    WR32(rec, code); WR32(rec + 12, c->fault_eip);
+    if (code == 0xC0000005u) { WR32(rec + 16, 2); WR32(rec + 20, strstr(c->fault_msg, "write") ? 1u : 0u); WR32(rec + 24, c->fault_addr); }
+    WR32(ctx, 0x10007u);
+    for (i = 0; i < sizeof(seh_regs) / sizeof(seh_regs[0]); i++) WR32(ctx + seh_regs[i].off, c->r[seh_regs[i].reg]);
+    WR32(ctx + 0xC4, sp);
+    WR32(ctx + 0xB8, c->fault_eip);
+    WR32(ctx + 0xC0, c->eflags);
+    WR32(rec + SEH_PTRS, rec); WR32(rec + SEH_PTRS + 4, ctx);
+    if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers; esp %08x [esp] %08x %08x", code, c->fault_eip, c->fault_addr,
+                           sp, x86_is_mapped(c, sp) ? RD32(sp) : 0, x86_is_mapped(c, sp + 4) ? RD32(sp + 4) : 0);
+    seh_dispatch(w, rec, head);
+    return !w->exiting;
 }
 
 /* A handler returned: [esp] is still its first argument. */
@@ -1031,7 +1218,7 @@ FN(k_GetTimeZoneInformation) { uint32_t i; for (i = 0; i < 172; i += 4) WR32(a[0
  * returns WAIT_TIMEOUT for a finite timeout and is reported (and treated as
  * signalled) for INFINITE instead of hanging. */
 #define QW_SYNC_BASE 0x00005000u
-#define QW_MAXSYNC 64
+#define QW_MAXSYNC 1024                       /* handles 0x5000..0x5FFC, below the file handles */
 enum { SY_FREE, SY_MUTEX, SY_SEM, SY_EVENT };
 static struct { int type; int32_t count, max; int manual; } g_sync[QW_MAXSYNC];
 static uint32_t sync_new(int type, int32_t count, int32_t max, int manual)
@@ -1300,7 +1487,7 @@ const qhle qw_misc[] = {
     MS("sqrt", m_sqrt), MS("floor", m_floor), MS("ceil", m_ceil), MS("fabs", m_fabs), MS("pow", m_pow), MS("fmod", m_fmod), MS("modf", m_modf),
     MS("_ftol", m_ftol), MS("_CIpow", m_CIpow),
     MS("bsearch", m_bsearch), MS("qsort", m_qsort), MS("_errno", m_errno),
-    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("islower", m_islower), MS("isupper", m_isupper), MS("_get_osfhandle", m_get_osfhandle), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
+    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("isupper", m_isupper), MS("_get_osfhandle", m_get_osfhandle), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
     AD("RegOpenKeyExW", a_RegOpenKeyExW, 5), AD("RegCreateKeyExW", a_RegCreateKeyExW, 9), AD("RegCloseKey", a_RegCloseKey, 1),
     AD("RegQueryValueExW", a_RegQueryValueExW, 6), AD("RegSetValueExW", a_RegSetValueExW, 6),
     { "comctl32", "CreateStatusWindowW", 4, c_CreateStatusWindowW }, { "comctl32", "CreateStatusWindowA", 4, c_CreateStatusWindowA },

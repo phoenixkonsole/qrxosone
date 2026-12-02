@@ -9,7 +9,7 @@ Voraussetzung für Gecko/SpiderMonkey, die Rust zwingend brauchen.
 | std für AROS | `rustc-1.100.0-aros-std.patch` (`std::os::aros`, Plattformschicht), `libc-0.2.189-aros.patch` |
 | POSIX-Funktionen, die AROS fehlen | `compat/qrxaroscompat.c` (Prozesse, Zufall, pread/pwrite, …), `compat/qrxnet.c` (Sockets, poll, Deskriptoren), `compat/build-compat.sh` → `libqrxaroscompat.a` |
 | `PIPE:` für pipe() | `../aros-qrx/qrxpipe/qrxpipe-handler.c` (von `build-linux.sh` gebaut) |
-| Tests | `tests/rhello` (ohne std), `tests/rstd` (std), `tests/runwind` (Panic-Abwicklung), `tests/rsys` (Netz, Prozesse, Pipes, Zufall), `tests/run-guest.sh` |
+| Tests | `tests/rhello` (ohne std), `tests/rstd` (std), `tests/runwind` (Panic-Abwicklung), `tests/rsys` (Netz, Prozesse, Pipes, Zufall), `tests/rcrates` (Geckos Crates), `tests/run-guest.sh` |
 
 ```sh
 tools/armithlon/rust/build-rustc.sh /opt/qrx-os-one/ec64llvm/build /opt/qrx-os-one/rust
@@ -72,17 +72,93 @@ Was dafür nötig war:
 
 | Teil | Wie | Geprüft |
 | --- | --- | --- |
-| `std::net` | Die Sockets gehen über den Netzdienst 4 des Boards an den Host (`qrx_hostnet.c` der Engine, wie `QRXHostSocket`). Socket-Deskriptoren liegen ab `0x40000`; `read`/`write`/`close`/`fcntl`/`ioctl` der Bibliothek nehmen Sockets und geben alles andere an AROS weiter. Blockieren = Warten auf den Poll des Hosts. Timeouts (`SO_RCVTIMEO`/`SO_SNDTIMEO`) werden hier verwaltet. | TCP-Listener und -Client im Gast, Echo, Lese-Timeout, nicht blockierendes `accept`, `connect_timeout`, abgelehnte Verbindung, UDP, `localhost` |
-| Namensauflösung | `getaddrinfo` über den Host (nur IPv4, Ports nur als Zahl) | `localhost:80` |
+| `std::net` | Die Sockets gehen über den Netzdienst 4 des Boards an den Host (`qrx_hostnet.c` der Engine, wie `QRXHostSocket`). Socket-Deskriptoren liegen ab `0xF000` (unter 65536: Firefox 153 bricht bei größeren Deskriptoren ab); `read`/`write`/`close`/`fcntl`/`ioctl` der Bibliothek nehmen Sockets und geben alles andere an AROS weiter. Blockieren = Warten auf den Poll des Hosts. Timeouts (`SO_RCVTIMEO`/`SO_SNDTIMEO`) werden hier verwaltet. | TCP-Listener und -Client im Gast, Echo, Lese-Timeout, nicht blockierendes `accept`, `connect_timeout`, abgelehnte Verbindung, UDP, `localhost` |
+| Namensauflösung | `getaddrinfo` über den Host, IPv4 und IPv6 (`NET_RESOLVE6`, Ports nur als Zahl) | `localhost:80`, numerisch `2001:db8::7` |
 | `std::process` | `qrx_spawn`: `LoadSeg` + `CreateNewProc`, Argumente nach AROS-Regeln gequotet, Rückgabewert über `NP_ExitCode`; eigene `waitpid`/`kill` für diese Kinder. AROS' `vfork` gibt auf dem 68100EC64 die PID 1 zurück und startet das Kind nie, deshalb nicht `vfork`. `Stdio::null()` ist `NIL:`. | `C:Echo` mit `output()`, das eigene Programm als Kind mit stdin/stdout/stderr über Pipes und Exitcode 3, fehlendes Programm → `NotFound`, `try_wait` |
 | Pipes | `qrxpipe-handler` (neu, 64-Bit-sauber; AROS' alter `pipe-handler` startet hier nicht). Für das Kind wird ein Pipe-Ende über seinen Namen neu geöffnet, die Eltern dürfen ihres sofort schließen, der Leser sieht das Ende, wenn das Kind fertig ist. | über die Prozesstests |
 | `poll` | Sockets über den Host, Pipes über das private Paket `ACTION_QRX_PIPE_AVAIL` des Handlers, Konsolen über `WaitForChar`, Dateien sind immer bereit | Pipe: 0 vor dem Schreiben, 1 nach 20 ms |
 | Zufall | `arc4random_buf`/`getentropy` holen Bytes vom `getentropy()` des Hosts (Op 19), **kryptografisch**. Ohne Host-Tür bricht das Programm ab, statt mit erratbaren Zahlen weiterzulaufen. | zwei HashMap-Startwerte verschieden |
 
-Grenzen: höchstens 64 Sockets für das ganze System (Tabelle des Hosts), kein IPv6, kein `sendmsg`/`recvmsg`;
+Grenzen: höchstens 64 Sockets für das ganze System (Tabelle des Hosts), kein `sendmsg`/`recvmsg`;
 Puffer über 4 GB gehen über einen Zwischenpuffer (der Dienst nimmt 32-Bit-Adressen). Ein Kindprozess bekommt keine
 eigene Umgebung (AROS-Prozesse teilen ihre Variablen); `pre_exec` und Prozessgruppen gibt es nicht; `kill` schickt
 Ctrl-C. Im Tor-Modus der Engine gehen TCP-Verbindungen über `qrxnetd`, UDP verlässt den Rechner dann nicht.
+
+### IPv6 (30.11.2026)
+
+`AF_INET6`-Sockets laufen über `NET_SOCKET6` als Dual-Stack-Sockets des Hosts (`IPV6_V6ONLY` aus), v4-gemappte
+Adressen (`::ffff:a.b.c.d`) erreichen IPv4-Ziele. Hat der Host kein IPv6, legt die Engine einen IPv4-Socket an;
+v4-gemappte Ziele gehen dann weiter, IPv6-Optionen antworten `ENOPROTOOPT`.
+
+- `inet_pton(AF_INET6)` lehnte jede Adresse ab, in der vor `::` eine Gruppe steht (`fe80::1`, `2001:db8::1`,
+  `ff02::fb`): Vom `::` wurde nur ein Doppelpunkt verbraucht, der zweite galt als zweite Lücke. Behoben.
+  Boost.Asio warf deshalb bei `make_address_v6("ff02::fb")` (PawSlic3s Bonjour, beim Programmstart).
+- Optionen der IP-Schichten gehen jetzt zum Host (Gast `setsockopt`, Engine `set_ip_option` in
+  `full68k/qrx_hostnet.c`): `IP_TOS`, `IP_TTL`, `IP_MULTICAST_IF/TTL/LOOP`, `IP_ADD/DROP_MEMBERSHIP`,
+  `IPV6_UNICAST_HOPS`, `IPV6_MULTICAST_IF/HOPS/LOOP`, `IPV6_JOIN/LEAVE_GROUP`, `IPV6_V6ONLY`, `IPV6_TCLASS`.
+  Strukturen (`ip_mreq`, `ipv6_mreq`) liest der Host aus dem Gastspeicher. Eine IPv6-Interfacenummer des Gasts
+  wird 0 (der Host wählt), weil die Nummern des Gasts nicht die des Hosts sind. Vorher kam nur ein `int` an und
+  der Host kannte nur `SOL_SOCKET` und `TCP_NODELAY`: Multicast (mDNS, Bonjour) ging nicht.
+- `ENOPROTOOPT` und `EAFNOSUPPORT` kommen beim Gast als solche an (vorher `EIO`).
+
+Tests: `compat/tests/test-inet6-host.sh` vergleicht `inet_pton`/`inet_ntop` mit der C-Bibliothek des
+Bau-Rechners (0 Abweichungen; der alte Parser: 7). `compat/tests/run-inet6test.sh` läuft im EC64-Gast: Parser
+auf dem 68k, `getaddrinfo` numerisch, Multicast-Beitritt 224.0.0.251 und ff02::fb, `IPV6_V6ONLY`, ein
+TCP-Austausch über einen `AF_INET6`-Socket mit einem Server auf dem Host (27 von 27 bestanden; der Bau-Rechner
+hatte kein IPv6, deshalb über `::ffff:127.0.0.1`; mit IPv6 prüft der Test zusätzlich `::1`). Nicht getestet:
+echtes IPv6 ins Netz und mDNS-Antworten aus einem Netz mit Druckern.
+
+### Geckos Crates (`tests/rcrates` → `CRATES ALL PASS`, 25.11.2026)
+
+Die Crates, die Gecko mitbringt, laufen gegen das `libc`-AROS-Modul im Gecko-Baum
+(`third_party/rust/libc/src/unix/aros/mod.rs`, im Gecko-Patch). Gebaut mit `tests/rcrates/build.sh`,
+gelaufen im AROS-64-Gast auf zwei EC64-Kernen. Das Programm läuft im Unix-Pfadmodus von AROS, weil es
+mit `nixmain.o` gelinkt ist: `/T/x` ist dann `T:x`. Rust hält nur Pfade mit führendem `/` für absolut.
+In AmigaDOS bedeutet dagegen `T:/x` das Elternverzeichnis von `T:`. Mit AROS-Pfaden gehen `Path::join`
+und `tempfile` deshalb fehl; Gecko läuft ebenfalls im Unix-Pfadmodus.
+
+| Crate | Ergebnis |
+|---|---|
+| `rustix` 1.1.4 | open/write/fstat/seek/read, getpid, clock_gettime: PASS |
+| `memmap2` 0.9.11 | anonym 64 KB, Datei nur lesen, Datei geteilt beschreibbar mit `flush` (msync): PASS |
+| `socket2` 0.6.3 | TCP über Loopback (bind, listen, connect, accept, TCP_NODELAY): PASS |
+| `rand` 0.8.6, `tempfile` 3.27.0 | Zufall vom Host; Temporärdatei in `$TMPDIR` (`/T`): PASS |
+| `libloading` 0.8.6 | `dlopen` meldet den Fehler „AROS has no dynamic linker for ELF shared objects“: PASS (erwartet) |
+| `mtu` 0.4.1 | „nicht unterstützt“ wie auf iOS/Redox; neqo nimmt dann die Standard-MTU: PASS (erwartet) |
+
+Was dafür geändert ist:
+
+- **libc AROS-Modul:**
+  - Neu: flock, cmsghdr, siginfo_t (mit `si_status()` usw.), CMSG_*, die W*-Makros, die mmap-, flock-, access-, AT_-, UTIME-, MSG-, SO-, RLIMIT-, PRIO- und P_-Konstanten sowie Deklarationen für mmap, readv, utimensat, getrlimit, waitid, pthread_atfork usw.
+  - `gen-libc-aros.py` hat jede Konstante gegen die SDK-Header geprüft; nur `_SC_CLK_TCK` war falsch.
+  - Ohne AROS-Header sind nur ein paar IPv6-/Multicast-Optionen mit FreeBSD-Werten (der Host ignoriert unbekannte Optionen), dazu EHOSTDOWN, EPFNOSUPPORT und ESHUTDOWN (errno.h nur mit `__BSD_VISIBLE`).
+  - `errno` geht über `___geterrnoptr`, `recvfrom` gibt `ssize_t` zurück, und FIONBIO ist als `i32` dargestellt.
+- **rustix:**
+  - AROS ist wie Haiku eingeordnet, aber mit eigenen Abweichungen:
+    - ioctl-Opcode `c_int`;
+    - BSD-Größen für `sun_path`, `sa_data` und `sin_zero`;
+    - `mode_t` als `c_uint` durch die Varargs von `open`;
+    - `flock.l_pid` wird umgewandelt: `pid_t` ist zeigergroß, die Werte sind ETask-IDs (ULONG);
+    - kein TIOCSCTTY, kein AF_NOTIFY.
+- **socket2:** `msg_iovlen` ist `c_int`.
+- **mtu:** wie Redox als „nicht unterstützt“ eingeordnet.
+- **libloading:** RTLD_* wie bei glibc.
+- **errno:** `___geterrnoptr`.
+- **AROS-Header:**
+  - `AT_*`, `O_DIRECTORY`, `O_NOFOLLOW`;
+  - `UTIME_*`, `utimensat`, `futimens`, `mknodat`;
+  - `SIGWINCH` (wird nie ausgelöst);
+  - `WNOWAIT`, `idtype_t`, `waitid`;
+  - `PRIO_*`, `get/setpriority`;
+  - `ENOATTR` (97).
+  - **`sys/cdefs.h` korrigiert:** Mit dem POSIX-2008-Standard aus `features.h` waren die BSD-Teile von `sys/socket.h` verschwunden (CMSG_*, MSG_NOSIGNAL), sobald `sys/types.h` zuerst eingebunden war. `_BSD_SOURCE`/`_DEFAULT_SOURCE` setzt jetzt `__BSD_VISIBLE`, und `_XOPEN_SOURCE 700` ergibt `__POSIX_VISIBLE 200809`.
+- **libqrxaroscompat:**
+  - Die ganze `*at`-Familie (openat, fstatat, mkdirat, unlinkat, renameat, linkat, symlinkat, readlinkat, fchmodat, fchownat) arbeitet mit AT_FDCWD oder absolutem Pfad, sonst ENOSYS.
+  - `dlopen`/`dlsym` geben NULL mit einem `dlerror`-Text zurück.
+  - **Datei-mmap:** AROS hat keine MMU-Seiten, also liest `pread` den Inhalt in einen Block. MAP_SHARED mit PROT_WRITE schreibt bei `msync` und `munmap` zurück; dazwischen sieht `write()` die Änderungen nicht.
+  - **Behobener Fehler in `munmap`:** Eine Länge, die kein Vielfaches von 4 KB war, gab das Mapping nie frei (Speicherleck; bei Datei-Mappings blieb der Deskriptor offen).
+
+Mit der neuen Compat-Bibliothek gelaufen: `rsys` → `SYS ALL PASS`, SHM- und socketpair-Test → PASS.
 
 Das AROS-64-System ist mit dem korrigierten Backend neu gebaut (alle Objekte neu übersetzt, `build-linux.sh`), darauf
 laufen `rstd`, `runwind`, `rsys`, GeckoRuntime und die C++-Registertests wieder fehlerfrei.

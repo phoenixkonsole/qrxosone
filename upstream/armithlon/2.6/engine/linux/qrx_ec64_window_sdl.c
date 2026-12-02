@@ -8,6 +8,7 @@
  * Unattended checks: QRX_TEST_KEYS=seconds:sdlscancode,... and QRX_EC64_CAPTURE=path (PPM of
  * what the window shows, at QRX_EC64_CAPTURE_AT seconds, default 20; QRX_EC64_CAPTURE_REPEAT). */
 #include "../macos/qrx_ec64_window.h"
+#include "qrx_hostgpu.h"
 #include "qrx_font8x8.h"
 #include <SDL2/SDL.h>
 #include <pthread.h>
@@ -146,6 +147,30 @@ static int show_framebuffer(void)
         }
         SDL_UpdateTexture(texture, NULL, swap565, (int)w * 2);
     }
+    return 2;
+}
+
+/* Frames of the host GPU (Direct3D, OpenGL, Glide of a Windows program, board service 17), RGBA8
+ * with row 0 on top: 0 none are coming, 1 shown and unchanged, 2 a new one */
+static int showing_hg;
+static uint64_t shown_hg = UINT64_MAX;
+static int show_host_gpu(void)
+{
+    unsigned w, h;
+    if (!qrx_hg_active() || !qrx_hg_read_frame(NULL, &w, &h)) {
+        if (showing_hg) { showing_hg = 0; shown_frames = UINT32_MAX; console_dirty = 1; }
+        return 0;
+    }
+    uint64_t f = qrx_hg_frames();
+    if (showing_hg && f == shown_hg) return 1;
+    static uint8_t *rgba;
+    static size_t cap;
+    if ((size_t)w * h * 4 > cap) { free(rgba); rgba = malloc((size_t)w * h * 4); cap = rgba ? (size_t)w * h * 4 : 0; }
+    if (!rgba || !qrx_hg_read_frame(rgba, &w, &h) || !texture_for((int)w, (int)h, SDL_PIXELFORMAT_ABGR8888)) return 1;
+    SDL_UpdateTexture(texture, NULL, rgba, (int)w * 4);
+    showing_hg = 1;
+    shown_hg = f;
+    redraw = 1;
     return 2;
 }
 
@@ -333,6 +358,7 @@ int qec64_window_open(const char *title, qec64_board *b, const qec64_window_inpu
     if (audio) SDL_PauseAudioDevice(audio, 0);
     else fprintf(stderr, "[EC64] no audio output: %s\n", SDL_GetError());
     report_size();
+    qrx_hg_set_layer(window);                 /* the host GPU hands its frames over for this window */
     t_open = now_s();
     return 1;
 }
@@ -353,6 +379,10 @@ static void handle_event(const SDL_Event *e)
         if (input.typed) input.typed(input.ctx, e->text.text, strlen(e->text.text));
         break;
     case SDL_MOUSEMOTION: mouse_move(e->motion.x, e->motion.y); break;
+    case SDL_MOUSEWHEEL:   /* y is positive away from the user */
+        if (board && showing_fb && e->wheel.y)
+            qec64_board_push_event(board, (QEC64_INPUT_WHEEL << 24) | ((uint32_t)(-e->wheel.y) & 0xFFFF));
+        break;
     case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP:
         mouse_button(e->button.button, e->type == SDL_MOUSEBUTTONDOWN, e->button.x, e->button.y);
         break;
@@ -377,7 +407,8 @@ int qec64_window_pump(void)
     while (SDL_PollEvent(&e)) if (e.type < 0x7F00u) handle_event(&e);
     test_hooks();
     take_console_text();
-    int fb = show_framebuffer();
+    int fb = show_host_gpu();
+    if (!fb) fb = show_framebuffer();
     if (!fb && console_dirty) {
         draw_console();
         if (texture_for(COLS * CELL, ROWS * CELL, SDL_PIXELFORMAT_ARGB8888))
@@ -398,6 +429,7 @@ int qec64_window_pump(void)
 
 void qec64_window_close(void)
 {
+    qrx_hg_set_layer(NULL);
     if (audio) { SDL_CloseAudioDevice(audio); audio = 0; }
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);

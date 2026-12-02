@@ -187,15 +187,66 @@ uint64_t qec64_machine_idle(qec64_cpu *c, uint64_t max_us)
 #define TLS_IDNEST 28
 #define TLS_TDNEST 29
 #define TLS_SPINS 31
+#define TLS_LOCALTD 44
+#define TLS_LOCALID 45
 #define GF_ACK_US 5000u
 #define GF_PAUSE_US 50000u
 static int gf_owner = -1;
 static uint32_t gf_stopped;                    /* cores that are standing in gf_gate */
 static uint64_t gf_acquired, gf_ack_timeouts, gf_pause_timeouts;
-static void gf_nap(void)
+/* Waiting in the gate: the other side usually answers within microseconds (a chain of at most
+ * CHAIN_RUN instructions), and nanosleep() costs 50 us and more on Linux. So spin first (a CPU
+ * pause each time), then yield, and only after that sleep. n counts the calls of one wait. */
+static void gf_nap(unsigned n)
 {
+    if (n < 2000) {
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
+        return;
+    }
+    if (n < 2200) { sched_yield(); return; }
     struct timespec t = { 0, 20000 };
     nanosleep(&t, NULL);
+}
+/* QRX_EC64_GF_STATS=FILE: where cores took the global Forbid: pc and the first 12 words on the
+ * stack (the return addresses are among them; ec64gfstat.py picks the first one in code), counted,
+ * written to FILE at the end */
+#define GF_NOTES 8192
+#define GF_WORDS 12
+static struct { uint64_t pc, w[GF_WORDS], n; } gf_notes[GF_NOTES];
+static int gf_stats = -1;
+static void gf_note(const qec64_cpu *c)
+{
+    if (gf_stats < 0) gf_stats = getenv("QRX_EC64_GF_STATS") != NULL;
+    if (!gf_stats) return;
+    uint64_t w[GF_WORDS] = { 0 }, sp = c->a[7], h0 = c->pc * 0x9E3779B97F4A7C15ull;
+    for (int k = 0; k < GF_WORDS; k++) {
+        uint64_t a = sp + 8 * (uint64_t)k;
+        if (a + 8 <= c->ram_size) for (int i = 0; i < 8; i++) w[k] = w[k] << 8 | c->ram[a + i];
+        h0 ^= w[k] * (k + 3);
+    }
+    unsigned h = (unsigned)(h0 >> 51) & (GF_NOTES - 1);
+    for (unsigned k = 0; k < GF_NOTES; k++, h = (h + 1) & (GF_NOTES - 1)) {
+        if (gf_notes[h].n && (gf_notes[h].pc != c->pc || memcmp(gf_notes[h].w, w, sizeof w))) continue;
+        gf_notes[h].pc = c->pc; memcpy(gf_notes[h].w, w, sizeof w); gf_notes[h].n++;
+        return;
+    }
+}
+static void gf_notes_write(void)
+{
+    const char *path = getenv("QRX_EC64_GF_STATS");
+    FILE *f = path ? fopen(path, "w") : NULL;
+    if (!f) return;
+    for (unsigned k = 0; k < GF_NOTES; k++) {
+        if (!gf_notes[k].n) continue;
+        fprintf(f, "%llu %016llx", (unsigned long long)gf_notes[k].n, (unsigned long long)gf_notes[k].pc);
+        for (int i = 0; i < GF_WORDS; i++) fprintf(f, " %016llx", (unsigned long long)gf_notes[k].w[i]);
+        fputc('\n', f);
+    }
+    fclose(f);
 }
 static bool gf_irq(const qec64_cpu *c)
 {
@@ -204,13 +255,19 @@ static bool gf_irq(const qec64_cpu *c)
     unsigned level = 31u - (unsigned)__builtin_clz(p);
     return level > c->ipl || level == 7;
 }
+/* The levels of Disable() and Forbid() that ask for the machine: AROS's (QRX OS One 64) exec counts
+ * the ones it takes around data it also guards with a spinlock (semaphores, ports, memory) a second
+ * time at TLS_LOCALTD/TLS_LOCALID (arch/m68k64-native/kernel/tls.h, rom/exec/exec_local.h); those
+ * need no other core to stand still. Older kernels leave both bytes 0 (their TLS is zeroed). */
 static bool gf_tls(const qec64_cpu *c, int *spins)
 {
     uint64_t t = c->a[8];
     *spins = 0;
-    if (!t || t + 40 > c->ram_size) return false;
+    if (!t || t + 48 > c->ram_size) return false;
     *spins = c->ram[t + TLS_SPINS];
-    return (int8_t)c->ram[t + TLS_IDNEST] >= 0 || (int8_t)c->ram[t + TLS_TDNEST] >= 0;
+    int id = (int8_t)c->ram[t + TLS_IDNEST] - c->ram[t + TLS_LOCALID];
+    int td = (int8_t)c->ram[t + TLS_TDNEST] - c->ram[t + TLS_LOCALTD];
+    return id >= 0 || td >= 0;
 }
 static void gf_gate_in(qec64_cpu *c)
 {
@@ -227,10 +284,11 @@ static void gf_gate_in(qec64_cpu *c)
             if (c->supervisor || spins || gf_irq(c)) return;
             /* stand still until the owner is done */
             uint64_t until = now_us() + GF_PAUSE_US;
+            unsigned naps = 0;
             __atomic_fetch_or(&gf_stopped, 1u << id, __ATOMIC_SEQ_CST);
             while (__atomic_load_n(&gf_owner, __ATOMIC_ACQUIRE) == o && !m->stopping && !gf_irq(c)) {
-                if (now_us() > until) { gf_pause_timeouts++; break; }
-                gf_nap();
+                if ((naps & 63) == 63 && now_us() > until) { gf_pause_timeouts++; break; }
+                gf_nap(naps++);
             }
             __atomic_fetch_and(&gf_stopped, ~(1u << id), __ATOMIC_SEQ_CST);
             if (__atomic_load_n(&gf_owner, __ATOMIC_ACQUIRE) == o) return;   /* timed out or interrupted */
@@ -240,16 +298,20 @@ static void gf_gate_in(qec64_cpu *c)
         int none = -1;
         if (!__atomic_compare_exchange_n(&gf_owner, &none, id, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
         gf_acquired++;
+        gf_note(c);
+        for (unsigned k = 0; k < m->cores; k++)        /* out of their chains at the next jump */
+            if ((int)k != id) __atomic_store_n(&m->cpu[k].gate_kick, 1, __ATOMIC_RELEASE);
         /* the others reach a block boundary, or sleep, or are not running yet */
         uint64_t until = now_us() + GF_ACK_US;
+        unsigned naps = 0;
         for (unsigned k = 0; k < m->cores; k++) {
             if ((int)k == id) continue;
             qec64_cpu *o2 = &m->cpu[k];
             while (__atomic_load_n(&o2->started, __ATOMIC_ACQUIRE) && !o2->waiting && !o2->supervisor &&
                    !(__atomic_load_n(&gf_stopped, __ATOMIC_ACQUIRE) >> k & 1) &&
                    !(__atomic_load_n(&idle_asleep, __ATOMIC_ACQUIRE) >> k & 1) && !m->stopping) {
-                if (now_us() > until) { gf_ack_timeouts++; break; }
-                gf_nap();
+                if ((naps & 63) == 63 && now_us() > until) { gf_ack_timeouts++; break; }
+                gf_nap(naps++);
             }
         }
         return;
@@ -259,6 +321,7 @@ static void gf_gate(qec64_cpu *c)
 {
     qec64_machine *m = c->machine;
     uint32_t me = 1u << c->core_id;
+    __atomic_store_n(&c->gate_kick, 0, __ATOMIC_RELAXED);
     __atomic_fetch_or(&m->in_gate, me, __ATOMIC_SEQ_CST);
     gf_gate_in(c);
     __atomic_fetch_and(&m->in_gate, ~me, __ATOMIC_SEQ_CST);   /* then want_ordered reads the active mask */
@@ -383,6 +446,7 @@ qec64_machine *qec64_machine_new(uint8_t *ram, uint64_t ram_size, unsigned cores
 }
 void qec64_machine_free(qec64_machine *m)
 {
+    if (m->cpu[0].gate) gf_notes_write();
     if (m->cpu[0].gate)
         fprintf(stderr, "[EC64] global Forbid: %llu times, %llu waits for a core cut short, %llu stops cut short\n",
                 (unsigned long long)gf_acquired, (unsigned long long)gf_ack_timeouts, (unsigned long long)gf_pause_timeouts);
@@ -397,6 +461,21 @@ void qec64_machine_free(qec64_machine *m)
     free(m);
 }
 qec64_cpu *qec64_machine_core(qec64_machine *m, unsigned i) { return i < m->cores ? &m->cpu[i] : NULL; }
+/* The kernel can run tasks on every core (qrx_ec64_board.c, register $3C0): the global Forbid goes
+ * on unless QRX_EC64_GFORBID=0. Called at boot, before the kernel spreads any task. */
+void qec64_machine_smp_ready(void *machine)
+{
+    qec64_machine *m = machine;
+    const char *g = getenv("QRX_EC64_GFORBID");
+    if (!m || m->cores < 2 || (g && atoi(g) == 0)) return;
+    for (unsigned i = 0; i < m->cores; i++) __atomic_store_n(&m->cpu[i].gate, gf_gate, __ATOMIC_RELEASE);
+}
+void qec64_machine_gforbid_state(qec64_machine *m, int *owner, uint32_t *stopped)
+{
+    (void)m;
+    *owner = __atomic_load_n(&gf_owner, __ATOMIC_RELAXED);
+    *stopped = __atomic_load_n(&gf_stopped, __ATOMIC_RELAXED);
+}
 void qec64_machine_console(qec64_machine *m, char *out, size_t cap) { m->out = out; m->cap = cap; m->used = 0; }
 size_t qec64_machine_console_used(const qec64_machine *m) { return m->used; }
 void qec64_machine_console_input(qec64_machine *m, const char *in, size_t len) { m->in = in; m->in_len = len; m->in_pos = 0; }
@@ -442,9 +521,31 @@ enum qec64_status qec64_machine_run(qec64_machine *m, uint64_t pc, uint64_t sp, 
     m->cpu[0].started = true;
     for (unsigned i = 0; i < m->cores; i++) pthread_create(&m->thread[i], NULL, core_thread, &m->cpu[i]);
     uint64_t limit = now_us() + (uint64_t)(seconds * 1e6);
+    /* QRX_EC64_PCSAMPLE=<file>: every 20 ms each running core's pc, its supervisor flag and the
+     * 16 bytes at the pc (to find the code in a relocated program) and 64 words of its stack,
+     * one line per sample: a
+     * profile for a program that runs too long. The values are read while the cores run. */
+    const char *sample_path = getenv("QRX_EC64_PCSAMPLE");
+    FILE *sample = sample_path ? fopen(sample_path, "w") : NULL;
     pthread_mutex_lock(&m->lock);
     while (!m->stopping && now_us() < limit) {
         struct timespec t;
+        if (sample)
+            for (unsigned i = 0; i < m->cores; i++) {
+                const qec64_cpu *c = &m->cpu[i];
+                uint64_t pc = c->pc;
+                fprintf(sample, "%u %016llx %d", i, (unsigned long long)pc, (int)c->supervisor);
+                for (unsigned k = 0; k < 16 && pc + k < c->ram_size; k++) fprintf(sample, " %02x", c->ram[pc + k]);
+                /* then the stack: 64 big-endian 64-bit words from a7, for return addresses */
+                uint64_t sp = c->a[7];
+                fprintf(sample, " |");
+                for (unsigned k = 0; k < 64 && sp + 8 * k + 8 <= c->ram_size; k++) {
+                    uint64_t v = 0;
+                    for (unsigned b = 0; b < 8; b++) v = v << 8 | c->ram[sp + 8 * k + b];
+                    fprintf(sample, " %llx", (unsigned long long)v);
+                }
+                fputc('\n', sample);
+            }
         clock_gettime(CLOCK_REALTIME, &t);
         t.tv_nsec += 20000000;
         t.tv_sec += t.tv_nsec / 1000000000;
@@ -455,6 +556,7 @@ enum qec64_status qec64_machine_run(qec64_machine *m, uint64_t pc, uint64_t sp, 
     pthread_cond_broadcast(&m->wake);
     pthread_mutex_unlock(&m->lock);
     for (unsigned i = 0; i < m->cores; i++) pthread_join(m->thread[i], NULL);
+    if (sample) fclose(sample);
     if (which) *which = m->end_core;
     return m->end;
 }

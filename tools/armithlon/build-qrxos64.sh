@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Put QRX OS One 64 (64-bit AROS on the 68100EC64) into the ARMithlon bundle, next to the 32-bit
 # system. Nothing of the 32-bit system changes.
-#   build-qrxos64.sh <AROS build bin dir> <qrx_ec64_run> <qrx-win32 for m68k64> [bundle] [image MB]
+#   build-qrxos64.sh <AROS build bin dir> <qrx_ec64_run> <qrx-win32 for m68k64 | -> [bundle] [image MB]
+# ("-" for qrx-win32: a system without the Windows runtime)
 # The AROS build bin dir holds native-m68k64 (see tools/armithlon/aros-qrx/README.md).
 # QRX_CC64, if set, is the m68k64 clang (cc64): the App Store is built with it.
+# QRX_AURA, if set, is the output of tools/llama/build.sh: Aura goes into SYS:Aura.
+# QRX_ARES, if set, is the output of tools/aresav/build-ares.sh: ARES AV goes into SYS:ARES.
 # QRX64_EXTRA_C, if set, is a directory of more m68k64 programs for C: (QRXDesktop, QRXHostSocket,
-# EC64Input, EC64GLDemo, and the Mac tools from tools/qrxppc/build64.sh).
+# EC64Input, EC64GLDemo, and the Mac and MorphOS tools from tools/qrxppc/build64.sh).
 # Result in the bundle:
 #   ARMithlon.app/Contents/MacOS/qrx64-engine   the EC64 machine (qrx_ec64_run)
 #   ARMithlon.app/Contents/MacOS/launch64       starts it in a Mac window
@@ -27,8 +30,11 @@ cp "$BIN/native-m68k64/gen/rom/boot/core.elf" "$K/"
 for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource \
          boot/native/Devs/timer.device boot/native/Libs/expansion.library Devs/bootloader.resource \
          Libs/dos.library Devs/lddemon.resource L/econsole-handler Devs/FileSystem.resource \
-         L/afs-handler Devs/qrxdisk.device Devs/shell.resource Devs/shellcommands.resource \
+         L/afs-handler L/ram-handler L/qrxsys-handler Devs/qrxdisk.device Devs/shell.resource Devs/shellcommands.resource \
          Devs/dosboot.resource; do
+    # qrxsys: the file system on a host directory (aros-qrx/qrxhostfs, host service 12); with it the
+    # system boots from System64 itself (--hostfs) instead of QRXOS64.img
+    [ "$m" = L/qrxsys-handler ] && [ ! -f "$A/$m" ] && { echo "not built, left out: $m"; continue; }
     cp "$A/$m" "$K/"
     basename "$m" >> "$K/modules.txt"
 done
@@ -50,20 +56,67 @@ if [ -x "$NETD" ]; then cp "$NETD" "$APP/MacOS/qrxnetd"; else echo "qrxnetd not 
 
 T="$BU/System64"
 rm -rf "$T"
-mkdir -p "$T/C" "$T/Libs" "$T/S" "$T/X86"
+mkdir -p "$T/C" "$T/Libs" "$T/S" "$T/X86" "$T/Apps" "$T/Home" "$T/T"
 echo m68k64 > "$T/AROS.boot"
 cp "$A"/C/* "$T/C/"
-for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1; do
+for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 coolimages \
+         muimaster rexxsyslib commodities datatypes icon; do
     [ -f "$A/Libs/$l.library" ] && cp "$A/Libs/$l.library" "$T/Libs/"
 done
-cp "$QW" "$T/C/qrx-win32"
+# Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup, Title, NList.mcc...):
+# found as LIBS:Zune/<class>, so the Startup-Sequence adds SYS:Classes to LIBS:
+if [ -d "$A/Classes/Zune" ]; then
+    mkdir -p "$T/Classes/Zune"
+    cp "$A"/Classes/Zune/* "$T/Classes/Zune/"
+fi
+# AmiSSL for AmigaOS 4 programs (QRXOS4): QRX_AMISSL, if set, is an unpacked AmiSSL drawer
+# (Libs, Certs from the AmiSSL archive); the libraries go to LIBS:, the certificates to AmiSSL:Certs
+if [ -n "${QRX_AMISSL:-}" ] && [ -d "$QRX_AMISSL/Certs" ]; then
+    mkdir -p "$T/AmiSSL/Certs"
+    cp -R "$QRX_AMISSL/Certs/." "$T/AmiSSL/Certs/"
+    [ -d "$QRX_AMISSL/Libs" ] && cp -R "$QRX_AMISSL/Libs/." "$T/Libs/"
+fi
+# AmiSSL for AmigaOS 3.x programs (QRXOS3): QRX_AMISSL68, if set, is a drawer with the 68k
+# libraries as AmiSSL's OS3 archives have them (amisslmaster.library, AmiSSL/amissl_v*.library) and
+# Certs; the libraries go to SYS:Libs68k (QRXOS3 looks there before LIBS:, where QRXOS4's PowerPC
+# AmiSSL has the same names), the certificates to AmiSSL:Certs
+if [ -n "${QRX_AMISSL68:-}" ] && [ -f "$QRX_AMISSL68/amisslmaster.library" ]; then
+    mkdir -p "$T/Libs68k/AmiSSL" "$T/AmiSSL/Certs"
+    cp "$QRX_AMISSL68/amisslmaster.library" "$T/Libs68k/"
+    cp "$QRX_AMISSL68"/AmiSSL/*.library "$T/Libs68k/AmiSSL/"
+    [ -d "$QRX_AMISSL68/Certs" ] && cp -R "$QRX_AMISSL68/Certs/." "$T/AmiSSL/Certs/"
+fi
+[ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
     mkdir -p "$T/L" "$T/Devs/DOSDrivers"
     cp "$A/L/qrxpipe-handler" "$T/L/"
     printf 'Handler = L:qrxpipe-handler\nStackSize = 16384\nPriority = 5\nGlobVec = -1\n' > "$T/Devs/DOSDrivers/PIPE"
 fi
+# ADF and HDF images (QRXMount, QRXDesktop): fdsk.device and the file system handlers in L:
+# (Mount loads FileSystem = afs-handler from L:), QRXMount built with QRX_CC64
+mkdir -p "$T/L" "$T/Devs"
+for m in Devs/fdsk.device L/afs-handler L/sfs-handler L/pfs3-handler; do
+    [ -f "$A/$m" ] && cp "$A/$m" "$T/$m"
+done
+if [ -n "${QRX_CC64:-}" ] && [ -f "$T/Devs/fdsk.device" ]; then
+    "$QRX_CC64" -O2 -w "$REPO/tools/armithlon/aros-qrx/qrxmount/qrxmount.c" -o "$T/C/QRXMount"
+fi
 [ -n "${QRX64_EXTRA_C:-}" ] && cp "$QRX64_EXTRA_C"/* "$T/C/"
+# Aura, the AI assistant with llama.cpp (tools/llama/build.sh): QRX_AURA is its output folder
+# ($LLAMA_OUT: Aura, aura-llm, models.tsv); models go into SYS:Aura/Models (downloads: netctl aura-...)
+if [ -n "${QRX_AURA:-}" ] && [ -x "$QRX_AURA/Aura" ]; then
+    mkdir -p "$T/Aura/Models"
+    cp "$QRX_AURA/Aura" "$QRX_AURA/aura-llm" "$QRX_AURA/models.tsv" "$QRX_AURA/knowledge.tsv" "$T/Aura/"
+fi
+# ARES AV, the antivirus with the ClamAV engine (tools/aresav): QRX_ARES is its output folder ($ARES_OUT:
+# ARESAV, Certs, Signatures, Quarantine). Signatures come later through the host (ARESAV UPDATE) or by hand.
+if [ -n "${QRX_ARES:-}" ] && [ -x "$QRX_ARES/ARESAV" ]; then
+    mkdir -p "$T/ARES"
+    cp -R "$QRX_ARES/." "$T/ARES/"
+    # the old name C:ARESAntivirus (QRX Web's download check, QRX:C/ARESAntivirus) hands on to ARES AV
+    [ -f "$T/ARES/C/ARESAntivirus" ] && mv "$T/ARES/C/ARESAntivirus" "$T/C/" && rmdir "$T/ARES/C" 2>/dev/null
+fi
 # The App Store (m68k64 build: shows only apps for QRX OS One 64), with QRX_CC64 = the m68k64 clang (cc64)
 if [ -n "${QRX_CC64:-}" ]; then
     "$QRX_CC64" -O2 -w "$REPO/tools/armithlon/appstore/QRXAppStore.c" -o "$T/C/QRXAppStore"
@@ -84,15 +137,49 @@ cat > "$T/S/Startup-Sequence" <<'EOF'
 SetClock LOAD
 Assign >NIL: L: SYS:L
 Assign >NIL: DEVS: SYS:Devs
+Assign >NIL: T: SYS:T
+; ENV: in RAM: as on AmigaOS (ram-handler in the kickstart), else on the system disk
+If NOT EXISTS ENV:
+  If EXISTS RAM:
+    MakeDir >NIL: RAM:Env
+    Assign >NIL: ENV: RAM:Env
+  Else
+    If NOT EXISTS SYS:T/Env
+      MakeDir >NIL: SYS:T/Env
+    EndIf
+    Assign >NIL: ENV: SYS:T/Env
+  EndIf
+EndIf
+; QRXMount's units from the last boot are gone
+Delete >NIL: ENV:QRXImage ALL QUIET
+If EXISTS SYS:Classes
+  Assign >NIL: LIBS: SYS:Classes ADD
+EndIf
+If EXISTS SYS:AmiSSL
+  Assign >NIL: AmiSSL: SYS:AmiSSL
+EndIf
 If EXISTS DEVS:DOSDrivers/PIPE
   Mount >NIL: DEVS:DOSDrivers/PIPE
+EndIf
+; the App Store installs into SYS:Apps (on the Pi /data/qrx64/Apps, the system's host directory)
+If EXISTS SYS:Apps
+  Assign >NIL: APPS: SYS:Apps
 EndIf
 Echo "QRX OS One 64 - 64-bit SMP AROS on the 68100EC64"
 If EXISTS C:QRXHostSocket
   Run >NIL: C:QRXHostSocket
 EndIf
-Echo "Windows programs: qrx-win32 PROGRAM.EXE (sound through the board)"
+If EXISTS C:qrx-win32
+  Echo "Windows programs: qrx-win32 PROGRAM.EXE (sound through the board)"
+EndIf
 Echo "Mac Classic: QRX68KRun, PowerPC: QRXAppRun, Mach-O: QRXMach"
+Echo "MorphOS programs: QRXMorphOS PROGRAM [arguments]"
+If EXISTS C:QRXOS3
+  Echo "AmigaOS 3.x 68k programs: QRXOS3 PROGRAM [arguments]"
+EndIf
+If EXISTS C:QRXMount
+  Echo "ADF/HDF images: QRXMount FILE [NAME n] [READONLY] [EJECT] [LIST]"
+EndIf
 Echo "OpenGL: EC64GLDemo   Power off: Shutdown"
 EOF
 if [ $GUI = 1 ]; then cat >> "$T/S/Startup-Sequence" <<'EOF'
@@ -106,6 +193,11 @@ EndIf
 If EXISTS C:QRXDesktop
   Run >NIL: C:QRXDesktop
 EndIf
+; ARES AV keeps its engine loaded from boot when "Keep ready from boot" is on (SYS:ARES/Autostart):
+; scans from the window, the shell and QRX Web's download check then start at once
+If EXISTS SYS:ARES/Autostart
+  Run >NIL: SYS:ARES/ARESAV DAEMON
+EndIf
 EOF
 fi
 python3 -I "$REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$T" "$BU/QRXOS64.img" "$MB" QRXOS64
@@ -113,14 +205,21 @@ python3 -I "$REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$T" "$BU/QRXOS64.i
 cat > "$APP/MacOS/launch64" <<'EOF'
 #!/bin/sh
 # QRX OS One 64: 64-bit AROS on the dual 68100EC64, in a Mac window. The system disk is
-# QRXOS64.img next to the app (made from System64 with mkffsimg.py); changes are written back.
+# the directory System64 next to the app, through hostfs (qrxsys in modules.txt), when it has
+# AROS.boot and the kernel has qrxsys; else QRXOS64.img (made from System64 with mkffsimg.py),
+# changes are written back.
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 K="$HERE/../Resources/qrx64"
 ROOT="$HERE/../../.."
+if [ -e "$ROOT/System64/AROS.boot" ] && grep -q '^qrxsys-handler$' "$K/modules.txt"; then
+    SYSDISK="--hostfs $ROOT/System64"
+else
+    SYSDISK="--disk $ROOT/QRXOS64.img --disk-write"
+fi
 set --
 while read -r m; do set -- "$@" "$K/$m"; done < "$K/modules.txt"
 exec "$HERE/qrx64-engine" --window --cores "${QRX64_CORES:-2}" --ram "${QRX64_RAM:-2048}" \
-    --disk "$ROOT/QRXOS64.img" --disk-write --cmdline econsole-startup \
+    $SYSDISK --cmdline econsole-startup \
     "$K/core.elf" "$@" >>"$ROOT/qrxos64.log" 2>&1
 EOF
 chmod +x "$APP/MacOS/launch64"

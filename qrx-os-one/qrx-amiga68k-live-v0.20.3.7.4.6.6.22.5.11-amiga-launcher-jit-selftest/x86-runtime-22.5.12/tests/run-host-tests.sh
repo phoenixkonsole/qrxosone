@@ -27,10 +27,116 @@ for seed in 22512 1 2; do
   if python3 "$HERE/tests/compare-diff.py" t$seed.meta nat$seed.bin emu$seed.bin > cmp$seed.txt; then ok "integer differential seed $seed: $(tail -1 cmp$seed.txt)"; else ko "integer differential seed $seed"; head -20 cmp$seed.txt; fi
 done
 
+# 1b. SIMD differential test (MMX/SSE/SSE2/SSE3/SSSE3, several seeds)
+for seed in 22513 7 8; do
+  python3 "$HERE/tests/gen-simd-test.py" s$seed.S s$seed.meta $seed 4 >/dev/null
+  gcc -m32 -nostdlib -static -o s$seed s$seed.S
+  ./s$seed > snat$seed.bin && ./qrx-i386 ./s$seed > semu$seed.bin
+  if python3 "$HERE/tests/compare-simd.py" s$seed.meta snat$seed.bin semu$seed.bin > scmp$seed.txt; then ok "SIMD differential seed $seed: $(tail -1 scmp$seed.txt)"; else ko "SIMD differential seed $seed"; head -20 scmp$seed.txt; fi
+done
+# QRX86_CPU=i686: the old CPUID without SIMD still works (glibc takes its i686 paths)
+n="$(QRX86_CPU=i686 ./qrx-i386 ./t22512 | md5sum)"; [[ "$n" == "$(./qrx-i386 ./t22512 | md5sum)" ]] && ok "QRX86_CPU=i686 profile" || ko "QRX86_CPU=i686 profile"
+
+# 1c. x86-64 core (qrx-x64): integer, SIMD and x87 differential, real programs
+gcc "${CF[@]}" -Wno-unused-function -Wno-misleading-indentation -o qrx-x64 "$HERE"/core/qrx64core.c "$HERE"/linux64/*.c "$WK/libqmath.a" -lm && ok "build qrx-x64" || ko "build qrx-x64"
+for seed in 64 65; do
+  python3 "$HERE/tests/gen-diff-test64.py" d$seed.S d$seed.meta $seed 5 >/dev/null
+  gcc -nostdlib -static -o d$seed d$seed.S && ./d$seed > dn$seed.bin && ./qrx-x64 ./d$seed > de$seed.bin
+  if python3 "$HERE/tests/compare-diff64.py" d$seed.meta dn$seed.bin de$seed.bin > dc$seed.txt; then ok "x86-64 integer differential seed $seed: $(tail -1 dc$seed.txt)"; else ko "x86-64 integer differential seed $seed"; head -20 dc$seed.txt; fi
+  python3 "$HERE/tests/gen-simd-test64.py" x$seed.S x$seed.meta $seed 3 >/dev/null
+  gcc -nostdlib -static -o x$seed x$seed.S && ./x$seed > xn$seed.bin && ./qrx-x64 ./x$seed > xe$seed.bin
+  if python3 "$HERE/tests/compare-simd64.py" x$seed.meta xn$seed.bin xe$seed.bin > xc$seed.txt; then ok "x86-64 SIMD differential seed $seed: $(tail -1 xc$seed.txt)"; else ko "x86-64 SIMD differential seed $seed"; head -20 xc$seed.txt; fi
+done
+sed 's/pushfl\\n\\tpopl %0/pushfq\\n\\tpopq %q0/' "$HERE/tests/fpu-diff.c" > fpu-diff64.c
+gcc -static -O1 -mfpmath=387 -fno-pie -o fpu64 fpu-diff64.c -lm && ./fpu64 > f64n.txt && ./qrx-x64 ./fpu64 > f64e.txt
+if python3 "$HERE/tests/compare-fpu.py" f64n.txt f64e.txt > f64c.txt; then ok "x86-64 x87 differential: $(tail -1 f64c.txt)"; else ko "x86-64 x87 differential"; head f64c.txt; fi
+chk64(){ local n e; n="$("$@" 2>&1 | md5sum)"; e="$(timeout 600 ./qrx-x64 "$@" 2>&1 | md5sum)"; [[ "$n" == "$e" ]] && ok "x86-64 host program: $*" || ko "x86-64 host program: $*"; }
+chk64 /bin/ls /usr
+chk64 /usr/bin/sort /etc/passwd
+chk64 /bin/gzip -c /etc/services
+chk64 /bin/tar -cf - /etc/apt
+chk64 /bin/bash -c 'echo $((6*7)); for i in 1 2 3; do echo $i; done'
+[[ -x /usr/bin/python3 ]] && chk64 /usr/bin/python3 -c 'import json,hashlib,re; print(hashlib.sha1(json.dumps(list(range(50))).encode()).hexdigest(), re.sub("a+","-","baaac"))'
+[[ -x /usr/bin/perl ]] && chk64 /usr/bin/perl -e 'print join(",", map {$_**2} 1..20), "\n"'
+# threads (pthreads: mutex, condvar, barrier, TLS, atomics, timed wait) and sockets (TCP between
+# threads, nonblocking connect, SCM_RIGHTS, epoll, eventfd), native against qrx-x64
+gcc -O2 -pthread -o thr64 "$HERE/tests/x64/thr.c" && gcc -O2 -pthread -w -o net64 "$HERE/tests/x64/net.c"
+[[ "$(./thr64)" == "$(timeout 600 ./qrx-x64 ./thr64)" ]] && ok "x86-64 pthreads == native" || ko "x86-64 pthreads"
+[[ "$(./net64)" == "$(timeout 600 ./qrx-x64 ./net64)" ]] && ok "x86-64 sockets/epoll/eventfd/SCM_RIGHTS == native" || ko "x86-64 sockets"
+# processes and signals: fork/vfork/execve/wait, handlers, frames, sigreturn, EINTR, alarm, sigsuspend,
+# SIGSEGV/SIGFPE handlers, SIGPIPE, pipes between processes; then real programs that fork and exec
+gcc -O1 -pthread -w -o sig64 "$HERE/tests/x64/sig.c"
+[[ "$(./sig64 2>&1)" == "$(timeout 600 ./qrx-x64 ./sig64 2>&1)" ]] && ok "x86-64 signals and processes == native" || ko "x86-64 signals and processes"
+chk64 /bin/bash -c 'ls /etc | sort -r | head -3; x=$(echo hallo | tr a-z A-Z); echo $x; (exit 3); echo sub=$?'
+chk64 /bin/bash -c '{ for i in 1 2 3; do (echo job$i) & done; wait; } | sort; echo all done'
+chk64 /bin/bash -c 'seq 1 20 | xargs -P 4 -n 5 echo | sort; find /etc/apt -name "*.list" -exec wc -l {} \; | sort'
+printf '#!/bin/sh\necho script args: "$@"\nexit 5\n' > s64.sh; chmod +x s64.sh
+chk64 /bin/bash -c './s64.sh a b; echo exit=$?'
+[[ -x /usr/bin/python3 ]] && chk64 /usr/bin/python3 -c 'import subprocess, multiprocessing as m
+def f(x): return x*x
+if __name__=="__main__":
+    print(subprocess.run(["sort"], input=b"b\na\n", capture_output=True).stdout)
+    with m.Pool(3) as p: print(sum(p.map(f, range(200))))'
+if command -v git >/dev/null; then rm -rf gitn gite
+  n="$(bash -c 'git init -q gitn && cd gitn && echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm m && git log --oneline | wc -l' 2>&1)"
+  e="$(timeout 900 ./qrx-x64 /bin/bash -c 'git init -q gite && cd gite && echo x > f && git add f && git -c user.name=a -c user.email=a@b commit -qm m && git log --oneline | wc -l' 2>&1)"
+  [[ "$n" == "$e" ]] && ok "x86-64 git init/add/commit/log" || ko "x86-64 git: $e"; fi
+# Chromium (Playwright's chrome-headless-shell, when present): single-process and the normal
+# multi-process mode (zygote, GPU, renderer, network service), screenshot == native
+HS="$(ls /opt/pw-browsers/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell.real 2>/dev/null | head -1)"
+if [[ -n "$HS" ]]; then
+  for mode in single multi; do
+    extra=(); [[ $mode == single ]] && extra=(--single-process --disable-gpu)
+    rm -f cr-n.png cr-e.png
+    "$HS" --no-sandbox --headless "${extra[@]}" --screenshot="$WK/cr-n.png" --window-size=800,600 "file://$HERE/tests/x64/chromium-page.html" >/dev/null 2>&1
+    timeout 900 ./qrx-x64 -e HOME=/tmp "$HS" --no-sandbox --headless "${extra[@]}" --screenshot="$WK/cr-e.png" --window-size=800,600 "file://$HERE/tests/x64/chromium-page.html" >/dev/null 2>&1
+    [[ -s cr-e.png ]] && cmp -s cr-n.png cr-e.png && ok "x86-64 Chromium headless ($mode-process) screenshot == native" || ko "x86-64 Chromium headless ($mode-process)"
+  done
+else sk "x86-64 Chromium (no Playwright chrome-headless-shell)"; fi
+[[ -x /usr/bin/python3 ]] && { [[ "$(python3 "$HERE/tests/x64/web.py")" == "$(timeout 900 ./qrx-x64 /usr/bin/python3 "$HERE/tests/x64/web.py")" ]] && ok "x86-64 python3 threaded http.server + urllib == native" || ko "x86-64 python3 http"; }
+
 # 2. x87 differential test
 gcc -m32 -static -O1 -mfpmath=387 -fno-pie -o fpu "$HERE/tests/fpu-diff.c" -lm
 ./fpu > fnat.txt && ./qrx-i386 ./fpu > femu.txt
 if python3 "$HERE/tests/compare-fpu.py" fnat.txt femu.txt > fcmp.txt; then ok "x87 differential: $(tail -1 fcmp.txt)"; else ko "x87 differential"; head -20 fcmp.txt; fi
+
+# 2b. a vectorised program (gcc -O3 -msse2 -mssse3 -mfpmath=sse) and glibc's SSE2/SSSE3 string functions
+cat > vec.c <<'EOF2'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdint.h>
+#define N 4096
+static float a[N], b[N], cc[N]; static double da[N], db[N]; static int32_t ia[N], ib[N]; static uint8_t u8a[N], u8b[N];
+int main(void) {
+  unsigned s = 12345; double acc = 0; int64_t iacc = 0; int i, r;
+  for (i = 0; i < N; i++) { s = s * 1103515245u + 12345u; a[i] = (float)(s >> 8) / 65536.0f - 128.0f; s = s * 1103515245u + 12345u;
+    b[i] = (float)(s >> 9) / 4096.0f + 0.5f; da[i] = a[i] * 1.0000001; db[i] = sqrt(fabs(b[i])); ia[i] = (int32_t)s; ib[i] = (int32_t)(s >> 3); u8a[i] = s >> 11; u8b[i] = s >> 19; }
+  for (r = 0; r < 4; r++) {
+    for (i = 0; i < N; i++) cc[i] = a[i] * b[i] + cc[i] * 0.5f - sqrtf(b[i]);
+    for (i = 0; i < N; i++) { da[i] = da[i] * 0.999 + db[i] / (1.0 + fabs(da[i])); acc += da[i]; }
+    for (i = 0; i < N; i++) { ia[i] = ia[i] * 3 + (ib[i] >> 2) - (ia[i] > ib[i] ? 7 : 1); iacc += ia[i]; }
+    for (i = 0; i < N; i++) { u8a[i] = (uint8_t)((u8a[i] + u8b[i] + 1) >> 1); u8b[i] = u8a[i] > u8b[i] ? u8a[i] - u8b[i] : 0; }
+    for (i = 0; i < N; i++) iacc += (int)lrintf(cc[i] * 3.0f) + (int)(cc[i]);
+  }
+  char *buf = malloc(1 << 18); memset(buf, 'q', (1 << 18) - 1); buf[(1 << 18) - 1] = 0;
+  size_t tot = 0; for (r = 0; r < 10; r++) { memmove(buf + 1, buf, 100000); tot += strlen(buf + r) + (size_t)(strchr(buf, 0) - buf); }
+  double f = 0; for (i = 0; i < N; i++) f += cc[i];
+  printf("acc=%.10g iacc=%lld f=%.6f tot=%zu u8=%u %u %.17g\n", acc, (long long)iacc, f, tot, u8a[17], u8b[1000], exp(acc / 1e7));
+  return 0;
+}
+EOF2
+gcc -m32 -static -O3 -msse2 -mssse3 -mfpmath=sse -o vec32 vec.c -lm
+gcc -static -O3 -mssse3 -o vec64 vec.c -lm
+[[ "$(./vec64)" == "$(./qrx-x64 ./vec64)" ]] && ok "vectorised x86-64 program (SSE2/SSSE3) == native" || ko "vectorised x86-64 program"
+n="$(./vec32)"; e="$(./qrx-i386 ./vec32)"
+[[ "$n" == "$e" ]] && ok "vectorised SSE2/SSSE3 i386 program == native" || ko "vectorised program: '$n' vs '$e'"
+if command -v i686-w64-mingw32-gcc >/dev/null; then
+  i686-w64-mingw32-gcc -O3 -msse2 -mssse3 -mfpmath=sse -o vecw.exe vec.c
+  w="$(./qrx-win32 vecw.exe 2>/dev/null)"
+  [[ "$w" == "$n" ]] && ok "vectorised SSE2/SSSE3 Win32 PE (MinGW) == native" || ko "vectorised Win32 PE: '$w' vs '$n'"
+else sk "vectorised Win32 PE (no mingw)"; fi
 
 # 3. static glibc program
 cat > hello.c <<'EOF'
@@ -90,6 +196,37 @@ if command -v i686-w64-mingw32-gcc >/dev/null; then
   grep -q "RESULT PASS" dxtest.log 2>/dev/null && cmp -s dx-frame.ppm dx-frame-rtg.ppm \
     && ok "DirectDraw RTG direct (surfaces mapped onto display buffers) == copying path" || ko "DirectDraw RTG direct vs copy"
 else sk "DirectX test (no mingw)"; sk "DirectDraw RTG direct (no mingw)"; fi
+
+# qrx-win64: 64-bit Windows programs (MinGW x86-64) on the same HLE, through the x64 bridge
+if command -v x86_64-w64-mingw32-gcc >/dev/null; then
+  FT=""; [ -f /usr/include/freetype2/ft2build.h ] && FT="-DQRX_FREETYPE -I/usr/include/freetype2 -lfreetype"   # DirectWrite
+  gcc "${CF[@]}" -Wno-unused-function -Wno-misleading-indentation -Wno-parentheses -o qrx-win64 "$HERE"/core/qrx86core.c "$HERE"/core/qrx64core.c \
+      $(ls "$HERE"/win32/*.c | grep -v qrx_win32_main.c) "$HERE"/win64/qrx_win64.c "$HERE"/win64/authenticode.c "$WK/libqmath.a" $FT -lm && ok "build qrx-win64" || ko "build qrx-win64"
+  cat > w64hello.c <<'EOC'
+#include <windows.h>
+#include <stdio.h>
+static DWORD WINAPI th(LPVOID p) { InterlockedAdd((LONG *)p, 21); Sleep(5); return 0; }
+int main(int argc, char **argv) {
+    LONG v = 0; HANDLE h[2]; SYSTEM_INFO si; CRITICAL_SECTION cs; char b[64];
+    InitializeCriticalSection(&cs); EnterCriticalSection(&cs); LeaveCriticalSection(&cs);
+    h[0] = CreateThread(NULL, 0, th, &v, 0, NULL); h[1] = CreateThread(NULL, 0, th, &v, 0, NULL);
+    WaitForMultipleObjects(2, h, TRUE, INFINITE);
+    GetNativeSystemInfo(&si); snprintf(b, sizeof b, "%s|%d", argv[1], argc);
+    printf("x64 threads=%ld arch=%u ptr=%zu args=%s f=%.3f ll=%lld\n", v, si.wProcessorArchitecture, sizeof(void *), b, 2.5, -1234567890123LL);
+    return 7;
+}
+EOC
+  x86_64-w64-mingw32-gcc -O2 -o w64hello.exe w64hello.c
+  out="$(./qrx-win64 w64hello.exe eins 2>/dev/null)"; rc=$?
+  [[ "$out" == "x64 threads=42 arch=9 ptr=8 args=eins|2 f=2.500 ll=-1234567890123" && $rc == 7 ]] && ok "qrx-win64: console program (threads, critical section, printf, exit code)" || ko "qrx-win64 console: '$out' rc=$rc"
+  x86_64-w64-mingw32-gcc -O2 -mwindows -o qrxclock64.exe "$HERE/win32/apps/qrxclock.c" -lgdi32
+  rm -f clock-analog.ppm clock-digital.ppm clock-info.ppm
+  ./qrx-win64 -s "$HERE/../apps-22.5.12/x86/clock-test.txt" qrxclock64.exe >/dev/null 2>&1 && [[ -s clock-analog.ppm && -s clock-digital.ppm && -s clock-info.ppm ]] \
+    && ok "qrx-win64: QRXClock x64 (window class, messages, paint, menu, timer, dialog)" || ko "qrx-win64 QRXClock"
+  x86_64-w64-mingw32-gcc -O2 -o w64net.exe "$HERE/tests/x64/w64net.c" -lws2_32 -lmswsock -lcrypt32
+  out="$(QRX_NET_PROXY=0 timeout 60 ./qrx-win64 w64net.exe 2>/dev/null)"; rc=$?
+  [[ "$out" == "net=127" && $rc == 0 ]] && ok "qrx-win64: Winsock (host sockets, WSAEventSelect, getaddrinfo, RegisterWaitForSingleObject, AcceptEx/ConnectEx on a completion port, ROOT certificate store)" || ko "qrx-win64 Winsock: '$out' rc=$rc"
+else sk "qrx-win64 (no x86_64-w64-mingw32-gcc)"; fi
 
 echo "QRX-X86-HOST-TESTS pass=$pass fail=$fail skip=$skip"
 [[ $fail == 0 ]]

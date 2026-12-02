@@ -13,6 +13,7 @@
 #define _DEFAULT_SOURCE
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -20,6 +21,11 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include "qrxwin.h"
+#if !defined(__AROS__) && !defined(__m68k64__)
+#include <fcntl.h>
+#include <sys/file.h>
+#define QW_FILE_LOCKS 1
+#endif
 
 #define FN(name) static uint32_t name(qwin *w, uint32_t *a)
 #define C (&w->cpu)
@@ -27,7 +33,7 @@
 #define WR32(x, v) x86_wr32(C, (x), (v))
 #define UNUSED (void)w; (void)a
 
-#define QF_MAX 64
+#define QF_MAX 512
 #define QF_HBASE 0x00006000u                  /* kernel32 file / find handles */
 enum { QF_FREE, QF_FILE, QF_FIND };
 typedef struct qfile {
@@ -40,6 +46,8 @@ typedef struct qfile {
     DIR *d;
     char dir[1024], pat[256];
     int wide;
+    char host[1100];                          /* CreateFile: its host path (rename, delete on close) */
+    int del_on_close;
 } qfile;
 static qfile g_f[QF_MAX];
 static char g_root[1024];                     /* host directory of drive C: */
@@ -81,6 +89,88 @@ static void adopt_install(qwin *w)
     if (w->verbose) qw_log(w, "installed program: %s, drive C: is %s", val, g_root);
 }
 
+/* A program below a folder that only exists on drive C: (users\<name>, Program Files,
+ * ProgramData) was installed there: drive C: is the folder above it. QRX_WIN_DRIVE_C names the
+ * drive's folder outright. */
+static void adopt_layout(qwin *w)
+{
+    static const char *tops[] = { "/users/", "/program files/", "/program files (x86)/", "/programdata/", NULL };
+    const char *env = getenv("QRX_WIN_DRIVE_C");
+    char low[sizeof(g_root)], *best = NULL;
+    size_t i, rl = strlen(g_root), dl;
+    int k;
+    if (env && *env) {
+        dl = strlen(env);
+        while (dl > 1 && env[dl - 1] == '/') dl--;
+        if (dl < rl && !strncmp(g_root, env, dl) && g_root[dl] == '/') {
+            snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + 1);
+            g_root[dl] = 0;
+        }
+    } else {
+        if (rl + 3 > sizeof(low)) return;
+        low[0] = '/';                                   /* "/" + root + "/": a relative root matches at its start too */
+        for (i = 0; i <= rl; i++) low[i + 1] = (char)tolower((unsigned char)g_root[i]);
+        strcat(low, "/");
+        for (k = 0; tops[k]; k++) { char *p = strstr(low, tops[k]); if (p && (!best || p < best)) best = p; }
+        if (!best) return;
+        /* low[i + 1] is g_root[i]: the slash before the folder is g_root[dl - 1] */
+        dl = (size_t)(best - low);
+        if (g_root[0] == '/' && dl <= 1) return;        /* /users/...: the host's own root, not a drive */
+        snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl);
+        if (dl == 0) strcpy(g_root, "."); else g_root[dl - 1] = 0;
+    }
+    {   char win[600];
+        const char *sl = strrchr(w->exe_path, '/');
+        snprintf(win, sizeof(win), "C:\\%s\\%s", g_cwd, sl ? sl + 1 : w->exe_path);
+        for (i = 0; win[i]; i++) if (win[i] == '/') win[i] = '\\';
+        snprintf(w->exe_win, sizeof(w->exe_win), "%s", win);
+    }
+    if (w->verbose) qw_log(w, "program below a drive-C: folder: %s, drive C: is %s", w->exe_win, g_root);
+}
+
+/* A running program and its DLLs are in use, as under Windows: they hold a shared lock for the
+   life of the process, and deleting, renaming or opening them for writing fails while any
+   process holds it. InstallShield's _ISDEL.EXE otherwise removed the setup engine and its
+   _WUTL951.DLL while the engine still ran (3DMark2000 crashed on its last page). */
+void qw_file_hold(const char *host)
+{
+#ifdef QW_FILE_LOCKS
+    int fd = open(host, O_RDONLY);
+    if (fd >= 0 && flock(fd, LOCK_SH | LOCK_NB) != 0) close(fd);   /* the descriptor stays open */
+#else
+    (void)host;
+#endif
+}
+int qw_file_in_use(const char *host)
+{
+#ifdef QW_FILE_LOCKS
+    int fd = open(host, O_RDONLY), busy;
+    if (fd < 0) return 0;
+    busy = flock(fd, LOCK_EX | LOCK_NB) != 0;
+    close(fd);                                                     /* also drops the test lock */
+    return busy;
+#else
+    (void)host;
+    return 0;
+#endif
+}
+
+/* Drive C: is this host folder and the program runs from cwd below it (a starter that unpacks
+   the real program elsewhere sets this before the program is loaded). */
+void qw_fs_force_root(const char *root, const char *cwd)
+{
+#if !defined(__AROS__) && !defined(__m68k64__)
+    {   /* absolute, so that the programs it starts (other processes) find the same drive */
+        char abs[4096];
+        if (realpath(root, abs)) root = abs;
+        snprintf(g_root, sizeof(g_root), "%s", root);
+    }
+#else
+    snprintf(g_root, sizeof(g_root), "%s", root);
+#endif
+    snprintf(g_cwd, sizeof(g_cwd), "%s", cwd);
+    g_init = 1;
+}
 static void init_root(qwin *w)
 {
     const char *sl;
@@ -94,6 +184,7 @@ static void init_root(qwin *w)
         memcpy(g_root, w->exe_path, L); g_root[L] = 0;
     } else if (!getcwd(g_root, sizeof(g_root))) g_root[0] = 0;
     if (!w->exe_win[0]) adopt_install(w);
+    if (!w->exe_win[0]) adopt_layout(w);
 }
 
 static int ieq(const char *a, const char *b)
@@ -144,7 +235,12 @@ static void host_path(const char *rel, char *out, size_t max)
 {
     char cur[1200], part[256];
     const char *s = rel;
+#ifdef __AROS__
+    /* AROS: the current directory is "" ("./x" is not a path there, and "." no directory name) */
+    snprintf(cur, sizeof(cur), "%s", g_root[0] && strcmp(g_root, ".") ? g_root : "");
+#else
     snprintf(cur, sizeof(cur), "%s", g_root[0] ? g_root : ".");
+#endif
     {
         int up;
         for (up = 0; up < g_above; up++) {
@@ -165,7 +261,11 @@ static void host_path(const char *rel, char *out, size_t max)
             DIR *d;
             struct dirent *e;
             cur[cl] = 0;
+#ifdef __AROS__
+            d = opendir(cur);
+#else
             d = opendir(cl ? cur : ".");
+#endif
             if (d) {
                 while ((e = readdir(d))) if (ieq(e->d_name, part)) { snprintf(part, sizeof(part), "%s", e->d_name); break; }
                 closedir(d);
@@ -196,6 +296,18 @@ static void map_path(qwin *w, const char *win, char *host, size_t max)
         host_path(rel, host, max);
         memcpy(g_root, keep, sizeof(keep));
         return;
+    }
+#else
+    /* Host builds: C:\WINDOWS lies below the program's folder. It exists on every Windows, and
+       installers (InstallShield 3 puts uninst.exe there) fail when it is missing. */
+    if (!g_above && !strncasecmp(rel, "windows", 7) && (rel[7] == 0 || rel[7] == '/')) {
+        static int made;
+        if (!made) {
+            char d[1200];
+            made = 1;
+            host_path("WINDOWS", d, sizeof(d)); mkdir(d, 0777);
+            host_path("WINDOWS/SYSTEM", d, sizeof(d)); mkdir(d, 0777);
+        }
     }
 #endif
     /* An installer running elsewhere stored C:\\GAMES\\X, and C:\\ here is GAMES\\X itself:
@@ -229,6 +341,7 @@ void qw_fs_inherit(const char *root, const char *cwd)
     g_init = 1;
 }
 
+void qw_map_path_host(qwin *w, const char *win, char *host, size_t max) { map_path(w, win, host, max); }
 static void rd_path(qwin *w, uint32_t p, int wide, char *out, int max)
 {
     if (wide) { wchar16 t[600]; qw_rd_wstr(w, p, t, 600); w2a(out, t, max); }
@@ -262,11 +375,30 @@ int qw_file_close(qwin *w, uint32_t h)
 {
     qfile *f = by_handle(h, QF_FILE);
     (void)w;
-    if (f) { if (f->f) fclose(f->f); f->type = QF_FREE; return 1; }
+    if (f) {
+        if (f->f) fclose(f->f);
+        if (f->del_on_close && f->host[0]) remove(f->host);
+        f->type = QF_FREE; f->host[0] = 0; f->del_on_close = 0;
+        return 1;
+    }
     f = by_handle(h, QF_FIND);
     if (f) { if (f->d) closedir(f->d); f->type = QF_FREE; return 1; }
     return 0;
 }
+
+/* the host path behind a file handle; rename it (to a host path) or delete it when it closes */
+const char *qw_file_host(uint32_t h) { qfile *f = by_handle(h, QF_FILE); return f && f->host[0] ? f->host : NULL; }
+int qw_file_rename(uint32_t h, const char *host, int replace)
+{
+    qfile *f = by_handle(h, QF_FILE);
+    struct stat st;
+    if (!f || !f->host[0]) return 6;                                  /* ERROR_INVALID_HANDLE */
+    if (!replace && !stat(host, &st)) return 183;                     /* ERROR_ALREADY_EXISTS */
+    if (rename(f->host, host)) return 5;
+    snprintf(f->host, sizeof(f->host), "%s", host);
+    return 0;
+}
+int qw_file_delete_on_close(uint32_t h, int on) { qfile *f = by_handle(h, QF_FILE); if (!f) return 0; f->del_on_close = on; return 1; }
 
 /* --------------------------------------------------------------- kernel32 files */
 #define INVALID_HANDLE 0xFFFFFFFFu
@@ -282,7 +414,15 @@ static uint32_t create_file(qwin *w, uint32_t *a, int wide)
     if (!strncmp(win, "\\\\.\\", 4) || ieq(win, "CON") || ieq(win, "NUL")) { w->last_error = 2; return INVALID_HANDLE; }
     map_path(w, win, host, sizeof(host));
     exists = stat(host, &st) == 0;
-    if (exists && S_ISDIR(st.st_mode)) { w->last_error = 5; return INVALID_HANDLE; }
+    if (exists && S_ISDIR(st.st_mode)) {
+        if (!(a[5] & 0x02000000u)) { w->last_error = 5; return INVALID_HANDLE; }
+        /* FILE_FLAG_BACKUP_SEMANTICS: a handle to the directory itself */
+        if ((i = slot_new(QF_FILE)) < 0 || !(g_f[i].f = fopen("/dev/null", "rb"))) { if (i >= 0) g_f[i].type = QF_FREE; w->last_error = 4; return INVALID_HANDLE; }
+        snprintf(g_f[i].host, sizeof(g_f[i].host), "%s", host);
+        g_f[i].del_on_close = 0;
+        w->last_error = 0;
+        return handle_of(i);
+    }
     switch (disp) {
     case 1: if (exists) { w->last_error = 80; return INVALID_HANDLE; } mode = "w+b"; break;     /* CREATE_NEW */
     case 2: mode = "w+b"; break;                                                               /* CREATE_ALWAYS */
@@ -292,12 +432,19 @@ static uint32_t create_file(qwin *w, uint32_t *a, int wide)
     case 5: if (!exists) { w->last_error = 2; return INVALID_HANDLE; } mode = "w+b"; break;     /* TRUNCATE_EXISTING */
     default: w->last_error = 87; return INVALID_HANDLE;
     }
+    if (exists && (mode[0] == 'w' || mode[1] == '+') && qw_file_in_use(host)) {
+        w->last_error = 32;                                        /* ERROR_SHARING_VIOLATION */
+        if (w->verbose) qw_log(w, "CreateFile(%s): in use", win);
+        return INVALID_HANDLE;
+    }
     fp = fopen(host, mode);
     if (!fp && !strcmp(mode, "r+b")) fp = fopen(host, "rb");     /* read-only media: still readable */
     if (!fp) { w->last_error = exists ? 5 : 3; if (w->verbose) qw_log(w, "CreateFile(%s -> %s): failed", win, host); return INVALID_HANDLE; }
     i = slot_new(QF_FILE);
     if (i < 0) { fclose(fp); w->last_error = 4; return INVALID_HANDLE; }
     g_f[i].f = fp;
+    snprintf(g_f[i].host, sizeof(g_f[i].host), "%s", host);
+    g_f[i].del_on_close = (a[5] & 0x04000000u) != 0;                  /* FILE_FLAG_DELETE_ON_CLOSE */
     w->last_error = (disp == 2 || disp == 4) && exists ? 183 : 0;
     if (w->verbose) qw_log(w, "CreateFile(%s) -> %s", win, host);
     return handle_of(i);
@@ -309,6 +456,8 @@ FN(f_ReadFile) {
     uint32_t n = 0, chunk;
     uint8_t buf[4096];
     if (!f) { if (a[3]) WR32(a[3], 0); return 0; }
+    /* an OVERLAPPED gives the position (Offset +8, OffsetHigh +12); stdio wants a seek between writing and reading anyway */
+    if (a[4]) fseek(f->f, (long)((uint64_t)RD32(a[4] + 8) | (uint64_t)RD32(a[4] + 12) << 32), SEEK_SET); else fseek(f->f, 0, SEEK_CUR);
     while (n < a[2]) {
         size_t got;
         chunk = a[2] - n < sizeof(buf) ? a[2] - n : (uint32_t)sizeof(buf);
@@ -328,7 +477,14 @@ FN(f_WriteFile) {
         if (a[3]) WR32(a[3], a[2]);
         return 1;
     }
-    for (i = 0; i < a[2]; i++) fputc(x86_rd8(C, a[1] + i), f->f);
+    if (a[4]) fseek(f->f, (long)((uint64_t)RD32(a[4] + 8) | (uint64_t)RD32(a[4] + 12) << 32), SEEK_SET); else fseek(f->f, 0, SEEK_CUR);
+    for (i = 0; i < a[2]; ) {                   /* in blocks */
+        uint8_t buf[4096];
+        uint32_t k = a[2] - i < sizeof(buf) ? a[2] - i : (uint32_t)sizeof(buf);
+        x86_read_mem(C, a[1] + i, buf, k);
+        if (fwrite(buf, 1, k, f->f) != k) { w->last_error = 112; if (a[3]) WR32(a[3], i); return 0; }   /* ERROR_DISK_FULL */
+        i += k;
+    }
     if (a[3]) WR32(a[3], a[2]);
     return 1;
 }
@@ -386,10 +542,27 @@ FN(f_SearchPathA) {
 }
 FN(f_GetFileAttributesW) { return file_attrs(w, a[0], 1); }
 FN(f_SetFileAttributesA) { UNUSED; return 1; }
-static uint32_t del_file(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return remove(host) == 0; }
+static uint32_t del_file(qwin *w, uint32_t p, int wide)
+{
+    char win[600], host[1200];
+    rd_path(w, p, wide, win, sizeof(win));
+    map_path(w, win, host, sizeof(host));
+    if (qw_file_in_use(host)) { w->last_error = 5; if (w->verbose) qw_log(w, "DeleteFile(%s): in use", win); return 0; }
+    if (remove(host) == 0) return 1;
+    w->last_error = errno == ENOENT ? 2u : 5u;
+    return 0;
+}
 FN(f_DeleteFileA) { return del_file(w, a[0], 0); }
 FN(f_DeleteFileW) { return del_file(w, a[0], 1); }
-static uint32_t mk_dir(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return mkdir(host, 0777) == 0; }
+static uint32_t mk_dir(qwin *w, uint32_t p, int wide)
+{
+    char win[600], host[1200];
+    rd_path(w, p, wide, win, sizeof(win));
+    map_path(w, win, host, sizeof(host));
+    if (mkdir(host, 0777) == 0) return 1;
+    w->last_error = errno == EEXIST ? 183u : errno == ENOENT ? 3u : 5u;   /* ALREADY_EXISTS, PATH_NOT_FOUND, ACCESS_DENIED */
+    return 0;
+}
 FN(f_CreateDirectoryA) { return mk_dir(w, a[0], 0); }
 FN(f_CreateDirectoryW) { return mk_dir(w, a[0], 1); }
 FN(f_RemoveDirectoryA) { char win[600], host[1200]; rd_path(w, a[0], 0, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return rmdir(host) == 0; }
@@ -397,8 +570,69 @@ FN(f_MoveFileA) {
     char w1[600], w2[600], h1[1200], h2[1200];
     rd_path(w, a[0], 0, w1, sizeof(w1)); rd_path(w, a[1], 0, w2, sizeof(w2));
     map_path(w, w1, h1, sizeof(h1)); map_path(w, w2, h2, sizeof(h2));
+    if (qw_file_in_use(h1)) { w->last_error = 5; return 0; }
     return rename(h1, h2) == 0;
 }
+
+/* Vista-era file calls: copy, move with flags, attributes with times and size */
+static uint64_t ft_of(time_t t) { return ((uint64_t)t + 11644473600ull) * 10000000ull; }
+static uint32_t copy_file(qwin *w, uint32_t s, uint32_t d, int wide, int fail_exists)
+{
+    char w1[600], w2[600], h1[1200], h2[1200], buf[65536];
+    FILE *in, *out;
+    size_t n;
+    struct stat st;
+    rd_path(w, s, wide, w1, sizeof(w1)); rd_path(w, d, wide, w2, sizeof(w2));
+    map_path(w, w1, h1, sizeof(h1)); map_path(w, w2, h2, sizeof(h2));
+    if (fail_exists && !stat(h2, &st)) { w->last_error = 80; return 0; }
+    if (!(in = fopen(h1, "rb"))) { w->last_error = 2; return 0; }
+    if (!(out = fopen(h2, "wb"))) { fclose(in); w->last_error = 5; return 0; }
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
+    fclose(in); fclose(out);
+    return 1;
+}
+FN(f_CopyFileA) { return copy_file(w, a[0], a[1], 0, (int)a[2]); }
+FN(f_CopyFileW) { return copy_file(w, a[0], a[1], 1, (int)a[2]); }
+static uint32_t move_file(qwin *w, uint32_t s, uint32_t d, int wide, uint32_t flags)
+{
+    char w1[600], w2[600], h1[1200], h2[1200];
+    struct stat st;
+    rd_path(w, s, wide, w1, sizeof(w1));
+    map_path(w, w1, h1, sizeof(h1));
+    if (!(flags & 4) && qw_file_in_use(h1)) { w->last_error = 5; return 0; }
+    if (!d) { if (flags & 4) return 1; return remove(h1) == 0; }        /* MOVEFILE_DELAY_UNTIL_REBOOT: nothing to do now */
+    rd_path(w, d, wide, w2, sizeof(w2));
+    map_path(w, w2, h2, sizeof(h2));
+    if (!(flags & 1) && !stat(h2, &st)) { w->last_error = 183; return 0; }   /* without REPLACE_EXISTING */
+    if (rename(h1, h2) == 0) return 1;
+    if (copy_file(w, s, d, wide, 0)) { remove(h1); return 1; }
+    w->last_error = 2;
+    return 0;
+}
+FN(f_MoveFileW) { return move_file(w, a[0], a[1], 1, 0); }
+FN(f_MoveFileExA) { return move_file(w, a[0], a[1], 0, a[2]); }
+FN(f_MoveFileExW) { return move_file(w, a[0], a[1], 1, a[2]); }
+/* WIN32_FILE_ATTRIBUTE_DATA: attributes, creation, access, write (FILETIME), size high, size low */
+static uint32_t attrs_ex(qwin *w, uint32_t p, int wide, uint32_t out)
+{
+    char win[600], host[1200];
+    struct stat st;
+    uint64_t c, m, at;
+    rd_path(w, p, wide, win, sizeof(win));
+    map_path(w, win, host, sizeof(host));
+    if (stat(host, &st)) { w->last_error = 2; return 0; }
+    c = ft_of(st.st_ctime); m = ft_of(st.st_mtime); at = ft_of(st.st_atime);
+    WR32(out, S_ISDIR(st.st_mode) ? 0x10u : 0x80u);
+    WR32(out + 4, (uint32_t)c); WR32(out + 8, (uint32_t)(c >> 32));
+    WR32(out + 12, (uint32_t)at); WR32(out + 16, (uint32_t)(at >> 32));
+    WR32(out + 20, (uint32_t)m); WR32(out + 24, (uint32_t)(m >> 32));
+    WR32(out + 28, (uint32_t)((uint64_t)st.st_size >> 32)); WR32(out + 32, (uint32_t)st.st_size);
+    return 1;
+}
+FN(f_GetFileAttributesExA) { return attrs_ex(w, a[0], 0, a[2]); }
+FN(f_GetFileAttributesExW) { return attrs_ex(w, a[0], 1, a[2]); }
+FN(f_SetFileAttributesW) { UNUSED; return 1; }
+FN(f_RemoveDirectoryW) { char win[600], host[1200]; rd_path(w, a[0], 1, win, sizeof(win)); map_path(w, win, host, sizeof(host)); return rmdir(host) == 0; }
 
 /* current directory and full paths ("C:\" + relative path) */
 static int full_of(const char *rel, char *out, int max)
@@ -779,6 +1013,9 @@ const qhle qw_files[] = {
     K("GetFileAttributesA", f_GetFileAttributesA, 1), K("GetFileAttributesW", f_GetFileAttributesW, 1), K("SetFileAttributesA", f_SetFileAttributesA, 2),
     K("DeleteFileA", f_DeleteFileA, 1), K("DeleteFileW", f_DeleteFileW, 1), K("CreateDirectoryA", f_CreateDirectoryA, 2),
     K("CreateDirectoryW", f_CreateDirectoryW, 2), K("RemoveDirectoryA", f_RemoveDirectoryA, 1), K("MoveFileA", f_MoveFileA, 2),
+    K("MoveFileW", f_MoveFileW, 2), K("MoveFileExA", f_MoveFileExA, 3), K("MoveFileExW", f_MoveFileExW, 3),
+    K("CopyFileA", f_CopyFileA, 3), K("CopyFileW", f_CopyFileW, 3), K("RemoveDirectoryW", f_RemoveDirectoryW, 1),
+    K("GetFileAttributesExA", f_GetFileAttributesExA, 3), K("GetFileAttributesExW", f_GetFileAttributesExW, 3), K("SetFileAttributesW", f_SetFileAttributesW, 2),
     K("GetCurrentDirectoryA", f_GetCurrentDirectoryA, 2), K("GetCurrentDirectoryW", f_GetCurrentDirectoryW, 2),
     K("SetCurrentDirectoryA", f_SetCurrentDirectoryA, 1), K("SetCurrentDirectoryW", f_SetCurrentDirectoryW, 1),
     K("GetFullPathNameA", f_GetFullPathNameA, 4), K("GetFullPathNameW", f_GetFullPathNameW, 4),

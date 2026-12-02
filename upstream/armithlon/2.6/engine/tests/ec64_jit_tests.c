@@ -59,7 +59,7 @@ static void gen_insn(void)
     if (s == 8) pfx |= 8;
     if (rn(4) == 0) pfx |= rn(8) & 7 & ~0u;      /* R, X, B now and then */
     pfx &= 0xF;
-    unsigned k = rn(36);
+    unsigned k = rn(40);
     unsigned at = np;
     if (pfx) w16((uint16_t)(0xA000 | pfx));
     unsigned sz = s == 8 ? 4 : s;
@@ -166,6 +166,23 @@ static void gen_insn(void)
         if (bd == 2) w16((uint16_t)(rn(64) * 8)); else if (bd == 3) w32(rn(64) * 8);
         break;
     }
+    case 34: { EA e = gen_ea(2, 1 | 4 | 8);                    /* MULU.W, MULS.W */
+        w16((uint16_t)(0xC0C0 | rn(8) << 9 | rn(2) << 8 | e.m << 3 | e.r)); put_ea(&e); break; }
+    case 36: case 37: case 38: case 39: {                     /* FPU */
+        static const unsigned ops[] = { 0x00, 0x40, 0x44, 0x01, 0x03, 0x04, 0x41, 0x45, 0x18, 0x58, 0x5C, 0x1A, 0x5A, 0x5E,
+                                        0x20, 0x60, 0x64, 0x22, 0x62, 0x66, 0x23, 0x63, 0x67, 0x28, 0x68, 0x6C, 0x38, 0x3A };
+        static const unsigned fmts[] = { 0, 1, 4, 5, 6 };
+        unsigned fmt = fmts[rn(5)], fs = fmt == 0 ? ((pfx & 8) ? 8 : 4) : fmt == 1 ? 4 : fmt == 4 ? 2 : fmt == 5 ? 8 : 1;
+        unsigned sub = rn(8);
+        if (sub == 0) { w16(0xF200); w16((uint16_t)(rn(8) << 10 | rn(8) << 7 | ops[rn(28)])); }
+        else if (sub <= 2) { EA e = gen_ea(fs, 1 | 4 | 8 | 16); w16((uint16_t)(0xF200 | e.m << 3 | e.r)); w16((uint16_t)(0x4000 | fmt << 10 | rn(8) << 7 | ops[rn(28)])); put_ea(&e); }
+        else if (sub == 3) { EA e = gen_ea(fs, 1 | 4); w16((uint16_t)(0xF200 | e.m << 3 | e.r)); w16((uint16_t)(0x6000 | fmt << 10 | rn(8) << 7)); put_ea(&e); }
+        else if (sub == 4) { w16((uint16_t)(0xF280 | rn(32))); w16(4); w16(0x4E71); }   /* FBcc.W over a NOP */
+        else if (sub == 5) { EA e = gen_ea(1, 1 | 4); w16((uint16_t)(0xF240 | e.m << 3 | e.r)); w16(rn(32)); put_ea(&e); }   /* FScc */
+        else if (sub == 6) { EA e = gen_ea(4, 1 | 4 | 8); w16((uint16_t)(0xF200 | e.m << 3 | e.r)); w16((uint16_t)(0x8000 | (1u << (10 + rn(3))))); put_ea(&e); }   /* FMOVE <ea>,FPcr */
+        else { EA e = gen_ea(4, 1 | 4); w16((uint16_t)(0xF200 | e.m << 3 | e.r)); w16((uint16_t)(0xA000 | (1u << (10 + rn(3))))); put_ea(&e); }   /* FMOVE FPcr,<ea> */
+        break;
+    }
     default: { EA e = gen_ea(s, 1 | 4); w16((uint16_t)(0xD000 | rn(8) << 9 | szf(sz) << 6 | e.m << 3 | e.r)); put_ea(&e); break; }
     }
 }
@@ -182,6 +199,13 @@ static void setup(qec64_cpu *c, uint8_t *ram, uint64_t seed)
     }
     c->a[7] = STACK;
     c->ccr = (uint8_t)rn(32);
+    static const double fv[] = { 0.0, -0.0, 1.0, -1.5, 0.5, 2.5, -2.5, 1e300, -1e-300, 3.0e9, -3.0e9, 1e20, 0.1 };
+    for (int i = 0; i < 8; i++) {
+        if (rn(4) == 0) { uint64_t v = rnd(); memcpy(&c->fp[i], &v, 8); }
+        else c->fp[i] = fv[rn(13)] * (rn(2) ? 1.0 : (double)rn(1000));
+    }
+    c->fpcr = rn(4) << 4;
+    c->fpsr = rn(16) << 24;
     c->pc = CODE;
 }
 
@@ -216,7 +240,8 @@ int main(int argc, char **argv)
         b0.jit = b.jit;
         total += a.instructions;
         bool same = sa == sb && a.pc == b.pc && a.ccr == b.ccr && a.instructions == b.instructions &&
-                    !memcmp(a.d, b.d, sizeof a.d) && !memcmp(a.a, b.a, sizeof a.a) && !memcmp(ram_a, ram_b, RAM_SIZE);
+                    !memcmp(a.d, b.d, sizeof a.d) && !memcmp(a.a, b.a, sizeof a.a) && !memcmp(ram_a, ram_b, RAM_SIZE) &&
+                    !memcmp(a.fp, b.fp, sizeof a.fp) && a.fpcr == b.fpcr && a.fpsr == b.fpsr && a.fpiar == b.fpiar;
         if (!same) {
             if (fails++ < 5) {
                 printf("run %u differs: status %d/%d pc %" PRIx64 "/%" PRIx64 " ccr %02x/%02x insns %" PRIu64 "/%" PRIu64 "\n",
@@ -241,7 +266,8 @@ int main(int argc, char **argv)
                 for (unsigned step = 0; step < 3000; step++) {
                     uint64_t pc = x.pc;
                     enum qec64_status s1 = qec64_run(&x, 1), s2 = qec64_jit_run(&y, 1);
-                    bool eq = s1 == s2 && x.pc == y.pc && x.ccr == y.ccr && !memcmp(x.d, y.d, sizeof x.d) && !memcmp(x.a, y.a, sizeof x.a) && !memcmp(ram_a, ram_b, RAM_SIZE);
+                    bool eq = s1 == s2 && x.pc == y.pc && x.ccr == y.ccr && !memcmp(x.d, y.d, sizeof x.d) && !memcmp(x.a, y.a, sizeof x.a) && !memcmp(ram_a, ram_b, RAM_SIZE) &&
+                              !memcmp(x.fp, y.fp, sizeof x.fp) && x.fpcr == y.fpcr && x.fpsr == y.fpsr && x.fpiar == y.fpiar;
                     if (!eq) {
                         printf("  first difference at step %u, pc %" PRIx64 ": %02x%02x %02x%02x %02x%02x %02x%02x; status %d/%d pc %" PRIx64 "/%" PRIx64 " ccr %02x/%02x\n", step, pc,
                                ram_a[pc], ram_a[pc+1], ram_a[pc+2], ram_a[pc+3], ram_a[pc+4], ram_a[pc+5], ram_a[pc+6], ram_a[pc+7], s1, s2, x.pc, y.pc, x.ccr, y.ccr);

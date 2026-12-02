@@ -373,10 +373,104 @@ static void hit(int x, int y, int w, int h, int act, int arg)
 #define C_LINE RGB(229, 229, 234)
 #define C_PILL RGB(238, 238, 240)
 
-/* an app's icon: a rounded square in the app's colours with its first letter or Blender's orb */
+#include "icon_thundercat.h"
+#include "icon_thunderraven.h"
+#include "icon_gimp.h"
+#include "icon_pawcad.h"
+#include "icon_kittyplay.h"
+#include "icon_aresav.h"
+#include "icon_pawcast.h"
+#include "icon_pawhub.h"
+#include "icon_pawslic3.h"
+#include "icon_pawoffice.h"
+/* a 128 x 128 picture (0xAARRGGBB) scaled to s x s at x, y, each pixel the average of its source area */
+static void picture(const unsigned int *pic, int x, int y, int s)
+{
+    for (int dy = 0; dy < s; dy++) {
+        int sy0 = dy * 128 / s, sy1 = (dy + 1) * 128 / s;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (int dx = 0; dx < s; dx++) {
+            int sx0 = dx * 128 / s, sx1 = (dx + 1) * 128 / s;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            unsigned r = 0, g = 0, b = 0, al = 0, n = 0;
+            for (int sy = sy0; sy < sy1; sy++)
+                for (int sx = sx0; sx < sx1; sx++) {
+                    unsigned p = pic[sy * 128 + sx], pa = p >> 24;
+                    r += ((p >> 16) & 255) * pa; g += ((p >> 8) & 255) * pa; b += (p & 255) * pa; al += pa; n++;
+                }
+            if (!al) continue;
+            blend(x + dx, y + dy, RGB(r / al, g / al, b / al), (int)(al / n));
+        }
+    }
+}
+/* an app's icon: a rounded square in the app's colours with its first letter, Blender's orb or a picture */
 static void icon(const App *a, int x, int y, int s)
 {
     int r = s * 22 / 100;
+    if (!strcmp(a->id, "aresav")) {
+        /* ARES AV's emblem (tools/aresav/branding), already a rounded square on the logo's navy */
+        picture(icon_aresav, x, y, s);
+        return;
+    }
+    if (!strcmp(a->id, "kittyplay")) {
+        /* KittyPlay's cat and player (tools/vlc/branding), on a white tile as its logo is drawn */
+        rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(244, 240, 236), 255);
+        int m = s * 6 / 100;
+        picture(icon_kittyplay, x + m, y + m, s - 2 * m);
+        return;
+    }
+    if (!strcmp(a->id, "pawcast")) {
+        /* PawCast's paw with its broadcast waves (tools/obs/branding): the logo is its own tile */
+        picture(icon_pawcast, x, y, s);
+        return;
+    }
+    if (!strcmp(a->id, "pawhub")) {
+        /* PawHub's cat on its glowing emblem (tools/pawhub/branding), on a white tile as drawn */
+        rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(240, 238, 248), 255);
+        int m = s * 4 / 100;
+        picture(icon_pawhub, x + m, y + m, s - 2 * m);
+        return;
+    }
+    if (!strcmp(a->id, "thundercat")) {
+        rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(236, 240, 248), 255);
+        int m = s * 8 / 100;
+        picture(icon_thundercat, x + m, y + m, s - 2 * m);
+        return;
+    }
+    if (!strcmp(a->id, "thunderraven")) {
+        /* the raven is dark: a night-blue tile, as behind the logo's storm */
+        rrect(x, y, s, s, r, RGB(46, 34, 96), RGB(14, 12, 34), 255);
+        int m = s * 6 / 100;
+        picture(icon_thunderraven, x + m, y + m, s - 2 * m);
+        return;
+    }
+    if (!strcmp(a->id, "gimp")) {
+        /* Wilber, GIMP's own icon (hicolor 512 px, scaled), on a light tile */
+        rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(232, 232, 236), 255);
+        int m = s * 6 / 100;
+        picture(icon_gimp, x + m, y + m, s - 2 * m);
+        return;
+    }
+    if (!strcmp(a->id, "pawslic3")) {
+        /* PawSlic3's printed cat (tools/pawslic3/appstore/branding/pawslic3.svg) has its own light tile */
+        rrect(x, y, s, s, r, RGB(253, 253, 255), RGB(230, 235, 245), 255);
+        picture(icon_pawslic3, x, y, s);
+        return;
+    }
+    if (!strcmp(a->id, "pawoffice")) {
+        /* PawOffice's page with the paw (tools/pawoffice/branding/pawoffice-icon.svg), on a warm light tile */
+        rrect(x, y, s, s, r, RGB(255, 250, 245), RGB(246, 230, 216), 255);
+        int m = s * 4 / 100;
+        picture(icon_pawoffice, x + m, y + m, s - 2 * m);
+        return;
+    }
+    if (!strcmp(a->id, "pawcad")) {
+        /* the PawCAD logo is drawn on white: a white tile, as ThunderCat's */
+        rrect(x, y, s, s, r, RGB(255, 255, 255), RGB(240, 240, 244), 255);
+        int m = s * 4 / 100;
+        picture(icon_pawcad, x + m, y + m, s - 2 * m);
+        return;
+    }
     if (!strcmp(a->id, "blender")) {
         rrect(x, y, s, s, r, RGB(36, 38, 46), RGB(18, 19, 24), 255);
         int cx = x * Q + s * Q * 52 / 100, cy = y * Q + s * Q * 54 / 100;      /* in 1/16 pixel */
@@ -615,12 +709,13 @@ static void open_app(App *a)
     snprintf(cmd, sizeof cmd, "%s", a->launch[0] ? a->launch : a->id);
     /* a launcher script (Blender sets up Python's paths) or the program itself, in its folder */
     BPTR old = CurrentDir(dir);
-    /* a program starts with the hunk header 0x3F3; anything else is a script for Execute (the s bit
-     * does not survive the archive on the host's file system) */
+    /* a program starts with the hunk header 0x3F3 (QRX OS One) or is an ELF file (QRX OS One 64);
+     * anything else is a script for Execute (the s bit does not survive the archive on the host's
+     * file system) */
     BPTR test = Open((STRPTR)cmd, MODE_OLDFILE);
     if (test) {
         ULONG magic = 0;
-        int script = Read(test, &magic, 4) != 4 || magic != 0x000003F3UL;
+        int script = Read(test, &magic, 4) != 4 || (magic != 0x000003F3UL && magic != 0x7F454C46UL);
         Close(test);
         char line[240];
         snprintf(line, sizeof line, script ? "Execute APPS:%s/%s" : "APPS:%s/%s", a->id, cmd);

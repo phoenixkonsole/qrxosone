@@ -80,7 +80,7 @@ static int g_native_crt;
 int qw_is_hle_dll(const char *dll)
 {
     static const char *hle[] = { "lz32", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll",
-                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", NULL };
+                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "winspool", "rpcrt4", NULL };
     char n[64];
     size_t k;
     int i;
@@ -137,6 +137,26 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         FILE *f;
         qw_fs_map(w, name, out, max);
         if ((f = fopen(out, "rb"))) { fclose(f); return 1; }
+        {   /* the folder as mapped, the name in any case (ZDATAI51.DLL is ZDataI51.dll on disk:
+               the InstallShield 5 engine) */
+            char fdir[1024];
+            const char *bs = strrchr(out, '/');
+            if (bs && (size_t)(bs - out) < sizeof(fdir)) {
+                DIR *fd;
+                memcpy(fdir, out, (size_t)(bs - out)); fdir[bs - out] = 0;
+                if ((fd = opendir(fdir)) != NULL) {
+                    struct dirent *fe;
+                    while ((fe = readdir(fd)) != NULL) {
+                        char low[256];
+                        size_t k;
+                        for (k = 0; fe->d_name[k] && k < 255; k++) low[k] = (char)tolower((unsigned char)fe->d_name[k]);
+                        low[k] = 0;
+                        if (!strcmp(low, want)) { snprintf(out, max, "%s/%s", fdir, fe->d_name); closedir(fd); return 1; }
+                    }
+                    closedir(fd);
+                }
+            }
+        }
     }
     if (sl) { size_t L = (size_t)(sl - w->exe_path); if (L >= sizeof(dir)) return 0; memcpy(dir, w->exe_path, L); dir[L] = 0; }
     else {
@@ -218,6 +238,16 @@ qmod *pe_load_dll(qwin *w, const char *name)
     fclose(f);
     m = pe_map(w, b, (size_t)n, low, 1);
     free(b);
+    if (m) qw_file_hold(path);                                     /* in use while loaded */
+    if (m) {                                                       /* the path it was asked by, else next to the program */
+        if (strchr(name, '\\') || strchr(name, ':')) snprintf(m->win, sizeof(m->win), "%s", name);
+        else {
+            const char *d = w->exe_win[0] ? w->exe_win : "C:\\", *e = strrchr(d, '\\');
+            int k = e ? (int)(e - d) + 1 : 0;
+            snprintf(m->win, sizeof(m->win), "%.*s%s", k, d, name);
+            if (!k) snprintf(m->win, sizeof(m->win), "C:\\%s", name);
+        }
+    }
     if (m && w->verbose) qw_log(w, "loaded %s at %08x (%u bytes)", m->name, m->base, m->size);
     if (m && w->started) pe_init_dlls(w);
     return m;
@@ -401,9 +431,22 @@ int pe_load(qwin *w, const uint8_t *b, size_t n)
     {
         char dll[1400];
         const char *sl = strrchr(w->exe_path, '/');
-        size_t dl = sl ? (size_t)(sl - w->exe_path) : 0;
-        /* Only beside the program: the search also looks in the shared system folders. */
-        g_native_crt = sl && find_dll_file(w, "msvcrt.dll", dll, sizeof(dll)) && !strncmp(dll, w->exe_path, dl) && dll[dl] == '/';
+        size_t dl;
+        if (!sl) sl = strrchr(w->exe_path, ':');           /* a program in the root of an AmigaDOS volume */
+        dl = sl ? (size_t)(sl - w->exe_path) : 0;
+        /* Only beside the program: the search also looks in the shared system folders. A program
+           named without a path (qrx-win32 FR.exe in its folder) has it beside itself when the
+           search finds it without a path too. */
+        if (sl) g_native_crt = find_dll_file(w, "msvcrt.dll", dll, sizeof(dll)) && !strncmp(dll, w->exe_path, dl) && dll[dl] == *sl;
+        else {
+            char cwd[1024];
+            size_t L;
+            g_native_crt = 0;
+            if (find_dll_file(w, "msvcrt.dll", dll, sizeof(dll)) && getcwd(cwd, sizeof(cwd)) && (L = strlen(cwd)) && !strncmp(dll, cwd, L)) {
+                if (dll[L] == '/') g_native_crt = !strchr(dll + L + 1, '/');
+                else if (cwd[L - 1] == ':' || cwd[L - 1] == '/') g_native_crt = !strchr(dll + L, '/');
+            }
+        }
         if (g_native_crt) qw_log(w, "running on the program's own MSVCRT.DLL");
     }
     m = pe_map(w, b, n, name, 0);

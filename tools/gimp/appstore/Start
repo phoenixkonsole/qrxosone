@@ -1,0 +1,28 @@
+.key FILES/M
+.bra {
+.ket }
+; GIMP 3.2.8 for QRX OS One 64, from the QRX App Store (APPS:gimp)
+FailAt 21
+Stack 4000000
+; GIMP talks to its plug-ins through PIPE:, which the system mounts at boot (a second Mount
+; would stop here with a requester)
+; settings and caches outside the app's folder, so an update keeps them
+If NOT EXISTS SYS:Home
+  MakeDir >NIL: SYS:Home
+EndIf
+; T: for temporary files
+Assign >NIL: T: EXISTS
+If WARN
+  If NOT EXISTS SYS:T
+    MakeDir >NIL: SYS:T
+  EndIf
+  Assign >NIL: T: SYS:T
+EndIf
+Set TMPDIR /T
+Set HOME /SYS/Home
+Set XDG_CONFIG_HOME /SYS/Home/.config
+Set XDG_CACHE_HOME /SYS/Home/.cache
+; GTK's settings schemas (share/glib-2.0/schemas), kept in memory: there is no dconf
+Set XDG_DATA_DIRS /APPS/gimp/share
+Set GSETTINGS_BACKEND memory
+APPS:gimp/bin/gimp {FILES}

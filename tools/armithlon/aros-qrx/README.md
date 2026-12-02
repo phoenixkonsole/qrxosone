@@ -7,8 +7,17 @@ to deadwood's AROS at commit `5b5fd4c` (github.com/deadwood2/AROS). It builds wi
 
 ## Build
 
+On a network that does not reach the third-party sites AROS fetches from (Intel, SourceForge,
+savannah, GitHub's archives), `fetch-sources.sh WORK` puts the archives into `WORK/build-qrx/bin/Sources`
+first, from the Ubuntu archive and git tags. The Linux build needs flex, netpbm, gperf and Python's mako.
+
 ```sh
-cd deadwood-AROS-5b5fd4c && git apply .../aros-5b5fd4c-qrx-m68k64.patch && autoconf && cd ..
+cd deadwood-AROS-5b5fd4c && git apply .../aros-5b5fd4c-qrx-m68k64.patch && \
+    git apply .../aros-5b5fd4c-qrx-m68k64-stacked.patch && autoconf && cd ..
+# The second patch places the scalar STACKED fields of method messages at the end of their
+# 8-byte slot (aros/cpu.h of m68k64): DoMethod() builds messages as IPTR arrays, and on this
+# big-endian 64-bit CPU a 32-bit MethodID at the start of the slot read 0. Without it Zune
+# (MUI), GadTools gadgets and every other DoMethod() user fail.
 mkdir build-qrx && cd build-qrx
 # tc/bin holds clang and clang++ wrappers that add --target=m68k64-unknown-aros, and links to the LLVM tools;
 # tc/lib/generic holds libclang_rt.builtins-m68k64.a from ../ec64-llvm/build-builtins.sh
@@ -52,6 +61,17 @@ generating includes, create its `include/{proto,clib,defines,inline}` directorie
 The `-quick` targets build only the module: their full targets also pull in other workbench parts,
 some of which (AROSTCP) do not build for this target yet. asl.library needs its catalog strings
 first (`workbench-libs-asl-catalogs`).
+
+### MetaMake's cache and missing targets (2026-12-02)
+
+A build from scratch with `build-linux.sh` left out `L/qrxpipe-handler` and `L/qrxhostfs-handler`:
+`mmake.cache` lacked the whole `workbench/fs` subtree after the first, parallel MetaMake runs of a fresh
+tree, MetaMake answered "Nothing known about target workbench-fs-qrxpipe" with exit code 0, and it scans a
+directory again only when the directory's time stamp changes, so later runs did not find them either.
+`mk` in `build-linux.sh` now looks for that message: it drops `mmake.cache` and runs the step again with
+one job (a full scan); a target that is still unknown then stops the build. Checked on the tree of
+2026-12-02 with its old cache: the step reports the unknown target, scans again and links
+`qrxhostfs-handler`. The `prebuilt-toolchains` archive of 2026-12-02 (5684e57) has both handlers.
 
 ## Boot on the reference machine
 
@@ -258,11 +278,214 @@ Two `bench` at once take as long on 4 cores as on 1: a new task stays on the cor
     error.
   - The FAT handler does not convert all its little-endian fields (it writes cluster numbers and
     sizes unswapped), so it does not work on a big-endian CPU. Not fixed: the disk uses FFS.
+  - exec's semaphores on SMP: ObtainSemaphore, AttemptSemaphore, ReleaseSemaphore, Procure, Vacate and
+    ObtainSemaphoreList guarded their wait queues with Forbid() only, which keeps only the calling
+    core from switching tasks ("TODO: SMP-aware versions of this code likely need to use spinlocks").
+    With two cores two tasks changed one queue at once; Firefox's threads then crashed in
+    ReleaseSemaphore on a waiter that was garbage. One spinlock (ExecSemaphoreLock) over all
+    semaphore structures, taken inside Forbid() and dropped before Wait(). And a waiter now waits
+    until ReleaseSemaphore has really handed the semaphore over (it clears the request's mln_Pred):
+    SIGF_SINGLE also comes from pthread (a new thread's start, condition variables), and a task woken
+    by one of those returned with its request still in the queue, whose stack frame then held
+    "/SYS/Home/..." when the next release signalled it. Such signals are given back afterwards.
+    graphics.library's fake framebuffer (the software pointer) had its own copy of the semaphore
+    code ("SPECIAL_LOCKING", Forbid() only); on SMP it uses exec's semaphores now.
+  - Thread stacks of at least 1 MB on m68k64: `pthread_attr_init` (a thread inherits its creator's
+    stack, a thread made by a small-stacked task got AROS's 64 KB) and `pthread_attr_setstack`, which
+    `pthread_attr_setstacksize` calls (Gecko gives its threads 256 KB, sized for x86-64; m68k64's frames
+    are larger). A precaution: the Firefox crashes first suspected of a stack overflow (in IndexedDB's
+    `DoDatabaseWork`) came from the compiler, frames over 32 KB (`tools/armithlon/ec64-llvm/README.md`).
+
+## timer.device: 1 ms (2026-11-29)
+
+Core 0's timer ticks every millisecond (`M68K64_TIMER0_US`, `arch/m68k64-native/kernel/intr.c`); the other cores
+stay at 20 ms. Each tick runs the `IRQ_TIMER` handlers; the VBlank work (`INTB_VERTB`: exec's quantum, graphics'
+`WaitTOF`, gameport) still comes every 20th tick, at 50 Hz. timer.device has its own platform part for this machine
+(`arch/m68k64-native/timer`): its time is the board's microsecond clock (`$300`), computed whenever it is read (so
+exact between ticks, and the same from every core), the EClock runs at 1 MHz, and its `IRQ_TIMER` handler returns the
+due `UNIT_MICROHZ`/`ECLOCK`/`WAITUNTIL` requests on every tick. Before, every wait took at least one VBlank.
+
+Measured (`tools/vlc/tests/smp-timing.c`, 2 cores, x86-64 JIT engine): a 5 ms timed condition wait took 19.9 ms
+and now 6.0 ms, `nanosleep(2 ms)` 20 ms and now 3 ms (the rest is the tick); the same with `QRX_EC64_SMP_SPREAD=1`.
+Host CPU of an idle guest over 30 s: 1.78 s before, 1.86 s after. `boot/run-tests.sh` passes (9 tests, 1 to 8 cores).
+
+`aros/posixc/unistd.h`: the POSIX, XSI and GNU declarations follow the feature macros
+(`_POSIX_C_SOURCE`, `_XOPEN_SOURCE`, `_GNU_SOURCE`, `_BSD_SOURCE`, `_DEFAULT_SOURCE`) also under a strict `-std=c11/c17`
+(`__STRICT_ANSI__`), which hid `sysconf`, `getcwd` and the rest whatever the program asked for.
+
+## pthread: TLS destructors without the key lock (2026-11-30)
+
+`StarterFunc` (`compiler/pthread/pthread_create.c`) ran a thread's TLS destructors while it held `tls_sem` shared.
+A destructor that creates a key (`pthread_key_create` takes `tls_sem` exclusively) then waited for itself, and every
+other thread waited at its next `pthread_key_create`. Rust's std does exactly that on m68k64-unknown-aros (no native
+TLS): `thread_local::os::destroy_value` calls `guard::enable()`, which creates its `CLEANUP` key the first time. So
+the first thread that had used a Rust thread-local never ended (found with ARES AV, `tools/aresav`, whose
+scanner threads run libclamav's Rust part). Now `tls_sem` is taken only to read a key's destructor and value, the
+destructor runs without it.
+
+`libpthread.a` is a static library linked into the programs: `build-pthread.sh` rebuilds just it from the AROS
+archive and this patch, into an existing AROS 64 tree (`build-pthread.sh <AROS archive> <llvm bin> <native-m68k64>`,
+a few seconds; it keeps the old one as `libpthread.a.orig` and leaves the marker `lib/libpthread.qrx`, a hash of the
+patch's pthread part: an SDK with that hash is left alone). The exported
+symbols are the same as before. Programs relinked with it have the fix; the kernel and the kickstart are unchanged.
+
+## pthread: statically initialised mutexes on SMP (2026-12-01)
+
+Found with PawCAD (`tools/freecad`): its GUI hung at start in about 4 of 5 runs on 2 cores, both cores in
+`KrnSpinLock` on `ExecSemaphoreLock` and nothing else running. A RAM dump at the end (`QRX_EC64_DUMP`) and AROS' task
+lists showed why: the main task was in `pthread_cond_timedwait` → `pthread_mutex_unlock` → `ReleaseSemaphore`, which
+raised `AN_SemCorrupt`; the alert (`Alert` → `UserAlert` → `AllocMem` → `TaggedOpenLibrary` → lddemon's
+`ObtainSemaphore`) then waited for the spinlock `ReleaseSemaphore` itself held, and the other core waited for it too.
+
+The corrupt semaphore came from the lazy initialisation of statically initialised objects
+(`PTHREAD_MUTEX_INITIALIZER`, a C++ `std::mutex`, here the one in Qt's `QSemaphore` for parallel raster blending):
+`pthread_mutex_lock`/`unlock`/`trylock`, `pthread_cond_timedwait`/`broadcast` and the rwlock functions called
+`InitSemaphore` whenever `SemaphoreIsInvalid` said so, unlocked. Two threads that used such a mutex for the first time
+together both initialised it; the second wiped out the first one's ownership. Now `_pthread_mutex_lazyinit`,
+`_pthread_cond_lazyinit` and `_pthread_rwlock_lazyinit` (`pthread.c`) check again under a lock and make the semaphore
+valid (`ln_Type = NT_SIGNALSEM`) only after all its fields are written. `build-pthread.sh` puts the library into
+the SDK; programs need only a relink.
+
+Found independently by the PawOffice session (0fd8311: the alert 0x81000008 in document conversions on two cores);
+its patch sections and these were both in the patch after a merge, which then no longer applied. Only this
+version is kept (it also covers rwlocks and makes the semaphore valid last).
+`build-pthread.sh` names the pthread part of this patch in `lib/libpthread.qrx` (a hash) and rebuilds only when that
+differs, so a later pthread fix reaches SDKs that have an older one (ARES AV, `tools/aresav/build-deps.sh`).
+
+Done (2026-12-01): `ReleaseSemaphore` raised its alerts while it held `ExecSemaphoreLock`, so any
+`AN_SemCorrupt` stopped the whole machine instead of showing a requester. It now notes the alert and raises it after
+`SEMAPHORE_UNLOCK()`/`LOCAL_PERMIT()` (`rom/exec/releasesemaphore.c`; the other users of the lock raise theirs
+outside it already). Kernel (core.elf) rebuilt and booted with two cores.
+
+## SMP: per-core data in one instruction, IPI senders that do not wait for each other (2026-11-30)
+
+Found with PawCast (`tools/obs`): with 2 cores and the tasks spread (`QRX_EC64_SMP_SPREAD`, the default), a
+recording stopped after 30 to 40 s in about 4 of 5 runs, both cores at 100 % in the kernel (`KrnSpinLock`, `Signal`,
+`m68k64_KickLowerCores`), or exec stopped with "ObtainSemaphore/ReleaseSemaphore called in supervisor mode!!!" for a
+pthread thread. Three causes:
+
+- **Per-core data through a stale copy of A8** (`arch/m68k64-native/kernel/tls.h`). `TLS_PTR_GET()` copies A8, the
+  core's TLS pointer, into a register; the field is read or changed by the next instruction. A task that is not in
+  `Forbid()`/`Disable()` can be preempted in between and go on on the other core, with the old core's pointer. It then
+  read that core's `ThisTask` (`FindTask(NULL)` gave the other core's task), its `SuperDepth` (`KrnIsSuper()` said
+  supervisor while that core was in an interrupt: the semaphore message), its `CPUNumber`; and worst, `Forbid()` and
+  `Disable()` (`TDNESTCOUNT_INC`, `IDNESTCOUNT_INC`, `LOCAL_FORBID()`/`LOCAL_DISABLE()`) counted up the *other* core's
+  level, so that core stayed forbidden or disabled and this one not. Now `TLS_GET`/`TLS_SET` and the counters and
+  flags (`TLS_INC_B`, `TLS_DEC_B`, `TLS_OR_L`, `TLS_AND_L`) are each one instruction that addresses A8 itself (the B
+  prefix `$A001` makes the source register A8, R `$A004` the destination's), so they act on the core they run on.
+  `exec_platform.h`, `exec_local.h`, `issuper.c`, the spinlock counters and `m68k64_KickLowerCores` use them; kernel code
+  with the interrupts off may still take `TLS_PTR_GET()`.
+- **IPI senders waiting for each other** (`core_DoCallIPI`, `kernel_smp.c`). A sender waits for a free one of the 32
+  hook slots, a synchronous one also until the others have run its hook. Two cores that do this with their interrupts
+  off (`Signal()` inside `Disable()` or from an interrupt) each waited for the other. A waiting sender now runs the hooks
+  that are waiting for its own core.
+- timer.device's request lists without a lock on SMP (b0673aa, `tb_ListLock` from execlock.resource).
+
+Measured, PawCast recording 3 minutes with the host's H.264 encoder, 2 cores, tasks spread, x86-64 JIT engine:
+before, 4 of 5 runs hung (AROS from `prebuilt-toolchains`, 4fab819); with the timer lock and the IPI change 2 of 3
+ran through, the third stopped at the start with the semaphore message; with all three changes 4 of 4 ran through
+(3598 to 3602 frames, 2.2 to 2.3 % frames repeated for rendering lag, against 8 to 33 % before). `boot/run-tests.sh`
+passes (9 tests, 1 to 8 cores). The AROS archive in `prebuilt-toolchains` has the fixes from f5fa148 on.
+
+## More than 2 GB of RAM (2026-12-02)
+
+The kernel put all RAM into one TLSF region. `krnCreateTLSFMemHeader()` gives a region `MEMF_31BIT` only
+when all of it lies below 2 GB, and dos.library asks for `MEMF_31BIT` memory for every process
+(`CreateNewProc()`) and the ELF loader for every segment. From 2049 MB on there was no such memory at all:
+the first `CreateNewProc()` failed, the low-memory handlers ran, and the boot stood still ("Boot Mount"
+spinning on `MemListSpinLock`, see below). `kernel_startup.c` now makes RAM above 2 GB a second region,
+"High Memory" (`MEMF_FAST | MEMF_PUBLIC | MEMF_LOCAL`, priority -10), as AROS' other 64-bit ports do; the
+first region below 2 GB keeps `MEMF_31BIT`, `MEMF_CHIP` and `MEMF_KICK`. Allocations without
+`MEMF_31BIT` use high memory once the low region is full, so code that keeps pointers in 32 bits stays
+below 2 GB unless it asks for more than that.
+
+Checked (qrxboot, two cores, the system on hostfs, `QRX_MEM_MB`): 2049, 4096 and 8192 MB boot;
+with 8192 MB `AvailMem()` reports 8189 MB (2045 MB of it `MEMF_31BIT`), `malloc()` returns 24 blocks of
+256 MB up to 0x1A0002220, every page keeps its pattern, and a file written from and read back into a
+buffer at 6.4 GB through the host file system is the same. ThunderRaven starts with 8192 MB as with 2048.
+The board needs no MMU for this: addresses are 64 bits wide and RAM is mapped flat.
+
+Running out of memory froze the machine (fixed the same day, with 2 GB as with 8 GB): when an allocation
+failed, lddemon's low-memory handler expunged libraries with no openers (`LDFlush` -> `RemLibrary`).
+genmodule gives a library without an expunge (`noexpunge`, e.g. expansion.library, dos.library) the
+stand-in `<module>_null` for its ExpungeLib and ExtFuncLib vectors, and declared it `int`. On m68k64
+only a 64-bit result goes to A0 as well as D0, and `RemLibrary()` takes the seglist (a BPTR) from A0:
+it got the vector's own address, `UnLoadSeg()` freed the module's code, and the bus fault's alert then
+waited for `MemListSpinLock`, which the task held. `tools/genmodule/writestart.c` now declares the
+stand-in `IPTR`. Every module's `*_start.c` is generated again: in an existing build tree, delete
+`bin/native-m68k64/gen/**/*_start.c` before building. Checked: a program that allocates 256 MB blocks
+until `malloc()` returns NULL gets 7 of them with 2 GB and 29 with 8 GB and ends normally.
+
+`qrxboot` with `QRXBOOT_LIVE_STACK=1` now also prints each core's D0-D7 and A0-A7 with each sample (the
+spinlock a core waits on is in A0 in `Kernel_52_KrnSpinLock`).
+
+## ADF and HDF images: QRXMount (2026-12-02)
+
+QRX OS One 64 mounts Amiga disk images as drives, from the shell and from QRXDesktop:
+
+```
+QRXMount SYS:Images/Workbench.adf          ; DF8: (or the next free DF unit), the disk's volume
+QRXMount Work:Games.hdf                    ; every partition of a Rigid Disk Block (DH0:, Work: ...)
+QRXMount Work:Plain.hdf NAME DH5 READONLY  ; a single-partition HDF, read-only
+QRXMount SYS:Images/Workbench.adf EJECT    ; the image's volumes go away, the file is closed
+QRXMount Work:Games.hdf LIST               ; its partitions and file systems, nothing mounted
+QRXMount Work:New.hdf FS SFS FORMAT Data   ; a blank image (an empty file of any size, or a new
+                                           ; ADF of 901120 bytes) with OFS, FFS, SFS or PFS3, formatted
+```
+
+| File system | Handler | Tested in the guest (4 cores, 4096 MB) |
+| --- | --- | --- |
+| OFS/FFS (DOS\0-DOS\7) | afs-handler | ADF, RDB HDF with two partitions, plain HDF (xdftool/rdbtool images); read, write (found in the image by xdftool), EJECT, mounted again; a blank ADF formatted |
+| SFS (SFS\0, SFS\2) | sfs-handler | blank 64 MB HDF formatted, files and a drawer written, EJECT, mounted again, all there |
+| PFS3 (PFS\1-3, PDS\3) | pfs3-handler | blank 64 MB HDF formatted, files and a drawer written, EJECT, mounted again (also after a reboot), all there |
+| any, above 2 and 4 GB | | sparse 6 GB RDB HDF, an FFS partition from 4.4 GB: read, written, found by xdftool |
+
+- `aros-5b5fd4c-qrx-fdsk-qrximage.patch` (fdsk.device):
+  - a unit opens the file the global variable `QRXImage/Unit<n>` names, otherwise `FDSK:Unit<n>`;
+  - the 64-bit commands (TD_READ64/WRITE64/SEEK64/FORMAT64 and the NSCMD_TD_ forms, listed in
+    NSCMD_DEVICEQUERY, which the handlers use); seeks beyond 2 GB as an ACTION_SEEK packet (its
+    arguments are 64 bits wide on AROS 64, qrxhostfs takes them; Seek() has a LONG), the file's size
+    measured the same way (fib_Size is a LONG);
+  - TD_ADDCHANGEINT/TD_REMCHANGEINT keep their own nodes: the request itself was linked into the
+    change list and replied at the same time, and TD_REMCHANGEINT through the unit's port relinked
+    it, so the next disk change followed broken pointers;
+  - reads, writes and TD_GETGEOMETRY after an eject report TDERR_DiskChanged.
+- `aros-5b5fd4c-qrx-sfs-nodisk.patch`: SFS read the disk at the end of an Inhibit even when it had
+  been taken away meanwhile, and then asked to reinsert it.
+- `aros-5b5fd4c-qrx-pfs3-64bit.patch` (pfs3aio, which did not build): clang 22 (QUAD from
+  exec/types.h, BPTR/IORequest/RAWARG casts), ExecBase from the handler's entry instead of address 4
+  (and the entry now runs EntryPoint instead of returning its address), stdc.static for the C
+  functions, `union objectinfo`'s volume/file test on IPTR fields (a ULONG over a pointer read its
+  upper half, 0, on a big-endian 64-bit CPU: every file looked like the volume), the disk change
+  interrupt as AROS_INTH1 (its SysBase argument was the interrupt mask), and FORMAT makes a classic
+  PFS\3 disk instead of the experimental large-file PFS\2 (with a requester).
+- `qrxmount/qrxmount.c` picks a free unit, sets the variable, reads the geometry (ADF 901120 /
+  1802240 bytes: 80 cylinders, 2 heads, 11/22 sectors; RDB: RDSK in blocks 0-15, the PART chain and
+  each partition's DosEnvec and name; else one partition over the whole file) and the file system,
+  writes a mountlist to T:, runs `Mount` and waits until the volume is there. EJECT sends ACTION_FLUSH,
+  inhibits, ejects (fdsk closes the file) and uninhibits: the device stays with "No disk present",
+  and its unit is not given to another image until the next boot (its variable is "-").
+- System64 gets Devs/fdsk.device, L/afs-handler, L/sfs-handler, L/pfs3-handler and C/QRXMount
+  (build-qrxos64.sh, with QRX_CC64); the Startup-Sequence assigns ENV: to RAM:Env (SYS:T/Env without
+  RAM:) and deletes the QRXImage variables of the last boot.
+- QRXDesktop (build-desktop.py): opening an .adf or .hdf mounts it (its volumes appear on the
+  desktop), Eject on the image takes them away again.
+- Open: C:Info shows a PFS3 volume's name without its first letter (the Volumes list is right).
+
+## RAM: (2026-12-02)
+
+ram-handler is in the kickstart (build-qrxos64.sh's module list): it makes the DOS device RAM: itself,
+the volume "RAM Disk" appears on first use, and the Startup-Sequence puts ENV: there as on AmigaOS.
+It never started before: clang 22 turns the loop in its StrSize() into a strlen() call, which came
+from an auto-opened stdlib.library that is not there when the handler starts, so its startup packet
+was never answered and the first use of RAM: (or a Mount of it) waited for ever.
+`aros-5b5fd4c-qrx-ram-handler.patch` builds it with -fno-builtin. Programs that write to RAM: (StoneBench's
+report under QRXOS3, installers, ENV:) now find it.
 
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,
-  timer.device (VBlank based, 50 Hz), expansion.library, bootloader.resource, dos.library, dosboot, the
+  timer.device (VBlank based, 50 Hz; 1 ms since 2026-11-29, see above), expansion.library, bootloader.resource, dos.library, dosboot, the
   emergency console and the AROS shell with its 28 built-in commands, and from an FFS disk with
   `SYS:`, `C:` and `LIBS:` on it. C programs built with the m68k64 clang run with the C library from
   disk. `boot/run-tests.sh` passes all 8 tests: the selftest on 1, 2, 4 and 8 cores (also 40 of 40
@@ -287,4 +510,8 @@ Two `bench` at once take as long on 4 cores as on 1: a new task stays on the cor
   spinlock fail hook (task spinning) is not used.
 - Found on the way, fixed in the patch: big-endian 64-bit bugs in AROS that little-endian x86_64 hides
   (the AutoInit table size read as ULONG, a 32-bit `Tag` at the start of IPTR tag arrays), and
-  task.resource putting back vectors it never patched.
+  task.resource putting back vectors it never patched. afs.handler copied path components and new
+  names into 32- and 34-byte stack buffers without a length check: Firefox's profile has longer
+  names, which ran over the handler's stack and left eight characters of a hex file name as the key
+  of a lock (a bus fault in examine). Longer names are now ERROR_OBJECT_NOT_FOUND on lookup and
+  ERROR_INVALID_COMPONENT_NAME on create; the Fast File System keeps at most 30 characters.

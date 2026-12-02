@@ -1,0 +1,13 @@
+diff -ruN filetime-0.2.26.orig/src/unix/mod.rs filetime-0.2.26/src/unix/mod.rs
+--- a/src/unix/mod.rs
++++ b/src/unix/mod.rs
+@@ -22,7 +22,8 @@
+                         target_os = "freebsd",
+                         target_os = "netbsd",
+                         target_os = "openbsd",
+-                        target_os = "haiku"))] {
++                        target_os = "haiku",
++                        target_os = "aros"))] { // QRX OS One 64: utimensat/futimens (AROS 64 headers)
+         mod utimensat;
+         pub use self::utimensat::*;
+     } else {

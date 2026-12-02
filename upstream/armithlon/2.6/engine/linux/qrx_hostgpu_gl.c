@@ -10,6 +10,7 @@
  * QRX_HG_CAPTURE_FRAME=n write that frame as a PPM, as on the Mac. A window frontend reads
  * finished frames with qrx_hg_read_frame(). */
 #define GL_GLEXT_PROTOTYPES 1
+#include "qrx_hg_gamma.h"
 #include "qrx_hostgpu.h"
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -80,7 +81,12 @@ static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 static bool current(void)
 {
     if (ctx == EGL_NO_CONTEXT) return false;
-    if (eglGetCurrentContext() != ctx) eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx);
+    if (eglGetCurrentContext() != ctx && !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+        /* current in another thread: the GL calls of this one would go nowhere */
+        static int told;
+        if (!told++) fprintf(stderr, "[HG] eglMakeCurrent failed (%#x): the context is current in another thread\n", (unsigned)eglGetError());
+        return false;
+    }
     return true;
 }
 static GLuint shader(GLenum type, const char *src)
@@ -243,6 +249,12 @@ static bool gl_read(void *rgba)
     glReadPixels(0, 0, (GLsizei)tw, (GLsizei)th, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     return true;
 }
+bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h)
+{
+    if (!tw) return false;
+    *w = tw; *h = th;
+    return rgba ? gl_read(rgba) : true;
+}
 /* The last presented frame, from any thread (the window's) */
 bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h)
 {
@@ -260,6 +272,7 @@ static void hand_over(void)
     size_t n = (size_t)tw * th * 4;
     if (n > cap) { free(back); back = malloc(n); cap = back ? n : 0; }
     if (!back || !gl_read(back)) return;
+    qrx_hg_gamma_apply(back, (size_t)tw * th);
     pthread_mutex_lock(&frame_lock);
     uint8_t *t = frame_px;
     frame_px = back; frame_w = tw; frame_h = th;
@@ -275,6 +288,7 @@ static void capture_frame(void)
     uint8_t *px = malloc((size_t)tw * th * 4);
     FILE *o = fopen(getenv("QRX_HG_CAPTURE"), "wb");
     if (o && px && gl_read(px)) {
+        qrx_hg_gamma_apply(px, (size_t)tw * th);
         fprintf(o, "P6\n%u %u\n255\n", tw, th);
         for (size_t i = 0; i < (size_t)tw * th; i++) fwrite(px + i * 4, 1, 3, o);
         fprintf(stderr, "[HG] captured frame %llu, %ux%u\n", (unsigned long long)frames, tw, th);
@@ -293,6 +307,13 @@ void qrx_hg_present(void)
     capture_frame();
 }
 uint64_t qrx_hg_frames(void) { return frames; }
+uint64_t qrx_hg_pixels(void) { return 0; }   /* not counted on a real GPU */
+void qrx_hg_release(void)
+{
+    if (ctx == EGL_NO_CONTEXT || eglGetCurrentContext() != ctx) return;
+    flush_batch();                            /* the batch is drawn with this context, before it goes */
+    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
 void qrx_hg_set_layer(void *l) { layer = l; }
 bool qrx_hg_active(void) { uint64_t t = last_present_us; return t && now_us() - t < 500000u; }
 
@@ -307,7 +328,10 @@ uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, b
 {
     if (ctx == EGL_NO_CONTEXT && !qrx_hg_open(640, 480)) return 0;
     if (!current()) return 0;
-    if (!id) { if (next_texture >= MAX_TEXTURES) return 0; id = next_texture++; }
+    if (!id) {
+        if (next_texture < MAX_TEXTURES) id = next_texture++;
+        else { for (id = 1; id < MAX_TEXTURES && textures[id].tex; id++) ; if (id >= MAX_TEXTURES) return 0; }   /* a freed one */
+    }
     if (id >= MAX_TEXTURES || !w || !h) return 0;
     flush_batch();
     HGTex *t = &textures[id];

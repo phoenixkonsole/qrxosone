@@ -2,8 +2,24 @@
  * mode off it matches Musashi's 68040 integer instructions (tests/ec64_diff_tests.c).
  * Anything not listed there stops with QEC64_UNIMPLEMENTED rather than guessing. */
 #include "qrx68100ec64.h"
+#include "qrx_ec64_hostfp.h"
+#include <math.h>
 #include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+/* Guest memory is big endian. The engine runs on little endian hosts (x86-64, AArch64); QRXOS3
+ * also builds this interpreter for the big endian 68100EC64 itself (tools/qrxppc/qrx_os3.c). */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define QEC64_BE16(x) ((uint16_t)(x))
+#define QEC64_BE32(x) ((uint32_t)(x))
+#define QEC64_BE64(x) ((uint64_t)(x))
+#else
+#define QEC64_BE16(x) __builtin_bswap16(x)
+#define QEC64_BE32(x) __builtin_bswap32(x)
+#define QEC64_BE64(x) __builtin_bswap64(x)
+#endif
 
 #define XF 0x10
 #define NF 0x08
@@ -71,9 +87,9 @@ static uint64_t rd(ctx *x, uint64_t a, unsigned n)
     uint8_t *p = mem_at(x, a, n);
     switch (n) {
     case 1: return __atomic_load_n(p, __ATOMIC_ACQUIRE);
-    case 2: if (!(a & 1)) return __builtin_bswap16(__atomic_load_n((uint16_t *)p, __ATOMIC_ACQUIRE)); break;
-    case 4: if (!(a & 3)) return __builtin_bswap32(__atomic_load_n((uint32_t *)p, __ATOMIC_ACQUIRE)); break;
-    default: if (!(a & 7)) return __builtin_bswap64(__atomic_load_n((uint64_t *)p, __ATOMIC_ACQUIRE)); break;
+    case 2: if (!(a & 1)) return QEC64_BE16(__atomic_load_n((uint16_t *)p, __ATOMIC_ACQUIRE)); break;
+    case 4: if (!(a & 3)) return QEC64_BE32(__atomic_load_n((uint32_t *)p, __ATOMIC_ACQUIRE)); break;
+    default: if (!(a & 7)) return QEC64_BE64(__atomic_load_n((uint64_t *)p, __ATOMIC_ACQUIRE)); break;
     }
     uint64_t v = 0;
     for (unsigned i = 0; i < n; i++) v = v << 8 | p[i];
@@ -91,12 +107,80 @@ static void undo_note(qec64_cpu *c, uint64_t a, unsigned n)
 /* A write into RAM the JIT translated: those translations are stale now. */
 static void code_written(qec64_cpu *c, uint64_t a, unsigned n)
 {
-    for (uint64_t g = a >> QEC64_CODE_SHIFT; g <= (a + n - 1) >> QEC64_CODE_SHIFT; g++)
+    for (uint64_t g = a >> QEC64_CODE_SHIFT; g <= (a + n - 1) >> QEC64_CODE_SHIFT; g++) {
         __atomic_store_n(&c->code_map[g], 0, __ATOMIC_RELAXED);
+        /* the granule into the ring (QEC64_GEN_RING): the JIT drops only the blocks there */
+        uint64_t *head = (uint64_t *)(void *)(c->code_gen + QEC64_GEN_HEAD);
+        uint64_t *ring = (uint64_t *)(void *)(c->code_gen + QEC64_GEN_RING);
+        uint64_t t = __atomic_fetch_add(head, 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&ring[t & (QEC64_GEN_RING_N - 1)], (uint64_t)(uint32_t)(t + 1) << 32 | (uint32_t)g, __ATOMIC_RELEASE);
+    }
+    __atomic_fetch_add((uint64_t *)(void *)(c->code_gen + QEC64_GEN_RINGGENS), 1, __ATOMIC_SEQ_CST);
     __atomic_fetch_add(c->code_gen, 1, __ATOMIC_SEQ_CST);
+}
+/* The host wrote guest RAM itself (a file read by hostfs, a disk or network transfer): translations
+ * of code that was there are stale, as after a write by a core. Only granules that hold translated
+ * code are touched, so ordinary data transfers stay cheap. */
+void qec64_host_wrote(qec64_cpu *c, uint64_t a, uint64_t n)
+{
+    static int off = -1;
+    if (off < 0) off = getenv("QRX_EC64_NO_HOSTWROTE") != NULL;
+    if (off || !c || !c->code_map || !n || a >= c->ram_size) return;
+    if (n > c->ram_size - a) n = c->ram_size - a;
+    int any = 0;
+    for (uint64_t g = a >> QEC64_CODE_SHIFT; g <= (a + n - 1) >> QEC64_CODE_SHIFT; g++) {
+        if (!__atomic_load_n(&c->code_map[g], __ATOMIC_RELAXED)) continue;
+        __atomic_store_n(&c->code_map[g], 0, __ATOMIC_RELAXED);
+        uint64_t *head = (uint64_t *)(void *)(c->code_gen + QEC64_GEN_HEAD);
+        uint64_t *ring = (uint64_t *)(void *)(c->code_gen + QEC64_GEN_RING);
+        uint64_t t = __atomic_fetch_add(head, 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&ring[t & (QEC64_GEN_RING_N - 1)], (uint64_t)(uint32_t)(t + 1) << 32 | (uint32_t)g, __ATOMIC_RELEASE);
+        any = 1;
+    }
+    if (!any) return;
+    __atomic_fetch_add((uint64_t *)(void *)(c->code_gen + QEC64_GEN_RINGGENS), 1, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(c->code_gen, 1, __ATOMIC_SEQ_CST);
+}
+
+/* QRX_EC64_WATCH=<hex address>: every write that touches the 8 bytes there is logged (pc, size,
+ * value); QRX_EC64_WATCHPC=<hex pc>: every write by that instruction. For the interpreter: run
+ * with QRX_EC64_JIT=0. */
+/* QRX_EC64_WATCHVAL=<hex, 8 digits>: every write of 4 or 8 bytes that holds this 32-bit value (in
+ * either half of an 8-byte write), to find who writes a known bad value somewhere unknown. */
+/* QRX_EC64_WATCHWORD=<hex, 16 digits>: after every write, whether the aligned 8 bytes it touched now
+ * hold this value; catches a value put together byte by byte (strcpy and the like). */
+static uint64_t watch_addr = 1, watch_pc = 1, watch_val = 1, watch_word = 1;
+static void watch_after(ctx *x, uint64_t a, unsigned n)
+{
+    if (watch_word == 1) { const char *e = getenv("QRX_EC64_WATCHWORD"); watch_word = e ? strtoull(e, NULL, 16) : 0; }
+    if (!watch_word || a >= x->c->ram_size) return;
+    for (uint64_t w = a & ~UINT64_C(7); w < a + n && w + 8 <= x->c->ram_size; w += 8) {
+        uint64_t v = 0;
+        for (int b = 0; b < 8; b++) v = v << 8 | x->c->ram[w + b];
+        if (v == watch_word)
+            fprintf(stderr, "[EC64] watchword: %016llx now holds it after a %u-byte write at %016llx, pc %016llx\n",
+                    (unsigned long long)w, n, (unsigned long long)a, (unsigned long long)x->start_pc);
+    }
+}
+static void watch_check(ctx *x, uint64_t a, unsigned n, uint64_t v)
+{
+    if (watch_addr == 1) {
+        const char *w = getenv("QRX_EC64_WATCH"), *p = getenv("QRX_EC64_WATCHPC");   /* WATCHPC: writes by that pc */
+        const char *wv = getenv("QRX_EC64_WATCHVAL");
+        watch_addr = w ? strtoull(w, NULL, 16) : 0;
+        watch_pc = p ? strtoull(p, NULL, 16) : 0;
+        watch_val = wv ? strtoull(wv, NULL, 16) : 0;
+    }
+    if (watch_val && n >= 4 && ((uint32_t)v == (uint32_t)watch_val || (n == 8 && (uint32_t)(v >> 32) == (uint32_t)watch_val)))
+        fprintf(stderr, "[EC64] watchval: write %u bytes at %016llx = %llx, pc %016llx\n", n, (unsigned long long)a,
+                (unsigned long long)v, (unsigned long long)x->start_pc);
+    if ((watch_addr && a < watch_addr + 8 && a + n > watch_addr) || (watch_pc && x->start_pc == watch_pc))
+        fprintf(stderr, "[EC64] watch: write %u bytes at %016llx = %llx, pc %016llx\n", n, (unsigned long long)a,
+                (unsigned long long)v, (unsigned long long)x->start_pc);
 }
 static void wr(ctx *x, uint64_t a, unsigned n, uint64_t v)
 {
+    watch_check(x, a, n, v);
     if (__builtin_expect(a >= QEC64_MMIO_BASE, 0)) { v &= size_mask(n); mmio(x, a, n, true, &v); return; }
     uint8_t *p = mem_at(x, a, n);
     if (__builtin_expect(qec64_undo_log != NULL, 0)) undo_note(x->c, a, n);
@@ -104,12 +188,18 @@ static void wr(ctx *x, uint64_t a, unsigned n, uint64_t v)
         (x->c->code_map[a >> QEC64_CODE_SHIFT] | x->c->code_map[(a + n - 1) >> QEC64_CODE_SHIFT]))
         code_written(x->c, a, n);
     switch (n) {
-    case 1: __atomic_store_n(p, (uint8_t)v, __ATOMIC_RELEASE); return;
-    case 2: if (!(a & 1)) { __atomic_store_n((uint16_t *)p, __builtin_bswap16((uint16_t)v), __ATOMIC_RELEASE); return; } break;
-    case 4: if (!(a & 3)) { __atomic_store_n((uint32_t *)p, __builtin_bswap32((uint32_t)v), __ATOMIC_RELEASE); return; } break;
-    default: if (!(a & 7)) { __atomic_store_n((uint64_t *)p, __builtin_bswap64(v), __ATOMIC_RELEASE); return; } break;
+    case 1: __atomic_store_n(p, (uint8_t)v, __ATOMIC_RELEASE); break;
+    case 2: if (!(a & 1)) { __atomic_store_n((uint16_t *)p, QEC64_BE16((uint16_t)v), __ATOMIC_RELEASE); break; }
+            for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
+            break;
+    case 4: if (!(a & 3)) { __atomic_store_n((uint32_t *)p, QEC64_BE32((uint32_t)v), __ATOMIC_RELEASE); break; }
+            for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
+            break;
+    default: if (!(a & 7)) { __atomic_store_n((uint64_t *)p, QEC64_BE64(v), __ATOMIC_RELEASE); break; }
+            for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
+            break;
     }
-    for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
+    if (__builtin_expect(watch_word != 0, 0)) watch_after(x, a, n);
 }
 static uint16_t fetch16(ctx *x) { uint16_t v = (uint16_t)rd(x, x->c->pc, 2); x->c->pc = (x->c->pc + 2) & amask(x); return v; }
 static uint32_t fetch32(ctx *x) { uint32_t h = fetch16(x); return h << 16 | fetch16(x); }
@@ -147,9 +237,10 @@ static uint64_t index_ext(ctx *x, uint64_t base, uint16_t ext)
     int64_t v = (ext & 0x800) ? (x->c->m64 ? (int64_t)idx : (int32_t)idx) : (int16_t)idx;
     v *= 1 << ((ext >> 9) & 3);
     if (!(ext & 0x100)) return base + (uint64_t)v + (uint64_t)(int64_t)(int8_t)ext;
-    /* 68020 full format, without the memory indirect forms */
+    /* 68020 full format; the memory indirect forms in 32-bit mode only (QRXOS3: AmigaOS programs) */
+    unsigned iis = ext & 7;
     if (ext & 0x8) unimpl(x);
-    if (ext & 7) unimpl(x);
+    if (iis && (x->c->m64 || iis == 4 || ((ext & 0x40) && iis > 3))) unimpl(x);
     if (ext & 0x40) v = 0;
     if (ext & 0x80) base = 0;
     int64_t bd = 0;
@@ -159,7 +250,17 @@ static uint64_t index_ext(ctx *x, uint64_t base, uint16_t ext)
     case 3: bd = (int32_t)fetch32(x); break;
     default: break;
     }
-    return base + (uint64_t)v + (uint64_t)bd;
+    if (!iis) return base + (uint64_t)v + (uint64_t)bd;
+    int64_t od = 0;
+    switch (iis & 3) {
+    case 2: od = (int16_t)fetch16(x); break;
+    case 3: od = (int32_t)fetch32(x); break;
+    default: break;
+    }
+    if (iis < 4)                       /* preindexed: ([bd,An,Xn],od) */
+        return (uint32_t)(rd(x, (uint32_t)(base + (uint64_t)v + (uint64_t)bd), 4) + (uint64_t)od);
+    /* postindexed: ([bd,An],Xn,od) */
+    return (uint32_t)(rd(x, (uint32_t)(base + (uint64_t)bd), 4) + (uint64_t)v + (uint64_t)od);
 }
 static loc ea(ctx *x, unsigned mode, unsigned reg, unsigned s)
 {
@@ -545,9 +646,9 @@ static void op_immediate(ctx *x)
         bool ok;
         switch (s) {
         case 1: { uint8_t w = (uint8_t)want; ok = __atomic_compare_exchange_n(p, &w, (uint8_t)put, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = w; break; }
-        case 2: { uint16_t w = __builtin_bswap16((uint16_t)want); ok = __atomic_compare_exchange_n((uint16_t *)p, &w, __builtin_bswap16((uint16_t)put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = __builtin_bswap16(w); break; }
-        case 4: { uint32_t w = __builtin_bswap32((uint32_t)want); ok = __atomic_compare_exchange_n((uint32_t *)p, &w, __builtin_bswap32((uint32_t)put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = __builtin_bswap32(w); break; }
-        default: { uint64_t w = __builtin_bswap64(want); ok = __atomic_compare_exchange_n((uint64_t *)p, &w, __builtin_bswap64(put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = __builtin_bswap64(w); break; }
+        case 2: { uint16_t w = QEC64_BE16((uint16_t)want); ok = __atomic_compare_exchange_n((uint16_t *)p, &w, QEC64_BE16((uint16_t)put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = QEC64_BE16(w); break; }
+        case 4: { uint32_t w = QEC64_BE32((uint32_t)want); ok = __atomic_compare_exchange_n((uint32_t *)p, &w, QEC64_BE32((uint32_t)put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = QEC64_BE32(w); break; }
+        default: { uint64_t w = QEC64_BE64(want); ok = __atomic_compare_exchange_n((uint64_t *)p, &w, QEC64_BE64(put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = QEC64_BE64(w); break; }
         }
         do_sub(c, old, want, s, 0, false, true);
         if (!ok) dset(x, dc, s, old);
@@ -864,6 +965,12 @@ static void op_line4(ctx *x)
         c->pc = l.addr;
         return;
     }
+    if ((op & 0xFFF8) == 0x49C0) {       /* EXTB.L: before LEA, whose pattern it fits (LEA Dn does not exist) */
+        unsigned r = regB(x, reg), s = wide(x, 4);
+        uint64_t v = (uint64_t)(int64_t)(int8_t)c->d[r];
+        dset(x, r, s, v); logic_flags(c, v, s);
+        return;
+    }
     if ((op & 0xF1C0) == 0x41C0) {       /* LEA */
         if (mode < 2 || mode == 3 || mode == 4 || (mode == 7 && reg == 4)) unimpl(x);
         loc l = ea(x, mode, reg, 4);
@@ -892,12 +999,6 @@ static void op_line4(ctx *x)
             uint64_t v = (uint64_t)(int64_t)(int8_t)c->d[r];
             dset(x, r, 2, v); logic_flags(c, v, 2);
         }
-        return;
-    }
-    if ((op & 0xFFF8) == 0x49C0) {       /* EXTB.L */
-        unsigned r = regB(x, reg), s = wide(x, 4);
-        uint64_t v = (uint64_t)(int64_t)(int8_t)c->d[r];
-        dset(x, r, s, v); logic_flags(c, v, s);
         return;
     }
     if ((op & 0xFB80) == 0x4880) { op_movem(x); return; }
@@ -1168,12 +1269,858 @@ static void op_shift(ctx *x)
     else n = cnt ? cnt : 8;
     dset(x, r, s, shift(c, c->d[r], s, kind, left, n));
 }
+/* ---- the FPU (long mode): the 68881/68040 encoding with coprocessor ID 1, double precision only,
+ * as ColdFire's. docs/armithlon/68100ec64.md "FPU" is the reference. */
+#define FPCC_N   0x08000000u
+#define FPCC_Z   0x04000000u
+#define FPCC_I   0x02000000u
+#define FPCC_NAN 0x01000000u
+static void fp_setcc(qec64_cpu *c, double v)
+{
+    uint32_t cc = 0;
+    if (v != v) cc = FPCC_NAN;
+    else {
+        if (__builtin_signbit(v)) cc |= FPCC_N;
+        if (v == 0) cc |= FPCC_Z;
+        if (__builtin_isinf(v)) cc |= FPCC_I;
+    }
+    c->fpsr = (c->fpsr & 0x00FFFFFFu) | cc;
+}
+static bool fp_cond(const qec64_cpu *c, unsigned cc)
+{
+    bool n = c->fpsr & FPCC_N, z = c->fpsr & FPCC_Z, nan = c->fpsr & FPCC_NAN;
+    switch (cc & 15) {   /* 16-31 are the same tests (the 68881's signalling forms; no traps here) */
+    case 0: return false;                       /* F */
+    case 1: return z;                           /* EQ */
+    case 2: return !(nan || z || n);            /* OGT */
+    case 3: return z || !(nan || n);            /* OGE */
+    case 4: return n && !(nan || z);            /* OLT */
+    case 5: return z || (n && !nan);            /* OLE */
+    case 6: return !(nan || z);                 /* OGL */
+    case 7: return !nan;                        /* OR */
+    case 8: return nan;                         /* UN */
+    case 9: return nan || z;                    /* UEQ */
+    case 10: return nan || !(n || z);           /* UGT */
+    case 11: return nan || z || !n;             /* UGE */
+    case 12: return nan || (n && !z);           /* ULT */
+    case 13: return nan || z || n;              /* ULE */
+    case 14: return !z;                         /* NE */
+    default: return true;                       /* T */
+    }
+}
+static double u2d(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
+static uint64_t d2u(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
+static float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+/* FPCR's rounding mode (bits 5-4: nearest, zero, minus, plus) for FINT and conversions to integers;
+ * arithmetic rounds to nearest */
+static double fp_round(const qec64_cpu *c, double v)
+{
+    switch ((c->fpcr >> 4) & 3) {
+    case 1: return __builtin_trunc(v);
+    case 2: return __builtin_floor(v);
+    case 3: return __builtin_ceil(v);
+    default: return __builtin_nearbyint(v);    /* the host rounds to nearest even */
+    }
+}
+/* a double to an integer of n bytes: rounded by FPCR, saturated; NaN gives 0 */
+static uint64_t fp_to_int(const qec64_cpu *c, double v, unsigned n)
+{
+    if (v != v) return 0;
+    v = fp_round(c, v);
+    int64_t lo = n == 8 ? INT64_MIN : -(INT64_C(1) << (n * 8 - 1)), hi = n == 8 ? INT64_MAX : (INT64_C(1) << (n * 8 - 1)) - 1;
+    if (v <= (double)lo) return (uint64_t)lo & size_mask(n);
+    if (v >= (double)hi) return (uint64_t)hi & size_mask(n);   /* (double)INT64_MAX is 2^63: saturates */
+    return (uint64_t)(int64_t)v & size_mask(n);
+}
+/* A source operand of format fmt (n bytes, as loaded) as a double; shared with the JIT. */
+double qec64_fp_from(unsigned fmt, unsigned n, uint64_t v)
+{
+    switch (fmt) {
+    case 0: return n == 8 ? (double)(int64_t)v : (double)(int32_t)(uint32_t)v;
+    case 1: return (double)u2f((uint32_t)v);
+    case 4: return (double)(int16_t)(uint16_t)v;
+    case 5: return u2d(v);
+    default: return (double)(int8_t)(uint8_t)v;
+    }
+}
+/* A double in format fmt (n bytes) for a store: integers rounded by FPCR and saturated */
+uint64_t qec64_fp_to(const qec64_cpu *c, unsigned fmt, unsigned n, double v)
+{
+    switch (fmt) {
+    case 1: return f2u((float)v);
+    case 5: return d2u(v);
+    default: return fp_to_int(c, v, n);
+    }
+}
+bool qec64_fp_cond(const qec64_cpu *c, unsigned cc) { return fp_cond(c, cc); }
+bool qec64_fp_opmode_ok(unsigned opmode)
+{
+    switch (opmode) {
+    case 0x00: case 0x40: case 0x44: case 0x01: case 0x03: case 0x04: case 0x41: case 0x45:
+    case 0x18: case 0x58: case 0x5C: case 0x1A: case 0x5A: case 0x5E: case 0x20: case 0x60: case 0x64:
+    case 0x22: case 0x62: case 0x66: case 0x23: case 0x63: case 0x67: case 0x28: case 0x68: case 0x6C:
+    case 0x38: case 0x3A:
+        return true;
+    default:
+        return false;
+    }
+}
+/* The operations of opmode on FP[dst] with source s, FPSR's condition codes after; false for an
+ * opmode the FPU lacks (it is an unimplemented instruction then) */
+bool qec64_fp_op(qec64_cpu *c, unsigned opmode, unsigned dst, double s)
+{
+    double d = c->fp[dst], r;
+    bool single = (opmode & 0x44) == 0x40;               /* FSxxx rounds to single precision */
+    switch (opmode) {
+    case 0x00: case 0x40: case 0x44: r = s; break;                              /* FMOVE */
+    case 0x01: r = fp_round(c, s); break;                                         /* FINT */
+    case 0x03: r = __builtin_trunc(s); break;                                     /* FINTRZ */
+    case 0x04: case 0x41: case 0x45: r = __builtin_sqrt(s); break;               /* FSQRT */
+    case 0x18: case 0x58: case 0x5C: r = __builtin_fabs(s); break;               /* FABS */
+    case 0x1A: case 0x5A: case 0x5E: r = -s; break;                               /* FNEG */
+    case 0x20: case 0x60: case 0x64: r = d / s; break;                            /* FDIV */
+    case 0x22: case 0x62: case 0x66: r = d + s; break;                            /* FADD */
+    case 0x23: case 0x63: case 0x67: r = d * s; break;                            /* FMUL */
+    case 0x28: case 0x68: case 0x6C: r = d - s; break;                            /* FSUB */
+    case 0x38:                                                                    /* FCMP */
+        /* the 68881's: NaN unordered; equal gives Z (with N when both are negative, -0 and -0 or
+         * -inf and -inf, and I as well for two infinities); else N when the destination is less */
+        if (d != d || s != s) c->fpsr = (c->fpsr & 0x00FFFFFFu) | FPCC_NAN;
+        else if (d == s) {
+            c->fpsr = (c->fpsr & 0x00FFFFFFu) | FPCC_Z;
+            if (__builtin_signbit(d) && __builtin_signbit(s)) c->fpsr |= FPCC_N;
+            if (__builtin_isinf(d)) c->fpsr |= FPCC_I;
+        } else c->fpsr = (c->fpsr & 0x00FFFFFFu) | (d < s ? FPCC_N : 0);
+        return true;
+    case 0x3A: fp_setcc(c, s); return true;                                       /* FTST */
+    default: return false;
+    }
+    if (single) r = (double)(float)r;
+    c->fp[dst] = r;
+    fp_setcc(c, r);
+    return true;
+}
+/* source formats: 0 L, 1 S, 4 W, 5 D, 6 B; the W prefix makes L a 64-bit integer (Q). X and P do not exist. */
+static unsigned fp_fmt_size(ctx *x, unsigned fmt)
+{
+    switch (fmt) {
+    case 0: return (x->pfx & PFX_W) ? 8 : 4;
+    case 1: return 4;
+    case 4: return 2;
+    case 5: return 8;
+    case 6: return 1;
+    default: unimpl(x); return 0;
+    }
+}
+static double fp_load(ctx *x, unsigned mode, unsigned reg, unsigned fmt)
+{
+    unsigned n = fp_fmt_size(x, fmt);
+    /* a data register holds L, S, W, B, under W a 64-bit integer, and D as its raw 64 bits */
+    if (mode == 1) unimpl(x);
+    loc l = ea(x, mode, reg, n);
+    return qec64_fp_from(fmt, n, ld(x, &l, n));
+}
+static void fp_store(ctx *x, unsigned mode, unsigned reg, unsigned fmt, double v)
+{
+    unsigned n = fp_fmt_size(x, fmt);
+    if (mode == 1) unimpl(x);
+    need_data_alterable(x, mode, reg);
+    loc l = ea(x, mode, reg, n);
+    st(x, &l, n, qec64_fp_to(x->c, fmt, n, v));
+}
+/* ---- the 68881/68882 of the 32-bit mode (c->fpu68881, QRXOS3)
+ * The registers hold doubles; .X (96-bit extended) and .P (packed decimal) convert on the way in
+ * and out. Formats: 0 L, 1 S, 2 X, 3 P, 4 W, 5 D, 6 B, 7 P with a dynamic k-factor (stores). */
+static double x80_to_d(uint32_t se, uint64_t man)
+{
+    int neg = (int)(se >> 31), e = (int)((se >> 16) & 0x7FFF);
+    double v;
+    if (e == 0x7FFF) v = (man << 1) ? __builtin_nan("") : __builtin_inf();
+    else if (!man) v = 0.0;
+    else v = ldexp((double)man, e - 16383 - 63);
+    return neg ? -v : v;
+}
+static void d_to_x80(double v, uint32_t *se, uint64_t *man)
+{
+    uint32_t sign = __builtin_signbit(v) ? 0x80000000u : 0;
+    int e;
+    if (v != v) { *se = 0x7FFF0000u; *man = 0xC000000000000000ull; return; }
+    if (__builtin_isinf(v)) { *se = sign | 0x7FFF0000u; *man = 0; return; }
+    if (v == 0) { *se = sign; *man = 0; return; }
+    double m = frexp(fabs(v), &e);                         /* 0.5 <= m < 1 */
+    *man = (uint64_t)ldexp(m, 64);
+    *se = sign | (uint32_t)(e - 1 + 16383) << 16;
+}
+/* packed decimal: SM SE . . exponent (3 BCD digits), integer digit, 16 fraction digits */
+static double p96_to_d(uint32_t w0, uint32_t w1, uint32_t w2)
+{
+    char b[48];
+    int k = 0, i, ex = (int)(((w0 >> 24) & 0xF) * 100 + ((w0 >> 20) & 0xF) * 10 + ((w0 >> 16) & 0xF));
+    if ((w0 & 0x7FFF0000u) == 0x7FFF0000u) return (w1 | w2) ? __builtin_nan("") : ((w0 >> 31) ? -__builtin_inf() : __builtin_inf());
+    if (w0 >> 31) b[k++] = '-';
+    b[k++] = (char)('0' + (w0 & 0xF));
+    b[k++] = '.';
+    for (i = 7; i >= 0; i--) b[k++] = (char)('0' + ((w1 >> (4 * i)) & 0xF));
+    for (i = 7; i >= 0; i--) b[k++] = (char)('0' + ((w2 >> (4 * i)) & 0xF));
+    k += snprintf(b + k, sizeof(b) - (size_t)k, "e%s%d", (w0 & 0x40000000u) ? "-" : "", ex);
+    return strtod(b, NULL);
+}
+static void d_to_p96(double v, int kf, uint32_t *w0, uint32_t *w1, uint32_t *w2)
+{
+    char b[64], *p;
+    int digits = kf > 0 ? (kf > 17 ? 17 : kf) : 17, ex, i;
+    *w0 = *w1 = *w2 = 0;
+    if (v != v) { *w0 = 0x7FFF0000u; *w1 = 0xFFFFFFFFu; return; }
+    if (__builtin_isinf(v)) { *w0 = (__builtin_signbit(v) ? 0x80000000u : 0) | 0x7FFF0000u; return; }
+    snprintf(b, sizeof(b), "%.*e", digits - 1, fabs(v));      /* d.ddddde+XX */
+    if (__builtin_signbit(v)) *w0 |= 0x80000000u;
+    *w0 |= (uint32_t)(b[0] - '0');
+    p = b + 2;
+    for (i = 0; i < 16; i++) {
+        uint32_t d = (*p >= '0' && *p <= '9') ? (uint32_t)(*p++ - '0') : 0;
+        if (i < 8) *w1 |= d << (4 * (7 - i)); else *w2 |= d << (4 * (15 - i));
+    }
+    p = strchr(b, 'e');
+    ex = p ? atoi(p + 1) : 0;
+    if (ex < 0) { *w0 |= 0x40000000u; ex = -ex; }
+    *w0 |= (uint32_t)((ex / 100) % 10) << 24 | (uint32_t)((ex / 10) % 10) << 20 | (uint32_t)(ex % 10) << 16;
+}
+static const double fmovecr_rom[64] = {
+    [0x00] = 3.14159265358979323846, [0x0B] = 0.30102999566398119521, [0x0C] = 2.71828182845904523536,
+    [0x0D] = 1.44269504088896340736, [0x0E] = 0.43429448190325182765, [0x0F] = 0.0,
+    [0x30] = 0.69314718055994530942, [0x31] = 2.30258509299404568402, [0x32] = 1.0, [0x33] = 10.0,
+    [0x34] = 100.0, [0x35] = 1e4, [0x36] = 1e8, [0x37] = 1e16, [0x38] = 1e32, [0x39] = 1e64,
+    [0x3A] = 1e128, [0x3B] = 1e256, [0x3C] = __builtin_inf(), [0x3D] = __builtin_inf(), [0x3E] = __builtin_inf(),
+    [0x3F] = __builtin_inf(),
+};
+static unsigned fp881_size(ctx *x, unsigned fmt)
+{
+    switch (fmt) {
+    case 0: return 4;
+    case 1: return 4;
+    case 2: case 3: case 7: return 12;
+    case 4: return 2;
+    case 5: return 8;
+    case 6: return 1;
+    default: unimpl(x); return 0;
+    }
+}
+static double fp881_load(ctx *x, unsigned mode, unsigned reg, unsigned fmt)
+{
+    unsigned n = fp881_size(x, fmt);
+    if (n == 12) {
+        uint32_t w0, w1, w2;
+        if (mode < 2) unimpl(x);
+        if (mode == 7 && reg == 4) { w0 = fetch32(x); w1 = fetch32(x); w2 = fetch32(x); }
+        else {
+            loc l = ea(x, mode, reg, 12);
+            if (l.kind != LOC_MEM) unimpl(x);
+            w0 = (uint32_t)rd(x, l.addr, 4); w1 = (uint32_t)rd(x, l.addr + 4, 4); w2 = (uint32_t)rd(x, l.addr + 8, 4);
+        }
+        return fmt == 2 ? x80_to_d(w0, (uint64_t)w1 << 32 | w2) : p96_to_d(w0, w1, w2);
+    }
+    if (mode == 1) unimpl(x);
+    if ((fmt == 1 || fmt == 5) && mode == 0 && n > 4) unimpl(x);
+    loc l = ea(x, mode, reg, n);
+    return qec64_fp_from(fmt, n, ld(x, &l, n));
+}
+static void fp881_store(ctx *x, unsigned mode, unsigned reg, unsigned fmt, unsigned kf, double v)
+{
+    qec64_cpu *c = x->c;
+    unsigned n = fp881_size(x, fmt);
+    if (n == 12) {
+        uint32_t w0, w1, w2;
+        need_alterable_mem(x, mode, reg);
+        loc l = ea(x, mode, reg, 12);
+        if (fmt == 2) { uint64_t man; d_to_x80(v, &w0, &man); w1 = (uint32_t)(man >> 32); w2 = (uint32_t)man; }
+        else {
+            int k = fmt == 7 ? (int)(int8_t)(uint8_t)c->d[(kf >> 4) & 7] : (int)(int8_t)(uint8_t)(kf << 1) >> 1;
+            d_to_p96(v, k, &w0, &w1, &w2);
+        }
+        wr(x, l.addr, 4, w0); wr(x, l.addr + 4, 4, w1); wr(x, l.addr + 8, 4, w2);
+        return;
+    }
+    if (mode == 1) unimpl(x);
+    need_data_alterable(x, mode, reg);
+    loc l = ea(x, mode, reg, n);
+    st(x, &l, n, qec64_fp_to(c, fmt, n, v));
+}
+/* the 68881's operations; the plain ones go through qec64_fp_op (shared with long mode) */
+static bool fp881_op(qec64_cpu *c, unsigned opmode, unsigned dst, double s)
+{
+    double d = c->fp[dst], r;
+    switch (opmode) {
+    case 0x02: r = sinh(s); break;
+    case 0x06: r = log1p(s); break;
+    case 0x08: r = expm1(s); break;
+    case 0x09: r = tanh(s); break;
+    case 0x0A: r = atan(s); break;
+    case 0x0C: r = asin(s); break;
+    case 0x0D: r = atanh(s); break;
+    case 0x0E: r = sin(s); break;
+    case 0x0F: r = tan(s); break;
+    case 0x10: r = exp(s); break;
+    case 0x11: r = exp2(s); break;
+    case 0x12: r = pow(10.0, s); break;
+    case 0x14: r = log(s); break;
+    case 0x15: r = log10(s); break;
+    case 0x16: r = log2(s); break;
+    case 0x19: r = cosh(s); break;
+    case 0x1C: r = acos(s); break;
+    case 0x1D: r = cos(s); break;
+    case 0x1E: { int e; if (s == 0 || __builtin_isinf(s) || s != s) r = s == 0 ? s : __builtin_nan(""); else { frexp(s, &e); r = e - 1; } break; }   /* FGETEXP */
+    case 0x1F: { int e; if (s == 0 || __builtin_isinf(s) || s != s) r = s == 0 ? s : __builtin_nan(""); else r = frexp(s, &e) * 2.0; break; }    /* FGETMAN */
+    case 0x21: case 0x25: {                                     /* FMOD, FREM: quotient byte in FPSR */
+        double qt = opmode == 0x21 ? __builtin_trunc(d / s) : __builtin_nearbyint(d / s);
+        r = opmode == 0x21 ? fmod(d, s) : remainder(d, s);
+        c->fpsr = (c->fpsr & 0xFF00FFFFu) | ((qt < 0 ? 0x80u : 0) | ((uint32_t)fabs(qt) & 0x7F)) << 16;
+        break;
+    }
+    case 0x24: r = (double)(float)(d / s); break;                /* FSGLDIV */
+    case 0x26: r = ldexp(d, (int)__builtin_trunc(s)); break;     /* FSCALE */
+    case 0x27: r = (double)(float)(d * s); break;                /* FSGLMUL */
+    case 0x30: case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36: case 0x37:
+        c->fp[opmode & 7] = cos(s);                              /* FSINCOS: cosine to FPc */
+        r = sin(s);
+        break;
+    default:
+        return qec64_fp_op(c, opmode, dst, s);
+    }
+    c->fp[dst] = r;
+    fp_setcc(c, r);
+    return true;
+}
+static void fp881_regs(ctx *x, unsigned to_mem, unsigned lmode, unsigned list, unsigned mode, unsigned reg)
+{
+    qec64_cpu *c = x->c;
+    unsigned r = regB(x, reg);
+    uint64_t a;
+    if (lmode & 1) list = (unsigned)c->d[(list >> 4) & 7] & 0xFF;   /* dynamic list in Dn */
+    if (!(lmode & 2)) {                                  /* predecrement: bit 0 is FP0 ... bit 7 FP7 */
+        if (!to_mem || mode != 4) unimpl(x);
+        a = c->a[r];
+        for (int i = 7; i >= 0; i--) if (list & (1u << i)) {
+            uint32_t se; uint64_t man;
+            d_to_x80(c->fp[i], &se, &man);
+            a -= 12;
+            wr(x, a, 4, se); wr(x, a + 4, 4, man >> 32); wr(x, a + 8, 4, (uint32_t)man);
+        }
+        aset(x, r, a);
+        return;
+    }
+    if (mode == 0 || mode == 1 || mode == 4 || (mode == 3 && to_mem) || (mode == 7 && reg == 4)) unimpl(x);
+    if (to_mem) need_alterable_mem(x, mode, reg);
+    if (mode == 3) a = c->a[r];
+    else { loc l = ea(x, mode, reg, 12); a = l.addr; }
+    for (unsigned i = 0; i < 8; i++) if (list & (0x80u >> i)) {
+        if (to_mem) {
+            uint32_t se; uint64_t man;
+            d_to_x80(c->fp[i], &se, &man);
+            wr(x, a, 4, se); wr(x, a + 4, 4, man >> 32); wr(x, a + 8, 4, (uint32_t)man);
+        } else c->fp[i] = x80_to_d((uint32_t)rd(x, a, 4), rd(x, a + 4, 4) << 32 | rd(x, a + 8, 4));
+        a += 12;
+    }
+    if (mode == 3) aset(x, r, a);
+}
+static void op_fpu881(ctx *x)
+{
+    qec64_cpu *c = x->c;
+    unsigned op = x->op, mode = (op >> 3) & 7, reg = op & 7, type = (op >> 6) & 7;
+    if (type == 2 || type == 3) {                       /* FBcc.W, FBcc.L (FNOP is FBF.W 0) */
+        uint64_t base = c->pc;
+        int64_t disp = type == 2 ? (int16_t)fetch16(x) : (int32_t)fetch32(x);
+        if (fp_cond(c, op & 0x1F)) c->pc = (base + (uint64_t)disp) & amask(x);
+        return;
+    }
+    if (type == 1) {
+        unsigned cc = fetch16(x) & 0x3F;
+        if (mode == 1) {                                 /* FDBcc Dn,<label> */
+            uint64_t base = c->pc;
+            int16_t disp = (int16_t)fetch16(x);
+            if (!fp_cond(c, cc & 0x1F)) {
+                uint16_t cnt = (uint16_t)(c->d[reg] - 1);
+                c->d[reg] = (c->d[reg] & ~0xFFFFull) | cnt;
+                if (cnt != 0xFFFF) c->pc = (base + (uint64_t)(int64_t)disp) & amask(x);
+            }
+            return;
+        }
+        if (mode == 7 && reg >= 2) {                     /* FTRAPcc: no trap unless the condition holds */
+            if (reg == 2) fetch16(x); else if (reg == 3) fetch32(x);
+            if (fp_cond(c, cc & 0x1F)) unimpl(x);
+            return;
+        }
+        need_data_alterable(x, mode, reg);               /* FScc */
+        loc l = ea(x, mode, reg, 1);
+        st(x, &l, 1, fp_cond(c, cc & 0x1F) ? 0xFF : 0);
+        return;
+    }
+    if (type == 4 || type == 5) {                        /* FSAVE, FRESTORE: a null (idle) frame */
+        if (type == 4) {
+            if (mode == 4) { unsigned r = regB(x, reg); aset(x, r, c->a[r] - 4); wr(x, c->a[r], 4, 0); }
+            else { need_alterable_mem(x, mode, reg); loc l = ea(x, mode, reg, 4); wr(x, l.addr, 4, 0); }
+        } else {
+            uint32_t f;
+            if (mode == 3) { unsigned r = regB(x, reg); f = (uint32_t)rd(x, c->a[r], 4); aset(x, r, c->a[r] + 4 + ((f >> 16) & 0xFF)); }
+            else { loc l = ea(x, mode, reg, 4); f = (uint32_t)ld(x, &l, 4); }
+            if (!(f >> 24)) { for (unsigned i = 0; i < 8; i++) c->fp[i] = __builtin_nan(""); c->fpcr = c->fpsr = c->fpiar = 0; }
+        }
+        return;
+    }
+    if (type != 0) unimpl(x);
+    unsigned w2 = fetch16(x), kind = w2 >> 13;
+    if (kind == 4 || kind == 5) {                        /* FMOVE(M) of the control registers: as in long mode */
+        unsigned list = (w2 >> 10) & 7, to_mem = kind == 5, count;
+        uint32_t *regs[3] = { &c->fpcr, &c->fpsr, &c->fpiar };
+        if (!list || (w2 & 0x3FF)) unimpl(x);
+        count = (unsigned)__builtin_popcount(list);
+        if (mode == 4) {
+            unsigned r = regB(x, reg);
+            aset(x, r, c->a[r] - 4 * count);
+            uint64_t a = c->a[r];
+            for (unsigned i = 0; i < 3; i++) if (list & (4 >> i)) { if (to_mem) wr(x, a, 4, *regs[i]); else *regs[i] = (uint32_t)rd(x, a, 4); a += 4; }
+        } else if (count == 1 || (mode == 7 && reg == 4)) {
+            for (unsigned i = 0; i < 3; i++) if (list & (4 >> i)) {
+                loc l = ea(x, mode, reg, 4);
+                if (to_mem) st(x, &l, 4, *regs[i]); else *regs[i] = (uint32_t)ld(x, &l, 4);
+            }
+        } else {
+            unsigned r = regB(x, reg);
+            uint64_t a;
+            if (mode == 3) a = c->a[r]; else { loc l = ea(x, mode, reg, 4); a = l.addr; }
+            for (unsigned i = 0; i < 3; i++) if (list & (4 >> i)) { if (to_mem) wr(x, a, 4, *regs[i]); else *regs[i] = (uint32_t)rd(x, a, 4); a += 4; }
+            if (mode == 3) aset(x, r, a);
+        }
+        c->fpcr &= 0xFFFFu;
+        return;
+    }
+    if (kind == 6 || kind == 7) {                        /* FMOVEM.X FPn */
+        fp881_regs(x, kind == 7, (w2 >> 11) & 3, w2 & 0xFF, mode, reg);
+        return;
+    }
+    c->fpiar = (uint32_t)x->start_pc;
+    if (kind == 3) {                                     /* FMOVE FPn,<ea> */
+        fp881_store(x, mode, reg, (w2 >> 10) & 7, w2 & 0x7F, c->fp[(w2 >> 7) & 7]);
+        return;
+    }
+    if (kind == 2 && ((w2 >> 10) & 7) == 7) {            /* FMOVECR #ccc,FPn */
+        unsigned dst = (w2 >> 7) & 7;
+        c->fp[dst] = fmovecr_rom[w2 & 0x3F];
+        fp_setcc(c, c->fp[dst]);
+        return;
+    }
+    if (kind != 0 && kind != 2) unimpl(x);
+    unsigned dst = (w2 >> 7) & 7, opmode = w2 & 0x7F;
+    if (kind == 0 && (mode | reg)) unimpl(x);
+    double sv = kind == 0 ? c->fp[(w2 >> 10) & 7] : fp881_load(x, mode, reg, (w2 >> 10) & 7);
+    if (!fp881_op(c, opmode, dst, sv)) unimpl(x);
+}
+/* ---- the Apollo 68080's AMMX (c->ac68080, 32-bit mode; docs/QRXOS3.md "The 68080")
+ * Line $FE00: word 1 = 1111111 A B D mode reg, word 2 = b(4) d(4) opcode(8). Vector register n:
+ * 0-7 = D0-D7 (64 bits, the upper half in dhi[]), 8-31 = E0-E23. Bytes are numbered from the most
+ * significant one (byte 0 is bits 63-56), as the 68080 stores them. */
+static uint64_t vr(const qec64_cpu *c, unsigned n)
+{
+    return n < 8 ? (uint64_t)c->dhi[n] << 32 | (uint32_t)c->d[n] : c->e[(n - 8) & 31];
+}
+static void vw(qec64_cpu *c, unsigned n, uint64_t v)
+{
+    if (n < 8) { c->d[n] = (uint32_t)v; c->dhi[n] = (uint32_t)(v >> 32); }
+    else c->e[(n - 8) & 31] = v;
+}
+static inline unsigned vb(uint64_t v, unsigned i) { return (unsigned)(v >> (56 - 8 * i)) & 0xFF; }
+static inline unsigned vwd(uint64_t v, unsigned i) { return (unsigned)(v >> (48 - 16 * i)) & 0xFFFF; }
+/* where a <vea> leads: a vector register (kind LOC_D, reg = 0..31), memory, or an immediate */
+static loc vea(ctx *x, unsigned A, unsigned mode, unsigned reg)
+{
+    qec64_cpu *c = x->c;
+    loc l = { LOC_MEM, 0, 0, 0 };
+    if (mode <= 1) { l.kind = LOC_D; l.reg = mode * 8 + reg + A * 16; return l; }
+    if (mode == 7) {
+        if (reg == 4) {
+            l.kind = LOC_IMM;
+            if (A) { uint64_t w = fetch16(x); l.imm = w * UINT64_C(0x0001000100010001); }
+            else l.imm = fetch64(x);
+            return l;
+        }
+        if (A) unimpl(x);
+        return ea(x, mode, reg, 8);
+    }
+    if (!A) return ea(x, mode, reg, 8);
+    uint32_t *bn = &c->b[reg];                       /* (Bn), (Bn)+, -(Bn), d16(Bn), d8(Bn,Xn) */
+    switch (mode) {
+    case 2: l.addr = *bn; break;
+    case 3: l.addr = *bn; *bn += 8; break;
+    case 4: *bn -= 8; l.addr = *bn; break;
+    case 5: l.addr = *bn + (uint64_t)(int64_t)(int16_t)fetch16(x); break;
+    default: { uint16_t e = fetch16(x); l.addr = index_ext(x, *bn, e); break; }
+    }
+    l.addr &= 0xFFFFFFFFu;
+    return l;
+}
+static uint64_t vld(ctx *x, const loc *l)
+{
+    if (l->kind == LOC_D) return vr(x->c, l->reg);
+    if (l->kind == LOC_IMM) return l->imm;
+    return rd(x, l->addr, 8);
+}
+/* a store of the bytes whose bit is set in mask (bit 7 = byte 0) */
+static void vst(ctx *x, const loc *l, uint64_t v, unsigned mask)
+{
+    if (l->kind == LOC_D) { vw(x->c, l->reg, v); return; }
+    if (l->kind != LOC_MEM) unimpl(x);
+    if (mask == 0xFF) { wr(x, l->addr, 8, v); return; }
+    for (unsigned i = 0; i < 8; i++)
+        if (mask & (0x80u >> i)) wr(x, (l->addr + i) & 0xFFFFFFFFu, 1, vb(v, i));
+}
+static uint64_t lanes8(uint64_t a, uint64_t b, unsigned op)
+{
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        int sa = (int8_t)vb(a, i), sb = (int8_t)vb(b, i);
+        unsigned ua = vb(a, i), ub = vb(b, i), v;
+        switch (op) {
+        case 0x10: v = ub + ua; break;
+        case 0x12: v = ub - ua; break;
+        case 0x14: v = ub + ua > 255 ? 255 : ub + ua; break;
+        case 0x16: v = ub > ua ? ub - ua : 0; break;
+        case 0x0c: v = (ua + ub + 1) >> 1; break;
+        case 0x20: v = ub == ua ? 0xFF : 0; break;
+        case 0x22: v = ub > ua ? 0xFF : 0; break;
+        case 0x2c: v = sb >= sa ? 0xFF : 0; break;
+        case 0x2e: v = sb > sa ? 0xFF : 0; break;
+        case 0x30: v = (unsigned)(sb < sa ? sb : sa); break;
+        case 0x32: v = ub < ua ? ub : ua; break;
+        case 0x34: v = (unsigned)(sb > sa ? sb : sa); break;
+        default:   v = ub > ua ? ub : ua; break;      /* 0x36 pmaxub */
+        }
+        r |= (uint64_t)(v & 0xFF) << (56 - 8 * i);
+    }
+    return r;
+}
+static uint64_t lanes16(uint64_t a, uint64_t b, unsigned op)
+{
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        int sa = (int16_t)vwd(a, i), sb = (int16_t)vwd(b, i);
+        unsigned ua = vwd(a, i), ub = vwd(b, i), v;
+        switch (op) {
+        case 0x11: v = ub + ua; break;
+        case 0x13: v = ub - ua; break;
+        case 0x15: v = ub + ua > 0xFFFF ? 0xFFFF : ub + ua; break;
+        case 0x17: v = ub > ua ? ub - ua : 0; break;
+        case 0x18: v = (unsigned)((sa * sb) >> 8); break;              /* pmul88: bits 23-8 */
+        case 0x1a: v = (unsigned)((sa * sb) >> 16); break;             /* pmulh */
+        case 0x1b: v = (unsigned)(sa * sb); break;                     /* pmull */
+        case 0x21: v = ub == ua ? 0xFFFF : 0; break;
+        case 0x23: v = ub > ua ? 0xFFFF : 0; break;
+        case 0x2d: v = sb >= sa ? 0xFFFF : 0; break;
+        case 0x2f: v = sb > sa ? 0xFFFF : 0; break;
+        case 0x31: v = (unsigned)(sb < sa ? sb : sa); break;
+        case 0x33: v = ub < ua ? ub : ua; break;
+        case 0x35: v = (unsigned)(sb > sa ? sb : sa); break;
+        default:   v = ub > ua ? ub : ua; break;      /* 0x37 pmaxuw */
+        }
+        r |= (uint64_t)(v & 0xFFFF) << (48 - 16 * i);
+    }
+    return r;
+}
+static uint64_t c2p64(uint64_t s)
+{
+    uint64_t r = 0;
+    for (unsigned n = 0; n < 8; n++)
+        for (unsigned k = 0; k < 8; k++)
+            if (vb(s, k) & (0x80u >> n)) r |= (uint64_t)(0x80u >> k) << (56 - 8 * n);
+    return r;
+}
+static unsigned rgb565(uint64_t v, unsigned px)        /* pixel 0/1 of 00RRGGBB pairs */
+{
+    uint32_t p = (uint32_t)(v >> (32 - 32 * px));
+    return ((p >> 19) & 0x1F) << 11 | ((p >> 10) & 0x3F) << 5 | ((p >> 3) & 0x1F);
+}
+static uint32_t argb32(unsigned w)
+{
+    unsigned r = (w >> 11) & 0x1F, g = (w >> 5) & 0x3F, b = w & 0x1F;
+    return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+}
+static void op_ammx(ctx *x)
+{
+    qec64_cpu *c = x->c;
+    unsigned op = x->op, A = (op >> 8) & 1, mode = (op >> 3) & 7, reg = op & 7;
+    unsigned w2 = fetch16(x), id = w2 & 0xFF;
+    unsigned b = ((w2 >> 12) & 0xF) | ((op >> 3) & 0x10), d = ((w2 >> 8) & 0xF) | ((op >> 2) & 0x10);
+    if ((op & 0x3F) == 0x3F) {                        /* VPERM #n,a,b,d */
+        if (w2 & 0xF0) unimpl(x);
+        uint32_t pos = fetch32(x);
+        uint64_t va = vr(c, (w2 & 0xF) | A << 4), vbv = vr(c, b), r = 0;
+        for (unsigned i = 0; i < 8; i++) {
+            unsigned p = (pos >> (28 - 4 * i)) & 0xF;
+            r |= (uint64_t)(p < 8 ? vb(va, p) : vb(vbv, p - 8)) << (56 - 8 * i);
+        }
+        vw(c, d, r);
+        return;
+    }
+    /* the forms with a register group or pair in place of <vea> or d */
+    if (!(w2 & 0xF000) && (w2 & 0x1FE) == 0x002) {   /* TRANSHI / TRANSLO a0-a3,d:d2 */
+        if (op & 0x33) unimpl(x);
+        unsigned a0 = (((op >> 2) & 3) | A << 2) * 4, dp = (((w2 >> 9) & 7) | ((op >> 3) & 8)) * 2;
+        unsigned col = (w2 & 1) ? 2 : 0;
+        for (unsigned j = 0; j < 2; j++) {
+            uint64_t r = 0;
+            for (unsigned i = 0; i < 4; i++) r = r << 16 | vwd(vr(c, a0 + i), col + j);
+            vw(c, dp + j, r);
+        }
+        return;
+    }
+    if (id == 0x2a && !(w2 & 0xF000)) {               /* MINTERM a0-a3,d */
+        if (op & 0x33) unimpl(x);
+        unsigned a0 = (((op >> 2) & 3) | A << 2) * 4;
+        uint64_t ra = vr(c, a0), rb = vr(c, a0 + 1), rc = vr(c, a0 + 2), r = 0;
+        unsigned mt = (unsigned)vr(c, a0 + 3) & 0xFF;
+        for (unsigned i = 0; i < 8; i++)
+            if (mt & (1u << i)) {
+                uint64_t ma = (i & 4) ? ra : ~ra, mb = (i & 2) ? rb : ~rb, mc = (i & 1) ? rc : ~rc;
+                r |= ma & mb & mc;
+            }
+        vw(c, d, r);
+        return;
+    }
+    if ((w2 & 0x1FE) == 0x01C || (w2 & 0x1FF) == 0x01E) {   /* BFLYB/W, UNPACK1632: d:d2 */
+        unsigned dp = (((w2 >> 9) & 7) | ((op >> 3) & 8)) * 2;
+        loc l = vea(x, A, mode, reg);
+        uint64_t a = vld(x, &l);
+        if ((w2 & 0x1FF) == 0x01E) {
+            vw(c, dp, (uint64_t)argb32(vwd(a, 0)) << 32 | argb32(vwd(a, 1)));
+            vw(c, dp + 1, (uint64_t)argb32(vwd(a, 2)) << 32 | argb32(vwd(a, 3)));
+        } else {
+            uint64_t bv = vr(c, b);
+            unsigned w = w2 & 1;
+            vw(c, dp, w ? lanes16(a, bv, 0x11) : lanes8(a, bv, 0x10));
+            vw(c, dp + 1, w ? lanes16(a, bv, 0x13) : lanes8(a, bv, 0x12));
+        }
+        return;
+    }
+    if (w2 & 0x80) unimpl(x);                         /* M: the memory forms of the future */
+    switch (w2 & 0xF0FF) {
+    case 0x0001: { loc l = vea(x, A, mode, reg); vw(c, d, vld(x, &l)); return; }       /* LOAD */
+    case 0x1001: {                                    /* LOADI <vea>,(d) */
+        loc l = vea(x, A, mode, reg);
+        uint64_t v = vld(x, &l);
+        unsigned t = (unsigned)c->d[d & 7] & 63;
+        if (d >= 8) t = (unsigned)vr(c, d) & 63;
+        if (t < 8) vw(c, t, v);
+        else if (t < 16) c->a[t - 8] = (uint32_t)v;
+        else if (t < 24) c->b[t - 16] = (uint32_t)v;
+        else if (t >= 40) vw(c, t - 32, v);
+        return;
+    }
+    default: break;
+    }
+    if ((w2 & 0x0FFF) == 0x0004 || (w2 & 0x0FFF) == 0x0104) {   /* STORE b,<vea>; STOREI */
+        uint64_t v;
+        if (w2 & 0x100) {
+            unsigned t = (unsigned)vr(c, b) & 63;
+            v = t < 8 ? vr(c, t) : t < 16 ? (uint32_t)c->a[t - 8] : t < 24 ? c->b[t - 16] : t >= 40 ? vr(c, t - 32) : 0;
+        } else v = vr(c, b);
+        loc l = vea(x, A, mode, reg);
+        vst(x, &l, v, 0xFF);
+        return;
+    }
+    uint64_t bv = vr(c, b), dv = vr(c, d);
+    switch (id) {
+    case 0x05: case 0x24: case 0x25: case 0x06: case 0x07: {   /* the stores with b and d */
+        loc l = vea(x, A, mode, reg);
+        unsigned mask = 0xFF;
+        uint64_t v = bv;
+        if (id == 0x05) mask = (unsigned)dv & 0xFF;
+        else if (id == 0x25) { mask = 0; for (unsigned i = 0; i < 8; i++) if (!(vb(dv, i) & 1)) mask |= 0x80u >> i; }
+        else if (id == 0x24) { int32_t n = (int32_t)dv; mask = n <= 0 ? 0 : n >= 8 ? 0xFF : (0xFF00u >> n) & 0xFF; }
+        else if (id == 0x06) {
+            v = 0;
+            for (unsigned i = 0; i < 8; i++) {
+                int w = (int16_t)vwd(i < 4 ? bv : dv, i & 3);
+                v = v << 8 | (unsigned)(w < 0 ? 0 : w > 255 ? 255 : w);
+            }
+        } else
+            v = (uint64_t)rgb565(bv, 0) << 48 | (uint64_t)rgb565(bv, 1) << 32 | rgb565(dv, 0) << 16 | rgb565(dv, 1);
+        if (l.kind == LOC_IMM) unimpl(x);
+        vst(x, &l, v, l.kind == LOC_D ? 0xFF : mask);
+        return;
+    }
+    default: break;
+    }
+    loc l = vea(x, A, mode, reg);
+    uint64_t a = vld(x, &l), r;
+    switch (id) {
+    case 0x08: r = a & bv; break;                     /* PAND */
+    case 0x09: r = a | bv; break;                     /* POR */
+    case 0x0a: r = a ^ bv; break;                     /* PEOR */
+    case 0x0b: r = ~a & bv; break;                    /* PANDN */
+    case 0x0c: case 0x10: case 0x12: case 0x14: case 0x16: case 0x20: case 0x22: case 0x2c: case 0x2e:
+    case 0x30: case 0x32: case 0x34: case 0x36:
+        r = lanes8(a, bv, id); break;
+    case 0x11: case 0x13: case 0x15: case 0x17: case 0x18: case 0x1a: case 0x1b: case 0x21: case 0x23:
+    case 0x2d: case 0x2f: case 0x31: case 0x33: case 0x35: case 0x37:
+        r = lanes16(a, bv, id); break;
+    case 0x19: {                                      /* PMULA: alpha-fade b, add a (2 ARGB pixels) */
+        r = 0;
+        for (unsigned px = 0; px < 2; px++) {
+            unsigned al = vb(a, 4 * px), v[3];
+            for (unsigned ch = 0; ch < 3; ch++) {
+                unsigned ac = vb(a, 4 * px + 1 + ch), bc = vb(bv, 4 * px + 1 + ch);
+                unsigned s = al == 255 ? bc : ((al * bc) >> 8) + ac;
+                v[ch] = s > 255 ? 255 : s;
+            }
+            r |= (uint64_t)(v[0] << 16 | v[1] << 8 | v[2]) << (32 - 32 * px);
+        }
+        break;
+    }
+    case 0x28: r = c2p64(a); break;                   /* C2P */
+    case 0x29: r = (a & bv) | (dv & ~bv); break;      /* BSEL */
+    case 0x38: r = bv << (a & 63); break;             /* LSLQ */
+    case 0x39: r = bv >> (a & 63); break;             /* LSRQ */
+    default: unimpl(x);
+    }
+    vw(c, d, r);
+}
+static void op_fpu(ctx *x)
+{
+    qec64_cpu *c = x->c;
+    unsigned op = x->op, mode = (op >> 3) & 7, reg = op & 7, type = (op >> 6) & 7;
+    if (!c->m64 && c->ac68080 && (op & 0xFE00) == 0xFE00) { op_ammx(x); return; }
+    if (!c->m64 && c->ac68080 && (op & 0xFF00) == 0xF400) return;   /* CINV, CPUSH: no caches to clear */
+    if (!c->m64 && (op & 0xFFC0) == 0xF600) {          /* MOVE16 (68040, 68060, 68080), 32-bit mode */
+        unsigned ry = op & 7, mode = (op >> 3) & 3;
+        uint64_t from, to;
+        if ((op & 0x38) == 0x20) {                          /* (Ax)+,(Ay)+ */
+            uint16_t w2 = fetch16(x);
+            if ((w2 & 0x8FFF) != 0x8000) unimpl(x);
+            unsigned rx = (w2 >> 12) & 7;
+            from = c->a[ry] & ~UINT64_C(15);
+            to = c->a[rx] & ~UINT64_C(15);
+            for (unsigned i = 0; i < 16; i += 4) wr(x, (to + i) & 0xFFFFFFFFu, 4, rd(x, (from + i) & 0xFFFFFFFFu, 4));
+            aset(x, ry, c->a[ry] + 16);
+            if (rx != ry) aset(x, rx, c->a[rx] + 16);
+            return;
+        }
+        if (op & 0x20) unimpl(x);
+        uint64_t abs = fetch32(x) & ~UINT64_C(15), an = c->a[ry] & ~UINT64_C(15);
+        /* mode 0: (Ay)+,abs; 1: abs,(Ay)+; 2: (Ay),abs; 3: abs,(Ay) */
+        from = (mode & 1) ? abs : an;
+        to = (mode & 1) ? an : abs;
+        for (unsigned i = 0; i < 16; i += 4) wr(x, (to + i) & 0xFFFFFFFFu, 4, rd(x, (from + i) & 0xFFFFFFFFu, 4));
+        if (mode < 2) aset(x, ry, c->a[ry] + 16);
+        return;
+    }
+    if ((!c->m64 && !c->fpu68881) || ((op >> 9) & 7) != 1) unimpl(x);
+    if (!c->m64) { op_fpu881(x); return; }
+    if (type == 2 || type == 3) {                       /* FBcc.W, FBcc.L */
+        uint64_t base = c->pc;
+        int64_t disp = type == 2 ? (int16_t)fetch16(x) : (int32_t)fetch32(x);
+        if (op & 0x20) unimpl(x);
+        if (fp_cond(c, op & 0x1F)) c->pc = (base + (uint64_t)disp) & amask(x);
+        return;
+    }
+    if (type == 1) {                                     /* FScc */
+        unsigned cc = fetch16(x);
+        if (mode == 1 || cc & 0xFFE0) unimpl(x);
+        need_data_alterable(x, mode, reg);
+        loc l = ea(x, mode, reg, 1);
+        st(x, &l, 1, fp_cond(c, cc & 0x1F) ? 0xFF : 0);
+        return;
+    }
+    if (type != 0) unimpl(x);                            /* FSAVE, FRESTORE, FDBcc, FTRAPcc: none */
+    unsigned w2 = fetch16(x), kind = w2 >> 13;
+    if (kind == 4 || kind == 5) {                        /* FMOVE(M) of FPCR, FPSR, FPIAR: 10 dr reglist */
+        unsigned list = (w2 >> 10) & 7, to_mem = kind == 5;
+        if (!list || (w2 & 0x3FF)) unimpl(x);
+        uint32_t *regs[3] = { &c->fpcr, &c->fpsr, &c->fpiar };   /* bits 12, 11, 10 */
+        unsigned count = __builtin_popcount(list);
+        if (count > 1 && mode < 2) unimpl(x);
+        if (mode == 1 && !(list == 1)) unimpl(x);         /* only FPIAR to and from An */
+        if (mode == 4) {                                  /* -(An): the whole block, lowest register first */
+            unsigned r = regB(x, reg);
+            aset(x, r, c->a[r] - 4 * count);
+            uint64_t a = c->a[r];
+            for (unsigned i = 0; i < 3; i++) if (list & (4 >> i)) {
+                if (to_mem) wr(x, a, 4, *regs[i]); else *regs[i] = (uint32_t)rd(x, a, 4);
+                a += 4;
+            }
+        } else if (count == 1 || mode == 7 && reg == 4) {    /* one register, or #imm for several */
+            if (to_mem) { if (mode == 7 && reg == 4) unimpl(x); need_data_alterable(x, mode == 1 ? 0 : mode, reg); }
+            for (unsigned i = 0; i < 3; i++) if (list & (4 >> i)) {
+                loc l = ea(x, mode, reg, 4);
+                if (to_mem) st(x, &l, 4, *regs[i]); else *regs[i] = (uint32_t)ld(x, &l, 4);
+            }
+        } else {                                          /* several: one address, the registers in a row */
+            if (to_mem) need_alterable_mem(x, mode, reg);
+            unsigned r = regB(x, reg);
+            uint64_t a;
+            if (mode == 3) a = c->a[r];
+            else { loc l = ea(x, mode, reg, 4); a = l.addr; }
+            for (unsigned i = 0; i < 3; i++) if (list & (4 >> i)) {
+                if (to_mem) wr(x, a, 4, *regs[i]); else *regs[i] = (uint32_t)rd(x, a, 4);
+                a += 4;
+            }
+            if (mode == 3) aset(x, r, a);
+        }
+        c->fpcr &= 0xFFFFu;
+        return;
+    }
+    if (kind == 6 || kind == 7) {                        /* FMOVEM FPn: 11 dr mode(2) 000 reglist */
+        unsigned to_mem = kind == 7, lmode = (w2 >> 11) & 3, list = w2 & 0xFF;
+        if (lmode & 1) unimpl(x);                        /* dynamic lists: none */
+        if (w2 & 0x0700) unimpl(x);
+        if (lmode == 0) {                                /* predecrement: bit 0 is FP0 ... bit 7 FP7, stores only */
+            if (!to_mem || mode != 4) unimpl(x);
+            unsigned r = regB(x, reg);
+            uint64_t a = c->a[r];
+            for (int i = 7; i >= 0; i--) if (list & (1u << i)) { a -= 8; wr(x, a, 8, d2u(c->fp[i])); }
+            aset(x, r, a);
+            return;
+        }
+        /* postincrement and control modes: bit 7 is FP0 ... bit 0 FP7 */
+        if (mode == 0 || mode == 1 || mode == 4 || (mode == 3 && to_mem) || (mode == 7 && reg == 4)) unimpl(x);
+        if (to_mem) need_alterable_mem(x, mode, reg);
+        uint64_t a;
+        unsigned r = regB(x, reg);
+        if (mode == 3) a = c->a[r];
+        else { loc l = ea(x, mode, reg, 8); a = l.addr; }
+        for (unsigned i = 0; i < 8; i++) if (list & (0x80u >> i)) {
+            if (to_mem) wr(x, a, 8, d2u(c->fp[i])); else c->fp[i] = u2d(rd(x, a, 8));
+            a += 8;
+        }
+        if (mode == 3) aset(x, r, a);
+        return;
+    }
+    /* FPIAR: the address of the last arithmetic or FMOVE of data, as on the 68881 (not FMOVEM, not
+     * the control registers, not FBcc and FScc) */
+    c->fpiar = (uint32_t)x->start_pc;
+    if (kind == 3) {                                     /* FMOVE FPn,<ea>: 011 format src 0000000 */
+        unsigned fmt = (w2 >> 10) & 7, src = (w2 >> 7) & 7;
+        if (w2 & 0x7F) unimpl(x);
+        fp_store(x, mode, reg, fmt, c->fp[src]);
+        return;
+    }
+    if (kind != 0 && kind != 2) unimpl(x);               /* 0 R/M=0: FPn source; 2: <ea> source */
+    unsigned dst = (w2 >> 7) & 7, opmode = w2 & 0x7F;
+    if (kind == 0 && (mode | reg)) unimpl(x);            /* register to register: the <ea> field is 0 */
+    /* an unknown opmode faults before the operand is read */
+    if (!qec64_fp_opmode_ok(opmode)) unimpl(x);
+    double s = kind == 0 ? c->fp[(w2 >> 10) & 7] : fp_load(x, mode, reg, (w2 >> 10) & 7);
+    (void)qec64_fp_op(c, opmode, dst, s);
+}
 static void execute(ctx *x)
 {
     qec64_cpu *c = x->c;
     x->pfx = 0;
     x->start_pc = c->pc;
     x->op = fetch16(x);
+    if (x->op == 0xAFF0 && c->m64) return;                  /* gate point: nothing here (the JIT's dispatcher looks) */
+    if ((x->op & 0xFF00) == 0xAF00 && c->m64) {             /* host floating point, qrx_ec64_hostfp.h */
+        if (!qec64_hostfp(&c->d[0], c->d[1], x->op & 0xFF)) unimpl(x);
+        return;
+    }
     if ((x->op >> 12) == 0xA) {
         if (!c->m64 || (x->op & 0xFE0)) unimpl(x);
         x->pfx = x->op & 0x1F;
@@ -1198,6 +2145,7 @@ static void execute(ctx *x)
     }
     case 8: case 9: case 11: case 12: case 13: op_alu(x); break;
     case 14: op_shift(x); break;
+    case 15: op_fpu(x); break;
     default: unimpl(x);
     }
 }
@@ -1241,7 +2189,57 @@ static bool to_exception(ctx *x)
     enum qec64_status st = c->status;
     c->status = QEC64_RUNNING;
     switch (st) {
-    case QEC64_BUS_FAULT: return take_exception(x, 2, x->start_pc, true, c->fault_addr);
+    case QEC64_BUS_FAULT:
+        if (getenv("QRX_EC64_FAULTLOG")) {      /* the registers as the faulting instruction saw them */
+            fprintf(stderr, "[EC64] bus fault at %016llx, pc %016llx, op %04x pfx %x\n",
+                    (unsigned long long)c->fault_addr, (unsigned long long)x->start_pc, x->op, x->pfx);
+            for (unsigned i = 0; i < 16; i++)
+                fprintf(stderr, "  d%-2u %016llx  a%-2u %016llx\n", i, (unsigned long long)c->d[i], i, (unsigned long long)c->a[i]);
+            for (unsigned i = 0; i < 8; i++) {      /* 32 bytes at each address register */
+                uint64_t a = c->a[i];
+                if (a + 32 > c->ram_size) continue;
+                fprintf(stderr, "  (a%u)", i);
+                for (unsigned k = 0; k < 4; k++) {
+                    uint64_t v = 0;
+                    for (unsigned b = 0; b < 8; b++) v = v << 8 | c->ram[a + 8 * k + b];
+                    fprintf(stderr, " %016llx", (unsigned long long)v);
+                }
+                fputc('\n', stderr);
+            }
+            /* the code around the pc: 512 bytes before, 64 after (JIT code is gone at the end) */
+            if (x->start_pc >= 512 && x->start_pc + 64 <= c->ram_size) {
+                for (uint64_t a = x->start_pc - 512; a < x->start_pc + 64; a += 16) {
+                    fprintf(stderr, "  code %016llx", (unsigned long long)a);
+                    for (unsigned b = 0; b < 16; b += 2)
+                        fprintf(stderr, " %02x%02x", c->ram[a + b], c->ram[a + b + 1]);
+                    fputc('\n', stderr);
+                }
+            }
+            /* the stack: return addresses among its words name the callers (qrxbt.py reads the
+             * lines as "QRXBT stack" words) */
+            for (unsigned k = 0; k < 96; k++) {
+                uint64_t a = c->a[7] + 8 * k, v = 0;
+                if (a + 8 > c->ram_size) break;
+                for (unsigned b = 0; b < 8; b++) v = v << 8 | c->ram[a + b];
+                fprintf(stderr, "QRXBT stack %016llx\n", (unsigned long long)v);
+            }
+        }
+        return take_exception(x, 2, x->start_pc, true, c->fault_addr);
+    case QEC64_UNIMPLEMENTED:
+    case QEC64_PRIVILEGE:
+    case QEC64_DIVIDE_ZERO:
+    case QEC64_CHK:
+        if (getenv("QRX_EC64_FAULTLOG") && !c->supervisor) {   /* a user program's illegal instruction */
+            fprintf(stderr, "[EC64] exception %d at pc %016llx, op %04x pfx %x, code", (int)st,
+                    (unsigned long long)x->start_pc, x->op, x->pfx);
+            for (uint64_t a = x->start_pc; a < x->start_pc + 16 && a + 2 <= c->ram_size; a += 2)
+                fprintf(stderr, " %02x%02x", c->ram[a], c->ram[a + 1]);
+            fputc('\n', stderr);
+        }
+        break;
+    default: break;
+    }
+    switch (st) {
     case QEC64_UNIMPLEMENTED:
         return take_exception(x, (x->op >> 12) == 0xA ? 10 : (x->op >> 12) == 0xF ? 11 : 4, x->start_pc, false, 0);
     case QEC64_DIVIDE_ZERO: return take_exception(x, 5, pc_here, false, 0);

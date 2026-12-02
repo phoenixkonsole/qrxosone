@@ -3,18 +3,48 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 #include "qrxwin.h"
+const char *qw_cur_api;                         /* name of the HLE call in progress, for logs */
+uint64_t (*qw_gpu_pixels)(void);                 /* see qrxwin.h */
+uint64_t (*qw_gpu_frames)(void);                 /* see qrxwin.h */
+/* QRX_FPS=1 (or -v): every 10 s of program time, the frames the host GPU presented, per second
+   of program time (what the program itself measures) and per second of real time (what this
+   machine does). */
+static void fps_report(qwin *w)
+{
+    static int on = -1;
+    static uint64_t last_p, last_r, last_f;
+    uint64_t now, f, r;
+    if (on < 0) on = (getenv("QRX_FPS") && atoi(getenv("QRX_FPS")) > 0) || w->verbose;
+    if (!on || !qw_gpu_frames) return;
+    now = w->be->now(w);
+    if (!last_p) { last_p = now; last_r = qw_real_us(); last_f = qw_gpu_frames(); return; }
+    if (now - last_p < 10000u) return;
+    f = qw_gpu_frames(); r = qw_real_us();
+    if (f > last_f && r > last_r)
+        qw_log(w, "fps: %llu frames in %.1f s program time = %.2f fps, in %.1f s real time = %.2f fps",
+               (unsigned long long)(f - last_f), (double)(now - last_p) / 1000.0, (double)(f - last_f) * 1000.0 / (double)(now - last_p),
+               (double)(r - last_r) / 1e6, (double)(f - last_f) * 1e6 / (double)(r - last_r));
+    last_p = now; last_r = r; last_f = f;
+}
 
 /* ---------------------------------------------------------------- logging */
 void qw_log(qwin *w, const char *fmt, ...)
 {
     va_list ap;
     FILE *f = w && w->log ? w->log : stderr;
+    static long long written, cap = -1;                 /* QRX_WIN_LOG_MAX (MB, default 256): a runaway log stops there */
+    int n;
+    if (cap < 0) { const char *e = getenv("QRX_WIN_LOG_MAX"); cap = (e ? atoll(e) : 256) << 20; }
+    if (cap && written > cap) return;
     va_start(ap, fmt);
     fputs("qrx-win32: ", f);
-    vfprintf(f, fmt, ap);
+    n = vfprintf(f, fmt, ap);
     fputc('\n', f);
+    written += n > 0 ? n + 12 : 12;
+    if (cap && written > cap) fprintf(f, "qrx-win32: log limit (QRX_WIN_LOG_MAX=%lld MB) reached, no more log\n", cap >> 20);
     fflush(f);
     va_end(ap);
 }
@@ -65,6 +95,25 @@ typedef struct qblk { uint32_t a, n; struct qblk *next; } qblk;
 static qblk *g_hash[QW_HBUCKETS];
 
 static unsigned hb(uint32_t a) { return (a >> 4) & (QW_HBUCKETS - 1); }
+/* freed blocks up to 4 KB: one list per 16-byte size class (taken back in O(1)); larger ones in w->freel
+   (first fit, split). One list for everything made every allocation a walk over all small holes. */
+#define QW_SMALL_MAX 4096u
+static qblk *g_small[QW_SMALL_MAX / 16u + 1u];
+uint64_t qw_heap_live, qw_heap_allocs, qw_heap_frees;       /* statistics (qrx-win64 -v progress) */
+static uint32_t g_cls_live[QW_SMALL_MAX / 16u + 2u];        /* live blocks per size class (last: bigger) */
+static void heap_report(qwin *w)
+{
+    int i, k;
+    qw_log(w, "heap: top %08x, %llu MB live, %llu allocations, %llu frees", w->heap_top, (unsigned long long)(qw_heap_live >> 20), (unsigned long long)qw_heap_allocs, (unsigned long long)qw_heap_frees);
+    for (k = 0; k < 6; k++) {
+        int best = -1; uint64_t bb = 0;
+        for (i = 0; i < (int)(QW_SMALL_MAX / 16u + 2u); i++) { uint64_t by = (uint64_t)g_cls_live[i] * (i <= (int)(QW_SMALL_MAX / 16u) ? (uint64_t)i * 16u : 65536u); if (by > bb) { bb = by; best = i; } }
+        if (best < 0) break;
+        qw_log(w, "  size %u: %u blocks live (%llu MB)", best <= (int)(QW_SMALL_MAX / 16u) ? best * 16 : 0, g_cls_live[best], (unsigned long long)(bb >> 20));
+        g_cls_live[best] = (uint32_t)-g_cls_live[best];                  /* (marked, restored below) */
+    }
+    for (i = 0; i < (int)(QW_SMALL_MAX / 16u + 2u); i++) if ((int32_t)g_cls_live[i] < 0) g_cls_live[i] = (uint32_t)-g_cls_live[i];
+}
 
 #ifdef __AROS__
 #include <proto/exec.h>
@@ -77,6 +126,14 @@ uint32_t qw_alloc(qwin *w, uint32_t n)
     uint32_t a;
     if (!n) n = 1;
     n = (n + 15u) & ~15u;
+    if (n <= QW_SMALL_MAX && g_small[n / 16u]) {         /* a freed block of this size */
+        b = g_small[n / 16u];
+        g_small[n / 16u] = b->next;
+        a = b->a;
+        free(b);
+        goto got;
+    }
+    if (n <= QW_SMALL_MAX) goto fresh;                   /* small: new memory, not a cut from a big hole */
     for (pp = &w->freel; *pp; pp = &(*pp)->next) {       /* first fit */
         b = *pp;
         if (b->n >= n) {
@@ -86,7 +143,26 @@ uint32_t qw_alloc(qwin *w, uint32_t n)
             goto got;
         }
     }
-    if ((uint64_t)w->heap_top + n > QW_HEAP_LIMIT) return 0;
+fresh:
+    if ((uint64_t)w->heap_top + n > (w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT)) {
+        /* the heap is full: a small request may still fit a big hole */
+        if (n <= QW_SMALL_MAX) for (pp = &w->freel; *pp; pp = &(*pp)->next) {
+            b = *pp;
+            if (b->n >= n) {
+                a = b->a;
+                if (b->n - n >= 32) { b->a += n; b->n -= n; }
+                else { n = b->n; *pp = b->next; free(b); }
+                goto got;
+            }
+        }
+        if (w->verbose) {
+            extern uint32_t qw_cur_thunk;
+            static int k;
+            if (k++ < 20) qw_log(w, "heap: %u bytes do not fit (top %08x, limit %08x) in %s, called from %08x", n, w->heap_top, w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT,
+                                 qw_cur_thunk < (uint32_t)w->nthunk ? w->thunk_name[qw_cur_thunk] : "?", x86_rd32(&w->cpu, w->cpu.r[X86_ESP]));
+        }
+        return 0;
+    }
     a = w->heap_top;
     if (a + n > w->heap_mapped) {
         uint32_t need = ((a + n - w->heap_mapped) + 0xFFFFu) & ~0xFFFFu;
@@ -106,6 +182,9 @@ uint32_t qw_alloc(qwin *w, uint32_t n)
 got:
     b = (qblk *)malloc(sizeof(*b));
     if (!b) return 0;
+    qw_heap_live += n; qw_heap_allocs++;
+    g_cls_live[n <= QW_SMALL_MAX ? n / 16u : QW_SMALL_MAX / 16u + 1u]++;
+    {   static uint32_t reported; if (w->verbose && (w->heap_top >> 28) > reported) { reported = w->heap_top >> 28; heap_report(w); } }
     b->a = a; b->n = n; b->next = g_hash[hb(a)]; g_hash[hb(a)] = b;
     {   /* fresh memory is zeroed (several programs rely on calloc-like behaviour) */
         static const uint8_t zero[4096];
@@ -123,7 +202,35 @@ uint32_t qw_size(qwin *w, uint32_t a)
     return 0;
 }
 
+/* DirectDraw surface memory: on Windows it is video or AGP memory outside the program's heap
+ * (Win9x shows it in the shared arena above 2 GB). Here big surfaces get their own region,
+ * 0x80000000-0xBFFFFFFF, with the same allocator: the program's 512 MB stay its own. 3DMark2000
+ * keeps some 250 MB of textures. qrx-win64 (heap_limit set) has room enough in its heap. */
+static struct { uint32_t top, mapped; qblk *freel; } g_vid = { QW_VID_BASE, QW_VID_BASE, NULL };
+static void vid_swap(qwin *w)                       /* only while heap_limit is 0 (the default) */
+{
+    uint32_t t = w->heap_top, m = w->heap_mapped;
+    qblk *f = w->freel;
+    w->heap_top = g_vid.top; w->heap_mapped = g_vid.mapped; w->freel = g_vid.freel;
+    g_vid.top = t; g_vid.mapped = m; g_vid.freel = f;
+    w->heap_limit = w->heap_limit ? 0 : QW_VID_LIMIT;
+}
+uint32_t qw_alloc_video(qwin *w, uint32_t n)
+{
+    uint32_t a;
+    if (w->heap_limit || n <= QW_SMALL_MAX) return qw_alloc(w, n);
+    vid_swap(w);
+    a = qw_alloc(w, n);
+    vid_swap(w);
+    return a ? a : qw_alloc(w, n);                                /* full: the ordinary heap */
+}
+static void qw_free_in(qwin *w, uint32_t a);
 void qw_free(qwin *w, uint32_t a)
+{
+    if (a >= QW_VID_BASE && a < QW_VID_LIMIT && !w->heap_limit) { vid_swap(w); qw_free_in(w, a); vid_swap(w); return; }
+    qw_free_in(w, a);
+}
+static void qw_free_in(qwin *w, uint32_t a)
 {
     qblk **pp, *b;
     if (!a) return;
@@ -131,8 +238,22 @@ void qw_free(qwin *w, uint32_t a)
         b = *pp;
         if (b->a == a) {
             *pp = b->next;
-            b->next = w->freel;
-            w->freel = b;
+            qw_heap_live -= b->n; qw_heap_frees++;
+            g_cls_live[b->n <= QW_SMALL_MAX ? b->n / 16u : QW_SMALL_MAX / 16u + 1u]--;
+            if (b->n <= QW_SMALL_MAX) { b->next = g_small[b->n / 16u]; g_small[b->n / 16u] = b; return; }
+            {   /* Big holes stay sorted by address and grow together with their neighbours, and
+                   one that reaches the top gives the space back. Unmerged, 3DMark2000's surfaces
+                   cut the 512 MB into pieces until 1.4 MB found no place with 94 MB in use. */
+                qblk **q = &w->freel, *prev = NULL, *nx;
+                while (*q && (*q)->a < b->a) { prev = *q; q = &(*q)->next; }
+                b->next = *q; *q = b;
+                if ((nx = b->next) && b->a + b->n == nx->a) { b->n += nx->n; b->next = nx->next; free(nx); }
+                if (prev && prev->a + prev->n == b->a) { prev->n += b->n; prev->next = b->next; free(b); b = prev; }
+                if (b->a + b->n == w->heap_top && !b->next) {
+                    for (q = &w->freel; *q && *q != b; q = &(*q)->next) ;
+                    if (*q) { *q = NULL; w->heap_top = b->a; free(b); }
+                }
+            }
             return;
         }
     }
@@ -148,7 +269,7 @@ uint32_t qw_data(qwin *w, uint32_t n)
 }
 
 /* ---------------------------------------------------------------- thunks */
-static const qhle *tables[] = { qw_compat, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, NULL };
+static const qhle *tables[] = { qw_compat, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, qw_modern, qw_storage_hle, NULL };
 
 static int dllcmp(const char *a, const char *b)
 {
@@ -173,6 +294,17 @@ uint32_t qw_data_import(qwin *w, const char *dll, const char *name);
 static int g_api_jumped;
 void qw_api_jump(void) { g_api_jumped = 1; }
 
+/* a thunk for an HLE function made at run time (COM proxies) */
+uint32_t qw_thunk_dyn(qwin *w, const qhle *e, const char *name)
+{
+    uint32_t i;
+    if (w->nthunk >= QW_THUNK_MAX) return 0;
+    i = w->nthunk++;
+    w->thunk[i] = e;
+    snprintf(w->thunk_name[i], sizeof(w->thunk_name[i]), "%s", name);
+    return QW_THUNK_BASE + i;
+}
+uint32_t qw_cur_thunk;                           /* the thunk of the HLE call in progress */
 uint32_t qw_thunk(qwin *w, const char *dll, const char *name)
 {
     const qhle *e = qw_find_hle(dll, name);
@@ -195,7 +327,11 @@ static int host_api_call(qwin *w, uint32_t op, uint32_t idx, const char *name)
 {
     static uint32_t block[7 + 16];
     static uint32_t scratch;
-    if (!w->cpu.door) return 0;
+#ifdef QRX_INPROC_HOSTAPI
+    extern int qw_inproc_api(qwin *w, uint32_t op, uint32_t idx, const char *name);
+    if (!w->cpu.door) return qw_inproc_api(w, op, idx, name);   /* host build: the APIs are linked in */
+#endif
+    if (!w->cpu.door && !(w->cpu.hostrun & 2)) return 0;      /* QRX OS One 64: the board's service 17 */
     if (!scratch) scratch = qw_alloc(w, 4096);
     block[0] = DOOR_SVC_API; block[3] = op; block[4] = idx; block[5] = scratch; block[6] = 0;
     memset(block + 7, 0, 64);
@@ -205,6 +341,16 @@ static int host_api_call(qwin *w, uint32_t op, uint32_t idx, const char *name)
 }
 int qw_host_bind(qwin *w, uint32_t idx) { return host_api_call(w, 1, idx, w->thunk_name[idx]); }
 int qw_host_has(qwin *w, const char *name) { return host_api_call(w, 0, 0, name); }
+/* Direct3D, OpenGL and Glide are drawn by the host: through the ARMithlon door, or linked in. */
+int qw_host_gpu(qwin *w)
+{
+#ifdef QRX_INPROC_HOSTAPI
+    (void)w;
+    return 1;
+#else
+    return w->cpu.door || (w->cpu.hostrun & 2);
+#endif
+}
 /* -v: which API functions take the time, printed with the frame rate. */
 static uint32_t g_api_calls[QW_THUNK_MAX], g_api_ms[QW_THUNK_MAX];
 void qw_api_report(qwin *w)
@@ -241,6 +387,12 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     if (idx < QW_THUNK_MAX) w->prof_api_hits[idx]++;
 #endif
     w->api_calls++;
+#ifdef QRX_INPROC_HOSTAPI
+    {
+        extern int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx);
+        if (qw_inproc_call(w, c, idx)) return 1;
+    }
+#endif
     /* The door stops here for a thunk it does not know yet. If the host has the
      * function it takes this and all later calls without coming back. */
     if (!e && idx < w->nthunk && qw_host_bind(w, idx)) return 1;
@@ -261,7 +413,10 @@ static int hle_hook(x86cpu *c, uint32_t idx)
      * writes it too: in before the call, out after it, to that thread's TEB. */
     teb = c->sbase[X86_FS];
     if (teb) w->last_error = x86_rd32(c, teb + 0x34);
-    if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret);
+    qw_cur_api = e->name;
+    qw_cur_thunk = idx;
+    fps_report(w);
+    if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
     if (w->verbose) {
         uint64_t t0 = w->be->now(w);
         r = e->fn(w, a);
@@ -310,6 +465,7 @@ uint32_t qw_call(qwin *w, uint32_t fn, int n, uint32_t a0, uint32_t a1, uint32_t
         for (i = 0; i < 16; i++) a[i] = i < n ? args[i] : 0;
         return e->fn(w, a);
     }
+    if (w->call_hook) return w->call_hook(w, fn, n, args);
     if (w->exiting || w->cpu.fault) return 0;
     return x86_call(&w->cpu, fn, n, args, &ok);
 }
@@ -337,6 +493,15 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
         }
     }
     snprintf(w->exe_path, sizeof(w->exe_path), "%s", path);
+    {   /* Display gamma (QRX_GAMMA) for programs made for bright CRTs, unless the user set one:
+           Tomb Raider II's own light values are this dark (it has no brightness option). */
+        static const struct { const char *exe, *gamma; } dark[] = { { "tomb2.exe", "1.8" } };
+        const char *b = strrchr(path, '/');
+        unsigned k;
+        b = b ? b + 1 : path;
+        for (k = 0; k < sizeof(dark) / sizeof(dark[0]); k++)
+            if (!strcasecmp(b, dark[k].exe) && !getenv("QRX_GAMMA")) { setenv("QRX_GAMMA", dark[k].gamma, 0); qw_log(w, "display gamma %s for %s (QRX_GAMMA)", dark[k].gamma, b); }
+    }
     x86_init(c);
     c->user = w;
     c->hle_base = QW_THUNK_BASE;
@@ -347,6 +512,13 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
     c->hle_hook = hle_hook;
     w->data_next = QW_DATA_BASE;
     x86_map(c, QW_DATA_BASE, QW_DATA_SIZE, 1);
+    /* Windows 9x lets programs read the BIOS area below 1 MB: system-information code (3DMark2001's)
+       scans 0xF0000 for its date and tables. Here it is a quiet ROM: zeroes, the date at F000:FFF5. */
+    if (x86_map(c, 0x000C0000u, 0x00040000u, 1)) {
+        static const char date[] = "01/01/00";
+        x86_write_mem(c, 0x000FFFF5u, date, 8);
+        x86_map(c, 0x000C0000u, 0x00040000u, 0);              /* read-only from here on */
+    }
     w->heap_top = w->heap_mapped = QW_HEAP_BASE;
     w->rand_seed = 1;
     /* command line: "prog" args */
@@ -363,6 +535,7 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
     gdi_init(w);
     if (!pe_load(w, b, (size_t)n)) { free(b); return 0; }
     free(b);
+    qw_file_hold(path);                                            /* the running program is in use */
     /* stack, TEB, PEB */
     x86_map(c, QW_STACK_TOP - QW_STACK_SIZE, QW_STACK_SIZE, 1);
     x86_map(c, QW_TEB, 0x2000, 1);
@@ -412,7 +585,12 @@ int qw_run(qwin *w)
     pe_init_dlls(w);                              /* DllMain of DLLs loaded with the program */
     c->eip = w->image_base + w->entry;
     /* SetEnv QRX86_HOST 1 in the board's startup: QRX86 runs on the host CPU. */
+    /* QRX OS One 64: the board's x86 service is used unless QRX86_HOST=0. */
+#ifdef __m68k64__
+    if ((!getenv("QRX86_HOST") || strcmp(getenv("QRX86_HOST"), "0")) && x86_door_enable(c)) {
+#else
     if (getenv("QRX86_HOST") && x86_door_enable(c)) {
+#endif
         static uint32_t begin[3];
         c->door_alloc = door_alloc_cb;
         begin[0] = 7;                             /* a new process: the door forgets this page directory */
@@ -420,6 +598,11 @@ int qw_run(qwin *w)
         qw_log(w, "x86 runs on the host door");
     }
     f = w->cpu.fault ? w->cpu.fault : x86_run(c, 0xFFFFFFFFu);
+    {
+        extern int qw_seh_cpu_fault(qwin *w);
+        int n = 0;
+        while (f && !w->exiting && n++ < 100000 && qw_seh_cpu_fault(w)) f = x86_run(c, 0xFFFFFFFFu);
+    }
     if (f && !w->exiting) {
         char d[400];
         x86_describe_fault(c, d, sizeof(d));

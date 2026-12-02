@@ -1,0 +1,58 @@
+@APP_NAME@ for QRX OS One 64
+============================
+
+@APP_NAME@ (c) 2026 by Pascal Papara, based on FreeCAD 1.1.3.
+
+@APP_NAME@ is a fork and unofficial port of FreeCAD (https://www.freecad.org), the open-source parametric
+3D CAD modeller, to QRX OS One 64 (64-bit AROS on the 68100EC64). It is built from the unchanged
+FreeCAD 1.1.3 source with the changes in tools/freecad/patches of the QRX OS One repository
+(https://github.com/phoenixkonsole/qrxosone, branch claude/qrx-22.5.11). It is not made, tested,
+signed or endorsed by the FreeCAD project or the FreeCAD project association (FPA). "FreeCAD" and
+the FreeCAD logo are trademarks of the FPA; this package does not use the FreeCAD logo. Get the official
+FreeCAD for Windows, macOS and Linux from https://www.freecad.org.
+
+Start: "Start" in this folder (the App Store's OPEN does that), or from a shell:
+    Execute APPS:@APP_ID@/Start [file.FCStd ...]
+
+In this port: Part, PartDesign, Sketcher, Surface, Mesh, MeshPart, Points, Spreadsheet, Measure,
+Material, TechDraw, Draft, BIM (without IFC), CAM, FEM, Import/Export (STEP, IGES, STL, OBJ, BREP,
+DXF, SVG) and the Start page, with the 3D view on the host's GPU through the machine's OpenGL door,
+and PySide6 for the workbenches written in Python. FEM meshes with Netgen inside the program and
+solves with Z88 (bin/z88r, started by PawCAD); CalculiX, Elmer and Gmsh are not in it. Not in it
+either: Assembly, OpenSCAD, Plot, the Addon Manager, IFC.
+
+Settings are kept in SYS:Home/.config/@APP_NAME@ and survive updates and removal of the app.
+
+Licences (texts in the LICENSES folder):
+  FreeCAD                      LGPL-2.1-or-later
+  Open CASCADE Technology      LGPL-2.1 with the Open CASCADE Exception 1.0. This software uses
+                               Open CASCADE Technology (https://dev.opencascade.org).
+  Qt 6.8.3                     LGPL-3.0. Qt is linked statically; the complete source of this
+                               program and of Qt, and everything needed to link it again with a
+                               changed Qt, is in the repository named above (upstream/freecad,
+                               tools/freecad); `tools/freecad/build.sh` rebuilds it.
+  PySide6 / Shiboken6 6.8.3    LGPL-3.0 (PySide6, the shiboken6 module), GPL-3.0 with the Qt GPL
+                               exception (the generator, only used to build); linked statically
+                               like Qt, see above.
+  VTK 9.6.2                    BSD-3-Clause
+  Netgen 6.2.2404              LGPL-2.1
+  HDF5 1.14.6                  BSD-3-Clause (HDF5 licence)
+  med-fichier 4.1.0            LGPL-3.0; linked statically like Qt, see above
+  Z88OS 15 (bin/z88r)          GPL-2.0, a separate program; its source is in the repository named
+                               above (upstream/freecad, tools/freecad)
+  lz4, utf8cpp, pybind11       BSD-2-Clause, BSL-1.0, BSD-3-Clause
+  NumPy 2.2.4                  BSD-3-Clause (bundled parts: LICENSES)
+  pivy 0.6.10                  ISC
+  packaging 24.2               Apache-2.0 or BSD-2-Clause
+  Coin3D 4.0.7                 BSD-3-Clause
+  CPython 3.13.7               PSF-2.0
+  PyCXX 7.1.8                  BSD
+  Boost 1.88                   BSL-1.0
+  Xerces-C++ 3.2.4             Apache-2.0
+  Eigen 3.4.0                  MPL-2.0
+  {fmt} 11.1.1, yaml-cpp 0.8.0 MIT
+  Microsoft GSL 4.2.1          MIT
+  libE57Format 3.4.0           BSL-1.0
+  zipios++ 0.1.7               LGPL-2.1-or-later
+  FreeType, zlib, libpng, libjpeg-turbo, expat, bzip2, xz: their own licences (LICENSES)
+  DejaVu fonts                 Bitstream Vera / DejaVu licence

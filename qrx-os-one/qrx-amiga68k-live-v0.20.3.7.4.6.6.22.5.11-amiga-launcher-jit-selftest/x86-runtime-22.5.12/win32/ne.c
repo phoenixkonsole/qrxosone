@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "qrxwin.h"
 
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -45,7 +46,11 @@ static void dir_of(const char *path, char *dir, size_t max)
 }
 static int find_in(const char *dir, const char *name, char *out, size_t max)
 {
-    DIR *d = opendir(dir[0] ? dir : "");
+#ifdef __AROS__
+    DIR *d = opendir(dir[0] ? dir : "");            /* "" is the current directory on AROS */
+#else
+    DIR *d = opendir(dir[0] ? dir : ".");
+#endif
     struct dirent *e;
     size_t L = strlen(dir);
     if (!d) return 0;
@@ -188,6 +193,190 @@ static int is3_unpack(qwin *w, const char *archive, const char *dir, char *engin
     return ok && engine[0];
 }
 
+
+/* ---------------------------------------------------------------- deflate (inflate), after zlib's contrib/puff */
+typedef struct { const uint8_t *in; size_t n, pos; uint32_t bitbuf; int bitcnt; uint8_t *out; size_t max, cnt; int bad; } inf_t;
+typedef struct { short *count, *symbol; } hf_t;
+static int ibits(inf_t *s, int need)
+{
+    uint32_t val = s->bitbuf;
+    while (s->bitcnt < need) {
+        if (s->pos >= s->n) { s->bad = 1; return 0; }
+        val |= (uint32_t)s->in[s->pos++] << s->bitcnt;
+        s->bitcnt += 8;
+    }
+    s->bitbuf = val >> need; s->bitcnt -= need;
+    return (int)(val & ((1u << need) - 1u));
+}
+static int idecode(inf_t *s, const hf_t *h)
+{
+    int code = 0, first = 0, index = 0, len;
+    for (len = 1; len <= 15; len++) {
+        int count;
+        code |= ibits(s, 1);
+        count = h->count[len];
+        if (code - count < first) return h->symbol[index + (code - first)];
+        index += count; first += count; first <<= 1; code <<= 1;
+        if (s->bad) return -1;
+    }
+    return -1;
+}
+static int iconstruct(hf_t *h, const short *length, int n)
+{
+    int sym, len, left = 1; short offs[16];
+    for (len = 0; len <= 15; len++) h->count[len] = 0;
+    for (sym = 0; sym < n; sym++) h->count[length[sym]]++;
+    if (h->count[0] == n) return 0;
+    for (len = 1; len <= 15; len++) { left <<= 1; left -= h->count[len]; if (left < 0) return left; }
+    offs[1] = 0;
+    for (len = 1; len < 15; len++) offs[len + 1] = (short)(offs[len] + h->count[len]);
+    for (sym = 0; sym < n; sym++) if (length[sym]) h->symbol[offs[length[sym]]++] = (short)sym;
+    return left;
+}
+static int icodes(inf_t *s, const hf_t *lencode, const hf_t *distcode)
+{
+    static const short lbase[29] = { 3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258 };
+    static const short lext[29] = { 0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0 };
+    static const short dbase[30] = { 1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577 };
+    static const short dext[30] = { 0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13 };
+    for (;;) {
+        int symbol = idecode(s, lencode);
+        if (symbol < 0 || s->bad) return -1;
+        if (symbol < 256) { if (s->cnt >= s->max) return -1; s->out[s->cnt++] = (uint8_t)symbol; }
+        else if (symbol == 256) return 0;
+        else {
+            size_t len, dist;
+            symbol -= 257;
+            if (symbol >= 29) return -1;
+            len = (size_t)(lbase[symbol] + ibits(s, lext[symbol]));
+            symbol = idecode(s, distcode);
+            if (symbol < 0 || symbol >= 30) return -1;
+            dist = (size_t)(dbase[symbol] + ibits(s, dext[symbol]));
+            if (dist > s->cnt || s->cnt + len > s->max) return -1;
+            while (len--) { s->out[s->cnt] = s->out[s->cnt - dist]; s->cnt++; }
+        }
+    }
+}
+static long inflate_raw(const uint8_t *in, size_t n, uint8_t *out, size_t max)
+{
+    inf_t s; int last;
+    static short lencnt[16], lensym[288], distcnt[16], distsym[30];
+    memset(&s, 0, sizeof(s)); s.in = in; s.n = n; s.out = out; s.max = max;
+    do {
+        int type;
+        last = ibits(&s, 1); type = ibits(&s, 2);
+        if (s.bad) return -1;
+        if (type == 0) {                                     /* stored */
+            unsigned len;
+            s.bitbuf = 0; s.bitcnt = 0;
+            if (s.pos + 4 > s.n) return -1;
+            len = (unsigned)(s.in[s.pos] | s.in[s.pos + 1] << 8); s.pos += 4;
+            if (s.pos + len > s.n || s.cnt + len > s.max) return -1;
+            memcpy(s.out + s.cnt, s.in + s.pos, len); s.pos += len; s.cnt += len;
+        } else if (type == 1) {                              /* fixed codes */
+            hf_t lc = { lencnt, lensym }, dc = { distcnt, distsym };
+            short lengths[288]; int k;
+            for (k = 0; k < 144; k++) lengths[k] = 8;
+            for (; k < 256; k++) lengths[k] = 9;
+            for (; k < 280; k++) lengths[k] = 7;
+            for (; k < 288; k++) lengths[k] = 8;
+            iconstruct(&lc, lengths, 288);
+            for (k = 0; k < 30; k++) lengths[k] = 5;
+            iconstruct(&dc, lengths, 30);
+            if (icodes(&s, &lc, &dc)) return -1;
+        } else if (type == 2) {                              /* dynamic codes */
+            static const short order[19] = { 16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15 };
+            hf_t lc = { lencnt, lensym }, dc = { distcnt, distsym };
+            short lengths[320]; int nlen, ndist, ncode, idx, k;
+            nlen = ibits(&s, 5) + 257; ndist = ibits(&s, 5) + 1; ncode = ibits(&s, 4) + 4;
+            if (nlen > 286 || ndist > 30) return -1;
+            for (idx = 0; idx < ncode; idx++) lengths[order[idx]] = (short)ibits(&s, 3);
+            for (; idx < 19; idx++) lengths[order[idx]] = 0;
+            if (iconstruct(&lc, lengths, 19) != 0) return -1;
+            for (idx = 0; idx < nlen + ndist;) {
+                int symbol = idecode(&s, &lc), len = 0;
+                if (symbol < 0) return -1;
+                if (symbol < 16) lengths[idx++] = (short)symbol;
+                else {
+                    if (symbol == 16) { if (!idx) return -1; len = lengths[idx - 1]; symbol = 3 + ibits(&s, 2); }
+                    else if (symbol == 17) symbol = 3 + ibits(&s, 3);
+                    else symbol = 11 + ibits(&s, 7);
+                    if (idx + symbol > nlen + ndist) return -1;
+                    while (symbol--) lengths[idx++] = (short)len;
+                }
+            }
+            k = iconstruct(&lc, lengths, nlen);
+            if (k < 0 || (k > 0 && nlen - lc.count[0] != 1)) return -1;
+            k = iconstruct(&dc, lengths + nlen, ndist);
+            if (k < 0 || (k > 0 && ndist - dc.count[0] != 1)) return -1;
+            if (icodes(&s, &lc, &dc)) return -1;
+        } else return -1;
+    } while (!last);
+    return (long)s.cnt;
+}
+
+/* ---------------------------------------------------------------- WinZip Self-Extractor */
+/* A 16-bit WinZip self-extractor is a ZIP archive behind a Win16 stub that unpacks it into a
+   temporary folder and starts the setup in it. That is done here: the archive goes to
+   C:\WINDOWS\TEMP\WZSE0.TMP below the folder the extractor is in (drive C:), and SETUP.EXE
+   there runs instead (3DMark99 MAX). */
+static void mkdirs(const char *path)
+{
+    char t[1200]; size_t k;
+    snprintf(t, sizeof(t), "%s", path);
+    for (k = 1; t[k]; k++) if (t[k] == '/') { t[k] = 0; mkdir(t, 0755); t[k] = '/'; }
+    mkdir(t, 0755);
+}
+static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, size_t max)
+{
+    FILE *f = fopen(exe, "rb");
+    uint8_t *a = NULL;
+    long n;
+    uint32_t eocd = 0, cd, cdsize, count, delta, i, p;
+    int ok = 0;
+    setup[0] = 0;
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n > 64 && n < (256L << 20) && (a = (uint8_t *)malloc((size_t)n)) && fread(a, 1, (size_t)n, f) == (size_t)n) ok = 1;
+    fclose(f);
+    if (!ok) { free(a); return 0; }
+    for (i = (uint32_t)n - 22u; i > 0 && i + 65557u > (uint32_t)n; i--) if (le32(a + i) == 0x06054B50u) { eocd = i; break; }
+    if (!eocd) { free(a); return 0; }
+    count = le16(a + eocd + 10); cdsize = le32(a + eocd + 12); cd = le32(a + eocd + 16);
+    delta = eocd - cdsize - cd;                              /* archive start in the file */
+    mkdirs(dir);
+    for (i = 0, p = eocd - cdsize; i < count && ok; i++) {
+        uint32_t method, csize, usize, nl, xl, cl, lho, data;
+        char name[260], path[1500];
+        size_t k;
+        uint8_t *out;
+        if (p + 46u > (uint32_t)n || le32(a + p) != 0x02014B50u) { ok = 0; break; }
+        method = le16(a + p + 10); csize = le32(a + p + 20); usize = le32(a + p + 24);
+        nl = le16(a + p + 28); xl = le16(a + p + 30); cl = le16(a + p + 32); lho = le32(a + p + 42) + delta;
+        if (nl >= sizeof(name)) { ok = 0; break; }
+        memcpy(name, a + p + 46, nl); name[nl] = 0;
+        p += 46u + nl + xl + cl;
+        for (k = 0; name[k]; k++) if (name[k] == '\\') name[k] = '/';
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        if (nl && name[nl - 1] == '/') { mkdirs(path); continue; }
+        if (lho + 30u > (uint32_t)n || le32(a + lho) != 0x04034B50u) { ok = 0; break; }
+        data = lho + 30u + le16(a + lho + 26) + le16(a + lho + 28);
+        if (data + csize > (uint32_t)n || usize > (128u << 20)) { ok = 0; break; }
+        { char d2[1500]; dir_of(path, d2, sizeof(d2)); mkdirs(d2); }
+        out = (uint8_t *)malloc(usize ? usize : 1u);
+        if (!out) { ok = 0; break; }
+        if (method == 0 && csize == usize) memcpy(out, a + data, usize);
+        else if (method != 8 || inflate_raw(a + data, csize, out, usize) != (long)usize) {
+            qw_log(w, "WinZip: %s does not unpack (method %u)", name, method); free(out); ok = 0; break;
+        }
+        if ((f = fopen(path, "wb"))) { ok = fwrite(out, 1, usize, f) == usize; fclose(f); } else ok = 0;
+        free(out);
+        if (!strchr(name, '/') && !strcasecmp(name, "setup.exe")) snprintf(setup, max, "%s", path);
+    }
+    free(a);
+    if (ok) qw_log(w, "WinZip: %u files unpacked into %s", (unsigned)count, dir);
+    return ok && setup[0];
+}
 /* path: an AmigaDOS path of a 16-bit program. Fills out with the 32-bit program to run. */
 int qw_ne_redirect(qwin *w, const char *path, char *out, size_t max)
 {
@@ -205,6 +394,27 @@ int qw_ne_redirect(qwin *w, const char *path, char *out, size_t max)
         qw_log(w, "%s is a 16-bit starter: running %s", base, alt);
         snprintf(out, max, "%s", alt);
         return 1;
+    }
+    {   /* a WinZip self-extractor: the ZIP behind the stub */
+        static const char *const sub = "WINDOWS/TEMP/WZSE0.TMP";
+        char tmp[1200], setup[1500];
+        FILE *f = fopen(path, "rb");
+        int zip = 0;
+        if (f) {
+            uint8_t t[22];
+            if (!fseek(f, -22, SEEK_END) && fread(t, 1, 22, f) == 22 && le32(t) == 0x06054B50u) zip = 1;
+            fclose(f);
+        }
+        snprintf(tmp, sizeof(tmp), "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != '/' && dir[strlen(dir) - 1] != ':' ? "/" : "", sub);
+        if (zip && wzse_unpack(w, path, tmp, setup, sizeof(setup)) && image_kind(setup) == 1) {
+            extern void qw_fs_force_root(const char *root, const char *cwd);
+            const char *sb = strrchr(setup, '/');
+            qw_log(w, "%s is a WinZip self-extractor: running %s", base, setup);
+            qw_fs_force_root(dir[0] ? dir : ".", sub);
+            snprintf(w->exe_win, sizeof(w->exe_win), "C:\\WINDOWS\\TEMP\\WZSE0.TMP\\%s", sb ? sb + 1 : "SETUP.EXE");
+            snprintf(out, max, "%s", setup);
+            return 1;
+        }
     }
     if (find_in(dir, "_INST32I.EX_", alt, sizeof(alt))) {
         char engine[1200];

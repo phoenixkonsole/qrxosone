@@ -178,6 +178,52 @@ Keine Distribution, sondern ein eigener Kernel und genau die Programme, die das 
 - Auf tty2 (Strg+Alt+F2) wartet eine Root-Shell für Notfälle. Wer physisch an den Pi kommt,
   hat damit Root.
 
+## Bootmenü und Developer-Modus (SSH vom ODROID oder Mac)
+
+Nach dem Einschalten zeigt der Pi drei Sekunden lang ein Menü (`qrx-bootmenu`):
+
+    1  ARMithlon (QRX OS One)
+    2  Developer mode (SSH)
+
+Ohne Taste startet, was `mode=` in `qrx.txt` auf der Boot-Partition sagt (`armithlon`, so
+ausgeliefert, oder `dev`); `menu=0` lässt das Menü weg. Ein Pi ohne Tastatur wird also umgestellt,
+indem man auf einem anderen Rechner `mode=dev` in `QRXBOOT/qrx.txt` schreibt. Aus dem laufenden
+Pi: `qrx-mode dev|armithlon`, aus QRX OS One über den Einstellungsdienst `netctl mode dev`
+(startet neu).
+
+Der Developer-Modus (`qrx-dev`) startet statt QRX OS One:
+
+- **SSH** (dropbear, Port 22) nur mit Schlüsseln, Passwörter sind ganz abgeschaltet. Die
+  öffentlichen Schlüssel stehen in `authorized_keys` auf der Boot-Partition (eine Zeile je
+  Rechner) und werden bei jedem Start nach `/root/.ssh/authorized_keys` übernommen; der
+  Host-Schlüssel entsteht beim ersten Start in `/etc/dropbear` und bleibt.
+- **Name im Netz:** Der Pi meldet beim DHCP seinen Namen (`qrx-armithlon`, `/etc/hostname`);
+  Router mit lokalem DNS lösen ihn auf (FRITZ!Box: `qrx-armithlon.fritz.box`). Die Adressen
+  stehen außerdem auf dem Bildschirm.
+- **Werkzeuge:** scp/sftp (OpenSSHs `sftp-server`), `rsync`, `gdbserver`.
+- **Eine Shell auf dem Bildschirm**; `qrx-start` startet QRX OS One von dort einmal wie die
+  Appliance und kehrt danach zur Shell zurück (statt abzuschalten).
+
+Einrichten auf dem ODROID oder Mac (einmal):
+
+    ssh-keygen -t ed25519                 # falls noch kein Schlüssel da ist
+    cat ~/.ssh/id_ed25519.pub >> /Volumes/QRXBOOT/authorized_keys   # Karte im Kartenleser
+                                          # (Linux: der Einhängepunkt von QRXBOOT)
+    # mode=dev in QRXBOOT/qrx.txt, oder beim Start 2 drücken
+    ssh root@qrx-armithlon.fritz.box      # bzw. die Adresse vom Bildschirm
+
+Danach kann Claude Code auf dem ODROID oder Mac den Pi über diese Verbindung steuern: bauen auf
+dem ODROID (AArch64 wie der Pi), übertragen und starten, z. B.
+
+    rsync -a build/qrx68100_full_run root@qrx-armithlon:/qrx/bin/armithlon
+    ssh root@qrx-armithlon qrx-start
+    ssh root@qrx-armithlon cat /run/armithlon.log
+
+Stand: Die Skripte sind mit der BusyBox 1.36.1 des Images geprüft (Menü mit und ohne Taste,
+`menu=0`, `qrx-mode`, Schlüsselübernahme ohne Doppelte, Bildschirmtext; dropbear und `ip` dabei
+nur als Platzhalter). Ein Image mit den neuen Paketen ist noch nicht gebaut und auf einem Pi
+noch nicht gestartet.
+
 ## WLAN und Bluetooth aus QRX OS One
 
 - Im Home-Menü des Desktops: **„Wi-Fi & BT“** (`C:QRXWireless`), und in den Einstellungen
@@ -228,6 +274,30 @@ Keine Distribution, sondern ein eigener Kernel und genau die Programme, die das 
 - Gastkerne laufen auf Host-Kern 3, dann 2, 1, 0; Fenster, Ton und Linux auf den übrigen.
 - Nicht geprüft: QRX OS One 64 selbst lief hier nicht (keine Systemdateien), nur sein Fenster
   im Test und die Session-Logik (Startbefehl, Kern- und RAM-Wahl) mit Platzhalterdateien.
+
+### qrx-win32 in QRX OS One 64 auf dem Pi: x86 über den JIT (2026-11-30)
+
+Windows-Programme in QRX OS One 64 geben ihren x86-Code an die Engine ab (Board-Dienst 17,
+`full68k/qrx_ec64_x86door.c`, siehe `qrx64-umstieg.md`). Auf dem Pi übersetzt ihn der x86-JIT der Tür
+nach AArch64. Er erzeugt nur ARMv8.0-Befehle und war für Classic schon auf dem Cortex-A72-Modell
+geprüft.
+
+| Lauf (Cross-Build mit `toolchain-aarch64-linux.cmake`, `qemu-aarch64 -cpu cortex-a72`) | Ergebnis |
+| --- | --- |
+| `qrx_ec64_x86door_tests` | 16 von 16, alle Läufe übersetzt, Codeänderungen des Gasts erkannt |
+| QRX OS One 64 (2 Kerne, EC64-JIT) mit `qrx-win32 dxtest.exe 60` | Bild Byte für Byte gleich mit der Referenz. 3145 von 3145 x86-Läufen übersetzt, 473 Blöcke, 138 KB Code, 113 Mio. x86-Befehle. Boot plus Test 273 s unter qemu, 1026 s ohne Tür (`Set QRX86_HOST 0`, gleiches Bild), etwa 3,8-mal so schnell |
+| `qrx_ec64_tests` | bestehen |
+
+Die Zeiten unter qemu sagen nichts über den Pi selbst, weil qemu den erzeugten ARM-Code nachbildet.
+Aussagekräftig ist nur das Verhältnis. Auf echter Pi-Hardware lief es noch nicht.
+
+### Direct3D, OpenGL, Glide in QRX OS One 64 auf dem Pi (2026-11-30)
+
+Windows-Programme in QRX OS One 64 zeichnen jetzt über V3D (EGL, `linux/qrx_hostgpu_gl.c`). Das
+KMS-Fenster zeigt diese Bilder, solange sie kommen (`show_host_gpu` in `linux/qrx_ec64_window_kms.c`).
+Auf dem Cortex-A72-Modell mit Mesa llvmpipe statt V3D sind die Bilder von `d3d7test`, `d3d9test`,
+`gltest` und `glidetest` pixelgleich mit der Referenz. Die Fenstertests bestehen. Einzelheiten in
+`qrx64-umstieg.md`.
 
 ## 3D-Schnittstellen und Windows-Programme: Stand auf Linux/Pi
 

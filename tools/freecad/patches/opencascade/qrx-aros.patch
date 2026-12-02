@@ -1,0 +1,219 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/BRepMesh/delabella.cpp b/src/BRepMesh/delabella.cpp
+--- a/src/BRepMesh/delabella.cpp	2024-03-31 22:05:22.000000000 +0000
++++ b/src/BRepMesh/delabella.cpp	2026-11-29 02:36:37.314818095 +0000
+@@ -29,12 +29,14 @@
+ #include <stdio.h>
+ 
+ // gcc 4.9 for Android doesn't have search.h
+-#if !defined(__ANDROID__) || defined(__clang__)
++#if (!defined(__ANDROID__) || defined(__clang__)) && !defined(__AROS__)
+   #include <search.h>
+ #endif
+ 
+ #if (defined(__APPLE__))
+ #include <malloc/malloc.h>
++#elif defined(__AROS__)
++#include <stdlib.h>
+ #else
+ #include <malloc.h>
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Font/Font_FontMgr.cxx b/src/Font/Font_FontMgr.cxx
+--- a/src/Font/Font_FontMgr.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/Font/Font_FontMgr.cxx	2026-11-29 02:46:01.517968526 +0000
+@@ -79,7 +79,7 @@
+       NULL
+     };
+ 
+-  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
++  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+     // X11 configuration file in plain text format (obsolete - doesn't exists in modern distributives)
+     static Standard_CString myFontServiceConf[] = {"/etc/X11/fs/config",
+                                                    "/usr/X11R6/lib/X11/fs/config",
+@@ -92,6 +92,12 @@
+     #include <fontconfig/fontconfig.h>
+   #endif
+ 
++  #if defined(__AROS__)
++    // AROS: no fontconfig and no font service; the default directories below (and the
++    // application's own, CSF_ShadersDirectory aside) are all there is
++    static Standard_CString myFontServiceConf[] = {NULL};
++  #endif
++
+   #ifdef __APPLE__
+     // default fonts paths in Mac OS X
+     static Standard_CString myDefaultFontsDirs[] = {"/System/Library/Fonts",
+@@ -717,7 +723,7 @@
+ #else
+ 
+   NCollection_Map<TCollection_AsciiString> aMapOfFontsDirs;
+-#if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
++#if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+   if (FcConfig* aFcCfg = FcInitLoadConfig())
+   {
+     if (FcStrList* aFcFontDir = FcConfigGetFontDirs (aFcCfg))
+@@ -820,7 +826,7 @@
+   for (NCollection_Map<TCollection_AsciiString>::Iterator anIter (aMapOfFontsDirs);
+        anIter.More(); anIter.Next())
+   {
+-  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
++  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+     OSD_File aReadFile (anIter.Value() + "/fonts.dir");
+     if (!aReadFile.Exists())
+     {
+@@ -840,7 +846,7 @@
+         RegisterFonts (aFonts, false);
+       }
+ 
+-  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
++  #if defined(HAVE_FREETYPE) && !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+       continue;
+     }
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/OSD/OSD_Directory.cxx b/src/OSD/OSD_Directory.cxx
+--- a/src/OSD/OSD_Directory.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/OSD/OSD_Directory.cxx	2026-11-29 02:25:45.423422601 +0000
+@@ -161,6 +161,13 @@
+   aDir.SetPath (aDirPath);
+   aDir.Build (OSD_Protection());
+   return aDir;
++#elif defined(__AROS__)
++  // AROS: no mkdtemp; T: is the temporary directory
++  char aTmpName[] = "/T/CSFXXXXXX";
++  if (mktemp (aTmpName) == NULL || aTmpName[0] == '\0' || mkdir (aTmpName, 0700) != 0)
++  {
++    return OSD_Directory(); // can't create a directory
++  }
+ #else
+   // create a temporary directory with 0700 permissions
+   char aTmpName[] = "/tmp/CSFXXXXXX";
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/OSD/OSD_MemInfo.cxx b/src/OSD/OSD_MemInfo.cxx
+--- a/src/OSD/OSD_MemInfo.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/OSD/OSD_MemInfo.cxx	2026-11-29 02:25:45.423512540 +0000
+@@ -26,6 +26,8 @@
+   #include <mach/task.h>
+   #include <mach/mach.h>
+   #include <malloc/malloc.h>
++#elif defined(__AROS__)
++  #include <unistd.h>
+ #else
+   #include <unistd.h>
+   #include <malloc.h>
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/OSD/OSD_Parallel.cxx b/src/OSD/OSD_Parallel.cxx
+--- a/src/OSD/OSD_Parallel.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/OSD/OSD_Parallel.cxx	2026-11-29 02:25:45.423586568 +0000
+@@ -15,6 +15,9 @@
+ // commercial license or contractual agreement.
+ 
+ #include <OSD_Parallel.hxx>
++#if defined(__AROS__)
++extern "C" int qrx_usable_cores(void);
++#endif
+ 
+ #ifdef _WIN32
+   #include <windows.h>
+@@ -256,6 +259,12 @@
+   }
+ #endif
+ 
++#if defined(__AROS__)
++  // QRX OS One 64: the cores threads of this program can run on (the 68100EC64 board's cores
++  // when AROS spreads tasks over them, else 1; tools/gimp/qrx/posix/qrxmisc.c)
++  aNumLogicalProcessors = qrx_usable_cores();
++  return aNumLogicalProcessors;
++#endif
+   // These are the choices. We'll check number of processors online.
+   // _SC_NPROCESSORS_CONF   Number of processors configured
+   // _SC_NPROCESSORS_MAX    Max number of processors supported by platform
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/OSD/OSD_Path.cxx b/src/OSD/OSD_Path.cxx
+--- a/src/OSD/OSD_Path.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/OSD/OSD_Path.cxx	2026-11-29 02:25:45.423684502 +0000
+@@ -39,6 +39,8 @@
+   return OSD_LinuxREDHAT;
+ #elif defined(_AIX) || defined(AIX)
+   return OSD_Aix;
++#elif defined(__AROS__)
++  return OSD_Default;
+ #else
+   struct utsname info;
+   uname(&info);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/OSD/OSD_signal.cxx b/src/OSD/OSD_signal.cxx
+--- a/src/OSD/OSD_signal.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/OSD/OSD_signal.cxx	2026-11-29 02:25:45.423825006 +0000
+@@ -758,7 +758,7 @@
+ 
+ #include <signal.h>
+ 
+-#if !defined(__ANDROID__) && !defined(__QNX__) && !defined(__EMSCRIPTEN__)
++#if !defined(__ANDROID__) && !defined(__QNX__) && !defined(__EMSCRIPTEN__) && !defined(__AROS__)
+   #include <sys/signal.h>
+ #endif
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/STEPConstruct/STEPConstruct_AP203Context.cxx b/src/STEPConstruct/STEPConstruct_AP203Context.cxx
+--- a/src/STEPConstruct/STEPConstruct_AP203Context.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/STEPConstruct/STEPConstruct_AP203Context.cxx	2026-11-29 02:25:45.423983340 +0000
+@@ -120,6 +120,8 @@
+   #if defined(_MSC_VER) && _MSC_VER >= 1600
+     long shift = 0;
+     _get_timezone (&shift);
++  #elif defined(__AROS__)
++    Standard_Integer shift = 0;   // AROS has no timezone variable; the board's clock is UTC
+   #else
+     Standard_Integer shift = Standard_Integer(timezone);
+   #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Standard/Standard_CLocaleSentry.hxx b/src/Standard/Standard_CLocaleSentry.hxx
+--- a/src/Standard/Standard_CLocaleSentry.hxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/Standard/Standard_CLocaleSentry.hxx	2026-11-29 02:25:45.424074909 +0000
+@@ -36,7 +36,7 @@
+   #endif
+ 
+   //! We check _GNU_SOURCE for glibc extensions here and it is always defined by g++ compiler.
+-  #if defined(_GNU_SOURCE) && !defined(__ANDROID__)
++  #if defined(_GNU_SOURCE) && !defined(__ANDROID__) && !defined(__AROS__)
+     #define OCCT_CLOCALE_POSIX2008
+   #endif
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Standard/Standard_CString.cxx b/src/Standard/Standard_CString.cxx
+--- a/src/Standard/Standard_CString.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/Standard/Standard_CString.cxx	2026-11-29 02:25:45.424146576 +0000
+@@ -49,7 +49,7 @@
+     // glibc version for android platform use locale-independent implementation of
+     // strtod, strtol, strtoll functions. For other system with locale-depended
+     // implementations problems may appear if "C" locale is not set explicitly.
+-    #if !defined(__ANDROID__) && !defined(__QNX__) && !defined(__MINGW32__)
++    #if !defined(__ANDROID__) && !defined(__QNX__) && !defined(__MINGW32__) && !defined(__AROS__)
+       #error System does not support xlocale. Import/export could be broken if C locale did not specified by application.
+     #endif
+     #define strtod_l(thePtr, theNextPtr, theLocale)              strtod(thePtr, theNextPtr)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Standard/Standard_StackTrace.cxx b/src/Standard/Standard_StackTrace.cxx
+--- a/src/Standard/Standard_StackTrace.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/Standard/Standard_StackTrace.cxx	2026-11-29 02:25:45.424225673 +0000
+@@ -27,7 +27,7 @@
+   #include <emscripten/emscripten.h>
+ #elif defined(__ANDROID__)
+   //#include <unwind.h>
+-#elif defined(__QNX__)
++#elif defined(__QNX__) || defined(__AROS__)
+   //#include <backtrace.h> // requires linking to libbacktrace
+ #elif !defined(_WIN32) && !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+   #include <execinfo.h>
+@@ -203,7 +203,7 @@
+ #elif defined(__ANDROID__)
+   Message::SendTrace ("Standard::StackTrace() is not implemented for this platform");
+   return false;
+-#elif defined(__QNX__)
++#elif defined(__QNX__) || defined(__AROS__)
+   // bt_get_backtrace()
+   Message::SendTrace ("Standard::StackTrace() is not implemented for this platform");
+   return false;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/StdPrs/StdPrs_BRepFont.cxx b/src/StdPrs/StdPrs_BRepFont.cxx
+--- a/src/StdPrs/StdPrs_BRepFont.cxx	2024-03-31 22:05:22.000000000 +0000
++++ b/src/StdPrs/StdPrs_BRepFont.cxx	2026-11-29 02:25:45.424394842 +0000
+@@ -457,7 +457,7 @@
+   for (short aContour = 0, aStartIndex = 0; aContour < anOutline->n_contours; ++aContour)
+   {
+     const FT_Vector* aPntList = &anOutline->points[aStartIndex];
+-    const char* aTags      = &anOutline->tags[aStartIndex];
++    const char* aTags      = (const char* )&anOutline->tags[aStartIndex];   // unsigned char* since FreeType 2.13.3
+     const short anEndIndex = anOutline->contours[aContour];
+     const short aPntsNb    = (anEndIndex - aStartIndex) + 1;
+     aStartIndex = anEndIndex + 1;

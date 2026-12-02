@@ -1,0 +1,178 @@
+# qrx-win64: 64-Bit-Windows-Programme auf der QRX-Windows-HLE (Stand 2026-11-30)
+
+Aktuelle Windows-Programme wie Spotify gibt es nur noch als x64. `qrx-win64` führt sie auf
+derselben Windows-HLE aus wie `qrx-win32` (kernel32, user32, gdi32, msvcrt, DirectX, ... in
+`x86-runtime-22.5.12/win32`). Wine und echte Windows-DLLs werden nicht verwendet.
+
+```
+qrx-win64 [-s SCRIPT] [-o OUTDIR] [-L LOGFILE] [-v] [-T] PROGRAMM.EXE [ARGUMENTE...]
+```
+
+## Aufbau (`x86-runtime-22.5.12/win64/qrx_win64.c`)
+
+* **CPU:** Das Programm läuft auf dem x86-64-Kern `qrx64core` (derselbe wie für Linux-x64).
+* **Ein Adressraum für beide Kerne:** Das 32-Bit-Seitenverzeichnis, über das die HLE liest
+  und schreibt, zeigt in die x86-64-Seitentabelle. Jede Seite ist also dieselbe Seite.
+  Programm, DLLs, Heap und HLE-Daten liegen unter 2 GB. Dort sind eine 32-Bit-Adresse der HLE
+  und ein 64-Bit-Zeiger dieselbe Zahl.
+* **Lader:** PE32+ mit Relocations (DIR64), Importen, Forwardern und eigenen DLLs des
+  Programms (ohne Groß-/Kleinschreibung neben dem Programm), DllMain in Abhängigkeitsfolge.
+  Ein Programm mit Basis über 2 GB (MinGW: 0x140000000) wird nach unten verschoben.
+* **Aufrufe:** Jeder Import ist ein Stub `mov eax, n; int 2Eh; ret`. Der Hook nimmt die
+  Microsoft-x64-Argumente (RCX, RDX, R8, R9, dann der Stack über dem 32-Byte-Home-Bereich) und
+  ruft die HLE-Funktion damit als 32-Bit-Werte auf. `0xFFFFFFFF` kommt vorzeichenerweitert
+  zurück (HANDLE -1, INVALID_FILE_ATTRIBUTES), alles andere nullerweitert.
+* **Rückrufe:** Fensterprozeduren, Timer und Thread-Starts der HLE (`qw_call`) laufen über
+  `w->call_hook` auf der x86-64-CPU, mit `CREATESTRUCT` im 64-Bit-Layout bei
+  WM_NCCREATE/WM_CREATE.
+* **Eigene x64-Versionen**, wo das 64-Bit-ABI eine Struktur oder Aufrufkonvention ändert:
+  Threads (kooperativ, eigene 64-Bit-TEBs über GS), `WaitFor*`, `Sleep`, kritische Abschnitte
+  (40-Byte-Layout), TLS (TEB+0x1480), `SYSTEM_INFO`, `VirtualQuery`, `STARTUPINFO`,
+  `GetProcAddress`/`LoadLibrary`/`GetModuleHandle`, `WNDCLASS(EX)`, `MSG` (Get/Peek/Translate/
+  Dispatch/IsDialogMessage/TranslateAccelerator), `PAINTSTRUCT`, `wsprintf`, msvcrt-Start
+  (`__getmainargs`, `_initterm`, `_onexit`, `__iob_func`, Zeiger-Datenimporte als 8-Byte-Zellen)
+  und die `printf`-Familie über 8-Byte-Argumentslots. `Get/SetWindowLongPtr` fällt auf die
+  `Long`-Funktionen der HLE zurück.
+
+## Getestet (`tests/run-host-tests.sh`)
+
+| Programm (MinGW x86-64) | Ergebnis |
+| --- | --- |
+| Konsolenprogramm: zwei Threads, kritischer Abschnitt, `GetNativeSystemInfo`, `printf` mit `%f`/`%lld`, Argumente, Rückgabewert | Ausgabe und Exit-Code wie erwartet |
+| QRXClock x64: Fensterklasse, Nachrichtenschleife, WM_PAINT/GDI, Menü, Timer, MessageBox | Snapshots wie die 32-Bit-Version (bis auf die angezeigte Uhrzeit) |
+
+## Was für Spotify noch fehlt
+
+Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
+
+* **COM:** In 64 Bit haben die Vtables 8-Byte-Einträge, und `this` liegt in RCX. DirectWrite
+  und einige WinRT-Klassen sind als eigene x64-COM-Objekte umgesetzt; D3D11/DXGI und die Shell fehlen noch.
+* **Weitere Strukturen:** Die Umsetzung muss Funktion für Funktion erweitert werden
+  (Dateisuche, Registry, Prozesse, Sockets, Shell, Dialoge, Nachrichten mit Zeigern im
+  `lParam`).
+* **Ausnahmen:** SEH für x64 (Unwind-Tabellen, `RtlUnwindEx`, `__C_specific_handler`).
+  Chromium und CEF nutzen das.
+* **Threads, Netz, Grafik:** Echte Parallelität, Named Pipes für Mojo, Netz über Winsock/TLS
+  und Grafik über D3D11 oder ANGLE/SwiftShader.
+
+## Spotify (Stand 2026-12-02)
+
+![Spotify auf qrx-win64: die Login-Seite](qrx-win64-spotify-login.png)
+
+Spotify zeigt seine Login-Seite vollständig (Text, QR-Code, Schaltflächen, der Player dahinter) und
+erreicht `accounts.spotify.com`. Bewährt hat sich: GPU über ANGLE/SwiftShader initialisieren, aber
+rastern und zusammensetzen in Software:
+
+```
+QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
+    --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+    --disable-gpu-rasterization --disable-gpu-compositing \
+    --ipc-connection-timeout=3600 --force-device-scale-factor=1 \
+    --disable-gpu-process-for-dx12-info-collection
+```
+
+* `--disable-gpu-process-for-dx12-info-collection`: Chromium sammelt unter Windows einige Minuten nach dem
+  Start DX12-/Vulkan-Angaben in einem eigenen Info-Prozess, der sich danach selbst beendet
+  (`TerminateProcess(self, 0)` aus `Chrome_InProcUtilityThread`). Mit `--single-process` ist das der
+  ganze Browser: Spotify schloss sich unter QRX OS One 64 ein paar Minuten nach dem Fenster.
+
+* `--disable-gpu-rasterization --disable-gpu-compositing`: Skia rastert auf der CPU, Viz setzt in Software
+  zusammen und gibt über GDI aus. Mit GPU-Rasterung bzw. -Compositing auf SwiftShader fehlen Texte und
+  manche Ebenen zeigen nur ihre erste Zeile, senkrecht wiederholt (offen, siehe unten). Die Software-Wege
+  sind hier außerdem schneller: der Prozess ist fast im Leerlauf, sobald die Seite steht.
+* `--disable-gpu` geht nicht: Chromium 156 braucht dann trotzdem einen GPU-Kanal, `EstablishGpuChannel`
+  scheitert ohne GL (`GpuChannel: Failed to create SharedImageStub`) und wird endlos wiederholt.
+
+Was für das erste Bild nötig war (2026-12-01/02):
+
+* `GetHandleInformation`: Mojo fragt sie für Handles, die mit einer Nachricht kommen, und schloss ohne
+  sie den Kanal zum Renderer-Compositor gleich nach dem Aufbau; der Renderer bekam danach keine
+  BeginFrames mehr (`requestAnimationFrame` lief nie, Viz drosselte ihn als "unresponsive client").
+* `dwmapi`: `DWMWA_CLOAKED` wird beantwortet (vorher S_OK ohne Wert), `DwmGetCompositionTimingInfo`
+  meldet keine Komposition (60 Hz).
+* RDTSC ist eine Uhr für alle Threads (Perfettos Tracing prüft, dass sie nie zurückgeht).
+* DirectWrite: `IDWriteFactory3` und `CreateCustomFontCollection` (Skias Weg zu Webfonts).
+* Netz: `GetAdaptersAddresses` mit einem Adapter, `CoCreateInstance(NetworkListManager)` meldet
+  Internet (sonst "No internet connection detected (accounts:4)").
+
+Offen: GPU-Rasterung/-Compositing auf SwiftShader (siehe oben); Proxy-Sperren einzelner Spotify-Hosts in
+dieser Umgebung (`guc3-spclient`, `widget-content`); Webfonts von login.app.spotify.com scheitern noch an OTS
+("Unable to instantiate font face"), die Seite nimmt dann die Ersatzschrift.
+
+### QRX OS One 64 (AROS, QRXDesktop)
+
+Unter QRX OS One 64 (`qrx-win64` für m68k64, im QRXDesktop) gilt dieselbe Befehlszeile, als `Run` aus
+einem Skript mit `SetEnv QRX_W64_TIME_SCALE 0.1`. Was dafür nötig war:
+
+* AROS-posixc erlaubte nur 128 offene Dateien je Programm; jedes `CreateFile` danach scheiterte
+  (Preferences, leveldb-Sperren, SQLite-Journale) und Spotify gab nach 20 Minuten auf. Der AROS-64-Bau
+  hebt das auf 4096 (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-posixc-fds.patch`, crt.library).
+* Schriften: `QRX_W64_FONTS` (durch `;` getrennt, Vorgabe `FONTS:;SYS:Fonts/TrueType;SYS:FontsTTF`).
+* Der Login-Knopf öffnet die Adresse mit `Run >NIL: <Befehl> "url"` (`QRX_WIN_OPEN_URL`).
+
+Spotify für Linux läuft dort unter qrx-x64 mit eigenem X-Server, eigenem D-Bus und Pipes/Unix-Sockets im
+Emulator (siehe `docs/QRX86_64_LINUX.md`).
+
+### Stand 2026-12-01
+
+![Spotify auf qrx-win64](qrx-win64-spotify.png)
+
+Spotify für Windows x64 läuft auf qrx-win64 bis zu seinem Fenster: Chromium/CEF startet vollständig,
+die Oberfläche wird über ANGLE und SwiftShader (Vulkan auf der CPU, von Spotify mitgeliefert) gerendert,
+und Spotify zeigt sein Hauptfenster mit den eigenen Fenster-Schaltflächen. Chromiums Netzwerkdienst und
+Spotifys eigener Kern (Boost.Asio auf Completion Ports) verbinden sich über Winsock der Brücke zu Spotifys
+Servern (apresolve, clienttoken, spclient, open.spotifycdn.com): TCP über den Proxy-Tunnel, TLS mit
+Chromiums normaler Zertifikatsprüfung gegen den `ROOT`-Speicher.
+
+```
+QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
+    --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --ipc-connection-timeout=3600 \
+    --force-device-scale-factor=1
+```
+
+* `--single-process`: Renderer, GPU, Viz, Netzwerkdienst und Utility-Prozesse laufen als Threads im selben
+  Prozess (rund 90 Threads); Kindprozesse über Prozessgrenzen gibt es noch nicht.
+* `--use-angle=swiftshader`: ANGLE ist in libcef eingebaut; ohne D3D11 bleibt nur SwiftShader.
+* `QRX_W64_TIME_SCALE`: Die Uhr des Programms (QPC, GetTickCount, alle Timeouts) läuft langsamer als die
+  echte, damit Chromiums feste Zeitgrenzen auf der emulierten Maschine reichen. Die Wanduhr bleibt echt.
+* `--ipc-connection-timeout`: Chromiums Frist für die Verbindung eines Kindthreads (Standard 15 s).
+* `--force-device-scale-factor=1`: Skalierung fest (DPI-Funktionen melden 96 DPI).
+
+Was dafür nötig war (Auswahl):
+
+* **DirectWrite** (`win64/dwrite.inc`, FreeType, Build mit `-DQRX_FREETYPE -lfreetype`).
+* **Warten wie unter Windows**: eine Sync-Implementierung (compat.c) mit W/Ex-Formen, Waitable Timern,
+  Mutex-Besitzern und Handle-Referenzen; echtes Blockieren in `WaitFor*`, `MsgWaitForMultipleObjects(Ex)`,
+  `WSAWaitForMultipleEvents`; blockierte Threads werden nur nach einem möglichen Signal erneut versucht;
+  Nachrichten, Timer und WM_PAINT gehen an den Thread, dem das Fenster gehört.
+* **Fibers** (`CreateFiber(Ex)`, `SwitchToFiber`, ...): SwiftShaders Scheduler (marl) läuft auf Fibers.
+* **I/O Completion Ports**, **Named Pipes im Prozess** (`win64/pipes.inc`).
+* **Sections** mit Zugriffsrechten pro Handle und eigenen Adressen je View; `VirtualAlloc2`.
+* **Heap**: freigegebene Blöcke in Listen je Größenklasse (vorher kostete die Suche 94 % der Laufzeit);
+  Blöcke ab 64 KB eines 64-Bit-Programms liegen über 4 GB.
+* WinRT-Klassen (HttpClient, Uri, Bluetooth, Media-Transport-Controls), `SetEnvironmentVariableW` (ANGLE
+  findet so SwiftShaders Vulkan-ICD), Bildschirm-DC mit Desktop-Fenster, DPI-Funktionen, SPI-Standardwerte.
+
+**Netz** (`win64/net64.inc`): Winsock auf den Host-Sockets (nicht blockierend; ein blockierender Aufruf
+blockiert nur seinen Thread), `WSAEventSelect`/`WSAEnumNetworkEvents`, `select`, Overlapped-`WSASend`/`WSARecv`
+mit Event und Completion Port, `AcceptEx`/`ConnectEx`/`DisconnectEx` (auch über `WSAIoctl`), `getaddrinfo`,
+`GetAddrInfoW/ExW`, `RegisterWaitForSingleObject`. Hinter einem HTTP-Proxy (`QRX_NET_PROXY`, sonst
+`HTTPS_PROXY`; `QRX_NET_PROXY=0` schaltet ab) gibt es kein DNS: Namen bekommen Stellvertreter-Adressen aus
+198.18.0.0/15, und ein TCP-`connect` öffnet `CONNECT name:port` beim Proxy. Der Zertifikatsspeicher `ROOT`
+(`win64/certstore.inc`) enthält die Zertifikate, denen der Host vertraut (`QRX_WIN_ROOT_CERTS`, sonst
+`SSL_CERT_FILE`, sonst `/etc/ssl/certs/ca-certificates.crt`). `QRX_W64_NETTRACE=1` protokolliert die Sockets.
+
+Diagnose: `-v` (Fenster, Thread-Namen, Prozessende mit Stack, Heap-Stand), `QRX_W64_PROGRESS=1|2`
+(Threads alle 30 s, mit 2 auch ihre Stacks), `QRX_W64_STACK_AT=api` und `QRX_W64_STACK_TID=tid` (mit `QRX_W64_STACK_SKIP=n` erst nach n Aufrufen, `QRX_W64_STACK_N=k` Stacks statt 5)
+(Aufrufstacks einer API), `QRX_W64_BREAK=adresse`, `QRX_W64_PROF=1`, `QRX_W64_IOTRACE=1`,
+`QRX_W64_WINRT_TRACE=Klasse`, `QRX_W64_EXIT_AFTER=s` (z. B. für gprof), `QRX_WIN_LOG_MAX` (MB).
+Chromiums eigenes Log: `--log-severity=verbose`.
+
+Nächste Schritte: Anmeldung und Wiedergabe über das Netz, Leistung (der x86-64-Kern ist ein Interpreter;
+
+TODO (Leistung von qrx-win64, zurückgestellt):
+
+* x86-64-Kern: ein JIT statt des Interpreters (V8 und SwiftShader brauchen ihn am meisten).
+* Auf x86-64-Hosts: x86- und x86-64-Gastcode direkt auf der Host-CPU ausführen (eine x86-64-Door), statt
+  ihn zu übersetzen; die HLE-Aufrufe bleiben Übergänge in die Brücke.
+ein JIT würde SwiftShader und V8 am meisten helfen), echte Kindprozesse.

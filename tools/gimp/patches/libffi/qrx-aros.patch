@@ -1,0 +1,167 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/m68k64/ffi.c b/src/m68k64/ffi.c
+--- a/src/m68k64/ffi.c	1970-01-01 00:00:00.000000000 +0000
++++ b/src/m68k64/ffi.c	2026-11-28 21:30:24.667186295 +0000
+@@ -0,0 +1,112 @@
++/* ffi_call for m68k64 (QRX OS One 64), in C.
++
++   The m68k64 ABI passes every argument in its own 8-byte stack slot (see ffitarget.h), the
++   same way for prototyped and variadic functions, and the caller removes the arguments. So a
++   call with up to FFI_M68K64_SLOTS slots is a call of a function with that many 64-bit
++   parameters: the callee reads the slots it has and ignores the rest. Struct results go
++   through a hidden pointer that the compiler passes for a function declared to return a
++   struct; any size works, since the callee writes only its own type.  */
++
++#include <ffi.h>
++#include <ffi_common.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define FFI_M68K64_SLOTS 48
++#define FFI_M68K64_MAX_STRUCT_RET 1024
++
++typedef uint64_t (*call_i)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
++struct big_ret { unsigned char b[FFI_M68K64_MAX_STRUCT_RET]; };
++typedef struct big_ret (*call_s)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
++                           uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
++
++#define SLOTS(s) s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9], s[10], s[11], s[12], s[13], \
++  s[14], s[15], s[16], s[17], s[18], s[19], s[20], s[21], s[22], s[23], s[24], s[25], s[26], s[27], s[28], \
++  s[29], s[30], s[31], s[32], s[33], s[34], s[35], s[36], s[37], s[38], s[39], s[40], s[41], s[42], s[43], \
++  s[44], s[45], s[46], s[47]
++
++static size_t slots_of(const ffi_type *t)
++{
++  return t->type == FFI_TYPE_STRUCT ? (t->size + 7) / 8 : 1;
++}
++
++ffi_status FFI_HIDDEN ffi_prep_cif_machdep(ffi_cif *cif)
++{
++  size_t n = 0;
++  for (unsigned i = 0; i < cif->nargs; i++) {
++    if (cif->arg_types[i]->type == FFI_TYPE_COMPLEX) return FFI_BAD_TYPEDEF;
++    n += slots_of(cif->arg_types[i]);
++  }
++  if (n > FFI_M68K64_SLOTS) return FFI_BAD_TYPEDEF;
++  if (cif->rtype->type == FFI_TYPE_STRUCT && cif->rtype->size > FFI_M68K64_MAX_STRUCT_RET) return FFI_BAD_TYPEDEF;
++  if (cif->rtype->type == FFI_TYPE_COMPLEX) return FFI_BAD_TYPEDEF;
++  cif->bytes = (unsigned)(n * 8);
++  cif->flags = 0;
++  return FFI_OK;
++}
++
++ffi_status FFI_HIDDEN ffi_prep_cif_machdep_var(ffi_cif *cif, unsigned int nfixed, unsigned int ntotal)
++{
++  (void)nfixed; (void)ntotal;
++  return ffi_prep_cif_machdep(cif);   /* variadic arguments use the same slots */
++}
++
++static uint64_t slot_of(const ffi_type *t, const void *v)
++{
++  switch (t->type) {
++  case FFI_TYPE_UINT8:   return *(const uint8_t *)v;
++  case FFI_TYPE_SINT8:   return (uint64_t)(int64_t)*(const int8_t *)v;
++  case FFI_TYPE_UINT16:  return *(const uint16_t *)v;
++  case FFI_TYPE_SINT16:  return (uint64_t)(int64_t)*(const int16_t *)v;
++  case FFI_TYPE_UINT32:  return *(const uint32_t *)v;
++  case FFI_TYPE_INT:
++  case FFI_TYPE_SINT32:  return (uint64_t)(int64_t)*(const int32_t *)v;
++  case FFI_TYPE_FLOAT:   return *(const uint32_t *)v;         /* the float's bits, high address */
++  case FFI_TYPE_POINTER: return (uint64_t)*(void *const *)v;
++  default:               return *(const uint64_t *)v;        /* 64-bit integers, double, long double */
++  }
++}
++
++void ffi_call(ffi_cif *cif, void (*fn)(void), void *rvalue, void **avalue)
++{
++  uint64_t s[FFI_M68K64_SLOTS];
++  size_t n = 0;
++  memset(s, 0, sizeof s);
++  for (unsigned i = 0; i < cif->nargs; i++) {
++    const ffi_type *t = cif->arg_types[i];
++    if (t->type == FFI_TYPE_STRUCT) {
++      memcpy(&s[n], avalue[i], t->size);
++      n += slots_of(t);
++    } else s[n++] = slot_of(t, avalue[i]);
++  }
++  const ffi_type *r = cif->rtype;
++  if (r->type == FFI_TYPE_STRUCT) {
++    struct big_ret b = ((call_s)fn)(SLOTS(s));
++    if (rvalue) memcpy(rvalue, b.b, r->size);
++    return;
++  }
++  uint64_t v = ((call_i)fn)(SLOTS(s));
++  if (!rvalue || r->type == FFI_TYPE_VOID) return;
++  switch (r->type) {
++  /* libffi widens small integer results to ffi_arg */
++  case FFI_TYPE_UINT8:  *(ffi_arg *)rvalue = (uint8_t)v; break;
++  case FFI_TYPE_SINT8:  *(ffi_sarg *)rvalue = (int8_t)v; break;
++  case FFI_TYPE_UINT16: *(ffi_arg *)rvalue = (uint16_t)v; break;
++  case FFI_TYPE_SINT16: *(ffi_sarg *)rvalue = (int16_t)v; break;
++  case FFI_TYPE_UINT32: *(ffi_arg *)rvalue = (uint32_t)v; break;
++  case FFI_TYPE_INT:
++  case FFI_TYPE_SINT32: *(ffi_sarg *)rvalue = (int32_t)v; break;
++  case FFI_TYPE_FLOAT:  { uint32_t f = (uint32_t)v; memcpy(rvalue, &f, 4); } break;
++  default:              memcpy(rvalue, &v, 8); break;
++  }
++}
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/m68k64/ffitarget.h b/src/m68k64/ffitarget.h
+--- a/src/m68k64/ffitarget.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/m68k64/ffitarget.h	2026-11-28 21:30:24.667534778 +0000
+@@ -0,0 +1,32 @@
++/* ffitarget.h for m68k64 (the 68100EC64 in long mode, QRX OS One 64 / AROS 64).
++   ABI of the m68k64 clang (tools/armithlon/ec64-llvm/README.md): every argument in an 8-byte stack
++   slot, right to left; integers and floats at the slot's high address, structs copied from the
++   slot's start and rounded up to 8 bytes; results in D0 (D0:D1 for 128 bits, pointers also in A0);
++   structs are always returned through a hidden pointer in the first slot. */
++#ifndef LIBFFI_TARGET_H
++#define LIBFFI_TARGET_H
++
++#ifndef LIBFFI_H
++#error "Please do not include ffitarget.h directly into your source.  Use ffi.h instead."
++#endif
++
++#ifndef LIBFFI_ASM
++typedef unsigned long ffi_arg;
++typedef signed long   ffi_sarg;
++
++typedef enum ffi_abi {
++  FFI_FIRST_ABI = 0,
++  FFI_SYSV,
++  FFI_LAST_ABI,
++  FFI_DEFAULT_ABI = FFI_SYSV
++} ffi_abi;
++#endif
++
++/* No closures: AROS 64 has no executable trampolines here and GObject needs only ffi_call. */
++#define FFI_CLOSURES 0
++#define FFI_GO_CLOSURES 0
++#define FFI_TRAMPOLINE_SIZE 16
++#define FFI_NATIVE_RAW_API 0
++#define FFI_TARGET_SPECIFIC_STACK_SPACE_ALLOCATION
++
++#endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/types.c b/src/types.c
+--- a/src/types.c	2026-08-08 22:08:29.000000000 +0000
++++ b/src/types.c	2026-11-28 21:30:47.692150152 +0000
+@@ -50,7 +50,11 @@
+ 
+ size_t ffi_get_closure_size (void)
+ {
++#if FFI_CLOSURES
+   return sizeof(ffi_closure);
++#else
++  return 0;   /* targets without closures (m68k64) have no ffi_closure type */
++#endif
+ }
+ 
+ /* Type definitions */

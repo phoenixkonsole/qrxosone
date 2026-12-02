@@ -1,0 +1,360 @@
+# QRXOS4: AmigaOS 4 programs on QRX OS One
+
+QRXOS4 runs AmigaOS 4 PowerPC programs as a high-level emulation (HLE) layer, the way QRXMorphOS
+(`docs/QRXMORPHOS.md`) runs MorphOS programs, on the same PowerPC interpreter (`tools/qrxppc/qrx_ppc.c`).
+No AmigaOS 4 system file is needed or used.
+
+## How it works
+
+- **Loader** (`qrx_os4.c`): an AmigaOS 4 program is an ELF32 big-endian PowerPC executable linked
+  with its relocations kept (`ld -q`). The PT_LOAD segments go into one block anywhere in the guest
+  address space; the absolute relocations move by the load offset, as AmigaOS' elf.library does.
+- **Interfaces**: the program finds IExec at `ExecBase->MainInterface` (offset 632). Every method
+  pointer of an interface QRXOS4 hands out points into the reserved window above guest memory
+  (library indexes 0x800 and up, `QRX_OS4_MAGIC`); the fault there names interface and method.
+  A method is handled by QRXOS4 itself (Obtain, OpenLibrary, GetInterface, AllocVecTags...), or
+  forwarded to the QRXMorphOS HLE function of its classic library vector, with the SysV
+  arguments (r4...) put into the 68k registers. Everything else is logged and returns 0.
+- **Tables** (`gen_os4.py`): built at compile time from the AmigaOS 4.1 SDK (Hyperion): the slot
+  order from the C headers (`include_h/interfaces/*.h`, which keep private placeholders the XML
+  leaves out), the arguments from `interfaces/*.xml`, and, where the XML has no 68k slot (dos),
+  the classic vector and registers from AROS' library `.conf` files. They are derived from the SDK,
+  so they are generated, not committed (`os4gen/` is ignored).
+- **newlib.library** (`qrx_os4_newlib.c`): the C library of AmigaOS 4 programs. Their libc.a only
+  has stubs (`li r12,OFFSET; b __NewlibCall`); the offsets come from the SDK's libc.a. The private
+  start at offset 80 opens dos.library, runs `.ctors`, calls `main(argc, argv)` (Amiga shell
+  quoting), then atexit functions and `.dtors`. printf and friends read SysV variable arguments
+  (r3..r10, f1..f8, the caller's parameter save area, or a `va_list`); FILE streams are guest
+  structures with `_r = _w = 0`, so the inline getc/putc macros always call into QRXOS4.
+  The startup code of 2007's newlib instead calls a private exec interface (`ExecBase+670`, method
+  +128) with start tags (3 &DOSBase, 4 &IDOS, 5 main); QRXOS4 runs the same start from there, with
+  `.ctors`/`.dtors` taken from the ELF section headers. IsNative is true for the program's image.
+- **Variable arguments**: AmigaOS 4's interfaces are compiled with `linearvarargs`: the variable
+  part of OpenWindowTags, NewDTObject, IDoMethod, Printf... is always one array in the caller's
+  parameter area (`8(r1)` on), whatever registers are free. QRXOS4 hands that array to the
+  method's fixed-argument sibling (OpenWindowTagList, NewDTObjectA, IDoMethodA, VPrintf).
+- **Windows**: intuition, graphics and cybergraphics go to QRXMorphOS' window bridge
+  (`qrx_mos_gui.c`): real AROS windows on the QRX OS One 64 Workbench.
+- **Picasso96 and pictures** (`qrx_os4_gfx.c`, `qrx_os4_png.c`): a Picasso96 bitmap is chunky
+  memory in guest memory in the RGB format asked for (the program may lock it and write pixels
+  itself); p96WritePixelArray, p96RectFill, BltBitMapRastPort... convert to ARGB and draw through
+  cybergraphics WritePixelArray. datatypes pictures: NewDTObject decodes PNG (zlib), GetDTAttrs
+  gives the BitMapHeader or a bitmap, PDTM_READPIXELARRAY copies the pixels. dos ExAll is there too.
+
+## Build
+
+```sh
+cd tools/qrxppc
+python3 gen_os4.py <SDK>/Include/interfaces <SDK newlib>/lib/libc.a os4gen/qrx_os4_gen.h <AROS source>
+cc -O2 -I. qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c qrx_os4_gfx.c qrx_os4_png.c qrx_mos.c \
+   qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx-os4.c qrx_ppc.c qrx_ppc_fpu.c -lz -lm -o qrx-os4
+./qrx-os4 [--trace] [--stats] [--assign NAME=dir]... program [arguments]
+```
+
+## State (2026-11-29)
+
+| Program (OS4Depot) | Built | Result |
+| --- | --- | --- |
+| Colors 1.0 | 2016, GCC 4.2.4 newlib | Runs, on the Linux host and in QRX OS One 64 (EC64, 2 cores): the whole ANSI colour table, 2421 interface calls, none missing |
+| Fortune 1.0 | 2014 | Runs, on the host and in QRX OS One 64: reads its 700 KB file with FReadLine, prints a fortune; 77055 calls, none missing |
+| D 2.2 | 2019 | Starts; needs reactive.library (a third-party AmigaOS 4 library: loading those is not done yet) |
+| iTimeCalc 1.1 | 2006, pre-release SDK | Its IExec table differs from the released one: not supported |
+| Animal Keeper 0.2 | 2007 newlib, Picasso96, datatypes | Runs in QRX OS One 64 as a window on the Workbench: its PNG graphics, the 8x8 board, score line and timer bar (`docs/qrxos4-animalkeeper.png`); no sound (8SVX sounds through datatypes are not done) |
+| Hollywood Player 11.0 (hollywood-mal.com, 2026) | clib2, MUI, Picasso96, datatypes | Runs Hollywood applets in QRX OS One 64: its "Hollywood Startup" MUI dialog comes as a requester (Run/Cancel), then the applet's display opens as a Workbench window. **HollyMan.hwa** shows its title and menu (`docs/qrxos4-hollywood-hollyman.png`); AsyncFX.hwa stops at line 185 (DisplayBrushFX: "Unknown error code", under investigation); no sound (ahi.device) |
+| 5inarow | clib2, ReAction | Starts; needs window.class/layout.gadget (ReAction is not done) |
+| MineSweeper (2007) | LZMA-packed, MiniGL | The unpacked program needs minigl.library (OpenGL): not done |
+
+## Quasar (WebKit) and Allegro (2026-11-30)
+
+**Quasar 0.9.2** (quasar-browser.neocities.org: WebKit with Skia, clib4.library, a 180 MB
+engine `wk.engine.g4` started by a small launcher) runs as far as its start page:
+
+- clib4.library is loaded from its ELF file; a second process opening it (the engine) runs its
+  `Open` again, where clib4 builds that process' C context (heap, stdio, `pr_UID`).
+- `SetMem` returns its destination (clib4's `memset` returns it; libstdc++'s locale tables
+  depend on that), `AllocVecPooled`/`FreeVecPooled`, `timer.device GetUpTime` (clib4's clock).
+- dos: `GetDeviceProc` + `DoPkt(ACTION_LOCATE_OBJECT)` (clib4's `lstat`), `ExamineFH`, `Seek`,
+  `DupFileHandle` (NIL:, clib4's `pthread_create` needs three), per-process `GetPID`;
+  CreateNewProc copies `pr_UID` and sets `pr_EntryData`, so clib4's pthreads (WebKit's
+  threads) start.
+- graphics.library 4.1 `WritePixelArray`/`ReadPixelArray` (PIX_FMT) and `CompositeTagList`.
+
+On the Linux host, `QRX_OS4_HEADLESS=file.ppm qrx-os4 --mem 1200 Quasar` draws into an
+off-screen window and writes it to the file: the browser chrome and the start page
+(`docs/qrxos4-quasar-host-headless.png`), about 1 billion PowerPC instructions, 8 s.
+In QRX OS One 64 the launcher, its splash and the browser window open on the desktop, and the
+start page appears in it (`docs/qrxos4-desktop-quasar.png`, 2 cores, 2 GB). That is about 0.8
+billion PowerPC instructions. Since board service 18 (the PowerPC door, `qrx_ppc_door.h`) the
+host runs them natively: the page stands less than 4 minutes after the start, of which loading
+the 180 MB engine takes about 2 (before, interpreted in the guest at about 0.5 million
+instructions a second, it took about 50 minutes). clib4's math functions run natively too (the
+G4 has no fsqrt; clib4 takes square roots bit by bit and pixman one per gradient pixel).
+On AArch64 hosts (Raspberry Pi 4, Mac) a PowerPC JIT runs behind the door, see below.
+(The labels "Home" and "Search" above the window are the engine's tooltips drawn at screen
+positions.)
+
+**Allegro 4 (dynamically linked)**: Game of Life (OS4Depot) links `liballegro.so`, `libc.so`,
+`libstdc++.so`, `libgcc.so` and `libz.so` with `qrx_os4_dyn.c` and runs in its window on the
+desktop (menu, grid, cells placed with the mouse, `docs/qrxos4-desktop-allegro-life.png`); slow
+for the same reason (mouse clicks take seconds to show).
+
+Tools: `--sample N` logs the running task's pc/lr every N million instructions; on the host
+`QRX_OS4_GFXDEBUG=1` logs pixel transfers, SIGTERM ends the program through `exit` (gprof).
+
+### Network (2026-11-30)
+
+AmigaOS 4 programs use bsdsocket.library through ISocket: QRXOS4 forwards the methods to
+QRXMorphOS' bsdsocket (host sockets on Linux/macOS, AROS' bsdsocket = QRXHostSocket in QRX OS
+One, which goes to the host through board service 4). Quasar loads pages over HTTP on the
+desktop (`docs/qrxos4-desktop-quasar-network.png`: a page from a local web server). What it
+took: ISocket's 68k vectors (a table, the SDK has none); `ASOIOR_Duplicate` keeping the new reply
+port; dos `PIPE:` inside the process (clib4's pipe(), curl's wake-up pipe; AROS' PIPE: handler
+blocks an empty NOBLOCK read and with it every task); AmigaOS' TCP_KEEPIDLE/INTVL/CNT numbers
+(3/4/5 were TCP_CORK on Linux, TCP_NOPUSH on BSD); and WaitSelect's fd sets in bsdsocket's
+format (words of a long, while AROS' posixc fd_set has 32-bit words). QRXHostSocket read AROS'
+timeval as two longs (fixed in its source; QRXMorphOS passes 16 zero bytes for older builds).
+HTTPS needs the site's certificates in Quasar's store; this environment only reaches the
+internet through a proxy, so the test page came from a local server.
+
+AmigaOS 4 dos.library additions done (`qrx_os4_dos.c`): AllocDosObject for DOS_FREADLINEDATA and
+DOS_EXAMINEDATA, ExamineObject(Tags), ObtainDirContext(Tags)/ExamineDir/ReleaseDirContext,
+FReadLine, GetFileSize, GetFilePosition, ChangeFilePosition.
+
+In QRX OS One 64: `build64.sh` builds `QRXOS4`; run it like `QRXOS4 --assign S=dir program args`.
+
+For Hollywood: exec AllocSysObject/GetCPUInfo, application.library and commodities stand-ins,
+BOOPSI in guest memory (`qrx_os4_boopsi.c`: rootclass, imageclass, sysiclass, pointerclass,
+gadgetclass, buttongclass and the program's own classes), a muimaster stand-in whose button
+dialogs become requesters, JPEG pictures (libjpeg, `build_jpeg.sh`) and datatypes from memory.
+
+Not yet: loading AmigaOS 4 libraries (ELF .library files), ReAction (window.class and the
+gadget classes), sound datatypes and AHI, MiniGL, self-unpacking (LZMA) executables, Hollywood Player.
+
+The classic vectors from AROS' `.conf` files start at vector 5 (-30) except for exec and dos,
+which list their four standard vectors; locale.library has AmigaOS' private -30 in front.
+
+### PowerPC JIT for AArch64 (2026-12-01)
+
+`tools/qrxppc/qrx_ppc_a64.c` translates PowerPC blocks (up to 64 instructions) into AArch64 code:
+integer arithmetic and logic with carry and record forms, compares, rotates and shifts, the
+branches (b, bc, bclr, bcctr), loads and stores with their update forms, mfcr/mtcrf and
+XER/LR/CTR. Every memory access is checked against the memory size and the access floor of
+QRXMorphOS; a failing one, and every instruction not translated (floating point, AltiVec, sc,
+lwarx/stwcx.), goes to the interpreter (`qrx_ppc.c`), so the results are the interpreter's.
+Translations are dropped on icbi, when the program loads code (`qrx_mos_jit_flush`, sent through the
+door as a generation number, `QRX_PPCD_FLUSH`), and when the 32 MB cache is full.
+Where it runs: in the engine behind board service 18 (`qrx_ec64_ppcdoor.c`, `QRX_EC64_PPCJIT=0`
+turns it off) and in the host builds of QRXOS4/QRXMorphOS on AArch64 (`QRX_PPC_NOJIT=1` turns it
+off). On x86 hosts the jit64 (`jit64.cpp`) stays in charge.
+Tested: `test_a64.sh` (random blocks, JIT against interpreter, register and memory state
+compared; 100,000 sequences without a difference, a deliberate error in one instruction shows up
+821 times); Colors gives the same output with and without the JIT; Quasar shows its start page
+with the JIT (qemu-aarch64, Cortex-A72 like the Pi 4), the same picture as without it. Speed
+cannot be judged under qemu: there the start page stood after 143 s with the JIT and 125 s
+without (qemu translates the interpreter well, while the JIT's code keeps the PowerPC registers in
+memory and checks every access). The real measurement belongs on a Pi 4.
+
+### Games and demos from OS4Depot (2026-12-01)
+
+| Program (OS4Depot) | Kind | Result |
+| --- | --- | --- |
+| plasma 1.0 (demo/misc) | SDL (ptc), Picasso96, layers hook | Runs in QRX OS One 64: the plasma effect animates in its window on the desktop (`docs/qrxos4-desktop-plasma.png`, about 5 pictures a second on one core) and on the host |
+| BoingDemo (demo/intro) | SDL, TrueType scroller, PNG, IT module, ahi.device | Runs in QRX OS One 64 on the desktop (`docs/qrxos4-desktop-boingdemo.png`, 2 cores) and on the host (`docs/qrxos4-boingdemo-headless.png`); no sound |
+| LBreakout2 2.5beta (game/action) | SDL 1.2, threads, ahi.device | Runs in QRX OS One 64 to its main menu on the desktop (`docs/qrxos4-desktop-lbreakout2.png`, 2 cores) and on the host (`docs/qrxos4-lbreakout2-headless.png`) |
+| OpenTyrian (game/shmup) | SDL 1.2, 8-bit display, audio thread | Runs on the host to its title menu (Eclipse logo, then the menu, `docs/qrxos4-opentyrian-headless.png`) |
+| MilkyTracker SDL2 (audio/tracker) | SDL 2 | Starts; its window needs minigl.library (OpenGL), not done |
+| Hurrican (game/action) | dynamically linked, libboostyGfx (Warp3D) | Needs Warp3D, not done |
+
+What it took: timer.device's units (UNIT_WAITUNTIL is 3), devices in ExecBase's DeviceList
+(programs find timer.device there for ITimer), a silent ahi.device (CMD_WRITE is replied when the
+samples would have played, so programs keep their timing) and its IAHI interface, layers
+DoHookClipRects calling the PowerPC hook itself (with a chunky bitmap in guest memory when the
+window's bitmap is the system's), intuition GetScreenAttr(s), newlib strlcpy/strlcat,
+setjmp/longjmp, getcwd/chdir, dos GetEntryData and DOS_ANCHORPATH, exec item pools,
+NP_NotifyOnDeathSigTask, icon.library default icons, and in QRXMorphOS' scheduler: a signal for
+the current task while it waits wakes it, WaitIO uses up its port's signal. On the host, Amiga
+names are found whatever their case ("data" is "Data").
+
+QRX OS One 64 needs the AROS of 2026-11-30 or later (the SMP fix 87ebaa4, prebuilt in
+`prebuilt-toolchains` f5fa148): with the kickstart of 2026-11-29 and two cores the system reports
+"ReleaseSemaphore called in supervisor mode" and stops. With the new kickstart the desktop runs
+these programs on two cores.
+
+Two more things the games showed: `Seek` to OFFSET_BEGINNING (-1) went to AROS' dos as the mode
+of the call before (the -1 was taken for "leave the register"), and every newlib call leaves the
+PowerPC door in QRX OS One 64, so fgetc/getc/feof now read a 4 KB buffer in the FILE on the
+PowerPC side (BoingDemo reads its 3.4 MB module a byte at a time). graphics WaitTOF lets the
+program's other tasks run until the next frame: SDL's thread waits in a WaitTOF loop, and as the
+host's WaitTOF holds every task of the program while the task keeps its time slice (counted in
+instructions), LBreakout2's main task never ran again.
+
+Testing on the host without a display: `QRX_OS4_HEADLESS=file.ppm` (the window as a picture),
+`QRX_OS4_HEADLESS_SERIES=1` (also file.NNN.ppm every second), `QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y"`
+(keys and mouse clicks for the window after it opened).
+
+
+### The amiga-news.de releases of late November 2026 (2026-12-01)
+
+The OS4Depot uploads listed by amiga-news.de (AN-2026-11-00174 and AN-2026-12-00001), tested on
+the host and in QRX OS One 64 (2 cores):
+
+| Release | Kind | Result |
+| --- | --- | --- |
+| AmiCommander 0.27.50 | ReAction, two file listers | Runs in QRX OS One 64 on the desktop with both directory listings, all buttons and the clock (`docs/qrxos4-desktop-amicommander.png`) |
+| FjordSwarm | ReAction, BitTorrent client | Runs on the desktop: the whole window with its queue, buttons and gauge (`docs/qrxos4-desktop-fjordswarm-vfm.png`) |
+| VagaFileManager | ReAction | Runs on the desktop (behind FjordSwarm in the same picture) |
+| Formbrod | ReAction, video editor, pthreads, ARexx | Runs on the desktop (`docs/qrxos4-desktop-formbrod.png`); its speedbar toolbar stays empty |
+| WebKitty | clib4 2.5, ReAction, WebKit | Runs on the desktop to its browser window with the start page loaded (title "Start page", `docs/qrxos4-desktop-webkitty.png`); the page content is not drawn yet. It needed dos `RANDOM:` (WebKit seeds its generator from it: on AROS a temporary file of generated bytes) and TrueType fonts (`PROGDIR:Fonts` or `FONTS:_TrueType`, DejaVu here) |
+| Amigram | gadtools, Workbench start | Runs on the desktop to its login page (QR code; the code from Telegram needs a direct connection, `docs/qrxos4-desktop-amigram.png`) |
+| OpenD2K | SDL 3 | Runs on the desktop to its data page (`docs/qrxos4-desktop-opend2k.png`); the game needs Dune 2000 data (no demo support; intuition GetWindowAttrs and HideWindow/ShowWindow done for SDL) |
+| LibreSprite | SDL, large C++ program | Runs in QRX OS One 64 with the PowerPC JIT behind the board door: its home screen after 10 minutes, the window as large as the screen (`docs/qrxos4-desktop-libresprite.png`) |
+| 7-Zip 26.06 with UI | newlib, ReAction | Runs on the desktop and lists an archive (`docs/qrxos4-desktop-7zip.png`): its GUI starts itself as the worker through dos SystemTagList, which QRXOS4 now runs (an AmigaOS 4 program through QRXOS4, SYS_Output as the worker's output file, `qrx_os4_system.c`); newlib's wide characters (wmemcpy, wcstombs, mbstowcs...), isatty, sysconf; unknown volumes like T: are the system's own in QRX OS One |
+| AmiArcadia 37.0 | ReAction, emulator | The Aminet archive (misc/emu/AmiArcadia-OS4.lha, with its data) runs on the desktop: main window and "Tip of the Day" (`docs/qrxos4-desktop-amiarcadia.png`); intuition GetDefaultPubScreen, exec GetHead/GetTail/GetSucc/GetPred and DeletePort, newlib strlwr/strupr added |
+| The Battle for Wesnoth | SDL 3, C++ | In QRX OS One 64 (with `--nosound`; its SDL audio thread otherwise mixes without pause) it finds its data and gets to its window: SDL asks for a borderless 1024x768 window on its own screen (WA_CustomScreen), which AROS refuses (open). It needed AmiSSL 5, iconv, random state, fstat, pixman-1/clib4 in LIBS: and "PROGDIR:/name" read as PROGDIR:name |
+| Video Vortex 2.0 | Hollywood, MUI Royale, hURL | Runs on the desktop with its MUI Royale window (`docs/qrxos4-desktop-videovortex.png`): Hollywood's linked plugins load through elf.library from memory; it then reports no internet connection, because this environment resolves no host names (no DNS, DNS over HTTPS refused) |
+| Installer LG | MUI | Runs on the desktop: its Zune window with the radio buttons and Proceed/Abort (`docs/qrxos4-desktop-installerlg.png`) |
+| Accord 1.1.3 | MUI, Discord client, libcurl/OpenSSL built in | Runs on the desktop to its login window (`docs/qrxos4-desktop-accord.png`); logging in needs Discord's servers by name (no DNS here) |
+| LumiGram 0.4 | MUI, Telegram client (MTProto) | Runs on the desktop to its splash and main window (`docs/qrxos4-desktop-lumigram.png`); since its network thread works it connects to Telegram (149.154.167.51:443) and sends its first request, which gets no answer in this environment, and then the program crashes on a NULL pointer (open; the same on the Aminet archive) |
+| Vault 1.30 | Hollywood, RapaGUI (MUI), 17 linked plugins | All plugins load (elf.library from memory, 64 images), Zune's Listtree/NListtree/Busy are built; then a native crash at window build (address error in a module loaded before QRXOS4), open |
+| Amelinium 1.9.0 | browser, AmiSSL | Runs in QRX OS One 64 and loads a page over HTTPS with AmiSSL 6.1 (see below); on the host it stops at the screen mode requester (no asl.library there) |
+| webp.datatype, ODFileSystem | datatype, file system | Not programs; QRXOS4 loads neither datatypes nor file systems |
+| clib4 2.5, pixman | shared libraries | Used for WebKitty and the tests (`LIBS:`) |
+
+What it took: dos DateToStr, intuition DoGadgetMethodA for ReAction objects, listbrowser columns
+in the SDK's packed `struct ColumnInfo` (10 bytes), LBNCA_CopyText before LBNCA_Text, list
+entries drawn without key marks ('_' is a letter there), buttons showing the text of their
+GA_Image label.image (AmiCommander builds its buttons that way when it finds AISS pictures), and
+directory listings of a volume root under AROS ("SYS:/name" is the parent of SYS: there, so every
+entry was skipped).
+
+### AmiSSL 6.1 and window frames (2026-12-01)
+
+AmiSSL 6.1 for AmigaOS 4 (OS4Depot `library/misc/amissl.lha`) loads: put `amisslmaster.library`
+in `LIBS:` and `amissl_v41x.library` in `LIBS:AmiSSL/`. Amelinium 1.9.0 (the browser of the
+amiga-news.de list) fetches a page over HTTPS with it in QRX OS One 64: the TLS connection to a
+local test server with its own certificate (this environment reaches the internet only through a
+proxy), the page and its favicon request arrive, the tab shows the page's title and the status
+"Done" (`docs/qrxos4-desktop-amelinium-https.png`). The page itself is not drawn yet: Amelinium's
+drawing needs graphics functions QRXMorphOS lacks (BltTemplate, SetSoftStyle...). What AmiSSL needed:
+
+- the AmigaOS base-relative relocations R_PPC_AMIGAOS_BREL* (210-213): relative to the data
+  segment, so unchanged when the whole image moves;
+- a library's own drawer for its files ("AmiSSL/amissl_v41x.library" is found in `LIBS:AmiSSL`);
+- a seglist for CLT_InitFunc (amisslmaster skips its setup for a 0 one, which is what a
+  CreateLibrary copy gets), struct ExtendedLibrary after every base (MainIFace at +32), and the
+  interfaces' EnvironmentVector (r2 for `-mbaserel` code) at the start of the data segment;
+- exec CreateLibrary(Tags): AmiSSL gives every opener its own library base, and OpenLibrary now
+  returns what the library's Open returns (it was always the first base);
+- elf.library OpenElf, CopyDataSegment and FreeDataSegmentCopy and dos GetSegListInfo(Tags) with
+  GSLI_ElfHandle: each opener gets a copy of the data segment;
+- exec IsNative for code in every loaded image (AmiSSL runs callbacks it takes for 68k code
+  through Emulate), utility SNPrintf/VSNPrintf/ASPrintf/VASPrintf, dos FOpen/FClose/FOpenFromLock.
+
+ReAction windows now have their frame: window.class kept the program's WA_ tags (title, drag
+bar, close, depth and size gadgets) only as a pointer to the tag list, which was never set, so
+OpenWindowTagList got none of them. The taskbar shows the windows' titles now
+(`docs/qrxos4-desktop-frames.png`).
+
+OpenD2K and Dune 2000 data: OpenD2K has no support for the 1998 demo; it takes the "Dune 2000
+Gruntmods Edition" installer, an installed "Dune 2000" folder or a PS1 disc image. The installer
+is on gruntmods.com, which this environment's network does not reach.
+
+### MUI on Zune (2026-12-01/02)
+
+In QRX OS One 64 the MUI calls of AmigaOS 4 programs go to QRXMorphOS' MUI bridge
+(`qrx_mos_mui.c`), which puts them on Zune, AROS' MUI (`qrx_os4_boopsi.c`, `#ifdef __AROS__`):
+
+- IMUIMaster's slots (the AmigaOS 4 MUI SDK: Obtain, Release, Expunge, Clone, then muimaster's
+  vectors in order, each with its varargs twin) call muimaster's vectors of QRXMorphOS.
+- IDoMethod(A), IDoSuperMethod(A), ICoerceMethod(A), DoGadgetMethodA, SetAttrs(A),
+  SetGadgetAttrs(A), GetAttr and NewObject(A) on Zune's proxies and on the program's MUI classes
+  go to the bridge's dispatcher; NextObject walks guest lists. The program's classes keep their
+  PowerPC dispatcher.
+- MUIO_MenustripNM is built from the NewMenu array (separators too, now that the bridge passes
+  NM_BARLABEL through).
+- DoSuperNew (a dispatcher's OM_NEW with its own tags in front): Zune's OM_NEW goes on and the
+  dispatcher's own tags follow as an OM_SET; a window's root object comes that way. Init-only
+  attributes (MUIA_Listview_List) need the bridge to take the new message (asked).
+- List hooks given as attributes (Display, Construct, Destruct, Compare...) are the bridge's
+  (a767cc0).
+
+What made the windows appear:
+
+- The kickstart built with the m68k64 STACKED patch (BOOPSI messages with 8-byte method IDs):
+  the prebuilt one of 2026-11-30 lacks it, and every Zune object failed or crashed with it.
+- Zune's classes outside muimaster.library (`build-linux.sh`: Balance, Virtgroup, Dtpic,
+  NList, NListtree, Listtree, Busy...), coolimages.library, LIBS: with SYS:Classes.
+- An AmigaOS 4 program's main code runs at depth 1 below QRXOS4's newlib start: Wait,
+  WaitPort and qrx_mos_can_block count that depth (otherwise Wait returned CTRL-C at once and
+  a waiting socket call stopped every task).
+- QRXOS4 runs on its own 8 MB stack under AROS (Zune, the bridge and the PowerPC dispatchers
+  call each other many levels deep).
+
+Network: newlib's socket functions (socket, connect, select, send/recv, getaddrinfo...) go to
+the bsdsocket bridge; on QRX OS One 64 the bridge now sets sockets non-blocking with
+bsdsocket's own FIONBIO (AROS m68k64's header makes it 0x8008667E, which QRXHostSocket refused,
+and with a 64-bit long), polls a connect in progress with bsdsocket's fd set and time-out, and
+reads with recv when no address is wanted (QRXHostSocket's recvfrom brought no TCP data).
+`AmiSSL:` is assigned to SYS:AmiSSL (certificates) when it is there.
+
+### mesa.library on the GL door; Mupen64Plus with homebrew ROMs (2026-12-02)
+
+OS4Depot's mesa.library 1.2 only runs on a Radeon (ogles2.library, warp3dnova.library). In QRX
+OS One 64 QRXOS4 answers `OpenLibrary("mesa.library")` itself when the board has its GL door
+(`qrx_os4_mesa.c`): MesaIFace's drawable, context and swap slots are QRXOS4's, every GL slot goes
+to the door's `qgl_*` function of the same name (`gen_os4_mesa.py` makes the table from the Mesa
+SDK's `interfaces/mesa.h` and the door's prototypes: 1059 of 1315 slots; the SDK is not in the
+repository, so `os4gen/qrx_os4_mesa_gen.h` is generated, not committed). A swap reads the frame
+back and writes it into the window with WritePixelArray. `QRX_OS4_MESADEBUG` logs drawables,
+contexts and every hundredth frame with the frames per second.
+
+Mupen64Plus 2.6 (OS4Depot, the AmigaOS 4 port, plugins linked in) with PeterLemon's N64 test
+ROMs (github.com/PeterLemon/N64):
+
+- `Mandelbrot32BPP320X240`: the CPU computes the fractal with the FPU into the frame buffer.
+  With Glide64mk2 it is drawn (docs/qrxos4-desktop-mupen64plus-mandelbrot.png, the same picture
+  as the ROM's reference PNG): during the computation the N64 runs at 24.6 vertical interrupts a
+  second (41 % of real time) with the dynarec on the PowerPC door's JIT, then at the 60 of the
+  speed limiter. Rice shows only its "Started" message: it does not show what the CPU writes into
+  the frame buffer.
+- The ROM writes its frame buffer address as `$A0100000` (KSEG1) into VI_ORIGIN. Mupen64Plus'
+  core keeps that, and Glide64mk2's drawViRegBG reads RDRAM + 0xA0100000: a memory fault
+  (in Mupen64Plus itself, on any system). The test copy `MandelbrotVI.n64` writes `$00100000`
+  (the same frame buffer on the hardware) and has its header CRC computed again (CIC 6102):
+  without that the boot code's checksum loop runs for ever, which looks like a hung core.
+- `Cube`: the ROM gives the RDP its command lists with KSEG1 addresses in DPC_START/END too;
+  Glide64mk2's ProcessRDPList (and Rice's RDP_DLParser_Process) add them to RDRAM unmasked and
+  fault, again in Mupen64Plus itself.
+- The start sometimes stopped at "Initializing SDL audio subsystem": SDL's audio thread waited in
+  WaitIO for an ahi.device request. In a headless run (`qrx_ec64_run` without `--audio-wav`) no
+  one emptied the board's sound ring, so once it was full no request was replied. The headless
+  engine now drains the ring at 48 kHz into nothing, as a sound card would.
+
+Tools that found it: `QRX_MOS_FAULTDUMP` (registers and code around a memory fault),
+`QRX_MOS_SAMPLEDUMP="A[/o...]:N,..."` with `--sample` (registers and guest memory at each sample;
+`rN` is a register, each `/o` follows a pointer), and `QRX_MOS_SCHEDDEBUG` (now also the tasks'
+pc and lr, and every 500000 runs the state of all tasks).
+
+### Mupen64Plus with a 3D homebrew game: goose64, 5 to 27 frames a second (2026-12-02)
+
+goose64 (github.com/jsdf/goose64: a demake of Untitled Goose Game, libultra and NuSystem, the
+F3DEX2 microcode, so the HLE plugins draw it) runs in Mupen64Plus (AmigaOS 4) on QRX OS One 64
+with Glide64mk2 on QRXOS4's mesa.library (docs/qrxos4-desktop-mupen64plus-goose64.png). It began
+at 5.3 frames a second; the 68100EC64 profile (`qrx_ec64_run --profile`) showed only a quarter of
+the time in the PowerPC code, the rest in the way calls left it. Step by step (frames a second as
+`QRX_OS4_MESADEBUG` counts them):
+
+| change | fps |
+|---|---|
+| start | 5.3 |
+| newlib.library calls: the name from a table by slot (not a search of 907), `IS()` compares two characters before a strcmp (about 200 strcmps into AROS' C library a call before) | 6.1 |
+| the door's host answers memcpy, memmove, memset, memcmp, strlen, strcmp, strncmp, strchr, strrchr, strcpy, sqrt(f), floor(f), ceil(f) itself (`qrx_mos_fast.h`, `QRX_OS4_NOFASTNL` off) | 8.3 |
+| the door's host writes the GL calls that only put scalars into the GL stream itself, big-endian at `qgl_cur` (466 of 1315 slots, the table from `gen_os4_mesa.py`; `QRX_OS4_NOFASTGL` off) | 11 |
+| `qrx_mos_now_ms` from the board's microsecond clock (gettimeofday went through timer.device); glGetUniformLocation answers kept until the program is linked again or deleted | 13.7 |
+| WaitIO/DoIO on ahi.device use up the port's signal, as WaitIO on the timer did: a signal left from an earlier reply woke SDL's audio thread at once, again and again (a million task switches) | 19.5 |
+| a time slice behind the door is 200000 instructions, not 20000 (a tenth of a millisecond there; every slice end ran the scheduler, the timers and the window pump) | 22 |
+| Glide64mk2's software depth buffer off (`--set "Video-Glide64mk2[fb_render]=0"`, a setting of the plugin: half of the PowerPC time was its Rasterize, which only games that read the depth buffer need) | 27 |
+
+`QRX_OS4_CALLSTAT` logs the most frequent interface calls every 2 million; `test_mos_fast.c` checks
+the newlib and GL answers of the host. The request block of the door grew (QRX_PPCD_SIZE 728,
+`QRX_MOS_FAST_MAGIC2`); an engine without it does no fast calls for such a guest at all.

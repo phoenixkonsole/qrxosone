@@ -1,0 +1,12 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/util/scoped_timer.cpp b/src/util/scoped_timer.cpp
+--- a/src/util/scoped_timer.cpp	2024-10-10 22:52:10.000000000 +0000
++++ b/src/util/scoped_timer.cpp	2026-11-29 14:20:56.099202027 +0000
+@@ -111,7 +111,7 @@
+ }
+ 
+ void scoped_timer::initialize() {
+-#ifndef _WINDOWS
++#if !defined(_WINDOWS) && !defined(__AROS__)  // AROS: no fork(), nothing to clean up in a child
+     static bool pthread_atfork_set = false;
+     if (!pthread_atfork_set) {
+         pthread_atfork(finalize, nullptr, nullptr);

@@ -292,7 +292,7 @@ static void test_loop(void)
         0x7C8903A6u, /* mtctr r4 */
         0x7C632214u, /* add r3,r3,r4 */
         0x3884FFFFu, /* addi r4,r4,-1 */
-        0x42003FF8u, /* bdnz loop */
+        0x4200FFF8u, /* bdnz loop */
         0x38C02000u, /* li r6,0x2000 */
         0x90660000u, /* stw r3,0(r6) */
         0x44000002u  /* sc */
@@ -329,6 +329,47 @@ static void test_compare_branch(void)
     expect_u32("branch cr", (ppc.cpu.cr >> 28) & 0xFu, 2);
     expect_u32("branch mem0", get32(DATA_BASE), 2);
     report("compare_branch", before);
+}
+
+/* bc with displacements beyond 8 KB, forward and backward: BD's sign is
+ * bit 15 of the 16-bit field */
+static void test_far_branch(void)
+{
+    static uint32_t code[0x1400];
+    unsigned before = failures, i;
+    for (i = 0; i < sizeof(code) / sizeof(code[0]); i++)
+        code[i] = 0x60000000u;            /* nop */
+    code[0] = 0x38600000u;                /* li r3,0 */
+    code[1] = 0x2C030000u;                /* cmpwi r3,0 */
+    code[2] = 0x41823000u;                /* beq +0x3000 -> word 2 + 0xC00 */
+    code[3] = 0x44000002u;                /* sc (wrong way) */
+    code[0xC02] = 0x38600001u;            /* li r3,1 */
+    code[0xC03] = 0x2C030001u;            /* cmpwi r3,1 */
+    code[0xC04] = 0x4182D000u;            /* beq -0x3000 -> word 0xC04 - 0xC00 = 4 */
+    code[0xC05] = 0x44000002u;            /* sc (wrong way) */
+    code[4] = 0x38800002u;                /* li r4,2 */
+    code[5] = 0x44000002u;                /* sc */
+    expect_status("far_branch", start(code, sizeof(code) / sizeof(code[0])), QRX_PPC_TRAP);
+    expect_u32("far_branch r3", ppc.cpu.gpr[3], 1);
+    expect_u32("far_branch r4", ppc.cpu.gpr[4], 2);
+    report("far_branch", before);
+}
+
+static void test_add_overflow(void)
+{
+    static const uint32_t code[] = {
+        0x3CA07FFFu, /* lis r5,0x7fff */
+        0x60A5FFFFu, /* ori r5,r5,0xffff */
+        0x38C00001u, /* li r6,1 */
+        0x7C653615u, /* addo. r3,r5,r6 */
+        0x44000002u  /* sc */
+    };
+    unsigned before = failures;
+    expect_status("addo", start(code, 5), QRX_PPC_TRAP);
+    expect_u32("addo r3", ppc.cpu.gpr[3], 0x80000000u);
+    expect_u32("addo xer ov/so", ppc.cpu.xer & 0xC0000000u, 0xC0000000u);
+    expect_u32("addo cr0", ppc.cpu.cr >> 28, 0x9u);
+    report("add_overflow", before);
 }
 
 static void test_compare_cr(void)
@@ -454,7 +495,7 @@ static void test_logical_cr(void)
     static const uint32_t code[] = {
         0x386000F0u, /* li r3,0xF0 */
         0x3880000Fu, /* li r4,0x0F */
-        0x7CA32378u, /* or r5,r3,r4 */
+        0x7C652378u, /* or r5,r3,r4 (rS=3, rA=5, rB=4) */
         0x70A600FFu, /* andi. r6,r5,0xFF */
         0x41820008u, /* beq +8 */
         0x38E00001u, /* li r7,1 (skipped) */
@@ -697,10 +738,10 @@ static uint32_t fuzz_cr0_insn(uint32_t *state, uint32_t addr_reg)
         return 0x7C000214u | (rt << 21) | (ra << 16) | (rb << 11) | 1u;
     case 3: /* subf. */
         return 0x7C000050u | (rt << 21) | (ra << 16) | (rb << 11) | 1u;
-    case 4: /* and. */
-        return 0x7C000038u | (rt << 21) | (ra << 16) | (rb << 11) | 1u;
+    case 4: /* and. rt,ra,rb: rA field is the destination */
+        return 0x7C000038u | (ra << 21) | (rt << 16) | (rb << 11) | 1u;
     default: /* xor. */
-        return 0x7C000278u | (rt << 21) | (ra << 16) | (rb << 11) | 1u;
+        return 0x7C000278u | (ra << 21) | (rt << 16) | (rb << 11) | 1u;
     }
 }
 
@@ -1191,7 +1232,7 @@ static void test_jit_branch(void)
         0x38800003u, /* li r4,3 */
         0x7C8903A6u, /* mtctr r4 */
         0x38630001u, /* addi r3,r3,1 */
-        0x42003FFCu, /* bdnz loop */
+        0x4200FFFCu, /* bdnz loop */
         0x38C02000u, /* li r6,0x2000 */
         0x90660000u, /* stw r3,0(r6) */
         0x44000002u  /* sc */
@@ -1233,7 +1274,7 @@ static void test_jit_branch(void)
     expect_u32("jit_branch_ctr r3", ppc.cpu.gpr[3], 3);
     expect_u32("jit_branch_ctr ctr", ppc.cpu.ctr, 0);
     expect_u32("jit_branch_ctr mem", get32(DATA_BASE), 3);
-    expect_jit_source("jit_branch_ctr", 0x42003FFCu);
+    expect_jit_source("jit_branch_ctr", 0x4200FFFCu);
     report("jit_branch", before);
 }
 
@@ -6643,6 +6684,8 @@ int main(void)
     test_arithmetic();
     test_loop();
     test_compare_branch();
+    test_far_branch();
+    test_add_overflow();
     test_compare_cr();
     test_load_store();
     test_mul_div();

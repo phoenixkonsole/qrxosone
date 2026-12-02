@@ -1,3 +1,6 @@
+#include <stdio.h>
+#include <sys/time.h>
+#include <stdlib.h>
 /*
  * QRXPPC - portable PPC32 interpreter core (P1.3 reference).
  *
@@ -10,6 +13,7 @@
 #include "qrx_ppc.h"
 #include "qrx_ppc_fpu.h"
 
+#include <math.h>
 #include <string.h>
 
 #define XER_SO 0x80000000u
@@ -32,11 +36,51 @@ static int mem_allowed(qrx_ppc_t *p, uint32_t addr, uint32_t bytes,
                        unsigned access)
 {
     if (addr > p->mem.size || bytes > p->mem.size - addr ||
-        (p->access && !p->access(p->access_ctx, addr, bytes, access))) {
+        (p->access && !(p->access_floor && addr >= p->access_floor) &&
+         !p->access(p->access_ctx, addr, bytes, access))) {
         p->fault_addr = addr;
         return 0;
     }
     return 1;
+}
+
+/* Aligned big-endian words of guest memory: one load on a big-endian host
+ * (the 68k of QRX OS One), a load and a byte swap on a little-endian one. */
+static inline uint32_t be_ld32(const uint8_t *d)
+{
+    uint32_t v;
+    memcpy(&v, __builtin_assume_aligned(d, 4), 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    v = __builtin_bswap32(v);
+#endif
+    return v;
+}
+
+static inline uint32_t be_ld16(const uint8_t *d)
+{
+    uint16_t v;
+    memcpy(&v, __builtin_assume_aligned(d, 2), 2);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    v = __builtin_bswap16(v);
+#endif
+    return v;
+}
+
+static inline void be_st32(uint8_t *d, uint32_t v)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    v = __builtin_bswap32(v);
+#endif
+    memcpy(__builtin_assume_aligned(d, 4), &v, 4);
+}
+
+static inline void be_st16(uint8_t *d, uint32_t x)
+{
+    uint16_t v = (uint16_t)x;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    v = __builtin_bswap16(v);
+#endif
+    memcpy(__builtin_assume_aligned(d, 2), &v, 2);
 }
 
 static int mem_read(qrx_ppc_t *p, uint32_t addr, unsigned bytes, uint32_t *out)
@@ -48,8 +92,13 @@ static int mem_read(qrx_ppc_t *p, uint32_t addr, unsigned bytes, uint32_t *out)
         p->fault_addr = addr;
         return 0;
     }
-    for (i = 0; i < bytes; i++)
-        v = (v << 8) | p->mem.data[addr + i];
+    if (bytes == 4 && !(addr & 3u))
+        v = be_ld32(p->mem.data + addr);
+    else if (bytes == 2 && !(addr & 1u))
+        v = be_ld16(p->mem.data + addr);
+    else
+        for (i = 0; i < bytes; i++)
+            v = (v << 8) | p->mem.data[addr + i];
     *out = v;
     return 1;
 }
@@ -62,8 +111,13 @@ static int mem_write(qrx_ppc_t *p, uint32_t addr, unsigned bytes, uint32_t v)
         p->fault_addr = addr;
         return 0;
     }
-    for (i = 0; i < bytes; i++)
-        p->mem.data[addr + bytes - 1 - i] = (uint8_t)(v >> (i * 8));
+    if (bytes == 4 && !(addr & 3u))
+        be_st32(p->mem.data + addr, v);
+    else if (bytes == 2 && !(addr & 1u))
+        be_st16(p->mem.data + addr, v);
+    else
+        for (i = 0; i < bytes; i++)
+            p->mem.data[addr + bytes - 1 - i] = (uint8_t)(v >> (i * 8));
     return 1;
 }
 
@@ -166,7 +220,8 @@ static unsigned get_ca(const qrx_ppc_t *p)
 
 static void set_ov(qrx_ppc_t *p, int ov)
 {
-    p->cpu.xer = (p->cpu.xer & ~XER_OV) | (ov ? XER_OV : 0);
+    /* OV is set or cleared; SO is sticky (set with OV, cleared only by mtxer/mcrxr) */
+    p->cpu.xer = (p->cpu.xer & ~XER_OV) | (ov ? (XER_OV | XER_SO) : 0);
 }
 
 static uint32_t add_carry(uint32_t a, uint32_t b, uint32_t cin, unsigned *ca)
@@ -290,9 +345,9 @@ static void do_branch(qrx_ppc_t *p, uint32_t target, int link)
 
 /*
  * BO bit meanings used by the PowerPC bc/bclr/bcctr forms:
- *   0x10: decrement CTR
- *   0x08: branch if the selected CR bit is true (with 0x04)
- *   0x04: test CR
+ *   0x10: ignore the CR bit
+ *   0x08: branch if the selected CR bit is true
+ *   0x04: leave CTR alone (else decrement it)
  *   0x02: after decrementing, branch if CTR == 0
  * BO=20 is the unconditional form used by blr/bctr.
  */
@@ -301,14 +356,15 @@ static int branch_condition(qrx_ppc_t *p, unsigned bo, unsigned bi)
     int ctr_ok = 1;
     int cr_ok = 1;
 
-    if (bo == 20)
+    if ((bo & 0x14u) == 0x14u)
         return 1;
 
-    if (bo & 0x10u) {
+    /* BO0 (0x10) set: ignore the CR bit; BO2 (0x04) set: leave CTR alone. */
+    if (!(bo & 0x04u)) {
         p->cpu.ctr--;
         ctr_ok = (bo & 0x02u) ? (p->cpu.ctr == 0) : (p->cpu.ctr != 0);
     }
-    if (bo & 0x04u) {
+    if (!(bo & 0x10u)) {
         int bit = cr_bit(p->cpu.cr, bi);
         int want = (bo & 0x08u) ? 1 : 0;
         cr_ok = (bit == want);
@@ -324,6 +380,301 @@ static qrx_ppc_status_t fail_at(qrx_ppc_t *p, qrx_ppc_status_t status,
     return status;
 }
 
+/* ------------------------------------------------------------------------
+ * Forms added for compiled code (QRXMorphOS): CR logic, indexed and
+ * byte-reversed loads/stores, string moves, reservations, dcbz, MSR and
+ * the FP A-form arithmetic of both precisions.
+ */
+static qrx_ppc_status_t cr_form(qrx_ppc_t *p, uint32_t insn, unsigned xo,
+                                uint32_t pc0)
+{
+    unsigned bt = RT, ba = RA, bb = RB;
+    int a = cr_bit(p->cpu.cr, ba), b = cr_bit(p->cpu.cr, bb), r;
+
+    switch (xo) {
+    case 0: { /* mcrf */
+        unsigned d = (insn >> 23) & 7u, sfield = (insn >> 18) & 7u;
+        cr_set(p, d, (p->cpu.cr >> (28 - sfield * 4)) & 0xFu);
+        return QRX_PPC_OK;
+    }
+    case 150: /* isync */
+        return QRX_PPC_OK;
+    case 257: r = a & b; break;           /* crand */
+    case 129: r = a & !b; break;          /* crandc */
+    case 289: r = !(a ^ b); break;        /* creqv */
+    case 225: r = !(a & b); break;        /* crnand */
+    case 33:  r = !(a | b); break;        /* crnor */
+    case 449: r = a | b; break;           /* cror */
+    case 417: r = a | !b; break;          /* crorc */
+    case 193: r = a ^ b; break;           /* crxor */
+    default:
+        return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+    }
+    if (r)
+        p->cpu.cr |= 0x80000000u >> bt;
+    else
+        p->cpu.cr &= ~(0x80000000u >> bt);
+    return QRX_PPC_OK;
+}
+
+static uint32_t bswap32(uint32_t v)
+{
+    return (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24);
+}
+
+static qrx_ppc_status_t x_form_ext(qrx_ppc_t *p, uint32_t insn, unsigned xo,
+                                   uint32_t pc0)
+{
+    uint32_t base = RA ? p->cpu.gpr[RA] : 0u;
+    uint32_t ea = base + p->cpu.gpr[RB];
+    uint32_t v;
+    unsigned bytes = 0;
+    int store = 0, update = 0, sign = 0;
+
+    switch (xo) {
+    case 23:  bytes = 4; break;                         /* lwzx */
+    case 55:  bytes = 4; update = 1; break;             /* lwzux */
+    case 87:  bytes = 1; break;                         /* lbzx */
+    case 119: bytes = 1; update = 1; break;             /* lbzux */
+    case 279: bytes = 2; break;                         /* lhzx */
+    case 311: bytes = 2; update = 1; break;             /* lhzux */
+    case 343: bytes = 2; sign = 1; break;               /* lhax */
+    case 375: bytes = 2; sign = 1; update = 1; break;   /* lhaux */
+    case 151: bytes = 4; store = 1; break;              /* stwx */
+    case 183: bytes = 4; store = 1; update = 1; break;  /* stwux */
+    case 215: bytes = 1; store = 1; break;              /* stbx */
+    case 247: bytes = 1; store = 1; update = 1; break;  /* stbux */
+    case 407: bytes = 2; store = 1; break;              /* sthx */
+    case 439: bytes = 2; store = 1; update = 1; break;  /* sthux */
+    default: break;
+    }
+    if (bytes) {
+        if (update && RA == 0)
+            return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+        if (!p->real_hw &&
+            ((bytes == 4 && (ea & 3u)) || (bytes == 2 && (ea & 1u)))) {
+            p->fault_addr = ea;
+            return fail_at(p, QRX_PPC_FAULT, pc0);
+        }
+        if (store) {
+            if (!mem_write(p, ea, bytes, p->cpu.gpr[RS]))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+        } else {
+            if (!mem_read(p, ea, bytes, &v))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+            if (sign)
+                v = (uint32_t)(int32_t)(int16_t)v;
+            p->cpu.gpr[RT] = v;
+        }
+        if (update)
+            p->cpu.gpr[RA] = ea;
+        return QRX_PPC_OK;
+    }
+
+    switch (xo) {
+    case 534: /* lwbrx */
+        if (!mem_read(p, ea, 4, &v))
+            return fail_at(p, QRX_PPC_FAULT, pc0);
+        p->cpu.gpr[RT] = bswap32(v);
+        return QRX_PPC_OK;
+    case 790: /* lhbrx */
+        if (!mem_read(p, ea, 2, &v))
+            return fail_at(p, QRX_PPC_FAULT, pc0);
+        p->cpu.gpr[RT] = ((v & 0xFFu) << 8) | (v >> 8);
+        return QRX_PPC_OK;
+    case 662: /* stwbrx */
+        if (!mem_write(p, ea, 4, bswap32(p->cpu.gpr[RS])))
+            return fail_at(p, QRX_PPC_FAULT, pc0);
+        return QRX_PPC_OK;
+    case 918: /* sthbrx */
+        v = p->cpu.gpr[RS];
+        if (!mem_write(p, ea, 2, ((v & 0xFFu) << 8) | ((v >> 8) & 0xFFu)))
+            return fail_at(p, QRX_PPC_FAULT, pc0);
+        return QRX_PPC_OK;
+    case 20: /* lwarx */
+        if (!mem_read(p, ea, 4, &v))
+            return fail_at(p, QRX_PPC_FAULT, pc0);
+        p->cpu.gpr[RT] = v;
+        p->resv_addr = ea;
+        p->resv_valid = 1;
+        return QRX_PPC_OK;
+    case 150: { /* stwcx. */
+        unsigned so = (p->cpu.xer & XER_SO) ? 1u : 0u;
+        if (p->resv_valid && p->resv_addr == ea) {
+            if (!mem_write(p, ea, 4, p->cpu.gpr[RS]))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+            cr_set(p, 0, 2u | so);
+        } else {
+            cr_set(p, 0, so);
+        }
+        p->resv_valid = 0;
+        return QRX_PPC_OK;
+    }
+    case 1014: { /* dcbz: 32-byte cache line on the G4 */
+        uint32_t line = ea & ~31u, i;
+        for (i = 0; i < 32; i += 4)
+            if (!mem_write(p, line + i, 4, 0))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+        return QRX_PPC_OK;
+    }
+    case 597: /* lswi */
+    case 533: { /* lswx */
+        uint32_t n, i, reg = RT, addr;
+        if (xo == 597) {
+            n = RB ? RB : 32u;
+            addr = base;
+        } else {
+            n = p->cpu.xer & 0x7Fu;
+            addr = ea;
+        }
+        for (i = 0; i < n; i++) {
+            uint32_t byte;
+            if ((i & 3u) == 0)
+                p->cpu.gpr[reg] = 0;
+            if (!mem_read(p, addr + i, 1, &byte))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+            p->cpu.gpr[reg] |= byte << (24 - (i & 3u) * 8);
+            if ((i & 3u) == 3)
+                reg = (reg + 1u) & 31u;
+        }
+        return QRX_PPC_OK;
+    }
+    case 725: /* stswi */
+    case 661: { /* stswx */
+        uint32_t n, i, reg = RS, addr;
+        if (xo == 725) {
+            n = RB ? RB : 32u;
+            addr = base;
+        } else {
+            n = p->cpu.xer & 0x7Fu;
+            addr = ea;
+        }
+        for (i = 0; i < n; i++) {
+            if (!mem_write(p, addr + i, 1,
+                           (p->cpu.gpr[reg] >> (24 - (i & 3u) * 8)) & 0xFFu))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+            if ((i & 3u) == 3)
+                reg = (reg + 1u) & 31u;
+        }
+        return QRX_PPC_OK;
+    }
+    case 83: /* mfmsr */
+        p->cpu.gpr[RT] = p->cpu.msr;
+        return QRX_PPC_OK;
+    case 146: /* mtmsr */
+        p->cpu.msr = p->cpu.gpr[RS];
+        return QRX_PPC_OK;
+    case 512: { /* mcrxr */
+        cr_set(p, (insn >> 23) & 7u, p->cpu.xer >> 28);
+        p->cpu.xer &= 0x0FFFFFFFu;
+        return QRX_PPC_OK;
+    }
+    case 595: /* mfsr */
+    case 659: /* mfsrin */
+        p->cpu.gpr[RT] = 0;
+        return QRX_PPC_OK;
+    case 210: /* mtsr */
+    case 242: /* mtsrin */
+        return QRX_PPC_OK;
+    /* FP indexed loads and stores */
+    case 535: case 567: case 599: case 631:
+    case 663: case 695: case 727: case 759: case 983: {
+        int upd = (xo == 567 || xo == 631 || xo == 695 || xo == 759);
+        int st = (xo >= 663);
+        int dbl = (xo == 599 || xo == 631 || xo == 727 || xo == 759);
+        unsigned fr = RT;
+        if (upd && RA == 0)
+            return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+        if (!p->real_hw && (ea & 3u)) {
+            p->fault_addr = ea;
+            return fail_at(p, QRX_PPC_FAULT, pc0);
+        }
+        if (xo == 983) { /* stfiwx */
+            if (!mem_write(p, ea, 4, (uint32_t)p->cpu.fpr[fr]))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+            return QRX_PPC_OK;
+        }
+        if (!st) {
+            if (dbl) {
+                uint64_t u;
+                if (!mem_read64(p, ea, &u))
+                    return fail_at(p, QRX_PPC_FAULT, pc0);
+                p->cpu.fpr[fr] = u;
+            } else {
+                uint32_t u;
+                float f;
+                if (!mem_read(p, ea, 4, &u))
+                    return fail_at(p, QRX_PPC_FAULT, pc0);
+                memcpy(&f, &u, sizeof(f));
+                fpr_set_d(p, fr, (double)f);
+            }
+        } else if (dbl) {
+            if (!mem_write64(p, ea, p->cpu.fpr[fr]))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+        } else {
+            float f = (float)fpr_get_d(p, fr);
+            uint32_t u;
+            memcpy(&u, &f, sizeof(u));
+            if (!mem_write(p, ea, 4, u))
+                return fail_at(p, QRX_PPC_FAULT, pc0);
+        }
+        if (upd)
+            p->cpu.gpr[RA] = ea;
+        return QRX_PPC_OK;
+    }
+    default:
+        return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+    }
+}
+
+static uint64_t bits_of(double d)
+{
+    uint64_t u;
+    memcpy(&u, &d, sizeof(u));
+    return u;
+}
+
+/* A-form arithmetic: fdiv 18, fsub 20, fadd 21, fsqrt 22, fsel 23,
+ * fres 24, fmul 25, frsqrte 26, fmsub 28, fmadd 29, fnmsub 30, fnmadd 31.
+ * Single precision (opcode 59) rounds the result to single. */
+static qrx_ppc_status_t fp_aform(qrx_ppc_t *p, uint32_t insn, int single,
+                                 uint32_t pc0)
+{
+    unsigned xo = (insn >> 1) & 0x1Fu;
+    unsigned frt = RT, fra = RA, frb = RB, frc = (insn >> 6) & 0x1Fu;
+    uint64_t ua = p->cpu.fpr[fra], ub = p->cpu.fpr[frb], uc = p->cpu.fpr[frc];
+    double a = fpr_get_d(p, fra), b = fpr_get_d(p, frb), c = fpr_get_d(p, frc);
+    uint64_t result;
+
+    switch (xo) {
+    case 18: result = qrx_fp_div(p, ua, ub); break;
+    case 20: result = qrx_fp_add(p, ua, ub, 1); break;
+    case 21: result = qrx_fp_add(p, ua, ub, 0); break;
+    case 25: result = qrx_fp_mul(p, ua, uc); break;
+    case 22: result = bits_of(sqrt(b)); break;
+    case 23: /* fsel: frD = frA >= 0.0 ? frC : frB (no exceptions) */
+        p->cpu.fpr[frt] = (a >= 0.0) ? uc : ub;
+        if (insn & 1u)
+            cr_set(p, 1, p->cpu.fpscr >> 28);
+        return QRX_PPC_OK;
+    case 24: result = bits_of(1.0 / b); single = 1; break;
+    case 26: result = bits_of(1.0 / sqrt(b)); break;
+    case 28: result = bits_of(fma(a, c, -b)); break;
+    case 29: result = bits_of(fma(a, c, b)); break;
+    case 30: result = bits_of(-fma(a, c, -b)); break;
+    case 31: result = bits_of(-fma(a, c, b)); break;
+    default:
+        return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+    }
+    if (single)
+        result = qrx_fp_frsp(p, result);
+    p->cpu.fpr[frt] = result;
+    qrx_fp_class(p, result);
+    if (insn & 1u)
+        cr_set(p, 1, p->cpu.fpscr >> 28);
+    return QRX_PPC_OK;
+}
+
 qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
 {
     uint32_t insn;
@@ -336,10 +687,13 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
     if (!mem_allowed(p, pc0, 4u, QRX_PPC_ACCESS_EXEC))
         return fail_at(p, QRX_PPC_FAULT, pc0);
     /* An execute-only segment need not also have read permission. */
-    insn = ((uint32_t)p->mem.data[pc0] << 24) |
-           ((uint32_t)p->mem.data[pc0 + 1u] << 16) |
-           ((uint32_t)p->mem.data[pc0 + 2u] << 8) |
-           (uint32_t)p->mem.data[pc0 + 3u];
+    if (!(pc0 & 3u))
+        insn = be_ld32(p->mem.data + pc0);
+    else
+        insn = ((uint32_t)p->mem.data[pc0] << 24) |
+               ((uint32_t)p->mem.data[pc0 + 1u] << 16) |
+               ((uint32_t)p->mem.data[pc0 + 2u] << 8) |
+               (uint32_t)p->mem.data[pc0 + 3u];
 
     p->cpu.pc = pc0 + 4;
     op = insn >> 26;
@@ -409,8 +763,7 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
     case 12:
     case 13: {
         unsigned ca;
-        uint32_t base = RA ? p->cpu.gpr[RA] : 0u;
-        uint32_t r = add_carry(base, (uint32_t)SIMM, 0, &ca);
+        uint32_t r = add_carry(p->cpu.gpr[RA], (uint32_t)SIMM, 0, &ca);   /* no RA=0 rule */
         p->cpu.gpr[RT] = r;
         set_ca(p, ca);
         if (op == 13)
@@ -432,12 +785,17 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         int32_t disp = (int32_t)(insn & 0x0000FFFCu);
         uint32_t target;
 
-        if (disp & 0x00002000)
-            disp |= (int32_t)0xFFFFC000u;
+        /* BD is bits 16..29: the 16-bit field (insn & 0xFFFC) has its sign
+         * at 0x8000 (checking 0x2000 broke every branch beyond 8 KB) */
+        if (disp & 0x00008000)
+            disp |= (int32_t)0xFFFF0000u;
         target = (insn & 2u) ? (uint32_t)disp
                              : (uint32_t)((int32_t)pc0 + disp);
+        /* LK=1 sets LR whether or not the branch is taken */
+        if (insn & 1u)
+            p->cpu.lr = pc0 + 4u;
         if (branch_condition(p, bo, bi))
-            do_branch(p, target, (int)(insn & 1u));
+            p->cpu.pc = target;
         break;
     }
     /* sc */
@@ -465,14 +823,19 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         unsigned xo = (insn >> 1) & 0x3FFu;
         uint32_t target;
 
+        /* the target is read before LK changes LR (blrl), and LK=1 sets LR
+         * whether or not it branches.  Its two low bits are kept (a real
+         * CPU ignores them): QRXMorphOS' HLE call addresses use them. */
         if (xo == 16)
             target = p->cpu.lr;
         else if (xo == 528)
             target = p->cpu.ctr;
         else
-            return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+            return cr_form(p, insn, xo, pc0);
+        if (insn & 1u)
+            p->cpu.lr = pc0 + 4u;
         if (branch_condition(p, bo, bi))
-            do_branch(p, target, (int)(insn & 1u));
+            p->cpu.pc = target;
         break;
     }
     /* rlwimi */
@@ -559,7 +922,8 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
 
         if (update && RA == 0)
             return fail_at(p, QRX_PPC_FAULT, pc0);
-        if ((bytes == 4 && (ea & 3u)) || (bytes == 2 && (ea & 1u))) {
+        if (!p->real_hw &&
+            ((bytes == 4 && (ea & 3u)) || (bytes == 2 && (ea & 1u)))) {
             p->fault_addr = ea;
             return fail_at(p, QRX_PPC_FAULT, pc0);
         }
@@ -612,7 +976,7 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
 
         if (update && RA == 0)
             return fail_at(p, QRX_PPC_FAULT, pc0);
-        if (ea & 3u) {
+        if (!p->real_hw && (ea & 3u)) {
             p->fault_addr = ea;
             return fail_at(p, QRX_PPC_FAULT, pc0);
         }
@@ -651,8 +1015,22 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         unsigned xo = (insn >> 1) & 0x3FFu;
         uint32_t a = p->cpu.gpr[RA];
         uint32_t b = p->cpu.gpr[RB];
+        uint32_t s = p->cpu.gpr[RS];  /* source of logical/shift forms */
         uint32_t r = 0;
 
+        /* XO-form arithmetic with OE=1 (addo, subfo, mullwo, ...): bit 10
+         * is part of the 10-bit X-form field; the cases test OE themselves */
+        if (xo & 0x200u) {
+            switch (xo & 0x1FFu) {
+            case 8: case 10: case 40: case 104: case 136: case 138:
+            case 200: case 202: case 232: case 234: case 235: case 266:
+            case 459: case 491:
+                xo &= 0x1FFu;
+                break;
+            default:
+                break;
+            }
+        }
         switch (xo) {
         case 0: { /* cmp */
             unsigned field = (insn >> 23) & 7u;
@@ -707,10 +1085,10 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         case 19: /* mfcr */
             p->cpu.gpr[RT] = p->cpu.cr;
             break;
-        case 24: { /* slw */
-            unsigned sh = b & 31u;
-            r = sh ? (a << sh) : a;
-            p->cpu.gpr[RT] = r;
+        case 24: { /* slw: rA = rS << rB[26:31] */
+            unsigned sh = b & 63u;
+            r = (sh & 32u) ? 0u : (s << sh);
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
@@ -721,9 +1099,9 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 28: /* and */
-            r = a & b;
-            p->cpu.gpr[RT] = r;
+        case 28: /* and: rA = rS op rB */
+            r = s & b;
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
@@ -746,9 +1124,9 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
                 set_cr0_result(p, r);
             break;
         }
-        case 60: /* andc */
-            r = a & ~b;
-            p->cpu.gpr[RT] = r;
+        case 60: /* andc: rA = rS op rB */
+            r = s & ~b;
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
@@ -767,9 +1145,9 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
                 set_cr0_result(p, r);
             break;
         }
-        case 124: /* nor */
-            r = ~(a | b);
-            p->cpu.gpr[RT] = r;
+        case 124: /* nor: rA = rS op rB */
+            r = ~(s | b);
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
@@ -804,30 +1182,42 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
             }
             break;
         }
-        case 200: /* subfze */
-            r = ~a + get_ca(p);
+        case 200: { /* subfze: XER[CA] is the carry out */
+            unsigned ca;
+            r = add_carry(~a, 0u, get_ca(p), &ca);
+            set_ca(p, ca);
             p->cpu.gpr[RT] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 202: /* addze */
-            r = a + get_ca(p);
+        }
+        case 202: { /* addze: XER[CA] is the carry out */
+            unsigned ca;
+            r = add_carry(a, 0u, get_ca(p), &ca);
+            set_ca(p, ca);
             p->cpu.gpr[RT] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 232: /* subfme */
-            r = ~a + get_ca(p) - 1u;
+        }
+        case 232: { /* subfme: XER[CA] is the carry out */
+            unsigned ca;
+            r = add_carry(~a, 0xFFFFFFFFu, get_ca(p), &ca);
+            set_ca(p, ca);
             p->cpu.gpr[RT] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 234: /* addme */
-            r = a + get_ca(p) - 1u;
+        }
+        case 234: { /* addme: XER[CA] is the carry out */
+            unsigned ca;
+            r = add_carry(a, 0xFFFFFFFFu, get_ca(p), &ca);
+            set_ca(p, ca);
             p->cpu.gpr[RT] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
+        }
         case 235: { /* mullw */
             int64_t prod = (int64_t)(int32_t)a * (int32_t)b;
             r = (uint32_t)prod;
@@ -847,15 +1237,15 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
                 set_cr0_result(p, r);
             break;
         }
-        case 284: /* eqv */
-            r = ~(a ^ b);
-            p->cpu.gpr[RT] = r;
+        case 284: /* eqv: rA = rS op rB */
+            r = ~(s ^ b);
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 316: /* xor */
-            r = a ^ b;
-            p->cpu.gpr[RT] = r;
+        case 316: /* xor: rA = rS op rB */
+            r = s ^ b;
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
@@ -865,25 +1255,29 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
             p->cpu.gpr[RT] = spr_get(p, spr);
             break;
         }
-        case 371: /* mftb */
-            p->cpu.gpr[RT] = 0; /* no time-base device in the reference core */
+        case 371: { /* mftb (TBL 268, TBU 269) */
+            uint32_t tbr = ((insn >> 16) & 0x1Fu) | ((insn >> 6) & 0x3E0u);
+            /* real_hw: the time base runs at QRX_PPC_TB_HZ of host time */
+            uint64_t tb = p->real_hw ? qrx_ppc_host_tb() : 0u;
+            p->cpu.gpr[RT] = tbr == 269u ? (uint32_t)(tb >> 32) : (uint32_t)tb;
             break;
-        case 412: /* orc */
-            r = a | ~b;
-            p->cpu.gpr[RT] = r;
+        }
+        case 412: /* orc: rA = rS op rB */
+            r = s | ~b;
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        case 444: /* or */
-            r = a | b;
-            p->cpu.gpr[RT] = r;
+        case 444: /* or: rA = rS op rB */
+            r = s | b;
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
         case 459: { /* divwu */
-            if (b == 0)
+            if (b == 0 && !p->real_hw)
                 return fail_at(p, QRX_PPC_FAULT, pc0);
-            r = a / b;
+            r = b ? a / b : 0u;
             p->cpu.gpr[RT] = r;
             if (OE)
                 set_ov(p, 0);
@@ -897,9 +1291,9 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
             spr_set(p, spr, p->cpu.gpr[RS]);
             break;
         }
-        case 476: /* nand */
-            r = ~(a & b);
-            p->cpu.gpr[RT] = r;
+        case 476: /* nand: rA = rS op rB */
+            r = ~(s & b);
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
@@ -908,9 +1302,12 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
             int32_t sb = (int32_t)b;
             int ov = 0;
 
-            if (sb == 0)
+            if (sb == 0 && !p->real_hw)
                 return fail_at(p, QRX_PPC_FAULT, pc0);
-            if (sa == INT32_MIN && sb == -1) {
+            if (sb == 0) {
+                r = 0u;
+                ov = 1;
+            } else if (sa == INT32_MIN && sb == -1) {
                 r = (uint32_t)INT32_MIN;
                 ov = 1;
             } else {
@@ -924,52 +1321,70 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
             break;
         }
         case 536: { /* srw */
-            unsigned sh = b & 31u;
-            r = sh ? (a >> sh) : a;
-            p->cpu.gpr[RT] = r;
+            unsigned sh = b & 63u;
+            r = (sh & 32u) ? 0u : (s >> sh);
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
         }
-        case 150: /* isync */
         case 598: /* sync */
         case 854: /* eieio */
+        case 54:  /* dcbst */
+        case 86:  /* dcbf */
+        case 246: /* dcbtst */
+        case 278: /* dcbt */
+        case 470: /* dcbi */
+        case 758: /* dcba */
+        case 982: /* icbi */
+        case 306: /* tlbie */
+        case 566: /* tlbsync */
+        case 342: /* dst (AltiVec stream hint) */
+        case 374: /* dstst */
+        case 822: /* dss */
             break;
-        case 792: { /* sraw */
-            unsigned sh = b & 31u;
-            r = sh ? (uint32_t)((int32_t)a >> sh) : a;
-            if (sh)
-                set_ca(p, (a >> (sh - 1)) & 1u);
-            p->cpu.gpr[RT] = r;
+        default: {
+            qrx_ppc_status_t xs = x_form_ext(p, insn, xo, pc0);
+            if (xs != QRX_PPC_OK)
+                return xs;
+            break;
+        }
+        case 792: { /* sraw: CA = negative and 1-bits shifted out */
+            unsigned sh = b & 63u;
+            if (sh & 32u) {
+                r = (uint32_t)((int32_t)s >> 31);
+                set_ca(p, s >> 31);
+            } else {
+                r = sh ? (uint32_t)((int32_t)s >> sh) : s;
+                set_ca(p, sh && (s & 0x80000000u) && (s & ((1u << sh) - 1u)));
+            }
+            p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
         }
         case 824: { /* srawi */
             unsigned sh = SH;
-            int32_t sa = (int32_t)a;
-            r = sh ? (uint32_t)(sa >> sh) : a;
-            if (sh)
-                set_ca(p, (a >> (sh - 1)) & 1u);
+            int32_t sa = (int32_t)s;
+            r = sh ? (uint32_t)(sa >> sh) : s;
+            set_ca(p, sh && sa < 0 && (s & ((1u << sh) - 1u)));
             p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
         }
         case 922: /* extsh */
-            r = (uint32_t)(int32_t)(int16_t)a;
+            r = (uint32_t)(int32_t)(int16_t)s;
             p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
         case 954: /* extsb */
-            r = (uint32_t)(int32_t)(int8_t)a;
+            r = (uint32_t)(int32_t)(int8_t)s;
             p->cpu.gpr[RA] = r;
             if (RC)
                 set_cr0_result(p, r);
             break;
-        default:
-            return fail_at(p, QRX_PPC_ILLEGAL, pc0);
         }
         break;
     }
@@ -977,28 +1392,33 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
      * the same XO values in this reference core and are currently evaluated
      * in double precision. */
     case 59: {
-        unsigned xo = (insn >> 1) & 0x1Fu;
-        unsigned frt = RT;
-        unsigned fra = RA;
-        unsigned frb = RB;
-        unsigned frc = (insn >> 6) & 0x1Fu;
-        uint64_t ua = p->cpu.fpr[fra];
-        uint64_t ub = p->cpu.fpr[frb];
-        uint64_t result;
-
-        switch (xo) {
-        case 18: result = qrx_fp_div(p, ua, ub); break;
-        case 20: result = qrx_fp_add(p, ua, ub, 1); break;
-        case 21: result = qrx_fp_add(p, ua, ub, 0); break;
-        case 23: /* fsel: select on the sign bit of FRC */
-            result = (p->cpu.fpr[frc] & 0x8000000000000000ull) ? ub : ua;
+        /* Single-precision A-form; real_hw rounds to single, the strict
+         * reference mode keeps the historical double-precision result. */
+        qrx_ppc_status_t fs;
+        if (!p->real_hw) {
+            unsigned xo = (insn >> 1) & 0x1Fu;
+            unsigned frt = RT;
+            uint64_t ua = p->cpu.fpr[RA];
+            uint64_t ub = p->cpu.fpr[RB];
+            uint64_t result;
+            switch (xo) {
+            case 18: result = qrx_fp_div(p, ua, ub); break;
+            case 20: result = qrx_fp_add(p, ua, ub, 1); break;
+            case 21: result = qrx_fp_add(p, ua, ub, 0); break;
+            case 23: /* fsel: select on the sign bit of FRC */
+                result = (p->cpu.fpr[(insn >> 6) & 0x1Fu] & 0x8000000000000000ull) ? ub : ua;
+                break;
+            case 25: result = qrx_fp_mul(p, ua, ub); break;
+            default:
+                return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+            }
+            p->cpu.fpr[frt] = result;
+            qrx_fp_class(p, result);
             break;
-        case 25: result = qrx_fp_mul(p, ua, ub); break;
-        default:
-            return fail_at(p, QRX_PPC_ILLEGAL, pc0);
         }
-        p->cpu.fpr[frt] = result;
-        qrx_fp_class(p, result);
+        fs = fp_aform(p, insn, 1, pc0);
+        if (fs != QRX_PPC_OK)
+            return fs;
         break;
     }
     /* Floating-point X-form */
@@ -1010,6 +1430,12 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         uint64_t ua = p->cpu.fpr[fra];
         uint64_t ub = p->cpu.fpr[frb];
 
+        if ((xo & 0x1Fu) >= 18u) {
+            qrx_ppc_status_t fs = fp_aform(p, insn, 0, pc0);
+            if (fs != QRX_PPC_OK)
+                return fs;
+            break;
+        }
         switch (xo) {
         case 0: /* fcmpu */
             qrx_fp_compare(p, (insn >> 23) & 7u, ua, ub, 0);
@@ -1048,9 +1474,30 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         case 711: /* mtfsf; FM selects 4-bit FPSCR fields */
             qrx_fp_mtfsf(p, p->cpu.fpr[frb], (insn >> 17) & 0xFFu);
             break;
+        case 38: /* mtfsb1 */
+            p->cpu.fpscr |= 0x80000000u >> frt;
+            break;
+        case 70: /* mtfsb0 */
+            p->cpu.fpscr &= ~(0x80000000u >> frt);
+            break;
+        case 134: { /* mtfsfi */
+            unsigned field = (insn >> 23) & 7u, sh = 28u - field * 4u;
+            p->cpu.fpscr = (p->cpu.fpscr & ~(0xFu << sh)) |
+                           (((insn >> 12) & 0xFu) << sh);
+            break;
+        }
+        case 64: { /* mcrfs: copy a field, clear its exception bits */
+            unsigned d = (insn >> 23) & 7u, sfield = (insn >> 18) & 7u;
+            unsigned sh = 28u - sfield * 4u;
+            cr_set(p, d, (p->cpu.fpscr >> sh) & 0xFu);
+            p->cpu.fpscr &= ~((0xFu << sh) & 0x9FF80700u);
+            break;
+        }
         default:
             return fail_at(p, QRX_PPC_ILLEGAL, pc0);
         }
+        if (p->real_hw && (insn & 1u))
+            cr_set(p, 1, p->cpu.fpscr >> 28);
         break;
     }
 
@@ -1070,6 +1517,40 @@ void qrx_ppc_init(qrx_ppc_t *p, uint8_t *mem, uint32_t size)
     p->status = QRX_PPC_OK;
 }
 
+#ifdef QRX_PPC_DEBUG
+struct qrx_ppc_ring_ent { uint32_t pc, r[32]; };
+static struct qrx_ppc_ring_ent qrx_ppc_ring[1u << 20];
+static uint32_t qrx_ppc_ring_pos;
+#include <string.h>
+void qrx_ppc_dump_ring(unsigned n)
+{
+    unsigned i;
+    if (n > (1u << 20))
+        n = 1u << 20;
+    for (i = n; i > 0; i--) {
+        struct qrx_ppc_ring_ent *e = &qrx_ppc_ring[(qrx_ppc_ring_pos - i) & 0xFFFFFu];
+        fprintf(stderr, "RING %08x r3=%08x r4=%08x r5=%08x r6=%08x r9=%08x r10=%08x r26=%08x r27=%08x r28=%08x r29=%08x r30=%08x r31=%08x\n",
+                e->pc, e->r[3], e->r[4], e->r[5], e->r[6], e->r[9], e->r[10], e->r[26], e->r[27], e->r[28], e->r[29], e->r[30], e->r[31]);
+    }
+}
+#endif
+
+int64_t qrx_ppc_tb_offset;
+
+uint64_t qrx_ppc_host_tb(void)
+{
+    static uint64_t last;
+    struct timeval tv;
+    uint64_t t;
+    gettimeofday(&tv, NULL);
+    t = ((uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec) * (QRX_PPC_TB_HZ / 1000000u) +
+        (uint64_t)qrx_ppc_tb_offset;
+    if (t <= last)
+        t = last + 1;   /* never backwards, never the same twice */
+    last = t;
+    return t;
+}
+
 qrx_ppc_status_t qrx_ppc_run(qrx_ppc_t *p, uint32_t max_insns)
 {
     qrx_ppc_status_t status = QRX_PPC_OK;
@@ -1080,11 +1561,26 @@ qrx_ppc_status_t qrx_ppc_run(qrx_ppc_t *p, uint32_t max_insns)
             p->status = QRX_PPC_HALT;
             return QRX_PPC_HALT;
         }
+#ifdef QRX_PPC_DEBUG   /* the last instructions, for qrx_ppc_dump_ring() */
+        qrx_ppc_ring[qrx_ppc_ring_pos & 0xFFFFFu].pc = p->cpu.pc;
+        memcpy(qrx_ppc_ring[qrx_ppc_ring_pos & 0xFFFFFu].r, p->cpu.gpr, sizeof(p->cpu.gpr));
+        qrx_ppc_ring_pos++;
+#endif
+#ifdef QRX_PPC_DEBUG   /* QRX_DBG_PC=hex: registers each time pc reaches it */
+        { static uint32_t dbg_pc = 1; static int dbg_n;
+          if (dbg_pc == 1) { const char *e = getenv("QRX_DBG_PC"); dbg_pc = e ? (uint32_t)strtoul(e, 0, 16) : 0; }
+          if (dbg_pc && p->cpu.pc == dbg_pc && dbg_n++ < 40)
+              fprintf(stderr, "DBG pc %08x r1 %08x r3 %08x r4 %08x r5 %08x r6 %08x lr %08x\n", p->cpu.pc,
+                      p->cpu.gpr[1], p->cpu.gpr[3], p->cpu.gpr[4], p->cpu.gpr[5], p->cpu.gpr[6], p->cpu.lr); }
+#endif
         status = qrx_ppc_step(p);
         p->insns++;
-        if (status != QRX_PPC_OK)
+        if (status != QRX_PPC_OK) {
+            p->tb += p->insns;
             return status;
+        }
     }
+    p->tb += p->insns;
     p->status = QRX_PPC_OK;
     return QRX_PPC_OK;
 }

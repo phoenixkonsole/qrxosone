@@ -1,0 +1,855 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-07-25 04:56:12.000000000 +0000
++++ b/CMakeLists.txt	2026-11-29 20:38:58.055536216 +0000
+@@ -78,7 +78,13 @@
+ SetupLibFmt()
+ SetupYamlCpp()
+ SetupZipIos()
+-find_package(ICU REQUIRED COMPONENTS uc i18n)
++if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # QRX OS One 64: Base::Tools uses Qt's Unicode categories instead of ICU
++    set(ICU_INCLUDE_DIRS "")
++    set(ICU_LIBRARIES "")
++else()
++    find_package(ICU REQUIRED COMPONENTS uc i18n)
++endif()
+ if(NOT FREECAD_LIBPACK_USE OR FREECAD_LIBPACK_CHECKFILE_CLBUNDLER OR FREECAD_LIBPACK_CHECKFILE_VERSION)
+     SetupPython()
+     SetupPCL()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FindNETGEN.cmake b/cMake/FindNETGEN.cmake
+--- a/cMake/FindNETGEN.cmake	2026-07-25 04:56:12.000000000 +0000
++++ b/cMake/FindNETGEN.cmake	2026-12-01 06:42:21.136289708 +0000
+@@ -17,7 +17,13 @@
+ IF (Netgen_FOUND)
+     set(NGLIB_INCLUDE_DIR ${NETGEN_INCLUDE_DIRS})
+     set(NGLIB_LIBRARIES nglib)
+-    set(NETGEN_DEFINITIONS -DNO_PARALLEL_THREADS -DOCCGEOMETRY)
++    # QRX: a Netgen from its CMake package is built with threads; NO_PARALLEL_THREADS would make
++    # NgMutex an empty class here and a std::mutex in Netgen, so netgen::Mesh had two layouts
++    if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        set(NETGEN_DEFINITIONS -DOCCGEOMETRY)
++    else()
++        set(NETGEN_DEFINITIONS -DNO_PARALLEL_THREADS -DOCCGEOMETRY)
++    endif()
+     # for external smesh only the following two variables are needed:
+     set(NETGEN_FOUND True)
+     set(NETGEN_INCLUDE_DIRS ${NETGEN_INCLUDE_DIRS})
+@@ -118,7 +124,15 @@
+             set(NETGEN_VERSION_MAJOR 6)
+             set(NETGEN_VERSION_MINOR 2)
+         ENDIF ()
++        # QRX: the patch level counts (6.2.2004 and later have another API); from NetgenConfig's version
+         set(NETGEN_VERSION_PATCH 0)
++        IF (NETGEN_VERSION)
++            string(REGEX MATCHALL "[0-9]+" NETGEN_VERSION_expr ${NETGEN_VERSION})
++            list(LENGTH NETGEN_VERSION_expr NETGEN_VERSION_COUNT)
++            IF (NETGEN_VERSION_COUNT GREATER 2)
++                list(GET NETGEN_VERSION_expr 2 NETGEN_VERSION_PATCH)
++            ENDIF ()
++        ENDIF ()
+     ENDIF ()
+ 
+     MATH(EXPR NETGEN_VERSION_C "(${NETGEN_VERSION_MAJOR} << 16) + (${NETGEN_VERSION_MINOR} << 8) + (${NETGEN_VERSION_PATCH})")
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake b/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake
+--- a/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake	2026-07-25 04:56:12.000000000 +0000
++++ b/cMake/FreeCAD_Helpers/CheckInterModuleDependencies.cmake	2026-11-29 20:38:58.055674403 +0000
+@@ -38,7 +38,11 @@
+     REQUIRES_MODS(BUILD_ROBOT              BUILD_PART)
+     REQUIRES_MODS(BUILD_SANDBOX            BUILD_PART BUILD_MESH)
+     REQUIRES_MODS(BUILD_SKETCHER           BUILD_PART)
+-    REQUIRES_MODS(BUILD_SPREADSHEET        BUILD_DRAFT)
++    if(NOT CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        # (on QRX OS One 64 Draft, a Python workbench on PySide, is left out; Spreadsheet's C++ part
++        # does not need it)
++        REQUIRES_MODS(BUILD_SPREADSHEET        BUILD_DRAFT)
++    endif()
+     REQUIRES_MODS(BUILD_SURFACE            BUILD_PART)
+     REQUIRES_MODS(BUILD_TECHDRAW           BUILD_PART BUILD_PART_DESIGN BUILD_SPREADSHEET BUILD_MEASURE BUILD_IMPORT)
+ endmacro(CheckInterModuleDependencies)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake b/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake
+--- a/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake	2026-07-25 04:56:12.000000000 +0000
++++ b/cMake/FreeCAD_Helpers/InitializeFreeCADBuildOptions.cmake	2026-11-29 20:38:58.055761062 +0000
+@@ -180,7 +180,9 @@
+         #set(FREECAD_USE_EXTERNAL_SMESH ON )
+     endif (FREECAD_BUILD_DEBIAN)
+ 
+-    if(BUILD_FEM OR BUILD_MESH_PART)
++    # QRX: on AROS MeshPart does without SMESH (and VTK) until FEM brings them; its code has
++    # HAVE_SMESH for that
++    if(BUILD_FEM OR (BUILD_MESH_PART AND NOT CMAKE_SYSTEM_NAME STREQUAL "AROS"))
+         set(FREECAD_USE_SMESH ON)
+         if(FREECAD_USE_EXTERNAL_SMESH)
+             set(BUILD_SMESH OFF)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/CMakeLists.txt b/src/3rdParty/salomesmesh/CMakeLists.txt
+--- a/src/3rdParty/salomesmesh/CMakeLists.txt	2026-07-25 04:56:12.000000000 +0000
++++ b/src/3rdParty/salomesmesh/CMakeLists.txt	2026-12-01 06:42:21.137858036 +0000
+@@ -305,7 +305,12 @@
+ 
+ SET_BIN_DIR(NETGENPlugin NETGENPlugin)
+ if(WIN32)
+-    set_target_properties(NETGENPlugin PROPERTIES COMPILE_FLAGS "-DNETGENPLUGIN_EXPORTS -DNO_PARALLEL_THREADS -DOCCGEOMETRY -DNETGEN_VERSION=${NETGEN_VERSION_C}")
++    # QRX: without NO_PARALLEL_THREADS on AROS (see cMake/FindNETGEN.cmake)
++    if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        set_target_properties(NETGENPlugin PROPERTIES COMPILE_FLAGS "-DNETGENPLUGIN_EXPORTS -DOCCGEOMETRY -DNETGEN_VERSION=${NETGEN_VERSION_C}")
++    else()
++        set_target_properties(NETGENPlugin PROPERTIES COMPILE_FLAGS "-DNETGENPLUGIN_EXPORTS -DNO_PARALLEL_THREADS -DOCCGEOMETRY -DNETGEN_VERSION=${NETGEN_VERSION_C}")
++    endif()
+ else()
+     set_target_properties(NETGENPlugin PROPERTIES COMPILE_FLAGS "${NETGEN_CXX_FLAGS}")
+ endif(WIN32)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp b/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp
+--- a/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/3rdParty/salomesmesh/src/DriverSTL/Basics_Utils.cpp	2026-11-29 21:15:15.641341915 +0000
+@@ -29,8 +29,10 @@
+ #ifndef WIN32
+ #include <unistd.h>
+ #include <sys/stat.h>
++#ifndef __AROS__  // QRX: no execinfo on AROS
+ #include <execinfo.h>
+ #endif
++#endif
+ 
+ 
+ namespace Kernel_Utils
+@@ -114,8 +116,12 @@
+     char **strings;
+     size_t i;
+ 
++#ifdef __AROS__
++    size = 0; strings = nullptr; (void)array;
++#else
+     size = backtrace (array, 40);
+     strings = backtrace_symbols (array, size);
++#endif
+ 
+     for (i = 0; i < size; i++)
+       {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp
+--- a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp
++++ b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_Mesher.cpp
+@@ -701,6 +701,21 @@
+       }
+     }
+   }
++#if NETGEN_VERSION >= NETGEN_VERSION_STRING(6,2,2105)
++  // Netgen 6.2.21xx and later mesh through their own vertex/edge/face objects, which
++  // OCCGeometry::BuildFMap() makes from the shape maps; the maps above are filled here, so
++  // build those objects from them (BuildShapes: the second half of BuildFMap). Every edge
++  // of a face and every vertex of an edge must be in the maps for that.
++  for ( int i = 1; i <= occgeo.fmap.Extent(); ++i )
++    for ( TopExp_Explorer e( occgeo.fmap( i ), TopAbs_EDGE ); e.More(); e.Next() )
++      if ( !occgeo.emap.Contains( e.Current() ))
++        occgeo.emap.Add( e.Current() );
++  for ( int i = 1; i <= occgeo.emap.Extent(); ++i )
++    for ( TopExp_Explorer v( occgeo.emap( i ), TopAbs_VERTEX ); v.More(); v.Next() )
++      if ( !occgeo.vmap.Contains( v.Current() ))
++        occgeo.vmap.Add( v.Current() );
++  occgeo.BuildShapes();
++#endif
+   occgeo.facemeshstatus.SetSize (occgeo.fmap.Extent());
+   occgeo.facemeshstatus = 0;
+   occgeo.face_maxh_modified.SetSize(occgeo.fmap.Extent());
+@@ -4196,7 +4211,7 @@
+   TCollection_AsciiString aGenericName = (char*)aTmpDir.c_str();
+   aGenericName += "NETGEN_";
+ #ifndef WIN32
+-  aGenericName += getpid();
++  aGenericName += (int)getpid();  // QRX: pid_t is long on AROS
+ #else
+   aGenericName += _getpid();
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_NETGEN_2D_ONLY.cpp b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_NETGEN_2D_ONLY.cpp
+--- a/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_NETGEN_2D_ONLY.cpp
++++ b/src/3rdParty/salomesmesh/src/NETGENPlugin/NETGENPlugin_NETGEN_2D_ONLY.cpp
+@@ -104,7 +104,15 @@
+     if (perfstepsend == netgen::MESHCONST_OPTSURFACE) {
+       mparams.perfstepsend = netgen::MESHCONST_MESHSURFACE;
+     }
++    // Netgen's faces find the geometry through the mesh (OCCFace::GetBoundary casts
++    // mesh.GetGeometry() to OCCGeometry): give the mesh this geometry while it is meshed,
++    // without owning it (geo lives on the caller's stack)
++    if (!mesh)
++      mesh = make_shared<Mesh>();
++    mesh->SetGeometry(shared_ptr<NetgenGeometry>(&geo, [](NetgenGeometry*) {}));
+     auto result = geo.GenerateMesh(mesh, mparams);
++    if (mesh)
++      mesh->SetGeometry(nullptr);
+     mparams.perfstepsend = perfstepsend;
+     return result;
+   }
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp b/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp
+--- a/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/3rdParty/salomesmesh/src/SMESH/SMESH_Exception.cpp	2026-11-29 22:03:51.169127307 +0000
+@@ -60,6 +60,10 @@
+ 
+ 
+ 
++#ifdef __AROS__  // QRX: linked statically together with SMDS, which has its own makeText
++#define makeText SMESH_makeText
++#endif
++
+ const char *makeText( const char *text, const char *fileName, const unsigned int lineNumber )
+ {
+ 	char *newText = 0 ;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Application.cpp b/src/App/Application.cpp
+--- a/src/App/Application.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/Application.cpp	2026-11-29 20:38:58.056002142 +0000
+@@ -1757,7 +1757,7 @@
+ }
+ #endif
+ 
+-#if defined(FC_OS_LINUX)
++#if defined(FC_OS_LINUX) && !defined(FC_OS_AROS)
+ #include <execinfo.h>
+ #include <dlfcn.h>
+ #include <cxxabi.h>
+@@ -1814,7 +1814,7 @@
+ 
+ void segmentation_fault_handler(int sig)
+ {
+-#if defined(FC_OS_LINUX)
++#if defined(FC_OS_LINUX) && !defined(FC_OS_AROS)
+     (void)sig;
+     std::cerr << "Program received signal SIGSEGV, Segmentation fault.\n";
+     printBacktrace(2);
+@@ -3058,7 +3058,11 @@
+ QString getUserHome()
+ {
+     QString path;
+-#if defined(FC_OS_LINUX) || defined(FC_OS_CYGWIN) || defined(FC_OS_BSD) || defined(FC_OS_MACOSX)
++#if defined(FC_OS_AROS)
++    // AROS has no user database: the Start script sets HOME (SYS:Home)
++    const char* home = getenv("HOME");
++    path = QString::fromUtf8(home && *home ? home : "/SYS/Home");
++#elif defined(FC_OS_LINUX) || defined(FC_OS_CYGWIN) || defined(FC_OS_BSD) || defined(FC_OS_MACOSX)
+     // Default paths for the user specific stuff
+     struct passwd pwd;
+     struct passwd *result;
+@@ -3414,6 +3418,16 @@
+         size_t cb = sizeof(resolved);
+         sysctl(mib, 4, resolved, &cb, NULL, 0);
+         int nchars = strlen(resolved);
++#elif defined(FC_OS_AROS)
++        // no /proc: the program's path from its Start script (FREECAD_EXE), else where the App
++        // Store installs it (QRX_APP_EXE, set by the build: /APPS/<id>/bin/FreeCAD)
++#ifndef QRX_APP_EXE
++#define QRX_APP_EXE "/APPS/pawcad/bin/FreeCAD"
++#endif
++        const char* exe = getenv("FREECAD_EXE");
++        strncpy(resolved, exe && *exe ? exe : QRX_APP_EXE, PATH_MAX - 1);
++        resolved[PATH_MAX - 1] = '\0';
++        int nchars = strlen(resolved);
+ #else
+         int nchars = readlink("/proc/self/exe", resolved, PATH_MAX);
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/ApplicationDirectories.cpp b/src/App/ApplicationDirectories.cpp
+--- a/src/App/ApplicationDirectories.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/ApplicationDirectories.cpp	2026-11-29 20:38:58.056298857 +0000
+@@ -351,7 +351,11 @@
+ fs::path ApplicationDirectories::getUserHome()
+ {
+     fs::path path;
+-#if defined(FC_OS_LINUX) || defined(FC_OS_CYGWIN) || defined(FC_OS_BSD) || defined(FC_OS_MACOSX)
++#if defined(FC_OS_AROS)
++    // AROS has no user database: the Start script sets HOME (SYS:Home)
++    const char* home = getenv("HOME");
++    path = Base::FileInfo::stringToPath(home && *home ? home : "/SYS/Home");
++#elif defined(FC_OS_LINUX) || defined(FC_OS_CYGWIN) || defined(FC_OS_BSD) || defined(FC_OS_MACOSX)
+     // Default paths for the user-specific stuff
+     struct passwd pwd {};
+     struct passwd *result {};
+@@ -733,6 +737,16 @@
+         size_t cb = sizeof(resolved);
+         sysctl(mib, 4, resolved, &cb, NULL, 0);
+         int nchars = strlen(resolved);
++#elif defined(FC_OS_AROS)
++        // no /proc: the program's path from its Start script (FREECAD_EXE), else where the App
++        // Store installs it (QRX_APP_EXE, set by the build: /APPS/<id>/bin/FreeCAD)
++#ifndef QRX_APP_EXE
++#define QRX_APP_EXE "/APPS/pawcad/bin/FreeCAD"
++#endif
++        const char* exe = getenv("FREECAD_EXE");
++        strncpy(resolved, exe && *exe ? exe : QRX_APP_EXE, PATH_MAX - 1);
++        resolved[PATH_MAX - 1] = '\0';
++        int nchars = strlen(resolved);
+ #else
+         int nchars = readlink("/proc/self/exe", resolved, PATH_MAX);
+ #endif
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Document.cpp b/src/App/Document.cpp
+--- a/src/App/Document.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/Document.cpp	2026-11-29 20:38:58.056555478 +0000
+@@ -109,8 +109,13 @@
+ 
+ DocumentP::DocumentP()
+ {
++#ifdef FC_OS_AROS
++    // AROS' libc++ has no std::random_device: the seed is the host's entropy
++    static std::mt19937 rgen([] { unsigned s; arc4random_buf(&s, sizeof s); return s; }());
++#else
+     static std::random_device rd;
+     static std::mt19937 rgen(rd());
++#endif
+     static std::uniform_int_distribution<> rdist(0, 5000);
+     // Set some random offset to reduce likelihood of ID collision when
+     // copying shape from other document. It is probably better to randomize
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/ElementMap.cpp b/src/App/ElementMap.cpp
+--- a/src/App/ElementMap.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/ElementMap.cpp	2026-11-29 20:38:58.056772786 +0000
+@@ -761,8 +761,13 @@
+ #ifdef FC_DEBUG
+     idx = index;
+ #else
++#ifdef FC_OS_AROS
++    // no std::random_device on AROS: the seed is the host's entropy
++    static std::mt19937 _RGEN([] { unsigned s; arc4random_buf(&s, sizeof s); return s; }());
++#else
+     static std::random_device _RD;
+     static std::mt19937 _RGEN(_RD());
++#endif
+     static std::uniform_int_distribution<> _RDIST(1, 10000);
+     (void)index;
+     idx = _RDIST(_RGEN);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/App/Graphviz.cpp b/src/App/Graphviz.cpp
+--- a/src/App/Graphviz.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/App/Graphviz.cpp	2026-11-29 20:38:58.056937633 +0000
+@@ -101,7 +101,11 @@
+     public:
+         explicit GraphCreator(struct DocumentP* _d)
+             : d(_d)
++#ifdef FC_OS_AROS
++            , seed([] { unsigned s; arc4random_buf(&s, sizeof s); return s; }())   // no std::random_device on AROS: the host's entropy
++#else
+             , seed(std::random_device()())
++#endif
+             , distribution(0, 255)
+         {
+             build();
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Base/PreCompiled.h b/src/Base/PreCompiled.h
+--- a/src/Base/PreCompiled.h	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Base/PreCompiled.h	2026-11-29 20:38:58.057039521 +0000
+@@ -117,8 +117,10 @@
+ #include <boost/tokenizer.hpp>
+ 
+ // Unicode
++#ifndef __AROS__
+ #include <unicode/unistr.h>
+ #include <unicode/uchar.h>
++#endif
+ 
+ // QtCore
+ #include <QBuffer>
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Base/Tools.cpp b/src/Base/Tools.cpp
+--- a/src/Base/Tools.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Base/Tools.cpp	2026-11-29 20:38:58.057135584 +0000
+@@ -22,8 +22,15 @@
+  *                                                                         *
+  ***************************************************************************/
+ 
++#ifndef __AROS__
+ #include <unicode/unistr.h>
+ #include <unicode/uchar.h>
++#else
++// QRX OS One 64: no ICU; Qt has the same Unicode character categories (QChar::category)
++#include <QChar>
++#include <QString>
++#include <QStringView>
++#endif
+ #include <vector>
+ #include <string>
+ #include <sstream>
+@@ -34,6 +41,56 @@
+ #include "Interpreter.h"
+ #include "Tools.h"
+ 
++#ifdef __AROS__
++namespace
++{
++bool isLetterCategory(QChar::Category c)
++{
++    return c == QChar::Letter_Uppercase || c == QChar::Letter_Lowercase || c == QChar::Letter_Titlecase
++        || c == QChar::Letter_Modifier || c == QChar::Letter_Other || c == QChar::Number_Letter;
++}
++bool isValidFirstChar(char32_t c)
++{
++    return c == U'_' || isLetterCategory(QChar::category(c));
++}
++bool isValidSubsequentChar(char32_t c)
++{
++    const QChar::Category cat = QChar::category(c);
++    return c == U'_' || isLetterCategory(cat) || cat == QChar::Number_DecimalDigit || cat == QChar::Mark_NonSpacing
++        || cat == QChar::Mark_SpacingCombining || cat == QChar::Punctuation_Connector;
++}
++std::string toUtf8(char32_t c)
++{
++    return QString::fromUcs4(&c, 1).toStdString();
++}
++}  // namespace
++
++std::string Base::Tools::getIdentifier(const std::string& name)
++{
++    if (name.empty()) {
++        return "_";
++    }
++    const QList<uint> chars = QString::fromStdString(name).toUcs4();
++    std::stringstream result;
++    // the first character on its own: an underscore before it if it may not start a name but may
++    // follow one (as the ICU version below)
++    const char32_t first = chars.front();
++    if (!isValidFirstChar(first)) {
++        result << "_";
++        if (isValidSubsequentChar(first)) {
++            result << toUtf8(first);
++        }
++    }
++    else {
++        result << toUtf8(first);
++    }
++    for (qsizetype i = 1; i < chars.size(); ++i) {
++        const char32_t c = chars[i];
++        result << (isValidSubsequentChar(c) ? toUtf8(c) : std::string("_"));
++    }
++    return result.str();
++}
++#else
+ namespace
+ {
+ constexpr auto underscore = static_cast<UChar32>(U'_');
+@@ -106,6 +163,7 @@
+ 
+     return result.str();
+ }
++#endif  // __AROS__
+ 
+ std::wstring Base::Tools::widen(const std::string& str)
+ {
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/CMakeLists.txt b/src/CMakeLists.txt
+--- a/src/CMakeLists.txt	2026-07-25 04:56:12.000000000 +0000
++++ b/src/CMakeLists.txt	2026-11-29 20:38:58.057215023 +0000
+@@ -21,5 +21,7 @@
+ endif(BUILD_TEMPLATE)
+ 
+ # "if" clause moved into local CMakeLists.txt file to support Conda and Homebrew builds
+-add_subdirectory(MacAppBundle)
++if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/MacAppBundle/CMakeLists.txt")   # not in Debian's archive
++    add_subdirectory(MacAppBundle)
++endif()
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/FCConfig.h b/src/FCConfig.h
+--- a/src/FCConfig.h	2026-07-25 04:56:12.000000000 +0000
++++ b/src/FCConfig.h	2026-11-29 20:38:58.057290506 +0000
+@@ -57,6 +57,15 @@
+ #   ifndef FC_OS_MACOSX
+ #   define FC_OS_MACOSX
+ #   endif
++#elif defined(__AROS__)
++// QRX OS One 64 (AROS on the 68100EC64): a POSIX layer like Linux's; FC_OS_AROS marks where it
++// differs (no /proc, no fork, no shared libraries)
++#   ifndef FC_OS_AROS
++#   define FC_OS_AROS
++#   endif
++#   ifndef FC_OS_LINUX
++#   define FC_OS_LINUX
++#   endif
+ #elif defined(linux) || defined(__linux) || defined(__linux__) || defined(__GLIBC__)
+ #   ifndef FC_OS_LINUX
+ #   define FC_OS_LINUX
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/GuiApplication.cpp b/src/Gui/GuiApplication.cpp
+--- a/src/Gui/GuiApplication.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Gui/GuiApplication.cpp	2026-11-29 20:38:58.057385689 +0000
+@@ -61,6 +61,7 @@
+ GUIApplication::GUIApplication(int& argc, char** argv)
+     : GUIApplicationNativeEventAware(argc, argv)
+ {
++#if QT_CONFIG(sessionmanager)   // (not on QRX OS One 64: no session manager)
+     connect(
+         this,
+         &GUIApplication::commitDataRequest,
+@@ -68,6 +69,7 @@
+         &GUIApplication::commitData,
+         Qt::DirectConnection
+     );
++#endif
+ #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+     setFallbackSessionManagementEnabled(false);
+ #endif
+@@ -164,6 +166,9 @@
+ 
+ void GUIApplication::commitData(QSessionManager& manager)
+ {
++#if !QT_CONFIG(sessionmanager)
++    Q_UNUSED(manager)
++#else
+     if (manager.allowsInteraction()) {
+         if (!Gui::getMainWindow()->close()) {
+             // cancel the shutdown
+@@ -177,6 +182,7 @@
+         App::GetApplication().closeAllDocuments();
+         Gui::getMainWindow()->close();
+     }
++#endif
+ }
+ 
+ bool GUIApplication::event(QEvent* ev)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/StartupProcess.cpp b/src/Gui/StartupProcess.cpp
+--- a/src/Gui/StartupProcess.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Gui/StartupProcess.cpp	2026-11-29 20:38:58.057507468 +0000
+@@ -138,7 +138,11 @@
+     QString plugin;
+     plugin = QString::fromStdString(App::Application::getHomePath());
+     plugin += QLatin1String("/plugins");
++#if QT_CONFIG(library)
+     QCoreApplication::addLibraryPath(plugin);
++#else
++    Q_UNUSED(plugin)   // Qt without loadable plugins (QRX OS One 64: all of them linked in)
++#endif
+ }
+ 
+ void StartupProcess::setStyleSheetPaths()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Gui/UiLoader.cpp b/src/Gui/UiLoader.cpp
+--- a/src/Gui/UiLoader.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Gui/UiLoader.cpp	2026-11-29 20:38:58.057613717 +0000
+@@ -513,6 +513,7 @@
+ 
+ std::unique_ptr<UiLoader> UiLoader::newInstance(QObject* parent)
+ {
++#if QT_CONFIG(library)
+     QCoreApplication* app = QCoreApplication::instance();
+     QStringList libPaths = app->libraryPaths();
+ 
+@@ -522,6 +523,10 @@
+     app->setLibraryPaths(libPaths);
+ 
+     return rv;
++#else
++    // Qt without loadable plugins (QRX OS One 64): QUiLoader has none to load anyway
++    return std::unique_ptr<UiLoader> {new UiLoader {parent}};
++#endif
+ }
+ 
+ UiLoader::~UiLoader() = default;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainCmd.cpp b/src/Main/MainCmd.cpp
+--- a/src/Main/MainCmd.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Main/MainCmd.cpp	2026-11-29 20:38:58.057713784 +0000
+@@ -52,8 +52,18 @@
+     FCCopyrightYear
+ );
+ 
++#ifdef FC_OS_AROS
++// FreeCAD's linked-in Python modules, see MainGui.cpp
++extern "C" void qrx_freecad_register_modules(void) __attribute__((weak));
++#endif
++
+ int main(int argc, char** argv)
+ {
++#ifdef FC_OS_AROS
++    if (qrx_freecad_register_modules) {
++        qrx_freecad_register_modules();
++    }
++#endif
+     // Make sure that we use '.' as decimal point
+     setlocale(LC_ALL, "");
+     setlocale(LC_NUMERIC, "C");
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/MainGui.cpp b/src/Main/MainGui.cpp
+--- a/src/Main/MainGui.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Main/MainGui.cpp	2026-11-29 20:38:58.057803222 +0000
+@@ -36,6 +36,8 @@
+ #include <Build/Version.h>  // For FCCopyrightYear
+ 
+ #include <cstdio>
++#include <exception>
++#include <typeinfo>
+ #include <map>
+ #include <stdexcept>
+ 
+@@ -130,8 +132,39 @@
+     }
+ }
+ 
++#ifdef FC_OS_AROS
++// QRX OS One 64 has no shared libraries: FreeCAD's Python modules (Part, PartGui, ...) are linked
++// into the program, and this function, written by tools/freecad/qrx/staticpy/mkinittab.py at the
++// final link, puts them into Python's table of built-in modules before the interpreter starts.
++extern "C" void qrx_freecad_register_modules(void) __attribute__((weak));
++#endif
++
+ int main(int argc, char** argv)
+ {
++#ifdef FC_OS_AROS
++    if (qrx_freecad_register_modules) {
++        qrx_freecad_register_modules();
++    }
++    // no debugger or core dump here: say what was not caught before the program ends
++    std::set_terminate([] {
++        try {
++            if (std::current_exception()) {
++                throw;
++            }
++        }
++        catch (const Base::Exception& e) {
++            fprintf(stderr, "PawCAD: uncaught %s: %s (%s:%d %s)\n", typeid(e).name(), e.what(),
++                    e.getFile().c_str(), e.getLine(), e.getFunction().c_str());
++        }
++        catch (const std::exception& e) {
++            fprintf(stderr, "PawCAD: uncaught %s: %s\n", typeid(e).name(), e.what());
++        }
++        catch (...) {
++            fprintf(stderr, "PawCAD: uncaught exception\n");
++        }
++        abort();
++    });
++#endif
+ #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
+     setlocale(LC_ALL, "");       // use native environment settings
+     setlocale(LC_NUMERIC, "C");  // except for numbers to not break XML import
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/BIM/nativeifc/ifc_observer.py b/src/Mod/BIM/nativeifc/ifc_observer.py
+--- a/src/Mod/BIM/nativeifc/ifc_observer.py
++++ b/src/Mod/BIM/nativeifc/ifc_observer.py
+@@ -128,7 +128,10 @@
+ 
+     def slotRemoveDynamicProperty(self, obj, prop):
+ 
+-        from . import ifc_psets
++        try:
++            from . import ifc_psets
++        except ImportError:  # QRX: no IfcOpenShell in PawCAD, so no IFC objects either
++            return
+ 
+         ifc_psets.remove_property(obj, prop)
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/BIM/nativeifc/ifc_openshell.py b/src/Mod/BIM/nativeifc/ifc_openshell.py
+--- a/src/Mod/BIM/nativeifc/ifc_openshell.py
++++ b/src/Mod/BIM/nativeifc/ifc_openshell.py
+@@ -28,7 +28,10 @@
+ 
+ import FreeCAD
+ import FreeCADGui
+-from addonmanager_utilities import create_pip_call
++try:  # QRX: PawCAD ships without the Addon Manager (and without pip)
++    from addonmanager_utilities import create_pip_call
++except ImportError:
++    create_pip_call = None
+ 
+ translate = FreeCAD.Qt.translate
+ QT_TRANSLATE_NOOP = FreeCAD.Qt.QT_TRANSLATE_NOOP
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Fem/App/HypothesisPy.cpp b/src/Mod/Fem/App/HypothesisPy.cpp
+--- a/src/Mod/Fem/App/HypothesisPy.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Fem/App/HypothesisPy.cpp	2026-11-29 22:04:15.264875678 +0000
+@@ -319,11 +319,16 @@
+ {
+     return (pyob && PyObject_TypeCheck(pyob, &(Fem::FemMeshPy::Type)));
+ }
++#ifdef __AROS__  // QRX: linked statically, Part's definition (PartPyCXX.cpp) is the one
++template<>
++bool TopoShape::accepts(PyObject* pyob) const;
++#else
+ template<>
+ bool TopoShape::accepts(PyObject* pyob) const
+ {
+     return (pyob && PyObject_TypeCheck(pyob, &(Part::TopoShapePy::Type)));
+ }
++#endif
+ }  // namespace Py
+ 
+ Py::Object StdMeshers_AutomaticLengthPy::getLength(const Py::Tuple& args)
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Fem/femsolver/calculix/calculixtools.py b/src/Mod/Fem/femsolver/calculix/calculixtools.py
+--- a/src/Mod/Fem/femsolver/calculix/calculixtools.py	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Fem/femsolver/calculix/calculixtools.py	2026-11-30 17:41:21.232893284 +0000
+@@ -30,8 +30,13 @@
+ import os
+ import shutil
+ 
+-from vtkmodules.util import numpy_support as vtk_np
+-from vtkmodules.vtkCommonDataModel import vtkMultiBlockDataSet
++# QRX: VTK's Python modules are optional (only CalculiX results use them); femsolver.run imports
++# this module for every solver
++try:
++    from vtkmodules.util import numpy_support as vtk_np
++    from vtkmodules.vtkCommonDataModel import vtkMultiBlockDataSet
++except ImportError:
++    vtk_np = vtkMultiBlockDataSet = None
+ import numpy as np
+ 
+ import FreeCAD
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/MeshPart/App/Mesher.cpp b/src/Mod/MeshPart/App/Mesher.cpp
+--- a/src/Mod/MeshPart/App/Mesher.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/MeshPart/App/Mesher.cpp	2026-11-29 20:38:58.057915324 +0000
+@@ -428,6 +428,7 @@
+ #endif  // HAVE_SMESH
+ }
+ 
++#ifdef HAVE_SMESH  // QRX: SMESH types only with SMESH
+ Mesh::MeshObject* Mesher::createFrom(SMESH_Mesh* mesh) const
+ {
+     // build up the mesh structure
+@@ -580,3 +581,4 @@
+     meshdata->swap(kernel);
+     return meshdata;
+ }
++#endif  // HAVE_SMESH
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp b/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp
+--- a/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/PartDesign/Gui/ViewProviderDatum.cpp	2026-11-29 20:38:58.058024415 +0000
+@@ -63,7 +63,11 @@
+ PROPERTY_SOURCE_WITH_EXTENSIONS(PartDesignGui::ViewProviderDatum, Gui::ViewProviderGeometryObject)
+ 
+ // static data
+-const double ViewProviderDatum::defaultSize = Gui::ViewProviderCoordinateSystem::defaultSize();
++double ViewProviderDatum::defaultSize()
++{
++    static const double size = Gui::ViewProviderCoordinateSystem::defaultSize();
++    return size;
++}
+ 
+ ViewProviderDatum::ViewProviderDatum()
+ {
+@@ -435,7 +439,8 @@
+ 
+ SbBox3f ViewProviderDatum::defaultBoundBox()
+ {
+-    return SbBox3f(-defaultSize, -defaultSize, -defaultSize, defaultSize, defaultSize, defaultSize);
++    const double size = defaultSize();
++    return SbBox3f(-size, -size, -size, size, size, size);
+ }
+ 
+ bool ViewProviderDatum::isPickable()
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/PartDesign/Gui/ViewProviderDatum.h b/src/Mod/PartDesign/Gui/ViewProviderDatum.h
+--- a/src/Mod/PartDesign/Gui/ViewProviderDatum.h	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/PartDesign/Gui/ViewProviderDatum.h	2026-11-29 20:38:58.058114290 +0000
+@@ -110,7 +110,9 @@
+     );
+ 
+     /// Default size used to produce the default bbox
+-    static const double defaultSize;
++    // read from the preferences on first use: a static member read them when the module was loaded,
++    // which with the module linked into the program (QRX OS One 64) is before the preferences exist
++    static double defaultSize();
+ 
+     // Returned default bounding box if relevant is can't be used for some reason
+     static SbBox3f defaultBoundBox();
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/App/GeoEnum.h b/src/Mod/Sketcher/App/GeoEnum.h
+--- a/src/Mod/Sketcher/App/GeoEnum.h	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Sketcher/App/GeoEnum.h	2026-11-29 20:38:58.058205730 +0000
+@@ -113,6 +113,13 @@
+     /** @brief equality operator
+      */
+     bool operator==(const GeoElementId& obj) const;
++    // the order of std::less<GeoElementId> below; libc++ 22 compares map keys through
++    // std::less<void> (operator<) when a key is built in place (emplace)
++    bool operator<(const GeoElementId& obj) const
++    {
++        return (GeoId != obj.GeoId) ? (GeoId < obj.GeoId)
++                                    : (static_cast<int>(Pos) < static_cast<int>(obj.Pos));
++    }
+ 
+     /** @brief inequality operator
+      */
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp b/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp
+--- a/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Sketcher/Gui/EditModeCoinManager.cpp	2026-11-29 20:38:58.058318972 +0000
+@@ -41,6 +41,7 @@
+ 
+ #include <Base/Exception.h>
+ #include <Gui/Inventor/MarkerBitmaps.h>
++#include <Gui/ViewParams.h>
+ #include <Gui/Inventor/SoFCBoundingBox.h>
+ #include <Mod/Sketcher/App/Constraint.h>
+ #include <Mod/Sketcher/App/GeoList.h>
+@@ -909,6 +910,14 @@
+ 
+     editModeScenegraphNodes.RootCrossMaterials = new SoMaterial;
+     editModeScenegraphNodes.RootCrossMaterials->setName("RootCrossMaterials");
++#ifdef FC_OS_AROS
++    {   // the user's axis colours (see EditModeCoinManagerParameters.cpp)
++        Base::Color h(static_cast<uint32_t>(Gui::ViewParams::instance()->getAxisXColor()));
++        Base::Color v(static_cast<uint32_t>(Gui::ViewParams::instance()->getAxisYColor()));
++        drawingParameters.CrossColorH = SbColor(h.r, h.g, h.b);
++        drawingParameters.CrossColorV = SbColor(v.r, v.g, v.b);
++    }
++#endif
+     editModeScenegraphNodes.RootCrossMaterials->diffuseColor.set1Value(0, drawingParameters.CrossColorH);
+     editModeScenegraphNodes.RootCrossMaterials->diffuseColor.set1Value(1, drawingParameters.CrossColorV);
+     crossRoot->addChild(editModeScenegraphNodes.RootCrossMaterials);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp b/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp
+--- a/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/Sketcher/Gui/EditModeCoinManagerParameters.cpp	2026-11-29 20:38:58.058458701 +0000
+@@ -56,10 +56,21 @@
+ 
+ namespace
+ {  // Anonymous namespace to avoid making those variables global
++#ifdef FC_OS_AROS
++// QRX OS One 64: the module is linked into the program and this runs before the preferences
++// exist; the defaults of ViewParams here, the user's colours are read when the scene is built
++// (EditModeCoinManager, refreshCrossColors)
++unsigned long HColorLong = 0xCC333300;
++#else
+ unsigned long HColorLong = Gui::ViewParams::instance()->getAxisXColor();
++#endif
+ Base::Color Hcolor = Base::Color(static_cast<uint32_t>(HColorLong));
+ 
++#ifdef FC_OS_AROS
++unsigned long VColorLong = 0x33CC3300;
++#else
+ unsigned long VColorLong = Gui::ViewParams::instance()->getAxisYColor();
++#endif
+ Base::Color Vcolor = Base::Color(static_cast<uint32_t>(VColorLong));
+ }  // namespace
+ SbColor DrawingParameters::CrossColorH(Hcolor.r, Hcolor.g, Hcolor.b);
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/CommandCreateDims.cpp b/src/Mod/TechDraw/Gui/CommandCreateDims.cpp
+--- a/src/Mod/TechDraw/Gui/CommandCreateDims.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/TechDraw/Gui/CommandCreateDims.cpp	2026-11-29 20:38:58.058599845 +0000
+@@ -1103,7 +1103,7 @@
+             TechDraw::pointPair pp = dim->getLinearPoints();
+             float dx = pp.first().x - pp.second().x;
+             float dy = pp.first().y - pp.second().y;
+-            int alpha = std::round(Base::toDegrees(std::abs<float>(std::atan(type == "DistanceY" ? (dx / dy) : (dy / dx)))));
++            int alpha = std::round(Base::toDegrees(std::abs(float(std::atan(type == "DistanceY" ? (dx / dy) : (dy / dx))))));
+             std::string sAlpha = std::to_string(alpha);
+             std::string formatSpec = dim->FormatSpec.getStrValue();
+             formatSpec = formatSpec + " x" + sAlpha + "°";
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp b/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp
+--- a/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/TechDraw/Gui/CommandExtensionDims.cpp	2026-11-29 20:38:58.058809663 +0000
+@@ -1984,7 +1984,7 @@
+         dim->Y.setValue(-yMax);
+         float dx = allVertexes[0].point.x - allVertexes[1].point.x;
+         float dy = allVertexes[0].point.y - allVertexes[1].point.y;
+-        float alpha = std::round(Base::toDegrees(std::abs<float>(std::atan(dy / dx))));
++        float alpha = std::round(Base::toDegrees(std::abs(float(std::atan(dy / dx)))));
+         std::string sAlpha = std::to_string((int)alpha);
+         std::string formatSpec = dim->FormatSpec.getStrValue();
+         formatSpec = formatSpec + " x" + sAlpha + "°";
+@@ -2050,7 +2050,7 @@
+         dim->Y.setValue(-mid.y);
+         float dx = allVertexes[0].point.x - allVertexes[1].point.x;
+         float dy = allVertexes[0].point.y - allVertexes[1].point.y;
+-        float alpha = std::round(Base::toDegrees(std::abs<float>(std::atan(dx / dy))));
++        float alpha = std::round(Base::toDegrees(std::abs(float(std::atan(dx / dy)))));
+         std::string sAlpha = std::to_string((int)alpha);
+         std::string formatSpec = dim->FormatSpec.getStrValue();
+         formatSpec = formatSpec + " x" + sAlpha + "°";
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/TechDraw/Gui/Rez.cpp b/src/Mod/TechDraw/Gui/Rez.cpp
+--- a/src/Mod/TechDraw/Gui/Rez.cpp	2026-07-25 04:56:12.000000000 +0000
++++ b/src/Mod/TechDraw/Gui/Rez.cpp	2026-11-29 20:38:58.058944559 +0000
+@@ -30,11 +30,22 @@
+ using namespace TechDrawGui;
+ 
+ //*** initial static var outside methods!
++#ifdef FC_OS_AROS
++// read on first use: with the module linked into the program (QRX OS One 64) a static
++// initializer runs before the preferences exist
++double Rez::m_rezFactor = -1.0;
++#else
+ double Rez::m_rezFactor = Rez::getParameter();
++#endif
+ //***
+ 
+ double Rez::getRezFactor()
+ {
++#ifdef FC_OS_AROS
++    if (Rez::m_rezFactor < 0.0) {
++        Rez::m_rezFactor = Rez::getParameter();
++    }
++#endif
+     return Rez::m_rezFactor;
+ }
+ 

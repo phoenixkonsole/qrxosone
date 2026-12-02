@@ -590,14 +590,15 @@ static int jit_branch_condition(qrx_ppc_t *ppc, uint32_t bo, uint32_t bi)
     int ctr_ok = 1;
     int cr_ok = 1;
 
-    if (bo == 20u)
+    if ((bo & 0x14u) == 0x14u)
         return 1;
-    if (bo & 0x10u) {
+    /* BO0 (0x10): ignore CR; BO2 (0x04): do not decrement CTR */
+    if (!(bo & 0x04u)) {
         ppc->cpu.ctr--;
         ctr_ok = (bo & 0x02u) ? (ppc->cpu.ctr == 0)
                               : (ppc->cpu.ctr != 0);
     }
-    if (bo & 0x04u) {
+    if (!(bo & 0x10u)) {
         int bit = (int)((ppc->cpu.cr >> (31u - (bi & 31u))) & 1u);
         int want = (bo & 0x08u) ? 1 : 0;
 
@@ -612,19 +613,15 @@ uint32_t qrx_ppc_jit_branch(qrx_ppc_t *ppc, uint32_t bo, uint32_t bi,
 {
     uint32_t taken = (uint32_t)(jit_branch_condition(ppc, bo, bi) != 0);
 
-    if (taken) {
-        ppc->cpu.pc = target;
-        if (link)
-            ppc->cpu.lr = fallthrough;
-    } else {
-        ppc->cpu.pc = fallthrough;
-    }
+    /* LK=1 sets LR whether or not the branch is taken (as the interpreter) */
+    if (link)
+        ppc->cpu.lr = fallthrough;
+    ppc->cpu.pc = taken ? target : fallthrough;
     return taken;
 }
 
 /* bclr/bcctr: same condition logic as bc, but the target is read from LR or
- * CTR.  Like the interpreter's do_branch(), the target is used unchanged and
- * LR receives the sequential PC when the linked form is taken. */
+ * CTR (unchanged, as the interpreter), before LK changes LR. */
 uint32_t qrx_ppc_jit_branch_indirect(qrx_ppc_t *ppc, uint32_t bo, uint32_t bi,
                                      uint32_t from_ctr, uint32_t fallthrough,
                                      uint32_t link)
@@ -632,13 +629,9 @@ uint32_t qrx_ppc_jit_branch_indirect(qrx_ppc_t *ppc, uint32_t bo, uint32_t bi,
     uint32_t target = from_ctr ? ppc->cpu.ctr : ppc->cpu.lr;
     uint32_t taken = (uint32_t)(jit_branch_condition(ppc, bo, bi) != 0);
 
-    if (taken) {
-        ppc->cpu.pc = target;
-        if (link)
-            ppc->cpu.lr = fallthrough;
-    } else {
-        ppc->cpu.pc = fallthrough;
-    }
+    if (link)
+        ppc->cpu.lr = fallthrough;
+    ppc->cpu.pc = taken ? target : fallthrough;
     return taken;
 }
 
@@ -997,8 +990,10 @@ static int jtx_insn(jtx *x, uint32_t pc, uint32_t insn)
         int32_t disp = (int32_t)(insn & 0x0000FFFCu);
         uint32_t target;
 
-        if (disp & 0x00002000)
-            disp |= (int32_t)0xFFFFC000u;
+        /* BD is bits 16..29: the 16-bit field (insn & 0xFFFC) has its sign
+         * at 0x8000 (checking 0x2000 broke every branch beyond 8 KB) */
+        if (disp & 0x00008000)
+            disp |= (int32_t)0xFFFF0000u;
         target = (insn & 2u) ? (uint32_t)disp
                              : (uint32_t)((int32_t)pc + disp);
         jtx_branch(x, bo, bi, target, pc + 4u, insn & 1u);
@@ -1087,21 +1082,22 @@ static int jtx_insn(jtx *x, uint32_t pc, uint32_t insn)
             je_alu_a0_d0(&x->e, M68_SUB_L_A0_D0, GPR_OFF(ra));
             jtx_store_result(x, rt, rc);
             return 1;
+        /* logical X-forms: rA = rS op rB (rS is the rt field) */
         case 28: /* and */
-            je_load_d0(&x->e, GPR_OFF(ra));
+            je_load_d0(&x->e, GPR_OFF(rt));
             je_alu_a0_d0(&x->e, M68_AND_L_A0_D0, GPR_OFF(rb));
-            jtx_store_result(x, rt, rc);
+            jtx_store_result(x, ra, rc);
             return 1;
         case 444: /* or */
-            je_load_d0(&x->e, GPR_OFF(ra));
+            je_load_d0(&x->e, GPR_OFF(rt));
             je_alu_a0_d0(&x->e, M68_OR_L_A0_D0, GPR_OFF(rb));
-            jtx_store_result(x, rt, rc);
+            jtx_store_result(x, ra, rc);
             return 1;
         case 316: /* xor */
-            je_load_d0(&x->e, GPR_OFF(ra));
+            je_load_d0(&x->e, GPR_OFF(rt));
             je_load_d1(&x->e, GPR_OFF(rb));
             je_w16(&x->e, M68_EOR_L_D1_D0);
-            jtx_store_result(x, rt, rc);
+            jtx_store_result(x, ra, rc);
             return 1;
         default:
             return 0;

@@ -114,7 +114,7 @@ int pipe2(int fds[2], int flags)
 #include <signal.h>
 
 #define QRX_PID_BASE 0x51500000
-#define NCHILD 64
+#define NCHILD 256
 struct qchild { volatile int used, done, code; struct Process *proc; };
 static struct qchild children[NCHILD];
 int __get_default_file(int fd, long *fh);
@@ -185,6 +185,12 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
         seg = LoadSeg((CONST_STRPTR)c);
     }
     if (!seg) { errno = ENOENT; return -1; }
+    /* the program's own directory as the child's PROGDIR: (pr_HomeDir), as the shell gives it */
+    BPTR home = 0;
+    {
+        BPTR pl = Lock((CONST_STRPTR)prog, SHARED_LOCK);
+        if (pl) { home = ParentDir(pl); UnLock(pl); }
+    }
 
     size_t n = 0, cap = 4096;
     char *args = malloc(cap + 2);
@@ -215,6 +221,7 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
         if (cout > 0) Close(fout);
         if (cerr > 0) Close(ferr);
         if (dir) UnLock(dir);
+        if (home) UnLock(home);
         free(args); UnLoadSeg(seg); c->used = 0;
         errno = e;
         return -1;
@@ -228,6 +235,7 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
         NP_Output, (IPTR)fout, NP_CloseOutput, cout > 0,
         NP_Error, (IPTR)ferr, NP_CloseError, cerr > 0,
         NP_CurrentDir, (IPTR)dir,
+        NP_HomeDir, (IPTR)home,
         NP_Cli, TRUE,
         NP_StackSize, 262144,
         NP_ExitCode, (IPTR)child_exit, NP_ExitData, (IPTR)c,
@@ -237,7 +245,7 @@ pid_t qrx_spawn(const char *path, char *const argv[], char *const envp[], int in
         if (cin > 0) Close(fin);
         if (cout > 0) Close(fout);
         if (cerr > 0) Close(ferr);
-        UnLock(dir); UnLoadSeg(seg); c->used = 0;
+        UnLock(dir); if (home) UnLock(home); UnLoadSeg(seg); c->used = 0;
         errno = ENOMEM;
         return -1;
     }
@@ -280,3 +288,70 @@ int kill(pid_t pid, int sig)
 int mkfifo(const char *path, mode_t mode) { (void)path; (void)mode; errno = ENOSYS; return -1; }
 int lchown(const char *path, uid_t o, gid_t g) { (void)path; (void)o; (void)g; errno = ENOSYS; return -1; }
 int chroot(const char *path) { (void)path; errno = ENOSYS; return -1; }
+
+/* qrx_program_path: the running program's file, as a Unix path (/Volume/dir/file, the form AROS's C
+ * library uses in its *nix mode, see compiler/crt/posixc/__upath.c) when unix is set, else as an
+ * AmigaDOS path (Volume:dir/file). For Gecko's BinaryPath. 0 or -1. */
+int qrx_program_path(char *buf, size_t n, int unix)
+{
+    char dir[1024], name[256];
+    BPTR lock = GetProgramDir();
+    if (!lock || !NameFromLock(lock, (STRPTR)dir, sizeof dir)) return -1;
+    if (!GetProgramName((STRPTR)name, sizeof name)) return -1;
+    const char *file = (const char *)FilePart((CONST_STRPTR)name);
+    char full[1300];
+    snprintf(full, sizeof full, "%s%s%s", dir, dir[strlen(dir) - 1] == ':' ? "" : "/", file);
+    if (!unix) { if (strlen(full) >= n) return -1; strcpy(buf, full); return 0; }
+    char *colon = strchr(full, ':');
+    if (!colon) { if (strlen(full) >= n) return -1; strcpy(buf, full); return 0; }
+    *colon = 0;
+    int k = snprintf(buf, n, "/%s%s%s", full, colon[1] ? "/" : "", colon + 1);
+    return k > 0 && (size_t)k < n ? 0 : -1;
+}
+
+/* statvfs/fstatvfs (aros/posixc/sys/statvfs.h, which AROS's C library does not implement): the
+ * volume's InfoData from dos.library Info(). A Unix-style path (/Volume/dir, AROS's *nix mode) is
+ * turned into Volume:dir first. File nodes: AROS file systems have no fixed count; reported as 0. */
+#include <sys/statvfs.h>
+static void fill_statvfs(const struct InfoData *id, struct statvfs *b)
+{
+    memset(b, 0, sizeof *b);
+    b->f_bsize = b->f_frsize = (unsigned long)id->id_BytesPerBlock;
+    b->f_blocks = (fsblkcnt_t)id->id_NumBlocks;
+    b->f_bfree = b->f_bavail = (fsblkcnt_t)(id->id_NumBlocks - id->id_NumBlocksUsed);
+    b->f_namemax = 107;
+    if (id->id_DiskState == ID_WRITE_PROTECTED) b->f_flag |= ST_RDONLY;
+}
+int statvfs(const char *path, struct statvfs *b)
+{
+    char apath[1024];
+    if (path[0] == '/') {
+        const char *s = strchr(path + 1, '/');
+        if (s) snprintf(apath, sizeof apath, "%.*s:%s", (int)(s - path - 1), path + 1, s + 1);
+        else snprintf(apath, sizeof apath, "%s:", path + 1);
+        path = apath;
+    }
+    BPTR lock = Lock((CONST_STRPTR)path, SHARED_LOCK);
+    if (!lock) { errno = ENOENT; return -1; }
+    struct InfoData *id = AllocVec(sizeof *id, MEMF_ANY | MEMF_CLEAR);
+    int ok = id && Info(lock, id);
+    UnLock(lock);
+    if (ok) fill_statvfs(id, b);
+    FreeVec(id);
+    if (!ok) { errno = EIO; return -1; }
+    return 0;
+}
+int fstatvfs(int fd, struct statvfs *b)
+{
+    long h = 0;
+    if (__get_default_file(fd, &h) || !h) { errno = EBADF; return -1; }
+    BPTR lock = DupLockFromFH((BPTR)h);
+    if (!lock) { errno = EBADF; return -1; }
+    struct InfoData *id = AllocVec(sizeof *id, MEMF_ANY | MEMF_CLEAR);
+    int ok = id && Info(lock, id);
+    UnLock(lock);
+    if (ok) fill_statvfs(id, b);
+    FreeVec(id);
+    if (!ok) { errno = EIO; return -1; }
+    return 0;
+}

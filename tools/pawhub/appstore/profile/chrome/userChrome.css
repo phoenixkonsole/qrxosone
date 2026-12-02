@@ -1,0 +1,2 @@
+/* PawHub's window: no tab bar, address bar or bookmarks bar, only the app (with its own menu bar) */
+#TabsToolbar, #nav-bar, #PersonalToolbar, #titlebar, #sidebar-box, #sidebar-main { visibility: collapse !important; }

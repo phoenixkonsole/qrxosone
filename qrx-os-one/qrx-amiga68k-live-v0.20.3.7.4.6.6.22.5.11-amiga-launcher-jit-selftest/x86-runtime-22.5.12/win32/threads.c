@@ -180,7 +180,19 @@ void qw_thread_yield(qwin *w)
 void qw_thread_tick(qwin *w)
 {
     if (g_live <= 1) return;
-    if (w->be->now(w) - g_slice_start >= QT_SLICE_MS) qw_thread_yield(w);
+    static uint32_t slice;
+    if (!slice) { const char *e = getenv("QRX_THREAD_SLICE_MS"); slice = e && atoi(e) > 0 ? (uint32_t)atoi(e) : QT_SLICE_MS; }
+    if (w->be->now(w) - g_slice_start >= slice) {
+        static int samp = -1;
+        if (samp < 0) samp = getenv("QRX_EIP_SAMPLE") != NULL;
+        if (samp) {
+            uint32_t bp = C->r[X86_EBP], rs[6] = { 0 };
+            int k;
+            for (k = 0; k < 6 && x86_is_mapped(C, bp) && x86_is_mapped(C, bp + 4); k++) { rs[k] = x86_rd32(C, bp + 4); bp = x86_rd32(C, bp); }
+            qw_log(w, "sample thread %d eip %08x esp %08x ret %08x %08x %08x %08x %08x %08x", g_cur, C->eip, C->r[X86_ESP], rs[0], rs[1], rs[2], rs[3], rs[4], rs[5]);
+        }
+        qw_thread_yield(w);
+    }
 }
 static void yield_hook(x86cpu *c) { qw_thread_tick((qwin *)c->user); }
 
@@ -194,7 +206,10 @@ void qw_thread_block(qwin *w, uint32_t max_rest_ms)
         if (g_t[i].used && !g_t[i].done && !g_t[i].suspended && !g_t[i].waiting) { all = 0; break; }
     }
     if (all && max_rest_ms) {
-        int r = w->be->wait(w, max_rest_ms > 2u ? 2u : max_rest_ms, &ev);
+        int r;
+        extern void (*qw_com_idle)(qwin *w);
+        if (qw_com_idle) qw_com_idle(w);             /* COM calls from another process */
+        r = w->be->wait(w, max_rest_ms > 2u ? 2u : max_rest_ms, &ev);
         if (r > 0) user_input_event(w, &ev);
     }
     qw_thread_yield(w);
@@ -214,6 +229,8 @@ void qw_thread_sleep(qwin *w, uint32_t ms)
 int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
 {
     uint64_t end;
+    extern void (*qw_com_idle)(qwin *w);
+    if (qw_com_idle) qw_com_idle(w);                 /* COM calls from another process */
     if (g_live <= 1) return w->be->wait(w, timeout, ev);
     end = w->be->now(w) + timeout;
     for (;;) {

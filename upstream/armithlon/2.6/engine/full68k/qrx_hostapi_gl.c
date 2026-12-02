@@ -1,6 +1,7 @@
 /* OpenGL 1.1 for x86 programs on the host GPU: fixed function, immediate mode and
  * client arrays, textures, the matrix stacks. Lighting, display lists, and anything
  * newer are absent; calls to those stop the program with an "unimplemented" message. */
+#include <stdio.h>
 #include "qrx_hostapi.h"
 #include "qrx_hostgpu.h"
 #include <math.h>
@@ -272,8 +273,19 @@ GLF(gl_TexImage2D){
     int w=(int)a[3],h=(int)a[4];
     if(w<=0||h<=0||w>4096||h>4096)return 0;
     uint8_t *px=a[8]?to_rgba(c,a[8],w,h,a[6],a[7]):NULL;
+    {   /* QRX_GL_TEXLOG: name, size, format and a checksum of every texture */
+        static int on=-1;
+        if(on<0)on=getenv("QRX_GL_TEXLOG")!=NULL;
+        if(on){
+            uint32_t sum=0;
+            if(px)for(size_t i=0;i<(size_t)w*h*4;i++)sum=sum*31u+px[i];
+            fprintf(stderr,"[GL] tex %u %dx%d fmt %04x type %04x src %08x px %02x%02x%02x%02x sum %08x\n",(unsigned)bound_tex,w,h,(unsigned)a[6],(unsigned)a[7],(unsigned)a[8],
+                    px?px[0]:0,px?px[1]:0,px?px[2]:0,px?px[3]:0,(unsigned)sum);
+        }
+    }
     GLTex *t=&gltex[bound_tex];
     t->hg=qrx_hg_texture(t->hg,(unsigned)w,(unsigned)h,px,t->linear,t->wrap_s,t->wrap_t);
+    if(getenv("QRX_GL_TEXLOG"))fprintf(stderr,"[GL] tex %u -> host %u\n",(unsigned)bound_tex,(unsigned)t->hg);
     t->w=w;t->h=h;
     free(px);
     return 0;
@@ -339,6 +351,45 @@ GLF(gl_GetFloatv){
     const Mat *m=a[0]==0x0BA6?&stack_mv[top_mv]:a[0]==0x0BA7?&stack_pr[top_pr]:NULL;
     if(m){for(unsigned i=0;i<16;i++){uint32_t u;memcpy(&u,&m->m[i],4);x86_wr32(c,a[1]+i*4u,u);}}
     else x86_wr32(c,a[1],0);
+    return 0;
+}
+GLF(gl_GetBooleanv){
+    uint32_t tmp[16]={0};
+    (void)tmp;
+    if(a[0]==0x0BA6||a[0]==0x0BA7){for(unsigned i=0;i<16;i++)x86_wr8(c,a[1]+i,1);return 0;}
+    x86_wr8(c,a[1],0);
+    return 0;
+}
+GLF(gl_GetDoublev){
+    const Mat *m=a[0]==0x0BA6?&stack_mv[top_mv]:a[0]==0x0BA7?&stack_pr[top_pr]:NULL;
+    for(unsigned i=0;i<(m?16u:1u);i++){
+        double d=m?(double)m->m[i]:0.0;uint64_t u;memcpy(&u,&d,8);
+        x86_wr32(c,a[1]+i*8u,(uint32_t)u);x86_wr32(c,a[1]+i*8u+4,(uint32_t)(u>>32));
+    }
+    return 0;
+}
+GLF(gl_Color3ubv){uint32_t v=x86_rd32(c,a[0]);set_color((v&255u)/255.f,((v>>8)&255u)/255.f,((v>>16)&255u)/255.f,1);return 0;}
+/* (x, y, w, h, format, type, pixels): RGBA/RGB unsigned bytes from the host GPU's last frame where it
+   can give one (Linux); zeros elsewhere. Rows from the bottom, as GL counts them. */
+GLF(gl_ReadPixels){
+    int x=(int)a[0],y=(int)a[1],w=(int)a[2],h=(int)a[3];
+    uint32_t fmt=a[4],dst=a[6],bpp=fmt==0x1907?3u:4u;
+    if(w<=0||h<=0||w>4096||h>4096||!dst)return 0;
+    unsigned fw=0,fh=0;
+    uint8_t *px=NULL;
+#ifndef __APPLE__
+    if(qrx_hg_read_target(NULL,&fw,&fh)&&(px=malloc((size_t)fw*fh*4))&&!qrx_hg_read_target(px,&fw,&fh)){free(px);px=NULL;}
+#endif
+    for(int r=0;r<h;r++){
+        int sy=(int)fh-1-(y+r);
+        for(int k=0;k<w;k++){
+            int sx=x+k;
+            const uint8_t *p=(px&&sx>=0&&sy>=0&&sx<(int)fw&&sy<(int)fh)?px+((size_t)sy*fw+(size_t)sx)*4:NULL;
+            uint32_t o=dst+((uint32_t)r*(uint32_t)w+(uint32_t)k)*bpp;
+            for(uint32_t b=0;b<bpp;b++)x86_wr8(c,o+b,p?p[b]:(b==3?255:0));
+        }
+    }
+    free(px);
     return 0;
 }
 /* client arrays */
@@ -442,5 +493,23 @@ const QRXHostApi qrx_api_gl[]={
     API("wglCreateContext",1,wgl_CreateContext),API("wglMakeCurrent",2,wgl_true),API("wglDeleteContext",1,wgl_true),API("wglGetCurrentContext",0,wgl_GetCurrent),
     API("wglGetCurrentDC",0,wgl_GetCurrent),API("wglGetProcAddress",1,gl_noop),API("wglSwapBuffers",1,gl_SwapBuffers),API("SwapBuffers",1,gl_SwapBuffers),
     API("ChoosePixelFormat",2,gl_ChoosePixelFormat),API("SetPixelFormat",3,wgl_true),API("DescribePixelFormat",4,gl_DescribePixelFormat),API("GetPixelFormat",1,gl_ChoosePixelFormat),
+    API("glColor3ubv",1,gl_Color3ubv),API("glReadPixels",7,gl_ReadPixels),API("glGetBooleanv",2,gl_GetBooleanv),API("glGetDoublev",2,gl_GetDoublev),
     {NULL,0,NULL}
 };
+/* Every other OpenGL 1.1 entry point (Quake II and III take the whole table with GetProcAddress, and a
+   NULL there is a crash): accepted with its stdcall argument count and doing nothing.
+   QRX_GL_LOG=1 names them as they bind (qrx_hostapi.c). */
+static const struct { const char *name; int nargs; } gl_all[]={
+#include "qrx_hostapi_gl_all.inc"
+};
+#define GL_ALL_N (sizeof gl_all/sizeof gl_all[0])
+QRXHostApi qrx_api_gl_rest[GL_ALL_N+1u];
+const QRXHostApi *qrx_gl_rest_find(const char *name){
+    static bool init;
+    if(!init){
+        init=true;
+        for(size_t i=0;i<GL_ALL_N;i++){qrx_api_gl_rest[i].name=gl_all[i].name;qrx_api_gl_rest[i].nargs=gl_all[i].nargs;qrx_api_gl_rest[i].fn=gl_noop;}
+    }
+    for(size_t i=0;i<GL_ALL_N;i++)if(!strcmp(qrx_api_gl_rest[i].name,name))return &qrx_api_gl_rest[i];
+    return NULL;
+}

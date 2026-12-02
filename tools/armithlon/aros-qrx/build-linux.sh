@@ -5,7 +5,8 @@
 #   build-linux.sh LLVM-BUILD LLVM-SRC AROS-SRC WORK
 #     LLVM-BUILD  the build dir of ../ec64-llvm/build.sh (bin/clang, ld.lld, llvm-ar, ...)
 #     LLVM-SRC    llvm-project-22.1.2.src (for compiler-rt's builtins)
-#     AROS-SRC    deadwood AROS at 5b5fd4c with aros-5b5fd4c-qrx-m68k64.patch applied, autoconf run
+#     AROS-SRC    deadwood AROS at 5b5fd4c with aros-5b5fd4c-qrx-m68k64.patch and then
+#                 aros-5b5fd4c-qrx-m68k64-stacked.patch applied, autoconf run
 #     WORK        tc/ (the toolchain wrappers) and build-qrx/ (the AROS build) go here
 # Result: WORK/build-qrx/bin/native-m68k64 (gen/rom/boot/core.elf, AROS/...), for
 # ../build-qrxos64.sh. The AROS build fetches some third-party archives (zlib and others) itself.
@@ -28,29 +29,73 @@ done
 [ -f "$TC/lib/generic/libclang_rt.builtins-m68k64.a" ] ||
   bash "$HERE/../ec64-llvm/build-builtins.sh" "$LB" "$LS" "$TC/lib/generic"
 
+# QRX's own changes on top of the two patches (idempotent): fdsk.device takes the image of a unit
+# from the variable QRXImage/Unit<n> (ADF/HDF mounting with QRXMount)
+grep -q QRXImage "$SRC/workbench/devs/fdsk_device.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-fdsk-qrximage.patch"
+# and SFS does not read a disk that was taken away while it was inhibited (QRXMount EJECT)
+grep -q "QRX OS One 64" "$SRC/rom/filesys/SFS/FS/filesystemmain.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-sfs-nodisk.patch"
+# PFS3 (pfs3aio) on a 64-bit CPU: compiles with clang 22, no ExecBase at address 4, objectinfo's
+# volume/file test on pointer-sized fields, the disk change interrupt's calling convention
+grep -q "QRX OS One 64" "$SRC/rom/filesys/pfs3/fs/struct.h" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-pfs3-64bit.patch"
+# RAM: (ram-handler) without the strlen() clang 22 makes from a loop (it needed stdlib.library)
+grep -q "QRX OS One 64" "$SRC/rom/filesys/ram/mmakefile.src" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ram-handler.patch"
+# posixc: 4096 descriptors a program instead of 128 (Chromium under qrx-win64 and qrx-x64 keeps hundreds open)
+grep -q "512 \* 8" "$SRC/compiler/crt/posixc/__fdesc.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-posixc-fds.patch"
+
 # 2. configure
 B="$W/build-qrx"
 mkdir -p "$B"
 cd "$B"
 [ -f config.status ] || CC=gcc CXX=g++ "$SRC/configure" --target=qrx-m68k64 --with-toolchain=llvm \
     --with-aros-toolchain=yes --with-aros-toolchain-install="$TC" --disable-crosstools
+# a removed gen/ (a rebuild from scratch with a kept config.status) loses the generated configs;
+# config.status and features.status write them again
+[ -f bin/native-m68k64/gen/config/target.cfg ] || ./config.status
+[ -f bin/native-m68k64/gen/config/compiler.cfg ] || [ ! -f config/features.status ] ||
+  (cd config && ./features.status)
 J="-j${QRX_BUILD_JOBS:-4}"
 # AROS' parallel make sometimes races copying the same header twice ("File exists"), and a -quick
 # target can stop with "Error 20" while generating includes, its include/{proto,clib,defines,inline}
 # directories under gen/ missing (README). A failed step runs again with one job, up to eight
 # times, after making the directories its error names.
+# MetaMake answers a target it does not know with "Nothing known about target" and exit code 0.
+# That happens when its mmake.cache lacks part of the tree (a fresh tree's first parallel scans
+# left out workbench/fs: qrxpipe-handler and qrxhostfs-handler were silently not built); it only
+# scans a directory again when its time stamp changes, so the cache is dropped and the step run
+# again, which scans the whole tree.
 mk() {
   echo "== gmake $*"
-  gmake $J "$@" && return
   local try out
+  out=$(mktemp)
+  # (the exit code through a file: under set -e and pipefail a failing gmake | tee would end the script)
+  { rc=0; gmake $J "$@" 2>&1 || rc=$?; echo "$rc" > "$out.rc"; } | tee "$out"
+  if [ "$(cat "$out.rc")" = 0 ]; then
+    if ! grep -q "Nothing known about target" "$out"; then rm -f "$out" "$out.rc"; return; fi
+    echo "== MetaMake does not know a target: mmake.cache scanned again"
+    rm -f mmake.cache
+    if gmake -j1 "$@" 2>&1 | tee "$out" && [ "${PIPESTATUS[0]}" = 0 ]; then
+      if grep -q "Nothing known about target" "$out"; then
+        echo "MetaMake knows no target $* (in no mmakefile of the tree)" >&2; rm -f "$out" "$out.rc"; return 1
+      fi
+      rm -f "$out" "$out.rc"; return
+    fi
+  fi
+  rm -f "$out" "$out.rc"
   for try in 1 2 3 4 5 6 7 8; do
     echo "== again with one job ($try): $*"
     out=$(mktemp)
     if gmake -j1 "$@" 2>&1 | tee "$out"; then
       [ "${PIPESTATUS[0]}" = 0 ] && { rm -f "$out"; return; }
     fi
-    # .../gen/<module>/include/proto/<name>.h: No such file or directory
-    { grep -o '/[^ ]*/include/proto/[^ :]*\.h: No such file' "$out" || true; } | sed 's|/proto/[^/]*$||' | sort -u |
+    # .../gen/<module>/include/proto/<name>.h: No such file or directory, or the bare path
+    # .../include/proto/<name> just before an Error 20 (path components may hold dots, as in
+    # gen/workbench/c/shellcommands.kernel; the progress dots before the path do not start with /)
+    { grep -oE '(/[A-Za-z0-9_.+-]+)+/include/proto/[A-Za-z0-9_]+(\.h: No such file)?' "$out" || true; } | sed 's|/proto/[^/]*$||' | sort -u |
       while read -r d; do mkdir -p "$d/proto" "$d/clib" "$d/defines" "$d/inline"; done
     rm -f "$out"
   done
@@ -58,6 +103,12 @@ mk() {
 }
 
 # 3. the kernel and the kickstart modules
+# MetaMake and the first step with one job: parallel runs of MetaMake's configure, of
+# config/features.status and of the include copies in the same tree race ("PACKAGE_VERSION
+# undeclared" in mmake.c, "syntax error near fi" in features.status, exec/types.h not found),
+# and the retries in mk cannot repair a broken config.h or features.status
+[ -x bin/linux-x86_64/tools/mmake ] || gmake -j1 "$B/bin/linux-x86_64/tools/mmake"
+gmake -j1 kernel-utility
 mk kernel-utility kernel-qrx-m68k64
 mk linklibs-romhack kernel-dos kernel-timer kernel-bootloader kernel-shell
 # dosboot links hiddstubs, which README's order only builds later with the graphics (on a tree
@@ -65,6 +116,10 @@ mk linklibs-romhack kernel-dos kernel-timer kernel-bootloader kernel-shell
 mk linklibs-hiddstubs
 mk kernel-expansion-quick kernel-econsole-quick kernel-dosboot-quick kernel-shellcommands-quick
 mk kernel-aros-quick kernel-lddemon-quick kernel-filesystem-quick kernel-fs-afs-quick kernel-qrxdisk-quick
+# ADF/HDF images (QRXMount): fdsk.device, the SmartFileSystem and PFS3 handlers (afs-handler is above)
+mk workbench-devs-fdsk-quick kernel-fs-sfs-quick kernel-fs-pfs3-quick
+# RAM: in the kickstart (ram-handler makes its DOS node itself)
+mk kernel-fs-ram-quick
 mk compiler-m-m68k64 compiler-m-quick compiler-stdlib-m68k64 compiler-stdlib-quick \
    compiler-crt-m68k64 compiler-crt-quick
 mkdir -p bin/native-m68k64/AROS/Development/lib
@@ -90,7 +145,46 @@ mk workbench-libs-asl-catalogs workbench-libs-coolimages-quick workbench-libs-as
 mkdir -p "$SRC/workbench/fs/qrxpipe"
 cp "$HERE/qrxpipe/mmakefile.src" "$HERE/qrxpipe/qrxpipe-handler.c" "$SRC/workbench/fs/qrxpipe/"
 mk workbench-fs-qrxpipe
+# HOST: and the system on a host directory (aros-qrx/qrxhostfs; host service 12 of the board)
+mkdir -p "$SRC/workbench/fs/qrxhostfs"
+cp "$HERE/qrxhostfs/mmakefile.src" "$HERE/qrxhostfs/qrxhostfs-handler.c" "$SRC/workbench/fs/qrxhostfs/"
+mk workbench-fs-qrxhostfs
+# the same handler as the kickstart module qrxsys (DosType QHF\1): the system boots from a host
+# directory when the board shares one (qrxdisk.device's boot node HFS0:)
+mkdir -p "$SRC/arch/m68k64-native/qrx/qrxhostfs"
+cp "$HERE/qrxhostfs/module/mmakefile.src" "$HERE/qrxhostfs/module/qrxsys.conf" "$HERE/qrxhostfs/qrxhostfs-handler.c" \
+   "$SRC/arch/m68k64-native/qrx/qrxhostfs/"
+mk kernel-fs-qrxhostfs
+# Zune (MUI): muimaster.library and the libraries it opens (rexxsyslib, commodities, datatypes,
+# icon). It works only with the STACKED patch: without it every DoMethod() message reaches the
+# dispatcher with MethodID 0 on this big-endian 64-bit CPU.
+mk workbench-libs-rexxsyslib-quick workbench-libs-commodities-quick workbench-libs-datatypes-quick \
+   workbench-libs-icon-quick
+mk workbench-libs-muimaster-catalogs-quick workbench-libs-muimaster-quick
+# Zune's classes outside the library (AROS/Classes/Zune): what MUI programs of AmigaOS 4 and
+# MorphOS ask for most (QRXOS4 and QRXMorphOS put their MUI calls on Zune)
+mk workbench-classes-zune-balance-quick workbench-classes-zune-virtgroup-quick \
+   workbench-classes-zune-scrollgroup-quick workbench-classes-zune-radio-quick \
+   workbench-classes-zune-title-quick workbench-classes-zune-popasl-quick \
+   workbench-classes-zune-poppen-quick workbench-classes-zune-floattext-quick
+mk workbench-classes-zune-aboutmui-quick workbench-classes-zune-boopsi-quick \
+   workbench-classes-zune-coloradjust-quick workbench-classes-zune-colorfield-quick \
+   workbench-classes-zune-popframe-quick workbench-classes-zune-popimage-quick \
+   workbench-classes-zune-settingsgroup-quick workbench-classes-zune-volumelist-quick \
+   workbench-classes-zune-dirlist-quick workbench-classes-zune-poplist-quick \
+   workbench-classes-zune-popscreen-quick workbench-classes-zune-crawling-quick \
+   workbench-classes-zune-levelmeter-quick
+# (one at a time: their makefiles race each other when run together)
+for c in dtpic palette process knob; do mk workbench-classes-zune-$c-quick; done
+mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
+   classes-zune-nfloattext-class-quick classes-zune-nbalance-class-quick \
+   classes-zune-nlisttree-class-quick
+# Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
+for c in listtree busy; do mk workbench-classes-zune-$c; done
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
+  # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers
+  bash "$HERE/../ec64-llvm/build-builtins.sh" "$LB" "$LS" "$TC/lib/generic" "$B/bin/native-m68k64/AROS/Development"
+  cp "$TC/lib/generic/libclang_rt.builtins-m68k64.a" bin/native-m68k64/AROS/Development/lib/
 fi
 echo "QRX OS One 64 built: $B/bin/native-m68k64"

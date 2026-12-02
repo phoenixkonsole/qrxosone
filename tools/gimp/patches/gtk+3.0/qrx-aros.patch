@@ -1,0 +1,87 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros a/gdk/gdkconfig.h.meson b/gdk/gdkconfig.h.meson
+--- a/gdk/gdkconfig.h.meson	2026-03-23 02:24:49.000000000 +0000
++++ b/gdk/gdkconfig.h.meson	2026-11-28 22:18:23.631176138 +0000
+@@ -12,6 +12,7 @@
+ 
+ #mesondefine GDK_WINDOWING_X11
+ #mesondefine GDK_WINDOWING_BROADWAY
++#mesondefine GDK_WINDOWING_AROS
+ #mesondefine GDK_WINDOWING_WAYLAND
+ #mesondefine GDK_WINDOWING_WIN32
+ #mesondefine GDK_WINDOWING_QUARTZ
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros a/gdk/gdkdisplaymanager.c b/gdk/gdkdisplaymanager.c
+--- a/gdk/gdkdisplaymanager.c	2026-03-23 02:24:49.000000000 +0000
++++ b/gdk/gdkdisplaymanager.c	2026-11-28 22:18:23.631500518 +0000
+@@ -45,6 +45,10 @@
+ #include "broadway/gdkprivate-broadway.h"
+ #endif
+ 
++#ifdef GDK_WINDOWING_AROS
++#include "aros/gdkprivate-aros.h"
++#endif
++
+ #ifdef GDK_WINDOWING_WIN32
+ #include "win32/gdkwin32.h"
+ #include "win32/gdkprivate-win32.h"
+@@ -272,6 +276,9 @@
+ #ifdef GDK_WINDOWING_BROADWAY
+   { "broadway", _gdk_broadway_display_open },
+ #endif
++#ifdef GDK_WINDOWING_AROS
++  { "aros",     _gdk_aros_display_open },
++#endif
+   /* NULL-terminating this array so we can use commas above */
+   { NULL, NULL }
+ };
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros a/gdk/meson.build b/gdk/meson.build
+--- a/gdk/meson.build	2026-03-23 02:24:49.000000000 +0000
++++ b/gdk/meson.build	2026-11-28 22:18:23.630986125 +0000
+@@ -165,6 +165,7 @@
+ gdkconfig_cdata.set('GDK_WINDOWING_WAYLAND', wayland_enabled)
+ gdkconfig_cdata.set('GDK_WINDOWING_WIN32', win32_enabled)
+ gdkconfig_cdata.set('GDK_WINDOWING_BROADWAY', broadway_enabled)
++gdkconfig_cdata.set('GDK_WINDOWING_AROS', aros_enabled)
+ gdkconfig_cdata.set('GDK_WINDOWING_QUARTZ', quartz_enabled)
+ 
+ gdkconfig = configure_file(
+@@ -259,7 +260,7 @@
+ 
+ gdk_backends = []
+ gdk_backends_gen_headers = []  # non-public generated headers
+-foreach backend : ['broadway', 'quartz', 'wayland', 'win32', 'x11']
++foreach backend : ['aros', 'broadway', 'quartz', 'wayland', 'win32', 'x11']
+   if get_variable('@0@_enabled'.format(backend))
+     subdir(backend)
+     gdk_deps += get_variable('gdk_@0@_deps'.format(backend))
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros a/meson.build b/meson.build
+--- a/meson.build	2026-03-23 02:24:49.000000000 +0000
++++ b/meson.build	2026-11-28 22:18:23.630472817 +0000
+@@ -135,6 +135,7 @@
+ x11_enabled            = get_option('x11_backend')
+ wayland_enabled        = get_option('wayland_backend')
+ broadway_enabled       = get_option('broadway_backend')
++aros_enabled           = get_option('aros_backend')
+ quartz_enabled         = get_option('quartz_backend')
+ win32_enabled          = get_option('win32_backend')
+ 
+@@ -956,7 +957,7 @@
+ 
+ pkg_targets = ''
+ disabled_backends = []
+-foreach backend: [ 'broadway', 'quartz', 'wayland', 'win32', 'x11']
++foreach backend: [ 'aros', 'broadway', 'quartz', 'wayland', 'win32', 'x11']
+   if get_variable('@0@_enabled'.format(backend))
+     gtk_pcs += ['gtk+-@0@-3.0.pc'.format(backend)]
+     gdk_pcs += ['gdk-@0@-3.0.pc'.format(backend)]
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ -x aros a/meson_options.txt b/meson_options.txt
+--- a/meson_options.txt	2026-03-23 02:24:49.000000000 +0000
++++ b/meson_options.txt	2026-11-28 22:18:23.629426455 +0000
+@@ -5,6 +5,8 @@
+   description : 'Enable the wayland gdk backend (only when building on Unix except for macOS)')
+ option('broadway_backend', type: 'boolean', value: false,
+   description : 'Enable the broadway (HTML5) gdk backend')
++option('aros_backend', type: 'boolean', value: false,
++  description : 'Enable the AROS (Intuition) gdk backend, for QRX OS One 64')
+ option('win32_backend', type: 'boolean', value: true,
+   description : 'Enable the Windows gdk backend (only when building on Windows)')
+ option('quartz_backend', type: 'boolean', value: true,

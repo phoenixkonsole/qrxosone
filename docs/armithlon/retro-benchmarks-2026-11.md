@@ -1,0 +1,572 @@
+# Windows-Benchmarks bis 2001 unter QRX OS One 64 (qrx-win32)
+
+Stand 2026-11-30, Branch `claude/qrx-22.5.11`.
+
+Ziel: prüfen, wie weit die Windows-Schicht von QRX OS One 64 (`qrx-win32` mit dem QRX86-Core)
+bekannte Windows-Benchmarks der Jahre 1997 bis 2001 ausführt, angefangen mit Final Reality.
+
+## Kurzfassung
+
+| Programm | Ergebnis |
+| --- | --- |
+| Final Reality 1.01 (Remedy/VNU, 1997), Installer | Das originale InstallShield-3-Setup läuft durch bis „Setup Complete“ und installiert alle 31 Dateien |
+| Final Reality 1.01, Benchmark | **Läuft vollständig**: Lizenzdialog, Hauptmenü, alle 2D- und 3D-Tests, Bus-Transfer-Test, Abspann, Ergebnisseite mit Reality Marks |
+| 3DMark99 MAX (Futuremark, 1999), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle Tests, Ergebnis 138 3DMarks / 171 CPU 3DMarks (keine Leistungsmessung, siehe unten) |
+| 3DMark2000 (MadOnion.com, 2000), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle 22 Tests in 1024×768, Ergebnis 83 3DMarks |
+| 3DMark2001 SE | **Nicht getestet**: UL lehnt Downloads ab, die nicht aus einem Browser kommen (HTTP 403). Mit `--from` lässt es sich nach einem Download im Browser einspielen |
+| Weitere (Quake II, Unreal, Expendable, SiSoft Sandra 2001, Super PI …) | Nicht getestet: Ihre Quellen (meist archive.org) sind aus dieser Umgebung gesperrt |
+
+Fünf Fehler in `qrx-win32` wurden auf dem Weg gefunden und behoben. Zwei davon betreffen
+QRX OS One 64 direkt, einer davon auch den 32-Bit-Gast (siehe unten).
+
+## Testaufbau
+
+Weder ein Mac mit ARMithlon noch die EC64-Maschine waren in dieser Umgebung verfügbar. Getestet
+wurde deshalb mit dem **64-Bit-Referenzbuild** von `qrx-win32`, also demselben C-Code als
+LP64-Programm auf Linux x86-64. `qrx64-umstieg.md` beschreibt diesen Build als Referenz für den EC64:
+Fflush lief dort Byte für Byte gleich.
+
+Direct3D, OpenGL und Glide gehen in QRX OS One an den Host (`full68k/qrx_hostapi_*.c` der Engine,
+auf dem Mac Metal). Für den Host-Build gibt es dafür jetzt zwei neue Teile:
+
+- `win32/hostapi_inproc.c` (nur mit `-DQRX_INPROC_HOSTAPI`): bindet die Host-APIs direkt in
+  `qrx-win32` ein, so wie `full68k/qrx86_door.c` es über die Tür tut.
+- `tools/qrx86/retrobench/qrx_hostgpu_soft.c`: ein Software-Renderer für `qrx_hostgpu.h`. Er braucht
+  weder EGL noch Metal oder ein Fenster und kann Bilder mit `QRX_HG_CAPTURE` /
+  `QRX_HG_CAPTURE_EVERY` speichern.
+
+Gebaut wird beides mit `tools/qrx86/retrobench/build-host.sh OUTDIR`. Das ergibt `qrx-win32` (wie
+bisher) und `qrx-win32-hg` (mit Direct3D 2-9, OpenGL und Glide in Software). Vulkan ist nicht
+enthalten.
+
+Final Reality wurde mit dem Headless-Backend und einem Skript bedient: Lizenz mit Enter
+bestätigen, dann `clickid 1050` (Run benchmark). Danach lief es ohne Eingriff.
+
+```
+QRX_HG_CAPTURE=hg.ppm QRX_HG_CAPTURE_EVERY=50 qrx-win32-hg -v -s skript.txt -o . ./FR.exe
+```
+
+## Final Reality 1.01
+
+![3D-Tests](screenshots/finalreality-qrxwin32-3d.png)
+
+Oben: Flying Robots mit Texture Mapping, Environment Mapping, beidem zusammen und Transparenz.
+Unten: City, das 3D-Logo, Robots auf dem Holzboden und der Abspann. Alle Bilder kommen aus
+Direct3D (IDirect3D2, `DrawIndexedPrimitive`) über den Software-Renderer.
+
+![Ergebnis](screenshots/finalreality-qrxwin32-results.png)
+
+**Die Zahlen sind keine Leistungsmessung.** Der x86-Code läuft im Interpreter des Hosts, die Uhr
+ist teils virtuell, und gerendert wird in Software. Final Reality erkennt die CPU deshalb als
+„33 MHz Pentium II“. Der Bus-Transfer-Wert (185,57) ist ein Artefakt, weil Kopien in Surfaces hier
+nur Speicherkopien sind, und er bestimmt die Gesamtpunktzahl (328,9). Aussagekräftig ist nur,
+*dass* alles durchläuft.
+
+**Wiederholung am 2026-12-02** (nach der zeitbasierten RDTSC, siehe 3DMark99): Final Reality erkennt
+die CPU jetzt als **„200 MHz Intel Pentium II“**. Ergebnis: 2D 0,13, 3D 2,13, Bus-Transfer 442,35,
+gesamt **67,56 Reality Marks** (Bild unten). Seit die virtuelle Uhr auch die Arbeit der GPU zählt
+(`QRX_HG_MPIXELS`, siehe 3DMark2000), lauten die Werte: 2D 0,13, 3D 2,04, Bus-Transfer 855,03,
+gesamt 129,42. Der Bus-Transfer-Wert bleibt ein Artefakt (Kopien in Surfaces sind hier
+Speicherkopien und kosten keine GPU-Zeit). Der ganze Lauf dauert auf dem Host rund 3 Minuten.
+
+![Ergebnis 200 MHz](screenshots/finalreality-qrxwin32-results-200mhz.png)
+
+Laufzeit des ganzen Benchmarks auf dem Linux-Host (vor der Wiederholung): etwa 25 Minuten. Der Installer braucht etwa
+19 Minuten. Er endet sauber (Exit 0). Vor den Korrekturen stürzte er am Ende ab (Exit 139).
+
+Was Final Reality braucht und jetzt funktioniert:
+
+- **InstallShield 3:** Der 16-Bit-Starter `SETUP.EXE` wird durch die 32-Bit-Engine ersetzt
+  (`ne.c`). Dazu kommen Dialoge, Bitmaps und das Kopieren der Dateien.
+- **Eigene Laufzeit-DLLs neben dem Programm:** MSVCRT, MSVCP50, MFC42 und MSVCIRT.
+- **DirectDraw:** Moduswechsel auf 640×480×16 mit Flip-Kette und 16-Bit-Offscreen-Surfaces.
+- **Direct3D 5 (IDirect3D2):** Geräteliste und Texturen über `IDirect3DTexture2::Load`, mit
+  Mipmap-Ketten (neu, siehe unten). Dazu Z-Buffer, Blending, Gouraud und Environment Mapping.
+- **Musik und Effekte:** Zwei XM-Module über einen Multimedia-Timer (`timeSetEvent`, siehe unten).
+- **MFC-Property-Sheet** für die Ergebnisse.
+
+Offen:
+
+- ~~Raumschiff fehlt in „Double sided transparent dual texture with gouraud“~~: Es fehlt nicht. Das
+  gläserne Schiff fliegt nur in den Bildern 280–288 durchs Bild, und die Aufnahmen alle 50 Bilder
+  lagen daneben (Aufnahme alle 4 Bilder, 2026-11-30). Die Beschriftung bleibt danach über dem
+  nächsten Demo-Teil stehen (im `verbose`-Protokoll: „radial deInit“, dann lädt „mech“). Bei der
+  Suche gefunden und behoben:
+  - `IDirect3DDevice2/3/7::GetRenderState` und `GetTransform` waren Platzhalter, die `D3D_OK`
+    meldeten, aber keinen Wert schrieben. Final Reality fragt etwa 1200-mal pro Bild ab (State-Cache)
+    und las Zufallswerte. Jetzt hält der Host die gesetzten Werte, mit den Standardwerten von D3D.
+  - `IDirect3DDevice2::GetCaps` schrieb immer 252 Bytes (D3D6), auch in die 204 Byte große
+    `D3DDEVICEDESC` eines DirectX-5-Programms, und zerstörte damit dessen Daten. Jetzt gilt `dwSize`.
+    `IDirect3D2::EnumDevices` meldet 204 Bytes.
+  - `TEXTUREMAPBLEND` COPY und DECALMASK zeichnen wie DECAL.
+  - Diagnose: `QRX_D3D_TRACE=von:bis` gibt Render-States und Zeichenaufrufe dieser Bilder aus.
+- Die Tab-Beschriftungen des Ergebnis-Property-Sheets werden abgeschnitten („erall performar“),
+  weil die Breiten der AROS-Schriften nicht passen. Das ist nur kosmetisch.
+- Der Ton-Mischer von Final Reality meldet „Timing screwed: Playing old buffer again“, weil der
+  Interpreter zu langsam ist. Ausgegeben wird der Ton im Host-Build nicht.
+- Nicht geprüft: der AGP-Test, „Advanced options“ und „Save results to file“.
+- **Nicht im Gast geprüft:** Ein Lauf auf dem EC64 bzw. unter ARMithlon steht noch aus.
+  Erwartet wird, dass der Gast sich gleich verhält, da es derselbe Code ist (Big Endian ist für
+  Fflush belegt, für Final Reality nicht).
+
+## Behobene Fehler
+
+| Datei | Fehler | Betrifft |
+| --- | --- | --- |
+| `core/qrx86core.c`, `core/qrx86core.h` | Ohne ARMithlon-Tür bekamen andere Gast-Threads die CPU nur bei API-Aufrufen. Final Reality wartet in einer Schleife ohne API-Aufruf, bis sein `timeSetEvent`-Callback ein Flag löscht, und hing deshalb für immer. Jetzt läuft `yield_hook` alle 65536 Befehle (`X86_YIELD_INTERVAL`) | **QRX OS One 64 (EC64, ohne Tür)** und jeden Host-Build. Der 32-Bit-Gast mit Tür war nicht betroffen. Der experimentelle 68k-JIT-Loop (`run_loop_jit`) hat die Änderung noch nicht |
+| `win32/user.c` | `LB_GETITEMDATA`/`LB_SETITEMDATA` mit Index −1 lasen bzw. schrieben vor dem Array (`(int)a[2] < l->n` ist für −1 wahr). Final Reality fragt so nach. Auf dem Host stürzte das Programm ab, im Gast kam ein falscher Wert zurück. Jetzt gibt es `LB_ERR` | alle |
+| `win32/dx.c` | `DDSCAPS_MIPMAP | DDSCAPS_COMPLEX` legte nur eine Stufe an, und `GetAttachedSurface` antwortete mit `DDERR_NOTFOUND`. Final Reality bricht dann mit „texture:GetAttachedSurface DDERR_NOTFOUND“ ab. Jetzt entsteht die ganze Kette (oder `dwMipMapCount` Stufen); `Release` gibt sie frei, `GetSurfaceDesc` meldet die Anzahl | alle |
+| `win32/pe.c` | Das eigene MSVCRT.DLL wurde nur erkannt, wenn der Programmpfad einen `/` enthielt. `DH0:FR.exe` (Volume-Wurzel) oder ein Aufruf ohne Pfad banden dann die eingebaute CRT, die z. B. `operator new` nicht hat. Jetzt gilt auch `:` | AROS (Volume-Wurzel), Host |
+| `win32/files.c`, `win32/ne.c` | Host-Builds: `C:\WINDOWS` fehlte, und das Setup scheiterte mit „not enough space“, weil es `uninst.exe` dort anlegt. `opendir("")` heißt nur auf AROS „aktuelles Verzeichnis“ | nur Host-Builds (AROS unverändert, `#ifdef`) |
+
+Regression: Der DirectX-3-Test (`dxtest.exe`, `RESULT PASS`) gibt mit dem alten Build, dem neuen
+Build und `qrx-win32-hg` dasselbe Bild aus (gleicher MD5). Die QRXClock-Infoseite ist gleich. Die
+Bilder der analogen und digitalen Uhr zeigen die Uhrzeit und unterscheiden sich daher.
+Die 32-Bit-Differentialtests aus `run-host-tests.sh` liefen hier nicht, weil gcc-multilib fehlt.
+Die Core-Änderung greift nur, wenn ein `yield_hook` gesetzt ist. Das tut nur `qrx-win32` mit
+Threads, nicht `qrx-i386`.
+
+## Benchmarks in QRX OS One einspielen
+
+Die Programme gehören **nicht** in die Distribution und nicht in dieses Repository:
+
+- Final Reality, `help/licence.html`: „a personal, non-transferable and non-exclusive licence … You will not copy, reproduce …“
+- 3DMark (UL, Legacy-Seite): nur zur Unterhaltung, ohne Support, mit Freischaltschlüsseln von UL.
+
+Wie bei der DirectX-Laufzeit (`install-directx.sh`) lädt deshalb ein Skript sie auf Wunsch des Nutzers:
+
+```
+tools/armithlon/install-retrobench.sh [--yes] [--from 3dmark2001.exe]... [Apps-Ordner]
+```
+
+- **Final Reality:** wird von scene.org geladen und per SHA-256 geprüft
+  (`d27ac77087bc7757b881b993a2b19a87df8e8150022097dde0820e96e8526a4b`), dann nach
+  `APPS:windows_games/finalreality-setup` entpackt. In QRX OS One: `Execute S:FinalReality-Setup`,
+  danach `Execute S:FinalReality`. Die Skripte liegen in `tools/armithlon/FinalReality*`.
+- **3DMark99/2000/2001 SE:** im Browser von https://benchmarks.ul.com/legacy-benchmarks laden und
+  mit `--from` übergeben.
+
+## Nachtrag: JIT auf QRX OS One 64
+
+Die Tests oben liefen im Interpreter. Auf QRX OS One 64 läuft der x86-Code jetzt auf dem Host, über
+Board-Dienst 17 (auf AArch64 mit JIT, siehe `qrx64-umstieg.md`, Stand 2026-11-30). Final Reality
+braucht dort außerdem Direct3D über den Host, und das gibt es auf QRX OS One 64 noch nicht.
+
+## 3D-Spieledemos 1996–1999: Glide, Direct3D/DirectDraw, OpenGL (Stand 2026-12-01)
+
+Die Demos der Mac-Sammlung (`test-apps/windows_games`, siehe
+`benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt`) lagen in dieser Umgebung nicht vor,
+und archive.org ist gesperrt. Getestet wurden deshalb frei erhältliche Demos bekannter Reihen von id
+Software, die alle drei APIs abdecken. Sie gehören nicht ins Repository.
+
+| Spiel | API | Ergebnis (Host-Build `qrx-win32-hg`, virtuelle Uhr) |
+| --- | --- | --- |
+| GLQuake (GPL-Quelle, MinGW-Build) + Quake-Shareware | OpenGL 1.1 | `timedemo demo1`: 969 Frames, 32,7 fps. Bild korrekt |
+| Quake II Demo 3.14 (`ref_soft`) | DirectDraw/GDI, Software-Renderer im Spiel | `timedemo` `q2demo1.dm2`: 633 Frames, 1,9 fps |
+| Quake II Demo 3.14 (`ref_gl`, `opengl32`) | OpenGL 1.1 | 633 Frames, 9,6 fps. Bild korrekt |
+| Quake II Demo 3.14 (`ref_gl`, `3dfxgl`) | **Glide 2** über 3Dfx' MiniGL | 633 Frames, 3,1 fps. Bild korrekt nach drei Glide-Fixes |
+| Quake III Arena Demo (1999) | OpenGL 1.1 | Originales Setup (unter Wine entpackt), Menü, QVM-Compiler (selbstmodifizierender x86-Code), `timedemo demo001`: 1346 Frames, 2,2 fps. Bild korrekt |
+| GLQuake in **QRX OS One 64** (EC64-Gast, x86 über die Host-Tür, OpenGL über EGL/Mesa) | OpenGL | Läuft durch (969 Frames, gleiche Werte); siehe EGL-Fix unten |
+
+Die fps-Werte stammen aus der virtuellen Uhr des Headless-Backends (`-s`). Sie beschreiben, wie viele
+Frames das Spiel in seiner Zeit zeichnet, nicht die Geschwindigkeit auf einem Pi.
+
+### Behoben
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/kernel.c` | `QW_NKNOWN` war fest 27 und schnitt `wsock32`/`ws2_32` ab (GLQuakes WIPX_Init sprang nach 0). `___lc_codepage_func`, `setjmp`/`_setjmp3`/`longjmp` fehlten. `GetProcAddress` liefert jetzt auch Daten-Exporte |
+| `win32/user.c` | `WindowFromDC` fehlte (3dfxgl) |
+| `full68k/qrx_hostapi_gl.c` | `glColor3ubv`, `glReadPixels`, `glGetBooleanv`, `glGetDoublev`. Alle übrigen OpenGL-1.1-Funktionen binden jetzt als No-op mit der richtigen Stdcall-Größe (`qrx_hostapi_gl_all.inc`). Quake II/III holen die ganze Tabelle mit `GetProcAddress`, und ein NULL darin ist ein Absturz |
+| `full68k/qrx_hostapi_glide.c` | Neu: `grTexCalcMemRequired`, `grTexDownloadMipMapLevelPartial`, `guFogGenerate*`, `grGlideGet/SetState`, `grDrawPoint`. `grBufferClear` löscht nur die Puffer mit offener Schreibmaske. Texturplätze gelten pro Adresse **und Größe**, weil 3dfxgl jede Mipmap-Stufe an dieselbe Adresse lädt. Mit `GR_ORIGIN_LOWER_LEFT` dreht sich die Cull-Richtung um, sonst wurde Quake IIs Welt komplett weggecullt |
+| `linux/qrx_hostgpu_gl.c`, `full68k/qrx_ec64_x86door.c` | **QRX OS One 64 mit 2 Kernen:** Der x86-Thread des Gasts wechselt den Kern, also kommen Tür-Aufrufe aus verschiedenen Engine-Threads. Ein EGL-Kontext ist nur in einem Thread aktuell, und die GL-Aufrufe des anderen gingen ins Leere (GLQuakes Welttexturen blieben weiß). Die Tür gibt den Kontext jetzt beim Verlassen frei (`qrx_hg_release`). `current()` meldet ein gescheitertes `eglMakeCurrent` |
+| `tools/qrx86/retrobench/qrx_hostgpu_soft.c` | Schneller: inkrementelle Kantenfunktionen mit Spans pro Zeile, Lookup-Tabellen, Zweierpotenz-Wrap per Maske, und Zeilenbänder auf `QRX_HG_THREADS` Threads. GLQuake 2,7-mal schneller, Bilder bitgleich zur Ein-Thread-Version |
+
+Hilfen zur Fehlersuche: `QRX_API_TRACE=gr` (oder `gl`, `Direct3D`…) protokolliert die Host-API-Aufrufe
+im Host-Build und in der EC64-Tür. `QRX_GL_TEXLOG=1` gibt jede OpenGL-Textur mit Prüfsumme aus.
+
+### Wo die Zeit hingeht
+
+Im Host-Build (x86-64, nur Interpreter, kein JIT) zeigt ein Stichproben-Profil:
+
+- GLQuake: vor der Optimierung rund 80 % im Software-Renderer des Testbuilds, danach verteilt
+  sich die Zeit auf 4 Threads; der x86-Interpreter ist rund 15–30 %.
+- Quake II `ref_soft`: rund 70 % x86-Interpreter (`run_loop`, `decode_modrm`), 15 % GDI-Blit.
+
+Auf dem Pi 4 läuft der x86-Code über den AArch64-JIT der Tür und das Zeichnen auf V3D. Die
+Interpreter-Zahlen hier sind deshalb eine Obergrenze für die CPU-Kosten, kein Pi-Ergebnis. Einen
+x86-64-JIT gibt es nicht. Er würde nur Host-Builds und EC64 auf x86-PCs beschleunigen, nicht den Pi.
+
+## Die Demo-Sammlung vom Mac (classicdosgames.com), Stand 2026-12-01
+
+Die Demos aus `benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt` gibt es mit denselben
+Dateinamen auf classicdosgames.com. Getestet wurden die 3D-Titel im Host-Build (`qrx-win32-hg`,
+virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` bedienen, Bilder nach
+10/30/60/120/240 s und alle 100 Host-GPU-Frames). Die Programme gehören nicht ins Repository.
+
+| Demo | API | Mac (11/2026) | Jetzt |
+| --- | --- | --- | --- |
+| Tomb Raider II (2 Demos) | Direct3D | Fenster, kein Bild | **Spielt** in 3D |
+| Turok (D3D) `w95turokdemov101` | Direct3D | Absturz `004812e6` | **Spielt**: Intro, Menü, Level |
+| Turok 3Dfx `turok3dfx` | Glide 2 | Datei fehlt | **Spielt** über Glide |
+| Turok 2 | Glide 3 | – | **Spielt**: Intro, Level, Gegner, HUD, dunkle Schatten; beendet sich sauber |
+| Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
+| MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
+| Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
+| Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | Hauptfenster mit Menü, wartet auf Rennstart |
+| Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
+| Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
+| Rogue Squadron | Direct3D 6 | schwarz | schwarz: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
+| Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
+| Descent 3 Demo 2 | OpenGL, Glide 2.43 | Meldung | **Läuft über OpenGL und Glide** (ohne Launcher, s. u.): Logos, Pilot, Hauptmenü, neues Spiel, TelCom-Briefing |
+| Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
+
+### Behoben auf dem Weg
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/dx.c` | DirectInput zählt jetzt Tastatur, Maus und ein stehendes „QRX Gamepad“ auf (Turok 2 liest Joystick 0 beim Start). `GetDeviceIdentifier` schrieb 1072 Bytes in die 1064 von `DDDEVICEIDENTIFIER` und traf Turok 2s Rücksprungadresse. DirectDraw meldet mit der Host-GPU `DDCAPS_3D` |
+| `full68k/qrx_hostapi_glide.c` | Glide 3: `grGet` mit den richtigen Konstanten (`GR_PENDING_BUFFERSWAPS` war 256, Turok 2 wartete ewig; `GR_ZDEPTH_MIN_MAX`), `grVertexLayout`-IDs (RGB 0x20, PARGB 0x30, ST0 0x40, Q0 0x50), Farbformat aus `grSstWinOpen`, `grGetString`, `grQueryResolutions`. Glide 2: echter LFB (`grLfbLock/Unlock`, `grLfbWriteRegion/ReadRegion`), `grSstStatus`. Texturplätze hashen die ganze Adresse (NFS verlor Auto und Himmel) |
+| `full68k/qrx_hostapi.c` | Gleichnamige Funktionen mit anderer Argumentzahl (Glide 3 vs. 2): Die Suche wählt nach der Stdcall-Größe des Imports |
+| `win32/user.c`, `win32/compat.c` | `DefFrameProc`/`DefMDIChildProc`, eingebaute `MDIClient`-Klasse mit `WM_MDICREATE`, `ShowCursor`-Zähler (MDK), Desktop-Rechteck, `WINNLSEnableIME`, Snapshot riesiger Fenster |
+| `win32/kernel.c`, `win32/hle.c` | CPU-Fehler gehen an die SEH-Handler des Programms (VGA-Test bei `0xA0000` in Hellbender/MTM) |
+| `win32/gdi.c` | `GetObject` einer DIB-Section mit 84 Bytes |
+
+### Direct3D 3: Execute Buffers (`win32/dx.c`)
+
+`IDirect3D`, `IDirect3DDevice` (über `QueryInterface` der Render-Oberfläche mit der HAL-/RGB-/MMX-/
+Ramp-IID), `IDirect3DExecuteBuffer`, `IDirect3DMaterial`, `IDirect3DTexture` (v1), Matrix-Handles und
+Lichter. `Execute` interpretiert den Puffer im Gast: `PROCESSVERTICES` transformiert (und beleuchtet:
+Material, Umgebungslicht, gerichtete Lichter) mit den Matrizen *dieses* Moments, denn ein Puffer setzt
+oft zwischen Objekten die Weltmatrix um und zeichnet alle Dreiecke am Ende. Die Ergebnisse sind
+`D3DTLVERTEX`, die der Host wie bei DirectX 5 zeichnet (`D3DL_DrawIndexed2`). `STATERENDER` geht an
+`SetRenderState`, `STATETRANSFORM`/`STATELIGHT`/`MATRIXLOAD`/`MATRIXMULTIPLY`/`TEXTURELOAD` werden
+ausgeführt. Nicht umgesetzt: Clip-Status und Ausdehnungen (Verzweigungen werden nie genommen), Linien,
+Punkte, Spans. Außerdem: Mit aktivem Direct3D wird ein `Blt` mit Farb- oder Tiefenfüllung auf die
+Render-Oberfläche zum `Clear` auf der Host-GPU (Shadows löscht so).
+
+### Die offenen Punkte, Stand 2026-12-01 abends
+
+| Datei | Fehler |
+| --- | --- |
+| `full68k/qrx_hostapi_glide.c` | `grColorCombine`/`grAlphaCombine` werden je Ecke ausgewertet (Funktion, Faktor, lokal, „other“, Invertierung); ZERO zeichnete die Ecken-Farbe, daher Turok 2s weiße Schatten. Nimmt nur das Alpha die Textur, liefert sie die Form |
+| `full68k/qrx_hostapi.c` | Glide 3 `_grSstWinClose@4` räumt sein Argument ab; die dekorierte Größe korrigiert jetzt auch Tabelleneinträge ohne Argumente (Turok 2 sprang beim Beenden nach 0) |
+| `win32/user.c` | `PeekMessage(PM_NOREMOVE)` verlor Nachrichten (MTM-Warndialog). `EndDialog` versteckt nur modeless. `GetTopWindow` war ein Stub mit 0: MFC hängte die Formular-Controls nicht an, MTM sah nie einen Fahrernamen. `GetDlgItem` sucht direkte Kinder zuerst und nie das Fenster selbst (Stapelüberlauf in `GetDescendantWindow`). `DeferWindowPos` wirkt (MDI-Client und Views waren 0×0). Nach Skriptende höchstens 64 `WM_CLOSE` (Hellbender bekam Millionen) |
+| `win32/backend_headless.c` | Skript: `settext ID TEXT`; `clickid` sucht in allen Fenstern und schickt direkt an das Control, wenn es verdeckt ist |
+| Diagnose | `QRX_WAIT_LOG` (Waits mit Handle/Typ), `QRX_EIP_SAMPLE` (EIP je Zeitscheibe), `QRX_THREAD_SLICE_MS`, Namen nicht umgesetzter DirectX-Methoden, Ausnahmen mit `esp`/`[esp]` |
+
+Descent 3 ohne Launcher: in `QRXREG.TXT` `DetailLevelConfigured` = 1 und `PreferredRenderer` = 2
+(OpenGL) als DWORD eintragen und `main.exe -launched` starten. Mit Glide (4) fehlt die Glide-2.43-
+Funktion `ConvertAndDownloadRle`.
+
+### DISPDIB.DLL und VGA Mode X (Monster Truck Madness, Hellbender)
+
+Beide Spiele (Terminal-Reality-Engine, 1996) zeigen das Rennen nicht über GDI oder DirectDraw, sondern
+über **DISPDIB.DLL**, die Vollbild-Schnittstelle aus Windows 3.x/95: `LoadModule("DISPDIB.DLL")`, ein
+Fenster der Klasse `DisplayDibWindow`, das Format als `WM_COPYDATA` (`DDM_SETFMT`, BITMAPINFO mit
+Palette), `DDM_BEGIN`/`DDM_END`. Das Bild schreibt das Spiel danach selbst nach `0xA0000`, im
+**Mode X** (320×400, vier Ebenen über die Map Mask des Sequencers an Port `0x3C4/0x3C5`, Seitenwechsel
+über die Startadresse des CRTC an `0x3D4/0x3D5`).
+
+| Datei | Umsetzung |
+| --- | --- |
+| `core/qrx86core.c/.h` | `IN`/`OUT` (E4–E7, EC–EF) gehen an einen optionalen `io_hook`; ohne ihn bleibt es ein ungültiger Befehl |
+| `win32/compat.c` | `LoadModule` lädt nur `DISPDIB.DLL` (Rückgabe 33), sonst „nicht gefunden“ |
+| `win32/user.c` | Klasse `DisplayDibWindow`: Format und Palette aus `DDM_SETFMT`, `DDM_BEGIN` zeigt das Fenster. VGA: vier 64-KB-Ebenen, die Ebene der Map Mask liegt bei `0xA0000` (beim Programmstart eingeblendet, die Spiele prüfen die Adresse vorher), DAC-Palette, Retrace an `0x3DA`; jeder Schreibzugriff auf die CRTC-Startadresse zeichnet die Seite ins Fenster |
+
+Der Weg dorthin: `GetTopWindow` war ein Stub, `GetDlgItem` lieferte das Fenster selbst (MFC-Rekursion),
+`DeferWindowPos` tat nichts, die Views waren 0×0, `OnDraw` kehrte bei aktivem DisplayDib sofort zurück.
+
+### Descent 3 über Glide
+
+Descent 3 holt alle 118 Glide-Einsprünge mit `GetProcAddress` und bricht beim ersten fehlenden ab. Neu
+in `full68k/qrx_hostapi_glide.c`: `ConvertAndDownloadRle` (Descent-RLE über eine 16-Bit-Farbtabelle),
+`grTexDownloadMipMapLevel`, `grDrawPolygon`/`grDrawPlanarPolygon`, `grConstantColorValue4`, die
+`grAA*`-Varianten, `gu*`-Hilfen und Stubs mit der richtigen Argumentzahl; Glide-2-`grTexNCCTable` hat
+zwei Argumente. Ohne Launcher: in `QRXREG.TXT` `DetailLevelConfigured` = 1 und `PreferredRenderer`
+= 4 (Glide) oder 2 (OpenGL) als DWORD, dann `main.exe -launched`.
+
+Außerdem: `SetCursorPos` bewegt den Zeiger (Descent 3 und MTM zentrieren ihn jedes Bild), das
+Skript kennt `rmove`/`rdown`/`rup` (relativ) und `peek` (Gastspeicher ins Log).
+
+Turok 2: Die Schatten sind jetzt weiche, dunkle Flecken (die Form kommt aus dem Alpha der Textur).
+
+### Tomb Raider II: zu dunkel – Display-Gamma
+
+Die Direct3D-Ausgabe stimmt mit dem Spiel überein: TR2 rechnet die Eckenfarbe selbst als
+`(0x1FFF − shade) >> 4` (in der Demo-EXE bei `0x40a164`), und die Lichtwerte der Räume stehen so dunkel in
+den Leveldaten (Breakpoint im Raum-Licht bei `0x40215f`: Grundwerte um 0x1A00–0x1C00, kein Tiefennebel).
+Der Software-Modus des Spiels ist genauso dunkel; TR2 hat keine Helligkeitsoption (die Gamma-Option ist im
+Original eine leere Funktion). Auf den hell eingestellten Röhrenmonitoren der Zeit sah das anders aus.
+
+Deshalb gibt es jetzt ein **Display-Gamma**, das nur das fertige Bild ändert: `QRX_GAMMA` (z. B. 1.6;
+1.0 oder ungesetzt = unverändert) wirkt in der Host-GPU (Software-Renderer und GL/EGL für den Pi, beim
+Auslesen des Bildes, `include/qrx_hg_gamma.h`) und auf die Palette von 8-Bit-DirectDraw. Für
+`TOMB2.EXE` setzt qrx-win32 1.8, solange der Nutzer nichts anderes angibt.
+
+Debug-Hilfe dafür: Builds mit `-DQRX86_DEBUG_BRK` loggen mit `QRX_BRK=adr[,adr2]` (und
+`QRX_BRK_EVERY=n`) die Register an diesen Adressen; der normale Build prüft nichts.
+
+### Weitere Korrekturen (Stand 2026-12-01 abends)
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/dx.c`, `win32/compat.c` | Ein Event aus `IDirectInputDevice::SetEventNotification` gilt in `WaitForSingleObject`/`WaitForMultipleObjects` als gesetzt, solange das Gerät ungelesene Eingaben hat. Descent 3 wartet darauf in einem Thread und fragt nie ab: vorher kam keine Maus an (jetzt klickt das Skript im Pilotenmenü OK) |
+| `win32/dx.c`, `full68k/qrx_hostapi_d3d.c` | Sperrt ein Programm bei aktivem Direct3D den Render-Target-Puffer (`Lock` auf Primär-/Rückpuffer), bekommt es das bisher gezeichnete Bild (`D3DL_LockRT`), und was es ändert, kommt beim `Unlock` über das Bild (`D3DL_UnlockRT`, nur geänderte Pixel). Rogue Squadron zeichnet so seinen Mauszeiger |
+| `include/qrx_hostgpu.h`, Backends | `qrx_hg_read_target()`: das aktuelle Render-Target ohne Display-Gamma, für Glide-LFB, glReadPixels und den D3D-Lock (`qrx_hg_read_frame()` bleibt das angezeigte Bild) |
+| Diagnose | `QRX_WAIT_LOG=2` (nur Waits, die Zeit kosten, mit Dauer), `QRX_RT_DUMP=dir` (entsperrte Render-Targets als PPM), Cursor-Log mit `-vv` |
+
+Rogue Squadron, Stand: Der Spiel-Thread rechnet (RLE-Entpacker, 2D-Blitter), die Hilfs-Threads warten
+leer, das Frontend ruft keine einzige Zeichenfunktion auf (nur Clear/Present und den Mauszeiger per
+Lock). Es wartet offenbar auf Daten, die nie fertig werden; die Ursache ist noch offen. Ein langsamerer
+virtueller Takt (`QRX_HL_IPMS=200000`) ändert nichts.
+
+## 3DMark99 MAX (Stand 2026-12-02)
+
+Das Setup (InstallShield 5 in einem WinZip-Selbstentpacker) wurde mit `unzip` und `unshield`
+entpackt und nach `C:\Program Files\3DMark99 Max` gelegt. Die Programmdaten liegen im Archiv
+`3dmark.ras`, ein `data`-Ordner fehlt mit Absicht. Registriert wurde über den Dialog
+„Register 3DMark“ (Name und Schlüssel per `settext`). Das Programm meldet „Congratulations! You have
+just registered 3DMark 99 Max Pro“ und speichert beides in `QRXREG.TXT`.
+
+Skript für den Lauf: `clickid 1061` (New 3DMark Benchmark), `clickid 1059` (Benchmark),
+`waitfor Overall Score`. Eingestellt sind 800×600 in 16 Bit, 16-Bit-Z-Buffer, dreifacher Puffer und
+die Pentium-III-Optimierungen, die 3DMark selbst wählt. Laufzeit auf dem Linux-Host: etwa 6,5 Minuten.
+Ergebnis zuerst 141 3DMarks, mit GPU-Zeit auf der virtuellen Uhr (siehe 3DMark2000) 138.
+
+![Ergebnis](screenshots/3dmark99-qrxwin32-score.png)
+
+![Tests](screenshots/3dmark99-qrxwin32-tests.jpg)
+
+Erste Reihe: Game 1 (Race), Game 2 (First Person), zweimal Fill Rate. Zweite Reihe: Texture
+Rendering Speed. Dritte Reihe: Texture Filtering. Vierte Reihe: Bump Mapping (Emboss und Environment).
+
+![Systeminfo](screenshots/3dmark99-qrxwin32-sysinfo.png)
+
+Die Systeminfo meldet die CPU mit **200 MHz** (SSE, MMX). Das kommt von der neuen RDTSC (siehe unten).
+Die Grafikkarte heißt „QRX ARMithlon host GPU“ und hat 16-, 24- und 32-Bit-Z-Buffer.
+
+**Auch das ist keine Leistungsmessung.** 138 3DMarks und 171 CPU 3DMarks sind Werte eines
+Interpreters mit Software-Renderer und virtueller Uhr. Sie zeigen, dass alles durchläuft.
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/kernel.c` | `argv[0]` war nur der Dateiname. 3DMark schneidet am letzten `\` ab und suchte dann „3dmark.exe\3dmark.ras“. Jetzt steht wie unter Windows der volle Windows-Pfad dort |
+| `win32/kernel.c`, `win32/user.c` | RDTSC zählt jetzt Zeit (200 MHz, `qw_tsc`) statt Befehle. Mit der alten Kopplung an den Befehlszähler maß Final Reality „<33 MHz“, Rogue Squadron 0 MHz |
+| `win32/files.c` | Liegt ein Programm unter „Program Files“, fehlte im Windows-Pfad ein Buchstabe („C:\rogram Files“). Im Wurzelverzeichnis von C: scheitert 3DMark an seiner Verzeichnisprüfung („Directory C: not found“) |
+| `win32/user.c` | Neu: `ToolbarWindow32` und `msctls_statusbar32` in dem Umfang, den MFCs `CToolBar`/`CStatusBar` brauchen (Knöpfe, Teile und Maße werden gespeichert, Bitmaps noch nicht gezeichnet) |
+| `win32/dx.c` | `EnumZBufferFormats` bot nur 16 Bit an; jetzt auch 24 und 32. `DDCAPS` aus DirectX 6 trägt `ddsCaps` (ZBUFFER, 3DDEVICE …) am Ende; ohne das legte der 3DMark-Treiber kein Z-Format an und stürzte ab. Die Objekttabelle hat 4096 statt 1024 Plätze, weil 3DMark weit über 1000 Mipmap-Surfaces gleichzeitig hält |
+| `win32/gdi.c` | `FillRgn` und `CreateRectRgnIndirect` (Titelbildschirm zwischen den Tests) |
+| `full68k/qrx_hostapi_d3d.c`, Backends | Der Texturcache hing an der Adresse des Surface-Objekts. Ein freigegebenes Objekt kam als neue Surface mit gleicher Generation zurück, und die Fill-Rate- und Bump-Mapping-Tests zeichneten mit einer alten schwarzen 4×4-Textur. Jetzt zählen auch Größe und Speicher. Die 2048 Einträge werden reihum wiederverwendet, statt danach gar keine Textur mehr zu liefern, und die Backends vergeben freigegebene Textur-IDs neu |
+| `win32/user.c` | Headless-Snapshots stapeln Fenster jetzt in Z-Reihenfolge (zuletzt gezeigt oder aktiviert oben, eigene Fenster über ihrem Besitzer). Final Realitys Ergebnisdialog lag vorher unter dem Hauptdialog |
+| Diagnose | `-v` protokolliert C++-Ausnahmen mit Typname und Meldung („C++ throw .PAVR_FileException_DirectoryNotFound@@ … "Directory C: not found"“). `QRX_TEX_DUMP_FROM=n`, und `QRX_D3D_TRACE` nennt die Maße der gebundenen Surface |
+
+Nachträglich behoben: Die Schrift der Titelbildschirme war ein Fall des Texturcache-Fehlers oben.
+Die abgeschnittenen Beschriftungen der Systeminfo und die leere Toolbar sind ebenfalls behoben
+(siehe 3DMark2000). „Windows 5Service Pack 3“ ist 3DMarks eigene Formatierung, die nur Windows 9x
+kennt; unter einem echten Windows XP zeigt es dasselbe.
+
+## 3DMark2000 (Stand 2026-12-02)
+
+Das Setup ist ein InstallShield-Webpaket: ein Microsoft-Cabinet im Anhang der EXE. `cabextract`
+holt `data1.cab` heraus, `unshield` die Programmdateien. Installiert wurde nach
+`C:\Program Files\MadOnion.com\3DMark2000`. Die Registrierung läuft wie bei 3DMark99 (Menü
+„Register 3DMark“, Name und Schlüssel per `settext`); das Programm meldet „You have just registered
+3DMark2000 Pro“. Skript: `clickid 1064` (Run Default Benchmark), `waitfor Overall Score`.
+
+![Ergebnis](screenshots/3dmark2000-qrxwin32-score.png)
+
+![Tests](screenshots/3dmark2000-qrxwin32-tests.jpg)
+
+Erste Reihe: Game 1 (Helicopter), Game 2 (Adventure) in zwei Detailstufen, Fill Rate. Zweite und
+dritte Reihe: Fill Rate (Single- und Multi-Texturing). Vierte Reihe: High Polygon Count / Texture
+Rendering Speed, Bump Mapping und der letzte Titel („Tests completed 21 of 22“). Alle 22 Tests laufen
+in 1024×768 mit 16 Bit (die Voreinstellung; die 32-Bit-Modi werden angeboten, 3DMark wählt aber 16 Bit).
+Ergebnis: **83 3DMarks**. Laufzeit auf dem Linux-Host mit vier Render-Threads: knapp 13 Minuten.
+
+Der letzte Test („Image Quality – Game“) spult die Spielszene ohne Zeichnen bis zum Zielbild vor;
+dabei entstehen gut 27 000 leere Bilder. Das ist so gewollt.
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/dx.c` | `EnumDisplayModes` kannte weder 32 Bit noch 1024×768. 3DMark2000 bricht ohne seine Voreinstellung ab („can not use the default display settings“). Die neuen Modi stehen hinter der alten Liste, damit deren Einträge (GTA zählt sie ab) ihre Plätze behalten |
+| `win32/dx.c` | Die DirectX-Objekte wachsen in Blöcken von 1024 bis 32768. 3DMark2000 hält über 4000 Mipmap-Stufen gleichzeitig; die feste Tabelle mit 4096 lief über. Ungenutzt belegt das 6 MB weniger als vorher |
+| `win32/backend_headless.c`, Renderer | Die virtuelle Uhr zählte nur x86-Befehle; der Renderer des Hosts war für das Programm unendlich schnell. Der Fill-Rate-Test zeichnete so in seinen paar Sekunden über 17 000 Bilder in 1024×768 und brauchte Stunden. Jetzt zählt der Software-Renderer seine Pixel, und die Uhr rechnet sie mit `QRX_HG_MPIXELS` Millionen pro Sekunde an (Vorgabe 200, eine Grafikkarte von 1999; 0 schaltet es ab). Die GL- und Metal-Backends melden 0 |
+| `win32/hle.c` | Der Gast-Heap fügte freigegebene große Blöcke nie zusammen. Bei 94 MB belegtem Speicher fanden 1,4 MB keinen Platz mehr („abnormal program termination“). Löcher liegen jetzt nach Adressen sortiert, verschmelzen mit ihren Nachbarn, und eines am Ende senkt die Obergrenze |
+| `win32/hle.c`, `win32/dx.c` | Große DirectDraw-Surfaces liegen jetzt bei 0x80000000–0xBFFFFFFF, wie der Videospeicher in Win9x' gemeinsamem Bereich, statt im 512-MB-Heap des Programms. 3DMark2000 hält rund 250 MB Texturen. qrx-win64 (eigene Heap-Grenze) bleibt unverändert |
+| `win32/dx.c` | Das letzte `Release` gab bei Direct3D-Objekten nichts frei; jeder Vertex-Buffer behielt seine Vertices für immer. Jetzt geben Vertex-Buffer und Textur-Schnittstellen ihren Speicher zurück |
+| `full68k/qrx_hostapi_d3d.c` | `D3DTSS_TEXCOORDINDEX` von Stufe 0 wird beachtet. Game 2 zeichnet seine Grundtexturen aus dem zweiten UV-Satz; mit dem ersten kam der magentafarbene Rand der Textur-Atlanten auf den Schirm |
+| `win32/user.c` | Toolbars zeichnen ihre Knöpfe aus der Bitmap von `TB_ADDBITMAP`. `SetParent` war ein leerer Stub; MFC hängt seine Toolbars damit in die Dockleiste, die deshalb leer und weiß blieb |
+| `win32/gdi.c` | Ist ein einzeiliger Text etwas breiter als sein einzeiliges Feld (die Vorlagen sind auf MS Sans Serif ausgelegt, unsere Schrift ist bei manchen Wörtern breiter), bleibt er auf einer Zeile mit etwas engerem Zeichenabstand. Vorher brach er um und verlor den Rest („Processor“ statt „Processor Speed:“) |
+
+![Systeminfo und Toolbar](screenshots/3dmark99-qrxwin32-sysinfo.png)
+
+Offen: Die Image-Quality-Tests vergleichen mit Bildern früherer Läufe aus `C:\Quality` und finden
+keine; das ist beim ersten Lauf normal. Der Pentium-III-Pfad von 3DMark2000 lehnt die CPU ab
+(„Processor has no capabilities“) und rechnet mit D3D-Software-T&L.
+
+## Messen in Echtzeit, fps und Original-Installer (Stand 2026-12-02)
+
+### Zwei Uhren
+
+Ohne weitere Einstellung läuft qrx-win32 headless auf einer **virtuellen Uhr**: 10 000 x86-Befehle
+sind eine Millisekunde (ein Rechner mit etwa 10 MIPS), und seit 3DMark2000 kostet jedes Pixel des
+Software-Renderers Zeit (`QRX_HG_MPIXELS`, Vorgabe 200 Mpixel/s). Diese Uhr ist reproduzierbar,
+auf jedem Host liefert sie dieselben Werte. Sie sagt aber nichts darüber, wie schnell der Host
+wirklich ist. Ergebnisse auf der virtuellen Uhr sind deshalb Werte einer gedachten Maschine.
+
+Mit **`QRX_HL_REALTIME=1`** zählen die Programme dagegen die echte Zeit des Hosts. `timeGetTime`,
+`QueryPerformanceCounter` und RDTSC laufen mit der Wanduhr, Wartezeiten im Skript sind echte
+Wartezeiten. Die Benchmarks messen dann, was Interpreter und Software-Renderer auf diesem Host
+wirklich schaffen. Das ist der realistische Modus. Auf dem Pi 4 und unter ARMithlon mit GPU wird so
+gemessen.
+
+**`QRX_FPS=1`** (oder `-v`) schreibt alle zehn Sekunden Programmzeit eine Zeile ins Protokoll:
+
+```
+qrx-win32: fps: 594 frames in 10.0 s program time = 59.40 fps, in 10.0 s real time = 59.40 fps
+```
+
+Gezählt werden die Bilder, die beim Host-Renderer ankommen (Present/Flip). Auf der virtuellen Uhr
+stehen zwei verschiedene Werte da; ihr Verhältnis zeigt, wie viel schneller oder langsamer der Host
+als die gedachte 10-MIPS-Maschine ist. Bei 3DMark2001 auf der virtuellen Uhr lagen die fps in
+Echtzeit zwei- bis siebenmal höher als in Programmzeit.
+
+### Ergebnisse in Echtzeit
+
+Host: Linux-Container, 4 Kerne, Software-Renderer mit vier Threads (`QRX_HG_THREADS=4`), kein JIT.
+Jeder Lauf allein auf der Maschine.
+
+| Benchmark | virtuelle Uhr | Echtzeit (-O2, erste Messung) | Echtzeit (-O3 + PGO, Stand jetzt) | fps-Median (10-s-Fenster) |
+| --- | --- | --- | --- | --- |
+| Final Reality 1.01 | 67,56 Reality Marks | 44,45 | **83,68 Reality Marks** (2D 1,70, 3D 5,29, Bus 535) | 36 (3–60) |
+| 3DMark99 MAX (800×600×16) | 138 3DMarks | 1029 | **1146 3DMarks**, 1858 CPU 3DMarks | 15 |
+| 3DMark2000 (1024×768×16) | 83 3DMarks | 504 | **639 3DMarks** | 3,5 |
+| 3DMark2001 SE (1024×768×32, DXTC) | – | 398 (ohne DXTC, mit Fehlern) | **535 3DMarks** | 6 (0,1–18) |
+
+Die Werte von 3DMark99 und 3DMark2000 in Echtzeit liegen sechs- bis achtmal über denen der virtuellen Uhr: Der Host
+interpretiert schneller als 10 MIPS. Final Reality liegt darunter, weil seine 2D-Tests fast nur
+CPU messen und die virtuelle Uhr dort großzügiger war. Zur Einordnung: 1029 3DMarks in 3DMark99
+entsprechen etwa einem Pentium II mit einer Voodoo2 oder Riva TNT; 504 3DMarks in 3DMark2000
+etwa einer Voodoo3 auf einem langsamen Pentium II. Im Spiel zeigen die Tests von 3DMark2001 ihre
+eigene fps-Anzeige oben rechts (Car Chase 18, Dragothic 18, Lobby 18 fps im Bild unten).
+
+![Final Reality in Echtzeit](screenshots/finalreality-qrxwin32-results-realtime.png)
+
+![3DMark99 in Echtzeit](screenshots/3dmark99-qrxwin32-score-realtime.png)
+
+![3DMark2000 in Echtzeit](screenshots/3dmark2000-qrxwin32-score-realtime.png)
+
+### 3DMark2001 SE
+
+Installiert aus dem offiziellen Setup (Schlüssel über „Register“, Version 330 Pro). Alle Spieltests
+(Car Chase, Dragothic, Lobby, je Low und High Detail), Fill Rate, High Polygon Count, Vertex Shader
+und Point Sprites laufen durch; Nature, Bump Mapping und die Pixel-Shader-Tests meldet 3DMark
+richtig als „Not supported by hardware“, weil die Engine keine Pixel Shader anbietet.
+
+![Tests](screenshots/3dmark2001-qrxwin32-tests.jpg)
+
+Ergebnis in Echtzeit, mit den Standardeinstellungen (1024×768, 32 Bit, DXT-komprimierte Texturen):
+**535 3DMarks** (Build mit -O3 und PGO).
+
+![Ergebnis](screenshots/3dmark2001-qrxwin32-score-realtime.png)
+
+| Test | Wert |
+| --- | --- |
+| Game 1 Car Chase, Low / High Detail | 8,3 / 0,5 fps |
+| Game 2 Dragothic, Low / High Detail | 12,4 / 6,4 fps |
+| Game 3 Lobby, Low / High Detail | 10,6 / 4,3 fps |
+| Fill Rate Single / Multi-Texturing | 120,1 / 113,6 MTexel/s |
+| High Polygon Count, 1 / 8 Lichter | 4,1 / 3,9 MTriangles/s |
+| Vertex Shader | 8,9 fps |
+| Point Sprites | 1,7 MSprites/s |
+
+Der Weg dorthin:
+
+1. **Kein Score („1.$ fps“).** So schreibt Microsofts C-Bibliothek unendlich mit einer
+   Nachkommastelle. 3DMark2001 misst die Dauer jedes Tests ein zweites Mal über `GetSystemTime` und
+   `SystemTimeToFileTime` (Schutz gegen verstellte Zeitgeber), und dieser Wert ersetzt die Zeit des
+   Testtimers. `SystemTimeToFileTime` war ein Stub mit festem Datum, die Dauer also 0. Jetzt rechnen
+   `SystemTimeToFileTime` und `FileTimeToSystemTime` richtig, und die Systemzeit läuft mit der
+   Programmuhr (Startzeit des Hosts plus Programmzeit). Erster Score: 398.
+2. **„Not run using default settings“.** Die Voreinstellung von 3DMark2001 sind DXT1- und
+   DXT3-komprimierte Texturen. Die Engine kennt jetzt DXT1 bis DXT5 (`CheckDeviceFormat`, Blockgrößen
+   beim Sperren und Kopieren, Dekodierung beim Hochladen). Die komprimierten Texturen erzeugt das
+   Setup selbst: Es ruft `TextureCompressor.dll` auf, das `original-textures.ras` über Direct3D in ein
+   46 MB großes `textures.ras` umwandelt. Weil das InstallShield-6-Setup noch nicht läuft (siehe unten),
+   übernimmt das `tools/qrx86/retrobench/texconv-3dmark2001.c`, ein kleines Win32-Programm, das die
+   DLL genauso aufruft. Dafür brauchte die DLL `IDirect3DResource8::GetDevice` und
+   `d3d8!DebugSetMute`, 3DMarks D3DX danach `GetDirect3D`, `GetDisplayMode` und weitere Get-Methoden.
+3. **Schwarze Bilder ab dem Point-Sprite-Test.** Punktlisten (und Linien) zeichnete die Engine gar
+   nicht. Jetzt werden Punkte zu Quadraten (Größe, Skalierung, Sprite-Koordinaten), Linien zu ein Pixel
+   breiten Vierecken, und 65 535 Sprites in einem Aufruf in Teilen. Vorher kamen 505 MSprites/s heraus.
+4. **Render to Texture direkt.** Der Software-Renderer zeichnet bei `SetRenderTarget` auf eine Textur
+   jetzt in deren Pixel (mit eigenem Tiefenpuffer), statt das ganze Bild beiseite und zurück zu
+   kopieren (`qrx_hg_render_target`, optional; GL und Metal kopieren weiter).
+
+Offen: Car Chase High Detail liegt bei 0,5 fps. Das Profil zeigt dort reine CPU-Last: 60 % Interpreter,
+22 % x87-FPU (die Fahrphysik). Der Interpreter schafft auf diesem Host 20–70 MIPS, ein Pentium III
+etwa 500; Feinarbeit an `fpu_exec` brächte höchstens 2 % und liegt unter der Messstreuung. Mehr bringt
+hier nur ein x86-JIT für den Host (der vorhandene JIT erzeugt m68k-Code).
+
+### Performance
+
+Gemessen mit einem festen Ablauf auf der virtuellen Uhr (3DMark99 bis zum Score; der Score und das
+letzte Bild sind bei allen Builds bitgleich, nur die Wanduhrzeit zählt):
+
+| Build | Wanduhrzeit |
+| --- | --- |
+| -O2 (bisher) | 274–287 s |
+| -O2, `decode_modrm` inline | 286–287 s (verworfen) |
+| -O3 | 264 s |
+| -O3 + PGO (trainiert mit 3DMark2000 und 2001) | 245 s |
+
+`build-host.sh` baut jetzt mit -O3; PGO über `QRX_PGO=gen|use` und `QRX_PGO_DIR`. Dazu Render to
+Texture ohne Kopien und DXT-Texturen; zusammen steigen die Echtzeitwerte um 13 bis 88 %.
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/compat.c` | Dienste (`OpenSCManagerA` …), `cfgmgr32`, `setupapi` als Stubs; Versionsressourcen der DirectX-DLLs (4.09.00.0904) in den Tabellen 040904E4 und 040904B0; NT-Registry mit CPU-Schlüsseln; `IsProcessorFeaturePresent` passend zur CPU. Ohne das meldete 3DMark „NoDirectX8“ oder „no MMX“ |
+| `win32/hle.c` | BIOS-ROM bei 0xC0000–0xFFFFF, nur lesbar (die Systeminfo liest das BIOS-Datum) |
+| `win32/dx.c` | Platzhalter für `CLSID_DirectMusic` (sonst hält 3DMark DirectX für Version 6), `DirectInput8Create` mit DirectInput-8-Geräten |
+| `full68k/qrx_hostapi_d3d.c` | Direct3D 8: `GetType`, `CreateVertexShader` mit Deklaration als FVF, `SetRenderTarget` auf Texturen, Hardware-T&L-Caps (8 Lichter) |
+| `full68k/qrx_hostapi_d3d.c` | DXT1–5, Punkt- und Linienlisten, `GetDevice`, `GetDirect3D`, `GetDisplayMode`, Render- und Texture-Stage-State-Caches, `GetTransform`, `MultiplyTransform`, `GetViewport`, State-Blocks, `CreateRenderTarget`, `CreateDepthStencilSurface`, `GetDesc` der Puffer, `GetContainer`; Render to Texture ohne Kopien |
+| `win32/user.c` | `SysListView32` im Report-Stil: Spalten, Zeilen und Texte werden gehalten und als Tabelle gezeichnet, mit `-v` protokolliert |
+| `win32/kernel.c`, `compat.c`, `extra.c` | `SystemTimeToFileTime`/`FileTimeToSystemTime` rechnen echt; `GetSystemTime`, `GetLocalTime` und `GetSystemTimeAsFileTime` folgen der Programmuhr. Vorher war jede Testdauer 0 und jedes Ergebnis unendlich |
+
+### Original-Installer
+
+Alle Benchmarks wurden jetzt auch mit ihrem unveränderten Setup installiert, statt die Archive mit
+`unshield` und `cabextract` auszupacken. Installer brauchen die echte Uhr (`QRX_HL_REALTIME=1`):
+Auf der virtuellen Uhr springt die Zeit beim Warten, und InstallShields Engine gibt auf, bevor ihr
+Hilfsprogramm gestartet ist. Kindprozesse (Setup.exe startet die InstallShield-Engine als eigenen Prozess)
+bekommen über `QRX_CHILD_SCRIPT="name=skript;…"` eigene Skripte.
+
+| Setup | Ergebnis |
+| --- | --- |
+| Final Reality 1.01 (InstallShield 3) | installiert vollständig |
+| 3DMark99 MAX (WinZip-Selbstentpacker + InstallShield 5) | installiert vollständig, auch mit der Dateisperre (148 Dateien, wie vorher; `_ISDEL` wartet jetzt, bis die Engine fertig ist); die Dateien gleichen der Handinstallation (plus `Uninst.isu`). Neu: Entpacker für WinZip-SFX (Deflate) in `win32/ne.c` |
+| 3DMark2000 (InstallShield-Webpaket, IS5) | installiert vollständig bis „Setup Complete“ (Bild unten). Vorher stürzte die Engine nach der Registrierungsseite ab: `_ISDEL.EXE` hatte ihre `_WUTL951.DLL` gelöscht, während sie lief. Jetzt halten laufende Programme und geladene DLLs eine Sperre, und Löschen, Umbenennen oder Schreiben schlägt fehl wie unter Windows |
+| 3DMark2001 SE (InstallShield 6) | Setup legt `IKernel.exe` an und registriert es jetzt sauber als COM-Server (`-RegServer`: dafür `StringFromCLSID`, `CLSIDFromString`, `CoCreateGuid`, ein ITypeLib-Platzhalter für `LoadTypeLib`/`RegisterTypeLib` und die Standardschlüssel `HKCR\CLSID`, `Interface`, `TypeLib`). Danach will Setup.exe IKernel als Server in einem eigenen Prozess ansprechen: sechs Schnittstellen, Dutzende Methoden, und IKernel ruft über ein Objekt von Setup.exe zurück. Beide EXEs liegen fest bei 0x400000 ohne Relocations, im selben Prozess geht es also nicht. Dafür bräuchte qrx-win32 COM zwischen Prozessen (Proxies, Stubs, Rückrufe); das fehlt. Die Texturen erzeugt bis dahin `texconv-3dmark2001.c` |
+
+![3DMark2000-Setup](screenshots/3dmark2000-qrxwin32-setup-complete.png)
+
+Für die Installer neu: `LZCopy`, `VerInstallFileA` (legt den Zielordner an), `FindResourceExA/W`,
+`EnumFontFamiliesExA`, `winspool` (`EnumPrintersA`, `EnumPortsA`, `OpenPrinterA`),
+`CoFreeUnusedLibraries`; `LoadLibrary` mit vollem Pfad findet die Datei unabhängig von der
+Schreibweise.
+
+## Nächste Schritte
+
+1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
+   Bilder mit dem Software-Renderer vergleichen.
+2. 3DMark2001 SE: die schwarzen Bilder der späten Tests finden;
+   prozessübergreifendes COM für das InstallShield-6-Setup.
+3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
+   SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
+   legt die Setups bereit.
+4. Den `yield_hook` auch in `run_loop_jit` aufrufen, wenn der 68k-JIT wieder eingeschaltet wird.
+5. Die Direct3D-Spiele der Mac-Sammlung (Turok, Tomb Raider II, MDK, Rogue Squadron, Descent 3,
+   Shadows of the Empire, NFS II SE, Hellbender, Motocross Madness) mit denselben Werkzeugen prüfen,
+   sobald der Ordner freigegeben ist.
+6. Quake II/III und GLQuake auf dem Pi 4 (V3D, JIT) messen.

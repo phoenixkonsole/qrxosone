@@ -1,0 +1,594 @@
+# QRXMorphOS – MorphOS-PPC-Programme neben nativen Programmen
+
+Stand: 2026-11-29
+Ziel: QRX OS One 64 (64-Bit-AROS auf dem 68100EC64, SMP); läuft ebenso als Host-Programm unter Linux/macOS.
+Code: `tools/qrxppc/qrx_mos*.c`, Front-End `tools/qrxppc/qrx-mos.c`, Tests `tools/qrxppc/mos-tests/`.
+
+## Prinzip (wie Wine)
+
+QRXMorphOS emuliert keinen MorphOS-Rechner und braucht keine MorphOS-Dateien. Es lädt ein
+MorphOS-Programm in einen eigenen 32-Bit-Gastadressraum, führt den PowerPC-Code mit dem QRXPPC-Interpreter
+aus und implementiert die Systembibliotheken selbst (High-Level-Emulation). Jedes MorphOS-Programm ist ein
+gewöhnlicher AROS-Prozess: Es startet aus der Shell, läuft neben nativen Programmen und neben weiteren
+MorphOS-Programmen, und der AROS-Scheduler verteilt die Prozesse auf die EC64-Kerne.
+
+```text
+MorphOS-ELF (PPC32 BE, ET_REL, __abox__)
+        │  Lader: Sektionen, RELA-Relokationen, Einsprung
+        ▼
+QRXPPC-Interpreter (real_hw: unausgerichtete Zugriffe, G4-Semantik)
+        │  Bibliotheksaufruf: EmulHandle->EmulCallDirectOS(-LVO), A6 = Basis
+        ▼
+reserviertes Adressfenster 0xF0000000+  →  Fehlzugriff  →  HLE-Dispatch
+        ▼
+exec / dos / utility / intuition / locale / timer.device  →  AROS-dos bzw. Host-libc
+```
+
+```sh
+QRXMorphOS [--info] [--trace] [--stats] [--mem MiB] [--root dir] [--assign NAME=dir]... PROGRAMM [Argumente]
+```
+
+`--trace` protokolliert jeden Bibliotheksaufruf mit Registern. Nicht implementierte LVOs erscheinen immer mit
+Bibliothek, Offset, Registern und Aufrufer. So wächst die Abdeckung entlang echter Programme, wie bei Wine.
+
+## MorphOS-ABI, wie QRXMorphOS sie abbildet
+
+| Punkt | Umsetzung |
+| --- | --- |
+| Programmformat | ELF32 big endian, `ET_REL`, `EM_PPC`, absolutes Symbol `__abox__`. Alle `SHF_ALLOC`-Sektionen werden geladen, Relokationen `ADDR32/16_LO/HI/HA`, `ADDR24/14`, `REL24/14/32`, `SDAREL16`, `EMB_SDA21`, `REL16_*` angewandt. Unaufgelöste Symbole lassen das Laden scheitern. |
+| Einsprung | Anfang der ersten ausführbaren Sektion (bzw. `__startup`/`_start`); r1 = Stack (512 KiB), r2 = EmulHandle, r3/r4 = Argumentzeile und Länge, r5 = SysBase, LR = Exit-Adresse. |
+| AbsExecBase | Adresse 4 (nur lesbar); die übrige erste Seite ist wie unter MorphOS ungemappt. |
+| 68k-ABI-Aufrufe | D0–D7 und A0–A7 im EmulHandle (Offset 0–63), A6 = Bibliotheksbasis, `EmulCallDirectOS` (Offset 100) mit r3 = −LVO; Ergebnis in r3 und D0, zweite Ergebnisse (z. B. `UDivMod32`) in D1. |
+| Sprungtabellen | Jeder Vektor ist `JMP abs.l` auf eine Adresse im reservierten Fenster. Direkte PPC-Aufrufe (SysV) landen dort ebenfalls und werden mit ihren Argumenten in r3… gemeldet. |
+| Hooks, Callbacks | `struct EmulLibEntry` (`0xFF00`/`0xFF05` + PPC-Funktion): `CallHookPkt`, `RawDoFmt`-PutChProc und `EmulCallDirect68k` rufen die PPC-Funktion verschachtelt auf; die Register stehen wieder im EmulHandle. |
+| Strukturen | Gastseitig wie unter AmigaOS/MorphOS: ExecBase (Listen, ThisTask, AttnFlags, Version 51), Process mit CLI, MsgPort und Signalen, FileHandle, FileLock, FileInfoBlock, RDArgs, IORequest. |
+
+## Umfang der HLE (2026-11-29)
+
+- **exec.library:** Speicher (AllocMem/FreeMem/AllocVec/FreeVec/AvailMem/TypeOfMem, Pools), Listen
+  (Insert, AddHead, AddTail, Remove, RemHead, RemTail, Enqueue, FindName), Tasks und Signale (FindTask,
+  SetSignal, Wait, Signal, AllocSignal, FreeSignal), Ports und Nachrichten, Bibliotheken (OpenLibrary,
+  CloseLibrary, SetFunction), Semaphoren, Geräte (OpenDevice, DoIO, SendIO, CheckIO, WaitIO, AbortIO,
+  CreateIORequest), RawDoFmt (16-Bit-Datenstrom wie im Original), CopyMem, Cache-Aufrufe,
+  NewGetSystemAttrsA (liefert „unbekannt“), FindResident.
+- **dos.library:** Dateien (Open, Close, Read, Write, Seek, FGetC/FPutC/UnGetC, FRead/FWrite, FGets/FPuts,
+  Flush, SetFileSize), Locks (Lock, UnLock, DupLock, Examine, ExNext, ExamineFH, ParentDir, NameFromLock,
+  SameLock, CurrentDir, CreateDir, DeleteFile, Rename), Ausgabe (PutStr, WriteChars, VPrintf, VFPrintf),
+  ReadArgs/FreeArgs/FindArg (`/A /K /S /N /M /F /T`, Anführungszeichen, `?`), Fehler (IoErr, SetIoErr,
+  Fault, PrintFault), Zeit (DateStamp, Delay, CompareDates), Programmdaten (GetProgramName, GetProgramDir,
+  GetArgStr, Cli), Pfade (FilePart, PathPart, AddPart), Muster (MatchPattern[NoCase] mit `#?`, `?`, `*`),
+  Variablen (GetVar/SetVar/DeleteVar über `QRXMOS_*` in der Umgebung), AllocDosObject.
+- **utility.library:** Tags (FindTagItem, GetTagData, NextTagItem, PackBoolTags, Clone/Free/Filter),
+  CallHookPkt, Datum (Amiga2Date, Date2Amiga, CheckDate), 32/64-Bit-Arithmetik, Stricmp/Strnicmp, ToUpper/ToLower.
+- **intuition.library** (`qrx_mos_gui.c`): echte AROS-Fenster auf dem Workbench-Screen –
+  OpenWindowTagList und OpenWindow (NewWindow), CloseWindow, ModifyIDCMP, SetWindowTitles, Activate/
+  Move/Size/ChangeWindowBox, WindowToFront/Back, WindowLimits, Begin/EndRefresh, RefreshWindowFrame,
+  LockPubScreen/UnlockPubScreen, Get/FreeScreenDrawInfo, EasyRequestArgs als echter Requester, DisplayBeep;
+  eigene Screens (OpenScreen, OpenScreenTagList mit den SA_-Tags, CloseScreen, ScreenToFront/Back,
+  PubScreenStatus); Gadget-Listen (AddGList, RemoveGList, RefreshGList, RefreshGadgets, On/OffGadget,
+  ActivateGadget); BOOPSI (NewObjectA auch mit eigener MUI-Klasse, DisposeObject, SetAttrsA, GetAttr).
+- **graphics.library:** Pens und Zeichenmodi (SetAPen, SetBPen, SetDrMd, SetABPenDrMd, SetRPAttrsA,
+  GetRPAttrsA mit RPTAG_FgColor/BgColor/PenMode), Move/Draw/PolyDraw, RectFill, EraseRect, SetRast,
+  DrawEllipse, ScrollRaster, Read/WritePixel, WriteChunkyPixels, Text/TextLength, OpenFont/CloseFont/
+  SetFont, ObtainBestPenA/ReleasePen, GetBitMapAttr, WaitTOF; Bitmaps (AllocBitMap, FreeBitMap,
+  InitBitMap, AllocRaster/FreeRaster, InitRastPort auf eigenen RastPorts im Gastspeicher), Blitter
+  (BltBitMap, BltBitMapRastPort, BltMaskBitMapRastPort, ClipBlit), Palette (SetRGB32, SetRGB4,
+  LoadRGB32, LoadRGB4, GetRGB32, SetRGB32CM, ObtainPen, GetVPModeID), SetWriteMask, SetOutlinePen.
+- **cybergraphics.library:** WritePixelArray, ReadPixelArray, FillPixelArray, Write/ReadRGBPixel,
+  GetCyberMapAttr, LockBitMapTagList/UnLockBitMap: Der Bildspeicher liegt im Host, der Gast bekommt
+  eine Kopie in seinem Speicher (ARGB32, bei 8 Bit und weniger LUT8), UnLockBitMap schreibt sie zurück.
+- **diskfont.library:** OpenDiskFont, AvailFonts (Liste des Hosts, für den Gast mit 10- bzw.
+  14-Byte-Einträgen und den Namen dahinter neu geschrieben; „zu klein“ meldet die fehlenden Bytes).
+- **GadTools-Gadgets:** CreateContext, CreateGadgetA (alle Arten; Labels, Listen, TextAttr werden für
+  den Host übersetzt und leben mit dem Gadget), FreeGadgets, GT_SetGadgetAttrsA, GT_GetGadgetAttrsA,
+  GT_RefreshWindow, DrawBevelBoxA, WA_Gadgets. Die Gadgets sind AROS' eigene; der Gast sieht je Gadget
+  eine 32-Bit-`struct Gadget` (GadgetID, UserData, Lage, Flags) und bei String-/Integer-Gadgets eine
+  `StringInfo` mit Puffer und LongInt. IDCMP-Nachrichten tragen den Spiegel in IAddress; die
+  Nachrichten der Fenster holt QRXMorphOS mit GT_GetIMsg, damit GadTools Klicks wie im Original
+  aufbereitet.
+- **Menüs:** gadtools.library CreateMenusA, LayoutMenusA, FreeMenus, Get/FreeVisualInfo, GT_GetIMsg,
+  GT_ReplyIMsg, GT_Begin/EndRefresh; intuition SetMenuStrip, ClearMenuStrip, ResetMenuStrip,
+  ItemAddress, OnMenu/OffMenu. Der Gast bekommt gespiegelte 32-Bit-`struct Menu`/`MenuItem` mit der
+  GadTools-Benutzerangabe dahinter; CHECKED und NextSelect werden bei jedem `IDCMP_MENUPICK`
+  nachgezogen.
+- **locale.library:** Kataloge fehlen, GetCatalogStr liefert den eingebauten Text.
+- **timer.device:** TR_ADDREQUEST, TR_GETSYSTIME, GetSysTime, ReadEClock, Add/Sub/CmpTime.
+- **Multitasking:** `CreateNewProc` (NP_Entry, NP_Name, NP_StackSize, NP_Input/Output/Error,
+  NP_CurrentDir, NP_Priority, NP_Arguments), `AddTask`/`RemTask`, `Exit` im Unterprozess. Jeder Task hat
+  einen eigenen PPC-Kontext, einen EmulHandle, eine Process-Struktur und einen Stack im gemeinsamen
+  Gastspeicher. Ein Scheduler im QRXMorphOS-Prozess wechselt an blockierenden Aufrufen (`Wait`,
+  `WaitPort`, `ObtainSemaphore` bei fremdem Besitzer, `Delay`) und nach Zeitscheiben von 20 000 Befehlen,
+  die über Bibliotheksaufrufe hinweg zählen. `Forbid`/`Permit` sperren den Wechsel. Wechsel finden nur auf
+  oberster Ebene statt, nie in einem Rückruf aus dem Host (Hook, PutChProc). Ein blockierter Aufruf wird
+  beim Aufwachen neu ausgeführt; `Delay` kehrt mit 0 zurück. Warten alle Tasks aufeinander, bekommt der
+  Haupttask CTRL-C, falls er darauf wartet; sonst endet das Programm mit einer Verklemmungsmeldung.
+
+Pfade: `PROGDIR:` ist das Verzeichnis des Programms; `--assign NAME=dir` legt einen Datenträger oder eine
+Zuweisung auf ein Verzeichnis. Im QRX-OS-One-Gast gelten alle anderen Datenträgernamen unverändert (`SYS:`,
+`T:` …); auf dem Host liegen unbekannte Datenträger unter `--root dir/NAME`.
+
+## Fenster (QRX OS One 64)
+
+![MorphOS-Fenster neben einem nativen AROS-64-Programm](qrxmorphos-side-by-side.png)
+
+Links das MorphOS-PPC-Programm `mos-tests/gui.c` unter QRXMorphOS, rechts ein natives m68k64-Programm,
+beide auf dem Workbench-Screen von QRX OS One 64 (EC64, 4 Kerne, Bild von `qrx_ec64_run --capture`).
+
+- **Spiegelstrukturen:** Der Gast bekommt eigene 32-Bit-Strukturen `struct Window` (Position, Größe,
+  Ränder, Flags, IDCMPFlags, RPort, UserPort, WScreen, IFont, GZZ-Maße), `RastPort` (Pens, Zeichenmodus,
+  Stiftposition, Font, Textmaße, BitMap), `Screen` (Größe, Ränder, Font als TextAttr, ViewPort.ColorMap,
+  RastPort), `TextFont` und `DrawInfo`. Ein Verzeichnis ordnet jede davon dem AROS-Objekt zu.
+- **Ohne Kopie:** Zeichenketten, Pixelfelder (RGB, ARGB, LUT8 …) und WORD-Felder übergibt die Brücke
+  direkt, denn Gastspeicher ist gewöhnlicher Hostspeicher und der 68100EC64 ist wie der PowerPC big endian.
+- **IDCMP:** AROS-Nachrichten werden sofort beantwortet und als Gast-IntuiMessage (Class, Code,
+  Qualifier, Maus, Zeit, IDCMPWindow) an den Gast-UserPort gehängt; das signalisiert den Gast-Task. Die
+  Gast-ReplyMsg gibt die Kopie frei. Wartet jeder Gast-Task, wartet der Host-Task auf die Fenstersignale
+  und CTRL-C, statt eine Verklemmung zu melden; der Prozess verbraucht dabei keine Rechenzeit.
+- **Aufräumen:** Bricht ein Programm ab, schließt QRXMorphOS seine Fenster, gibt Screens, Fonts und
+  DrawInfos frei.
+- **Ohne Grafik:** intuition, graphics und cybergraphics werden erst bei Bedarf geöffnet. Auf einem System
+  ohne Grafik (oder auf dem Linux-/macOS-Host) schlagen Fenster sauber fehl, Requester erscheinen als Text.
+- **Eigene RastPorts:** Legt ein Programm einen RastPort in seinem Speicher an (InitRastPort, dann
+  `rp.BitMap = AllocBitMap(...)`), bekommt der Host beim ersten Zeichenaufruf einen eigenen RastPort
+  auf dieselbe Bitmap; zeigt der Gast-RastPort später auf eine andere Bitmap, folgt der Host. Eine
+  planare Bitmap, die das Programm selbst baut (InitBitMap, AllocRaster), wird für den Host eingepackt:
+  ihre Planes zeigen in den Gastspeicher.
+
+![GadTools-Menü eines MorphOS-Programms](qrxmorphos-menu.png)
+
+![GadTools-Gadgets eines MorphOS-Programms](qrxmorphos-gadgets.png)
+
+`mos-tests/gadgets.c`: Knopf, Checkbox, Cycle, String (nach Klick und Eingabe „abcqrx“), Slider und
+Listview, dazu ein DrawBevelBox, alles aus PPC-Code über gadtools.library.
+
+![Eigener Screen eines MorphOS-Programms](qrxmorphos-screen.png)
+
+`mos-tests/screen.c` auf seinem eigenen 640×480-Screen: eine Bitmap aus AllocBitMap, mit eigenem RastPort
+bemalt und zweimal ins Fenster geblittet (rechts nach LockBitMapTagList mit dem blauen Balken, den das
+Programm direkt in die Pixel geschrieben hat), daneben eine selbst gebaute planare Bitmap in Farbe 1
+(per SetRGB32 gelb) und Text in topaz aus OpenDiskFont.
+
+### MUI (Zune) und der STACKED-Fehler im AROS-64-Port
+
+![MorphOS-MUI-Programm auf Zune](qrxmorphos-mui.png)
+
+`mos-tests/mui.c`, ein MorphOS-MUI-Programm (Application, Window, Text, Button, String), unter
+QRXMorphOS auf Zune in QRX OS One 64, nach dem Klick auf den Knopf.
+
+MorphOS-Programme sind fast alle MUI-Programme; die Brücke führt sie auf Zune, AROS' MUI:
+
+- **muimaster.library im Gast:** `MUI_NewObjectA`, `MUI_DisposeObject`, `MUI_RequestA`, `MUI_Error`,
+  `MUI_SetError`, `MUI_MakeObjectA`, dazu `NewObjectA`, `DisposeObject`, `SetAttrsA` und `GetAttr` in
+  intuition. Jedes Zune-Objekt bekommt ein Gast-Proxy-Objekt; vor ihm liegt (`obj[-4]`, wie bei BOOPSI)
+  eine Gast-`IClass`, deren `h_Entry` in den Host führt. Ruft das Programm `DoMethod` über den
+  Klassen-Dispatcher (CallHookPkt bzw. EmulCallDirect68k), landet das in `qrx_mos_mui.c`.
+- **Attribute:** Die Typen (Zahl, Zeichenkette, Objekt, Feld) erzeugt `gen_mos_mui.py` aus AROS'
+  `mui.h` (`qrx_mos_mui_tab.h`). Zeichenketten und Objekte werden zwischen Gast und Host übersetzt,
+  32-Bit-Zahlen vorzeichenrichtig erweitert.
+- **Methoden:** OM_SET/OM_GET, OM_ADDMEMBER, MUIM_Set/NoNotifySet, MUIM_Notify (auch mit
+  MUIM_CallHook auf Gast-Hooks, also PPC-Code), MUIM_CallHook, MUIM_Application_NewInput (eigenes
+  Gast-Signalbit je Application, Wait deckt es ab), MUIM_Window_SetCycleChain, List_Insert/
+  InsertSingle/GetEntry; andere Methoden reicht die Brücke mit übersetzten Objekt-Argumenten durch.
+- **Aufräumen:** Endet das Programm, entsorgt QRXMorphOS übrig gebliebene Applications und
+  danach seine eigenen Klassen.
+
+#### Eigene MUI-Klassen (MUI_CreateCustomClass)
+
+![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)
+
+`mos-tests/mcc.c`: zwei Objekte einer eigenen Unterklasse von Area.mui (das untere aus einer
+Unterklasse davon); ihr Inneres zeichnet der PPC-Dispatcher bei MUIM_Draw selbst.
+
+- **Zwei Klassen je Klasse:** Für den Host legt QRXMorphOS eine Zune-Klasse an, deren Dispatcher die
+  Nachricht in den Gast übersetzt und den PPC-Dispatcher des Programms aufruft. Der Gast bekommt eine
+  32-Bit-`struct IClass` mit seinem eigenen Dispatcher und `struct MUI_CustomClass` (mcc_Class,
+  mcc_Super, die Bibliotheksbasen). `cl_Super` zeigt auf eine Gast-Klasse, deren Dispatcher zurück in
+  den Host führt: `DoSuperMethodA` landet in der Zune-Oberklasse. Ist die Oberklasse selbst eine
+  Gast-Klasse, bleibt der Aufruf im Gast.
+- **Nachrichten:** Reicht der Dispatcher die Nachricht weiter, die Zune geschickt hat, geht Zunes eigene
+  Nachricht an die Oberklasse (danach werden MinMax und die Draw-Flags zurückgespiegelt). Eigene
+  Nachrichten des Gasts (`DoSuperNew`, OM_SET mit eigener Tagliste) werden übersetzt. OM_NEW, OM_SET,
+  OM_UPDATE, OM_GET, OM_DISPOSE, MUIM_Setup/Cleanup/Show/Hide, MUIM_AskMinMax, MUIM_Draw,
+  MUIM_HandleEvent/HandleInput haben feste Übersetzungen, eigene Methoden (etwa über MUIM_Notify)
+  gehen mit bis zu acht Argumenten durch.
+- **Objektdaten:** Ein Objekt einer eigenen Klasse trägt vor den Instanzdaten (`INST_DATA`,
+  `cl_InstOffset`) die Notify- und Area-Daten, die MUI-Makros lesen: `_mleft`, `_mwidth`, `_flags`,
+  `muiRenderInfo` mit `_rp`, `_pens`, `_win`, `_screen`, `_dri`, `_window`, `_font`, dazu `_app` über
+  MUI_GlobalInfo. Sie werden vor jedem Aufruf und nach jedem DoSuperMethod aus Zune nachgezogen.
+  RastPort, Fenster, Screen und DrawInfo sind Spiegel der Zune-Objekte; Zeichenaufrufe auf `_rp(obj)`
+  gehen an Zunes RastPort.
+- **Dazu:** MUI_DeleteCustomClass, MUI_Redraw, MUI_RequestIDCMP/RejectIDCMP, MUI_ObtainPen/ReleasePen,
+  MUI_AddClipping/RemoveClipping, MUI_BeginRefresh/EndRefresh, Ereignisbehandler
+  (MUIM_Window_Add/RemEventHandler mit `struct MUI_EventHandlerNode`, ehn_Class auf die eigene Klasse).
+
+Dafür musste ein Fehler im AROS-64-Port weg, der native Zune-Programme genauso traf: Jede über
+`DoMethod` gebaute Nachricht kam mit `MethodID 0` an. Die Nachrichtenstrukturen deklarieren
+`STACKED ULONG MethodID` (und rund 850 weitere `STACKED`-Felder) als 4-Byte-Feld am Anfang eines
+8-Byte-Slots; die Varargs-Makros (`DoMethod`, `DoSuperMethod`, `CoerceMethod`) bauen ein IPTR-Array.
+Auf dem little-endian x86-64 liest der Dispatcher zufällig die richtige Hälfte, auf dem big-endian
+m68k64 die obere, also null. Auch GadTools-Gadgets (`CreateGadget`) scheiterten daran.
+
+Behoben mit `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64-stacked.patch` (nach dem
+qrx-m68k64-Patch anzuwenden): In `arch/m68k64/include/aros/cpu.h` steht vor jedem `STACKED_*`-Feld ein
+unbenanntes Bitfeld, das das Feld an das Ende seines Slots schiebt
+(`#define STACKED_ULONG long : 0; long : 32; ULONG`); Initialisierer überspringen unbenannte Bitfelder,
+also bleibt jeder Quelltext gültig. Dazu kommen Stellen, die `&msg.MethodID` statt `(Msg)&msg`
+übergaben, Ein-Feld-Nachrichten als `ULONG` statt `STACKED`/`IPTR`, ULONG-Methodenfelder in
+BoopsiStubs, `consoleif.h` und `amigaguide.h`, und in Zune die Parameter von `MUIM_Notify` und
+`MUIM_Application_PushMethod`, die ab dem Slot-Anfang gelesen werden müssen. `build-linux.sh` baut
+Zune (`muimaster`, `commodities`, `datatypes`, `icon`, `rexxsyslib`; commodities braucht die
+`timeval32`-Korrektur des qrx-Patches) mit. Danach laufen native GadTools-Gadgets und Zune-Programme,
+und die QRX-Boot-, GadTools- und MUI-Tests sind grün.
+
+## Korrekturen am QRXPPC-Kern
+
+Echter Compiler-Code (gcc für MorphOS, clang) brachte Fehler im gemeinsamen PPC-Kern zutage, die die
+bisherigen, selbst kodierten Tests nicht sahen:
+
+- **X-Form-Logik vertauschte Register:** `and/or/xor/nor/andc/orc/nand/eqv`, `slw/srw/sraw/srawi` und
+  `extsb/extsh` schrieben nach rS statt nach rA und lasen rA statt rS. Schon `mr r21,r4` (= `or r21,r4,r4`)
+  ging damit ins falsche Register. Behoben in Interpreter und JIT; der Test `logical_cr`, die
+  Fuzz-Kodierung von `and.`/`xor.` und der Argument-Schiebestub in `qrx_apprun.c` kodierten den Fehler mit
+  und sind korrigiert.
+- **sraw/srawi:** CA ist jetzt „negativ und 1-Bits hinausgeschoben“, Schiebeweiten ab 32 werden behandelt.
+- **BO-Feld von bc/bclr/bcctr:** 0x10 heißt „CR ignorieren“, 0x04 „CTR nicht verringern“ (vorher
+  vertauscht; die üblichen Formen waren zufällig gleich, `bdnzf`/`bdnzt` und die übrigen Immer-Formen nicht).
+- **Neu:** CR-Logik (`crxor` steht vor jedem Varargs-Aufruf, `cror`, `mcrf`, `isync`), indizierte und
+  byte-vertauschte Loads/Stores mit Update, `lswi/lswx/stswi/stswx`, `lwarx/stwcx.`, `dcbz` und die
+  Cache-Hinweise, `mfmsr/mtmsr`, `mcrxr`, FP-Indexformen, `stfiwx`, doppelt genaue A-Form-Arithmetik
+  (`fadd` … `fnmadd`, `fsqrt`, `fsel`, `fres`, `frsqrte`), `mtfsb0/1`, `mtfsfi`, `mcrfs`. `fmul(s)` nutzt
+  frC, `fsel` vergleicht frA ≥ 0.
+- **`real_hw`-Modus** (nur QRXMorphOS): unausgerichtete Zugriffe erlaubt (Amiga-Strukturen haben 2-Byte-
+  Ausrichtung), Division durch null ohne Abbruch, `mftb` zählt, Einfachgenauigkeit wird gerundet, Rc setzt
+  CR1. Ohne den Schalter bleibt der strenge Referenzmodus der Mac-Pfade.
+
+Die bestehenden Suiten sind danach grün: QRXPPC (alle Tests) und QRXMachTest auf dem Host und im
+EC64-Gast (m68k64-Build).
+
+BlueFox (UXP, mehrere Millionen Zeilen gcc-Code) fand weitere Fehler im Kern:
+
+- **Sprungweite von `bc`:** Das 14-Bit-Feld BD wurde ab Bit 13 (0x2000) statt ab Bit 15 (0x8000) mit
+  Vorzeichen erweitert. Jeder bedingte Sprung über mehr als 8 KB ging damit in die falsche Richtung
+  (Interpreter und JIT); in BlueFox brach so zlibs `inflate` ab. Die `bdnz`-Kodierungen der Tests waren
+  passend zum Fehler geschrieben; korrigiert und um `far_branch` ergänzt.
+- **XO-Formen mit OE=1** (`addo.`, `subfo`, `mullwo` …) wurden nicht dekodiert (illegale Instruktion);
+  ein Überlauf setzt jetzt auch das klebende XER[SO] (Test `add_overflow`).
+
+## Tests
+
+| Test | Prüft | Ergebnis |
+| --- | --- | --- |
+| `tools/qrxppc/test_mos.sh` (Host) | `hello`, `apitest` (38 Prüfungen exec/dos/utility/timer), `ReadArgs` inkl. Fehlerpfad, CPU-Differentialtest, Ablehnung von Nicht-ELF; mit `WAYFARER=…` das echte Wayfarer-Startprogramm | 0 Fehler |
+| `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`) | 0 Fehler |
+| `mos-tests/threads.c` | vier Prozesse über `CreateNewProc`, ein gemeinsamer Zähler unter einer Semaphore (Lesen-Ändern-Schreiben über mehrere Zeitscheiben), `Delay`, Ergebnisse per `PutMsg` an den Port des Haupttasks | Zähler 800/800, nie zwei Halter, Host und Gast |
+| `tools/qrxppc/test_mos_gui.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gui.c` öffnet ein Fenster, zeichnet mit Pens, RGB-Füllung, Farbverlauf (WritePixelArray), Ellipse, Polygon und Text, liest Pixel zurück, hängt ein GadTools-Menü an; eingespeiste Ereignisse tippen „qrx“, klicken ins Fenster und wählen About, Toggle (Häkchen) und Quit | 12 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_mui.sh` (QRX OS One 64 mit Zune und STACKED-Patch) | `mos-tests/mui.c`: MUI-Objekte, Klassen-Dispatcher, GetAttr einer Zeichenkette, Fenster offen; eingespeiste Klicks lösen am Knopf ReturnID, MUIM_Set mit Gast-Zeichenkette und MUIM_CallHook in PPC-Code aus, das Schließgadget ReturnID_Quit | 8 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_gadgets.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gadgets.c`: sechs GadTools-Arten, Spiegel mit GadgetID/UserData/StringInfo, GT_Set/GetGadgetAttrs, Listview-Liste zurück; Klicks auf Knopf, Checkbox und Cycle, Eingabe in das String-Gadget | 13 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_screen.sh` (QRX OS One 64 mit Grafik) | `mos-tests/screen.c`: eigener Screen mit Fenster, Screen.BitMap, Palette, AllocBitMap mit eigenem RastPort, BltBitMapRastPort, LockBitMapTagList lesen und schreiben, planare Bitmap, OpenDiskFont, AvailFonts, CloseScreen | 17 Prüfungen, 0 Fehler |
+| `tools/qrxppc/test_mos_mcc.sh` (QRX OS One 64 mit Zune) | `mos-tests/mcc.c`: eigene Klasse und Unterklasse mit PPC-Dispatchern: OM_NEW mit Instanzdaten, eigenes Attribut über GetAttr/SetAttrs, eigene Methode aus PPC-Code und über MUIM_Notify aus Zune, DoSuperMethod über zwei Stufen, AskMinMax, Setup, Draw mit `_rp`/`_pens`/`_mleft`, Ereignisbehandler, Cleanup, MUI_DeleteCustomClass | 15 Prüfungen, 0 Fehler |
+| `mos-tests/libtest.c` (in `test_mos.sh` und `test_mos_guest.sh`) | öffnet `qrxtest.library` (aus `testlib.c`, gebaut wie eine MorphOS-Bibliothek) aus PROGDIR:, ruft native und SystemV-Vektoren, prüft Open-Zähler, Versionsprüfung und Close | 9 Prüfungen, Host und Gast |
+| `mos-tests/compute.c` | gleicher C-Quelltext nativ und als MorphOS-Programm: CRC32, Sortieren, Rekursion, Sprungtabellen, Bitoperationen, 64-Bit, float/double, `fmadd`/`fmadds`, gepackte (unausgerichtete) Strukturen | bitgleich, Host und Gast |
+
+Die Testprogramme baut `mos-tests/build.sh` mit `clang --target=powerpc-unknown-elf -mcpu=750` und
+`ld.lld -r` (dasselbe Format wie MorphOS' gcc); `mos-tests/mos.h` ist ein kleiner, SDK-freier
+ABI-Header. Vorgebaute Binaries liegen in `mos-tests/bin` (für Gäste ohne Cross-Compiler).
+
+Gast-Test nachstellen:
+
+```sh
+git fetch origin prebuilt-toolchains        # LLVM mit m68k64 und AROS 64, siehe docs/armithlon/prebuilt-toolchains.md
+upstream/armithlon/2.6/tools/fetch-musashi.sh
+cmake -G Ninja -DQRX_ENABLE_MUSASHI=ON upstream/armithlon/2.6/engine -B /tmp/eng && ninja -C /tmp/eng qrxboot
+tools/qrxppc/build64.sh <tc/bin> <aros bin> <out>
+QRXBOOT=/tmp/eng/qrxboot tools/qrxppc/test_mos_guest.sh <out>/QRXMorphOS <aros bin>
+```
+
+## Wayfarer
+
+Die Wayfarer-Datei (Wayfarer 13.1, `wayfarer.lha`) besteht aus zwei Teilen: einem 27-KB-Startprogramm
+(normales MorphOS-ELF) und einem angehängten, verschlüsselten Container (`\x7fMOS`, Version 3, 1446 Byte
+Kopf mit Schlüssel- und Signaturblock), dahinter ein ELF mit 27 Sektionen, deren Inhalte verschlüsselt sind
+(Entropie 8,0, auch die Namenstabellen). Das Startprogramm öffnet diesen Container mit `objdata.library`
+aus MorphOS 3.21+.
+
+Unter QRXMorphOS läuft das Startprogramm vollständig. Es fragt FindTask, NewGetSystemAttrsA und
+FindResident("MorphOS") ab, öffnet dos- und intuition.library, sucht die ICU-Daten (`MOSSYS:Data/ICU`,
+`PROGDIR:ICU`), meldet „Wayfarer requires ICU files in PROGDIR:“ und beim fehlenden `objdata.library`
+„Wayfarer requires MorphOS 3.21+ to run“ und endet sauber, auf dem Host wie im Gast. Den Container zu
+entschlüsseln hieße, einen Kopierschutz zu umgehen. Das macht QRX nicht (siehe Roadmap 3.4). Damit
+Wayfarer selbst läuft, müsste MorphOS' eigene `objdata.library` den Container öffnen, aus einer legal
+vorhandenen MorphOS-Installation. Den Ladepfad dafür gibt es jetzt (Abschnitt „Native MorphOS-Bibliotheken“):
+`QRXMorphOS --assign MOSLIBS=<Libs-Verzeichnis der eigenen MorphOS-Installation> Wayfarer` lädt
+`objdata.library` von dort, unverändert. Ob das reicht, ist ungeprüft: Eine MorphOS-Installation liegt hier
+nicht vor, und objdata.library dürfte selbst MorphOS-Interna erwarten. Danach bräuchte Wayfarer
+WebKit-Umfang: bsdsocket, Threads auf mehreren Kernen und weit mehr MUI.
+
+## BlueFox
+
+BlueFox (<https://bluefox.morphos.me>, UXP/Gecko für MorphOS, quelloffen und unverschlüsselt) ersetzt
+Wayfarer als großes Zielprogramm. Das Archiv `BlueFox` (155 MB: `bluefox` 95 MB PPC-ELF, `omni.ja`,
+ICU-Daten) läuft unverändert unter QRXMorphOS:
+
+    cd BlueFox && QRXMorphOS --mem 1024 bluefox
+
+Stand (2026-11-30):
+
+- **Linux-Host:** BlueFox startet in rund 40 s (0,9 Mrd. PPC-Instruktionen, 0,85 Mio. Bibliotheksaufrufe,
+  10 Threads) bis zur Oberfläche: libnix-Start mit Stapeltausch, ICU, XPCOM, SpiderMonkey, Profil
+  (prefs.js, extensions.json, sqlite), Sockets, Timer. Dort ruft es `LockPubScreen`; ohne Bildschirm auf
+  dem Host endet es geordnet.
+- **QRX OS One 64 (m68k64, EC64):** derselbe Weg, rund 45-mal langsamer (verschachtelte Emulation:
+  der PPC-Interpreter schafft dort etwa 0,8 Mio. Instruktionen/s). Nach etwa 28 Minuten sperrt BlueFox
+  den Workbench-Bildschirm, nach 35 Minuten öffnet es sein Fenster (bildschirmfüllend, eigener IDCMP-Port)
+  und malt das erste Bild (weiß) über Back-Buffer, `LockBitMapTagList` und `BltBitMapRastPort`. Nach
+  58 Minuten zeichnete Gecko eigene XUL-Oberfläche: den Dialog „Unresponsive script“ mit Symbol,
+  Ankreuzfeld und Knöpfen (ohne TrueType-Schriften noch mit Ersatzkästchen statt Text). Die vollständige
+  Browser-Oberfläche braucht mehrere Milliarden Instruktionen; ein Lauf über zwei Stunden (4,7 Mrd.)
+  reichte noch nicht.
+  ![BlueFox' XUL-Dialog in QRX OS One 64](screenshots/qrxmorphos-bluefox-dialog.png)
+- **Stand 2026-12-01, mit der PowerPC-Tür der EC64-Engine** (Board-Service 18: der Host rechnet den
+  PPC-Code mit qrx_ppc.c): Fenster nach etwa 75 s, Browser-Oberfläche geladen nach etwa 85 s. Nach einer
+  Größenänderung des Fensters zeichnet BlueFox seine vollständige Oberfläche (Menüleiste, Tab-Leiste,
+  Adress- und Suchfeld, Symbolleiste, DejaVu-Schrift):
+
+  ![BlueFox in QRX OS One 64](screenshots/qrxmorphos-bluefox-ui-full.png)
+
+  Gefunden auf dem Weg dahin: `WA_UserPort` ist `WA_Dummy + 162` = `0x80000105` (QRXMorphOS las
+  `0x80000106`, BlueFox bekam nie eine IDCMP-Nachricht); der Scheduler pumpt die Fenster jetzt auch,
+  wenn alle Tasks warten; der Heap hat Größenklassen statt einer sortierten Freiliste.
+  Danach lädt BlueFox seine Startseite (`about:home`) und zeichnet sie; Tastatureingaben erscheinen
+  (hier im Suchfeld der Startseite):
+
+  ![BlueFox' Startseite in QRX OS One 64](screenshots/qrxmorphos-bluefox-startpage.png)
+
+  Mit `user_pref("layout.frame_rate", 0);` in der `user.js` zeichnet BlueFox auch von selbst neu:
+  Adresse eingetippt, Return, und `about:license` erscheint ohne weiteres Zutun:
+
+  ![about:license in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-about-license.png)
+
+  Ohne diese Einstellung treibt Gecko' Software-Vsync-Thread (`SoftwareVsyncThread`, ein Chromium-
+  `base::Thread`) den Refresh-Driver; der bleibt nach dem Start in einem Warten ohne Frist stehen, und
+  spätere Änderungen kommen erst mit dem nächsten `IDCMP_REFRESHWINDOW` (Größenänderung) auf den
+  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen. Warum das
+  Wecken des Vsync-Threads ausbleibt, ist offen.
+  Auf dem Weg gefunden und behoben:
+  - timer.device: die Units waren verschoben. `UNIT_ECLOCK` (2) ist eine relative Wartezeit in
+    E-Clock-Takten, `UNIT_WAITUNTIL` (3) eine absolute Systemzeit, `UNIT_WAITECLOCK` (4) ein absoluter
+    E-Clock-Wert; QRXMorphOS las 2 als absolut und 3 als relativ (eine absolute Zeit als Wartezeit:
+    24 Stunden). `apitest` prüft beide.
+  - Zeitbasis: Gecko' `TimeStamp` liest auf MorphOS direkt `mftb`. Hinter der PowerPC-Tür zählt die
+    Uhr des Hosts, in QRXMorphOS die des Gasts; die beiden lagen 0,9 s auseinander, und `TimeStamp`
+    sprang beim Wechsel zurück. QRXMorphOS misst den Abstand beim Start (zwei `mftb` durch die Tür) und
+    gleicht seine Zeitbasis an (`qrx_ppc_tb_offset`); `--heartbeat` zeigt den Rest (±2 µs).
+
+  Der Engpass davor war `FreePooled`: Die Blöcke eines Pools hingen in einer einfach verketteten
+  Liste, jede Freigabe suchte sie linear; nach dem Laden der Startseite verbrachte QRXMorphOS fast
+  seine ganze Zeit darin (Profil mit `qrx_ec64_run --profile` und `ec64prof.py`). Jetzt ist die Liste
+  doppelt verkettet. `--mostrace` findet das Offset-Wort von BlueFox' Spurpuffer und setzt es nach
+  jedem Auslesen zurück, damit die 256 KiB nicht schon beim Start des JS-JIT voll sind.
+- **Für Läufe in QRX OS One:** TrueType-Schriften in `SYS:Fonts/_ttf` (BlueFox sucht nur dort und in
+  `MOSSYS:Fonts/_ttf`), und in der `user.js` des Profils `dom.max_chrome_script_run_time` und
+  `dom.max_script_run_time` auf 0, sonst hält der Dialog „Unresponsive script“ den Start an.
+  `QRXMorphOS --heartbeat 600` zeigt alle zehn Minuten Fortschritt und Taskzustände.
+
+Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
+
+- exec: `NewRawDoFmt`/`VNewRawDoFmt` (SysV-Varargs), TLS, `NewGetTaskAttrsA`, `NewPPCStackSwap`,
+  asynchrone timer.device-Anfragen; ein `Wait` mit nur einem Task übersieht keinen schon fälligen
+  Timer mehr.
+- Scheduler: Am Ende einer Zeitscheibe bleibt der laufende Task Kandidat. Vorher schlief der Host bis
+  zur nächsten Wartefrist (10-ms-Socket-Abfragen), sobald kein anderer Task bereit war; BlueFox lief so
+  mit 9 % CPU.
+- dos: 64-Bit-Aufrufe (`Seek64`, `SetFileSize64`, `Examine64`, `ExamineFH64`, `ExNext64`), `Info`,
+  Satzsperren, Handler-Port in `fh_Type`/`fl_Task` (libnix hält 0 für NIL:), `"VOL:/name"`; auf AROS
+  bleiben Pfade Amiga-Pfade (kein `.`/`../`).
+- bsdsocket: echte Sockets des Hosts; ohne TCP/IP-Stack (QRX OS One ohne bsdsocket.library) laufen sie
+  prozessintern über Loopback, was NSPRs Socket-Paar zum Wecken der Threads braucht. Mit
+  `C:QRXHostSocket` (bsdsocket.library auf dem Netzdienst des 68100EC64-Boards, also den Sockets des
+  Hosts; das Startskript von QRX OS One 64 startet es) hat BlueFox echtes Netz: Adresse eingetippt,
+  und die Seite kommt per HTTP vom Host:
+
+  ![BlueFox lädt eine Seite per HTTP in QRX OS One 64](screenshots/qrxmorphos-bluefox-http.png)
+
+  HTTPS geht seit den sqlite-Korrekturen (unten): NSS legt `cert9.db`/`key4.db` an und prüft
+  Zertifikate. Eine Testseite des Hosts mit selbst signiertem Zertifikat ergibt die richtige
+  Warnseite, der Server sieht den TLS-Alarm „unknown CA“ (vorher `SEC_ERROR_PKCS11_DEVICE_ERROR`):
+
+  ![HTTPS in BlueFox unter QRX OS One 64: Zertifikatsprüfung](screenshots/qrxmorphos-bluefox-https.png)
+
+  Auf langsamen Läufen helfen
+  `browser.urlbar.autocomplete.enabled`/`browser.urlbar.suggest.*` = false: die Vorschläge der
+  Adressleiste rechnen nach jedem Zeichen lange.
+- ahi.device (`qrx_mos_ahi.c`): die Geräteschnittstelle von AHI, wie BlueFox' cubeb sie benutzt
+  (`CMD_WRITE` mit `AHIRequest`, `ahir_Link`, 8/16/32 Bit mono/stereo, Lautstärke, Panorama;
+  `CheckIO`/`WaitIO`/`AbortIO`, `BeginIO`/`AbortIO` am Gerät). Die Daten werden auf 48 kHz
+  umgerechnet und gehen in QRX OS One 64 in den Audio-Ring des Boards (`QEC64_AUDIO_*`; die Engine
+  spielt ihn auf dem Host ab, ohne Fenster in die `--audio-wav`-Datei); eine Anfrage kommt zurück,
+  wenn das Board ihren letzten Takt gespielt hat. Ohne Board (Linux-Host) dauern Anfragen so lange wie
+  ihr Ton, still. Die Bibliotheksschnittstelle (`AHI_NO_UNIT` öffnet, `AHI_AllocAudioA` …) bleibt stumm. QRXOS4 nutzt dieselbe Umsetzung (vorher eine stille ahi.device).
+  `apitest` spielt zwei verkettete Töne und bricht einen dritten ab; im Gast landen sie als 440-Hz-Ton
+  im WAV der Engine. Eine Anfrage kommt schon zurück, wenn noch 100 ms Ton vor ihr im Ring liegen
+  (`QRX_MOS_AHI_LEAD_MS`), damit Programme mit Doppelpuffer Zeit zum Nachlegen haben.
+
+  BlueFox spielt so WebAudio: eine Seite vom Host mit `AudioContext` und vier Oszillatoren (C-Dur-
+  Dreiklang mit Oktave) erzeugt die Töne sauber (Sinus, 523/659/784/1047 Hz), sie stehen im WAV der
+  Engine ([Ausschnitt](screenshots/qrxmorphos-bluefox-webaudio.wav)).
+
+  ![WebAudio in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-webaudio.png)
+
+  Auch `<audio>` spielt: eine WAV-Datei vom Host, mit Steuerleiste, bis zum Ende:
+
+  ![<audio> in BlueFox unter QRX OS One 64](screenshots/qrxmorphos-bluefox-audio-element.png)
+
+  Was dabei aus dem Audio-Ring kam: [Aufnahme](screenshots/qrxmorphos-bluefox-audio-wav.wav) (die
+  Tonleiter mit den Lücken der zu langsamen Wiedergabe, siehe unten).
+
+  Vorher endete es mit „error 4: Failed to open media“: Geckos MediaCache öffnet eine anonyme
+  Temporärdatei (`PROGDIR:tmp/mozilla-temp-…`) und löscht sie sofort (Unix-Art); QRXMorphOS löschte
+  sie auf dem Host-Dateisystem von AROS, und der offene Handle schrieb danach nicht mehr (`Seek64`:
+  `ERROR_SEEK_ERROR`). Jetzt geht eine noch offene Datei mit ihrem letzten `Close` (`apitest` prüft
+  das).
+
+  Mit dem schnelleren 68100EC64-JIT der Engine (Stand 2026-12-01 abends, `qrx_ec64_run` neu gebaut)
+  spielt der WebAudio-Test in Echtzeit: die vier Töne (523/659/784/1047 Hz, je 0,45 s) stehen in
+  1,88 s, ohne Unterläufe (die Aufnahme oben ist von diesem Lauf).
+  Das `<audio>`-Element bleibt auch mit dem neuen JIT lückig: die 3,2 s der Tonleiter verteilen sich
+  auf 19 s (vorher 45 s); der Medien-Pfad (Dekoder-Threads, AudioSink) ist langsamer als WebAudio.
+
+  Stand 2026-12-02 abends: 3,2 s Ton auf **3,4 s** mit einer Lücke (225 ms; vorher 8,5 s mit 258;
+  [Aufnahme](screenshots/qrxmorphos-bluefox-audio-element-2026-12-02.wav)). Wege dahin:
+  - BlueFox' cubeb schickt ahi.device Anfragen von nur 11 ms (490 Takte); jede braucht einen ganzen
+    Umlauf durch cubebs Thread. Größere Puffer über Geckos Einstellungen helfen deutlich:
+    `media.cubeb_latency_playback_ms = 400`, `media.cubeb_latency_msg_frames = 4096` (ohne sie im
+    gleichen Lauf 4,4 s mit 67 Lücken).
+  - Mit funktionierendem sqlite startet BlueFox über 32 Threads; der Audio-Thread war der 33. und
+    `CreateNewProc` scheiterte (OnMediaSinkAudioError). QRXMorphOS hat jetzt 128 Task-Plätze und meldet,
+    wenn keiner mehr frei ist.
+  - Ein nicht blockierendes `connect` wartet bis zu 0,5 s auf den Aufbau: seit die Host-Sockets wirklich
+    nicht blockieren, sah NSPR seine Verbindung nie zustande kommen (keine Seite lud).
+  - Die Verkettung des x86-64-JIT ist vorerst aus (`QRX_PPC_CHAIN=1` schaltet sie ein): mit ihr stürzte
+    BlueFox in QRX OS One 64 in 3 von 7 Läufen ab (zerstörte AROS-Semaphore, einmal die Engine selbst in
+    übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
+    (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
+    zum Interpreter; die Ursache ist offen.
+  - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
+    4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
+    wiederholen (die Wiederholung lief 900 s durch).
+  - Vorsicht bei Tests: `SetEnv` im Gast schreibt nach `SYS:ENV` auf dem Host-Dateisystem und bleibt
+    für spätere Läufe stehen (ein vergessenes `QRX_MOS_NOPAST` verfälschte so einen halben Tag
+    Vergleiche).
+  Vorher (älterer JIT): BlueFox' Audio-Graph rendert nur etwa halb so schnell,
+  wie der Ton abläuft; 2 s WebAudio werden 3,7 s mit vielen kurzen Lücken (Unterläufe), und die
+  3,2 s des `<audio>`-Beispiels verteilen sich auf 45 s. Einmal stürzte QRXMorphOS während eines
+  solchen Laufs in exec `ReleaseSemaphore` ab (Privilege violation); ein zweiter Lauf lief durch, die
+  Ursache ist offen.
+- intuition: `GetDrawInfoAttr`, `WindowAction`, `WA_UserPort` (gemeinsamer IDCMP-Port), `DoubleClick`,
+  `GetSkinInfoAttrA` (0).
+- keymap.library (Version 51): `MapRawKey` und `MapRawKeyUCS4` übersetzen über AROS' `MapRawKey` mit
+  der eingestellten Tastaturbelegung (auf dem Host US-Belegung); vorher lieferte ein Platzhalter 0 und
+  Tippen erzeugte keine Zeichen.
+- exec: `AllocPooledAligned` (Gecko-Bildflächen); `random.library` liefert Zufallsbytes (NSS);
+  `pr_WindowPtr = -1`, damit fehlende Volumes wie `RANDOM:` keinen Requester aufmachen.
+- Schnelle exec-Aufrufe hinter der PowerPC-Tür (2026-12-02, `qrx_mos_fast.h`): jeder Bibliotheksaufruf
+  des PPC-Codes kehrte durch die Tür nach QRXMorphOS im Gast zurück. Gezählt (`QRX_MOS_CALLSTATS=1`)
+  sind 95 % von BlueFox' Aufrufen zehn exec-Funktionen. `FindTask(NULL)`, `Forbid`/`Permit`, `CopyMem`
+  und Semaphore, die kein anderer Task hält, beantwortet jetzt der Host selbst im PPC-Speicher und
+  rechnet weiter (etwa 60 % aller Aufrufe). Der Gast gibt dazu ExecBase, EmulHandle, Process, die
+  Forbid-Tiefe und „Tasks warten auf Semaphore“ im Anfrageblock mit (Felder ab 624, Kennung „FAS1“);
+  alles andere geht wie bisher an den Gast. Im BlueFox-Lauf (1200 s): 25,9 Mio. Aufrufe auf dem Host,
+  Türdurchgänge von etwa 26 400/s auf 11 300/s, PPC-Code etwa 9 % schneller (Läufe nicht ganz
+  gleich). `QRX_MOS_NOFAST=1` schaltet es ab; `test_mos_fast.c` prüft die Logik, `apitest`, `threads`,
+  `files64` und `compute` laufen im Gast. Nebenbei: das Board prüfte nur 488 Bytes des Anfrageblocks,
+  jetzt `QRX_PPCD_SIZE`.
+- sqlite (2026-12-02): die Datenbanken des Profils (cookies, places, permissions …) blieben leer oder
+  bei 24 Nullbytes und wurden als `*.corrupt` beiseitegelegt. Vier Ursachen, alle in `qrx_mos_dos.c`:
+  1. **Satzsperren.** `LockRecord` meldete Erfolg. libnix' `fcntl()` hält dann die POSIX-Sperren für
+     echte DOS-Sperren und lehnt sqlites Wechsel von SHARED auf EXCLUSIVE ab (errno 86): jede
+     Schreibtransaktion wurde mit SQLITE_BUSY zurückgerollt. Unter MorphOS kennen SFS/FFS keine
+     Satzsperren (`ERROR_ACTION_NOT_KNOWN`), und libnix verwaltet die Sperren selbst. QRXMorphOS
+     antwortet jetzt genauso (`LockRecord(s)`, `UnLockRecord(s)`, auch die 64-Bit-Formen).
+  2. **`ExamineFH64`** lieferte die Größe ohne den stdio-Puffer (sqlite prüft das Journal direkt nach
+     dem Schreiben seines Kopfs) und einen leeren Namen; jetzt wird vorher geleert, der Name steht drin.
+  3. **`NameFromFH`** fehlte (sqlite fragt den Namen des Journals); jetzt der volle Name, mit dem die
+     Datei geöffnet wurde.
+  4. **Seek hinter das Dateiende:** AROS' C-Bibliothek verlängerte die Datei schon beim `fseek`. sqlite
+     liest beim Öffnen einer leeren Datenbank bei 24 den Änderungszähler, fand danach 24 Nullbytes statt
+     einer leeren Datei und erklärte sie für kaputt. QRXMorphOS merkt sich die Position jetzt selbst;
+     Lesen dort ergibt Dateiende, erst ein Schreiben füllt die Lücke mit Nullen (Unix-Verhalten).
+  Gefunden mit der Trace-Ausgabe (`--tracelib`, jetzt mit D3/D4 und den Rücksprungadressen `lr`/`lr2`)
+  und dem Disassemblat von BlueFox' libnix-Sperrcode. `apitest` und `files64` prüfen alle vier Punkte;
+  auf dem Linux-Host legt BlueFox jetzt eine gültige `cookies.sqlite` an (`integrity_check`: ok), in
+  QRX OS One 64 alle Profil-Datenbanken (cookies, places, permissions, webappsstore, content-prefs,
+  storage, cert9/key4), im WAL-Modus, keine mehr als `.corrupt`.
+
+## Native MorphOS-Bibliotheken
+
+Wie Wine native DLLs lädt, lädt QRXMorphOS PPC-Bibliotheken aus Dateien, wenn es eine Bibliothek nicht
+selbst nachbildet (`qrx_mos_native.c`). OpenLibrary sucht `name.library` in `PROGDIR:Libs/`, `PROGDIR:`,
+`MOSLIBS:` (eine Zuweisung, etwa `--assign MOSLIBS=/pfad/zu/MorphOS/Libs`), `MOSSYS:Libs/` und `LIBS:`;
+AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
+
+- **Laden:** derselbe Lader wie für Programme (ELF-REL, Relokationen). Gesucht wird die `struct Resident`
+  (RTC_MATCHWORD, rt_MatchTag auf sich selbst); verlangt sind RTF_AUTOINIT und eine Init-Tabelle.
+- **Sprungtabelle:** aus dem Funktionsfeld im Format des MorphOS-SDK (`exec/libraries.h`):
+  FUNCARRAY_BEGIN … FUNCARRAY_END mit Blöcken FUNCARRAY_32BIT_NATIVE (und den QUICK/SR/D0D1/RESTORE-
+  Varianten), den NR-Varianten (TRAP_LIBNR), FUNCARRAY_32BIT_SYSTEMV (Eintrag `CODE_ILLEGAL, Funktion`,
+  PPC-Aufrufer rufen direkt), 68k-Zeigern und 16-Bit-relativen Feldern; auch die alten Formen ohne
+  BEGIN. Native Funktionen bekommen ein EmulLibEntry-Tor, der Vektor ein `JMP` dorthin.
+- **Init:** InitStruct, Library-Knoten (Name, Version, Revision aus RTF_EXTENDED, IdString), dann die
+  Init-Routine (bei RTF_PPC als SystemV-Funktion `(Basis, Segliste, SysBase)`), dann der Open-Vektor;
+  CloseLibrary ruft den Close-Vektor. EmulCallDirectOS auf einer solchen Basis führt den Vektor aus.
+- **Getestet** mit `mos-tests/testlib.c` → `qrxtest.library` (ROMTag mit RTF_PPC, nativer Block mit
+  Open/Close/Expunge/Reserved/Add/Greet, SystemV-Block mit Mul) und `libtest.c`, auf dem Host und im Gast.
+  Echte MorphOS-Systembibliotheken sind ungetestet: Es liegt keine vor.
+
+## Grenzen und nächste Schritte
+
+1. **GUI-Ausbau:** weitere MUI-Methoden und -Klassen nach Bedarf echter Programme (Listen mit
+   Display-Hooks, MUI-Menüs aus NewMenu, Datei-Requester über asl); öffentliche MCCs als native
+   Bibliotheken. ReAction gibt es unter MorphOS nicht (es ist AmigaOS 3.5/4); für QRXOS4 ist es dort
+   ein eigenes Vorhaben.
+2. **Threads auf mehreren Kernen:** Die Tasks eines MorphOS-Programms laufen heute nacheinander in einem
+   AROS-Prozess (mehrere Programme verteilen sich schon über die Kerne). Echte Parallelität innerhalb
+   eines Programms bräuchte einen PPC-Kontext pro AROS-Task und atomare Reservierungen (`lwarx`/`stwcx.`)
+   über Kerne hinweg. `timer.device`-Anfragen mit SendIO laufen noch synchron.
+3. **Netz:** erledigt über `QRXHostSocket` (oben), HTTPS mit NSS eingeschlossen.
+4. **Native Bibliotheken:** Bibliotheken mit eigenem Small-Data-Bereich (r13) bekommen heute das r13
+   des Programms; SysV-Funktionen der nachgebildeten Bibliotheken (Varargs wie NewRawDoFmt) fehlen.
+5. **68k-Code** in MorphOS-Programmen über den vorhandenen Musashi-Kern (`qrx_m68k.c`).
+6. **Tempo:** In QRX OS One 64 gibt es drei Wege für den PPC-Code, in dieser Reihenfolge: die
+   PowerPC-Tür der EC64-Engine (Board-Service 18, der Host rechnet mit qrx_ppc.c; BlueFox nach 120 s
+   bei 1,9 Mrd. Instruktionen), der PPC→68100EC64-JIT `qrx_ppc_jit64.cpp` (Grundblöcke werden
+   68100EC64-Langmodus-Code, den die Engine ihrerseits übersetzt; 0,28 Mrd.) und der Interpreter
+   (0,1 Mrd.). Der JIT prüft jeden Speicherzugriff gegen `[access_floor, mem.size)` und gibt sonst an
+   den Interpreter ab, verkettet Blöcke, übersetzt erst ab 50 Läufen und verwirft bei `icbi`/
+   `CacheClearE` nur die betroffenen Blöcke. `test_jit64.sh` vergleicht ihn auf dem Host gegen den
+   Interpreter (generierter Code auf dem Referenz-Interpreter der Engine; 29 409 Zufallsblöcke ohne
+   Abweichung, dabei drei Interpreterfehler gefunden). `--nojit` schaltet ihn ab, `QRX_PPC_NODOOR` die
+   Tür.
+
+   **PPC→x86-64-JIT (2026-12-01):** Hinter der Tür rechnete der Host auf x86 bisher mit dem
+   Interpreter (nur AArch64 hatte `qrx_ppc_a64.c`). `qrx_ppc_x64.h` übersetzt dieselben Befehle
+   unter derselben Schnittstelle (`qrx_a64_*`, `qrx_ppc_a64.c` bindet es auf x86-64 ein); so nutzen die
+   Tür der Engine und die Host-Builds von QRXMorphOS/QRXOS4 ihn ohne eigene Änderung (abschalten:
+   `QRX_PPC_NOJIT`, in der Engine `QRX_EC64_PPCJIT=0`). `test_a64.c` prüft ihn gegen den Interpreter
+   (200 000 Zufallsfolgen ohne Abweichung). Zwei Dinge machten den Unterschied: `icbi` verwirft nur die
+   Blöcke über der Cache-Zeile statt aller Übersetzungen (BlueFox' JavaScript-JIT schreibt ständig
+   Code: 53 000 Komplettleerungen beim Start), und die Tabelle hat 2^20 statt 2^16 Einträge (BlueFox
+   hat 95 MB Code). BlueFox' Start auf dem Linux-Host (0,88 Mrd. Instruktionen bis `LockPubScreen`):
+   11,2 s im Interpreter, 3,2 s mit dem JIT. `CacheClearE` mit Bereich erreicht jetzt auch die
+   Übersetzungen des Hosts: das Tür-Protokoll trägt bis zu 16 geänderte Bereiche (`QRX_PPCD_NINVAL`,
+   `QRX_PPCD_INVAL`), `qrx_a64_invalidate` verwirft sie.
+
+   Im Gast ist danach nicht mehr der PPC-Code der Engpass (ein Viertel der Zeit von QRXMorphOS
+   während BlueFox' `<audio>`-Wiedergabe), sondern die Nachbildung der Bibliotheken. Dort fielen:
+   `GetMsg`/`WaitPort` riefen jedes Mal die Fensterpumpe, die über alle 2048 Objekt-Slots lief und die
+   Fensterdaten kopierte (21 % der Zeit; jetzt nur, wenn ein Fenster-Port signalisiert hat, die
+   Suchen enden am höchsten belegten Slot); `qrx_mos_timers` las bei jedem Aufruf die Uhr und lief über
+   256 Slots; die Funktion zu einem Bibliotheksvektor wurde linear gesucht (jetzt eine Tabelle nach
+   LVO). Ergebnis bei der `<audio>`-Wiedergabe: 3,2 s Ton auf 8,5 s statt 19 s verteilt; WebAudio läuft
+   in Echtzeit.
+
+   **Zweite Runde (2026-12-02):**
+   - *Verkettung im x86-64-JIT:* Ausgänge mit festem Ziel (`b`, `bc`, Blockende) springen direkt in
+     den Folgeblock, solange vom Budget etwas übrig ist (`qrx_ppc_t.jit_left`, jeder Ausgang zieht
+     seine Befehle ab); noch nicht übersetzte Ziele werden nachgetragen, sobald es sie gibt. `blr`/
+     `bctr` schauen im Block selbst in der Tabelle nach. Ein verworfener oder aus der Tabelle
+     verdrängter Block bekommt am Ketteneinstieg ein `ret` (die erste Fassung ließ verdrängte Blöcke
+     verkettet; sie entgingen so `icbi`, und BlueFox' WebAudio im Gast war stumm). Geprüft im Gast:
+     WebAudio-Töne in korrekter Höhe und Länge. `QRX_PPC_NOCHAIN` schaltet die Verkettung ab. BlueFox-Start auf dem Linux-Host: 2,0 s (vorher 3,2 s, Interpreter
+     11,2 s); 369 statt 5,5 Befehle pro Dispatcher-Aufruf, der erzeugte Code schafft rund
+     600 Mio. PPC-Befehle/s.
+   - *`?d64000` im Profil* war AROS' `stdlib.library`, fast nur `memmove` (gut 10 % der Zeit von
+     QRXMorphOS): die Tür kopierte die Register zweimal pro Aufruf mit `memcpy`, und `CopyMem`/
+     `qrx_mos_put`/`get` riefen es auch. Jetzt kopieren 16 64-Bit-Moves in Zeile bzw. `qrx_mos_copy`
+     (8 Bytes je Schritt, überlappend richtig). `--heartbeat` gibt einmal die AROS-Bibliotheken mit
+     ihren Code-Adressen aus (`[libmap]`), damit Profile sie zuordnen können.
+   - *Kernel:* `SetSignal` sperrt Interrupts, was auf zwei Kernen teuer ist; die Fensterpumpe liest
+     die Signal-Bits jetzt zuerst direkt. ahi.device verwendet die Puffer fertiger Anfragen wieder.
+   - *Speicher:* MorphOS' libnix gibt jedem neuen pthread die Stackgröße seines Erzeugers, und
+     BlueFox läuft auf 16 MiB: rund 70 Threads mit je 16 MiB (1,2 GB), beim `<audio>`-Laden lief der
+     Heap über („BlueFox is out of memory“). Neue Tasks bekommen höchstens 4 MiB
+     (`QRX_MOS_MAXSTACK` in MiB); der Heap bleibt jetzt bei 360–640 MB statt bis 1 GB.
+7. **Start ohne Präfix:** MorphOS-ELFs am `__abox__`-Marker erkennen und aus der Shell direkt starten
+   (wie `binfmt_misc` für Wine).

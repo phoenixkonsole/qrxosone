@@ -1,0 +1,1914 @@
+/*
+ * QRXOS4: Picasso96API, datatypes (pictures) and the graphics calls that work on their bitmaps.
+ *
+ * A Picasso96 bitmap of an AmigaOS 4 program is chunky pixel memory in guest memory, in the
+ * RGB format the program asked for, behind a guest struct BitMap whose Planes[0] is that memory:
+ * the program may lock it and write the pixels itself, as it would on a graphics card.
+ * Drawing into a window (p96WritePixelArray, BltBitMapRastPort...) converts the rectangle to ARGB
+ * and hands it to QRXMorphOS' cybergraphics WritePixelArray, which puts it into the real window.
+ *
+ * A picture datatype object is the decoded picture (ARGB) in guest memory; PDTM_READPIXELARRAY
+ * copies from it, PDTA_BitMap / PDTA_DestBitMap make a Picasso96 bitmap of it. PNG and JPEG.
+ */
+#include "qrx_os4.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define MEMF_CLEAR (1u << 16)
+#define RD32(a) qrx_mos_rd32(m, (a))
+#define WR32(a, v) qrx_mos_wr32(m, (a), (v))
+#define RD16(a) qrx_mos_rd16(m, (a))
+#define WR16(a, v) qrx_mos_wr16(m, (a), (uint16_t)(v))
+#define WR8(a, v) qrx_mos_wr8(m, (a), (uint8_t)(v))
+#define ARG(n) qrx_os4_arg(m, (n))
+
+uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_os4_ilbm_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+
+/* RGBFTYPE */
+enum { RGBFB_NONE, RGBFB_CLUT, RGBFB_R8G8B8, RGBFB_B8G8R8, RGBFB_R5G6B5PC, RGBFB_R5G5B5PC,
+       RGBFB_A8R8G8B8, RGBFB_A8B8G8R8, RGBFB_R8G8B8A8, RGBFB_B8G8R8A8, RGBFB_R5G6B5, RGBFB_R5G5B5,
+       RGBFB_B5G6R5PC, RGBFB_B5G5R5PC };
+enum { P96BMA_WIDTH, P96BMA_HEIGHT, P96BMA_DEPTH, P96BMA_MEMORY, P96BMA_BYTESPERROW,
+       P96BMA_BYTESPERPIXEL, P96BMA_BITSPERPIXEL, P96BMA_RGBFORMAT, P96BMA_ISP96 };
+#define TAG_USER 0x80000000u
+#define DTA_Dummy (TAG_USER + 0x1000u)
+#define DTA_NominalHoriz (DTA_Dummy + 125)
+#define DTA_NominalVert (DTA_Dummy + 126)
+#define PDTA_BitMapHeader (DTA_Dummy + 201)
+#define PDTA_BitMap (DTA_Dummy + 202)
+#define PDTA_ColorRegisters (DTA_Dummy + 203)
+#define PDTA_NumColors (DTA_Dummy + 208)
+#define PDTA_DestBitMap (DTA_Dummy + 215)
+#define DTM_FRAMEBOX 0x601u
+#define DTM_PROCLAYOUT 0x602u
+#define PDTM_WRITEPIXELARRAY 0x660u
+#define PDTM_READPIXELARRAY 0x661u
+#define OM_DISPOSE 0x102u
+#define OM_GET 0x104u
+/* cybergraphics RECTFMT_ARGB */
+#define RECTFMT_ARGB 2u
+
+typedef struct {
+    uint32_t bm;        /* guest struct BitMap, 0 free */
+    uint32_t mem;       /* guest pixel memory */
+    uint32_t w, h, bpr, fmt, depth;
+} softbm_t;
+
+typedef struct {
+    uint32_t obj;       /* guest token, 0 free */
+    uint32_t argb, w, h;
+    uint32_t bmh;       /* guest struct BitMapHeader */
+    uint32_t bm;        /* bitmap made of it, 0 none */
+    uint32_t sample, slen, rate, vhdr;   /* a sound (8SVX): 8-bit signed samples in guest memory */
+} dtpic_t;
+
+#define MAX_BM 256
+#define MAX_DT 128
+static softbm_t bms[MAX_BM];
+static dtpic_t dts[MAX_DT];
+
+/* ------------------------------------------------------------ helpers */
+
+#define mos_call qrx_os4_mos_call
+
+static unsigned fmt_bpp(uint32_t f)
+{
+    switch (f) {
+    case RGBFB_CLUT: return 1;
+    case RGBFB_R8G8B8: case RGBFB_B8G8R8: return 3;
+    case RGBFB_R5G6B5PC: case RGBFB_R5G5B5PC: case RGBFB_R5G6B5: case RGBFB_R5G5B5:
+    case RGBFB_B5G6R5PC: case RGBFB_B5G5R5PC: return 2;
+    default: return 4;
+    }
+}
+
+static softbm_t *soft(uint32_t bm)
+{
+    unsigned i;
+    if (!bm)
+        return NULL;
+    for (i = 0; i < MAX_BM; i++)
+        if (bms[i].bm == bm)
+            return &bms[i];
+    return NULL;
+}
+
+static dtpic_t *dtpic(uint32_t obj)
+{
+    unsigned i;
+    if (!obj)
+        return NULL;
+    for (i = 0; i < MAX_DT; i++)
+        if (dts[i].obj == obj)
+            return &dts[i];
+    return NULL;
+}
+
+/* One pixel of format f at p (host pointer) as 0xAARRGGBB, and back. */
+static uint32_t get_px(const uint8_t *p, uint32_t f)
+{
+    uint32_t v;
+    switch (f) {
+    case RGBFB_CLUT: return 0xFF000000u | p[0] * 0x010101u;
+    case RGBFB_R8G8B8: return 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+    case RGBFB_B8G8R8: return 0xFF000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+    case RGBFB_A8R8G8B8: return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+    case RGBFB_A8B8G8R8: return (uint32_t)p[0] << 24 | (uint32_t)p[3] << 16 | (uint32_t)p[2] << 8 | p[1];
+    case RGBFB_R8G8B8A8: return (uint32_t)p[3] << 24 | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+    case RGBFB_B8G8R8A8: return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+    case RGBFB_R5G6B5: case RGBFB_R5G6B5PC: case RGBFB_B5G6R5PC:
+        v = f == RGBFB_R5G6B5 ? (uint32_t)(p[0] << 8 | p[1]) : (uint32_t)(p[1] << 8 | p[0]);
+        if (f == RGBFB_B5G6R5PC)
+            v = (v & 0x07E0u) | (v >> 11) | ((v & 31u) << 11);
+        return 0xFF000000u | ((v >> 11) * 255u / 31u) << 16 | (((v >> 5) & 63u) * 255u / 63u) << 8 | (v & 31u) * 255u / 31u;
+    default:   /* 15-bit formats */
+        v = f == RGBFB_R5G5B5 ? (uint32_t)(p[0] << 8 | p[1]) : (uint32_t)(p[1] << 8 | p[0]);
+        if (f == RGBFB_B5G5R5PC)
+            v = (v & 0x03E0u) | ((v >> 10) & 31u) | ((v & 31u) << 10);
+        return 0xFF000000u | (((v >> 10) & 31u) * 255u / 31u) << 16 | (((v >> 5) & 31u) * 255u / 31u) << 8 | (v & 31u) * 255u / 31u;
+    }
+}
+
+static void put_px(uint8_t *p, uint32_t f, uint32_t c)
+{
+    uint8_t a = (uint8_t)(c >> 24), r = (uint8_t)(c >> 16), g = (uint8_t)(c >> 8), b = (uint8_t)c;
+    uint32_t v;
+    switch (f) {
+    case RGBFB_CLUT: p[0] = (uint8_t)((r * 77 + g * 151 + b * 28) >> 8); return;
+    case RGBFB_R8G8B8: p[0] = r; p[1] = g; p[2] = b; return;
+    case RGBFB_B8G8R8: p[0] = b; p[1] = g; p[2] = r; return;
+    case RGBFB_A8R8G8B8: p[0] = a; p[1] = r; p[2] = g; p[3] = b; return;
+    case RGBFB_A8B8G8R8: p[0] = a; p[1] = b; p[2] = g; p[3] = r; return;
+    case RGBFB_R8G8B8A8: p[0] = r; p[1] = g; p[2] = b; p[3] = a; return;
+    case RGBFB_B8G8R8A8: p[0] = b; p[1] = g; p[2] = r; p[3] = a; return;
+    case RGBFB_R5G6B5: case RGBFB_R5G6B5PC: case RGBFB_B5G6R5PC:
+        v = f == RGBFB_B5G6R5PC ? (uint32_t)(b >> 3) << 11 | (uint32_t)(g >> 2) << 5 | (r >> 3)
+                                : (uint32_t)(r >> 3) << 11 | (uint32_t)(g >> 2) << 5 | (b >> 3);
+        break;
+    default:
+        v = f == RGBFB_B5G5R5PC ? (uint32_t)(b >> 3) << 10 | (uint32_t)(g >> 3) << 5 | (r >> 3)
+                                : (uint32_t)(r >> 3) << 10 | (uint32_t)(g >> 3) << 5 | (b >> 3);
+        break;
+    }
+    if (f == RGBFB_R5G6B5 || f == RGBFB_R5G5B5) {
+        p[0] = (uint8_t)(v >> 8);
+        p[1] = (uint8_t)v;
+    } else {
+        p[0] = (uint8_t)v;
+        p[1] = (uint8_t)(v >> 8);
+    }
+}
+
+/* ------------------------------------------------------------ bitmaps */
+
+static uint32_t new_bitmap(qrx_mos_t *m, uint32_t w, uint32_t h, uint32_t depth, uint32_t fmt, int clear)
+{
+    unsigned i, bpp;
+    softbm_t *s = NULL;
+    uint32_t bm, mem, bpr;
+    if (!w || !h || w > 8192 || h > 8192)
+        return 0;
+    if (fmt == RGBFB_NONE || fmt > RGBFB_B5G5R5PC)
+        fmt = RGBFB_A8R8G8B8;
+    for (i = 0; i < MAX_BM && !s; i++)
+        if (!bms[i].bm)
+            s = &bms[i];
+    if (!s)
+        return 0;
+    bpp = fmt_bpp(fmt);
+    bpr = (w * bpp + 15u) & ~15u;
+    bm = qrx_mos_alloc(m, 40, MEMF_CLEAR);
+    mem = qrx_mos_alloc(m, bpr * h, clear ? MEMF_CLEAR : 0);
+    if (!bm || !mem) {
+        if (bm)
+            qrx_mos_dealloc(m, bm);
+        if (mem)
+            qrx_mos_dealloc(m, mem);
+        return 0;
+    }
+    /* struct BitMap: BytesPerRow, Rows, Flags, Depth, pad, Planes[8] */
+    WR16(bm, bpr > 0xFFFF ? 0xFFFF : bpr);
+    WR16(bm + 2, h);
+    WR8(bm + 4, 0x40);                  /* BMF_STANDARD clear, "interleaved" no: chunky marker */
+    WR8(bm + 5, depth ? depth : bpp * 8u);
+    WR32(bm + 8, mem);
+    s->bm = bm;
+    s->mem = mem;
+    s->w = w;
+    s->h = h;
+    s->bpr = bpr;
+    s->fmt = fmt;
+    s->depth = depth ? depth : bpp * 8u;
+    return bm;
+}
+
+static void free_bitmap(qrx_mos_t *m, uint32_t bm)
+{
+    softbm_t *s = soft(bm);
+    if (!s)
+        return;
+    qrx_mos_dealloc(m, s->mem);
+    qrx_mos_dealloc(m, s->bm);
+    memset(s, 0, sizeof(*s));
+}
+
+/* A rectangle as ARGB from guest pixel memory (pix, bytes per row mod, format f) into the
+ * RastPort rp: a Picasso96 bitmap's or a window's. */
+static void argb_to_rp(qrx_mos_t *m, uint32_t argb, uint32_t mod, uint32_t sx, uint32_t sy, uint32_t rp,
+                       int32_t dx, int32_t dy, uint32_t w, uint32_t h)
+{
+    softbm_t *d = rp ? soft(RD32(rp + 4)) : NULL;
+    if (!w || !h)
+        return;
+    if (d) {
+        uint32_t x, y;
+        for (y = 0; y < h; y++) {
+            int32_t ty = dy + (int32_t)y;
+            if (ty < 0 || (uint32_t)ty >= d->h)
+                continue;
+            for (x = 0; x < w; x++) {
+                int32_t tx = dx + (int32_t)x;
+                uint32_t c;
+                if (tx < 0 || (uint32_t)tx >= d->w)
+                    continue;
+                c = RD32(argb + (sy + y) * mod + (sx + x) * 4u);
+                put_px(m->mem + d->mem + (uint32_t)ty * d->bpr + (uint32_t)tx * fmt_bpp(d->fmt), d->fmt, c);
+            }
+        }
+        return;
+    }
+    {
+        uint32_t dr[8] = { sx, sy, mod, (uint32_t)dx, (uint32_t)dy, w, h, RECTFMT_ARGB };
+        uint32_t ar[6] = { argb, rp, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        mos_call(m, "cybergraphics.library", -126, dr, ar);     /* WritePixelArray */
+    }
+}
+
+/* From RastPort rp into an ARGB rectangle (guest memory, mod bytes per row). */
+static void rp_to_argb(qrx_mos_t *m, uint32_t rp, int32_t sx, int32_t sy, uint32_t argb, uint32_t mod,
+                       uint32_t w, uint32_t h)
+{
+    softbm_t *s = rp ? soft(RD32(rp + 4)) : NULL;
+    if (s) {
+        uint32_t x, y;
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                int32_t tx = sx + (int32_t)x, ty = sy + (int32_t)y;
+                uint32_t c = 0;
+                if (tx >= 0 && ty >= 0 && (uint32_t)tx < s->w && (uint32_t)ty < s->h)
+                    c = get_px(m->mem + s->mem + (uint32_t)ty * s->bpr + (uint32_t)tx * fmt_bpp(s->fmt), s->fmt);
+                WR32(argb + y * mod + x * 4u, c);
+            }
+        return;
+    }
+    {
+        uint32_t dr[8] = { 0, 0, mod, (uint32_t)sx, (uint32_t)sy, w, h, RECTFMT_ARGB };
+        uint32_t ar[6] = { argb, rp, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        mos_call(m, "cybergraphics.library", -120, dr, ar);     /* ReadPixelArray */
+    }
+}
+
+/* Pixels of format f (guest memory pix, bytes per row bpr) to an ARGB copy. */
+static uint32_t to_argb(qrx_mos_t *m, uint32_t pix, uint32_t bpr, uint32_t f, uint32_t sx, uint32_t sy,
+                        uint32_t w, uint32_t h)
+{
+    uint32_t t = qrx_mos_alloc(m, w * h * 4u, 0), x, y;
+    unsigned bpp = fmt_bpp(f);
+    if (!t)
+        return 0;
+    if (f == RGBFB_A8R8G8B8) {
+        for (y = 0; y < h; y++)
+            memcpy(m->mem + t + y * w * 4u, m->mem + pix + (sy + y) * bpr + sx * 4u, w * 4u);
+        return t;
+    }
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+            WR32(t + (y * w + x) * 4u, get_px(m->mem + pix + (sy + y) * bpr + (sx + x) * bpp, f));
+    return t;
+}
+
+static void blit_bm_rp(qrx_mos_t *m, softbm_t *s, int32_t sx, int32_t sy, uint32_t rp, int32_t dx, int32_t dy,
+                       int32_t w, int32_t h)
+{
+    uint32_t t;
+    if (sx < 0) { dx -= sx; w += sx; sx = 0; }
+    if (sy < 0) { dy -= sy; h += sy; sy = 0; }
+    if (sx + w > (int32_t)s->w) w = (int32_t)s->w - sx;
+    if (sy + h > (int32_t)s->h) h = (int32_t)s->h - sy;
+    if (w <= 0 || h <= 0)
+        return;
+    t = to_argb(m, s->mem, s->bpr, s->fmt, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h);
+    if (!t)
+        return;
+    argb_to_rp(m, t, (uint32_t)w * 4u, 0, 0, rp, dx, dy, (uint32_t)w, (uint32_t)h);
+    qrx_mos_dealloc(m, t);
+}
+
+/* ------------------------------------------------------------ Picasso96API */
+
+static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+#define IS(x) (name[0] == (x)[0] && name[1] == (x)[1] && !strcmp(name, x))   /* (two characters first: cheap) */
+    if (IS("p96AllocBitMap")) {
+        /* (SizeX, SizeY, Depth, Flags, Friend, RGBFormat); BMF_CLEAR = 1 */
+        uint32_t fmt = ARG(6), fr = ARG(5);
+        softbm_t *f = soft(fr);
+        if ((fmt == RGBFB_NONE || fmt == RGBFB_CLUT) && ARG(3) > 8)
+            fmt = f ? f->fmt : RGBFB_A8R8G8B8;
+        *r = new_bitmap(m, ARG(1), ARG(2), ARG(3), fmt, ARG(4) & 1u);
+        return 1;
+    }
+    if (IS("p96FreeBitMap")) {
+        free_bitmap(m, ARG(1));
+        *r = 0;
+        return 1;
+    }
+    if (IS("p96GetBitMapAttr")) {
+        softbm_t *s = soft(ARG(1));
+        uint32_t a = ARG(2);
+        *r = 0;
+        if (s) {
+            *r = a == P96BMA_WIDTH ? s->w : a == P96BMA_HEIGHT ? s->h : a == P96BMA_DEPTH ? s->depth :
+                 a == P96BMA_MEMORY ? s->mem : a == P96BMA_BYTESPERROW ? s->bpr :
+                 a == P96BMA_BYTESPERPIXEL ? fmt_bpp(s->fmt) : a == P96BMA_BITSPERPIXEL ? fmt_bpp(s->fmt) * 8u :
+                 a == P96BMA_RGBFORMAT ? s->fmt : a == P96BMA_ISP96 ? 1u : 0u;
+        } else if (ARG(1)) {
+            /* a bitmap of the window bridge (the Workbench screen's): an RTG bitmap in ARGB,
+             * drawn through WritePixelArray; its memory is not the program's to lock */
+            uint32_t d[8] = { 0xFFFFFFFFu, a == P96BMA_HEIGHT ? 0u : 8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                              0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            uint32_t ad[6] = { ARG(1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            *r = a == P96BMA_ISP96 ? 1u : a == P96BMA_RGBFORMAT ? RGBFB_A8R8G8B8 : a == P96BMA_DEPTH ? 32u :
+                 a == P96BMA_BYTESPERPIXEL ? 4u : a == P96BMA_BITSPERPIXEL ? 32u :
+                 a == P96BMA_WIDTH || a == P96BMA_HEIGHT ? mos_call(m, "graphics.library", -960, d, ad) :
+                 a == P96BMA_BYTESPERROW ? 4u * mos_call(m, "graphics.library", -960, d, ad) : 0u;
+        }
+        return 1;
+    }
+    if (IS("p96LockBitMap")) {
+        /* (BitMap, Buffer: struct RenderInfo, Size) -> lock */
+        softbm_t *s = soft(ARG(1));
+        uint32_t ri = ARG(2);
+        *r = 0;
+        if (s && ri && ARG(3) >= 12) {
+            WR32(ri, s->mem);
+            WR16(ri + 4, s->bpr);
+            WR16(ri + 6, 0);
+            WR32(ri + 8, s->fmt);
+            *r = 1;
+        }
+        return 1;
+    }
+    if (IS("p96UnlockBitMap")) {
+        if (getenv("QRX_OS4_GFXDEBUG") && soft(ARG(1))) {
+            softbm_t *b = soft(ARG(1));
+            uint32_t nz = 0, i;
+            for (i = 0; i < b->bpr * b->h; i++)
+                nz += m->mem[b->mem + i] != 0;
+            fprintf(stderr, "[gfx] p96UnlockBitMap %08x: %u of %u bytes not 0\n", ARG(1), nz, b->bpr * b->h);
+        }
+        *r = 0;
+        return 1;
+    }
+    if (IS("p96WritePixelArray")) {
+        /* (RenderInfo, SrcX, SrcY, RastPort, DestX, DestY, SizeX, SizeY) */
+        uint32_t ri = ARG(1), w = ARG(7), h = ARG(8), t;
+        *r = 0;
+        if (!ri || !w || !h || w > 8192 || h > 8192)
+            return 1;
+        t = to_argb(m, RD32(ri), RD16(ri + 4), RD32(ri + 8), ARG(2), ARG(3), w, h);
+        if (t) {
+            argb_to_rp(m, t, w * 4u, 0, 0, ARG(4), (int32_t)ARG(5), (int32_t)ARG(6), w, h);
+            qrx_mos_dealloc(m, t);
+        }
+        return 1;
+    }
+    if (IS("p96ReadPixelArray")) {
+        /* (RenderInfo, DestX, DestY, RastPort, SrcX, SrcY, SizeX, SizeY) */
+        uint32_t ri = ARG(1), w = ARG(7), h = ARG(8), t, x, y, pix, bpr, f;
+        *r = 0;
+        if (!ri || !w || !h || w > 8192 || h > 8192)
+            return 1;
+        t = qrx_mos_alloc(m, w * h * 4u, MEMF_CLEAR);
+        if (!t)
+            return 1;
+        rp_to_argb(m, ARG(4), (int32_t)ARG(5), (int32_t)ARG(6), t, w * 4u, w, h);
+        pix = RD32(ri);
+        bpr = RD16(ri + 4);
+        f = RD32(ri + 8);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+                put_px(m->mem + pix + (ARG(3) + y) * bpr + (ARG(2) + x) * fmt_bpp(f), f, RD32(t + (y * w + x) * 4u));
+        qrx_mos_dealloc(m, t);
+        return 1;
+    }
+    if (IS("p96RectFill")) {
+        /* (RastPort, MinX, MinY, MaxX, MaxY, ARGB) */
+        int32_t x0 = (int32_t)ARG(2), y0 = (int32_t)ARG(3), x1 = (int32_t)ARG(4), y1 = (int32_t)ARG(5);
+        uint32_t rp = ARG(1), c = ARG(6);
+        softbm_t *s = rp ? soft(RD32(rp + 4)) : NULL;
+        *r = 0;
+        if (x1 < x0 || y1 < y0)
+            return 1;
+        if (s) {
+            int32_t x, y;
+            for (y = y0 < 0 ? 0 : y0; y <= y1 && (uint32_t)y < s->h; y++)
+                for (x = x0 < 0 ? 0 : x0; x <= x1 && (uint32_t)x < s->w; x++)
+                    put_px(m->mem + s->mem + (uint32_t)y * s->bpr + (uint32_t)x * fmt_bpp(s->fmt), s->fmt, c);
+        } else {
+            uint32_t dr[8] = { (uint32_t)x0, (uint32_t)y0, (uint32_t)(x1 - x0 + 1), (uint32_t)(y1 - y0 + 1), c,
+                               0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            uint32_t ar[6] = { 0xFFFFFFFFu, rp, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            mos_call(m, "cybergraphics.library", -150, dr, ar);  /* FillPixelArray */
+        }
+        return 1;
+    }
+    if (IS("p96WritePixel")) {
+        uint32_t t = qrx_mos_alloc(m, 4, 0);
+        if (t) {
+            WR32(t, ARG(4));
+            argb_to_rp(m, t, 4, 0, 0, ARG(1), (int32_t)ARG(2), (int32_t)ARG(3), 1, 1);
+            qrx_mos_dealloc(m, t);
+        }
+        *r = 0;
+        return 1;
+    }
+    if (IS("p96ReadPixel")) {
+        uint32_t t = qrx_mos_alloc(m, 4, MEMF_CLEAR);
+        *r = 0;
+        if (t) {
+            rp_to_argb(m, ARG(1), (int32_t)ARG(2), (int32_t)ARG(3), t, 4, 1, 1);
+            *r = RD32(t);
+            qrx_mos_dealloc(m, t);
+        }
+        return 1;
+    }
+    if (IS("p96EncodeColor")) {
+        /* (RGBFormat, Color ARGB) */
+        uint8_t b[4] = { 0, 0, 0, 0 };
+        put_px(b, ARG(1), ARG(2));
+        *r = fmt_bpp(ARG(1)) == 4 ? (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3] :
+             fmt_bpp(ARG(1)) == 3 ? (uint32_t)b[0] << 16 | (uint32_t)b[1] << 8 | b[2] :
+             fmt_bpp(ARG(1)) == 2 ? (uint32_t)b[0] << 8 | b[1] : b[0];
+        return 1;
+    }
+    if (IS("p96GetModeIDAttr")) {
+        /* (DisplayID, attr): every mode is the Workbench's RTG mode, 32-bit ARGB */
+        static const uint32_t v[] = { 1024, 768, 32, 4, 32, RGBFB_A8R8G8B8, 1, 0, 4096 };
+        uint32_t a = ARG(2);
+        *r = a < sizeof(v) / sizeof(v[0]) ? v[a] : a == 9 ? qrx_mos_perm_str(m, "QRX OS One") : 0u;
+        return 1;
+    }
+    if (IS("p96BestModeIDTagList") || IS("p96RequestModeIDTagList") ||
+        IS("p96AllocModeListTagList") || IS("p96OpenScreenTagList") || IS("p96PIP_OpenTagList") ||
+        IS("p96GetRTGDataTagList") || IS("p96GetBoardDataTagList")) {
+        *r = 0;              /* no screen modes of its own: windows on the Workbench */
+        return 1;
+    }
+    if (IS("p96FreeModeList") || IS("p96CloseScreen") || IS("p96PIP_Close")) {
+        *r = 0;
+        return 1;
+    }
+    return 0;
+#undef IS
+}
+
+/* ------------------------------------------------------------ datatypes */
+
+/* The whole file name (guest string) through QRXMorphOS' dos.library, in a host buffer. */
+static uint8_t *read_fh(qrx_mos_t *m, uint32_t fh, size_t *len, int close);
+
+static uint8_t *read_file(qrx_mos_t *m, uint32_t name, size_t *len)
+{
+    uint32_t d[8] = { 0xFFFFFFFFu, name, 1005u /* MODE_OLDFILE */, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                      0xFFFFFFFFu, 0xFFFFFFFFu };
+    uint32_t fh = mos_call(m, "dos.library", -30, d, NULL);
+    if (!fh)
+        return NULL;
+    return read_fh(m, fh, len, 1);
+}
+
+/* The rest of an open file (a BPTR FileHandle), closed afterwards if close. */
+static uint8_t *read_fh(qrx_mos_t *m, uint32_t fh, size_t *len, int close)
+{
+    uint32_t buf, got;
+    uint8_t *out = NULL;
+    size_t n = 0;
+    buf = qrx_mos_alloc(m, 65536, 0);
+    while (buf) {
+        uint32_t rd[8] = { 0xFFFFFFFFu, fh, buf, 65536, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        uint8_t *no;
+        got = mos_call(m, "dos.library", -42, rd, NULL);
+        if (got == 0 || got == 0xFFFFFFFFu || n > (64u << 20))
+            break;
+        no = (uint8_t *)realloc(out, n + got);
+        if (!no)
+            break;
+        out = no;
+        memcpy(out + n, m->mem + buf, got);
+        n += got;
+    }
+    if (buf)
+        qrx_mos_dealloc(m, buf);
+    if (close) {
+        uint32_t cd[8] = { 0xFFFFFFFFu, fh, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        mos_call(m, "dos.library", -36, cd, NULL);
+    }
+    *len = n;
+    return out;
+}
+
+#define DTA_SourceAddress (DTA_Dummy + 39)
+#define DTA_SourceSize (DTA_Dummy + 40)
+#define DTA_SourceType (DTA_Dummy + 101)
+#define DTA_Handle (DTA_Dummy + 102)
+#define DTST_FILE 2u
+#define DTST_MEMORY 5u
+
+/* NewDTObjectA(name, tags): a file by name, an open file (DTA_Handle) or memory
+ * (DTST_MEMORY with DTA_SourceAddress and DTA_SourceSize). */
+/* A datatype object is a BOOPSI object: its class before it (OCLASS(o) = ((Class **)o)[-1]), so
+ * that DoMethod() of a 68k program reaches dt_method through the class' dispatcher (QRXOS3 sets
+ * qrx_os4_dt_class; AmiMatters' emoji went to a garbage h_Entry before) */
+uint32_t qrx_os4_dt_class;
+
+static uint32_t dt_obj_alloc(qrx_mos_t *m)
+{
+    uint32_t blk = qrx_mos_alloc(m, 68, MEMF_CLEAR);
+    if (!blk)
+        return 0;
+    WR32(blk, qrx_os4_dt_class);
+    return blk + 4u;
+}
+
+static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
+{
+    size_t n = 0;
+    uint8_t *data = NULL, *pix;
+    uint32_t w, h, i, st = qrx_os4_tag_value(m, tags, DTA_SourceType, DTST_FILE);
+    dtpic_t *p = NULL;
+    char nm[256] = "";
+    if (name)
+        qrx_mos_str(m, name, nm, sizeof(nm));
+    if (st == DTST_MEMORY) {
+        uint32_t a = qrx_os4_tag_value(m, tags, DTA_SourceAddress, 0), sz = qrx_os4_tag_value(m, tags, DTA_SourceSize, 0);
+        if (a && sz && qrx_mos_valid(m, a, sz) && (data = (uint8_t *)malloc(sz)) != NULL) {
+            memcpy(data, m->mem + a, sz);
+            n = sz;
+        }
+        snprintf(nm, sizeof(nm), "(memory %08x)", a);
+    } else if (!name && qrx_os4_tag_value(m, tags, DTA_Handle, 0)) {
+        data = read_fh(m, qrx_os4_tag_value(m, tags, DTA_Handle, 0), &n, 0);
+        snprintf(nm, sizeof(nm), "(file handle)");
+    } else if (name) {
+        data = read_file(m, name, &n);
+    }
+    if (!data) {
+        if (m->trace)
+            qrx_mos_log(m, "NewDTObject(\"%s\"): no such file", nm);
+        return 0;
+    }
+    if (n > 12 && !memcmp(data, "FORM", 4) && !memcmp(data + 8, "8SVX", 4)) {
+        /* sound.datatype's 8SVX: VHDR (samples per second at 12, volume at 16) and BODY */
+        size_t pos = 12;
+        uint32_t rate = 8363, body = 0, blen = 0, vh = 0;
+        while (pos + 8 <= n) {
+            uint32_t cl = (uint32_t)data[pos + 4] << 24 | (uint32_t)data[pos + 5] << 16 | (uint32_t)data[pos + 6] << 8 | data[pos + 7];
+            if (!memcmp(data + pos, "VHDR", 4) && cl >= 20 && pos + 8 + 20 <= n) {
+                rate = (uint32_t)data[pos + 20] << 8 | data[pos + 21];
+                vh = (uint32_t)pos + 8u;
+            } else if (!memcmp(data + pos, "BODY", 4)) {
+                body = (uint32_t)pos + 8u;
+                blen = cl;
+                if (body + blen > n)
+                    blen = (uint32_t)(n - body);
+            }
+            pos += 8 + cl + (cl & 1u);
+        }
+        for (i = 0; i < MAX_DT && !p; i++)
+            if (!dts[i].obj)
+                p = &dts[i];
+        if (!p || !body) {
+            free(data);
+            return 0;
+        }
+        memset(p, 0, sizeof(*p));
+        p->obj = dt_obj_alloc(m);
+        p->sample = qrx_mos_alloc(m, blen + 4u, MEMF_CLEAR);
+        p->vhdr = qrx_mos_alloc(m, 20, MEMF_CLEAR);
+        if (!p->obj || !p->sample || !p->vhdr) {
+            free(data);
+            memset(p, 0, sizeof(*p));
+            return 0;
+        }
+        qrx_mos_put(m, p->sample, data + body, blen);
+        if (vh)
+            qrx_mos_put(m, p->vhdr, data + vh, 20);
+        p->slen = blen;
+        p->rate = rate ? rate : 8363;
+        free(data);
+        if (m->trace)
+            qrx_mos_log(m, "NewDTObject(\"%s\") -> %08x (8SVX, %u bytes at %u Hz)", nm, p->obj, blen, p->rate);
+        return p->obj;
+    }
+    pix = qrx_os4_png_decode(data, n, &w, &h);
+    if (!pix)
+        pix = qrx_os4_jpeg_decode(data, n, &w, &h);
+    if (!pix)
+        pix = qrx_os4_ilbm_decode(data, n, &w, &h);
+    free(data);
+    if (!pix) {
+        qrx_mos_log(m, "NewDTObject(\"%s\"): not a picture QRXOS4 can read (PNG, JPEG and IFF ILBM)", nm);
+        return 0;
+    }
+    for (i = 0; i < MAX_DT && !p; i++)
+        if (!dts[i].obj)
+            p = &dts[i];
+    if (!p) {
+        free(pix);
+        return 0;
+    }
+    memset(p, 0, sizeof(*p));
+    p->obj = dt_obj_alloc(m);
+    p->argb = qrx_mos_alloc(m, w * h * 4u, 0);
+    p->bmh = qrx_mos_alloc(m, 20, MEMF_CLEAR);
+    if (!p->obj || !p->argb || !p->bmh) {
+        free(pix);
+        memset(p, 0, sizeof(*p));
+        return 0;
+    }
+    qrx_mos_put(m, p->argb, pix, w * h * 4u);
+    free(pix);
+    p->w = w;
+    p->h = h;
+    WR16(p->bmh, w);
+    WR16(p->bmh + 2, h);
+    WR8(p->bmh + 8, 24);       /* bmh_Depth */
+    WR8(p->bmh + 14, 1);       /* x/y aspect */
+    WR8(p->bmh + 15, 1);
+    WR16(p->bmh + 16, w);
+    WR16(p->bmh + 18, h);
+    if (m->trace)
+        qrx_mos_log(m, "NewDTObject(\"%s\") -> %08x (%ux%u)", nm, p->obj, w, h);
+    return p->obj;
+}
+
+static uint32_t dt_get(qrx_mos_t *m, dtpic_t *p, uint32_t tag, uint32_t store)
+{
+    uint32_t v;
+    if (tag == PDTA_BitMapHeader)
+        v = p->bmh;
+    else if (tag == PDTA_BitMap || tag == PDTA_DestBitMap) {
+        if (!p->bm && (p->bm = new_bitmap(m, p->w, p->h, 24, RGBFB_A8R8G8B8, 0)) != 0) {
+            softbm_t *s = soft(p->bm);
+            uint32_t y;
+            for (y = 0; y < p->h; y++)
+                memcpy(m->mem + s->mem + y * s->bpr, m->mem + p->argb + y * p->w * 4u, p->w * 4u);
+        }
+        v = p->bm;
+    } else if (tag == DTA_NominalHoriz)
+        v = p->w;
+    else if (tag == DTA_NominalVert)
+        v = p->h;
+    else if (tag == PDTA_NumColors)
+        v = 0;
+    else if (p->sample && (tag == DTA_Dummy + 502 || tag == DTA_Dummy + 513 || tag == DTA_Dummy + 514))
+        v = p->sample;                                   /* SDTA_Sample, LeftSample, RightSample */
+    else if (p->sample && tag == DTA_Dummy + 503)
+        v = p->slen;                                     /* SDTA_SampleLength */
+    else if (p->sample && tag == DTA_Dummy + 504)
+        v = 3579545u / p->rate;                          /* SDTA_Period */
+    else if (p->sample && tag == DTA_Dummy + 505)
+        v = 64;                                          /* SDTA_Volume */
+    else if (p->sample && tag == DTA_Dummy + 506)
+        v = 1;                                           /* SDTA_Cycles */
+    else if (p->sample && tag == DTA_Dummy + 511)
+        v = p->rate;                                     /* SDTA_SamplesPerSec */
+    else if (p->sample && tag == DTA_Dummy + 501)
+        v = p->vhdr;                                     /* SDTA_VoiceHeader */
+    else
+        return 0;
+    if (store)
+        WR32(store, v);
+    return 1;
+}
+
+/* A BOOPSI method on a picture object: 1 if obj is one. */
+static int dt_method(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r)
+{
+    dtpic_t *p = dtpic(obj);
+    uint32_t id;
+    if (!p)
+        return 0;
+    id = msg ? RD32(msg) : 0;
+    *r = 0;
+    if (id == PDTM_READPIXELARRAY) {
+        /* { MethodID, PixelData, PixelFormat, PixelArrayMod, Left, Top, Width, Height } */
+        uint32_t data = RD32(msg + 4), fmt = RD32(msg + 8), mod = RD32(msg + 12), l = RD32(msg + 16),
+                 t = RD32(msg + 20), w = RD32(msg + 24), h = RD32(msg + 28), x, y;
+        for (y = 0; y < h && t + y < p->h; y++)
+            for (x = 0; x < w && l + x < p->w; x++) {
+                uint32_t c = RD32(p->argb + ((t + y) * p->w + l + x) * 4u), o;
+                uint8_t a = (uint8_t)(c >> 24), rr = (uint8_t)(c >> 16), g = (uint8_t)(c >> 8), b = (uint8_t)c;
+                switch (fmt) {
+                case 0: o = data + y * mod + x * 3u; WR8(o, rr); WR8(o + 1, g); WR8(o + 2, b); break;
+                case 1: WR32(data + y * mod + x * 4u, (uint32_t)rr << 24 | (uint32_t)g << 16 | (uint32_t)b << 8 | a); break;
+                case 2: WR32(data + y * mod + x * 4u, c); break;
+                default: WR8(data + y * mod + x, (rr * 77 + g * 151 + b * 28) >> 8); break;
+                }
+            }
+        *r = 1;
+        return 1;
+    }
+    if (id == OM_GET) {
+        *r = dt_get(m, p, RD32(msg + 4), RD32(msg + 8));
+        return 1;
+    }
+    if (id == OM_DISPOSE) {
+        if (p->bm)
+            free_bitmap(m, p->bm);
+        qrx_mos_dealloc(m, p->argb);
+        qrx_mos_dealloc(m, p->bmh);
+        qrx_mos_dealloc(m, p->obj - 4u);
+        memset(p, 0, sizeof(*p));
+        return 1;
+    }
+    *r = id == DTM_PROCLAYOUT || id == DTM_FRAMEBOX ? 1u : 0u;
+    return 1;
+}
+
+int qrx_os4_dt_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r)
+{
+    return dt_method(m, obj, msg, r);
+}
+
+static int datatypes(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+#define IS(x) (name[0] == (x)[0] && name[1] == (x)[1] && !strcmp(name, x))   /* (two characters first: cheap) */
+    if (IS("NewDTObjectA")) {
+        *r = new_dtobject(m, ARG(1), ARG(2));
+        return 1;
+    }
+    if (IS("DisposeDTObject")) {
+        uint32_t msg = qrx_mos_alloc(m, 4, 0);
+        if (msg) {
+            WR32(msg, OM_DISPOSE);
+            dt_method(m, ARG(1), msg, r);
+            qrx_mos_dealloc(m, msg);
+        }
+        *r = 0;
+        return 1;
+    }
+    if (IS("GetDTAttrsA")) {
+        /* (object, taglist of tag/storage pairs) -> number of attributes got */
+        dtpic_t *p = dtpic(ARG(1));
+        uint32_t list = ARG(2), n = 0, i;
+        for (i = 0; p && list && i < 64; i++) {
+            uint32_t t = RD32(list + 8u * i);
+            if (t == 0)
+                break;
+            if (t == 2) { list = RD32(list + 8u * i + 4u); i = (uint32_t)-1; continue; }
+            if (t == 1 || t == 3)
+                continue;
+            n += dt_get(m, p, t, RD32(list + 8u * i + 4u));
+        }
+        *r = n;
+        return 1;
+    }
+    if (IS("SetDTAttrsA") || IS("RefreshDTObjectA")) {
+        *r = 0;
+        return 1;
+    }
+    if (IS("DoDTMethodA")) {
+        /* (object, window, requester, msg) */
+        if (!dt_method(m, ARG(1), ARG(4), r))
+            *r = 0;
+        return 1;
+    }
+    return 0;
+#undef IS
+}
+
+/* ------------------------------------------------------------ entry points */
+
+
+/* ------------------------------------------------------------ headless (host) */
+/* intuition GetWindowAttr(win, attr, data, size) and GetWindowAttrsA(win, taglist) of AmigaOS 4:
+ * the position and sizes from the window (struct Window: LeftEdge 4, TopEdge 6, Width 8, Height 10,
+ * BorderLeft..BorderBottom 54..57); SDL asks for them */
+static int get_window_attrs(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+    uint32_t win = ARG(1);
+    int single = !strcmp(name, "GetWindowAttr");
+    uint32_t tags = single ? 0 : (!strcmp(name, "GetWindowAttrs") ? qrx_os4_varargs(m) : ARG(2)), g = 0;
+    if (!win)
+        return 0;
+    for (;;) {
+        uint32_t t = single ? ARG(2) : RD32(tags), p = single ? ARG(3) : RD32(tags + 4), v;
+        if (!single && (t == 0 || g++ > 64))
+            break;
+        if (!single && t == 2) {                                  /* TAG_MORE */
+            tags = p;
+            continue;
+        }
+        switch (t) {
+        case 0x80000064u: v = RD16(win + 4); break;                /* WA_Left */
+        case 0x80000065u: v = RD16(win + 6); break;                /* WA_Top */
+        case 0x80000066u: v = RD16(win + 8); break;                /* WA_Width */
+        case 0x80000067u: v = RD16(win + 10); break;               /* WA_Height */
+        case 0x80000076u: v = (uint32_t)((int)RD16(win + 8) - qrx_mos_rd8(m, win + 54) - qrx_mos_rd8(m, win + 56)); break;
+        case 0x80000077u: v = (uint32_t)((int)RD16(win + 10) - qrx_mos_rd8(m, win + 55) - qrx_mos_rd8(m, win + 57)); break;
+        default: v = 0; break;
+        }
+        if (p)
+            WR32(p, v);
+        if (single)
+            break;
+        tags += 8;
+    }
+    *r = 0;
+    return 1;
+}
+
+#ifndef __AROS__
+/* QRX_OS4_HEADLESS=file.ppm on a host without a display: a public screen and windows whose
+ * RastPorts draw into chunky bitmaps in guest memory; the last window opened is written to
+ * the file when it closes and when the program ends. For testing GUI programs on the host. */
+static qrx_mos_t *hl_m;
+static uint32_t hl_screen, hl_win;
+static const char *hl_file;
+
+static void hl_dump(void)
+{
+    qrx_mos_t *m = hl_m;
+    softbm_t *s;
+    FILE *fp;
+    uint32_t x, y;
+    if (!m || !hl_win || !(s = soft(RD32(RD32(hl_win + 50) + 4))) || !(fp = fopen(hl_file, "wb"))) {
+        if (getenv("QRX_OS4_GFXDEBUG") && m && hl_win)
+            fprintf(stderr, "[headless] no picture: rp %08x bitmap %08x\n", RD32(hl_win + 50),
+                    RD32(RD32(hl_win + 50) + 4));
+        return;
+    }
+    if (getenv("QRX_OS4_HEADLESS_SERIES")) {
+        /* also every picture numbered (file.NNN.ppm), for programs whose last picture is black */
+        static unsigned n;
+        char name[1100];
+        FILE *f2;
+        snprintf(name, sizeof(name), "%s.%03u.ppm", hl_file, n++);
+        if ((f2 = fopen(name, "wb")) != NULL) {
+            fprintf(f2, "P6\n%u %u\n255\n", s->w, s->h);
+            for (y = 0; y < s->h; y++)
+                for (x = 0; x < s->w; x++) {
+                    uint32_t c = get_px(m->mem + s->mem + y * s->bpr + x * fmt_bpp(s->fmt), s->fmt);
+                    fputc((int)(c >> 16 & 0xFF), f2);
+                    fputc((int)(c >> 8 & 0xFF), f2);
+                    fputc((int)(c & 0xFF), f2);
+                }
+            fclose(f2);
+        }
+    }
+    fprintf(fp, "P6\n%u %u\n255\n", s->w, s->h);
+    for (y = 0; y < s->h; y++)
+        for (x = 0; x < s->w; x++) {
+            uint32_t c = get_px(m->mem + s->mem + y * s->bpr + x * fmt_bpp(s->fmt), s->fmt);
+            fputc((int)(c >> 16 & 0xFF), fp);
+            fputc((int)(c >> 8 & 0xFF), fp);
+            fputc((int)(c & 0xFF), fp);
+        }
+    fclose(fp);
+}
+
+/* the window once more, when the program is ended from outside (qrx-os4's SIGTERM) */
+void qrx_os4_headless_dump(void)
+{
+    hl_dump();
+}
+
+static uint32_t hl_rastport(qrx_mos_t *m, uint32_t bm)
+{
+    uint32_t rp = qrx_mos_alloc(m, 100, MEMF_CLEAR);
+    if (rp) {
+        WR32(rp + 4, bm);
+        WR8(rp + 25, 1);                 /* FgPen */
+        WR8(rp + 28, 0);                 /* DrawMode JAM1 */
+    }
+    return rp;
+}
+
+/* Input for tests without a display: QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y,..." posts IDCMP_RAWKEY
+ * (key down, up 80 ms later) and mouse clicks (IDCMP_MOUSEBUTTONS at window position x,y) to the
+ * window, ms after it opened. */
+static uint64_t hl_open_ms;
+static struct { uint32_t ms, cls, code, x, y; } hl_ev[256];
+static int hl_nev = -1, hl_next;
+
+static void hl_post(qrx_mos_t *m, uint32_t cls, uint32_t code, uint32_t x, uint32_t y)
+{
+    uint32_t d[8] = { 0 }, a[6] = { 0 }, im = qrx_mos_alloc(m, 64, MEMF_CLEAR), port = RD32(hl_win + 86);
+    if (!im || !port)
+        return;
+    qrx_mos_wr8(m, im + 8, 5);                  /* NT_MESSAGE */
+    WR16(im + 18, 52);
+    WR32(im + 20, cls);
+    WR16(im + 24, code);
+    WR16(im + 32, x);
+    WR16(im + 34, y);
+    WR32(im + 44, hl_win);
+    WR16(hl_win + 12, y);                       /* Window.MouseY, MouseX */
+    WR16(hl_win + 14, x);
+    a[0] = port;
+    a[1] = im;
+    qrx_os4_mos_call(m, "exec.library", -366, d, a);   /* PutMsg */
+}
+
+static int hl_pump(qrx_mos_t *m)
+{
+    int n = 0;
+    if (hl_nev < 0) {
+        const char *e = getenv("QRX_OS4_KEYS");
+        hl_nev = 0;
+        while (e && *e && hl_nev < 250) {
+            unsigned ms, a1, a2 = 0;
+            char t;
+            if (sscanf(e, "%u:%c:%i:%i", &ms, &t, &a1, &a2) < 3)
+                break;
+            if (t == 'k') {
+                hl_ev[hl_nev].ms = ms; hl_ev[hl_nev].cls = 0x400u; hl_ev[hl_nev++].code = a1;
+                hl_ev[hl_nev].ms = ms + 80; hl_ev[hl_nev].cls = 0x400u; hl_ev[hl_nev++].code = a1 | 0x80u;
+            } else {
+                hl_ev[hl_nev].ms = ms; hl_ev[hl_nev].cls = 0x10u; hl_ev[hl_nev].x = a1; hl_ev[hl_nev++].y = a2;
+                hl_ev[hl_nev].ms = ms + 1; hl_ev[hl_nev].cls = 0x8u; hl_ev[hl_nev].code = 0x68;
+                hl_ev[hl_nev].x = a1; hl_ev[hl_nev++].y = a2;
+                hl_ev[hl_nev].ms = ms + 80; hl_ev[hl_nev].cls = 0x8u; hl_ev[hl_nev].code = 0xE8;
+                hl_ev[hl_nev].x = a1; hl_ev[hl_nev++].y = a2;
+            }
+            e = strchr(e, ',');
+            if (e)
+                e++;
+        }
+    }
+    if (!hl_win)
+        return 0;
+    if (!hl_open_ms)
+        hl_open_ms = qrx_mos_now_ms();
+    while (hl_next < hl_nev && qrx_mos_now_ms() - hl_open_ms >= hl_ev[hl_next].ms) {
+        hl_post(m, hl_ev[hl_next].cls, hl_ev[hl_next].code, hl_ev[hl_next].x, hl_ev[hl_next].y);
+        if (getenv("QRX_OS4_GFXDEBUG"))
+            fprintf(stderr, "[headless] input %08x code %02x at %u ms\n", hl_ev[hl_next].cls, hl_ev[hl_next].code,
+                    hl_ev[hl_next].ms);
+        hl_next++;
+        n++;
+    }
+    {
+        /* the picture to the file every second, also while the program only waits */
+        static uint64_t last;
+        uint64_t now = qrx_mos_now_ms();
+        if (now - last >= 1000u) {
+            last = now;
+            hl_dump();
+        }
+    }
+    return n;
+}
+
+static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+    if (!strcmp(name, "LockPubScreen") || !strcmp(name, "GetDefaultPubScreen")) {
+        if (!hl_screen) {
+            uint32_t sc = qrx_mos_alloc(m, 400, MEMF_CLEAR), bm = new_bitmap(m, 1024, 768, 32, RGBFB_A8R8G8B8, 1);
+            if (!sc || !bm)
+                return 0;
+            WR16(sc + 12, 1024);
+            WR16(sc + 14, 768);
+            WR8(sc + 30, 18);            /* BarHeight */
+            WR8(sc + 35, 4); WR8(sc + 36, 4); WR8(sc + 37, 4); WR8(sc + 38, 4);
+            WR32(sc + 84 + 4, bm);       /* RastPort.BitMap */
+            hl_screen = sc;
+        }
+        *r = hl_screen;
+        return 1;
+    }
+    if (!strcmp(name, "UnlockPubScreen")) {
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "OpenWindowTagList") || !strcmp(name, "OpenWindowTags")) {
+        uint32_t tags = !strcmp(name, "OpenWindowTags") ? qrx_os4_varargs(m) : ARG(2), g = 0;
+        uint32_t w = 640, h = 480, iw = 0, ih = 0, left = 0, top = 0, win, bm, rp, port, layer, uport = 0;
+        uint32_t d[8] = { 0 }, a[6] = { 0 };
+        while (tags && g++ < 512) {
+            uint32_t t = RD32(tags), v = RD32(tags + 4);
+            if (t == 0)
+                break;
+            if (t == 2) { tags = v; continue; }                  /* TAG_MORE */
+            if (getenv("QRX_OS4_GFXDEBUG"))
+                fprintf(stderr, "[gfx] window tag %08x = %08x\n", t, v);
+            if (t == 0x80000064u) left = v;
+            else if (t == 0x80000065u) top = v;
+            else if (t == 0x80000066u) w = v;
+            else if (t == 0x80000067u) h = v;
+            else if (t == 0x80000076u) iw = v;
+            else if (t == 0x80000077u) ih = v;
+            else if (t == 0x8000009Du) uport = v;          /* WA_UserPort: the program's own */
+            tags += 8;
+        }
+        if (iw) w = iw + 8;
+        if (ih) h = ih + 22;
+        /* the window's bitmap is its own here, while programs that draw into a locked bitmap
+         * (SDL) count from the screen's corner: the window sits at 0,0 */
+        left = top = 0;
+        if (w > 4096 || h > 4096 || !w || !h)
+            w = 640, h = 480;
+        if (!hl_screen) {                    /* a window without LockPubScreen before */
+            uint32_t sr;
+            headless(m, "LockPubScreen", &sr);
+        }
+        win = qrx_mos_alloc(m, 256, MEMF_CLEAR);
+        bm = new_bitmap(m, w, h, 32, RGBFB_A8R8G8B8, 1);
+        layer = qrx_mos_alloc(m, 200, MEMF_CLEAR);
+        if (!win || !bm || !layer || !(rp = hl_rastport(m, bm)))
+            return 0;
+        port = uport ? uport : qrx_os4_mos_call(m, "exec.library", -666, d, a);    /* CreateMsgPort */
+        WR16(win + 4, left); WR16(win + 6, top); WR16(win + 8, w); WR16(win + 10, h);
+        WR16(win + 16, 1); WR16(win + 18, 1); WR16(win + 20, 4096); WR16(win + 22, 4096);
+        WR32(win + 46, hl_screen);
+        WR32(win + 50, rp);
+        WR8(win + 54, 4); WR8(win + 55, 18); WR8(win + 56, 4); WR8(win + 57, 4);
+        WR32(win + 86, port);
+        WR16(win + 112, w - 8); WR16(win + 114, h - 22);
+        WR32(win + 124, layer);
+        WR32(layer + 12, rp);            /* Layer.rp */
+        WR16(layer + 16, left); WR16(layer + 18, top);
+        WR16(layer + 20, left + w - 1); WR16(layer + 22, top + h - 1);
+        WR32(rp, layer);
+        hl_win = win;
+        hl_m = m;
+        hl_open_ms = qrx_mos_now_ms();
+        m->idle_pump = hl_pump;
+        fprintf(stderr, "[headless] window %ux%u opened (window %08x rp %08x bitmap %08x)\n", w, h, win, rp, bm);
+        *r = win;
+        return 1;
+    }
+    if (!strcmp(name, "CloseWindow")) {
+        if (ARG(1) == hl_win)
+            hl_dump();
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(name, "GetWindowAttr") || !strcmp(name, "GetWindowAttrs") || !strcmp(name, "GetWindowAttrsA"))
+        return get_window_attrs(m, name, r);
+    if (!strcmp(name, "ModifyIDCMP") || !strcmp(name, "SetWindowTitles") || !strcmp(name, "ActivateWindow") ||
+        !strcmp(name, "WindowToFront") || !strcmp(name, "WindowLimits") || !strcmp(name, "ScreenToFront") ||
+        !strcmp(name, "SetWindowPointerA") || !strcmp(name, "SetWindowPointer")) {
+        *r = 1;
+        return 1;
+    }
+    if (!strcmp(name, "SetWindowAttrsA") || !strcmp(name, "SetWindowAttrs") || !strcmp(name, "SetWindowAttr")) {
+        *r = 0;                 /* 0: done (SDL's GL window takes anything else as a failure) */
+        return 1;
+    }
+    return 0;
+}
+#endif
+
+
+/* graphics.library (AmigaOS 4.1) WritePixelArray(src, srcX, srcY, srcBPR, PIX_FMT, rp, dstX, dstY, w, h):
+ * PIX_FMT numbers are the RGBFB ones. */
+static int g_writepixelarray(qrx_mos_t *m, uint32_t *r)
+{
+    uint32_t src = ARG(1), sx = ARG(2), sy = ARG(3), bpr = ARG(4), f = ARG(5), rp = ARG(6);
+    int32_t dx = (int32_t)ARG(7), dy = (int32_t)ARG(8);
+    uint32_t w = ARG(9), h = ARG(10), bpp, t, x, y;
+    *r = 0;
+    if (!rp || !src || !w || !h || w > 8192 || h > 8192 || f == RGBFB_NONE || f > RGBFB_B5G5R5PC)
+        return 1;
+    bpp = fmt_bpp(f);
+    if (!qrx_mos_valid(m, src + sy * bpr + sx * bpp, (h - 1) * bpr + w * bpp))
+        return 1;
+    if (getenv("QRX_OS4_GFXDEBUG")) {
+        uint32_t nz = 0, i;
+        for (i = 0; i < w * bpp && i < bpr * h; i++)
+            nz += m->mem[src + (sy + h / 2) * bpr + sx * bpp + i] != 0;
+        const uint8_t *b = m->mem + src + (sy + h / 2) * bpr + sx * bpp;
+        fprintf(stderr, "[gfx] WritePixelArray fmt %u %ux%u -> rp %08x (%d,%d) bm %08x soft %d, mid row nonzero %u:"
+                " %02x%02x%02x%02x %02x%02x%02x%02x\n", f, w, h, rp, dx, dy, RD32(rp + 4),
+                soft(RD32(rp + 4)) != NULL, nz, b[0], b[1], b[2], b[3], b[400], b[401], b[402], b[403]);
+    }
+    t = qrx_mos_alloc(m, w * h * 4u, 0);
+    if (!t)
+        return 1;
+    for (y = 0; y < h; y++) {
+        const uint8_t *sp = m->mem + src + (sy + y) * bpr + sx * bpp;
+        uint8_t *tp = m->mem + t + y * w * 4u;
+        for (x = 0; x < w; x++, sp += bpp, tp += 4) {
+            uint32_t c = get_px(sp, f);
+            tp[0] = (uint8_t)(c >> 24); tp[1] = (uint8_t)(c >> 16); tp[2] = (uint8_t)(c >> 8); tp[3] = (uint8_t)c;
+        }
+    }
+    argb_to_rp(m, t, w * 4u, 0, 0, rp, dx, dy, w, h);
+    qrx_mos_dealloc(m, t);
+    return 1;
+}
+
+/* ReadPixelArray(rp, srcX, srcY, dst, dstX, dstY, dstBPR, PIX_FMT, w, h) */
+static int g_readpixelarray(qrx_mos_t *m, uint32_t *r)
+{
+    uint32_t rp = ARG(1), dst = ARG(4), dxo = ARG(5), dyo = ARG(6), bpr = ARG(7), f = ARG(8);
+    uint32_t w = ARG(9), h = ARG(10), bpp, t, x, y;
+    *r = 0;
+    if (!rp || !dst || !w || !h || w > 8192 || h > 8192 || f == RGBFB_NONE || f > RGBFB_B5G5R5PC)
+        return 1;
+    bpp = fmt_bpp(f);
+    if (!qrx_mos_valid(m, dst + dyo * bpr + dxo * bpp, (h - 1) * bpr + w * bpp))
+        return 1;
+    t = qrx_mos_alloc(m, w * h * 4u, MEMF_CLEAR);
+    if (!t)
+        return 1;
+    rp_to_argb(m, rp, (int32_t)ARG(2), (int32_t)ARG(3), t, w * 4u, w, h);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+            put_px(m->mem + dst + (dyo + y) * bpr + (dxo + x) * bpp, f, RD32(t + (y * w + x) * 4u));
+    qrx_mos_dealloc(m, t);
+    return 1;
+}
+
+/* CompositeTagList(op, srcbm, dstbm, tags) between bitmaps in guest memory: COMPOSITE_Src,
+ * Src_Over_Dest (with the source's alpha, SrcAlpha 16.16) and Clear; scaling by nearest pixel. */
+/* graphics 4.1 BltBitMapTagList(tags): BLITA_* (TAG_USER + 1..20); the source as ARGB (a
+ * bitmap, RastPort or a chunky/RGB24/ARGB32 buffer), mixed by its alpha with BLITA_UseSrcAlpha,
+ * into a bitmap, RastPort or ARGB32 buffer */
+static int g_blttaglist(qrx_mos_t *m, uint32_t *r)
+{
+    uint32_t tags = ARG(1), TU = 0x80000000u;
+    int32_t sx = (int32_t)qrx_os4_tag_value(m, tags, TU + 1, 0), sy = (int32_t)qrx_os4_tag_value(m, tags, TU + 2, 0);
+    int32_t dx = (int32_t)qrx_os4_tag_value(m, tags, TU + 3, 0), dy = (int32_t)qrx_os4_tag_value(m, tags, TU + 4, 0);
+    uint32_t w = qrx_os4_tag_value(m, tags, TU + 5, 0), h = qrx_os4_tag_value(m, tags, TU + 6, 0);
+    uint32_t src = qrx_os4_tag_value(m, tags, TU + 7, 0), dst = qrx_os4_tag_value(m, tags, TU + 8, 0);
+    uint32_t sbpr = qrx_os4_tag_value(m, tags, TU + 13, 0), stype = qrx_os4_tag_value(m, tags, TU + 14, 0);
+    uint32_t dbpr = qrx_os4_tag_value(m, tags, TU + 15, 0), dtype = qrx_os4_tag_value(m, tags, TU + 16, 0);
+    int alpha = qrx_os4_tag_value(m, tags, TU + 17, 0) != 0;
+    uint32_t t = 0, i, x, y;
+    *r = 0;
+    if (getenv("QRX_OS4_GFXDEBUG"))
+        fprintf(stderr, "[gfx] BltBitMapTagList %08x type %u (%d,%d) -> %08x type %u (%d,%d) %ux%u alpha %d soft %d/%d\n",
+                src, stype, sx, sy, dst, dtype, dx, dy, w, h, alpha, soft(src) != NULL, soft(dst) != NULL);
+    if (!tags || !src || !dst || !w || !h || w > 8192 || h > 8192 || sx < 0 || sy < 0)
+        return 1;
+    if (stype == 0) {                                   /* BLITT_BITMAP */
+        softbm_t *b = soft(src);
+        if (!b)
+            return 0;                                   /* a system bitmap: the classic path */
+        t = to_argb(m, b->mem, b->bpr, b->fmt, (uint32_t)sx, (uint32_t)sy, w, h);
+    } else if (stype == 1) {                            /* BLITT_RASTPORT */
+        if ((t = qrx_mos_alloc(m, w * h * 4u, 0)) != 0)
+            rp_to_argb(m, src, sx, sy, t, w * 4u, w, h);
+    } else if (stype == 6) {                            /* BLITT_ARGB32 */
+        t = to_argb(m, src, sbpr ? sbpr : w * 4u, RGBFB_A8R8G8B8, (uint32_t)sx, (uint32_t)sy, w, h);
+    } else if (stype == 5) {                            /* BLITT_RGB24 */
+        t = to_argb(m, src, sbpr ? sbpr : w * 3u, RGBFB_R8G8B8, (uint32_t)sx, (uint32_t)sy, w, h);
+        alpha = 0;
+    } else if (stype == 4) {                            /* BLITT_CHUNKY: grey */
+        if ((t = qrx_mos_alloc(m, w * h * 4u, 0)) != 0)
+            for (y = 0; y < h; y++)
+                for (x = 0; x < w; x++)
+                    WR32(t + (y * w + x) * 4u, 0xFF000000u | qrx_mos_rd8(m, src + (sy + y) * (sbpr ? sbpr : w) + sx + x) * 0x010101u);
+        alpha = 0;
+    } else {
+        return 1;
+    }
+    if (!t)
+        return 1;
+    if (alpha) {                                        /* over what is there */
+        uint32_t d = qrx_mos_alloc(m, w * h * 4u, 0);
+        if (d) {
+            if (dtype == 1)
+                rp_to_argb(m, dst, dx, dy, d, w * 4u, w, h);
+            else if (dtype == 0 && soft(dst)) {
+                softbm_t *b = soft(dst);
+                for (y = 0; y < h; y++)
+                    for (x = 0; x < w; x++) {
+                        int32_t tx = dx + (int32_t)x, ty = dy + (int32_t)y;
+                        WR32(d + (y * w + x) * 4u, tx >= 0 && ty >= 0 && (uint32_t)tx < b->w && (uint32_t)ty < b->h ?
+                             get_px(m->mem + b->mem + (uint32_t)ty * b->bpr + (uint32_t)tx * fmt_bpp(b->fmt), b->fmt) : 0);
+                    }
+            } else if (dtype == 6)
+                for (y = 0; y < h; y++)
+                    memcpy(m->mem + d + y * w * 4u, m->mem + dst + (dy + y) * (dbpr ? dbpr : w * 4u) + dx * 4u, w * 4u);
+            for (i = 0; i < w * h; i++) {
+                uint32_t sp = RD32(t + 4u * i), dp = RD32(d + 4u * i), a = sp >> 24, c, o = 0xFF000000u;
+                for (c = 0; c < 24; c += 8)
+                    o |= ((((sp >> c) & 0xFF) * a + ((dp >> c) & 0xFF) * (255u - a)) / 255u) << c;
+                WR32(t + 4u * i, o);
+            }
+            qrx_mos_dealloc(m, d);
+        }
+    }
+    if (dtype == 1) {
+        argb_to_rp(m, t, w * 4u, 0, 0, dst, dx, dy, w, h);
+    } else if (dtype == 6) {
+        for (y = 0; y < h; y++)
+            memcpy(m->mem + dst + (dy + y) * (dbpr ? dbpr : w * 4u) + dx * 4u, m->mem + t + y * w * 4u, w * 4u);
+    } else if (dtype == 0 && soft(dst)) {
+        softbm_t *b = soft(dst);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                int32_t tx = dx + (int32_t)x, ty = dy + (int32_t)y;
+                if (tx >= 0 && ty >= 0 && (uint32_t)tx < b->w && (uint32_t)ty < b->h)
+                    put_px(m->mem + b->mem + (uint32_t)ty * b->bpr + (uint32_t)tx * fmt_bpp(b->fmt), b->fmt,
+                           RD32(t + (y * w + x) * 4u));
+            }
+    }
+    qrx_mos_dealloc(m, t);
+    *r = 1;
+    return 1;
+}
+
+static int g_composite(qrx_mos_t *m, uint32_t *r)
+{
+    uint32_t op = ARG(1), tags = ARG(4), g = 0;
+    softbm_t *s = soft(ARG(2)), *d = soft(ARG(3));
+    uint32_t sx = 0, sy = 0, sw = 0, sh = 0, flags = 0, salpha = 0x10000u, x, y;
+    int32_t dx = 0, dy = 0, dw = -1, dh = -1;
+    if (!d || (!s && op != 0)) {
+        *r = 1;                         /* COMPERR_Incompatible */
+        return 1;
+    }
+    while (tags && g++ < 128) {
+        uint32_t t = RD32(tags), v = RD32(tags + 4);
+        if (t == 0)
+            break;
+        if (t == 2) { tags = v; continue; }
+        switch (t) {
+        case 0x80000000u: sx = v; break;
+        case 0x80000001u: sy = v; break;
+        case 0x80000002u: sw = v; break;
+        case 0x80000003u: sh = v; break;
+        case 0x80000004u: dx = (int32_t)v; break;
+        case 0x80000005u: dy = (int32_t)v; break;
+        case 0x80000006u: dw = (int32_t)v; break;
+        case 0x80000007u: dh = (int32_t)v; break;
+        case 0x80000008u: salpha = v; break;
+        case 0x80000012u: flags = v; break;
+        default: break;
+        }
+        tags += 8;
+    }
+    if (s) {
+        if (!sw || sx + sw > s->w) sw = sx < s->w ? s->w - sx : 0;
+        if (!sh || sy + sh > s->h) sh = sy < s->h ? s->h - sy : 0;
+    }
+    if (dw <= 0) dw = (int32_t)(s ? sw : d->w);    /* (0 too: LibreSprite gives 0 for "the source's") */
+    if (dh <= 0) dh = (int32_t)(s ? sh : d->h);
+    if (getenv("QRX_OS4_GFXDEBUG"))
+        fprintf(stderr, "[gfx] Composite op %u %08x (%u,%u %ux%u) -> %08x (%d,%d %dx%d) alpha %08x flags %08x\n", op,
+                ARG(2), sx, sy, sw, sh, ARG(3), dx, dy, dw, dh, salpha, flags);
+    for (y = 0; y < (uint32_t)dh; y++) {
+        int32_t ty = dy + (int32_t)y;
+        uint8_t *drow;
+        if (ty < 0 || (uint32_t)ty >= d->h)
+            continue;
+        drow = m->mem + d->mem + (uint32_t)ty * d->bpr;
+        for (x = 0; x < (uint32_t)dw; x++) {
+            int32_t tx = dx + (int32_t)x;
+            uint8_t *dp;
+            uint32_t c, a;
+            if (tx < 0 || (uint32_t)tx >= d->w)
+                continue;
+            dp = drow + (uint32_t)tx * fmt_bpp(d->fmt);
+            if (op == 0) {              /* Clear */
+                put_px(dp, d->fmt, 0);
+                continue;
+            }
+            if (!sw || !sh)
+                continue;
+            c = get_px(m->mem + s->mem + (sy + y * sh / (uint32_t)dh) * s->bpr +
+                       (sx + x * sw / (uint32_t)dw) * fmt_bpp(s->fmt), s->fmt);
+            a = (flags & 1u) ? 255u : c >> 24;
+            if (salpha < 0x10000u)
+                a = a * (salpha >> 8) >> 8;
+            if (op == 1 && salpha >= 0x10000u) {     /* Src */
+                put_px(dp, d->fmt, c);
+            } else if (op == 1 || op == 3) {         /* Src_Over_Dest */
+                uint32_t o = get_px(dp, d->fmt), na = 255u - a, oa = o >> 24;
+                uint32_t rr = (((c >> 16) & 255u) * a + ((o >> 16) & 255u) * na) / 255u;
+                uint32_t gg = (((c >> 8) & 255u) * a + ((o >> 8) & 255u) * na) / 255u;
+                uint32_t bb = ((c & 255u) * a + (o & 255u) * na) / 255u;
+                uint32_t aa = a + oa * na / 255u;
+                put_px(dp, d->fmt, aa << 24 | rr << 16 | gg << 8 | bb);
+            } else {
+                put_px(dp, d->fmt, c);
+            }
+        }
+    }
+    *r = 0;                             /* COMPERR_Success */
+    return 1;
+}
+
+/* intuition 4.1 GetScreenAttr(screen, attr, data, size) and GetScreenAttrsA(screen, tags): from the
+ * struct Screen (LeftEdge 8, TopEdge 10, Width 12, Height 14, Title 22, Font 40, ViewPort 44,
+ * RastPort 84 with its BitMap); SDL and ptc programs ask for SA_DisplayID and SA_Depth */
+static uint32_t screen_attr(qrx_mos_t *m, uint32_t sc, uint32_t t, int *known)
+{
+    uint32_t bm = qrx_mos_valid(m, sc, 200) ? RD32(sc + 84 + 4) : 0;
+    softbm_t *b = bm ? soft(bm) : NULL;
+    *known = 1;
+    switch (t) {
+    case 0x80000021u: return (uint32_t)(int32_t)(int16_t)RD16(sc + 8);      /* SA_Left */
+    case 0x80000022u: return (uint32_t)(int32_t)(int16_t)RD16(sc + 10);     /* SA_Top */
+    case 0x80000023u: return RD16(sc + 12);                                 /* SA_Width */
+    case 0x80000024u: return RD16(sc + 14);                                 /* SA_Height */
+    case 0x80000025u:                                                       /* SA_Depth */
+        return b ? b->depth : bm && qrx_mos_valid(m, bm, 8) && qrx_mos_rd8(m, bm + 5) ? qrx_mos_rd8(m, bm + 5) : 32u;
+    case 0x80000028u: return RD32(sc + 22);                                 /* SA_Title */
+    case 0x8000002Bu: return RD32(sc + 40);                                 /* SA_Font */
+    case 0x8000002Eu: return bm;                                            /* SA_BitMap */
+    case 0x80000032u: {                                                     /* SA_DisplayID */
+        uint32_t d[8] = { 0 }, a[6] = { 0 }, id;
+        a[0] = sc + 44;
+        id = b ? 0xFFFFFFFFu : qrx_os4_mos_call(m, "graphics.library", -792, d, a);   /* GetVPModeID */
+        return id == 0xFFFFFFFFu || id == 0 ? 0x50001000u : id;
+    }
+    default:
+        *known = 0;
+        return 0;
+    }
+}
+
+static int get_screen_attrs(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+    uint32_t sc = ARG(1), g = 0, n = 0;
+    int known;
+    if (!strcmp(name, "GetScreenAttr")) {
+        uint32_t v = screen_attr(m, sc, ARG(2), &known), p = ARG(3), size = ARG(4);
+        *r = 0;
+        if (!sc || !known)
+            return 1;
+        if (p && size >= 4) WR32(p, v);
+        else if (p && size == 2) WR16(p, (uint16_t)v);
+        else if (p && size == 1) qrx_mos_wr8(m, p, (uint8_t)v);
+        *r = size ? size : 4;
+        return 1;
+    }
+    {
+        uint32_t tags = !strcmp(name, "GetScreenAttrs") ? qrx_os4_varargs(m) : ARG(2);
+        while (sc && tags && g++ < 128) {
+            uint32_t t = RD32(tags), p = RD32(tags + 4), v;
+            if (t == 0)
+                break;
+            if (t == 2) { tags = p; continue; }
+            if (t != 1 && t != 3 && t != 4) {
+                v = screen_attr(m, sc, t, &known);
+                if (known && p) { WR32(p, v); n++; }
+            }
+            tags += 8;
+        }
+    }
+    *r = n;
+    return 1;
+}
+
+void qrx_os4_argb_to_rp(qrx_mos_t *m, uint32_t argb, uint32_t mod, uint32_t rp, int32_t dx, int32_t dy,
+                        uint32_t w, uint32_t h)
+{
+    argb_to_rp(m, argb, mod, 0, 0, rp, dx, dy, w, h);
+}
+
+/* An intuition function for QRXOS4's own classes, with the program's arguments (args): the
+ * headless display's when it runs (host), else QRXMorphOS' (the AROS one in QRX OS One 64). */
+int qrx_os4_intuition_call(qrx_mos_t *m, qrx_os4_t *o, const char *name, int32_t lvo, const uint32_t args[6],
+                           uint32_t *r)
+{
+    static const struct { const char *n; uint8_t reg[6]; } regs[] = {
+        { "OpenWindowTagList", { 8, 9, 255 } },      /* a0 newwin, a1 tags */
+        { "CloseWindow", { 8, 255 } },
+        { "LockPubScreen", { 8, 255 } },
+        { "UnlockPubScreen", { 8, 9, 255 } },
+        { "ModifyIDCMP", { 8, 0, 255 } },
+        { "SetWindowTitles", { 8, 9, 10, 255 } },
+        { "SetMenuStrip", { 8, 9, 255 } },
+        { "ClearMenuStrip", { 8, 255 } },
+        { "ActivateWindow", { 8, 255 } },
+        { "WindowToFront", { 8, 255 } },
+    };
+    uint32_t save[6], i, k, d[8], a[6];
+    int done;
+    for (i = 0; i < 6; i++) {
+        save[i] = m->ppc.cpu.gpr[4 + i];
+        m->ppc.cpu.gpr[4 + i] = args[i];
+    }
+    done = 0;
+#ifndef __AROS__
+    if (!hl_file)
+        hl_file = getenv("QRX_OS4_HEADLESS") ? getenv("QRX_OS4_HEADLESS") : "";
+    if (hl_file[0])
+        done = headless(m, name, r);
+#endif
+    for (i = 0; i < 6; i++)
+        m->ppc.cpu.gpr[4 + i] = save[i];
+    if (done)
+        return 1;
+    for (k = 0; k < sizeof(regs) / sizeof(regs[0]); k++)
+        if (!strcmp(regs[k].n, name))
+            break;
+    if (k == sizeof(regs) / sizeof(regs[0]))
+        return 0;
+    for (i = 0; i < 8; i++)
+        d[i] = 0xFFFFFFFFu;
+    for (i = 0; i < 6; i++)
+        a[i] = 0xFFFFFFFFu;
+    for (i = 0; i < 6 && regs[k].reg[i] != 255; i++) {
+        if (regs[k].reg[i] < 8)
+            qrx_mos_setreg(m, QRX_MOS_EH_D(regs[k].reg[i]), args[i]);
+        else
+            qrx_mos_setreg(m, QRX_MOS_EH_A(regs[k].reg[i] - 8), args[i]);
+    }
+    (void)o;
+    *r = mos_call(m, "intuition.library", lvo, d, a);
+    return 1;
+}
+
+int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r)
+{
+    (void)o;
+    if (!strcmp(lib, "Picasso96API"))
+        return p96(m, name, r);
+    if (!strcmp(lib, "timezone") && (!strcmp(name, "GetTimezoneAttrsA") || !strcmp(name, "GetTimezoneAttrs"))) {
+        /* (unused, tags): UTC, no daylight saving time */
+        static uint32_t utc, rfc;
+        uint32_t tags = !strcmp(name, "GetTimezoneAttrs") ? qrx_os4_varargs(m) : ARG(2), g = 0, n = 0;
+        if (!utc) {
+            utc = qrx_mos_perm_str(m, "UTC");
+            rfc = qrx_mos_perm_str(m, "+0000");
+        }
+        while (tags && g++ < 64) {
+            uint32_t t = RD32(tags), p = RD32(tags + 4);
+            if (t == 0)
+                break;
+            if (t == 2) { tags = p; continue; }
+            if (p && (t & 0x80000000u)) {
+                uint32_t k = t - 0x80000000u;
+                WR32(p, k == 1 || k == 10 || k == 18 ? utc : k == 13 ? rfc : 0);
+                n++;
+            }
+            tags += 8;
+        }
+        *r = n;
+        return 1;
+    }
+    if (!strcmp(lib, "datatypes"))
+        return datatypes(m, name, r);
+    if (!strcmp(lib, "layers")) {
+        if (!strcmp(name, "DoHookClipRects")) {
+            /* (hook, rp, rect): the hook is PowerPC code, so it is called here and not from the
+             * system's layers.library; once for the rectangle (layer-relative, the whole layer
+             * without one), with a copy of the RastPort without its Layer and the message
+             * { Layer, Bounds in bitmap coordinates, OffsetX, OffsetY (layer-relative) } */
+            uint32_t hook = ARG(1), rp = ARG(2), rect = ARG(3), layer = rp ? RD32(rp) : 0, bm, msg, rp2;
+            int32_t ox = 0, oy = 0, x0 = 0, y0 = 0, x1, y1;
+            softbm_t *b;
+            *r = 0;
+            if (!hook || !rp)
+                return 1;
+            bm = RD32(rp + 4);
+            b = soft(bm);
+            if (layer) {
+                int32_t lx0 = (int16_t)RD16(layer + 16), ly0 = (int16_t)RD16(layer + 18);
+                x1 = (int16_t)RD16(layer + 20) - lx0;
+                y1 = (int16_t)RD16(layer + 22) - ly0;
+                if (x1 <= 0 || y1 <= 0)                   /* QRXMorphOS' window layer is a token */
+                    x1 = y1 = 0x7FFF;
+                else if (!b)                              /* the screen's bitmap: the layer's place on it */
+                    ox = lx0, oy = ly0;
+            } else {
+                x1 = b ? (int32_t)b->w - 1 : 0x7FFF;
+                y1 = b ? (int32_t)b->h - 1 : 0x7FFF;
+            }
+            if (rect) {
+                int32_t a = (int16_t)RD16(rect), c = (int16_t)RD16(rect + 2), d = (int16_t)RD16(rect + 4),
+                        e = (int16_t)RD16(rect + 6);
+                if (a > x0) x0 = a;
+                if (c > y0) y0 = c;
+                if (d < x1) x1 = d;
+                if (e < y1) y1 = e;
+            }
+            if (x0 > x1 || y0 > y1)
+                return 1;
+            msg = qrx_mos_alloc(m, 24, MEMF_CLEAR);
+            rp2 = qrx_mos_alloc(m, 100, 0);
+            if (!msg || !rp2)
+                return 1;
+            memcpy(m->mem + rp2, m->mem + rp, 100);
+            WR32(rp2, 0);
+            WR32(msg, layer);
+            if (!b) {
+                /* a bitmap of the system's (QRX OS One: AROS' window): the hook draws into a
+                 * chunky one in guest memory, which then goes to the window (SDL locks the
+                 * bitmap and writes into its memory) */
+                uint32_t w = (uint32_t)(x1 - x0 + 1), h = (uint32_t)(y1 - y0 + 1), tmp = w <= 4096 && h <= 4096 ?
+                         new_bitmap(m, w, h, 32, RGBFB_A8R8G8B8, 1) : 0;
+                softbm_t *t = tmp ? soft(tmp) : NULL;
+                if (t) {
+                    WR32(rp2 + 4, tmp);
+                    WR16(msg + 4, 0); WR16(msg + 6, 0);
+                    WR16(msg + 8, (uint16_t)(w - 1)); WR16(msg + 10, (uint16_t)(h - 1));
+                    WR32(msg + 12, (uint32_t)x0);
+                    WR32(msg + 16, (uint32_t)y0);
+                    if (getenv("QRX_OS4_GFXDEBUG"))
+                        fprintf(stderr, "[gfx] DoHookClipRects into a %ux%u bitmap, to the window at %d,%d\n", w, h,
+                                x0, y0);
+                    qrx_os4_call_hook(m, hook, rp2, msg);
+                    argb_to_rp(m, t->mem, t->bpr, 0, 0, rp, x0, y0, w, h);
+                    free_bitmap(m, tmp);
+                }
+                qrx_mos_dealloc(m, msg);
+                qrx_mos_dealloc(m, rp2);
+                return 1;
+            }
+            WR16(msg + 4, (uint16_t)(x0 + ox)); WR16(msg + 6, (uint16_t)(y0 + oy));
+            WR16(msg + 8, (uint16_t)(x1 + ox)); WR16(msg + 10, (uint16_t)(y1 + oy));
+            WR32(msg + 12, (uint32_t)x0);
+            WR32(msg + 16, (uint32_t)y0);
+            if (getenv("QRX_OS4_GFXDEBUG"))
+                fprintf(stderr, "[gfx] DoHookClipRects hook entry %08x rp %08x bm %08x rect %d,%d-%d,%d offset %d,%d\n",
+                        RD32(hook + 8), rp, bm, x0 + ox, y0 + oy, x1 + ox, y1 + oy, x0, y0);
+            qrx_os4_call_hook(m, hook, rp2, msg);
+            if (getenv("QRX_OS4_GFXDEBUG") && b) {
+                uint32_t yy, xx, first = 0xFFFFFFFFu, last = 0, cnt = 0;
+                for (yy = 0; yy < b->h; yy++)
+                    for (xx = 0; xx < b->w; xx++)
+                        if (get_px(m->mem + b->mem + yy * b->bpr + xx * fmt_bpp(b->fmt), b->fmt) & 0xFFFFFFu) {
+                            if (first == 0xFFFFFFFFu) first = yy;
+                            last = yy;
+                            cnt++;
+                        }
+                fprintf(stderr, "[gfx] after the hook: %u coloured pixels, rows %d..%u\n", cnt, (int)first, last);
+#ifndef __AROS__
+                if (getenv("QRX_OS4_HEADLESS_SERIES"))
+                    hl_dump();
+#endif
+            }
+            qrx_mos_dealloc(m, msg);
+            qrx_mos_dealloc(m, rp2);
+            return 1;
+        }
+#ifndef __AROS__
+        if (hl_file && hl_file[0] && (!strcmp(name, "LockLayer") || !strcmp(name, "UnlockLayer") ||
+                                      !strcmp(name, "LockLayerInfo") || !strcmp(name, "UnlockLayerInfo") ||
+                                      !strcmp(name, "LockLayerRom") || !strcmp(name, "UnlockLayerRom"))) {
+            *r = 0;
+            return 1;
+        }
+#endif
+        return 0;
+    }
+    if (!strcmp(lib, "intuition")) {
+#ifndef __AROS__
+        if (!hl_file)
+            hl_file = getenv("QRX_OS4_HEADLESS") ? getenv("QRX_OS4_HEADLESS") : "";
+        if (hl_file[0] && headless(m, name, r))
+            return 1;
+#endif
+        if (!strcmp(name, "GetScreenAttr") || !strcmp(name, "GetScreenAttrsA") || !strcmp(name, "GetScreenAttrs"))
+            return get_screen_attrs(m, name, r);
+        if (!strcmp(name, "GetWindowAttr") || !strcmp(name, "GetWindowAttrs") || !strcmp(name, "GetWindowAttrsA"))
+            return get_window_attrs(m, name, r);
+        if (!strcmp(name, "HideWindow") || !strcmp(name, "ShowWindow")) {
+            /* SDL opens its window hidden and shows it later; QRX's windows stay shown */
+            *r = 1;
+            return 1;
+        }
+        if (!strcmp(name, "IDoMethodA") || !strcmp(name, "DoGadgetMethodA"))
+            return dt_method(m, ARG(1), !strcmp(name, "IDoMethodA") ? ARG(2) : ARG(4), r);
+        if (!strcmp(name, "DisposeObject") && dtpic(ARG(1)))
+            return datatypes(m, "DisposeDTObject", r);
+        if (!strcmp(name, "GetAttr") && dtpic(ARG(2))) {
+            *r = dt_get(m, dtpic(ARG(2)), ARG(1), ARG(3));
+            return 1;
+        }
+        return 0;
+    }
+    if (!strcmp(lib, "cybergraphics")) {
+        /* the same calls on a Picasso96 bitmap's RastPort; windows' go to QRXMorphOS */
+        if (!strcmp(name, "WritePixelArray")) {
+            /* (src, srcx, srcy, srcmod, rp, destx, desty, w, h, format) */
+            uint32_t rp = ARG(5), f = ARG(10), w = ARG(8) & 0xFFFFu, h = ARG(9) & 0xFFFFu, t, x, y;
+            if (!rp || !soft(RD32(rp + 4)))
+                return 0;
+            *r = 0;
+            if (!w || !h)
+                return 1;
+            t = qrx_mos_alloc(m, w * h * 4u, 0);
+            if (!t)
+                return 1;
+            for (y = 0; y < h; y++)
+                for (x = 0; x < w; x++) {
+                    uint32_t a = ARG(1) + (ARG(3) + y) * (ARG(4) & 0xFFFFu), c;
+                    uint32_t sx = ARG(2) + x;
+                    if (f == 0)          /* RECTFMT_RGB */
+                        c = 0xFF000000u | (uint32_t)qrx_mos_rd8(m, a + sx * 3u) << 16 |
+                            (uint32_t)qrx_mos_rd8(m, a + sx * 3u + 1u) << 8 | qrx_mos_rd8(m, a + sx * 3u + 2u);
+                    else if (f == 1) {   /* RGBA */
+                        uint32_t v = RD32(a + sx * 4u);
+                        c = v >> 8 | v << 24;
+                    } else if (f == 2)   /* ARGB */
+                        c = RD32(a + sx * 4u);
+                    else                 /* LUT8 / GREY8 */
+                        c = 0xFF000000u | qrx_mos_rd8(m, a + sx) * 0x010101u;
+                    WR32(t + (y * w + x) * 4u, c);
+                }
+            argb_to_rp(m, t, w * 4u, 0, 0, rp, (int16_t)ARG(6), (int16_t)ARG(7), w, h);
+            qrx_mos_dealloc(m, t);
+            *r = w * h;
+            return 1;
+        }
+        if (!strcmp(name, "FillPixelArray")) {
+            /* (rp, destx, desty, w, h, ARGB) */
+            uint32_t rp = ARG(1), w = ARG(4) & 0xFFFFu, h = ARG(5) & 0xFFFFu, t, i;
+            if (!rp || !soft(RD32(rp + 4)))
+                return 0;
+            *r = 0;
+            if (!w || !h || (t = qrx_mos_alloc(m, w * h * 4u, 0)) == 0)
+                return 1;
+            for (i = 0; i < w * h; i++)
+                WR32(t + 4u * i, ARG(6) | 0xFF000000u);
+            argb_to_rp(m, t, w * 4u, 0, 0, rp, (int16_t)ARG(2), (int16_t)ARG(3), w, h);
+            qrx_mos_dealloc(m, t);
+            *r = w * h;
+            return 1;
+        }
+        if (!strcmp(name, "WriteRGBPixel") || !strcmp(name, "ReadRGBPixel")) {
+            uint32_t rp = ARG(1), t;
+            if (!rp || !soft(RD32(rp + 4)))
+                return 0;
+            *r = 0;
+            if ((t = qrx_mos_alloc(m, 4, MEMF_CLEAR)) == 0)
+                return 1;
+            if (!strcmp(name, "WriteRGBPixel")) {
+                WR32(t, ARG(4) | 0xFF000000u);
+                argb_to_rp(m, t, 4, 0, 0, rp, (int16_t)ARG(2), (int16_t)ARG(3), 1, 1);
+            } else {
+                rp_to_argb(m, rp, (int16_t)ARG(2), (int16_t)ARG(3), t, 4, 1, 1);
+                *r = RD32(t);
+            }
+            qrx_mos_dealloc(m, t);
+            return 1;
+        }
+        if (!strcmp(name, "GetCyberMapAttr") && soft(ARG(1))) {
+            /* (bitmap, attribute): CYBRMATTR_XMOD 0x80000001 ... */
+            softbm_t *b = soft(ARG(1));
+            uint32_t a = ARG(2);
+            *r = a == 0x80000001u ? b->bpr : a == 0x80000002u ? fmt_bpp(b->fmt) : a == 0x80000003u ? b->mem :
+                 a == 0x80000004u ? b->w : a == 0x80000005u ? b->h : a == 0x80000006u ? b->depth :
+                 a == 0x80000007u ? 1u : 0u;
+            return 1;
+        }
+        return 0;
+    }
+    if (!strcmp(lib, "graphics")) {
+        uint32_t rp1 = ARG(1);
+#ifndef __AROS__
+        {
+            /* headless: the window to the file at most every second while the program draws
+             * (it may never close it) */
+            static time_t last;
+            if (hl_win && time(NULL) != last) {
+                last = time(NULL);
+                hl_dump();
+            }
+        }
+#endif
+        if (!strcmp(name, "FindDisplayInfo") || !strcmp(name, "NextDisplayInfo") ||
+            !strcmp(name, "GetDisplayInfoData")) {
+            /* one display mode, 1024x768 in 32 bits (SDL2 asks for its dimensions); QRXMorphOS has
+             * no display database of its own */
+            if (!strcmp(name, "FindDisplayInfo")) {
+                *r = 0x0DA10000u;
+            } else if (!strcmp(name, "NextDisplayInfo")) {
+                *r = ARG(1) == 0xFFFFFFFFu ? 0x50001000u : 0xFFFFFFFFu;
+            } else {
+                /* (handle, buf, size, tagID, displayID): QueryHeader { StructID, DisplayID, SkipID, Length } */
+                uint32_t b = ARG(2), size = ARG(3), tag = ARG(4), n = size > 256 ? 256 : size;
+                *r = 0;
+                if (b && n >= 16 && qrx_mos_valid(m, b, n)) {
+                    memset(m->mem + b, 0, n);
+                    WR32(b, tag);
+                    WR32(b + 4, 0x50001000u);
+                    WR32(b + 8, 0x80000000u);
+                    WR32(b + 12, n / 8u);
+                    if (tag == 0x80001000u && n >= 66) {            /* DTAG_DIMS: DimensionInfo */
+                        WR16(b + 16, 32);                            /* MaxDepth */
+                        WR16(b + 18, 1); WR16(b + 20, 1); WR16(b + 22, 4096); WR16(b + 24, 4096);
+                        for (unsigned k = 26; k + 8 <= 66; k += 8) { /* Nominal, MaxOScan, VideoOScan, TxtOScan, StdOScan */
+                            WR16(b + k, 0); WR16(b + k + 2, 0); WR16(b + k + 4, 1023); WR16(b + k + 6, 767);
+                        }
+                    } else if (tag == 0x80003000u && n >= 48) {     /* DTAG_NAME */
+                        memcpy(m->mem + b + 16, "QRX headless 1024x768", 22);
+                    }
+                    *r = n;
+                }
+            }
+            return 1;
+        }
+        if (!strcmp(name, "WritePixelArray"))
+            return g_writepixelarray(m, r);
+        if (!strcmp(name, "ReadPixelArray"))
+            return g_readpixelarray(m, r);
+        if (!strcmp(name, "CompositeTagList"))
+            return g_composite(m, r);
+        if (!strcmp(name, "BltBitMapTagList") || !strcmp(name, "BltBitMapTags")) {
+            if (!strcmp(name, "BltBitMapTags")) {
+                /* the varargs into the one argument */
+                m->ppc.cpu.gpr[4] = qrx_os4_varargs(m);
+            }
+            return g_blttaglist(m, r);
+        }
+        if (!strcmp(name, "LockBitMapTagList") || !strcmp(name, "LockBitMapTags")) {
+            /* (bitmap, tags: LBM_BaseAddress, BytesPerRow, PixelFormat): the bitmap is the lock */
+            softbm_t *b = soft(ARG(1));
+            uint32_t tags = !strcmp(name, "LockBitMapTags") ? qrx_os4_varargs(m) : ARG(2), g = 0;
+            *r = 0;
+            if (!b)
+                return 1;
+            while (tags && g++ < 32) {
+                uint32_t t = RD32(tags), p = RD32(tags + 4);
+                if (t == 0)
+                    break;
+                if (t == 2) { tags = p; continue; }
+                if (p && t == 0x80000001u) WR32(p, b->mem);
+                else if (p && t == 0x80000002u) WR32(p, b->bpr);
+                else if (p && t == 0x80000003u) WR32(p, b->fmt);
+                else if (p && t == 0x80000005u) WR32(p, 1);
+                tags += 8;
+            }
+            *r = ARG(1);
+            return 1;
+        }
+        if (!strcmp(name, "UnlockBitMap") && soft(ARG(1))) {
+            *r = 0;
+            return 1;
+        }
+        if (!strcmp(name, "RectFillColor")) {
+            /* (rp, xMin, yMin, xMax, yMax, ARGB) */
+            int32_t x0 = (int32_t)ARG(2), y0 = (int32_t)ARG(3), x1 = (int32_t)ARG(4), y1 = (int32_t)ARG(5);
+            uint32_t w, h, t, i;
+            *r = 0;
+            if (!ARG(1) || x1 < x0 || y1 < y0)
+                return 1;
+            w = (uint32_t)(x1 - x0 + 1);
+            h = (uint32_t)(y1 - y0 + 1);
+            if (w > 8192 || h > 8192 || !(t = qrx_mos_alloc(m, w * h * 4u, 0)))
+                return 1;
+            for (i = 0; i < w * h; i++)
+                WR32(t + 4u * i, ARG(6) | 0xFF000000u);
+            argb_to_rp(m, t, w * 4u, 0, 0, ARG(1), x0, y0, w, h);
+            qrx_mos_dealloc(m, t);
+            return 1;
+        }
+        softbm_t *srp = (!strcmp(name, "RectFill") || !strcmp(name, "SetRast") || !strcmp(name, "WritePixel") ||
+                         !strcmp(name, "ReadPixel") || !strcmp(name, "EraseRect")) && rp1 ? soft(RD32(rp1 + 4)) : NULL;
+        if (srp) {
+            /* pens on a Picasso96 bitmap: the Workbench palette */
+            static const uint32_t wb[4] = { 0xFFAAAAAAu, 0xFF000000u, 0xFFFFFFFFu, 0xFF6688BBu };
+            uint8_t pen = qrx_mos_rd8(m, rp1 + (!strcmp(name, "EraseRect") ? 26 : 25));
+            uint32_t c = !strcmp(name, "SetRast") ? (ARG(2) < 4 ? wb[ARG(2)] : 0xFF808080u) : pen < 4 ? wb[pen] : 0xFF808080u;
+            int32_t x0 = 0, y0 = 0, x1 = (int32_t)srp->w - 1, y1 = (int32_t)srp->h - 1, x, y;
+            *r = 0;
+            if (!strcmp(name, "ReadPixel")) {
+                *r = (uint32_t)-1;
+                return 1;
+            }
+            if (!strcmp(name, "WritePixel")) {
+                x0 = x1 = (int16_t)ARG(2);
+                y0 = y1 = (int16_t)ARG(3);
+            } else if (strcmp(name, "SetRast")) {
+                x0 = (int16_t)ARG(2); y0 = (int16_t)ARG(3); x1 = (int16_t)ARG(4); y1 = (int16_t)ARG(5);
+            }
+            for (y = y0 < 0 ? 0 : y0; y <= y1 && y < (int32_t)srp->h; y++)
+                for (x = x0 < 0 ? 0 : x0; x <= x1 && x < (int32_t)srp->w; x++)
+                    put_px(m->mem + srp->mem + (uint32_t)y * srp->bpr + (uint32_t)x * fmt_bpp(srp->fmt), srp->fmt, c);
+            return 1;
+        }
+        if (!strcmp(name, "BltBitMapRastPort") || !strcmp(name, "BltMaskBitMapRastPort")) {
+            /* (src, xSrc, ySrc, destRP, xDest, yDest, xSize, ySize, minterm[, mask]) */
+            softbm_t *s = soft(ARG(1));
+            if (getenv("QRX_OS4_GFXDEBUG"))
+                fprintf(stderr, "[gfx] %s %08x (%d,%d) -> rp %08x (%d,%d) %dx%d minterm %02x soft %d\n", name, ARG(1),
+                        (int16_t)ARG(2), (int16_t)ARG(3), ARG(4), (int16_t)ARG(5), (int16_t)ARG(6), (int16_t)ARG(7),
+                        (int16_t)ARG(8), ARG(9) & 0xFF, s != NULL);
+            if (!s)
+                return 0;
+            blit_bm_rp(m, s, (int16_t)ARG(2), (int16_t)ARG(3), ARG(4), (int16_t)ARG(5), (int16_t)ARG(6),
+                       (int16_t)ARG(7), (int16_t)ARG(8));
+            *r = 0;
+            return 1;
+        }
+        if (!strcmp(name, "BltBitMap")) {
+            /* (src, xSrc, ySrc, dest, xDest, yDest, xSize, ySize, minterm, mask, temp) */
+            softbm_t *s = soft(ARG(1)), *d = soft(ARG(4));
+            int32_t sx = (int16_t)ARG(2), sy = (int16_t)ARG(3), dx = (int16_t)ARG(5), dy = (int16_t)ARG(6),
+                    w = (int16_t)ARG(7), h = (int16_t)ARG(8), x, y;
+            if (!s || !d)
+                return 0;
+            for (y = 0; y < h; y++)
+                for (x = 0; x < w; x++) {
+                    if (sx + x < 0 || sy + y < 0 || sx + x >= (int32_t)s->w || sy + y >= (int32_t)s->h ||
+                        dx + x < 0 || dy + y < 0 || dx + x >= (int32_t)d->w || dy + y >= (int32_t)d->h)
+                        continue;
+                    put_px(m->mem + d->mem + (uint32_t)(dy + y) * d->bpr + (uint32_t)(dx + x) * fmt_bpp(d->fmt), d->fmt,
+                           get_px(m->mem + s->mem + (uint32_t)(sy + y) * s->bpr + (uint32_t)(sx + x) * fmt_bpp(s->fmt), s->fmt));
+                }
+            *r = (uint32_t)(w * h);
+            return 1;
+        }
+        if (!strcmp(name, "AllocBitMapTagList") || !strcmp(name, "AllocBitMapTags")) {
+            /* (sizex, sizey, depth, tags): BMATags_Friend, PixelFormat, Clear */
+            uint32_t tags = !strcmp(name, "AllocBitMapTags") ? qrx_os4_varargs(m) : ARG(4);
+            softbm_t *f = soft(tags ? qrx_os4_tag_value(m, tags, 0x80000000u, 0) : 0);
+            uint32_t fmt = tags ? qrx_os4_tag_value(m, tags, 0x80000002u, 0) : 0;
+            if (!fmt || fmt > RGBFB_B5G5R5PC)
+                fmt = f ? f->fmt : RGBFB_A8R8G8B8;
+            *r = new_bitmap(m, ARG(1), ARG(2), ARG(3), fmt, tags ? qrx_os4_tag_value(m, tags, 0x80000003u, 0) != 0 : 0);
+            return 1;
+        }
+        if (!strcmp(name, "AllocBitMap")) {
+            /* (sizex, sizey, depth, flags, friend): chunky ARGB in guest memory, whatever depth
+             * is asked for (QRXMorphOS has no bitmaps of its own to hand out) */
+            softbm_t *f = soft(ARG(5));
+            *r = new_bitmap(m, ARG(1), ARG(2), ARG(3), f ? f->fmt : RGBFB_A8R8G8B8, ARG(4) & 1u);
+            return 1;
+        }
+        if (!strcmp(name, "InitBitMap")) {
+            /* (bm, depth, width, height): the struct only, planes are the program's */
+            uint32_t bm = ARG(1);
+            if (bm) {
+                WR16(bm, ((ARG(3) + 15u) >> 4) * 2u);
+                WR16(bm + 2, ARG(4));
+                WR8(bm + 4, 0);
+                WR8(bm + 5, ARG(2));
+            }
+            *r = 0;
+            return 1;
+        }
+        if (!strcmp(name, "WritePixelArray8")) {
+            /* (rp, xstart, ystart, xstop, ystop, array, temprp): pens through the Workbench
+             * palette (GetRGB32's) as ARGB */
+            static const uint32_t wb[4] = { 0xFFAAAAAAu, 0xFF000000u, 0xFFFFFFFFu, 0xFF6688BBu };
+            int32_t x0 = (int16_t)ARG(2), y0 = (int16_t)ARG(3), x1 = (int16_t)ARG(4), y1 = (int16_t)ARG(5);
+            uint32_t w = (uint32_t)(x1 - x0 + 1), h = (uint32_t)(y1 - y0 + 1), arr = ARG(6), t, i;
+            uint32_t mod = (w + 15u) & ~15u;
+            *r = 0;
+            if (x1 < x0 || y1 < y0 || w > 4096 || h > 4096 || !arr)
+                return 1;
+            t = qrx_mos_alloc(m, w * h * 4u, 0);
+            if (!t)
+                return 1;
+            for (i = 0; i < w * h; i++) {
+                uint8_t pen = qrx_mos_rd8(m, arr + (i / w) * mod + i % w);
+                WR32(t + 4u * i, pen < 4 ? wb[pen] : 0xFF808080u);
+            }
+            argb_to_rp(m, t, w * 4u, 0, 0, ARG(1), x0, y0, w, h);
+            qrx_mos_dealloc(m, t);
+            *r = w * h;
+            return 1;
+        }
+        if (!strcmp(name, "GetRGB32")) {
+            /* (colormap, firstcolor, ncolors, table): the Workbench's four colours, then grey,
+             * as left-justified 32-bit R, G, B */
+            static const uint32_t wb[4] = { 0xAAAAAAu, 0x000000u, 0xFFFFFFu, 0x6688BBu };
+            uint32_t i, first = ARG(2), n = ARG(3), t = ARG(4);
+            for (i = 0; t && i < n && i < 256; i++) {
+                uint32_t c = first + i < 4 ? wb[first + i] : 0x808080u;
+                WR32(t + 12u * i, ((c >> 16) & 0xFFu) * 0x01010101u);
+                WR32(t + 12u * i + 4u, ((c >> 8) & 0xFFu) * 0x01010101u);
+                WR32(t + 12u * i + 8u, (c & 0xFFu) * 0x01010101u);
+            }
+            *r = 0;
+            return 1;
+        }
+        if (!strcmp(name, "FreeBitMap") && soft(ARG(1))) {
+            free_bitmap(m, ARG(1));
+            *r = 0;
+            return 1;
+        }
+        if (!strcmp(name, "GetBitMapAttr") && soft(ARG(1))) {
+            softbm_t *s = soft(ARG(1));
+            uint32_t a = ARG(2);
+            *r = a == 0 ? s->h : a == 4 ? s->depth : a == 8 ? s->w : a == 12 ? 0x10u /* BMF_SPECIALFMT */ : 0u;
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+void qrx_os4_gfx_cleanup(void)
+{
+    memset(bms, 0, sizeof(bms));
+    memset(dts, 0, sizeof(dts));
+}

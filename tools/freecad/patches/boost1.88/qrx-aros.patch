@@ -1,0 +1,97 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/config/include/boost/config/detail/select_platform_config.hpp b/libs/config/include/boost/config/detail/select_platform_config.hpp
+--- a/libs/config/include/boost/config/detail/select_platform_config.hpp	2025-04-21 19:14:00.803160200 +0000
++++ b/libs/config/include/boost/config/detail/select_platform_config.hpp	2026-11-29 04:40:11.933933273 +0000
+@@ -98,13 +98,22 @@
+ #  if defined(unix) \
+       || defined(__unix) \
+       || defined(_XOPEN_SOURCE) \
+-      || defined(_POSIX_SOURCE)
++      || defined(_POSIX_SOURCE) \
++      || defined(__AROS__)
+ 
+-   // generic unix platform:
++   // generic unix platform (AROS too: QRX OS One 64, pthreads and the POSIX layer):
+ 
+ #  ifndef BOOST_HAS_UNISTD_H
+ #     define BOOST_HAS_UNISTD_H
+ #  endif
++#  if defined(__AROS__) && !defined(BOOST_HAS_PTHREADS)
++     // AROS' unistd.h does not announce _POSIX_THREADS, but its pthreads library is there,
++     // as are gettimeofday, nanosleep and clock_gettime
++#     define BOOST_HAS_PTHREADS
++#     define BOOST_HAS_GETTIMEOFDAY
++#     define BOOST_HAS_NANOSLEEP
++#     define BOOST_HAS_CLOCK_GETTIME
++#  endif
+ 
+ #  include <boost/config/detail/posix_features.hpp>
+ 
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/interprocess/include/boost/interprocess/detail/os_thread_functions.hpp b/libs/interprocess/include/boost/interprocess/detail/os_thread_functions.hpp
+--- a/libs/interprocess/include/boost/interprocess/detail/os_thread_functions.hpp	2025-04-21 19:14:02.631167400 +0000
++++ b/libs/interprocess/include/boost/interprocess/detail/os_thread_functions.hpp	2026-11-29 04:40:11.932815513 +0000
+@@ -317,7 +317,7 @@
+ 
+ inline unsigned long get_system_tick_ns()
+ {
+-   #ifdef _SC_CLK_TCK
++   #if defined(_SC_CLK_TCK) || defined(__AROS__)   // AROS: an enum constant, not a macro
+    long ticks_per_second =::sysconf(_SC_CLK_TCK); // ticks per sec
+    if(ticks_per_second <= 0){   //Try a typical value on error
+       ticks_per_second = 100;
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/thread/include/boost/thread/detail/config.hpp b/libs/thread/include/boost/thread/detail/config.hpp
+--- a/libs/thread/include/boost/thread/detail/config.hpp	2025-04-21 19:14:06.871183600 +0000
++++ b/libs/thread/include/boost/thread/detail/config.hpp	2026-11-29 02:03:22.758551477 +0000
+@@ -426,6 +426,9 @@
+   #define BOOST_THREAD_INTERNAL_CLOCK_IS_MONO
+ #elif defined(BOOST_THREAD_CHRONO_MAC_API)
+   #define BOOST_THREAD_HAS_MONO_CLOCK
++#elif defined(__AROS__)
++  // AROS: CLOCK_MONOTONIC for clock_gettime, but no pthread_condattr_setclock
++  #define BOOST_THREAD_HAS_MONO_CLOCK
+ #elif defined(__ANDROID__)
+   #define BOOST_THREAD_HAS_MONO_CLOCK
+   #if defined(__ANDROID_API__) && __ANDROID_API__ >= 21
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/libs/uuid/include/boost/uuid/detail/random_device.hpp b/libs/uuid/include/boost/uuid/detail/random_device.hpp
+--- a/libs/uuid/include/boost/uuid/detail/random_device.hpp	2025-04-21 19:14:07.467186000 +0000
++++ b/libs/uuid/include/boost/uuid/detail/random_device.hpp	2026-11-29 04:40:11.934288315 +0000
+@@ -60,6 +60,40 @@
+ } // uuids
+ } // boost
+ 
++#elif defined(__AROS__)
++
++// AROS' libc++ has no std::random_device: the host's entropy (arc4random_buf, libqrxaroscompat)
++
++#include <limits>
++#include <stdlib.h>
++
++namespace boost {
++namespace uuids {
++namespace detail {
++
++struct random_device
++{
++    random_device() = default;
++    random_device( random_device&& ) = delete;
++    random_device& operator=( random_device&& ) = delete;
++
++    using result_type = unsigned;
++
++    static constexpr result_type min() { return std::numeric_limits<result_type>::min(); }
++    static constexpr result_type max() { return std::numeric_limits<result_type>::max(); }
++
++    result_type operator()()
++    {
++        unsigned v;
++        arc4random_buf( &v, sizeof v );
++        return v;
++    }
++};
++
++} // detail
++} // uuids
++} // boost
++
+ #else
+ 
+ #include <random>

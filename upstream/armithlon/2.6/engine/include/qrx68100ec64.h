@@ -69,9 +69,13 @@ struct qec64_cpu {
     void *jit;
     uint8_t *code_map;
     uint32_t *code_gen;
-    /* Called before every block when set (the machine's global Forbid, see
-     * qrx68100ec64_machine.c); blocks are then not chained, so it really is every block. */
+    /* Called by the JIT's dispatcher when set (the machine's global Forbid, see
+     * qrx68100ec64_machine.c). Blocks chain as usual: a core's own Forbid() and Disable() levels
+     * change only just before a gate point ($AFF0, which no block holds, so the dispatcher comes
+     * first), and a chain runs at most CHAIN_RUN instructions. gate_kick: set by a core that took the
+     * global Forbid, so that the others leave their chains at the next indirect jump already. */
     void (*gate)(qec64_cpu *self);
+    uint64_t gate_kick;
     /* Memory order between cores (qrx68100ec64_machine.c, qrx68100ec64_jit.c). active_mask: the
      * machine's cores that may touch shared memory now (NULL: no machine; the JIT then orders
      * whenever num_cores > 1). quiet: this core sleeps in STOP or in its idle task and touches no
@@ -81,8 +85,33 @@ struct qec64_cpu {
     const bool *stopping;
     bool quiet, ordered;
     void (*on_wake)(qec64_cpu *self);
+    /* The FPU (long mode, docs/armithlon/68100ec64.md "FPU"): eight double-precision registers,
+     * FPCR (rounding mode in bits 5-4), FPSR (condition codes in bits 27-24: N Z I NAN), FPIAR. */
+    double fp[8];
+    uint32_t fpcr, fpsr, fpiar;
+    /* The 32-bit mode with a 68881/68882 (QRXOS3, AmigaOS 3.x programs): off by default. On, the
+     * F-line also runs in 32-bit mode, with the 68881's extended (.X) and packed (.P) formats,
+     * FMOVEM.X, FMOVECR, the transcendental operations, FDBcc and FSAVE/FRESTORE (null frames).
+     * Values are kept as doubles. Long mode is unchanged either way. */
+    bool fpu68881;
+    /* The Apollo 68080's AMMX in the 32-bit mode (QRXOS3, Vampire programs): off by default. On,
+     * line $FE00 (coprocessor id 7) runs the AMMX instructions on 32 64-bit registers: D0-D7 (their
+     * upper halves in dhi[], which the 32-bit integer instructions leave alone) and E0-E23; the
+     * <vea> modes with the A bit address through B0-B7. Condition codes are never changed. */
+    bool ac68080;
+    uint32_t dhi[8];
+    uint64_t e[24];
+    uint32_t b[8];
 };
 #define QEC64_CODE_SHIFT 8
+/* code_gen[0] is the generation. After it (in uint32 units): at QEC64_GEN_HEAD a 64-bit count of the
+ * granules written, at QEC64_GEN_RING a ring of the last QEC64_GEN_RING_N of them, each entry
+ * (count + 1) << 32 | granule, so a reader can tell an entry not yet written. */
+#define QEC64_GEN_HEAD 2
+#define QEC64_GEN_RINGGENS 4      /* 64-bit: the generations that came with ring entries; a bump without
+                                   * them (a program written into RAM directly, then code_gen++) drops all */
+#define QEC64_GEN_RING 16
+#define QEC64_GEN_RING_N 4096u
 
 /* QRX_EC64_JIT_VERIFY=1 (qrx68100ec64_jit.c): the interpreter's RAM writes with their old contents,
  * so a block can run in both and the two results be compared. Per thread; NULL is off. Device
@@ -96,12 +125,21 @@ extern __thread unsigned qec64_undo_n, qec64_undo_cap, qec64_side_effects;
 enum qec64_status qec64_jit_run(qec64_cpu *c, uint64_t max);
 /* Frees the core's translations. */
 void qec64_jit_free(qec64_cpu *c);
+/* The host wrote n bytes of guest RAM at a by itself (hostfs, disk, network): drops the JIT's
+ * translations of code that was there. */
+void qec64_host_wrote(qec64_cpu *c, uint64_t a, uint64_t n);
 /* Allocates code_map and code_gen for RAM of ram_size bytes; free both with free(). */
 bool qec64_jit_map_new(uint64_t ram_size, uint8_t **code_map, uint32_t **code_gen);
 
 void qec64_init(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint32_t core_id);
 /* Runs up to max instructions and returns why it ended. */
 enum qec64_status qec64_run(qec64_cpu *c, uint64_t max);
+/* The FPU's semantics, shared by the interpreter and the JIT (qrx68100ec64.c "FPU") */
+double qec64_fp_from(unsigned fmt, unsigned n, uint64_t raw);
+uint64_t qec64_fp_to(const qec64_cpu *c, unsigned fmt, unsigned n, double v);
+bool qec64_fp_op(qec64_cpu *c, unsigned opmode, unsigned dst, double s);
+bool qec64_fp_opmode_ok(unsigned opmode);
+bool qec64_fp_cond(const qec64_cpu *c, unsigned cc);
 /* Sets an interrupt level pending, from any thread. */
 void qec64_raise(qec64_cpu *c, unsigned level);
 
@@ -111,6 +149,10 @@ typedef struct qec64_machine qec64_machine;
 qec64_machine *qec64_machine_new(uint8_t *ram, uint64_t ram_size, unsigned cores);
 void qec64_machine_free(qec64_machine *m);
 qec64_cpu *qec64_machine_core(qec64_machine *m, unsigned i);
+/* the global Forbid now (for the profiler): the owning core or -1, and the cores standing still */
+void qec64_machine_gforbid_state(qec64_machine *m, int *owner, uint32_t *stopped);
+/* the kernel says it can run tasks on every core (board register $3C0) */
+void qec64_machine_smp_ready(void *machine);
 /* Console output goes to out, up to cap bytes. */
 void qec64_machine_console(qec64_machine *m, char *out, size_t cap);
 size_t qec64_machine_console_used(const qec64_machine *m);

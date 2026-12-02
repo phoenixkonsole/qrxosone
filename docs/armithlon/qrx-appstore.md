@@ -30,8 +30,7 @@ Dieselbe Quelle läuft als m68k64-Programm, gebaut mit dem m68k64-Clang. `build-
 
 Der Katalog hat eine 14. Spalte `arch`: `m68k` für QRX OS One (die Vorgabe, wenn sie fehlt) und `m68k64` für
 QRX OS One 64. Jede Fassung der App zeigt nur Apps, die ihr System auch starten kann. Blender ist ein 32-Bit-Programm,
-im 64-Bit-Store erscheint es deshalb nicht. Im Moment gibt es noch keine 64-Bit-App im Katalog, der 64-Bit-Store zeigt
-also „Nothing here yet.“.
+im 64-Bit-Store erscheint es deshalb nicht. Die erste 64-Bit-App im Katalog ist Firefox (siehe unten).
 
 Geprüft (x86-64-Engine `qrx_ec64_run`, 2 Kerne, mit dem 64-Bit-Desktop): Das Fenster öffnet sich auf dem Desktop, der
 Katalog kommt über den Host-Dienst. Mit einem Testkatalog aus einem 32- und einem 64-Bit-Eintrag zeigt die 64-Bit-App
@@ -40,9 +39,20 @@ nur den 64-Bit-Eintrag und die 32-Bit-App nur Blender.
 Grenzen:
 
 - Das 64-Bit-System hat keine Antialias-Schriften (keine `Fonts`, keine `freetype2.library`). Die App schreibt in `topaz`.
-- Die EC64-Engine bietet keinen Host-Ordner als Laufwerk an. Installiert wird auf dem Pi nach `/data/Apps`, aber im
-  64-Bit-System gibt es kein `APPS:`, OPEN findet die App also nicht. Dafür braucht die EC64-Engine erst eine
-  HostFS-Freigabe wie die 32-Bit-Engine.
+- Installiert wird nur, wenn das 64-Bit-System per hostfs aus einem Host-Ordner startet (auf dem Pi `/data/qrx64`
+  mit `AROS.boot`, Kernelmodul `qrxsys`). Dann setzt `/qrx/session` `QRX_APPS_DIR=/data/qrx64/Apps`, und die
+  Startup-Sequence weist `APPS:` auf `SYS:Apps`. Mit dem alten Image `QRXOS64.img` gibt es kein `APPS:`.
+
+## PawOffice (LibreOffice, QRX OS One 64)
+
+`tools/pawoffice/package-appstore.sh OUT 1` packt den Bau als `pawoffice-26.8.3.1-qrx64-1.tar.xz` mit dem Ordner
+`pawoffice/` (Startskript `Start`, `program/soffice.bin`, `share/`, DejaVu-Schriften); im Store als „PawOffice –
+basiert auf LibreOffice“ in der Kategorie Work, mit eigenem Symbol (`icon_pawoffice.h`, aus
+`tools/pawoffice/branding/pawoffice-icon.svg`). Die Katalogzeile hat `m68k64` als 14. Spalte, die App erscheint also
+nur im App Store von QRX OS One 64. Das Archiv gehört an das Release `appstore-pawoffice-26.8.3.1-1` (bis dahin
+schlägt der Download fehl, und nichts wird installiert). Installiert werden muss auf ein Dateisystem mit langen
+Namen (HostFS oder SFS, nicht FFS). Die Oberfläche ist deutsch (`ENV:LANG` überschreibt das). Stand in
+`tools/pawoffice/README.md`.
 
 ## Sicherheit
 
@@ -85,6 +95,86 @@ setzt 8 MB Stack und wechselt nach `APPS:blender`, wo Blender seine Skripte such
 fehlenden Hunk-Kopf (`0x3F3`) und startet es mit `Execute`. Das s-Bit übersteht das Entpacken auf dem Dateisystem des
 Pi nicht.
 
+## ThunderCat for AROS im Store (QRX OS One 64)
+
+ThunderCat for AROS © 2026 by Pascal Papara, based on Firefox: der Browser für QRX OS One 64, gebaut aus
+dem Quelltext von Firefox 153.8.0 mit den QRX-Patches (`tools/armithlon/spidermonkey`). `arch` = `m68k64`,
+nur im 64-Bit-Store sichtbar.
+
+| | |
+|---|---|
+| Datei | `thundercat-153.8.0-qrx64-1.tar.xz`, 92.159.372 Bytes, installiert 547,2 MB |
+| SHA-256 | `def34cd83e470c1e333100e91aa673960779c4358c8b2b5388df352b94df500f` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thundercat-153.8.0-1/thundercat-153.8.0-qrx64-1.tar.xz` |
+| Inhalt | `thundercat/`: Programm `ThunderCat`, `omni.ja`, `browser/omni.ja`, `Fonts/TrueType`, Startskript `Start` (optional eine Adresse: `Execute APPS:thundercat/Start URL`), `start.html`, `logo.png`, AROS-PNG-Icons, `NOTICE` |
+
+`Start` setzt 2 MB Stack, mountet `PIPE:`, weist `FONTS:` auf die mitgelieferten Schriften, legt das Profil in
+`SYS:Home/ThunderCat` an und startet ThunderCat. Das erste Fenster ist 1000×700 groß und lässt den Desktop
+frei; eine selbst gewählte Größe merkt sich ThunderCat. Maus, Rad, Tastatur, Popups (Menüs, Vorschläge der
+Adressleiste), Fenstergröße und Schließen gehen über Intuition.
+
+Voraussetzungen: QRX OS One 64 startet per hostfs aus einem Host-Ordner, 2 GB Gast-RAM, und die
+68100EC64-Engine mit dem Gleitkommabefehl `$AFnn` (siehe [68100ec64.md](68100ec64.md#host-floating-point-afnn)).
+ThunderCat rechnet damit Gleitkomma auf dem Host; auf einer älteren Engine bricht es beim ersten Gleitkommabefehl
+ab. Der AROS-Kern braucht den Stand mit der Port-Sperre und dem pthread-Fix (`aros-5b5fd4c-qrx-m68k64.patch`).
+
+Gemessen (Host x86-64, 2 Kerne, Engine mit JIT): qrx.rocks ist nach dem Start von ThunderCat in weniger als
+600 s vollständig dargestellt. Vorher hing die Seite: Soft-Float kostete etwa 30 % der Zeit, und zwei
+AROS-Fehler (Signale an beendete Threads, Port-Sperre in uninitialisiertem Speicher) brachten das System zum
+Stehen.
+
+Neu bauen: `tools/armithlon/spidermonkey/branding/install-branding.sh <Quellbaum>`, Gecko bauen, dann
+`tools/armithlon/spidermonkey/package-appstore.sh OBJ-BROWSER OUT 1` und
+`tools/armithlon/appstore/add-to-catalog.sh` (dazu die Spalte `m68k64`).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-thundercat-153.8.0-1` anlegen und genau diese Datei
+anhängen. Das frühere Firefox-Archiv (`appstore-firefox-153.8.0-1`) ist durch ThunderCat ersetzt.
+
+Kein Mozilla-Produkt; „Firefox“ ist eine Marke der Mozilla Foundation.
+
+## GIMP im Store (QRX OS One 64)
+
+GIMP 3.2.8 mit Oberfläche als natives m68k64-Programm (`tools/gimp`, Beschreibung in
+[gimp-qrx64.md](gimp-qrx64.md)). ID `gimp`, Rubrik Create, `arch` = `m68k64`; das Icon (Wilber aus GIMPs
+eigenen Icons) ist in `QRXAppStore.c` (`icon_gimp.h`).
+
+| | |
+|---|---|
+| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.854.596 Bytes, installiert 328,2 MB |
+| SHA-256 | `6378ca799a1d8e3a5118260ab135418b8d17dfa8de71872635c5c7310a9c7a2b` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz` |
+| Inhalt | `gimp/`: `bin/gimp`, `lib/gimp/3.0/gimp-plugins` (alle Plug-ins) mit den Starter-Dateien, `share/` (Daten, Icons, Schemas), Startskript `Start` (optional Dateien: `Execute APPS:gimp/Start Bild.png`), `logo.png`, `Start.info`, `NOTICE`, `COPYING` |
+
+`Start` setzt 4 MB Stack, legt Einstellungen und Caches nach `SYS:Home` (bleiben bei Update oder Entfernen
+erhalten) und startet GIMP. Neu bauen: `tools/gimp/build.sh`, `tools/gimp/package-appstore.sh OUT 1`
+(reproduzierbar), Katalogzeile mit `tools/armithlon/appstore/add-to-catalog.sh` (dazu die Spalte `m68k64`).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-gimp-3.2.8-1` anlegen und genau diese Datei anhängen.
+Inoffizieller Port, nicht vom GIMP-Projekt unterstützt.
+
+## ThunderRaven for AROS im Store (QRX OS One 64)
+
+ThunderRaven for AROS © 2026 by Pascal Papara, based on Thunderbird: der Mail-Client für QRX OS One 64, aus dem
+Quelltext von Thunderbird 153.8.0esr mit ThunderCats Gecko-Patch und einem eigenen Patch nur für `comm/`
+(`tools/armithlon/thunderraven`). ID `thunderraven`, Rubrik Work, `arch` = `m68k64`. Das Icon ist in
+`QRXAppStore.c` (`icon_thunderraven.h`, das Rabenemblem auf nachtblauem Grund).
+
+Das Archiv `thunderraven-153.8.0-qrx64-1.tar.xz` (`tools/armithlon/thunderraven/package-appstore.sh`) enthält
+`thunderraven/`: Programm `ThunderRaven`, `omni.ja`, `Fonts/TrueType`, Startskript `Start` (optional eine
+mailto-Adresse), `logo.png`, AROS-PNG-Icons, `NOTICE`. Das Profil mit Konten und Mail liegt in `SYS:Home/ThunderRaven`
+und bleibt bei Update oder Entfernen erhalten.
+
+| Feld | Wert |
+| --- | --- |
+| Größe | 94897116 Bytes, installiert 592847514 Bytes |
+| SHA-256 | `c8afd33c708fa0215cc0f7e9220649f72215ac3bcb70915a911718b4423395d4` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thunderraven-153.8.0-1/thunderraven-153.8.0-qrx64-1.tar.xz` |
+
+Im Gast geprüft (`tools/armithlon/thunderraven/tests/run-thunderraven.sh`): Das Mail-Fenster kommt nach rund
+170 s, NSS läuft (Passwortablage, 118 Wurzeln für TLS), OpenPGP meldet „nicht verfügbar“. Die Katalogzeile ist
+eingetragen; das Release `appstore-thunderraven-153.8.0-1` mit genau dieser Datei muss noch angelegt werden, sonst
+schlägt die Installation fehl. Kein Produkt von Mozilla oder MZLA; „Thunderbird“ ist eine Marke der Mozilla Foundation.
+
 ## Tests (Stand 2026-11-24)
 
 Getestet auf der nativen x86-Engine (`qrx68100_full_run`) mit dem QRX-Systembaum, ein Testarchiv von 3 MB über einen gedrosselten lokalen Spiegel:
@@ -111,3 +201,51 @@ Bekannt:
 
 - `RPTAG_FgColor` wird von der Textausgabe dieser AROS-Version ignoriert. Der Text bekam die Farbe eines einzigen Stifts (orange). Die App nimmt deshalb `ObtainBestPen`.
 - Einzelne Glyphenspalten der Antialias-Schriften fehlen stellenweise („NSTALLED“). Das ist ein Darstellungsfehler der Schriftausgabe, nicht der App.
+
+## PawHub im Store (QRX OS One 64)
+
+PawHub 1.0: der Git-Client von GitHub Desktop 3.7.1 für QRX OS One 64, die Oberfläche in ThunderCat, Git selbst
+nativ in `pawhub-server` (libgit2 1.9.7, mbedTLS 3.6.8) – Port, Patches und Tests in [tools/pawhub](../../tools/pawhub/README.md).
+ID `pawhub`, Rubrik Develop, `arch` = `m68k64`; das Icon (die PawHub-Katze aus `tools/pawhub/branding`) ist in
+`QRXAppStore.c` (`icon_pawhub.h`). Braucht ThunderCat.
+
+| Feld | Wert |
+| --- | --- |
+| Datei | `pawhub-1.0-qrx64-1.tar.xz`, 2.853.512 Bytes, installiert 12.307.518 Bytes (auch in `dist/appstore/`) |
+| SHA-256 | `a4bdbc7bda281e944f8aa97a92d806c1e18f489560e5721624f6fd9604def8b8` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawhub-1.0-1/pawhub-1.0-qrx64-1.tar.xz` |
+| Inhalt | `pawhub/`: `pawhub-server`, `web/` (die Oberfläche), Startskript `Start` (optional ein Repository: `Execute APPS:pawhub/Start Work:projekt`), `Browser`, ThunderCat-Profil, `cacert.pem` (Mozillas CA-Zertifikate), `logo.png`, `Start.info`, `README.txt`, Lizenzen |
+
+Einstellungen, Zugangsdaten, die globale Git-Konfiguration (`.gitconfig`) und das Browser-Profil liegen in
+`SYS:Home/PawHub` und bleiben bei Update oder Entfernen erhalten. Neu bauen: `tools/pawhub/build-deps.sh`,
+`build-server.sh`, `build-web.sh`, `package-appstore.sh OUT 1` (reproduzierbar).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawhub-1.0-1` anlegen und genau diese Datei anhängen.
+Kein Produkt von GitHub; „GitHub“ ist eine Marke von GitHub, Inc., „Git“ eine Marke der Software Freedom Conservancy.
+
+## PawSlic3 im Store (QRX OS One 64)
+
+PawSlic3 © 2026 by Pascal Papara, based on PrusaSlicer: der Slicer für 3D-Drucker, PrusaSlicer 2.9.7 mit
+Oberfläche (wxWidgets auf Qt 6) als natives m68k64-Programm (`tools/pawslic3`, Beschreibung, Patches, Tests und
+Name/Marke dort im README). ID `pawslic3`, Rubrik Create, `arch` = `m68k64`; das Icon (der gedruckte Katzenkopf
+unter der Düse) ist in `QRXAppStore.c` (`icon_pawslic3.h`).
+
+| | |
+|---|---|
+| Datei | `pawslic3-2.9.7-qrx64-1.tar.xz`, 79.900.392 Bytes, installiert 468.803.505 Bytes |
+| SHA-256 | `1bec0c28e76e5beaed2de97fffb06c5845467eb3887214eec6027db4d40da0d3` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawslic3-2.9.7-1/pawslic3-2.9.7-qrx64-1.tar.xz` |
+| Inhalt | `pawslic3/`: `bin/PawSlic3`, `resources/` (Profile, Shader, Icons, Übersetzungen; Logo und Startbild von PawSlic3), `lib/fonts` (DejaVu), `share/ca-certificates`, Startskript `Start` (optional Modelle: `Execute APPS:pawslic3/Start Modell.stl`), `logo.png`, `NOTICE`, `LICENSES/` |
+
+`Start` setzt 16 MB Stack, legt Einstellungen und Profile nach `SYS:Home/.config/PawSlic3` (bleiben bei Update
+oder Entfernen erhalten) und startet PawSlic3. Neu bauen: `tools/pawslic3/build.sh`,
+`tools/pawslic3/package-appstore.sh OUT 1` (reproduzierbar), Katalogzeile mit `add-to-catalog.sh` (Spalte `m68k64`).
+
+Erster Start: Der Einrichtungsassistent fragt, ob die aktuellen Profile aus dem Netz geladen werden sollen; ohne
+Internet „Nein“, dann gelten die mitgelieferten Profile (104 Hersteller). `PAWSLIC3_SETUP_DOWNLOAD` (1/0) beantwortet
+die Frage vorab. Mit 2 Kernen braucht PawSlic3 den SMP-Kernelfix von AROS 64 (87ebaa4, `tools/armithlon/aros-qrx`,
+Abschnitt „SMP: per-core data in one instruction“): Mit dem AROS aus `prebuilt-toolchains` (4fab819) hing der Gast im
+Assistenten („ObtainSemaphore called in supervisor mode“) oder die Engine stürzte ab.
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawslic3-2.9.7-1` anlegen und genau diese Datei anhängen.
+Kein Produkt von Prusa Research; „PrusaSlicer“ und „Prusa“ sind Marken von Prusa Research a.s.

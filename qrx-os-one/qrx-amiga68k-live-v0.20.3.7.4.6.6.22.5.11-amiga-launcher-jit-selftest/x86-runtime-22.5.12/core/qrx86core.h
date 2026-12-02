@@ -140,6 +140,18 @@ struct x86cpu {
     uint32_t cur_eip;                    /* eip of the instruction being executed */
     jmp_buf *jb;
     struct x86jit *jit;                 /* owned; NEVER share in a CPU clone */
+    /* SIMD (qrx86simd.h): xmm[r][i] = bits 32i..32i+31 of XMMr, host byte order */
+#if defined(__GNUC__)
+    uint32_t xmm[8][4] __attribute__((aligned(16)));   /* aligned: the host JIT loads them as NEON q registers */
+#else
+    uint32_t xmm[8][4];
+#endif
+    uint32_t mmx[8][2];
+    uint32_t mxcsr;
+    int simd_live;                      /* an MMX/SSE instruction ran: the door carries the registers */
+    int cpu_level;                      /* CPUID: 0 = with SIMD (default), 1 = plain i686 (QRX86_CPU=i686) */
+    uint32_t yield_left;                /* without a door: instructions until yield_hook runs again */
+    int hostrun;                        /* QRX OS One 64: x86 code runs on the host (board service 17), nothing else */
 #ifdef QRX86_HOST_JIT
     uint32_t *xj_site;                  /* branch to link to the next block */
     int xj_abort;                       /* the block running may be stale */
@@ -150,6 +162,12 @@ struct x86cpu {
     uint32_t prof_sample_left, prof_pc_collisions;
     uint32_t prof_active_op,prof_operands[512][16];
 #endif
+    /* IN/OUT (Windows 95 lets programs reach the VGA ports): NULL = invalid opcode.
+     * Returns the value read for IN; size 8, 16 or 32. */
+    uint32_t (*io_hook)(x86cpu *c, int out, uint32_t port, uint32_t val, int size);
+    /* RDTSC: NULL = instructions x 4. qrx-win32 counts time instead (idle time included), so a
+     * program that measures its clock rate against a timer gets a real rate. */
+    uint64_t (*tsc_hook)(x86cpu *c);
 };
 
 /* --- setup / memory --- */
@@ -187,6 +205,8 @@ int      x86_door_enable(x86cpu *c);
 int      x86_door_call(x86cpu *c, uint32_t *block);
 /* Run until a hook sets c->stop, a fault happens or eip == stop_eip. Returns c->fault. */
 int      x86_run(x86cpu *c, uint32_t stop_eip);
+/* Set by a host JIT linked with the core: runs x86_run instead of the interpreter loop. */
+extern int (*x86_host_runner)(x86cpu *c, uint32_t stop_eip);
 int      x86_step(x86cpu *c);
 /* Call guest function addr(args...) from inside a hook.  ESP is restored
  * afterwards, so both cdecl and stdcall callees work.  Returns EAX; *ok = 0 on fault. */

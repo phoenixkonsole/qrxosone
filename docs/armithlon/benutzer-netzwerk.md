@@ -45,4 +45,9 @@ Stand 2026-11-17. Dieses Dokument gilt für QRX OS One 64 auf dem 68100EC64.
 - **Getestet:**
   - Tor: Eine HTTP-Abfrage aus dem Gast kam mit einer anderen IP als der des Macs an.
   - Sperre ohne qrxnetd: Weder Namensauflösung noch direkte IP-Verbindung kamen durch.
-  - **WireGuard ist ungetestet,** weil kein Server zur Verfügung stand.
+  - **WireGuard (29.11.2026):** Gegenstelle ist wireguard-go mit Userspace-Netzstack (`tools/armithlon/qrxnetd/tests/wgpeer`), also eine andere Implementierung als boringtun.
+    - `tests/wgtest.py` spricht SOCKS5 wie die Engine. Es prüft CONNECT per IP und per Name (DNS im Tunnel), RESOLVE, NXDOMAIN, einen geschlossenen Port, ein Ziel außerhalb des Tunnelnetzes, 1 MiB unverfälscht (etwa 10 MB/s), 16 gleichzeitige Verbindungen und dass UDP abgelehnt wird. Alles bestanden.
+    - Mit falschem Server-Schlüssel meldet qrxnetd nach 20 s einen Fehler, kein READY, der Gast bleibt ohne Netz.
+    - Im Gast lädt ThunderCat `http://test.qrx/` durch den Tunnel: Die Seite meldet die Tunneladresse 10.0.0.2. Alle DNS-Anfragen von Firefox kamen bei der Gegenstelle an, keine beim Host.
+    - Dabei gefunden: Socket-Deskriptoren lagen ab `0x40000`. Firefox 153 bricht bei Deskriptoren ab 65536 ab (`nsSocketTransportService`), ThunderCat hatte also überhaupt kein Netz. Sie liegen jetzt ab `0xF000`. Außerdem wiederholte qrxnetd eine DNS-Anfrage bei NXDOMAIN dreimal (6 s pro unbekanntem Namen), jetzt endet sie sofort.
+    - Nicht getestet: ein WireGuard-Server im Internet (Kernel-WireGuard, kommerzieller Anbieter) und IPv6 im Tunnel (qrxnetd kann nur IPv4). Der Schlüsselwechsel lief mit: Die Seite kam etwa 6 Minuten nach dem ersten Handshake, WireGuard verwirft Sitzungsschlüssel nach 3 Minuten.
