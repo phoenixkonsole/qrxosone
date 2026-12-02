@@ -674,7 +674,13 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
                                   : (struct IntuiMessage *)GetMsg(w->UserPort)) != NULL) {
             if (im->Class == IDCMP_MENUPICK && w->MenuStrip)
                 sync_menus(m, w->MenuStrip);   /* CHECKED and NextSelect */
-            deliver(m, o, im);
+            if (im->Class == IDCMP_RAWKEY) {
+                m->keys[im->Code & 0x7F] = !(im->Code & 0x80);
+                m->key_qual = im->Qualifier;
+                m->last_key = im->Code;
+            }
+            if (im->Class != IDCMP_RAWKEY || (RD32(o->guest + 82) & IDCMP_RAWKEY))
+                deliver(m, o, im);
             if (GadToolsBase)
                 GT_ReplyIMsg(im);
             else
@@ -710,10 +716,16 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
     return 1;
 }
 
+static struct Screen *saga_screen;   /* opened for a program that shows SAGA's picture without a screen */
+
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
     uint32_t i;
+    if (saga_screen) {
+        CloseScreen(saga_screen);
+        saga_screen = NULL;
+    }
     if (!g)
         return;
     /* windows first, then what they use: gadgets, screens, fonts */
@@ -870,6 +882,14 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
             break;
         }
     }
+    {   /* the host window always reports keys (the key state of lowlevel.library's GetKey and
+         * ReadJoyPort); the program gets RAWKEY only if it asked for it (see qrx_mos_gui_pump) */
+        uint32_t k;
+        for (k = 0; k < n && ht[k].ti_Tag != WA_IDCMP; k++)
+            ;
+        if (k == n) { ht[n].ti_Tag = WA_IDCMP; ht[n++].ti_Data = 0; }
+        ht[k].ti_Data |= IDCMP_RAWKEY;
+    }
     ht[n].ti_Tag = TAG_DONE;
     ht[n].ti_Data = 0;
     w = OpenWindowTagList(NULL, ht);
@@ -966,7 +986,7 @@ static uint32_t i_modifyidcmp(qrx_mos_t *m)
         o->b = new_guest_port(m);
         WR32(o->guest + 86, o->b);
     }
-    ModifyIDCMP((struct Window *)o->host, QRX_D(0));
+    ModifyIDCMP((struct Window *)o->host, QRX_D(0) | IDCMP_RAWKEY);
     WR32(o->guest + 82, QRX_D(0));
     return 1;
 }
@@ -2580,8 +2600,25 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
             scr = (struct Screen *)g->obj[i].host;
             break;
         }
-    if (!scr)
-        return;
+    if (!scr) {
+        /* no screen of its own (it took the display over, as maggie.library's samples do): a
+         * Vampire shows SAGA's picture all the same, so a screen of the Workbench's mode does */
+        if (!saga_screen) {
+            struct Screen *wb = LockPubScreen(NULL);
+            if (wb) {
+                ULONG id = GetVPModeID(&wb->ViewPort);
+                saga_screen = OpenScreenTags(NULL, SA_DisplayID, id, SA_Width, (ULONG)wb->Width,
+                                             SA_Height, (ULONG)wb->Height,
+                                             SA_Depth, GetBitMapAttr(wb->RastPort.BitMap, BMA_DEPTH),
+                                             SA_Quiet, TRUE, SA_ShowTitle, FALSE, SA_Type, CUSTOMSCREEN,
+                                             SA_Title, (IPTR)"SAGA", TAG_DONE);
+                UnlockPubScreen(NULL, wb);
+            }
+        }
+        scr = saga_screen;
+        if (!scr)
+            return;
+    }
     w = (uint32_t)scr->Width;
     h = (uint32_t)scr->Height;
     if (res && res < sizeof(saga_res) / sizeof(saga_res[0])) {

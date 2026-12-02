@@ -170,6 +170,17 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     o->in_vbl = 0;
 }
 
+/* the scheduler's idle loop (every 20 ms while all tasks wait): the interrupts are due then too,
+ * and their servers' Signal() is what the waiting tasks wait for (Dawson's Monster Smash waits
+ * for its lowlevel.library VBlank interrupt) */
+static int os3_idle(qrx_mos_t *m)
+{
+    os3_t *o = (os3_t *)m->cpu68;
+    uint64_t before = o->vbl_last;
+    vbl_run(m, o);
+    return o->vbl_last != before;
+}
+
 static void chipset_tick(qrx_mos_t *m, os3_t *o)
 {
     uint64_t t = now_us() - o->chip_t0;
@@ -844,6 +855,31 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
+    if (!strcmp(m->libs[libi].def->name, "lowlevel.library") && (lvo == -108 || lvo == -114)) {
+        /* AddVBlankInt(A0 routine, A1 data): the routine runs with the vertical blank servers
+         * (A1 = data), its handle an Interrupt structure; RemVBlankInt(A1 handle) */
+        os3_t *o = (os3_t *)m->cpu68;
+        unsigned i;
+        if (lvo == -108) {
+            uint32_t is = o->nvbl < 16u ? qrx_mos_alloc(m, 22, 1u << 16) : 0;
+            if (is) {
+                qrx_mos_wr32(m, is + 14u, s->gpr[QRX_M68_A(1)]);
+                qrx_mos_wr32(m, is + 18u, s->gpr[QRX_M68_A(0)]);
+                o->vbl[o->nvbl++] = is;
+            }
+            *r = is;
+        } else {
+            uint32_t is = s->gpr[QRX_M68_A(1)];
+            for (i = 0; i < o->nvbl; i++)
+                if (o->vbl[i] == is) {
+                    o->vbl[i] = o->vbl[--o->nvbl];
+                    qrx_mos_dealloc(m, is);
+                    break;
+                }
+            *r = 0;
+        }
+        return 1;
+    }
     if (libi == LIB_EXEC) {
         switch (lvo) {
         case -120:     /* Disable */
@@ -1093,6 +1129,9 @@ int qrx_os3_init(qrx_mos_t *m)
     qrx_os3_bridge_init(m);
     chipset_init(m, o);
     exec_stubs(m);
+    qrx_os3_maggie_reset();
+    if (!m->idle_pump)
+        m->idle_pump = os3_idle;
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
         qrx_os3_math_init(m);
     {
