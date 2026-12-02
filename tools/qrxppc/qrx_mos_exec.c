@@ -1539,6 +1539,17 @@ static uint32_t f_opendevice(qrx_mos_t *m)
         qrx_mos_wr8(m, io + 31, 0);
         return 0;
     }
+    {
+        /* a device that is a library of the HLE (QRXOS3's console.device for RawKeyConvert) */
+        uint32_t base = qrx_mos_find_lib(m, name, 0);
+        size_t nl = strlen(name);
+        if (base && nl > 7 && !strcmp(name + nl - 7, ".device")) {
+            WR32(io + 20, base);
+            WR32(io + 24, QRX_D(0));
+            qrx_mos_wr8(m, io + 31, 0);
+            return 0;
+        }
+    }
     qrx_mos_log(m, "OpenDevice(\"%s\", %u): not available in QRXMorphOS", name,
                 QRX_D(0));
     qrx_mos_wr8(m, io + 31, (uint8_t)-1);

@@ -2173,6 +2173,11 @@ static int exec_loop(qrx_mos_t *m)
             } else {
                 uint32_t li = (pc >> 16) & 0x0FFFu;
                 uint32_t lvo = pc & 0xFFFFu;
+                if (li == QRX_MOS_BOOPSI_LIB && m->cpu68_run) {
+                    /* QRXOS3: a 68k hook call of a Zune class proxy (A0 class, A2 object, A1 message) */
+                    r = qrx_mos_boopsi_dispatch(m, QRX_A(0), QRX_A(2), QRX_A(1));
+                    goto dispatched;
+                }
                 if (li == QRX_MOS_BOOPSI_LIB) {
                     /* h_SubEntry called directly as PPC code */
                     r = qrx_mos_boopsi_dispatch(m, m->ppc.cpu.gpr[3], m->ppc.cpu.gpr[4],
