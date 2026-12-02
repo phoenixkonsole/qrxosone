@@ -113,7 +113,7 @@ static void wait_sig(qrx_mos_t *m, uint64_t until)
 
 static uint32_t main_call(qrx_mos_t *m, qrx_os4_t *o, const char *fn)
 {
-#define IS(x) (!strcmp(fn, x))
+#define IS(x) (fn[0] == (x)[0] && fn[1] == (x)[1] && !strcmp(fn, x))   /* (two characters first: cheap) */
     (void)o;
     if (IS("pthread_create")) {
         /* (thread *, attr, start, arg) */

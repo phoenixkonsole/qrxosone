@@ -901,7 +901,7 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
 
 int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r)
 {
-#define IS(x) (!strcmp(name, x))
+#define IS(x) (name[0] == (x)[0] && name[1] == (x)[1] && !strcmp(name, x))   /* (two characters first: cheap) */
 #ifdef __AROS__
     if (mui_intuition(m, name, r))
         return 1;
