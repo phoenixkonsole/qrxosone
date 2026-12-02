@@ -1347,6 +1347,10 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
         int was = m->trace;
         if (!was && m->tracelib[0] && strstr(m->tracelib, lib->def->name))
             m->trace = 1;
+        if (!was && m->trace_left > 0 && m->cur == m->trace_task) {
+            m->trace = 1;
+            m->trace_left--;
+        }
         if (m->trace && f->sysv)
             qrx_mos_log(m, "%s/%s (SysV) r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x",
                         lib->def->name, f->name, QRX_R(4), QRX_R(5), QRX_R(6), QRX_R(7), QRX_R(8));

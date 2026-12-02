@@ -134,9 +134,11 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
     if (t - o->chip_last < 20000u)
         return;
     o->chip_last = t;
+    /* SAGA's write-only registers read back at $DFE000 (programs save GFXMODE and the pointer so) */
+    memcpy(m->mem + 0xDFE000u, m->mem + 0xDFF000u, 0x200u);
     fb = qrx_mos_rd32(m, 0xDFF1ECu);
     if (fb)
-        qrx_mos_gui_saga(m, fb, qrx_mos_rd16(m, 0xDFF1F4u) & 0xFFu);
+        qrx_mos_gui_saga(m, fb, qrx_mos_rd16(m, 0xDFF1F4u), (int16_t)qrx_mos_rd16(m, 0xDFF1E6u));
 }
 
 
