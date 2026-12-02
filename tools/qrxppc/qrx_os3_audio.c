@@ -36,6 +36,7 @@ typedef struct {
 
 static chan ch[16];
 static uint16_t dmacon = 0x0200, dmacon2;   /* DMAEN is on, as the system leaves it */
+static uint16_t intena = 0x4000, aud_req;   /* INTENA (INTEN on); AUD0-3 interrupts raised, not yet run */
 static uint64_t last_us;
 
 static uint64_t now_us(void)
@@ -68,6 +69,8 @@ static void load(qrx_mos_t *m, unsigned n)
         c->len_bytes = (len ? len : 65536u) * 2u;
     }
     c->frac = 0;
+    if (n < 4)
+        aud_req |= (uint16_t)(1u << n);         /* Paula asks for the next buffer when it latches one */
     {
         static int dbg = -1;
         static unsigned cnt;
@@ -100,6 +103,21 @@ void qrx_os3_audio_regs(qrx_mos_t *m)
     if (w) {
         dmacon = (w & 0x8000u) ? (uint16_t)(dmacon | (w & 0x7FFFu)) : (uint16_t)(dmacon & ~w);
         qrx_mos_wr16(m, 0xDFF096u, 0);
+    }
+    {
+        /* INTENA ($DFF09A) and INTREQ ($DFF09C): set/clear words as DMACON; INTENAR/INTREQR read them */
+        uint16_t ie = qrx_mos_rd16(m, 0xDFF09Au), ir = qrx_mos_rd16(m, 0xDFF09Cu);
+        if (ie) {
+            intena = (ie & 0x8000u) ? (uint16_t)(intena | (ie & 0x7FFFu)) : (uint16_t)(intena & ~ie);
+            qrx_mos_wr16(m, 0xDFF09Au, 0);
+        }
+        if (ir) {
+            if (!(ir & 0x8000u))
+                aud_req &= (uint16_t)~((ir >> 7) & 0xFu);
+            qrx_mos_wr16(m, 0xDFF09Cu, 0);
+        }
+        qrx_mos_wr16(m, 0xDFF01Cu, intena);
+        qrx_mos_wr16(m, 0xDFF01Eu, (uint16_t)(aud_req << 7));
     }
     if (w2) {
         dmacon2 = (w2 & 0x8000u) ? (uint16_t)(dmacon2 | (w2 & 0x7FFFu)) : (uint16_t)(dmacon2 & ~w2);
@@ -234,4 +252,50 @@ void qrx_os3_audio_tick(qrx_mos_t *m)
             buf[i] = (uint32_t)(uint16_t)clip(acc[2 * i]) << 16 | (uint16_t)clip(acc[2 * i + 1]);
     }
     qrx_mos_ahi_raw_push(buf, want);
+}
+
+/* the audio interrupts (AUD0-3) that are raised and enabled, taken: the caller runs their handlers
+ * (SetIntVector, qrx_os3.c) with INTREQ's bit in D1 */
+unsigned qrx_os3_audio_irq(void)
+{
+    unsigned b = (intena & 0x4000u) ? (unsigned)(aud_req & (intena >> 7) & 0xFu) : 0u;
+    aud_req &= (uint16_t)~b;
+    return b;
+}
+
+/* audio.device's CMD_WRITE (struct IOAudio: ioa_Data 34, ioa_Length 38, ioa_Period 42, ioa_Volume 44,
+ * ioa_Cycles 46) on the channels in io_Unit, as the device does it: Paula's registers and DMA. With
+ * ioa_Cycles 0 the sample loops until AbortIO (GLQuake's sound: a ring it tracks by the channel's
+ * interrupt); returns 1 then (the request stays in progress), 0 when the request is done.
+ * abort: AbortIO or CMD_FLUSH/ADCMD_FINISH/CMD_RESET, the channels stop. */
+int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort)
+{
+    uint32_t unit = qrx_mos_rd32(m, io + 24) & 0xFu, data = qrx_mos_rd32(m, io + 34), len = qrx_mos_rd32(m, io + 38);
+    uint16_t cmd = qrx_mos_rd16(m, io + 28), per = qrx_mos_rd16(m, io + 42), vol = qrx_mos_rd16(m, io + 44);
+    uint16_t cycles = qrx_mos_rd16(m, io + 46);
+    uint8_t flags = qrx_mos_rd8(m, io + 30);
+    unsigned n;
+    if (abort || cmd == 1 || cmd == 4 || cmd == 8 || cmd == 9) {   /* RESET, FLUSH, ADCMD_FINISH, STOP */
+        if (unit) {
+            qrx_mos_wr16(m, 0xDFF096u, (uint16_t)unit);
+            qrx_os3_audio_regs(m);
+        }
+        return 0;
+    }
+    if (cmd != 3 || !unit || !data || len < 2)       /* CMD_WRITE */
+        return 0;
+    for (n = 0; n < 4; n++)
+        if (unit & (1u << n)) {
+            uint32_t r = 0xDFF0A0u + 16u * n;
+            qrx_mos_wr32(m, r, data);
+            qrx_mos_wr16(m, r + 4, (uint16_t)(len / 2u));
+            if (flags & 0x10u) {                    /* ADIOF_PERVOL */
+                qrx_mos_wr16(m, r + 6, per);
+                qrx_mos_wr16(m, r + 8, vol);
+            }
+            qrx_mos_wr32(m, 0xDFF400u + 16u * n, 0);   /* Paula's voice, not Arne's */
+        }
+    qrx_mos_wr16(m, 0xDFF096u, (uint16_t)(0x8200u | unit));
+    qrx_os3_audio_regs(m);
+    return cycles == 0;
 }

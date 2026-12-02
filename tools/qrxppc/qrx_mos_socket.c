@@ -969,6 +969,20 @@ static uint32_t s_gethostbyname(qrx_mos_t *m)
         return 0;
     qrx_mos_str(m, A(0), name, sizeof(name));
     he = gethostbyname(name);
+    if ((!he || he->h_addrtype != AF_INET) && (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost"))) {
+        /* the machine's own name (gethostname), which no name server knows: the loopback
+         * address, as /etc/hosts gives it (GLQuake's NET_Init looks itself up so) */
+        static char lo_addr[4] = { 127, 0, 0, 1 }, *lo_list[2] = { lo_addr, NULL }, *no_alias[1] = { NULL };
+        static char lo_name[16];
+        static struct hostent lo;
+        snprintf(lo_name, sizeof(lo_name), "%s", name);
+        lo.h_name = lo_name;
+        lo.h_aliases = no_alias;
+        lo.h_addrtype = AF_INET;
+        lo.h_length = 4;
+        lo.h_addr_list = lo_list;
+        he = &lo;
+    }
     if (!he || he->h_addrtype != AF_INET) {
         s->herrno = 1;   /* HOST_NOT_FOUND */
         return 0;

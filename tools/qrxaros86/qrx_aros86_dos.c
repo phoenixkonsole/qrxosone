@@ -611,6 +611,14 @@ static uint64_t d_freeargs(qa_ctx *q)
     return 0;
 }
 
+static uint64_t d_setvbuf(qa_ctx *q) { (void)q; return 0; }   /* the host streams buffer themselves */
+static uint64_t d_setconsoletask(qa_ctx *q)
+{
+    uint64_t old = qa_rdptr(q, q->process + L->Process_pr_ConsoleTask);
+    qa_wrptr(q, q->process + L->Process_pr_ConsoleTask, A(0));
+    return old;
+}
+
 static const qa_func dos_funcs[] = {
     { -30, "Open", d_open }, { -36, "Close", d_close }, { -42, "Read", d_read }, { -48, "Write", d_write },
     { -54, "Input", d_input }, { -60, "Output", d_output }, { -66, "Seek", d_seek }, { -72, "DeleteFile", d_deletefile },
@@ -622,9 +630,9 @@ static const qa_func dos_funcs[] = {
     { -294, "SelectInput", d_selectinput }, { -300, "SelectOutput", d_selectoutput },
     { -306, "FGetC", d_fgetc }, { -312, "FPutC", d_fputc }, { -318, "UnGetC", d_ungetc },
     { -324, "FRead", d_fread }, { -330, "FWrite", d_fwrite }, { -336, "FGets", d_fgets }, { -342, "FPuts", d_fputs },
-    { -354, "VFPrintf", d_vfprintf }, { -360, "Flush", d_flush }, { -390, "ExamineFH", d_examinefh },
+    { -354, "VFPrintf", d_vfprintf }, { -360, "Flush", d_flush }, { -366, "SetVBuf", d_setvbuf }, { -390, "ExamineFH", d_examinefh },
     { -402, "NameFromLock", d_namefromlock }, { -462, "SetIoErr", d_setioerr }, { -474, "PrintFault", d_printfault },
-    { -492, "Cli", d_cli }, { -564, "GetCurrentDirName", d_getcurrentdirname }, { -576, "GetProgramName", d_getprogramname },
+    { -492, "Cli", d_cli }, { -516, "SetConsoleTask", d_setconsoletask }, { -564, "GetCurrentDirName", d_getcurrentdirname }, { -576, "GetProgramName", d_getprogramname },
     { -798, "ReadArgs", d_readargs }, { -858, "FreeArgs", d_freeargs },
     { -870, "FilePart", d_filepart }, { -876, "PathPart", d_pathpart }, { -882, "AddPart", d_addpart },
     { -900, "SetVar", d_setvar }, { -906, "GetVar", d_getvar }, { -912, "DeleteVar", d_deletevar },
