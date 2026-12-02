@@ -726,6 +726,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
             reached_magic(m, (uint32_t)c->fault_addr);
             return QRX_PPC_FAULT;
         }
+        if (getenv("QRX_OS3_FAULTDUMP")) {
+            /* the registers and the code around pc, for a disassembler */
+            uint32_t i, pc = (uint32_t)c->fault_pc;
+            char hex[3 * 64 + 1];
+            for (i = 0; i < 8; i++)
+                qrx_mos_log(m, "68k fault: D%u %08x  A%u %08x", i, (uint32_t)c->d[i], i, (uint32_t)c->a[i]);
+            for (i = 0; i < 64; i++)
+                snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 32u + i));
+            qrx_mos_log(m, "68k fault: code at 0x%08x: %s", pc - 32u, hex);
+        }
         qrx_mos_stop(m, "68k: bus fault at 0x%08x, pc 0x%08x (D0 %08x A0 %08x A1 %08x A7 %08x)",
                      (uint32_t)c->fault_addr, (uint32_t)c->fault_pc, (uint32_t)c->d[0],
                      (uint32_t)c->a[0], (uint32_t)c->a[1], (uint32_t)c->a[7]);
@@ -996,6 +1006,10 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
             return 1;
         }
+        case -84:      /* MakeLibrary(A0 vectors, A1 structure, A2 init, D0 dataSize, D1 segList) */
+            *r = qrx_os3_makelibrary(m, s->gpr[QRX_M68_A(0)], s->gpr[QRX_M68_A(1)], s->gpr[QRX_M68_A(2)],
+                                     s->gpr[QRX_M68_D(0)], s->gpr[QRX_M68_D(1)]);
+            return 1;
         case -552:     /* OpenLibrary(A1 name, D0 version) */
         case -408: {   /* OldOpenLibrary(A1 name) */
             char name[128];

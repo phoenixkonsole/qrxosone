@@ -76,6 +76,16 @@ if [ -n "${QRX_AMISSL:-}" ] && [ -d "$QRX_AMISSL/Certs" ]; then
     cp -R "$QRX_AMISSL/Certs/." "$T/AmiSSL/Certs/"
     [ -d "$QRX_AMISSL/Libs" ] && cp -R "$QRX_AMISSL/Libs/." "$T/Libs/"
 fi
+# AmiSSL for AmigaOS 3.x programs (QRXOS3): QRX_AMISSL68, if set, is a drawer with the 68k
+# libraries as AmiSSL's OS3 archives have them (amisslmaster.library, AmiSSL/amissl_v*.library) and
+# Certs; the libraries go to SYS:Libs68k (QRXOS3 looks there before LIBS:, where QRXOS4's PowerPC
+# AmiSSL has the same names), the certificates to AmiSSL:Certs
+if [ -n "${QRX_AMISSL68:-}" ] && [ -f "$QRX_AMISSL68/amisslmaster.library" ]; then
+    mkdir -p "$T/Libs68k/AmiSSL" "$T/AmiSSL/Certs"
+    cp "$QRX_AMISSL68/amisslmaster.library" "$T/Libs68k/"
+    cp "$QRX_AMISSL68"/AmiSSL/*.library "$T/Libs68k/AmiSSL/"
+    [ -d "$QRX_AMISSL68/Certs" ] && cp -R "$QRX_AMISSL68/Certs/." "$T/AmiSSL/Certs/"
+fi
 [ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
