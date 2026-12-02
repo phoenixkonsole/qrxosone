@@ -1277,6 +1277,222 @@ static uint32_t budget_refill(x64cpu *c)
     c->left = c->lbase = (uint32_t)n;
     return c->left;
 }
+#ifdef QRX_X64_SHADOW
+/* QRX_X64_SHADOW (build option, x86-64 hosts, a debugging aid): every SSE instruction with register
+ * operands only (ModRM mod 3, no MMX, no memory, no branches) also runs natively on the host with the
+ * same registers, flags and MXCSR, and the results are compared with the core's. The first
+ * differences of each instruction form are logged (stderr): the bytes, the inputs and both results.
+ * The state block: r[16] at 0, rflags at 128, mxcsr at 136, the host's mxcsr at 140, xmm at 144. */
+#include <stdio.h>
+#include <sys/mman.h>
+typedef struct { uint64_t r[16]; uint64_t fl; uint32_t mx, hmx; uint32_t x[16][4]; } shadow_st;
+__asm__(".text\n.globl qrx_shadow_tpl\nqrx_shadow_tpl:\n"
+"    push %rbx\n push %rbp\n push %r12\n push %r13\n push %r14\n push %r15\n push %rdi\n"
+"    stmxcsr 140(%rdi)\n ldmxcsr 136(%rdi)\n"
+"    movdqu 144(%rdi), %xmm0\n"
+"    movdqu 160(%rdi), %xmm1\n"
+"    movdqu 176(%rdi), %xmm2\n"
+"    movdqu 192(%rdi), %xmm3\n"
+"    movdqu 208(%rdi), %xmm4\n"
+"    movdqu 224(%rdi), %xmm5\n"
+"    movdqu 240(%rdi), %xmm6\n"
+"    movdqu 256(%rdi), %xmm7\n"
+"    movdqu 272(%rdi), %xmm8\n"
+"    movdqu 288(%rdi), %xmm9\n"
+"    movdqu 304(%rdi), %xmm10\n"
+"    movdqu 320(%rdi), %xmm11\n"
+"    movdqu 336(%rdi), %xmm12\n"
+"    movdqu 352(%rdi), %xmm13\n"
+"    movdqu 368(%rdi), %xmm14\n"
+"    movdqu 384(%rdi), %xmm15\n"
+"    pushq 128(%rdi)\n popfq\n"
+"    movq 8(%rdi), %rcx\n"
+"    movq 16(%rdi), %rdx\n"
+"    movq 24(%rdi), %rbx\n"
+"    movq 40(%rdi), %rbp\n"
+"    movq 48(%rdi), %rsi\n"
+"    movq 64(%rdi), %r8\n"
+"    movq 72(%rdi), %r9\n"
+"    movq 80(%rdi), %r10\n"
+"    movq 88(%rdi), %r11\n"
+"    movq 96(%rdi), %r12\n"
+"    movq 104(%rdi), %r13\n"
+"    movq 112(%rdi), %r14\n"
+"    movq 120(%rdi), %r15\n"
+"    movq 0(%rdi), %rax\n"
+"    movq 56(%rdi), %rdi\n"
+".globl qrx_shadow_tpl_insn\nqrx_shadow_tpl_insn:\n"
+"    .fill 16, 1, 0x90\n"
+"    push %rax\n movq 8(%rsp), %rax\n"
+"    movq %rcx, 8(%rax)\n"
+"    movq %rdx, 16(%rax)\n"
+"    movq %rbx, 24(%rax)\n"
+"    movq %rbp, 40(%rax)\n"
+"    movq %rsi, 48(%rax)\n"
+"    movq %rdi, 56(%rax)\n"
+"    movq %r8, 64(%rax)\n"
+"    movq %r9, 72(%rax)\n"
+"    movq %r10, 80(%rax)\n"
+"    movq %r11, 88(%rax)\n"
+"    movq %r12, 96(%rax)\n"
+"    movq %r13, 104(%rax)\n"
+"    movq %r14, 112(%rax)\n"
+"    movq %r15, 120(%rax)\n"
+"    popq 0(%rax)\n pushfq\n popq 128(%rax)\n"
+"    movdqu %xmm0, 144(%rax)\n"
+"    movdqu %xmm1, 160(%rax)\n"
+"    movdqu %xmm2, 176(%rax)\n"
+"    movdqu %xmm3, 192(%rax)\n"
+"    movdqu %xmm4, 208(%rax)\n"
+"    movdqu %xmm5, 224(%rax)\n"
+"    movdqu %xmm6, 240(%rax)\n"
+"    movdqu %xmm7, 256(%rax)\n"
+"    movdqu %xmm8, 272(%rax)\n"
+"    movdqu %xmm9, 288(%rax)\n"
+"    movdqu %xmm10, 304(%rax)\n"
+"    movdqu %xmm11, 320(%rax)\n"
+"    movdqu %xmm12, 336(%rax)\n"
+"    movdqu %xmm13, 352(%rax)\n"
+"    movdqu %xmm14, 368(%rax)\n"
+"    movdqu %xmm15, 384(%rax)\n"
+"    stmxcsr 136(%rax)\n ldmxcsr 140(%rax)\n cld\n"
+"    pop %rdi\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbp\n pop %rbx\n ret\n"
+".globl qrx_shadow_tpl_end\nqrx_shadow_tpl_end:\n");
+extern const uint8_t qrx_shadow_tpl[], qrx_shadow_tpl_insn[], qrx_shadow_tpl_end[];
+static uint8_t *g_shadow_code;
+static size_t g_shadow_at;
+typedef struct { uint32_t key, n, bad; } shadow_form;
+static shadow_form g_shadow_forms[8192];
+/* the form of the instruction at eip if shadowing it is safe; 0 if not */
+static uint32_t shadow_key(const uint8_t *b, int *mmx)
+{
+    unsigned i = 0, pf = 0, w = 0, op, map = 1, modrm, rex = 0;
+    for (; i < 6; i++) { if (b[i] == 0x66) pf |= 1; else if (b[i] == 0xF2) pf |= 2; else if (b[i] == 0xF3) pf |= 4; else break; }
+    if (b[i] == 0xF0 || b[i] == 0x2E || b[i] == 0x3E || b[i] == 0x26 || b[i] == 0x36 || b[i] == 0x64 || b[i] == 0x65 || b[i] == 0x67) return 0;
+    if ((b[i] & 0xF0) == 0x40) { rex = b[i]; w = b[i] >> 3 & 1; i++; }
+    if (b[i++] != 0x0F) return 0;
+    op = b[i++];
+    if (op == 0x38 || op == 0x3A) { map = op == 0x38 ? 2 : 3; op = b[i++]; }
+    modrm = b[i];
+    if ((modrm >> 6) != 3) return 0;
+    if (map == 1) {
+        int sse = (op >= 0x10 && op <= 0x17) || (op >= 0x28 && op <= 0x2F) || (op >= 0x50 && op <= 0x7F) || op == 0xC2 || (op >= 0xC4 && op <= 0xC6) || (op >= 0xD0 && op <= 0xFE);
+        if (!sse || op == 0x77 || op == 0xF7) return 0;                 /* emms, maskmov (memory) */
+        *mmx = !pf && ((op >= 0x60 && op <= 0x7F) || op >= 0xD0 || op == 0xC4 || op == 0xC5 || op == 0x2A || op == 0x2C || op == 0x2D);
+        if (op == 0x2A || op == 0x2C || op == 0x2D) *mmx = pf <= 1;        /* cvtpi2ps/pd, cvt(t)ps2pi/pd2pi use MMX */
+        if (op == 0x52 || op == 0x53) return 0;                            /* rcp/rsqrt: approximations, CPUs differ */
+        if (pf && (op == 0xD6) && pf == 4) *mmx = 1;                      /* movq2dq */
+        if (pf == 2 && op == 0xD6) *mmx = 1;                               /* movdq2q */
+    } else *mmx = !pf;
+    if (*mmx) return 0;
+    if (map == 1) {                                                        /* a general register operand must not be rsp (the host's here) */
+        unsigned g = 99;
+        if (op == 0x50 || op == 0x2C || op == 0x2D || op == 0xC5 || op == 0xD7) g = ((modrm >> 3) & 7) | (rex & 4 ? 8 : 0);
+        if (op == 0x2A || op == 0x6E || (op == 0x7E && pf != 4) || op == 0xC4) g = (modrm & 7) | (rex & 1 ? 8 : 0);
+        if (g == 4) return 0;
+    }                                                                      /* 0F 38 / 0F 3A (SSSE3): no general registers */
+    return (uint32_t)pf << 24 | (uint32_t)w << 23 | (uint32_t)map << 20 | op << 8 | ((modrm >> 3) & 7) << 1 | 1;
+}
+static void shadow_check(x64cpu *c, const uint8_t *b, unsigned len, uint32_t key, const shadow_st *in)
+{
+    shadow_st nat = *in, emu;
+    unsigned h = (key * 2654435761u) >> 19, k, i;
+    shadow_form *f;
+    while (g_shadow_forms[h].n && g_shadow_forms[h].key != key) h = (h + 1) & 8191;
+    f = &g_shadow_forms[h]; f->key = key; f->n++;
+    if (f->n > 2000 && (f->n & 255)) return;                              /* sample later on */
+    if (!g_shadow_code) {
+        size_t tl = (size_t)(qrx_shadow_tpl_end - qrx_shadow_tpl);
+        g_shadow_code = mmap(NULL, 65536, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (g_shadow_code == MAP_FAILED) { g_shadow_code = NULL; return; }
+        memcpy(g_shadow_code, qrx_shadow_tpl, tl);
+        g_shadow_at = (size_t)(qrx_shadow_tpl_insn - qrx_shadow_tpl);
+    }
+    /* the instruction must not name rsp (ModRM reg or rm 4 without REX.R/B): it is the host's here */
+    memset(g_shadow_code + g_shadow_at, 0x90, 16);
+    memcpy(g_shadow_code + g_shadow_at, b, len);
+    __builtin___clear_cache((char *)g_shadow_code, (char *)g_shadow_code + 4096);
+    ((void (*)(shadow_st *))g_shadow_code)(&nat);
+    memset(&emu, 0, sizeof emu);
+    memcpy(emu.r, c->r, sizeof emu.r); emu.fl = x64_get_flags(c); emu.mx = c->mxcsr; memcpy(emu.x, c->xmm, sizeof emu.x);
+    {   int bad = 0;
+        for (k = 0; k < 16; k++) if (k != 4 && nat.r[k] != emu.r[k]) bad = 1;
+        if ((nat.fl ^ emu.fl) & 0x8D5) bad = 1;
+        for (k = 0; k < 16; k++) if (memcmp(nat.x[k], emu.x[k], 16)) bad = 1;
+        if ((nat.mx ^ emu.mx) & ~0x3Fu) bad = 1;
+        if (!bad || f->bad >= 3) return;
+        f->bad++;
+        fprintf(stderr, "[qrx-x64 shadow] form %08x differs:", key);
+        for (i = 0; i < len; i++) fprintf(stderr, " %02x", b[i]);
+        fprintf(stderr, "  (mxcsr in %08x)\n", in->mx);
+        for (k = 0; k < 16; k++) {
+            if (k != 4 && nat.r[k] != emu.r[k]) fprintf(stderr, "   r%u in %016llx native %016llx core %016llx\n", k, (unsigned long long)in->r[k], (unsigned long long)nat.r[k], (unsigned long long)emu.r[k]);
+            if (memcmp(nat.x[k], emu.x[k], 16)) fprintf(stderr, "   xmm%u in %08x%08x%08x%08x native %08x%08x%08x%08x core %08x%08x%08x%08x\n", k,
+                in->x[k][3], in->x[k][2], in->x[k][1], in->x[k][0], nat.x[k][3], nat.x[k][2], nat.x[k][1], nat.x[k][0], emu.x[k][3], emu.x[k][2], emu.x[k][1], emu.x[k][0]);
+        }
+        if ((nat.fl ^ emu.fl) & 0x8D5) fprintf(stderr, "   flags in %llx native %llx core %llx\n", (unsigned long long)in->fl, (unsigned long long)nat.fl, (unsigned long long)emu.fl);
+        if ((nat.mx ^ emu.mx) & ~0x3Fu) fprintf(stderr, "   mxcsr native %x core %x\n", nat.mx, emu.mx);
+    }
+}
+#define SHADOW_PRE(c) uint8_t sh_b[16]; uint32_t sh_key = 0; uint64_t sh_eip = c->eip; shadow_st sh_in; int sh_mmx = 0; \
+    if (x64_read_mem(c, c->eip, sh_b, 16) && (sh_key = shadow_key(sh_b, &sh_mmx)) != 0) { \
+        memcpy(sh_in.r, c->r, sizeof sh_in.r); sh_in.fl = (x64_get_flags(c) & 0x8D5) | 2; sh_in.mx = c->mxcsr; memcpy(sh_in.x, c->xmm, sizeof sh_in.x); }
+#define SHADOW_POST(c) if (sh_key && !c->fault && c->eip > sh_eip && c->eip - sh_eip <= 15) shadow_check(c, sh_b, (unsigned)(c->eip - sh_eip), sh_key, &sh_in)
+#else
+#define SHADOW_PRE(c) ((void)0)
+#define SHADOW_POST(c) ((void)0)
+#endif
+#ifdef QRX_X64_OPSTAT
+/* QRX_X64_OPSTAT (build option, a debugging aid): which instruction forms ran, counted by prefixes
+ * (66 F2 F3, REX.W), opcode (0F, 0F 38, 0F 3A maps), ModRM register field and register/memory
+ * operand. Written at exit to $QRX_X64_OPSTAT_FILE, one line per form with an example's bytes. */
+#include <stdio.h>
+#include <signal.h>
+#include <unistd.h>
+typedef struct { uint32_t key; uint64_t n; uint8_t ex[16]; } opstat_t;
+static opstat_t g_opstat[65536];
+static void opstat_dump(void)
+{
+    const char *f = getenv("QRX_X64_OPSTAT_FILE");
+    FILE *o = f ? fopen(f, "w") : NULL;
+    unsigned i, k;
+    if (!o) return;
+    for (i = 0; i < 65536; i++) if (g_opstat[i].n) {
+        fprintf(o, "%08x %llu", g_opstat[i].key, (unsigned long long)g_opstat[i].n);
+        for (k = 0; k < 15; k++) fprintf(o, " %02x", g_opstat[i].ex[k]);
+        fputc('\n', o);
+    }
+    fclose(o);
+}
+static void opstat_sig(int sig) { (void)sig; opstat_dump(); _exit(130); }
+static void opstat_note(x64cpu *c)
+{
+    static int init;
+    uint8_t b[16];
+    unsigned i = 0, pf = 0, w = 0, map = 0, op, modrm = 0, h;
+    uint32_t key;
+    if (!init) { init = 1; atexit(opstat_dump); signal(SIGINT, opstat_sig); signal(SIGTERM, opstat_sig); }
+    if (!x64_read_mem(c, c->eip, b, 16)) return;
+    for (; i < 14; i++) {
+        if (b[i] == 0x66) pf |= 1; else if (b[i] == 0xF2) pf |= 2; else if (b[i] == 0xF3) pf |= 4;
+        else if (b[i] == 0xF0 || b[i] == 0x2E || b[i] == 0x3E || b[i] == 0x26 || b[i] == 0x36 || b[i] == 0x64 || b[i] == 0x65 || b[i] == 0x67) ;
+        else break;
+    }
+    if ((b[i] & 0xF0) == 0x40) { w = (b[i] >> 3) & 1; i++; }
+    op = b[i++];
+    if (op == 0x0F) { op = b[i++]; map = 1; if (op == 0x38 || op == 0x3A) { map = op == 0x38 ? 2 : 3; op = b[i++]; } }
+    if (!map) return;                                          /* only the 0F maps (SIMD and system) */
+    modrm = b[i];
+    key = (uint32_t)pf << 24 | (uint32_t)w << 23 | (uint32_t)map << 20 | op << 8 | ((modrm >> 3) & 7) << 1 | ((modrm >> 6) == 3);
+    h = (key * 2654435761u) >> 16;
+    while (g_opstat[h].n && g_opstat[h].key != key) h = (h + 1) & 65535;
+    if (!g_opstat[h].n) { g_opstat[h].key = key; memcpy(g_opstat[h].ex, b, 16); }
+    g_opstat[h].n++;
+}
+#define OPSTAT(c) opstat_note(c)
+#else
+#define OPSTAT(c) ((void)0)
+#endif
 static int run_loop(x64cpu *c, uint64_t stop, int single)
 {
     jmp_buf jb, *old = c->jb;
@@ -1292,7 +1508,10 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
         while (c->eip != stop) {
             if (!c->left && !budget_refill(c)) FAULT(c, X86_FAULT_BUDGET, c->eip, "instruction budget exhausted");
             c->left--;
-            exec_one(c);
+            OPSTAT(c);
+            {   SHADOW_PRE(c);
+                exec_one(c);
+                SHADOW_POST(c); }
         }
     }
     c->jb = old;

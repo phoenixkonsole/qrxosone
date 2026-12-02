@@ -592,6 +592,111 @@ static int cs_encode(int cs, uint32_t c, uint8_t *p, size_t n)
     }
 }
 
+
+/* ---- sockets: bsdsocket's errno (BSD numbers) in newlib's */
+static uint8_t o_sock[1024], o_sock_nb[1024];
+
+static uint32_t sock_errno(uint32_t e)
+{
+    static const uint16_t map[][2] = { { 35, 11 }, { 36, 119 }, { 37, 120 }, { 38, 108 }, { 39, 121 },
+                                       { 40, 122 }, { 41, 107 }, { 42, 109 }, { 43, 123 }, { 45, 95 },
+                                       { 47, 106 }, { 48, 112 }, { 49, 125 }, { 50, 115 }, { 51, 114 },
+                                       { 53, 113 }, { 54, 104 }, { 55, 105 }, { 56, 127 }, { 57, 128 },
+                                       { 60, 116 }, { 61, 111 }, { 64, 117 }, { 65, 118 } };
+    unsigned i;
+    for (i = 0; i < sizeof(map) / sizeof(map[0]); i++)
+        if (map[i][0] == e)
+            return map[i][1];
+    return e;
+}
+
+static void sock_fail(qrx_mos_t *m, qrx_os4_t *o)
+{
+    uint32_t none[6] = { 0 };
+    int found;
+    qrx_mos_wr32(m, o->reent, sock_errno(qrx_os4_bsd_call(m, "Errno", none, &found)));
+}
+
+static uint32_t sock_ret(qrx_mos_t *m, qrx_os4_t *o, uint32_t r)
+{
+    if (r == 0xFFFFFFFFu)
+        sock_fail(m, o);
+    return r;
+}
+
+/* getaddrinfo(node, service, hints, res) on gethostbyname: IPv4 addresses, each struct addrinfo
+ * (BSD order: flags, family, socktype, protocol, addrlen, canonname, addr, next) with its
+ * sockaddr_in (sin_len, sin_family, port, address) behind it */
+static uint32_t getaddrinfo_g(qrx_mos_t *m, qrx_os4_t *o, uint32_t node, uint32_t serv, uint32_t hints,
+                              uint32_t res)
+{
+    char sv[64] = "";
+    uint32_t addrs[16], n = 0, port = 0, socktype = 1, proto = 0, flags = 0, head = 0, prev = 0, i;
+    (void)o;
+    if (!res)
+        return 8;
+    qrx_mos_wr32(m, res, 0);
+    if (hints) {
+        flags = qrx_mos_rd32(m, hints);
+        if (qrx_mos_rd32(m, hints + 4) && qrx_mos_rd32(m, hints + 4) != 2u)
+            return 5;                                   /* EAI_FAMILY: IPv4 only */
+        if (qrx_mos_rd32(m, hints + 8))
+            socktype = qrx_mos_rd32(m, hints + 8);
+        proto = qrx_mos_rd32(m, hints + 12);
+    }
+    if (serv) {
+        qrx_mos_str(m, serv, sv, sizeof(sv));
+        if (!strcmp(sv, "http")) port = 80;
+        else if (!strcmp(sv, "https")) port = 443;
+        else port = (uint32_t)atoi(sv);
+    }
+    if (!node) {
+        addrs[n++] = (flags & 1u) ? 0 : 0x7F000001u;      /* AI_PASSIVE: any, else loopback */
+    } else {
+        char h[256];
+        uint32_t args[6] = { node, 0, 0, 0, 0, 0 }, r;
+        int found;
+        qrx_mos_str(m, node, h, sizeof(h));
+        r = qrx_os4_bsd_call(m, "inet_addr", args, &found);
+        if (found && r != 0xFFFFFFFFu) {
+            addrs[n++] = r;
+        } else {
+            uint32_t he, list;
+            if (flags & 4u)                              /* AI_NUMERICHOST */
+                return 8;
+            he = qrx_os4_bsd_call(m, "gethostbyname", args, &found);
+            if (!found || !he || he == 0xFFFFFFFFu || qrx_mos_rd32(m, he + 8) != 2u)
+                return 8;                                /* EAI_NONAME */
+            list = qrx_mos_rd32(m, he + 16);
+            while (list && n < 16 && qrx_mos_rd32(m, list + 4u * n))
+                n++, addrs[n - 1] = qrx_mos_rd32(m, qrx_mos_rd32(m, list + 4u * (n - 1)));
+            if (!n)
+                return 8;
+        }
+    }
+    for (i = 0; i < n; i++) {
+        uint32_t ai = qrx_mos_alloc(m, 48, MEMF_CLEAR);
+        if (!ai)
+            break;
+        qrx_mos_wr32(m, ai + 4, 2);
+        qrx_mos_wr32(m, ai + 8, socktype);
+        qrx_mos_wr32(m, ai + 12, proto);
+        qrx_mos_wr32(m, ai + 16, 16);
+        qrx_mos_wr32(m, ai + 24, ai + 32);
+        qrx_mos_wr8(m, ai + 32, 16);
+        qrx_mos_wr8(m, ai + 33, 2);
+        qrx_mos_wr16(m, ai + 34, (uint16_t)port);
+        qrx_mos_wr32(m, ai + 36, addrs[i]);
+        if (prev)
+            qrx_mos_wr32(m, prev + 28, ai);
+        else
+            head = ai;
+        prev = ai;
+    }
+    qrx_mos_wr32(m, res, head);
+    return head ? 0 : 10;                                /* EAI_MEMORY */
+}
+
 uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,
                              int *handled)
 {
@@ -681,6 +786,16 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         qrx_mos_wr32(m, sb + 36, (uint32_t)st.st_ctime);
         qrx_mos_wr32(m, sb + 44, 4096);
         qrx_mos_wr32(m, sb + 48, (uint32_t)((st.st_size + 511) / 512));
+        return 0;
+    }
+    if (IS("clock_gettime")) {
+        /* (clock, timespec): CLOCK_REALTIME 0, CLOCK_MONOTONIC 1; two 32-bit words */
+        struct timespec ts;
+        clock_gettime(R(0) == 1u ? CLOCK_MONOTONIC : CLOCK_REALTIME, &ts);
+        if (R(1)) {
+            qrx_mos_wr32(m, R(1), (uint32_t)ts.tv_sec);
+            qrx_mos_wr32(m, R(1) + 4, (uint32_t)ts.tv_nsec);
+        }
         return 0;
     }
     if (IS("gettimeofday")) {
@@ -832,6 +947,86 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
     }
     if (IS("getpid"))
         return 1;
+    /* ---- sockets: newlib's BSD functions on bsdsocket.library (QRXMorphOS' bsdsocket, in QRX OS
+     * One through QRXHostSocket to the host's network); errno in newlib's numbers */
+    {
+        static const char *const sk[] = { "socket", "bind", "listen", "accept", "connect", "sendto", "send",
+                                          "recvfrom", "recv", "shutdown", "setsockopt", "getsockopt",
+                                          "getsockname", "getpeername", "gethostbyname", "gethostbyaddr",
+                                          "getservbyname", "inet_addr", "inet_ntoa", "gethostname",
+                                          "sendmsg", "recvmsg" };
+        unsigned k;
+        for (k = 0; k < sizeof(sk) / sizeof(sk[0]); k++)
+            if (IS(sk[k])) {
+                uint32_t args[6], r;
+                int found;
+                for (int i = 0; i < 6; i++)
+                    args[i] = R(i);
+                if (IS("inet_ntoa"))           /* struct in_addr by value: its word in r3 */
+                    args[0] = R(0);
+                r = qrx_os4_bsd_call(m, name, args, &found);
+                if (!found) {
+                    set_errno(m, o, ENOSYS);
+                    return (uint32_t)-1;
+                }
+                if ((IS("socket") || IS("accept")) && r != 0xFFFFFFFFu && r < 1024u)
+                    o_sock[r] = 1;
+                if (IS("getsockopt") && r == 0 && R(1) == 0xFFFFu && R(2) == 0x1007u && R(3))
+                    qrx_mos_wr32(m, R(3), sock_errno(qrx_mos_rd32(m, R(3))));    /* SO_ERROR */
+                if (r == 0xFFFFFFFFu && !IS("inet_addr"))
+                    sock_fail(m, o);
+                return r;
+            }
+    }
+    if (IS("closesocket") || ((IS("close") || IS("ioctl")) && R(0) < 1024u && o_sock[R(0)])) {
+        uint32_t args[6] = { R(0), R(1), R(2), 0, 0, 0 }, r;
+        int found;
+        if (IS("ioctl"))
+            return sock_ret(m, o, qrx_os4_bsd_call(m, "IoctlSocket", args, &found));
+        if (R(0) < 1024u)
+            o_sock[R(0)] = 0;
+        return sock_ret(m, o, qrx_os4_bsd_call(m, "CloseSocket", args, &found));
+    }
+    if (IS("select") || IS("waitselect")) {
+        /* (nfds, read, write, except, timeout[, signal mask]): WaitSelect */
+        uint32_t args[6] = { R(0), R(1), R(2), R(3), R(4), IS("waitselect") ? R(5) : 0 };
+        int found;
+        return sock_ret(m, o, qrx_os4_bsd_call(m, "WaitSelect", args, &found));
+    }
+    if (IS("fcntl") && R(0) < 1024u && o_sock[R(0)]) {
+        /* F_GETFL 3, F_SETFL 4 with O_NONBLOCK (newlib 0x4000): FIONBIO */
+        if (R(1) == 3u)
+            return 2u | (o_sock_nb[R(0)] ? 0x4000u : 0);
+        if (R(1) == 4u) {
+            uint32_t on = qrx_mos_alloc(m, 4, MEMF_CLEAR), args[6] = { R(0), 0x8004667Eu, on, 0, 0, 0 }, r;
+            int found;
+            if (!on)
+                return (uint32_t)-1;
+            o_sock_nb[R(0)] = (R(2) & 0x4000u) != 0;
+            qrx_mos_wr32(m, on, o_sock_nb[R(0)]);
+            r = qrx_os4_bsd_call(m, "IoctlSocket", args, &found);
+            qrx_mos_dealloc(m, on);
+            return sock_ret(m, o, r);
+        }
+        return 0;
+    }
+    if (IS("getaddrinfo"))
+        return getaddrinfo_g(m, o, R(0), R(1), R(2), R(3));
+    if (IS("freeaddrinfo")) {
+        uint32_t ai = R(0);
+        while (ai && qrx_mos_valid(m, ai, 32)) {
+            uint32_t next = qrx_mos_rd32(m, ai + 28);
+            qrx_mos_dealloc(m, ai);
+            ai = next;
+        }
+        return 0;
+    }
+    if (IS("gai_strerror")) {
+        static uint32_t msg;
+        if (!msg)
+            msg = guest_strdup(m, "name not resolved");
+        return msg;
+    }
     if (IS("fcntl"))                        /* no flags to report or change */
         return 0;
     if (IS("rmdir")) {
@@ -1233,6 +1428,11 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
                 fp = hostfp(m, o, o->files[i]);
                 break;
             }
+        if (!fp && (IS("write") || IS("read")) && fd >= 0 && fd < 1024 && o_sock[fd]) {
+            uint32_t args[6] = { (uint32_t)fd, R(1), R(2), 0, 0, 0 };
+            int found;
+            return sock_ret(m, o, qrx_os4_bsd_call(m, IS("write") ? "send" : "recv", args, &found));
+        }
         if (!fp) {
             set_errno(m, o, EBADF);
             return (uint32_t)-1;

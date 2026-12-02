@@ -4,6 +4,7 @@
 #ifdef __AROS__
 #include <proto/exec.h>
 #include <dos/dosextens.h>
+#include <aros/libcall.h>
 #endif
 
 int qrx_os4_trace_after_loadseg;
@@ -47,7 +48,45 @@ static uint8_t *read_file(const char *path, uint32_t *size)
     return buf;
 }
 
+static int qrx_main(int argc, char **argv);
+
+#ifdef __AROS__
+/* The PowerPC program's hooks and MUI dispatchers run nested in QRXOS4's own C calls (Zune calls
+ * the bridge, the bridge the PowerPC dispatcher, that one Zune again...): a deep MUI layout needs
+ * far more than a shell's stack. QRXOS4 runs on its own stack of QRX_OS4_STACK bytes. */
+#define QRX_OS4_STACK (8u << 20)
+static IPTR stack_main(IPTR argc, IPTR argv)
+{
+    return (IPTR)qrx_main((int)argc, (char **)argv);
+}
+
 int main(int argc, char **argv)
+{
+    struct Task *me = FindTask(NULL);
+    struct StackSwapStruct sss;
+    static char tname[] = "QRXOS4";
+    me->tc_Node.ln_Name = tname;          /* (Run names it "Shell": profilers find it by this) */
+    struct StackSwapArgs a;
+    APTR stack;
+    if ((IPTR)me->tc_SPUpper - (IPTR)me->tc_SPLower >= QRX_OS4_STACK ||
+        !(stack = AllocVec(QRX_OS4_STACK, MEMF_ANY)))
+        return qrx_main(argc, argv);
+    sss.stk_Lower = stack;
+    sss.stk_Upper = (APTR)((IPTR)stack + QRX_OS4_STACK);
+    sss.stk_Pointer = (APTR)((IPTR)stack + QRX_OS4_STACK);
+    memset(&a, 0, sizeof(a));
+    a.Args[0] = (IPTR)argc;
+    a.Args[1] = (IPTR)argv;
+    return (int)NewStackSwap(&sss, (LONG_FUNC)stack_main, &a);
+}
+#else
+int main(int argc, char **argv)
+{
+    return qrx_main(argc, argv);
+}
+#endif
+
+static int qrx_main(int argc, char **argv)
 {
 #ifndef __AROS__
     signal(SIGTERM, on_term);
@@ -92,6 +131,19 @@ int main(int argc, char **argv)
             if (!freopen(argv[++i], "w", stderr))
                 return 2;
             setvbuf(stderr, NULL, _IOLBF, 0);   /* each line at once: the log of a crash is whole */
+#ifdef __AROS__
+            /* where QRXOS4 itself was loaded: a crash address in the log becomes a symbol
+             * (address - main + main's value in nm) */
+            fprintf(stderr, "QRXOS4: main at %p\n", (void *)main);
+            if (getenv("QRX_OS4_MUIDEBUG")) {
+                /* and muimaster's code: MUI_NewObjectA (nm: MUIMaster_5_MUI_NewObjectA) */
+                struct Library *mb = OpenLibrary((CONST_STRPTR)"muimaster.library", 0);
+                if (mb) {
+                    fprintf(stderr, "QRXOS4: muimaster MUI_NewObjectA at %p\n", __AROS_GETVECADDR(mb, 5));
+                    CloseLibrary(mb);
+                }
+            }
+#endif
         }
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassigns < (int)QRX_MOS_MAX_ASSIGNS)
             assigns[nassigns++] = argv[++i];

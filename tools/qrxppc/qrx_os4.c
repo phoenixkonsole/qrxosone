@@ -79,6 +79,11 @@ static int in_image(uint32_t a)
     return 0;
 }
 
+int qrx_os4_in_image(uint32_t a)
+{
+    return in_image(a);
+}
+
 /* Loads an AmigaOS 4 ELF image (program or library) into one block of guest memory and applies
  * its relocations. */
 static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size, os4img_t *img)
@@ -2060,6 +2065,31 @@ static int classic_vector(const char *openname, const char *name, int32_t *lvo, 
     return 0;
 }
 
+/* a bsdsocket function by name with its arguments in the order of the C call (newlib's socket
+ * functions); *found 0 when the name is not one */
+uint32_t qrx_os4_bsd_call(qrx_mos_t *m, const char *name, const uint32_t *args, int *found)
+{
+    uint32_t d[8], a[6];
+    unsigned i, k;
+    *found = 0;
+    for (i = 0; i < sizeof(bsd_vecs) / sizeof(bsd_vecs[0]); i++)
+        if (!strcmp(bsd_vecs[i].name, name))
+            break;
+    if (i == sizeof(bsd_vecs) / sizeof(bsd_vecs[0]) || mos_lib_index(m, "bsdsocket.library") < 0)
+        return 0xFFFFFFFFu;
+    *found = 1;
+    for (k = 0; k < 8; k++) d[k] = 0xFFFFFFFFu;
+    for (k = 0; k < 6; k++) a[k] = 0xFFFFFFFFu;
+    for (k = 0; k < bsd_vecs[i].n; k++) {
+        uint8_t r = bsd_vecs[i].regs[k];
+        if (r < 8)
+            d[r] = args[k];
+        else
+            a[r - 8] = args[k];
+    }
+    return qrx_os4_mos_call(m, "bsdsocket.library", bsd_vecs[i].lvo, d, a);
+}
+
 static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_t slot)
 {
     const qrx_os4_method_t *me = &qrx_os4_ifacedefs[f->def].m[slot];
@@ -2094,6 +2124,11 @@ static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_
                     qrx_mos_setreg(m, QRX_MOS_EH_A(regs[i] - 8), qrx_os4_arg(m, 1 + i));
             }
             qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
+            if (m->trace && !strcmp(me->name, "connect") && qrx_mos_valid(m, qrx_os4_arg(m, 2), 8)) {
+                uint32_t sa = qrx_os4_arg(m, 2);       /* sockaddr_in: len, family, port, address */
+                qrx_mos_log(m, "connect to %u.%u.%u.%u port %u", qrx_mos_rd8(m, sa + 4), qrx_mos_rd8(m, sa + 5),
+                            qrx_mos_rd8(m, sa + 6), qrx_mos_rd8(m, sa + 7), qrx_mos_rd16(m, sa + 2));
+            }
             return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
         }
     }

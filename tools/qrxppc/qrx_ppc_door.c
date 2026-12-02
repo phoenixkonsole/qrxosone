@@ -5,6 +5,7 @@
  */
 #include "qrx_ppc_door.h"
 #include "qrx_ppc.h"
+#include "qrx_mos_fast.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,7 @@ static uint32_t flush_gen;                      /* translations on the host are 
 static uint32_t inval[QRX_PPCD_MAXINVAL][2];    /* ranges of changed code, for the next call */
 static unsigned ninval;
 static uint8_t req[QRX_PPCD_SIZE] __attribute__((aligned(8)));
+static qrx_mos_fast_t *fast;                    /* the next call's fast-call fields, or NULL */
 
 /* 128 bytes of registers, as 16 64-bit moves in line: memcpy was a call into AROS' stdlib.library,
  * twice per door call, and (with the JIT behind the door) a tenth of QRXMorphOS's time */
@@ -45,6 +47,8 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
 {
     unsigned i;
     uint64_t mem = (uint64_t)(uintptr_t)p->mem.data;
+    qrx_mos_fast_t *ff = fast;
+    fast = NULL;
     if (!door_there())
         return qrx_ppc_run(p, max_insns);
     W(QRX_PPCD_SERVICE) = QRX_PPC_DOOR_SERVICE;
@@ -61,6 +65,16 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
         W(QRX_PPCD_INVAL + 8 * i) = inval[i][0];
         W(QRX_PPCD_INVAL + 8 * i + 4) = inval[i][1];
     }
+    if (ff) {
+        W(QRX_PPCD_HLE) = QRX_MOS_FAST_MAGIC;
+        W(QRX_PPCD_EXECBASE) = ff->execbase;
+        W(QRX_PPCD_EMUL) = ff->emul;
+        W(QRX_PPCD_PROCESS) = ff->process;
+        W(QRX_PPCD_FORBID) = ff->forbid;
+        W(QRX_PPCD_SEMWAIT) = ff->semwait;
+        W(QRX_PPCD_FASTN) = 0;
+    } else
+        W(QRX_PPCD_HLE) = 0;
     W(QRX_PPCD_REALHW) = (uint32_t)p->real_hw;
     W(QRX_PPCD_TB) = (uint32_t)(p->tb >> 32);
     W(QRX_PPCD_TB + 4) = (uint32_t)p->tb;
@@ -106,7 +120,16 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
     p->fault_addr = W(QRX_PPCD_FAULT);
     p->insns = W(QRX_PPCD_EXECUTED);
     p->status = (qrx_ppc_status_t)W(QRX_PPCD_STATUS);
+    if (ff) {
+        ff->forbid = W(QRX_PPCD_FORBID);
+        ff->calls = W(QRX_PPCD_FASTN);
+    }
     return p->status;
+}
+
+void qrx_ppc_door_fast(qrx_mos_fast_t *f)
+{
+    fast = f;
 }
 
 int qrx_ppc_door_active(void)
@@ -134,6 +157,11 @@ void qrx_ppc_door_invalidate(uint32_t addr, uint32_t len)
 qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
 {
     return qrx_ppc_run(p, max_insns);
+}
+
+void qrx_ppc_door_fast(qrx_mos_fast_t *f)
+{
+    (void)f;
 }
 
 int qrx_ppc_door_active(void)

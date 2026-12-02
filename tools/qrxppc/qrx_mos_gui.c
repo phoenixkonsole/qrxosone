@@ -3086,6 +3086,18 @@ static uint32_t c_writepixelarray(qrx_mos_t *m)
                                      (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
 }
 
+/* WritePixelArrayAlpha(src A0, srcx D0, srcy D1, srcmod D2, rp A1, destx D3, desty D4, width D5,
+ * height D6, globalalpha D7): ARGB pixels blended into the RastPort (Accord's buttons, icons) */
+static uint32_t c_writepixelarrayalpha(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(1));
+    if (!rp || !QRX_A(0) || !CyberGfxBase)
+        return 0;
+    return (uint32_t)WritePixelArrayAlpha(G(QRX_A(0)), (UWORD)QRX_D(0), (UWORD)QRX_D(1),
+                                          (UWORD)QRX_D(2), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4),
+                                          (UWORD)QRX_D(5), (UWORD)QRX_D(6), (ULONG)QRX_D(7));
+}
+
 static uint32_t c_readpixelarray(qrx_mos_t *m)
 {
     struct RastPort *rp = host_rp(m, QRX_A(1));
@@ -3253,6 +3265,7 @@ static uint32_t i_displaybeep(qrx_mos_t *m)
 #define g_writechunkypixels i_nop
 #define g_getbitmapattr i_nop
 #define c_writepixelarray i_nop
+#define c_writepixelarrayalpha i_nop
 #define c_readpixelarray i_nop
 #define c_fillpixelarray i_nop
 #define c_writergbpixel i_nop
@@ -3486,6 +3499,7 @@ static const qrx_mos_func_t cgx_funcs[] = {
     { -168, "LockBitMapTagList", c_lockbitmap, 0 },
     { -174, "UnLockBitMap", c_unlockbitmap, 0 },
     { -180, "UnLockBitMapTagList", c_unlockbitmap, 0 },
+    { -216, "WritePixelArrayAlpha", c_writepixelarrayalpha, 0 },
 };
 
 const qrx_mos_libdef_t qrx_mos_cybergraphics_lib = {

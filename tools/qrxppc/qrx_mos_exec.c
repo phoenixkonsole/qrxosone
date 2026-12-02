@@ -229,15 +229,21 @@ static uint32_t f_copymem(qrx_mos_t *m)
 }
 
 /* Pools: [0] magic [4] first block [8] flags [12] puddle size. */
-static uint32_t f_createpool(qrx_mos_t *m)
+/* a guest pool (CreatePool), also for the MUI bridge's hooks */
+uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle)
 {
     uint32_t p = qrx_mos_alloc(m, 16, MEMF_CLEAR);
     if (!p)
         return 0;
     WR32(p, POOL_MAGIC);
-    WR32(p + 8, QRX_D(0));
-    WR32(p + 12, QRX_D(1));
+    WR32(p + 8, flags);
+    WR32(p + 12, puddle);
     return p;
+}
+
+static uint32_t f_createpool(qrx_mos_t *m)
+{
+    return qrx_mos_pool_new(m, QRX_D(0), QRX_D(1));
 }
 
 /* A pooled block has its own 16 bytes in front: [-16] the heap block it lives
@@ -465,6 +471,9 @@ static uint32_t f_wait(qrx_mos_t *m)
             break;
     }
     /* (an AmigaOS 4 program runs its main below QRXOS4's newlib start: depth 1) */
+    if (getenv("QRX_MOS_SCHEDDEBUG"))
+        qrx_mos_log(m, "Wait(%08x) of task %d: the windows' wait (depth %d, ntasks %d)", mask, m->cur,
+                    (int)m->depth, (int)m->ntasks);
     while ((m->depth == 0 || (m->ext_magic && m->depth == 1)) && qrx_mos_gui_active(m) && !m->exited) {
         qrx_mos_gui_wait(m);
         got = m->sig_recvd & mask;
