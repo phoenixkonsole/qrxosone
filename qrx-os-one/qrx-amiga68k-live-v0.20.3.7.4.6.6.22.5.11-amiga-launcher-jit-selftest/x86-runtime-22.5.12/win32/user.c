@@ -3778,6 +3778,17 @@ static void dbg_brk_hook(x86cpu *c)
     qw_log(w, "brk %08x eax %08x ebx %08x ecx %08x edx %08x esi %08x edi %08x ebp %08x esp %08x st0 %g [esp] %08x %08x %08x %08x", c->eip,
            c->r[0], c->r[3], c->r[1], c->r[2], c->r[6], c->r[7], c->r[5], c->r[4], c->st[c->top & 7],
            x86_rd32(c, c->r[4]), x86_rd32(c, c->r[4] + 4), x86_rd32(c, c->r[4] + 8), x86_rd32(c, c->r[4] + 12));
+    {   /* QRX_BRK_PEEK=reg,offset (reg 0-7 in x86 order eax ecx edx ebx esp ebp esi edi): 8 dwords there */
+        const char *e = getenv("QRX_BRK_PEEK");
+        if (e) {
+            char *q;
+            unsigned r = (unsigned)strtoul(e, &q, 0) & 7u;
+            uint32_t at = c->r[r] + (*q == ',' ? (uint32_t)strtoul(q + 1, NULL, 0) : 0u), k;
+            char t[160]; int L = 0;
+            for (k = 0; k < 8; k++) L += snprintf(t + L, sizeof(t) - (size_t)L, " %08x", x86_rd32(c, at + k * 4));
+            qw_log(w, "  peek %08x:%s", at, t);
+        }
+    }
 }
 #endif
 /* comctl32's ToolbarWindow32, as far as MFC's CToolBar needs it: the buttons are kept and laid
