@@ -972,6 +972,16 @@ static uint32_t d_lock(qrx_mos_t *m)
     return lock_new(m, host, full, QRX_D(2));
 }
 
+uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name)
+{
+    char host[QRX_MOS_PATH * 2], full[QRX_MOS_PATH];
+    struct stat st;
+    if (!host_path(m, name, host, sizeof(host)) || stat(host, &st) != 0)
+        return 0;
+    amiga_full_name(m, name, full, sizeof(full));
+    return lock_new(m, host, full, (uint32_t)-2);   /* SHARED_LOCK */
+}
+
 static uint32_t d_unlock(qrx_mos_t *m)
 {
     if (QRX_D(1) == m->prog_dir_lock)
