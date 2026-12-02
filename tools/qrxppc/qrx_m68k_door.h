@@ -36,6 +36,10 @@
 #define QRX_M68KD_FPCR      192
 #define QRX_M68KD_FPSR      196
 #define QRX_M68KD_FPIAR     200
-#define QRX_M68KD_SIZE      208
+#define QRX_M68KD_AMMX      120   /* in: 1 = the 68080 block below is there (ac68080); 0 (older guests): none */
+#define QRX_M68KD_DHI       208   /* the upper halves of D0-D7 (AMMX), in and out */
+#define QRX_M68KD_E         240   /* E0-E23 (high, low word), in and out */
+#define QRX_M68KD_B         432   /* B0-B7, in and out */
+#define QRX_M68KD_SIZE      464
 
 #endif /* QRX_M68K_DOOR_H */
