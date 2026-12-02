@@ -171,7 +171,7 @@ typedef struct robj {
     struct robj *focus, *pressed;
     uint32_t parentwin;            /* for gadgets: the window object they are in */
     /* requester */
-    uint32_t body, gadgets;
+    uint32_t body, gadgets, varargs;   /* requester: REQ_BodyText, REQ_GadgetText, REQ_VarArgs */
 } robj_t;
 
 #define MAX_ROBJ 4096
@@ -220,6 +220,7 @@ static void r_free(robj_t *r)
     free(r);
 }
 
+static void req_format(qrx_mos_t *m, char *b, size_t size, uint32_t args);
 static void gstr(qrx_mos_t *m, uint32_t g, char *out, size_t n)
 {
     if (!g || g == 0xFFFFFFFFu || !qrx_mos_valid(m, g, 1)) {
@@ -1608,6 +1609,7 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         case REQ_Dummy + 2: r->title = v; break;
         case REQ_Dummy + 3: r->body = v; break;
         case REQ_Dummy + 4: r->gadgets = v; break;
+        case REQ_Dummy + 8: r->varargs = v; break;                    /* REQ_VarArgs */
         default:
             break;
         }
@@ -1781,6 +1783,8 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
             char b[MAX_TEXT], g[256];
             gstr(m, r->body, b, sizeof(b));
             gstr(m, r->gadgets, g, sizeof(g));
+            if (r->varargs)
+                req_format(m, b, sizeof(b), r->varargs);
             fprintf(stderr, "[ReAction] requester: \"%s\" [%s] -> 1\n", b, g);
         }
         return 1;
@@ -1789,6 +1793,54 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
             return 0;
         return qrx_os4_boopsi_super(m, o, cl, obj, msg);
     }
+}
+
+/* REQ_VarArgs: the body text's RawDoFmt-style codes (%s %ld %lu %lx %d %u %x %c %%) with the arguments
+ * as an array of 32-bit words (PuTTY's "%s" alone said nothing) */
+static void req_format(qrx_mos_t *m, char *b, size_t size, uint32_t args)
+{
+    char in[MAX_TEXT], *o = b, *end = b + size - 1;
+    const char *f = in;
+    snprintf(in, sizeof(in), "%s", b);
+    while (*f && o < end) {
+        char spec[16], tmp[MAX_TEXT];
+        size_t k = 0;
+        uint32_t v;
+        if (*f != '%') {
+            *o++ = *f++;
+            continue;
+        }
+        spec[k++] = *f++;
+        while (*f && strchr("-0123456789.", *f) && k < sizeof(spec) - 3)
+            spec[k++] = *f++;
+        if (*f == 'l')
+            f++;
+        if (!*f)
+            break;
+        if (*f == '%') {
+            *o++ = '%';
+            f++;
+            continue;
+        }
+        v = RD32(args);
+        args += 4;
+        spec[k++] = *f == 'd' || *f == 'i' ? 'd' : *f == 's' || *f == 'b' ? 's' : *f;
+        spec[k] = 0;
+        if (*f == 's' || *f == 'b') {
+            char str[MAX_TEXT];
+            gstr(m, v, str, sizeof(str));
+            snprintf(tmp, sizeof(tmp), spec, str);
+        } else if (*f == 'd' || *f == 'i')
+            snprintf(tmp, sizeof(tmp), spec, (int)(int32_t)v);
+        else if (*f == 'u' || *f == 'x' || *f == 'X' || *f == 'c')
+            snprintf(tmp, sizeof(tmp), spec, (unsigned)v);
+        else
+            tmp[0] = 0;
+        f++;
+        for (k = 0; tmp[k] && o < end; k++)
+            *o++ = tmp[k];
+    }
+    *o = 0;
 }
 
 /* -------------------------------------------------------------------- the libraries */

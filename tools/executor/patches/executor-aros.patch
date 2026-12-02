@@ -21,7 +21,7 @@ index 3f8aac3..ef4f03e 100644
  if( NOT EXISTS "${CMAKE_SOURCE_DIR}/syn68k/CMakeLists.txt" )
      message( FATAL_ERROR
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 490d7a6..e2e792a 100644
+index 490d7a6..abf5898 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -141,6 +141,7 @@ add_subdirectory(config/front-ends/sdl2)
@@ -70,7 +70,7 @@ index 490d7a6..e2e792a 100644
          control/controlserver.h
          control/controlserver.cpp
          control/controlops.h
-@@ -471,7 +477,11 @@ set(control_sources
+@@ -471,7 +477,12 @@ set(control_sources
          control/jobqueue.cpp
          control/keymap.h
          control/keymap.cpp
@@ -80,6 +80,7 @@ index 490d7a6..e2e792a 100644
 +
 +set(control_sources
 +        ${EXECUTOR_CONTROL_SOURCES}
++        qrx_ppclibs.cpp
      )
  source_group(Control FILES ${control_sources})
  
@@ -109,6 +110,26 @@ index a6b93c9..29f24ca 100644
  #define BIGENDIAN
  #elif defined(i386) \
       || defined(__x86_64) || defined(__x86_64__) \
+diff --git a/src/base/traps.cpp b/src/base/traps.cpp
+index 2c89281..d4319e6 100644
+--- a/src/base/traps.cpp
++++ b/src/base/traps.cpp
+@@ -19,6 +19,7 @@ syn68k_addr_t Executor::ostraptable[NOSENTRIES]; /* Gets filled in at run time *
+ namespace Executor
+ {
+ namespace trapentries { void ReferenceAllEntries(); }
++void qrx_register_ppc_libs();
+ }
+ 
+ Executor::traps::internal::DeferredInit *Executor::traps::internal::DeferredInit::first = nullptr;
+@@ -72,6 +73,7 @@ void traps::init(bool log, const std::string& trapFilter)
+     logging::setTrapFilter(trapFilter);
+     trapentries::ReferenceAllEntries();
+     internal::DeferredInit::initAll();
++    qrx_register_ppc_libs();     /* MathLib, StdCLib, InterfaceLib gaps (qrx_ppclibs.cpp) */
+     for(int i = 0; i < NTOOLENTRIES; i++)
+     {
+         if(tooltraptable[i] == 0)
 diff --git a/src/file/fileMisc.cpp b/src/file/fileMisc.cpp
 index b22e1c7..ba411f9 100644
 --- a/src/file/fileMisc.cpp
