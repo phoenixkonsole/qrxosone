@@ -60,6 +60,19 @@ static ULONG be32(const UBYTE *p)
     return (ULONG)p[0] << 24 | (ULONG)p[1] << 16 | (ULONG)p[2] << 8 | p[3];
 }
 
+/* the file's size in 64 bits (fib_Size is a LONG): the position after a seek to the end, through
+ * ACTION_SEEK packets (Seek() returns a LONG; packet arguments are 64 bits wide here) */
+static UQUAD size64(BPTR file)
+{
+    struct FileHandle *fh = (struct FileHandle *)BADDR(file);
+    SIPTR end;
+    if (DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, 0, OFFSET_END, 0, 0) == -1)
+        return 0;
+    end = DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, 0, OFFSET_CURRENT, 0, 0);
+    DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, 0, OFFSET_BEGINNING, 0, 0);
+    return end > 0 ? (UQUAD)end : 0;
+}
+
 static int read_at(BPTR fh, ULONG block, ULONG bsize, UBYTE *buf)
 {
     if (Seek(fh, (LONG)(block * bsize), OFFSET_BEGINNING) < 0)
@@ -205,7 +218,8 @@ int main(void)
     UBYTE *buf = NULL;
     BPTR lock, fh = 0;
     struct FileInfoBlock *fib = NULL;
-    ULONG size = 0, i, b;
+    UQUAD size = 0;
+    ULONG i, b;
     part_t parts[MAX_PARTS];
     int nparts = 0, unit, ok = 0, rc = RETURN_FAIL;
     if (!rda) {
@@ -220,7 +234,7 @@ int main(void)
     }
     fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
     if (fib && Examine(lock, fib))
-        size = (ULONG)fib->fib_Size;
+        size = (ULONG)fib->fib_Size;      /* a LONG: images above 2 GB are measured below */
     UnLock(lock);
     lock = 0;
     if (args[3]) {
@@ -232,12 +246,17 @@ int main(void)
         rc = eject(path, unit) ? RETURN_OK : RETURN_FAIL;
         goto out;
     }
+    buf = (UBYTE *)AllocVec(512 * 16, MEMF_ANY);
+    fh = Open((STRPTR)path, MODE_OLDFILE);
+    if (fh) {
+        UQUAD s64 = size64(fh);
+        if (s64 > size)
+            size = s64;
+    }
     if (size < 512) {
         pf("QRXMount: %s: not a disk image\n", path);
         goto out;
     }
-    buf = (UBYTE *)AllocVec(512 * 16, MEMF_ANY);
-    fh = Open((STRPTR)path, MODE_OLDFILE);
     if (!buf || !fh || !read_at(fh, 0, 512, buf)) {
         pf("QRXMount: %s: cannot read\n", path);
         goto out;
@@ -300,7 +319,7 @@ int main(void)
         }
         if (!nparts) {
             part_t *p = &parts[nparts++];
-            ULONG blocks = size / 512;
+            ULONG blocks = size / 512 > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : (ULONG)(size / 512);
             read_at(fh, 0, 512, buf);
             unique_name(args[1] ? (char *)args[1] : "DH8", dname, sizeof(dname));
             snprintf(p->name, sizeof(p->name), "%s", dname);

@@ -445,8 +445,13 @@ QRXMount Work:Games.hdf LIST               ; its partitions and file systems, no
 - Tested in the guest (4 cores, 4096 MB): an OFS ADF, an RDB HDF with two FFS partitions and a plain
   FFS HDF made with amitools' xdftool/rdbtool: List/Type read, a file written to the ADF was there in
   the image afterwards (xdftool), EJECT leaves "DF8: No disk present". Not yet: SFS images (handler
-  built, untested), PFS3 (pfs3aio does not compile with clang 22 at 5b5fd4c), images above 2 GB
-  (fdsk.device seeks with LONG offsets).
+  built, untested), PFS3 (pfs3aio does not compile with clang 22 at 5b5fd4c).
+- Images above 2 and 4 GB: fdsk.device takes the 64-bit commands (TD_READ64/WRITE64/SEEK64/FORMAT64
+  and their NSCMD_TD_ forms, listed in NSCMD_DEVICEQUERY, so afs-handler and sfs-handler use them),
+  seeks beyond 2 GB with an ACTION_SEEK packet (its arguments are 64 bits wide on AROS 64, qrxhostfs
+  takes them; Seek() has a LONG) and measures the file the same way (fib_Size is a LONG); so does
+  QRXMount. Tested with a sparse 6 GB RDB HDF (rdbtool), its second FFS partition from 4.4 GB:
+  mounted, read, a file written there and found in the image by xdftool.
 
 ## State (2026-11-11)
 
