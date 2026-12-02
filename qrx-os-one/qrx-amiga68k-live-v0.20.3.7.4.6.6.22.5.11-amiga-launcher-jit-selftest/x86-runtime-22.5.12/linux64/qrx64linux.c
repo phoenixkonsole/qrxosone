@@ -39,6 +39,8 @@ int mkstemp(char *);                /* in posixc, but not declared for -std=gnu9
 #include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <netdb.h>
+#include <arpa/inet.h>
 #endif
 #if !defined(__AROS__) && !defined(QRX_NO_SYSV_SHM)
 #define QRX_SYSV_SHM 1
@@ -102,10 +104,11 @@ int mkstemp(char *);                /* in posixc, but not declared for -std=gnu9
 #define LX_EXEC_BIAS  0x555555554000ull
 #define LX_INTERP_BIAS 0x7FFFF7DC0000ull
 
-enum { F_FREE, F_HOST, F_DIR, F_NULL, F_EVENT, F_EPOLL };
-typedef struct { int fd; uint32_t events; uint64_t data; } l64epi;
+enum { F_FREE, F_HOST, F_DIR, F_NULL, F_EVENT, F_EPOLL, F_TIMER };
+typedef struct { int fd; uint32_t events; uint64_t data; uint64_t seen; short last; } l64epi;   /* EPOLLET: seen = the eventfd's writes when last reported; last = readiness last reported (host eventfds, timerfds) */
 /* eventfd and epoll objects: shared by dup'ed descriptors */
-typedef struct { int refs; uint64_t count; int sema; int n, cap; l64epi *v; } l64obj;
+typedef struct { int refs; uint64_t count; int sema; int n, cap; l64epi *v; uint64_t writes;   /* writes: eventfd writes so far (EPOLLET edges) */
+    int t_mono; uint64_t t_next, t_iv; } l64obj;                       /* timerfd: clock, next expiry (ns of that clock, 0 = disarmed), interval */
 typedef struct {
     int kind, hfd, cloexec, zero;
     int nbio;               /* host fd is non-blocking; a blocking guest read/write waits in the scheduler */
@@ -328,6 +331,38 @@ static void set_host_nonblock(int hfd)
     int fl = fcntl(hfd, F_GETFL);
     if (fl >= 0) fcntl(hfd, F_SETFL, fl | O_NONBLOCK);
 }
+/* timerfd: the expirations since the last read, the timer moved on past them */
+static uint64_t timer_take(l64obj *o)
+{
+    uint64_t now = now_ns(o->t_mono), n;
+    if (!o->t_next || now < o->t_next) return 0;
+    if (!o->t_iv) { o->t_next = 0; return 1; }
+    n = 1 + (now - o->t_next) / o->t_iv;
+    o->t_next += n * o->t_iv;
+    return n;
+}
+static int timer_due(const l64obj *o) { return o->t_next && now_ns(o->t_mono) >= o->t_next; }
+/* a thread waiting on a timer: its deadline no later than the expiry (in monotonic time) */
+static void timer_deadline(l64thr *t, const l64obj *o)
+{
+    uint64_t at;
+    if (!o->t_next) return;
+    at = o->t_mono ? o->t_next : now_ns(1) + (o->t_next > now_ns(0) ? o->t_next - now_ns(0) : 0);
+    if (!t->deadline || at < t->deadline) t->deadline = at;
+}
+static uint64_t timer_read(l64proc *p, l64file *f, uint64_t buf, uint64_t n)
+{
+    uint64_t k;
+    if (n < 8) return NEG(L_EINVAL);
+    if (!(k = timer_take(f->obj))) {
+        if (f->nonblock) return NEG(L_EAGAIN);
+        wait_deadline(p->cur, -1); timer_deadline(p->cur, f->obj);
+        p->cur->wait_kind = W_IO; p->cur->io_ready = 0;
+        return LX_BLOCK;
+    }
+    x64_wr64(PCPU(p), buf, k);
+    return 8;
+}
 static uint64_t event_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr)
 {
     l64obj *o = f->obj;
@@ -335,7 +370,7 @@ static uint64_t event_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int w
     if (wr) {
         uint64_t v = x64_rd64(PCPU(p), buf);
         if (v == ~0ull) return NEG(L_EINVAL);
-        o->count += v;
+        o->count += v; o->writes++;
         kick_io(p);
         return 8;
     }
@@ -677,6 +712,7 @@ static uint64_t do_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr, 
     if (!f) return NEG(L_EBADF);
     if (f->kind == F_DIR) return NEG(L_EISDIR);
     if (f->kind == F_EVENT) return event_rw(p, f, buf, n, wr);
+    if (f->kind == F_TIMER) return wr ? NEG(L_EINVAL) : timer_read(p, f, buf, n);
     if (f->kind == F_EPOLL) return NEG(L_EINVAL);
     while (done < n) {
         uint8_t *h = x64_host_ptr(PCPU(p), buf + done);
@@ -1162,6 +1198,7 @@ static short fd_ready(l64proc *p, int fd, short ev)
     switch (f->kind) {
     case F_HOST: return (short)host_ready(f->hfd, ev);
     case F_EVENT: return (short)((f->obj->count ? POLLIN : 0) | POLLOUT) & (ev | POLLERR | POLLHUP);
+    case F_TIMER: return timer_due(f->obj) ? (ev & POLLIN) : 0;
     case F_NULL: return ev & (POLLIN | POLLOUT);
     case F_DIR: return ev & POLLIN;
     case F_EPOLL: {
@@ -1177,6 +1214,7 @@ static void wait_on(l64proc *p, int fd, short ev)
     int i;
     if (!f) return;
     if (f->kind == F_HOST) io_add(p->cur, f->hfd, ev);
+    else if (f->kind == F_TIMER) timer_deadline(p->cur, f->obj);
     else if (f->kind == F_EPOLL) for (i = 0; i < f->obj->n; i++) wait_on(p, f->obj->v[i].fd, (short)(f->obj->v[i].events & 0xFFFF));
 }
 static uint64_t do_poll(l64proc *p, uint64_t fds, uint64_t n, int64_t timeout_ns)
@@ -1190,6 +1228,9 @@ static uint64_t do_poll(l64proc *p, uint64_t fds, uint64_t n, int64_t timeout_ns
         uint8_t b[2] = { (uint8_t)rv, (uint8_t)((uint16_t)rv >> 8) };
         x64_write_mem(PCPU(p), fds + i * 8 + 6, b, 2);
         if (rv) ready++;
+        if (rv && p->o->trace > 1) { l64file *tf = fget(p, (uint64_t)fd);
+            fprintf(stderr, "[qrx-x64] poll: fd %d events %x ready %x (kind %d host %d sock %d %s)\n", fd, (unsigned)(uint16_t)ev, (unsigned)(uint16_t)rv,
+                    tf ? tf->kind : -1, tf ? tf->hfd : -1, tf ? tf->sock : 0, tf && tf->gpath ? tf->gpath : ""); }
     }
     if (ready || !timeout_ns || timed_out(t)) return ready;
     wait_deadline(t, timeout_ns);
@@ -1255,11 +1296,16 @@ static uint64_t do_epoll_ctl(l64proc *p, uint64_t epfd, uint64_t op, uint64_t fd
         o->n++;
     }
     o->v[i].fd = (int)fd;
+    o->v[i].seen = fget(p, fd)->kind == F_EVENT ? fget(p, fd)->obj->writes - 1 : 0;   /* ready now: reported once */
+    o->v[i].last = 0;                                                  /* ADD and MOD arm EPOLLET again */
     o->v[i].events = x64_rd32(PCPU(p), ev);
     o->v[i].data = x64_rd64(PCPU(p), ev + 4);                     /* struct epoll_event is packed on x86-64 */
+    kick_io(p);                                                        /* a thread in epoll_wait looks again (EPOLLET armed again) */
     return 0;
 }
-/* level-triggered (EPOLLET is reported like level: programs using it read until EAGAIN anyway) */
+/* level-triggered, except EPOLLET on an eventfd: reported once per write (Chromium's wakeup eventfd is
+ * edge-triggered and not read until it is drained; level-triggered it spun). EPOLLET on host descriptors is
+ * reported like level: programs using it read until EAGAIN anyway. */
 static uint64_t do_epoll_wait(l64proc *p, uint64_t epfd, uint64_t evs, uint64_t max, int64_t timeout_ns)
 {
     l64thr *t = p->cur;
@@ -1276,7 +1322,19 @@ static uint64_t do_epoll_wait(l64proc *p, uint64_t epfd, uint64_t evs, uint64_t 
         if (!want || !fget(p, (uint64_t)o->v[i].fd)) continue;
         rv = fd_ready(p, o->v[i].fd, (short)(want & 0xFFFF));
         rv &= (short)((want & 0xFFFF) | POLLERR | POLLHUP);
+        {   l64file *tf = fget(p, (uint64_t)o->v[i].fd);           /* EPOLLET on a host eventfd or a timerfd: rising readiness only */
+            int edge = (want & 0x80000000u) && ((tf->kind == F_HOST && tf->gpath && !strcmp(tf->gpath, "anon_inode:[eventfd]")) || tf->kind == F_TIMER);
+            if (edge) { short nw = (short)(rv & ~o->v[i].last); o->v[i].last = rv; if (!nw) continue; rv = nw; }
+            else if (!rv) continue;
+        }
         if (!rv) continue;
+        if ((want & 0x80000000u) && fget(p, (uint64_t)o->v[i].fd)->kind == F_EVENT) {   /* EPOLLET on an eventfd: a new write only */
+            l64obj *eo = fget(p, (uint64_t)o->v[i].fd)->obj;
+            if ((rv & POLLIN) && eo->writes == o->v[i].seen) rv &= (short)~POLLIN;
+            if (rv & POLLOUT && o->v[i].seen == eo->writes && !(rv & POLLIN)) rv &= (short)~POLLOUT;   /* writable: an edge only with a write */
+            if (!rv) continue;
+            o->v[i].seen = eo->writes;
+        }
         {   uint8_t b[12]; uint32_t r32 = (uint16_t)rv; int j;
             for (j = 0; j < 4; j++) b[j] = (uint8_t)(r32 >> (8 * j));
             for (j = 0; j < 8; j++) b[4 + j] = (uint8_t)(o->v[i].data >> (8 * j));
@@ -1286,7 +1344,10 @@ static uint64_t do_epoll_wait(l64proc *p, uint64_t epfd, uint64_t evs, uint64_t 
     }
     if (k || !timeout_ns || timed_out(t)) return k;
     wait_deadline(t, timeout_ns);
-    for (i = 0; i < o->n; i++) if (o->v[i].events) wait_on(p, o->v[i].fd, (short)(o->v[i].events & 0xFFFF));
+    for (i = 0; i < o->n; i++) if (o->v[i].events) {
+        if ((o->v[i].events & 0x80000000u) && o->v[i].last) continue;    /* EPOLLET, reported and not armed again: wait for epoll_ctl */
+        wait_on(p, o->v[i].fd, (short)(o->v[i].events & 0xFFFF));
+    }
     return block_io(t);
 }
 static uint64_t do_memfd(l64proc *p)
@@ -1434,6 +1495,120 @@ static int sockopt_map(uint64_t level, uint64_t name, int *hl, int *hn)
     if (level == 41 && name == 26) { *hl = IPPROTO_IPV6; *hn = IPV6_V6ONLY; return 1; }
     return 0;
 }
+/* ---- behind an HTTP proxy (QRX_NET_PROXY, else HTTPS_PROXY / https_proxy of qrx-x64 itself, never the guest's;
+ * QRX_NET_PROXY=0 turns it off): a TCP connect to a public IPv4 address becomes "CONNECT name:port" through the
+ * proxy, the name taken from the DNS answers the guest received (its resolver or its own DNS client over UDP).
+ * The handshake runs at the connect, the tunnel then replaces the guest's socket. IPv6 is unreachable then, so
+ * programs take IPv4. As in qrx-win64's Winsock (net64.inc). QRX64_NETTRACE=1 logs the tunnels. */
+static char g_px_host[256]; static int g_px_port = -1;
+static int px_on(void)
+{
+    if (g_px_port < 0) {
+        const char *e = getenv("QRX_NET_PROXY");
+        g_px_port = 0;
+        if (e && !strcmp(e, "0")) return 0;
+        if (!e || !*e) e = getenv("HTTPS_PROXY");
+        if (!e || !*e) e = getenv("https_proxy");
+        if (e && *e) {
+            const char *q = strstr(e, "://"), *at, *col;
+            char hp[300];
+            q = q ? q + 3 : e;
+            if ((at = strchr(q, '@'))) q = at + 1;
+            snprintf(hp, sizeof hp, "%s", q);
+            hp[strcspn(hp, "/")] = 0;
+            col = strrchr(hp, ':');
+            g_px_port = col ? atoi(col + 1) : 80;
+            if (col) hp[col - hp] = 0;
+            snprintf(g_px_host, sizeof g_px_host, "%s", hp);
+        }
+    }
+    return g_px_port > 0;
+}
+#define DNSMAP 2048
+static struct { uint32_t ip; char name[200]; } g_dnsmap[DNSMAP];
+static int g_ndnsmap, g_dnsnext;
+static void dns_note(uint32_t ip, const char *name)
+{
+    int i;
+    for (i = 0; i < g_ndnsmap; i++) if (g_dnsmap[i].ip == ip) { snprintf(g_dnsmap[i].name, sizeof g_dnsmap[i].name, "%s", name); return; }
+    i = g_ndnsmap < DNSMAP ? g_ndnsmap++ : (g_dnsnext++ % DNSMAP);
+    g_dnsmap[i].ip = ip; snprintf(g_dnsmap[i].name, sizeof g_dnsmap[i].name, "%s", name);
+}
+static const char *dns_name(uint32_t ip) { int i; for (i = 0; i < g_ndnsmap; i++) if (g_dnsmap[i].ip == ip) return g_dnsmap[i].name; return NULL; }
+/* a DNS name at off (labels and pointers) into out; the offset after it in the message, 0 if broken */
+static size_t dns_rdname(const uint8_t *m, size_t n, size_t off, char *out, size_t max)
+{
+    size_t k = 0, end = 0; int jumps = 0;
+    out[0] = 0;
+    while (off < n) {
+        uint8_t L = m[off];
+        if (!L) { if (!end) end = off + 1; out[k] = 0; return end; }
+        if ((L & 0xC0) == 0xC0) { if (off + 1 >= n || ++jumps > 16) return 0; if (!end) end = off + 2; off = ((size_t)(L & 0x3F) << 8) | m[off + 1]; continue; }
+        if (L > 63 || off + 1 + L > n) return 0;
+        if (k && k < max - 1) out[k++] = '.';
+        if (k + L >= max - 1) return 0;
+        memcpy(out + k, m + off + 1, L); k += L; off += 1 + (size_t)L;
+    }
+    return 0;
+}
+/* a DNS answer (QR set, one question): its A records stand for the name asked */
+static void dns_snoop(const uint8_t *m, size_t n)
+{
+    char q[200], an[200];
+    size_t off;
+    unsigned qd, ancount, i;
+    if (n < 12 || !(m[2] & 0x80) || (m[2] & 0x78)) return;
+    qd = (unsigned)m[4] << 8 | m[5]; ancount = (unsigned)m[6] << 8 | m[7];
+    if (qd != 1 || !ancount) return;
+    if (!(off = dns_rdname(m, n, 12, q, sizeof q)) || off + 4 > n) return;
+    off += 4;
+    for (i = 0; i < ancount && off < n; i++) {
+        unsigned type, rdlen;
+        if (!(off = dns_rdname(m, n, off, an, sizeof an)) || off + 10 > n) return;
+        type = (unsigned)m[off] << 8 | m[off + 1]; rdlen = (unsigned)m[off + 8] << 8 | m[off + 9];
+        off += 10;
+        if (off + rdlen > n) return;
+        if (type == 1 && rdlen == 4) dns_note((uint32_t)m[off] << 24 | (uint32_t)m[off + 1] << 16 | (uint32_t)m[off + 2] << 8 | m[off + 3], q);
+        off += rdlen;
+    }
+}
+static int sock_type(int hfd) { int t = 0; socklen_t l = sizeof t; return getsockopt(hfd, SOL_SOCKET, SO_TYPE, &t, &l) ? 0 : t; }
+/* the tunnel for a connect to ip:port, put in place of hfd; 0 when it stands, else an errno */
+static int px_tunnel(int hfd, uint32_t ip, int port)
+{
+    struct addrinfo h, *r = NULL;
+    char ps[16], name[220], req[600], resp[1024];
+    const char *nm = dns_name(ip);
+    int fd, k = 0, code = 0, fl;
+    struct timeval tv = { 20, 0 };
+    if (nm) snprintf(name, sizeof name, "%s", nm);
+    else snprintf(name, sizeof name, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+    memset(&h, 0, sizeof h); h.ai_family = AF_UNSPEC; h.ai_socktype = SOCK_STREAM;
+    snprintf(ps, sizeof ps, "%d", g_px_port);
+    if (getaddrinfo(g_px_host, ps, &h, &r) || !r) return ENETUNREACH;
+    fd = socket(r->ai_family, SOCK_STREAM, 0);
+    if (fd < 0) { freeaddrinfo(r); return ENETUNREACH; }
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    if (connect(fd, r->ai_addr, r->ai_addrlen)) { freeaddrinfo(r); close(fd); return ECONNREFUSED; }
+    freeaddrinfo(r);
+    snprintf(req, sizeof req, "CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n\r\n", name, port, name, port);
+    if (send(fd, req, strlen(req), MSG_NOSIGNAL) != (ssize_t)strlen(req)) { close(fd); return ECONNRESET; }
+    while (k < (int)sizeof resp - 1) {                                   /* byte by byte: nothing of the tunnel's data is taken */
+        ssize_t got = recv(fd, resp + k, 1, 0);
+        if (got <= 0) { close(fd); return ECONNRESET; }
+        resp[++k] = 0;
+        if (k >= 4 && !strcmp(resp + k - 4, "\r\n\r\n")) break;
+    }
+    sscanf(resp, "HTTP/%*s %d", &code);
+    if (getenv("QRX64_NETTRACE")) fprintf(stderr, "[qrx-x64] net: tunnel to %s:%d: %d\n", name, port, code);
+    if (code != 200) { close(fd); return ECONNREFUSED; }
+    tv.tv_sec = 0; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    fl = fcntl(hfd, F_GETFL);
+    if (dup2(fd, hfd) < 0) { close(fd); return ENETUNREACH; }
+    close(fd);
+    if (fl >= 0) fcntl(hfd, F_SETFL, fl);
+    return 0;
+}
 static uint64_t do_msg(l64proc *p, uint64_t fd, uint64_t msg, uint64_t flags, int send_)
 {
     l64file *f = sockf(p, fd);
@@ -1498,6 +1673,7 @@ static uint64_t do_msg(l64proc *p, uint64_t fd, uint64_t msg, uint64_t flags, in
         }
         return HERR();
     }
+    if (!send_ && r > 12 && niov >= 1 && px_on() && hv[0].iov_len >= (size_t)r && sock_type(f->hfd) == SOCK_DGRAM) dns_snoop(bufs[0], (size_t)r);
     if (!send_) {
         uint64_t left = (uint64_t)r, outctl = 0;
         struct cmsghdr *cm;
@@ -1586,6 +1762,16 @@ static uint64_t do_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint6
             return 0;
         }
         if ((e = sa_in(p, a2, a3, &ss, &hl))) return NEG(-e);
+        if (px_on() && (ss.ss_family == AF_INET || ss.ss_family == AF_INET6) && sock_type(f->hfd) == SOCK_STREAM) {
+            if (ss.ss_family == AF_INET6) {                              /* behind the proxy: IPv4 only, except loopback */
+                static const uint8_t lo6[16] = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+                if (memcmp(&((struct sockaddr_in6 *)&ss)->sin6_addr, lo6, 16)) return NEG(L_ENETUNREACH);
+            } else {
+                uint32_t ip = ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr);
+                int priv = (ip >> 24) == 127 || (ip >> 24) == 10 || (ip >> 16) == 0xC0A8 || (ip >> 20) == 0xAC1 || !ip;
+                if (!priv) { int err = px_tunnel(f->hfd, ip, ntohs(((struct sockaddr_in *)&ss)->sin_port)); return err ? NEG(lerr(err)) : 0; }
+            }
+        }
         if (connect(f->hfd, (struct sockaddr *)&ss, hl) == 0) return 0;
         if (errno == EINPROGRESS && !f->nonblock) { wait_deadline(p->cur, -1); io_add(p->cur, f->hfd, POLLOUT); return block_io(p->cur); }
         return HERR();
@@ -2239,6 +2425,32 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
     case 233: return do_epoll_ctl(p, a1, a2, a3, a4);
     case 232: case 281: return do_epoll_wait(p, a1, a2, a3, (int64_t)(int32_t)a4 < 0 ? -1 : (int64_t)(int32_t)a4 * 1000000);
     case 441: return do_epoll_wait(p, a1, a2, a3, a4 ? (int64_t)ts_ns(p, a4) : -1);
+    case 283: {                                                  /* timerfd_create(clock, flags) */
+        uint64_t fd;
+        if ((uint32_t)a1 != 0 && (uint32_t)a1 != 1 && (uint32_t)a1 != 7 && (uint32_t)a1 != 8 && (uint32_t)a1 != 9) return NEG(L_EINVAL);
+        fd = new_obj_fd(p, F_TIMER, a2);
+        if ((int64_t)fd >= 0) { p->fd[fd].obj->t_mono = (uint32_t)a1 != 0 && (uint32_t)a1 != 8; p->fd[fd].gpath = strdup("anon_inode:[timerfd]"); }
+        return fd; }
+    case 286: case 287: {                                        /* timerfd_settime(fd, flags, new, old), timerfd_gettime(fd, cur) */
+        l64file *f = fget(p, a1);
+        l64obj *o;
+        uint64_t old = nr == 286 ? a4 : a2, now;
+        if (!f) return NEG(L_EBADF);
+        if (f->kind != F_TIMER) return NEG(L_EINVAL);
+        o = f->obj; now = now_ns(o->t_mono);
+        if (old) {                                                   /* struct itimerspec: interval, then value (sec, nsec each) */
+            uint64_t left = o->t_next && o->t_next > now ? o->t_next - now : (o->t_next ? 1 : 0);
+            x64_wr64(PCPU(p), old, o->t_iv / 1000000000u); x64_wr64(PCPU(p), old + 8, o->t_iv % 1000000000u);
+            x64_wr64(PCPU(p), old + 16, left / 1000000000u); x64_wr64(PCPU(p), old + 24, left % 1000000000u);
+        }
+        if (nr == 286) {
+            uint64_t iv = x64_rd64(PCPU(p), a3) * 1000000000u + x64_rd64(PCPU(p), a3 + 8);
+            uint64_t val = x64_rd64(PCPU(p), a3 + 16) * 1000000000u + x64_rd64(PCPU(p), a3 + 24);
+            o->t_iv = iv;
+            o->t_next = !val ? 0 : (a2 & 1) ? val : now + val;          /* TFD_TIMER_ABSTIME */
+            kick_io(p);
+        }
+        return 0; }
     case 284: case 290: {                                        /* eventfd, eventfd2 */
         uint64_t fd;
         if (nr == 290 && ((uint32_t)a2 & ~(1u | 04000u | 02000000u))) return NEG(L_EINVAL);
@@ -2435,6 +2647,7 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
             else if (f->kind == F_HOST && f->sock) snprintf(out, sizeof out, "socket:[%d]", f->hfd);
             else if (f->kind == F_HOST && f->nbio) snprintf(out, sizeof out, "pipe:[%d]", f->hfd);
             else if (f->kind == F_EVENT) snprintf(out, sizeof out, "anon_inode:[eventfd]");
+            else if (f->kind == F_TIMER) snprintf(out, sizeof out, "anon_inode:[timerfd]");
             else if (f->kind == F_EPOLL) snprintf(out, sizeof out, "anon_inode:[eventpoll]");
             else if (f->kind == F_NULL) snprintf(out, sizeof out, "/dev/null");
 #ifdef __linux__
