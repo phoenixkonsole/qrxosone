@@ -142,6 +142,42 @@ AmiBench 2.0 (Aminet util/moni) finds the FPU and runs its FPU test, on the host
 through the door; the F-line stops of the Aminet uploads of November (AmiQuake, AmiQuake2, LayView,
 AAText) are gone.
 
+## The 68080 (Vampire programs)
+
+Programs for the Apollo 68080 (Vampire V2/V4 accelerators, the V4 standalone) check `AttnFlags` bit 10
+(AFF_68080), use the 68080's SIMD unit AMMX and draw into SAGA's chunky display. QRXOS3 gives them all
+three; `QRX_OS3_NO68080=1` turns the 68080 off (AttnFlags then read 0x37 again).
+
+- **AMMX** (`op_ammx` in `qrx68100ec64.c`, flag `ac68080` of the 32-bit mode): line $FE00, 64-bit
+  registers D0-D7 (the upper halves in `dhi[]`, which the 32-bit integer instructions leave alone) and
+  E0-E23, `<vea>` with every addressing mode, `#imm.W` repeated to 64 bits and (Bn) addressing through
+  B0-B7. Implemented: LOAD, LOADI, STORE, STOREI, STOREM, STOREILM, STOREC, PAND, POR, PEOR, PANDN,
+  PADDB/W, PSUBB/W and the unsigned saturated forms, PMUL88, PMULH, PMULL, PMULA, PAVGB, PCMPEQ/HI/GE/GT
+  (bytes, words), PMIN/PMAX (signed, unsigned; bytes, words), BSEL, C2P, MINTERM, TRANSHI, TRANSLO,
+  BFLYB/W, PACK3216, UNPACK1632, PACKUSWB, LSLQ, LSRQ, VPERM. The semantics follow the 68080
+  Programmer's Reference Manual (AC68080PRM, the AMMX pages of the Apollo Knowledge Base);
+  `tests/ec64_ammx_tests.c` runs its examples. The condition codes stay as they are.
+- **MOVE16** (68040/68060/68080) in the 32-bit mode: all five forms (CopyMemAIO's 68080 routines).
+- **Registers per task**: each task slot keeps its AMMX registers (QRXOS3 swaps them with the task),
+  and the 68k door carries them to the host and back (`QRX_M68KD_AMMX` at 120, the block from 208 of
+  the request).
+- **The chips** (`chipset_init`/`chipset_tick` in `qrx_os3.c`): $BF0000-$DFFFFF stays out of the
+  heap, so programs that touch CIA, custom or SAGA registers write into memory of their own. CIA-A's
+  port reads with the buttons up, VPOSR/VHPOSR run with the host's clock (50 Hz, 313 lines), SAGA's
+  clock counter ($DE0008) counts at 80 MHz. A frame buffer address written to SAGA's $DFF1EC is shown
+  on the program's screen 50 times a second (`qrx_mos_gui_saga`), in the format of SAGA's mode
+  register ($DFF1F4) or, as most programs leave it, in the depth and size the program asked for
+  (OpenScreen, BestCModeIDTagList: R5G6B5 for 16 bits).
+- **Vertical blank**: `AddIntServer(INTB_VERTB)` servers run 50 times a second between two slices of
+  the program (A1 is_Data, A5 is_Code, A6 SysBase), as exec calls them.
+- cybergraphics' `BestCModeIDTagList`, `IsCyberModeID` and `GetCyberIDAttr` on the native display
+  database; exec's `AllocAbs` at any address (aligned buffers: Forbid, AllocMem, FreeMem, AllocAbs) and
+  `TaggedOpenLibrary`; workbench's AppIcons, AppWindows and AppMenuItems (accepted, not shown).
+
+Not there: Paula (programs that write the audio registers play nothing), maggie.library (SAGA's 3D
+texture mapper) and the 68080's integer extensions beyond MOVE16 (none of the tested programs used
+them).
+
 ## MOVEC: CPU detection
 
 Programs and MMU tools find the CPU by MOVEC (StoneBench `movec pcr,d0`, MMULib `movec cacr,d2`).

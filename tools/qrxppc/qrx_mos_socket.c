@@ -506,7 +506,8 @@ static uint32_t do_recv(qrx_mos_t *m, uint32_t fd, uint32_t buf, uint32_t len, u
     if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
         static unsigned nr;
         if (r >= 0 || nr++ % 500u == 0)
-            qrx_mos_log(m, "recv on %u: %u wanted -> %ld (errno %d)", fd, len, r, r < 0 ? (int)host_errno() : 0);
+            qrx_mos_log(m, "recv on %u: %u wanted -> %ld (errno %d) nbio %d", fd, len, r, r < 0 ? (int)host_errno() : 0,
+                        s->guest_nbio[fd]);
     }
     if (r < 0) {
         if (would_block() && !s->guest_nbio[fd]) {
@@ -643,6 +644,8 @@ static uint32_t s_getpeername(qrx_mos_t *m) { return name_call(m, 1); }
 /* IoctlSocket(s D0, request D1, argp A0) */
 static uint32_t s_ioctlsocket(qrx_mos_t *m)
 {
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
+        qrx_mos_log(m, "IoctlSocket(%u, %08x, %08x)", D(0), D(1), A(0) ? RD32(A(0)) : 0);
     sock_t *s = st(m);
     uint32_t fd = D(0), req = D(1);
     if (!valid_fd(m, fd))
@@ -740,14 +743,14 @@ static uint32_t s_waitselect(qrx_mos_t *m)
             if (A(2) && FD_ISSET(b, &e)) le[b / 64] |= 1UL << (b % 64);
         }
         {
-            unsigned long w0 = lw[0];
+            unsigned long r0 = lr[0], w0 = lw[0];
             n = WaitSelect(max + 1, A(0) ? (fd_set *)lr : NULL, A(1) ? (fd_set *)lw : NULL,
                            A(2) ? (fd_set *)le : NULL, &t0.tv, NULL);
-            if (w0 && qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
+            if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
                 static unsigned nw;
-                if (nw++ % 50u == 0)
-                    qrx_mos_log(m, "WaitSelect #%u: nfds %d write in %08lx -> %d, write out %08lx", nw, max + 1,
-                                w0, n, lw[0]);
+                if (nw++ % 200u == 0 || (n > 0 && (r0 | w0) & ~0x6UL))
+                    qrx_mos_log(m, "WaitSelect #%u: nfds %d read %lx write %lx sigs %08x -> %d: read %lx write %lx",
+                                nw, max + 1, r0, w0, sigs, n, lr[0], lw[0]);
             }
         }
         FD_ZERO(&r);
@@ -810,6 +813,8 @@ static uint32_t s_waitselect(qrx_mos_t *m)
 /* SetSocketSignals(intr D0, io D1, urg D2) */
 static uint32_t s_setsocketsignals(qrx_mos_t *m)
 {
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
+        qrx_mos_log(m, "SetSocketSignals(%08x, %08x, %08x)", D(0), D(1), D(2));
     sock_t *s = st(m);
     if (s)
         s->breakmask = D(0);
