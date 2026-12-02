@@ -296,3 +296,41 @@ bsdsocket's own FIONBIO (AROS m68k64's header makes it 0x8008667E, which QRXHost
 and with a 64-bit long), polls a connect in progress with bsdsocket's fd set and time-out, and
 reads with recv when no address is wanted (QRXHostSocket's recvfrom brought no TCP data).
 `AmiSSL:` is assigned to SYS:AmiSSL (certificates) when it is there.
+
+### mesa.library on the GL door; Mupen64Plus with homebrew ROMs (2026-12-02)
+
+OS4Depot's mesa.library 1.2 only runs on a Radeon (ogles2.library, warp3dnova.library). In QRX
+OS One 64 QRXOS4 answers `OpenLibrary("mesa.library")` itself when the board has its GL door
+(`qrx_os4_mesa.c`): MesaIFace's drawable, context and swap slots are QRXOS4's, every GL slot goes
+to the door's `qgl_*` function of the same name (`gen_os4_mesa.py` makes the table from the Mesa
+SDK's `interfaces/mesa.h` and the door's prototypes: 1059 of 1315 slots; the SDK is not in the
+repository, so `os4gen/qrx_os4_mesa_gen.h` is generated, not committed). A swap reads the frame
+back and writes it into the window with WritePixelArray. `QRX_OS4_MESADEBUG` logs drawables,
+contexts and every hundredth frame with the frames per second.
+
+Mupen64Plus 2.6 (OS4Depot, the AmigaOS 4 port, plugins linked in) with PeterLemon's N64 test
+ROMs (github.com/PeterLemon/N64):
+
+- `Mandelbrot32BPP320X240`: the CPU computes the fractal with the FPU into the frame buffer.
+  With Glide64mk2 it is drawn (docs/qrxos4-desktop-mupen64plus-mandelbrot.png, the same picture
+  as the ROM's reference PNG): during the computation the N64 runs at 24.6 vertical interrupts a
+  second (41 % of real time) with the dynarec on the PowerPC door's JIT, then at the 60 of the
+  speed limiter. Rice shows only its "Started" message: it does not show what the CPU writes into
+  the frame buffer.
+- The ROM writes its frame buffer address as `$A0100000` (KSEG1) into VI_ORIGIN. Mupen64Plus'
+  core keeps that, and Glide64mk2's drawViRegBG reads RDRAM + 0xA0100000: a memory fault
+  (in Mupen64Plus itself, on any system). The test copy `MandelbrotVI.n64` writes `$00100000`
+  (the same frame buffer on the hardware) and has its header CRC computed again (CIC 6102):
+  without that the boot code's checksum loop runs for ever, which looks like a hung core.
+- `Cube`: the ROM gives the RDP its command lists with KSEG1 addresses in DPC_START/END too;
+  Glide64mk2's ProcessRDPList (and Rice's RDP_DLParser_Process) add them to RDRAM unmasked and
+  fault, again in Mupen64Plus itself.
+- The start sometimes stopped at "Initializing SDL audio subsystem": SDL's audio thread waited in
+  WaitIO for an ahi.device request. In a headless run (`qrx_ec64_run` without `--audio-wav`) no
+  one emptied the board's sound ring, so once it was full no request was replied. The headless
+  engine now drains the ring at 48 kHz into nothing, as a sound card would.
+
+Tools that found it: `QRX_MOS_FAULTDUMP` (registers and code around a memory fault),
+`QRX_MOS_SAMPLEDUMP="A[/o...]:N,..."` with `--sample` (registers and guest memory at each sample;
+`rN` is a register, each `/o` follows a pointer), and `QRX_MOS_SCHEDDEBUG` (now also the tasks'
+pc and lr, and every 500000 runs the state of all tasks).
