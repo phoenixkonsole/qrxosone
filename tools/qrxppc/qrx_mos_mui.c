@@ -92,6 +92,8 @@ struct ghook {
     qrx_mos_t *m;
     uint32_t guest;       /* guest struct Hook */
     int callhook;         /* MUIM_CallHook style: msg is an argument array */
+    uint32_t attr;        /* the attribute it was given with (MUIA_List_DisplayHook...), or 0 */
+    uint32_t pool;        /* Construct/DestructHook: the guest pool the program allocates entries from */
 };
 
 #define MAX_MOBJ 4096
@@ -300,6 +302,74 @@ static mapp_t *app_of(qrx_mos_t *m, Object *h)
 
 /* ------------------------------------------------------------------ hooks */
 
+/* a host value the guest can use: a pointer into guest memory as its guest address, an object
+ * as its proxy, anything else (an entry the program inserted as a guest pointer) as it is */
+static uint32_t hook_arg(qrx_mos_t *m, IPTR v)
+{
+    uint8_t *p = (uint8_t *)v;
+    mui_t *s = (mui_t *)m->mui;
+    uint32_t k;
+    if (!v)
+        return 0;
+    if (p >= m->mem && p < m->mem + m->mem_size)
+        return (uint32_t)(p - m->mem);
+    for (k = 0; s && k < MAX_MOBJ; k++)
+        if (s->obj[k].host && (IPTR)s->obj[k].host == v)
+            return s->obj[k].guest;
+    return (uint32_t)v;
+}
+
+uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle);
+
+/* Hooks given as attributes, called by Zune with its own arguments (hook A0, object A2,
+ * message A1), as MUI documents them per attribute */
+static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
+{
+    qrx_mos_t *m = gh->m;
+    switch (gh->attr) {
+    case QRX_MUIA_List_DisplayHook: {
+        /* (array A2, entry A1): the hook fills array[column] (and array[-1], the preparse) with
+         * strings; a guest array of 32-bit pointers, copied in and back where it changed */
+        enum { N = 32 };
+        STRPTR *ha = (STRPTR *)a2;
+        uint32_t ga = qrx_mos_alloc(m, (N + 1) * 4u, MEMF_CLEAR), before[N + 1];
+        IPTR r;
+        int i;
+        if (!ga || !ha)
+            return 0;
+        for (i = -1; i < N; i++) {
+            before[i + 1] = hook_arg(m, (IPTR)ha[i]);
+            WR32(ga + 4u * (uint32_t)(i + 1), before[i + 1]);
+        }
+        r = qrx_mos_call_hook(m, gh->guest, ga + 4u, hook_arg(m, a1));
+        for (i = -1; i < N; i++) {
+            uint32_t v = RD32(ga + 4u * (uint32_t)(i + 1));
+            if (v != before[i + 1])                    /* (only what the hook wrote: the
+                                                         * host array has as many columns) */
+                ha[i] = (STRPTR)(v ? (IPTR)G(v) : 0);
+        }
+        qrx_mos_dealloc(m, ga);
+        return r;
+    }
+    case QRX_MUIA_List_ConstructHook:
+    case QRX_MUIA_List_DestructHook: {
+        /* (pool A2, entry A1): the program's pool must be a guest one; the new entry goes to
+         * Zune as a host pointer, as the bridge passes inserted entries */
+        uint32_t r;
+        if (!gh->pool)
+            gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
+        r = qrx_mos_call_hook(m, gh->guest, gh->pool, hook_arg(m, a1));
+        return gh->attr == QRX_MUIA_List_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
+    }
+    case QRX_MUIA_List_CompareHook:
+        /* (entry 2 A2, entry 1 A1) -> LONG */
+        return (IPTR)(SIPTR)(int32_t)qrx_mos_call_hook(m, gh->guest, hook_arg(m, a2), hook_arg(m, a1));
+    default:
+        /* MultiTestHook (entry A1), Popobject/Popstring hooks (objects): mapped as they come */
+        return (IPTR)qrx_mos_call_hook(m, gh->guest, hook_arg(m, a2), hook_arg(m, a1));
+    }
+}
+
 AROS_UFH3(IPTR, ghook_entry,
           AROS_UFHA(struct Hook *, h, A0),
           AROS_UFHA(Object *, obj, A2),
@@ -327,8 +397,7 @@ AROS_UFH3(IPTR, ghook_entry,
             WR32(gmsg + (uint32_t)i * 4u, p ? p : (uint32_t)a[i]);
         }
     } else if (!gh->callhook) {
-        qrx_mos_log(m, "MUI hook 0x%08x of an attribute: not supported yet", gh->guest);
-        return 0;
+        return attr_hook(gh, (IPTR)obj, (IPTR)msg);
     }
     r = qrx_mos_call_hook(m, gh->guest, proxy(m, obj), gmsg);
     if (gmsg)
@@ -338,7 +407,7 @@ AROS_UFH3(IPTR, ghook_entry,
     AROS_USERFUNC_EXIT
 }
 
-static struct Hook *host_hook(qrx_mos_t *m, uint32_t g, int callhook)
+static struct Hook *host_hook(qrx_mos_t *m, uint32_t g, int callhook, uint32_t attr)
 {
     struct ghook *gh;
     if (!g)
@@ -350,6 +419,7 @@ static struct Hook *host_hook(qrx_mos_t *m, uint32_t g, int callhook)
     gh->m = m;
     gh->guest = g;
     gh->callhook = callhook;
+    gh->attr = attr;
     return &gh->hook;
 }
 
@@ -415,7 +485,7 @@ static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
         /* special values (MUIV_List_ConstructHook_String = -1 ...) are no hooks */
         if (v < 0x1000u || v >= 0xFFFFF000u)
             return num(v);
-        return (IPTR)host_hook(m, v, 0);
+        return (IPTR)host_hook(m, v, 0, attr);
     case MT_MIXED:
         return (v >= 0x100000u && v < m->mem_size) ? (IPTR)G(v) : num(v);
     default: /* not a MUI attribute we know: guess */
@@ -617,7 +687,7 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
             if (i == 0)
                 h = v;
             else if (method == QRX_MUIM_CallHook && i == 1)
-                h = (IPTR)host_hook(m, v, 1);
+                h = (IPTR)host_hook(m, v, 1, 0);
             else if ((method == QRX_MUIM_Set || method == QRX_MUIM_NoNotifySet) && i == 2)
                 h = (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
                         ? (IPTR)v : value_to_host(m, RD32(msg + 24), v);
@@ -634,7 +704,7 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         break;
     }
     case QRX_MUIM_CallHook:
-        a[1] = (IPTR)host_hook(m, RD32(msg + 4), 1);
+        a[1] = (IPTR)host_hook(m, RD32(msg + 4), 1, 0);
         for (i = 2; i < 10; i++)
             a[i] = RD32(msg + i * 4);
         break;
