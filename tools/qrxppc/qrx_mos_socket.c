@@ -203,8 +203,10 @@ static void host_nbio(int fd)
 #ifdef __AROS__
     /* LONG: bsdsocket's argument is 32 bits; a long (64 bits on m68k64) put the 1 in the half
      * QRXHostSocket does not read, and every socket stayed blocking */
+    /* and the request as bsdsocket.library's (0x8004667E): AROS m68k64's sys/ioctl.h makes
+     * FIONBIO of a long, 0x8008667E, which QRXHostSocket refuses */
     LONG one = 1;
-    IoctlSocket(fd, FIONBIO, (char *)&one);
+    IoctlSocket(fd, 0x8004667EUL, (char *)&one);
 #else
     int fl = fcntl(fd, F_GETFL, 0);
     fcntl(fd, F_SETFL, fl | O_NONBLOCK);
@@ -576,7 +578,7 @@ static uint32_t s_ioctlsocket(qrx_mos_t *m)
         int n = 0;
 #ifdef __AROS__
         LONG ln = 0;                   /* (32 bits, as FIONBIO's) */
-        IoctlSocket((int)fd, FIONREAD, (char *)&ln);
+        IoctlSocket((int)fd, 0x4004667FUL, (char *)&ln);   /* FIONREAD of a 32-bit LONG */
         n = (int)ln;
 #else
         ioctl((int)fd, FIONREAD, &n);
