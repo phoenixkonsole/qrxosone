@@ -113,6 +113,7 @@ typedef struct {
     char path[QRX_MOS_PATH];  /* host path */
     char name[QRX_MOS_PATH];  /* guest-visible name (NameFromLock) */
     void *dir;           /* DIR * during ExNext */
+    int dir_done;        /* ExNext reached the end: it stays there until the next Examine */
 } qrx_mos_lock_t;
 
 typedef struct {
