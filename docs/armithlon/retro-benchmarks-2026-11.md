@@ -11,8 +11,9 @@ bekannte Windows-Benchmarks der Jahre 1997 bis 2001 ausführt, angefangen mit Fi
 | --- | --- |
 | Final Reality 1.01 (Remedy/VNU, 1997), Installer | Das originale InstallShield-3-Setup läuft durch bis „Setup Complete“ und installiert alle 31 Dateien |
 | Final Reality 1.01, Benchmark | **Läuft vollständig**: Lizenzdialog, Hauptmenü, alle 2D- und 3D-Tests, Bus-Transfer-Test, Abspann, Ergebnisseite mit Reality Marks |
-| 3DMark99 MAX (Futuremark, 1999), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle Tests, Ergebnis 141 3DMarks / 171 CPU 3DMarks (keine Leistungsmessung, siehe unten) |
-| 3DMark2000, 3DMark2001 SE | **Nicht getestet**: UL lehnt Downloads ab, die nicht aus einem Browser kommen (HTTP 403). Mit `--from` lassen sie sich nach einem Download im Browser einspielen |
+| 3DMark99 MAX (Futuremark, 1999), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle Tests, Ergebnis 138 3DMarks / 171 CPU 3DMarks (keine Leistungsmessung, siehe unten) |
+| 3DMark2000 (MadOnion.com, 2000), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle 22 Tests in 1024×768, Ergebnis 83 3DMarks |
+| 3DMark2001 SE | **Nicht getestet**: UL lehnt Downloads ab, die nicht aus einem Browser kommen (HTTP 403). Mit `--from` lässt es sich nach einem Download im Browser einspielen |
 | Weitere (Quake II, Unreal, Expendable, SiSoft Sandra 2001, Super PI …) | Nicht getestet: Ihre Quellen (meist archive.org) sind aus dieser Umgebung gesperrt |
 
 Fünf Fehler in `qrx-win32` wurden auf dem Weg gefunden und behoben. Zwei davon betreffen
@@ -63,8 +64,10 @@ nur Speicherkopien sind, und er bestimmt die Gesamtpunktzahl (328,9). Aussagekr�
 
 **Wiederholung am 2026-12-02** (nach der zeitbasierten RDTSC, siehe 3DMark99): Final Reality erkennt
 die CPU jetzt als **„200 MHz Intel Pentium II“**. Ergebnis: 2D 0,13, 3D 2,13, Bus-Transfer 442,35,
-gesamt **67,56 Reality Marks**. Der ganze Lauf dauert auf dem Host nur noch rund 3 Minuten, weil die
-Zeitmessung nicht mehr an den Befehlszähler gekoppelt ist.
+gesamt **67,56 Reality Marks** (Bild unten). Seit die virtuelle Uhr auch die Arbeit der GPU zählt
+(`QRX_HG_MPIXELS`, siehe 3DMark2000), lauten die Werte: 2D 0,13, 3D 2,04, Bus-Transfer 855,03,
+gesamt 129,42. Der Bus-Transfer-Wert bleibt ein Artefakt (Kopien in Surfaces sind hier
+Speicherkopien und kosten keine GPU-Zeit). Der ganze Lauf dauert auf dem Host rund 3 Minuten.
 
 ![Ergebnis 200 MHz](screenshots/finalreality-qrxwin32-results-200mhz.png)
 
@@ -329,6 +332,7 @@ just registered 3DMark 99 Max Pro“ und speichert beides in `QRXREG.TXT`.
 Skript für den Lauf: `clickid 1061` (New 3DMark Benchmark), `clickid 1059` (Benchmark),
 `waitfor Overall Score`. Eingestellt sind 800×600 in 16 Bit, 16-Bit-Z-Buffer, dreifacher Puffer und
 die Pentium-III-Optimierungen, die 3DMark selbst wählt. Laufzeit auf dem Linux-Host: etwa 6,5 Minuten.
+Ergebnis zuerst 141 3DMarks, mit GPU-Zeit auf der virtuellen Uhr (siehe 3DMark2000) 138.
 
 ![Ergebnis](screenshots/3dmark99-qrxwin32-score.png)
 
@@ -342,7 +346,7 @@ Rendering Speed. Dritte Reihe: Texture Filtering. Vierte Reihe: Bump Mapping (Em
 Die Systeminfo meldet die CPU mit **200 MHz** (SSE, MMX). Das kommt von der neuen RDTSC (siehe unten).
 Die Grafikkarte heißt „QRX ARMithlon host GPU“ und hat 16-, 24- und 32-Bit-Z-Buffer.
 
-**Auch das ist keine Leistungsmessung.** 141 3DMarks und 171 CPU 3DMarks sind Werte eines
+**Auch das ist keine Leistungsmessung.** 138 3DMarks und 171 CPU 3DMarks sind Werte eines
 Interpreters mit Software-Renderer und virtueller Uhr. Sie zeigen, dass alles durchläuft.
 
 | Datei | Fehler |
@@ -357,16 +361,56 @@ Interpreters mit Software-Renderer und virtueller Uhr. Sie zeigen, dass alles du
 | `win32/user.c` | Headless-Snapshots stapeln Fenster jetzt in Z-Reihenfolge (zuletzt gezeigt oder aktiviert oben, eigene Fenster über ihrem Besitzer). Final Realitys Ergebnisdialog lag vorher unter dem Hauptdialog |
 | Diagnose | `-v` protokolliert C++-Ausnahmen mit Typname und Meldung („C++ throw .PAVR_FileException_DirectoryNotFound@@ … "Directory C: not found"“). `QRX_TEX_DUMP_FROM=n`, und `QRX_D3D_TRACE` nennt die Maße der gebundenen Surface |
 
-Offen und nur kosmetisch: Die Beschriftungen der Systeminfo werden abgeschnitten, und die
-Windows-Version erscheint als „Windows 5Service Pack 3“. Die Titelbildschirme zwischen den Tests
-zeigen ihre Schrift unscharf.
+Nachträglich behoben: Die Schrift der Titelbildschirme war ein Fall des Texturcache-Fehlers oben.
+Die abgeschnittenen Beschriftungen der Systeminfo und die leere Toolbar sind ebenfalls behoben
+(siehe 3DMark2000). „Windows 5Service Pack 3“ ist 3DMarks eigene Formatierung, die nur Windows 9x
+kennt; unter einem echten Windows XP zeigt es dasselbe.
+
+## 3DMark2000 (Stand 2026-12-02)
+
+Das Setup ist ein InstallShield-Webpaket: ein Microsoft-Cabinet im Anhang der EXE. `cabextract`
+holt `data1.cab` heraus, `unshield` die Programmdateien. Installiert wurde nach
+`C:\Program Files\MadOnion.com\3DMark2000`. Die Registrierung läuft wie bei 3DMark99 (Menü
+„Register 3DMark“, Name und Schlüssel per `settext`); das Programm meldet „You have just registered
+3DMark2000 Pro“. Skript: `clickid 1064` (Run Default Benchmark), `waitfor Overall Score`.
+
+![Ergebnis](screenshots/3dmark2000-qrxwin32-score.png)
+
+![Tests](screenshots/3dmark2000-qrxwin32-tests.jpg)
+
+Erste Reihe: Game 1 (Helicopter), Game 2 (Adventure) in zwei Detailstufen, Fill Rate. Zweite und
+dritte Reihe: Fill Rate (Single- und Multi-Texturing). Vierte Reihe: High Polygon Count / Texture
+Rendering Speed, Bump Mapping und der letzte Titel („Tests completed 21 of 22“). Alle 22 Tests laufen
+in 1024×768 mit 16 Bit (die Voreinstellung; die 32-Bit-Modi werden angeboten, 3DMark wählt aber 16 Bit).
+Ergebnis: **83 3DMarks**. Laufzeit auf dem Linux-Host mit vier Render-Threads: knapp 13 Minuten.
+
+Der letzte Test („Image Quality – Game“) spult die Spielszene ohne Zeichnen bis zum Zielbild vor;
+dabei entstehen gut 27 000 leere Bilder. Das ist so gewollt.
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/dx.c` | `EnumDisplayModes` kannte weder 32 Bit noch 1024×768. 3DMark2000 bricht ohne seine Voreinstellung ab („can not use the default display settings“). Die neuen Modi stehen hinter der alten Liste, damit deren Einträge (GTA zählt sie ab) ihre Plätze behalten |
+| `win32/dx.c` | Die DirectX-Objekte wachsen in Blöcken von 1024 bis 32768. 3DMark2000 hält über 4000 Mipmap-Stufen gleichzeitig; die feste Tabelle mit 4096 lief über. Ungenutzt belegt das 6 MB weniger als vorher |
+| `win32/backend_headless.c`, Renderer | Die virtuelle Uhr zählte nur x86-Befehle; der Renderer des Hosts war für das Programm unendlich schnell. Der Fill-Rate-Test zeichnete so in seinen paar Sekunden über 17 000 Bilder in 1024×768 und brauchte Stunden. Jetzt zählt der Software-Renderer seine Pixel, und die Uhr rechnet sie mit `QRX_HG_MPIXELS` Millionen pro Sekunde an (Vorgabe 200, eine Grafikkarte von 1999; 0 schaltet es ab). Die GL- und Metal-Backends melden 0 |
+| `win32/hle.c` | Der Gast-Heap fügte freigegebene große Blöcke nie zusammen. Bei 94 MB belegtem Speicher fanden 1,4 MB keinen Platz mehr („abnormal program termination“). Löcher liegen jetzt nach Adressen sortiert, verschmelzen mit ihren Nachbarn, und eines am Ende senkt die Obergrenze |
+| `win32/hle.c`, `win32/dx.c` | Große DirectDraw-Surfaces liegen jetzt bei 0x80000000–0xBFFFFFFF, wie der Videospeicher in Win9x' gemeinsamem Bereich, statt im 512-MB-Heap des Programms. 3DMark2000 hält rund 250 MB Texturen. qrx-win64 (eigene Heap-Grenze) bleibt unverändert |
+| `win32/dx.c` | Das letzte `Release` gab bei Direct3D-Objekten nichts frei; jeder Vertex-Buffer behielt seine Vertices für immer. Jetzt geben Vertex-Buffer und Textur-Schnittstellen ihren Speicher zurück |
+| `full68k/qrx_hostapi_d3d.c` | `D3DTSS_TEXCOORDINDEX` von Stufe 0 wird beachtet. Game 2 zeichnet seine Grundtexturen aus dem zweiten UV-Satz; mit dem ersten kam der magentafarbene Rand der Textur-Atlanten auf den Schirm |
+| `win32/user.c` | Toolbars zeichnen ihre Knöpfe aus der Bitmap von `TB_ADDBITMAP`. `SetParent` war ein leerer Stub; MFC hängt seine Toolbars damit in die Dockleiste, die deshalb leer und weiß blieb |
+| `win32/gdi.c` | Ist ein einzeiliger Text etwas breiter als sein einzeiliges Feld (die Vorlagen sind auf MS Sans Serif ausgelegt, unsere Schrift ist bei manchen Wörtern breiter), bleibt er auf einer Zeile mit etwas engerem Zeichenabstand. Vorher brach er um und verlor den Rest („Processor“ statt „Processor Speed:“) |
+
+![Systeminfo und Toolbar](screenshots/3dmark99-qrxwin32-sysinfo.png)
+
+Offen: Die Image-Quality-Tests vergleichen mit Bildern früherer Läufe aus `C:\Quality` und finden
+keine; das ist beim ersten Lauf normal. Der Pentium-III-Pfad von 3DMark2000 lehnt die CPU ab
+(„Processor has no capabilities“) und rechnet mit D3D-Software-T&L.
 
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
    Bilder mit dem Software-Renderer vergleichen.
-2. 3DMark2000 (Direct3D 7) und 3DMark2001 SE (Direct3D 8), sobald die Setups vorliegen
-   (3DMark99 MAX läuft, siehe oben). Die Engine kennt Direct3D 7 und 8 schon, mit Lücken (siehe
+2. 3DMark2001 SE (Direct3D 8), sobald das Setup vorliegt (3DMark99 MAX und 3DMark2000 laufen,
+   siehe oben). Die Engine kennt Direct3D 7 und 8 schon, mit Lücken (siehe
    `performance-2026-11-03.md`).
 3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
    SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
