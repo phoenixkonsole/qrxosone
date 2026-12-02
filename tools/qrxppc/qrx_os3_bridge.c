@@ -1,0 +1,427 @@
+/*
+ * QRXOS3: ReAction, BOOPSI and datatypes pictures for AmigaOS 3 programs, on QRXOS4's classes.
+ *
+ * QRXOS4 has the ReAction classes (qrx_os4_reaction.c: window.class, layout.gadget, button.gadget,
+ * listbrowser.gadget, chooser.gadget, label.image...), a guest BOOPSI (qrx_os4_boopsi.c: rootclass,
+ * imageclass, gadgetclass, MakeClass...) and the datatypes pictures (qrx_os4_gfx.c). They draw
+ * their gadgets themselves and open their windows through QRXMorphOS' intuition, so they need no
+ * AmigaOS 4 file and none of the tables generated from its SDK (qrx_os4.c). This file is what they
+ * need of qrx_os4.c, for 68k callers:
+ *
+ *   - their arguments: an AmigaOS 4 method takes (interface, arg1, arg2...); a 68k call has them in
+ *     registers. Each call here lays the registers out in that order (qrx_os4_arg).
+ *   - the class libraries (window.class, gadgets/layout.gadget, images/label.image...) as libraries
+ *     with the classic vectors (X_GetClass at -30, the node functions of listbrowser, chooser and
+ *     clicktab, layout's RethinkLayout...) and the class in cl_Class (offset 36, struct ClassLibrary);
+ *   - intuition's BOOPSI vectors (NewObjectA, DisposeObject, SetAttrsA, GetAttr, SetGadgetAttrsA,
+ *     DoGadgetMethodA, MakeClass, AddClass, FreeClass, DrawImage, DrawImageState, RefreshGList) for
+ *     these objects; everything else goes on to QRXMorphOS' intuition (Zune's MUI objects, windows);
+ *   - DoMethod() of a 68k program calls the class' h_Entry with A0 class, A2 object, A1 message:
+ *     the system classes' h_Entry lie in the extension window (ext68), a program's own class is 68k
+ *     code that QRXMorphOS runs (qrx_mos_call_ppc in 68k mode);
+ *   - datatypes.library for pictures (PNG, JPEG where built with it).
+ */
+#include "qrx_os3.h"
+#include "qrx_os4.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define RD32(a) qrx_mos_rd32(m, (a))
+#define WR32(a, v) qrx_mos_wr32(m, (a), (v))
+
+int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r);
+int qrx_os4_reaction_known(const char *name);
+
+static qrx_os4_t os4;
+static uint32_t args[12];            /* the current call's arguments, AmigaOS 4 order (0: interface) */
+#define ENTRY_LIB 0x900u             /* the system classes' h_Entry: QRX_MOS_MAGIC_LIB(0x900, 4 * n) */
+
+/* ------------------------------------------------------- what qrx_os4.c gives the classes */
+
+uint32_t qrx_os4_arg(qrx_mos_t *m, unsigned n)
+{
+    (void)m;
+    return n < 12 ? args[n] : 0;
+}
+
+uint32_t qrx_os4_varargs(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;   /* 68k programs pass tag lists by pointer: only the ...A forms are called here */
+}
+
+uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t def)
+{
+    uint32_t i;
+    for (i = 0; list && i < 256; i++) {
+        uint32_t t = RD32(list + i * 8u);
+        if (t == 0)
+            break;
+        if (t == 2) {                           /* TAG_MORE */
+            list = RD32(list + i * 8u + 4u);
+            i = (uint32_t)-1;
+            continue;
+        }
+        if (t == tag)
+            return RD32(list + i * 8u + 4u);
+    }
+    return def;
+}
+
+static int lib_index(qrx_mos_t *m, const char *name)
+{
+    uint32_t i;
+    const char *b = strrchr(name, '/');
+    b = b ? b + 1 : name;
+    for (i = 0; i < m->nlibs; i++)
+        if (!strcmp(m->libs[i].def->name, b))
+            return (int)i;
+    return -1;
+}
+
+uint32_t qrx_os4_mos_call(qrx_mos_t *m, const char *lib, int32_t lvo, const uint32_t d[8], const uint32_t a[6])
+{
+    int li = lib_index(m, lib), i;
+    uint32_t r, save[16], saved_args[12];
+    if (li < 0)
+        return 0;
+    /* (the caller's own registers stay as they were: a nested call must not change them) */
+    for (i = 0; i < 16; i++)
+        save[i] = qrx_mos_reg(m, (unsigned)i * 4u);
+    memcpy(saved_args, args, sizeof(args));
+    for (i = 0; i < 8; i++)
+        if (d && d[i] != 0xFFFFFFFFu)
+            qrx_mos_setreg(m, QRX_MOS_EH_D(i), d[i]);
+    for (i = 0; i < 6; i++)
+        if (a && a[i] != 0xFFFFFFFFu)
+            qrx_mos_setreg(m, QRX_MOS_EH_A(i), a[i]);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[li].base);
+    r = qrx_mos_lib_call(m, (uint32_t)li, lvo);
+    for (i = 0; i < 16; i++)
+        qrx_mos_setreg(m, (unsigned)i * 4u, save[i]);
+    memcpy(args, saved_args, sizeof(args));
+    return r;
+}
+
+/* OpenLibrary of a class (window.class, gadgets/layout.gadget): the library base */
+uint32_t qrx_os4_open(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *iface, uint32_t *base)
+{
+    int li = lib_index(m, lib);
+    (void)o;
+    (void)iface;
+    if (base)
+        *base = li >= 0 ? m->libs[li].base : 0;
+    return li >= 0 ? m->libs[li].base : 0;
+}
+
+int qrx_os4_in_image(uint32_t a)
+{
+    (void)a;
+    return 0;
+}
+
+/* ------------------------------------------------------------- the class libraries */
+
+/* a vector: the AmigaOS 4 method name and the registers of its arguments in order
+ * (0-7 D0-D7, 8-15 A0-A7) */
+typedef struct {
+    int16_t lvo;
+    const char *name;
+    uint8_t regs[6];
+    uint8_t n;
+} vec_t;
+
+#define R0(x) { 0 }, 0
+#define D(n) (n)
+#define A(n) (8 + (n))
+
+static const vec_t v_getclass[] = { { -30, "_GetClass", { 0 }, 0 } };
+static const vec_t v_layout[] = {
+    { -30, "_GetClass", { 0 }, 0 },
+    { -36, "ActivateLayoutGadget", { A(0), A(1), A(2), D(0) }, 4 },
+    { -42, "FlushLayoutDomainCache", { A(0) }, 1 },
+    { -48, "RethinkLayout", { A(0), A(1), A(2), D(0) }, 4 },
+    { -54, "LayoutLimits", { A(0), A(1), A(2), A(3) }, 4 },
+    { -60, "PAGE_GetClass", { 0 }, 0 },
+};
+static const vec_t v_listbrowser[] = {
+    { -30, "_GetClass", { 0 }, 0 },
+    { -36, "AllocListBrowserNodeA", { D(0), A(0) }, 2 },
+    { -42, "FreeListBrowserNode", { A(0) }, 1 },
+    { -48, "SetListBrowserNodeAttrsA", { A(0), A(1) }, 2 },
+    { -54, "GetListBrowserNodeAttrsA", { A(0), A(1) }, 2 },
+    { -60, "ListBrowserSelectAll", { A(0) }, 1 },
+    { -66, "ShowListBrowserNodeChildren", { A(0), D(0) }, 2 },
+    { -72, "HideListBrowserNodeChildren", { A(0) }, 1 },
+    { -78, "ShowAllListBrowserChildren", { A(0) }, 1 },
+    { -84, "HideAllListBrowserChildren", { A(0) }, 1 },
+    { -90, "FreeListBrowserList", { A(0) }, 1 },
+    { -96, "AllocLBColumnInfoA", { D(0), A(0) }, 2 },
+    { -102, "SetLBColumnInfoAttrsA", { A(1), A(0) }, 2 },
+    { -108, "GetLBColumnInfoAttrsA", { A(1), A(0) }, 2 },
+    { -114, "FreeLBColumnInfo", { A(0) }, 1 },
+    { -120, "ListBrowserClearAll", { A(0) }, 1 },
+};
+static const vec_t v_chooser[] = {
+    { -30, "_GetClass", { 0 }, 0 },
+    { -36, "AllocChooserNodeA", { A(0) }, 1 },
+    { -42, "FreeChooserNode", { A(0) }, 1 },
+    { -48, "SetChooserNodeAttrsA", { A(0), A(1) }, 2 },
+    { -54, "GetChooserNodeAttrsA", { A(0), A(1) }, 2 },
+};
+static const vec_t v_clicktab[] = {
+    { -30, "_GetClass", { 0 }, 0 },
+    { -36, "AllocClickTabNodeA", { A(0) }, 1 },
+    { -42, "FreeClickTabNode", { A(0) }, 1 },
+    { -48, "SetClickTabNodeAttrsA", { A(0), A(1) }, 2 },
+    { -54, "GetClickTabNodeAttrsA", { A(0), A(1) }, 2 },
+};
+static const vec_t v_radiobutton[] = {
+    { -30, "_GetClass", { 0 }, 0 },
+    { -36, "AllocRadioButtonNodeA", { A(0) }, 1 },
+    { -42, "FreeRadioButtonNode", { A(0) }, 1 },
+    { -48, "SetRadioButtonNodeAttrsA", { A(0), A(1) }, 2 },
+    { -54, "GetRadioButtonNodeAttrsA", { A(0), A(1) }, 2 },
+};
+/* datatypes.library (its fd): the picture functions qrx_os4_gfx.c has */
+static const vec_t v_datatypes[] = {
+    { -48, "NewDTObjectA", { D(0), A(0) }, 2 },
+    { -54, "DisposeDTObject", { A(0) }, 1 },
+    { -60, "SetDTAttrsA", { A(0), A(1), A(2), A(3) }, 4 },
+    { -66, "GetDTAttrsA", { A(0), A(2) }, 2 },
+    { -90, "DoDTMethodA", { A(0), A(1), A(2), A(3) }, 4 },
+};
+
+typedef struct {
+    const char *libname;   /* as opened: "layout.gadget" */
+    const char *short_;    /* qrx_os4_reaction.c's library name: "layout" */
+    const vec_t *v;
+    unsigned nv;
+    int gfx;               /* qrx_os4_gfx_method instead of qrx_os4_reaction_method */
+} blib_t;
+
+#define V(x) x, sizeof(x) / sizeof(x[0])
+static const blib_t blibs[] = {
+    { "window.class", "window", V(v_getclass), 0 },
+    { "layout.gadget", "layout", V(v_layout), 0 },
+    { "button.gadget", "button", V(v_getclass), 0 },
+    { "label.image", "label", V(v_getclass), 0 },
+    { "string.gadget", "string", V(v_getclass), 0 },
+    { "integer.gadget", "integer", V(v_getclass), 0 },
+    { "checkbox.gadget", "checkbox", V(v_getclass), 0 },
+    { "chooser.gadget", "chooser", V(v_chooser), 0 },
+    { "listbrowser.gadget", "listbrowser", V(v_listbrowser), 0 },
+    { "clicktab.gadget", "clicktab", V(v_clicktab), 0 },
+    { "space.gadget", "space", V(v_getclass), 0 },
+    { "scroller.gadget", "scroller", V(v_getclass), 0 },
+    { "slider.gadget", "slider", V(v_getclass), 0 },
+    { "fuelgauge.gadget", "fuelgauge", V(v_getclass), 0 },
+    { "getfile.gadget", "getfile", V(v_getclass), 0 },
+    { "getfont.gadget", "getfont", V(v_getclass), 0 },
+    { "getscreenmode.gadget", "getscreenmode", V(v_getclass), 0 },
+    { "radiobutton.gadget", "radiobutton", V(v_radiobutton), 0 },
+    { "texteditor.gadget", "texteditor", V(v_getclass), 0 },
+    { "palette.gadget", "palette", V(v_getclass), 0 },
+    { "bitmap.image", "bitmap", V(v_getclass), 0 },
+    { "glyph.image", "glyph", V(v_getclass), 0 },
+    { "bevel.image", "bevel", V(v_getclass), 0 },
+    { "penmap.image", "penmap", V(v_getclass), 0 },
+    { "drawlist.image", "drawlist", V(v_getclass), 0 },
+    { "requester.class", "requester", V(v_getclass), 0 },
+    { "arexx.class", "arexx", V(v_getclass), 0 },
+    { "datatypes.library", "datatypes", V(v_datatypes), 1 },
+};
+#define NBLIBS (sizeof(blibs) / sizeof(blibs[0]))
+
+/* their library definitions: no functions of their own (lib_override answers every vector), the
+ * vectors up to the last one known, 64 bytes of base (struct ClassLibrary: cl_Class at 36) */
+static qrx_mos_func_t blib_funcs[NBLIBS][1];
+qrx_mos_libdef_t qrx_os3_blib_defs[NBLIBS];
+const unsigned qrx_os3_nblibs = NBLIBS;
+
+static const blib_t *blib_of(qrx_mos_t *m, uint32_t libi)
+{
+    unsigned k;
+    if (libi >= m->nlibs)
+        return NULL;
+    for (k = 0; k < NBLIBS; k++)
+        if (m->libs[libi].def == &qrx_os3_blib_defs[k])
+            return &blibs[k];
+    return NULL;
+}
+
+/* called before qrx_mos_init (qrx_mos_libs.c appends these definitions to the library list) */
+void qrx_os3_bridge_defs(void)
+{
+    unsigned k, i;
+    for (k = 0; k < NBLIBS; k++) {
+        int16_t last = -30;
+        for (i = 0; i < blibs[k].nv; i++)
+            if (blibs[k].v[i].lvo < last)
+                last = blibs[k].v[i].lvo;
+        blib_funcs[k][0].lvo = last;
+        blib_funcs[k][0].name = "";
+        blib_funcs[k][0].fn = NULL;
+        qrx_os3_blib_defs[k].name = blibs[k].libname;
+        qrx_os3_blib_defs[k].version = blibs[k].gfx ? 45 : 47;
+        qrx_os3_blib_defs[k].revision = 1;
+        qrx_os3_blib_defs[k].pos_size = 64;
+        qrx_os3_blib_defs[k].funcs = blib_funcs[k];
+        qrx_os3_blib_defs[k].nfuncs = 1;
+    }
+}
+
+static uint32_t reg(qrx_mos_t *m, uint8_t r)
+{
+    return qrx_mos_reg(m, r < 8 ? QRX_MOS_EH_D(r) : QRX_MOS_EH_A(r - 8));
+}
+
+/* call the AmigaOS 4 method `name` of library `lib` with the 68k registers regs[0..n-1] */
+static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t *regs, unsigned n,
+                 int gfx, uint32_t *r)
+{
+    uint32_t saved[12];
+    unsigned i;
+    int done;
+    memcpy(saved, args, sizeof(args));
+    memset(args, 0, sizeof(args));
+    for (i = 0; i < n && i + 1 < 12; i++)
+        args[i + 1] = reg(m, regs[i]);
+    *r = 0;
+    if (gfx)
+        done = qrx_os4_gfx_method(m, &os4, lib, name, r);
+    else if (!strcmp(lib, "intuition"))
+        done = qrx_os4_boopsi_method(m, &os4, name, r) || qrx_os4_reaction_method(m, &os4, lib, name, r);
+    else
+        done = qrx_os4_reaction_method(m, &os4, lib, name, r);
+    memcpy(args, saved, sizeof(args));
+    return done;
+}
+
+/* --------------------------------------------------------------- intuition's BOOPSI */
+
+static const vec_t v_intuition[] = {
+    { -636, "NewObjectA", { A(0), A(1), A(2) }, 3 },
+    { -642, "DisposeObject", { A(0) }, 1 },
+    { -648, "SetAttrsA", { A(0), A(1) }, 2 },
+    { -654, "GetAttr", { D(0), A(0), A(1) }, 3 },
+    { -660, "SetGadgetAttrsA", { A(0), A(1), A(2), A(3) }, 4 },
+    { -678, "MakeClass", { A(0), A(1), A(2), D(0), D(1) }, 5 },
+    { -684, "AddClass", { A(0) }, 1 },
+    { -708, "RemoveClass", { A(0) }, 1 },
+    { -714, "FreeClass", { A(0) }, 1 },
+    { -810, "DoGadgetMethodA", { A(0), A(1), A(2), A(3) }, 4 },
+    { -114, "DrawImage", { A(0), A(1), D(0), D(1) }, 4 },
+    { -618, "DrawImageState", { A(0), A(1), D(0), D(1), D(2), A(2) }, 6 },
+    { -432, "RefreshGList", { A(0), A(1), A(2), D(0) }, 4 },
+};
+
+/* the objects of these classes (and classes a program made on them) */
+static int ours(qrx_mos_t *m, int32_t lvo)
+{
+    switch (lvo) {
+    case -636: {                                /* NewObjectA(class A0, classID A1, tags A2) */
+        uint32_t cl = qrx_mos_reg(m, QRX_MOS_EH_A(0)), id = qrx_mos_reg(m, QRX_MOS_EH_A(1));
+        char nm[64] = "";
+        if (cl)
+            return qrx_os4_boopsi_rkind(cl) >= 0 || qrx_os4_boopsi_known_class(cl);
+        qrx_mos_str(m, id, nm, sizeof(nm));
+        return qrx_os4_reaction_known(nm) || !strcmp(nm, "rootclass") || !strcmp(nm, "imageclass") ||
+               !strcmp(nm, "gadgetclass") || !strcmp(nm, "buttongclass") || !strcmp(nm, "sysiclass");
+    }
+    case -678: {                                /* MakeClass(id, superID A1, superPtr A2...) */
+        uint32_t sp = qrx_mos_reg(m, QRX_MOS_EH_A(2)), sid = qrx_mos_reg(m, QRX_MOS_EH_A(1));
+        char nm[64] = "";
+        if (sp)
+            return qrx_os4_boopsi_known_class(sp);
+        qrx_mos_str(m, sid, nm, sizeof(nm));
+        return qrx_os4_reaction_known(nm) || !strcmp(nm, "rootclass") || !strcmp(nm, "imageclass") ||
+               !strcmp(nm, "gadgetclass") || !strcmp(nm, "buttongclass");
+    }
+    case -654:                                  /* GetAttr(id D0, object A0, storage A1) */
+        return qrx_os4_boopsi_is_obj(qrx_mos_reg(m, QRX_MOS_EH_A(0)));
+    case -684: case -708: case -714:
+        return qrx_os4_boopsi_known_class(qrx_mos_reg(m, QRX_MOS_EH_A(0)));
+    case -114: case -618:                       /* DrawImage(rp A0, image A1...) */
+        return qrx_os4_boopsi_is_obj(qrx_mos_reg(m, QRX_MOS_EH_A(1)));
+    default:                                    /* the object in A0 */
+        return qrx_os4_boopsi_is_obj(qrx_mos_reg(m, QRX_MOS_EH_A(0)));
+    }
+}
+
+/* lib_override's part: 1 when the call was one of these libraries' or objects' */
+int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
+{
+    const blib_t *b = blib_of(m, libi);
+    unsigned i;
+    if (b) {
+        for (i = 0; i < b->nv; i++) {
+            if (b->v[i].lvo != lvo)
+                continue;
+            if (b->v[i].name[0] == '_') {        /* X_GetClass */
+                char nm[48];
+                unsigned k;
+                for (k = 0; b->short_[k] && k < 30; k++)
+                    nm[k] = (char)(b->short_[k] >= 'a' && b->short_[k] <= 'z' ? b->short_[k] - 32 : b->short_[k]);
+                snprintf(nm + k, sizeof(nm) - k, "%s", b->v[i].name);
+                if (!call4(m, b->short_, nm, NULL, 0, 0, r))
+                    *r = 0;
+                return 1;
+            }
+            if (!call4(m, b->short_, b->v[i].name, b->v[i].regs, b->v[i].n, b->gfx, r)) {
+                qrx_mos_log(m, "%s/%s: not answered", b->libname, b->v[i].name);
+                *r = 0;
+            }
+            return 1;
+        }
+        qrx_mos_log(m, "%s LVO %d not implemented", b->libname, (int)lvo);
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(m->libs[libi].def->name, "intuition.library")) {
+        for (i = 0; i < sizeof(v_intuition) / sizeof(v_intuition[0]); i++)
+            if (v_intuition[i].lvo == lvo) {
+                if (!ours(m, lvo))
+                    return 0;               /* QRXMorphOS' own (Zune, gadtools, windows) */
+                return call4(m, "intuition", v_intuition[i].name, v_intuition[i].regs, v_intuition[i].n, 0, r);
+            }
+    }
+    return 0;
+}
+
+/* DoMethod() of a 68k program on a system class: h_Entry(A0 class, A2 object, A1 message) */
+static uint32_t entry68(qrx_mos_t *m, uint32_t pc)
+{
+    uint32_t saved[12], r;
+    if (((pc >> 16) & 0x0FFFu) != ENTRY_LIB) {
+        qrx_mos_stop(m, "68k: jump into reserved address 0x%08x", pc);
+        return 0;
+    }
+    memcpy(saved, args, sizeof(args));
+    memset(args, 0, sizeof(args));
+    args[0] = qrx_mos_reg(m, QRX_MOS_EH_A(0));
+    args[1] = qrx_mos_reg(m, QRX_MOS_EH_A(2));
+    args[2] = qrx_mos_reg(m, QRX_MOS_EH_A(1));
+    r = qrx_os4_boopsi_entry(m, &os4, (pc & 0xFFFFu) / 4u);
+    memcpy(args, saved, sizeof(args));
+    return r;
+}
+
+/* after qrx_mos_init: the classes, and each class library's cl_Class */
+void qrx_os3_bridge_init(qrx_mos_t *m)
+{
+    uint32_t i;
+    memset(&os4, 0, sizeof(os4));
+    qrx_os4_boopsi_init(m, &os4, QRX_MOS_MAGIC_LIB(ENTRY_LIB, 0));
+    m->ext68 = entry68;
+    for (i = 0; i < m->nlibs; i++) {
+        const blib_t *b = blib_of(m, i);
+        uint32_t cl = 0;
+        if (!b || b->gfx)
+            continue;
+        qrx_os3_bridge_call(m, i, -30, &cl);
+        qrx_mos_wr32(m, m->libs[i].base + 36u, cl);
+    }
+}
