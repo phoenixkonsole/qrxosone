@@ -846,10 +846,15 @@ static uint32_t f_setfunction(qrx_mos_t *m)
 static uint32_t f_openresource(qrx_mos_t *m)
 {
     char name[64];
+    uint32_t r;
+    size_t n;
     qrx_mos_str(m, QRX_A(1), name, sizeof(name));
+    n = strlen(name);
+    /* the resources the HLE has (ciaa/ciab.resource) are libraries of that name */
+    r = n > 9 && !strcmp(name + n - 9, ".resource") ? qrx_mos_find_lib(m, name, 0) : 0;
     if (m->trace)
-        qrx_mos_log(m, "OpenResource(\"%s\"): none", name);
-    return 0;
+        qrx_mos_log(m, "OpenResource(\"%s\"): %s", name, r ? "found" : "none");
+    return r;
 }
 
 /* ----------------------------------------------------------- semaphores */
@@ -1564,7 +1569,17 @@ static uint32_t f_opendevice(qrx_mos_t *m)
     }
     if (!strcmp(name, "input.device") || !strcmp(name, "keyboard.device") ||
         !strcmp(name, "gameport.device") || !strcmp(name, "serial.device") ||
-        !strcmp(name, "parallel.device")) {
+        !strcmp(name, "parallel.device") || !strcmp(name, "audio.device")) {
+        /* audio.device: the channels asked for are granted (ioa_Data's first choice in io_Unit);
+         * players then write Paula's registers themselves (QRXOS3's chip area) */
+        if (!strcmp(name, "audio.device")) {
+            uint32_t data = RD32(io + 34), len = RD32(io + 38);
+            WR32(io + 20, null_device(m, name));
+            WR32(io + 24, data && len ? qrx_mos_rd8(m, data) : 0x0Fu);
+            qrx_mos_wr16(m, io + 32, 1);                       /* ioa_AllocKey */
+            qrx_mos_wr8(m, io + 31, 0);
+            return 0;
+        }
         /* input comes through IDCMP here: these open, and their requests complete at once (no
          * serial or parallel port either: Jake and Peppy only opens one for its debug output) */
         WR32(io + 20, null_device(m, name));

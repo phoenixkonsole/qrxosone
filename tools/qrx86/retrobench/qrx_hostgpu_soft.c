@@ -38,6 +38,8 @@ static float *depth;
 static unsigned tw, th;
 static uint64_t frames, triangles_drawn, pixels_drawn;
 static uint64_t last_present_us;
+static uint32_t target_tex;   /* the texture drawn into, 0: the screen */
+bool qrx_hg_render_target(uint32_t id);
 
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u; }
 
@@ -52,6 +54,7 @@ static void flush(void);
 bool qrx_hg_open(unsigned width, unsigned height)
 {
     if (!width || !height || width > 8192 || height > 8192) return false;
+    if (target_tex) qrx_hg_render_target(0);
     if (width == tw && height == th && color) return true;
     flush();
     free(color); free(depth);
@@ -459,6 +462,41 @@ bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h)
     return true;
 }
 
+/* ---------------------------------------------------------------- render to texture
+ * The target becomes the texture's own pixels (same RGBA layout, row 0 on top) with a depth
+ * buffer of its own; 0 goes back to the screen. Direct3D's SetRenderTarget no longer copies the
+ * whole screen aside and back for every shadow or reflection map. */
+static uint8_t *screen_color;
+static float *screen_depth;
+static unsigned screen_w, screen_h;
+static float *rt_depth;
+static size_t rt_depth_n;
+bool qrx_hg_render_target(uint32_t id)
+{
+    if (id && (id >= MAX_TEXTURES || !textures[id].px)) return false;
+    if (id == target_tex) return true;
+    flush();
+    if (!target_tex) { screen_color = color; screen_depth = depth; screen_w = tw; screen_h = th; }
+    if (!id) {
+        color = screen_color; depth = screen_depth; tw = screen_w; th = screen_h;
+        target_tex = 0;
+        return true;
+    }
+    {
+        STex *t = &textures[id];
+        size_t n = (size_t)t->w * t->h;
+        if (n > rt_depth_n) {
+            float *d = realloc(rt_depth, n * sizeof(float));
+            if (!d) return false;
+            rt_depth = d; rt_depth_n = n;
+        }
+        for (size_t i = 0; i < n; i++) rt_depth[i] = 1.0f;
+        color = t->px; depth = rt_depth; tw = t->w; th = t->h;
+        target_tex = id;
+    }
+    return true;
+}
+
 /* ---------------------------------------------------------------- textures */
 uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, bool linear, bool wrap_s, bool wrap_t)
 {
@@ -472,6 +510,7 @@ uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, b
     uint8_t *px = malloc((size_t)w * h * 4);
     if (!px) return 0;
     if (rgba) memcpy(px, rgba, (size_t)w * h * 4); else memset(px, 0, (size_t)w * h * 4);
+    if (id == target_tex) qrx_hg_render_target(0);                  /* replaced under the target */
     free(t->px);
     t->px = px; t->w = w; t->h = h; t->linear = linear; t->wrap_s = wrap_s; t->wrap_t = wrap_t;
     return id;
@@ -495,6 +534,7 @@ void qrx_hg_texture_sampler(uint32_t id, bool linear, bool wrap_s, bool wrap_t)
 void qrx_hg_texture_free(uint32_t id)
 {
     if (id >= MAX_TEXTURES || !textures[id].px) return;
+    if (id == target_tex) qrx_hg_render_target(0);
     flush();
     free(textures[id].px);
     memset(&textures[id], 0, sizeof textures[id]);

@@ -434,6 +434,29 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   1,88 s, ohne Unterläufe (die Aufnahme oben ist von diesem Lauf).
   Das `<audio>`-Element bleibt auch mit dem neuen JIT lückig: die 3,2 s der Tonleiter verteilen sich
   auf 19 s (vorher 45 s); der Medien-Pfad (Dekoder-Threads, AudioSink) ist langsamer als WebAudio.
+
+  Stand 2026-12-02 abends: 3,2 s Ton auf **3,4 s** mit einer Lücke (225 ms; vorher 8,5 s mit 258;
+  [Aufnahme](screenshots/qrxmorphos-bluefox-audio-element-2026-12-02.wav)). Wege dahin:
+  - BlueFox' cubeb schickt ahi.device Anfragen von nur 11 ms (490 Takte); jede braucht einen ganzen
+    Umlauf durch cubebs Thread. Größere Puffer über Geckos Einstellungen helfen deutlich:
+    `media.cubeb_latency_playback_ms = 400`, `media.cubeb_latency_msg_frames = 4096` (ohne sie im
+    gleichen Lauf 4,4 s mit 67 Lücken).
+  - Mit funktionierendem sqlite startet BlueFox über 32 Threads; der Audio-Thread war der 33. und
+    `CreateNewProc` scheiterte (OnMediaSinkAudioError). QRXMorphOS hat jetzt 128 Task-Plätze und meldet,
+    wenn keiner mehr frei ist.
+  - Ein nicht blockierendes `connect` wartet bis zu 0,5 s auf den Aufbau: seit die Host-Sockets wirklich
+    nicht blockieren, sah NSPR seine Verbindung nie zustande kommen (keine Seite lud).
+  - Die Verkettung des x86-64-JIT ist vorerst aus (`QRX_PPC_CHAIN=1` schaltet sie ein): mit ihr stürzte
+    BlueFox in QRX OS One 64 in 3 von 7 Läufen ab (zerstörte AROS-Semaphore, einmal die Engine selbst in
+    übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
+    (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
+    zum Interpreter; die Ursache ist offen.
+  - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
+    4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
+    wiederholen (die Wiederholung lief 900 s durch).
+  - Vorsicht bei Tests: `SetEnv` im Gast schreibt nach `SYS:ENV` auf dem Host-Dateisystem und bleibt
+    für spätere Läufe stehen (ein vergessenes `QRX_MOS_NOPAST` verfälschte so einen halben Tag
+    Vergleiche).
   Vorher (älterer JIT): BlueFox' Audio-Graph rendert nur etwa halb so schnell,
   wie der Ton abläuft; 2 s WebAudio werden 3,7 s mit vielen kurzen Lücken (Unterläufe), und die
   3,2 s des `<audio>`-Beispiels verteilen sich auf 45 s. Einmal stürzte QRXMorphOS während eines

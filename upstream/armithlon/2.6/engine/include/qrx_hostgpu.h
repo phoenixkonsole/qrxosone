@@ -49,5 +49,8 @@ bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h);
 /* The render target as drawn so far (no display gamma), for programs that lock it and read
  * or change pixels (Glide LFB, a Direct3D back buffer). rgba NULL: only the size. */
 bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h);
+/* Draw into texture ID (0: the screen again). Optional: a backend without it does not define
+   it, and Direct3D then copies the picture aside and back as before. */
+bool qrx_hg_render_target(uint32_t id) __attribute__((weak));
 #endif
 #endif
