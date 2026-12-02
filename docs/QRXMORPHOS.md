@@ -451,8 +451,9 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
     (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
     zum Interpreter; die Ursache ist offen.
-  - Die Engine vom Stand 2026-12-02 abends (mit QRXOS3s Änderungen am 68100EC64-Kern) bricht AROS kurz
-    nach dem Start ab (input.device, Bus-/Adressfehler); gemessen wurde mit einer Engine aus `b01fc6e^`.
+  - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
+    4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
+    wiederholen (die Wiederholung lief 900 s durch).
   - Vorsicht bei Tests: `SetEnv` im Gast schreibt nach `SYS:ENV` auf dem Host-Dateisystem und bleibt
     für spätere Läufe stehen (ein vergessenes `QRX_MOS_NOPAST` verfälschte so einen halben Tag
     Vergleiche).
