@@ -67,6 +67,7 @@ struct x64cpu {
     uint64_t icount, budget;
     x64_hook_fn syscall_hook;
     x64_int_fn int_hook;
+    uint64_t (*tsc_hook)(x64cpu *c);   /* RDTSC: NULL = instructions x 4 (per thread); qrx-win64: one clock for all threads */
     void *user;
     uint32_t map_serial;
     int stop, fault;

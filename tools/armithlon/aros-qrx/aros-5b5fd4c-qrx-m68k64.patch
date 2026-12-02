@@ -6355,7 +6355,7 @@ new file mode 100644
 index 0000000000..ba5e312af2
 --- /dev/null
 +++ b/arch/m68k64-native/qrx/kernel/kernel_startup.c
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,304 @@
 +/*
 +    Copyright (C) 2013-2026, The AROS Development Team. All rights reserved.
 +*/
@@ -6387,6 +6387,9 @@ index 0000000000..ba5e312af2
 +#include "kernel_intern.h"
 +#include "kernel_debug.h"
 +#include "kernel_romtags.h"
++
++/* where the second memory region starts: what lies below it can be reached with 31-bit pointers */
++#define HIGHMEM_START ((APTR)0x80000000UL)
 +
 +#include "exec_platform.h"
 +
@@ -6461,6 +6464,7 @@ index 0000000000..ba5e312af2
 +    struct MinList memList;
 +    struct MemHeader *mh;
 +    long unsigned int memlower = 0, memupper = 0, protlower = 0, protupper = 0;
++    long unsigned int highupper = 0;   /* the top of RAM above 2 GB, if there is any */
 +    char *cmdline = NULL;
 +    BootMsg = msg;
 +    tls_t *__tls;
@@ -6547,6 +6551,19 @@ index 0000000000..ba5e312af2
 +
 +    mh = (struct MemHeader *)memlower;
 +
++    /*
++     * QRX: memory above 2 GB is a second region, as on AROS' other 64-bit ports. Code that keeps
++     * pointers in 32 bits asks for MEMF_31BIT (dos.library's processes, the ELF loader's
++     * segments, BPTRs), and krnCreateTLSFMemHeader() gives a region that flag only when all of it
++     * lies below 2 GB: one region from here to the top of a larger RAM had no MEMF_31BIT memory at
++     * all, and the boot stopped at the first CreateNewProc().
++     */
++    if (memupper > (IPTR)HIGHMEM_START)
++    {
++        highupper = memupper;
++        memupper = (IPTR)HIGHMEM_START;
++    }
++
 +    {
 +        extern int m68k64_IdleDump, m68k64_FaultDump;
 +        if (cmdline && strstr(cmdline, "idledump"))
@@ -6588,6 +6605,16 @@ index 0000000000..ba5e312af2
 +
 +    __tls->SysBase = SysBase;
 +    D(bug("[Kernel] SysBase @ 0x%p\n", SysBase));
++
++    if (highupper)
++    {
++        /* The high region after the low one: allocations without MEMF_31BIT use it once the low
++         * one is full (priority -10), so programs that never asked for it keep pointers below 2 GB. */
++        struct MemHeader *hmh = (struct MemHeader *)HIGHMEM_START;
++        krnCreateTLSFMemHeader("High Memory", -10, hmh, highupper - (IPTR)HIGHMEM_START, MEMF_FAST | MEMF_PUBLIC | MEMF_LOCAL);
++        Enqueue(&SysBase->MemList, &hmh->mh_Node);
++        D(bug("[Kernel] High memory 0x%p -> 0x%p\n", HIGHMEM_START, highupper));
++    }
 +
 +    /*
 +     * Make kickstart code area read-only.
@@ -32219,6 +32246,23 @@ index c74931fb34..82b5c48b2f 100644
  #ifdef TARGET_CPU_m68k
  #define OBJECT_FORMAT "-mm68kelf"
  #endif
+diff --git a/tools/genmodule/writestart.c b/tools/genmodule/writestart.c
+index 5169ef2ada..9b48561c58 100644
+--- a/tools/genmodule/writestart.c
++++ b/tools/genmodule/writestart.c
+@@ -1574,7 +1574,11 @@ writefunctable(FILE *out,
+             if (neednull)
+                 fprintf(out,
+                         "\n"
+-                        "AROS_UFH1S(int, %s_null,\n"
++                        /* QRX: IPTR, not int: this stands in for ExpungeLib (a BPTR) and
++                         * ExtFuncLib, and on m68k64 only a 64-bit result is in A0 as well as
++                         * D0; RemLibrary() reads the seglist from A0 and got the vector's
++                         * address, and UnLoadSeg() then freed the module's code */
++                        "AROS_UFH1S(IPTR, %s_null,\n"
+                         "          AROS_UFHA(struct Library *, libbase, A6)\n"
+                         ")\n"
+                         "{\n"
 diff --git a/workbench/c/shellcommands/mmakefile.src b/workbench/c/shellcommands/mmakefile.src
 index c4f7088867..2183751c7e 100644
 --- a/workbench/c/shellcommands/mmakefile.src
