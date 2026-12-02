@@ -32246,6 +32246,23 @@ index c74931fb34..82b5c48b2f 100644
  #ifdef TARGET_CPU_m68k
  #define OBJECT_FORMAT "-mm68kelf"
  #endif
+diff --git a/tools/genmodule/writestart.c b/tools/genmodule/writestart.c
+index 5169ef2ada..9b48561c58 100644
+--- a/tools/genmodule/writestart.c
++++ b/tools/genmodule/writestart.c
+@@ -1574,7 +1574,11 @@ writefunctable(FILE *out,
+             if (neednull)
+                 fprintf(out,
+                         "\n"
+-                        "AROS_UFH1S(int, %s_null,\n"
++                        /* QRX: IPTR, not int: this stands in for ExpungeLib (a BPTR) and
++                         * ExtFuncLib, and on m68k64 only a 64-bit result is in A0 as well as
++                         * D0; RemLibrary() reads the seglist from A0 and got the vector's
++                         * address, and UnLoadSeg() then freed the module's code */
++                        "AROS_UFH1S(IPTR, %s_null,\n"
+                         "          AROS_UFHA(struct Library *, libbase, A6)\n"
+                         ")\n"
+                         "{\n"
 diff --git a/workbench/c/shellcommands/mmakefile.src b/workbench/c/shellcommands/mmakefile.src
 index c4f7088867..2183751c7e 100644
 --- a/workbench/c/shellcommands/mmakefile.src

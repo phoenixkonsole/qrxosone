@@ -394,11 +394,16 @@ with 8192 MB `AvailMem()` reports 8189 MB (2045 MB of it `MEMF_31BIT`), `malloc(
 buffer at 6.4 GB through the host file system is the same. ThunderRaven starts with 8192 MB as with 2048.
 The board needs no MMU for this: addresses are 64 bits wide and RAM is mapped flat.
 
-Still open, not related to the size of RAM: when memory runs out, the low-memory handlers expunge
-libraries (`LDFlush` -> `RemLibrary` -> `UnLoadSeg` -> `FreeMem`), and in that `FreeMem` the TLSF free
-path takes a trap; the alert then waits for `MemListSpinLock`, which the same task holds, and the machine
-stands still (as reported for `ReleaseSemaphore` in the pthread section). A program that allocates until
-`malloc()` returns NULL hangs the system, with 2 GB as with 8 GB.
+Running out of memory froze the machine (fixed the same day, with 2 GB as with 8 GB): when an allocation
+failed, lddemon's low-memory handler expunged libraries with no openers (`LDFlush` -> `RemLibrary`).
+genmodule gives a library without an expunge (`noexpunge`, e.g. expansion.library, dos.library) the
+stand-in `<module>_null` for its ExpungeLib and ExtFuncLib vectors, and declared it `int`. On m68k64
+only a 64-bit result goes to A0 as well as D0, and `RemLibrary()` takes the seglist (a BPTR) from A0:
+it got the vector's own address, `UnLoadSeg()` freed the module's code, and the bus fault's alert then
+waited for `MemListSpinLock`, which the task held. `tools/genmodule/writestart.c` now declares the
+stand-in `IPTR`. Every module's `*_start.c` is generated again: in an existing build tree, delete
+`bin/native-m68k64/gen/**/*_start.c` before building. Checked: a program that allocates 256 MB blocks
+until `malloc()` returns NULL gets 7 of them with 2 GB and 29 with 8 GB and ends normally.
 
 `qrxboot` with `QRXBOOT_LIVE_STACK=1` now also prints each core's D0-D7 and A0-A7 with each sample (the
 spinlock a core waits on is in A0 in `Kernel_52_KrnSpinLock`).
