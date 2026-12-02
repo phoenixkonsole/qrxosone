@@ -463,6 +463,8 @@ extern const qrx_mos_libdef_t qrx_mos_mathieeesingbas_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathffp_lib;            /* Motorola FFP (qrx_mos_math.c) */
 extern const qrx_mos_libdef_t qrx_mos_mathtrans_lib;
+extern const qrx_mos_libdef_t qrx_mos_reqtools_lib;         /* qrx_mos_os3libs.c */
+void qrx_mos_reqtools_init(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_ciaa_res, qrx_mos_ciab_res;   /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_maggie_lib;   /* qrx_os3_maggie.c: the Vampire's 3D library */
