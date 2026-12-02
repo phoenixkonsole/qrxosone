@@ -32,7 +32,7 @@ int mkstemp(char *);                /* in posixc, but not declared for -std=gnu9
 #include <sys/eventfd.h>
 #endif
 #include <signal.h>
-#include "../linux/qrx_x11.h"
+#include "qrx_xsrv.h"
 #include "qrx_dbus.h"
 #if !defined(__AROS__) && !defined(QRX_NO_HOST_SOCKETS)
 #define QRX_HOST_SOCKETS 1
@@ -299,7 +299,7 @@ typedef struct l64svc { int refs, kind; void *p; } l64svc;
 static void svc_drop(l64svc *s)
 {
     if (--s->refs > 0) return;
-    if (s->kind == SVC_X11 && s->p) qxx_free((qxx *)s->p);
+    if (s->kind == SVC_X11 && s->p) qxs_free((qxs *)s->p);
     if (s->kind == SVC_DBUS && s->p) qdb_free((qdb *)s->p);
     free(s);
 }
@@ -321,17 +321,17 @@ static int svc_for_path(const char *path)
 static int svc_write(l64svc *s, const void *d, size_t n)
 {
     if (!s->p) return -1;
-    return s->kind == SVC_X11 ? qxx_write((qxx *)s->p, d, n) : qdb_write((qdb *)s->p, d, n);
+    return s->kind == SVC_X11 ? qxs_write((qxs *)s->p, d, n) : qdb_write((qdb *)s->p, d, n);
 }
 static int svc_read(l64svc *s, void *d, size_t n)
 {
     if (!s->p) return 0;
-    return s->kind == SVC_X11 ? qxx_read((qxx *)s->p, d, n) : qdb_read((qdb *)s->p, d, n);
+    return s->kind == SVC_X11 ? qxs_read((qxs *)s->p, d, n) : qdb_read((qdb *)s->p, d, n);
 }
 static int svc_ready(l64svc *s)
 {
     if (!s->p) return 0;
-    if (s->kind == SVC_X11) { qxx_pump((qxx *)s->p); return qxx_ready((qxx *)s->p); }
+    if (s->kind == SVC_X11) return qxs_ready((qxs *)s->p);
     return qdb_ready((qdb *)s->p);
 }
 static l64file *fget(l64proc *p, uint64_t fd) { fd = (uint32_t)fd; return fd < LX_MAXFD && p->fd[fd].kind != F_FREE ? &p->fd[fd] : NULL; }   /* fds are C ints: the kernel ignores the upper half */
@@ -2520,7 +2520,7 @@ static uint64_t svc_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint
         if (!kind) { if (f->kind == F_SVC) return NEG(L_ENOENT); *done = 0; return 0; }
         if (!(sv = (l64svc *)calloc(1, sizeof *sv))) return NEG(L_ENOMEM);
         sv->refs = 1; sv->kind = kind;
-        if (kind == SVC_X11) sv->p = qxx_new(); else { qdb_set_pid(p->pid); sv->p = qdb_new(); }
+        if (kind == SVC_X11) sv->p = qxs_new(); else { qdb_set_pid(p->pid); sv->p = qdb_new(); }
         if (!sv->p) { free(sv); return NEG(L_ECONNREFUSED); }
         if (f->kind == F_HOST && f->hfd > 2) close(f->hfd);
         f->kind = F_SVC; f->hfd = -1; f->nbio = 0; f->sock = 1; f->svc = sv;
