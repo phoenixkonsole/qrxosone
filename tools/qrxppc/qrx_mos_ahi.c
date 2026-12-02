@@ -229,7 +229,10 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
         return -3;                              /* AHIE_BADSAMPLETYPE */
     if (freq < 1000u || freq > 192000u)
         freq = OUT_HZ;
-    if (qrx_mos_env_on("QRX_AHI_DEBUG")) {
+    static int ahi_debug = -1;
+    if (ahi_debug < 0)
+        ahi_debug = qrx_mos_env_on("QRX_AHI_DEBUG");
+    if (ahi_debug) {
         static unsigned shown;
         if (shown++ < 8 || shown % 100 == 0)
             fprintf(stderr, "[ahi] %llu ms: CMD_WRITE %u, type %u, %u Hz, %u bytes, volume %08x, position %08x, link %08x\n",
@@ -263,10 +266,12 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
         for (c = 0; c < 2; c++) {
             uint32_t idx = k + c < in ? k + c : in - 1u, chn;
             for (chn = 0; chn < 2; chn++) {
-                uint32_t a = data + (idx * ch + (ch == 2 ? chn : 0u)) * bps;
-                int32_t v = bps == 1 ? (int32_t)(int8_t)qrx_mos_rd8(m, a) << 8
-                          : bps == 2 ? (int32_t)(int16_t)qrx_mos_rd16(m, a)
-                          : (int32_t)RD32(a) >> 16;
+                /* (the whole range was checked above: big-endian samples read in place) */
+                const uint8_t *a = m->mem + data + (idx * ch + (ch == 2 ? chn : 0u)) * bps;
+                int32_t v = bps == 1 ? (int32_t)(int8_t)a[0] << 8
+                          : bps == 2 ? (int32_t)(int16_t)(uint16_t)(a[0] << 8 | a[1])
+                          : (int32_t)((uint32_t)a[0] << 24 | (uint32_t)a[1] << 16 |
+                                      (uint32_t)a[2] << 8 | a[3]) >> 16;
                 s[c][chn] = v;
             }
         }

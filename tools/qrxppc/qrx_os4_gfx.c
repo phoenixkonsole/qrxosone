@@ -313,7 +313,7 @@ static void blit_bm_rp(qrx_mos_t *m, softbm_t *s, int32_t sx, int32_t sy, uint32
 
 static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
 {
-#define IS(x) (!strcmp(name, x))
+#define IS(x) (name[0] == (x)[0] && name[1] == (x)[1] && !strcmp(name, x))   /* (two characters first: cheap) */
     if (IS("p96AllocBitMap")) {
         /* (SizeX, SizeY, Depth, Flags, Friend, RGBFormat); BMF_CLEAR = 1 */
         uint32_t fmt = ARG(6), fr = ARG(5);
@@ -749,7 +749,7 @@ int qrx_os4_dt_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r)
 
 static int datatypes(qrx_mos_t *m, const char *name, uint32_t *r)
 {
-#define IS(x) (!strcmp(name, x))
+#define IS(x) (name[0] == (x)[0] && name[1] == (x)[1] && !strcmp(name, x))   /* (two characters first: cheap) */
     if (IS("NewDTObjectA")) {
         *r = new_dtobject(m, ARG(1), ARG(2));
         return 1;

@@ -281,6 +281,10 @@ typedef struct qrx_mos {
     int (*idle_pump)(struct qrx_mos *m);   /* a front end's input (QRXOS4 headless): >0 posted something */
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
+    uint32_t fast_nl_pc;     /* QRXOS4: newlib.library's call window for the door's host (qrx_mos_fast.h) */
+    uint16_t fast_nl_slot[16];
+    uint32_t fast_gl_pc, fast_gl_n;   /* QRXOS4: mesa.library's call window, the GL calls the host does */
+    uint64_t fast_gl_tab, fast_gl_cur, fast_gl_lim;
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
     char tracelib[256];      /* --tracelib: trace only these libraries' calls */
     uint32_t bins[QRX_MOS_HEAP_BINS];   /* the heap's free blocks by size class */

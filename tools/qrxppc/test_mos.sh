@@ -40,7 +40,7 @@ else
     bad "apitest (see $W/apitest.txt)"
 fi
 # the exec calls the host answers behind the PowerPC door (qrx_mos_fast.h)
-if cc -O2 -w -I"$HERE" "$HERE/test_mos_fast.c" -o "$W/test_mos_fast" 2>/dev/null &&
+if cc -O2 -w -I"$HERE" "$HERE/test_mos_fast.c" -lm -o "$W/test_mos_fast" 2>/dev/null &&
    "$W/test_mos_fast" > "$W/fast.txt" 2>&1; then
     ok "fast calls ($(tail -1 "$W/fast.txt"))"
 else

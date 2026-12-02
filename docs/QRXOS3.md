@@ -206,8 +206,28 @@ Log10, Sqrt, Tieee, Fieee (Pow and Sincos stay HLE). `os3-tests/mathfast.c` chec
 EC64 (45 checks). `QRX_OS3_HLEMATH=1` keeps the HLE functions. exec's own vectors go through NOP+JMP
 stubs in RAM, so that programs can read the code behind a vector (CopyMemAIO's benchmarks).
 
-Not there: Paula and Arne (programs that write the audio registers play nothing) and the 68080's
-integer extensions beyond MOVE16 (none of the tested programs used them).
+## Paula and Arne
+
+Programs that play on the sound chips themselves (ProTracker and P61 replays, ApolloLib's Arne
+sounds) are heard: `qrx_os3_audio.c` follows Paula's four channels ($DFF0A0, 8-bit, volume 0-64,
+channels 0/3 left, 1/2 right) and Arne's sixteen ($DFF400: 8/16-bit, stereo, one-shot, volume
+0-255 per side; channels 0-3 are Paula's voices) at the PAL colour clock, reloads a playing
+channel's buffer from its registers when it ends (as the chips do: players double-buffer so), and
+mixes them to 48 kHz stereo 100 ms ahead into the board's audio ring, next to AHI's requests.
+DMACON ($DFF096) and DMACON2 ($DFF296) are taken from the chip area after every slice, so that a
+channel latches its sample when its DMA starts; DMACONR/DMACON2R read the state, DMAEN is on as
+the system leaves it. What makes the replays run:
+
+- exec's Cause() runs a software interrupt at once (PTPlay's CIA interrupt starts its player so);
+- every due CIA tick runs, also between long slices, so that the music keeps its tempo; a one-shot
+  timer stops before its handler, which may start it again; the ICR reads the timer's bit;
+- calls into the program from the host (interrupt handlers) run in short slices (4000
+  instructions), so that a replay that waits a few raster lines for the DMA sees the beam move;
+- $DFF3FC (VAMPIRE VERSION) reads a V4, whose programs then use Arne.
+
+`QRX_OS3_AUDIODEBUG=1` logs DMACON writes, channel starts, volumes and CIA calls.
+
+Not there: the 68080's integer extensions beyond MOVE16 (none of the tested programs used them).
 
 ## AmiSSL and other 68k libraries from disk (2026-12-02)
 

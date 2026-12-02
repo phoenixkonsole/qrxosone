@@ -66,7 +66,20 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
         W(QRX_PPCD_INVAL + 8 * i + 4) = inval[i][1];
     }
     if (ff) {
-        W(QRX_PPCD_HLE) = QRX_MOS_FAST_MAGIC;
+        W(QRX_PPCD_HLE) = ff->nl_pc || ff->gl_pc ? QRX_MOS_FAST_MAGIC2 : QRX_MOS_FAST_MAGIC;
+        if (ff->nl_pc || ff->gl_pc) {           /* QRXOS4's newlib.library: two slots a word */
+            W(QRX_PPCD_NLPC) = ff->nl_pc;
+            for (i = 0; i < QRX_MOS_FAST_NL; i += 2)
+                W(QRX_PPCD_NLSLOT + 2 * i) = (uint32_t)ff->nl_slot[i] << 16 | ff->nl_slot[i + 1];
+            W(QRX_PPCD_GLPC) = ff->gl_pc;       /* and its mesa.library */
+            W(QRX_PPCD_GLN) = ff->gl_n;
+            W(QRX_PPCD_GLTAB) = (uint32_t)(ff->gl_tab >> 32);
+            W(QRX_PPCD_GLTAB + 4) = (uint32_t)ff->gl_tab;
+            W(QRX_PPCD_GLCUR) = (uint32_t)(ff->gl_cur >> 32);
+            W(QRX_PPCD_GLCUR + 4) = (uint32_t)ff->gl_cur;
+            W(QRX_PPCD_GLLIM) = (uint32_t)(ff->gl_lim >> 32);
+            W(QRX_PPCD_GLLIM + 4) = (uint32_t)ff->gl_lim;
+        }
         W(QRX_PPCD_EXECBASE) = ff->execbase;
         W(QRX_PPCD_EMUL) = ff->emul;
         W(QRX_PPCD_PROCESS) = ff->process;

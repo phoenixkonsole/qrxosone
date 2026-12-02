@@ -232,6 +232,62 @@ int qrx_os4_mesa_available(void)
     return qgl_available();
 }
 
+/* glGetUniformLocation(ARB) asks the host and waits for its answer: Glide64 asks for the same
+ * uniforms before every triangle batch (70000 times a minute). A location only changes when the
+ * program is linked again or deleted, so the answers are kept until one of those calls. */
+#define UNIFORMS 256
+static struct { uint32_t prog; int32_t loc; char name[56]; } uniforms[UNIFORMS];
+static unsigned nuniforms;
+
+static unsigned mesa_slot_of(const char *name)
+{
+    unsigned i;
+    for (i = 12; i < QRX_OS4_MESA_NSLOTS; i++)
+        if (!strcmp(qrx_os4_mesa_names[i], name))
+            return i;
+    return ~0u;
+}
+
+static int uniform_cached(qrx_mos_t *m, uint32_t slot, uint32_t *r)
+{
+    static unsigned get1 = ~1u, get2, link1, link2, del1, del2;
+    uint32_t prog, i;
+    char name[64];
+    size_t len;
+    if (get1 == ~1u) {
+        get1 = mesa_slot_of("glGetUniformLocation");
+        get2 = mesa_slot_of("glGetUniformLocationARB");
+        link1 = mesa_slot_of("glLinkProgram");
+        link2 = mesa_slot_of("glLinkProgramARB");
+        del1 = mesa_slot_of("glDeleteProgram");
+        del2 = mesa_slot_of("glDeleteObjectARB");
+    }
+    if (slot == link1 || slot == link2 || slot == del1 || slot == del2) {
+        nuniforms = 0;                      /* (and the call goes on to the host) */
+        return 0;
+    }
+    if (slot != get1 && slot != get2)
+        return 0;
+    prog = m->ppc.cpu.gpr[4];
+    qrx_mos_str(m, m->ppc.cpu.gpr[5], name, sizeof(name));
+    len = strlen(name);
+    if (len >= sizeof(uniforms[0].name))
+        return 0;                           /* (long names: not kept) */
+    for (i = 0; i < nuniforms; i++)
+        if (uniforms[i].prog == prog && !strcmp(uniforms[i].name, name)) {
+            *r = (uint32_t)uniforms[i].loc;
+            return 1;
+        }
+    *r = (uint32_t)qgl_glGetUniformLocationARB(prog, name);
+    if (nuniforms < UNIFORMS) {
+        uniforms[nuniforms].prog = prog;
+        uniforms[nuniforms].loc = (int32_t)*r;
+        memcpy(uniforms[nuniforms].name, name, len + 1);
+        nuniforms++;
+    }
+    return 1;
+}
+
 uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot)
 {
     mesa_args_t a = { 4, 1, m->ppc.cpu.gpr[1] + 8u };
@@ -326,6 +382,8 @@ uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot)
         return 0;
     }
     }
+    if (uniform_cached(m, slot, &r))
+        return r;
     if (qrx_os4_mesa_gl(m, slot, &a, &r))
         return r;
     if (slot < QRX_OS4_MESA_NSLOTS && !(unknown[slot / 32] & (1UL << (slot % 32)))) {
@@ -339,8 +397,23 @@ unsigned qrx_os4_mesa_nslots(void)
 {
     return QRX_OS4_MESA_NSLOTS;
 }
+
+/* The GL calls that only put their arguments into the GL stream: the door's host does them itself
+ * (qrx_mos_fast.h), with the table of gen_os4_mesa.py and the stream's qgl_cur and qgl_lim, and the
+ * PowerPC code runs on. QRX_OS4_NOFASTGL leaves them all to qrx_os4_mesa_gl. */
+void qrx_os4_mesa_fast_setup(qrx_mos_t *m, uint32_t window)
+{
+    if (getenv("QRX_OS4_NOFASTGL"))
+        return;
+    m->fast_gl_pc = window;
+    m->fast_gl_n = QRX_OS4_MESA_NSLOTS;
+    m->fast_gl_tab = (uint64_t)(uintptr_t)qrx_os4_mesa_fast;
+    m->fast_gl_cur = (uint64_t)(uintptr_t)&qgl_cur;
+    m->fast_gl_lim = (uint64_t)(uintptr_t)&qgl_lim;
+}
 #else
 int qrx_os4_mesa_available(void) { return 0; }
 uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot) { (void)m; (void)iface; (void)slot; return 0; }
 unsigned qrx_os4_mesa_nslots(void) { return 0; }
+void qrx_os4_mesa_fast_setup(qrx_mos_t *m, uint32_t window) { (void)m; (void)window; }
 #endif

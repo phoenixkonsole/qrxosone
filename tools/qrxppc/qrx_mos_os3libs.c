@@ -15,6 +15,7 @@
  */
 #include "qrx_mos.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
@@ -555,6 +556,13 @@ static uint32_t cia_addicrvector(qrx_mos_t *m)
         return m->cia_vec[c][bit];                 /* someone else's: refused */
     m->cia_vec[c][bit] = is;
     m->cia_able[c] |= (uint8_t)(1u << bit);
+    if (qrx_mos_env_on("QRX_OS3_AUDIODEBUG")) {
+        uint32_t code = RD32(is + 18), i;
+        char hex[200];
+        for (i = 0; i < 48; i++)
+            snprintf(hex + 4 * i, 5, "%04x", RD16(code + 2 * i));
+        qrx_mos_log(m, "cia%c AddICRVector(%u) code %08x data %08x: %s", c ? 'b' : 'a', bit, code, RD32(is + 14), hex);
+    }
     return 0;
 }
 static uint32_t cia_remicrvector(qrx_mos_t *m)
