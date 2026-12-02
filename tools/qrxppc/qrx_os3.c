@@ -1232,6 +1232,19 @@ int qrx_os3_init(qrx_mos_t *m)
     chipset_init(m, o);
     exec_stubs(m);
     qrx_os3_maggie_reset();
+    {   /* DOSBase->dl_TimeReq (58): a timerequest on timer.device; programs take TimerBase from its
+         * io_Device (AMPlayer, Amatrix, AmiNeoGeo: libnix' clock()) */
+        uint32_t dos = qrx_mos_find_lib(m, "dos.library", 0), tim = qrx_mos_find_lib(m, "timer.device", 0);
+        if (dos && tim && !qrx_mos_rd32(m, dos + 58u)) {
+            uint32_t tr = qrx_mos_perm(m, 40, 4);
+            if (tr) {
+                qrx_mos_wr8(m, tr + 8u, 5);         /* NT_MESSAGE */
+                qrx_mos_wr16(m, tr + 18u, 40);      /* mn_Length */
+                qrx_mos_wr32(m, tr + 20u, tim);     /* io_Device */
+                qrx_mos_wr32(m, dos + 58u, tr);
+            }
+        }
+    }
     if (!m->idle_pump)
         m->idle_pump = os3_idle;
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
