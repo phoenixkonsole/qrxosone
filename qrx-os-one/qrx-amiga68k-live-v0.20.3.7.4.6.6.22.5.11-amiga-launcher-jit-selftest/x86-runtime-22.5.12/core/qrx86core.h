@@ -205,6 +205,8 @@ int      x86_door_enable(x86cpu *c);
 int      x86_door_call(x86cpu *c, uint32_t *block);
 /* Run until a hook sets c->stop, a fault happens or eip == stop_eip. Returns c->fault. */
 int      x86_run(x86cpu *c, uint32_t stop_eip);
+/* Set by a host JIT linked with the core: runs x86_run instead of the interpreter loop. */
+extern int (*x86_host_runner)(x86cpu *c, uint32_t stop_eip);
 int      x86_step(x86cpu *c);
 /* Call guest function addr(args...) from inside a hook.  ESP is restored
  * afterwards, so both cdecl and stdcall callees work.  Returns EAX; *ok = 0 on fault. */

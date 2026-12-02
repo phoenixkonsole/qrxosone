@@ -527,7 +527,9 @@ static int proc_create(qwin *w, const char *app, const char *cmd, const char *cw
 #ifdef __AROS__
     snprintf(p->file, sizeof(p->file), "T:qrxp.%lx.%d", (unsigned long)(uintptr_t)FindTask(NULL), ++seq);
 #else
-    snprintf(p->file, sizeof(p->file), "qrxp.%d", ++seq);
+    /* the process id in the name: children of different processes share the folder, and
+       a child's "qrxp.1.x" (it has ended) must not end its parent's own "qrxp.1" */
+    snprintf(p->file, sizeof(p->file), "qrxp.%ld.%d", (long)getpid(), ++seq);
 #endif
     f = fopen(p->file, "w");
     if (!f) { w->last_error = 5; return -1; }
@@ -539,6 +541,13 @@ static int proc_create(qwin *w, const char *app, const char *cmd, const char *cw
     p->open = 2;
     if (!suspended && !proc_start(w, p)) { remove(p->file); p->used = 0; w->last_error = 8; return -1; }
     qw_log(w, "started %s: %s", win, line);
+    return i;
+}
+/* a program started from inside (COM local servers): the slot, or -1 */
+int qw_proc_start_cmdline(qwin *w, const char *cmd)
+{
+    int i = proc_create(w, NULL, cmd, NULL, 0, 0);
+    if (i >= 0) g_p[i].used = 0;
     return i;
 }
 static uint32_t create_process(qwin *w, uint32_t *a, const char *app, const char *cmd, const char *cwd)
@@ -775,6 +784,22 @@ static void reg_save(void)
     if (!reg_write(REG_FILE)) reg_write(REG_FILE_OLD);     /* a read-only system disk */
 }
 static int key_exists(const char *p);
+static void reg_read(const char *file);
+static void reg_load(void);
+/* a string value as the registry file has it now (another process may have written it) */
+int qw_reg_read_str(const char *key, const char *name, char *out, size_t n)
+{
+    qval *v;
+    char k[160];
+    reg_load();
+    reg_read(REG_FILE);
+    snprintf(k, sizeof(k), "%s", key);
+    key_lower(k);
+    v = val_find(k, name);
+    if (!v || !v->data) return 0;
+    snprintf(out, n, "%.*s", (int)v->size, (const char *)v->data);
+    return 1;
+}
 static void reg_load(void)
 {
     FILE *old;
@@ -1199,6 +1224,7 @@ FN(c_WritePrivateProfileSectionA) {
     return 1;
 }
 /* DirectX is built in: the setup a game ships finds it installed. */
+FN(c_classna) { (void)a; return 0x80040111u; }
 FN(c_DirectXSetupGetVersion) { if (a[0]) WR32(a[0], 0x00040009u); if (a[1]) WR32(a[1], 904u); return 1; }
 FN(c_VerLanguageNameA) { return wr_str(w, a[1], a[2], "English (United States)"); }
 FN(c_efail) { (void)w; (void)a; return 0x80004005u; }
@@ -1987,7 +2013,17 @@ FN(ole_LoadTypeLib) {                                          /* (file, ITypeLi
     return 0;
 }
 FN(ole_RegisterTypeLib) { UNUSED; return 0; }
-FN(ole_LoadRegTypeLib) { if (a[4]) WR32(a[4], 0); return 0x8002801Du; }   /* TYPE_E_LIBNOTREGISTERED */
+static int guid_text(qwin *w, uint32_t g, char t[40]);
+/* A registered library: the same ITypeLib that knows nothing (IS6's IKernel asks for its own,
+   which its -RegServer registered) */
+FN(ole_LoadRegTypeLib) {
+    uint32_t b[2] = { 0, a[4] };
+    char g[40];
+    guid_text(w, a[0], g);
+    qw_log(w, "LoadRegTypeLib(%s %u.%u)", g, a[1], a[2]);
+    if (!a[4]) return 0x80070057u;
+    return ole_LoadTypeLib(w, b);
+}
 FN(ole_SysAllocString) {
     uint32_t n = 0;
     if (!a[0]) return 0;
@@ -2015,7 +2051,204 @@ FN(ole_VariantCopy) {
     if ((x86_rd16(C, a[1]) & 0xFFFu) == 8u && RD32(a[1] + 8)) WR32(a[0] + 8, bstr_new(w, RD32(a[1] + 8), RD32(RD32(a[1] + 8) - 4u) / 2u));
     return 0;
 }
-FN(ole_VariantChangeType) { UNUSED; return 0x80020005u; }   /* DISP_E_TYPEMISMATCH: no conversions here */
+/* VariantChangeType(dst, src, flags, vt): between the integers, BOOL, floats and BSTR */
+static double var_num(qwin *w, uint32_t v, int *ok)
+{
+    uint16_t vt = (uint16_t)(x86_rd16(C, v) & 0xFFFu);
+    uint32_t lo = RD32(v + 8), hi = RD32(v + 12);
+    *ok = 1;
+    switch (vt) {
+    case 0: case 1: return 0;
+    case 2: return (int16_t)lo;
+    case 3: case 22: case 10: return (int32_t)lo;
+    case 19: case 23: return lo;
+    case 16: return (int8_t)lo;
+    case 17: return (uint8_t)lo;
+    case 18: return (uint16_t)lo;
+    case 11: return (int16_t)lo ? -1 : 0;
+    case 4: { float f; memcpy(&f, &lo, 4); return f; }
+    case 5: case 7: { uint64_t u = (uint64_t)hi << 32 | lo; double d; memcpy(&d, &u, 8); return d; }
+    case 8: {
+        char t[64]; uint32_t i;
+        for (i = 0; i < 63 && lo && x86_rd16(C, lo + i * 2); i++) t[i] = (char)x86_rd16(C, lo + i * 2);
+        t[i] = 0;
+        if (!strcasecmp(t, "true")) return -1;
+        if (!strcasecmp(t, "false")) return 0;
+        { char *e; double d = strtod(t, &e); if (e == t) *ok = 0; return d; }
+    }
+    default: *ok = 0; return 0;
+    }
+}
+FN(ole_VariantChangeType) {
+    uint32_t dst = a[0], src = a[1], vt = a[3] & 0xFFFu, tmp[4], i;
+    int ok;
+    double d;
+    if (a[2] == 0x12345678u) vt = a[4] & 0xFFFu;               /* never: VariantChangeTypeEx goes below */
+    if ((x86_rd16(C, src) & 0xFFFu) == vt) {
+        if (dst != src) { uint32_t b[2] = { dst, src }; return ole_VariantCopy(w, b); }
+        return 0;
+    }
+    if (vt == 8) {                                              /* to a string */
+        char t[64];
+        int n;
+        uint32_t s;
+        d = var_num(w, src, &ok);
+        if (!ok) return 0x80020005u;
+        if ((x86_rd16(C, src) & 0xFFFu) == 11) n = snprintf(t, sizeof(t), "%s", d ? "True" : "False");
+        else n = snprintf(t, sizeof(t), "%.15g", d);
+        s = bstr_new(w, 0, (uint32_t)n);
+        for (i = 0; i < (uint32_t)n; i++) x86_wr16(C, s + i * 2, (uint8_t)t[i]);
+        if (dst == src) { uint32_t b[1] = { dst }; ole_VariantClear(w, b); }
+        WR32(dst, 8); WR32(dst + 4, 0); WR32(dst + 8, s); WR32(dst + 12, 0);
+        return 0;
+    }
+    d = var_num(w, src, &ok);
+    if (!ok) return 0x80020005u;                                /* DISP_E_TYPEMISMATCH */
+    tmp[0] = vt; tmp[1] = 0; tmp[2] = 0; tmp[3] = 0;
+    switch (vt) {
+    case 0: break;
+    case 2: case 3: case 22: case 10: case 16: tmp[2] = (uint32_t)(int32_t)(d < 0 ? d - 0.5 : d + 0.5); break;
+    case 17: case 18: case 19: case 23: tmp[2] = (uint32_t)(d + 0.5); break;
+    case 11: tmp[2] = d != 0 ? 0xFFFFu : 0; break;
+    case 4: { float f = (float)d; memcpy(&tmp[2], &f, 4); break; }
+    case 5: case 7: { uint64_t u; memcpy(&u, &d, 8); tmp[2] = (uint32_t)u; tmp[3] = (uint32_t)(u >> 32); break; }
+    default: return 0x80020005u;
+    }
+    if (dst == src) { uint32_t b[1] = { dst }; ole_VariantClear(w, b); }
+    for (i = 0; i < 4; i++) WR32(dst + i * 4, tmp[i]);
+    return 0;
+}
+FN(ole_VariantChangeTypeEx) { uint32_t b[4] = { a[0], a[1], a[3], a[4] }; return ole_VariantChangeType(w, b); }   /* (dst, src, lcid, flags, vt) */
+
+/* SAFEARRAY: cDims, fFeatures, cbElements, cLocks, pvData, bounds (last dimension first); the
+   variant type sits 4 bytes before (FADF_HAVEVARTYPE) */
+static uint32_t sa_elem_size(uint32_t vt)
+{
+    switch (vt) { case 12: return 16; case 2: case 11: case 18: return 2; case 16: case 17: return 1; case 5: case 6: case 7: case 20: case 21: return 8; default: return 4; }
+}
+static uint32_t sa_count(qwin *w, uint32_t sa)
+{
+    uint32_t n = 1, d, dims = x86_rd16(C, sa);
+    for (d = 0; d < dims; d++) n *= RD32(sa + 16 + d * 8);
+    return n;
+}
+static uint32_t sa_new(qwin *w, uint32_t vt, uint32_t dims, const uint32_t *cnt, const int32_t *lb)
+{
+    uint32_t m = qw_alloc(w, 4 + 16 + dims * 8), sa = m + 4, es = sa_elem_size(vt), n = 1, d, data;
+    uint16_t feat = 0x80;                                        /* FADF_HAVEVARTYPE */
+    for (d = 0; d < dims; d++) n *= cnt[d];
+    if (vt == 8) feat |= 0x100; else if (vt == 12) feat |= 0x800; else if (vt == 13) feat |= 0x200; else if (vt == 9) feat |= 0x400;
+    WR32(m, vt);
+    x86_wr16(C, sa, (uint16_t)dims); x86_wr16(C, sa + 2, feat);
+    WR32(sa + 4, es); WR32(sa + 8, 0);
+    data = qw_alloc(w, n * es ? n * es : 4);
+    for (d = 0; d < n * es; d += 4) WR32(data + d, 0);
+    WR32(sa + 12, data);
+    for (d = 0; d < dims; d++) { WR32(sa + 16 + (dims - 1 - d) * 8, cnt[d]); WR32(sa + 20 + (dims - 1 - d) * 8, (uint32_t)lb[d]); }
+    return sa;
+}
+FN(ole_SafeArrayCreate) {                                        /* (vt, cDims, SAFEARRAYBOUND *) */
+    uint32_t cnt[8], d;
+    int32_t lb[8];
+    if (!a[1] || a[1] > 8) return 0;
+    for (d = 0; d < a[1]; d++) { cnt[d] = RD32(a[2] + d * 8); lb[d] = (int32_t)RD32(a[2] + d * 8 + 4); }
+    return sa_new(w, a[0] & 0xFFFu, a[1], cnt, lb);
+}
+FN(ole_SafeArrayCreateVector) {                                  /* (vt, lbound, count) */
+    uint32_t cnt = a[2];
+    int32_t lb = (int32_t)a[1];
+    return sa_new(w, a[0] & 0xFFFu, 1, &cnt, &lb);
+}
+static uint32_t sa_vt(qwin *w, uint32_t sa) { uint16_t f = x86_rd16(C, sa + 2); return (f & 0x80) ? RD32(sa - 4) : (f & 0x100) ? 8 : (f & 0x800) ? 12 : (f & 0x200) ? 13 : (f & 0x400) ? 9 : 3; }
+FN(ole_SafeArrayDestroy) {
+    uint32_t sa = a[0], n, i, vt, es, data;
+    if (!sa) return 0;
+    n = sa_count(w, sa); vt = sa_vt(w, sa); es = RD32(sa + 4); data = RD32(sa + 12);
+    for (i = 0; i < n && data; i++) {
+        uint32_t e = data + i * es;
+        if (vt == 8 && RD32(e)) qw_free(w, RD32(e) - 4u);
+        else if (vt == 12) { uint32_t b[1] = { e }; ole_VariantClear(w, b); }
+    }
+    if (data) qw_free(w, data);
+    qw_free(w, sa - 4);
+    return 0;
+}
+FN(ole_SafeArrayGetDim) { return a[0] ? x86_rd16(C, a[0]) : 0; }
+FN(ole_SafeArrayGetElemsize) { return a[0] ? RD32(a[0] + 4) : 0; }
+static uint32_t sa_bound(qwin *w, uint32_t sa, uint32_t dim) { return sa + 16 + (x86_rd16(C, sa) - dim) * 8; }   /* dim from 1 */
+FN(ole_SafeArrayGetUBound) {
+    if (!a[0] || a[1] < 1 || a[1] > x86_rd16(C, a[0])) return 0x8002000Bu;   /* DISP_E_BADINDEX */
+    { uint32_t b = sa_bound(w, a[0], a[1]); WR32(a[2], RD32(b + 4) + RD32(b) - 1); }
+    return 0;
+}
+FN(ole_SafeArrayGetLBound) {
+    if (!a[0] || a[1] < 1 || a[1] > x86_rd16(C, a[0])) return 0x8002000Bu;
+    WR32(a[2], RD32(sa_bound(w, a[0], a[1]) + 4));
+    return 0;
+}
+static int sa_offset(qwin *w, uint32_t sa, uint32_t idx, uint32_t *off)
+{
+    uint32_t dims = x86_rd16(C, sa), d, o = 0, mul = 1;
+    for (d = 1; d <= dims; d++) {                                /* rgIndices: first dimension first */
+        uint32_t b = sa_bound(w, sa, d), cnt = RD32(b);
+        int32_t i = (int32_t)RD32(idx + (d - 1) * 4) - (int32_t)RD32(b + 4);
+        if (i < 0 || (uint32_t)i >= cnt) return 0;
+        o += (uint32_t)i * mul; mul *= cnt;
+    }
+    *off = RD32(sa + 12) + o * RD32(sa + 4);
+    return 1;
+}
+FN(ole_SafeArrayGetElement) {                                    /* (sa, indices, pv) */
+    uint32_t e, vt, es, i;
+    if (!a[0] || !sa_offset(w, a[0], a[1], &e)) return 0x8002000Bu;
+    vt = sa_vt(w, a[0]); es = RD32(a[0] + 4);
+    if (vt == 8) WR32(a[2], RD32(e) ? bstr_new(w, RD32(e), RD32(RD32(e) - 4u) / 2u) : 0);
+    else if (vt == 12) { uint32_t b[2] = { a[2], e }; ole_VariantCopy(w, b); }
+    else for (i = 0; i < es; i++) x86_wr8(C, a[2] + i, x86_rd8(C, e + i));
+    return 0;
+}
+FN(ole_SafeArrayPutElement) {                                    /* (sa, indices, pv) */
+    uint32_t e, vt, es, i;
+    if (!a[0] || !sa_offset(w, a[0], a[1], &e)) return 0x8002000Bu;
+    vt = sa_vt(w, a[0]); es = RD32(a[0] + 4);
+    if (vt == 8) { if (RD32(e)) qw_free(w, RD32(e) - 4u); WR32(e, a[2] ? bstr_new(w, a[2], RD32(a[2] - 4u) / 2u) : 0); }
+    else if (vt == 12) { uint32_t b[2] = { e, a[2] }, c[1] = { e }; ole_VariantClear(w, c); ole_VariantCopy(w, b); }
+    else for (i = 0; i < es; i++) x86_wr8(C, e + i, x86_rd8(C, a[2] + i));
+    return 0;
+}
+FN(ole_SafeArrayCopy) {                                          /* (sa, out) */
+    uint32_t sa = a[0], dims, cnt[8], d, n, i, vt, es, src, dst, out;
+    int32_t lb[8];
+    if (!sa) { WR32(a[1], 0); return 0; }
+    dims = x86_rd16(C, sa); vt = sa_vt(w, sa);
+    for (d = 0; d < dims && d < 8; d++) { uint32_t b = sa_bound(w, sa, d + 1); cnt[d] = RD32(b); lb[d] = (int32_t)RD32(b + 4); }
+    out = sa_new(w, vt, dims, cnt, lb);
+    n = sa_count(w, sa); es = RD32(sa + 4); src = RD32(sa + 12); dst = RD32(out + 12);
+    for (i = 0; i < n; i++) {
+        uint32_t s = src + i * es, t = dst + i * es, k;
+        if (vt == 8) WR32(t, RD32(s) ? bstr_new(w, RD32(s), RD32(RD32(s) - 4u) / 2u) : 0);
+        else if (vt == 12) { uint32_t b[2] = { t, s }; ole_VariantCopy(w, b); }
+        else for (k = 0; k < es; k++) x86_wr8(C, t + k, x86_rd8(C, s + k));
+    }
+    WR32(a[1], out);
+    return 0;
+}
+FN(ole_SafeArrayLock) { if (a[0]) WR32(a[0] + 8, RD32(a[0] + 8) + 1); return 0; }
+FN(ole_SafeArrayUnlock) { if (a[0] && RD32(a[0] + 8)) WR32(a[0] + 8, RD32(a[0] + 8) - 1); return 0; }
+FN(ole_SafeArrayAccessData) { if (!a[0]) return 0x80070057u; WR32(a[1], RD32(a[0] + 12)); return ole_SafeArrayLock(w, a); }
+FN(ole_SafeArrayUnaccessData) { return ole_SafeArrayUnlock(w, a); }
+FN(ole_SysStringByteLen) { UNUSED; return a[0] ? RD32(a[0] - 4u) : 0; }
+FN(ole_SysAllocStringByteLen) {                                  /* (const char *, bytes) */
+    uint32_t m = qw_alloc(w, a[1] + 6u), i;
+    WR32(m, a[1]);
+    for (i = 0; i < a[1]; i++) x86_wr8(C, m + 4 + i, a[0] ? x86_rd8(C, a[0] + i) : 0);
+    x86_wr16(C, m + 4 + a[1], 0);
+    return m + 4;
+}
+/* error info: none is kept */
+FN(ole_SetErrorInfo) { UNUSED; return 0; }
+FN(ole_GetErrorInfo) { if (a[1]) WR32(a[1], 0); return 1; }        /* S_FALSE */
+FN(ole_CreateErrorInfo) { if (a[0]) WR32(a[0], 0); return 0x8007000Eu; }   /* E_OUTOFMEMORY: callers then skip it */
 
 /* ================================================================ system DLLs as files */
 /* Our system DLLs have a version too: games refuse to start below the DirectX they need, and
@@ -2519,7 +2752,17 @@ FN(c_LZClose) {
     return 0;
 }
 FN(c_RegisterClipboardFormatA) { static uint32_t next = 0xC000u; UNUSED; return next++; }
-FN(c_CoRegisterClassObject) { if (a[4]) WR32(a[4], 1); return 0; }
+FN(c_CoRegisterClassObject) {                                  /* (clsid, factory, context, flags, cookie) */
+    static uint32_t cookie;
+    char cl[1024];
+    w2a(cl, w->cmdline, sizeof(cl));
+    if (a[4]) WR32(a[4], ++cookie);
+    if ((strstr(cl, "-Embedding") || strstr(cl, "/Embedding")) && (a[2] & 4u)) {    /* CLSCTX_LOCAL_SERVER */
+        extern void qw_com_register(qwin *w, uint32_t clsid, uint32_t factory);
+        qw_com_register(w, a[0], a[1]);
+    }
+    return 0;
+}
 FN(c_acmMetrics) { if (a[2]) WR32(a[2], a[1] == 50 ? 50u : 0u); return 0; }
 static uint32_t g_prio_class = 0x20, g_thread_prio;
 FN(c_SetPriorityClass) { (void)w; g_prio_class = a[1]; return 1; }
@@ -2543,7 +2786,12 @@ FN(c_CharPrevA) { (void)w; return a[1] > a[0] ? a[1] - 1 : a[0]; }
 FN(c_atom_add) { static uint32_t n = 0xC100; UNUSED; return n++; }
 
 /* ================================================================ COM */
-FN(c_CoCreateInstance) { return qw_dx_cocreate(w, a); }   /* DirectX classes; else REGDB_E_CLASSNOTREG */
+FN(c_CoCreateInstance) {
+    uint32_t r = qw_dx_cocreate(w, a), hr;               /* DirectX classes; else REGDB_E_CLASSNOTREG */
+    extern int qw_com_create_local(qwin *w, uint32_t clsid, uint32_t iid, uint32_t ppv, uint32_t *hr);
+    if (r == 0x80040154u && (a[2] & 4u) && a[4] && qw_com_create_local(w, a[0], a[3], a[4], &hr)) return hr;   /* a local server */
+    return r;
+}
 
 /* ------------------------------------------------------------------ the C runtime of
  * Visual C++ 2015 and later (CrystalMark Retro): pointer encoding, interlocked singly linked
@@ -2764,6 +3012,10 @@ const qhle qw_compat[] = {
     { "version", "VerLanguageNameA", 3, c_VerLanguageNameA }, { "dsetup", "DirectXSetupGetVersion", 2, c_DirectXSetupGetVersion },
     { "dsetup", "DirectXSetupA", 3, c_ok0 }, { "dsetup", "DirectXSetupW", 3, c_ok0 }, { "dsetup", "DirectXSetup", 3, c_ok0 }, { "dsetup", "DirectXDeviceDriverSetupA", 4, c_ok0 },
     { "dsetup", "DirectXRegisterApplicationA", 2, c_ok1 }, { "dsetup", "DirectXRegisterApplicationW", 2, c_ok1 }, { "dsetup", "DirectXUnRegisterApplication", 2, c_ok1 },
+    /* MIDL proxy/stub DLLs (IS6's objectps.dll): marshaling runs in com.c from the type library,
+     * so their registration only has to succeed */
+    { "rpcrt4", "NdrDllRegisterProxy", 3, c_ok0 }, { "rpcrt4", "NdrDllUnregisterProxy", 3, c_ok0 },
+    { "rpcrt4", "NdrDllGetClassObject", 6, c_classna }, { "rpcrt4", "NdrDllCanUnloadNow", 1, c_ok1 },
     { "dsetup", "DirectXSetupSetCallback", 1, c_ok0 }, { "dsetup", "DirectXSetupGetEULAA", 3, c_ok1 }, { "user32", "ExitWindowsEx", 2, c_ok0 },
     { "user32", "DdeDisconnect", 1, c_ok1 }, { "user32", "DdeClientTransaction", 8, c_ok0 }, { "user32", "DdeCreateDataHandle", 7, c_ok0 },
     { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
@@ -2784,7 +3036,28 @@ const qhle qw_compat[] = {
     { "oleaut32", "SysReAllocStringLen", 3, ole_SysReAllocStringLen }, { "oleaut32", "#5", 3, ole_SysReAllocStringLen }, { "oleaut32", "SysFreeString", 1, ole_SysFreeString }, { "oleaut32", "#6", 1, ole_SysFreeString },
     { "oleaut32", "SysStringLen", 1, ole_SysStringLen }, { "oleaut32", "#7", 1, ole_SysStringLen }, { "oleaut32", "VariantInit", 1, ole_VariantInit }, { "oleaut32", "#8", 1, ole_VariantInit },
     { "oleaut32", "VariantClear", 1, ole_VariantClear }, { "oleaut32", "#9", 1, ole_VariantClear }, { "oleaut32", "VariantCopy", 2, ole_VariantCopy }, { "oleaut32", "#10", 2, ole_VariantCopy },
-    { "oleaut32", "VariantCopyInd", 2, ole_VariantCopy }, { "oleaut32", "VariantChangeTypeEx", 5, ole_VariantChangeType }, { "oleaut32", "VariantChangeType", 4, ole_VariantChangeType },
+    { "oleaut32", "VariantCopyInd", 2, ole_VariantCopy }, { "oleaut32", "#11", 2, ole_VariantCopy },
+    { "oleaut32", "VariantChangeTypeEx", 5, ole_VariantChangeTypeEx }, { "oleaut32", "#147", 5, ole_VariantChangeTypeEx },
+    { "oleaut32", "VariantChangeType", 4, ole_VariantChangeType }, { "oleaut32", "#12", 4, ole_VariantChangeType },
+    { "oleaut32", "SafeArrayCreate", 3, ole_SafeArrayCreate }, { "oleaut32", "#15", 3, ole_SafeArrayCreate },
+    { "oleaut32", "SafeArrayDestroy", 1, ole_SafeArrayDestroy }, { "oleaut32", "#16", 1, ole_SafeArrayDestroy },
+    { "oleaut32", "SafeArrayGetDim", 1, ole_SafeArrayGetDim }, { "oleaut32", "#17", 1, ole_SafeArrayGetDim },
+    { "oleaut32", "SafeArrayGetElemsize", 1, ole_SafeArrayGetElemsize }, { "oleaut32", "#18", 1, ole_SafeArrayGetElemsize },
+    { "oleaut32", "SafeArrayGetUBound", 3, ole_SafeArrayGetUBound }, { "oleaut32", "#19", 3, ole_SafeArrayGetUBound },
+    { "oleaut32", "SafeArrayGetLBound", 3, ole_SafeArrayGetLBound }, { "oleaut32", "#20", 3, ole_SafeArrayGetLBound },
+    { "oleaut32", "SafeArrayLock", 1, ole_SafeArrayLock }, { "oleaut32", "#21", 1, ole_SafeArrayLock },
+    { "oleaut32", "SafeArrayUnlock", 1, ole_SafeArrayUnlock }, { "oleaut32", "#22", 1, ole_SafeArrayUnlock },
+    { "oleaut32", "SafeArrayAccessData", 2, ole_SafeArrayAccessData }, { "oleaut32", "#23", 2, ole_SafeArrayAccessData },
+    { "oleaut32", "SafeArrayUnaccessData", 1, ole_SafeArrayUnaccessData }, { "oleaut32", "#24", 1, ole_SafeArrayUnaccessData },
+    { "oleaut32", "SafeArrayGetElement", 3, ole_SafeArrayGetElement }, { "oleaut32", "#25", 3, ole_SafeArrayGetElement },
+    { "oleaut32", "SafeArrayPutElement", 3, ole_SafeArrayPutElement }, { "oleaut32", "#26", 3, ole_SafeArrayPutElement },
+    { "oleaut32", "SafeArrayCopy", 2, ole_SafeArrayCopy }, { "oleaut32", "#27", 2, ole_SafeArrayCopy },
+    { "oleaut32", "SafeArrayCreateVector", 3, ole_SafeArrayCreateVector }, { "oleaut32", "#411", 3, ole_SafeArrayCreateVector },
+    { "oleaut32", "SysStringByteLen", 1, ole_SysStringByteLen }, { "oleaut32", "#149", 1, ole_SysStringByteLen },
+    { "oleaut32", "SysAllocStringByteLen", 2, ole_SysAllocStringByteLen }, { "oleaut32", "#150", 2, ole_SysAllocStringByteLen },
+    { "oleaut32", "SetErrorInfo", 2, ole_SetErrorInfo }, { "oleaut32", "#201", 2, ole_SetErrorInfo },
+    { "oleaut32", "GetErrorInfo", 2, ole_GetErrorInfo }, { "oleaut32", "#200", 2, ole_GetErrorInfo },
+    { "oleaut32", "CreateErrorInfo", 1, ole_CreateErrorInfo }, { "oleaut32", "#202", 1, ole_CreateErrorInfo },
     { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "OpenProcessToken", 3, c_nosec }, { "advapi32", "LookupPrivilegeValueA", 3, c_nosec }, { "advapi32", "AdjustTokenPrivileges", 6, c_nosec },
     { "advapi32", "OpenThreadToken", 4, c_nosec }, { "advapi32", "GetTokenInformation", 5, c_nosec }, { "advapi32", "AllocateAndInitializeSid", 11, c_nosec },
     { "advapi32", "FreeSid", 1, c_ok0 }, { "advapi32", "EqualSid", 2, c_nosec }, { "advapi32", "IsValidSid", 1, c_nosec }, { "advapi32", "GetLengthSid", 1, c_nosec },
