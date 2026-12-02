@@ -126,6 +126,7 @@ typedef struct {
     int force;             /* the next pump empties the ports whatever the signals say */
     uint32_t req_w, req_h, req_d;   /* the size and depth the program asked for its last screen (SAGA) */
     uint32_t best_id, best_w, best_h, best_d;   /* the last BestCModeIDTagList: what was asked, what came */
+    int queried;           /* the program asked cybergraphics for a mode's or bitmap's real format */
 } gui_t;
 
 #if QRX_MOS_HAVE_GUI
@@ -2596,6 +2597,12 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
     }
     if (mode > 5)
         mode = 0;
+    if (!mode && g->queried) {
+        /* the program asked cybergraphics what the mode is (SDL does) and draws in the depth it was
+         * told: AROS says 24 for its 32-bit modes, so such programs write packed R8G8B8 */
+        ULONG d = GetCyberIDAttr(CYBRIDATTR_DEPTH, GetVPModeID(&scr->ViewPort));
+        mode = d == 8 ? 1 : d == 15 ? 3 : d == 16 ? 2 : d == 24 ? 4 : d == 32 ? 5 : 0;
+    }
     if (!mode) {
         ULONG d = g->req_d ? g->req_d : GetBitMapAttr(scr->RastPort.BitMap, BMA_DEPTH);
         mode = d <= 8 ? 1 : d == 15 ? 3 : d == 16 ? 2 : d == 24 ? 4 : 5;
@@ -2610,6 +2617,14 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
     if (!w || !h || fb >= m->mem_size || (int64_t)h * ((int64_t)w * bpp + modulo) > (int64_t)(m->mem_size - fb) ||
         (int64_t)w * bpp + modulo < 0)
         return;
+    {   /* an empty buffer is not shown: programs that point SAGA at a buffer once and then draw
+         * through the system (SDL on a mode it may lock) keep their screen */
+        const uint8_t *p = m->mem + fb, *e = p + (size_t)h * (size_t)((int64_t)w * bpp + modulo);
+        while (p < e && !*p)
+            p++;
+        if (p == e)
+            return;
+    }
     if (bufsz < (size_t)w * h * 4) {
         free(buf);
         bufsz = (size_t)w * h * 4;
@@ -3378,8 +3393,6 @@ static uint32_t c_unlockbitmap(qrx_mos_t *m)
 
 /* --------------------------------------------------------- cybergraphics */
 
-static int asked_depth(qrx_mos_t *m, uint32_t attr, uint32_t depth, uint32_t *r);
-
 static uint32_t c_writepixelarray(qrx_mos_t *m)
 {
     struct RastPort *rp = host_rp(m, QRX_A(1));
@@ -3442,20 +3455,8 @@ static uint32_t c_getcybermapattr(qrx_mos_t *m)
     gobj_t *o = find_guest(m, K_BM, QRX_A(0));
     if (!o || !CyberGfxBase)
         return 0;
-    {   /* the bitmap of a screen the program opened: in the depth it asked for (see asked_depth) */
-        gui_t *g = gui(m);
-        uint32_t i, r, a = QRX_D(0);
-        uint32_t ida = a == CYBRMATTR_DEPTH ? CYBRIDATTR_DEPTH : a == CYBRMATTR_PIXFMT ? CYBRIDATTR_PIXFMT :
-                       a == CYBRMATTR_BPPIX ? CYBRIDATTR_BPPIX : 0;
-        if (g && ida && g->req_d)
-            for (i = g->top; i-- > 0;)
-                if (g->obj[i].kind == K_SCR && (g->obj[i].flags & OF_OWN) &&
-                    ((struct Screen *)g->obj[i].host)->RastPort.BitMap == (struct BitMap *)o->host) {
-                    if (asked_depth(m, ida, g->req_d, &r))
-                        return r;
-                    break;
-                }
-    }
+    if (gui(m))
+        gui(m)->queried = 1;
     if (QRX_D(0) == CYBRMATTR_DISPADR)
         return 0; /* no direct access to host frame buffers */
     return (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
@@ -3529,30 +3530,10 @@ static uint32_t c_iscybermodeid(qrx_mos_t *m)
 {
     return CyberGfxBase ? (uint32_t)IsCyberModeID((ULONG)QRX_D(0)) : 0;
 }
-/* A mode as the program asked for it: the native display has only deep modes (AROS reports 24 bits
- * for its 32-bit ones), a Vampire has the 8, 15 and 16 bit ones SAGA programs ask for, and their
- * code writes in that depth whatever it is told (Zelda's AMMX blitter copies 16-bit lines). So the
- * mode BestCModeIDTagList gave last, and the bitmaps of screens on it, say the depth that was asked
- * for; qrx_mos_gui_saga reads the frame buffer in that depth. */
-static int asked_depth(qrx_mos_t *m, uint32_t attr, uint32_t depth, uint32_t *r)
-{
-    static const uint8_t fmt[33] = { [8] = PIXFMT_LUT8, [15] = PIXFMT_RGB15, [16] = PIXFMT_RGB16,
-                                     [24] = PIXFMT_RGB24, [32] = PIXFMT_ARGB32 };
-    if (depth != 8 && depth != 15 && depth != 16 && depth != 24 && depth != 32)
-        return 0;
-    switch (attr) {
-    case CYBRIDATTR_DEPTH: *r = depth; return 1;
-    case CYBRIDATTR_PIXFMT: *r = fmt[depth]; return 1;
-    case CYBRIDATTR_BPPIX: *r = (depth + 7) / 8; return 1;
-    default: return 0;
-    }
-}
 static uint32_t c_getcyberidattr(qrx_mos_t *m)   /* GetCyberIDAttr(D0 attr, D1 id) */
 {
-    gui_t *g = gui(m);
-    uint32_t r;
-    if (g && g->best_id && QRX_D(1) == g->best_id && asked_depth(m, QRX_D(0), g->best_d, &r))
-        return r;
+    if (gui(m))
+        gui(m)->queried = 1;
     return CyberGfxBase ? (uint32_t)GetCyberIDAttr((ULONG)QRX_D(0), (ULONG)QRX_D(1)) : 0;
 }
 
