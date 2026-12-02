@@ -3001,6 +3001,59 @@ FN(c_atom_name) {                                              /* (atom, buf, si
     return wr_str(w, a[1], a[2], s);
 }
 FN(c_atom_delete) { UNUSED; return 0; }
+/* window properties: (window, name or atom) -> value; an atom and its name are the same key */
+#define PROP_MAX 512
+static struct { uint32_t hwnd, val; char key[64]; } g_prop[PROP_MAX];
+static int g_nprop;
+static void prop_key(qwin *w, uint32_t k, int wide, char out[64])
+{
+    if (k < 0x10000u) {
+        if (k >= 0xC000u && k - 0xC000u < (uint32_t)g_natom) snprintf(out, 64, "%s", g_atom[k - 0xC000u]);
+        else snprintf(out, 64, "#%u", k);
+        return;
+    }
+    if (wide) { int i; for (i = 0; i < 63; i++) { uint16_t ch = x86_rd16(C, k + (uint32_t)i * 2u); out[i] = (char)ch; if (!ch) break; } out[63] = 0; }
+    else rd_str(w, k, out, 64);
+}
+static int prop_find(uint32_t hwnd, const char *key)
+{
+    int i;
+    for (i = 0; i < g_nprop; i++) if (g_prop[i].hwnd == hwnd && !strcasecmp(g_prop[i].key, key)) return i;
+    return -1;
+}
+static uint32_t prop_set(qwin *w, uint32_t *a, int wide)
+{
+    char k[64];
+    int i;
+    prop_key(w, a[1], wide, k);
+    i = prop_find(a[0], k);
+    if (i < 0) {
+        for (i = 0; i < g_nprop && g_prop[i].hwnd; i++) {}
+        if (i == g_nprop) { if (g_nprop >= PROP_MAX) return 0; g_nprop++; }
+        g_prop[i].hwnd = a[0];
+        snprintf(g_prop[i].key, sizeof(g_prop[i].key), "%s", k);
+    }
+    g_prop[i].val = a[2];
+    return 1;
+}
+static uint32_t prop_get(qwin *w, uint32_t *a, int wide, int remove)
+{
+    char k[64];
+    int i;
+    uint32_t v;
+    prop_key(w, a[1], wide, k);
+    i = prop_find(a[0], k);
+    if (i < 0) return 0;
+    v = g_prop[i].val;
+    if (remove) g_prop[i].hwnd = 0;
+    return v;
+}
+FN(c_SetPropA) { return prop_set(w, a, 0); }
+FN(c_SetPropW) { return prop_set(w, a, 1); }
+FN(c_GetPropA) { return prop_get(w, a, 0, 0); }
+FN(c_GetPropW) { return prop_get(w, a, 1, 0); }
+FN(c_RemovePropA) { return prop_get(w, a, 0, 1); }
+FN(c_RemovePropW) { return prop_get(w, a, 1, 1); }
 /* GetPrivateProfileSectionNamesA(buf, size, file): the [names], each 0-terminated, then 0 */
 FN(c_GetPrivateProfileSectionNamesA) {
     FILE *f = ini_open(w, a[2]);
@@ -3256,7 +3309,7 @@ const qhle qw_compat[] = {
     U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
     U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
-    U("SetPropA", c_ok1, 3), U("GetPropA", c_ok0, 2), U("RemovePropA", c_ok0, 2), U("SendNotifyMessageA", c_ok1, 4), U("GetWindowWord", c_ok0, 2), U("SetWindowWord", c_ok0, 3),
+    U("SetPropA", c_SetPropA, 3), U("GetPropA", c_GetPropA, 2), U("RemovePropA", c_RemovePropA, 2), U("SetPropW", c_SetPropW, 3), U("GetPropW", c_GetPropW, 2), U("RemovePropW", c_RemovePropW, 2), U("SendNotifyMessageA", c_ok1, 4), U("GetWindowWord", c_ok0, 2), U("SetWindowWord", c_ok0, 3),
     U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_ok0, 6),
     K("GetShortPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
     K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
