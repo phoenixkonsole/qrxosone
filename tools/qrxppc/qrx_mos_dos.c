@@ -2634,15 +2634,97 @@ static uint32_t d_setprotection(qrx_mos_t *m)
     return DOSTRUE;
 }
 
+/* QRX_MOS_FILEDEBUG: every Open and DeleteFile, failed reads, writes and seeks, and everything
+ * done with Gecko's anonymous temporary files (its media cache) */
+static int fdbg_tmp(qrx_mos_t *m, uint32_t fh)
+{
+    qrx_mos_file_t *f = fh_get(m, fh);
+    return f && f->gname && strstr(f->gname, "mozilla-temp") != NULL;
+}
+
+static uint32_t fdbg_open(qrx_mos_t *m)
+{
+    if (!qrx_mos_env_on("QRX_MOS_FILEDEBUG"))
+        return d_open(m);
+    char name[QRX_MOS_PATH];
+    uint32_t mode = QRX_D(2), r;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    r = d_open(m);
+    qrx_mos_log(m, "[file] Open(\"%s\", %u) -> %08x%s", name, mode, r, r ? "" : " FAILED");
+    return r;
+}
+
+static uint32_t fdbg_deletefile(qrx_mos_t *m)
+{
+    if (!qrx_mos_env_on("QRX_MOS_FILEDEBUG"))
+        return d_deletefile(m);
+    char name[QRX_MOS_PATH];
+    uint32_t r;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    r = d_deletefile(m);
+    qrx_mos_log(m, "[file] DeleteFile(\"%s\") -> %08x", name, r);
+    return r;
+}
+
+static uint32_t fdbg_read(qrx_mos_t *m)
+{
+    if (!qrx_mos_env_on("QRX_MOS_FILEDEBUG"))
+        return d_read(m);
+    uint32_t fh = QRX_D(1), len = QRX_D(3), r = d_read(m);
+    if (r == 0xFFFFFFFFu || fdbg_tmp(m, fh))
+        qrx_mos_log(m, "[file] Read(%08x, %u) -> %d", fh, len, (int)r);
+    return r;
+}
+
+static uint32_t fdbg_write(qrx_mos_t *m)
+{
+    if (!qrx_mos_env_on("QRX_MOS_FILEDEBUG"))
+        return d_write(m);
+    uint32_t fh = QRX_D(1), len = QRX_D(3), r = d_write(m);
+    if (r == 0xFFFFFFFFu || fdbg_tmp(m, fh))
+        qrx_mos_log(m, "[file] Write(%08x, %u) -> %d", fh, len, (int)r);
+    return r;
+}
+
+static uint32_t fdbg_seek(qrx_mos_t *m)
+{
+    if (!qrx_mos_env_on("QRX_MOS_FILEDEBUG"))
+        return d_seek(m);
+    uint32_t fh = QRX_D(1), pos = QRX_D(2), mode = QRX_D(3), r = d_seek(m);
+    if (r == 0xFFFFFFFFu || fdbg_tmp(m, fh))
+        qrx_mos_log(m, "[file] Seek(%08x, %d, %d) -> %d", fh, (int)pos, (int)mode, (int)r);
+    return r;
+}
+
+static uint32_t fdbg_seek64(qrx_mos_t *m)
+{
+    if (!qrx_mos_env_on("QRX_MOS_FILEDEBUG"))
+        return d_seek64(m);
+    uint32_t fh = QRX_R(4), hi = QRX_R(5), lo = QRX_R(6), mode = QRX_R(7), r = d_seek64(m);
+    if (r == 0xFFFFFFFFu || fdbg_tmp(m, fh))
+        qrx_mos_log(m, "[file] Seek64(%08x, %08x%08x, %d) -> %08x%08x", fh, hi, lo, (int)mode, r, QRX_R(4));
+    return r;
+}
+
+static uint32_t fdbg_close(qrx_mos_t *m)
+{
+    if (!qrx_mos_env_on("QRX_MOS_FILEDEBUG"))
+        return d_close(m);
+    uint32_t fh = QRX_D(1);
+    if (fdbg_tmp(m, fh))
+        qrx_mos_log(m, "[file] Close(%08x)", fh);
+    return d_close(m);
+}
+
 static const qrx_mos_func_t dos_funcs[] = {
-    { -30, "Open", d_open, 0 },
-    { -36, "Close", d_close, 0 },
-    { -42, "Read", d_read, 0 },
-    { -48, "Write", d_write, 0 },
+    { -30, "Open", fdbg_open, 0 },
+    { -36, "Close", fdbg_close, 0 },
+    { -42, "Read", fdbg_read, 0 },
+    { -48, "Write", fdbg_write, 0 },
     { -54, "Input", d_input, 0 },
     { -60, "Output", d_output, 0 },
-    { -66, "Seek", d_seek, 0 },
-    { -72, "DeleteFile", d_deletefile, 0 },
+    { -66, "Seek", fdbg_seek, 0 },
+    { -72, "DeleteFile", fdbg_deletefile, 0 },
     { -78, "Rename", d_rename, 0 },
     { -84, "Lock", d_lock, 0 },
     { -90, "UnLock", d_unlock, 0 },
@@ -2664,7 +2746,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -432, "ExAll", d_exall, 0 },
     { -990, "ExAllEnd", d_exallend, 0 },
     /* SystemV entries (the vector's address word 2 bytes further down) */
-    { -1068, "Seek64", d_seek64, 1 },
+    { -1068, "Seek64", fdbg_seek64, 1 },
     { -1074, "SetFileSize64", d_setfilesize64, 1 },
     { -1146, "Examine64", d_examine64, 1 },
     { -1152, "ExNext64", d_exnext64, 1 },
