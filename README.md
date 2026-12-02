@@ -102,3 +102,18 @@ first time together (`_pthread_mutex_lazyinit`, before: two semaphores, sporadic
 archive is byte for byte the 2026-11-30 tree. Programs with static mutexes (Qt, std::mutex, KittyPlay) need only a
 relink. Checked: KittyPlay relinked (rev 2) plays MP3, H.264, MPEG-4/AVI and VP8/WebM on 4 cores and H.264 + VP8
 5 of 5 runs on 8 cores with QRX_EC64_SMP_SPREAD=1.
+Update (2026-12-02): `aros64-5b5fd4c-qrx-m68k64` and `qrxos64-desktop-5b5fd4c-m68k64` from `claude/qrx-22.5.11`
+(patch state of 5bd2c53/025697c), AROS 64 built from scratch with `build-linux.sh`: **RAM above 2 GB** (cb8ca7a: a
+second memory region "High Memory" above 2 GB, `MEMF_31BIT` stays below) and **no freeze when memory runs out**
+(d1bbe65: genmodule's `<module>_null` returns IPTR, every module rebuilt). `libpthread.a` and the compiler-rt
+builtins are byte for byte those of 2026-12-01; `L/qrxpipe-handler` and `L/qrxhostfs-handler` are taken over unchanged
+from that tree (plain programs, not genmodule modules; `build-linux.sh` creates their source directories after
+MetaMake's first scan, so a build from scratch reports "Nothing known about target workbench-fs-qrxpipe").
+The desktop archive now has the **Zune classes** (`System64/Classes/Zune`: Balance, NList, NListview, Virtgroup,
+Scrollgroup, Title... 29 classes) and `coolimages.library`, with `Assign LIBS: SYS:Classes ADD` in the
+Startup-Sequence (the one `build-qrxos64.sh` writes), the kernel and every kickstart module of the new build,
+`C:QRXOS3` (AmigaOS 3.x 68k programs, `docs/QRXOS3.md`) and `C:QRXMorphOS` built from that branch (with the IEEE
+math libraries). Board service 19 (QRXOS3's 68k code on the host) needs the engine of that branch.
+Checked with the engine of that branch (x86-64, `qrx_ec64_run`): `QRX64_RAM=4096`, 4 cores: "High memory
+0x80000000 -> 0x100000000", `Avail` 4270 MB free; QRXDesktop; `QRXOS3 hello`; `QRXMorphOS mcc` (a Zune custom
+class) opens its window; Velox 0.1.5 (68k, Aminet) shows a page on QRXDesktop.
