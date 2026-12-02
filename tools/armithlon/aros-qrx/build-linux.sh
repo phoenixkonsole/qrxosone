@@ -36,6 +36,9 @@ grep -q QRXImage "$SRC/workbench/devs/fdsk_device.c" ||
 # and SFS does not read a disk that was taken away while it was inhibited (QRXMount EJECT)
 grep -q "QRX OS One 64" "$SRC/rom/filesys/SFS/FS/filesystemmain.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-sfs-nodisk.patch"
+# posixc: 4096 descriptors a program instead of 128 (Chromium under qrx-win64 and qrx-x64 keeps hundreds open)
+grep -q "512 \* 8" "$SRC/compiler/crt/posixc/__fdesc.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-posixc-fds.patch"
 
 # 2. configure
 B="$W/build-qrx"
