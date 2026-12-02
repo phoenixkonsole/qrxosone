@@ -94,3 +94,7 @@ static const qrx_mos_func_t random_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_random_lib = { "random.library", 51, 0, 256, random_funcs, 2 };
 STUB(qrx_mos_openurl_lib, "openurl.library", 7, 120);
 STUB(qrx_mos_charsets_lib, "charsets.library", 51, 400);
+/* layers.library: the windows' layers are AROS' own; programs that open it (LumiGram) start */
+STUB(qrx_mos_layers_lib, "layers.library", 51, 300);
+/* amigaguide.library: no AmigaGuide viewer; help windows do not open (AmiArcadia needs it to start) */
+STUB(qrx_mos_amigaguide_lib, "amigaguide.library", 40, 330);
