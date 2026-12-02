@@ -865,7 +865,10 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
     ht[n].ti_Data = 0;
     w = OpenWindowTagList(NULL, ht);
     if (!w) {
-        qrx_mos_log(m, "OpenWindowTagList(\"%s\") failed on the AROS side", title);
+        uint32_t k;
+        qrx_mos_log(m, "OpenWindowTagList(\"%s\") failed on the AROS side; its tags:", title);
+        for (k = 0; k < n; k++)
+            qrx_mos_log(m, "   %08lx = %08lx", (unsigned long)ht[k].ti_Tag, (unsigned long)ht[k].ti_Data);
         return 0;
     }
     gw = qrx_mos_alloc(m, 136 + 100 + 64, MEMF_CLEAR);
