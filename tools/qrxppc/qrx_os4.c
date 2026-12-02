@@ -79,6 +79,11 @@ static int in_image(uint32_t a)
     return 0;
 }
 
+int qrx_os4_in_image(uint32_t a)
+{
+    return in_image(a);
+}
+
 /* Loads an AmigaOS 4 ELF image (program or library) into one block of guest memory and applies
  * its relocations. */
 static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size, os4img_t *img)

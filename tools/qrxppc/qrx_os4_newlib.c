@@ -987,9 +987,9 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
             o_sock[R(0)] = 0;
         return sock_ret(m, o, qrx_os4_bsd_call(m, "CloseSocket", args, &found));
     }
-    if (IS("select")) {
-        /* (nfds, read, write, except, timeout): WaitSelect without signals */
-        uint32_t args[6] = { R(0), R(1), R(2), R(3), R(4), 0 };
+    if (IS("select") || IS("waitselect")) {
+        /* (nfds, read, write, except, timeout[, signal mask]): WaitSelect */
+        uint32_t args[6] = { R(0), R(1), R(2), R(3), R(4), IS("waitselect") ? R(5) : 0 };
         int found;
         return sock_ret(m, o, qrx_os4_bsd_call(m, "WaitSelect", args, &found));
     }
