@@ -1004,6 +1004,11 @@ static uint32_t d_lock(qrx_mos_t *m)
     return lock_new(m, host, full, QRX_D(2));
 }
 
+int qrx_mos_dos_host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
+{
+    return host_path(m, amiga, out, size);
+}
+
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name)
 {
     char host[QRX_MOS_PATH * 2], full[QRX_MOS_PATH];
