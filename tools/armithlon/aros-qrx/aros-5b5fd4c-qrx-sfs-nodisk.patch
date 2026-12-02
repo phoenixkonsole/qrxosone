@@ -1,0 +1,17 @@
+--- a/rom/filesys/SFS/FS/filesystemmain.c	2026-12-02 13:38:45.280425854 +0000
++++ b/rom/filesys/SFS/FS/filesystemmain.c	2026-12-02 13:38:45.299082784 +0000
+@@ -1315,7 +1315,13 @@
+                         returnpacket(DOSTRUE, 0);      /* Workbench keeps doslist locked, and doesn't send any packets
+                                               during that time to this handler.  As initdisk() needs to lock
+                                               the doslist we MUST return the packet before calling initdisk() */
+-                        initdisk();
++                        /* QRX OS One 64: the disk may be gone meanwhile (QRXMount's EJECT inhibits,
++                         * ejects, uninhibits); reading it then asks to reinsert it */
++                        if(isdiskpresent() != FALSE) {
++                            initdisk();
++                        } else {
++                            globals->disktype = ID_NO_DISK_PRESENT;
++                        }
+                     } else {
+                         /* Workbench revokes ACTION_INHIBIT without ever actually having
+                            inhibited the volume.  We'll just return the packet and ignore

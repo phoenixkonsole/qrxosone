@@ -429,6 +429,8 @@ QRXMount Work:Games.hdf                    ; every partition of a Rigid Disk Blo
 QRXMount Work:Plain.hdf NAME DH5 READONLY  ; a single-partition HDF, read-only
 QRXMount SYS:Images/Workbench.adf EJECT    ; the image's volumes go away, the file is closed
 QRXMount Work:Games.hdf LIST               ; its partitions and file systems, nothing mounted
+QRXMount Work:New.hdf FS SFS FORMAT Data   ; a blank image (an empty file of any size, or a new
+                                           ; ADF of 901120 bytes) with SFS, FFS or OFS, formatted
 ```
 
 - `aros-5b5fd4c-qrx-fdsk-qrximage.patch` (applied by build-linux.sh): a unit of fdsk.device opens
@@ -439,13 +441,16 @@ QRXMount Work:Games.hdf LIST               ; its partitions and file systems, no
   (DOS\0-DOS\7: afs-handler, SFS\0/SFS\2: sfs-handler), writes a mountlist to T: and runs `Mount`.
   An ejected unit's variable becomes "-" so a unit's DOS device is never reused for another image.
 - System64 gets Devs/fdsk.device, L/afs-handler, L/sfs-handler and C/QRXMount (build-qrxos64.sh,
-  with QRX_CC64); the Startup-Sequence assigns ENV: to SYS:T/Env when nothing else does.
+  with QRX_CC64); the Startup-Sequence assigns ENV: to SYS:T/Env when nothing else does (System64 has no RAM: handler) and deletes the QRXImage variables of the last boot; QRXMount also counts a unit as used only while a DOS device is on it.
 - QRXDesktop (build-desktop.py): opening an .adf or .hdf mounts it (its volumes appear on the
   desktop), Eject on the image takes them away again.
 - Tested in the guest (4 cores, 4096 MB): an OFS ADF, an RDB HDF with two FFS partitions and a plain
   FFS HDF made with amitools' xdftool/rdbtool: List/Type read, a file written to the ADF was there in
-  the image afterwards (xdftool), EJECT leaves "DF8: No disk present". Not yet: SFS images (handler
-  built, untested), PFS3 (pfs3aio does not compile with clang 22 at 5b5fd4c).
+  the image afterwards (xdftool), EJECT leaves "DF8: No disk present". Not yet: PFS3 (pfs3aio does not compile with clang 22 at 5b5fd4c).
+- SFS: tested with a blank 64 MB HDF (FS SFS FORMAT), files and a drawer written, EJECT, mounted
+  again, all there. `aros-5b5fd4c-qrx-sfs-nodisk.patch`: SFS read the disk again at the end of an
+  Inhibit even when it had been taken away meanwhile, and then asked to reinsert it. EJECT first sends
+  ACTION_FLUSH to the image's handlers; FORMAT waits for the new volume before it returns.
 - Images above 2 and 4 GB: fdsk.device takes the 64-bit commands (TD_READ64/WRITE64/SEEK64/FORMAT64
   and their NSCMD_TD_ forms, listed in NSCMD_DEVICEQUERY, so afs-handler and sfs-handler use them),
   seeks beyond 2 GB with an ACTION_SEEK packet (its arguments are 64 bits wide on AROS 64, qrxhostfs

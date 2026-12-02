@@ -2,13 +2,15 @@
  * QRXMount - mount Amiga disk images in QRX OS One 64: ADF floppies (DD 880 KB, HD 1.76 MB) and
  * HDF hard disk images, with a Rigid Disk Block (every partition) or a single partition.
  *
- *   QRXMount FILE/A,NAME/K,READONLY/S,EJECT/S,LIST/S
+ *   QRXMount FILE/A,NAME/K,READONLY/S,EJECT/S,LIST/S,FS/K,FORMAT/K
  *
  * The image is a unit of fdsk.device (aros-5b5fd4c-qrx-fdsk-qrximage.patch: the unit opens the file
  * that the global variable QRXImage/Unit<n> names); QRXMount picks a free unit, sets the variable,
  * reads the image's geometry and file system and mounts each partition with C:Mount from a
  * mountlist in T:. OFS/FFS (DOS\0 to DOS\7) take afs-handler, SFS (SFS\0, SFS\2) sfs-handler.
  * EJECT takes the image's volumes away again (Inhibit, then TD_EJECT: fdsk closes the file).
+ * FS SFS/FFS/OFS: the file system for a blank image (an empty file: `truncate`, or a new ADF);
+ * FORMAT <volume name> formats it after mounting (only an image without a file system).
  * It prints the device names, one per line ("DF8:", "DH1:", "Workbench:").
  */
 #include <exec/exec.h>
@@ -23,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdarg.h>
 
 /* output through C's formatting (RawDoFmt's %d would take 64-bit IPTRs here) */
@@ -153,18 +156,35 @@ static int mount_part(const part_t *p, ULONG unit, int readonly)
     return 1;
 }
 
+/* a DOS device on fdsk.device's unit (mounted now, or ejected: the device stays, "no disk") */
+static int unit_has_device(int unit)
+{
+    struct DosList *dl = LockDosList(LDF_DEVICES | LDF_READ);
+    int found = 0;
+    while (!found && (dl = NextDosEntry(dl, LDF_DEVICES)) != NULL) {
+        struct FileSysStartupMsg *fssm = (struct FileSysStartupMsg *)BADDR(dl->dol_misc.dol_handler.dol_Startup);
+        found = (IPTR)fssm > 1024 && fssm->fssm_Unit == (ULONG)unit &&
+                !strcmp((char *)AROS_BSTR_ADDR(fssm->fssm_Device), "fdsk.device");
+    }
+    UnLockDosList(LDF_DEVICES | LDF_READ);
+    return found;
+}
+
+/* A unit is in use while a DOS device is on it; the variable QRXImage/Unit<n> names its image ("-"
+ * after EJECT). A variable without a device (left from an earlier boot when ENV: is on a disk)
+ * does not count. */
 static int find_unit(const char *path, int any_free)
 {
     char var[32], val[512];
     int u;
     for (u = 0; u < MAX_UNITS; u++) {
+        int has = unit_has_device(u);
         snprintf(var, sizeof(var), "QRXImage/Unit%d", u);
-        /* (an ejected unit keeps "-": fdsk.device keeps a unit's file name until the next boot,
-         * so a unit is not given to another image) */
-        if (GetVar((STRPTR)var, (STRPTR)val, sizeof(val), GVF_GLOBAL_ONLY) <= 0) {
-            if (any_free)
+        if (any_free) {
+            if (!has)
                 return u;
-        } else if (!any_free && path && !strcmp(val, path))
+        } else if (has && path && GetVar((STRPTR)var, (STRPTR)val, sizeof(val), GVF_GLOBAL_ONLY) > 0 &&
+                   !strcmp(val, path))
             return u;
     }
     return -1;
@@ -178,6 +198,7 @@ static int eject(const char *path, int unit)
     struct IOExtTD *io = port ? (struct IOExtTD *)CreateIORequest(port, sizeof(*io)) : NULL;
     struct DosList *dl;
     char devs[MAX_PARTS][32];
+    struct MsgPort *ports[MAX_PARTS];
     int nd = 0, i;
     dl = LockDosList(LDF_DEVICES | LDF_READ);
     while ((dl = NextDosEntry(dl, LDF_DEVICES)) != NULL && nd < MAX_PARTS) {
@@ -185,10 +206,16 @@ static int eject(const char *path, int unit)
         if ((IPTR)fssm > 1024 && fssm->fssm_Unit == (ULONG)unit &&
             !strcmp((char *)AROS_BSTR_ADDR(fssm->fssm_Device), "fdsk.device")) {
             snprintf(devs[nd], sizeof(devs[nd]), "%s:", (char *)AROS_BSTR_ADDR(dl->dol_Name));
+            ports[nd] = dl->dol_Task;
             nd++;
         }
     }
     UnLockDosList(LDF_DEVICES | LDF_READ);
+    /* the handlers write what they hold back first (SFS keeps a transaction open; without the flush
+     * it asks for the disk again once it is gone) */
+    for (i = 0; i < nd; i++)
+        if (ports[i])
+            DoPkt(ports[i], ACTION_FLUSH, 0, 0, 0, 0, 0);
     for (i = 0; i < nd; i++)
         Inhibit((STRPTR)devs[i], DOSTRUE);
     if (io && OpenDevice((STRPTR)"fdsk.device", (ULONG)unit, (struct IORequest *)io, 0) == 0) {
@@ -212,8 +239,10 @@ static int eject(const char *path, int unit)
 
 int main(void)
 {
-    IPTR args[5] = { 0 };
-    struct RDArgs *rda = ReadArgs((STRPTR)"FILE/A,NAME/K,READONLY/S,EJECT/S,LIST/S", (SIPTR *)args, NULL);
+    IPTR args[7] = { 0 };
+    int blank = 0;
+    ULONG raw0 = 0;
+    struct RDArgs *rda = ReadArgs((STRPTR)"FILE/A,NAME/K,READONLY/S,EJECT/S,LIST/S,FS/K,FORMAT/K", (SIPTR *)args, NULL);
     char path[512], var[32], dname[32];
     UBYTE *buf = NULL;
     BPTR lock, fh = 0;
@@ -262,6 +291,7 @@ int main(void)
         goto out;
     }
     memset(parts, 0, sizeof(parts));
+    raw0 = be32(buf);        /* the file system on block 0 ("RDSK" for an RDB, 0 for an empty file) */
     if (size == 901120 || size == 1802240) {
         /* ADF: 80 cylinders, 2 heads, 11 (DD) or 22 (HD) sectors */
         part_t *p = &parts[nparts++];
@@ -332,6 +362,22 @@ int main(void)
             p->dostype = be32(buf);
         }
     }
+    /* a blank image (no file system on block 0, no RDB partitions): FS names the one to use */
+    if (nparts == 1 && !handler_of(raw0) && raw0 != 0x5244534BUL && args[5]) {
+        const char *fs = (const char *)args[5];
+        ULONG t = !strcasecmp(fs, "SFS") ? 0x53465300UL : !strcasecmp(fs, "OFS") ? 0x444F5300UL :
+                  !strcasecmp(fs, "FFS") ? 0x444F5301UL : 0;
+        if (!t) {
+            pf("QRXMount: FS %s: OFS, FFS or SFS\n", fs);
+            goto out;
+        }
+        parts[0].dostype = t;
+        blank = 1;
+    }
+    if (args[6] && !blank) {
+        pf("QRXMount: FORMAT is for a blank image with FS (this one has a file system or no FS)\n");
+        goto out;
+    }
     Close(fh);
     fh = 0;
     if (args[4]) {
@@ -372,6 +418,30 @@ int main(void)
         ok += mount_part(&parts[i], (ULONG)unit, args[2] != 0);
     if (!ok)
         DeleteVar((STRPTR)var, GVF_GLOBAL_ONLY);
+    if (ok && args[6]) {
+        /* the handler formats its (inhibited) disk: ACTION_FORMAT through Format() */
+        char dev[40];
+        snprintf(dev, sizeof(dev), "%s:", parts[0].name);
+        if (!Inhibit((STRPTR)dev, DOSTRUE) || !Format((STRPTR)dev, (STRPTR)args[6], parts[0].dostype)) {
+            PrintFault(IoErr(), (STRPTR)"QRXMount: Format");
+            ok = 0;
+        }
+        Inhibit((STRPTR)dev, DOSFALSE);
+        if (ok) {
+            /* the handler reads the new disk after the uninhibit, on its own: wait for the volume
+             * (at most 5 s), so the next command finds it */
+            int t;
+            for (t = 0; t < 25; t++) {
+                BPTR l = Lock((STRPTR)dev, ACCESS_READ);
+                if (l) {
+                    UnLock(l);
+                    break;
+                }
+                Delay(10);
+            }
+            pf("%s formatted as %s\n", dev, (char *)args[6]);
+        }
+    }
     rc = ok ? RETURN_OK : RETURN_FAIL;
 out:
     if (fh)
