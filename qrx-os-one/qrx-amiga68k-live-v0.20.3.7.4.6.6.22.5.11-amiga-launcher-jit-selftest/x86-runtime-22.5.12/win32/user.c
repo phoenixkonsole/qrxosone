@@ -3713,6 +3713,14 @@ const qhle qw_user32[] = {
 };
 
 #ifdef QRX86_DEBUG_BRK
+static void dbg_watch_hook(x86cpu *c, uint32_t eip, uint32_t v)
+{
+    static unsigned n;
+    float f;
+    memcpy(&f, &v, 4);
+    if ((v & 0x7F800000u) != 0x7F800000u && getenv("QRX_WATCH_INF")) return;
+    if (n++ < 3000) qw_log((qwin *)c->user, "watch: eip %08x wrote %08x (%g) esp %08x", eip, v, f, c->r[4]);
+}
 static void dbg_brk_hook(x86cpu *c)
 {
     static unsigned n, every;
@@ -3720,8 +3728,9 @@ static void dbg_brk_hook(x86cpu *c)
     if (!every) { const char *e = getenv("QRX_BRK_EVERY"); every = e && atoi(e) > 0 ? (unsigned)atoi(e) : 1u; }
     if (n++ % every) return;
     if (n / every > 4000) return;
-    qw_log(w, "brk %08x eax %08x ebx %08x ecx %08x edx %08x esi %08x edi %08x ebp %08x esp %08x", c->eip,
-           c->r[0], c->r[3], c->r[1], c->r[2], c->r[6], c->r[7], c->r[5], c->r[4]);
+    qw_log(w, "brk %08x eax %08x ebx %08x ecx %08x edx %08x esi %08x edi %08x ebp %08x esp %08x st0 %g [esp] %08x %08x %08x %08x", c->eip,
+           c->r[0], c->r[3], c->r[1], c->r[2], c->r[6], c->r[7], c->r[5], c->r[4], c->st[c->top & 7],
+           x86_rd32(c, c->r[4]), x86_rd32(c, c->r[4] + 4), x86_rd32(c, c->r[4] + 8), x86_rd32(c, c->r[4] + 12));
 }
 #endif
 void user_init(qwin *w)
@@ -3759,8 +3768,16 @@ void user_init(qwin *w)
             x86_debug_brk[1] = *q == ',' ? (uint32_t)strtoul(q + 1, NULL, 0) : 1u;
             x86_debug_hook = dbg_brk_hook;
         }
+        e = getenv("QRX_WATCH");
+        if (e) {
+            extern uint32_t x86_debug_watch;
+            extern void (*x86_debug_watch_hook)(x86cpu *c, uint32_t eip, uint32_t v);
+            x86_debug_watch = (uint32_t)strtoul(e, NULL, 0);
+            x86_debug_watch_hook = dbg_watch_hook;
+        }
     }
 #endif
     /* VGA memory and ports from the start: programs test 0xA0000 before they load DISPDIB.DLL */
     if (!x86_is_mapped(C, 0xA0000u)) qw_vga_enable(w);
+    { extern uint64_t qw_tsc(x86cpu *c); C->tsc_hook = qw_tsc; }
 }

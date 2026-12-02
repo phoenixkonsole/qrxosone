@@ -208,7 +208,7 @@ the host and in QRX OS One 64 (2 cores):
 | Amigram | gadtools, Workbench start | Runs on the desktop to its login page (QR code; the code from Telegram needs a direct connection, `docs/qrxos4-desktop-amigram.png`) |
 | OpenD2K | SDL 3 | Runs on the desktop to its data page (`docs/qrxos4-desktop-opend2k.png`); the game needs Dune 2000 data (no demo support; intuition GetWindowAttrs and HideWindow/ShowWindow done for SDL) |
 | LibreSprite | SDL, large C++ program | Runs on the host; in QRX OS One 64 still loading after 10 minutes |
-| 7-Zip with UI | clib4 | Exits with 20, cause not found |
+| 7-Zip 26.06 with UI | newlib, ReAction | Runs on the desktop and lists an archive (`docs/qrxos4-desktop-7zip.png`): its GUI starts itself as the worker through dos SystemTagList, which QRXOS4 now runs (an AmigaOS 4 program through QRXOS4, SYS_Output as the worker's output file, `qrx_os4_system.c`); newlib's wide characters (wmemcpy, wcstombs, mbstowcs...), isatty, sysconf; unknown volumes like T: are the system's own in QRX OS One |
 | AmiArcadia | ReAction | The OS4Depot archive lacks its sounds, icons and configurations (a separate Aminet archive) |
 | The Battle for Wesnoth | SDL 2, C++ | Ends with a call through a wrong library base (workbench.library -270), not found yet |
 | Video Vortex 2.0 | YouTube front end | Crashes on a NULL pointer at its start; needs YT, FFmpeg and AmiSSL as well |

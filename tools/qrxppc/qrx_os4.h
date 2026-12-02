@@ -121,6 +121,7 @@ uint32_t qrx_os4_boopsi_entry(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
 int qrx_os4_boopsi_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
 /* The whole file through QRXMorphOS' dos.library (malloc'ed), and a PowerPC "li r3,0; blr". */
 uint8_t *qrx_os4_read_all(qrx_mos_t *m, const char *path, uint32_t *len);
+int32_t qrx_os4_system(qrx_mos_t *m, const char *cmd, int async, uint32_t outfh);   /* qrx_os4_system.c */
 uint32_t qrx_os4_ret0_stub(qrx_mos_t *m);
 /* Dynamically linked programs (qrx_os4_dyn.c): 1 if data has a PT_INTERP; load links the program
  * and its shared objects and runs their init functions; *entry and *sda for the program. */

@@ -441,6 +441,18 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         *r = qrx_os4_mos_call(m, "dos.library", lvo, d, NULL);
         return 1;
     }
+    if (!strcmp(name, "SystemTagList") || !strcmp(name, "System") || !strcmp(name, "SystemTags")) {
+        /* (command, tags): SYS_Asynch (TAG_USER+32+3) runs it in the background */
+        char cmd[2048];
+        uint32_t tags = !strcmp(name, "SystemTags") ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2);
+        int async = qrx_os4_tag_value(m, tags, 0x80000023u, 0) != 0;
+        uint32_t out = qrx_os4_tag_value(m, tags, 0x80000022u, 0);          /* SYS_Output */
+        qrx_mos_str(m, qrx_os4_arg(m, 1), cmd, sizeof(cmd));
+        if (!strcmp(name, "SystemTags") && tags)
+            qrx_mos_dealloc(m, tags);
+        *r = (uint32_t)qrx_os4_system(m, cmd, async, out);
+        return 1;
+    }
     if (!strcmp(name, "SetCurrentDir")) {
         /* the classic CurrentDir (-126): the old directory lock */
         uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,

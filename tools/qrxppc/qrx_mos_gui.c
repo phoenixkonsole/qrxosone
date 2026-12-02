@@ -91,6 +91,9 @@ typedef struct {
     uint32_t reply_port;   /* where replied guest IntuiMessages go */
     uint32_t windows;
     int warned_rp;
+    uint32_t top;          /* obj[] slots in use lie below this (searches stop here) */
+    uint32_t pumps;        /* qrx_mos_gui_pump calls: the windows' state is copied every 64th */
+    int force;             /* the next pump empties the ports whatever the signals say */
 } gui_t;
 
 #if QRX_MOS_HAVE_GUI
@@ -116,7 +119,7 @@ static gobj_t *find_guest(qrx_mos_t *m, int kind, uint32_t guest)
     uint32_t i;
     if (!g || !guest)
         return NULL;
-    for (i = 0; i < MAX_OBJ; i++)
+    for (i = 0; i < g->top; i++)
         if (g->obj[i].kind == kind && g->obj[i].guest == guest)
             return &g->obj[i];
     return NULL;
@@ -128,7 +131,7 @@ static gobj_t *find_host(qrx_mos_t *m, int kind, void *host)
     uint32_t i;
     if (!g || !host)
         return NULL;
-    for (i = 0; i < MAX_OBJ; i++)
+    for (i = 0; i < g->top; i++)
         if (g->obj[i].kind == kind && g->obj[i].host == host)
             return &g->obj[i];
     return NULL;
@@ -163,6 +166,8 @@ static gobj_t *add_obj(qrx_mos_t *m, int kind, uint32_t guest, void *host)
     for (i = 0; i < MAX_OBJ; i++) {
         if (!g->obj[i].kind) {
             memset(&g->obj[i], 0, sizeof(g->obj[i]));
+            if (i >= g->top)
+                g->top = i + 1u;
             g->obj[i].kind = kind;
             g->obj[i].guest = guest;
             g->obj[i].host = host;
@@ -486,7 +491,7 @@ static struct RastPort *host_rp(qrx_mos_t *m, uint32_t grp)
     gobj_t *o;
     if (!g || !grp)
         return NULL;
-    for (i = 0; i < MAX_OBJ; i++) {
+    for (i = 0; i < g->top; i++) {
         o = &g->obj[i];
         if (o->kind == K_WIN && o->a == grp)
             return ((struct Window *)o->host)->RPort;
@@ -579,11 +584,35 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
     uint32_t i, n = 0, msg;
+    ULONG mask = 0;
+    int sync;
     if (!g)
         return 0;
     while ((msg = guest_rem_head(m, g->reply_port + 20)) != 0)
         qrx_mos_dealloc(m, msg);
-    for (i = 0; i < MAX_OBJ; i++) {
+    /* GetMsg, WaitPort and the scheduler come here very often: only when a
+     * window's port has signalled is there something to take (the signal
+     * is cleared before the ports are emptied, so nothing that arrives in
+     * between is missed); the windows' state is copied every 64th call */
+    sync = (++g->pumps & 63u) == 0;
+    {
+        static int all = -1;
+        if (all < 0)
+            all = getenv("QRX_MOS_PUMPALL") != NULL;
+        if (all)
+            sync = 1;
+    }
+    for (i = 0; i < g->top; i++) {
+        gobj_t *o = &g->obj[i];
+        if (o->kind == K_WIN && !(o->flags & OF_FOREIGN) && ((struct Window *)o->host)->UserPort)
+            mask |= 1UL << ((struct Window *)o->host)->UserPort->mp_SigBit;
+    }
+    if (!mask)
+        return 0;
+    if (!(SetSignal(0, mask) & mask) && !sync && !g->force)
+        return 0;
+    g->force = 0;
+    for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
         struct Window *w;
         struct IntuiMessage *im;
@@ -605,8 +634,10 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
             else
                 ReplyMsg((struct Message *)im);
             n++;
+            sync = 1;
         }
-        sync_window(m, o->guest, w);
+        if (sync)
+            sync_window(m, o->guest, w);
     }
     return (int)n;
 }
@@ -628,6 +659,7 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
     if (got & SIGBREAKF_CTRL_C)
         qrx_mos_signal(m, m->tasks[0].process, 0x1000u);
     qrx_mos_mui_got(m, got);
+    g->force = 1;                       /* (Wait took the ports' signals) */
     qrx_mos_gui_pump(m);
     return 1;
 }
@@ -639,12 +671,12 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
     if (!g)
         return;
     /* windows first, then what they use: gadgets, screens, fonts */
-    for (i = 0; i < MAX_OBJ; i++) {
+    for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
         if (o->kind == K_WIN && !(o->flags & OF_FOREIGN))
             CloseWindow((struct Window *)o->host);
     }
-    for (i = 0; i < MAX_OBJ; i++) {
+    for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
         if (o->kind == K_GAD && (o->flags & OF_CONTEXT))
             FreeGadgets((struct Gadget *)o->host);
@@ -653,7 +685,7 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
         else if (o->kind == K_BM && (o->flags & OF_OWN))
             FreeBitMap((struct BitMap *)o->host);
     }
-    for (i = 0; i < MAX_OBJ; i++) {
+    for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
         if (o->kind == K_SCR && o->c)
             UnlockPubScreen(NULL, (struct Screen *)o->host);
@@ -662,7 +694,7 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
         else if (o->kind == K_FONT && o->c)
             CloseFont((struct TextFont *)o->host);
     }
-    for (i = 0; i < MAX_OBJ; i++)
+    for (i = 0; i < g->top; i++)
         drop_obj(&g->obj[i]);
     free(g);
     m->gui = NULL;
