@@ -1321,7 +1321,9 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
 {
     uint32_t tags = QRX_D(1), entry = 0, v, p, stack = 256u * 1024u;
     char name[64] = "New Process";
-    if (!tag_get(m, tags, NP_ENTRY, &entry)) {
+    if (!tag_get(m, tags, NP_ENTRY, &entry) && m->cpu68_run && tag_get(m, tags, NP_SEGLIST, &v) && v)
+        entry = (v << 2) + 4u;   /* QRXOS3: a 68k seglist starts at its first segment's code */
+    if (!entry) {
         if (tag_get(m, tags, NP_SEGLIST, &v))
             qrx_mos_log(m, "CreateNewProc with NP_Seglist is not supported");
         set_err(m, ERROR_OBJECT_WRONG_TYPE);

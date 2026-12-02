@@ -1279,6 +1279,8 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 
     lib->calls++;
     m->lib_calls++;
+    if (m->lib_override && m->lib_override(m, libi, lvo, &r))
+        return r;
     if (callstat_on) {
         if (callstat_on < 0) {
             callstat_on = getenv("QRX_MOS_CALLSTATS") != NULL;
@@ -1501,6 +1503,9 @@ void qrx_mos_sem_released(qrx_mos_t *m, uint32_t sem)
 
 int qrx_mos_can_block(qrx_mos_t *m)
 {
+    /* QRXOS3: a blocked 68k call simply runs again, even with one task (the scheduler waits) */
+    if (m->cpu68_run)
+        return m->depth == 0;
     /* AmigaOS 4 programs (QRXOS4, ext_magic) run their own code at depth 1 */
     return (m->depth == 0 || (m->ext_magic && m->depth == 1)) && m->ntasks > 1;
 }
@@ -1603,6 +1608,16 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
     t->cpu.lr = QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT;
     t->cpu.pc = func;
     t->cpu.msr = 0x2000u;
+    if (m->cpu68_run) {
+        /* QRXOS3: a 68k task starts at code with the stack below sp; its RTS ends it */
+        sp -= 4u;
+        qrx_mos_wr32(m, sp, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT);
+        memset(t->cpu.gpr, 0, sizeof(t->cpu.gpr));
+        t->cpu.gpr[QRX_M68_A(7)] = sp;
+        t->cpu.gpr[QRX_M68_A(6)] = m->sysbase;
+        t->cpu.pc = code;
+        t->cpu.lr = 0;
+    }
     m->ntasks++;
     if (m->trace)
         qrx_mos_log(m, "task %u \"%s\" started at 0x%08x", i, name, func);
@@ -1971,6 +1986,10 @@ static int exec_loop(qrx_mos_t *m)
 
         if (m->exited)
             return 0;
+        if (m->cpu68_run) {             /* QRXOS3: classic 68k code (qrx_os3.c) */
+            st = m->cpu68_run(m, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE : RUN_SLICE);
+            goto ran68;
+        }
 #if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__))
         /* an AArch64 host (Raspberry Pi, Mac) or an x86-64 one: its JIT (qrx_ppc_a64.c, qrx_ppc_x64.h) */
         if (!m->no_jit) {
@@ -2034,6 +2053,7 @@ static int exec_loop(qrx_mos_t *m)
 #if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__))
     ran:
 #endif
+    ran68:
         m->insns += m->ppc.insns;
         {
             /* --sample N (qrx-os4): where the program is, every N million instructions */
@@ -2150,6 +2170,10 @@ static int exec_loop(qrx_mos_t *m)
                     stop(m, "jump into reserved address 0x%08x (lr 0x%08x)", pc,
                          m->ppc.cpu.lr);
                     return 0;
+                }
+                if (m->cpu68_run) {      /* QRXOS3: a 68k JSR through the vector */
+                    r = lib_call(m, li, -(int32_t)lvo);
+                    goto dispatched;
                 }
                 /* A direct jump through the library vector: SysV
                  * functions take r3..r10; anything else is logged with
@@ -2281,11 +2305,48 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
 uint32_t qrx_os4_hook_msgs[32];
 int qrx_os4_hook_depth;
 
+/* QRXOS3: run 68k code (a hook, a PutChProc, a task's callback) to its RTS, on the current
+ * task's stack below its stack pointer */
+static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
+{
+    qrx_ppc_state_t saved = m->ppc.cpu;
+    uint8_t ehs[64];
+    uint32_t sp, r = 0, i;
+
+    if (m->exited)
+        return 0;
+    if (m->depth > 64) {
+        stop(m, "host-to-guest calls nested too deeply");
+        return 0;
+    }
+    qrx_mos_copy(ehs, m->mem + m->emul, sizeof(ehs));
+    for (i = 0; i < 15; i++)
+        m->ppc.cpu.gpr[QRX_M68_D(0) + i] = regs[i];
+    sp = (saved.gpr[QRX_M68_A(7)] - 64u) & ~3u;
+    sp -= 4u;
+    qrx_mos_wr32(m, sp, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_RETURN);
+    m->ppc.cpu.gpr[QRX_M68_A(7)] = sp;
+    m->ppc.cpu.gpr[QRX_M68_PENDING] = 0;
+    m->ppc.cpu.pc = code;
+    m->depth++;
+    if (exec_loop(m))
+        r = m->ppc.cpu.gpr[3];
+    m->depth--;
+    if (m->exited)
+        return 0;
+    m->ppc.cpu = saved;
+    qrx_mos_copy(m->mem + m->emul, ehs, sizeof(ehs));
+    return r;
+}
+
 uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
 {
     uint16_t trap = qrx_mos_rd16(m, code);
     uint8_t saved[64];
     uint32_t i, r;
+
+    if (m->cpu68_run)
+        return call_m68(m, code, regs);
 
     if ((trap & 0xFFF0u) != 0xFF00u) {
         if (m->ext_magic) {
@@ -2350,6 +2411,24 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
     sp = (m->stack_hi - 64u) & ~15u;
     qrx_mos_wr32(m, sp, 0);
     memset(&m->ppc.cpu, 0, sizeof(m->ppc.cpu));
+    if (m->cpu68_run) {
+        /* QRXOS3: AmigaOS' start of a CLI program: A0 the argument line, D0 its length, the
+         * return address on the stack and the stack size above it */
+        qrx_mos_wr32(m, sp, m->stack_hi - m->stack_lo);
+        sp -= 4u;
+        qrx_mos_wr32(m, sp, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT);
+        m->ppc.cpu.gpr[QRX_M68_A(7)] = sp;
+        m->ppc.cpu.gpr[QRX_M68_D(0)] = m->arglen;
+        m->ppc.cpu.gpr[QRX_M68_A(0)] = m->argstr;
+        m->ppc.cpu.gpr[QRX_M68_A(6)] = m->sysbase;
+        m->ppc.cpu.pc = m->entry;
+        exec_loop(m);
+        if (m->exited == 1)
+            return (int)m->exit_code;
+        if (!m->error[0])
+            snprintf(m->error, sizeof(m->error), "stopped");
+        return -1;
+    }
     m->ppc.cpu.gpr[1] = sp;
     m->ppc.cpu.gpr[2] = m->emul;
     m->ppc.cpu.gpr[3] = m->argstr;

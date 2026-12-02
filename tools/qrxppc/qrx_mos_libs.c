@@ -563,6 +563,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
 #endif
     &qrx_mos_timer_dev,
     &qrx_mos_ahi_dev,
+    &qrx_mos_layers_lib,    /* QRXOS3: AmigaOS 3 programs (regions, off-screen layers) */
 };
 
 const uint32_t qrx_mos_nlibraries =

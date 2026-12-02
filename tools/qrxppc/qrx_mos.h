@@ -277,7 +277,24 @@ typedef struct qrx_mos {
     uint32_t mostrace_at, mostrace_done;
     uint32_t mostrace_off, mostrace_cand[32], mostrace_ncand, mostrace_cand_end; /* its append offset, once found */
     uint64_t next_beat;
+
+    /* QRXOS3 (qrx_os3.c): the program is classic AmigaOS 68k code. cpu68_run runs the current
+     * task's 68k code for up to budget instructions. Its registers live in ppc.cpu (D0-D7 in
+     * gpr[16..23], A0-A7 in gpr[24..31], the CCR in cr, gpr[0] marks a library call in progress),
+     * so tasks switch as before. A library vector or service reached comes back as QRX_PPC_FAULT
+     * with fault_addr == pc in the magic window, the 68k registers copied into the EmulHandle and
+     * the return address in lr; the call's result goes to gpr[3] as for PowerPC code. */
+    qrx_ppc_status_t (*cpu68_run)(struct qrx_mos *m, uint32_t budget);
+    void *cpu68;
+    /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
+     * differs from MorphOS'): returns 1 when it handled the call, its result in *r */
+    int (*lib_override)(struct qrx_mos *m, uint32_t libi, int32_t lvo, uint32_t *r);
 } qrx_mos_t;
+
+/* QRXOS3's 68k registers inside qrx_ppc_state_t (see cpu68_run) */
+#define QRX_M68_D(n) (16u + (unsigned)(n))
+#define QRX_M68_A(n) (24u + (unsigned)(n))
+#define QRX_M68_PENDING 0u
 
 #define QRX_MOS_EXT_LIB_FIRST 0x800u
 /* pseudo library index of the BOOPSI dispatcher of MUI proxy objects */
@@ -407,6 +424,7 @@ extern const qrx_mos_libdef_t qrx_mos_random_lib;
 extern const qrx_mos_libdef_t qrx_mos_openurl_lib;
 extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
+extern const qrx_mos_libdef_t qrx_mos_layers_lib;   /* QRXOS3 */
 
 
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
