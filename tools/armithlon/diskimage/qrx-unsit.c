@@ -96,6 +96,68 @@ static void mac_name(const uint8_t *src, uint32_t len, char *dst, size_t dstsize
     dst[i] = 0;
 }
 
+static void join_path(char *out, size_t size, const char *dir, const char *name);
+
+/* MAC (third argument): the layout Basilisk II, SheepShaver and Executor 2000 read, so an
+ * extracted application can be started at once: the resource fork as DIR/.rsrc/NAME and the
+ * Finder info (type, creator, flags; 32 bytes) as DIR/.finf/NAME.  Without it the resource fork
+ * is NAME.rsrc next to the data fork, as before. */
+static int mac_layout;
+
+static void rsrc_path(char *out, size_t size, const char *dir, const char *name)
+{
+    char sub[512];
+
+    if (mac_layout) {
+        join_path(sub, sizeof(sub), dir, ".rsrc");
+        CreateDir((STRPTR)sub);
+        join_path(out, size, sub, name);
+    } else {
+        join_path(out, size, dir, name);
+        strncat(out, ".rsrc", size - strlen(out) - 1);
+    }
+}
+
+static void write_finf(const char *dir, const char *name, const uint8_t *type,
+                       const uint8_t *creator, uint16_t flags)
+{
+    char sub[512], path[640];
+    uint8_t finf[32];
+    BPTR f;
+
+    if (!mac_layout)
+        return;
+    memset(finf, 0, sizeof(finf));
+    memcpy(finf, type, 4);
+    memcpy(finf + 4, creator, 4);
+    finf[8] = (uint8_t)(flags >> 8);
+    finf[9] = (uint8_t)flags & ~0x01;     /* not "inited": the Finder places it */
+    join_path(sub, sizeof(sub), dir, ".finf");
+    CreateDir((STRPTR)sub);
+    join_path(path, sizeof(path), sub, name);
+    f = Open((STRPTR)path, MODE_NEWFILE);
+    if (f) {
+        Write(f, finf, sizeof(finf));
+        Close(f);
+    }
+}
+
+/* StuffIt 5 folders: an entry names its parent folder by the folder entry's offset */
+#define SIT5_MAX_DIRS 4096
+static uint32_t sit5_dir_off[SIT5_MAX_DIRS];
+static char *sit5_dir_path[SIT5_MAX_DIRS];
+static unsigned sit5_ndirs;
+
+static const char *sit5_parent(uint32_t parent)
+{
+    unsigned i;
+
+    for (i = 0; i < sit5_ndirs; i++)
+        if (sit5_dir_off[i] == parent)
+            return sit5_dir_path[i];
+    return "";
+}
+
 static void join_path(char *out, size_t size, const char *dir, const char *name)
 {
     if (dir && dir[0]) {
@@ -483,7 +545,7 @@ static int write_fork(BPTR in, uint32_t off, uint32_t complen, uint32_t datalen,
     BPTR out = Open((STRPTR)path, MODE_NEWFILE);
     int ok = 0;
     if (!out) {
-        Printf((STRPTR)"QRXUnSit: cannot create %s\n", (LONG)path);
+        Printf((STRPTR)"QRXUnSit: cannot create %s\n", (IPTR)path);
         return 0;
     }
     if (method == 0)
@@ -494,7 +556,7 @@ static int write_fork(BPTR in, uint32_t off, uint32_t complen, uint32_t datalen,
         ok = extract15(in, off, complen, out, datalen);
     else
         Printf((STRPTR)"QRXUnSit: unsupported method %ld: %s\n",
-               (LONG)method, (LONG)path);
+               (IPTR)method, (IPTR)path);
     Close(out);
     return ok;
 }
@@ -502,7 +564,7 @@ static int write_fork(BPTR in, uint32_t off, uint32_t complen, uint32_t datalen,
 
 static int find_classic(BPTR in, uint32_t *archive_off)
 {
-    uint8_t scan[65536 + 16];
+    static uint8_t scan[65536 + 16];   /* not on the stack: 64 KB is all of it */
     LONG size = Seek(in, 0, OFFSET_END);
     uint32_t base = 0;
     if (size < 16)
@@ -567,7 +629,7 @@ static int extract_classic(BPTR in, uint32_t archive_off, const char *dest)
         uint32_t dataoff;
 
         if (!read_at(in, pos, entry, 112)) {
-            PutStr((STRPTR)"QRXUnSit: truncated classic entry\\n");
+            PutStr((STRPTR)"QRXUnSit: truncated classic entry\n");
             rc = 20; break;
         }
         rm = entry[0];
@@ -603,23 +665,22 @@ static int extract_classic(BPTR in, uint32_t archive_off, const char *dest)
             continue;
         }
         if (!name[0]) {
-            PutStr((STRPTR)"QRXUnSit: empty classic name\\n");
+            PutStr((STRPTR)"QRXUnSit: empty classic name\n");
             rc = 20; break;
         }
         if (dm & 0x80 || rm & 0x80) {
-            Printf((STRPTR)"QRXUnSit: encrypted classic entry: %s\\n",
-                   (LONG)name);
+            Printf((STRPTR)"QRXUnSit: encrypted classic entry: %s\n",
+                   (IPTR)name);
             rc = 20; break;
         }
         dataoff = pos + 112;
         if (reslen) {
             join_path(outpath, sizeof(outpath), dest, curdir);
-            join_path(rsrcpath, sizeof(rsrcpath), outpath, name);
-            strncat(rsrcpath, ".rsrc", sizeof(rsrcpath) - strlen(rsrcpath) - 1);
+            rsrc_path(rsrcpath, sizeof(rsrcpath), outpath, name);
             if (!write_fork(in, dataoff, rescomp ? rescomp : reslen, reslen,
                             rm & 0x0f, rsrcpath, buf)) {
-                Printf((STRPTR)"QRXUnSit: classic resource skipped: %s\\n",
-                       (LONG)name);
+                Printf((STRPTR)"QRXUnSit: classic resource skipped: %s\n",
+                       (IPTR)name);
                 DeleteFile((STRPTR)rsrcpath);
             }
             dataoff += rescomp ? rescomp : reslen;
@@ -628,11 +689,12 @@ static int extract_classic(BPTR in, uint32_t archive_off, const char *dest)
         join_path(rsrcpath, sizeof(rsrcpath), outpath, name);
         if (!write_fork(in, dataoff, datacomp ? datacomp : datalen, datalen,
                         dm & 0x0f, rsrcpath, buf)) {
-            Printf((STRPTR)"QRXUnSit: classic data failed: %s\\n", (LONG)name);
+            Printf((STRPTR)"QRXUnSit: classic data failed: %s\n", (IPTR)name);
             rc = 20; break;
         }
-        Printf((STRPTR)"QRXUnSit: %s (%ld bytes, classic method %ld)\\n",
-               (LONG)name, (LONG)datalen, (LONG)(dm & 0x0f));
+        write_finf(outpath, name, entry + 66, entry + 70, be16(entry + 74));
+        Printf((STRPTR)"QRXUnSit: %s (%ld bytes, classic method %ld)\n",
+               (IPTR)name, (IPTR)datalen, (IPTR)(dm & 0x0f));
         pos = dataoff + (datacomp ? datacomp : datalen);
     }
 
@@ -652,15 +714,17 @@ int main(int argc, char **argv)
     uint32_t i;
     int rc = 0;
 
-    if (argc < 2 || argc > 3) {
-        PutStr((STRPTR)"Usage: QRXUnSit <archive.sit> [destination-dir]\n");
+    if (argc == 4 && (!strcmp(argv[3], "MAC") || !strcmp(argv[3], "mac")))
+        mac_layout = 1;
+    if (argc < 2 || argc > 4 || (argc == 4 && !mac_layout)) {
+        PutStr((STRPTR)"Usage: QRXUnSit <archive.sit> [destination-dir] [MAC]\n");
         return 20;
     }
-    dest = argc == 3 ? argv[2] : "";
+    dest = argc >= 3 ? argv[2] : "";
 
     in = Open((STRPTR)argv[1], MODE_OLDFILE);
     if (!in) {
-        Printf((STRPTR)"QRXUnSit: cannot open %s\n", (LONG)argv[1]);
+        Printf((STRPTR)"QRXUnSit: cannot open %s\n", (IPTR)argv[1]);
         return 20;
     }
     if (!read_at(in, 0, hdr, 100)) {
@@ -704,7 +768,7 @@ int main(int argc, char **argv)
         uint32_t dataoff;
         uint8_t flags, method = 0, resmethod = 0, ver;
         uint16_t something = 0;
-        char name[256], outpath[512], rsrcpath[512];
+        char name[256], outpath[512], rsrcpath[512], dirbase[512];
 
         if (!read_at(in, pos, entry, 8)) {
             PutStr((STRPTR)"QRXUnSit: truncated entry header\n");
@@ -727,6 +791,7 @@ int main(int argc, char **argv)
             rc = 20; break;
         }
         mac_name(entry + 48, namelen, name, sizeof(name));
+        join_path(dirbase, sizeof(dirbase), dest, sit5_parent(be32(entry + 26)));
 
         /* The per-entry Finder/resource metadata lives after the variable
            name/comment header.  It is not included in hs. */
@@ -751,11 +816,27 @@ int main(int argc, char **argv)
             resmethod = meta[base + 12];
         }
 
+        if (be32(entry + 34) == 0xffffffffu) {
+            /* the end of a folder: a header with the directory flag and no data */
+            total++;
+            pos += hs;
+            continue;
+        }
         if (flags & SIT5_FLAG_DIRECTORY) {
             uint16_t children = be16(entry + 46);
             if (name[0]) {
-                join_path(outpath, sizeof(outpath), dest, name);
+                join_path(outpath, sizeof(outpath), dirbase, name);
                 CreateDir((STRPTR)outpath);
+                if (sit5_ndirs < SIT5_MAX_DIRS) {
+                    const char *rel = outpath + (dest[0] ? strlen(dest) + 1 : 0);
+                    size_t n = strlen(rel) + 1;
+
+                    sit5_dir_path[sit5_ndirs] = (char *)AllocVec(n, MEMF_ANY);
+                    if (sit5_dir_path[sit5_ndirs]) {
+                        memcpy(sit5_dir_path[sit5_ndirs], rel, n);
+                        sit5_dir_off[sit5_ndirs++] = pos;
+                    }
+                }
             }
             pos += cur + base;
             total += children;
@@ -774,7 +855,7 @@ int main(int argc, char **argv)
             complen = datalen;
         if (method != 0 && method != 13 && method != 15) {
             Printf((STRPTR)"QRXUnSit: %s uses unsupported method %ld\n",
-                   (LONG)name, (LONG)method);
+                   (IPTR)name, (IPTR)method);
             rc = 20;
             break;
         }
@@ -785,25 +866,25 @@ int main(int argc, char **argv)
 
         dataoff = pos + cur + base + (reslen ? 14 : 0);
         if (reslen) {
-            join_path(rsrcpath, sizeof(rsrcpath), dest, name);
-            strncat(rsrcpath, ".rsrc", sizeof(rsrcpath) - strlen(rsrcpath) - 1);
+            rsrc_path(rsrcpath, sizeof(rsrcpath), dirbase, name);
             if (!write_fork(in, dataoff, rescomp ? rescomp : reslen, reslen,
                             resmethod, rsrcpath, buf)) {
                 /* A failed resource fork must not prevent the data fork
                    from being extracted. */
                 Printf((STRPTR)"QRXUnSit: resource fork skipped: %s\n",
-                       (LONG)name);
+                       (IPTR)name);
                 DeleteFile((STRPTR)rsrcpath);
             }
             dataoff += rescomp ? rescomp : reslen;
         }
-        join_path(outpath, sizeof(outpath), dest, name);
+        join_path(outpath, sizeof(outpath), dirbase, name);
         if (!write_fork(in, dataoff, complen, datalen, method, outpath, buf)) {
-            Printf((STRPTR)"QRXUnSit: data extraction failed: %s\n", (LONG)name);
+            Printf((STRPTR)"QRXUnSit: data extraction failed: %s\n", (IPTR)name);
             rc = 20; break;
         }
+        write_finf(dirbase, name, meta + 4, meta + 8, be16(meta + 12));
         Printf((STRPTR)"QRXUnSit: %s (%ld bytes, method %ld)\n",
-               (LONG)name, (LONG)datalen, (LONG)method);
+               (IPTR)name, (IPTR)datalen, (IPTR)method);
         pos = dataoff + complen;
     }
 

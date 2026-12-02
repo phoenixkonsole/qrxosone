@@ -405,8 +405,13 @@ static int proc_start(qwin *w, qproc *p)
     (void)w;
     if (n <= 0) return 0;
     self[n] = 0;
-    if (strrchr(self, '/')) *strrchr(self, '/') = 0;
-    snprintf(bin, sizeof(bin), "%s/%s", self, child_is_x64(p->file) ? "qrx-win64" : "qrx-win32");
+    /* the same flavour as this one: qrx-win32-hg starts qrx-win32-hg (Direct3D linked in) */
+    {
+        char *base = strrchr(self, '/'), suf[64] = "";
+        if (base) { *base++ = 0; if (!strncmp(base, "qrx-win", 7) && strlen(base) > 9) snprintf(suf, sizeof(suf), "%s", base + 9); }
+        snprintf(bin, sizeof(bin), "%s/%s%s", self, child_is_x64(p->file) ? "qrx-win64" : "qrx-win32", suf);
+        if (suf[0] && access(bin, X_OK)) snprintf(bin, sizeof(bin), "%s/%s", self, child_is_x64(p->file) ? "qrx-win64" : "qrx-win32");
+    }
     if ((pid = fork()) < 0) return 0;
     if (!pid) { execl(bin, bin, "-P", p->file, (char *)NULL); _exit(127); }
     p->started = 1;

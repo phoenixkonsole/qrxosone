@@ -1338,10 +1338,44 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         qrx_mos_str(m, R(0), a, sizeof(a));
         if (IS("atoi") || IS("atol"))
             return (uint32_t)atol(a);
-        x = IS("strtol") ? strtol(a, &end, (int)R(2)) : (long long)strtoul(a, &end, (int)R(2));
+        x = IS("strtol") ? strtoll(a, &end, (int)R(2)) : (long long)strtoull(a, &end, (int)R(2));
+        /* the PowerPC's long is 32 bits: out of range clamps as there (the host's is 64) */
+        if (IS("strtol"))
+            x = x > INT32_MAX ? INT32_MAX : x < INT32_MIN ? INT32_MIN : x;
+        else if ((unsigned long long)x > UINT32_MAX && x > 0)
+            x = UINT32_MAX;
         if (R(1))
             qrx_mos_wr32(m, R(1), R(0) + (uint32_t)(end - a));
         return (uint32_t)x;
+    }
+    if (IS("strtoll") || IS("strtoull") || IS("atoll")) {
+        /* long long: the result in r3:r4 (V-MPlayer's option parser read the end pointer of these) */
+        char *end = a;
+        unsigned long long x;
+        qrx_mos_str(m, R(0), a, sizeof(a));
+        x = IS("strtoull") ? strtoull(a, &end, (int)R(2)) : (unsigned long long)strtoll(a, &end, IS("atoll") ? 10 : (int)R(2));
+        if (!IS("atoll") && R(1))
+            qrx_mos_wr32(m, R(1), R(0) + (uint32_t)(end - a));
+        m->ppc.cpu.gpr[4] = (uint32_t)x;
+        return (uint32_t)(x >> 32);
+    }
+    if (IS("nl_langinfo")) {
+        /* newlib's items (langinfo.h) in the C locale; never NULL ("" for the others, as POSIX says) */
+        static uint32_t kept[64];
+        static const char *const c_locale[] = {
+            "ISO-8859-1", "%a %b %e %H:%M:%S %Y", "%m/%d/%y", "%H:%M:%S", "%I:%M:%S %p", "AM", "PM",
+            "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+            "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+            "January", "February", "March", "April", "May", "June", "July", "August", "September",
+            "October", "November", "December",
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            "", "", "", "", "", ".", "", "^[yY]", "^[nN]", "yes", "no", "-" };
+        uint32_t item = R(0), n = sizeof(c_locale) / sizeof(c_locale[0]);
+        if (item >= n)
+            item = n;                           /* "" */
+        if (item < 64 && !kept[item])
+            kept[item] = qrx_mos_perm_str(m, item < n ? c_locale[item] : "");
+        return item < 64 ? kept[item] : 0;
     }
     if (IS("strtod") || IS("atof")) {
         char *end;
@@ -1718,6 +1752,66 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         }
         free(tmp);
         return 0;
+    }
+
+    if (IS("frexp") || IS("frexpf")) {
+        /* (x in f1, int *exp in r3): the mantissa in f1 (V-MPlayer's libavcodec builds tables with it) */
+        int e = 0;
+        double x = frexp(fpr_arg(m, 0), &e);
+        if (R(0) && qrx_mos_valid(m, R(0), 4))
+            qrx_mos_wr32(m, R(0), (uint32_t)e);
+        set_fret(m, IS("frexpf") ? (double)(float)x : x);
+        return 0;
+    }
+    if (IS("strsep")) {
+        /* (char **stringp, delim): the token, *stringp after its delimiter or NULL */
+        uint32_t sp = R(0), str, p;
+        char delim[256];
+        if (!sp || !qrx_mos_valid(m, sp, 4) || !(str = qrx_mos_rd32(m, sp)))
+            return 0;
+        qrx_mos_str(m, R(1), delim, sizeof(delim));
+        for (p = str; qrx_mos_valid(m, p, 1); p++) {
+            uint8_t c = qrx_mos_rd8(m, p);
+            if (c && strchr(delim, c)) {
+                qrx_mos_wr8(m, p, 0);
+                qrx_mos_wr32(m, sp, p + 1u);
+                return str;
+            }
+            if (!c)
+                break;
+        }
+        qrx_mos_wr32(m, sp, 0);
+        return str;
+    }
+    if (IS("bsearch")) {
+        /* (key, base, n, size, compar): binary search with the program's comparison (key first) */
+        uint32_t key = R(0), base = R(1), n = R(2), size = R(3), fn = R(4), lo = 0, hi = n;
+        while (lo < hi && !m->exited) {
+            uint32_t mid = lo + (hi - lo) / 2u, args[2];
+            int32_t c;
+            args[0] = key;
+            args[1] = base + mid * size;
+            c = (int32_t)qrx_mos_call_ppc(m, fn, args, 2);
+            if (c == 0)
+                return base + mid * size;
+            if (c < 0)
+                hi = mid;
+            else
+                lo = mid + 1u;
+        }
+        return 0;
+    }
+    if (IS("llrint") || IS("llrintf") || IS("llround") || IS("llroundf") || IS("lrint") || IS("lrintf") ||
+        IS("lround") || IS("lroundf")) {
+        /* to an integer: long long in r3:r4, long (32 bits) in r3 */
+        double x = fpr_arg(m, 0);
+        int round_half_away = IS("llround") || IS("llroundf") || IS("lround") || IS("lroundf");
+        long long v = round_half_away ? llround(x) : llrint(x);
+        if (name[1] == 'l') {
+            m->ppc.cpu.gpr[4] = (uint32_t)v;
+            return (uint32_t)((unsigned long long)v >> 32);
+        }
+        return (uint32_t)(int32_t)(v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : v);
     }
 
     /* ---- the other math functions, double and float (a float is a double in an FPR too) */

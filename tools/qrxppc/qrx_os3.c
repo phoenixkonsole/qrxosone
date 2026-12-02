@@ -209,6 +209,16 @@ static int time_up(qrx_mos_t *m, os3_t *o)
         return 0;
     if (now_us() - o->start_us < (uint64_t)qrx_os3_seconds * 1000000u)
         return 0;
+    if (m->trace || getenv("QRX_OS3_FAULTDUMP"))
+    {
+        uint32_t pc = (uint32_t)m->ppc.cpu.pc, i;
+        char hex[3 * 128 + 1];
+        qrx_mos_log(m, "time limit at 68k pc 0x%08x", pc);
+        for (i = 0; getenv("QRX_OS3_FAULTDUMP") && i < 128; i++)
+            snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 64u + i));
+        if (getenv("QRX_OS3_FAULTDUMP"))
+            qrx_mos_log(m, "time limit: code at 0x%08x: %s", pc - 64u, hex);
+    }
     qrx_mos_stop(m, "time limit (--seconds %u)", qrx_os3_seconds);
     return 1;
 }
@@ -328,7 +338,7 @@ void qrx_os3_overlay(qrx_mos_t *m, const char *host_path)
 
 qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uint32_t *seglist)
 {
-    uint32_t pos = 0, n, first, last, nh, i, cur = 0;
+    uint32_t pos = 0, n, first, last, nh, i, cur = 0, filled = 0;
     uint32_t base[MAX_HUNKS] = { 0 }, len[MAX_HUNKS] = { 0 };
 #define NEED(k) do { if (pos + (k) > size) return fail(m, QRX_MOS_ERR_FORMAT, "HUNK file ends early at %u", pos); } while (0)
 #define LONG() (pos += 4, be32(d + pos - 4))
@@ -371,6 +381,11 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
         switch (type) {
         case HUNK_CODE:
         case HUNK_DATA:
+            /* a second content block without HUNK_END in between starts the next hunk
+             * (as AmigaDOS' LoadSeg reads it; RedPillEditor's linker leaves the END out) */
+            if (filled && ++cur >= nh)
+                return fail(m, QRX_MOS_ERR_FORMAT, "more hunks than the header's %u", nh);
+            filled = 1;
             NEED(4);
             n = LONG() & 0x3FFFFFFFu;
             NEED(n * 4u);
@@ -380,6 +395,9 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
             pos += n * 4u;
             break;
         case HUNK_BSS:
+            if (filled && ++cur >= nh)
+                return fail(m, QRX_MOS_ERR_FORMAT, "more hunks than the header's %u", nh);
+            filled = 1;
             NEED(4);
             (void)LONG();
             break;
@@ -455,6 +473,7 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
             break;
         case HUNK_END:
             cur++;
+            filled = 0;
             break;
         case HUNK_BREAK:
             cur = nh;
@@ -1151,6 +1170,17 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
             return 1;
         }
+        case -78:      /* InitStruct(A1 initTable, A2 memory, D0 size) */
+            qrx_os3_initstruct(m, s->gpr[QRX_M68_A(1)], s->gpr[QRX_M68_A(2)], s->gpr[QRX_M68_D(0)]);
+            *r = 0;
+            return 1;
+        case -90:      /* MakeFunctions(A0 target, A1 functionArray, A2 funcDispBase) */
+            *r = qrx_os3_makefunctions(m, s->gpr[QRX_M68_A(0)], s->gpr[QRX_M68_A(1)], s->gpr[QRX_M68_A(2)]);
+            return 1;
+        case -396:     /* AddLibrary(A1 library): a library the program built itself */
+            qrx_os3_addlibrary(m, s->gpr[QRX_M68_A(1)]);
+            *r = 0;
+            return 1;
         case -84:      /* MakeLibrary(A0 vectors, A1 structure, A2 init, D0 dataSize, D1 segList) */
             *r = qrx_os3_makelibrary(m, s->gpr[QRX_M68_A(0)], s->gpr[QRX_M68_A(1)], s->gpr[QRX_M68_A(2)],
                                      s->gpr[QRX_M68_D(0)], s->gpr[QRX_M68_D(1)]);
@@ -1366,6 +1396,7 @@ int qrx_os3_init(qrx_mos_t *m)
     if (!m->idle_pump)
         m->idle_pump = os3_idle;
     qrx_mos_reqtools_init(m);
+    qrx_mos_input_devices(m);
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
         qrx_os3_math_init(m);
     {

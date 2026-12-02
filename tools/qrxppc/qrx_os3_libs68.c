@@ -129,6 +129,62 @@ uint32_t qrx_os3_makelibrary(qrx_mos_t *m, uint32_t vec, uint32_t st, uint32_t i
     return make_library(m, vec, st, init, size, seg);
 }
 
+/* exec InitStruct(A1 initTable, A2 memory, D0 size): size bytes cleared, then the table */
+void qrx_os3_initstruct(qrx_mos_t *m, uint32_t table, uint32_t mem, uint32_t size)
+{
+    uint32_t i;
+    if (!mem)
+        return;
+    for (i = 0; i < size && i < 0x100000u; i++)
+        WR8(mem + i, 0);
+    if (table)
+        init_struct(m, table, mem);
+}
+
+/* exec MakeFunctions(A0 target, A1 functionArray, A2 funcDispBase): the jump table below target
+ * (absolute pointers, or words relative to funcDispBase); its size in bytes */
+uint32_t qrx_os3_makefunctions(qrx_mos_t *m, uint32_t target, uint32_t vec, uint32_t disp)
+{
+    uint32_t n = 0;
+    for (; n < 10922u; n++) {
+        uint32_t f;
+        if (disp) {
+            uint16_t w = RD16(vec + 2u * n);
+            if (w == 0xFFFFu)
+                break;
+            f = disp + (uint32_t)(int32_t)(int16_t)w;
+        } else {
+            f = RD32(vec + 4u * n);
+            if (f == 0xFFFFFFFFu)
+                break;
+        }
+        WR16(target - 6u * (n + 1u), 0x4EF9);
+        WR32(target - 6u * (n + 1u) + 2u, f);
+    }
+    return n * 6u;
+}
+
+/* exec AddLibrary(A1 library) of 68k code: OpenLibrary then finds it by its ln_Name (+10) */
+void qrx_os3_addlibrary(qrx_mos_t *m, uint32_t base)
+{
+    char name[64];
+    const char *b;
+    uint32_t i;
+    if (!base || !RD32(base + 10u))
+        return;
+    qrx_mos_str(m, RD32(base + 10u), name, sizeof(name));
+    b = strrchr(name, '/');
+    for (i = 0; i < MAX68; i++)
+        if (libs68[i].base == base)
+            return;
+    for (i = 0; i < MAX68; i++)
+        if (!libs68[i].base) {
+            snprintf(libs68[i].name, sizeof(libs68[i].name), "%s", b ? b + 1 : name);
+            libs68[i].base = base;
+            return;
+        }
+}
+
 /* dos LoadSeg(D1 name) for 68k code: the HUNK file as a seglist (BPTR), 0 when it is not one.
  * The program's own image description stays the program's. */
 uint32_t qrx_os3_loadseg(qrx_mos_t *m, const char *name)

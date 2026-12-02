@@ -1099,10 +1099,12 @@ static void op_swap(QGL *g, uint64_t dst, uint32_t bpr, int w, int h)
     if (pack_buf) glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)pack_buf);
 }
 
-static uint32_t op_getstring(QGL *g, uint32_t name, uint64_t dst, uint32_t size)
+static uint32_t op_getstring(QGL *g, uint32_t name, uint32_t index, uint64_t dst, uint32_t size)
 {
     if (!g->cur) return 0xFFFFFFFFu;
-    const char *s = (const char *)glGetString(name);
+    /* index 0xFFFFFFFF: glGetString; otherwise glGetStringi (GL 3), when the host has it */
+    const char *s = index == 0xFFFFFFFFu ? (const char *)glGetString(name)
+                  : p_glGetStringi ? (const char *)p_glGetStringi(name, index) : NULL;
     if (!s) return 0xFFFFFFFFu;
     size_t len = strlen(s);
     if (size && guest_ok(g, dst, size)) {
@@ -1142,7 +1144,10 @@ static void run_op(QGL *g, unsigned id, const uint8_t *a, const uint8_t *end)
     case OP_MAKECURRENT: if (n >= 12) g->ret = op_makecurrent(g, R32(a), (int)R32(a + 4), (int)R32(a + 8)); break;
     case OP_DESTROY: if (n >= 4) op_destroy(g, R32(a)); break;
     case OP_SWAP: if (n >= 20) op_swap(g, R64(a), R32(a + 8), (int)R32(a + 12), (int)R32(a + 16)); break;
-    case OP_GETSTRING: if (n >= 16) g->ret = op_getstring(g, R32(a), R64(a + 4), R32(a + 12)); break;
+    case OP_GETSTRING:   /* name, dst, size; or name, index, dst, size (glGetStringi) */
+        if (n >= 20) g->ret = op_getstring(g, R32(a), R32(a + 4), R64(a + 8), R32(a + 16));
+        else if (n >= 16) g->ret = op_getstring(g, R32(a), 0xFFFFFFFFu, R64(a + 4), R32(a + 12));
+        break;
     case OP_SHADERSOURCE:
         if (n >= 12 && g->cur) {
             uint32_t len = R32(a + 8);

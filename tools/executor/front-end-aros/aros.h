@@ -22,6 +22,10 @@ public:
     void setTitle(const std::string &name) override;
     void setCursorVisible(bool show_p) override;
 
+    /* the Mac scrap's TEXT is the AROS clipboard (clipboard.device unit 0, IFF FTXT) */
+    void putScrap(Executor::OSType type, Executor::LONGINT length, char *p, int scrap_cnt) override;
+    Executor::LONGINT getScrap(Executor::OSType type, Executor::Handle h) override;
+
     void runEventLoop() override;
     void endEventLoop() override;
 

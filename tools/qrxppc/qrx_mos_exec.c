@@ -1553,26 +1553,47 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
         return 0;
     devs[i].m = m;
     snprintf(devs[i].name, sizeof(devs[i].name), "%s", name);
-    devs[i].base = qrx_mos_perm(m, 64 + 48, 4);
-    if (!devs[i].base)
-        return 0;
-    devs[i].base += 48;
     {
+        /* eight vectors (Open .. AbortIO) that return 0, then the base; it is in DeviceList
+         * (RedPillEditor walks that list for keyboard.device and does not stop at its end) */
+        uint32_t blk = qrx_mos_perm(m, 48 + 64, 4), b = blk + 48, k, list, pred, ahi;
+        if (!blk)
+            return 0;
+        for (k = 0; k < 8; k++) {
+            WR32(blk + 6 * k, 0x70004E75u);                       /* moveq #0,d0; rts */
+            qrx_mos_wr16(m, blk + 6 * k + 4, 0x4E71);
+        }
         /* BeginIO and AbortIO, which 68k programs call through the base (GLQuake's audio.device
-         * requests): ahi.device's vectors, i.e. SendIO's and AbortIO's (requests complete at once) */
-        uint32_t ahi = qrx_mos_find_lib(m, "ahi.device", 0), k;
+         * requests): ahi.device's vectors, i.e. SendIO's and AbortIO's */
+        ahi = qrx_mos_find_lib(m, "ahi.device", 0);
         if (ahi)
             for (k = 30; k <= 36; k += 6) {
-                qrx_mos_wr16(m, devs[i].base - k, qrx_mos_rd16(m, ahi - k));
-                WR32(devs[i].base - k + 2, RD32(ahi - k + 2));
+                qrx_mos_wr16(m, b - k, qrx_mos_rd16(m, ahi - k));
+                WR32(b - k + 2, RD32(ahi - k + 2));
             }
-        qrx_mos_wr16(m, devs[i].base + 16, 48);                   /* lib_NegSize */
+        devs[i].base = b;
+        qrx_mos_wr8(m, b + 8, 3);                                 /* NT_DEVICE */
+        WR32(b + 10, qrx_mos_perm_str(m, name));
+        qrx_mos_wr16(m, b + 16, 48);                              /* lib_NegSize */
+        qrx_mos_wr16(m, b + 18, 64);                              /* lib_PosSize */
+        qrx_mos_wr16(m, b + 20, 50);                              /* lib_Version */
+        list = m->sysbase + 350;                                  /* AddTail(DeviceList) */
+        pred = RD32(list + 8);
+        WR32(b, list + 4);
+        WR32(b + 4, pred);
+        WR32(pred, b);
+        WR32(list + 8, b);
     }
-    qrx_mos_wr8(m, devs[i].base + 8, 3);                          /* NT_DEVICE */
-    WR32(devs[i].base + 10, qrx_mos_perm_str(m, name));
-    qrx_mos_wr16(m, devs[i].base + 20, 50);                       /* lib_Version */
     return devs[i].base;
 #undef devs
+}
+
+/* the input devices are in DeviceList from the start (as on AmigaOS, where they are resident) */
+void qrx_mos_input_devices(qrx_mos_t *m)
+{
+    null_device(m, "input.device");
+    null_device(m, "keyboard.device");
+    null_device(m, "gameport.device");
 }
 
 /* ahi.device's base: the library of that name, or (where the program's
