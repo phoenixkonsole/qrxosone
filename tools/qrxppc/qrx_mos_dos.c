@@ -1985,8 +1985,10 @@ static uint32_t d_getprogramname(qrx_mos_t *m)
 
 static uint32_t d_getcurrentdirname(qrx_mos_t *m)
 {
+    /* no current directory of its own: the program's drawer, which relative
+     * names find (GLQuake builds "<current dir>/id1" from it; "" made "/id1") */
     qrx_mos_lock_t *l = m->cur_dir ? lock_get(m, m->cur_dir) : NULL;
-    return copy_out(m, l ? l->name : "", QRX_D(1), QRX_D(2));
+    return copy_out(m, l && l->name[0] ? l->name : "PROGDIR:", QRX_D(1), QRX_D(2));
 }
 
 static uint32_t d_getprogramdir(qrx_mos_t *m)

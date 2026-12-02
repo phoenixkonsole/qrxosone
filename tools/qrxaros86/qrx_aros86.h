@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include "qrx86core.h"
 #include "qrx64core.h"
+#include "qrxa64core.h"
 #include "aros86_layout.h"
 
 #define QA_MAX_LIBS 48
@@ -41,6 +42,9 @@ typedef struct {
 } qa_func;
 
 typedef struct { unsigned short vec; const char *name; } qa_vecname;
+
+/* AArch64: a library stub of the program (its symbol names the function), read by qa_load */
+typedef struct { char lib[32]; qa_vecname v; } qa_armstub;
 
 typedef struct {
     const char *name;
@@ -70,9 +74,15 @@ typedef struct {
 } qa_file;
 
 struct qa_ctx {
-    int is64;             /* x86_64 (else i386) */
+    int is64;             /* 64-bit pointers: x86_64 or AArch64 (else i386) */
+    int arm;              /* AArch64 (Raspberry Pi AROS): the a64 core, the AAPCS64 */
+    qa_armstub *armstub;  /* AArch64: the C library vectors of the program's own stubs */
+    uint32_t narmstub;
+    qa_libdef armdef[6];  /* ... and the libraries built from them */
+    qa_func *armfuncs[6];
     x86cpu c32;
     x64cpu c64;
+    a64cpu ca;
     const aros86_layout *L;
     unsigned psize;       /* pointer size: 4 or 8 */
     /* heap (first fit, a free list kept on the host) */
@@ -150,14 +160,18 @@ void     qa_dos_init(qa_ctx *q);
 uint64_t qa_dos_lock_path(qa_ctx *q, const char *name);
 
 /* setup and run */
-int      qa_init(qa_ctx *q, int is64);
+/* arch: QA_I386, QA_X86_64, QA_AARCH64 */
+#define QA_I386 0
+#define QA_X86_64 1
+#define QA_AARCH64 2
+int      qa_init(qa_ctx *q, int arch);
 int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);
 void     qa_free_all(qa_ctx *q);
 
 extern const qa_libdef qa_exec_lib, qa_dos_lib, qa_utility_lib, qa_locale_lib;
 /* qrx_aros86_crt.c: the C runtime libraries, built from the vector tables at first use */
-const qa_libdef *qa_crt_libdef(const char *name);
+const qa_libdef *qa_crt_libdef(qa_ctx *q, const char *name);
 /* the program's C runtime state when its crt.library opened */
 void qa_crt_exit(qa_ctx *q);
 

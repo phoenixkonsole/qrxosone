@@ -307,6 +307,8 @@ typedef struct qrx_mos {
     /* QRXOS3: 68k code that reached the extension window (library index >= QRX_MOS_EXT_LIB_FIRST, a
      * BOOPSI class' h_Entry of qrx_os3_bridge.c), registers in the EmulHandle; returns D0 */
     uint32_t (*ext68)(struct qrx_mos *m, uint32_t pc);
+    /* QRXOS3: audio.device requests on the chips (qrx_os3_audio_io), 0 elsewhere */
+    int (*audio_io)(struct qrx_mos *m, uint32_t io, int abort);
 } qrx_mos_t;
 
 /* QRXOS3's 68k registers inside qrx_ppc_state_t (see cpu68_run) */
@@ -475,6 +477,8 @@ uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n);
 /* qrx_os3_audio.c: Paula and Arne, mixed into the ring as time goes by */
 void qrx_os3_audio_tick(qrx_mos_t *m);
 void qrx_os3_audio_regs(qrx_mos_t *m);   /* DMACON written: channels start or stop */
+unsigned qrx_os3_audio_irq(void);         /* AUD0-3 interrupts due (bits 0-3), taken */
+int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort);   /* audio.device CMD_WRITE on Paula */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;
