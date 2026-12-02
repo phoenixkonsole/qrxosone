@@ -252,6 +252,7 @@ typedef struct qrx_mos {
 
     /* Run state. */
     int trace;           /* log every library call to stderr */
+    int trace_task, trace_left;   /* QRX_AHI_DEBUG: the calls of one task after it opened ahi.device */
     int wb_start;        /* start as from the Workbench: pr_CLI 0, a WBStartup message on pr_MsgPort */
     int exited;
     uint32_t exit_code;
