@@ -67,8 +67,14 @@ rastern und zusammensetzen in Software:
 QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
     --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
     --disable-gpu-rasterization --disable-gpu-compositing \
-    --ipc-connection-timeout=3600 --force-device-scale-factor=1
+    --ipc-connection-timeout=3600 --force-device-scale-factor=1 \
+    --disable-gpu-process-for-dx12-info-collection
 ```
+
+* `--disable-gpu-process-for-dx12-info-collection`: Chromium sammelt unter Windows einige Minuten nach dem
+  Start DX12-/Vulkan-Angaben in einem eigenen Info-Prozess, der sich danach selbst beendet
+  (`TerminateProcess(self, 0)` aus `Chrome_InProcUtilityThread`). Mit `--single-process` ist das der
+  ganze Browser: Spotify schloss sich unter QRX OS One 64 ein paar Minuten nach dem Fenster.
 
 * `--disable-gpu-rasterization --disable-gpu-compositing`: Skia rastert auf der CPU, Viz setzt in Software
   zusammen und gibt über GDI aus. Mit GPU-Rasterung bzw. -Compositing auf SwiftShader fehlen Texte und
@@ -92,6 +98,20 @@ Was für das erste Bild nötig war (2026-12-01/02):
 Offen: GPU-Rasterung/-Compositing auf SwiftShader (siehe oben); Proxy-Sperren einzelner Spotify-Hosts in
 dieser Umgebung (`guc3-spclient`, `widget-content`); Webfonts von login.app.spotify.com scheitern noch an OTS
 ("Unable to instantiate font face"), die Seite nimmt dann die Ersatzschrift.
+
+### QRX OS One 64 (AROS, QRXDesktop)
+
+Unter QRX OS One 64 (`qrx-win64` für m68k64, im QRXDesktop) gilt dieselbe Befehlszeile, als `Run` aus
+einem Skript mit `SetEnv QRX_W64_TIME_SCALE 0.1`. Was dafür nötig war:
+
+* AROS-posixc erlaubte nur 128 offene Dateien je Programm; jedes `CreateFile` danach scheiterte
+  (Preferences, leveldb-Sperren, SQLite-Journale) und Spotify gab nach 20 Minuten auf. Der AROS-64-Bau
+  hebt das auf 4096 (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-posixc-fds.patch`, crt.library).
+* Schriften: `QRX_W64_FONTS` (durch `;` getrennt, Vorgabe `FONTS:;SYS:Fonts/TrueType;SYS:FontsTTF`).
+* Der Login-Knopf öffnet die Adresse mit `Run >NIL: <Befehl> "url"` (`QRX_WIN_OPEN_URL`).
+
+Spotify für Linux läuft dort unter qrx-x64 mit eigenem X-Server, eigenem D-Bus und Pipes/Unix-Sockets im
+Emulator (siehe `docs/QRX86_64_LINUX.md`).
 
 ### Stand 2026-12-01
 

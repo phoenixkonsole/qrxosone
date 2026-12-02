@@ -466,11 +466,21 @@ QRXMount Work:New.hdf FS SFS FORMAT Data   ; a blank image (an empty file of any
   inhibits, ejects (fdsk closes the file) and uninhibits: the device stays with "No disk present",
   and its unit is not given to another image until the next boot (its variable is "-").
 - System64 gets Devs/fdsk.device, L/afs-handler, L/sfs-handler, L/pfs3-handler and C/QRXMount
-  (build-qrxos64.sh, with QRX_CC64); the Startup-Sequence assigns ENV: to SYS:T/Env when nothing else
-  does (System64 has no RAM: handler) and deletes the QRXImage variables of the last boot.
+  (build-qrxos64.sh, with QRX_CC64); the Startup-Sequence assigns ENV: to RAM:Env (SYS:T/Env without
+  RAM:) and deletes the QRXImage variables of the last boot.
 - QRXDesktop (build-desktop.py): opening an .adf or .hdf mounts it (its volumes appear on the
   desktop), Eject on the image takes them away again.
 - Open: C:Info shows a PFS3 volume's name without its first letter (the Volumes list is right).
+
+## RAM: (2026-12-02)
+
+ram-handler is in the kickstart (build-qrxos64.sh's module list): it makes the DOS device RAM: itself,
+the volume "RAM Disk" appears on first use, and the Startup-Sequence puts ENV: there as on AmigaOS.
+It never started before: clang 22 turns the loop in its StrSize() into a strlen() call, which came
+from an auto-opened stdlib.library that is not there when the handler starts, so its startup packet
+was never answered and the first use of RAM: (or a Mount of it) waited for ever.
+`aros-5b5fd4c-qrx-ram-handler.patch` builds it with -fno-builtin. Programs that write to RAM: (StoneBench's
+report under QRXOS3, installers, ENV:) now find it.
 
 ## State (2026-11-11)
 
