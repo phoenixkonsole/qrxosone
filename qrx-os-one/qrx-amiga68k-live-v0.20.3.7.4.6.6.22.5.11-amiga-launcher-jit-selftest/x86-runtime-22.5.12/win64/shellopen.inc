@@ -5,10 +5,12 @@
  * shell. QRX_WIN_OPEN_URL=0 opens nothing. Programs log in this way (Spotify's "Log in" opens
  * accounts.spotify.com and is called back on a loopback port the program listens on, which the
  * host's browser reaches through the host sockets). Other files keep the old answer ("started",
- * nothing runs). */
+ * nothing runs). On QRX OS One 64 (AROS) the command runs with Run; there is no default there. */
+#ifndef __AROS__
 #include <spawn.h>
 #include <sys/wait.h>
 extern char **environ;
+#endif
 static int url_like(const char *s)
 {
     const char *p = s;
@@ -16,10 +18,21 @@ static int url_like(const char *s)
     while (isalnum((unsigned char)*p) || *p == '+' || *p == '-' || *p == '.') p++;
     return p > s + 1 && p[0] == ':' && p[1] == '/' && p[2] == '/';
 }
-/* 33 ("started") or 31 (SE_ERR_NOASSOC) */
+/* 33 ("started") or 31 (SE_ERR_NOASSOC). On AROS (QRX OS One 64) the command runs through the shell
+ * with Run, the URL in quotes (quotes in it are dropped); without QRX_WIN_OPEN_URL nothing opens there. */
 static uint32_t open_url(qwin *w, const char *url)
 {
     const char *cmd = getenv("QRX_WIN_OPEN_URL");
+#ifdef __AROS__
+    char line[2400], *o = line;
+    const char *p;
+    qw_log(w, "ShellExecute: open %s with %s", url, cmd && *cmd ? cmd : "(nothing: QRX_WIN_OPEN_URL is not set)");
+    if (!cmd || !*cmd || !strcmp(cmd, "0")) return 31;
+    o += snprintf(line, sizeof line - 8, "Run >NIL: %s \"", cmd);
+    for (p = url; *p && o < line + sizeof line - 4; p++) if (*p != '"' && *p != '*' && *p != '\n') *o++ = *p;
+    *o++ = '"'; *o = 0;
+    return system(line) == 0 ? 33 : 31;
+#else
     char *argv[3];
     pid_t pid;
     if (!cmd || !*cmd) cmd = "xdg-open";
@@ -29,6 +42,7 @@ static uint32_t open_url(qwin *w, const char *url)
     if (posix_spawnp(&pid, cmd, NULL, NULL, argv, environ)) { qw_log(w, "ShellExecute: %s did not start", cmd); return 31; }
     {   int st; (void)waitpid(pid, &st, WNOHANG); }                   /* xdg-open returns soon; reaped later if not */
     return 33;
+#endif
 }
 /* ShellExecuteW(hwnd, verb, file, params, dir, show) */
 static uint64_t sh_ShellExecuteW(qwin *w, x64cpu *c, uint64_t *a)
