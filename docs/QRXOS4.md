@@ -322,7 +322,9 @@ ROMs (github.com/PeterLemon/N64):
   (in Mupen64Plus itself, on any system). The test copy `MandelbrotVI.n64` writes `$00100000`
   (the same frame buffer on the hardware) and has its header CRC computed again (CIC 6102):
   without that the boot code's checksum loop runs for ever, which looks like a hung core.
-- `Cube`: Rice stops in RDP_DLParser_Process (raw RDP commands, which its HLE does not know).
+- `Cube`: the ROM gives the RDP its command lists with KSEG1 addresses in DPC_START/END too;
+  Glide64mk2's ProcessRDPList (and Rice's RDP_DLParser_Process) add them to RDRAM unmasked and
+  fault, again in Mupen64Plus itself.
 - The start sometimes stopped at "Initializing SDL audio subsystem": SDL's audio thread waited in
   WaitIO for an ahi.device request. In a headless run (`qrx_ec64_run` without `--audio-wav`) no
   one emptied the board's sound ring, so once it was full no request was replied. The headless
