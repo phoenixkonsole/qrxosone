@@ -29,7 +29,7 @@ bash "$HERE/qmath/build-qmath.sh" "$OUT/cc64" "$(dirname "$CLANG")/llvm-ar" "$OU
     "$OUT/libqmath.a" -lcybergraphics
 echo "qrx-win32 for m68k64: $OUT/qrx-win32"
 "$OUT/cc64" -O2 -std=gnu99 -Wall -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
-    -o "$OUT/qrx-x64" "$HERE/core/qrx64core.c" "$HERE"/linux64/*.c "$OUT/libqmath.a"
+    -o "$OUT/qrx-x64" "$HERE/core/qrx64core.c" "$HERE"/linux64/*.c "$OUT/libqmath.a" -lcybergraphics
 echo "qrx-x64 for m68k64: $OUT/qrx-x64"
 FT="${QRX_EC64_FREETYPE:-}"
 if [[ -n "$FT" ]]; then

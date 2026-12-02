@@ -334,6 +334,24 @@ static int svc_ready(l64svc *s)
     if (s->kind == SVC_X11) return qxs_ready((qxs *)s->p);
     return qdb_ready((qdb *)s->p);
 }
+/* random bytes for getrandom and /dev/urandom: the host kernel's on Linux hosts; elsewhere (AROS has no
+ * secure source) a xorshift generator stirred with the clock - not good enough for keys, said here */
+static void qrx_random(uint8_t *b, size_t n)
+{
+#ifdef __linux__
+    static int fd = -2;
+    if (fd == -2) fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    while (n && fd >= 0) { ssize_t r = read(fd, b, n); if (r <= 0) break; b += r; n -= (size_t)r; }
+#endif
+    if (n) {
+        static uint64_t st;
+        struct timespec ts; size_t i;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        st ^= (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ull ^ (uint64_t)ts.tv_sec ^ (uint64_t)(uintptr_t)b;
+        if (!st) st = 0x2545F4914F6CDD1Dull;
+        for (i = 0; i < n; i++) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; b[i] = (uint8_t)(st >> 24); }
+    }
+}
 static l64file *fget(l64proc *p, uint64_t fd) { fd = (uint32_t)fd; return fd < LX_MAXFD && p->fd[fd].kind != F_FREE ? &p->fd[fd] : NULL; }   /* fds are C ints: the kernel ignores the upper half */
 static void fclose_(l64file *f)
 {
@@ -678,6 +696,7 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
     fd = falloc(p, 0);
     if (fd < 0) return NEG(L_EMFILE);
     if (!strcmp(ab, "/dev/null") || !strcmp(ab, "/dev/zero")) { p->fd[fd].kind = F_NULL; p->fd[fd].zero = ab[5] == 'z'; return (uint64_t)fd; }
+    if (!strcmp(ab, "/dev/urandom") || !strcmp(ab, "/dev/random")) { p->fd[fd].kind = F_NULL; p->fd[fd].zero = 2; return (uint64_t)fd; }
     if (!strncmp(ab, "/proc/", 6)) {
         int64_t r = proc_open(p, ab, fl, fd);
         if (r >= 0) return (uint64_t)r;
@@ -797,7 +816,7 @@ static uint64_t do_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr, 
         ssize_t r;
         if (!h) return done ? done : NEG(L_EFAULT);
         if (k > n - done) k = n - done;
-        if (f->kind == F_NULL) { if (!wr) { if (!f->zero) return done; memset(h, 0, (size_t)k); } r = (ssize_t)k; }
+        if (f->kind == F_NULL) { if (!wr) { if (!f->zero) return done; if (f->zero == 2) qrx_random(h, (size_t)k); else memset(h, 0, (size_t)k); } r = (ssize_t)k; }
         else if (off >= 0) r = wr ? pwrite(f->hfd, h, (size_t)k, (off_t)(off + (int64_t)done)) : pread(f->hfd, h, (size_t)k, (off_t)(off + (int64_t)done));
         else r = wr ? write(f->hfd, h, (size_t)k) : read(f->hfd, h, (size_t)k);
 #ifdef QRX_HOST_SOCKETS
@@ -1482,8 +1501,11 @@ static int sa_in(l64proc *p, uint64_t a, uint64_t len, struct sockaddr_storage *
             snprintf(s->sun_path, sizeof s->sun_path, "/tmp/.qrx-abstract-%08x", h);
         } else {
             hostpath(p, g, hp, sizeof hp);
-            if (strlen(hp) >= sizeof s->sun_path) return -L_ENAMETOOLONG;
-            snprintf(s->sun_path, sizeof s->sun_path, "%s", hp);
+            if (strlen(hp) >= sizeof s->sun_path) {               /* below a deep ROOT the host path is too long: a short one for it */
+                unsigned h = 2166136261u; size_t i;
+                for (i = 0; hp[i]; i++) h = (h ^ (uint8_t)hp[i]) * 16777619u;
+                snprintf(s->sun_path, sizeof s->sun_path, "/tmp/.qrx-unix-%08x", h);
+            } else snprintf(s->sun_path, sizeof s->sun_path, "%s", hp);
         }
         *hl = (socklen_t)sizeof(*s);
     } else return -L_EAFNOSUPPORT;
@@ -2814,7 +2836,7 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
             else if (f->kind == F_EVENT) snprintf(out, sizeof out, "anon_inode:[eventfd]");
             else if (f->kind == F_TIMER) snprintf(out, sizeof out, "anon_inode:[timerfd]");
             else if (f->kind == F_EPOLL) snprintf(out, sizeof out, "anon_inode:[eventpoll]");
-            else if (f->kind == F_NULL) snprintf(out, sizeof out, "/dev/null");
+            else if (f->kind == F_NULL) snprintf(out, sizeof out, f->zero == 2 ? "/dev/urandom" : f->zero ? "/dev/zero" : "/dev/null");
 #ifdef __linux__
             else if (f->kind == F_HOST) { char hl[64]; ssize_t k; snprintf(hl, sizeof hl, "/proc/self/fd/%d", f->hfd); k = readlink(hl, out, sizeof out - 1); out[k > 0 ? k : 0] = 0; }
 #endif
@@ -2877,7 +2899,9 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         if (op == 0 || op == 9) return x64_rd32(c, a1) != (uint32_t)a3 ? NEG(L_EAGAIN) : NEG(L_ETIMEDOUT);
         return 0; }
     case 318: {                                                  /* getrandom */
-        uint64_t i; for (i = 0; i < a2; i++) { uint8_t v = (uint8_t)(rand() >> 7); x64_write_mem(c, a1 + i, &v, 1); } return a2; }
+        uint8_t tmp[4096]; uint64_t done = 0;
+        while (done < a2) { size_t k = a2 - done < sizeof tmp ? (size_t)(a2 - done) : sizeof tmp; qrx_random(tmp, k); x64_write_mem(c, a1 + done, tmp, k); done += k; }
+        return a2; }
     case 60: case 231:
         p->exited = 1; p->status = (int)(a1 & 0xFF); c->stop = 1; return 0;
     case 56: case 57: case 58: case 435:                         /* clone fork vfork clone3: next step */
