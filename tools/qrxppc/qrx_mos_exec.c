@@ -224,7 +224,7 @@ static uint32_t f_copymem(qrx_mos_t *m)
 {
     uint32_t src = QRX_A(0), dst = QRX_A(1), n = QRX_D(0);
     if (n && qrx_mos_valid(m, src, n) && qrx_mos_valid(m, dst, n))
-        memmove(m->mem + dst, m->mem + src, n);
+        qrx_mos_copy(m->mem + dst, m->mem + src, n);
     return 0;
 }
 

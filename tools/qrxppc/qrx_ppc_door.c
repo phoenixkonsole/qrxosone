@@ -22,6 +22,14 @@ static uint32_t inval[QRX_PPCD_MAXINVAL][2];    /* ranges of changed code, for t
 static unsigned ninval;
 static uint8_t req[QRX_PPCD_SIZE] __attribute__((aligned(8)));
 
+/* 128 bytes of registers, as 16 64-bit moves in line: memcpy was a call into AROS' stdlib.library,
+ * twice per door call, and (with the JIT behind the door) a tenth of QRXMorphOS's time */
+#define COPY128(dst, src) do { \
+        uint64_t *d_ = (uint64_t *)(void *)(dst); const uint64_t *s_ = (const uint64_t *)(const void *)(src); \
+        d_[0] = s_[0]; d_[1] = s_[1]; d_[2] = s_[2]; d_[3] = s_[3]; d_[4] = s_[4]; d_[5] = s_[5]; \
+        d_[6] = s_[6]; d_[7] = s_[7]; d_[8] = s_[8]; d_[9] = s_[9]; d_[10] = s_[10]; d_[11] = s_[11]; \
+        d_[12] = s_[12]; d_[13] = s_[13]; d_[14] = s_[14]; d_[15] = s_[15]; } while (0)
+
 /* The guest is big-endian: the block's words are plain stores. */
 #define W(off) (*(uint32_t *)(req + (off)))
 
@@ -58,7 +66,7 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
     W(QRX_PPCD_TB + 4) = (uint32_t)p->tb;
     W(QRX_PPCD_RESV) = p->resv_addr;
     W(QRX_PPCD_RESV + 4) = (uint32_t)p->resv_valid;
-    memcpy(req + QRX_PPCD_GPR, p->cpu.gpr, 128);
+    COPY128(req + QRX_PPCD_GPR, p->cpu.gpr);
     W(QRX_PPCD_PC) = p->cpu.pc;
     W(QRX_PPCD_LR) = p->cpu.lr;
     W(QRX_PPCD_CTR) = p->cpu.ctr;
@@ -80,7 +88,7 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
         return qrx_ppc_run(p, max_insns);
     }
     ninval = 0;                                 /* (the host has applied them) */
-    memcpy(p->cpu.gpr, req + QRX_PPCD_GPR, 128);
+    COPY128(p->cpu.gpr, req + QRX_PPCD_GPR);
     p->cpu.pc = W(QRX_PPCD_PC);
     p->cpu.lr = W(QRX_PPCD_LR);
     p->cpu.ctr = W(QRX_PPCD_CTR);

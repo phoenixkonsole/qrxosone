@@ -1059,6 +1059,15 @@ static uint32_t tmp32(qwin *w, uint32_t n);
 static void tfree(qwin *w, uint32_t p);
 #include "pipes.inc"
 #include "net64.inc"
+/* GetHandleInformation(handle, flags*): no handle here is inheritable or protected; NULL and
+ * INVALID_HANDLE_VALUE are not handles. Mojo asks it of the handles that come with a message
+ * and drops the channel when the call fails. */
+static uint64_t k_GetHandleInformation(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (!A(0) || A(0) == ~0ull || !A(1)) { w->last_error = 6; return 0; }
+    wr32(A(1), 0);
+    return 1;
+}
 static uint64_t k_CloseHandle(qwin *w, x64cpu *c, uint64_t *a)
 {
     t64 *t = thread_by_handle(A(0));
@@ -3430,7 +3439,7 @@ static const w64api x64_api[] = {
     { "kernel32", "GetOverlappedResult", p_GetOverlappedResult }, { "kernel32", "GetOverlappedResultEx", p_GetOverlappedResultEx },
     { "kernel32", "ReadFile", p_ReadFile }, { "kernel32", "WriteFile", p_WriteFile }, { "kernel32", "CreateFileW", p_CreateFileW },
     { "kernel32", "GetFileType", p_GetFileType }, { "kernel32", "FlushFileBuffers", p_FlushFileBuffers }, { "kernel32", "SetNamedPipeHandleState", s_one },
-    { "kernel32", "CreateIoCompletionPort", k_CreateIoCompletionPort }, { "kernel32", "PostQueuedCompletionStatus", k_PostQueuedCompletionStatus },
+    { "kernel32", "CreateIoCompletionPort", k_CreateIoCompletionPort }, { "kernel32", "PostQueuedCompletionStatus", k_PostQueuedCompletionStatus }, { "kernel32", "GetHandleInformation", k_GetHandleInformation },
     { "kernel32", "GetQueuedCompletionStatus", k_GetQueuedCompletionStatus }, { "kernel32", "GetQueuedCompletionStatusEx", k_GetQueuedCompletionStatusEx },
     { "advapi32", "InitializeAcl", s_InitializeAcl }, { "advapi32", "AddAccessAllowedAce", s_AddAccessAllowedAce }, { "advapi32", "AddAccessAllowedAceEx", s_AddAccessAllowedAceEx },
     { "advapi32", "AddAccessDeniedAce", s_AddAccessDeniedAce }, { "advapi32", "AddAccessDeniedAceEx", s_AddAccessDeniedAceEx }, { "advapi32", "AddMandatoryAce", s_AddMandatoryAce },

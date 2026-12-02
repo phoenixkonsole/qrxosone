@@ -18,6 +18,11 @@ void qrx_ppc_door_invalidate(uint32_t addr, uint32_t len);
 static qrx_a64_t *host_a64;               /* the host's PPC JIT (exec_loop), when there is one */
 static uint32_t a64_flush_gen;          /* qrx_mos_jit_flush: the AArch64 JIT's translations are stale */
 
+#ifdef __AROS__
+#include <proto/exec.h>
+#include <exec/execbase.h>
+#include <aros/libcall.h>
+#endif
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -121,16 +126,55 @@ uint32_t qrx_mos_strlen(qrx_mos_t *m, uint32_t a)
     return i;
 }
 
+/* memmove in line: in QRX OS One 64 memcpy/memmove are calls into AROS' stdlib.library, which
+ * copied byte by byte behind a call (CopyMem and the door's registers made it a tenth of the time).
+ * 8 bytes at a time where both sides allow it; the empty asm keeps the compiler from turning the
+ * loops back into a memmove call. */
+void qrx_mos_copy(void *dst, const void *src, size_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    if (d == s || !n)
+        return;
+    if (d < s || d >= s + n) {                          /* forward */
+        if ((((uintptr_t)d ^ (uintptr_t)s) & 7u) == 0) {
+            while (n && ((uintptr_t)d & 7u)) { *d++ = *s++; n--; }
+            while (n >= 32) {
+                uint64_t a = ((const uint64_t *)s)[0], b = ((const uint64_t *)s)[1];
+                uint64_t c = ((const uint64_t *)s)[2], e = ((const uint64_t *)s)[3];
+                ((uint64_t *)d)[0] = a; ((uint64_t *)d)[1] = b; ((uint64_t *)d)[2] = c; ((uint64_t *)d)[3] = e;
+                d += 32; s += 32; n -= 32;
+                __asm__ volatile("" ::: "memory");
+            }
+            while (n >= 8) {
+                *(uint64_t *)d = *(const uint64_t *)s;
+                d += 8; s += 8; n -= 8;
+                __asm__ volatile("" ::: "memory");
+            }
+        }
+        while (n) {
+            *d++ = *s++; n--;
+            __asm__ volatile("" ::: "memory");
+        }
+    } else {                                            /* overlapping, backward */
+        d += n; s += n;
+        while (n) {
+            *--d = *--s; n--;
+            __asm__ volatile("" ::: "memory");
+        }
+    }
+}
+
 void qrx_mos_put(qrx_mos_t *m, uint32_t a, const void *src, uint32_t len)
 {
     if (len && qrx_mos_valid(m, a, len))
-        memcpy(m->mem + a, src, len);
+        qrx_mos_copy(m->mem + a, src, len);
 }
 
 void qrx_mos_get(qrx_mos_t *m, uint32_t a, void *dst, uint32_t len)
 {
     if (len && qrx_mos_valid(m, a, len))
-        memcpy(dst, m->mem + a, len);
+        qrx_mos_copy(dst, m->mem + a, len);
     else if (len)
         memset(dst, 0, len);
 }
@@ -561,6 +605,8 @@ uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version)
 }
 
 /* --------------------------------------------------------------- lifetime */
+
+static uint64_t qrx_mos_stack_bytes;      /* stacks of the program's tasks (--heartbeat) */
 
 qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
 {
@@ -1475,6 +1521,10 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
             qrx_mos_dealloc(m, emul);
             return 0;
         }
+        qrx_mos_stack_bytes += stack_size;
+        if (m->heartbeat_ms)
+            fprintf(stderr, "[task] \"%s\": %u KiB stack (%llu KiB in all)\n", name ? name : "?",
+                    stack_size >> 10, (unsigned long long)(qrx_mos_stack_bytes >> 10));
         qrx_mos_wr32(m, task + 58, stack);
         qrx_mos_wr32(m, task + 62, stack + stack_size);
         sp = stack + stack_size;
@@ -1659,6 +1709,23 @@ void qrx_mos_sync_tb(void)
         qrx_ppc_tb_offset += door_tb_skew();
 }
 
+/* --heartbeat, once: the AROS libraries with where their code is (a profile of QRX OS One 64
+ * names only ROM modules; this places the ones loaded from LIBS:) */
+static void dump_libraries(void)
+{
+#ifdef __AROS__
+    struct Node *n;
+    Forbid();
+    for (n = SysBase->LibList.lh_Head; n->ln_Succ; n = n->ln_Succ) {
+        struct Library *l = (struct Library *)n;
+        fprintf(stderr, "[libmap] %-24s base %p vec1 %p vec5 %p vec20 %p\n", n->ln_Name ? n->ln_Name : "?",
+                (void *)l, (void *)__AROS_GETVECADDR(l, 1), (void *)__AROS_GETVECADDR(l, 5),
+                l->lib_NegSize >= 20 * LIB_VECTSIZE ? (void *)__AROS_GETVECADDR(l, 20) : NULL);
+    }
+    Permit();
+#endif
+}
+
 /* --heartbeat: progress and the tasks every heartbeat_ms */
 static void heartbeat(qrx_mos_t *m)
 {
@@ -1668,6 +1735,7 @@ static void heartbeat(qrx_mos_t *m)
     now = qrx_mos_now_ms();
     if (!m->next_beat) {
         m->next_beat = now + m->heartbeat_ms;
+        dump_libraries();
     } else if (now >= m->next_beat) {
         m->next_beat = now + m->heartbeat_ms;
         fprintf(stderr, "[beat] %llu instructions, %u library calls, %u task switches, heap %u KiB\n",
@@ -2096,7 +2164,7 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
         stop(m, "host-to-guest calls nested too deeply");
         return 0;
     }
-    memcpy(regs, m->mem + m->emul, sizeof(regs));
+    qrx_mos_copy(regs, m->mem + m->emul, sizeof(regs));
     sp = (m->ppc.cpu.gpr[1] - 128u) & ~15u;
     qrx_mos_wr32(m, sp, m->ppc.cpu.gpr[1]);
     m->ppc.cpu.gpr[1] = sp;
@@ -2111,7 +2179,7 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
     if (m->exited)
         return 0;
     m->ppc.cpu = saved;
-    memcpy(m->mem + m->emul, regs, sizeof(regs));
+    qrx_mos_copy(m->mem + m->emul, regs, sizeof(regs));
     return r;
 }
 
@@ -2148,12 +2216,12 @@ uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
     if (qrx_mos_rd32(m, code + 4) == QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0))
         /* a MUI proxy's class dispatcher: A0 class, A2 object, A1 message */
         return qrx_mos_boopsi_dispatch(m, regs[8], regs[10], regs[9]);
-    memcpy(saved, m->mem + m->emul, sizeof(saved));
+    qrx_mos_copy(saved, m->mem + m->emul, sizeof(saved));
     for (i = 0; i < 15; i++)
         qrx_mos_setreg(m, i * 4u, regs[i]);
     r = qrx_mos_call_ppc(m, qrx_mos_rd32(m, code + 4), NULL, 0);
     if (!m->exited)
-        memcpy(m->mem + m->emul, saved, sizeof(saved));
+        qrx_mos_copy(m->mem + m->emul, saved, sizeof(saved));
     return r;
 }
 

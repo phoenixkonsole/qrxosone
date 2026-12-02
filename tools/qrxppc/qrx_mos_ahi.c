@@ -62,6 +62,7 @@ typedef struct {
     qrx_mos_t *m;
     uint32_t io;
     uint32_t *frames;        /* 48 kHz, (left << 16) | right, host order */
+    uint32_t cap;            /* frames the buffer holds (buffers are reused: see buf_get) */
     uint32_t n, pushed;
     uint64_t end;            /* the stream position after its last frame */
 } ahi_req_t;
@@ -75,6 +76,48 @@ static int board = -1;                  /* 1: the EC64 audio ring is there */
 static uint32_t stage[4096] __attribute__((aligned(16)));
 #endif
 unsigned long qrx_mos_ahi_frames;       /* (--heartbeat) */
+
+/* buffers of finished requests, for the next ones (a malloc and a free per request cost) */
+static struct { uint32_t *p; uint32_t cap; } spare[8];
+
+static uint32_t *buf_get(uint32_t n, uint32_t *cap)
+{
+    unsigned i, best = 8;
+    for (i = 0; i < 8; i++)
+        if (spare[i].p && spare[i].cap >= n && (best == 8 || spare[i].cap < spare[best].cap))
+            best = i;
+    if (best < 8) {
+        uint32_t *p = spare[best].p;
+        *cap = spare[best].cap;
+        spare[best].p = NULL;
+        return p;
+    }
+    *cap = n < 4096u ? 4096u : n;
+    return (uint32_t *)malloc(*cap * sizeof(uint32_t));
+}
+
+static void buf_put(uint32_t *p, uint32_t cap)
+{
+    unsigned i, small = 0;
+    if (!p)
+        return;
+    for (i = 0; i < 8; i++) {
+        if (!spare[i].p) {
+            spare[i].p = p;
+            spare[i].cap = cap;
+            return;
+        }
+        if (spare[i].cap < spare[small].cap)
+            small = i;
+    }
+    if (spare[small].cap < cap) {                   /* keep the larger one */
+        free(spare[small].p);
+        spare[small].p = p;
+        spare[small].cap = cap;
+    } else {
+        free(p);
+    }
+}
 
 static int board_there(void)
 {
@@ -181,7 +224,7 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
     if (in && !qrx_mos_valid(m, data, in * ch * bps))
         return -3;
     out = (uint32_t)(((uint64_t)in * OUT_HZ + freq - 1u) / freq);
-    r->frames = out ? (uint32_t *)malloc(out * sizeof(uint32_t)) : NULL;
+    r->frames = out ? buf_get(out, &r->cap) : NULL;
     if (out && !r->frames)
         return -1;
     r->n = out;
@@ -229,7 +272,7 @@ static void finish_last(int err)
     qrx_mos_t *m = r.m;
     WR32(r.io + 32, err ? 0 : RD32(r.io + 36));  /* io_Actual */
     qrx_mos_wr8(m, r.io + 31, (uint8_t)err);
-    free(r.frames);
+    buf_put(r.frames, r.cap);
     qrx_mos_reply_io(m, r.io);
 }
 
