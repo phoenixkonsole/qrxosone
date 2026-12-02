@@ -489,6 +489,8 @@ uint32_t qrx_mos_gui_font(qrx_mos_t *m, void *textfont);
 uint32_t qrx_mos_gui_screen(qrx_mos_t *m, void *screen);
 uint32_t qrx_mos_gui_rastport(qrx_mos_t *m, void *rastport);
 uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *window);
+/* a window's IDCMP messages to another guest port (ReAction's WINDOW_SharedPort) */
+void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port);
 uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *drawinfo);
 void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
 
