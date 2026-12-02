@@ -1109,7 +1109,7 @@ X86_INLINE void exec_one_mode(x86cpu *c,uint32_t stop_eip,int jit,int *did_nativ
     switch (op) {
     case 0x0B: FAULT(c, X86_FAULT_UD, start, "UD2");
     case 0x0D: case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: decode_modrm(c, &p, &m); return;  /* prefetch / hint NOP */
-    case 0x31: { uint64_t t = x86_icount(c) * 4; c->r[X86_EAX] = (uint32_t)t; c->r[X86_EDX] = (uint32_t)(t >> 32); return; }
+    case 0x31: { uint64_t t = c->tsc_hook ? c->tsc_hook(c) : x86_icount(c) * 4; c->r[X86_EAX] = (uint32_t)t; c->r[X86_EDX] = (uint32_t)(t >> 32); return; }
     case 0xA2: {
         /* Core 2 class with SIMD: FPU TSC CX8 CMOV CLFSH MMX FXSR SSE SSE2, SSE3 SSSE3 (no SSE4,
          * no AVX: those are not implemented).  QRX86_CPU=i686: the old FPU/TSC/CX8/CMOV i686. */
@@ -1408,6 +1408,8 @@ int x86_door_call(x86cpu *c, uint32_t *block) { (void)c; (void)block; return 0; 
 #ifdef QRX86_DEBUG_BRK
 uint32_t x86_debug_brk[2] = { 1, 1 };
 void (*x86_debug_hook)(x86cpu *c);
+uint32_t x86_debug_watch, x86_debug_watch_last;
+void (*x86_debug_watch_hook)(x86cpu *c, uint32_t eip, uint32_t v);
 #endif
 static int run_loop(x86cpu *c, uint32_t stop_eip, int single)
 {
@@ -1442,6 +1444,15 @@ static int run_loop(x86cpu *c, uint32_t stop_eip, int single)
 #ifdef QRX86_DEBUG_BRK
             /* debug builds only: QRX_BRK=addr[,addr2] calls x86_debug_hook there */
             if ((c->eip == x86_debug_brk[0] || c->eip == x86_debug_brk[1]) && x86_debug_hook) x86_debug_hook(c);
+            if (x86_debug_watch) {             /* QRX_WATCH=addr: report each change of the dword there */
+                uint32_t ip = c->eip;
+                exec_one(c);
+                if (x86_is_mapped(c, x86_debug_watch)) {
+                    uint32_t v = x86_rd32(c, x86_debug_watch);
+                    if (v != x86_debug_watch_last && x86_debug_watch_hook) { x86_debug_watch_last = v; x86_debug_watch_hook(c, ip, v); }
+                }
+                continue;
+            }
 #endif
             exec_one(c);
         }

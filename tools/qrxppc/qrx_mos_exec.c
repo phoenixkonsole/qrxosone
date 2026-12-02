@@ -1191,6 +1191,7 @@ static void now_tv(uint32_t *secs, uint32_t *micro, int eclock)
  * qrx_mos_timers(), which the scheduler calls. */
 #define MAX_TIMERS 256
 static struct { qrx_mos_t *m; uint32_t io; uint64_t due; } timers[MAX_TIMERS];
+static int timers_top;           /* the slots in use lie below this (the scheduler asks often) */
 
 #define ECLOCK_HZ 709379u
 
@@ -1257,9 +1258,14 @@ void qrx_mos_reply_io(qrx_mos_t *m, uint32_t io)
 
 uint64_t qrx_mos_timers(qrx_mos_t *m)
 {
-    uint64_t now = qrx_mos_now_ms(), next = qrx_mos_ahi_pump(m);
+    uint64_t now, next = qrx_mos_ahi_pump(m);
     int i;
-    for (i = 0; i < MAX_TIMERS; i++) {
+    while (timers_top > 0 && !timers[timers_top - 1].io)
+        timers_top--;
+    if (!timers_top)
+        return next;                /* (no clock read: the scheduler calls this a lot) */
+    now = qrx_mos_now_ms();
+    for (i = 0; i < timers_top; i++) {
         if (timers[i].m != m || !timers[i].io)
             continue;
         if (timers[i].due <= now) {
@@ -1279,7 +1285,7 @@ void qrx_mos_dump_timers(qrx_mos_t *m)
 {
     uint64_t now = qrx_mos_now_ms();
     int i;
-    for (i = 0; i < MAX_TIMERS; i++)
+    for (i = 0; i < timers_top; i++)
         if (timers[i].m == m && timers[i].io) {
             uint32_t port = RD32(timers[i].io + 14);
             fprintf(stderr, "[timer] io 0x%08x port 0x%08x task 0x%08x sigbit %u due in %lld ms\n", timers[i].io, port,
@@ -1291,7 +1297,7 @@ void qrx_mos_dump_timers(qrx_mos_t *m)
 static int timer_pending(qrx_mos_t *m, uint32_t io)
 {
     int i;
-    for (i = 0; i < MAX_TIMERS; i++)
+    for (i = 0; i < timers_top; i++)
         if (timers[i].m == m && timers[i].io == io)
             return i;
     return -1;
@@ -1500,6 +1506,8 @@ static uint32_t f_sendio(qrx_mos_t *m)
             qrx_mos_wr8(m, io + LN_TYPE, 5);   /* NT_MESSAGE: in progress */
             timers[i].m = m;
             timers[i].io = io;
+            if (i >= timers_top)
+                timers_top = i + 1;
             timers[i].due = timer_due(m, io);
             if (m->trace)
                 qrx_mos_log(m, "SendIO TR_ADDREQUEST unit %u: %u s %u us, due in %lld ms", RD32(io + 24),
