@@ -628,6 +628,10 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
     qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
 }
 
+/* QRX_MOS_GUIDEBUG: the windows' host messages and state in the log (read once: getenv goes through
+ * dos.library on AROS) */
+static int gui_debug = -1;
+
 int qrx_mos_gui_pump(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
@@ -643,6 +647,19 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
      * is cleared before the ports are emptied, so nothing that arrives in
      * between is missed); the windows' state is copied every 64th call */
     sync = (++g->pumps & 63u) == 0;
+    if (gui_debug < 0)
+        gui_debug = getenv("QRX_MOS_GUIDEBUG") != NULL;
+    if ((g->pumps & 0xFFFu) == 0 && gui_debug)
+        for (i = 0; i < g->top; i++) {
+            gobj_t *o = &g->obj[i];
+            if (o->kind == K_WIN && o->host) {
+                struct Window *w = (struct Window *)o->host;
+                qrx_mos_log(m, "gui: window \"%s\" at %d,%d %dx%d IDCMP 0x%08lx flags 0x%08lx port %p sig %d req %p",
+                            w->Title ? (const char *)w->Title : "", w->LeftEdge, w->TopEdge, w->Width, w->Height,
+                            (unsigned long)w->IDCMPFlags, (unsigned long)w->Flags, (void *)w->UserPort,
+                            w->UserPort ? w->UserPort->mp_SigBit : -1, (void *)w->FirstRequest);
+            }
+        }
     for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
         if (o->kind == K_WIN && !(o->flags & OF_FOREIGN) && ((struct Window *)o->host)->UserPort)
@@ -672,6 +689,10 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
         /* GT_GetIMsg: GadTools turns gadget clicks into proper messages */
         while ((im = GadToolsBase ? GT_GetIMsg(w->UserPort)
                                   : (struct IntuiMessage *)GetMsg(w->UserPort)) != NULL) {
+            if (gui_debug)
+                qrx_mos_log(m, "gui: host IDCMP 0x%08lx code %u at %d,%d for window 0x%08x (\"%s\")",
+                            (unsigned long)im->Class, (unsigned)im->Code, im->MouseX, im->MouseY, o->guest,
+                            w->Title ? (const char *)w->Title : "");
             if (im->Class == IDCMP_MENUPICK && w->MenuStrip)
                 sync_menus(m, w->MenuStrip);   /* CHECKED and NextSelect */
             if (im->Class == IDCMP_RAWKEY) {
@@ -2776,6 +2797,15 @@ uint32_t qrx_mos_gui_rastport(qrx_mos_t *m, void *hrp)
     return g;
 }
 
+void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port)
+{
+    gobj_t *o = m->gui ? find_guest(m, K_WIN, guest_window) : NULL;
+    if (!o || !port)
+        return;
+    o->b = port;
+    WR32(guest_window + 86, port);          /* Window->UserPort */
+}
+
 uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *hw)
 {
     struct Window *w = (struct Window *)hw;
@@ -3876,6 +3906,7 @@ static uint32_t g_asksoftstyle(qrx_mos_t *m)
 #else /* no display on this host */
 
 int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
+void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
