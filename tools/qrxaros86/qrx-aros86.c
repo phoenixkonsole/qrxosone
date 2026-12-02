@@ -1,7 +1,8 @@
 /*
  * QRXAROS86 front end: run an AROS i386 or x86_64 program.
  *
- *   QRXAROS86 [--trace] [--stats] [--assign NAME=dir]... <program> [arguments...]
+ *   QRXAROS86 [--trace] [--stats] [--wb] [--assign NAME=dir]... <program> [arguments...]
+ *   (--wb or QRX_AROS86_WB=1: started as from the Workbench)
  *
  * The architecture comes from the program's ELF header. See docs/QRXAROS86.md.
  */
@@ -27,7 +28,7 @@ static uint8_t *slurp(const char *p, size_t *n)
 int main(int argc, char **argv)
 {
     static qa_ctx q;
-    int i, trace = 0, stats = 0, rc, nassign = 0;
+    int i, trace = 0, stats = 0, wb = 0, rc, nassign = 0;
     const char *assign[16];
     char args[4096] = "";
     size_t alen = 0, size = 0;
@@ -37,12 +38,13 @@ int main(int argc, char **argv)
     for (i = 1; i < argc && !strncmp(argv[i], "--", 2); i++) {
         if (!strcmp(argv[i], "--trace")) trace = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1;
+        else if (!strcmp(argv[i], "--wb")) wb = 1;
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassign < 16) assign[nassign++] = argv[++i];
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else break;
     }
     if (i >= argc) {
-        fprintf(stderr, "usage: %s [--trace] [--stats] [--assign NAME=dir]... <aros-i386-or-x86_64-program> [arguments...]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--trace] [--stats] [--wb] [--assign NAME=dir]... <aros-i386-or-x86_64-program> [arguments...]\n", argv[0]);
         return 2;
     }
     path = argv[i++];
@@ -59,6 +61,7 @@ int main(int argc, char **argv)
     }
     if (qa_init(&q, elf[4] == 2)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
     q.trace = trace;
+    q.wb = wb || getenv("QRX_AROS86_WB") != NULL;
     slash = strrchr(path, '/');
     if (!slash) slash = strrchr(path, ':');
     snprintf(q.progname, sizeof(q.progname), "%s", slash ? slash + 1 : path);

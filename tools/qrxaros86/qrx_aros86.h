@@ -40,12 +40,17 @@ typedef struct {
     qa_fn fn;
 } qa_func;
 
+typedef struct { unsigned short vec; const char *name; } qa_vecname;
+
 typedef struct {
     const char *name;
     uint16_t version;
     const qa_func *funcs;
     uint32_t nfuncs;
     uint32_t possize;     /* bytes after struct Library the guest may read */
+    uint32_t nvec;        /* jump table vectors (0: 400) */
+    const qa_vecname *names;   /* the library's functions by vector (gen_conf.py), for messages */
+    uint32_t nnames;
 } qa_libdef;
 
 typedef struct {
@@ -89,10 +94,12 @@ struct qa_ctx {
     int nassign;
     uint32_t sig_alloc, sig_recvd;
     /* run state */
-    int trace, exited;
+    int trace, exited, wb;
     int64_t exit_code;
     uint64_t lib_calls;
     char error[256];
+    /* C runtime (qrx_aros86_crt.c) */
+    void *crt;
     /* the call being handled */
     uint32_t cur_lib;
     int16_t cur_lvo;
@@ -140,6 +147,7 @@ size_t   qa_rawdofmt(qa_ctx *q, const char *fmt, uint64_t data, char *out, size_
 /* dos */
 int      qa_host_path(qa_ctx *q, const char *amiga, char *out, size_t n);
 void     qa_dos_init(qa_ctx *q);
+uint64_t qa_dos_lock_path(qa_ctx *q, const char *name);
 
 /* setup and run */
 int      qa_init(qa_ctx *q, int is64);
@@ -147,6 +155,10 @@ int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);
 void     qa_free_all(qa_ctx *q);
 
-extern const qa_libdef qa_exec_lib, qa_dos_lib, qa_utility_lib;
+extern const qa_libdef qa_exec_lib, qa_dos_lib, qa_utility_lib, qa_locale_lib;
+/* qrx_aros86_crt.c: the C runtime libraries, built from the vector tables at first use */
+const qa_libdef *qa_crt_libdef(const char *name);
+/* the program's C runtime state when its crt.library opened */
+void qa_crt_exit(qa_ctx *q);
 
 #endif
