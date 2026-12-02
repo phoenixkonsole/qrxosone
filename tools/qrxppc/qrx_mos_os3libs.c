@@ -10,8 +10,8 @@
  * commodities: brokers and objects are guest blocks with their type, state and error; there is no
  * input handler, so no commodity message ever arrives (hotkeys do nothing; the program runs).
  *
- * lowlevel: game ports read as an idle joystick (the mouse on port 0), no key is down, interrupts
- * are accepted but not run, ElapsedTime measures with the host's clock.
+ * lowlevel: GetKey is AROS' own, port 1 a game controller made of keys (see l_readjoyport), the
+ * mouse on port 0; QRXOS3 runs the VBlank interrupts; ElapsedTime measures with the host's clock.
  */
 #include "qrx_mos.h"
 
@@ -405,18 +405,44 @@ const qrx_mos_libdef_t qrx_mos_commodities_lib = {
 
 /* ----------------------------------------------------------------- lowlevel */
 
+#define JP_TYPE_GAMECTLR (1u << 28)
 #define JP_TYPE_MOUSE (2u << 28)
 #define JP_TYPE_JOYSTK (3u << 28)
 
+/* The keyboard from the program's windows (RAWKEY, kept in m->keys by the HLE's IDCMP pump):
+ * GetKey, QueryKeys, and a game controller in port 1 made of keys, as emulators do: cursor keys
+ * for the stick, Space, Return or Ctrl for red (A), Alt or Backspace for blue (B), H yellow, G
+ * green, P (or the keypad's Enter) play/start, Esc reverse/back. */
+static uint32_t ll_qual(qrx_mos_t *m)        /* IEQUALIFIER_* -> LLKB_*: the same low 8 bits */
+{
+    return m->key_qual & 0xFFu;
+}
 static uint32_t l_readjoyport(qrx_mos_t *m)
 {
-    return QRX_D(0) == 0 ? JP_TYPE_MOUSE : QRX_D(0) < 4 ? JP_TYPE_JOYSTK : 0;
+    uint32_t port = QRX_D(0), r = JP_TYPE_GAMECTLR;
+    const uint8_t *k = m->keys;
+    if (port == 0)
+        return JP_TYPE_MOUSE;
+    if (port != 1)
+        return port < 4 ? JP_TYPE_JOYSTK : 0;
+    if (k[0x4C]) r |= 8u;                                       /* up */
+    if (k[0x4D]) r |= 4u;                                       /* down */
+    if (k[0x4F]) r |= 2u;                                       /* left */
+    if (k[0x4E]) r |= 1u;                                       /* right */
+    if (k[0x40] || k[0x44] || k[0x63]) r |= 1u << 22;           /* Space, Return, Ctrl: red (A) */
+    if (k[0x41] || k[0x64] || k[0x65]) r |= 1u << 23;           /* Backspace, Alt: blue (B) */
+    if (k[0x25]) r |= 1u << 21;                                 /* H: yellow */
+    if (k[0x24]) r |= 1u << 20;                                 /* G: green */
+    if (k[0x19] || k[0x43]) r |= 1u << 17;                      /* P, Enter: play (start) */
+    if (k[0x45]) r |= 1u << 18;                                 /* Esc: reverse (back) */
+    return r;
 }
 
 static uint32_t l_getkey(qrx_mos_t *m)
 {
-    (void)m;
-    return 0xFFu;   /* no key down, no qualifiers */
+    /* the last key while it is down (0xFF: none), the qualifiers in the high word */
+    uint32_t key = m->last_key & 0x7Fu;
+    return (m->keys[key] ? key : 0xFFu) | ll_qual(m) << 16;
 }
 
 /* QueryKeys(array A0, count D1): struct KeyQuery { UWORD kq_KeyCode; UWORD kq_Pressed; } */
@@ -424,7 +450,7 @@ static uint32_t l_querykeys(qrx_mos_t *m)
 {
     uint32_t a = QRX_A(0), n = QRX_D(1) & 0xFFu, i;
     for (i = 0; a && i < n; i++)
-        WR16(a + 4 * i + 2, 0);
+        WR16(a + 4 * i + 2, m->keys[RD16(a + 4 * i) & 0x7F] ? 0xFFFF : 0);
     return 0;
 }
 

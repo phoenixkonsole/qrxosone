@@ -13,7 +13,7 @@ bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 ${CC:-cc} -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" -I"$EC64/include" -I"$EC64/full68k" \
     "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c \
-    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_os3libs.c \
+    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_os3_maggie.c \
     "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
     "$HERE"/qrx_os3.c "$HERE"/qrx_os3_math.c "$HERE"/qrx_os3_libs68.c "$HERE"/qrx_os3_bridge.c "$HERE"/qrx_os4_boopsi.c "$HERE"/qrx_os4_reaction.c \
     "$HERE"/qrx_os4_gfx.c "$HERE"/qrx_os4_png.c "$HERE"/qrx_os4_jpeg.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lz -lm -o "$W/qrx-os3" 2>/dev/null
@@ -79,7 +79,7 @@ else
 fi
 # libs: rexxsyslib (argstrings, RexxMsg), commodities (brokers, NBU_UNIQUE), lowlevel (joystick, GetKey)
 out=$("$R" "$HERE/os3-tests/libs" 2>&1)
-if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 key ff joy 30000000"; then
+if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 key ff joy 10000000"; then   # port 1: a game controller made of keys
     ok "libs (rexxsyslib, commodities, lowlevel)"
 else
     bad "libs: $out"
