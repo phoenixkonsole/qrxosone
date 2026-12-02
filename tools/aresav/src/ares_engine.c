@@ -229,10 +229,9 @@ int ares_engine_load(const ares_prefs *p)
     ares_eng.state = ARES_ENG_LOADING; ares_eng.load_phase = 0; ares_eng.load_done = ares_eng.load_total = 0;
     ares_eng.error[0] = 0;
     if (ares_engine_init()) { snprintf(ares_eng.error, sizeof ares_eng.error, "cl_init failed"); ares_eng.state = ARES_ENG_FAILED; return -1; }
-    /* Not more than the machine has: with its memory used up, AROS 64 stops instead of failing an
-     * allocation (a low-memory handler's FreeMem raises an alert under MemListSpinLock, see
-     * tools/armithlon/aros-qrx/README.md, "More than 2 GB of RAM"). So check before loading.
-     * ARES_MEM_CHECK=0 skips the check. */
+    /* Not more than the machine has: a load that runs out of memory fails only after minutes, and an
+     * AROS 64 before d1bbe65 even stopped when its memory was used up (genmodule's expunge stub, see
+     * tools/armithlon/aros-qrx/README.md). So check before loading. ARES_MEM_CHECK=0 skips the check. */
     {
         const char *mc = getenv("ARES_MEM_CHECK");
         unsigned long need = ares_db_need_mb(), have = ares_free_mb();
