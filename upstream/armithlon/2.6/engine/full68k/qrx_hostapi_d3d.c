@@ -212,6 +212,21 @@ DF(GetRenderTarget){return surface_out(c,is8?a[1]:a[2]);}
 DF(GetBackBuffer){return surface_out(c,is8?a[3]:a[4]);}
 DF(GetDeviceCapsD3D){fill_caps(c,a[3]);return D3D_OK;}
 DF(GetDeviceCapsDev){fill_caps(c,a[1]);return D3D_OK;}
+static uint64_t lg_frame;   /* frames presented, for the traces */
+/* QRX_D3D8_TRACE=first:last: frames whose Direct3D 8/9 draws (and, in hostapi_inproc, calls) go to stderr;
+   "dN,first:last" counts the frames from the N-th CreateDevice (realtime runs shift frame numbers). */
+static unsigned dev_count;static uint64_t dev_frame0;
+int qrx_d3d8_tracing(void){
+    static int have;static uint64_t lo=1,hi=0;static unsigned dev_n;
+    if(!have){
+        const char *e=getenv("QRX_D3D8_TRACE"),*cc;have=1;
+        if(e&&*e=='d'){dev_n=(unsigned)strtoul(e+1,(char **)&e,0);if(*e==',')e++;}
+        if(e){cc=strchr(e,':');lo=strtoull(e,NULL,0);hi=cc?strtoull(cc+1,NULL,0):lo;}
+    }
+    if(dev_n){if(dev_count<dev_n)return 0;return lg_frame-dev_frame0>=lo&&lg_frame-dev_frame0<=hi;}
+    return lg_frame>=lo&&lg_frame<=hi;
+}
+static bool rt_log(void){static int lg=-1;if(lg<0)lg=getenv("QRX_D3D_RTLOG")!=NULL;return lg;}
 static uint32_t dev_obj;      /* the device last created, for GetDevice */
 static uint32_t d3d_obj;      /* the IDirect3D8/9 last created, for GetDirect3D */
 /* IDirect3DResource8/9::GetDevice and friends (TextureCompressor.dll asks a texture for it) */
@@ -234,7 +249,8 @@ DF(CreateDevice){
     if(!dev)return 0;
     ensure_state();
     if(!qrx_hg_open(bb_w,bb_h))return D3DERR_NOTAVAILABLE;
-    dev_obj=dev;
+    dev_obj=dev;dev_count++;dev_frame0=lg_frame;
+    if(rt_log())fprintf(stderr,"d3d: frame %llu CreateDevice %ux%u -> %x\n",(unsigned long long)lg_frame,bb_w,bb_h,dev);
     x86_wr32(c,a[6],dev);
     return D3D_OK;
 }
@@ -252,7 +268,6 @@ DF(BeginEnd){NOARGS;return D3D_OK;}
    target: the picture so far is kept aside, the texture's draws go to the target's top-left
    corner, and on the way back that corner becomes the texture and the kept picture returns.
    3DMark2001 renders its reflections and the car chase's shadows so. */
-static uint64_t lg_frame;   /* frames presented, for the traces */
 static bool rtt_on;
 static uint32_t rtt_obj,rtt_w,rtt_h,rtt_save;
 static uint8_t *rtt_read(unsigned *w,unsigned *h){
@@ -307,7 +322,11 @@ DF(SetRenderTarget){
     }
     return D3D_OK;
 }
-DF(Present){NOARGS;qrx_hg_present();lg_frame++;return D3D_OK;}
+DF(Present){
+    NOARGS;qrx_hg_present();lg_frame++;
+    if(rt_log()&&lg_frame%100u==0)fprintf(stderr,"d3d: frame %llu Present (host frame %llu)\n",(unsigned long long)lg_frame,(unsigned long long)qrx_hg_frames());
+    return D3D_OK;
+}
 DF(Clear){
     /* this, count, rects, flags, color, z, stencil */
     NOARGS;
@@ -502,10 +521,15 @@ static bool legacy_tex_active;
 static void draw_points_lines(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint32_t stride,uint32_t indices,bool idx32,uint32_t first,const M4 *wvp){
     uint32_t n=type==1?prims:type==2?prims*2u:prims+1u,out=0;
     float vw=st.vw>0?(float)st.vw:(float)bb_w,vh=st.vh>0?(float)st.vh:(float)bb_h;
-    if(!n||n*6u>MAX_PRIM_VERTS)return;
+    if(!n)return;
     QRXHGVertex p[2];
     uint8_t cull=st.cull;
+    st.texture=0;
+    if(legacy_tex_active){if(!tex_stage_disable)st.texture=legacy_tex_override;}
+    else if(cur_tex_handle&&cur_tex_handle<OBJ_MAX&&!tex_stage_disable)st.texture=objs[cur_tex_handle].hg;
+    st.cull=HG_CULL_NONE;
     for(uint32_t i=0;i<n;i++){
+        if(out+6u>MAX_PRIM_VERTS){qrx_hg_triangles(&st,scratch_tri,out);out=0;}   /* 65535 sprites at once: in parts */
         uint32_t ii=i;
         if(indices)ii=idx32?x86_rd32(c,indices+i*4u):x86_rd16(c,indices+i*2u);else ii+=first;
         vtx_psize=pt_size;
@@ -537,10 +561,6 @@ static void draw_points_lines(x86cpu *c,uint32_t type,uint32_t prims,uint32_t ba
             scratch_tri[out++]=q[0];scratch_tri[out++]=q[2];scratch_tri[out++]=q[3];
         }
     }
-    st.texture=0;
-    if(legacy_tex_active){if(!tex_stage_disable)st.texture=legacy_tex_override;}
-    else if(cur_tex_handle&&cur_tex_handle<OBJ_MAX&&!tex_stage_disable)st.texture=objs[cur_tex_handle].hg;
-    st.cull=HG_CULL_NONE;
     if(out)qrx_hg_triangles(&st,scratch_tri,out);
     st.cull=cull;
 }
@@ -586,9 +606,7 @@ static void draw_verts(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint
     if(legacy_tex_active){if(!tex_stage_disable)st.texture=legacy_tex_override;}
     else if(cur_tex_handle&&cur_tex_handle<OBJ_MAX&&!tex_stage_disable)st.texture=objs[cur_tex_handle].hg;
     {   /* QRX_D3D8_TRACE=first:last: the Direct3D 8/9 draws of those frames on stderr */
-        static int have;static uint64_t lo=1,hi=0;
-        if(!have){const char *e=getenv("QRX_D3D8_TRACE");have=1;if(e){const char *cc=strchr(e,':');lo=strtoull(e,NULL,0);hi=cc?strtoull(cc+1,NULL,0):lo;}}
-        if(!legacy_tex_active&&lg_frame>=lo&&lg_frame<=hi&&out)
+        if(!legacy_tex_active&&qrx_d3d8_tracing()&&out)
             fprintf(stderr,"[D3D8T] f%llu type %u prims %u fvf %x stride %u tex %u blend %d %u/%u z %d%d/%u cull %u at %d/%u cw %d vp %d,%d %dx%d v0 %.3g %.3g %.3g %.3g rgba %.2f %.2f %.2f %.2f uv %.3g %.3g\n",
                 (unsigned long long)lg_frame,(unsigned)type,(unsigned)prims,(unsigned)fvf,(unsigned)stride,(unsigned)st.texture,st.blend,st.src,st.dst,st.depth_test,st.depth_write,st.depth_func,st.cull,
                 st.alpha_test,st.alpha_func,st.color_write,st.vx,st.vy,st.vw,st.vh,scratch_tri[0].x,scratch_tri[0].y,scratch_tri[0].z,scratch_tri[0].w,
