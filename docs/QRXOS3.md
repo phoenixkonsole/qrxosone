@@ -63,6 +63,21 @@ code is emulated. Two existing parts fit almost as they are:
   `ActivateCxObj`, `CreateCxObj`...; no input handler, so no commodity message arrives); lowlevel's
   game ports (port 0 a mouse, 1-3 an idle joystick), `GetKey`/`QueryKeys` (no key down), interrupt
   handles that are accepted but not run, `ElapsedTime` on the host clock.
+- **ReAction, BOOPSI and datatypes pictures** (`qrx_os3_bridge.c`): QRXOS4's classes
+  (`qrx_os4_reaction.c`: window.class, layout/button/string/integer/checkbox/chooser/listbrowser/
+  clicktab/scroller/slider/space/fuelgauge/getfile/radiobutton gadgets, label/bevel/glyph/bitmap
+  images, requester.class; `qrx_os4_boopsi.c`: rootclass, imageclass, gadgetclass, MakeClass;
+  `qrx_os4_gfx.c`: datatypes pictures, PNG and JPEG) draw their gadgets themselves and need none of
+  the tables generated from the AmigaOS 4 SDK. The bridge gives them their arguments in AmigaOS 4
+  order from the 68k registers, the class libraries (`window.class`, `gadgets/layout.gadget`,
+  `images/label.image`...: `X_GetClass` at -30, the node functions of listbrowser, chooser, clicktab
+  and radiobutton, layout's `RethinkLayout`..., the class in `cl_Class` at offset 36), intuition's
+  BOOPSI vectors for these objects (`NewObjectA`, `DisposeObject`, `SetAttrsA`, `GetAttr`,
+  `SetGadgetAttrsA`, `DoGadgetMethodA`, `MakeClass`, `DrawImage`...; Zune's MUI objects and everything
+  else stay QRXMorphOS'), and `datatypes.library` for pictures. A 68k `DoMethod()` calls the class'
+  `h_Entry` with A0, A2, A1: the system classes' entries lie in the extension window (`ext68` hook),
+  a program's own class is 68k code (`qrx_mos_call_ppc` runs it as a 68k hook in QRXOS3).
+  ![ReAction window of a 68k program on QRXDesktop](screenshots/qrxos3-reaction-qrxdesktop.png)
 - **CPU addition** (`qrx68100ec64.c`, 32-bit mode only): the 68020 memory indirect addressing modes
   `([bd,An,Xn],od)` and `([bd,An],Xn,od)` (also PC relative). `qrx_ec64_diff_tests` compares them
   with Musashi's 68040 now: 0 differences, 2700 fewer cases skipped as not implemented.
@@ -133,6 +148,7 @@ C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
 | Program | Result |
 | --- | --- |
 | `os3-tests/hello` (vasm, 68020) | Runs on the host and in QRX OS One 64, through the door and without it |
+| `os3-tests/reaction` (vasm) | window.class, layout.gadget, button.gadget, label.image; WM_OPEN through h_Entry: on the host (headless picture) and on QRXDesktop in QRX OS One 64 |
 | `os3-tests/libs` (vasm) | rexxsyslib, commodities (a second unique broker gets CBERR_DUP), lowlevel |
 | `os3-tests/cpu` (vasm, 68020) | Supervisor/RTE, memory indirect addressing, Alert, DOS list: on the host and in QRX OS One 64 through the door |
 | Velox 0.1.5 (Aminet), CLI mode (`URL INFO`) | Fetches a page on the host: bsdsocket, Velox's own HTTP |
@@ -153,6 +169,9 @@ Open:
 - Triage of the Aminet uploads of November 2026 (session "Aminet releases compatibility checklist",
   `docs/AMINET_2026-11-28.md`): exec `Allocate`/`Deallocate`/`AllocEntry` and the `mathieee*`
   libraries are being done there; commodities, ReAction classes, rexxsyslib, lowlevel, xpkmaster and
-  muimaster for 68k code are open; rexxsyslib, commodities and lowlevel are there now. AmiMatters calls a library vector on a NULL base (`JSR -30(A6)`
+  muimaster for 68k code are open; rexxsyslib, commodities, lowlevel, ReAction and datatypes
+  pictures are there now. The ReAction class libraries' vectors beyond `X_GetClass` (listbrowser,
+  chooser, clicktab, radiobutton, layout) follow the OS 3.2 autodocs from memory; there was no NDK
+  3.2 here to check them against. AmiMatters calls a library vector on a NULL base (`JSR -30(A6)`
   with A6 = 0, reported as EmulHandle service 0xfffe2).
 - No JIT for the 32-bit mode; the door interprets at host speed.
