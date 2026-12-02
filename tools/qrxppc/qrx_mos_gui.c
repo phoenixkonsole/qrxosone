@@ -3821,7 +3821,7 @@ static const qrx_mos_func_t layers_funcs[] = {
 };
 
 const qrx_mos_libdef_t qrx_mos_layers_lib = {
-    "layers.library", 40, 1, 64, layers_funcs,
+    "layers.library", 51, 1, 64, layers_funcs,
     sizeof(layers_funcs) / sizeof(layers_funcs[0])
 };
 

@@ -429,7 +429,6 @@ extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
 extern const qrx_mos_libdef_t qrx_mos_layers_lib;
 extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
-extern const qrx_mos_libdef_t qrx_mos_layers_lib;   /* QRXOS3 */
 
 
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
