@@ -58,6 +58,20 @@ if printf '%s\n' "$out" | grep -q "^entry 2 Work" && printf '%s\n' "$out" | grep
 else
     bad "doslist: $out"
 fi
+# nullbase: a call through the 0 base of a failed OpenLibrary names the library
+out=$("$R" "$HERE/os3-tests/nullbase" 2>&1 || true)
+if printf '%s\n' "$out" | grep -q 'library call LVO -60 through a 0 base.*"nosuch.library 3"'; then
+    ok "nullbase (a call through a failed OpenLibrary's 0 base names the library)"
+else
+    bad "nullbase: $out"
+fi
+# contask: SetConsoleTask/GetConsoleTask keep pr_ConsoleTask
+out=$("$R" "$HERE/os3-tests/contask" 2>&1)
+if printf '%s\n' "$out" | grep -q "^contask 12340"; then
+    ok "contask (Set/GetConsoleTask)"
+else
+    bad "contask: $out"
+fi
 # libs: rexxsyslib (argstrings, RexxMsg), commodities (brokers, NBU_UNIQUE), lowlevel (joystick, GetKey)
 out=$("$R" "$HERE/os3-tests/libs" 2>&1)
 if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 key ff joy 30000000"; then

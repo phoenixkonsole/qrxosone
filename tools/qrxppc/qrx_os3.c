@@ -60,6 +60,8 @@ typedef struct {
     uint64_t vbl_last;
 } os3_t;
 
+static char os3_lastlib[160];   /* the last OpenLibrary that failed, for the message of a call through it */
+
 /* ---- the chip registers of a (Vampire) Amiga
  * $BF0000-$DFFFFF stays out of the heap, so that programs that touch the chips directly write
  * into memory of their own and read sensible values back: CIA-A's port A ($BFE001) with the
@@ -597,6 +599,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     case QEC64_RUNNING:
         return QRX_PPC_OK;
     case QEC64_BUS_FAULT:
+        if (c->fault_addr >= 0xFFFF0000u && c->fault_addr <= 0xFFFFFFFFu &&
+            (uint32_t)c->fault_pc == (uint32_t)c->fault_addr) {
+            /* JSR -n(A6) with A6 0: a library call through the base of an OpenLibrary that failed
+             * (the program did not test it). Was "EmulHandle service 0xfff..". */
+            qrx_mos_stop(m, "68k: library call LVO %d through a 0 base (A6 %08x), from 0x%08x%s%s%s",
+                         (int)(int32_t)(uint32_t)c->fault_addr, (uint32_t)c->a[6],
+                         qrx_mos_rd32(m, (uint32_t)c->a[7]), os3_lastlib[0] ? "; the last failed OpenLibrary: \"" : "",
+                         os3_lastlib, os3_lastlib[0] ? "\"" : "");
+            return QRX_PPC_OK;
+        }
         if (c->fault_addr >= QRX_MOS_MAGIC_BASE && c->fault_addr <= 0xFFFFFFFFu &&
             (uint32_t)c->fault_pc == (uint32_t)c->fault_addr) {
             reached_magic(m, (uint32_t)c->fault_addr);
@@ -846,8 +858,11 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             if (qrx_mos_find_lib(m, name, ver))
                 return 0;                     /* the HLE's own */
             b = qrx_os3_open68(m, name, ver);
-            if (!b)
-                return 0;                     /* (QRXMorphOS reports it missing) */
+            if (!b) {
+                /* (QRXMorphOS reports it missing; a later call through its 0 base names it) */
+                snprintf(os3_lastlib, sizeof(os3_lastlib), "%s %u", name, ver);
+                return 0;
+            }
             *r = b;
             return 1;
         }
@@ -920,6 +935,17 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             if (n && name[n - 1] == ':')
                 name[n - 1] = 0;
             *r = name[0] && qrx_mos_host_path(m, path, host, sizeof(host)) && qrx_mos_assign(m, name, host) ? 0xFFFFFFFFu : 0;
+            return 1;
+        }
+        case -510:     /* GetConsoleTask: the process' pr_ConsoleTask */
+        case -522:     /* GetFileSysTask: pr_FileSystemTask */
+            *r = qrx_mos_rd32(m, m->process + (lvo == -510 ? 164u : 168u));
+            return 1;
+        case -516:     /* SetConsoleTask(D1 port): the old one (ZodiTV) */
+        case -528: {   /* SetFileSysTask(D1 port) */
+            uint32_t at = m->process + (lvo == -516 ? 164u : 168u);
+            *r = qrx_mos_rd32(m, at);
+            qrx_mos_wr32(m, at, s->gpr[QRX_M68_D(1)]);
             return 1;
         }
         case -888:     /* StartNotify(D1 notifyrequest): accepted, no notification arrives */

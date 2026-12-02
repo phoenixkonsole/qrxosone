@@ -237,6 +237,8 @@ C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
 | `os3-tests/reaction` (vasm) | window.class, layout.gadget, button.gadget, label.image; WM_OPEN through h_Entry: on the host (headless picture) and on QRXDesktop in QRX OS One 64 |
 | `os3-tests/libload` (vasm) | a 68k library from `PROGDIR:Libs`: RomTag, auto-init, InitStruct, its functions |
 | `os3-tests/doslist` (vasm) | LockDosList/NextDosEntry/FindDosEntry: on the host the root's drawers as volumes and the assigns; in QRX OS One 64 the system's devices, volumes (QRXSYS, RAM Disk, mounted ADF/HDF images) and assigns, as file managers (LittleFile, DOpus) show them |
+| `os3-tests/nullbase` (vasm) | a library call through the 0 base of a failed OpenLibrary stops with the LVO, the return address and the library's name (it was "EmulHandle service 0xfffc4": JSR -60(A6) with A6 0 lands at 0xFFFFFFC4) |
+| `os3-tests/contask` (vasm) | dos Get/SetConsoleTask and Get/SetFileSysTask on pr_ConsoleTask (164) and pr_FileSystemTask (168) |
 | `os3-tests/movec` (vasm) | MOVEC as CPU detection uses it: a 68030's SFC/DFC/CACR/CAAR/MSP/ISP; PCR, TC and the other 68040/060 registers as an illegal instruction to tc_TrapCode (without one they read 0) |
 | Hangar 0.24.0 (Aminet) | 68k MUI on Zune: main window and requester on QRXDesktop ([screenshot](screenshots/qrxos3-hangar-qrxdesktop.png)) |
 | CrylicEdit 1.4, SkinPrefs (SkinPatch 1.3) | run on QRXDesktop ([screenshot](screenshots/qrxos3-skinprefs-crylicedit.png)) |
