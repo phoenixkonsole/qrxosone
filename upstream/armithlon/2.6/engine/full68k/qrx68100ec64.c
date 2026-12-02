@@ -1715,10 +1715,303 @@ static void op_fpu881(ctx *x)
     double sv = kind == 0 ? c->fp[(w2 >> 10) & 7] : fp881_load(x, mode, reg, (w2 >> 10) & 7);
     if (!fp881_op(c, opmode, dst, sv)) unimpl(x);
 }
+/* ---- the Apollo 68080's AMMX (c->ac68080, 32-bit mode; docs/QRXOS3.md "The 68080")
+ * Line $FE00: word 1 = 1111111 A B D mode reg, word 2 = b(4) d(4) opcode(8). Vector register n:
+ * 0-7 = D0-D7 (64 bits, the upper half in dhi[]), 8-31 = E0-E23. Bytes are numbered from the most
+ * significant one (byte 0 is bits 63-56), as the 68080 stores them. */
+static uint64_t vr(const qec64_cpu *c, unsigned n)
+{
+    return n < 8 ? (uint64_t)c->dhi[n] << 32 | (uint32_t)c->d[n] : c->e[(n - 8) & 31];
+}
+static void vw(qec64_cpu *c, unsigned n, uint64_t v)
+{
+    if (n < 8) { c->d[n] = (uint32_t)v; c->dhi[n] = (uint32_t)(v >> 32); }
+    else c->e[(n - 8) & 31] = v;
+}
+static inline unsigned vb(uint64_t v, unsigned i) { return (unsigned)(v >> (56 - 8 * i)) & 0xFF; }
+static inline unsigned vwd(uint64_t v, unsigned i) { return (unsigned)(v >> (48 - 16 * i)) & 0xFFFF; }
+/* where a <vea> leads: a vector register (kind LOC_D, reg = 0..31), memory, or an immediate */
+static loc vea(ctx *x, unsigned A, unsigned mode, unsigned reg)
+{
+    qec64_cpu *c = x->c;
+    loc l = { LOC_MEM, 0, 0, 0 };
+    if (mode <= 1) { l.kind = LOC_D; l.reg = mode * 8 + reg + A * 16; return l; }
+    if (mode == 7) {
+        if (reg == 4) {
+            l.kind = LOC_IMM;
+            if (A) { uint64_t w = fetch16(x); l.imm = w * UINT64_C(0x0001000100010001); }
+            else l.imm = fetch64(x);
+            return l;
+        }
+        if (A) unimpl(x);
+        return ea(x, mode, reg, 8);
+    }
+    if (!A) return ea(x, mode, reg, 8);
+    uint32_t *bn = &c->b[reg];                       /* (Bn), (Bn)+, -(Bn), d16(Bn), d8(Bn,Xn) */
+    switch (mode) {
+    case 2: l.addr = *bn; break;
+    case 3: l.addr = *bn; *bn += 8; break;
+    case 4: *bn -= 8; l.addr = *bn; break;
+    case 5: l.addr = *bn + (uint64_t)(int64_t)(int16_t)fetch16(x); break;
+    default: { uint16_t e = fetch16(x); l.addr = index_ext(x, *bn, e); break; }
+    }
+    l.addr &= 0xFFFFFFFFu;
+    return l;
+}
+static uint64_t vld(ctx *x, const loc *l)
+{
+    if (l->kind == LOC_D) return vr(x->c, l->reg);
+    if (l->kind == LOC_IMM) return l->imm;
+    return rd(x, l->addr, 8);
+}
+/* a store of the bytes whose bit is set in mask (bit 7 = byte 0) */
+static void vst(ctx *x, const loc *l, uint64_t v, unsigned mask)
+{
+    if (l->kind == LOC_D) { vw(x->c, l->reg, v); return; }
+    if (l->kind != LOC_MEM) unimpl(x);
+    if (mask == 0xFF) { wr(x, l->addr, 8, v); return; }
+    for (unsigned i = 0; i < 8; i++)
+        if (mask & (0x80u >> i)) wr(x, (l->addr + i) & 0xFFFFFFFFu, 1, vb(v, i));
+}
+static uint64_t lanes8(uint64_t a, uint64_t b, unsigned op)
+{
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        int sa = (int8_t)vb(a, i), sb = (int8_t)vb(b, i);
+        unsigned ua = vb(a, i), ub = vb(b, i), v;
+        switch (op) {
+        case 0x10: v = ub + ua; break;
+        case 0x12: v = ub - ua; break;
+        case 0x14: v = ub + ua > 255 ? 255 : ub + ua; break;
+        case 0x16: v = ub > ua ? ub - ua : 0; break;
+        case 0x0c: v = (ua + ub + 1) >> 1; break;
+        case 0x20: v = ub == ua ? 0xFF : 0; break;
+        case 0x22: v = ub > ua ? 0xFF : 0; break;
+        case 0x2c: v = sb >= sa ? 0xFF : 0; break;
+        case 0x2e: v = sb > sa ? 0xFF : 0; break;
+        case 0x30: v = (unsigned)(sb < sa ? sb : sa); break;
+        case 0x32: v = ub < ua ? ub : ua; break;
+        case 0x34: v = (unsigned)(sb > sa ? sb : sa); break;
+        default:   v = ub > ua ? ub : ua; break;      /* 0x36 pmaxub */
+        }
+        r |= (uint64_t)(v & 0xFF) << (56 - 8 * i);
+    }
+    return r;
+}
+static uint64_t lanes16(uint64_t a, uint64_t b, unsigned op)
+{
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        int sa = (int16_t)vwd(a, i), sb = (int16_t)vwd(b, i);
+        unsigned ua = vwd(a, i), ub = vwd(b, i), v;
+        switch (op) {
+        case 0x11: v = ub + ua; break;
+        case 0x13: v = ub - ua; break;
+        case 0x15: v = ub + ua > 0xFFFF ? 0xFFFF : ub + ua; break;
+        case 0x17: v = ub > ua ? ub - ua : 0; break;
+        case 0x18: v = (unsigned)((sa * sb) >> 8); break;              /* pmul88: bits 23-8 */
+        case 0x1a: v = (unsigned)((sa * sb) >> 16); break;             /* pmulh */
+        case 0x1b: v = (unsigned)(sa * sb); break;                     /* pmull */
+        case 0x21: v = ub == ua ? 0xFFFF : 0; break;
+        case 0x23: v = ub > ua ? 0xFFFF : 0; break;
+        case 0x2d: v = sb >= sa ? 0xFFFF : 0; break;
+        case 0x2f: v = sb > sa ? 0xFFFF : 0; break;
+        case 0x31: v = (unsigned)(sb < sa ? sb : sa); break;
+        case 0x33: v = ub < ua ? ub : ua; break;
+        case 0x35: v = (unsigned)(sb > sa ? sb : sa); break;
+        default:   v = ub > ua ? ub : ua; break;      /* 0x37 pmaxuw */
+        }
+        r |= (uint64_t)(v & 0xFFFF) << (48 - 16 * i);
+    }
+    return r;
+}
+static uint64_t c2p64(uint64_t s)
+{
+    uint64_t r = 0;
+    for (unsigned n = 0; n < 8; n++)
+        for (unsigned k = 0; k < 8; k++)
+            if (vb(s, k) & (0x80u >> n)) r |= (uint64_t)(0x80u >> k) << (56 - 8 * n);
+    return r;
+}
+static unsigned rgb565(uint64_t v, unsigned px)        /* pixel 0/1 of 00RRGGBB pairs */
+{
+    uint32_t p = (uint32_t)(v >> (32 - 32 * px));
+    return ((p >> 19) & 0x1F) << 11 | ((p >> 10) & 0x3F) << 5 | ((p >> 3) & 0x1F);
+}
+static uint32_t argb32(unsigned w)
+{
+    unsigned r = (w >> 11) & 0x1F, g = (w >> 5) & 0x3F, b = w & 0x1F;
+    return (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+}
+static void op_ammx(ctx *x)
+{
+    qec64_cpu *c = x->c;
+    unsigned op = x->op, A = (op >> 8) & 1, mode = (op >> 3) & 7, reg = op & 7;
+    unsigned w2 = fetch16(x), id = w2 & 0xFF;
+    unsigned b = ((w2 >> 12) & 0xF) | ((op >> 3) & 0x10), d = ((w2 >> 8) & 0xF) | ((op >> 2) & 0x10);
+    if ((op & 0x3F) == 0x3F) {                        /* VPERM #n,a,b,d */
+        if (w2 & 0xF0) unimpl(x);
+        uint32_t pos = fetch32(x);
+        uint64_t va = vr(c, (w2 & 0xF) | A << 4), vbv = vr(c, b), r = 0;
+        for (unsigned i = 0; i < 8; i++) {
+            unsigned p = (pos >> (28 - 4 * i)) & 0xF;
+            r |= (uint64_t)(p < 8 ? vb(va, p) : vb(vbv, p - 8)) << (56 - 8 * i);
+        }
+        vw(c, d, r);
+        return;
+    }
+    /* the forms with a register group or pair in place of <vea> or d */
+    if (!(w2 & 0xF000) && (w2 & 0x1FE) == 0x002) {   /* TRANSHI / TRANSLO a0-a3,d:d2 */
+        if (op & 0x33) unimpl(x);
+        unsigned a0 = (((op >> 2) & 3) | A << 2) * 4, dp = (((w2 >> 9) & 7) | ((op >> 3) & 8)) * 2;
+        unsigned col = (w2 & 1) ? 2 : 0;
+        for (unsigned j = 0; j < 2; j++) {
+            uint64_t r = 0;
+            for (unsigned i = 0; i < 4; i++) r = r << 16 | vwd(vr(c, a0 + i), col + j);
+            vw(c, dp + j, r);
+        }
+        return;
+    }
+    if (id == 0x2a && !(w2 & 0xF000)) {               /* MINTERM a0-a3,d */
+        if (op & 0x33) unimpl(x);
+        unsigned a0 = (((op >> 2) & 3) | A << 2) * 4;
+        uint64_t ra = vr(c, a0), rb = vr(c, a0 + 1), rc = vr(c, a0 + 2), r = 0;
+        unsigned mt = (unsigned)vr(c, a0 + 3) & 0xFF;
+        for (unsigned i = 0; i < 8; i++)
+            if (mt & (1u << i)) {
+                uint64_t ma = (i & 4) ? ra : ~ra, mb = (i & 2) ? rb : ~rb, mc = (i & 1) ? rc : ~rc;
+                r |= ma & mb & mc;
+            }
+        vw(c, d, r);
+        return;
+    }
+    if ((w2 & 0x1FE) == 0x01C || (w2 & 0x1FF) == 0x01E) {   /* BFLYB/W, UNPACK1632: d:d2 */
+        unsigned dp = (((w2 >> 9) & 7) | ((op >> 3) & 8)) * 2;
+        loc l = vea(x, A, mode, reg);
+        uint64_t a = vld(x, &l);
+        if ((w2 & 0x1FF) == 0x01E) {
+            vw(c, dp, (uint64_t)argb32(vwd(a, 0)) << 32 | argb32(vwd(a, 1)));
+            vw(c, dp + 1, (uint64_t)argb32(vwd(a, 2)) << 32 | argb32(vwd(a, 3)));
+        } else {
+            uint64_t bv = vr(c, b);
+            unsigned w = w2 & 1;
+            vw(c, dp, w ? lanes16(a, bv, 0x11) : lanes8(a, bv, 0x10));
+            vw(c, dp + 1, w ? lanes16(a, bv, 0x13) : lanes8(a, bv, 0x12));
+        }
+        return;
+    }
+    if (w2 & 0x80) unimpl(x);                         /* M: the memory forms of the future */
+    switch (w2 & 0xF0FF) {
+    case 0x0001: { loc l = vea(x, A, mode, reg); vw(c, d, vld(x, &l)); return; }       /* LOAD */
+    case 0x1001: {                                    /* LOADI <vea>,(d) */
+        loc l = vea(x, A, mode, reg);
+        uint64_t v = vld(x, &l);
+        unsigned t = (unsigned)c->d[d & 7] & 63;
+        if (d >= 8) t = (unsigned)vr(c, d) & 63;
+        if (t < 8) vw(c, t, v);
+        else if (t < 16) c->a[t - 8] = (uint32_t)v;
+        else if (t < 24) c->b[t - 16] = (uint32_t)v;
+        else if (t >= 40) vw(c, t - 32, v);
+        return;
+    }
+    default: break;
+    }
+    if ((w2 & 0x0FFF) == 0x0004 || (w2 & 0x0FFF) == 0x0104) {   /* STORE b,<vea>; STOREI */
+        uint64_t v;
+        if (w2 & 0x100) {
+            unsigned t = (unsigned)vr(c, b) & 63;
+            v = t < 8 ? vr(c, t) : t < 16 ? (uint32_t)c->a[t - 8] : t < 24 ? c->b[t - 16] : t >= 40 ? vr(c, t - 32) : 0;
+        } else v = vr(c, b);
+        loc l = vea(x, A, mode, reg);
+        vst(x, &l, v, 0xFF);
+        return;
+    }
+    uint64_t bv = vr(c, b), dv = vr(c, d);
+    switch (id) {
+    case 0x05: case 0x24: case 0x25: case 0x06: case 0x07: {   /* the stores with b and d */
+        loc l = vea(x, A, mode, reg);
+        unsigned mask = 0xFF;
+        uint64_t v = bv;
+        if (id == 0x05) mask = (unsigned)dv & 0xFF;
+        else if (id == 0x25) { mask = 0; for (unsigned i = 0; i < 8; i++) if (!(vb(dv, i) & 1)) mask |= 0x80u >> i; }
+        else if (id == 0x24) { int32_t n = (int32_t)dv; mask = n <= 0 ? 0 : n >= 8 ? 0xFF : (0xFF00u >> n) & 0xFF; }
+        else if (id == 0x06) {
+            v = 0;
+            for (unsigned i = 0; i < 8; i++) {
+                int w = (int16_t)vwd(i < 4 ? bv : dv, i & 3);
+                v = v << 8 | (unsigned)(w < 0 ? 0 : w > 255 ? 255 : w);
+            }
+        } else
+            v = (uint64_t)rgb565(bv, 0) << 48 | (uint64_t)rgb565(bv, 1) << 32 | rgb565(dv, 0) << 16 | rgb565(dv, 1);
+        if (l.kind == LOC_IMM) unimpl(x);
+        vst(x, &l, v, l.kind == LOC_D ? 0xFF : mask);
+        return;
+    }
+    default: break;
+    }
+    loc l = vea(x, A, mode, reg);
+    uint64_t a = vld(x, &l), r;
+    switch (id) {
+    case 0x08: r = a & bv; break;                     /* PAND */
+    case 0x09: r = a | bv; break;                     /* POR */
+    case 0x0a: r = a ^ bv; break;                     /* PEOR */
+    case 0x0b: r = ~a & bv; break;                    /* PANDN */
+    case 0x0c: case 0x10: case 0x12: case 0x14: case 0x16: case 0x20: case 0x22: case 0x2c: case 0x2e:
+    case 0x30: case 0x32: case 0x34: case 0x36:
+        r = lanes8(a, bv, id); break;
+    case 0x11: case 0x13: case 0x15: case 0x17: case 0x18: case 0x1a: case 0x1b: case 0x21: case 0x23:
+    case 0x2d: case 0x2f: case 0x31: case 0x33: case 0x35: case 0x37:
+        r = lanes16(a, bv, id); break;
+    case 0x19: {                                      /* PMULA: alpha-fade b, add a (2 ARGB pixels) */
+        r = 0;
+        for (unsigned px = 0; px < 2; px++) {
+            unsigned al = vb(a, 4 * px), v[3];
+            for (unsigned ch = 0; ch < 3; ch++) {
+                unsigned ac = vb(a, 4 * px + 1 + ch), bc = vb(bv, 4 * px + 1 + ch);
+                unsigned s = al == 255 ? bc : ((al * bc) >> 8) + ac;
+                v[ch] = s > 255 ? 255 : s;
+            }
+            r |= (uint64_t)(v[0] << 16 | v[1] << 8 | v[2]) << (32 - 32 * px);
+        }
+        break;
+    }
+    case 0x28: r = c2p64(a); break;                   /* C2P */
+    case 0x29: r = (a & bv) | (dv & ~bv); break;      /* BSEL */
+    case 0x38: r = bv << (a & 63); break;             /* LSLQ */
+    case 0x39: r = bv >> (a & 63); break;             /* LSRQ */
+    default: unimpl(x);
+    }
+    vw(c, d, r);
+}
 static void op_fpu(ctx *x)
 {
     qec64_cpu *c = x->c;
     unsigned op = x->op, mode = (op >> 3) & 7, reg = op & 7, type = (op >> 6) & 7;
+    if (!c->m64 && c->ac68080 && (op & 0xFE00) == 0xFE00) { op_ammx(x); return; }
+    if (!c->m64 && c->ac68080 && (op & 0xFF00) == 0xF400) return;   /* CINV, CPUSH: no caches to clear */
+    if (!c->m64 && (op & 0xFFC0) == 0xF600) {          /* MOVE16 (68040, 68060, 68080), 32-bit mode */
+        unsigned ry = op & 7, mode = (op >> 3) & 3;
+        uint64_t from, to;
+        if ((op & 0x38) == 0x20) {                          /* (Ax)+,(Ay)+ */
+            uint16_t w2 = fetch16(x);
+            if ((w2 & 0x8FFF) != 0x8000) unimpl(x);
+            unsigned rx = (w2 >> 12) & 7;
+            from = c->a[ry] & ~UINT64_C(15);
+            to = c->a[rx] & ~UINT64_C(15);
+            for (unsigned i = 0; i < 16; i += 4) wr(x, (to + i) & 0xFFFFFFFFu, 4, rd(x, (from + i) & 0xFFFFFFFFu, 4));
+            aset(x, ry, c->a[ry] + 16);
+            if (rx != ry) aset(x, rx, c->a[rx] + 16);
+            return;
+        }
+        if (op & 0x20) unimpl(x);
+        uint64_t abs = fetch32(x) & ~UINT64_C(15), an = c->a[ry] & ~UINT64_C(15);
+        /* mode 0: (Ay)+,abs; 1: abs,(Ay)+; 2: (Ay),abs; 3: abs,(Ay) */
+        from = (mode & 1) ? abs : an;
+        to = (mode & 1) ? an : abs;
+        for (unsigned i = 0; i < 16; i += 4) wr(x, (to + i) & 0xFFFFFFFFu, 4, rd(x, (from + i) & 0xFFFFFFFFu, 4));
+        if (mode < 2) aset(x, ry, c->a[ry] + 16);
+        return;
+    }
     if ((!c->m64 && !c->fpu68881) || ((op >> 9) & 7) != 1) unimpl(x);
     if (!c->m64) { op_fpu881(x); return; }
     if (type == 2 || type == 3) {                       /* FBcc.W, FBcc.L */

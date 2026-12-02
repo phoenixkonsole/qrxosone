@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* HUNK block types (dos/doshunks.h) */
 #define HUNK_UNIT 0x3E7u
@@ -39,7 +40,98 @@ typedef struct {
     qec64_cpu cpu;
     uint64_t insns;
     uint32_t ctl[5];    /* MOVEC: the 68030's SFC, DFC, CACR, CAAR, MSP (ISP is A7 here) */
+    /* the 68080's AMMX registers of each task slot (the PPC state has no room for them): the core
+     * holds those of ammx_cur; run68 swaps when another task runs */
+    struct { uint32_t dhi[8], b[8]; uint64_t e[24]; uint32_t process; } ammx[QRX_MOS_MAX_TASKS];
+    int ammx_cur;
+    /* the chip registers (CIA, custom, SAGA): RAM the heap keeps free, see chipset_tick */
+    int chipset;
+    uint64_t chip_t0, chip_last;
+    /* AddIntServer(INTB_VERTB): the program's vertical blank servers, run 50 times a second */
+    uint32_t vbl[16];
+    unsigned nvbl;
+    int in_vbl;
+    uint64_t vbl_last;
 } os3_t;
+
+/* ---- the chip registers of a (Vampire) Amiga
+ * $BF0000-$DFFFFF stays out of the heap, so that programs that touch the chips directly write
+ * into memory of their own and read sensible values back: CIA-A's port A ($BFE001) with the
+ * mouse and fire buttons up, POTGOR ($DFF016) with the right button up, the beam position
+ * (VPOSR/VHPOSR, $DFF004) and SAGA's 80 MHz clock counter ($DE0008) running with the host's
+ * clock; and the frame buffer address SAGA takes at $DFF1EC (with its mode at $DFF1F4) shown
+ * on the program's screen 50 times a second (qrx_mos_gui_saga). */
+#define CHIP_LO 0x00BF0000u
+#define CHIP_HI 0x00E00000u
+static uint64_t now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+static void chipset_init(qrx_mos_t *m, os3_t *o)
+{
+    if (m->mem_size < CHIP_HI || getenv("QRX_OS3_NOCHIPS") ||
+        qrx_mos_alloc_abs(m, CHIP_LO, CHIP_HI - CHIP_LO) != CHIP_LO)
+        return;
+    o->chipset = 1;
+    qrx_mos_wr8(m, 0xBFE001u, 0xFFu);       /* CIA-A PRA: /FIR1 /FIR0 up, no disk change */
+    qrx_mos_wr16(m, 0xDFF016u, 0xFF00u);    /* POTGOR: right buttons up */
+    o->chip_t0 = now_us();
+}
+/* the vertical blank servers (struct Interrupt: is_Data 14, is_Code 18), called as exec does:
+ * A0 the custom chips, A1 is_Data, A5 is_Code, A6 SysBase. Between two slices of the running
+ * task, on its stack, never nested; the AMMX registers are the task's again afterwards. */
+static void vbl_run(qrx_mos_t *m, os3_t *o)
+{
+    uint64_t t;
+    uint32_t dhi[8], b[8];
+    uint64_t e[24];
+    unsigned i;
+    if (!o->nvbl || o->in_vbl || m->depth)
+        return;
+    t = now_us();
+    if (t - o->vbl_last < 20000u)
+        return;
+    o->vbl_last = t;
+    o->in_vbl = 1;
+    memcpy(dhi, o->cpu.dhi, sizeof dhi);
+    memcpy(b, o->cpu.b, sizeof b);
+    memcpy(e, o->cpu.e, sizeof e);
+    for (i = 0; i < o->nvbl && !m->exited; i++) {
+        uint32_t regs[15] = { 0 }, is = o->vbl[i];
+        regs[8] = 0xDFF000u;
+        regs[9] = qrx_mos_rd32(m, is + 14u);
+        regs[13] = qrx_mos_rd32(m, is + 18u);
+        regs[14] = m->sysbase;
+        if (regs[13])
+            qrx_mos_call_68k(m, regs[13], regs);
+    }
+    memcpy(o->cpu.dhi, dhi, sizeof dhi);
+    memcpy(o->cpu.b, b, sizeof b);
+    memcpy(o->cpu.e, e, sizeof e);
+    o->in_vbl = 0;
+}
+
+static void chipset_tick(qrx_mos_t *m, os3_t *o)
+{
+    uint64_t t = now_us() - o->chip_t0;
+    uint32_t line = (uint32_t)((t % 20000u) * 313u / 20000u), fb;
+    if (!o->chipset)
+        return;
+    /* VPOSR (V8 in bit 0, LOF) and VHPOSR (V7-V0, H8-H1) */
+    qrx_mos_wr16(m, 0xDFF004u, (uint16_t)(0x8000u | (line >> 8)));
+    qrx_mos_wr16(m, 0xDFF006u, (uint16_t)((line & 0xFFu) << 8 | (uint32_t)(t % 64u) * 227u / 64u));
+    qrx_mos_wr32(m, 0xDE0008u, (uint32_t)(t * 80u));
+    if (t - o->chip_last < 20000u)
+        return;
+    o->chip_last = t;
+    fb = qrx_mos_rd32(m, 0xDFF1ECu);
+    if (fb)
+        qrx_mos_gui_saga(m, fb, qrx_mos_rd16(m, 0xDFF1F4u) & 0xFFu);
+}
+
+
 
 static uint32_t be32(const uint8_t *p)
 {
@@ -246,6 +338,17 @@ static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
     W(QRX_M68KD_CCR) = c->ccr;
     W(QRX_M68KD_PC) = (uint32_t)c->pc;
     W(QRX_M68KD_FPU) = c->fpu68881 ? 1u : 0u;
+    W(QRX_M68KD_AMMX) = c->ac68080 ? 1u : 0u;
+    if (c->ac68080) {
+        for (i = 0; i < 8; i++) {
+            W(QRX_M68KD_DHI + 4 * i) = c->dhi[i];
+            W(QRX_M68KD_B + 4 * i) = c->b[i];
+        }
+        for (i = 0; i < 24; i++) {
+            W(QRX_M68KD_E + 8 * i) = (uint32_t)(c->e[i] >> 32);
+            W(QRX_M68KD_E + 8 * i + 4) = (uint32_t)c->e[i];
+        }
+    }
     if (c->fpu68881) {
         for (i = 0; i < 8; i++) {
             uint64_t b;
@@ -282,6 +385,14 @@ static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
         c->fpcr = W(QRX_M68KD_FPCR);
         c->fpsr = W(QRX_M68KD_FPSR);
         c->fpiar = W(QRX_M68KD_FPIAR);
+    }
+    if (c->ac68080) {
+        for (i = 0; i < 8; i++) {
+            c->dhi[i] = W(QRX_M68KD_DHI + 4 * i);
+            c->b[i] = W(QRX_M68KD_B + 4 * i);
+        }
+        for (i = 0; i < 24; i++)
+            c->e[i] = (uint64_t)W(QRX_M68KD_E + 8 * i) << 32 | W(QRX_M68KD_E + 8 * i + 4);
     }
     c->instructions += W(QRX_M68KD_EXECUTED);
     c->fault_addr = W(QRX_M68KD_FAULT);
@@ -413,6 +524,7 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         reached_magic(m, s->pc);
         return QRX_PPC_FAULT;
     }
+    vbl_run(m, o);
     if (s->gpr[QRX_M68_PENDING] && s->gpr[1] == 1u) {
         /* Forbid, Permit, Disable, Enable: every register as it was (Blitz Basic relies on it) */
         s->gpr[QRX_M68_PENDING] = 0;
@@ -437,6 +549,23 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     c->fpcr = (uint32_t)(s->fpr[8] >> 32);
     c->fpsr = (uint32_t)s->fpr[8];
     c->fpiar = (uint32_t)s->fpr[9];
+    if (c->ac68080 && (o->ammx_cur != m->cur || o->ammx[m->cur].process != m->process)) {
+        /* another task: its own AMMX registers (a new task in a slot starts with zeros) */
+        int k = o->ammx_cur;
+        memcpy(o->ammx[k].dhi, c->dhi, sizeof c->dhi);
+        memcpy(o->ammx[k].b, c->b, sizeof c->b);
+        memcpy(o->ammx[k].e, c->e, sizeof c->e);
+        k = m->cur;
+        if (o->ammx[k].process != m->process) {
+            memset(&o->ammx[k], 0, sizeof o->ammx[k]);
+            o->ammx[k].process = m->process;
+        }
+        memcpy(c->dhi, o->ammx[k].dhi, sizeof c->dhi);
+        memcpy(c->b, o->ammx[k].b, sizeof c->b);
+        memcpy(c->e, o->ammx[k].e, sizeof c->e);
+        o->ammx_cur = k;
+    }
+    chipset_tick(m, o);
     before = c->instructions;
     st = cpu_run(m, c, budget ? budget : 1u);
     for (i = 0; i < 8; i++) {
@@ -548,6 +677,22 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             s->gpr[QRX_M68_PENDING] = 0;          /* the registers stay as the function leaves them */
             s->pc = s->gpr[QRX_M68_A(5)];
             m->jumped = 1;
+            *r = 0;
+            return 1;
+        }
+        case -168:     /* AddIntServer(D0 intNumber, A1 interrupt): the vertical blank ones run */
+        case -174: {   /* RemIntServer */
+            os3_t *o = (os3_t *)m->cpu68;
+            uint32_t num = s->gpr[QRX_M68_D(0)], is = s->gpr[QRX_M68_A(1)];
+            unsigned i;
+            if (num == 5u) {
+                for (i = 0; i < o->nvbl && o->vbl[i] != is; i++)
+                    ;
+                if (lvo == -168 && i == o->nvbl && o->nvbl < 16u)
+                    o->vbl[o->nvbl++] = is;
+                else if (lvo == -174 && i < o->nvbl)
+                    o->vbl[i] = o->vbl[--o->nvbl];
+            }
             *r = 0;
             return 1;
         }
@@ -702,11 +847,13 @@ int qrx_os3_init(qrx_mos_t *m)
     qec64_init(&o->cpu, m->mem, m->mem_size, 0);
     o->cpu.m64 = false;                 /* the 68040 integer instruction set, 32-bit addresses */
     o->cpu.fpu68881 = !getenv("QRX_OS3_NOFPU");   /* with a 68881/68882 (QRX_OS3_NOFPU=1: without) */
+    o->cpu.ac68080 = !getenv("QRX_OS3_NO68080");  /* with the 68080's AMMX (QRX_OS3_NO68080=1: without) */
     m->cpu68 = o;
     m->cpu68_run = run68;
     m->lib_override = lib_override;
     m->no_jit = 1;
     qrx_os3_bridge_init(m);
+    chipset_init(m, o);
     {
         /* IntuitionBase's ActiveScreen (56) and FirstScreen (60): AmigaOS 3 programs (Blitz Basic)
          * read them without LockIBase; LockIBase fills them with the Workbench's mirror */
@@ -720,8 +867,10 @@ int qrx_os3_init(qrx_mos_t *m)
             }
     }
     /* AttnFlags: a 68030 with a 68881/68882 (AFF_68881 | AFF_68882), what most programs check for;
-     * without the FPU (QRX_OS3_NOFPU=1) only the integer CPUs */
-    qrx_mos_wr16(m, m->sysbase + 296, ((os3_t *)m->cpu68)->cpu.fpu68881 ? 0x0037u : 0x0007u);
+     * without the FPU (QRX_OS3_NOFPU=1) only the integer CPUs; with the 68080 what a Vampire says:
+     * AFF_68040 | AFF_FPU40 | AFF_68080 as well (0x47F; Vampire programs and libraries check bit 10,
+     * Wazp3D's Warp3D.library AFF_68040) */
+    qrx_mos_wr16(m, m->sysbase + 296, (uint16_t)((o->cpu.fpu68881 ? 0x0037u : 0x0007u) | (o->cpu.ac68080 ? 0x0448u : 0u)));
     return 1;
 }
 

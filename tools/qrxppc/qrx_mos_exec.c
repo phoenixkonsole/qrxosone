@@ -185,6 +185,12 @@ static uint32_t f_allocmem(qrx_mos_t *m)
     return r;
 }
 
+/* AllocAbs(D0 size, A1 location) */
+static uint32_t f_allocabs(qrx_mos_t *m)
+{
+    return qrx_mos_alloc_abs(m, QRX_A(1), QRX_D(0));
+}
+
 static uint32_t f_freemem(qrx_mos_t *m)
 {
     qrx_mos_dealloc(m, QRX_A(1));
@@ -790,6 +796,27 @@ static uint32_t f_openlibrary(qrx_mos_t *m)
 static uint32_t f_oldopenlibrary(qrx_mos_t *m)
 {
     return open_lib(m, QRX_A(1), 0);
+}
+
+/* TaggedOpenLibrary(D0 tag): exec's private opener of the ROM libraries by number (Kickstart 3.x;
+ * CopyMemAIO's BenchCM and the system's own tools use it) */
+static uint32_t f_taggedopenlibrary(qrx_mos_t *m)
+{
+    static const char *const names[] = { 0, "graphics.library", "layers.library", "intuition.library",
+        "dos.library", "icon.library", "expansion.library", "utility.library", "keymap.library",
+        "gadtools.library", "workbench.library" };
+    uint32_t tag = QRX_D(0), g, r;
+    size_t n;
+    if (tag == 0 || tag >= sizeof(names) / sizeof(names[0]))
+        return 0;
+    n = strlen(names[tag]) + 1;
+    g = qrx_mos_alloc(m, (uint32_t)n, 0);
+    if (!g)
+        return 0;
+    memcpy(m->mem + g, names[tag], n);
+    r = open_lib(m, g, 0);
+    qrx_mos_dealloc(m, g);
+    return r;
 }
 
 static uint32_t f_closelibrary(qrx_mos_t *m)
@@ -2129,6 +2156,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -198, "AllocMem", f_allocmem, 0 },
     { -222, "AllocEntry", f_allocentry, 0 },
     { -228, "FreeEntry", f_freeentry, 0 },
+    { -204, "AllocAbs", f_allocabs, 0 },
     { -210, "FreeMem", f_freemem, 0 },
     { -216, "AvailMem", f_availmem, 0 },
     { -234, "Insert", f_insert, 0 },
@@ -2169,6 +2197,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -498, "OpenResource", f_openresource, 0 },
     { -516, "RawPutChar", f_rawputchar, 0 },
     { -522, "RawDoFmt", f_rawdofmt, 0 },
+    { -810, "TaggedOpenLibrary", f_taggedopenlibrary, 0 },
     { -822, "VNewRawDoFmt", f_vnewrawdofmt, 1 },
     { -924, "NewRawDoFmt", f_newrawdofmt, 1 },
     { -528, "GetCC", f_getcc, 0 },

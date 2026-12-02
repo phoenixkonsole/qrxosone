@@ -2634,6 +2634,14 @@ static uint32_t d_setprotection(qrx_mos_t *m)
     return DOSTRUE;
 }
 
+/* AddSegment, FindSegment, RemSegment: no resident list (no Resident command here); FindSegment
+ * finds nothing, so programs load their helpers from disk (DOpus4Vamp's modules) */
+static uint32_t d_nosegment(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
 static const qrx_mos_func_t dos_funcs[] = {
     { -30, "Open", d_open, 0 },
     { -36, "Close", d_close, 0 },
@@ -2719,6 +2727,9 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -612, "AssignLock", d_assignlock, 0 },
     { -738, "CompareDates", d_comparedates, 0 },
     { -744, "DateToStr", d_datetostr, 0 },
+    { -774, "AddSegment", d_nosegment, 0 },
+    { -780, "FindSegment", d_nosegment, 0 },
+    { -786, "RemSegment", d_nosegment, 0 },
     { -792, "CheckSignal", d_checksignal, 0 },
     { -798, "ReadArgs", d_readargs, 0 },
     { -804, "FindArg", d_findarg, 0 },
