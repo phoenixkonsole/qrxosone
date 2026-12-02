@@ -389,7 +389,7 @@ FN(x_lstrcatA) {
     (void)w;
     return a[0];
 }
-FN(x_FileTimeToSystemTime) { uint32_t i; for (i = 0; i < 16; i += 2) x86_wr16(C, a[1] + i, i == 0 ? 1996 : 1); (void)w; return 1; }
+FN(x_FileTimeToSystemTime) { qw_ft_to_st(w, (uint64_t)RD32(a[0]) | (uint64_t)RD32(a[0] + 4) << 32, a[1]); return 1; }
 FN(x_GetUserNameA) {
     static const char n[] = "QRX";
     uint32_t i;
