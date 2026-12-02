@@ -166,8 +166,8 @@ three; `QRX_OS3_NO68080=1` turns the 68080 off (AttnFlags then read 0x37 again).
   port reads with the buttons up, VPOSR/VHPOSR run with the host's clock (50 Hz, 313 lines), SAGA's
   clock counter ($DE0008) counts at 80 MHz. A frame buffer address written to SAGA's $DFF1EC is shown
   on the program's screen 50 times a second (`qrx_mos_gui_saga`), brought to the front with its first
-  picture: in the resolution and format of SAGA's GFXMODE ($DFF1F4; the small resolutions doubled 2x2
-  as SAGA does) with its modulo ($DFF1E6), or, as most programs leave GFXMODE 0, in the size and depth
+  picture and scaled to fill it with its aspect kept (black bars), as a Vampire's monitor shows it: in
+  the resolution and format of SAGA's GFXMODE ($DFF1F4) with its modulo ($DFF1E6), or, as most programs leave GFXMODE 0, in the size and depth
   the program asked for (OpenScreen, BestCModeIDTagList: R5G6B5 for 16 bits); programs that asked
   cybergraphics for the mode's format (SDL) in the depth they were told. The write-only registers read
   back at $DFE000. BestCModeIDTagList falls back to the nearest native mode (the native display has
