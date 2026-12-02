@@ -502,7 +502,7 @@ static uint32_t make_os4_library(qrx_mos_t *m, uint32_t init, uint32_t res, cons
         if (!mit)
             break;
         vt = TAGV(mit, 0x80000001u, 0);
-        while (vt && n < 4096 && qrx_mos_rd32(m, vt + 4u * n) != 0xFFFFFFFFu)
+        while (vt && n < 32768 && qrx_mos_rd32(m, vt + 4u * n) != 0xFFFFFFFFu)   /* AmiSSL: over 4096 */
             n++;
         idsize = TAGV(mit, 0x80000004u, 0);
         mem = qrx_mos_alloc(m, idsize + QRX_OS4_IFACE_DATA + 4u * n, MEMF_CLEAR);
@@ -640,7 +640,7 @@ static uint32_t load_os4_library(qrx_mos_t *m, qrx_os4_t *o, const char *name, u
                 math_patch(m, o, L->ifaces[i].iface);
     }
     if (m->trace)
-        qrx_mos_log(m, "loaded %s (%u interfaces) -> base %08x", path, L->nifaces, base);
+        qrx_mos_log(m, "loaded %s (%u interfaces) -> base %08x, image %08x-%08x", path, L->nifaces, base, img.image, img.image + img.image_size);
     return base;
 }
 

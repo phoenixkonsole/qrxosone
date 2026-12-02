@@ -482,6 +482,116 @@ uint32_t qrx_os4_newlib_start(qrx_mos_t *m, qrx_os4_t *o, uint32_t line, uint32_
     }
 }
 
+
+/* ------------------------------------------------------------- iconv
+ * iconv_open (offset 264, not named in the SDK's interface), iconv and iconv_close between
+ * UTF-8, ISO-8859-1/ASCII, UTF-16 and UTF-32/UCS-4/WCHAR_T (big endian unless named LE);
+ * boost::locale and SDL convert with it. A handle is 1 + a slot of the table below. */
+enum { CS_UTF8, CS_LATIN1, CS_ASCII, CS_UTF16BE, CS_UTF16LE, CS_UTF32BE, CS_UTF32LE, CS_NONE };
+static struct { int used, from, to; } ic[32];
+
+static int cs_of(const char *n)
+{
+    char u[64];
+    size_t i;
+    for (i = 0; n[i] && i + 1 < sizeof(u); i++)
+        u[i] = (char)toupper((unsigned char)n[i]);
+    u[i] = 0;
+    if (strchr(u, '/'))
+        *strchr(u, '/') = 0;                    /* "//TRANSLIT", "//IGNORE" */
+    if (!strcmp(u, "UTF-8") || !strcmp(u, "UTF8") || !u[0]) return CS_UTF8;
+    if (!strcmp(u, "ISO-8859-1") || !strcmp(u, "ISO8859-1") || !strcmp(u, "LATIN1") || !strcmp(u, "ISO_8859-1") ||
+        !strcmp(u, "CP1252") || !strcmp(u, "WINDOWS-1252")) return CS_LATIN1;
+    if (!strcmp(u, "ASCII") || !strcmp(u, "US-ASCII") || !strcmp(u, "ANSI_X3.4-1968")) return CS_ASCII;
+    if (!strcmp(u, "UTF-16") || !strcmp(u, "UTF-16BE") || !strcmp(u, "UCS-2") || !strcmp(u, "UCS-2BE") ||
+        !strcmp(u, "UTF16")) return CS_UTF16BE;
+    if (!strcmp(u, "UTF-16LE") || !strcmp(u, "UCS-2LE")) return CS_UTF16LE;
+    if (!strcmp(u, "UTF-32") || !strcmp(u, "UTF-32BE") || !strcmp(u, "UCS-4") || !strcmp(u, "UCS-4BE") ||
+        !strcmp(u, "WCHAR_T") || !strcmp(u, "UTF32")) return CS_UTF32BE;
+    if (!strcmp(u, "UTF-32LE") || !strcmp(u, "UCS-4LE")) return CS_UTF32LE;
+    return CS_NONE;
+}
+
+/* one character from p (n bytes there): its length, 0 when more bytes are needed, -1 when bad */
+static int cs_decode(int cs, const uint8_t *p, size_t n, uint32_t *c)
+{
+    switch (cs) {
+    case CS_LATIN1: case CS_ASCII:
+        if (!n) return 0;
+        *c = p[0];
+        return 1;
+    case CS_UTF16BE: case CS_UTF16LE: {
+        uint32_t a, b;
+        if (n < 2) return 0;
+        a = cs == CS_UTF16BE ? (uint32_t)(p[0] << 8 | p[1]) : (uint32_t)(p[1] << 8 | p[0]);
+        if (a >= 0xD800 && a < 0xDC00) {
+            if (n < 4) return 0;
+            b = cs == CS_UTF16BE ? (uint32_t)(p[2] << 8 | p[3]) : (uint32_t)(p[3] << 8 | p[2]);
+            *c = 0x10000 + ((a - 0xD800) << 10) + (b - 0xDC00);
+            return 4;
+        }
+        *c = a;
+        return 2;
+    }
+    case CS_UTF32BE: case CS_UTF32LE:
+        if (n < 4) return 0;
+        *c = cs == CS_UTF32BE ? (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]
+                              : (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+        return 4;
+    default: {                                  /* UTF-8 */
+        int len, i;
+        if (!n) return 0;
+        if (p[0] < 0x80) { *c = p[0]; return 1; }
+        len = p[0] >= 0xF0 ? 4 : p[0] >= 0xE0 ? 3 : p[0] >= 0xC0 ? 2 : -1;
+        if (len < 0) return -1;
+        if (n < (size_t)len) return 0;
+        *c = p[0] & (0x7F >> len);
+        for (i = 1; i < len; i++) {
+            if ((p[i] & 0xC0) != 0x80) return -1;
+            *c = *c << 6 | (p[i] & 0x3F);
+        }
+        return len;
+    }
+    }
+}
+
+/* c into p (room n): its length, 0 when there is no room, -1 when it cannot be written */
+static int cs_encode(int cs, uint32_t c, uint8_t *p, size_t n)
+{
+    switch (cs) {
+    case CS_LATIN1: case CS_ASCII:
+        if (c >= (cs == CS_ASCII ? 0x80u : 0x100u)) return -1;
+        if (!n) return 0;
+        p[0] = (uint8_t)c;
+        return 1;
+    case CS_UTF16BE: case CS_UTF16LE: {
+        uint32_t u[2];
+        int k = 1, i;
+        if (c >= 0x10000) { c -= 0x10000; u[0] = 0xD800 + (c >> 10); u[1] = 0xDC00 + (c & 0x3FF); k = 2; }
+        else u[0] = c;
+        if (n < (size_t)(2 * k)) return 0;
+        for (i = 0; i < k; i++) {
+            p[2 * i] = (uint8_t)(cs == CS_UTF16BE ? u[i] >> 8 : u[i]);
+            p[2 * i + 1] = (uint8_t)(cs == CS_UTF16BE ? u[i] : u[i] >> 8);
+        }
+        return 2 * k;
+    }
+    case CS_UTF32BE: case CS_UTF32LE:
+        if (n < 4) return 0;
+        if (cs == CS_UTF32BE) { p[0] = (uint8_t)(c >> 24); p[1] = (uint8_t)(c >> 16); p[2] = (uint8_t)(c >> 8); p[3] = (uint8_t)c; }
+        else { p[3] = (uint8_t)(c >> 24); p[2] = (uint8_t)(c >> 16); p[1] = (uint8_t)(c >> 8); p[0] = (uint8_t)c; }
+        return 4;
+    default: {
+        int len = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4, i;
+        if (n < (size_t)len) return 0;
+        if (len == 1) { p[0] = (uint8_t)c; return 1; }
+        for (i = len - 1; i > 0; i--) { p[i] = (uint8_t)(0x80 | (c & 0x3F)); c >>= 6; }
+        p[0] = (uint8_t)((0xF00u >> len) | c);
+        return len;
+    }
+    }
+}
+
 uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const char *name,
                              int *handled)
 {
@@ -503,6 +613,8 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
                 break;
             }
     }
+    if (offset == 264)
+        name = "iconv_open";                 /* not named in the SDK's interface */
     memset(&s, 0, sizeof(s));
     s.m = m;
     if (m->trace)
@@ -575,6 +687,93 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         e = getenv(a);
         return e ? guest_strdup(m, e) : 0;
     }
+    if (IS("setenv") || IS("unsetenv")) {
+        /* the host's environment, which getenv reads */
+        char v[1024];
+        qrx_mos_str(m, R(0), a, sizeof(a));
+        if (IS("unsetenv"))
+            return (uint32_t)unsetenv(a);
+        qrx_mos_str(m, R(1), v, sizeof(v));
+        return (uint32_t)setenv(a, v, (int)R(2));
+    }
+    if (IS("iconv_open")) {
+        int f, t, k;
+        qrx_mos_str(m, R(0), a, sizeof(a));
+        qrx_mos_str(m, R(1), b, sizeof(b));
+        t = cs_of(a);
+        f = cs_of(b);
+        for (k = 0; k < 32 && ic[k].used; k++)
+            ;
+        if (t == CS_NONE || f == CS_NONE || k == 32) {
+            qrx_mos_log(m, "iconv_open(\"%s\", \"%s\"): not done", a, b);
+            set_errno(m, o, EINVAL);
+            return 0xFFFFFFFFu;
+        }
+        ic[k].used = 1;
+        ic[k].from = f;
+        ic[k].to = t;
+        return (uint32_t)k + 1u;
+    }
+    if (IS("iconv_close") || IS("_iconv_close_r")) {
+        uint32_t h = IS("iconv_close") ? R(0) : R(1);
+        if (h >= 1 && h <= 32)
+            ic[h - 1].used = 0;
+        return 0;
+    }
+    if (IS("iconv") || IS("_iconv_r")) {
+        /* (cd, char **in, size_t *inleft, char **out, size_t *outleft) */
+        int sh = IS("_iconv_r");
+        uint32_t h = R(0 + sh), pin = R(1 + sh), pinl = R(2 + sh), pout = R(3 + sh), poutl = R(4 + sh);
+        uint32_t in, inl, out, outl;
+        if (h < 1 || h > 32 || !ic[h - 1].used) {
+            set_errno(m, o, EBADF);
+            return 0xFFFFFFFFu;
+        }
+        if (!pin || !qrx_mos_rd32(m, pin))       /* reset the state: none here */
+            return 0;
+        in = qrx_mos_rd32(m, pin);
+        inl = qrx_mos_rd32(m, pinl);
+        out = pout ? qrx_mos_rd32(m, pout) : 0;
+        outl = poutl ? qrx_mos_rd32(m, poutl) : 0;
+        while (inl) {
+            uint32_t c;
+            int k = cs_decode(ic[h - 1].from, m->mem + in, inl, &c), w;
+            if (k <= 0) {
+                set_errno(m, o, k == 0 ? 22 : 138);           /* newlib: EINVAL, EILSEQ */
+                break;
+            }
+            w = cs_encode(ic[h - 1].to, c, m->mem + out, outl);
+            if (w < 0)
+                w = cs_encode(ic[h - 1].to, '?', m->mem + out, outl);
+            if (w <= 0) {
+                set_errno(m, o, 7);                          /* newlib E2BIG */
+                break;
+            }
+            in += (uint32_t)k;
+            inl -= (uint32_t)k;
+            out += (uint32_t)w;
+            outl -= (uint32_t)w;
+        }
+        qrx_mos_wr32(m, pin, in);
+        qrx_mos_wr32(m, pinl, inl);
+        if (pout) qrx_mos_wr32(m, pout, out);
+        if (poutl) qrx_mos_wr32(m, poutl, outl);
+        return inl ? 0xFFFFFFFFu : 0;
+    }
+    if (IS("dup2"))                         /* the standard streams stay as they are */
+        return R(1);
+    if (IS("localeconv")) {
+        /* struct lconv of the C locale: ten strings, then the CHAR_MAX fields */
+        static uint32_t lc;
+        if (!lc && (lc = qrx_mos_perm(m, 64, 4)) != 0) {
+            uint32_t dot = qrx_mos_perm_str(m, "."), empty = qrx_mos_perm_str(m, ""), k;
+            for (k = 0; k < 10; k++)
+                qrx_mos_wr32(m, lc + 4u * k, k == 0 ? dot : empty);
+            for (k = 40; k < 64; k++)
+                qrx_mos_wr8(m, lc + k, 127);
+        }
+        return lc;
+    }
     if (IS("setlocale"))
         return qrx_mos_perm_str(m, "C");
     if (IS("time")) {
@@ -591,6 +790,41 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
     }
     if (IS("rand"))
         return (uint32_t)(rand() & 0x7FFFFFFF);
+    if (IS("srandom")) {
+        srand(R(0));
+        return 0;
+    }
+    if (IS("random"))
+        return (uint32_t)(rand() & 0x7FFFFFFF);
+    if (IS("initstate") || IS("setstate")) {
+        /* the generator keeps its own state; the previous state block given back is ours */
+        static uint32_t st;
+        uint32_t prev;
+        if (!st)
+            st = qrx_mos_perm(m, 256, 4);
+        prev = st;
+        if (IS("initstate"))
+            srand(R(0));
+        return prev;
+    }
+    if (IS("strerror")) {
+        static uint32_t buf;
+        if (!buf)
+            buf = qrx_mos_perm(m, 64, 4);
+        snprintf(a, sizeof(a), "%s", R(0) == 2 ? "No such file or directory" : R(0) == 13 ? "Permission denied" :
+                 R(0) == 12 ? "Out of memory" : R(0) == 17 ? "File exists" : R(0) == 22 ? "Invalid argument" : "Error");
+        if (buf)
+            qrx_mos_put(m, buf, a, (uint32_t)strlen(a) + 1u);
+        return buf;
+    }
+    if (IS("getpid"))
+        return 1;
+    if (IS("fcntl"))                        /* no flags to report or change */
+        return 0;
+    if (IS("rmdir")) {
+        host_path(m, R(0), a, sizeof(a));
+        return (uint32_t)rmdir(a);
+    }
     if (IS("sleep")) {
         sleep(R(0));
         return 0;
