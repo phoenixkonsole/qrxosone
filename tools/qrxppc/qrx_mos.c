@@ -2255,10 +2255,24 @@ dispatched:
             stop(m, "illegal instruction %08x at 0x%08x",
                  qrx_mos_rd32(m, pc), pc);
             break;
-        case QRX_PPC_TRAP:
-            stop(m, "trap at 0x%08x (instruction %08x)", m->ppc.cpu.srr0,
-                 qrx_mos_rd32(m, m->ppc.cpu.srr0));
+        case QRX_PPC_TRAP: {
+            /* (an assertion's abort in C++ programs: the callers say which) */
+            char bt[200] = "";
+            uint32_t sp = m->ppc.cpu.gpr[1], k;
+            size_t n = 0;
+            for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
+                uint32_t next = qrx_mos_rd32(m, sp);
+                if (!next || next <= sp || !qrx_mos_valid(m, next + 4, 4))
+                    break;
+                n += (size_t)snprintf(bt + n, sizeof(bt) - n, " %08x", qrx_mos_rd32(m, next + 4));
+                if (n >= sizeof(bt))
+                    break;
+                sp = next;
+            }
+            stop(m, "trap at 0x%08x (instruction %08x), lr 0x%08x, callers%s", m->ppc.cpu.srr0,
+                 qrx_mos_rd32(m, m->ppc.cpu.srr0), m->ppc.cpu.lr, bt);
             break;
+        }
         default:
             stop(m, "interpreter status %d at 0x%08x", (int)st, pc);
             break;
@@ -2407,6 +2421,35 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
     m->mem[m->argstr + len] = '\n';
     m->arglen = len + 1u;
     qrx_mos_wr32(m, m->process + 204, m->argstr);  /* pr_Arguments */
+    if (m->wb_start) {
+        /* started from the Workbench: no CLI, and the WBStartup message waits on pr_MsgPort, as
+         * the Workbench sends it (libnix' startup WaitPort()s for it when pr_CLI is 0).
+         * WBStartup: Message (20), sm_Process 20, sm_Segment 24, sm_NumArgs 28, sm_ToolWindow 32,
+         * sm_ArgList 36; its one WBArg (wa_Lock, wa_Name) is the program: its drawer and its name */
+        uint32_t wb = qrx_mos_alloc(m, 64, MEMF_CLEAR), arg = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+        const char *base = strrchr(m->progname, '/');
+        const char *colon = strrchr(m->progname, ':');
+        uint32_t name;
+        size_t nl;
+        if (colon && (!base || colon > base))
+            base = colon;
+        base = base ? base + 1 : m->progname;
+        nl = strlen(base);
+        name = qrx_mos_alloc(m, (uint32_t)nl + 1u, MEMF_CLEAR);
+        if (wb && arg && name) {
+            memcpy(m->mem + name, base, nl);
+            qrx_mos_wr8(m, wb + 8, 5);                          /* NT_MESSAGE */
+            qrx_mos_wr16(m, wb + 18, 40);                       /* mn_Length */
+            qrx_mos_wr32(m, wb + 20, m->process + 92);          /* sm_Process: the program's port */
+            qrx_mos_wr32(m, wb + 28, 1);
+            qrx_mos_wr32(m, wb + 36, arg);
+            qrx_mos_wr32(m, arg, qrx_mos_dos_lock_path(m, "PROGDIR:"));
+            qrx_mos_wr32(m, arg + 4, name);
+            qrx_mos_wr32(m, m->process + 172, 0);               /* pr_CLI */
+            add_tail(m, m->process + 92 + 20, wb);
+            qrx_mos_signal(m, m->process, 1u << 8);             /* SIGF_DOS */
+        }
+    }
 
     sp = (m->stack_hi - 64u) & ~15u;
     qrx_mos_wr32(m, sp, 0);

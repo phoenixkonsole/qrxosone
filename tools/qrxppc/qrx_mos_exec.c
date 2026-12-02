@@ -960,6 +960,18 @@ uint32_t qrx_mos_rawfmt(qrx_mos_t *m, uint32_t fmt, uint32_t data,
     return data;
 }
 
+/* RawPutChar(D0): the debug output (kprintf) of MorphOS programs. Quiet unless QRX_MOS_KPRINTF
+ * is set, then to stderr (Amigram writes its whole start log here). */
+static uint32_t f_rawputchar(qrx_mos_t *m)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("QRX_MOS_KPRINTF") != NULL;
+    if (on && (QRX_D(0) & 0xFFu))
+        fputc((int)(QRX_D(0) & 0xFFu), stderr);
+    return 0;
+}
+
 static uint32_t f_rawdofmt(qrx_mos_t *m)
 {
     struct fmt_buf b;
@@ -2038,6 +2050,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -474, "WaitIO", f_waitio, 0 },
     { -480, "AbortIO", f_abortio, 0 },
     { -498, "OpenResource", f_openresource, 0 },
+    { -516, "RawPutChar", f_rawputchar, 0 },
     { -522, "RawDoFmt", f_rawdofmt, 0 },
     { -822, "VNewRawDoFmt", f_vnewrawdofmt, 1 },
     { -924, "NewRawDoFmt", f_newrawdofmt, 1 },

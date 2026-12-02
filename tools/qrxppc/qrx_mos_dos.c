@@ -679,6 +679,29 @@ static uint32_t d_open(qrx_mos_t *m)
             WR32((fh << 2) + 8, 0);   /* NIL: has no handler */
         return fh;
     }
+    if (strncasecmp(name, "RANDOM:", 7) == 0) {
+        /* AmigaOS 4's random device (WebKit seeds its generator from it) */
+#ifdef __AROS__
+        /* AROS has none: 256 KB of xorshift output from the clock in a temporary file */
+        fp = tmpfile();
+        if (fp) {
+            uint64_t x = qrx_mos_now_ms() * 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)fp;
+            uint32_t k;
+            for (k = 0; k < 65536; k++) {
+                uint32_t w;
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                w = (uint32_t)(x >> 16);
+                fwrite(&w, 4, 1, fp);
+            }
+            rewind(fp);
+        }
+#else
+        fp = fopen("/dev/urandom", "rb");
+#endif
+        if (!fp)
+            return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+        return fh_new(m, fp, 0, 0);
+    }
     if (strncasecmp(name, "CON:", 4) == 0 || strncasecmp(name, "RAW:", 4) == 0)
         return m->out_fh;
     if (strncasecmp(name, "PIPE:", 5) == 0) {
@@ -759,7 +782,20 @@ static off_t f_size(qrx_mos_file_t *f)
 {
     struct stat st;
     fflush(f->fp);
-    return fstat(fileno(f->fp), &st) == 0 ? st.st_size : (off_t)-1;
+    if (fstat(fileno(f->fp), &st) != 0) {
+        f->size_ok = 0;
+        return (off_t)-1;
+    }
+    f->size = (int64_t)st.st_size;
+    f->size_ok = 1;
+    return st.st_size;
+}
+
+/* the size as last seen (writes and SetFileSize forget it); sqlite seeks for every read, and
+ * an fstat each time made BlueFox run at half speed in QRX OS One 64 */
+static off_t f_known_size(qrx_mos_file_t *f)
+{
+    return f->size_ok ? (off_t)f->size : f_size(f);
 }
 
 static off_t f_pos(qrx_mos_file_t *f)
@@ -771,6 +807,7 @@ static int f_fill(qrx_mos_file_t *f)
 {
     static const char zero[4096];
     off_t size;
+    f->size_ok = 0;                         /* (called before every write) */
     if (!f->past_set)
         return 1;
     f->past_set = 0;
@@ -791,13 +828,20 @@ static int f_fill(qrx_mos_file_t *f)
 static int f_seek(qrx_mos_file_t *f, int64_t pos, int whence, off_t *old)
 {
     off_t o = f_pos(f), target, size;
+    static int off = -1;
     if (o < 0)
         return -1;
     *old = o;
+    if (off < 0)
+        off = getenv("QRX_MOS_NOPAST") != NULL;    /* (for comparisons: the C library's seek) */
+    if (off)
+        return fseeko(f->fp, (off_t)pos, whence);
     if (whence == SEEK_END) {
         size = f_size(f);
-        if (size < 0)
-            return -1;
+        if (size < 0) {                     /* no size: the C library's seek */
+            f->past_set = 0;
+            return fseeko(f->fp, (off_t)pos, whence);
+        }
         target = size + (off_t)pos;
     } else
         target = (whence == SEEK_CUR ? o : 0) + (off_t)pos;
@@ -807,9 +851,13 @@ static int f_seek(qrx_mos_file_t *f, int64_t pos, int whence, off_t *old)
         f->past_set = 0;
         return fseeko(f->fp, target, SEEK_SET);
     }
-    size = f_size(f);
-    if (size < 0)
-        return -1;
+    size = f_known_size(f);
+    if (size >= 0 && target > size)
+        size = f_size(f);                   /* past the end? (another handle may have written) */
+    if (size < 0) {
+        f->past_set = 0;
+        return fseeko(f->fp, target, SEEK_SET);
+    }
     if (target > size) {
         if (fseeko(f->fp, 0, SEEK_END) != 0)
             return -1;
@@ -970,6 +1018,16 @@ static uint32_t d_lock(qrx_mos_t *m)
     }
     amiga_full_name(m, name, full, sizeof(full));
     return lock_new(m, host, full, QRX_D(2));
+}
+
+uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name)
+{
+    char host[QRX_MOS_PATH * 2], full[QRX_MOS_PATH];
+    struct stat st;
+    if (!host_path(m, name, host, sizeof(host)) || stat(host, &st) != 0)
+        return 0;
+    amiga_full_name(m, name, full, sizeof(full));
+    return lock_new(m, host, full, (uint32_t)-2);   /* SHARED_LOCK */
 }
 
 static uint32_t d_unlock(qrx_mos_t *m)
@@ -1686,6 +1744,7 @@ static uint32_t d_setfilesize(qrx_mos_t *m)
         fstat(fileno(f->fp), &st);
         base = (long)st.st_size;
     }
+    f->size_ok = 0;
     if (ftruncate(fileno(f->fp), base + pos) != 0)
         return (uint32_t)-1;
     if (f->past_set && f->past <= (int64_t)(base + pos)) {   /* inside the file now */
@@ -1717,6 +1776,7 @@ static uint32_t d_setfilesize64(qrx_mos_t *m)
         fstat(fileno(f->fp), &st);
         base = st.st_size;
     }
+    f->size_ok = 0;
     if (base + pos < 0 || ftruncate(fileno(f->fp), base + (off_t)pos) != 0) {
         set_err(m, errno_to_dos(errno));
         QRX_R(4) = 0xFFFFFFFFu;

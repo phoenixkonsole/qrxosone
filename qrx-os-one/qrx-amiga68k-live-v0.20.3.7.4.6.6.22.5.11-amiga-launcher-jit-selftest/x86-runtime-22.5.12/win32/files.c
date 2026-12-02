@@ -187,7 +187,12 @@ static void host_path(const char *rel, char *out, size_t max)
 {
     char cur[1200], part[256];
     const char *s = rel;
+#ifdef __AROS__
+    /* AROS: the current directory is "" ("./x" is not a path there, and "." no directory name) */
+    snprintf(cur, sizeof(cur), "%s", g_root[0] && strcmp(g_root, ".") ? g_root : "");
+#else
     snprintf(cur, sizeof(cur), "%s", g_root[0] ? g_root : ".");
+#endif
     {
         int up;
         for (up = 0; up < g_above; up++) {
@@ -208,7 +213,11 @@ static void host_path(const char *rel, char *out, size_t max)
             DIR *d;
             struct dirent *e;
             cur[cl] = 0;
+#ifdef __AROS__
+            d = opendir(cur);
+#else
             d = opendir(cl ? cur : ".");
+#endif
             if (d) {
                 while ((e = readdir(d))) if (ieq(e->d_name, part)) { snprintf(part, sizeof(part), "%s", e->d_name); break; }
                 closedir(d);
