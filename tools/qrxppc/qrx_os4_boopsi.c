@@ -640,11 +640,31 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
         if (super && mg && RD32(mg) == OM_NEW && qrx_os4_hook_depth > 0 && qrx_os4_hook_depth <= 32) {
             /* a dispatcher that sends OM_NEW with its own tags in front of the ones it got
              * (DoSuperNew): the bridge creates the object only for the message Zune sent, so
-             * that one goes on (the dispatcher's own tags, init-time frames and the like, are
-             * lost) */
+             * that one goes on; the dispatcher's own tags (up to its TAG_MORE) follow as an
+             * OM_SET of the super class (a window's root object and title, a group's frame...) */
             uint32_t g = qrx_os4_hook_msgs[qrx_os4_hook_depth - 1];
             if (g && g != mg && RD32(g) == OM_NEW) {
+                uint32_t t = RD32(mg + 4), n = 0, k, own, sm;
                 *r = mui_dispatch(m, RD32(cl + 24), ARG(2), g);
+                while (*r && t && n < 256 && qrx_mos_valid(m, t + 8u * n, 8) && RD32(t + 8u * n) != 0 &&
+                       RD32(t + 8u * n) != 2u)
+                    n++;
+                if (*r && n && (own = qrx_mos_alloc(m, 8u * n + 8u, MEMF_CLEAR)) != 0) {
+                    uint32_t j = 0;
+                    for (k = 0; k < n; k++)
+                        if (RD32(t + 8u * k) > 3u) {   /* TAG_IGNORE, TAG_SKIP and the like left out */
+                            WR32(own + 8u * j, RD32(t + 8u * k));
+                            WR32(own + 8u * j + 4u, RD32(t + 8u * k + 4u));
+                            j++;
+                        }
+                    if (j && (sm = msg2(m, OM_SET, own, 0, 0)) != 0) {
+                        mui_dispatch(m, RD32(cl + 24), *r, sm);
+                        qrx_mos_dealloc(m, sm);
+                    }
+                    if (getenv("QRX_OS4_MUIDEBUG"))
+                        qrx_mos_log(m, "MUI: DoSuperNew of class %08x: %u own tags set afterwards", cl, j);
+                    qrx_mos_dealloc(m, own);
+                }
                 if (getenv("QRX_OS4_MUIDEBUG"))
                     qrx_mos_log(m, "MUI: DoSuperNew of class %08x: Zune's OM_NEW -> %08x", cl, *r);
                 return 1;

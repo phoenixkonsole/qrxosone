@@ -649,12 +649,25 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
             o->atexit_fn[o->natexit++] = R(0);
         return 0;
     }
-    if (IS("stat") || IS("lstat")) {
+    if (IS("stat") || IS("lstat") || IS("fstat")) {
         /* newlib's struct stat on PowerPC: st_mode at 4, st_size at 16, st_mtime at 28 */
         struct stat st;
         uint32_t sb = R(1);
-        host_path(m, R(0), a, sizeof(a));
-        if (stat(a, &st) != 0 || !sb) {
+        int ok;
+        if (IS("fstat")) {
+            uint32_t i;
+            FILE *fp = NULL;
+            for (i = 0; i < QRX_OS4_MAX_FILES; i++)
+                if (o->files[i] && qrx_mos_rd16(m, o->files[i] + 14) == (uint16_t)R(0)) {
+                    fp = hostfp(m, o, o->files[i]);
+                    break;
+                }
+            ok = fp ? fstat(fileno(fp), &st) == 0 : R(0) <= 2 && fstat((int)R(0), &st) == 0;
+        } else {
+            host_path(m, R(0), a, sizeof(a));
+            ok = stat(a, &st) == 0;
+        }
+        if (!ok || !sb) {
             qrx_mos_wr32(m, o->reent, 2);              /* errno ENOENT */
             return (uint32_t)-1;
         }
