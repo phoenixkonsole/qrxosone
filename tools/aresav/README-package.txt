@@ -26,6 +26,8 @@ SYS:ARES/Signatures; libclamav checks the digital signature of every database wh
 Without a host: copy the .cvd files into SYS:ARES/Signatures by hand.
 The full databases need about 1 GB of RAM once loaded and take a while to load on the EC64:
 "Keep ready from boot" loads them once in the background and every scan starts at once.
+ARES AV checks the free memory first and does not load when there is too little (QRX OS One 64 would
+stop when its memory runs out): give the guest more RAM (QRX64_RAM=4096) for the full databases.
 
 RAR
 ---
