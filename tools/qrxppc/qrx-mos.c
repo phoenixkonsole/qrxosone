@@ -5,6 +5,7 @@
  *   --info            print the loaded image and stop
  *   --trace           log every library call to stderr
  *   --stats           print instruction and call counts at exit
+ *   --wb              start as from the Workbench (also QRX_MOS_WB=1): no CLI, a WBStartup message
  *   --heartbeat <s>   every s seconds: counts and every task's state and pc
  *   --nojit           QRX OS One 64: interpret all PPC code (no 68100EC64 JIT)
  *   --mem <MiB>       guest memory size (default 96)
@@ -50,7 +51,7 @@ void qrx_bt_anchor(void) {}
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--mem MiB] [--root dir]\n"
+            "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir]\n"
             "          [--assign NAME=dir]... <morphos-program> [arguments...]\n",
             argv0);
 }
@@ -80,7 +81,7 @@ static uint8_t *read_file(const char *path, uint32_t *size)
 int main(int argc, char **argv)
 {
     static qrx_mos_t m;
-    int info = 0, trace = 0, stats = 0, i, rc;
+    int info = 0, trace = 0, wb = 0, stats = 0, i, rc;
     uint32_t heartbeat = 0;
     int nojit = 0, jitbench = 0, mostrace_on = 0;
     const char *tracelib = NULL;
@@ -100,6 +101,8 @@ int main(int argc, char **argv)
             info = 1;
         else if (strcmp(argv[i], "--trace") == 0)
             trace = 1;
+        else if (strcmp(argv[i], "--wb") == 0)
+            wb = 1;
         else if (strcmp(argv[i], "--heartbeat") == 0 && i + 1 < argc)
             heartbeat = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--tracelib") == 0 && i + 1 < argc)
@@ -166,6 +169,7 @@ int main(int argc, char **argv)
         return 20;
     }
     m.trace = trace;
+    m.wb_start = wb || getenv("QRX_MOS_WB") != NULL;
     m.heartbeat_ms = heartbeat * 1000u;
     if (jitbench) {             /* the JIT's translation speed on this machine */
         qrx_mos_jit_bench(&m);

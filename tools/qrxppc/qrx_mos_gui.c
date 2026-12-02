@@ -3455,6 +3455,9 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -348, "SetBPen", g_setbpen, 0 },
     { -354, "SetDrMd", g_setdrmd, 0 },
     { -396, "ScrollRaster", g_scrollraster, 0 },
+    /* the guest's layers are drawn through the bridge one call at a time: nothing to lock */
+    { -432, "LockLayerRom", g_nop, 0 },
+    { -438, "UnlockLayerRom", g_nop, 0 },
     { -690, "TextExtent", g_textextent, 0 },
     { -810, "EraseRect", g_eraserect, 0 },
     { -840, "ObtainBestPenA", g_obtainbestpen, 0 },

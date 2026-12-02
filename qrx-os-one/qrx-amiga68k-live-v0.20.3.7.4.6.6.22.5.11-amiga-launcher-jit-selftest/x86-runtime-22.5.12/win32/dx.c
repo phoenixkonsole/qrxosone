@@ -428,7 +428,7 @@ static uint32_t new_surface(qwin *w, int dd, int sw, int sh, int bpp, uint32_t c
     if (i < 0) return 0;
     s = &DXO(i);
     s->sw = sw; s->sh = sh; s->bpp = bpp; s->pitch = ((sw * bpp / 8) + 3) & ~3; s->caps = caps; s->dd = dd;
-    s->mem = qw_alloc(w, (uint32_t)(s->pitch * sh) + 16u);
+    s->mem = qw_alloc_video(w, (uint32_t)(s->pitch * sh) + 16u);
     if (!s->mem) { qw_log(w, "DirectDraw: no guest memory for %dx%d surface", sw, sh); s->type = OB_FREE; return 0; }
     return (uint32_t)i + 1;
 }
@@ -1580,7 +1580,21 @@ FN(lg_QI) {
     return E_NOINTERFACE;
 }
 FN(lg_AddRef) { uint32_t r = RD32(a[0] + 4) + 1; WR32(a[0] + 4, r); return r; }
-FN(lg_Release) { uint32_t r = RD32(a[0] + 4); if (r) r--; WR32(a[0] + 4, r); return r; }
+enum { VT_D3D2 = 9, VT_D3D3, VT_D3D7, VT_DEV2, VT_DEV3, VT_DEV7, VT_VP3, VT_MAT3, VT_TEX2, VT_VB7, VT_LIGHT };
+enum { VT_D3D1 = 21, VT_DEV1, VT_EXEC, VT_MAT1, VT_TEX1 };    /* DirectX 3: execute buffers */
+FN(lg_Release) {
+    uint32_t r = RD32(a[0] + 4), vt;
+    if (r) r--;
+    WR32(a[0] + 4, r);
+    if (r) return r;
+    /* The last reference: a vertex buffer gives back its vertices and itself, a
+       texture face itself (3DMark2000 makes thousands; the guest heap ran full). Devices,
+       viewports, materials and the roots stay: other objects may still point at them. */
+    vt = RD32(a[0]);
+    if (vt == g_vt[VT_VB7]) { qw_free(w, RD32(a[0] + 8)); WR32(a[0], 0); qw_free(w, a[0]); }
+    else if (vt == g_vt[VT_TEX2] || vt == g_vt[VT_TEX1]) { WR32(a[0], 0); qw_free(w, a[0]); }
+    return 0;
+}
 FN(lg_ok) { UNUSED; return DD_OK; }
 static const uint8_t HAL_GUID[16] = { 0xE0,0x3D,0xE6,0x84,0xAA,0x46,0xCF,0x11,0x81,0x6F,0x00,0x00,0xC0,0x20,0x15,0x6E };
 static void wr_mem(qwin *w, uint32_t p, const void *d, uint32_t n) { x86_write_mem(C, p, d, n); }
@@ -1716,8 +1730,6 @@ static uint32_t lg_open_device(qwin *w, uint32_t surface, int vt)
     dev = com_new(w, vt, surface);
     return dev;
 }
-enum { VT_D3D2 = 9, VT_D3D3, VT_D3D7, VT_DEV2, VT_DEV3, VT_DEV7, VT_VP3, VT_MAT3, VT_TEX2, VT_VB7, VT_LIGHT };
-enum { VT_D3D1 = 21, VT_DEV1, VT_EXEC, VT_MAT1, VT_TEX1 };    /* DirectX 3: execute buffers */
 FN(lg_CreateDevice2) { uint32_t d = lg_open_device(w, a[2], VT_DEV2); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
 FN(lg_CreateDevice3) { uint32_t d = lg_open_device(w, a[2], VT_DEV3); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
 FN(lg_CreateDevice7) { uint32_t d = lg_open_device(w, a[2], VT_DEV7); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
