@@ -505,7 +505,9 @@ Der Weg dorthin:
    kopieren (`qrx_hg_render_target`, optional; GL und Metal kopieren weiter).
 
 Offen: Car Chase High Detail liegt bei 0,5 fps. Das Profil zeigt dort reine CPU-Last: 60 % Interpreter,
-22 % x87-FPU (die Fahrphysik). Mehr bringt hier nur ein schnellerer x86-Kern (JIT).
+22 % x87-FPU (die Fahrphysik). Der Interpreter schafft auf diesem Host 20–70 MIPS, ein Pentium III
+etwa 500; Feinarbeit an `fpu_exec` brächte höchstens 2 % und liegt unter der Messstreuung. Mehr bringt
+hier nur ein x86-JIT für den Host (der vorhandene JIT erzeugt m68k-Code).
 
 ### Performance
 
@@ -543,9 +545,9 @@ bekommen über `QRX_CHILD_SCRIPT="name=skript;…"` eigene Skripte.
 | Setup | Ergebnis |
 | --- | --- |
 | Final Reality 1.01 (InstallShield 3) | installiert vollständig |
-| 3DMark99 MAX (WinZip-Selbstentpacker + InstallShield 5) | installiert vollständig; die Dateien gleichen der Handinstallation (plus `Uninst.isu`). Neu: Entpacker für WinZip-SFX (Deflate) in `win32/ne.c` |
+| 3DMark99 MAX (WinZip-Selbstentpacker + InstallShield 5) | installiert vollständig, auch mit der Dateisperre (148 Dateien, wie vorher; `_ISDEL` wartet jetzt, bis die Engine fertig ist); die Dateien gleichen der Handinstallation (plus `Uninst.isu`). Neu: Entpacker für WinZip-SFX (Deflate) in `win32/ne.c` |
 | 3DMark2000 (InstallShield-Webpaket, IS5) | installiert vollständig bis „Setup Complete“ (Bild unten). Vorher stürzte die Engine nach der Registrierungsseite ab: `_ISDEL.EXE` hatte ihre `_WUTL951.DLL` gelöscht, während sie lief. Jetzt halten laufende Programme und geladene DLLs eine Sperre, und Löschen, Umbenennen oder Schreiben schlägt fehl wie unter Windows |
-| 3DMark2001 SE (InstallShield 6) | Setup legt `IKernel.exe` an und startet es mit `-R`; danach will es die Engine als COM-Server in einem eigenen Prozess (`CoCreateInstance` 0x80040154). Prozessübergreifendes COM gibt es noch nicht |
+| 3DMark2001 SE (InstallShield 6) | Setup legt `IKernel.exe` an und registriert es jetzt sauber als COM-Server (`-RegServer`: dafür `StringFromCLSID`, `CLSIDFromString`, `CoCreateGuid`, ein ITypeLib-Platzhalter für `LoadTypeLib`/`RegisterTypeLib` und die Standardschlüssel `HKCR\CLSID`, `Interface`, `TypeLib`). Danach will Setup.exe IKernel als Server in einem eigenen Prozess ansprechen: sechs Schnittstellen, Dutzende Methoden, und IKernel ruft über ein Objekt von Setup.exe zurück. Beide EXEs liegen fest bei 0x400000 ohne Relocations, im selben Prozess geht es also nicht. Dafür bräuchte qrx-win32 COM zwischen Prozessen (Proxies, Stubs, Rückrufe); das fehlt. Die Texturen erzeugt bis dahin `texconv-3dmark2001.c` |
 
 ![3DMark2000-Setup](screenshots/3dmark2000-qrxwin32-setup-complete.png)
 
