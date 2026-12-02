@@ -2689,7 +2689,57 @@ FN(c_CoCreateGuid) {
     return 0;
 }
 FN(c_ProgIDFromCLSID) { UNUSED; return 0x80040154u; }          /* REGDB_E_CLASSNOTREG */
+static uint32_t c_CoCreateInstance(qwin *w, uint32_t *a);
 FN(c_CoTreatAsClass) { UNUSED; return 0; }
+/* CLSIDFromProgID(progid, clsid *): HKCR\progid\CLSID */
+FN(c_CLSIDFromProgID) {
+    char p[200], key[260], val[64];
+    uint32_t k, ws, b2[2], r;
+    for (k = 0; k < sizeof(p) - 1; k++) { uint16_t ch = a[0] ? x86_rd16(C, a[0] + k * 2u) : 0; p[k] = (char)ch; if (!ch) break; }
+    p[sizeof(p) - 1] = 0;
+    snprintf(key, sizeof(key), "hkcr\\%s\\clsid", p);
+    if (!qw_reg_read_str(key, "", val, sizeof(val))) { qw_log(w, "CLSIDFromProgID(%s): not registered", p); return 0x800401F3u; }   /* CO_E_CLASSSTRING */
+    ws = qw_alloc(w, 2u * (uint32_t)strlen(val) + 2u);
+    for (k = 0; k <= strlen(val); k++) x86_wr16(C, ws + k * 2u, (uint8_t)val[k]);
+    b2[0] = ws; b2[1] = a[1];
+    r = c_CLSIDFromString(w, b2);
+    qw_free(w, ws);
+    return r;
+}
+/* streams of objects: the class ID, then what IPersistStream writes */
+FN(c_WriteClassStm) { return qw_call(w, RD32(RD32(a[0]) + 16), 4, a[0], a[1], 16, 0); }   /* IStream::Write */
+FN(c_ReadClassStm) {
+    uint32_t got = qw_alloc(w, 4), hr;
+    WR32(got, 0);
+    hr = qw_call(w, RD32(RD32(a[0]) + 12), 4, a[0], a[1], 16, got);                       /* IStream::Read */
+    if (!hr && RD32(got) != 16) hr = 0x80030026u;                                            /* STG_E_READFAULT */
+    qw_free(w, got);
+    return hr;
+}
+FN(c_OleSaveToStream) {                                        /* (IPersistStream *, IStream *) */
+    uint32_t cls = qw_alloc(w, 16), hr, b2[2];
+    if (!a[0]) { uint32_t i; for (i = 0; i < 16; i += 4) WR32(cls + i, 0); b2[0] = a[1]; b2[1] = cls; hr = c_WriteClassStm(w, b2); qw_free(w, cls); return hr; }
+    hr = qw_call(w, RD32(RD32(a[0]) + 12), 2, a[0], cls, 0, 0);                              /* IPersist::GetClassID */
+    if (!hr) { b2[0] = a[1]; b2[1] = cls; hr = c_WriteClassStm(w, b2); }
+    if (!hr) hr = qw_call(w, RD32(RD32(a[0]) + 24), 3, a[0], a[1], 1, 0);                   /* IPersistStream::Save(stm, TRUE) */
+    qw_free(w, cls);
+    return hr;
+}
+FN(c_OleLoadFromStream) {                                      /* (IStream *, riid, void **) */
+    static const uint8_t iid_ps[16] = { 0x09, 0x01, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46 };   /* IPersistStream */
+    uint32_t cls = qw_alloc(w, 16), piid = qw_alloc(w, 16), out = qw_alloc(w, 4), hr, b2[5], ps, i;
+    for (i = 0; i < 16; i++) x86_wr8(C, piid + i, iid_ps[i]);
+    WR32(a[2], 0);
+    b2[0] = a[0]; b2[1] = cls;
+    hr = c_ReadClassStm(w, b2);
+    if (!hr) { b2[0] = cls; b2[1] = 0; b2[2] = 5; b2[3] = piid; b2[4] = out; WR32(out, 0); hr = c_CoCreateInstance(w, b2); }
+    ps = hr ? 0 : RD32(out);
+    if (ps) hr = qw_call(w, RD32(RD32(ps) + 20), 2, ps, a[0], 0, 0);                        /* IPersistStream::Load */
+    if (ps && !hr) hr = qw_call(w, RD32(RD32(ps)), 3, ps, a[1], a[2], 0);
+    if (ps) qw_call(w, RD32(RD32(ps) + 8), 1, ps, 0, 0, 0);
+    qw_free(w, cls); qw_free(w, piid); qw_free(w, out);
+    return hr;
+}
 
 /* An event or mutex nobody created: not found, what a program checks for its running twin. */
 FN(c_OpenEventA) { UNUSED; w->last_error = 2; return 0; }
@@ -2920,7 +2970,61 @@ FN(c_acmNoDriver) { UNUSED; return 0x200u + 11u; /* ACMERR: not possible */ }
 FN(c_FileVersionNone) { UNUSED; return 0; }
 FN(c_GetCharWidthA) { uint32_t i; for (i = a[1]; i <= a[2] && i - a[1] < 256; i++) WR32(a[3] + (i - a[1]) * 4, 8); return 1; }
 FN(c_CharPrevA) { (void)w; return a[1] > a[0] ? a[1] - 1 : a[0]; }
-FN(c_atom_add) { static uint32_t n = 0xC100; UNUSED; return n++; }
+/* atoms: local and global share one table (one process in view) */
+static char g_atom[256][256];
+static int g_natom;
+FN(c_atom_add) {
+    char t[256];
+    int i;
+    if (a[0] < 0x10000u) return a[0];                          /* MAKEINTATOM */
+    rd_str(w, a[0], t, sizeof(t));
+    if (t[0] == '#') return (uint32_t)strtoul(t + 1, NULL, 10) & 0xFFFFu;
+    for (i = 0; i < g_natom; i++) if (!strcasecmp(g_atom[i], t)) return 0xC000u + (uint32_t)i;
+    if (g_natom >= 256) return 0;
+    snprintf(g_atom[g_natom], sizeof(g_atom[0]), "%s", t);
+    return 0xC000u + (uint32_t)g_natom++;
+}
+FN(c_atom_find) {
+    char t[256];
+    int i;
+    if (a[0] < 0x10000u) return a[0];
+    rd_str(w, a[0], t, sizeof(t));
+    for (i = 0; i < g_natom; i++) if (!strcasecmp(g_atom[i], t)) return 0xC000u + (uint32_t)i;
+    return 0;
+}
+FN(c_atom_name) {                                              /* (atom, buf, size) */
+    char t[16];
+    const char *s = t;
+    if (a[0] >= 0xC000u && a[0] - 0xC000u < (uint32_t)g_natom) s = g_atom[a[0] - 0xC000u];
+    else if (a[0] && a[0] < 0xC000u) snprintf(t, sizeof(t), "#%u", a[0]);
+    else return 0;
+    return wr_str(w, a[1], a[2], s);
+}
+FN(c_atom_delete) { UNUSED; return 0; }
+/* GetPrivateProfileSectionNamesA(buf, size, file): the [names], each 0-terminated, then 0 */
+FN(c_GetPrivateProfileSectionNamesA) {
+    FILE *f = ini_open(w, a[2]);
+    char line[512];
+    uint32_t at = 0;
+    if (!a[0] || a[1] < 2) return 0;
+    if (f) {
+        while (fgets(line, sizeof(line), f)) {
+            char *p = line, *e;
+            uint32_t n;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p != '[' || !(e = strchr(p, ']'))) continue;
+            n = (uint32_t)(e - p - 1);
+            if (at + n + 2 > a[1]) break;
+            for (uint32_t k = 0; k < n; k++) x86_wr8(C, a[0] + at + k, (uint8_t)p[1 + k]);
+            x86_wr8(C, a[0] + at + n, 0);
+            at += n + 1;
+        }
+        fclose(f);
+    }
+    x86_wr8(C, a[0] + at, 0);
+    return at;
+}
+FN(c_RegConnectRegistryA) { if (a[2]) WR32(a[2], a[1]); UNUSED; return 0; }   /* this machine */
 
 /* ================================================================ COM */
 FN(c_CoCreateInstance) {
@@ -3155,7 +3259,7 @@ const qhle qw_compat[] = {
     U("SetPropA", c_ok1, 3), U("GetPropA", c_ok0, 2), U("RemovePropA", c_ok0, 2), U("SendNotifyMessageA", c_ok1, 4), U("GetWindowWord", c_ok0, 2), U("SetWindowWord", c_ok0, 3),
     U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_ok0, 6),
     K("GetShortPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
-    K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_ok0, 1), K("GlobalGetAtomNameA", c_ok0, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
+    K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
     ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
     { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "DragFinish", 1, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
@@ -3234,7 +3338,10 @@ const qhle qw_compat[] = {
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "kernel32", "FlushInstructionCache", 3, c_ok1 }, { "ole32", "CoGetClassObject", 5, c_CoGetClassObject }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "user32", "SetWindowRgn", 3, c_ok1 }, { "advapi32", "IsValidSecurityDescriptor", 1, c_ok1 }, { "advapi32", "RegConnectRegistryA", 3, c_RegConnectRegistryA },
+    { "gdi32", "DeleteMetaFile", 1, c_ok1 }, { "gdi32", "SetMetaFileBitsEx", 2, c_ok0 }, { "ole32", "CoReleaseMarshalData", 1, c_ok0 },
+    { "ole32", "CLSIDFromProgID", 2, c_CLSIDFromProgID }, { "ole32", "WriteClassStm", 2, c_WriteClassStm }, { "ole32", "ReadClassStm", 2, c_ReadClassStm },
+    { "ole32", "OleSaveToStream", 2, c_OleSaveToStream }, { "ole32", "OleLoadFromStream", 3, c_OleLoadFromStream }, { "kernel32", "FlushInstructionCache", 3, c_ok1 }, { "ole32", "CoGetClassObject", 5, c_CoGetClassObject }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
     { "ole32", "CoGetInterfaceAndReleaseStream", 3, c_CoGetInterfaceAndReleaseStream }, { "ole32", "QrxMarshalStream::QueryInterface", 3, ms_QI },
     { "ole32", "QrxMarshalStream::AddRef", 1, ms_AddRef }, { "ole32", "QrxMarshalStream::Release", 1, ms_Release }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
     { "user32", "SetMessageQueue", 1, c_ok1 }, { "user32", "GetKeyboardLayoutList", 2, c_GetKeyboardLayoutList },
