@@ -172,9 +172,12 @@ static uint32_t f_findname(qrx_mos_t *m)
 
 /* --------------------------------------------------------------- memory */
 
+/* AllocMem(0) and AllocVec(0) give NULL, as exec does on MorphOS: programs grow arrays from a
+ * capacity of 0 and take NULL as "start with a real size" (LumiGram cleared 280 bytes into
+ * a 0-byte block and so into the objects after it) */
 static uint32_t f_allocmem(qrx_mos_t *m)
 {
-    uint32_t r = qrx_mos_alloc(m, QRX_D(0), QRX_D(1));
+    uint32_t r = QRX_D(0) ? qrx_mos_alloc(m, QRX_D(0), QRX_D(1)) : 0;
     if (!r && m->trace)
         qrx_mos_log(m, "AllocMem(%u) failed", QRX_D(0));
     return r;
@@ -186,9 +189,106 @@ static uint32_t f_freemem(qrx_mos_t *m)
     return 0;
 }
 
+/* Allocate(A0 MemHeader, D0 size) and Deallocate(A0 MemHeader, A1 block, D0 size): exec's
+ * first-fit allocator on a memory region the program manages itself (libnix' and the bebbo
+ * gcc C library's malloc keep their pools this way). MemHeader: mh_First 16, mh_Lower 20,
+ * mh_Upper 24, mh_Free 28; MemChunk: mc_Next 0, mc_Bytes 4; sizes in 8-byte units. */
+#define MH_FIRST 16u
+#define MH_FREE 28u
+static uint32_t f_allocate(qrx_mos_t *m)
+{
+    uint32_t mh = QRX_A(0), size = (QRX_D(0) + 7u) & ~7u, prev, mc, guard = 0;
+    if (!mh || !size || size > RD32(mh + MH_FREE))
+        return 0;
+    prev = mh + MH_FIRST;
+    while ((mc = RD32(prev)) != 0 && guard++ < 1000000u) {
+        uint32_t bytes = RD32(mc + 4);
+        if (bytes >= size) {
+            if (bytes == size) {
+                WR32(prev, RD32(mc));
+            } else {
+                uint32_t rest = mc + size;
+                WR32(rest, RD32(mc));
+                WR32(rest + 4, bytes - size);
+                WR32(prev, rest);
+            }
+            WR32(mh + MH_FREE, RD32(mh + MH_FREE) - size);
+            return mc;
+        }
+        prev = mc;
+    }
+    return 0;
+}
+
+static uint32_t f_deallocate(qrx_mos_t *m)
+{
+    uint32_t mh = QRX_A(0), blk = QRX_A(1) & ~7u, size, prev, next, guard = 0;
+    size = ((QRX_A(1) - blk) + QRX_D(0) + 7u) & ~7u;
+    if (!mh || !QRX_A(1) || !size)
+        return 0;
+    prev = mh + MH_FIRST;           /* the chunk list is sorted by address */
+    while ((next = RD32(prev)) != 0 && next < blk && guard++ < 1000000u)
+        prev = next;
+    /* merge with the following chunk */
+    if (next && blk + size == next) {
+        size += RD32(next + 4);
+        next = RD32(next);
+    }
+    WR32(blk, next);
+    WR32(blk + 4, size);
+    /* and with the one before (prev is a chunk unless it is the header's mh_First) */
+    if (prev != mh + MH_FIRST && prev + RD32(prev + 4) == blk) {
+        WR32(prev, next);
+        WR32(prev + 4, RD32(prev + 4) + size);
+    } else {
+        WR32(prev, blk);
+    }
+    WR32(mh + MH_FREE, RD32(mh + MH_FREE) + ((QRX_D(0) + 7u) & ~7u));
+    return 0;
+}
+
+/* AllocEntry(A0 MemList): a new MemList with every ml_ME entry allocated (meu_Reqs -> meu_Addr);
+ * on failure the failing requirements with bit 31 set. MemList: ml_NumEntries 14, ml_ME 16,
+ * 8 bytes each (meu_Reqs/meu_Addr, me_Length). FreeEntry(A0) frees them. */
+static uint32_t f_allocentry(qrx_mos_t *m)
+{
+    uint32_t ml = QRX_A(0), n = qrx_mos_rd16(m, ml + 14), i, nl;
+    nl = qrx_mos_alloc(m, 16u + 8u * n, 1u << 16);
+    if (!nl)
+        return 0x80000000u;
+    qrx_mos_wr16(m, nl + 14, (uint16_t)n);
+    for (i = 0; i < n; i++) {
+        uint32_t reqs = RD32(ml + 16 + 8 * i), len = RD32(ml + 20 + 8 * i), a = 0;
+        if (len && !(a = qrx_mos_alloc(m, len, reqs))) {
+            uint32_t k;
+            for (k = 0; k < i; k++)
+                if (RD32(nl + 16 + 8 * k))
+                    qrx_mos_dealloc(m, RD32(nl + 16 + 8 * k));
+            qrx_mos_dealloc(m, nl);
+            return reqs | 0x80000000u;
+        }
+        WR32(nl + 16 + 8 * i, a);
+        WR32(nl + 20 + 8 * i, len);
+    }
+    return nl;
+}
+
+static uint32_t f_freeentry(qrx_mos_t *m)
+{
+    uint32_t ml = QRX_A(0), n, i;
+    if (!ml)
+        return 0;
+    n = qrx_mos_rd16(m, ml + 14);
+    for (i = 0; i < n; i++)
+        if (RD32(ml + 16 + 8 * i))
+            qrx_mos_dealloc(m, RD32(ml + 16 + 8 * i));
+    qrx_mos_dealloc(m, ml);
+    return 0;
+}
+
 static uint32_t f_allocvec(qrx_mos_t *m)
 {
-    return qrx_mos_alloc(m, QRX_D(0), QRX_D(1));
+    return QRX_D(0) ? qrx_mos_alloc(m, QRX_D(0), QRX_D(1)) : 0;
 }
 
 /* AllocVecAligned(size r4, flags r5, align r6), AllocMemAligned likewise: SystemV */
@@ -471,7 +571,7 @@ static uint32_t f_wait(qrx_mos_t *m)
             break;
     }
     /* (an AmigaOS 4 program runs its main below QRXOS4's newlib start: depth 1) */
-    if (getenv("QRX_MOS_SCHEDDEBUG"))
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
         qrx_mos_log(m, "Wait(%08x) of task %d: the windows' wait (depth %d, ntasks %d)", mask, m->cur,
                     (int)m->depth, (int)m->ntasks);
     while ((m->depth == 0 || (m->ext_magic && m->depth == 1)) && qrx_mos_gui_active(m) && !m->exited) {
@@ -2011,7 +2111,11 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -126, "Enable", f_nop, 0 },
     { -132, "Forbid", f_forbid, 0 },
     { -138, "Permit", f_permit, 0 },
+    { -186, "Allocate", f_allocate, 0 },
+    { -192, "Deallocate", f_deallocate, 0 },
     { -198, "AllocMem", f_allocmem, 0 },
+    { -222, "AllocEntry", f_allocentry, 0 },
+    { -228, "FreeEntry", f_freeentry, 0 },
     { -210, "FreeMem", f_freemem, 0 },
     { -216, "AvailMem", f_availmem, 0 },
     { -234, "Insert", f_insert, 0 },

@@ -606,7 +606,7 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
         a[1] = ARG(2);
         a[2] = name[9] ? ARG(3) : qrx_os4_varargs(m);
         *r = qrx_os4_mos_call(m, "intuition.library", -636, d, a);
-        if (!*r || getenv("QRX_OS4_MUIDEBUG")) {
+        if (!*r || qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
             uint32_t k;
             qrx_mos_log(m, "MUI: NewObject(%08x \"%s\") -> %08x (from 0x%08x)", ARG(1), id, *r, m->ppc.cpu.lr);
             for (k = 0; a[2] && k < 40 && RD32(a[2] + 8u * k); k++)
@@ -618,7 +618,7 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
         uint32_t mg = name[9] ? ARG(2) : qrx_os4_varargs(m);
         if (!mui_obj(m, ARG(1)))
             return 0;
-        if (getenv("QRX_OS4_MUIDEBUG") && mg)
+        if (qrx_mos_env_on("QRX_OS4_MUIDEBUG") && mg)
             qrx_mos_log(m, "MUI: IDoMethod(%08x, %08x %08x %08x %08x) from 0x%08x", ARG(1), RD32(mg), RD32(mg + 4),
                         RD32(mg + 8), RD32(mg + 12), m->ppc.cpu.lr);
         *r = mui_dispatch(m, RD32(ARG(1) - 4u), ARG(1), mg);
@@ -644,41 +644,10 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
         uint32_t mg = lin ? qrx_os4_varargs(m) : ARG(3);
         if (!mui_class(m, cl))
             return 0;
-        if (super && mg && RD32(mg) == OM_NEW && qrx_os4_hook_depth > 0 && qrx_os4_hook_depth <= 32) {
-            /* a dispatcher that sends OM_NEW with its own tags in front of the ones it got
-             * (DoSuperNew): the bridge creates the object only for the message Zune sent, so
-             * that one goes on; the dispatcher's own tags (up to its TAG_MORE) follow as an
-             * OM_SET of the super class (a window's root object and title, a group's frame...) */
-            uint32_t g = qrx_os4_hook_msgs[qrx_os4_hook_depth - 1];
-            if (g && g != mg && RD32(g) == OM_NEW) {
-                uint32_t t = RD32(mg + 4), n = 0, k, own, sm;
-                *r = mui_dispatch(m, RD32(cl + 24), ARG(2), g);
-                while (*r && t && n < 256 && qrx_mos_valid(m, t + 8u * n, 8) && RD32(t + 8u * n) != 0 &&
-                       RD32(t + 8u * n) != 2u)
-                    n++;
-                if (*r && n && (own = qrx_mos_alloc(m, 8u * n + 8u, MEMF_CLEAR)) != 0) {
-                    uint32_t j = 0;
-                    for (k = 0; k < n; k++)
-                        if (RD32(t + 8u * k) > 3u) {   /* TAG_IGNORE, TAG_SKIP and the like left out */
-                            WR32(own + 8u * j, RD32(t + 8u * k));
-                            WR32(own + 8u * j + 4u, RD32(t + 8u * k + 4u));
-                            j++;
-                        }
-                    if (j && (sm = msg2(m, OM_SET, own, 0, 0)) != 0) {
-                        mui_dispatch(m, RD32(cl + 24), *r, sm);
-                        qrx_mos_dealloc(m, sm);
-                    }
-                    if (getenv("QRX_OS4_MUIDEBUG"))
-                        qrx_mos_log(m, "MUI: DoSuperNew of class %08x: %u own tags set afterwards", cl, j);
-                    qrx_mos_dealloc(m, own);
-                }
-                if (getenv("QRX_OS4_MUIDEBUG"))
-                    qrx_mos_log(m, "MUI: DoSuperNew of class %08x: Zune's OM_NEW -> %08x", cl, *r);
-                return 1;
-            }
-        }
+        /* a dispatcher's own OM_NEW (DoSuperNew, its tags in front of Zune's): the bridge takes it
+         * for the OM_NEW Zune sent (2be630d) */
         *r = mui_dispatch(m, super ? RD32(cl + 24) : cl, ARG(2), mg);
-        if (getenv("QRX_OS4_MUIDEBUG")) {
+        if (qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
             uint32_t mg = lin ? qrx_os4_varargs(m) : ARG(3);
             qrx_mos_log(m, "MUI: %s(cl %08x super %08x gate %d, obj %08x, msg %08x method %08x) -> %08x", name, cl,
                         RD32(cl + 24), mui_gate(m, RD32(cl + 24)), ARG(2), mg, mg ? RD32(mg) : 0, *r);
@@ -702,10 +671,10 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
         uint32_t tags = lin ? qrx_os4_varargs(m) : ARG(gad ? 4 : 2);
         if (!mui_obj(m, ARG(1)))
             return 0;
-        if (getenv("QRX_OS4_MUIDEBUG") && tags)
+        if (qrx_mos_env_on("QRX_OS4_MUIDEBUG") && tags)
             qrx_mos_log(m, "MUI: SetAttrs(%08x, %08x = %08x ...) from 0x%08x", ARG(1), RD32(tags), RD32(tags + 4),
                         m->ppc.cpu.lr);
-        if (getenv("QRX_OS4_MUIDEBUG") && tags) {
+        if (qrx_mos_env_on("QRX_OS4_MUIDEBUG") && tags) {
             uint32_t k;
             for (k = 0; k < 40 && RD32(tags + 8u * k) && RD32(tags + 8u * k) != 2u; k++)
                 mui_hookcheck(m, RD32(tags + 8u * k), RD32(tags + 8u * k + 4u));
@@ -879,7 +848,7 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         if (p[0] == 'd') d[p[1] - '0'] = v;
         else a[p[1] - '0'] = v;
     }
-    if ((slot == 4 || slot == 5) && getenv("QRX_OS4_MUIDEBUG")) {
+    if ((slot == 4 || slot == 5) && qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
         char cn[64] = "";
         uint32_t t = a[1], k;
         if (a[0])
@@ -889,7 +858,7 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
             { qrx_mos_log(m, "   pre tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u)); mui_hookcheck(m, RD32(t + 8u * k), RD32(t + 8u * k + 4u)); }
     }
     r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
-    if (slot == 21 && getenv("QRX_OS4_MUIDEBUG")) {
+    if (slot == 21 && qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
         char sn[64] = "";
         if (ARG(2))
             qrx_mos_str(m, ARG(2), sn, sizeof(sn));
@@ -907,13 +876,13 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
             if (mui_ccls[i] == RD32(ARG(1) + 24))
                 mui_ccls[i] = 0;
     }
-    if ((slot == 4 || slot == 5 || slot == 23 || slot == 24) && (!r || getenv("QRX_OS4_MUIDEBUG"))) {
+    if ((slot == 4 || slot == 5 || slot == 23 || slot == 24) && (!r || qrx_mos_env_on("QRX_OS4_MUIDEBUG"))) {
         char cn[64] = "";
         if ((slot == 4 || slot == 5) && ARG(1))
             qrx_mos_str(m, ARG(1), cn, sizeof(cn));
         qrx_mos_log(m, "MUI: %s(%s%s%u) -> %08x (from 0x%08x)", tab[slot].name, cn, cn[0] ? "" : "type ",
                     cn[0] ? 0u : ARG(1), r, m->ppc.cpu.lr);
-        if (getenv("QRX_OS4_MUIDEBUG") && (slot == 4 || slot == 5)) {
+        if (qrx_mos_env_on("QRX_OS4_MUIDEBUG") && (slot == 4 || slot == 5)) {
             uint32_t t = slot == 5 ? qrx_os4_varargs(m) : ARG(2), k;
             for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
                 { qrx_mos_log(m, "   tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u)); mui_hookcheck(m, RD32(t + 8u * k), RD32(t + 8u * k + 4u)); }

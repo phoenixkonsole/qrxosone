@@ -85,6 +85,11 @@
  * block tools/qrxppc/qrx_ppc_door.h, guest side tools/qrxppc/qrx_ppc_door.c) */
 #define QEC64_HOST_PPC          18u
 #define QEC64_FEATURE_PPC       512u
+/* Service 19 runs the 68k code of QRXOS3 (classic AmigaOS programs) on the host, on the EC64's
+ * 32-bit mode (qrx_ec64_m68kdoor.h, request block tools/qrxppc/qrx_m68k_door.h, guest side
+ * tools/qrxppc/qrx_os3.c) */
+#define QEC64_HOST_M68K         19u
+#define QEC64_FEATURE_M68K      1024u
 
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that

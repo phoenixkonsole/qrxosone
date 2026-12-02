@@ -62,6 +62,17 @@ The `-quick` targets build only the module: their full targets also pull in othe
 some of which (AROSTCP) do not build for this target yet. asl.library needs its catalog strings
 first (`workbench-libs-asl-catalogs`).
 
+### MetaMake's cache and missing targets (2026-12-02)
+
+A build from scratch with `build-linux.sh` left out `L/qrxpipe-handler` and `L/qrxhostfs-handler`:
+`mmake.cache` lacked the whole `workbench/fs` subtree after the first, parallel MetaMake runs of a fresh
+tree, MetaMake answered "Nothing known about target workbench-fs-qrxpipe" with exit code 0, and it scans a
+directory again only when the directory's time stamp changes, so later runs did not find them either.
+`mk` in `build-linux.sh` now looks for that message: it drops `mmake.cache` and runs the step again with
+one job (a full scan); a target that is still unknown then stops the build. Checked on the tree of
+2026-12-02 with its old cache: the step reports the unknown target, scans again and links
+`qrxhostfs-handler`. The `prebuilt-toolchains` archive of 2026-12-02 (5684e57) has both handlers.
+
 ## Boot on the reference machine
 
 `boot/qrxboot.c` is the boot loader for `qrx68100ec64_machine`: it relocates `core.elf` (kernel.resource,

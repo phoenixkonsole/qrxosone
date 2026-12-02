@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# QRXOS3 on the host: AmigaOS 3.x 68k programs on QRXMorphOS' HLE and the 68100EC64's 32-bit mode.
+#   tools/qrxppc/test_os3.sh [VELOX]     VELOX: the Velox executable from Aminet (comm/www/velox.lha),
+#                                        fetched through a local web server in its CLI mode
+set -Eeuo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+EC64="$HERE/../../upstream/armithlon/2.6/engine"
+W="$(mktemp -d)"
+trap 'rm -rf "$W"; [ -n "${SRV:-}" ] && kill "$SRV" 2>/dev/null || true' EXIT
+fail=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
+
+${CC:-cc} -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" -I"$EC64/include" -I"$EC64/full68k" \
+    "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c \
+    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_os3libs.c \
+    "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
+    "$HERE"/qrx_os3.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lm -o "$W/qrx-os3" 2>/dev/null
+R="$W/qrx-os3"
+
+# hello: dos.library (PutStr, Output, Write, VPrintf) and 68020 instructions (MULU.L, DIVUL.L, BFEXTU)
+out=$("$R" --stats "$HERE/os3-tests/hello" eins zwei 2>&1)
+if printf '%s\n' "$out" | grep -q "Hello from AmigaOS 3.x 68k code on QRXOS3" &&
+   printf '%s\n' "$out" | grep -q "^eins zwei" && printf '%s\n' "$out" | grep -q "loop result 0" &&
+   printf '%s\n' "$out" | grep -q "dos.library  *4 calls, 0 unimplemented"; then
+    ok "hello (68020 code, dos.library, the argument line)"
+else
+    bad "hello: $out"
+fi
+# cpu: Supervisor() to an RTE, 68020 memory indirect addressing, Alert, the DOS list
+out=$("$R" "$HERE/os3-tests/cpu" 2>&1)
+if printf '%s\n' "$out" | grep -q "super 7555 indirect Q 22222222 doslist -1 next 0" &&
+   printf '%s\n' "$out" | grep -q "Alert(0x00010000)"; then
+    ok "cpu (Supervisor/RTE, ([bd,PC]) and ([bd,PC],Xn,od), Alert, DOS list)"
+else
+    bad "cpu: $out"
+fi
+# libs: rexxsyslib (argstrings, RexxMsg), commodities (brokers, NBU_UNIQUE), lowlevel (joystick, GetKey)
+out=$("$R" "$HERE/os3-tests/libs" 2>&1)
+if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 key ff joy 30000000"; then
+    ok "libs (rexxsyslib, commodities, lowlevel)"
+else
+    bad "libs: $out"
+fi
+"$R" --info "$HERE/os3-tests/hello" | grep -q "AmigaOS HUNK executable" && ok "HUNK loader" || bad "HUNK loader"
+printf 'not a program' > "$W/junk"
+"$R" "$W/junk" >/dev/null 2>&1 && bad "non-HUNK file accepted" || ok "non-HUNK refused"
+
+if [ -n "${1:-}" ] && [ -f "$1" ]; then
+    mkdir -p "$W/www"
+    echo '<html><head><title>QRXOS3</title></head><body><h1>QRXOS3</h1></body></html>' > "$W/www/index.html"
+    port=$((20000 + RANDOM % 20000))
+    python3 -m http.server "$port" --bind 127.0.0.1 --directory "$W/www" >/dev/null 2>&1 &
+    SRV=$!
+    sleep 1
+    out=$(cd "$(dirname "$1")" && timeout 60 "$R" "$1" "http://127.0.0.1:$port/" INFO 2>&1 || true)
+    if printf '%s\n' "$out" | grep -q "status: 200"; then
+        ok "Velox fetches a page (CLI mode: bsdsocket, its own HTTP and parser)"
+    else
+        bad "Velox: $out"
+    fi
+fi
+echo "$fail failure(s)"
+[ "$fail" = 0 ]

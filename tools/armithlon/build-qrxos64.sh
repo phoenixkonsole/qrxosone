@@ -141,6 +141,9 @@ If EXISTS C:qrx-win32
 EndIf
 Echo "Mac Classic: QRX68KRun, PowerPC: QRXAppRun, Mach-O: QRXMach"
 Echo "MorphOS programs: QRXMorphOS PROGRAM [arguments]"
+If EXISTS C:QRXOS3
+  Echo "AmigaOS 3.x 68k programs: QRXOS3 PROGRAM [arguments]"
+EndIf
 Echo "OpenGL: EC64GLDemo   Power off: Shutdown"
 EOF
 if [ $GUI = 1 ]; then cat >> "$T/S/Startup-Sequence" <<'EOF'

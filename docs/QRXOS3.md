@@ -1,0 +1,158 @@
+# QRXOS3: AmigaOS 3.x 68k programs in QRX OS One 64
+
+QRXOS3 runs classic AmigaOS 3.x programs (68k HUNK executables) unchanged in QRX OS One 64,
+the 64-bit SMP AROS on the 68100EC64. No AmigaOS ROM, Kickstart or Workbench file is needed or
+used.
+
+![Velox 0.1.5 (68k) on QRXDesktop in QRX OS One 64, 4 cores, 4096 MB](screenshots/qrxos3-velox-qrxdesktop.png)
+
+The screenshot shows **Velox**, the web browser for AmigaOS 3.x written in 68k assembler
+([amiga-news.de, 30 Nov 2026](https://www.amiga-news.de/de/news/AN-2026-11-00181-DE.html),
+[GitHub](https://github.com/johansmolinski/velox), GPLv3). The binary is the unchanged release from
+Aminet (`comm/www/velox.lha`, 0.1.5; 0.1.6 was not on Aminet yet on 2 December 2026). It runs on
+QRXDesktop in QRX OS One 64 with 4 EC64 cores and 4096 MB (the kernel with RAM above 2 GB, see
+below), fetches the page with its own HTTP code through bsdsocket, lays out the HTML and CSS
+(flexbox, tables, lists), and decodes and dithers the PNG itself.
+
+## Why a layer, and why this one
+
+A 32-bit AmigaOS program cannot run natively on the 64-bit AROS: every system structure
+(`Window`, `RastPort`, `Process`, `TagItem`...) has 8-byte pointers there, and the 68100EC64 cannot
+switch between long mode and 32-bit mode at a library call (`docs/armithlon/qrx64-umstieg.md`).
+The decision of 2026-11-11 was "Classic now, native later". The Classic instance is still only an
+interface (`upstream/armithlon/2.6/engine/include/qrx_instance.h`) and is not implemented.
+
+QRXOS3 does it the way QRXMorphOS (`docs/QRXMORPHOS.md`) and QRXOS4 (`docs/QRXOS4.md`) do for PowerPC
+programs: the program gets its own 32-bit address space inside an ordinary AROS process, and only its
+code is emulated. Two existing parts fit almost as they are:
+
+- **The CPU**: the 68100EC64's own **32-bit mode**, the 68040's integer instruction set
+  (`upstream/armithlon/2.6/engine/full68k/qrx68100ec64.c`, checked against Musashi's 68040 by
+  `qrx_ec64_diff_tests`). It runs the 68020+ code of AmigaOS 3.x programs (32-bit multiply and
+  divide, bit fields, scaled indexes).
+- **The libraries**: QRXMorphOS' HLE functions already take their arguments in the 68k registers
+  (MorphOS calls its libraries with the 68k ABI), and its library jump tables are real 68k
+  `JMP` instructions into the magic window. A 68k `JSR -LVO(A6)` therefore needs no glue: it
+  arrives at the same function a MorphOS program reaches.
+
+## How it works
+
+- **Loader** (`tools/qrxppc/qrx_os3.c`): the HUNK executable (`HUNK_HEADER`, `CODE`/`DATA`/`BSS`,
+  `RELOC32`, `RELOC32SHORT`/`DREL32`, `SYMBOL`, `DEBUG`) is loaded into the guest heap as an AmigaDOS
+  seglist (size, next BPTR, hunk); `cli_Module` points at it. The program starts as an AmigaOS CLI
+  program: A0 the argument line, D0 its length, the return address and the stack size on the stack.
+- **CPU** (`qrx_os3.c`, `run68`): a `qec64_cpu` with `m64 = false` on QRXMorphOS' guest memory. Its
+  registers live in the task's `qrx_ppc_state_t` (D0-D7 in `gpr[16..23]`, A0-A7 in `gpr[24..31]`),
+  so QRXMorphOS' scheduler, signals, semaphores and task switches work unchanged. When the code
+  reaches the magic window (a library vector or a service), the registers go into the EmulHandle,
+  the return address is taken from the stack, and QRXMorphOS' dispatcher calls the HLE function;
+  D0 (and D1, A0, A1 as the function left them) go back.
+- **QRXMorphOS core** (`qrx_mos.c`): `cpu68_run` and `lib_override` hooks; a blocked 68k call is run
+  again on wake-up even with one task; 68k tasks (`CreateNewProc` with `NP_Entry` or `NP_Seglist`),
+  68k callbacks (`qrx_mos_call_68k`: hooks, `PutChProc`) and the start of the program.
+- **68k-specific calls** (`lib_override`): `StackSwap` (Velox runs its loader as a coroutine on its
+  own stack), `Supervisor` (the function runs to its `RTE`; QRXOS3 builds a 68020 format-0 frame and
+  emulates `RTE`, which the 32-bit mode does not have), `Alert` (reported; a dead-end alert stops
+  the program), `GetCC`, `SetSR`, `CacheClearU/E`, `Debug`; dos `GetVar`/`SetVar` on the system's
+  real `ENV:` (AmigaOS programs keep their settings there; QRXMorphOS maps them to host variables);
+  `LockDosList`/`AttemptLockDosList`/`NextDosEntry`/`FindDosEntry`/`UnLockDosList` with an empty list.
+- **rexxsyslib, commodities, lowlevel** (`qrx_mos_os3libs.c`, also open to MorphOS programs):
+  argstrings and RexxMsg packets in guest memory as on AmigaOS (`CreateArgstring`, `LengthArgstring`,
+  `CreateRexxMsg`, `FillRexxMsg`, `IsRexxMsg`, `CVa2i`/`CVi2a`...; no ARexx server, so a program's
+  port receives no commands); commodity brokers and objects (`CxBroker` with `NBU_UNIQUE`,
+  `ActivateCxObj`, `CreateCxObj`...; no input handler, so no commodity message arrives); lowlevel's
+  game ports (port 0 a mouse, 1-3 an idle joystick), `GetKey`/`QueryKeys` (no key down), interrupt
+  handles that are accepted but not run, `ElapsedTime` on the host clock.
+- **CPU addition** (`qrx68100ec64.c`, 32-bit mode only): the 68020 memory indirect addressing modes
+  `([bd,An,Xn],od)` and `([bd,An],Xn,od)` (also PC relative). `qrx_ec64_diff_tests` compares them
+  with Musashi's 68040 now: 0 differences, 2700 fewer cases skipped as not implemented.
+- **New in the shared HLE** (`qrx_mos_gui.c`), for AmigaOS 3 programs: graphics regions
+  (`NewRegion`, `OrRectRegion`, `AndRectRegion`, `AndRegionRegion`, `OrRegionRegion`, `ClearRegion`,
+  `DisposeRegion`), `BitMapScale`, `TextFit`, `SetSoftStyle`, `AskSoftStyle`, and a
+  **layers.library** (`NewLayerInfo`, `CreateUpfrontLayer`/`CreateBehindLayer` on a program's bitmap,
+  `DeleteLayer`, `InstallClipRegion` on a window's `WLayer` or a program's layer). Text functions
+  accept a RastPort without a bitmap (programs measure text with an `InitRastPort()` RastPort; before,
+  `TextLength` returned 0 there and every word of a line was drawn at its start).
+
+## The 68k door: board service 19
+
+In the guest, the 32-bit mode is interpreted by m68k64 code, which the EC64 runs in turn. Board
+service 19 (`tools/qrxppc/qrx_m68k_door.h`, host side
+`upstream/armithlon/2.6/engine/full68k/qrx_ec64_m68kdoor.c`) runs the same interpreter natively on the
+host, directly on the program's memory in the EC64's RAM, until the program needs the guest (the
+magic window, a fault) or the budget is spent, exactly like the PowerPC door (service 18). Each call
+has its own core state, so several cores use it at once. `QRX_EC64_M68KDOOR=0` (engine) or
+`QRX_OS3_NODOOR` (guest variable) turns it off; the engine prints `[EC64-68K] runs=... 68k=...` at
+the end. Velox ran 13.6 million 68k instructions in 11801 door calls for the page in the screenshot.
+
+The interpreter is now endian neutral (`QEC64_BE16/32/64` in `qrx68100ec64.c`): it was written for
+little endian hosts and read every word byte-swapped on the big endian EC64 itself.
+
+## RAM above 2 GB
+
+The screenshot runs on AROS 64 rebuilt from this branch with `aros-5b5fd4c-qrx-m68k64.patch` as of
+cb8ca7a and d1bbe65 (RAM above 2 GB as a second region "High Memory"; out of memory no longer
+freezes the machine). The `prebuilt-toolchains` archive (527155d) is older and does not have them.
+Boot log with `QRX64_RAM=4096`, 4 cores:
+
+```
+[EC64] 4 cores, 4096 MB, kickstart up to 0000000000319bf8
+[Kernel] High memory 0x0000000080000000 -> 0x0000000100000000
+Type     Available        In-Use       Maximum       Largest
+total   4270948688      23936400    4294885088    2147475232
+```
+
+The 68k program's own space stays 32-bit (QRXOS3 `--mem`, default 96 MB); the system around it has
+all the RAM.
+
+## Build and run
+
+```sh
+# host (Linux, macOS): HLE without windows; tests
+tools/qrxppc/test_os3.sh [path/to/Velox]       # hello (68020 code, dos), HUNK loader, Velox CLI fetch
+# QRX OS One 64 (m68k64): part of build64.sh, next to QRXMorphOS
+tools/qrxppc/build64.sh <tc/bin> <build-qrx/bin> <out>   # -> QRXOS3
+# engine with service 19, and its test
+cmake --build <engine build> --target qrx_ec64_run qrx_ec64_m68kdoor_tests
+```
+
+In QRX OS One 64 (`C:QRXOS3`, options as QRXMorphOS: `--stats`, `--trace`, `--tracelib`,
+`--heartbeat`, `--mem`):
+
+```
+If NOT EXISTS ENV:Velox
+  MakeDir ENV:Velox
+EndIf
+SetEnv Velox/Window "120 60 760 600"
+CD SYS:Apps/Velox
+C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
+```
+
+## State (2026-12-02)
+
+| Program | Result |
+| --- | --- |
+| `os3-tests/hello` (vasm, 68020) | Runs on the host and in QRX OS One 64, through the door and without it |
+| `os3-tests/libs` (vasm) | rexxsyslib, commodities (a second unique broker gets CBERR_DUP), lowlevel |
+| `os3-tests/cpu` (vasm, 68020) | Supervisor/RTE, memory indirect addressing, Alert, DOS list: on the host and in QRX OS One 64 through the door |
+| Velox 0.1.5 (Aminet), CLI mode (`URL INFO`) | Fetches a page on the host: bsdsocket, Velox's own HTTP |
+| Velox 0.1.5, GUI | Runs on QRXDesktop in QRX OS One 64: window with its gadgets, tabs, the page laid out (HTML, CSS flexbox, tables, lists), PNG decoded in its image decoder process (a second 68k process), off-screen strip layer, clip regions |
+
+Open:
+
+- **An image that finishes decoding after the page was painted is not painted** until the page is
+  painted again (in the screenshot the PNG comes from Velox's own disk cache of an earlier visit,
+  painted with the page). The decoder writes all rows and signals Velox, Velox saves the page to its
+  cache, but `GuiPaintImage` paints nothing: not found yet.
+- https: AmiSSL 6 for AmigaOS 3 is a set of 68k libraries; loading 68k libraries from `LIBS:` (the
+  way QRXMorphOS loads native MorphOS libraries) is not done yet. Velox's `velox-proxy.py` works.
+- `datatypes.library`, `rexxsyslib.library` and `amisslmaster.library` are not there (Velox runs
+  without them: its own decoders, no ARexx port).
+- No FPU in the 32-bit mode (line F is unimplemented there); `AttnFlags` say 68020/68030 without FPU.
+- Long mode still has no memory indirect addressing (its JIT does not translate it).
+- Triage of the Aminet uploads of November 2026 (session "Aminet releases compatibility checklist",
+  `docs/AMINET_2026-11-28.md`): exec `Allocate`/`Deallocate`/`AllocEntry` and the `mathieee*`
+  libraries are being done there; commodities, ReAction classes, rexxsyslib, lowlevel, xpkmaster and
+  muimaster for 68k code are open; rexxsyslib, commodities and lowlevel are there now. AmiMatters calls a library vector on a NULL base (`JSR -30(A6)`
+  with A6 = 0, reported as EmulHandle service 0xfffe2).
+- No JIT for the 32-bit mode; the door interprets at host speed.

@@ -520,6 +520,9 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
         }
         t[n].ti_Tag = tag;
         t[n].ti_Data = value_to_host(m, tag, d);
+        if (tag == QRX_MUIA_Window_PublicScreen &&
+            !qrx_mos_pubscreen_name((const char *)t[n].ti_Data))
+            t[n].ti_Tag = TAG_IGNORE;   /* "Workbench": the default public screen */
         n++;
     }
     if (t) {
