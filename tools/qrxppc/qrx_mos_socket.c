@@ -208,6 +208,8 @@ static void host_nbio(int fd)
     /* and the request as bsdsocket.library's (0x8004667E): AROS m68k64's sys/ioctl.h makes
      * FIONBIO of a long, 0x8008667E, which QRXHostSocket refuses */
     LONG one = 1;
+    if (qrx_mos_env_on("QRX_MOS_NOHOSTNBIO"))      /* (for comparisons: host sockets blocking) */
+        return;
     IoctlSocket(fd, 0x8004667EUL, (char *)&one);
 #else
     int fl = fcntl(fd, F_GETFL, 0);
@@ -691,8 +693,17 @@ static uint32_t s_waitselect(qrx_mos_t *m)
             if (A(1) && FD_ISSET(b, &w)) lw[b / 64] |= 1UL << (b % 64);
             if (A(2) && FD_ISSET(b, &e)) le[b / 64] |= 1UL << (b % 64);
         }
-        n = WaitSelect(max + 1, A(0) ? (fd_set *)lr : NULL, A(1) ? (fd_set *)lw : NULL,
-                       A(2) ? (fd_set *)le : NULL, &t0.tv, NULL);
+        {
+            unsigned long w0 = lw[0];
+            n = WaitSelect(max + 1, A(0) ? (fd_set *)lr : NULL, A(1) ? (fd_set *)lw : NULL,
+                           A(2) ? (fd_set *)le : NULL, &t0.tv, NULL);
+            if (w0 && qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
+                static unsigned nw;
+                if (nw++ % 50u == 0)
+                    qrx_mos_log(m, "WaitSelect #%u: nfds %d write in %08lx -> %d, write out %08lx", nw, max + 1,
+                                w0, n, lw[0]);
+            }
+        }
         FD_ZERO(&r);
         FD_ZERO(&w);
         FD_ZERO(&e);

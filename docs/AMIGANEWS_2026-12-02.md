@@ -8,7 +8,7 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 
 | Meldung | Programm | System | Zuständig | Stand |
 | --- | --- | --- | --- | --- |
-| 00117 | PuTTY 1.0 | OS4 | OS4 | offen |
+| 00117 | PuTTY 1.0 | OS4 | OS4 | von OS4Depot geladen, Test folgt |
 | 00120 | Pragtical 3.12.5 (Code-Editor) | OS4 (MOS) | OS4 | offen |
 | 00140/00176 | Quasar 0.9 / 0.9.2 Beta (WebKit-Browser) | OS4 | OS4 | 0.9: lädt Seiten über HTTP (docs/QRXOS4.md); 0.9.2 offen |
 | 00150 | Video Vortex 2.0 | OS4 | OS4 | läuft bis zum MUI-Royale-Fenster |
@@ -54,38 +54,38 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 
 | Paket | Beschreibung | Stand |
 | --- | --- | --- |
-| soundcraft.lha | 4.1 The SoundForge clone for OS4. | offen |
-| a1222_audioctrl.lha | 4.0 Mixer for Volume, Line-in & ... | offen |
+| soundcraft.lha | 4.1 The SoundForge clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| a1222_audioctrl.lha | 4.0 Mixer for Volume, Line-in & ... | braucht A1222-Hardware |
 | webpdt.lha | 4.1 WEBP picture datatype, built on ... | Datatype, kein Programm |
-| os4testbridge.lha | 4.1 AmigaOS 4 guest component for OS... | offen |
-| pragtical.lha | 4.1 The practical and pragmatic code... | offen |
-| filebrowser.lha | 4.1 ListBrowser subclass with an ico... | offen |
-| sftphandler.lha | 4.1 FTP and SFTP sites as folders of... | offen |
-| webdavhandler.lha | 4.1 WebDAV and Nextcloud servers as ... | offen |
+| os4testbridge.lha | 4.1 AmigaOS 4 guest component for OS... | Testkomponente, kein Anwenderprogramm |
+| pragtical.lha | 4.1 The practical and pragmatic code... | bricht mit Lua-Fehler ab (match: string expected, got nil) |
+| filebrowser.lha | 4.1 ListBrowser subclass with an ico... | Demo läuft (docs/qrxos4-desktop-filebrowser.png) |
+| sftphandler.lha | 4.1 FTP and SFTP sites as folders of... | Dateisystem-Handler (QRXOS4 lädt keine Handler) |
+| webdavhandler.lha | 4.1 WebDAV and Nextcloud servers as ... | Dateisystem-Handler (QRXOS4 lädt keine Handler) |
 | amiarcadia.lha | 4.0 Signetics-based machines emulator | läuft (Hauptfenster) |
-| mupen64plus.zip | 4.1 Nintendo 64 Emulator | offen |
-| abadiaextensum.lha | 4.1 The Abbey of Crime Extensum port... | offen |
-| sandrasgame.lha | 4.0 Rock, Paper, Scissors, game. | offen |
-| aveterna.lha | 4.0 An online game for every fan of ... | offen |
-| photocraft.lha | 4.1 The Photoshop clone for OS4. | offen |
-| cadcraft.lha | 4.1 The AutoCAD clone for OS4. | offen |
-| vectorcraft.lha | 4.1 The Illustrator clone for OS4. | offen |
+| mupen64plus.zip | 4.1 Nintendo 64 Emulator | Startfenster läuft (docs/qrxos4-desktop-mupen64plus.png); Spiel braucht Mesa (s. Craft) |
+| abadiaextensum.lha | 4.1 The Abbey of Crime Extensum port... | endet beim Start ("no task left to run", Host) |
+| sandrasgame.lha | 4.0 Rock, Paper, Scissors, game. | NULL-Zeiger beim Start (Host) |
+| aveterna.lha | 4.0 An online game for every fan of ... | meldet "not enough memory" für das Spielfenster |
+| photocraft.lha | 4.1 The Photoshop clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| cadcraft.lha | 4.1 The AutoCAD clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| vectorcraft.lha | 4.1 The Illustrator clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
 | amelinium.lha | 4.0 Web browser with JS + HTML mail ... | läuft (HTTPS-Seite) |
-| odyssey4.lha | 4.1 WebKit based browser | offen |
+| odyssey4.lha | 4.1 WebKit based browser | stürzt beim Start ab |
 | webkitty.zip | 4.1 WebKitty is a Web Browser based ... | läuft (Browserfenster) |
-| roadshow.catalog_de.lha | 4.1 Fixed german roadshow.catalog | offen |
-| solidcraft.lha | 4.1 The SolidWorks clone for OS4. | offen |
-| designcraft.lha | 4.1 The InDesign clone for OS4. | offen |
-| pdfcraft.lha | 4.1 The Acrobat clone for OS4. | offen |
-| deckcraft.lha | 4.1 The PowerPoint clone for OS4. | offen |
-| gridcraft.lha | 4.1 The Excel clone for OS4. | offen |
-| wordcraft.lha | 4.1 The Word clone for OS4. | offen |
-| afa-viewer.lha | 4.1 Browse AmigaFuture Archive-DVD | offen |
-| arcedit.lha | 4.1 Edit archives (LHA, ZIP, LZX, TA... | offen |
-| extraversion.lha | 4.1 Finds the extra (non-Amiga) vers... | offen |
-| edgesnap.lha | 4.0 Tile windows by dragging them to... | offen |
-| effectcraft.lha | 4.1 The AfterEffects clone for OS4 | offen |
-| v-mplayer.lha | 4.1 Modern Mediaplayer with ReAction... | offen |
+| roadshow.catalog_de.lha | 4.1 Fixed german roadshow.catalog | Katalog, kein Programm |
+| solidcraft.lha | 4.1 The SolidWorks clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| designcraft.lha | 4.1 The InDesign clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| pdfcraft.lha | 4.1 The Acrobat clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| deckcraft.lha | 4.1 The PowerPoint clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| gridcraft.lha | 4.1 The Excel clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| wordcraft.lha | 4.1 The Word clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| afa-viewer.lha | 4.1 Browse AmigaFuture Archive-DVD | läuft (docs/qrxos4-desktop-afaviewer.png) |
+| arcedit.lha | 4.1 Edit archives (LHA, ZIP, LZX, TA... | CLI-Programm startet (braucht Argumente) |
+| extraversion.lha | 4.1 Finds the extra (non-Amiga) vers... | Shell-Werkzeug |
+| edgesnap.lha | 4.0 Tile windows by dragging them to... | läuft als Hintergrundprogramm (kein Fenster) |
+| effectcraft.lha | 4.1 The AfterEffects clone for OS4 | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| v-mplayer.lha | 4.1 Modern Mediaplayer with ReAction... | unbekannter Befehl 7c7f189e (Host) |
 
 ## Aminet-Uploads bis 21.11.2026 (AN-2026-11-00135), zuständig Aminet (OS4-Pakete darin: OS4)
 
