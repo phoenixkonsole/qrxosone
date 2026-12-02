@@ -155,7 +155,12 @@ fresh:
                 goto got;
             }
         }
-        if (w->verbose) { static int k; if (k++ < 20) qw_log(w, "heap: %u bytes do not fit (top %08x, limit %08x)", n, w->heap_top, w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT); }
+        if (w->verbose) {
+            extern uint32_t qw_cur_thunk;
+            static int k;
+            if (k++ < 20) qw_log(w, "heap: %u bytes do not fit (top %08x, limit %08x) in %s, called from %08x", n, w->heap_top, w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT,
+                                 qw_cur_thunk < (uint32_t)w->nthunk ? w->thunk_name[qw_cur_thunk] : "?", x86_rd32(&w->cpu, w->cpu.r[X86_ESP]));
+        }
         return 0;
     }
     a = w->heap_top;

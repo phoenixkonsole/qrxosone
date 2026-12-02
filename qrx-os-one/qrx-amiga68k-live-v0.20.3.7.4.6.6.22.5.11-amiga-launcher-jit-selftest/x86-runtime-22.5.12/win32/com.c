@@ -1005,10 +1005,12 @@ static uint32_t prx_call(qwin *w, uint32_t *a)
         if (!call_remote(w, g_prx[p].fd, M_QI, &req, &rep)) { free(req.d); free(rep.d); WR32(a[2], 0); return 0x80004002u; }
         hr = cb_g32(&rep);
         t2 = tlb_find(iid);
+        if (w->verbose) { char t[40]; guid_text(iid, t); qw_log(w, "COM: QueryInterface(object %u, %s) = %08x", g_prx[p].remote, t, hr); }
         if (!hr) {
             uint8_t tag = cb_g8(&rep);
             uint32_t id = cb_g32(&rep);
             WR32(a[2], tag ? proxy_new(w, id, t2 == -1 ? -1003 : t2) : 0);
+            if (!RD32(a[2])) hr = 0x80004002u;
         } else WR32(a[2], 0);
         free(req.d); free(rep.d);
         return hr;
@@ -1126,8 +1128,11 @@ static void serve_one(qwin *w, int fd, uint32_t kind, cbuf *in)
             args[0] = ptr; args[1] = piid; args[2] = out;
             hr = x86_call(C, RD32(RD32(ptr)), 3, args, &ok);
         }
+        if (!hr && !RD32(out)) hr = 0x80004002u;                     /* S_OK without an object: not usable */
+        if (!hr && !exp_add(RD32(out), iid)) hr = 0x8007000Eu;
         cb_u32(&rep, hr);
         if (!hr && RD32(out)) { cb_u8(&rep, 1); cb_u32(&rep, exp_add(RD32(out), iid)); } else { cb_u8(&rep, 0); cb_u32(&rep, 0); }
+        if (w->verbose) { char t[40]; guid_text(iid, t); qw_log(w, "COM: served QueryInterface(object %u, %s) = %08x", id, t, hr); }
         qw_free(w, out); qw_free(w, piid);
     } else if (kind == M_CALL) {
         uint32_t id = cb_g32(in), slot, ptr, args[CM_PARAMS * 4 + 1], hr, tmp[CM_PARAMS];
