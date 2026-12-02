@@ -1,0 +1,531 @@
+/*
+ * QRXOS3 - classic AmigaOS 3.x 68k programs in QRX OS One 64 (see qrx_os3.h, docs/QRXOS3.md).
+ */
+#include "qrx_os3.h"
+#include "qrx68100ec64.h"
+#include "qrx_m68k_door.h"
+
+#ifdef __AROS__
+#include <proto/dos.h>
+#endif
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* HUNK block types (dos/doshunks.h) */
+#define HUNK_UNIT 0x3E7u
+#define HUNK_NAME 0x3E8u
+#define HUNK_CODE 0x3E9u
+#define HUNK_DATA 0x3EAu
+#define HUNK_BSS 0x3EBu
+#define HUNK_RELOC32 0x3ECu
+#define HUNK_RELOC16 0x3EDu
+#define HUNK_RELOC8 0x3EEu
+#define HUNK_EXT 0x3EFu
+#define HUNK_SYMBOL 0x3F0u
+#define HUNK_DEBUG 0x3F1u
+#define HUNK_END 0x3F2u
+#define HUNK_HEADER 0x3F3u
+#define HUNK_OVERLAY 0x3F5u
+#define HUNK_BREAK 0x3F6u
+#define HUNK_DREL32 0x3F7u
+#define HUNK_RELOC32SHORT 0x3FCu
+#define HUNK_RELRELOC32 0x3FDu
+
+#define MAX_HUNKS 256u
+
+typedef struct {
+    qec64_cpu cpu;
+    uint64_t insns;
+} os3_t;
+
+static uint32_t be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static qrx_mos_status_t fail(qrx_mos_t *m, qrx_mos_status_t st, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m->error, sizeof(m->error), fmt, ap);
+    va_end(ap);
+    return st;
+}
+
+/* ------------------------------------------------------------- HUNK loader */
+
+qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uint32_t *seglist)
+{
+    uint32_t pos = 0, n, first, last, nh, i, cur = 0;
+    uint32_t base[MAX_HUNKS] = { 0 }, len[MAX_HUNKS] = { 0 };
+#define NEED(k) do { if (pos + (k) > size) return fail(m, QRX_MOS_ERR_FORMAT, "HUNK file ends early at %u", pos); } while (0)
+#define LONG() (pos += 4, be32(d + pos - 4))
+
+    NEED(8);
+    if (LONG() != HUNK_HEADER)
+        return fail(m, QRX_MOS_ERR_FORMAT, "not an AmigaOS executable (no HUNK_HEADER)");
+    while ((n = LONG()) != 0) {            /* resident library names */
+        NEED(n * 4u + 4u);
+        pos += n * 4u;
+    }
+    NEED(12);
+    (void)LONG();                          /* table size */
+    first = LONG();
+    last = LONG();
+    if (last < first || last - first + 1u > MAX_HUNKS)
+        return fail(m, QRX_MOS_ERR_FORMAT, "%u hunks", last - first + 1u);
+    nh = last - first + 1u;
+    for (i = 0; i < nh; i++) {
+        uint32_t s, longs, blk;
+        NEED(4);
+        s = LONG();
+        if ((s & 0xC0000000u) == 0xC0000000u) {   /* an extra word with the memory flags */
+            NEED(4);
+            pos += 4;
+        }
+        longs = s & 0x3FFFFFFFu;
+        len[i] = longs * 4u;
+        /* a segment: its allocation size, the next segment's BPTR, then the hunk */
+        blk = qrx_mos_alloc(m, len[i] + 8u, 1u << 16);    /* MEMF_CLEAR (BSS) */
+        if (!blk)
+            return fail(m, QRX_MOS_ERR_MEMORY, "no memory for hunk %u (%u bytes)", i, len[i]);
+        qrx_mos_wr32(m, blk, len[i] + 8u);
+        base[i] = blk + 8u;
+        if (i)
+            qrx_mos_wr32(m, base[i - 1] - 4u, (base[i] - 4u) >> 2);
+    }
+    while (pos + 4u <= size && cur < nh) {
+        uint32_t type = LONG() & 0x3FFFFFFFu;
+        switch (type) {
+        case HUNK_CODE:
+        case HUNK_DATA:
+            NEED(4);
+            n = LONG() & 0x3FFFFFFFu;
+            NEED(n * 4u);
+            if (n * 4u > len[cur])
+                return fail(m, QRX_MOS_ERR_FORMAT, "hunk %u: %u bytes in %u", cur, n * 4u, len[cur]);
+            qrx_mos_put(m, base[cur], d + pos, n * 4u);
+            pos += n * 4u;
+            break;
+        case HUNK_BSS:
+            NEED(4);
+            (void)LONG();
+            break;
+        case HUNK_RELOC32:
+        case HUNK_RELRELOC32:
+            for (;;) {
+                uint32_t cnt, h;
+                NEED(4);
+                cnt = LONG();
+                if (!cnt)
+                    break;
+                NEED(4 + cnt * 4u);
+                h = LONG();
+                if (h >= nh)
+                    return fail(m, QRX_MOS_ERR_RELOC, "relocation to hunk %u of %u", h, nh);
+                while (cnt--) {
+                    uint32_t off = LONG(), a = base[cur] + off;
+                    if (off + 4u > len[cur])
+                        return fail(m, QRX_MOS_ERR_RELOC, "relocation at %u outside hunk %u", off, cur);
+                    if (type == HUNK_RELOC32)
+                        qrx_mos_wr32(m, a, qrx_mos_rd32(m, a) + base[h]);
+                    else
+                        qrx_mos_wr32(m, a, qrx_mos_rd32(m, a) + base[h] - a);
+                }
+            }
+            break;
+        case HUNK_RELOC32SHORT:
+        case HUNK_DREL32: {                /* (as V37+ LoadSeg reads it in executables) */
+            uint32_t words = 0;
+            for (;;) {
+                uint32_t cnt, h;
+                NEED(2);
+                cnt = (uint32_t)d[pos] << 8 | d[pos + 1];
+                pos += 2;
+                words++;
+                if (!cnt)
+                    break;
+                NEED(2 + cnt * 2u);
+                h = (uint32_t)d[pos] << 8 | d[pos + 1];
+                pos += 2;
+                words++;
+                if (h >= nh)
+                    return fail(m, QRX_MOS_ERR_RELOC, "relocation to hunk %u of %u", h, nh);
+                while (cnt--) {
+                    uint32_t off = (uint32_t)d[pos] << 8 | d[pos + 1], a = base[cur] + off;
+                    pos += 2;
+                    words++;
+                    if (off + 4u > len[cur])
+                        return fail(m, QRX_MOS_ERR_RELOC, "relocation at %u outside hunk %u", off, cur);
+                    qrx_mos_wr32(m, a, qrx_mos_rd32(m, a) + base[h]);
+                }
+            }
+            if (words & 1u)
+                pos += 2;                  /* padded to a long */
+            break;
+        }
+        case HUNK_SYMBOL:
+            for (;;) {
+                NEED(4);
+                n = LONG();
+                if (!n)
+                    break;
+                NEED(n * 4u + 4u);
+                pos += n * 4u + 4u;
+            }
+            break;
+        case HUNK_DEBUG:
+        case HUNK_NAME:
+            NEED(4);
+            n = LONG();
+            NEED(n * 4u);
+            pos += n * 4u;
+            break;
+        case HUNK_END:
+            cur++;
+            break;
+        case HUNK_BREAK:
+            cur = nh;
+            break;
+        default:
+            return fail(m, QRX_MOS_ERR_FORMAT, "HUNK block 0x%x at %u is not supported", type, pos - 4u);
+        }
+    }
+    m->entry = base[0];
+    m->nsec = 0;
+    for (i = 0; i < nh && i < QRX_MOS_MAX_SECTIONS; i++) {
+        m->sec[i].base = base[i];
+        m->sec[i].size = len[i];
+        snprintf(m->sec[i].name, sizeof(m->sec[i].name), "hunk %u", i);
+        m->nsec++;
+    }
+    m->has_abox = 1;
+    if (seglist)
+        *seglist = (base[0] - 4u) >> 2;
+    return QRX_MOS_OK;
+#undef NEED
+#undef LONG
+}
+
+/* -------------------------------------------------------------- the CPU */
+
+#if defined(__AROS__) && defined(__m68k64__)
+/* QRX OS One 64: board service 19 runs the 68k code on the host (qrx_m68k_door.h) */
+#define BOARD_Q(off) (*(volatile uint64_t *)(0xFFFFFFFF00000000UL + (off)))
+#define BOARD_L(off) (*(volatile uint32_t *)(0xFFFFFFFF00000000UL + (off)))
+#define BOARD_MAGIC 0x5152584543363442ULL      /* "QRXEC64B" at the board's offset 0 */
+#define HOST_CALL 0x0400u
+#define HOST_FEATURES 0x0408u
+
+static int door_state;                          /* 0 not asked, 1 there, -1 not there */
+
+static int door_there(void)
+{
+    if (!door_state)
+        door_state = !getenv("QRX_OS3_NODOOR") && BOARD_Q(0) == BOARD_MAGIC &&
+                     (BOARD_L(HOST_FEATURES) & QRX_M68K_DOOR_FEATURE) ? 1 : -1;
+    return door_state > 0;
+}
+
+/* qec64_run through the door; returns -1 when the host refused (then here) */
+static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
+{
+    static uint8_t req[QRX_M68KD_SIZE] __attribute__((aligned(8)));
+    uint64_t mem = (uint64_t)(uintptr_t)m->mem;
+    unsigned i;
+#define W(off) (*(volatile uint32_t *)(req + (off)))
+    W(QRX_M68KD_SERVICE) = QRX_M68K_DOOR_SERVICE;
+    W(QRX_M68KD_OP) = QRX_M68K_DOOR_OP_RUN;
+    W(QRX_M68KD_MEM) = (uint32_t)(mem >> 32);
+    W(QRX_M68KD_MEM + 4) = (uint32_t)mem;
+    W(QRX_M68KD_MEMSIZE) = m->mem_size;
+    W(QRX_M68KD_MAX) = (uint32_t)max;
+    W(QRX_M68KD_CCR) = c->ccr;
+    W(QRX_M68KD_PC) = (uint32_t)c->pc;
+    for (i = 0; i < 8; i++) {
+        W(QRX_M68KD_D + 4 * i) = (uint32_t)c->d[i];
+        W(QRX_M68KD_A + 4 * i) = (uint32_t)c->a[i];
+    }
+    __asm__ volatile("" ::: "memory");
+    BOARD_Q(HOST_CALL) = (uint64_t)(uintptr_t)req;
+    __asm__ volatile("" ::: "memory");
+    if (W(QRX_M68KD_STATUS) == 0xFFFFFFFFu) {
+        door_state = -1;
+        return -1;
+    }
+    for (i = 0; i < 8; i++) {
+        c->d[i] = W(QRX_M68KD_D + 4 * i);
+        c->a[i] = W(QRX_M68KD_A + 4 * i);
+    }
+    c->pc = W(QRX_M68KD_PC);
+    c->ccr = (uint8_t)W(QRX_M68KD_CCR);
+    c->instructions += W(QRX_M68KD_EXECUTED);
+    c->fault_addr = W(QRX_M68KD_FAULT);
+    c->fault_pc = W(QRX_M68KD_FAULTPC);
+    c->trap_number = W(QRX_M68KD_TRAPNO);
+    c->status = (enum qec64_status)W(QRX_M68KD_STATUS);
+    return (int)c->status;
+#undef W
+}
+
+static enum qec64_status cpu_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
+{
+    if (door_there()) {
+        int st = door_run(m, c, max);
+        if (st >= 0)
+            return (enum qec64_status)st;
+    }
+    return qec64_run(c, max);
+}
+#else
+static enum qec64_status cpu_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
+{
+    (void)m;
+    return qec64_run(c, max);
+}
+#endif
+
+/* the registers of a library call into the EmulHandle, where QRXMorphOS' functions read them */
+static void regs_to_emul(qrx_mos_t *m)
+{
+    uint32_t i;
+    for (i = 0; i < 16; i++)
+        qrx_mos_wr32(m, m->emul + i * 4u, m->ppc.cpu.gpr[QRX_M68_D(0) + i]);
+}
+
+/* the 68k code reached a library vector or a service in the magic window */
+static void reached_magic(qrx_mos_t *m, uint32_t pc)
+{
+    qrx_ppc_state_t *s = &m->ppc.cpu;
+    s->pc = pc;
+    m->ppc.fault_addr = pc;
+    if (pc >= QRX_MOS_MAGIC_SVC) {
+        s->gpr[3] = s->gpr[QRX_M68_D(0)];           /* the result of a task or a callback */
+        return;
+    }
+    if (!s->gpr[QRX_M68_PENDING]) {
+        /* JSR -LVO(A6) left its return address on the stack */
+        s->lr = qrx_mos_rd32(m, s->gpr[QRX_M68_A(7)]);
+        s->gpr[QRX_M68_A(7)] += 4u;
+        s->gpr[QRX_M68_PENDING] = 1;
+    }
+    regs_to_emul(m);
+}
+
+static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
+{
+    os3_t *o = (os3_t *)m->cpu68;
+    qec64_cpu *c = &o->cpu;
+    qrx_ppc_state_t *s = &m->ppc.cpu;
+    enum qec64_status st;
+    uint64_t before;
+    uint32_t i;
+
+    m->ppc.insns = 0;
+    if (s->pc >= QRX_MOS_MAGIC_BASE) {    /* a blocked call runs again */
+        reached_magic(m, s->pc);
+        return QRX_PPC_FAULT;
+    }
+    if (s->gpr[QRX_M68_PENDING]) {
+        /* a library call returned: D0 is its result; D1, A0 and A1 as the function left them */
+        s->gpr[QRX_M68_PENDING] = 0;
+        s->gpr[QRX_M68_D(0)] = s->gpr[3];
+        s->gpr[QRX_M68_D(1)] = qrx_mos_rd32(m, m->emul + QRX_MOS_EH_D(1));
+        s->gpr[QRX_M68_A(0)] = qrx_mos_rd32(m, m->emul + QRX_MOS_EH_A(0));
+        s->gpr[QRX_M68_A(1)] = qrx_mos_rd32(m, m->emul + QRX_MOS_EH_A(1));
+    }
+    for (i = 0; i < 8; i++) {
+        c->d[i] = s->gpr[QRX_M68_D(i)];
+        c->a[i] = s->gpr[QRX_M68_A(i)];
+    }
+    c->pc = s->pc;
+    c->ccr = (uint8_t)s->cr;
+    before = c->instructions;
+    st = cpu_run(m, c, budget ? budget : 1u);
+    for (i = 0; i < 8; i++) {
+        s->gpr[QRX_M68_D(i)] = (uint32_t)c->d[i];
+        s->gpr[QRX_M68_A(i)] = (uint32_t)c->a[i];
+    }
+    s->pc = (uint32_t)c->pc;
+    s->cr = c->ccr;
+    m->ppc.insns = (uint32_t)(c->instructions - before);
+    o->insns += m->ppc.insns;
+    switch (st) {
+    case QEC64_RUNNING:
+        return QRX_PPC_OK;
+    case QEC64_BUS_FAULT:
+        if (c->fault_addr >= QRX_MOS_MAGIC_BASE && c->fault_addr <= 0xFFFFFFFFu &&
+            (uint32_t)c->fault_pc == (uint32_t)c->fault_addr) {
+            reached_magic(m, (uint32_t)c->fault_addr);
+            return QRX_PPC_FAULT;
+        }
+        qrx_mos_stop(m, "68k: bus fault at 0x%08x, pc 0x%08x (D0 %08x A0 %08x A1 %08x A7 %08x)",
+                     (uint32_t)c->fault_addr, (uint32_t)c->fault_pc, (uint32_t)c->d[0],
+                     (uint32_t)c->a[0], (uint32_t)c->a[1], (uint32_t)c->a[7]);
+        return QRX_PPC_OK;
+    case QEC64_UNIMPLEMENTED:
+        if (qrx_mos_rd16(m, (uint32_t)c->fault_pc) == 0x4E73u) {
+            /* RTE (the 32-bit mode has no exception frames of its own): a 68020 frame that
+             * Supervisor() or a trap built, SR, PC and the format word (format 0: 8 bytes,
+             * format 2: 12) */
+            uint32_t sp = s->gpr[QRX_M68_A(7)], fv = qrx_mos_rd16(m, sp + 6u);
+            s->cr = qrx_mos_rd16(m, sp) & 0x1Fu;
+            s->pc = qrx_mos_rd32(m, sp + 2u);
+            s->gpr[QRX_M68_A(7)] = sp + ((fv >> 12) == 2 ? 12u : 8u);
+            return QRX_PPC_OK;
+        }
+        qrx_mos_stop(m, "68k: instruction %04x %04x at 0x%08x is not supported",
+                     qrx_mos_rd16(m, (uint32_t)c->fault_pc), qrx_mos_rd16(m, (uint32_t)c->fault_pc + 2u),
+                     (uint32_t)c->fault_pc);
+        return QRX_PPC_OK;
+    case QEC64_TRAP:
+        qrx_mos_stop(m, "68k: TRAP #%u at 0x%08x", c->trap_number, (uint32_t)c->pc);
+        return QRX_PPC_OK;
+    case QEC64_DIVIDE_ZERO:
+        qrx_mos_stop(m, "68k: division by zero at 0x%08x", (uint32_t)c->pc);
+        return QRX_PPC_OK;
+    case QEC64_STOPPED:
+        qrx_mos_stop(m, "68k: ILLEGAL or STOP at 0x%08x", (uint32_t)c->pc);
+        return QRX_PPC_OK;
+    default:
+        qrx_mos_stop(m, "68k: CPU status %d at 0x%08x", (int)st, (uint32_t)c->pc);
+        return QRX_PPC_OK;
+    }
+}
+
+/* ------------------------------------------------- calls whose 68k meaning differs */
+
+#define LIB_EXEC 0u
+#define LIB_DOS 1u
+
+static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
+{
+    qrx_ppc_state_t *s = &m->ppc.cpu;
+    if (libi == LIB_EXEC) {
+        switch (lvo) {
+        case -732: {   /* StackSwap(A0 struct StackSwapStruct): Lower, Upper, Pointer */
+            uint32_t sss = s->gpr[QRX_M68_A(0)], task = m->process;
+            uint32_t lower = qrx_mos_rd32(m, sss), upper = qrx_mos_rd32(m, sss + 4u),
+                     sp = qrx_mos_rd32(m, sss + 8u);
+            qrx_mos_wr32(m, sss, qrx_mos_rd32(m, task + 58u));
+            qrx_mos_wr32(m, sss + 4u, qrx_mos_rd32(m, task + 62u));
+            qrx_mos_wr32(m, sss + 8u, s->gpr[QRX_M68_A(7)]);
+            qrx_mos_wr32(m, task + 58u, lower);
+            qrx_mos_wr32(m, task + 62u, upper);
+            s->gpr[QRX_M68_A(7)] = sp;
+            *r = 0;
+            return 1;
+        }
+        case -30: {    /* Supervisor(A5 userFunction): it runs to an RTE, here on the same stack */
+            uint32_t sp = s->gpr[QRX_M68_A(7)] - 8u;
+            qrx_mos_wr16(m, sp, (uint16_t)(0x2000u | (s->cr & 0x1Fu)));   /* SR, supervisor */
+            qrx_mos_wr32(m, sp + 2u, s->lr);                               /* back to the caller */
+            qrx_mos_wr16(m, sp + 6u, 0x0020u);                             /* format 0, vector 8 */
+            s->gpr[QRX_M68_A(7)] = sp;
+            s->gpr[QRX_M68_PENDING] = 0;          /* the registers stay as the function leaves them */
+            s->pc = s->gpr[QRX_M68_A(5)];
+            m->jumped = 1;
+            *r = 0;
+            return 1;
+        }
+        case -108: {   /* Alert(D7): a dead-end alert ends the program, a recoverable one is reported */
+            uint32_t num = s->gpr[QRX_M68_D(7)];
+            qrx_mos_log(m, "Alert(0x%08x)%s", num, (num & 0x80000000u) ? ": dead-end, the program stops" : "");
+            if (num & 0x80000000u)
+                qrx_mos_stop(m, "dead-end Alert 0x%08x", num);
+            *r = 0;
+            return 1;
+        }
+        case -114:     /* Debug */
+        case -636:     /* CacheClearU */
+        case -642:     /* CacheClearE */
+            *r = 0;
+            return 1;
+        case -528: {   /* GetCC: the CCR in D0 */
+            *r = s->cr & 0x1Fu;
+            return 1;
+        }
+        case -144: {   /* SetSR(D0 new, D1 mask): only the CCR exists here */
+            uint32_t old = s->cr & 0x1Fu, nw = s->gpr[QRX_M68_D(0)], mask = s->gpr[QRX_M68_D(1)] & 0x1Fu;
+            s->cr = (old & ~mask) | (nw & mask);
+            *r = old;
+            return 1;
+        }
+        default:
+            break;
+        }
+    }
+    if (libi == LIB_DOS) {
+        /* the DOS list: programs that list volumes and assigns see an empty one (a list header
+         * to lock, no entries) instead of failing on the missing functions */
+        static uint32_t doslist;
+        switch (lvo) {
+        case -654:     /* LockDosList(D1 flags) */
+        case -666:     /* AttemptLockDosList */
+            if (!doslist)
+                doslist = qrx_mos_perm(m, 48, 4);
+            *r = doslist;
+            return 1;
+        case -660:     /* UnLockDosList */
+            *r = 0;
+            return 1;
+        case -684:     /* FindDosEntry */
+        case -690:     /* NextDosEntry */
+            *r = 0;
+            return 1;
+        default:
+            break;
+        }
+    }
+#ifdef __AROS__
+    if (libi == LIB_DOS) {
+        /* AmigaOS programs keep their settings in ENV:/ENVARC: (Velox/Window, Velox/Home...):
+         * the system's own variables, not QRXMorphOS' host environment */
+        uint32_t name = s->gpr[QRX_M68_D(1)], buf = s->gpr[QRX_M68_D(2)], size = s->gpr[QRX_M68_D(3)];
+        uint32_t flags = s->gpr[QRX_M68_D(4)];
+        if ((lvo == -906 || lvo == -900) && qrx_mos_valid(m, name, 1) && (!size || qrx_mos_valid(m, buf, size))) {
+            LONG res;
+            if (lvo == -906)          /* GetVar(name, buffer, size, flags) */
+                res = GetVar((CONST_STRPTR)(m->mem + name), size ? (STRPTR)(m->mem + buf) : NULL, (LONG)size, flags);
+            else                      /* SetVar(name, buffer, size, flags) */
+                res = SetVar((CONST_STRPTR)(m->mem + name), buf ? (CONST_STRPTR)(m->mem + buf) : NULL, (LONG)size, flags);
+            if (lvo == -906 ? res < 0 : !res)
+                m->io_err = (uint32_t)IoErr();
+            *r = (uint32_t)res;
+            return 1;
+        }
+    }
+#endif
+    return 0;
+}
+
+int qrx_os3_init(qrx_mos_t *m)
+{
+    os3_t *o = (os3_t *)calloc(1, sizeof(*o));
+    if (!o)
+        return 0;
+    qec64_init(&o->cpu, m->mem, m->mem_size, 0);
+    o->cpu.m64 = false;                 /* the 68040 integer instruction set, 32-bit addresses */
+    m->cpu68 = o;
+    m->cpu68_run = run68;
+    m->lib_override = lib_override;
+    m->no_jit = 1;
+    /* AttnFlags: a 68020 with a 68881 is what most programs check for; there is no FPU here
+     * yet, so only the integer CPUs */
+    qrx_mos_wr16(m, m->sysbase + 296, 0x0007u);   /* 68010, 68020, 68030 */
+    return 1;
+}
+
+void qrx_os3_free(qrx_mos_t *m)
+{
+    free(m->cpu68);
+    m->cpu68 = NULL;
+    m->cpu68_run = NULL;
+}
+
+uint64_t qrx_os3_insns(qrx_mos_t *m)
+{
+    return m->cpu68 ? ((os3_t *)m->cpu68)->insns : 0;
+}

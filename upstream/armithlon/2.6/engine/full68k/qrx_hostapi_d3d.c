@@ -121,6 +121,7 @@ static uint32_t stream_vb,stream_stride,stream_offset,index_ib;
 static int32_t base_vertex;
 static uint32_t cur_tex_handle;
 static bool tex_stage_disable,tex_stage_replace;
+static uint32_t tex_coord_index;            /* stage 0's D3DTSS_TEXCOORDINDEX: which uv set it reads */
 static void ensure_state(void){if(!st_ready){qrx_hg_state_default(&st);st.front_ccw=false;st.cull=HG_CULL_BACK;st.depth_test=true;st_ready=true;}}
 /* D3D multiplies row vectors: v' = v * World * View * Proj. */
 static void mul(M4 *r,const M4 *a,const M4 *b){
@@ -287,6 +288,7 @@ DF(SetTextureStageState){
     NOARGS;ensure_state();
     if(a[1]!=0)return D3D_OK;
     if(a[2]==1){tex_stage_disable=a[3]==1;tex_stage_replace=a[3]==2;st.env=tex_stage_replace?HG_ENV_REPLACE:HG_ENV_MODULATE;}
+    if(a[2]==11)tex_coord_index=a[3]&0xFFFFu;             /* D3DTSS_TEXCOORDINDEX (generation flags ignored) */
     if(is8)sampler_state(a[2],a[3],true);
     return D3D_OK;
 }
@@ -335,7 +337,12 @@ static void read_vertex(x86cpu *c,uint32_t p,const M4 *wvp,QRXHGVertex *v){
     }
     if(fvf&0x80u)q+=4;
     v->u=v->v=0;
-    if((fvf>>8)&15u){v->u=api_float(x86_rd32(c,q));v->v=api_float(x86_rd32(c,q+4));}
+    if((fvf>>8)&15u){
+        /* the set stage 0 names, when the vertex has it (3DMark2000's lightmapped Game 2 draws
+           its base textures from set 1, its lightmaps from set 0) */
+        if(tex_coord_index<((fvf>>8)&15u))q+=8u*tex_coord_index;
+        v->u=api_float(x86_rd32(c,q));v->v=api_float(x86_rd32(c,q+4));
+    }
 }
 #define MAX_PRIM_VERTS 196608u
 static QRXHGVertex *scratch_tri;
@@ -853,6 +860,7 @@ DF(L_SetTexture7){if(a[1]==0)legacy_bind(c,a[2]);return D3D_OK;}
 DF(L_TextureStage){
     NOARGS;ensure_state();
     if(a[1]==0&&a[2]==1){tex_stage_disable=a[3]==1;tex_stage_replace=a[3]==2;st.env=tex_stage_replace?HG_ENV_REPLACE:HG_ENV_MODULATE;}
+    if(a[1]==0&&a[2]==11)tex_coord_index=a[3]&0xFFFFu;    /* D3DTSS_TEXCOORDINDEX */
     return D3D_OK;
 }
 static void legacy_draw(x86cpu *c,uint32_t type,uint32_t f,uint32_t verts,uint32_t stride,uint32_t nverts,uint32_t idx,uint32_t nidx){
