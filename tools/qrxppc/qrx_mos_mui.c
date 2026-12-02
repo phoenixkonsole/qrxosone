@@ -404,6 +404,8 @@ static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
         return (IPTR)v;
     case MT_STR:
     case MT_PTR:
+        if (v == 0xFFFFFFFFu)
+            return (IPTR)-1;            /* NM_BARLABEL and other -1 markers: no pointer */
         return (IPTR)G(v);
     case MT_OBJ:
         return (IPTR)host_obj(m, v);
@@ -514,6 +516,8 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
     case MT_PTR:
         if (!v)
             return 0;
+        if (v == (IPTR)-1)
+            return 0xFFFFFFFFu;         /* NM_BARLABEL */
         if (p >= m->mem && p < m->mem + m->mem_size)
             return (uint32_t)(p - m->mem);
         if (attr_kind(attr) == MT_PTR || (attr_kind(attr) == MT_MIXED && v < 0x100000u))
