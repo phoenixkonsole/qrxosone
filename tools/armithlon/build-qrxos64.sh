@@ -69,6 +69,13 @@ if [ -d "$A/Classes/Zune" ]; then
     mkdir -p "$T/Classes/Zune"
     cp "$A"/Classes/Zune/* "$T/Classes/Zune/"
 fi
+# AmiSSL for AmigaOS 4 programs (QRXOS4): QRX_AMISSL, if set, is an unpacked AmiSSL drawer
+# (Libs, Certs from the AmiSSL archive); the libraries go to LIBS:, the certificates to AmiSSL:Certs
+if [ -n "${QRX_AMISSL:-}" ] && [ -d "$QRX_AMISSL/Certs" ]; then
+    mkdir -p "$T/AmiSSL/Certs"
+    cp -R "$QRX_AMISSL/Certs/." "$T/AmiSSL/Certs/"
+    [ -d "$QRX_AMISSL/Libs" ] && cp -R "$QRX_AMISSL/Libs/." "$T/Libs/"
+fi
 [ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
@@ -114,6 +121,9 @@ Assign >NIL: DEVS: SYS:Devs
 Assign >NIL: T: SYS:T
 If EXISTS SYS:Classes
   Assign >NIL: LIBS: SYS:Classes ADD
+EndIf
+If EXISTS SYS:AmiSSL
+  Assign >NIL: AmiSSL: SYS:AmiSSL
 EndIf
 If EXISTS DEVS:DOSDrivers/PIPE
   Mount >NIL: DEVS:DOSDrivers/PIPE

@@ -4,6 +4,7 @@
 #ifdef __AROS__
 #include <proto/exec.h>
 #include <dos/dosextens.h>
+#include <aros/libcall.h>
 #endif
 
 int qrx_os4_trace_after_loadseg;
@@ -92,6 +93,19 @@ int main(int argc, char **argv)
             if (!freopen(argv[++i], "w", stderr))
                 return 2;
             setvbuf(stderr, NULL, _IOLBF, 0);   /* each line at once: the log of a crash is whole */
+#ifdef __AROS__
+            /* where QRXOS4 itself was loaded: a crash address in the log becomes a symbol
+             * (address - main + main's value in nm) */
+            fprintf(stderr, "QRXOS4: main at %p\n", (void *)main);
+            if (getenv("QRX_OS4_MUIDEBUG")) {
+                /* and muimaster's code: MUI_NewObjectA (nm: MUIMaster_5_MUI_NewObjectA) */
+                struct Library *mb = OpenLibrary((CONST_STRPTR)"muimaster.library", 0);
+                if (mb) {
+                    fprintf(stderr, "QRXOS4: muimaster MUI_NewObjectA at %p\n", __AROS_GETVECADDR(mb, 5));
+                    CloseLibrary(mb);
+                }
+            }
+#endif
         }
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassigns < (int)QRX_MOS_MAX_ASSIGNS)
             assigns[nassigns++] = argv[++i];
