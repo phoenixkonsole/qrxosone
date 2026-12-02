@@ -220,6 +220,15 @@ QRX_AMISSL68 = a drawer with amisslmaster.library, AmiSSL/amissl_v*.library and 
 util/libs/AmiSSL-v5-OS3.lha and AmiSSL-v6-OS3.lha). Tested: WhatsAmi 1.37 (comm/misc).
 `QRX_OS3_FAULTDUMP=1` logs the registers and the code around pc at a bus fault.
 
+## ARexx between programs (2026-12-02)
+
+Each QRXOS3 or QRXMorphOS program is its own process with its own memory, so a public port one adds
+was in its own exec list only. `qrx_mos_rexxbridge.c`: on AROS a named port added with AddPort is also
+a native port "QRXBR:<name>"; FindPort in another process finds it and gets a stand-in, and a RexxMsg
+put there travels as text (rm_Action, string or number arguments, and back rm_Result1 and a string or
+number rm_Result2) and arrives as a RexxMsg in the other program's memory. The ports are polled with
+the timers. Tested: amigent-status shows amigentd's state over its ARexx port AMIGENT.
+
 ## MOVEC: CPU detection
 
 Programs and MMU tools find the CPU by MOVEC (StoneBench `movec pcr,d0`, MMULib `movec cacr,d2`).
