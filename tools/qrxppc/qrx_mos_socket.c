@@ -201,7 +201,9 @@ static int valid_fd(qrx_mos_t *m, uint32_t fd)
 static void host_nbio(int fd)
 {
 #ifdef __AROS__
-    long one = 1;
+    /* LONG: bsdsocket's argument is 32 bits; a long (64 bits on m68k64) put the 1 in the half
+     * QRXHostSocket does not read, and every socket stayed blocking */
+    LONG one = 1;
     IoctlSocket(fd, FIONBIO, (char *)&one);
 #else
     int fl = fcntl(fd, F_GETFL, 0);
@@ -573,7 +575,7 @@ static uint32_t s_ioctlsocket(qrx_mos_t *m)
     if (req == 0x4004667Fu) {          /* FIONREAD */
         int n = 0;
 #ifdef __AROS__
-        long ln = 0;
+        LONG ln = 0;                   /* (32 bits, as FIONBIO's) */
         IoctlSocket((int)fd, FIONREAD, (char *)&ln);
         n = (int)ln;
 #else
