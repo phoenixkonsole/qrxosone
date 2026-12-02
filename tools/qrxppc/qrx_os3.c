@@ -7,11 +7,16 @@
 
 #ifdef __AROS__
 #include <proto/dos.h>
+#include <dos/dosextens.h>
+#else
+#include <dirent.h>
+#include <sys/stat.h>
 #endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 /* HUNK block types (dos/doshunks.h) */
@@ -39,7 +44,8 @@
 typedef struct {
     qec64_cpu cpu;
     uint64_t insns;
-    uint32_t ctl[5];    /* MOVEC: the 68030's SFC, DFC, CACR, CAAR, MSP (ISP is A7 here) */
+    uint32_t ctl[13];   /* MOVEC: SFC, DFC, CACR, CAAR, MSP (ISP is A7 here), and with the 68080 (a 68040
+                         * for MOVEC) TC, ITT0, ITT1, DTT0, DTT1, MMUSR, URP, SRP */
     /* the 68080's AMMX registers of each task slot (the PPC state has no room for them): the core
      * holds those of ammx_cur; run68 swaps when another task runs */
     struct { uint32_t dhi[8], b[8]; uint64_t e[24]; uint32_t process; } ammx[QRX_MOS_MAX_TASKS];
@@ -53,6 +59,8 @@ typedef struct {
     int in_vbl;
     uint64_t vbl_last;
 } os3_t;
+
+static char os3_lastlib[160];   /* the last OpenLibrary that failed, for the message of a call through it */
 
 /* ---- the chip registers of a (Vampire) Amiga
  * $BF0000-$DFFFFF stays out of the heap, so that programs that touch the chips directly write
@@ -126,9 +134,11 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
     if (t - o->chip_last < 20000u)
         return;
     o->chip_last = t;
+    /* SAGA's write-only registers read back at $DFE000 (programs save GFXMODE and the pointer so) */
+    memcpy(m->mem + 0xDFE000u, m->mem + 0xDFF000u, 0x200u);
     fb = qrx_mos_rd32(m, 0xDFF1ECu);
     if (fb)
-        qrx_mos_gui_saga(m, fb, qrx_mos_rd16(m, 0xDFF1F4u) & 0xFFu);
+        qrx_mos_gui_saga(m, fb, qrx_mos_rd16(m, 0xDFF1F4u), (int16_t)qrx_mos_rd16(m, 0xDFF1E6u));
 }
 
 
@@ -467,10 +477,12 @@ static int trap_code(qrx_mos_t *m, uint32_t vector, uint32_t pc)
 }
 
 /* MOVEC Rc,Rn / Rn,Rc with the 68000's control registers (the core itself has USP and VBR): the CPU
- * detection of programs and MMU tools. QRXOS3 is a 68030 (AttnFlags): SFC, DFC, CACR, CAAR, MSP
- * keep what is written (CACR reads 0: no caches to switch), ISP is A7. The 68040/060 registers
- * (TC, ITT/DTT, BUSCR, MMUSR, URP, SRP, PCR) are an illegal instruction on a 68030: the task's trap
- * code gets it (probing code catches it there); without one they read 0 and writes are ignored. */
+ * detection of programs and MMU tools. SFC, DFC, CACR, CAAR, MSP keep what is written (CACR reads 0:
+ * no caches to switch), ISP is A7. With the 68080 (AttnFlags 68040 and 68080) the 68040's MMU
+ * registers (TC, ITT0/1, DTT0/1, MMUSR, URP, SRP) keep what is written too (TC 0: the MMU is off);
+ * without it (QRX_OS3_NO68080=1, a 68030) they are an illegal instruction. BUSCR and PCR (68060) are
+ * always one: the task's trap code gets it (probing code catches it there); without one they read
+ * 0 and writes are ignored. */
 static int movec68(qrx_mos_t *m, os3_t *o, uint32_t pc)
 {
     qrx_ppc_state_t *s = &m->ppc.cpu;
@@ -491,8 +503,14 @@ static int movec68(qrx_mos_t *m, os3_t *o, uint32_t pc)
             *rp = s->gpr[QRX_M68_A(7)];
         s->pc = pc + 4u;
         return 1;
-    case 0x003: case 0x004: case 0x005: case 0x006: case 0x007: case 0x008:
-    case 0x805: case 0x806: case 0x807: case 0x808:
+    case 0x003: case 0x004: case 0x005: case 0x006: case 0x007:
+    case 0x805: case 0x806: case 0x807:
+        if (o->cpu.ac68080) {        /* AttnFlags say 68040: its MMU registers (TC 0: the MMU is off) */
+            slot = cr < 0x800 ? 5u + (cr - 3u) : 10u + (cr - 0x805u);
+            break;
+        }
+        /* fall through: not on a 68030 */
+    case 0x008: case 0x808:          /* BUSCR, PCR: 68060 only */
         if (trap_code(m, 4u, pc))    /* illegal instruction, at the MOVEC */
             return 1;
         if (!to_cr)
@@ -583,6 +601,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     case QEC64_RUNNING:
         return QRX_PPC_OK;
     case QEC64_BUS_FAULT:
+        if (c->fault_addr >= 0xFFFF0000u && c->fault_addr <= 0xFFFFFFFFu &&
+            (uint32_t)c->fault_pc == (uint32_t)c->fault_addr) {
+            /* JSR -n(A6) with A6 0: a library call through the base of an OpenLibrary that failed
+             * (the program did not test it). Was "EmulHandle service 0xfff..". */
+            qrx_mos_stop(m, "68k: library call LVO %d through a 0 base (A6 %08x), from 0x%08x%s%s%s",
+                         (int)(int32_t)(uint32_t)c->fault_addr, (uint32_t)c->a[6],
+                         qrx_mos_rd32(m, (uint32_t)c->a[7]), os3_lastlib[0] ? "; the last failed OpenLibrary: \"" : "",
+                         os3_lastlib, os3_lastlib[0] ? "\"" : "");
+            return QRX_PPC_OK;
+        }
         if (c->fault_addr >= QRX_MOS_MAGIC_BASE && c->fault_addr <= 0xFFFFFFFFu &&
             (uint32_t)c->fault_pc == (uint32_t)c->fault_addr) {
             reached_magic(m, (uint32_t)c->fault_addr);
@@ -641,6 +669,126 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
 
 #define LIB_EXEC 0u
 #define LIB_DOS 1u
+
+/* ------------------------------------------------------------------ the DOS list */
+
+/* LockDosList hands out a list of AmigaOS DosList entries in the 68k memory, made again at every
+ * lock: on AROS from the system's own list (devices, volumes, assigns), on the host from the assigns
+ * and the volumes (the drawers of the root). Dateimanager (LittleFile, DOpus) show their drives
+ * from it. An entry: dol_Next (BPTR, 0), dol_Type (4), dol_Task (8, a port nothing reads, for
+ * devices and volumes: "mounted"), dol_Lock (12), the type's fields (16-39), dol_Name (40, BSTR). */
+#define DL_MAX 64
+#define DL_SIZE 80u                    /* the entry (44) and its name (BSTR, up to 35 letters) */
+#define DLT_DEVICE_ 0u
+#define DLT_DIRECTORY_ 1u
+#define DLT_VOLUME_ 2u
+#define DLT_LATE_ 3u
+#define DLT_NONBINDING_ 4u
+
+static uint32_t dl_block, dl_port;
+
+static void dl_add(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name)
+{
+    uint32_t e, len = (uint32_t)strlen(name), i;
+    if (*n >= DL_MAX || !len)
+        return;
+    for (i = 0; i < *n; i++) {           /* once per type and name */
+        uint32_t o = dl_block + DL_SIZE * (i + 1u);
+        if (qrx_mos_rd32(m, o + 4u) == type && qrx_mos_rd8(m, o + 44u) == (len > 35u ? 35u : len) &&
+            !strncasecmp(name, (const char *)m->mem + o + 45u, len > 35u ? 35u : len))
+            return;
+    }
+    if (len > 35u)
+        len = 35u;
+    e = dl_block + DL_SIZE * (*n + 1u);
+    memset(m->mem + e, 0, DL_SIZE);
+    qrx_mos_wr32(m, e + 4u, type);
+    if (type == DLT_DEVICE_ || type == DLT_VOLUME_)
+        qrx_mos_wr32(m, e + 8u, dl_port);
+    if (type == DLT_VOLUME_)
+        qrx_mos_wr32(m, e + 32u, 0x444F5301u);          /* dl_DiskType: DOS\1 */
+    qrx_mos_wr32(m, e + 40u, (e + 44u) >> 2);           /* dol_Name */
+    qrx_mos_wr8(m, e + 44u, (uint8_t)len);
+    memcpy(m->mem + e + 45u, name, len);
+    /* the previous entry (or the head) links to this one */
+    qrx_mos_wr32(m, dl_block + (*n ? DL_SIZE * *n : 0u), e >> 2);
+    (*n)++;
+}
+
+static uint32_t dl_build(qrx_mos_t *m)
+{
+    uint32_t n = 0, i;
+    if (!dl_block) {
+        dl_block = qrx_mos_perm(m, DL_SIZE * (DL_MAX + 1u), 4);
+        dl_port = qrx_mos_perm(m, 40, 4);
+        if (!dl_block || !dl_port)
+            return 0;
+        qrx_mos_wr8(m, dl_port + 8, 4);                 /* NT_MSGPORT */
+        qrx_mos_wr8(m, dl_port + 14, 2);                /* PA_IGNORE */
+        qrx_mos_wr32(m, dl_port + 20, dl_port + 24);
+        qrx_mos_wr32(m, dl_port + 28, dl_port + 20);
+    }
+    memset(m->mem + dl_block, 0, DL_SIZE);
+#ifdef __AROS__
+    {
+        struct DosList *dl = LockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS | LDF_READ);
+        struct DosList *d = dl;
+        while ((d = NextDosEntry(d, LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS)) != NULL) {
+            const char *name = (const char *)AROS_BSTR_ADDR(d->dol_Name);
+            uint32_t t = d->dol_Type == DLT_DEVICE ? DLT_DEVICE_ : d->dol_Type == DLT_VOLUME ? DLT_VOLUME_ :
+                         d->dol_Type == DLT_LATE ? DLT_LATE_ : d->dol_Type == DLT_NONBINDING ? DLT_NONBINDING_ :
+                         DLT_DIRECTORY_;
+            /* a device without a handler running is not mounted yet: dol_Task 0 tells programs */
+            if (name)
+                dl_add(m, &n, t, name);
+        }
+        UnLockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS | LDF_READ);
+    }
+#else
+    if (m->root[0]) {
+        DIR *dir = opendir(m->root);
+        struct dirent *de;
+        while (dir && (de = readdir(dir)) != NULL) {
+            char path[QRX_MOS_PATH + 300];
+            struct stat st;
+            if (de->d_name[0] == '.')
+                continue;
+            snprintf(path, sizeof(path), "%s/%s", m->root, de->d_name);
+            if (!stat(path, &st) && S_ISDIR(st.st_mode))
+                dl_add(m, &n, DLT_VOLUME_, de->d_name);
+        }
+        if (dir)
+            closedir(dir);
+    }
+#endif
+    for (i = 0; i < m->nassigns; i++)
+        dl_add(m, &n, DLT_DIRECTORY_, m->assigns[i].name);
+    dl_add(m, &n, DLT_DIRECTORY_, "PROGDIR");
+    return dl_block;
+}
+
+/* NextDosEntry(dlist, flags) and FindDosEntry(dlist, name, flags): LDF_DEVICES 4, LDF_VOLUMES 8,
+ * LDF_ASSIGNS 16 */
+static int dl_wanted(uint32_t type, uint32_t flags)
+{
+    return (type == DLT_DEVICE_ && (flags & 4u)) || (type == DLT_VOLUME_ && (flags & 8u)) ||
+           ((type == DLT_DIRECTORY_ || type == DLT_LATE_ || type == DLT_NONBINDING_) && (flags & 16u));
+}
+
+static uint32_t dl_next(qrx_mos_t *m, uint32_t dl, uint32_t flags, const char *name)
+{
+    uint32_t guard = 0;
+    if (!dl)
+        return 0;
+    while ((dl = qrx_mos_rd32(m, dl) << 2) != 0 && guard++ < DL_MAX + 1u) {
+        uint32_t len = qrx_mos_rd8(m, dl + 44u);
+        if (!dl_wanted(qrx_mos_rd32(m, dl + 4u), flags))
+            continue;
+        if (!name || (strlen(name) == len && !strncasecmp(name, (const char *)m->mem + dl + 45u, len)))
+            return dl;
+    }
+    return 0;
+}
 
 static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
 {
@@ -712,8 +860,11 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             if (qrx_mos_find_lib(m, name, ver))
                 return 0;                     /* the HLE's own */
             b = qrx_os3_open68(m, name, ver);
-            if (!b)
-                return 0;                     /* (QRXMorphOS reports it missing) */
+            if (!b) {
+                /* (QRXMorphOS reports it missing; a later call through its 0 base names it) */
+                snprintf(os3_lastlib, sizeof(os3_lastlib), "%s %u", name, ver);
+                return 0;
+            }
             *r = b;
             return 1;
         }
@@ -769,13 +920,10 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     if (libi == LIB_DOS) {
         /* the DOS list: programs that list volumes and assigns see an empty one (a list header
          * to lock, no entries) instead of failing on the missing functions */
-        static uint32_t doslist;
         switch (lvo) {
         case -654:     /* LockDosList(D1 flags) */
         case -666:     /* AttemptLockDosList */
-            if (!doslist)
-                doslist = qrx_mos_perm(m, 48, 4);
-            *r = doslist;
+            *r = dl_build(m);
             return 1;
         case -660:     /* UnLockDosList */
             *r = 0;
@@ -791,15 +939,35 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = name[0] && qrx_mos_host_path(m, path, host, sizeof(host)) && qrx_mos_assign(m, name, host) ? 0xFFFFFFFFu : 0;
             return 1;
         }
+        case -510:     /* GetConsoleTask: the process' pr_ConsoleTask */
+        case -522:     /* GetFileSysTask: pr_FileSystemTask */
+            *r = qrx_mos_rd32(m, m->process + (lvo == -510 ? 164u : 168u));
+            return 1;
+        case -516:     /* SetConsoleTask(D1 port): the old one (ZodiTV) */
+        case -528: {   /* SetFileSysTask(D1 port) */
+            uint32_t at = m->process + (lvo == -516 ? 164u : 168u);
+            *r = qrx_mos_rd32(m, at);
+            qrx_mos_wr32(m, at, s->gpr[QRX_M68_D(1)]);
+            return 1;
+        }
         case -888:     /* StartNotify(D1 notifyrequest): accepted, no notification arrives */
             *r = 0xFFFFFFFFu;
             return 1;
         case -894:     /* EndNotify */
             *r = 0;
             return 1;
-        case -684:     /* FindDosEntry */
-        case -690:     /* NextDosEntry */
-            *r = 0;
+        case -684: {   /* FindDosEntry(D1 dlist, D2 name, D3 flags) */
+            char name[64];
+            size_t k;
+            qrx_mos_str(m, s->gpr[QRX_M68_D(2)], name, sizeof(name));
+            k = strlen(name);
+            if (k && name[k - 1] == ':')
+                name[k - 1] = 0;
+            *r = dl_next(m, s->gpr[QRX_M68_D(1)], s->gpr[QRX_M68_D(3)], name);
+            return 1;
+        }
+        case -690:     /* NextDosEntry(D1 dlist, D2 flags) */
+            *r = dl_next(m, s->gpr[QRX_M68_D(1)], s->gpr[QRX_M68_D(2)], NULL);
             return 1;
         default:
             break;

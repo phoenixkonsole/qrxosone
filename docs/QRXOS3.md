@@ -165,9 +165,14 @@ three; `QRX_OS3_NO68080=1` turns the 68080 off (AttnFlags then read 0x37 again).
   heap, so programs that touch CIA, custom or SAGA registers write into memory of their own. CIA-A's
   port reads with the buttons up, VPOSR/VHPOSR run with the host's clock (50 Hz, 313 lines), SAGA's
   clock counter ($DE0008) counts at 80 MHz. A frame buffer address written to SAGA's $DFF1EC is shown
-  on the program's screen 50 times a second (`qrx_mos_gui_saga`), in the format of SAGA's mode
-  register ($DFF1F4) or, as most programs leave it, in the depth and size the program asked for
-  (OpenScreen, BestCModeIDTagList: R5G6B5 for 16 bits).
+  on the program's screen 50 times a second (`qrx_mos_gui_saga`), brought to the front with its first
+  picture and scaled to fill it with its aspect kept (black bars), as a Vampire's monitor shows it: in
+  the resolution and format of SAGA's GFXMODE ($DFF1F4) with its modulo ($DFF1E6), or, as most programs leave GFXMODE 0, in the size and depth
+  the program asked for (OpenScreen, BestCModeIDTagList: R5G6B5 for 16 bits); programs that asked
+  cybergraphics for the mode's format (SDL) in the depth they were told. The write-only registers read
+  back at $DFE000. BestCModeIDTagList falls back to the nearest native mode (the native display has
+  only deep ones).
+- serial.device and parallel.device open as null devices (Jake and Peppy needs one).
 - **Vertical blank**: `AddIntServer(INTB_VERTB)` servers run 50 times a second between two slices of
   the program (A1 is_Data, A5 is_Code, A6 SysBase), as exec calls them.
 - cybergraphics' `BestCModeIDTagList`, `IsCyberModeID` and `GetCyberIDAttr` on the native display
@@ -181,11 +186,13 @@ them).
 ## MOVEC: CPU detection
 
 Programs and MMU tools find the CPU by MOVEC (StoneBench `movec pcr,d0`, MMULib `movec cacr,d2`).
-QRXOS3 is a 68030 (AttnFlags 0x37 with the FPU): SFC, DFC, CAAR and MSP keep what is written, CACR
-reads 0 (no caches to switch), ISP is A7 (one stack), USP and VBR are the core's own. The 68040/060
-registers (TC, ITT0/1, DTT0/1, BUSCR, MMUSR, URP, SRP, PCR) are an illegal instruction on a 68030:
-the task's tc_TrapCode gets vector 4 at the MOVEC, as probing code expects; without trap code they
-read 0 and writes are ignored. PMOVE (68030 MMU, F-line coprocessor 0) is not emulated.
+SFC, DFC, CAAR and MSP keep what is written, CACR reads 0 (no caches to switch), ISP is A7 (one
+stack), USP and VBR are the core's own. With the 68080 (the default, AttnFlags 0x47F: 68040 and
+68080) TC, ITT0/1, DTT0/1, MMUSR, URP and SRP are 68040 registers that keep what is written (TC 0:
+the MMU is off). As a 68030 (QRX_OS3_NO68080=1, AttnFlags 0x37) they are an illegal instruction;
+BUSCR and PCR (68060) always are: the task's tc_TrapCode gets vector 4 at the MOVEC, as probing code
+expects, and without trap code they read 0 and writes are ignored. PMOVE (68030 MMU, F-line
+coprocessor 0) is not emulated.
 
 ## RAM above 2 GB
 
@@ -234,6 +241,9 @@ C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
 | `os3-tests/hello` (vasm, 68020) | Runs on the host and in QRX OS One 64, through the door and without it |
 | `os3-tests/reaction` (vasm) | window.class, layout.gadget, button.gadget, label.image; WM_OPEN through h_Entry: on the host (headless picture) and on QRXDesktop in QRX OS One 64 |
 | `os3-tests/libload` (vasm) | a 68k library from `PROGDIR:Libs`: RomTag, auto-init, InitStruct, its functions |
+| `os3-tests/doslist` (vasm) | LockDosList/NextDosEntry/FindDosEntry: on the host the root's drawers as volumes and the assigns; in QRX OS One 64 the system's devices, volumes (QRXSYS, RAM Disk, mounted ADF/HDF images) and assigns, as file managers (LittleFile, DOpus) show them |
+| `os3-tests/nullbase` (vasm) | a library call through the 0 base of a failed OpenLibrary stops with the LVO, the return address and the library's name (it was "EmulHandle service 0xfffc4": JSR -60(A6) with A6 0 lands at 0xFFFFFFC4) |
+| `os3-tests/contask` (vasm) | dos Get/SetConsoleTask and Get/SetFileSysTask on pr_ConsoleTask (164) and pr_FileSystemTask (168) |
 | `os3-tests/movec` (vasm) | MOVEC as CPU detection uses it: a 68030's SFC/DFC/CACR/CAAR/MSP/ISP; PCR, TC and the other 68040/060 registers as an illegal instruction to tc_TrapCode (without one they read 0) |
 | Hangar 0.24.0 (Aminet) | 68k MUI on Zune: main window and requester on QRXDesktop ([screenshot](screenshots/qrxos3-hangar-qrxdesktop.png)) |
 | CrylicEdit 1.4, SkinPrefs (SkinPatch 1.3) | run on QRXDesktop ([screenshot](screenshots/qrxos3-skinprefs-crylicedit.png)) |

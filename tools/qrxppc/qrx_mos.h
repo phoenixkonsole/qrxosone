@@ -120,7 +120,7 @@ typedef struct {
     char path[QRX_MOS_PATH];
 } qrx_mos_assign_t;
 
-#define QRX_MOS_MAX_TASKS 32u
+#define QRX_MOS_MAX_TASKS 128u   /* BlueFox with working sqlite: over 32 threads (its audio thread was #33) */
 
 enum {
     QRX_MOS_TASK_FREE = 0,
@@ -252,6 +252,7 @@ typedef struct qrx_mos {
 
     /* Run state. */
     int trace;           /* log every library call to stderr */
+    int trace_task, trace_left;   /* QRX_AHI_DEBUG: the calls of one task after it opened ahi.device */
     int wb_start;        /* start as from the Workbench: pr_CLI 0, a WBStartup message on pr_MsgPort */
     int exited;
     uint32_t exit_code;
@@ -446,7 +447,7 @@ extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
-void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned mode);   /* QRXOS3: SAGA's chunky display */
+void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);   /* QRXOS3: SAGA's chunky display */
 int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);

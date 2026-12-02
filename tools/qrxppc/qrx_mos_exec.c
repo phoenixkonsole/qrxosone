@@ -1550,6 +1550,10 @@ static uint32_t f_opendevice(qrx_mos_t *m)
         qrx_mos_log(m, "OpenDevice(\"ahi.device\", %u)%s", QRX_D(0),
                     qrx_mos_ahi_board() ? ": the board's audio ring" : ": silent (no board)");
         qrx_mos_wr8(m, io + 31, 0);
+        if (qrx_mos_env_on("QRX_AHI_DEBUG")) {   /* what the program does next with the device */
+            m->trace_task = m->cur;
+            m->trace_left = 400;
+        }
         return 0;
     }
     if (strcmp(name, "timer.device") == 0) {
@@ -1559,8 +1563,10 @@ static uint32_t f_opendevice(qrx_mos_t *m)
         return 0;
     }
     if (!strcmp(name, "input.device") || !strcmp(name, "keyboard.device") ||
-        !strcmp(name, "gameport.device")) {
-        /* input comes through IDCMP here: these open, and their requests complete at once */
+        !strcmp(name, "gameport.device") || !strcmp(name, "serial.device") ||
+        !strcmp(name, "parallel.device")) {
+        /* input comes through IDCMP here: these open, and their requests complete at once (no
+         * serial or parallel port either: Jake and Peppy only opens one for its debug output) */
         WR32(io + 20, null_device(m, name));
         WR32(io + 24, QRX_D(0));
         qrx_mos_wr8(m, io + 31, 0);

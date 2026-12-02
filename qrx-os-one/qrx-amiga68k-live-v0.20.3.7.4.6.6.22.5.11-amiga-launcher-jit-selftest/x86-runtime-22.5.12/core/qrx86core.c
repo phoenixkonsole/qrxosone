@@ -521,17 +521,11 @@ static uint32_t fetchimm(x86cpu *c, int sz) { return sz == 8 ? fetch8(c) : sz ==
 
 X86_INLINE uint32_t seg_base(x86cpu *c, const prefix_t *p, int def) { return c->sbase[p->seg >= 0 ? p->seg : def]; }
 
-static void decode_modrm(x86cpu *c, const prefix_t *p, modrm_t *m)
+/* 16-bit addressing: out of line (the 32-bit forms are inlined below) */
+static void decode_modrm_slow(x86cpu *c, const prefix_t *p, modrm_t *m)
 {
-    uint8_t b = fetch8(c);
     uint32_t a = 0;
     int def = X86_DS;
-    m->mod = b >> 6; m->reg = (b >> 3) & 7; m->rm = b & 7;
-#ifdef QRX_EXEC_PROFILE
-    c->prof_operands[c->prof_active_op][m->reg+(m->mod==3?0:8)]++;
-#endif
-    m->isreg = (m->mod == 3);
-    if (m->isreg) { m->addr = 0; return; }
     if (p->asz == 16) {
         static const int base1[8] = { X86_EBX, X86_EBX, X86_EBP, X86_EBP, X86_ESI, X86_EDI, X86_EBP, X86_EBX };
         static const int idx1[8] = { X86_ESI, X86_EDI, X86_ESI, X86_EDI, -1, -1, -1, -1 };
@@ -561,6 +555,39 @@ static void decode_modrm(x86cpu *c, const prefix_t *p, modrm_t *m)
         else if (m->mod == 2) a += fetch32(c);
     }
     m->addr = a + seg_base(c, p, def);
+}
+/* Inlined at every use: register operands and all 32-bit addresses cost no call (as a
+   function it was a quarter of the run time in 3DMark99). */
+X86_INLINE void decode_modrm(x86cpu *c, const prefix_t *p, modrm_t *m)
+{
+    uint8_t b = fetch8(c);
+    m->mod = b >> 6; m->reg = (b >> 3) & 7; m->rm = b & 7;
+#ifdef QRX_EXEC_PROFILE
+    c->prof_operands[c->prof_active_op][m->reg+(m->mod==3?0:8)]++;
+#endif
+    m->isreg = (m->mod == 3);
+    if (m->isreg) { m->addr = 0; return; }
+    if (p->asz == 32) {
+        uint32_t a;
+        int def = X86_DS;
+        if (m->rm == 4) {
+            uint8_t sib = fetch8(c);
+            int ix = (sib >> 3) & 7, bs = sib & 7;
+            if (bs == 5 && m->mod == 0) a = fetch32(c);
+            else { a = c->r[bs]; if (bs == X86_ESP || bs == X86_EBP) def = X86_SS; }
+            if (ix != 4) a += c->r[ix] << (sib >> 6);
+        } else if (m->rm == 5 && m->mod == 0) {
+            a = fetch32(c);
+        } else {
+            a = c->r[m->rm];
+            if (m->rm == X86_EBP) def = X86_SS;
+        }
+        if (m->mod == 1) a += (uint32_t)(int32_t)(int8_t)fetch8(c);
+        else if (m->mod == 2) a += fetch32(c);
+        m->addr = a + c->sbase[p->seg >= 0 ? p->seg : def];
+        return;
+    }
+    decode_modrm_slow(c, p, m);
 }
 
 /* register helpers */

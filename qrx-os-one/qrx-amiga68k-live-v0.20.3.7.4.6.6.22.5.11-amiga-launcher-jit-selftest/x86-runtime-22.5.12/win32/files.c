@@ -21,6 +21,11 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include "qrxwin.h"
+#if !defined(__AROS__) && !defined(__m68k64__)
+#include <fcntl.h>
+#include <sys/file.h>
+#define QW_FILE_LOCKS 1
+#endif
 
 #define FN(name) static uint32_t name(qwin *w, uint32_t *a)
 #define C (&w->cpu)
@@ -121,6 +126,33 @@ static void adopt_layout(qwin *w)
         snprintf(w->exe_win, sizeof(w->exe_win), "%s", win);
     }
     if (w->verbose) qw_log(w, "program below a drive-C: folder: %s, drive C: is %s", w->exe_win, g_root);
+}
+
+/* A running program and its DLLs are in use, as under Windows: they hold a shared lock for the
+   life of the process, and deleting, renaming or opening them for writing fails while any
+   process holds it. InstallShield's _ISDEL.EXE otherwise removed the setup engine and its
+   _WUTL951.DLL while the engine still ran (3DMark2000 crashed on its last page). */
+void qw_file_hold(const char *host)
+{
+#ifdef QW_FILE_LOCKS
+    int fd = open(host, O_RDONLY);
+    if (fd >= 0 && flock(fd, LOCK_SH | LOCK_NB) != 0) close(fd);   /* the descriptor stays open */
+#else
+    (void)host;
+#endif
+}
+int qw_file_in_use(const char *host)
+{
+#ifdef QW_FILE_LOCKS
+    int fd = open(host, O_RDONLY), busy;
+    if (fd < 0) return 0;
+    busy = flock(fd, LOCK_EX | LOCK_NB) != 0;
+    close(fd);                                                     /* also drops the test lock */
+    return busy;
+#else
+    (void)host;
+    return 0;
+#endif
 }
 
 /* Drive C: is this host folder and the program runs from cwd below it (a starter that unpacks
@@ -399,6 +431,11 @@ static uint32_t create_file(qwin *w, uint32_t *a, int wide)
     case 5: if (!exists) { w->last_error = 2; return INVALID_HANDLE; } mode = "w+b"; break;     /* TRUNCATE_EXISTING */
     default: w->last_error = 87; return INVALID_HANDLE;
     }
+    if (exists && (mode[0] == 'w' || mode[1] == '+') && qw_file_in_use(host)) {
+        w->last_error = 32;                                        /* ERROR_SHARING_VIOLATION */
+        if (w->verbose) qw_log(w, "CreateFile(%s): in use", win);
+        return INVALID_HANDLE;
+    }
     fp = fopen(host, mode);
     if (!fp && !strcmp(mode, "r+b")) fp = fopen(host, "rb");     /* read-only media: still readable */
     if (!fp) { w->last_error = exists ? 5 : 3; if (w->verbose) qw_log(w, "CreateFile(%s -> %s): failed", win, host); return INVALID_HANDLE; }
@@ -504,7 +541,16 @@ FN(f_SearchPathA) {
 }
 FN(f_GetFileAttributesW) { return file_attrs(w, a[0], 1); }
 FN(f_SetFileAttributesA) { UNUSED; return 1; }
-static uint32_t del_file(qwin *w, uint32_t p, int wide) { char win[600], host[1200]; rd_path(w, p, wide, win, sizeof(win)); map_path(w, win, host, sizeof(host)); if (remove(host) == 0) return 1; w->last_error = errno == ENOENT ? 2u : 5u; return 0; }
+static uint32_t del_file(qwin *w, uint32_t p, int wide)
+{
+    char win[600], host[1200];
+    rd_path(w, p, wide, win, sizeof(win));
+    map_path(w, win, host, sizeof(host));
+    if (qw_file_in_use(host)) { w->last_error = 5; if (w->verbose) qw_log(w, "DeleteFile(%s): in use", win); return 0; }
+    if (remove(host) == 0) return 1;
+    w->last_error = errno == ENOENT ? 2u : 5u;
+    return 0;
+}
 FN(f_DeleteFileA) { return del_file(w, a[0], 0); }
 FN(f_DeleteFileW) { return del_file(w, a[0], 1); }
 static uint32_t mk_dir(qwin *w, uint32_t p, int wide)
@@ -523,6 +569,7 @@ FN(f_MoveFileA) {
     char w1[600], w2[600], h1[1200], h2[1200];
     rd_path(w, a[0], 0, w1, sizeof(w1)); rd_path(w, a[1], 0, w2, sizeof(w2));
     map_path(w, w1, h1, sizeof(h1)); map_path(w, w2, h2, sizeof(h2));
+    if (qw_file_in_use(h1)) { w->last_error = 5; return 0; }
     return rename(h1, h2) == 0;
 }
 
@@ -551,6 +598,7 @@ static uint32_t move_file(qwin *w, uint32_t s, uint32_t d, int wide, uint32_t fl
     struct stat st;
     rd_path(w, s, wide, w1, sizeof(w1));
     map_path(w, w1, h1, sizeof(h1));
+    if (!(flags & 4) && qw_file_in_use(h1)) { w->last_error = 5; return 0; }
     if (!d) { if (flags & 4) return 1; return remove(h1) == 0; }        /* MOVEFILE_DELAY_UNTIL_REBOOT: nothing to do now */
     rd_path(w, d, wide, w2, sizeof(w2));
     map_path(w, w2, h2, sizeof(h2));

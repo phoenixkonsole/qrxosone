@@ -12,6 +12,8 @@
 #include <proto/intuition.h>
 struct Library *CyberGfxBase;
 typedef struct { struct Window *win; struct Screen *screen; } xnative;
+static int native_trace(void) { static int t = -1; if (t < 0) t = getenv("QRX_XSRV_TRACE") != NULL; return t; }
+#define NT(...) do { if (native_trace()) { fprintf(stderr, "[qrx-xsrv aros] " __VA_ARGS__); fflush(stderr); } } while (0)
 
 static void native_screen_size(int *w, int *h)
 {
@@ -33,6 +35,7 @@ static void native_open(win *w)
     if (w->native || w->inputonly) return;
     if (!CyberGfxBase) CyberGfxBase = OpenLibrary((CONST_STRPTR)"cybergraphics.library", 40);
     if (!(b = (xnative *)calloc(1, sizeof *b))) return;
+    NT("open window %#x %dx%d at %d,%d%s\n", (unsigned)w->id, w->w, w->h, w->x, w->y, w->override ? " (override)" : "");
     if (!(b->screen = LockPubScreen(NULL))) { free(b); return; }
     if (w->override)
         b->win = OpenWindowTags(NULL, WA_PubScreen, (IPTR)b->screen, WA_Left, (ULONG)(w->x < 0 ? 0 : w->x), WA_Top, (ULONG)(w->y < 0 ? 0 : w->y),
@@ -45,6 +48,7 @@ static void native_open(win *w)
                                 WA_ReportMouse, TRUE, WA_SimpleRefresh, TRUE,
                                 WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_REFRESHWINDOW | IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE |
                                           IDCMP_ACTIVEWINDOW | IDCMP_INACTIVEWINDOW, TAG_DONE);
+    NT("window %#x: %s\n", (unsigned)w->id, b->win ? "open" : "OpenWindowTags failed");
     if (!b->win) { UnlockPubScreen(NULL, b->screen); free(b); return; }
     w->native = b; w->dirty = 1; g_dirty = 1;
     native_title(w);
@@ -53,6 +57,7 @@ static void native_close(win *w)
 {
     xnative *b = (xnative *)w->native;
     if (!b) return;
+    NT("close window %#x\n", (unsigned)w->id);
     CloseWindow(b->win);
     UnlockPubScreen(NULL, b->screen);
     free(b); w->native = NULL;
@@ -61,8 +66,10 @@ static void native_present(win *top, const uint32_t *img)
 {
     xnative *b = (xnative *)top->native;
     if (!b) return;
+    NT("present %#x %dx%d\n", (unsigned)top->id, top->w, top->h);
     WritePixelArray((APTR)img, 0, 0, (UWORD)(top->w * 4), b->win->RPort, b->win->BorderLeft, b->win->BorderTop,
                     (UWORD)top->w, (UWORD)top->h, RECTFMT_ARGB);
+    NT("presented %#x\n", (unsigned)top->id);
 }
 /* Amiga raw key codes to the X keycodes of keysyms() */
 static int amiga_to_x(int raw)

@@ -3159,6 +3159,8 @@ static int sys_hook(x64cpu *c)
     t->again = t->in_wait && t->wait_nr == nr;
     t->in_wait = 0;
     t->io_n = 0;
+    if (p->o->trace > 2) { fprintf(stderr, "[qrx-x64 %d/%d] -> %llu(%llx, %llx, %llx, %llx)\n", p->pid, t->tid, (unsigned long long)nr,   /* -t -t -t: also before */
+                                   (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX], (unsigned long long)a4); fflush(stderr); }
     r = syscall_dispatch(p, nr, c->r[X64_RDI], c->r[X64_RSI], c->r[X64_RDX], c->r[X64_R10], c->r[X64_R8], c->r[X64_R9]);
     if (p->zombie || t->dead) {
         if (p->o->trace) fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx): the thread/process ends\n", p->pid, t->tid, (unsigned long long)nr,

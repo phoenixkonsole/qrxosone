@@ -71,6 +71,10 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
         if (pre && f->name && !strncmp(f->name, pre, strlen(pre)))
             qw_log(w, "host %s(%08x, %08x, %08x, %08x, %08x, %08x) = %08x ret=%08x", f->name, a[0], a[1], a[2], a[3], a[4], a[5], r, ret);
     }
+    {   /* the Direct3D calls of the frames QRX_D3D8_TRACE names */
+        extern int qrx_d3d8_tracing(void);
+        if (qrx_d3d8_tracing()) fprintf(stderr, "[D3DC] %s(%08x, %08x, %08x, %08x, %08x) = %08x\n", f->name ? f->name : "?", a[0], a[1], a[2], a[3], a[4], r);
+    }
     if (w->trace) qw_log(w, "host %s(%08x, %08x, %08x, %08x) = %08x", f->name ? f->name : "?", a[0], a[1], a[2], a[3], r);
     if (c->fault) return 1;
     c->r[X86_EAX] = r;
