@@ -2081,6 +2081,7 @@ static uint64_t trace_object(qwin *w, const char *cls)
 #include "winrt_accept.inc"
 #include "nlm.inc"
 #include "dwm.inc"
+#include "shellopen.inc"
 static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
 {
     char cn[200];
@@ -3569,7 +3570,7 @@ static const w64api x64_api[] = {
     { "advapi32", "GetSecurityDescriptorSacl", s_one }, { "advapi32", "GetSecurityDescriptorDacl", s_one }, { "advapi32", "GetAce", s_GetAce },
     { "advapi32", "BuildExplicitAccessWithNameW", s_BuildExplicitAccessWithNameW }, { "advapi32", "BuildTrusteeWithSidW", s_BuildTrusteeWithSidW },
     { "advapi32", "BuildTrusteeWithNameW", s_BuildTrusteeWithSidW },
-    { "shell32", "CommandLineToArgvW", sh_CommandLineToArgvW }, { "kernel32", "CommandLineToArgvW", sh_CommandLineToArgvW },
+    { "shell32", "CommandLineToArgvW", sh_CommandLineToArgvW }, { "shell32", "ShellExecuteW", sh_ShellExecuteW }, { "shell32", "ShellExecuteExW", sh_ShellExecuteExW }, { "kernel32", "CommandLineToArgvW", sh_CommandLineToArgvW },
     { "wintrust", "WinVerifyTrust", wt_WinVerifyTrust }, { "wintrust", "WTHelperProvDataFromStateData", wt_ProvDataFromStateData },
     { "wintrust", "WTHelperGetProvSignerFromChain", wt_GetProvSignerFromChain }, { "wintrust", "WTHelperGetProvCertFromChain", wt_GetProvCertFromChain },
     { "wintrust", "CryptCATAdminAcquireContext", wt_fail }, { "wintrust", "CryptCATAdminAcquireContext2", wt_fail },
