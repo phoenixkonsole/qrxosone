@@ -2813,9 +2813,47 @@ FN(c_LZClose) {
     return 0;
 }
 FN(c_RegisterClipboardFormatA) { static uint32_t next = 0xC000u; UNUSED; return next++; }
+/* class factories registered in this process, and in-process servers (InprocServer32 DLLs) */
+static struct { uint32_t clsid[4], factory; } g_cfac[32];
+static int g_ncfac;
+static uint32_t guid_ptr_alloc(qwin *w, const uint8_t *g) { uint32_t m = qw_alloc(w, 16), i; for (i = 0; i < 16; i++) x86_wr8(C, m + i, g[i]); return m; }
+FN(c_CoGetClassObject) {                                       /* (clsid, context, server info, riid, ppv) */
+    char t[40], key[96], dll[1024];
+    int i;
+    if (!a[4]) return 0x80070057u;
+    WR32(a[4], 0);
+    for (i = 0; i < g_ncfac; i++) {
+        int k, same = 1;
+        for (k = 0; k < 4; k++) if (g_cfac[i].clsid[k] != RD32(a[0] + (uint32_t)k * 4u)) same = 0;
+        if (same) return qw_call(w, RD32(RD32(g_cfac[i].factory)), 3, g_cfac[i].factory, a[3], a[4], 0);
+    }
+    guid_text(w, a[0], t);
+    snprintf(key, sizeof(key), "hkcr\\clsid\\%s\\inprocserver32", t);
+    if ((a[1] & 3u) && qw_reg_read_str(key, "", dll, sizeof(dll))) {
+        uint32_t name = qw_alloc(w, (uint32_t)strlen(dll) + 1u), b[2], h, fn, hr;
+        wr_str(w, name, (uint32_t)strlen(dll) + 1u, dll);
+        b[0] = name;
+        h = call_api(w, "kernel32", "LoadLibraryA", b);
+        wr_str(w, name, (uint32_t)strlen(dll) + 1u, "DllGetClassObject");
+        b[0] = h; b[1] = name;
+        fn = h ? call_api(w, "kernel32", "GetProcAddress", b) : 0;
+        qw_free(w, name);
+        if (!fn) { qw_log(w, "CoGetClassObject(%s): %s has no DllGetClassObject", t, dll); return 0x80040154u; }
+        hr = qw_call(w, fn, 3, a[0], a[3], a[4], 0);
+        qw_log(w, "CoGetClassObject(%s) from %s: %08x", t, dll, hr);
+        return hr;
+    }
+    qw_log(w, "CoGetClassObject(%s, context %x): class not registered", t, a[1]);
+    return 0x80040154u;                                        /* REGDB_E_CLASSNOTREG */
+}
 FN(c_CoRegisterClassObject) {                                  /* (clsid, factory, context, flags, cookie) */
     static uint32_t cookie;
     char cl[1024];
+    if (g_ncfac < 32) {
+        int k;
+        for (k = 0; k < 4; k++) g_cfac[g_ncfac].clsid[k] = RD32(a[0] + (uint32_t)k * 4u);
+        g_cfac[g_ncfac++].factory = a[1];
+    }
     w2a(cl, w->cmdline, sizeof(cl));
     if (a[4]) WR32(a[4], ++cookie);
     if ((strstr(cl, "-Embedding") || strstr(cl, "/Embedding")) && (a[2] & 4u)) {    /* CLSCTX_LOCAL_SERVER */
@@ -2850,6 +2888,20 @@ FN(c_atom_add) { static uint32_t n = 0xC100; UNUSED; return n++; }
 FN(c_CoCreateInstance) {
     uint32_t r = qw_dx_cocreate(w, a), hr;               /* DirectX classes; else REGDB_E_CLASSNOTREG */
     extern int qw_com_create_local(qwin *w, uint32_t clsid, uint32_t iid, uint32_t ppv, uint32_t *hr);
+    if (r == 0x80040154u && a[4]) {                            /* a class of this process or an in-process server */
+        static const uint8_t iid_cf[16] = { 1, 0, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46 };
+        uint32_t piid = guid_ptr_alloc(w, iid_cf), out = qw_alloc(w, 4), b[5], f;
+        b[0] = a[0]; b[1] = a[2]; b[2] = 0; b[3] = piid; b[4] = out;
+        WR32(out, 0);
+        hr = c_CoGetClassObject(w, b);
+        f = RD32(out);
+        qw_free(w, piid); qw_free(w, out);
+        if (!hr && f) {
+            hr = qw_call(w, RD32(RD32(f) + 12), 4, f, a[1], a[3], a[4]);   /* IClassFactory::CreateInstance */
+            qw_call(w, RD32(RD32(f) + 8), 1, f, 0, 0, 0);
+            return hr;
+        }
+    }
     if (r == 0x80040154u && (a[2] & 4u) && a[4] && qw_com_create_local(w, a[0], a[3], a[4], &hr)) return hr;   /* a local server */
     return r;
 }
@@ -3143,7 +3195,7 @@ const qhle qw_compat[] = {
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "ole32", "CoGetClassObject", 5, c_CoGetClassObject }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
     { "ole32", "CoGetInterfaceAndReleaseStream", 3, c_CoGetInterfaceAndReleaseStream }, { "ole32", "QrxMarshalStream::QueryInterface", 3, ms_QI },
     { "ole32", "QrxMarshalStream::AddRef", 1, ms_AddRef }, { "ole32", "QrxMarshalStream::Release", 1, ms_Release }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
     { "user32", "SetMessageQueue", 1, c_ok1 }, { "user32", "GetKeyboardLayoutList", 2, c_GetKeyboardLayoutList },
