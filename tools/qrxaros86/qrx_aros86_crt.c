@@ -1,0 +1,690 @@
+/*
+ * QRXAROS86: the AROS C runtime libraries (crt.library and stdlib.library of the current ABI;
+ * stdc.library, stdcio.library and posixc.library of the earlier one) for AROS x86 programs.
+ *
+ * Every library gets its jump table from aros86_vectors.h (gen_conf.py, from the AROS .conf
+ * files); a function is implemented once, by name, and serves every library that has it. The
+ * functions work on the host's C library: strings and memory in guest memory, FILE * as small
+ * guest blocks standing for host FILEs, the printf family with a reader for the guest's variable
+ * arguments (the i386 stack, the System V registers and va_list of x86_64), setjmp/longjmp on the
+ * guest's registers, and the program start of crt (main called with argc/argv).
+ */
+#include "qrx_aros86.h"
+#include "aros86_vectors.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+
+#define A(i) qa_arg(q, (i))
+#define MAXF 128
+
+typedef struct {
+    uint64_t fileblk[MAXF];
+    FILE *file[MAXF];
+    uint64_t stdin_, stdout_, stderr_;
+    uint64_t exitjmp, errorptr;
+    uint64_t atexit_fn[32];
+    int natexit;
+    uint64_t errno_addr;
+    uint64_t strtok_last;
+    uint32_t rand_state;
+} crt_t;
+
+static crt_t *crt(qa_ctx *q)
+{
+    if (!q->crt) {
+        crt_t *c = (crt_t *)calloc(1, sizeof(crt_t));
+        q->crt = c;
+        c->rand_state = 1;
+        c->errno_addr = qa_alloc(q, 16, 1);
+    }
+    return (crt_t *)q->crt;
+}
+
+/* --------------------------------------------------------- guest strings */
+static char *gstr(qa_ctx *q, uint64_t a)              /* a host copy, freed by the caller */
+{
+    size_t cap = 256, n = 0;
+    char *s = (char *)malloc(cap);
+    if (!s) return NULL;
+    while (a) {
+        uint8_t c = qa_rd8(q, a + n);
+        if (n + 1 >= cap) { char *t = (char *)realloc(s, cap * 2); if (!t) break; s = t; cap *= 2; }
+        s[n++] = (char)c;
+        if (!c) return s;
+    }
+    s[n] = 0;
+    return s;
+}
+static uint64_t gstrlen(qa_ctx *q, uint64_t a) { uint64_t n = 0; if (!a) return 0; while (qa_rd8(q, a + n)) n++; return n; }
+
+/* ------------------------------------------------------------------ FILE */
+static uint64_t file_new(qa_ctx *q, FILE *f)
+{
+    crt_t *c = crt(q);
+    int i;
+    for (i = 0; i < MAXF; i++)
+        if (!c->file[i]) {
+            uint64_t b = qa_alloc(q, 64, 1);
+            if (!b) return 0;
+            qa_wr32(q, b, 0xF11E0000u | (uint32_t)i);
+            c->file[i] = f;
+            c->fileblk[i] = b;
+            return b;
+        }
+    return 0;
+}
+static int file_slot(qa_ctx *q, uint64_t b)
+{
+    crt_t *c = crt(q);
+    uint32_t m;
+    if (!b) return -1;
+    m = qa_rd32(q, b);
+    if ((m & 0xFFFF0000u) != 0xF11E0000u || (m & 0xFFFF) >= MAXF || !c->file[m & 0xFFFF]) return -1;
+    return (int)(m & 0xFFFF);
+}
+static FILE *F(qa_ctx *q, uint64_t b) { int i = file_slot(q, b); return i >= 0 ? crt(q)->file[i] : NULL; }
+static void std_files(qa_ctx *q)
+{
+    crt_t *c = crt(q);
+    if (!c->stdout_) { c->stdin_ = file_new(q, stdin); c->stdout_ = file_new(q, stdout); c->stderr_ = file_new(q, stderr); }
+}
+
+static void set_errno(qa_ctx *q, int e) { qa_wr32(q, crt(q)->errno_addr, (uint32_t)e); }
+
+/* ------------------------------------------------------- variable arguments */
+typedef struct {
+    qa_ctx *q;
+    int list;               /* a va_list (x86_64: struct in guest memory; i386: a stack pointer) */
+    uint64_t va;            /* x86_64 va_list address */
+    int gp, fp;             /* direct call (x86_64): next register argument */
+    uint64_t stack;         /* the next stack argument */
+} varg;
+
+/* the variadic arguments of the call being handled, after 'fixed' named arguments */
+static void va_direct(qa_ctx *q, varg *v, int fixed)
+{
+    memset(v, 0, sizeof(*v));
+    v->q = q;
+    if (q->is64) { v->gp = fixed; v->fp = 0; v->stack = q->c64.r[X64_RSP] + 8 + (fixed > 6 ? 8 * (uint64_t)(fixed - 6) : 0); }
+    else v->stack = q->c32.r[X86_ESP] + 4 + 4 * (uint64_t)fixed;
+}
+static void va_list_at(qa_ctx *q, varg *v, uint64_t va)
+{
+    memset(v, 0, sizeof(*v));
+    v->q = q;
+    v->list = 1;
+    v->va = va;
+    v->stack = va;           /* i386: va_list is the pointer to the next argument */
+}
+static uint64_t va_int(varg *v)
+{
+    qa_ctx *q = v->q;
+    uint64_t r;
+    if (!q->is64) { r = qa_rd32(q, v->stack); v->stack += 4; return r; }
+    if (v->list) {
+        uint32_t gpo = qa_rd32(q, v->va);
+        if (gpo < 48) { r = qa_rd64(q, qa_rd64(q, v->va + 16) + gpo); qa_wr32(q, v->va, gpo + 8); return r; }
+        r = qa_rd64(q, qa_rd64(q, v->va + 8));
+        qa_wr64(q, v->va + 8, qa_rd64(q, v->va + 8) + 8);
+        return r;
+    }
+    if (v->gp < 6) return qa_arg(q, v->gp++);
+    r = qa_rd64(q, v->stack);
+    v->stack += 8;
+    return r;
+}
+static uint64_t va_int64(varg *v)       /* long long on i386 takes two slots */
+{
+    if (!v->q->is64) { uint64_t lo = va_int(v); return lo | va_int(v) << 32; }
+    return va_int(v);
+}
+static double va_double(varg *v)
+{
+    qa_ctx *q = v->q;
+    uint64_t b;
+    double d;
+    if (!q->is64) { b = qa_rd64(q, v->stack); v->stack += 8; }
+    else if (v->list) {
+        uint32_t fpo = qa_rd32(q, v->va + 4);
+        if (fpo < 176) { b = qa_rd64(q, qa_rd64(q, v->va + 16) + fpo); qa_wr32(q, v->va + 4, fpo + 16); }
+        else { b = qa_rd64(q, qa_rd64(q, v->va + 8)); qa_wr64(q, v->va + 8, qa_rd64(q, v->va + 8) + 8); }
+    } else if (v->fp < 8) {
+        b = (uint64_t)q->c64.xmm[v->fp][0] | (uint64_t)q->c64.xmm[v->fp][1] << 32;
+        v->fp++;
+    } else { b = qa_rd64(q, v->stack); v->stack += 8; }
+    memcpy(&d, &b, 8);
+    return d;
+}
+
+/* the C printf format with the guest's arguments, into a host buffer (malloc'd) */
+static char *vformat(qa_ctx *q, const char *f, varg *v, size_t *len)
+{
+    size_t cap = 256, n = 0;
+    char *out = (char *)malloc(cap);
+#define PUTS(s, k) do { size_t _k = (k); while (n + _k + 1 > cap) { char *_t = (char *)realloc(out, cap * 2); if (!_t) goto done; out = _t; cap *= 2; } memcpy(out + n, (s), _k); n += _k; } while (0)
+    if (!out) return NULL;
+    while (*f) {
+        char spec[64], buf[512];
+        int sl = 0, lng = 0, hh = 0, star;
+        char conv;
+        if (*f != '%') { PUTS(f, 1); f++; continue; }
+        spec[sl++] = *f++;
+        if (*f == '%') { PUTS("%", 1); f++; continue; }
+        while (*f && strchr("-+ #0", *f) && sl < 40) spec[sl++] = *f++;
+        for (star = 0; star < 2; star++) {             /* width, then precision */
+            if (star == 1) { if (*f != '.') break; spec[sl++] = *f++; }
+            if (*f == '*') { int w = (int)(int32_t)va_int(v); f++; sl += snprintf(spec + sl, sizeof(spec) - (size_t)sl - 8, "%d", w); }
+            else while (*f >= '0' && *f <= '9' && sl < 50) spec[sl++] = *f++;
+        }
+        while (*f && strchr("hlLqjzt", *f)) {
+            if (*f == 'h') hh++;
+            else if (*f == 'l') lng++;
+            else if (*f == 'q' || *f == 'j') lng = 2;
+            else if (*f == 'z' || *f == 't') lng = q->is64 ? 1 : 0;
+            else if (*f == 'L') lng = 3;
+            f++;
+        }
+        conv = *f ? *f++ : 0;
+        switch (conv) {
+        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c': {
+            uint64_t val = (lng == 2 || (lng == 1 && q->is64)) ? va_int64(v) : (uint32_t)va_int(v);
+            if (conv == 'c') { spec[sl++] = 'c'; spec[sl] = 0; snprintf(buf, sizeof(buf), spec, (int)(uint8_t)val); break; }
+            spec[sl++] = 'l'; spec[sl++] = 'l'; spec[sl++] = conv; spec[sl] = 0;
+            if (conv == 'd' || conv == 'i') {
+                long long sv = (lng == 2 || (lng == 1 && q->is64)) ? (long long)(int64_t)val : (long long)(int32_t)(uint32_t)val;
+                if (hh == 1) sv = (short)sv; else if (hh >= 2) sv = (signed char)sv;
+                snprintf(buf, sizeof(buf), spec, sv);
+            } else {
+                unsigned long long uv = val;
+                if (hh == 1) uv = (unsigned short)uv; else if (hh >= 2) uv = (unsigned char)uv;
+                snprintf(buf, sizeof(buf), spec, uv);
+            }
+            break;
+        }
+        case 'p': snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)(q->is64 ? va_int(v) : (uint32_t)va_int(v))); break;
+        case 's': {
+            uint64_t a = q->is64 ? va_int(v) : (uint32_t)va_int(v);
+            char *s = a ? gstr(q, a) : NULL;
+            spec[sl++] = 's'; spec[sl] = 0;
+            {
+                int need = snprintf(NULL, 0, spec, s ? s : "(null)");
+                char *t = (char *)malloc((size_t)need + 1);
+                if (t) { snprintf(t, (size_t)need + 1, spec, s ? s : "(null)"); PUTS(t, (size_t)need); free(t); }
+            }
+            free(s);
+            continue;
+        }
+        case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
+            double d = va_double(v);
+            spec[sl++] = conv; spec[sl] = 0;
+            snprintf(buf, sizeof(buf), spec, d);
+            break;
+        }
+        case 'n': {
+            uint64_t a = q->is64 ? va_int(v) : (uint32_t)va_int(v);
+            if (a) qa_wr32(q, a, (uint32_t)n);
+            continue;
+        }
+        default:
+            buf[0] = 0;
+        }
+        PUTS(buf, strlen(buf));
+    }
+done:
+    out[n] = 0;
+    if (len) *len = n;
+    return out;
+#undef PUTS
+}
+
+static uint64_t out_to_file(qa_ctx *q, FILE *f, char *s, size_t n)
+{
+    if (!s) return (uint64_t)-1;
+    if (f) { fwrite(s, 1, n, f); if (f == stdout || f == stderr) fflush(f); }
+    free(s);
+    return n;
+}
+static uint64_t out_to_buf(qa_ctx *q, uint64_t buf, uint64_t max, char *s, size_t n)
+{
+    if (!s) return (uint64_t)-1;
+    if (buf && max) {
+        size_t k = n < max - 1 ? n : (size_t)max - 1;
+        qa_write(q, buf, s, k);
+        qa_wr8(q, buf + k, 0);
+    }
+    free(s);
+    return n;
+}
+#define FMT(fixed, fmtarg) varg v; char *fs = gstr(q, A(fmtarg)), *s; size_t n = 0; va_direct(q, &v, fixed); s = fs ? vformat(q, fs, &v, &n) : NULL; free(fs)
+#define VFMT(fmtarg, valist) varg v; char *fs = gstr(q, A(fmtarg)), *s; size_t n = 0; va_list_at(q, &v, A(valist)); s = fs ? vformat(q, fs, &v, &n) : NULL; free(fs)
+
+static uint64_t c_printf(qa_ctx *q) { FMT(1, 0); std_files(q); return out_to_file(q, stdout, s, n); }
+static uint64_t c_fprintf(qa_ctx *q) { FMT(2, 1); std_files(q); return out_to_file(q, F(q, A(0)), s, n); }
+static uint64_t c_sprintf(qa_ctx *q) { FMT(2, 1); return out_to_buf(q, A(0), (uint64_t)-1 >> 1, s, n); }
+static uint64_t c_snprintf(qa_ctx *q) { FMT(3, 2); return out_to_buf(q, A(0), A(1), s, n); }
+static uint64_t c_vprintf(qa_ctx *q) { VFMT(0, 1); std_files(q); return out_to_file(q, stdout, s, n); }
+static uint64_t c_vfprintf(qa_ctx *q) { VFMT(1, 2); std_files(q); return out_to_file(q, F(q, A(0)), s, n); }
+static uint64_t c_vsprintf(qa_ctx *q) { VFMT(1, 2); return out_to_buf(q, A(0), (uint64_t)-1 >> 1, s, n); }
+static uint64_t c_vsnprintf(qa_ctx *q) { VFMT(2, 3); return out_to_buf(q, A(0), A(1), s, n); }
+
+/* -------------------------------------------------------------- stdio */
+static uint64_t c_getstdin(qa_ctx *q) { std_files(q); return crt(q)->stdin_; }
+static uint64_t c_getstdout(qa_ctx *q) { std_files(q); return crt(q)->stdout_; }
+static uint64_t c_getstderr(qa_ctx *q) { std_files(q); return crt(q)->stderr_; }
+static uint64_t c_fopen(qa_ctx *q)
+{
+    char *name = gstr(q, A(0)), *mode = gstr(q, A(1)), host[QA_PATH * 2];
+    FILE *f = NULL;
+    if (name && mode && qa_host_path(q, name, host, sizeof(host))) f = fopen(host, mode);
+    if (!f) set_errno(q, errno);
+    free(name); free(mode);
+    return f ? file_new(q, f) : 0;
+}
+static uint64_t c_fclose(qa_ctx *q)
+{
+    int i = file_slot(q, A(0));
+    crt_t *c = crt(q);
+    if (i < 0) return (uint64_t)-1;
+    if (c->file[i] != stdin && c->file[i] != stdout && c->file[i] != stderr) fclose(c->file[i]);
+    c->file[i] = NULL;
+    qa_free(q, c->fileblk[i]);
+    return 0;
+}
+static uint64_t c_fread(qa_ctx *q)
+{
+    FILE *f = F(q, A(3));
+    uint64_t sz = A(1), nm = A(2), total = sz * nm, got;
+    uint8_t *b;
+    if (!q->is64) { sz &= 0xFFFFFFFFu; nm &= 0xFFFFFFFFu; total = sz * nm; }
+    if (!f || !total || total > (256u << 20) || !(b = (uint8_t *)malloc((size_t)total))) return 0;
+    got = fread(b, 1, (size_t)total, f);
+    qa_write(q, A(0), b, got);
+    free(b);
+    return sz ? got / sz : 0;
+}
+static uint64_t c_fwrite(qa_ctx *q)
+{
+    FILE *f = F(q, A(3));
+    uint64_t sz = A(1), nm = A(2), total, put;
+    uint8_t *b;
+    if (!q->is64) { sz &= 0xFFFFFFFFu; nm &= 0xFFFFFFFFu; }
+    total = sz * nm;
+    if (!f || !total || total > (256u << 20) || !(b = (uint8_t *)malloc((size_t)total))) return 0;
+    qa_read(q, A(0), b, total);
+    put = fwrite(b, 1, (size_t)total, f);
+    if (f == stdout || f == stderr) fflush(f);
+    free(b);
+    return sz ? put / sz : 0;
+}
+static uint64_t c_fputs(qa_ctx *q) { char *s = gstr(q, A(0)); FILE *f = (std_files(q), F(q, A(1))); int r = s && f ? fputs(s, f) : EOF; if (f == stdout) fflush(f); free(s); return (uint64_t)(int64_t)r; }
+static uint64_t c_puts(qa_ctx *q) { char *s = gstr(q, A(0)); int r = s ? puts(s) : EOF; fflush(stdout); free(s); return (uint64_t)(int64_t)r; }
+static uint64_t c_fputc(qa_ctx *q) { FILE *f = (std_files(q), F(q, A(1))); int r = f ? fputc((int)(A(0) & 0xFF), f) : EOF; if (f == stdout) fflush(f); return (uint64_t)(int64_t)r; }
+static uint64_t c_putchar(qa_ctx *q) { int r = putchar((int)(A(0) & 0xFF)); fflush(stdout); return (uint64_t)(int64_t)r; }
+static uint64_t c_fgetc(qa_ctx *q) { FILE *f = (std_files(q), F(q, A(0))); return (uint64_t)(int64_t)(f ? fgetc(f) : EOF); }
+static uint64_t c_getchar(qa_ctx *q) { (void)q; return (uint64_t)(int64_t)getchar(); }
+static uint64_t c_ungetc(qa_ctx *q) { FILE *f = F(q, A(1)); return (uint64_t)(int64_t)(f ? ungetc((int)A(0), f) : EOF); }
+static uint64_t c_fgets(qa_ctx *q)
+{
+    FILE *f = (std_files(q), F(q, A(2)));
+    int n = (int)(int32_t)A(1);
+    char *b;
+    if (!f || n <= 0 || !(b = (char *)malloc((size_t)n))) return 0;
+    if (!fgets(b, n, f)) { free(b); return 0; }
+    qa_write(q, A(0), b, strlen(b) + 1);
+    free(b);
+    return A(0);
+}
+static uint64_t c_fflush(qa_ctx *q) { FILE *f = F(q, A(0)); fflush(f ? f : NULL); return 0; }
+static uint64_t c_fseek(qa_ctx *q) { FILE *f = F(q, A(0)); return (uint64_t)(int64_t)(f ? fseek(f, q->is64 ? (long)A(1) : (long)(int32_t)A(1), (int)A(2)) : -1); }
+static uint64_t c_ftell(qa_ctx *q) { FILE *f = F(q, A(0)); return (uint64_t)(int64_t)(f ? ftell(f) : -1); }
+static uint64_t c_rewind(qa_ctx *q) { FILE *f = F(q, A(0)); if (f) rewind(f); return 0; }
+static uint64_t c_feof(qa_ctx *q) { FILE *f = F(q, A(0)); return f ? (uint64_t)(feof(f) != 0) : 1; }
+static uint64_t c_ferror(qa_ctx *q) { FILE *f = F(q, A(0)); return f ? (uint64_t)(ferror(f) != 0) : 1; }
+static uint64_t c_clearerr(qa_ctx *q) { FILE *f = F(q, A(0)); if (f) clearerr(f); return 0; }
+static uint64_t c_remove(qa_ctx *q) { char *n = gstr(q, A(0)), h[QA_PATH * 2]; int r = n && qa_host_path(q, n, h, sizeof(h)) ? remove(h) : -1; free(n); return (uint64_t)(int64_t)r; }
+static uint64_t c_rename(qa_ctx *q)
+{
+    char *a = gstr(q, A(0)), *b = gstr(q, A(1)), ha[QA_PATH * 2], hb[QA_PATH * 2];
+    int r = a && b && qa_host_path(q, a, ha, sizeof(ha)) && qa_host_path(q, b, hb, sizeof(hb)) ? rename(ha, hb) : -1;
+    free(a); free(b);
+    return (uint64_t)(int64_t)r;
+}
+static uint64_t c_setvbuf(qa_ctx *q) { (void)q; return 0; }
+
+/* -------------------------------------------------------------- memory */
+static uint64_t c_malloc(qa_ctx *q) { uint64_t n = q->is64 ? A(0) : (uint32_t)A(0); return qa_alloc(q, n ? n : 1, 0); }
+static uint64_t c_calloc(qa_ctx *q) { uint64_t n = (q->is64 ? A(0) : (uint32_t)A(0)) * (q->is64 ? A(1) : (uint32_t)A(1)); return qa_alloc(q, n ? n : 1, 1); }
+static uint64_t c_free(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+static uint64_t c_realloc(qa_ctx *q)
+{
+    uint64_t old = A(0), n = q->is64 ? A(1) : (uint32_t)A(1), osz, nw;
+    uint8_t b[4096];
+    if (!old) return qa_alloc(q, n ? n : 1, 0);
+    if (!n) { qa_free(q, old); return 0; }
+    osz = qa_alloc_size(q, old);
+    if (osz >= n) return old;
+    nw = qa_alloc(q, n, 0);
+    if (!nw) return 0;
+    {
+        uint64_t o;
+        for (o = 0; o < osz; o += sizeof(b)) {
+            uint64_t k = osz - o < sizeof(b) ? osz - o : sizeof(b);
+            qa_read(q, old + o, b, k);
+            qa_write(q, nw + o, b, k);
+        }
+    }
+    qa_free(q, old);
+    return nw;
+}
+static uint64_t c_memcpy(qa_ctx *q)
+{
+    uint64_t d = A(0), s = A(1), n = q->is64 ? A(2) : (uint32_t)A(2), o;
+    uint8_t *b = (uint8_t *)malloc(n ? (size_t)n : 1);
+    if (b) { qa_read(q, s, b, n); qa_write(q, d, b, n); free(b); }
+    else for (o = 0; o < n; o++) qa_wr8(q, d + o, qa_rd8(q, s + o));
+    return d;
+}
+static uint64_t c_memset(qa_ctx *q)
+{
+    uint64_t d = A(0), n = q->is64 ? A(2) : (uint32_t)A(2);
+    uint8_t *b = (uint8_t *)malloc(n ? (size_t)n : 1);
+    if (!b) return d;
+    memset(b, (int)(A(1) & 0xFF), (size_t)n);
+    qa_write(q, d, b, n);
+    free(b);
+    return d;
+}
+static uint64_t c_memcmp(qa_ctx *q)
+{
+    uint64_t n = q->is64 ? A(2) : (uint32_t)A(2), i;
+    for (i = 0; i < n; i++) { int d = qa_rd8(q, A(0) + i) - qa_rd8(q, A(1) + i); if (d) return (uint64_t)(int64_t)d; }
+    return 0;
+}
+static uint64_t c_memchr(qa_ctx *q)
+{
+    uint64_t n = q->is64 ? A(2) : (uint32_t)A(2), i;
+    for (i = 0; i < n; i++) if (qa_rd8(q, A(0) + i) == (A(1) & 0xFF)) return A(0) + i;
+    return 0;
+}
+
+/* -------------------------------------------------------------- strings */
+static uint64_t c_strlen(qa_ctx *q) { return gstrlen(q, A(0)); }
+static uint64_t c_strcpy(qa_ctx *q) { uint64_t i = 0; uint8_t c; do { c = qa_rd8(q, A(1) + i); qa_wr8(q, A(0) + i, c); i++; } while (c); return A(0); }
+static uint64_t c_strncpy(qa_ctx *q)
+{
+    uint64_t n = q->is64 ? A(2) : (uint32_t)A(2), i;
+    int end = 0;
+    for (i = 0; i < n; i++) { uint8_t c = end ? 0 : qa_rd8(q, A(1) + i); if (!c) end = 1; qa_wr8(q, A(0) + i, c); }
+    return A(0);
+}
+static uint64_t c_strcat(qa_ctx *q) { uint64_t d = A(0) + gstrlen(q, A(0)), i = 0; uint8_t c; do { c = qa_rd8(q, A(1) + i); qa_wr8(q, d + i, c); i++; } while (c); return A(0); }
+static uint64_t c_strncat(qa_ctx *q)
+{
+    uint64_t d = A(0) + gstrlen(q, A(0)), n = q->is64 ? A(2) : (uint32_t)A(2), i;
+    for (i = 0; i < n; i++) { uint8_t c = qa_rd8(q, A(1) + i); if (!c) break; qa_wr8(q, d + i, c); }
+    qa_wr8(q, d + i, 0);
+    return A(0);
+}
+static uint64_t cmp(qa_ctx *q, uint64_t a, uint64_t b, uint64_t n, int nocase)
+{
+    uint64_t i;
+    for (i = 0; i < n; i++) {
+        int x = qa_rd8(q, a + i), y = qa_rd8(q, b + i);
+        if (nocase) { x = tolower(x); y = tolower(y); }
+        if (x != y || !x) return (uint64_t)(int64_t)(x - y);
+    }
+    return 0;
+}
+static uint64_t c_strcmp(qa_ctx *q) { return cmp(q, A(0), A(1), (uint64_t)-1, 0); }
+static uint64_t c_strncmp(qa_ctx *q) { return cmp(q, A(0), A(1), q->is64 ? A(2) : (uint32_t)A(2), 0); }
+static uint64_t c_strcasecmp(qa_ctx *q) { return cmp(q, A(0), A(1), (uint64_t)-1, 1); }
+static uint64_t c_strncasecmp(qa_ctx *q) { return cmp(q, A(0), A(1), q->is64 ? A(2) : (uint32_t)A(2), 1); }
+static uint64_t c_strchr(qa_ctx *q)
+{
+    uint64_t i;
+    uint8_t want = (uint8_t)A(1);
+    for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (c == want) return A(0) + i; if (!c) return 0; }
+}
+static uint64_t c_strrchr(qa_ctx *q)
+{
+    uint64_t i, r = 0;
+    uint8_t want = (uint8_t)A(1);
+    for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (c == want) r = A(0) + i; if (!c) return r; }
+}
+static uint64_t c_strstr(qa_ctx *q)
+{
+    char *h = gstr(q, A(0)), *n = gstr(q, A(1)), *p;
+    uint64_t r = 0;
+    if (h && n && (p = strstr(h, n))) r = A(0) + (uint64_t)(p - h);
+    free(h); free(n);
+    return r;
+}
+static uint64_t c_strdup(qa_ctx *q) { char *s = gstr(q, A(0)); uint64_t r = s ? qa_strdup(q, s) : 0; free(s); return r; }
+static uint64_t c_strtol(qa_ctx *q)
+{
+    char *s = gstr(q, A(0)), *e;
+    long long v;
+    if (!s) return 0;
+    v = strtoll(s, &e, (int)A(2));
+    if (A(1)) qa_wrptr(q, A(1), A(0) + (uint64_t)(e - s));
+    free(s);
+    if (!q->is64) { if (v > 2147483647LL) v = 2147483647LL; if (v < -2147483648LL) v = -2147483648LL; }
+    return (uint64_t)v;
+}
+static uint64_t c_strtoul(qa_ctx *q)
+{
+    char *s = gstr(q, A(0)), *e;
+    unsigned long long v;
+    if (!s) return 0;
+    v = strtoull(s, &e, (int)A(2));
+    if (A(1)) qa_wrptr(q, A(1), A(0) + (uint64_t)(e - s));
+    free(s);
+    return q->is64 ? v : (v > 0xFFFFFFFFull ? 0xFFFFFFFFull : v);
+}
+static uint64_t c_atoi(qa_ctx *q) { char *s = gstr(q, A(0)); long v = s ? atol(s) : 0; free(s); return (uint64_t)(int64_t)v; }
+static uint64_t c_toupper(qa_ctx *q) { return (uint64_t)toupper((int)(A(0) & 0xFF)); }
+static uint64_t c_tolower(qa_ctx *q) { return (uint64_t)tolower((int)(A(0) & 0xFF)); }
+static uint64_t c_strtok(qa_ctx *q)
+{
+    crt_t *c = crt(q);
+    uint64_t s = A(0) ? A(0) : c->strtok_last, start;
+    char *delim = gstr(q, A(1));
+    if (!s || !delim) { free(delim); return 0; }
+    while (qa_rd8(q, s) && strchr(delim, qa_rd8(q, s))) s++;
+    if (!qa_rd8(q, s)) { c->strtok_last = 0; free(delim); return 0; }
+    start = s;
+    while (qa_rd8(q, s) && !strchr(delim, qa_rd8(q, s))) s++;
+    if (qa_rd8(q, s)) { qa_wr8(q, s, 0); c->strtok_last = s + 1; } else c->strtok_last = 0;
+    free(delim);
+    return start;
+}
+
+/* -------------------------------------------------------- stdlib, misc */
+static uint64_t c_getenv(qa_ctx *q)
+{
+    char *n = gstr(q, A(0));
+    const char *v = n ? getenv(n) : NULL;
+    static uint64_t last;
+    free(n);
+    if (!v) return 0;
+    if (last) qa_free(q, last);
+    last = qa_strdup(q, v);
+    return last;
+}
+static uint64_t c_exit(qa_ctx *q) { q->exited = 1; q->exit_code = (int32_t)A(0); return 0; }
+static uint64_t c_abort(qa_ctx *q) { qa_log(q, "the program called abort()"); q->exited = 1; q->exit_code = 20; return 0; }
+static uint64_t c_atexit(qa_ctx *q) { crt_t *c = crt(q); if (c->natexit < 32) c->atexit_fn[c->natexit++] = A(0); return 0; }
+static uint64_t c_rand(qa_ctx *q) { crt_t *c = crt(q); c->rand_state = c->rand_state * 1103515245u + 12345u; return (c->rand_state >> 16) & 0x7FFF; }
+static uint64_t c_srand(qa_ctx *q) { crt(q)->rand_state = (uint32_t)A(0); return 0; }
+static uint64_t c_time(qa_ctx *q) { time_t t = time(NULL); if (A(0)) { if (q->is64) qa_wr64(q, A(0), (uint64_t)t); else qa_wr32(q, A(0), (uint32_t)t); } return (uint64_t)t; }
+static uint64_t c_clock(qa_ctx *q) { (void)q; return (uint64_t)clock(); }
+static uint64_t c_errno(qa_ctx *q) { return crt(q)->errno_addr; }     /* __stdc_geterrnoptr and friends */
+static uint64_t c_abs(qa_ctx *q) { int32_t v = (int32_t)A(0); return (uint64_t)(int64_t)(v < 0 ? -v : v); }
+static uint64_t c_labs(qa_ctx *q) { int64_t v = q->is64 ? (int64_t)A(0) : (int32_t)A(0); return (uint64_t)(v < 0 ? -v : v); }
+static uint64_t c_sleep(qa_ctx *q) { sleep((unsigned)A(0)); return 0; }
+static uint64_t c_usleep(qa_ctx *q) { usleep((useconds_t)A(0)); return 0; }
+
+/* qsort(base, n, size, compar): compar is guest code */
+static qa_ctx *qs_q;
+static uint64_t qs_fn, qs_tmpa, qs_tmpb, qs_size;
+static int qs_cmp(const void *a, const void *b)
+{
+    uint64_t args[2];
+    qa_write(qs_q, qs_tmpa, a, qs_size);
+    qa_write(qs_q, qs_tmpb, b, qs_size);
+    args[0] = qs_tmpa; args[1] = qs_tmpb;
+    return (int)(int32_t)qa_call_guest(qs_q, qs_fn, 2, args, NULL);
+}
+static uint64_t c_qsort(qa_ctx *q)
+{
+    uint64_t base = A(0), n = q->is64 ? A(1) : (uint32_t)A(1), sz = q->is64 ? A(2) : (uint32_t)A(2);
+    uint8_t *b;
+    if (!n || !sz || n * sz > (64u << 20) || !(b = (uint8_t *)malloc((size_t)(n * sz)))) return 0;
+    qa_read(q, base, b, n * sz);
+    qs_q = q; qs_fn = A(3); qs_size = sz;
+    qs_tmpa = qa_alloc(q, sz, 0); qs_tmpb = qa_alloc(q, sz, 0);
+    qsort(b, (size_t)n, (size_t)sz, qs_cmp);
+    qa_free(q, qs_tmpa); qa_free(q, qs_tmpb);
+    qa_write(q, base, b, n * sz);
+    free(b);
+    return 0;
+}
+
+/* ------------------------------------------------------ setjmp/longjmp */
+/* our own record in the guest's jmp_buf: the callee-saved registers, the stack pointer after
+ * the return and the return address */
+static uint64_t c_setjmp(qa_ctx *q)
+{
+    uint64_t b = A(0);
+    if (q->is64) {
+        x64cpu *c = &q->c64;
+        static const int regs[6] = { X64_RBX, X64_RBP, X64_R12, X64_R13, X64_R14, X64_R15 };
+        int i;
+        for (i = 0; i < 6; i++) qa_wr64(q, b + 8 * (uint64_t)i, c->r[regs[i]]);
+        qa_wr64(q, b + 48, c->r[X64_RSP] + 8);
+        qa_wr64(q, b + 56, qa_rd64(q, c->r[X64_RSP]));
+    } else {
+        x86cpu *c = &q->c32;
+        qa_wr32(q, b, c->r[X86_EBX]); qa_wr32(q, b + 4, c->r[X86_ESI]); qa_wr32(q, b + 8, c->r[X86_EDI]);
+        qa_wr32(q, b + 12, c->r[X86_EBP]); qa_wr32(q, b + 16, c->r[X86_ESP] + 4); qa_wr32(q, b + 20, qa_rd32(q, c->r[X86_ESP]));
+    }
+    return 0;
+}
+static uint64_t c_longjmp(qa_ctx *q)
+{
+    uint64_t b = A(0), val = (uint32_t)A(1) ? (uint32_t)A(1) : 1;
+    if (q->is64) {
+        x64cpu *c = &q->c64;
+        static const int regs[6] = { X64_RBX, X64_RBP, X64_R12, X64_R13, X64_R14, X64_R15 };
+        int i;
+        for (i = 0; i < 6; i++) c->r[regs[i]] = qa_rd64(q, b + 8 * (uint64_t)i);
+        c->r[X64_RSP] = qa_rd64(q, b + 48) - 8;          /* the stub's ret pops the saved return address */
+        qa_wr64(q, c->r[X64_RSP], qa_rd64(q, b + 56));
+    } else {
+        x86cpu *c = &q->c32;
+        c->r[X86_EBX] = qa_rd32(q, b); c->r[X86_ESI] = qa_rd32(q, b + 4); c->r[X86_EDI] = qa_rd32(q, b + 8);
+        c->r[X86_EBP] = qa_rd32(q, b + 12); c->r[X86_ESP] = qa_rd32(q, b + 16) - 4;
+        qa_wr32(q, c->r[X86_ESP], qa_rd32(q, b + 20));
+    }
+    return val;
+}
+
+/* ----------------------------------------------------- crt program start */
+static uint64_t c_program_startup(qa_ctx *q) { crt_t *c = crt(q); c->exitjmp = A(0); c->errorptr = A(1); std_files(q); return 0; }
+static uint64_t c_nixmain(qa_ctx *q)
+{
+    uint64_t a[2];
+    int ok = 0;
+    uint64_t r;
+    a[0] = A(1); a[1] = A(2);
+    r = qa_call_guest(q, A(0), 2, a, &ok);
+    return r;
+}
+static uint64_t c_zero(qa_ctx *q) { (void)q; return 0; }
+
+void qa_crt_exit(qa_ctx *q)
+{
+    crt_t *c = (crt_t *)q->crt;
+    int i;
+    if (!c) return;
+    for (i = c->natexit - 1; i >= 0; i--) qa_call_guest(q, c->atexit_fn[i], 0, NULL, NULL);
+    fflush(stdout);
+}
+
+/* ---------------------------------------------------------- the table */
+static const struct { const char *name; qa_fn fn; } impl[] = {
+    { "__progonly_program_startup", c_program_startup }, { "__progonly_program_end", c_zero },
+    { "__progonly_nixmain", c_nixmain }, { "__progonly_allow_shareable", c_zero },
+    { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
+    { "__stdio_getstdin", c_getstdin }, { "__stdio_getstdout", c_getstdout }, { "__stdio_getstderr", c_getstderr },
+    { "__stdc_geterrnoptr", c_errno }, { "__posixc_geterrnoptr", c_errno }, { "__stdc_get_errno_ptr", c_errno },
+    { "printf", c_printf }, { "fprintf", c_fprintf }, { "sprintf", c_sprintf }, { "snprintf", c_snprintf },
+    { "vprintf", c_vprintf }, { "vfprintf", c_vfprintf }, { "vsprintf", c_vsprintf }, { "vsnprintf", c_vsnprintf },
+    { "fopen", c_fopen }, { "fclose", c_fclose }, { "fread", c_fread }, { "fwrite", c_fwrite },
+    { "fputs", c_fputs }, { "puts", c_puts }, { "fputc", c_fputc }, { "putc", c_fputc }, { "putchar", c_putchar },
+    { "fgetc", c_fgetc }, { "getc", c_fgetc }, { "getchar", c_getchar }, { "ungetc", c_ungetc }, { "fgets", c_fgets },
+    { "fflush", c_fflush }, { "fseek", c_fseek }, { "ftell", c_ftell }, { "rewind", c_rewind },
+    { "feof", c_feof }, { "ferror", c_ferror }, { "clearerr", c_clearerr }, { "remove", c_remove },
+    { "rename", c_rename }, { "setvbuf", c_setvbuf }, { "setbuf", c_setvbuf },
+    { "malloc", c_malloc }, { "calloc", c_calloc }, { "free", c_free }, { "realloc", c_realloc },
+    { "memcpy", c_memcpy }, { "memmove", c_memcpy }, { "memset", c_memset }, { "memcmp", c_memcmp }, { "memchr", c_memchr },
+    { "strlen", c_strlen }, { "strcpy", c_strcpy }, { "strncpy", c_strncpy }, { "strcat", c_strcat },
+    { "strncat", c_strncat }, { "strcmp", c_strcmp }, { "strncmp", c_strncmp }, { "strcasecmp", c_strcasecmp },
+    { "strncasecmp", c_strncasecmp }, { "strchr", c_strchr }, { "strrchr", c_strrchr }, { "strstr", c_strstr },
+    { "strdup", c_strdup }, { "strtol", c_strtol }, { "strtoul", c_strtoul }, { "atoi", c_atoi }, { "atol", c_atoi },
+    { "strtok", c_strtok }, { "toupper", c_toupper }, { "tolower", c_tolower }, { "strcoll", c_strcmp },
+    { "getenv", c_getenv }, { "exit", c_exit }, { "_exit", c_exit }, { "abort", c_abort }, { "atexit", c_atexit },
+    { "rand", c_rand }, { "srand", c_srand }, { "time", c_time }, { "clock", c_clock },
+    { "abs", c_abs }, { "labs", c_labs }, { "qsort", c_qsort }, { "sleep", c_sleep }, { "usleep", c_usleep },
+    { "setjmp", c_setjmp }, { "_setjmp", c_setjmp }, { "longjmp", c_longjmp }, { "_longjmp", c_longjmp },
+};
+
+typedef struct { const char *name; const aros86_vec *v; uint32_t n; qa_libdef def; qa_func *funcs; } crtlib_t;
+static crtlib_t libs[] = {
+    { "crt.library", aros86_vec_crt_library, AROS86_NVEC_crt_library },
+    { "stdlib.library", aros86_vec_stdlib_library, AROS86_NVEC_stdlib_library },
+    { "stdc.library", aros86_vec_stdc_library, AROS86_NVEC_stdc_library },
+    { "stdcio.library", aros86_vec_stdcio_library, AROS86_NVEC_stdcio_library },
+    { "posixc.library", aros86_vec_posixc_library, AROS86_NVEC_posixc_library },
+};
+
+const qa_libdef *qa_crt_libdef(const char *name)
+{
+    uint32_t i, k, j, n, maxv;
+    for (i = 0; i < sizeof(libs) / sizeof(libs[0]); i++) {
+        crtlib_t *l = &libs[i];
+        if (strcmp(l->name, name)) continue;
+        if (!l->funcs) {
+            l->funcs = (qa_func *)calloc(l->n, sizeof(qa_func));
+            if (!l->funcs) return NULL;
+            for (k = 0, n = 0, maxv = 0; k < l->n; k++) {
+                if (l->v[k].vec > maxv) maxv = l->v[k].vec;
+                for (j = 0; j < sizeof(impl) / sizeof(impl[0]); j++)
+                    if (!strcmp(impl[j].name, l->v[k].name)) {
+                        l->funcs[n].lvo = (int16_t)(-6 * (int)l->v[k].vec);
+                        l->funcs[n].name = l->v[k].name;
+                        l->funcs[n].fn = impl[j].fn;
+                        n++;
+                        break;
+                    }
+            }
+            l->def.name = l->name;
+            l->def.version = 99;
+            l->def.funcs = l->funcs;
+            l->def.nfuncs = n;
+            l->def.possize = 256;
+            l->def.nvec = maxv + 1;
+            l->def.names = (const qa_vecname *)l->v;
+            l->def.nnames = l->n;
+        }
+        return &l->def;
+    }
+    return NULL;
+}

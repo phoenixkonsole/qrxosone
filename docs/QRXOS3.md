@@ -115,6 +115,42 @@ the end. Velox ran 13.6 million 68k instructions in 11801 door calls for the pag
 The interpreter is now endian neutral (`QEC64_BE16/32/64` in `qrx68100ec64.c`): it was written for
 little endian hosts and read every word byte-swapped on the big endian EC64 itself.
 
+## The 68881/68882
+
+AmigaOS 3.x programs compiled for a 68881/68882 (gcc `-m68881`, SAS/C `MATH=68881`, StormC, Blitz
+Basic, AmiBench's FPU test...) run their floating point on the 68100EC64's 32-bit mode with the flag
+`fpu68881` (`include/qrx68100ec64.h`), which QRXOS3 sets; `AttnFlags` then say AFF_68881 | AFF_68882
+(0x37). In that mode the F-line covers what the 68881/68882 has and the long-mode FPU leaves out:
+
+- the formats extended `.X` (96 bits) and packed decimal `.P` (static and dynamic k-factor), next to
+  `.B .W .L .S .D`; `FMOVEM.X` with 12 bytes per register, static and dynamic lists;
+- `FMOVECR` (the ROM constants), the transcendental operations (FSIN, FCOS, FTAN, FASIN, FACOS,
+  FATAN, FSINH, FCOSH, FTANH, FATANH, FETOX, FETOXM1, FTWOTOX, FTENTOX, FLOGN, FLOGNP1, FLOG10,
+  FLOG2), FSINCOS, FMOD and FREM (with the quotient byte in FPSR), FSCALE, FGETEXP, FGETMAN, FSGLDIV,
+  FSGLMUL;
+- FDBcc, FTRAPcc, FSAVE/FRESTORE with null frames, FNOP.
+
+The registers hold doubles, as in long mode (the 68881's 64-bit mantissa is rounded to 53 bits). Each
+QRXOS3 task keeps its own FPU registers (in its saved state: `fpr[0-7]`, FPCR/FPSR, FPIAR), and the 68k
+door (board service 19) carries them to the host and back (`QRX_M68KD_FPU`, the block at 128 of the
+request; older guests without it run as before). Long mode is unchanged: its `qrx_ec64_fpu_tests` and
+the 32-bit integer core's diff test against Musashi (0 differences) give the same results.
+`tests/ec64_fpu881_tests.c` checks the 68881 mode (formats, FMOVEM.X, FMOVECR, the transcendental
+operations, FMOD/FSCALE/FGETEXP/FGETMAN, FSINCOS, FCMP/FBcc, FDBcc, FSAVE/FRESTORE).
+
+AmiBench 2.0 (Aminet util/moni) finds the FPU and runs its FPU test, on the host and in QRX OS One 64
+through the door; the F-line stops of the Aminet uploads of November (AmiQuake, AmiQuake2, LayView,
+AAText) are gone.
+
+## MOVEC: CPU detection
+
+Programs and MMU tools find the CPU by MOVEC (StoneBench `movec pcr,d0`, MMULib `movec cacr,d2`).
+QRXOS3 is a 68030 (AttnFlags 0x37 with the FPU): SFC, DFC, CAAR and MSP keep what is written, CACR
+reads 0 (no caches to switch), ISP is A7 (one stack), USP and VBR are the core's own. The 68040/060
+registers (TC, ITT0/1, DTT0/1, BUSCR, MMUSR, URP, SRP, PCR) are an illegal instruction on a 68030:
+the task's tc_TrapCode gets vector 4 at the MOVEC, as probing code expects; without trap code they
+read 0 and writes are ignored. PMOVE (68030 MMU, F-line coprocessor 0) is not emulated.
+
 ## RAM above 2 GB
 
 The screenshot runs on AROS 64 rebuilt from this branch with `aros-5b5fd4c-qrx-m68k64.patch` as of
@@ -162,6 +198,7 @@ C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
 | `os3-tests/hello` (vasm, 68020) | Runs on the host and in QRX OS One 64, through the door and without it |
 | `os3-tests/reaction` (vasm) | window.class, layout.gadget, button.gadget, label.image; WM_OPEN through h_Entry: on the host (headless picture) and on QRXDesktop in QRX OS One 64 |
 | `os3-tests/libload` (vasm) | a 68k library from `PROGDIR:Libs`: RomTag, auto-init, InitStruct, its functions |
+| `os3-tests/movec` (vasm) | MOVEC as CPU detection uses it: a 68030's SFC/DFC/CACR/CAAR/MSP/ISP; PCR, TC and the other 68040/060 registers as an illegal instruction to tc_TrapCode (without one they read 0) |
 | Hangar 0.24.0 (Aminet) | 68k MUI on Zune: main window and requester on QRXDesktop ([screenshot](screenshots/qrxos3-hangar-qrxdesktop.png)) |
 | CrylicEdit 1.4, SkinPrefs (SkinPatch 1.3) | run on QRXDesktop ([screenshot](screenshots/qrxos3-skinprefs-crylicedit.png)) |
 | `os3-tests/libs` (vasm) | rexxsyslib, commodities (a second unique broker gets CBERR_DUP), lowlevel |
@@ -179,7 +216,7 @@ Open:
   way QRXMorphOS loads native MorphOS libraries) is not done yet. Velox's `velox-proxy.py` works.
 - `datatypes.library`, `rexxsyslib.library` and `amisslmaster.library` are not there (Velox runs
   without them: its own decoders, no ARexx port).
-- No FPU in the 32-bit mode (line F is unimplemented there); `AttnFlags` say 68020/68030 without FPU.
+- The FPU: a 68881/68882 since 2026-12-02 (see "The 68881/68882" below); `QRX_OS3_NOFPU=1` turns it off.
 - Long mode still has no memory indirect addressing (its JIT does not translate it).
 - Triage of the Aminet uploads of November 2026 (session "Aminet releases compatibility checklist",
   `docs/AMINET_2026-11-28.md`): exec `Allocate`/`Deallocate`/`AllocEntry` and the `mathieee*`

@@ -106,6 +106,16 @@ typedef struct aros86_layout {
     unsigned short ExecBase_AttnFlags;
     unsigned short ExecBase_MaxLocMem;
     unsigned short ExecBase_SIZE;
+    unsigned short WBStartup_sm_Message;
+    unsigned short WBStartup_sm_Process;
+    unsigned short WBStartup_sm_Segment;
+    unsigned short WBStartup_sm_NumArgs;
+    unsigned short WBStartup_sm_ToolWindow;
+    unsigned short WBStartup_sm_ArgList;
+    unsigned short WBStartup_SIZE;
+    unsigned short WBArg_wa_Lock;
+    unsigned short WBArg_wa_Name;
+    unsigned short WBArg_SIZE;
 } aros86_layout;
 static const aros86_layout aros86_layout_i386 = {
     0,   /* Node_ln_Succ */
@@ -211,6 +221,16 @@ static const aros86_layout aros86_layout_i386 = {
     304,   /* ExecBase_AttnFlags */
     68,   /* ExecBase_MaxLocMem */
     692,   /* ExecBase_SIZE */
+    0,   /* WBStartup_sm_Message */
+    24,   /* WBStartup_sm_Process */
+    28,   /* WBStartup_sm_Segment */
+    32,   /* WBStartup_sm_NumArgs */
+    36,   /* WBStartup_sm_ToolWindow */
+    40,   /* WBStartup_sm_ArgList */
+    44,   /* WBStartup_SIZE */
+    0,   /* WBArg_wa_Lock */
+    4,   /* WBArg_wa_Name */
+    8,   /* WBArg_SIZE */
 };
 static const aros86_layout aros86_layout_x64 = {
     0,   /* Node_ln_Succ */
@@ -316,6 +336,16 @@ static const aros86_layout aros86_layout_x64 = {
     576,   /* ExecBase_AttnFlags */
     120,   /* ExecBase_MaxLocMem */
     1320,   /* ExecBase_SIZE */
+    0,   /* WBStartup_sm_Message */
+    48,   /* WBStartup_sm_Process */
+    56,   /* WBStartup_sm_Segment */
+    64,   /* WBStartup_sm_NumArgs */
+    72,   /* WBStartup_sm_ToolWindow */
+    80,   /* WBStartup_sm_ArgList */
+    88,   /* WBStartup_SIZE */
+    0,   /* WBArg_wa_Lock */
+    8,   /* WBArg_wa_Name */
+    16,   /* WBArg_SIZE */
 };
 
 #endif

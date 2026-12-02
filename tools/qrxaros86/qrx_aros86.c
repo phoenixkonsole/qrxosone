@@ -264,10 +264,12 @@ static int trap(qa_ctx *q, uint32_t idx)
             break;
         }
     if (i == lib->def->nfuncs) {
+        const char *fn = "?";
+        uint32_t k;
+        for (k = 0; k < lib->def->nnames; k++) if (lib->def->names[k].vec == vec) fn = lib->def->names[k].name;
         lib->missing++;
-        qa_log(q, "%s vector %u (LVO %d) not implemented (args %llx %llx %llx)", lib->def->name, vec,
-               q->cur_lvo, (unsigned long long)qa_arg(q, 0), (unsigned long long)qa_arg(q, 1),
-               (unsigned long long)qa_arg(q, 2));
+        qa_log(q, "%s vector %u (%s) not implemented (args %llx %llx %llx)", lib->def->name, vec, fn,
+               (unsigned long long)qa_arg(q, 0), (unsigned long long)qa_arg(q, 1), (unsigned long long)qa_arg(q, 2));
     }
     if (q->is64) q->c64.r[X64_RAX] = r; else q->c32.r[X86_EAX] = (uint32_t)r;
     if (q->exited) {
@@ -280,20 +282,20 @@ static int int32_hook(x86cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa
 static int int64_hook(x64cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa_ctx *)c->user, (uint32_t)c->r[X64_RAX]); }
 
 /* --------------------------------------------------------------- libraries */
-static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib };
+static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib };
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
 {
-    uint32_t li = q->nlibs, v, pos = L->Library_SIZE + def->possize;
+    uint32_t li = q->nlibs, v, pos = L->Library_SIZE + def->possize, nvec = def->nvec ? def->nvec : NVEC;
     uint64_t blk, base, stubs;
     uint8_t code[8] = { 0xB8, 0, 0, 0, 0, 0xCD, QA_TRAP_VECTOR, 0xC3 };
     if (li >= QA_MAX_LIBS) return 0;
-    blk = qa_alloc(q, NVEC * q->psize + pos, 1);
+    blk = qa_alloc(q, nvec * q->psize + pos, 1);
     stubs = q->stub_next;
-    if (!blk || stubs + NVEC * 8 > QA_STUBS + 0x100000u) return 0;
-    q->stub_next += NVEC * 8;
-    base = blk + NVEC * q->psize;
-    for (v = 1; v < NVEC; v++) {
+    if (!blk || stubs + nvec * 8 > QA_STUBS + 0x100000u) return 0;
+    q->stub_next += nvec * 8;
+    base = blk + nvec * q->psize;
+    for (v = 1; v < nvec; v++) {
         uint32_t idx = li << 16 | v;
         memcpy(code + 1, &idx, 4);             /* little endian imm32 */
         code[1] = (uint8_t)idx; code[2] = (uint8_t)(idx >> 8); code[3] = (uint8_t)(idx >> 16); code[4] = (uint8_t)(idx >> 24);
@@ -303,13 +305,13 @@ static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
     }
     qa_wr8(q, base + L->Library_lib_Node + L->Node_ln_Type, 9);         /* NT_LIBRARY */
     qa_wrptr(q, base + L->Library_lib_Node + L->Node_ln_Name, qa_strdup(q, def->name));
-    qa_wr16(q, base + L->Library_lib_NegSize, (uint16_t)(NVEC * q->psize));
+    qa_wr16(q, base + L->Library_lib_NegSize, (uint16_t)(nvec * q->psize));
     qa_wr16(q, base + L->Library_lib_PosSize, (uint16_t)pos);
     qa_wr16(q, base + L->Library_lib_Version, def->version);
     qa_wr16(q, base + L->Library_lib_OpenCnt, 1);
     q->libs[li].def = def;
     q->libs[li].base = base;
-    q->libs[li].nvec = NVEC;
+    q->libs[li].nvec = nvec;
     q->nlibs++;
     return base;
 }
@@ -325,6 +327,10 @@ uint64_t qa_open_library(qa_ctx *q, const char *name, uint32_t version)
     for (i = 0; i < sizeof(known) / sizeof(known[0]); i++)
         if (!strcmp(known[i]->name, b))
             return known[i]->version >= version ? make_lib(q, known[i]) : 0;
+    {
+        const qa_libdef *d = qa_crt_libdef(b);
+        if (d) return make_lib(q, d);
+    }
     qa_log(q, "OpenLibrary(\"%s\", %u): not available in QRXAROS86", name, version);
     return 0;
 }
@@ -528,7 +534,32 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
     if (q->is64) q->c64.r[X64_RSP] = QA_STACK_TOP - 64;
     else q->c32.r[X86_ESP] = QA_STACK_TOP - 64;
     a[0] = argstr; a[1] = n + 1; a[2] = q->sysbase;            /* AROS_PROCH(argstr, argsize, SysBase) */
+    if (q->wb) {
+        /* a Workbench start: no CLI, the WBStartup message waits on pr_MsgPort with one WBArg, the
+         * program's drawer (a lock) and its name */
+        const aros86_layout *Lt = q->L;
+        uint64_t wb = qa_alloc(q, Lt->WBStartup_SIZE, 1), arg = qa_alloc(q, Lt->WBArg_SIZE, 1);
+        uint64_t port = q->process + Lt->Process_pr_MsgPort;
+        qa_wr8(q, wb + Lt->WBStartup_sm_Message + Lt->Message_mn_Node + Lt->Node_ln_Type, 5);
+        qa_wr16(q, wb + Lt->WBStartup_sm_Message + Lt->Message_mn_Length, (uint16_t)Lt->WBStartup_SIZE);
+        qa_wrptr(q, wb + Lt->WBStartup_sm_Process, port);
+        qa_wr32(q, wb + Lt->WBStartup_sm_NumArgs, 1);
+        qa_wrptr(q, wb + Lt->WBStartup_sm_ArgList, arg);
+        qa_wrptr(q, arg + Lt->WBArg_wa_Lock, qa_dos_lock_path(q, "PROGDIR:"));
+        qa_wrptr(q, arg + Lt->WBArg_wa_Name, qa_strdup(q, q->progname));
+        qa_wrptr(q, q->process + Lt->Process_pr_CLI, 0);
+        qa_addtail(q, port + Lt->MsgPort_mp_MsgList, wb);
+        q->sig_recvd |= 1u << 8;                                   /* SIGF_DOS */
+        a[0] = 0; a[1] = 0;
+    }
     r = qa_call_guest(q, entry, 3, a, &ok);
+    {   /* atexit functions of the C runtime (they may call exit() again: ignored) */
+        int was = q->exited;
+        q->exited = 0;
+        if (q->is64) q->c64.stop = 0; else q->c32.stop = 0;
+        qa_crt_exit(q);
+        q->exited = was;
+    }
     if (q->exited) return (int)q->exit_code;
     if (!ok) {
         char buf[400];
