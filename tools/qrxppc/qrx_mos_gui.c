@@ -3400,7 +3400,43 @@ static uint32_t c_bestcmodeidtaglist(qrx_mos_t *m)
         }
     }
     ht[n].ti_Tag = TAG_DONE;
-    return (uint32_t)BestCModeIDTagList(ht);
+    {
+        /* SAGA programs ask for what a Vampire has (16 bits at 640x360, a board name...); the native
+         * display may not: take the nearest mode there is, the program's pixels go through
+         * qrx_mos_gui_saga in its own format anyway. Without board and monitor, then at 24 and 32
+         * bits, then at any size, then the Workbench's mode. */
+        ULONG id = BestCModeIDTagList(ht), k, depths[3] = { 0, 24, 32 };
+        int pass;
+        if (m->trace)
+            for (k = 0; k < n; k++)
+                qrx_mos_log(m, "BestCModeIDTagList: tag %08lx = %lu", (unsigned long)ht[k].ti_Tag, (unsigned long)ht[k].ti_Data);
+        for (pass = 0; id == INVALID_ID && pass < 6; pass++) {
+            struct TagItem t[4];
+            ULONG c = 0, w = 0, h = 0, d = 0;
+            for (k = 0; k < n; k++) {
+                if (ht[k].ti_Tag == CYBRBIDTG_Depth) d = ht[k].ti_Data;
+                else if (ht[k].ti_Tag == CYBRBIDTG_NominalWidth) w = ht[k].ti_Data;
+                else if (ht[k].ti_Tag == CYBRBIDTG_NominalHeight) h = ht[k].ti_Data;
+            }
+            if (pass < 3 && depths[pass]) d = depths[pass];
+            else if (pass >= 3) d = depths[pass - 3] ? depths[pass - 3] : d;
+            if (d) { t[c].ti_Tag = CYBRBIDTG_Depth; t[c++].ti_Data = d; }
+            if (pass < 3 && w) { t[c].ti_Tag = CYBRBIDTG_NominalWidth; t[c++].ti_Data = w; }
+            if (pass < 3 && h) { t[c].ti_Tag = CYBRBIDTG_NominalHeight; t[c++].ti_Data = h; }
+            t[c].ti_Tag = TAG_DONE;
+            id = BestCModeIDTagList(t);
+        }
+        if (id == INVALID_ID) {
+            struct Screen *wb = LockPubScreen(NULL);
+            if (wb) {
+                id = GetVPModeID(&wb->ViewPort);
+                UnlockPubScreen(NULL, wb);
+            }
+        }
+        if (m->trace)
+            qrx_mos_log(m, "BestCModeIDTagList -> %08lx", (unsigned long)id);
+        return (uint32_t)id;
+    }
 }
 static uint32_t c_iscybermodeid(qrx_mos_t *m)
 {
