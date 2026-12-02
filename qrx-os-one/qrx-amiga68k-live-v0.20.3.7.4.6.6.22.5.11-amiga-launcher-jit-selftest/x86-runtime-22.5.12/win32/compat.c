@@ -2014,6 +2014,7 @@ static uint32_t bstr_new(qwin *w, uint32_t from, uint32_t chars)
 FN(ole_SysAllocStringLen) { return bstr_new(w, a[0], a[1]); }
 /* Type libraries: LoadTypeLib gives an ITypeLib that knows nothing, enough for a COM server's
    -RegServer (InstallShield 6's IKernel.exe) to register it; RegisterTypeLib does nothing. */
+int qw_com_typelib(qwin *w, uint32_t guid_p, const char *win_file, uint32_t pptlib);
 FN(tl_QI) { if (a[2]) WR32(a[2], a[0]); return 0; }
 FN(tl_AddRef) { UNUSED; return 1; }
 FN(tl_Release) { UNUSED; return 0; }
@@ -2033,6 +2034,13 @@ FN(tl_GetLibAttr) {                                            /* TLIBATTR: guid
 }
 FN(tl_ReleaseTLibAttr) { if (a[1]) qw_free(w, a[1]); return 0; }
 FN(ole_LoadTypeLib) {                                          /* (file, ITypeLib **) */
+    {
+        char f[600];
+        uint32_t k;
+        for (k = 0; k < sizeof(f) - 1; k++) { uint16_t ch = a[0] ? x86_rd16(C, a[0] + k * 2u) : 0; f[k] = (char)ch; if (!ch) break; }
+        f[sizeof(f) - 1] = 0;
+        if (a[0] && a[1] && qw_com_typelib(w, 0, f, a[1])) return 0;
+    }
     static const struct { const char *n; } m[] = {
         { "ITypeLib::QueryInterface" }, { "ITypeLib::AddRef" }, { "ITypeLib::Release" }, { "ITypeLib::GetTypeInfoCount" },
         { "ITypeLib::GetTypeInfo" }, { "ITypeLib::GetTypeInfoType" }, { "ITypeLib::GetTypeInfoOfGuid" }, { "ITypeLib::GetLibAttr" },
@@ -2167,7 +2175,7 @@ FN(ole_VariantChangeType) {
     if (!ok) { qw_log(w, "VariantChangeType %u -> %u: not supported", svt, vt); return 0x80020005u; }   /* DISP_E_TYPEMISMATCH */
     tmp[0] = vt; tmp[1] = 0; tmp[2] = 0; tmp[3] = 0;
     switch (vt) {
-    case 0: break;
+    case 0: case 1: break;
     case 2: case 3: case 22: case 10: case 16: tmp[2] = (uint32_t)(int32_t)(d < 0 ? d - 0.5 : d + 0.5); break;
     case 17: case 18: case 19: case 23: tmp[2] = (uint32_t)(d + 0.5); break;
     case 11: tmp[2] = d != 0 ? 0xFFFFu : 0; break;

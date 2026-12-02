@@ -274,19 +274,19 @@ static int tlb_slots(int ti)
 static const uint8_t *tlb_iid(int ti) { return ti >= 0 && ti < g_tlb.n ? g_tlb.ti[ti].iid : ti == -1004 ? IID_IDispatch_ : IID_IUnknown_; }
 
 /* the TYPELIB resource of an EXE on the host */
-static int load_exe_tlb(const char *host)
+static int load_tlb_file(const char *host, ctlb *out)
 {
     FILE *f = fopen(host, "rb");
     uint8_t *b;
     long n;
     uint32_t pe, nsec, opt, rsrc_rva, i;
     int ok = 0;
-    if (g_tlb.n) return 1;
     if (!f) return 0;
     fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
     b = malloc((size_t)n);
     if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(b); return 0; }
     fclose(f);
+    if (n < 0x40 || b[0] != 'M' || b[1] != 'Z' || w32(b, 0x3c) + 0x100u > (uint32_t)n) { free(b); return 0; }
     pe = w32(b, 0x3c);
     nsec = w16(b, pe + 6); opt = w16(b, pe + 20);
     rsrc_rva = w32(b, pe + 24 + 96 + 2 * 8);
@@ -308,7 +308,7 @@ static int load_exe_tlb(const char *host)
                         uint32_t d2 = rsrc_off + (off & 0x7fffffffu), e2 = d2 + 16, off2 = w32(b, e2 + 4);
                         uint32_t d3 = rsrc_off + (off2 & 0x7fffffffu), e3 = d3 + 16, off3 = w32(b, e3 + 4);
                         uint32_t de = rsrc_off + off3, rva = w32(b, de), size = w32(b, de + 4), fo = RVA2OFF(rva);
-                        if (fo && fo + size <= (uint32_t)n) ok = sltg_load(b + fo, size, &g_tlb);
+                        if (fo && fo + size <= (uint32_t)n) ok = sltg_load(b + fo, size, out);
                     }
                     break;
                 }
@@ -319,6 +319,7 @@ static int load_exe_tlb(const char *host)
     free(b);
     return ok;
 }
+static int load_exe_tlb(const char *host) { return g_tlb.n ? 1 : load_tlb_file(host, &g_tlb); }
 
 static uint32_t bstr_alloc(qwin *w, uint32_t bytes)
 {
@@ -340,10 +341,21 @@ static int ct_dwords(const ctype *t)
  * GetTypeInfoOfGuid, then GetIDsOfNames and Invoke, which calls the dual interface's slot). */
 static const uint8_t IID_ITypeInfo_[16] = { 0x01, 0x04, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46 };
 static const uint8_t IID_ITypeLib_[16] = { 0x02, 0x04, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46 };
-static uint32_t g_tl_obj, *g_ti_obj;
-static uint32_t ti_object(qwin *w, int ti);
+#define TL_MAX 8
+static ctlb *g_libs[TL_MAX];                          /* the libraries in use; g_tlb, the server's, among them */
+static int g_nlibs;
+static uint32_t g_tl_vt, g_tl_obj[TL_MAX], *g_ti_obj[TL_MAX];
+static uint32_t ti_object(qwin *w, int lib, int ti);
+#define TL_LIB(self) (RD32((self) + 4) < (uint32_t)g_nlibs ? g_libs[RD32((self) + 4)] : g_libs[0])
+#define TI_LIBN(self) (RD32((self) + 8) < (uint32_t)g_nlibs ? (int)RD32((self) + 8) : 0)
+#define TI_LIB(self) g_libs[TI_LIBN(self)]
+static int lslots(const ctlb *L, int ti)
+{
+    if (ti < 0 || ti >= L->n) return 7;
+    return L->ti[ti].slots > 3 ? L->ti[ti].slots : 7;
+}
 
-static int ti_of(qwin *w, uint32_t self) { uint32_t i = RD32(self + 4); return i < (uint32_t)g_tlb.n ? (int)i : -1; }
+static int ti_of(qwin *w, uint32_t self) { uint32_t i = RD32(self + 4); return i < (uint32_t)TI_LIB(self)->n ? (int)i : -1; }
 static uint32_t tx_notimpl(qwin *w, uint32_t *a)
 {
     (void)a;
@@ -356,33 +368,36 @@ static uint32_t tx_qi(qwin *w, uint32_t *a)
     uint8_t iid[16];
     guid_read(w, a[1], iid);
     if (!a[2]) return 0x80004003u;
-    if (!memcmp(iid, IID_IUnknown_, 16) || !memcmp(iid, a[0] == g_tl_obj ? IID_ITypeLib_ : IID_ITypeInfo_, 16)) { WR32(a[2], a[0]); return 0; }
+    if (!memcmp(iid, IID_IUnknown_, 16) || !memcmp(iid, RD32(a[0]) == g_tl_vt ? IID_ITypeLib_ : IID_ITypeInfo_, 16)) { WR32(a[2], a[0]); return 0; }
     WR32(a[2], 0);
     return 0x80004002u;
 }
 /* ITypeLib */
-static uint32_t tl_count(qwin *w, uint32_t *a) { (void)w; (void)a; return (uint32_t)g_tlb.n; }
+static uint32_t tl_count(qwin *w, uint32_t *a) { return (uint32_t)TL_LIB(a[0])->n; }
 static uint32_t tl_info(qwin *w, uint32_t *a)
 {
+    ctlb *L = TL_LIB(a[0]);
     if (!a[2]) return 0x80004003u;
-    if (a[1] >= (uint32_t)g_tlb.n) { WR32(a[2], 0); return 0x8002802Bu; }   /* TYPE_E_ELEMENTNOTFOUND */
-    WR32(a[2], ti_object(w, (int)a[1]));
+    if (a[1] >= (uint32_t)L->n) { WR32(a[2], 0); return 0x8002802Bu; }   /* TYPE_E_ELEMENTNOTFOUND */
+    WR32(a[2], ti_object(w, (int)RD32(a[0] + 4), (int)a[1]));
     return 0;
 }
 static uint32_t tl_kind(qwin *w, uint32_t *a)
 {
-    if (a[1] >= (uint32_t)g_tlb.n) return 0x8002802Bu;
-    if (a[2]) WR32(a[2], (uint32_t)(g_tlb.ti[a[1]].kind < 0 ? 0 : g_tlb.ti[a[1]].kind));
+    ctlb *L = TL_LIB(a[0]);
+    if (a[1] >= (uint32_t)L->n) return 0x8002802Bu;
+    if (a[2]) WR32(a[2], (uint32_t)(L->ti[a[1]].kind < 0 ? 0 : L->ti[a[1]].kind));
     return 0;
 }
 static uint32_t tl_ofguid(qwin *w, uint32_t *a)
 {
+    ctlb *L = TL_LIB(a[0]);
     uint8_t g[16];
     int i;
     char t[40];
     guid_read(w, a[1], g);
     if (!a[2]) return 0x80004003u;
-    for (i = 0; i < g_tlb.n; i++) if (!memcmp(g_tlb.ti[i].iid, g, 16)) { WR32(a[2], ti_object(w, i)); return 0; }
+    for (i = 0; i < L->n; i++) if (!memcmp(L->ti[i].iid, g, 16)) { WR32(a[2], ti_object(w, (int)RD32(a[0] + 4), i)); return 0; }
     guid_text(g, t);
     qw_log(w, "COM: GetTypeInfoOfGuid(%s): not in the library", t);
     WR32(a[2], 0);
@@ -390,11 +405,12 @@ static uint32_t tl_ofguid(qwin *w, uint32_t *a)
 }
 static uint32_t tl_attr(qwin *w, uint32_t *a)
 {
+    ctlb *L = TL_LIB(a[0]);
     uint32_t m = qw_alloc(w, 32), i;
     for (i = 0; i < 32; i += 4) WR32(m + i, 0);
-    guid_write(w, m, g_tlb.guid);
+    guid_write(w, m, L->guid);
     WR32(m + 20, 1);                                              /* SYS_WIN32 */
-    x86_wr16(C, m + 24, g_tlb.maj); x86_wr16(C, m + 26, g_tlb.min);
+    x86_wr16(C, m + 24, L->maj); x86_wr16(C, m + 26, L->min);
     WR32(a[1], m);
     return 0;
 }
@@ -402,52 +418,56 @@ static uint32_t tx_free1(qwin *w, uint32_t *a) { if (a[1]) qw_free(w, a[1]); ret
 /* ITypeInfo */
 static uint32_t ti_attr(qwin *w, uint32_t *a)
 {
+    ctlb *L = TI_LIB(a[0]);
     int ti = ti_of(w, a[0]);
     uint32_t m = qw_alloc(w, 76), i;
     if (ti < 0) return 0x80004005u;
     for (i = 0; i < 76; i += 4) WR32(m + i, 0);
-    guid_write(w, m, g_tlb.ti[ti].iid);
+    guid_write(w, m, L->ti[ti].iid);
     WR32(m + 24, 0xFFFFFFFFu); WR32(m + 28, 0xFFFFFFFFu);        /* no constructor, no destructor */
-    WR32(m + 40, (uint32_t)(g_tlb.ti[ti].kind < 0 ? 0 : g_tlb.ti[ti].kind));
-    x86_wr16(C, m + 44, (uint16_t)g_tlb.ti[ti].nm);
-    x86_wr16(C, m + 48, g_tlb.ti[ti].base != -1 ? 1 : 0);
-    x86_wr16(C, m + 50, (uint16_t)(tlb_slots(ti) * 4));
+    WR32(m + 40, (uint32_t)(L->ti[ti].kind < 0 ? 0 : L->ti[ti].kind));
+    x86_wr16(C, m + 44, (uint16_t)L->ti[ti].nm);
+    x86_wr16(C, m + 48, L->ti[ti].base != -1 ? 1 : 0);
+    x86_wr16(C, m + 50, (uint16_t)(lslots(L, ti) * 4));
     x86_wr16(C, m + 52, 4);
-    x86_wr16(C, m + 54, g_tlb.ti[ti].kind == 3 ? 0x1040 : 0x1000);   /* TYPEFLAG_FDUAL|FOLEAUTOMATION, FDISPATCHABLE */
-    x86_wr16(C, m + 56, g_tlb.maj); x86_wr16(C, m + 58, g_tlb.min);
+    x86_wr16(C, m + 54, L->ti[ti].kind == 3 ? 0x1040 : 0x1000);   /* TYPEFLAG_FDUAL|FOLEAUTOMATION, FDISPATCHABLE */
+    x86_wr16(C, m + 56, L->maj); x86_wr16(C, m + 58, L->min);
     WR32(a[1], m);
     return 0;
 }
 static uint32_t ti_lib(qwin *w, uint32_t *a)
 {
-    if (a[1]) WR32(a[1], g_tl_obj);
+    if (a[1]) WR32(a[1], g_tl_obj[TI_LIBN(a[0])]);
     if (a[2]) WR32(a[2], (uint32_t)ti_of(w, a[0]));
     return 0;
 }
 static uint32_t ti_reftype(qwin *w, uint32_t *a)                 /* GetRefTypeOfImplType: the base */
 {
+    ctlb *L = TI_LIB(a[0]);
     int ti = ti_of(w, a[0]);
-    if (ti < 0 || a[1] || g_tlb.ti[ti].base < 0) return 0x8002802Bu;
-    WR32(a[2], (uint32_t)g_tlb.ti[ti].base);
+    if (ti < 0 || a[1] || L->ti[ti].base < 0) return 0x8002802Bu;
+    WR32(a[2], (uint32_t)L->ti[ti].base);
     return 0;
 }
 static uint32_t ti_refinfo(qwin *w, uint32_t *a)
 {
-    if (a[1] >= (uint32_t)g_tlb.n) { qw_log(w, "COM: GetRefTypeInfo(%d): outside the library", (int)a[1]); return 0x8002802Bu; }
-    WR32(a[2], ti_object(w, (int)a[1]));
+    ctlb *L = TI_LIB(a[0]);
+    if (a[1] >= (uint32_t)L->n) { qw_log(w, "COM: GetRefTypeInfo(%d): outside the library", (int)a[1]); return 0x8002802Bu; }
+    WR32(a[2], ti_object(w, TI_LIBN(a[0]), (int)a[1]));
     return 0;
 }
-static const cmeth *ti_find_name(int ti, const char *n)
+static const cmeth *ti_find_name(const ctlb *L, int ti, const char *n)
 {
-    while (ti >= 0 && ti < g_tlb.n) {
+    while (ti >= 0 && ti < L->n) {
         int k;
-        for (k = 0; k < g_tlb.ti[ti].nm; k++) if (!strcasecmp(g_tlb.ti[ti].m[k].name, n)) return &g_tlb.ti[ti].m[k];
-        ti = g_tlb.ti[ti].base;
+        for (k = 0; k < L->ti[ti].nm; k++) if (!strcasecmp(L->ti[ti].m[k].name, n)) return &L->ti[ti].m[k];
+        ti = L->ti[ti].base;
     }
     return NULL;
 }
 static uint32_t ti_ids(qwin *w, uint32_t *a)                     /* (names, count, MEMBERID *) */
 {
+    ctlb *L = TI_LIB(a[0]);
     char n[64];
     uint32_t i, k, hr = 0;
     for (i = 0; i < a[2]; i++) {
@@ -455,7 +475,7 @@ static uint32_t ti_ids(qwin *w, uint32_t *a)                     /* (names, coun
         const cmeth *m;
         for (k = 0; k < 63; k++) { uint16_t ch = x86_rd16(C, s + k * 2u); n[k] = (char)ch; if (!ch) break; }
         n[63] = 0;
-        m = i ? NULL : ti_find_name(ti_of(w, a[0]), n);
+        m = i ? NULL : ti_find_name(L, ti_of(w, a[0]), n);
         WR32(a[3] + i * 4u, m ? (uint32_t)m->dispid : 0xFFFFFFFFu);
         if (!m) hr = 0x80020006u;                                  /* DISP_E_UNKNOWNNAME */
         if (!m && !i) qw_log(w, "COM: GetIDsOfNames(%s): unknown", n);
@@ -464,14 +484,15 @@ static uint32_t ti_ids(qwin *w, uint32_t *a)                     /* (names, coun
 }
 static uint32_t ti_doc(qwin *w, uint32_t *a)                     /* (memid, name, doc, helpctx, helpfile) */
 {
+    ctlb *L = TI_LIB(a[0]);
     int ti = ti_of(w, a[0]);
-    const char *nm = ti >= 0 ? g_tlb.ti[ti].name : "";
+    const char *nm = ti >= 0 ? L->ti[ti].name : "";
     if ((int32_t)a[1] != -1 && ti >= 0) {
         int t2 = ti, k;
         nm = NULL;
-        while (!nm && t2 >= 0 && t2 < g_tlb.n) {
-            for (k = 0; k < g_tlb.ti[t2].nm; k++) if (g_tlb.ti[t2].m[k].dispid == (int32_t)a[1]) { nm = g_tlb.ti[t2].m[k].name; break; }
-            t2 = g_tlb.ti[t2].base;
+        while (!nm && t2 >= 0 && t2 < L->n) {
+            for (k = 0; k < L->ti[t2].nm; k++) if (L->ti[t2].m[k].dispid == (int32_t)a[1]) { nm = L->ti[t2].m[k].name; break; }
+            t2 = L->ti[t2].base;
         }
         if (!nm) return 0x8002802Bu;
     }
@@ -494,11 +515,12 @@ static uint16_t ct_vt(const ctype *t)
 }
 static uint32_t ti_funcdesc(qwin *w, uint32_t *a)                /* (index, FUNCDESC **) */
 {
+    ctlb *L = TI_LIB(a[0]);
     int ti = ti_of(w, a[0]), q;
     const cmeth *m;
     uint32_t f, ps;
-    if (ti < 0 || a[1] >= (uint32_t)g_tlb.ti[ti].nm) return 0x8002802Bu;
-    m = &g_tlb.ti[ti].m[a[1]];
+    if (ti < 0 || a[1] >= (uint32_t)L->ti[ti].nm) return 0x8002802Bu;
+    m = &L->ti[ti].m[a[1]];
     f = qw_alloc(w, 52 + 16u * m->np + 8u * m->np);
     for (ps = 0; ps < 52 + 24u * m->np; ps += 4) WR32(f + ps, 0);
     ps = f + 52;
@@ -549,16 +571,17 @@ static double var_num(qwin *w, uint32_t p, uint16_t vt, int *ok)
 }
 static uint32_t ti_invoke(qwin *w, uint32_t *a)   /* (pvInstance, memid, wFlags, DISPPARAMS *, VARIANT *res, EXCEPINFO *, UINT *argerr) */
 {
+    ctlb *L = TI_LIB(a[0]);
     int ti = ti_of(w, a[0]), t2, k, q, na = 1, pos = 0, ok;
     const cmeth *m = NULL;
     uint32_t dp = a[4], rgv = dp ? RD32(dp) : 0, cargs = dp ? RD32(dp + 8) : 0, args[CM_PARAMS * 4 + 1], hr, rvmem = 0, flags = a[3] & 0xffff;
     const ctype *rvt = NULL;
-    for (t2 = ti; !m && t2 >= 0 && t2 < g_tlb.n; t2 = g_tlb.ti[t2].base)
-        for (k = 0; k < g_tlb.ti[t2].nm; k++) {
-            const cmeth *c = &g_tlb.ti[t2].m[k];
+    for (t2 = ti; !m && t2 >= 0 && t2 < L->n; t2 = L->ti[t2].base)
+        for (k = 0; k < L->ti[t2].nm; k++) {
+            const cmeth *c = &L->ti[t2].m[k];
             if (c->dispid == (int32_t)a[2] && ((c->inv ? c->inv : 1) & flags)) { m = c; break; }
         }
-    if (!m || !a[1]) { qw_log(w, "COM: Invoke(%s, dispid %d, flags %u): no such member", ti >= 0 ? g_tlb.ti[ti].name : "?", (int)a[2], flags); return 0x80020003u; }
+    if (!m || !a[1]) { qw_log(w, "COM: Invoke(%s, dispid %d, flags %u): no such member", ti >= 0 ? L->ti[ti].name : "?", (int)a[2], flags); return 0x80020003u; }
     args[0] = a[1];
     for (q = 0; q < m->np; q++) {
         const ctype *t = &m->p[q];
@@ -612,7 +635,7 @@ static uint32_t ti_invoke(qwin *w, uint32_t *a)   /* (pvInstance, memid, wFlags,
             else args[na++] = (uint32_t)(int32_t)d;
         }
     }
-    if (w->verbose) qw_log(w, "COM: Invoke %s::%s (dispid %d, slot %d)", ti >= 0 ? g_tlb.ti[ti].name : "?", m->name, m->dispid, m->slot);
+    if (w->verbose) qw_log(w, "COM: Invoke %s::%s (dispid %d, slot %d)", ti >= 0 ? L->ti[ti].name : "?", m->name, m->dispid, m->slot);
     hr = x86_call(C, RD32(RD32(a[1]) + (uint32_t)m->slot * 4u), na, args, &ok);
     if (rvmem) {
         if (!(hr & 0x80000000u) && a[5]) {
@@ -650,8 +673,9 @@ static uint32_t tx_vtable(qwin *w, const char *iface, const struct { const char 
     return vt;
 }
 typedef struct { const char *n; int na; uint32_t (*fn)(qwin *, uint32_t *); } txm;
-static uint32_t ti_object(qwin *w, int ti)
+static uint32_t ti_object(qwin *w, int lib, int ti)
 {
+    ctlb *L = g_libs[lib];
     static const txm m[] = {
         { "QueryInterface", 3, tx_qi }, { "AddRef", 1, tx_one }, { "Release", 1, tx_one }, { "GetTypeAttr", 2, ti_attr },
         { "GetTypeComp", 2, tx_notimpl }, { "GetFuncDesc", 3, ti_funcdesc }, { "GetVarDesc", 3, tx_notimpl }, { "GetNames", 5, tx_notimpl },
@@ -661,15 +685,38 @@ static uint32_t ti_object(qwin *w, int ti)
         { "GetContainingTypeLib", 3, ti_lib }, { "ReleaseTypeAttr", 2, tx_free1 }, { "ReleaseFuncDesc", 2, tx_free1 }, { "ReleaseVarDesc", 2, tx_free1 },
     };
     static uint32_t vt;
-    if (ti < 0 || ti >= g_tlb.n) return 0;
+    if (ti < 0 || ti >= L->n) return 0;
     if (!vt) vt = tx_vtable(w, "ITypeInfo", (const void *)m, (int)(sizeof(m) / sizeof(m[0])));
-    if (!g_ti_obj) g_ti_obj = calloc((size_t)g_tlb.n, sizeof(uint32_t));
-    if (!g_ti_obj[ti]) { g_ti_obj[ti] = qw_alloc(w, 8); WR32(g_ti_obj[ti], vt); WR32(g_ti_obj[ti] + 4, (uint32_t)ti); }
-    return g_ti_obj[ti];
+    if (!g_ti_obj[lib]) g_ti_obj[lib] = calloc((size_t)L->n, sizeof(uint32_t));
+    if (!g_ti_obj[lib][ti]) {
+        uint32_t o = qw_alloc(w, 12);
+        WR32(o, vt); WR32(o + 4, (uint32_t)ti); WR32(o + 8, (uint32_t)lib);
+        g_ti_obj[lib][ti] = o;
+    }
+    return g_ti_obj[lib][ti];
 }
-/* LoadRegTypeLib / LoadTypeLib: the library of the program (or of the server it talks to)
-   when it is the one asked for. 1 = *pptlib is set. */
-int qw_com_typelib(qwin *w, uint32_t guid_p, const char *host, uint32_t pptlib)
+/* the TYPELIB resource of a PE file on the host, as a library of its own */
+static int load_tlb_file(const char *host, ctlb *out);
+void qw_map_path_host(qwin *w, const char *win, char *host, size_t max);
+static int lib_add(ctlb *L) { if (g_nlibs >= TL_MAX) return -1; g_libs[g_nlibs] = L; return g_nlibs++; }
+static int lib_find(const uint8_t *g)
+{
+    int k;
+    for (k = 0; k < g_nlibs; k++) if (!memcmp(g_libs[k]->guid, g, 16)) return k;
+    return -1;
+}
+static int lib_from_file(const char *host)
+{
+    ctlb *L = calloc(1, sizeof(ctlb));
+    int k;
+    if (!L || !load_tlb_file(host, L)) { free(L); return -1; }
+    k = lib_find(L->guid);
+    if (k >= 0) { free(L); return k; }                  /* known: the parse is dropped (its few blocks stay) */
+    return lib_add(L);
+}
+/* LoadRegTypeLib(guid) or LoadTypeLib(file): a real ITypeLib from the SLTG library of the
+   program, of a loaded DLL or of the file. 1 = *pptlib is set. */
+int qw_com_typelib(qwin *w, uint32_t guid_p, const char *win_file, uint32_t pptlib)
 {
     static const txm m[] = {
         { "QueryInterface", 3, tx_qi }, { "AddRef", 1, tx_one }, { "Release", 1, tx_one }, { "GetTypeInfoCount", 1, tl_count },
@@ -677,15 +724,33 @@ int qw_com_typelib(qwin *w, uint32_t guid_p, const char *host, uint32_t pptlib)
         { "GetTypeComp", 2, tx_notimpl }, { "GetDocumentation", 6, tx_notimpl }, { "IsName", 4, tx_notimpl }, { "FindName", 6, tx_notimpl },
         { "ReleaseTLibAttr", 2, tx_free1 },
     };
-    if (!g_tlb.n) load_exe_tlb(host ? host : w->exe_path);
-    if (!g_tlb.n) return 0;
-    if (guid_p) { uint8_t g[16]; guid_read(w, guid_p, g); if (memcmp(g, g_tlb.guid, 16)) return 0; }
-    if (!g_tl_obj) {
-        g_tl_obj = qw_alloc(w, 8);
-        WR32(g_tl_obj, tx_vtable(w, "ITypeLib", (const void *)m, (int)(sizeof(m) / sizeof(m[0]))));
-        WR32(g_tl_obj + 4, 0xFFFFFFFFu);
+    int k = -1, i;
+    char host[1400];
+    if (!g_tlb.n) load_exe_tlb(w->exe_path);
+    if (g_tlb.n && !g_nlibs) lib_add(&g_tlb);
+    if (guid_p) {
+        uint8_t g[16];
+        guid_read(w, guid_p, g);
+        k = lib_find(g);
+        for (i = 0; k < 0 && i < w->nmod; i++) {                 /* the loaded DLLs */
+            int j;
+            if (!w->mod[i].win[0] || w->mod[i].unloaded) continue;
+            qw_map_path_host(w, w->mod[i].win, host, sizeof(host));
+            j = lib_from_file(host);
+            if (j >= 0 && !memcmp(g_libs[j]->guid, g, 16)) k = j;
+        }
+    } else if (win_file) {
+        qw_map_path_host(w, win_file, host, sizeof(host));
+        k = lib_from_file(host);
     }
-    WR32(pptlib, g_tl_obj);
+    if (k < 0) return 0;
+    if (!g_tl_vt) g_tl_vt = tx_vtable(w, "ITypeLib", (const void *)m, (int)(sizeof(m) / sizeof(m[0])));
+    if (!g_tl_obj[k]) {
+        g_tl_obj[k] = qw_alloc(w, 8);
+        WR32(g_tl_obj[k], g_tl_vt);
+        WR32(g_tl_obj[k] + 4, (uint32_t)k);
+    }
+    WR32(pptlib, g_tl_obj[k]);
     return 1;
 }
 
