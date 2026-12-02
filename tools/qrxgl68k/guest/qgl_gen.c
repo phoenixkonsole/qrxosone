@@ -4554,14 +4554,6 @@ void qgl_glGetShaderiv(unsigned int shader, unsigned int pname, int * param) {
     _q = qgl_ptr(_q, param);
     qgl_sync();
 }
-const unsigned char * qgl_glGetStringi(unsigned int name, unsigned int index) {
-    unsigned _nw = 2;
-    uint32_t *_q = qgl_put(_nw + 1);
-    *_q++ = ((uint32_t)462 << 20) | _nw;
-    *_q++ = (uint32_t)name;
-    *_q++ = (uint32_t)index;
-    return (const unsigned char *)(unsigned long)qgl_sync();
-}
 unsigned int qgl_glGetSubroutineIndex(unsigned int program, unsigned int shadertype, const char * name) {
     unsigned _nw = 4;
     uint32_t *_q = qgl_put(_nw + 1);

@@ -90,7 +90,7 @@ start:	move.l	4.w,a6
 	addq.l	#8,sp
 	move.l	d3,d0
 	and.l	#$ffff0000,d0
-	cmp.l	#$00040000,d0		; WMHI_GADGETUP
+	cmp.l	#$00020000,d0		; WMHI_GADGETUP
 	beq.s	.end
 	cmp.l	#$00010000,d0		; WMHI_CLOSEWINDOW
 	beq.s	.end
@@ -111,8 +111,10 @@ wintags: dc.l	$8000006E,title		; WA_Title
 	dc.l	$80000066,300		; WA_Width
 	dc.l	$80000067,120		; WA_Height
 	dc.l	$85025005,0		; WINDOW_Layout (filled in)
-	dc.l	$8000008E,1		; WA_DragBar
-	dc.l	$80000088,1		; WA_CloseGadget
+	dc.l	$80000082,1		; WA_DragBar
+	dc.l	$80000084,1		; WA_CloseGadget
+	dc.l	$80000083,1		; WA_DepthGadget
+	dc.l	$80000089,1		; WA_Activate
 	dc.l	0
 laytags: dc.l	$85007001,1		; LAYOUT_Orientation: vertical
 	dc.l	$85007014,0		; LAYOUT_AddChild: the button

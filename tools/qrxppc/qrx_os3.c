@@ -1327,6 +1327,7 @@ int qrx_os3_init(qrx_mos_t *m)
     }
     if (!m->idle_pump)
         m->idle_pump = os3_idle;
+    qrx_mos_reqtools_init(m);
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
         qrx_os3_math_init(m);
     {

@@ -13,7 +13,7 @@ bekannte Windows-Benchmarks der Jahre 1997 bis 2001 ausführt, angefangen mit Fi
 | Final Reality 1.01, Benchmark | **Läuft vollständig**: Lizenzdialog, Hauptmenü, alle 2D- und 3D-Tests, Bus-Transfer-Test, Abspann, Ergebnisseite mit Reality Marks |
 | 3DMark99 MAX (Futuremark, 1999), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle Tests, Ergebnis 138 3DMarks / 171 CPU 3DMarks (keine Leistungsmessung, siehe unten) |
 | 3DMark2000 (MadOnion.com, 2000), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle 22 Tests in 1024×768, Ergebnis 83 3DMarks |
-| 3DMark2001 SE | **Nicht getestet**: UL lehnt Downloads ab, die nicht aus einem Browser kommen (HTTP 403). Mit `--from` lässt es sich nach einem Download im Browser einspielen |
+| 3DMark2001 SE | **Läuft** (535 3DMarks in Echtzeit, siehe unten). Das originale InstallShield-6-Setup installiert über COM zwischen Prozessen alle Programmdateien; offen ist dort die Texturkonvertierung. Den Download lehnt UL ab, wenn er nicht aus einem Browser kommt (HTTP 403); mit `--from` lässt er sich einspielen |
 | Weitere (Quake II, Unreal, Expendable, SiSoft Sandra 2001, Super PI …) | Nicht getestet: Ihre Quellen (meist archive.org) sind aus dieser Umgebung gesperrt |
 
 Fünf Fehler in `qrx-win32` wurden auf dem Weg gefunden und behoben. Zwei davon betreffen
@@ -547,7 +547,7 @@ bekommen über `QRX_CHILD_SCRIPT="name=skript;…"` eigene Skripte.
 | Final Reality 1.01 (InstallShield 3) | installiert vollständig |
 | 3DMark99 MAX (WinZip-Selbstentpacker + InstallShield 5) | installiert vollständig, auch mit der Dateisperre (148 Dateien, wie vorher; `_ISDEL` wartet jetzt, bis die Engine fertig ist); die Dateien gleichen der Handinstallation (plus `Uninst.isu`). Neu: Entpacker für WinZip-SFX (Deflate) in `win32/ne.c` |
 | 3DMark2000 (InstallShield-Webpaket, IS5) | installiert vollständig bis „Setup Complete“ (Bild unten). Vorher stürzte die Engine nach der Registrierungsseite ab: `_ISDEL.EXE` hatte ihre `_WUTL951.DLL` gelöscht, während sie lief. Jetzt halten laufende Programme und geladene DLLs eine Sperre, und Löschen, Umbenennen oder Schreiben schlägt fehl wie unter Windows |
-| 3DMark2001 SE (InstallShield 6) | Setup legt `IKernel.exe` an und registriert es jetzt sauber als COM-Server (`-RegServer`: dafür `StringFromCLSID`, `CLSIDFromString`, `CoCreateGuid`, ein ITypeLib-Platzhalter für `LoadTypeLib`/`RegisterTypeLib` und die Standardschlüssel `HKCR\CLSID`, `Interface`, `TypeLib`). Danach will Setup.exe IKernel als Server in einem eigenen Prozess ansprechen: sechs Schnittstellen, Dutzende Methoden, und IKernel ruft über ein Objekt von Setup.exe zurück. Beide EXEs liegen fest bei 0x400000 ohne Relocations, im selben Prozess geht es also nicht. Dafür bräuchte qrx-win32 COM zwischen Prozessen (Proxies, Stubs, Rückrufe); das fehlt. Die Texturen erzeugt bis dahin `texconv-3dmark2001.c` |
+| 3DMark2001 SE (InstallShield 6) | Setup.exe und `IKernel.exe` reden über COM zwischen zwei Prozessen (Abschnitt unten). Lizenz, Zielordner, Zusammenfassung, Kopieren: 105 der 106 Programmdateien sind bytegleich mit der Referenzinstallation. Offen ist der letzte Schritt, die Texturkonvertierung (`textures.ras`, siehe unten) |
 
 ![3DMark2000-Setup](screenshots/3dmark2000-qrxwin32-setup-complete.png)
 
@@ -556,12 +556,75 @@ Für die Installer neu: `LZCopy`, `VerInstallFileA` (legt den Zielordner an), `F
 `CoFreeUnusedLibraries`; `LoadLibrary` mit vollem Pfad findet die Datei unabhängig von der
 Schreibweise.
 
+## x86-JIT im Host-Build und COM zwischen Prozessen (Stand 2026-12-02)
+
+### x86-JIT für den Host (AArch64, Raspberry Pi 4/5)
+
+`build-host.sh` übersetzt auf AArch64 mit `QRX86_HOST_JIT=1` und bindet den x86→AArch64-JIT von
+ARMithlon ein (`full68k/qrx86_hostjit.c`). Bisher lief der nur hinter der Tür des 68k-Gasts.
+`tools/qrx86/retrobench/qrx86core_hostjit.c` gibt ihm, was die Tür ihm sonst gibt: die CPU, leere
+Schreibsperren des 68k-Speichers, API-Thunks über den Interpreter. Er läuft in Scheiben von
+`X86_YIELD_INTERVAL` Befehlen, damit Timer-Rückrufe und Threads drankommen wie im Interpreter.
+Selbstmodifizierender Code wird über die Seitenmarke `X86_PG_CODE` erkannt. `QRX86_NOJIT=1`
+schaltet zurück auf den Interpreter.
+
+Ein Fehler beim Zuschnitt der Scheiben ließ den Befehlszähler und damit die virtuelle Uhr springen
+(Zeiten wie 429 496 ms, das Programm hing). Jetzt setzt `sa_slice` Zähler und Restbudget immer
+zusammen.
+
+Gemessen unter qemu-aarch64 (emuliert also auch den Host-Code; auf dem Pi ist der Abstand größer),
+3DMark99 je 1500 s Wanduhrzeit:
+
+| | Programmzeit | Bilder |
+| --- | --- | --- |
+| Interpreter (`QRX86_NOJIT=1`) | 81 s | 65 |
+| JIT | 138 s | 800 |
+
+Ein Rechen-Mikrotest (`jt.exe`) läuft mit JIT 3,8-mal so schnell.
+
+### COM zwischen Prozessen: das InstallShield-6-Setup von 3DMark2001 SE
+
+Setup.exe startet `IKernel.exe -Embedding` als lokalen COM-Server und steuert ihn über sechs
+Schnittstellen. IKernel ruft über Objekte von Setup.exe zurück (Dialoge, Fortschritt). Beide EXEs
+liegen fest bei 0x400000, also laufen sie als zwei qrx-win32-Prozesse. Neu in `win32/com.c` und
+`win32/compat.c`:
+
+- Aufrufe über eine Socket-Verbindung zwischen den Prozessen, mit Proxies und Stubs aus der
+  Typbibliothek (Parameter, `[out]`, `[retval]`, BSTR, VARIANT, SAFEARRAY auch als Referenz,
+  Schnittstellenzeiger in beide Richtungen).
+- Echte `ITypeLib`/`ITypeInfo` aus den TYPELIB-Ressourcen des Programms und seiner DLLs, auch
+  mehrere Bibliotheken: `GetTypeInfoOfGuid`, `GetFuncDesc`, `GetIDsOfNames`, `Invoke` (IDispatch
+  über die Vtable) und weitere. `LoadTypeLib`/`LoadRegTypeLib` finden sie.
+- `CoGetClassObject` mit In-Process-Servern (`InprocServer32` über `LoadLibrary` und
+  `DllGetClassObject`) und `CoRegisterClassObject`; `rpcrt4`-Stubs für `objectps.dll`.
+- `GetModuleFileName` für DLLs liefert ihren Windows-Pfad. Vorher registrierte `ctor.dll` die EXE
+  statt sich selbst als `InprocServer32`.
+- OLE-Automatisierung: `VariantChangeType` (Objekte, BYREF, NULL), `VariantCopy` kopiert Arrays,
+  BSTRs und Objekte tief, `VariantClear` gibt sie frei, `VariantCopyInd`, `DispGetParam`,
+  `SafeArrayRedim`. Zuvor kopierte `VariantCopy` ein Array nur flach, und IKernel kopierte später ein
+  schon freigegebenes Array (Anforderung über 0xFAFAFB00 Bytes).
+- Fürs Setup außerdem: Atome, Fenstereigenschaften (`SetProp`/`GetProp`), `SetWindowRgn`,
+  `FlushInstructionCache` (ATL-Thunks), OLE-Streams, `CLSIDFromProgID`.
+- Kindprozesse starten dieselbe Variante wie der Elternprozess (`qrx-win32-hg` startet
+  `qrx-win32-hg`), damit sie Direct3D haben.
+
+Ergebnis: Das Setup läuft durch Lizenz, Zielordner und Zusammenfassung und kopiert alle Dateien.
+105 der 106 Programmdateien sind bytegleich mit der Referenzinstallation, dazu die
+InstallShield-Engine unter `Common Files`.
+
+![3DMark2001-SE-Setup: Lizenz](screenshots/3dmark2001-qrxwin32-is6-license.png)
+![3DMark2001-SE-Setup: Zusammenfassung vor dem Kopieren](screenshots/3dmark2001-qrxwin32-is6-summary.png)
+
+Der letzte Schritt ist die Texturkonvertierung: `texturecompressor.dll` aus dem Setup erzeugt mit
+Direct3D 8 `textures.ras` (45 MB). Im ersten vollen Lauf fehlte im Prozess von IKernel Direct3D,
+weil er als einfacher `qrx-win32` gestartet war ("DirectX 8 or better not installed"). Der Lauf mit `qrx-win32-hg` im Kindprozess steht noch aus.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
    Bilder mit dem Software-Renderer vergleichen.
-2. 3DMark2001 SE: die schwarzen Bilder der späten Tests finden;
-   prozessübergreifendes COM für das InstallShield-6-Setup.
+2. 3DMark2001 SE: die Texturkonvertierung des IS6-Setups (`texturecompressor.dll` mit Direct3D 8 im IKernel-Prozess) zu Ende bringen.
+7. Den x86-JIT auf einem echten Pi 4 messen (bisher nur unter qemu).
 3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
    SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
    legt die Setups bereit.

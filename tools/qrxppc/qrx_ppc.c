@@ -1018,6 +1018,14 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         uint32_t s = p->cpu.gpr[RS];  /* source of logical/shift forms */
         uint32_t r = 0;
 
+        /* isel rD,rA,rB,crb (A-form, extended opcode 15 in bits 26-30; Book E and Power ISA 2.03:
+         * the e5500 of the X5000 and the PA6T have it, and AmigaOS 4 programs built for them use it,
+         * V-MPlayer among them): rD = CR[crb] ? (rA|0) : rB */
+        if (((insn >> 1) & 0x1Fu) == 15u) {
+            unsigned crb = (insn >> 6) & 0x1Fu;
+            p->cpu.gpr[RT] = (p->cpu.cr >> (31u - crb)) & 1u ? (RA ? a : 0u) : b;
+            break;
+        }
         /* XO-form arithmetic with OE=1 (addo, subfo, mullwo, ...): bit 10
          * is part of the 10-bit X-form field; the cases test OE themselves */
         if (xo & 0x200u) {

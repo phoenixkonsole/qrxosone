@@ -164,14 +164,14 @@ typedef struct robj {
     int32_t stop, stotal, svisible, level, lmin, lmax;
     int spacew, spaceh;
     /* window */
-    uint32_t layout, title, wtags, win, menustrip, appport;
+    uint32_t layout, title, wtags, win, menustrip, appport, sharedport;
     uint32_t wa[32][2]; int nwa;   /* the program's WA_ tags (border gadgets, title...) */
     int pos, open, wl, wt, ww, wh, wx0, wy0;
     uint32_t canvas, cw, ch;
     struct robj *focus, *pressed;
     uint32_t parentwin;            /* for gadgets: the window object they are in */
     /* requester */
-    uint32_t body, gadgets;
+    uint32_t body, gadgets, varargs;   /* requester: REQ_BodyText, REQ_GadgetText, REQ_VarArgs */
 } robj_t;
 
 #define MAX_ROBJ 4096
@@ -220,6 +220,7 @@ static void r_free(robj_t *r)
     free(r);
 }
 
+static void req_format(qrx_mos_t *m, char *b, size_t size, uint32_t args);
 static void gstr(qrx_mos_t *m, uint32_t g, char *out, size_t n)
 {
     if (!g || g == 0xFFFFFFFFu || !qrx_mos_valid(m, g, 1)) {
@@ -1091,6 +1092,10 @@ static uint32_t win_open(qrx_mos_t *m, qrx_os4_t *o, robj_t *w)
     }
     w->win = r;
     w->open = 1;
+    /* WINDOW_SharedPort: the window's messages go to the program's port (several windows, one
+     * Wait); WM_HANDLEINPUT takes only its own (IDCMPWindow) from there */
+    if (w->sharedport)
+        qrx_mos_gui_window_port(m, r, w->sharedport);
     if (w->menustrip && !R(w->menustrip)) {
         uint32_t ms[6] = { r, w->menustrip, 0, 0, 0, 0 };
         qrx_os4_intuition_call(m, o, "SetMenuStrip", -264, ms, &t);
@@ -1377,12 +1382,24 @@ static uint32_t win_input(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t codept
     for (k = 0; k < 256; k++) {
         uint32_t cls, code, qual;
         int mx, my;
-        memset(d, 0xFF, sizeof(d));
-        memset(a, 0xFF, sizeof(a));
-        a[0] = port;
-        im = qrx_os4_mos_call(m, "exec.library", -372, d, a);          /* GetMsg */
-        if (!im)
-            break;
+        if (w->sharedport) {
+            /* a shared port: this window's first message, out of the list */
+            uint32_t n = RD32(port + 20), guard = 0;
+            while (n && RD32(n) && RD32(n + 44) != w->win && guard++ < 4096)
+                n = RD32(n);
+            if (!n || !RD32(n))
+                break;
+            im = n;
+            WR32(RD32(n + 4), RD32(n));             /* pred->succ = succ */
+            WR32(RD32(n) + 4, RD32(n + 4));         /* succ->pred = pred */
+        } else {
+            memset(d, 0xFF, sizeof(d));
+            memset(a, 0xFF, sizeof(a));
+            a[0] = port;
+            im = qrx_os4_mos_call(m, "exec.library", -372, d, a);      /* GetMsg */
+            if (!im)
+                break;
+        }
         cls = RD32(im + 20);
         code = RD16(im + 24);
         qual = RD16(im + 26);
@@ -1393,6 +1410,8 @@ static uint32_t win_input(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t codept
         qrx_os4_mos_call(m, "exec.library", -378, d, a);               /* ReplyMsg */
         rcode = 0;
         res = win_msg(m, o, w, cls, code, qual, mx, my, &rcode);
+        if (res && getenv("QRX_REACTION_LOG"))
+            qrx_mos_log(m, "ReAction: WM_HANDLEINPUT -> 0x%08x code %u (IDCMP 0x%08x at %d,%d)", res, rcode, cls, mx, my);
         if (res)
             break;
     }
@@ -1578,6 +1597,7 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         case WINDOW_Dummy + 14: r->pos = (int)v; break;               /* WINDOW_Position */
         case WINDOW_Dummy + 4: r->menustrip = v; break;
         case WINDOW_Dummy + 13: r->appport = v; break;
+        case WINDOW_Dummy + 7: r->sharedport = v; break;              /* WINDOW_SharedPort */
         case TU + 0x64u: r->wl = (int)v; break;                       /* WA_Left */
         case TU + 0x65u: r->wt = (int)v; break;
         case TU + 0x66u: if ((int)v - 8 > r->ww) r->ww = (int)v - 8; break;     /* WA_Width */
@@ -1589,6 +1609,7 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         case REQ_Dummy + 2: r->title = v; break;
         case REQ_Dummy + 3: r->body = v; break;
         case REQ_Dummy + 4: r->gadgets = v; break;
+        case REQ_Dummy + 8: r->varargs = v; break;                    /* REQ_VarArgs */
         default:
             break;
         }
@@ -1715,6 +1736,16 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
                     WR32(RD32(msg + 8), v);
                 return 1;
             }
+            {   /* an attribute this layer does not know: once each in the log */
+                static uint32_t seen[64];
+                unsigned i;
+                for (i = 0; i < 64 && seen[i] && seen[i] != RD32(msg + 4); i++)
+                    ;
+                if (i < 64 && !seen[i]) {
+                    seen[i] = RD32(msg + 4);
+                    qrx_mos_log(m, "ReAction: OM_GET of attribute 0x%08x (object kind %d) not known", seen[i], (int)kind);
+                }
+            }
         }
         if (kind == R_WINDOW || kind == R_REQUESTER)
             return 0;
@@ -1752,6 +1783,8 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
             char b[MAX_TEXT], g[256];
             gstr(m, r->body, b, sizeof(b));
             gstr(m, r->gadgets, g, sizeof(g));
+            if (r->varargs)
+                req_format(m, b, sizeof(b), r->varargs);
             fprintf(stderr, "[ReAction] requester: \"%s\" [%s] -> 1\n", b, g);
         }
         return 1;
@@ -1760,6 +1793,54 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
             return 0;
         return qrx_os4_boopsi_super(m, o, cl, obj, msg);
     }
+}
+
+/* REQ_VarArgs: the body text's RawDoFmt-style codes (%s %ld %lu %lx %d %u %x %c %%) with the arguments
+ * as an array of 32-bit words (PuTTY's "%s" alone said nothing) */
+static void req_format(qrx_mos_t *m, char *b, size_t size, uint32_t args)
+{
+    char in[MAX_TEXT], *o = b, *end = b + size - 1;
+    const char *f = in;
+    snprintf(in, sizeof(in), "%s", b);
+    while (*f && o < end) {
+        char spec[16], tmp[MAX_TEXT];
+        size_t k = 0;
+        uint32_t v;
+        if (*f != '%') {
+            *o++ = *f++;
+            continue;
+        }
+        spec[k++] = *f++;
+        while (*f && strchr("-0123456789.", *f) && k < sizeof(spec) - 3)
+            spec[k++] = *f++;
+        if (*f == 'l')
+            f++;
+        if (!*f)
+            break;
+        if (*f == '%') {
+            *o++ = '%';
+            f++;
+            continue;
+        }
+        v = RD32(args);
+        args += 4;
+        spec[k++] = *f == 'd' || *f == 'i' ? 'd' : *f == 's' || *f == 'b' ? 's' : *f;
+        spec[k] = 0;
+        if (*f == 's' || *f == 'b') {
+            char str[MAX_TEXT];
+            gstr(m, v, str, sizeof(str));
+            snprintf(tmp, sizeof(tmp), spec, str);
+        } else if (*f == 'd' || *f == 'i')
+            snprintf(tmp, sizeof(tmp), spec, (int)(int32_t)v);
+        else if (*f == 'u' || *f == 'x' || *f == 'X' || *f == 'c')
+            snprintf(tmp, sizeof(tmp), spec, (unsigned)v);
+        else
+            tmp[0] = 0;
+        f++;
+        for (k = 0; tmp[k] && o < end; k++)
+            *o++ = tmp[k];
+    }
+    *o = 0;
 }
 
 /* -------------------------------------------------------------------- the libraries */
