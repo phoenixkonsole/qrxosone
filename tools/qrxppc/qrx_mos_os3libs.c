@@ -506,3 +506,60 @@ const qrx_mos_libdef_t qrx_mos_console_dev = {
     "console.device", 40, 1, 64, console_funcs,
     sizeof(console_funcs) / sizeof(console_funcs[0])
 };
+
+/* -------------------------------------------------------- ciaa/ciab.resource
+ * AddICRVector(D0 bit, A1 interrupt), RemICRVector(D0, A1), AbleICR(D0 mask), SetICR(D0 mask). A
+ * vector added is enabled, as on AmigaOS; QRXOS3 calls the timer A and B ones at the rate of the
+ * timer's latch in the chip registers (The Player 6.1's music, befehl's timing). */
+static int cia_of(qrx_mos_t *m)
+{
+    uint32_t i;
+    for (i = 0; i < m->nlibs; i++)
+        if (m->libs[i].base == QRX_A(6))
+            return !strcmp(m->libs[i].def->name, "ciab.resource");
+    return 0;
+}
+static uint32_t cia_addicrvector(qrx_mos_t *m)
+{
+    int c = cia_of(m);
+    uint32_t bit = QRX_D(0), is = QRX_A(1);
+    if (bit > 4)
+        return is;
+    if (m->cia_vec[c][bit] && m->cia_vec[c][bit] != is)
+        return m->cia_vec[c][bit];                 /* someone else's: refused */
+    m->cia_vec[c][bit] = is;
+    m->cia_able[c] |= (uint8_t)(1u << bit);
+    return 0;
+}
+static uint32_t cia_remicrvector(qrx_mos_t *m)
+{
+    int c = cia_of(m);
+    uint32_t bit = QRX_D(0);
+    if (bit <= 4 && m->cia_vec[c][bit] == QRX_A(1)) {
+        m->cia_vec[c][bit] = 0;
+        m->cia_able[c] &= (uint8_t)~(1u << bit);
+    }
+    return 0;
+}
+static uint32_t cia_ableicr(qrx_mos_t *m)
+{
+    int c = cia_of(m);
+    uint32_t mask = QRX_D(0), old = m->cia_able[c];
+    if (mask & 0x80)
+        m->cia_able[c] |= (uint8_t)(mask & 0x1F);
+    else
+        m->cia_able[c] &= (uint8_t)~(mask & 0x1F);
+    return old;
+}
+static const qrx_mos_func_t cia_funcs[] = {
+    { -6, "AddICRVector", cia_addicrvector, 0 },
+    { -12, "RemICRVector", cia_remicrvector, 0 },
+    { -18, "AbleICR", cia_ableicr, 0 },
+    { -24, "SetICR", nop0, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_ciaa_res = {
+    "ciaa.resource", 37, 1, 64, cia_funcs, sizeof(cia_funcs) / sizeof(cia_funcs[0])
+};
+const qrx_mos_libdef_t qrx_mos_ciab_res = {
+    "ciab.resource", 37, 1, 64, cia_funcs, sizeof(cia_funcs) / sizeof(cia_funcs[0])
+};

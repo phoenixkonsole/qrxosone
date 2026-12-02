@@ -190,6 +190,10 @@ typedef struct qrx_mos {
 
     /* Guest layout. */
     uint32_t sysbase;
+    /* ciaa/ciab.resource (qrx_mos_os3libs.c): the interrupt of each ICR bit (TA, TB, ALRM, SP, FLG)
+     * and the enabled ones; QRXOS3 runs the timer ones at the rate the CIA's timer latch gives */
+    uint32_t cia_vec[2][5];
+    uint8_t cia_able[2];
     uint32_t emul;       /* EmulHandle of the (only) task */
     uint32_t process;
     uint32_t cli;
@@ -438,6 +442,7 @@ extern const qrx_mos_libdef_t qrx_mos_mathieeedoubtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeesingbas_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
+extern const qrx_mos_libdef_t qrx_mos_ciaa_res, qrx_mos_ciab_res;   /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;

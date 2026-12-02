@@ -570,6 +570,8 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_timer_dev,
     &qrx_mos_ahi_dev,
     &qrx_mos_rexxsyslib_lib,    /* qrx_mos_os3libs.c */
+    &qrx_mos_ciaa_res,          /* qrx_mos_os3libs.c */
+    &qrx_mos_ciab_res,
     &qrx_mos_commodities_lib,
     &qrx_mos_lowlevel_lib,
     &qrx_mos_console_dev,

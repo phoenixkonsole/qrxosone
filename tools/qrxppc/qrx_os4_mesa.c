@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 
 typedef struct {
     unsigned gi, fi;     /* next GPR (r4...) and FPR (f1...) */
@@ -155,9 +156,21 @@ static uint32_t swap_buffers(qrx_mos_t *m, int d)
     if (!win)
         return 7;                                            /* NATIVE_QUERY_FAILED */
     {
+        /* and the frames per second over the last hundred, from the time of day */
         static unsigned long swaps;
-        if (qrx_mos_env_on("QRX_OS4_MESADEBUG") && (++swaps < 4 || swaps % 100 == 0))
-            qrx_mos_log(m, "mesa: frame %lu", swaps);
+        static double t100;
+        if (qrx_mos_env_on("QRX_OS4_MESADEBUG") && (++swaps < 4 || swaps % 100 == 0)) {
+            struct timeval tv;
+            double t;
+            gettimeofday(&tv, NULL);
+            t = (double)tv.tv_sec + (double)tv.tv_usec / 1e6;
+            if (swaps % 100 == 0 && t100 > 0 && t > t100)
+                qrx_mos_log(m, "mesa: frame %lu, %.1f per second", swaps, 100.0 / (t - t100));
+            else
+                qrx_mos_log(m, "mesa: frame %lu", swaps);
+            if (swaps % 100 == 0)
+                t100 = t;
+        }
     }
     w = draws[d].w;
     h = draws[d].h;

@@ -63,7 +63,7 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 | sftphandler.lha | 4.1 FTP and SFTP sites as folders of... | Dateisystem-Handler (QRXOS4 lädt keine Handler) |
 | webdavhandler.lha | 4.1 WebDAV and Nextcloud servers as ... | Dateisystem-Handler (QRXOS4 lädt keine Handler) |
 | amiarcadia.lha | 4.0 Signetics-based machines emulator | läuft (Hauptfenster) |
-| mupen64plus.zip | 4.1 Nintendo 64 Emulator | Startfenster läuft (docs/qrxos4-desktop-mupen64plus.png); Spiel braucht Mesa (s. Craft) |
+| mupen64plus.zip | 4.1 Nintendo 64 Emulator | läuft mit QRXOS4-Mesa (GL-Door): Homebrew-ROM Mandelbrot mit Glide64mk2 (docs/qrxos4-desktop-mupen64plus-mandelbrot.png), 41 % N64-Echtzeit beim Rechnen; Glide64 braucht eine ROM-Kopie mit physischem VI-Origin (Fehler in Mupen); Rice zeigt CPU-Framebuffer nicht; Cube scheitert in Glide64 und Rice an ungemaskten DPC-Adressen (ebenfalls Fehler in Mupen) |
 | abadiaextensum.lha | 4.1 The Abbey of Crime Extensum port... | endet beim Start ("no task left to run", Host) |
 | sandrasgame.lha | 4.0 Rock, Paper, Scissors, game. | NULL-Zeiger beim Start (Host) |
 | aveterna.lha | 4.0 An online game for every fan of ... | meldet "not enough memory" für das Spielfenster |

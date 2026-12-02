@@ -2555,15 +2555,15 @@ uint32_t qrx_mos_gui_font(qrx_mos_t *m, void *tf)
 /* The Apollo SAGA chunky display (QRXOS3, Vampire programs): a program that writes a frame
  * buffer's address to SAGA's $DFF1EC sees it on its own screen. The pixels go to the screen the
  * program opened last, in the resolution and format of SAGA's GFXMODE ($DFF1F4: resolution in the high
- * byte, with SAGA's 2x2 doubling for the small ones; format 1 CLUT8, 2 R5G6B5, 3 R5G5B5, 4 R8G8B8,
+ * byte; format 1 CLUT8, 2 R5G6B5, 3 R5G5B5, 4 R8G8B8,
  * 5 A8R8G8B8 in the low byte) and with its modulo ($DFF1E6); a program that left GFXMODE 0 gets the
- * size and depth it asked for its screen. */
-/* SAGA's GFXMODE resolutions ($DFF1F4 bits 15-8): width, height, 2x2 pixel doubling */
-static const struct { uint16_t w, h; uint8_t dbl; } saga_res[] = {
-    { 0, 0, 0 }, { 320, 200, 1 }, { 320, 240, 1 }, { 320, 256, 1 }, { 640, 400, 0 }, { 640, 480, 0 },
-    { 640, 512, 0 }, { 960, 540, 0 }, { 480, 270, 1 }, { 304, 224, 1 }, { 1280, 720, 0 }, { 640, 360, 1 },
-    { 800, 600, 0 }, { 1024, 768, 0 }, { 720, 576, 0 }, { 848, 480, 0 }, { 640, 200, 0 },
-    { 1920, 1080, 0 }, { 1280, 1024, 0 }, { 1280, 800, 0 }, { 1440, 900, 0 }, { 720, 405, 0 },
+ * size and depth it asked for its screen. Scaled to fill the screen, as a Vampire's monitor shows it. */
+/* SAGA's GFXMODE resolutions ($DFF1F4 bits 15-8) */
+static const struct { uint16_t w, h; } saga_res[] = {
+    { 0, 0 }, { 320, 200 }, { 320, 240 }, { 320, 256 }, { 640, 400 }, { 640, 480 },
+    { 640, 512 }, { 960, 540 }, { 480, 270 }, { 304, 224 }, { 1280, 720 }, { 640, 360 },
+    { 800, 600 }, { 1024, 768 }, { 720, 576 }, { 848, 480 }, { 640, 200 },
+    { 1920, 1080 }, { 1280, 1024 }, { 1280, 800 }, { 1440, 900 }, { 720, 405 },
 };
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo)
 {
@@ -2571,7 +2571,7 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
     struct Screen *scr = NULL;
     static uint8_t *buf;
     static size_t bufsz;
-    uint32_t i, w, h, bpp, x, y, dbl = 0, res = (gfxmode >> 8) & 0xFFu;
+    uint32_t i, w, h, bpp, x, y, res = (gfxmode >> 8) & 0xFFu;
     unsigned mode = gfxmode & 0xFFu;
     if (!g || !fb || !CyberGfxBase)
         return;
@@ -2588,12 +2588,9 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
         /* the program set SAGA's resolution: that many pixels, doubled on the screen if SAGA does */
         w = saga_res[res].w;
         h = saga_res[res].h;
-        dbl = saga_res[res].dbl && (uint32_t)scr->Width >= 2 * w && (uint32_t)scr->Height >= 2 * h;
     } else {
         if (g->req_w && g->req_w < w) w = g->req_w;
         if (g->req_h && g->req_h < h) h = g->req_h;
-        /* a small picture on a screen twice its size: doubled, as SAGA shows its small modes */
-        dbl = w <= 480 && (uint32_t)scr->Width >= 2 * w && (uint32_t)scr->Height >= 2 * h;
     }
     if (mode > 5)
         mode = 0;
@@ -2611,8 +2608,8 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
     if (m->trace || qrx_mos_env_on("QRX_SAGADEBUG")) {
         static uint32_t said;
         if (said++ < 3)
-            qrx_mos_log(m, "SAGA: fb %08x gfxmode %04x modulo %d, %ux%u mode %u bpp %u dbl %u, asked %ux%ux%u, screen %dx%d pixfmt %lu", fb, gfxmode,
-                        (int)modulo, w, h, mode, bpp, dbl, g->req_w, g->req_h, g->req_d, scr->Width, scr->Height, (unsigned long)GetCyberMapAttr(scr->RastPort.BitMap, CYBRMATTR_PIXFMT));
+            qrx_mos_log(m, "SAGA: fb %08x gfxmode %04x modulo %d, %ux%u mode %u bpp %u, asked %ux%ux%u, screen %dx%d pixfmt %lu", fb, gfxmode,
+                        (int)modulo, w, h, mode, bpp, g->req_w, g->req_h, g->req_d, scr->Width, scr->Height, (unsigned long)GetCyberMapAttr(scr->RastPort.BitMap, CYBRMATTR_PIXFMT));
     }
     if (!w || !h || fb >= m->mem_size || (int64_t)h * ((int64_t)w * bpp + modulo) > (int64_t)(m->mem_size - fb) ||
         (int64_t)w * bpp + modulo < 0)
@@ -2661,25 +2658,54 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
                     src += modulo;
             }
     }
-    if (dbl) {
-        /* SAGA's 2x2 doubling: each line twice, each pixel twice */
+    {
+        /* a Vampire's monitor shows SAGA's picture filling the screen: scaled to the program's
+         * screen with its aspect kept (nearest pixel), centred, black around it */
         static uint8_t *big;
         static size_t bigsz;
-        if (bigsz < (size_t)w * h * 16) {
-            free(big);
-            bigsz = (size_t)w * h * 16;
-            big = (uint8_t *)malloc(bigsz);
-            if (!big) { bigsz = 0; return; }
+        static uint32_t *xmap;
+        static uint32_t xmap_n;
+        uint32_t sw = (uint32_t)scr->Width, sh = (uint32_t)scr->Height, dw, dh, ox, oy;
+        if (!sw || !sh)
+            return;
+        if ((uint64_t)sw * h <= (uint64_t)sh * w) {      /* width-bound */
+            dw = sw;
+            dh = (uint32_t)((uint64_t)h * sw / w);
+        } else {
+            dh = sh;
+            dw = (uint32_t)((uint64_t)w * sh / h);
         }
-        for (y = 0; y < h; y++) {
-            uint32_t *o = (uint32_t *)(big + (size_t)y * 2 * w * 8), *sp = (uint32_t *)(buf + (size_t)y * w * 4);
-            for (x = 0; x < w; x++)
-                o[2 * x] = o[2 * x + 1] = sp[x];
-            memcpy(o + 2 * w, o, (size_t)w * 8);
+        if (!dw || !dh)
+            return;
+        ox = (sw - dw) / 2;
+        oy = (sh - dh) / 2;
+        if (dw == w && dh == h && !ox && !oy) {
+            WritePixelArray(buf, 0, 0, (UWORD)(w * 4), &scr->RastPort, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+        } else {
+            if (bigsz < (size_t)sw * sh * 4) {
+                free(big);
+                bigsz = (size_t)sw * sh * 4;
+                big = (uint8_t *)calloc(1, bigsz);
+                if (!big) { bigsz = 0; return; }
+            }
+            if (xmap_n < dw) {
+                free(xmap);
+                xmap = (uint32_t *)malloc(dw * sizeof(*xmap));
+                xmap_n = xmap ? dw : 0;
+                if (!xmap) return;
+            }
+            for (x = 0; x < dw; x++)
+                xmap[x] = (uint32_t)((uint64_t)x * w / dw);
+            memset(big, 0, (size_t)sw * sh * 4);         /* the border */
+            for (y = 0; y < dh; y++) {
+                const uint32_t *sp = (const uint32_t *)(buf + (size_t)((uint64_t)y * h / dh) * w * 4);
+                uint32_t *o = (uint32_t *)(big + ((size_t)(oy + y) * sw + ox) * 4);
+                for (x = 0; x < dw; x++)
+                    o[x] = sp[xmap[x]];
+            }
+            WritePixelArray(big, 0, 0, (UWORD)(sw * 4), &scr->RastPort, 0, 0, (UWORD)sw, (UWORD)sh, RECTFMT_ARGB);
         }
-        WritePixelArray(big, 0, 0, (UWORD)(w * 8), &scr->RastPort, 0, 0, (UWORD)(2 * w), (UWORD)(2 * h), RECTFMT_ARGB);
-    } else
-        WritePixelArray(buf, 0, 0, (UWORD)(w * 4), &scr->RastPort, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    }
     {   /* a Vampire shows SAGA's picture whatever screen is in front: bring the program's forward once */
         static struct Screen *fronted;
         if (fronted != scr) {

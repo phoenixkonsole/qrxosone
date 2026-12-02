@@ -15,9 +15,14 @@ ${CC:-cc} -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" -I"$EC64/include"
     "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c \
     "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_os3libs.c \
     "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
-    "$HERE"/qrx_os3.c "$HERE"/qrx_os3_libs68.c "$HERE"/qrx_os3_bridge.c "$HERE"/qrx_os4_boopsi.c "$HERE"/qrx_os4_reaction.c \
+    "$HERE"/qrx_os3.c "$HERE"/qrx_os3_math.c "$HERE"/qrx_os3_libs68.c "$HERE"/qrx_os3_bridge.c "$HERE"/qrx_os4_boopsi.c "$HERE"/qrx_os4_reaction.c \
     "$HERE"/qrx_os4_gfx.c "$HERE"/qrx_os4_png.c "$HERE"/qrx_os4_jpeg.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lz -lm -o "$W/qrx-os3" 2>/dev/null
 R="$W/qrx-os3"
+
+# the IEEE math libraries as 68881 code (qrx_os3_math.c) on the EC64's 32-bit mode with the 68881
+${CC:-cc} -O1 -std=gnu99 -w -DQRX_OS3_MATH_NO_MOS -I"$HERE" -I"$EC64/include" -I"$EC64/full68k" \
+    "$HERE"/os3-tests/mathfast.c "$HERE"/qrx_os3_math.c "$EC64/full68k/qrx68100ec64.c" -lm -o "$W/mathfast"
+if out=$("$W/mathfast" 2>&1); then ok "math libraries on the 68881 (${out##*: })"; else bad "mathfast: $out"; fi
 
 # hello: dos.library (PutStr, Output, Write, VPrintf) and 68020 instructions (MULU.L, DIVUL.L, BFEXTU)
 out=$("$R" --stats "$HERE/os3-tests/hello" eins zwei 2>&1)
