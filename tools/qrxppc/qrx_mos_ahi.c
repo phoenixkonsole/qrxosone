@@ -213,7 +213,7 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
         return -3;                              /* AHIE_BADSAMPLETYPE */
     if (freq < 1000u || freq > 192000u)
         freq = OUT_HZ;
-    if (getenv("QRX_AHI_DEBUG")) {
+    if (qrx_mos_env_on("QRX_AHI_DEBUG")) {
         static unsigned shown;
         if (shown++ < 8 || shown % 100 == 0)
             fprintf(stderr, "[ahi] %llu ms: CMD_WRITE %u, type %u, %u Hz, %u bytes, volume %08x, position %08x, link %08x\n",

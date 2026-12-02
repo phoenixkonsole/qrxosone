@@ -322,6 +322,9 @@ int qrx_mos_run(qrx_mos_t *m, const char *args);
 
 /* ---- used by the library modules ------------------------------------ */
 uint32_t qrx_mos_rd32(qrx_mos_t *m, uint32_t a);
+/* environment switches read once: getenv is a dos.library GetVar on AROS, far too slow for
+ * the paths that ask (every recv, every Wait) */
+int qrx_mos_env_on(const char *name);
 uint16_t qrx_mos_rd16(qrx_mos_t *m, uint32_t a);
 uint8_t qrx_mos_rd8(qrx_mos_t *m, uint32_t a);
 void qrx_mos_wr32(qrx_mos_t *m, uint32_t a, uint32_t v);
