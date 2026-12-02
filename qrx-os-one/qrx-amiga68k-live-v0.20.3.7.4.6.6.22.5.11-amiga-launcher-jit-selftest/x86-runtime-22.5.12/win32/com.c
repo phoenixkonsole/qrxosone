@@ -849,10 +849,78 @@ static uint32_t get_obj(qwin *w, cbuf *b)
 }
 
 /* VARIANT: vt, then by type */
+static void put_variant(qwin *w, cbuf *b, uint32_t v);
+static void get_variant(qwin *w, cbuf *b, uint32_t v);
+static void put_bstr(qwin *w, cbuf *b, uint32_t s);
+static uint32_t get_bstr(qwin *w, cbuf *b);
+/* SAFEARRAY: dimensions, bounds as stored, element type and size, then the elements */
+static uint32_t sa_vtype(qwin *w, uint32_t sa)
+{
+    uint16_t f = x86_rd16(C, sa + 2);
+    return (f & 0x80) ? RD32(sa - 4) & 0xFFFu : (f & 0x100) ? VT_BSTR_ : (f & 0x800) ? VT_VARIANT_ : (f & 0x200) ? VT_UNKNOWN_ : (f & 0x400) ? VT_DISPATCH_ : 0;
+}
+static void put_sa(qwin *w, cbuf *b, uint32_t sa)
+{
+    uint32_t dims, vt, es, n = 1, d, data, i;
+    cb_u8(b, sa != 0);
+    if (!sa) return;
+    dims = x86_rd16(C, sa); vt = sa_vtype(w, sa); es = RD32(sa + 4); data = RD32(sa + 12);
+    if (dims > 8) dims = 8;
+    cb_u32(b, dims); cb_u32(b, vt); cb_u32(b, es);
+    for (d = 0; d < dims; d++) { uint32_t c = RD32(sa + 16 + d * 8); cb_u32(b, c); cb_u32(b, RD32(sa + 20 + d * 8)); n *= c; }
+    if (!data) n = 0;
+    cb_u32(b, n);
+    for (i = 0; i < n; i++) {
+        uint32_t e = data + i * es, k;
+        if (vt == VT_BSTR_) put_bstr(w, b, RD32(e));
+        else if (vt == VT_VARIANT_) put_variant(w, b, e);
+        else if (vt == VT_UNKNOWN_ || vt == VT_DISPATCH_) put_obj(w, b, RD32(e), vt == VT_DISPATCH_ ? IID_IDispatch_ : IID_IUnknown_);
+        else for (k = 0; k < es; k++) cb_u8(b, x86_rd8(C, e + k));
+    }
+}
+static uint32_t get_sa(qwin *w, cbuf *b)
+{
+    uint32_t dims, vt, es, n, d, data, i, m, sa, tot = 1;
+    uint16_t feat = 0x80;
+    if (!cb_g8(b)) return 0;
+    dims = cb_g32(b); vt = cb_g32(b); es = cb_g32(b);
+    if (dims > 8) dims = 8;
+    m = qw_alloc(w, 4 + 16 + dims * 8); sa = m + 4;
+    for (d = 0; d < dims; d++) { uint32_t c = cb_g32(b); WR32(sa + 16 + d * 8, c); WR32(sa + 20 + d * 8, cb_g32(b)); tot *= c; }
+    n = cb_g32(b);
+    if (vt == VT_BSTR_) feat |= 0x100; else if (vt == VT_VARIANT_) feat |= 0x800; else if (vt == VT_UNKNOWN_) feat |= 0x200; else if (vt == VT_DISPATCH_) feat |= 0x400;
+    WR32(m, vt);
+    x86_wr16(C, sa, (uint16_t)dims); x86_wr16(C, sa + 2, feat);
+    WR32(sa + 4, es); WR32(sa + 8, 0);
+    data = qw_alloc(w, tot * es ? tot * es : 4);
+    for (i = 0; i < tot * es; i += 4) WR32(data + i, 0);
+    WR32(sa + 12, data);
+    for (i = 0; i < n && i < tot; i++) {
+        uint32_t e = data + i * es, k;
+        if (vt == VT_BSTR_) WR32(e, get_bstr(w, b));
+        else if (vt == VT_VARIANT_) get_variant(w, b, e);
+        else if (vt == VT_UNKNOWN_ || vt == VT_DISPATCH_) WR32(e, get_obj(w, b));
+        else for (k = 0; k < es; k++) x86_wr8(C, e + k, cb_g8(b));
+    }
+    return sa;
+}
 static void put_variant(qwin *w, cbuf *b, uint32_t v)
 {
     uint16_t vt = (uint16_t)(v ? x86_rd16(C, v) : 0);
+    if (vt & 0x4000) {                                        /* VT_BYREF: the value it points at */
+        uint32_t t = qw_alloc(w, 16), p = RD32(v + 8);
+        uint16_t base = vt & 0xBFFFu;
+        if (base == VT_VARIANT_) { put_variant(w, b, p); qw_free(w, t); return; }
+        WR32(t, base); WR32(t + 4, 0); WR32(t + 8, p ? RD32(p) : 0);
+        WR32(t + 12, p && (base == VT_R8_ || base == VT_CY_ || base == VT_DATE_ || base == VT_I8_ || base == VT_UI8_) ? RD32(p + 4) : 0);
+        if (p && (base == VT_I2_ || base == VT_BOOL_ || base == VT_UI2_)) WR32(t + 8, x86_rd16(C, p));
+        if (p && (base == VT_I1_ || base == VT_UI1_)) WR32(t + 8, x86_rd8(C, p));
+        put_variant(w, b, t);
+        qw_free(w, t);
+        return;
+    }
     cb_put(b, &vt, 2);
+    if (vt & 0x2000) { put_sa(w, b, RD32(v + 8)); return; }   /* VT_ARRAY */
     switch (vt) {
     case 0: case 1: break;
     case VT_I2_: case VT_BOOL_: case VT_UI2_: case VT_I1_: case VT_UI1_:
@@ -890,6 +958,7 @@ static void get_variant(qwin *w, cbuf *b, uint32_t v)
     uint16_t vt = 0;
     cb_get(b, &vt, 2);
     WR32(v, vt); WR32(v + 4, 0); WR32(v + 8, 0); WR32(v + 12, 0);
+    if (vt & 0x2000) { WR32(v + 8, get_sa(w, b)); return; }
     switch (vt) {
     case 0: case 1: break;
     case VT_I2_: case VT_BOOL_: case VT_UI2_: case VT_I1_: case VT_UI1_:
@@ -1032,6 +1101,7 @@ static uint32_t prx_call(qwin *w, uint32_t *a)
         if (ct_is_obj(t, 0)) put_obj(w, &req, v, ct_iid(t));            /* an interface pointer */
         else if (!t->ptr) {
             if (t->vt == VT_BSTR_) put_bstr(w, &req, v);
+            else if (t->vt == VT_SAFEARRAY_) put_sa(w, &req, v);
             else if (t->vt == VT_VARIANT_) {
                 uint32_t tmp = qw_alloc(w, 16), k;
                 for (k = 0; k < 4; k++) WR32(tmp + k * 4, a[ai + k]);
@@ -1045,6 +1115,7 @@ static uint32_t prx_call(qwin *w, uint32_t *a)
                 if (ct_is_obj(t, 1)) put_obj(w, &req, RD32(v), ct_iid(t));
                 else if (t->vt == VT_BSTR_ && t->ptr == 1) put_bstr(w, &req, RD32(v));
                 else if (t->vt == VT_VARIANT_ && t->ptr == 1) put_variant(w, &req, v);
+                else if (t->vt == VT_SAFEARRAY_ && t->ptr == 1) put_sa(w, &req, RD32(v));
                 else if (t->ptr == 1 && !ct_is_obj(t, 0)) { uint32_t k, n = ct_target_size(t); for (k = 0; k < n; k++) cb_u8(&req, x86_rd8(C, v + k)); }
                 else qw_log(w, "COM: in parameter %d of slot %d: type %d/%d not carried", q, slot, t->vt, t->ptr);
             }
@@ -1062,6 +1133,7 @@ static uint32_t prx_call(qwin *w, uint32_t *a)
         if (ct_is_obj(t, 1) || (t->vt == VT_VOID_ && t->ptr == 2)) WR32(v, get_obj(w, &rep));
         else if (t->vt == VT_BSTR_ && t->ptr == 1) WR32(v, get_bstr(w, &rep));
         else if (t->vt == VT_VARIANT_ && t->ptr == 1) get_variant(w, &rep, v);
+        else if (t->vt == VT_SAFEARRAY_ && t->ptr == 1) WR32(v, get_sa(w, &rep));
         else { uint32_t k, n = ct_target_size(t); for (k = 0; k < n; k++) x86_wr8(C, v + k, cb_g8(&rep)); }
     }
     free(req.d); free(rep.d);
@@ -1158,6 +1230,7 @@ static void serve_one(qwin *w, int fd, uint32_t kind, cbuf *in)
             if (ct_is_obj(t, 0)) args[na++] = get_obj(w, in);
             else if (!t->ptr) {
                 if (t->vt == VT_BSTR_) args[na++] = tmp[q] = get_bstr(w, in);
+                else if (t->vt == VT_SAFEARRAY_) args[na++] = get_sa(w, in);
                 else if (t->vt == VT_VARIANT_) {
                     uint32_t v = qw_alloc(w, 16), k;
                     get_variant(w, in, v);
@@ -1167,13 +1240,14 @@ static void serve_one(qwin *w, int fd, uint32_t kind, cbuf *in)
                 else { int k; for (k = 0; k < ct_dwords(t); k++) args[na++] = cb_g32(in); }
             } else {
                 int present = cb_g8(in);
-                uint32_t sz = (ct_is_obj(t, 1) || (t->vt == VT_VOID_ && t->ptr == 2)) ? 4 : t->vt == VT_BSTR_ ? 4 : ct_target_size(t);
+                uint32_t sz = (ct_is_obj(t, 1) || (t->vt == VT_VOID_ && t->ptr == 2)) ? 4 : (t->vt == VT_BSTR_ || t->vt == VT_SAFEARRAY_) ? 4 : ct_target_size(t);
                 uint32_t mem = present ? qw_alloc(w, sz < 4 ? 4 : sz) : 0, k;
                 if (mem) for (k = 0; k < sz; k += 4) WR32(mem + k, 0);
                 if (present && t->in) {
                     if (ct_is_obj(t, 1)) WR32(mem, get_obj(w, in));
                     else if (t->vt == VT_BSTR_ && t->ptr == 1) WR32(mem, get_bstr(w, in));
                     else if (t->vt == VT_VARIANT_ && t->ptr == 1) get_variant(w, in, mem);
+                    else if (t->vt == VT_SAFEARRAY_ && t->ptr == 1) WR32(mem, get_sa(w, in));
                     else for (k = 0; k < ct_target_size(t); k++) x86_wr8(C, mem + k, cb_g8(in));
                 }
                 tmp[q] = mem;
@@ -1199,6 +1273,7 @@ static void serve_one(qwin *w, int fd, uint32_t kind, cbuf *in)
             }
             else if (t->vt == VT_BSTR_ && t->ptr == 1) put_bstr(w, &rep, RD32(mem));
             else if (t->vt == VT_VARIANT_ && t->ptr == 1) put_variant(w, &rep, mem);
+            else if (t->vt == VT_SAFEARRAY_ && t->ptr == 1) put_sa(w, &rep, RD32(mem));
             else { uint32_t k, n = ct_target_size(t); for (k = 0; k < n; k++) cb_u8(&rep, x86_rd8(C, mem + k)); }
         }
         (void)ok;
