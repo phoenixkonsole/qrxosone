@@ -429,24 +429,58 @@ QRXMount Work:Games.hdf                    ; every partition of a Rigid Disk Blo
 QRXMount Work:Plain.hdf NAME DH5 READONLY  ; a single-partition HDF, read-only
 QRXMount SYS:Images/Workbench.adf EJECT    ; the image's volumes go away, the file is closed
 QRXMount Work:Games.hdf LIST               ; its partitions and file systems, nothing mounted
+QRXMount Work:New.hdf FS SFS FORMAT Data   ; a blank image (an empty file of any size, or a new
+                                           ; ADF of 901120 bytes) with OFS, FFS, SFS or PFS3, formatted
 ```
 
-- `aros-5b5fd4c-qrx-fdsk-qrximage.patch` (applied by build-linux.sh): a unit of fdsk.device opens
-  the file the global variable `QRXImage/Unit<n>` names, otherwise `FDSK:Unit<n>` as before.
+| File system | Handler | Tested in the guest (4 cores, 4096 MB) |
+| --- | --- | --- |
+| OFS/FFS (DOS\0-DOS\7) | afs-handler | ADF, RDB HDF with two partitions, plain HDF (xdftool/rdbtool images); read, write (found in the image by xdftool), EJECT, mounted again; a blank ADF formatted |
+| SFS (SFS\0, SFS\2) | sfs-handler | blank 64 MB HDF formatted, files and a drawer written, EJECT, mounted again, all there |
+| PFS3 (PFS\1-3, PDS\3) | pfs3-handler | blank 64 MB HDF formatted, files and a drawer written, EJECT, mounted again (also after a reboot), all there |
+| any, above 2 and 4 GB | | sparse 6 GB RDB HDF, an FFS partition from 4.4 GB: read, written, found by xdftool |
+
+- `aros-5b5fd4c-qrx-fdsk-qrximage.patch` (fdsk.device):
+  - a unit opens the file the global variable `QRXImage/Unit<n>` names, otherwise `FDSK:Unit<n>`;
+  - the 64-bit commands (TD_READ64/WRITE64/SEEK64/FORMAT64 and the NSCMD_TD_ forms, listed in
+    NSCMD_DEVICEQUERY, which the handlers use); seeks beyond 2 GB as an ACTION_SEEK packet (its
+    arguments are 64 bits wide on AROS 64, qrxhostfs takes them; Seek() has a LONG), the file's size
+    measured the same way (fib_Size is a LONG);
+  - TD_ADDCHANGEINT/TD_REMCHANGEINT keep their own nodes: the request itself was linked into the
+    change list and replied at the same time, and TD_REMCHANGEINT through the unit's port relinked
+    it, so the next disk change followed broken pointers;
+  - reads, writes and TD_GETGEOMETRY after an eject report TDERR_DiskChanged.
+- `aros-5b5fd4c-qrx-sfs-nodisk.patch`: SFS read the disk at the end of an Inhibit even when it had
+  been taken away meanwhile, and then asked to reinsert it.
+- `aros-5b5fd4c-qrx-pfs3-64bit.patch` (pfs3aio, which did not build): clang 22 (QUAD from
+  exec/types.h, BPTR/IORequest/RAWARG casts), ExecBase from the handler's entry instead of address 4
+  (and the entry now runs EntryPoint instead of returning its address), stdc.static for the C
+  functions, `union objectinfo`'s volume/file test on IPTR fields (a ULONG over a pointer read its
+  upper half, 0, on a big-endian 64-bit CPU: every file looked like the volume), the disk change
+  interrupt as AROS_INTH1 (its SysBase argument was the interrupt mask), and FORMAT makes a classic
+  PFS\3 disk instead of the experimental large-file PFS\2 (with a requester).
 - `qrxmount/qrxmount.c` picks a free unit, sets the variable, reads the geometry (ADF 901120 /
   1802240 bytes: 80 cylinders, 2 heads, 11/22 sectors; RDB: RDSK in blocks 0-15, the PART chain and
-  each partition's DosEnvec and name; else one partition over the whole file) and the file system
-  (DOS\0-DOS\7: afs-handler, SFS\0/SFS\2: sfs-handler), writes a mountlist to T: and runs `Mount`.
-  An ejected unit's variable becomes "-" so a unit's DOS device is never reused for another image.
-- System64 gets Devs/fdsk.device, L/afs-handler, L/sfs-handler and C/QRXMount (build-qrxos64.sh,
-  with QRX_CC64); the Startup-Sequence assigns ENV: to SYS:T/Env when nothing else does.
+  each partition's DosEnvec and name; else one partition over the whole file) and the file system,
+  writes a mountlist to T:, runs `Mount` and waits until the volume is there. EJECT sends ACTION_FLUSH,
+  inhibits, ejects (fdsk closes the file) and uninhibits: the device stays with "No disk present",
+  and its unit is not given to another image until the next boot (its variable is "-").
+- System64 gets Devs/fdsk.device, L/afs-handler, L/sfs-handler, L/pfs3-handler and C/QRXMount
+  (build-qrxos64.sh, with QRX_CC64); the Startup-Sequence assigns ENV: to RAM:Env (SYS:T/Env without
+  RAM:) and deletes the QRXImage variables of the last boot.
 - QRXDesktop (build-desktop.py): opening an .adf or .hdf mounts it (its volumes appear on the
   desktop), Eject on the image takes them away again.
-- Tested in the guest (4 cores, 4096 MB): an OFS ADF, an RDB HDF with two FFS partitions and a plain
-  FFS HDF made with amitools' xdftool/rdbtool: List/Type read, a file written to the ADF was there in
-  the image afterwards (xdftool), EJECT leaves "DF8: No disk present". Not yet: SFS images (handler
-  built, untested), PFS3 (pfs3aio does not compile with clang 22 at 5b5fd4c), images above 2 GB
-  (fdsk.device seeks with LONG offsets).
+- Open: C:Info shows a PFS3 volume's name without its first letter (the Volumes list is right).
+
+## RAM: (2026-12-02)
+
+ram-handler is in the kickstart (build-qrxos64.sh's module list): it makes the DOS device RAM: itself,
+the volume "RAM Disk" appears on first use, and the Startup-Sequence puts ENV: there as on AmigaOS.
+It never started before: clang 22 turns the loop in its StrSize() into a strlen() call, which came
+from an auto-opened stdlib.library that is not there when the handler starts, so its startup packet
+was never answered and the first use of RAM: (or a Mount of it) waited for ever.
+`aros-5b5fd4c-qrx-ram-handler.patch` builds it with -fno-builtin. Programs that write to RAM: (StoneBench's
+report under QRXOS3, installers, ENV:) now find it.
 
 ## State (2026-11-11)
 

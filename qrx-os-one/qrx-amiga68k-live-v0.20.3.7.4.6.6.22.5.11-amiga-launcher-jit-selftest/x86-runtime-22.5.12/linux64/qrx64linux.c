@@ -3263,6 +3263,9 @@ static int schedule(const char *path)
         int seen = 0;
         if (!(++rounds & 15)) io_poll(0);
         if (g_dump) { g_dump = 0; dump_threads(); }                  /* sockets and pipes that became ready meanwhile */
+        {   static uint64_t every, next;                       /* QRX64_WATCH=seconds: the thread table that often (AROS has no SIGUSR1) */
+            if (!every) { const char *e = getenv("QRX64_WATCH"); every = e && atoi(e) > 0 ? (uint64_t)atoi(e) * 1000000000ull : ~0ull; }
+            if (every != ~0ull && now >= next) { if (next) dump_threads(); next = now + every; } }
         for (q = g_procs; q; q = q->next)                  /* timers */
             if (!q->zombie && q->alarm_at && now >= q->alarm_at) { proc_signal(q, 14); q->alarm_at = q->alarm_every ? now + q->alarm_every : 0; }
         /* round robin over all threads of all processes, after the last one run */

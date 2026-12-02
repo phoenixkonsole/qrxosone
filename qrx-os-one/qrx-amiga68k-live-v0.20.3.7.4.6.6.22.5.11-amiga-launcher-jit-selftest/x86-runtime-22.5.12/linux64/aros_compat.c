@@ -5,7 +5,8 @@
  *   gethostname    "qrxos64"
  *   poll           every descriptor ready for what it asks (AROS files and pipes do not block the
  *                  caller's other threads here: qrx-x64 schedules its threads itself); with none, it
- *                  sleeps for the timeout, so that threads waiting for a time do not keep a core busy
+ *                  sleeps a little (at most 40 ms), so that threads waiting for a time do not keep a
+ *                  core busy and qrx-x64's loop still runs often
  *   qrx_mkstemp    mkstemp (the AROS 64 C library has only a stub)
  *   qrx_link_*     symbolic links as small files: AROS hostfs has none (Chromium keeps its
  *                  single-instance lock in one) */
@@ -57,7 +58,8 @@ int gethostname(char *name, size_t len)
 int poll(struct pollfd *fds, nfds_t n, int timeout)
 {
     nfds_t i;
-    if (!n && timeout > 0) { Delay((ULONG)(timeout / 20 > 0 ? timeout / 20 : 1)); return 0; }   /* 50 ticks a second */
+    if (!n && timeout != 0) { Delay(timeout > 0 && timeout < 40 ? 1 : 2); return 0; }   /* at most 40 ms (50 ticks a second): the
+                                                    caller looks again, so the X display and its input stay alive */
     for (i = 0; i < n; i++) fds[i].revents = fds[i].fd >= 0 ? (short)(fds[i].events & (POLLIN | POLLOUT)) : 0;
     return (int)n;
 }

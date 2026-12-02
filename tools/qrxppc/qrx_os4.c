@@ -25,6 +25,7 @@
 #define QRX_OS4_DEF_EXECPRIVATE (-2)
 #define QRX_OS4_DEF_BOOPSI (-3)        /* h_Entry of the system BOOPSI classes */
 #define QRX_OS4_DEF_MUI (-4)
+#define QRX_OS4_DEF_MESA (-11)             /* mesa.library on the GL door (qrx_os4_mesa.c) */
 #define QRX_OS4_DEF_PTHREADS (-9)            /* pthreads.library "main" (qrx_os4_pthreads.c) */
 #define QRX_OS4_DEF_PTSCHED (-10)            /* its "ptsched" */
 #define QRX_OS4_DEF_AHI (-8)               /* ahi.device's IAHI (no XML in the SDK) */
@@ -980,6 +981,18 @@ static uint32_t lib_by_name(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32
             mui = fake_library(m, "muimaster.library", 21);
         return mui;
     }
+    if (!strcmp(want, "mesa.library") && m->trace == 0 && qrx_mos_env_on("QRX_OS4_MESADEBUG"))
+        qrx_mos_log(m, "mesa.library: the board's GL door is %s", qrx_os4_mesa_available() ? "there" : "not there");
+    if (!strcmp(want, "mesa.library") && qrx_os4_mesa_available()) {
+        /* QRX OS One 64 with the board's GL door: QRXOS4's own mesa.library (the real one needs a
+         * Radeon with Warp3D Nova); version 1.2 as the programs ask */
+        static uint32_t mesa;
+        if (!mesa) {
+            mesa = fake_library(m, "mesa.library", 1);
+            qrx_mos_wr16(m, mesa + 22, 2);
+        }
+        return mesa;
+    }
     if (!strcmp(want, "pthreads.library")) {
         static uint32_t pt;
         if (!pt)
@@ -1087,6 +1100,9 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_AHI, base, 40, "ahi.main");
     if (!strcmp(lname, "muimaster.library"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MUI, base, 64, "muimaster.main");
+    if (!strcmp(lname, "mesa.library") && qrx_os4_mesa_nslots())
+        return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MESA, base,
+                                                      (uint16_t)qrx_os4_mesa_nslots(), "mesa.main");
     def = find_def(lname, iname);
     if (def < 0 && !strcmp(iname, "main") && qrx_os4_reaction_known(lname))
         def = find_def("gadgets/slider.gadget", "main");     /* (gradientslider: a ..._GetClass at 4) */
@@ -2118,6 +2134,11 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
             return r;
         return ahi_method(m, slot);
+    }
+    if (f->def == QRX_OS4_DEF_MESA) {
+        if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
+            return r;
+        return qrx_os4_mesa_method(m, f->guest, slot);
     }
     if (f->def == QRX_OS4_DEF_MUI) {
         if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
