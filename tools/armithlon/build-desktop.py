@@ -482,6 +482,47 @@ patch('''static int qrx_ai_float_hit(WORD x,WORD y){WORD ax=g_screen_width-54,ay
 # of the last redraw while the taskbar clock went on: the taskbar's clock is the one.
 patch('''    qrx_draw_datetime(rp);
 ''','''''')
+# Amiga disk images: .adf and .hdf mount through C:QRXMount (QRX OS One 64: fdsk.device, every
+# partition of an RDB hardfile; tools/armithlon/aros-qrx/qrxmount) on double-click and from the context
+# menu, as .iso/.dmg do through QRXMountImage
+patch('''    if (qrx_ci_ends(name, ".iso") || qrx_ci_ends(name, ".dmg") ||
+        qrx_ci_ends(name, ".img") || qrx_ci_ends(name, ".dsk"))
+        return QRX_ARCH_IMAGE;''','''    if (qrx_ci_ends(name, ".iso") || qrx_ci_ends(name, ".dmg") ||
+        qrx_ci_ends(name, ".img") || qrx_ci_ends(name, ".dsk") ||
+        qrx_ci_ends(name, ".adf") || qrx_ci_ends(name, ".hdf"))
+        return QRX_ARCH_IMAGE;''')
+patch('''enum { QRX_IMAGE_NONE = 0, QRX_IMAGE_ISO, QRX_IMAGE_HFS };''',
+      '''enum { QRX_IMAGE_NONE = 0, QRX_IMAGE_ISO, QRX_IMAGE_HFS, QRX_IMAGE_AMIGA };
+static void redraw_desktop(void);   /* (the desktop shows the new volumes) */''')
+patch('''    if (qrx_ci_ends(name, ".iso")) return QRX_IMAGE_ISO;''','''    if (qrx_ci_ends(name, ".iso")) return QRX_IMAGE_ISO;
+    if (qrx_ci_ends(name, ".adf") || qrx_ci_ends(name, ".hdf")) return QRX_IMAGE_AMIGA;''')
+patch('''    qrx_join_path(full, sizeof(full), g_files_path, e->name);
+    device = qrx_image_device(e->name);
+    snprintf(command, sizeof(command), "Mount %s >NIL:", device);''','''    qrx_join_path(full, sizeof(full), g_files_path, e->name);
+    if (qrx_image_kind(e->name) == QRX_IMAGE_AMIGA) {
+        /* QRXMount prints the new devices (DF8:, DH8:, the RDB's partitions) */
+        snprintf(command, sizeof(command), "C:QRXMount \\"%s\\"", full);
+        if (execute_capture(command)) {
+            qrx_set_status("Amiga image mounted: its volumes are on the desktop and in QRX Drive.");
+            redraw_desktop();
+        }
+        else
+            qrx_set_status("Amiga image: QRXMount failed (see the terminal).");
+        return;
+    }
+    device = qrx_image_device(e->name);
+    snprintf(command, sizeof(command), "Mount %s >NIL:", device);''')
+patch('''    device = qrx_image_device(e->name);
+    snprintf(command, sizeof(command), "C:QRXMountImage %d --eject", qrx_image_unit(e->name));''','''    if (qrx_image_kind(e->name) == QRX_IMAGE_AMIGA) {
+        char full[FILE_PATH_LEN + 128];
+        qrx_join_path(full, sizeof(full), g_files_path, e->name);
+        snprintf(command, sizeof(command), "C:QRXMount \\"%s\\" EJECT", full);
+        qrx_set_status(execute_capture(command) ? "Amiga image ejected." : "Amiga image: not mounted.");
+        redraw_desktop();
+        return;
+    }
+    device = qrx_image_device(e->name);
+    snprintf(command, sizeof(command), "C:QRXMountImage %d --eject", qrx_image_unit(e->name));''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)

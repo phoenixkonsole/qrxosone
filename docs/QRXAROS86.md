@@ -55,6 +55,26 @@ programs from Aminet load and run their AROS startup code: Amigram-AROS (i386) s
 `autoinit.library`, Amigram-AROS64 (x86_64) at `crt.library`, the C runtime libraries of the two
 AROS ABIs (phase 2).
 
+### Phase 2 (2026-12-02, started)
+
+- **C runtime** (`qrx_aros86_crt.c`): `crt.library`, `stdlib.library`, `stdc.library`, `stdcio.library`
+  and `posixc.library` get their jump tables from `aros86_vectors.h` (`gen_conf.py`, from the AROS `.conf`
+  files: 292 + 106 + 464 + 64 + 260 functions); each function is implemented once by name and serves all
+  of them. Done: the crt program start (`__progonly_program_startup`, `__progonly_nixmain` calling `main`
+  with argc/argv), stdio on host files (`FILE *` as guest blocks; stdin/stdout/stderr through
+  `__stdio_getstd*`), the printf family with a reader for the guest's variable arguments (the i386
+  stack; the System V registers, XMM registers and `va_list` of x86_64), memory and strings, `qsort`
+  calling the guest's compare function, `setjmp`/`longjmp` on the guest's registers, `atexit`, `exit`.
+  Unimplemented functions are logged by name.
+- **Workbench start** (`--wb` or `QRX_AROS86_WB=1`): no CLI, a WBStartup message with the program's
+  drawer and name on `pr_MsgPort`. On Linux, `CON:`/`RAW:` windows are the terminal.
+- **locale.library**: OpenLocale (a default locale), GetCatalogStr (no catalogs: the built-in strings),
+  ConvToLower/Upper, StrnCmp.
+
+Amigram-AROS64 (x86_64) from Aminet now runs its C runtime start, prints its start messages
+("telegram-amiga 0.7 bootstrap", "platform: AROS", "core initialized") and, started as from the
+Workbench, goes on to open its window: it stops at `intuition.library` (phase 3).
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.

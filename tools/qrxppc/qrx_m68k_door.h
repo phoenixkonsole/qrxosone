@@ -31,6 +31,11 @@
 #define QRX_M68KD_PC        48    /* in and out */
 #define QRX_M68KD_D         52    /* D0-D7, in and out */
 #define QRX_M68KD_A         84    /* A0-A7, in and out */
-#define QRX_M68KD_SIZE      128
+#define QRX_M68KD_FPU       116   /* in: 1 = the 68881 block below is there (fpu68881); 0 (older guests): no FPU */
+#define QRX_M68KD_FP        128   /* FP0-FP7 as IEEE doubles (high, low word), in and out */
+#define QRX_M68KD_FPCR      192
+#define QRX_M68KD_FPSR      196
+#define QRX_M68KD_FPIAR     200
+#define QRX_M68KD_SIZE      208
 
 #endif /* QRX_M68K_DOOR_H */

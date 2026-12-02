@@ -89,6 +89,11 @@ struct qec64_cpu {
      * FPCR (rounding mode in bits 5-4), FPSR (condition codes in bits 27-24: N Z I NAN), FPIAR. */
     double fp[8];
     uint32_t fpcr, fpsr, fpiar;
+    /* The 32-bit mode with a 68881/68882 (QRXOS3, AmigaOS 3.x programs): off by default. On, the
+     * F-line also runs in 32-bit mode, with the 68881's extended (.X) and packed (.P) formats,
+     * FMOVEM.X, FMOVECR, the transcendental operations, FDBcc and FSAVE/FRESTORE (null frames).
+     * Values are kept as doubles. Long mode is unchanged either way. */
+    bool fpu68881;
 };
 #define QEC64_CODE_SHIFT 8
 /* code_gen[0] is the generation. After it (in uint32 units): at QEC64_GEN_HEAD a 64-bit count of the
