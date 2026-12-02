@@ -16,6 +16,7 @@ typedef struct lend {
     char path[112]; int pathlen;
     struct lend *backlog[64]; int nb;
 } lend;
+static int lend_is_sock(const struct lend *e) { return e->type != 0; }
 static int loop_on(void)
 {
 #ifdef __AROS__
