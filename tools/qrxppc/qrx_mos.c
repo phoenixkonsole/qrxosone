@@ -1480,6 +1480,22 @@ uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 
 /* ------------------------------------------------------------------ tasks */
 
+/* QRXOS3: the return address a 68k program or task starts with. On AmigaOS it points into
+ * dos.library's code, and some programs read it (ATcad's startup parses 8(sp) as the command
+ * line): a JMP to the exit service in guest memory instead of the service address itself. */
+static uint32_t exit68(qrx_mos_t *m)
+{
+    if (!m->exit68) {
+        m->exit68 = qrx_mos_perm(m, 8, 4);
+        if (!m->exit68)
+            return QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT;
+        qrx_mos_wr16(m, m->exit68, 0x4EF9u);
+        qrx_mos_wr32(m, m->exit68 + 2u, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT);
+        qrx_mos_wr16(m, m->exit68 + 6u, 0x4E71u);
+    }
+    return m->exit68;
+}
+
 uint64_t qrx_mos_now_ms(void)
 {
     struct timeval tv;
@@ -1689,7 +1705,7 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
     if (m->cpu68_run) {
         /* QRXOS3: a 68k task starts at code with the stack below sp; its RTS ends it */
         sp -= 4u;
-        qrx_mos_wr32(m, sp, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT);
+        qrx_mos_wr32(m, sp, exit68(m));
         memset(t->cpu.gpr, 0, sizeof(t->cpu.gpr));
         t->cpu.gpr[QRX_M68_A(7)] = sp;
         t->cpu.gpr[QRX_M68_A(6)] = m->sysbase;
@@ -1927,6 +1943,8 @@ static int pick_next(qrx_mos_t *m, int include_cur)
         int best = -1, best_pri = -129;
         if (m->idle_pump)
             m->idle_pump(m);
+        if (m->exited)
+            return -1;                  /* ended meanwhile (QRXOS3's --seconds): no one runs */
         for (k = 1; k <= QRX_MOS_MAX_TASKS; k++) {
             int i = (int)((m->cur + k) % QRX_MOS_MAX_TASKS);
             qrx_mos_task_t *t = &m->tasks[i];
@@ -1963,6 +1981,8 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             uint64_t d;
             if (m->idle_pump && m->idle_pump(m) > 0)
                 continue;
+            if (m->exited)
+                return -1;
             if (m->gui && qrx_mos_gui_active(m) && qrx_mos_gui_pump(m) > 0)
                 continue;
             if (!first && !windows)
@@ -2034,11 +2054,13 @@ static int reschedule(qrx_mos_t *m)
     m->block = 0;
     save_task(m);
     next = pick_next(m, 1);
-    while (next < 0 && qrx_mos_gui_active(m)) {
+    while (next < 0 && !m->exited && qrx_mos_gui_active(m)) {
         /* everyone waits: wait for the windows (or CTRL-C) */
         qrx_mos_gui_wait(m);
         next = pick_next(m, 1);
     }
+    if (next < 0 && m->exited)
+        return 0;                       /* the program was ended: m->error says why */
     if (next < 0) {
         /* Dead lock: wake the main task with CTRL-C if it waits for it,
          * as a shell user would. */
@@ -2643,7 +2665,7 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
          * return address on the stack and the stack size above it */
         qrx_mos_wr32(m, sp, m->stack_hi - m->stack_lo);
         sp -= 4u;
-        qrx_mos_wr32(m, sp, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT);
+        qrx_mos_wr32(m, sp, exit68(m));
         m->ppc.cpu.gpr[QRX_M68_A(7)] = sp;
         m->ppc.cpu.gpr[QRX_M68_D(0)] = m->arglen;
         m->ppc.cpu.gpr[QRX_M68_A(0)] = m->argstr;

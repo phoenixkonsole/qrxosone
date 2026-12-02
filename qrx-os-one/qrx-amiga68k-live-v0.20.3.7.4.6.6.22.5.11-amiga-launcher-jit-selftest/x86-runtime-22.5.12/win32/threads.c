@@ -206,7 +206,10 @@ void qw_thread_block(qwin *w, uint32_t max_rest_ms)
         if (g_t[i].used && !g_t[i].done && !g_t[i].suspended && !g_t[i].waiting) { all = 0; break; }
     }
     if (all && max_rest_ms) {
-        int r = w->be->wait(w, max_rest_ms > 2u ? 2u : max_rest_ms, &ev);
+        int r;
+        extern void (*qw_com_idle)(qwin *w);
+        if (qw_com_idle) qw_com_idle(w);             /* COM calls from another process */
+        r = w->be->wait(w, max_rest_ms > 2u ? 2u : max_rest_ms, &ev);
         if (r > 0) user_input_event(w, &ev);
     }
     qw_thread_yield(w);
@@ -226,6 +229,8 @@ void qw_thread_sleep(qwin *w, uint32_t ms)
 int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
 {
     uint64_t end;
+    extern void (*qw_com_idle)(qwin *w);
+    if (qw_com_idle) qw_com_idle(w);                 /* COM calls from another process */
     if (g_live <= 1) return w->be->wait(w, timeout, ev);
     end = w->be->now(w) + timeout;
     for (;;) {

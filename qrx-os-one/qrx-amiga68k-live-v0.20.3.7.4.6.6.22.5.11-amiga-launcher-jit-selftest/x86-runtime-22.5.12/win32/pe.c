@@ -80,7 +80,7 @@ static int g_native_crt;
 int qw_is_hle_dll(const char *dll)
 {
     static const char *hle[] = { "lz32", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll",
-                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "winspool", NULL };
+                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "winspool", "rpcrt4", NULL };
     char n[64];
     size_t k;
     int i;
@@ -239,6 +239,15 @@ qmod *pe_load_dll(qwin *w, const char *name)
     m = pe_map(w, b, (size_t)n, low, 1);
     free(b);
     if (m) qw_file_hold(path);                                     /* in use while loaded */
+    if (m) {                                                       /* the path it was asked by, else next to the program */
+        if (strchr(name, '\\') || strchr(name, ':')) snprintf(m->win, sizeof(m->win), "%s", name);
+        else {
+            const char *d = w->exe_win[0] ? w->exe_win : "C:\\", *e = strrchr(d, '\\');
+            int k = e ? (int)(e - d) + 1 : 0;
+            snprintf(m->win, sizeof(m->win), "%.*s%s", k, d, name);
+            if (!k) snprintf(m->win, sizeof(m->win), "C:\\%s", name);
+        }
+    }
     if (m && w->verbose) qw_log(w, "loaded %s at %08x (%u bytes)", m->name, m->base, m->size);
     if (m && w->started) pe_init_dlls(w);
     return m;

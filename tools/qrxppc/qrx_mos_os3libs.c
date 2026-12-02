@@ -597,3 +597,305 @@ const qrx_mos_libdef_t qrx_mos_ciaa_res = {
 const qrx_mos_libdef_t qrx_mos_ciab_res = {
     "ciab.resource", 37, 1, 64, cia_funcs, sizeof(cia_funcs) / sizeof(cia_funcs[0])
 };
+
+/* ----------------------------------------------------------------------- asl.library */
+
+/* The requesters are guest blocks laid out as AmigaOS' (struct FileRequester: fr_File 4,
+ * fr_Drawer 8, fr_LeftEdge..fr_Height 22..28, fr_NumArgs 32, fr_ArgList 36, fr_UserData 40,
+ * fr_Pattern 52), with the strings they point to after them. A file requester is answered by
+ * the host's own ASL file requester (AROS' asl.library in QRX OS One 64); the tags a program
+ * gives at AllocAslRequest are the defaults of each AslRequest, as on AmigaOS, and the answer
+ * (drawer, file, pattern) is the next request's start. QRX_MOS_ASL="drawer|file" answers every
+ * file requester without asking (tests, unattended runs); where there is no host requester,
+ * a request is cancelled. Font and screen mode requesters are cancelled (the program keeps its
+ * defaults). */
+#ifdef __AROS__
+#include <proto/exec.h>
+#include <proto/asl.h>
+#include <proto/dos.h>
+#include <libraries/asl.h>
+#include <utility/tagitem.h>
+struct Library *AslBase;
+#endif
+#include <stdlib.h>
+
+#define ASL_TB 0x80080000u
+#define ASL_STR 512u                 /* each string buffer after the structure */
+#define ASL_HDR 64u                  /* the structure itself (all three kinds fit) */
+#define ASL_MAX 16
+
+typedef struct {
+    uint32_t addr, type, args;       /* the guest block, ASL_*Request, its WBArg array */
+    char title[128], drawer[QRX_MOS_PATH], file[256], pattern[128], ok[32], cancel[32];
+    uint32_t flags1, flags2, userdata;
+} asl_req_t;
+static asl_req_t asl_reqs[ASL_MAX];
+
+static asl_req_t *asl_find(uint32_t addr)
+{
+    unsigned i;
+    for (i = 0; addr && i < ASL_MAX; i++)
+        if (asl_reqs[i].addr == addr)
+            return &asl_reqs[i];
+    return NULL;
+}
+
+static void asl_str(qrx_mos_t *m, uint32_t a, char *out, size_t size)
+{
+    if (a && qrx_mos_valid(m, a, 1))
+        qrx_mos_str(m, a, out, (uint32_t)size);
+}
+
+/* the tags of a file requester (old ASL_ names share the numbers) */
+static void asl_tags(qrx_mos_t *m, asl_req_t *r, uint32_t tags)
+{
+    uint32_t i;
+    for (i = 0; tags && i < 256 && qrx_mos_valid(m, tags, 8); i++) {
+        uint32_t t = RD32(tags), d = RD32(tags + 4);
+        tags += 8;
+        if (t == 0)                                  /* TAG_DONE */
+            break;
+        if (t == 2) {                                /* TAG_MORE */
+            tags = d;
+            continue;
+        }
+        if (t == 1 || t == 3)                        /* TAG_IGNORE, TAG_SKIP */
+        {
+            if (t == 3)
+                tags += 8 * d;
+            continue;
+        }
+        switch (t - ASL_TB) {
+        case 1: asl_str(m, d, r->title, sizeof(r->title)); break;
+        case 8: asl_str(m, d, r->file, sizeof(r->file)); break;
+        case 9: asl_str(m, d, r->drawer, sizeof(r->drawer)); break;
+        case 10: asl_str(m, d, r->pattern, sizeof(r->pattern)); break;
+        case 18: asl_str(m, d, r->ok, sizeof(r->ok)); break;
+        case 19: asl_str(m, d, r->cancel, sizeof(r->cancel)); break;
+        case 20: r->flags1 = d; break;
+        case 22: r->flags2 = d; break;
+        case 44: r->flags1 = d ? r->flags1 | (1u << 5) : r->flags1 & ~(1u << 5); break;
+        case 45: r->flags1 = d ? r->flags1 | (1u << 3) : r->flags1 & ~(1u << 3); break;
+        case 46: r->flags1 = d ? r->flags1 | (1u << 0) : r->flags1 & ~(1u << 0); break;
+        case 47: r->flags2 = d ? r->flags2 | (1u << 0) : r->flags2 & ~(1u << 0); break;
+        case 52: r->userdata = d; break;
+        case 60: r->flags2 = d ? r->flags2 | (1u << 2) : r->flags2 & ~(1u << 2); break;
+        default: break;
+        }
+    }
+}
+
+/* writes the answer into the guest structure: fr_File, fr_Drawer, fr_Pattern, the WBArgs */
+static void asl_out(qrx_mos_t *m, asl_req_t *r, char **names, uint32_t n)
+{
+    uint32_t a = r->addr, s = a + ASL_HDR, i;
+    snprintf((char *)m->mem + s, ASL_STR, "%s", r->file);
+    snprintf((char *)m->mem + s + ASL_STR, ASL_STR, "%s", r->drawer);
+    snprintf((char *)m->mem + s + 2 * ASL_STR, ASL_STR, "%s", r->pattern);
+    WR32(a + 4, s);
+    WR32(a + 8, s + ASL_STR);
+    WR32(a + 52, s + 2 * ASL_STR);
+    WR32(a + 40, r->userdata);
+    if (r->args) {
+        qrx_mos_dealloc(m, r->args);
+        r->args = 0;
+    }
+    WR32(a + 32, 0);
+    WR32(a + 36, 0);
+    if (!n)
+        return;
+    /* WBArg { wa_Lock, wa_Name } per file, the names after the array; all share one lock */
+    {
+        uint32_t len = 8 * n, k, lock, at;
+        for (k = 0; k < n; k++)
+            len += (uint32_t)strlen(names[k]) + 1;
+        r->args = qrx_mos_alloc(m, len, MEMF_CLEAR);
+        if (!r->args)
+            return;
+        lock = qrx_mos_dos_lock_path(m, r->drawer[0] ? r->drawer : "");
+        at = r->args + 8 * n;
+        for (i = 0; i < n; i++) {
+            WR32(r->args + 8 * i, lock);
+            WR32(r->args + 8 * i + 4, at);
+            strcpy((char *)m->mem + at, names[i]);
+            at += (uint32_t)strlen(names[i]) + 1;
+        }
+        WR32(a + 32, n);
+        WR32(a + 36, r->args);
+    }
+}
+
+/* AllocAslRequest(D0 type, A0 tags) */
+static uint32_t asl_alloc(qrx_mos_t *m, uint32_t type, uint32_t tags)
+{
+    unsigned i;
+    asl_req_t *r = NULL;
+    if (type > 2)
+        return 0;
+    for (i = 0; i < ASL_MAX && !r; i++)
+        if (!asl_reqs[i].addr)
+            r = &asl_reqs[i];
+    if (!r)
+        return 0;
+    memset(r, 0, sizeof(*r));
+    r->addr = qrx_mos_alloc(m, ASL_HDR + 3 * ASL_STR, MEMF_CLEAR);
+    if (!r->addr)
+        return 0;
+    r->type = type;
+    if (type == 0) {
+        strcpy(r->pattern, "#?");
+        asl_tags(m, r, tags);
+        asl_out(m, r, NULL, 0);
+    } else if (type == 2) {
+        /* struct ScreenModeRequester: sm_DisplayID 0, width 4, height 8, depth 12 */
+        WR32(r->addr + 4, 640);
+        WR32(r->addr + 8, 480);
+        WR16(r->addr + 12, 8);
+    }
+    return r->addr;
+}
+
+static uint32_t asl_allocaslrequest(qrx_mos_t *m)
+{
+    return asl_alloc(m, QRX_D(0), QRX_A(0));
+}
+
+static uint32_t asl_allocfilerequest(qrx_mos_t *m)
+{
+    return asl_alloc(m, 0, 0);
+}
+
+static uint32_t asl_free(qrx_mos_t *m)
+{
+    asl_req_t *r = asl_find(QRX_A(0));
+    if (!r)
+        return 0;
+    if (r->args)
+        qrx_mos_dealloc(m, r->args);
+    qrx_mos_dealloc(m, r->addr);
+    memset(r, 0, sizeof(*r));
+    return 0;
+}
+
+/* the host's file requester: 1 with r->drawer/file (and names[] for multi-select) set */
+static int asl_ask(qrx_mos_t *m, asl_req_t *r, char ***names, uint32_t *n)
+{
+    const char *env = getenv("QRX_MOS_ASL");
+    *names = NULL;
+    *n = 0;
+    if (env) {
+        const char *bar = strchr(env, '|');
+        if (!*env)
+            return 0;
+        if (bar) {
+            snprintf(r->drawer, sizeof(r->drawer), "%.*s", (int)(bar - env), env);
+            snprintf(r->file, sizeof(r->file), "%s", bar + 1);
+        } else
+            snprintf(r->file, sizeof(r->file), "%s", env);
+        return 1;
+    }
+#ifdef __AROS__
+    {
+        struct FileRequester *fr;
+        struct TagItem t[12];
+        int k = 0, ok = 0;
+        char drawer[QRX_MOS_PATH];
+        if (!AslBase)
+            AslBase = OpenLibrary((CONST_STRPTR)"asl.library", 37);
+        if (!AslBase)
+            return 0;
+        /* the drawer as the host knows it (PROGDIR:, assigns of this program) */
+        if (!r->drawer[0] || !qrx_mos_host_path(m, r->drawer, drawer, sizeof(drawer)))
+            snprintf(drawer, sizeof(drawer), "%s", r->drawer);
+        if (r->title[0]) { t[k].ti_Tag = ASLFR_TitleText; t[k++].ti_Data = (IPTR)r->title; }
+        t[k].ti_Tag = ASLFR_InitialDrawer; t[k++].ti_Data = (IPTR)drawer;
+        t[k].ti_Tag = ASLFR_InitialFile; t[k++].ti_Data = (IPTR)r->file;
+        if (r->pattern[0]) { t[k].ti_Tag = ASLFR_InitialPattern; t[k++].ti_Data = (IPTR)r->pattern; }
+        if (r->ok[0]) { t[k].ti_Tag = ASLFR_PositiveText; t[k++].ti_Data = (IPTR)r->ok; }
+        if (r->cancel[0]) { t[k].ti_Tag = ASLFR_NegativeText; t[k++].ti_Data = (IPTR)r->cancel; }
+        t[k].ti_Tag = ASLFR_Flags1; t[k++].ti_Data = r->flags1 & ((1u << 5) | (1u << 3) | (1u << 0));
+        t[k].ti_Tag = ASLFR_Flags2; t[k++].ti_Data = r->flags2 & ((1u << 0) | (1u << 2));
+        t[k].ti_Tag = TAG_DONE; t[k].ti_Data = 0;
+        fr = (struct FileRequester *)AllocAslRequest(ASL_FileRequest, t);
+        if (!fr)
+            return 0;
+        if (AslRequest(fr, NULL)) {
+            ok = 1;
+            snprintf(r->drawer, sizeof(r->drawer), "%s", fr->fr_Drawer ? (char *)fr->fr_Drawer : "");
+            snprintf(r->file, sizeof(r->file), "%s", fr->fr_File ? (char *)fr->fr_File : "");
+            if (fr->fr_Pattern)
+                snprintf(r->pattern, sizeof(r->pattern), "%s", (char *)fr->fr_Pattern);
+            if ((r->flags1 & (1u << 3)) && fr->fr_NumArgs > 0) {
+                LONG i;
+                *names = calloc((size_t)fr->fr_NumArgs, sizeof(char *));
+                for (i = 0; *names && i < fr->fr_NumArgs; i++)
+                    (*names)[(*n)++] = strdup(fr->fr_ArgList[i].wa_Name ? (char *)fr->fr_ArgList[i].wa_Name : "");
+            }
+        }
+        FreeAslRequest(fr);
+        return ok;
+    }
+#else
+    (void)m;
+    (void)r;
+    return 0;
+#endif
+}
+
+/* AslRequest(A0 requester, A1 tags): TRUE once the user picked */
+static uint32_t asl_request(qrx_mos_t *m, uint32_t req, uint32_t tags)
+{
+    asl_req_t *r = asl_find(req), save;
+    char **names;
+    uint32_t n, i, ok;
+    if (!r)
+        return 0;
+    if (r->type != 0) {
+        qrx_mos_log(m, "AslRequest: %s requester cancelled (not shown)", r->type == 1 ? "font" : "screen mode");
+        return 0;
+    }
+    save = *r;
+    asl_tags(m, r, tags);
+    ok = (uint32_t)asl_ask(m, r, &names, &n);
+    if (!ok) {
+        save.args = r->args;
+        *r = save;                   /* a cancel leaves the previous answer */
+        return 0;
+    }
+    if (!n && (r->flags1 & (1u << 3)) && r->file[0]) {
+        names = calloc(1, sizeof(char *));
+        if (names)
+            names[n++] = strdup(r->file);
+    }
+    asl_out(m, r, names, n);
+    for (i = 0; i < n; i++)
+        free(names[i]);
+    free(names);
+    return 1;
+}
+
+static uint32_t asl_aslrequest(qrx_mos_t *m)
+{
+    return asl_request(m, QRX_A(0), QRX_A(1));
+}
+
+static uint32_t asl_requestfile(qrx_mos_t *m)
+{
+    return asl_request(m, QRX_A(0), 0);
+}
+
+static const qrx_mos_func_t asl_funcs[] = {
+    { -30, "AllocFileRequest", asl_allocfilerequest, 0 },
+    { -36, "FreeFileRequest", asl_free, 0 },
+    { -42, "RequestFile", asl_requestfile, 0 },
+    { -48, "AllocAslRequest", asl_allocaslrequest, 0 },
+    { -54, "FreeAslRequest", asl_free, 0 },
+    { -60, "AslRequest", asl_aslrequest, 0 },
+    { -66, "AbortAslRequest", nop0, 0 },
+    { -72, "ActivateAslRequest", nop0, 0 },
+    { -96, "", 0, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_asl_lib = {
+    "asl.library", 51, 0, 256, asl_funcs, sizeof(asl_funcs) / sizeof(asl_funcs[0])
+};

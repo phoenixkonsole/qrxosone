@@ -299,6 +299,7 @@ typedef struct qrx_mos {
      * with fault_addr == pc in the magic window, the 68k registers copied into the EmulHandle and
      * the return address in lr; the call's result goes to gpr[3] as for PowerPC code. */
     qrx_ppc_status_t (*cpu68_run)(struct qrx_mos *m, uint32_t budget);
+    uint32_t exit68;   /* a 68k program's return address: JMP to the exit service, readable memory */
     void *cpu68;
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
      * differs from MorphOS'): returns 1 when it handled the call, its result in *r */
@@ -523,6 +524,8 @@ extern uint32_t qrx_mos_nextra;
 void qrx_mos_dos_init(qrx_mos_t *m);
 /* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
+int qrx_mos_dos_packet(qrx_mos_t *m, uint32_t port, uint32_t msg);
+uint32_t qrx_mos_dos_open_host(qrx_mos_t *m, const char *host, uint32_t pos);
 /* the host path of an Amiga path, as dos.library resolves it (1 if it could) */
 int qrx_mos_dos_host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size);
 /* qrx_mos_gui.c: a public screen name as QRX OS One 64 has it ("Workbench" -> the default, NULL) */
