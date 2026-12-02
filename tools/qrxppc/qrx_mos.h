@@ -105,8 +105,6 @@ typedef struct {
     char *gname;         /* the full guest name (NameFromFH), malloc, or NULL */
     int past_set;        /* the position lies past the end (past); the stream is at the end */
     int64_t past;
-    int size_ok;         /* size is the file's size (fstat is slow on AROS: kept here) */
-    int64_t size;
 } qrx_mos_file_t;
 
 typedef struct {
@@ -435,6 +433,9 @@ extern const qrx_mos_libdef_t qrx_mos_mathieeedoubbas_lib;   /* qrx_mos_math.c *
 extern const qrx_mos_libdef_t qrx_mos_mathieeedoubtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeesingbas_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib;
+extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
+extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
+extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 
 

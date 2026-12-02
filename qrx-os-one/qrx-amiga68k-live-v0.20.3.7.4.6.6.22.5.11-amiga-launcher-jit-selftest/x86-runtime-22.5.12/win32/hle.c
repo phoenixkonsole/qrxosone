@@ -473,6 +473,13 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
     c->hle_hook = hle_hook;
     w->data_next = QW_DATA_BASE;
     x86_map(c, QW_DATA_BASE, QW_DATA_SIZE, 1);
+    /* Windows 9x lets programs read the BIOS area below 1 MB: system-information code (3DMark2001's)
+       scans 0xF0000 for its date and tables. Here it is a quiet ROM: zeroes, the date at F000:FFF5. */
+    if (x86_map(c, 0x000C0000u, 0x00040000u, 1)) {
+        static const char date[] = "01/01/00";
+        x86_write_mem(c, 0x000FFFF5u, date, 8);
+        x86_map(c, 0x000C0000u, 0x00040000u, 0);              /* read-only from here on */
+    }
     w->heap_top = w->heap_mapped = QW_HEAP_BASE;
     w->rand_seed = 1;
     /* command line: "prog" args */
