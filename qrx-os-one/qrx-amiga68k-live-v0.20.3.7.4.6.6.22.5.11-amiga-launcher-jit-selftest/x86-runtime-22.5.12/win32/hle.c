@@ -518,6 +518,7 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
     gdi_init(w);
     if (!pe_load(w, b, (size_t)n)) { free(b); return 0; }
     free(b);
+    qw_file_hold(path);                                            /* the running program is in use */
     /* stack, TEB, PEB */
     x86_map(c, QW_STACK_TOP - QW_STACK_SIZE, QW_STACK_SIZE, 1);
     x86_map(c, QW_TEB, 0x2000, 1);

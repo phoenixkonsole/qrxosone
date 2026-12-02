@@ -238,6 +238,7 @@ qmod *pe_load_dll(qwin *w, const char *name)
     fclose(f);
     m = pe_map(w, b, (size_t)n, low, 1);
     free(b);
+    if (m) qw_file_hold(path);                                     /* in use while loaded */
     if (m && w->verbose) qw_log(w, "loaded %s at %08x (%u bytes)", m->name, m->base, m->size);
     if (m && w->started) pe_init_dlls(w);
     return m;
