@@ -9,7 +9,9 @@
 # QRX_EXTRA_C: m68k64 programs for C: (QRXDesktop, QRXDesktopPrefs, EC64Input, OpenWB; build-desktop.py
 # with QRX_CC64, ../../ec64input), QRX_ASSETS: output of ../../desktop/gen-assets.py (Wallpapers, Icons).
 # QRX_VIEW: screen size (1280x900). QRX_COMPOSE_AFTER, QRX_ABOUT_AFTER: seconds after the mail window
-# (90, 420), QRX_WIN_SIZE: the mail window (1110, 800). QRX_EC64_RUN: qrx_ec64_run, QRX_AROS64: the AROS 64 tree (native-m68k64).
+# (90, 420), QRX_WIN_SIZE: the mail window (1110, 800). QRX_MEASURE=1: no demo, ThunderRaven ends
+# QRX_QUIT_AFTER (30) seconds after its mail window; QRX_STARTS: how often it is started (1);
+# QRX_PROFILE: the engine's profile file (with ThunderRaven's load base in the log). QRX_EC64_RUN: qrx_ec64_run, QRX_AROS64: the AROS 64 tree (native-m68k64).
 set -u
 ARCHIVE=$1; SECS=$2; OUT=$3
 B=${QRX_AROS64:-/opt/qrx-os-one/aros64/build-qrx/bin/native-m68k64}; A=$B/AROS; CORE=$B/gen/rom/boot/core.elf
@@ -46,7 +48,16 @@ function qrxLater(s, f) {
   qrxTimers.push(t);
 }
 Services.obs.addObserver(function (win) {
-  dump("QRXDEMO mail window\\n");
+  let since = Math.round((Date.now() - Services.startup.getStartupInfo().process) / 1000);
+  dump("QRXDEMO mail window " + since + " s after the process started\\n");
+  if (${QRX_MEASURE:-0}) {
+    // measuring the start (QRX_MEASURE=1): no demo, end ThunderRaven after a while
+    qrxLater(${QRX_QUIT_AFTER:-30}, () => {
+      dump("QRXDEMO quit\\n");
+      Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
+    });
+    return;
+  }
   const { MailServices } = ChromeUtils.importESModule("resource:///modules/MailServices.sys.mjs");
   // the demo account's Inbox (Mail/mail.qrx.rocks/Inbox)
   let server = MailServices.accounts.defaultAccount.incomingServer;
@@ -163,8 +174,12 @@ If EXISTS C:QRXDesktop
   Run >NIL: C:QRXDesktop
 EndIf
 Wait 5
-Execute APPS:thunderraven/Start
 SEQ
+# QRX_PROFILE: the engine's profile (tools/armithlon/ec64prof.py); ThunderRaven prints its load base
+[ -n "${QRX_PROFILE:-}" ] && echo "Set QRX_PROFILE_ANCHOR 1" >> $SYS/S/Startup-Sequence
+# QRX_STARTS: ThunderRaven started this many times one after the other, on the same profile (with
+# QRX_MEASURE=1, which ends it: the first start and the next ones, with their startup cache)
+for ((i = 0; i < ${QRX_STARTS:-1}; i++)); do echo "Execute APPS:thunderraven/Start" >> $SYS/S/Startup-Sequence; done
 set --
 for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource boot/native/Devs/timer.device \
          boot/native/Libs/expansion.library Devs/bootloader.resource Libs/dos.library Devs/lddemon.resource \
@@ -179,5 +194,6 @@ done
 EVERY=${QRX_EVERY:-30}; CAPS=""
 for ((t = EVERY; t < SECS; t += EVERY)); do CAPS="$CAPS${CAPS:+,}$t:$OUT-$(printf %04d $t).ppm"; done
 "$RUN" --cores ${QRX_CORES:-2} --ram 2048 --hostfs $SYS --cmdline econsole-startup --seconds $SECS \
-  --host-view ${QRX_VIEW:-1280x900} --capture-at "$CAPS" --capture "$OUT-end.ppm" "$CORE" "$@" > "$OUT.log" 2>&1
+  --host-view ${QRX_VIEW:-1280x900} --capture-at "$CAPS" --capture "$OUT-end.ppm" \
+  ${QRX_PROFILE:+--profile "$QRX_PROFILE"} "$CORE" "$@" > "$OUT.log" 2>&1
 grep -E "QRXDEMO|Software Failure|JavaScript error" "$OUT.log" | head -20

@@ -166,8 +166,8 @@ und bleibt bei Update oder Entfernen erhalten.
 
 | Feld | Wert |
 | --- | --- |
-| Größe | 97167768 Bytes, installiert 595239738 Bytes |
-| SHA-256 | `eb7f5b540c1583c96f8d5bff5f47e41137cf8325861e75829d3dd7730c27192e` |
+| Größe | 94897116 Bytes, installiert 592847514 Bytes |
+| SHA-256 | `c8afd33c708fa0215cc0f7e9220649f72215ac3bcb70915a911718b4423395d4` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thunderraven-153.8.0-1/thunderraven-153.8.0-qrx64-1.tar.xz` |
 
 Im Gast geprüft (`tools/armithlon/thunderraven/tests/run-thunderraven.sh`): Das Mail-Fenster kommt nach rund

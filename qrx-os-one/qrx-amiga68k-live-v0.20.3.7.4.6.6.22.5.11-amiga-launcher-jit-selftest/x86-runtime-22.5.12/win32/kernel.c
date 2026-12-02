@@ -536,7 +536,26 @@ FN(k_one) { UNUSED; return 1; }
 FN(k_zero) { UNUSED; return 0; }
 FN(k_GetTickCount) { UNUSED; return (uint32_t)w->be->now(w); }
 FN(k_Sleep) { (void)a; if (w->be->wait) { qevent ev; (void)ev; } return 0; }
-FN(k_QueryPerformanceCounter) { uint64_t t = w->be->now(w) * 1000u; WR32(a[0], (uint32_t)t); WR32(a[0] + 4, (uint32_t)(t >> 32)); return 1; }
+/* Microseconds. The clock only knows milliseconds, so within one the instructions run since it
+   began fill in the rest (10 per microsecond, the headless clock's ratio), and every call is
+   later than the one before, as on a real PC. */
+uint64_t qw_time_us(qwin *w)
+{
+    static uint64_t last, ms_seen, ic_base;
+    uint64_t ms = w->be->now(w), ic = x86_icount(C), sub, t;
+    if (ms != ms_seen) { ms_seen = ms; ic_base = ic; }
+    sub = (ic - ic_base) / 10u;
+    if (sub > 999u) sub = 999u;
+    t = ms * 1000u + sub;
+    if (t <= last) t = last + 1u;
+    last = t;
+    return t;
+}
+/* RDTSC of a 200 MHz Pentium on that clock. Counting executed instructions instead stood still
+   while every thread waited and the clock jumped: Rogue Squadron timed 50 ms timers with it,
+   measured 0 MHz and divided its frame time by that. */
+uint64_t qw_tsc(x86cpu *c) { return qw_time_us((qwin *)c->user) * 200u; }
+FN(k_QueryPerformanceCounter) { uint64_t t = qw_time_us(w); WR32(a[0], (uint32_t)t); WR32(a[0] + 4, (uint32_t)(t >> 32)); return 1; }
 FN(k_QueryPerformanceFrequency) { WR32(a[0], 1000000u); WR32(a[0] + 4, 0); return 1; }
 FN(k_GetSystemTimeAsFileTime) {
     uint64_t ft = ((uint64_t)time(NULL) + 11644473600ull) * 10000000ull;
