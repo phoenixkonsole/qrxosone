@@ -306,6 +306,14 @@ DF(SetRenderTarget){
     if(sh&&objs[sh].kind==4&&objs[sh].parent&&objs[objs[sh].parent].kind==3)tex=objs[sh].parent;
     {static int lg=-1;if(lg<0)lg=getenv("QRX_D3D_RTLOG")!=NULL;
      if(lg)fprintf(stderr,"d3d: frame %llu SetRenderTarget %x kind %d parent %x -> %s\n",(unsigned long long)lg_frame,so,sh?objs[sh].kind:-1,sh?objs[sh].parent:0,tex?"texture":"screen");}
+    if(qrx_hg_render_target&&(!tex||objs[tex].hg)&&!rtt_on){
+        /* the backend draws into the texture itself */
+        if(qrx_hg_render_target(tex?objs[tex].hg:0)){
+            if(tex){st.vx=0;st.vy=0;st.vw=(int)objs[tex].w;st.vh=(int)objs[tex].h;}
+            else{st.vx=st.vy=st.vw=st.vh=0;}
+            return D3D_OK;
+        }
+    }
     if(tex){
         if(rtt_on)rtt_finish();
         else{
