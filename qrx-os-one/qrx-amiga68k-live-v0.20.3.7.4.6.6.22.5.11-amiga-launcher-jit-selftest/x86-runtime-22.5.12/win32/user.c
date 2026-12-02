@@ -4039,7 +4039,7 @@ FN(h_ListViewProc) {
                     wchar16 tw[48]; int rc[4];
                     a2w(tw, g_lvx[t].col[c], 48);
                     rc[0] = xx + 4; rc[1] = 1; rc[2] = xx + lvx_cx(t, c); rc[3] = lh;
-                    d->textcol = 0; gdi_drawtext(d, tw, wlen16(tw), rc, 0x20);
+                    d->textcol = 0; gdi_drawtext(d, tw, wlen16(tw), rc, 0x820);
                 }
                 y = lh;
             }
@@ -4048,7 +4048,7 @@ FN(h_ListViewProc) {
                     wchar16 tw[96]; int rc[4];
                     a2w(tw, g_lvx[t].cell[i][c], 96);
                     rc[0] = xx + 4; rc[1] = y + 1; rc[2] = xx + (g_lvx[t].ncol ? lvx_cx(t, c) : x->cw); rc[3] = y + lh;
-                    d->textcol = 0; gdi_drawtext(d, tw, wlen16(tw), rc, 0x20);
+                    d->textcol = 0; gdi_drawtext(d, tw, wlen16(tw), rc, 0x820);
                 }
         }
         qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, a[0], ps, 0, 0);

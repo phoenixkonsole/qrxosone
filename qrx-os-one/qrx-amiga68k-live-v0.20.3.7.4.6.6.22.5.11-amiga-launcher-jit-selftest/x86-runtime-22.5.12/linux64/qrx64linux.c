@@ -16,7 +16,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef __AROS__
-int mkstemp(char *);                /* in posixc, but not declared for -std=gnu99 */
+int qrx_mkstemp(char *);            /* aros_compat.c: the AROS 64 C library has only a stub */
+int qrx_link_make(const char *target, const char *path);
+int qrx_link_read(const char *path, char *out, size_t n);
+#define mkstemp qrx_mkstemp
 #endif
 #include <string.h>
 #include <errno.h>
@@ -137,7 +140,8 @@ typedef struct l64thr {
     struct l64thr *next;
     int tid, dead;
     int in_wait, again, wait_kind, io_ready;
-    uint64_t wait_nr, deadline;            /* deadline: monotonic ns, 0 = none */
+    uint64_t wait_nr, deadline;            /* deadline: monotonic ns, 0 = none; when the thread looks again */
+    uint64_t udl;                          /* the waiting call's own deadline (its timeout), 0 = none */
     uint64_t fx_addr; uint32_t fx_bits; int fx_woken;
     int io_n; int io_fd[LX_IOW]; short io_ev[LX_IOW];
     uint64_t clear_tid;
@@ -171,6 +175,38 @@ typedef struct l64proc {
 } l64proc;
 #define PCPU(p) (&(p)->cur->cpu)
 static l64proc *g_procs;                 /* every process of the session, the first one first */
+#ifdef __AROS__
+/* AROS deletes a file that is still open, and its descriptors stop working; Linux programs delete
+ * open files and go on using them. Here a file deleted while open goes when its last descriptor
+ * closes (each F_HOST file keeps its host path in path). */
+static char *g_unlinked[256];
+static int host_path_open(const char *hp)
+{
+    l64proc *q;
+    int i;
+    for (q = g_procs; q; q = q->next) for (i = 0; i < LX_MAXFD; i++)
+        if (q->fd[i].kind == F_HOST && q->fd[i].path && !strcmp(q->fd[i].path, hp)) return 1;
+    return 0;
+}
+static int host_unlink(const char *hp)
+{
+    int i;
+    if (!host_path_open(hp)) return unlink(hp);
+    for (i = 0; i < 256; i++) if (g_unlinked[i] && !strcmp(g_unlinked[i], hp)) return 0;
+    for (i = 0; i < 256; i++) if (!g_unlinked[i]) { g_unlinked[i] = strdup(hp); return 0; }
+    return unlink(hp);
+}
+static void host_closed(const char *hp)
+{
+    int i;
+    for (i = 0; i < 256; i++) if (g_unlinked[i] && !strcmp(g_unlinked[i], hp)) {
+        if (host_path_open(hp)) return;
+        unlink(hp); free(g_unlinked[i]); g_unlinked[i] = NULL; return;
+    }
+}
+#else
+#define host_unlink(hp) unlink(hp)
+#endif
 static int g_next_pid = 1000;
 static l64proc *g_procs_fwd(void) { return g_procs; }
 static l64proc *proc_by_pid(int pid);
@@ -284,6 +320,43 @@ static void hostpath(l64proc *p, const char *g, char *h, size_t n)
     if (!strcmp(ab, "/proc/self/exe")) normalize(ab, sizeof(ab), "/", p->exe);
     guest_to_host(p->o, ab, h, n);
 }
+#ifdef __AROS__
+/* symbolic links on AROS are small files (aros_compat.c): a host path whose file is one becomes the
+ * host path of its target, up to 8 links deep; st is the file's stat, updated */
+static int link_target(const struct stat *st, const char *hp, char *t, size_t n)
+{
+    int k;
+    if (!S_ISREG(st->st_mode) || st->st_size < 15 || st->st_size > 1100) return -1;
+    if ((k = qrx_link_read(hp, t, n - 1)) < 0) return -1;
+    t[k] = 0;
+    return k;
+}
+static int link_follow(l64proc *p, const char *g, char *hp, size_t n, struct stat *st)
+{
+    char ab[1536], t[1100], nx[1536];
+    int depth;
+    normalize(ab, sizeof ab, p->cwd, g);
+    for (depth = 0; depth < 8; depth++) {
+        if (link_target(st, hp, t, sizeof t) < 0) return 0;
+        if (t[0] == '/') snprintf(nx, sizeof nx, "%s", t);
+        else { char *sl = strrchr(ab, '/'); snprintf(nx, sizeof nx, "%.*s/%s", sl ? (int)(sl - ab) : 0, ab, t); }
+        normalize(ab, sizeof ab, "/", nx);
+        guest_to_host(p->o, ab, hp, n);
+        if (stat(hp, st)) return -1;
+    }
+    errno = ELOOP;
+    return -1;
+}
+/* stat (follow) or lstat of a host path: links as above */
+static int stat_follow(l64proc *p, const char *g, char *hp, size_t n, struct stat *st, int follow)
+{
+    char t[1100];
+    if (stat(hp, st)) return -1;
+    if (follow) return link_follow(p, g, hp, n, st);
+    if (link_target(st, hp, t, sizeof t) >= 0) { st->st_mode = S_IFLNK | 0777; st->st_size = (off_t)strlen(t); }
+    return 0;
+}
+#endif
 
 /* ---------------------------------------------------------------- files */
 static int falloc(l64proc *p, int from)
@@ -357,6 +430,7 @@ static void qrx_random(uint8_t *b, size_t n)
 static l64file *fget(l64proc *p, uint64_t fd) { fd = (uint32_t)fd; return fd < LX_MAXFD && p->fd[fd].kind != F_FREE ? &p->fd[fd] : NULL; }   /* fds are C ints: the kernel ignores the upper half */
 static void lend_drop(struct lend *e);
 static void lend_ref(struct lend *e);
+static int lend_is_sock(const struct lend *e);
 static void fclose_(l64file *f)
 {
     if (f->loop) lend_drop(f->loop);
@@ -364,8 +438,15 @@ static void fclose_(l64file *f)
     if (f->dir) closedir(f->dir);
     if (f->obj && !--f->obj->refs) { free(f->obj->v); free(f->obj); }
     if (f->svc) svc_drop(f->svc);
-    free(f->path); free(f->gpath);
+#ifdef __AROS__
+    if (f->kind != F_HOST)
+#endif
+    free(f->path);
+    free(f->gpath);
     if (f->vlist) { int i; for (i = 0; i < f->vn; i++) free(f->vlist[i]); free(f->vlist); }
+#ifdef __AROS__
+    if (f->kind == F_HOST && f->path) { char *hp = f->path; memset(f, 0, sizeof(*f)); host_closed(hp); free(hp); return; }
+#endif
     memset(f, 0, sizeof(*f));
 }
 
@@ -379,13 +460,14 @@ static void kick_io(l64proc *p)                 /* an in-process object changed:
     l64thr *t;
     for (t = p->threads; t; t = t->next) if (t->wait_kind == W_IO) t->io_ready = 1;
 }
-/* deadline of a waiting call: set on the first try, kept when it runs again */
+/* deadline of a waiting call: set on the first try, kept when it runs again. Waits on objects inside
+ * the emulator may bring the wake-up (deadline) forward to look again; only udl is the call's timeout. */
 static uint64_t wait_deadline(l64thr *t, int64_t timeout_ns)
 {
-    if (!t->again) t->deadline = timeout_ns < 0 ? 0 : now_ns(1) + (uint64_t)timeout_ns;
-    return t->deadline;
+    if (!t->again) t->udl = timeout_ns < 0 ? 0 : now_ns(1) + (uint64_t)timeout_ns;
+    return t->deadline = t->udl;
 }
-static int timed_out(l64thr *t) { return t->again && t->deadline && now_ns(1) >= t->deadline; }
+static int timed_out(l64thr *t) { return t->again && t->udl && now_ns(1) >= t->udl; }
 static void io_add(l64thr *t, int hfd, short ev)
 {
     if (t->io_n < LX_IOW) { t->io_fd[t->io_n] = hfd; t->io_ev[t->io_n] = ev; t->io_n++; }
@@ -528,6 +610,9 @@ static void put_statx(l64proc *p, uint64_t a, const struct stat *st)
 static l64proc *g_procs_fwd(void);
 static l64proc *proc_by_pid(int pid);
 /* a file with made-up contents: an unlinked temporary file, so read/lseek/fstat/mmap just work */
+#ifdef __AROS__
+static char g_tmpname[64];                          /* the last temporary file made */
+#endif
 static int tmp_with(const char *data, size_t n)
 {
     char tmpl[64];
@@ -538,7 +623,11 @@ static int tmp_with(const char *data, size_t n)
     snprintf(tmpl, sizeof tmpl, "/tmp/qrx-proc-XXXXXX");
 #endif
     if ((hf = mkstemp(tmpl)) < 0) return -1;
+#ifdef __AROS__
+    snprintf(g_tmpname, sizeof g_tmpname, "%s", tmpl);      /* deleted when closed: see host_unlink */
+#else
     unlink(tmpl);
+#endif
     if (n && write(hf, data, n) != (ssize_t)n) { close(hf); return -1; }
     lseek(hf, 0, SEEK_SET);
     return hf;
@@ -633,9 +722,9 @@ have:
             p->fd[fd].hfd = keep; }
         p->fd[fd].cloexec = (fl & 02000000u) != 0;
         if (f->kind == F_HOST) {
-            char hp[64];
             int nh = -1;
 #ifdef __linux__
+            char hp[64];
             snprintf(hp, sizeof hp, "/proc/self/fd/%d", f->hfd);
             if (!f->sock) nh = open(hp, acc == 0 ? O_RDONLY : acc == 1 ? O_WRONLY : O_RDWR);
 #endif
@@ -689,6 +778,9 @@ fdhave:
     free(sb.b);
     if (hf < 0) return -(int64_t)L_EIO;
     p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf; p->fd[fd].acc = 0; p->fd[fd].gpath = strdup(ab);
+#ifdef __AROS__
+    if (g_tmpname[0]) { p->fd[fd].path = strdup(g_tmpname); host_unlink(g_tmpname); g_tmpname[0] = 0; }
+#endif
     p->fd[fd].cloexec = (fl & 02000000u) != 0;
     return fd;
 }
@@ -720,6 +812,9 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
         p->fd[fd].kind = F_HOST; p->fd[fd].hfd = !strcmp(ab, "/dev/stdin") ? 0 : !strcmp(ab, "/dev/stderr") ? 2 : 1; return (uint64_t)fd;
     }
     hostpath(p, g, hp, sizeof(hp));
+#ifdef __AROS__
+    if (stat(hp, &st) == 0 && link_follow(p, g, hp, sizeof hp, &st) < 0) return HERR();
+#endif
     if (stat(hp, &st) == 0 && S_ISDIR(st.st_mode)) {
         if ((fl & 3) != 0) return NEG(L_EISDIR);
         p->fd[fd].dir = opendir(hp);
@@ -736,6 +831,9 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
         if (hf < 0) return HERR();
         p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf;
         p->fd[fd].acc = (int)(fl & 3); p->fd[fd].append = (fl & 02000u) != 0;
+#ifdef __AROS__
+        p->fd[fd].path = strdup(hp);                                  /* for host_unlink */
+#endif
     }
     p->fd[fd].cloexec = (fl & 02000000u) != 0;
     return (uint64_t)fd;
@@ -1207,7 +1305,9 @@ static uint64_t do_stat_path(l64proc *p, uint64_t pa, uint64_t buf, int follow, 
     int r;
     if (!gstr(p, pa, g, sizeof g)) return NEG(L_EFAULT);
     hostpath(p, g, hp, sizeof hp);
-#ifdef S_ISLNK
+#ifdef __AROS__
+    r = stat_follow(p, g, hp, sizeof hp, &st, follow);
+#elif defined(S_ISLNK)
     r = follow ? stat(hp, &st) : lstat(hp, &st);
 #else
     (void)follow; r = stat(hp, &st);
@@ -1223,6 +1323,9 @@ static uint64_t do_fstat(l64proc *p, uint64_t fd, uint64_t buf, int statx)
     if (!f) return NEG(L_EBADF);
     memset(&st, 0, sizeof st);
     if (f->kind == F_NULL) st.st_mode = S_IFCHR | 0666;
+    else if (f->kind == F_LOOP) st.st_mode = (f->loop && lend_is_sock(f->loop) ? S_IFSOCK : S_IFIFO) | 0600;   /* in-emulator pipe or socket */
+    else if (f->kind == F_SVC) st.st_mode = S_IFSOCK | 0600;
+    else if (f->kind == F_EVENT || f->kind == F_TIMER || f->kind == F_EPOLL) st.st_mode = 0600;         /* anon_inode */
     else if (f->kind == F_DIR) { if (!f->path) st.st_mode = S_IFDIR | 0555; else if (stat(f->path, &st)) return HERR(); }
     else if (fstat(f->hfd, &st)) return HERR();
     if (statx) put_statx(p, buf, &st); else put_stat(p, buf, &st);
@@ -1251,7 +1354,9 @@ static uint64_t stat_g(l64proc *p, const char *g, uint64_t buf, int follow, int 
     struct stat st;
     int r;
     hostpath(p, g, hp, sizeof hp);
-#ifdef S_ISLNK
+#ifdef __AROS__
+    r = stat_follow(p, g, hp, sizeof hp, &st, follow);
+#elif defined(S_ISLNK)
     r = follow ? stat(hp, &st) : lstat(hp, &st);
 #else
     (void)follow; r = stat(hp, &st);
@@ -1531,8 +1636,12 @@ static uint64_t do_memfd(l64proc *p)
 #endif
     hf = mkstemp(tmpl);
     if (hf < 0) return HERR();
-    unlink(tmpl);
     p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf; p->fd[fd].acc = 2;
+#ifdef __AROS__
+    p->fd[fd].path = strdup(tmpl); host_unlink(tmpl);
+#else
+    unlink(tmpl);
+#endif
     return (uint64_t)fd;
 }
 
@@ -2100,7 +2209,11 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
         else if (nr == 265) { if ((e = at_path(p, a1, a2, g, sizeof g)) || (e = at_path(p, a3, a4, g2, sizeof g2))) return e; }
         else { if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); if ((e = at_path(p, a2, a3, g2, sizeof g2))) return e; }
         hostpath(p, g2, hp2, sizeof hp2);
+#ifdef __AROS__
+        if (sym) return qrx_link_make(g, hp2) ? HERR() : 0;      /* a link file (aros_compat.c) */
+#else
         if (sym) return symlink(g, hp2) ? HERR() : 0;            /* the target stays a guest path */
+#endif
         hostpath(p, g, hp, sizeof hp);
         return link(hp, hp2) ? HERR() : 0; }
     case 81: {                                                   /* fchdir */
@@ -2791,7 +2904,7 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
 #ifdef QRX_HOST_SOCKETS
     if ((nr >= 41 && nr <= 55) || nr == 288) { int d; uint64_t r = do_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
 #else
-    if (nr >= 41 && nr <= 55 || nr == 288) return NEG(L_EAFNOSUPPORT);
+    if ((nr >= 41 && nr <= 55) || nr == 288) return NEG(L_EAFNOSUPPORT);
 #endif
     *done = 0;
     return 0;
@@ -2867,7 +2980,12 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         l64file *f = fget(p, a1);
         if (!f) return NEG(L_EBADF);
         if (f->kind != F_HOST || !isatty(f->hfd)) return NEG(L_ENOTTY);
-        if (a2 == 0x5401) { uint8_t t[60]; memset(t, 0, sizeof t); wle(t, 0, 0x500, 4); wle(t, 4, 5, 4); wle(t, 8, 0xBF, 4); wle(t, 12, 0x8A3B, 4); x64_write_mem(c, a3, t, sizeof t); return 0; }
+        if (a2 == 0x5401) {                                      /* TCGETS: the kernel's struct termios, 36 bytes */
+            static const uint8_t cc[] = { 3, 0x1C, 0x7F, 0x15, 4, 0, 1, 0, 0x11, 0x13, 0x1A, 0, 0x12, 0x0F, 0x17, 0x16, 0 };
+            uint8_t t[36]; memset(t, 0, sizeof t); wle(t, 0, 0x500, 4); wle(t, 4, 5, 4); wle(t, 8, 0xBF, 4); wle(t, 12, 0x8A3B, 4);
+            memcpy(t + 17, cc, sizeof cc);                       /* VINTR VQUIT VERASE VKILL VEOF VTIME VMIN ... */
+            return x64_write_mem(c, a3, t, sizeof t) ? 0 : NEG(L_EFAULT); }
+        if (a2 >= 0x5402 && a2 <= 0x5404) return 0;              /* TCSETS(W)(F): accepted */
         if (a2 == 0x5413) { uint8_t w[8] = { 24, 0, 80, 0, 0, 0, 0, 0 }; x64_write_mem(c, a3, w, 8); return 0; }
         return NEG(L_EINVAL); }
     case 21: case 269: case 439: {                               /* access / faccessat(2) */
@@ -2933,7 +3051,13 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
             if (sscanf(g, "/proc/%d", &pid2) == 1 && !proc_by_pid(pid2)) return NEG(L_ENOENT);   /* no such process */
             if (!strncmp(g, "/proc/", 6)) return NEG(L_EINVAL);
             hostpath(p, g, hp, sizeof hp);                      /* a real symbolic link */
+#ifdef __AROS__
+            {   struct stat st;
+                if (stat(hp, &st)) return HERR();
+                if ((k = link_target(&st, hp, out, sizeof out)) < 0) return NEG(L_EINVAL); }
+#else
             if ((k = readlink(hp, out, sizeof out)) < 0) return HERR();
+#endif
             L = (size_t)k; if (L > sz) L = (size_t)sz;
             if (!x64_write_mem(c, buf, out, L)) return NEG(L_EFAULT);
             return L; } }
@@ -2990,13 +3114,13 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         p->exited = 1; p->status = (int)(a1 & 0xFF); c->stop = 1; return 0;
     case 56: case 57: case 58: case 435:                         /* clone fork vfork clone3: next step */
         return NEG(L_ENOSYS);
-    case 87: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); hostpath(p, g, hp, sizeof hp); return unlink(hp) ? HERR() : 0;
+    case 87: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); hostpath(p, g, hp, sizeof hp); return host_unlink(hp) ? HERR() : 0;
     case 258: { uint64_t e = at_path(p, a1, a2, g, sizeof g); if (e) return e; hostpath(p, g, hp, sizeof hp); return mkdir(hp, (mode_t)(a3 & 0777)) ? HERR() : 0; }
     case 264: case 316: { char g2[1024], hp2[1600]; uint64_t e;
         if ((e = at_path(p, a1, a2, g, sizeof g)) || (e = at_path(p, a3, a4, g2, sizeof g2))) return e;
         hostpath(p, g, hp, sizeof hp); hostpath(p, g2, hp2, sizeof hp2); return rename(hp, hp2) ? HERR() : 0; }
     case 268: case 90: return 0;                                 /* fchmodat / chmod: accepted */
-    case 263: { uint64_t e = at_path(p, a1, a2, g, sizeof g); if (e) return e; } hostpath(p, g, hp, sizeof hp); return ((a3 & 0x200) ? rmdir(hp) : unlink(hp)) ? HERR() : 0;
+    case 263: { uint64_t e = at_path(p, a1, a2, g, sizeof g); if (e) return e; } hostpath(p, g, hp, sizeof hp); return ((a3 & 0x200) ? rmdir(hp) : host_unlink(hp)) ? HERR() : 0;
     case 83: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); hostpath(p, g, hp, sizeof hp); return mkdir(hp, (mode_t)(a2 & 0777)) ? HERR() : 0;
     case 84: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); hostpath(p, g, hp, sizeof hp); return rmdir(hp) ? HERR() : 0;
     case 82: { char g2[1024], hp2[1600];
