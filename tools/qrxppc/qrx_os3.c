@@ -4,6 +4,7 @@
 #include "qrx_os3.h"
 #include "qrx68100ec64.h"
 #include "qrx_m68k_door.h"
+#include "qrx_os3_math.h"
 
 #ifdef __AROS__
 #include <proto/dos.h>
@@ -58,6 +59,7 @@ typedef struct {
     unsigned nvbl;
     int in_vbl;
     uint64_t vbl_last;
+    uint64_t cia_next[2][2];   /* when the CIA timers (A, B of CIA-A, CIA-B) fire next, in us */
 } os3_t;
 
 static char os3_lastlib[160];   /* the last OpenLibrary that failed, for the message of a call through it */
@@ -87,6 +89,57 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
     qrx_mos_wr16(m, 0xDFF016u, 0xFF00u);    /* POTGOR: right buttons up */
     o->chip_t0 = now_us();
 }
+/* one interrupt server (struct Interrupt) as exec calls it: A1 is_Data, A5 is_Code, A6 SysBase */
+static void call_server(qrx_mos_t *m, uint32_t is)
+{
+    uint32_t regs[15] = { 0 };
+    regs[8] = 0xDFF000u;
+    regs[9] = qrx_mos_rd32(m, is + 14u);
+    regs[13] = qrx_mos_rd32(m, is + 18u);
+    regs[14] = m->sysbase;
+    if (regs[13])
+        qrx_mos_call_68k(m, regs[13], regs);
+}
+
+/* The CIA timers with an interrupt (ciaa/ciab.resource AddICRVector): each fires every latch
+ * E-clock ticks (709379 Hz, PAL) once its control register's START bit is set; a one-shot timer
+ * (RUNMODE) clears START when it fires. The registers are in the chip area: CIA-A at the odd
+ * addresses from $BFE001, CIA-B at the even ones from $BFD000, 256 bytes apart. */
+static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
+{
+    unsigned c, k, n;
+    for (c = 0; c < 2; c++)
+        for (k = 0; k < 2; k++) {
+            uint32_t base = c ? 0xBFD000u : 0xBFE001u, cr = base + (k ? 0xF00u : 0xE00u);
+            uint32_t is = m->cia_vec[c][k], latch, period;
+            uint8_t crv = qrx_mos_rd8(m, cr);
+            if (!is || !(m->cia_able[c] & (1u << k)) || !(crv & 1u)) {
+                o->cia_next[c][k] = 0;
+                continue;
+            }
+            latch = (uint32_t)qrx_mos_rd8(m, base + (k ? 0x600u : 0x400u)) |
+                    (uint32_t)qrx_mos_rd8(m, base + (k ? 0x700u : 0x500u)) << 8;
+            period = (uint32_t)((uint64_t)(latch ? latch : 65536u) * 1000000u / 709379u);
+            if (period < 100u)
+                period = 100u;
+            if (!o->cia_next[c][k]) {
+                o->cia_next[c][k] = t + period;
+                continue;
+            }
+            for (n = 0; t >= o->cia_next[c][k] && n < 8 && !m->exited; n++) {
+                o->cia_next[c][k] += period;
+                call_server(m, is);
+                if (crv & 8u) {                       /* one-shot: stopped */
+                    qrx_mos_wr8(m, cr, (uint8_t)(qrx_mos_rd8(m, cr) & ~1u));
+                    o->cia_next[c][k] = 0;
+                    break;
+                }
+            }
+            if (o->cia_next[c][k] && t >= o->cia_next[c][k])
+                o->cia_next[c][k] = t + period;       /* far behind: no burst */
+        }
+}
+
 /* the vertical blank servers (struct Interrupt: is_Data 14, is_Code 18), called as exec does:
  * A0 the custom chips, A1 is_Data, A5 is_Code, A6 SysBase. Between two slices of the running
  * task, on its stack, never nested; the AMMX registers are the task's again afterwards. */
@@ -96,25 +149,21 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     uint32_t dhi[8], b[8];
     uint64_t e[24];
     unsigned i;
-    if (!o->nvbl || o->in_vbl || m->depth)
+    int vbl;
+    if (o->in_vbl || m->depth || (!o->nvbl && !(m->cia_able[0] | m->cia_able[1])))
         return;
     t = now_us();
-    if (t - o->vbl_last < 20000u)
-        return;
-    o->vbl_last = t;
+    vbl = o->nvbl && t - o->vbl_last >= 20000u;
+    if (vbl)
+        o->vbl_last = t;
     o->in_vbl = 1;
     memcpy(dhi, o->cpu.dhi, sizeof dhi);
     memcpy(b, o->cpu.b, sizeof b);
     memcpy(e, o->cpu.e, sizeof e);
-    for (i = 0; i < o->nvbl && !m->exited; i++) {
-        uint32_t regs[15] = { 0 }, is = o->vbl[i];
-        regs[8] = 0xDFF000u;
-        regs[9] = qrx_mos_rd32(m, is + 14u);
-        regs[13] = qrx_mos_rd32(m, is + 18u);
-        regs[14] = m->sysbase;
-        if (regs[13])
-            qrx_mos_call_68k(m, regs[13], regs);
-    }
+    for (i = 0; vbl && i < o->nvbl && !m->exited; i++)
+        call_server(m, o->vbl[i]);
+    if (o->chipset)
+        cia_run(m, o, t);
     memcpy(o->cpu.dhi, dhi, sizeof dhi);
     memcpy(o->cpu.b, b, sizeof b);
     memcpy(o->cpu.e, e, sizeof e);
@@ -1007,6 +1056,27 @@ void qrx_os3_prepare(void)
         qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_blib_defs[k];
 }
 
+
+/* exec's vectors jump to the HLE window above the 68k memory; programs that read the code behind a
+ * vector (CopyMemAIO's benchmarks look for their own CopyMem, the 4 bytes in front of it included)
+ * would fault there. So exec's vectors go through stubs in RAM: NOP, then the JMP to the HLE. */
+static void exec_stubs(qrx_mos_t *m)
+{
+    uint32_t base = m->sysbase, neg = qrx_mos_rd16(m, base + 16u), lvo, blk, n = 0;
+    blk = qrx_mos_perm(m, (neg / 6u + 1u) * 8u, 8);
+    if (!blk)
+        return;
+    for (lvo = 6; lvo + 6u <= neg; lvo += 6) {
+        uint32_t v = base - lvo, slot = blk + 8u * n++;
+        if (qrx_mos_rd16(m, v) != 0x4EF9u || qrx_mos_rd32(m, v + 2u) < QRX_MOS_MAGIC_BASE)
+            continue;
+        qrx_mos_wr16(m, slot, 0x4E71);                         /* nop */
+        qrx_mos_wr16(m, slot + 2u, 0x4EF9);                    /* jmp <HLE> */
+        qrx_mos_wr32(m, slot + 4u, qrx_mos_rd32(m, v + 2u));
+        qrx_mos_wr32(m, v + 2u, slot + 2u);
+    }
+}
+
 int qrx_os3_init(qrx_mos_t *m)
 {
     os3_t *o = (os3_t *)calloc(1, sizeof(*o));
@@ -1022,6 +1092,9 @@ int qrx_os3_init(qrx_mos_t *m)
     m->no_jit = 1;
     qrx_os3_bridge_init(m);
     chipset_init(m, o);
+    exec_stubs(m);
+    if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
+        qrx_os3_math_init(m);
     {
         /* IntuitionBase's ActiveScreen (56) and FirstScreen (60): AmigaOS 3 programs (Blitz Basic)
          * read them without LockIBase; LockIBase fills them with the Workbench's mirror */
