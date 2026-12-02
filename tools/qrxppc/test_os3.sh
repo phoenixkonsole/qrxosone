@@ -37,11 +37,40 @@ else
     bad "cpu: $out"
 fi
 # movec: CPU detection with MOVEC (a 68030: SFC kept, CACR 0; PCR and TC trap as illegal instructions)
-out=$("$R" "$HERE/os3-tests/movec" 2>&1)
+out=$(QRX_OS3_NO68080=1 "$R" "$HERE/os3-tests/movec" 2>&1)
 if printf '%s\n' "$out" | grep -q "movec sfc 5 cacr 0 pcr 4 tc 4"; then
-    ok "movec (68030 control registers, 68040/060 ones through tc_TrapCode)"
+    ok "movec as a 68030 (SFC kept, CACR 0; PCR and TC through tc_TrapCode)"
 else
-    bad "movec: $out"
+    bad "movec 68030: $out"
+fi
+out=$("$R" "$HERE/os3-tests/movec" 2>&1)
+if printf '%s\n' "$out" | grep -q "movec sfc 5 cacr 0 pcr 4 tc 0"; then
+    ok "movec with the 68080 (TC a 68040 register, PCR through tc_TrapCode)"
+else
+    bad "movec 68080: $out"
+fi
+# doslist: LockDosList/NextDosEntry/FindDosEntry with volumes (the root's drawers) and assigns
+mkdir -p "$W/root/Work" "$W/root/Games"
+out=$("$R" --root "$W/root" --assign Fonts="$W/root" "$HERE/os3-tests/doslist" 2>&1)
+if printf '%s\n' "$out" | grep -q "^entry 2 Work" && printf '%s\n' "$out" | grep -q "^entry 2 Games" &&
+   printf '%s\n' "$out" | grep -q "^entry 1 Fonts" && printf '%s\n' "$out" | grep -q "found progdir -1"; then
+    ok "doslist (volumes and assigns for file managers, FindDosEntry)"
+else
+    bad "doslist: $out"
+fi
+# nullbase: a call through the 0 base of a failed OpenLibrary names the library
+out=$("$R" "$HERE/os3-tests/nullbase" 2>&1 || true)
+if printf '%s\n' "$out" | grep -q 'library call LVO -60 through a 0 base.*"nosuch.library 3"'; then
+    ok "nullbase (a call through a failed OpenLibrary's 0 base names the library)"
+else
+    bad "nullbase: $out"
+fi
+# contask: SetConsoleTask/GetConsoleTask keep pr_ConsoleTask
+out=$("$R" "$HERE/os3-tests/contask" 2>&1)
+if printf '%s\n' "$out" | grep -q "^contask 12340"; then
+    ok "contask (Set/GetConsoleTask)"
+else
+    bad "contask: $out"
 fi
 # libs: rexxsyslib (argstrings, RexxMsg), commodities (brokers, NBU_UNIQUE), lowlevel (joystick, GetKey)
 out=$("$R" "$HERE/os3-tests/libs" 2>&1)
