@@ -314,7 +314,7 @@ void qrx_os3_overlay(qrx_mos_t *m, const char *host_path)
 
 qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uint32_t *seglist)
 {
-    uint32_t pos = 0, n, first, last, nh, i, cur = 0;
+    uint32_t pos = 0, n, first, last, nh, i, cur = 0, filled = 0;
     uint32_t base[MAX_HUNKS] = { 0 }, len[MAX_HUNKS] = { 0 };
 #define NEED(k) do { if (pos + (k) > size) return fail(m, QRX_MOS_ERR_FORMAT, "HUNK file ends early at %u", pos); } while (0)
 #define LONG() (pos += 4, be32(d + pos - 4))
@@ -357,6 +357,11 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
         switch (type) {
         case HUNK_CODE:
         case HUNK_DATA:
+            /* a second content block without HUNK_END in between starts the next hunk
+             * (as AmigaDOS' LoadSeg reads it; RedPillEditor's linker leaves the END out) */
+            if (filled && ++cur >= nh)
+                return fail(m, QRX_MOS_ERR_FORMAT, "more hunks than the header's %u", nh);
+            filled = 1;
             NEED(4);
             n = LONG() & 0x3FFFFFFFu;
             NEED(n * 4u);
@@ -366,6 +371,9 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
             pos += n * 4u;
             break;
         case HUNK_BSS:
+            if (filled && ++cur >= nh)
+                return fail(m, QRX_MOS_ERR_FORMAT, "more hunks than the header's %u", nh);
+            filled = 1;
             NEED(4);
             (void)LONG();
             break;
@@ -441,6 +449,7 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
             break;
         case HUNK_END:
             cur++;
+            filled = 0;
             break;
         case HUNK_BREAK:
             cur = nh;
