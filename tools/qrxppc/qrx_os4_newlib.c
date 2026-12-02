@@ -1124,6 +1124,25 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         return qrx_mos_alloc(m, R(0) ? R(0) : 1u, 0);
     if (IS("calloc"))
         return qrx_mos_alloc(m, R(0) * R(1) ? R(0) * R(1) : 1u, MEMF_CLEAR);
+    if (IS("posix_memalign") || IS("memalign") || IS("aligned_alloc")) {
+        /* posix_memalign(&p, align, size), memalign/aligned_alloc(align, size): the block with room
+         * to round up; an aligned block that starts inside it is not given back by free (as
+         * AllocVecTags' AVT_Alignment). Mupen64Plus takes its 512 MB N64 memory this way. */
+        int px = IS("posix_memalign");
+        uint32_t al = px ? R(1) : R(0), n = px ? R(2) : R(1), p;
+        if (al < 8)
+            al = 8;
+        p = qrx_mos_alloc(m, (n ? n : 1u) + al, 0);
+        if (p)
+            p = (p + al - 1u) & ~(al - 1u);
+        if (px) {
+            if (!p)
+                return 12;                                   /* ENOMEM */
+            qrx_mos_wr32(m, R(0), p);
+            return 0;
+        }
+        return p;
+    }
     if (IS("free")) {
         if (R(0) && qrx_mos_alloc_size(m, R(0)))
             qrx_mos_dealloc(m, R(0));

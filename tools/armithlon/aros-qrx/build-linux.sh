@@ -33,6 +33,9 @@ done
 # from the variable QRXImage/Unit<n> (ADF/HDF mounting with QRXMount)
 grep -q QRXImage "$SRC/workbench/devs/fdsk_device.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-fdsk-qrximage.patch"
+# and SFS does not read a disk that was taken away while it was inhibited (QRXMount EJECT)
+grep -q "QRX OS One 64" "$SRC/rom/filesys/SFS/FS/filesystemmain.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-sfs-nodisk.patch"
 
 # 2. configure
 B="$W/build-qrx"
