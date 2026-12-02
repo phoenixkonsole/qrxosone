@@ -60,6 +60,8 @@ typedef struct {
     int in_vbl;
     uint64_t vbl_last;
     uint64_t cia_next[2][2];   /* when the CIA timers (A, B of CIA-A, CIA-B) fire next, in us */
+    uint8_t cia_mark[2][2][2]; /* a stopped one-shot timer's latch bytes as left (lo, hi), see cia_run */
+    uint8_t cia_marked[2][2];
 } os3_t;
 
 static char os3_lastlib[160];   /* the last OpenLibrary that failed, for the message of a call through it */
@@ -119,6 +121,16 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
             uint32_t base = c ? 0xBFD000u : 0xBFE001u, cr = base + (k ? 0xF00u : 0xE00u);
             uint32_t is = m->cia_vec[c][k], latch, period;
             uint8_t crv = qrx_mos_rd8(m, cr);
+            uint32_t lo_a = base + (k ? 0x600u : 0x400u), hi_a = base + (k ? 0x700u : 0x500u);
+            if (is && (m->cia_able[c] & (1u << k)) && !(crv & 1u) && (crv & 8u) && o->cia_marked[c][k] &&
+                (qrx_mos_rd8(m, lo_a) != o->cia_mark[c][k][0] || qrx_mos_rd8(m, hi_a) != o->cia_mark[c][k][1])) {
+                /* the 8520: in one-shot mode a write to the latch starts the stopped timer (P61 restarts
+                 * its timer so). The latch bytes were left marked when the timer stopped: changed now. */
+                qrx_mos_wr8(m, cr, (uint8_t)(crv | 1u));
+                crv |= 1u;
+                o->cia_marked[c][k] = 0;
+                o->cia_next[c][k] = 0;
+            }
             if (!is || !(m->cia_able[c] & (1u << k)) || !(crv & 1u)) {
                 o->cia_next[c][k] = 0;
                 continue;
@@ -142,13 +154,28 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
                 qrx_os3_cia_calls++;
                 /* a one-shot timer stops when it runs out, before its handler (which may start it
                  * again: P61 alternates its tempo and its DMA wait so) */
-                if (oneshot)
+                if (oneshot) {
+                    uint8_t lo = qrx_mos_rd8(m, lo_a), hi = qrx_mos_rd8(m, hi_a);
                     qrx_mos_wr8(m, cr, (uint8_t)(qrx_mos_rd8(m, cr) & ~1u));
+                    /* mark the latch bytes, to see the handler (or anyone) write them */
+                    o->cia_mark[c][k][0] = (uint8_t)~lo;
+                    o->cia_mark[c][k][1] = (uint8_t)~hi;
+                    o->cia_marked[c][k] = 1;
+                    qrx_mos_wr8(m, lo_a, (uint8_t)~lo);
+                    qrx_mos_wr8(m, hi_a, (uint8_t)~hi);
+                }
                 /* the ICR reads what happened (IR and the timer's bit), as handlers check it */
                 qrx_mos_wr8(m, base + 0xD00u, (uint8_t)(0x80u | (1u << k)));
                 call_server(m, is);
                 if (oneshot) {
                     uint8_t now_cr = qrx_mos_rd8(m, cr);
+                    if (o->cia_marked[c][k] && (qrx_mos_rd8(m, lo_a) != o->cia_mark[c][k][0] ||
+                                                qrx_mos_rd8(m, hi_a) != o->cia_mark[c][k][1])) {
+                        now_cr |= 1u;                 /* the handler wrote the latch: started again */
+                        qrx_mos_wr8(m, cr, now_cr);
+                    }
+                    if (now_cr & 1u)
+                        o->cia_marked[c][k] = 0;
                     if (now_cr & 1u) {                /* started again: from now, with its new latch */
                         uint32_t l2 = (uint32_t)qrx_mos_rd8(m, base + (k ? 0x600u : 0x400u)) |
                                       (uint32_t)qrx_mos_rd8(m, base + (k ? 0x700u : 0x500u)) << 8;
