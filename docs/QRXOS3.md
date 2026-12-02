@@ -209,6 +209,17 @@ stubs in RAM, so that programs can read the code behind a vector (CopyMemAIO's b
 Not there: Paula and Arne (programs that write the audio registers play nothing) and the 68080's
 integer extensions beyond MOVE16 (none of the tested programs used them).
 
+## AmiSSL and other 68k libraries from disk (2026-12-02)
+
+AmiSSL 5 and 6 for AmigaOS 3 run as 68k code: `amisslmaster.library` builds itself with exec
+MakeLibrary and opens `LIBS:AmiSSL/amissl_v362.library` (over 4000 functions; the 68k loader used to
+cut jump tables at 2048). QRXOS3 looks for a 68k library in PROGDIR:Libs/, PROGDIR:, SYS:Libs68k/ and
+LIBS:, a `LIBS:Drawer/name` path in each of them; files that are no HUNK files are skipped. SYS:Libs68k
+keeps the 68k AmiSSL apart from QRXOS4's PowerPC AmiSSL with the same names (build-qrxos64.sh:
+QRX_AMISSL68 = a drawer with amisslmaster.library, AmiSSL/amissl_v*.library and Certs, from
+util/libs/AmiSSL-v5-OS3.lha and AmiSSL-v6-OS3.lha). Tested: WhatsAmi 1.37 (comm/misc).
+`QRX_OS3_FAULTDUMP=1` logs the registers and the code around pc at a bus fault.
+
 ## MOVEC: CPU detection
 
 Programs and MMU tools find the CPU by MOVEC (StoneBench `movec pcr,d0`, MMULib `movec cacr,d2`).

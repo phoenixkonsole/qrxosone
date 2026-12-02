@@ -846,6 +846,8 @@ static uint32_t s_seterrnoptr(qrx_mos_t *m)
 }
 
 /* SocketBaseTagList(tags A0): SBTM_* codes */
+static uint32_t static_buf(qrx_mos_t *m, uint32_t *slot, uint32_t size);
+
 static uint32_t s_socketbasetaglist(qrx_mos_t *m)
 {
     sock_t *s = st(m);
@@ -856,6 +858,8 @@ static uint32_t s_socketbasetaglist(qrx_mos_t *m)
         if (tag == 0)
             break;
         list += 8;
+        if (m->trace)
+            qrx_mos_log(m, "  SocketBaseTagList tag %08x data %08x", tag, d);
         if (!(tag & 0x80000000u))
             continue;
         code = (tag >> 1) & 0x3FFFu;
@@ -880,8 +884,44 @@ static uint32_t s_socketbasetaglist(qrx_mos_t *m)
                 s->errno_size = code == 21 ? 1u : code == 22 ? 2u : 4u;
             }
             break;
+        case 25:  /* SBTC_HERRNOLONGPTR */
+            break;
+        case 14: case 15: case 16: case 17: case 18:
+            /* SBTC_ERRNOSTRPTR, _HERRNOSTRPTR, _IOERRNOSTRPTR, _S2(W)ERRNOSTRPTR: the error text of
+             * the number in ti_Data (GETREF: of the number the pointer points at) */
+            if (!setv) {
+                static uint32_t txt[5];
+                uint32_t g, num = ref ? RD32(d) : d;
+                char buf[96];
+                if (code == 14)
+                    snprintf(buf, sizeof(buf), "%s", strerror((int)num));
+                else if (code == 15)
+                    snprintf(buf, sizeof(buf), "%s", num == 1 ? "Unknown host" : num == 2 ? "Host name lookup failure" :
+                             num == 3 ? "Unknown server error" : num == 4 ? "No address associated with name" : "Resolver error");
+                else
+                    snprintf(buf, sizeof(buf), "Error %u", num);
+                if ((g = static_buf(m, &txt[code - 14], 96))) {
+                    qrx_mos_put(m, g, buf, (uint32_t)strlen(buf) + 1u);
+                    WR32(ref ? d : list - 4, g);
+                }
+            }
+            break;
+        case 29:  /* SBTC_RELEASESTRPTR: the stack's name and version */
+            if (!setv) {
+                static uint32_t rel_txt;
+                uint32_t g = static_buf(m, &rel_txt, 64);
+                if (g) {
+                    qrx_mos_put(m, g, "QRX bsdsocket 4.0 (host TCP/IP)", 32);
+                    WR32(ref ? d : list - 4, g);
+                }
+            }
+            break;
         default:
-            break;   /* logging, callbacks: accepted */
+            /* signal masks, logging, callbacks: a set is accepted, a get answers 0 (it wrote
+             * nothing before, and the caller read what happened to be there as a pointer) */
+            if (!setv)
+                WR32(ref ? d : list - 4, 0);
+            break;
         }
     }
     return 0;
