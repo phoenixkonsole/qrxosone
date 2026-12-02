@@ -1464,6 +1464,55 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
     if (!strcmp(lib, "datatypes"))
         return datatypes(m, name, r);
     if (!strcmp(lib, "layers")) {
+        /* a layer on a bitmap of QRXOS4's own (AllocBitMap here): the system's layers.library does
+         * not know such a bitmap (Aveterna's canvas: CreateUpfrontLayer gave NULL, "not enough
+         * memory"). Here a struct Layer { front, back, ClipRect, rp at 12, bounds at 16 } and its
+         * RastPort on that bitmap; drawing into it is the soft bitmap's (rp_to_argb...) */
+        static uint32_t own_layers[32];
+        if ((!strcmp(name, "CreateUpfrontLayer") || !strcmp(name, "CreateBehindLayer") ||
+             !strcmp(name, "CreateUpfrontHookLayer") || !strcmp(name, "CreateBehindHookLayer")) &&
+            soft(ARG(2))) {
+            uint32_t layer = qrx_mos_alloc(m, 0xC0, MEMF_CLEAR), rp = qrx_mos_alloc(m, 0x68, MEMF_CLEAR), k;
+            *r = 0;
+            if (!layer || !rp) {
+                if (layer) qrx_mos_dealloc(m, layer);
+                if (rp) qrx_mos_dealloc(m, rp);
+                return 1;
+            }
+            WR32(layer + 12, rp);
+            WR16(layer + 16, (uint16_t)ARG(3));          /* bounds: MinX MinY MaxX MaxY */
+            WR16(layer + 18, (uint16_t)ARG(4));
+            WR16(layer + 20, (uint16_t)ARG(5));
+            WR16(layer + 22, (uint16_t)ARG(6));
+            WR16(layer + 30, (uint16_t)ARG(7));          /* Flags */
+            /* InitRastPort's values; the layer at 0,0 draws in bitmap coordinates as the soft
+             * bitmap's routines do */
+            WR32(rp + 0, ARG(3) || ARG(4) ? layer : 0);
+            WR32(rp + 4, ARG(2));
+            qrx_mos_wr8(m, rp + 24, 0xFF);               /* Mask */
+            qrx_mos_wr8(m, rp + 25, 0xFF);               /* FgPen */
+            qrx_mos_wr8(m, rp + 27, 0xFF);               /* AOlPen */
+            qrx_mos_wr8(m, rp + 28, 1);                  /* DrawMode JAM2 */
+            WR16(rp + 34, 0xFFFF);                       /* LinePtrn */
+            for (k = 0; k < 32 && own_layers[k]; k++)
+                ;
+            if (k < 32)
+                own_layers[k] = layer;
+            *r = layer;
+            return 1;
+        }
+        if (!strcmp(name, "DeleteLayer")) {
+            /* (dummy, layer) */
+            unsigned k;
+            for (k = 0; k < 32; k++)
+                if (own_layers[k] && own_layers[k] == ARG(2)) {
+                    qrx_mos_dealloc(m, RD32(ARG(2) + 12));
+                    qrx_mos_dealloc(m, ARG(2));
+                    own_layers[k] = 0;
+                    *r = 1;
+                    return 1;
+                }
+        }
         if (!strcmp(name, "DoHookClipRects")) {
             /* (hook, rp, rect): the hook is PowerPC code, so it is called here and not from the
              * system's layers.library; once for the rectangle (layer-relative, the whole layer
@@ -1594,6 +1643,49 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
         return 0;
     }
     if (!strcmp(lib, "cybergraphics")) {
+        if ((!strcmp(name, "LockBitMapTagList") || !strcmp(name, "LockBitMapTags")) && soft(ARG(1))) {
+            /* (bitmap, tags) on a bitmap of QRXOS4's: its memory is the guest's already, the lock is
+             * the bitmap (LBMI_ tags 0x84001001.., cybergraphics.h). Aveterna's render thread locks
+             * its canvas this way; the classic call did not know the bitmap and gave 0. */
+            softbm_t *b = soft(ARG(1));
+            uint32_t tags = !strcmp(name, "LockBitMapTags") ? qrx_os4_varargs(m) : ARG(2), g = 0, pf;
+            switch (b->fmt) {
+            case RGBFB_CLUT: pf = 0; break;
+            case RGBFB_R5G6B5: pf = 5; break;
+            case RGBFB_R5G6B5PC: pf = 7; break;
+            case RGBFB_R8G8B8: pf = 9; break;
+            case RGBFB_B8G8R8: pf = 10; break;
+            case RGBFB_B8G8R8A8: pf = 12; break;
+            case RGBFB_R8G8B8A8: pf = 13; break;
+            default: pf = 11; break;
+            }
+            while (tags && g++ < 32) {
+                uint32_t t = RD32(tags), p = RD32(tags + 4), v;
+                if (t == 0)
+                    break;
+                if (t == 2) { tags = p; continue; }
+                tags += 8;
+                switch (t) {
+                case 0x84001001u: v = b->w; break;                 /* LBMI_WIDTH */
+                case 0x84001002u: v = b->h; break;                 /* LBMI_HEIGHT */
+                case 0x84001003u: v = b->depth; break;             /* LBMI_DEPTH */
+                case 0x84001004u: v = pf; break;                   /* LBMI_PIXFMT */
+                case 0x84001005u: v = fmt_bpp(b->fmt); break;      /* LBMI_BYTESPERPIX */
+                case 0x84001006u: v = b->bpr; break;               /* LBMI_BYTESPERROW */
+                case 0x84001007u: v = b->mem; break;               /* LBMI_BASEADDRESS */
+                default: continue;
+                }
+                if (p)
+                    WR32(p, v);
+            }
+            *r = ARG(1);
+            return 1;
+        }
+        if ((!strcmp(name, "UnLockBitMap") || !strcmp(name, "UnLockBitMapTagList") ||
+             !strcmp(name, "UnLockBitMapTags")) && soft(ARG(1))) {
+            *r = 0;
+            return 1;
+        }
         /* the same calls on a Picasso96 bitmap's RastPort; windows' go to QRXMorphOS */
         if (!strcmp(name, "WritePixelArray")) {
             /* (src, srcx, srcy, srcmod, rp, destx, desty, w, h, format) */
@@ -1661,11 +1753,28 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
         }
         if (!strcmp(name, "GetCyberMapAttr") && soft(ARG(1))) {
             /* (bitmap, attribute): CYBRMATTR_XMOD 0x80000001 ... */
+            /* (cybergraphics.h: XMOD 1, BPPIX 2, DISPADR 3, PIXFMT 4, WIDTH 5, HEIGHT 6, DEPTH 7,
+             * ISCYBERGFX 8, ISLINEARMEM 9; they were one off, and ISCYBERGFX said 0: Aveterna found
+             * its canvas "not a graphics card bitmap") */
             softbm_t *b = soft(ARG(1));
-            uint32_t a = ARG(2);
+            uint32_t a = ARG(2), pf;
+            switch (b->fmt) {           /* the RGBFB_ format as a PIXFMT_ one */
+            case RGBFB_CLUT: pf = 0; break;          /* PIXFMT_LUT8 */
+            case RGBFB_R5G5B5: pf = 1; break;        /* RGB15 */
+            case RGBFB_R5G5B5PC: pf = 3; break;      /* RGB15PC */
+            case RGBFB_B5G5R5PC: pf = 4; break;      /* BGR15PC */
+            case RGBFB_R5G6B5: pf = 5; break;        /* RGB16 */
+            case RGBFB_R5G6B5PC: pf = 7; break;      /* RGB16PC */
+            case RGBFB_B5G6R5PC: pf = 8; break;      /* BGR16PC */
+            case RGBFB_R8G8B8: pf = 9; break;        /* RGB24 */
+            case RGBFB_B8G8R8: pf = 10; break;       /* BGR24 */
+            case RGBFB_B8G8R8A8: pf = 12; break;     /* BGRA32 */
+            case RGBFB_R8G8B8A8: pf = 13; break;     /* RGBA32 */
+            default: pf = 11; break;                 /* ARGB32 */
+            }
             *r = a == 0x80000001u ? b->bpr : a == 0x80000002u ? fmt_bpp(b->fmt) : a == 0x80000003u ? b->mem :
-                 a == 0x80000004u ? b->w : a == 0x80000005u ? b->h : a == 0x80000006u ? b->depth :
-                 a == 0x80000007u ? 1u : 0u;
+                 a == 0x80000004u ? pf : a == 0x80000005u ? b->w : a == 0x80000006u ? b->h :
+                 a == 0x80000007u ? b->depth : a == 0x80000008u || a == 0x80000009u ? 1u : 0u;
             return 1;
         }
         return 0;
@@ -1683,10 +1792,13 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             }
         }
 #endif
+#ifndef __AROS__
         if (!strcmp(name, "FindDisplayInfo") || !strcmp(name, "NextDisplayInfo") ||
             !strcmp(name, "GetDisplayInfoData")) {
-            /* one display mode, 1024x768 in 32 bits (SDL2 asks for its dimensions); QRXMorphOS has
-             * no display database of its own */
+            /* headless: one display mode, 1024x768 in 32 bits (SDL2 asks for its dimensions). In
+             * QRX OS One 64 the calls go to QRXMorphOS' graphics.library, on the native display
+             * database (this made-up 0x50001000 was "not available" there, and Aveterna took the
+             * Workbench for one without a graphics card). */
             if (!strcmp(name, "FindDisplayInfo")) {
                 *r = 0x0DA10000u;
             } else if (!strcmp(name, "NextDisplayInfo")) {
@@ -1715,6 +1827,7 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             }
             return 1;
         }
+#endif
         if (!strcmp(name, "WritePixelArray"))
             return g_writepixelarray(m, r);
         if (!strcmp(name, "ReadPixelArray"))
@@ -1768,6 +1881,19 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
                 WR32(t + 4u * i, ARG(6) | 0xFF000000u);
             argb_to_rp(m, t, w * 4u, 0, 0, ARG(1), x0, y0, w, h);
             qrx_mos_dealloc(m, t);
+            return 1;
+        }
+        if ((!strcmp(name, "SetAPen") || !strcmp(name, "SetBPen") || !strcmp(name, "SetDrMd") ||
+             !strcmp(name, "SetOutlinePen")) && rp1 && soft(RD32(rp1 + 4))) {
+            /* a RastPort on a bitmap of QRXOS4's (a layer of its own, Aveterna's canvas): the pens
+             * and the draw mode are its fields, FgPen 25, BgPen 26, AOlPen 27, DrawMode 28, which the
+             * drawing above reads; the system's graphics.library does not know that RastPort */
+            unsigned off = !strcmp(name, "SetAPen") ? 25u : !strcmp(name, "SetBPen") ? 26u :
+                           !strcmp(name, "SetOutlinePen") ? 27u : 28u;
+            *r = qrx_mos_rd8(m, rp1 + off);
+            qrx_mos_wr8(m, rp1 + off, (uint8_t)ARG(2));
+            if (off != 27u)
+                *r = 0;
             return 1;
         }
         softbm_t *srp = (!strcmp(name, "RectFill") || !strcmp(name, "SetRast") || !strcmp(name, "WritePixel") ||

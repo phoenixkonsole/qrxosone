@@ -1914,6 +1914,29 @@ static uint32_t f_nop(qrx_mos_t *m)
 /* a program that wrote PPC code (a loader, a JIT) clears the caches:
  * CacheClearU everything, CacheClearE(address A0, length D0, caches D1)
  * that range (length ~0: everything) */
+/* StackSwap(A0 struct StackSwapStruct { stk_Lower, stk_Upper, stk_Pointer }): the PowerPC stack is
+ * r1; the task's tc_SPLower/tc_SPUpper (58/62) and r1 change places with the structure's three, so
+ * the next StackSwap with it goes back (Aveterna's startup runs on a stack of its own) */
+static uint32_t f_stackswap(qrx_mos_t *m)
+{
+    uint32_t s = QRX_A(0), task = m->process;
+    uint32_t lo, hi, sp;
+    if (!s || !qrx_mos_valid(m, s, 12))
+        return 0;
+    lo = qrx_mos_rd32(m, s);
+    hi = qrx_mos_rd32(m, s + 4);
+    sp = qrx_mos_rd32(m, s + 8);
+    if (task && qrx_mos_valid(m, task + 58, 8)) {
+        qrx_mos_wr32(m, s, qrx_mos_rd32(m, task + 58));
+        qrx_mos_wr32(m, s + 4, qrx_mos_rd32(m, task + 62));
+        qrx_mos_wr32(m, task + 58, lo);
+        qrx_mos_wr32(m, task + 62, hi);
+    }
+    qrx_mos_wr32(m, s + 8, m->ppc.cpu.gpr[1]);
+    m->ppc.cpu.gpr[1] = sp;
+    return 0;
+}
+
 static uint32_t f_cacheclearu(qrx_mos_t *m)
 {
     qrx_mos_jit_flush(m);
@@ -2278,6 +2301,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -624, "CopyMem", f_copymem, 0 },
     { -630, "CopyMemQuick", f_copymem, 0 },
     { -636, "CacheClearU", f_cacheclearu, 0 },
+    { -732, "StackSwap", f_stackswap, 0 },
     { -642, "CacheClearE", f_cacheclear, 0 },
     { -648, "CacheControl", f_cachecontrol, 0 },
     { -654, "CreateIORequest", f_createiorequest, 0 },
