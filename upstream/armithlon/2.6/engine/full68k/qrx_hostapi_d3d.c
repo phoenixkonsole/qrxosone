@@ -877,6 +877,10 @@ static void legacy_draw(x86cpu *c,uint32_t type,uint32_t f,uint32_t verts,uint32
         uint32_t i0=idx?x86_rd16(c,idx):0;
         uint32_t vp=verts+i0*stride;
         if(legacy_cur)fprintf(stderr,"[D3DT]   bound surface %ux%u bpp %u gen %u mem %08x\n",(unsigned)x86_rd32(c,legacy_cur+8),(unsigned)x86_rd32(c,legacy_cur+12),(unsigned)x86_rd32(c,legacy_cur+20),(unsigned)x86_rd32(c,legacy_cur+28),(unsigned)x86_rd32(c,legacy_cur+24));
+        if((f&0xF00u)>=0x100u)for(uint32_t k=0;k<4&&k<(idx?nidx:nverts);k++){
+            uint32_t vk=verts+(idx?x86_rd16(c,idx+k*2u):k)*stride,uo=stride-8u*((f>>8)&0xFu);
+            fprintf(stderr,"[D3DT]   v%u xy %.1f %.1f uv %.4f %.4f\n",(unsigned)k,api_float(x86_rd32(c,vk)),api_float(x86_rd32(c,vk+4)),api_float(x86_rd32(c,vk+uo)),api_float(x86_rd32(c,vk+uo+4)));
+        }
         fprintf(stderr,"[D3DT]   v0 %.3f %.3f %.3f %.3f col %08x spec %08x\n",api_float(x86_rd32(c,vp)),api_float(x86_rd32(c,vp+4)),api_float(x86_rd32(c,vp+8)),api_float(x86_rd32(c,vp+12)),(unsigned)x86_rd32(c,vp+16),(unsigned)x86_rd32(c,vp+20));
     }
     draw_verts_tex(c,type,prims,verts,stride,idx,tex);

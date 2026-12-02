@@ -440,9 +440,24 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   Tippen erzeugte keine Zeichen.
 - exec: `AllocPooledAligned` (Gecko-Bildflächen); `random.library` liefert Zufallsbytes (NSS);
   `pr_WindowPtr = -1`, damit fehlende Volumes wie `RANDOM:` keinen Requester aufmachen.
-- Offen: NSS meldet `SEC_ERROR_PKCS11_DEVICE_ERROR` (Krypto-Rechnung geprüft: SHA-256, Mehrwort-
-  Multiplikation, 64-Bit-Modexp stimmen mit nativ überein); sqlite-Dateien des Profils bleiben im Gast
-  bei 24 Nullbytes, obwohl `files64` (sqlites Dateimuster) dort besteht.
+- sqlite (2026-12-02): die Datenbanken des Profils (cookies, places, permissions …) blieben leer oder
+  bei 24 Nullbytes und wurden als `*.corrupt` beiseitegelegt. Vier Ursachen, alle in `qrx_mos_dos.c`:
+  1. **Satzsperren.** `LockRecord` meldete Erfolg. libnix' `fcntl()` hält dann die POSIX-Sperren für
+     echte DOS-Sperren und lehnt sqlites Wechsel von SHARED auf EXCLUSIVE ab (errno 86): jede
+     Schreibtransaktion wurde mit SQLITE_BUSY zurückgerollt. Unter MorphOS kennen SFS/FFS keine
+     Satzsperren (`ERROR_ACTION_NOT_KNOWN`), und libnix verwaltet die Sperren selbst. QRXMorphOS
+     antwortet jetzt genauso (`LockRecord(s)`, `UnLockRecord(s)`, auch die 64-Bit-Formen).
+  2. **`ExamineFH64`** lieferte die Größe ohne den stdio-Puffer (sqlite prüft das Journal direkt nach
+     dem Schreiben seines Kopfs) und einen leeren Namen; jetzt wird vorher geleert, der Name steht drin.
+  3. **`NameFromFH`** fehlte (sqlite fragt den Namen des Journals); jetzt der volle Name, mit dem die
+     Datei geöffnet wurde.
+  4. **Seek hinter das Dateiende:** AROS' C-Bibliothek verlängerte die Datei schon beim `fseek`. sqlite
+     liest beim Öffnen einer leeren Datenbank bei 24 den Änderungszähler, fand danach 24 Nullbytes statt
+     einer leeren Datei und erklärte sie für kaputt. QRXMorphOS merkt sich die Position jetzt selbst;
+     Lesen dort ergibt Dateiende, erst ein Schreiben füllt die Lücke mit Nullen (Unix-Verhalten).
+  Gefunden mit der Trace-Ausgabe (`--tracelib`, jetzt mit D3/D4 und den Rücksprungadressen `lr`/`lr2`)
+  und dem Disassemblat von BlueFox' libnix-Sperrcode. `apitest` und `files64` prüfen alle vier Punkte;
+  auf dem Linux-Host legt BlueFox jetzt eine gültige `cookies.sqlite` an (`integrity_check`: ok).
 
 ## Native MorphOS-Bibliotheken
 

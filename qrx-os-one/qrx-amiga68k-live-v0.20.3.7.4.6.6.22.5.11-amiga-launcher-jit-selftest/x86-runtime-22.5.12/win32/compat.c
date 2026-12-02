@@ -2520,7 +2520,7 @@ const qhle qw_compat[] = {
     U("GetScrollRange", c_ok1, 4), U("ScrollWindow", c_ok1, 5),
     U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
-    U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("SetParent", c_ok0, 2), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
+    U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
     U("SetPropA", c_ok1, 3), U("GetPropA", c_ok0, 2), U("RemovePropA", c_ok0, 2), U("SendNotifyMessageA", c_ok1, 4), U("GetWindowWord", c_ok0, 2), U("SetWindowWord", c_ok0, 3),
     U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_ok0, 6),
     K("GetShortPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),

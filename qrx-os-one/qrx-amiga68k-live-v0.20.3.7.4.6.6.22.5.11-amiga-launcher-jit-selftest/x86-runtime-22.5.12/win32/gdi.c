@@ -362,10 +362,11 @@ static int font_of(qwin *w, qdc *d, int *bold)
     return o ? o->font : 0;
 }
 
-/* draw at logical x,y (top of cell); returns advance */
-int gdi_text(qdc *d, int x, int y, const wchar16 *s, int n, uint32_t col)
+/* draw at logical x,y (top of cell), taking `squeeze` pixels out of the gaps between the
+ * letters, spread evenly; returns advance */
+static int text_squeezed(qdc *d, int x, int y, const wchar16 *s, int n, uint32_t col, int squeeze)
 {
-    int bold = 0, fi = font_of(d->w, d, &bold), i, gx, gy;
+    int bold = 0, fi = font_of(d->w, d, &bold), i, gx, gy, taken = 0;
     const qfont_data *f = FD(fi);
     int ax = TX(d, x), ay = TY(d, y), start = ax;
     for (i = 0; i < n; i++) {
@@ -376,9 +377,11 @@ int gdi_text(qdc *d, int x, int y, const wchar16 *s, int n, uint32_t col)
             for (gx = 0; r && gx < g->width; gx++) if (r & (1u << gx)) { px(d, ax + gx, ay + gy, col); if (bold) px(d, ax + gx + 1, ay + gy, col); }
         }
         ax += g->space + (bold ? 1 : 0);
+        if (squeeze > 0 && n > 1) { int due = squeeze * (i + 1) / (n - 1 > 0 ? n - 1 : 1); if (due > squeeze) due = squeeze; ax -= due - taken; taken = due; }
     }
     return ax - start;
 }
+int gdi_text(qdc *d, int x, int y, const wchar16 *s, int n, uint32_t col) { return text_squeezed(d, x, y, s, n, col, 0); }
 
 static int text_out(qwin *w, qdc *d, int x, int y, const wchar16 *s, int n)
 {
@@ -399,9 +402,20 @@ int gdi_drawtext(qdc *d, const wchar16 *s, int n, int *rc, uint32_t fmt)
 {
     qwin *w = d->w;
     int bold, fi = font_of(w, d, &bold), lh = FD(fi)->height, i, y, lines = 0, maxw = 0;
-    int rw = rc[2] - rc[0];
+    int rw = rc[2] - rc[0], squeeze = 0;
     wchar16 line[512];
     int starts[64], lens[64];
+    /* One line of room and a text a little too wide for it: the template was fitted to MS Sans
+       Serif, which is narrower than this font for some words. Windows would fit it on one line;
+       here it would break and lose the rest below the box ("Processor" of "Processor Speed:").
+       It stays on one line, with the gaps between the letters a little narrower. */
+    if ((fmt & 0x10) && !(fmt & 0x20) && rc[3] - rc[1] < 2 * lh && rw > 0) {
+        int k, nl = 0, tw;
+        for (k = 0; k < n; k++) if (s[k] == '\n') nl = 1;
+        tw = gdi_text_width(fi, s, n);
+        for (k = 0; k < n; k++) if (s[k] == '&' && !(fmt & 0x800)) tw -= gdi_text_width(fi, s + k, 1);
+        if (!nl && tw > rw && tw * 4 <= rw * 5) { fmt |= 0x20; fmt &= ~0x10u; squeeze = tw - rw + 1; }
+    }
     /* split into lines */
     {
         int pos = 0;
@@ -438,11 +452,11 @@ int gdi_drawtext(qdc *d, const wchar16 *s, int n, int *rc, uint32_t fmt)
             if (ch == '&' && !(fmt & 0x800)) { if (k + 1 < lens[i] && s[starts[i] + k + 1] == '&') { line[m++] = '&'; k++; } else ul = m; continue; }
             if (ch != '\r') line[m++] = ch;
         }
-        wd = gdi_text_width(fi, line, m);
+        wd = gdi_text_width(fi, line, m) - squeeze;
         x = (fmt & 1) ? rc[0] + (rw - wd) / 2 : (fmt & 2) ? rc[2] - wd : rc[0];
         if (d->bkmode == 2) gdi_fill(d, x, y, x + wd, y + lh, rgb_of(d->bkcol));
-        gdi_text(d, x, y, line, m, rgb_of(d->textcol));
-        if (ul >= 0 && ul < m) { ulx = x + gdi_text_width(fi, line, ul); hline(d, ulx, ulx + gdi_text_width(fi, line + ul, 1) - 1, y + FD(fi)->baseline + 1, rgb_of(d->textcol)); }
+        text_squeezed(d, x, y, line, m, rgb_of(d->textcol), squeeze);
+        if (ul >= 0 && ul < m) { ulx = x + gdi_text_width(fi, line, ul) - (m > 1 ? squeeze * ul / (m - 1) : 0); hline(d, ulx, ulx + gdi_text_width(fi, line + ul, 1) - 1, y + FD(fi)->baseline + 1, rgb_of(d->textcol)); }
         y += lh;
     }
     return lh * lines;

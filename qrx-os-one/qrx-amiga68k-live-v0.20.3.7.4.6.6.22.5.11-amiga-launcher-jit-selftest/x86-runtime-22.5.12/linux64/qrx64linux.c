@@ -15,6 +15,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __AROS__
+int mkstemp(char *);                /* in posixc, but not declared for -std=gnu99 */
+#endif
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>

@@ -12,6 +12,7 @@
 #include "qrx_hash_door.h"
 #include "qrx_ec64_x86door.h"
 #include "qrx_ec64_ppcdoor.h"
+#include "qrx_ppc_door.h"
 #include <pthread.h>
 /* One GL stream at a time: the contexts belong to whichever core's thread calls. */
 static pthread_mutex_t gl_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -123,7 +124,7 @@ static void host_call(qec64_board *b, qec64_cpu *c, uint64_t addr)
         return;
     }
     if (be32(q) == QEC64_HOST_PPC) {             /* PowerPC code of QRXOS4/QRXMorphOS (each call its own) */
-        if (b->ram_size - addr >= 488u && qrx_ec64_ppcdoor_available()) qrx_ec64_ppcdoor_call(c, b->ram, b->ram_size, q);
+        if (b->ram_size - addr >= QRX_PPCD_SIZE && qrx_ec64_ppcdoor_available()) qrx_ec64_ppcdoor_call(c, b->ram, b->ram_size, q);
         return;
     }
     if (be32(q) == QEC64_HOST_GL) {

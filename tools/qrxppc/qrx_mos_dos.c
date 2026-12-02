@@ -51,6 +51,7 @@
 #define ERROR_OBJECT_WRONG_TYPE 212
 #define ERROR_DIRECTORY_NOT_EMPTY 216
 #define ERROR_SEEK_ERROR 219
+#define ERROR_DISK_FULL 221
 #define ERROR_WRITE_PROTECTED 223
 #define ERROR_NO_MORE_ENTRIES 232
 #define ERROR_NOT_IMPLEMENTED 236
@@ -365,6 +366,8 @@ static void fh_close(qrx_mos_t *m, qrx_mos_file_t *f)
             unlink(host);
         free(host);
         f->host = NULL;
+        free(f->gname);
+        f->gname = NULL;
         WR32(f->guest + 36, 0);
         qrx_mos_dealloc(m, f->guest);
         memset(f, 0, sizeof(*f));
@@ -492,6 +495,8 @@ void qrx_mos_dos_cleanup(qrx_mos_t *m)
                     unlink(m->files[i].host);
                 free(m->files[i].host);
                 m->files[i].host = NULL;
+                free(m->files[i].gname);
+                m->files[i].gname = NULL;
             }
             m->files[i].used = 0;
         }
@@ -721,8 +726,12 @@ opened:
         set_err(m, ERROR_NO_FREE_STORE);
     } else {
         qrx_mos_file_t *f = fh_get(m, fh);
-        if (f)
+        if (f) {
+            char full[QRX_MOS_PATH * 2];
             f->host = strdup(host);
+            amiga_full_name(m, name, full, sizeof(full));
+            f->gname = strdup(full);
+        }
     }
     if (m->trace) {
         struct stat st;
@@ -739,6 +748,77 @@ static uint32_t d_close(qrx_mos_t *m)
         return 0;
     fh_close(m, f);
     return DOSTRUE;
+}
+
+/* Positions past the end of a file.  Unix keeps them and a write there fills the gap with
+ * zeros; AROS' C library extended the file on the seek already: sqlite, which seeks to 24 in an
+ * empty database to read its change counter, then found 24 zero bytes instead of an empty file
+ * and set the database aside as corrupt.  So the position is kept here and the stream stays at
+ * the end until a write. */
+static off_t f_size(qrx_mos_file_t *f)
+{
+    struct stat st;
+    fflush(f->fp);
+    return fstat(fileno(f->fp), &st) == 0 ? st.st_size : (off_t)-1;
+}
+
+static off_t f_pos(qrx_mos_file_t *f)
+{
+    return f->past_set ? (off_t)f->past : ftello(f->fp);
+}
+
+static int f_fill(qrx_mos_file_t *f)
+{
+    static const char zero[4096];
+    off_t size;
+    if (!f->past_set)
+        return 1;
+    f->past_set = 0;
+    size = f_size(f);
+    if (size < 0 || fseeko(f->fp, 0, SEEK_END) != 0)
+        return 0;
+    while (size < (off_t)f->past) {
+        size_t k = (size_t)((off_t)f->past - size > (off_t)sizeof(zero) ? (off_t)sizeof(zero)
+                                                                         : (off_t)f->past - size);
+        if (fwrite(zero, 1, k, f->fp) != k)
+            return 0;
+        size += (off_t)k;
+    }
+    return 1;
+}
+
+/* whence as fseeko's; the old position in *old; 0 or -1 */
+static int f_seek(qrx_mos_file_t *f, int64_t pos, int whence, off_t *old)
+{
+    off_t o = f_pos(f), target, size;
+    if (o < 0)
+        return -1;
+    *old = o;
+    if (whence == SEEK_END) {
+        size = f_size(f);
+        if (size < 0)
+            return -1;
+        target = size + (off_t)pos;
+    } else
+        target = (whence == SEEK_CUR ? o : 0) + (off_t)pos;
+    if (target < 0)
+        return -1;
+    if (!f->past_set && target <= o) {      /* backwards: inside the file */
+        f->past_set = 0;
+        return fseeko(f->fp, target, SEEK_SET);
+    }
+    size = f_size(f);
+    if (size < 0)
+        return -1;
+    if (target > size) {
+        if (fseeko(f->fp, 0, SEEK_END) != 0)
+            return -1;
+        f->past = (int64_t)target;
+        f->past_set = 1;
+        return 0;
+    }
+    f->past_set = 0;
+    return fseeko(f->fp, target, SEEK_SET);
 }
 
 static uint32_t d_read(qrx_mos_t *m)
@@ -774,6 +854,8 @@ static uint32_t d_read(qrx_mos_t *m)
             return got;
         }
     }
+    if (f->past_set)
+        return got;                     /* past the end */
     got += (uint32_t)fread(m->mem + buf + got, 1, len - got, f->fp);
     if (ferror(f->fp)) {
         clearerr(f->fp);
@@ -795,6 +877,8 @@ static uint32_t d_write(qrx_mos_t *m)
         if (pw != -2)
             return (uint32_t)pw;
     }
+    if (!f_fill(f))
+        return set_err(m, ERROR_DISK_FULL), (uint32_t)-1;
     n = (uint32_t)fwrite(m->mem + buf, 1, len, f->fp);
     if (f->is_std)
         fflush(f->fp);
@@ -820,9 +904,12 @@ static uint32_t d_seek(qrx_mos_t *m)
     if (!f || f->is_std)
         return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
     f->ungot = -1;
-    old = ftell(f->fp);
-    if (fseek(f->fp, pos, whence) != 0)
-        return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
+    {
+        off_t o;
+        if (f_seek(f, pos, whence, &o) != 0)
+            return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
+        old = (long)o;
+    }
     return (uint32_t)old;
 }
 
@@ -972,6 +1059,7 @@ static uint32_t d_examine(qrx_mos_t *m)
     const char *nm;
     if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    fflush(NULL);   /* files open for writing: their size is up to date */
     if (stat(l->path, &st) != 0)
         return set_err(m, errno_to_dos(errno)), 0;
     nm = base_name(l->name);
@@ -1017,9 +1105,17 @@ static uint32_t d_examinefh(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
     struct stat st;
-    if (!f || fstat(fileno(f->fp), &st) != 0)
+    if (!f)
         return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
-    fill_fib(m, QRX_D(2), "", &st);
+    /* the size must include what still sits in the stdio buffer: sqlite
+     * checks a journal's size right after writing its header */
+    fflush(f->fp);
+    if (fstat(fileno(f->fp), &st) != 0)
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    /* the real name: libnix' fstat() makes st_ino from it, and sqlite
+     * tells its databases apart by st_dev/st_ino (an empty name made all
+     * of them one file, shared-locked by the other connections: BUSY) */
+    fill_fib(m, QRX_D(2), f->host ? base_name(f->host) : "", &st);
     return DOSTRUE;
 }
 
@@ -1127,15 +1223,14 @@ static uint32_t d_seek64(qrx_mos_t *m)
         return 0xFFFFFFFFu;
     }
     f->ungot = -1;
-    old = ftello(f->fp);
-    if (fseeko(f->fp, (off_t)pos, whence) != 0) {
+    if (f_seek(f, pos, whence, &old) != 0) {
         set_err(m, ERROR_SEEK_ERROR);
         QRX_R(4) = 0xFFFFFFFFu;
         return 0xFFFFFFFFu;
     }
     QRX_R(4) = (uint32_t)(uint64_t)old;
     if (m->trace)
-        qrx_mos_log(m, "Seek64(fh %08x fd %d, %lld, %d): old position %lld, now %lld", QRX_R(4), fileno(f->fp), (long long)pos, mode, (long long)old, (long long)ftello(f->fp));
+        qrx_mos_log(m, "Seek64(fh %08x fd %d, %lld, %d): old position %lld, now %lld", QRX_R(4), fileno(f->fp), (long long)pos, mode, (long long)old, (long long)f_pos(f));
     return (uint32_t)((uint64_t)old >> 32);
 }
 
@@ -1357,6 +1452,8 @@ static uint32_t d_fgetc(qrx_mos_t *m)
     }
     if (f->fp == stdin)
         fflush(stdout);
+    if (f->past_set)
+        return (uint32_t)-1;
     c = fgetc(f->fp);
     return c == EOF ? (uint32_t)-1 : (uint32_t)c;
 }
@@ -1364,7 +1461,7 @@ static uint32_t d_fgetc(qrx_mos_t *m)
 static uint32_t d_fputc(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
-    if (!f)
+    if (!f || !f_fill(f))
         return (uint32_t)-1;
     if (fputc((int)(QRX_D(2) & 0xFF), f->fp) == EOF)
         return (uint32_t)-1;
@@ -1392,6 +1489,8 @@ static uint32_t d_fread(qrx_mos_t *m)
         return 0;
     if (f->fp == stdin)
         fflush(stdout);
+    if (f->past_set)
+        return 0;
     return (uint32_t)fread(m->mem + buf, bs, n, f->fp);
 }
 
@@ -1401,6 +1500,8 @@ static uint32_t d_fwrite(qrx_mos_t *m)
     uint32_t buf = QRX_D(2), bs = QRX_D(3), n = QRX_D(4), r;
     uint64_t total = (uint64_t)bs * n;
     if (!f || !bs || total > 0xFFFFFFFFu || !qrx_mos_valid(m, buf, (uint32_t)total))
+        return 0;
+    if (!f_fill(f))
         return 0;
     r = (uint32_t)fwrite(m->mem + buf, bs, n, f->fp);
     if (f->is_std)
@@ -1425,7 +1526,7 @@ static uint32_t d_fputs(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
     uint32_t len = qrx_mos_strlen(m, QRX_D(2));
-    if (!f)
+    if (!f || !f_fill(f))
         return (uint32_t)-1;
     if (fwrite(m->mem + QRX_D(2), 1, len, f->fp) != len)
         return (uint32_t)-1;
@@ -1541,11 +1642,20 @@ static uint32_t d_namefromlock(qrx_mos_t *m)
     return DOSTRUE;
 }
 
+/* NameFromFH(fh D1, buffer D2, length D3): the name the file was opened
+ * by, made absolute (sqlite opens its journal by this name). */
 static uint32_t d_namefromfh(qrx_mos_t *m)
 {
-    (void)m;
-    set_err(m, ERROR_ACTION_NOT_KNOWN);
-    return 0;
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    uint32_t buf = QRX_D(2), len = QRX_D(3);
+    size_t n;
+    if (!f || !f->gname)
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    n = strlen(f->gname);
+    if (n + 1 > len)
+        return set_err(m, ERROR_LINE_TOO_LONG), 0;
+    qrx_mos_put(m, buf, f->gname, (uint32_t)n + 1u);
+    return DOSTRUE;
 }
 
 static uint32_t d_samelock(qrx_mos_t *m)
@@ -1568,7 +1678,7 @@ static uint32_t d_setfilesize(qrx_mos_t *m)
     if (mode < 0)
         base = 0;
     else if (mode == 0)
-        base = ftell(f->fp);
+        base = (long)f_pos(f);
     else {
         struct stat st;
         fstat(fileno(f->fp), &st);
@@ -1576,6 +1686,10 @@ static uint32_t d_setfilesize(qrx_mos_t *m)
     }
     if (ftruncate(fileno(f->fp), base + pos) != 0)
         return (uint32_t)-1;
+    if (f->past_set && f->past <= (int64_t)(base + pos)) {   /* inside the file now */
+        f->past_set = 0;
+        fseeko(f->fp, (off_t)f->past, SEEK_SET);
+    }
     return (uint32_t)(base + pos);
 }
 
@@ -1595,7 +1709,7 @@ static uint32_t d_setfilesize64(qrx_mos_t *m)
     if (mode < 0) {
         base = 0;
     } else if (mode == 0) {
-        base = ftello(f->fp);
+        base = f_pos(f);
     } else {
         struct stat st;
         fstat(fileno(f->fp), &st);
@@ -1605,6 +1719,10 @@ static uint32_t d_setfilesize64(qrx_mos_t *m)
         set_err(m, errno_to_dos(errno));
         QRX_R(4) = 0xFFFFFFFFu;
         return 0xFFFFFFFFu;
+    }
+    if (f->past_set && f->past <= (int64_t)(base + pos)) {   /* inside the file now */
+        f->past_set = 0;
+        fseeko(f->fp, (off_t)f->past, SEEK_SET);
     }
     QRX_R(4) = (uint32_t)(uint64_t)(base + pos);
     return (uint32_t)((uint64_t)(base + pos) >> 32);
@@ -1727,6 +1845,16 @@ static uint32_t d_getprompt(qrx_mos_t *m)
     return copy_out(m, "> ", QRX_D(1), QRX_D(2));
 }
 
+/* Record locks: like SFS and FFS, the host filesystem "does not know
+ * the action".  libnix' fcntl() then keeps the POSIX locks itself, which
+ * lets sqlite upgrade its SHARED lock to EXCLUSIVE; reporting success made
+ * libnix treat them as DOS locks and refuse the upgrade (errno 86). */
+static uint32_t d_norecords(qrx_mos_t *m)
+{
+    set_err(m, ERROR_ACTION_NOT_KNOWN);
+    return 0;
+}
+
 static uint32_t d_setstub(qrx_mos_t *m)
 {
     (void)m;
@@ -1825,6 +1953,8 @@ static uint32_t d_getvar(qrx_mos_t *m)
     qrx_mos_str(m, QRX_D(1), name, sizeof(name));
     snprintf(key, sizeof(key), "QRXMOS_%s", name);
     v = getenv(key);
+    if (m->trace)
+        qrx_mos_log(m, "GetVar(\"%s\") -> %s", name, v ? v : "(unset)");
     if (!v) {
         set_err(m, ERROR_OBJECT_NOT_FOUND);
         return (uint32_t)-1;
@@ -2473,14 +2603,15 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -450, "ChangeMode", d_setstub, 0 },   /* shared/exclusive: no locking here */
     /* record locks: one program owns its files here, so every lock
      * is granted at once */
-    { -270, "LockRecord", d_setstub, 0 },
-    { -276, "LockRecords", d_setstub, 0 },
-    { -282, "UnLockRecord", d_setstub, 0 },
-    { -288, "UnLockRecords", d_setstub, 0 },
-    { -1080, "LockRecord64", d_setstub, 1 },
-    { -1086, "LockRecords64", d_setstub, 1 },
-    { -1092, "UnLockRecord64", d_setstub, 1 },
-    { -1098, "UnLockRecords64", d_setstub, 1 },
+    { -996, "SetOwner", d_setstub, 0 },
+    { -270, "LockRecord", d_norecords, 0 },
+    { -276, "LockRecords", d_norecords, 0 },
+    { -282, "UnLockRecord", d_norecords, 0 },
+    { -288, "UnLockRecords", d_norecords, 0 },
+    { -1080, "LockRecord64", d_norecords, 1 },
+    { -1086, "LockRecords64", d_norecords, 1 },
+    { -1092, "UnLockRecord64", d_norecords, 1 },
+    { -1098, "UnLockRecords64", d_norecords, 1 },
     { -432, "ExAll", d_exall, 0 },
     { -990, "ExAllEnd", d_exallend, 0 },
     /* SystemV entries (the vector's address word 2 bytes further down) */
