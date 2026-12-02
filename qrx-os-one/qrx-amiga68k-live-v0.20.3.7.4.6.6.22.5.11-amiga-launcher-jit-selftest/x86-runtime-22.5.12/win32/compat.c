@@ -1224,6 +1224,39 @@ FN(c_WritePrivateProfileSectionA) {
     return 1;
 }
 /* DirectX is built in: the setup a game ships finds it installed. */
+/* Threads share the one address space: marshaling an interface to another thread passes the
+   pointer in a small IUnknown that stands for the stream */
+FN(ms_QI) { if (a[2]) WR32(a[2], a[0]); return 0; }
+FN(ms_AddRef) { UNUSED; return 1; }
+FN(ms_Release) { UNUSED; return 0; }
+FN(c_CoMarshalInterThreadInterfaceInStream) {                  /* (riid, IUnknown *, IStream **) */
+    static uint32_t vt;
+    uint32_t o, out = qw_alloc(w, 4), hr;
+    if (!a[2] || !a[1]) return 0x80070057u;
+    if (!vt) {
+        vt = qw_alloc(w, 12);
+        WR32(vt, qw_thunk(w, "ole32", "QrxMarshalStream::QueryInterface"));
+        WR32(vt + 4, qw_thunk(w, "ole32", "QrxMarshalStream::AddRef"));
+        WR32(vt + 8, qw_thunk(w, "ole32", "QrxMarshalStream::Release"));
+    }
+    WR32(out, 0);
+    hr = qw_call(w, RD32(RD32(a[1])), 3, a[1], a[0], out, 0);     /* QueryInterface: holds a reference */
+    if (hr) { qw_free(w, out); WR32(a[2], 0); return hr; }
+    o = qw_alloc(w, 8);
+    WR32(o, vt); WR32(o + 4, RD32(out));
+    qw_free(w, out);
+    WR32(a[2], o);
+    return 0;
+}
+FN(c_CoGetInterfaceAndReleaseStream) {                         /* (IStream *, riid, void **) */
+    uint32_t p, hr;
+    if (!a[0] || !a[2]) return 0x80070057u;
+    p = RD32(a[0] + 4);
+    hr = qw_call(w, RD32(RD32(p)), 3, p, a[1], a[2], 0);
+    qw_call(w, RD32(RD32(p) + 8), 1, p, 0, 0, 0);               /* the reference of the stream */
+    qw_free(w, a[0]);
+    return hr;
+}
 FN(c_classna) { (void)a; return 0x80040111u; }
 FN(c_DirectXSetupGetVersion) { if (a[0]) WR32(a[0], 0x00040009u); if (a[1]) WR32(a[1], 904u); return 1; }
 FN(c_VerLanguageNameA) { return wr_str(w, a[1], a[2], "English (United States)"); }
@@ -1985,7 +2018,12 @@ FN(tl_QI) { if (a[2]) WR32(a[2], a[0]); return 0; }
 FN(tl_AddRef) { UNUSED; return 1; }
 FN(tl_Release) { UNUSED; return 0; }
 FN(tl_zero) { UNUSED; return 0; }
-FN(tl_notimpl) { UNUSED; return 0x80004001u; }                /* E_NOTIMPL */
+extern uint32_t qw_cur_thunk;
+FN(tl_notimpl) {                                               /* E_NOTIMPL */
+    (void)a;
+    qw_log(w, "%s: not implemented", qw_cur_thunk < w->nthunk ? w->thunk_name[qw_cur_thunk] : "ITypeLib");
+    return 0x80004001u;
+}
 FN(tl_GetLibAttr) {                                            /* TLIBATTR: guid, lcid, syskind, versions, flags */
     uint32_t m = qw_alloc(w, 32), i;
     for (i = 0; i < 32; i += 4) WR32(m + i, 0);
@@ -2014,6 +2052,7 @@ FN(ole_LoadTypeLib) {                                          /* (file, ITypeLi
 }
 FN(ole_RegisterTypeLib) { UNUSED; return 0; }
 static int guid_text(qwin *w, uint32_t g, char t[40]);
+int qw_com_typelib(qwin *w, uint32_t guid_p, const char *host, uint32_t pptlib);
 /* A registered library: the same ITypeLib that knows nothing (IS6's IKernel asks for its own,
    which its -RegServer registered) */
 FN(ole_LoadRegTypeLib) {
@@ -2022,6 +2061,7 @@ FN(ole_LoadRegTypeLib) {
     guid_text(w, a[0], g);
     qw_log(w, "LoadRegTypeLib(%s %u.%u)", g, a[1], a[2]);
     if (!a[4]) return 0x80070057u;
+    if (qw_com_typelib(w, a[0], NULL, a[4])) return 0;
     return ole_LoadTypeLib(w, b);
 }
 FN(ole_SysAllocString) {
@@ -2083,17 +2123,38 @@ FN(ole_VariantChangeType) {
     uint32_t dst = a[0], src = a[1], vt = a[3] & 0xFFFu, tmp[4], i;
     int ok;
     double d;
-    if (a[2] == 0x12345678u) vt = a[4] & 0xFFFu;               /* never: VariantChangeTypeEx goes below */
-    if ((x86_rd16(C, src) & 0xFFFu) == vt) {
+    uint16_t svt = x86_rd16(C, src);
+    if (svt & 0x4000) {                                         /* VT_BYREF: the value it points at */
+        uint32_t t = qw_alloc(w, 16), p = RD32(src + 8), r, b2[4];
+        uint16_t base = (uint16_t)(svt & 0xFFFu);
+        WR32(t, base); WR32(t + 4, 0); WR32(t + 12, 0);
+        if (base == 12) { for (i = 0; i < 16; i += 4) WR32(t + i, RD32(p + i)); }
+        else { WR32(t + 8, RD32(p)); if (base == 5 || base == 7 || base == 6 || base == 20 || base == 21) WR32(t + 12, RD32(p + 4)); }
+        b2[0] = dst; b2[1] = t; b2[2] = a[2]; b2[3] = a[3];
+        r = ole_VariantChangeType(w, b2);
+        qw_free(w, t);
+        return r;
+    }
+    if ((svt & 0xFFFu) == vt) {
         if (dst != src) { uint32_t b[2] = { dst, src }; return ole_VariantCopy(w, b); }
         return 0;
+    }
+    if ((vt == 9 || vt == 13) && ((svt & 0xFFFu) == 9 || (svt & 0xFFFu) == 13 || (svt & 0xFFFu) == 0)) {   /* objects: QueryInterface */
+        static const uint8_t iu[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46 };
+        uint32_t o = (svt & 0xFFFu) ? RD32(src + 8) : 0, iid = qw_alloc(w, 16), out = qw_alloc(w, 4), hr = 0;
+        for (i = 0; i < 16; i++) x86_wr8(C, iid + i, i == 1 && vt == 9 ? 4 : i == 2 && vt == 9 ? 2 : iu[i]);
+        WR32(out, 0);
+        if (o) hr = qw_call(w, RD32(RD32(o)), 3, o, iid, out, 0);
+        if (!hr) { WR32(dst, vt); WR32(dst + 4, 0); WR32(dst + 8, RD32(out)); WR32(dst + 12, 0); }
+        qw_free(w, iid); qw_free(w, out);
+        return hr ? 0x80020005u : 0;
     }
     if (vt == 8) {                                              /* to a string */
         char t[64];
         int n;
         uint32_t s;
         d = var_num(w, src, &ok);
-        if (!ok) return 0x80020005u;
+        if (!ok) { qw_log(w, "VariantChangeType %u -> string: not supported", svt); return 0x80020005u; }
         if ((x86_rd16(C, src) & 0xFFFu) == 11) n = snprintf(t, sizeof(t), "%s", d ? "True" : "False");
         else n = snprintf(t, sizeof(t), "%.15g", d);
         s = bstr_new(w, 0, (uint32_t)n);
@@ -2103,7 +2164,7 @@ FN(ole_VariantChangeType) {
         return 0;
     }
     d = var_num(w, src, &ok);
-    if (!ok) return 0x80020005u;                                /* DISP_E_TYPEMISMATCH */
+    if (!ok) { qw_log(w, "VariantChangeType %u -> %u: not supported", svt, vt); return 0x80020005u; }   /* DISP_E_TYPEMISMATCH */
     tmp[0] = vt; tmp[1] = 0; tmp[2] = 0; tmp[3] = 0;
     switch (vt) {
     case 0: break;
@@ -2112,7 +2173,7 @@ FN(ole_VariantChangeType) {
     case 11: tmp[2] = d != 0 ? 0xFFFFu : 0; break;
     case 4: { float f = (float)d; memcpy(&tmp[2], &f, 4); break; }
     case 5: case 7: { uint64_t u; memcpy(&u, &d, 8); tmp[2] = (uint32_t)u; tmp[3] = (uint32_t)(u >> 32); break; }
-    default: return 0x80020005u;
+    default: qw_log(w, "VariantChangeType %u -> %u: not supported", svt, vt); return 0x80020005u;
     }
     if (dst == src) { uint32_t b[1] = { dst }; ole_VariantClear(w, b); }
     for (i = 0; i < 4; i++) WR32(dst + i * 4, tmp[i]);
@@ -3082,7 +3143,9 @@ const qhle qw_compat[] = {
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
+    { "ole32", "CoGetInterfaceAndReleaseStream", 3, c_CoGetInterfaceAndReleaseStream }, { "ole32", "QrxMarshalStream::QueryInterface", 3, ms_QI },
+    { "ole32", "QrxMarshalStream::AddRef", 1, ms_AddRef }, { "ole32", "QrxMarshalStream::Release", 1, ms_Release }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
     { "user32", "SetMessageQueue", 1, c_ok1 }, { "user32", "GetKeyboardLayoutList", 2, c_GetKeyboardLayoutList },
     { "kernel32", "OpenMutexA", 3, c_OpenEventA },
     { "kernel32", "OpenEventA", 3, c_OpenEventA }, { "msacm32", "acmFormatSuggest", 5, c_acmNoDriver },
