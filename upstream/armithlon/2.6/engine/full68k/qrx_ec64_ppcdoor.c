@@ -10,6 +10,7 @@
 #include "qrx_ppc.h"
 #include "qrx_ppc_door.h"
 #include "qrx_ppc_a64.h"
+#include "qrx_mos_fast.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -19,7 +20,7 @@
 static inline uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
 static inline void wr32(uint8_t *p, uint32_t x) { uint32_t v = __builtin_bswap32(x); memcpy(p, &v, 4); }
 
-static _Atomic uint64_t door_calls, door_insns, jit_calls;
+static _Atomic uint64_t door_calls, door_insns, jit_calls, fast_calls;
 /* the AArch64 JIT (qrx_ppc_a64.c): one translation cache, used by one core at a time (the others
  * interpret meanwhile); QRX_EC64_PPCJIT=0 turns it off */
 static pthread_mutex_t jit_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -98,17 +99,45 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
             pthread_mutex_unlock(&jit_lock);
         }
     }
+    /* QRXMorphOS' simple exec calls are answered here and the code runs on (qrx_mos_fast.h) */
+    qrx_mos_fast_t fc;
+    int fast = rd32(q + QRX_PPCD_HLE) == QRX_MOS_FAST_MAGIC;
+    uint32_t max = rd32(q + QRX_PPCD_MAX), done = 0;
+    if (fast) {
+        fc.execbase = rd32(q + QRX_PPCD_EXECBASE);
+        fc.emul = rd32(q + QRX_PPCD_EMUL);
+        fc.process = rd32(q + QRX_PPCD_PROCESS);
+        fc.forbid = rd32(q + QRX_PPCD_FORBID);
+        fc.semwait = rd32(q + QRX_PPCD_SEMWAIT);
+        fc.calls = 0;
+    }
     if (jit_state > 0 && pthread_mutex_trylock(&jit_lock) == 0) {
         uint32_t gen = rd32(q + QRX_PPCD_FLUSH);
         if (gen != jit_gen) {
             qrx_a64_flush(jit);             /* the guest loaded code */
             jit_gen = gen;
         }
-        st = qrx_ppc_run_a64(&p, jit, rd32(q + QRX_PPCD_MAX));
+        for (;;) {
+            st = qrx_ppc_run_a64(&p, jit, max - done);
+            done += p.insns;
+            if (!fast || st != QRX_PPC_FAULT || done >= max || !qrx_mos_fast_call(&p, &fc))
+                break;
+        }
         pthread_mutex_unlock(&jit_lock);
         atomic_fetch_add(&jit_calls, 1);
     } else {
-        st = qrx_ppc_run(&p, rd32(q + QRX_PPCD_MAX));
+        for (;;) {
+            st = qrx_ppc_run(&p, max - done);
+            done += p.insns;
+            if (!fast || st != QRX_PPC_FAULT || done >= max || !qrx_mos_fast_call(&p, &fc))
+                break;
+        }
+    }
+    p.insns = done;
+    if (fast) {
+        wr32(q + QRX_PPCD_FORBID, fc.forbid);
+        wr32(q + QRX_PPCD_FASTN, fc.calls);
+        atomic_fetch_add(&fast_calls, fc.calls);
     }
 
     for (i = 0; i < 32; i++) {
@@ -139,9 +168,10 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
 void qrx_ec64_ppcdoor_report(void)
 {
     if (door_calls) {
-        fprintf(stderr, "[EC64-PPC] runs=%llu ppc=%llu, %llu of the runs with the JIT%s\n",
+        fprintf(stderr, "[EC64-PPC] runs=%llu ppc=%llu, %llu of the runs with the JIT%s; %llu library calls "
+                        "answered on the host\n",
                 (unsigned long long)door_calls, (unsigned long long)door_insns, (unsigned long long)jit_calls,
-                jit_state > 0 ? "" : " (host interpreter)");
+                jit_state > 0 ? "" : " (host interpreter)", (unsigned long long)fast_calls);
         if (jit) {
             qrx_a64_stats_t s;
             qrx_a64_stats(jit, &s);
