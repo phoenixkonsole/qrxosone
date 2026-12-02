@@ -126,6 +126,8 @@ mkdir -p bin/native-m68k64/AROS/Development/lib
 cp "$TC/lib/generic/libclang_rt.builtins-m68k64.a" bin/native-m68k64/AROS/Development/lib/
 mk kernel-battclock-native-m68k64-qrx kernel-battclock-quick
 mk workbench-libs-uuid-quick workbench-libs-iffparse-quick workbench-libs-locale-quick
+# clipboard.device (DEVS:): Clip, iffparse's OpenClipboard(), Zune's cut and paste
+mk workbench-devs-clipboard-quick
 mk workbench-c-quick workbench-c-sh-quick workbench-c-private-quick
 # 4. the screen: graphics, Intuition and the board's framebuffer driver
 mk kernel-oop kernel-graphics kernel-intuition kernel-hidd kernel-hidd-gfx kernel-layers kernel-keymap

@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -112,7 +113,8 @@ static void va_direct(qa_ctx *q, varg *v, int fixed)
 {
     memset(v, 0, sizeof(*v));
     v->q = q;
-    if (q->is64) { v->gp = fixed; v->fp = 0; v->stack = q->c64.r[X64_RSP] + 8 + (fixed > 6 ? 8 * (uint64_t)(fixed - 6) : 0); }
+    if (q->arm) { v->gp = fixed; v->fp = 0; v->stack = q->ca.sp + (fixed > 8 ? 8 * (uint64_t)(fixed - 8) : 0); }
+    else if (q->is64) { v->gp = fixed; v->fp = 0; v->stack = q->c64.r[X64_RSP] + 8 + (fixed > 6 ? 8 * (uint64_t)(fixed - 6) : 0); }
     else v->stack = q->c32.r[X86_ESP] + 4 + 4 * (uint64_t)fixed;
 }
 static void va_list_at(qa_ctx *q, varg *v, uint64_t va)
@@ -128,6 +130,19 @@ static uint64_t va_int(varg *v)
     qa_ctx *q = v->q;
     uint64_t r;
     if (!q->is64) { r = qa_rd32(q, v->stack); v->stack += 4; return r; }
+    if (q->arm) {   /* AAPCS64 va_list: __stack 0, __gr_top 8, __vr_top 16, __gr_offs 24, __vr_offs 28 */
+        if (v->list) {
+            int32_t go = (int32_t)qa_rd32(q, v->va + 24);
+            if (go < 0) { r = qa_rd64(q, qa_rd64(q, v->va + 8) + (uint64_t)(int64_t)go); qa_wr32(q, v->va + 24, (uint32_t)(go + 8)); return r; }
+            r = qa_rd64(q, qa_rd64(q, v->va));
+            qa_wr64(q, v->va, qa_rd64(q, v->va) + 8);
+            return r;
+        }
+        if (v->gp < 8) return q->ca.x[v->gp++];
+        r = qa_rd64(q, v->stack);
+        v->stack += 8;
+        return r;
+    }
     if (v->list) {
         uint32_t gpo = qa_rd32(q, v->va);
         if (gpo < 48) { r = qa_rd64(q, qa_rd64(q, v->va + 16) + gpo); qa_wr32(q, v->va, gpo + 8); return r; }
@@ -151,7 +166,14 @@ static double va_double(varg *v)
     uint64_t b;
     double d;
     if (!q->is64) { b = qa_rd64(q, v->stack); v->stack += 8; }
-    else if (v->list) {
+    else if (q->arm) {
+        if (v->list) {
+            int32_t vo = (int32_t)qa_rd32(q, v->va + 28);
+            if (vo < 0) { b = qa_rd64(q, qa_rd64(q, v->va + 16) + (uint64_t)(int64_t)vo); qa_wr32(q, v->va + 28, (uint32_t)(vo + 16)); }
+            else { b = qa_rd64(q, qa_rd64(q, v->va)); qa_wr64(q, v->va, qa_rd64(q, v->va) + 8); }
+        } else if (v->fp < 8) b = q->ca.vr[v->fp++].d[0];
+        else { b = qa_rd64(q, v->stack); v->stack += 8; }
+    } else if (v->list) {
         uint32_t fpo = qa_rd32(q, v->va + 4);
         if (fpo < 176) { b = qa_rd64(q, qa_rd64(q, v->va + 16) + fpo); qa_wr32(q, v->va + 4, fpo + 16); }
         else { b = qa_rd64(q, qa_rd64(q, v->va + 8)); qa_wr64(q, v->va + 8, qa_rd64(q, v->va + 8) + 8); }
@@ -357,6 +379,14 @@ static uint64_t c_rename(qa_ctx *q)
     return (uint64_t)(int64_t)r;
 }
 static uint64_t c_setvbuf(qa_ctx *q) { (void)q; return 0; }
+static uint64_t c_mkdir(qa_ctx *q)
+{
+    char *n = gstr(q, A(0)), h[QA_PATH * 2];
+    int r = n && qa_host_path(q, n, h, sizeof(h)) ? mkdir(h, 0755) : -1;
+    if (r) set_errno(q, errno);
+    free(n);
+    return (uint64_t)(int64_t)r;
+}
 
 /* -------------------------------------------------------------- memory */
 static uint64_t c_malloc(qa_ctx *q) { uint64_t n = q->is64 ? A(0) : (uint32_t)A(0); return qa_alloc(q, n ? n : 1, 0); }
@@ -563,7 +593,13 @@ static uint64_t c_qsort(qa_ctx *q)
 static uint64_t c_setjmp(qa_ctx *q)
 {
     uint64_t b = A(0);
-    if (q->is64) {
+    if (q->arm) {   /* x19-x30, sp, d8-d15 */
+        a64cpu *c = &q->ca;
+        int i;
+        for (i = 0; i < 12; i++) qa_wr64(q, b + 8 * (uint64_t)i, c->x[19 + i]);
+        qa_wr64(q, b + 96, c->sp);
+        for (i = 0; i < 8; i++) qa_wr64(q, b + 104 + 8 * (uint64_t)i, c->vr[8 + i].d[0]);
+    } else if (q->is64) {
         x64cpu *c = &q->c64;
         static const int regs[6] = { X64_RBX, X64_RBP, X64_R12, X64_R13, X64_R14, X64_R15 };
         int i;
@@ -580,7 +616,13 @@ static uint64_t c_setjmp(qa_ctx *q)
 static uint64_t c_longjmp(qa_ctx *q)
 {
     uint64_t b = A(0), val = (uint32_t)A(1) ? (uint32_t)A(1) : 1;
-    if (q->is64) {
+    if (q->arm) {   /* back to the saved lr (the stub's ret), x0 = val */
+        a64cpu *c = &q->ca;
+        int i;
+        for (i = 0; i < 12; i++) c->x[19 + i] = qa_rd64(q, b + 8 * (uint64_t)i);
+        c->sp = qa_rd64(q, b + 96);
+        for (i = 0; i < 8; i++) { c->vr[8 + i].d[0] = qa_rd64(q, b + 104 + 8 * (uint64_t)i); c->vr[8 + i].d[1] = 0; }
+    } else if (q->is64) {
         x64cpu *c = &q->c64;
         static const int regs[6] = { X64_RBX, X64_RBP, X64_R12, X64_R13, X64_R14, X64_R15 };
         int i;
@@ -622,6 +664,8 @@ void qa_crt_exit(qa_ctx *q)
 static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__progonly_program_startup", c_program_startup }, { "__progonly_program_end", c_zero },
     { "__progonly_nixmain", c_nixmain }, { "__progonly_allow_shareable", c_zero },
+    { "__stdc_program_startup", c_program_startup }, { "__stdc_program_end", c_zero },   /* AArch64 stdc */
+    { "__stdc_threaderrnoptr", c_errno }, { "unlink", c_remove }, { "mkdir", c_mkdir },
     { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
     { "__stdio_getstdin", c_getstdin }, { "__stdio_getstdout", c_getstdout }, { "__stdio_getstderr", c_getstderr },
     { "__stdc_geterrnoptr", c_errno }, { "__posixc_geterrnoptr", c_errno }, { "__stdc_get_errno_ptr", c_errno },
@@ -655,9 +699,55 @@ static crtlib_t libs[] = {
     { "posixc.library", aros86_vec_posixc_library, AROS86_NVEC_posixc_library },
 };
 
-const qa_libdef *qa_crt_libdef(const char *name)
+/* AArch64: the library as the program's own stubs number it (qa_load read them) */
+static const qa_libdef *arm_libdef(qa_ctx *q, const char *name)
+{
+    uint32_t i, k, j, n = 0, maxv = 0, slot;
+    qa_func *f;
+    qa_vecname *nm;
+    for (slot = 0; slot < 6 && q->armdef[slot].name; slot++)
+        if (!strcmp(q->armdef[slot].name, name)) return &q->armdef[slot];
+    if (slot == 6) return NULL;
+    for (i = 0, k = 0; i < q->narmstub; i++) if (!strcmp(q->armstub[i].lib, name)) k++;
+    if (!k) return NULL;
+    f = (qa_func *)calloc(k, sizeof(*f));
+    nm = (qa_vecname *)calloc(k, sizeof(*nm));
+    if (!f || !nm) { free(f); free(nm); return NULL; }
+    for (i = 0, k = 0; i < q->narmstub; i++) {
+        const qa_armstub *t = &q->armstub[i];
+        if (strcmp(t->lib, name)) continue;
+        nm[k++] = t->v;
+        if (t->v.vec > maxv) maxv = t->v.vec;
+        for (j = 0; j < sizeof(impl) / sizeof(impl[0]); j++)
+            if (!strcmp(impl[j].name, t->v.name)) {
+                f[n].lvo = (int16_t)(-6 * (int)t->v.vec);
+                f[n].name = t->v.name;
+                f[n].fn = impl[j].fn;
+                n++;
+                break;
+            }
+    }
+    for (i = 0; i < sizeof(libs) / sizeof(libs[0]); i++)
+        if (!strcmp(libs[i].name, name)) { q->armdef[slot].name = libs[i].name; break; }
+    if (!q->armdef[slot].name) { free(f); free(nm); return NULL; }
+    q->armfuncs[slot] = f;
+    q->armdef[slot].version = 99;
+    q->armdef[slot].funcs = f;
+    q->armdef[slot].nfuncs = n;
+    q->armdef[slot].possize = 256;
+    q->armdef[slot].nvec = maxv + 1;
+    q->armdef[slot].names = nm;
+    q->armdef[slot].nnames = k;
+    return &q->armdef[slot];
+}
+
+const qa_libdef *qa_crt_libdef(qa_ctx *q, const char *name)
 {
     uint32_t i, k, j, n, maxv;
+    if (q->arm) {
+        const qa_libdef *d = arm_libdef(q, name);
+        if (d) return d;
+    }
     for (i = 0; i < sizeof(libs) / sizeof(libs[0]); i++) {
         crtlib_t *l = &libs[i];
         if (strcmp(l->name, name)) continue;

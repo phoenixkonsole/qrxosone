@@ -232,6 +232,8 @@ static uint64_t e_waitport(qa_ctx *q)
     return 0;
 }
 static uint64_t e_findport(qa_ctx *q) { (void)q; return 0; }
+/* public ports: the program's own, nobody else looks for them here (FindPort finds none) */
+static uint64_t e_addport(qa_ctx *q) { qa_newlist(q, A(0) + L->MsgPort_mp_MsgList); return 0; }
 
 /* ---------------------------------------------------------------- RawDoFmt */
 static uint64_t e_rawdofmt(qa_ctx *q)
@@ -260,7 +262,7 @@ static uint64_t e_attemptsemaphore(qa_ctx *q) { (void)q; return 1; }
 
 static uint64_t e_cacheclear(qa_ctx *q)
 {
-    if (q->is64) x64_tlb_flush(&q->c64);
+    if (q->is64 && !q->arm) x64_tlb_flush(&q->c64);
     return 0;
 }
 
@@ -274,7 +276,9 @@ const qa_func exec_funcs[] = {
     { -330, "AllocSignal", e_allocsignal }, { -336, "FreeSignal", e_freesignal },
     { -366, "PutMsg", e_putmsg }, { -372, "GetMsg", e_getmsg }, { -378, "ReplyMsg", e_replymsg },
     { -384, "WaitPort", e_waitport }, { -390, "FindPort", e_findport },
+    { -354, "AddPort", e_addport }, { -360, "RemPort", e_zero },
     { -408, "OldOpenLibrary", e_oldopenlibrary }, { -414, "CloseLibrary", e_zero },
+    { -498, "OpenResource", e_zero },      /* no resources (task.resource: the startup goes on without) */
     { -522, "RawDoFmt", e_rawdofmt }, { -534, "TypeOfMem", e_typeofmem },
     { -552, "OpenLibrary", e_openlibrary }, { -558, "InitSemaphore", e_initsemaphore },
     { -564, "ObtainSemaphore", e_zero }, { -570, "ReleaseSemaphore", e_zero },

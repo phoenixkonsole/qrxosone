@@ -65,6 +65,22 @@ The application keeps its resource fork in the Basilisk II layout next to it (`.
 or as AppleDouble (`%NAME`); the scripts in `macapps/` make that layout on the Linux side. Diagnostics go to stdout (stderr is joined to it), so
 `Run >SYS:T/ex.log C:Executor ...` keeps them. `QRXBT anchor` in that log is for `ec64prof.py`/`ec64offcpu.py`.
 
+## PowerPC libraries, clipboard, archives
+
+- `src-extra/qrx_ppclibs.cpp`: PowerPC entries Executor lacks (MathLib, the simple StdCLib incl. setjmp/longjmp,
+  InterfaceLib gaps, Display Manager on the main device, wide maths); registered from `traps::init()`.
+- Clipboard: `putScrap`/`getScrap` of the front end use `clipboard.device` (needs the device and `CLIPS:`,
+  built since 2026-12-02 by `tools/armithlon/aros-qrx/build-linux.sh`).
+- Archives: `QRXUnSit ARCHIVE DEST MAC` (tools/armithlon/diskimage) writes the Basilisk layout Executor starts
+  from; HFS images go to Executor through `MacVolumes`.
+- Next: QRXPPC (interpreter, later JIT) as Executor's PowerPC core instead of PowerCore; the interface is small
+  (registers, `memoryBases[4]`, `sc` callback, interrupts), QRXPPC needs a 4-region address map for it.
+  Agreed with the QRXMorphOS session (2026-12-02): the flat case stays the first, predicted branch of the
+  accessors (measure interpreter speed before/after); the JITs (`qrx_ppc_x64.h`, `qrx_ppc_a64.c`) and the
+  board door (service 18, one flat region, `QRX_PPCD_SIZE` 728) fall back to the interpreter while the map is
+  on, until they learn it; `p->access`/`access_floor` keep their meaning with the map off; run test_mos.sh,
+  test_os3.sh, test_chain.c (with and without `QRX_PPC_CHAIN=1`) and test_a64.c before pushing.
+
 ## Findings on the way
 
 - AROS: `Setenv` fails without `ENV:`; `If NOT EXISTS ENV:` blocks the Startup-Sequence on a requester.

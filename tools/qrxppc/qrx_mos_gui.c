@@ -90,7 +90,7 @@ const char *qrx_mos_pubscreen_name(const char *name)
 /* ------------------------------------------------------------- registry */
 
 enum { K_WIN = 1, K_SCR, K_FONT, K_CM, K_BM, K_DRI, K_MENU, K_ITEM, K_VI, K_GAD, K_RP, K_LOCK,
-       K_REG, K_LAYER, K_LI };
+       K_REG, K_LAYER, K_LI, K_SB };
 
 /* host memory that lives as long as one registry entry (labels, lists) */
 struct keep {
@@ -763,6 +763,11 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
             FreeScreenDrawInfo(NULL, (struct DrawInfo *)o->host);
         else if (o->kind == K_BM && (o->flags & OF_OWN))
             FreeBitMap((struct BitMap *)o->host);
+        else if (o->kind == K_SB) {
+            gobj_t *sc = find_guest(m, K_SCR, o->a);
+            if (sc)
+                FreeScreenBuffer((struct Screen *)sc->host, (struct ScreenBuffer *)o->host);
+        }
     }
     for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
@@ -3087,6 +3092,73 @@ static uint32_t i_closescreen(qrx_mos_t *m)
     return 1;
 }
 
+/* Double buffering (minigl/Wazp3D, games): AllocScreenBuffer(sc A0, bm A1, flags D0) gives a guest
+ * struct ScreenBuffer (sb_BitMap at 0, sb_DBufInfo at 4) for a native one; its bitmap is a token
+ * of the native bitmap, its DBufInfo (dbi_SafeMessage at 8, dbi_DispMessage at 40) guest memory:
+ * ChangeScreenBuffer shows the native buffer and hands both messages back to the ports the
+ * program put in them, at once (the native change has happened by then). */
+static uint32_t i_allocscreenbuffer(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    struct BitMap *bm = QRX_A(1) ? host_bm(m, QRX_A(1)) : NULL;
+    struct ScreenBuffer *sb;
+    uint32_t g, dbi, gbm;
+    gobj_t *o;
+    if (!s)
+        return 0;
+    sb = AllocScreenBuffer(s, bm, (ULONG)QRX_D(0));
+    if (!sb)
+        return 0;
+    g = qrx_mos_alloc(m, 8, MEMF_CLEAR);
+    dbi = qrx_mos_alloc(m, 128, MEMF_CLEAR);
+    gbm = QRX_A(1) ? QRX_A(1) : token(m, K_BM, sb->sb_BitMap, 40);
+    if (!g || !dbi || !gbm || !(o = add_obj(m, K_SB, g, sb))) {
+        FreeScreenBuffer(s, sb);
+        if (g) qrx_mos_dealloc(m, g);
+        if (dbi) qrx_mos_dealloc(m, dbi);
+        return 0;
+    }
+    if (!QRX_A(1))
+        sync_bm(m, gbm, sb->sb_BitMap);
+    o->a = QRX_A(0);
+    o->b = dbi;
+    WR32(g, gbm);
+    WR32(g + 4, dbi);
+    return g;
+}
+
+static uint32_t i_freescreenbuffer(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    gobj_t *o = find_guest(m, K_SB, QRX_A(1));
+    if (!s || !o)
+        return 0;
+    FreeScreenBuffer(s, (struct ScreenBuffer *)o->host);
+    if (o->b)
+        qrx_mos_dealloc(m, o->b);
+    drop_obj(o);
+    qrx_mos_dealloc(m, QRX_A(1));
+    return 0;
+}
+
+static uint32_t i_changescreenbuffer(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    gobj_t *o = find_guest(m, K_SB, QRX_A(1));
+    ULONG ok;
+    uint32_t dbi, k;
+    if (!s || !o)
+        return 0;
+    ok = ChangeScreenBuffer(s, (struct ScreenBuffer *)o->host);
+    dbi = o->b;
+    for (k = 8; ok && dbi && k <= 40; k += 32) {
+        uint32_t port = RD32(dbi + k + 14);           /* mn_ReplyPort */
+        if (port && qrx_mos_valid(m, port, 34))
+            qrx_mos_put_msg(m, port, dbi + k);
+    }
+    return (uint32_t)ok;
+}
+
 static uint32_t i_screentofront(qrx_mos_t *m)
 {
     struct Screen *s = host_scr(m, QRX_A(0));
@@ -4090,6 +4162,9 @@ static uint32_t c_iscybermodeid(qrx_mos_t *m) { return (QRX_D(0) & 0xF0000000u) 
 #define i_openscreen i_fail
 #define i_openscreentaglist i_fail
 #define i_closescreen i_nop
+#define i_allocscreenbuffer i_fail
+#define i_freescreenbuffer i_nop
+#define i_changescreenbuffer i_nop
 #define i_screentofront i_nop
 #define i_screentoback i_nop
 #define i_pubscreenstatus i_nop
@@ -4249,6 +4324,46 @@ static uint32_t g_bestmodeida(qrx_mos_t *m)
 #endif
 }
 
+/* InitTmpRas(A0 tmpras, A1 buffer, D0 size): the guest's TmpRas; Flood brings its own on the host */
+static uint32_t g_inittmpras(qrx_mos_t *m)
+{
+    uint32_t t = QRX_A(0);
+    if (t && qrx_mos_valid(m, t, 8)) {
+        qrx_mos_wr32(m, t, QRX_A(1));
+        qrx_mos_wr32(m, t + 4, QRX_D(0));
+    }
+    return t;
+}
+
+/* Flood(A1 rp, D2 mode, D0 x, D1 y): on the native RastPort, with a TmpRas the size of its bitmap */
+static uint32_t g_flood(qrx_mos_t *m)
+{
+#if QRX_MOS_HAVE_GUI
+    RP_OR_RET(rp);
+    {
+        struct TmpRas tr, *old = rp->TmpRas;
+        ULONG w = rp->BitMap ? GetBitMapAttr(rp->BitMap, BMA_WIDTH) : 0;
+        ULONG h = rp->BitMap ? GetBitMapAttr(rp->BitMap, BMA_HEIGHT) : 0;
+        ULONG sz = RASSIZE(w, h);
+        PLANEPTR buf = sz ? AllocVec(sz, MEMF_CHIP | MEMF_CLEAR) : NULL;
+        BOOL r = FALSE;
+        if (!buf)
+            return 0;
+        InitTmpRas(&tr, buf, sz);
+        rp->TmpRas = &tr;
+        r = Flood(rp, QRX_D(2), (WORD)QRX_D(0), (WORD)QRX_D(1));
+        rp->TmpRas = old;
+        FreeVec(buf);
+        return r;
+    }
+#else
+    (void)m;
+    return 0;
+#endif
+}
+
+/* OwnBlitter/DisownBlitter: no shared blitter to arbitrate */
+
 /* AttemptLockLayerRom(A5 layer): layers are not shared with another task here, always TRUE */
 static uint32_t g_attemptlocklayerrom(qrx_mos_t *m)
 {
@@ -4276,7 +4391,18 @@ static uint32_t i_nextobject(qrx_mos_t *m)
     return node + 12;
 }
 
+/* ViewPortAddress(A0 window): Window.WScreen (46) + Screen.ViewPort (44) */
+static uint32_t i_viewportaddress(qrx_mos_t *m)
+{
+    uint32_t w = QRX_A(0), s;
+    if (!w || !qrx_mos_valid(m, w + 46, 4))
+        return 0;
+    s = qrx_mos_rd32(m, w + 46);
+    return s ? s + 44 : 0;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
+    { -300, "ViewPortAddress", i_viewportaddress, 0 },
     { -66, "CloseScreen", i_closescreen, 0 },
     { -174, "OffGadget", i_offgadget, 0 },
     { -186, "OnGadget", i_ongadget, 0 },
@@ -4319,6 +4445,9 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -348, "AutoRequest", i_autorequest, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", i_openscreentaglist, 0 },
+    { -768, "AllocScreenBuffer", i_allocscreenbuffer, 0 },
+    { -774, "FreeScreenBuffer", i_freescreenbuffer, 0 },
+    { -780, "ChangeScreenBuffer", i_changescreenbuffer, 0 },
     { -636, "NewObjectA", qrx_mos_boopsi_newobject, 0 },
     { -642, "DisposeObject", qrx_mos_boopsi_dispose, 0 },
     { -648, "SetAttrsA", qrx_mos_boopsi_setattrs, 0 },
@@ -4360,10 +4489,15 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -348, "SetBPen", g_setbpen, 0 },
     { -354, "SetDrMd", g_setdrmd, 0 },
     { -396, "ScrollRaster", g_scrollraster, 0 },
+    { -402, "WaitBOVP", g_nop, 0 },      /* the beam: the bridge has no raster to wait for */
     /* the guest's layers are drawn through the bridge one call at a time: nothing to lock */
     { -432, "LockLayerRom", g_nop, 0 },
     { -438, "UnlockLayerRom", g_nop, 0 },
     { -654, "AttemptLockLayerRom", g_attemptlocklayerrom, 0 },
+    { -468, "InitTmpRas", g_inittmpras, 0 },
+    { -330, "Flood", g_flood, 0 },
+    { -456, "OwnBlitter", g_nop, 0 },
+    { -462, "DisownBlitter", g_nop, 0 },
     { -1050, "BestModeIDA", g_bestmodeida, 0 },
     { -690, "TextExtent", g_textextent, 0 },
     { -810, "EraseRect", g_eraserect, 0 },

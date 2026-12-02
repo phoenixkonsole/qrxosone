@@ -73,6 +73,16 @@ one job (a full scan); a target that is still unknown then stops the build. Chec
 2026-12-02 with its old cache: the step reports the unknown target, scans again and links
 `qrxhostfs-handler`. The `prebuilt-toolchains` archive of 2026-12-02 (5684e57) has both handlers.
 
+### clipboard.device (2026-12-02)
+
+`workbench-devs-clipboard-quick` builds AROS's clipboard.device unchanged; `build-qrxos64.sh` puts it into
+`SYS:Devs`. Without it `Clip`, iffparse's `OpenClipboard()` and Zune's cut and paste had no clipboard. The
+device keeps unit N in the file `CLIPS:N` and falls back to `RAM:Clipboards/N` when CLIPS: is not assigned
+(it fails to open without RAM:); `Clip COUNT` and `Clip GET WAIT` use `CLIPS:` directly, so the
+Startup-Sequence assigns CLIPS: to `RAM:Clipboards`, or `SYS:T/Clipboards` on a kickstart without
+ram-handler. Checked on the engine: `Clip SET "hello from clipboard"`, then `Clip GET` prints it and
+`Clip COUNT` 1, with CLIPS: in RAM:, in SYS:T and (COUNT 0) not assigned.
+
 ## Boot on the reference machine
 
 `boot/qrxboot.c` is the boot loader for `qrx68100ec64_machine`: it relocates `core.elf` (kernel.resource,

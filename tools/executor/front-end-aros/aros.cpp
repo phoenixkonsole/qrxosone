@@ -15,6 +15,7 @@
 #include "aros.h"
 
 #include <rsys/keyboard.h>
+#include <MemoryMgr.h>
 
 #include <cstdio>
 #include <unistd.h>
@@ -28,6 +29,7 @@
 #include <devices/rawkeycodes.h>
 #include <devices/inputevent.h>
 #include <cybergraphx/cybergraphics.h>
+#include <devices/clipboard.h>
 #include <dos/dosextens.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -336,6 +338,164 @@ void AROSVideoDriver::repaint()
                         window_->BorderLeft + l, window_->BorderTop + t, rr - l, b - t,
                         RECTFMT_ARGB);
     }
+}
+
+/* ------------------------------------------------------------------ clipboard
+ * Text the Mac application puts into the scrap goes to the AROS clipboard (unit 0) as IFF FTXT,
+ * the format every AROS program reads; GetScrap('TEXT') reads it back from there, so copy and
+ * paste work in both directions with the shell, editors, QRXDesktop and the other layers.
+ * MacRoman <-> ISO-8859-1 for the characters both have, CR <-> LF.  Other scrap types (PICT, styl)
+ * stay in Executor's own scrap. */
+namespace
+{
+const uint16_t macToLatin1[128] = {
+    0xC4, 0xC5, 0xC7, 0xC9, 0xD1, 0xD6, 0xDC, 0xE1, 0xE0, 0xE2, 0xE4, 0xE3, 0xE5, 0xE7, 0xE9, 0xE8,
+    0xEA, 0xEB, 0xED, 0xEC, 0xEE, 0xEF, 0xF1, 0xF3, 0xF2, 0xF4, 0xF6, 0xF5, 0xFA, 0xF9, 0xFB, 0xFC,
+    '+',  0xB0, 0xA2, 0xA3, 0xA7, 0xB7, 0xB6, 0xDF, 0xAE, 0xA9, 'T',  0xB4, 0xA8, '=',  0xC6, 0xD8,
+    '~',  0xB1, '<',  '>',  0xA5, 0xB5, 'd',  'S',  'P',  'p',  'S',  0xAA, 0xBA, 'O',  0xE6, 0xF8,
+    0xBF, 0xA1, 0xAC, 'V',  'f',  '~',  'D',  0xAB, 0xBB, '.',  0xA0, 0xC0, 0xC3, 0xD5, 'O',  'o',
+    '-',  '-',  '"',  '"',  '\'', '\'', 0xF7, '*',  0xFF, 'Y',  '/',  0xA4, '<',  '>',  'f',  'f',
+    '+',  0xB7, ',',  '"',  '%',  0xC2, 0xCA, 0xC1, 0xCB, 0xC8, 0xCD, 0xCE, 0xCF, 0xCC, 0xD3, 0xD4,
+    '?',  0xD2, 0xDA, 0xDB, 0xD9, 'i',  '^',  '~',  0xAF, '^',  '.',  0xB0, 0xB8, '"',  '.',  '^',
+};
+
+uint8_t latin1ToMac(uint8_t c)
+{
+    if(c < 0x80)
+        return c == '\n' ? '\r' : c;
+    for(int i = 0; i < 128; i++)
+        if(macToLatin1[i] == c)
+            return (uint8_t)(0x80 + i);
+    return '?';
+}
+
+struct Clip
+{
+    struct MsgPort *port = nullptr;
+    struct IOClipReq *io = nullptr;
+    bool open = false;
+    Clip()
+    {
+        port = CreateMsgPort();
+        if(port)
+            io = (struct IOClipReq *)CreateIORequest(port, sizeof(struct IOClipReq));
+        if(io)
+            open = OpenDevice((CONST_STRPTR)"clipboard.device", PRIMARY_CLIP, (struct IORequest *)io, 0) == 0;
+    }
+    ~Clip()
+    {
+        if(open)
+            CloseDevice((struct IORequest *)io);
+        if(io)
+            DeleteIORequest((struct IORequest *)io);
+        if(port)
+            DeleteMsgPort(port);
+    }
+    bool write(const uint8_t *data, ULONG len)
+    {
+        io->io_Command = CMD_WRITE;
+        io->io_Data = (STRPTR)data;
+        io->io_Length = len;
+        DoIO((struct IORequest *)io);
+        return io->io_Error == 0;
+    }
+};
+
+void be32(std::vector<uint8_t> &v, uint32_t x)
+{
+    v.push_back(x >> 24); v.push_back(x >> 16); v.push_back(x >> 8); v.push_back(x);
+}
+uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+}
+
+void AROSVideoDriver::putScrap(Executor::OSType type, Executor::LONGINT length, char *p, int)
+{
+    if(type != 0x54455854 /* 'TEXT' */ || length < 0)
+        return;
+    std::vector<uint8_t> text;
+    text.reserve(length);
+    for(Executor::LONGINT i = 0; i < length; i++)
+    {
+        uint8_t c = (uint8_t)p[i];
+        text.push_back(c == '\r' ? '\n' : c < 0x80 ? c : (uint8_t)macToLatin1[c - 0x80]);
+    }
+    std::vector<uint8_t> iff;
+    uint32_t chrs = (uint32_t)text.size(), pad = chrs & 1;
+    iff.insert(iff.end(), {'F', 'O', 'R', 'M'});
+    be32(iff, 4 + 8 + chrs + pad);
+    iff.insert(iff.end(), {'F', 'T', 'X', 'T', 'C', 'H', 'R', 'S'});
+    be32(iff, chrs);
+    iff.insert(iff.end(), text.begin(), text.end());
+    if(pad)
+        iff.push_back(0);
+
+    Clip c;
+    if(!c.open)
+        return;
+    c.io->io_Offset = 0;
+    c.io->io_Error = 0;
+    c.io->io_ClipID = 0;
+    c.write(iff.data(), iff.size());
+    c.io->io_Command = CMD_UPDATE;
+    DoIO((struct IORequest *)c.io);
+}
+
+Executor::LONGINT AROSVideoDriver::getScrap(Executor::OSType type, Executor::Handle h)
+{
+    if(type != 0x54455854 /* 'TEXT' */)
+        return -1;
+    Clip c;
+    if(!c.open)
+        return -1;
+    /* read the whole clip, then finish the read so the device is free again */
+    std::vector<uint8_t> all;
+    uint8_t buf[4096];
+    c.io->io_Offset = 0;
+    c.io->io_Error = 0;
+    c.io->io_ClipID = 0;
+    for(;;)
+    {
+        c.io->io_Command = CMD_READ;
+        c.io->io_Data = (STRPTR)buf;
+        c.io->io_Length = sizeof buf;
+        DoIO((struct IORequest *)c.io);
+        if(c.io->io_Error || c.io->io_Actual == 0)
+            break;
+        all.insert(all.end(), buf, buf + c.io->io_Actual);
+        if(all.size() > (16u << 20))
+            break;
+    }
+    /* reading past the end tells the device the read is over */
+    c.io->io_Command = CMD_READ;
+    c.io->io_Data = nullptr;
+    c.io->io_Length = 1;
+    c.io->io_Offset = 0x7FFFFFF0;
+    DoIO((struct IORequest *)c.io);
+
+    if(all.size() < 12 || std::memcmp(all.data(), "FORM", 4) || std::memcmp(all.data() + 8, "FTXT", 4))
+        return -1;      /* no text on the clipboard: Executor's own scrap */
+    std::vector<uint8_t> text;
+    size_t pos = 12, end = std::min<size_t>(all.size(), 8 + rd32(all.data() + 4));
+    while(pos + 8 <= end)
+    {
+        uint32_t id = rd32(all.data() + pos), len = rd32(all.data() + pos + 4);
+        pos += 8;
+        if(pos + len > end)
+            len = end - pos;
+        if(id == 0x43485253)    /* 'CHRS' */
+            for(uint32_t i = 0; i < len; i++)
+                text.push_back(latin1ToMac(all[pos + i]));
+        pos += len + (len & 1);
+    }
+    if(h)
+    {
+        Executor::SetHandleSize(h, (Executor::Size)text.size());
+        if(Executor::MemError() != Executor::noErr)
+            return -1;
+        if(!text.empty())
+            std::memcpy((void *)*h, text.data(), text.size());
+    }
+    return (Executor::LONGINT)text.size();
 }
 
 void AROSVideoDriver::runEventLoop()

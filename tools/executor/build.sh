@@ -43,6 +43,7 @@ patch_src() {
     touch "$SRC/.qrx-patched"
   fi
   ln -sfn "$EX_TOOLS/front-end-aros" "$SRC/src/config/front-ends/aros"
+  ln -sfn "$EX_TOOLS/src-extra/qrx_ppclibs.cpp" "$SRC/src/qrx_ppclibs.cpp"
 }
 
 host() {
