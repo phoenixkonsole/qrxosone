@@ -1,6 +1,127 @@
---- a/workbench/devs/fdsk_device.c	2026-12-02 11:41:52.195097110 +0000
-+++ b/workbench/devs/fdsk_device.c	2026-12-02 11:41:52.208552655 +0000
-@@ -520,7 +520,7 @@
+--- a/workbench/devs/fdsk_device.c	2026-12-02 13:09:55.941557151 +0000
++++ b/workbench/devs/fdsk_device.c	2026-12-02 13:10:42.768635529 +0000
+@@ -52,6 +52,14 @@
+     ETD_FORMAT,
+     TD_GETDRIVETYPE,
+     NSCMD_DEVICEQUERY,
++    TD_READ64,
++    TD_WRITE64,
++    TD_SEEK64,
++    TD_FORMAT64,
++    NSCMD_TD_READ64,
++    NSCMD_TD_WRITE64,
++    NSCMD_TD_SEEK64,
++    NSCMD_TD_FORMAT64,
+     0
+ };
+ #endif
+@@ -252,6 +260,11 @@
+             iotd->iotd_Req.io_Actual = DRIVE_NEWSTYLE;
+             break;
+ #endif
++        case TD_SEEK:
++        case TD_SEEK64:
++        case NSCMD_TD_SEEK64:
++            iotd->iotd_Req.io_Error = 0;
++            break;
+         case ETD_UPDATE:
+         case ETD_CLEAR:
+         case ETD_MOTOR:
+@@ -268,6 +281,12 @@
+         case CMD_READ:
+         case CMD_WRITE:
+         case TD_FORMAT:
++        case TD_READ64:
++        case TD_WRITE64:
++        case TD_FORMAT64:
++        case NSCMD_TD_READ64:
++        case NSCMD_TD_WRITE64:
++        case NSCMD_TD_FORMAT64:
+         case TD_GETGEOMETRY:
+             if (unit->file == BNULL)
+             {
+@@ -341,6 +360,48 @@
+ 
+ /****************************************************************************************/
+ 
++/* QRX OS One 64: images above 2 GB. The 64-bit commands (TD_READ64, NSCMD_TD_READ64, ...) carry
++ * the offset's upper half in io_Actual; Seek() takes a LONG, so far offsets go to the handler as an
++ * ACTION_SEEK packet, whose arguments are 64 bits wide here (qrxhostfs takes them). */
++static BOOL is64(struct IOExtTD *iotd)
++{
++    switch (iotd->iotd_Req.io_Command)
++    {
++        case TD_READ64: case TD_WRITE64: case TD_FORMAT64:
++        case NSCMD_TD_READ64: case NSCMD_TD_WRITE64: case NSCMD_TD_FORMAT64:
++            return TRUE;
++    }
++    return FALSE;
++}
++
++static UQUAD offset64(struct IOExtTD *iotd)
++{
++    UQUAD off = iotd->iotd_Req.io_Offset;
++    if (is64(iotd))
++        off |= (UQUAD)iotd->iotd_Req.io_Actual << 32;
++    return off;
++}
++
++static BOOL seek64(BPTR file, UQUAD off)
++{
++    struct FileHandle *fh = BADDR(file);
++    if (off <= 0x7FFFFFFFULL)
++        return Seek(file, (LONG)off, OFFSET_BEGINNING) != -1;
++    return DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, (SIPTR)off, OFFSET_BEGINNING, 0, 0) != -1;
++}
++
++/* the file's size in 64 bits (fib_Size is a LONG): the position after a seek to the end */
++static UQUAD size64(BPTR file)
++{
++    struct FileHandle *fh = BADDR(file);
++    SIPTR end;
++    if (DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, 0, OFFSET_END, 0, 0) == -1)
++        return 0;
++    end = DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, 0, OFFSET_CURRENT, 0, 0);
++    DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, 0, OFFSET_BEGINNING, 0, 0);
++    return end > 0 ? (UQUAD)end : 0;
++}
++
+ static LONG read(struct unit *unit, struct IOExtTD *iotd)
+ {
+     STRPTR      buf;
+@@ -356,7 +417,7 @@
+     }
+ #endif
+ 
+-    if(Seek(unit->file, iotd->iotd_Req.io_Offset, OFFSET_BEGINNING) == -1)
++    if(!seek64(unit->file, offset64(iotd)))
+     {
+         D(bug("[FDSK%02ld] read32: Seek to offset %d failed. Returning TDERR_SeekError\n", unit->unitnum, iotd->iotd_Req.io_Offset));
+         return TDERR_SeekError;
+@@ -408,7 +469,7 @@
+     if(iotd->iotd_SecLabel)
+         return IOERR_NOCMD;
+ #endif
+-    if(Seek(unit->file, iotd->iotd_Req.io_Offset, OFFSET_BEGINNING) == -1)
++    if(!seek64(unit->file, offset64(iotd)))
+         return TDERR_SeekError;
+ 
+     buf  = iotd->iotd_Req.io_Data;
+@@ -455,7 +516,12 @@
+     dg->dg_SectorSize = 512;
+     dg->dg_Heads = 16;
+     dg->dg_TrackSectors = 63;
+-    dg->dg_TotalSectors = fib.fib_Size / dg->dg_SectorSize;
++    {
++        UQUAD sz = size64(unit->file);
++        if (!sz)
++            sz = (ULONG)fib.fib_Size;
++        dg->dg_TotalSectors = sz / dg->dg_SectorSize > 0xFFFFFFFFULL ? 0xFFFFFFFFUL : (ULONG)(sz / dg->dg_SectorSize);
++    }
+     /* in case of links or block devices with emul_handler we get the wrong size */
+     if (dg->dg_TotalSectors == 0)
+     dg->dg_TotalSectors = dg->dg_Heads*dg->dg_TrackSectors*5004;
+@@ -520,7 +586,7 @@
  {
      AROS_USERFUNC_INIT
  
@@ -9,7 +130,7 @@
      STRPTR      ptr = buf;
      struct Process  *me;
      LONG            err = 0L;
-@@ -541,7 +541,15 @@
+@@ -541,7 +607,15 @@
      win = me->pr_WindowPtr;
      me->pr_WindowPtr = (APTR) -1;
  
@@ -26,3 +147,23 @@
  
      D(bug("[FDSK%02ld] Trying to open \"%s\" ...\n", unit->unitnum, buf));
  
+@@ -580,6 +654,8 @@
+             {
+                 case ETD_READ:
+                 case CMD_READ:
++                case TD_READ64:
++                case NSCMD_TD_READ64:
+                     D(bug("[FDSK%02ld] received CMD_READ.\n", unit->unitnum));
+                     err = read(unit, iotd);
+                     break;
+@@ -587,6 +663,10 @@
+                 case CMD_WRITE:
+                 case TD_FORMAT:
+                 case ETD_FORMAT:
++                case TD_WRITE64:
++                case TD_FORMAT64:
++                case NSCMD_TD_WRITE64:
++                case NSCMD_TD_FORMAT64:
+                     D(bug("[FDSK%02ld] received %s\n", unit->unitnum, (
+                         (iotd->iotd_Req.io_Command == ETD_WRITE) ||
+                         (iotd->iotd_Req.io_Command == CMD_WRITE)) ? "CMD_WRITE" : "TD_FORMAT"));

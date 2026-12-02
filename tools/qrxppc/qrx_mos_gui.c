@@ -573,6 +573,12 @@ static struct Window *host_win(qrx_mos_t *m, uint32_t gw)
     return o ? (struct Window *)o->host : NULL;
 }
 
+/* the AROS window of a guest window (QRXOS4's mesa.library presents its frames there) */
+void *qrx_mos_gui_host_window(qrx_mos_t *m, uint32_t gw)
+{
+    return host_win(m, gw);
+}
+
 static struct Screen *host_scr(qrx_mos_t *m, uint32_t gs)
 {
     gobj_t *o = find_guest(m, K_SCR, gs);

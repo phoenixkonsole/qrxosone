@@ -134,6 +134,8 @@ If NOT EXISTS ENV:
   EndIf
   Assign >NIL: ENV: SYS:T/Env
 EndIf
+; QRXMount's units from the last boot are gone
+Delete >NIL: ENV:QRXImage ALL QUIET
 If EXISTS SYS:Classes
   Assign >NIL: LIBS: SYS:Classes ADD
 EndIf

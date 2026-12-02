@@ -1043,9 +1043,12 @@ static int headless(qrx_mos_t *m, const char *name, uint32_t *r)
         return get_window_attrs(m, name, r);
     if (!strcmp(name, "ModifyIDCMP") || !strcmp(name, "SetWindowTitles") || !strcmp(name, "ActivateWindow") ||
         !strcmp(name, "WindowToFront") || !strcmp(name, "WindowLimits") || !strcmp(name, "ScreenToFront") ||
-        !strcmp(name, "SetWindowAttrsA") || !strcmp(name, "SetWindowAttrs") || !strcmp(name, "SetWindowAttr") ||
         !strcmp(name, "SetWindowPointerA") || !strcmp(name, "SetWindowPointer")) {
         *r = 1;
+        return 1;
+    }
+    if (!strcmp(name, "SetWindowAttrsA") || !strcmp(name, "SetWindowAttrs") || !strcmp(name, "SetWindowAttr")) {
+        *r = 0;                 /* 0: done (SDL's GL window takes anything else as a failure) */
         return 1;
     }
     return 0;
