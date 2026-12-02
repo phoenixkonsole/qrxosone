@@ -36,6 +36,13 @@ if printf '%s\n' "$out" | grep -q "super 7555 indirect Q 22222222 doslist -1 nex
 else
     bad "cpu: $out"
 fi
+# movec: CPU detection with MOVEC (a 68030: SFC kept, CACR 0; PCR and TC trap as illegal instructions)
+out=$("$R" "$HERE/os3-tests/movec" 2>&1)
+if printf '%s\n' "$out" | grep -q "movec sfc 5 cacr 0 pcr 4 tc 4"; then
+    ok "movec (68030 control registers, 68040/060 ones through tc_TrapCode)"
+else
+    bad "movec: $out"
+fi
 # libs: rexxsyslib (argstrings, RexxMsg), commodities (brokers, NBU_UNIQUE), lowlevel (joystick, GetKey)
 out=$("$R" "$HERE/os3-tests/libs" 2>&1)
 if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 key ff joy 30000000"; then

@@ -156,10 +156,17 @@ static uint64_t d_open(qa_ctx *q)
     FILE *f;
     qa_str(q, A(0), name, sizeof(name));
     if (!strcmp(name, "*") || !strcasecmp(name, "CONSOLE:")) return make_handle(q, mode == 1005 ? stdin : stdout, "", name, 0);
+#ifndef __AROS__
+    /* a console window (the Workbench start's output, CON:/RAW:) is the host's terminal */
+    if (!strncasecmp(name, "CON:", 4) || !strncasecmp(name, "RAW:", 4)) return make_handle(q, stdout, "", name, 0);
+#endif
     if (!qa_host_path(q, name, host, sizeof(host))) return set_err(q, ERROR_OBJECT_NOT_FOUND);
     f = fopen(host, mode == 1006 ? "w+b" : mode == 1004 ? "r+b" : "rb");
     if (!f && mode == 1004) f = fopen(host, "w+b");
-    if (!f) return set_err(q, errno_to_dos(errno));
+    if (!f) {
+        if (q->trace) qa_log(q, "Open(\"%s\" -> %s): %s", name, host, strerror(errno));
+        return set_err(q, errno_to_dos(errno));
+    }
     return make_handle(q, f, host, name, 0);
 }
 static uint64_t d_close(qa_ctx *q) { drop(q, A(0)); return 1; }
@@ -624,6 +631,15 @@ static const qa_func dos_funcs[] = {
     { -948, "PutStr", d_putstr }, { -954, "VPrintf", d_vprintf },
 };
 const qa_libdef qa_dos_lib = { "dos.library", 51, dos_funcs, sizeof(dos_funcs) / sizeof(dos_funcs[0]), 64 };
+
+/* a shared lock on an Amiga path (the WBStartup message's drawer) */
+uint64_t qa_dos_lock_path(qa_ctx *q, const char *name)
+{
+    char host[QA_PATH * 2];
+    struct stat st;
+    if (!qa_host_path(q, name, host, sizeof(host)) || stat(host, &st)) return 0;
+    return make_handle(q, NULL, host, name, S_ISDIR(st.st_mode));
+}
 
 /* the process, its CLI and the standard streams */
 void qa_dos_init(qa_ctx *q)

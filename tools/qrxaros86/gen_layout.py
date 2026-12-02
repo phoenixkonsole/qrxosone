@@ -44,9 +44,12 @@ FIELDS = [
     ('TagItem', 'ti_Tag'), ('TagItem', 'ti_Data'), ('TagItem', None),
     ('SignalSemaphore', None),
     ('ExecBase', 'LibNode'), ('ExecBase', 'AttnFlags'), ('ExecBase', 'MaxLocMem'), ('ExecBase', None),
+    ('WBStartup', 'sm_Message'), ('WBStartup', 'sm_Process'), ('WBStartup', 'sm_Segment'), ('WBStartup', 'sm_NumArgs'),
+    ('WBStartup', 'sm_ToolWindow'), ('WBStartup', 'sm_ArgList'), ('WBStartup', None),
+    ('WBArg', 'wa_Lock'), ('WBArg', 'wa_Name'), ('WBArg', None),
 ]
 HEADERS = ['exec/types.h', 'exec/execbase.h', 'exec/tasks.h', 'exec/ports.h', 'exec/semaphores.h',
-           'dos/dos.h', 'dos/dosextens.h', 'dos/rdargs.h', 'utility/tagitem.h', 'stddef.h']
+           'dos/dos.h', 'dos/dosextens.h', 'dos/rdargs.h', 'utility/tagitem.h', 'workbench/startup.h', 'stddef.h']
 TARGETS = [('I386', 'i386-linux-gnu'), ('X64', 'x86_64-linux-gnu')]
 
 

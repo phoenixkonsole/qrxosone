@@ -419,6 +419,35 @@ until `malloc()` returns NULL gets 7 of them with 2 GB and 29 with 8 GB and ends
 `qrxboot` with `QRXBOOT_LIVE_STACK=1` now also prints each core's D0-D7 and A0-A7 with each sample (the
 spinlock a core waits on is in A0 in `Kernel_52_KrnSpinLock`).
 
+## ADF and HDF images: QRXMount (2026-12-02)
+
+QRX OS One 64 mounts Amiga disk images as drives, from the shell and from QRXDesktop:
+
+```
+QRXMount SYS:Images/Workbench.adf          ; DF8: (or the next free DF unit), the disk's volume
+QRXMount Work:Games.hdf                    ; every partition of a Rigid Disk Block (DH0:, Work: ...)
+QRXMount Work:Plain.hdf NAME DH5 READONLY  ; a single-partition HDF, read-only
+QRXMount SYS:Images/Workbench.adf EJECT    ; the image's volumes go away, the file is closed
+QRXMount Work:Games.hdf LIST               ; its partitions and file systems, nothing mounted
+```
+
+- `aros-5b5fd4c-qrx-fdsk-qrximage.patch` (applied by build-linux.sh): a unit of fdsk.device opens
+  the file the global variable `QRXImage/Unit<n>` names, otherwise `FDSK:Unit<n>` as before.
+- `qrxmount/qrxmount.c` picks a free unit, sets the variable, reads the geometry (ADF 901120 /
+  1802240 bytes: 80 cylinders, 2 heads, 11/22 sectors; RDB: RDSK in blocks 0-15, the PART chain and
+  each partition's DosEnvec and name; else one partition over the whole file) and the file system
+  (DOS\0-DOS\7: afs-handler, SFS\0/SFS\2: sfs-handler), writes a mountlist to T: and runs `Mount`.
+  An ejected unit's variable becomes "-" so a unit's DOS device is never reused for another image.
+- System64 gets Devs/fdsk.device, L/afs-handler, L/sfs-handler and C/QRXMount (build-qrxos64.sh,
+  with QRX_CC64); the Startup-Sequence assigns ENV: to SYS:T/Env when nothing else does.
+- QRXDesktop (build-desktop.py): opening an .adf or .hdf mounts it (its volumes appear on the
+  desktop), Eject on the image takes them away again.
+- Tested in the guest (4 cores, 4096 MB): an OFS ADF, an RDB HDF with two FFS partitions and a plain
+  FFS HDF made with amitools' xdftool/rdbtool: List/Type read, a file written to the ADF was there in
+  the image afterwards (xdftool), EJECT leaves "DF8: No disk present". Not yet: SFS images (handler
+  built, untested), PFS3 (pfs3aio does not compile with clang 22 at 5b5fd4c), images above 2 GB
+  (fdsk.device seeks with LONG offsets).
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,
