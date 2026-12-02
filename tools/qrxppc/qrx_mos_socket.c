@@ -452,8 +452,9 @@ static uint32_t do_recv(qrx_mos_t *m, uint32_t fd, uint32_t buf, uint32_t len, u
     if (!valid_fd(m, fd) || !qrx_mos_valid(m, buf, len))
         return set_errno(m, 9), 0xFFFFFFFFu;
     /* recv without an address: QRXHostSocket's recvfrom (NET_RECVFROM) brought no TCP data */
-    r = from ? recvfrom((int)fd, (char *)m->mem + buf, len, (int)flags, (struct sockaddr *)&h, &hl)
-             : recv((int)fd, (char *)m->mem + buf, len, (int)flags);
+    r = (from || qrx_mos_env_on("QRX_MOS_RECVFROM"))
+        ? recvfrom((int)fd, (char *)m->mem + buf, len, (int)flags, (struct sockaddr *)&h, &hl)
+        : recv((int)fd, (char *)m->mem + buf, len, (int)flags);
     if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
         static unsigned nr;
         if (r >= 0 || nr++ % 500u == 0)
