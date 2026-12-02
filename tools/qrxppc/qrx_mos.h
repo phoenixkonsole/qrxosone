@@ -448,6 +448,12 @@ extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_ciaa_res, qrx_mos_ciab_res;   /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_maggie_lib;   /* qrx_os3_maggie.c: the Vampire's 3D library */
 void qrx_os3_maggie_reset(void);
+/* qrx_mos_ahi.c: raw 48 kHz stereo frames ((left << 16) | right) into the board's audio ring */
+int qrx_mos_ahi_raw_queued(void);
+uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n);
+/* qrx_os3_audio.c: Paula and Arne, mixed into the ring as time goes by */
+void qrx_os3_audio_tick(qrx_mos_t *m);
+void qrx_os3_audio_regs(qrx_mos_t *m);   /* DMACON written: channels start or stop */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;
