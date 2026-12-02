@@ -105,8 +105,6 @@ typedef struct {
     char *gname;         /* the full guest name (NameFromFH), malloc, or NULL */
     int past_set;        /* the position lies past the end (past); the stream is at the end */
     int64_t past;
-    int size_ok;         /* size is the file's size (fstat is slow on AROS: kept here) */
-    int64_t size;
 } qrx_mos_file_t;
 
 typedef struct {

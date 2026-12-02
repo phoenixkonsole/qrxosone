@@ -172,12 +172,14 @@ static uint32_t f_findname(qrx_mos_t *m)
 
 /* --------------------------------------------------------------- memory */
 
-/* AllocMem(0) and AllocVec(0) give NULL, as exec does on MorphOS: programs grow arrays from a
- * capacity of 0 and take NULL as "start with a real size" (LumiGram cleared 280 bytes into
- * a 0-byte block and so into the objects after it) */
+/* AllocMem(0) and AllocVec(0) give NULL, as exec does on MorphOS and AmigaOS 3.x: programs grow
+ * arrays from a capacity of 0 and take NULL as "start with a real size" (LumiGram_MOS cleared
+ * 280 bytes into a 0-byte block and so into the objects after it). AmigaOS 4 programs (QRXOS4,
+ * m->ext_magic) count on a valid pointer instead (LumiGram_OS4), so they keep getting one. */
+#define ZERO_IS_NULL(m) (QRX_D(0) == 0 && !(m)->ext_magic)
 static uint32_t f_allocmem(qrx_mos_t *m)
 {
-    uint32_t r = QRX_D(0) ? qrx_mos_alloc(m, QRX_D(0), QRX_D(1)) : 0;
+    uint32_t r = ZERO_IS_NULL(m) ? 0 : qrx_mos_alloc(m, QRX_D(0), QRX_D(1));
     if (!r && m->trace)
         qrx_mos_log(m, "AllocMem(%u) failed", QRX_D(0));
     return r;
@@ -288,7 +290,7 @@ static uint32_t f_freeentry(qrx_mos_t *m)
 
 static uint32_t f_allocvec(qrx_mos_t *m)
 {
-    return QRX_D(0) ? qrx_mos_alloc(m, QRX_D(0), QRX_D(1)) : 0;
+    return ZERO_IS_NULL(m) ? 0 : qrx_mos_alloc(m, QRX_D(0), QRX_D(1));
 }
 
 /* AllocVecAligned(size r4, flags r5, align r6), AllocMemAligned likewise: SystemV */
