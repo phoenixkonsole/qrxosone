@@ -128,6 +128,22 @@ static void hl_tick(qwin *w)
         return;
     }
     uint64_t ipms = hl_ipms(), d = (x86_icount(&w->cpu) - g_hl.ic) / ipms;
+    if (qw_gpu_pixels) {
+        /* The GPU takes time too: its pixels at QRX_HG_MPIXELS million per second (200, a
+           graphics card of 1999). Otherwise a program sees an infinitely fast one, and a
+           fill-rate test draws thousands of frames in its few seconds. 0 turns it off. */
+        static uint64_t mpix = ~0ull, last, rest;
+        uint64_t p = qw_gpu_pixels();
+        if (mpix == ~0ull) { const char *e = getenv("QRX_HG_MPIXELS"); mpix = e ? strtoull(e, NULL, 0) : 200u; }
+        if (mpix && p > last) {
+            uint64_t ms;
+            rest += p - last;
+            ms = rest / (mpix * 1000u);
+            rest -= ms * mpix * 1000u;
+            if (ms) { g_hl.now += ms; g_hl.pending = g_hl.pending > ms ? g_hl.pending - ms : 0; }
+        }
+        last = p;
+    }
     if (!d) return;
     g_hl.ic += d * ipms;
     g_hl.now += d;

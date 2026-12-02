@@ -382,6 +382,8 @@ extern const qhle qw_kernel32[];
 int qw_format(qwin *w, uint32_t dst, int max, int dwide, uint32_t fmt, int fwide, uint32_t ap);
 uint32_t qw_data_import(qwin *w, const char *dll, const char *name);
 uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wchar16 *title, uint32_t type);
+/* The host GPU's pixels drawn so far (set when the host 3D APIs run in-process), or NULL. */
+extern uint64_t (*qw_gpu_pixels)(void);
 extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */
