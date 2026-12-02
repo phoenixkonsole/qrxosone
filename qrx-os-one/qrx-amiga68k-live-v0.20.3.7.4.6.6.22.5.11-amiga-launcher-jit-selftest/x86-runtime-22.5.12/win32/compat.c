@@ -3234,7 +3234,7 @@ const qhle qw_compat[] = {
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "ole32", "CoGetClassObject", 5, c_CoGetClassObject }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "kernel32", "FlushInstructionCache", 3, c_ok1 }, { "ole32", "CoGetClassObject", 5, c_CoGetClassObject }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
     { "ole32", "CoGetInterfaceAndReleaseStream", 3, c_CoGetInterfaceAndReleaseStream }, { "ole32", "QrxMarshalStream::QueryInterface", 3, ms_QI },
     { "ole32", "QrxMarshalStream::AddRef", 1, ms_AddRef }, { "ole32", "QrxMarshalStream::Release", 1, ms_Release }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
     { "user32", "SetMessageQueue", 1, c_ok1 }, { "user32", "GetKeyboardLayoutList", 2, c_GetKeyboardLayoutList },
