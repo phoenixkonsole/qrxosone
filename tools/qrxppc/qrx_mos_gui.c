@@ -4161,6 +4161,56 @@ static uint32_t i_autorequest(qrx_mos_t *m)
     return 0;   /* no user to ask: the negative gadget */
 }
 
+/* BestModeIDA(A0 tags): the native display database's answer for the numeric BIDTAG_s (sizes,
+ * depth, DIPF flags, monitor, colour bits); BIDTAG_ViewPort and BIDTAG_SourceID's mode stay out.
+ * When nothing fits, the Workbench's mode. */
+static uint32_t g_bestmodeida(qrx_mos_t *m)
+{
+#if QRX_MOS_HAVE_GUI
+    struct TagItem ht[16];
+    uint32_t list = QRX_A(0), n = 0, guard = 0;
+    ULONG id;
+    if (!libs_ok(m))
+        return 0xFFFFFFFFu;
+    while (list && guard++ < 64 && n + 1 < sizeof(ht) / sizeof(ht[0])) {
+        uint32_t t = RD32(list), d = RD32(list + 4);
+        if (t == 0) break;
+        if (t == 1) { list += 8; continue; }
+        if (t == 2) { list = d; continue; }
+        if (t == 3) { list += 8 * (d + 1); continue; }
+        list += 8;
+        if (t == 0x80000003u)                    /* BIDTAG_ViewPort: a guest pointer */
+            continue;
+        if (t >= 0x80000001u && t <= 0x8000000Eu) {
+            ht[n].ti_Tag = t;
+            ht[n++].ti_Data = d;
+        }
+    }
+    ht[n].ti_Tag = TAG_DONE;
+    id = BestModeIDA(ht);
+    if (id == INVALID_ID) {
+        struct Screen *wb = LockPubScreen(NULL);
+        if (wb) {
+            id = GetVPModeID(&wb->ViewPort);
+            UnlockPubScreen(NULL, wb);
+        }
+    }
+    if (m->trace)
+        qrx_mos_log(m, "BestModeIDA -> %08lx", (unsigned long)id);
+    return (uint32_t)id;
+#else
+    (void)m;
+    return 0xFFFFFFFFu;                          /* INVALID_ID: no display database */
+#endif
+}
+
+/* AttemptLockLayerRom(A5 layer): layers are not shared with another task here, always TRUE */
+static uint32_t g_attemptlocklayerrom(qrx_mos_t *m)
+{
+    (void)m;
+    return 1;
+}
+
 /* --------------------------------------------------------------- tables */
 
 /* NextObject(objectPtrPtr A0): the object of the current node of a list of
@@ -4268,6 +4318,8 @@ static const qrx_mos_func_t graphics_funcs[] = {
     /* the guest's layers are drawn through the bridge one call at a time: nothing to lock */
     { -432, "LockLayerRom", g_nop, 0 },
     { -438, "UnlockLayerRom", g_nop, 0 },
+    { -654, "AttemptLockLayerRom", g_attemptlocklayerrom, 0 },
+    { -1050, "BestModeIDA", g_bestmodeida, 0 },
     { -690, "TextExtent", g_textextent, 0 },
     { -810, "EraseRect", g_eraserect, 0 },
     { -840, "ObtainBestPenA", g_obtainbestpen, 0 },

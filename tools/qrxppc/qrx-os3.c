@@ -10,6 +10,8 @@
  *   --mem <MiB>       guest memory size (default 96)
  *   --root <dir>      host directory holding unknown volumes as <dir>/<VOL>
  *   --assign N=<dir>  map the Amiga volume or assign N: to a host directory
+ *   --seconds <s>     end the program after s seconds (unattended runs)
+ *   --hold            with --seconds: a program that ends earlier still takes s seconds
  *
  * The exit code is the program's return code, or 20 if it stopped on a
  * fault (the reason is printed on stderr). */
@@ -18,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #ifdef __AROS__
 #include <proto/exec.h>
 #include <dos/dosextens.h>
@@ -50,7 +53,7 @@ void qrx_bt_anchor(void) {}
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir]\n"
+            "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir] [--seconds s [--hold]]\n"
             "          [--assign NAME=dir]... <amigaos-68k-program> [arguments...]\n",
             argv0);
 }
@@ -79,6 +82,8 @@ static uint8_t *read_file(const char *path, uint32_t *size)
 
 int main(int argc, char **argv)
 {
+    int hold = 0;
+    uint64_t t0 = qrx_mos_now_ms();
     static qrx_mos_t m;
     int info = 0, trace = 0, wb = 0, stats = 0, i, rc;
     uint32_t heartbeat = 0;
@@ -114,6 +119,8 @@ int main(int argc, char **argv)
             nojit = 1;
         else if (strcmp(argv[i], "--stats") == 0)
             stats = 1;
+        else if (strcmp(argv[i], "--hold") == 0)
+            hold = 1;
         else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc)
             qrx_os3_seconds = (uint32_t)strtoul(argv[++i], NULL, 10);   /* end the program after so long */
         else if (strcmp(argv[i], "--mem") == 0 && i + 1 < argc)
@@ -253,5 +260,8 @@ int main(int argc, char **argv)
         }
     }
     qrx_mos_free(&m);
+    /* --hold: the rest of --seconds (a batch of programs then keeps its times) */
+    while (hold && qrx_os3_seconds && qrx_mos_now_ms() - t0 < (uint64_t)qrx_os3_seconds * 1000u)
+        usleep(100000);
     return rc;
 }
