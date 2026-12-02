@@ -2838,7 +2838,7 @@ FN(c_CoGetClassObject) {                                       /* (clsid, contex
         b[0] = h; b[1] = name;
         fn = h ? call_api(w, "kernel32", "GetProcAddress", b) : 0;
         qw_free(w, name);
-        if (!fn) { qw_log(w, "CoGetClassObject(%s): %s has no DllGetClassObject", t, dll); return 0x80040154u; }
+        if (!fn) { qw_log(w, "CoGetClassObject(%s, context %x): %s has no DllGetClassObject", t, a[1], dll); return 0x80040154u; }
         hr = qw_call(w, fn, 3, a[0], a[3], a[4], 0);
         qw_log(w, "CoGetClassObject(%s) from %s: %08x", t, dll, hr);
         return hr;
@@ -2854,6 +2854,7 @@ FN(c_CoRegisterClassObject) {                                  /* (clsid, factor
         for (k = 0; k < 4; k++) g_cfac[g_ncfac].clsid[k] = RD32(a[0] + (uint32_t)k * 4u);
         g_cfac[g_ncfac++].factory = a[1];
     }
+    { char t[40]; guid_text(w, a[0], t); qw_log(w, "CoRegisterClassObject(%s, context %x, flags %x)", t, a[2], a[3]); }
     w2a(cl, w->cmdline, sizeof(cl));
     if (a[4]) WR32(a[4], ++cookie);
     if ((strstr(cl, "-Embedding") || strstr(cl, "/Embedding")) && (a[2] & 4u)) {    /* CLSCTX_LOCAL_SERVER */
