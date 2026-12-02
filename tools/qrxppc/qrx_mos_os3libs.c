@@ -483,3 +483,26 @@ const qrx_mos_libdef_t qrx_mos_lowlevel_lib = {
     "lowlevel.library", 40, 1, 64, lowlevel_funcs,
     sizeof(lowlevel_funcs) / sizeof(lowlevel_funcs[0])
 };
+
+/* ----------------------------------------------------- console.device's functions */
+
+/* RawKeyConvert(events A0, buffer A1, length D1, keymap A2): keymap's MapRawKey has the same
+ * registers; the device's own requests (a console in a window) are not there */
+static uint32_t cd_rawkeyconvert(qrx_mos_t *m)
+{
+    uint32_t i;
+    for (i = 0; i < m->nlibs; i++)
+        if (!strcmp(m->libs[i].def->name, "keymap.library"))
+            return qrx_mos_lib_call(m, i, -42);
+    return (uint32_t)-1;
+}
+
+static const qrx_mos_func_t console_funcs[] = {
+    { -42, "CDInputHandler", nop0, 0 },
+    { -48, "RawKeyConvert", cd_rawkeyconvert, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_console_dev = {
+    "console.device", 40, 1, 64, console_funcs,
+    sizeof(console_funcs) / sizeof(console_funcs[0])
+};

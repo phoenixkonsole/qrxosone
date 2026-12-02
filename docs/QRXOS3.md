@@ -78,6 +78,18 @@ code is emulated. Two existing parts fit almost as they are:
   `h_Entry` with A0, A2, A1: the system classes' entries lie in the extension window (`ext68` hook),
   a program's own class is 68k code (`qrx_mos_call_ppc` runs it as a 68k hook in QRXOS3).
   ![ReAction window of a 68k program on QRXDesktop](screenshots/qrxos3-reaction-qrxdesktop.png)
+- **68k libraries from disk** (`qrx_os3_libs68.c`): `OpenLibrary` of a library the HLE does not
+  have looks in `PROGDIR:Libs/`, `PROGDIR:` and `LIBS:` for a HUNK file, finds its RomTag and runs
+  its auto-init (MakeLibrary with absolute or relative vectors, `InitStruct`, the init function) or
+  its own init, then its Open vector; `CloseLibrary` calls its Close vector. Its code runs on the 68k
+  CPU like the program's (`os3-tests/libload` with `os3-tests/Libs/os3test.library`).
+- **What the Aminet and amiga-news programs needed** (AmiBlitz, Hangar, AmiSnip): a `TRAP #n` runs
+  the task's `tc_TrapCode` on a 68020 frame (Blitz Basic's supervisor calls); `Forbid`, `Permit`,
+  `Disable` and `Enable` keep every register (Blitz relies on D0); `SuperState`/`UserState`;
+  `console.device` opened as a library for `RawKeyConvert` (keymap's `MapRawKey`); intuition
+  `GetScreenData` and `IntuitionBase->FirstScreen`/`ActiveScreen` without `LockIBase`; dos
+  `AssignPath`, `StartNotify`/`EndNotify`; QRXMorphOS' gate words (`0xFF00` + function, the
+  `h_Entry` of a Zune class proxy) reached from 68k code: 68k MUI programs run on Zune.
 - **CPU addition** (`qrx68100ec64.c`, 32-bit mode only): the 68020 memory indirect addressing modes
   `([bd,An,Xn],od)` and `([bd,An],Xn,od)` (also PC relative). `qrx_ec64_diff_tests` compares them
   with Musashi's 68040 now: 0 differences, 2700 fewer cases skipped as not implemented.
@@ -149,6 +161,9 @@ C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
 | --- | --- |
 | `os3-tests/hello` (vasm, 68020) | Runs on the host and in QRX OS One 64, through the door and without it |
 | `os3-tests/reaction` (vasm) | window.class, layout.gadget, button.gadget, label.image; WM_OPEN through h_Entry: on the host (headless picture) and on QRXDesktop in QRX OS One 64 |
+| `os3-tests/libload` (vasm) | a 68k library from `PROGDIR:Libs`: RomTag, auto-init, InitStruct, its functions |
+| Hangar 0.24.0 (Aminet) | 68k MUI on Zune: main window and requester on QRXDesktop ([screenshot](screenshots/qrxos3-hangar-qrxdesktop.png)) |
+| CrylicEdit 1.4, SkinPrefs (SkinPatch 1.3) | run on QRXDesktop ([screenshot](screenshots/qrxos3-skinprefs-crylicedit.png)) |
 | `os3-tests/libs` (vasm) | rexxsyslib, commodities (a second unique broker gets CBERR_DUP), lowlevel |
 | `os3-tests/cpu` (vasm, 68020) | Supervisor/RTE, memory indirect addressing, Alert, DOS list: on the host and in QRX OS One 64 through the door |
 | Velox 0.1.5 (Aminet), CLI mode (`URL INFO`) | Fetches a page on the host: bsdsocket, Velox's own HTTP |

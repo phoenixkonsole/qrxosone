@@ -236,6 +236,10 @@ FN(a_ExtTextOutA) { uint32_t r; COPYARGS; b[5] = tw(w, &t, a[5], (int32_t)a[6]);
 FN(a_GetTextExtentExPointA) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], (int32_t)a[2]); r = CALL("gdi32", "GetTextExtentExPointW"); tfree(w, &t); return r; }
 FN(a_GetTextExtentPoint32A) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], (int32_t)a[2]); r = CALL("gdi32", "GetTextExtentPoint32W"); tfree(w, &t); return r; }
 FN(a_FindResourceA) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], -1); b[2] = tw(w, &t, a[2], -1); r = CALL("kernel32", "FindResourceW"); tfree(w, &t); return r; }
+/* FindResourceEx (module, type, name, language): the language is not looked at, as one
+   resource of each name is all there is. 3DMark2001's setup asks so. */
+FN(a_FindResourceExA) { uint32_t b2[3]; b2[0] = a[0]; b2[1] = a[2]; b2[2] = a[1]; return a_FindResourceA(w, b2); }
+FN(a_FindResourceExW) { uint32_t b2[3]; b2[0] = a[0]; b2[1] = a[2]; b2[2] = a[1]; return callw(w, "kernel32", "FindResourceW", b2); }
 FN(a_GetObjectA) { return callw(w, "gdi32", "GetObjectW", a); }    /* bitmaps: identical layout */
 FN(a_CreateFontA) { return callw(w, "gdi32", "CreateFontW", a); }  /* face name is not used */
 FN(a_CreateFontIndirectA) { return callw(w, "gdi32", "CreateFontIndirectW", a); }   /* first 28 bytes identical */
@@ -261,7 +265,7 @@ const qhle qw_ansi[] = {
     U("SetWindowTextA", a_SetWindowTextA, 2), U("GetWindowTextA", a_GetWindowTextA, 3), U("SetDlgItemTextA", a_SetDlgItemTextA, 3),
     U("GetDlgItemTextA", a_GetDlgItemTextA, 4), U("LoadStringA", a_LoadStringA, 4), U("MessageBoxA", a_MessageBoxA, 4),
     U("LoadBitmapA", a_LoadBitmapA, 2), U("LoadImageA", a_LoadImageA, 6), U("LoadMenuA", a_LoadMenuA, 2),
-    { "kernel32", "FindResourceA", 3, a_FindResourceA },
+    { "kernel32", "FindResourceA", 3, a_FindResourceA }, { "kernel32", "FindResourceExA", 4, a_FindResourceExA }, { "kernel32", "FindResourceExW", 4, a_FindResourceExW },
     U("LoadAcceleratorsA", a_LoadAcceleratorsA, 2), U("DialogBoxParamA", a_DialogBoxParamA, 5), U("CreateDialogParamA", a_CreateDialogParamA, 5),
     U("FindWindowA", a_FindWindowA, 2), U("RegisterWindowMessageA", a_RegisterWindowMessageA, 1), U("GetClassNameA", a_GetClassNameA, 3),
     U("AppendMenuA", a_AppendMenuA, 4), U("ModifyMenuA", a_ModifyMenuA, 5), U("DrawTextA", a_DrawTextA, 5),

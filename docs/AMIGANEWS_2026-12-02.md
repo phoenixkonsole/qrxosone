@@ -15,36 +15,36 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 | 00170 | Battle for Wesnoth 1.19.28 | OS4 | OS4 | Daten gefunden, Fenster scheitert |
 | 12-00001 | Vault 1.30 | OS4 | OS4 | Plugins laden, Absturz beim Fensteraufbau |
 | 00137 | a1222_audioctrl | OS4 (A1222-Hardware) | OS4 | braucht A1222-Hardware |
-| 00162 | Neon Blast | OS3 und OS4 | OS3 + OS4 | offen |
-| 00112 | Mass Fraction | OS3 (Festplatte) | OS3 | offen |
-| 00113 | Another World 20th Anniversary (AGA/RTG) | OS3 | OS3 | offen |
-| 00116 | Devtest 2.0 | OS3 | OS3 | offen (Blockgeräte) |
-| 00118 | Mundialito 3 (Demo, ADF) | OS3 | OS3 | offen (ADF/Bootblock) |
-| 00122 | CrylicEdit 1.4 | OS3 | OS3 | offen |
-| 00125 | FireFront (RTG) | OS3 | OS3 | offen |
-| 00129 | Operation Backstab (Demo) | OS3 | OS3 | offen |
-| 00130 | Bloody Rocks | OS3 | OS3 | offen |
-| 00139 | Flashback 25th Anniversary (AGA/RTG) | OS3 | OS3 | offen |
-| 00146 | Race or Destroy (AGA) | OS3 | OS3 | offen |
-| 00147 | Pancho Rossrooba | OS3 | OS3 | offen |
-| 00149 | markdown.datatype 1.0 | OS3 (Datatype) | OS3 | offen |
-| 00151 | The Aviator | OS3 | OS3 | offen |
+| 00162 | Neon Blast | OS3 und OS4 | OS3 + OS4 | OS3-Fassung: Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
+| 00112 | Mass Fraction | OS3 (Festplatte) | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
+| 00113 | Another World 20th Anniversary (AGA/RTG) | OS3 | OS3 | Aminet game/actio/AnotherWorld_AGA-RTG 1.1: AnotherWorld_RTG startet unter QRXOS3 und meldet "Start Prefs and save your settings first!"; die Spieldaten (Steam-Fassung) sind nicht enthalten, ohne sie nicht weiter testbar |
+| 00116 | Devtest 2.0 | OS3 | OS3 | Aminet disk/misc/devtest 2.0: läuft (Hilfe, Optionen); Gerätetests brauchen ein Blockgerät (scsi/trackdisk-artig), das QRXOS3 nicht hat |
+| 00118 | Mundialito 3 (Demo, ADF) | OS3 | OS3 | nur als ADF-Bootdiskette (Aminet game/misc/Mundialito3Demo.adf): braucht Bootblock und Amiga-Chipsatz, nicht in der HLE-Schicht |
+| 00122 | CrylicEdit 1.4 | OS3 | OS3 | Aminet text/edit/CrylicEdit 1.4: läuft in QRX OS One 64, Editorfenster offen (docs/screenshots/qrxos3-skinprefs-crylicedit.png) |
+| 00125 | FireFront (RTG) | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
+| 00129 | Operation Backstab (Demo) | OS3 | OS3 | Aminet game/demo/operation-backstab-demo: nur ADF und WHDLoad-Pakete: braucht Chipsatz/Kickstart, nicht in der HLE-Schicht |
+| 00130 | Bloody Rocks | OS3 | OS3 | Quelle armbrat.com aus dieser Umgebung nicht erreichbar |
+| 00139 | Flashback 25th Anniversary (AGA/RTG) | OS3 | OS3 | GitHub AmiKit/Flashback_AGA-RTG enthält nur Quellen; das Release-Archiv ist aus dieser Umgebung nicht erreichbar; braucht außerdem die Spieldaten |
+| 00146 | Race or Destroy (AGA) | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.); AGA-Spiel (Chipsatz) |
+| 00147 | Pancho Rossrooba | OS3 | OS3 | Quelle (gamesthatwerent.com) aus dieser Umgebung nicht erreichbar |
+| 00149 | markdown.datatype 1.0 | OS3 (Datatype) | OS3 | Aminet util/dtype/markdown_dt: ein 68k-Datatype, braucht datatypes.library mit Laden externer Datatype-Klassen und MultiView; QRXOS3s datatypes.library kennt nur Bilder (PNG/JPEG): offen |
+| 00151 | The Aviator | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.); AGA/68060-Fassung |
 | 00152 | PrismRTG 1.4.1 | OS3 (Treiber) | OS3 | Treiber, kein Programm |
-| 00153 | Spirit of Eternal Racer 0.6 (Demo) | OS3 | OS3 | offen |
-| 00156 | AmiSnip 1.3 | OS3 | OS3 | offen |
-| 00157 | SkinPatch 1.4 | OS3 | OS3 | offen (Systempatch) |
-| 00163 | WiZONK! Magic Arena 2.0 / Wizonk+ | OS3 | OS3 | offen |
-| 00165 | Fate's Hand | OS3 | OS3 | offen |
-| 00166 | Titan Force (AGA/RTG/MiniGL) | OS3 | OS3 | offen |
-| 00167 | Super Bikes (AGA, Demo) | OS3 | OS3 | offen |
-| 00168/12-00014 | Hangar (Paketmanager) | OS3 | OS3 | offen |
-| 00181 | Velox 0.1.6 | OS3 | OS3 | 0.1.5 läuft (docs/QRXOS3.md); 0.1.6 offen |
-| 12-00002 | Santatron 2024 1.0.5 | OS3 | OS3 | offen |
-| 12-00005 | AmiBlitz 3.15.0 | OS3 | OS3 | offen |
-| 12-00007 | BDTZ: The Platform (Demo) | OS3 | OS3 | offen |
+| 00153 | Spirit of Eternal Racer 0.6 (Demo) | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
+| 00156 | AmiSnip 1.3 | OS3 | OS3 | Aminet util/cdity/AmiSnip 1.3: startet als Commodity und wartet; Hotkeys lösen nichts aus (QRXOS3s commodities liefern keine Nachrichten), daher keine Aufnahme |
+| 00157 | SkinPatch 1.4 | OS3 | OS3 | Aminet util/wb/SkinPatch 1.3 (1.4 noch nicht auf Aminet): SkinPrefs läuft mit seiner GadTools-Oberfläche (docs/screenshots/qrxos3-skinprefs-crylicedit.png); der Patch selbst (SetFunction auf intuition) wirkt nicht auf die AROS-Fenster |
+| 00163 | WiZONK! Magic Arena 2.0 / Wizonk+ | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
+| 00165 | Fate's Hand | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
+| 00166 | Titan Force (AGA/RTG/MiniGL) | OS3 | OS3 | Quelle (amigatronics.com) aus dieser Umgebung nicht erreichbar; braucht MiniGL |
+| 00167 | Super Bikes (AGA, Demo) | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.); AGA-Spiel (Chipsatz) |
+| 00168/12-00014 | Hangar (Paketmanager) | OS3 | OS3 | Aminet util/misc/Hangar 0.24.0: läuft in QRX OS One 64 (68k-MUI über Zune): Hauptfenster und Abfrage (docs/screenshots/qrxos3-hangar-qrxdesktop.png); "server not found": hangar.freemem.space ist aus dieser Umgebung nicht erreichbar; Textinputscroll.mcc fehlt (Zune) |
+| 00181 | Velox 0.1.6 | OS3 | OS3 | 0.1.5 (Aminet) läuft auf QRXDesktop (docs/QRXOS3.md); 0.1.6 gibt es nur als GitHub-Release, aus dieser Umgebung nicht erreichbar |
+| 12-00002 | Santatron 2024 1.0.5 | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
+| 12-00005 | AmiBlitz 3.15.0 | OS3 | OS3 | Repository-Stand 3.14.0 getestet (3.15.0 nur als GitHub-Release, nicht erreichbar): läuft bis zu seiner CLI-Hilfe; dafür in QRXOS3 behoben: TRAP über tc_TrapCode, Forbid/Permit erhalten die Register, console.device RawKeyConvert, SuperState, GetScreenData, IntuitionBase->FirstScreen, 68k-Bibliotheken von der Platte (ab3pft.library u. a.), AssignPath |
+| 12-00007 | BDTZ: The Platform (Demo) | OS3 | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
 | 12-00012 | Moonlight-Amiga 0.3.38 | OS3 (PiStorm32) | OS3 | braucht PiStorm32 |
-| 12-00013 | WebFloppy | OS3 | OS3 | offen |
-| 00131 | WHDLoad-Pakete bis 21.11. | OS3 (WHDLoad) | OS3 | offen (WHDLoad, Kickstart) |
+| 12-00013 | WebFloppy | OS3 | OS3 | GitHub stefanskotte/webadf: Hardware (WLAN-ROM-Firmware, PaulaNET.device am Parallelport), kein reines Programm |
+| 00131 | WHDLoad-Pakete bis 21.11. | OS3 (WHDLoad) | OS3 | WHDLoad braucht Kickstart und Chipsatz: nicht in der HLE-Schicht |
 | 00123 | PiAROS 0.5 | AROS (ARM-Distribution) | – | eigenes System, nicht in QRX OS One |
 | 00136 | Pragtical 3.14.0 für AROS (in Entwicklung) | AROS | – | noch nicht veröffentlicht |
 | 00171 | aos-linphone (Testversion) | AROS/MOS | Aminet (AROS-Schicht) | offen |
