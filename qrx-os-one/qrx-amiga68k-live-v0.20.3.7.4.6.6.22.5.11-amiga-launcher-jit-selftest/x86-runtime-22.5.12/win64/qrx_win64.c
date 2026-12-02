@@ -2069,6 +2069,7 @@ static uint64_t trace_object(qwin *w, const char *cls)
 #include "winrt_http.inc"
 #include "winrt_accept.inc"
 #include "nlm.inc"
+#include "dwm.inc"
 static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
 {
     char cn[200];
@@ -3476,6 +3477,10 @@ static const w64api x64_api[] = {
     { "ws2_32", "ntohs", ws_ntohs }, { "ws2_32", "htons", ws_ntohs }, { "ws2_32", "ntohl", ws_ntohl }, { "ws2_32", "htonl", ws_ntohl },
     { "iphlpapi", "GetAdaptersAddresses", ip_GetAdaptersAddresses }, { "ole32", "CoCreateInstance", o_CoCreateInstance }, { "iphlpapi", "NotifyAddrChange", ip_NotifyAddrChange },
 #endif
+    { "dwmapi", "DwmGetWindowAttribute", dwm_GetWindowAttribute }, { "dwmapi", "DwmGetCompositionTimingInfo", dwm_GetCompositionTimingInfo },
+    { "dwmapi", "DwmIsCompositionEnabled", dwm_IsCompositionEnabled }, { "dwmapi", "DwmFlush", dwm_ok }, { "dwmapi", "DwmSetWindowAttribute", dwm_ok },
+    { "dwmapi", "DwmExtendFrameIntoClientArea", dwm_ok }, { "dwmapi", "DwmEnableBlurBehindWindow", dwm_ok }, { "dwmapi", "DwmDefWindowProc", dwm_ok },
+    { "dwmapi", "DwmSetIconicThumbnail", dwm_notimpl }, { "dwmapi", "DwmSetIconicLivePreviewBitmap", dwm_notimpl }, { "dwmapi", "DwmInvalidateIconicBitmaps", dwm_ok },
     { "kernel32", "RegisterWaitForSingleObject", k_RegisterWaitForSingleObject }, { "kernel32", "UnregisterWaitEx", k_UnregisterWaitEx }, { "kernel32", "UnregisterWait", k_UnregisterWait },
     { "user32", "MsgWaitForMultipleObjectsEx", u_MsgWaitForMultipleObjectsEx }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
     { "kernel32", "SwitchToThread", k_SwitchToThread }, { "kernel32", "CloseHandle", k_CloseHandle },
@@ -3828,14 +3833,15 @@ static int schedule(qwin *w)
             if (on && real_ms() - last > 30000) {           /* real time: the program's clock may run slower */
                 int k; last = real_ms();
                 if (g_prof) prof_dump(w);
-                {   char line[600]; int L = 0, q;                     /* the most called functions since the last report */
-                    for (q = 0; q < 12; q++) {
+                {   char line[4000]; int L = 0, q;                    /* the most called functions since the last report (QRX_W64_CALLS_TOP: how many, 12) */
+                    static int top = -1; if (top < 0) top = getenv("QRX_W64_CALLS_TOP") ? atoi(getenv("QRX_W64_CALLS_TOP")) : 12;
+                    for (q = 0; q < top; q++) {
                         uint32_t best = 0, bi = 0, j;
                         for (j = 0; j < g_nstub; j++) if (g_stub[j].calls > best) { best = g_stub[j].calls; bi = j; }
                         if (!best) break;
                         L += snprintf(line + L, sizeof line - (size_t)L, " %s %u", g_stub[bi].name, best);
                         g_stub[bi].calls = 0;
-                        if (L > 520) break;
+                        if (L > (int)sizeof line - 80) break;
                     }
                     for (uint32_t j = 0; j < g_nstub; j++) g_stub[j].calls = 0;
                     qw_log(w, "calls:%s", line); }
