@@ -323,7 +323,7 @@ static void host_path_(qrx_mos_t *m, uint32_t gp, char *out, size_t n);
 static void host_path(qrx_mos_t *m, uint32_t gp, char *out, size_t n)
 {
     host_path_(m, gp, out, n);
-    if (getenv("QRX_OS4_PATHDEBUG")) {
+    if (qrx_mos_env_on("QRX_OS4_PATHDEBUG")) {
         char p[512];
         qrx_mos_str(m, gp, p, sizeof(p));
         qrx_mos_log(m, "newlib path \"%s\" -> \"%s\"", p, out);
