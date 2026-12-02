@@ -453,6 +453,8 @@ extern const uint32_t qrx_mos_nlibraries;
 void qrx_mos_dos_init(qrx_mos_t *m);
 /* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
+/* qrx_mos_gui.c: a public screen name as QRX OS One 64 has it ("Workbench" -> the default, NULL) */
+const char *qrx_mos_pubscreen_name(const char *name);
 void qrx_mos_dos_cleanup(qrx_mos_t *m);
 /* Program path on the host: sets PROGDIR:, the task and command name. */
 void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);
