@@ -30,7 +30,7 @@ cp "$BIN/native-m68k64/gen/rom/boot/core.elf" "$K/"
 for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource \
          boot/native/Devs/timer.device boot/native/Libs/expansion.library Devs/bootloader.resource \
          Libs/dos.library Devs/lddemon.resource L/econsole-handler Devs/FileSystem.resource \
-         L/afs-handler L/qrxsys-handler Devs/qrxdisk.device Devs/shell.resource Devs/shellcommands.resource \
+         L/afs-handler L/ram-handler L/qrxsys-handler Devs/qrxdisk.device Devs/shell.resource Devs/shellcommands.resource \
          Devs/dosboot.resource; do
     # qrxsys: the file system on a host directory (aros-qrx/qrxhostfs, host service 12); with it the
     # system boots from System64 itself (--hostfs) instead of QRXOS64.img
@@ -128,11 +128,17 @@ SetClock LOAD
 Assign >NIL: L: SYS:L
 Assign >NIL: DEVS: SYS:Devs
 Assign >NIL: T: SYS:T
+; ENV: in RAM: as on AmigaOS (ram-handler in the kickstart), else on the system disk
 If NOT EXISTS ENV:
-  If NOT EXISTS SYS:T/Env
-    MakeDir >NIL: SYS:T/Env
+  If EXISTS RAM:
+    MakeDir >NIL: RAM:Env
+    Assign >NIL: ENV: RAM:Env
+  Else
+    If NOT EXISTS SYS:T/Env
+      MakeDir >NIL: SYS:T/Env
+    EndIf
+    Assign >NIL: ENV: SYS:T/Env
   EndIf
-  Assign >NIL: ENV: SYS:T/Env
 EndIf
 ; QRXMount's units from the last boot are gone
 Delete >NIL: ENV:QRXImage ALL QUIET
