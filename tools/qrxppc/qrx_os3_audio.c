@@ -17,6 +17,7 @@
  */
 #include "qrx_mos.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -73,8 +74,9 @@ static void load(qrx_mos_t *m, unsigned n)
         if (dbg < 0)
             dbg = qrx_mos_env_on("QRX_OS3_AUDIODEBUG");
         if (dbg && cnt++ < 300)
-            qrx_mos_log(m, "audio: ch%u %s ptr %08x bytes %u per %u vol %u", n, c->arne ? "arne" : "paula", c->ptr,
-                        c->len_bytes, qrx_mos_rd16(m, 0xDFF0A6u + 16u * n), qrx_mos_rd16(m, 0xDFF0A8u + 16u * n));
+            qrx_mos_log(m, "audio: ch%u %s ptr %08x bytes %u per %u vol %04x ctrl %04x", n, c->arne ? "arne" : "paula", c->ptr,
+                        c->len_bytes, c->arne ? qrx_mos_rd16(m, 0xDFF40Cu + 16u * n) : qrx_mos_rd16(m, 0xDFF0A6u + 16u * n),
+                        c->arne ? qrx_mos_rd16(m, 0xDFF408u + 16u * n) : qrx_mos_rd16(m, 0xDFF0A8u + 16u * n), c->ctrl);
     }
     if (!c->ptr || c->ptr >= m->mem_size || c->len_bytes > m->mem_size - c->ptr)
         c->len_bytes = 0;
@@ -195,6 +197,16 @@ void qrx_os3_audio_tick(qrx_mos_t *m)
             qrx_mos_log(m, "audio: dmacon %04x dmacon2 %04x active %04x queued %d ch0 ptr %08x len %u per %u vol %u",
                         dmacon, dmacon2, active, queued, ch[0].ptr, ch[0].len_bytes,
                         qrx_mos_rd16(m, 0xDFF0A6u), qrx_mos_rd16(m, 0xDFF0A8u));
+            {
+                char vb[200];
+                size_t o = 0;
+                for (n = 0; n < 16 && o < sizeof(vb) - 16; n++)
+                    if (ch[n].on)
+                        o += (size_t)snprintf(vb + o, sizeof(vb) - o, " %u:%04x", n, ch[n].arne ?
+                                              qrx_mos_rd16(m, 0xDFF408u + 16u * n) : qrx_mos_rd16(m, 0xDFF0A8u + 16u * n));
+                vb[o] = 0;
+                qrx_mos_log(m, "audio: volumes%s", vb);
+            }
             extern unsigned long qrx_os3_cia_calls;
             qrx_mos_log(m, "audio: cia calls %lu", qrx_os3_cia_calls);
             qrx_mos_log(m, "audio: ciaa vec %08x %08x able %02x cra %02x crb %02x | ciab vec %08x %08x able %02x cra %02x crb %02x ta %02x%02x",

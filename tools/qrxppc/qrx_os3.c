@@ -87,6 +87,8 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
     o->chipset = 1;
     qrx_mos_wr8(m, 0xBFE001u, 0xFFu);       /* CIA-A PRA: /FIR1 /FIR0 up, no disk change */
     qrx_mos_wr16(m, 0xDFF016u, 0xFF00u);    /* POTGOR: right buttons up */
+    if (o->cpu.ac68080)                     /* VAMPIRE VERSION: a V4 Standalone (Arne, Maggie), x12 */
+        qrx_mos_wr16(m, 0xDFF3FCu, 0x050Cu);
     o->chip_t0 = now_us();
 }
 /* one interrupt server (struct Interrupt) as exec calls it: A1 is_Data, A5 is_Code, A6 SysBase */
