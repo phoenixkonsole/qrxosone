@@ -53,7 +53,7 @@ typedef struct {
     int ammx_cur;
     /* the chip registers (CIA, custom, SAGA): RAM the heap keeps free, see chipset_tick */
     int chipset;
-    uint64_t chip_t0, chip_last;
+    uint64_t chip_t0, chip_last, present_us;
     /* AddIntServer(INTB_VERTB): the program's vertical blank servers, run 50 times a second */
     uint32_t vbl[16];
     unsigned nvbl;
@@ -92,6 +92,7 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
 /* one interrupt server (struct Interrupt) as exec calls it: A1 is_Data, A5 is_Code, A6 SysBase */
 static void call_server(qrx_mos_t *m, uint32_t is)
 {
+    os3_t *o = (os3_t *)m->cpu68;
     uint32_t regs[15] = { 0 };
     regs[8] = 0xDFF000u;
     regs[9] = qrx_mos_rd32(m, is + 14u);
@@ -99,12 +100,15 @@ static void call_server(qrx_mos_t *m, uint32_t is)
     regs[14] = m->sysbase;
     if (regs[13])
         qrx_mos_call_68k(m, regs[13], regs);
+    if (o->chipset)
+        qrx_os3_audio_regs(m);              /* what the handler did to the audio DMA */
 }
 
 /* The CIA timers with an interrupt (ciaa/ciab.resource AddICRVector): each fires every latch
  * E-clock ticks (709379 Hz, PAL) once its control register's START bit is set; a one-shot timer
  * (RUNMODE) clears START when it fires. The registers are in the chip area: CIA-A at the odd
  * addresses from $BFE001, CIA-B at the even ones from $BFD000, 256 bytes apart. */
+unsigned long qrx_os3_cia_calls;   /* (QRX_OS3_AUDIODEBUG) */
 static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
 {
     unsigned c, k, n;
@@ -126,17 +130,35 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
                 o->cia_next[c][k] = t + period;
                 continue;
             }
-            for (n = 0; t >= o->cia_next[c][k] && n < 8 && !m->exited; n++) {
+            /* the program's slices are long: every tick that fell due since runs now (music keeps
+             * its tempo), up to a second's worth */
+            if (t > o->cia_next[c][k] + 1000000u)
+                o->cia_next[c][k] = t - 1000000u;
+            for (n = 0; t >= o->cia_next[c][k] && n < 256 && !m->exited; n++) {
+                int oneshot = (qrx_mos_rd8(m, cr) & 8u) != 0;
                 o->cia_next[c][k] += period;
-                call_server(m, is);
-                if (crv & 8u) {                       /* one-shot: stopped */
+                qrx_os3_cia_calls++;
+                /* a one-shot timer stops when it runs out, before its handler (which may start it
+                 * again: P61 alternates its tempo and its DMA wait so) */
+                if (oneshot)
                     qrx_mos_wr8(m, cr, (uint8_t)(qrx_mos_rd8(m, cr) & ~1u));
-                    o->cia_next[c][k] = 0;
-                    break;
+                /* the ICR reads what happened (IR and the timer's bit), as handlers check it */
+                qrx_mos_wr8(m, base + 0xD00u, (uint8_t)(0x80u | (1u << k)));
+                call_server(m, is);
+                if (oneshot) {
+                    uint8_t now_cr = qrx_mos_rd8(m, cr);
+                    if (now_cr & 1u) {                /* started again: from now, with its new latch */
+                        uint32_t l2 = (uint32_t)qrx_mos_rd8(m, base + (k ? 0x600u : 0x400u)) |
+                                      (uint32_t)qrx_mos_rd8(m, base + (k ? 0x700u : 0x500u)) << 8;
+                        uint32_t p2 = (uint32_t)((uint64_t)(l2 ? l2 : 65536u) * 1000000u / 709379u);
+                        o->cia_next[c][k] = o->cia_next[c][k] - period + (p2 < 100u ? 100u : p2);
+                        period = p2 < 100u ? 100u : p2;
+                    } else {
+                        o->cia_next[c][k] = 0;
+                        break;
+                    }
                 }
             }
-            if (o->cia_next[c][k] && t >= o->cia_next[c][k])
-                o->cia_next[c][k] = t + period;       /* far behind: no burst */
         }
 }
 
@@ -178,6 +200,8 @@ static int os3_idle(qrx_mos_t *m)
     os3_t *o = (os3_t *)m->cpu68;
     uint64_t before = o->vbl_last;
     vbl_run(m, o);
+    if (o->chipset)
+        qrx_os3_audio_tick(m);              /* the chips play on while the program waits */
     return o->vbl_last != before;
 }
 
@@ -194,14 +218,22 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
     /* $DFF204: a counter that runs up through the frame and starts again at the vertical blank
      * (Zelda ROTH's SDL waits for the next frame by watching it fall) */
     qrx_mos_wr32(m, 0xDFF204u, (uint32_t)(t % 20000u) * 80u);
-    if (t - o->chip_last < 20000u)
+    qrx_os3_audio_regs(m);                  /* a channel latches its sample when its DMA starts */
+    if (o->in_vbl)
+        return;                             /* inside an interrupt handler: the counters only */
+    qrx_os3_audio_tick(m);
+    /* the picture at most 50 times a second, and only as often as leaves the program two thirds of
+     * the time: converting and scaling a frame is a lot of work for QRX OS One 64 */
+    if (t - o->chip_last < (o->present_us * 3u > 20000u ? o->present_us * 3u : 20000u))
         return;
     o->chip_last = t;
     /* SAGA's write-only registers read back at $DFE000 (programs save GFXMODE and the pointer so) */
     memcpy(m->mem + 0xDFE000u, m->mem + 0xDFF000u, 0x200u);
     fb = qrx_mos_rd32(m, 0xDFF1ECu);
-    if (fb)
+    if (fb) {
         qrx_mos_gui_saga(m, fb, qrx_mos_rd16(m, 0xDFF1F4u), (int16_t)qrx_mos_rd16(m, 0xDFF1E6u));
+        o->present_us = now_us() - o->chip_t0 - t;
+    }
 }
 
 
@@ -938,6 +970,15 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             s->gpr[QRX_M68_PENDING] = 0;          /* the registers stay as the function leaves them */
             s->pc = s->gpr[QRX_M68_A(5)];
             m->jumped = 1;
+            *r = 0;
+            return 1;
+        }
+        case -180: {   /* Cause(A1 interrupt): the software interrupt runs now (A1 is_Data, A5 is_Code);
+                        * players' CIA interrupts start their music routine so (PTPlay's
+                        * PRO-Soft-Interrupt in VampireDemo2D) */
+            uint32_t is = s->gpr[QRX_M68_A(1)];
+            if (is)
+                call_server(m, is);
             *r = 0;
             return 1;
         }
