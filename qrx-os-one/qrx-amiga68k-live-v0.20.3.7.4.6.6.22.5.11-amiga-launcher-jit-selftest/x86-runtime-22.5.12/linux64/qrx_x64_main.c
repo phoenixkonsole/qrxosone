@@ -19,7 +19,7 @@ static int real_main(int argc, char **argv)
     env[envc++] = "LANG=C";
     while (i < argc && argv[i][0] == '-') {
         if (!strcmp(argv[i], "-r") && i + 1 < argc) o.root = argv[++i];
-        else if (!strcmp(argv[i], "-t")) o.trace = 1;
+        else if (!strcmp(argv[i], "-t")) o.trace++;                       /* -t -t: also what poll() finds ready */
         else if (!strcmp(argv[i], "-b") && i + 1 < argc) o.budget = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "-e") && i + 1 < argc && envc < 63) {
             const char *v = argv[++i], *eq = strchr(v, '=');

@@ -318,7 +318,19 @@ static uint32_t new_file(qrx_mos_t *m, qrx_os4_t *o, FILE *fp, int fd, int perm)
 }
 
 /* Host path of a guest path: PROGDIR: and the assigns QRXMorphOS knows; otherwise as given. */
+static void host_path_(qrx_mos_t *m, uint32_t gp, char *out, size_t n);
+
 static void host_path(qrx_mos_t *m, uint32_t gp, char *out, size_t n)
+{
+    host_path_(m, gp, out, n);
+    if (getenv("QRX_OS4_PATHDEBUG")) {
+        char p[512];
+        qrx_mos_str(m, gp, p, sizeof(p));
+        qrx_mos_log(m, "newlib path \"%s\" -> \"%s\"", p, out);
+    }
+}
+
+static void host_path_(qrx_mos_t *m, uint32_t gp, char *out, size_t n)
 {
     char p[512];
     const char *colon;
@@ -329,6 +341,10 @@ static void host_path(qrx_mos_t *m, uint32_t gp, char *out, size_t n)
         snprintf(out, n, "%s", p);
         return;
     }
+    /* "VOL:/name" is the volume's (drawer's) own name, as newlib reads it (Wesnoth's
+     * "PROGDIR:/userdata"): for AmigaDOS (AROS) it would be the parent */
+    while (colon[1] == '/')
+        memmove((char *)colon + 1, colon + 2, strlen(colon + 2) + 1);
     if (!strncasecmp(p, "PROGDIR:", 8)) {
         snprintf(out, n, "%s/%s", m->progdir, colon + 1);
         return;
@@ -787,6 +803,12 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         qrx_mos_wr32(m, sb + 44, 4096);
         qrx_mos_wr32(m, sb + 48, (uint32_t)((st.st_size + 511) / 512));
         return 0;
+    }
+    if (IS("strlwr") || IS("strupr")) {
+        uint32_t p = R(0), i;
+        for (i = 0; p && qrx_mos_valid(m, p + i, 1) && m->mem[p + i]; i++)
+            m->mem[p + i] = (uint8_t)(IS("strlwr") ? tolower(m->mem[p + i]) : toupper(m->mem[p + i]));
+        return p;
     }
     if (IS("clock_gettime")) {
         /* (clock, timespec): CLOCK_REALTIME 0, CLOCK_MONOTONIC 1; two 32-bit words */

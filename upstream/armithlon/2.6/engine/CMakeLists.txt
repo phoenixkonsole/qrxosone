@@ -407,6 +407,8 @@ if(QRX_ENABLE_MUSASHI)
   target_link_libraries(qrx_ec64 PUBLIC m)   # the FPU: sqrt, nearbyint
   # service 18: QRXPPC's interpreter (tools/qrxppc), built for the host, runs QRXOS4's PowerPC code
   set(QRX_PPC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/qrxppc")
+  # service 19: QRXOS3's 68k code on the 68100EC64's 32-bit mode, on the host
+  target_sources(qrx_ec64 PRIVATE full68k/qrx_ec64_m68kdoor.c)
   target_sources(qrx_ec64 PRIVATE full68k/qrx_ec64_ppcdoor.c "${QRX_PPC_DIR}/qrx_ppc.c" "${QRX_PPC_DIR}/qrx_ppc_fpu.c"
     "${QRX_PPC_DIR}/qrx_ppc_a64.c")
   target_include_directories(qrx_ec64 PRIVATE "${QRX_PPC_DIR}")
@@ -485,6 +487,11 @@ if(QRX_ENABLE_MUSASHI)
     add_executable(qrxboot EXCLUDE_FROM_ALL "${QRX_REFERENCE_BOOT_SOURCE}")
     target_link_libraries(qrxboot PRIVATE qrx_ec64 Threads::Threads)
   endif()
+  add_executable(qrx_ec64_m68kdoor_tests tests/ec64_m68kdoor_tests.c)
+  target_link_libraries(qrx_ec64_m68kdoor_tests PRIVATE qrx_ec64)
+  target_include_directories(qrx_ec64_m68kdoor_tests PRIVATE "${QRX_PPC_DIR}")
+  target_compile_options(qrx_ec64_m68kdoor_tests PRIVATE -UNDEBUG -Wall -Wextra)
+  add_test(NAME ec64_m68k_door_runs_qrxos3_code_to_the_magic_window COMMAND qrx_ec64_m68kdoor_tests)
   add_executable(qrx_ec64_x86door_tests tests/ec64_x86door_tests.c)
   target_link_libraries(qrx_ec64_x86door_tests PRIVATE qrx_ec64)
   target_compile_options(qrx_ec64_x86door_tests PRIVATE -UNDEBUG -Wall -Wextra)

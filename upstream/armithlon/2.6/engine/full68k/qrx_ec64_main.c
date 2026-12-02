@@ -37,6 +37,7 @@
 #include "qrx_gl3.h"
 #include "qrx_ec64_x86door.h"
 #include "qrx_ec64_ppcdoor.h"
+#include "qrx_ec64_m68kdoor.h"
 #if defined(__APPLE__) || defined(QRX_SDL_FRONTEND)
 #define QEC64_WINDOW 1
 #include "../macos/qrx_ec64_window.h"
@@ -533,6 +534,12 @@ int main(int argc, char **argv)
         qrx_gl3_report();   /* [QRX-GL3] streams=... calls=...: what programs drew on the host's OpenGL 3.3 */
         qrx_ec64_x86door_report();   /* [EC64-X86] runs=... x86=...: Windows code the host ran */
         qrx_ec64_ppcdoor_report();   /* [EC64-PPC] runs=... ppc=...: PowerPC code the host ran */
+        {   /* [EC64-68K]: QRXOS3's 68k code the host ran (service 19) */
+            uint64_t dc, di;
+            qrx_ec64_m68kdoor_stats(&dc, &di);
+            if (dc)
+                fprintf(stderr, "[EC64-68K] runs=%llu 68k=%llu\n", (unsigned long long)dc, (unsigned long long)di);
+        }
         if (show_stats || (r.st != QEC64_HALTED && r.st != QEC64_RUNNING)) {
             uint64_t total = 0;
             for (unsigned k = 0; k < cores; k++) {

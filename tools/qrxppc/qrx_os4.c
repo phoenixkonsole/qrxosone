@@ -1732,6 +1732,47 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
                                       m->ppc.cpu.gpr[2], 0, 0) : 0;
         return 1;
     }
+    if (!strcmp(lib, "exec") && (!strcmp(name, "GetHead") || !strcmp(name, "GetTail") ||
+                                 !strcmp(name, "GetSucc") || !strcmp(name, "GetPred"))) {
+        /* list walking without the end markers: 0 at the end */
+        uint32_t a = qrx_os4_arg(m, 1), n = 0;
+        if (a && qrx_mos_valid(m, a, 12)) {
+            if (!strcmp(name, "GetHead"))
+                n = qrx_mos_rd32(m, a);
+            else if (!strcmp(name, "GetTail"))
+                n = qrx_mos_rd32(m, a + 8);
+            else if (!strcmp(name, "GetSucc"))
+                n = qrx_mos_rd32(m, a);
+            else
+                n = qrx_mos_rd32(m, a + 4);
+            /* the list's own head and tail nodes have no successor or predecessor */
+            if (n && (!qrx_mos_valid(m, n, 8) || !qrx_mos_rd32(m, n + (!strcmp(name, "GetPred") ||
+                                                                     !strcmp(name, "GetTail") ? 4u : 0u))))
+                n = 0;
+        }
+        *r = n;
+        return 1;
+    }
+    if (!strcmp(lib, "exec") && !strcmp(name, "DeletePort")) {
+        /* amiga.lib's DeletePort as an exec method: DeleteMsgPort */
+        uint32_t a[6] = { qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        if (a[0])
+            qrx_os4_mos_call(m, "exec.library", -672, NULL, a);
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(lib, "intuition") && !strcmp(name, "GetDefaultPubScreen")) {
+        /* (name buffer): the default public screen is Workbench, its name into the buffer */
+        uint32_t buf = qrx_os4_arg(m, 1), a[6] = { 0, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        if (buf && qrx_mos_valid(m, buf, 10))
+            qrx_mos_put(m, buf, "Workbench", 10);
+        *r = qrx_os4_mos_call(m, "intuition.library", -510, NULL, a);     /* LockPubScreen(NULL) */
+        if (*r) {
+            uint32_t u[6] = { 0, *r, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            qrx_os4_mos_call(m, "intuition.library", -516, NULL, u);     /* UnlockPubScreen */
+        }
+        return 1;
+    }
     if (!strcmp(lib, "exec") && !strcmp(name, "SetMethod")) {
         /* (interface, offset, function): the old entry back */
         uint32_t ifc = qrx_os4_arg(m, 1), off = qrx_os4_arg(m, 2);

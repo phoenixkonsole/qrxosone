@@ -8,6 +8,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Guest memory is big endian. The engine runs on little endian hosts (x86-64, AArch64); QRXOS3
+ * also builds this interpreter for the big endian 68100EC64 itself (tools/qrxppc/qrx_os3.c). */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define QEC64_BE16(x) ((uint16_t)(x))
+#define QEC64_BE32(x) ((uint32_t)(x))
+#define QEC64_BE64(x) ((uint64_t)(x))
+#else
+#define QEC64_BE16(x) __builtin_bswap16(x)
+#define QEC64_BE32(x) __builtin_bswap32(x)
+#define QEC64_BE64(x) __builtin_bswap64(x)
+#endif
+
 #define XF 0x10
 #define NF 0x08
 #define ZF 0x04
@@ -74,9 +86,9 @@ static uint64_t rd(ctx *x, uint64_t a, unsigned n)
     uint8_t *p = mem_at(x, a, n);
     switch (n) {
     case 1: return __atomic_load_n(p, __ATOMIC_ACQUIRE);
-    case 2: if (!(a & 1)) return __builtin_bswap16(__atomic_load_n((uint16_t *)p, __ATOMIC_ACQUIRE)); break;
-    case 4: if (!(a & 3)) return __builtin_bswap32(__atomic_load_n((uint32_t *)p, __ATOMIC_ACQUIRE)); break;
-    default: if (!(a & 7)) return __builtin_bswap64(__atomic_load_n((uint64_t *)p, __ATOMIC_ACQUIRE)); break;
+    case 2: if (!(a & 1)) return QEC64_BE16(__atomic_load_n((uint16_t *)p, __ATOMIC_ACQUIRE)); break;
+    case 4: if (!(a & 3)) return QEC64_BE32(__atomic_load_n((uint32_t *)p, __ATOMIC_ACQUIRE)); break;
+    default: if (!(a & 7)) return QEC64_BE64(__atomic_load_n((uint64_t *)p, __ATOMIC_ACQUIRE)); break;
     }
     uint64_t v = 0;
     for (unsigned i = 0; i < n; i++) v = v << 8 | p[i];
@@ -176,13 +188,13 @@ static void wr(ctx *x, uint64_t a, unsigned n, uint64_t v)
         code_written(x->c, a, n);
     switch (n) {
     case 1: __atomic_store_n(p, (uint8_t)v, __ATOMIC_RELEASE); break;
-    case 2: if (!(a & 1)) { __atomic_store_n((uint16_t *)p, __builtin_bswap16((uint16_t)v), __ATOMIC_RELEASE); break; }
+    case 2: if (!(a & 1)) { __atomic_store_n((uint16_t *)p, QEC64_BE16((uint16_t)v), __ATOMIC_RELEASE); break; }
             for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
             break;
-    case 4: if (!(a & 3)) { __atomic_store_n((uint32_t *)p, __builtin_bswap32((uint32_t)v), __ATOMIC_RELEASE); break; }
+    case 4: if (!(a & 3)) { __atomic_store_n((uint32_t *)p, QEC64_BE32((uint32_t)v), __ATOMIC_RELEASE); break; }
             for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
             break;
-    default: if (!(a & 7)) { __atomic_store_n((uint64_t *)p, __builtin_bswap64(v), __ATOMIC_RELEASE); break; }
+    default: if (!(a & 7)) { __atomic_store_n((uint64_t *)p, QEC64_BE64(v), __ATOMIC_RELEASE); break; }
             for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
             break;
     }
@@ -622,9 +634,9 @@ static void op_immediate(ctx *x)
         bool ok;
         switch (s) {
         case 1: { uint8_t w = (uint8_t)want; ok = __atomic_compare_exchange_n(p, &w, (uint8_t)put, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = w; break; }
-        case 2: { uint16_t w = __builtin_bswap16((uint16_t)want); ok = __atomic_compare_exchange_n((uint16_t *)p, &w, __builtin_bswap16((uint16_t)put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = __builtin_bswap16(w); break; }
-        case 4: { uint32_t w = __builtin_bswap32((uint32_t)want); ok = __atomic_compare_exchange_n((uint32_t *)p, &w, __builtin_bswap32((uint32_t)put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = __builtin_bswap32(w); break; }
-        default: { uint64_t w = __builtin_bswap64(want); ok = __atomic_compare_exchange_n((uint64_t *)p, &w, __builtin_bswap64(put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = __builtin_bswap64(w); break; }
+        case 2: { uint16_t w = QEC64_BE16((uint16_t)want); ok = __atomic_compare_exchange_n((uint16_t *)p, &w, QEC64_BE16((uint16_t)put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = QEC64_BE16(w); break; }
+        case 4: { uint32_t w = QEC64_BE32((uint32_t)want); ok = __atomic_compare_exchange_n((uint32_t *)p, &w, QEC64_BE32((uint32_t)put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = QEC64_BE32(w); break; }
+        default: { uint64_t w = QEC64_BE64(want); ok = __atomic_compare_exchange_n((uint64_t *)p, &w, QEC64_BE64(put), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); old = QEC64_BE64(w); break; }
         }
         do_sub(c, old, want, s, 0, false, true);
         if (!ok) dset(x, dc, s, old);
