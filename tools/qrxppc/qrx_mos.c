@@ -1877,6 +1877,19 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             ts.tv_nsec = (long)(d % 1000u) * 1000000L;
             fflush(stdout);
             heartbeat(m);
+            if (getenv("QRX_MOS_SCHEDDEBUG")) {
+                /* who waits for what, every 10 s of idling */
+                static unsigned idle;
+                if (++idle % 500u == 0) {
+                    uint32_t q;
+                    for (q = 0; q < QRX_MOS_MAX_TASKS; q++)
+                        if (m->tasks[q].process)
+                            qrx_mos_log(m, "sched: task %u state %d sig_wait %08x sig_recvd %08x wake %lld (now %llu) cur %d depth %d",
+                                        q, m->tasks[q].state, m->tasks[q].sig_wait, m->tasks[q].sig_recvd,
+                                        m->tasks[q].wake_ms ? (long long)(m->tasks[q].wake_ms - now) : -1LL,
+                                        (unsigned long long)now, m->cur, (int)m->depth);
+                }
+            }
             nanosleep(&ts, NULL);
         }
     }

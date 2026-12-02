@@ -471,6 +471,9 @@ static uint32_t f_wait(qrx_mos_t *m)
             break;
     }
     /* (an AmigaOS 4 program runs its main below QRXOS4's newlib start: depth 1) */
+    if (getenv("QRX_MOS_SCHEDDEBUG"))
+        qrx_mos_log(m, "Wait(%08x) of task %d: the windows' wait (depth %d, ntasks %d)", mask, m->cur,
+                    (int)m->depth, (int)m->ntasks);
     while ((m->depth == 0 || (m->ext_magic && m->depth == 1)) && qrx_mos_gui_active(m) && !m->exited) {
         qrx_mos_gui_wait(m);
         got = m->sig_recvd & mask;
