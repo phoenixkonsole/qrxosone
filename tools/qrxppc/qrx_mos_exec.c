@@ -467,6 +467,8 @@ static uint32_t f_findtask(qrx_mos_t *m)
         if (strcmp(name, other) == 0)
             return t;
     }
+    if (m->trace)
+        qrx_mos_log(m, "FindTask(\"%s\"): no such task", name);
     return 0;
 }
 
@@ -661,6 +663,8 @@ static void put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg)
 static uint32_t f_putmsg(qrx_mos_t *m)
 {
     /* a stand-in for a port of another QRXOS3/QRXMorphOS process: the bridge carries it */
+    if (qrx_mos_dos_packet(m, QRX_A(0), QRX_A(1)))
+        return 0;
     if (!qrx_mos_bridge_put(m, QRX_A(0), QRX_A(1)))
         put_msg(m, QRX_A(0), QRX_A(1));
     return 0;

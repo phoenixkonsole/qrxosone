@@ -1,0 +1,26 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ac9bdb5..7ab6f3f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2,7 +2,7 @@ project(PowerCore)
+ set(CMAKE_CXX_STANDARD 20)
+ cmake_minimum_required(VERSION 3.9)
+ 
+-add_executable(powergenerator generator/PowerGenerator.cc)
++executor_host_tool(powergenerator PowerCore/powergenerator generator/PowerGenerator.cc)
+ 
+ 
+ add_custom_command(
+diff --git a/src/PowerCoreInlines.h b/src/PowerCoreInlines.h
+index 550f9e1..6ef75ed 100644
+--- a/src/PowerCoreInlines.h
++++ b/src/PowerCoreInlines.h
+@@ -4,7 +4,7 @@
+ 
+ #if !defined(BIGENDIAN) & !defined(LITTLEENDIAN)
+ 
+-#if defined(powerpc) || defined(__ppc__)
++#if defined(powerpc) || defined(__ppc__) || defined(__m68k64__) || defined(__BIG_ENDIAN__)
+ #define BIGENDIAN
+ #elif defined(i386) \
+      || defined(__x86_64) || defined(__x86_64__) \

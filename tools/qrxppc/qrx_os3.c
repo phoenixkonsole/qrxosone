@@ -298,6 +298,20 @@ static qrx_mos_status_t fail(qrx_mos_t *m, qrx_mos_status_t st, const char *fmt,
 
 /* ------------------------------------------------------------- HUNK loader */
 
+static uint32_t ovl_pending;   /* an overlay file's first hunk, until qrx_os3_overlay */
+static uint32_t ovl_pos;       /* where LoadSeg stopped reading: after the overlay table */
+
+/* the overlay file just loaded stays open: its handle into the overlay supervisor's words */
+void qrx_os3_overlay(qrx_mos_t *m, const char *host_path)
+{
+    uint32_t fh;
+    if (!ovl_pending)
+        return;
+    fh = qrx_mos_dos_open_host(m, host_path, ovl_pos);
+    qrx_mos_wr32(m, ovl_pending + 8u, fh);
+    ovl_pending = 0;
+}
+
 qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uint32_t *seglist)
 {
     uint32_t pos = 0, n, first, last, nh, i, cur = 0;
@@ -434,6 +448,30 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
         default:
             return fail(m, QRX_MOS_ERR_FORMAT, "HUNK block 0x%x at %u is not supported", type, pos - 4u);
         }
+    }
+    /* an overlay file (HUNK_OVERLAY after the root hunks): the root's first hunk starts with
+     * BRA, $ABCD, then the overlay supervisor's words that LoadSeg fills: +8 the open file
+     * (qrx_os3_overlay sets it), +12 the overlay table, +16 the hunk table's BPTR (each hunk's
+     * BPTR, then 0; as AROS' LoadSeg). The program reads the rest of its file itself. */
+    ovl_pending = 0;
+    if (pos + 8u <= size && (be32(d + pos) & 0x3FFFFFFFu) == HUNK_OVERLAY && len[0] >= 20u &&
+        qrx_mos_rd32(m, base[0] + 4u) == 0xABCDu) {
+        uint32_t tsize, tab, ht;
+        pos += 4;
+        tsize = LONG() + 1u;
+        NEED(tsize * 4u);
+        tab = qrx_mos_alloc(m, tsize * 4u, 0);
+        ht = qrx_mos_alloc(m, (nh + 1u) * 4u, 0);
+        if (!tab || !ht)
+            return fail(m, QRX_MOS_ERR_MEMORY, "no memory for the overlay tables");
+        qrx_mos_put(m, tab, d + pos, tsize * 4u);
+        for (i = 0; i < nh; i++)
+            qrx_mos_wr32(m, ht + 4u * i, (base[i] - 4u) >> 2);
+        qrx_mos_wr32(m, ht + 4u * nh, 0);
+        qrx_mos_wr32(m, base[0] + 12u, tab);
+        qrx_mos_wr32(m, base[0] + 16u, ht >> 2);
+        ovl_pending = base[0];
+        ovl_pos = pos + tsize * 4u;
     }
     m->entry = base[0];
     m->nsec = 0;
@@ -781,6 +819,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
             for (i = 0; i < 64; i++)
                 snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 32u + i));
             qrx_mos_log(m, "68k fault: code at 0x%08x: %s", pc - 32u, hex);
+            for (i = 0; i < 16; i++)
+                snprintf(hex + 9 * i, 10, "%08x ", qrx_mos_rd32(m, (uint32_t)c->a[7] + 4u * i));
+            qrx_mos_log(m, "68k fault: stack at 0x%08x: %s", (uint32_t)c->a[7], hex);
+            if (strtoul(getenv("QRX_OS3_FAULTDUMP"), NULL, 16) > 1) {
+                /* QRX_OS3_FAULTDUMP=address (hex): 64 bytes there too (code decrunched at run time) */
+                uint32_t at = (uint32_t)strtoul(getenv("QRX_OS3_FAULTDUMP"), NULL, 16);
+                for (i = 0; i < 64; i++)
+                    snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, at + i));
+                qrx_mos_log(m, "68k fault: memory at 0x%08x: %s", at, hex);
+            }
         }
         qrx_mos_stop(m, "68k: bus fault at 0x%08x, pc 0x%08x (D0 %08x A0 %08x A1 %08x A7 %08x)",
                      (uint32_t)c->fault_addr, (uint32_t)c->fault_pc, (uint32_t)c->d[0],
@@ -961,6 +1009,20 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
+    if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
+        /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
+         * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
+        char name[QRX_MOS_PATH];
+        if (lvo == -156) {
+            *r = 0xFFFFFFFFu;
+            return 1;
+        }
+        qrx_mos_str(m, s->gpr[QRX_M68_D(1)], name, sizeof(name));
+        *r = qrx_os3_loadseg(m, name);
+        if (m->trace)
+            qrx_mos_log(m, "LoadSeg(\"%s\") -> %08x", name, *r);
+        return 1;
+    }
     if (!strcmp(m->libs[libi].def->name, "lowlevel.library") && (lvo == -108 || lvo == -114)) {
         /* AddVBlankInt(A0 routine, A1 data): the routine runs with the vertical blank servers
          * (A1 = data), its handle an Interrupt structure; RemVBlankInt(A1 handle) */
@@ -1265,6 +1327,7 @@ int qrx_os3_init(qrx_mos_t *m)
     }
     if (!m->idle_pump)
         m->idle_pump = os3_idle;
+    qrx_mos_reqtools_init(m);
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
         qrx_os3_math_init(m);
     {

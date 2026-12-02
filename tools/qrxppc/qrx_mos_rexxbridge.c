@@ -16,6 +16,7 @@
 #include "qrx_mos.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __AROS__
@@ -104,7 +105,7 @@ void qrx_mos_bridge_export(qrx_mos_t *m, uint32_t port)
 {
     char name[96];
     int i;
-    if (!RD32(port + 10))
+    if (!RD32(port + 10) || getenv("QRX_MOS_NOBRIDGE"))
         return;
     cstr(m, RD32(port + 10), name, sizeof(name));
     if (!name[0] || !strcmp(name, "REXX"))

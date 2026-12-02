@@ -657,6 +657,9 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_mathieeedoubtrans_lib,
     &qrx_mos_mathieeesingbas_lib,
     &qrx_mos_mathieeesingtrans_lib,
+    &qrx_mos_mathffp_lib,
+    &qrx_mos_mathtrans_lib,
+    &qrx_mos_reqtools_lib,
     &qrx_mos_bsdsocket_lib,
 #ifdef __AROS__
     &qrx_mos_muimaster_lib,   /* Zune: only in QRX OS One */

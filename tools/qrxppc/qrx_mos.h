@@ -299,6 +299,7 @@ typedef struct qrx_mos {
      * with fault_addr == pc in the magic window, the 68k registers copied into the EmulHandle and
      * the return address in lr; the call's result goes to gpr[3] as for PowerPC code. */
     qrx_ppc_status_t (*cpu68_run)(struct qrx_mos *m, uint32_t budget);
+    uint32_t exit68;   /* a 68k program's return address: JMP to the exit service, readable memory */
     void *cpu68;
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
      * differs from MorphOS'): returns 1 when it handled the call, its result in *r */
@@ -460,6 +461,10 @@ extern const qrx_mos_libdef_t qrx_mos_mathieeedoubbas_lib;   /* qrx_mos_math.c *
 extern const qrx_mos_libdef_t qrx_mos_mathieeedoubtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeesingbas_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib;
+extern const qrx_mos_libdef_t qrx_mos_mathffp_lib;            /* Motorola FFP (qrx_mos_math.c) */
+extern const qrx_mos_libdef_t qrx_mos_mathtrans_lib;
+extern const qrx_mos_libdef_t qrx_mos_reqtools_lib;         /* qrx_mos_os3libs.c */
+void qrx_mos_reqtools_init(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_ciaa_res, qrx_mos_ciab_res;   /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_maggie_lib;   /* qrx_os3_maggie.c: the Vampire's 3D library */
@@ -489,6 +494,8 @@ uint32_t qrx_mos_gui_font(qrx_mos_t *m, void *textfont);
 uint32_t qrx_mos_gui_screen(qrx_mos_t *m, void *screen);
 uint32_t qrx_mos_gui_rastport(qrx_mos_t *m, void *rastport);
 uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *window);
+/* a window's IDCMP messages to another guest port (ReAction's WINDOW_SharedPort) */
+void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port);
 uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *drawinfo);
 void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
 
@@ -521,6 +528,8 @@ extern uint32_t qrx_mos_nextra;
 void qrx_mos_dos_init(qrx_mos_t *m);
 /* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
+int qrx_mos_dos_packet(qrx_mos_t *m, uint32_t port, uint32_t msg);
+uint32_t qrx_mos_dos_open_host(qrx_mos_t *m, const char *host, uint32_t pos);
 /* the host path of an Amiga path, as dos.library resolves it (1 if it could) */
 int qrx_mos_dos_host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size);
 /* qrx_mos_gui.c: a public screen name as QRX OS One 64 has it ("Workbench" -> the default, NULL) */
