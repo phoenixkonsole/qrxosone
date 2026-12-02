@@ -31,6 +31,10 @@
 #define OFF_CTR ((uint32_t)offsetof(qrx_ppc_t, cpu.ctr))
 #define OFF_CR ((uint32_t)offsetof(qrx_ppc_t, cpu.cr))
 #define OFF_XER ((uint32_t)offsetof(qrx_ppc_t, cpu.xer))
+#define OFF_LEFT ((uint32_t)offsetof(qrx_ppc_t, jit_left))
+#define PROLOGUE 5u          /* mov edx,edx; mov r11d,ecx: chained jumps enter after it */
+#define LINK_BITS 16
+#define MAX_LINKS (1u << 20)
 
 typedef uint32_t (*block_fn)(qrx_ppc_t *, uint8_t *, uint32_t, uint32_t);
 
@@ -40,9 +44,21 @@ typedef struct {
     uint32_t off;
 } entry_t;
 
+/* a chained exit waiting for its target to be translated: the rel32 of its jmp */
+typedef struct {
+    uint32_t pc;         /* the target */
+    uint32_t site;       /* arena offset of the rel32 */
+    uint32_t next;       /* the next waiting link of the same hash bucket, 0: none (1-based) */
+} link_t;
+
+static int no_chain;     /* QRX_PPC_NOCHAIN: every block back to the dispatcher (for comparisons) */
+
 struct qrx_a64 {
     uint8_t *code;
     uint32_t used;
+    link_t *links;
+    uint32_t nlinks;
+    uint32_t link_head[1u << LINK_BITS];
     uint8_t *mem;        /* the guest memory the translations are for */
     uint32_t size, floor;
     entry_t hash[1u << HASH_BITS];
@@ -63,6 +79,10 @@ typedef struct {
     int fail;
     struct { uint32_t at; uint32_t k; uint32_t pc; } exits[MAX_BLOCK * 3];
     unsigned nexits;
+    struct { uint32_t at; uint32_t pc; } chains[8];   /* chained exits: rel32 at, target */
+    unsigned nchains;
+    const void *hash;    /* the block table and the arena, for the exits to a computed pc */
+    const void *code;
 } em_t;
 
 static void B(em_t *e, unsigned v)
@@ -165,17 +185,76 @@ static void jcc_exit(em_t *e, unsigned cc, uint32_t k, uint32_t pc)
     B32(e, 0);                                       /* rel32, patched */
 }
 
-/* the end: p->cpu.pc = pc (a register or a constant), return k */
+/* k instructions done: off the budget (sub dword [rdi+left], imm32) */
+static void take(em_t *e, uint32_t k)
+{
+    op_rp(e, 0, 0x81, I_SUB, OFF_LEFT);
+    B32(e, k);
+}
+static void B64(em_t *e, uint64_t v) { B32(e, (uint32_t)v); B32(e, (uint32_t)(v >> 32)); }
+
+/* the end at a pc in r9d (blr, bctr): p->cpu.pc = it, k instructions done; while budget is
+ * left and the block there is translated (a look into the block table), straight into it */
+static void finish_r9(em_t *e, uint32_t k)
+{
+    uint32_t to_ret[3], i;
+    st(e, RR, OFF_PC);
+    take(e, k);
+    if (!e->hash || no_chain) {
+        B(e, 0xC3);
+        return;
+    }
+    B(e, 0x7E); to_ret[0] = e->n; B(e, 0);                        /* jle ret: budget used up */
+    op_rr(e, 0, MOV, RR, RCX, 0);                                  /* mov ecx, r9d */
+    shi(e, S_SHR, RCX, 2, 0);                                      /* shr ecx, 2 */
+    alui(e, I_AND, RCX, (1u << HASH_BITS) - 1u);                   /* and ecx, mask */
+    B(e, 0x8D); B(e, 0x0C); B(e, 0x49);                            /* lea ecx, [rcx+rcx*2]: 12-byte entries */
+    B(e, 0x49); B(e, 0xB8); B64(e, (uint64_t)(uintptr_t)e->hash);  /* mov r8, the table */
+    B(e, 0x45); B(e, 0x39); B(e, 0x0C); B(e, 0x88);                /* cmp [r8+rcx*4], r9d: its pc */
+    B(e, 0x75); to_ret[1] = e->n; B(e, 0);                         /* jne ret */
+    B(e, 0x41); B(e, 0x83); B(e, 0x7C); B(e, 0x88); B(e, 0x04); B(e, 0x00);   /* cmp dword [r8+rcx*4+4], 0: n */
+    B(e, 0x74); to_ret[2] = e->n; B(e, 0);                         /* je ret: not translated */
+    B(e, 0x41); B(e, 0x8B); B(e, 0x44); B(e, 0x88); B(e, 0x08);    /* mov eax, [r8+rcx*4+8]: off */
+    B(e, 0x49); B(e, 0xB8); B64(e, (uint64_t)(uintptr_t)e->code + PROLOGUE);   /* mov r8, chain entries */
+    B(e, 0x4C); B(e, 0x01); B(e, 0xC0);                            /* add rax, r8 */
+    B(e, 0xFF); B(e, 0xE0);                                        /* jmp rax */
+    for (i = 0; i < 3; i++)
+        if (!e->fail)
+            e->buf[to_ret[i]] = (uint8_t)(e->n - (to_ret[i] + 1u));
+    B(e, 0xC3);                                                    /* ret */
+}
+
+/* the end: p->cpu.pc = pc (a register or a constant), k instructions done, back to the dispatcher */
 static void finish_reg(em_t *e, unsigned r, uint32_t k)
 {
     st(e, r, OFF_PC);
-    movi(e, RAX, k);
+    take(e, k);
     B(e, 0xC3);
 }
 static void finish(em_t *e, uint32_t pc, uint32_t k)
 {
     sti(e, OFF_PC, pc);
-    movi(e, RAX, k);
+    take(e, k);
+    B(e, 0xC3);
+}
+/* the end at a known pc: while budget is left, jump straight into that block (patched once it
+ * is translated; until then the jmp goes to the ret after it) */
+static void chain(em_t *e, uint32_t pc, uint32_t k)
+{
+    if (no_chain) {
+        finish(e, pc, k);
+        return;
+    }
+    sti(e, OFF_PC, pc);
+    take(e, k);
+    B(e, 0x7E); B(e, 5);                             /* jle +5: the budget is used up */
+    B(e, 0xE9);                                      /* jmp rel32 */
+    if (e->nchains < sizeof(e->chains) / sizeof(e->chains[0])) {
+        e->chains[e->nchains].at = e->n;
+        e->chains[e->nchains].pc = pc;
+        e->nchains++;
+    }
+    B32(e, 0);                                       /* (to the ret that follows) */
     B(e, 0xC3);
 }
 
@@ -373,7 +452,7 @@ static int translate(em_t *e, uint32_t insn, uint32_t pc, uint32_t k, int mem_ok
         t = (insn & 2u) ? (uint32_t)d : pc + (uint32_t)d;
         if (insn & 1u)
             sti(e, OFF_LR, pc + 4u);
-        finish(e, t, k + 1u);
+        chain(e, t, k + 1u);
         return 2;
     }
     case 16: case 19: {                                       /* bc, bclr, bcctr */
@@ -392,7 +471,7 @@ static int translate(em_t *e, uint32_t insn, uint32_t pc, uint32_t k, int mem_ok
         if (insn & 1u)
             sti(e, OFF_LR, pc + 4u);
         if ((bo & 0x14u) == 0x14u) {
-            finish_reg(e, RR, k + 1u);
+            finish_r9(e, k + 1u);
             return 2;
         }
         movi(e, RT, 1);                                       /* eax: taken */
@@ -413,10 +492,28 @@ static int translate(em_t *e, uint32_t insn, uint32_t pc, uint32_t k, int mem_ok
                 alui(e, I_XOR, RCX, 1);
             alu(e, AND, RT, RCX);
         }
+        if (op == 16) {                                       /* both ends known: two chained exits */
+            int32_t d = (int32_t)(insn & 0xFFFCu);
+            uint32_t at;
+            if (d & 0x8000)
+                d |= (int32_t)0xFFFF0000u;
+            alu(e, TEST, RT, RT);
+            B(e, 0x0F); B(e, 0x84);                           /* jz rel32: not taken */
+            at = e->n;
+            B32(e, 0);
+            chain(e, (insn & 2u) ? (uint32_t)d : pc + (uint32_t)d, k + 1u);
+            if (!e->fail) {
+                uint32_t rel = e->n - (at + 4u);
+                e->buf[at] = (uint8_t)rel; e->buf[at + 1] = (uint8_t)(rel >> 8);
+                e->buf[at + 2] = (uint8_t)(rel >> 16); e->buf[at + 3] = (uint8_t)(rel >> 24);
+            }
+            chain(e, pc + 4u, k + 1u);
+            return 2;
+        }
         movi(e, RCX, pc + 4u);
         alu(e, TEST, RT, RT);
         cmov(e, CC_E, RR, RCX);                               /* not taken: pc + 4 */
-        finish_reg(e, RR, k + 1u);
+        finish_r9(e, k + 1u);
         return 2;
     }
     case 32: case 33: case 34: case 35: case 40: case 41: case 42: case 43:     /* loads */
@@ -637,10 +734,10 @@ static void print_stats(void)
     unsigned i, k;
     if (!j)
         return;
-    fprintf(stderr, "[ppc-x64] %llu blocks, %llu runs, %llu insns translated (%.1f per run), %llu interpreted, %llu flushes\n",
+    fprintf(stderr, "[ppc-x64] %llu blocks, %llu runs, %llu insns translated (%.1f per run), %llu interpreted, %llu flushes, %llu links\n",
             (unsigned long long)j->st.blocks, (unsigned long long)j->st.runs, (unsigned long long)j->st.jit_insns,
             j->st.runs ? (double)j->st.jit_insns / (double)j->st.runs : 0.0, (unsigned long long)j->st.interp_insns,
-            (unsigned long long)j->st.flushes);
+            (unsigned long long)j->st.flushes, (unsigned long long)j->st.links);
     for (k = 0; k < 15; k++) {
         unsigned best = 0;
         for (i = 1; i < 64 * 1024; i++)
@@ -658,11 +755,20 @@ qrx_a64_t *qrx_a64_new(void)
     qrx_a64_t *j;
     if (getenv("QRX_PPC_NOJIT"))
         return NULL;
+    /* chaining is on with QRX_PPC_CHAIN=1 until it has been checked in QRX OS One 64 too
+     * (QRX_PPC_NOCHAIN still turns it off) */
+    no_chain = getenv("QRX_PPC_NOCHAIN") != NULL || !getenv("QRX_PPC_CHAIN");
     j = (qrx_a64_t *)calloc(1, sizeof(*j));
     if (!j)
         return NULL;
     j->code = (uint8_t *)mmap(NULL, ARENA, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (j->code == MAP_FAILED) {
+        free(j);
+        return NULL;
+    }
+    j->links = (link_t *)calloc(MAX_LINKS, sizeof(link_t));
+    if (!j->links) {
+        munmap(j->code, ARENA);
         free(j);
         return NULL;
     }
@@ -683,6 +789,8 @@ void qrx_a64_flush(qrx_a64_t *j)
     for (i = 0; i < (1u << HASH_BITS); i++)
         j->hash[i].pc = NO_PC;
     j->used = 0;
+    j->nlinks = 0;
+    memset(j->link_head, 0, sizeof(j->link_head));
     j->st.flushes++;
 }
 
@@ -709,13 +817,25 @@ void qrx_a64_invalidate(qrx_a64_t *j, uint32_t addr, uint32_t len)
     end = (addr + len + 3u) & ~3u;
     for (a = (addr & ~3u) - 4u * (MAX_BLOCK - 1u); a != end; a += 4u) {
         entry_t *e = slot(j, a);
-        if (e->pc == a && e->n && a + 4u * e->n > addr)
+        if (e->pc == a && e->n && a + 4u * e->n > addr) {
             e->pc = NO_PC;
+            /* blocks chained to it come back to the dispatcher (they stored the pc already) */
+            j->code[e->off + PROLOGUE] = 0xC3;
+        }
     }
     j->st.flushes++;
 }
 
 static uint32_t rd_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+/* point the jmp whose rel32 is at arena offset site at the chain entry of the block at off */
+static void link_to(qrx_a64_t *j, uint32_t site, uint32_t off)
+{
+    uint32_t rel = off + PROLOGUE - (site + 4u);
+    j->code[site] = (uint8_t)rel; j->code[site + 1] = (uint8_t)(rel >> 8);
+    j->code[site + 2] = (uint8_t)(rel >> 16); j->code[site + 3] = (uint8_t)(rel >> 24);
+    j->st.links++;
+}
 
 /* translate the block at pc into the arena; its entry, n = 0 when not even the first
  * instruction can be translated */
@@ -726,9 +846,18 @@ static entry_t *compile(qrx_a64_t *j, qrx_ppc_t *p, uint32_t pc, int mem_ok)
     entry_t *s = slot(j, pc);
     uint32_t k = 0, a = pc, i;
     int ended = 0;
+    if (s->pc != NO_PC && s->n) {
+        /* a block of another pc leaves the table: blocks chained to it come back to the
+         * dispatcher from now on, or an icbi that can no longer find it would leave them
+         * running its old code */
+        j->code[s->off + PROLOGUE] = 0xC3;
+    }
+    s->pc = NO_PC;
     memset(&e, 0, sizeof(e));
     e.buf = buf;
     e.cap = sizeof(buf) - 256;
+    e.hash = j->hash;
+    e.code = j->code;
     /* prologue: rdx = size, r11 = floor, both zero-extended */
     B(&e, 0x89); B(&e, 0xD2);                                 /* mov edx, edx */
     B(&e, 0x41); B(&e, 0x89); B(&e, 0xCB);                    /* mov r11d, ecx */
@@ -752,7 +881,7 @@ static entry_t *compile(qrx_a64_t *j, qrx_ppc_t *p, uint32_t pc, int mem_ok)
     if (!k || e.fail)
         return s;
     if (!ended)
-        finish(&e, a, k);
+        chain(&e, a, k);
     for (i = 0; i < e.nexits; i++) {               /* the stubs of the early exits */
         uint32_t at = e.exits[i].at, to = e.n, rel = to - (at + 4u);
         finish(&e, e.exits[i].pc, e.exits[i].k);
@@ -772,6 +901,35 @@ static entry_t *compile(qrx_a64_t *j, qrx_ppc_t *p, uint32_t pc, int mem_ok)
     j->used += (e.n + 15u) & ~15u;
     j->st.blocks++;
     j->st.translated += k;
+    {
+        uint32_t h, *pp;
+        /* this block's chained exits: to blocks there are now, or waiting for them */
+        for (i = 0; i < e.nchains; i++) {
+            uint32_t site = s->off + e.chains[i].at, t = e.chains[i].pc;
+            entry_t *te = slot(j, t);
+            if (te->pc == t && te->n) {
+                link_to(j, site, te->off);
+            } else if (j->nlinks < MAX_LINKS) {
+                link_t *l = &j->links[j->nlinks++];
+                h = (t >> 2) & ((1u << LINK_BITS) - 1u);
+                l->pc = t;
+                l->site = site;
+                l->next = j->link_head[h];
+                j->link_head[h] = j->nlinks;
+            }
+        }
+        /* the exits that waited for this block */
+        h = (pc >> 2) & ((1u << LINK_BITS) - 1u);
+        for (pp = &j->link_head[h]; *pp;) {
+            link_t *l = &j->links[*pp - 1u];
+            if (l->pc == pc) {
+                link_to(j, l->site, s->off);
+                *pp = l->next;
+            } else {
+                pp = &l->next;
+            }
+        }
+    }
     return s;
 }
 
@@ -802,7 +960,10 @@ qrx_ppc_status_t qrx_ppc_run_a64(qrx_ppc_t *p, qrx_a64_t *j, uint32_t max_insns)
         if (s->pc != pc)
             s = compile(j, p, pc, mem_ok);
         if (s->n && done + s->n <= max_insns) {
-            uint32_t n = ((block_fn)(void *)(j->code + s->off))(p, p->mem.data, p->mem.size, floor);
+            uint32_t n;
+            p->jit_left = (int32_t)(max_insns - done);
+            ((block_fn)(void *)(j->code + s->off))(p, p->mem.data, p->mem.size, floor);
+            n = (uint32_t)((int32_t)(max_insns - done) - p->jit_left);   /* (chained blocks too) */
             done += n;
             j->st.runs++;
             j->st.jit_insns += n;

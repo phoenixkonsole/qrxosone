@@ -69,6 +69,9 @@ typedef struct {
      * allowed without calling it (0: always call).  QRXMorphOS sets its low
      * page boundary, saving a call per instruction fetch and data access. */
     uint32_t access_floor;
+    /* the x86-64 JIT (qrx_ppc_x64.h): what is left of the instruction budget while chained
+     * blocks run; each block exit takes its instructions off */
+    int32_t jit_left;
 } qrx_ppc_t;
 
 void qrx_ppc_init(qrx_ppc_t *ppc, uint8_t *mem, uint32_t size);
