@@ -1894,7 +1894,9 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         uint32_t p;
         if (!strcmp(name, "AllocVecTags") && tags)
             qrx_mos_dealloc(m, tags);
-        p = qrx_mos_alloc(m, size + (align > 8 ? align : 0), fill == 0 ? MEMF_CLEAR : 0);
+        /* 0 bytes: NULL, as exec's AllocVec (programs grow arrays from 0 and take NULL as "none
+         * yet"; a small block there was cleared past its end: LumiGram) */
+        p = size ? qrx_mos_alloc(m, size + (align > 8 ? align : 0), fill == 0 ? MEMF_CLEAR : 0) : 0;
         if (p && fill < 0x100u && fill)
             memset(m->mem + p, (int)fill, size);
         if (p && align > 8) {
