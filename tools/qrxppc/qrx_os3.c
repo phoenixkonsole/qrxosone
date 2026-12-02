@@ -298,6 +298,20 @@ static qrx_mos_status_t fail(qrx_mos_t *m, qrx_mos_status_t st, const char *fmt,
 
 /* ------------------------------------------------------------- HUNK loader */
 
+static uint32_t ovl_pending;   /* an overlay file's first hunk, until qrx_os3_overlay */
+static uint32_t ovl_pos;       /* where LoadSeg stopped reading: after the overlay table */
+
+/* the overlay file just loaded stays open: its handle into the overlay supervisor's words */
+void qrx_os3_overlay(qrx_mos_t *m, const char *host_path)
+{
+    uint32_t fh;
+    if (!ovl_pending)
+        return;
+    fh = qrx_mos_dos_open_host(m, host_path, ovl_pos);
+    qrx_mos_wr32(m, ovl_pending + 8u, fh);
+    ovl_pending = 0;
+}
+
 qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uint32_t *seglist)
 {
     uint32_t pos = 0, n, first, last, nh, i, cur = 0;
@@ -434,6 +448,30 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
         default:
             return fail(m, QRX_MOS_ERR_FORMAT, "HUNK block 0x%x at %u is not supported", type, pos - 4u);
         }
+    }
+    /* an overlay file (HUNK_OVERLAY after the root hunks): the root's first hunk starts with
+     * BRA, $ABCD, then the overlay supervisor's words that LoadSeg fills: +8 the open file
+     * (qrx_os3_overlay sets it), +12 the overlay table, +16 the hunk table's BPTR (each hunk's
+     * BPTR, then 0; as AROS' LoadSeg). The program reads the rest of its file itself. */
+    ovl_pending = 0;
+    if (pos + 8u <= size && (be32(d + pos) & 0x3FFFFFFFu) == HUNK_OVERLAY && len[0] >= 20u &&
+        qrx_mos_rd32(m, base[0] + 4u) == 0xABCDu) {
+        uint32_t tsize, tab, ht;
+        pos += 4;
+        tsize = LONG() + 1u;
+        NEED(tsize * 4u);
+        tab = qrx_mos_alloc(m, tsize * 4u, 0);
+        ht = qrx_mos_alloc(m, (nh + 1u) * 4u, 0);
+        if (!tab || !ht)
+            return fail(m, QRX_MOS_ERR_MEMORY, "no memory for the overlay tables");
+        qrx_mos_put(m, tab, d + pos, tsize * 4u);
+        for (i = 0; i < nh; i++)
+            qrx_mos_wr32(m, ht + 4u * i, (base[i] - 4u) >> 2);
+        qrx_mos_wr32(m, ht + 4u * nh, 0);
+        qrx_mos_wr32(m, base[0] + 12u, tab);
+        qrx_mos_wr32(m, base[0] + 16u, ht >> 2);
+        ovl_pending = base[0];
+        ovl_pos = pos + tsize * 4u;
     }
     m->entry = base[0];
     m->nsec = 0;

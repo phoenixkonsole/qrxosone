@@ -945,6 +945,71 @@ static uint32_t d_seek(qrx_mos_t *m)
     return (uint32_t)old;
 }
 
+/* a host file opened for reading as a dos handle (BPTR) at pos, 0 if it cannot be opened */
+uint32_t qrx_mos_dos_open_host(qrx_mos_t *m, const char *host, uint32_t pos)
+{
+    FILE *fp = fopen(host, "rb");
+    uint32_t fh;
+    if (!fp)
+        return 0;
+    fseek(fp, (long)pos, SEEK_SET);
+    fh = fh_new(m, fp, 0, 0);
+    if (!fh)
+        fclose(fp);
+    return fh;
+}
+
+/* A DOS packet a program sends to a file's handler itself (PutMsg to fh_Type, as overlay
+ * loaders and old BCPL-style code do): message 0 (mn_Node.ln_Name 10 = the packet), struct
+ * DosPacket dp_Link 0, dp_Port 4, dp_Type 8, dp_Res1 12, dp_Res2 16, dp_Arg1 20...; dp_Arg1 is the
+ * handle's fh_Arg1 (fh_Args here). Read, Write, Seek and End run as the dos.library calls; the
+ * packet goes back to dp_Port at once. Returns 1 when port was a file's handler. */
+int qrx_mos_dos_packet(qrx_mos_t *m, uint32_t port, uint32_t msg)
+{
+    uint32_t dp, type, reply, res1 = 0, res2 = 0, save[4], fh = 0, i, k;
+    if (!port || port != handler_port(m) || !qrx_mos_valid(m, msg, 14))
+        return 0;
+    dp = RD32(msg + 10);
+    if (!qrx_mos_valid(m, dp, 48))
+        return 1;
+    type = RD32(dp + 8);
+    for (i = 0; i < QRX_MOS_MAX_FILES; i++)       /* the handle whose fh_Args dp_Arg1 is */
+        if (m->files[i].used && RD32(dp + 20) == i + 1u)
+            fh = m->files[i].guest >> 2;
+    for (k = 0; k < 4; k++)
+        save[k] = QRX_D(k);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(1), fh);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), RD32(dp + 24));
+    qrx_mos_setreg(m, QRX_MOS_EH_D(3), RD32(dp + 28));
+    m->io_err = 0;
+    switch (type) {
+    case 82:   res1 = fh ? d_read(m) : (uint32_t)-1; break;            /* ACTION_READ */
+    case 87:   res1 = fh ? d_write(m) : (uint32_t)-1; break;           /* ACTION_WRITE */
+    case 1008: res1 = fh ? d_seek(m) : (uint32_t)-1; break;            /* ACTION_SEEK */
+    case 1007: res1 = DOSTRUE; break;   /* ACTION_END: the handle stays until Close */
+    default:
+        res1 = 0;
+        m->io_err = 209;                                               /* ERROR_ACTION_NOT_KNOWN */
+        qrx_mos_log(m, "DOS packet %u to a file's handler is not supported", type);
+        break;
+    }
+    if (!fh && type != 1007 && !m->io_err)
+        m->io_err = ERROR_OBJECT_WRONG_TYPE;
+    res2 = m->io_err;
+    for (k = 0; k < 4; k++)
+        qrx_mos_setreg(m, QRX_MOS_EH_D(k), save[k]);
+    if (m->trace)
+        qrx_mos_log(m, "  DOS packet %u (%08x, %08x, %08x) -> %d, %u", type, RD32(dp + 20), RD32(dp + 24),
+                    RD32(dp + 28), (int)res1, res2);
+    WR32(dp + 12, res1);
+    WR32(dp + 16, res2);
+    reply = RD32(dp + 4);
+    WR32(dp + 4, port);
+    if (reply)
+        qrx_mos_put_msg(m, reply, RD32(dp) ? RD32(dp) : msg);
+    return 1;
+}
+
 static uint32_t d_deletefile(qrx_mos_t *m)
 {
     char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2];

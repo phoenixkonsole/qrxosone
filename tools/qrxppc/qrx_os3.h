@@ -25,6 +25,7 @@
 int qrx_os3_init(qrx_mos_t *m);
 /* Load a HUNK executable; sets m->entry. Returns QRX_MOS_OK or an error (m->error says why). */
 qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *data, uint32_t size, uint32_t *seglist);
+void qrx_os3_overlay(qrx_mos_t *m, const char *host_path);
 /* ReAction, BOOPSI and datatypes pictures (qrx_os3_bridge.c): the class libraries' definitions
  * (before qrx_mos_init, which then adds them: qrx_os3_prepare does both), the classes (after it, done
  * by qrx_os3_init), and lib_override's part. */

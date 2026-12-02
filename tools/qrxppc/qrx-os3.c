@@ -221,6 +221,7 @@ int main(int argc, char **argv)
             qrx_mos_free(&m);
             return 20;
         }
+        qrx_os3_overlay(&m, path);
         /* the CLI's cli_Module: the program's seglist */
         qrx_mos_wr32(&m, m.cli + 60, seg);
     }
