@@ -2394,6 +2394,33 @@ FN(c_LZCopy) {
     if (src != a[0]) { free(g_lz[i].data); g_lz[i].data = NULL; }         /* taken in only for this copy */
     return done;
 }
+/* VerInstallFile (flags, source name, dest name, source dir, dest dir, current dir, temp file,
+   temp length): the source copied to the destination, unpacked if it is LZ-compressed (SZDD).
+   3DMark2001's setup installs its engine (IKERNEL.EX_) so. 0 is success. */
+FN(c_VerInstallFileA) {
+    char sn[260], dn[260], sd[300], dd[300], src[600], dst[600], hs[1200], hd[1200];
+    FILE *f;
+    long n;
+    uint8_t *d = NULL, *x;
+    uint32_t size;
+    rd_str(w, a[1], sn, sizeof(sn)); rd_str(w, a[2], dn, sizeof(dn));
+    rd_str(w, a[3], sd, sizeof(sd)); rd_str(w, a[4], dd, sizeof(dd));
+    snprintf(src, sizeof(src), "%s%s%s", sd, sd[0] && sd[strlen(sd) - 1] != '\\' ? "\\" : "", sn);
+    snprintf(dst, sizeof(dst), "%s%s%s", dd, dd[0] && dd[strlen(dd) - 1] != '\\' ? "\\" : "", dn);
+    qw_fs_map(w, src, hs, sizeof(hs)); qw_fs_map(w, dst, hd, sizeof(hd));
+    if (a[7]) WR32(a[7], 0);
+    if (!(f = fopen(hs, "rb"))) { if (w->verbose) qw_log(w, "VerInstallFile: no %s", src); return 0x40000000u; }   /* VIF_CANNOTREADSRC */
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n < 0 || !(d = (uint8_t *)malloc((size_t)n + 1u)) || fread(d, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(d); return 0x40000000u; }
+    fclose(f);
+    size = (uint32_t)n;
+    if ((x = lz_expand(d, size, &size)) != NULL) { free(d); d = x; } else size = (uint32_t)n;
+    if (!(f = fopen(hd, "wb")) || fwrite(d, 1, size, f) != size) { if (f) fclose(f); free(d); return 0x00002000u; }   /* VIF_CANNOTCREATE */
+    fclose(f);
+    free(d);
+    if (w->verbose) qw_log(w, "VerInstallFile: %s -> %s (%u bytes)", src, dst, (unsigned)size);
+    return 0;
+}
 FN(c_LZClose) {
     uint32_t i = a[0] - LZ_BASE;
     (void)w;
@@ -2680,7 +2707,7 @@ const qhle qw_compat[] = {
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
     { "user32", "SetMessageQueue", 1, c_ok1 }, { "user32", "GetKeyboardLayoutList", 2, c_GetKeyboardLayoutList },
     { "kernel32", "OpenMutexA", 3, c_OpenEventA },
     { "kernel32", "OpenEventA", 3, c_OpenEventA }, { "msacm32", "acmFormatSuggest", 5, c_acmNoDriver },

@@ -127,7 +127,15 @@ static void adopt_layout(qwin *w)
    the real program elsewhere sets this before the program is loaded). */
 void qw_fs_force_root(const char *root, const char *cwd)
 {
+#if !defined(__AROS__) && !defined(__m68k64__)
+    {   /* absolute, so that the programs it starts (other processes) find the same drive */
+        char abs[4096];
+        if (realpath(root, abs)) root = abs;
+        snprintf(g_root, sizeof(g_root), "%s", root);
+    }
+#else
     snprintf(g_root, sizeof(g_root), "%s", root);
+#endif
     snprintf(g_cwd, sizeof(g_cwd), "%s", cwd);
     g_init = 1;
 }
