@@ -341,6 +341,7 @@ void qw_fs_inherit(const char *root, const char *cwd)
     g_init = 1;
 }
 
+void qw_map_path_host(qwin *w, const char *win, char *host, size_t max) { map_path(w, win, host, max); }
 static void rd_path(qwin *w, uint32_t p, int wide, char *out, int max)
 {
     if (wide) { wchar16 t[600]; qw_rd_wstr(w, p, t, 600); w2a(out, t, max); }

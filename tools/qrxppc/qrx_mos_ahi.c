@@ -192,6 +192,22 @@ static uint32_t push(const uint32_t *f, uint32_t n)
     return n;
 }
 
+/* Frames mixed elsewhere (QRXOS3's Paula and Arne, qrx_os3_audio.c) into the same ring: how many
+ * frames are queued and not yet played (-1: no board, the sound goes nowhere), and the push. */
+int qrx_mos_ahi_raw_queued(void)
+{
+    if (!board_there())
+        return -1;
+    return (int)(pushed_total - played());
+}
+
+uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n)
+{
+    if (!board_there())
+        return n;
+    return push(f, n);
+}
+
 static int16_t clamp16(int32_t v)
 {
     return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -213,7 +229,10 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
         return -3;                              /* AHIE_BADSAMPLETYPE */
     if (freq < 1000u || freq > 192000u)
         freq = OUT_HZ;
-    if (qrx_mos_env_on("QRX_AHI_DEBUG")) {
+    static int ahi_debug = -1;
+    if (ahi_debug < 0)
+        ahi_debug = qrx_mos_env_on("QRX_AHI_DEBUG");
+    if (ahi_debug) {
         static unsigned shown;
         if (shown++ < 8 || shown % 100 == 0)
             fprintf(stderr, "[ahi] %llu ms: CMD_WRITE %u, type %u, %u Hz, %u bytes, volume %08x, position %08x, link %08x\n",
@@ -247,10 +266,12 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
         for (c = 0; c < 2; c++) {
             uint32_t idx = k + c < in ? k + c : in - 1u, chn;
             for (chn = 0; chn < 2; chn++) {
-                uint32_t a = data + (idx * ch + (ch == 2 ? chn : 0u)) * bps;
-                int32_t v = bps == 1 ? (int32_t)(int8_t)qrx_mos_rd8(m, a) << 8
-                          : bps == 2 ? (int32_t)(int16_t)qrx_mos_rd16(m, a)
-                          : (int32_t)RD32(a) >> 16;
+                /* (the whole range was checked above: big-endian samples read in place) */
+                const uint8_t *a = m->mem + data + (idx * ch + (ch == 2 ? chn : 0u)) * bps;
+                int32_t v = bps == 1 ? (int32_t)(int8_t)a[0] << 8
+                          : bps == 2 ? (int32_t)(int16_t)(uint16_t)(a[0] << 8 | a[1])
+                          : (int32_t)((uint32_t)a[0] << 24 | (uint32_t)a[1] << 16 |
+                                      (uint32_t)a[2] << 8 | a[3]) >> 16;
                 s[c][chn] = v;
             }
         }

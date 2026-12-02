@@ -13,10 +13,10 @@ bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 ${CC:-cc} -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" -I"$EC64/include" -I"$EC64/full68k" \
     "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c \
-    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_os3_maggie.c \
+    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_os3_maggie.c \
     "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
-    "$HERE"/qrx_os3.c "$HERE"/qrx_os3_math.c "$HERE"/qrx_os3_libs68.c "$HERE"/qrx_os3_bridge.c "$HERE"/qrx_os4_boopsi.c "$HERE"/qrx_os4_reaction.c \
-    "$HERE"/qrx_os4_gfx.c "$HERE"/qrx_os4_png.c "$HERE"/qrx_os4_jpeg.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lz -lm -o "$W/qrx-os3" 2>/dev/null
+    "$HERE"/qrx_os3.c "$HERE"/qrx_os3_math.c "$HERE"/qrx_os3_audio.c "$HERE"/qrx_os3_libs68.c "$HERE"/qrx_os3_bridge.c "$HERE"/qrx_os4_boopsi.c "$HERE"/qrx_os4_reaction.c \
+    "$HERE"/qrx_os4_gfx.c "$HERE"/qrx_os4_png.c "$HERE"/qrx_os4_jpeg.c "$HERE"/qrx_os4_ilbm.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lz -lm -o "$W/qrx-os3" 2>/dev/null
 R="$W/qrx-os3"
 
 # the IEEE math libraries as 68881 code (qrx_os3_math.c) on the EC64's 32-bit mode with the 68881
@@ -83,6 +83,14 @@ if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 
     ok "libs (rexxsyslib, commodities, lowlevel)"
 else
     bad "libs: $out"
+fi
+# asl: a file requester as AmigaOS lays it out (fr_Drawer, fr_File); QRX_MOS_ASL answers it, empty cancels
+out=$(QRX_MOS_ASL="Work:dir|name.txt" "$R" "$HERE/os3-tests/asl" 2>&1; QRX_MOS_ASL= "$R" "$HERE/os3-tests/asl" 2>&1)
+if [ "$out" = "Work:dir / name.txt
+T: / " ]; then
+    ok "asl (AllocAslRequest, AslRequest answered and cancelled, FreeAslRequest)"
+else
+    bad "asl: $out"
 fi
 # reaction: window.class, layout.gadget, button.gadget, label.image from 68k code, WM_OPEN through h_Entry
 out=$(QRX_OS4_HEADLESS="$W/reaction.ppm" "$R" "$HERE/os3-tests/reaction" 2>&1)

@@ -118,6 +118,74 @@ for i, s in enumerate(slots):
     lines.append('    }')
     done += 1
 lines += ['    default:', '        return 0;', '    }', '}', '']
+
+# The calls the door's host can put into the GL stream itself (qrx_mos_fast.h): no result, scalar
+# arguments that all come in registers, and a qgl body that only writes them. Two words a slot:
+# the qgl id << 20 | stream words << 8 | arguments, then 3 bits an argument (1 32-bit, 2 unsigned
+# char, 3 signed char, 4 unsigned short, 5 short, 6 float, 7 double); 0, 0 for every other slot.
+bodies = {}
+cur = None
+for line in open(qgl_c, encoding='latin-1'):
+    m = re.match(r'^void qgl_(gl\w+)\((.*)\) \{\s*$', line)
+    if m:
+        cur = m.group(1)
+        bodies[cur] = []
+        continue
+    if cur is not None:
+        if line.startswith('}'):
+            cur = None
+        else:
+            bodies[cur].append(line.strip())
+SMALL = {'unsigned char': 2, 'signed char': 3, 'char': 3, 'unsigned short': 4, 'short': 5,
+         'unsigned int': 1, 'int': 1, 'float': 6, 'double': 7}
+
+
+def fast_desc(name):
+    if name not in protos or name not in bodies:
+        return None
+    ret, params = protos[name]
+    if ret.strip() != 'void':
+        return None
+    types = param_types(params)
+    if len(types) > 8 or any(t not in SMALL for t in types):
+        return None
+    ints = sum(1 for t in types if SMALL[t] <= 5)
+    flts = len(types) - ints
+    if ints > 7 or flts > 8:
+        return None
+    b = bodies[name]
+    nw = sum(2 if SMALL[t] == 7 else 1 for t in types)
+    m0 = re.match(r'unsigned _nw = (\d+);', b[0]) if b else None
+    if not m0 or int(m0.group(1)) != nw or len(b) != 3 + len(types):
+        return None
+    if not re.match(r'uint32_t \*_q = qgl_put\(_nw \+ 1\);', b[1]):
+        return None
+    m2 = re.match(r'\*_q\+\+ = \(\(uint32_t\)(\d+) << 20\) \| _nw;', b[2])
+    if not m2:
+        return None
+    pnames = [re.match(r'^(.*?)(\w+)$', p.strip()).group(2) for p in params.split(',')] if types else []
+    for t, pn, l in zip(types, pnames, b[3:]):
+        k = SMALL[t]
+        want = ('*_q++ = qgl_f2u(%s);' % pn if k == 6 else '_q = qgl_d(_q, %s);' % pn if k == 7
+                else '*_q++ = (uint32_t)%s;' % pn)
+        if l != want:
+            return None
+    kinds = 0
+    for n, t in enumerate(types):
+        kinds |= SMALL[t] << (3 * n)
+    return (int(m2.group(1)) << 20 | nw << 8 | len(types), kinds)
+
+
+fast = 0
+lines.append('static const uint32_t qrx_os4_mesa_fast[%d][2] = {' % len(slots))
+for i, s in enumerate(slots):
+    d = fast_desc(s)
+    if d:
+        fast += 1
+        lines.append('    { 0x%08xu, 0x%06xu }, /* %d %s */' % (d[0], d[1], i, s))
+    else:
+        lines.append('    { 0, 0 },')
+lines += ['};', '']
 lines.append('/* %d of %d slots on the door; left out: %s */' % (done, len(slots), ' '.join(skipped)))
 open(out, 'w').write('\n'.join(lines) + '\n')
-print('%d slots, %d on the door' % (len(slots), done))
+print('%d slots, %d on the door, %d for the host itself' % (len(slots), done, fast))

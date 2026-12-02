@@ -1910,7 +1910,7 @@ static void free_list(qrx_mos_t *m, uint32_t list)
 int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r)
 {
     size_t nl = strlen(name);
-#define IS(x) (!strcmp(name, x))
+#define IS(x) (name[0] == (x)[0] && name[1] == (x)[1] && !strcmp(name, x))   /* (two characters first: cheap) */
     (void)o;
     if (!strcmp(lib, "intuition")) {
         if (IS("OpenClass")) {

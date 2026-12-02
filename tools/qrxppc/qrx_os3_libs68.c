@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -86,11 +87,13 @@ static void init_struct(qrx_mos_t *m, uint32_t src, uint32_t base)
 static uint32_t make_library(qrx_mos_t *m, uint32_t vec, uint32_t st, uint32_t init, uint32_t size, uint32_t seg)
 {
     uint32_t n = 0, neg, blk, base, i, relative = RD16(vec) == 0xFFFFu;
+    /* up to what lib_NegSize (a UWORD) holds: AmiSSL's amissl_v362.library has over 4000
+     * functions, and a table cut at 2048 sent its calls below the jump table */
     if (relative) {
-        while (n < 2048 && RD16(vec + 2u + 2u * n) != 0xFFFFu)
+        while (n < 10922u && RD16(vec + 2u + 2u * n) != 0xFFFFu)
             n++;
     } else {
-        while (n < 2048 && RD32(vec + 4u * n) != 0xFFFFFFFFu)
+        while (n < 10922u && RD32(vec + 4u * n) != 0xFFFFFFFFu)
             n++;
     }
     neg = (n * 6u + 3u) & ~3u;
@@ -117,6 +120,41 @@ static uint32_t make_library(qrx_mos_t *m, uint32_t vec, uint32_t st, uint32_t i
         base = qrx_mos_call_68k(m, init, regs);
     }
     return base;
+}
+
+/* exec MakeLibrary(A0 vectors, A1 structure, A2 init, D0 dataSize, D1 segList) for 68k code: the
+ * libraries that build themselves in their own init (amisslmaster.library) */
+uint32_t qrx_os3_makelibrary(qrx_mos_t *m, uint32_t vec, uint32_t st, uint32_t init, uint32_t size, uint32_t seg)
+{
+    return make_library(m, vec, st, init, size, seg);
+}
+
+/* dos LoadSeg(D1 name) for 68k code: the HUNK file as a seglist (BPTR), 0 when it is not one.
+ * The program's own image description stays the program's. */
+uint32_t qrx_os3_loadseg(qrx_mos_t *m, const char *name)
+{
+    char host[QRX_MOS_PATH * 2];
+    uint32_t len = 0, seg = 0, entry = m->entry, nsec = m->nsec;
+    qrx_mos_section_t sec[QRX_MOS_MAX_SECTIONS];
+    qrx_mos_status_t st;
+    uint8_t *d;
+    if (!qrx_mos_dos_host_path(m, name, host, sizeof(host)) || !(d = read_host(host, &len)))
+        return 0;
+    if (len < 4 || d[0] || d[1] || d[2] != 3 || d[3] != 0xF3) {
+        free(d);
+        return 0;
+    }
+    memcpy(sec, m->sec, sizeof(sec));
+    st = qrx_os3_load(m, d, len, &seg);
+    free(d);
+    m->entry = entry;
+    m->nsec = nsec;
+    memcpy(m->sec, sec, sizeof(sec));
+    if (st != QRX_MOS_OK) {
+        qrx_mos_log(m, "LoadSeg(\"%s\"): %s", name, m->error);
+        return 0;
+    }
+    return seg;
 }
 
 static uint32_t load_lib(qrx_mos_t *m, const char *host, const char *name)
@@ -181,7 +219,9 @@ static uint32_t load_lib(qrx_mos_t *m, const char *host, const char *name)
 /* OpenLibrary(name, version) after the HLE's own list: a 68k library file */
 uint32_t qrx_os3_open68(qrx_mos_t *m, const char *path, uint32_t version)
 {
-    static const char *const dirs[] = { "PROGDIR:Libs/", "PROGDIR:", "LIBS:" };
+    /* SYS:Libs68k/ before LIBS:: 68k libraries whose names the PowerPC ones of QRXOS4 have in
+     * LIBS: too (AmiSSL's amisslmaster.library); a file that is no HUNK file is skipped */
+    static const char *const dirs[] = { "PROGDIR:Libs/", "PROGDIR:", "SYS:Libs68k/", "LIBS:" };
     const char *b = strrchr(path, '/'), *c = strrchr(path, ':');
     const char *name = b ? b + 1 : c ? c + 1 : path;
     uint32_t base = 0, i, regs[15] = { 0 };
@@ -198,8 +238,13 @@ uint32_t qrx_os3_open68(qrx_mos_t *m, const char *path, uint32_t version)
                 if (!strchr(path, ':') && !strchr(path, '/'))
                     continue;
                 snprintf(guest, sizeof(guest), "%s", path);
-            } else
-                snprintf(guest, sizeof(guest), "%s%s", dirs[k], name);
+            } else if (!strncasecmp(path, "LIBS:", 5))
+                /* "LIBS:AmiSSL/amissl_v362.library" (amisslmaster's): its drawers in each place */
+                snprintf(guest, sizeof(guest), "%s%s", dirs[k], path + 5);
+            else
+                /* a name with a drawer ("AmiSSL/amissl_v362.library") is relative to LIBS: and
+                 * the others as a whole */
+                snprintf(guest, sizeof(guest), "%s%s", dirs[k], strchr(path, ':') ? name : path);
             if (qrx_mos_host_path(m, guest, host, sizeof(host)))
                 base = load_lib(m, host, name);
         }

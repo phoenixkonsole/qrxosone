@@ -155,7 +155,12 @@ fresh:
                 goto got;
             }
         }
-        if (w->verbose) { static int k; if (k++ < 20) qw_log(w, "heap: %u bytes do not fit (top %08x, limit %08x)", n, w->heap_top, w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT); }
+        if (w->verbose) {
+            extern uint32_t qw_cur_thunk;
+            static int k;
+            if (k++ < 20) qw_log(w, "heap: %u bytes do not fit (top %08x, limit %08x) in %s, called from %08x", n, w->heap_top, w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT,
+                                 qw_cur_thunk < (uint32_t)w->nthunk ? w->thunk_name[qw_cur_thunk] : "?", x86_rd32(&w->cpu, w->cpu.r[X86_ESP]));
+        }
         return 0;
     }
     a = w->heap_top;
@@ -264,7 +269,7 @@ uint32_t qw_data(qwin *w, uint32_t n)
 }
 
 /* ---------------------------------------------------------------- thunks */
-static const qhle *tables[] = { qw_compat, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, qw_modern, NULL };
+static const qhle *tables[] = { qw_compat, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, qw_modern, qw_storage_hle, NULL };
 
 static int dllcmp(const char *a, const char *b)
 {
@@ -289,6 +294,17 @@ uint32_t qw_data_import(qwin *w, const char *dll, const char *name);
 static int g_api_jumped;
 void qw_api_jump(void) { g_api_jumped = 1; }
 
+/* a thunk for an HLE function made at run time (COM proxies) */
+uint32_t qw_thunk_dyn(qwin *w, const qhle *e, const char *name)
+{
+    uint32_t i;
+    if (w->nthunk >= QW_THUNK_MAX) return 0;
+    i = w->nthunk++;
+    w->thunk[i] = e;
+    snprintf(w->thunk_name[i], sizeof(w->thunk_name[i]), "%s", name);
+    return QW_THUNK_BASE + i;
+}
+uint32_t qw_cur_thunk;                           /* the thunk of the HLE call in progress */
 uint32_t qw_thunk(qwin *w, const char *dll, const char *name)
 {
     const qhle *e = qw_find_hle(dll, name);
@@ -398,6 +414,7 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     teb = c->sbase[X86_FS];
     if (teb) w->last_error = x86_rd32(c, teb + 0x34);
     qw_cur_api = e->name;
+    qw_cur_thunk = idx;
     fps_report(w);
     if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
     if (w->verbose) {

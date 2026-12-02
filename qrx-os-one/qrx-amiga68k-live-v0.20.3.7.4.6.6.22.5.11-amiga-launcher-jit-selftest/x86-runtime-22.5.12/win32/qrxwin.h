@@ -203,6 +203,7 @@ typedef struct qhle {
 #define QW_DLL_LIMIT 0x7C000000u
 typedef struct qmod {
     char name[64];                    /* lower-case file name, e.g. "cards.dll" */
+    char win[300];                    /* its Windows path (GetModuleFileName) */
     uint32_t base, size, entry, res_rva, exp_rva, exp_size;
     int is_dll, inited;
     /* A DLL from LoadLibrary can really go away; another module's import keeps it. */
@@ -398,6 +399,7 @@ extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */
 extern const qhle qw_modern[]; /* modern.c */
+extern const qhle qw_storage_hle[]; /* storage.c */
 const char *qw_file_host(uint32_t h);
 int qw_file_rename(uint32_t h, const char *host, int replace);
 int qw_file_delete_on_close(uint32_t h, int on);
