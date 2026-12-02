@@ -2977,6 +2977,20 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
                 }
     }
     s = OpenScreenTagList(NULL, ht);
+    if (!s && (err == OSERR_UNKNOWNMODE || err == OSERR_NOMONITOR || err == OSERR_NOCHIPS)) {
+        /* a classic mode ID (PAL/NTSC HIRES|LACE...) the native display does not have: the
+         * screen in the asked size on the display's own mode instead */
+        uint32_t k, j = 0;
+        for (k = 0; k < n; k++)
+            if (ht[k].ti_Tag != SA_DisplayID && ht[k].ti_Tag != SA_MonitorName)
+                ht[j++] = ht[k];
+        ht[j].ti_Tag = TAG_DONE;
+        n = j;
+        qrx_mos_log(m, "OpenScreenTagList: mode not on this display (error %lu): the display's own mode",
+                    (unsigned long)err);
+        err = 0;
+        s = OpenScreenTagList(NULL, ht);
+    }
     free(cs);
     if (errstore)
         WR32(errstore, (uint32_t)err);
