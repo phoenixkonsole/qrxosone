@@ -1437,7 +1437,11 @@ FN(c_MulDiv) {
 }
 FN(c_GetComputerNameA) { uint32_t n = wr_str(w, a[0], RD32(a[1]), "QRXOSONE"); WR32(a[1], n); return 1; }
 FN(c_LangId) { UNUSED; return 0x409; }
-FN(c_SystemTimeToFileTime) { WR32(a[1], 0xD53E8000u); WR32(a[1] + 4, 0x019DB1DEu); return 1; }
+FN(c_SystemTimeToFileTime) {
+    uint64_t ft;
+    if (!qw_st_to_ft(w, a[0], &ft)) return 0;
+    WR32(a[1], (uint32_t)ft); WR32(a[1] + 4, (uint32_t)(ft >> 32)); return 1;
+}
 FN(c_FormatDT) { uint32_t cap = a[5]; return cap ? wr_str(w, a[4], cap, "1998-01-01") + 1 : 11; }
 FN(c_CharUpperBuffA) { uint32_t i; for (i = 0; i < a[1]; i++) WR8(a[0] + i, (uint8_t)toupper(RD8(a[0] + i))); return a[1]; }
 FN(c_CharLowerBuffA) { uint32_t i; for (i = 0; i < a[1]; i++) WR8(a[0] + i, (uint8_t)tolower(RD8(a[0] + i))); return a[1]; }
