@@ -2231,10 +2231,24 @@ dispatched:
             stop(m, "illegal instruction %08x at 0x%08x",
                  qrx_mos_rd32(m, pc), pc);
             break;
-        case QRX_PPC_TRAP:
-            stop(m, "trap at 0x%08x (instruction %08x)", m->ppc.cpu.srr0,
-                 qrx_mos_rd32(m, m->ppc.cpu.srr0));
+        case QRX_PPC_TRAP: {
+            /* (an assertion's abort in C++ programs: the callers say which) */
+            char bt[200] = "";
+            uint32_t sp = m->ppc.cpu.gpr[1], k;
+            size_t n = 0;
+            for (k = 0; k < 12 && sp && qrx_mos_valid(m, sp, 8); k++) {
+                uint32_t next = qrx_mos_rd32(m, sp);
+                if (!next || next <= sp || !qrx_mos_valid(m, next + 4, 4))
+                    break;
+                n += (size_t)snprintf(bt + n, sizeof(bt) - n, " %08x", qrx_mos_rd32(m, next + 4));
+                if (n >= sizeof(bt))
+                    break;
+                sp = next;
+            }
+            stop(m, "trap at 0x%08x (instruction %08x), lr 0x%08x, callers%s", m->ppc.cpu.srr0,
+                 qrx_mos_rd32(m, m->ppc.cpu.srr0), m->ppc.cpu.lr, bt);
             break;
+        }
         default:
             stop(m, "interpreter status %d at 0x%08x", (int)st, pc);
             break;

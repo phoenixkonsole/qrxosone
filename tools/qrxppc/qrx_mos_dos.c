@@ -679,6 +679,29 @@ static uint32_t d_open(qrx_mos_t *m)
             WR32((fh << 2) + 8, 0);   /* NIL: has no handler */
         return fh;
     }
+    if (strncasecmp(name, "RANDOM:", 7) == 0) {
+        /* AmigaOS 4's random device (WebKit seeds its generator from it) */
+#ifdef __AROS__
+        /* AROS has none: 256 KB of xorshift output from the clock in a temporary file */
+        fp = tmpfile();
+        if (fp) {
+            uint64_t x = qrx_mos_now_ms() * 0x9E3779B97F4A7C15ULL ^ (uint64_t)(uintptr_t)fp;
+            uint32_t k;
+            for (k = 0; k < 65536; k++) {
+                uint32_t w;
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                w = (uint32_t)(x >> 16);
+                fwrite(&w, 4, 1, fp);
+            }
+            rewind(fp);
+        }
+#else
+        fp = fopen("/dev/urandom", "rb");
+#endif
+        if (!fp)
+            return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+        return fh_new(m, fp, 0, 0);
+    }
     if (strncasecmp(name, "CON:", 4) == 0 || strncasecmp(name, "RAW:", 4) == 0)
         return m->out_fh;
     if (strncasecmp(name, "PIPE:", 5) == 0) {
