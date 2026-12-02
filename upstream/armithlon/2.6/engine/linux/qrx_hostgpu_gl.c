@@ -327,7 +327,10 @@ uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, b
 {
     if (ctx == EGL_NO_CONTEXT && !qrx_hg_open(640, 480)) return 0;
     if (!current()) return 0;
-    if (!id) { if (next_texture >= MAX_TEXTURES) return 0; id = next_texture++; }
+    if (!id) {
+        if (next_texture < MAX_TEXTURES) id = next_texture++;
+        else { for (id = 1; id < MAX_TEXTURES && textures[id].tex; id++) ; if (id >= MAX_TEXTURES) return 0; }   /* a freed one */
+    }
     if (id >= MAX_TEXTURES || !w || !h) return 0;
     flush_batch();
     HGTex *t = &textures[id];

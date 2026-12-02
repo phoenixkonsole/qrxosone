@@ -108,10 +108,11 @@ static void adopt_layout(qwin *w)
         strcat(low, "/");
         for (k = 0; tops[k]; k++) { char *p = strstr(low, tops[k]); if (p && (!best || p < best)) best = p; }
         if (!best) return;
-        dl = (size_t)(best - low);                      /* the length of the root's part before it */
-        if (g_root[0] == '/' && dl == 0) return;        /* /users/...: the host's own root, not a drive */
-        snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + (dl ? 1 : 0));
-        if (dl == 0) strcpy(g_root, "."); else g_root[dl] = 0;
+        /* low[i + 1] is g_root[i]: the slash before the folder is g_root[dl - 1] */
+        dl = (size_t)(best - low);
+        if (g_root[0] == '/' && dl <= 1) return;        /* /users/...: the host's own root, not a drive */
+        snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl);
+        if (dl == 0) strcpy(g_root, "."); else g_root[dl - 1] = 0;
     }
     {   char win[600];
         const char *sl = strrchr(w->exe_path, '/');

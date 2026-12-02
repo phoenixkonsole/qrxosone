@@ -261,10 +261,38 @@ static int fmt_to(qwin *w, uint32_t dst, int max, int dwide, uint32_t fmt, int f
 /* ====================================================================== msvcrt */
 static uint32_t g_iob, g_wcmdln, g_acmdln, g_winitenv, g_initenv, g_fmode, g_commode, g_errno, g_argc, g_wargv, g_argv;
 
+/* Windows starts a program with its full path as argv[0]; programs strip the name at the last
+ * backslash to find their folder ("3dmark.exe" alone would give "3dmark.exe\\3dmark.ras"). */
+static void fix_argv0(qwin *w)
+{
+    static int done;
+    char full[300], rest[1100];
+    wchar16 *s = w->cmdline;
+    int i, e, L;
+    if (done) return;
+    done = 1;
+    if (s[0] != '"') return;
+    for (e = 1; s[e] && s[e] != '"'; e++) if (s[e] == '\\' || s[e] == ':' || s[e] == '/') return;
+    if (s[e] != '"') return;
+    qw_fs_cwd_win(w, full, sizeof(full));          /* settles exe_win */
+    if (w->exe_win[0]) snprintf(full, sizeof(full), "%s", w->exe_win);
+    else {
+        const char *b = strrchr(w->exe_path, '/');
+        snprintf(full, sizeof(full), "C:\\%s", b ? b + 1 : w->exe_path);
+    }
+    for (i = e + 1, L = 0; s[i] && L < (int)sizeof(rest) - 1; i++) rest[L++] = (char)s[i];
+    rest[L] = 0;
+    {   char cl[1500];
+        snprintf(cl, sizeof(cl), "\"%s\"%s", full, rest);
+        a2w(w->cmdline, cl, 512);
+    }
+}
+
 uint32_t qw_data_import(qwin *w, const char *dll, const char *name)
 {
     (void)dll;
     if (!strcmp(name, "_iob")) { if (!g_iob) g_iob = qw_data(w, 32 * 20); return g_iob; }
+    if (!strcmp(name, "_wcmdln") || !strcmp(name, "_acmdln")) fix_argv0(w);
     if (!strcmp(name, "_wcmdln")) {
         if (!g_wcmdln) { uint32_t s = qw_data(w, 1024); qw_wr_wstr(w, s, w->cmdline, 512); g_wcmdln = qw_data(w, 4); WR32(g_wcmdln, s); }
         return g_wcmdln;
@@ -287,7 +315,9 @@ uint32_t qw_data_import(qwin *w, const char *dll, const char *name)
 static void build_args(qwin *w)
 {
     /* split the wide command line into argv (wide + narrow) */
-    wchar16 *s = w->cmdline;
+    wchar16 *s;
+    fix_argv0(w);
+    s = w->cmdline;
     uint32_t wv, av, i = 0, n = 0;
     uint32_t parts[32][2];
     int k = 0;
@@ -1020,6 +1050,24 @@ FN(m_EH_prolog) {
 FN(k_RaiseException) {
     x86cpu *c = &w->cpu;
     uint32_t sp = c->r[X86_ESP], rec = (sp - SEH_RESERVE) & ~3u, ctx = rec + SEH_CTX, n = a[2] > 15u ? 15u : a[2], i;
+    if (w->verbose && a[0] == 0xE06D7363u && n >= 3) {
+        /* a C++ throw: [1] the object, [2] its ThrowInfo -> catchable types -> type name */
+        uint32_t obj = RD32(a[3] + 4), ti = RD32(a[3] + 8), cta = ti ? RD32(ti + 12) : 0;
+        uint32_t ct = cta ? RD32(cta + 4) : 0, td = ct ? RD32(ct + 4) : 0;
+        char tn[64] = "?", os[64] = "";
+        if (td) qw_rd_str(w, td + 8, tn, sizeof(tn));
+        if (obj) {
+            /* a thrown pointer (".PAV..."): the first text in the object it points to */
+            uint32_t p0 = RD32(obj), k;
+            if (tn[0] == '.' && tn[1] == 'P' && p0 > 0x10000u)
+                for (k = 4; k < 0x240; k++) {
+                    uint8_t ch = (uint8_t)x86_rd8(C, p0 + k);
+                    if (ch >= 32 && ch < 127 && x86_rd8(C, p0 + k + 1) >= 32 && x86_rd8(C, p0 + k + 2) >= 32) { qw_rd_str(w, p0 + k, os, sizeof(os)); break; }
+                }
+        }
+        qw_log(w, "C++ throw %s from %08x (object %08x: %08x %08x \"%s\")", tn, RD32(c->r[X86_EBP] + 4), obj,
+               obj ? RD32(obj) : 0, obj ? RD32(obj + 4) : 0, os);
+    }
     for (i = 0; i < SEH_BLOCK; i += 4) WR32(rec + i, 0);
     WR32(rec, a[0]); WR32(rec + 4, a[1] & 1u); WR32(rec + 12, RD32(sp)); WR32(rec + 16, n);
     for (i = 0; i < n; i++) WR32(rec + 20 + i * 4, RD32(a[3] + i * 4));
