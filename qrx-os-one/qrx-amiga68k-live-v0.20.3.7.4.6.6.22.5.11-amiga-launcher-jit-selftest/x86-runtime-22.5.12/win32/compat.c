@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 #ifdef __AROS__
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -2415,6 +2416,11 @@ FN(c_VerInstallFileA) {
     fclose(f);
     size = (uint32_t)n;
     if ((x = lz_expand(d, size, &size)) != NULL) { free(d); d = x; } else size = (uint32_t)n;
+    {   /* the destination folder may not exist yet (Common Files\InstallShield\Engine\...) */
+        char t[1200]; size_t k;
+        snprintf(t, sizeof(t), "%s", hd);
+        for (k = 1; t[k]; k++) if (t[k] == '/') { t[k] = 0; mkdir(t, 0755); t[k] = '/'; }
+    }
     if (!(f = fopen(hd, "wb")) || fwrite(d, 1, size, f) != size) { if (f) fclose(f); free(d); return 0x00002000u; }   /* VIF_CANNOTCREATE */
     fclose(f);
     free(d);
@@ -2707,7 +2713,7 @@ const qhle qw_compat[] = {
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
     { "user32", "SetMessageQueue", 1, c_ok1 }, { "user32", "GetKeyboardLayoutList", 2, c_GetKeyboardLayoutList },
     { "kernel32", "OpenMutexA", 3, c_OpenEventA },
     { "kernel32", "OpenEventA", 3, c_OpenEventA }, { "msacm32", "acmFormatSuggest", 5, c_acmNoDriver },
