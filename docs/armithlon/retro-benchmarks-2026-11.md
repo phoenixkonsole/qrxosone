@@ -437,12 +437,12 @@ Echtzeit zwei- bis siebenmal höher als in Programmzeit.
 Host: Linux-Container, 4 Kerne, Software-Renderer mit vier Threads (`QRX_HG_THREADS=4`), kein JIT.
 Jeder Lauf allein auf der Maschine.
 
-| Benchmark | virtuelle Uhr | Echtzeit | fps (Echtzeit, 10-s-Fenster) | Laufzeit |
+| Benchmark | virtuelle Uhr | Echtzeit (-O2, erste Messung) | Echtzeit (-O3 + PGO, Stand jetzt) | fps-Median (10-s-Fenster) |
 | --- | --- | --- | --- | --- |
-| Final Reality 1.01 | 67,56 Reality Marks | **44,45 Reality Marks** (2D 1,56, 3D 5,77, Bus 272) | Mittel 31, Median 31, 3–60 | 9,7 min |
-| 3DMark99 MAX (800×600×16) | 138 3DMarks | **1029 3DMarks**, 1556 CPU 3DMarks | Mittel 16, Median 12, 0,3–49 | 7,8 min |
-| 3DMark2000 (1024×768×16) | 83 3DMarks | **504 3DMarks** | Median 3; Mittel 43 wegen des Image-Quality-Vorlaufs ohne Zeichnen | 16,8 min |
-| 3DMark2001 SE (1024×768×32, DXTC) | – | **496 3DMarks** | Median 6, Spieltests 0,3–13 | 8,8 min |
+| Final Reality 1.01 | 67,56 Reality Marks | 44,45 | **83,68 Reality Marks** (2D 1,70, 3D 5,29, Bus 535) | 36 (3–60) |
+| 3DMark99 MAX (800×600×16) | 138 3DMarks | 1029 | **1146 3DMarks**, 1858 CPU 3DMarks | 15 |
+| 3DMark2000 (1024×768×16) | 83 3DMarks | 504 | **639 3DMarks** | 3,5 |
+| 3DMark2001 SE (1024×768×32, DXTC) | – | 398 (ohne DXTC, mit Fehlern) | **535 3DMarks** | 6 (0,1–18) |
 
 Die Werte von 3DMark99 und 3DMark2000 in Echtzeit liegen sechs- bis achtmal über denen der virtuellen Uhr: Der Host
 interpretiert schneller als 10 MIPS. Final Reality liegt darunter, weil seine 2D-Tests fast nur
@@ -467,19 +467,19 @@ richtig als „Not supported by hardware“, weil die Engine keine Pixel Shader 
 ![Tests](screenshots/3dmark2001-qrxwin32-tests.jpg)
 
 Ergebnis in Echtzeit, mit den Standardeinstellungen (1024×768, 32 Bit, DXT-komprimierte Texturen):
-**496 3DMarks**.
+**535 3DMarks** (Build mit -O3 und PGO).
 
 ![Ergebnis](screenshots/3dmark2001-qrxwin32-score-realtime.png)
 
 | Test | Wert |
 | --- | --- |
-| Game 1 Car Chase, Low / High Detail | 6,7 / 0,3 fps |
-| Game 2 Dragothic, Low / High Detail | 12,1 / 6,7 fps |
-| Game 3 Lobby, Low / High Detail | 9,1 / 3,9 fps |
-| Fill Rate Single / Multi-Texturing | 96,9 / 101,5 MTexel/s |
-| High Polygon Count, 1 / 8 Lichter | 5,6 / 5,5 MTriangles/s |
-| Vertex Shader | 8,5 fps |
-| Point Sprites | 2,9 MSprites/s |
+| Game 1 Car Chase, Low / High Detail | 8,3 / 0,5 fps |
+| Game 2 Dragothic, Low / High Detail | 12,4 / 6,4 fps |
+| Game 3 Lobby, Low / High Detail | 10,6 / 4,3 fps |
+| Fill Rate Single / Multi-Texturing | 120,1 / 113,6 MTexel/s |
+| High Polygon Count, 1 / 8 Lichter | 4,1 / 3,9 MTriangles/s |
+| Vertex Shader | 8,9 fps |
+| Point Sprites | 1,7 MSprites/s |
 
 Der Weg dorthin:
 
@@ -504,7 +504,23 @@ Der Weg dorthin:
    jetzt in deren Pixel (mit eigenem Tiefenpuffer), statt das ganze Bild beiseite und zurück zu
    kopieren (`qrx_hg_render_target`, optional; GL und Metal kopieren weiter).
 
-Offen: Car Chase High Detail liegt bei 0,3 fps, alle anderen Tests zwischen 4 und 12 fps.
+Offen: Car Chase High Detail liegt bei 0,5 fps. Das Profil zeigt dort reine CPU-Last: 60 % Interpreter,
+22 % x87-FPU (die Fahrphysik). Mehr bringt hier nur ein schnellerer x86-Kern (JIT).
+
+### Performance
+
+Gemessen mit einem festen Ablauf auf der virtuellen Uhr (3DMark99 bis zum Score; der Score und das
+letzte Bild sind bei allen Builds bitgleich, nur die Wanduhrzeit zählt):
+
+| Build | Wanduhrzeit |
+| --- | --- |
+| -O2 (bisher) | 274–287 s |
+| -O2, `decode_modrm` inline | 286–287 s (verworfen) |
+| -O3 | 264 s |
+| -O3 + PGO (trainiert mit 3DMark2000 und 2001) | 245 s |
+
+`build-host.sh` baut jetzt mit -O3; PGO über `QRX_PGO=gen|use` und `QRX_PGO_DIR`. Dazu Render to
+Texture ohne Kopien und DXT-Texturen; zusammen steigen die Echtzeitwerte um 13 bis 88 %.
 
 | Datei | Fehler |
 | --- | --- |
