@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #define DF(n) static uint32_t n(x86cpu *c,const uint32_t *a)
 #define NOARGS (void)c;(void)a
 #define D3D_OK 0u
@@ -114,6 +115,8 @@ typedef struct {
     uint32_t mem,size,format,w,h,pitch;
     uint32_t parent,level;    /* a surface: its texture (0 for a free one) and mip level */
     uint32_t hg; bool linear,wrap_s,wrap_t;
+    uint32_t mipmem;          /* a texture: scratch for locking its lower levels */
+    uint32_t self;            /* the guest COM object */
 } D3DObj;
 static D3DObj objs[OBJ_MAX];
 static uint32_t next_obj=1;
@@ -209,6 +212,17 @@ DF(GetRenderTarget){return surface_out(c,is8?a[1]:a[2]);}
 DF(GetBackBuffer){return surface_out(c,is8?a[3]:a[4]);}
 DF(GetDeviceCapsD3D){fill_caps(c,a[3]);return D3D_OK;}
 DF(GetDeviceCapsDev){fill_caps(c,a[1]);return D3D_OK;}
+static uint32_t dev_obj;      /* the device last created, for GetDevice */
+static uint32_t d3d_obj;      /* the IDirect3D8/9 last created, for GetDirect3D */
+/* IDirect3DResource8/9::GetDevice and friends (TextureCompressor.dll asks a texture for it) */
+DF(GetDevice){
+    if(!a[1])return D3DERR_INVALIDCALL;
+    x86_wr32(c,a[1],dev_obj);
+    if(dev_obj)x86_wr32(c,dev_obj+8,x86_rd32(c,dev_obj+8)+1u);   /* AddRef, as com_AddRef counts */
+    return dev_obj?D3D_OK:D3DERR_INVALIDCALL;
+}
+/* d3d8!DebugSetMute: the debug runtime's switch, nothing to do */
+DF(DebugSetMute){NOARGS;return 0;}
 DF(CreateDevice){
     /* this, adapter, type, hwnd, flags, presentparams, out */
     uint32_t pp=a[5];
@@ -220,16 +234,17 @@ DF(CreateDevice){
     if(!dev)return 0;
     ensure_state();
     if(!qrx_hg_open(bb_w,bb_h))return D3DERR_NOTAVAILABLE;
+    dev_obj=dev;
     x86_wr32(c,a[6],dev);
     return D3D_OK;
 }
 DF(Direct3DCreate9){
     NOARGS;is8=false;
-    return new_object(c,VT_D3D9,0);
+    return d3d_obj=new_object(c,VT_D3D9,0);
 }
 DF(Direct3DCreate8){
     NOARGS;is8=true;
-    return new_object(c,VT_D3D8,0);
+    return d3d_obj=new_object(c,VT_D3D8,0);
 }
 /* ---- device */
 DF(BeginEnd){NOARGS;return D3D_OK;}
@@ -237,6 +252,7 @@ DF(BeginEnd){NOARGS;return D3D_OK;}
    target: the picture so far is kept aside, the texture's draws go to the target's top-left
    corner, and on the way back that corner becomes the texture and the kept picture returns.
    3DMark2001 renders its reflections and the car chase's shadows so. */
+static uint64_t lg_frame;   /* frames presented, for the traces */
 static bool rtt_on;
 static uint32_t rtt_obj,rtt_w,rtt_h,rtt_save;
 static uint8_t *rtt_read(unsigned *w,unsigned *h){
@@ -273,6 +289,8 @@ DF(SetRenderTarget){
     uint32_t so=is8?a[1]:a[2],sh=so?HANDLE(so):0,tex=0;
     ensure_state();
     if(sh&&objs[sh].kind==4&&objs[sh].parent&&objs[objs[sh].parent].kind==3)tex=objs[sh].parent;
+    {static int lg=-1;if(lg<0)lg=getenv("QRX_D3D_RTLOG")!=NULL;
+     if(lg)fprintf(stderr,"d3d: frame %llu SetRenderTarget %x kind %d parent %x -> %s\n",(unsigned long long)lg_frame,so,sh?objs[sh].kind:-1,sh?objs[sh].parent:0,tex?"texture":"screen");}
     if(tex){
         if(rtt_on)rtt_finish();
         else{
@@ -289,7 +307,7 @@ DF(SetRenderTarget){
     }
     return D3D_OK;
 }
-DF(Present){NOARGS;qrx_hg_present();return D3D_OK;}
+DF(Present){NOARGS;qrx_hg_present();lg_frame++;return D3D_OK;}
 DF(Clear){
     /* this, count, rects, flags, color, z, stencil */
     NOARGS;
@@ -317,10 +335,25 @@ static uint8_t blend_of(uint32_t v){
     case 9:return HG_BLEND_DST_COLOR;case 10:return HG_BLEND_INV_DST_COLOR;default:return HG_BLEND_ONE;
     }
 }
+/* Points: D3DRS_POINTSIZE 154, _MIN 155, POINTSPRITEENABLE 156, POINTSCALEENABLE 157,
+   POINTSCALE_A/B/C 158-160, POINTSIZE_MAX 166 (floats as their bits) */
+static float pt_size=1.f,pt_min=1.f,pt_max=64.f,pt_a=1.f,pt_b=0.f,pt_c=0.f;
+static bool pt_sprite,pt_scale;
+static uint32_t rs8[256],tss8[8][32];   /* as the program set them, for the Get calls */
+static uint32_t cur_vs8,cur_tex_obj,cur_vb_obj,cur_ib_obj;
 DF(SetRenderState){
     NOARGS;ensure_state();
     uint32_t v=a[2];
+    if(a[1]<256)rs8[a[1]]=v;
     switch(a[1]){
+    case 154:pt_size=api_float(v);break;
+    case 155:pt_min=api_float(v);break;
+    case 156:pt_sprite=v!=0;break;
+    case 157:pt_scale=v!=0;break;
+    case 158:pt_a=api_float(v);break;
+    case 159:pt_b=api_float(v);break;
+    case 160:pt_c=api_float(v);break;
+    case 166:pt_max=api_float(v);break;
     case 7:st.depth_test=v!=0;break;
     case 14:st.depth_write=v!=0;break;
     case 15:st.alpha_test=v!=0;break;
@@ -347,6 +380,7 @@ static void sampler_state(uint32_t type,uint32_t v,bool stage_numbers){
 }
 DF(SetTextureStageState){
     NOARGS;ensure_state();
+    if(a[1]<8&&a[2]<32)tss8[a[1]][a[2]]=a[3];
     if(a[1]!=0)return D3D_OK;
     if(a[2]==1){tex_stage_disable=a[3]==1;tex_stage_replace=a[3]==2;st.env=tex_stage_replace?HG_ENV_REPLACE:HG_ENV_MODULATE;}
     if(a[2]==11)tex_coord_index=a[3]&0xFFFFu;             /* D3DTSS_TEXCOORDINDEX (generation flags ignored) */
@@ -356,6 +390,7 @@ DF(SetTextureStageState){
 DF(SetSamplerState){NOARGS;if(a[1]==0)sampler_state(a[2],a[3],false);return D3D_OK;}
 DF(SetTexture){
     if(a[1]!=0)return D3D_OK;
+    cur_tex_obj=a[2];
     cur_tex_handle=a[2]?HANDLE(a[2]):0;
     return D3D_OK;
 }
@@ -405,6 +440,7 @@ DF(CreateVertexShader8){
 }
 DF(SetVertexShader8){
     NOARGS;
+    cur_vs8=a[1];
     if(a[1]<0x10000u)fvf=a[1];
     else{uint32_t k=(a[1]-0x10001u)/2u;if(k<vs8_n)fvf=vs8[k].fvf;}
     return D3D_OK;
@@ -421,6 +457,7 @@ static unsigned fvf_stride(uint32_t f){
     s+=8u*((f>>8)&15u);
     return s;
 }
+static float vtx_psize;          /* D3DFVF_PSIZE of the vertex read last */
 static void read_vertex(x86cpu *c,uint32_t p,const M4 *wvp,QRXHGVertex *v){
     float x=api_float(x86_rd32(c,p)),y=api_float(x86_rd32(c,p+4)),z=api_float(x86_rd32(c,p+8));
     uint32_t q=p+12;
@@ -437,7 +474,7 @@ static void read_vertex(x86cpu *c,uint32_t p,const M4 *wvp,QRXHGVertex *v){
         v->w=x*m[3]+y*m[7]+z*m[11]+m[15];
     }
     if(fvf&0x10u)q+=12;
-    if(fvf&0x20u)q+=4;
+    if(fvf&0x20u){vtx_psize=api_float(x86_rd32(c,q));q+=4;}
     v->r=v->g=v->b=v->a=1.f;
     if(fvf&0x40u){
         uint32_t col=x86_rd32(c,q);q+=4;
@@ -454,19 +491,71 @@ static void read_vertex(x86cpu *c,uint32_t p,const M4 *wvp,QRXHGVertex *v){
 }
 #define MAX_PRIM_VERTS 196608u
 static QRXHGVertex *scratch_tri;
-static uint32_t legacy_tex_override;
-static bool legacy_tex_active;
 /* type: 4 list, 5 strip, 6 fan. Vertices come from a reader. */
 static uint32_t index_count(uint32_t type,uint32_t prims){
     switch(type){case 4:return prims*3;case 5:case 6:return prims+2;default:return 0;}
+}
+static uint32_t legacy_tex_override;
+static bool legacy_tex_active;
+/* Point lists (1) as squares, point sprites with their own 0..1 coordinates; line lists (2)
+   and strips (3) as quads one pixel wide. The software renderer and GL draw triangles only. */
+static void draw_points_lines(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint32_t stride,uint32_t indices,bool idx32,uint32_t first,const M4 *wvp){
+    uint32_t n=type==1?prims:type==2?prims*2u:prims+1u,out=0;
+    float vw=st.vw>0?(float)st.vw:(float)bb_w,vh=st.vh>0?(float)st.vh:(float)bb_h;
+    if(!n||n*6u>MAX_PRIM_VERTS)return;
+    QRXHGVertex p[2];
+    uint8_t cull=st.cull;
+    for(uint32_t i=0;i<n;i++){
+        uint32_t ii=i;
+        if(indices)ii=idx32?x86_rd32(c,indices+i*4u):x86_rd16(c,indices+i*2u);else ii+=first;
+        vtx_psize=pt_size;
+        read_vertex(c,base+ii*stride,wvp,&p[type==1?0:i&1u]);
+        if(type==1){
+            float sz=vtx_psize,w=p[0].w;
+            if(pt_scale&&(fvf&0xEu)!=4){float d=w>0?w:-w,k=pt_a+pt_b*d+pt_c*d*d;sz=k>0?vh*sz*sqrtf(1.f/k):sz;}
+            if(sz<pt_min)sz=pt_min;
+            if(sz>pt_max)sz=pt_max;
+            if(sz<1.f)sz=1.f;
+            float hx=sz/vw*w,hy=sz/vh*w;
+            QRXHGVertex q[4];
+            for(int k=0;k<4;k++){
+                q[k]=p[0];
+                q[k].x+=(k==1||k==2)?hx:-hx;q[k].y+=(k>=2)?-hy:hy;
+                if(pt_sprite){q[k].u=(k==1||k==2)?1.f:0.f;q[k].v=k>=2?1.f:0.f;}
+            }
+            scratch_tri[out++]=q[0];scratch_tri[out++]=q[1];scratch_tri[out++]=q[2];
+            scratch_tri[out++]=q[0];scratch_tri[out++]=q[2];scratch_tri[out++]=q[3];
+        }else if((type==2&&(i&1u))||(type==3&&i>0)){
+            QRXHGVertex *s0=&p[(i-1u)&1u],*s1=&p[i&1u];
+            float dx=s1->x/(s1->w?s1->w:1.f)-s0->x/(s0->w?s0->w:1.f),dy=s1->y/(s1->w?s1->w:1.f)-s0->y/(s0->w?s0->w:1.f);
+            float len=sqrtf(dx*dx*vw*vw+dy*dy*vh*vh);
+            float nx=len>0?-dy*vh/len/vw:1.f/vw,ny=len>0?dx*vw/len/vh:0.f;   /* one pixel across, in NDC */
+            QRXHGVertex q[4]={*s0,*s1,*s1,*s0};
+            q[0].x+=nx*s0->w;q[0].y+=ny*s0->w;q[1].x+=nx*s1->w;q[1].y+=ny*s1->w;
+            q[2].x-=nx*s1->w;q[2].y-=ny*s1->w;q[3].x-=nx*s0->w;q[3].y-=ny*s0->w;
+            scratch_tri[out++]=q[0];scratch_tri[out++]=q[1];scratch_tri[out++]=q[2];
+            scratch_tri[out++]=q[0];scratch_tri[out++]=q[2];scratch_tri[out++]=q[3];
+        }
+    }
+    st.texture=0;
+    if(legacy_tex_active){if(!tex_stage_disable)st.texture=legacy_tex_override;}
+    else if(cur_tex_handle&&cur_tex_handle<OBJ_MAX&&!tex_stage_disable)st.texture=objs[cur_tex_handle].hg;
+    st.cull=HG_CULL_NONE;
+    if(out)qrx_hg_triangles(&st,scratch_tri,out);
+    st.cull=cull;
 }
 static void draw_verts(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint32_t stride,uint32_t indices,bool idx32,uint32_t first){
     ensure_state();
     if(!scratch_tri)scratch_tri=malloc(MAX_PRIM_VERTS*sizeof(QRXHGVertex));
     M4 wv,wvp;
     mul(&wv,&m_world,&m_view);mul(&wvp,&wv,&m_proj);
+    if(type>=1&&type<=3){draw_points_lines(c,type,prims,base,stride,indices,idx32,first,&wvp);return;}
     uint32_t n=index_count(type,prims);
-    if(!n||prims*3u>MAX_PRIM_VERTS)return;
+    if(!n||prims*3u>MAX_PRIM_VERTS){
+        static unsigned logged;
+        if(logged++<20)fprintf(stderr,"[D3D] draw of type %u, %u primitives: not drawn\n",(unsigned)type,(unsigned)prims);
+        return;
+    }
     uint32_t out=0;
     QRXHGVertex a,b,d;
 #define FETCH(i,dst) do{ \
@@ -496,6 +585,15 @@ static void draw_verts(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint
     st.texture=0;
     if(legacy_tex_active){if(!tex_stage_disable)st.texture=legacy_tex_override;}
     else if(cur_tex_handle&&cur_tex_handle<OBJ_MAX&&!tex_stage_disable)st.texture=objs[cur_tex_handle].hg;
+    {   /* QRX_D3D8_TRACE=first:last: the Direct3D 8/9 draws of those frames on stderr */
+        static int have;static uint64_t lo=1,hi=0;
+        if(!have){const char *e=getenv("QRX_D3D8_TRACE");have=1;if(e){const char *cc=strchr(e,':');lo=strtoull(e,NULL,0);hi=cc?strtoull(cc+1,NULL,0):lo;}}
+        if(!legacy_tex_active&&lg_frame>=lo&&lg_frame<=hi&&out)
+            fprintf(stderr,"[D3D8T] f%llu type %u prims %u fvf %x stride %u tex %u blend %d %u/%u z %d%d/%u cull %u at %d/%u cw %d vp %d,%d %dx%d v0 %.3g %.3g %.3g %.3g rgba %.2f %.2f %.2f %.2f uv %.3g %.3g\n",
+                (unsigned long long)lg_frame,(unsigned)type,(unsigned)prims,(unsigned)fvf,(unsigned)stride,(unsigned)st.texture,st.blend,st.src,st.dst,st.depth_test,st.depth_write,st.depth_func,st.cull,
+                st.alpha_test,st.alpha_func,st.color_write,st.vx,st.vy,st.vw,st.vh,scratch_tri[0].x,scratch_tri[0].y,scratch_tri[0].z,scratch_tri[0].w,
+                scratch_tri[0].r,scratch_tri[0].g,scratch_tri[0].b,scratch_tri[0].a,scratch_tri[0].u,scratch_tri[0].v);
+    }
     qrx_hg_triangles(&st,scratch_tri,out);
 }
 /* For Direct3D 5 to 7: a chosen texture and 16-bit indices, with the array as vertex base. */
@@ -530,11 +628,12 @@ DF(SetStreamSource9){
 }
 DF(SetStreamSource8){
     if(a[1]!=0)return D3D_OK;
+    cur_vb_obj=a[2];
     stream_vb=a[2]?HANDLE(a[2]):0;stream_offset=0;stream_stride=a[3];
     return D3D_OK;
 }
 DF(SetIndices9){index_ib=a[1]?HANDLE(a[1]):0;return D3D_OK;}
-DF(SetIndices8){index_ib=a[1]?HANDLE(a[1]):0;base_vertex=(int32_t)a[2];return D3D_OK;}
+DF(SetIndices8){cur_ib_obj=a[1];index_ib=a[1]?HANDLE(a[1]):0;base_vertex=(int32_t)a[2];return D3D_OK;}
 /* ---- resources */
 static uint32_t next_handle(void){return next_obj<OBJ_MAX?next_obj++:0;}
 static uint32_t pending_mem,pending_size;
@@ -552,7 +651,7 @@ static uint32_t create_buffer(x86cpu *c,uint32_t size,uint32_t format,unsigned v
     uint32_t o=new_object(c,vt,h);
     if(!o)return 0;
     next_obj++;
-    objs[h]=(D3DObj){.kind=kind,.mem=mem,.size=size,.format=format};
+    objs[h]=(D3DObj){.kind=kind,.mem=mem,.size=size,.format=format,.self=o};
     pending_mem=0;
     x86_wr32(c,out,o);
     return D3D_OK;
@@ -570,16 +669,27 @@ DF(Buffer_Lock9){
 static unsigned fmt_bytes(uint32_t f){
     switch(f){case 21:case 22:return 4;case 23:case 25:case 26:return 2;case 50:return 1;default:return 0;}
 }
+/* DXTC: FOURCC 'DXT1'..'DXT5', 4x4 blocks of 8 (DXT1) or 16 bytes. 3DMark2001's default
+   settings ask for DXT1 and DXT3; they are decoded to RGBA when they reach the GPU. */
+#define FOURCC_DXT(n) (0x00545844u|((uint32_t)('0'+(n))<<24))
+static unsigned fmt_block(uint32_t f){
+    if(f==FOURCC_DXT(1))return 8;
+    if(f==FOURCC_DXT(2)||f==FOURCC_DXT(3)||f==FOURCC_DXT(4)||f==FOURCC_DXT(5))return 16;
+    return 0;
+}
+static bool fmt_ok(uint32_t f){return fmt_bytes(f)||fmt_block(f);}
+static uint32_t fmt_pitch(uint32_t f,uint32_t w){return fmt_block(f)?((w+3u)/4u)*fmt_block(f):w*fmt_bytes(f);}
+static uint32_t fmt_rows(uint32_t f,uint32_t h){return fmt_block(f)?(h+3u)/4u:h;}
+static uint32_t fmt_size(uint32_t f,uint32_t w,uint32_t h){return fmt_pitch(f,w)*fmt_rows(f,h);}
 static uint32_t create_texture(x86cpu *c,uint32_t w,uint32_t h,uint32_t levels,uint32_t fmt,unsigned vt,uint32_t out){
-    unsigned bytes=fmt_bytes(fmt);
-    if(!bytes||!w||!h){fprintf(stderr,"[D3D] CreateTexture %ux%u levels %u format %u: refused\n",(unsigned)w,(unsigned)h,(unsigned)levels,(unsigned)fmt);return D3DERR_INVALIDCALL;}
-    uint32_t mem=alloc_block(w*h*bytes);
+    if(!fmt_ok(fmt)||!w||!h){fprintf(stderr,"[D3D] CreateTexture %ux%u levels %u format %u: refused\n",(unsigned)w,(unsigned)h,(unsigned)levels,(unsigned)fmt);return D3DERR_INVALIDCALL;}
+    uint32_t mem=alloc_block(fmt_size(fmt,w,h));
     if(!mem)return 0;
     uint32_t handle=next_obj;
     uint32_t o=new_object(c,vt,handle);
     if(!o)return 0;
     next_obj++;
-    objs[handle]=(D3DObj){.kind=3,.mem=mem,.size=w*h*bytes,.format=fmt,.w=w,.h=h,.pitch=w*bytes,.level=levels,.linear=true,.wrap_s=true,.wrap_t=true};
+    objs[handle]=(D3DObj){.kind=3,.mem=mem,.size=fmt_size(fmt,w,h),.format=fmt,.w=w,.h=h,.pitch=fmt_pitch(fmt,w),.level=levels,.linear=true,.wrap_s=true,.wrap_t=true,.self=o};
     objs[handle].hg=qrx_hg_texture(0,w,h,NULL,true,true,true);
     pending_mem=0;
     x86_wr32(c,out,o);
@@ -602,12 +712,24 @@ DF(GetLevelCount){
 /* What a rectangle { left, top, right, bottom } starts at. */
 static uint32_t rect_bits(x86cpu *c,const D3DObj *o,uint32_t rect){
     if(!rect)return o->mem;
+    if(fmt_block(o->format))return o->mem+x86_rd32(c,rect+4u)/4u*o->pitch+x86_rd32(c,rect)/4u*fmt_block(o->format);
     return o->mem+x86_rd32(c,rect+4u)*o->pitch+x86_rd32(c,rect)*fmt_bytes(o->format);
 }
+static uint32_t level_size(uint32_t v,uint32_t level);
 DF(Texture_LockRect){
-    /* this, level, out{pitch,bits}, rect, flags. Only level 0 reaches the GPU: lower
-     * levels share its memory, which holds enough room for them. */
+    /* this, level, out{pitch,bits}, rect, flags. Only level 0 reaches the GPU; the lower
+     * levels are written to scratch memory of their own, so that they leave level 0 alone. */
     D3DObj *o=&objs[HANDLE(a[0])];
+    if(a[1]){
+        uint32_t w=level_size(o->w,a[1]),h=level_size(o->h,a[1]),pitch=fmt_pitch(o->format,w);
+        if(!o->mipmem)o->mipmem=alloc_block(fmt_size(o->format,level_size(o->w,1),level_size(o->h,1))+64u);
+        if(!o->mipmem)return D3DERR_INVALIDCALL;
+        x86_wr32(c,a[2],pitch);
+        if(a[3]&&fmt_block(o->format))x86_wr32(c,a[2]+4,o->mipmem+x86_rd32(c,a[3]+4u)/4u*pitch+x86_rd32(c,a[3])/4u*fmt_block(o->format));
+        else if(a[3])x86_wr32(c,a[2]+4,o->mipmem+x86_rd32(c,a[3]+4u)*pitch+x86_rd32(c,a[3])*fmt_bytes(o->format));
+        else x86_wr32(c,a[2]+4,o->mipmem);
+        return D3D_OK;
+    }
     x86_wr32(c,a[2],o->pitch);x86_wr32(c,a[2]+4,rect_bits(c,o,a[3]));
     return D3D_OK;
 }
@@ -617,9 +739,55 @@ DF(Texture_UnlockRect){
     texture_upload(c,&objs[HANDLE(a[0])]);
     return D3D_OK;
 }
+/* One 4x4 DXT block into RGBA at px (row length w, clipped to w x h). */
+static void dxt_color(uint16_t v,uint32_t *rgb){rgb[0]=((v>>11)&31u)*255u/31u;rgb[1]=((v>>5)&63u)*255u/63u;rgb[2]=(v&31u)*255u/31u;}
+static void dxt_block(const uint8_t *b,uint32_t fmt,uint8_t *px,uint32_t w,uint32_t h,uint32_t bx,uint32_t by){
+    const uint8_t *cb=fmt==FOURCC_DXT(1)?b:b+8;
+    uint16_t c0=(uint16_t)(cb[0]|cb[1]<<8),c1=(uint16_t)(cb[2]|cb[3]<<8);
+    uint32_t pal[4][4],bits=(uint32_t)cb[4]|(uint32_t)cb[5]<<8|(uint32_t)cb[6]<<16|(uint32_t)cb[7]<<24;
+    dxt_color(c0,pal[0]);dxt_color(c1,pal[1]);pal[0][3]=pal[1][3]=255;
+    if(c0>c1||fmt!=FOURCC_DXT(1)){
+        for(int k=0;k<3;k++){pal[2][k]=(2u*pal[0][k]+pal[1][k])/3u;pal[3][k]=(pal[0][k]+2u*pal[1][k])/3u;}
+        pal[2][3]=pal[3][3]=255;
+    }else{
+        for(int k=0;k<3;k++){pal[2][k]=(pal[0][k]+pal[1][k])/2u;pal[3][k]=0;}
+        pal[2][3]=255;pal[3][3]=0;                                     /* 1-bit transparency */
+    }
+    uint8_t al[16];
+    if(fmt==FOURCC_DXT(2)||fmt==FOURCC_DXT(3)){
+        for(int i=0;i<16;i++)al[i]=(uint8_t)(((b[i/2]>>((i&1)*4))&15u)*17u);
+    }else if(fmt==FOURCC_DXT(4)||fmt==FOURCC_DXT(5)){
+        uint32_t a0=b[0],a1=b[1],ap[8];
+        uint64_t ab=0;
+        for(int i=0;i<6;i++)ab|=(uint64_t)b[2+i]<<(8*i);
+        ap[0]=a0;ap[1]=a1;
+        if(a0>a1)for(int i=1;i<7;i++)ap[i+1]=((7u-(uint32_t)i)*a0+(uint32_t)i*a1)/7u;
+        else{for(int i=1;i<5;i++)ap[i+1]=((5u-(uint32_t)i)*a0+(uint32_t)i*a1)/5u;ap[6]=0;ap[7]=255;}
+        for(int i=0;i<16;i++)al[i]=(uint8_t)ap[(ab>>(3*i))&7u];
+    }else for(int i=0;i<16;i++)al[i]=255;
+    for(uint32_t y=0;y<4;y++)for(uint32_t x=0;x<4;x++){
+        uint32_t X=bx*4u+x,Y=by*4u+y,i=y*4u+x,*p=pal[(bits>>(2u*i))&3u];
+        if(X>=w||Y>=h)continue;
+        uint8_t *d=px+((size_t)Y*w+X)*4u;
+        d[0]=(uint8_t)p[0];d[1]=(uint8_t)p[1];d[2]=(uint8_t)p[2];
+        d[3]=fmt==FOURCC_DXT(1)?(uint8_t)p[3]:al[i];
+    }
+}
 static void texture_upload(x86cpu *c,D3DObj *o){
     uint8_t *px=malloc((size_t)o->w*o->h*4u);
     if(!px)return;
+    if(fmt_block(o->format)){
+        unsigned bs=fmt_block(o->format);
+        uint8_t blk[16];
+        for(uint32_t by=0;by<fmt_rows(o->format,o->h);by++)for(uint32_t bx=0;bx<(o->w+3u)/4u;bx++){
+            uint32_t at=o->mem+by*o->pitch+bx*bs;
+            for(unsigned k=0;k<bs;k++)blk[k]=x86_rd8(c,at+k);
+            dxt_block(blk,o->format,px,o->w,o->h,bx,by);
+        }
+        qrx_hg_texture(o->hg,o->w,o->h,px,o->linear,o->wrap_s,o->wrap_t);
+        free(px);
+        return;
+    }
     for(uint32_t i=0;i<o->w*o->h;i++){
         uint8_t *d=px+(size_t)i*4u;
         uint32_t r=255,g=255,b=255,al=255;
@@ -640,15 +808,14 @@ static void texture_upload(x86cpu *c,D3DObj *o){
  * memory; a lower level gets its own, since a surface can stay locked beside the others. */
 #define SURF_VT (is8?VT_SURF8:VT_SURF9)
 static uint32_t new_surface(x86cpu *c,uint32_t parent,uint32_t level,uint32_t w,uint32_t h,uint32_t fmt,uint32_t out){
-    unsigned bytes=fmt_bytes(fmt);
-    if(!bytes||!w||!h||next_obj>=OBJ_MAX)return D3DERR_INVALIDCALL;
-    uint32_t mem=parent&&!level?objs[parent].mem:alloc_block(w*h*bytes);
+    if(!fmt_ok(fmt)||!w||!h||next_obj>=OBJ_MAX)return D3DERR_INVALIDCALL;
+    uint32_t mem=parent&&!level?objs[parent].mem:alloc_block(fmt_size(fmt,w,h));
     if(!mem)return 0;
     uint32_t handle=next_obj;
     uint32_t o=new_object(c,SURF_VT,handle);
     if(!o)return 0;
     next_obj++;
-    objs[handle]=(D3DObj){.kind=4,.mem=mem,.size=w*h*bytes,.format=fmt,.w=w,.h=h,.pitch=w*bytes,.parent=parent,.level=level};
+    objs[handle]=(D3DObj){.kind=4,.mem=mem,.size=fmt_size(fmt,w,h),.format=fmt,.w=w,.h=h,.pitch=fmt_pitch(fmt,w),.parent=parent,.level=level,.self=o};
     pending_mem=0;
     x86_wr32(c,out,o);
     return D3D_OK;
@@ -661,7 +828,7 @@ DF(GetSurfaceLevel){
 DF(CreateImageSurface){return new_surface(c,0,0,a[1],a[2],a[3],a[4]);}
 /* D3DSURFACE_DESC: D3D8 has a Size where D3D9 has the multisample quality further on. */
 static void write_desc(x86cpu *c,uint32_t out,const D3DObj *o,uint32_t w,uint32_t h,uint32_t fmt){
-    uint32_t bytes=w*h*fmt_bytes(fmt);
+    uint32_t bytes=fmt_size(fmt,w,h);
     (void)o;
     x86_wr32(c,out,fmt);x86_wr32(c,out+4,3);x86_wr32(c,out+8,0);x86_wr32(c,out+12,1);
     if(is8){x86_wr32(c,out+16,bytes);x86_wr32(c,out+20,0);x86_wr32(c,out+24,w);x86_wr32(c,out+28,h);}
@@ -695,6 +862,14 @@ DF(Surface_UnlockRect){
 /* (this, source, rects, count, destination, points): between surfaces of one format. */
 static void copy_rect(x86cpu *c,const D3DObj *s,const D3DObj *d,uint32_t sx,uint32_t sy,uint32_t w,uint32_t h,uint32_t dx,uint32_t dy){
     unsigned bytes=fmt_bytes(s->format);
+    if(fmt_block(s->format)){                                      /* whole blocks */
+        unsigned bs=fmt_block(s->format);
+        uint32_t bw=(w+3u)/4u,bh=(h+3u)/4u,sbx=sx/4u,sby=sy/4u,dbx=dx/4u,dby=dy/4u;
+        for(uint32_t y=0;y<bh&&sby+y<fmt_rows(s->format,s->h)&&dby+y<fmt_rows(d->format,d->h);y++)
+            for(uint32_t i=0;i<bw*bs&&sbx*bs+i<s->pitch&&dbx*bs+i<d->pitch;i++)
+                x86_wr8(c,d->mem+(dby+y)*d->pitch+dbx*bs+i,x86_rd8(c,s->mem+(sby+y)*s->pitch+sbx*bs+i));
+        return;
+    }
     if(sx>=s->w||sy>=s->h||dx>=d->w||dy>=d->h)return;
     if(w>s->w-sx)w=s->w-sx;
     if(h>s->h-sy)h=s->h-sy;
@@ -707,7 +882,7 @@ static void copy_rect(x86cpu *c,const D3DObj *s,const D3DObj *d,uint32_t sx,uint
 }
 DF(CopyRects){
     uint32_t sh=HANDLE(a[1]),dh=HANDLE(a[4]);
-    if(!sh||!dh||fmt_bytes(objs[sh].format)!=fmt_bytes(objs[dh].format))return D3DERR_INVALIDCALL;
+    if(!sh||!dh||fmt_bytes(objs[sh].format)!=fmt_bytes(objs[dh].format)||fmt_block(objs[sh].format)!=fmt_block(objs[dh].format))return D3DERR_INVALIDCALL;
     if(!a[2]||!a[3])copy_rect(c,&objs[sh],&objs[dh],0,0,objs[sh].w,objs[sh].h,0,0);
     else for(uint32_t i=0;i<a[3];i++){
         uint32_t r=a[2]+i*16u,l=x86_rd32(c,r),t=x86_rd32(c,r+4u),dx=a[5]?x86_rd32(c,a[5]+i*8u):l,dy=a[5]?x86_rd32(c,a[5]+i*8u+4u):t;
@@ -728,8 +903,84 @@ DF(ValidateDevice){if(a[1])x86_wr32(c,a[1],1);return D3D_OK;}
 /* What CreateTexture can do, and depth formats: a game then picks one of these. */
 DF(CheckDeviceFormat){
     NOARGS;
+    if(fmt_block(a[6]))return D3D_OK;
     switch(a[6]){case 21:case 22:case 23:case 25:case 26:case 50:case 71:case 75:case 77:case 80:return D3D_OK;default:return D3DERR_NOTAVAILABLE;}
 }
+/* ---- the Get side of Direct3D 8 and what D3DX asks for besides drawing */
+static uint32_t addref_out(x86cpu *c,uint32_t out,uint32_t obj){
+    if(!out)return D3DERR_INVALIDCALL;
+    x86_wr32(c,out,obj);
+    if(obj)x86_wr32(c,obj+8,x86_rd32(c,obj+8)+1u);
+    return D3D_OK;
+}
+DF(GetDirect3D){return addref_out(c,a[1],d3d_obj);}
+DF(GetDisplayMode){                          /* D3D8: this,out; D3D9: this,swapchain,out */
+    uint32_t o=is8?a[1]:a[2];
+    x86_wr32(c,o,bb_w);x86_wr32(c,o+4,bb_h);x86_wr32(c,o+8,60);x86_wr32(c,o+12,D3DFMT_X8R8G8B8);
+    return D3D_OK;
+}
+DF(GetCreationParameters){for(uint32_t i=0;i<16;i+=4)x86_wr32(c,a[1]+i,0);x86_wr32(c,a[1]+4,1);return D3D_OK;}
+DF(GetRasterStatus){uint32_t o=is8?a[1]:a[2];x86_wr32(c,o,0);x86_wr32(c,o+4,0);return D3D_OK;}
+DF(GetGammaRamp){uint32_t o=is8?a[1]:a[2];for(uint32_t i=0;i<768;i++)x86_wr16(c,o+i*2u,(uint16_t)((i&255u)*257u));return D3D_OK;}
+DF(ShowCursor){NOARGS;return 0;}
+DF(CreateRenderTarget8){return new_surface(c,0,0,a[1],a[2],a[3],a[6]);}   /* w,h,format,ms,lockable,out */
+DF(CreateDepthStencil8){return surface_out(c,a[5]);}                        /* w,h,format,ms,out */
+static M4 *transform_of(uint32_t t){return t==2?&m_view:t==3?&m_proj:t==256?&m_world:NULL;}
+DF(GetTransform){
+    M4 *m=transform_of(a[1]);
+    for(uint32_t i=0;i<16;i++){float f=m?m->m[i]:(i%5==0?1.f:0.f);uint32_t u;memcpy(&u,&f,4);x86_wr32(c,a[2]+i*4u,u);}
+    return D3D_OK;
+}
+DF(MultiplyTransform){
+    M4 *m=transform_of(a[1]),b,r;
+    if(!m)return D3D_OK;
+    for(uint32_t i=0;i<16;i++)b.m[i]=api_float(x86_rd32(c,a[2]+i*4u));
+    mul(&r,&b,m);*m=r;
+    return D3D_OK;
+}
+DF(GetViewport){
+    float z0=0.f,z1=1.f;uint32_t u0,u1;memcpy(&u0,&z0,4);memcpy(&u1,&z1,4);
+    x86_wr32(c,a[1],(uint32_t)st.vx);x86_wr32(c,a[1]+4,(uint32_t)st.vy);
+    x86_wr32(c,a[1]+8,st.vw>0?(uint32_t)st.vw:bb_w);x86_wr32(c,a[1]+12,st.vh>0?(uint32_t)st.vh:bb_h);
+    x86_wr32(c,a[1]+16,u0);x86_wr32(c,a[1]+20,u1);
+    return D3D_OK;
+}
+DF(GetRenderState8){x86_wr32(c,a[2],a[1]<256?rs8[a[1]]:0);return D3D_OK;}
+DF(GetTextureStageState8){x86_wr32(c,a[3],a[1]<8&&a[2]<32?tss8[a[1]][a[2]]:0);return D3D_OK;}
+DF(GetTexture8){return addref_out(c,a[2],a[1]==0?cur_tex_obj:0);}
+DF(GetVertexShader8){x86_wr32(c,a[1],cur_vs8?cur_vs8:fvf);return D3D_OK;}
+DF(GetStreamSource8){
+    if(a[1]!=0){x86_wr32(c,a[2],0);x86_wr32(c,a[3],0);return D3D_OK;}
+    x86_wr32(c,a[3],stream_stride);
+    return addref_out(c,a[2],cur_vb_obj);
+}
+DF(GetIndices8){x86_wr32(c,a[2],(uint32_t)base_vertex);return addref_out(c,a[1],cur_ib_obj);}
+DF(Zero2){if(a[2])for(uint32_t i=0;i<16;i+=4)x86_wr32(c,a[2]+i,0);return D3D_OK;}   /* GetClipPlane and the like */
+DF(Zero1){if(a[1])for(uint32_t i=0;i<16;i+=4)x86_wr32(c,a[1]+i,0);return D3D_OK;}
+DF(GetMaterial8){for(uint32_t i=0;i<68;i+=4)x86_wr32(c,a[1]+i,0);return D3D_OK;}
+DF(GetLight8){for(uint32_t i=0;i<104;i+=4)x86_wr32(c,a[2]+i,0);return D3D_OK;}
+DF(GetLightEnable8){x86_wr32(c,a[2],0);return D3D_OK;}
+/* State blocks: handed out, recorded nothing (the programs re-set what they need) */
+static uint32_t next_sb=1;
+DF(CreateStateBlock8){x86_wr32(c,a[2],next_sb++);return D3D_OK;}
+DF(EndStateBlock8){x86_wr32(c,a[1],next_sb++);return D3D_OK;}
+DF(CreatePixelShader8){x86_wr32(c,a[2],1);return D3D_OK;}
+DF(GetPixelShader8){x86_wr32(c,a[1],0);return D3D_OK;}
+DF(Buffer_GetDesc8){
+    /* D3DVERTEXBUFFER_DESC / D3DINDEXBUFFER_DESC: Format, Type, Usage, Pool, Size[, FVF] */
+    const D3DObj *o=&objs[HANDLE(a[0])];
+    x86_wr32(c,a[1],o->kind==2?(o->format?o->format:101u):100u);x86_wr32(c,a[1]+4,o->kind==2?7u:6u);
+    x86_wr32(c,a[1]+8,0);x86_wr32(c,a[1]+12,0);x86_wr32(c,a[1]+16,o->size);
+    if(o->kind==1)x86_wr32(c,a[1]+20,0);
+    return D3D_OK;
+}
+DF(GetContainer8){
+    const D3DObj *o=&objs[HANDLE(a[0])];
+    if(!o->parent)return D3DERR_INVALIDCALL;
+    return addref_out(c,a[2],objs[o->parent].self);
+}
+DF(GetPrivateData){NOARGS;return 0x88760866u;}         /* D3DERR_NOTFOUND */
+DF(Return0){NOARGS;return 0;}
 /* ---- which method runs what. An empty interface name matches them all. */
 
 /* ---- Direct3D 5, 6, 7: called through thunks from objects that live in the guest. */
@@ -1048,7 +1299,23 @@ static const Impl impls[]={
     {"Dev9","SetStreamSource",SetStreamSource9},{"Dev8","SetStreamSource",SetStreamSource8},{"Dev9","SetIndices",SetIndices9},{"Dev8","SetIndices",SetIndices8},
     {"Dev9","CreateVertexBuffer",CreateVertexBuffer9},{"Dev8","CreateVertexBuffer",CreateVertexBuffer8},{"Dev9","CreateIndexBuffer",CreateIndexBuffer9},{"Dev8","CreateIndexBuffer",CreateIndexBuffer8},
     {"","CreateTexture",CreateTexture},{"VB9","Lock",Buffer_Lock9},{"IB9","Lock",Buffer_Lock9},{"VB8","Lock",Buffer_Lock9},{"IB8","Lock",Buffer_Lock9},{"VB9","Unlock",d3d_ok},{"IB9","Unlock",d3d_ok},{"VB8","Unlock",d3d_ok},{"IB8","Unlock",d3d_ok},
-    {"","LockRect",Texture_LockRect},{"","UnlockRect",Texture_UnlockRect},{"","PreLoad",d3d_ok},{"","GetType",GetType},{"","SetLight",d3d_ok},{"","LightEnable",d3d_ok},{"","SetMaterial",d3d_ok},
+    {"","LockRect",Texture_LockRect},{"","UnlockRect",Texture_UnlockRect},{"","PreLoad",d3d_ok},{"","GetType",GetType},{"","GetDevice",GetDevice},
+    {"Dev8","GetDirect3D",GetDirect3D},{"Dev9","GetDirect3D",GetDirect3D},{"Dev8","GetDisplayMode",GetDisplayMode},{"Dev9","GetDisplayMode",GetDisplayMode},
+    {"Dev8","GetCreationParameters",GetCreationParameters},{"Dev8","SetCursorProperties",d3d_ok},{"Dev8","SetCursorPosition",d3d_ok},{"Dev8","ShowCursor",ShowCursor},
+    {"Dev8","Reset",d3d_ok},{"Dev8","GetRasterStatus",GetRasterStatus},{"Dev8","SetGammaRamp",d3d_ok},{"Dev8","GetGammaRamp",GetGammaRamp},
+    {"Dev8","CreateRenderTarget",CreateRenderTarget8},{"Dev8","CreateDepthStencilSurface",CreateDepthStencil8},
+    {"Dev8","GetTransform",GetTransform},{"Dev8","MultiplyTransform",MultiplyTransform},{"Dev8","GetViewport",GetViewport},
+    {"Dev8","GetMaterial",GetMaterial8},{"Dev8","GetLight",GetLight8},{"Dev8","GetLightEnable",GetLightEnable8},
+    {"Dev8","SetClipPlane",d3d_ok},{"Dev8","GetClipPlane",Zero2},{"Dev8","SetClipStatus",d3d_ok},{"Dev8","GetClipStatus",Zero1},
+    {"Dev8","GetRenderState",GetRenderState8},{"Dev8","GetTextureStageState",GetTextureStageState8},{"Dev8","GetTexture",GetTexture8},
+    {"Dev8","BeginStateBlock",d3d_ok},{"Dev8","EndStateBlock",EndStateBlock8},{"Dev8","ApplyStateBlock",d3d_ok},{"Dev8","CaptureStateBlock",d3d_ok},
+    {"Dev8","DeleteStateBlock",d3d_ok},{"Dev8","CreateStateBlock",CreateStateBlock8},
+    {"Dev8","SetPaletteEntries",d3d_ok},{"Dev8","SetCurrentTexturePalette",d3d_ok},{"Dev8","DrawIndexedPrimitiveUP",DrawIndexedPrimitiveUP9},
+    {"Dev8","GetVertexShader",GetVertexShader8},{"Dev8","GetStreamSource",GetStreamSource8},{"Dev8","GetIndices",GetIndices8},
+    {"Dev8","CreatePixelShader",CreatePixelShader8},{"Dev8","GetPixelShader",GetPixelShader8},{"Dev8","DeletePixelShader",d3d_ok},{"Dev8","SetPixelShaderConstant",d3d_ok},
+    {"VB8","GetDesc",Buffer_GetDesc8},{"IB8","GetDesc",Buffer_GetDesc8},{"Surf8","GetContainer",GetContainer8},
+    {"","SetPrivateData",d3d_ok},{"","GetPrivateData",GetPrivateData},{"","FreePrivateData",d3d_ok},
+    {"","SetPriority",Return0},{"","GetPriority",Return0},{"","SetLOD",Return0},{"","GetLOD",Return0},{"","AddDirtyRect",d3d_ok},{"","SetLight",d3d_ok},{"","LightEnable",d3d_ok},{"","SetMaterial",d3d_ok},
     {NULL,NULL,NULL}
 };
 const QRXHostApi qrx_api_d3d[]={
@@ -1056,6 +1323,6 @@ const QRXHostApi qrx_api_d3d[]={
     {"D3DL_SetTransform",3,L_SetTransform},{"D3DL_SetRenderState",3,L_SetRenderState},{"D3DL_GetRenderState",3,L_GetRenderState},{"D3DL_GetTransform",3,L_GetTransform},{"D3DL_SetTexture3",3,L_SetTexture3},{"D3DL_SetTexture7",3,L_SetTexture7},
     {"D3DL_TextureStage",4,L_TextureStage},{"D3DL_Draw2",6,L_Draw2},{"D3DL_DrawIndexed2",8,L_DrawIndexed2},{"D3DL_DrawFVF",6,L_DrawFVF},
     {"D3DL_DrawIndexedFVF",8,L_DrawIndexedFVF},{"D3DL_DrawVB",6,L_DrawVB},{"D3DL_DrawIndexedVB3",6,L_DrawIndexedVB3},{"D3DL_DrawIndexedVB7",8,L_DrawIndexedVB7},
-    {"Direct3DCreate9",1,Direct3DCreate9},{"Direct3DCreate8",1,Direct3DCreate8},
+    {"Direct3DCreate9",1,Direct3DCreate9},{"Direct3DCreate8",1,Direct3DCreate8},{"DebugSetMute",0,DebugSetMute},
     {NULL,0,NULL}
 };
