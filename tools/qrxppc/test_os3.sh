@@ -49,6 +49,15 @@ if printf '%s\n' "$out" | grep -q "movec sfc 5 cacr 0 pcr 4 tc 0"; then
 else
     bad "movec 68080: $out"
 fi
+# doslist: LockDosList/NextDosEntry/FindDosEntry with volumes (the root's drawers) and assigns
+mkdir -p "$W/root/Work" "$W/root/Games"
+out=$("$R" --root "$W/root" --assign Fonts="$W/root" "$HERE/os3-tests/doslist" 2>&1)
+if printf '%s\n' "$out" | grep -q "^entry 2 Work" && printf '%s\n' "$out" | grep -q "^entry 2 Games" &&
+   printf '%s\n' "$out" | grep -q "^entry 1 Fonts" && printf '%s\n' "$out" | grep -q "found progdir -1"; then
+    ok "doslist (volumes and assigns for file managers, FindDosEntry)"
+else
+    bad "doslist: $out"
+fi
 # libs: rexxsyslib (argstrings, RexxMsg), commodities (brokers, NBU_UNIQUE), lowlevel (joystick, GetKey)
 out=$("$R" "$HERE/os3-tests/libs" 2>&1)
 if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 key ff joy 30000000"; then
