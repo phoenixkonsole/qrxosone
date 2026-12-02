@@ -2,7 +2,7 @@
 """Run a classic Mac application under Executor 2000 and save screenshots.
 
     exshot.py EXECUTOR APP OUT.png [--wait S] [--step "click X Y" | "key NAME" | "type TEXT" | "wait MS" | "shot FILE"]...
-              [--arg EXTRA-EXECUTOR-ARG]...
+              [--arg EXTRA-EXECUTOR-ARG]... [--doc DOCUMENT]...
 
 Starts Executor with a private control socket (--control unix:...), waits until the
 guest is up, runs the steps, writes the final frame to OUT.png and stops the
@@ -40,17 +40,18 @@ class Ctl:
 def main():
     a = sys.argv[1:]
     exe, app, out = a[0], a[1], a[2]
-    wait, steps, extra = 8.0, [], []
+    wait, steps, extra, docs = 8.0, [], [], []
     i = 3
     while i < len(a):
         if a[i] == "--wait": wait = float(a[i + 1]); i += 2
         elif a[i] == "--step": steps.append(a[i + 1]); i += 2
         elif a[i] == "--arg": extra.append(a[i + 1]); i += 2
+        elif a[i] == "--doc": docs.append(a[i + 1]); i += 2
         else: sys.exit("bad arg " + a[i])
     d = tempfile.mkdtemp()
     sock = os.path.join(d, "ctl.sock")
     log = open(out + ".log", "w")
-    p = subprocess.Popen([exe, "--control", "unix:" + sock, "--no-suspend-events", *extra, app],
+    p = subprocess.Popen([exe, "--control", "unix:" + sock, "--no-suspend-events", *extra, app, *docs],
                          stdout=log, stderr=subprocess.STDOUT)
     t0 = time.time()
     while not os.path.exists(sock) and time.time() - t0 < 30 and p.poll() is None:
