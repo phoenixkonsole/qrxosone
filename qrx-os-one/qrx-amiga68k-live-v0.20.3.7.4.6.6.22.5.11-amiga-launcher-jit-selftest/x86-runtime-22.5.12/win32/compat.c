@@ -2294,6 +2294,35 @@ FN(ole_SafeArrayCopy) {                                          /* (sa, out) */
     WR32(a[1], out);
     return 0;
 }
+FN(ole_SafeArrayRedim) {                                         /* (sa, SAFEARRAYBOUND *): the last dimension only */
+    uint32_t sa = a[0], old_n, new_n, es, data, nd, cnt0;
+    if (!sa || !a[1] || RD32(sa + 8)) return sa ? 0x8002000Du : 0x80070057u;   /* DISP_E_ARRAYISLOCKED */
+    old_n = sa_count(w, sa); es = RD32(sa + 4); data = RD32(sa + 12);
+    cnt0 = RD32(sa + 16);
+    new_n = cnt0 ? old_n / cnt0 * RD32(a[1]) : RD32(a[1]);
+    nd = qw_alloc(w, new_n * es ? new_n * es : 4);
+    {
+        uint32_t i, keep = (old_n < new_n ? old_n : new_n) * es;
+        for (i = 0; i < new_n * es; i++) x86_wr8(C, nd + i, i < keep ? x86_rd8(C, data + i) : 0);
+    }
+    if (data) qw_free(w, data);
+    WR32(sa + 12, nd);
+    WR32(sa + 16, RD32(a[1])); WR32(sa + 20, RD32(a[1] + 4));
+    return 0;
+}
+/* DispGetParam(DISPPARAMS *, position, vt, VARIANT *result, UINT *argerr) */
+FN(ole_DispGetParam) {
+    uint32_t dp = a[0], rgv = RD32(dp), named = RD32(dp + 4), n = RD32(dp + 8), nn = RD32(dp + 12), i, arg = 0, b[4], hr;
+    int found = 0;
+    for (i = 0; i < nn; i++) if (RD32(named + i * 4) == a[1]) { arg = rgv + i * 16; found = 1; }
+    if (!found && a[1] < n - nn) { arg = rgv + (n - 1 - a[1]) * 16; found = 1; }
+    if (!found) return 0x80020004u;                            /* DISP_E_PARAMNOTFOUND */
+    WR32(a[3], 0); WR32(a[3] + 4, 0); WR32(a[3] + 8, 0); WR32(a[3] + 12, 0);
+    b[0] = a[3]; b[1] = arg; b[2] = 0; b[3] = a[2];
+    hr = ole_VariantChangeType(w, b);
+    if (hr && a[4]) WR32(a[4], a[1]);
+    return hr;
+}
 FN(ole_SafeArrayLock) { if (a[0]) WR32(a[0] + 8, RD32(a[0] + 8) + 1); return 0; }
 FN(ole_SafeArrayUnlock) { if (a[0] && RD32(a[0] + 8)) WR32(a[0] + 8, RD32(a[0] + 8) - 1); return 0; }
 FN(ole_SafeArrayAccessData) { if (!a[0]) return 0x80070057u; WR32(a[1], RD32(a[0] + 12)); return ole_SafeArrayLock(w, a); }
@@ -3139,7 +3168,8 @@ const qhle qw_compat[] = {
     { "oleaut32", "LoadTypeLibEx", 3, ole_LoadTypeLib }, { "oleaut32", "#183", 3, ole_LoadTypeLib },
     { "oleaut32", "RegisterTypeLib", 3, ole_RegisterTypeLib }, { "oleaut32", "#163", 3, ole_RegisterTypeLib },
     { "oleaut32", "UnRegisterTypeLib", 5, ole_RegisterTypeLib }, { "oleaut32", "#186", 5, ole_RegisterTypeLib },
-    { "oleaut32", "LoadRegTypeLib", 5, ole_LoadRegTypeLib }, { "oleaut32", "#162", 5, ole_LoadRegTypeLib },
+    { "oleaut32", "LoadRegTypeLib", 5, ole_LoadRegTypeLib }, { "oleaut32", "SafeArrayRedim", 2, ole_SafeArrayRedim }, { "oleaut32", "#40", 2, ole_SafeArrayRedim },
+    { "oleaut32", "DispGetParam", 5, ole_DispGetParam }, { "oleaut32", "#28", 5, ole_DispGetParam }, { "oleaut32", "#162", 5, ole_LoadRegTypeLib },
     { "oleaut32", "ITypeLib::QueryInterface", 3, tl_QI }, { "oleaut32", "ITypeLib::AddRef", 1, tl_AddRef }, { "oleaut32", "ITypeLib::Release", 1, tl_Release },
     { "oleaut32", "ITypeLib::GetTypeInfoCount", 1, tl_zero }, { "oleaut32", "ITypeLib::GetTypeInfo", 3, tl_notimpl },
     { "oleaut32", "ITypeLib::GetTypeInfoType", 3, tl_notimpl }, { "oleaut32", "ITypeLib::GetTypeInfoOfGuid", 3, tl_notimpl },
