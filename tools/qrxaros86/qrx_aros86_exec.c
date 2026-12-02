@@ -379,3 +379,34 @@ static const qa_func utility_funcs[] = {
     { -174, "ToUpper", u_toupper }, { -180, "ToLower", u_tolower },
 };
 const qa_libdef qa_utility_lib = { "utility.library", 51, utility_funcs, sizeof(utility_funcs) / sizeof(utility_funcs[0]), 0 };
+
+/* ------------------------------------------------------------- locale.library */
+/* no catalogs: programs fall back to their built-in strings; one default locale */
+static uint64_t l_openlocale(qa_ctx *q)
+{
+    static uint64_t loc;
+    if (!loc) loc = qa_alloc(q, 512, 1);              /* struct Locale: names empty, English defaults */
+    return loc;
+}
+static uint64_t l_getcatalogstr(qa_ctx *q) { return A(2); }
+static uint64_t l_convtolower(qa_ctx *q) { return (uint64_t)tolower((int)(A(1) & 0xFF)); }
+static uint64_t l_convtoupper(qa_ctx *q) { return (uint64_t)toupper((int)(A(1) & 0xFF)); }
+static uint64_t l_strncmp(qa_ctx *q)
+{
+    char a[1024], b[1024];
+    int64_t n = (int32_t)A(3), i;
+    qa_str(q, A(1), a, sizeof(a));
+    qa_str(q, A(2), b, sizeof(b));
+    if (n < 0) n = 1023;
+    for (i = 0; i < n && i < 1023; i++) {
+        int d = tolower((unsigned char)a[i]) - tolower((unsigned char)b[i]);
+        if (d || !a[i]) return (uint64_t)(int64_t)d;
+    }
+    return 0;
+}
+static const qa_func locale_funcs[] = {
+    { -36, "CloseCatalog", e_zero }, { -42, "CloseLocale", e_zero }, { -48, "ConvToLower", l_convtolower },
+    { -54, "ConvToUpper", l_convtoupper }, { -72, "GetCatalogStr", l_getcatalogstr },
+    { -150, "OpenCatalogA", e_zero }, { -156, "OpenLocale", l_openlocale }, { -180, "StrnCmp", l_strncmp },
+};
+const qa_libdef qa_locale_lib = { "locale.library", 51, locale_funcs, sizeof(locale_funcs) / sizeof(locale_funcs[0]), 0, 0, NULL, 0 };

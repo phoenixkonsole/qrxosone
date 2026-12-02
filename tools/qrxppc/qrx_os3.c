@@ -244,6 +244,18 @@ static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
     W(QRX_M68KD_MAX) = (uint32_t)max;
     W(QRX_M68KD_CCR) = c->ccr;
     W(QRX_M68KD_PC) = (uint32_t)c->pc;
+    W(QRX_M68KD_FPU) = c->fpu68881 ? 1u : 0u;
+    if (c->fpu68881) {
+        for (i = 0; i < 8; i++) {
+            uint64_t b;
+            memcpy(&b, &c->fp[i], 8);
+            W(QRX_M68KD_FP + 8 * i) = (uint32_t)(b >> 32);
+            W(QRX_M68KD_FP + 8 * i + 4) = (uint32_t)b;
+        }
+        W(QRX_M68KD_FPCR) = c->fpcr;
+        W(QRX_M68KD_FPSR) = c->fpsr;
+        W(QRX_M68KD_FPIAR) = c->fpiar;
+    }
     for (i = 0; i < 8; i++) {
         W(QRX_M68KD_D + 4 * i) = (uint32_t)c->d[i];
         W(QRX_M68KD_A + 4 * i) = (uint32_t)c->a[i];
@@ -261,6 +273,15 @@ static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
     }
     c->pc = W(QRX_M68KD_PC);
     c->ccr = (uint8_t)W(QRX_M68KD_CCR);
+    if (c->fpu68881) {
+        for (i = 0; i < 8; i++) {
+            uint64_t b = (uint64_t)W(QRX_M68KD_FP + 8 * i) << 32 | W(QRX_M68KD_FP + 8 * i + 4);
+            memcpy(&c->fp[i], &b, 8);
+        }
+        c->fpcr = W(QRX_M68KD_FPCR);
+        c->fpsr = W(QRX_M68KD_FPSR);
+        c->fpiar = W(QRX_M68KD_FPIAR);
+    }
     c->instructions += W(QRX_M68KD_EXECUTED);
     c->fault_addr = W(QRX_M68KD_FAULT);
     c->fault_pc = W(QRX_M68KD_FAULTPC);
@@ -346,6 +367,12 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     }
     c->pc = s->pc;
     c->ccr = (uint8_t)s->cr;
+    /* the task's 68881 registers live in its PPC state (each task has its own): fpr[0-7] FP0-FP7,
+     * fpr[8] FPCR and FPSR, fpr[9] FPIAR */
+    for (i = 0; i < 8; i++) memcpy(&c->fp[i], &s->fpr[i], 8);
+    c->fpcr = (uint32_t)(s->fpr[8] >> 32);
+    c->fpsr = (uint32_t)s->fpr[8];
+    c->fpiar = (uint32_t)s->fpr[9];
     before = c->instructions;
     st = cpu_run(m, c, budget ? budget : 1u);
     for (i = 0; i < 8; i++) {
@@ -354,6 +381,9 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     }
     s->pc = (uint32_t)c->pc;
     s->cr = c->ccr;
+    for (i = 0; i < 8; i++) memcpy(&s->fpr[i], &c->fp[i], 8);
+    s->fpr[8] = (uint64_t)c->fpcr << 32 | c->fpsr;
+    s->fpr[9] = c->fpiar;
     m->ppc.insns = (uint32_t)(c->instructions - before);
     o->insns += m->ppc.insns;
     switch (st) {
@@ -616,6 +646,7 @@ int qrx_os3_init(qrx_mos_t *m)
         return 0;
     qec64_init(&o->cpu, m->mem, m->mem_size, 0);
     o->cpu.m64 = false;                 /* the 68040 integer instruction set, 32-bit addresses */
+    o->cpu.fpu68881 = !getenv("QRX_OS3_NOFPU");   /* with a 68881/68882 (QRX_OS3_NOFPU=1: without) */
     m->cpu68 = o;
     m->cpu68_run = run68;
     m->lib_override = lib_override;
@@ -633,9 +664,9 @@ int qrx_os3_init(qrx_mos_t *m)
                 qrx_mos_lib_call(m, i, -420);      /* UnlockIBase */
             }
     }
-    /* AttnFlags: a 68020 with a 68881 is what most programs check for; there is no FPU here
-     * yet, so only the integer CPUs */
-    qrx_mos_wr16(m, m->sysbase + 296, 0x0007u);   /* 68010, 68020, 68030 */
+    /* AttnFlags: a 68030 with a 68881/68882 (AFF_68881 | AFF_68882), what most programs check for;
+     * without the FPU (QRX_OS3_NOFPU=1) only the integer CPUs */
+    qrx_mos_wr16(m, m->sysbase + 296, ((os3_t *)m->cpu68)->cpu.fpu68881 ? 0x0037u : 0x0007u);
     return 1;
 }
 

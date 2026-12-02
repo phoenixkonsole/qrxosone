@@ -1,0 +1,28 @@
+--- a/workbench/devs/fdsk_device.c	2026-12-02 11:41:52.195097110 +0000
++++ b/workbench/devs/fdsk_device.c	2026-12-02 11:41:52.208552655 +0000
+@@ -520,7 +520,7 @@
+ {
+     AROS_USERFUNC_INIT
+ 
+-    UBYTE       buf[10 + sizeof(LONG) * 8 * 301 / 1000 + 1];
++    UBYTE       buf[512];
+     STRPTR      ptr = buf;
+     struct Process  *me;
+     LONG            err = 0L;
+@@ -541,7 +541,15 @@
+     win = me->pr_WindowPtr;
+     me->pr_WindowPtr = (APTR) -1;
+ 
+-    RawDoFmt("FDSK:Unit%ld", (RAWARG)&unit->unitnum, (VOID_FUNC)putchr, &ptr);
++    /* QRX OS One 64: QRXMount names a unit's image file in the variable QRXImage/Unit<n>
++     * (an ADF or HDF anywhere); without it the unit is FDSK:Unit<n> as before */
++    {
++        UBYTE var[32];
++        STRPTR vp = var;
++        RawDoFmt("QRXImage/Unit%ld", (RAWARG)&unit->unitnum, (VOID_FUNC)putchr, &vp);
++        if (GetVar(var, buf, sizeof(buf), GVF_GLOBAL_ONLY) <= 0)
++            RawDoFmt("FDSK:Unit%ld", (RAWARG)&unit->unitnum, (VOID_FUNC)putchr, &ptr);
++    }
+ 
+     D(bug("[FDSK%02ld] Trying to open \"%s\" ...\n", unit->unitnum, buf));
+ 

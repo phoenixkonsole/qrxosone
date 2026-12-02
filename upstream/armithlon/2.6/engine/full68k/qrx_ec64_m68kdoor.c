@@ -48,7 +48,28 @@ void qrx_ec64_m68kdoor_call(uint8_t *ram, uint64_t ram_size, uint8_t *q)
     }
     c.pc = rd32(q + QRX_M68KD_PC);
     c.ccr = (uint8_t)rd32(q + QRX_M68KD_CCR);
+    if (rd32(q + QRX_M68KD_FPU) == 1) {          /* the 68881 of QRXOS3 (newer guests) */
+        c.fpu68881 = true;
+        for (i = 0; i < 8; i++) {
+            uint64_t b = (uint64_t)rd32(q + QRX_M68KD_FP + 8 * i) << 32 | rd32(q + QRX_M68KD_FP + 8 * i + 4);
+            memcpy(&c.fp[i], &b, 8);
+        }
+        c.fpcr = rd32(q + QRX_M68KD_FPCR);
+        c.fpsr = rd32(q + QRX_M68KD_FPSR);
+        c.fpiar = rd32(q + QRX_M68KD_FPIAR);
+    }
     st = qec64_run(&c, rd32(q + QRX_M68KD_MAX));
+    if (c.fpu68881) {
+        for (i = 0; i < 8; i++) {
+            uint64_t b;
+            memcpy(&b, &c.fp[i], 8);
+            wr32(q + QRX_M68KD_FP + 8 * i, (uint32_t)(b >> 32));
+            wr32(q + QRX_M68KD_FP + 8 * i + 4, (uint32_t)b);
+        }
+        wr32(q + QRX_M68KD_FPCR, c.fpcr);
+        wr32(q + QRX_M68KD_FPSR, c.fpsr);
+        wr32(q + QRX_M68KD_FPIAR, c.fpiar);
+    }
     for (i = 0; i < 8; i++) {
         wr32(q + QRX_M68KD_D + 4 * i, (uint32_t)c.d[i]);
         wr32(q + QRX_M68KD_A + 4 * i, (uint32_t)c.a[i]);
