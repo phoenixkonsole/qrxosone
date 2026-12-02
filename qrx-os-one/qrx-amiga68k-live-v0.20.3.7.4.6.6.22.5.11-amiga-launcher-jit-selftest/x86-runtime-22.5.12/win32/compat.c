@@ -56,6 +56,26 @@ FN(c_ok1) { UNUSED; return 1; }
    setup programs take that as "no NT, no rights to check". */
 FN(c_nosec) { (void)a; w->last_error = 120; return 0; }
 FN(c_arg0) { (void)w; return a[0]; }
+/* What the emulated CPU has, as its CPUID says: with SIMD (the default) MMX, SSE, SSE2, SSE3,
+   CMPXCHG8B, RDTSC; QRX86_CPU=i686 only the last two. 3DMark2001 asks for MMX this way. */
+FN(c_IsProcessorFeaturePresent) {
+    int simd = w->cpu.cpu_level == 0;
+    switch (a[0]) {
+    case 2: case 8: return 1;                                  /* COMPARE_EXCHANGE_DOUBLE, RDTSC */
+    case 3: case 6: case 10: case 13: return simd ? 1u : 0u;   /* MMX, XMMI (SSE), XMMI64 (SSE2), SSE3 */
+    default: return 0;                                         /* FP errata/emulation, 3DNow!, PAE, NX ... */
+    }
+}
+FN(c_invalid) { (void)a; w->last_error = 120; return 0xFFFFFFFFu; }   /* INVALID_HANDLE_VALUE, not supported */
+FN(c_cm_nodev) { UNUSED; return 0x0Du; }                               /* CR_NO_SUCH_DEVNODE */
+/* GetDiskFreeSpaceEx (dir, avail, total, free): 64-bit byte counts, 1.5 of 2 GB free */
+FN(c_GetDiskFreeSpaceExA) {
+    UNUSED;
+    if (a[1]) { WR32(a[1], 0x60000000u); WR32(a[1] + 4, 0); }
+    if (a[2]) { WR32(a[2], 0x80000000u); WR32(a[2] + 4, 0); }
+    if (a[3]) { WR32(a[3], 0x60000000u); WR32(a[3] + 4, 0); }
+    return 1;
+}
 FN(c_fail_mm) { UNUSED; return 2u; /* MMSYSERR_BADDEVICEID */ }
 
 /* ================================================================ synchronisation */
@@ -773,6 +793,29 @@ static void reg_load(void)
         for (i = 0; i < sizeof(cv) / sizeof(cv[0]); i++)
             if (!val_find(k, cv[i][0])) val_set(k, cv[i][0], 1, (const uint8_t *)cv[i][1], (uint32_t)strlen(cv[i][1]) + 1u);
     }
+    {   /* The keys of Windows NT the system information of programs reads (3DMark2001: the CPU,
+         * its clock and features; the Windows version). The system reports Windows XP SP3 and
+         * a CPU of 200 MHz (as RDTSC counts). Only where the registry file has no value. */
+        static const char *const sz[][3] = {
+            { "hklm\\hardware\\description\\system", "Identifier", "AT/AT COMPATIBLE" },
+            { "hklm\\hardware\\description\\system", "SystemBiosDate", "01/01/00" },
+            { "hklm\\hardware\\description\\system\\centralprocessor\\0", "Identifier", "x86 Family 6 Model 15 Stepping 11" },
+            { "hklm\\hardware\\description\\system\\centralprocessor\\0", "VendorIdentifier", "GenuineIntel" },
+            { "hklm\\hardware\\description\\system\\centralprocessor\\0", "ProcessorNameString", "QRX86 Virtual CPU (SSE3/SSSE3)" },
+            { "hklm\\software\\microsoft\\windows nt\\currentversion", "CurrentVersion", "5.1" },
+            { "hklm\\software\\microsoft\\windows nt\\currentversion", "CurrentBuildNumber", "2600" },
+            { "hklm\\software\\microsoft\\windows nt\\currentversion", "CSDVersion", "Service Pack 3" },
+            { "hklm\\software\\microsoft\\windows nt\\currentversion", "ProductName", "Microsoft Windows XP" },
+            { "hklm\\software\\microsoft\\windows nt\\currentversion", "RegisteredOwner", "QRX User" },
+        };
+        static const uint8_t mhz[4] = { 200, 0, 0, 0 }, feat[4] = { 0xFF, 0x3F, 0, 0 };   /* FeatureSet: FPU MMX ... */
+        const char *cpu = "hklm\\hardware\\description\\system\\centralprocessor\\0";
+        size_t i;
+        for (i = 0; i < sizeof(sz) / sizeof(sz[0]); i++)
+            if (!val_find(sz[i][0], sz[i][1])) val_set(sz[i][0], sz[i][1], 1, (const uint8_t *)sz[i][2], (uint32_t)strlen(sz[i][2]) + 1u);
+        if (!val_find(cpu, "~MHz")) val_set(cpu, "~MHz", 4, mhz, 4);
+        if (!val_find(cpu, "FeatureSet")) val_set(cpu, "FeatureSet", 4, feat, 4);
+    }
     if (strcmp(REG_FILE, REG_FILE_OLD) && (old = fopen(REG_FILE_OLD, "r")) != NULL) {
         fclose(old);
         reg_read(REG_FILE_OLD);
@@ -828,7 +871,7 @@ static uint32_t reg_open(qwin *w, uint32_t hk, uint32_t sub, uint32_t out, int c
     reg_load();
     reg_path(w, hk, sub, p, sizeof(p));
     if (!key_exists(p)) {
-        if (!create) { if (out) WR32(out, 0); return 2; }
+        if (!create) { if (out) WR32(out, 0); if (w->verbose > 1) qw_log(w, "RegOpenKey(%s): not found", p); return 2; }
         key_known(p);
         if (disp) WR32(disp, 1);
         reg_save();
@@ -849,6 +892,7 @@ FN(c_RegQueryValueExA) {
     rd_str(w, a[1], n, sizeof(n));
     v = val_find(p, n);
     if (!v) { if (w->verbose) qw_log(w, "RegQueryValueEx(%s, %s): not found", p, n); return 2; }
+    if (w->verbose > 1) qw_log(w, "RegQueryValueEx(%s, %s): found", p, n);
     if (a[3]) WR32(a[3], v->type);
     if (a[5]) {
         uint32_t cap = RD32(a[5]);
@@ -1916,7 +1960,22 @@ FN(ole_VariantChangeType) { UNUSED; return 0x80020005u; }   /* DISP_E_TYPEMISMAT
  * The Gungan Frontier reads the answer without checking it. As in a real block, the fixed part
  * follows a header of 0x28 bytes. Other files report the version resource they carry: Inno
  * Setup stops with "Internal error S104" when the SHFOLDR.DLL it unpacked has none. */
-#define VER_BLOCK 0x100u
+#define VER_BLOCK 0x400u
+/* Builds a version resource node: wLength (set by vb_end), wValueLength, wType, the key in UTF-16,
+   the value; both 4-byte aligned. Returns where the children go. */
+static void le32put(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+static uint32_t vb_begin(uint8_t *b, uint32_t at, const char *key, int type, const uint8_t *val, uint32_t vbytes, uint32_t vlen)
+{
+    uint32_t q = at + 6, i;
+    for (i = 0; key[i]; i++) { b[q] = (uint8_t)key[i]; b[q + 1] = 0; q += 2; }
+    b[q] = b[q + 1] = 0; q += 2;
+    q = (q + 3) & ~3u;
+    if (vbytes) memcpy(b + q, val, vbytes);
+    q = (q + vbytes + 3) & ~3u;
+    b[at + 2] = (uint8_t)vlen; b[at + 3] = (uint8_t)(vlen >> 8); b[at + 4] = (uint8_t)type; b[at + 5] = 0;
+    return q;
+}
+static void vb_end(uint8_t *b, uint32_t at, uint32_t end) { b[at] = (uint8_t)(end - at); b[at + 1] = (uint8_t)((end - at) >> 8); }
 #define VER_FIXED 0x28u
 /* The core of Windows (kernel32, kernelbase, ntdll, user32): programs read the build of Windows
    from it (Chromium: kernelbase.dll), so it has the version the system reports, 10.0.19041. */
@@ -2013,6 +2072,7 @@ FN(c_GetFileVersionInfoSizeA) {
     if (version_is_system(w, a[0])) return VER_BLOCK;
     k = version_of_file(w, a[0], &v);
     free(v);
+    if (!k && w->verbose) { char p[300]; rd_str(w, a[0], p, sizeof(p)); qw_log(w, "GetFileVersionInfoSize(%s): no version", p); }
     return k ? k * 2u : 0;
 }
 FN(c_GetFileVersionInfoA) {
@@ -2026,29 +2086,48 @@ FN(c_GetFileVersionInfoA) {
         return 1;
     }
     if (a[2] < VER_BLOCK) return 0;
-    for (i = 0; i < VER_BLOCK; i += 4) WR32(a[3] + i, 0);
-    /* VS_VERSIONINFO as Windows has it: key "VS_VERSION_INFO", the fixed part at 0x28, then
-       VarFileInfo\Translation = 0409 04B0 (English, Unicode) */
-    {   static const char k0[] = "VS_VERSION_INFO", k1[] = "VarFileInfo", k2[] = "Translation";
-        uint32_t vf = VER_FIXED + 0x34u;
-        WR32(a[3], (vf + 68u) | (0x34u << 16));
-        for (i = 0; i < sizeof k0; i++) x86_wr16(C, a[3] + 6 + i * 2, (uint8_t)k0[i]);
-        WR32(a[3] + vf, 68u); x86_wr16(C, a[3] + vf + 4, 1);
-        for (i = 0; i < sizeof k1; i++) x86_wr16(C, a[3] + vf + 6 + i * 2, (uint8_t)k1[i]);
-        WR32(a[3] + vf + 32, 36u | (4u << 16));
-        for (i = 0; i < sizeof k2; i++) x86_wr16(C, a[3] + vf + 38 + i * 2, (uint8_t)k2[i]);
-        WR32(a[3] + vf + 64, 0x04B00409u);
+    {   /* VS_VERSIONINFO as Windows has it: the fixed part at 0x28, then StringFileInfo\040904B0
+           with FileVersion, ProductVersion and CompanyName, and VarFileInfo\Translation. The
+           core of Windows has the build the system reports, the rest the version of DirectX 9.0c
+           (4.09.00.0904), as the registry says. 3DMark2001 reads d3d8.dll's FileVersion text. */
+        uint8_t b[VER_BLOCK];
+        uint8_t fixed[52];
+        int core = version_is_core(w, a[0]);
+        uint32_t ms = core ? 0x000A0000u : 0x00040009u, ls = core ? 0x4A610E34u : 0x00000384u, root, sfi, st, vfi, tr, pp, k;
+        const char *ver = core ? "10.0.19041.3636" : "4.09.00.0904";
+        const char *names[3] = { "FileVersion", "ProductVersion", "CompanyName" };
+        const char *vals[3] = { ver, ver, "Microsoft Corporation" };
+        static const uint8_t trans[4] = { 0x09, 0x04, 0xE4, 0x04 };
+        memset(b, 0, sizeof b);
+        memset(fixed, 0, sizeof fixed);
+        le32put(fixed, 0xFEEF04BDu); le32put(fixed + 4, 0x00010000u);
+        le32put(fixed + 8, ms); le32put(fixed + 12, ls); le32put(fixed + 16, ms); le32put(fixed + 20, ls);
+        le32put(fixed + 24, 0x3Fu); le32put(fixed + 32, 0x40004u); le32put(fixed + 36, 2u);
+        root = 0; pp = vb_begin(b, root, "VS_VERSION_INFO", 0, fixed, 52, 52);
+        sfi = pp; pp = vb_begin(b, sfi, "StringFileInfo", 1, NULL, 0, 0);
+        {   /* English in code page 1252 (the DirectX DLLs of Windows 9x; 3DMark2001 asks for it
+               by name) and in Unicode */
+            static const char *const tables[2] = { "040904E4", "040904B0" };
+            uint32_t t;
+            for (t = 0; t < 2; t++) {
+                st = pp; pp = vb_begin(b, st, tables[t], 1, NULL, 0, 0);
+                for (k = 0; k < 3; k++) {
+                    uint8_t u[64];
+                    uint32_t n = (uint32_t)strlen(vals[k]) + 1, j, one = pp;
+                    for (j = 0; j < n; j++) { u[j * 2] = (uint8_t)vals[k][j]; u[j * 2 + 1] = 0; }
+                    pp = vb_begin(b, one, names[k], 1, u, n * 2, n);
+                    vb_end(b, one, pp);
+                }
+                vb_end(b, st, pp);
+            }
+        }
+        vb_end(b, sfi, pp);
+        vfi = pp; pp = vb_begin(b, vfi, "VarFileInfo", 1, NULL, 0, 0);
+        tr = pp; pp = vb_begin(b, tr, "Translation", 0, trans, 4, 4);
+        vb_end(b, tr, pp); vb_end(b, vfi, pp); vb_end(b, root, pp);
+        /* the block, then room for VerQueryValueA's ANSI copies (VER_BLOCK is twice the block) */
+        for (k = 0; k < VER_BLOCK; k++) x86_wr8(C, a[3] + k, k < pp ? b[k] : 0);
     }
-    WR32(a[3] + VER_FIXED, 0xFEEF04BDu);
-    WR32(a[3] + VER_FIXED + 4, 0x00010000u);
-    if (version_is_core(w, a[0])) {                     /* 10.0.19041.3636 */
-        WR32(a[3] + VER_FIXED + 8, 0x000A0000u); WR32(a[3] + VER_FIXED + 12, 0x4A610E34u);
-        WR32(a[3] + VER_FIXED + 16, 0x000A0000u); WR32(a[3] + VER_FIXED + 20, 0x4A610E34u);
-        return 1;
-    }
-    /* 4.08.00.400, DirectX 8 */
-    WR32(a[3] + VER_FIXED + 8, 0x00040008u); WR32(a[3] + VER_FIXED + 12, 0x00000190u);
-    WR32(a[3] + VER_FIXED + 16, 0x00040008u); WR32(a[3] + VER_FIXED + 20, 0x00000190u);
     return 1;
 }
 /* Walks the blocks: wLength, wValueLength, wType, the key in UTF-16, the value, the children,
@@ -2076,7 +2155,7 @@ FN(c_VerQueryValueA) {
             if (!strcasecmp(name, part)) { blk = child; found = 1; break; }
             child = (child + cl + 3) & ~3u;
         }
-        if (!found) return 0;
+        if (!found) { if (w->verbose > 1) { char q2[200]; rd_str(w, a[1], q2, sizeof(q2)); qw_log(w, "VerQueryValue(%s): no %s", q2, part); } return 0; }
     }
     {
         uint32_t c = blk + 6;
@@ -2525,7 +2604,7 @@ const qhle qw_compat[] = {
     U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_ok0, 6),
     K("GetShortPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
     K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_ok0, 1), K("GlobalGetAtomNameA", c_ok0, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
-    K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_ok0, 1),
+    K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
     ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
     { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "DragFinish", 1, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
     { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 }, { "shell32", "SHGetMalloc", 1, c_efail }, { "shell32", "SHGetDesktopFolder", 1, c_efail }, { "shell32", "SHGetSpecialFolderLocation", 3, c_efail }, { "shell32", "SHGetPathFromIDList", 2, c_ok0 },
@@ -2545,6 +2624,18 @@ const qhle qw_compat[] = {
     { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "OpenProcessToken", 3, c_nosec }, { "advapi32", "LookupPrivilegeValueA", 3, c_nosec }, { "advapi32", "AdjustTokenPrivileges", 6, c_nosec },
     { "advapi32", "OpenThreadToken", 4, c_nosec }, { "advapi32", "GetTokenInformation", 5, c_nosec }, { "advapi32", "AllocateAndInitializeSid", 11, c_nosec },
     { "advapi32", "FreeSid", 1, c_ok0 }, { "advapi32", "EqualSid", 2, c_nosec }, { "advapi32", "IsValidSid", 1, c_nosec }, { "advapi32", "GetLengthSid", 1, c_nosec },
+    /* No service control manager, as on Windows 9x: 3DMark2001's system information then
+       skips loading its PCI driver. Neither a device configuration manager nor SetupAPI. */
+    { "advapi32", "OpenSCManagerA", 3, c_nosec }, { "advapi32", "OpenSCManagerW", 3, c_nosec }, { "advapi32", "OpenServiceA", 3, c_nosec },
+    { "advapi32", "OpenServiceW", 3, c_nosec }, { "advapi32", "CreateServiceA", 13, c_nosec }, { "advapi32", "StartServiceA", 3, c_nosec },
+    { "advapi32", "ControlService", 3, c_nosec }, { "advapi32", "DeleteService", 1, c_nosec }, { "advapi32", "CloseServiceHandle", 1, c_ok1 },
+    { "cfgmgr32", "CM_Locate_DevNodeA", 3, c_cm_nodev }, { "cfgmgr32", "CM_Get_First_Log_Conf", 3, c_cm_nodev }, { "cfgmgr32", "CM_Get_Next_Res_Des", 5, c_cm_nodev },
+    { "cfgmgr32", "CM_Get_Res_Des_Data", 4, c_cm_nodev }, { "cfgmgr32", "CM_Get_Res_Des_Data_Size", 3, c_cm_nodev }, { "cfgmgr32", "CM_Free_Log_Conf_Handle", 1, c_ok0 },
+    { "setupapi", "SetupDiGetClassDevsA", 4, c_invalid }, { "setupapi", "SetupDiEnumDeviceInterfaces", 5, c_nosec },
+    { "setupapi", "SetupDiGetDeviceInterfaceDetailA", 6, c_nosec }, { "setupapi", "SetupDiDestroyDeviceInfoList", 1, c_ok1 },
+    { "kernel32", "GetDiskFreeSpaceExA", 4, c_GetDiskFreeSpaceExA }, { "kernel32", "Beep", 2, c_ok1 }, { "kernel32", "IsBadStringPtrA", 2, c_ok0 },
+    { "kernel32", "IsBadStringPtrW", 2, c_ok0 }, { "kernel32", "GlobalFindAtomA", 1, c_ok0 }, { "user32", "InSendMessage", 0, c_ok0 },
+    { "user32", "CountClipboardFormats", 0, c_ok0 },
     { "advapi32", "InitializeAcl", 3, c_nosec }, { "advapi32", "AddAccessAllowedAce", 4, c_nosec }, { "advapi32", "AccessCheck", 8, c_nosec },
     { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA },
     { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmStreamOpen", 8, c_acmNoDriver }, { "msacm32", "acmStreamClose", 2, c_ok0 }, { "msacm32", "acmStreamSize", 4, c_acmNoDriver },

@@ -2235,8 +2235,19 @@ static const vslot vt_exec[] = { LG_COM, VD("Initialize", 3), VG("Lock", lg_EB_L
 static const vslot vt_mat1[] = { LG_COM, VD("Initialize", 2), VG("SetMaterial", lg_Mat_SetMaterial, 2), VD("GetMaterial", 2), VG("GetHandle", lg_Mat_GetHandle, 3),
     VD("Reserve", 1), VD("Unreserve", 1), { NULL, NULL, 0, NULL } };
 static const vslot vt_tex1[] = { LG_COM, VD("Initialize", 3), VG("GetHandle", lg_Tex_GetHandle, 3), VD("PaletteChanged", 3), VG("Load", lg_Tex_Load, 2), VD("Unload", 1), { NULL, NULL, 0, NULL } };
+/* DirectMusic, for programs that only look for it: 3DMark2001 (like the DirectX SDK's
+   GetDXVersion) takes a CoCreateInstance of CLSID_DirectMusic as the sign of DirectX 6.1 and stops
+   counting without it. The object answers QueryInterface with itself and every method with E_NOTIMPL. */
+#define VT_DMUSIC 26
+FN(dm_QI) { uint32_t r = RD32(a[0] + 4) + 1; (void)w; WR32(a[0] + 4, r); if (a[2]) WR32(a[2], a[0]); return 0; }
+FN(dm_notimpl) { UNUSED; return 0x80004001u; }
+#define DM(n, c) VG(n, dm_notimpl, c)
+static const vslot vt_dmusic[] = { VG("QueryInterface", dm_QI, 3), VG("AddRef", lg_AddRef, 1), VG("Release", lg_Release, 1),
+    DM("EnumPort", 3), DM("CreateMusicBuffer", 4), DM("CreatePort", 4), DM("EnumMasterClock", 3), DM("GetMasterClock", 3),
+    DM("SetMasterClock", 2), DM("Activate", 2), DM("GetDefaultPort", 2), DM("SetDirectSound", 3), DM("SetExternalMasterClock", 2),
+    { NULL, NULL, 0, NULL } };
 #define VMAX 60
-#define NIFACES 26
+#define NIFACES 27
 static qhle g_slots[NIFACES][VMAX];
 static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACES] = {
     { vt_dd, "ddraw", "IDirectDraw" }, { vt_dd2, "ddraw", "IDirectDraw2" }, { vt_surf, "ddraw", "IDirectDrawSurface" },
@@ -2248,7 +2259,8 @@ static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACE
     { vt_vb7, "ddraw", "IDirect3DVertexBuffer7" }, { vt_light, "ddraw", "IDirect3DLight" },
     { vt_b3d, "dsound", "IDirectSound3DBuffer" },                    /* index VT_B3D */
     { vt_d3d1, "ddraw", "IDirect3D" }, { vt_dev1, "ddraw", "IDirect3DDevice" }, { vt_exec, "ddraw", "IDirect3DExecuteBuffer" },
-    { vt_mat1, "ddraw", "IDirect3DMaterial" }, { vt_tex1, "ddraw", "IDirect3DTexture" }
+    { vt_mat1, "ddraw", "IDirect3DMaterial" }, { vt_tex1, "ddraw", "IDirect3DTexture" },
+    { vt_dmusic, "dmusic", "IDirectMusic" }                         /* index VT_DMUSIC */
 };
 static char g_names[NIFACES][VMAX][64];
 extern const char *qw_cur_api;
@@ -2290,7 +2302,16 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
     uint32_t tmp, c[3], q[3], r;
     int dd = guid_is(w, a[0], 0xD7B70EE0u), ds = guid_is(w, a[0], 0x47D4D946u);   /* CLSID_DirectDraw, CLSID_DirectSound */
     if (a[4]) WR32(a[4], 0);
-    if (!dd && !ds) return 0x80040154u;
+    if (guid_is(w, a[0], 0x636B9F10u)) {                       /* CLSID_DirectMusic */
+        dx_init(w);
+        if (a[4]) WR32(a[4], com_new(w, VT_DMUSIC, 0));
+        if (w->verbose) qw_log(w, "CoCreateInstance(CLSID_DirectMusic): a stand-in");
+        return DD_OK;
+    }
+    if (!dd && !ds) {
+        if (w->verbose && a[0]) qw_log(w, "CoCreateInstance: class %08x-%04x-%04x not registered", RD32(a[0]), x86_rd16(C, a[0] + 4), x86_rd16(C, a[0] + 6));
+        return 0x80040154u;
+    }
     dx_init(w);
     tmp = qw_alloc(w, 4);
     c[0] = 0; c[1] = tmp; c[2] = 0;

@@ -13,7 +13,7 @@ bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 ${CC:-cc} -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" -I"$EC64/include" -I"$EC64/full68k" \
     "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c \
-    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c \
+    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_os3libs.c \
     "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
     "$HERE"/qrx_os3.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lm -o "$W/qrx-os3" 2>/dev/null
 R="$W/qrx-os3"
@@ -34,6 +34,13 @@ if printf '%s\n' "$out" | grep -q "super 7555 indirect Q 22222222 doslist -1 nex
     ok "cpu (Supervisor/RTE, ([bd,PC]) and ([bd,PC],Xn,od), Alert, DOS list)"
 else
     bad "cpu: $out"
+fi
+# libs: rexxsyslib (argstrings, RexxMsg), commodities (brokers, NBU_UNIQUE), lowlevel (joystick, GetKey)
+out=$("$R" "$HERE/os3-tests/libs" 2>&1)
+if printf '%s\n' "$out" | grep -q "rexx hello len 5 isrexx 1 cx -1 dup -1 err 2 key ff joy 30000000"; then
+    ok "libs (rexxsyslib, commodities, lowlevel)"
+else
+    bad "libs: $out"
 fi
 "$R" --info "$HERE/os3-tests/hello" | grep -q "AmigaOS HUNK executable" && ok "HUNK loader" || bad "HUNK loader"
 printf 'not a program' > "$W/junk"
