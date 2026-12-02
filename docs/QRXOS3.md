@@ -56,6 +56,13 @@ code is emulated. Two existing parts fit almost as they are:
   the program), `GetCC`, `SetSR`, `CacheClearU/E`, `Debug`; dos `GetVar`/`SetVar` on the system's
   real `ENV:` (AmigaOS programs keep their settings there; QRXMorphOS maps them to host variables);
   `LockDosList`/`AttemptLockDosList`/`NextDosEntry`/`FindDosEntry`/`UnLockDosList` with an empty list.
+- **rexxsyslib, commodities, lowlevel** (`qrx_mos_os3libs.c`, also open to MorphOS programs):
+  argstrings and RexxMsg packets in guest memory as on AmigaOS (`CreateArgstring`, `LengthArgstring`,
+  `CreateRexxMsg`, `FillRexxMsg`, `IsRexxMsg`, `CVa2i`/`CVi2a`...; no ARexx server, so a program's
+  port receives no commands); commodity brokers and objects (`CxBroker` with `NBU_UNIQUE`,
+  `ActivateCxObj`, `CreateCxObj`...; no input handler, so no commodity message arrives); lowlevel's
+  game ports (port 0 a mouse, 1-3 an idle joystick), `GetKey`/`QueryKeys` (no key down), interrupt
+  handles that are accepted but not run, `ElapsedTime` on the host clock.
 - **CPU addition** (`qrx68100ec64.c`, 32-bit mode only): the 68020 memory indirect addressing modes
   `([bd,An,Xn],od)` and `([bd,An],Xn,od)` (also PC relative). `qrx_ec64_diff_tests` compares them
   with Musashi's 68040 now: 0 differences, 2700 fewer cases skipped as not implemented.
@@ -126,6 +133,7 @@ C:QRXOS3 SYS:Apps/Velox/Velox http://127.0.0.1:8099/index.html
 | Program | Result |
 | --- | --- |
 | `os3-tests/hello` (vasm, 68020) | Runs on the host and in QRX OS One 64, through the door and without it |
+| `os3-tests/libs` (vasm) | rexxsyslib, commodities (a second unique broker gets CBERR_DUP), lowlevel |
 | `os3-tests/cpu` (vasm, 68020) | Supervisor/RTE, memory indirect addressing, Alert, DOS list: on the host and in QRX OS One 64 through the door |
 | Velox 0.1.5 (Aminet), CLI mode (`URL INFO`) | Fetches a page on the host: bsdsocket, Velox's own HTTP |
 | Velox 0.1.5, GUI | Runs on QRXDesktop in QRX OS One 64: window with its gadgets, tabs, the page laid out (HTML, CSS flexbox, tables, lists), PNG decoded in its image decoder process (a second 68k process), off-screen strip layer, clip regions |
@@ -145,6 +153,6 @@ Open:
 - Triage of the Aminet uploads of November 2026 (session "Aminet releases compatibility checklist",
   `docs/AMINET_2026-11-28.md`): exec `Allocate`/`Deallocate`/`AllocEntry` and the `mathieee*`
   libraries are being done there; commodities, ReAction classes, rexxsyslib, lowlevel, xpkmaster and
-  muimaster for 68k code are open. AmiMatters calls a library vector on a NULL base (`JSR -30(A6)`
+  muimaster for 68k code are open; rexxsyslib, commodities and lowlevel are there now. AmiMatters calls a library vector on a NULL base (`JSR -30(A6)`
   with A6 = 0, reported as EmulHandle service 0xfffe2).
 - No JIT for the 32-bit mode; the door interprets at host speed.
