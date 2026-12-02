@@ -595,13 +595,6 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
      * is cleared before the ports are emptied, so nothing that arrives in
      * between is missed); the windows' state is copied every 64th call */
     sync = (++g->pumps & 63u) == 0;
-    {
-        static int all = -1;
-        if (all < 0)
-            all = getenv("QRX_MOS_PUMPALL") != NULL;
-        if (all)
-            sync = 1;
-    }
     for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
         if (o->kind == K_WIN && !(o->flags & OF_FOREIGN) && ((struct Window *)o->host)->UserPort)
@@ -609,8 +602,13 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
     }
     if (!mask)
         return 0;
-    if (!(SetSignal(0, mask) & mask) && !sync && !g->force)
+    /* (a plain read first: SetSignal disables interrupts, which costs on two cores) */
+    static struct Task *self;
+    if (!self)
+        self = FindTask(NULL);                      /* (QRXMorphOS is one AROS task) */
+    if (!(self->tc_SigRecvd & mask) && !sync && !g->force)
         return 0;
+    SetSignal(0, mask);
     g->force = 0;
     for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];

@@ -511,5 +511,27 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
    256 Slots; die Funktion zu einem Bibliotheksvektor wurde linear gesucht (jetzt eine Tabelle nach
    LVO). Ergebnis bei der `<audio>`-Wiedergabe: 3,2 s Ton auf 8,5 s statt 19 s verteilt; WebAudio läuft
    in Echtzeit.
+
+   **Zweite Runde (2026-12-02):**
+   - *Verkettung im x86-64-JIT:* Ausgänge mit festem Ziel (`b`, `bc`, Blockende) springen direkt in
+     den Folgeblock, solange vom Budget etwas übrig ist (`qrx_ppc_t.jit_left`, jeder Ausgang zieht
+     seine Befehle ab); noch nicht übersetzte Ziele werden nachgetragen, sobald es sie gibt. `blr`/
+     `bctr` schauen im Block selbst in der Tabelle nach. Ein verworfener oder aus der Tabelle
+     verdrängter Block bekommt am Ketteneinstieg ein `ret` (die erste Fassung ließ verdrängte Blöcke
+     verkettet; sie entgingen so `icbi`, und BlueFox' WebAudio im Gast war stumm). Geprüft im Gast:
+     WebAudio-Töne in korrekter Höhe und Länge. `QRX_PPC_NOCHAIN` schaltet die Verkettung ab. BlueFox-Start auf dem Linux-Host: 2,0 s (vorher 3,2 s, Interpreter
+     11,2 s); 369 statt 5,5 Befehle pro Dispatcher-Aufruf, der erzeugte Code schafft rund
+     600 Mio. PPC-Befehle/s.
+   - *`?d64000` im Profil* war AROS' `stdlib.library`, fast nur `memmove` (gut 10 % der Zeit von
+     QRXMorphOS): die Tür kopierte die Register zweimal pro Aufruf mit `memcpy`, und `CopyMem`/
+     `qrx_mos_put`/`get` riefen es auch. Jetzt kopieren 16 64-Bit-Moves in Zeile bzw. `qrx_mos_copy`
+     (8 Bytes je Schritt, überlappend richtig). `--heartbeat` gibt einmal die AROS-Bibliotheken mit
+     ihren Code-Adressen aus (`[libmap]`), damit Profile sie zuordnen können.
+   - *Kernel:* `SetSignal` sperrt Interrupts, was auf zwei Kernen teuer ist; die Fensterpumpe liest
+     die Signal-Bits jetzt zuerst direkt. ahi.device verwendet die Puffer fertiger Anfragen wieder.
+   - *Speicher:* MorphOS' libnix gibt jedem neuen pthread die Stackgröße seines Erzeugers, und
+     BlueFox läuft auf 16 MiB: rund 70 Threads mit je 16 MiB (1,2 GB), beim `<audio>`-Laden lief der
+     Heap über („BlueFox is out of memory“). Neue Tasks bekommen höchstens 4 MiB
+     (`QRX_MOS_MAXSTACK` in MiB); der Heap bleibt jetzt bei 360–640 MB statt bis 1 GB.
 7. **Start ohne Präfix:** MorphOS-ELFs am `__abox__`-Marker erkennen und aus der Shell direkt starten
    (wie `binfmt_misc` für Wine).

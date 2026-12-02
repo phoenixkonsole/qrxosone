@@ -1238,6 +1238,19 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
         stack = v;
     if (tag_get(m, tags, NP_PPCSTACKSIZE, &v) && v > stack)
         stack = v;
+    {
+        /* MorphOS' libnix gives a new pthread the stack size of the task that creates it, and
+         * BlueFox runs on a 16 MiB stack: each of its ~70 threads asked for 16 MiB, over a
+         * gigabyte, and <audio> (more threads) ran the heap out. Threads that need more ask
+         * for it explicitly; the cap is QRX_MOS_MAXSTACK MiB (default 4). */
+        static uint32_t cap;
+        if (!cap) {
+            const char *e = getenv("QRX_MOS_MAXSTACK");
+            cap = (e && atoi(e) > 0 ? (uint32_t)atoi(e) : 4u) << 20;
+        }
+        if (stack > cap)
+            stack = cap;
+    }
     p = qrx_mos_spawn(m, entry, 0, name, stack, 0);
     if (!p) {
         set_err(m, ERROR_NO_FREE_STORE);

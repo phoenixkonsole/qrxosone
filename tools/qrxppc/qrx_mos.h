@@ -450,6 +450,7 @@ void qrx_mos_dos_cleanup(qrx_mos_t *m);
 void qrx_mos_set_program(qrx_mos_t *m, const char *host_path);
 
 void qrx_mos_sync_tb(void);
+void qrx_mos_copy(void *dst, const void *src, size_t n);
 void qrx_mos_dump_timers(qrx_mos_t *m);
 void qrx_mos_reply_io(qrx_mos_t *m, uint32_t io);
 /* ahi.device (qrx_mos_ahi.c) */
