@@ -54,6 +54,15 @@
 #define QRX_PPCD_FORBID    640   /* in and out */
 #define QRX_PPCD_SEMWAIT   644   /* tasks wait on semaphores */
 #define QRX_PPCD_FASTN     648   /* out: calls answered on the host */
-#define QRX_PPCD_SIZE      656
+/* with QRX_MOS_FAST_MAGIC2: QRXOS4's newlib.library, whose simple functions the host answers too */
+#define QRX_PPCD_NLPC      656   /* the high half of the interface's call window, 0: none */
+#define QRX_PPCD_NLSLOT    660   /* QRX_MOS_FAST_NL halfwords: the slot of each function, 0xFFFF none */
+/* and QRXOS4's mesa.library: GL calls the host puts into the GL door's stream (qgl.c) itself */
+#define QRX_PPCD_GLPC      696   /* the high half of the interface's call window, 0: none */
+#define QRX_PPCD_GLN       700   /* slots in the table */
+#define QRX_PPCD_GLTAB     704   /* guest address (64 bits) of the table: two words a slot */
+#define QRX_PPCD_GLCUR     712   /* guest address of qgl_cur, the stream's next word */
+#define QRX_PPCD_GLLIM     720   /* guest address of qgl_lim, its end */
+#define QRX_PPCD_SIZE      728
 
 #endif /* QRX_PPC_DOOR_H */

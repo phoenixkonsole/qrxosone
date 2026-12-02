@@ -729,7 +729,7 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
                                                 { "lstat64", "lstat" }, { "tmpfile64", "tmpfile" } };
         unsigned k;
         for (k = 0; k < sizeof(alias) / sizeof(alias[0]); k++)
-            if (!strcmp(name, alias[k][0])) {
+            if (name[0] == alias[k][0][0] && !strcmp(name, alias[k][0])) {
                 name = alias[k][1];
                 break;
             }
@@ -741,7 +741,9 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
     if (m->trace)
         qrx_mos_log(m, "newlib %s(%08x, %08x, %08x) lr %08x", name, R(0), R(1), R(2), m->ppc.cpu.lr);
 
-#define IS(x) (!strcmp(name, x))
+/* (about 200 names are compared before the last ones: the first two characters first, a strcmp
+ * into AROS' C library only when they match, cut the cost of each C library call a lot) */
+#define IS(x) (name[0] == (x)[0] && name[1] == (x)[1] && !strcmp(name, x))
     /* ---- the private start of newlib.library (offset 80), which the startup code of libc.a
      * (crtbegin) calls: r4/r5 the argument line, r6/r7 where DOSBase and IDOS go, r8 the function
      * that calls main(argc, argv), and the 10th and 11th arguments (the caller's parameter save

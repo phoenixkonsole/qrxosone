@@ -40,7 +40,11 @@ static uint32_t a64_flush_gen;          /* qrx_mos_jit_flush: the AArch64 JIT's 
 #define MAGIC_FREE 0x51524D46u /* 'QRMF' */
 #define MEMF_CLEAR (1u << 16)
 #define RUN_SLICE (1u << 20)
-#define TASK_SLICE 20000u   /* instructions per time slice with several tasks */
+/* instructions per time slice with several tasks: 20000 where QRXPPC interprets them here; behind
+ * the PowerPC door (the host's JIT, 100+ million a second) 20000 were a tenth of a millisecond, and
+ * every slice end ran the scheduler, the timers and the window pump: 200000 there (exec_loop) */
+static uint32_t task_slice = 20000u;
+#define TASK_SLICE task_slice
 #define BLOCK_END 100       /* m->block: end the current task */
 
 /* ------------------------------------------------------------------ memory */
@@ -53,17 +57,27 @@ int qrx_mos_valid(qrx_mos_t *m, uint32_t a, uint32_t len)
 
 int qrx_mos_env_on(const char *name)
 {
-    static struct { const char *name; int on; } seen[32];
+    /* the same literal is the same pointer: those first, without a strcmp (this runs in the
+     * loop of every library call); another file's copy of a name gets its own entry */
+    static struct { const char *name; int on; } seen[64];
     static unsigned n;
     unsigned i;
+    int on = -1;
     for (i = 0; i < n; i++)
-        if (seen[i].name == name || strcmp(seen[i].name, name) == 0)
+        if (seen[i].name == name)
             return seen[i].on;
-    if (n == 32)
-        return getenv(name) != NULL;
-    seen[n].name = name;
-    seen[n].on = getenv(name) != NULL;
-    return seen[n++].on;
+    for (i = 0; i < n; i++)
+        if (strcmp(seen[i].name, name) == 0) {
+            on = seen[i].on;
+            break;
+        }
+    if (on < 0)
+        on = getenv(name) != NULL;
+    if (n < 64) {
+        seen[n].name = name;
+        seen[n++].on = on;
+    }
+    return on;
 }
 
 uint32_t qrx_mos_rd32(qrx_mos_t *m, uint32_t a)
@@ -1468,6 +1482,16 @@ uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 uint64_t qrx_mos_now_ms(void)
 {
     struct timeval tv;
+#if defined(__AROS__) && defined(__m68k64__)
+    /* the 68100EC64 board's monotonic microsecond clock: one read, where gettimeofday went
+     * through timer.device (semaphores, Disable) a few times per library call. Only times
+     * between two calls are taken from here; dates come from gettimeofday. */
+    static int board = -1;
+    if (board < 0)
+        board = *(volatile uint64_t *)0xFFFFFFFF00000000UL == 0x5152584543363442ULL;   /* "QRXEC64B" */
+    if (board)
+        return *(volatile uint64_t *)(0xFFFFFFFF00000000UL + 0x0300u) / 1000u;   /* QEC64_CLOCK_US */
+#endif
     /* (timer.device's GetSysTime instead measured slower inside QRX OS One 64) */
     gettimeofday(&tv, NULL);
     return (uint64_t)tv.tv_sec * 1000u + (uint64_t)tv.tv_usec / 1000u;
@@ -1890,9 +1914,13 @@ static void heartbeat(qrx_mos_t *m)
 
 /* Next task to run after cur, or -1.  Sleepers are woken when due; with
  * nothing runnable but sleepers, the host sleeps until the first is due. */
+static unsigned long pick_calls, pick_loops;   /* (QRX_MOS_SCHEDDEBUG) */
+
 static int pick_next(qrx_mos_t *m, int include_cur)
 {
+    pick_calls++;
     for (;;) {
+        pick_loops++;
         uint64_t first = qrx_mos_timers(m), now = qrx_mos_now_ms();
         uint32_t k;
         int best = -1, best_pri = -129;
@@ -2070,6 +2098,7 @@ static int exec_loop(qrx_mos_t *m)
 #endif
         /* QRX OS One 64 with board service 18: the host runs the PowerPC code (qrx_ppc_door.c) */
         if (!m->no_jit && qrx_ppc_door_active()) {
+            task_slice = 200000u;
             /* the simple exec calls the host answers itself (qrx_mos_fast.h), when nothing
              * here has to see each call (tracing, call statistics) */
             static int fast_off = -1;
@@ -2084,6 +2113,15 @@ static int exec_loop(qrx_mos_t *m)
                 fc.forbid = m->forbid;
                 fc.semwait = 0;
                 fc.calls = 0;
+                fc.nl_pc = m->fast_nl_pc;
+                memcpy(fc.nl_slot, m->fast_nl_slot, sizeof(fc.nl_slot));
+                fc.gl_pc = m->fast_gl_pc;
+                fc.gl_n = m->fast_gl_n;
+                fc.gl_tab = m->fast_gl_tab;
+                fc.gl_cur = m->fast_gl_cur;
+                fc.gl_lim = m->fast_gl_lim;
+                fc.ram = NULL;
+                fc.ram_size = 0;
                 if (m->ntasks > 1)
                     for (k = 0; k < QRX_MOS_MAX_TASKS; k++)
                         fc.semwait += m->tasks[k].state == QRX_MOS_TASK_SEM;
@@ -2111,13 +2149,17 @@ static int exec_loop(qrx_mos_t *m)
 #endif
     ran68:
         m->insns += m->ppc.insns;
-        if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG")) {
+        static int sched_debug = -1;
+        if (sched_debug < 0)
+            sched_debug = qrx_mos_env_on("QRX_MOS_SCHEDDEBUG");
+        if (sched_debug) {
             /* the tasks' states every 500000 runs: a busy loop of short runs that never idles */
             static unsigned long runs;
             if (++runs % 500000u == 0) {
                 uint32_t q;
-                qrx_mos_log(m, "sched: %lu runs, %llu instructions, cur %d pc %08x lr %08x", runs,
-                            (unsigned long long)m->insns, m->cur, m->ppc.cpu.pc, m->ppc.cpu.lr);
+                qrx_mos_log(m, "sched: %lu runs, %llu instructions, cur %d pc %08x lr %08x, pick_next %lu (%lu rounds), switches %lu",
+                            runs, (unsigned long long)m->insns, m->cur, m->ppc.cpu.pc, m->ppc.cpu.lr,
+                            pick_calls, pick_loops, (unsigned long)m->switches);
                 for (q = 0; q < QRX_MOS_MAX_TASKS; q++)
                     if (m->tasks[q].process && q != (uint32_t)m->cur)
                         qrx_mos_log(m, "sched:   task %u state %d sig_wait %08x sig_recvd %08x obj %08x pc %08x lr %08x",

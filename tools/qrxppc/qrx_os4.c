@@ -2,6 +2,7 @@
  * QRXOS4: the AmigaOS 4 loader and interface dispatch (see qrx_os4.h).
  */
 #include "qrx_os4.h"
+#include "qrx_mos_fast.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -352,6 +353,28 @@ static uint32_t newlib_nslots(void)
         if (qrx_os4_newlib_names[i].offset > max)
             max = qrx_os4_newlib_names[i].offset;
     return (max - QRX_OS4_IFACE_DATA) / 4u + 1u;
+}
+
+/* newlib.library's function at a slot offset, from a table made at the first call (a search
+ * of all 907 names in each call was a good part of a C library call's time) */
+static const char *newlib_name(uint32_t off)
+{
+    static const char **by_slot;
+    static uint32_t n;
+    uint32_t i, s;
+    if (!by_slot) {
+        n = newlib_nslots();
+        by_slot = (const char **)calloc(n, sizeof(*by_slot));
+        if (!by_slot)
+            return NULL;
+        for (i = 0; i < QRX_OS4_NNEWLIB; i++) {
+            s = (qrx_os4_newlib_names[i].offset - QRX_OS4_IFACE_DATA) / 4u;
+            if (s < n && !by_slot[s])
+                by_slot[s] = qrx_os4_newlib_names[i].name;
+        }
+    }
+    s = (off - QRX_OS4_IFACE_DATA) / 4u;
+    return off >= QRX_OS4_IFACE_DATA && s < n ? by_slot[s] : NULL;
 }
 
 /* A library base for libraries QRXMorphOS does not have (newlib.library, others with an SDK
@@ -1054,6 +1077,18 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
             return 0;
     {
         uint32_t g = make_iface(m, o, -1, base, (uint16_t)newlib_nslots(), "newlib.main"), i, k;
+        /* the simple functions the door's host answers itself (qrx_mos_fast.h): the interface's call
+         * window and their slots; QRX_OS4_NOFASTNL leaves them all to the guest */
+        if (g && !getenv("QRX_OS4_NOFASTNL")) {
+            static const char *const fastnl[QRX_MOS_FAST_NL] = QRX_MOS_FAST_NL_NAMES;
+            m->fast_nl_pc = QRX_OS4_MAGIC(o->nifaces - 1u, 0) & 0xFFFF0000u;
+            for (k = 0; k < QRX_MOS_FAST_NL; k++) {
+                m->fast_nl_slot[k] = 0xFFFFu;
+                for (i = 0; i < QRX_OS4_NNEWLIB; i++)
+                    if (!strcmp(qrx_os4_newlib_names[i].name, fastnl[k]))
+                        m->fast_nl_slot[k] = (uint16_t)((qrx_os4_newlib_names[i].offset - QRX_OS4_IFACE_DATA) / 4u);
+            }
+        }
         /* fgetc/getc/feof: a PowerPC fast path reading the FILE's buffer (newlib's _p at 0, _r at 4,
          * filled by the call itself, qrx_os4_newlib.c); only an empty buffer leaves the
          * program (in QRX OS One 64 every call leaves the PowerPC door: programs reading a
@@ -1100,9 +1135,15 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_AHI, base, 40, "ahi.main");
     if (!strcmp(lname, "muimaster.library"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MUI, base, 64, "muimaster.main");
-    if (!strcmp(lname, "mesa.library") && qrx_os4_mesa_nslots())
-        return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MESA, base,
-                                                      (uint16_t)qrx_os4_mesa_nslots(), "mesa.main");
+    if (!strcmp(lname, "mesa.library") && qrx_os4_mesa_nslots()) {
+        uint32_t g;
+        if (strcmp(iname, "main"))
+            return 0;
+        g = make_iface(m, o, QRX_OS4_DEF_MESA, base, (uint16_t)qrx_os4_mesa_nslots(), "mesa.main");
+        if (g)      /* the GL calls the door's host puts into the stream itself (the last interface) */
+            qrx_os4_mesa_fast_setup(m, QRX_OS4_MAGIC(o->nifaces - 1u, 0) & 0xFFFF0000u);
+        return g;
+    }
     def = find_def(lname, iname);
     if (def < 0 && !strcmp(iname, "main") && qrx_os4_reaction_known(lname))
         def = find_def("gadgets/slider.gadget", "main");     /* (gradientslider: a ..._GetClass at 4) */
@@ -2085,6 +2126,45 @@ static uint32_t exec_private(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
                                 dosdst, idosdst, mainfn, o->ctors, o->dtors);
 }
 
+/* QRX_OS4_CALLSTAT: the most frequent interface calls, every 2 million calls (to the log) */
+static void callstat(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
+{
+    enum { N = 4096 };
+    static struct { uint32_t key, n; } t[N];
+    static unsigned long total;
+    uint32_t key = idx << 16 | slot, h = (key * 2654435761u) % N, k;
+    for (k = 0; k < N; k++, h = (h + 1) % N)
+        if (t[h].key == key || !t[h].n) {
+            t[h].key = key;
+            t[h].n++;
+            break;
+        }
+    if (++total % 2000000u)
+        return;
+    qrx_mos_log(m, "callstat: %lu calls", total);
+    for (k = 0; k < 15; k++) {
+        uint32_t b = 0, i, bi, bs, off;
+        const char *name = NULL;
+        for (i = 0; i < N; i++)
+            if (t[i].n > t[b].n)
+                b = i;
+        if (!t[b].n)
+            break;
+        bi = t[b].key >> 16;
+        bs = t[b].key & 0xFFFFu;
+        off = QRX_OS4_IFACE_DATA + bs * 4u;
+        if (bi < o->nifaces && o->ifaces[bi].def < 0)
+            for (i = 0; i < QRX_OS4_NNEWLIB; i++)
+                if (qrx_os4_newlib_names[i].offset == off)
+                    name = qrx_os4_newlib_names[i].name;
+        qrx_mos_log(m, "callstat: %9u %s slot %u %s", t[b].n, bi < o->nifaces ? o->ifaces[bi].name : "?", bs,
+                    name ? name : "");
+        t[b].n = 0;
+        t[b].key = 0xFFFFFFFFu;
+    }
+    memset(t, 0, sizeof(t));
+}
+
 static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
 {
     qrx_os4_t *o = (qrx_os4_t *)m->ext;
@@ -2092,6 +2172,13 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
     qrx_os4_iface_t *f;
 
     o->calls++;
+    {
+        static int stat_on = -1;
+        if (stat_on < 0)
+            stat_on = qrx_mos_env_on("QRX_OS4_CALLSTAT");
+        if (stat_on)
+            callstat(m, o, idx, slot);
+    }
     if (idx >= o->nifaces) {
         qrx_mos_stop(m, "jump into the interface window 0x%08x (lr 0x%08x)", pc, m->ppc.cpu.lr);
         return 0;
@@ -2150,12 +2237,9 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         return qrx_os4_mui_method(m, o, slot);
     }
     if (f->def < 0) {                           /* newlib.library: the C library */
-        uint32_t off = QRX_OS4_IFACE_DATA + slot * 4u, i;
-        const char *name = NULL;
+        uint32_t off = QRX_OS4_IFACE_DATA + slot * 4u;
+        const char *name = newlib_name(off);
         int handled = 0;
-        for (i = 0; i < QRX_OS4_NNEWLIB; i++)
-            if (qrx_os4_newlib_names[i].offset == off)
-                name = qrx_os4_newlib_names[i].name;
         if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
             return r;
         r = qrx_os4_newlib_call(m, o, off, name ? name : "?", &handled);

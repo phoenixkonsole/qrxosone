@@ -1628,6 +1628,10 @@ static uint32_t ahi_doio_call(qrx_mos_t *m, uint32_t io)
         uint32_t port = RD32(io + 14);
         m->block = QRX_MOS_BLOCK_SIGNALS;
         m->block_arg = port ? 1u << (qrx_mos_rd8(m, port + 15) & 31u) : 0;
+        if (m->sig_recvd & m->block_arg) {      /* (used up, as in WaitIO) */
+            m->sig_recvd &= ~m->block_arg;
+            sync_signals(m);
+        }
         m->block_until = qrx_mos_now_ms() + 5u;
         return 0;
     }
@@ -1706,6 +1710,13 @@ static uint32_t f_waitio(qrx_mos_t *m)
             uint32_t port = RD32(io + 14);
             m->block = QRX_MOS_BLOCK_SIGNALS;
             m->block_arg = port ? 1u << (qrx_mos_rd8(m, port + 15) & 31u) : 0;
+            /* the port's signal is used up, as with the timer below: one left over from an earlier
+             * reply woke the task at once, again and again (Mupen64Plus' SDL audio thread and the
+             * emulator took turns after every few hundred instructions) */
+            if (m->sig_recvd & m->block_arg) {
+                m->sig_recvd &= ~m->block_arg;
+                sync_signals(m);
+            }
             m->block_until = qrx_mos_now_ms() + 5u;
             return 0;
         }
