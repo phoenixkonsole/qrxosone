@@ -1009,6 +1009,20 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
+    if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
+        /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
+         * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
+        char name[QRX_MOS_PATH];
+        if (lvo == -156) {
+            *r = 0xFFFFFFFFu;
+            return 1;
+        }
+        qrx_mos_str(m, s->gpr[QRX_M68_D(1)], name, sizeof(name));
+        *r = qrx_os3_loadseg(m, name);
+        if (m->trace)
+            qrx_mos_log(m, "LoadSeg(\"%s\") -> %08x", name, *r);
+        return 1;
+    }
     if (!strcmp(m->libs[libi].def->name, "lowlevel.library") && (lvo == -108 || lvo == -114)) {
         /* AddVBlankInt(A0 routine, A1 data): the routine runs with the vertical blank servers
          * (A1 = data), its handle an Interrupt structure; RemVBlankInt(A1 handle) */

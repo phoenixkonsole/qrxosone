@@ -34,6 +34,7 @@ void qrx_os3_bridge_init(qrx_mos_t *m);
 int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r);
 /* 68k libraries from disk (qrx_os3_libs68.c) */
 uint32_t qrx_os3_makelibrary(qrx_mos_t *m, uint32_t vec, uint32_t st, uint32_t init, uint32_t size, uint32_t seg);
+uint32_t qrx_os3_loadseg(qrx_mos_t *m, const char *name);
 uint32_t qrx_os3_open68(qrx_mos_t *m, const char *path, uint32_t version);
 int qrx_os3_is68(qrx_mos_t *m, uint32_t base);
 void qrx_os3_close68(qrx_mos_t *m, uint32_t base);

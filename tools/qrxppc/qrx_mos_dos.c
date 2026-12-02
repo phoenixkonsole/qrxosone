@@ -1511,6 +1511,32 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
     return p;
 }
 
+/* CreateProc(D1 name, D2 pri, D3 seglist, D4 stack): the BCPL-era call; the new process'
+ * pr_MsgPort (process + 92) is its answer. 68k seglists only (QRXOS3). */
+static uint32_t d_createproc(qrx_mos_t *m)
+{
+    char name[64] = "New Process";
+    uint32_t seg = QRX_D(3), stack = QRX_D(4), p;
+    if (!m->cpu68_run || !seg) {
+        set_err(m, ERROR_OBJECT_WRONG_TYPE);
+        return 0;
+    }
+    if (QRX_D(1))
+        qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if (stack < 4096u)
+        stack = 4096u;
+    if (stack > (4u << 20))
+        stack = 4u << 20;
+    p = qrx_mos_spawn(m, (seg << 2) + 4u, 0, name, stack, 0);
+    if (!p) {
+        set_err(m, ERROR_NO_FREE_STORE);
+        return 0;
+    }
+    qrx_mos_wr8(m, p + 9, (uint8_t)QRX_D(2));
+    m->keep_tasks = 1;      /* a program that detaches so ends at once; its process runs on */
+    return p + 92u;
+}
+
 static uint32_t d_datestamp(qrx_mos_t *m)
 {
     struct timeval tv;
@@ -2873,6 +2899,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -468, "Fault", d_fault, 0 },
     { -474, "PrintFault", d_printfault, 0 },
     { -492, "Cli", d_cli, 0 },
+    { -138, "CreateProc", d_createproc, 0 },
     { -498, "CreateNewProc", d_createnewproc, 0 },
     { -534, "GetArgStr", d_getargstr, 0 },
     { -540, "SetArgStr", d_setargstr, 0 },

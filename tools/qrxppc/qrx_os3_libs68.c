@@ -129,6 +129,34 @@ uint32_t qrx_os3_makelibrary(qrx_mos_t *m, uint32_t vec, uint32_t st, uint32_t i
     return make_library(m, vec, st, init, size, seg);
 }
 
+/* dos LoadSeg(D1 name) for 68k code: the HUNK file as a seglist (BPTR), 0 when it is not one.
+ * The program's own image description stays the program's. */
+uint32_t qrx_os3_loadseg(qrx_mos_t *m, const char *name)
+{
+    char host[QRX_MOS_PATH * 2];
+    uint32_t len = 0, seg = 0, entry = m->entry, nsec = m->nsec;
+    qrx_mos_section_t sec[QRX_MOS_MAX_SECTIONS];
+    qrx_mos_status_t st;
+    uint8_t *d;
+    if (!qrx_mos_dos_host_path(m, name, host, sizeof(host)) || !(d = read_host(host, &len)))
+        return 0;
+    if (len < 4 || d[0] || d[1] || d[2] != 3 || d[3] != 0xF3) {
+        free(d);
+        return 0;
+    }
+    memcpy(sec, m->sec, sizeof(sec));
+    st = qrx_os3_load(m, d, len, &seg);
+    free(d);
+    m->entry = entry;
+    m->nsec = nsec;
+    memcpy(m->sec, sec, sizeof(sec));
+    if (st != QRX_MOS_OK) {
+        qrx_mos_log(m, "LoadSeg(\"%s\"): %s", name, m->error);
+        return 0;
+    }
+    return seg;
+}
+
 static uint32_t load_lib(qrx_mos_t *m, const char *host, const char *name)
 {
     uint32_t len = 0, seg = 0, a, end, base = 0, h;
