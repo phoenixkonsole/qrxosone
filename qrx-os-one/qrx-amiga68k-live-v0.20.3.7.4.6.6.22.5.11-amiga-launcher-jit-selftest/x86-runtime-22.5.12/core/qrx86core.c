@@ -1522,8 +1522,10 @@ static int run_loop_jit(x86cpu *c, uint32_t stop_eip)
 
 
 int x86_step(x86cpu *c) { c->fault = X86_OK; c->stop = 0; return run_loop(c, c->eip + 1u, 1); }
+int (*x86_host_runner)(x86cpu *c, uint32_t stop_eip);
 int x86_run(x86cpu *c, uint32_t stop_eip)
 {
+    if (x86_host_runner) return x86_host_runner(c, stop_eip);   /* a host JIT (retrobench on AArch64) */
 #if XJ_NATIVE
     if (c->jit) return run_loop_jit(c, stop_eip);
 #endif
