@@ -13,7 +13,9 @@
 qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns);
 int qrx_ppc_door_active(void);
 void qrx_ppc_door_flush(void);
+void qrx_ppc_door_invalidate(uint32_t addr, uint32_t len);
 #include "qrx_ppc_a64.h"
+static qrx_a64_t *host_a64;               /* the host's PPC JIT (exec_loop), when there is one */
 static uint32_t a64_flush_gen;          /* qrx_mos_jit_flush: the AArch64 JIT's translations are stale */
 
 #include <stdarg.h>
@@ -683,6 +685,9 @@ void qrx_mos_jit_flush(qrx_mos_t *m)
 
 void qrx_mos_jit_invalidate(qrx_mos_t *m, uint32_t addr, uint32_t len)
 {
+    qrx_ppc_door_invalidate(addr, len);  /* the host's translations behind the PowerPC door */
+    if (host_a64)
+        qrx_a64_invalidate(host_a64, addr, len);
 #ifdef QRX_MOS_JIT
     if (m->jit)
         qrx_jit64_invalidate((qrx_jit64_t *)m->jit, addr, len);
@@ -1140,10 +1145,38 @@ out:
 
 /* -------------------------------------------------------------- run loop */
 
+/* A library's vector -> its function: a table indexed by -lvo / 6, built once per library
+ * (the linear search through exec's 150 entries ran on every call) */
 static const qrx_mos_func_t *find_func(const qrx_mos_libdef_t *def, int32_t lvo)
 {
-    uint32_t i;
-    for (i = 0; i < def->nfuncs; i++) {
+    static struct { const qrx_mos_libdef_t *def; const qrx_mos_func_t **lut; uint32_t n; } cache[128];
+    uint32_t i, h = (uint32_t)(((uintptr_t)def >> 4) % 128u), k;
+    for (k = 0; k < 128; k++, h = (h + 1u) % 128u) {
+        if (cache[h].def == def)
+            break;
+        if (!cache[h].def) {                       /* the first call into this library */
+            uint32_t n = 0;
+            for (i = 0; i < def->nfuncs; i++)
+                if (def->funcs[i].lvo < 0 && def->funcs[i].lvo % 6 == 0 && (uint32_t)(-def->funcs[i].lvo / 6) + 1u > n)
+                    n = (uint32_t)(-def->funcs[i].lvo / 6) + 1u;
+            cache[h].lut = (const qrx_mos_func_t **)calloc(n ? n : 1u, sizeof(*cache[h].lut));
+            if (!cache[h].lut)
+                break;
+            for (i = def->nfuncs; i-- > 0;)        /* (the first entry of a vector wins, as before) */
+                if (def->funcs[i].lvo < 0 && def->funcs[i].lvo % 6 == 0)
+                    cache[h].lut[-def->funcs[i].lvo / 6] = &def->funcs[i];
+            cache[h].n = n;
+            cache[h].def = def;
+            break;
+        }
+    }
+    if (k < 128 && cache[h].def == def) {
+        if (lvo < 0 && lvo % 6 == 0 && (uint32_t)(-lvo / 6) < cache[h].n)
+            return cache[h].lut[-lvo / 6];
+        if (lvo < 0 && lvo % 6 == 0)
+            return NULL;
+    }
+    for (i = 0; i < def->nfuncs; i++) {            /* odd vectors, or the cache is full */
         if (def->funcs[i].lvo == lvo)
             return &def->funcs[i];
     }
@@ -1804,14 +1837,15 @@ static int exec_loop(qrx_mos_t *m)
 
         if (m->exited)
             return 0;
-#if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__))
-        /* an AArch64 host (Raspberry Pi, Mac): its JIT (qrx_ppc_a64.c) */
+#if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__))
+        /* an AArch64 host (Raspberry Pi, Mac) or an x86-64 one: its JIT (qrx_ppc_a64.c, qrx_ppc_x64.h) */
         if (!m->no_jit) {
             static qrx_a64_t *a64;
             static int tried;
             if (!tried) {
                 tried = 1;
                 a64 = getenv("QRX_PPC_NOJIT") ? NULL : qrx_a64_new();
+                host_a64 = a64;
             }
             if (a64) {
                 static uint32_t seen;
@@ -1838,7 +1872,7 @@ static int exec_loop(qrx_mos_t *m)
 #endif
         st = qrx_ppc_run(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
                                                 : RUN_SLICE);
-#if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__))
+#if !defined(__AROS__) && (defined(__aarch64__) || defined(__arm64__) || defined(__x86_64__))
     ran:
 #endif
         m->insns += m->ppc.insns;

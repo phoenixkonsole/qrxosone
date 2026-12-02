@@ -43,6 +43,9 @@
 #define QRX_PPCD_SRR1      220
 #define QRX_PPCD_FPSCR     224
 #define QRX_PPCD_FPR       232   /* 32 doubles, raw bits, high word first */
-#define QRX_PPCD_SIZE      488
+#define QRX_PPCD_NINVAL    488   /* code the guest changed since the last call (CacheClearE): */
+#define QRX_PPCD_INVAL     492   /* NINVAL pairs of address and length; the host's JIT forgets them */
+#define QRX_PPCD_MAXINVAL  16u
+#define QRX_PPCD_SIZE      624
 
 #endif /* QRX_PPC_DOOR_H */

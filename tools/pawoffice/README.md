@@ -185,7 +185,10 @@ Offen:
 
 1. **Lange Dateinamen**: Paket (19 Dateien über 30 Zeichen) und Benutzerprofil (bis 64 Zeichen) brauchen ein
    Dateisystem mit langen Namen (HostFS, SFS oder FFS mit 21aa2dd); der App Store muss PawOffice dorthin installieren.
-2. **Speicher**: `qrxboot` startet das 64-Bit-System nur mit bis zu 2048 MB; PawOffice braucht davon etwa 600 MB.
+2. **Speicher**: PawOffice braucht etwa 600 MB; getestet mit 2048 MB Gast-RAM. Seit cb8ca7a nutzt AROS 64 auch RAM
+   über 2 GB (zweiter Bereich „High Memory“); mit PawOffice noch nicht geprüft (braucht den neuen Kernel). Offen in
+   exec: bei ganz vollem Speicher steht die Maschine statt einer Fehlermeldung (`tools/armithlon/aros-qrx/README.md`,
+   „More than 2 GB of RAM“).
 3. Sortierregeln aus `gencoll_rule` in Big Endian (siehe oben), Kryptographie (OpenSSL), Druck (kein CUPS: über
    PDF-Export), `shellexec`/`cmdmail` (brauchen `pclose`), die deutsche Rechtschreibprüfung (Wörterbücher).
 4. Geschwindigkeit messen; Stack-Schutz aus (`-fno-stack-protector`, kostet Zeit).
