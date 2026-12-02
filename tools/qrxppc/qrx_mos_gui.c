@@ -2616,6 +2616,13 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned mode)
             }
     }
     WritePixelArray(buf, 0, 0, (UWORD)(w * 4), &scr->RastPort, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    {   /* a Vampire shows SAGA's picture whatever screen is in front: bring the program's forward once */
+        static struct Screen *fronted;
+        if (fronted != scr) {
+            fronted = scr;
+            ScreenToFront(scr);
+        }
+    }
 }
 
 uint32_t qrx_mos_gui_screen(qrx_mos_t *m, void *s)
