@@ -493,7 +493,7 @@ static int immbytes(int sz) { return sz == 8 ? 1 : sz == 16 ? 2 : 4; }
 
 X86_INLINE uint64_t seg_base(x64cpu *c, const prefix_t *p) { return p->seg == X86_FS ? c->fs_base : p->seg == X86_GS ? c->gs_base : 0; }
 
-static void decode_modrm_x(x64cpu *c, const prefix_t *p, modrm_t *m, int lea)
+X86_INLINE void decode_modrm_x(x64cpu *c, const prefix_t *p, modrm_t *m, int lea)
 {
     uint8_t b = fetch8(c);
     uint64_t a = 0;

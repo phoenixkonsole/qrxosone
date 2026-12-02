@@ -588,17 +588,61 @@ uint64_t qw_tsc(x86cpu *c) { return qw_time_us((qwin *)c->user) * 200u; }
 FN(k_QueryPerformanceCounter) { uint64_t t = qw_time_us(w); WR32(a[0], (uint32_t)t); WR32(a[0] + 4, (uint32_t)(t >> 32)); return 1; }
 FN(k_QueryPerformanceFrequency) { WR32(a[0], 1000000u); WR32(a[0] + 4, 0); return 1; }
 FN(k_GetSystemTimeAsFileTime) {
-    uint64_t ft = ((uint64_t)time(NULL) + 11644473600ull) * 10000000ull;
+    uint64_t ft = qw_wall_ft(w);
     WR32(a[0], (uint32_t)ft); WR32(a[0] + 4, (uint32_t)(ft >> 32)); return 0;
+}
+/* Wall clock as the program sees it: the host's time when it first asks, then advancing with
+   the program clock (virtual or real). GetSystemTime and its FILETIME stay consistent with
+   timeGetTime and QueryPerformanceCounter; 3DMark2001 checks each test's duration against it. */
+uint64_t qw_wall_ft(qwin *w)
+{
+    static int have;
+    static uint64_t host0, prog0;
+    if (!have) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        host0 = ((uint64_t)tv.tv_sec + 11644473600ull) * 10000000ull + (uint64_t)tv.tv_usec * 10u;
+        prog0 = qw_time_us(w);
+        have = 1;
+    }
+    return host0 + (qw_time_us(w) - prog0) * 10u;
+}
+/* FILETIME <-> SYSTEMTIME (UTC, proleptic Gregorian, days counted from 1601-01-01) */
+static int64_t days_from_civil(int64_t y, unsigned m, unsigned d);   /* below, with the CRT time functions */
+void qw_ft_to_st(qwin *w, uint64_t ft, uint32_t p)
+{
+    int64_t s = (int64_t)(ft / 10000000ull) - 11644473600ll, days = s >= 0 ? s / 86400 : (s - 86399) / 86400, z, era;
+    unsigned doe, yoe, doy, mp, sec = (unsigned)(s - days * 86400);
+    int y, m, dd;
+    z = days + 719468; era = (z >= 0 ? z : z - 146096) / 146097;
+    doe = (unsigned)(z - era * 146097); yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    y = (int)(yoe + era * 400); doy = doe - (365 * yoe + yoe / 4 - yoe / 100); mp = (5 * doy + 2) / 153;
+    dd = (int)(doy - (153 * mp + 2) / 5 + 1); m = (int)(mp < 10 ? mp + 3 : mp - 9); y += m <= 2;
+    x86_wr16(C, p, (uint16_t)y); x86_wr16(C, p + 2, (uint16_t)m);
+    x86_wr16(C, p + 4, (uint16_t)(((days % 7) + 11) % 7));                /* 1970-01-01 was a Thursday */
+    x86_wr16(C, p + 6, (uint16_t)dd); x86_wr16(C, p + 8, (uint16_t)(sec / 3600)); x86_wr16(C, p + 10, (uint16_t)(sec / 60 % 60));
+    x86_wr16(C, p + 12, (uint16_t)(sec % 60)); x86_wr16(C, p + 14, (uint16_t)(ft / 10000u % 1000u));
+}
+int qw_st_to_ft(qwin *w, uint32_t p, uint64_t *ft)
+{
+    int y = x86_rd16(C, p), m = x86_rd16(C, p + 2), d = x86_rd16(C, p + 6);
+    int64_t s;
+    if (y < 1601 || m < 1 || m > 12 || d < 1 || d > 31) return 0;
+    s = days_from_civil(y, (unsigned)m, (unsigned)d) * 86400 + x86_rd16(C, p + 8) * 3600 + x86_rd16(C, p + 10) * 60 + x86_rd16(C, p + 12);
+    *ft = (uint64_t)(s + 11644473600ll) * 10000000ull + (uint64_t)x86_rd16(C, p + 14) * 10000u;
+    return 1;
 }
 static void systime(qwin *w, uint32_t p, int local)
 {
-    time_t t = time(NULL);
-    struct tm tmv, *tm = local ? localtime_r(&t, &tmv) : gmtime_r(&t, &tmv);
-    x86_wr16(C, p, (uint16_t)(tm->tm_year + 1900)); x86_wr16(C, p + 2, (uint16_t)(tm->tm_mon + 1));
-    x86_wr16(C, p + 4, (uint16_t)tm->tm_wday); x86_wr16(C, p + 6, (uint16_t)tm->tm_mday);
-    x86_wr16(C, p + 8, (uint16_t)tm->tm_hour); x86_wr16(C, p + 10, (uint16_t)tm->tm_min);
-    x86_wr16(C, p + 12, (uint16_t)tm->tm_sec); x86_wr16(C, p + 14, (uint16_t)(w->be->now(w) % 1000));
+    uint64_t ft = qw_wall_ft(w);
+    if (local) {
+        time_t t = (time_t)(ft / 10000000ull - 11644473600ull);
+        struct tm g;
+        gmtime_r(&t, &g);
+        g.tm_isdst = -1;
+        ft += (uint64_t)(int64_t)(t - mktime(&g)) * 10000000ull;          /* local offset, no tm_gmtoff */
+    }
+    qw_ft_to_st(w, ft, p);
 }
 FN(k_GetLocalTime) { systime(w, a[0], 1); return 0; }
 FN(k_GetSystemTime) { systime(w, a[0], 0); return 0; }

@@ -2912,6 +2912,105 @@ static uint32_t g_getvpmodeid(qrx_mos_t *m)
     return vp ? GetVPModeID(vp) : (uint32_t)INVALID_ID;
 }
 
+/* ------------------------------------------------------- display database
+ * NextDisplayInfo, FindDisplayInfo, GetDisplayInfoData and ModeNotAvailable on the native display
+ * database; GetDisplayInfoData writes the guest's (68k-packed) DisplayInfo, DimensionInfo,
+ * MonitorInfo and NameInfo. The guest's display handle is the mode ID itself (FindDisplayInfo
+ * hands it out; GetDisplayInfoData looks the native handle up again). */
+#include <graphics/displayinfo.h>
+#include <graphics/modeid.h>
+static uint32_t g_nextdisplayinfo(qrx_mos_t *m)
+{
+    return (uint32_t)NextDisplayInfo((ULONG)QRX_D(0));
+}
+static uint32_t g_finddisplayinfo(qrx_mos_t *m)
+{
+    return FindDisplayInfo((ULONG)QRX_D(0)) ? QRX_D(0) : 0;
+}
+static uint32_t g_modenotavailable(qrx_mos_t *m)
+{
+    return (uint32_t)ModeNotAvailable((ULONG)QRX_D(0));
+}
+static void dih(qrx_mos_t *m, uint32_t g, uint32_t tag, uint32_t id, uint32_t len)
+{
+    WR32(g + 0, tag);                       /* QueryHeader: StructID, DisplayID, SkipID, Length (8-byte units) */
+    WR32(g + 4, id);
+    WR32(g + 8, TAG_SKIP);
+    WR32(g + 12, (len + 7) / 8);
+}
+static void rect(qrx_mos_t *m, uint32_t g, const struct Rectangle *r)
+{
+    WR16(g, (uint16_t)r->MinX); WR16(g + 2, (uint16_t)r->MinY); WR16(g + 4, (uint16_t)r->MaxX); WR16(g + 6, (uint16_t)r->MaxY);
+}
+/* GetDisplayInfoData(A0 handle, A1 buf, D0 size, D1 tagID, D2 displayID) */
+static uint32_t g_getdisplayinfodata(qrx_mos_t *m)
+{
+    uint32_t buf = QRX_A(1), size = QRX_D(0), tag = QRX_D(1), id = QRX_A(0) ? QRX_A(0) : QRX_D(2), n;
+    DisplayInfoHandle h = FindDisplayInfo(id);
+    if (!h || !buf || !size || !qrx_mos_valid(m, buf, size))
+        return 0;
+    memset(m->mem + buf, 0, size);
+    switch (tag) {
+    case DTAG_DISP: {
+        struct DisplayInfo di;
+        if (!GetDisplayInfoData(h, (UBYTE *)&di, sizeof(di), DTAG_DISP, id) || size < 48)
+            return 0;
+        dih(m, buf, tag, id, 56);
+        WR16(buf + 16, di.NotAvailable);
+        WR32(buf + 18, di.PropertyFlags);
+        WR16(buf + 22, (uint16_t)di.Resolution.x); WR16(buf + 24, (uint16_t)di.Resolution.y);
+        WR16(buf + 26, di.PixelSpeed);
+        WR16(buf + 28, di.NumStdSprites);
+        WR16(buf + 30, di.PaletteRange);
+        WR16(buf + 32, (uint16_t)di.SpriteResolution.x); WR16(buf + 34, (uint16_t)di.SpriteResolution.y);
+        WR8(buf + 40, di.RedBits); WR8(buf + 41, di.GreenBits); WR8(buf + 42, di.BlueBits);
+        n = 56;
+        break;
+    }
+    case DTAG_DIMS: {
+        struct DimensionInfo d;
+        if (!GetDisplayInfoData(h, (UBYTE *)&d, sizeof(d), DTAG_DIMS, id) || size < 66)
+            return 0;
+        dih(m, buf, tag, id, 88);
+        WR16(buf + 16, d.MaxDepth);
+        WR16(buf + 18, d.MinRasterWidth); WR16(buf + 20, d.MinRasterHeight);
+        WR16(buf + 22, d.MaxRasterWidth); WR16(buf + 24, d.MaxRasterHeight);
+        rect(m, buf + 26, &d.Nominal); rect(m, buf + 34, &d.MaxOScan); rect(m, buf + 42, &d.VideoOScan);
+        rect(m, buf + 50, &d.TxtOScan); rect(m, buf + 58, &d.StdOScan);
+        n = 88;
+        break;
+    }
+    case DTAG_MNTR: {
+        struct MonitorInfo mi;
+        if (!GetDisplayInfoData(h, (UBYTE *)&mi, sizeof(mi), DTAG_MNTR, id) || size < 40)
+            return 0;
+        dih(m, buf, tag, id, 96);
+        /* MonitorInfo: Mspc 16 (a host pointer: none), ViewPosition 20, ViewResolution 24,
+         * ViewPositionRange 28, TotalRows 36, TotalColorClocks 38, MinRow 40, Compatibility 42 */
+        WR16(buf + 20, (uint16_t)mi.ViewPosition.x); WR16(buf + 22, (uint16_t)mi.ViewPosition.y);
+        WR16(buf + 24, (uint16_t)mi.ViewResolution.x); WR16(buf + 26, (uint16_t)mi.ViewResolution.y);
+        rect(m, buf + 28, &mi.ViewPositionRange);
+        WR16(buf + 36, mi.TotalRows); WR16(buf + 38, mi.TotalColorClocks); WR16(buf + 40, mi.MinRow);
+        WR16(buf + 42, (uint16_t)mi.Compatibility);
+        n = 96;
+        break;
+    }
+    case DTAG_NAME: {
+        struct NameInfo ni;
+        if (!GetDisplayInfoData(h, (UBYTE *)&ni, sizeof(ni), DTAG_NAME, id) || size < 48)
+            return 0;
+        dih(m, buf, tag, id, 56);
+        memcpy(m->mem + buf + 16, ni.Name, DISPLAYNAMELEN);
+        m->mem[buf + 16 + DISPLAYNAMELEN - 1] = 0;
+        n = 56;
+        break;
+    }
+    default:
+        return 0;
+    }
+    return n < size ? n : size;
+}
+
 /* ------------------------------------------------------------- bitmaps */
 
 static uint32_t g_allocbitmap(qrx_mos_t *m)
@@ -3643,6 +3742,11 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_setrgb32cm i_nop
 #define g_obtainpen i_fail
 #define g_getvpmodeid i_nop
+static uint32_t g_invalid_id(qrx_mos_t *m) { (void)m; return 0xFFFFFFFFu; }   /* INVALID_ID: no display database here */
+#define g_nextdisplayinfo g_invalid_id
+#define g_finddisplayinfo i_nop
+#define g_getdisplayinfodata i_nop
+static uint32_t g_modenotavailable(qrx_mos_t *m) { (void)m; return 1; }
 #define g_allocbitmap i_fail
 #define g_freebitmap i_nop
 #define g_initbitmap i_nop
@@ -3818,6 +3922,10 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -606, "BltBitMapRastPort", g_bltbitmaprastport, 0 },
     { -636, "BltMaskBitMapRastPort", g_bltmaskbitmaprastport, 0 },
     { -792, "GetVPModeID", g_getvpmodeid, 0 },
+    { -726, "FindDisplayInfo", g_finddisplayinfo, 0 },
+    { -732, "NextDisplayInfo", g_nextdisplayinfo, 0 },
+    { -756, "GetDisplayInfoData", g_getdisplayinfodata, 0 },
+    { -798, "ModeNotAvailable", g_modenotavailable, 0 },
     { -852, "SetRGB32", g_setrgb32, 0 },
     { -882, "LoadRGB32", g_loadrgb32, 0 },
     { -900, "GetRGB32", g_getrgb32, 0 },

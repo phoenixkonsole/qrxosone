@@ -6,9 +6,12 @@
  * between the guest's own descriptors:
  *   pipe/pipe2, socketpair (stream, seqpacket, datagram), socket(AF_UNIX) with bind/listen/connect/
  *   accept on paths (abstract ones too), read/write, sendmsg/recvmsg with SCM_RIGHTS (the descriptors
- *   travel as copies of the guest's files), shutdown, EOF and EPIPE, poll/epoll, FIONREAD, SO_PEERCRED.
+ *   travel as copies of the guest's files), SO_PASSCRED (recvmsg adds SCM_CREDENTIALS with the sender's
+ *   pid: Chromium's zygote learns its children's pids so), shutdown, EOF and EPIPE, poll/epoll,
+ *   FIONREAD, SO_PEERCRED.
  * Always on AROS; on other hosts with QRX64_LOOPBACK=1 (to test it). */
-typedef struct lrec { uint8_t *data; size_t len, off; int nfd; l64file *fds; struct lrec *next; } lrec;
+typedef struct lrec { uint8_t *data; size_t len, off; int nfd, pid; l64file *fds; struct lrec *next; } lrec;
+static int g_loop_from;                                      /* the sender's pid of what loop_recv took last */
 typedef struct lchan { lrec *head, *tail; size_t bytes; int readers, writers; } lchan;
 typedef struct lend {
     int refs, type, listening, rshut, wshut;                 /* type: 1 stream, 2 dgram, 5 seqpacket, 0 a pipe end */
@@ -16,6 +19,7 @@ typedef struct lend {
     char path[112]; int pathlen;
     struct lend *backlog[64]; int nb;
 } lend;
+static int lend_is_sock(const struct lend *e) { return e->type != 0; }
 static int loop_on(void)
 {
 #ifdef __AROS__
@@ -90,7 +94,7 @@ static uint64_t loop_send(l64proc *p, l64file *f, const uint8_t *data, size_t n,
     if (!e || !e->tx || e->wshut) { int i; for (i = 0; i < nfd; i++) fclose_(&fds[i]); free(fds); return NEG(e && e->type ? L_ENOTCONN : L_EBADF); }
     if (e->tx->readers <= 0) { int i; for (i = 0; i < nfd; i++) fclose_(&fds[i]); free(fds); return NEG(L_EPIPE); }
     if (!(r = (lrec *)calloc(1, sizeof *r)) || !(r->data = (uint8_t *)malloc(n ? n : 1))) { free(r); return NEG(L_ENOMEM); }
-    memcpy(r->data, data, n); r->len = n; r->fds = fds; r->nfd = nfd;
+    memcpy(r->data, data, n); r->len = n; r->fds = fds; r->nfd = nfd; r->pid = p->pid;
     if (e->tx->tail) e->tx->tail->next = r; else e->tx->head = r;
     e->tx->tail = r; e->tx->bytes += n;
     kick_io(p);
@@ -108,6 +112,7 @@ static uint64_t loop_recv(l64proc *p, l64file *f, uint8_t *out, size_t n, l64fil
     if (!c->head) return c->writers <= 0 || e->rshut ? 0 : loop_wait(p, f);
     if (e->type == 2 || e->type == 5) {                          /* one record a read */
         lrec *r = c->head;
+        g_loop_from = r->pid;
         size_t k = r->len - r->off < n ? r->len - r->off : n;
         memcpy(out, r->data + r->off, k); got = k;
         if (trunc && k < r->len - r->off) *trunc = 1;
@@ -117,6 +122,7 @@ static uint64_t loop_recv(l64proc *p, l64file *f, uint8_t *out, size_t n, l64fil
     }
     while (c->head && got < n) {                                 /* a stream: across records, but not into one with descriptors */
         lrec *r = c->head;
+        g_loop_from = r->pid;
         size_t k;
         if (r->nfd && got) break;
         if (r->nfd && !peek) { *fds = r->fds; *nfd = r->nfd; r->fds = NULL; r->nfd = 0; }
@@ -193,6 +199,11 @@ static uint64_t loop_msg(l64proc *p, l64file *f, uint64_t msg, uint64_t flags, i
                 outctl = (16 + 4 * (uint64_t)nfd + 7) & ~7ull;
             } else for (k = 0; k < nfd; k++) fclose_(&fds[k]);
             free(fds);
+            if (f->passcred && ctl && outctl + 32 <= ctllen) {   /* SCM_CREDENTIALS {pid, uid, gid} */
+                x64_wr64(PCPU(p), ctl + outctl, 28); x64_wr32(PCPU(p), ctl + outctl + 8, 1); x64_wr32(PCPU(p), ctl + outctl + 12, 2);
+                x64_wr32(PCPU(p), ctl + outctl + 16, (uint32_t)g_loop_from); x64_wr32(PCPU(p), ctl + outctl + 20, 0); x64_wr32(PCPU(p), ctl + outctl + 24, 0);
+                outctl += 32;
+            }
             x64_wr64(PCPU(p), msg + 40, outctl);
             if (x64_rd64(PCPU(p), msg)) x64_wr32(PCPU(p), msg + 8, 0);   /* no peer address */
             x64_wr32(PCPU(p), msg + 48, trunc ? 0x20 : 0);            /* MSG_TRUNC */
@@ -278,7 +289,9 @@ static uint64_t loop_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uin
         if (nr == 51 && f->loop->pathlen) { memcpy(b + 2, f->loop->path, (size_t)f->loop->pathlen); n = 2 + (uint32_t)f->loop->pathlen; }
         if (a2 && a3) { uint32_t room = x64_rd32(PCPU(p), a3); x64_write_mem(PCPU(p), a2, b, n < room ? n : room); x64_wr32(PCPU(p), a3, n); }
         return 0; }
-    case 54: return 0;
+    case 54:
+        if (a2 == 1 && a3 == 16 && a4) f->passcred = x64_rd32(PCPU(p), a4) != 0;   /* SO_PASSCRED */
+        return 0;
     case 55: {
         uint32_t room = a5 ? x64_rd32(PCPU(p), a5) : 0;
         if (a2 == 1 && a3 == 17 && room >= 12) { x64_wr32(PCPU(p), a4, (uint32_t)p->pid); x64_wr32(PCPU(p), a4 + 4, 0); x64_wr32(PCPU(p), a4 + 8, 0); x64_wr32(PCPU(p), a5, 12); return 0; }
@@ -287,6 +300,7 @@ static uint64_t loop_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uin
             if (a2 == 1 && a3 == 3) v = (uint32_t)f->loop->type;
             else if (a2 == 1 && (a3 == 7 || a3 == 8)) v = 212992;
             else if (a2 == 1 && a3 == 30) v = (uint32_t)f->loop->listening;   /* SO_ACCEPTCONN */
+            else if (a2 == 1 && a3 == 16) v = (uint32_t)f->passcred;
             x64_wr32(PCPU(p), a4, v); x64_wr32(PCPU(p), a5, 4);
         }
         return 0; }
