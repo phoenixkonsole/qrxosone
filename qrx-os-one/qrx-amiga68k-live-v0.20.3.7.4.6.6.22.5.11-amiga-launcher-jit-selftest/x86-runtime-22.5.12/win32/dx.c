@@ -35,7 +35,7 @@
 /* ------------------------------------------------------------------ host objects */
 enum { OB_FREE, OB_DD, OB_SURF, OB_PAL, OB_CLIP, OB_DS, OB_DSB, OB_DI, OB_DID };
 typedef struct dxobj {
-    int type, refs;
+    int type, refs, idx;
     uint32_t guest;                  /* guest COM object (vtable, index) */
     /* DirectDraw */
     uint32_t hwnd;
@@ -74,15 +74,20 @@ typedef struct dxobj {
     uint8_t prevbtn[3];
     uint32_t kq_read;                /* keyboard: the next entry of g_kq this device reports */
 } dxobj;
-#define DX_MAX 4096                   /* 3DMark 99 keeps well over 1000 surfaces (mipmap levels) */
+/* The objects live in blocks of DX_CHUNK, made as they are needed: 3DMark 99 keeps well over
+ * 1000 surfaces (mipmap levels) at once, 3DMark2000 over 4000. */
+#define DX_CHUNK 1024
+#define DX_MAX 32768
 #define QRX_PAD_GUID1 0x51525831u            /* Data1 of the QRX gamepad's instance GUID ("QRX1") */
 int qw_dd_mode_bpp;                 /* the mode the program last set: GDI answers for it too */
-static dxobj g_o[DX_MAX];
+static dxobj *g_chunk[DX_MAX / DX_CHUNK];
+static int g_onum;                          /* slots made so far, a multiple of DX_CHUNK */
+#define DXO(i) (g_chunk[(i) / DX_CHUNK][(i) % DX_CHUNK])
 /* SetCursorPos moved the pointer: not a movement DirectInput reports (user.c) */
 void qw_di_cursor_moved(int dx, int dy)
 {
     int i;
-    for (i = 0; i < DX_MAX; i++) if (g_o[i].type == OB_DID && g_o[i].kind == 2) { g_o[i].lastx += dx; g_o[i].lasty += dy; }
+    for (i = 0; i < g_onum; i++) if (DXO(i).type == OB_DID && DXO(i).kind == 2) { DXO(i).lastx += dx; DXO(i).lasty += dy; }
 }
 #define DD_VER_TAG 0x51520000u                /* +8 of an IDirectDraw interface: which version it is */
 static uint32_t g_vt[32];           /* guest vtables per interface */
@@ -91,13 +96,22 @@ enum { VT_DD, VT_DD2, VT_SURF, VT_PAL, VT_CLIP, VT_DS, VT_DSB, VT_DI, VT_DID };
 
 static int obj_new(qwin *w, int type, int vt)
 {
-    int i;
-    for (i = 0; i < DX_MAX; i++) if (g_o[i].type == OB_FREE) {
-        memset(&g_o[i], 0, sizeof(g_o[i]));
-        g_o[i].type = type; g_o[i].refs = 1; g_o[i].pal = -1; g_o[i].attached = -1; g_o[i].dd = -1;
-        g_o[i].guest = qw_alloc(w, 64);     /* surfaces publish their layout to the host: see publish() */
-        WR32(g_o[i].guest, g_vt[vt]);
-        WR32(g_o[i].guest + 4, (uint32_t)i);
+    static int hint;
+    int i, n;
+    for (n = 0; n <= g_onum; n++) {
+        i = n < g_onum ? (hint + n) % g_onum : g_onum;
+        if (i == g_onum) {                  /* all taken: one more block */
+            if (g_onum >= DX_MAX || !(g_chunk[g_onum / DX_CHUNK] = calloc(DX_CHUNK, sizeof(dxobj)))) break;
+            g_onum += DX_CHUNK;
+        }
+        if (DXO(i).type != OB_FREE) continue;
+        hint = i + 1;
+        memset(&DXO(i), 0, sizeof(DXO(i)));
+        DXO(i).idx = i;
+        DXO(i).type = type; DXO(i).refs = 1; DXO(i).pal = -1; DXO(i).attached = -1; DXO(i).dd = -1;
+        DXO(i).guest = qw_alloc(w, 64);     /* surfaces publish their layout to the host: see publish() */
+        WR32(DXO(i).guest, g_vt[vt]);
+        WR32(DXO(i).guest + 4, (uint32_t)i);
         return i;
     }
     qw_log(w, "DirectX: too many objects");
@@ -108,10 +122,10 @@ static dxobj *ob(qwin *w, uint32_t guest, int type)
     uint32_t i;
     if (!guest) return NULL;
     i = RD32(guest + 4);
-    if (i >= DX_MAX || g_o[i].type != type) return NULL;
-    return &g_o[i];
+    if (i >= (uint32_t)g_onum || DXO(i).type != type) return NULL;
+    return &DXO(i);
 }
-static int idx_of(const dxobj *o) { return (int)(o - g_o); }
+static int idx_of(const dxobj *o) { return o->idx; }
 
 /* ------------------------------------------------------------------ RTG direct */
 /* In exclusive 8-bit mode the primary surface (and its back buffer) are the display
@@ -139,8 +153,8 @@ static void fb_detach(qwin *w, int close)
     int i, k;
     qwnd *t = g_fb.t;
     if (!g_fb.n) return;
-    for (k = 0; k < DX_MAX; k++) {                   /* surfaces keep their pixels in ordinary memory */
-        dxobj *s = &g_o[k];
+    for (k = 0; k < g_onum; k++) {                   /* surfaces keep their pixels in ordinary memory */
+        dxobj *s = &DXO(k);
         uint32_t m;
         uint8_t *tmp;
         if (s->type != OB_SURF || !s->rtg) continue;
@@ -182,7 +196,7 @@ static void fb_attach(qwin *w, dxobj *dd, dxobj *prim)
     g_fb.bytes = (uint32_t)pitch * (uint32_t)prim->sh;
     g_fb.full = g_fb.bytes & ~X86_PAGE_MASK;
     for (i = 0; i < n; i++) {
-        dxobj *s = i ? &g_o[prim->attached] : prim;
+        dxobj *s = i ? &DXO(prim->attached) : prim;
         g_fb.host[i] = buf[i];
         memset(buf[i], 0, g_fb.bytes);
         if (!fb_map(w, i)) { qw_log(w, "DirectDraw: mapping the display buffers failed"); fb_detach(w, 1); return; }
@@ -263,10 +277,10 @@ static void vsync_wait(qwin *w)
 }
 static void present(qwin *w, dxobj *prim)
 {
-    dxobj *dd = prim->dd >= 0 ? &g_o[prim->dd] : NULL;
+    dxobj *dd = prim->dd >= 0 ? &DXO(prim->dd) : NULL;
     qwnd *t = dd && dd->hwnd ? W(w, dd->hwnd) : NULL;
     /* No DirectDraw palette: the screen shows the system palette, which GDI programs set. */
-    const uint32_t *pal = prim->pal >= 0 ? g_o[prim->pal].ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
+    const uint32_t *pal = prim->pal >= 0 ? DXO(prim->pal).ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
     int x, y, ww, hh;
     {   /* display gamma (QRX_GAMMA, see hle.c) on the colours an 8-bit screen shows */
         static uint32_t gpal[256];
@@ -403,7 +417,7 @@ static void publish(qwin *w, dxobj *s)
     if (s->bpp == 8 && s->pal >= 0) {
         uint32_t k;
         if (!s->pal_mirror) s->pal_mirror = qw_alloc(w, 1024);
-        for (k = 0; k < 256; k++) WR32(s->pal_mirror + k * 4, g_o[s->pal].ent[k]);
+        for (k = 0; k < 256; k++) WR32(s->pal_mirror + k * 4, DXO(s->pal).ent[k]);
         WR32(g + 56, s->pal_mirror);
     }
 }
@@ -412,7 +426,7 @@ static uint32_t new_surface(qwin *w, int dd, int sw, int sh, int bpp, uint32_t c
     int i = obj_new(w, OB_SURF, VT_SURF);
     dxobj *s;
     if (i < 0) return 0;
-    s = &g_o[i];
+    s = &DXO(i);
     s->sw = sw; s->sh = sh; s->bpp = bpp; s->pitch = ((sw * bpp / 8) + 3) & ~3; s->caps = caps; s->dd = dd;
     s->mem = qw_alloc(w, (uint32_t)(s->pitch * sh) + 16u);
     if (!s->mem) { qw_log(w, "DirectDraw: no guest memory for %dx%d surface", sw, sh); s->type = OB_FREE; return 0; }
@@ -449,15 +463,15 @@ FN(dd_QueryInterface) {
 FN(dd_AddRef) { return addref(ob(w, a[0], OB_DD)); }
 FN(dd_Release) { dxobj *o = ob(w, a[0], OB_DD); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; return 0; }
 FN(dd_ok) { UNUSED; return DD_OK; }
-FN(dd_CreateClipper) { int i = obj_new(w, OB_CLIP, VT_CLIP); if (i < 0) return E_FAIL_; WR32(a[2], g_o[i].guest); return DD_OK; }
+FN(dd_CreateClipper) { int i = obj_new(w, OB_CLIP, VT_CLIP); if (i < 0) return E_FAIL_; WR32(a[2], DXO(i).guest); return DD_OK; }
 FN(dd_CreatePalette) {                 /* (this, flags, entries, pp, outer) */
     int i = obj_new(w, OB_PAL, VT_PAL), k;
     if (i < 0) return E_FAIL_;
     for (k = 0; k < 256; k++) {
         uint32_t e = a[2] ? RD32(a[2] + (uint32_t)k * 4) : 0;   /* PALETTEENTRY r,g,b,flags */
-        g_o[i].ent[k] = ((e & 0xFF) << 16) | (e & 0xFF00) | ((e >> 16) & 0xFF);
+        DXO(i).ent[k] = ((e & 0xFF) << 16) | (e & 0xFF00) | ((e >> 16) & 0xFF);
     }
-    WR32(a[3], g_o[i].guest);
+    WR32(a[3], DXO(i).guest);
     return DD_OK;
 }
 static void fill_pf(qwin *w, uint32_t pf, int bpp)
@@ -507,7 +521,7 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
     if (caps & 0x200) {                                                    /* PRIMARYSURFACE */
         id = new_surface(w, idx_of(dd), dd->mw, dd->mh, dd->mbpp, caps | 0x8000 | 0x4000 | ((caps & 0x10) ? 0x20 : 0));
         if (!id) return E_FAIL_;
-        s = &g_o[id - 1]; s->primary = 1;
+        s = &DXO(id - 1); s->primary = 1;
         /* A FLIP primary always has a back buffer, even if the count flag is unset. */
         if (((flags & 0x20) && RD32(d + 20) >= 1) || (caps & 0x10)) {                       /* back buffer(s): one is supported */
             /* A real flip chain: primary -> back 1 -> ... -> back n -> primary. */
@@ -518,9 +532,9 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
             for (k = 0; k < want; k++) {
                 uint32_t bid = new_surface(w, idx_of(dd), dd->mw, dd->mh, dd->mbpp, (k == 0 ? 0x4u : 0u) | 0x10 | 0x4000);
                 if (!bid) return E_FAIL_;
-                g_o[bid - 1].back = 1;
+                DXO(bid - 1).back = 1;
                 last->attached = (int)bid - 1;
-                last = &g_o[bid - 1];
+                last = &DXO(bid - 1);
             }
             if (want > 1) last->attached = idx_of(s);
             s->nback = (int)want;
@@ -533,7 +547,7 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
         if (sw <= 0 || sh <= 0 || sw > 4096 || sh > 4096) return DDERR_INVALIDPARAMS;
         id = new_surface(w, idx_of(dd), sw, sh, bpp, (caps | 0x800) & ~0x4000u);
         if (!id) return E_FAIL_;
-        s = &g_o[id - 1]; s->offscreen = 1;
+        s = &DXO(id - 1); s->offscreen = 1;
         if (flags & 0x10000) { s->ck_on = 1; s->ck_lo = RD32(d + 64); s->ck_hi = RD32(d + 68); }
         /* The format the program chose, usually one with alpha for its textures. */
         if ((flags & 0x1000) && (RD32(d + 76) & 0x40u) && bpp >= 16) {
@@ -556,7 +570,7 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
                 x = x > 1 ? x / 2 : 1; y = y > 1 ? y / 2 : 1;
                 mid = new_surface(w, idx_of(dd), x, y, bpp, ((caps | 0x800) & ~0x4000u) & ~0x200u);
                 if (!mid) break;
-                m = &g_o[mid - 1];
+                m = &DXO(mid - 1);
                 m->offscreen = 1;
                 m->ck_on = s->ck_on; m->ck_lo = s->ck_lo; m->ck_hi = s->ck_hi;
                 m->rm = s->rm; m->gm = s->gm; m->bm = s->bm; m->am = s->am;
@@ -579,7 +593,10 @@ FN(dd_EnumDisplayModes) {               /* (this, flags, desc, ctx, callback) */
         { 320, 200, 8 }, { 320, 200, 16 }, { 320, 240, 8 }, { 320, 240, 16 },
         { 400, 300, 8 }, { 400, 300, 16 }, { 512, 384, 8 }, { 512, 384, 16 },
         { 640, 400, 8 }, { 640, 400, 16 }, { 640, 480, 8 }, { 640, 480, 16 },
-        { 800, 600, 8 }, { 800, 600, 16 }
+        { 800, 600, 8 }, { 800, 600, 16 },
+        /* added after the old list, so that its entries keep their places: 3DMark2000 starts
+           in 1024x768 with 32 bits and refuses to run without that mode */
+        { 640, 480, 32 }, { 800, 600, 32 }, { 1024, 768, 8 }, { 1024, 768, 16 }, { 1024, 768, 32 }
     };
     uint32_t d = qw_alloc(w, 108);
     dxobj tmp;
@@ -694,8 +711,8 @@ static uint32_t set_mode(qwin *w, uint32_t self, uint32_t mw, uint32_t mh, uint3
 void qw_dd_toggle_window(qwin *w)
 {
     int i;
-    for (i = 0; i < DX_MAX; i++) {
-        dxobj *dd = &g_o[i];
+    for (i = 0; i < g_onum; i++) {
+        dxobj *dd = &DXO(i);
         qwnd *t;
         if (dd->type != OB_DD || !dd->exclusive || !dd->hwnd || !dd->mw) continue;
         t = W(w, dd->hwnd);
@@ -749,17 +766,17 @@ FN(s_Release) {
     if (--s->refs > 0) return (uint32_t)s->refs;
     if (s->nmip) {
         int k = s->attached, n;
-        for (n = 0; n < s->nmip && k >= 0 && g_o[k].type == OB_SURF; n++) {
-            int next = g_o[k].attached;
-            obj_free(w, &g_o[k]);
+        for (n = 0; n < s->nmip && k >= 0 && DXO(k).type == OB_SURF; n++) {
+            int next = DXO(k).attached;
+            obj_free(w, &DXO(k));
             k = next;
         }
     }
     if (s->primary) {
         int k = s->attached, n;
-        for (n = 0; n < s->nback && k >= 0 && g_o[k].type == OB_SURF && k != idx_of(s); n++) {
-            int next = g_o[k].attached;
-            obj_free(w, &g_o[k]);
+        for (n = 0; n < s->nback && k >= 0 && DXO(k).type == OB_SURF && k != idx_of(s); n++) {
+            int next = DXO(k).attached;
+            obj_free(w, &DXO(k));
             k = next;
         }
     }
@@ -913,13 +930,13 @@ FN(s_Flip) {
     if (!(a[2] & 8u)) vsync_wait(w);
     if (g_d3d_active) { d3d_host_present(w); return DD_OK; }
     if (p->attached < 0) { present(w, p); return DD_OK; }
-    b = &g_o[p->attached];
+    b = &DXO(p->attached);
     if (p->nback > 1) {
         /* Each surface takes the memory of the next one; the last gets the old front. */
         dxobj *cur = p;
         int n;
         t = p->mem;
-        for (n = 0; n < p->nback; n++) { dxobj *next = &g_o[cur->attached]; cur->mem = next->mem; cur = next; }
+        for (n = 0; n < p->nback; n++) { dxobj *next = &DXO(cur->attached); cur->mem = next->mem; cur = next; }
         cur->mem = t;
         present(w, p);
         return DD_OK;
@@ -932,17 +949,17 @@ FN(s_Flip) {
 FN(s_GetAttachedSurface) {
     dxobj *s = sf(w, a[0]);
     if (!s || s->attached < 0) { WR32(a[2], 0); return DDERR_NOTFOUND; }
-    addref(&g_o[s->attached]);
-    WR32(a[2], g_o[s->attached].guest);
+    addref(&DXO(s->attached));
+    WR32(a[2], DXO(s->attached).guest);
     return DD_OK;
 }
 FN(s_EnumAttachedSurfaces) {             /* (this, ctx, callback(surface, desc, ctx)) */
     dxobj *s = sf(w, a[0]);
     if (s && s->attached >= 0) {
         uint32_t d = qw_alloc(w, 108);
-        fill_desc(w, d, &g_o[s->attached], 0);
-        addref(&g_o[s->attached]);
-        qw_call(w, a[2], 3, g_o[s->attached].guest, d, a[1], 0);
+        fill_desc(w, d, &DXO(s->attached), 0);
+        addref(&DXO(s->attached));
+        qw_call(w, a[2], 3, DXO(s->attached).guest, d, a[1], 0);
         qw_free(w, d);
     }
     return DD_OK;
@@ -1005,13 +1022,13 @@ FN(s_Unlock) {
     publish(w, s); after_draw(w, s);
     return DD_OK;
 }
-FN(s_GetPalette) { dxobj *s = sf(w, a[0]); if (!s || s->pal < 0) { WR32(a[1], 0); return DDERR_NOPALETTEATTACHED; } addref(&g_o[s->pal]); WR32(a[1], g_o[s->pal].guest); return DD_OK; }
+FN(s_GetPalette) { dxobj *s = sf(w, a[0]); if (!s || s->pal < 0) { WR32(a[1], 0); return DDERR_NOPALETTEATTACHED; } addref(&DXO(s->pal)); WR32(a[1], DXO(s->pal).guest); return DD_OK; }
 FN(s_SetPalette) {
     dxobj *s = sf(w, a[0]), *p = a[1] ? ob(w, a[1], OB_PAL) : NULL;
     if (!s) return DDERR_INVALIDPARAMS;
     s->pal = p ? idx_of(p) : -1;
     if (p) p->refs++;
-    if (s->attached >= 0) g_o[s->attached].pal = s->pal;
+    if (s->attached >= 0) DXO(s->attached).pal = s->pal;
     publish(w, s);
     if (s->primary) present(w, s);
     return DD_OK;
@@ -1026,10 +1043,10 @@ FN(s_GetDC) {                            /* memory DC on a 32-bit copy of the su
     int x, y;
     if (!s || !ccdc || !sel) return E_FAIL_;
     if (s->dc) { WR32(a[1], s->dc); return DD_OK; }
-    pal = s->pal >= 0 ? g_o[s->pal].ent : (s->primary || s->back || s->dd < 0) ? NULL : NULL;
+    pal = s->pal >= 0 ? DXO(s->pal).ent : (s->primary || s->back || s->dd < 0) ? NULL : NULL;
     if (!pal && s->bpp == 8 && s->dd >= 0) {               /* off-screen 8-bit: use the primary's palette */
         int i;
-        for (i = 0; i < DX_MAX; i++) if (g_o[i].type == OB_SURF && g_o[i].primary && g_o[i].pal >= 0) { pal = g_o[g_o[i].pal].ent; break; }
+        for (i = 0; i < g_onum; i++) if (DXO(i).type == OB_SURF && DXO(i).primary && DXO(i).pal >= 0) { pal = DXO(DXO(i).pal).ent; break; }
     }
     memset(b, 0, sizeof(b));
     dc = ccdc->fn(w, b);
@@ -1070,8 +1087,8 @@ FN(s_ReleaseDC) {                        /* write back the pixels GDI changed */
     int x, y;
     if (!s || !s->dc) return DDERR_INVALIDPARAMS;
     o = O(w, s->dcbm, GO_BITMAP);
-    if (s->pal >= 0) pal = g_o[s->pal].ent;
-    else { int i; for (i = 0; i < DX_MAX; i++) if (g_o[i].type == OB_SURF && g_o[i].primary && g_o[i].pal >= 0) { pal = g_o[g_o[i].pal].ent; break; } }
+    if (s->pal >= 0) pal = DXO(s->pal).ent;
+    else { int i; for (i = 0; i < g_onum; i++) if (DXO(i).type == OB_SURF && DXO(i).primary && DXO(i).pal >= 0) { pal = DXO(DXO(i).pal).ent; break; } }
     if (o && o->bmp.pix && s->dcorig) {
         uint32_t lastc = 0xFFFFFFFFu; uint8_t lasti = 0;
         for (y = 0; y < s->sh; y++) for (x = 0; x < s->sw; x++) {
@@ -1106,7 +1123,7 @@ FN(s_SetSurfaceDesc) {
     s->pitch = (fl & 8) ? (int)RD32(d + 16) : ((s->sw * s->bpp / 8) + 3) & ~3;
     return DD_OK;
 }
-FN(s_GetDDInterface) { dxobj *s = sf(w, a[0]); if (!s || s->dd < 0) return DDERR_INVALIDPARAMS; addref(&g_o[s->dd]); WR32(a[1], g_o[s->dd].guest); return DD_OK; }
+FN(s_GetDDInterface) { dxobj *s = sf(w, a[0]); if (!s || s->dd < 0) return DDERR_INVALIDPARAMS; addref(&DXO(s->dd)); WR32(a[1], DXO(s->dd).guest); return DD_OK; }
 
 /* ------------------------------------------------------------------ palettes, clippers */
 FN(p_QueryInterface) { UNUSED; WR32(a[2], 0); return E_NOINTERFACE; }
@@ -1126,7 +1143,7 @@ FN(p_SetEntries) {
     int k;
     if (!p) return DDERR_INVALIDPARAMS;
     for (i = 0; i < a[3] && a[2] + i < 256; i++) { uint32_t e = RD32(a[4] + i * 4); p->ent[a[2] + i] = ((e & 0xFF) << 16) | (e & 0xFF00) | ((e >> 16) & 0xFF); }
-    for (k = 0; k < DX_MAX; k++) if (g_o[k].type == OB_SURF && g_o[k].primary && g_o[k].pal == idx_of(p)) present(w, &g_o[k]);   /* palette animation */
+    for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_SURF && DXO(k).primary && DXO(k).pal == idx_of(p)) present(w, &DXO(k));   /* palette animation */
     return DD_OK;
 }
 FN(c_AddRef) { return addref(ob(w, a[0], OB_CLIP)); }
@@ -1138,8 +1155,8 @@ FN(c_GetHWnd) { dxobj *c = ob(w, a[0], OB_CLIP); WR32(a[1], c ? c->hwnd : 0); re
 FN(x_DirectDrawCreate) {                 /* (guid, pp, outer) */
     int i = obj_new(w, OB_DD, VT_DD);
     if (i < 0) return E_FAIL_;
-    WR32(a[1], g_o[i].guest);
-    if (w->verbose) qw_log(w, "DirectDrawCreate -> %08x", g_o[i].guest);
+    WR32(a[1], DXO(i).guest);
+    if (w->verbose) qw_log(w, "DirectDrawCreate -> %08x", DXO(i).guest);
     return DD_OK;
 }
 FN(x_DirectDrawEnumerateA) {             /* (callback(guid, desc, name, ctx), ctx) */
@@ -1222,7 +1239,7 @@ FN(ds_CreateSoundBuffer) {               /* (this, desc, pp, outer) */
     int i = obj_new(w, OB_DSB, VT_DSB);
     dxobj *b;
     if (i < 0 || !d) return DDERR_INVALIDPARAMS;
-    b = &g_o[i];
+    b = &DXO(i);
     fl = RD32(d + 4);
     b->size = RD32(d + 8);
     fmt = RD32(d + 16);
@@ -1246,9 +1263,9 @@ FN(ds_DuplicateSoundBuffer) {
     if (!s) return DDERR_INVALIDPARAMS;
     i = obj_new(w, OB_DSB, VT_DSB);
     if (i < 0) return E_FAIL_;
-    { uint32_t g = g_o[i].guest; g_o[i] = *s; g_o[i].guest = g; g_o[i].refs = 1; g_o[i].playing = 0; g_o[i].mem = qw_alloc(w, s->size + 16); }
-    { uint8_t tmp[4096]; uint32_t off; for (off = 0; off < s->size; off += sizeof(tmp)) { uint32_t n = s->size - off < sizeof(tmp) ? s->size - off : (uint32_t)sizeof(tmp); x86_read_mem(C, s->mem + off, tmp, n); x86_write_mem(C, g_o[i].mem + off, tmp, n); } }
-    WR32(a[2], g_o[i].guest);
+    { uint32_t g = DXO(i).guest; DXO(i) = *s; DXO(i).guest = g; DXO(i).refs = 1; DXO(i).playing = 0; DXO(i).mem = qw_alloc(w, s->size + 16); }
+    { uint8_t tmp[4096]; uint32_t off; for (off = 0; off < s->size; off += sizeof(tmp)) { uint32_t n = s->size - off < sizeof(tmp) ? s->size - off : (uint32_t)sizeof(tmp); x86_read_mem(C, s->mem + off, tmp, n); x86_write_mem(C, DXO(i).mem + off, tmp, n); } }
+    WR32(a[2], DXO(i).guest);
     return DD_OK;
 }
 FN(ds_GetSpeakerConfig) { UNUSED; WR32(a[1], 4); return DD_OK; }
@@ -1315,7 +1332,7 @@ FN(b_Unlock) { UNUSED; return DD_OK; }
 FN(x_DirectSoundCreate) {                /* (guid, pp, outer) */
     int i = obj_new(w, OB_DS, VT_DS);
     if (i < 0) return E_FAIL_;
-    WR32(a[1], g_o[i].guest);
+    WR32(a[1], DXO(i).guest);
     return DD_OK;
 }
 FN(x_DirectSoundEnumerateA) {            /* (callback(guid, desc, module, ctx), ctx) */
@@ -1394,7 +1411,7 @@ int qw_di_event_pending(qwin *w, uint32_t h)
 {
     int k;
     if (!h) return 0;
-    for (k = 0; k < DX_MAX; k++) if (g_o[k].type == OB_DID && g_o[k].event == h && dev_pending(w, &g_o[k])) return 1;
+    for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).event == h && dev_pending(w, &DXO(k))) return 1;
     return 0;
 }
 static int dev_pending(qwin *w, dxobj *d)
@@ -1412,7 +1429,7 @@ int qw_dinput_ready(qwin *w, uint32_t handles, uint32_t n)
     int k;
     for (i = 0; i < n && i < 64; i++) {
         uint32_t h = RD32(handles + i * 4);
-        for (k = 0; k < DX_MAX; k++) if (g_o[k].type == OB_DID && g_o[k].event == h && h && dev_pending(w, &g_o[k])) return (int)i;
+        for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).event == h && h && dev_pending(w, &DXO(k))) return (int)i;
     }
     return -1;
 }
@@ -1424,11 +1441,11 @@ FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
     if (!kind) { if (w->verbose) qw_log(w, "DirectInput: device %08x-... not available", d1); WR32(a[2], 0); return 0x80040154u; }   /* DIERR_DEVICENOTREG */
     i = obj_new(w, OB_DID, VT_DID);
     if (i < 0) return E_FAIL_;
-    g_o[i].kind = kind;
-    g_o[i].jmin = 0; g_o[i].jmax = 65535;
-    g_o[i].lastx = w->mouse_x; g_o[i].lasty = w->mouse_y;
-    g_o[i].kq_read = g_kq_write;
-    WR32(a[2], g_o[i].guest);
+    DXO(i).kind = kind;
+    DXO(i).jmin = 0; DXO(i).jmax = 65535;
+    DXO(i).lastx = w->mouse_x; DXO(i).lasty = w->mouse_y;
+    DXO(i).kq_read = g_kq_write;
+    WR32(a[2], DXO(i).guest);
     return DD_OK;
 }
 /* (this, type, callback(DIDEVICEINSTANCEA *, ref), ref, flags): keyboard, mouse and one gamepad.
@@ -1530,7 +1547,7 @@ FN(dv_GetDeviceData) {                   /* (this, objsize, data, inout, flags):
 FN(x_DirectInputCreateA) {               /* (hinst, version, pp, outer) */
     int i = obj_new(w, OB_DI, VT_DI);
     if (i < 0) return E_FAIL_;
-    WR32(a[2], g_o[i].guest);
+    WR32(a[2], DXO(i).guest);
     return DD_OK;
 }
 
@@ -2282,7 +2299,7 @@ static uint32_t x_DirectDrawCreateClipper_init(qwin *w, uint32_t *a)
     dx_init(w);
     i = obj_new(w, OB_CLIP, VT_CLIP);
     if (i < 0) return E_FAIL_;
-    WR32(a[1], g_o[i].guest);
+    WR32(a[1], DXO(i).guest);
     return DD_OK;
 }
 /* (guid, pp, iid, outer): the object has every method of IDirectDraw7 */

@@ -2253,6 +2253,20 @@ FN(u_ShowWindow) {
     }
     return (uint32_t)was;
 }
+/* A window moves under another parent and keeps its position in client coordinates, as on
+ * Windows. MFC docks its toolbars so (CDockBar). */
+FN(u_SetParent) {
+    qwnd *x = W(w, a[0]), *np = a[1] ? W(w, a[1]) : NULL, *op;
+    uint32_t old;
+    if (!x || (a[1] && (!np || np == x))) return 0;
+    old = x->parent;
+    op = W(w, old);
+    x->parent = a[1];
+    if (op) win_invalidate(w, op, 1);
+    if (np) win_invalidate(w, np, 1);
+    win_invalidate(w, x, 1);
+    return old;
+}
 FN(u_UpdateWindow) {
     qwnd *x = W(w, a[0]);
     if (x && x->dirty && is_visible(w, x)) win_send(w, x->h, WM_PAINT, 0, 0);
@@ -3676,7 +3690,7 @@ const qhle qw_user32[] = {
     U("RegisterClassExW", u_RegisterClassExW, 1), U("RegisterClassW", u_RegisterClassW, 1), U("UnregisterClassW", u_UnregisterClassW, 2),
     U("GetClassInfoExW", u_GetClassInfoExW, 3),
     U("CreateWindowExW", u_CreateWindowExW, 12), U("DestroyWindow", u_DestroyWindow, 1), U("ShowWindow", u_ShowWindow, 2),
-    U("UpdateWindow", u_UpdateWindow, 1), U("DefWindowProcW", u_DefWindowProcW, 4), U("DefDlgProcW", u_DefDlgProcW, 4),
+    U("UpdateWindow", u_UpdateWindow, 1), U("SetParent", u_SetParent, 2), U("DefWindowProcW", u_DefWindowProcW, 4), U("DefDlgProcW", u_DefDlgProcW, 4),
     U("CallWindowProcW", u_CallWindowProcW, 5), U("SendMessageW", u_SendMessageW, 4), U("PostMessageW", u_PostMessageW, 4),
     U("PostQuitMessage", u_PostQuitMessage, 1), U("GetMessageW", u_GetMessageW, 4), U("PeekMessageW", u_PeekMessageW, 5),
     U("WaitMessage", u_WaitMessage, 0), U("TranslateMessage", u_TranslateMessage, 1), U("DispatchMessageW", u_DispatchMessageW, 1),
@@ -3770,13 +3784,13 @@ static void dbg_brk_hook(x86cpu *c)
  * out in a row (their bitmaps are not drawn yet), clicks are not reported. */
 #define TBX_MAX 8
 #define TBX_BTN 64
-static struct { uint32_t h; int n, bw, bh; uint8_t b[TBX_BTN][20]; } g_tbx[TBX_MAX];
+static struct { uint32_t h; int n, bw, bh, iw, ih; uint32_t bmp; uint8_t b[TBX_BTN][20]; } g_tbx[TBX_MAX];
 static int tbx_find(uint32_t h, int make)
 {
     int i;
     for (i = 0; i < TBX_MAX; i++) if (g_tbx[i].h == h) return i;
     if (!make) return -1;
-    for (i = 0; i < TBX_MAX; i++) if (!g_tbx[i].h) { memset(&g_tbx[i], 0, sizeof(g_tbx[i])); g_tbx[i].h = h; g_tbx[i].bw = 23; g_tbx[i].bh = 22; return i; }
+    for (i = 0; i < TBX_MAX; i++) if (!g_tbx[i].h) { memset(&g_tbx[i], 0, sizeof(g_tbx[i])); g_tbx[i].h = h; g_tbx[i].bw = 23; g_tbx[i].bh = 22; g_tbx[i].iw = 16; g_tbx[i].ih = 15; return i; }
     return -1;
 }
 static int tbx_x(int t, int idx)
@@ -3797,9 +3811,50 @@ FN(h_ToolbarProc) {
     }
     case 0x0400 + 30: return 0;                                       /* TB_BUTTONSTRUCTSIZE */
     case 0x0400 + 31: if (t >= 0) { g_tbx[t].bw = (int)(a[3] & 0xFFFF); g_tbx[t].bh = (int)(a[3] >> 16); } return 1;   /* TB_SETBUTTONSIZE */
-    case 0x0400 + 32: return 1;                                       /* TB_SETBITMAPSIZE */
+    case 0x0400 + 32: if (t >= 0) { g_tbx[t].iw = (int)(a[3] & 0xFFFF); g_tbx[t].ih = (int)(a[3] >> 16); } return 1;   /* TB_SETBITMAPSIZE */
     case 0x0400 + 58: return t >= 0 ? (uint32_t)(g_tbx[t].bw | (g_tbx[t].bh << 16)) : 0x00160017u;   /* TB_GETBUTTONSIZE */
-    case 0x0400 + 19: case 0x0400 + 46: return 0;                     /* TB_ADDBITMAP, TB_REPLACEBITMAP */
+    case 0x0400 + 19:                                                 /* TB_ADDBITMAP(n, TBADDBITMAP {hInst, nID}) */
+        if (t >= 0 && a[3]) {
+            uint32_t hi = RD32(a[3]), id = RD32(a[3] + 4);
+            /* hInst 0: nID is a bitmap handle (MFC's colour-mapped toolbar bitmap) */
+            g_tbx[t].bmp = hi ? qw_call(w, qw_thunk(w, "user32", "LoadBitmapA"), 2, hi, id, 0, 0) : id;
+        }
+        return 0;
+    case 0x0400 + 46:                                                 /* TB_REPLACEBITMAP(TBREPLACEBITMAP) */
+        if (t >= 0 && a[3]) { uint32_t hi = RD32(a[3] + 8), id = RD32(a[3] + 12); g_tbx[t].bmp = hi ? qw_call(w, qw_thunk(w, "user32", "LoadBitmapA"), 2, hi, id, 0, 0) : id; }
+        return 1;
+    case WM_PAINT: {                                                  /* the buttons: raised frames with their images */
+        uint32_t ps = qw_alloc(w, 64), hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, a[0], ps, 0, 0), mdc = 0, old = 0;
+        qdc *d = DCP(w, hdc);
+        if (d && x) {
+            gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));
+            if (t >= 0 && g_tbx[t].bmp) {
+                mdc = qw_call(w, qw_thunk(w, "gdi32", "CreateCompatibleDC"), 1, hdc, 0, 0, 0);
+                old = qw_call(w, qw_thunk(w, "gdi32", "SelectObject"), 2, mdc, g_tbx[t].bmp, 0, 0);
+            }
+            for (i = 0; t >= 0 && i < g_tbx[t].n; i++) {
+                int bx = tbx_x(t, i), by = 2;
+                int img = (int)(g_tbx[t].b[i][0] | g_tbx[t].b[i][1] << 8 | g_tbx[t].b[i][2] << 16 | (uint32_t)g_tbx[t].b[i][3] << 24);
+                uint8_t state = g_tbx[t].b[i][8];
+                if (g_tbx[t].b[i][9] & 1) {                           /* TBSTYLE_SEP: an etched line */
+                    gdi_fill(d, bx + 3, by, bx + 4, by + g_tbx[t].bh - 2, 0x808080);
+                    gdi_fill(d, bx + 4, by, bx + 5, by + g_tbx[t].bh - 2, 0xFFFFFF);
+                    continue;
+                }
+                if (state & 1) gdi_frame3d(d, bx, by - 2, bx + g_tbx[t].bw, by - 2 + g_tbx[t].bh, 1, 0);   /* TBSTATE_CHECKED */
+                if (mdc && img >= 0) {
+                    uint32_t b9[9] = { hdc, (uint32_t)(bx + (g_tbx[t].bw - g_tbx[t].iw) / 2), (uint32_t)(by - 2 + (g_tbx[t].bh - g_tbx[t].ih) / 2), (uint32_t)g_tbx[t].iw, (uint32_t)g_tbx[t].ih,
+                                       mdc, (uint32_t)(img * g_tbx[t].iw), 0, 0x00CC0020u };
+                    const qhle *e = qw_find_hle("gdi32", "BitBlt");
+                    if (e) e->fn(w, b9);
+                }
+            }
+            if (mdc) { qw_call(w, qw_thunk(w, "gdi32", "SelectObject"), 2, mdc, old, 0, 0); qw_call(w, qw_thunk(w, "gdi32", "DeleteDC"), 1, mdc, 0, 0, 0); }
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, a[0], ps, 0, 0);
+        qw_free(w, ps);
+        return 0;
+    }
     case 0x0400 + 20:                                                 /* TB_ADDBUTTONS(n, TBBUTTON *) */
         if (t < 0) return 0;
         for (i = 0; i < (int)a[2] && g_tbx[t].n < TBX_BTN; i++, g_tbx[t].n++)

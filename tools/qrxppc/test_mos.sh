@@ -39,6 +39,13 @@ if "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest.txt" 2>&1 &&
 else
     bad "apitest (see $W/apitest.txt)"
 fi
+# the exec calls the host answers behind the PowerPC door (qrx_mos_fast.h)
+if cc -O2 -w -I"$HERE" "$HERE/test_mos_fast.c" -o "$W/test_mos_fast" 2>/dev/null &&
+   "$W/test_mos_fast" > "$W/fast.txt" 2>&1; then
+    ok "fast calls ($(tail -1 "$W/fast.txt"))"
+else
+    bad "fast calls (see $W/fast.txt)"
+fi
 # the guest heap: random allocations and frees, everything merges again
 if cc -O2 -w -I"$HERE" "$HERE/test_heap.c" "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c \
       "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c \

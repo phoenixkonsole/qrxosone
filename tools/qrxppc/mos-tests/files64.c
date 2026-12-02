@@ -66,6 +66,16 @@ int main(char *args, ULONG len)
     Seek64(fh, 8190, -1);
     check("read at the end: 2 bytes", Read(fh, buf, 16) == 2);
     Close(fh);
+    /* sqlite opening an empty database reads its change counter at 24: the file stays empty
+     * (AROS' C library extended it on the seek, sqlite then called it corrupt) */
+    fh = Open((STRPTR)name, 1006);
+    check("empty: seek64 to 24", fh != 0 && Seek64(fh, 24, -1) == 0);
+    check("empty: read past the end", Read(fh, buf, 16) == 0);
+    check("empty: the position stays 24", Seek64(fh, 0, 0) == 24);
+    Close(fh);
+    fh = Open((STRPTR)name, 1005);
+    check("empty: still 0 bytes", fh != 0 && Seek64(fh, 0, 1) == 0 && Seek64(fh, 0, 0) == 0);
+    Close(fh);
     DeleteFile((STRPTR)name);
     /* a volume that is not there fails at once (no requester to wait on) */
     check("open on a missing volume fails", Open((STRPTR)"QRXNOSUCHVOL:x", 1005) == 0);

@@ -46,6 +46,14 @@
 #define QRX_PPCD_NINVAL    488   /* code the guest changed since the last call (CacheClearE): */
 #define QRX_PPCD_INVAL     492   /* NINVAL pairs of address and length; the host's JIT forgets them */
 #define QRX_PPCD_MAXINVAL  16u
-#define QRX_PPCD_SIZE      624
+/* QRXMorphOS' simple library calls, answered on the host (qrx_mos_fast.h): */
+#define QRX_PPCD_HLE       624   /* QRX_MOS_FAST_MAGIC when the following words are valid */
+#define QRX_PPCD_EXECBASE  628
+#define QRX_PPCD_EMUL      632   /* the EmulHandle */
+#define QRX_PPCD_PROCESS   636
+#define QRX_PPCD_FORBID    640   /* in and out */
+#define QRX_PPCD_SEMWAIT   644   /* tasks wait on semaphores */
+#define QRX_PPCD_FASTN     648   /* out: calls answered on the host */
+#define QRX_PPCD_SIZE      656
 
 #endif /* QRX_PPC_DOOR_H */

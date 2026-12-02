@@ -3,6 +3,7 @@
  * EmulHandle/library dispatch.  See qrx_mos.h for the overall design.
  */
 #include "qrx_mos.h"
+#include "qrx_mos_fast.h"
 #if defined(__AROS__) && defined(__m68k64__)
 #define QRX_MOS_JIT 1           /* PPC blocks as 68100EC64 code (qrx_ppc_jit64.cpp) */
 #include "qrx_ppc_jit64.h"
@@ -14,6 +15,7 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns);
 int qrx_ppc_door_active(void);
 void qrx_ppc_door_flush(void);
 void qrx_ppc_door_invalidate(uint32_t addr, uint32_t len);
+void qrx_ppc_door_fast(qrx_mos_fast_t *f);
 #include "qrx_ppc_a64.h"
 static qrx_a64_t *host_a64;               /* the host's PPC JIT (exec_loop), when there is one */
 static uint32_t a64_flush_gen;          /* qrx_mos_jit_flush: the AArch64 JIT's translations are stale */
@@ -1017,6 +1019,9 @@ qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *d, uint32_t size)
         }
         if (type != SHT_NOBITS)
             memcpy(m->mem + sec->base, d + off, ssize);
+        if (getenv("QRX_MOS_SECTIONS"))
+            fprintf(stderr, "[sections] %u %s at %08x size %08x file %08x\n",
+                    i, sec->name, sec->base, ssize, off);
         if ((flags & SHF_EXECINSTR) && first_exec == 0xFFFFFFFFu)
             first_exec = i;
         if (!sdata && (strcmp(sec->name, ".sdata") == 0 ||
@@ -1229,6 +1234,43 @@ static const qrx_mos_func_t *find_func(const qrx_mos_libdef_t *def, int32_t lvo)
     return NULL;
 }
 
+/* QRX_MOS_CALLSTATS: calls per function, the most frequent at exit */
+static struct { const qrx_mos_libdef_t *def; int32_t lvo; uint32_t n; } callstat[4096];
+static int callstat_on = -1;
+
+static void callstat_report(void)
+{
+    unsigned i, k;
+    for (k = 0; k < 40; k++) {
+        unsigned best = 0;
+        for (i = 1; i < 4096; i++)
+            if (callstat[i].n > callstat[best].n)
+                best = i;
+        if (!callstat[best].n)
+            break;
+        fprintf(stderr, "[calls] %10u %s/%s\n", callstat[best].n, callstat[best].def->name,
+                qrx_mos_lvo_name(callstat[best].def->name, callstat[best].lvo));
+        callstat[best].n = 0;
+    }
+}
+
+static void callstat_add(const qrx_mos_libdef_t *def, int32_t lvo)
+{
+    unsigned h = ((unsigned)(uintptr_t)def * 31u + (unsigned)lvo * 2654435761u) >> 20 & 4095u, n;
+    for (n = 0; n < 4096; n++, h = (h + 1) & 4095u) {
+        if (callstat[h].def == def && callstat[h].lvo == lvo) {
+            callstat[h].n++;
+            return;
+        }
+        if (!callstat[h].def) {
+            callstat[h].def = def;
+            callstat[h].lvo = lvo;
+            callstat[h].n = 1;
+            return;
+        }
+    }
+}
+
 static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 {
     qrx_mos_lib_t *lib = &m->libs[libi];
@@ -1237,6 +1279,15 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 
     lib->calls++;
     m->lib_calls++;
+    if (callstat_on) {
+        if (callstat_on < 0) {
+            callstat_on = getenv("QRX_MOS_CALLSTATS") != NULL;
+            if (callstat_on)
+                atexit(callstat_report);
+        }
+        if (callstat_on)
+            callstat_add(lib->def, lvo);
+    }
     if (!f || !f->fn) {
         lib->unknown++;
         qrx_mos_log(m, "%s LVO %d (%s) not implemented (D0=%08x D1=%08x A0=%08x A1=%08x) from 0x%08x",
@@ -1253,9 +1304,10 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
             qrx_mos_log(m, "%s/%s (SysV) r4=%08x r5=%08x r6=%08x r7=%08x r8=%08x",
                         lib->def->name, f->name, QRX_R(4), QRX_R(5), QRX_R(6), QRX_R(7), QRX_R(8));
         else if (m->trace)
-            qrx_mos_log(m, "%s/%s D0=%08x D1=%08x D2=%08x A0=%08x A1=%08x A2=%08x",
+            qrx_mos_log(m, "%s/%s D0=%08x D1=%08x D2=%08x A0=%08x A1=%08x A2=%08x D3=%08x D4=%08x lr=%08x lr2=%08x",
                         lib->def->name, f->name, QRX_D(0), QRX_D(1), QRX_D(2),
-                        QRX_A(0), QRX_A(1), QRX_A(2));
+                        QRX_A(0), QRX_A(1), QRX_A(2), QRX_D(3), QRX_D(4), m->ppc.cpu.lr,
+                        qrx_mos_rd32(m, qrx_mos_rd32(m, m->ppc.cpu.gpr[1]) + 4));
         r = f->fn(m);
         if (m->trace)
             qrx_mos_log(m, "  -> %08x%s", r, f->sysv ? " (SysV)" : "");
@@ -1825,6 +1877,19 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             ts.tv_nsec = (long)(d % 1000u) * 1000000L;
             fflush(stdout);
             heartbeat(m);
+            if (getenv("QRX_MOS_SCHEDDEBUG")) {
+                /* who waits for what, every 10 s of idling */
+                static unsigned idle;
+                if (++idle % 500u == 0) {
+                    uint32_t q;
+                    for (q = 0; q < QRX_MOS_MAX_TASKS; q++)
+                        if (m->tasks[q].process)
+                            qrx_mos_log(m, "sched: task %u state %d sig_wait %08x sig_recvd %08x wake %lld (now %llu) cur %d depth %d",
+                                        q, m->tasks[q].state, m->tasks[q].sig_wait, m->tasks[q].sig_recvd,
+                                        m->tasks[q].wake_ms ? (long long)(m->tasks[q].wake_ms - now) : -1LL,
+                                        (unsigned long long)now, m->cur, (int)m->depth);
+                }
+            }
             nanosleep(&ts, NULL);
         }
     }
@@ -1929,10 +1994,35 @@ static int exec_loop(qrx_mos_t *m)
         }
 #endif
         /* QRX OS One 64 with board service 18: the host runs the PowerPC code (qrx_ppc_door.c) */
-        if (!m->no_jit && qrx_ppc_door_active())
+        if (!m->no_jit && qrx_ppc_door_active()) {
+            /* the simple exec calls the host answers itself (qrx_mos_fast.h), when nothing
+             * here has to see each call (tracing, call statistics) */
+            static int fast_off = -1;
+            qrx_mos_fast_t fc;
+            if (fast_off < 0)
+                fast_off = getenv("QRX_MOS_NOFAST") != NULL;
+            if (!fast_off && !m->trace && !m->tracelib[0] && callstat_on <= 0 && m->sysbase) {
+                uint32_t k;
+                fc.execbase = m->sysbase;
+                fc.emul = m->emul;
+                fc.process = m->process;
+                fc.forbid = m->forbid;
+                fc.semwait = 0;
+                fc.calls = 0;
+                if (m->ntasks > 1)
+                    for (k = 0; k < QRX_MOS_MAX_TASKS; k++)
+                        fc.semwait += m->tasks[k].state == QRX_MOS_TASK_SEM;
+                qrx_ppc_door_fast(&fc);
+            } else
+                fc.execbase = 0;
             st = qrx_ppc_run_door(&m->ppc, m->ntasks > 1 ? TASK_SLICE - m->slice_used % TASK_SLICE
                                                           : RUN_SLICE);
-        else
+            if (fc.execbase) {
+                m->forbid = fc.forbid;
+                m->lib_calls += fc.calls;
+                m->libs[0].calls += fc.calls;
+            }
+        } else
 #ifdef QRX_MOS_JIT
         if (m->jit)
             st = qrx_ppc_run_jit64(&m->ppc, (qrx_jit64_t *)m->jit,

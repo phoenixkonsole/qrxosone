@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -169,6 +170,13 @@ static int would_block(void)
  * switch: the host sleeps and the guest's bctrl runs again. */
 static void wait_again(qrx_mos_t *m, uint32_t sigs)
 {
+    if (getenv("QRX_MOS_SCHEDDEBUG")) {
+        static unsigned n;
+        if (n++ % 200u == 0)
+            qrx_mos_log(m, "socket wait #%u: can_block %d depth %d ntasks %d cur %d lr %08x insn %08x", n,
+                        qrx_mos_can_block(m), (int)m->depth, (int)m->ntasks, m->cur, m->ppc.cpu.lr,
+                        qrx_mos_rd32(m, m->ppc.cpu.lr - 4u));
+    }
     if (qrx_mos_can_block(m)) {
         m->block = QRX_MOS_BLOCK_SIGNALS;
         m->block_arg = sigs;
@@ -176,15 +184,9 @@ static void wait_again(qrx_mos_t *m, uint32_t sigs)
         return;
     }
     {
-        struct timeval tv;
-        tv.tv_sec = 0;
-        tv.tv_usec = POLL_MS * 1000;
-#ifdef __AROS__
-        if (SocketBase)
-            WaitSelect(0, NULL, NULL, NULL, &tv, NULL);
-#else
-        select(0, NULL, NULL, NULL, &tv);
-#endif
+        /* nanosleep: QRXHostSocket's WaitSelect without descriptors does not keep a time-out */
+        struct timespec ts = { 0, (long)POLL_MS * 1000000L };
+        nanosleep(&ts, NULL);
     }
     if (qrx_mos_rd32(m, m->ppc.cpu.lr - 4u) == 0x4E800421u) {   /* bctrl */
         m->ppc.cpu.pc = m->ppc.cpu.lr - 4u;
@@ -375,17 +377,25 @@ static uint32_t s_connect(qrx_mos_t *m)
     if (connect(fd, (struct sockaddr *)&h, l) == 0)
         return 0;
     e = bsd_errno(host_errno());
+
     if (s->guest_nbio[fd] || (e != 36 && e != 37))
         return set_errno(m, e), 0xFFFFFFFFu;
     /* a blocking connect in progress: wait until the socket is writable */
     {
+#ifdef __AROS__
+        /* as in s_waitselect: bsdsocket's fd set in words of a long, the time-out zero for
+         * 16 bytes (a QRXHostSocket that reads it as two longs waited without end) */
+        unsigned long lw[MAX_SOCK / 64];
+        struct { struct timeval tv; uint32_t pad[2]; } t0;
+        memset(lw, 0, sizeof(lw));
+        memset(&t0, 0, sizeof(t0));
+        lw[fd / 64] |= 1UL << (fd % 64);
+        if (WaitSelect(fd + 1, NULL, (fd_set *)lw, NULL, &t0.tv, NULL) > 0) {
+#else
         fd_set w;
         struct timeval tv = { 0, 0 };
         FD_ZERO(&w);
         FD_SET(fd, &w);
-#ifdef __AROS__
-        if (WaitSelect(fd + 1, NULL, &w, NULL, &tv, NULL) > 0) {
-#else
         if (select(fd + 1, NULL, &w, NULL, &tv) > 0) {
 #endif
             int err = 0;
