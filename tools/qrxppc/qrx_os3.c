@@ -54,6 +54,7 @@ typedef struct {
     /* the chip registers (CIA, custom, SAGA): RAM the heap keeps free, see chipset_tick */
     int chipset;
     uint64_t chip_t0, chip_last, present_us;
+    uint64_t start_us;          /* when the program started (--seconds) */
     /* AddIntServer(INTB_VERTB): the program's vertical blank servers, run 50 times a second */
     uint32_t vbl[16];
     unsigned nvbl;
@@ -194,6 +195,18 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
 /* the vertical blank servers (struct Interrupt: is_Data 14, is_Code 18), called as exec does:
  * A0 the custom chips, A1 is_Data, A5 is_Code, A6 SysBase. Between two slices of the running
  * task, on its stack, never nested; the AMMX registers are the task's again afterwards. */
+uint32_t qrx_os3_seconds;
+/* --seconds: the program's time is up */
+static int time_up(qrx_mos_t *m, os3_t *o)
+{
+    if (!qrx_os3_seconds || m->exited)
+        return 0;
+    if (now_us() - o->start_us < (uint64_t)qrx_os3_seconds * 1000000u)
+        return 0;
+    qrx_mos_stop(m, "time limit (--seconds %u)", qrx_os3_seconds);
+    return 1;
+}
+
 static void vbl_run(qrx_mos_t *m, os3_t *o)
 {
     uint64_t t;
@@ -228,6 +241,8 @@ static int os3_idle(qrx_mos_t *m)
 {
     os3_t *o = (os3_t *)m->cpu68;
     uint64_t before = o->vbl_last;
+    if (time_up(m, o))
+        return 1;
     vbl_run(m, o);
     if (o->chipset)
         qrx_os3_audio_tick(m);              /* the chips play on while the program waits */
@@ -666,6 +681,8 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         reached_magic(m, s->pc);
         return QRX_PPC_FAULT;
     }
+    if (time_up(m, o))
+        return QRX_PPC_OK;                  /* (m->exited: the loop ends with the message) */
     vbl_run(m, o);
     if (s->gpr[QRX_M68_PENDING] && s->gpr[1] == 1u) {
         /* Forbid, Permit, Disable, Enable: every register as it was (Blitz Basic relies on it) */
@@ -1230,6 +1247,7 @@ int qrx_os3_init(qrx_mos_t *m)
     m->no_jit = 1;
     qrx_os3_bridge_init(m);
     chipset_init(m, o);
+    o->start_us = now_us();
     exec_stubs(m);
     qrx_os3_maggie_reset();
     {   /* DOSBase->dl_TimeReq (58): a timerequest on timer.device; programs take TimerBase from its

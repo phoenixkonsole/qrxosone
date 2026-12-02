@@ -43,4 +43,7 @@ void qrx_os3_free(qrx_mos_t *m);
 /* Instructions run on the 68k CPU so far. */
 uint64_t qrx_os3_insns(qrx_mos_t *m);
 
+/* --seconds N: the program is ended after N seconds (0: never); batch tests run one after another */
+extern uint32_t qrx_os3_seconds;
+
 #endif
