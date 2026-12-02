@@ -579,7 +579,10 @@ FN(dd_EnumDisplayModes) {               /* (this, flags, desc, ctx, callback) */
         { 320, 200, 8 }, { 320, 200, 16 }, { 320, 240, 8 }, { 320, 240, 16 },
         { 400, 300, 8 }, { 400, 300, 16 }, { 512, 384, 8 }, { 512, 384, 16 },
         { 640, 400, 8 }, { 640, 400, 16 }, { 640, 480, 8 }, { 640, 480, 16 },
-        { 800, 600, 8 }, { 800, 600, 16 }
+        { 800, 600, 8 }, { 800, 600, 16 },
+        /* added after the old list, so that its entries keep their places: 3DMark2000 starts
+           in 1024x768 with 32 bits and refuses to run without that mode */
+        { 640, 480, 32 }, { 800, 600, 32 }, { 1024, 768, 8 }, { 1024, 768, 16 }, { 1024, 768, 32 }
     };
     uint32_t d = qw_alloc(w, 108);
     dxobj tmp;
