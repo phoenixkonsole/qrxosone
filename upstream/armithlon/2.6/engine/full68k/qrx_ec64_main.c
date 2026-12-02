@@ -168,6 +168,15 @@ static unsigned prof_task(qec64_cpu *c, FILE *names)
     uint64_t tls = c->a[8], task, name;
     if (tls + 24 > c->ram_size) return 0xFFFF;
     task = be64(c->ram + tls + 16);
+    { /* a task renamed after it was first seen (QRXOS4 names itself): its name now */
+      static const char *want; static int asked;
+      if (!asked) { want = getenv("QRX_EC64_PROF_OFFCPU"); asked = 1; }
+      if (want && !prof_offcpu_task && task && task + 32 <= c->ram_size && (name = be64(c->ram + task + 24)) &&
+          name < c->ram_size) {
+          size_t n = strlen(want);
+          if (name + n + 1 <= c->ram_size && !memcmp(c->ram + name, want, n) && !c->ram[name + n])
+              prof_offcpu_task = task;
+      } }
     for (unsigned i = 0; i < prof_ntasks; i++)
         if (prof_task_ptr[i] == task) return i;
     if (prof_ntasks >= PROF_TASKS || !names) return 0xFFFF;
@@ -535,6 +544,17 @@ int main(int argc, char **argv)
         code = r.st == QEC64_HALTED ? (long long)ender->exit_code : -1;
         fflush(stdout);
         fprintf(stderr, "\n[EC64] end: status %d on core %u, value %#llx, %.2f s\n", r.st, r.who, code, t1 - t0);
+        {   /* QRX_EC64_DUMP_AT_END=ADDR:LEN:FILE (hex address and length): guest memory after the run,
+             * e.g. the stack of a task that crashed (its SP from the Software Failure's register dump) */
+            const char *e = getenv("QRX_EC64_DUMP_AT_END");
+            unsigned long long a, n;
+            char path[512];
+            if (e && sscanf(e, "%llx:%llx:%511s", &a, &n, path) == 3 && a < board->ram_size &&
+                n <= board->ram_size - a) {
+                FILE *f = fopen(path, "wb");
+                if (f) { fwrite(board->ram + a, 1, (size_t)n, f); fclose(f); }
+            }
+        }
         qrx_gl3_report();   /* [QRX-GL3] streams=... calls=...: what programs drew on the host's OpenGL 3.3 */
         qrx_ec64_x86door_report();   /* [EC64-X86] runs=... x86=...: Windows code the host ran */
         qrx_ec64_ppcdoor_report();   /* [EC64-PPC] runs=... ppc=...: PowerPC code the host ran */

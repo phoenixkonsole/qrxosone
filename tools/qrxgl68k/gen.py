@@ -75,7 +75,7 @@ SYNC = {'glDrawArrays', 'glArrayElement', 'glMultiDrawArrays'}
 EXCLUDE = re.compile(r'VertexArray|ElementArray|BufferRange|BufferBase|Instanced|AttribDivisor|TextureRangeAPPLE'
                      r'|ObjectPurgeable|BaseVertex|BufferParameteriAPPLE|FlushMappedBufferRange|^glMultiDrawElements')
 # Functions the guest library implements itself (qgl.c); they still get an id for its requests.
-GUEST_CUSTOM = {'glGetString', 'glShaderSource', 'glShaderSourceARB', 'glMapBuffer', 'glMapBufferARB', 'glGetPointerv',
+GUEST_CUSTOM = {'glGetString', 'glGetStringi', 'glShaderSource', 'glShaderSourceARB', 'glMapBuffer', 'glMapBufferARB', 'glGetPointerv',
                 'glGetBufferPointerv', 'glGetBufferPointervARB', 'glGetVertexAttribPointerv', 'glGetVertexAttribPointervARB',
                 'glUnmapBuffer', 'glUnmapBufferARB'}
 # Pointer parameters by hand: 'in:N' inline N elements, 'out:N' written back after the call, 'raw' the engine

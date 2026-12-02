@@ -99,21 +99,30 @@ static void mesa_ret_f(qrx_mos_t *m, double d)
  * is copied into guest memory once; anything else (a mapped buffer) is not reachable */
 static uint32_t mesa_ret_ptr(qrx_mos_t *m, unsigned slot, const void *p)
 {
-    static struct { const void *host; uint32_t guest; } kept[64];
+    /* the strings copied into PowerPC memory, kept by their pointer (GL promises it stays valid):
+     * as many as there are (64 at most cut glGetStringi(GL_EXTENSIONS) off at the 64th of 310) */
+    static struct { const void *host; uint32_t guest; } *kept;
+    static unsigned nkept, cap;
     unsigned i;
     (void)slot;
     if (!p)
         return 0;
     if ((const uint8_t *)p >= m->mem && (const uint8_t *)p < m->mem + m->mem_size)
         return (uint32_t)((const uint8_t *)p - m->mem);
-    for (i = 0; i < 64 && kept[i].host; i++)
+    for (i = 0; i < nkept; i++)
         if (kept[i].host == p)
             return kept[i].guest;
-    if (i == 64)
-        return 0;
-    kept[i].host = p;
-    kept[i].guest = qrx_mos_perm_str(m, (const char *)p);
-    return kept[i].guest;
+    if (nkept == cap) {
+        unsigned ncap = cap ? cap * 2u : 256u;
+        void *n = realloc(kept, ncap * sizeof(*kept));
+        if (!n)
+            return qrx_mos_perm_str(m, (const char *)p);
+        kept = n;
+        cap = ncap;
+    }
+    kept[nkept].host = p;
+    kept[nkept].guest = qrx_mos_perm_str(m, (const char *)p);
+    return kept[nkept++].guest;
 }
 
 #include "os4gen/qrx_os4_mesa_gen.h"
@@ -329,6 +338,25 @@ uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot)
         unsigned ctx;
         (void)d;
         (void)tags;
+        {   /* what the program asks for (mesa_defs.h: MESA_TAG_BASE = TAG_USER + 0x4d5300): the GL door
+             * gives an OpenGL 2.1 compatibility context (GLES 2.0 programs run on it too); a GLES 3.x or
+             * desktop 3.x/core request is refused, as the SDK says, instead of handing out a context that
+             * lacks what was asked for (DeckCraft's wgpu asked for GLES 3.1 and failed later) */
+            uint32_t t, api = 1, profile = 1, major = 2, minor = 0;
+            for (t = tags; t && qrx_mos_valid(m, t, 8) && qrx_mos_rd32(m, t); t += 8) {
+                uint32_t tag = qrx_mos_rd32(m, t), v = qrx_mos_rd32(m, t + 4);
+                if (tag == 0x804d5301u) api = v;
+                else if (tag == 0x804d5302u) profile = v;
+                else if (tag == 0x804d5303u) major = v;
+                else if (tag == 0x804d5304u) minor = v;
+            }
+            if (major >= 3 || profile == 2 /* MESA_PROFILE_CORE */ || (api == 2 && major == 2 && minor > 1)) {
+                qrx_mos_log(m, "mesa: a %s %u.%u%s context is asked for; the GL door has OpenGL 2.1 "
+                            "(GLES 2.0): MESA_STATUS_UNSUPPORTED", api == 2 ? "OpenGL" : "GLES", major, minor,
+                            profile == 2 ? " core" : "");
+                return 5;                                    /* MESA_STATUS_UNSUPPORTED */
+            }
+        }
         for (c = 0; c < MAX_CTX && ctxs[c]; c++)
             ;
         if (c == MAX_CTX)
@@ -339,8 +367,12 @@ uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot)
         ctxs[c] = ctx;
         if (out)
             qrx_mos_wr32(m, out, (uint32_t)c + 1u);
-        if (m->trace || qrx_mos_env_on("QRX_OS4_MESADEBUG"))
-            qrx_mos_log(m, "mesa: context %d (host %u)", c + 1, ctx);
+        if (m->trace || qrx_mos_env_on("QRX_OS4_MESADEBUG")) {
+            uint32_t t;
+            qrx_mos_log(m, "mesa: context %d (host %u), drawable %u", c + 1, ctx, d);
+            for (t = tags; t && qrx_mos_valid(m, t, 8) && qrx_mos_rd32(m, t); t += 8)
+                qrx_mos_log(m, "mesa:   tag %08x = %08x", qrx_mos_rd32(m, t), qrx_mos_rd32(m, t + 4));
+        }
         return 0;
     }
     case 7: { /* MesaDestroyContext */
@@ -357,11 +389,18 @@ uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot)
     }
     case 8: { /* MesaMakeCurrent(context, draw, read) */
         uint32_t c = mesa_i(m, &a) - 1u, d = mesa_i(m, &a) - 1u;
-        if (c >= MAX_CTX || !ctxs[c] || d >= MAX_DRAW || !draws[d].gwin)
+        if (c >= MAX_CTX || !ctxs[c] || d >= MAX_DRAW || !draws[d].gwin) {
+            if (m->trace || qrx_mos_env_on("QRX_OS4_MESADEBUG"))
+                qrx_mos_log(m, "mesa: MakeCurrent(%u, %u): no such context or drawable", c + 1, d + 1);
             return 1;
+        }
         inner_size(m, (int)d, &draws[d].w, &draws[d].h);
-        if (!qgl_make_current(ctxs[c], draws[d].w, draws[d].h))
+        if (!qgl_make_current(ctxs[c], draws[d].w, draws[d].h)) {
+            qrx_mos_log(m, "mesa: MakeCurrent(%u, %u) failed on the door", c + 1, d + 1);
             return 10;                                       /* MAKE_CURRENT_FAILED */
+        }
+        if (m->trace || qrx_mos_env_on("QRX_OS4_MESADEBUG"))
+            qrx_mos_log(m, "mesa: context %u current on drawable %u, %dx%d", c + 1, d + 1, draws[d].w, draws[d].h);
         cur_ctx = (int)c;
         cur_draw = (int)d;
         return 0;
@@ -384,6 +423,26 @@ uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot)
     }
     if (uniform_cached(m, slot, &r))
         return r;
+    {   /* QRX_OS4_MESADEBUG: the state queries and what they answered */
+        static int dbg = -1;
+        uint32_t a0 = m->ppc.cpu.gpr[4], a1 = m->ppc.cpu.gpr[5], a2 = m->ppc.cpu.gpr[6];
+        if (dbg < 0)
+            dbg = qrx_mos_env_on("QRX_OS4_MESADEBUG");
+        if (dbg && slot < QRX_OS4_MESA_NSLOTS && (!strcmp(qrx_os4_mesa_names[slot], "glGetString") ||
+                                                  !strcmp(qrx_os4_mesa_names[slot], "glGetStringi") ||
+                                                  !strcmp(qrx_os4_mesa_names[slot], "glGetIntegerv"))) {
+            int done = qrx_os4_mesa_gl(m, slot, &a, &r);
+            static unsigned shown;
+            if (shown++ < 200)
+                qrx_mos_log(m, "mesa: %s(%x, %x) -> %08x%s", qrx_os4_mesa_names[slot], a0, a1, r,
+                            !strcmp(qrx_os4_mesa_names[slot], "glGetIntegerv") && qrx_mos_valid(m, a1, 4) ? " (value)" : "");
+            if (!strcmp(qrx_os4_mesa_names[slot], "glGetIntegerv") && qrx_mos_valid(m, a1, 4) && shown < 200)
+                qrx_mos_log(m, "mesa:   = %d", (int32_t)qrx_mos_rd32(m, a1));
+            (void)a2;
+            if (done)
+                return r;
+        }
+    }
     if (qrx_os4_mesa_gl(m, slot, &a, &r))
         return r;
     if (slot < QRX_OS4_MESA_NSLOTS && !(unknown[slot / 32] & (1UL << (slot % 32)))) {
