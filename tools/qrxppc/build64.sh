@@ -29,7 +29,7 @@ PPC_SRCS="qrx_ppc.c qrx_ppc_fpu.c qrx_ppc_jit.c"
 PEF_SRCS="qrx_pef.c qrx_macapp.c"
 MM_SRCS="qrx_toolbox.c qrx_mix.c"
 APP_SRCS="qrx_apprun.c qrx_appstub.c"
-MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx_mos_mui.c qrx_mos_native.c qrx_mos_stubs.c qrx_mos_socket.c qrx_mos_ahi.c qrx_ppc_jit64.cpp qrx_ppc_door.c qrx_ppc_a64.c"
+MOS_SRCS="qrx_mos.c qrx_mos_exec.c qrx_mos_dos.c qrx_mos_libs.c qrx_mos_gui.c qrx_mos_mui.c qrx_mos_native.c qrx_mos_stubs.c qrx_mos_socket.c qrx_mos_ahi.c qrx_mos_math.c qrx_ppc_jit64.cpp qrx_ppc_door.c qrx_ppc_a64.c"
 
 MUSASHI="$BASE/../../upstream/armithlon/2.6/engine/third_party/Musashi"
 GEN_DIR=${MUSASHI_GEN:-$OUT_DIR/m68kgen}

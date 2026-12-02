@@ -431,6 +431,10 @@ extern const qrx_mos_libdef_t qrx_mos_openurl_lib;
 extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
 extern const qrx_mos_libdef_t qrx_mos_layers_lib;
 extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;
+extern const qrx_mos_libdef_t qrx_mos_mathieeedoubbas_lib;   /* qrx_mos_math.c */
+extern const qrx_mos_libdef_t qrx_mos_mathieeedoubtrans_lib;
+extern const qrx_mos_libdef_t qrx_mos_mathieeesingbas_lib;
+extern const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 
 
