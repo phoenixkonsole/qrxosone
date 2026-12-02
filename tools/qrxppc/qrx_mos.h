@@ -439,6 +439,7 @@ extern const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
+extern const qrx_mos_libdef_t qrx_mos_console_dev;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 
 
