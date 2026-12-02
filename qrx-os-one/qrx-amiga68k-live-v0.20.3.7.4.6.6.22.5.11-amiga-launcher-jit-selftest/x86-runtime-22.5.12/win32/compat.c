@@ -68,6 +68,10 @@ FN(c_IsProcessorFeaturePresent) {
 }
 FN(c_invalid) { (void)a; w->last_error = 120; return 0xFFFFFFFFu; }   /* INVALID_HANDLE_VALUE, not supported */
 FN(c_cm_nodev) { UNUSED; return 0x0Du; }                               /* CR_NO_SUCH_DEVNODE */
+/* EnumPorts (name, level, buffer, size, needed, returned): no printer ports, and nothing needed.
+   The InstallShield 5 engine imports it from WINSPOOL.DRV. */
+FN(c_EnumPortsA) { (void)w; if (a[4]) WR32(a[4], 0); if (a[5]) WR32(a[5], 0); return 1; }
+FN(c_EnumPrintersA) { (void)w; if (a[5]) WR32(a[5], 0); if (a[6]) WR32(a[6], 0); return 1; }   /* (flags, name, level, buf, size, needed, returned) */
 /* GetDiskFreeSpaceEx (dir, avail, total, free): 64-bit byte counts, 1.5 of 2 GB free */
 FN(c_GetDiskFreeSpaceExA) {
     UNUSED;
@@ -1914,6 +1918,17 @@ FN(c_EnumFontFamiliesA) {
     return r;
 }
 
+/* EnumFontFamiliesEx (hdc, LOGFONT *, callback, lparam, flags): the family the LOGFONT names
+   (or Arial for an empty name), as above; the callback gets ENUMLOGFONTEX and NEWTEXTMETRICEX,
+   whose heads are LOGFONT and TEXTMETRIC. InstallShield's dialogs look for their font so. */
+FN(c_EnumFontFamiliesExA) {
+    uint32_t b[4];
+    char face[32] = "";
+    if (a[1]) rd_str(w, a[1] + 28, face, sizeof(face));
+    b[0] = a[0]; b[1] = face[0] ? a[1] + 28 : 0; b[2] = a[2]; b[3] = a[3];
+    return c_EnumFontFamiliesA(w, b);
+}
+
 /* ================================================================ BSTR and VARIANT */
 /* A BSTR is UTF-16 with its length in bytes in the dword before it. */
 static uint32_t bstr_new(qwin *w, uint32_t from, uint32_t chars)
@@ -2359,6 +2374,26 @@ FN(c_LZSeek) {
     g_lz[i].pos = (uint32_t)p;
     return g_lz[i].pos;
 }
+/* LZCopy (source, dest): the source (an LZ handle or a file, then taken in as LZInit does)
+   unpacked into the open file dest; the bytes written. InstallShield's web packages unpack their
+   setup with it. */
+FN(c_LZCopy) {
+    const qhle *wr = qw_find_hle("kernel32", "_lwrite");
+    uint32_t src = a[0] - LZ_BASE < LZ_MAX ? a[0] : lz_take(w, a[0]), i = src - LZ_BASE, done = 0, b[16], buf;
+    if (i >= LZ_MAX || !g_lz[i].data || !wr) return (uint32_t)-3;          /* LZERROR_READ */
+    buf = qw_alloc(w, 0x10000u);
+    if (!buf) return (uint32_t)-5;                                         /* LZERROR_GLOBALLOC */
+    while (done < g_lz[i].size) {
+        uint32_t n = g_lz[i].size - done > 0x10000u ? 0x10000u : g_lz[i].size - done;
+        x86_write_mem(C, buf, g_lz[i].data + done, n);
+        memset(b, 0, sizeof(b)); b[0] = a[1]; b[1] = buf; b[2] = n;
+        if (wr->fn(w, b) != n) { qw_free(w, buf); return (uint32_t)-4; }   /* LZERROR_WRITE */
+        done += n;
+    }
+    qw_free(w, buf);
+    if (src != a[0]) { free(g_lz[i].data); g_lz[i].data = NULL; }         /* taken in only for this copy */
+    return done;
+}
 FN(c_LZClose) {
     uint32_t i = a[0] - LZ_BASE;
     (void)w;
@@ -2621,7 +2656,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "SysStringLen", 1, ole_SysStringLen }, { "oleaut32", "#7", 1, ole_SysStringLen }, { "oleaut32", "VariantInit", 1, ole_VariantInit }, { "oleaut32", "#8", 1, ole_VariantInit },
     { "oleaut32", "VariantClear", 1, ole_VariantClear }, { "oleaut32", "#9", 1, ole_VariantClear }, { "oleaut32", "VariantCopy", 2, ole_VariantCopy }, { "oleaut32", "#10", 2, ole_VariantCopy },
     { "oleaut32", "VariantCopyInd", 2, ole_VariantCopy }, { "oleaut32", "VariantChangeTypeEx", 5, ole_VariantChangeType }, { "oleaut32", "VariantChangeType", 4, ole_VariantChangeType },
-    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "OpenProcessToken", 3, c_nosec }, { "advapi32", "LookupPrivilegeValueA", 3, c_nosec }, { "advapi32", "AdjustTokenPrivileges", 6, c_nosec },
+    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "OpenProcessToken", 3, c_nosec }, { "advapi32", "LookupPrivilegeValueA", 3, c_nosec }, { "advapi32", "AdjustTokenPrivileges", 6, c_nosec },
     { "advapi32", "OpenThreadToken", 4, c_nosec }, { "advapi32", "GetTokenInformation", 5, c_nosec }, { "advapi32", "AllocateAndInitializeSid", 11, c_nosec },
     { "advapi32", "FreeSid", 1, c_ok0 }, { "advapi32", "EqualSid", 2, c_nosec }, { "advapi32", "IsValidSid", 1, c_nosec }, { "advapi32", "GetLengthSid", 1, c_nosec },
     /* No service control manager, as on Windows 9x: 3DMark2001's system information then
@@ -2629,6 +2664,8 @@ const qhle qw_compat[] = {
     { "advapi32", "OpenSCManagerA", 3, c_nosec }, { "advapi32", "OpenSCManagerW", 3, c_nosec }, { "advapi32", "OpenServiceA", 3, c_nosec },
     { "advapi32", "OpenServiceW", 3, c_nosec }, { "advapi32", "CreateServiceA", 13, c_nosec }, { "advapi32", "StartServiceA", 3, c_nosec },
     { "advapi32", "ControlService", 3, c_nosec }, { "advapi32", "DeleteService", 1, c_nosec }, { "advapi32", "CloseServiceHandle", 1, c_ok1 },
+    { "winspool", "EnumPortsA", 6, c_EnumPortsA }, { "winspool", "EnumPrintersA", 7, c_EnumPrintersA }, { "winspool", "OpenPrinterA", 3, c_nosec },
+    { "winspool", "ClosePrinter", 1, c_ok1 },
     { "cfgmgr32", "CM_Locate_DevNodeA", 3, c_cm_nodev }, { "cfgmgr32", "CM_Get_First_Log_Conf", 3, c_cm_nodev }, { "cfgmgr32", "CM_Get_Next_Res_Des", 5, c_cm_nodev },
     { "cfgmgr32", "CM_Get_Res_Des_Data", 4, c_cm_nodev }, { "cfgmgr32", "CM_Get_Res_Des_Data_Size", 3, c_cm_nodev }, { "cfgmgr32", "CM_Free_Log_Conf_Handle", 1, c_ok0 },
     { "setupapi", "SetupDiGetClassDevsA", 4, c_invalid }, { "setupapi", "SetupDiEnumDeviceInterfaces", 5, c_nosec },
@@ -2643,7 +2680,7 @@ const qhle qw_compat[] = {
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
     { "user32", "SetMessageQueue", 1, c_ok1 }, { "user32", "GetKeyboardLayoutList", 2, c_GetKeyboardLayoutList },
     { "kernel32", "OpenMutexA", 3, c_OpenEventA },
     { "kernel32", "OpenEventA", 3, c_OpenEventA }, { "msacm32", "acmFormatSuggest", 5, c_acmNoDriver },
