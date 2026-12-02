@@ -1449,7 +1449,8 @@ void qrx_mos_sem_released(qrx_mos_t *m, uint32_t sem)
 
 int qrx_mos_can_block(qrx_mos_t *m)
 {
-    return m->depth == 0 && m->ntasks > 1;
+    /* AmigaOS 4 programs (QRXOS4, ext_magic) run their own code at depth 1 */
+    return (m->depth == 0 || (m->ext_magic && m->depth == 1)) && m->ntasks > 1;
 }
 
 static void free_task(qrx_mos_t *m, int i)
@@ -2006,7 +2007,9 @@ static int exec_loop(qrx_mos_t *m)
             if (pc >= QRX_MOS_MAGIC_SVC) {
                 uint32_t svc = pc - QRX_MOS_MAGIC_SVC;
                 if (svc == QRX_MOS_SVC_EXIT) {
-                    if (m->depth == 0 && (m->cur != 0 || (m->keep_tasks && m->ntasks > 1))) {
+                    if ((m->depth == 0 && (m->cur != 0 || (m->keep_tasks && m->ntasks > 1))) ||
+                        (m->ext_magic && m->depth == 1 && m->cur != 0)) {
+                        /* (QRXOS4: the program's main code runs at depth 1, its processes there too) */
                         /* a task returned; with keep_tasks the main program too, while
                          * processes it started run on (AmigaOS 4: a starter that exits) */
                         if (m->cur == 0) {
