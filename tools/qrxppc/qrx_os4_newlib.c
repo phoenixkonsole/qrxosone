@@ -788,6 +788,12 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         qrx_mos_wr32(m, sb + 48, (uint32_t)((st.st_size + 511) / 512));
         return 0;
     }
+    if (IS("strlwr") || IS("strupr")) {
+        uint32_t p = R(0), i;
+        for (i = 0; p && qrx_mos_valid(m, p + i, 1) && m->mem[p + i]; i++)
+            m->mem[p + i] = (uint8_t)(IS("strlwr") ? tolower(m->mem[p + i]) : toupper(m->mem[p + i]));
+        return p;
+    }
     if (IS("clock_gettime")) {
         /* (clock, timespec): CLOCK_REALTIME 0, CLOCK_MONOTONIC 1; two 32-bit words */
         struct timespec ts;
