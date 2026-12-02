@@ -2123,6 +2123,7 @@ FN(c_FindFirstFileA) {
     {
         uint32_t r = call_api(w, "files-next", "FindFirstFileA", a);
         if (w->verbose && r == 0xFFFFFFFFu) qw_log(w, "FindFirstFile(%s): nothing found", p);
+        else if (w->verbose > 1) qw_log(w, "FindFirstFile(%s)", p);
         return r;
     }
 }
@@ -2484,7 +2485,7 @@ const qhle qw_compat[] = {
     /* gdi32 */
     G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
     G("SetWindowOrgEx", c_ok1, 4), G("SetViewportOrgEx", c_ok1, 4), G("GetBkMode", c_ok1, 1), G("ResizePalette", c_ok1, 2), G("AnimatePalette", qw_gdi_AnimatePalette, 4),
-    G("GetNearestPaletteIndex", c_ok0, 2), G("CreateRectRgnIndirect", c_ok1, 1), G("CreateHalftonePalette", c_ok1, 1), G("AddFontResourceA", c_ok1, 1),
+    G("GetNearestPaletteIndex", c_ok0, 2), G("CreateHalftonePalette", c_ok1, 1), G("AddFontResourceA", c_ok1, 1),
     G("RemoveFontResourceA", c_ok1, 1), G("GetRegionData", c_ok0, 3),
     /* winmm */
     WM("timeGetDevCaps", c_timeGetDevCaps, 2), WM("timeSetEvent", c_timeSetEvent, 5), WM("timeKillEvent", c_timeKillEvent, 1),

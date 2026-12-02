@@ -74,7 +74,7 @@ typedef struct dxobj {
     uint8_t prevbtn[3];
     uint32_t kq_read;                /* keyboard: the next entry of g_kq this device reports */
 } dxobj;
-#define DX_MAX 1024
+#define DX_MAX 4096                   /* 3DMark 99 keeps well over 1000 surfaces (mipmap levels) */
 #define QRX_PAD_GUID1 0x51525831u            /* Data1 of the QRX gamepad's instance GUID ("QRX1") */
 int qw_dd_mode_bpp;                 /* the mode the program last set: GDI answers for it too */
 static dxobj g_o[DX_MAX];
@@ -613,6 +613,7 @@ FN(dd_GetCaps) {
             WR32(p + 4, RD32(p + 4) | 0x1u);                         /* DDCAPS_3D */
             if (sz > 56) WR32(p + 56, 0x400u | 0x100u);              /* dwZBufferBitDepths: 16, 32 */
             if (sz >= 136) WR32(p + 132, 0x1000u | 0x2000u | 0x4000u | 0x20000u);   /* ddsCaps: TEXTURE 3DDEVICE VIDEOMEMORY ZBUFFER */
+            if (sz >= 380) WR32(p + 364, 0x1000u | 0x2000u | 0x4000u | 0x20000u);   /* DX6's ddsCaps (DDSCAPS2) at the end */
         }
     }
     return DD_OK;
@@ -1664,12 +1665,17 @@ static void enum_tex(qwin *w, uint32_t cb, uint32_t ctx, int as_desc)
 FN(lg_EnumTextureFormatsDesc) { enum_tex(w, a[1], a[2], 1); return DD_OK; }
 FN(lg_EnumTextureFormatsPF) { enum_tex(w, a[1], a[2], 0); return DD_OK; }
 FN(lg_EnumZBufferFormats) {               /* (this, clsid, cb, ctx) */
-    uint32_t p = qw_alloc(w, 32), i, args[2];
+    /* 16, 24 and 32 bits, as the device's Z depths say: a program can look up each one */
+    static const uint32_t z[3][2] = { {16, 0xFFFF}, {24, 0xFFFFFF}, {32, 0xFFFFFFFFu} };
+    uint32_t p = qw_alloc(w, 32 * 3), i, k, args[2];
     int ok;
-    for (i = 0; i < 32; i += 4) WR32(p + i, 0);
-    WR32(p, 32); WR32(p + 4, 0x400); WR32(p + 12, 16); WR32(p + 20, 0xFFFF);
-    args[0] = p; args[1] = a[3];
-    x86_call(C, a[2], 2, args, &ok);
+    for (k = 0; k < 3; k++) {
+        uint32_t q = p + k * 32;
+        for (i = 0; i < 32; i += 4) WR32(q + i, 0);
+        WR32(q, 32); WR32(q + 4, 0x400); WR32(q + 12, z[k][0]); WR32(q + 20, z[k][1]);
+        args[0] = q; args[1] = a[3];
+        if (!x86_call(C, a[2], 2, args, &ok) || !ok) break;
+    }
     return DD_OK;
 }
 FN(lg_FindDevice) {                       /* (this, search, result) */

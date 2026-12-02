@@ -179,12 +179,14 @@ static qwnd *alloc_wnd(qwin *w)
     return NULL;
 }
 
+static uint32_t g_zseq;
 static void show_top(qwin *w, qwnd *x)
 {
     if (x->style & WS_CHILD) return;
     if (!x->be && w->be->create) w->be->create(w, x);
     if (!w->main_wnd) w->main_wnd = x->h;
     w->active = x->h;
+    x->zseq = ++g_zseq;
 }
 
 #define QW_MAXCBT 4
@@ -519,6 +521,8 @@ static uint32_t button_proc(qwin *w, uint32_t *a)
 }
 
 static uint32_t u_LoadBitmapW(qwin *w, uint32_t *a);
+FN(h_ToolbarProc);
+FN(h_StatusProc);
 static uint32_t static_proc(qwin *w, uint32_t *a)
 {
     qwnd *x = W(w, a[0]);
@@ -1567,6 +1571,7 @@ static void activate_top(qwin *w, uint32_t h)
     old = w->active;
     if (old != x->h && W(w, old)) win_send(w, old, WM_ACTIVATE, 0, x->h);
     w->active = x->h;
+    x->zseq = ++g_zseq;
     if (!x->app_activated) {
         x->app_activated = 1;
         win_send(w, x->h, 0x001C /* WM_ACTIVATEAPP */, 1, 0);
@@ -1782,6 +1787,46 @@ static void put_text_surf(qsurf *s, int x, int y, const wchar16 *t, uint32_t col
     gdi_text(&d, x, y, t, wlen16(t), col);
 }
 
+/* one top-level window, frame, caption and menu bar included, into the snapshot */
+static void snap_window(qwin *w, qsurf *dk, qwnd *t, int W0, int H0)
+{
+    int x, y;
+    qsurf desk = *dk;
+    int fx, fy, fw, fh;
+    if (!t->surf.pix) return;
+    fx = t->x - t->nl; fy = t->y - t->nt; fw = t->cw + t->nl + t->nr; fh = t->ch + t->nt + t->nb;
+    for (y = fy; y < fy + fh && y < H0; y++) for (x = fx; x < fx + fw && x < W0; x++)
+        if (x >= 0 && y >= 0 && x < W0 && y < H0) {
+            uint32_t c = 0xD4D0C8;
+            if (x == fx || y == fy) c = 0xFFFFFF;
+            if (x == fx + fw - 1 || y == fy + fh - 1) c = 0x404040;
+            desk.pix[y * W0 + x] = c;
+        }
+    if ((t->style & WS_CAPTION) == WS_CAPTION) {
+        int cy0 = fy + w->frame_w, cy1 = cy0 + w->caption_h - 1;
+        uint32_t col = (w->active == t->h) ? 0x0A246A : 0x808080;
+        for (y = cy0; y < cy1 && y < H0; y++) for (x = fx + w->frame_w; x < fx + fw - w->frame_w && x < W0; x++) if (x >= 0 && y >= 0 && x < W0 && y < H0) desk.pix[y * W0 + x] = col;
+        put_text_surf(&desk, fx + w->frame_w + 4, cy0 + 2, t->text, 0xFFFFFF, fx + fw - w->frame_w, w);
+    }
+    if (user_menubar_height(w, t)) {
+        qsurf mb;
+        int mh = user_menubar_height(w, t);
+        memset(&mb, 0, sizeof(mb));
+        surf_resize(&mb, t->cw, mh);
+        if (mb.pix) user_render_menubar(w, t, &mb);
+        if (mb.pix)
+        for (y = 0; y < mh; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
+            int dx = t->x + x, dy = t->y - mh + y;
+            if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0) desk.pix[dy * W0 + dx] = mb.pix[y * t->cw + x];
+        }
+        free(mb.pix);
+    }
+    for (y = 0; y < t->ch && t->y + y < H0; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
+        int dx = t->x + x, dy = t->y + y;
+        if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0 && x < t->surf.w && y < t->surf.h) desk.pix[dy * W0 + dx] = t->surf.pix[y * t->surf.w + x];
+    }
+}
+
 int user_snapshot(qwin *w, const char *path)
 {
     int i, W0 = 640, H0 = 480, x, y;
@@ -1800,41 +1845,20 @@ int user_snapshot(qwin *w, const char *path)
     surf_resize(&desk, W0, H0);
     if (!desk.pix) return 0;
     for (i = 0; i < W0 * H0; i++) desk.pix[i] = 0x3A6EA5;
-    for (i = 1; i < QW_MAXWND; i++) {
-        qwnd *t = &w->wnd[i];
-        int fx, fy, fw, fh;
-        if (!t->used || t->destroyed || (t->style & WS_CHILD) || !t->visible || !t->surf.pix) continue;
-        fx = t->x - t->nl; fy = t->y - t->nt; fw = t->cw + t->nl + t->nr; fh = t->ch + t->nt + t->nb;
-        for (y = fy; y < fy + fh && y < H0; y++) for (x = fx; x < fx + fw && x < W0; x++)
-            if (x >= 0 && y >= 0 && x < W0 && y < H0) {
-                uint32_t c = 0xD4D0C8;
-                if (x == fx || y == fy) c = 0xFFFFFF;
-                if (x == fx + fw - 1 || y == fy + fh - 1) c = 0x404040;
-                desk.pix[y * W0 + x] = c;
-            }
-        if ((t->style & WS_CAPTION) == WS_CAPTION) {
-            int cy0 = fy + w->frame_w, cy1 = cy0 + w->caption_h - 1;
-            uint32_t col = (w->active == t->h) ? 0x0A246A : 0x808080;
-            for (y = cy0; y < cy1 && y < H0; y++) for (x = fx + w->frame_w; x < fx + fw - w->frame_w && x < W0; x++) if (x >= 0 && y >= 0 && x < W0 && y < H0) desk.pix[y * W0 + x] = col;
-            put_text_surf(&desk, fx + w->frame_w + 4, cy0 + 2, t->text, 0xFFFFFF, fx + fw - w->frame_w, w);
+    /* back to front: by when each was shown or activated; an owned window stays above its owner */
+    {
+        static int ord[QW_MAXWND];
+        static uint32_t key[QW_MAXWND];
+        int n = 0, k, j;
+        for (i = 1; i < QW_MAXWND; i++) {
+            qwnd *t = &w->wnd[i], *o;
+            if (!t->used || t->destroyed || (t->style & WS_CHILD) || !t->visible) continue;
+            key[i] = t->zseq;
+            for (o = W(w, t->owner), k = 0; o && k < 8; o = W(w, o->owner), k++) if (o->zseq >= key[i]) key[i] = o->zseq + 1;
+            ord[n++] = i;
         }
-        if (user_menubar_height(w, t)) {
-            qsurf mb;
-            int mh = user_menubar_height(w, t);
-            memset(&mb, 0, sizeof(mb));
-            surf_resize(&mb, t->cw, mh);
-            if (mb.pix) user_render_menubar(w, t, &mb);
-            if (mb.pix)
-            for (y = 0; y < mh; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
-                int dx = t->x + x, dy = t->y - mh + y;
-                if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0) desk.pix[dy * W0 + dx] = mb.pix[y * t->cw + x];
-            }
-            free(mb.pix);
-        }
-        for (y = 0; y < t->ch && t->y + y < H0; y++) for (x = 0; x < t->cw && t->x + x < W0; x++) {
-            int dx = t->x + x, dy = t->y + y;
-            if (dx >= 0 && dy >= 0 && dx < W0 && dy < H0 && x < t->surf.w && y < t->surf.h) desk.pix[dy * W0 + dx] = t->surf.pix[y * t->surf.w + x];
-        }
+        for (k = 1; k < n; k++) { int v = ord[k]; for (j = k; j > 0 && (key[ord[j - 1]] > key[v] || (key[ord[j - 1]] == key[v] && ord[j - 1] > v)); j--) ord[j] = ord[j - 1]; ord[j] = v; }
+        for (k = 0; k < n; k++) snap_window(w, &desk, &w->wnd[ord[k]], W0, H0);
     }
     f = fopen(path, "wb");
     if (!f) { free(desk.pix); return 0; }
@@ -2206,7 +2230,16 @@ FN(u_ShowWindow) {
     else {
         x->style &= ~WS_VISIBLE;
         if (x->style & WS_CHILD) { qwnd *p = W(w, x->parent); if (p) win_invalidate(w, p, 1); }
-        else if (x->be && w->be->destroy) { w->be->destroy(w, x); x->be = NULL; }
+        else {
+            int i;
+            if (x->be && w->be->destroy) { w->be->destroy(w, x); x->be = NULL; }
+            /* what it covered shows again: the other top-level windows paint anew
+               (Final Reality hides its main dialog over the results window) */
+            if (was) for (i = 0; i < QW_MAXWND; i++) {
+                qwnd *o = &w->wnd[i];
+                if (o->used && !o->destroyed && o != x && o->visible && !(o->style & WS_CHILD)) win_invalidate(w, o, 1);
+            }
+        }
     }
     if (was != x->visible) win_send(w, x->h, WM_SHOWWINDOW, (uint32_t)x->visible, 0);
     /* Showing a top-level window activates it, except SW_SHOWMINNOACTIVE, SW_SHOWNA and
@@ -3706,7 +3739,7 @@ const qhle qw_user32[] = {
     U("DrawMenuBar", u_DrawMenuBar, 1), U("TrackPopupMenu", u_TrackPopupMenu, 7), U("TrackPopupMenuEx", u_TrackPopupMenu, 6),
     U("GetSystemMenu", u_GetSystemMenu, 2), U("SetWindowContextHelpId", u_one, 2), U("WinHelpW", u_one, 4),
     U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
-    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_EditProc", h_EditProc, 4),
+    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_EditProc", h_EditProc, 4),
     U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
     U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4), U("qrx_DispDibProc", h_DispDibProc, 4),
     { NULL, NULL, 0, NULL }
@@ -3733,6 +3766,124 @@ static void dbg_brk_hook(x86cpu *c)
            x86_rd32(c, c->r[4]), x86_rd32(c, c->r[4] + 4), x86_rd32(c, c->r[4] + 8), x86_rd32(c, c->r[4] + 12));
 }
 #endif
+/* comctl32's ToolbarWindow32, as far as MFC's CToolBar needs it: the buttons are kept and laid
+ * out in a row (their bitmaps are not drawn yet), clicks are not reported. */
+#define TBX_MAX 8
+#define TBX_BTN 64
+static struct { uint32_t h; int n, bw, bh; uint8_t b[TBX_BTN][20]; } g_tbx[TBX_MAX];
+static int tbx_find(uint32_t h, int make)
+{
+    int i;
+    for (i = 0; i < TBX_MAX; i++) if (g_tbx[i].h == h) return i;
+    if (!make) return -1;
+    for (i = 0; i < TBX_MAX; i++) if (!g_tbx[i].h) { memset(&g_tbx[i], 0, sizeof(g_tbx[i])); g_tbx[i].h = h; g_tbx[i].bw = 23; g_tbx[i].bh = 22; return i; }
+    return -1;
+}
+static int tbx_x(int t, int idx)
+{
+    int i, x = 0;
+    for (i = 0; i < idx && i < g_tbx[t].n; i++) x += (g_tbx[t].b[i][9] & 1) ? 8 : g_tbx[t].bw;   /* TBSTYLE_SEP */
+    return x;
+}
+FN(h_ToolbarProc) {
+    int t = tbx_find(a[0], a[1] == 0x0001 || a[1] == 0x0081), i, k;
+    qwnd *x = W(w, a[0]);
+    switch (a[1]) {
+    case 0x0002: if (t >= 0) g_tbx[t].h = 0; break;                     /* WM_DESTROY */
+    case 0x0014: {                                                    /* WM_ERASEBKGND */
+        qdc *d = DCP(w, a[2]);
+        if (d && x) gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));
+        return 1;
+    }
+    case 0x0400 + 30: return 0;                                       /* TB_BUTTONSTRUCTSIZE */
+    case 0x0400 + 31: if (t >= 0) { g_tbx[t].bw = (int)(a[3] & 0xFFFF); g_tbx[t].bh = (int)(a[3] >> 16); } return 1;   /* TB_SETBUTTONSIZE */
+    case 0x0400 + 32: return 1;                                       /* TB_SETBITMAPSIZE */
+    case 0x0400 + 58: return t >= 0 ? (uint32_t)(g_tbx[t].bw | (g_tbx[t].bh << 16)) : 0x00160017u;   /* TB_GETBUTTONSIZE */
+    case 0x0400 + 19: case 0x0400 + 46: return 0;                     /* TB_ADDBITMAP, TB_REPLACEBITMAP */
+    case 0x0400 + 20:                                                 /* TB_ADDBUTTONS(n, TBBUTTON *) */
+        if (t < 0) return 0;
+        for (i = 0; i < (int)a[2] && g_tbx[t].n < TBX_BTN; i++, g_tbx[t].n++)
+            for (k = 0; k < 20; k++) g_tbx[t].b[g_tbx[t].n][k] = (uint8_t)x86_rd8(C, a[3] + (uint32_t)(i * 20 + k));
+        return 1;
+    case 0x0400 + 21:                                                 /* TB_INSERTBUTTON(idx, TBBUTTON *) */
+        if (t < 0 || g_tbx[t].n >= TBX_BTN) return 0;
+        i = (int)a[2]; if (i < 0 || i > g_tbx[t].n) i = g_tbx[t].n;
+        memmove(g_tbx[t].b[i + 1], g_tbx[t].b[i], (size_t)(g_tbx[t].n - i) * 20);
+        for (k = 0; k < 20; k++) g_tbx[t].b[i][k] = (uint8_t)x86_rd8(C, a[3] + (uint32_t)k);
+        g_tbx[t].n++;
+        return 1;
+    case 0x0400 + 22:                                                 /* TB_DELETEBUTTON */
+        if (t < 0 || (int)a[2] >= g_tbx[t].n) return 0;
+        memmove(g_tbx[t].b[a[2]], g_tbx[t].b[a[2] + 1], (size_t)(g_tbx[t].n - (int)a[2] - 1) * 20);
+        g_tbx[t].n--;
+        return 1;
+    case 0x0400 + 23:                                                 /* TB_GETBUTTON */
+        if (t < 0 || (int)a[2] >= g_tbx[t].n) return 0;
+        for (k = 0; k < 20; k++) x86_wr8(C, a[3] + (uint32_t)k, g_tbx[t].b[a[2]][k]);
+        return 1;
+    case 0x0400 + 24: return t >= 0 ? (uint32_t)g_tbx[t].n : 0;       /* TB_BUTTONCOUNT */
+    case 0x0400 + 25:                                                 /* TB_COMMANDTOINDEX */
+        if (t >= 0) for (i = 0; i < g_tbx[t].n; i++) if ((uint32_t)(g_tbx[t].b[i][4] | g_tbx[t].b[i][5] << 8 | g_tbx[t].b[i][6] << 16 | (uint32_t)g_tbx[t].b[i][7] << 24) == a[2]) return (uint32_t)i;
+        return 0xFFFFFFFFu;
+    case 0x0400 + 29:                                                 /* TB_GETITEMRECT */
+        if (t < 0 || (int)a[2] >= g_tbx[t].n) return 0;
+        i = tbx_x(t, (int)a[2]);
+        WR32(a[3], (uint32_t)i); WR32(a[3] + 4, 0);
+        WR32(a[3] + 8, (uint32_t)(i + ((g_tbx[t].b[a[2]][9] & 1) ? 8 : g_tbx[t].bw))); WR32(a[3] + 12, (uint32_t)g_tbx[t].bh);
+        return 1;
+    case 0x0400 + 17:                                                 /* TB_SETSTATE(id, state) */
+        if (t >= 0) for (i = 0; i < g_tbx[t].n; i++) if ((uint32_t)(g_tbx[t].b[i][4] | g_tbx[t].b[i][5] << 8) == (a[2] & 0xFFFF)) g_tbx[t].b[i][8] = (uint8_t)a[3];
+        return 1;
+    case 0x0400 + 18:                                                 /* TB_GETSTATE */
+        if (t >= 0) for (i = 0; i < g_tbx[t].n; i++) if ((uint32_t)(g_tbx[t].b[i][4] | g_tbx[t].b[i][5] << 8) == (a[2] & 0xFFFF)) return g_tbx[t].b[i][8];
+        return 0xFFFFFFFFu;
+    case 0x0400 + 1: case 0x0400 + 2: case 0x0400 + 3: case 0x0400 + 4: case 0x0400 + 5: case 0x0400 + 6:   /* TB_ENABLEBUTTON ... TB_HIDEBUTTON */
+    case 0x0400 + 33: case 0x0400 + 39: case 0x0400 + 60: case 0x0400 + 64: case 0x0400 + 84:   /* AUTOSIZE, SETROWS, SETMAXTEXTROWS, SETBUTTONINFO, SETEXTENDEDSTYLE */
+        return 1;
+    case 0x0400 + 40: return 1;                                       /* TB_GETROWS */
+    case 0x0400 + 35: case 0x0400 + 36: return 0;                     /* TB_GETTOOLTIPS, TB_SETTOOLTIPS */
+    }
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
+
+/* comctl32's status bar, as far as MFC's CStatusBar needs it: parts and their widths are
+ * kept, the window draws as a plain face-coloured bar. */
+FN(h_StatusProc) {
+    static struct { uint32_t h; int n; int32_t right[16]; } sb[4];
+    int t = -1, i;
+    qwnd *x = W(w, a[0]);
+    for (i = 0; i < 4; i++) if (sb[i].h == a[0]) t = i;
+    if (t < 0 && (a[1] == 0x0001 || a[1] == 0x0081)) for (i = 0; i < 4; i++) if (!sb[i].h) { memset(&sb[i], 0, sizeof(sb[i])); sb[i].h = a[0]; t = i; break; }
+    switch (a[1]) {
+    case 0x0002: if (t >= 0) sb[t].h = 0; break;                       /* WM_DESTROY */
+    case 0x0014: {                                                    /* WM_ERASEBKGND */
+        qdc *d = DCP(w, a[2]);
+        if (d && x) gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));
+        return 1;
+    }
+    case 0x0400 + 4:                                                  /* SB_SETPARTS(n, int *) */
+        if (t < 0) return 0;
+        sb[t].n = (int)(a[2] > 16 ? 16 : a[2]);
+        for (i = 0; i < sb[t].n; i++) sb[t].right[i] = (int32_t)RD32(a[3] + (uint32_t)i * 4);
+        return 1;
+    case 0x0400 + 6:                                                  /* SB_GETPARTS(n, int *) */
+        if (t < 0) return 0;
+        for (i = 0; i < sb[t].n && i < (int)a[2]; i++) if (a[3]) WR32(a[3] + (uint32_t)i * 4, (uint32_t)sb[t].right[i]);
+        return (uint32_t)sb[t].n;
+    case 0x0400 + 7: WR32(a[3], 0); WR32(a[3] + 4, 2); WR32(a[3] + 8, 2); return 1;   /* SB_GETBORDERS */
+    case 0x0400 + 10: {                                               /* SB_GETRECT(part, RECT *) */
+        int32_t l = 0, r = x ? x->cw : 0;
+        if (t >= 0 && (int)a[2] < sb[t].n) { if (a[2]) l = sb[t].right[a[2] - 1] + 2; if (sb[t].right[a[2]] >= 0) r = sb[t].right[a[2]]; }
+        WR32(a[3], (uint32_t)l); WR32(a[3] + 4, 2); WR32(a[3] + 8, (uint32_t)r); WR32(a[3] + 12, x ? (uint32_t)x->ch : 20u);
+        return 1;
+    }
+    case 0x0400 + 1: case 0x0400 + 11: case 0x0400 + 8: case 0x0400 + 9: case 0x0400 + 15: case 0x0400 + 16:   /* SETTEXT A/W, SETMINHEIGHT, SIMPLE, SETTIPTEXT */
+        return 1;
+    case 0x0400 + 2: case 0x0400 + 3: case 0x0400 + 12: case 0x0400 + 13: return 0;   /* GETTEXT(LENGTH) A/W */
+    }
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
+
 void user_init(qwin *w)
 {
     static const struct { const char *name, *proc; int b; int extra; } bi[] = {
@@ -3742,6 +3893,8 @@ void user_init(qwin *w)
         { "msctls_progress32", "qrx_StaticProc", B_STATIC, 0 },          /* comctl32 progress bar: shown as an empty static for now */
         { "MDIClient", "qrx_MDIClientProc", B_NONE, 0 },                  /* MFC's CMDIFrameWnd (Monster Truck Madness, Hellbender) */
         { "DisplayDibWindow", "qrx_DispDibProc", B_NONE, 0 },             /* DISPDIB.DLL's full-screen window */
+        { "ToolbarWindow32", "qrx_ToolbarProc", B_NONE, 0 },              /* comctl32 toolbar (MFC's CToolBar) */
+        { "msctls_statusbar32", "qrx_StatusProc", B_NONE, 0 },            /* comctl32 status bar (MFC's CStatusBar) */
     };
     unsigned i;
     w->caption_h = 19; w->frame_w = 3; w->menu_bar_h = 19;

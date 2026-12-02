@@ -1239,6 +1239,25 @@ FN(u_FillRect) {
     }
     return 1;
 }
+/* Regions are single rectangles here: FillRgn fills it with the brush. */
+FN(g_FillRgn) {
+    qdc *d = DCP(w, a[0]);
+    qobj *r = O(w, a[1], GO_RGN);
+    int ok;
+    uint32_t col = brush_color(w, a[2], &ok);
+    if (!d || !r) return 0;
+    if (ok) {
+        qobj *bo = a[2] > 31 ? O(w, a[2], GO_BRUSH) : NULL;
+        if (is_pattern(bo)) fill_brush_abs(d, TX(d, r->x), TY(d, r->y), TX(d, r->w), TY(d, r->h), bo);
+        else gdi_fill(d, r->x, r->y, r->w, r->h, col);
+    }
+    return 1;
+}
+FN(g_CreateRectRgnIndirect) {
+    uint32_t b[4];
+    b[0] = RD32(a[0]); b[1] = RD32(a[0] + 4); b[2] = RD32(a[0] + 8); b[3] = RD32(a[0] + 12);
+    return g_CreateRectRgn(w, b);
+}
 FN(u_FrameRect) {
     qdc *d = DCP(w, a[0]);
     int r[4], ok;
@@ -1351,7 +1370,7 @@ const qhle qw_gdi32[] = {
     G("SetPixel", g_SetPixel, 4), G("SetPixelV", g_SetPixel, 4), G("GetPixel", g_GetPixel, 3),
     G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5),
     G("Polygon", g_Polygon, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4),
-    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4),
+    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
     G("SelectClipRgn", g_SelectClipRgn, 2), G("IntersectClipRect", g_IntersectClipRect, 5),
     G("CreatePatternBrush", g_CreatePatternBrush, 1), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
     G("CreatePalette", qw_gdi_CreatePalette, 1), G("SelectPalette", g_SelectPalette, 3), G("RealizePalette", qw_gdi_RealizePalette, 1),
