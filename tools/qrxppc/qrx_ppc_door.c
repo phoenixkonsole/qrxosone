@@ -18,6 +18,8 @@
 
 static int door_state;                          /* 0 not asked, 1 there, -1 not there */
 static uint32_t flush_gen;                      /* translations on the host are stale when it changes */
+static uint32_t inval[QRX_PPCD_MAXINVAL][2];    /* ranges of changed code, for the next call */
+static unsigned ninval;
 static uint8_t req[QRX_PPCD_SIZE] __attribute__((aligned(8)));
 
 /* The guest is big-endian: the block's words are plain stores. */
@@ -46,6 +48,11 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
     W(QRX_PPCD_FLOOR) = p->access ? p->access_floor : 0;
     W(QRX_PPCD_MAX) = max_insns;
     W(QRX_PPCD_FLUSH) = flush_gen;
+    W(QRX_PPCD_NINVAL) = ninval;
+    for (i = 0; i < ninval; i++) {
+        W(QRX_PPCD_INVAL + 8 * i) = inval[i][0];
+        W(QRX_PPCD_INVAL + 8 * i + 4) = inval[i][1];
+    }
     W(QRX_PPCD_REALHW) = (uint32_t)p->real_hw;
     W(QRX_PPCD_TB) = (uint32_t)(p->tb >> 32);
     W(QRX_PPCD_TB + 4) = (uint32_t)p->tb;
@@ -72,6 +79,7 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
         door_state = -1;
         return qrx_ppc_run(p, max_insns);
     }
+    ninval = 0;                                 /* (the host has applied them) */
     memcpy(p->cpu.gpr, req + QRX_PPCD_GPR, 128);
     p->cpu.pc = W(QRX_PPCD_PC);
     p->cpu.lr = W(QRX_PPCD_LR);
@@ -101,6 +109,18 @@ int qrx_ppc_door_active(void)
 void qrx_ppc_door_flush(void)
 {
     flush_gen++;
+    ninval = 0;
+}
+
+void qrx_ppc_door_invalidate(uint32_t addr, uint32_t len)
+{
+    if (ninval == QRX_PPCD_MAXINVAL) {          /* too many: everything */
+        qrx_ppc_door_flush();
+        return;
+    }
+    inval[ninval][0] = addr;
+    inval[ninval][1] = len;
+    ninval++;
 }
 #else
 qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
@@ -115,5 +135,10 @@ int qrx_ppc_door_active(void)
 
 void qrx_ppc_door_flush(void)
 {
+}
+
+void qrx_ppc_door_invalidate(uint32_t addr, uint32_t len)
+{
+    (void)addr; (void)len;
 }
 #endif

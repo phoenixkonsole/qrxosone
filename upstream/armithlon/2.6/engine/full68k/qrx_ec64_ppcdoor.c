@@ -89,6 +89,15 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
         }
         pthread_mutex_unlock(&jit_lock);
     }
+    if (jit_state > 0) {   /* code the guest changed (CacheClearE): those translations go, whoever runs now */
+        uint32_t n = rd32(q + QRX_PPCD_NINVAL);
+        if (n && n <= QRX_PPCD_MAXINVAL) {
+            pthread_mutex_lock(&jit_lock);
+            for (i = 0; i < n; i++)
+                qrx_a64_invalidate(jit, rd32(q + QRX_PPCD_INVAL + 8 * i), rd32(q + QRX_PPCD_INVAL + 8 * i + 4));
+            pthread_mutex_unlock(&jit_lock);
+        }
+    }
     if (jit_state > 0 && pthread_mutex_trylock(&jit_lock) == 0) {
         uint32_t gen = rd32(q + QRX_PPCD_FLUSH);
         if (gen != jit_gen) {

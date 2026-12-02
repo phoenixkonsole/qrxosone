@@ -489,5 +489,27 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
    Interpreter (generierter Code auf dem Referenz-Interpreter der Engine; 29 409 Zufallsblöcke ohne
    Abweichung, dabei drei Interpreterfehler gefunden). `--nojit` schaltet ihn ab, `QRX_PPC_NODOOR` die
    Tür.
+
+   **PPC→x86-64-JIT (2026-12-01):** Hinter der Tür rechnete der Host auf x86 bisher mit dem
+   Interpreter (nur AArch64 hatte `qrx_ppc_a64.c`). `qrx_ppc_x64.h` übersetzt dieselben Befehle
+   unter derselben Schnittstelle (`qrx_a64_*`, `qrx_ppc_a64.c` bindet es auf x86-64 ein); so nutzen die
+   Tür der Engine und die Host-Builds von QRXMorphOS/QRXOS4 ihn ohne eigene Änderung (abschalten:
+   `QRX_PPC_NOJIT`, in der Engine `QRX_EC64_PPCJIT=0`). `test_a64.c` prüft ihn gegen den Interpreter
+   (200 000 Zufallsfolgen ohne Abweichung). Zwei Dinge machten den Unterschied: `icbi` verwirft nur die
+   Blöcke über der Cache-Zeile statt aller Übersetzungen (BlueFox' JavaScript-JIT schreibt ständig
+   Code: 53 000 Komplettleerungen beim Start), und die Tabelle hat 2^20 statt 2^16 Einträge (BlueFox
+   hat 95 MB Code). BlueFox' Start auf dem Linux-Host (0,88 Mrd. Instruktionen bis `LockPubScreen`):
+   11,2 s im Interpreter, 3,2 s mit dem JIT. `CacheClearE` mit Bereich erreicht jetzt auch die
+   Übersetzungen des Hosts: das Tür-Protokoll trägt bis zu 16 geänderte Bereiche (`QRX_PPCD_NINVAL`,
+   `QRX_PPCD_INVAL`), `qrx_a64_invalidate` verwirft sie.
+
+   Im Gast ist danach nicht mehr der PPC-Code der Engpass (ein Viertel der Zeit von QRXMorphOS
+   während BlueFox' `<audio>`-Wiedergabe), sondern die Nachbildung der Bibliotheken. Dort fielen:
+   `GetMsg`/`WaitPort` riefen jedes Mal die Fensterpumpe, die über alle 2048 Objekt-Slots lief und die
+   Fensterdaten kopierte (21 % der Zeit; jetzt nur, wenn ein Fenster-Port signalisiert hat, die
+   Suchen enden am höchsten belegten Slot); `qrx_mos_timers` las bei jedem Aufruf die Uhr und lief über
+   256 Slots; die Funktion zu einem Bibliotheksvektor wurde linear gesucht (jetzt eine Tabelle nach
+   LVO). Ergebnis bei der `<audio>`-Wiedergabe: 3,2 s Ton auf 8,5 s statt 19 s verteilt; WebAudio läuft
+   in Echtzeit.
 7. **Start ohne Präfix:** MorphOS-ELFs am `__abox__`-Marker erkennen und aus der Shell direkt starten
    (wie `binfmt_misc` für Wine).

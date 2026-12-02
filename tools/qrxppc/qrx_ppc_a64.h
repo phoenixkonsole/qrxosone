@@ -28,6 +28,8 @@ qrx_a64_t *qrx_a64_new(void);
 void qrx_a64_flush(qrx_a64_t *j);
 qrx_ppc_status_t qrx_ppc_run_a64(qrx_ppc_t *p, qrx_a64_t *j, uint32_t max_insns);
 void qrx_a64_stats(const qrx_a64_t *j, qrx_a64_stats_t *s);
+/* forget the translations of the code in [addr, addr + len) (icbi, CacheClearE) */
+void qrx_a64_invalidate(qrx_a64_t *j, uint32_t addr, uint32_t len);
 
 #ifdef __cplusplus
 }
