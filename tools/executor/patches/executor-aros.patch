@@ -97,6 +97,34 @@ index 32053d8..2506af5 100644
  #else
      auto spec = nativePathToFSSpec("/tmp");
  #endif
+diff --git a/src/base/builtinlibs.cpp b/src/base/builtinlibs.cpp
+index aaf7193..f4a4d5a 100644
+--- a/src/base/builtinlibs.cpp
++++ b/src/base/builtinlibs.cpp
+@@ -7,6 +7,7 @@
+ #include <iostream>
+ #include <cassert>
+ #include <functional>
++#include <cstring>
+ 
+ #include <PowerCore.h>
+ 
+@@ -54,6 +55,15 @@ uint32_t builtinlibs::handleSC(PowerCore& cpu)
+ 
+ void builtinlibs::addPPCEntrypoint(const char *library, const char *function, std::function<uint32_t (PowerCore&)> code)
+ {
++    /* A later registration of the same name replaces the earlier one (QRX: qrx_ppclibs.cpp
++       corrects generated entries whose PowerPC ABI differs, e.g. NumVersion results). */
++    for(auto &e : builtins[library])
++        if(!std::strcmp(e.symbol_name, function))
++        {
++            static_cast<PPCCallback *>(e.value)->implementation = code;
++            return;
++        }
++
+     assert(nCallbacks < std::size(callbacks));
+     PPCCallback& callback = callbacks[nCallbacks++];
+     callback.sc = 0x44000002;
 diff --git a/src/base/byteswap.h b/src/base/byteswap.h
 index a6b93c9..29f24ca 100644
 --- a/src/base/byteswap.h
@@ -131,7 +159,7 @@ index 2c89281..d4319e6 100644
      {
          if(tooltraptable[i] == 0)
 diff --git a/src/file/fileMisc.cpp b/src/file/fileMisc.cpp
-index b22e1c7..ba411f9 100644
+index b22e1c7..5d46fdb 100644
 --- a/src/file/fileMisc.cpp
 +++ b/src/file/fileMisc.cpp
 @@ -164,6 +164,10 @@ Executor::expandPath(std::string name)
@@ -145,8 +173,20 @@ index b22e1c7..ba411f9 100644
  #endif
              if(home)
              {
+@@ -389,6 +393,11 @@ void Executor::InitSystemFolder(std::string systemFolder)
+         wpb.ioWDDirID = cpb.hFileInfo.ioFlParID;
+         if(PBOpenWD(&wpb, false) == noErr)
+             LM(BootDrive) = wpb.ioVRefNum;
++        /* bless the System Folder on its volume (vcbFndrInfo[0]), as the Finder does;
++           installers look there for "a System Folder on the destination drive" */
++        for(VCB *v = (VCB *)LM(VCBQHdr).qHead; v; v = (VCB *)v->qLink)
++            if(v->vcbVRefNum == cpb.hFileInfo.ioVRefNum)
++                v->vcbFndrInfo[0] = cpb.hFileInfo.ioFlParID;
+     }
+     else
+     {
 diff --git a/src/file/localvolume/localvolume.cpp b/src/file/localvolume/localvolume.cpp
-index 8c5197e..93b9cb2 100644
+index 8c5197e..aeaccea 100644
 --- a/src/file/localvolume/localvolume.cpp
 +++ b/src/file/localvolume/localvolume.cpp
 @@ -64,6 +64,12 @@ void ExtensionItemFactory::createFile(const fs::path& newPath)
@@ -162,7 +202,20 @@ index 8c5197e..93b9cb2 100644
      try
      {
          return std::make_unique<LMDBCNIDMapper>(root, volumeName);
-@@ -1075,6 +1081,10 @@ static void MountLocalVolume(fs::path root)
+@@ -629,8 +635,10 @@ void LocalVolume::setInfoCommon(const ItemPtr& item, CInfoPBPtr pb, InfoKind inf
+         }
+         // TODO: if(infoKind == InfoKind::CatInfo)) ioFlBkDat
+     }
+-    else
+-        throw OSErrorException(paramErr);   // TODO: item is a directory
++    else if(infoKind != InfoKind::CatInfo)
++        throw OSErrorException(paramErr);   // SetFInfo on a directory is an error on a Mac too
++    /* PBSetCatInfo on a folder (window position, view, Finder flags, dates): accepted without
++       storing anything; installers (Installer VISE) set it after DirCreate and stop on an error. */
+ }
+ 
+ void LocalVolume::PBSetCatInfo(CInfoPBPtr pb)
+@@ -1075,6 +1083,10 @@ static void MountLocalVolume(fs::path root)
      vp->vcb.vcbVRefNum = ROMlib_nextvrn;
  
      std::string rootName = root.root_name().string();
@@ -173,7 +226,7 @@ index 8c5197e..93b9cb2 100644
      if(rootName.empty())
          rootName = "vol";
      else if(rootName.back() == ':')
-@@ -1119,6 +1129,42 @@ void Executor::MountLocalVolumes()
+@@ -1119,6 +1131,42 @@ void Executor::MountLocalVolumes()
              if(!ec)
                  MountLocalVolume(path);
          }
@@ -216,6 +269,38 @@ index 8c5197e..93b9cb2 100644
  #else
      MountLocalVolume("/");
  #endif
+diff --git a/src/file/volume.cpp b/src/file/volume.cpp
+index df27b80..06af21c 100644
+--- a/src/file/volume.cpp
++++ b/src/file/volume.cpp
+@@ -1,6 +1,7 @@
+ #include <file/volume.h>
+ #include <rsys/macros.h>
+ #include <MemoryMgr.h>
++#include <FileMgr.h>
+ 
+ using namespace Executor;
+ 
+@@ -44,6 +45,19 @@ void Volume::PBHGetVInfo(HParmBlkPtr pb)
+     pb->volumeParam.ioVDirCnt = vcb.vcbDirCnt;
+     memcpy(pb->volumeParam.ioVFndrInfo, vcb.vcbFndrInfo, sizeof(vcb.vcbFndrInfo));
+ 
++    /* The blessed folder (IM: Files, ioVFndrInfo[0]): the System Folder when it is on this
++       volume.  Installers (Installer VISE) refuse a destination without one ("requires a System
++       Folder on the destination drive", -43). */
++    if(pb->volumeParam.ioVFndrInfo[0] == 0)
++    {
++        WDPBRec wdp;
++        wdp.ioVRefNum = LM(BootDrive);
++        wdp.ioWDIndex = 0;
++        wdp.ioNamePtr = nullptr;
++        if(PBGetWDInfo(&wdp, false) == noErr && wdp.ioWDVRefNum == vcb.vcbVRefNum)
++            pb->volumeParam.ioVFndrInfo[0] = wdp.ioWDDirID;
++    }
++
+ #if 0
+         // copied from ufs - system folder?
+     if(ISWDNUM(LM(BootDrive)))
 diff --git a/src/hfs/hfsHelper.cpp b/src/hfs/hfsHelper.cpp
 index 3e3d8af..164e616 100644
 --- a/src/hfs/hfsHelper.cpp
