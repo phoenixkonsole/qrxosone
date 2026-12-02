@@ -1480,6 +1480,22 @@ uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 
 /* ------------------------------------------------------------------ tasks */
 
+/* QRXOS3: the return address a 68k program or task starts with. On AmigaOS it points into
+ * dos.library's code, and some programs read it (ATcad's startup parses 8(sp) as the command
+ * line): a JMP to the exit service in guest memory instead of the service address itself. */
+static uint32_t exit68(qrx_mos_t *m)
+{
+    if (!m->exit68) {
+        m->exit68 = qrx_mos_perm(m, 8, 4);
+        if (!m->exit68)
+            return QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT;
+        qrx_mos_wr16(m, m->exit68, 0x4EF9u);
+        qrx_mos_wr32(m, m->exit68 + 2u, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT);
+        qrx_mos_wr16(m, m->exit68 + 6u, 0x4E71u);
+    }
+    return m->exit68;
+}
+
 uint64_t qrx_mos_now_ms(void)
 {
     struct timeval tv;
@@ -1689,7 +1705,7 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
     if (m->cpu68_run) {
         /* QRXOS3: a 68k task starts at code with the stack below sp; its RTS ends it */
         sp -= 4u;
-        qrx_mos_wr32(m, sp, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT);
+        qrx_mos_wr32(m, sp, exit68(m));
         memset(t->cpu.gpr, 0, sizeof(t->cpu.gpr));
         t->cpu.gpr[QRX_M68_A(7)] = sp;
         t->cpu.gpr[QRX_M68_A(6)] = m->sysbase;
@@ -2649,7 +2665,7 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
          * return address on the stack and the stack size above it */
         qrx_mos_wr32(m, sp, m->stack_hi - m->stack_lo);
         sp -= 4u;
-        qrx_mos_wr32(m, sp, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT);
+        qrx_mos_wr32(m, sp, exit68(m));
         m->ppc.cpu.gpr[QRX_M68_A(7)] = sp;
         m->ppc.cpu.gpr[QRX_M68_D(0)] = m->arglen;
         m->ppc.cpu.gpr[QRX_M68_A(0)] = m->argstr;

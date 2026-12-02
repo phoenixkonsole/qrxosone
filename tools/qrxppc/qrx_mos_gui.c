@@ -4112,6 +4112,55 @@ static uint32_t gt_replyimsg(qrx_mos_t *m)
 
 #endif
 
+/* AutoRequest(window A0, body A1, positive A2, negative A3, flags D0/D1, size D2/D3): the
+ * AmigaOS 1.x requester with struct IntuiText chains (IText 12, NextText 16). Shown as an
+ * EasyRequest: TRUE for the positive gadget, FALSE for the negative one. */
+static void itext_cat(qrx_mos_t *m, uint32_t it, char *out, size_t size, const char *sep)
+{
+    size_t n = strlen(out);
+    unsigned guard = 0;
+    for (; it && guard < 32 && qrx_mos_valid(m, it, 20); it = RD32(it + 16), guard++) {
+        char t[256], *p;
+        qrx_mos_str(m, RD32(it + 12), t, sizeof(t));
+        if (n && n + strlen(sep) < size) {
+            strcpy(out + n, sep);
+            n += strlen(sep);
+        }
+        for (p = t; *p && n + 2 < size; p++) {
+            if (*p == '%' || *p == '|')
+                out[n++] = *p == '%' ? '%' : '/';  /* EasyRequest formats again; '|' splits gadgets */
+            if (*p != '|')
+                out[n++] = *p;
+        }
+        out[n] = 0;
+    }
+}
+
+static uint32_t i_autorequest(qrx_mos_t *m)
+{
+    char text[1024] = "", pos[128] = "", neg[128] = "", gads[260];
+    itext_cat(m, QRX_A(1), text, sizeof(text), "\n");
+    itext_cat(m, QRX_A(2), pos, sizeof(pos), " ");
+    itext_cat(m, QRX_A(3), neg, sizeof(neg), " ");
+    if (!neg[0])
+        strcpy(neg, "Cancel");
+    snprintf(gads, sizeof(gads), pos[0] ? "%s|%s" : "%s%s", pos, neg);
+#if QRX_MOS_HAVE_GUI
+    if (libs_ok(m)) {
+        struct EasyStruct hes;
+        memset(&hes, 0, sizeof(hes));
+        hes.es_StructSize = sizeof(hes);
+        hes.es_Title = (CONST_STRPTR)"Request";
+        hes.es_TextFormat = (CONST_STRPTR)text;
+        hes.es_GadgetFormat = (CONST_STRPTR)gads;
+        return pos[0] && EasyRequestArgs(host_win(m, QRX_A(0)), &hes, NULL, NULL) == 1;
+    }
+#endif
+    fprintf(stderr, "\n[AutoRequest]\n%s\n[ %s ]\n", text, gads);
+    fflush(stderr);
+    return 0;   /* no user to ask: the negative gadget */
+}
+
 /* --------------------------------------------------------------- tables */
 
 /* NextObject(objectPtrPtr A0): the object of the current node of a list of
@@ -4172,6 +4221,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -510, "LockPubScreen", i_lockpubscreen, 0 },
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
+    { -348, "AutoRequest", i_autorequest, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", i_openscreentaglist, 0 },
     { -636, "NewObjectA", qrx_mos_boopsi_newobject, 0 },

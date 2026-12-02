@@ -781,6 +781,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
             for (i = 0; i < 64; i++)
                 snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 32u + i));
             qrx_mos_log(m, "68k fault: code at 0x%08x: %s", pc - 32u, hex);
+            for (i = 0; i < 16; i++)
+                snprintf(hex + 9 * i, 10, "%08x ", qrx_mos_rd32(m, (uint32_t)c->a[7] + 4u * i));
+            qrx_mos_log(m, "68k fault: stack at 0x%08x: %s", (uint32_t)c->a[7], hex);
+            if (strtoul(getenv("QRX_OS3_FAULTDUMP"), NULL, 16) > 1) {
+                /* QRX_OS3_FAULTDUMP=address (hex): 64 bytes there too (code decrunched at run time) */
+                uint32_t at = (uint32_t)strtoul(getenv("QRX_OS3_FAULTDUMP"), NULL, 16);
+                for (i = 0; i < 64; i++)
+                    snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, at + i));
+                qrx_mos_log(m, "68k fault: memory at 0x%08x: %s", at, hex);
+            }
         }
         qrx_mos_stop(m, "68k: bus fault at 0x%08x, pc 0x%08x (D0 %08x A0 %08x A1 %08x A7 %08x)",
                      (uint32_t)c->fault_addr, (uint32_t)c->fault_pc, (uint32_t)c->d[0],

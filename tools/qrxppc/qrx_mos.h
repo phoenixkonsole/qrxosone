@@ -299,6 +299,7 @@ typedef struct qrx_mos {
      * with fault_addr == pc in the magic window, the 68k registers copied into the EmulHandle and
      * the return address in lr; the call's result goes to gpr[3] as for PowerPC code. */
     qrx_ppc_status_t (*cpu68_run)(struct qrx_mos *m, uint32_t budget);
+    uint32_t exit68;   /* a 68k program's return address: JMP to the exit service, readable memory */
     void *cpu68;
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
      * differs from MorphOS'): returns 1 when it handled the call, its result in *r */
