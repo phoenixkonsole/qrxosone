@@ -788,10 +788,6 @@ static uint32_t mui_menustrip_nm(qrx_mos_t *m, uint32_t nm)
         int end = type == 0;
         if (type & 0x40u)                              /* NM_IGNORE */
             continue;
-        /* a separator (NM_BARLABEL, label -1): QRXMorphOS' bridge makes every STRPTR a guest
-         * address, so Zune would get a wild pointer for the -1; menus go without the lines */
-        if ((type == 2 || type == 3) && RD32(e + 2) == 0xFFFFFFFFu)
-            continue;
         /* close what this entry ends: the item with its subitems, the menu with its items */
         if (item && (end || type == 1 || type == 2)) {
             if (nitems < 80)
