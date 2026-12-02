@@ -435,7 +435,8 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   Das `<audio>`-Element bleibt auch mit dem neuen JIT lückig: die 3,2 s der Tonleiter verteilen sich
   auf 19 s (vorher 45 s); der Medien-Pfad (Dekoder-Threads, AudioSink) ist langsamer als WebAudio.
 
-  Stand 2026-12-02 abends: 3,2 s Ton auf **3,6 s** mit 15 Lücken (vorher 8,5 s mit 258). Wege dahin:
+  Stand 2026-12-02 abends: 3,2 s Ton auf **3,4 s** mit einer Lücke (225 ms; vorher 8,5 s mit 258;
+  [Aufnahme](screenshots/qrxmorphos-bluefox-audio-element-2026-12-02.wav)). Wege dahin:
   - BlueFox' cubeb schickt ahi.device Anfragen von nur 11 ms (490 Takte); jede braucht einen ganzen
     Umlauf durch cubebs Thread. Größere Puffer über Geckos Einstellungen helfen deutlich:
     `media.cubeb_latency_playback_ms = 400`, `media.cubeb_latency_msg_frames = 4096` (ohne sie im
@@ -450,6 +451,9 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
     (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
     zum Interpreter; die Ursache ist offen.
+  - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
+    4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
+    wiederholen (die Wiederholung lief 900 s durch).
   - Vorsicht bei Tests: `SetEnv` im Gast schreibt nach `SYS:ENV` auf dem Host-Dateisystem und bleibt
     für spätere Läufe stehen (ein vergessenes `QRX_MOS_NOPAST` verfälschte so einen halben Tag
     Vergleiche).
