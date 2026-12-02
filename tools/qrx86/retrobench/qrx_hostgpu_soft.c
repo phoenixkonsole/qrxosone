@@ -448,7 +448,10 @@ bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h)
 /* ---------------------------------------------------------------- textures */
 uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, bool linear, bool wrap_s, bool wrap_t)
 {
-    if (!id) { if (next_texture >= MAX_TEXTURES) return 0; id = next_texture++; }
+    if (!id) {
+        if (next_texture < MAX_TEXTURES) id = next_texture++;
+        else { for (id = 1; id < MAX_TEXTURES && textures[id].px; id++) ; if (id >= MAX_TEXTURES) return 0; }   /* a freed one */
+    }
     if (id >= MAX_TEXTURES || !w || !h || w > 8192 || h > 8192) return 0;
     flush();
     STex *t = &textures[id];
