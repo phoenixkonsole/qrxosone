@@ -356,52 +356,6 @@ uint32_t qrx_mos_heap_avail(qrx_mos_t *m, uint32_t *largest)
     return total;
 }
 
-/* Allocates exactly [addr, addr + size) (addr 16-aligned) out of a free block, as AllocAbs:
- * for programs linked to a fixed address (AmigaOS 4's dynamically linked executables). Returns
- * addr, 0 if that range is not free. Freed with qrx_mos_dealloc like any block. */
-uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size)
-{
-    uint32_t cur = m->heap_lo, start = addr - HDR, end;
-    if (addr & 15u || addr < m->heap_lo + HDR || size > m->heap_hi - addr)
-        return 0;
-    end = (addr + size + 15u) & ~15u;
-    while (cur < m->heap_hi) {                  /* (rare: walk the blocks) */
-        uint32_t w = qrx_mos_rd32(m, cur), bsize = BSIZE(w);
-        if (!bsize)
-            return 0;
-        if (cur <= start && start < cur + bsize) {
-            uint32_t head = start - cur, tail;
-            if (qrx_mos_rd32(m, cur + 4) != MAGIC_FREE || end > cur + bsize)
-                return 0;
-            tail = cur + bsize - end;
-            /* a front piece too small for a block of its own stays with the used block */
-            if (head && head < 32u)
-                return 0;
-            free_unlink(m, cur);
-            if (tail < 32u) {
-                end = cur + bsize;
-                tail = 0;
-            }
-            qrx_mos_wr32(m, start, (end - start) | (head ? PREV_FREE : 0));
-            qrx_mos_wr32(m, start + 4, MAGIC_USED);
-            qrx_mos_wr32(m, start + 8, 0);
-            qrx_mos_wr32(m, start + 12, 0);
-            if (head)
-                free_link(m, cur, head);        /* (sets start's PREV_FREE again) */
-            if (tail)
-                free_link(m, end, tail);
-            else
-                mark_used_next(m, start, end - start);
-            m->heap_used += end - start;
-            if (m->heap_used > m->heap_peak)
-                m->heap_peak = m->heap_used;
-            memset(m->mem + addr, 0, end - addr);
-            return addr;
-        }
-        cur += bsize;
-    }
-    return 0;
-}
 
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags)
 {
@@ -485,6 +439,73 @@ uint32_t qrx_mos_alloc_aligned(qrx_mos_t *m, uint32_t size, uint32_t flags, uint
     return a;
 }
 
+/* AllocAbs: the block at addr (size bytes) out of the free block that holds it, cleared (for
+ * programs linked to a fixed address too: AmigaOS 4's dynamically linked executables). The used block
+ * starts at the 16-byte boundary at or before addr - HDR (or at the free block's start when the
+ * piece before it would be too small to stand alone); when its data does not start at addr itself,
+ * words 8 and 12 of its header mark it (MAGIC_ABS, addr), so that FreeMem(addr) finds it again.
+ * Programs align their buffers this way: Forbid, AllocMem, FreeMem, AllocAbs at the aligned
+ * address (CopyMemAIO's benchmarks). */
+#define MAGIC_ABS 0x41425342u   /* "ABSB" */
+uint32_t qrx_mos_alloc_abs(qrx_mos_t *m, uint32_t addr, uint32_t size)
+{
+    uint32_t f = m->heap_lo, bsize = 0, u, e;
+    if (!size || addr < m->heap_lo + HDR || addr >= m->heap_hi || size > m->heap_hi - addr)
+        return 0;
+    while (f < m->heap_hi) {
+        bsize = BSIZE(qrx_mos_rd32(m, f));
+        if (bsize < 32u)
+            return 0;                     /* a broken heap: no guesses */
+        if (addr < f + bsize)
+            break;
+        f += bsize;
+    }
+    if (f >= m->heap_hi || qrx_mos_rd32(m, f + 4) != MAGIC_FREE)
+        return 0;
+    u = (addr - HDR) & ~15u;
+    if (u < f || addr - HDR < f)
+        return 0;
+    if (u - f < 32u)
+        u = f;
+    e = (addr + size + 15u) & ~15u;
+    if (e < addr || e > f + bsize)
+        return 0;
+    if (f + bsize - e < 32u)
+        e = f + bsize;
+    free_unlink(m, f);
+    if (u > f)
+        free_link(m, f, u - f);
+    qrx_mos_wr32(m, u, (e - u) | (u > f ? PREV_FREE : 0u));
+    qrx_mos_wr32(m, u + 4, MAGIC_USED);
+    qrx_mos_wr32(m, u + 8, u + HDR != addr ? MAGIC_ABS : 0u);
+    qrx_mos_wr32(m, u + 12, u + HDR != addr ? addr : 0u);
+    if (e < f + bsize)
+        free_link(m, e, f + bsize - e);
+    else
+        mark_used_next(m, u, e - u);
+    m->heap_used += e - u;
+    if (m->heap_used > m->heap_peak)
+        m->heap_peak = m->heap_used;
+    memset(m->mem + addr, 0, size);
+    return addr;
+}
+
+/* the used block of an AllocAbs whose data does not start at addr, or 0 */
+static uint32_t abs_block(qrx_mos_t *m, uint32_t addr)
+{
+    uint32_t b = m->heap_lo;
+    while (b < m->heap_hi) {
+        uint32_t bsize = BSIZE(qrx_mos_rd32(m, b));
+        if (bsize < 32u)
+            return 0;
+        if (addr < b + bsize)
+            return qrx_mos_rd32(m, b + 4) == MAGIC_USED && qrx_mos_rd32(m, b + 8) == MAGIC_ABS &&
+                   qrx_mos_rd32(m, b + 12) == addr ? b : 0;
+        b += bsize;
+    }
+    return 0;
+}
+
 void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
 {
     uint32_t b, size;
@@ -501,6 +522,13 @@ void qrx_mos_dealloc(qrx_mos_t *m, uint32_t addr)
     }
     if (addr < m->heap_lo + HDR || addr >= m->heap_hi ||
         qrx_mos_rd32(m, b + 4) != MAGIC_USED) {
+        uint32_t ab = addr >= m->heap_lo && addr < m->heap_hi ? abs_block(m, addr) : 0;
+        if (ab) {
+            qrx_mos_wr32(m, ab + 8, 0);
+            qrx_mos_wr32(m, ab + 12, 0);
+            qrx_mos_dealloc(m, ab + HDR);
+            return;
+        }
         if (m->trace)
             qrx_mos_log(m, "free of a non-heap block 0x%08x ignored", addr);
         return;

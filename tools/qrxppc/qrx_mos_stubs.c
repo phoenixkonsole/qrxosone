@@ -13,7 +13,32 @@
     const qrx_mos_libdef_t var = { name, version, 0, 256, var##_funcs, 1 }
 
 /* icon.library: qrx_mos_icon.c (real .info files) */
-STUB(qrx_mos_workbench_lib, "workbench.library", 51, 168);
+/* workbench.library: AppIcons, AppWindows and AppMenuItems are accepted (a handle the program can
+ * remove again) but not shown: their messages never come. Programs that only add them on the way
+ * (ApolloExplorer's server, commodities) go on instead of stopping at a failed AddAppIconA. */
+static uint32_t wb_add(qrx_mos_t *m)
+{
+    return qrx_mos_alloc(m, 16, 1u << 16);
+}
+static uint32_t wb_remove(qrx_mos_t *m)
+{
+    uint32_t h = QRX_A(0);
+    if (h && qrx_mos_alloc_size(m, h) == 16)
+        qrx_mos_dealloc(m, h);
+    return 1;
+}
+static const qrx_mos_func_t wb_funcs[] = {
+    { -48, "AddAppWindowA", wb_add, 0 },
+    { -54, "RemoveAppWindow", wb_remove, 0 },
+    { -60, "AddAppIconA", wb_add, 0 },
+    { -66, "RemoveAppIcon", wb_remove, 0 },
+    { -72, "AddAppMenuItemA", wb_add, 0 },
+    { -78, "RemoveAppMenuItem", wb_remove, 0 },
+    { -168, "", 0, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_workbench_lib = {
+    "workbench.library", 51, 0, 256, wb_funcs, sizeof(wb_funcs) / sizeof(wb_funcs[0])
+};
 STUB(qrx_mos_asl_lib, "asl.library", 51, 96);
 /* keymap.library: qrx_mos_gui.c (MapRawKey, MapRawKeyUCS4 on the host's keymap) */
 STUB(qrx_mos_clipboard_lib, "clipboard.library", 51, 120);
