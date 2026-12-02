@@ -1936,7 +1936,7 @@ int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const c
             return 1;
         }
         if (IS("SetWindowAttrsA") || IS("SetWindowAttrs") || IS("SetWindowAttr")) {
-            *r = 1;                 /* (sizes and places stay as the window opened) */
+            *r = 0;                 /* done (sizes and places stay as the window opened) */
             return 1;
         }
         if (IS("RefreshSetGadgetAttrsA") || IS("RefreshSetGadgetAttrs")) {

@@ -442,9 +442,9 @@ Jeder Lauf allein auf der Maschine.
 | Final Reality 1.01 | 67,56 Reality Marks | **44,45 Reality Marks** (2D 1,56, 3D 5,77, Bus 272) | Mittel 31, Median 31, 3–60 | 9,7 min |
 | 3DMark99 MAX (800×600×16) | 138 3DMarks | **1029 3DMarks**, 1556 CPU 3DMarks | Mittel 16, Median 12, 0,3–49 | 7,8 min |
 | 3DMark2000 (1024×768×16) | 83 3DMarks | **504 3DMarks** | Median 3; Mittel 43 wegen des Image-Quality-Vorlaufs ohne Zeichnen | 16,8 min |
-| 3DMark2001 SE (1024×768×32) | kein Score | kein Score (siehe unten) | Median 6, Spieltests 2–13 | 11 min |
+| 3DMark2001 SE (1024×768×32) | – | **398 3DMarks** | Median 5, Spieltests 0,2–13 | 11,7 min |
 
-Die 3DMark-Werte in Echtzeit liegen sieben- bis neunmal über denen der virtuellen Uhr: Der Host
+Die Werte von 3DMark99 und 3DMark2000 in Echtzeit liegen sechs- bis achtmal über denen der virtuellen Uhr: Der Host
 interpretiert schneller als 10 MIPS. Final Reality liegt darunter, weil seine 2D-Tests fast nur
 CPU messen und die virtuelle Uhr dort großzügiger war. Zur Einordnung: 1029 3DMarks in 3DMark99
 entsprechen etwa einem Pentium II mit einer Voodoo2 oder Riva TNT; 504 3DMarks in 3DMark2000
@@ -466,12 +466,31 @@ richtig als „Not supported by hardware“, weil die Engine keine Pixel Shader 
 
 ![Tests](screenshots/3dmark2001-qrxwin32-tests.jpg)
 
-Einen 3DMark-Score gibt es noch nicht. Die Ergebnisliste („Show Details“, jetzt mit einer eigenen
-`SysListView32`) zeigt für jeden gelaufenen Test „1.$ fps“. So schreibt Microsofts C-Bibliothek
-NaN oder Unendlich mit einer Nachkommastelle; die gemessenen Werte selbst sind also ungültig, und
-3DMark verweigert den Score („Not enough tests run“). Die Ursache wird noch gesucht. Ab etwa dem
-1400. Bild bleiben außerdem die meisten Bilder schwarz (Fill Rate, High Polygon), obwohl die Tests
-laufen.
+Ergebnis in Echtzeit: **398 3DMarks**.
+
+![Ergebnis](screenshots/3dmark2001-qrxwin32-score-realtime.png)
+
+| Test | Wert |
+| --- | --- |
+| Game 1 Car Chase, Low / High Detail | 4,1 / 0,2 fps |
+| Game 2 Dragothic, Low / High Detail | 10,3 / 5,4 fps |
+| Game 3 Lobby, Low / High Detail | 7,8 / 3,2 fps |
+| Fill Rate Single / Multi-Texturing | 81,6 / 77,4 MTexel/s |
+| High Polygon Count, 1 / 8 Lichter | 4,9 / 4,4 MTriangles/s |
+| Vertex Shader | 7,1 fps |
+| Point Sprites | 505,3 MSprites/s (zu hoch, siehe unten) |
+
+Bis zu diesem Lauf stand bei jedem Test „1.$ fps“. So schreibt Microsofts C-Bibliothek unendlich
+mit einer Nachkommastelle. 3DMark2001 misst die Dauer jedes Tests ein zweites Mal über
+`GetSystemTime` und `SystemTimeToFileTime` (Schutz gegen verstellte Zeitgeber), und dieser Wert ersetzt
+die Zeit des Testtimers. `SystemTimeToFileTime` war ein Stub mit festem Datum, die Dauer also 0,
+und Bilder durch 0 ergab unendlich. Jetzt rechnen `SystemTimeToFileTime` und `FileTimeToSystemTime`
+richtig, und die Systemzeit läuft mit der Programmuhr (Startzeit des Hosts plus Programmzeit), auf
+der virtuellen wie auf der echten Uhr.
+
+Offen: Ab etwa dem 1400. Bild bleiben die meisten Bilder schwarz (Fill Rate, High Polygon, Point
+Sprites), obwohl die Tests laufen; der Point-Sprite-Wert ist deshalb unrealistisch hoch. „Not run
+using default settings“ meldet 3DMark noch; welche Einstellung es meint, ist nicht geklärt.
 
 | Datei | Fehler |
 | --- | --- |
@@ -480,6 +499,7 @@ laufen.
 | `win32/dx.c` | Platzhalter für `CLSID_DirectMusic` (sonst hält 3DMark DirectX für Version 6), `DirectInput8Create` mit DirectInput-8-Geräten |
 | `full68k/qrx_hostapi_d3d.c` | Direct3D 8: `GetType`, `CreateVertexShader` mit Deklaration als FVF, `SetRenderTarget` auf Texturen, Hardware-T&L-Caps (8 Lichter) |
 | `win32/user.c` | `SysListView32` im Report-Stil: Spalten, Zeilen und Texte werden gehalten und als Tabelle gezeichnet, mit `-v` protokolliert |
+| `win32/kernel.c`, `compat.c`, `extra.c` | `SystemTimeToFileTime`/`FileTimeToSystemTime` rechnen echt; `GetSystemTime`, `GetLocalTime` und `GetSystemTimeAsFileTime` folgen der Programmuhr. Vorher war jede Testdauer 0 und jedes Ergebnis unendlich |
 
 ### Original-Installer
 
@@ -505,7 +525,7 @@ Schreibweise.
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
    Bilder mit dem Software-Renderer vergleichen.
-2. 3DMark2001 SE: die ungültigen Messwerte (NaN) und die schwarzen Bilder der späten Tests finden;
+2. 3DMark2001 SE: die schwarzen Bilder der späten Tests finden;
    prozessübergreifendes COM für das InstallShield-6-Setup.
 3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
    SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
