@@ -120,6 +120,13 @@ deterministic differential fuzzing
 byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 [specification](docs/QRXPPC_SPEC.md), [build](tools/qrxppc/build.sh).
 
+**QRXOS3**: AmigaOS 3.x 68k programs (HUNK executables) unchanged in QRX OS One 64, on the 68100EC64's
+own 32-bit mode with QRXMorphOS' HLE libraries (plus regions and a layers.library), the 68k code run on
+the host through board service 19. Velox, the 68k assembler web browser from Aminet, shows a page on
+QRXDesktop with 4 cores and 4096 MB (AROS 64 with RAM above 2 GB):
+[docs/QRXOS3.md](docs/QRXOS3.md), [screenshot](docs/screenshots/qrxos3-velox-qrxdesktop.png),
+[tests](tools/qrxppc/test_os3.sh).
+
 **QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
 the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,
 intuition (windows, own screens, gadgets), graphics (bitmaps, blits, palette), cybergraphics, gadtools,

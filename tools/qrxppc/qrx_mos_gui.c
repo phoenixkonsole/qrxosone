@@ -48,6 +48,9 @@
 #include <graphics/rpattr.h>
 #include <graphics/text.h>
 #include <cybergraphx/cybergraphics.h>
+#include <proto/layers.h>
+#include <graphics/regions.h>
+#include <graphics/scale.h>
 #else
 #define QRX_MOS_HAVE_GUI 0
 #endif
@@ -60,7 +63,8 @@ static uint32_t any_nop(qrx_mos_t *m)
 
 /* ------------------------------------------------------------- registry */
 
-enum { K_WIN = 1, K_SCR, K_FONT, K_CM, K_BM, K_DRI, K_MENU, K_ITEM, K_VI, K_GAD, K_RP, K_LOCK };
+enum { K_WIN = 1, K_SCR, K_FONT, K_CM, K_BM, K_DRI, K_MENU, K_ITEM, K_VI, K_GAD, K_RP, K_LOCK,
+       K_REG, K_LAYER, K_LI };
 
 /* host memory that lives as long as one registry entry (labels, lists) */
 struct keep {
@@ -252,6 +256,7 @@ struct GfxBase *GfxBase;
 struct Library *CyberGfxBase;
 struct Library *GadToolsBase;
 struct Library *DiskfontBase;
+struct Library *LayersBase;
 
 static int libs_ok(qrx_mos_t *m)
 {
@@ -263,6 +268,7 @@ static int libs_ok(qrx_mos_t *m)
         CyberGfxBase = OpenLibrary((CONST_STRPTR)"cybergraphics.library", 40);
         GadToolsBase = OpenLibrary((CONST_STRPTR)"gadtools.library", 39);
         DiskfontBase = OpenLibrary((CONST_STRPTR)"diskfont.library", 39);
+        LayersBase = OpenLibrary((CONST_STRPTR)"layers.library", 39);
         if ((!IntuitionBase || !GfxBase) && m->trace)
             qrx_mos_log(m, "no intuition/graphics in this system: no windows");
     }
@@ -482,7 +488,9 @@ static void rp_from_guest(qrx_mos_t *m, uint32_t grp, struct RastPort *rp)
     Move(rp, (WORD)RD16(grp + 36), (WORD)RD16(grp + 38));
 }
 
-static struct RastPort *host_rp(qrx_mos_t *m, uint32_t grp)
+/* nobm: a RastPort without a bitmap will do (InitRastPort() and SetFont() only: the text
+ * functions measure with it, as AmigaOS 3 programs do) */
+static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
 {
     gui_t *g = gui(m);
     uint32_t i;
@@ -503,7 +511,7 @@ static struct RastPort *host_rp(qrx_mos_t *m, uint32_t grp)
                 /* a RastPort in guest memory on a guest bitmap: it may have
                  * been pointed at another bitmap since */
                 bm = host_bm(m, RD32(grp + 4));
-                if (!bm)
+                if (!bm && !(nobm && !RD32(grp + 4)))
                     return NULL;
                 rp->BitMap = bm;
             }
@@ -512,7 +520,7 @@ static struct RastPort *host_rp(qrx_mos_t *m, uint32_t grp)
     }
     /* InitRastPort(&rp); rp.BitMap = AllocBitMap(...) */
     bm = host_bm(m, RD32(grp + 4));
-    if (bm && (o = add_obj(m, K_RP, grp, NULL)) != NULL &&
+    if ((bm || (nobm && !RD32(grp + 4))) && (o = add_obj(m, K_RP, grp, NULL)) != NULL &&
         (rp = (struct RastPort *)keep_alloc(o, sizeof(*rp))) != NULL) {
         InitRastPort(rp);
         rp->BitMap = bm;
@@ -526,6 +534,11 @@ static struct RastPort *host_rp(qrx_mos_t *m, uint32_t grp)
         qrx_mos_log(m, "graphics on an unknown RastPort (0x%08x, bitmap 0x%08x)", grp, RD32(grp + 4));
     }
     return NULL;
+}
+
+static struct RastPort *host_rp(qrx_mos_t *m, uint32_t grp)
+{
+    return host_rp_ex(m, grp, 0);
 }
 
 static struct Window *host_win(qrx_mos_t *m, uint32_t gw)
@@ -2078,6 +2091,8 @@ static uint32_t i_offmenu(qrx_mos_t *m) { return i_onoffmenu(m, 0); }
 /* ------------------------------------------------------------- graphics */
 
 #define RP_OR_RET(rp) struct RastPort *rp = host_rp(m, QRX_A(1)); if (!rp) return 0
+/* the text functions: a RastPort without a bitmap measures too */
+#define RP_TEXT_OR_RET(rp) struct RastPort *rp = host_rp_ex(m, QRX_A(1), 1); if (!rp) return 0
 
 static uint32_t g_setapen(qrx_mos_t *m)
 {
@@ -2199,7 +2214,7 @@ static uint32_t g_text(qrx_mos_t *m)
 
 static uint32_t g_textlength(qrx_mos_t *m)
 {
-    RP_OR_RET(rp);
+    RP_TEXT_OR_RET(rp);
     if (!qrx_mos_valid(m, QRX_A(0), QRX_D(0)))
         return 0;
     return (uint32_t)TextLength(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
@@ -2211,7 +2226,7 @@ static uint32_t g_textextent(qrx_mos_t *m)
 {
     struct TextExtent te;
     uint32_t t = QRX_A(2);
-    RP_OR_RET(rp);
+    RP_TEXT_OR_RET(rp);
     if (!t || !qrx_mos_valid(m, QRX_A(0), QRX_D(0)) || !qrx_mos_valid(m, t, 12))
         return 0;
     TextExtent(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0), &te);
@@ -2352,7 +2367,7 @@ static uint32_t df_availfonts(qrx_mos_t *m)
 static uint32_t g_setfont(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_FONT, QRX_A(0));
-    RP_OR_RET(rp);
+    RP_TEXT_OR_RET(rp);
     if (o) {
         SetFont(rp, (struct TextFont *)o->host);
         sync_rp(m, QRX_A(1), rp);
@@ -3143,6 +3158,265 @@ static uint32_t c_getcybermapattr(qrx_mos_t *m)
     return (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
 }
 
+
+/* ---------------------------------------------------- regions and layers
+ * (QRXOS3: AmigaOS 3 programs clip their drawing with regions installed in a window's layer,
+ * and draw off screen through layers of their own on a bitmap.)  A guest struct Region (12
+ * bytes: bounds, RegionRectangle) stands for a host region; a guest struct Layer (200 bytes:
+ * lr_rp at 12, lr_LayerInfo at 68, a RastPort at 100) for a host layer.  A window's WLayer is
+ * the token behind its struct Window.  The region a program installed is kept at 48 of the
+ * guest layer (lr_cr, which nothing reads here), for InstallClipRegion's result. */
+#define LAYER_SAVED_REGION 48u
+
+static struct Region *host_reg(qrx_mos_t *m, uint32_t gr)
+{
+    gobj_t *o = find_guest(m, K_REG, gr);
+    return o ? (struct Region *)o->host : NULL;
+}
+
+static void sync_reg(qrx_mos_t *m, uint32_t gr, struct Region *r)
+{
+    WR16(gr + 0, r->bounds.MinX);
+    WR16(gr + 2, r->bounds.MinY);
+    WR16(gr + 4, r->bounds.MaxX);
+    WR16(gr + 6, r->bounds.MaxY);
+}
+
+static uint32_t g_newregion(qrx_mos_t *m)
+{
+    struct Region *r;
+    uint32_t g;
+    if (!libs_ok(m) || !(r = NewRegion()))
+        return 0;
+    g = qrx_mos_alloc(m, 12, MEMF_CLEAR);
+    if (!g || !add_obj(m, K_REG, g, r)) {
+        DisposeRegion(r);
+        if (g)
+            qrx_mos_dealloc(m, g);
+        return 0;
+    }
+    return g;
+}
+
+static uint32_t g_disposeregion(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_REG, QRX_A(0));
+    if (!o)
+        return 0;
+    DisposeRegion((struct Region *)o->host);
+    drop_obj(o);
+    qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t g_clearregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    if (r) {
+        ClearRegion(r);
+        sync_reg(m, QRX_A(0), r);
+    }
+    return 0;
+}
+
+/* a guest struct Rectangle: four big endian WORDs, the host's layout */
+static uint32_t g_orrectregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    BOOL ok;
+    if (!r || !QRX_A(1))
+        return 0;
+    ok = OrRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
+    sync_reg(m, QRX_A(0), r);
+    return ok;
+}
+
+static uint32_t g_andrectregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    if (!r || !QRX_A(1))
+        return 0;
+    AndRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
+    sync_reg(m, QRX_A(0), r);
+    return 0;
+}
+
+static uint32_t g_andregionregion(qrx_mos_t *m)
+{
+    struct Region *a = host_reg(m, QRX_A(0)), *b = host_reg(m, QRX_A(1));
+    BOOL ok;
+    if (!a || !b)
+        return 0;
+    ok = AndRegionRegion(a, b);
+    sync_reg(m, QRX_A(1), b);
+    return ok;
+}
+
+static uint32_t g_orregionregion(qrx_mos_t *m)
+{
+    struct Region *a = host_reg(m, QRX_A(0)), *b = host_reg(m, QRX_A(1));
+    BOOL ok;
+    if (!a || !b)
+        return 0;
+    ok = OrRegionRegion(a, b);
+    sync_reg(m, QRX_A(1), b);
+    return ok;
+}
+
+/* the host layer behind a guest layer: a window's WLayer token or a layer of the program's */
+static struct Layer *host_layer(qrx_mos_t *m, uint32_t gl)
+{
+    gui_t *g = gui(m);
+    uint32_t i;
+    if (!g || !gl)
+        return NULL;
+    for (i = 0; i < g->top; i++) {
+        gobj_t *o = &g->obj[i];
+        if (o->kind == K_WIN && o->guest + 236u == gl)
+            return ((struct Window *)o->host)->WLayer;
+        if (o->kind == K_LAYER && o->guest == gl)
+            return (struct Layer *)o->host;
+    }
+    return NULL;
+}
+
+static uint32_t l_installclipregion(qrx_mos_t *m)
+{
+    uint32_t gl = QRX_A(0), gr = QRX_A(1), old;
+    struct Layer *l = host_layer(m, gl);
+    if (!l || !LayersBase)
+        return 0;
+    old = RD32(gl + LAYER_SAVED_REGION);
+    InstallClipRegion(l, gr ? host_reg(m, gr) : NULL);
+    WR32(gl + LAYER_SAVED_REGION, gr);
+    return old;
+}
+
+static uint32_t l_newlayerinfo(qrx_mos_t *m)
+{
+    struct Layer_Info *li;
+    if (!libs_ok(m) || !LayersBase || !(li = NewLayerInfo()))
+        return 0;
+    return token(m, K_LI, li, 64);
+}
+
+static uint32_t l_disposelayerinfo(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_LI, QRX_A(0));
+    if (!o)
+        return 0;
+    DisposeLayerInfo((struct Layer_Info *)o->host);
+    drop_obj(o);
+    qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t create_layer(qrx_mos_t *m, int behind)
+{
+    gobj_t *li = find_guest(m, K_LI, QRX_A(0)), *o;
+    struct BitMap *bm = host_bm(m, QRX_A(1)), *super = QRX_A(2) ? host_bm(m, QRX_A(2)) : NULL;
+    struct Layer *l;
+    uint32_t gl, grp;
+    if (!li || !bm || !LayersBase)
+        return 0;
+    l = behind ? CreateBehindLayer((struct Layer_Info *)li->host, bm, (LONG)QRX_D(0), (LONG)QRX_D(1),
+                                   (LONG)QRX_D(2), (LONG)QRX_D(3), (LONG)QRX_D(4), super)
+               : CreateUpfrontLayer((struct Layer_Info *)li->host, bm, (LONG)QRX_D(0), (LONG)QRX_D(1),
+                                    (LONG)QRX_D(2), (LONG)QRX_D(3), (LONG)QRX_D(4), super);
+    if (!l)
+        return 0;
+    gl = qrx_mos_alloc(m, 200, MEMF_CLEAR);
+    if (!gl || !(o = add_obj(m, K_LAYER, gl, l))) {
+        DeleteLayer(0, l);
+        if (gl)
+            qrx_mos_dealloc(m, gl);
+        return 0;
+    }
+    grp = gl + 100u;
+    WR32(gl + 12, grp);
+    WR16(gl + 16, (uint16_t)QRX_D(0));
+    WR16(gl + 18, (uint16_t)QRX_D(1));
+    WR16(gl + 20, (uint16_t)QRX_D(2));
+    WR16(gl + 22, (uint16_t)QRX_D(3));
+    WR16(gl + 30, (uint16_t)QRX_D(4));
+    WR32(gl + 68, QRX_A(0));
+    WR32(grp + 0, gl);
+    if (!add_obj(m, K_RP, grp, l->rp)) {
+        drop_obj(o);
+        DeleteLayer(0, l);
+        qrx_mos_dealloc(m, gl);
+        return 0;
+    }
+    sync_rp(m, grp, l->rp);
+    return gl;
+}
+
+static uint32_t l_createupfrontlayer(qrx_mos_t *m) { return create_layer(m, 0); }
+static uint32_t l_createbehindlayer(qrx_mos_t *m) { return create_layer(m, 1); }
+
+static uint32_t l_deletelayer(qrx_mos_t *m)
+{
+    uint32_t gl = QRX_A(1);
+    gobj_t *o = find_guest(m, K_LAYER, gl), *r = find_guest(m, K_RP, gl + 100u);
+    if (!o)
+        return 0;
+    if (r)
+        drop_obj(r);
+    DeleteLayer(0, (struct Layer *)o->host);
+    drop_obj(o);
+    qrx_mos_dealloc(m, gl);
+    return 1;
+}
+
+/* BitMapScale(A0 struct BitScaleArgs): 12 UWORDs, then the source and destination bitmaps */
+static uint32_t g_bitmapscale(qrx_mos_t *m)
+{
+    uint32_t a = QRX_A(0);
+    struct BitScaleArgs b;
+    if (!a || !qrx_mos_valid(m, a, 48))
+        return 0;
+    memset(&b, 0, sizeof(b));
+    b.bsa_SrcX = RD16(a + 0);
+    b.bsa_SrcY = RD16(a + 2);
+    b.bsa_SrcWidth = RD16(a + 4);
+    b.bsa_SrcHeight = RD16(a + 6);
+    b.bsa_XSrcFactor = RD16(a + 8);
+    b.bsa_YSrcFactor = RD16(a + 10);
+    b.bsa_DestX = RD16(a + 12);
+    b.bsa_DestY = RD16(a + 14);
+    b.bsa_XDestFactor = RD16(a + 20);
+    b.bsa_YDestFactor = RD16(a + 22);
+    b.bsa_SrcBitMap = host_bm(m, RD32(a + 24));
+    b.bsa_DestBitMap = host_bm(m, RD32(a + 28));
+    b.bsa_Flags = RD32(a + 32);
+    if (!b.bsa_SrcBitMap || !b.bsa_DestBitMap)
+        return 0;
+    BitMapScale(&b);
+    WR16(a + 16, b.bsa_DestWidth);
+    WR16(a + 18, b.bsa_DestHeight);
+    return 0;
+}
+
+/* TextFit(rp A1, string A0, count D0, extent A2, constraint A3, direction D1, width D2, height D3) */
+static uint32_t g_textfit(qrx_mos_t *m)
+{
+    RP_TEXT_OR_RET(rp);
+    return TextFit(rp, (CONST_STRPTR)G(QRX_A(0)), (UWORD)QRX_D(0), (struct TextExtent *)G(QRX_A(2)),
+                   (struct TextExtent *)G(QRX_A(3)), (WORD)QRX_D(1), (UWORD)QRX_D(2), (UWORD)QRX_D(3));
+}
+
+static uint32_t g_setsoftstyle(qrx_mos_t *m)
+{
+    RP_TEXT_OR_RET(rp);
+    return SetSoftStyle(rp, QRX_D(0), QRX_D(1));
+}
+
+static uint32_t g_asksoftstyle(qrx_mos_t *m)
+{
+    RP_TEXT_OR_RET(rp);
+    return AskSoftStyle(rp);
+}
+
 #else /* no display on this host */
 
 int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
@@ -3243,6 +3517,40 @@ static uint32_t i_displaybeep(qrx_mos_t *m)
 #define g_move i_nop
 #define g_draw i_nop
 #define g_rectfill i_nop
+/* QRXOS3's regions and layers: nothing to clip without a display */
+static uint32_t g_newregion(qrx_mos_t *m)
+{
+    return qrx_mos_alloc(m, 12, MEMF_CLEAR);
+}
+static uint32_t g_disposeregion(qrx_mos_t *m)
+{
+    if (QRX_A(0))
+        qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+static uint32_t l_newlayerinfo(qrx_mos_t *m)
+{
+    return qrx_mos_alloc(m, 64, MEMF_CLEAR);
+}
+#define g_clearregion i_nop
+static uint32_t g_true(qrx_mos_t *m)
+{
+    (void)m;
+    return 1;
+}
+#define g_orrectregion g_true
+#define g_andrectregion i_nop
+#define g_andregionregion g_true
+#define g_orregionregion g_true
+#define g_bitmapscale i_nop
+#define g_textfit i_nop
+#define g_setsoftstyle i_nop
+#define g_asksoftstyle i_nop
+#define l_installclipregion i_nop
+#define l_disposelayerinfo g_disposeregion
+#define l_createupfrontlayer i_fail
+#define l_createbehindlayer i_fail
+#define l_deletelayer i_nop
 #define g_eraserect i_nop
 #define g_setrast i_nop
 #define g_writepixel i_nop
@@ -3485,6 +3793,36 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -978, "SetOutlinePen", g_setoutlinepen, 0 },
     { -984, "SetWriteMask", g_setwritemask, 0 },
     { -996, "SetRGB32CM", g_setrgb32cm, 0 },
+    /* QRXOS3 (AmigaOS 3 programs) */
+    { -504, "AndRectRegion", g_andrectregion, 0 },
+    { -510, "OrRectRegion", g_orrectregion, 0 },
+    { -516, "NewRegion", g_newregion, 0 },
+    { -528, "ClearRegion", g_clearregion, 0 },
+    { -534, "DisposeRegion", g_disposeregion, 0 },
+    { -612, "OrRegionRegion", g_orregionregion, 0 },
+    { -624, "AndRegionRegion", g_andregionregion, 0 },
+    { -678, "BitMapScale", g_bitmapscale, 0 },
+    { -696, "TextFit", g_textfit, 0 },
+    { -90, "SetSoftStyle", g_setsoftstyle, 0 },
+    { -84, "AskSoftStyle", g_asksoftstyle, 0 },
+};
+
+static const qrx_mos_func_t layers_funcs[] = {
+    { -36, "CreateUpfrontLayer", l_createupfrontlayer, 0 },
+    { -42, "CreateBehindLayer", l_createbehindlayer, 0 },
+    { -90, "DeleteLayer", l_deletelayer, 0 },
+    { -96, "LockLayer", any_nop, 0 },
+    { -102, "UnlockLayer", any_nop, 0 },
+    { -120, "LockLayerInfo", any_nop, 0 },
+    { -138, "UnlockLayerInfo", any_nop, 0 },
+    { -144, "NewLayerInfo", l_newlayerinfo, 0 },
+    { -150, "DisposeLayerInfo", l_disposelayerinfo, 0 },
+    { -174, "InstallClipRegion", l_installclipregion, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_layers_lib = {
+    "layers.library", 51, 1, 64, layers_funcs,
+    sizeof(layers_funcs) / sizeof(layers_funcs[0])
 };
 
 const qrx_mos_libdef_t qrx_mos_graphics_lib = {

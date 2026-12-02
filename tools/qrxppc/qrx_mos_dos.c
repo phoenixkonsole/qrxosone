@@ -782,7 +782,20 @@ static off_t f_size(qrx_mos_file_t *f)
 {
     struct stat st;
     fflush(f->fp);
-    return fstat(fileno(f->fp), &st) == 0 ? st.st_size : (off_t)-1;
+    if (fstat(fileno(f->fp), &st) != 0) {
+        f->size_ok = 0;
+        return (off_t)-1;
+    }
+    f->size = (int64_t)st.st_size;
+    f->size_ok = 1;
+    return st.st_size;
+}
+
+/* the size as last seen (writes and SetFileSize forget it); sqlite seeks for every read, and
+ * an fstat each time made BlueFox run at half speed in QRX OS One 64 */
+static off_t f_known_size(qrx_mos_file_t *f)
+{
+    return f->size_ok ? (off_t)f->size : f_size(f);
 }
 
 static off_t f_pos(qrx_mos_file_t *f)
@@ -794,6 +807,7 @@ static int f_fill(qrx_mos_file_t *f)
 {
     static const char zero[4096];
     off_t size;
+    f->size_ok = 0;                         /* (called before every write) */
     if (!f->past_set)
         return 1;
     f->past_set = 0;
@@ -837,7 +851,9 @@ static int f_seek(qrx_mos_file_t *f, int64_t pos, int whence, off_t *old)
         f->past_set = 0;
         return fseeko(f->fp, target, SEEK_SET);
     }
-    size = f_size(f);
+    size = f_known_size(f);
+    if (size >= 0 && target > size)
+        size = f_size(f);                   /* past the end? (another handle may have written) */
     if (size < 0) {
         f->past_set = 0;
         return fseeko(f->fp, target, SEEK_SET);
@@ -1363,7 +1379,9 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
 {
     uint32_t tags = QRX_D(1), entry = 0, v, p, stack = 256u * 1024u;
     char name[64] = "New Process";
-    if (!tag_get(m, tags, NP_ENTRY, &entry)) {
+    if (!tag_get(m, tags, NP_ENTRY, &entry) && m->cpu68_run && tag_get(m, tags, NP_SEGLIST, &v) && v)
+        entry = (v << 2) + 4u;   /* QRXOS3: a 68k seglist starts at its first segment's code */
+    if (!entry) {
         if (tag_get(m, tags, NP_SEGLIST, &v))
             qrx_mos_log(m, "CreateNewProc with NP_Seglist is not supported");
         set_err(m, ERROR_OBJECT_WRONG_TYPE);
@@ -1726,6 +1744,7 @@ static uint32_t d_setfilesize(qrx_mos_t *m)
         fstat(fileno(f->fp), &st);
         base = (long)st.st_size;
     }
+    f->size_ok = 0;
     if (ftruncate(fileno(f->fp), base + pos) != 0)
         return (uint32_t)-1;
     if (f->past_set && f->past <= (int64_t)(base + pos)) {   /* inside the file now */
@@ -1757,6 +1776,7 @@ static uint32_t d_setfilesize64(qrx_mos_t *m)
         fstat(fileno(f->fp), &st);
         base = st.st_size;
     }
+    f->size_ok = 0;
     if (base + pos < 0 || ftruncate(fileno(f->fp), base + (off_t)pos) != 0) {
         set_err(m, errno_to_dos(errno));
         QRX_R(4) = 0xFFFFFFFFu;

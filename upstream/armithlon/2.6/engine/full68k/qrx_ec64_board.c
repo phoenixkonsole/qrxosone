@@ -12,6 +12,8 @@
 #include "qrx_hash_door.h"
 #include "qrx_ec64_x86door.h"
 #include "qrx_ec64_ppcdoor.h"
+#include "qrx_ec64_m68kdoor.h"
+#include "qrx_m68k_door.h"
 #include "qrx_ppc_door.h"
 #include <pthread.h>
 /* One GL stream at a time: the contexts belong to whichever core's thread calls. */
@@ -125,6 +127,10 @@ static void host_call(qec64_board *b, qec64_cpu *c, uint64_t addr)
     }
     if (be32(q) == QEC64_HOST_PPC) {             /* PowerPC code of QRXOS4/QRXMorphOS (each call its own) */
         if (b->ram_size - addr >= QRX_PPCD_SIZE && qrx_ec64_ppcdoor_available()) qrx_ec64_ppcdoor_call(c, b->ram, b->ram_size, q);
+        return;
+    }
+    if (be32(q) == QEC64_HOST_M68K) {            /* 68k code of QRXOS3 (each call its own) */
+        if (b->ram_size - addr >= QRX_M68KD_SIZE && qrx_ec64_m68kdoor_available()) qrx_ec64_m68kdoor_call(b->ram, b->ram_size, q);
         return;
     }
     if (be32(q) == QEC64_HOST_GL) {
@@ -266,6 +272,7 @@ bool qec64_board_mmio(qec64_cpu *c, uint64_t addr, unsigned size, bool write, ui
         if (qrx_ec64_x86door_available()) *value |= QEC64_FEATURE_X86;
         if (qrx_ec64_x86door_api_available()) *value |= QEC64_FEATURE_X86API;
         if (qrx_ec64_ppcdoor_available()) *value |= QEC64_FEATURE_PPC;
+        if (qrx_ec64_m68kdoor_available()) *value |= QEC64_FEATURE_M68K;
         return true;
     case QEC64_IDLE: {
         /* The idle task writes this in a loop. By default the core sleeps here until an interrupt
