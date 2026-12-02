@@ -1277,6 +1277,57 @@ static uint32_t budget_refill(x64cpu *c)
     c->left = c->lbase = (uint32_t)n;
     return c->left;
 }
+#ifdef QRX_X64_OPSTAT
+/* QRX_X64_OPSTAT (build option, a debugging aid): which instruction forms ran, counted by prefixes
+ * (66 F2 F3, REX.W), opcode (0F, 0F 38, 0F 3A maps), ModRM register field and register/memory
+ * operand. Written at exit to $QRX_X64_OPSTAT_FILE, one line per form with an example's bytes. */
+#include <stdio.h>
+#include <signal.h>
+#include <unistd.h>
+typedef struct { uint32_t key; uint64_t n; uint8_t ex[16]; } opstat_t;
+static opstat_t g_opstat[65536];
+static void opstat_dump(void)
+{
+    const char *f = getenv("QRX_X64_OPSTAT_FILE");
+    FILE *o = f ? fopen(f, "w") : NULL;
+    unsigned i, k;
+    if (!o) return;
+    for (i = 0; i < 65536; i++) if (g_opstat[i].n) {
+        fprintf(o, "%08x %llu", g_opstat[i].key, (unsigned long long)g_opstat[i].n);
+        for (k = 0; k < 15; k++) fprintf(o, " %02x", g_opstat[i].ex[k]);
+        fputc('\n', o);
+    }
+    fclose(o);
+}
+static void opstat_sig(int sig) { (void)sig; opstat_dump(); _exit(130); }
+static void opstat_note(x64cpu *c)
+{
+    static int init;
+    uint8_t b[16];
+    unsigned i = 0, pf = 0, w = 0, map = 0, op, modrm = 0, h;
+    uint32_t key;
+    if (!init) { init = 1; atexit(opstat_dump); signal(SIGINT, opstat_sig); signal(SIGTERM, opstat_sig); }
+    if (!x64_read_mem(c, c->eip, b, 16)) return;
+    for (; i < 14; i++) {
+        if (b[i] == 0x66) pf |= 1; else if (b[i] == 0xF2) pf |= 2; else if (b[i] == 0xF3) pf |= 4;
+        else if (b[i] == 0xF0 || b[i] == 0x2E || b[i] == 0x3E || b[i] == 0x26 || b[i] == 0x36 || b[i] == 0x64 || b[i] == 0x65 || b[i] == 0x67) ;
+        else break;
+    }
+    if ((b[i] & 0xF0) == 0x40) { w = (b[i] >> 3) & 1; i++; }
+    op = b[i++];
+    if (op == 0x0F) { op = b[i++]; map = 1; if (op == 0x38 || op == 0x3A) { map = op == 0x38 ? 2 : 3; op = b[i++]; } }
+    if (!map) return;                                          /* only the 0F maps (SIMD and system) */
+    modrm = b[i];
+    key = (uint32_t)pf << 24 | (uint32_t)w << 23 | (uint32_t)map << 20 | op << 8 | ((modrm >> 3) & 7) << 1 | ((modrm >> 6) == 3);
+    h = (key * 2654435761u) >> 16;
+    while (g_opstat[h].n && g_opstat[h].key != key) h = (h + 1) & 65535;
+    if (!g_opstat[h].n) { g_opstat[h].key = key; memcpy(g_opstat[h].ex, b, 16); }
+    g_opstat[h].n++;
+}
+#define OPSTAT(c) opstat_note(c)
+#else
+#define OPSTAT(c) ((void)0)
+#endif
 static int run_loop(x64cpu *c, uint64_t stop, int single)
 {
     jmp_buf jb, *old = c->jb;
@@ -1292,6 +1343,7 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
         while (c->eip != stop) {
             if (!c->left && !budget_refill(c)) FAULT(c, X86_FAULT_BUDGET, c->eip, "instruction budget exhausted");
             c->left--;
+            OPSTAT(c);
             exec_one(c);
         }
     }
