@@ -83,6 +83,15 @@ if [ -f "$A/L/qrxpipe-handler" ]; then
     cp "$A/L/qrxpipe-handler" "$T/L/"
     printf 'Handler = L:qrxpipe-handler\nStackSize = 16384\nPriority = 5\nGlobVec = -1\n' > "$T/Devs/DOSDrivers/PIPE"
 fi
+# ADF and HDF images (QRXMount, QRXDesktop): fdsk.device and the file system handlers in L:
+# (Mount loads FileSystem = afs-handler from L:), QRXMount built with QRX_CC64
+mkdir -p "$T/L" "$T/Devs"
+for m in Devs/fdsk.device L/afs-handler L/sfs-handler; do
+    [ -f "$A/$m" ] && cp "$A/$m" "$T/$m"
+done
+if [ -n "${QRX_CC64:-}" ] && [ -f "$T/Devs/fdsk.device" ]; then
+    "$QRX_CC64" -O2 -w "$REPO/tools/armithlon/aros-qrx/qrxmount/qrxmount.c" -o "$T/C/QRXMount"
+fi
 [ -n "${QRX64_EXTRA_C:-}" ] && cp "$QRX64_EXTRA_C"/* "$T/C/"
 # Aura, the AI assistant with llama.cpp (tools/llama/build.sh): QRX_AURA is its output folder
 # ($LLAMA_OUT: Aura, aura-llm, models.tsv); models go into SYS:Aura/Models (downloads: netctl aura-...)
@@ -119,6 +128,12 @@ SetClock LOAD
 Assign >NIL: L: SYS:L
 Assign >NIL: DEVS: SYS:Devs
 Assign >NIL: T: SYS:T
+If NOT EXISTS ENV:
+  If NOT EXISTS SYS:T/Env
+    MakeDir >NIL: SYS:T/Env
+  EndIf
+  Assign >NIL: ENV: SYS:T/Env
+EndIf
 If EXISTS SYS:Classes
   Assign >NIL: LIBS: SYS:Classes ADD
 EndIf
@@ -143,6 +158,9 @@ Echo "Mac Classic: QRX68KRun, PowerPC: QRXAppRun, Mach-O: QRXMach"
 Echo "MorphOS programs: QRXMorphOS PROGRAM [arguments]"
 If EXISTS C:QRXOS3
   Echo "AmigaOS 3.x 68k programs: QRXOS3 PROGRAM [arguments]"
+EndIf
+If EXISTS C:QRXMount
+  Echo "ADF/HDF images: QRXMount FILE [NAME n] [READONLY] [EJECT] [LIST]"
 EndIf
 Echo "OpenGL: EC64GLDemo   Power off: Shutdown"
 EOF

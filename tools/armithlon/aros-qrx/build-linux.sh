@@ -29,6 +29,11 @@ done
 [ -f "$TC/lib/generic/libclang_rt.builtins-m68k64.a" ] ||
   bash "$HERE/../ec64-llvm/build-builtins.sh" "$LB" "$LS" "$TC/lib/generic"
 
+# QRX's own changes on top of the two patches (idempotent): fdsk.device takes the image of a unit
+# from the variable QRXImage/Unit<n> (ADF/HDF mounting with QRXMount)
+grep -q QRXImage "$SRC/workbench/devs/fdsk_device.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-fdsk-qrximage.patch"
+
 # 2. configure
 B="$W/build-qrx"
 mkdir -p "$B"
@@ -98,6 +103,8 @@ mk linklibs-romhack kernel-dos kernel-timer kernel-bootloader kernel-shell
 mk linklibs-hiddstubs
 mk kernel-expansion-quick kernel-econsole-quick kernel-dosboot-quick kernel-shellcommands-quick
 mk kernel-aros-quick kernel-lddemon-quick kernel-filesystem-quick kernel-fs-afs-quick kernel-qrxdisk-quick
+# ADF/HDF images (QRXMount): fdsk.device and the SmartFileSystem handler (afs-handler is above)
+mk workbench-devs-fdsk-quick kernel-fs-sfs-quick
 mk compiler-m-m68k64 compiler-m-quick compiler-stdlib-m68k64 compiler-stdlib-quick \
    compiler-crt-m68k64 compiler-crt-quick
 mkdir -p bin/native-m68k64/AROS/Development/lib
