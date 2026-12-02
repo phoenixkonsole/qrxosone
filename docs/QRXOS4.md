@@ -207,12 +207,15 @@ the host and in QRX OS One 64 (2 cores):
 | WebKitty | clib4 2.5, ReAction | Runs on the desktop to its first-start window ("Converting the ad filter list", progress bar); on the host the conversion stops at 77 % (a trap in the program, then a double free in the host process on the way out), not found yet |
 | Amigram | gadtools, Workbench start | Runs on the desktop to its login page (QR code; the code from Telegram needs a direct connection, `docs/qrxos4-desktop-amigram.png`) |
 | OpenD2K | SDL 3 | Runs on the desktop to its data page (`docs/qrxos4-desktop-opend2k.png`); the game needs Dune 2000 data (no demo support; intuition GetWindowAttrs and HideWindow/ShowWindow done for SDL) |
-| LibreSprite | SDL, large C++ program | Runs on the host; in QRX OS One 64 still loading after 10 minutes |
+| LibreSprite | SDL, large C++ program | Runs in QRX OS One 64 with the PowerPC JIT behind the board door: its home screen after 10 minutes, the window as large as the screen (`docs/qrxos4-desktop-libresprite.png`) |
 | 7-Zip 26.06 with UI | newlib, ReAction | Runs on the desktop and lists an archive (`docs/qrxos4-desktop-7zip.png`): its GUI starts itself as the worker through dos SystemTagList, which QRXOS4 now runs (an AmigaOS 4 program through QRXOS4, SYS_Output as the worker's output file, `qrx_os4_system.c`); newlib's wide characters (wmemcpy, wcstombs, mbstowcs...), isatty, sysconf; unknown volumes like T: are the system's own in QRX OS One |
-| AmiArcadia | ReAction | The OS4Depot archive lacks its sounds, icons and configurations (a separate Aminet archive) |
-| The Battle for Wesnoth | SDL 2, C++ | Ends with a call through a wrong library base (workbench.library -270), not found yet |
-| Video Vortex 2.0 | YouTube front end | Crashes on a NULL pointer at its start; needs YT, FFmpeg and AmiSSL as well |
-| Accord, LumiGram, Installer LG, Vault 1.30 | MUI | MUI (an MUI to Zune bridge) is not done for QRXOS4; Accord also needs openssl |
+| AmiArcadia 37.0 | ReAction, emulator | The Aminet archive (misc/emu/AmiArcadia-OS4.lha, with its data) runs on the desktop: main window and "Tip of the Day" (`docs/qrxos4-desktop-amiarcadia.png`); intuition GetDefaultPubScreen, exec GetHead/GetTail/GetSucc/GetPred and DeletePort, newlib strlwr/strupr added |
+| The Battle for Wesnoth | SDL 2, C++ | With AmiSSL 5 (v361), iconv, random state and fstat it gets past its start; after 25 minutes on the host still loading its data, no picture yet |
+| Video Vortex 2.0 | Hollywood, MUI Royale, hURL | Runs on the desktop with its MUI Royale window (`docs/qrxos4-desktop-videovortex.png`): Hollywood's linked plugins load through elf.library from memory; it then reports no internet connection, because this environment resolves no host names (no DNS, DNS over HTTPS refused) |
+| Installer LG | MUI | Runs on the desktop: its Zune window with the radio buttons and Proceed/Abort (`docs/qrxos4-desktop-installerlg.png`) |
+| Accord 1.1.3 | MUI, Discord client, libcurl/OpenSSL built in | Runs on the desktop to its login window (`docs/qrxos4-desktop-accord.png`); logging in needs Discord's servers by name (no DNS here) |
+| LumiGram | MUI, Telegram client (MTProto) | Runs on the desktop: splash and main window (`docs/qrxos4-desktop-lumigram.png`); it connects to Telegram's 149.154.167.51:443 and sends its first request, the answer does not come in this environment (Telegram answers none of its requests here any more, the host's own test neither) |
+| Vault 1.30 | Hollywood, RapaGUI (MUI), 17 linked plugins | All plugins load; then Zune crashes building a Listview subclass whose MUIA_Listview_List comes in DoSuperNew's own tags (asked of the MUI bridge, see below) |
 | Amelinium 1.9.0 | browser, AmiSSL | Runs in QRX OS One 64 and loads a page over HTTPS with AmiSSL 6.1 (see below); on the host it stops at the screen mode requester (no asl.library there) |
 | webp.datatype, ODFileSystem | datatype, file system | Not programs; QRXOS4 loads neither datatypes nor file systems |
 | clib4 2.5, pixman | shared libraries | Used for WebKitty and the tests (`LIBS:`) |
@@ -256,36 +259,40 @@ OpenD2K and Dune 2000 data: OpenD2K has no support for the 1998 demo; it takes t
 Gruntmods Edition" installer, an installed "Dune 2000" folder or a PS1 disc image. The installer
 is on gruntmods.com, which this environment's network does not reach.
 
-### MUI on Zune (2026-12-01, in progress)
+### MUI on Zune (2026-12-01/02)
 
-In QRX OS One 64 the MUI calls of AmigaOS 4 programs now go to QRXMorphOS' MUI bridge
+In QRX OS One 64 the MUI calls of AmigaOS 4 programs go to QRXMorphOS' MUI bridge
 (`qrx_mos_mui.c`), which puts them on Zune, AROS' MUI (`qrx_os4_boopsi.c`, `#ifdef __AROS__`):
 
 - IMUIMaster's slots (the AmigaOS 4 MUI SDK: Obtain, Release, Expunge, Clone, then muimaster's
-  vectors in order, each with its varargs twin: 4 MUI_NewObjectA, 5 MUI_NewObject ... 21
-  MUI_CreateCustomClass, 22 MUI_DeleteCustomClass, 23/24 MUI_MakeObject(A)) call muimaster's
-  vectors of QRXMorphOS; on the host (no Zune) the old stand-in stays.
+  vectors in order, each with its varargs twin) call muimaster's vectors of QRXMorphOS.
 - IDoMethod(A), IDoSuperMethod(A), ICoerceMethod(A), DoGadgetMethodA, SetAttrs(A),
   SetGadgetAttrs(A), GetAttr and NewObject(A) on Zune's proxies and on the program's MUI classes
-  go to the bridge's dispatcher; NextObject walks guest lists.
-- The program's classes (MUI_CreateCustomClass) keep their dispatcher, a PowerPC function
-  (class, object, message): `qrx_mos_call_68k` calls hooks and dispatchers without a trap word
-  that way for AmigaOS 4 programs (MorphOS programs are unchanged).
-- MUIO_MenustripNM is built from the NewMenu array as Menustrip, Menu and Menuitem objects.
-- Worked around in QRXOS4 for now (reported to the MorphOS side): OM_NEW sent by a dispatcher
-  with its own tags in front (DoSuperNew) gets 0 from the bridge, so Zune's own OM_NEW goes on
-  and the dispatcher's tags are lost. (The bridge now gives MUIA_Group_ChildList, MUIA_Family_List
-  and MUIA_Application_WindowList as guest lists of proxies and passes MUIV_List_*Hook_String
-  through, ab8fe9b; QRXOS4's workarounds for them are gone.)
+  go to the bridge's dispatcher; NextObject walks guest lists. The program's classes keep their
+  PowerPC dispatcher.
+- MUIO_MenustripNM is built from the NewMenu array (separators too, now that the bridge passes
+  NM_BARLABEL through).
+- DoSuperNew (a dispatcher's OM_NEW with its own tags in front): Zune's OM_NEW goes on and the
+  dispatcher's own tags follow as an OM_SET; a window's root object comes that way. Init-only
+  attributes (MUIA_Listview_List) need the bridge to take the new message (asked).
+- List hooks given as attributes (Display, Construct, Destruct, Compare...) are the bridge's
+  (a767cc0).
 
-The system needed: Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup,
-Title, Dtpic, NList.mcc...: `build-linux.sh` builds them, `build-qrxos64.sh` copies them to
-`SYS:Classes/Zune` and adds SYS:Classes to LIBS:, as AROS' Startup-Sequence does) and
-coolimages.library, without which muimaster.library does not open. The muimaster.library of the
-prebuilt AROS of 2026-11-30 lacks the STACKED patch (Area's OM_NEW fails); the one of
-2026-11-29 works, with that kickstart's commodities.library.
+What made the windows appear:
 
-State: LumiGram (OS4Depot) creates its application, its 24 custom classes, menus, groups and
-windows on Zune and then stops in Zune's Listview; Installer LG creates its window objects and
-stops in intuition's GetAttr called by a Zune Group (a child the bridge gives as a bad host
-pointer). No MUI window of an AmigaOS 4 program is on the screen yet.
+- The kickstart built with the m68k64 STACKED patch (BOOPSI messages with 8-byte method IDs):
+  the prebuilt one of 2026-11-30 lacks it, and every Zune object failed or crashed with it.
+- Zune's classes outside muimaster.library (`build-linux.sh`: Balance, Virtgroup, Dtpic,
+  NList, NListtree, Listtree, Busy...), coolimages.library, LIBS: with SYS:Classes.
+- An AmigaOS 4 program's main code runs at depth 1 below QRXOS4's newlib start: Wait,
+  WaitPort and qrx_mos_can_block count that depth (otherwise Wait returned CTRL-C at once and
+  a waiting socket call stopped every task).
+- QRXOS4 runs on its own 8 MB stack under AROS (Zune, the bridge and the PowerPC dispatchers
+  call each other many levels deep).
+
+Network: newlib's socket functions (socket, connect, select, send/recv, getaddrinfo...) go to
+the bsdsocket bridge; on QRX OS One 64 the bridge now sets sockets non-blocking with
+bsdsocket's own FIONBIO (AROS m68k64's header makes it 0x8008667E, which QRXHostSocket refused,
+and with a 64-bit long), polls a connect in progress with bsdsocket's fd set and time-out, and
+reads with recv when no address is wanted (QRXHostSocket's recvfrom brought no TCP data).
+`AmiSSL:` is assigned to SYS:AmiSSL (certificates) when it is there.

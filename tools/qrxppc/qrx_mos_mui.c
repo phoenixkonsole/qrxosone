@@ -851,6 +851,25 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
             if (id == QRX_MUIM_Draw)   /* Area turns MADF_DRAWALL into MADF_DRAWOBJECT */
                 WR32(msg + 4, ((struct MUIP_Draw *)p->hmsg)->flags);
         }
+    } else if (id == OM_NEW) {
+        /* DoSuperNew: the dispatcher's own opSet (its tags, TAG_MORE to the original ones) instead
+         * of the one Zune passed; the innermost pending OM_NEW is the call it answers */
+        struct opSet ops;
+        struct TagItem *t = tags_to_host(m, RD32(msg + 4));
+        for (i = s->npend - 1; i >= 0; i--)
+            if (s->pend[i].hmsg && s->pend[i].hmsg->MethodID == OM_NEW) {
+                p = &s->pend[i];
+                break;
+            }
+        if (!t)
+            return 0;
+        ops.MethodID = OM_NEW;
+        ops.ops_AttrList = t;
+        ops.ops_GInfo = p ? ((struct opSet *)p->hmsg)->ops_GInfo : NULL;
+        if (p)
+            p->super_called = 1;
+        r = DoSuperMethodA(hcl, o, (Msg)&ops);
+        free(t);
     } else {
         r = do_method(m, o, msg, hcl);
     }
