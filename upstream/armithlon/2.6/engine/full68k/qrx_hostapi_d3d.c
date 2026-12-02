@@ -669,6 +669,14 @@ static uint32_t legacy_texture(x86cpu *c,uint32_t surface){
         }
     }
     t->hg=qrx_hg_texture(t->hg,w,h,ltex_buf,true,true,true);
+    {   /* QRX_TEX_DUMP=dir: each uploaded texture as PAM (RGBA), for debugging */
+        const char *dd=getenv("QRX_TEX_DUMP");static unsigned nd;
+        if(dd&&nd<600){
+            char fn[512];snprintf(fn,sizeof fn,"%s/tex-%04u-%u-%ux%u-bpp%u-a%08x.pam",dd,nd++,(unsigned)t->hg,w,h,bpp,am);
+            FILE *o=fopen(fn,"wb");
+            if(o){fprintf(o,"P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",w,h);fwrite(ltex_buf,4,(size_t)w*h,o);fclose(o);}
+        }
+    }
     t->gen=gen;
     return t->hg;
 }

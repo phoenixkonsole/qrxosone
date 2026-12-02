@@ -1161,7 +1161,7 @@ static void exec_0f(x64cpu *c, prefix_t *pp, uint64_t start)
         return; }
     case 0x0B: FAULT(c, X86_FAULT_UD, start, "UD2");
     case 0x0D: case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: decode_modrm(c, &p, &m); return;  /* hints, ENDBR64 */
-    case 0x31: { uint64_t t = x64_icount(c) * 4; c->r[X64_RAX] = (uint32_t)t; c->r[X64_RDX] = (uint32_t)(t >> 32); return; }
+    case 0x31: { uint64_t t = c->tsc_hook ? c->tsc_hook(c) : x64_icount(c) * 4; c->r[X64_RAX] = (uint32_t)t; c->r[X64_RDX] = (uint32_t)(t >> 32); return; }
     case 0xA2: cpuid(c); return;
     case 0xA0: push(c, c->sreg[X86_FS], 64); return;
     case 0xA1: c->sreg[X86_FS] = (uint16_t)pop(c, 64); return;

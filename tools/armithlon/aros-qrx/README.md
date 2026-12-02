@@ -376,6 +376,38 @@ ran through, the third stopped at the start with the semaphore message; with all
 (3598 to 3602 frames, 2.2 to 2.3 % frames repeated for rendering lag, against 8 to 33 % before). `boot/run-tests.sh`
 passes (9 tests, 1 to 8 cores). The AROS archive in `prebuilt-toolchains` has the fixes from f5fa148 on.
 
+## More than 2 GB of RAM (2026-12-02)
+
+The kernel put all RAM into one TLSF region. `krnCreateTLSFMemHeader()` gives a region `MEMF_31BIT` only
+when all of it lies below 2 GB, and dos.library asks for `MEMF_31BIT` memory for every process
+(`CreateNewProc()`) and the ELF loader for every segment. From 2049 MB on there was no such memory at all:
+the first `CreateNewProc()` failed, the low-memory handlers ran, and the boot stood still ("Boot Mount"
+spinning on `MemListSpinLock`, see below). `kernel_startup.c` now makes RAM above 2 GB a second region,
+"High Memory" (`MEMF_FAST | MEMF_PUBLIC | MEMF_LOCAL`, priority -10), as AROS' other 64-bit ports do; the
+first region below 2 GB keeps `MEMF_31BIT`, `MEMF_CHIP` and `MEMF_KICK`. Allocations without
+`MEMF_31BIT` use high memory once the low region is full, so code that keeps pointers in 32 bits stays
+below 2 GB unless it asks for more than that.
+
+Checked (qrxboot, two cores, the system on hostfs, `QRX_MEM_MB`): 2049, 4096 and 8192 MB boot;
+with 8192 MB `AvailMem()` reports 8189 MB (2045 MB of it `MEMF_31BIT`), `malloc()` returns 24 blocks of
+256 MB up to 0x1A0002220, every page keeps its pattern, and a file written from and read back into a
+buffer at 6.4 GB through the host file system is the same. ThunderRaven starts with 8192 MB as with 2048.
+The board needs no MMU for this: addresses are 64 bits wide and RAM is mapped flat.
+
+Running out of memory froze the machine (fixed the same day, with 2 GB as with 8 GB): when an allocation
+failed, lddemon's low-memory handler expunged libraries with no openers (`LDFlush` -> `RemLibrary`).
+genmodule gives a library without an expunge (`noexpunge`, e.g. expansion.library, dos.library) the
+stand-in `<module>_null` for its ExpungeLib and ExtFuncLib vectors, and declared it `int`. On m68k64
+only a 64-bit result goes to A0 as well as D0, and `RemLibrary()` takes the seglist (a BPTR) from A0:
+it got the vector's own address, `UnLoadSeg()` freed the module's code, and the bus fault's alert then
+waited for `MemListSpinLock`, which the task held. `tools/genmodule/writestart.c` now declares the
+stand-in `IPTR`. Every module's `*_start.c` is generated again: in an existing build tree, delete
+`bin/native-m68k64/gen/**/*_start.c` before building. Checked: a program that allocates 256 MB blocks
+until `malloc()` returns NULL gets 7 of them with 2 GB and 29 with 8 GB and ends normally.
+
+`qrxboot` with `QRXBOOT_LIVE_STACK=1` now also prints each core's D0-D7 and A0-A7 with each sample (the
+spinlock a core waits on is in A0 in `Kernel_52_KrnSpinLock`).
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,

@@ -464,7 +464,8 @@ static uint32_t f_wait(qrx_mos_t *m)
         if (!more)
             break;
     }
-    while (m->depth == 0 && qrx_mos_gui_active(m) && !m->exited) {
+    /* (an AmigaOS 4 program runs its main below QRXOS4's newlib start: depth 1) */
+    while ((m->depth == 0 || (m->ext_magic && m->depth == 1)) && qrx_mos_gui_active(m) && !m->exited) {
         qrx_mos_gui_wait(m);
         got = m->sig_recvd & mask;
         if (got) {
@@ -592,7 +593,8 @@ static uint32_t f_waitport(qrx_mos_t *m)
         if (!more)
             break;
     }
-    while (m->depth == 0 && qrx_mos_gui_active(m) && !m->exited) {
+    /* (an AmigaOS 4 program runs its main below QRXOS4's newlib start: depth 1) */
+    while ((m->depth == 0 || (m->ext_magic && m->depth == 1)) && qrx_mos_gui_active(m) && !m->exited) {
         qrx_mos_gui_wait(m);
         head = RD32(port + 20);
         if (head && RD32(head + LN_SUCC))

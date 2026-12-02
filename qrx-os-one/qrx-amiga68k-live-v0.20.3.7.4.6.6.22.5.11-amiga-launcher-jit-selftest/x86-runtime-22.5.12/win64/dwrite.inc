@@ -19,12 +19,15 @@
 typedef struct { char *path; int index; char family[64], style[64], psname[96]; int weight, stretch, italic; uint8_t *mem; size_t memlen; FT_Face face; } dwfont;
 typedef struct { char name[64]; int font[96]; int n; } dwfamily;
 static FT_Library g_ft;
+typedef struct { int fam[64]; int n; } dwcoll;
+static dwcoll *g_dwcc; static int g_ndwcc;
 static dwfont *g_dwf; static int g_ndwf, g_capdwf;
-static dwfamily *g_dwfam; static int g_ndwfam;
+static dwfamily *g_dwfam; static int g_ndwfam, g_ndwsys;   /* families 0..g_ndwsys-1: the system collection's; after them those of
+                                                               * the program's own collections (CreateCustomFontCollection) */
 static int dw_family_of(const char *name)
 {
     int i;
-    for (i = 0; i < g_ndwfam; i++) if (!strcasecmp(g_dwfam[i].name, name)) return i;
+    for (i = 0; i < (g_ndwsys ? g_ndwsys : g_ndwfam); i++) if (!strcasecmp(g_dwfam[i].name, name)) return i;
     return -1;
 }
 static int dw_add_family(const char *name)
@@ -122,6 +125,7 @@ static int dw_init(void)
             if (h >= 0) { int a = dw_add_family(g_dwalias[i].win); memcpy(g_dwfam[a].font, g_dwfam[h].font, sizeof g_dwfam[h].font); g_dwfam[a].n = g_dwfam[h].n; break; }
         }
     }
+    g_ndwsys = g_ndwfam;
     qw_log(&g_w, "DirectWrite: %d fonts in %d families", g_ndwf, g_ndwfam);
     return g_ndwf > 0;
 }
@@ -298,6 +302,46 @@ static uint64_t dwf_CreateFontFace(qwin *w, x64cpu *c, uint64_t *a)
     wr64(A(6), dw_face_obj(w, font, (uint32_t)A(5)));
     return 0;
 }
+/* CreateCustomFontCollection(loader, key, keySize, collection**): the program's collection loader names
+ * the files (Skia's web fonts: one stream each); each file's font becomes a family of its own, so a
+ * web font called "Arial" does not mix with the system's Arial */
+static uint64_t dwf_CreateCustomFontCollection(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t cell = tmp32(w, 16), args[4], en, file;
+    dwcoll cc;
+    int guard = 0;
+    memset(&cc, 0, sizeof cc);
+    if (!A(1) || !A(4)) return 0x80070057ull;
+    wr64(A(4), 0);
+    {   uint64_t b[5] = { A(1), A(0), A(2), A(3), cell };                /* CreateEnumeratorFromKey(factory, key, size, &enum) */
+        wr64(cell, 0);
+        if ((uint32_t)call64(w, rd64(rd64(A(1)) + 3 * 8), 5, b) || !(en = rd64(cell))) return 0x80004005ull; }
+    for (;;) {
+        args[0] = en; args[1] = cell; wr32(cell, 0);
+        if ((uint32_t)call64(w, rd64(rd64(en) + 3 * 8), 2, args) || !rd32(cell) || ++guard > 64) break;   /* MoveNext(&has) */
+        args[0] = en; args[1] = cell; wr64(cell, 0);
+        if ((uint32_t)call64(w, rd64(rd64(en) + 4 * 8), 2, args) || !(file = rd64(cell))) break;          /* GetCurrentFontFile */
+        if (dw_kind(file) == DW_FILE && dw_ours(file)) {
+            int font = dw_load_program_file(w, c, (int)dw_id(file), 0);
+            if (font >= 0 && dw_face(font) && cc.n < 64) {
+                int fam;
+                g_dwfam = (dwfamily *)realloc(g_dwfam, sizeof(dwfamily) * (size_t)(g_ndwfam + 1));
+                fam = g_ndwfam++;
+                memset(&g_dwfam[fam], 0, sizeof(dwfamily));
+                snprintf(g_dwfam[fam].name, sizeof g_dwfam[0].name, "%s", g_dwf[font].family);
+                g_dwfam[fam].font[0] = font; g_dwfam[fam].n = 1;
+                cc.fam[cc.n++] = fam;
+            }
+        }
+        args[0] = file; call64(w, rd64(rd64(file) + 2 * 8), 1, args);                                      /* Release */
+    }
+    args[0] = en; call64(w, rd64(rd64(en) + 2 * 8), 1, args);
+    if (w->verbose) qw_log(w, "DirectWrite: the program's font collection, %d fonts%s%s", cc.n, cc.n ? ": " : "", cc.n ? g_dwfam[cc.fam[0]].name : "");
+    g_dwcc = (dwcoll *)realloc(g_dwcc, sizeof(dwcoll) * (size_t)(g_ndwcc + 1));
+    g_dwcc[g_ndwcc++] = cc;
+    wr64(A(4), dw_new(w, DW_COLL, 0, (uint64_t)g_ndwcc));
+    return 0;
+}
 static uint64_t dwf_CreateRenderingParams(qwin *w, x64cpu *c, uint64_t *a) { if (!g_dwparams) g_dwparams = dw_new(w, DW_PARAMS, 0, 0); wr64(A(1), g_dwparams); return 0; }
 static uint64_t dwf_CreateMonitorRenderingParams(qwin *w, x64cpu *c, uint64_t *a) { if (!g_dwparams) g_dwparams = dw_new(w, DW_PARAMS, 0, 0); wr64(A(2), g_dwparams); return 0; }
 static uint64_t dwf_CreateCustomRenderingParams(qwin *w, x64cpu *c, uint64_t *a)
@@ -422,13 +466,23 @@ static uint64_t dwp_GetPixelGeometry(qwin *w, x64cpu *c, uint64_t *a) { return 0
 static uint64_t dwp_GetRenderingMode(qwin *w, x64cpu *c, uint64_t *a) { return 5; }   /* NATURAL_SYMMETRIC */
 
 /* ---- collection, family, list */
-static uint64_t dwc_GetFontFamilyCount(qwin *w, x64cpu *c, uint64_t *a) { return (uint64_t)g_ndwfam; }
-static uint64_t dwc_GetFontFamily(qwin *w, x64cpu *c, uint64_t *a) { if (A(1) >= (uint64_t)g_ndwfam) { wr64(A(2), 0); return 0x80070057ull; } wr64(A(2), dw_new(w, DW_FAMILY, (uint32_t)A(1), 0)); return 0; }
+/* a collection object's extra field: 0 the system collection, k + 1 the program's collection k */
+static dwcoll *dw_coll(uint64_t o) { uint64_t k = rd64(o + 24); return k && k <= (uint64_t)g_ndwcc ? &g_dwcc[k - 1] : NULL; }
+static uint64_t dwc_GetFontFamilyCount(qwin *w, x64cpu *c, uint64_t *a) { dwcoll *cc = dw_coll(A(0)); return cc ? (uint64_t)cc->n : (uint64_t)g_ndwsys; }
+static uint64_t dwc_GetFontFamily(qwin *w, x64cpu *c, uint64_t *a)
+{
+    dwcoll *cc = dw_coll(A(0));
+    if (A(1) >= (cc ? (uint64_t)cc->n : (uint64_t)g_ndwsys)) { wr64(A(2), 0); return 0x80070057ull; }
+    wr64(A(2), dw_new(w, DW_FAMILY, cc ? (uint32_t)cc->fam[A(1)] : (uint32_t)A(1), 0));
+    return 0;
+}
 static uint64_t dwc_FindFamilyName(qwin *w, x64cpu *c, uint64_t *a)
 {
     wchar16 t[128]; char n[128]; int i;
+    dwcoll *cc = dw_coll(A(0));
     rdwstr(A(1), t, 128); w2a(n, t, 128);
-    i = dw_family_of(n);
+    if (cc) { for (i = 0; i < cc->n && strcasecmp(g_dwfam[cc->fam[i]].name, n); i++) ; if (i == cc->n) i = -1; }
+    else i = dw_family_of(n);
     wr32(A(2), i >= 0 ? (uint32_t)i : 0xFFFFFFFFu); wr32(A(3), i >= 0);
     return 0;
 }
@@ -764,7 +818,7 @@ static uint64_t dwfb_MapCharacters(qwin *w, x64cpu *c, uint64_t *a)
 static void dw_vtables(qwin *w)
 {
     static const struct { int kind; int n; w64fn f[40]; } t[] = {
-        { DW_FACTORY, 37, { dwf_GetSystemFontCollection, dw_notimpl, dwf_RegisterLoader, dwf_RegisterLoader, dwf_CreateFontFileReference, dwf_CreateCustomFontFileReference,
+        { DW_FACTORY, 37, { dwf_GetSystemFontCollection, dwf_CreateCustomFontCollection, dwf_RegisterLoader, dwf_RegisterLoader, dwf_CreateFontFileReference, dwf_CreateCustomFontFileReference,
             dwf_CreateFontFace, dwf_CreateRenderingParams, dwf_CreateMonitorRenderingParams, dwf_CreateCustomRenderingParams0, dwf_RegisterLoader, dwf_RegisterLoader,
             dw_notimpl, dw_notimpl, dwf_GetGdiInterop, dw_notimpl, dw_notimpl, dw_notimpl, dw_notimpl, dwf_CreateNumberSubstitution, dwf_CreateGlyphRunAnalysis,
             dwf_GetEudcFontCollection, dwf_CreateCustomRenderingParams1, dwf_GetSystemFontFallback, dw_notimpl, dw_notimpl, dwf_CreateCustomRenderingParams2, dwf_CreateGlyphRunAnalysis2,
