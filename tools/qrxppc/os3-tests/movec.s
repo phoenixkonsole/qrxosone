@@ -1,5 +1,5 @@
-; QRXOS3 test: MOVEC as CPU detection uses it. A 68030's registers (CACR reads 0, SFC/DFC/CAAR keep
-; their value), the 68040/060 ones (PCR, TC) through the task's tc_TrapCode as an illegal instruction
+; QRXOS3 test: MOVEC as CPU detection uses it. SFC kept, CACR 0; PCR (68060) and, as a 68030, TC
+; through the task's tc_TrapCode as an illegal instruction (with the 68080, a 68040 for MOVEC, TC reads 0)
 	machine	68060
 	section code,code
 start:	move.l	4.w,a6

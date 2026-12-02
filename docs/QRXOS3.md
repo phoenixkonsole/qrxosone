@@ -181,11 +181,13 @@ them).
 ## MOVEC: CPU detection
 
 Programs and MMU tools find the CPU by MOVEC (StoneBench `movec pcr,d0`, MMULib `movec cacr,d2`).
-QRXOS3 is a 68030 (AttnFlags 0x37 with the FPU): SFC, DFC, CAAR and MSP keep what is written, CACR
-reads 0 (no caches to switch), ISP is A7 (one stack), USP and VBR are the core's own. The 68040/060
-registers (TC, ITT0/1, DTT0/1, BUSCR, MMUSR, URP, SRP, PCR) are an illegal instruction on a 68030:
-the task's tc_TrapCode gets vector 4 at the MOVEC, as probing code expects; without trap code they
-read 0 and writes are ignored. PMOVE (68030 MMU, F-line coprocessor 0) is not emulated.
+SFC, DFC, CAAR and MSP keep what is written, CACR reads 0 (no caches to switch), ISP is A7 (one
+stack), USP and VBR are the core's own. With the 68080 (the default, AttnFlags 0x47F: 68040 and
+68080) TC, ITT0/1, DTT0/1, MMUSR, URP and SRP are 68040 registers that keep what is written (TC 0:
+the MMU is off). As a 68030 (QRX_OS3_NO68080=1, AttnFlags 0x37) they are an illegal instruction;
+BUSCR and PCR (68060) always are: the task's tc_TrapCode gets vector 4 at the MOVEC, as probing code
+expects, and without trap code they read 0 and writes are ignored. PMOVE (68030 MMU, F-line
+coprocessor 0) is not emulated.
 
 ## RAM above 2 GB
 

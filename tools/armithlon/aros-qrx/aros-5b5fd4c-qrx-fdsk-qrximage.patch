@@ -1,6 +1,6 @@
 --- a/workbench/devs/fdsk_device.c	2026-12-02 13:09:55.941557151 +0000
-+++ b/workbench/devs/fdsk_device.c	2026-12-02 13:10:42.768635529 +0000
-@@ -52,6 +52,14 @@
++++ b/workbench/devs/fdsk_device.c	2026-12-02 14:27:06.245135377 +0000
+@@ -52,10 +52,25 @@
      ETD_FORMAT,
      TD_GETDRIVETYPE,
      NSCMD_DEVICEQUERY,
@@ -15,7 +15,18 @@
      0
  };
  #endif
-@@ -252,6 +260,11 @@
+ 
++/* a change interrupt of TD_ADDCHANGEINT (QRX OS One 64) */
++struct chgint
++{
++    struct MinNode node;
++    struct Interrupt *is;
++};
++
+ /****************************************************************************************/
+ 
+ static int GM_UNIQUENAME(Init)(LIBBASETYPEPTR fdskbase)
+@@ -252,6 +267,45 @@
              iotd->iotd_Req.io_Actual = DRIVE_NEWSTYLE;
              break;
  #endif
@@ -24,10 +35,44 @@
 +        case NSCMD_TD_SEEK64:
 +            iotd->iotd_Req.io_Error = 0;
 +            break;
++        /* QRX OS One 64: the unit keeps its own node per change interrupt. It linked the request
++         * itself into the list before and then replied it, so its node was on the reply port and in
++         * the list at once; TD_REMCHANGEINT through the unit's port relinked it again. The next disk
++         * change (EJECT) followed broken pointers (PFS3 crashed fdsk's process). */
++        case TD_ADDCHANGEINT:
++        {
++            struct chgint *ci = AllocMem(sizeof(*ci), MEMF_PUBLIC | MEMF_CLEAR);
++            if (ci)
++            {
++                ci->is = (struct Interrupt *)iotd->iotd_Req.io_Data;
++                Forbid();
++                AddTail((struct List *)&unit->changeints, (struct Node *)ci);
++                Permit();
++            }
++            iotd->iotd_Req.io_Error = ci ? 0 : TDERR_NoMem;
++            break;
++        }
++        case TD_REMCHANGEINT:
++        {
++            struct chgint *ci, *next;
++            Forbid();
++            ForeachNodeSafe(&unit->changeints, ci, next)
++            {
++                if (ci->is == (struct Interrupt *)iotd->iotd_Req.io_Data)
++                {
++                    Remove((struct Node *)ci);
++                    FreeMem(ci, sizeof(*ci));
++                    break;
++                }
++            }
++            Permit();
++            iotd->iotd_Req.io_Error = 0;
++            break;
++        }
          case ETD_UPDATE:
          case ETD_CLEAR:
          case ETD_MOTOR:
-@@ -268,6 +281,12 @@
+@@ -268,6 +322,12 @@
          case CMD_READ:
          case CMD_WRITE:
          case TD_FORMAT:
@@ -40,7 +85,16 @@
          case TD_GETGEOMETRY:
              if (unit->file == BNULL)
              {
-@@ -341,6 +360,48 @@
+@@ -276,8 +336,6 @@
+             }
+         case TD_CHANGENUM:
+         case TD_CHANGESTATE:
+-        case TD_ADDCHANGEINT:
+-        case TD_REMCHANGEINT:
+         case TD_EJECT:
+         case TD_PROTSTATUS:
+             /* Forward to unit thread */
+@@ -341,6 +399,50 @@
  
  /****************************************************************************************/
  
@@ -79,6 +133,8 @@
 +{
 +    struct FileHandle *fh = BADDR(file);
 +    SIPTR end;
++    if (!file)
++        return 0;
 +    if (DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, 0, OFFSET_END, 0, 0) == -1)
 +        return 0;
 +    end = DoPkt(fh->fh_Type, ACTION_SEEK, fh->fh_Arg1, 0, OFFSET_CURRENT, 0, 0);
@@ -89,7 +145,7 @@
  static LONG read(struct unit *unit, struct IOExtTD *iotd)
  {
      STRPTR      buf;
-@@ -356,7 +417,7 @@
+@@ -356,7 +458,7 @@
      }
  #endif
  
@@ -98,7 +154,7 @@
      {
          D(bug("[FDSK%02ld] read32: Seek to offset %d failed. Returning TDERR_SeekError\n", unit->unitnum, iotd->iotd_Req.io_Offset));
          return TDERR_SeekError;
-@@ -408,7 +469,7 @@
+@@ -408,7 +510,7 @@
      if(iotd->iotd_SecLabel)
          return IOERR_NOCMD;
  #endif
@@ -107,7 +163,7 @@
          return TDERR_SeekError;
  
      buf  = iotd->iotd_Req.io_Data;
-@@ -455,7 +516,12 @@
+@@ -455,7 +557,12 @@
      dg->dg_SectorSize = 512;
      dg->dg_Heads = 16;
      dg->dg_TrackSectors = 63;
@@ -121,7 +177,22 @@
      /* in case of links or block devices with emul_handler we get the wrong size */
      if (dg->dg_TotalSectors == 0)
      dg->dg_TotalSectors = dg->dg_Heads*dg->dg_TrackSectors*5004;
-@@ -520,7 +586,7 @@
+@@ -490,9 +597,12 @@
+ 
+         unit->changecount++;
+ 
+-        ForeachNode(&unit->changeints, iotd)
+         {
+-            Cause((struct Interrupt *)iotd->iotd_Req.io_Data);
++            struct chgint *ci;
++            Forbid();
++            ForeachNode(&unit->changeints, ci)
++                Cause(ci->is);
++            Permit();
+         }
+     }
+ 
+@@ -520,7 +630,7 @@
  {
      AROS_USERFUNC_INIT
  
@@ -130,7 +201,7 @@
      STRPTR      ptr = buf;
      struct Process  *me;
      LONG            err = 0L;
-@@ -541,7 +607,15 @@
+@@ -541,7 +651,15 @@
      win = me->pr_WindowPtr;
      me->pr_WindowPtr = (APTR) -1;
  
@@ -147,7 +218,25 @@
  
      D(bug("[FDSK%02ld] Trying to open \"%s\" ...\n", unit->unitnum, buf));
  
-@@ -580,6 +654,8 @@
+@@ -576,10 +694,26 @@
+                 ReplyMsg(&unit->msg);
+                 return 0;
+             }
++            /* the image may have gone (TD_EJECT) after BeginIO looked: no file, no disk */
++            if (unit->file == BNULL)
++            {
++                switch(iotd->iotd_Req.io_Command)
++                {
++                    case ETD_READ: case CMD_READ: case TD_READ64: case NSCMD_TD_READ64:
++                    case ETD_WRITE: case CMD_WRITE: case TD_FORMAT: case ETD_FORMAT:
++                    case TD_WRITE64: case TD_FORMAT64: case NSCMD_TD_WRITE64: case NSCMD_TD_FORMAT64:
++                    case TD_GETGEOMETRY:
++                        iotd->iotd_Req.io_Error = TDERR_DiskChanged;
++                        ReplyMsg(&iotd->iotd_Req.io_Message);
++                        continue;
++                }
++            }
+             switch(iotd->iotd_Req.io_Command)
              {
                  case ETD_READ:
                  case CMD_READ:
@@ -156,7 +245,7 @@
                      D(bug("[FDSK%02ld] received CMD_READ.\n", unit->unitnum));
                      err = read(unit, iotd);
                      break;
-@@ -587,6 +663,10 @@
+@@ -587,6 +721,10 @@
                  case CMD_WRITE:
                  case TD_FORMAT:
                  case ETD_FORMAT:

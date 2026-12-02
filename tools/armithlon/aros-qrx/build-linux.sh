@@ -36,6 +36,13 @@ grep -q QRXImage "$SRC/workbench/devs/fdsk_device.c" ||
 # and SFS does not read a disk that was taken away while it was inhibited (QRXMount EJECT)
 grep -q "QRX OS One 64" "$SRC/rom/filesys/SFS/FS/filesystemmain.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-sfs-nodisk.patch"
+# PFS3 (pfs3aio) on a 64-bit CPU: compiles with clang 22, no ExecBase at address 4, objectinfo's
+# volume/file test on pointer-sized fields, the disk change interrupt's calling convention
+grep -q "QRX OS One 64" "$SRC/rom/filesys/pfs3/fs/struct.h" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-pfs3-64bit.patch"
+# posixc: 4096 descriptors a program instead of 128 (Chromium under qrx-win64 and qrx-x64 keeps hundreds open)
+grep -q "512 \* 8" "$SRC/compiler/crt/posixc/__fdesc.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-posixc-fds.patch"
 
 # 2. configure
 B="$W/build-qrx"
@@ -106,8 +113,8 @@ mk linklibs-romhack kernel-dos kernel-timer kernel-bootloader kernel-shell
 mk linklibs-hiddstubs
 mk kernel-expansion-quick kernel-econsole-quick kernel-dosboot-quick kernel-shellcommands-quick
 mk kernel-aros-quick kernel-lddemon-quick kernel-filesystem-quick kernel-fs-afs-quick kernel-qrxdisk-quick
-# ADF/HDF images (QRXMount): fdsk.device and the SmartFileSystem handler (afs-handler is above)
-mk workbench-devs-fdsk-quick kernel-fs-sfs-quick
+# ADF/HDF images (QRXMount): fdsk.device, the SmartFileSystem and PFS3 handlers (afs-handler is above)
+mk workbench-devs-fdsk-quick kernel-fs-sfs-quick kernel-fs-pfs3-quick
 mk compiler-m-m68k64 compiler-m-quick compiler-stdlib-m68k64 compiler-stdlib-quick \
    compiler-crt-m68k64 compiler-crt-quick
 mkdir -p bin/native-m68k64/AROS/Development/lib

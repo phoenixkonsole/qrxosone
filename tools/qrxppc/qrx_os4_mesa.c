@@ -154,6 +154,11 @@ static uint32_t swap_buffers(qrx_mos_t *m, int d)
     win = (struct Window *)qrx_mos_gui_host_window(m, draws[d].gwin);
     if (!win)
         return 7;                                            /* NATIVE_QUERY_FAILED */
+    {
+        static unsigned long swaps;
+        if (qrx_mos_env_on("QRX_OS4_MESADEBUG") && (++swaps < 4 || swaps % 100 == 0))
+            qrx_mos_log(m, "mesa: frame %lu", swaps);
+    }
     w = draws[d].w;
     h = draws[d].h;
     need = (size_t)w * (size_t)h * 4u;
