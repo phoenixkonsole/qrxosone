@@ -1,0 +1,118 @@
+; QRXOS3 test: ReAction from 68k code - window.class, layout.gadget, button.gadget, label.image,
+; opened with DoMethod(WM_OPEN) through the class' h_Entry, as amiga.lib's DoMethod does
+	section code,code
+start:	move.l	4.w,a6
+	lea	intname(pc),a1
+	moveq	#39,d0
+	jsr	-552(a6)
+	move.l	d0,a5			; IntuitionBase
+	lea	winname(pc),a1
+	moveq	#44,d0
+	jsr	-552(a6)
+	move.l	d0,d7			; WindowBase
+	beq	.out
+	lea	layname(pc),a1
+	moveq	#44,d0
+	jsr	-552(a6)
+	move.l	d0,d6			; LayoutBase
+	lea	butname(pc),a1
+	moveq	#44,d0
+	jsr	-552(a6)
+	move.l	d0,a4			; ButtonBase
+	lea	labname(pc),a1
+	moveq	#44,d0
+	jsr	-552(a6)
+	; the button: its class from cl_Class of the class library (offset 36)
+	move.l	36(a4),a0
+	suba.l	a1,a1
+	lea	buttags(pc),a2
+	move.l	a5,a6
+	jsr	-636(a6)		; NewObjectA
+	move.l	d0,laytags+12
+	; the label: by its public name
+	suba.l	a0,a0
+	lea	labclass(pc),a1
+	lea	labtags(pc),a2
+	jsr	-636(a6)
+	move.l	d0,laytags+20
+	; the layout: by name as well
+	suba.l	a0,a0
+	lea	laycl(pc),a1
+	lea	laytags(pc),a2
+	jsr	-636(a6)
+	move.l	d0,wintags+12
+	; the window: its class from WINDOW_GetClass()
+	move.l	d7,a6
+	jsr	-30(a6)
+	move.l	d0,a0
+	suba.l	a1,a1
+	lea	wintags(pc),a2
+	move.l	a5,a6
+	jsr	-636(a6)
+	move.l	d0,d5			; the window object
+	beq	.out
+	; DoMethod(window, WM_OPEN, NULL)
+	move.l	d5,a2
+	move.l	-4(a2),a0		; OCLASS
+	lea	openmsg(pc),a1
+	move.l	8(a0),a3		; h_Entry
+	jsr	(a3)
+	move.l	d0,d4			; the struct Window
+	; GetAttr(GA_ID, button, &id)
+	move.l	#$80030010,d0
+	move.l	laytags+12,a0
+	lea	idbuf(pc),a1
+	jsr	-654(a6)
+	; print, then close it all
+	move.l	idbuf(pc),-(sp)
+	tst.l	d4
+	sne	d4
+	ext.w	d4
+	ext.l	d4
+	move.l	d4,-(sp)
+	move.l	4.w,a6
+	lea	dosname(pc),a1
+	moveq	#36,d0
+	jsr	-552(a6)
+	move.l	d0,a6
+	lea	fmt(pc),a0
+	move.l	a0,d1
+	move.l	sp,d2
+	jsr	-954(a6)		; VPrintf
+	addq.l	#8,sp
+	moveq	#25,d1
+	jsr	-198(a6)		; Delay: the picture
+	move.l	d5,a0
+	move.l	a5,a6
+	jsr	-642(a6)		; DisposeObject: window, layout and children
+.out:	moveq	#0,d0
+	rts
+openmsg: dc.l	$570002,0		; WM_OPEN
+idbuf:	dc.l	0
+wintags: dc.l	$8000006E,title		; WA_Title
+	dc.l	$85025005,0		; WINDOW_Layout (filled in)
+	dc.l	$8000008E,1		; WA_DragBar
+	dc.l	$80000088,1		; WA_CloseGadget
+	dc.l	0
+laytags: dc.l	$85007001,1		; LAYOUT_Orientation: vertical
+	dc.l	$85007014,0		; LAYOUT_AddChild: the button
+	dc.l	$85007015,0		; LAYOUT_AddImage: the label
+	dc.l	0
+buttags: dc.l	$80030009,buttext	; GA_Text
+	dc.l	$80030010,42		; GA_ID
+	dc.l	0
+labtags: dc.l	$85006001,labtext	; LABEL_Text
+	dc.l	0
+title:	dc.b	"ReAction on QRXOS3",0
+buttext: dc.b	"_Press me",0
+labtext: dc.b	"A 68k program with ReAction classes",0
+intname: dc.b	"intuition.library",0
+winname: dc.b	"window.class",0
+layname: dc.b	"gadgets/layout.gadget",0
+butname: dc.b	"gadgets/button.gadget",0
+labname: dc.b	"images/label.image",0
+labclass: dc.b	"label.image",0
+laycl:	dc.b	"layout.gadget",0
+dosname: dc.b	"dos.library",0
+fmt:	dc.b	"window open %ld button id %ld",10,0
+	even

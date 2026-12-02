@@ -572,7 +572,11 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_rexxsyslib_lib,    /* qrx_mos_os3libs.c */
     &qrx_mos_commodities_lib,
     &qrx_mos_lowlevel_lib,
+    &qrx_mos_console_dev,
 };
+
+const qrx_mos_libdef_t *qrx_mos_extra_libraries[32];
+uint32_t qrx_mos_nextra;
 
 const uint32_t qrx_mos_nlibraries =
     sizeof(qrx_mos_libraries) / sizeof(qrx_mos_libraries[0]);

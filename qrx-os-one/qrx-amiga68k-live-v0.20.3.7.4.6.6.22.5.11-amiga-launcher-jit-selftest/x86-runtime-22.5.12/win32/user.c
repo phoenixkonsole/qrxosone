@@ -523,6 +523,7 @@ static uint32_t button_proc(qwin *w, uint32_t *a)
 static uint32_t u_LoadBitmapW(qwin *w, uint32_t *a);
 FN(h_ToolbarProc);
 FN(h_StatusProc);
+FN(h_ListViewProc);
 static uint32_t static_proc(qwin *w, uint32_t *a)
 {
     qwnd *x = W(w, a[0]);
@@ -3753,7 +3754,7 @@ const qhle qw_user32[] = {
     U("DrawMenuBar", u_DrawMenuBar, 1), U("TrackPopupMenu", u_TrackPopupMenu, 7), U("TrackPopupMenuEx", u_TrackPopupMenu, 6),
     U("GetSystemMenu", u_GetSystemMenu, 2), U("SetWindowContextHelpId", u_one, 2), U("WinHelpW", u_one, 4),
     U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
-    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_EditProc", h_EditProc, 4),
+    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
     U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
     U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4), U("qrx_DispDibProc", h_DispDibProc, 4),
     { NULL, NULL, 0, NULL }
@@ -3950,6 +3951,108 @@ FN(h_StatusProc) {
     return def_window_proc(w, a[0], a[1], a[2], a[3]);
 }
 
+/* comctl32's list view in report style, as far as showing results needs it (3DMark2001's
+ * details): columns, rows and their texts are kept and drawn as a table, and logged with -v.
+ * No icons, selection or sorting. */
+#define LVX_MAX 4
+#define LVX_ROWS 128
+#define LVX_COLS 6
+static struct { uint32_t h; int ncol, nrow, cx[LVX_COLS]; char col[LVX_COLS][48]; char cell[LVX_ROWS][LVX_COLS][96]; } g_lvx[LVX_MAX];
+static int lvx_find(uint32_t h, int make)
+{
+    int i;
+    for (i = 0; i < LVX_MAX; i++) if (g_lvx[i].h == h) return i;
+    if (!make) return -1;
+    for (i = 0; i < LVX_MAX; i++) if (!g_lvx[i].h) { memset(&g_lvx[i], 0, sizeof(g_lvx[i])); g_lvx[i].h = h; return i; }
+    return -1;
+}
+static void lvx_text(qwin *w, uint32_t p, int wide, char *out, size_t max)
+{
+    size_t k = 0;
+    out[0] = 0;
+    if (!p || p == 0xFFFFFFFFu) return;
+    for (; k + 1 < max; k++) {
+        uint32_t ch = wide ? x86_rd16(C, p + (uint32_t)k * 2u) : x86_rd8(C, p + (uint32_t)k);
+        if (!ch) break;
+        out[k] = (char)(ch < 256 ? ch : '?');
+    }
+    out[k] = 0;
+}
+FN(h_ListViewProc) {
+    int t = lvx_find(a[0], a[1] == 0x0001 || a[1] == 0x0081), i, wide = 0;
+    qwnd *x = W(w, a[0]);
+    uint32_t m = a[1];
+    switch (m) {
+    case 0x0002: if (t >= 0) g_lvx[t].h = 0; break;                               /* WM_DESTROY */
+    case 0x1004: return t >= 0 ? (uint32_t)g_lvx[t].nrow : 0;                    /* LVM_GETITEMCOUNT */
+    case 0x1009: if (t >= 0) g_lvx[t].nrow = 0; if (x) win_invalidate(w, x, 1); return 1;   /* LVM_DELETEALLITEMS */
+    case 0x101B: case 0x1061: {                                                  /* LVM_INSERTCOLUMNA/W (index, LVCOLUMN) */
+        if (t < 0 || !a[3] || g_lvx[t].ncol >= LVX_COLS) return (uint32_t)-1;
+        i = g_lvx[t].ncol++;
+        g_lvx[t].cx[i] = (RD32(a[3]) & 2u) ? (int)RD32(a[3] + 8) : 100;          /* LVCF_WIDTH */
+        if (RD32(a[3]) & 4u) lvx_text(w, RD32(a[3] + 12), m == 0x1061, g_lvx[t].col[i], sizeof(g_lvx[t].col[i]));
+        return (uint32_t)i;
+    }
+    case 0x101E: if (t >= 0 && (int)a[2] < g_lvx[t].ncol) g_lvx[t].cx[a[2]] = (int)(int16_t)(a[3] & 0xFFFF); return 1;   /* LVM_SETCOLUMNWIDTH */
+    case 0x1007: case 0x104D: wide = m == 0x104D;                                /* LVM_INSERTITEMA/W */
+    /* fall through */
+    case 0x1006: case 0x104C: case 0x102E: case 0x1074: {                         /* LVM_SETITEMA/W, LVM_SETITEMTEXTA/W */
+        uint32_t it = a[3];
+        int row, sub;
+        if (m == 0x104C || m == 0x1074) wide = 1;
+        if (t < 0 || !it) return (uint32_t)-1;
+        row = (m == 0x102E || m == 0x1074) ? (int)a[2] : (int)RD32(it + 4);
+        sub = (int)RD32(it + 8);
+        if (m == 0x1007 || m == 0x104D) {
+            if (g_lvx[t].nrow >= LVX_ROWS) return (uint32_t)-1;
+            if (row < 0 || row > g_lvx[t].nrow) row = g_lvx[t].nrow;
+            memmove(g_lvx[t].cell[row + 1], g_lvx[t].cell[row], (size_t)(g_lvx[t].nrow - row) * sizeof(g_lvx[t].cell[0]));
+            memset(g_lvx[t].cell[row], 0, sizeof(g_lvx[t].cell[0]));
+            g_lvx[t].nrow++;
+            sub = 0;
+        }
+        if (row < 0 || row >= g_lvx[t].nrow || sub < 0 || sub >= LVX_COLS) return (uint32_t)-1;
+        if (m == 0x102E || m == 0x1074 || (RD32(it) & 1u))                          /* LVIF_TEXT */
+            lvx_text(w, RD32(it + 20), wide, g_lvx[t].cell[row][sub], sizeof(g_lvx[t].cell[row][sub]));
+        if (w->verbose && g_lvx[t].cell[row][sub][0]) qw_log(w, "list %x row %d col %d: %s", a[0], row, sub, g_lvx[t].cell[row][sub]);
+        if (x) win_invalidate(w, x, 1);
+        return (m == 0x1007 || m == 0x104D) ? (uint32_t)row : 1u;
+    }
+    case WM_PAINT: {
+        uint32_t ps = qw_alloc(w, 64), hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, a[0], ps, 0, 0);
+        qdc *d = DCP(w, hdc);
+        if (d && x && t >= 0) {
+            int y = 0, lh = 16, c, xx;
+            gdi_fill(d, 0, 0, x->cw, x->ch, 0xFFFFFF);
+            d->bkmode = 1;
+            if (g_lvx[t].ncol) {
+                gdi_fill(d, 0, 0, x->cw, lh, sys_color(15));
+                for (c = 0, xx = 0; c < g_lvx[t].ncol; xx += g_lvx[t].cx[c], c++) {
+                    wchar16 tw[48]; int rc[4];
+                    a2w(tw, g_lvx[t].col[c], 48);
+                    rc[0] = xx + 4; rc[1] = 1; rc[2] = xx + g_lvx[t].cx[c]; rc[3] = lh;
+                    d->textcol = 0; gdi_drawtext(d, tw, wlen16(tw), rc, 0x20);
+                }
+                y = lh;
+            }
+            for (i = 0; i < g_lvx[t].nrow && y < x->ch; i++, y += lh)
+                for (c = 0, xx = 0; c < (g_lvx[t].ncol ? g_lvx[t].ncol : 1); xx += g_lvx[t].ncol ? g_lvx[t].cx[c] : x->cw, c++) {
+                    wchar16 tw[96]; int rc[4];
+                    a2w(tw, g_lvx[t].cell[i][c], 96);
+                    rc[0] = xx + 4; rc[1] = y + 1; rc[2] = xx + (g_lvx[t].ncol ? g_lvx[t].cx[c] : x->cw); rc[3] = y + lh;
+                    d->textcol = 0; gdi_drawtext(d, tw, wlen16(tw), rc, 0x20);
+                }
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, a[0], ps, 0, 0);
+        qw_free(w, ps);
+        return 0;
+    }
+    case 0x0014: return 1;
+    }
+    if (m >= 0x1000 && m < 0x1100) return 0;                                    /* other LVM_ messages */
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
+
 void user_init(qwin *w)
 {
     static const struct { const char *name, *proc; int b; int extra; } bi[] = {
@@ -3961,6 +4064,7 @@ void user_init(qwin *w)
         { "DisplayDibWindow", "qrx_DispDibProc", B_NONE, 0 },             /* DISPDIB.DLL's full-screen window */
         { "ToolbarWindow32", "qrx_ToolbarProc", B_NONE, 0 },              /* comctl32 toolbar (MFC's CToolBar) */
         { "msctls_statusbar32", "qrx_StatusProc", B_NONE, 0 },            /* comctl32 status bar (MFC's CStatusBar) */
+        { "SysListView32", "qrx_ListViewProc", B_NONE, 0 },               /* comctl32 list view, report style */
     };
     unsigned i;
     w->caption_h = 19; w->frame_w = 3; w->menu_bar_h = 19;

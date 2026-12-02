@@ -653,9 +653,11 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
     heap_init(m);
 
     /* Libraries; exec.library is first so its base is SysBase. */
-    for (i = 0; i < qrx_mos_nlibraries && i < QRX_MOS_MAX_LIBS; i++) {
-        m->libs[i].def = qrx_mos_libraries[i];
-        m->libs[i].base = make_library(m, qrx_mos_libraries[i], i);
+    for (i = 0; i < qrx_mos_nlibraries + qrx_mos_nextra && i < QRX_MOS_MAX_LIBS; i++) {
+        const qrx_mos_libdef_t *def = i < qrx_mos_nlibraries ? qrx_mos_libraries[i]
+                                                             : qrx_mos_extra_libraries[i - qrx_mos_nlibraries];
+        m->libs[i].def = def;
+        m->libs[i].base = make_library(m, def, i);
         if (!m->libs[i].base)
             return QRX_MOS_ERR_MEMORY;
         m->nlibs++;
@@ -2171,10 +2173,19 @@ static int exec_loop(qrx_mos_t *m)
             } else {
                 uint32_t li = (pc >> 16) & 0x0FFFu;
                 uint32_t lvo = pc & 0xFFFFu;
+                if (li == QRX_MOS_BOOPSI_LIB && m->cpu68_run) {
+                    /* QRXOS3: a 68k hook call of a Zune class proxy (A0 class, A2 object, A1 message) */
+                    r = qrx_mos_boopsi_dispatch(m, QRX_A(0), QRX_A(2), QRX_A(1));
+                    goto dispatched;
+                }
                 if (li == QRX_MOS_BOOPSI_LIB) {
                     /* h_SubEntry called directly as PPC code */
                     r = qrx_mos_boopsi_dispatch(m, m->ppc.cpu.gpr[3], m->ppc.cpu.gpr[4],
                                                 m->ppc.cpu.gpr[5]);
+                    goto dispatched;
+                }
+                if (li >= QRX_MOS_EXT_LIB_FIRST && m->cpu68_run && m->ext68) {
+                    r = m->ext68(m, pc);
                     goto dispatched;
                 }
                 if (li >= QRX_MOS_EXT_LIB_FIRST && m->ext_magic) {
@@ -2296,9 +2307,21 @@ dispatched:
     }
 }
 
+static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15]);
+
 uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
                           unsigned nargs)
 {
+    if (m->cpu68_run) {
+        /* QRXOS3: the callers want h_Entry(hook or class, object, message): a 68k hook takes them
+         * in A0, A2 and A1 */
+        uint32_t regs[15] = { 0 };
+        if (nargs > 0) regs[8 + 0] = args[0];
+        if (nargs > 1) regs[8 + 2] = args[1];
+        if (nargs > 2) regs[8 + 1] = args[2];
+        regs[8 + 6] = m->sysbase;
+        return call_m68(m, func, regs);
+    }
     qrx_ppc_state_t saved = m->ppc.cpu;
     uint8_t regs[64];
     uint32_t sp, r = 0;

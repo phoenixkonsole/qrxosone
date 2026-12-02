@@ -106,7 +106,7 @@ int mkstemp(char *);                /* in posixc, but not declared for -std=gnu9
 #define LX_EXEC_BIAS  0x555555554000ull
 #define LX_INTERP_BIAS 0x7FFFF7DC0000ull
 
-enum { F_FREE, F_HOST, F_DIR, F_NULL, F_EVENT, F_EPOLL, F_TIMER, F_SVC };
+enum { F_FREE, F_HOST, F_DIR, F_NULL, F_EVENT, F_EPOLL, F_TIMER, F_SVC, F_LOOP };
 typedef struct { int fd; uint32_t events; uint64_t data; uint64_t seen; short last; } l64epi;   /* EPOLLET: seen = the eventfd's writes when last reported; last = readiness last reported (host eventfds, timerfds) */
 /* eventfd and epoll objects: shared by dup'ed descriptors */
 typedef struct { int refs; uint64_t count; int sema; int n, cap; l64epi *v; uint64_t writes;   /* writes: eventfd writes so far (EPOLLET edges) */
@@ -125,6 +125,8 @@ typedef struct {
     DIR *dir; char *path, *gpath;
     l64obj *obj;
     struct l64svc *svc;     /* F_SVC: an in-process service behind a Unix socket path (X11 display, D-Bus) */
+    struct lend *loop;      /* F_LOOP: a pipe end or Unix socket inside the emulator (loop.inc) */
+    struct l64sfile *sf; unsigned sgen;   /* F_HOST: the file's MAP_SHARED pages, if any (looked up at generation sgen) */
 } l64file;
 typedef struct l64resv { uint64_t a, b; struct l64resv *next; } l64resv;
 enum { W_NONE, W_FUTEX, W_IO, W_SLEEP, W_CHILD, W_VFORK, W_SIGSUSPEND };
@@ -334,9 +336,30 @@ static int svc_ready(l64svc *s)
     if (s->kind == SVC_X11) return qxs_ready((qxs *)s->p);
     return qdb_ready((qdb *)s->p);
 }
+/* random bytes for getrandom and /dev/urandom: the host kernel's on Linux hosts; elsewhere (AROS has no
+ * secure source) a xorshift generator stirred with the clock - not good enough for keys, said here */
+static void qrx_random(uint8_t *b, size_t n)
+{
+#ifdef __linux__
+    static int fd = -2;
+    if (fd == -2) fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    while (n && fd >= 0) { ssize_t r = read(fd, b, n); if (r <= 0) break; b += r; n -= (size_t)r; }
+#endif
+    if (n) {
+        static uint64_t st;
+        struct timespec ts; size_t i;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        st ^= (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ull ^ (uint64_t)ts.tv_sec ^ (uint64_t)(uintptr_t)b;
+        if (!st) st = 0x2545F4914F6CDD1Dull;
+        for (i = 0; i < n; i++) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; b[i] = (uint8_t)(st >> 24); }
+    }
+}
 static l64file *fget(l64proc *p, uint64_t fd) { fd = (uint32_t)fd; return fd < LX_MAXFD && p->fd[fd].kind != F_FREE ? &p->fd[fd] : NULL; }   /* fds are C ints: the kernel ignores the upper half */
+static void lend_drop(struct lend *e);
+static void lend_ref(struct lend *e);
 static void fclose_(l64file *f)
 {
+    if (f->loop) lend_drop(f->loop);
     if (f->kind == F_HOST && f->hfd > 2) close(f->hfd);
     if (f->dir) closedir(f->dir);
     if (f->obj && !--f->obj->refs) { free(f->obj->v); free(f->obj); }
@@ -441,6 +464,7 @@ static void fd_clone(l64file *g, const l64file *f)
     if (f->vlist) { int k; g->vlist = (char **)calloc((size_t)f->vn + 1, sizeof(char *)); for (k = 0; k < f->vn; k++) g->vlist[k] = strdup(f->vlist[k]); }
     if (f->obj) f->obj->refs++;
     if (f->svc) f->svc->refs++;
+    if (f->loop) lend_ref(f->loop);
     if (f->kind == F_HOST) g->hfd = f->hfd > 2 ? dup(f->hfd) : f->hfd;
     g->dir = f->kind == F_DIR && f->path ? opendir(f->path) : NULL;
 }
@@ -678,6 +702,7 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
     fd = falloc(p, 0);
     if (fd < 0) return NEG(L_EMFILE);
     if (!strcmp(ab, "/dev/null") || !strcmp(ab, "/dev/zero")) { p->fd[fd].kind = F_NULL; p->fd[fd].zero = ab[5] == 'z'; return (uint64_t)fd; }
+    if (!strcmp(ab, "/dev/urandom") || !strcmp(ab, "/dev/random")) { p->fd[fd].kind = F_NULL; p->fd[fd].zero = 2; return (uint64_t)fd; }
     if (!strncmp(ab, "/proc/", 6)) {
         int64_t r = proc_open(p, ab, fl, fd);
         if (r >= 0) return (uint64_t)r;
@@ -701,7 +726,7 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
         if (!p->fd[fd].dir) return HERR();
         p->fd[fd].kind = F_DIR; p->fd[fd].path = strdup(hp); p->fd[fd].gpath = strdup(ab);
     } else {
-        if (fl & 0200000u) return NEG(L_ENOTDIR);                    /* O_DIRECTORY */
+        if (fl & 0200000u) { if (stat(hp, &st) != 0) return HERR(); return NEG(L_ENOTDIR); }   /* O_DIRECTORY: nothing there, or a file */
         hfl = (fl & 3) == 0 ? O_RDONLY : (fl & 3) == 1 ? O_WRONLY : O_RDWR;
         if (fl & 0100u) hfl |= O_CREAT;
         if (fl & 0200u) hfl |= O_EXCL;
@@ -755,6 +780,8 @@ static uint64_t do_getdents64(l64proc *p, l64file *f, uint64_t buf, uint64_t cnt
     }
     return pos;
 }
+static uint64_t loop_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr);
+static short loop_ready(l64file *f, short ev);
 /* reads and writes of a service socket; a read with nothing there waits (looked at again every 20 ms:
  * an X display's input comes from the host's windows) */
 static uint64_t svc_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr)
@@ -782,24 +809,36 @@ static uint64_t svc_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr)
     free(tmp);
     return r > 0 ? (uint64_t)r : 0;
 }
+typedef struct l64sfile l64sfile;
+static l64sfile *sfile_of(l64file *f);
+static void sfile_flush(l64sfile *sf);
+static void sfile_wrote(l64sfile *sf, uint64_t at, const uint8_t *d, uint64_t n);
 static uint64_t do_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr, int64_t off)
 {
     uint64_t done = 0;
+    l64sfile *sf;
     if (!f) return NEG(L_EBADF);
     if (f->kind == F_DIR) return NEG(L_EISDIR);
     if (f->kind == F_EVENT) return event_rw(p, f, buf, n, wr);
     if (f->kind == F_TIMER) return wr ? NEG(L_EINVAL) : timer_read(p, f, buf, n);
     if (f->kind == F_EPOLL) return NEG(L_EINVAL);
     if (f->kind == F_SVC) return svc_rw(p, f, buf, n, wr);
+    if (f->kind == F_LOOP) return loop_rw(p, f, buf, n, wr);
+    sf = sfile_of(f);
+    if (sf && !wr) sfile_flush(sf);
     while (done < n) {
         uint8_t *h = x64_host_ptr(PCPU(p), buf + done);
         uint64_t k = X86_PAGE_SIZE - ((buf + done) & X86_PAGE_MASK);
         ssize_t r;
         if (!h) return done ? done : NEG(L_EFAULT);
         if (k > n - done) k = n - done;
-        if (f->kind == F_NULL) { if (!wr) { if (!f->zero) return done; memset(h, 0, (size_t)k); } r = (ssize_t)k; }
+        if (f->kind == F_NULL) { if (!wr) { if (!f->zero) return done; if (f->zero == 2) qrx_random(h, (size_t)k); else memset(h, 0, (size_t)k); } r = (ssize_t)k; }
         else if (off >= 0) r = wr ? pwrite(f->hfd, h, (size_t)k, (off_t)(off + (int64_t)done)) : pread(f->hfd, h, (size_t)k, (off_t)(off + (int64_t)done));
         else r = wr ? write(f->hfd, h, (size_t)k) : read(f->hfd, h, (size_t)k);
+        if (sf && wr && r > 0) {
+            off_t at = off >= 0 ? (off_t)(off + (int64_t)done) : lseek(f->hfd, 0, SEEK_CUR) - (off_t)r;
+            if (at >= 0) sfile_wrote(sf, (uint64_t)at, h, (uint64_t)r);
+        }
 #ifdef QRX_HOST_SOCKETS
         if (wr && r > 0 && f->sock) cred_sent(p, f->hfd);
 #endif
@@ -865,26 +904,37 @@ static uint64_t find_space(l64proc *p, uint64_t len)
     return 0;
 }
 /* MAP_SHARED: one host page per (file, offset), shared by every process that maps it (fork shares
- * the host pages too); written back to the file on msync, munmap and at the end of a process */
-typedef struct l64sfile { uint64_t dev, ino; int hfd; struct l64sfile *next; } l64sfile;
-typedef struct l64spage { uint64_t dev, ino, pgoff; uint8_t *mem; l64sfile *file; struct l64spage *next; } l64spage;
+ * the host pages too). The pages stay coherent with the file: writes through a descriptor go into them
+ * as well, ftruncate clears what lies beyond the end, and pages mapped writable are written back before
+ * the file is read through a descriptor, on msync and when a process ends (SQLite reads its database
+ * through such a mapping right after writing it with pwrite). */
+typedef struct l64spage { uint64_t dev, ino, pgoff; uint8_t *mem; int wr; struct l64sfile *file; struct l64spage *next, *fnext; } l64spage;
+struct l64sfile { uint64_t dev, ino; int hfd, wr; l64spage *pages; struct l64sfile *next; };
 static l64spage *g_spages[4096];
 static l64sfile *g_sfiles;
-static uint8_t *spage_get(int hfd, uint64_t pgoff)
+static unsigned g_sgen;                            /* changes when a file gets its first shared page */
+static l64spage *spage_find(l64sfile *sf, uint64_t pgoff)
+{
+    l64spage *sp;
+    for (sp = g_spages[(unsigned)((sf->ino * 2654435761u + pgoff) & 4095u)]; sp; sp = sp->next)
+        if (sp->file == sf && sp->pgoff == pgoff) return sp;
+    return NULL;
+}
+static l64spage *spage_get(int hfd, uint64_t pgoff)
 {
     struct stat st;
     l64spage *sp;
     l64sfile *sf;
     unsigned h;
     if (fstat(hfd, &st)) return NULL;
-    h = (unsigned)(((uint64_t)st.st_ino * 2654435761u + pgoff) & 4095u);
-    for (sp = g_spages[h]; sp; sp = sp->next) if (sp->dev == (uint64_t)st.st_dev && sp->ino == (uint64_t)st.st_ino && sp->pgoff == pgoff) return sp->mem;
     for (sf = g_sfiles; sf; sf = sf->next) if (sf->dev == (uint64_t)st.st_dev && sf->ino == (uint64_t)st.st_ino) break;
-    if (!sf) {                                     /* one host descriptor per file, for the write-back */
+    if (!sf) {                                     /* one host descriptor per file (it keeps the inode, so its number stays unique) */
         if (!(sf = (l64sfile *)calloc(1, sizeof(*sf)))) return NULL;
         sf->dev = (uint64_t)st.st_dev; sf->ino = (uint64_t)st.st_ino; sf->hfd = dup(hfd);
-        sf->next = g_sfiles; g_sfiles = sf;
+        sf->next = g_sfiles; g_sfiles = sf; g_sgen++;
     }
+    if ((sp = spage_find(sf, pgoff))) return sp;
+    h = (unsigned)((sf->ino * 2654435761u + pgoff) & 4095u);
     if (!(sp = (l64spage *)calloc(1, sizeof(*sp)))) return NULL;
 #if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
     if (posix_memalign((void **)&sp->mem, 4096, X86_PAGE_SIZE)) sp->mem = NULL;
@@ -894,22 +944,57 @@ static uint8_t *spage_get(int hfd, uint64_t pgoff)
     if (!sp->mem) { free(sp); return NULL; }
     memset(sp->mem, 0, X86_PAGE_SIZE);
     if (pread(hfd, sp->mem, X86_PAGE_SIZE, (off_t)(pgoff * X86_PAGE_SIZE)) < 0) { }
-    sp->dev = (uint64_t)st.st_dev; sp->ino = (uint64_t)st.st_ino; sp->pgoff = pgoff; sp->file = sf;
+    sp->dev = sf->dev; sp->ino = sf->ino; sp->pgoff = pgoff; sp->file = sf;
     sp->next = g_spages[h]; g_spages[h] = sp;
-    return sp->mem;
+    sp->fnext = sf->pages; sf->pages = sp;
+    return sp;
+}
+static l64sfile *sfile_of(l64file *f)              /* the shared pages of a descriptor's file, or NULL */
+{
+    struct stat st;
+    l64sfile *sf;
+    if (!g_sfiles || f->kind != F_HOST) return NULL;
+    if (f->sgen == g_sgen) return f->sf;
+    f->sgen = g_sgen; f->sf = NULL;
+    if (fstat(f->hfd, &st) || !S_ISREG(st.st_mode)) return NULL;
+    for (sf = g_sfiles; sf; sf = sf->next) if (sf->dev == (uint64_t)st.st_dev && sf->ino == (uint64_t)st.st_ino) return f->sf = sf;
+    return NULL;
+}
+static void sfile_flush(l64sfile *sf)              /* pages mapped writable back into the file */
+{
+    struct stat st;
+    l64spage *sp;
+    if (!sf->wr || fstat(sf->hfd, &st)) return;
+    for (sp = sf->pages; sp; sp = sp->fnext) {
+        uint64_t at = sp->pgoff * X86_PAGE_SIZE, n;
+        if (!sp->wr || (uint64_t)st.st_size <= at) continue;
+        n = (uint64_t)st.st_size - at;
+        if (n > X86_PAGE_SIZE) n = X86_PAGE_SIZE;
+        if (pwrite(sf->hfd, sp->mem, (size_t)n, (off_t)at) < 0) { }
+    }
 }
 static void spage_flush(void)
 {
-    unsigned h;
+    l64sfile *sf;
+    for (sf = g_sfiles; sf; sf = sf->next) sfile_flush(sf);
+}
+static void sfile_wrote(l64sfile *sf, uint64_t at, const uint8_t *d, uint64_t n)   /* n bytes went to the file at offset at */
+{
+    while (n) {
+        uint64_t in = at & X86_PAGE_MASK, k = X86_PAGE_SIZE - in;
+        l64spage *sp = spage_find(sf, at / X86_PAGE_SIZE);
+        if (k > n) k = n;
+        if (sp) memcpy(sp->mem + in, d, (size_t)k);
+        at += k; d += k; n -= k;
+    }
+}
+static void sfile_truncated(l64sfile *sf, uint64_t len)
+{
     l64spage *sp;
-    for (h = 0; h < 4096; h++) for (sp = g_spages[h]; sp; sp = sp->next) {
-        struct stat st;
-        uint64_t at = sp->pgoff * X86_PAGE_SIZE, n;
-        int fd = sp->file ? sp->file->hfd : -1;
-        if (fd < 0 || fstat(fd, &st) || (uint64_t)st.st_size <= at) continue;
-        n = (uint64_t)st.st_size - at;
-        if (n > X86_PAGE_SIZE) n = X86_PAGE_SIZE;
-        if (pwrite(fd, sp->mem, (size_t)n, (off_t)at) < 0) { }
+    for (sp = sf->pages; sp; sp = sp->fnext) {
+        uint64_t at = sp->pgoff * X86_PAGE_SIZE;
+        if (at + X86_PAGE_SIZE <= len) continue;
+        memset(sp->mem + (len > at ? len - at : 0), 0, (size_t)(X86_PAGE_SIZE - (len > at ? len - at : 0)));
     }
 }
 static uint64_t do_mmap(l64proc *p, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, int64_t fd, uint64_t off)
@@ -942,8 +1027,9 @@ static uint64_t do_mmap(l64proc *p, uint64_t addr, uint64_t len, uint64_t prot, 
             if (!f || f->kind != F_HOST) return NEG(L_EBADF);
             if (off & X86_PAGE_MASK) return NEG(L_EINVAL);
             for (x = 0; x < len; x += X86_PAGE_SIZE) {
-                uint8_t *m = spage_get(f->hfd, off / X86_PAGE_SIZE + x / X86_PAGE_SIZE);
-                if (!m || !x64_map_ext(PCPU(p), a + x, X86_PAGE_SIZE, m, (prot & 2) != 0)) return NEG(L_ENOMEM);
+                l64spage *sp = spage_get(f->hfd, off / X86_PAGE_SIZE + x / X86_PAGE_SIZE);
+                if (!sp || !x64_map_ext(PCPU(p), a + x, X86_PAGE_SIZE, sp->mem, (prot & 2) != 0)) return NEG(L_ENOMEM);
+                if (prot & 2) sp->wr = sp->file->wr = 1;
             }
             return a;
         }
@@ -952,7 +1038,9 @@ static uint64_t do_mmap(l64proc *p, uint64_t addr, uint64_t len, uint64_t prot, 
     if (!(flags & 0x20) && fd >= 0) {                              /* file: a private copy */
         l64file *f = fget(p, (uint64_t)fd);
         uint64_t done = 0;
+        l64sfile *sf;
         if (!f || f->kind != F_HOST) return NEG(L_EBADF);
+        if ((sf = sfile_of(f))) sfile_flush(sf);
         while (done < len) {
             uint8_t *h = x64_host_ptr(PCPU(p), a + done);
             ssize_t r = pread(f->hfd, h, X86_PAGE_SIZE, (off_t)(off + done));
@@ -1276,6 +1364,7 @@ static short fd_ready(l64proc *p, int fd, short ev)
     case F_HOST: return (short)host_ready(f->hfd, ev);
     case F_EVENT: return (short)((f->obj->count ? POLLIN : 0) | POLLOUT) & (ev | POLLERR | POLLHUP);
     case F_TIMER: return timer_due(f->obj) ? (ev & POLLIN) : 0;
+    case F_LOOP: return loop_ready(f, ev);
     case F_SVC: { int k = f->svc ? svc_ready(f->svc) : -1; return (short)((k < 0 ? POLLHUP : k > 0 ? (ev & POLLIN) : 0) | (ev & POLLOUT)); }
     case F_NULL: return ev & (POLLIN | POLLOUT);
     case F_DIR: return ev & POLLIN;
@@ -1293,6 +1382,7 @@ static void wait_on(l64proc *p, int fd, short ev)
     if (!f) return;
     if (f->kind == F_HOST) io_add(p->cur, f->hfd, ev);
     else if (f->kind == F_TIMER) timer_deadline(p->cur, f->obj);
+    else if (f->kind == F_LOOP) { uint64_t at = now_ns(1) + 50000000u; if (!p->cur->deadline || at < p->cur->deadline) p->cur->deadline = at; }
     else if (f->kind == F_SVC) { uint64_t at = now_ns(1) + 20000000u; if (!p->cur->deadline || at < p->cur->deadline) p->cur->deadline = at; }   /* X input: look again */
     else if (f->kind == F_EPOLL) for (i = 0; i < f->obj->n; i++) wait_on(p, f->obj->v[i].fd, (short)(f->obj->v[i].events & 0xFFFF));
 }
@@ -1482,8 +1572,11 @@ static int sa_in(l64proc *p, uint64_t a, uint64_t len, struct sockaddr_storage *
             snprintf(s->sun_path, sizeof s->sun_path, "/tmp/.qrx-abstract-%08x", h);
         } else {
             hostpath(p, g, hp, sizeof hp);
-            if (strlen(hp) >= sizeof s->sun_path) return -L_ENAMETOOLONG;
-            snprintf(s->sun_path, sizeof s->sun_path, "%s", hp);
+            if (strlen(hp) >= sizeof s->sun_path) {               /* below a deep ROOT the host path is too long: a short one for it */
+                unsigned h = 2166136261u; size_t i;
+                for (i = 0; hp[i]; i++) h = (h ^ (uint8_t)hp[i]) * 16777619u;
+                snprintf(s->sun_path, sizeof s->sun_path, "/tmp/.qrx-unix-%08x", h);
+            } else snprintf(s->sun_path, sizeof s->sun_path, "%s", hp);
         }
         *hl = (socklen_t)sizeof(*s);
     } else return -L_EAFNOSUPPORT;
@@ -2024,7 +2117,6 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
     case 102: case 107: return (uint64_t)getuid();
     case 104: case 108: return (uint64_t)getgid();
     case 26: spage_flush(); return 0;                            /* msync */
-    case 11: spage_flush(); *done = 0; return 0;                 /* munmap: write back, then the usual */
 #ifdef QRX_SYSV_SHM
     case 29: { int id = shmget((key_t)(int32_t)a1, (size_t)a2, (int)(a3 & 0x1FF) | ((a3 & 01000) ? IPC_CREAT : 0) | ((a3 & 02000) ? IPC_EXCL : 0));
         return id < 0 ? HERR() : (uint64_t)id; }
@@ -2470,6 +2562,8 @@ static uint64_t sig_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
     return 0;
 }
 
+#include "loop.inc"
+static int loop_fionread(l64file *f) { return f->loop && f->loop->rx ? (int)f->loop->rx->bytes : 0; }
 /* socket calls on service sockets, before (or, without host sockets, instead of) the host's */
 static uint64_t svc_msg(l64proc *p, l64file *f, uint64_t msg, int send_)
 {
@@ -2493,8 +2587,8 @@ static uint64_t svc_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint
 {
     l64file *f;
     *done = 1;
-#ifndef QRX_HOST_SOCKETS
-    if (nr == 41) {                                              /* AF_UNIX stream: a socket a service can be connected to */
+#if 0
+    if (nr == 41) {                                              /* (AF_UNIX sockets are loop.inc's on AROS) */
         int fd;
         if (a1 != 1 || (a2 & 0xF) != 1) return NEG(L_EAFNOSUPPORT);
         if ((fd = falloc(p, 0)) < 0) return NEG(L_EMFILE);
@@ -2505,7 +2599,7 @@ static uint64_t svc_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint
 #endif
     if (nr == 41 || nr == 53) { *done = 0; return 0; }
     f = fget(p, a1);
-    if (nr == 42 && f && (f->kind == F_SVC || (f->kind == F_HOST && f->sock))) {
+    if (nr == 42 && f && (f->kind == F_SVC || (f->kind == F_HOST && f->sock) || (f->kind == F_LOOP && f->loop && !f->loop->rx && !f->loop->tx))) {
         uint8_t sa[112];
         char path[112];
         int kind;
@@ -2518,6 +2612,7 @@ static uint64_t svc_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint
             memcpy(path, sa + off, L); path[L] = 0; }
         kind = svc_for_path(path);
         if (!kind) { if (f->kind == F_SVC) return NEG(L_ENOENT); *done = 0; return 0; }
+        if (f->kind == F_LOOP) { lend_drop(f->loop); f->loop = NULL; }
         if (!(sv = (l64svc *)calloc(1, sizeof *sv))) return NEG(L_ENOMEM);
         sv->refs = 1; sv->kind = kind;
         if (kind == SVC_X11) sv->p = qxs_new(); else { qdb_set_pid(p->pid); sv->p = qdb_new(); }
@@ -2650,6 +2745,15 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
         a = falloc(p, 0); if (a < 0) return NEG(L_EMFILE);
         p->fd[a].kind = F_NULL; b = falloc(p, 0); p->fd[a].kind = F_FREE;
         if (b < 0) return NEG(L_EMFILE);
+        if (loop_on()) {                                         /* inside the emulator (loop.inc) */
+            lchan *ch = lchan_new(); lend *r = lend_new(0), *w = lend_new(0);
+            if (!ch || !r || !w) { free(ch); free(r); free(w); return NEG(L_ENOMEM); }
+            r->rx = ch; w->tx = ch;
+            loop_install(&p->fd[a], r, 0, nr == 293 ? a2 : 0); loop_install(&p->fd[b], w, 0, nr == 293 ? a2 : 0);
+            p->fd[a].acc = 0; p->fd[b].acc = 1;
+            x64_wr32(PCPU(p), a1, (uint32_t)a); x64_wr32(PCPU(p), a1 + 4, (uint32_t)b);
+            return 0;
+        }
         if (pipe(h)) return HERR();
         set_host_nonblock(h[0]); set_host_nonblock(h[1]);
         p->fd[a].kind = p->fd[b].kind = F_HOST; p->fd[a].hfd = h[0]; p->fd[b].hfd = h[1];
@@ -2673,6 +2777,7 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
 #endif
             if (f->kind == F_EVENT) n = f->obj->count ? 8 : 0;
             if (f->kind == F_SVC && f->svc) n = svc_ready(f->svc) > 0 ? svc_ready(f->svc) : 0;
+            if (f->kind == F_LOOP) n = loop_fionread(f);
             x64_wr32(PCPU(p), a3, (uint32_t)n); return 0;
         }
         break;
@@ -2681,9 +2786,10 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
     case 324: return NEG(L_ENOSYS);                              /* membarrier */
     default: break;
     }
-    if (nr >= 41 && nr <= 55 || nr == 288) { int d; uint64_t r = svc_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
+    if ((nr >= 41 && nr <= 55) || nr == 288) { int d; uint64_t r = svc_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
+    if (((nr >= 41 && nr <= 55) || nr == 288) && (loop_on() || (fget(p, a1) && fget(p, a1)->kind == F_LOOP && nr != 41 && nr != 53))) { int d; uint64_t r = loop_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
 #ifdef QRX_HOST_SOCKETS
-    if (nr >= 41 && nr <= 55 || nr == 288) { int d; uint64_t r = do_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
+    if ((nr >= 41 && nr <= 55) || nr == 288) { int d; uint64_t r = do_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
 #else
     if (nr >= 41 && nr <= 55 || nr == 288) return NEG(L_EAFNOSUPPORT);
 #endif
@@ -2814,7 +2920,7 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
             else if (f->kind == F_EVENT) snprintf(out, sizeof out, "anon_inode:[eventfd]");
             else if (f->kind == F_TIMER) snprintf(out, sizeof out, "anon_inode:[timerfd]");
             else if (f->kind == F_EPOLL) snprintf(out, sizeof out, "anon_inode:[eventpoll]");
-            else if (f->kind == F_NULL) snprintf(out, sizeof out, "/dev/null");
+            else if (f->kind == F_NULL) snprintf(out, sizeof out, f->zero == 2 ? "/dev/urandom" : f->zero ? "/dev/zero" : "/dev/null");
 #ifdef __linux__
             else if (f->kind == F_HOST) { char hl[64]; ssize_t k; snprintf(hl, sizeof hl, "/proc/self/fd/%d", f->hfd); k = readlink(hl, out, sizeof out - 1); out[k > 0 ? k : 0] = 0; }
 #endif
@@ -2877,7 +2983,9 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         if (op == 0 || op == 9) return x64_rd32(c, a1) != (uint32_t)a3 ? NEG(L_EAGAIN) : NEG(L_ETIMEDOUT);
         return 0; }
     case 318: {                                                  /* getrandom */
-        uint64_t i; for (i = 0; i < a2; i++) { uint8_t v = (uint8_t)(rand() >> 7); x64_write_mem(c, a1 + i, &v, 1); } return a2; }
+        uint8_t tmp[4096]; uint64_t done = 0;
+        while (done < a2) { size_t k = a2 - done < sizeof tmp ? (size_t)(a2 - done) : sizeof tmp; qrx_random(tmp, k); x64_write_mem(c, a1 + done, tmp, k); done += k; }
+        return a2; }
     case 60: case 231:
         p->exited = 1; p->status = (int)(a1 & 0xFF); c->stop = 1; return 0;
     case 56: case 57: case 58: case 435:                         /* clone fork vfork clone3: next step */
@@ -2894,7 +3002,10 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
     case 82: { char g2[1024], hp2[1600];
         if (!gstr(p, a1, g, sizeof g) || !gstr(p, a2, g2, sizeof g2)) return NEG(L_EFAULT);
         hostpath(p, g, hp, sizeof hp); hostpath(p, g2, hp2, sizeof hp2); return rename(hp, hp2) ? HERR() : 0; }
-    case 77: { l64file *f = fget(p, a1); if (!f || f->kind != F_HOST) return NEG(L_EBADF); return ftruncate(f->hfd, (off_t)a2) ? HERR() : 0; }
+    case 77: { l64file *f = fget(p, a1); l64sfile *sf; if (!f || f->kind != F_HOST) return NEG(L_EBADF);
+        if (ftruncate(f->hfd, (off_t)a2)) return HERR();
+        if ((sf = sfile_of(f))) sfile_truncated(sf, a2);
+        return 0; }
     case 74: case 75: return 0;                                  /* fsync, fdatasync */
     case 22: case 293: {                                         /* pipe / pipe2: a host pipe (self-pipes, one process) */
         int h[2], a, b;
@@ -2950,8 +3061,9 @@ static int sys_hook(x64cpu *c)
         case 280: case 316: case 322: case 332: case 437: case 439: pa = c->r[X64_RSI]; break;
         }
         if (pa && !gstr(p, pa, ps, sizeof ps)) ps[0] = 0;
-        fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx) = %lld%s%s%s\n", p->pid, t->tid, (unsigned long long)nr,
-                (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX], (long long)r,
+        fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx, %llx) = %lld%s%s%s\n", p->pid, t->tid, (unsigned long long)nr,
+                (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX],
+                (unsigned long long)c->r[X64_R10], (long long)r,
                 ps[0] ? "  \"" : "", ps, ps[0] ? "\"" : "");
     }
     if (r == LX_NORET) { c->stop = 1; return 1; }

@@ -328,7 +328,11 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         reached_magic(m, s->pc);
         return QRX_PPC_FAULT;
     }
-    if (s->gpr[QRX_M68_PENDING]) {
+    if (s->gpr[QRX_M68_PENDING] && s->gpr[1] == 1u) {
+        /* Forbid, Permit, Disable, Enable: every register as it was (Blitz Basic relies on it) */
+        s->gpr[QRX_M68_PENDING] = 0;
+        s->gpr[1] = 0;
+    } else if (s->gpr[QRX_M68_PENDING]) {
         /* a library call returned: D0 is its result; D1, A0 and A1 as the function left them */
         s->gpr[QRX_M68_PENDING] = 0;
         s->gpr[QRX_M68_D(0)] = s->gpr[3];
@@ -366,6 +370,13 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
                      (uint32_t)c->a[0], (uint32_t)c->a[1], (uint32_t)c->a[7]);
         return QRX_PPC_OK;
     case QEC64_UNIMPLEMENTED:
+        if ((qrx_mos_rd16(m, (uint32_t)c->fault_pc) & 0xFFF0u) == 0xFF00u &&
+            qrx_mos_rd32(m, (uint32_t)c->fault_pc + 4u) >= QRX_MOS_MAGIC_BASE) {
+            /* a QRXMorphOS gate (struct EmulLibEntry: TRAP_LIB, then the function), e.g. the h_Entry of
+             * a Zune class proxy: the 68k code called it like a hook; go on at its function */
+            reached_magic(m, qrx_mos_rd32(m, (uint32_t)c->fault_pc + 4u));
+            return QRX_PPC_FAULT;
+        }
         if (qrx_mos_rd16(m, (uint32_t)c->fault_pc) == 0x4E73u) {
             /* RTE (the 32-bit mode has no exception frames of its own): a 68020 frame that
              * Supervisor() or a trap built, SR, PC and the format word (format 0: 8 bytes,
@@ -380,9 +391,26 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
                      qrx_mos_rd16(m, (uint32_t)c->fault_pc), qrx_mos_rd16(m, (uint32_t)c->fault_pc + 2u),
                      (uint32_t)c->fault_pc);
         return QRX_PPC_OK;
-    case QEC64_TRAP:
-        qrx_mos_stop(m, "68k: TRAP #%u at 0x%08x", c->trap_number, (uint32_t)c->pc);
+    case QEC64_TRAP: {
+        /* exec's way: the task's tc_TrapCode (Task+50) runs in supervisor state on a 68020
+         * exception frame (format 0: SR, the PC after the TRAP, vector offset) with the trap
+         * number as a long on top; it ends with RTE (emulated above). Blitz Basic programs run
+         * their supervisor code this way. */
+        uint32_t tc = qrx_mos_rd32(m, m->process + 50u), sp = s->gpr[QRX_M68_A(7)];
+        if (!tc || tc >= m->mem_size) {
+            qrx_mos_stop(m, "68k: TRAP #%u at 0x%08x (no tc_TrapCode)", c->trap_number, (uint32_t)c->pc);
+            return QRX_PPC_OK;
+        }
+        sp -= 8u;
+        qrx_mos_wr16(m, sp, (uint16_t)(0x2000u | (s->cr & 0x1Fu)));
+        qrx_mos_wr32(m, sp + 2u, s->pc);
+        qrx_mos_wr16(m, sp + 6u, (uint16_t)((32u + c->trap_number) * 4u));
+        sp -= 4u;
+        qrx_mos_wr32(m, sp, 32u + c->trap_number);
+        s->gpr[QRX_M68_A(7)] = sp;
+        s->pc = tc;
         return QRX_PPC_OK;
+    }
     case QEC64_DIVIDE_ZERO:
         qrx_mos_stop(m, "68k: division by zero at 0x%08x", (uint32_t)c->pc);
         return QRX_PPC_OK;
@@ -403,8 +431,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
 static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
 {
     qrx_ppc_state_t *s = &m->ppc.cpu;
+    if (qrx_os3_bridge_call(m, libi, lvo, r))
+        return 1;
     if (libi == LIB_EXEC) {
         switch (lvo) {
+        case -120:     /* Disable */
+        case -126:     /* Enable */
+        case -132:     /* Forbid */
+        case -138:     /* Permit: they keep all registers on AmigaOS; QRXMorphOS does the work */
+            s->gpr[1] = 1u;
+            return 0;
         case -732: {   /* StackSwap(A0 struct StackSwapStruct): Lower, Upper, Pointer */
             uint32_t sss = s->gpr[QRX_M68_A(0)], task = m->process;
             uint32_t lower = qrx_mos_rd32(m, sss), upper = qrx_mos_rd32(m, sss + 4u),
@@ -438,6 +474,30 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
             return 1;
         }
+        case -552:     /* OpenLibrary(A1 name, D0 version) */
+        case -408: {   /* OldOpenLibrary(A1 name) */
+            char name[128];
+            uint32_t ver = lvo == -552 ? s->gpr[QRX_M68_D(0)] : 0, b;
+            qrx_mos_str(m, s->gpr[QRX_M68_A(1)], name, sizeof(name));
+            if (qrx_mos_find_lib(m, name, ver))
+                return 0;                     /* the HLE's own */
+            b = qrx_os3_open68(m, name, ver);
+            if (!b)
+                return 0;                     /* (QRXMorphOS reports it missing) */
+            *r = b;
+            return 1;
+        }
+        case -414:     /* CloseLibrary(A1) */
+            if (qrx_os3_is68(m, s->gpr[QRX_M68_A(1)])) {
+                qrx_os3_close68(m, s->gpr[QRX_M68_A(1)]);
+                *r = 0;
+                return 1;
+            }
+            return 0;
+        case -150:     /* SuperState: the old supervisor stack (none here) */
+        case -156:     /* UserState */
+            *r = 0;
+            return 1;
         case -114:     /* Debug */
         case -636:     /* CacheClearU */
         case -642:     /* CacheClearE */
@@ -457,6 +517,25 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             break;
         }
     }
+    if (!strcmp(m->libs[libi].def->name, "intuition.library") && lvo == -426) {
+        /* GetScreenData(buffer A0, size D0, type D1, screen A1): a copy of the Workbench's struct
+         * Screen (QRXMorphOS' mirror of it) */
+        uint32_t buf = s->gpr[QRX_M68_A(0)], size = s->gpr[QRX_M68_D(0)], scr, i, save[16];
+        for (i = 0; i < 16; i++)
+            save[i] = qrx_mos_reg(m, i * 4u);
+        qrx_mos_setreg(m, QRX_MOS_EH_A(0), 0);
+        scr = qrx_mos_lib_call(m, libi, -510);              /* LockPubScreen(NULL) */
+        if (scr && buf && size && qrx_mos_valid(m, buf, size)) {
+            qrx_mos_copy(m->mem + buf, m->mem + scr, size < 346u ? size : 346u);
+            qrx_mos_setreg(m, QRX_MOS_EH_A(0), 0);
+            qrx_mos_setreg(m, QRX_MOS_EH_A(1), scr);
+            qrx_mos_lib_call(m, libi, -516);                /* UnlockPubScreen */
+        }
+        for (i = 0; i < 16; i++)
+            qrx_mos_setreg(m, i * 4u, save[i]);
+        *r = scr ? 1u : 0u;
+        return 1;
+    }
     if (libi == LIB_DOS) {
         /* the DOS list: programs that list volumes and assigns see an empty one (a list header
          * to lock, no entries) instead of failing on the missing functions */
@@ -469,6 +548,23 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = doslist;
             return 1;
         case -660:     /* UnLockDosList */
+            *r = 0;
+            return 1;
+        case -624: {   /* AssignPath(D1 name, D2 path): an assign to a directory, as QRXMorphOS keeps them */
+            char name[64], path[512], host[1024];
+            size_t n;
+            qrx_mos_str(m, s->gpr[QRX_M68_D(1)], name, sizeof(name));
+            qrx_mos_str(m, s->gpr[QRX_M68_D(2)], path, sizeof(path));
+            n = strlen(name);
+            if (n && name[n - 1] == ':')
+                name[n - 1] = 0;
+            *r = name[0] && qrx_mos_host_path(m, path, host, sizeof(host)) && qrx_mos_assign(m, name, host) ? 0xFFFFFFFFu : 0;
+            return 1;
+        }
+        case -888:     /* StartNotify(D1 notifyrequest): accepted, no notification arrives */
+            *r = 0xFFFFFFFFu;
+            return 1;
+        case -894:     /* EndNotify */
             *r = 0;
             return 1;
         case -684:     /* FindDosEntry */
@@ -501,6 +597,18 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     return 0;
 }
 
+extern qrx_mos_libdef_t qrx_os3_blib_defs[];
+extern const unsigned qrx_os3_nblibs;
+
+void qrx_os3_prepare(void)
+{
+    unsigned k;
+    qrx_os3_bridge_defs();
+    qrx_mos_nextra = 0;
+    for (k = 0; k < qrx_os3_nblibs && k < 32; k++)
+        qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_blib_defs[k];
+}
+
 int qrx_os3_init(qrx_mos_t *m)
 {
     os3_t *o = (os3_t *)calloc(1, sizeof(*o));
@@ -512,6 +620,19 @@ int qrx_os3_init(qrx_mos_t *m)
     m->cpu68_run = run68;
     m->lib_override = lib_override;
     m->no_jit = 1;
+    qrx_os3_bridge_init(m);
+    {
+        /* IntuitionBase's ActiveScreen (56) and FirstScreen (60): AmigaOS 3 programs (Blitz Basic)
+         * read them without LockIBase; LockIBase fills them with the Workbench's mirror */
+        uint32_t i;
+        for (i = 0; i < m->nlibs; i++)
+            if (!strcmp(m->libs[i].def->name, "intuition.library")) {
+                qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[i].base);
+                qrx_mos_setreg(m, QRX_MOS_EH_D(0), 0);
+                qrx_mos_lib_call(m, i, -414);      /* LockIBase */
+                qrx_mos_lib_call(m, i, -420);      /* UnlockIBase */
+            }
+    }
     /* AttnFlags: a 68020 with a 68881 is what most programs check for; there is no FPU here
      * yet, so only the integer CPUs */
     qrx_mos_wr16(m, m->sysbase + 296, 0x0007u);   /* 68010, 68020, 68030 */

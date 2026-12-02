@@ -113,12 +113,48 @@ static uint64_t hl_ipms(void)       /* QRX_HL_IPMS: other CPU/clock ratios (e.g.
  * forever: then time is the real time, as on QRX OS One 64 where this is the only backend. */
 #if defined(__m68k64__)
 static uint64_t real_ms(void) { return *(volatile uint64_t *)0xFFFFFFFF00000300ull / 1000u; }   /* board clock */
+uint64_t qw_real_us(void) { return *(volatile uint64_t *)0xFFFFFFFF00000300ull; }
 #else
 #include <time.h>
 static uint64_t real_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u; }
+uint64_t qw_real_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u; }
 #endif
+/* QRX_HL_REALTIME=1: the clock is the real one also while a script runs, and its waits take
+ * real time. Benchmarks then measure what this machine does (the emulator, the renderer), not
+ * a virtual CPU of 10 million instructions a second with a GPU of QRX_HG_MPIXELS. */
+#define real_ms_fwd real_ms
+static int hl_realtime(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("QRX_HL_REALTIME"); v = e && atoi(e) > 0; }
+    return v;
+}
+static void hl_sleep_ms(uint64_t ms)
+{
+#if defined(__m68k64__)
+    uint64_t end = real_ms_fwd() + ms;
+    while (real_ms_fwd() < end) ;
+#else
+    struct timespec t;
+    t.tv_sec = (time_t)(ms / 1000u); t.tv_nsec = (long)(ms % 1000u) * 1000000L;
+    nanosleep(&t, NULL);
+#endif
+}
 static void hl_tick(qwin *w)
 {
+    if (hl_realtime() && g_hl.script && !g_hl.script_done) {
+        static uint64_t base;
+        uint64_t r = real_ms(), nn;
+        if (!base) base = r - g_hl.now;
+        nn = r - base;
+        if (nn > g_hl.now) {
+            uint64_t d = nn - g_hl.now;
+            g_hl.now = nn;
+            g_hl.pending = g_hl.pending > d ? g_hl.pending - d : 0;
+        }
+        qw_ec64_mix(w);
+        return;
+    }
     if (!g_hl.script || g_hl.script_done) {
         static uint64_t base;
         uint64_t r = real_ms();
@@ -128,7 +164,7 @@ static void hl_tick(qwin *w)
         return;
     }
     uint64_t ipms = hl_ipms(), d = (x86_icount(&w->cpu) - g_hl.ic) / ipms;
-    if (qw_gpu_pixels) {
+    if (qw_gpu_pixels && !hl_realtime()) {
         /* The GPU takes time too: its pixels at QRX_HG_MPIXELS million per second (200, a
            graphics card of 1999). Otherwise a program sees an infinitely fast one, and a
            fill-rate test draws thousands of frames in its few seconds. 0 turns it off. */
@@ -171,12 +207,16 @@ static int hl_wait(qwin *w, uint32_t timeout, qevent *ev)
     hl_tick(w);
     for (;;) {
         if (g_hl.waitfor[0]) {
-            if (!qw_user_has_window(w, g_hl.waitfor)) { g_hl.now += timeout; return 0; }
+            if (!qw_user_has_window(w, g_hl.waitfor)) {
+                if (hl_realtime()) { hl_sleep_ms(timeout < 20u ? timeout : 20u); hl_tick(w); return 0; }
+                g_hl.now += timeout; return 0;
+            }
             qw_log(w, "script: window \"%s\" is there", g_hl.waitfor);
             g_hl.waitfor[0] = 0;
         }
         if (g_hl.pending) {
             uint64_t adv = timeout < g_hl.pending ? timeout : g_hl.pending;
+            if (hl_realtime()) { hl_sleep_ms(adv < 20u ? adv : 20u); hl_tick(w); return 0; }
             g_hl.now += adv;
             g_hl.pending -= adv;
             return 0;
