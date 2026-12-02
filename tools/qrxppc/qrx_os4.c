@@ -562,6 +562,88 @@ static uint32_t make_os4_library(qrx_mos_t *m, uint32_t init, uint32_t res, cons
 }
 
 /* Loads name (as given, from PROGDIR:, then LIBS:) and opens it: the library base, 0 none. */
+
+/* ELF images elf.library opened from memory or a file (Hollywood's plugins inside a program):
+ * loaded like a library image; a handle is 'ELFM', index */
+typedef struct {
+    uint8_t *file;        /* a copy of the ELF file */
+    uint32_t size;
+    os4img_t img;
+} elfmem_t;
+static elfmem_t elfmem[16];
+
+static uint32_t elf_file_size(qrx_mos_t *m, uint32_t a)
+{
+    /* the end of the headers and of every section in the file */
+    uint32_t shoff, shnum, shent, end, i;
+    if (!qrx_mos_valid(m, a, 52))
+        return 0;
+    shoff = qrx_mos_rd32(m, a + 32);
+    shent = qrx_mos_rd16(m, a + 46);
+    shnum = qrx_mos_rd16(m, a + 48);
+    end = shoff + shnum * shent;
+    if (!qrx_mos_valid(m, a + shoff, shnum * shent))
+        return 0;
+    for (i = 0; i < shnum; i++) {
+        uint32_t sh = a + shoff + i * shent;
+        if (qrx_mos_rd32(m, sh + 4) != 8 /* SHT_NOBITS */ &&
+            qrx_mos_rd32(m, sh + 16) + qrx_mos_rd32(m, sh + 20) > end)
+            end = qrx_mos_rd32(m, sh + 16) + qrx_mos_rd32(m, sh + 20);
+    }
+    return qrx_mos_valid(m, a, end) ? end : 0;
+}
+
+static uint32_t elf_open_mem(qrx_mos_t *m, const uint8_t *d, uint32_t size)
+{
+    unsigned i;
+    uint32_t h;
+    for (i = 0; i < 16 && elfmem[i].file; i++)
+        ;
+    if (i == 16 || !(elfmem[i].file = (uint8_t *)malloc(size)))
+        return 0;
+    memcpy(elfmem[i].file, d, size);
+    elfmem[i].size = size;
+    if (load_image(m, elfmem[i].file, size, &elfmem[i].img) != QRX_MOS_OK) {
+        qrx_mos_log(m, "elf.library: OpenElf of a %u-byte image: %s", size, m->error);
+        free(elfmem[i].file);
+        elfmem[i].file = NULL;
+        return 0;
+    }
+    if (!(h = qrx_mos_perm(m, 16, 4)))
+        return 0;
+    qrx_mos_wr32(m, h, 0x454C464Du);          /* 'ELFM' */
+    qrx_mos_wr32(m, h + 4, i);
+    if (m->trace)
+        qrx_mos_log(m, "elf.library: image of %u bytes at 0x%08x (handle %08x)", size, elfmem[i].img.image, h);
+    return h;
+}
+
+/* a symbol's loaded value by name, 0 when not there */
+static int elf_symbol(elfmem_t *e, const char *name, uint32_t *value, uint8_t sym[16])
+{
+    const uint8_t *d = e->file;
+    uint32_t shoff = be32(d + 32), shent = be16(d + 46), shnum = be16(d + 48), i, k;
+    for (i = 0; i < shnum; i++) {
+        const uint8_t *sh = d + shoff + i * shent, *strsh;
+        uint32_t n;
+        if (be32(sh + 4) != 2 && be32(sh + 4) != 11)          /* SYMTAB, DYNSYM */
+            continue;
+        strsh = d + shoff + be32(sh + 24) * shent;
+        n = be32(sh + 20) / 16;
+        for (k = 0; k < n; k++) {
+            const uint8_t *sy = d + be32(sh + 16) + k * 16;
+            uint32_t nm = be32(strsh + 16) + be32(sy);
+            if (nm < e->size && be16(sy + 14) != 0 && !strcmp((const char *)d + nm, name)) {
+                uint16_t shndx = be16(sy + 14);
+                *value = be32(sy + 4) + (shndx == 0xFFF1 ? 0u : e->img.delta);
+                memcpy(sym, sy, 16);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static uint32_t load_os4_library(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t version,
                                  const char *full)
 {
@@ -1498,11 +1580,130 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         os4lib_t *E = h && qrx_mos_valid(m, h, 8) && qrx_mos_rd32(m, h) == 0x454C4648u &&
                       qrx_mos_rd32(m, h + 4u) < nos4libs ? &os4libs[qrx_mos_rd32(m, h + 4u)] : NULL;
         *r = 0;
+        elfmem_t *M = h && qrx_mos_valid(m, h, 8) && qrx_mos_rd32(m, h) == 0x454C464Du &&
+                      qrx_mos_rd32(m, h + 4u) < 16 && elfmem[qrx_mos_rd32(m, h + 4u)].file ?
+                      &elfmem[qrx_mos_rd32(m, h + 4u)] : NULL;
         if (!strcmp(name, "OpenElf") || !strcmp(name, "OpenElfTags")) {
             uint32_t tags = !strcmp(name, "OpenElfTags") ? qrx_os4_tags(m, 1) : qrx_os4_arg(m, 1);
+            uint32_t mem = qrx_os4_tag_value(m, tags, 0x80000003u, 0);       /* OET_MemoryAddr */
+            uint32_t fn = qrx_os4_tag_value(m, tags, 0x80000001u, 0);        /* OET_Filename */
             *r = qrx_os4_tag_value(m, tags, 0x80000004u, 0);                 /* OET_ElfHandle */
+            if (!*r && mem) {
+                uint32_t size = elf_file_size(m, mem);
+                *r = size ? elf_open_mem(m, m->mem + mem, size) : 0;
+            } else if (!*r && fn) {
+                char gp[512], hp[1024];
+                FILE *f;
+                qrx_mos_str(m, fn, gp, sizeof(gp));
+                if (qrx_mos_host_path(m, gp, hp, sizeof(hp)) && (f = fopen(hp, "rb")) != NULL) {
+                    long n;
+                    uint8_t *buf;
+                    fseek(f, 0, SEEK_END);
+                    n = ftell(f);
+                    fseek(f, 0, SEEK_SET);
+                    if (n > 0 && (buf = (uint8_t *)malloc((size_t)n)) != NULL) {
+                        if (fread(buf, 1, (size_t)n, f) == (size_t)n)
+                            *r = elf_open_mem(m, buf, (uint32_t)n);
+                        free(buf);
+                    }
+                    fclose(f);
+                }
+            }
             if (!strcmp(name, "OpenElfTags") && tags)
                 qrx_mos_dealloc(m, tags);
+        } else if (M && !strcmp(name, "SymbolQuery")) {
+            /* (handle, n, queries): Elf32_SymbolQuery is Flags, Name, NameLength, Value, Found (16
+             * bits), pad, Elf32_Sym */
+            uint32_t n = qrx_os4_arg(m, 2), q = qrx_os4_arg(m, 3), k, found = 0;
+            for (k = 0; k < n && q && qrx_mos_valid(m, q + 36u * k, 36); k++) {
+                uint32_t e = q + 36u * k, v = 0;
+                uint8_t sym[16];
+                char nm[256] = "";
+                qrx_mos_str(m, qrx_mos_rd32(m, e + 4), nm, sizeof(nm));
+                if ((qrx_mos_rd32(m, e) & 1u) && elf_symbol(M, nm, &v, sym)) {
+                    qrx_mos_wr32(m, e + 12, v);
+                    qrx_mos_wr16(m, e + 16, 1);
+                    qrx_mos_put(m, e + 20, sym, 16);
+                    found++;
+                } else {
+                    qrx_mos_wr16(m, e + 16, 0);
+                }
+                if (m->trace)
+                    qrx_mos_log(m, "elf.library SymbolQuery %s -> %08x", nm, v);
+            }
+            *r = found;
+        } else if (M && (!strcmp(name, "GetSection") || !strcmp(name, "GetSectionTags") ||
+                         !strcmp(name, "GetSectionHeader") || !strcmp(name, "GetSectionHeaderTags"))) {
+            /* GST_SectionIndex or GST_SectionName: the loaded section (or its header) */
+            uint32_t tags = name[strlen(name) - 1] == 's' ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2);
+            uint32_t idx = qrx_os4_tag_value(m, tags, 0x80000001u, 0xFFFFFFFFu);
+            uint32_t sn = qrx_os4_tag_value(m, tags, 0x80000002u, 0);
+            const uint8_t *d = M->file;
+            uint32_t shoff = be32(d + 32), shent = be16(d + 46), shnum = be16(d + 48), i;
+            char want[128] = "";
+            if (sn)
+                qrx_mos_str(m, sn, want, sizeof(want));
+            for (i = 0; i < shnum; i++) {
+                const uint8_t *sh = d + shoff + i * shent, *strsh = d + shoff + be16(d + 50) * shent;
+                uint32_t nm = be32(strsh + 16) + be32(sh);
+                if (i == idx || (sn && nm < M->size && !strcmp((const char *)d + nm, want))) {
+                    if (strstr(name, "Header")) {
+                        uint32_t g = qrx_mos_perm(m, 40, 4);
+                        if (g) {
+                            qrx_mos_put(m, g, sh, 40);
+                            if (be32(sh + 8) & 2u)
+                                qrx_mos_wr32(m, g + 12, be32(sh + 12) + M->img.delta);
+                        }
+                        *r = g;
+                    } else {
+                        *r = (be32(sh + 8) & 2u) ? be32(sh + 12) + M->img.delta : 0;
+                    }
+                    break;
+                }
+            }
+            if (name[strlen(name) - 1] == 's' && tags)
+                qrx_mos_dealloc(m, tags);
+        } else if (M && (!strcmp(name, "ElfLoadSeg") || !strcmp(name, "ElfLoadSegTags"))) {
+            /* the image is loaded and relocated already; ELS_ProgramEntry: where its entry is */
+            uint32_t tags = name[strlen(name) - 1] == 's' ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2), t;
+            for (t = tags; t && qrx_mos_valid(m, t, 8) && qrx_mos_rd32(m, t) != 0; t += 8) {
+                if (m->trace)
+                    qrx_mos_log(m, "elf.library ElfLoadSeg tag %08x = %08x", qrx_mos_rd32(m, t), qrx_mos_rd32(m, t + 4));
+                if (qrx_mos_rd32(m, t) == 0x80000003u && qrx_mos_valid(m, qrx_mos_rd32(m, t + 4), 4))
+                    qrx_mos_wr32(m, qrx_mos_rd32(m, t + 4), be32(M->file + 24) + M->img.delta);
+            }
+            if (name[strlen(name) - 1] == 's' && tags)
+                qrx_mos_dealloc(m, tags);
+            *r = 0;                                /* ELF32_NO_ERROR */
+        } else if (M && (!strcmp(name, "GetElfAttrs") || !strcmp(name, "GetElfAttrsTags"))) {
+            /* EAT_NumSections, EAT_ElfHeader, EAT_SectionStringTable, EAT_FileName: into ULONGs */
+            uint32_t tags = name[strlen(name) - 1] == 's' ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2), t, n = 0;
+            for (t = tags; t && qrx_mos_valid(m, t, 8) && qrx_mos_rd32(m, t) != 0; t += 8) {
+                uint32_t tg = qrx_mos_rd32(m, t), p = qrx_mos_rd32(m, t + 4), v = 0;
+                if (m->trace)
+                    qrx_mos_log(m, "elf.library GetElfAttrs tag %08x -> %08x", tg, p);
+                if (tg == 0x80000001u)
+                    v = be16(M->file + 48);
+                else if (tg == 0x80000005u)
+                    v = be16(M->file + 50);
+                else if (tg == 0x80000004u) {
+                    if (p && qrx_mos_valid(m, p, 52))
+                        qrx_mos_put(m, p, M->file, 52);
+                    n++;
+                    continue;
+                } else
+                    continue;
+                if (p && qrx_mos_valid(m, p, 4))
+                    qrx_mos_wr32(m, p, v);
+                n++;
+            }
+            if (name[strlen(name) - 1] == 's' && tags)
+                qrx_mos_dealloc(m, tags);
+            *r = n;
+        } else if (M && (!strcmp(name, "RelocateSection") || !strcmp(name, "RelocateSectionTags"))) {
+            *r = 1;                                /* the image was relocated when it was opened */
+        } else if (M && (!strcmp(name, "CloseElf") || !strcmp(name, "CloseElfTags"))) {
+            /* the code stays loaded: a plugin's functions may still be referenced */
         } else if (!strcmp(name, "CopyDataSegment") && E) {
             uint32_t size = E->data_hi - E->data_lo, cp = qrx_mos_alloc(m, size, MEMF_CLEAR);
             if (cp) {
