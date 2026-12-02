@@ -405,13 +405,108 @@ Offen: Die Image-Quality-Tests vergleichen mit Bildern früherer Läufe aus `C:\
 keine; das ist beim ersten Lauf normal. Der Pentium-III-Pfad von 3DMark2000 lehnt die CPU ab
 („Processor has no capabilities“) und rechnet mit D3D-Software-T&L.
 
+## Messen in Echtzeit, fps und Original-Installer (Stand 2026-12-02)
+
+### Zwei Uhren
+
+Ohne weitere Einstellung läuft qrx-win32 headless auf einer **virtuellen Uhr**: 10 000 x86-Befehle
+sind eine Millisekunde (ein Rechner mit etwa 10 MIPS), und seit 3DMark2000 kostet jedes Pixel des
+Software-Renderers Zeit (`QRX_HG_MPIXELS`, Vorgabe 200 Mpixel/s). Diese Uhr ist reproduzierbar,
+auf jedem Host liefert sie dieselben Werte. Sie sagt aber nichts darüber, wie schnell der Host
+wirklich ist. Ergebnisse auf der virtuellen Uhr sind deshalb Werte einer gedachten Maschine.
+
+Mit **`QRX_HL_REALTIME=1`** zählen die Programme dagegen die echte Zeit des Hosts. `timeGetTime`,
+`QueryPerformanceCounter` und RDTSC laufen mit der Wanduhr, Wartezeiten im Skript sind echte
+Wartezeiten. Die Benchmarks messen dann, was Interpreter und Software-Renderer auf diesem Host
+wirklich schaffen. Das ist der realistische Modus. Auf dem Pi 4 und unter ARMithlon mit GPU wird so
+gemessen.
+
+**`QRX_FPS=1`** (oder `-v`) schreibt alle zehn Sekunden Programmzeit eine Zeile ins Protokoll:
+
+```
+qrx-win32: fps: 594 frames in 10.0 s program time = 59.40 fps, in 10.0 s real time = 59.40 fps
+```
+
+Gezählt werden die Bilder, die beim Host-Renderer ankommen (Present/Flip). Auf der virtuellen Uhr
+stehen zwei verschiedene Werte da; ihr Verhältnis zeigt, wie viel schneller oder langsamer der Host
+als die gedachte 10-MIPS-Maschine ist. Bei 3DMark2001 auf der virtuellen Uhr lagen die fps in
+Echtzeit zwei- bis siebenmal höher als in Programmzeit.
+
+### Ergebnisse in Echtzeit
+
+Host: Linux-Container, 4 Kerne, Software-Renderer mit vier Threads (`QRX_HG_THREADS=4`), kein JIT.
+Jeder Lauf allein auf der Maschine.
+
+| Benchmark | virtuelle Uhr | Echtzeit | fps (Echtzeit, 10-s-Fenster) | Laufzeit |
+| --- | --- | --- | --- | --- |
+| Final Reality 1.01 | 67,56 Reality Marks | **44,45 Reality Marks** (2D 1,56, 3D 5,77, Bus 272) | Mittel 31, Median 31, 3–60 | 9,7 min |
+| 3DMark99 MAX (800×600×16) | 138 3DMarks | **1029 3DMarks**, 1556 CPU 3DMarks | Mittel 16, Median 12, 0,3–49 | 7,8 min |
+| 3DMark2000 (1024×768×16) | 83 3DMarks | **504 3DMarks** | Median 3; Mittel 43 wegen des Image-Quality-Vorlaufs ohne Zeichnen | 16,8 min |
+| 3DMark2001 SE (1024×768×32) | kein Score | kein Score (siehe unten) | Median 6, Spieltests 2–13 | 11 min |
+
+Die 3DMark-Werte in Echtzeit liegen sieben- bis neunmal über denen der virtuellen Uhr: Der Host
+interpretiert schneller als 10 MIPS. Final Reality liegt darunter, weil seine 2D-Tests fast nur
+CPU messen und die virtuelle Uhr dort großzügiger war. Zur Einordnung: 1029 3DMarks in 3DMark99
+entsprechen etwa einem Pentium II mit einer Voodoo2 oder Riva TNT; 504 3DMarks in 3DMark2000
+etwa einer Voodoo3 auf einem langsamen Pentium II. Im Spiel zeigen die Tests von 3DMark2001 ihre
+eigene fps-Anzeige oben rechts (Car Chase 18, Dragothic 18, Lobby 18 fps im Bild unten).
+
+![Final Reality in Echtzeit](screenshots/finalreality-qrxwin32-results-realtime.png)
+
+![3DMark99 in Echtzeit](screenshots/3dmark99-qrxwin32-score-realtime.png)
+
+![3DMark2000 in Echtzeit](screenshots/3dmark2000-qrxwin32-score-realtime.png)
+
+### 3DMark2001 SE
+
+Installiert aus dem offiziellen Setup (Schlüssel über „Register“, Version 330 Pro). Alle Spieltests
+(Car Chase, Dragothic, Lobby, je Low und High Detail), Fill Rate, High Polygon Count, Vertex Shader
+und Point Sprites laufen durch; Nature, Bump Mapping und die Pixel-Shader-Tests meldet 3DMark
+richtig als „Not supported by hardware“, weil die Engine keine Pixel Shader anbietet.
+
+![Tests](screenshots/3dmark2001-qrxwin32-tests.jpg)
+
+Einen 3DMark-Score gibt es noch nicht. Die Ergebnisliste („Show Details“, jetzt mit einer eigenen
+`SysListView32`) zeigt für jeden gelaufenen Test „1.$ fps“. So schreibt Microsofts C-Bibliothek
+NaN oder Unendlich mit einer Nachkommastelle; die gemessenen Werte selbst sind also ungültig, und
+3DMark verweigert den Score („Not enough tests run“). Die Ursache wird noch gesucht. Ab etwa dem
+1400. Bild bleiben außerdem die meisten Bilder schwarz (Fill Rate, High Polygon), obwohl die Tests
+laufen.
+
+| Datei | Fehler |
+| --- | --- |
+| `win32/compat.c` | Dienste (`OpenSCManagerA` …), `cfgmgr32`, `setupapi` als Stubs; Versionsressourcen der DirectX-DLLs (4.09.00.0904) in den Tabellen 040904E4 und 040904B0; NT-Registry mit CPU-Schlüsseln; `IsProcessorFeaturePresent` passend zur CPU. Ohne das meldete 3DMark „NoDirectX8“ oder „no MMX“ |
+| `win32/hle.c` | BIOS-ROM bei 0xC0000–0xFFFFF, nur lesbar (die Systeminfo liest das BIOS-Datum) |
+| `win32/dx.c` | Platzhalter für `CLSID_DirectMusic` (sonst hält 3DMark DirectX für Version 6), `DirectInput8Create` mit DirectInput-8-Geräten |
+| `full68k/qrx_hostapi_d3d.c` | Direct3D 8: `GetType`, `CreateVertexShader` mit Deklaration als FVF, `SetRenderTarget` auf Texturen, Hardware-T&L-Caps (8 Lichter) |
+| `win32/user.c` | `SysListView32` im Report-Stil: Spalten, Zeilen und Texte werden gehalten und als Tabelle gezeichnet, mit `-v` protokolliert |
+
+### Original-Installer
+
+Alle Benchmarks wurden jetzt auch mit ihrem unveränderten Setup installiert, statt die Archive mit
+`unshield` und `cabextract` auszupacken. Installer brauchen die echte Uhr (`QRX_HL_REALTIME=1`):
+Auf der virtuellen Uhr springt die Zeit beim Warten, und InstallShields Engine gibt auf, bevor ihr
+Hilfsprogramm gestartet ist. Kindprozesse (Setup.exe startet die InstallShield-Engine als eigenen Prozess)
+bekommen über `QRX_CHILD_SCRIPT="name=skript;…"` eigene Skripte.
+
+| Setup | Ergebnis |
+| --- | --- |
+| Final Reality 1.01 (InstallShield 3) | installiert vollständig |
+| 3DMark99 MAX (WinZip-Selbstentpacker + InstallShield 5) | installiert vollständig; die Dateien gleichen der Handinstallation (plus `Uninst.isu`). Neu: Entpacker für WinZip-SFX (Deflate) in `win32/ne.c` |
+| 3DMark2000 (InstallShield-Webpaket, IS5) | alle Dateien und die Registry („Thank You for installing 3DMark2000!“); auf der letzten Seite (Registrierung über `_ISUSER.DLL`) stürzt die Engine nach „Next“ ab. Das Programm läuft danach |
+| 3DMark2001 SE (InstallShield 6) | Setup legt `IKernel.exe` an und startet es mit `-R`; danach will es die Engine als COM-Server in einem eigenen Prozess (`CoCreateInstance` 0x80040154). Prozessübergreifendes COM gibt es noch nicht |
+
+Für die Installer neu: `LZCopy`, `VerInstallFileA` (legt den Zielordner an), `FindResourceExA/W`,
+`EnumFontFamiliesExA`, `winspool` (`EnumPrintersA`, `EnumPortsA`, `OpenPrinterA`),
+`CoFreeUnusedLibraries`; `LoadLibrary` mit vollem Pfad findet die Datei unabhängig von der
+Schreibweise.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
    Bilder mit dem Software-Renderer vergleichen.
-2. 3DMark2001 SE (Direct3D 8), sobald das Setup vorliegt (3DMark99 MAX und 3DMark2000 laufen,
-   siehe oben). Die Engine kennt Direct3D 7 und 8 schon, mit Lücken (siehe
-   `performance-2026-11-03.md`).
+2. 3DMark2001 SE: die ungültigen Messwerte (NaN) und die schwarzen Bilder der späten Tests finden;
+   prozessübergreifendes COM für das InstallShield-6-Setup.
 3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
    SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
    legt die Setups bereit.

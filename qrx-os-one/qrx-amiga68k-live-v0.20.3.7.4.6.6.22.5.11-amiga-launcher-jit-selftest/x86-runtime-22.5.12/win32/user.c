@@ -3966,6 +3966,14 @@ static int lvx_find(uint32_t h, int make)
     for (i = 0; i < LVX_MAX; i++) if (!g_lvx[i].h) { memset(&g_lvx[i], 0, sizeof(g_lvx[i])); g_lvx[i].h = h; return i; }
     return -1;
 }
+/* LVSCW_AUTOSIZE (-1) and LVSCW_AUTOSIZE_USEHEADER (-2) widths, and 0, fit the column's text */
+static int lvx_cx(int t, int c)
+{
+    int i, n = (int)strlen(g_lvx[t].col[c]), k;
+    if (g_lvx[t].cx[c] > 0) return g_lvx[t].cx[c];
+    for (i = 0; i < g_lvx[t].nrow; i++) if ((k = (int)strlen(g_lvx[t].cell[i][c])) > n) n = k;
+    return n ? n * 7 + 12 : 4;
+}
 static void lvx_text(qwin *w, uint32_t p, int wide, char *out, size_t max)
 {
     size_t k = 0;
@@ -4027,19 +4035,19 @@ FN(h_ListViewProc) {
             d->bkmode = 1;
             if (g_lvx[t].ncol) {
                 gdi_fill(d, 0, 0, x->cw, lh, sys_color(15));
-                for (c = 0, xx = 0; c < g_lvx[t].ncol; xx += g_lvx[t].cx[c], c++) {
+                for (c = 0, xx = 0; c < g_lvx[t].ncol; xx += lvx_cx(t, c), c++) {
                     wchar16 tw[48]; int rc[4];
                     a2w(tw, g_lvx[t].col[c], 48);
-                    rc[0] = xx + 4; rc[1] = 1; rc[2] = xx + g_lvx[t].cx[c]; rc[3] = lh;
+                    rc[0] = xx + 4; rc[1] = 1; rc[2] = xx + lvx_cx(t, c); rc[3] = lh;
                     d->textcol = 0; gdi_drawtext(d, tw, wlen16(tw), rc, 0x20);
                 }
                 y = lh;
             }
             for (i = 0; i < g_lvx[t].nrow && y < x->ch; i++, y += lh)
-                for (c = 0, xx = 0; c < (g_lvx[t].ncol ? g_lvx[t].ncol : 1); xx += g_lvx[t].ncol ? g_lvx[t].cx[c] : x->cw, c++) {
+                for (c = 0, xx = 0; c < (g_lvx[t].ncol ? g_lvx[t].ncol : 1); xx += g_lvx[t].ncol ? lvx_cx(t, c) : x->cw, c++) {
                     wchar16 tw[96]; int rc[4];
                     a2w(tw, g_lvx[t].cell[i][c], 96);
-                    rc[0] = xx + 4; rc[1] = y + 1; rc[2] = xx + (g_lvx[t].ncol ? g_lvx[t].cx[c] : x->cw); rc[3] = y + lh;
+                    rc[0] = xx + 4; rc[1] = y + 1; rc[2] = xx + (g_lvx[t].ncol ? lvx_cx(t, c) : x->cw); rc[3] = y + lh;
                     d->textcol = 0; gdi_drawtext(d, tw, wlen16(tw), rc, 0x20);
                 }
         }
