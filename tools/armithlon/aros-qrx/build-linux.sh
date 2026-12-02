@@ -130,7 +130,8 @@ mk workbench-classes-zune-aboutmui-quick workbench-classes-zune-boopsi-quick \
 # (one at a time: their makefiles race each other when run together)
 for c in dtpic palette process knob; do mk workbench-classes-zune-$c-quick; done
 mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
-   classes-zune-nfloattext-class-quick classes-zune-nbalance-class-quick
+   classes-zune-nfloattext-class-quick classes-zune-nbalance-class-quick \
+   classes-zune-nlisttree-class-quick
 # Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
 for c in listtree busy; do mk workbench-classes-zune-$c; done
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then

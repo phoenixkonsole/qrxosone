@@ -67,7 +67,7 @@ static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_
 
 /* Every image load_image loaded (the program, LoadSeg'ed programs, libraries from files): its
  * code is PowerPC code for exec's IsNative (AmiSSL emulates the callbacks it thinks are 68k). */
-static struct { uint32_t lo, hi; } images[64];
+static struct { uint32_t lo, hi; } images[256];
 static unsigned nimages;
 
 static int in_image(uint32_t a)
@@ -119,7 +119,7 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
         return fail(m, QRX_MOS_ERR_MEMORY, "no memory for the %u-byte image", hi - lo);
     img->image = (raw + 31u) & ~31u;
     img->image_size = hi - lo;
-    if (nimages < 64) {
+    if (nimages < 256) {
         images[nimages].lo = img->image;
         images[nimages].hi = img->image + img->image_size;
         nimages++;
@@ -570,7 +570,8 @@ typedef struct {
     uint32_t size;
     os4img_t img;
 } elfmem_t;
-static elfmem_t elfmem[16];
+#define MAX_ELFMEM 64
+static elfmem_t elfmem[MAX_ELFMEM];
 
 static uint32_t elf_file_size(qrx_mos_t *m, uint32_t a)
 {
@@ -597,9 +598,9 @@ static uint32_t elf_open_mem(qrx_mos_t *m, const uint8_t *d, uint32_t size)
 {
     unsigned i;
     uint32_t h;
-    for (i = 0; i < 16 && elfmem[i].file; i++)
+    for (i = 0; i < MAX_ELFMEM && elfmem[i].file; i++)
         ;
-    if (i == 16 || !(elfmem[i].file = (uint8_t *)malloc(size)))
+    if (i == MAX_ELFMEM || !(elfmem[i].file = (uint8_t *)malloc(size)))
         return 0;
     memcpy(elfmem[i].file, d, size);
     elfmem[i].size = size;
@@ -1581,7 +1582,7 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
                       qrx_mos_rd32(m, h + 4u) < nos4libs ? &os4libs[qrx_mos_rd32(m, h + 4u)] : NULL;
         *r = 0;
         elfmem_t *M = h && qrx_mos_valid(m, h, 8) && qrx_mos_rd32(m, h) == 0x454C464Du &&
-                      qrx_mos_rd32(m, h + 4u) < 16 && elfmem[qrx_mos_rd32(m, h + 4u)].file ?
+                      qrx_mos_rd32(m, h + 4u) < MAX_ELFMEM && elfmem[qrx_mos_rd32(m, h + 4u)].file ?
                       &elfmem[qrx_mos_rd32(m, h + 4u)] : NULL;
         if (!strcmp(name, "OpenElf") || !strcmp(name, "OpenElfTags")) {
             uint32_t tags = !strcmp(name, "OpenElfTags") ? qrx_os4_tags(m, 1) : qrx_os4_arg(m, 1);
@@ -1703,7 +1704,11 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         } else if (M && (!strcmp(name, "RelocateSection") || !strcmp(name, "RelocateSectionTags"))) {
             *r = 1;                                /* the image was relocated when it was opened */
         } else if (M && (!strcmp(name, "CloseElf") || !strcmp(name, "CloseElfTags"))) {
-            /* the code stays loaded: a plugin's functions may still be referenced */
+            /* the code stays loaded (a plugin's functions may still be referenced); the
+             * handle and the file copy go */
+            free(M->file);
+            M->file = NULL;
+            qrx_mos_wr32(m, h, 0);
         } else if (!strcmp(name, "CopyDataSegment") && E) {
             uint32_t size = E->data_hi - E->data_lo, cp = qrx_mos_alloc(m, size, MEMF_CLEAR);
             if (cp) {
