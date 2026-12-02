@@ -99,6 +99,8 @@ mkdir -p "$T/L" "$T/Devs"
 for m in Devs/fdsk.device L/afs-handler L/sfs-handler L/pfs3-handler; do
     [ -f "$A/$m" ] && cp "$A/$m" "$T/$m"
 done
+# the clipboard: clipboard.device keeps its units as files in CLIPS: (Startup-Sequence)
+[ -f "$A/Devs/clipboard.device" ] && cp "$A/Devs/clipboard.device" "$T/Devs/"
 if [ -n "${QRX_CC64:-}" ] && [ -f "$T/Devs/fdsk.device" ]; then
     "$QRX_CC64" -O2 -w "$REPO/tools/armithlon/aros-qrx/qrxmount/qrxmount.c" -o "$T/C/QRXMount"
 fi
@@ -148,6 +150,18 @@ If NOT EXISTS ENV:
       MakeDir >NIL: SYS:T/Env
     EndIf
     Assign >NIL: ENV: SYS:T/Env
+  EndIf
+EndIf
+; CLIPS: for clipboard.device and Clip (the clipboard units 0-255 are files there)
+If NOT EXISTS CLIPS:
+  If EXISTS RAM:
+    MakeDir >NIL: RAM:Clipboards
+    Assign >NIL: CLIPS: RAM:Clipboards
+  Else
+    If NOT EXISTS SYS:T/Clipboards
+      MakeDir >NIL: SYS:T/Clipboards
+    EndIf
+    Assign >NIL: CLIPS: SYS:T/Clipboards
   EndIf
 EndIf
 ; QRXMount's units from the last boot are gone

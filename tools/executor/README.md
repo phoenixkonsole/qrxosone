@@ -65,6 +65,17 @@ The application keeps its resource fork in the Basilisk II layout next to it (`.
 or as AppleDouble (`%NAME`); the scripts in `macapps/` make that layout on the Linux side. Diagnostics go to stdout (stderr is joined to it), so
 `Run >SYS:T/ex.log C:Executor ...` keeps them. `QRXBT anchor` in that log is for `ec64prof.py`/`ec64offcpu.py`.
 
+## PowerPC libraries, clipboard, archives
+
+- `src-extra/qrx_ppclibs.cpp`: PowerPC entries Executor lacks (MathLib, the simple StdCLib incl. setjmp/longjmp,
+  InterfaceLib gaps, Display Manager on the main device, wide maths); registered from `traps::init()`.
+- Clipboard: `putScrap`/`getScrap` of the front end use `clipboard.device` (needs the device and `CLIPS:`,
+  built since 2026-12-02 by `tools/armithlon/aros-qrx/build-linux.sh`).
+- Archives: `QRXUnSit ARCHIVE DEST MAC` (tools/armithlon/diskimage) writes the Basilisk layout Executor starts
+  from; HFS images go to Executor through `MacVolumes`.
+- Next: QRXPPC (interpreter, later JIT) as Executor's PowerPC core instead of PowerCore; the interface is small
+  (registers, `memoryBases[4]`, `sc` callback, interrupts), QRXPPC needs a 4-region address map for it.
+
 ## Findings on the way
 
 - AROS: `Setenv` fails without `ENV:`; `If NOT EXISTS ENV:` blocks the Startup-Sequence on a requester.
