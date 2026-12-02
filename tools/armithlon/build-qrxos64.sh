@@ -86,7 +86,7 @@ fi
 # ADF and HDF images (QRXMount, QRXDesktop): fdsk.device and the file system handlers in L:
 # (Mount loads FileSystem = afs-handler from L:), QRXMount built with QRX_CC64
 mkdir -p "$T/L" "$T/Devs"
-for m in Devs/fdsk.device L/afs-handler L/sfs-handler; do
+for m in Devs/fdsk.device L/afs-handler L/sfs-handler L/pfs3-handler; do
     [ -f "$A/$m" ] && cp "$A/$m" "$T/$m"
 done
 if [ -n "${QRX_CC64:-}" ] && [ -f "$T/Devs/fdsk.device" ]; then
