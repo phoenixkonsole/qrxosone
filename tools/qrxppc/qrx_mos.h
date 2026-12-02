@@ -446,7 +446,7 @@ extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
-void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned mode);   /* QRXOS3: SAGA's chunky display */
+void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);   /* QRXOS3: SAGA's chunky display */
 int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);

@@ -125,6 +125,7 @@ typedef struct {
     uint32_t pumps;        /* qrx_mos_gui_pump calls: the windows' state is copied every 64th */
     int force;             /* the next pump empties the ports whatever the signals say */
     uint32_t req_w, req_h, req_d;   /* the size and depth the program asked for its last screen (SAGA) */
+    uint32_t best_id, best_w, best_h, best_d;   /* the last BestCModeIDTagList: what was asked, what came */
 } gui_t;
 
 #if QRX_MOS_HAVE_GUI
@@ -2552,15 +2553,25 @@ uint32_t qrx_mos_gui_font(qrx_mos_t *m, void *tf)
 
 /* The Apollo SAGA chunky display (QRXOS3, Vampire programs): a program that writes a frame
  * buffer's address to SAGA's $DFF1EC sees it on its own screen. The pixels go to the screen the
- * program opened last, in the format of SAGA's mode register ($DFF1F4: 1 CLUT8, 2 R5G6B5, 3 R5G5B5,
- * 4 R8G8B8, 5 A8R8G8B8), or, when the program left it 0, in that of the screen's depth. */
-void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned mode)
+ * program opened last, in the resolution and format of SAGA's GFXMODE ($DFF1F4: resolution in the high
+ * byte, with SAGA's 2x2 doubling for the small ones; format 1 CLUT8, 2 R5G6B5, 3 R5G5B5, 4 R8G8B8,
+ * 5 A8R8G8B8 in the low byte) and with its modulo ($DFF1E6); a program that left GFXMODE 0 gets the
+ * size and depth it asked for its screen. */
+/* SAGA's GFXMODE resolutions ($DFF1F4 bits 15-8): width, height, 2x2 pixel doubling */
+static const struct { uint16_t w, h; uint8_t dbl; } saga_res[] = {
+    { 0, 0, 0 }, { 320, 200, 1 }, { 320, 240, 1 }, { 320, 256, 1 }, { 640, 400, 0 }, { 640, 480, 0 },
+    { 640, 512, 0 }, { 960, 540, 0 }, { 480, 270, 1 }, { 304, 224, 1 }, { 1280, 720, 0 }, { 640, 360, 1 },
+    { 800, 600, 0 }, { 1024, 768, 0 }, { 720, 576, 0 }, { 848, 480, 0 }, { 640, 200, 0 },
+    { 1920, 1080, 0 }, { 1280, 1024, 0 }, { 1280, 800, 0 }, { 1440, 900, 0 }, { 720, 405, 0 },
+};
+void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo)
 {
     gui_t *g = (gui_t *)m->gui;
     struct Screen *scr = NULL;
     static uint8_t *buf;
     static size_t bufsz;
-    uint32_t i, w, h, bpp, x, y;
+    uint32_t i, w, h, bpp, x, y, dbl = 0, res = (gfxmode >> 8) & 0xFFu;
+    unsigned mode = gfxmode & 0xFFu;
     if (!g || !fb || !CyberGfxBase)
         return;
     for (i = g->top; i-- > 0;)
@@ -2572,14 +2583,32 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned mode)
         return;
     w = (uint32_t)scr->Width;
     h = (uint32_t)scr->Height;
-    if (g->req_w && g->req_w < w) w = g->req_w;
-    if (g->req_h && g->req_h < h) h = g->req_h;
+    if (res && res < sizeof(saga_res) / sizeof(saga_res[0])) {
+        /* the program set SAGA's resolution: that many pixels, doubled on the screen if SAGA does */
+        w = saga_res[res].w;
+        h = saga_res[res].h;
+        dbl = saga_res[res].dbl && (uint32_t)scr->Width >= 2 * w && (uint32_t)scr->Height >= 2 * h;
+    } else {
+        if (g->req_w && g->req_w < w) w = g->req_w;
+        if (g->req_h && g->req_h < h) h = g->req_h;
+        /* a small picture on a screen twice its size: doubled, as SAGA shows its small modes */
+        dbl = w <= 480 && (uint32_t)scr->Width >= 2 * w && (uint32_t)scr->Height >= 2 * h;
+    }
+    if (mode > 5)
+        mode = 0;
     if (!mode) {
         ULONG d = g->req_d ? g->req_d : GetBitMapAttr(scr->RastPort.BitMap, BMA_DEPTH);
         mode = d <= 8 ? 1 : d == 15 ? 3 : d == 16 ? 2 : d == 24 ? 4 : 5;
     }
     bpp = mode == 1 ? 1 : mode <= 3 ? 2 : mode == 4 ? 3 : 4;
-    if (!w || !h || fb >= m->mem_size || (uint64_t)w * h * bpp > m->mem_size - fb)
+    if (m->trace || qrx_mos_env_on("QRX_SAGADEBUG")) {
+        static uint32_t said;
+        if (said++ < 3)
+            qrx_mos_log(m, "SAGA: fb %08x gfxmode %04x modulo %d, %ux%u mode %u bpp %u dbl %u, asked %ux%ux%u, screen %dx%d pixfmt %lu", fb, gfxmode,
+                        (int)modulo, w, h, mode, bpp, dbl, g->req_w, g->req_h, g->req_d, scr->Width, scr->Height, (unsigned long)GetCyberMapAttr(scr->RastPort.BitMap, CYBRMATTR_PIXFMT));
+    }
+    if (!w || !h || fb >= m->mem_size || (int64_t)h * ((int64_t)w * bpp + modulo) > (int64_t)(m->mem_size - fb) ||
+        (int64_t)w * bpp + modulo < 0)
         return;
     if (bufsz < (size_t)w * h * 4) {
         free(buf);
@@ -2613,9 +2642,29 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned mode)
                     src += 4;
                 }
                 d[0] = 0xFF; d[1] = (uint8_t)r; d[2] = (uint8_t)gg; d[3] = (uint8_t)b;
+                if (x + 1 == w)
+                    src += modulo;
             }
     }
-    WritePixelArray(buf, 0, 0, (UWORD)(w * 4), &scr->RastPort, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    if (dbl) {
+        /* SAGA's 2x2 doubling: each line twice, each pixel twice */
+        static uint8_t *big;
+        static size_t bigsz;
+        if (bigsz < (size_t)w * h * 16) {
+            free(big);
+            bigsz = (size_t)w * h * 16;
+            big = (uint8_t *)malloc(bigsz);
+            if (!big) { bigsz = 0; return; }
+        }
+        for (y = 0; y < h; y++) {
+            uint32_t *o = (uint32_t *)(big + (size_t)y * 2 * w * 8), *sp = (uint32_t *)(buf + (size_t)y * w * 4);
+            for (x = 0; x < w; x++)
+                o[2 * x] = o[2 * x + 1] = sp[x];
+            memcpy(o + 2 * w, o, (size_t)w * 8);
+        }
+        WritePixelArray(big, 0, 0, (UWORD)(w * 8), &scr->RastPort, 0, 0, (UWORD)(2 * w), (UWORD)(2 * h), RECTFMT_ARGB);
+    } else
+        WritePixelArray(buf, 0, 0, (UWORD)(w * 4), &scr->RastPort, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
     {   /* a Vampire shows SAGA's picture whatever screen is in front: bring the program's forward once */
         static struct Screen *fronted;
         if (fronted != scr) {
@@ -2835,6 +2884,19 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
                 else if (ht[k].ti_Tag == SA_Height) gg->req_h = (uint32_t)ht[k].ti_Data;
                 else if (ht[k].ti_Tag == SA_Depth) gg->req_d = (uint32_t)ht[k].ti_Data;
             }
+        if (m->trace)
+            for (k = 0; k < n; k++)
+                qrx_mos_log(m, "OpenScreenTagList: tag %08lx = %lx", (unsigned long)ht[k].ti_Tag, (unsigned long)ht[k].ti_Data);
+        /* a screen on the mode BestCModeIDTagList gave: the program draws in the size and depth it
+         * asked for there (a Vampire has that mode; the native one may be bigger and deeper) */
+        if (gg && gg->best_id && gg->best_w && gg->best_h)
+            for (k = 0; k < n; k++)
+                if (ht[k].ti_Tag == SA_DisplayID && (uint32_t)ht[k].ti_Data == gg->best_id) {
+                    gg->req_w = gg->best_w;
+                    gg->req_h = gg->best_h;
+                    if (gg->best_d)
+                        gg->req_d = gg->best_d;
+                }
     }
     s = OpenScreenTagList(NULL, ht);
     free(cs);
@@ -3316,6 +3378,8 @@ static uint32_t c_unlockbitmap(qrx_mos_t *m)
 
 /* --------------------------------------------------------- cybergraphics */
 
+static int asked_depth(qrx_mos_t *m, uint32_t attr, uint32_t depth, uint32_t *r);
+
 static uint32_t c_writepixelarray(qrx_mos_t *m)
 {
     struct RastPort *rp = host_rp(m, QRX_A(1));
@@ -3378,6 +3442,20 @@ static uint32_t c_getcybermapattr(qrx_mos_t *m)
     gobj_t *o = find_guest(m, K_BM, QRX_A(0));
     if (!o || !CyberGfxBase)
         return 0;
+    {   /* the bitmap of a screen the program opened: in the depth it asked for (see asked_depth) */
+        gui_t *g = gui(m);
+        uint32_t i, r, a = QRX_D(0);
+        uint32_t ida = a == CYBRMATTR_DEPTH ? CYBRIDATTR_DEPTH : a == CYBRMATTR_PIXFMT ? CYBRIDATTR_PIXFMT :
+                       a == CYBRMATTR_BPPIX ? CYBRIDATTR_BPPIX : 0;
+        if (g && ida && g->req_d)
+            for (i = g->top; i-- > 0;)
+                if (g->obj[i].kind == K_SCR && (g->obj[i].flags & OF_OWN) &&
+                    ((struct Screen *)g->obj[i].host)->RastPort.BitMap == (struct BitMap *)o->host) {
+                    if (asked_depth(m, ida, g->req_d, &r))
+                        return r;
+                    break;
+                }
+    }
     if (QRX_D(0) == CYBRMATTR_DISPADR)
         return 0; /* no direct access to host frame buffers */
     return (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
@@ -3401,9 +3479,9 @@ static uint32_t c_bestcmodeidtaglist(qrx_mos_t *m)
         ht[n].ti_Tag = t;
         ht[n++].ti_Data = t == CYBRBIDTG_BoardName ? (IPTR)G(d) : (IPTR)d;
         if (gui(m)) {
-            if (t == CYBRBIDTG_Depth) gui(m)->req_d = d;
-            else if (t == CYBRBIDTG_NominalWidth) gui(m)->req_w = d;
-            else if (t == CYBRBIDTG_NominalHeight) gui(m)->req_h = d;
+            if (t == CYBRBIDTG_Depth) gui(m)->req_d = gui(m)->best_d = d;
+            else if (t == CYBRBIDTG_NominalWidth) gui(m)->req_w = gui(m)->best_w = d;
+            else if (t == CYBRBIDTG_NominalHeight) gui(m)->req_h = gui(m)->best_h = d;
         }
     }
     ht[n].ti_Tag = TAG_DONE;
@@ -3442,6 +3520,8 @@ static uint32_t c_bestcmodeidtaglist(qrx_mos_t *m)
         }
         if (m->trace)
             qrx_mos_log(m, "BestCModeIDTagList -> %08lx", (unsigned long)id);
+        if (gui(m))
+            gui(m)->best_id = (uint32_t)id;
         return (uint32_t)id;
     }
 }
@@ -3449,8 +3529,30 @@ static uint32_t c_iscybermodeid(qrx_mos_t *m)
 {
     return CyberGfxBase ? (uint32_t)IsCyberModeID((ULONG)QRX_D(0)) : 0;
 }
+/* A mode as the program asked for it: the native display has only deep modes (AROS reports 24 bits
+ * for its 32-bit ones), a Vampire has the 8, 15 and 16 bit ones SAGA programs ask for, and their
+ * code writes in that depth whatever it is told (Zelda's AMMX blitter copies 16-bit lines). So the
+ * mode BestCModeIDTagList gave last, and the bitmaps of screens on it, say the depth that was asked
+ * for; qrx_mos_gui_saga reads the frame buffer in that depth. */
+static int asked_depth(qrx_mos_t *m, uint32_t attr, uint32_t depth, uint32_t *r)
+{
+    static const uint8_t fmt[33] = { [8] = PIXFMT_LUT8, [15] = PIXFMT_RGB15, [16] = PIXFMT_RGB16,
+                                     [24] = PIXFMT_RGB24, [32] = PIXFMT_ARGB32 };
+    if (depth != 8 && depth != 15 && depth != 16 && depth != 24 && depth != 32)
+        return 0;
+    switch (attr) {
+    case CYBRIDATTR_DEPTH: *r = depth; return 1;
+    case CYBRIDATTR_PIXFMT: *r = fmt[depth]; return 1;
+    case CYBRIDATTR_BPPIX: *r = (depth + 7) / 8; return 1;
+    default: return 0;
+    }
+}
 static uint32_t c_getcyberidattr(qrx_mos_t *m)   /* GetCyberIDAttr(D0 attr, D1 id) */
 {
+    gui_t *g = gui(m);
+    uint32_t r;
+    if (g && g->best_id && QRX_D(1) == g->best_id && asked_depth(m, QRX_D(0), g->best_d, &r))
+        return r;
     return CyberGfxBase ? (uint32_t)GetCyberIDAttr((ULONG)QRX_D(0), (ULONG)QRX_D(1)) : 0;
 }
 
@@ -3716,7 +3818,7 @@ static uint32_t g_asksoftstyle(qrx_mos_t *m)
 #else /* no display on this host */
 
 int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
-void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned mode) { (void)m; (void)fb; (void)mode; }
+void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
