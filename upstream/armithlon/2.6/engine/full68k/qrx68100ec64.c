@@ -236,9 +236,10 @@ static uint64_t index_ext(ctx *x, uint64_t base, uint16_t ext)
     int64_t v = (ext & 0x800) ? (x->c->m64 ? (int64_t)idx : (int32_t)idx) : (int16_t)idx;
     v *= 1 << ((ext >> 9) & 3);
     if (!(ext & 0x100)) return base + (uint64_t)v + (uint64_t)(int64_t)(int8_t)ext;
-    /* 68020 full format, without the memory indirect forms */
+    /* 68020 full format; the memory indirect forms in 32-bit mode only (QRXOS3: AmigaOS programs) */
+    unsigned iis = ext & 7;
     if (ext & 0x8) unimpl(x);
-    if (ext & 7) unimpl(x);
+    if (iis && (x->c->m64 || iis == 4 || ((ext & 0x40) && iis > 3))) unimpl(x);
     if (ext & 0x40) v = 0;
     if (ext & 0x80) base = 0;
     int64_t bd = 0;
@@ -248,7 +249,17 @@ static uint64_t index_ext(ctx *x, uint64_t base, uint16_t ext)
     case 3: bd = (int32_t)fetch32(x); break;
     default: break;
     }
-    return base + (uint64_t)v + (uint64_t)bd;
+    if (!iis) return base + (uint64_t)v + (uint64_t)bd;
+    int64_t od = 0;
+    switch (iis & 3) {
+    case 2: od = (int16_t)fetch16(x); break;
+    case 3: od = (int32_t)fetch32(x); break;
+    default: break;
+    }
+    if (iis < 4)                       /* preindexed: ([bd,An,Xn],od) */
+        return (uint32_t)(rd(x, (uint32_t)(base + (uint64_t)v + (uint64_t)bd), 4) + (uint64_t)od);
+    /* postindexed: ([bd,An],Xn,od) */
+    return (uint32_t)(rd(x, (uint32_t)(base + (uint64_t)bd), 4) + (uint64_t)v + (uint64_t)od);
 }
 static loc ea(ctx *x, unsigned mode, unsigned reg, unsigned s)
 {
