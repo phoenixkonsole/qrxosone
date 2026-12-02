@@ -390,7 +390,13 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
 
   ![BlueFox lädt eine Seite per HTTP in QRX OS One 64](screenshots/qrxmorphos-bluefox-http.png)
 
-  HTTPS scheitert noch an NSS (unten). Auf langsamen Läufen helfen
+  HTTPS geht seit den sqlite-Korrekturen (unten): NSS legt `cert9.db`/`key4.db` an und prüft
+  Zertifikate. Eine Testseite des Hosts mit selbst signiertem Zertifikat ergibt die richtige
+  Warnseite, der Server sieht den TLS-Alarm „unknown CA“ (vorher `SEC_ERROR_PKCS11_DEVICE_ERROR`):
+
+  ![HTTPS in BlueFox unter QRX OS One 64: Zertifikatsprüfung](screenshots/qrxmorphos-bluefox-https.png)
+
+  Auf langsamen Läufen helfen
   `browser.urlbar.autocomplete.enabled`/`browser.urlbar.suggest.*` = false: die Vorschläge der
   Adressleiste rechnen nach jedem Zeichen lange.
 - ahi.device (`qrx_mos_ahi.c`): die Geräteschnittstelle von AHI, wie BlueFox' cubeb sie benutzt
@@ -440,6 +446,17 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
   Tippen erzeugte keine Zeichen.
 - exec: `AllocPooledAligned` (Gecko-Bildflächen); `random.library` liefert Zufallsbytes (NSS);
   `pr_WindowPtr = -1`, damit fehlende Volumes wie `RANDOM:` keinen Requester aufmachen.
+- Schnelle exec-Aufrufe hinter der PowerPC-Tür (2026-12-02, `qrx_mos_fast.h`): jeder Bibliotheksaufruf
+  des PPC-Codes kehrte durch die Tür nach QRXMorphOS im Gast zurück. Gezählt (`QRX_MOS_CALLSTATS=1`)
+  sind 95 % von BlueFox' Aufrufen zehn exec-Funktionen. `FindTask(NULL)`, `Forbid`/`Permit`, `CopyMem`
+  und Semaphore, die kein anderer Task hält, beantwortet jetzt der Host selbst im PPC-Speicher und
+  rechnet weiter (etwa 60 % aller Aufrufe). Der Gast gibt dazu ExecBase, EmulHandle, Process, die
+  Forbid-Tiefe und „Tasks warten auf Semaphore“ im Anfrageblock mit (Felder ab 624, Kennung „FAS1“);
+  alles andere geht wie bisher an den Gast. Im BlueFox-Lauf (1200 s): 25,9 Mio. Aufrufe auf dem Host,
+  Türdurchgänge von etwa 26 400/s auf 11 300/s, PPC-Code etwa 9 % schneller (Läufe nicht ganz
+  gleich). `QRX_MOS_NOFAST=1` schaltet es ab; `test_mos_fast.c` prüft die Logik, `apitest`, `threads`,
+  `files64` und `compute` laufen im Gast. Nebenbei: das Board prüfte nur 488 Bytes des Anfrageblocks,
+  jetzt `QRX_PPCD_SIZE`.
 - sqlite (2026-12-02): die Datenbanken des Profils (cookies, places, permissions …) blieben leer oder
   bei 24 Nullbytes und wurden als `*.corrupt` beiseitegelegt. Vier Ursachen, alle in `qrx_mos_dos.c`:
   1. **Satzsperren.** `LockRecord` meldete Erfolg. libnix' `fcntl()` hält dann die POSIX-Sperren für
@@ -457,7 +474,9 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
      Lesen dort ergibt Dateiende, erst ein Schreiben füllt die Lücke mit Nullen (Unix-Verhalten).
   Gefunden mit der Trace-Ausgabe (`--tracelib`, jetzt mit D3/D4 und den Rücksprungadressen `lr`/`lr2`)
   und dem Disassemblat von BlueFox' libnix-Sperrcode. `apitest` und `files64` prüfen alle vier Punkte;
-  auf dem Linux-Host legt BlueFox jetzt eine gültige `cookies.sqlite` an (`integrity_check`: ok).
+  auf dem Linux-Host legt BlueFox jetzt eine gültige `cookies.sqlite` an (`integrity_check`: ok), in
+  QRX OS One 64 alle Profil-Datenbanken (cookies, places, permissions, webappsstore, content-prefs,
+  storage, cert9/key4), im WAL-Modus, keine mehr als `.corrupt`.
 
 ## Native MorphOS-Bibliotheken
 
@@ -490,7 +509,7 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
    AROS-Prozess (mehrere Programme verteilen sich schon über die Kerne). Echte Parallelität innerhalb
    eines Programms bräuchte einen PPC-Kontext pro AROS-Task und atomare Reservierungen (`lwarx`/`stwcx.`)
    über Kerne hinweg. `timer.device`-Anfragen mit SendIO laufen noch synchron.
-3. **Netz:** erledigt über `QRXHostSocket` (oben); offen ist HTTPS (NSS).
+3. **Netz:** erledigt über `QRXHostSocket` (oben), HTTPS mit NSS eingeschlossen.
 4. **Native Bibliotheken:** Bibliotheken mit eigenem Small-Data-Bereich (r13) bekommen heute das r13
    des Programms; SysV-Funktionen der nachgebildeten Bibliotheken (Varargs wie NewRawDoFmt) fehlen.
 5. **68k-Code** in MorphOS-Programmen über den vorhandenen Musashi-Kern (`qrx_m68k.c`).

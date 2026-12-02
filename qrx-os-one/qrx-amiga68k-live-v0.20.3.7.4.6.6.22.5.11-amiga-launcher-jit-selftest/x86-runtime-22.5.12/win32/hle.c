@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include "qrxwin.h"
 const char *qw_cur_api;                         /* name of the HLE call in progress, for logs */
+uint64_t (*qw_gpu_pixels)(void);                 /* see qrxwin.h */
 
 /* ---------------------------------------------------------------- logging */
 void qw_log(qwin *w, const char *fmt, ...)
@@ -185,8 +186,20 @@ void qw_free(qwin *w, uint32_t a)
             *pp = b->next;
             qw_heap_live -= b->n; qw_heap_frees++;
             g_cls_live[b->n <= QW_SMALL_MAX ? b->n / 16u : QW_SMALL_MAX / 16u + 1u]--;
-            if (b->n <= QW_SMALL_MAX) { b->next = g_small[b->n / 16u]; g_small[b->n / 16u] = b; }
-            else { b->next = w->freel; w->freel = b; }
+            if (b->n <= QW_SMALL_MAX) { b->next = g_small[b->n / 16u]; g_small[b->n / 16u] = b; return; }
+            {   /* Big holes stay sorted by address and grow together with their neighbours, and
+                   one that reaches the top gives the space back. Unmerged, 3DMark2000's surfaces
+                   cut the 512 MB into pieces until 1.4 MB found no place with 94 MB in use. */
+                qblk **q = &w->freel, *prev = NULL, *nx;
+                while (*q && (*q)->a < b->a) { prev = *q; q = &(*q)->next; }
+                b->next = *q; *q = b;
+                if ((nx = b->next) && b->a + b->n == nx->a) { b->n += nx->n; b->next = nx->next; free(nx); }
+                if (prev && prev->a + prev->n == b->a) { prev->n += b->n; prev->next = b->next; free(b); b = prev; }
+                if (b->a + b->n == w->heap_top && !b->next) {
+                    for (q = &w->freel; *q && *q != b; q = &(*q)->next) ;
+                    if (*q) { *q = NULL; w->heap_top = b->a; free(b); }
+                }
+            }
             return;
         }
     }
