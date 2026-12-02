@@ -1,6 +1,7 @@
 /* QRX OS One - qrx-win64: DirectWrite (dwrite.dll) for 64-bit programs, included by qrx_win64.c.
  *
- * The fonts are the host's (FreeType; QRX_W64_FONTS = directories, default /usr/share/fonts),
+ * The fonts are the host's (FreeType; QRX_W64_FONTS = directories, default /usr/share/fonts; on AROS separated
+ * by ';', default FONTS:, SYS:Fonts/TrueType and SYS:FontsTTF),
  * grouped by family, with Windows names (Segoe UI, Arial, Times New Roman, ...) on the closest
  * fonts there are. The COM objects are small guest objects { vtable, id|kind, refs, extra } with
  * 8-byte vtables of bridge stubs (stub_fn); the vtable orders are those of the SDK headers.
@@ -65,7 +66,7 @@ static void dw_scan(const char *dir, int depth)
         size_t L;
         struct stat st;
         if (e->d_name[0] == '.') continue;
-        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        snprintf(p, sizeof p, "%s%s%s", dir, *dir && (dir[strlen(dir) - 1] == ':' || dir[strlen(dir) - 1] == '/') ? "" : "/", e->d_name);   /* FONTS: + name, not FONTS:/name (the parent on AROS) */
         if (stat(p, &st)) continue;
         if (S_ISDIR(st.st_mode)) { dw_scan(p, depth + 1); continue; }
         L = strlen(p);
@@ -116,8 +117,14 @@ static int dw_init(void)
     g_dwinit = 1;
     if (FT_Init_FreeType(&g_ft)) return 0;
     dirs = getenv("QRX_W64_FONTS");
+#ifdef __AROS__
+    /* AROS paths have a colon (SYS:Fonts): the directories are separated by ';' there */
+    snprintf(buf, sizeof buf, "%s", dirs ? dirs : "FONTS:;SYS:Fonts/TrueType;SYS:FontsTTF");
+    for (p = buf; p && *p; p = q) { q = strchr(p, ';'); if (q) *q++ = 0; dw_scan(p, 0); }
+#else
     snprintf(buf, sizeof buf, "%s", dirs ? dirs : "/usr/share/fonts:/usr/local/share/fonts");
     for (p = buf; p && *p; p = q) { q = strchr(p, ':'); if (q) *q++ = 0; dw_scan(p, 0); }
+#endif
     for (i = 0; i < sizeof g_dwalias / sizeof g_dwalias[0]; i++) {
         if (dw_family_of(g_dwalias[i].win) >= 0) continue;
         for (k = 0; k < 5 && g_dwalias[i].host[k]; k++) {
