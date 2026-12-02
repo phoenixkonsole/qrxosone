@@ -517,9 +517,9 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
      den Folgeblock, solange vom Budget etwas übrig ist (`qrx_ppc_t.jit_left`, jeder Ausgang zieht
      seine Befehle ab); noch nicht übersetzte Ziele werden nachgetragen, sobald es sie gibt. `blr`/
      `bctr` schauen im Block selbst in der Tabelle nach. Ein verworfener oder aus der Tabelle
-     verdrängter Block bekommt am Ketteneinstieg ein `ret`. Vorerst nur mit `QRX_PPC_CHAIN=1`: im
-     Gast lieferte die erste Fassung bei WebAudio Stille (verdrängte Blöcke blieben verkettet und
-     entgingen so `icbi`); die Prüfung der korrigierten steht aus. BlueFox-Start auf dem Linux-Host: 2,0 s (vorher 3,2 s, Interpreter
+     verdrängter Block bekommt am Ketteneinstieg ein `ret` (die erste Fassung ließ verdrängte Blöcke
+     verkettet; sie entgingen so `icbi`, und BlueFox' WebAudio im Gast war stumm). Geprüft im Gast:
+     WebAudio-Töne in korrekter Höhe und Länge. `QRX_PPC_NOCHAIN` schaltet die Verkettung ab. BlueFox-Start auf dem Linux-Host: 2,0 s (vorher 3,2 s, Interpreter
      11,2 s); 369 statt 5,5 Befehle pro Dispatcher-Aufruf, der erzeugte Code schafft rund
      600 Mio. PPC-Befehle/s.
    - *`?d64000` im Profil* war AROS' `stdlib.library`, fast nur `memmove` (gut 10 % der Zeit von

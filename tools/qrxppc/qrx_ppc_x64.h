@@ -755,9 +755,7 @@ qrx_a64_t *qrx_a64_new(void)
     qrx_a64_t *j;
     if (getenv("QRX_PPC_NOJIT"))
         return NULL;
-    /* chaining is on with QRX_PPC_CHAIN=1 until it has been checked in QRX OS One 64 too
-     * (QRX_PPC_NOCHAIN still turns it off) */
-    no_chain = getenv("QRX_PPC_NOCHAIN") != NULL || !getenv("QRX_PPC_CHAIN");
+    no_chain = getenv("QRX_PPC_NOCHAIN") != NULL;
     j = (qrx_a64_t *)calloc(1, sizeof(*j));
     if (!j)
         return NULL;
