@@ -202,13 +202,13 @@ richtig entpackt wurde. CRC32 im Gast bitgleich mit dem Host.
 
 ## Grenzen und offen
 
-- **Speicher:** AROS 64 hält bei vollem Speicher an, statt eine Anforderung scheitern zu lassen (offener
-  exec-Fehler, `tools/armithlon/aros-qrx/README.md`, „More than 2 GB of RAM“). ARES AV schätzt deshalb vor dem
-  Laden, wie viel RAM die Signaturen brauchen (etwa 6× die Größe der `.cvd`/`.cld`-Dateien, 3× bei einfachen
-  Datenbanken, dazu 64 MB), und lädt nur, wenn so viel frei ist; sonst eine Meldung mit beiden Zahlen
-  (Fenster, `ARESAV INFO`, Log). Seit cb8ca7a nutzt AROS 64 auch RAM über 2 GB: für die vollen Signaturen
-  `QRX64_RAM=4096` (oder mehr) für den Gast. `ARES_MEM_CHECK=0` schaltet die Prüfung ab, `ARES_NEED_MB` setzt
-  die Schätzung (Tests).
+- **Speicher:** ARES AV schätzt vor dem Laden, wie viel RAM die Signaturen brauchen (etwa 6× die Größe der
+  `.cvd`/`.cld`-Dateien, 3× bei einfachen Datenbanken, dazu 64 MB), und lädt nur, wenn so viel frei ist; sonst
+  eine Meldung mit beiden Zahlen (Fenster, `ARESAV INFO`, Log), statt nach Minuten Laden zu scheitern. Bis
+  d1bbe65 hielt AROS 64 bei vollem Speicher sogar ganz an (genmodule, `tools/armithlon/aros-qrx/README.md`);
+  mit einem AROS 64 davor schützt die Prüfung auch davor. Seit cb8ca7a nutzt AROS 64 RAM über 2 GB: für die
+  vollen Signaturen `QRX64_RAM=4096` (oder mehr) für den Gast. `ARES_MEM_CHECK=0` schaltet die Prüfung ab,
+  `ARES_NEED_MB` setzt die Schätzung (Tests).
 - **Volle Signaturen im Gast noch nicht gemessen:** database.clamav.net war aus der Bauumgebung nicht erreichbar.
   Erwartet: rund 1 GB RAM nach dem Laden (2048 MB Vorgabe des Gasts reichen), Ladezeit im Minutenbereich auf dem
   emulierten EC64; dafür ist „beim Start bereithalten“ da.

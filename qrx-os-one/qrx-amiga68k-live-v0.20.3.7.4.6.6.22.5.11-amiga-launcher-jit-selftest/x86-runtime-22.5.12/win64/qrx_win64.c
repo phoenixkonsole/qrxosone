@@ -86,6 +86,8 @@ static uint64_t now_ns(void)
     return g_tscale == 1.0 ? r : t0 + (uint64_t)((double)(r - t0) * g_tscale);
 }
 static uint64_t now_ms(void) { return now_ns() / 1000000u; }
+/* RDTSC: the program's clock at 3 GHz, the same for every thread (Perfetto checks that it never goes back) */
+static uint64_t w64_tsc(x64cpu *c) { (void)c; return now_ns() * 3u; }
 
 /* ------------------------------------------------------------------ memory */
 /* the HLE's 32-bit page directory: the same x86page entries as the x86-64 table */
@@ -662,7 +664,7 @@ static t64 *new_thread(qwin *w, uint64_t start, uint64_t param, uint32_t stack_s
     if (!main_thread) { x64_init(&t->c); x64_share_mem(&t->c, &g_thr[0].c); }
     t->used = 1; t->done = 0; t->closed = 0; t->hrefs = 1; t->tid = 0x100 + (uint32_t)i * 4u + ((t->gen & 0xFFFu) << 12);
     t->handle = 0x6E000000u + (uint32_t)i * 4u + ((t->gen & 0xFFFu) << 12); t->last_error = 0; t->wake_ms = 0;
-    t->c.user = w; t->c.int_hook = api_hook; t->c.cpu_level = g_thr[0].c.cpu_level;
+    t->c.user = w; t->c.int_hook = api_hook; t->c.tsc_hook = w64_tsc; t->c.cpu_level = g_thr[0].c.cpu_level;
     teb = t->teb = W64_TEB_BASE + (uint32_t)i * 0x2000u;
     x86_map(&w->cpu, teb, 0x2000, 1);
     if (!stack_size) stack_size = 0x100000u;
