@@ -2088,16 +2088,50 @@ FN(ole_SysReAllocStringLen) {
     return 1;
 }
 FN(ole_VariantInit) { UNUSED; WR32(a[0], 0); WR32(a[0] + 4, 0); WR32(a[0] + 8, 0); WR32(a[0] + 12, 0); return 0; }
+/* VARIANTs own what they hold: a string, an array (copied whole), a reference on an object */
+static uint32_t ole_SafeArrayDestroy(qwin *w, uint32_t *a);
+static uint32_t ole_SafeArrayCopy(qwin *w, uint32_t *a);
 FN(ole_VariantClear) {
-    if ((x86_rd16(C, a[0]) & 0xFFFu) == 8u && RD32(a[0] + 8)) qw_free(w, RD32(a[0] + 8) - 4u);   /* VT_BSTR */
+    uint16_t vt = x86_rd16(C, a[0]);
+    uint32_t p = RD32(a[0] + 8);
+    if (!(vt & 0x4000) && p) {                                  /* VT_BYREF: not ours */
+        if (vt & 0x2000) { uint32_t b[1] = { p }; ole_SafeArrayDestroy(w, b); }
+        else if (vt == 8u) qw_free(w, p - 4u);                  /* VT_BSTR */
+        else if (vt == 9u || vt == 13u) qw_call(w, RD32(RD32(p) + 8), 1, p, 0, 0, 0);   /* Release */
+    }
     WR32(a[0], 0);
     return 0;
 }
 FN(ole_VariantCopy) {
-    uint32_t i;
+    uint32_t i, p;
+    uint16_t vt;
+    if (a[0] == a[1]) return 0;
     for (i = 0; i < 16u; i += 4u) WR32(a[0] + i, RD32(a[1] + i));
-    if ((x86_rd16(C, a[1]) & 0xFFFu) == 8u && RD32(a[1] + 8)) WR32(a[0] + 8, bstr_new(w, RD32(a[1] + 8), RD32(RD32(a[1] + 8) - 4u) / 2u));
+    vt = x86_rd16(C, a[1]); p = RD32(a[1] + 8);
+    if ((vt & 0x4000) || !p) return 0;
+    if (vt & 0x2000) { uint32_t b[2] = { p, a[0] + 8 }; return ole_SafeArrayCopy(w, b); }
+    if (vt == 8u) WR32(a[0] + 8, bstr_new(w, p, RD32(p - 4u) / 2u));
+    else if (vt == 9u || vt == 13u) qw_call(w, RD32(RD32(p) + 4), 1, p, 0, 0, 0);       /* AddRef */
     return 0;
+}
+FN(ole_VariantCopyInd) {                                       /* (dst, src): through VT_BYREF */
+    uint16_t vt = x86_rd16(C, a[1]);
+    uint32_t p = RD32(a[1] + 8), t, b[2], r;
+    if (!(vt & 0x4000)) return ole_VariantCopy(w, a);
+    if (!p) return 0x80070057u;
+    t = qw_alloc(w, 16);
+    if ((vt & 0xBFFFu) == 12u) { uint32_t i; for (i = 0; i < 16; i += 4) WR32(t + i, RD32(p + i)); }
+    else {
+        uint16_t base = vt & 0xBFFFu;
+        WR32(t, base); WR32(t + 4, 0); WR32(t + 8, RD32(p)); WR32(t + 12, 0);
+        if (base == 5 || base == 6 || base == 7 || base == 20 || base == 21) WR32(t + 12, RD32(p + 4));
+        if (base == 2 || base == 11 || base == 18) WR32(t + 8, x86_rd16(C, p));
+        if (base == 16 || base == 17) WR32(t + 8, x86_rd8(C, p));
+    }
+    b[0] = a[0]; b[1] = t;
+    r = ole_VariantCopy(w, b);
+    qw_free(w, t);
+    return r;
 }
 /* VariantChangeType(dst, src, flags, vt): between the integers, BOOL, floats and BSTR */
 static double var_num(qwin *w, uint32_t v, int *ok)
@@ -2238,6 +2272,7 @@ FN(ole_SafeArrayDestroy) {
         uint32_t e = data + i * es;
         if (vt == 8 && RD32(e)) qw_free(w, RD32(e) - 4u);
         else if (vt == 12) { uint32_t b[1] = { e }; ole_VariantClear(w, b); }
+        else if ((vt == 9 || vt == 13) && RD32(e)) qw_call(w, RD32(RD32(RD32(e)) + 8), 1, RD32(e), 0, 0, 0);
     }
     if (data) qw_free(w, data);
     qw_free(w, sa - 4);
@@ -2301,6 +2336,7 @@ FN(ole_SafeArrayCopy) {                                          /* (sa, out) */
         if (vt == 8) WR32(t, RD32(s) ? bstr_new(w, RD32(s), RD32(RD32(s) - 4u) / 2u) : 0);
         else if (vt == 12) { uint32_t b[2] = { t, s }; ole_VariantCopy(w, b); }
         else for (k = 0; k < es; k++) x86_wr8(C, t + k, x86_rd8(C, s + k));
+        if ((vt == 9 || vt == 13) && RD32(t)) qw_call(w, RD32(RD32(RD32(t)) + 4), 1, RD32(t), 0, 0, 0);
     }
     WR32(a[1], out);
     return 0;
@@ -3348,7 +3384,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "SysReAllocStringLen", 3, ole_SysReAllocStringLen }, { "oleaut32", "#5", 3, ole_SysReAllocStringLen }, { "oleaut32", "SysFreeString", 1, ole_SysFreeString }, { "oleaut32", "#6", 1, ole_SysFreeString },
     { "oleaut32", "SysStringLen", 1, ole_SysStringLen }, { "oleaut32", "#7", 1, ole_SysStringLen }, { "oleaut32", "VariantInit", 1, ole_VariantInit }, { "oleaut32", "#8", 1, ole_VariantInit },
     { "oleaut32", "VariantClear", 1, ole_VariantClear }, { "oleaut32", "#9", 1, ole_VariantClear }, { "oleaut32", "VariantCopy", 2, ole_VariantCopy }, { "oleaut32", "#10", 2, ole_VariantCopy },
-    { "oleaut32", "VariantCopyInd", 2, ole_VariantCopy }, { "oleaut32", "#11", 2, ole_VariantCopy },
+    { "oleaut32", "VariantCopyInd", 2, ole_VariantCopyInd }, { "oleaut32", "#11", 2, ole_VariantCopyInd },
     { "oleaut32", "VariantChangeTypeEx", 5, ole_VariantChangeTypeEx }, { "oleaut32", "#147", 5, ole_VariantChangeTypeEx },
     { "oleaut32", "VariantChangeType", 4, ole_VariantChangeType }, { "oleaut32", "#12", 4, ole_VariantChangeType },
     { "oleaut32", "SafeArrayCreate", 3, ole_SafeArrayCreate }, { "oleaut32", "#15", 3, ole_SafeArrayCreate },
