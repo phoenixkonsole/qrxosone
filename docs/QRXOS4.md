@@ -207,7 +207,7 @@ the host and in QRX OS One 64 (2 cores):
 | WebKitty | clib4 2.5, ReAction | Runs on the desktop to its first-start window ("Converting the ad filter list", progress bar); on the host the conversion stops at 77 % (a trap in the program, then a double free in the host process on the way out), not found yet |
 | Amigram | gadtools, Workbench start | Runs on the desktop to its login page (QR code; the code from Telegram needs a direct connection, `docs/qrxos4-desktop-amigram.png`) |
 | OpenD2K | SDL 3 | Runs on the desktop to its data page (`docs/qrxos4-desktop-opend2k.png`); the game needs Dune 2000 data (no demo support; intuition GetWindowAttrs and HideWindow/ShowWindow done for SDL) |
-| LibreSprite | SDL, large C++ program | Runs on the host; in QRX OS One 64 still loading after 10 minutes |
+| LibreSprite | SDL, large C++ program | Runs in QRX OS One 64 with the PowerPC JIT behind the board door: its home screen after 10 minutes, the window as large as the screen (`docs/qrxos4-desktop-libresprite.png`) |
 | 7-Zip 26.06 with UI | newlib, ReAction | Runs on the desktop and lists an archive (`docs/qrxos4-desktop-7zip.png`): its GUI starts itself as the worker through dos SystemTagList, which QRXOS4 now runs (an AmigaOS 4 program through QRXOS4, SYS_Output as the worker's output file, `qrx_os4_system.c`); newlib's wide characters (wmemcpy, wcstombs, mbstowcs...), isatty, sysconf; unknown volumes like T: are the system's own in QRX OS One |
 | AmiArcadia | ReAction | The OS4Depot archive lacks its sounds, icons and configurations (a separate Aminet archive) |
 | The Battle for Wesnoth | SDL 2, C++ | With AmiSSL 5 (v361), iconv, random state and fstat it gets past its start; after 25 minutes on the host still loading its data, no picture yet |
