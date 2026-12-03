@@ -1531,9 +1531,20 @@ static void do_io(qrx_mos_t *m, uint32_t io)
 }
 
 /* A device base of its own name whose requests do nothing (null_device), one per name. */
+static struct { const qrx_mos_t *m; char name[32]; uint32_t base; } null_devs[8];
+
+static uint32_t null_device_find(qrx_mos_t *m, const char *name)
+{
+    unsigned i;
+    for (i = 0; i < 8 && null_devs[i].base; i++)
+        if (null_devs[i].m == m && !strcmp(null_devs[i].name, name))
+            return null_devs[i].base;
+    return 0;
+}
+
 static uint32_t null_device(qrx_mos_t *m, const char *name)
 {
-    static struct { const qrx_mos_t *m; char name[32]; uint32_t base; } devs[8];
+#define devs null_devs
     unsigned i;
     for (i = 0; i < 8 && devs[i].base; i++)
         if (devs[i].m == m && !strcmp(devs[i].name, name))
@@ -1545,11 +1556,21 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
     {
         /* eight vectors (Open .. AbortIO) that return 0, then the base; it is in DeviceList
          * (RedPillEditor walks that list for keyboard.device and does not stop at its end) */
-        uint32_t blk = qrx_mos_perm(m, 48 + 64, 4), b = blk + 48, k, list, pred;
+        uint32_t blk = qrx_mos_perm(m, 48 + 64, 4), b = blk + 48, k, list, pred, ahi;
+        if (!blk)
+            return 0;
         for (k = 0; k < 8; k++) {
             WR32(blk + 6 * k, 0x70004E75u);                       /* moveq #0,d0; rts */
             qrx_mos_wr16(m, blk + 6 * k + 4, 0x4E71);
         }
+        /* BeginIO and AbortIO, which 68k programs call through the base (GLQuake's audio.device
+         * requests): ahi.device's vectors, i.e. SendIO's and AbortIO's */
+        ahi = qrx_mos_find_lib(m, "ahi.device", 0);
+        if (ahi)
+            for (k = 30; k <= 36; k += 6) {
+                qrx_mos_wr16(m, b - k, qrx_mos_rd16(m, ahi - k));
+                WR32(b - k + 2, RD32(ahi - k + 2));
+            }
         devs[i].base = b;
         qrx_mos_wr8(m, b + 8, 3);                                 /* NT_DEVICE */
         WR32(b + 10, qrx_mos_perm_str(m, name));
@@ -1564,6 +1585,7 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
         WR32(list + 8, b);
     }
     return devs[i].base;
+#undef devs
 }
 
 /* the input devices are in DeviceList from the start (as on AmigaOS, where they are resident) */
@@ -1733,6 +1755,12 @@ static uint32_t f_doio(qrx_mos_t *m)
     return (uint32_t)(int32_t)(int8_t)qrx_mos_rd8(m, io + 31);
 }
 
+static int is_audio(qrx_mos_t *m, uint32_t io)
+{
+    uint32_t dev = RD32(io + 20);
+    return dev && dev == null_device_find(m, "audio.device");
+}
+
 static uint32_t f_sendio(qrx_mos_t *m)
 {
     uint32_t io = QRX_A(1);
@@ -1760,6 +1788,16 @@ static uint32_t f_sendio(qrx_mos_t *m)
                             RD32(io + 32), RD32(io + 36), (long long)(timers[i].due - qrx_mos_now_ms()));
             return 0;
         }
+    }
+    if (m->audio_io && is_audio(m, io)) {
+        qrx_mos_wr8(m, io + 31, 0);
+        if (m->audio_io(m, io, 0)) {
+            qrx_mos_wr8(m, io + 30, qrx_mos_rd8(m, io + 30) & ~1u);     /* not IOF_QUICK */
+            qrx_mos_wr8(m, io + LN_TYPE, 5);   /* NT_MESSAGE: in progress (a looping sample) */
+            return 0;
+        }
+        qrx_mos_reply_io(m, io);
+        return 0;
     }
     do_io(m, io);
     qrx_mos_reply_io(m, io);
@@ -1800,6 +1838,14 @@ static uint32_t f_waitio(qrx_mos_t *m)
         }
     }
     int i = timer_pending(m, io);
+    if (m->audio_io && is_audio(m, io)) {
+        m->audio_io(m, io, 1);
+        if (qrx_mos_rd8(m, io + LN_TYPE) == 5) {
+            qrx_mos_wr8(m, io + 31, (uint8_t)-2);   /* IOERR_ABORTED */
+            qrx_mos_reply_io(m, io);
+        }
+        return 0;
+    }
     if (i >= 0) {
         if (qrx_mos_can_block(m)) {
             /* wait for the reply's signal (or the time it is due); the call
@@ -1842,6 +1888,14 @@ static uint32_t f_abortio(qrx_mos_t *m)
         return 0;
     }
     int i = timer_pending(m, io);
+    if (m->audio_io && is_audio(m, io)) {
+        m->audio_io(m, io, 1);
+        if (qrx_mos_rd8(m, io + LN_TYPE) == 5) {
+            qrx_mos_wr8(m, io + 31, (uint8_t)-2);   /* IOERR_ABORTED */
+            qrx_mos_reply_io(m, io);
+        }
+        return 0;
+    }
     if (i >= 0) {
         timers[i].io = 0;
         timers[i].m = NULL;
@@ -1939,6 +1993,29 @@ static uint32_t f_nop(qrx_mos_t *m)
 /* a program that wrote PPC code (a loader, a JIT) clears the caches:
  * CacheClearU everything, CacheClearE(address A0, length D0, caches D1)
  * that range (length ~0: everything) */
+/* StackSwap(A0 struct StackSwapStruct { stk_Lower, stk_Upper, stk_Pointer }): the PowerPC stack is
+ * r1; the task's tc_SPLower/tc_SPUpper (58/62) and r1 change places with the structure's three, so
+ * the next StackSwap with it goes back (Aveterna's startup runs on a stack of its own) */
+static uint32_t f_stackswap(qrx_mos_t *m)
+{
+    uint32_t s = QRX_A(0), task = m->process;
+    uint32_t lo, hi, sp;
+    if (!s || !qrx_mos_valid(m, s, 12))
+        return 0;
+    lo = qrx_mos_rd32(m, s);
+    hi = qrx_mos_rd32(m, s + 4);
+    sp = qrx_mos_rd32(m, s + 8);
+    if (task && qrx_mos_valid(m, task + 58, 8)) {
+        qrx_mos_wr32(m, s, qrx_mos_rd32(m, task + 58));
+        qrx_mos_wr32(m, s + 4, qrx_mos_rd32(m, task + 62));
+        qrx_mos_wr32(m, task + 58, lo);
+        qrx_mos_wr32(m, task + 62, hi);
+    }
+    qrx_mos_wr32(m, s + 8, m->ppc.cpu.gpr[1]);
+    m->ppc.cpu.gpr[1] = sp;
+    return 0;
+}
+
 static uint32_t f_cacheclearu(qrx_mos_t *m)
 {
     qrx_mos_jit_flush(m);
@@ -2303,6 +2380,7 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -624, "CopyMem", f_copymem, 0 },
     { -630, "CopyMemQuick", f_copymem, 0 },
     { -636, "CacheClearU", f_cacheclearu, 0 },
+    { -732, "StackSwap", f_stackswap, 0 },
     { -642, "CacheClearE", f_cacheclear, 0 },
     { -648, "CacheControl", f_cachecontrol, 0 },
     { -654, "CreateIORequest", f_createiorequest, 0 },

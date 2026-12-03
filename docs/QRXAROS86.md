@@ -3,8 +3,9 @@
 QRXAROS86 runs AROS programs built for **i386** and **x86_64** unchanged on QRX OS One 64, the
 64-bit SMP AROS on the 68100EC64, the way Wine runs Windows programs: the program's own code runs
 on an x86 interpreter in its own address space, and the AROS libraries it opens are high-level
-emulations (HLE) that do their work with the native AROS of QRX OS One 64. AArch64 (Raspberry Pi
-AROS) programs are planned with the same design (see the roadmap).
+emulations (HLE) that do their work with the native AROS of QRX OS One 64. **AArch64** (Raspberry Pi
+AROS) programs run the same way on an AArch64 interpreter (`qrxa64core.c`), with the same HLE
+libraries.
 
 It sits next to QRXOS3 (AmigaOS 3.x 68k), QRXOS4 (AmigaOS 4 PPC) and QRXMorphOS (MorphOS PPC).
 
@@ -50,7 +51,7 @@ where they reach the native system (windows, files, sockets...).
 | utility.library | FindTagItem, GetTagData, NextTagItem, CallHookPkt, Stricmp, Strnicmp, ToUpper, ToLower |
 
 Tested (`tools/qrxaros86/test_aros86.sh`, and in QRX OS One 64 on 4 EC64 cores): the test program
-`tests/hello.c`, built for i386 and x86_64 as AROS executables, passes all checks on both. Real
+`tests/hello.c`, built for i386, x86_64 and AArch64 as AROS executables, passes all checks on all three. Real
 programs from Aminet load and run their AROS startup code: Amigram-AROS (i386) stops at
 `autoinit.library`, Amigram-AROS64 (x86_64) at `crt.library`, the C runtime libraries of the two
 AROS ABIs (phase 2).
@@ -75,6 +76,28 @@ Amigram-AROS64 (x86_64) from Aminet now runs its C runtime start, prints its sta
 ("telegram-amiga 0.7 bootstrap", "platform: AROS", "core initialized") and, started as from the
 Workbench, goes on to open its window: it stops at `intuition.library` (phase 3).
 
+### AArch64 (2026-12-02)
+
+- **CPU** (`qrxa64core.c`): an A64 interpreter (EL0, little endian; runs on the big-endian 68100):
+  the integer instructions, exclusives and atomics, the scalar FPU and the Advanced SIMD instructions
+  compilers emit (OpenSSL's NEON code in WhatsAmi), TPIDR_EL0/FPCR/FPSR/CNTVCT; 4 KB pages.
+- **ABI**: library calls through 8-byte jump vectors below the base, arguments in x0-x7 and the base
+  last (AAPCS64); HLE stubs are `movz/movk x16, #vector; svc #0xA0; ret`; `va_list` and
+  `setjmp`/`longjmp` as AAPCS64 lays them out. The loader handles the relocations
+  aarch64-aros-gcc leaves (ABS64/32, PREL, CALL26/JUMP26, ADR/ADRP, LDST*_ABS_LO12, MOVW).
+- **Layout**: AROS AArch64 lays its structures out as x86_64, except that `struct Task` is 16 bytes
+  longer: the released programs read `pr_MsgPort` at 0xC0 and `pr_CLI` at 0x180 (x86_64: 0xB0, 0x170).
+- **C libraries**: the Raspberry Pi SDK numbers `stdc.library`/`posixc.library` differently from the
+  x86 AROS sources (`calloc` is stdc vector 324, x86 322; `printf` posixc 385, x86 387). The programs
+  carry their stubs (`ldr x16, =StdCBase; ...; mov x17, #vector*8; ...; br x17`) under the
+  function's name, so the loader reads the program's own vector table from its symbols.
+- exec `OpenResource` (no resources: the startup's `task.resource` hook is skipped), `AddPort`,
+  `RemPort`; dos `SetVBuf`, `SetConsoleTask`; `__stdc_program_startup`, `mkdir`, `unlink`.
+
+Amigram-ARM64 and WhatsAmi-arosrpi now get as far as their x86 builds: Amigram prints its start
+messages and, as from the Workbench, stops at `intuition.library` ("gui window: cannot open core GUI
+libraries"); WhatsAmi runs its startup and stops at `intuition.library` too (phase 3).
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.
@@ -88,8 +111,7 @@ Workbench, goes on to open its window: it stops at `intuition.library` (phase 3)
 4. **Network and sound**: bsdsocket (Amigram), AmiSSL (WhatsAmi), ahi.device, timer.device.
 5. **Speed**: run the x86 code on the host through the 68100EC64's x86 door (board service 17), as
    qrx-win64 does.
-6. **AArch64**: AROS for the Raspberry Pi (Amigram-ARM64, WhatsAmi-arosrpi) with the same HLE
-   libraries on an AArch64 interpreter.
+6. **AArch64**: done to the level of the x86 programs (see above); the GUI of phase 3 serves both.
 
 ## Build and use
 

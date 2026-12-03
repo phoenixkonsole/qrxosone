@@ -11,5 +11,5 @@ printf '#!/bin/sh\nexec "%s" --sysroot "%s" "$@"\n' "$CLANG" "$B/native-m68k64/A
 chmod +x "$OUT/cc64"
 [ -f "$OUT/libqmath.a" ] || bash "$X86/qmath/build-qmath.sh" "$OUT/cc64" "$(dirname "$CLANG")/llvm-ar" "$OUT" -O2 >/dev/null
 "$OUT/cc64" -O2 -std=gnu11 -w -I"$HERE" -I"$X86/core" "$HERE"/qrx_aros86.c "$HERE"/qrx_aros86_exec.c "$HERE"/qrx_aros86_dos.c \
-    "$HERE"/qrx_aros86_crt.c "$HERE"/qrx-aros86.c "$X86/core/qrx86core.c" "$X86/core/qrx64core.c" "$OUT/libqmath.a" -o "$OUT/QRXAROS86"
+    "$HERE"/qrx_aros86_crt.c "$HERE"/qrx-aros86.c "$HERE"/qrxa64core.c "$X86/core/qrx86core.c" "$X86/core/qrx64core.c" "$OUT/libqmath.a" -o "$OUT/QRXAROS86"
 echo "ok: $OUT/QRXAROS86"

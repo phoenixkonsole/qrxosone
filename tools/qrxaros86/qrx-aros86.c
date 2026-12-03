@@ -44,7 +44,7 @@ int main(int argc, char **argv)
         else break;
     }
     if (i >= argc) {
-        fprintf(stderr, "usage: %s [--trace] [--stats] [--wb] [--assign NAME=dir]... <aros-i386-or-x86_64-program> [arguments...]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--trace] [--stats] [--wb] [--assign NAME=dir]... <aros-i386-x86_64-or-aarch64-program> [arguments...]\n", argv[0]);
         return 2;
     }
     path = argv[i++];
@@ -59,7 +59,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "QRXAROS86: %s is not an ELF program\n", path);
         return 20;
     }
-    if (qa_init(&q, elf[4] == 2)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
+    if (qa_init(&q, elf[4] != 2 ? QA_I386 : (size > 20 && elf[18] == 183) ? QA_AARCH64 : QA_X86_64)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
     q.trace = trace;
     q.wb = wb || getenv("QRX_AROS86_WB") != NULL;
     slash = strrchr(path, '/');
@@ -80,8 +80,8 @@ int main(int argc, char **argv)
     if (rc < 0 && q.error[0]) { fprintf(stderr, "QRXAROS86: %s stopped: %s\n", q.progname, q.error); rc = 20; }
     if (stats) {
         uint32_t k;
-        fprintf(stderr, "QRXAROS86 (%s): %llu instructions, %llu library calls\n", q.is64 ? "x86_64" : "i386",
-                (unsigned long long)(q.is64 ? x64_icount(&q.c64) : x86_icount(&q.c32)), (unsigned long long)q.lib_calls);
+        fprintf(stderr, "QRXAROS86 (%s): %llu instructions, %llu library calls\n", q.arm ? "AArch64" : q.is64 ? "x86_64" : "i386",
+                (unsigned long long)(q.arm ? q.ca.icount : q.is64 ? x64_icount(&q.c64) : x86_icount(&q.c32)), (unsigned long long)q.lib_calls);
         for (k = 0; k < q.nlibs; k++)
             fprintf(stderr, "  %-22s %6u calls, %u not implemented\n", q.libs[k].def->name, q.libs[k].calls, q.libs[k].missing);
     }

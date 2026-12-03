@@ -90,7 +90,7 @@ const char *qrx_mos_pubscreen_name(const char *name)
 /* ------------------------------------------------------------- registry */
 
 enum { K_WIN = 1, K_SCR, K_FONT, K_CM, K_BM, K_DRI, K_MENU, K_ITEM, K_VI, K_GAD, K_RP, K_LOCK,
-       K_REG, K_LAYER, K_LI };
+       K_REG, K_LAYER, K_LI, K_SB };
 
 /* host memory that lives as long as one registry entry (labels, lists) */
 struct keep {
@@ -763,6 +763,11 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
             FreeScreenDrawInfo(NULL, (struct DrawInfo *)o->host);
         else if (o->kind == K_BM && (o->flags & OF_OWN))
             FreeBitMap((struct BitMap *)o->host);
+        else if (o->kind == K_SB) {
+            gobj_t *sc = find_guest(m, K_SCR, o->a);
+            if (sc)
+                FreeScreenBuffer((struct Screen *)sc->host, (struct ScreenBuffer *)o->host);
+        }
     }
     for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
@@ -2261,6 +2266,65 @@ static uint32_t g_readpixel(qrx_mos_t *m)
     return (uint32_t)ReadPixel(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
 }
 
+/* ReadPixelArray8(A0 rp, D0 xstart, D1 ystart, D2 xstop, D3 ystop, A1 array, A2 temprp) and
+ * ReadPixelLine8(A0 rp, D0 x, D1 y, D2 width, A2 array, A1 temprp): pen numbers, one byte each, rows of
+ * the width rounded up to 16 (the autodocs); WritePixelArray8/WritePixelLine8 the other way. Pixel by
+ * pixel on the host RastPort (the temporary RastPort is not needed for that). Aveterna reads its
+ * pictures with them. */
+static uint32_t pixel8(qrx_mos_t *m, int write, int line)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));   /* (A0 here, not A1) */
+    int32_t x0 = (int16_t)QRX_D(0), y0 = (int16_t)QRX_D(1), x1, y1, x, y;
+    uint32_t arr = line ? QRX_A(2) : QRX_A(1), mod, n = 0;
+    UBYTE pen;
+    if (!rp)
+        return 0;
+    pen = GetAPen(rp);
+    if (line) {
+        x1 = x0 + (int32_t)(QRX_D(2) & 0xFFFFu) - 1;
+        y1 = y0;
+    } else {
+        x1 = (int16_t)QRX_D(2);
+        y1 = (int16_t)QRX_D(3);
+    }
+    if (!arr || x1 < x0 || y1 < y0)
+        return 0;
+    mod = line ? (uint32_t)(x1 - x0 + 1) : ((uint32_t)(x1 - x0 + 1) + 15u) & ~15u;
+    if (!qrx_mos_valid(m, arr, mod * (uint32_t)(y1 - y0 + 1)))
+        return 0;
+    for (y = y0; y <= y1; y++)
+        for (x = x0; x <= x1; x++) {
+            uint32_t a = arr + (uint32_t)(y - y0) * mod + (uint32_t)(x - x0);
+            if (write) {
+                SetAPen(rp, qrx_mos_rd8(m, a));
+                WritePixel(rp, (WORD)x, (WORD)y);
+            } else {
+                LONG c = ReadPixel(rp, (WORD)x, (WORD)y);
+                qrx_mos_wr8(m, a, (uint8_t)(c < 0 ? 0 : c));
+            }
+            n++;
+        }
+    if (write)
+        SetAPen(rp, pen);
+    return n;
+}
+/* BltTemplate(A0 source, D0 srcX, D1 srcMod, A1 destRP, D2 destX, D3 destY, D4 sizeX, D5 sizeY): the
+ * one-bit template lies in guest memory, which the host addresses directly (Aveterna's text) */
+static uint32_t g_blttemplate(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    uint32_t src = QRX_A(0), mod = QRX_D(1) & 0xFFFFu, h = QRX_D(5) & 0xFFFFu;
+    if (!src || !qrx_mos_valid(m, src, mod * (h ? h : 1u)))
+        return 0;
+    BltTemplate((PLANEPTR)(m->mem + src), (WORD)QRX_D(0), (WORD)mod, rp, (WORD)QRX_D(2), (WORD)QRX_D(3),
+                (WORD)QRX_D(4), (WORD)h);
+    return 0;
+}
+static uint32_t g_readpixelarray8(qrx_mos_t *m) { return pixel8(m, 0, 0); }
+static uint32_t g_readpixelline8(qrx_mos_t *m) { return pixel8(m, 0, 1); }
+static uint32_t g_writepixelarray8(qrx_mos_t *m) { return pixel8(m, 1, 0); }
+static uint32_t g_writepixelline8(qrx_mos_t *m) { return pixel8(m, 1, 1); }
+
 static uint32_t g_drawellipse(qrx_mos_t *m)
 {
     RP_OR_RET(rp);
@@ -3087,6 +3151,73 @@ static uint32_t i_closescreen(qrx_mos_t *m)
     return 1;
 }
 
+/* Double buffering (minigl/Wazp3D, games): AllocScreenBuffer(sc A0, bm A1, flags D0) gives a guest
+ * struct ScreenBuffer (sb_BitMap at 0, sb_DBufInfo at 4) for a native one; its bitmap is a token
+ * of the native bitmap, its DBufInfo (dbi_SafeMessage at 8, dbi_DispMessage at 40) guest memory:
+ * ChangeScreenBuffer shows the native buffer and hands both messages back to the ports the
+ * program put in them, at once (the native change has happened by then). */
+static uint32_t i_allocscreenbuffer(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    struct BitMap *bm = QRX_A(1) ? host_bm(m, QRX_A(1)) : NULL;
+    struct ScreenBuffer *sb;
+    uint32_t g, dbi, gbm;
+    gobj_t *o;
+    if (!s)
+        return 0;
+    sb = AllocScreenBuffer(s, bm, (ULONG)QRX_D(0));
+    if (!sb)
+        return 0;
+    g = qrx_mos_alloc(m, 8, MEMF_CLEAR);
+    dbi = qrx_mos_alloc(m, 128, MEMF_CLEAR);
+    gbm = QRX_A(1) ? QRX_A(1) : token(m, K_BM, sb->sb_BitMap, 40);
+    if (!g || !dbi || !gbm || !(o = add_obj(m, K_SB, g, sb))) {
+        FreeScreenBuffer(s, sb);
+        if (g) qrx_mos_dealloc(m, g);
+        if (dbi) qrx_mos_dealloc(m, dbi);
+        return 0;
+    }
+    if (!QRX_A(1))
+        sync_bm(m, gbm, sb->sb_BitMap);
+    o->a = QRX_A(0);
+    o->b = dbi;
+    WR32(g, gbm);
+    WR32(g + 4, dbi);
+    return g;
+}
+
+static uint32_t i_freescreenbuffer(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    gobj_t *o = find_guest(m, K_SB, QRX_A(1));
+    if (!s || !o)
+        return 0;
+    FreeScreenBuffer(s, (struct ScreenBuffer *)o->host);
+    if (o->b)
+        qrx_mos_dealloc(m, o->b);
+    drop_obj(o);
+    qrx_mos_dealloc(m, QRX_A(1));
+    return 0;
+}
+
+static uint32_t i_changescreenbuffer(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    gobj_t *o = find_guest(m, K_SB, QRX_A(1));
+    ULONG ok;
+    uint32_t dbi, k;
+    if (!s || !o)
+        return 0;
+    ok = ChangeScreenBuffer(s, (struct ScreenBuffer *)o->host);
+    dbi = o->b;
+    for (k = 8; ok && dbi && k <= 40; k += 32) {
+        uint32_t port = RD32(dbi + k + 14);           /* mn_ReplyPort */
+        if (port && qrx_mos_valid(m, port, 34))
+            qrx_mos_put_msg(m, port, dbi + k);
+    }
+    return (uint32_t)ok;
+}
+
 static uint32_t i_screentofront(qrx_mos_t *m)
 {
     struct Screen *s = host_scr(m, QRX_A(0));
@@ -3197,15 +3328,33 @@ static uint32_t g_getvpmodeid(qrx_mos_t *m)
 #include <graphics/modeid.h>
 static uint32_t g_nextdisplayinfo(qrx_mos_t *m)
 {
+    if (!libs_ok(m))     /* (GfxBase: these come before any window, Aveterna's first) */
+        return INVALID_ID;
     return (uint32_t)NextDisplayInfo((ULONG)QRX_D(0));
 }
 static uint32_t g_finddisplayinfo(qrx_mos_t *m)
 {
+    if (!libs_ok(m))
+        return 0;
     return FindDisplayInfo((ULONG)QRX_D(0)) ? QRX_D(0) : 0;
 }
 static uint32_t g_modenotavailable(qrx_mos_t *m)
 {
-    return (uint32_t)ModeNotAvailable((ULONG)QRX_D(0));
+    if (!libs_ok(m))
+        return 1;   /* DI_AVAIL_NOCHIPS: nothing to show it on */
+    ULONG id = (ULONG)QRX_D(0), r = ModeNotAvailable(id);
+    if (r && id != INVALID_ID) {
+        /* the mode of the default public screen is there, whatever the database says: AROS answers
+         * 2 (no monitor) for the QRX desktop's own 0x50001000, and Aveterna took the Workbench for
+         * one without a graphics card */
+        struct Screen *s = LockPubScreen(NULL);
+        if (s) {
+            if (GetVPModeID(&s->ViewPort) == id)
+                r = 0;
+            UnlockPubScreen(NULL, s);
+        }
+    }
+    return (uint32_t)r;
 }
 static void dih(qrx_mos_t *m, uint32_t g, uint32_t tag, uint32_t id, uint32_t len)
 {
@@ -3222,7 +3371,7 @@ static void rect(qrx_mos_t *m, uint32_t g, const struct Rectangle *r)
 static uint32_t g_getdisplayinfodata(qrx_mos_t *m)
 {
     uint32_t buf = QRX_A(1), size = QRX_D(0), tag = QRX_D(1), id = QRX_A(0) ? QRX_A(0) : QRX_D(2), n;
-    DisplayInfoHandle h = FindDisplayInfo(id);
+    DisplayInfoHandle h = libs_ok(m) ? FindDisplayInfo(id) : NULL;
     if (!h || !buf || !size || !qrx_mos_valid(m, buf, size))
         return 0;
     memset(m->mem + buf, 0, size);
@@ -3560,13 +3709,22 @@ static uint32_t c_readrgbpixel(qrx_mos_t *m)
 static uint32_t c_getcybermapattr(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_BM, QRX_A(0));
-    if (!o || !CyberGfxBase)
+    if (!o || !CyberGfxBase) {
+        if (m->trace)
+            qrx_mos_log(m, "GetCyberMapAttr(%08x, %08x): %s", QRX_A(0), QRX_D(0),
+                        o ? "no cybergraphics.library" : "not a bitmap of the guest's");
         return 0;
+    }
     if (gui(m))
         gui(m)->queried = 1;
     if (QRX_D(0) == CYBRMATTR_DISPADR)
         return 0; /* no direct access to host frame buffers */
-    return (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
+    {
+        uint32_t v = (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
+        if (m->trace)
+            qrx_mos_log(m, "GetCyberMapAttr(%08x, %08x) -> %u", QRX_A(0), QRX_D(0), v);
+        return v;
+    }
 }
 
 /* BestCModeIDTagList(A0 tags): the native display database's best RTG mode for CYBRBIDTG_Depth,
@@ -4043,6 +4201,11 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_setrast i_nop
 #define g_writepixel i_nop
 #define g_readpixel i_nop
+#define g_readpixelarray8 i_nop
+#define g_blttemplate i_nop
+#define g_readpixelline8 i_nop
+#define g_writepixelarray8 i_nop
+#define g_writepixelline8 i_nop
 #define g_drawellipse i_nop
 #define g_polydraw i_nop
 #define g_scrollraster i_nop
@@ -4090,6 +4253,9 @@ static uint32_t c_iscybermodeid(qrx_mos_t *m) { return (QRX_D(0) & 0xF0000000u) 
 #define i_openscreen i_fail
 #define i_openscreentaglist i_fail
 #define i_closescreen i_nop
+#define i_allocscreenbuffer i_fail
+#define i_freescreenbuffer i_nop
+#define i_changescreenbuffer i_nop
 #define i_screentofront i_nop
 #define i_screentoback i_nop
 #define i_pubscreenstatus i_nop
@@ -4370,6 +4536,9 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -348, "AutoRequest", i_autorequest, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", i_openscreentaglist, 0 },
+    { -768, "AllocScreenBuffer", i_allocscreenbuffer, 0 },
+    { -774, "FreeScreenBuffer", i_freescreenbuffer, 0 },
+    { -780, "ChangeScreenBuffer", i_changescreenbuffer, 0 },
     { -636, "NewObjectA", qrx_mos_boopsi_newobject, 0 },
     { -642, "DisposeObject", qrx_mos_boopsi_dispose, 0 },
     { -648, "SetAttrsA", qrx_mos_boopsi_setattrs, 0 },
@@ -4404,13 +4573,19 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -246, "Draw", g_draw, 0 },
     { -270, "WaitTOF", g_waittof, 0 },
     { -306, "RectFill", g_rectfill, 0 },
+    { -36, "BltTemplate", g_blttemplate, 0 },
     { -318, "ReadPixel", g_readpixel, 0 },
+    { -768, "ReadPixelLine8", g_readpixelline8, 0 },
+    { -774, "WritePixelLine8", g_writepixelline8, 0 },
+    { -780, "ReadPixelArray8", g_readpixelarray8, 0 },
+    { -786, "WritePixelArray8", g_writepixelarray8, 0 },
     { -324, "WritePixel", g_writepixel, 0 },
     { -336, "PolyDraw", g_polydraw, 0 },
     { -342, "SetAPen", g_setapen, 0 },
     { -348, "SetBPen", g_setbpen, 0 },
     { -354, "SetDrMd", g_setdrmd, 0 },
     { -396, "ScrollRaster", g_scrollraster, 0 },
+    { -402, "WaitBOVP", g_nop, 0 },      /* the beam: the bridge has no raster to wait for */
     /* the guest's layers are drawn through the bridge one call at a time: nothing to lock */
     { -432, "LockLayerRom", g_nop, 0 },
     { -438, "UnlockLayerRom", g_nop, 0 },
