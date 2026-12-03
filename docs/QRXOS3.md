@@ -277,6 +277,32 @@ total   4270948688      23936400    4294885088    2147475232
 The 68k program's own space stays 32-bit (QRXOS3 `--mem`, default 96 MB); the system around it has
 all the RAM.
 
+## Planar screens, screen buffers, interrupts (2026-12-03)
+
+- **Planar screens.** A 68k program that opens a screen of depth 8 or less gets the guest
+  `Screen` with an interleaved-free planar `BitMap` in its own memory (BytesPerRow, Rows, Depth,
+  Planes as the program expects). Its size is the one asked for (`SA_Width`/`SA_Height` or the
+  NewScreen's), also when smaller than the display. After each `WaitTOF` and every chipset tick the
+  planes are compared with the last picture; if they changed they are converted through the
+  screen's palette (`GetRGB32`) and scaled to the window like a SAGA picture.
+  `QRX_OS3_NOPLANAR=1` turns it off, `QRX_PLANARDEBUG=1` logs each presented frame.
+- **Screen buffers.** `AllocScreenBuffer`/`ChangeScreenBuffer`/`FreeScreenBuffer` on such a screen
+  give planar bitmaps; changing shows the new one and replies the `DBufInfo`'s safe and display
+  messages. `GetBitMapAttr` reads planar bitmaps' own fields.
+- **graphics/intuition additions.** `InitTmpRas`, `Flood`, `OwnBlitter`/`DisownBlitter`,
+  `ViewPortAddress`, `SetPointer`/`ClearPointer`; GfxBase reports AGA chips and a PAL display.
+- **exec.** `InitStruct`, `MakeFunctions` (absolute or word-offset tables) and `AddLibrary` (the
+  library is found by later `OpenLibrary` calls by its name); `input.device`, `keyboard.device` and
+  `gameport.device` stand in exec's DeviceList (programs that walk the list find them).
+- **Hunks.** A CODE/DATA/BSS hunk that follows a filled hunk without `HUNK_END` starts the next
+  hunk (some linkers write files so).
+- **Audio interrupts.** `SetIntVector` for AUD0-3 is kept; after each VBlank a channel's handler
+  runs only while its request bit is still up in INTREQR ($DFF01E): a handler that serves two
+  channels clears the other's request and so it does not run twice (OpenLara's double buffer).
+- **`--start-at <s>`** (host tool `qrx-os3`) waits until the board's uptime reaches s seconds
+  before loading the program, so that several runs start in a fixed order; with `--seconds s`,
+  `--hold` lets a program that ends earlier still take the s seconds.
+
 ## Build and run
 
 ```sh
