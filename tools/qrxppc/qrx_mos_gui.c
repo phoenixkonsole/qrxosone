@@ -2266,6 +2266,65 @@ static uint32_t g_readpixel(qrx_mos_t *m)
     return (uint32_t)ReadPixel(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
 }
 
+/* ReadPixelArray8(A0 rp, D0 xstart, D1 ystart, D2 xstop, D3 ystop, A1 array, A2 temprp) and
+ * ReadPixelLine8(A0 rp, D0 x, D1 y, D2 width, A2 array, A1 temprp): pen numbers, one byte each, rows of
+ * the width rounded up to 16 (the autodocs); WritePixelArray8/WritePixelLine8 the other way. Pixel by
+ * pixel on the host RastPort (the temporary RastPort is not needed for that). Aveterna reads its
+ * pictures with them. */
+static uint32_t pixel8(qrx_mos_t *m, int write, int line)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));   /* (A0 here, not A1) */
+    int32_t x0 = (int16_t)QRX_D(0), y0 = (int16_t)QRX_D(1), x1, y1, x, y;
+    uint32_t arr = line ? QRX_A(2) : QRX_A(1), mod, n = 0;
+    UBYTE pen;
+    if (!rp)
+        return 0;
+    pen = GetAPen(rp);
+    if (line) {
+        x1 = x0 + (int32_t)(QRX_D(2) & 0xFFFFu) - 1;
+        y1 = y0;
+    } else {
+        x1 = (int16_t)QRX_D(2);
+        y1 = (int16_t)QRX_D(3);
+    }
+    if (!arr || x1 < x0 || y1 < y0)
+        return 0;
+    mod = line ? (uint32_t)(x1 - x0 + 1) : ((uint32_t)(x1 - x0 + 1) + 15u) & ~15u;
+    if (!qrx_mos_valid(m, arr, mod * (uint32_t)(y1 - y0 + 1)))
+        return 0;
+    for (y = y0; y <= y1; y++)
+        for (x = x0; x <= x1; x++) {
+            uint32_t a = arr + (uint32_t)(y - y0) * mod + (uint32_t)(x - x0);
+            if (write) {
+                SetAPen(rp, qrx_mos_rd8(m, a));
+                WritePixel(rp, (WORD)x, (WORD)y);
+            } else {
+                LONG c = ReadPixel(rp, (WORD)x, (WORD)y);
+                qrx_mos_wr8(m, a, (uint8_t)(c < 0 ? 0 : c));
+            }
+            n++;
+        }
+    if (write)
+        SetAPen(rp, pen);
+    return n;
+}
+/* BltTemplate(A0 source, D0 srcX, D1 srcMod, A1 destRP, D2 destX, D3 destY, D4 sizeX, D5 sizeY): the
+ * one-bit template lies in guest memory, which the host addresses directly (Aveterna's text) */
+static uint32_t g_blttemplate(qrx_mos_t *m)
+{
+    RP_OR_RET(rp);
+    uint32_t src = QRX_A(0), mod = QRX_D(1) & 0xFFFFu, h = QRX_D(5) & 0xFFFFu;
+    if (!src || !qrx_mos_valid(m, src, mod * (h ? h : 1u)))
+        return 0;
+    BltTemplate((PLANEPTR)(m->mem + src), (WORD)QRX_D(0), (WORD)mod, rp, (WORD)QRX_D(2), (WORD)QRX_D(3),
+                (WORD)QRX_D(4), (WORD)h);
+    return 0;
+}
+static uint32_t g_readpixelarray8(qrx_mos_t *m) { return pixel8(m, 0, 0); }
+static uint32_t g_readpixelline8(qrx_mos_t *m) { return pixel8(m, 0, 1); }
+static uint32_t g_writepixelarray8(qrx_mos_t *m) { return pixel8(m, 1, 0); }
+static uint32_t g_writepixelline8(qrx_mos_t *m) { return pixel8(m, 1, 1); }
+
 static uint32_t g_drawellipse(qrx_mos_t *m)
 {
     RP_OR_RET(rp);
@@ -3269,15 +3328,33 @@ static uint32_t g_getvpmodeid(qrx_mos_t *m)
 #include <graphics/modeid.h>
 static uint32_t g_nextdisplayinfo(qrx_mos_t *m)
 {
+    if (!libs_ok(m))     /* (GfxBase: these come before any window, Aveterna's first) */
+        return INVALID_ID;
     return (uint32_t)NextDisplayInfo((ULONG)QRX_D(0));
 }
 static uint32_t g_finddisplayinfo(qrx_mos_t *m)
 {
+    if (!libs_ok(m))
+        return 0;
     return FindDisplayInfo((ULONG)QRX_D(0)) ? QRX_D(0) : 0;
 }
 static uint32_t g_modenotavailable(qrx_mos_t *m)
 {
-    return (uint32_t)ModeNotAvailable((ULONG)QRX_D(0));
+    if (!libs_ok(m))
+        return 1;   /* DI_AVAIL_NOCHIPS: nothing to show it on */
+    ULONG id = (ULONG)QRX_D(0), r = ModeNotAvailable(id);
+    if (r && id != INVALID_ID) {
+        /* the mode of the default public screen is there, whatever the database says: AROS answers
+         * 2 (no monitor) for the QRX desktop's own 0x50001000, and Aveterna took the Workbench for
+         * one without a graphics card */
+        struct Screen *s = LockPubScreen(NULL);
+        if (s) {
+            if (GetVPModeID(&s->ViewPort) == id)
+                r = 0;
+            UnlockPubScreen(NULL, s);
+        }
+    }
+    return (uint32_t)r;
 }
 static void dih(qrx_mos_t *m, uint32_t g, uint32_t tag, uint32_t id, uint32_t len)
 {
@@ -3294,7 +3371,7 @@ static void rect(qrx_mos_t *m, uint32_t g, const struct Rectangle *r)
 static uint32_t g_getdisplayinfodata(qrx_mos_t *m)
 {
     uint32_t buf = QRX_A(1), size = QRX_D(0), tag = QRX_D(1), id = QRX_A(0) ? QRX_A(0) : QRX_D(2), n;
-    DisplayInfoHandle h = FindDisplayInfo(id);
+    DisplayInfoHandle h = libs_ok(m) ? FindDisplayInfo(id) : NULL;
     if (!h || !buf || !size || !qrx_mos_valid(m, buf, size))
         return 0;
     memset(m->mem + buf, 0, size);
@@ -3632,13 +3709,22 @@ static uint32_t c_readrgbpixel(qrx_mos_t *m)
 static uint32_t c_getcybermapattr(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_BM, QRX_A(0));
-    if (!o || !CyberGfxBase)
+    if (!o || !CyberGfxBase) {
+        if (m->trace)
+            qrx_mos_log(m, "GetCyberMapAttr(%08x, %08x): %s", QRX_A(0), QRX_D(0),
+                        o ? "no cybergraphics.library" : "not a bitmap of the guest's");
         return 0;
+    }
     if (gui(m))
         gui(m)->queried = 1;
     if (QRX_D(0) == CYBRMATTR_DISPADR)
         return 0; /* no direct access to host frame buffers */
-    return (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
+    {
+        uint32_t v = (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
+        if (m->trace)
+            qrx_mos_log(m, "GetCyberMapAttr(%08x, %08x) -> %u", QRX_A(0), QRX_D(0), v);
+        return v;
+    }
 }
 
 /* BestCModeIDTagList(A0 tags): the native display database's best RTG mode for CYBRBIDTG_Depth,
@@ -4115,6 +4201,11 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_setrast i_nop
 #define g_writepixel i_nop
 #define g_readpixel i_nop
+#define g_readpixelarray8 i_nop
+#define g_blttemplate i_nop
+#define g_readpixelline8 i_nop
+#define g_writepixelarray8 i_nop
+#define g_writepixelline8 i_nop
 #define g_drawellipse i_nop
 #define g_polydraw i_nop
 #define g_scrollraster i_nop
@@ -4482,7 +4573,12 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -246, "Draw", g_draw, 0 },
     { -270, "WaitTOF", g_waittof, 0 },
     { -306, "RectFill", g_rectfill, 0 },
+    { -36, "BltTemplate", g_blttemplate, 0 },
     { -318, "ReadPixel", g_readpixel, 0 },
+    { -768, "ReadPixelLine8", g_readpixelline8, 0 },
+    { -774, "WritePixelLine8", g_writepixelline8, 0 },
+    { -780, "ReadPixelArray8", g_readpixelarray8, 0 },
+    { -786, "WritePixelArray8", g_writepixelarray8, 0 },
     { -324, "WritePixel", g_writepixel, 0 },
     { -336, "PolyDraw", g_polydraw, 0 },
     { -342, "SetAPen", g_setapen, 0 },

@@ -115,11 +115,49 @@ def hfsplus(raw, path, root, depth):
             consider(os.path.join(dp, f), root, depth + 1)
     return True
 
+def macbinary(path, head):
+    """Split a MacBinary I/II/III file unar did not take: data, .rsrc, .finf next to it."""
+    if len(head) < 128 or head[0] != 0 or not 1 <= head[1] <= 63 or head[74] != 0 or head[82] != 0:
+        return None
+    dl, rl = struct.unpack(">II", head[83:91])
+    size = os.path.getsize(path)
+    need = 128 + (dl + 127) // 128 * 128 + rl
+    if need > size + 128 or need < size - 256:
+        return None
+    b = open(path, "rb").read()
+    name = head[2:2 + head[1]].decode("mac_roman").replace("/", ":")
+    out = os.path.join(os.path.dirname(path), os.path.basename(path) + ".mb")
+    os.makedirs(out, exist_ok=True)
+    p = os.path.join(out, name)
+    open(p, "wb").write(b[128:128 + dl])
+    r0 = 128 + (dl + 127) // 128 * 128
+    if rl:
+        open(p + ".rsrc", "wb").write(b[r0:r0 + rl])
+    open(p + ".finf", "wb").write(head[65:73])
+    return p
+
 def consider(path, root, depth):
     if depth > 6 or not os.path.isfile(path): return
     low = path.lower()
     if low.endswith((".rsrc", ".finf")): return
     head = open(path, "rb").read(512)
+    if head[:16] == b"StuffIt (c)1997-":
+        d = path + ".d"
+        run(["unar", "-q", "-k", "visible", "-f", "-o", d, path])
+        if os.path.isdir(d) and any(os.scandir(d)):
+            for dp, dn, fn in os.walk(d):
+                for f in fn:
+                    if f.endswith(".rsrc") and not os.path.exists(os.path.join(dp, f[:-5])):
+                        open(os.path.join(dp, f[:-5]), "wb").close()
+            for dp, dn, fn in os.walk(d):
+                for f in sorted(fn):
+                    consider(os.path.join(dp, f), root, depth + 1)
+            return
+    if not os.path.exists(path + ".finf") and low.endswith((".bin", ".macbin")):
+        mb = macbinary(path, head)
+        if mb:
+            consider(mb, root, depth + 1)
+            return
     is_arch = low.endswith(ARCH) or head[:4] in (b"SIT!", b"StuF", b"PK\x03\x04") or b"(This file must be converted with BinHex" in head
     rsrc = path + ".rsrc"
     if os.path.exists(rsrc) and open(rsrc, "rb").read(4) in (b"\x00\x05\x16\x07",):

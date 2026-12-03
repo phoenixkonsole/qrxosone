@@ -438,6 +438,18 @@ void qrx_register_ppc_libs()
         return ret(cpu, 0);
     });
 
+    /* ---------------------------------------------------------------- NumVersion results
+     * Executor declares NumVersion as a LONGINT and returns it in r3; on PowerPC it is a struct,
+     * so the caller passes a pointer to it in r3 (Bugdom, Nanosaur: "requires Sound Manager 3.1"). */
+    lib("InterfaceLib", "SndSoundManagerVersion", [](PowerCore &cpu) {
+        if(uint8_t *p = G(cpu.r[3])) put32(p, 0x03308000);    /* 3.3.0 final */
+        return ret(cpu, cpu.r[3]);
+    });
+    lib("SoundLib", "SndSoundManagerVersion", [](PowerCore &cpu) {
+        if(uint8_t *p = G(cpu.r[3])) put32(p, 0x03308000);
+        return ret(cpu, cpu.r[3]);
+    });
+
     /* ---------------------------------------------------------------- FPDebugLib (Metrowerks profiler) */
     lib("FPDebugLib", "RegisterCodeRange", [](PowerCore &cpu) { return ret(cpu, 0); });
     lib("FPDebugLib", "LogFile_SetLogName", [](PowerCore &cpu) { return ret(cpu, 0); });
