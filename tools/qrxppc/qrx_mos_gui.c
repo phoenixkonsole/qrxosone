@@ -127,6 +127,14 @@ typedef struct {
     uint32_t req_w, req_h, req_d;   /* the size and depth the program asked for its last screen (SAGA) */
     uint32_t best_id, best_w, best_h, best_d;   /* the last BestCModeIDTagList: what was asked, what came */
     int queried;           /* the program asked cybergraphics for a mode's or bitmap's real format */
+    /* QRXOS3's planar screens (see planar_open): the guest's own bitplanes of a screen, shown
+     * on the host screen whenever the program changed them */
+    struct planar {
+        uint32_t scr, gbm, shown;   /* the guest Screen, its BitMap, the BitMap shown now */
+        uint16_t bpr, rows, w, h;
+        uint8_t depth;
+        uint8_t *snap;              /* the planes as last shown */
+    } planar[4];
 } gui_t;
 
 #if QRX_MOS_HAVE_GUI
@@ -2525,6 +2533,7 @@ static uint32_t g_setfont(qrx_mos_t *m)
 
 static uint32_t g_waittof(qrx_mos_t *m)
 {
+    qrx_mos_gui_planar(m);
     /* with other tasks: they run until the next frame (a task in a loop of WaitTOF, SDL's
      * thread, uses few instructions and would keep its time slice, while the host WaitTOF
      * holds every task of the program) */
@@ -2639,9 +2648,20 @@ static uint32_t g_writechunkypixels(qrx_mos_t *m)
     return 0;
 }
 
+static struct planar *planar_of_bm(qrx_mos_t *m, uint32_t gbm);
 static uint32_t g_getbitmapattr(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_BM, QRX_A(0));
+    if (planar_of_bm(m, QRX_A(0))) {           /* a planar screen's BitMap: its guest fields */
+        uint32_t b = QRX_A(0);
+        switch (QRX_D(1)) {
+        case 0: return RD16(b + 2);               /* BMA_HEIGHT */
+        case 4: return qrx_mos_rd8(m, b + 5);     /* BMA_DEPTH */
+        case 8: return RD16(b) * 8u;              /* BMA_WIDTH */
+        case 12: return qrx_mos_rd8(m, b + 4);    /* BMA_FLAGS */
+        default: return 0;
+        }
+    }
     if (!o)
         return 0;
     return (uint32_t)GetBitMapAttr((struct BitMap *)o->host, QRX_D(1));
@@ -2656,6 +2676,267 @@ uint32_t qrx_mos_gui_font(qrx_mos_t *m, void *tf)
 {
     return libs_ok(m) ? font_mirror(m, (struct TextFont *)tf) : 0;
 }
+
+
+/* an ARGB picture of w x h on a screen: scaled to fill it with its aspect kept (nearest pixel),
+ * centred, black around it (as a Vampire's monitor shows SAGA's picture) */
+static void scale_present(struct Screen *scr, const uint8_t *buf, uint32_t w, uint32_t h)
+{
+    uint32_t x, y;
+    {
+        /* a Vampire's monitor shows SAGA's picture filling the screen: scaled to the program's
+         * screen with its aspect kept (nearest pixel), centred, black around it */
+        static uint8_t *big;
+        static size_t bigsz;
+        static uint32_t *xmap;
+        static uint32_t xmap_n;
+        uint32_t sw = (uint32_t)scr->Width, sh = (uint32_t)scr->Height, dw, dh, ox, oy;
+        if (!sw || !sh)
+            return;
+        if ((uint64_t)sw * h <= (uint64_t)sh * w) {      /* width-bound */
+            dw = sw;
+            dh = (uint32_t)((uint64_t)h * sw / w);
+        } else {
+            dh = sh;
+            dw = (uint32_t)((uint64_t)w * sh / h);
+        }
+        if (!dw || !dh)
+            return;
+        ox = (sw - dw) / 2;
+        oy = (sh - dh) / 2;
+        if (dw == w && dh == h && !ox && !oy) {
+            WritePixelArray(buf, 0, 0, (UWORD)(w * 4), &scr->RastPort, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+        } else {
+            if (bigsz < (size_t)sw * sh * 4) {
+                free(big);
+                bigsz = (size_t)sw * sh * 4;
+                big = (uint8_t *)calloc(1, bigsz);
+                if (!big) { bigsz = 0; return; }
+            }
+            if (xmap_n < dw) {
+                free(xmap);
+                xmap = (uint32_t *)malloc(dw * sizeof(*xmap));
+                xmap_n = xmap ? dw : 0;
+                if (!xmap) return;
+            }
+            for (x = 0; x < dw; x++)
+                xmap[x] = (uint32_t)((uint64_t)x * w / dw);
+            memset(big, 0, (size_t)sw * sh * 4);         /* the border */
+            for (y = 0; y < dh; y++) {
+                const uint32_t *sp = (const uint32_t *)(buf + (size_t)((uint64_t)y * h / dh) * w * 4);
+                uint32_t *o = (uint32_t *)(big + ((size_t)(oy + y) * sw + ox) * 4);
+                for (x = 0; x < dw; x++)
+                    o[x] = sp[xmap[x]];
+            }
+            WritePixelArray(big, 0, 0, (UWORD)(sw * 4), &scr->RastPort, 0, 0, (UWORD)sw, (UWORD)sh, RECTFMT_ARGB);
+        }
+    }
+}
+
+/* ------------------------------------------------------- planar screens
+ * (QRXOS3) An AmigaOS 3 program that opens a screen of up to 256 colours may write its bitplanes
+ * itself (BitMap.Planes, after checking GetBitMapAttr's BMF_STANDARD; OpenLara's c2p). Such a
+ * screen's BitMap gets planes in guest memory; whenever the shown planes changed (WaitTOF and
+ * the chip clock look 50 times a second) they are blitted onto the host screen. A program that
+ * only draws through graphics.library never touches them and keeps its host screen as it is.
+ * AllocScreenBuffer/ChangeScreenBuffer swap the BitMap shown (double buffering). */
+static struct planar *planar_of(qrx_mos_t *m, uint32_t gscr)
+{
+    gui_t *g = gui(m);
+    unsigned i;
+    for (i = 0; g && i < 4; i++)
+        if (g->planar[i].scr && g->planar[i].scr == gscr)
+            return &g->planar[i];
+    return NULL;
+}
+
+static struct planar *planar_of_bm(qrx_mos_t *m, uint32_t gbm)
+{
+    gui_t *g = gui(m);
+    unsigned i;
+    for (i = 0; g && gbm && i < 4; i++)
+        if (g->planar[i].scr && (g->planar[i].gbm == gbm || g->planar[i].shown == gbm))
+            return &g->planar[i];
+    return NULL;
+}
+
+/* planes for a guest BitMap (40 bytes at gbm) of the planar screen's size; 0 if out of memory */
+static int planar_planes(qrx_mos_t *m, const struct planar *p, uint32_t gbm)
+{
+    uint32_t sz = (uint32_t)p->bpr * p->rows, pl = qrx_mos_alloc(m, sz * p->depth, MEMF_CLEAR), i;
+    if (!pl)
+        return 0;
+    WR16(gbm, p->bpr);
+    WR16(gbm + 2, p->rows);
+    WR8(gbm + 4, 0x0A);                       /* BMF_DISPLAYABLE | BMF_STANDARD */
+    WR8(gbm + 5, p->depth);
+    for (i = 0; i < 8; i++)
+        WR32(gbm + 8 + i * 4, i < p->depth ? pl + i * sz : 0);
+    return 1;
+}
+
+static void planar_open(qrx_mos_t *m, uint32_t gscr, struct Screen *s, unsigned depth)
+{
+    gui_t *g = gui(m);
+    struct planar *p = NULL;
+    unsigned i;
+    if (!g || !m->cpu68 || !depth || depth > 8 || qrx_mos_env_on("QRX_OS3_NOPLANAR"))
+        return;
+    for (i = 0; i < 4 && !p; i++)
+        if (!g->planar[i].scr)
+            p = &g->planar[i];
+    if (!p)
+        return;
+    memset(p, 0, sizeof(*p));
+    /* the size the program asked for (a 320x200 game gets the display's mode, scaled up) */
+    p->w = (uint16_t)(g->req_w && g->req_w < (uint32_t)s->Width ? g->req_w : (uint32_t)s->Width);
+    p->h = (uint16_t)(g->req_h && g->req_h < (uint32_t)s->Height ? g->req_h : (uint32_t)s->Height);
+    WR16(gscr + 12, p->w);                     /* Screen.Width/Height as asked */
+    WR16(gscr + 14, p->h);
+    p->bpr = (uint16_t)(((p->w + 15u) >> 4) * 2u);
+    p->rows = p->h;
+    p->depth = (uint8_t)depth;
+    p->snap = (uint8_t *)calloc((size_t)p->bpr * p->rows, depth);
+    if (!p->snap)
+        return;
+    p->gbm = gscr + 184;
+    if (!planar_planes(m, p, p->gbm)) {
+        free(p->snap);
+        p->snap = NULL;
+        return;
+    }
+    p->shown = p->gbm;
+    p->scr = gscr;
+    if (m->trace)
+        qrx_mos_log(m, "planar screen %ux%u, %u planes at 0x%08x", p->w, p->h, depth, RD32(p->gbm + 8));
+}
+
+static void planar_close(qrx_mos_t *m, uint32_t gscr)
+{
+    struct planar *p = planar_of(m, gscr);
+    if (p) {
+        free(p->snap);
+        memset(p, 0, sizeof(*p));
+    }
+}
+
+static void planar_show(qrx_mos_t *m, struct planar *p, int force)
+{
+    gobj_t *o = find_guest(m, K_SCR, p->scr);
+    struct Screen *s = o ? (struct Screen *)o->host : NULL;
+    uint32_t sz = (uint32_t)p->bpr * p->rows, i, changed = 0, a;
+    if (!s)
+        return;
+    for (i = 0; i < p->depth; i++) {
+        a = RD32(p->shown + 8 + i * 4);
+        if (!a || !qrx_mos_valid(m, a, sz))
+            return;
+        if (force || memcmp(p->snap + (size_t)i * sz, G(a), sz)) {
+            memcpy(p->snap + (size_t)i * sz, G(a), sz);
+            changed = 1;
+        }
+    }
+    if (!changed)
+        return;
+    {   /* planes to ARGB through the screen's palette, then scaled onto it */
+        static uint8_t *buf;
+        static size_t bufsz;
+        ULONG pal[256 * 3];
+        uint32_t argb[256], x, y, n = 1u << p->depth;
+        const uint8_t *pl[8];
+        if (bufsz < (size_t)p->w * p->h * 4) {
+            free(buf);
+            bufsz = (size_t)p->w * p->h * 4;
+            buf = (uint8_t *)malloc(bufsz);
+            if (!buf) { bufsz = 0; return; }
+        }
+        GetRGB32(s->ViewPort.ColorMap, 0, n, pal);
+        for (i = 0; i < n; i++)
+            argb[i] = 0xFF000000u | (pal[i * 3] >> 24) << 16 | (pal[i * 3 + 1] >> 24) << 8 | pal[i * 3 + 2] >> 24;
+        for (i = 0; i < p->depth; i++)
+            pl[i] = p->snap + (size_t)i * sz;
+        if (qrx_mos_env_on("QRX_PLANARDEBUG")) {
+            static uint32_t said;
+            uint32_t nz = 0, k;
+            for (k = 0; k < sz * p->depth; k++)
+                nz += p->snap[k] != 0;
+            if (said++ < 12)
+                qrx_mos_log(m, "planar: %ux%ux%u shown %08x, %u bytes set, colours %08x %08x %08x %08x",
+                            p->w, p->h, p->depth, p->shown, nz, argb[1], argb[2], argb[7], argb[15]);
+        }
+        for (y = 0; y < p->h; y++) {
+            uint8_t *d = buf + (size_t)y * p->w * 4;
+            uint32_t row = y * p->bpr;
+            for (x = 0; x < p->w; x++, d += 4) {
+                uint32_t byte = row + (x >> 3), bit = 7u - (x & 7u), c = 0, v;
+                for (i = 0; i < p->depth; i++)
+                    c |= (uint32_t)(pl[i][byte] >> bit & 1u) << i;
+                v = argb[c];
+                d[0] = 0xFF; d[1] = (uint8_t)(v >> 16); d[2] = (uint8_t)(v >> 8); d[3] = (uint8_t)v;
+            }
+        }
+        scale_present(s, buf, p->w, p->h);
+    }
+}
+
+void qrx_mos_gui_planar(qrx_mos_t *m)
+{
+    gui_t *g = (gui_t *)m->gui;
+    unsigned i;
+    for (i = 0; g && i < 4; i++)
+        if (g->planar[i].scr)
+            planar_show(m, &g->planar[i], 0);
+}
+
+/* AllocScreenBuffer(A0 screen, A1 bitmap, D0 flags): a struct ScreenBuffer (sb_BitMap, then
+ * sb_DBufInfo) for a planar screen; SB_SCREEN_BITMAP (1) the screen's own, else A1 or a BitMap
+ * of planes of its own (SB_COPY_BITMAP 2: the screen's picture copied) */
+static uint32_t planar_allocsb(qrx_mos_t *m)
+{
+    struct planar *p = planar_of(m, QRX_A(0));
+    uint32_t flags = QRX_D(0), sb, bm;
+    if (!p)
+        return 0;
+    sb = qrx_mos_alloc(m, 8 + 88 + 40, MEMF_CLEAR);
+    if (!sb)
+        return 0;
+    if (flags & 1u)
+        bm = p->gbm;
+    else if (QRX_A(1))
+        bm = QRX_A(1);
+    else {
+        bm = sb + 96;
+        if (!planar_planes(m, p, bm))
+            return 0;
+        if (flags & 2u) {
+            uint32_t i, sz = (uint32_t)p->bpr * p->rows;
+            for (i = 0; i < p->depth; i++)
+                memcpy(G(RD32(bm + 8 + i * 4)), G(RD32(p->gbm + 8 + i * 4)), sz);
+        }
+    }
+    WR32(sb, bm);
+    WR32(sb + 4, sb + 8);                      /* its DBufInfo */
+    return sb;
+}
+
+/* ChangeScreenBuffer(A0 screen, A1 screenbuffer): that BitMap shown from now on; the DBufInfo's
+ * SafeMessage (8) and DispMessage (40) go to their reply ports at once (no beam to wait for) */
+static uint32_t planar_changesb(qrx_mos_t *m)
+{
+    struct planar *p = planar_of(m, QRX_A(0));
+    uint32_t sb = QRX_A(1), dbi, k;
+    if (!p || !sb || !qrx_mos_valid(m, sb, 8))
+        return 0;
+    p->shown = RD32(sb);
+    planar_show(m, p, 1);
+    dbi = RD32(sb + 4);
+    if (dbi && qrx_mos_valid(m, dbi, 60))
+        for (k = 8; k <= 40; k += 32)
+            if (RD32(dbi + k + 14))
+                qrx_mos_put_msg(m, RD32(dbi + k + 14), dbi + k);
+    return 1;
+}
+
 
 /* The Apollo SAGA chunky display (QRXOS3, Vampire programs): a program that writes a frame
  * buffer's address to SAGA's $DFF1EC sees it on its own screen. The pixels go to the screen the
@@ -2780,54 +3061,7 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
                     src += modulo;
             }
     }
-    {
-        /* a Vampire's monitor shows SAGA's picture filling the screen: scaled to the program's
-         * screen with its aspect kept (nearest pixel), centred, black around it */
-        static uint8_t *big;
-        static size_t bigsz;
-        static uint32_t *xmap;
-        static uint32_t xmap_n;
-        uint32_t sw = (uint32_t)scr->Width, sh = (uint32_t)scr->Height, dw, dh, ox, oy;
-        if (!sw || !sh)
-            return;
-        if ((uint64_t)sw * h <= (uint64_t)sh * w) {      /* width-bound */
-            dw = sw;
-            dh = (uint32_t)((uint64_t)h * sw / w);
-        } else {
-            dh = sh;
-            dw = (uint32_t)((uint64_t)w * sh / h);
-        }
-        if (!dw || !dh)
-            return;
-        ox = (sw - dw) / 2;
-        oy = (sh - dh) / 2;
-        if (dw == w && dh == h && !ox && !oy) {
-            WritePixelArray(buf, 0, 0, (UWORD)(w * 4), &scr->RastPort, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
-        } else {
-            if (bigsz < (size_t)sw * sh * 4) {
-                free(big);
-                bigsz = (size_t)sw * sh * 4;
-                big = (uint8_t *)calloc(1, bigsz);
-                if (!big) { bigsz = 0; return; }
-            }
-            if (xmap_n < dw) {
-                free(xmap);
-                xmap = (uint32_t *)malloc(dw * sizeof(*xmap));
-                xmap_n = xmap ? dw : 0;
-                if (!xmap) return;
-            }
-            for (x = 0; x < dw; x++)
-                xmap[x] = (uint32_t)((uint64_t)x * w / dw);
-            memset(big, 0, (size_t)sw * sh * 4);         /* the border */
-            for (y = 0; y < dh; y++) {
-                const uint32_t *sp = (const uint32_t *)(buf + (size_t)((uint64_t)y * h / dh) * w * 4);
-                uint32_t *o = (uint32_t *)(big + ((size_t)(oy + y) * sw + ox) * 4);
-                for (x = 0; x < dw; x++)
-                    o[x] = sp[xmap[x]];
-            }
-            WritePixelArray(big, 0, 0, (UWORD)(sw * 4), &scr->RastPort, 0, 0, (UWORD)sw, (UWORD)sh, RECTFMT_ARGB);
-        }
-    }
+    scale_present(scr, buf, w, h);
     {   /* a Vampire shows SAGA's picture whatever screen is in front: bring the program's forward once */
         static struct Screen *fronted;
         if (fronted != scr) {
@@ -3109,6 +3343,7 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
     }
     if (m->trace)
         qrx_mos_log(m, "screen %dx%d open: guest 0x%08x", s->Width, s->Height, g);
+    planar_open(m, g, s, gui(m)->req_d);
     return g;
 }
 
@@ -3145,6 +3380,7 @@ static uint32_t i_closescreen(qrx_mos_t *m)
         qrx_mos_log(m, "CloseScreen: windows are still open on the screen");
         return 0;
     }
+    planar_close(m, g);
     forget_screen(m, o);
     drop_obj(o);
     qrx_mos_dealloc(m, g);
@@ -3159,6 +3395,8 @@ static uint32_t i_closescreen(qrx_mos_t *m)
 static uint32_t i_allocscreenbuffer(qrx_mos_t *m)
 {
     struct Screen *s = host_scr(m, QRX_A(0));
+    if (planar_of(m, QRX_A(0)))
+        return planar_allocsb(m);                 /* (QRXOS3: a screen of guest bitplanes) */
     struct BitMap *bm = QRX_A(1) ? host_bm(m, QRX_A(1)) : NULL;
     struct ScreenBuffer *sb;
     uint32_t g, dbi, gbm;
@@ -3191,7 +3429,7 @@ static uint32_t i_freescreenbuffer(qrx_mos_t *m)
     struct Screen *s = host_scr(m, QRX_A(0));
     gobj_t *o = find_guest(m, K_SB, QRX_A(1));
     if (!s || !o)
-        return 0;
+        return 0;                                 /* (a planar screen's: its planes stay) */
     FreeScreenBuffer(s, (struct ScreenBuffer *)o->host);
     if (o->b)
         qrx_mos_dealloc(m, o->b);
@@ -3206,6 +3444,8 @@ static uint32_t i_changescreenbuffer(qrx_mos_t *m)
     gobj_t *o = find_guest(m, K_SB, QRX_A(1));
     ULONG ok;
     uint32_t dbi, k;
+    if (planar_of(m, QRX_A(0)))
+        return planar_changesb(m);
     if (!s || !o)
         return 0;
     ok = ChangeScreenBuffer(s, (struct ScreenBuffer *)o->host);
@@ -4066,6 +4306,7 @@ static uint32_t g_asksoftstyle(qrx_mos_t *m)
 int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
+void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
@@ -4406,6 +4647,16 @@ static uint32_t g_bestmodeida(qrx_mos_t *m)
             UnlockPubScreen(NULL, wb);
         }
     }
+    if (gui(m)) {   /* the size asked for: a screen on this mode is drawn in it (see open_screen) */
+        gui_t *gg = gui(m);
+        uint32_t k;
+        gg->best_id = (uint32_t)id;
+        gg->best_w = gg->best_h = gg->best_d = 0;
+        for (k = 0; k < n; k++) {
+            if (ht[k].ti_Tag == 0x80000004u || ht[k].ti_Tag == 0x80000006u) gg->best_w = (uint32_t)ht[k].ti_Data;
+            else if (ht[k].ti_Tag == 0x80000005u || ht[k].ti_Tag == 0x80000007u) gg->best_h = (uint32_t)ht[k].ti_Data;
+        }                                  /* (the depth: the screen's SA_Depth) */
+    }
     if (m->trace)
         qrx_mos_log(m, "BestModeIDA -> %08lx", (unsigned long)id);
     return (uint32_t)id;
@@ -4494,6 +4745,11 @@ static uint32_t i_viewportaddress(qrx_mos_t *m)
 
 static const qrx_mos_func_t intuition_funcs[] = {
     { -300, "ViewPortAddress", i_viewportaddress, 0 },
+    { -270, "SetPointer", any_nop, 0 },       /* (the host's pointer stays) */
+    { -60, "ClearPointer", any_nop, 0 },
+    { -768, "AllocScreenBuffer", i_allocscreenbuffer, 0 },
+    { -774, "FreeScreenBuffer", i_freescreenbuffer, 0 },
+    { -780, "ChangeScreenBuffer", i_changescreenbuffer, 0 },
     { -66, "CloseScreen", i_closescreen, 0 },
     { -174, "OffGadget", i_offgadget, 0 },
     { -186, "OnGadget", i_ongadget, 0 },
