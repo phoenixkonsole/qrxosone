@@ -196,6 +196,8 @@ void qw_thread_tick(qwin *w)
 }
 static void yield_hook(x86cpu *c) { qw_thread_tick((qwin *)c->user); }
 
+/* input handled while blocked: a waiting message pump must look at its queue again */
+static unsigned g_input_seq;
 /* One step of a blocking wait: run the others, and rest when everybody is waiting. */
 void qw_thread_block(qwin *w, uint32_t max_rest_ms)
 {
@@ -210,7 +212,7 @@ void qw_thread_block(qwin *w, uint32_t max_rest_ms)
         extern void (*qw_com_idle)(qwin *w);
         if (qw_com_idle) qw_com_idle(w);             /* COM calls from another process */
         r = w->be->wait(w, max_rest_ms > 2u ? 2u : max_rest_ms, &ev);
-        if (r > 0) user_input_event(w, &ev);
+        if (r > 0) { user_input_event(w, &ev); g_input_seq++; }
     }
     qw_thread_yield(w);
     g_t[g_cur].waiting = 0;
@@ -232,6 +234,7 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
     extern void (*qw_com_idle)(qwin *w);
     if (qw_com_idle) qw_com_idle(w);                 /* COM calls from another process */
     if (g_live <= 1) return w->be->wait(w, timeout, ev);
+    unsigned seq = g_input_seq;
     end = w->be->now(w) + timeout;
     for (;;) {
         int r = w->be->wait(w, 0, ev);
@@ -239,6 +242,7 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
         if (r) return r;
         now = w->be->now(w);
         if (now >= end || w->exiting) return 0;
+        if (seq != g_input_seq) return 0;            /* a click or key went in meanwhile */
         qw_thread_block(w, (uint32_t)(end - now));
     }
 }

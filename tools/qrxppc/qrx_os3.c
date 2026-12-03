@@ -58,6 +58,7 @@ typedef struct {
     /* AddIntServer(INTB_VERTB): the program's vertical blank servers, run 50 times a second */
     uint32_t vbl[16];
     unsigned nvbl;
+    uint32_t intvec[16];       /* SetIntVector's handlers (the audio ones run: qrx_os3_audio_irq) */
     int in_vbl;
     uint64_t vbl_last;
     uint64_t cia_next[2][2];   /* when the CIA timers (A, B of CIA-A, CIA-B) fire next, in us */
@@ -94,58 +95,26 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
         qrx_mos_wr16(m, 0xDFF3FCu, 0x050Cu);
     o->chip_t0 = now_us();
 }
-/* SetIntVector's audio interrupts AUD0-AUD3 (struct Interrupt) */
-static uint32_t aud_vec[4];
-
 /* one interrupt server (struct Interrupt) as exec calls it: A1 is_Data, A5 is_Code, A6 SysBase */
-static void call_server(qrx_mos_t *m, uint32_t is)
+static void call_server_d1(qrx_mos_t *m, uint32_t is, uint32_t d1)
 {
     os3_t *o = (os3_t *)m->cpu68;
     uint32_t regs[15] = { 0 };
+    regs[1] = d1;
     regs[8] = 0xDFF000u;
     regs[9] = qrx_mos_rd32(m, is + 14u);
     regs[13] = qrx_mos_rd32(m, is + 18u);
     regs[14] = m->sysbase;
+    if (d1 && o->chipset)                   /* INTREQR as the handler reads it: its request set */
+        qrx_mos_wr16(m, 0xDFF01Eu, (uint16_t)(qrx_mos_rd16(m, 0xDFF01Eu) | d1));
     if (regs[13])
         qrx_mos_call_68k(m, regs[13], regs);
     if (o->chipset)
         qrx_os3_audio_regs(m);              /* what the handler did to the audio DMA */
 }
-
-/* Paula's audio interrupt of channel n (qrx_os3_audio.c, when the channel took its next buffer):
- * the handler as exec's interrupt dispatcher calls it, A0 the custom chips, A1 is_Data, A5 is_Code,
- * D1 the request bit, A6 SysBase. Players set the following buffer's pointer and length in it. */
-int qrx_os3_paula_irq(qrx_mos_t *m, unsigned n)
+static void call_server(qrx_mos_t *m, uint32_t is)
 {
-    os3_t *o = (os3_t *)m->cpu68;
-    uint32_t is = n < 4 ? aud_vec[n] : 0, regs[15] = { 0 };
-    if (!is || !qrx_mos_rd32(m, is + 18u))
-        return 0;
-    if (o->in_vbl || m->depth)
-        return -1;                          /* inside another handler or a call: later */
-    o->in_vbl = 1;
-    regs[1] = 1u << (7 + n);
-    regs[8] = 0xDFF000u;
-    regs[9] = qrx_mos_rd32(m, is + 14u);
-    regs[13] = qrx_mos_rd32(m, is + 18u);
-    regs[14] = m->sysbase;
-    {
-        uint32_t r;
-        /* INTREQR ($DFF01E) and INTENAR ($DFF01C) as the handler reads them: this request, enabled */
-        qrx_mos_wr16(m, 0xDFF01Eu, (uint16_t)regs[1]);
-        qrx_mos_wr16(m, 0xDFF01Cu, (uint16_t)(qrx_mos_rd16(m, 0xDFF01Cu) | 0x4000u | regs[1]));
-        r = qrx_mos_call_68k(m, regs[13], regs);
-        o->in_vbl = 0;
-        qrx_mos_wr16(m, 0xDFF01Eu, 0);
-        static int dbg = -1;
-        static unsigned cnt;
-        if (dbg < 0)
-            dbg = qrx_mos_env_on("QRX_OS3_AUDIODEBUG");
-        if (dbg && cnt++ < 40)
-            qrx_mos_log(m, "audio: AUD%u interrupt %08x (code %08x) -> %08x, exited %d %s", n, is, regs[13], r,
-                        m->exited, m->error);
-    }
-    return 1;
+    call_server_d1(m, is, 0);
 }
 
 /* The CIA timers with an interrupt (ciaa/ciab.resource AddICRVector): each fires every latch
@@ -263,7 +232,12 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     uint64_t e[24];
     unsigned i;
     int vbl;
-    if (o->in_vbl || m->depth || (!o->nvbl && !(m->cia_able[0] | m->cia_able[1])))
+    unsigned aud;
+    if (o->in_vbl || m->depth)
+        return;
+    /* the audio interrupts (a channel took its buffer) of the handlers SetIntVector installed */
+    aud = o->chipset && (o->intvec[7] | o->intvec[8] | o->intvec[9] | o->intvec[10]) ? qrx_os3_audio_irq() : 0u;
+    if (!o->nvbl && !(m->cia_able[0] | m->cia_able[1]) && !aud)
         return;
     t = now_us();
     vbl = o->nvbl && t - o->vbl_last >= 20000u;
@@ -275,6 +249,10 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     memcpy(e, o->cpu.e, sizeof e);
     for (i = 0; vbl && i < o->nvbl && !m->exited; i++)
         call_server(m, o->vbl[i]);
+    for (i = 0; aud && i < 4 && !m->exited; i++)
+        /* as exec's dispatcher: a request a handler before cleared is not served again */
+        if ((qrx_os3_audio_irq() & (1u << i)) && o->intvec[7 + i])
+            call_server_d1(m, o->intvec[7 + i], 1u << (7 + i));   /* D1: INTENAR & INTREQR */
     if (o->chipset)
         cia_run(m, o, t);
     memcpy(o->cpu.dhi, dhi, sizeof dhi);
@@ -781,8 +759,8 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     if (time_up(m, o))
         return QRX_PPC_OK;                  /* (m->exited: the loop ends with the message) */
     vbl_run(m, o);
-    /* the chips' clock, before the task's registers go into the core: an audio interrupt the
-     * mixer raises runs 68k code of its own in between */
+    /* the chips' clock, before the task's registers go into the core (nothing it calls may
+     * leave the core with another state) */
     chipset_tick(m, o);
     if (s->gpr[QRX_M68_PENDING] && s->gpr[1] == 1u) {
         /* Forbid, Permit, Disable, Enable: every register as it was (Blitz Basic relies on it) */
@@ -915,6 +893,18 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         }
         if ((qrx_mos_rd16(m, (uint32_t)c->fault_pc) & 0xFFFEu) == 0x4E7Au && movec68(m, o, (uint32_t)c->fault_pc))
             return QRX_PPC_OK;
+        if (getenv("QRX_OS3_FAULTDUMP")) {
+            uint32_t i, pc = (uint32_t)c->fault_pc;
+            char hex[3 * 64 + 1];
+            for (i = 0; i < 8; i++)
+                qrx_mos_log(m, "68k fault: D%u %08x  A%u %08x", i, (uint32_t)c->d[i], i, (uint32_t)c->a[i]);
+            for (i = 0; i < 64; i++)
+                snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 32u + i));
+            qrx_mos_log(m, "68k fault: code at 0x%08x: %s", pc - 32u, hex);
+            for (i = 0; i < 16; i++)
+                snprintf(hex + 9 * i, 10, "%08x ", qrx_mos_rd32(m, (uint32_t)c->a[7] + 4u * i));
+            qrx_mos_log(m, "68k fault: stack at 0x%08x: %s", (uint32_t)c->a[7], hex);
+        }
         qrx_mos_stop(m, "68k: instruction %04x %04x at 0x%08x is not supported",
                      qrx_mos_rd16(m, (uint32_t)c->fault_pc), qrx_mos_rd16(m, (uint32_t)c->fault_pc + 2u),
                      (uint32_t)c->fault_pc);
@@ -1151,12 +1141,14 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
             return 1;
         }
-        case -162: {   /* SetIntVector(D0 intNumber, A1 interrupt): Paula's audio interrupts (7-10) */
+        case -162: {   /* SetIntVector(D0 intNumber, A1 interrupt): the old one back; the audio
+                        * interrupts' handlers run (vbl_run) */
+            os3_t *o = (os3_t *)m->cpu68;
             uint32_t num = s->gpr[QRX_M68_D(0)];
             *r = 0;
-            if (num >= 7u && num <= 10u) {
-                *r = aud_vec[num - 7u];
-                aud_vec[num - 7u] = s->gpr[QRX_M68_A(1)];
+            if (num < 16u) {
+                *r = o->intvec[num];
+                o->intvec[num] = s->gpr[QRX_M68_A(1)];
             }
             return 1;
         }
@@ -1386,6 +1378,7 @@ int qrx_os3_init(qrx_mos_t *m)
     o->cpu.ac68080 = !getenv("QRX_OS3_NO68080");  /* with the 68080's AMMX (QRX_OS3_NO68080=1: without) */
     m->cpu68 = o;
     m->cpu68_run = run68;
+    m->audio_io = qrx_os3_audio_io;
     m->lib_override = lib_override;
     m->no_jit = 1;
     qrx_os3_bridge_init(m);
