@@ -1780,6 +1780,20 @@ static uint32_t d_selectoutput(qrx_mos_t *m)
     return old;
 }
 
+/* the name NameFromLock gives: the full one with its volume, as AmigaOS does. In QRX OS One 64 the
+ * lock's host path is an AROS path with its volume (QRXSYS:OS4/...), which is that name; the name it
+ * was locked by can be "PROGDIR:x" or relative (Pragtical looked for a '/' in its own name and found
+ * none). Elsewhere the host path is the host's, so the guest's name stays. */
+static const char *lock_fullname(const qrx_mos_lock_t *l)
+{
+#ifdef __AROS__
+    if (l->path[0] && strchr(l->path, ':') &&
+        (!l->name[0] || !strchr(l->name, ':') || !strncasecmp(l->name, "PROGDIR:", 8)))
+        return l->path;
+#endif
+    return l->name[0] ? l->name : "PROGDIR:";
+}
+
 static uint32_t d_namefromlock(qrx_mos_t *m)
 {
     qrx_mos_lock_t *l = lock_get(m, QRX_D(1));
@@ -1788,7 +1802,7 @@ static uint32_t d_namefromlock(qrx_mos_t *m)
     size_t n;
     if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
-    name = l->name[0] ? l->name : "PROGDIR:";
+    name = lock_fullname(l);
     n = strlen(name);
     if (n + 1 > len)
         return set_err(m, ERROR_LINE_TOO_LONG), 0;
@@ -1985,8 +1999,10 @@ static uint32_t d_getprogramname(qrx_mos_t *m)
 
 static uint32_t d_getcurrentdirname(qrx_mos_t *m)
 {
+    /* no current directory of its own: the program's drawer, which relative
+     * names find (GLQuake builds "<current dir>/id1" from it; "" made "/id1") */
     qrx_mos_lock_t *l = m->cur_dir ? lock_get(m, m->cur_dir) : NULL;
-    return copy_out(m, l ? l->name : "", QRX_D(1), QRX_D(2));
+    return copy_out(m, l ? lock_fullname(l) : "PROGDIR:", QRX_D(1), QRX_D(2));
 }
 
 static uint32_t d_getprogramdir(qrx_mos_t *m)

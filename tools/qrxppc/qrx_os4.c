@@ -1202,6 +1202,18 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o)
         for (i = 0; i < m->nlibs; i++)
             if (qrx_mos_rd16(m, m->libs[i].base + 20) < 54)
                 qrx_mos_wr16(m, m->libs[i].base + 20, 54);
+        /* dos.library 54.120: PuTTY 1.0 asks for it ("the child-exit wait fix": the death signal of
+         * NP_NotifyOnDeathSigTask comes after the child's last instruction, as os4_newproc's does) */
+        for (i = 0; i < m->nlibs; i++)
+            if (m->libs[i].def && !strcmp(m->libs[i].def->name, "dos.library") &&
+                qrx_mos_rd16(m, m->libs[i].base + 22) < 120)
+                qrx_mos_wr16(m, m->libs[i].base + 22, 120);
+        /* graphics.library 54.100: WritePixelArray, ReadPixelArray, CompositeTagList, LockBitMapTagList
+         * of the graphics interface (qrx_os4_gfx.c); V-MPlayer's video outputs ask for it */
+        for (i = 0; i < m->nlibs; i++)
+            if (m->libs[i].def && !strcmp(m->libs[i].def->name, "graphics.library") &&
+                qrx_mos_rd16(m, m->libs[i].base + 22) < 100)
+                qrx_mos_wr16(m, m->libs[i].base + 22, 100);
     }
     qrx_os4_newlib_init(m, o);
 }

@@ -307,6 +307,8 @@ typedef struct qrx_mos {
     /* QRXOS3: 68k code that reached the extension window (library index >= QRX_MOS_EXT_LIB_FIRST, a
      * BOOPSI class' h_Entry of qrx_os3_bridge.c), registers in the EmulHandle; returns D0 */
     uint32_t (*ext68)(struct qrx_mos *m, uint32_t pc);
+    /* QRXOS3: audio.device requests on the chips (qrx_os3_audio_io), 0 elsewhere */
+    int (*audio_io)(struct qrx_mos *m, uint32_t io, int abort);
 } qrx_mos_t;
 
 /* QRXOS3's 68k registers inside qrx_ppc_state_t (see cpu68_run) */
@@ -464,6 +466,7 @@ extern const qrx_mos_libdef_t qrx_mos_mathieeesingtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathffp_lib;            /* Motorola FFP (qrx_mos_math.c) */
 extern const qrx_mos_libdef_t qrx_mos_mathtrans_lib;
 extern const qrx_mos_libdef_t qrx_mos_reqtools_lib;         /* qrx_mos_os3libs.c */
+void qrx_mos_input_devices(qrx_mos_t *m);
 void qrx_mos_reqtools_init(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_rexxsyslib_lib;    /* qrx_mos_os3libs.c */
 extern const qrx_mos_libdef_t qrx_mos_ciaa_res, qrx_mos_ciab_res;   /* qrx_mos_os3libs.c */
@@ -475,6 +478,8 @@ uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n);
 /* qrx_os3_audio.c: Paula and Arne, mixed into the ring as time goes by */
 void qrx_os3_audio_tick(qrx_mos_t *m);
 void qrx_os3_audio_regs(qrx_mos_t *m);   /* DMACON written: channels start or stop */
+unsigned qrx_os3_audio_irq(void);         /* AUD0-3 interrupts due (bits 0-3), taken */
+int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort);   /* audio.device CMD_WRITE on Paula */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;
@@ -484,7 +489,8 @@ extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 /* Windows (qrx_mos_gui.c): real AROS windows in QRX OS One, none elsewhere. */
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
-void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);   /* QRXOS3: SAGA's chunky display */
+void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
+void qrx_mos_gui_planar(qrx_mos_t *m);   /* QRXOS3: planar screens the program writes itself */   /* QRXOS3: SAGA's chunky display */
 int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);

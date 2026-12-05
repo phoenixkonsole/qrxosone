@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host test of QRXAROS86: build it, run the AROS i386 and x86_64 test programs, compare.
+# Host test of QRXAROS86: build it, run the AROS i386, x86_64 and AArch64 test programs, compare.
 #   ./test_aros86.sh [work dir]
 # The test programs are rebuilt with clang/ld.lld when available, else tests/bin is used.
 set -eu
@@ -12,11 +12,11 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 [ -f "$W/libqmath.a" ] || bash "$X86/qmath/build-qmath.sh" "${CC:-cc}" ar "$W" -O2 >/dev/null
 ${CC:-cc} -O2 -std=gnu11 -w -I"$HERE" -I"$X86/core" "$HERE"/qrx_aros86.c "$HERE"/qrx_aros86_exec.c "$HERE"/qrx_aros86_dos.c \
-    "$HERE"/qrx_aros86_crt.c "$HERE"/qrx-aros86.c "$X86/core/qrx86core.c" "$X86/core/qrx64core.c" "$W/libqmath.a" -lm -o "$W/QRXAROS86"
+    "$HERE"/qrx_aros86_crt.c "$HERE"/qrx-aros86.c "$HERE"/qrxa64core.c "$X86/core/qrx86core.c" "$X86/core/qrx64core.c" "$W/libqmath.a" -lm -o "$W/QRXAROS86"
 P="$HERE/tests/bin"
 if command -v "${CLANG:-clang}" >/dev/null 2>&1 && command -v "${LLD:-ld.lld}" >/dev/null 2>&1 &&
    "$HERE/tests/build.sh" "$W/t" >/dev/null 2>&1; then P="$W/t"; fi
-for a in i386 x86_64; do
+for a in i386 x86_64 aarch64; do
     out=$("$W/QRXAROS86" "$P/hello.$a" NAME=world COUNT=7 VERBOSE 2>&1 || true)
     case $out in
     *"Hello from AROS x86 code"*"args: NAME=world COUNT=7 VERBOSE=yes"*"hello: 0 failure(s)"*) ok "hello ($a: exec, dos, RawDoFmt, files, ReadArgs)" ;;

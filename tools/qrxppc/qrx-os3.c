@@ -12,6 +12,7 @@
  *   --assign N=<dir>  map the Amiga volume or assign N: to a host directory
  *   --seconds <s>     end the program after s seconds (unattended runs)
  *   --hold            with --seconds: a program that ends earlier still takes s seconds
+ *   --start-at s      on the 68100EC64 board: start once the machine has run s seconds
  *
  * The exit code is the program's return code, or 20 if it stopped on a
  * fault (the reason is printed on stderr). */
@@ -53,7 +54,7 @@ void qrx_bt_anchor(void) {}
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir] [--seconds s [--hold]]\n"
+            "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir] [--seconds s [--hold]] [--start-at s]\n"
             "          [--assign NAME=dir]... <amigaos-68k-program> [arguments...]\n",
             argv0);
 }
@@ -80,9 +81,20 @@ static uint8_t *read_file(const char *path, uint32_t *size)
     return buf;
 }
 
+/* the machine's uptime in ms on the 68100EC64 board (--start-at); 0 elsewhere */
+static uint64_t board_uptime_ms(void)
+{
+#if defined(__AROS__) && defined(__m68k64__)
+    if (*(volatile uint64_t *)0xFFFFFFFF00000000UL == 0x5152584543363442ULL)   /* "QRXEC64B" */
+        return *(volatile uint64_t *)(0xFFFFFFFF00000000UL + 0x0368u) / 1000u;    /* QEC64_UPTIME_US */
+#endif
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     int hold = 0;
+    uint32_t start_at = 0;
     uint64_t t0 = qrx_mos_now_ms();
     static qrx_mos_t m;
     int info = 0, trace = 0, wb = 0, stats = 0, i, rc;
@@ -121,6 +133,8 @@ int main(int argc, char **argv)
             stats = 1;
         else if (strcmp(argv[i], "--hold") == 0)
             hold = 1;
+        else if (strcmp(argv[i], "--start-at") == 0 && i + 1 < argc)
+            start_at = (uint32_t)strtoul(argv[++i], NULL, 10);   /* board uptime in s to start at */
         else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc)
             qrx_os3_seconds = (uint32_t)strtoul(argv[++i], NULL, 10);   /* end the program after so long */
         else if (strcmp(argv[i], "--mem") == 0 && i + 1 < argc)
@@ -156,6 +170,10 @@ int main(int argc, char **argv)
         alen += (size_t)n;
     }
 
+    /* --start-at: wait for the machine's uptime (a batch's pictures then fall on its programs) */
+    while (start_at && board_uptime_ms() && board_uptime_ms() < (uint64_t)start_at * 1000u)
+        usleep(100000);
+    t0 = qrx_mos_now_ms();
     data = read_file(path, &size);
     if (!data) {
         perror(path);
