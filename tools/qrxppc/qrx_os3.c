@@ -69,6 +69,64 @@ typedef struct {
     uint8_t cia_marked[2][2];
 } os3_t;
 
+/* QRX_OS3_BREAK=off[,off...] (hex, from the program's first hunk): a debugging aid; at each such
+ * place the registers and the top of the stack go into the log, and the program goes on */
+static uint32_t os3_hunk0;
+#define OS3_BP_TRAP 0xEFFFFF00u
+#define OS3_BP_MAX 8
+static uint32_t os3_bp[OS3_BP_MAX], os3_bp_n = (uint32_t)-1, os3_bp_hits[OS3_BP_MAX];
+static uint8_t os3_bp_code[OS3_BP_MAX][6];
+static int os3_bp_armed[OS3_BP_MAX];
+
+static void os3_bp_arm(qrx_mos_t *m, uint32_t pc)
+{
+    uint32_t k;
+    if (os3_bp_n == (uint32_t)-1) {
+        const char *e = getenv("QRX_OS3_BREAK");
+        os3_bp_n = 0;
+        while (e && *e && os3_bp_n < OS3_BP_MAX) {
+            char *end;
+            os3_bp[os3_bp_n++] = (uint32_t)strtoul(e, &end, 16);
+            e = *end ? end + 1 : end;
+        }
+    }
+    if (!os3_hunk0)
+        return;
+    for (k = 0; k < os3_bp_n; k++) {
+        uint32_t a = os3_hunk0 + os3_bp[k], i;
+        if (os3_bp_armed[k] || (pc >= a && pc < a + 6u) || os3_bp_hits[k] >= 20u)
+            continue;
+        for (i = 0; i < 6; i++)
+            os3_bp_code[k][i] = qrx_mos_rd8(m, a + i);
+        qrx_mos_wr16(m, a, 0x4EF9u);                     /* jmp OS3_BP_TRAP+k.l */
+        qrx_mos_wr32(m, a + 2u, OS3_BP_TRAP + 2u * k);
+        os3_bp_armed[k] = 1;
+    }
+}
+
+/* 1 when the fault was one of the breakpoints: then the program goes on there */
+static int os3_bp_hit(qrx_mos_t *m, qec64_cpu *c)
+{
+    uint32_t k = ((uint32_t)c->fault_addr - OS3_BP_TRAP) / 2u, a, i;
+    if ((uint32_t)c->fault_addr < OS3_BP_TRAP || k >= os3_bp_n || !os3_bp_armed[k])
+        return 0;
+    a = os3_hunk0 + os3_bp[k];
+    for (i = 0; i < 6; i++)
+        qrx_mos_wr8(m, a + i, os3_bp_code[k][i]);
+    os3_bp_armed[k] = 0;
+    os3_bp_hits[k]++;
+    qrx_mos_log(m, "break +%x (task %d): d0-7 %08x %08x %08x %08x %08x %08x %08x %08x", os3_bp[k], m->cur,
+                (uint32_t)c->d[0], (uint32_t)c->d[1], (uint32_t)c->d[2], (uint32_t)c->d[3], (uint32_t)c->d[4],
+                (uint32_t)c->d[5], (uint32_t)c->d[6], (uint32_t)c->d[7]);
+    qrx_mos_log(m, "break +%x: a0-7 %08x %08x %08x %08x %08x %08x %08x %08x; sp %08x %08x %08x %08x", os3_bp[k],
+                (uint32_t)c->a[0], (uint32_t)c->a[1], (uint32_t)c->a[2], (uint32_t)c->a[3], (uint32_t)c->a[4],
+                (uint32_t)c->a[5], (uint32_t)c->a[6], (uint32_t)c->a[7], qrx_mos_rd32(m, (uint32_t)c->a[7]),
+                qrx_mos_rd32(m, (uint32_t)c->a[7] + 4u), qrx_mos_rd32(m, (uint32_t)c->a[7] + 8u),
+                qrx_mos_rd32(m, (uint32_t)c->a[7] + 12u));
+    c->pc = a;
+    return 1;
+}
+
 static char os3_lastlib[160];   /* the last OpenLibrary that failed, for the message of a call through it */
 
 /* OpenLibrary("mui/NList.mcc") and the like: programs check that a MUI class is installed before
@@ -492,6 +550,8 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
             return fail(m, QRX_MOS_ERR_MEMORY, "no memory for hunk %u (%u bytes)", i, len[i]);
         qrx_mos_wr32(m, blk, len[i] + 8u);
         base[i] = blk + 8u;
+        if (!i && !os3_hunk0)
+            os3_hunk0 = base[0];              /* QRX_OS3_BREAK's offsets count from here */
         if (i)
             qrx_mos_wr32(m, base[i - 1] - 4u, (base[i] - 4u) >> 2);
     }
@@ -939,7 +999,11 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         }
     }
     before = c->instructions;
+    if (os3_bp_n)
+        os3_bp_arm(m, (uint32_t)c->pc);
     st = cpu_run(m, c, budget ? budget : 1u);
+    if (st == QEC64_BUS_FAULT && os3_bp_n && os3_bp_n != (uint32_t)-1 && os3_bp_hit(m, c))
+        st = QEC64_RUNNING;
     for (i = 0; i < 8; i++) {
         s->gpr[QRX_M68_D(i)] = (uint32_t)c->d[i];
         s->gpr[QRX_M68_A(i)] = (uint32_t)c->a[i];

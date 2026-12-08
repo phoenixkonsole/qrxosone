@@ -8,12 +8,12 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 
 | Meldung | Programm | System | Zuständig | Stand |
 | --- | --- | --- | --- | --- |
-| 00117 | PuTTY 1.0 | OS4 | OS4 | von OS4Depot geladen, Test folgt |
-| 00120 | Pragtical 3.12.5 (Code-Editor) | OS4 (MOS) | OS4 | offen |
-| 00140/00176 | Quasar 0.9 / 0.9.2 Beta (WebKit-Browser) | OS4 | OS4 | 0.9: lädt Seiten über HTTP (docs/QRXOS4.md); 0.9.2 offen |
+| 00117 | PuTTY 1.0 | OS4 | OS4 | Konfigurationsfenster öffnet (docs/qrxos4-desktop-putty.png); das Terminal braucht diskfont OpenOutlineFont (Glyphen-Engine), offen |
+| 00120 | Pragtical 3.12.5 (Code-Editor) | OS4 (MOS) | OS4 | LuaJIT braucht Maschinencode innerhalb ±16 MB um seine VM; QRXOS4 legt den Speicher noch nicht so, offen |
+| 00140/00176 | Quasar 0.9 / 0.9.2 Beta (WebKit-Browser) | OS4 | OS4 | 0.9.2: lädt Seiten über HTTP (docs/QRXOS4.md), am 08.12. erneut mit Startseite geprüft |
 | 00150 | Video Vortex 2.0 | OS4 | OS4 | läuft bis zum MUI-Royale-Fenster |
-| 00170 | Battle for Wesnoth 1.19.28 | OS4 | OS4 | Daten gefunden, Fenster scheitert |
-| 12-00001 | Vault 1.30 | OS4 | OS4 | Plugins laden, Absturz beim Fensteraufbau |
+| 00170 | Battle for Wesnoth 1.19.28 | OS4 | OS4 | Titelbild erscheint (docs/qrxos4-desktop-wesnoth.png; GetBitMapAttr V54 lieferte Breite 0); skaliertes Neuzeichnen hinterlässt Reste |
+| 12-00001 | Vault 1.30 | OS4 | OS4 | MUI-Aufbau läuft (MUIV_Font_*-Werte, fehlende MCCs behoben); MUIA_Window_Window wird jetzt gespiegelt; stürzt danach bei einer eigenen Methode (0x8002002b) einer Hollywood-Klasse ab, deren Super-Aufruf einen Host-Zeiger liefert; offen |
 | 00137 | a1222_audioctrl | OS4 (A1222-Hardware) | OS4 | braucht A1222-Hardware |
 | 00162 | Neon Blast | OS3 und OS4 | OS3 + OS4 | OS3-Fassung: Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
 | 00112 | Mass Fraction | OS3 (Festplatte) | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
@@ -54,7 +54,7 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 
 | Paket | Beschreibung | Stand |
 | --- | --- | --- |
-| soundcraft.lha | 4.1 The SoundForge clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| soundcraft.lha | 4.1 The SoundForge clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
 | a1222_audioctrl.lha | 4.0 Mixer for Volume, Line-in & ... | braucht A1222-Hardware |
 | webpdt.lha | 4.1 WEBP picture datatype, built on ... | Datatype, kein Programm |
 | os4testbridge.lha | 4.1 AmigaOS 4 guest component for OS... | Testkomponente, kein Anwenderprogramm |
@@ -65,27 +65,27 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 | amiarcadia.lha | 4.0 Signetics-based machines emulator | läuft (Hauptfenster) |
 | mupen64plus.zip | 4.1 Nintendo 64 Emulator | läuft mit QRXOS4-Mesa (GL-Door): Homebrew-ROM Mandelbrot mit Glide64mk2 (docs/qrxos4-desktop-mupen64plus-mandelbrot.png), 41 % N64-Echtzeit beim Rechnen; Glide64 braucht eine ROM-Kopie mit physischem VI-Origin (Fehler in Mupen); Rice zeigt CPU-Framebuffer nicht; Cube scheitert in Glide64 und Rice an ungemaskten DPC-Adressen (ebenfalls Fehler in Mupen); 3D-Homebrew-Spiel goose64 läuft mit 27 Bildern/s (docs/qrxos4-desktop-mupen64plus-goose64.png, von 5,3 optimiert, s. QRXOS4.md) |
 | abadiaextensum.lha | 4.1 The Abbey of Crime Extensum port... | endet beim Start ("no task left to run", Host) |
-| sandrasgame.lha | 4.0 Rock, Paper, Scissors, game. | NULL-Zeiger beim Start (Host) |
-| aveterna.lha | 4.0 An online game for every fan of ... | meldet "not enough memory" für das Spielfenster |
-| photocraft.lha | 4.1 The Photoshop clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
-| cadcraft.lha | 4.1 The AutoCAD clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
-| vectorcraft.lha | 4.1 The Illustrator clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| sandrasgame.lha | 4.0 Rock, Paper, Scissors, game. | Menü erscheint (docs/qrxos4-desktop-sandrasgame.png) |
+| aveterna.lha | 4.0 An online game for every fan of ... | Fenster öffnet und zeichnet (docs/qrxos4-desktop-aveterna.png); Spiel braucht den Server im Netz |
+| photocraft.lha | 4.1 The Photoshop clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| cadcraft.lha | 4.1 The AutoCAD clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| vectorcraft.lha | 4.1 The Illustrator clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
 | amelinium.lha | 4.0 Web browser with JS + HTML mail ... | läuft (HTTPS-Seite) |
-| odyssey4.lha | 4.1 WebKit based browser | stürzt beim Start ab |
+| odyssey4.lha | 4.1 WebKit based browser | lädt, baut 65+ MUI-Klassen (Calltips/Lamp/Aboutbox.mcc jetzt gebaut); bleibt an Process.mui hängen: MUIM_Process_Process muss als Gast-Task laufen (Tabellenarten korrigiert, Gast-Process in Arbeit der QRXMorphOS-Session); braucht --mem ≤ 800 |
 | webkitty.zip | 4.1 WebKitty is a Web Browser based ... | läuft (Browserfenster) |
 | roadshow.catalog_de.lha | 4.1 Fixed german roadshow.catalog | Katalog, kein Programm |
-| solidcraft.lha | 4.1 The SolidWorks clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
-| designcraft.lha | 4.1 The InDesign clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
-| pdfcraft.lha | 4.1 The Acrobat clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
-| deckcraft.lha | 4.1 The PowerPoint clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
-| gridcraft.lha | 4.1 The Excel clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
-| wordcraft.lha | 4.1 The Word clone for OS4. | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
+| solidcraft.lha | 4.1 The SolidWorks clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| designcraft.lha | 4.1 The InDesign clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| pdfcraft.lha | 4.1 The Acrobat clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| deckcraft.lha | 4.1 The PowerPoint clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| gridcraft.lha | 4.1 The Excel clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| wordcraft.lha | 4.1 The Word clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
 | afa-viewer.lha | 4.1 Browse AmigaFuture Archive-DVD | läuft (docs/qrxos4-desktop-afaviewer.png) |
 | arcedit.lha | 4.1 Edit archives (LHA, ZIP, LZX, TA... | CLI-Programm startet (braucht Argumente) |
 | extraversion.lha | 4.1 Finds the extra (non-Amiga) vers... | Shell-Werkzeug |
 | edgesnap.lha | 4.0 Tile windows by dragging them to... | läuft als Hintergrundprogramm (kein Fenster) |
-| effectcraft.lha | 4.1 The AfterEffects clone for OS4 | Mesa-GL-Fenster scheitert (Code -103): die OS4-mesa.library braucht ogles2/Warp3D Nova (Radeon); QRXOS4-Mesa über die GL-Tür in Arbeit |
-| v-mplayer.lha | 4.1 Modern Mediaplayer with ReAction... | unbekannter Befehl 7c7f189e (Host) |
+| effectcraft.lha | 4.1 The AfterEffects clone for OS4 | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| v-mplayer.lha | 4.1 Modern Mediaplayer with ReAction... | spielt Video mit -vo wpa (isel ergänzt; docs/qrxos4-desktop-vmplayer.png) |
 
 ## Aminet-Uploads bis 21.11.2026 (AN-2026-11-00135), zuständig Aminet (OS4-Pakete darin: OS4)
 

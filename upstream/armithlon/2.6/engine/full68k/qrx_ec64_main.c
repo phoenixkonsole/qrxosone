@@ -545,12 +545,22 @@ int main(int argc, char **argv)
         fflush(stdout);
         fprintf(stderr, "\n[EC64] end: status %d on core %u, value %#llx, %.2f s\n", r.st, r.who, code, t1 - t0);
         {   /* QRX_EC64_DUMP_AT_END=ADDR:LEN:FILE (hex address and length): guest memory after the run,
-             * e.g. the stack of a task that crashed (its SP from the Software Failure's register dump) */
+             * e.g. the stack of a task that crashed (its SP from the Software Failure's register dump);
+             * sp:LEN:FILE takes core 0's stack pointer (a task that hangs: its call chain) */
             const char *e = getenv("QRX_EC64_DUMP_AT_END");
-            unsigned long long a, n;
+            unsigned long long a = 0, n = 0;
             char path[512];
-            if (e && sscanf(e, "%llx:%llx:%511s", &a, &n, path) == 3 && a < board->ram_size &&
-                n <= board->ram_size - a) {
+            int ok = 0;
+            if (e && !strncmp(e, "sp:", 3) && sscanf(e + 3, "%llx:%511s", &n, path) == 2) {
+                qec64_cpu *c0 = qec64_machine_core(m, 0);
+                a = c0->a[7];
+                fprintf(stderr, "[EC64] core 0 at the end: pc %#llx sp %#llx\n", (unsigned long long)c0->pc, a);
+                if (a < board->ram_size && n > board->ram_size - a)
+                    n = board->ram_size - a;
+                ok = 1;
+            } else if (e && sscanf(e, "%llx:%llx:%511s", &a, &n, path) == 3)
+                ok = 1;
+            if (ok && a < board->ram_size && n <= board->ram_size - a) {
                 FILE *f = fopen(path, "wb");
                 if (f) { fwrite(board->ram + a, 1, (size_t)n, f); fclose(f); }
             }

@@ -514,9 +514,12 @@ uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *window);
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port);
 uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *drawinfo);
 void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
+/* the host object behind a guest mirror (0 window, 1 screen, 2 font), or NULL */
+void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind);
 
 /* MUI and BOOPSI (qrx_mos_mui.c). */
 extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;
+uint32_t qrx_mos_mui_process_entry(qrx_mos_t *m);   /* a Process.mui task's start */
 
 /* Native MorphOS PPC libraries from files (qrx_mos_native.c). */
 uint32_t qrx_mos_native_open(qrx_mos_t *m, const char *name, uint32_t version);

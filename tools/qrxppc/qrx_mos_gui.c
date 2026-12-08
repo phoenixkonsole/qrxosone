@@ -672,6 +672,19 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
     sync = (++g->pumps & 63u) == 0;
     if (gui_debug < 0)
         gui_debug = getenv("QRX_MOS_GUIDEBUG") != NULL;
+    if ((g->pumps & 0xFFu) == 0 && gui_debug) {
+        /* who has the input: the window under the pointer and the active one, per screen */
+        struct Window *aw = IntuitionBase ? ((struct IntuitionBase *)IntuitionBase)->ActiveWindow : NULL;
+        struct Screen *fs = IntuitionBase ? ((struct IntuitionBase *)IntuitionBase)->FirstScreen : NULL;
+        for (; fs; fs = fs->NextScreen) {
+            struct Layer *l = WhichLayer(&fs->LayerInfo, fs->MouseX, fs->MouseY);
+            struct Window *uw = l ? (struct Window *)l->Window : NULL;
+            qrx_mos_log(m, "gui: screen \"%s\": pointer %d,%d over \"%s\", active \"%s\"",
+                        fs->Title ? (const char *)fs->Title : "", fs->MouseX, fs->MouseY,
+                        uw && uw->Title ? (const char *)uw->Title : uw ? "(untitled)" : "-",
+                        aw && aw->Title ? (const char *)aw->Title : aw ? "(untitled)" : "-");
+        }
+    }
     if ((g->pumps & 0xFFFu) == 0 && gui_debug)
         for (i = 0; i < g->top; i++) {
             gobj_t *o = &g->obj[i];
@@ -3317,6 +3330,16 @@ uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *hd)
 }
 
 /* a mirror whose host object went away (a Zune window closed) */
+void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind)
+{
+    static const int kinds[] = { K_WIN, K_SCR, K_FONT };
+    gobj_t *o;
+    if (kind < 0 || kind > 2 || !libs_ok(m))
+        return NULL;
+    o = find_guest(m, kinds[kind], guest);
+    return o ? o->host : NULL;
+}
+
 void qrx_mos_gui_forget(qrx_mos_t *m, void *host)
 {
     gui_t *g = (gui_t *)m->gui;

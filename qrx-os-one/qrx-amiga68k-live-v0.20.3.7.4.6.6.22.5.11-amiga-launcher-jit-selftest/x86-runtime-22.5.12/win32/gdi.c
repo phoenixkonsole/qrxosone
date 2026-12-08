@@ -804,6 +804,18 @@ uint32_t qw_dib_colortable(qwin *w, uint32_t hdc, uint32_t start, uint32_t n, ui
     for (i = 0; i < n && start + i < 256; i++) b->pal[start + i] = RD32(rgbq + i * 4) & 0xFFFFFF;
     return n;
 }
+/* GetDIBColorTable: the table of the DIB section selected into the DC (RGBQUAD: B, G, R, 0).
+ * Monster Truck Madness reads it back and builds its identity palette from it. */
+uint32_t qw_dib_getcolortable(qwin *w, uint32_t hdc, uint32_t start, uint32_t n, uint32_t rgbq)
+{
+    qdc *d = DCP(w, hdc);
+    qdib *b = d ? dib_of(d->bitmap) : NULL;
+    uint32_t i, max;
+    if (!b || b->bpp > 8) return 0;
+    max = 1u << b->bpp;
+    for (i = 0; i < n && start + i < max; i++) if (rgbq) WR32(rgbq + i * 4, b->pal[start + i] & 0xFFFFFF);
+    return i;
+}
 static void dib_sync(qwin *w, uint32_t hbm)
 {
     qdib *b = dib_of(hbm);

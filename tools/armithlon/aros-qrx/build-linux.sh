@@ -189,8 +189,9 @@ mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
    classes-zune-nlisttree-class-quick
 # Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
 for c in listtree busy; do mk workbench-classes-zune-$c; done
-# Aboutbox, Lamp, Calltips (OWB) and TextEditor.mcc (AmiDevIDE and other editors of AmigaOS 3)
-for c in aboutbox lamp calltips texteditor-class; do mk workbench-classes-zune-$c-quick; done
+# Calltips, Aboutbox, Lamp, TextEditor and BetterString.mcc: Odyssey and Vault (OS4) ask for them
+for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
+mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
 # AHI: ahi.device, AddAudioModes, the AHI prefs (Zune), the AUDIO: handler and qrxhost.audio, the
 # driver for the board's sound ring (qrxahi/, see README.md "AHI"). The driver goes into AHI's
 # tree as Drivers/QRXHost; AHI builds with its own configure and make, which run again when the
