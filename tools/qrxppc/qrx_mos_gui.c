@@ -1350,7 +1350,9 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     if (!s || !(d = GetScreenDrawInfo(s)))
         return 0;
     n = d->dri_NumPens;
-    g = qrx_mos_alloc(m, 64 + (n + 1) * 2, MEMF_CLEAR);
+    /* AmigaOS 3.2 and MorphOS have a 13th pen, BARCONTOURPEN (12), and programs check
+     * dri_NumPens > 12 (TinyDev): AROS' 12 pens get it, as BARTRIMPEN's */
+    g = qrx_mos_alloc(m, 64 + ((n < 13 ? 13 : n) + 1) * 2, MEMF_CLEAR);
     if (!g) {
         FreeScreenDrawInfo(s, d);
         return 0;
@@ -1358,6 +1360,8 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     pens = g + 64;
     for (i = 0; i < n; i++)
         WR16(pens + i * 2, d->dri_Pens[i]);
+    for (; n < 13; n++)
+        WR16(pens + n * 2, n > 11 ? d->dri_Pens[11] : d->dri_Pens[1]);
     WR16(pens + n * 2, 0xFFFF);
     WR16(g + 0, d->dri_Version);
     WR16(g + 2, n);
