@@ -12,13 +12,15 @@ VERF = struct.pack('>Q', int(time.time()))
 
 handles, paths = {}, {}
 lock = threading.Lock()
+serial = [0]          # handles are never reused (a removed path's number stays taken)
 
 
 def fh_of(path):
     path = os.path.normpath(path)
     with lock:
         if path not in paths:
-            h = struct.pack('>QQ', 0x51525846, len(paths) + 1)
+            serial[0] += 1
+            h = struct.pack('>QQ', 0x51525846, serial[0])
             paths[path] = h
             handles[h] = path
         return paths[path]
