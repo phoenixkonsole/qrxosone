@@ -1547,6 +1547,11 @@ static int proc_alive(qrx_mos_t *m, proc_t *p)
     return 0;
 }
 
+static int proc_ended(qrx_mos_t *m, void *arg)
+{
+    return !proc_alive(m, (proc_t *)arg);
+}
+
 static uint32_t proc_launch(qrx_mos_t *m, proc_t *p)
 {
     mui_t *s = (mui_t *)m->mui;
@@ -1656,11 +1661,10 @@ static int proc_method(qrx_mos_t *m, proc_t *p, uint32_t gmsg, uint32_t *r)
             m->block_until = now + 20u;
             return 1;
         }
-        /* inside a nested call (a sub class's DoSuperMethod comes through CallHookPkt) nothing
-         * else can run until it returns, so there is no waiting here: kill is set and the task
-         * signalled, it ends as soon as the caller goes on (DisposeObject still waits) */
+        /* inside a nested call (a sub class's DoSuperMethod comes through CallHookPkt): the
+         * other tasks run here until the process has ended (qrx_mos_nested_until) */
         p->killing = 0;
-        *r = 1;
+        *r = qrx_mos_nested_until(m, proc_ended, p, p->kill_until) || !proc_alive(m, p);
         return 1;
     }
     case OM_GET:
@@ -2648,6 +2652,11 @@ static int proc_dispose_wait(qrx_mos_t *m, Object *o)
         m->block_arg = 0;
         m->block_until = qrx_mos_now_ms() + 20u;
         return 1;
+    }
+    if (proc_alive(m, p)) {             /* in a nested call: the other tasks run until it ends */
+        WR32(p->kill, 1);
+        qrx_mos_signal(m, p->task, 1u << 12);
+        qrx_mos_nested_until(m, proc_ended, p, 0);
     }
     proc_drop(m, p);
     return 0;
