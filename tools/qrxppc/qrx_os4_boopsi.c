@@ -862,6 +862,13 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
             { qrx_mos_log(m, "   pre tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u)); mui_hookcheck(m, RD32(t + 8u * k), RD32(t + 8u * k + 4u)); }
     }
+    if (qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
+        char sn[64] = "";
+        uint32_t s = slot == 21 ? ARG(2) : slot == 7 ? ARG(1) : 0;
+        if (s)
+            qrx_mos_str(m, s, sn, sizeof(sn));
+        qrx_mos_log(m, "MUI: about to %s(%s) %08x %08x", tab[slot].name, sn, ARG(1), ARG(2));
+    }
     r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
     if (slot == 21 && qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
         char sn[64] = "";
