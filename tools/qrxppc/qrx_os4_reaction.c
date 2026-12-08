@@ -2201,6 +2201,12 @@ static uint32_t get_attr(qrx_mos_t *m, robj_t *r, uint32_t a, uint32_t st, int *
     switch (a) {
     case GA_ID: return r->id;
     case GA_UserData: return r->userdata;
+    case 0x85019006u: case 0x85019007u:           /* BITMAP_Width/Height: the image's size */
+        if (r->kind != R_BITMAP) {
+            *known = 0;
+            return 0;
+        }
+        return a == 0x85019006u ? (r->w > 0 ? (uint32_t)r->w : 16u) : (r->h > 0 ? (uint32_t)r->h : 16u);
     case GA_Selected: return (uint32_t)r->selected;
     case GA_Disabled: return (uint32_t)r->disabled;
     case STRINGA_Dummy + 0x12: sync_buf(m, r); return r->gbuf;
