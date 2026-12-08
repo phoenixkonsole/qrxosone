@@ -132,6 +132,65 @@ static void run(APTR lt, const char *how)
           (APTR)DoMethod(lt, MUIM_Listtree_FindName, 0, (ULONG)"alpha", 0) == a);
 }
 
+/* RapaGUI (Vault): a sub class of Scrollgroup.mui made with Contents (a Virtgroup), UseWinBorder
+ * and AutoBars; the program asks for MUIA_Scrollgroup_Contents with DoSuperMethod */
+#define MUIA_Scrollgroup_Contents 0x80421261UL
+#define MUIA_Scrollgroup_UseWinBorder 0x804284c1UL
+#define MUIA_Scrollgroup_AutoBars 0x8042f50eUL
+static ULONG sg_dispatch(void)
+{
+    return DoSuperMethodA((APTR)REG_A0, (APTR)REG_A2, (ULONG *)REG_A1);
+}
+static const struct EmulLibEntry sg_gate = { TRAP_LIB, 0, (void (*)(void))sg_dispatch };
+
+static void run_scrollgroup(void)
+{
+    APTR mcc = MUI_CreateCustomClass(0, "Scrollgroup.mui", 0, 4, (APTR)&sg_gate);
+    APTR vg = MUI_NewObjectA("Virtgroup.mui", 0), sg;
+    ULONG v = 0, r, msg[3];
+    if (!mcc || !vg) {   /* external classes in some Zune builds (Classes/Zune) */
+        Printf("SKIP Scrollgroup.mui/Virtgroup.mui not installed\n");
+        if (vg)
+            MUI_DisposeObject(vg);
+        if (mcc)
+            MUI_DeleteCustomClass(mcc);
+        return;
+    }
+    {
+        struct TagItem t[] = { { MUIA_Scrollgroup_UseWinBorder, 1 }, { MUIA_Scrollgroup_Contents, (ULONG)vg },
+                               { MUIA_Scrollgroup_AutoBars, 1 }, { TAG_DONE, 0 } };
+        sg = NewObjectA(MCC_CLASS(mcc), 0, t);
+    }
+    check("a sub class of Scrollgroup.mui with Contents", sg != 0);
+    {   /* the plain class, for comparison */
+        APTR vg2 = MUI_NewObjectA("Virtgroup.mui", 0), p;
+        struct TagItem t[] = { { MUIA_Scrollgroup_Contents, (ULONG)vg2 }, { TAG_DONE, 0 } };
+        p = vg2 ? MUI_NewObjectA("Scrollgroup.mui", t) : 0;
+        v = 0;
+        r = p ? GetAttr(MUIA_Scrollgroup_Contents, p, &v) : 0;
+        if (!r || (APTR)v != vg2)
+            Printf("   plain GetAttr: %ld, %lx (Virtgroup %lx)\n", r, v, (ULONG)vg2);
+        check("Scrollgroup.mui: GetAttr(MUIA_Scrollgroup_Contents)", p && r && (APTR)v == vg2);
+        if (p)
+            MUI_DisposeObject(p);
+    }
+    if (sg) {
+        r = GetAttr(MUIA_Scrollgroup_Contents, sg, &v);
+        if (!r || (APTR)v != vg)
+            Printf("   GetAttr: %ld, %lx (Virtgroup %lx)\n", r, v, (ULONG)vg);
+        check("GetAttr(MUIA_Scrollgroup_Contents) is the Virtgroup", r && (APTR)v == vg);
+        v = 0;
+        msg[0] = OM_GET; msg[1] = MUIA_Scrollgroup_Contents; msg[2] = (ULONG)&v;
+        r = DoSuperMethodA(MCC_CLASS(mcc), sg, msg);
+        if (!r || (APTR)v != vg)
+            Printf("   DoSuperMethod: %ld, %lx\n", r, v);
+        check("DoSuperMethod(OM_GET MUIA_Scrollgroup_Contents) is the Virtgroup", r && (APTR)v == vg);
+        DisposeObject(sg);
+    } else
+        MUI_DisposeObject(vg);
+    MUI_DeleteCustomClass(mcc);
+}
+
 int main(char *args, ULONG len)
 {
     APTR lt, mcc, sub;
@@ -143,6 +202,7 @@ int main(char *args, ULONG len)
         Printf("lt: no muimaster.library\n");
         return 5;
     }
+    run_scrollgroup();
     lt = MUI_NewObjectA("Listtree.mcc", 0);
     check("MUI_NewObject(Listtree.mcc)", lt != 0);
     if (!lt)

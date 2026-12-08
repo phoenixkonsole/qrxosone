@@ -524,6 +524,12 @@ was never answered and the first use of RAM: (or a Mount of it) waited for ever.
 `aros-5b5fd4c-qrx-ram-handler.patch` builds it with -fno-builtin. Programs that write to RAM: (StoneBench's
 report under QRXOS3, installers, ENV:) now find it.
 
+`aros-5b5fd4c-qrx-zune-scrollgroup.patch`: when Zune's Scrollgroup is built as an external class
+(`Classes/Zune/Scrollgroup.mui`), genmodule makes its dispatcher from the method list in
+`scrollgroup.conf`, which lacked OM_GET. `Scrollgroup__OM_GET` was never called, so
+`MUIA_Scrollgroup_Contents`, `_HorizBar` and `_VertBar` read as 0 (RapaGUI programs such as Vault
+then called methods on NULL). Built into muimaster, the hand-written dispatcher had it all along.
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,

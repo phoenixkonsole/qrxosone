@@ -590,4 +590,7 @@ void qrx_mos_ahi_close(qrx_mos_t *m, uint32_t io);
 int qrx_mos_ahi_board(void);
 extern unsigned long qrx_mos_ahi_frames;
 
+struct Region;
+struct Region *qrx_mos_take_region(qrx_mos_t *m, uint32_t gr);
+
 #endif

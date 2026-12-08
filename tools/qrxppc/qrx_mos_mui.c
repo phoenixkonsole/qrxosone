@@ -662,6 +662,8 @@ uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle);
 
 /* Hooks given as attributes, called by Zune with its own arguments (hook A0, object A2,
  * message A1), as MUI documents them per attribute */
+static uint32_t guest_object_list(qrx_mos_t *m, struct List *l);
+
 static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
 {
     qrx_mos_t *m = gh->m;
@@ -701,6 +703,37 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         }
         qrx_mos_dealloc(m, ga);
         return r;
+    }
+    case QRX_MUIA_Group_LayoutHook: {
+        /* (group A2, struct MUI_LayoutMsg A1): MUILM_MINMAX fills lm_MinMax, MUILM_LAYOUT places
+         * the children (MUI_Layout) in lm_Layout's size. The guest's message has the 32-bit
+         * layout: lm_Type 0, lm_Children 4 (a MinList of proxies, as MUIA_Group_ChildList),
+         * lm_MinMax 8 (six WORDs), lm_Layout 20 (Width, Height, two private LONGs) */
+        struct MUI_LayoutMsg *lm = (struct MUI_LayoutMsg *)a1;
+        uint32_t g = lm ? qrx_mos_alloc(m, 40, MEMF_CLEAR) : 0, r;
+        if (!g)
+            return (IPTR)MUILM_UNKNOWN;
+        WR32(g, (uint32_t)lm->lm_Type);
+        WR32(g + 4, guest_object_list(m, (struct List *)lm->lm_Children));
+        WR16(g + 8, (uint16_t)lm->lm_MinMax.MinWidth);
+        WR16(g + 10, (uint16_t)lm->lm_MinMax.MinHeight);
+        WR16(g + 12, (uint16_t)lm->lm_MinMax.MaxWidth);
+        WR16(g + 14, (uint16_t)lm->lm_MinMax.MaxHeight);
+        WR16(g + 16, (uint16_t)lm->lm_MinMax.DefWidth);
+        WR16(g + 18, (uint16_t)lm->lm_MinMax.DefHeight);
+        WR32(g + 20, (uint32_t)lm->lm_Layout.Width);
+        WR32(g + 24, (uint32_t)lm->lm_Layout.Height);
+        r = qrx_mos_call_hook(m, gh->guest, proxy(m, (Object *)a2), g);
+        lm->lm_MinMax.MinWidth = (WORD)qrx_mos_rd16(m, g + 8);
+        lm->lm_MinMax.MinHeight = (WORD)qrx_mos_rd16(m, g + 10);
+        lm->lm_MinMax.MaxWidth = (WORD)qrx_mos_rd16(m, g + 12);
+        lm->lm_MinMax.MaxHeight = (WORD)qrx_mos_rd16(m, g + 14);
+        lm->lm_MinMax.DefWidth = (WORD)qrx_mos_rd16(m, g + 16);
+        lm->lm_MinMax.DefHeight = (WORD)qrx_mos_rd16(m, g + 18);
+        lm->lm_Layout.Width = (LONG)RD32(g + 20);
+        lm->lm_Layout.Height = (LONG)RD32(g + 24);
+        qrx_mos_dealloc(m, g);
+        return (IPTR)(SIPTR)(int32_t)r;
     }
     case QRX_MUIA_List_ConstructHook:
     case QRX_MUIA_List_DestructHook: {
@@ -1310,6 +1343,40 @@ static void method_to_host(qrx_mos_t *m, uint32_t mp, uint32_t n, IPTR *out)
     }
 }
 
+/* Zune's Scrollgroup.mui built as an external class has no OM_GET in its dispatcher (an AROS
+ * bug: OM_GET is missing from scrollgroup.conf's method list; aros-5b5fd4c-qrx-zune-scrollgroup.patch
+ * fixes it), so MUIA_Scrollgroup_Contents, _VertBar and _HorizBar read as 0.  Scrollgroup's
+ * OM_NEW makes one group with the contents, the vertical bar, the horizontal bar and the button,
+ * in that order: the bridge answers from there when Zune does not. */
+#define SG_CONTENTS 0x80421261u
+#define SG_VERTBAR 0x8042cdc0u
+#define SG_HORIZBAR 0x8042b63du
+static int sg_get(Object *o, uint32_t attr, IPTR *v)
+{
+    struct IClass *k;
+    struct List *l = NULL;
+    Object *grp, *c;
+    APTR st;
+    int want = attr == SG_CONTENTS ? 0 : attr == SG_VERTBAR ? 1 : attr == SG_HORIZBAR ? 2 : -1, n;
+    if (want < 0 || !o)
+        return 0;
+    for (k = OCLASS(o); k; k = k->cl_Super)
+        if (k->cl_ID && !strcmp((const char *)k->cl_ID, "Scrollgroup.mui"))
+            break;
+    if (!k || !GetAttr(MUIA_Group_ChildList, o, (IPTR *)&l) || !l)
+        return 0;
+    st = l->lh_Head;
+    if (!(grp = NextObject(&st)) || !GetAttr(MUIA_Group_ChildList, grp, (IPTR *)&l) || !l)
+        return 0;
+    st = l->lh_Head;
+    for (n = 0; (c = NextObject(&st)) != NULL; n++)
+        if (n == want) {
+            *v = (IPTR)c;
+            return 1;
+        }
+    return 0;
+}
+
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
 {
     uint32_t id = RD32(msg), i;
@@ -1339,6 +1406,8 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         a[1] = attr;
         a[2] = (IPTR)&v;
         r = send(o, super, (Msg)a);
+        if (!r)
+            r = sg_get(o, attr, &v);
         if (store && r)
             WR32(store, value_to_guest(m, attr, v));
         return r;
@@ -2170,6 +2239,9 @@ AROS_UFH3(IPTR, mcc_dispatch,
         sync_area(m, obj, gobj);
     }
     gmsg = msg_to_guest(m, msg);
+    if (gmsg && qrx_mos_env_on("QRX_MOS_MUILOG"))  /* debugging: every method Zune sends to the program */
+        qrx_mos_log(m, "MUI: to the program's class: %08x(%08x %08x %08x)", RD32(gmsg), RD32(gmsg + 4),
+                    RD32(gmsg + 8), RD32(gmsg + 12));
     s->pend[s->npend - 1].gmsg = gmsg;
     s->pend[s->npend - 1].hmsg = msg;
     s->pend[s->npend - 1].super_called = 0;
@@ -2341,6 +2413,15 @@ static uint32_t mm_rejectidcmp(qrx_mos_t *m)
     return 0;
 }
 
+/* MUI_Layout(obj A0, left D0, top D1, width D2, height D3, flags D4): a layout hook places a child */
+static uint32_t mm_layout(qrx_mos_t *m)
+{
+    Object *o = host_obj(m, QRX_A(0));
+    if (!o || !libs(m))
+        return 0;
+    return (uint32_t)MUI_Layout(o, (LONG)QRX_D(0), (LONG)QRX_D(1), (LONG)QRX_D(2), (LONG)QRX_D(3), QRX_D(4));
+}
+
 static uint32_t mm_obtainpen(qrx_mos_t *m)
 {
     struct MUI_RenderInfo *mri = host_mri(m, QRX_A(0));
@@ -2388,6 +2469,31 @@ static uint32_t mm_removeclipping(qrx_mos_t *m)
             s->clip[k].guest = 0;
             s->clip[k].host = NULL;
         }
+    return 0;
+}
+
+/* MUI_AddClipRegion (-180): MUI owns the region from here on.  The handle is the region
+ * that was installed before (often NULL) or -1 on failure; MUI_RemoveClipRegion (-186) only
+ * tells -1 apart, so the guest gets 0, 1 or -1. */
+static uint32_t mm_addclipregion(qrx_mos_t *m)
+{
+    struct MUI_RenderInfo *mri = host_mri(m, QRX_A(0));
+    struct Region *r = QRX_A(1) ? qrx_mos_take_region(m, QRX_A(1)) : NULL;
+    APTR h;
+    if (!mri || !libs(m)) {
+        if (r)
+            DisposeRegion(r);
+        return 0xffffffffu;
+    }
+    h = MUI_AddClipRegion(mri, r);
+    return h == (APTR)-1 ? 0xffffffffu : h ? 1 : 0;
+}
+
+static uint32_t mm_removeclipregion(qrx_mos_t *m)
+{
+    struct MUI_RenderInfo *mri = host_mri(m, QRX_A(0));
+    if (mri && libs(m) && QRX_A(1) != 0xffffffffu)
+        MUI_RemoveClipRegion(mri, NULL);
     return 0;
 }
 
@@ -2850,6 +2956,8 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
     if (m->trace)
         qrx_mos_log(m, "GetAttr(0x%08x) on host object %p", QRX_D(0), (void *)o);
     r = GetAttr(QRX_D(0), o, &v);
+    if (!r)
+        r = sg_get(o, QRX_D(0), &v);
     if (m->trace)
         qrx_mos_log(m, "  host value %p", (void *)v);
     if (QRX_A(1))
@@ -2943,6 +3051,9 @@ static uint32_t mm_none(qrx_mos_t *m)
 #define mm_removeclipping mm_none
 #define mm_beginrefresh mm_none
 #define mm_endrefresh mm_none
+#define mm_layout mm_none
+#define mm_addclipregion mm_none
+#define mm_removeclipregion mm_none
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m) { return mm_none(m); }
 uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m) { return mm_none(m); }
 uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m) { return mm_none(m); }
@@ -2962,10 +3073,13 @@ static const qrx_mos_func_t muimaster_funcs[] = {
     { -108, "MUI_CreateCustomClass", mm_createcustomclass, 0 },
     { -114, "MUI_DeleteCustomClass", mm_deletecustomclass, 0 },
     { -120, "MUI_MakeObjectA", mm_makeobject, 0 },
+    { -126, "MUI_Layout", mm_layout, 0 },
     { -156, "MUI_ObtainPen", mm_obtainpen, 0 },
     { -162, "MUI_ReleasePen", mm_releasepen, 0 },
     { -168, "MUI_AddClipping", mm_addclipping, 0 },
     { -174, "MUI_RemoveClipping", mm_removeclipping, 0 },
+    { -180, "MUI_AddClipRegion", mm_addclipregion, 0 },
+    { -186, "MUI_RemoveClipRegion", mm_removeclipregion, 0 },
     { -192, "MUI_BeginRefresh", mm_beginrefresh, 0 },
     { -198, "MUI_EndRefresh", mm_endrefresh, 0 },
 };

@@ -451,6 +451,7 @@ int qw_user_has_window(qwin *w, const char *title);   /* test scripts: waitfor *
 int qw_reg_get_str(const char *key, const char *name, char *out, size_t max);   /* test scripts: waitfor */
 uint32_t qw_dx_cocreate(qwin *w, uint32_t *a);   /* CoCreateInstance of DirectDraw, DirectSound */
 const qhle *qw_find_dx(const char *name);   /* COM method thunks "IDirectDraw::CreateSurface" */
+const char *qw_locale_str(qwin *w, uint32_t type);   /* kernel.c: GetLocaleInfo values */
 FILE *qw_stream_host(qwin *w, uint32_t gfile);    /* host FILE of a guest fopen() stream, NULL otherwise */
 int  qw_file_close(qwin *w, uint32_t h);          /* CloseHandle for file/find handles */
 
