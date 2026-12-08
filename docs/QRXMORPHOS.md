@@ -258,6 +258,16 @@ für die Spalten und zehn weitere. Zunes eigene Strings (Preparses aus dem Forma
 Brücke deshalb nur aus den ersten zehn Spalten. Test: `mos-tests/lt` (List.mui mit Display-Hook,
 eine Unterklasse und eine Unterklasse, die die Nachricht kopiert).
 
+`\33A[Adresse]` in Strings für Zunes Text-Engine (MUI 4) zeigt auf eine `struct MUI_AlphaData`
+(Breite, Höhe, zwei LONGs, dann ARGB). Im Gast ist das eine Gast-Adresse, mit der Zune nichts
+anfangen kann. RapaGUI (Vault) schreibt außerdem `\33A[Adresse,Länge]` in seine Listeneinträge.
+Für Strings aus Display-Hooks und Display-Methoden bekommt Zune deshalb eine Kopie mit
+Host-Adresse. Zeigt die Adresse auf eine `MUI_AlphaData` im Gast, wird nur die Adresse übersetzt
+(gleiches Layout). Steht dort eine PNG- oder JPEG-Datei, wird sie dekodiert und zwischengespeichert;
+die Decoder gibt es nur in QRXOS4 (`qrx_os4_png_decode`, schwache Platzhalter in QRXMorphOS). Mit
+`QRX_MOS_MUILOG` protokolliert die Brücke die ersten 16 Bytes jedes solchen Bildes und das
+Ergebnis. Test: `mos-tests/lt`.
+
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
 ![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)
@@ -693,3 +703,19 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   `workbench/devs/diskimage/sfd/z_lib.sfd` (ZlibVersion bis InflateSync, 68k-Register), auf der zlib des
   Systems; jeder z_stream des Programms hat einen Host-z_stream daneben. QRXMorphOS wird dafür mit
   `-l:libz.static.a` gebunden.
+- `powersdl.library`, `powersdl_mixer.library`, `tinygl.library` (2026-12-08, `qrx_mos_sdl.c`): SDL 1.2
+  und TinyGL für MorphOS-Spiele (Kenta Chos Portierungen). Die Vektortabellen macht
+  `gen_mos_sdl.py` aus den ppcinline-Headern des PowerSDL-SDKs (Aminet dev/misc/powersdl_sdk.lha) und
+  Free Pascals `tinygl.inc`; die GL-Funktionen von TinyGL gehen dabei gleich an die GL-Tür
+  (`tools/qrxgl68k/guest`, jetzt Teil von QRXMorphOS). Aufrufkonventionen: powersdl Basis in r3,
+  Argumente ab r4; powersdl_mixer Basis in r12, Argumente ab r3; tinygl lädt die Funktion aus dem
+  Vektor von TinyGLBase und übergibt den GLContext in r3, die Argumente ab r4/f1. Die Offsets der
+  Header zeigen auf das Adresswort des Vektors (LVO − 2). Drei TinyGL-Vektoren außerhalb der FPC-Liste
+  wurden an ihren Aufrufstellen erkannt (406 glPixelStorei, 1258 glFinish, 3886 glVertex2f).
+  SDL_SetVideoMode öffnet ein Fenster in Modusgröße; SDL_OPENGL-Modi und GLAInitializeContextWindowed
+  bekommen einen Kontext der GL-Tür, dessen Bild bei SDL_GL_SwapBuffers/GLASwapBuffers per
+  WritePixelArray ins Fenster geht; Software-Surfaces werden bei SDL_Flip/UpdateRect(s) nach ARGB
+  gewandelt. Ereignisse: RAWKEY (SDL-Tasten nach Rohcode), Maus, Schließknopf (SDL_QUIT), Aktivierung.
+  Surfaces, Pixelformate, Paletten und SDL_RWops sind Gaststrukturen im Layout von SDL 1.2 (Blit mit
+  Farbschlüssel und Alpha, SDL_LoadBMP 1/4/8/16/24/32 Bit). Der Mixer nimmt alles an und spielt
+  nichts; Threads, Timer-Callbacks, Joysticks und CD fehlen.
