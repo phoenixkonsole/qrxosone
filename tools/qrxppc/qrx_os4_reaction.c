@@ -64,6 +64,13 @@
 #define LISTBROWSER_Dummy (RD + 0x3000u)
 #define REQ_Dummy (RD + 0x45000u)
 #define STRINGA_Dummy (TU + 0x32000u)
+#define TEXTEDITOR_Dummy (RD + 0x26000u)
+#define GM_TEXTEDITOR_ARexxCmd 0x45023u
+#define GM_TEXTEDITOR_ClearText 0x45024u
+#define GM_TEXTEDITOR_ExportText 0x45025u
+#define GM_TEXTEDITOR_InsertText 0x45026u
+#define GM_TEXTEDITOR_BlockInfo 0x45030u
+#define GM_TEXTEDITOR_AddChangeListener 0x45031u
 #define CNA_Dummy (TU + 0x5001500u)
 #define LBNA_Dummy (TU + 0x5003500u)
 #define TNA_Dummy (TU + 0x5003000u)
@@ -89,6 +96,11 @@ enum {
     R_TEXTEDITOR, R_BITMAP, R_GLYPH, R_BEVEL, R_REQUESTER, R_OTHERGADGET, R_OTHERIMAGE, R_MENU,
     R_FOREIGN,                     /* a gadget or image of the program's own class (MakeClass) */
     R_COUNT
+};
+static const char *const kind_name[R_COUNT] = {
+    "window", "layout", "page", "button", "label", "string", "integer", "checkbox", "chooser",
+    "listbrowser", "clicktab", "space", "scroller", "slider", "fuelgauge", "getfile", "radio",
+    "texteditor", "bitmap", "glyph", "bevel", "requester", "othergadget", "otherimage", "menu", "foreign"
 };
 
 static const struct { const char *id; int super; int kind; const char *lib; } rclasses[] = {
@@ -165,6 +177,9 @@ typedef struct robj {
     /* scroller, slider, fuelgauge */
     int32_t stop, stotal, svisible, level, lmin, lmax;
     int spacew, spaceh;
+    int appdraw;                   /* space: the program asked for its box and draws there itself */
+    int rawonly;                   /* window: the program's WA_IDCMP has RAWKEY, not VANILLAKEY */
+    uint32_t menuparent;           /* menuclass: the object it was added to (MA_Parent) */
     /* window */
     uint32_t layout, title, wtags, win, menustrip, appport, sharedport;
     uint32_t wa[32][2]; int nwa;   /* the program's WA_ tags (border gadgets, title...) */
@@ -178,6 +193,13 @@ typedef struct robj {
      * the input event for GM_HANDLEINPUT and the foreign gadget that has the input */
     int fimage, fx, fy, fw, fh;
     uint32_t gi, ie, fg;
+    /* space.gadget: SPACE_RenderHook, the IBox SPACE_AreaBox hands out, the click's place in it */
+    uint32_t shook, sbox;
+    int smx, smy;
+    uint32_t ihook, ihookbits;     /* windows: WINDOW_IDCMPHook and the IDCMP classes it wants */
+    int dumped_w, dumped_h;        /* (QRX_REACTION_TREE) */
+    int full_next;                 /* windows: the next render is a whole refresh (open, size, refresh) */
+    int sdirty;                    /* a space with a render hook: cleared and its hook called this time */
 } robj_t;
 
 #define MAX_ROBJ 4096
@@ -918,11 +940,40 @@ static void draw(qrx_mos_t *m, cv_t *c, robj_t *r)
     case R_LISTBROWSER:
         draw_list(m, c, r);
         break;
-    case R_TEXTEDITOR:
+    case R_TEXTEDITOR: {
+        /* the lines of the text, the last ones that fit; the cursor while it has the input */
+        robj_t *pw = r->parentwin ? R(r->parentwin) : NULL;
+        int rows = (r->h - 4) / LINE_H, nl = 1, k, first, line = 0, cl = 0, cc = 0;
+        const char *p = r->buf, *ls = r->buf;
+        if (rows < 1) rows = 1;
+        for (k = 0; r->buf[k]; k++) {
+            if (k == r->cursor) { cl = nl - 1; cc = (int)(&r->buf[k] - ls); }
+            if (r->buf[k] == '\n') { nl++; ls = &r->buf[k + 1]; }
+        }
+        if (r->cursor >= k) { cl = nl - 1; cc = (int)(&r->buf[k] - ls); }
+        first = cl >= rows ? cl - rows + 1 : 0;
         bevel_in(c, r->x, r->y, r->w, r->h);
         fill(c, r->x + 1, r->y + 1, r->w - 2, r->h - 2, C_FIELD);
-        text_in(c, r->x + 4, r->y + 2, r->w - 8, LINE_H, r->buf, C_TEXT, 0);
+        for (ls = p = r->buf;; p++) {
+            if (*p == '\n' || !*p) {
+                if (line >= first && line < first + rows) {
+                    char t2[MAX_TEXT];
+                    int n = (int)(p - ls);
+                    memcpy(t2, ls, (size_t)n);
+                    t2[n] = 0;
+                    text_in(c, r->x + 4, r->y + 2 + (line - first) * LINE_H, r->w - 8, LINE_H, t2, C_TEXT, 0);
+                    if (line == cl && pw && pw->fg == r->obj) {
+                        t2[cc < n ? cc : n] = 0;
+                        fill(c, r->x + 4 + text_w(t2), r->y + 3 + (line - first) * LINE_H, 1, LINE_H - 2, C_TEXT);
+                    }
+                }
+                line++;
+                if (!*p) break;
+                ls = p + 1;
+            }
+        }
         break;
+    }
     case R_CLICKTAB: {
         int k, n = item_count(m, r), x = r->x + 2;
         for (k = 0; k < n && k < 64; k++) {
@@ -1013,16 +1064,107 @@ static void win_inner(qrx_mos_t *m, robj_t *w, int *bl, int *bt, int *iw, int *i
 
 static void foreign_render(qrx_mos_t *m, robj_t *w, robj_t *r, int bl, int bt);
 
+/* QRX_REACTION_TREE=1: the window's objects with their places, once per window size */
+static void dump_tree(qrx_mos_t *m, robj_t *r, int depth)
+{
+    int i;
+    if (!r || depth > 24)
+        return;
+    qrx_mos_log(m, "ReAction tree: %*s%s %08x at %d,%d %dx%d", depth * 2, "",
+                r->kind < (int)(sizeof(kind_name) / sizeof(kind_name[0])) ? kind_name[r->kind] : "?", r->obj,
+                r->x, r->y, r->w, r->h);
+    if (r->kind == R_LAYOUT || r->kind == R_PAGE)
+        for (i = 0; i < r->nchild; i++)
+            dump_tree(m, R(r->child[i]), depth + 1);
+}
+
+/* the spaces the program draws itself (SPACE_RenderHook) that are on show */
+static void hooked_spaces(robj_t *r, robj_t **out, int *n)
+{
+    int i;
+    if (!r || *n >= 16)
+        return;
+    if (r->kind == R_SPACE && (r->shook || r->appdraw)) {
+        out[(*n)++] = r;
+        return;
+    }
+    if (r->kind == R_PAGE) {
+        if (r->page >= 0 && r->page < r->nchild)
+            hooked_spaces(R(r->child[r->page]), out, n);
+        return;
+    }
+    if (r->kind == R_CLICKTAB && R(r->pagegroup))
+        hooked_spaces(R(r->pagegroup), out, n);
+    if (r->kind == R_LAYOUT)
+        for (i = 0; i < r->nchild; i++)
+            hooked_spaces(R(r->child[i]), out, n);
+}
+
+static void argb_to_rp_part(qrx_mos_t *m, robj_t *w, int x, int y, int pw, int ph, int bl, int bt, uint32_t rp)
+{
+    if (pw > 0 && ph > 0)
+        qrx_os4_argb_to_rp(m, w->canvas + ((uint32_t)y * w->cw + (uint32_t)x) * 4u, w->cw * 4u, rp, bl + x, bt + y,
+                           (uint32_t)pw, (uint32_t)ph);
+}
+
+/* the canvas to the window but for the boxes in ex (what the program drew there stays): the
+ * canvas cut along the boxes' edges, each piece outside them copied */
+static void blit_except(qrx_mos_t *m, robj_t *w, int bl, int bt, robj_t **ex, int nex)
+{
+    int xs[34], ys[34], nx = 0, ny = 0, i, j, k;
+    uint32_t rp = RD32(w->win + 50);
+    if (!nex) {
+        qrx_os4_argb_to_rp(m, w->canvas, w->cw * 4u, rp, bl, bt, w->cw, w->ch);
+        return;
+    }
+    xs[nx++] = 0; xs[nx++] = (int)w->cw;
+    ys[ny++] = 0; ys[ny++] = (int)w->ch;
+    for (k = 0; k < nex; k++) {
+        int v[4] = { ex[k]->x, ex[k]->x + ex[k]->w, ex[k]->y, ex[k]->y + ex[k]->h };
+        for (i = 0; i < 2; i++)
+            if (v[i] > 0 && v[i] < (int)w->cw) xs[nx++] = v[i];
+        for (i = 2; i < 4; i++)
+            if (v[i] > 0 && v[i] < (int)w->ch) ys[ny++] = v[i];
+    }
+    for (i = 1; i < nx; i++)                      /* sorted, small */
+        for (j = i; j > 0 && xs[j - 1] > xs[j]; j--) { int t = xs[j]; xs[j] = xs[j - 1]; xs[j - 1] = t; }
+    for (i = 1; i < ny; i++)
+        for (j = i; j > 0 && ys[j - 1] > ys[j]; j--) { int t = ys[j]; ys[j] = ys[j - 1]; ys[j - 1] = t; }
+    for (j = 0; j + 1 < ny; j++) {
+        int y0 = ys[j], y1 = ys[j + 1], x0 = -1;
+        if (y1 <= y0)
+            continue;
+        for (i = 0; i + 1 < nx; i++) {
+            int a = xs[i], b = xs[i + 1], in = 0;
+            if (b <= a)
+                continue;
+            for (k = 0; k < nex && !in; k++)
+                in = a >= ex[k]->x && b <= ex[k]->x + ex[k]->w && y0 >= ex[k]->y && y1 <= ex[k]->y + ex[k]->h;
+            if (!in && x0 < 0)
+                x0 = a;                                /* a run of pieces in this band */
+            if ((in || i + 2 == nx) && x0 >= 0) {
+                int x1 = in ? a : b;
+                argb_to_rp_part(m, w, x0, y0, x1 - x0, y1 - y0, bl, bt, rp);
+                x0 = -1;
+            }
+        }
+    }
+}
+
 /* lays the window's gadgets out to its size and draws them all */
 static void win_render(qrx_mos_t *m, robj_t *w)
 {
-    int bl, bt, iw, ih;
+    int bl, bt, iw, ih, full, nsp = 0, nex = 0, i;
+    robj_t *sp[16], *ex[16];
     cv_t c;
     robj_t *lay = R(w->layout);
     if (!w->win || !w->open)
         return;
     win_inner(m, w, &bl, &bt, &iw, &ih);
+    full = w->full_next;
+    w->full_next = 0;
     if (!w->canvas || w->cw != (uint32_t)iw || w->ch != (uint32_t)ih) {
+        full = 1;
         if (w->canvas)
             qrx_mos_dealloc(m, w->canvas);
         w->canvas = qrx_mos_alloc(m, (uint32_t)iw * (uint32_t)ih * 4u, 0);
@@ -1042,8 +1184,25 @@ static void win_render(qrx_mos_t *m, robj_t *w)
     if (lay) {
         place(m, lay, 0, 0, iw, ih);
         draw(m, &c, lay);
+        if (getenv("QRX_REACTION_TREE") && (w->dumped_w != iw || w->dumped_h != ih)) {
+            w->dumped_w = iw;
+            w->dumped_h = ih;
+            dump_tree(m, lay, 0);
+        }
     }
-    qrx_os4_argb_to_rp(m, w->canvas, w->cw * 4u, RD32(w->win + 50), bl, bt, w->cw, w->ch);
+    /* the spaces the program draws itself: cleared (and their hooks called) on a whole refresh or
+     * when their box moved, else left as the program drew them, as Intuition refreshes only the
+     * gadgets that changed */
+    hooked_spaces(lay, sp, &nsp);
+    for (i = 0; i < nsp; i++) {
+        robj_t *r = sp[i];
+        r->sdirty = full || r->fx != r->x || r->fy != r->y || r->fw != r->w || r->fh != r->h;
+        r->fx = r->x; r->fy = r->y; r->fw = r->w; r->fh = r->h;
+        if (!r->sdirty || !r->shook)
+            ex[nex++] = r;      /* a space without a hook (PuTTY's terminal, SPACE_AreaBox) is
+                                 * the program's alone: it redraws it on WMHI_NEWSIZE itself */
+    }
+    blit_except(m, w, bl, bt, ex, nex);
     if (lay)
         foreign_render(m, w, lay, bl, bt);
 }
@@ -1105,8 +1264,18 @@ static uint32_t win_open(qrx_mos_t *m, qrx_os4_t *o, robj_t *w)
         TAG(TU + 0x74u, 0xFFFFu);                            /* WA_MaxWidth */
         TAG(TU + 0x75u, 0xFFFFu);                            /* WA_MaxHeight */
     }
-    /* IDCMP: close, mouse buttons and moves, keys, menus, sizes, refresh, activation */
-    TAG(TU + 0x6Au, 0x200u | 0x8u | 0x10u | 0x400u | 0x200000u | 0x100u | 0x2u | 0x4u | 0x40000u | 0x80000u);
+    /* IDCMP: close, mouse buttons and moves, keys, menus, sizes, refresh, activation. A program
+     * whose own WA_IDCMP asks for RAWKEY and not VANILLAKEY (PuTTY's terminal) gets every key
+     * as WMHI_RAWKEY, as window.class gives it; the string gadgets here read raw keys too. */
+    {
+        uint32_t want = 0x200u | 0x8u | 0x10u | 0x400u | 0x200000u | 0x100u | 0x2u | 0x4u | 0x40000u | 0x80000u;
+        for (k = 0; k < w->nwa; k++)
+            if (w->wa[k][0] == TU + 0x6Au && (w->wa[k][1] & 0x400u) && !(w->wa[k][1] & 0x200000u)) {
+                want &= ~0x200000u;
+                w->rawonly = 1;
+            }
+        TAG(TU + 0x6Au, want);
+    }
     TAG(0, 0);
 #undef TAG
     a[0] = 0;
@@ -1127,6 +1296,7 @@ static uint32_t win_open(qrx_mos_t *m, qrx_os4_t *o, robj_t *w)
         uint32_t ms[6] = { r, w->menustrip, 0, 0, 0, 0 };
         qrx_os4_intuition_call(m, o, "SetMenuStrip", -264, ms, &t);
     }
+    w->full_next = 1;
     win_render(m, w);
     return r;
 }
@@ -1376,6 +1546,14 @@ static void foreign_render(qrx_mos_t *m, robj_t *w, robj_t *r, int bl, int bt)
                            r->disabled ? 3u : 0u);
         return;
     }
+    if (r->kind == R_SPACE && r->shook && r->w > 0 && r->h > 0) {
+        if (!r->sdirty)
+            return;
+        /* the program draws into the space itself: its render hook (A0 hook, A2 object,
+         * A1 struct gpRender { GM_RENDER, GInfo, RPort, GREDRAW_REDRAW }) */
+        qrx_os4_call_hook(m, r->shook, r->obj, fmsg(m, GM_RENDER, gi, RD32(gi + 12), 2u, 0, 0));
+        return;
+    }
     if (r->kind != R_FOREIGN || r->w <= 0 || r->h <= 0)
         return;
     if (r->fimage) {
@@ -1442,7 +1620,7 @@ static uint32_t fg_send(qrx_mos_t *m, robj_t *w, robj_t *f, uint32_t method, uin
     fdo(m, f, fmsg(m, GM_GOINACTIVE, gi, 0, 0, 0, 0));
     if (w->fg == f->obj) {
         w->fg = 0;
-        fg_keys(m, w->win, 1);
+        fg_keys(m, w->win, !w->rawonly);
     }
     if (res & GMR_VERIFY) {
         *rcode = term ? (uint16_t)RD32(term) : 0;
@@ -1521,7 +1699,7 @@ static uint32_t win_msg(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t cls, uin
         else if (cls == 0x8u && code == 0x68u && hit(m, R(w->layout), x, y) != f) {
             fdo(m, f, fmsg(m, GM_GOINACTIVE, win_gi(m, w), 1, 0, 0, 0));      /* a click elsewhere: abort */
             w->fg = 0;
-            fg_keys(m, w->win, 1);
+            fg_keys(m, w->win, !w->rawonly);
         } else
             return fg_send(m, w, f, GM_HANDLEINPUT, cls, code, qual, x, y, rcode);
     }
@@ -1529,9 +1707,11 @@ static uint32_t win_msg(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t cls, uin
     case 0x200u:                                    /* IDCMP_CLOSEWINDOW */
         return WMHI_CLOSEWINDOW;
     case 0x2u:                                      /* IDCMP_NEWSIZE */
+        w->full_next = 1;
         win_render(m, w);
         return WMHI_NEWSIZE;
     case 0x4u:                                      /* IDCMP_REFRESHWINDOW */
+        w->full_next = 1;
         win_render(m, w);
         return 0;
     case 0x40000u:
@@ -1547,17 +1727,25 @@ static uint32_t win_msg(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t cls, uin
         if (code == 0x68u) {                        /* SELECTDOWN */
             g = hit(m, R(w->layout), x, y);
             w->pressed = g;
+            if (g && g->kind == R_SPACE) {
+                g->smx = x - g->x;
+                g->smy = y - g->y;
+            }
             if (!g) {
                 w->focus = NULL;
                 win_render(m, w);
                 return 0;
             }
-            if (g->kind == R_FOREIGN) {
+            if (g->kind == R_FOREIGN || (g->kind == R_TEXTEDITOR && !g->readonly)) {
+                /* (texteditor.gadget: through its class, AmiRocket's composer is a subclass) */
                 w->pressed = NULL;
                 w->focus = NULL;
                 return fg_click(m, w, g, code, qual, x, y, rcode);
             }
             if (g->kind == R_STRING || g->kind == R_INTEGER) {
+                /* a click only activates it: its GADGETUP comes with Return or Tab, as Intuition's
+                 * (AmiRocket logs in on the password field's GADGETUP) */
+                w->pressed = NULL;
                 w->focus = g;
                 g->cursor = (int)strlen(g->buf);
                 win_render(m, w);
@@ -1664,6 +1852,12 @@ static uint32_t win_msg(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t cls, uin
             *rcode = (uint16_t)code;
             return (cls == 0x400u ? WMHI_RAWKEY : WMHI_VANILLAKEY) | (code & 0xFFu);
         }
+        if (cls == 0x200000u && (code == 13u || code == 9u || code == 8u || code == 127u)) {
+            /* the editing keys as VANILLAKEY: as their RAWKEY */
+            code = code == 13u ? 0x44u : code == 9u ? 0x42u : code == 8u ? 0x41u : 0x46u;
+            cls = 0x400u;
+            ch = 0;
+        }
         if (cls == 0x400u) {
             size_t l = strlen(f->buf);
             if (code == 0x4Fu && f->cursor > 0) f->cursor--;
@@ -1689,6 +1883,11 @@ static uint32_t win_msg(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t cls, uin
                         w->focus->cursor = (int)strlen(w->focus->buf);
                         break;
                     }
+                /* GA_TabCycle: Intuition ends the gadget with a GADGETUP whose code is the Tab (9) */
+                sync_buf(m, f);
+                win_render(m, w);
+                *rcode = 9;
+                return WMHI_GADGETUP | (f->id & 0xFFFFu);
             } else
                 ch = rawkey_char(code, qual);
         }
@@ -1745,6 +1944,8 @@ static uint32_t win_input(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t codept
         qual = RD16(im + 26);
         mx = (int16_t)RD16(im + 32);
         my = (int16_t)RD16(im + 34);
+        if (w->ihook && (cls & w->ihookbits))
+            qrx_os4_call_hook(m, w->ihook, w->obj, im);      /* (A0 hook, A2 window object, A1 message) */
         memset(a, 0xFF, sizeof(a));
         a[1] = im;
         qrx_os4_mos_call(m, "exec.library", -378, d, a);               /* ReplyMsg */
@@ -1793,6 +1994,8 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         if (t == 1) { tags += 8; continue; }                         /* TAG_IGNORE */
         if (t == 2) { tags = v; continue; }                          /* TAG_MORE */
         if (t == 3) { tags += 8 * (v + 1); continue; }               /* TAG_SKIP */
+        if (r->kind == R_TEXTEDITOR && (t & 0xFFFFF000u) == 0x45000u)
+            t = TEXTEDITOR_Dummy + (t & 0xFFFu);    /* gadgets/texteditor.h redefines TEXTEDITOR_Dummy as 0x45000 */
         if (r->kind == R_WINDOW && t >= TU + 0x63u && t <= TU + 0xC0u) {
             /* keep the window's WA_ tags for OpenWindowTagList (the tag list itself is gone by then) */
             for (i = 0; i < r->nwa && r->wa[i][0] != t; i++)
@@ -1926,12 +2129,30 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         case SCROLLER_Dummy + 1: r->stop = (int32_t)v; break;
         case SCROLLER_Dummy + 2: r->svisible = (int32_t)v; break;
         case SCROLLER_Dummy + 3: r->stotal = (int32_t)v; break;
-        case SCROLLER_Dummy + 4: case SLIDER_Dummy + 4: case FUELGAUGE_Dummy + 4: r->orient = v == 2 || v == 1 ? (int)(v == 2 || r->kind != R_FUELGAUGE ? v == 2 || v == 1 : 0) : 0; break;
+        /* SCROLLER_/SLIDER_Orientation: SORIENT_HORIZ is FREEHORIZ (2), SORIENT_VERT FREEVERT (4);
+         * FUELGAUGE_Orientation: FGORIENT_HORIZ 0, FGORIENT_VERT 1 */
+        case SCROLLER_Dummy + 4: case SLIDER_Dummy + 4: r->orient = (v & 4u) ? 1 : 0; break;
+        case FUELGAUGE_Dummy + 4: r->orient = v == 1; break;
         case SLIDER_Dummy + 1: case FUELGAUGE_Dummy + 1: r->lmin = (int32_t)v; break;
         case SLIDER_Dummy + 2: case FUELGAUGE_Dummy + 2: r->lmax = (int32_t)v; break;
         case SLIDER_Dummy + 3: case FUELGAUGE_Dummy + 3: r->level = (int32_t)v; break;
         case SPACE_Dummy + 1: r->spaceh = (int)v; break;
         case SPACE_Dummy + 2: r->spacew = (int)v; break;
+        case SPACE_Dummy + 7: r->shook = v; break;                    /* SPACE_RenderHook */
+        case TEXTEDITOR_Dummy + 0x02:                                 /* GA_TEXTEDITOR_Contents */
+            gstr(m, v, r->buf, sizeof(r->buf));
+            r->cursor = (int)strlen(r->buf);
+            break;
+        case TEXTEDITOR_Dummy + 0x19: r->readonly = v != 0; break;    /* GA_TEXTEDITOR_ReadOnly */
+        case TEXTEDITOR_Dummy + 0x04: case TEXTEDITOR_Dummy + 0x05: {  /* CursorX, CursorY */
+            int k, x = 0, y = 0;
+            if (t == TEXTEDITOR_Dummy + 0x04) r->smx = (int)v; else r->smy = (int)v;
+            for (k = 0; r->buf[k] && !(y == r->smy && (x == r->smx || r->buf[k] == '\n')); k++) {
+                if (r->buf[k] == '\n') { y++; x = 0; } else x++;
+            }
+            r->cursor = k;
+            break;
+        }
         /* getfile */
         case GETFILE_Dummy + 8: case GETFILE_Dummy + 6:               /* FullFile, File */
             gstr(m, v, r->buf, sizeof(r->buf));
@@ -1950,6 +2171,8 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         case WINDOW_Dummy + 4: r->menustrip = v; break;
         case WINDOW_Dummy + 13: r->appport = v; break;
         case WINDOW_Dummy + 7: r->sharedport = v; break;              /* WINDOW_SharedPort */
+        case WINDOW_Dummy + 15: r->ihook = v; break;                  /* WINDOW_IDCMPHook */
+        case WINDOW_Dummy + 16: r->ihookbits = v; break;              /* WINDOW_IDCMPHookBits */
         case TU + 0x64u: r->wl = (int)v; break;                       /* WA_Left */
         case TU + 0x65u: r->wt = (int)v; break;
         case TU + 0x66u: if ((int)v - 8 > r->ww) r->ww = (int)v - 8; break;     /* WA_Width */
@@ -1973,12 +2196,44 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
 static uint32_t get_attr(qrx_mos_t *m, robj_t *r, uint32_t a, uint32_t st, int *known)
 {
     *known = 1;
+    if (r->kind == R_TEXTEDITOR && (a & 0xFFFFF000u) == 0x45000u)
+        a = TEXTEDITOR_Dummy + (a & 0xFFFu);
     switch (a) {
     case GA_ID: return r->id;
     case GA_UserData: return r->userdata;
+    case 0x85019006u: case 0x85019007u:           /* BITMAP_Width/Height: the image's size */
+        if (r->kind != R_BITMAP) {
+            *known = 0;
+            return 0;
+        }
+        return a == 0x85019006u ? (r->w > 0 ? (uint32_t)r->w : 16u) : (r->h > 0 ? (uint32_t)r->h : 16u);
     case GA_Selected: return (uint32_t)r->selected;
     case GA_Disabled: return (uint32_t)r->disabled;
     case STRINGA_Dummy + 0x12: sync_buf(m, r); return r->gbuf;
+    case TEXTEDITOR_Dummy + 0x04: case TEXTEDITOR_Dummy + 0x05: {      /* GA_TEXTEDITOR_CursorX, Y */
+        int k, x = 0, y = 0;
+        for (k = 0; k < r->cursor && r->buf[k]; k++) {
+            if (r->buf[k] == '\n') { y++; x = 0; } else x++;
+        }
+        return (uint32_t)(a == TEXTEDITOR_Dummy + 0x04 ? x : y);
+    }
+    case TEXTEDITOR_Dummy + 0x0c: return 1;                           /* GA_TEXTEDITOR_HasChanged */
+    case TEXTEDITOR_Dummy + 0x02: sync_buf(m, r); return r->gbuf;
+    case SPACE_Dummy + 3: return (uint32_t)r->smx;                     /* SPACE_MouseX */
+    case SPACE_Dummy + 4: return (uint32_t)r->smy;
+    case SPACE_Dummy + 6: {                                           /* SPACE_AreaBox: window coordinates */
+        robj_t *w = r->parentwin ? R(r->parentwin) : NULL;
+        int bl = 0, bt = 0, iw, ih;
+        if (!r->sbox && !(r->sbox = qrx_mos_alloc(m, 8, MEMF_CLEAR)))
+            return 0;
+        if (w && w->win)
+            win_inner(m, w, &bl, &bt, &iw, &ih);
+        WR16(r->sbox, bl + r->x);
+        WR16(r->sbox + 2, bt + r->y);
+        WR16(r->sbox + 4, r->w > 0 ? r->w : 0);
+        WR16(r->sbox + 6, r->h > 0 ? r->h : 0);
+        return r->sbox;
+    }
     case INTEGER_Dummy + 1: return (uint32_t)r->number;
     case CHOOSER_Dummy + 5: case CLICKTAB_Dummy + 2: case RADIOBUTTON_Dummy + 4: return (uint32_t)r->active;
     case LISTBROWSER_Dummy + 4: return (uint32_t)r->active;
@@ -2046,11 +2301,134 @@ static void dispose_tree(qrx_mos_t *m, qrx_os4_t *o, robj_t *r)
     r->nchild = 0;
 }
 
+/* texteditor.gadget: its text in buf (lines with \n), the cursor an offset in it. A click is
+ * GM_HITTEST and GM_GOACTIVE through its class (a program's subclass sees the keys first),
+ * the keys come as GM_HANDLEINPUT { id, GInfo, IEvent 8, Termination 12 }. */
+static uint32_t ted_vec(qrx_mos_t *m, const char *s)
+{
+    uint32_t d[8], a[6], v, n = (uint32_t)strlen(s) + 1u;
+    memset(d, 0, sizeof(d));
+    memset(a, 0, sizeof(a));
+    d[0] = n;
+    d[1] = MEMF_CLEAR;
+    v = qrx_os4_mos_call(m, "exec.library", -684, d, a);           /* AllocVec: the program FreeVecs it */
+    if (v)
+        qrx_mos_put(m, v, s, n);
+    return v;
+}
+
+static void ted_insert(robj_t *r, const char *t)
+{
+    size_t l = strlen(r->buf), n = strlen(t);
+    if (r->cursor > (int)l) r->cursor = (int)l;
+    if (l + n >= MAX_TEXT) n = MAX_TEXT - 1 - l;
+    memmove(r->buf + r->cursor + n, r->buf + r->cursor, l - (size_t)r->cursor + 1);
+    memcpy(r->buf + r->cursor, t, n);
+    r->cursor += (int)n;
+}
+
+static uint32_t ted_method(qrx_mos_t *m, robj_t *r, uint32_t id, uint32_t msg)
+{
+    switch (id) {
+    case GM_HITTEST:
+        return GMR_GADGETHIT;
+    case GM_GOACTIVE:
+        r->cursor = (int)strlen(r->buf);
+        touch(m, r);
+        return 0;                                               /* GMR_MEACTIVE */
+    case GM_GOINACTIVE:
+        touch(m, r);
+        return 0;
+    case GM_HANDLEINPUT: {
+        uint32_t ie = RD32(msg + 8), code, qual;
+        size_t l = strlen(r->buf);
+        char ch[2] = { 0, 0 };
+        if (!ie || RD8(ie + 4) != 1u)                           /* IECLASS_RAWKEY only */
+            return 0;
+        code = RD16(ie + 6);
+        qual = RD16(ie + 8);
+        if (code & 0x80u)
+            return 0;
+        switch (code) {
+        case 0x44: case 0x43: ted_insert(r, "\n"); break;          /* Return, Enter */
+        case 0x41:                                              /* Backspace */
+            if (r->cursor > 0) {
+                memmove(r->buf + r->cursor - 1, r->buf + r->cursor, l - (size_t)r->cursor + 1);
+                r->cursor--;
+            }
+            break;
+        case 0x46:                                              /* Del */
+            if (r->cursor < (int)l)
+                memmove(r->buf + r->cursor, r->buf + r->cursor + 1, l - (size_t)r->cursor);
+            break;
+        case 0x4F: if (r->cursor > 0) r->cursor--; break;        /* left */
+        case 0x4E: if (r->cursor < (int)l) r->cursor++; break;   /* right */
+        case 0x4C: case 0x4D:                                   /* up, down: line start / end */
+            if (code == 0x4C) { while (r->cursor > 0 && r->buf[r->cursor - 1] != '\n') r->cursor--; }
+            else { while (r->cursor < (int)l && r->buf[r->cursor] != '\n') r->cursor++; }
+            break;
+        case 0x45:                                              /* Esc: the gadget ends */
+            touch(m, r);
+            return GMR_NOREUSE;
+        case 0x42: ted_insert(r, "\t"); break;
+        default:
+            ch[0] = rawkey_char(code, qual);
+            if (!ch[0])
+                return 0;
+            ted_insert(r, ch);
+            break;
+        }
+        touch(m, r);
+        return 0;
+    }
+    case GM_TEXTEDITOR_ClearText:
+        r->buf[0] = 0;
+        r->cursor = 0;
+        touch(m, r);
+        return 1;
+    case GM_TEXTEDITOR_ExportText:
+        return ted_vec(m, r->buf);
+    case GM_TEXTEDITOR_InsertText: {                            /* { id, GInfo, text, pos } */
+        char t[MAX_TEXT];
+        int32_t pos = (int32_t)RD32(msg + 12);
+        gstr(m, RD32(msg + 8), t, sizeof(t));
+        if (pos == 1) r->cursor = 0;                            /* GV_TEXTEDITOR_InsertText_Top */
+        else if (pos == 2) r->cursor = (int)strlen(r->buf);     /* _Bottom */
+        ted_insert(r, t);
+        touch(m, r);
+        return 1;
+    }
+    case GM_TEXTEDITOR_BlockInfo: {                             /* no marked block */
+        int k;
+        for (k = 2; k < 6; k++)
+            if (RD32(msg + 4u * (uint32_t)k))
+                WR32(RD32(msg + 4u * (uint32_t)k), 0);
+        return 0;
+    }
+    default:                                                    /* ARexxCmd, AddChangeListener... */
+        if (getenv("QRX_REACTION_LOG")) {
+            char t[256] = "";
+            if (id == GM_TEXTEDITOR_ARexxCmd)
+                gstr(m, RD32(msg + 8), t, sizeof(t));
+            qrx_mos_log(m, "ReAction: texteditor method 0x%x %s", id, t);
+        }
+        return 0;
+    }
+}
+
 uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_t cl, uint32_t obj, uint32_t msg)
 {
     uint32_t id = msg ? RD32(msg) : 0, res;
     robj_t *r = R(obj);
     ro_os4 = o;
+    if (kind == R_TEXTEDITOR && r && (id <= GM_GOINACTIVE || (id >= GM_TEXTEDITOR_ARexxCmd && id <= GM_TEXTEDITOR_AddChangeListener)))
+        return ted_method(m, r, id, msg);
+    if (kind == R_TEXTEDITOR && r && (id == OM_SET || id == OM_UPDATE) && getenv("QRX_REACTION_LOG")) {
+        uint32_t t = RD32(msg + 4);
+        int k;
+        for (k = 0; t && k < 16 && RD32(t); k++, t += 8)
+            qrx_mos_log(m, "ReAction: texteditor set %08x = %08x", RD32(t), RD32(t + 4));
+    }
     switch (id) {
     case OM_NEW:
         res = qrx_os4_boopsi_super(m, o, cl, obj, msg);
@@ -2065,6 +2443,19 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
             if (kind == R_SCROLLER || kind == R_SLIDER)
                 r->orient = 1;
             set_attrs(m, r, RD32(msg + 4), 1);
+            if (kind == R_MENU) {
+                /* MA_AddChild: children named at OM_NEW are added to it */
+                uint32_t t = RD32(msg + 4), g = 0;
+                while (t && g++ < 256) {
+                    uint32_t tg = RD32(t), v = RD32(t + 4);
+                    if (tg == 0)
+                        break;
+                    if (tg == 2) { t = v; continue; }
+                    if (tg == 0x80440032u && R(v))
+                        R(v)->menuparent = res;
+                    t += 8;
+                }
+            }
             if (kind == R_LAYOUT && r->label && !r->bevel)
                 r->bevel = 2;
             if (kind == R_STRING || kind == R_INTEGER || kind == R_GETFILE)
@@ -2095,6 +2486,36 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
         qrx_os4_boopsi_super(m, o, cl, obj, msg);
         return 1;
     case OM_GET:
+        if (r && r->kind == R_SPACE && (RD32(msg + 4) == SPACE_Dummy + 6u || RD32(msg + 4) == SPACE_Dummy + 10u)) {
+            /* SPACE_AreaBox (struct IBox **) / SPACE_RenderBox (struct IBox *): the space's box in
+             * the window, where the program draws itself */
+            robj_t *w = r->parentwin ? R(r->parentwin) : NULL;
+            int bl = 0, bt = 0, iw, ih;
+            uint32_t st = RD32(msg + 8), box = st;
+            if (w && w->open && w->win)
+                win_inner(m, w, &bl, &bt, &iw, &ih);
+            if (RD32(msg + 4) == SPACE_Dummy + 6u) {
+                if (!r->sbox)
+                    r->sbox = qrx_mos_alloc(m, 8, MEMF_CLEAR);
+                box = r->sbox;
+                if (st)
+                    WR32(st, box);
+            }
+            if (box) {
+                WR16(box, bl + r->x);
+                WR16(box + 2, bt + r->y);
+                WR16(box + 4, r->w);
+                WR16(box + 6, r->h);
+            }
+            r->appdraw = 1;
+            return 1;
+        }
+        if (r && r->kind == R_MENU && RD32(msg + 4) == 0x8044000Du) {
+            /* MA_Parent: the menu or item it was added to (PuTTY walks up the menu with it) */
+            if (RD32(msg + 8))
+                WR32(RD32(msg + 8), r->menuparent);
+            return 1;
+        }
         if (r) {
             int known;
             uint32_t v = get_attr(m, r, RD32(msg + 4), RD32(msg + 8), &known);
@@ -2153,8 +2574,17 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
             if (r->varargs)
                 req_format(m, b, sizeof(b), r->varargs);
             fprintf(stderr, "[ReAction] requester: \"%s\" [%s] -> 1\n", b, g);
+            {
+                extern int qrx_os4_trace_after_dialog;
+                if (qrx_os4_trace_after_dialog)
+                    m->trace = 1;
+            }
         }
         return 1;
+    case 0x109u:                                    /* OM_ADDMEMBER { member } */
+        if (r && kind == R_MENU && R(RD32(msg + 4)))
+            R(RD32(msg + 4))->menuparent = obj;
+        return qrx_os4_boopsi_super(m, o, cl, obj, msg);
     default:
         if (kind == R_WINDOW || kind == R_REQUESTER)
             return 0;

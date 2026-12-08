@@ -86,6 +86,54 @@ Nanosaur 2 Demo braucht nur 277 (Carbon 102, CoreServices 66, libSystem 33, Open
 das erste Ziel mit Grafik, mit demselben Profil wie Halo (Carbon + OpenGL). iCab 3 für OS X ist CFM/PEF (Carbon im
 klassischen Format): dafür ist Executor mit CarbonLib der kürzere Weg.
 
+## Stand M2–M5 (Nanosaur 2)
+
+Nanosaur 2 Demo ist spielbar: Legal-Screen (GIF als Textur), Pangea-Logo in 3D, Menü, Wurmloch-Intro und Level 1
+mit HUD, Gelände, Wald und Sauriern; Steuerung über die HID-Tastatur ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)).
+Mit llvmpipe (Software-GL, ohne GPU) etwa 25 Bilder/s. Neu:
+
+- `qd_gl.c` + `qd_gl_gen.h` (aus `gen_gl.py`): alle 759 Slots der CGL-Dispatch-Tabelle (Ordnung von 10.5) und die
+  gleichnamigen Importe. AGL liefert ein CGL-Kontextobjekt im PowerPC-Speicher (CGLMacro-Programme rufen die Slots
+  direkt). Pixeldaten laufen mit `GL_UNPACK_SWAP_BYTES`/`GL_PACK_SWAP_BYTES`; Client-Arrays werden je APPLE-VAO
+  aufgezeichnet und beim Zeichnen gewandelt; Buffer-Objekte liegen im PowerPC-Speicher (`glMapBuffer`); Fences,
+  VAR, Apple-Enums werden nachgebildet. Host: SDL2-Fenster mit GL-Compatibility-Kontext (Pi 4: Mesa V3D).
+- `qd_cf.c`: CoreFoundation (CFString inkl. CFSTR-Konstanten, CFNumber, CFBoolean, CFArray, CFDictionary, CFData,
+  CFUUID, CFBundle, CFURL, Preferences-Platzhalter).
+- `qd_toolbox.c`: Carbon Event Manager (Handler, Timer, Modal-Loops; Nib-Dialoge werden mit OK beantwortet),
+  klassische Ereignisse und `GetKeys`, Fenster/Controls/Menüs soweit Spiele sie brauchen, QuickDraw-GWorlds und
+  CopyBits, QuickTime-Grafikimporter (JPEG/PNG/GIF über stb_image, TIFF/LZW nativ) und `DecompressImage`,
+  Filme zeitgesteuert (stumm), CoreGraphics-Bildschirmmodi, IOKit ohne Geräte, Gestalt (10.5.8), Zeit.
+- `qd_iokit.c`: IOKit mit einer HID-Tastatur (Registry-Eintrag mit Elementen der Usage-Page 7,
+  IOHIDDeviceInterface/IOHIDQueueInterface als COM-Objekte im PowerPC-Speicher, Werte aus der Host-Tastatur).
+- `qd_sound.c`: Sound Manager auf SDL-Audio (44,1 kHz Stereo-Mixer; bufferCmd/soundCmd/freqCmd mit Schleifen,
+  volumeCmd/ampCmd/rateMultiplierCmd, Befehlswarteschlangen, callBackCmd, SndChannelStatus; 8/16 Bit, twos/sowt/raw,
+  IMA4). Ton von QuickTime-Filmen (Musik und Sprecher, AAC in .m4a) wird mit libavformat/libavcodec/libswresample
+  im Hintergrund dekodiert, wenn sie beim Bauen vorhanden sind (sonst stumm).
+- `qd_carbon.c`: FSSpec und klassischer File Manager, Alias-Records (ResolveAlias/FSResolveAlias), Resource Manager (Resource-Forks als `name:rsrc`,
+  AppleDouble `._name` oder `..namedfork/rsrc`), FindFolder; Pfade ohne Rücksicht auf Groß-/Kleinschreibung (HFS+).
+- Threads: kooperativ (je Thread eigener PowerPC-Zustand und Host-Stack per ucontext), Wechsel nach jeder
+  Zeitscheibe des JIT und bei blockierenden Aufrufen.
+- Unbeaufsichtigte Läufe: `QRX_DARWIN_SHOTS=dir` (Bilder alle `QRX_DARWIN_SHOT_EVERY` Frames),
+  `QRX_DARWIN_KEYS="5000:space,9000:return,12000:w*3000,15000:click@400;300,16000:move@10;10"` (Tasten, gehaltene
+  Tasten, Mausklicks), `QRX_DARWIN_FRAMES=n`, `SDL_VIDEODRIVER=offscreen`; Ablaufprotokolle mit `QRX_DARWIN_TRACE_FILES`,
+  `QRX_DARWIN_TRACE_HID`, `QRX_DARWIN_TRACE_KEYS`, `QRX_DARWIN_TRACE_UI`, `QRX_DARWIN_TRACE_GL`.
+
+Bauen auf dem Raspberry Pi 4 (Raspberry Pi OS / Debian, 64 Bit):
+
+    sudo apt install libsdl2-dev libavformat-dev libavcodec-dev libswresample-dev
+    tools/qrxdarwin/build.sh
+
+Kreuzübersetzt (Ubuntu, arm64-Multiarch mit `libsdl2-dev:arm64` usw.):
+
+    PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig CC=aarch64-linux-gnu-gcc \
+      SDL2_CFLAGS="$(PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig pkg-config --cflags sdl2)" \
+      SDL2_LIBS="$(PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig pkg-config --libs sdl2)" \
+      tools/qrxdarwin/build.sh qrx-darwin-a64
+
+Unter qemu-aarch64 (A64-JIT aktiv) erreicht Nanosaur 2 damit ebenfalls das Hauptmenü; auf dem Pi zeichnet Mesa V3D.
+
+Nächste Schritte: Halo-Demo (Carbon + OpenGL wie Nanosaur 2), Messung auf echter Pi-4-Hardware.
+
 ## Fahrplan
 
 1. **M1 (erledigt):** Lader, Binden, JIT, libSystem, erstes echtes Programm.

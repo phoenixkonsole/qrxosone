@@ -1084,6 +1084,7 @@ static uint32_t legacy_texture(x86cpu *c,uint32_t surface){
     return t->hg;
 }
 static uint32_t legacy_cur;
+static bool lg_noz;              /* no Z buffer surface: depth is cleared at every Present */
 static void legacy_bind(x86cpu *c,uint32_t surface){legacy_cur=surface;(void)c;}
 /* QRX_D3D_TRACE=first:last: the Direct3D 5-7 render states and draws of those frames on stderr */
 static uint64_t lg_frame;
@@ -1206,8 +1207,13 @@ DF(L_UnlockRT){
     free(px);
     return D3D_OK;
 }
-DF(L_Present){NOARGS;qrx_hg_present();lg_frame++;if(lg_tracing())fprintf(stderr,"[D3DT] ---- frame %llu\n",(unsigned long long)lg_frame);return D3D_OK;}
+DF(L_Present){NOARGS;qrx_hg_present();if(lg_noz)qrx_hg_clear(false,true,0,0,0,0,1.0f);lg_frame++;if(lg_tracing())fprintf(stderr,"[D3DT] ---- frame %llu\n",(unsigned long long)lg_frame);return D3D_OK;}
 DF(L_Scene){NOARGS;return D3D_OK;}
+/* (has): whether the program made a Z buffer. The devices report D3DPRASTERCAPS_ZBUFFERLESSHSR, as
+   PowerVR did: without a Z buffer the hardware still hides surfaces and starts each frame with a clean
+   depth, so the depth buffer is cleared at every Present then (Tomb Raider 2 and Rogue Squadron make
+   none; Rogue's missions never clear depth themselves) */
+DF(L_ZBuf){NOARGS;lg_noz=!a[0];return D3D_OK;}
 DF(L_Viewport){NOARGS;ensure_state();st.vx=(int)a[0];st.vy=(int)a[1];st.vw=(int)a[2];st.vh=(int)a[3];return D3D_OK;}
 DF(L_SetTransform){
     /* D3DTRANSFORMSTATE_WORLD 1, VIEW 2, PROJECTION 3 */
@@ -1345,7 +1351,7 @@ static const Impl impls[]={
     {NULL,NULL,NULL}
 };
 const QRXHostApi qrx_api_d3d[]={
-    {"D3DL_Open",2,L_Open},{"D3DL_LockRT",5,L_LockRT},{"D3DL_UnlockRT",5,L_UnlockRT},{"D3DL_Present",1,L_Present},{"D3DL_Scene",1,L_Scene},{"D3DL_Viewport",4,L_Viewport},{"D3DL_Clear",7,Clear},
+    {"D3DL_Open",2,L_Open},{"D3DL_LockRT",5,L_LockRT},{"D3DL_UnlockRT",5,L_UnlockRT},{"D3DL_Present",1,L_Present},{"D3DL_Scene",1,L_Scene},{"D3DL_ZBuf",1,L_ZBuf},{"D3DL_Viewport",4,L_Viewport},{"D3DL_Clear",7,Clear},
     {"D3DL_SetTransform",3,L_SetTransform},{"D3DL_SetRenderState",3,L_SetRenderState},{"D3DL_GetRenderState",3,L_GetRenderState},{"D3DL_GetTransform",3,L_GetTransform},{"D3DL_SetTexture3",3,L_SetTexture3},{"D3DL_SetTexture7",3,L_SetTexture7},
     {"D3DL_TextureStage",4,L_TextureStage},{"D3DL_Draw2",6,L_Draw2},{"D3DL_DrawIndexed2",8,L_DrawIndexed2},{"D3DL_DrawFVF",6,L_DrawFVF},
     {"D3DL_DrawIndexedFVF",8,L_DrawIndexedFVF},{"D3DL_DrawVB",6,L_DrawVB},{"D3DL_DrawIndexedVB3",6,L_DrawIndexedVB3},{"D3DL_DrawIndexedVB7",8,L_DrawIndexedVB7},

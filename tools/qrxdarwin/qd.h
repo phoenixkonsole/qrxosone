@@ -85,14 +85,64 @@ uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args);
 /* a native function as a PowerPC function pointer (for dyld_func_lookup, callbacks into the HLE) */
 uint32_t qd_stub_for(qd_t *q, const char *name, qd_fn fn);
 void qd_set_errno(qd_t *q, int host_errno);
+
+/* cooperative threads (qd_main.c): yield at blocking calls; sleep_s > 0 also waits */
+void qd_yield(qd_t *q, double sleep_s);
+uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg);
+uint32_t qd_thread_self(qd_t *q);
+int qd_thread_join(qd_t *q, uint32_t id, uint32_t *result);
+void qd_thread_exit(qd_t *q, uint32_t value);
 void qd_exit(qd_t *q, int code);
 
 /* the tables of the native libraries (qd_libsystem.c, ...) */
 extern const qd_export_t qd_libsystem[];
 extern const qd_export_t qd_carbon_files[];
+extern qd_export_t qd_opengl[];
+extern const qd_export_t qd_corefoundation[];
+extern const qd_export_t qd_toolbox[];
+extern const qd_export_t qd_iokit[];
+extern const qd_export_t qd_sound[];
+void qd_sound_pump(qd_t *q);
+int qd_stream_open(const char *path);
+void qd_stream_play(int id, int on);
+void qd_stream_rewind(int id);
+void qd_stream_volume(int id, int vol);
+void qd_stream_close(int id);
+
+/* CoreFoundation objects for the other libraries (qd_cf.c) */
+uint32_t qd_cf_string(qd_t *q, const char *s);
+const char *qd_cf_cstr(qd_t *q, uint32_t s);
+uint32_t qd_cf_number(qd_t *q, double v);
+double qd_cf_number_value(qd_t *q, uint32_t o);
+uint32_t qd_cf_bool(qd_t *q, int v);
+uint32_t qd_cf_array(qd_t *q);
+void qd_cf_array_append(qd_t *q, uint32_t a, uint32_t v);
+uint32_t qd_cf_dict(qd_t *q);
+void qd_cf_dict_set(qd_t *q, uint32_t d, uint32_t key, uint32_t v);
+uint32_t qd_cf_dict_get(qd_t *q, uint32_t d, const char *key);
+const char *qd_cf_url_path(qd_t *q, uint32_t url);
+const char *qd_bundle_root(qd_t *q);
+
+/* files (qd_carbon.c): FSRef/FSSpec <-> host paths, handles */
+int qd_fsref_from_path(qd_t *q, uint32_t ref, const char *path);
+const char *qd_fsref_path(qd_t *q, uint32_t ref);
+const char *qd_fsspec_path(qd_t *q, uint32_t spec, char *buf, size_t size);
+uint32_t qd_new_handle(qd_t *q, uint32_t size);
+void qd_make_fsspec(qd_t *q, uint32_t spec, const char *path);
+
+/* host window and input (qd_gl.c) */
+void qd_host_pump(qd_t *q);
+void qd_host_keymap(uint8_t out[16]);
+void qd_host_mouse(int *x, int *y, int *down);
+int qd_host_quit_requested(void);
+int qd_host_next_key(int *down, int *code, int *ch);
+void qd_host_screen(int *w, int *h);
+void qd_host_set_screen(int w, int h);
+int qd_port_size(qd_t *q, uint32_t port, int *w, int *h);
 const qd_export_t *qd_lookup(const char *name);
 
 /* host paths for Mac paths (identity for now; QRX OS One maps its volumes here) */
 const char *qd_host_path(qd_t *q, const char *mac_path, char *buf, size_t size);
+void qd_fold_case(char *path);      /* fix the case of path components in place (HFS+ ignores case) */
 
 #endif

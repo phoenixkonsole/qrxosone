@@ -281,7 +281,7 @@ static void present(qwin *w, dxobj *prim)
     qwnd *t = dd && dd->hwnd ? W(w, dd->hwnd) : NULL;
     /* No DirectDraw palette: the screen shows the system palette, which GDI programs set. */
     const uint32_t *pal = prim->pal >= 0 ? DXO(prim->pal).ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
-    int x, y, ww, hh;
+    int x, y, ww, hh, ox = 0, oy = 0, srcw = prim->sw, srch = prim->sh, part = 0;
     {   /* display gamma (QRX_GAMMA, see hle.c) on the colours an 8-bit screen shows */
         static uint32_t gpal[256];
         static uint8_t lut[256];
@@ -331,8 +331,10 @@ static void present(qwin *w, dxobj *prim)
         if (cw <= 0 || ch <= 0) return;
         src = prim->mem + (uint32_t)cy * (uint32_t)prim->pitch + (uint32_t)cx * (uint32_t)prim->bpp / 8u;
         if (!w->grab_path[0] && t->be && w->be->present_frame && w->be->present_frame(w, t, src, prim->pitch, cw, ch, prim->bpp, p8)) return;
+        /* no present_frame (headless tests): copy that part into the window like a full screen */
+        ox = cx; oy = cy; srcw = cw; srch = ch; part = 1;
     }
-    if (dd && !dd->exclusive && prim->sw >= 1024) return;
+    if (part) goto copy;
     if (t->cw != prim->sw || t->ch != prim->sh) {
         const qhle *mv = qw_find_hle("user32", "MoveWindow");
         uint32_t b[16];
@@ -362,13 +364,14 @@ static void present(qwin *w, dxobj *prim)
             return;
         }
     }
+copy:
     surf_resize(&t->surf, t->cw, t->ch);
-    ww = prim->sw < t->surf.w ? prim->sw : t->surf.w;
-    hh = prim->sh < t->surf.h ? prim->sh : t->surf.h;
+    ww = srcw < t->surf.w ? srcw : t->surf.w;
+    hh = srch < t->surf.h ? srch : t->surf.h;
     {
         for (y = 0; y < hh; y++) {
             uint32_t *dst = t->surf.pix + (size_t)y * (size_t)t->surf.w;
-            uint32_t ga = prim->mem + (uint32_t)(y * prim->pitch);
+            uint32_t ga = prim->mem + (uint32_t)((oy + y) * prim->pitch) + (uint32_t)ox * (uint32_t)prim->bpp / 8u;
             /* rows may cross guest pages: read through the page-safe accessors when needed */
             uint8_t *row = x86_host_ptr(C, ga);
             int contiguous = row && ((ga & 0xFFFu) + (uint32_t)prim->pitch <= 0x1000u);
@@ -505,6 +508,10 @@ static void fill_desc(qwin *w, uint32_t d, dxobj *s, uint32_t surfptr)
     }
     WR32(d + 104, s->caps);
 }
+/* Whether the program made a Z buffer surface. Without one the host clears depth at every Present,
+   as the hidden-surface removal the devices report (ZBUFFERLESSHSR) would */
+static int g_zsurf_made;
+static void d3d_tell_zbuf(qwin *w);
 FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
     dxobj *dd = ob(w, a[0], OB_DD);
     uint32_t d = a[1], flags, caps, id;
@@ -513,6 +520,7 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
     if (!dd || !d) return DDERR_INVALIDPARAMS;
     flags = RD32(d + 4); caps = ((flags & 1) || RD32(d + 104)) ? RD32(d + 104) : 0x40;   /* Doom95 fills caps without the flag */
     if (w->verbose) qw_log(w, "DirectDraw: CreateSurface flags=%08x caps=%08x back=%u size=%ux%u", flags, caps, RD32(d + 20), RD32(d + 12), RD32(d + 8));
+    if ((caps & 0x20000u) && !g_zsurf_made) { g_zsurf_made = 1; d3d_tell_zbuf(w); }                  /* ZBUFFER */
     /* No SetDisplayMode: the desktop's mode. A windowed program draws into a primary surface
      * as large as the desktop, at its window's screen position. */
     if (!dd->mw) { dd->mw = dd->exclusive ? 640 : 1024; dd->mh = dd->exclusive ? 480 : 768; dd->mbpp = qw_needs_256_colours(w) ? 8 : 16; }
@@ -1021,6 +1029,9 @@ FN(s_Unlock) {
         uint32_t args[5];
         g_rt_locked = -1;
         call_host(w, "D3DL_UnlockRT", (int)rt_args(s, args), args);
+        /* The front buffer is what the screen shows: drawing on it is seen at once, without a Flip.
+           Rogue Squadron's menu draws so after its intro and never flips again. */
+        if (s->primary && !s->back) { args[0] = 0; call_host(w, "D3DL_Present", 1, args); }
         return DD_OK;
     }
     publish(w, s); after_draw(w, s);
@@ -1485,8 +1496,9 @@ static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
     qw_free(w, buf);
     return DD_OK;
 }
-/* (this, DIDEVICEINSTANCEA *): as EnumDevices describes the device; the DirectX 3 form (324 bytes)
-   has no force-feedback driver GUID and no usage fields. Rogue Squadron asks every device. */
+/* (this, DIDEVICEINSTANCEA *): as EnumDevices describes the device; the DirectX 3 form (560 bytes)
+   has no force-feedback driver GUID and no usage fields. Rogue Squadron asks every device and sets up
+   its keyboard and mouse only when this succeeds. */
 FN(dv_GetDeviceInfo) {
     static const uint32_t d1[4] = { 0, 0x6F1D2B61u, 0x6F1D2B60u, QRX_PAD_GUID1 }, ty[4] = { 0, 0x0403u, 0x0202u, 0x0504u };
     static const char *nm[4] = { "", "Keyboard", "Mouse", "QRX Gamepad" };
@@ -1494,7 +1506,7 @@ FN(dv_GetDeviceInfo) {
     uint32_t sz, k;
     if (!d || !a[1] || d->kind < 1 || d->kind > 3) return DDERR_INVALIDPARAMS;
     sz = RD32(a[1]);
-    if (sz != 580 && sz != 324) return DDERR_INVALIDPARAMS;
+    if (sz != 580 && sz != 560) return DDERR_INVALIDPARAMS;
     for (k = 4; k < sz; k += 4) WR32(a[1] + k, 0);
     WR32(a[1] + 4, d1[d->kind]); WR32(a[1] + 8, 0x11CFD5A0u); WR32(a[1] + 12, 0x4544C7BFu); WR32(a[1] + 16, 0x00005453u);
     for (k = 0; k < 16; k += 4) WR32(a[1] + 20 + k, RD32(a[1] + 4 + k));
@@ -1760,6 +1772,13 @@ FN(lg_FindDevice) {                       /* (this, search, result) */
     WR32(a[2] + 272, 252);
     return DD_OK;
 }
+static void d3d_tell_zbuf(qwin *w)
+{
+    uint32_t args[1];
+    if (!g_d3d_active) return;
+    args[0] = (uint32_t)g_zsurf_made;
+    call_host(w, LG("ZBuf"), 1, args);
+}
 static uint32_t lg_open_device(qwin *w, uint32_t surface, int vt)
 {
     dxobj *s = sf(w, surface);
@@ -1768,6 +1787,7 @@ static uint32_t lg_open_device(qwin *w, uint32_t surface, int vt)
     args[0] = (uint32_t)s->sw; args[1] = (uint32_t)s->sh;
     call_host(w, LG("Open"), 2, args);
     g_d3d_active = 1;
+    d3d_tell_zbuf(w);
     dev = com_new(w, vt, surface);
     return dev;
 }

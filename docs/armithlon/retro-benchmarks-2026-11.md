@@ -211,15 +211,15 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Turok 3Dfx `turok3dfx` | Glide 2 | Datei fehlt | **Spielt** über Glide |
 | Turok 2 | Glide 3 | – | **Spielt**: Intro, Level, Gegner, HUD, dunkle Schatten; beendet sich sauber |
 | Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
-| MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
-| Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
+| MDK | DirectDraw (eigene 3D-Engine) | – | **Spielt**: Level 7, laufen, drehen, schießen, etwa 30 Bilder/s mit `QRX_HL_REALTIME=1` (Stand 2026-12-08) |
+| Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | **Spielen** (Stand 2026-12-08): Daytona-Rennen mit Rolling Start, VF2-Kampf Runde 1, Virtua Squad Stage 1 |
 | Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
-| Rogue Squadron | Direct3D 6 | schwarz | schwarz: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
-| Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
+| Rogue Squadron | Direct3D 6 | schwarz | **Bis in die erste Mission spielbar**: Intro, Pilot anlegen, Levelauswahl, Ambush at Mos Eisley (Stand 2026-12-08, s. u.); früher: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
+| Sega Rally | DirectDraw (Fenster) | weiß | **Fährt**: Logos, Menüs, Rennen Forest mit laufender Uhr (Stand 2026-12-08, s. u.) |
 | Descent 3 Demo 2 | OpenGL, Glide 2.43 | Meldung | **Läuft über OpenGL und Glide** (ohne Launcher, s. u.): Logos, Pilot, Hauptmenü, neues Spiel, TelCom-Briefing |
-| Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
+| Fury3, Gex | DirectDraw | – | **Spielen** (Stand 2026-12-08): Fury3 über *Game › New Game* bis in den Flug; Gex im ersten Level (s. u.) |
 
 ### Behoben auf dem Weg
 
@@ -336,6 +336,86 @@ jetzt in eigenen 260-Byte-Puffern (`dd_enum_strs` in `win32/dx.c`). Der Starter 
 schreibt `VDEVICE`, `Driver=D3D`, Joystick und Soundkarte in die Registry und startet das Spiel.
 Das Menü bleibt trotzdem schwarz, auch ohne Sound (`SoundCard=FALSE`). Nur `Source Dir` fragt das
 Spiel noch ab und findet es nicht.
+
+Gelöst (2026-12-08): Das Menü wurde die ganze Zeit gezeichnet, nur nie angezeigt. Der Weg dorthin:
+Das Frontend ist ein Interpreter für C-artige Skripte, die im Klartext in `bundle.000` stehen
+(`rogueTitle2.slb` mit Cover-Animation, dann `rogueLogin.slb`). Ein Haltepunkt auf den Ansichtswechsel
+(0x4eb69a, mit dem neuen `QRX_BRK_STR=reg,offset` im Debug-Build, das Zeichenketten hinter Zeigern
+ausgibt) zeigte, dass beide Ansichten erreicht werden. Der Status der SMUSH-Animationen
+(`ANIM_GETVAL_stream_status`, Handler 0x4f3246) geht korrekt auf 0. Nach dem Intro ruft das
+Frontend kein `Flip` mehr auf: Es zeichnet mit Direct3D, sperrt dann den **Primärpuffer** und malt
+den Mauszeiger direkt hinein. Auf echter Hardware ist das sofort sichtbar. Hier landete es über
+`D3DL_LockRT`/`D3DL_UnlockRT` im Bild der Host-GPU, das nie präsentiert wurde (mit
+`QRX_RT_DUMP` sieht man das fertige Menü in den gesperrten Puffern). Jetzt präsentiert
+`IDirectDrawSurface::Unlock` des Primärpuffers bei aktivem Direct3D das Bild (`win32/dx.c`).
+Shadows of the Empire spielt danach unverändert.
+
+![Rogue Squadron, Pilotenauswahl](screenshots/rogue-menu-qrxwin32.png)
+
+Nachtrag 2026-12-08, Mission: Rogue Squadron ist jetzt bis in die erste Mission spielbar. Pilot
+anlegen (Enter, Name tippen, Enter), Levelauswahl „Ambush at Mos Eisley“ als 3D-Szene mit Hologramm,
+Lauftext „Chapter 1 – The Rebel Opposition“, dann fliegt der X-Wing über Tatooine. Zwei Fehler
+standen im Weg:
+
+- **Keine Eingaben im Menü.** Das Spiel fragt `IDirectInputDevice::GetDeviceInfo` mit
+  `dwSize = 560` ab, der DirectX-3-Form von `DIDEVICEINSTANCEA` (4 + 16 + 16 + 4 + 260 + 260 Byte).
+  Wir nahmen nur 580 und 324 an. Bei einem Fehler richtet Rogue Tastatur und Maus nie ein (kein
+  `Acquire`, kein `GetDeviceState`), das Menü sah also nie eine Taste. Jetzt gelten 580 und 560
+  (`win32/dx.c`).
+- **Schwarze 3D-Szenen.** Rogue legt keinen Z-Puffer an, setzt aber `ZENABLE` und löscht die Tiefe nie.
+  Unsere Geräte melden (wie PowerVR) `D3DPRASTERCAPS_ZBUFFERLESSHSR`: Verdeckung ohne Z-Puffer, mit
+  jedem Bild frisch. Tomb Raider II verlässt sich genauso darauf. Der Host testete bisher gegen einen
+  nie gelöschten Tiefenpuffer, in Rogue fiel so jedes Dreieck durch. Jetzt meldet `win32/dx.c`
+  über `D3DL_ZBuf`, ob das Programm eine Z-Fläche angelegt hat. Ohne Z-Fläche löscht
+  `full68k/qrx_hostapi_d3d.c` die Tiefe bei jedem `Present`. Ein erster Versuch, den Tiefentest
+  ohne Z-Fläche ganz abzuschalten, brach Tomb Raider II (Wände vor Lara) und wurde verworfen.
+  Shadows, 3DMark99/2000 und Final Reality legen Z-Flächen an und sind nicht betroffen.
+
+Beim Testen per Skript zu beachten: `wait` zählt Programmzeit, die hier etwa fünfmal schneller als
+Echtzeit läuft. Endet das Skript, bekommt das Fenster ein `WM_CLOSE` und das Spiel beendet sich
+geordnet.
+
+![Rogue Squadron, Levelauswahl](screenshots/rogue-levelselect-qrxwin32.png)
+
+![Rogue Squadron, Ambush at Mos Eisley](screenshots/rogue-mission-qrxwin32.png)
+
+Sega Rally, Stand 2026-12-08: Das „weiß“ war ein Fehler des Testwegs, nicht des Spiels. Im
+Fenstermodus zeigt `present()` (`win32/dx.c`) den Teil der desktopgroßen Primärfläche unter dem
+Fenster über `present_frame` des Backends. Das Headless-Backend hat keins, und dann kam gar nichts
+ins Fensterbild (AROS hat eins). Jetzt kopiert der allgemeine Weg diesen Ausschnitt ins Fenster.
+Mit Tasten (`keydown`/`keyup`, das Spiel fragt `GetAsyncKeyState`) geht es über Titel, Arcade,
+Practice, Fahrzeug und Strecke ins Rennen. Enter bestätigt; Num 0 ist Gas und in Menüs „zurück“.
+Mit der virtuellen 10-MIPS-CPU der Tests kommt das Rennen kaum vom Fleck (Sega Rally zeichnet in
+Software). Mit `QRX_HL_REALTIME=1` fährt es mit 5 Bildern/s in diesem Container (x86-64-Host,
+Interpreter): 116 MPH, Uhr und Restzeit laufen.
+
+![Sega Rally, Forest](screenshots/segarally-race-qrxwin32.png)
+
+MDK, Stand 2026-12-08: Ohne Codeänderung spielbar. Das Survey-Skript drückte nur Enter und
+Leertaste. Nach dreimal Enter steht Kurt im Level, Pfeiltasten bewegen ihn, Strg schießt. In
+Echtzeit (`QRX_HL_REALTIME=1`) laufen hier etwa 30 Bilder/s.
+
+![MDK, Level 7](screenshots/mdk-level-qrxwin32.png)
+
+Die übrigen Titel, Stand 2026-12-08: Mit Tasten über `keydown`/`keyup` und Echtzeit
+(`QRX_HL_REALTIME=1`) kommen alle ins Spiel, ohne Codeänderung. Das alte Survey-Skript drückte nur
+kurz Enter und Leertaste, mit der virtuellen 10-MIPS-CPU.
+
+- **Daytona USA:** Mode Select, Circuit Select, Mission Select, „Gentlemen start your engines“,
+  Rolling Start (Pfeil hoch ist hier Pause).
+- **Virtua Fighter 2:** Arcade Mode, Player Select, Kampf Runde 1.
+- **Virtua Squad:** Arcade, Stage Select, Stage 1 mit Zielvisier.
+- **Fury3:** *Game › New Game* (Menü-ID 32784), Pilot Registration, Briefing, Flug mit HUD und Laser.
+- **Gex:** Der Ordner `gextrial-inst` war nur das entpackte Archiv. Gex sucht seine Dateien in
+  Unterordnern (`SFX\GEX.SFX` usw.), die erst die INF-Installation anlegt (`DestinationDirs` in
+  `GEXTRIAL.INF`). Nach diesem Layout kopiert, gestartet wie vom Starter (`GEX.EXE` mit dessen
+  Kennwort-Argument), läuft der Friedhofslevel. Das Intro-Video fehlt: `mciSendCommand`/
+  `mciSendString` sind Stubs, Gex meldet „AVI ERROR: No MCI device“ und spielt nach OK weiter.
+  Bis zum Titelbild vergehen etwa 50 s.
+
+![Daytona USA](screenshots/daytona-race-qrxwin32.png)
+
+![Gex](screenshots/gex-level-qrxwin32.png)
 
 Shadows of the Empire, Stand 2026-12-08: Das Level „Battle of Hoth“ läuft mit dem aktuellen Build
 vollständig auf der Host-GPU (Direct3D v1, Execute Buffers): Snowspeeder, AT-ATs, Himmel und

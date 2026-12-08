@@ -130,6 +130,7 @@ static int qrx_main(int argc, char **argv)
             /* the trace and messages into a file (shells without stderr redirection) */
             if (!freopen(argv[++i], "w", stderr))
                 return 2;
+            qrx_os4_log_path = argv[i];
             setvbuf(stderr, NULL, _IOLBF, 0);   /* each line at once: the log of a crash is whole */
 #ifdef __AROS__
             /* where QRXOS4 itself was loaded: a crash address in the log becomes a symbol
