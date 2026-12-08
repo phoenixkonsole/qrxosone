@@ -663,6 +663,19 @@ uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version)
     return 0;
 }
 
+/* a library of the HLE's that is only a placeholder (qrx_mos_stubs.c: one unnamed vector, no
+ * function): QRXOS3 opens a real 68k library of that name instead, when the system has one */
+int qrx_mos_lib_is_stub(qrx_mos_t *m, const char *name)
+{
+    uint32_t i;
+    const char *slash = strrchr(name, '/'), *colon = strrchr(name, ':');
+    const char *base = slash ? slash + 1 : colon ? colon + 1 : name;
+    for (i = 0; i < m->nlibs; i++)
+        if (strcmp(m->libs[i].def->name, base) == 0)
+            return m->libs[i].def->nfuncs == 1 && !m->libs[i].def->funcs[0].fn;
+    return 0;
+}
+
 /* --------------------------------------------------------------- lifetime */
 
 static uint64_t qrx_mos_stack_bytes;      /* stacks of the program's tasks (--heartbeat) */

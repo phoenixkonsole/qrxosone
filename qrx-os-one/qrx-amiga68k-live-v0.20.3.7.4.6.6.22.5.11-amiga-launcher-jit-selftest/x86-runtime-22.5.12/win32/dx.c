@@ -275,10 +275,13 @@ static void vsync_wait(qwin *w)
     if (now_us < next_us) qw_thread_sleep(w, (uint32_t)((next_us - now_us + 999u) / 1000u));
     next_us += VBL_US;
 }
+/* the window of the last exclusive cooperative level: Blood II's renderer makes its primary
+   surface with a second DirectDraw object that never had a window */
+static uint32_t g_coop_hwnd;
 static void present(qwin *w, dxobj *prim)
 {
     dxobj *dd = prim->dd >= 0 ? &DXO(prim->dd) : NULL;
-    qwnd *t = dd && dd->hwnd ? W(w, dd->hwnd) : NULL;
+    qwnd *t = dd && dd->hwnd ? W(w, dd->hwnd) : g_coop_hwnd ? W(w, g_coop_hwnd) : NULL;
     /* No DirectDraw palette: the screen shows the system palette, which GDI programs set. */
     const uint32_t *pal = prim->pal >= 0 ? DXO(prim->pal).ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
     int x, y, ww, hh, ox = 0, oy = 0, srcw = prim->sw, srch = prim->sh, part = 0;
@@ -663,6 +666,7 @@ FN(dd_SetCooperativeLevel) {
     dxobj *dd = ob(w, a[0], OB_DD);
     if (!dd) return DDERR_INVALIDPARAMS;
     dd->hwnd = a[1];
+    if (a[1] && (a[2] & 0x10)) g_coop_hwnd = a[1];
     dd->exclusive = (a[2] & 0x10) != 0;
     if (w->verbose) qw_log(w, "DirectDraw: cooperative level %08x window %08x", a[2], a[1]);
     return DD_OK;
