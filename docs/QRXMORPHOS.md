@@ -726,5 +726,8 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   WritePixelArray ins Fenster geht; Software-Surfaces werden bei SDL_Flip/UpdateRect(s) nach ARGB
   gewandelt. Ereignisse: RAWKEY (SDL-Tasten nach Rohcode), Maus, Schließknopf (SDL_QUIT), Aktivierung.
   Surfaces, Pixelformate, Paletten und SDL_RWops sind Gaststrukturen im Layout von SDL 1.2 (Blit mit
-  Farbschlüssel und Alpha, SDL_LoadBMP 1/4/8/16/24/32 Bit). Der Mixer nimmt alles an und spielt
-  nichts; Threads, Timer-Callbacks, Joysticks und CD fehlen.
+  Farbschlüssel und Alpha, SDL_LoadBMP 1/4/8/16/24/32 Bit). Der Mixer lädt WAVE-Dateien (PCM 8/16 Bit,
+  mono/stereo, jede Rate) als 48-kHz-Stereo-Chunks und mischt bis zu 32 Kanäle (Lautstärke je Kanal
+  und Chunk, Schleifen, Zeitlimit, Pause) in den Audio-Ring der Karte (derselbe wie ahi.device), immer
+  wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis) bleibt
+  stumm, ein Vorbis-Decoder fehlt. `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.

@@ -794,6 +794,7 @@ void qd_preempt(qd_t *q)
 {
     qrx_ppc_state_t saved = q->p.cpu;   /* interrupted at any instruction: nothing may change */
     qd_classic_pump(q);                 /* Time Manager tasks fire like interrupts */
+    qd_sound_pump(q);                   /* and Sound Manager callbacks, so queued sound keeps flowing */
     q->p.cpu = saved;
     if (nthreads_live > 1)
         yield_(q, 0, 1);
