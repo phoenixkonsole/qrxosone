@@ -12,10 +12,14 @@ index ac9bdb5..7ab6f3f 100644
  
  add_custom_command(
 diff --git a/src/PowerCoreInlines.h b/src/PowerCoreInlines.h
-index 550f9e1..6ef75ed 100644
+index 550f9e1..b0b8b67 100644
 --- a/src/PowerCoreInlines.h
 +++ b/src/PowerCoreInlines.h
-@@ -4,7 +4,7 @@
+@@ -1,10 +1,11 @@
+ #pragma once
+ #include <PowerCore.h>
+ #include <cstring>
++#include <cmath>
  
  #if !defined(BIGENDIAN) & !defined(LITTLEENDIAN)
  
@@ -24,3 +28,47 @@ index 550f9e1..6ef75ed 100644
  #define BIGENDIAN
  #elif defined(i386) \
       || defined(__x86_64) || defined(__x86_64__) \
+diff --git a/src/powerpc.ppcdef b/src/powerpc.ppcdef
+index a9b6382..a309648 100644
+--- a/src/powerpc.ppcdef
++++ b/src/powerpc.ppcdef
+@@ -642,6 +642,9 @@ fres
+ 111011 FRT 00000 FRB 00000 11000 Rc
+ 0      6   11    16  21    26    31
+ 
++    f[FRT] = float(1.0 / f[FRB]);
++    if(Rc) frecord();
++
+ ===
+ 
+ frsp
+@@ -657,18 +660,29 @@ frsqrte
+ 111111 FRT 00000 FRB 00000 11010 Rc
+ 0      6   11    16  21    26    31
+ 
++    f[FRT] = 1.0 / std::sqrt(f[FRB]);
++    if(Rc) frecord();
++
+ ===
+ 
+ fsel
+ 111111 FRT FRA FRB FRC 10111 Rc
+ 0      6   11  16  21  26    31
+ 
++    f[FRT] = f[FRA] >= 0.0 ? f[FRC] : f[FRB];
++    if(Rc) frecord();
++
+ ===
+ 
+ fsqrt
+ 111 P 11 FRT 00000 FRB 00000 10110 Rc
+ 0   3 4  6   11    16  21    26    31
+ 
++    f[FRT] = std::sqrt(f[FRB]);
++    if(!P)
++        f[FRT] = float(f[FRT]);
++    if(Rc) frecord();
++
+ ===
+ 
+ fsub

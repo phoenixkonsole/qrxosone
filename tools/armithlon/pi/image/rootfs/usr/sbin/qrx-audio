@@ -1,0 +1,62 @@
+#!/bin/sh
+# qrx-audio: volume and sound output of QRX OS One on the Pi (the taskbar's mixer calls it through
+# /qrx/netctl audio-...). The engine reads /run/qrx-audio (QRX_AUDIO_CTL) whenever it changes:
+# volume, mute and the ALSA device; a new device takes effect at once.
+#   qrx-audio get                  volume<TAB>mute<TAB>out<TAB>active   (active: hdmi or jack)
+#   qrx-audio set 0..100 | up | down
+#   qrx-audio mute 0|1|toggle
+#   qrx-audio out auto|hdmi|jack   auto: HDMI when the monitor says it has speakers, else the jack
+#   qrx-audio apply                (/qrx/session) write /run/qrx-audio from the settings
+# Settings: /data/qrx-audio.conf (volume=, mute=, out=); /data/qrx-audio with an ALSA card name
+# (the older setting) is taken as out=.
+export PATH=/usr/sbin:/usr/bin
+C=/data/qrx-audio.conf
+R=/run/qrx-audio
+get() { v=$(sed -n "s/^$1=//p" $C 2>/dev/null | tail -1); echo "${v:-$2}"; }
+save() {   # volume mute out
+    printf 'volume=%s\nmute=%s\nout=%s\n' "$1" "$2" "$3" > $C.new && mv $C.new $C
+}
+# the monitor on HDMI 0 can play sound: its EDID has a CEA extension with "basic audio"
+hdmi_audio() {
+    for e in /sys/class/drm/card*-HDMI-A-1/edid; do
+        [ -s "$e" ] || continue
+        grep -q '^connected' "${e%/edid}/status" 2>/dev/null || continue
+        tag=$(od -An -tu1 -j128 -N1 "$e" | tr -d ' '); caps=$(od -An -tu1 -j131 -N1 "$e" | tr -d ' ')
+        [ "$tag" = 2 ] && [ $(( ${caps:-0} & 64 )) -ne 0 ] && return 0
+    done
+    return 1
+}
+card() { grep -q "\[$1 *\]" /proc/asound/cards 2>/dev/null || grep -q " $1 " /proc/asound/cards 2>/dev/null; }
+resolve() {   # out -> active
+    case "$1" in
+    hdmi) echo hdmi ;;
+    jack) echo jack ;;
+    auto|"") if card vc4hdmi0 && hdmi_audio; then echo hdmi; else echo jack; fi ;;
+    *) echo "$1" ;;                                   # an ALSA card by name
+    esac
+}
+apply() {
+    vol=$(get volume 80); mute=$(get mute 0); out=$(get out auto)
+    [ -s /data/qrx-audio ] && [ ! -s $C ] && out=$(head -1 /data/qrx-audio)
+    a=$(resolve "$out")
+    case "$a" in hdmi) dev=default:CARD=vc4hdmi0 ;; jack) dev=default:CARD=Headphones ;; *) dev=default:CARD=$a ;; esac
+    printf 'volume=%s\nmute=%s\ndevice=%s\nactive=%s\n' "$vol" "$mute" "$dev" "$a" > $R.new && mv $R.new $R
+    # the jack's own level fully open: the engine sets the volume (no amixer in the image)
+}
+num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -le 100 ]; }
+vol=$(get volume 80); mute=$(get mute 0); out=$(get out auto)
+case "$1" in
+get) [ -s $R ] || apply; printf '%s\t%s\t%s\t%s\n' "$vol" "$mute" "$out" "$(sed -n 's/^active=//p' $R)" ;;
+set)
+    case "$2" in up) v=$((vol + 10)) ;; down) v=$((vol - 10)) ;; *) num "$2" || { echo "0..100"; exit 2; }; v=$2 ;; esac
+    [ $v -gt 100 ] && v=100; [ $v -lt 0 ] && v=0
+    save $v 0 "$out"; apply; echo $v ;;
+mute)
+    case "$2" in 0|1) m=$2 ;; *) m=$((1 - mute)) ;; esac
+    save "$vol" $m "$out"; apply; echo $m ;;
+out)
+    case "$2" in auto|hdmi|jack) ;; *) echo "auto|hdmi|jack"; exit 2 ;; esac
+    save "$vol" "$mute" "$2"; rm -f /data/qrx-audio; apply; sed -n 's/^active=//p' $R ;;
+apply) apply ;;
+*) sed -n '2,12p' "$0"; exit 2 ;;
+esac

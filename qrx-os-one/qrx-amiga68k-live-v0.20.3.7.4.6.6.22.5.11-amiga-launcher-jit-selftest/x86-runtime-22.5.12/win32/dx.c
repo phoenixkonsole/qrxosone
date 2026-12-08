@@ -1472,6 +1472,23 @@ static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
     qw_free(w, buf);
     return DD_OK;
 }
+/* (this, DIDEVICEINSTANCEA *): as EnumDevices describes the device; the DirectX 3 form (324 bytes)
+   has no force-feedback driver GUID and no usage fields. Rogue Squadron asks every device. */
+FN(dv_GetDeviceInfo) {
+    static const uint32_t d1[4] = { 0, 0x6F1D2B61u, 0x6F1D2B60u, QRX_PAD_GUID1 }, ty[4] = { 0, 0x0403u, 0x0202u, 0x0504u };
+    static const char *nm[4] = { "", "Keyboard", "Mouse", "QRX Gamepad" };
+    dxobj *d = ob(w, a[0], OB_DID);
+    uint32_t sz, k;
+    if (!d || !a[1] || d->kind < 1 || d->kind > 3) return DDERR_INVALIDPARAMS;
+    sz = RD32(a[1]);
+    if (sz != 580 && sz != 324) return DDERR_INVALIDPARAMS;
+    for (k = 4; k < sz; k += 4) WR32(a[1] + k, 0);
+    WR32(a[1] + 4, d1[d->kind]); WR32(a[1] + 8, 0x11CFD5A0u); WR32(a[1] + 12, 0x4544C7BFu); WR32(a[1] + 16, 0x00005453u);
+    for (k = 0; k < 16; k += 4) WR32(a[1] + 20 + k, RD32(a[1] + 4 + k));
+    WR32(a[1] + 36, ty[d->kind]);
+    for (k = 0; nm[d->kind][k]; k++) { WR8(a[1] + 40 + k, (uint8_t)nm[d->kind][k]); WR8(a[1] + 300 + k, (uint8_t)nm[d->kind][k]); }
+    return DD_OK;
+}
 FN(di_EnumDevices) { return di_enum(w, a, 0); }
 FN(di8_EnumDevices) { return di_enum(w, a, 1); }      /* DI8DEVCLASS_POINTER 2, KEYBOARD 3, GAMECTRL 4 */
 FN(di_GetDeviceStatus) { UNUSED; return DD_OK; }
@@ -1969,7 +1986,7 @@ static const vslot vt_did[] = {             /* IDirectInputDevice2A (prefix: IDi
     V("GetCapabilities", dv_GetCapabilities, 2), V("EnumObjects", dv_ok, 4), V("GetProperty", dv_ok, 3), V("SetProperty", dv_SetProperty, 3),
     V("Acquire", dv_ok, 1), V("Unacquire", dv_ok, 1), V("GetDeviceState", dv_GetDeviceState, 3), V("GetDeviceData", dv_GetDeviceData, 5),
     V("SetDataFormat", dv_ok, 2), V("SetEventNotification", dv_SetEventNotification, 2), V("SetCooperativeLevel", dv_ok, 3),
-    V("GetObjectInfo", NULL, 4), V("GetDeviceInfo", NULL, 2), V("RunControlPanel", dv_ok, 3), V("Initialize", dv_ok, 4),
+    V("GetObjectInfo", NULL, 4), V("GetDeviceInfo", dv_GetDeviceInfo, 2), V("RunControlPanel", dv_ok, 3), V("Initialize", dv_ok, 4),
     V("CreateEffect", NULL, 5), V("EnumEffects", dv_ok, 4), V("GetEffectInfo", NULL, 3), V("GetForceFeedbackState", NULL, 2),
     V("SendForceFeedbackCommand", dv_ok, 2), V("EnumCreatedEffectObjects", dv_ok, 4), V("Escape", NULL, 2), V("Poll", dv_ok, 1),
     V("SendDeviceData", dv_ok, 5),
