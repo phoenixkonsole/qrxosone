@@ -13,7 +13,7 @@ bekannte Windows-Benchmarks der Jahre 1997 bis 2001 ausführt, angefangen mit Fi
 | Final Reality 1.01, Benchmark | **Läuft vollständig**: Lizenzdialog, Hauptmenü, alle 2D- und 3D-Tests, Bus-Transfer-Test, Abspann, Ergebnisseite mit Reality Marks |
 | 3DMark99 MAX (Futuremark, 1999), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle Tests, Ergebnis 138 3DMarks / 171 CPU 3DMarks (keine Leistungsmessung, siehe unten) |
 | 3DMark2000 (MadOnion.com, 2000), registriert als Pro | **Läuft vollständig** (Stand 2026-12-02): Registrierung, alle 22 Tests in 1024×768, Ergebnis 83 3DMarks |
-| 3DMark2001 SE | **Läuft** (535 3DMarks in Echtzeit, siehe unten). Das originale InstallShield-6-Setup installiert über COM zwischen Prozessen alle Programmdateien; offen ist dort die Texturkonvertierung. Den Download lehnt UL ab, wenn er nicht aus einem Browser kommt (HTTP 403); mit `--from` lässt er sich einspielen |
+| 3DMark2001 SE | **Läuft** (535 3DMarks in Echtzeit, siehe unten). Das originale InstallShield-6-Setup installiert über COM zwischen Prozessen vollständig, samt Texturkonvertierung. Den Download lehnt UL ab, wenn er nicht aus einem Browser kommt (HTTP 403); mit `--from` lässt er sich einspielen |
 | Weitere (Quake II, Unreal, Expendable, SiSoft Sandra 2001, Super PI …) | Nicht getestet: Ihre Quellen (meist archive.org) sind aus dieser Umgebung gesperrt |
 
 Fünf Fehler in `qrx-win32` wurden auf dem Weg gefunden und behoben. Zwei davon betreffen
@@ -547,7 +547,7 @@ bekommen über `QRX_CHILD_SCRIPT="name=skript;…"` eigene Skripte.
 | Final Reality 1.01 (InstallShield 3) | installiert vollständig |
 | 3DMark99 MAX (WinZip-Selbstentpacker + InstallShield 5) | installiert vollständig, auch mit der Dateisperre (148 Dateien, wie vorher; `_ISDEL` wartet jetzt, bis die Engine fertig ist); die Dateien gleichen der Handinstallation (plus `Uninst.isu`). Neu: Entpacker für WinZip-SFX (Deflate) in `win32/ne.c` |
 | 3DMark2000 (InstallShield-Webpaket, IS5) | installiert vollständig bis „Setup Complete“ (Bild unten). Vorher stürzte die Engine nach der Registrierungsseite ab: `_ISDEL.EXE` hatte ihre `_WUTL951.DLL` gelöscht, während sie lief. Jetzt halten laufende Programme und geladene DLLs eine Sperre, und Löschen, Umbenennen oder Schreiben schlägt fehl wie unter Windows |
-| 3DMark2001 SE (InstallShield 6) | Setup.exe und `IKernel.exe` reden über COM zwischen zwei Prozessen (Abschnitt unten). Lizenz, Zielordner, Zusammenfassung, Kopieren: 105 der 106 Programmdateien sind bytegleich mit der Referenzinstallation. Offen ist der letzte Schritt, die Texturkonvertierung (`textures.ras`, siehe unten) |
+| 3DMark2001 SE (InstallShield 6) | Setup.exe und `IKernel.exe` reden über COM zwischen zwei Prozessen (Abschnitt unten). **installiert vollständig** bis „InstallShield Wizard Complete“, mit Texturkonvertierung über Direct3D 8. 105 der 106 Programmdateien sind bytegleich mit der Referenzinstallation, `textures.ras` (45 MB) gleich groß mit gleichen Texturdaten (siehe unten) |
 
 ![3DMark2000-Setup](screenshots/3dmark2000-qrxwin32-setup-complete.png)
 
@@ -608,22 +608,34 @@ liegen fest bei 0x400000, also laufen sie als zwei qrx-win32-Prozesse. Neu in `w
 - Kindprozesse starten dieselbe Variante wie der Elternprozess (`qrx-win32-hg` startet
   `qrx-win32-hg`), damit sie Direct3D haben.
 
-Ergebnis: Das Setup läuft durch Lizenz, Zielordner und Zusammenfassung und kopiert alle Dateien.
-105 der 106 Programmdateien sind bytegleich mit der Referenzinstallation, dazu die
+Ergebnis: Das Setup läuft durch Lizenz, Zielordner, Zusammenfassung, Kopieren und
+Texturkonvertierung bis „InstallShield Wizard Complete“, in etwa 25 Minuten Echtzeit auf diesem
+Host. 105 der 106 Programmdateien sind bytegleich mit der Referenzinstallation, dazu die
 InstallShield-Engine unter `Common Files`.
 
 ![3DMark2001-SE-Setup: Lizenz](screenshots/3dmark2001-qrxwin32-is6-license.png)
 ![3DMark2001-SE-Setup: Zusammenfassung vor dem Kopieren](screenshots/3dmark2001-qrxwin32-is6-summary.png)
 
 Der letzte Schritt ist die Texturkonvertierung: `texturecompressor.dll` aus dem Setup erzeugt mit
-Direct3D 8 `textures.ras` (45 MB). Im ersten vollen Lauf fehlte im Prozess von IKernel Direct3D,
-weil er als einfacher `qrx-win32` gestartet war ("DirectX 8 or better not installed"). Der Lauf mit `qrx-win32-hg` im Kindprozess steht noch aus.
+Direct3D 8 `textures.ras` (45 805 976 Bytes, DXT). Dafür musste IKernel als `qrx-win32-hg` laufen:
+Kindprozesse starten jetzt dieselbe Variante wie der Elternprozess, vorher fehlte dort Direct3D
+(„DirectX 8 or better not installed“). Die erzeugte Datei ist so groß wie die der Referenz; die
+3 937 abweichenden Bytes liegen alle in den ersten 64 KB (Kopf und Verzeichnis), die Texturdaten sind
+gleich.
+
+Dabei fiel ein zweiter Fehler auf: Lebte im Prozess ein zweiter Guest-Thread, nahm `qw_be_wait`
+Klicks und Tasten zwar an, wartete danach aber bis zum Ablauf seiner Frist weiter (bis 1000 s). Die
+Mausnachrichten lagen so in der Schlange, und Seiten wie die Lizenzseite reagierten nicht. Jetzt
+kehrt das Warten zurück, sobald eine Eingabe verarbeitet wurde (`win32/threads.c`). Das Setup
+ist dadurch auch viel schneller.
+
+![3DMark2001-SE-Setup: fertig](screenshots/3dmark2001-qrxwin32-is6-complete.png)
 
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
    Bilder mit dem Software-Renderer vergleichen.
-2. 3DMark2001 SE: die Texturkonvertierung des IS6-Setups (`texturecompressor.dll` mit Direct3D 8 im IKernel-Prozess) zu Ende bringen.
+2. 3DMark2001 SE: die mit dem eigenen Setup installierte Fassung einmal ganz durchlaufen lassen.
 7. Den x86-JIT auf einem echten Pi 4 messen (bisher nur unter qemu).
 3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
    SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
