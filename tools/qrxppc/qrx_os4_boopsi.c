@@ -205,6 +205,24 @@ int qrx_os4_boopsi_is_obj(uint32_t obj)
     return is_obj(obj);
 }
 
+/* What a program's object is at bottom: 1 a gadget (gadgetclass), 2 an image (imageclass),
+ * 3 one of ReAction's, 0 something else or no object */
+int qrx_os4_boopsi_base(qrx_mos_t *m, uint32_t obj)
+{
+    uint32_t cl;
+    int k;
+    if (!is_obj(obj))
+        return 0;
+    for (cl = RD32(obj - 4u), k = 0; cl && k < 32; cl = RD32(cl + CL_SUPER), k++) {
+        cls_t *c = cls_of(cl);
+        if (!c || c->builtin < 0)
+            continue;
+        return c->builtin == B_GADGET || c->builtin == B_BUTTON ? 1 : c->builtin == B_IMAGE || c->builtin == B_SYSI ? 2 :
+               c->builtin == B_REACTION ? 3 : 0;
+    }
+    return 0;
+}
+
 /* Calls cl's dispatcher with (cl, obj, msg). */
 static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
 
@@ -995,7 +1013,10 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
         return 1;
     }
     if ((IS("SetAttrsA") || IS("SetGadgetAttrsA")) && is_obj(ARG(1))) {
-        uint32_t msg = msg2(m, OM_SET, IS("SetAttrsA") ? ARG(2) : ARG(4), 0, 0);
+        /* SetGadgetAttrsA(gadget, window, requester, tags): the window's GadgetInfo, so that a
+         * program's class can draw the change at once */
+        uint32_t msg = msg2(m, OM_SET, IS("SetAttrsA") ? ARG(2) : ARG(4),
+                            IS("SetGadgetAttrsA") && ARG(2) ? qrx_os4_reaction_gi(m, o, ARG(2)) : 0, 0);
         *r = 0;
         if (msg) {
             *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), msg);
@@ -1021,7 +1042,13 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
         return 1;
     }
     if (IS("DoGadgetMethodA") && is_obj(ARG(1))) {
-        /* (gadget, window, requester, msg) */
+        /* (gadget, window, requester, msg): intuition puts the window's GadgetInfo into the
+         * message, gpXXX_GInfo for GM_ methods, ops_GInfo for OM_SET/OM_UPDATE/OM_NOTIFY */
+        uint32_t gi = ARG(2) && ARG(4) ? qrx_os4_reaction_gi(m, o, ARG(2)) : 0, id = ARG(4) ? RD32(ARG(4)) : 0;
+        if (gi && id < 0x100u)
+            WR32(ARG(4) + 4u, gi);
+        else if (gi && (id == OM_SET || id == OM_UPDATE || id == OM_NOTIFY))
+            WR32(ARG(4) + 8u, gi);
         *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), ARG(4));
         return 1;
     }
