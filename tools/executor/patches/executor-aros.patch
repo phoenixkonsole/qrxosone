@@ -21,7 +21,7 @@ index 3f8aac3..ef4f03e 100644
  if( NOT EXISTS "${CMAKE_SOURCE_DIR}/syn68k/CMakeLists.txt" )
      message( FATAL_ERROR
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 490d7a6..abf5898 100644
+index 490d7a6..42b3c97 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -141,6 +141,7 @@ add_subdirectory(config/front-ends/sdl2)
@@ -58,6 +58,15 @@ index 490d7a6..abf5898 100644
  add_custom_command(OUTPUT seedtables.ctable COMMAND mkseedtables > seedtables.ctable)
  add_custom_command(OUTPUT ultable.ctable COMMAND mkultable > ultable.ctable)
  add_custom_command(OUTPUT sspairtable.ctable COMMAND mksspairtable > sspairtable.ctable)
+@@ -382,7 +385,7 @@ set(sound_sources
+     sound/soundfake.h
+     
+     sound/sounddriver.cpp sound/sound.cpp sound/soundIMVI.cpp sound/soundfake.cpp
+-    sound/snth5.cpp
++    sound/snth5.cpp sound/qrx_sound.cpp
+ 
+     SpeechManager.cpp)
+ if(HOST_OS STREQUAL macosx)
 @@ -462,7 +465,10 @@ set(vdriver_sources
      )
  source_group(VDriver FILES ${vdriver_sources})
@@ -499,6 +508,24 @@ index 7af1ac5..15f0344 100644
  #if defined(USE_TERMIOS)
      tcsetattr((*h)->fd, TCSADRAIN, &(*h)->state);
  #else
+diff --git a/src/sound/sounddriver.cpp b/src/sound/sounddriver.cpp
+index 6272fca..c3e2a4e 100644
+--- a/src/sound/sounddriver.cpp
++++ b/src/sound/sounddriver.cpp
+@@ -16,10 +16,12 @@ SoundDriver::~SoundDriver()
+ {
+ }
+ 
++SoundDriver *qrx_new_sound_driver();   /* qrx_sound.cpp: SoundFake's pacing plus AHI / WAV output */
++
+ void sound_init(void)
+ {
+     if (!sound_driver)
+-        sound_driver = new SoundFake();
++        sound_driver = qrx_new_sound_driver();
+ 
+     sound_driver->sound_init();
+ }
 diff --git a/src/time/syncint.cpp b/src/time/syncint.cpp
 index 9976701..ebce466 100644
 --- a/src/time/syncint.cpp

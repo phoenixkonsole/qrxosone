@@ -1,28 +1,37 @@
 #!/bin/sh
 # QRX OS One on the whole screen: the 32-bit system (68100, AROS m68k) or QRX OS One 64 (the
 # 68100EC64), as /boot/qrx.txt says (the FAT partition, editable on any computer):
-#   system=64        QRX OS One 64; its files in /boot/qrx64/ (core.elf, modules.txt and the
+#   system=64        QRX OS One 64 (default); its files in /boot/qrx64/ (core.elf, modules.txt and the
 #                    modules, from ARMithlon.app/Contents/Resources/qrx64) and /boot/QRXOS64.img
 #   cores64=2        its cores, 1 to 4 (default 2)
 #   ram64=1024       its RAM in MB (default: half the Pi's memory, at most 2048)
 #   boot_wait=15     the 32-bit system's boot watchdog in seconds (restarts a stalled boot)
 #   screen=auto      the screen mode: auto (the monitor's own up to 1920x1200, else 1920x1080),
 #                    native (the monitor's own, also 4K), or WxH such as 1280x720
-# Without those files the 32-bit system starts.
+# Without those files the 32-bit system starts. QRX OS One 64 is the default; after three failed
+# starts of it in one boot the 32-bit system starts instead.
 # When QRX OS One does not come up the screen does not stay black: the text console comes back
 # with the reason (qrx-console), everything is logged to QRXBOOT/qrx-log/ (qrx-log), the next
 # tries use safer display settings, and after five failed starts the screen offers a shell.
+# Updates (qrx-update): the system that starts is a slot in /data/system/slots (the App Store's
+# "QRX OS One" entry, or qrx-pi deploy from a Mac). A new version runs as a trial; once its desktop
+# is up it becomes current, after two failed starts the version before starts again by itself.
+# What belongs to the user (/data/user) is bind-mounted into the slot (its USERDATA list).
+# Remote control: /run/qrx-input takes input events and /run/qrx-screen.ppm is rewritten whenever
+# it is removed (qrx-remote; over SSH from the Mac with qrx-pi).
 # The emulated CPU cores run alone on host core 3, which the kernel keeps free (isolcpus=3), and
 # then 2, 1; everything else runs on the cores left.
 export PATH=/usr/sbin:/usr/bin HOME=/root
 # The screen, keyboard, mouse and sound are the engine's own (KMS/DRM, evdev, ALSA, no SDL);
 # Ctrl+Alt+F2 switches to the emergency shell, Ctrl+Alt+F1 back.
 export QRX_NETCTL=/qrx/netctl
-# sound: HDMI when a screen with sound is there, else the 3.5 mm jack; /data/qrx-audio can name
-# an ALSA card (e.g. "Headphones" or "vc4hdmi0") to choose for good
-if [ -s /data/qrx-audio ]; then export ALSA_CARD="$(head -1 /data/qrx-audio)"
-elif grep -q vc4hdmi0 /proc/asound/cards 2>/dev/null; then export ALSA_CARD=vc4hdmi0
-else export ALSA_CARD=Headphones; fi
+# the users and their encrypted homes (the engine's vault: AES-256-XTS, Argon2id, ML-KEM): on the
+# data partition, untouched by updates
+export QRX_VAULT_DIR=/data/user/vault
+# sound (qrx-audio): HDMI when the monitor has speakers, else the 3.5 mm jack; volume, mute and
+# the output from the taskbar's mixer (/data/qrx-audio.conf), read by the engine as they change
+/usr/sbin/qrx-audio apply
+export QRX_AUDIO_CTL=/run/qrx-audio
 
 conf() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*/\1/p" /boot/qrx.txt 2>/dev/null | tail -1; }
 # The boot menu (qrx-bootmenu, once per boot): ARMithlon, or developer mode (qrx-dev: sshd and a
@@ -59,12 +68,43 @@ fi
 say ""
 say "  QRX OS One is starting ..."
 started=$(cut -d. -f1 /proc/uptime)
-K=/boot/qrx64
-# QRX OS One 64's system: the directory /data/qrx64 (with AROS.boot) when there is one, booted
+# the version to start (counts the starts of a trial, rolls a failed one back)
+Q=$(/usr/sbin/qrx-update begin 2>/dev/null); [ -d "$Q" ] || Q=/qrx
+if [ -s /run/qrx-rolled-back ]; then
+    say "  The update to $(cat /run/qrx-rolled-back) did not start twice: the version before starts again"
+    /usr/sbin/qrx-log session "update $(cat /run/qrx-rolled-back) rolled back"
+    mv /run/qrx-rolled-back /run/qrx-rolled-back.shown
+fi
+# user data into the slot: per USERDATA line "PATH-IN-SLOT NAME" /data/user/NAME on top of it,
+# seeded once from the slot's own files
+if [ "$Q" != /qrx ] && [ -f "$Q/USERDATA" ]; then
+    tr -d '\r' < "$Q/USERDATA" | while read -r p n; do
+        case "$p" in ""|\#*|*..*|/*) continue ;; esac
+        case "$n" in ""|*/*|*..*) continue ;; esac
+        t=$Q/$p; d=/data/user/$n
+        grep -q " $t " /proc/mounts && continue
+        if [ ! -d "$d" ]; then mkdir -p "$d"; [ -d "$t" ] && cp -a "$t/." "$d/"; fi
+        mkdir -p "$t" && mount --bind "$d" "$t"
+    done
+fi
+if [ "$Q" = /qrx ]; then BIN=/qrx/bin K=/boot/qrx64 SYS64=/data/qrx64
+else BIN=$Q/bin K=$Q/qrx64 SYS64=$Q/System64; [ -s $K/core.elf ] || K=/boot/qrx64; fi
+export QRX_SLOT=$Q
+# remote control (qrx-remote): input events through a FIFO, the screen on request
+rm -f /run/qrx-input; mkfifo -m 600 /run/qrx-input 2>/dev/null && export QRX_REMOTE_INPUT=/run/qrx-input
+rm -f /run/qrx-screen.ppm
+export QRX_SCREEN_CAPTURE=/run/qrx-screen.ppm QRX_SCREEN_CAPTURE_AT=0 QRX_SCREEN_CAPTURE_REPEAT=1
+export QRX_EC64_CAPTURE=/run/qrx-screen.ppm QRX_EC64_CAPTURE_AT=0 QRX_EC64_CAPTURE_REPEAT=1
+# QRX OS One 64's system: the directory $SYS64 (with AROS.boot) when there is one, booted
 # through hostfs (host service 12, qrxsys in modules.txt), else the image /boot/QRXOS64.img
-SYS64=/data/qrx64
 system=$(cat /run/qrx-system 2>/dev/null); [ -n "$system" ] || system=$(conf system)
-if [ "$system" = 64 ] && [ -x /qrx/bin/armithlon64 ] && [ -s $K/core.elf ] && [ -s $K/modules.txt ] && { [ -e $SYS64/AROS.boot ] || [ -s /boot/QRXOS64.img ]; }; then
+[ "$system" = 32 ] || system=64                  # QRX OS One 64 is the default
+export QRX_SYSTEM=$system
+# QRX OS One 64 failed three times in this boot: the classic 32-bit system as a fallback
+if [ "$system" = 64 ] && [ $tries -ge 4 ] && [ -z "$(cat /run/qrx-system 2>/dev/null)" ]; then
+    system=32; say "  QRX OS One 64 did not start three times: the 32-bit system instead"
+fi
+if [ "$system" = 64 ] && [ -x $BIN/armithlon64 ] && [ -s $K/core.elf ] && [ -s $K/modules.txt ] && { [ -e $SYS64/AROS.boot ] || [ -s /boot/QRXOS64.img ]; }; then
     cores=$(conf cores64); case "$cores" in 1|2|3|4) ;; *) cores=2 ;; esac
     mem=$(awk '/^MemTotal:/ {print int($2 / 2048)}' /proc/meminfo)
     ram=$(conf ram64); [ -n "$ram" ] || ram=$(( mem > 2048 ? 2048 : mem ))
@@ -76,26 +116,33 @@ if [ "$system" = 64 ] && [ -x /qrx/bin/armithlon64 ] && [ -s $K/core.elf ] && [ 
     set --
     while read -r m; do [ -n "$m" ] && set -- "$@" "$K/$m"; done < $K/modules.txt
     cd /qrx
-    taskset -c "$rest" /qrx/bin/armithlon64 --window --cores "$cores" --ram "$ram" \
+    # its Startup-Sequence writes SYS:T/qrx-booted once the desktop is up: the version works
+    marker=$SYS64/T/qrx-booted; rm -f "$marker"
+    taskset -c "$rest" $BIN/armithlon64 --window --cores "$cores" --ram "$ram" \
         $(if [ -e $SYS64/AROS.boot ]; then echo --hostfs $SYS64; else echo --disk /boot/QRXOS64.img --disk-write; fi) \
         --cmdline econsole-startup \
-        $K/core.elf "$@" >/run/armithlon64.log 2>&1
+        $K/core.elf "$@" >/run/armithlon64.log 2>&1 &
+    pid=$!
+    ( while kill -0 $pid 2>/dev/null; do
+          [ -e "$marker" ] && { /usr/sbin/qrx-update good; exit 0; }; sleep 2
+      done ) &
+    wait $pid
     rc=$?
     sync
 else
-    export QRX_APPS_DIR=/data/Apps QRX_FULL_ADF=/qrx/boot.adf QRX_CPU_CORE=3
+    export QRX_APPS_DIR=/data/Apps QRX_FULL_ADF=$Q/boot.adf QRX_CPU_CORE=3
     cd /qrx
     # Boot watchdog: the AROS ROM sometimes loses a timer.device interrupt before the first floppy
     # read and then idles forever (see docs/armithlon/raspberry-pi-image.md). Its boot disk writes
     # hostfs-boot-marker.txt once the system volume is mounted, normally after about 5 s; without
     # it after boot_wait seconds (qrx.txt, default 15) the engine starts again, up to 6 times.
     wait_s=$(conf boot_wait); [ "$wait_s" -ge 5 ] 2>/dev/null || wait_s=15
-    marker=/qrx/System/hostfs-boot-marker.txt
+    marker=$Q/System/hostfs-boot-marker.txt
     try=1
     while :; do
         rm -f "$marker"
-        taskset -c 0-2 /qrx/bin/armithlon --window --rom /qrx/aros-rom.bin --ext-rom /qrx/aros-ext.bin \
-          --share /qrx/System --share-rw >/run/armithlon.log 2>&1 &
+        taskset -c 0-2 $BIN/armithlon --window --rom $Q/aros-rom.bin --ext-rom $Q/aros-ext.bin \
+          --share $Q/System --share-rw >/run/armithlon.log 2>&1 &
         pid=$!
         n=0
         while [ ! -e "$marker" ] && kill -0 $pid 2>/dev/null && [ $n -lt $((wait_s * 5)) ]; do
@@ -106,6 +153,7 @@ else
         kill $pid; wait $pid 2>/dev/null
         try=$((try + 1))
     done
+    [ -e "$marker" ] && /usr/sbin/qrx-update good     # the system volume came up: the version works
     wait $pid
     rc=$?
 fi
@@ -113,6 +161,11 @@ fi
 # qrx-start from developer mode: back to its shell. An end with 0 within 20 s is no shutdown by
 # the user but a start that failed (a missing screen, say): that is not powered off.
 ran=$(( $(cut -d. -f1 /proc/uptime) - started ))
+if [ -e /run/qrx-restart ]; then          # qrx-restart: started again on purpose
+    rm -f /run/qrx-restart; echo 0 > /run/qrx-tries
+    /usr/sbin/qrx-log session "restarted on request after $ran s"
+    exit 0
+fi
 /usr/sbin/qrx-console text 1 2>/dev/null
 if [ $rc = 0 ] && [ $ran -ge 20 ]; then
     echo 0 > /run/qrx-tries

@@ -212,6 +212,8 @@ EndIf
 If EXISTS SYS:ARES/Autostart
   Run >NIL: SYS:ARES/ARESAV DAEMON
 EndIf
+; the desktop is up: the Pi's update guard (qrx-update good) takes this version as working
+Echo >SYS:T/qrx-booted "ok"
 EOF
 fi
 python3 -I "$REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$T" "$BU/QRXOS64.img" "$MB" QRXOS64

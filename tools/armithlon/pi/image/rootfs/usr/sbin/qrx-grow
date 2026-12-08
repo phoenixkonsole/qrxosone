@@ -1,25 +1,58 @@
 #!/bin/sh
-# QRX ARMithlon Pi 4, first start: the root partition (mmcblk0p2, the last one) grows to the end
-# of the SD card. Step 1 changes the size in the MBR and restarts (the kernel does not re-read the
-# table of a disk in use); step 2 grows the mounted ext4 file system (resize2fs works online).
+# QRX ARMithlon Pi 4, first start: the SD card is laid out for speed.
+#   mmcblk0p2  the system (ext4) grows to 8 GiB (the whole card when it is smaller than 16 GiB)
+#   mmcblk0p3  /data on the rest: F2FS, the file system made for flash memory (log-structured, so
+#              an SD card sees few small rewrites: quicker writes and less wear than ext4)
+# Step 1 writes the new partition table and restarts (the kernel does not re-read the table of a
+# disk in use); step 2 grows the mounted ext4 (resize2fs works online), formats p3, copies what
+# /data held into it and mounts it there. A power cut in step 2 just repeats step 2.
 DISK=mmcblk0; PART=${DISK}p2; MBR=/dev/$DISK
+SYS_MIB=8192
+say() { echo "  QRX: $*" > /dev/tty1; echo "$*" >> /run/qrx-grow.log; }
 if [ -e /etc/qrx/grow-fs ]; then
-    resize2fs /dev/$PART >/run/qrx-grow.log 2>&1 && touch /etc/qrx/grown && rm -f /etc/qrx/grow-fs
+    resize2fs /dev/$PART >>/run/qrx-grow.log 2>&1
+    if [ -b /dev/${DISK}p3 ] && [ -x /usr/sbin/mkfs.f2fs ] && grep -qw f2fs /proc/filesystems; then
+        say "the data partition gets F2FS and what /data holds (a minute or two) ..."
+        mkdir -p /run/newdata
+        if mkfs.f2fs -f -q -l QRXDATA -O extra_attr,inode_checksum,sb_checksum /dev/${DISK}p3 >>/run/qrx-grow.log 2>&1 &&
+           mount -t f2fs -o noatime /dev/${DISK}p3 /run/newdata && cp -a /data/. /run/newdata/ && sync; then
+            umount /run/newdata
+            touch /etc/qrx/data-f2fs; sync
+            rm -rf /data/* /data/.[!.]* 2>/dev/null      # now on p3; rcS mounts it over /data
+        else
+            umount /run/newdata 2>/dev/null; say "F2FS failed: /data stays on the system partition"
+        fi
+    fi
+    touch /etc/qrx/grown && rm -f /etc/qrx/grow-fs
+    sync
     exit 0
 fi
 start=$(cat /sys/class/block/$PART/start) || exit 1
 size=$(cat /sys/class/block/$PART/size)
 disk=$(cat /sys/class/block/$DISK/size)
-want=$(( (disk - start) / 2048 * 2048 ))          # whole MiB
-# the MBR's second entry must be the partition we grow (type 0x83, same start)
+# the MBR's second entry must be ours (type 0x83, same start) and the third one empty
 t=$(dd if=$MBR bs=1 skip=$((446 + 16 + 4)) count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
 s=$(dd if=$MBR bs=1 skip=$((446 + 16 + 8)) count=4 2>/dev/null | od -An -tu4 | tr -d ' ')
-if [ "$t" != 131 ] || [ "$s" != "$start" ] || [ "$want" -le $((size + 2048)) ]; then
-    touch /etc/qrx/grown; exit 0                   # nothing to do (or not our layout)
+t3=$(dd if=$MBR bs=1 skip=$((446 + 32 + 4)) count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
+if [ "$t" != 131 ] || [ "$s" != "$start" ] || [ "$t3" != 0 ]; then
+    touch /etc/qrx/grown; exit 0                   # not our layout: leave it
 fi
 le() { printf "\\$(printf %o $(($1 & 255)))\\$(printf %o $(($1 >> 8 & 255)))\\$(printf %o $(($1 >> 16 & 255)))\\$(printf %o $(($1 >> 24 & 255)))"; }
+whole=$(( (disk - start) / 8192 * 8192 ))          # 4 MiB steps (an SD card's erase blocks)
+want=$(( SYS_MIB * 2048 ))
+if [ $disk -lt $((16 * 1024 * 2048)) ] || [ $want -lt $size ] || ! [ -x /usr/sbin/mkfs.f2fs ]; then
+    want=$whole; p3=0                              # a small card: one partition as before
+else
+    p3=1
+fi
+[ "$want" -le $((size + 2048)) ] && [ $p3 = 0 ] && { touch /etc/qrx/grown; exit 0; }
 le $want | dd of=$MBR bs=1 seek=$((446 + 16 + 12)) count=4 conv=notrunc 2>/dev/null || exit 1
+if [ $p3 = 1 ]; then
+    s3=$(( (start + want + 8191) / 8192 * 8192 )); n3=$(( (disk - s3) / 8192 * 8192 ))
+    # entry 3: not bootable, CHS unused (0xFE 0xFF 0xFF), type 0x83, LBA start and size
+    { printf '\000\376\377\377\203\376\377\377'; le $s3; le $n3; } | dd of=$MBR bs=1 seek=$((446 + 32)) count=16 conv=notrunc 2>/dev/null || exit 1
+fi
 touch /etc/qrx/grow-fs
 sync
-echo "QRX: SD card partition grown, restarting once"
+say "SD card partitions laid out, restarting once"
 reboot -f
