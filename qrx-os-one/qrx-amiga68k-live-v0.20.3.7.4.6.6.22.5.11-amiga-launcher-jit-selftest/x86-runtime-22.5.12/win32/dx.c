@@ -1159,21 +1159,30 @@ FN(x_DirectDrawCreate) {                 /* (guid, pp, outer) */
     if (w->verbose) qw_log(w, "DirectDrawCreate -> %08x", DXO(i).guest);
     return DD_OK;
 }
+/* The driver strings of DirectDrawEnumerate(Ex): on Windows they lie in ddraw.dll's data, with
+   room behind them, and programs write there. The Rogue Squadron launcher appends " (D3D)" to the
+   description; in a block of exactly its size that overwrote the next object (an IDirectDraw2).
+   So: one block per string, 260 bytes each (a path's worth), kept for the program's lifetime. */
+static void dd_enum_strs(qwin *w, uint32_t *d, uint32_t *n, int wide)
+{
+    static uint32_t bd[2], bn[2];
+    static const char desc[] = "Primary Display Driver", name[] = "display";
+    uint32_t i, u = wide ? 2u : 1u;
+    if (!bd[wide]) { bd[wide] = qw_alloc(w, 260 * u); bn[wide] = qw_alloc(w, 260 * u); }
+    for (i = 0; i < 260 * u; i += 4) { WR32(bd[wide] + i, 0); WR32(bn[wide] + i, 0); }
+    for (i = 0; i < sizeof(desc); i++) { if (wide) x86_wr16(C, bd[wide] + 2 * i, (uint8_t)desc[i]); else x86_wr8(C, bd[wide] + i, (uint8_t)desc[i]); }
+    for (i = 0; i < sizeof(name); i++) { if (wide) x86_wr16(C, bn[wide] + 2 * i, (uint8_t)name[i]); else x86_wr8(C, bn[wide] + i, (uint8_t)name[i]); }
+    *d = bd[wide]; *n = bn[wide];
+}
 FN(x_DirectDrawEnumerateA) {             /* (callback(guid, desc, name, ctx), ctx) */
-    uint32_t d = qw_alloc(w, 64), n = qw_alloc(w, 16);
-    static const char desc[] = "QRX DirectDraw (HLE)", name[] = "display";
-    uint32_t i;
-    for (i = 0; i < sizeof(desc); i++) x86_wr8(C, d + i, (uint8_t)desc[i]);
-    for (i = 0; i < sizeof(name); i++) x86_wr8(C, n + i, (uint8_t)name[i]);
+    uint32_t d, n;
+    dd_enum_strs(w, &d, &n, 0);
     qw_call(w, a[0], 4, 0, d, n, a[1]);
     return DD_OK;
 }
 FN(x_DirectDrawEnumerateW) {             /* the same with UTF-16 strings */
-    uint32_t d = qw_alloc(w, 128), n = qw_alloc(w, 32);
-    static const char desc[] = "QRX DirectDraw (HLE)", name[] = "display";
-    uint32_t i;
-    for (i = 0; i < sizeof(desc); i++) x86_wr16(C, d + 2 * i, (uint8_t)desc[i]);
-    for (i = 0; i < sizeof(name); i++) x86_wr16(C, n + 2 * i, (uint8_t)name[i]);
+    uint32_t d, n;
+    dd_enum_strs(w, &d, &n, 1);
     qw_call(w, a[0], 4, 0, d, n, a[1]);
     return DD_OK;
 }
@@ -2396,7 +2405,7 @@ static uint32_t x_DirectDrawEnumerateExA(qwin *w, uint32_t *a)
     uint32_t args[5];
     int ok;
     dx_init(w);
-    args[0] = 0; args[1] = guest_str(w, "Primary Display Driver"); args[2] = guest_str(w, "display"); args[3] = a[1]; args[4] = 0;
+    args[0] = 0; dd_enum_strs(w, &args[1], &args[2], 0); args[3] = a[1]; args[4] = 0;
     x86_call(C, a[0], 5, args, &ok);
     return DD_OK;
 }

@@ -329,6 +329,14 @@ Listen (`cur_time`, `newCurrent`, `joyStat`, `key`, `importantController`, geseh
 offenbar auf eine Zeit- oder Eingabebedingung. `IDirectInputDevice::GetDeviceInfo` fehlte und ist
 jetzt da, war aber nicht die Ursache. Ältere Builds verhalten sich gleich; es ist kein Rückschritt.
 
+Der Starter `ROGUE_DEMO.EXE` stürzte bisher bei 0x402997 ab: Er hängt an die Treiberbeschreibung aus
+`DirectDrawEnumerate` den Text „ (D3D)“ an und überschrieb damit die Vtable des
+DirectDraw-Objekts, das direkt hinter der zu kurzen Zeichenkette lag. Beschreibung und Name stehen
+jetzt in eigenen 260-Byte-Puffern (`dd_enum_strs` in `win32/dx.c`). Der Starter läuft nun durch,
+schreibt `VDEVICE`, `Driver=D3D`, Joystick und Soundkarte in die Registry und startet das Spiel.
+Das Menü bleibt trotzdem schwarz, auch ohne Sound (`SoundCard=FALSE`). Nur `Source Dir` fragt das
+Spiel noch ab und findet es nicht.
+
 ## 3DMark99 MAX (Stand 2026-12-02)
 
 Das Setup (InstallShield 5 in einem WinZip-Selbstentpacker) wurde mit `unzip` und `unshield`
