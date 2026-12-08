@@ -920,6 +920,18 @@ const qrx_mos_libdef_t qrx_mos_nonvolatile_lib = {
     "nonvolatile.library", 40, 1, 64, nonvolatile_funcs, sizeof(nonvolatile_funcs) / sizeof(nonvolatile_funcs[0])
 };
 
+/* ----------------------------------------------------------------------- version.library */
+
+/* no functions: programs open it for its version, the system's (AmigaOS 3.2 as the ReAction
+ * classes of QRXOS3) */
+static const qrx_mos_func_t version_funcs[] = {
+    { -30, "", 0, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_version_lib = {
+    "version.library", 47, 1, 64, version_funcs, 1
+};
+
 /* ----------------------------------------------------------------------- asl.library */
 
 /* The requesters are guest blocks laid out as AmigaOS' (struct FileRequester: fr_File 4,

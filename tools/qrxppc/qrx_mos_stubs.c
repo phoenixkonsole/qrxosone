@@ -43,7 +43,19 @@ const qrx_mos_libdef_t qrx_mos_workbench_lib = {
 STUB(qrx_mos_clipboard_lib, "clipboard.library", 51, 120);
 STUB(qrx_mos_usergroup_lib, "usergroup.library", 4, 600);
 STUB(qrx_mos_tinygl_lib, "tinygl.library", 51, 3000);
-STUB(qrx_mos_screennotify_lib, "screennotify.library", 1, 120);
+/* screennotify.library: clients are accepted (a handle each) and never notified */
+static const qrx_mos_func_t sn_funcs[] = {
+    { -30, "AddCloseScreenClient", wb_add, 0 },
+    { -36, "RemCloseScreenClient", wb_remove, 0 },
+    { -42, "AddPubScreenClient", wb_add, 0 },
+    { -48, "RemPubScreenClient", wb_remove, 0 },
+    { -54, "AddWorkbenchClient", wb_add, 0 },
+    { -60, "RemWorkbenchClient", wb_remove, 0 },
+    { -120, "", 0, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_screennotify_lib = {
+    "screennotify.library", 1, 0, 256, sn_funcs, sizeof(sn_funcs) / sizeof(sn_funcs[0])
+};
 /* random.library: LVO -48 (SysV) fills a buffer, fn(base r3, buf r4, len r5);
  * NSS seeds itself from it.  The bytes come from the system's random source
  * (/dev/urandom; RANDOM: on AROS), else from a time-seeded generator. */

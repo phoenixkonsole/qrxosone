@@ -2735,6 +2735,7 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
         /* QRXOS3: AmigaOS' start of a CLI program: A0 the argument line, D0 its length, the
          * return address on the stack and the stack size above it */
         qrx_mos_wr32(m, sp, m->stack_hi - m->stack_lo);
+        qrx_mos_wr32(m, m->process + 176, sp);   /* pr_ReturnAddr: the stack size (AmiArcadia checks it) */
         sp -= 4u;
         qrx_mos_wr32(m, sp, exit68(m));
         m->ppc.cpu.gpr[QRX_M68_A(7)] = sp;

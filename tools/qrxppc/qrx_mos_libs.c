@@ -674,10 +674,11 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_commodities_lib,
     &qrx_mos_lowlevel_lib,
     &qrx_mos_nonvolatile_lib,
+    &qrx_mos_version_lib,
     &qrx_mos_console_dev,
 };
 
-const qrx_mos_libdef_t *qrx_mos_extra_libraries[32];
+const qrx_mos_libdef_t *qrx_mos_extra_libraries[QRX_MOS_MAX_EXTRA];
 uint32_t qrx_mos_nextra;
 
 const uint32_t qrx_mos_nlibraries =
