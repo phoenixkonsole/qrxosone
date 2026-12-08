@@ -45,6 +45,13 @@ void qrx_os3_close68(qrx_mos_t *m, uint32_t base);
 void qrx_os3_prepare(void);
 /* Free the 68k CPU. */
 void qrx_os3_free(qrx_mos_t *m);
+
+/* --mount: a 68k file system handler as an AROS device (qrx_os3_handler.c) */
+int qrx_os3_handler_driver(const char *file, char *handler, size_t hn, char *startup, size_t sn);
+int qrx_os3_handler_setup(qrx_mos_t *m, const char *dev, const char *startup);
+int qrx_os3_handler_poll(qrx_mos_t *m);
+void qrx_os3_handler_end(qrx_mos_t *m);
+int qrx_os3_handler_call(qrx_mos_t *m, int32_t lvo, uint32_t *r);   /* FindDosEntry, DoPkt */
 /* Instructions run on the 68k CPU so far. */
 uint64_t qrx_os3_insns(qrx_mos_t *m);
 
