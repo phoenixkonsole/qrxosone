@@ -138,6 +138,29 @@ index a6b93c9..29f24ca 100644
  #define BIGENDIAN
  #elif defined(i386) \
       || defined(__x86_64) || defined(__x86_64__) \
+diff --git a/src/base/debugger.cpp b/src/base/debugger.cpp
+index d45e748..3bb797f 100644
+--- a/src/base/debugger.cpp
++++ b/src/base/debugger.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "debugger.h"
+ #include <base/cpu.h>
+ #include <base/mactype.h>
+@@ -26,7 +27,12 @@ Debugger::Debugger()
+         return instance->getNextBreakpoint(addr, 1); 
+     };
+ 
+-    traps::entrypoints["Debugger"]->breakpoint = true;
++    /* A Mac without MacsBug goes on after Debugger(); QRX OS One has no console for the monitor,
++       so there (and with EXECUTOR_IGNORE_DEBUGGER set) the call is not a breakpoint. */
++#if !defined(__AROS__)
++    if(!std::getenv("EXECUTOR_IGNORE_DEBUGGER"))
++        traps::entrypoints["Debugger"]->breakpoint = true;
++#endif
+ }
+ 
+ Debugger::~Debugger()
 diff --git a/src/base/traps.cpp b/src/base/traps.cpp
 index 2c89281..d4319e6 100644
 --- a/src/base/traps.cpp
