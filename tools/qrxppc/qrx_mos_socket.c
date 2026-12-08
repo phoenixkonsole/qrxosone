@@ -57,10 +57,17 @@ struct Library *SocketBase;
 #define MAX_SOCK 1024
 #define POLL_MS 10u          /* how often a blocked call looks again */
 
+/* errno is per opener (each task opens its own bsdsocket.library base: AmiScord's network tasks
+ * each set their own errno variable, and one task's EINPROGRESS must not land in another's) */
 typedef struct {
+    uint32_t owner;                   /* the guest process the slot was set up for */
     uint32_t errno_ptr, errno_size;   /* SetErrnoPtr / SBTC_ERRNO*PTR */
     int32_t last_errno;
     uint32_t herrno;
+} sock_task_t;
+
+typedef struct {
+    sock_task_t task[QRX_MOS_MAX_TASKS];
     uint8_t guest_nbio[MAX_SOCK];     /* the guest set FIONBIO */
     uint8_t open[MAX_SOCK];
     uint64_t deadline[QRX_MOS_MAX_TASKS];   /* WaitSelect / blocked calls */
@@ -80,6 +87,22 @@ static sock_t *st(qrx_mos_t *m)
             s->breakmask = 0x1000u;   /* SIGBREAKF_CTRL_C */
     }
     return s;
+}
+
+/* the calling task's errno state (a slot taken over by another process starts afresh) */
+static sock_task_t *tk(qrx_mos_t *m)
+{
+    sock_t *s = st(m);
+    sock_task_t *t;
+    uint32_t i = (uint32_t)m->cur < QRX_MOS_MAX_TASKS ? (uint32_t)m->cur : 0u;
+    if (!s)
+        return NULL;
+    t = &s->task[i];
+    if (t->owner != m->tasks[i].process) {
+        memset(t, 0, sizeof(*t));
+        t->owner = m->tasks[i].process;
+    }
+    return t;
 }
 
 static int lib_ok(qrx_mos_t *m)
@@ -136,17 +159,17 @@ static int32_t bsd_errno(int e)
 
 static void set_errno(qrx_mos_t *m, int32_t e)
 {
-    sock_t *s = st(m);
-    if (!s)
+    sock_task_t *t = tk(m);
+    if (!t)
         return;
-    s->last_errno = e;
-    if (s->errno_ptr) {
-        if (s->errno_size == 1)
-            qrx_mos_wr8(m, s->errno_ptr, (uint8_t)e);
-        else if (s->errno_size == 2)
-            qrx_mos_wr16(m, s->errno_ptr, (uint16_t)e);
+    t->last_errno = e;
+    if (t->errno_ptr) {
+        if (t->errno_size == 1)
+            qrx_mos_wr8(m, t->errno_ptr, (uint8_t)e);
+        else if (t->errno_size == 2)
+            qrx_mos_wr16(m, t->errno_ptr, (uint16_t)e);
         else
-            WR32(s->errno_ptr, (uint32_t)e);
+            WR32(t->errno_ptr, (uint32_t)e);
     }
 }
 
@@ -830,18 +853,18 @@ static uint32_t s_getdtablesize(qrx_mos_t *m)
 
 static uint32_t s_errno(qrx_mos_t *m)
 {
-    sock_t *s = st(m);
-    return s ? (uint32_t)s->last_errno : 0;
+    sock_task_t *t = tk(m);
+    return t ? (uint32_t)t->last_errno : 0;
 }
 
 /* SetErrnoPtr(ptr A0, size D0) */
 static uint32_t s_seterrnoptr(qrx_mos_t *m)
 {
-    sock_t *s = st(m);
-    if (!s || (D(0) != 1 && D(0) != 2 && D(0) != 4))
+    sock_task_t *t = tk(m);
+    if (!t || (D(0) != 1 && D(0) != 2 && D(0) != 4))
         return 0xFFFFFFFFu;
-    s->errno_ptr = A(0);
-    s->errno_size = D(0);
+    t->errno_ptr = A(0);
+    t->errno_size = D(0);
     return 0;
 }
 
@@ -851,8 +874,9 @@ static uint32_t static_buf(qrx_mos_t *m, uint32_t *slot, uint32_t size);
 static uint32_t s_socketbasetaglist(qrx_mos_t *m)
 {
     sock_t *s = st(m);
+    sock_task_t *t = tk(m);
     uint32_t list = A(0), guard = 0;
-    while (s && list && guard++ < 64) {
+    while (s && t && list && guard++ < 64) {
         uint32_t tag = RD32(list), d = RD32(list + 4);
         uint32_t code, setv, ref;
         if (tag == 0)
@@ -870,18 +894,18 @@ static uint32_t s_socketbasetaglist(qrx_mos_t *m)
             if (setv) s->breakmask = d; else WR32(ref ? d : list - 4, s->breakmask);
             break;
         case 6:   /* SBTC_ERRNO */
-            if (setv) s->last_errno = (int32_t)d; else WR32(ref ? d : list - 4, (uint32_t)s->last_errno);
+            if (setv) t->last_errno = (int32_t)d; else WR32(ref ? d : list - 4, (uint32_t)t->last_errno);
             break;
         case 7:   /* SBTC_HERRNO */
-            if (!setv) WR32(ref ? d : list - 4, s->herrno);
+            if (!setv) WR32(ref ? d : list - 4, t->herrno);
             break;
         case 8:   /* SBTC_DTABLESIZE */
             if (!setv) WR32(ref ? d : list - 4, MAX_SOCK);
             break;
         case 21: case 22: case 24:   /* SBTC_ERRNO{BYTE,WORD,LONG}PTR */
             if (setv) {
-                s->errno_ptr = d;
-                s->errno_size = code == 21 ? 1u : code == 22 ? 2u : 4u;
+                t->errno_ptr = d;
+                t->errno_size = code == 21 ? 1u : code == 22 ? 2u : 4u;
             }
             break;
         case 25:  /* SBTC_HERRNOLONGPTR */
@@ -984,7 +1008,8 @@ static uint32_t s_gethostbyname(qrx_mos_t *m)
         he = &lo;
     }
     if (!he || he->h_addrtype != AF_INET) {
-        s->herrno = 1;   /* HOST_NOT_FOUND */
+        if (tk(m))
+            tk(m)->herrno = 1;   /* HOST_NOT_FOUND */
         return 0;
     }
     if (!(g = static_buf(m, &s->hostent, 1024)))

@@ -27,6 +27,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -792,6 +793,9 @@ AROS_UFH3(IPTR, ghook_entry,
     } else if (!gh->callhook) {
         return attr_hook(gh, (IPTR)obj, (IPTR)msg);
     }
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: CallHook hook 0x%08x obj 0x%08x args %08x %08x", gh->guest, proxy(m, obj),
+                    gmsg ? RD32(gmsg) : 0, gmsg ? RD32(gmsg + 4) : 0);
     r = qrx_mos_call_hook(m, gh->guest, proxy(m, obj), gmsg);
     if (gmsg)
         qrx_mos_dealloc(m, gmsg);
@@ -1309,6 +1313,65 @@ static void method_to_host(qrx_mos_t *m, uint32_t mp, uint32_t n, IPTR *out)
     }
 }
 
+static int is_area(Object *h);
+
+/* QRX_MOS_MUITREE=n: n seconds after the first MUIM_Application_NewInput, the objects of every window
+ * with their class, box and MinMax (layout debugging) */
+static void tree_dump(qrx_mos_t *m, Object *o, int depth)
+{
+    struct IClass *cl;
+    const char *name = "?";
+    struct List *l = NULL;
+    Object *c;
+    APTR st;
+    for (cl = OCLASS(o); cl; cl = cl->cl_Super)
+        if (cl->cl_ID) {
+            name = (const char *)cl->cl_ID;
+            break;
+        }
+    if (is_area(o)) {
+        struct MUI_AreaData *ad = muiAreaData(o);
+        qrx_mos_log(m, "MUI tree: %*s%s %p box %d,%d %dx%d min %dx%d max %dx%d flags %08lx", depth * 2, "", name,
+                    (void *)o, ad->mad_Box.Left, ad->mad_Box.Top, ad->mad_Box.Width, ad->mad_Box.Height,
+                    ad->mad_MinMax.MinWidth, ad->mad_MinMax.MinHeight, ad->mad_MinMax.MaxWidth,
+                    ad->mad_MinMax.MaxHeight, (unsigned long)ad->mad_Flags);
+    } else {
+        qrx_mos_log(m, "MUI tree: %*s%s %p", depth * 2, "", name, (void *)o);
+    }
+    if (depth > 30 || !GetAttr(MUIA_Group_ChildList, o, (IPTR *)&l) || !l)
+        return;
+    st = l->lh_Head;
+    while ((c = NextObject(&st)) != NULL)
+        tree_dump(m, c, depth + 1);
+}
+
+static void tree_dump_app(qrx_mos_t *m, Object *app)
+{
+    static time_t first;
+    static int done;
+    const char *e = getenv("QRX_MOS_MUITREE");
+    struct List *l = NULL;
+    Object *w, *root;
+    APTR st;
+    if (!e || done || !strcmp(e, "exit"))
+        return;
+    if (!first)
+        first = time(NULL);
+    if (time(NULL) - first < atoi(e))
+        return;
+    done = 1;
+    if (!GetAttr(MUIA_Application_WindowList, app, (IPTR *)&l) || !l)
+        return;
+    st = l->lh_Head;
+    while ((w = NextObject(&st)) != NULL) {
+        root = NULL;
+        GetAttr(MUIA_Window_RootObject, w, (IPTR *)&root);
+        qrx_mos_log(m, "MUI tree: window %p", (void *)w);
+        if (root)
+            tree_dump(m, root, 1);
+    }
+}
+
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
 {
     uint32_t id = RD32(msg), i;
@@ -1369,6 +1432,9 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         a[4] = n;
         if (n > 16)
             n = 16;
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            qrx_mos_log(m, "MUI: Notify attr %08x val %08x dest %08x n %u: %08x %08x %08x %08x", attr, val,
+                        dest, n, RD32(msg + 20), RD32(msg + 24), RD32(msg + 28), RD32(msg + 32));
         method_to_host(m, msg + 20, n, a + 5);
         break;
     }
@@ -1410,6 +1476,7 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
             qrx_mos_gui_peek_foreign(m);
         }
         r = send(o, super, (Msg)a);
+        tree_dump_app(m, o);
         if (qrx_mos_env_on("QRX_MOS_MUISIGLOG"))
             qrx_mos_log(m, "MUI: NewInput -> wait for %08lx (task %08lx)", (unsigned long)hs,
                         (unsigned long)FindTask(NULL)->tc_SigRecvd);
@@ -1773,6 +1840,9 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
             uint32_t g = RD32(msg + 4);
             struct MUI_MinMax *mm = ((struct MUIP_AskMinMax *)p->hmsg)->MinMaxInfo;
             r = DoSuperMethodA(hcl, o, p->hmsg);
+            if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+                qrx_mos_log(m, "MUI: AskMinMax super of 0x%08x: min %dx%d max %dx%d def %dx%d", obj,
+                            mm->MinWidth, mm->MinHeight, mm->MaxWidth, mm->MaxHeight, mm->DefWidth, mm->DefHeight);
             WR16(g, mm->MinWidth); WR16(g + 2, mm->MinHeight);
             WR16(g + 4, mm->MaxWidth); WR16(g + 6, mm->MaxHeight);
             WR16(g + 8, mm->DefWidth); WR16(g + 10, mm->DefHeight);
@@ -1847,7 +1917,13 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
         if (lt_method(m, o, msg, NULL, &r))
             return r;
     }
-    return ret_to_guest(m, do_method(m, o, msg, NULL));
+    {
+        IPTR r = do_method(m, o, msg, NULL);
+        if (RD32(msg) == QRX_MUIM_Group_ExitChange && getenv("QRX_MOS_MUITREE") &&
+            !strcmp(getenv("QRX_MOS_MUITREE"), "exit"))
+            tree_dump(m, o, 0);   /* the group the program just changed */
+        return ret_to_guest(m, r);
+    }
 }
 
 /* ---------------------------------------------------- custom classes */
@@ -2187,6 +2263,10 @@ AROS_UFH3(IPTR, mcc_dispatch,
             mm->MinWidth = (WORD)RD16(gm); mm->MinHeight = (WORD)RD16(gm + 2);
             mm->MaxWidth = (WORD)RD16(gm + 4); mm->MaxHeight = (WORD)RD16(gm + 6);
             mm->DefWidth = (WORD)RD16(gm + 8); mm->DefHeight = (WORD)RD16(gm + 10);
+            if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+                qrx_mos_log(m, "MUI: AskMinMax of 0x%08x (guest class): min %dx%d max %dx%d def %dx%d",
+                            gobj, mm->MinWidth, mm->MinHeight, mm->MaxWidth, mm->MaxHeight,
+                            mm->DefWidth, mm->DefHeight);
         }
         break;
     }
