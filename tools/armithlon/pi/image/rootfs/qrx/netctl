@@ -16,6 +16,7 @@
 #   mode dev|armithlon              the boot mode (developer mode: SSH, see qrx-dev), then restart
 #   reboot | poweroff
 #   store-catalog | store-get ID | store-status ID | store-remove ID   the App Store: /qrx/appstore/store
+#   audio-get | audio-set 0..100|up|down | audio-mute 0|1|toggle | audio-out auto|hdmi|jack   (qrx-audio)
 #   aura-catalog | aura-get ID | aura-status ID | aura-remove ID | aura-free   Aura's models: /qrx/aura/models
 #   ares-update | ares-status | ares-dir   ARES AV's signatures (ClamAV databases): /qrx/ares/signatures
 PATH=/usr/sbin:/usr/bin
@@ -30,6 +31,7 @@ net_id() { $W list_networks | awk -F'\t' -v s="$1" 'NR>1 && $2==s {print $1; exi
 
 case "$cmd" in
 store-*) exec "${0%/*}/appstore/store" "$cmd" "$@" ;;      # the App Store (C:QRXAppStore), see that script
+audio-*) exec /usr/sbin/qrx-audio "${cmd#audio-}" "$@" ;;    # the taskbar's mixer: audio-get, -set, -mute, -out
 aura-*) exec "${0%/*}/aura/models" "$cmd" "$@" ;;          # Aura's model downloads (SYS:Aura/Aura), tools/llama/host
 ares-*) exec "${0%/*}/ares/signatures" "$cmd" "$@" ;;      # ARES AV's signature downloads (SYS:ARES/ARESAV), tools/aresav/host
 status)
@@ -95,7 +97,7 @@ bt-remove)
     bluetoothctl remove "$1" | tail -1 ;;
 system)
     case "$1" in 32|64) ;; *) echo "32 or 64"; exit 2 ;; esac
-    if [ "$1" = 64 ] && ! { [ -s /boot/qrx64/core.elf ] && { [ -e /data/qrx64/AROS.boot ] || [ -s /boot/QRXOS64.img ]; }; }; then
+    if [ "$1" = 64 ] && ! { { [ -s /boot/qrx64/core.elf ] || [ -s "${QRX_SLOT:-/qrx}/qrx64/core.elf" ]; } && { [ -e /data/qrx64/AROS.boot ] || [ -e "${QRX_SLOT:-/qrx}/System64/AROS.boot" ] || [ -s /boot/QRXOS64.img ]; }; }; then
         echo "QRX OS One 64 is not on the card (qrx64/ on QRXBOOT and /data/qrx64 or QRXOS64.img)"; exit 1
     fi
     touch /boot/qrx.txt

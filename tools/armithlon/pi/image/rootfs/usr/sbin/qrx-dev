@@ -15,21 +15,7 @@
 # starts of QRX OS One (qrx-dev nomenu).
 export PATH=/usr/sbin:/usr/bin HOME=/root
 TTY=/dev/tty1
-mkdir -p /root/.ssh /etc/dropbear
-chmod 700 /root /root/.ssh
-# keys from the boot partition, added once each
-if [ -s /boot/authorized_keys ]; then
-    touch /root/.ssh/authorized_keys
-    tr -d '\r' < /boot/authorized_keys | while IFS= read -r k; do
-        [ -n "$k" ] && ! grep -qxF "$k" /root/.ssh/authorized_keys && echo "$k" >> /root/.ssh/authorized_keys
-    done
-fi
-[ -f /root/.ssh/authorized_keys ] && chmod 600 /root/.ssh/authorized_keys
-[ -s /etc/dropbear/dropbear_ed25519_host_key ] || dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1
-# -s: no password logins, -E: messages to stderr (the log)
-if ! [ -s /run/dropbear.pid ] || ! kill -0 "$(cat /run/dropbear.pid)" 2>/dev/null; then
-    dropbear -s -E -P /run/dropbear.pid -r /etc/dropbear/dropbear_ed25519_host_key 2>>/run/dropbear.log
-fi
+/usr/sbin/qrx-sshd   # keys from QRXBOOT/authorized_keys, dropbear (already running when rcS started it)
 # DHCP runs in the background (rcS): up to 10 s for an address to show
 n=0
 while [ $n -lt 20 ] && ! ip -4 -o addr show 2>/dev/null | awk '$2 != "lo"' | grep -q inet; do sleep 0.5; n=$((n + 1)); done

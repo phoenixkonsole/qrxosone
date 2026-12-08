@@ -1,0 +1,168 @@
+#!/bin/sh
+# qrx-update: fail-safe updates of QRX OS One on the Pi (engines, both systems, kickstart, host
+# scripts), from the App Store (netctl store-get qrx-system), from a Mac over SSH (qrx-pi deploy),
+# or by hand. The Linux underneath (kernel, firmware, libraries) is not touched.
+#
+# Layout:
+#   /data/system/slots/VERSION/   one complete QRX OS One: bin/ (armithlon, armithlon64), System/
+#                                 (32-bit tree), System64/, qrx64/ (kickstart), aros-rom.bin,
+#                                 aros-ext.bin, boot.adf, VERSION, USERDATA, [core/]
+#   /data/system/state            current=, previous=, trial=, tries=, bad= (written by rename)
+#   /data/user/                   what belongs to the user and survives every update: Apps32,
+#                                 and per USERDATA line of a slot a folder that /qrx/session
+#                                 bind-mounts into the system tree (Apps, Home, Aura/Models ...)
+# A new version is first a "trial": the next start runs it. When its desktop comes up
+# (/qrx/session sees the boot marker) it becomes current ("good"); the one before stays as
+# previous. A trial that fails twice (crash, hang, power cut) is marked bad and the system before
+# it starts again by itself. "rollback" returns to the previous version by hand (also the boot
+# menu, key 4). At most current, previous and a trial are kept.
+#
+#   qrx-update status               the versions, and an update on offer
+#   qrx-update check                fetch and verify the manifest of the update channel
+#   qrx-update install [--local FILE.tar.xz]   download (or take FILE), check, unpack as trial
+#   qrx-update progress             state of a running install (for the App Store)
+#   qrx-update begin                (/qrx/session) the slot to start; counts and rolls back trials
+#   qrx-update good                 (/qrx/session) the started trial works: make it current
+#   qrx-update rollback             the previous version at the next start
+#   qrx-update keygen-help          how to make the signing key
+# Trust: the manifest must carry an Ed25519 signature by /etc/qrx/update.pub (qrx-verify); the
+# manifest pins the archive by SHA-256 and size. --local trusts the file (it came over SSH as root).
+export PATH=/usr/sbin:/usr/bin
+D=/data/system
+ST=$D/state
+CONF=/etc/qrx/update.conf
+PUB=/etc/qrx/update.pub
+WORK=$D/.work
+mkdir -p $D/slots /data/user
+# the channel's key: in the image, or once from QRXBOOT/qrx-update.pub (the user's own channel)
+[ -s $PUB ] || { [ -s /boot/qrx-update.pub ] && cp /boot/qrx-update.pub $PUB; }
+# the channel: update_url=... in /etc/qrx/update.conf, overridden by qrx-update.conf on QRXBOOT
+url_base() {
+    u=$(sed -n 's/^[[:space:]]*update_url[[:space:]]*=[[:space:]]*//p' /boot/qrx-update.conf $CONF 2>/dev/null | head -1 | tr -d '\r')
+    echo "${u:-https://github.com/phoenixkonsole/qrxosone/releases/download/qrx-system-stable}"
+}
+get() { sed -n "s/^$1=//p" "${2:-$ST}" 2>/dev/null | tail -1; }
+put() {   # key value: change one key of the state, atomically
+    { grep -v "^$1=" $ST 2>/dev/null; [ -n "$2" ] && echo "$1=$2"; } > $ST.new && sync $ST.new 2>/dev/null; mv $ST.new $ST; sync
+}
+log() { echo "$(date '+%F %T') $*" >> $D/update.log; /usr/sbin/qrx-log note "update: $*" 2>/dev/null; }
+prog() { mkdir -p $WORK; printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" > $WORK/progress; }
+slot_ok() {   # a slot that can start at all
+    s=$D/slots/$1
+    [ -n "$1" ] && [ -x $s/bin/armithlon ] && [ -s $s/aros-rom.bin ] && [ -d $s/System ] && [ -f $s/VERSION ]
+}
+cleanup() {   # keep current, previous, trial
+    keep=" $(get current) $(get previous) $(get trial) "
+    for s in $D/slots/*; do
+        [ -d "$s" ] || continue
+        case "$keep" in *" ${s##*/} "*) ;; *) rm -rf "$s"; log "removed old version ${s##*/}" ;; esac
+    done
+}
+
+cmd=$1; shift 2>/dev/null
+case "$cmd" in
+status)
+    echo "current=$(get current)"; echo "previous=$(get previous)"; echo "trial=$(get trial)"
+    echo "bad=$(get bad)"
+    [ -f $D/available ] && echo "available=$(get version $D/available)" ;;
+check)
+    mkdir -p $WORK; b=$(url_base)
+    rm -f $WORK/manifest.txt $WORK/manifest.sig
+    wget -q -T 30 -O $WORK/manifest.txt "$b/manifest.txt" && wget -q -T 30 -O $WORK/manifest.sig "$b/manifest.sig" ||
+        { echo "no update information ($b)"; exit 1; }
+    [ -s $PUB ] || { echo "no update key in the image ($PUB)"; exit 1; }
+    qrx-verify $PUB $WORK/manifest.txt $WORK/manifest.sig >/dev/null 2>&1 || { log "manifest signature wrong: ignored"; echo "signature wrong"; exit 1; }
+    head -1 $WORK/manifest.txt | grep -q '^qrx-system 1$' || { echo "unknown manifest"; exit 1; }
+    v=$(get version $WORK/manifest.txt)
+    echo "$v" | grep -qE '^[0-9A-Za-z._-]{1,40}$' || { echo "bad version"; exit 1; }
+    cp $WORK/manifest.txt $D/available.new && mv $D/available.new $D/available
+    if [ "$v" = "$(get current)" ] || [ "$v" = "$(get trial)" ]; then echo "up to date ($v)"
+    elif [ "$v" = "$(get bad)" ]; then rm -f $D/available; echo "$v failed here before: not offered again"
+    elif [ -n "$(get current)" ] && [ "$(printf '%s\n%s\n' "$v" "$(get current)" | sort | head -1)" = "$v" ]; then
+        rm -f $D/available; echo "$v is older than $(get current): not offered"   # an old manifest replayed
+    else echo "update $v"; fi ;;
+install)
+    if [ "$1" = --local ]; then
+        f=$2; [ -s "$f" ] || { echo "no file $f"; exit 1; }
+        sha=; size=$(wc -c < "$f")
+    else
+        [ -f $D/available ] || { echo "nothing on offer: qrx-update check"; exit 1; }
+        f=$WORK/update.tar.xz
+        sha=$(get sha256 $D/available); size=$(get size $D/available); u=$(get url $D/available)
+        case "$u" in https://*) ;; *) echo "bad url"; exit 1 ;; esac
+        # a mirror (tests, a copy on the local network): the same file name there, the same checks
+        [ -n "$QRX_UPDATE_MIRROR" ] && u=$QRX_UPDATE_MIRROR/${u##*/}
+        echo "$sha" | grep -qE '^[0-9a-f]{64}$' || { echo "bad hash"; exit 1; }
+    fi
+    # room: the archive and its contents three times over (xz unpacks to about 3x)
+    free=$(df -k $D | awk 'NR==2 {print $4}')
+    [ "$free" -gt $(( size / 1024 * 4 )) ] 2>/dev/null || { prog failed 0 "$size" "not enough space"; echo "not enough space"; exit 1; }
+    if [ "$1" != --local ]; then
+        prog loading 0 "$size" "downloading"
+        wget -q -T 60 -O $f "$u" || { prog failed 0 "$size" "download failed"; rm -f $f; exit 1; }
+        [ "$(wc -c < $f)" = "$size" ] && [ "$(sha256sum $f | cut -d' ' -f1)" = "$sha" ] ||
+            { prog failed 0 "$size" "checksum wrong, not installed"; log "download of $(get version $D/available) had a wrong checksum"; rm -f $f; exit 1; }
+    fi
+    prog loading "$size" "$size" "unpacking"
+    new=$WORK/unpack; rm -rf $new; mkdir -p $new
+    xz -dc "$f" | tar -x -C $new || { prog failed 0 "$size" "archive broken"; rm -rf $new; exit 1; }
+    [ "$1" != --local ] && rm -f $f
+    src=$new/slot
+    v=$(head -1 $src/VERSION 2>/dev/null | tr -d '\r')
+    echo "$v" | grep -qE '^[0-9A-Za-z._-]{1,40}$' || { prog failed 0 "$size" "no VERSION"; rm -rf $new; exit 1; }
+    [ "$1" != --local ] && [ "$v" != "$(get version $D/available)" ] && { prog failed 0 "$size" "version mismatch"; rm -rf $new; exit 1; }
+    [ -x $src/bin/armithlon ] && [ -s $src/aros-rom.bin ] && [ -d $src/System ] ||
+        { prog failed 0 "$size" "incomplete system"; rm -rf $new; exit 1; }
+    [ "$v" = "$(get current)" ] && { prog installed "$size" "$size" "already current"; rm -rf $new; exit 0; }
+    rm -rf $D/slots/$v; mv $src $D/slots/$v; rm -rf $new
+    sync
+    put trial "$v"; put tries 0
+    [ "$(get bad)" = "$v" ] && put bad ""
+    log "installed $v as trial (current $(get current))"
+    prog installed "$size" "$size" "restart to use $v"
+    echo "installed $v: it starts at the next start of QRX OS One" ;;
+progress) cat $WORK/progress 2>/dev/null || printf 'none\t0\t0\t\n' ;;
+begin)
+    t=$(get trial); c=$(get current)
+    if [ -n "$t" ]; then
+        n=$(get tries); n=$(( ${n:-0} + 1 ))
+        if [ $n -gt 2 ] || ! slot_ok "$t"; then
+            log "trial $t failed $((n - 1)) times: back to $c"
+            put bad "$t"; put trial ""; put tries ""; rm -f $D/available
+            echo "$t" > /run/qrx-rolled-back
+        else
+            put tries $n
+            echo $D/slots/$t; exit 0
+        fi
+    fi
+    if slot_ok "$c"; then echo $D/slots/$c
+    elif slot_ok "$(get previous)"; then log "current $c broken: previous $(get previous)"; echo $D/slots/$(get previous)
+    else echo /qrx; fi ;;          # the system the image came with (before the first update)
+good)
+    t=$(get trial)
+    [ -n "$t" ] || exit 0
+    c=$(get current)
+    [ -n "$c" ] && [ "$c" != "$t" ] && put previous "$c"
+    put current "$t"; put trial ""; put tries ""
+    # host scripts of the new version (core/: files for the root file system), the old ones kept
+    if [ -d $D/slots/$t/core ]; then
+        (cd $D/slots/$t/core && find . -type f) | while read -r p; do
+            p=${p#./}; [ -f "/$p" ] && cp -p "/$p" "/$p.prev"
+            mkdir -p "$(dirname "/$p")" && cp -p "$D/slots/$t/core/$p" "/$p"
+        done
+    fi
+    rm -f $D/available
+    log "$t works: now current (previous $c)"
+    cleanup ;;
+rollback)
+    p=$(get previous); c=$(get current)
+    slot_ok "$p" || { echo "no previous version"; exit 1; }
+    put current "$p"; put previous "$c"; put trial ""; put tries ""
+    log "rolled back by hand: $p (was $c)"
+    echo "back to $p at the next start" ;;
+keygen-help)
+    echo "on the Mac (OpenSSL 3): openssl genpkey -algorithm ed25519 -out qrx-update.key"
+    echo "                        openssl pkey -in qrx-update.key -pubout -out qrx-update.pub"
+    echo "qrx-update.pub goes to /etc/qrx/update.pub; releases: tools/armithlon/pi/update/make-update.sh" ;;
+*) echo "usage: qrx-update status|check|install [--local FILE]|progress|begin|good|rollback" >&2; exit 2 ;;
+esac

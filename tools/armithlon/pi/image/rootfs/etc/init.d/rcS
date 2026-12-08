@@ -19,10 +19,16 @@ ip link set lo up
 for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > "$g" 2>/dev/null; done
 echo never > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
 
-# First start: the root partition grows to the whole SD card (one reboot).
+# First start: the system partition grows, the rest of the card becomes /data with F2FS (one reboot).
 if [ -x /usr/sbin/qrx-grow ] && [ ! -e /etc/qrx/grown ]; then
-    echo "  QRX: first start, the system partition grows to the whole SD card ..." > /dev/tty1
+    echo "  QRX: first start, the SD card is laid out (system and F2FS data partition) ..." > /dev/tty1
     /usr/sbin/qrx-grow
+fi
+
+# /data: the F2FS partition (qrx-grow made it on the first start), else a folder of the system
+if [ -e /etc/qrx/data-f2fs ] && [ -b /dev/mmcblk0p3 ]; then
+    mount -t f2fs -o noatime,lazytime /dev/mmcblk0p3 /data 2>/dev/null || {
+        fsck.f2fs -a /dev/mmcblk0p3 >/run/fsck-data.log 2>&1; mount -t f2fs -o noatime /dev/mmcblk0p3 /data; }
 fi
 
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
@@ -43,6 +49,13 @@ fi
 # Bluetooth: the UART's hci0 comes up by itself (device tree + hci_uart in the kernel)
 dbus-daemon --system --fork
 /usr/libexec/bluetooth/bluetoothd -n >/run/bluetoothd.log 2>&1 &
+
+# SSH (keys only) whenever a key is there: a Mac can watch, steer and update QRX OS One while it
+# runs (tools/armithlon/pi/remote/qrx-pi); ssh=0 in qrx.txt switches it off
+if ! grep -qE '^[[:space:]]*ssh[[:space:]]*=[[:space:]]*0' /boot/qrx.txt 2>/dev/null; then
+    /usr/sbin/qrx-sshd keys
+    [ -s /root/.ssh/authorized_keys ] && /usr/sbin/qrx-sshd
+fi
 
 # Diagnostics for a card reader: QRXBOOT/qrx-log/ (qrx-log), once the display driver had a moment
 n=$(cat /etc/qrx/boots 2>/dev/null || echo 0); echo $((n + 1)) > /etc/qrx/boots
