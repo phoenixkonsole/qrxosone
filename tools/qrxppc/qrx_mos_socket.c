@@ -421,9 +421,14 @@ static uint32_t s_connect(qrx_mos_t *m)
     int fd = (int)D(0), e;
     if (!valid_fd(m, D(0)))
         return set_errno(m, 9), 0xFFFFFFFFu;
+    if (qrx_mos_env_on("QRX_MOS_NETDEBUG") && A(0))    /* where a program connects to */
+        qrx_mos_log(m, "connect(%d, %u.%u.%u.%u:%u)", fd, qrx_mos_rd8(m, A(0) + 4), qrx_mos_rd8(m, A(0) + 5),
+                    qrx_mos_rd8(m, A(0) + 6), qrx_mos_rd8(m, A(0) + 7), qrx_mos_rd16(m, A(0) + 2));
     if (connect(fd, (struct sockaddr *)&h, l) == 0)
         return 0;
     e = bsd_errno(host_errno());
+    if (qrx_mos_env_on("QRX_MOS_NETDEBUG"))
+        qrx_mos_log(m, "connect on %d: errno %d", fd, e);
     if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
         qrx_mos_log(m, "connect on %d: errno %d", fd, e);
     if (e == 56 && !s->guest_nbio[fd])      /* EISCONN: the connect run again found it done */
