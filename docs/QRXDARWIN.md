@@ -86,6 +86,32 @@ Nanosaur 2 Demo braucht nur 277 (Carbon 102, CoreServices 66, libSystem 33, Open
 das erste Ziel mit Grafik, mit demselben Profil wie Halo (Carbon + OpenGL). iCab 3 für OS X ist CFM/PEF (Carbon im
 klassischen Format): dafür ist Executor mit CarbonLib der kürzere Weg.
 
+## Stand M2–M5 (Nanosaur 2)
+
+Nanosaur 2 Demo läuft bis ins Hauptmenü: Legal-Screen (GIF als Textur), Pangea-Logo in 3D, Menü mit animiertem
+Portal ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)). Neu:
+
+- `qd_gl.c` + `qd_gl_gen.h` (aus `gen_gl.py`): alle 759 Slots der CGL-Dispatch-Tabelle (Ordnung von 10.5) und die
+  gleichnamigen Importe. AGL liefert ein CGL-Kontextobjekt im PowerPC-Speicher (CGLMacro-Programme rufen die Slots
+  direkt). Pixeldaten laufen mit `GL_UNPACK_SWAP_BYTES`/`GL_PACK_SWAP_BYTES`; Client-Arrays werden je APPLE-VAO
+  aufgezeichnet und beim Zeichnen gewandelt; Buffer-Objekte liegen im PowerPC-Speicher (`glMapBuffer`); Fences,
+  VAR, Apple-Enums werden nachgebildet. Host: SDL2-Fenster mit GL-Compatibility-Kontext (Pi 4: Mesa V3D).
+- `qd_cf.c`: CoreFoundation (CFString inkl. CFSTR-Konstanten, CFNumber, CFBoolean, CFArray, CFDictionary, CFData,
+  CFUUID, CFBundle, CFURL, Preferences-Platzhalter).
+- `qd_toolbox.c`: Carbon Event Manager (Handler, Timer, Modal-Loops; Nib-Dialoge werden mit OK beantwortet),
+  klassische Ereignisse und `GetKeys`, Fenster/Controls/Menüs soweit Spiele sie brauchen, QuickDraw-GWorlds und
+  CopyBits, QuickTime-Grafikimporter (JPEG/PNG/GIF über stb_image, TIFF/LZW nativ) und `DecompressImage`,
+  Filme zeitgesteuert (stumm), CoreGraphics-Bildschirmmodi, IOKit ohne Geräte, Gestalt (10.5.8), Zeit.
+- `qd_carbon.c`: FSSpec und klassischer File Manager, Resource Manager (Resource-Forks als `name:rsrc`,
+  AppleDouble `._name` oder `..namedfork/rsrc`), FindFolder; Pfade ohne Rücksicht auf Groß-/Kleinschreibung (HFS+).
+- Threads: kooperativ (je Thread eigener PowerPC-Zustand und Host-Stack per ucontext), Wechsel nach jeder
+  Zeitscheibe des JIT und bei blockierenden Aufrufen.
+- Unbeaufsichtigte Läufe: `QRX_DARWIN_SHOTS=dir` (Bilder alle `QRX_DARWIN_SHOT_EVERY` Frames),
+  `QRX_DARWIN_KEYS="5000:space,9000:return"`, `QRX_DARWIN_FRAMES=n`, `SDL_VIDEODRIVER=offscreen`.
+
+Nächste Schritte: HID-Tastatur über IOKit (das Spiel meldet „no keyboard“), Sound Manager auf SDL-Audio, AAC für
+die Musik-Filme, Spielstart, Halo-Demo.
+
 ## Fahrplan
 
 1. **M1 (erledigt):** Lader, Binden, JIT, libSystem, erstes echtes Programm.
