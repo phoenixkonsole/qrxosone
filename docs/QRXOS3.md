@@ -436,3 +436,14 @@ Open:
   3.2 here to check them against. AmiMatters calls a library vector on a NULL base (`JSR -30(A6)`
   with A6 = 0, reported as EmulHandle service 0xfffe2).
 - No JIT for the 32-bit mode; the door interprets at host speed.
+
+## iffparse.library (2026-12-08)
+
+The IFF parser runs on the host (tools/qrxppc/qrx_mos_iffparse.c). The guest IFFHandle is 16 bytes
+(iff_Stream, iff_Flags, iff_Depth). Streams: InitIFFasDOS (dos Read/Write on the file handle),
+InitIFFasClip (the clip of a unit is the file CLIPS:<unit>, else RAM:Clipboards/<unit>) and InitIFF
+with a stream hook. Reading fetches only the bytes the parse needs; writing collects the outermost
+chunk and hands it to the stream when it is popped, with all sizes filled in. StopChunk(s),
+PropChunk(s)/FindProp, CollectionChunk(s)/FindCollection, StopOnExit, CurrentChunk/ParentChunk,
+the local context items and GoodID/GoodType/IDtoStr work; entry and exit handlers are accepted and
+not called. FindPlus (Aminet util/dir) runs with it: docs/screenshots/qrxos3-findplus.png.
