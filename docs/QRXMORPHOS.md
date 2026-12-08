@@ -244,6 +244,20 @@ die Scrollgroups OM_NEW anlegt: Inhalt, senkrechter Balken, waagrechter Balken, 
 `mos-tests/lt` in `test_mos_mui.sh`; mit `QRX_ZUNE_CLASSES=<Verzeichnis>` kopiert das Skript
 weitere Zune-Klassen in den Gast. Ohne Scrollgroup.mui meldet der Test SKIP.
 
+#### MUIM_List_Display
+
+`MUIM_List_Display` (entry, array, entry_pos, preparses) übergibt Arrays von String-Zeigern, eines
+pro Spalte; `array[-1]` ist die Position des Eintrags. Bisher gingen Zunes Host-Arrays als gekürzte
+64-Bit-Zeiger an das Programm. Rief eine Unterklasse (RapaGUIs Listen in Vault) DoSuperMethod mit
+einer eigenen Kopie der Nachricht auf, schrieb Zune die Strings an eine falsche Adresse. Die
+Listen blieben leer. Jetzt bekommt jede Seite eigene Arrays. Was die andere Seite geschrieben hat,
+kopiert die Brücke zurück: in `msg_to_guest` und `mcc_dispatch` für Nachrichten von Zune, in
+`do_method` (`ld_do`) für Aufrufe des Programms. Gibt die Unterklasse Zunes eigene Nachricht
+weiter, sieht das Programm danach auch, was Zunes List eingetragen hat. Zunes Arrays haben Platz
+für die Spalten und zehn weitere. Zunes eigene Strings (Preparses aus dem Format) kopiert die
+Brücke deshalb nur aus den ersten zehn Spalten. Test: `mos-tests/lt` (List.mui mit Display-Hook,
+eine Unterklasse und eine Unterklasse, die die Nachricht kopiert).
+
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
 ![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)

@@ -27,6 +27,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -826,6 +827,9 @@ AROS_UFH3(IPTR, ghook_entry,
     } else if (!gh->callhook) {
         return attr_hook(gh, (IPTR)obj, (IPTR)msg);
     }
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: CallHook hook 0x%08x obj 0x%08x args %08x %08x", gh->guest, proxy(m, obj),
+                    gmsg ? RD32(gmsg) : 0, gmsg ? RD32(gmsg + 4) : 0);
     r = qrx_mos_call_hook(m, gh->guest, proxy(m, obj), gmsg);
     if (gmsg)
         qrx_mos_dealloc(m, gmsg);
@@ -1346,6 +1350,65 @@ static void method_to_host(qrx_mos_t *m, uint32_t mp, uint32_t n, IPTR *out)
     }
 }
 
+static int is_area(Object *h);
+
+/* QRX_MOS_MUITREE=n: n seconds after the first MUIM_Application_NewInput, the objects of every window
+ * with their class, box and MinMax (layout debugging) */
+static void tree_dump(qrx_mos_t *m, Object *o, int depth)
+{
+    struct IClass *cl;
+    const char *name = "?";
+    struct List *l = NULL;
+    Object *c;
+    APTR st;
+    for (cl = OCLASS(o); cl; cl = cl->cl_Super)
+        if (cl->cl_ID) {
+            name = (const char *)cl->cl_ID;
+            break;
+        }
+    if (is_area(o)) {
+        struct MUI_AreaData *ad = muiAreaData(o);
+        qrx_mos_log(m, "MUI tree: %*s%s %p box %d,%d %dx%d min %dx%d max %dx%d flags %08lx", depth * 2, "", name,
+                    (void *)o, ad->mad_Box.Left, ad->mad_Box.Top, ad->mad_Box.Width, ad->mad_Box.Height,
+                    ad->mad_MinMax.MinWidth, ad->mad_MinMax.MinHeight, ad->mad_MinMax.MaxWidth,
+                    ad->mad_MinMax.MaxHeight, (unsigned long)ad->mad_Flags);
+    } else {
+        qrx_mos_log(m, "MUI tree: %*s%s %p", depth * 2, "", name, (void *)o);
+    }
+    if (depth > 30 || !GetAttr(MUIA_Group_ChildList, o, (IPTR *)&l) || !l)
+        return;
+    st = l->lh_Head;
+    while ((c = NextObject(&st)) != NULL)
+        tree_dump(m, c, depth + 1);
+}
+
+static void tree_dump_app(qrx_mos_t *m, Object *app)
+{
+    static time_t first;
+    static int done;
+    const char *e = getenv("QRX_MOS_MUITREE");
+    struct List *l = NULL;
+    Object *w, *root;
+    APTR st;
+    if (!e || done || !strcmp(e, "exit"))
+        return;
+    if (!first)
+        first = time(NULL);
+    if (time(NULL) - first < atoi(e))
+        return;
+    done = 1;
+    if (!GetAttr(MUIA_Application_WindowList, app, (IPTR *)&l) || !l)
+        return;
+    st = l->lh_Head;
+    while ((w = NextObject(&st)) != NULL) {
+        root = NULL;
+        GetAttr(MUIA_Window_RootObject, w, (IPTR *)&root);
+        qrx_mos_log(m, "MUI tree: window %p", (void *)w);
+        if (root)
+            tree_dump(m, root, 1);
+    }
+}
+
 /* Zune's Scrollgroup.mui built as an external class has no OM_GET in its dispatcher (an AROS
  * bug: OM_GET is missing from scrollgroup.conf's method list; aros-5b5fd4c-qrx-zune-scrollgroup.patch
  * fixes it), so MUIA_Scrollgroup_Contents, _VertBar and _HorizBar read as 0.  Scrollgroup's
@@ -1378,6 +1441,109 @@ static int sg_get(Object *o, uint32_t attr, IPTR *v)
             return 1;
         }
     return 0;
+}
+
+/* MUIM_List_Display (entry, array, entry_pos, preparses): the arrays hold string pointers, one a
+ * column; array[-1] is the entry's position (an integer, never copied back).  The guest sees
+ * arrays of 32-bit pointers, Zune arrays of host pointers; each side gets its own and what the
+ * other side wrote is copied back.  Zune's arrays have room for the columns and 10 more, so
+ * Zune's own strings (format preparses) are copied only from the first LD_SAFE columns. */
+#define LD_N 32
+#define LD_SAFE 10
+static uint32_t tmp_alloc(qrx_mos_t *m, uint32_t size);
+
+static uint32_t ld_str_to_guest(qrx_mos_t *m, IPTR v, int col)
+{
+    const char *p = (const char *)v;
+    uint32_t g, n;
+    if (col < 0)
+        return (uint32_t)v;
+    if (!v || col >= LD_SAFE || ((const uint8_t *)p >= m->mem && (const uint8_t *)p < m->mem + m->mem_size))
+        return hook_arg(m, v);
+    n = (uint32_t)strlen(p) + 1;          /* a string of Zune's own: copied for the call */
+    if (!(g = tmp_alloc(m, n)))
+        return 0;
+    memcpy(m->mem + g, p, n);
+    return g;
+}
+
+/* guest array (pointing at column 0, 4 bytes before it the preparse) -> host array */
+static void ld_in(qrx_mos_t *m, uint32_t ga, IPTR *h)
+{
+    int i;
+    for (i = -1; i < LD_N; i++) {
+        uint32_t v = ga && qrx_mos_valid(m, ga + 4u * (uint32_t)i, 4) ? RD32(ga + 4u * (uint32_t)i) : 0;
+        h[i + 1] = i < 0 ? (IPTR)v : v ? (IPTR)G(v) : 0;
+    }
+}
+
+static IPTR ld_do(qrx_mos_t *m, Object *o, struct IClass *super, uint32_t msg)
+{
+    IPTR ha[LD_N + 1], hp[LD_N + 1], ha0[LD_N + 1], hp0[LD_N + 1], a[5], r;
+    uint32_t ge = RD32(msg + 4), ga = RD32(msg + 8), gp = RD32(msg + 16);
+    int i;
+    ld_in(m, ga, ha);
+    ld_in(m, gp, hp);
+    memcpy(ha0, ha, sizeof(ha));
+    memcpy(hp0, hp, sizeof(hp));
+    a[0] = QRX_MUIM_List_Display;
+    a[1] = ge >= 0x1000u ? (IPTR)G(ge) : ge;   /* entries go to Zune as host pointers */
+    a[2] = ga ? (IPTR)&ha[1] : 0;
+    a[3] = (IPTR)(SIPTR)(int32_t)RD32(msg + 12);
+    a[4] = gp ? (IPTR)&hp[1] : 0;
+    r = send(o, super, (Msg)a);
+    for (i = 0; i < LD_N; i++) {   /* only what Zune wrote: strings in guest memory or its own */
+        if (ga && ha[i + 1] != ha0[i + 1] && qrx_mos_valid(m, ga + 4u * (uint32_t)i, 4))
+            WR32(ga + 4u * (uint32_t)i, ld_str_to_guest(m, ha[i + 1], i));
+        if (gp && hp[i + 1] != hp0[i + 1] && qrx_mos_valid(m, gp + 4u * (uint32_t)i, 4))
+            WR32(gp + 4u * (uint32_t)i, ld_str_to_guest(m, hp[i + 1], i));
+    }
+    return r;
+}
+
+/* Zune's message -> the guest's: guest copies of both arrays (with the preparse slot before
+ * column 0), and the values they started with, to see what the program wrote */
+static uint32_t ld_arr_to_guest(qrx_mos_t *m, IPTR *h, int with_pos)
+{
+    uint32_t g = tmp_alloc(m, 2u * (LD_N + 1) * 4u);
+    int i;
+    if (!g || !h)
+        return 0;
+    for (i = -1; i < LD_N; i++) {
+        uint32_t v = i < 0 && !with_pos ? 0 : ld_str_to_guest(m, h[i], i);
+        WR32(g + 4u * (uint32_t)(i + 1), v);
+        WR32(g + 4u * (LD_N + 1) + 4u * (uint32_t)(i + 1), v);
+    }
+    return g + 4u;
+}
+
+static void ld_arr_back(qrx_mos_t *m, uint32_t g, IPTR *h)
+{
+    int i;
+    if (!g || !h)
+        return;
+    for (i = 0; i < LD_N; i++) {
+        uint32_t v = RD32(g + 4u * (uint32_t)i), v0 = RD32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i);
+        if (v != v0)
+            h[i] = v ? (IPTR)G(v) : 0;
+    }
+}
+
+/* after Zune worked on its own arrays: the guest's copies (and the values they are compared
+ * with) follow, so only what the program writes afterwards goes back */
+static void ld_arr_sync(qrx_mos_t *m, uint32_t g, IPTR *h)
+{
+    int i;
+    if (!g || !h)
+        return;
+    for (i = 0; i < LD_N; i++) {
+        uint32_t v0 = RD32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i), v;
+        if (h[i] == (v0 ? (IPTR)G(v0) : 0))
+            continue;
+        v = ld_str_to_guest(m, h[i], i);
+        WR32(g + 4u * (uint32_t)i, v);
+        WR32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i, v);
+    }
 }
 
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
@@ -1417,6 +1583,8 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     }
     case OM_DISPOSE:
         return send(o, super, (Msg)a);
+    case QRX_MUIM_List_Display:
+        return ld_do(m, o, super, msg);
     case QRX_MUIM_Window_AddEventHandler:
     case QRX_MUIM_Window_RemEventHandler:
         a[1] = (IPTR)host_ehn(m, RD32(msg + 4), id == QRX_MUIM_Window_AddEventHandler);
@@ -1442,6 +1610,9 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         a[4] = n;
         if (n > 16)
             n = 16;
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            qrx_mos_log(m, "MUI: Notify attr %08x val %08x dest %08x n %u: %08x %08x %08x %08x", attr, val,
+                        dest, n, RD32(msg + 20), RD32(msg + 24), RD32(msg + 28), RD32(msg + 32));
         method_to_host(m, msg + 20, n, a + 5);
         break;
     }
@@ -1483,6 +1654,7 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
             qrx_mos_gui_peek_foreign(m);
         }
         r = send(o, super, (Msg)a);
+        tree_dump_app(m, o);
         if (qrx_mos_env_on("QRX_MOS_MUISIGLOG"))
             qrx_mos_log(m, "MUI: NewInput -> wait for %08lx (task %08lx)", (unsigned long)hs,
                         (unsigned long)FindTask(NULL)->tc_SigRecvd);
@@ -1850,6 +2022,9 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
             uint32_t g = RD32(msg + 4);
             struct MUI_MinMax *mm = ((struct MUIP_AskMinMax *)p->hmsg)->MinMaxInfo;
             r = DoSuperMethodA(hcl, o, p->hmsg);
+            if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+                qrx_mos_log(m, "MUI: AskMinMax super of 0x%08x: min %dx%d max %dx%d def %dx%d", obj,
+                            mm->MinWidth, mm->MinHeight, mm->MaxWidth, mm->MaxHeight, mm->DefWidth, mm->DefHeight);
             WR16(g, mm->MinWidth); WR16(g + 2, mm->MinHeight);
             WR16(g + 4, mm->MaxWidth); WR16(g + 6, mm->MaxHeight);
             WR16(g + 8, mm->DefWidth); WR16(g + 10, mm->DefHeight);
@@ -1857,6 +2032,10 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
             r = DoSuperMethodA(hcl, o, p->hmsg);
             if (id == QRX_MUIM_Draw)   /* Area turns MADF_DRAWALL into MADF_DRAWOBJECT */
                 WR32(msg + 4, ((struct MUIP_Draw *)p->hmsg)->flags);
+            if (id == QRX_MUIM_List_Display) {   /* what Zune's List wrote, for the program too */
+                ld_arr_sync(m, RD32(msg + 8), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->array);
+                ld_arr_sync(m, RD32(msg + 16), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->preparses);
+            }
         }
     } else if (id == OM_NEW) {
         /* DoSuperNew: the dispatcher's own opSet (its tags, TAG_MORE to the original ones) instead
@@ -1929,6 +2108,9 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
          * seen yet (a menu item made by MUIO_MenustripNM...) gets its proxy here */
         uint32_t id = RD32(msg);
         IPTR r = do_method(m, o, msg, NULL);
+        if (id == QRX_MUIM_Group_ExitChange && getenv("QRX_MOS_MUITREE") &&
+            !strcmp(getenv("QRX_MOS_MUITREE"), "exit"))
+            tree_dump(m, o, 0);   /* the group the program just changed */
         if (r && (id == 0x8042c196u || id == 0x8042038fu))
             return proxy(m, (Object *)r);
         return ret_to_guest(m, r);
@@ -2187,6 +2369,12 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
         break;
+    case QRX_MUIM_List_Display:   /* entry, array, entry_pos, preparses */
+        WR32(g + 4, a[1] ? hook_arg(m, a[1]) : 0);
+        WR32(g + 8, ld_arr_to_guest(m, (IPTR *)a[2], 1));
+        WR32(g + 12, (uint32_t)a[3]);
+        WR32(g + 16, ld_arr_to_guest(m, (IPTR *)a[4], 0));
+        break;
     case LT_M_GetEntry:       /* Node, Position, Flags */
     case LT_M_GetNr:          /* TreeNode, Flags */
     case LT_M_Rename:         /* TreeNode, NewName, Flags */
@@ -2275,11 +2463,19 @@ AROS_UFH3(IPTR, mcc_dispatch,
             mm->MinWidth = (WORD)RD16(gm); mm->MinHeight = (WORD)RD16(gm + 2);
             mm->MaxWidth = (WORD)RD16(gm + 4); mm->MaxHeight = (WORD)RD16(gm + 6);
             mm->DefWidth = (WORD)RD16(gm + 8); mm->DefHeight = (WORD)RD16(gm + 10);
+            if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+                qrx_mos_log(m, "MUI: AskMinMax of 0x%08x (guest class): min %dx%d max %dx%d def %dx%d",
+                            gobj, mm->MinWidth, mm->MinHeight, mm->MaxWidth, mm->MaxHeight,
+                            mm->DefWidth, mm->DefHeight);
         }
         break;
     }
     case OM_DISPOSE:
         forget(m, obj);   /* the object is gone, and its proxy with it */
+        break;
+    case QRX_MUIM_List_Display:   /* what the program wrote into its copies of the arrays */
+        ld_arr_back(m, RD32(gmsg + 8), (IPTR *)((struct MUIP_List_Display *)msg)->array);
+        ld_arr_back(m, RD32(gmsg + 16), (IPTR *)((struct MUIP_List_Display *)msg)->preparses);
         break;
     default: {
         Object *o;

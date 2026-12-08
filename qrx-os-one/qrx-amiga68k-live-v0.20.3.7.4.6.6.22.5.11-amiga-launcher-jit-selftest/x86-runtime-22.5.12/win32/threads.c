@@ -233,6 +233,7 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
     uint64_t end;
     extern void (*qw_com_idle)(qwin *w);
     if (qw_com_idle) qw_com_idle(w);                 /* COM calls from another process */
+    qw_sent_dispatch(w);                             /* SendMessage from other threads */
     if (g_live <= 1) return w->be->wait(w, timeout, ev);
     unsigned seq = g_input_seq;
     end = w->be->now(w) + timeout;
@@ -244,6 +245,7 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
         if (now >= end || w->exiting) return 0;
         if (seq != g_input_seq) return 0;            /* a click or key went in meanwhile */
         qw_thread_block(w, (uint32_t)(end - now));
+        if (qw_sent_dispatch(w)) return 0;           /* a SendMessage came in meanwhile */
     }
 }
 
@@ -344,6 +346,13 @@ int qw_thread_handle_index(uint32_t h)
     return i < QT_MAX && g_t[i].used ? (int)i : -1;
 }
 int qw_thread_finished(int idx) { return g_t[idx].done; }
+int qw_thread_guest_alive(uint32_t id)
+{
+    int i;
+    if (!g_init) return id == 0x104;
+    for (i = 0; i < QT_MAX; i++) if (g_t[i].used && g_t[i].id == id) return !g_t[i].done && !g_t[i].cfn;
+    return 0;
+}
 #define FN(name) uint32_t name(qwin *w, uint32_t *a)
 FN(qw_api_CreateThread)
 {

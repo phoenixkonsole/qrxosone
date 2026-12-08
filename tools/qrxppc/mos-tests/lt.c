@@ -191,6 +191,83 @@ static void run_scrollgroup(void)
     MUI_DeleteCustomClass(mcc);
 }
 
+/* MUIM_List_Display with arrays of 32-bit string pointers: on a List with a display hook, on a
+ * sub class passing Zune's message on, and on one that copies the message first (RapaGUI) */
+#define MUIA_List_DisplayHook 0x8042b4d5UL
+#define MUIA_List_Format 0x80423c0aUL
+#define MUIM_List_Display 0x80425377UL
+static ULONG ld_calls;
+static ULONG ld_func(void)
+{
+    STRPTR *array = (STRPTR *)REG_A2;
+    ld_calls++;
+    array[0] = (STRPTR)"left";
+    array[1] = (STRPTR)"right";
+    return 0;
+}
+static const struct EmulLibEntry ld_gate = { TRAP_LIB, 0, (void (*)(void))ld_func };
+static struct Hook ld_hook = { { 0, 0 }, (APTR)&ld_gate, 0, 0 };
+static int ld_copy;
+static ULONG ld_dispatch(void)
+{
+    APTR cl = (APTR)REG_A0, obj = (APTR)REG_A2;
+    ULONG *msg = (ULONG *)REG_A1;
+    if (msg[0] == MUIM_List_Display && ld_copy) {
+        ULONG m2[5];
+        ULONG r;
+        m2[0] = msg[0]; m2[1] = msg[1]; m2[2] = msg[2]; m2[3] = msg[3]; m2[4] = msg[4];
+        r = DoSuperMethodA(cl, obj, m2);
+        return r;
+    }
+    return DoSuperMethodA(cl, obj, msg);
+}
+static const struct EmulLibEntry ldd_gate = { TRAP_LIB, 0, (void (*)(void))ld_dispatch };
+
+static void ld_check(APTR list, const char *what)
+{
+    STRPTR store[12];
+    STRPTR pre[12];
+    char buf[96];
+    int i;
+    for (i = 0; i < 12; i++)
+        store[i] = 0, pre[i] = 0;
+    DoMethod(list, MUIM_List_Display, (ULONG)"entry", (ULONG)&store[1], 0, (ULONG)&pre[1]);
+    i = same(store[1], "left") && same(store[2], "right");
+    if (!i)
+        Printf("   %s: %lx %lx\n", (ULONG)what, (ULONG)store[1], (ULONG)store[2]);
+    {
+        const char *a = "MUIM_List_Display fills the program's array: ";
+        int k = 0;
+        while (*a && k < 60) buf[k++] = *a++;
+        while (*what && k < 94) buf[k++] = *what++;
+        buf[k] = 0;
+    }
+    check(buf, i);
+}
+
+static void run_list_display(void)
+{
+    struct TagItem t[] = { { MUIA_List_DisplayHook, (ULONG)&ld_hook }, { MUIA_List_Format, (ULONG)"," },
+                           { TAG_DONE, 0 } };
+    APTR l = MUI_NewObjectA("List.mui", t), mcc, sub;
+    if (l) {
+        ld_check(l, "List.mui");
+        MUI_DisposeObject(l);
+    }
+    mcc = MUI_CreateCustomClass(0, "List.mui", 0, 4, (APTR)&ldd_gate);
+    if (!mcc)
+        return;
+    sub = NewObjectA(MCC_CLASS(mcc), 0, t);
+    if (sub) {
+        ld_copy = 0;
+        ld_check(sub, "sub class");
+        ld_copy = 1;
+        ld_check(sub, "sub class, message copied");
+        DisposeObject(sub);
+    }
+    MUI_DeleteCustomClass(mcc);
+}
+
 int main(char *args, ULONG len)
 {
     APTR lt, mcc, sub;
@@ -203,6 +280,7 @@ int main(char *args, ULONG len)
         return 5;
     }
     run_scrollgroup();
+    run_list_display();
     lt = MUI_NewObjectA("Listtree.mcc", 0);
     check("MUI_NewObject(Listtree.mcc)", lt != 0);
     if (!lt)
