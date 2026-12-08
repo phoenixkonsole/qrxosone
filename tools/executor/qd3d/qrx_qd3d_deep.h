@@ -41,8 +41,8 @@ inline size_t attributeWords(TQ3AttributeType t)
     {
         case kQ3AttributeTypeSurfaceUV: case kQ3AttributeTypeShadingUV: return 2;
         case kQ3AttributeTypeNormal: case kQ3AttributeTypeDiffuseColor:
-        case kQ3AttributeTypeSpecularColor: case kQ3AttributeTypeTransparencyColor:
-        case kQ3AttributeTypeSurfaceTangent: return 3;
+        case kQ3AttributeTypeSpecularColor: case kQ3AttributeTypeTransparencyColor: return 3;
+        case kQ3AttributeTypeSurfaceTangent: return 6;      /* two vectors */
         default: return 1;
     }
 }
@@ -214,9 +214,11 @@ template<> struct Deep<TQ3PixmapDrawContextData>
 template<> struct Deep<TQ3Mipmap>
 {
     TQ3Mipmap d{};
-    Deep(uint32_t g, bool)
+    uint32_t g;
+    bool out;
+    Deep(uint32_t guestAddr, bool isOut) : g(guestAddr), out(isOut)
     {
-        if(!g)
+        if(!g || out)
             return;
         d.image = obj<TQ3StorageObject>(field(g, 0));
         d.useMipmapping = (TQ3Boolean)field(g, 4);
@@ -230,7 +232,27 @@ template<> struct Deep<TQ3Mipmap>
             d.mipmaps[i] = { field(m, 0), field(m, 4), field(m, 8), field(m, 12) };
         }
     }
-    TQ3Mipmap *ptr() { return &d; }
+    TQ3Mipmap *ptr() { return g ? &d : nullptr; }
+    ~Deep()
+    {
+        if(!g || !out)
+            return;
+        uint8_t *p = host(g);
+        store32(p, handle(d.image));
+        store32(p + 4, d.useMipmapping);
+        store32(p + 8, d.pixelType);
+        store32(p + 12, d.bitOrder);
+        store32(p + 16, d.byteOrder);
+        store32(p + 20, d.reserved);
+        for(int i = 0; i < 32; i++)
+        {
+            uint8_t *m = p + 24 + 16 * i;
+            store32(m, d.mipmaps[i].width);
+            store32(m + 4, d.mipmaps[i].height);
+            store32(m + 8, d.mipmaps[i].rowBytes);
+            store32(m + 12, d.mipmaps[i].offset);
+        }
+    }
 };
 }
 }

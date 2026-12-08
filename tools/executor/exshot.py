@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a classic Mac application under Executor 2000 and save screenshots.
 
-    exshot.py EXECUTOR APP OUT.png [--wait S] [--step "click X Y" | "key NAME" | "type TEXT" | "wait MS" | "shot FILE"]...
+    exshot.py EXECUTOR APP OUT.png [--wait S] [--step "click X Y" | "key NAME" | "keydown NAME" | "keyup NAME" | "type TEXT" | "wait MS" | "shot FILE"]...
               [--arg EXTRA-EXECUTOR-ARG]... [--doc DOCUMENT]...
 
 Starts Executor with a private control socket (--control unix:...), waits until the
@@ -68,11 +68,15 @@ def main():
             if w[0] == "click":
                 x, y = map(int, w[1].split()); c.req(cmd="click", x=x, y=y)
             elif w[0] == "key": c.req(cmd="key", name=w[1])
+            elif w[0] in ("keydown", "keyup"):     # held keys (games poll GetKeys)
+                r = c.req(cmd=w[0], name=w[1])
+                if os.environ.get("EXSHOT_DEBUG"): print(w[0], r, file=sys.stderr)
             elif w[0] == "type": c.req(cmd="type", text=w[1])
             elif w[0] == "wait": time.sleep(int(w[1]) / 1000)
             elif w[0] == "shot":
                 r = c.req(cmd="frame")
                 if r.get("ok"): png(w[1], r["width"], r["height"], base64.b64decode(r["data"]))
+                else: print("shot %s failed: %s" % (w[1], {k: v for k, v in r.items() if k != "data"}), file=sys.stderr)
         status = c.req(cmd="status")
         r = c.req(cmd="frame")
         if r.get("ok"):
