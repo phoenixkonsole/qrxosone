@@ -921,6 +921,9 @@ static uint32_t f_obtainsemaphore(qrx_mos_t *m)
 {
     uint32_t s = QRX_A(0), owner = RD32(s + 40);
     if (qrx_mos_rd16(m, s + 14) && owner && owner != m->process) {
+        if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
+            qrx_mos_log(m, "ObtainSemaphore(0x%08x): nest %u, owner 0x%08x, this task 0x%08x", s,
+                        qrx_mos_rd16(m, s + 14), owner, m->process);
         if (qrx_mos_can_block(m)) {
             m->block = QRX_MOS_BLOCK_SEM;
             m->block_arg = s;

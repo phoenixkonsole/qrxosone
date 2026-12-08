@@ -188,6 +188,20 @@ in einem verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallH
 nicht warten; der Task endet, sobald der Aufrufer weiterläuft. `mos-tests/proc.c` prüft beides in
 `test_mos_mui.sh` (Zune in QRX OS One 64). Anlass: Odyssey unter QRXOS4.
 
+#### Listtree.mcc
+
+Zunes Listtree hält seine Knoten (`struct MUIS_Listtree_TreeNode`) im Host-Speicher, mit
+64-Bit-Zeigern. Das Programm bekommt Spiegel im 32-Bit-Layout (`tn_Name` 8, `tn_Flags` 12,
+`tn_User` 14). Die Brücke bringt sie auf den neuesten Stand, wenn ein Knoten vorbeikommt.
+Insert, GetEntry, FindName, GetNr, Remove, Open, Close und Rename übersetzen Knoten in beide
+Richtungen: aus DoMethod, aus DoSuperMethod einer Unterklasse (RapaGUI) und wenn Zune eine
+Unterklasse des Programms aufruft. `MUIA_Listtree_Active` und die Display-, Sort-, Construct-
+und Destruct-Hooks sind ebenfalls abgedeckt. AROS' Listtree liefert bei OM_GET von
+`MUIA_Listtree_Active` den Knoten von NListtree statt des eigenen; die Brücke bildet ihn
+zurück ab. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
+(`classes-zune-nlist-class-quick classes-zune-nlisttree-class-quick
+workbench-classes-zune-listtree`).
+
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
 ![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)

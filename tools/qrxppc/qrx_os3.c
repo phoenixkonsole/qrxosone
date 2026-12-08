@@ -357,6 +357,15 @@ static int time_up(qrx_mos_t *m, os3_t *o)
         uint32_t pc = (uint32_t)m->ppc.cpu.pc, i;
         char hex[3 * 128 + 1];
         qrx_mos_log(m, "time limit at 68k pc 0x%08x", pc);
+        if (pc >= QRX_MOS_MAGIC_BASE) {   /* blocked in an HLE call: the caller's code and registers */
+            uint32_t sp = (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(7)];
+            qrx_mos_log(m, "time limit: in an HLE call, D0 %08x D1 %08x A0 %08x A1 %08x A6 %08x, "
+                        "return to 0x%08x, stack 0x%08x", (uint32_t)m->ppc.cpu.gpr[QRX_M68_D(0)],
+                        (uint32_t)m->ppc.cpu.gpr[QRX_M68_D(1)], (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(0)],
+                        (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(1)], (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(6)],
+                        (uint32_t)m->ppc.cpu.lr, sp);
+            pc = (uint32_t)m->ppc.cpu.lr;
+        }
         for (i = 0; getenv("QRX_OS3_FAULTDUMP") && i < 128; i++)
             snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 64u + i));
         if (getenv("QRX_OS3_FAULTDUMP"))
