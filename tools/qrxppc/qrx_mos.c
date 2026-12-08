@@ -1992,6 +1992,8 @@ static int pick_next(qrx_mos_t *m, int include_cur)
                 return -1;
             if (m->gui && qrx_mos_gui_active(m) && qrx_mos_gui_pump(m) > 0)
                 continue;
+            if (qrx_mos_mui_poll(m) > 0)
+                continue;
             if (!first && !windows)
                 return -1;
             d = first ? first - now : 20u;

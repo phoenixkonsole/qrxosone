@@ -86,6 +86,13 @@ if [ -n "${QRX_AMISSL68:-}" ] && [ -f "$QRX_AMISSL68/amisslmaster.library" ]; th
     cp "$QRX_AMISSL68"/AmiSSL/*.library "$T/Libs68k/AmiSSL/"
     [ -d "$QRX_AMISSL68/Certs" ] && cp -R "$QRX_AMISSL68/Certs/." "$T/AmiSSL/Certs/"
 fi
+# other 68k libraries for QRXOS3 programs (codesets.library...): QRX_LIBS68, if set, is the drawer
+# fetch-libs68.sh fills from Aminet; Libs68k/ goes to SYS:Libs68k, Charsets/ to LIBS:Charsets
+if [ -n "${QRX_LIBS68:-}" ] && [ -d "$QRX_LIBS68/Libs68k" ]; then
+    mkdir -p "$T/Libs68k" "$T/Libs/Charsets"
+    cp -R "$QRX_LIBS68/Libs68k/." "$T/Libs68k/"
+    [ -d "$QRX_LIBS68/Charsets" ] && cp -R "$QRX_LIBS68/Charsets/." "$T/Libs/Charsets/"
+fi
 [ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then

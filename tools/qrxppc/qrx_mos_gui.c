@@ -751,6 +751,40 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
     return (int)n;
 }
 
+/* debugging (QRX_MOS_MUISIGLOG): the messages waiting at the ports of windows the program did
+ * not open itself (Zune's), without taking them */
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m)
+{
+    gui_t *g = (gui_t *)m->gui;
+    uint32_t i;
+    {
+        struct IntuitionBase *ib = (struct IntuitionBase *)IntuitionBase;
+        static int last_x = -1, last_y = -1;
+        if (ib && (ib->MouseX != last_x || ib->MouseY != last_y)) {
+            last_x = ib->MouseX;
+            last_y = ib->MouseY;
+            qrx_mos_log(m, "gui: pointer %d,%d, active window \"%s\"", last_x, last_y,
+                        ib->ActiveWindow && ib->ActiveWindow->Title ? (const char *)ib->ActiveWindow->Title : "");
+        }
+    }
+    for (i = 0; g && i < g->top; i++) {
+        gobj_t *o = &g->obj[i];
+        struct Window *w = (struct Window *)o->host;
+        struct Node *n;
+        if (o->kind != K_WIN || !(o->flags & OF_FOREIGN) || !w || !w->UserPort)
+            continue;
+        Forbid();
+        for (n = w->UserPort->mp_MsgList.lh_Head; n && n->ln_Succ; n = n->ln_Succ) {
+            struct IntuiMessage *im = (struct IntuiMessage *)n;
+            if (im->Class != IDCMP_INTUITICKS)
+                qrx_mos_log(m, "gui: Zune's port: IDCMP 0x%08lx code %u at %d,%d window \"%s\"",
+                            (unsigned long)im->Class, (unsigned)im->Code, im->MouseX, im->MouseY,
+                            im->IDCMPWindow && im->IDCMPWindow->Title ? (const char *)im->IDCMPWindow->Title : "");
+        }
+        Permit();
+    }
+}
+
 int qrx_mos_gui_wait(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
@@ -4642,6 +4676,7 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m) { (void)m; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     free(m->gui);

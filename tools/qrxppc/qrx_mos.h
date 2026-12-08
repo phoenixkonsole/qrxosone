@@ -509,7 +509,8 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);   /* QRXOS3: the copper display */
 int qrx_os3_ocs_frame(qrx_mos_t *m, const uint8_t **buf, uint32_t *w, uint32_t *h);
 void qrx_mos_gui_planar(qrx_mos_t *m);   /* QRXOS3: planar screens the program writes itself */   /* QRXOS3: SAGA's chunky display */
-int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
+int qrx_mos_gui_wait(qrx_mos_t *m);
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m);   /* (debugging) messages at Zune's window ports */        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);
 /* guest mirrors of host objects the MUI layer hands to custom classes
@@ -545,6 +546,7 @@ uint32_t qrx_mos_mui_sigmask(qrx_mos_t *m);  /* host signals the MUI programs wa
 int64_t qrx_mos_mui_timer_ms(qrx_mos_t *m);   /* next MUI timer input handler: ms, -1 none */
 void qrx_mos_mui_timer_wake(qrx_mos_t *m);
 void qrx_mos_mui_got(qrx_mos_t *m, uint32_t got);
+int qrx_mos_mui_poll(qrx_mos_t *m);         /* Zune's signals without blocking: >0 when some came */
 int qrx_mos_mui_active(qrx_mos_t *m);
 void qrx_mos_mui_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t *const qrx_mos_libraries[];

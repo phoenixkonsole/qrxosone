@@ -636,7 +636,8 @@ static uint32_t f_signal(qrx_mos_t *m)
 
 static uint32_t f_allocsignal(qrx_mos_t *m)
 {
-    int32_t want = (int32_t)QRX_D(0);
+    /* a BYTE (exec/exec_protos.h): 68k code often sets only the low byte (move.b #-1,d0) */
+    int32_t want = (int8_t)QRX_D(0);
     int i;
     if (want >= 0) {
         if (want > 31 || (m->sig_alloc & (1u << want)))
@@ -659,7 +660,7 @@ static uint32_t f_allocsignal(qrx_mos_t *m)
 
 static uint32_t f_freesignal(qrx_mos_t *m)
 {
-    int32_t s = (int32_t)QRX_D(0);
+    int32_t s = (int8_t)QRX_D(0);
     if (s >= 16 && s <= 31) {
         m->sig_alloc &= ~(1u << s);
         sync_signals(m);
