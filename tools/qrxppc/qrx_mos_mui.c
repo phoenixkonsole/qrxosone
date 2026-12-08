@@ -978,7 +978,10 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
             cap *= 2;
         }
         t[n].ti_Tag = tag;
-        t[n].ti_Data = value_to_host(m, tag, d);
+        if (tag == 0x804218beu && d == 0xFFFFFFFFu)   /* MUIA_Menuitem_Title NM_BARLABEL */
+            t[n].ti_Data = (IPTR)NM_BARLABEL;
+        else
+            t[n].ti_Data = value_to_host(m, tag, d);
         if (tag == QRX_MUIA_Window_PublicScreen &&
             !qrx_mos_pubscreen_name((const char *)t[n].ti_Data))
             t[n].ti_Tag = TAG_IGNORE;   /* "Workbench": the default public screen */
@@ -2114,10 +2117,15 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
             return r;
     }
     {
+        /* MUIM_FindUData and MUIM_FindObject answer with an object: one the program has not
+         * seen yet (a menu item made by MUIO_MenustripNM...) gets its proxy here */
+        uint32_t id = RD32(msg);
         IPTR r = do_method(m, o, msg, NULL);
-        if (RD32(msg) == QRX_MUIM_Group_ExitChange && getenv("QRX_MOS_MUITREE") &&
+        if (id == QRX_MUIM_Group_ExitChange && getenv("QRX_MOS_MUITREE") &&
             !strcmp(getenv("QRX_MOS_MUITREE"), "exit"))
             tree_dump(m, o, 0);   /* the group the program just changed */
+        if (r && (id == 0x8042c196u || id == 0x8042038fu))
+            return proxy(m, (Object *)r);
         return ret_to_guest(m, r);
     }
 }
@@ -2948,6 +2956,11 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(1));
     t = tags_to_host(m, QRX_A(1));
+    if (m->trace && t) {
+        int k;
+        for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
+            qrx_mos_log(m, "  %s tag %08lx = %08lx", cls, (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
+    }
     if (strcmp(cls, "Listtree.mcc") == 0 && lt_class(m))
         o = (Object *)NewObjectA(lt_class(m)->mcc_Class, NULL, t);
     else
@@ -3105,7 +3118,9 @@ static uint32_t mm_makeobject(qrx_mos_t *m)
                               break;
     case MUIO_String:         a[0] = (IPTR)G((uint32_t)a[0]); break;
     case MUIO_PopButton:      a[0] = value_to_host(m, MUIA_Image_Spec, (uint32_t)a[0]); break;
-    case MUIO_Menuitem:       a[0] = (IPTR)G((uint32_t)a[0]); a[1] = (IPTR)G((uint32_t)a[1]); break;
+    case MUIO_Menuitem:       /* the label may be NM_BARLABEL (-1): a separator line */
+                              a[0] = (uint32_t)a[0] == 0xFFFFFFFFu ? (IPTR)NM_BARLABEL : (IPTR)G((uint32_t)a[0]);
+                              a[1] = (IPTR)G((uint32_t)a[1]); break;
     case MUIO_MenustripNM: {
         /* the guest's struct NewMenu (68k: nm_Type 0, nm_Label 2, nm_CommKey 6, nm_Flags 10,
          * nm_MutualExclude 12, nm_UserData 16; 20 bytes) as a host array. Zune keeps pointers
@@ -3148,6 +3163,12 @@ uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
     if (!o)
         return 0;
     t = tags_to_host(m, QRX_A(1));
+    if (m->trace && t) {
+        int k;
+        for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
+            qrx_mos_log(m, "  SetAttrs tag %08lx = %08lx", (unsigned long)t[k].ti_Tag,
+                        (unsigned long)t[k].ti_Data);
+    }
     r = t ? SetAttrsA(o, t) : 0;
     free(t);
     return (uint32_t)r;

@@ -966,3 +966,101 @@ static const qrx_mos_func_t iffparse_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_iffparse_lib = {
     "iffparse.library", 40, 1, 64, iffparse_funcs, sizeof(iffparse_funcs) / sizeof(iffparse_funcs[0])
 };
+
+/* ------------------------------------------------------------ clipboard.device */
+
+/* clipboard.device on the same clip files: a program that talks to the device itself (asynergyc
+ * shares the clipboard with a Synergy server) reads and writes CLIPS:<unit>, which AROS'
+ * clipboard.device and the iffparse above use too.  struct IOClipReq: io_Unit 24, io_Command 28,
+ * io_Error 31, io_Actual 32, io_Length 36, io_Data 40, io_Offset 44, io_ClipID 48.  A write is
+ * collected and becomes the clip at CMD_UPDATE. */
+static struct { const qrx_mos_t *m; uint8_t *buf; uint32_t len, cap; } clip_w[256];
+static int32_t clip_id;
+
+int qrx_mos_clipdev_io(qrx_mos_t *m, uint32_t io)
+{
+    unsigned unit = RD32(io + 24) & 255u;
+    uint16_t cmd = qrx_mos_rd16(m, io + 28);
+    uint32_t len = RD32(io + 36), data = RD32(io + 40), off = RD32(io + 44);
+    char host[512];
+    qrx_mos_wr8(m, io + 31, 0);
+    WR32(io + 32, 0);
+    switch (cmd) {
+    case 2: {                                   /* CMD_READ */
+        FILE *f;
+        uint32_t n = 0;
+        if (!RD32(io + 48))
+            WR32(io + 48, (uint32_t)++clip_id);
+        clip_path(m, unit, host, sizeof(host));
+        if (host[0] && (f = fopen(host, "rb")) != NULL) {
+            if (fseek(f, (long)off, SEEK_SET) == 0) {
+                if (data && qrx_mos_valid(m, data, len)) {
+                    n = (uint32_t)fread(m->mem + data, 1, len, f);
+                } else {                        /* io_Data NULL: skip */
+                    long end;
+                    fseek(f, 0, SEEK_END);
+                    end = ftell(f);
+                    n = end > (long)off ? (uint32_t)(end - (long)off) : 0u;
+                    if (n > len)
+                        n = len;
+                }
+            }
+            fclose(f);
+        }
+        WR32(io + 32, n);
+        WR32(io + 44, off + n);
+        return 1;
+    }
+    case 3: {                                   /* CMD_WRITE */
+        uint32_t need = off + len;
+        if (!RD32(io + 48))
+            WR32(io + 48, (uint32_t)++clip_id);
+        if (clip_w[unit].m != m) {
+            free(clip_w[unit].buf);
+            memset(&clip_w[unit], 0, sizeof(clip_w[unit]));
+            clip_w[unit].m = m;
+        }
+        if (need > clip_w[unit].cap) {
+            uint32_t cap = need + 4096u;
+            uint8_t *nb = (uint8_t *)realloc(clip_w[unit].buf, cap);
+            if (!nb) {
+                qrx_mos_wr8(m, io + 31, (uint8_t)-4);   /* IOERR_BADLENGTH */
+                return 1;
+            }
+            memset(nb + clip_w[unit].cap, 0, cap - clip_w[unit].cap);
+            clip_w[unit].buf = nb;
+            clip_w[unit].cap = cap;
+        }
+        if (data && qrx_mos_valid(m, data, len))
+            memcpy(clip_w[unit].buf + off, m->mem + data, len);
+        if (need > clip_w[unit].len)
+            clip_w[unit].len = need;
+        WR32(io + 32, len);
+        WR32(io + 44, need);
+        return 1;
+    }
+    case 4: {                                   /* CMD_UPDATE: the written clip is the clip now */
+        FILE *f;
+        clip_path(m, unit, host, sizeof(host));
+        if (clip_w[unit].m == m && clip_w[unit].buf && host[0] && (f = fopen(host, "wb")) != NULL) {
+            fwrite(clip_w[unit].buf, 1, clip_w[unit].len, f);
+            fclose(f);
+        }
+        if (clip_w[unit].m == m) {
+            free(clip_w[unit].buf);
+            memset(&clip_w[unit], 0, sizeof(clip_w[unit]));
+        }
+        return 1;
+    }
+    case 9:                                     /* CBD_POST: the clip is there at once */
+        WR32(io + 48, (uint32_t)++clip_id);
+        return 1;
+    case 10: case 11:                           /* CBD_CURRENTREADID / CBD_CURRENTWRITEID */
+        WR32(io + 48, (uint32_t)clip_id);
+        return 1;
+    case 12:                                    /* CBD_CHANGEHOOK: accepted, never called */
+    case 5: case 8:                             /* CMD_CLEAR, CMD_FLUSH */
+        return 1;
+    }
+    return 0;
+}

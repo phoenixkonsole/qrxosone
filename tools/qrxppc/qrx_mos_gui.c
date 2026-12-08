@@ -401,6 +401,8 @@ static uint32_t screen_mirror(qrx_mos_t *m, struct Screen *s)
     WR16(g + 10, s->TopEdge);
     WR16(g + 12, s->Width);
     WR16(g + 14, s->Height);
+    WR16(g + 16, s->MouseY);
+    WR16(g + 18, s->MouseX);
     WR16(g + 20, s->Flags);
     WR8(g + 30, s->BarHeight);
     WR8(g + 31, s->BarVBorder);
@@ -1352,6 +1354,8 @@ static uint32_t i_lockibase(qrx_mos_t *m)
     }
     WR32(ib + 56, screen_mirror(m, as ? as : fs));
     WR32(ib + 60, screen_mirror(m, fs ? fs : as));
+    WR16(ib + 68, (uint16_t)IntuitionBase->MouseY);    /* the pointer, in the Workbench's coordinates */
+    WR16(ib + 70, (uint16_t)IntuitionBase->MouseX);
     if (m->trace)
         qrx_mos_log(m, "LockIBase: base %08x, screens %p/%p -> %08x", ib, (void *)as, (void *)fs, RD32(ib + 56));
     return 0;
@@ -5244,6 +5248,28 @@ static uint32_t i_currenttime(qrx_mos_t *m)
     return 0;
 }
 
+/* GetPrefs / GetDefPrefs(prefs A0, size D0): the defaults of AmigaOS 3's struct Preferences
+ * (FontHeight 0, BaudRate 2, KeyRptSpeed 4, KeyRptDelay 12, DoubleClick 20, PointerTicks 108,
+ * EnableCLI 124): programs read the mouse speed and the double-click time from there */
+static uint32_t i_getprefs(qrx_mos_t *m)
+{
+    uint8_t p[232];
+    uint32_t dst = QRX_A(0), n = QRX_D(0) < sizeof(p) ? QRX_D(0) : (uint32_t)sizeof(p), i;
+    if (!dst || !n || !qrx_mos_valid(m, dst, n))
+        return dst;
+    memset(p, 0, sizeof(p));
+    p[0] = 8;                                       /* TOPAZ_EIGHTY */
+    p[2] = 9600 >> 8; p[3] = 9600 & 255;            /* BaudRate */
+    p[8] = 0x00; p[9] = 0x00; p[10] = 0x9C; p[11] = 0x40;    /* KeyRptSpeed 0 s 40000 us */
+    p[16] = 0x00; p[17] = 0x07; p[18] = 0xA1; p[19] = 0x20;  /* KeyRptDelay 0 s 500000 us */
+    p[24] = 0x00; p[25] = 0x07; p[26] = 0xA1; p[27] = 0x20;  /* DoubleClick 0 s 500000 us */
+    p[109] = 1;                                     /* PointerTicks */
+    p[124] = 0x40;                                  /* EnableCLI (SCREEN_DRAG) */
+    for (i = 0; i < n; i++)
+        qrx_mos_wr8(m, dst + i, p[i]);
+    return dst;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
     { -558, "ObtainGIRPort", i_obtaingirport, 0 },
     { -564, "ReleaseGIRPort", any_nop, 0 },
@@ -5272,6 +5298,8 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -72, "CloseWindow", i_closewindow, 0 },
     { -84, "CurrentTime", i_currenttime, 0 },
     { -96, "DisplayBeep", i_displaybeep, 0 },
+    { -126, "GetDefPrefs", i_getprefs, 0 },
+    { -132, "GetPrefs", i_getprefs, 0 },
     { -144, "ItemAddress", i_itemaddress, 0 },
     { -150, "ModifyIDCMP", i_modifyidcmp, 0 },
     { -168, "MoveWindow", i_movewindow, 0 },
@@ -5564,8 +5592,55 @@ static uint32_t k_maprawkeyucs4(qrx_mos_t *m)
     return (uint32_t)(int32_t)n;
 }
 
+/* MapANSI(string A0, count D0, buffer A1, length D1, keyMap A2): for each character the raw key
+ * and qualifier (byte pairs, dead keys first) that type it; D0 = pairs, 0 none, -1 no room */
+static uint32_t k_mapansi(qrx_mos_t *m)
+{
+    uint32_t str = QRX_A(0), cnt = QRX_D(0), buf = QRX_A(1), len = QRX_D(1);
+    if (!cnt || !qrx_mos_valid(m, str, cnt) || !buf || !qrx_mos_valid(m, buf, len))
+        return 0;
+#ifdef __AROS__
+    if (!KeymapBase)
+        KeymapBase = OpenLibrary((CONST_STRPTR)"keymap.library", 36);
+    if (!KeymapBase)
+        return 0;
+    return (uint32_t)(int32_t)MapANSI((CONST_STRPTR)(m->mem + str), (LONG)cnt, (STRPTR)(m->mem + buf),
+                                      (LONG)len, NULL);
+#else
+    {
+        static const char lower[] = "`1234567890-=\\ 0qwertyuiop[] 123asdfghjkl;'  456 zxcvbnm,./ .789";
+        static const char upper[] = "~!@#$%^&*()_+| 0QWERTYUIOP{} 123ASDFGHJKL:\"  456 ZXCVBNM<>? .789";
+        uint32_t i, n = 0;
+        for (i = 0; i < cnt; i++) {
+            char c = (char)qrx_mos_rd8(m, str + i);
+            int code = -1, qual = 0, k;
+            if (c == ' ') code = 0x40;
+            else if (c == '\r' || c == '\n') code = 0x44;
+            else if (c == 9) code = 0x42;
+            else if (c == 8) code = 0x41;
+            else if (c == 27) code = 0x45;
+            for (k = 0; code < 0 && k < 0x40; k++) {
+                if (lower[k] == c && c != ' ' && !(c >= '0' && c <= '9' && k > 0x0a))
+                    code = k;
+                else if (upper[k] == c && c != ' ' && !(c >= '0' && c <= '9' && k > 0x0a))
+                    code = k, qual = 1;   /* IEQUALIFIER_LSHIFT */
+            }
+            if (code < 0)
+                return 0;
+            if (2 * n + 2 > len)
+                return (uint32_t)-1;
+            qrx_mos_wr8(m, buf + 2 * n, (uint8_t)code);
+            qrx_mos_wr8(m, buf + 2 * n + 1, (uint8_t)qual);
+            n++;
+        }
+        return n;
+    }
+#endif
+}
+
 static const qrx_mos_func_t keymap_funcs[] = {
     { -42, "MapRawKey", k_maprawkey, 0 },
+    { -48, "MapANSI", k_mapansi, 0 },
     { -54, "MapRawKeyUCS4", k_maprawkeyucs4, 0 },
     { -84, "", 0, 0 },
 };
@@ -5573,3 +5648,122 @@ static const qrx_mos_func_t keymap_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_keymap_lib = {
     "keymap.library", 51, 0, 256, keymap_funcs, sizeof(keymap_funcs) / sizeof(keymap_funcs[0])
 };
+
+/* ------------------------------------------------------------ input.device */
+
+/* input.device's commands from a program that feeds input (asynergyc: the keyboard and mouse of a
+ * Synergy server; commodities that type text): IND_WRITEEVENT and IND_ADDEVENT put the guest's
+ * InputEvents into AROS' input.device, so they reach whatever window is active in QRX OS One, the
+ * program's own as well as native ones.  struct InputEvent (68k): ie_NextEvent 0, ie_Class 4,
+ * ie_SubClass 5, ie_Code 6, ie_Qualifier 8, ie_X/ie_EventAddress 10, ie_Y 12, ie_TimeStamp 14.
+ * IECLASS_NEWPOINTERPOS with IESUBCLASS_PIXEL points at an IEPointerPixel (screen 0, X 4, Y 6).
+ * Handlers (IND_ADDHANDLER) and the other settings are accepted and not called. */
+#ifdef __AROS__
+#include <devices/input.h>
+#include <devices/inputevent.h>
+
+static void input_write(qrx_mos_t *m, uint32_t ev, int chain)
+{
+    static struct MsgPort *port;
+    static struct IOStdReq *req;
+    static int tried;
+    int guard = 0;
+    if (!tried) {
+        tried = 1;
+        if ((port = CreateMsgPort()) != NULL &&
+            (req = (struct IOStdReq *)CreateIORequest(port, sizeof(*req))) != NULL &&
+            OpenDevice((CONST_STRPTR)"input.device", 0, (struct IORequest *)req, 0) != 0) {
+            DeleteIORequest((struct IORequest *)req);
+            req = NULL;
+        }
+        if (!req)
+            qrx_mos_log(m, "input.device: AROS' input.device does not open, events are dropped");
+    }
+    while (req && ev && guard++ < 64 && qrx_mos_valid(m, ev, 22)) {
+        struct InputEvent ie;
+        struct IEPointerPixel pp;
+        memset(&ie, 0, sizeof(ie));
+        ie.ie_Class = qrx_mos_rd8(m, ev + 4);
+        ie.ie_SubClass = qrx_mos_rd8(m, ev + 5);
+        ie.ie_Code = qrx_mos_rd16(m, ev + 6);
+        ie.ie_Qualifier = qrx_mos_rd16(m, ev + 8);
+        if (ie.ie_Class == IECLASS_NEWPOINTERPOS && ie.ie_SubClass == IESUBCLASS_PIXEL) {
+            uint32_t gp = qrx_mos_rd32(m, ev + 10);
+            if (!gp || !qrx_mos_valid(m, gp, 8))
+                goto next;
+            pp.iepp_Screen = host_scr(m, qrx_mos_rd32(m, gp));
+            if (!pp.iepp_Screen && libs_ok(m))
+                pp.iepp_Screen = IntuitionBase->FirstScreen;
+            pp.iepp_Position.X = (WORD)qrx_mos_rd16(m, gp + 4);
+            pp.iepp_Position.Y = (WORD)qrx_mos_rd16(m, gp + 6);
+            ie.ie_EventAddress = &pp;
+        } else if (ie.ie_Class == IECLASS_NEWPOINTERPOS) {
+            goto next;          /* tablets: not here */
+        } else {
+            ie.ie_X = (WORD)qrx_mos_rd16(m, ev + 10);
+            ie.ie_Y = (WORD)qrx_mos_rd16(m, ev + 12);
+        }
+        if (m->trace || qrx_mos_env_on("QRX_INPUT_LOG"))
+            qrx_mos_log(m, "input.device: event class %u sub %u code %04x qual %04x x %d y %d", ie.ie_Class,
+                        ie.ie_SubClass, ie.ie_Code, ie.ie_Qualifier, ie.ie_X, ie.ie_Y);
+        req->io_Command = IND_WRITEEVENT;
+        req->io_Data = &ie;
+        req->io_Length = sizeof(ie);
+        req->io_Flags = 0;
+        DoIO((struct IORequest *)req);
+        if (libs_ok(m)) {
+            /* where the pointer is now, for a program that reads IntuitionBase's MouseX/MouseY
+             * (asynergyc checks where a relative move landed) */
+            uint32_t gib = qrx_mos_find_lib(m, "intuition.library", 0);
+            struct Screen *hs;
+            if (gib && qrx_mos_valid(m, gib, 72)) {
+                qrx_mos_wr16(m, gib + 68, (uint16_t)IntuitionBase->MouseY);
+                qrx_mos_wr16(m, gib + 70, (uint16_t)IntuitionBase->MouseX);
+            }
+            for (hs = IntuitionBase->FirstScreen; hs; hs = hs->NextScreen) {
+                gobj_t *o = find_host(m, K_SCR, hs);   /* Screen.MouseY 16, MouseX 18 */
+                if (o) {
+                    qrx_mos_wr16(m, o->guest + 16, (uint16_t)hs->MouseY);
+                    qrx_mos_wr16(m, o->guest + 18, (uint16_t)hs->MouseX);
+                }
+            }
+        }
+next:
+        if (!chain)
+            break;
+        ev = qrx_mos_rd32(m, ev);
+    }
+}
+#else
+static void input_write(qrx_mos_t *m, uint32_t ev, int chain)
+{
+    int guard = 0;
+    while (ev && guard++ < 64 && qrx_mos_valid(m, ev, 22)) {
+        if (m->trace || qrx_mos_env_on("QRX_INPUT_LOG"))
+            qrx_mos_log(m, "input.device: event class %u sub %u code %04x qual %04x x %d y %d",
+                        qrx_mos_rd8(m, ev + 4), qrx_mos_rd8(m, ev + 5), qrx_mos_rd16(m, ev + 6),
+                        qrx_mos_rd16(m, ev + 8), (int16_t)qrx_mos_rd16(m, ev + 10),
+                        (int16_t)qrx_mos_rd16(m, ev + 12));
+        if (!chain)
+            break;
+        ev = qrx_mos_rd32(m, ev);
+    }
+}
+#endif
+
+int qrx_mos_inputdev_io(qrx_mos_t *m, uint32_t io)
+{
+    uint16_t cmd = qrx_mos_rd16(m, io + 28);
+    qrx_mos_wr8(m, io + 31, 0);
+    switch (cmd) {
+    case 11:            /* IND_WRITEEVENT: one event */
+        input_write(m, qrx_mos_rd32(m, io + 40), 0);
+        return 1;
+    case 24:            /* IND_ADDEVENT (V50): a chain, timestamps filled in */
+        input_write(m, qrx_mos_rd32(m, io + 40), 1);
+        return 1;
+    case 9: case 10: case 12: case 13: case 14: case 15: case 16:
+        return 1;       /* handlers and settings */
+    }
+    return 0;
+}
