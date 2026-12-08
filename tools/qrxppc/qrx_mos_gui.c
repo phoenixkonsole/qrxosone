@@ -764,6 +764,18 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
     if (!mask)
         return 0;
     fflush(stdout);
+    {   /* a MUI timer input handler: wait at most until it is due, then wake the program */
+        int64_t ms = qrx_mos_mui_timer_ms(m);
+        if (ms >= 0) {
+            uint64_t until = qrx_mos_now_ms() + (uint64_t)ms;
+            while (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C)) && qrx_mos_now_ms() < until)
+                WaitTOF();
+            if (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C))) {
+                qrx_mos_mui_timer_wake(m);
+                return 1;
+            }
+        }
+    }
     got = Wait(mask | SIGBREAKF_CTRL_C);
     if (got & SIGBREAKF_CTRL_C)
         qrx_mos_signal(m, m->tasks[0].process, 0x1000u);
@@ -5041,7 +5053,17 @@ static uint32_t i_viewportaddress(qrx_mos_t *m)
     return s ? s + 44 : 0;
 }
 
+/* ObtainGIRPort(gadgetinfo A0): the GadgetInfo's RastPort (the window's) for a gadget class to
+ * draw in; ReleaseGIRPort(rp A0) has nothing to give back */
+static uint32_t i_obtaingirport(qrx_mos_t *m)
+{
+    uint32_t gi = QRX_A(0);
+    return gi && qrx_mos_valid(m, gi, 16) ? qrx_mos_rd32(m, gi + 12) : 0;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
+    { -558, "ObtainGIRPort", i_obtaingirport, 0 },
+    { -564, "ReleaseGIRPort", any_nop, 0 },
     { -300, "ViewPortAddress", i_viewportaddress, 0 },
     { -270, "SetPointer", any_nop, 0 },       /* (the host's pointer stays) */
     { -60, "ClearPointer", any_nop, 0 },

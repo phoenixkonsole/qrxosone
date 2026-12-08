@@ -30,7 +30,7 @@ SYS="$(mktemp -d "$W/sys.XXXXXX")"
 mkdir -p "$SYS/C" "$SYS/Libs" "$SYS/S" "$SYS/T" "$SYS/MorphOS"
 echo m68k64 > "$SYS/AROS.boot"
 cp "$A/Libs/crt.library" "$A/Libs/stdlib.library" "$A/Libs/m.library" "$A/Libs/locale.library" \
-   "$A/Libs/iffparse.library" "$A/Libs/uuid.library" "$SYS/Libs/"
+   "$A/Libs/iffparse.library" "$A/Libs/uuid.library" "$A/Libs/keymap.library" "$SYS/Libs/"
 cp "$A"/C/* "$SYS/C/"
 cp "$MOS" "$SYS/C/QRXMorphOS"
 cp "$HERE"/mos-tests/bin/* "$SYS/MorphOS/"

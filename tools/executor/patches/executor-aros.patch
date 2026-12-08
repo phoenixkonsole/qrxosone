@@ -21,7 +21,7 @@ index 3f8aac3..ef4f03e 100644
  if( NOT EXISTS "${CMAKE_SOURCE_DIR}/syn68k/CMakeLists.txt" )
      message( FATAL_ERROR
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 490d7a6..139ae51 100644
+index 490d7a6..e2f5b9c 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -141,6 +141,7 @@ add_subdirectory(config/front-ends/sdl2)
@@ -79,7 +79,7 @@ index 490d7a6..139ae51 100644
          control/controlserver.h
          control/controlserver.cpp
          control/controlops.h
-@@ -471,7 +477,14 @@ set(control_sources
+@@ -471,7 +477,15 @@ set(control_sources
          control/jobqueue.cpp
          control/keymap.h
          control/keymap.cpp
@@ -90,12 +90,13 @@ index 490d7a6..139ae51 100644
 +set(control_sources
 +        ${EXECUTOR_CONTROL_SOURCES}
 +        qrx_ppclibs.cpp
++        qrx_ppcdoor.cpp
 +        qrx_quicktime.cpp
 +        qrx_sprockets.cpp
      )
  source_group(Control FILES ${control_sources})
  
-@@ -685,6 +698,28 @@ endif()
+@@ -685,6 +699,28 @@ endif()
  target_link_libraries(romlib resources)
  target_link_libraries(romlib ${host_os_libs})
  
@@ -178,10 +179,10 @@ index 32053d8..09bfa5d 100644
  }
  
 diff --git a/src/base/builtinlibs.cpp b/src/base/builtinlibs.cpp
-index aaf7193..74a6dea 100644
+index aaf7193..a0e576d 100644
 --- a/src/base/builtinlibs.cpp
 +++ b/src/base/builtinlibs.cpp
-@@ -7,6 +7,9 @@
+@@ -7,8 +7,13 @@
  #include <iostream>
  #include <cassert>
  #include <functional>
@@ -190,8 +191,40 @@ index aaf7193..74a6dea 100644
 +#include <cstdlib>
  
  #include <PowerCore.h>
++#include <MemoryMgr.h>
++#include <new>
  
-@@ -37,6 +40,9 @@ uint32_t builtinlibs::handleSC(PowerCore& cpu)
+ using namespace Executor;
+ 
+@@ -26,9 +31,26 @@ namespace
+         std::function<uint32_t (PowerCore&)> implementation;
+     };
+ 
+-    PPCCallback callbacks[4096];
++    /* QRX: the callbacks (TVector + sc) live in the Mac system heap, not in Executor's global data:
++       PowerPC code reads the TVectors and runs the sc, and the PowerPC door of QRX OS One 64
++       (qrx_ppcdoor.cpp) sees only the Mac memory (region 0). Allocated at the first registration,
++       which comes after InitMemory (traps::init). */
++    constexpr int kMaxCallbacks = 4096;
++    PPCCallback *callbacks = nullptr;
+     int nCallbacks = 0;
+ 
++    PPCCallback &newCallback()
++    {
++        if(!callbacks)
++        {
++            void *m = NewPtrSysClear(sizeof(PPCCallback) * kMaxCallbacks);
++            assert(m);
++            callbacks = new(m) PPCCallback[kMaxCallbacks];
++        }
++        assert(nCallbacks < kMaxCallbacks);
++        return callbacks[nCallbacks++];
++    }
++
+ }
+ 
+ uint32_t builtinlibs::handleSC(PowerCore& cpu)
+@@ -37,6 +59,9 @@ uint32_t builtinlibs::handleSC(PowerCore& cpu)
      int index = cb - callbacks;
      if(index >= 0 && index < nCallbacks)
      {
@@ -201,10 +234,12 @@ index aaf7193..74a6dea 100644
          if(cb->implementation)
              return cb->implementation(cpu);
          else
-@@ -54,6 +60,15 @@ uint32_t builtinlibs::handleSC(PowerCore& cpu)
+@@ -54,8 +79,16 @@ uint32_t builtinlibs::handleSC(PowerCore& cpu)
  
  void builtinlibs::addPPCEntrypoint(const char *library, const char *function, std::function<uint32_t (PowerCore&)> code)
  {
+-    assert(nCallbacks < std::size(callbacks));
+-    PPCCallback& callback = callbacks[nCallbacks++];
 +    /* A later registration of the same name replaces the earlier one (QRX: qrx_ppclibs.cpp
 +       corrects generated entries whose PowerPC ABI differs, e.g. NumVersion results). */
 +    for(auto &e : builtins[library])
@@ -214,10 +249,21 @@ index aaf7193..74a6dea 100644
 +            return;
 +        }
 +
-     assert(nCallbacks < std::size(callbacks));
-     PPCCallback& callback = callbacks[nCallbacks++];
++    PPCCallback& callback = newCallback();
      callback.sc = 0x44000002;
-@@ -75,6 +90,13 @@ Ptr builtinlibs::makeUndefinedSymbolStub(const char *name)
+     callback.codePtr = &callback.sc;
+     callback.implementation = code;
+@@ -66,8 +99,7 @@ void builtinlibs::addPPCEntrypoint(const char *library, const char *function, st
+ 
+ Ptr builtinlibs::makeUndefinedSymbolStub(const char *name)
+ {
+-    assert(nCallbacks < std::size(callbacks));
+-    PPCCallback& callback = callbacks[nCallbacks++];
++    PPCCallback& callback = newCallback();
+     callback.sc = 0x44000002;
+     callback.codePtr = &callback.sc;
+     callback.implementation = nullptr;
+@@ -75,6 +107,13 @@ Ptr builtinlibs::makeUndefinedSymbolStub(const char *name)
      return (Ptr) &callback;
  }
  
@@ -256,6 +302,28 @@ index a6b93c9..29f24ca 100644
  #define BIGENDIAN
  #elif defined(i386) \
       || defined(__x86_64) || defined(__x86_64__) \
+diff --git a/src/base/cpu.cpp b/src/base/cpu.cpp
+index b29af54..7dfcdf1 100644
+--- a/src/base/cpu.cpp
++++ b/src/base/cpu.cpp
+@@ -24,13 +24,16 @@ void Executor::execute68K(uint32_t addr)
+     currentCPUMode = CPUMode::m68k;
+     CALL_EMULATOR(addr);
+ }
++namespace Executor { bool qrx_ppcdoor_execute(PowerCore &cpu); }   /* qrx_ppcdoor.cpp */
++
+ void Executor::executePPC(uint32_t addr)
+ {
+     currentCPUMode = CPUMode::ppc;
+     auto& cpu = getPowerCore();
+     cpu.CIA = addr;
+     cpu.lr = 0xFFFFFFFC;
+-    cpu.execute();
++    if(!qrx_ppcdoor_execute(cpu))     /* QRX OS One 64: on the host through board service 18 */
++        cpu.execute();
+ }
+ 
+ 
 diff --git a/src/base/debugger.cpp b/src/base/debugger.cpp
 index d45e748..3bb797f 100644
 --- a/src/base/debugger.cpp
@@ -579,10 +647,18 @@ index 3389203..4a637bc 100644
  /* This driver is built on POSIX sockets (arpa/inet.h, poll, ifaddrs,
   * writev, ...), which Windows does not provide.  Register nothing until
 diff --git a/src/osutil.cpp b/src/osutil.cpp
-index 5780385..fd6bbbd 100644
+index 5780385..6e5fbd5 100644
 --- a/src/osutil.cpp
 +++ b/src/osutil.cpp
-@@ -346,7 +346,12 @@ OSErr Executor::SetDateTime(ULONGINT mactime)
+@@ -32,6 +32,7 @@
+ #include <sys/time.h>
+ #endif
+ 
++namespace Executor { void qrx_ppc_code_changed(); }
+ using namespace Executor;
+ 
+ OSErr Executor::HandToHand(GUEST<Handle> *hp)
+@@ -346,7 +347,12 @@ OSErr Executor::SetDateTime(ULONGINT mactime)
      thetime.tv_sec = MACTIMETOGUNIXTIME(mactime);
      thetime.tv_usec = 0;
  
@@ -595,6 +671,16 @@ index 5780385..fd6bbbd 100644
          return (clkWrErr);
      else
          return (noErr);
+@@ -919,7 +925,8 @@ uint32_t Executor::StripAddress(uint32_t l) /* IMV-593 */
+ 
+ void Executor::C_MakeDataExecutable(void *ptr, uint32_t sz)
+ {
+-    getPowerCore().flushCache(US_TO_SYN68K(ptr), sz);    
++    getPowerCore().flushCache(US_TO_SYN68K(ptr), sz);
++    qrx_ppc_code_changed();          /* and the PowerPC door's JIT (qrx_ppcdoor.cpp) */    
+ }
+ 
+ void Executor::C_FlushCodeCache()
 diff --git a/src/quickdraw/qPict2.cpp b/src/quickdraw/qPict2.cpp
 index d775da4..637e093 100644
 --- a/src/quickdraw/qPict2.cpp
