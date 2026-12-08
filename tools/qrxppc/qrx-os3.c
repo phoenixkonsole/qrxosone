@@ -190,6 +190,8 @@ int main(int argc, char **argv)
     while (start_at && board_uptime_ms() && board_uptime_ms() < (uint64_t)start_at * 1000u)
         usleep(100000);
     t0 = qrx_mos_now_ms();
+    if (qrx_os3_seconds)    /* also for the programs it starts (SystemTagList) */
+        m.deadline_ms = t0 + (uint64_t)qrx_os3_seconds * 1000u;
     data = read_file(path, &size);
     if (!data) {
         perror(path);

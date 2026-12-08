@@ -304,6 +304,7 @@ typedef struct qrx_mos {
     uint32_t mostrace_at, mostrace_done;
     uint32_t mostrace_off, mostrace_cand[32], mostrace_ncand, mostrace_cand_end; /* its append offset, once found */
     uint64_t next_beat;
+    uint64_t deadline_ms;    /* QRXMorphOS --seconds: stop at this qrx_mos_now_ms() (0: none) */
 
     /* QRXOS3 (qrx_os3.c): the program is classic AmigaOS 68k code. cpu68_run runs the current
      * task's 68k code for up to budget instructions. Its registers live in ppc.cpu (D0-D7 in

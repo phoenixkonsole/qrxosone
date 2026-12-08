@@ -818,6 +818,15 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
             }
         }
     }
+    if (m->deadline_ms) {   /* QRXMorphOS --seconds: the wait ends with the program's time */
+        while (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C)) && qrx_mos_now_ms() < m->deadline_ms)
+            WaitTOF();
+        if (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C))) {
+            m->deadline_ms = 0;
+            qrx_mos_stop(m, "time limit (--seconds)");
+            return 1;
+        }
+    }
     got = Wait(mask | SIGBREAKF_CTRL_C);
     if (got & SIGBREAKF_CTRL_C)
         qrx_mos_signal(m, m->tasks[0].process, 0x1000u);

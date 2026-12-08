@@ -245,29 +245,36 @@ FN(x_GetClassInfoA) {                    /* (hinst, name, WNDCLASSA*) via GetCla
 }
 FN(x_GetKeyboardLayoutNameA) { UNUSED; put_s(w, a[0], "00000409"); return 1; }
 FN(x_LoadKeyboardLayoutA) { UNUSED; return 0x04090409u; }
-FN(x_MsgWaitForMultipleObjects) {        /* (n, handles, waitall, ms, mask): single thread */
+/* (n, handles, waitall, ms, mask): an object, or n for input, as WaitForMultipleObjects plus the
+   window system. Events and threads count too: the IExpress extractor of the Microsoft Soccer
+   trial waits so on its extraction thread, and this said WAIT_TIMEOUT for ever. */
+FN(x_MsgWaitForMultipleObjects) {
+    extern int qw_wait_try(qwin *w, uint32_t h, int take);
     qevent ev;
-    uint32_t ms = a[3] == 0xFFFFFFFFu ? 100 : a[3];
-    int r, k, procs;
-    uint32_t i;
-    /* INFINITE on processes does not time out. Inno Setup waits so for the program it unpacked,
-       and deleted it while that was still starting when this said WAIT_TIMEOUT. */
-    do {
+    uint32_t n = a[0] < 64 ? a[0] : 64, i, h[64];
+    uint64_t end = a[3] == 0xFFFFFFFFu ? 0 : w->be->now(w) + a[3];
+    int r, k;
+    for (i = 0; i < n; i++) h[i] = x86_rd32(&w->cpu, a[1] + i * 4);
+    for (;;) {
+        uint64_t now;
+        uint32_t slice;
         if ((k = qw_dinput_ready(w, a[1], a[0])) >= 0) return (uint32_t)k;   /* DirectInput device has data */
-        for (i = 0, procs = a[0] > 0; i < a[0] && i < 64; i++) {
-            int s = qw_proc_signalled(w, x86_rd32(&w->cpu, a[1] + i * 4));
-            if (s > 0) return i;
-            if (s < 0) procs = 0;
-        }
+        if (a[2] && n) {
+            for (i = 0; i < n; i++) if (!qw_wait_try(w, h[i], 0)) break;
+            if (i == n) { for (i = 0; i < n; i++) qw_wait_try(w, h[i], 1); return 0; }
+        } else for (i = 0; i < n; i++) if (qw_wait_try(w, h[i], 1)) return i;
+        now = w->be->now(w);
+        if (end && now >= end) slice = 0;
+        else slice = end ? (uint32_t)(end - now < 10 ? end - now : 10) : 10;
         memset(&ev, 0, sizeof(ev));
-        r = qw_be_wait(w, ms, &ev);
+        r = qw_be_wait(w, slice, &ev);
         if (r > 0) {
             user_input_event(w, &ev);
             k = qw_dinput_ready(w, a[1], a[0]);
             return k >= 0 ? (uint32_t)k : a[0];              /* device data, else "window message" */
         }
-    } while (a[3] == 0xFFFFFFFFu && procs && !w->exiting);
-    return 0x102;
+        if (w->exiting || (a[3] != 0xFFFFFFFFu && w->be->now(w) >= end)) return 0x102;
+    }
 }
 FN(x_ToUnicode) { const qhle *t = qw_find_hle("user32", "ToAsciiEx"); return t ? t->fn(w, a) : 0; }
 FN(x_WindowFromPoint) { UNUSED; return w->main_wnd; }
