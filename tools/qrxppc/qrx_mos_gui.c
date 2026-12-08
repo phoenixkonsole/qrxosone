@@ -1440,6 +1440,22 @@ static uint32_t i_easyrequestargs(qrx_mos_t *m)
     hes.es_Title = (CONST_STRPTR)(title[0] ? title : "Request");
     hes.es_TextFormat = (CONST_STRPTR)text;
     hes.es_GadgetFormat = (CONST_STRPTR)(gads[0] ? gads : "Ok");
+    if (m->time_over) {
+        /* QRXOS3 with --seconds: the requester waits only while the program's time lasts */
+        struct Window *rw = BuildEasyRequestArgs(host_win(m, QRX_A(0)), &hes, 0, NULL);
+        LONG r = 0;
+        if (!rw || rw == (struct Window *)1)
+            return rw ? 1u : 0u;
+        while ((r = SysReqHandler(rw, NULL, FALSE)) == -2) {
+            if (m->time_over(m)) {
+                r = 0;
+                break;
+            }
+            WaitTOF();
+        }
+        FreeSysRequest(rw);
+        return (uint32_t)r;
+    }
     return (uint32_t)EasyRequestArgs(host_win(m, QRX_A(0)), &hes, NULL, NULL);
 }
 

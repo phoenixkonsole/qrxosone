@@ -304,6 +304,9 @@ typedef struct qrx_mos {
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
      * differs from MorphOS'): returns 1 when it handled the call, its result in *r */
     int (*lib_override)(struct qrx_mos *m, uint32_t libi, int32_t lvo, uint32_t *r);
+    /* QRXOS3: the program's time (--seconds) is up; a call that waits for the user (a requester)
+     * gives up then. NULL: never */
+    int (*time_over)(struct qrx_mos *m);
     /* QRXOS3: 68k code that reached the extension window (library index >= QRX_MOS_EXT_LIB_FIRST, a
      * BOOPSI class' h_Entry of qrx_os3_bridge.c), registers in the EmulHandle; returns D0 */
     uint32_t (*ext68)(struct qrx_mos *m, uint32_t pc);
