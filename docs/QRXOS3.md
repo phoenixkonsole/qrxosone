@@ -303,6 +303,52 @@ all the RAM.
   before loading the program, so that several runs start in a fixed order; with `--seconds s`,
   `--hold` lets a program that ends earlier still take the s seconds.
 
+## The Amiga's own display: copper, bitplanes, sprites, blitter (2026-12-08)
+
+Programs that take the machine over (games and demos that write their own copper list to COP1LC,
+start blits themselves and put their own interrupt handler into the vector table) are shown as the
+chips would show them:
+
+- **Copper and bitplanes** (`tools/qrxppc/qrx_os3_ocs.c`): when COP1LC ($DFF080) holds a list and
+  DMACON has DMAEN, BPLEN and COPEN, a frame is built from the list 50 times a second (at most as
+  often as leaves the program two thirds of the time): the copper runs line by line (MOVE, WAIT,
+  SKIP, COPJMP1/2; a change after the start of the display takes effect on the next line), and every
+  line of the display window is fetched from 1-8 planes: lores, hires and superhires, BPLCON1's
+  scroll delays, modulos, DDFSTRT/DDFSTOP (FMODE's wider fetches), dual playfield, EHB, HAM6 and
+  HAM8, AGA's colour banks (BPLCON3) and BPLCON4's XOR, ECS' DIWHIGH. The registers keep what the
+  copper wrote in the last frame unless the program wrote them since; DMACON writes in the list
+  switch the bitplanes on and off line by line. The picture is cropped to the display window,
+  lines doubled (not with interlace) and scaled to the program's screen like SAGA's.
+- **Sprites**: the eight sprites' DMA (position and control words, data, the next pair), attached
+  pairs, the playfield priorities of BPLCON2.
+- **Blitter and palette in the CPU** (`upstream/.../full68k/qrx_amiga_chips.h`, `qec64_cpu.amiga_chips`,
+  also through the 68k door): a write of BLTSIZE ($DFF058) or BLTSIZH ($DFF05E) runs the blit at
+  once (copy mode with the four channels, masks, shifts, descending mode, inclusive and exclusive
+  fill; line mode with its octants, texture and one dot per line), the pointers left as the chip
+  leaves them, BZERO and BLIT set; writes of COLOR00-31 go with BPLCON3's bank and LOCT into a
+  256-entry palette at $DFD000; DMACON's set/clear writes are kept at $DFD400. `QRX_OS3_NOBLITTER=1`
+  turns this off.
+- **The beam**: VPOSR and VHPOSR ($DFF004) read the position at the moment of the read (the core's
+  `amiga_clock`; through the door from the guest's time at the call and the host's clock), so a
+  loop that waits for a line sees it come (before they changed only between slices, and a wait for
+  the lines after 255 could miss them for ever).
+- **A program's own level 3 interrupt**: a handler written to VBR+$6C with VERTB and INTEN set in
+  INTENA runs once a frame as the interrupt: an RTE frame on the stack, VERTB in INTREQR until the
+  handler clears it in INTREQ. INTREQ's other bits are kept as written (`qrx_os3_intreq`).
+- graphics `LoadView` does nothing (the program's own copper list is shown).
+
+`QRX_OCSDEBUG=1` logs the registers of a frame and every change of the display window, DDF and
+BPLCONx down the frame (and the number of blits); with `QRX_OCSLIST=1` also the copper list.
+
+| Program | |
+| --- | --- |
+| Dangerous Dave 1.1 (game/jump) | loads, title screen, attract mode with its blitter objects ([screenshot](screenshots/qrxos3-ocs-dangerousdave.png)) |
+| Greetings from Remanence (demo/ecs) | the lab picture, snow as sprites ([screenshot](screenshots/qrxos3-ocs-greetings.png)) |
+| REDPILL Game Creator (RedPillEditor) | title and editor panel in two copper splits, lores over hires ([screenshot](screenshots/qrxos3-ocs-redpill.png)) |
+
+Not there: copper interrupts (COPER), the blitter's own interrupt handler, the level 2 (CIA, keyboard)
+and level 6 vectors of a program's own table, collisions, AGA's 32/64-pixel sprites.
+
 ## minigl.library on the GL door (2026-12-08)
 
 RadeonGL's minigl.library 29.1 (the shared MiniGL of GLQuake RadeonGL edition, Quake 2, Heretic II,
