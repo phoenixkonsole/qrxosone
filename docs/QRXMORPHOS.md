@@ -188,6 +188,18 @@ in einem verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallH
 nicht warten; der Task endet, sobald der Aufrufer weiterläuft. `mos-tests/proc.c` prüft beides in
 `test_mos_mui.sh` (Zune in QRX OS One 64). Anlass: Odyssey unter QRXOS4.
 
+#### Warten in einem verschachtelten Aufruf
+
+Ein Task kann sonst nur auf oberster Ebene blockieren: Ruft das System das Programm zurück (ein
+MUI-Dispatcher, ein Hook), liegt der Aufruf auf dem Host-Stack. Wait und WaitPort lassen dort
+jetzt die anderen Tasks laufen (`qrx_mos_nested_wait` in qrx_mos.c, ein Scheduler-Durchlauf auf
+oberster Ebene), bis eines der Signale eintrifft. Vorher kam sofort CTRL-C zurück („would block
+forever“). Verschachtelte Wartende enden in umgekehrter Reihenfolge: Ein äußerer Task geht erst
+weiter, wenn der innere fertig ist. `QRX_MOS_NONESTWAIT` schaltet das ab (zum Vergleich),
+`QRX_MOS_SCHEDDEBUG` protokolliert es. Test: `mos-tests/threads` (ein Hook wartet auf das Signal
+und die Nachricht eines Prozesses). Anlass: Odyssey unter QRXOS4, das in einem Dispatcher auf
+seine Threads wartet.
+
 #### Listtree.mcc
 
 Zunes Listtree hält seine Knoten (`struct MUIS_Listtree_TreeNode`) im Host-Speicher, mit
