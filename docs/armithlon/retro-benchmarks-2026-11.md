@@ -359,6 +359,23 @@ ebenfalls ohne Absturz.
 
 ![Monster Truck Madness 2, Menü](screenshots/mtm2-menu-qrxwin32.png)
 
+Descent 3 Demo 2, Stand 2026-12-08: Der Launcher läuft. Seine „Meldung“ ist die Frage nach
+Updates und danach „unable to contact the server“, ohne Netz also richtig. „Play“ startet
+`main.exe -launched` über Glide (für das Kind ein eigenes Skript mit `QRX_CHILD_SCRIPT`). Über
+Hauptmenü, „New Game“ und TelCom-Briefing geht es ins erste Level. Dort waren die Wände zuerst
+verrauscht und danach glatt, ohne Textur. Zwei Fehler in `full68k/qrx_hostapi_glide.c`:
+
+- Gemeldet wurden zwei TMUs. Descent 3 legte dann Wandtextur und Lightmap in einen Durchgang, aber
+  der Renderer bindet nur eine Textur je Dreieck (`grTexCombine` ist nicht umgesetzt). Jetzt wird
+  eine TMU gemeldet, und das Spiel zeichnet in zwei Durchgängen.
+- `grAlphaBlendFunction`: Die Werte 2 und 6 bedeuten als Quellfaktor `DST_COLOR` bzw.
+  `ONE_MINUS_DST_COLOR`, als Zielfaktor `SRC_COLOR`. Beide Seiten wurden als `SRC_COLOR`
+  gelesen, deshalb überschrieb der Lightmap-Durchgang (`DST_COLOR`, `ZERO`) die Textur.
+
+Turok 2 (Glide 3) spielt danach unverändert.
+
+![Descent 3 über Glide, erstes Level](screenshots/descent3-glide-level-qrxwin32.png)
+
 ## 3DMark99 MAX (Stand 2026-12-02)
 
 Das Setup (InstallShield 5 in einem WinZip-Selbstentpacker) wurde mit `unzip` und `unshield`
