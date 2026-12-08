@@ -3,12 +3,37 @@
 Ein Image, das man auf eine SD-Karte schreibt. Der Pi 4 startet damit direkt in QRX OS One,
 wie früher Amithlon: Linux ist nur der Unterbau.
 
-## Stand 2026-12-08: Image `2026-12-08` und das schwarze Bild auf dem Pi 4
+## Stand 2026-12-08: Image `2026-12-08b` und das schwarze Bild auf dem Pi 4
 
-**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08.img.xz` (138 MB in zwei Teilen unter 100 MB, entpackt 1630 MiB:
-`.part00`, `.part01`, …; zusammensetzen mit `cat QRX-ARMithlon-Pi4-2026-12-08.img.xz.part* >
-QRX-ARMithlon-Pi4-2026-12-08.img.xz`, SHA256 beider Formen in der `.sha256`-Datei). Auf die Karte
-mit dem Raspberry Pi Imager („Eigenes Image“) oder `dd`.
+**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08b.img.xz`. Es ist 155 MB groß, liegt in zwei Teilen
+unter 100 MB vor und ist entpackt 1777 MiB groß.
+- Zusammensetzen: `cat QRX-ARMithlon-Pi4-2026-12-08b.img.xz.part* > QRX-ARMithlon-Pi4-2026-12-08b.img.xz`.
+- Die SHA256-Summen aller Formen stehen in der `.sha256`-Datei.
+- Auf die Karte schreiben mit dem Raspberry Pi Imager („Eigenes Image“) oder mit `dd`.
+
+**Was drin ist:**
+- QRX OS One 64 (Standard), gebaut aus dem aktuellen Branch mit
+  - allen Fixes,
+  - Aura (`SYS:Aura`, Modelle in den Einstellungen laden),
+  - ARES AV,
+  - qrx-win32,
+  - QRXMach/QRXPPC/QRXAppRun/QRX68KRun, QRXMorphOS und QRXOS3 (mit minigl),
+  - Executor,
+  - App Store,
+  - Mixer und Kontofenster mit Tipps.
+- Das 32-Bit-System als Rückfall. Es ist das aus `21d`, weil es auf dem Build-Rechner kein 32-Bit-AROS-SDK gibt.
+- Vorinstalliert: KittyPlay, PawHub, ARES AV, PawCast, Blender.
+
+**Was fehlt:** QRXOS4. Ihm fehlt `os4gen/qrx_os4_gen.h`, das das AmigaOS-4.1-SDK braucht.
+
+**Unter qemu mit der Pi-Engine geprüft (Bildschirmfotos):**
+- Probelauf → aktuell.
+- Kontofenster mit Vorschlag, danach Desktop mit Mixer.
+- Aura öffnet sich.
+
+![Konto](../screenshots/pi4-2026-12-08b-account-qemu.png)
+![Desktop](../screenshots/pi4-2026-12-08b-desktop-qemu.png)
+![Aura](../screenshots/pi4-2026-12-08b-aura-qemu.png)
 
 **Gemeldet:** Auf einem Pi 4 (128-GB-microSD, Originalnetzteil, HDMI-Adapter) blitzt mit dem
 Image `21d` kurz weißer Text auf, dann bleibt der Bildschirm schwarz.

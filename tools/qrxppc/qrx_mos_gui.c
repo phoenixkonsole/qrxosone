@@ -1440,6 +1440,22 @@ static uint32_t i_easyrequestargs(qrx_mos_t *m)
     hes.es_Title = (CONST_STRPTR)(title[0] ? title : "Request");
     hes.es_TextFormat = (CONST_STRPTR)text;
     hes.es_GadgetFormat = (CONST_STRPTR)(gads[0] ? gads : "Ok");
+    if (m->time_over) {
+        /* QRXOS3 with --seconds: the requester waits only while the program's time lasts */
+        struct Window *rw = BuildEasyRequestArgs(host_win(m, QRX_A(0)), &hes, 0, NULL);
+        LONG r = 0;
+        if (!rw || rw == (struct Window *)1)
+            return rw ? 1u : 0u;
+        while ((r = SysReqHandler(rw, NULL, FALSE)) == -2) {
+            if (m->time_over(m)) {
+                r = 0;
+                break;
+            }
+            WaitTOF();
+        }
+        FreeSysRequest(rw);
+        return (uint32_t)r;
+    }
     return (uint32_t)EasyRequestArgs(host_win(m, QRX_A(0)), &hes, NULL, NULL);
 }
 
@@ -2381,6 +2397,29 @@ static uint32_t g_text(qrx_mos_t *m)
     return 0;
 }
 
+/* intuition PrintIText(rp A0, itext A1, left D0, top D1): struct IntuiText FrontPen 0, BackPen 1,
+ * DrawMode 2, LeftEdge 4, TopEdge 6, ITextFont 8, IText 12, NextText 16; in the RastPort's font */
+static uint32_t i_printitext(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));
+    uint32_t it = QRX_A(1), n = 0;
+    int32_t left = (int16_t)QRX_D(0), top = (int16_t)QRX_D(1);
+    if (!rp)
+        return 0;
+    while (it && qrx_mos_valid(m, it, 20) && n++ < 64) {
+        uint32_t str = RD32(it + 12);
+        char buf[256];
+        qrx_mos_str(m, str, buf, sizeof(buf));
+        SetAPen(rp, qrx_mos_rd8(m, it));
+        SetBPen(rp, qrx_mos_rd8(m, it + 1));
+        SetDrMd(rp, qrx_mos_rd8(m, it + 2));
+        Move(rp, left + (int16_t)RD16(it + 4), top + (int16_t)RD16(it + 6) + rp->TxBaseline);
+        Text(rp, (CONST_STRPTR)buf, strlen(buf));
+        it = RD32(it + 16);
+    }
+    return 0;
+}
+
 static uint32_t g_textlength(qrx_mos_t *m)
 {
     RP_TEXT_OR_RET(rp);
@@ -2972,16 +3011,12 @@ static const struct { uint16_t w, h; } saga_res[] = {
     { 800, 600 }, { 1024, 768 }, { 720, 576 }, { 848, 480 }, { 640, 200 },
     { 1920, 1080 }, { 1280, 1024 }, { 1280, 800 }, { 1440, 900 }, { 720, 405 },
 };
-void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo)
+/* the screen the chips' picture goes to: the one the program opened last, else one of the
+ * Workbench's mode opened for it */
+static struct Screen *chip_screen(gui_t *g)
 {
-    gui_t *g = (gui_t *)m->gui;
     struct Screen *scr = NULL;
-    static uint8_t *buf;
-    static size_t bufsz;
-    uint32_t i, w, h, bpp, x, y, res = (gfxmode >> 8) & 0xFFu;
-    unsigned mode = gfxmode & 0xFFu;
-    if (!g || !fb || !CyberGfxBase)
-        return;
+    uint32_t i;
     for (i = g->top; i-- > 0;)
         if (g->obj[i].kind == K_SCR && (g->obj[i].flags & OF_OWN)) {
             scr = (struct Screen *)g->obj[i].host;
@@ -3003,9 +3038,35 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
             }
         }
         scr = saga_screen;
-        if (!scr)
-            return;
     }
+    return scr;
+}
+
+/* QRXOS3: the Amiga's own display (copper and bitplanes, qrx_os3_ocs.c) as an ARGB picture */
+void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h)
+{
+    gui_t *g = (gui_t *)m->gui;
+    struct Screen *scr;
+    if (!g || !buf || !w || !h)
+        return;
+    scr = chip_screen(g);
+    if (scr)
+        scale_present(scr, buf, w, h);
+}
+
+void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo)
+{
+    gui_t *g = (gui_t *)m->gui;
+    struct Screen *scr = NULL;
+    static uint8_t *buf;
+    static size_t bufsz;
+    uint32_t i, w, h, bpp, x, y, res = (gfxmode >> 8) & 0xFFu;
+    unsigned mode = gfxmode & 0xFFu;
+    if (!g || !fb || !CyberGfxBase)
+        return;
+    scr = chip_screen(g);
+    if (!scr)
+        return;
     w = (uint32_t)scr->Width;
     h = (uint32_t)scr->Height;
     if (res && res < sizeof(saga_res) / sizeof(saga_res[0])) {
@@ -4423,6 +4484,7 @@ static uint32_t g_asksoftstyle(qrx_mos_t *m)
 int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
+void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
@@ -4439,6 +4501,8 @@ static void con_putc(void *ctx, char c)
 {
     fputc(c, ((struct con_out *)ctx)->fp);
 }
+
+static uint32_t i_printitext(qrx_mos_t *m) { (void)m; return 0; }
 
 static uint32_t i_easyrequestargs(qrx_mos_t *m)
 {
@@ -4907,6 +4971,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -510, "LockPubScreen", i_lockpubscreen, 0 },
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
+    { -216, "PrintIText", i_printitext, 0 },
     { -348, "AutoRequest", i_autorequest, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", i_openscreentaglist, 0 },
@@ -4946,6 +5011,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -240, "Move", g_move, 0 },
     { -246, "Draw", g_draw, 0 },
     { -270, "WaitTOF", g_waittof, 0 },
+    { -222, "LoadView", g_nop, 0 },          /* the chips' own display is the program's copper list (QRXOS3) */
     { -306, "RectFill", g_rectfill, 0 },
     { -36, "BltTemplate", g_blttemplate, 0 },
     { -318, "ReadPixel", g_readpixel, 0 },

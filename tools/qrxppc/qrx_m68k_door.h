@@ -32,6 +32,7 @@
 #define QRX_M68KD_D         52    /* D0-D7, in and out */
 #define QRX_M68KD_A         84    /* A0-A7, in and out */
 #define QRX_M68KD_FPU       116   /* in: 1 = the 68881 block below is there (fpu68881); 0 (older guests): no FPU */
+#define QRX_M68KD_CHIPS     124   /* in: 1 = the Amiga's blitter and palette (amiga_chips); 0 (older guests): none */
 #define QRX_M68KD_FP        128   /* FP0-FP7 as IEEE doubles (high, low word), in and out */
 #define QRX_M68KD_FPCR      192
 #define QRX_M68KD_FPSR      196
@@ -40,6 +41,7 @@
 #define QRX_M68KD_DHI       208   /* the upper halves of D0-D7 (AMMX), in and out */
 #define QRX_M68KD_E         240   /* E0-E23 (high, low word), in and out */
 #define QRX_M68KD_B         432   /* B0-B7, in and out */
-#define QRX_M68KD_SIZE      464
+#define QRX_M68KD_BEAMT     464   /* in, with CHIPS: the chips' beam time in us (high, low word), see amiga_clock */
+#define QRX_M68KD_SIZE      472
 
 #endif /* QRX_M68K_DOOR_H */

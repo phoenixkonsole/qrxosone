@@ -102,6 +102,14 @@ struct qec64_cpu {
     uint32_t dhi[8];
     uint64_t e[24];
     uint32_t b[8];
+    /* The Amiga's custom chips in the 32-bit mode (QRXOS3): off by default. On, a write of BLTSIZE
+     * ($DFF058) or BLTSIZH ($DFF05E) runs the blit at once on the program's memory, and writes of
+     * COLOR00-31 ($DFF180) go with BPLCON3's bank (AGA) into a 256-entry palette at $DFD000
+     * (00RRGGBB words), see qrx_amiga_chips.h. */
+    bool amiga_chips;
+    /* With amiga_chips: the time in microseconds of the chips' beam (0 at the start of a frame
+     * 50 times a second): VPOSR and VHPOSR ($DFF004-$DFF007) are read from it. NULL: from RAM. */
+    uint64_t (*amiga_clock)(qec64_cpu *self);
 };
 #define QEC64_CODE_SHIFT 8
 /* code_gen[0] is the generation. After it (in uint32 units): at QEC64_GEN_HEAD a 64-bit count of the

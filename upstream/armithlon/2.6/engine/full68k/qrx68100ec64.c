@@ -3,6 +3,7 @@
  * Anything not listed there stops with QEC64_UNIMPLEMENTED rather than guessing. */
 #include "qrx68100ec64.h"
 #include "qrx_ec64_hostfp.h"
+#include "qrx_amiga_chips.h"
 #include <math.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -84,6 +85,13 @@ static bool mmio(ctx *x, uint64_t a, unsigned n, bool write, uint64_t *v)
 static uint64_t rd(ctx *x, uint64_t a, unsigned n)
 {
     if (__builtin_expect(a >= QEC64_MMIO_BASE, 0)) { uint64_t v = 0; mmio(x, a, n, false, &v); return v & size_mask(n); }
+    if (__builtin_expect(x->c->amiga_chips, 0) && a >= 0xDFF004u && a + n <= 0xDFF008u && x->c->amiga_clock) {
+        uint8_t b[4];                               /* VPOSR, VHPOSR: the beam now */
+        uint64_t v = 0;
+        qrx_amiga_beam(x->c->amiga_clock(x->c), b);
+        for (unsigned i = 0; i < n; i++) v = v << 8 | b[a - 0xDFF004u + i];
+        return v;
+    }
     uint8_t *p = mem_at(x, a, n);
     switch (n) {
     case 1: return __atomic_load_n(p, __ATOMIC_ACQUIRE);
@@ -199,6 +207,8 @@ static void wr(ctx *x, uint64_t a, unsigned n, uint64_t v)
             for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
             break;
     }
+    if (__builtin_expect(x->c->amiga_chips, 0) && a + n > 0xDFF058u && a < 0xDFF1C0u)
+        qrx_amiga_chips_written(x->c->ram, x->c->ram_size, a, n);   /* blitter, palette */
     if (__builtin_expect(watch_word != 0, 0)) watch_after(x, a, n);
 }
 static uint16_t fetch16(ctx *x) { uint16_t v = (uint16_t)rd(x, x->c->pc, 2); x->c->pc = (x->c->pc + 2) & amask(x); return v; }
