@@ -476,6 +476,9 @@ void registerMacSide()
             cpu.r[3] = remote("Q3MemoryStorage_New", {guestAddr(buf), (uint32_t)(LONGINT)count});
             DisposePtr(buf);                    /* Q3MemoryStorage_New copied it */
         }
+        if(std::getenv("EXECUTOR_QD3D_DEBUG"))
+            std::fprintf(stderr, "qd3d:   %d bytes, buffer %s -> storage %08x\n", (int)(LONGINT)len,
+                         buf ? "ok" : "FAILED (NewPtr)", cpu.r[3]);
         FSClose(refNum);
         return cpu.lr;
     });
