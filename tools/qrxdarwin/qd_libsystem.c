@@ -134,7 +134,21 @@ static int size_class(uint32_t n)
     return -1;
 }
 
+static uint32_t heap_watch = 1;     /* QRX_DARWIN_WATCH: allocations covering that address are reported */
+static void watch_block(qd_t *q, const char *what, uint32_t a, uint32_t size)
+{
+    if (heap_watch == 1) heap_watch = getenv("QRX_DARWIN_WATCH") ? (uint32_t)strtoul(getenv("QRX_DARWIN_WATCH"), NULL, 16) : 0;
+    if (heap_watch && a && heap_watch >= a && heap_watch < a + size)
+        fprintf(stderr, "qrx-darwin: watch: %s %08x size %u (lr %08x)\n", what, a, size, q->p.cpu.lr);
+}
+static uint32_t malloc_inner(qd_t *q, uint32_t size);
 uint32_t qd_malloc(qd_t *q, uint32_t size)
+{
+    uint32_t a = malloc_inner(q, size);
+    watch_block(q, "malloc", a, size);
+    return a;
+}
+static uint32_t malloc_inner(qd_t *q, uint32_t size)
 {
     int c = size_class(size ? size : 1);
     if (c < 0 || class_size[c] > 32768) {
@@ -173,6 +187,7 @@ void qd_free(qd_t *q, uint32_t a)
 {
     if (!a)
         return;
+    watch_block(q, "free", a, qd_r32(q, a - 16));
     uint32_t c = qd_r32(q, a - 12);
     if (c == 0xFFFFFFFFu) {
         qd_vm_free(q, a - 16, qd_r32(q, a - 16) + 16);

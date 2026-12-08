@@ -434,6 +434,7 @@ static int type_size(GLenum t)
     }
 }
 
+static int gl_debug(void) { static int d = -1; if (d < 0) d = getenv("QRX_DARWIN_GL_DEBUG") != NULL; return d; }
 /* converted copies of the arrays for one draw */
 static struct { uint8_t *p; size_t cap; } conv[A_N];
 static uint32_t host_enabled;   /* bit per array: enabled on the host */
@@ -507,6 +508,17 @@ static void prepare_arrays(qd_t *q, uint32_t lo, uint32_t hi)
         }
         host_enable(i, 1);
         void *p = conv[i].p;
+        static int ndbg;
+        if (gl_debug() && ndbg < 400) {     /* the first draws' arrays */
+            ndbg++;
+            fprintf(stderr, "qrx-darwin: array %d: %d x %x stride %d at %08x (buf %u) elems %u..%u first", i, a->size, a->type,
+                    a->stride, src, a->buf, lo, hi);
+            for (int c = 0; c < comps && c < 4; c++) {
+                if (a->type == GL_FLOAT) fprintf(stderr, " %g", (double)((float *)(conv[i].p + (size_t)lo * es))[c]);
+                else fprintf(stderr, " %d", ts == 1 ? (conv[i].p + (size_t)lo * es)[c] : ts == 2 ? ((int16_t *)(conv[i].p + (size_t)lo * es))[c] : ((int32_t *)(conv[i].p + (size_t)lo * es))[c]);
+            }
+            fprintf(stderr, "\n");
+        }
         switch (i) {
         case A_VERTEX: glp_glVertexPointer(a->size, a->type, 0, p); break;
         case A_NORMAL: glp_glNormalPointer(a->type, 0, p); break;
@@ -831,17 +843,34 @@ static void glh_glPixelStoref(qd_t *q)
 /* Apple formats the host lacks */
 static GLenum fix_internal(GLenum f) { return f == 0x85B9 /* GL_YCBCR_422_APPLE */ ? GL_RGB : f; }
 static void glh_glTexImage1D(qd_t *q) { glp_glTexImage1D(W(0), W(1), fix_internal(W(2)), W(3), W(4), W(5), W(6), P(W(7))); }
-static void glh_glTexImage2D(qd_t *q) { glp_glTexImage2D(W(0), W(1), fix_internal(W(2)), W(3), W(4), W(5), W(6), W(7), P(W(8))); }
+static void glh_glTexImage2D(qd_t *q)
+{
+    if (gl_debug())
+        fprintf(stderr, "qrx-darwin: glTexImage2D %x level %d internal %x %dx%d format %x type %x data %08x swap %d\n",
+                W(0), W(1), W(2), W(3), W(4), W(6), W(7), W(8), prog_swap_unpack);
+    glp_glTexImage2D(W(0), W(1), fix_internal(W(2)), W(3), W(4), W(5), W(6), W(7), P(W(8)));
+}
 static void glh_glTexImage3D(qd_t *q) { if (glp_glTexImage3D) glp_glTexImage3D(W(0), W(1), fix_internal(W(2)), W(3), W(4), W(5), W(6), W(7), W(8), P(W(9))); }
 static void glh_glTexSubImage1D(qd_t *q) { glp_glTexSubImage1D(W(0), W(1), W(2), W(3), W(4), W(5), P(W(6))); }
-static void glh_glTexSubImage2D(qd_t *q) { glp_glTexSubImage2D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7), P(W(8))); }
+static void glh_glTexSubImage2D(qd_t *q)
+{
+    if (gl_debug())
+        fprintf(stderr, "qrx-darwin: glTexSubImage2D %x level %d at %d,%d %dx%d format %x type %x data %08x swap %d\n",
+                W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7), W(8), prog_swap_unpack);
+    glp_glTexSubImage2D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7), P(W(8)));
+}
 static void glh_glTexSubImage3D(qd_t *q) { if (glp_glTexSubImage3D) glp_glTexSubImage3D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7), W(8), W(9), P(W(10))); }
 static void glh_glDrawPixels(qd_t *q) { glp_glDrawPixels(W(0), W(1), W(2), W(3), P(W(4))); }
 static void glh_glReadPixels(qd_t *q) { glp_glReadPixels(W(0), W(1), W(2), W(3), W(4), W(5), P(W(6))); }
 static void glh_glBitmap(qd_t *q) { glp_glBitmap(W(0), W(1), F(0), F(1), F(2), F(3), P(W(6))); }
 static void glh_glGetTexImage(qd_t *q) { glp_glGetTexImage(W(0), W(1), W(2), W(3), P(W(4))); }
 static void glh_glCompressedTexImage1D(qd_t *q) { if (glp_glCompressedTexImage1D) glp_glCompressedTexImage1D(W(0), W(1), W(2), W(3), W(4), W(5), P(W(6))); }
-static void glh_glCompressedTexImage2D(qd_t *q) { if (glp_glCompressedTexImage2D) glp_glCompressedTexImage2D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), P(W(7))); }
+static void glh_glCompressedTexImage2D(qd_t *q)
+{
+    if (gl_debug())
+        fprintf(stderr, "qrx-darwin: glCompressedTexImage2D %x level %d internal %x %dx%d size %d data %08x\n",
+                W(0), W(1), W(2), W(3), W(4), W(6), W(7));
+    if (glp_glCompressedTexImage2D) glp_glCompressedTexImage2D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), P(W(7))); }
 static void glh_glCompressedTexImage3D(qd_t *q) { if (glp_glCompressedTexImage3D) glp_glCompressedTexImage3D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7), P(W(8))); }
 static void glh_glCompressedTexSubImage1D(qd_t *q) { if (glp_glCompressedTexSubImage1D) glp_glCompressedTexSubImage1D(W(0), W(1), W(2), W(3), W(4), W(5), P(W(6))); }
 static void glh_glCompressedTexSubImage2D(qd_t *q) { if (glp_glCompressedTexSubImage2D) glp_glCompressedTexSubImage2D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7), P(W(8))); }
@@ -1204,7 +1233,40 @@ GETI(glGetProgramivARB)
 LOG(glGetShaderInfoLog)
 LOG(glGetProgramInfoLog)
 LOG(glGetInfoLogARB)
-static void glh_glProgramStringARB(qd_t *q) { if (glp_glProgramStringARB) glp_glProgramStringARB(W(0), W(1), W(2), P(W(3))); }
+static void glh_glProgramStringARB(qd_t *q)
+{
+    if (!glp_glProgramStringARB) return;
+    /* Apple's parser accepts "ALIAS name = result.x;", which the specification (and Mesa) spells
+     * "OUTPUT name = result.x;": the text is passed on with that changed */
+    uint32_t len = W(2);
+    const char *src = (const char *)P(W(3));
+    char *txt = malloc((size_t)len * 2 + 1);    /* room for the longer keyword */
+    if (!txt) return;
+    memcpy(txt, src, len);
+    txt[len] = 0;
+    for (char *a = txt; (a = strstr(a, "ALIAS")) != NULL; a += 5) {
+        char *e = a + 5;
+        while (*e == ' ' || *e == '\t') e++;
+        while (*e && *e != '=' && *e != ';' && *e != '\n') e++;
+        if (*e != '=') continue;
+        e++;
+        while (*e == ' ' || *e == '\t') e++;
+        if (!strncmp(e, "result.", 7) && (a == txt || a[-1] == '\n' || a[-1] == ' ' || a[-1] == '\t'))
+            memmove(a + 6, a + 5, strlen(a + 5) + 1), memcpy(a, "OUTPUT", 6), len++;
+    }
+    glp_glProgramStringARB(W(0), W(1), len, txt);
+    static int dbg = -1;
+    if (dbg < 0) dbg = getenv("QRX_DARWIN_GL_DEBUG") != NULL;
+    if (dbg) {                          /* the host's verdict on the program, for debugging */
+        GLint pos = -1;
+        glp_glGetIntegerv(0x864B /* GL_PROGRAM_ERROR_POSITION_ARB */, &pos);
+        if (pos >= 0) {
+            const char *msg = (const char *)glp_glGetString(0x8874 /* GL_PROGRAM_ERROR_STRING_ARB */);
+            fprintf(stderr, "qrx-darwin: program error at %d: %s\n---\n%s\n---\n", pos, msg ? msg : "?", txt);
+        }
+    }
+    free(txt);
+}
 static void glh_glDrawBuffers(qd_t *q)
 {
     GLenum v[16];

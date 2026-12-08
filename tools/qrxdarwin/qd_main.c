@@ -195,6 +195,7 @@ uint32_t qd_strdup(qd_t *q, const char *s)
 #define MAX_STUBS 32767
 static struct { qd_fn fn; const char *name; } stubs[MAX_STUBS];
 static int nstubs = 1;                /* 0 unused */
+static uint32_t watch_addr, watch_val;   /* QRX_DARWIN_WATCH: a word checked after every system call */
 
 static void unimplemented(qd_t *q);
 
@@ -571,7 +572,29 @@ static void run(qd_t *q, int until_depth)
     for (;;) {
         if (q->exited)
             return;
-        qrx_ppc_status_t st = qrx_ppc_run_a64(&q->p, q->jit, 1u << 24);
+        qrx_ppc_status_t st;
+        if (watch_addr && !q->jit) {    /* QRX_DARWIN_WATCH with QRX_DARWIN_JIT=0: the storing instruction */
+            uint32_t k;
+            for (k = 0, st = QRX_PPC_OK; k < (1u << 24) && st == QRX_PPC_OK; k++) {
+                uint32_t pc = q->p.cpu.pc, lr = q->p.cpu.lr;
+                st = qrx_ppc_step(&q->p);
+                uint32_t v = qd_r32(q, watch_addr);
+                if (v != watch_val) {
+                    fprintf(stderr, "qrx-darwin: watch %08x: %08x -> %08x at pc %08x (lr %08x, t%x)\n", watch_addr,
+                            watch_val, v, pc, lr, qd_thread_self(q) & 0xff);
+                    watch_val = v;
+                    for (int r = 0; r < 32; r++)
+                        fprintf(stderr, "r%d=%08x%s", r, q->p.cpu.gpr[r], r % 8 == 7 ? "\n" : " ");
+                    if (getenv("QRX_DARWIN_WATCH_DUMP")) {   /* words at the address in that register */
+                        int r = atoi(getenv("QRX_DARWIN_WATCH_DUMP"));
+                        uint32_t a = r >= 0 && r < 32 ? q->p.cpu.gpr[r] : 0;
+                        for (int k = 0; a && k < 16; k++)
+                            fprintf(stderr, "%08x%s", qd_r32(q, a + 4 * k), k % 8 == 7 ? "\n" : " ");
+                    }
+                }
+            }
+        } else
+            st = qrx_ppc_run_a64(&q->p, q->jit, 1u << 24);
         q->runs++;
         if (st == QRX_PPC_OK) {
             qd_preempt(q);          /* time slice used up: let the other threads run */
@@ -591,6 +614,14 @@ static void run(qd_t *q, int until_depth)
                 if (q->trace)
                     fprintf(stderr, "[%s(%x, %x, %x) lr %x t%x]\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5], q->p.cpu.lr, qd_thread_self(q) & 0xff);
                 stubs[n].fn(q);
+                if (watch_addr) {
+                    uint32_t v = qd_r32(q, watch_addr);
+                    if (v != watch_val) {
+                        fprintf(stderr, "qrx-darwin: watch %08x: %08x -> %08x in %s (lr %08x)\n", watch_addr, watch_val, v,
+                                stubs[n].name, q->p.cpu.lr);
+                        watch_val = v;
+                    }
+                }
                 continue;
             }
             fprintf(stderr, "qrx-darwin: system call %u at %08x (direct Darwin system calls are not supported yet)\n",
@@ -649,12 +680,7 @@ uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args)
     run(q, q->depth);
     q->depth--;
     uint32_t r = q->p.cpu.gpr[3];
-    uint64_t f1 = q->p.cpu.fpr[1];
-    uint32_t r4 = q->p.cpu.gpr[4];
-    q->p.cpu = saved;
-    q->p.cpu.gpr[3] = r;                      /* the callee's results for the native caller */
-    q->p.cpu.gpr[4] = r4;
-    q->p.cpu.fpr[1] = f1;
+    q->p.cpu = saved;           /* the native caller's arguments stay readable; the result is returned */
     return r;
 }
 
@@ -688,9 +714,14 @@ static void run_switcher(qd_t *q, uint32_t proc, uint32_t id, uint32_t param)
 {
     if (!proc) return;
     uint32_t args[2] = { id, param };
+    /* threads are switched at any instruction (time slices), so the whole register state is kept */
+    qrx_ppc_state_t saved = q->p.cpu;
+    int depth = q->depth;
     in_switcher = 1;
     qd_call(q, proc, 2, args);
     in_switcher = 0;
+    q->p.cpu = saved;
+    q->depth = depth;
 }
 static void switch_to(qd_t *q, int n)
 {
@@ -750,7 +781,9 @@ void qd_yield(qd_t *q, double sleep_s)
 
 void qd_preempt(qd_t *q)
 {
+    qrx_ppc_state_t saved = q->p.cpu;   /* interrupted at any instruction: nothing may change */
     qd_classic_pump(q);                 /* Time Manager tasks fire like interrupts */
+    q->p.cpu = saved;
     if (nthreads_live > 1)
         qd_yield(q, 0);
 }
@@ -1034,6 +1067,7 @@ int main(int argc, char **argv)
 {
     qd_t *q = &Q;
     int i = 1;
+    if (getenv("QRX_DARWIN_WATCH")) watch_addr = (uint32_t)strtoul(getenv("QRX_DARWIN_WATCH"), NULL, 16) & ~3u;
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "-t"))
             q->trace = 1;
