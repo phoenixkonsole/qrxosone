@@ -376,6 +376,9 @@ void qrx_mos_wr32(qrx_mos_t *m, uint32_t a, uint32_t v);
 void qrx_mos_wr16(qrx_mos_t *m, uint32_t a, uint16_t v);
 void qrx_mos_wr8(qrx_mos_t *m, uint32_t a, uint8_t v);
 int qrx_mos_valid(qrx_mos_t *m, uint32_t a, uint32_t len);
+/* input.device (qrx_mos_gui.c) and clipboard.device (qrx_mos_iffparse.c): a request handled, 1 */
+int qrx_mos_inputdev_io(qrx_mos_t *m, uint32_t io);
+int qrx_mos_clipdev_io(qrx_mos_t *m, uint32_t io);
 /* Copies a NUL-terminated guest string (truncated to size-1). */
 int qrx_mos_str(qrx_mos_t *m, uint32_t a, char *out, uint32_t size);
 uint32_t qrx_mos_strlen(qrx_mos_t *m, uint32_t a);
