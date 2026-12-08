@@ -78,7 +78,7 @@ Für Mac-OS-X-Programme fehlen Darwin-Systemaufrufe, dyld, die Objective-C-Laufz
 
 | # | Programm | Art | Status | Befund |
 | --- | --- | --- | --- | --- |
-| 1 | Halo Demo (Bungie/MacSoft) | Spiel, Demo | ⏳ | noch nicht gefunden |
+| 1 | Halo Demo (Bungie/MacSoft) | Spiel, Demo | ✅ | `qrx-darwin`: spielbar - Menü, Profil, Mission „The Silent Cartographer“ mit HUD und Bewegungsmelder; ~7 Bilder/s mit llvmpipe; Enter auf dem Ziffernblock bestätigt. Nicht weiterverteilbar (Lizenz), daher nicht im Repo |
 | 2 | VLC 0.8/0.9 PPC | Player, Freeware | ⏳ | — |
 | 3 | Opera 9 PPC | Browser, Freeware | ❌ | geladen; Mach-O, kein Framework-Weg |
 | 4 | Adobe Reader 7 PPC | Anwendung, Freeware | ❌ | geladen; Mach-O |

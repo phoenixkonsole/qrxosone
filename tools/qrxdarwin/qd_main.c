@@ -698,6 +698,7 @@ typedef struct {
     double wake;
     int stopped;                        /* Thread Manager: kStoppedThreadState */
     uint32_t sw_in, sw_in_arg, sw_out, sw_out_arg;   /* Thread Manager switchers: (ThreadID, param) */
+    int coop;                           /* a cooperative Thread Manager thread (and the main thread with them) */
 } thread_t;
 static thread_t threads[MAX_THREADS] = { [0] = { .used = 1, .id = 0x8F3FF000u } };
 static int cur_thread, nthreads_live = 1;
@@ -709,6 +710,7 @@ static double mono(void)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+static int coop_owner;                  /* the cooperative thread that has the (virtual) processor */
 static int in_switcher;                 /* a switcher runs: no switching meanwhile */
 static void run_switcher(qd_t *q, uint32_t proc, uint32_t id, uint32_t param)
 {
@@ -742,13 +744,19 @@ static void switch_to(qd_t *q, int n)
 }
 
 /* the next runnable thread after the current one (the current one if none) */
-static int pick(int allow_self)
+static int pick(int allow_self, int preempting)
 {
     double t = 0;
     for (int k = 1; k <= MAX_THREADS; k++) {
         int n = (cur_thread + k) % MAX_THREADS;
         thread_t *th = &threads[n];
         if (!th->used || th->done || th->stopped || (n == cur_thread && !allow_self))
+            continue;
+        /* cooperative threads change only where the program yields (YieldToThread, blocking calls);
+         * a time slice goes to the preemptive threads (pthreads) and back */
+        static int all = -1;
+        if (all < 0) all = getenv("QRX_DARWIN_PREEMPT_ALL") != NULL;
+        if (preempting && th->coop && n != coop_owner && !all)
             continue;
         if (th->wake) {
             if (!t) t = mono();
@@ -761,7 +769,7 @@ static int pick(int allow_self)
 }
 
 /* let the other threads run once; sleep_s > 0: this thread waits that long */
-void qd_yield(qd_t *q, double sleep_s)
+static void yield_(qd_t *q, double sleep_s, int preempting)
 {
     if (nthreads_live <= 1 || in_switcher) {
         if (sleep_s > 0) usleep((useconds_t)(sleep_s * 1e6));
@@ -770,8 +778,9 @@ void qd_yield(qd_t *q, double sleep_s)
     if (sleep_s > 0)
         threads[cur_thread].wake = mono() + sleep_s;
     for (;;) {
-        int n = pick(1);
+        int n = pick(1, preempting);
         if (n >= 0) {
+            if (threads[n].coop) coop_owner = n;
             switch_to(q, n);
             return;
         }
@@ -779,13 +788,15 @@ void qd_yield(qd_t *q, double sleep_s)
     }
 }
 
+void qd_yield(qd_t *q, double sleep_s) { yield_(q, sleep_s, 0); }
+
 void qd_preempt(qd_t *q)
 {
     qrx_ppc_state_t saved = q->p.cpu;   /* interrupted at any instruction: nothing may change */
     qd_classic_pump(q);                 /* Time Manager tasks fire like interrupts */
     q->p.cpu = saved;
     if (nthreads_live > 1)
-        qd_yield(q, 0);
+        yield_(q, 0, 1);
 }
 
 static void thread_main(void)
@@ -898,6 +909,13 @@ void qd_thread_set_switcher(uint32_t id, uint32_t proc, uint32_t param, int in)
     if (!th) return;
     if (in) { th->sw_in = proc; th->sw_in_arg = param; }
     else { th->sw_out = proc; th->sw_out_arg = param; }
+}
+/* Thread Manager threads are cooperative, and so is the thread that makes them */
+void qd_thread_set_coop(uint32_t id)
+{
+    thread_t *th = thread_by_id(id);
+    if (th) th->coop = 1;
+    if (!threads[cur_thread].coop) { threads[cur_thread].coop = 1; coop_owner = cur_thread; }
 }
 int qd_thread_is_stopped(uint32_t id) { thread_t *th = thread_by_id(id); return th ? th->stopped : -1; }
 void qd_thread_kill(qd_t *q, uint32_t id)
