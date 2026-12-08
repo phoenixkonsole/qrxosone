@@ -216,7 +216,7 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
-| Rogue Squadron | Direct3D 6 | schwarz | **Intro, Titel, Pilotenauswahl** (Stand 2026-12-08, s. u.); früher: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
+| Rogue Squadron | Direct3D 6 | schwarz | **Bis in die erste Mission spielbar**: Intro, Pilot anlegen, Levelauswahl, Ambush at Mos Eisley (Stand 2026-12-08, s. u.); früher: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
 | Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
 | Descent 3 Demo 2 | OpenGL, Glide 2.43 | Meldung | **Läuft über OpenGL und Glide** (ohne Launcher, s. u.): Logos, Pilot, Hauptmenü, neues Spiel, TelCom-Briefing |
 | Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
@@ -351,6 +351,33 @@ den Mauszeiger direkt hinein. Auf echter Hardware ist das sofort sichtbar. Hier 
 Shadows of the Empire spielt danach unverändert.
 
 ![Rogue Squadron, Pilotenauswahl](screenshots/rogue-menu-qrxwin32.png)
+
+Nachtrag 2026-12-08, Mission: Rogue Squadron ist jetzt bis in die erste Mission spielbar. Pilot
+anlegen (Enter, Name tippen, Enter), Levelauswahl „Ambush at Mos Eisley“ als 3D-Szene mit Hologramm,
+Lauftext „Chapter 1 – The Rebel Opposition“, dann fliegt der X-Wing über Tatooine. Zwei Fehler
+standen im Weg:
+
+- **Keine Eingaben im Menü.** Das Spiel fragt `IDirectInputDevice::GetDeviceInfo` mit
+  `dwSize = 560` ab, der DirectX-3-Form von `DIDEVICEINSTANCEA` (4 + 16 + 16 + 4 + 260 + 260 Byte).
+  Wir nahmen nur 580 und 324 an. Bei einem Fehler richtet Rogue Tastatur und Maus nie ein (kein
+  `Acquire`, kein `GetDeviceState`), das Menü sah also nie eine Taste. Jetzt gelten 580 und 560
+  (`win32/dx.c`).
+- **Schwarze 3D-Szenen.** Rogue legt keinen Z-Puffer an, setzt aber `ZENABLE` und löscht die Tiefe nie.
+  Unsere Geräte melden (wie PowerVR) `D3DPRASTERCAPS_ZBUFFERLESSHSR`: Verdeckung ohne Z-Puffer, mit
+  jedem Bild frisch. Tomb Raider II verlässt sich genauso darauf. Der Host testete bisher gegen einen
+  nie gelöschten Tiefenpuffer, in Rogue fiel so jedes Dreieck durch. Jetzt meldet `win32/dx.c`
+  über `D3DL_ZBuf`, ob das Programm eine Z-Fläche angelegt hat. Ohne Z-Fläche löscht
+  `full68k/qrx_hostapi_d3d.c` die Tiefe bei jedem `Present`. Ein erster Versuch, den Tiefentest
+  ohne Z-Fläche ganz abzuschalten, brach Tomb Raider II (Wände vor Lara) und wurde verworfen.
+  Shadows, 3DMark99/2000 und Final Reality legen Z-Flächen an und sind nicht betroffen.
+
+Beim Testen per Skript zu beachten: `wait` zählt Programmzeit, die hier etwa fünfmal schneller als
+Echtzeit läuft. Endet das Skript, bekommt das Fenster ein `WM_CLOSE` und das Spiel beendet sich
+geordnet.
+
+![Rogue Squadron, Levelauswahl](screenshots/rogue-levelselect-qrxwin32.png)
+
+![Rogue Squadron, Ambush at Mos Eisley](screenshots/rogue-mission-qrxwin32.png)
 
 Shadows of the Empire, Stand 2026-12-08: Das Level „Battle of Hoth“ läuft mit dem aktuellen Build
 vollständig auf der Host-GPU (Direct3D v1, Execute Buffers): Snowspeeder, AT-ATs, Himmel und

@@ -574,10 +574,13 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
         case '%':
             tmp[0] = '%'; n = 1;
             break;
-        case '@': {     /* CFString/NSString: the HLE of CoreFoundation answers later */
-            next_word(a);
-            n = snprintf(tmp, sizeof tmp, "<object>");
-            break;
+        case '@': {     /* CFString/NSString */
+            const char *cs = qd_cf_cstr(q, next_word(a));
+            char *t;
+            int m = asprintf(&t, "%s", cs ? cs : "<object>");
+            if (m > 0) PUT(t, (size_t)m);
+            free(t);
+            continue;
         }
         default:
             break;
@@ -588,6 +591,18 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
     buf[len] = 0;
     *out = buf;
     return len;
+}
+
+/* for CFStringCreateWithFormat: arguments from word first_word on */
+int qd_format(qd_t *q, char *out, size_t size, const char *fmt, int first_word, int first_fpr)
+{
+    (void)first_fpr;
+    args_t a = { q, first_word, 0 };
+    char *s;
+    size_t n = format(q, fmt, &a, &s);
+    snprintf(out, size, "%s", s);
+    free(s);
+    return (int)n;
 }
 
 static void f_printf(qd_t *q) { args_t a = { q, 1, 0 }; char *s; size_t n = format(q, S(0), &a, &s); fwrite(s, 1, n, stdout); free(s); RET(n); }
@@ -820,8 +835,15 @@ static void f_getpid(qd_t *q) { RET(getpid()); }
 static void f_getuid(qd_t *q) { RET(getuid()); }
 static void f_geteuid(qd_t *q) { RET(geteuid()); }
 static void f_getgid(qd_t *q) { RET(getgid()); }
-static void f_sleep(qd_t *q) { RET(sleep(A(0))); }
-static void f_usleep(qd_t *q) { RET(usleep(A(0))); }
+static void f_sleep(qd_t *q) { qd_yield(q, A(0)); RET(0); }
+static void f_usleep(qd_t *q) { qd_yield(q, A(0) / 1e6); RET(0); }
+static void f_nanosleep(qd_t *q)
+{
+    uint32_t ts = A(0);
+    qd_yield(q, ts ? qd_r32(q, ts) + qd_r32(q, ts + 4) / 1e9 : 0);
+    if (A(1)) { qd_w32(q, A(1), 0); qd_w32(q, A(1) + 4, 0); }
+    RET(0);
+}
 static void f_time(qd_t *q) { time_t t = time(NULL); if (A(0)) qd_w32(q, A(0), (uint32_t)t); RET(t); }
 static void f_gettimeofday(qd_t *q)
 {
@@ -924,7 +946,26 @@ static int nkeys;
 static void f_pthread_key_create(qd_t *q) { qd_w32(q, A(0), (uint32_t)nkeys); nkeys = (nkeys + 1) & 255; RET(0); }
 static void f_pthread_getspecific(qd_t *q) { RET(pthread_keys[A(0) & 255]); }
 static void f_pthread_setspecific(qd_t *q) { pthread_keys[A(0) & 255] = A(1); RET(0); }
-static void f_pthread_self(qd_t *q) { RET(0x8F3FF000u); }
+static void f_pthread_self(qd_t *q) { RET(qd_thread_self(q)); }
+/* pthread_create(pthread_t *, attr, start, arg) */
+static void f_pthread_create(qd_t *q)
+{
+    uint32_t id = getenv("QRX_DARWIN_NO_THREADS") ? 0x8F3FF800u : qd_thread_create(q, A(2), A(3));
+    if (!id) { RET(35); return; }      /* EAGAIN */
+    if (A(0)) qd_w32(q, A(0), id);
+    RET(0);
+}
+static void f_pthread_join(qd_t *q)
+{
+    uint32_t r;
+    int e = qd_thread_join(q, A(0), &r);
+    if (!e && A(1)) qd_w32(q, A(1), r);
+    RET(e);
+}
+static void f_pthread_exit(qd_t *q) { qd_thread_exit(q, A(0)); }
+static void f_pthread_cond_wait(qd_t *q) { qd_yield(q, 0.001); RET(0); }     /* a wakeup; callers re-check */
+static void f_pthread_cond_timedwait(qd_t *q) { qd_yield(q, 0.001); RET(0); }
+static void f_sched_yield(qd_t *q) { qd_yield(q, 0); RET(0); }
 static void f_pthread_once(qd_t *q)
 {
     if (qd_r32(q, A(0) + 4) != 1) {
@@ -1065,7 +1106,13 @@ const qd_export_t qd_libsystem[] = {
     { "_pthread_cond_init", f_zero }, { "_pthread_cond_destroy", f_zero }, { "_pthread_cond_signal", f_zero },
     { "_pthread_cond_broadcast", f_zero }, { "_pthread_key_create", f_pthread_key_create },
     { "_pthread_getspecific", f_pthread_getspecific }, { "_pthread_setspecific", f_pthread_setspecific },
-    { "_pthread_self", f_pthread_self }, { "_pthread_once", f_pthread_once },
+    { "_pthread_self", f_pthread_self }, { "_pthread_create", f_pthread_create }, { "_pthread_join", f_pthread_join },
+    { "_pthread_exit", f_pthread_exit }, { "_pthread_cond_wait", f_pthread_cond_wait },
+    { "_pthread_cond_timedwait", f_pthread_cond_timedwait }, { "_pthread_cond_timedwait_relative_np", f_pthread_cond_timedwait },
+    { "_sched_yield", f_sched_yield }, { "_pthread_yield_np", f_sched_yield }, { "_pthread_detach", f_zero },
+    { "_pthread_attr_init", f_zero }, { "_pthread_attr_destroy", f_zero }, { "_pthread_attr_setdetachstate", f_zero },
+    { "_pthread_attr_setstacksize", f_zero }, { "_pthread_attr_setschedparam", f_zero },
+    { "_pthread_setschedparam", f_zero }, { "_pthread_getschedparam", f_zero }, { "_nanosleep", f_nanosleep }, { "_pthread_once", f_pthread_once },
     /* dyld, keymgr, Mach */
     { "__keymgr_get_and_lock_processwide_ptr", f_keymgr_get }, { "__keymgr_set_and_unlock_processwide_ptr", f_keymgr_set },
     { "__keymgr_unlock_processwide_ptr", f_zero }, { "__init_keymgr", f_zero },
@@ -1080,7 +1127,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files };
+static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
