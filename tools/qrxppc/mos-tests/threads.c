@@ -87,6 +87,35 @@ static ULONG hook_func(void)
 }
 static const struct EmulLibEntry hook_gate = { TRAP_LIB, 0, (void (*)(void))hook_func };
 
+/* a semaphore another process holds, taken inside a hook */
+static struct SignalSemaphore sem2;
+static APTR holder_task;
+static volatile ULONG holder_released;
+
+static void holder(void)
+{
+    holder_task = FindTask(0);
+    Wait(SIGF_F);
+    ObtainSemaphore(&sem2);
+    Signal(main_task, SIGF_E);
+    Delay(3);
+    holder_released = 1;
+    ReleaseSemaphore(&sem2);
+}
+static const struct EmulLibEntry holder_gate = { TRAP_LIBNR, 0, holder };
+
+static ULONG hook2_func(void)
+{
+    ULONG ok;
+    Signal(holder_task, SIGF_F);
+    Wait(SIGF_E);
+    ObtainSemaphore(&sem2);
+    ok = holder_released;
+    ReleaseSemaphore(&sem2);
+    return ok;
+}
+static const struct EmulLibEntry hook2_gate = { TRAP_LIB, 0, (void (*)(void))hook2_func };
+
 int main(char *args, ULONG len)
 {
     static char names[WORKERS][10];
@@ -138,6 +167,27 @@ int main(char *args, ULONG len)
                 Delay(1);
             ok = CallHookPkt(&h, 0, 0);
             Printf("nested wait in a hook: %s\n", (ULONG)(ok ? "signal and message arrived" : "FAILED"));
+            if (!ok)
+                fails++;
+        }
+    }
+    {
+        struct TagItem tags[] = {
+            { NP_Entry, (ULONG)&holder_gate }, { NP_Name, (ULONG)"holder" },
+            { NP_StackSize, 32768 }, { TAG_DONE, 0 }
+        };
+        struct Hook h;
+        ULONG ok;
+        memset(&h, 0, sizeof(h));
+        h.h_Entry = (APTR)&hook2_gate;
+        InitSemaphore(&sem2);
+        if (!CreateNewProc(tags)) {
+            fails++;
+        } else {
+            while (!holder_task)
+                Delay(1);
+            ok = CallHookPkt(&h, 0, 0);
+            Printf("semaphore in a hook: %s\n", (ULONG)(ok ? "waited for its holder" : "FAILED"));
             if (!ok)
                 fails++;
         }

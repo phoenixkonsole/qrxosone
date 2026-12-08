@@ -341,6 +341,21 @@ static int brush_visible(qobj *b) { return b && b->style != 1; }
 static const qfont_data *FD(int f) { return &qfont_table[f >= 0 && f < QFONT_COUNT ? f : 0]; }
 int gdi_font_height(int font) { return FD(font)->height; }
 
+/* The bitmap fonts hold Latin-1: typographic punctuation folds to its ASCII look, a tab
+ * outside DrawText's DT_EXPANDTABS is a space. */
+static unsigned gch(unsigned c)
+{
+    if (c < 256) return c == '\t' ? ' ' : c;
+    switch (c) {
+    case 0x2018: case 0x2019: case 0x201A: case 0x2032: return '\'';
+    case 0x201C: case 0x201D: case 0x201E: case 0x2033: return '"';
+    case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014: case 0x2212: return '-';
+    case 0x2022: return 0xB7;
+    case 0x2026: return '.';
+    case 0x2122: return 'T';
+    default: return '?';
+    }
+}
 static const qfont_glyph *glyph(const qfont_data *f, unsigned ch)
 {
     if (ch < (unsigned)f->lo || ch > (unsigned)f->hi) ch = (unsigned)f->hi + 1;
@@ -351,7 +366,7 @@ int gdi_text_width(int font, const wchar16 *s, int n)
 {
     const qfont_data *f = FD(font);
     int i, wdt = 0;
-    for (i = 0; i < n; i++) { const qfont_glyph *g = glyph(f, s[i] < 256 ? s[i] : '?'); wdt += g->kern + g->space; }
+    for (i = 0; i < n; i++) { const qfont_glyph *g = glyph(f, gch(s[i])); wdt += g->kern + g->space; }
     return wdt;
 }
 
@@ -370,7 +385,7 @@ static int text_squeezed(qdc *d, int x, int y, const wchar16 *s, int n, uint32_t
     const qfont_data *f = FD(fi);
     int ax = TX(d, x), ay = TY(d, y), start = ax;
     for (i = 0; i < n; i++) {
-        const qfont_glyph *g = glyph(f, s[i] < 256 ? s[i] : '?');
+        const qfont_glyph *g = glyph(f, gch(s[i]));
         ax += g->kern;
         for (gy = 0; gy < f->height; gy++) {
             uint32_t r = f->rows[g->off + (uint32_t)gy];
@@ -1367,6 +1382,16 @@ FN(u_DrawTextW) {
     if (!d) return 0;
     if (n < 0) n = qw_rd_wstr(w, a[1], t, 1024);
     else { int i; if (n > 1023) n = 1023; for (i = 0; i < n; i++) t[i] = x86_rd16(C, a[1] + (uint32_t)i * 2); }
+    if (a[4] & 0x40) {                       /* DT_EXPANDTABS: tab stops every 8 columns */
+        wchar16 e[1024];
+        int i, k = 0, col = 0;
+        for (i = 0; i < n && k < 1023; i++) {
+            if (t[i] == '\t') { do e[k++] = ' '; while (++col % 8 && k < 1023); }
+            else { e[k++] = t[i]; col = (t[i] == '\n' || t[i] == '\r') ? 0 : col + 1; }
+        }
+        memcpy(t, e, (size_t)k * sizeof(wchar16));
+        n = k;
+    }
     rect_of(w, a[3], r);
     h = gdi_drawtext(d, t, n, r, a[4]);
     if (a[4] & 0x400) { WR32(a[3] + 8, (uint32_t)r[2]); WR32(a[3] + 12, (uint32_t)r[3]); }

@@ -1949,8 +1949,11 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             return -1;                  /* ended meanwhile (QRXOS3's --seconds): no one runs */
         if (m->nest_wait) {             /* the task in qrx_mos_nested_wait got its signal: back to it */
             qrx_mos_task_t *w = &m->tasks[m->nest_wait - 1];
-            if (w->sig_recvd & w->sig_wait)
+            if ((w->sig_recvd & w->sig_wait) || (m->nest_fn && m->nest_fn(m, m->nest_arg)) ||
+                (m->nest_until && now >= m->nest_until))
                 return -2;
+            if (m->nest_until && (!first || m->nest_until < first))
+                first = m->nest_until;
         }
         for (k = 1; k <= QRX_MOS_MAX_TASKS; k++) {
             int i = (int)((m->cur + k) % QRX_MOS_MAX_TASKS);
@@ -2546,10 +2549,14 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
  * there (the host's stack holds the call), so the other tasks run here, at the top level, until
  * one of the signals arrives (1) or nobody else can run (0). Waits nest: an inner one has to end
  * before an outer task can go on. Odyssey under QRXOS4 waits in a dispatcher for its threads. */
-int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
+static int nested_run(qrx_mos_t *m, uint32_t mask, int (*done)(qrx_mos_t *m, void *arg), void *arg,
+                      uint64_t until)
 {
     uint32_t top = m->ext_magic ? 1u : 0u, depth = m->depth;
     int me = m->cur, outer = m->nest_wait, r = 0;
+    int (*outer_fn)(qrx_mos_t *, void *) = m->nest_fn;
+    void *outer_arg = m->nest_arg;
+    uint64_t outer_until = m->nest_until;
     uint32_t used = m->slice_used;
     uint64_t ms = m->slice_ms;
     qrx_mos_task_t *t = &m->tasks[me];
@@ -2557,11 +2564,15 @@ int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
     if (m->cpu68_run || m->ntasks < 2 || depth <= top || m->exited || qrx_mos_env_on("QRX_MOS_NONESTWAIT"))
         return 0;
     if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
-        qrx_mos_log(m, "Wait(%08x) of task %d at depth %u: the other tasks run meanwhile", mask, me, depth);
+        qrx_mos_log(m, "Wait(%08x%s) of task %d at depth %u: the other tasks run meanwhile", mask,
+                    done ? ", a condition" : "", me, depth);
     save_task(m);
     t->state = QRX_MOS_TASK_NESTED;
     t->sig_wait = mask;
     m->nest_wait = me + 1;
+    m->nest_fn = done;
+    m->nest_arg = arg;
+    m->nest_until = until;
     m->depth = top;
     while (!m->exited) {
         int next = pick_next(m, 0), rc;
@@ -2583,7 +2594,12 @@ int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
     }
     if (!r)
         r = (t->sig_recvd & mask) != 0;
+    if (done)
+        r = done(m, arg);              /* (a time-out or nobody left to run: 0) */
     m->nest_wait = outer;
+    m->nest_fn = outer_fn;
+    m->nest_arg = outer_arg;
+    m->nest_until = outer_until;
     m->depth = depth;
     t->state = QRX_MOS_TASK_READY;
     load_task(m, me);
@@ -2593,6 +2609,20 @@ int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
         qrx_mos_log(m, "Wait(%08x) of task %d at depth %u: %s (signals %08x)", mask, me, depth,
                     r ? "signalled" : "nobody else can run", m->sig_recvd);
     return r;
+}
+
+int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
+{
+    return nested_run(m, mask, NULL, NULL, 0);
+}
+
+/* the same for a condition (a semaphore that comes free, a task that ends): 1 when done() holds,
+ * 0 at until_ms (0: no limit), when nobody else can run, or when this cannot wait here */
+int qrx_mos_nested_until(qrx_mos_t *m, int (*done)(qrx_mos_t *m, void *arg), void *arg, uint64_t until_ms)
+{
+    if (done(m, arg))
+        return 1;
+    return nested_run(m, 0, done, arg, until_ms);
 }
 
 /* the messages of the hook and dispatcher calls into an AmigaOS 4 program now running, innermost

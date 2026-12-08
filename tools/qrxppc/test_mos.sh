@@ -110,7 +110,7 @@ cmp -s "$W/compute.txt" "$EXP" && ok "CPU differential (compute.c, PPC vs native
 
 out=$("$R" "$P/threads" 2>&1)
 case $out in
-*"counter 800 (expected 800), most holders at once 1, overlap yes"*"nested wait in a hook: signal and message arrived"*"threads: 0 failure(s)"*)
+*"counter 800 (expected 800), most holders at once 1, overlap yes"*"nested wait in a hook: signal and message arrived"*"semaphore in a hook: waited for its holder"*"threads: 0 failure(s)"*)
     ok "multitasking (CreateNewProc, semaphore, ports, Delay, a Wait inside a hook)" ;;
 *) bad "threads: $out" ;;
 esac

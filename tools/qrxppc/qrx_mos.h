@@ -269,6 +269,9 @@ typedef struct qrx_mos {
     uint32_t exit_code;
     uint32_t depth;      /* nested host-to-guest calls */
     int nest_wait;       /* 1 + the task in qrx_mos_nested_wait (the innermost), 0 for none */
+    int (*nest_fn)(struct qrx_mos *m, void *arg);   /* ... or what it waits for (qrx_mos_nested_until) */
+    void *nest_arg;
+    uint64_t nest_until; /* ... and until when (host ms, 0: no time limit) */
     uint64_t insns;
     uint32_t lib_calls;
     char error[256];
@@ -435,6 +438,7 @@ void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs);
 /* Can the current call block (top level and another task exists)? */
 int qrx_mos_can_block(qrx_mos_t *m);
 int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask);
+int qrx_mos_nested_until(qrx_mos_t *m, int (*done)(qrx_mos_t *m, void *arg), void *arg, uint64_t until_ms);
 /* End the current task (not the main one) once the HLE call returns. */
 void qrx_mos_end_task(qrx_mos_t *m, int index);
 uint64_t qrx_mos_now_ms(void);

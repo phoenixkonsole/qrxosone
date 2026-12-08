@@ -18,6 +18,7 @@
 #define RET(v) qd_ret(q, (uint32_t)(v))
 
 #define KEYBOARD   0x5148494Bu      /* the keyboard's io_service_t */
+#define kIOReturnNoDevice 0xE00002C0u
 #define ITER_BASE  0x51490000u      /* io_iterator_t: ITER_BASE + position (0 = empty) */
 #define kIOReturnSuccess 0
 #define kIOReturnNotFound 0xE00002F0u
@@ -271,6 +272,20 @@ static void f_IOCreatePlugInInterfaceForService(qd_t *q)
 static void f_IODestroyPlugInInterface(qd_t *q) { RET(kIOReturnSuccess); }
 static void f_IOServiceAddMatchingNotification(qd_t *q) { RET(kIOReturnBadArgument); }
 static void ret0(qd_t *q) { RET(0); }
+/* (entry, plane, options, io_iterator_t *): nothing below anything */
+static void f_no_iterator(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET(kIOReturnNoDevice); }
+/* (object, io_name_t className) */
+static void f_object_class(qd_t *q)
+{
+    const char *c = A(0) == KEYBOARD ? "IOHIDDevice" : "IOService";
+    if (A(1)) memcpy(qd_ptr(q, A(1)), c, strlen(c) + 1);
+    RET(0);
+}
+/* notifications: a port and run loop source that never fire (no device comes or goes) */
+static void f_IONotificationPortCreate(qd_t *q) { RET(0x494F4E50u); }
+static void f_IONotificationPortGetRunLoopSource(qd_t *q) { RET(0x494F4E53u); }
+/* (port, service, interestType, callback, refCon, io_object_t *notification) */
+static void f_IOServiceAddInterestNotification(qd_t *q) { if (A(5)) qd_w32(q, A(5), 0x494F4E31u); RET(0); }
 
 __attribute__((constructor)) static void init_tables(void)
 {
@@ -283,7 +298,10 @@ const qd_export_t qd_iokit[] = {
     X(IOMasterPort), X(IOServiceMatching), X(IOServiceGetMatchingServices), X(IOIteratorNext), X(IOIteratorReset),
     X(IOObjectRelease), X(IORegistryEntryCreateCFProperties), X(IORegistryEntryCreateCFProperty),
     X(IORegistryEntryGetParentEntry), X(IOCreatePlugInInterfaceForService), X(IODestroyPlugInInterface),
-    X(IOServiceAddMatchingNotification), { "_IONotificationPortCreate", ret0 }, { "_IONotificationPortDestroy", ret0 },
-    { "_IOObjectConformsTo", ret0 }, { "_IOIteratorIsValid", ret0 },
+    X(IOServiceAddMatchingNotification), X(IONotificationPortCreate), X(IONotificationPortGetRunLoopSource),
+    X(IOServiceAddInterestNotification), { "_IONotificationPortDestroy", ret0 },
+    { "_IOObjectConformsTo", ret0 }, { "_IOObjectRetain", ret0 },
+    { "_IORegistryEntryCreateIterator", f_no_iterator }, { "_IOObjectGetClass", f_object_class },
+    { "_IOBSDNameMatching", ret0 }, { "_IOIteratorIsValid", ret0 },
     { NULL, NULL },
 };

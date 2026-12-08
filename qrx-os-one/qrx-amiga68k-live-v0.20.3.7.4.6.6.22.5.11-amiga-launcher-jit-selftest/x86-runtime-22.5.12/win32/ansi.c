@@ -17,6 +17,14 @@
 typedef struct { uint32_t p[6]; int n; } tmps;
 
 /* guest UTF-16 copy of the ANSI string at s (n < 0: NUL-terminated); ids/atoms (< 0x10000) pass through */
+/* Code page 1252: 0x80..0x9F are punctuation, not C1 controls (Road Rash's quotes). */
+static uint16_t cp1252(uint8_t c)
+{
+    static const uint16_t hi[32] = {
+        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+        0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178 };
+    return c >= 0x80 && c < 0xA0 ? hi[c - 0x80] : c;
+}
 static uint32_t tw(qwin *w, tmps *t, uint32_t s, int n)
 {
     uint32_t g;
@@ -25,13 +33,19 @@ static uint32_t tw(qwin *w, tmps *t, uint32_t s, int n)
     if (n < 0) { n = 0; while (x86_rd8(C, s + (uint32_t)n) && n < 65535) n++; }
     g = qw_alloc(w, (uint32_t)n * 2u + 2u);
     if (!g) return 0;
-    for (i = 0; i < n; i++) x86_wr16(C, g + (uint32_t)i * 2u, x86_rd8(C, s + (uint32_t)i));
+    for (i = 0; i < n; i++) x86_wr16(C, g + (uint32_t)i * 2u, cp1252(x86_rd8(C, s + (uint32_t)i)));
     x86_wr16(C, g + (uint32_t)n * 2u, 0);
     if (t->n < 6) t->p[t->n++] = g;
     return g;
 }
 static void tfree(qwin *w, tmps *t) { while (t->n) qw_free(w, t->p[--t->n]); }
 
+static uint8_t to1252(uint16_t ch)
+{
+    int i;
+    for (i = 0x80; i < 0xA0; i++) if (cp1252((uint8_t)i) == ch) return (uint8_t)i;
+    return '?';
+}
 /* UTF-16 guest buffer -> ANSI guest buffer (max bytes incl. NUL); returns chars written */
 static uint32_t w2a_guest(qwin *w, uint32_t dst, uint32_t src, uint32_t max)
 {
@@ -40,7 +54,7 @@ static uint32_t w2a_guest(qwin *w, uint32_t dst, uint32_t src, uint32_t max)
     for (i = 0; i + 1 < max; i++) {
         uint16_t ch = x86_rd16(C, src + i * 2u);
         if (!ch) break;
-        x86_wr8(C, dst + i, ch < 256 ? (uint8_t)ch : '?');
+        x86_wr8(C, dst + i, ch < 256 ? (uint8_t)ch : to1252(ch));
     }
     x86_wr8(C, dst + i, 0);
     return i;

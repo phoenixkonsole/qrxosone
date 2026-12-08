@@ -333,6 +333,12 @@ static uint32_t brush_rgb(qwin *w, uint32_t hbr, uint32_t def)
     return o && o->style != 1 ? o->color : def;
 }
 
+static int brush_hollow(qwin *w, uint32_t hbr)
+{
+    qobj *o = hbr > 31 ? O(w, hbr, GO_BRUSH) : NULL;
+    return o && o->style == 1;               /* BS_HOLLOW */
+}
+
 static void draw_border(qwin *w, qwnd *x)
 {
     /* child window border (WS_EX_CLIENTEDGE / WS_BORDER) drawn into the parent's area */
@@ -2125,7 +2131,9 @@ static uint32_t def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, 
     case WM_ERASEBKGND: {
         qdc *d = DCP(w, wp);
         uint32_t br = x->cls ? x->cls->brush : 0;
-        if (d && br) gdi_fill(d, 0, 0, x->cw, x->ch, brush_rgb(w, br, sys_color(15)));
+        /* A hollow class brush (NULL_BRUSH) erases nothing: Road Rash's menu buttons lie over
+           its DirectDraw screen that way. */
+        if (d && br && !brush_hollow(w, br)) gdi_fill(d, 0, 0, x->cw, x->ch, brush_rgb(w, br, sys_color(15)));
         return br ? 1 : 0; }
     case WM_PAINT: {
         uint32_t ps = qw_alloc(w, 64);
