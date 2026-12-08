@@ -20,7 +20,10 @@ for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performa
 echo never > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
 
 # First start: the root partition grows to the whole SD card (one reboot).
-if [ -x /usr/sbin/qrx-grow ] && [ ! -e /etc/qrx/grown ]; then /usr/sbin/qrx-grow; fi
+if [ -x /usr/sbin/qrx-grow ] && [ ! -e /etc/qrx/grown ]; then
+    echo "  QRX: first start, the system partition grows to the whole SD card ..." > /dev/tty1
+    /usr/sbin/qrx-grow
+fi
 
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
 mkdir -p /run/dbus /run/wpa_supplicant /var/lib/bluetooth /data/Apps
@@ -40,3 +43,8 @@ fi
 # Bluetooth: the UART's hci0 comes up by itself (device tree + hci_uart in the kernel)
 dbus-daemon --system --fork
 /usr/libexec/bluetooth/bluetoothd -n >/run/bluetoothd.log 2>&1 &
+
+# Diagnostics for a card reader: QRXBOOT/qrx-log/ (qrx-log), once the display driver had a moment
+n=$(cat /etc/qrx/boots 2>/dev/null || echo 0); echo $((n + 1)) > /etc/qrx/boots
+(sleep 3; /usr/sbin/qrx-log boot) &
+echo "  QRX: Linux is up ($(cut -d' ' -f1 /proc/uptime) s)" > /dev/tty1
