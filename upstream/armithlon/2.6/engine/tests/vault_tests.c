@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 static uint8_t ram[1 << 20];
-static uint32_t a[13];
+static uint32_t a[14];
 static uint32_t call(uint32_t op, const char *text)
 {
     memset(a, 0, sizeof a);
@@ -37,6 +37,10 @@ int main(int argc, char **argv)
     assert(mkdtemp(dir));
     setenv("QRX_VAULT_DIR", dir, 1);
     assert(call(QRX_VAULT_STATUS, NULL) == 0 && qrx_vault_admin_or_unset());
+    assert(a[13] > 0);                         /* MB free where the homes go */
+    /* a home larger than the free space is refused before anything is written */
+    assert(call(QRX_VAULT_CREATE, "big\nbigpass\nadmin\n1000000") == UINT32_MAX && a[9] == QRX_VAULT_ESPACE);
+    assert(call(QRX_VAULT_STATUS, NULL) == 0);
     /* the first user is the admin, whatever the request says */
     assert(call(QRX_VAULT_CREATE, "alice\nsecret-1\nuser\n16") == 0);
     assert(!qrx_vault_admin_or_unset());

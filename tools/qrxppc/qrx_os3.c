@@ -1386,6 +1386,7 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
 
 extern qrx_mos_libdef_t qrx_os3_blib_defs[];
 extern const unsigned qrx_os3_nblibs;
+int qrx_os3_minigl_available(void);
 
 void qrx_os3_prepare(void)
 {
@@ -1394,6 +1395,13 @@ void qrx_os3_prepare(void)
     qrx_mos_nextra = 0;
     for (k = 0; k < qrx_os3_nblibs && k < 32; k++)
         qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_blib_defs[k];
+#ifdef __AROS__
+    /* minigl.library on the board's GL door (qrx_os3_minigl.c) */
+    if (qrx_os3_minigl_available() && qrx_mos_nextra < 32) {
+        extern const qrx_mos_libdef_t qrx_os3_minigl_lib;
+        qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_minigl_lib;
+    }
+#endif
 }
 
 

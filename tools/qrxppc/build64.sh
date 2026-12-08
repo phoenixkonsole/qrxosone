@@ -101,7 +101,7 @@ fi
 # 68k code on the host when the engine has it.
 EC64="$BASE/../../upstream/armithlon/2.6/engine"
 EXTRA_CFLAGS="-mhard-float -I$EC64/include -I$EC64/full68k -D_setjmp=setjmp -D_longjmp=longjmp" \
-    EXTRA_LIBS="-l:libz.static.a -lpthread" build QRXOS3 qrx_os3.c qrx_os3_math.c qrx_os3_audio.c qrx_os3_ocs.c qrx_os3_libs68.c qrx_os3_bridge.c qrx_os4_boopsi.c \
+    EXTRA_LIBS="-l:libz.static.a -lpthread" build QRXOS3 qrx_os3.c qrx_os3_math.c qrx_os3_audio.c qrx_os3_ocs.c qrx_os3_libs68.c qrx_os3_bridge.c qrx_os3_minigl.c ../qrxgl68k/guest/qgl.c ../qrxgl68k/guest/qgl_gen.c ../qrxgl68k/guest/qgl_glu.c qrx_os4_boopsi.c \
     qrx_os4_reaction.c qrx_os4_gfx.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_ilbm.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c "$EC64/full68k/qrx68100ec64.c" qrx-os3.c
 
 # 68k classic runtime (Musashi). The opcode table must already have been

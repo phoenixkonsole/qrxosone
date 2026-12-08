@@ -21,7 +21,7 @@ index 3f8aac3..ef4f03e 100644
  if( NOT EXISTS "${CMAKE_SOURCE_DIR}/syn68k/CMakeLists.txt" )
      message( FATAL_ERROR
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 490d7a6..abf5898 100644
+index 490d7a6..42b3c97 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -141,6 +141,7 @@ add_subdirectory(config/front-ends/sdl2)
@@ -58,6 +58,15 @@ index 490d7a6..abf5898 100644
  add_custom_command(OUTPUT seedtables.ctable COMMAND mkseedtables > seedtables.ctable)
  add_custom_command(OUTPUT ultable.ctable COMMAND mkultable > ultable.ctable)
  add_custom_command(OUTPUT sspairtable.ctable COMMAND mksspairtable > sspairtable.ctable)
+@@ -382,7 +385,7 @@ set(sound_sources
+     sound/soundfake.h
+     
+     sound/sounddriver.cpp sound/sound.cpp sound/soundIMVI.cpp sound/soundfake.cpp
+-    sound/snth5.cpp
++    sound/snth5.cpp sound/qrx_sound.cpp
+ 
+     SpeechManager.cpp)
+ if(HOST_OS STREQUAL macosx)
 @@ -462,7 +465,10 @@ set(vdriver_sources
      )
  source_group(VDriver FILES ${vdriver_sources})
@@ -138,6 +147,29 @@ index a6b93c9..29f24ca 100644
  #define BIGENDIAN
  #elif defined(i386) \
       || defined(__x86_64) || defined(__x86_64__) \
+diff --git a/src/base/debugger.cpp b/src/base/debugger.cpp
+index d45e748..3bb797f 100644
+--- a/src/base/debugger.cpp
++++ b/src/base/debugger.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "debugger.h"
+ #include <base/cpu.h>
+ #include <base/mactype.h>
+@@ -26,7 +27,12 @@ Debugger::Debugger()
+         return instance->getNextBreakpoint(addr, 1); 
+     };
+ 
+-    traps::entrypoints["Debugger"]->breakpoint = true;
++    /* A Mac without MacsBug goes on after Debugger(); QRX OS One has no console for the monitor,
++       so there (and with EXECUTOR_IGNORE_DEBUGGER set) the call is not a breakpoint. */
++#if !defined(__AROS__)
++    if(!std::getenv("EXECUTOR_IGNORE_DEBUGGER"))
++        traps::entrypoints["Debugger"]->breakpoint = true;
++#endif
+ }
+ 
+ Debugger::~Debugger()
 diff --git a/src/base/traps.cpp b/src/base/traps.cpp
 index 2c89281..d4319e6 100644
 --- a/src/base/traps.cpp
@@ -476,6 +508,24 @@ index 7af1ac5..15f0344 100644
  #if defined(USE_TERMIOS)
      tcsetattr((*h)->fd, TCSADRAIN, &(*h)->state);
  #else
+diff --git a/src/sound/sounddriver.cpp b/src/sound/sounddriver.cpp
+index 6272fca..c3e2a4e 100644
+--- a/src/sound/sounddriver.cpp
++++ b/src/sound/sounddriver.cpp
+@@ -16,10 +16,12 @@ SoundDriver::~SoundDriver()
+ {
+ }
+ 
++SoundDriver *qrx_new_sound_driver();   /* qrx_sound.cpp: SoundFake's pacing plus AHI / WAV output */
++
+ void sound_init(void)
+ {
+     if (!sound_driver)
+-        sound_driver = new SoundFake();
++        sound_driver = qrx_new_sound_driver();
+ 
+     sound_driver->sound_init();
+ }
 diff --git a/src/time/syncint.cpp b/src/time/syncint.cpp
 index 9976701..ebce466 100644
 --- a/src/time/syncint.cpp

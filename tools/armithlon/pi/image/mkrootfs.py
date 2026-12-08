@@ -138,9 +138,18 @@ def main():
     (OUT / 'qrx/ares').mkdir(parents=True, exist_ok=True)
     shutil.copy2(HERE.parents[2] / 'aresav/host/ares-signatures', OUT / 'qrx/ares/signatures')
     for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'usr/share/udhcpc/default.script', 'qrx/netctl', 'qrx/appstore/store', 'qrx/aura/models', 'qrx/ares/signatures', 'usr/sbin/qrx-grow',
-              'usr/sbin/qrx-bootmenu', 'usr/sbin/qrx-dev', 'usr/sbin/qrx-mode', 'usr/sbin/qrx-start'):
+              'usr/sbin/qrx-bootmenu', 'usr/sbin/qrx-dev', 'usr/sbin/qrx-mode', 'usr/sbin/qrx-start', 'usr/sbin/qrx-log',
+              'usr/sbin/qrx-update', 'usr/sbin/qrx-sshd', 'usr/sbin/qrx-restart'):
         p = OUT / f
         if p.exists(): p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    # qrx-console: the text console back after the engine (static, no libraries)
+    subprocess.run(['gcc' if NATIVE else 'aarch64-linux-gnu-gcc', '-static', '-Os', '-o', str(OUT / 'usr/sbin/qrx-console'),
+                    str(HERE.parent / 'console/qrx-console.c')], check=True)
+    # qrx-remote (remote control, static) and qrx-verify (update signatures, the system's libcrypto)
+    subprocess.run(['gcc' if NATIVE else 'aarch64-linux-gnu-gcc', '-static', '-O2', '-o', str(OUT / 'usr/sbin/qrx-remote'),
+                    str(HERE.parent / 'remote/qrx-remote.c')], check=True)
+    subprocess.run(['gcc' if NATIVE else 'aarch64-linux-gnu-gcc', '-O2', '-o', str(OUT / 'usr/sbin/qrx-verify'),
+                    str(HERE.parent / 'update/qrx-verify.c'), '-lcrypto'], check=True)
     for d in ('dev', 'proc', 'sys', 'run', 'tmp', 'var/lib/bluetooth', 'data', 'root', 'mnt', 'boot'):
         (OUT / d).mkdir(parents=True, exist_ok=True)
     (OUT / 'var/run').exists() or os.symlink('/run', OUT / 'var/run')

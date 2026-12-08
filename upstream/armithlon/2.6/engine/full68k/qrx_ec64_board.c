@@ -155,12 +155,13 @@ static void host_call(qec64_board *b, qec64_cpu *c, uint64_t addr)
         }
         return;
     }
-    uint32_t a[13];
+    uint32_t a[14];
     for (unsigned i = 0; i < 13; i++) a[i] = be32(q + 16 + i * 4);
+    a[13] = 0;
     if (be32(q) == QRX_VAULT_SERVICE) {          /* users and their encrypted homes; checks its own buffers */
         uint64_t lim = b->ram_size < UINT64_C(0x100000000) ? b->ram_size : UINT64_C(0x100000000);
         qrx_vault_call(be32(q + 12), a, b->ram, lim);
-        for (unsigned i = 8; i < 13; i++) put_be32(q + 16 + i * 4, a[i]);
+        for (unsigned i = 8; i < 14; i++) put_be32(q + 16 + i * 4, a[i]);
         return;
     }
     if (be32(q) != QEC64_HOST_NET) return;

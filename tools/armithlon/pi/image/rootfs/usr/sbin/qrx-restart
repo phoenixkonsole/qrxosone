@@ -1,0 +1,8 @@
+#!/bin/sh
+# qrx-restart: QRX OS One starts again (a new version after qrx-update install, or a hung desktop);
+# Linux keeps running. Not counted as a failed start. Used by qrx-pi from the Mac.
+echo 1 > /run/qrx-restart
+killall armithlon armithlon64 2>/dev/null
+n=0; while [ $n -lt 25 ] && pidof armithlon armithlon64 >/dev/null; do sleep 0.2; n=$((n + 1)); done
+killall -9 armithlon armithlon64 2>/dev/null
+exit 0
