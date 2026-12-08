@@ -404,6 +404,42 @@ logs the registers whenever the program passes there, and goes on; `QRX_REACTION
 the program's next 300 library calls after a gadget-up, the bridged BOOPSI ones with their tags.
 Note: `--tracelib` matches the full library name (`bsdsocket.library`, not `bsdsocket`).
 
+## File system handlers as AROS devices: `--mount` (2026-12-08)
+
+A 68k DOS handler (AmiNFSv3's `L:nfs-handler`, NFSv3 over TCP) runs as a real AROS device:
+
+    Run >NIL: QRXOS3 --mount NFS0: DEVS:DOSDrivers/NFS0
+    List NFS0:          ; or the volume, by its name: List Linux:
+    QRXOS3 NFSDismount NFS0:
+
+![AmiNFSv3: Info and List of NFS0: in the QRX Terminal of QRXDesktop](aminet/aminfsv3-nfs-qrxos3-qrxdesktop.png)
+
+- **Mount** (`qrx-os3.c`, `qrx_os3_handler.c`): QRXOS3 reads the DOSDriver (`Handler`, `Startup`, its
+  comments skipped), loads the handler like a program and starts it the way AmigaOS' Mount does:
+  the startup packet (`dp_Arg1` the device name, `dp_Arg2` dn_Startup, `dp_Arg3` the DeviceNode)
+  waits on its `pr_MsgPort`, and `dn_Startup` is the Startup string as a BSTR, quotes and all.
+  On the AROS side QRXOS3 adds a `DLT_DEVICE` whose `dol_Task` is a native port of its own.
+- **Packets**: AROS' DOS sends its 64-bit packets there. The idle loop (`os3_idle`) takes them and
+  hands them to the handler one at a time as a 32-bit StandardPacket in the guest memory; its
+  `ReplyPkt` to the bridge's guest port comes back to QRXOS3, which fills in the native packet and
+  replies it. Locks get a native FileLock (`fl_Key` the guest BPTR, `fl_Task` the device port,
+  `fl_Volume` the native volume); a native FileHandle's `fh_Arg1` is the guest FileHandle; the
+  FileInfoBlock (BSTR names, 64-bit sizes on AROS) and InfoData are copied field by field. On
+  m68k64 AROS has `AROS_FAST_BSTR`: the names in the packets are C strings, the guest gets BSTRs.
+  Actions the bridge does not carry (ExAll, notification, links) are answered
+  `ERROR_ACTION_NOT_KNOWN`; AROS then does ExAll with ExNext itself.
+- **Volume**: the handler's `MakeDosEntry`/`AddDosEntry` of its `DLT_VOLUME` adds a native volume of
+  the same name; `RemDosEntry` removes it. ACTION_DIE (NFSDismount, or CTRL-C to the QRXOS3
+  process) ends the handler, and the device goes with it.
+- **The other direction**: a 68k program's `FindDosEntry` finds AROS' devices and volumes, and
+  `DoPkt` to their `dol_Task` sends packets with number arguments (DIE, FLUSH, IS_FILESYSTEM,
+  INHIBIT, MORE_CACHE) to the native port. That is how `NFSDismount` reaches the handler.
+- **Test server**: `tools/qrxppc/os3-tests/nfs/nfsd.py` is a small NFSv3 server (portmap, mountd,
+  nfsd over TCP) that passes AmiNFSv3's own `nfswire.py selftest`. The guest reaches it as
+  `127.0.0.1:/export`.
+- `QRX_OS3_MOUNTLOG=1` logs every packet and name; `QRX_MOS_KPRINTF=1` shows the handler's
+  RawPutChar output.
+
 ## Build and run
 
 ```sh

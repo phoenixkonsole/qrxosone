@@ -673,6 +673,8 @@ static void put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg)
 
 static uint32_t f_putmsg(qrx_mos_t *m)
 {
+    if (m->hb_put && m->hb_put(m, QRX_A(0), QRX_A(1)))
+        return 0;
     /* a stand-in for a port of another QRXOS3/QRXMorphOS process: the bridge carries it */
     if (qrx_mos_dos_packet(m, QRX_A(0), QRX_A(1)))
         return 0;

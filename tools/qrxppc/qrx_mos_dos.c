@@ -1010,6 +1010,92 @@ int qrx_mos_dos_packet(qrx_mos_t *m, uint32_t port, uint32_t msg)
     return 1;
 }
 
+/* ------------------------------------------------------- DOS lists and packets of a handler */
+
+/* A file system handler (AmiNFSv3's nfs-handler under QRXOS3 --mount) makes its volume's
+ * DosList and replies its packets itself. DosList: dol_Next 0, dol_Type 4, dol_Task 8, dol_Lock 12,
+ * dol_misc 16 (a volume's VolumeDate 16, LockList 28, DiskType 32), dol_Name 40 (BSTR).
+ * The entries live in the guest only; the bridge (m->hb_dosentry) shows a volume to AROS. */
+static uint32_t d_makedosentry(qrx_mos_t *m)
+{
+    char name[256];
+    uint32_t dl, bs;
+    size_t n;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    n = strlen(name);
+    dl = qrx_mos_alloc(m, 44, MEMF_CLEAR);
+    bs = qrx_mos_alloc_aligned(m, (uint32_t)n + 2u, MEMF_CLEAR, 4);
+    if (!dl || !bs) {
+        if (dl)
+            qrx_mos_dealloc(m, dl);
+        return set_err(m, ERROR_NO_FREE_STORE), 0;
+    }
+    qrx_mos_wr8(m, bs, (uint8_t)n);
+    qrx_mos_put(m, bs + 1, name, (uint32_t)n);
+    WR32(dl + 4, QRX_D(2));
+    WR32(dl + 40, bs >> 2);
+    return dl;
+}
+
+static uint32_t d_freedosentry(qrx_mos_t *m)
+{
+    uint32_t dl = QRX_D(1);
+    if (dl) {
+        if (RD32(dl + 40))
+            qrx_mos_dealloc(m, RD32(dl + 40) << 2);
+        qrx_mos_dealloc(m, dl);
+    }
+    return 0;
+}
+
+static uint32_t d_adddosentry(qrx_mos_t *m)
+{
+    if (m->hb_dosentry && QRX_D(1))
+        m->hb_dosentry(m, QRX_D(1), 1);
+    return DOSTRUE;
+}
+
+static uint32_t d_remdosentry(qrx_mos_t *m)
+{
+    if (m->hb_dosentry && QRX_D(1))
+        m->hb_dosentry(m, QRX_D(1), 0);
+    return DOSTRUE;
+}
+
+static uint32_t d_lockdoslist(qrx_mos_t *m)
+{
+    /* the start of the list (FindDosEntry/NextDosEntry walk from it): an empty one */
+    static uint32_t head;
+    if (!head)
+        head = qrx_mos_perm(m, 44, 4);
+    return head;
+}
+
+static uint32_t d_unlockdoslist(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+/* ReplyPkt(packet, res1, res2): the results, dp_Port the handler's port, to the reply port */
+static uint32_t d_replypkt(qrx_mos_t *m)
+{
+    uint32_t dp = QRX_D(1), port, msg;
+    if (!qrx_mos_valid(m, dp, 48))
+        return 0;
+    WR32(dp + 12, QRX_D(2));
+    WR32(dp + 16, QRX_D(3));
+    port = RD32(dp + 4);
+    msg = RD32(dp);
+    WR32(dp + 4, m->process + 92);
+    if (!port || !msg)
+        return 0;
+    if (m->hb_put && m->hb_put(m, port, msg))
+        return 0;
+    qrx_mos_put_msg(m, port, msg);
+    return 0;
+}
+
 static uint32_t d_deletefile(qrx_mos_t *m)
 {
     char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2];
@@ -2917,6 +3003,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -180, "SetComment", d_setstub, 0 },
     { -186, "SetProtection", d_setprotection, 0 },
     { -192, "DateStamp", d_datestamp, 0 },
+    { -258, "ReplyPkt", d_replypkt, 0 },
     { -198, "Delay", d_delay, 0 },
     { -204, "WaitForChar", d_waitforchar, 0 },
     { -210, "ParentDir", d_parentdir, 0 },
@@ -2960,6 +3047,12 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -600, "GetProgramDir", d_getprogramdir, 0 },
     { -606, "SystemTagList", d_systemtaglist, 0 },
     { -612, "AssignLock", d_assignlock, 0 },
+    { -654, "LockDosList", d_lockdoslist, 0 },
+    { -660, "UnLockDosList", d_unlockdoslist, 0 },
+    { -672, "RemDosEntry", d_remdosentry, 0 },
+    { -678, "AddDosEntry", d_adddosentry, 0 },
+    { -696, "MakeDosEntry", d_makedosentry, 0 },
+    { -702, "FreeDosEntry", d_freedosentry, 0 },
     { -738, "CompareDates", d_comparedates, 0 },
     { -744, "DateToStr", d_datetostr, 0 },
     { -774, "AddSegment", d_nosegment, 0 },

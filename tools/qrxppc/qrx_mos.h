@@ -279,6 +279,10 @@ typedef struct qrx_mos {
     int main_ended;
     uint32_t heartbeat_ms;   /* --heartbeat: progress and task dump this often (0: off) */
     int (*idle_pump)(struct qrx_mos *m);   /* a front end's input (QRXOS4 headless): >0 posted something */
+    /* QRXOS3's DOS handler bridge (qrx_os3_handler.c): a guest DosList the program adds or removes
+     * (AddDosEntry/RemDosEntry), and a message put to a port (PutMsg/ReplyPkt): 1 when it took it */
+    void (*hb_dosentry)(struct qrx_mos *m, uint32_t dl, int add);
+    int (*hb_put)(struct qrx_mos *m, uint32_t port, uint32_t msg);
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
     uint32_t fast_nl_pc;     /* QRXOS4: newlib.library's call window for the door's host (qrx_mos_fast.h) */
