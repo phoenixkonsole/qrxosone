@@ -224,6 +224,11 @@ Verschlüsselte Homes:
 - Jetzt wird OpenSSL 3.5.9 statisch für AArch64 gebaut (`tools/armithlon/pi/build-openssl.sh PREFIX`) und gelinkt
   (`cmake -DQRX_OPENSSL_ROOT=PREFIX`).
 - `qrx_vault_tests` für AArch64 läuft unter qemu durch: Admin, Benutzer, XTS-Images, Argon2id, ML-KEM-Wiederherstellung.
+- Ende-zu-Ende unter qemu mit dem fertigen Image-Inhalt, gesteuert über `qrx-remote`:
+  - Erster Start: QRX OS One 64 fragt nach dem Admin-Konto. Ich habe eins angelegt; es entstand ein 1-GB-Home,
+    verschlüsselt in `/data/user/vault`. Danach kamen Anmeldung und Desktop.
+  - Im selben Lauf ein Update als Probelauf gestartet: Desktop-Marke nach 24 s, danach galt die Version als aktuell.
+  - Benutzerdaten-Einhängung (bind mounts) und die automatische Wahl der Klinke (ohne EDID) waren korrekt.
 
 ## Ältere Images
 
