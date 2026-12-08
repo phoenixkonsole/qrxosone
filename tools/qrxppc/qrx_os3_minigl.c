@@ -470,6 +470,12 @@ static uint32_t make_context(qrx_mos_t *m, uint32_t gwin, int w, int h)
     G.w = w;
     G.h = h;
     inner_size(m, &G.w, &G.h);
+    if (debug()) {
+        struct Window *hw = (struct Window *)qrx_mos_gui_host_window(m, gwin);
+        if (hw)
+            qrx_mos_log(m, "minigl: window %dx%d, borders %d/%d/%d/%d", hw->Width, hw->Height, hw->BorderLeft,
+                        hw->BorderRight, hw->BorderTop, hw->BorderBottom);
+    }
     G.host = qgl_create_context(0);
     if (!G.host || !qgl_make_current(G.host, G.w, G.h)) {
         qrx_mos_log(m, "minigl: the GL door gave no context");
@@ -489,6 +495,8 @@ static uint32_t make_context(qrx_mos_t *m, uint32_t gwin, int w, int h)
 /* MGLCreateContext(offx, offy, w, h) */
 static uint32_t H_MGLCreateContext(qrx_mos_t *m, uint32_t sp)
 {
+    if (debug())
+        qrx_mos_log(m, "minigl: MGLCreateContext(%d, %d, %d, %d)", (int)AI(4), (int)AI(8), (int)AI(12), (int)AI(16));
     return make_context(m, 0, (int)AI(12), (int)AI(16));
 }
 
@@ -615,7 +623,9 @@ static uint32_t mg_slot(qrx_mos_t *m, unsigned slot)
 {
     if (m->trace > 1 || debug() > 1)
         qrx_mos_log(m, "minigl: %s", mg_names[slot]);
-    return mg_call(m, slot, QRX_A(7));
+    /* (QRXOS3 has popped the return address already: the arguments start at A7; sp is where
+     * the return address was, as the offsets of the slot table count) */
+    return mg_call(m, slot, QRX_A(7) - 4u);
 }
 
 /* GetDispatch: the table, its function pointers this library's vectors */
