@@ -675,3 +675,7 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   `C:QRXMorphOS`, ein AmigaOS-3-Programm (HUNK) über `C:QRXOS3`, alles andere über die Shell des
   Systems; Ein- und Ausgabe sind NIL:, `SYS_Asynch` wird beachtet, eine laufende `--seconds`-Frist
   geht an das Kind weiter. Auf einem Host gibt es keine Shell (-1). Gilt auch für QRXOS3.
+- `z.library` (2026-12-08): zlib als Bibliothek, Funktionen wie in AROS'
+  `workbench/devs/diskimage/sfd/z_lib.sfd` (ZlibVersion bis InflateSync, 68k-Register), auf der zlib des
+  Systems; jeder z_stream des Programms hat einen Host-z_stream daneben. QRXMorphOS wird dafür mit
+  `-l:libz.static.a` gebunden.

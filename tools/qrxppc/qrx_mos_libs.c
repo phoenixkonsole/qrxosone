@@ -648,6 +648,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_clipboard_lib,
     &qrx_mos_usergroup_lib,
     &qrx_mos_tinygl_lib,
+    &qrx_mos_z_lib,
     &qrx_mos_screennotify_lib,
     &qrx_mos_random_lib,
     &qrx_mos_openurl_lib,

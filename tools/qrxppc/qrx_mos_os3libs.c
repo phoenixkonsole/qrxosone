@@ -1589,3 +1589,267 @@ void qrx_mos_reqtools_init(qrx_mos_t *m)
     for (k = 0; k < 5; k++)
         WR32(base + 42 + 4 * k, qrx_mos_find_lib(m, names[k], 0));
 }
+
+/* ------------------------------------------------------------------ z.library */
+
+/* z.library (zlib in a library, fd as in AROS' workbench/devs/diskimage/sfd/z_lib.sfd) on the
+ * host's zlib. A guest z_stream (next_in 0, avail_in 4, total_in 8, next_out 12, avail_out 16,
+ * total_out 20, msg 24, state 28, zalloc 32, zfree 36, opaque 40, data_type 44, adler 48) has a host
+ * z_stream beside it, found by the guest address; its buffers are guest memory seen directly. */
+#include <zlib.h>
+
+#define ZS_MAX 32
+static struct { qrx_mos_t *m; uint32_t g; z_stream h; } zs[ZS_MAX];
+
+static z_stream *zs_get(qrx_mos_t *m, uint32_t g, int make)
+{
+    int i, f = -1;
+    if (!g || !qrx_mos_valid(m, g, 56))
+        return NULL;
+    for (i = 0; i < ZS_MAX; i++) {
+        if (zs[i].m == m && zs[i].g == g)
+            return &zs[i].h;
+        if (!zs[i].m && f < 0)
+            f = i;
+    }
+    if (!make || f < 0)
+        return NULL;
+    memset(&zs[f], 0, sizeof(zs[f]));
+    zs[f].m = m;
+    zs[f].g = g;
+    return &zs[f].h;
+}
+
+static void zs_drop(qrx_mos_t *m, uint32_t g)
+{
+    int i;
+    for (i = 0; i < ZS_MAX; i++)
+        if (zs[i].m == m && zs[i].g == g)
+            memset(&zs[i], 0, sizeof(zs[i]));
+}
+
+static void zs_in(qrx_mos_t *m, uint32_t g, z_stream *h)
+{
+    uint32_t ni = RD32(g), no = RD32(g + 12);
+    h->next_in = ni ? m->mem + ni : Z_NULL;
+    h->avail_in = RD32(g + 4);
+    h->total_in = RD32(g + 8);
+    h->next_out = no ? m->mem + no : Z_NULL;
+    h->avail_out = RD32(g + 16);
+    h->total_out = RD32(g + 20);
+}
+
+static void zs_out(qrx_mos_t *m, uint32_t g, z_stream *h)
+{
+    static uint32_t msgbuf;
+    if (h->next_in)
+        WR32(g, (uint32_t)(h->next_in - m->mem));
+    WR32(g + 4, h->avail_in);
+    WR32(g + 8, (uint32_t)h->total_in);
+    if (h->next_out)
+        WR32(g + 12, (uint32_t)(h->next_out - m->mem));
+    WR32(g + 16, h->avail_out);
+    WR32(g + 20, (uint32_t)h->total_out);
+    if (h->msg) {
+        if (!msgbuf)
+            msgbuf = qrx_mos_alloc(m, 128, 0);
+        if (msgbuf) {
+            size_t k;
+            for (k = 0; k < 127 && h->msg[k]; k++)
+                WR8(msgbuf + k, h->msg[k]);
+            WR8(msgbuf + k, 0);
+        }
+        WR32(g + 24, msgbuf);
+    } else {
+        WR32(g + 24, 0);
+    }
+    WR32(g + 28, g);    /* state: not NULL while the stream lives */
+    WR32(g + 44, (uint32_t)h->data_type);
+    WR32(g + 48, (uint32_t)h->adler);
+}
+
+/* the call on the host stream with the guest's fields around it */
+#define ZCALL(make, expr)                                    \
+    uint32_t g = QRX_A(0);                                   \
+    z_stream *h = zs_get(m, g, make);                        \
+    int r;                                                   \
+    if (!h)                                                  \
+        return (uint32_t)Z_STREAM_ERROR;                     \
+    zs_in(m, g, h);                                          \
+    r = (expr);                                              \
+    zs_out(m, g, h)
+
+static uint32_t z_version(qrx_mos_t *m)
+{
+    static uint32_t v;
+    if (!v)
+        v = qrx_mos_perm_str(m, zlibVersion());
+    return v;
+}
+
+static uint32_t z_deflateinit(qrx_mos_t *m)
+{
+    ZCALL(1, deflateInit(h, (int)QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflate(qrx_mos_t *m)
+{
+    ZCALL(0, deflate(h, (int)QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflateend(qrx_mos_t *m)
+{
+    ZCALL(0, deflateEnd(h));
+    WR32(g + 28, 0);
+    zs_drop(m, g);
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflateinit(qrx_mos_t *m)
+{
+    ZCALL(1, inflateInit(h));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflate(qrx_mos_t *m)
+{
+    ZCALL(0, inflate(h, (int)QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflateend(qrx_mos_t *m)
+{
+    ZCALL(0, inflateEnd(h));
+    WR32(g + 28, 0);
+    zs_drop(m, g);
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflateinit2(qrx_mos_t *m)
+{
+    ZCALL(1, deflateInit2(h, (int)QRX_D(0), (int)QRX_D(1), (int)QRX_D(2), (int)QRX_D(3), (int)QRX_D(4)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflatesetdictionary(qrx_mos_t *m)
+{
+    ZCALL(0, deflateSetDictionary(h, QRX_A(1) ? m->mem + QRX_A(1) : Z_NULL, QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflatecopy(qrx_mos_t *m)
+{
+    uint32_t src = QRX_A(1);
+    z_stream *hs = zs_get(m, src, 0);
+    ZCALL(1, hs ? deflateCopy(h, hs) : Z_STREAM_ERROR);
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflatereset(qrx_mos_t *m)
+{
+    ZCALL(0, deflateReset(h));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflateparams(qrx_mos_t *m)
+{
+    ZCALL(0, deflateParams(h, (int)QRX_D(0), (int)QRX_D(1)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflateinit2(qrx_mos_t *m)
+{
+    ZCALL(1, inflateInit2(h, (int)QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflatesetdictionary(qrx_mos_t *m)
+{
+    ZCALL(0, inflateSetDictionary(h, QRX_A(1) ? m->mem + QRX_A(1) : Z_NULL, QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflatereset(qrx_mos_t *m)
+{
+    ZCALL(0, inflateReset(h));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflatesync(qrx_mos_t *m)
+{
+    ZCALL(0, inflateSync(h));
+    return (uint32_t)r;
+}
+
+/* Compress/Uncompress(dest A0, destLen A1, source A2, sourceLen D0) */
+static uint32_t z_compress(qrx_mos_t *m)
+{
+    uLongf dl;
+    int r;
+    if (!QRX_A(1) || !qrx_mos_valid(m, QRX_A(1), 4))
+        return (uint32_t)Z_STREAM_ERROR;
+    dl = RD32(QRX_A(1));
+    if (!qrx_mos_valid(m, QRX_A(0), (uint32_t)dl) || !qrx_mos_valid(m, QRX_A(2), QRX_D(0)))
+        return (uint32_t)Z_STREAM_ERROR;
+    r = compress(m->mem + QRX_A(0), &dl, m->mem + QRX_A(2), QRX_D(0));
+    WR32(QRX_A(1), (uint32_t)dl);
+    return (uint32_t)r;
+}
+
+static uint32_t z_uncompress(qrx_mos_t *m)
+{
+    uLongf dl;
+    int r;
+    if (!QRX_A(1) || !qrx_mos_valid(m, QRX_A(1), 4))
+        return (uint32_t)Z_STREAM_ERROR;
+    dl = RD32(QRX_A(1));
+    if (!qrx_mos_valid(m, QRX_A(0), (uint32_t)dl) || !qrx_mos_valid(m, QRX_A(2), QRX_D(0)))
+        return (uint32_t)Z_STREAM_ERROR;
+    r = uncompress(m->mem + QRX_A(0), &dl, m->mem + QRX_A(2), QRX_D(0));
+    WR32(QRX_A(1), (uint32_t)dl);
+    return (uint32_t)r;
+}
+
+/* Adler32/CRC32(start D0, buf A0, len D1) */
+static uint32_t z_adler32(qrx_mos_t *m)
+{
+    if (!QRX_A(0) || !qrx_mos_valid(m, QRX_A(0), QRX_D(1)))
+        return (uint32_t)adler32(QRX_D(0), Z_NULL, 0);
+    return (uint32_t)adler32(QRX_D(0), m->mem + QRX_A(0), QRX_D(1));
+}
+
+static uint32_t z_crc32(qrx_mos_t *m)
+{
+    if (!QRX_A(0) || !qrx_mos_valid(m, QRX_A(0), QRX_D(1)))
+        return (uint32_t)crc32(QRX_D(0), Z_NULL, 0);
+    return (uint32_t)crc32(QRX_D(0), m->mem + QRX_A(0), QRX_D(1));
+}
+
+static const qrx_mos_func_t z_funcs[] = {
+    { -30, "ZlibVersion", z_version, 0 },
+    { -36, "DeflateInit", z_deflateinit, 0 },
+    { -42, "Deflate", z_deflate, 0 },
+    { -48, "DeflateEnd", z_deflateend, 0 },
+    { -54, "InflateInit", z_inflateinit, 0 },
+    { -60, "Inflate", z_inflate, 0 },
+    { -66, "InflateEnd", z_inflateend, 0 },
+    { -72, "DeflateInit2", z_deflateinit2, 0 },
+    { -78, "DeflateSetDictionary", z_deflatesetdictionary, 0 },
+    { -84, "DeflateCopy", z_deflatecopy, 0 },
+    { -90, "DeflateReset", z_deflatereset, 0 },
+    { -96, "DeflateParams", z_deflateparams, 0 },
+    { -102, "InflateInit2", z_inflateinit2, 0 },
+    { -108, "InflateSetDictionary", z_inflatesetdictionary, 0 },
+    { -114, "InflateReset", z_inflatereset, 0 },
+    { -120, "Compress", z_compress, 0 },
+    { -126, "Uncompress", z_uncompress, 0 },
+    { -132, "Adler32", z_adler32, 0 },
+    { -138, "CRC32", z_crc32, 0 },
+    { -144, "InflateSync", z_inflatesync, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_z_lib = {
+    "z.library", 53, 1, 64, z_funcs, sizeof(z_funcs) / sizeof(z_funcs[0])
+};
