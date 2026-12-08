@@ -256,8 +256,8 @@ Render-Oberfläche zum `Clear` auf der Host-GPU (Shadows löscht so).
 | Diagnose | `QRX_WAIT_LOG` (Waits mit Handle/Typ), `QRX_EIP_SAMPLE` (EIP je Zeitscheibe), `QRX_THREAD_SLICE_MS`, Namen nicht umgesetzter DirectX-Methoden, Ausnahmen mit `esp`/`[esp]` |
 
 Descent 3 ohne Launcher: in `QRXREG.TXT` `DetailLevelConfigured` = 1 und `PreferredRenderer` = 2
-(OpenGL) als DWORD eintragen und `main.exe -launched` starten. Mit Glide (4) fehlt die Glide-2.43-
-Funktion `ConvertAndDownloadRle`.
+(OpenGL) als DWORD eintragen und `main.exe -launched` starten. Glide (4) geht inzwischen auch
+(siehe „Descent 3 über Glide“).
 
 ### DISPDIB.DLL und VGA Mode X (Monster Truck Madness, Hellbender)
 
