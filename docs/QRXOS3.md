@@ -546,3 +546,11 @@ dann ENV:, T: oder SYS:). Größen in Zehn-Byte-Einheiten wie bei AmigaOS, Speic
 GetCopyNV, GetNVInfo und GetNVList geben je einen Gastblock zurück, den FreeNVData freigibt;
 GetNVList(NULL) liefert jede App (NVEF_APPNAME) mit ihren Titeln. Die Sperre (NVEF_DELETE) steht
 in der Datei `.<Titel>` daneben, DeleteNV verweigert gesperrte Titel.
+
+## commodities: --cx-popup (2026-12-08)
+
+There is no input handler, so commodity hotkeys never fire. `QRXOS3 --cx-popup` stands in for
+Exchange's "Show" and one press of the hotkey: the first broker that is activated gets a
+CXM_COMMAND/CXCMD_APPEAR message, and the first CX_SEND object (port and ID kept by CreateCxObj) a
+CXM_IEVENT with its ID. CxMsgType, CxMsgID and CxMsgData answer these messages. Beam68 opens its
+launcher window this way.

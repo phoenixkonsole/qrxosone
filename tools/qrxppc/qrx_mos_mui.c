@@ -54,14 +54,51 @@ enum { MT_UINT = 0, MT_SINT, MT_STR, MT_OBJ, MT_STRARR, MT_HOOK, MT_PTR, MT_MIXE
 #define LT_M_Rename 0x8002000Cu
 #define LT_M_Open 0x8002001Eu
 #define LT_M_Close 0x8002001Fu
+/* NListtree.mcc (AmiScord's channel tree): its nodes have the 32-bit layout of Listtree's
+ * (MinNode, tn_Name 8, tn_Flags 12, tn_User 14), so they get the same mirrors */
+#define NLT_A_Active 0xfec81201u
+#define NLT_A_ActiveList 0xfec81202u
+#define NLT_A_CloseHook 0xfec81203u
+#define NLT_A_ConstructHook 0xfec81204u
+#define NLT_A_DestructHook 0xfec81205u
+#define NLT_A_DisplayHook 0xfec81206u
+#define NLT_A_Format 0xfec8120bu
+#define NLT_A_OpenHook 0xfec8120cu
+#define NLT_A_CompareHook 0xfec8120eu
+#define NLT_A_FindNameHook 0xfec81212u
+#define NLT_A_MultiTestHook 0xfec81214u
+#define NLT_A_CopyToClipHook 0xfec81217u
+#define NLT_A_DropTarget 0xfec81219u
+#define NLT_A_FindUserDataHook 0xfec8121bu
+#define NLT_M_Open 0xfec81101u
+#define NLT_M_Close 0xfec81102u
+#define NLT_M_Insert 0xfec81103u
+#define NLT_M_Remove 0xfec81104u
+#define NLT_M_Exchange 0xfec81105u
+#define NLT_M_Move 0xfec81106u
+#define NLT_M_Rename 0xfec81107u
+#define NLT_M_FindName 0xfec81108u
+#define NLT_M_GetEntry 0xfec81109u
+#define NLT_M_GetNr 0xfec8110au
+#define NLT_M_Sort 0xfec8110bu
+#define NLT_M_Redraw 0xfec8110du
+#define NLT_M_NextSelected 0xfec81110u
+#define NLT_M_Select 0xfec81112u
+#define NLT_M_Active 0xfec81115u
+#define NLT_M_PrevSelected 0xfec81118u
+#define NLT_M_FindUserData 0xfec8111au
+#define NLT_M_Clear 0xfec8111bu
 
 static int __attribute__((unused)) attr_kind(uint32_t id)
 {
     int lo = 0, hi = (int)(sizeof(qrx_mos_mui_attrs) / sizeof(qrx_mos_mui_attrs[0])) - 1;
     switch (id) {
     case LT_A_ConstructHook: case LT_A_DestructHook: case LT_A_DisplayHook: case LT_A_SortHook:
+    case NLT_A_CloseHook: case NLT_A_ConstructHook: case NLT_A_DestructHook: case NLT_A_DisplayHook:
+    case NLT_A_OpenHook: case NLT_A_CompareHook: case NLT_A_FindNameHook: case NLT_A_MultiTestHook:
+    case NLT_A_CopyToClipHook: case NLT_A_FindUserDataHook:
         return MT_HOOK;
-    case LT_A_Format:
+    case LT_A_Format: case NLT_A_Format:
         return MT_STR;
     }
     while (lo <= hi) {
@@ -291,7 +328,9 @@ static gcls_t *cls_of_super_proxy(qrx_mos_t *m, uint32_t gcl)
 static uint32_t proxy(qrx_mos_t *m, Object *h)
 {
     mui_t *s = state(m);
-    uint32_t i, free_i = MAX_MOBJ, b, size = 32, gcl;
+    /* MinNode and class (12), then MUI_NotifyData and MUI_AreaData (68), which
+     * sync_area mirrors for every object the guest calls (_app(obj), _mleft(obj)...) */
+    uint32_t i, free_i = MAX_MOBJ, b, size = 12 + 68, gcl;
     gcls_t *c;
     if (!s || !h)
         return 0;
@@ -307,13 +346,17 @@ static uint32_t proxy(qrx_mos_t *m, Object *h)
     if ((c = cls_of_host(m, OCLASS(h))) != NULL) {
         /* an object of a custom class: room for the notify and area data
          * the guest reads (_mleft(obj)...) and for its instance data */
-        size = 12 + c->inst_offset + c->inst_size;
+        if (12 + c->inst_offset + c->inst_size > size)
+            size = 12 + c->inst_offset + c->inst_size;
         gcl = c->guest_cls;
     }
     b = qrx_mos_alloc(m, size, MEMF_CLEAR);   /* MinNode, class, then the object */
     if (!b)
         return 0;
     WR32(b + 8, gcl);
+    if (s->gi)   /* mnd_GlobalInfo: one per application, so _app(obj) works before the
+                  * object was called after its MUIM_ConnectParent (added at run time) */
+        WR32(b + 12, s->gi);
     s->obj[free_i].guest = b + 12;
     s->obj[free_i].host = h;
     return b + 12;
@@ -334,6 +377,24 @@ static void forget(qrx_mos_t *m, Object *h)
     }
 }
 
+/* the guest's struct MUI_GlobalInfo (mgi_ApplicationObject at +4), made with the first
+ * application and set as mnd_GlobalInfo in every object mirror that has none yet */
+static void gi_fill(qrx_mos_t *m, Object *app)
+{
+    mui_t *s = (mui_t *)m->mui;
+    uint32_t i;
+    if (!s)
+        return;
+    if (!s->gi) {
+        if (!(s->gi = qrx_mos_alloc(m, 32, MEMF_CLEAR)))
+            return;
+        WR32(s->gi + 4, proxy(m, app));
+    }
+    for (i = 0; i < MAX_MOBJ; i++)
+        if (s->obj[i].host && !RD32(s->obj[i].guest))
+            WR32(s->obj[i].guest, s->gi);
+}
+
 /* an application object: the guest signal bit its Wait() gets for the Zune signals */
 static mapp_t *register_app(qrx_mos_t *m, Object *o)
 {
@@ -343,6 +404,7 @@ static mapp_t *register_app(qrx_mos_t *m, Object *o)
         if (!s->app[i].app) {
             s->app[i].app = o;
             s->app[i].guest_bit = 0;
+            gi_fill(m, o);
             for (k = 31; k >= 16; k--) {
                 if (!(m->sig_alloc & (1u << k))) {
                     m->sig_alloc |= 1u << k;
@@ -480,7 +542,119 @@ static IPTR lt_to_host(qrx_mos_t *m, uint32_t g)
 
 static int lt_returns_node(uint32_t id)
 {
-    return id == LT_M_FindName || id == LT_M_GetEntry || id == LT_M_Insert || id == LT_M_Rename;
+    return id == LT_M_FindName || id == LT_M_GetEntry || id == LT_M_Insert || id == LT_M_Rename ||
+           id == NLT_M_FindName || id == NLT_M_GetEntry || id == NLT_M_Insert || id == NLT_M_Rename ||
+           id == NLT_M_FindUserData;
+}
+
+uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle);
+
+/* a host value that is a tree node the guest has a mirror of */
+static int lt_known(qrx_mos_t *m, IPTR v)
+{
+    mui_t *s = (mui_t *)m->mui;
+    int i;
+    for (i = 0; s && v && i < s->nltn; i++)
+        if ((IPTR)s->ltn[i].host == v)
+            return 1;
+    return 0;
+}
+
+/* the guest's copy of a host string array (a display hook's columns), n entries from index -1 */
+static uint32_t nlt_arr_in(qrx_mos_t *m, STRPTR *ha, uint32_t *before, int n)
+{
+    uint32_t ga = qrx_mos_alloc(m, (uint32_t)(n + 1) * 4u, MEMF_CLEAR);
+    int i;
+    if (!ga || !ha)
+        return ga;
+    for (i = -1; i < n; i++) {
+        before[i + 1] = hook_arg(m, (IPTR)ha[i]);
+        WR32(ga + 4u * (uint32_t)(i + 1), before[i + 1]);
+    }
+    return ga;
+}
+
+static void nlt_arr_out(qrx_mos_t *m, STRPTR *ha, uint32_t ga, const uint32_t *before, int n)
+{
+    int i;
+    if (!ga)
+        return;
+    for (i = -1; ha && i < n; i++) {
+        uint32_t v = RD32(ga + 4u * (uint32_t)(i + 1));
+        if (v != before[i + 1])
+            ha[i] = (STRPTR)(v ? (IPTR)G(v) : 0);
+    }
+    qrx_mos_dealloc(m, ga);
+}
+
+/* NListtree's hooks: (hook A0, object A2, A1 a message { HookID, arguments... }) */
+static IPTR nlt_hook(struct ghook *gh, IPTR a2, IPTR a1)
+{
+    enum { N = 32 };
+    qrx_mos_t *m = gh->m;
+    IPTR *a = (IPTR *)a1, hr;
+    uint32_t gm = qrx_mos_alloc(m, 8 * 4, MEMF_CLEAR), r, before[N + 1], before2[N + 1], ga = 0, gp = 0;
+    int k;
+    if (!gm || !a)
+        return 0;
+    WR32(gm, (uint32_t)a[0]);
+    switch (gh->attr) {
+    case NLT_A_ConstructHook:
+    case NLT_A_DestructHook:        /* Name, UserData, MemPool, Flags */
+        if (!gh->pool)
+            gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
+        WR32(gm + 4, hook_arg(m, a[1]));
+        WR32(gm + 8, hook_arg(m, a[2]));
+        WR32(gm + 12, gh->pool);
+        WR32(gm + 16, (uint32_t)a[4]);
+        break;
+    case NLT_A_DisplayHook:         /* TreeNode, EntryPos, Array, Preparse */
+        WR32(gm + 4, lt_to_guest(m, a[1]));
+        WR32(gm + 8, (uint32_t)a[2]);
+        ga = nlt_arr_in(m, (STRPTR *)a[3], before, N);
+        gp = nlt_arr_in(m, (STRPTR *)a[4], before2, N);
+        WR32(gm + 12, ga ? ga + 4u : 0);
+        WR32(gm + 16, gp ? gp + 4u : 0);
+        break;
+    case NLT_A_CompareHook:         /* TreeNode1, TreeNode2, SortType */
+        WR32(gm + 4, lt_to_guest(m, a[1]));
+        WR32(gm + 8, lt_to_guest(m, a[2]));
+        WR32(gm + 12, (uint32_t)a[3]);
+        break;
+    case NLT_A_OpenHook:
+    case NLT_A_CloseHook:           /* TreeNode */
+    case NLT_A_MultiTestHook:       /* TreeNode, SelType, SelFlags, CurrType */
+    case NLT_A_CopyToClipHook:      /* TreeNode, Pos, Unit */
+        WR32(gm + 4, lt_to_guest(m, a[1]));
+        for (k = 2; k < 5; k++)
+            WR32(gm + 4u * (uint32_t)k, (uint32_t)a[k]);
+        break;
+    default:                        /* FindName: Name, NodeName, UserData, Flags;
+                                     * FindUserData: User, UserData, NodeName, Flags */
+        for (k = 1; k < 4; k++)
+            WR32(gm + 4u * (uint32_t)k, hook_arg(m, a[k]));
+        WR32(gm + 16, (uint32_t)a[4]);
+        break;
+    }
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: NListtree hook 0x%08x (attr %08x, entry %08x) id %08x", gh->guest, gh->attr,
+                    RD32(gh->guest + 8), (uint32_t)a[0]);
+    r = qrx_mos_call_hook(m, gh->guest, proxy(m, (Object *)a2), gm);
+    if (gh->attr == NLT_A_DisplayHook) {
+        nlt_arr_out(m, (STRPTR *)a[3], ga, before, N);
+        nlt_arr_out(m, (STRPTR *)a[4], gp, before2, N);
+    }
+    qrx_mos_dealloc(m, gm);
+    switch (gh->attr) {
+    case NLT_A_ConstructHook:       /* the new user data: as Insert passes guest pointers */
+    case NLT_A_CopyToClipHook:
+        hr = (r >= 0x1000u && r < m->mem_size) ? (IPTR)G(r) : (IPTR)(SIPTR)(int32_t)r;
+        break;
+    default:
+        hr = (IPTR)(SIPTR)(int32_t)r;
+        break;
+    }
+    return hr;
 }
 
 uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle);
@@ -574,6 +748,10 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
                         hook_arg(m, a1), r);
         return gh->attr == LT_A_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
     }
+    case NLT_A_CloseHook: case NLT_A_ConstructHook: case NLT_A_DestructHook: case NLT_A_DisplayHook:
+    case NLT_A_OpenHook: case NLT_A_CompareHook: case NLT_A_FindNameHook: case NLT_A_MultiTestHook:
+    case NLT_A_CopyToClipHook: case NLT_A_FindUserDataHook:
+        return nlt_hook(gh, a2, a1);
     case QRX_MUIA_List_CompareHook:
         /* (entry 2 A2, entry 1 A1) -> LONG */
         return (IPTR)(SIPTR)(int32_t)qrx_mos_call_hook(m, gh->guest, hook_arg(m, a2), hook_arg(m, a1));
@@ -607,6 +785,8 @@ AROS_UFH3(IPTR, ghook_entry,
                     p = s->obj[k].guest;
                     break;
                 }
+            if (!p && lt_known(m, a[i]))
+                p = lt_to_guest(m, a[i]);
             WR32(gmsg + (uint32_t)i * 4u, p ? p : (uint32_t)a[i]);
         }
     } else if (!gh->callhook) {
@@ -680,7 +860,7 @@ static IPTR num(uint32_t v)
 static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 {
     Object *o;
-    if (attr == LT_A_Active)
+    if (attr == LT_A_Active || attr == NLT_A_Active)
         return lt_to_host(m, v);
     /* Process.mui's source class: the guest's custom class -> its Zune class */
     if (attr == QRX_MUIA_Process_SourceClass) {
@@ -808,6 +988,8 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
     uint8_t *p = (uint8_t *)v;
     if (attr == LT_A_Active)
         return lt_to_guest(m, lt_active(m, v));
+    if (attr == NLT_A_Active || attr == NLT_A_ActiveList || attr == NLT_A_DropTarget)
+        return lt_to_guest(m, v);
     /* Zune's intuition objects: the guest gets its mirror (a program reads Window->LeftEdge) */
     if (attr == QRX_MUIA_Window_Window)
         return v ? qrx_mos_gui_window(m, (void *)v) : 0;
@@ -1018,6 +1200,68 @@ static int lt_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super
         a[2] = lt_ptr(m, RD32(msg + 8));
         a[3] = RD32(msg + 12);
         break;
+    case NLT_M_Insert:      /* Name, User, ListNode, PrevNode, Flags */
+        a[1] = lt_ptr(m, RD32(msg + 4));
+        a[2] = lt_ptr(m, RD32(msg + 8));
+        a[3] = lt_to_host(m, RD32(msg + 12));
+        a[4] = lt_to_host(m, RD32(msg + 16));
+        a[5] = RD32(msg + 20);
+        break;
+    case NLT_M_Open: case NLT_M_Close: case NLT_M_Remove:   /* ListNode, TreeNode, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_to_host(m, RD32(msg + 8));
+        a[3] = RD32(msg + 12);
+        break;
+    case NLT_M_Exchange: case NLT_M_Move:   /* ListNode1, TreeNode1, ListNode2, TreeNode2, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_to_host(m, RD32(msg + 8));
+        a[3] = lt_to_host(m, RD32(msg + 12));
+        a[4] = lt_to_host(m, RD32(msg + 16));
+        a[5] = RD32(msg + 20);
+        break;
+    case NLT_M_Rename:      /* TreeNode, NewName, Flags */
+    case NLT_M_FindName:    /* ListNode, Name, Flags */
+    case NLT_M_FindUserData:  /* ListNode, User, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_ptr(m, RD32(msg + 8));
+        a[3] = RD32(msg + 12);
+        break;
+    case NLT_M_GetEntry:    /* Node, Position, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = (IPTR)(SIPTR)(int32_t)RD32(msg + 8);
+        a[3] = RD32(msg + 12);
+        break;
+    case NLT_M_GetNr: case NLT_M_Sort: case NLT_M_Redraw: case NLT_M_Clear:   /* Node, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = RD32(msg + 8);
+        break;
+    case NLT_M_Active:      /* Pos, ActiveNode */
+        a[1] = (IPTR)(SIPTR)(int32_t)RD32(msg + 4);
+        a[2] = lt_to_host(m, RD32(msg + 8));
+        break;
+    case NLT_M_Select: {    /* TreeNode, SelType, SelFlags, LONG *State */
+        LONG st = 0;
+        uint32_t gs = RD32(msg + 16);
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = (IPTR)(SIPTR)(int32_t)RD32(msg + 8);
+        a[3] = RD32(msg + 12);
+        a[4] = gs ? (IPTR)&st : 0;
+        hr = send(o, super, (Msg)a);
+        if (gs)
+            WR32(gs, (uint32_t)st);
+        *r = (uint32_t)hr;
+        return 1;
+    }
+    case NLT_M_NextSelected: case NLT_M_PrevSelected: {   /* struct MUI_NListtree_TreeNode **TreeNode */
+        uint32_t gp = RD32(msg + 4);
+        IPTR node = gp ? lt_to_host(m, RD32(gp)) : 0;
+        a[1] = (IPTR)&node;
+        hr = send(o, super, (Msg)a);
+        if (gp)
+            WR32(gp, lt_to_guest(m, node));
+        *r = (uint32_t)hr;
+        return 1;
+    }
     default:
         return 0;
     }
@@ -1032,6 +1276,37 @@ static int lt_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super
                     node ? RD32(*r + 14) : 0u);
     }
     return 1;
+}
+
+/* a method message the guest gives to MUIM_Notify or MUIM_Application_PushMethod
+ * (n longs at mp: MethodID, then its arguments) as host values, for Zune to send later */
+static void method_to_host(qrx_mos_t *m, uint32_t mp, uint32_t n, IPTR *out)
+{
+    uint32_t i, method = RD32(mp);
+    if (n > 16)
+        n = 16;
+    for (i = 0; i < n; i++) {
+        uint32_t v = RD32(mp + i * 4);
+        IPTR h;
+        if (i == 0)
+            h = v;
+        else if (method == QRX_MUIM_CallHook && i == 1)
+            h = (IPTR)host_hook(m, v, 1, 0);
+        else if ((method == QRX_MUIM_Set || method == QRX_MUIM_NoNotifySet) && i == 2)
+            h = (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
+                    ? (IPTR)v : value_to_host(m, RD32(mp + 4), v);
+        else if (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
+            h = v;
+        else if (host_obj(m, v))
+            h = (IPTR)host_obj(m, v);
+        else if (method == QRX_MUIM_CallHook)
+            h = v;        /* back to the guest hook as they are (ghook_entry) */
+        else if (looks_like_string(m, v))
+            h = (IPTR)G(v);
+        else
+            h = num(v);
+        out[i] = h;
+    }
 }
 
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
@@ -1087,34 +1362,25 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     case QRX_MUIM_Notify: {
         /* TrigAttr, TrigVal, DestObj, FollowParams, then the method */
         uint32_t attr = RD32(msg + 4), val = RD32(msg + 8), dest = RD32(msg + 12);
-        uint32_t n = RD32(msg + 16), method;
+        uint32_t n = RD32(msg + 16);
         a[1] = attr;
         a[2] = (val == MUIV_EveryTime) ? (IPTR)MUIV_EveryTime : value_to_host(m, attr, val);
         a[3] = (dest >= 0x1000u) ? (IPTR)host_obj(m, dest) : (IPTR)(SIPTR)(int32_t)dest;
         a[4] = n;
         if (n > 16)
             n = 16;
-        method = RD32(msg + 20);
-        for (i = 0; i < n; i++) {
-            uint32_t v = RD32(msg + 20 + i * 4);
-            IPTR h;
-            if (i == 0)
-                h = v;
-            else if (method == QRX_MUIM_CallHook && i == 1)
-                h = (IPTR)host_hook(m, v, 1, 0);
-            else if ((method == QRX_MUIM_Set || method == QRX_MUIM_NoNotifySet) && i == 2)
-                h = (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
-                        ? (IPTR)v : value_to_host(m, RD32(msg + 24), v);
-            else if (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
-                h = v;
-            else if (host_obj(m, v))
-                h = (IPTR)host_obj(m, v);
-            else if (looks_like_string(m, v))
-                h = (IPTR)G(v);
-            else
-                h = num(v);
-            a[5 + i] = h;
-        }
+        method_to_host(m, msg + 20, n, a + 5);
+        break;
+    }
+    case QRX_MUIM_Application_PushMethod: {
+        /* DestObj, Count (low 4 bits; MUIV_PushMethod_Delay and flags above), then the
+         * method: Zune keeps a copy and sends it later, so it must be all host values */
+        uint32_t dest = RD32(msg + 4), cnt = RD32(msg + 8), n = cnt & 0xFu;
+        a[1] = (IPTR)host_obj(m, dest);
+        if (!a[1])
+            return 0;
+        a[2] = cnt;
+        method_to_host(m, msg + 12, n, a + 3);
         break;
     }
     case QRX_MUIM_CallHook:
@@ -1139,7 +1405,14 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
             ap->received = 0;
         }
         a[1] = (IPTR)&hs;
+        if (qrx_mos_env_on("QRX_MOS_MUISIGLOG") && hs) {
+            qrx_mos_log(m, "MUI: NewInput with host signals %08lx", (unsigned long)hs);
+            qrx_mos_gui_peek_foreign(m);
+        }
         r = send(o, super, (Msg)a);
+        if (qrx_mos_env_on("QRX_MOS_MUISIGLOG"))
+            qrx_mos_log(m, "MUI: NewInput -> wait for %08lx (task %08lx)", (unsigned long)hs,
+                        (unsigned long)FindTask(NULL)->tc_SigRecvd);
         ihn_run(m, o, in);
         hsig = ihn_sigs(m, o, &timers);
         if (ap) {
@@ -2161,6 +2434,28 @@ int qrx_mos_mui_active(qrx_mos_t *m)
     return qrx_mos_mui_sigmask(m) != 0;
 }
 
+/* Without blocking: Zune's signals that came (and a MUI timer handler that is due) wake the
+ * program. The scheduler's idle loop calls this: while other tasks wait with a time-out
+ * (AmiScord's gateway and REST workers) it never gets to the windows' wait. */
+int qrx_mos_mui_poll(qrx_mos_t *m)
+{
+    uint32_t mask = qrx_mos_mui_sigmask(m), got;
+    int64_t ms;
+    if (!mask)
+        return 0;
+    got = (uint32_t)SetSignal(0, mask) & mask;     /* (takes them, as the windows' wait does) */
+    if (got) {
+        qrx_mos_mui_got(m, got);
+        return 1;
+    }
+    ms = qrx_mos_mui_timer_ms(m);
+    if (ms == 0) {
+        qrx_mos_mui_timer_wake(m);
+        return 1;
+    }
+    return 0;
+}
+
 void qrx_mos_mui_cleanup(qrx_mos_t *m)
 {
     mui_t *s = (mui_t *)m->mui;
@@ -2573,6 +2868,7 @@ uint32_t qrx_mos_mui_process_entry(qrx_mos_t *m)
 }
 void qrx_mos_mui_got(qrx_mos_t *m, uint32_t got) { (void)m; (void)got; }
 int qrx_mos_mui_active(qrx_mos_t *m) { (void)m; return 0; }
+int qrx_mos_mui_poll(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_mui_cleanup(qrx_mos_t *m) { (void)m; }
 
 static uint32_t mm_none(qrx_mos_t *m)
