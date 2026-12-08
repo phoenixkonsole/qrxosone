@@ -221,7 +221,9 @@ Verschlüsselte Homes:
   **Home-Images je Benutzer** (Vault der Engine: AES-256-XTS, Argon2id, ML-KEM-1024), in `/data/user/vault`.
 - Die Pi-Engine war bisher ohne OpenSSL 3.5 gebaut (Ubuntu 24.04 hat nur 3.0) und hatte deshalb
   **keine Benutzerkonten**.
-- Jetzt wird OpenSSL 3.5 statisch für AArch64 gebaut und gelinkt (`-DQRX_OPENSSL_ROOT=...`).
+- Jetzt wird OpenSSL 3.5.9 statisch für AArch64 gebaut (`tools/armithlon/pi/build-openssl.sh PREFIX`) und gelinkt
+  (`cmake -DQRX_OPENSSL_ROOT=PREFIX`).
+- `qrx_vault_tests` für AArch64 läuft unter qemu durch: Admin, Benutzer, XTS-Images, Argon2id, ML-KEM-Wiederherstellung.
 
 ## Ältere Images
 
