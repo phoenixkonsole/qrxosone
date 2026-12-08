@@ -1410,6 +1410,17 @@ static uint32_t win_input(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t codept
         qrx_os4_mos_call(m, "exec.library", -378, d, a);               /* ReplyMsg */
         rcode = 0;
         res = win_msg(m, o, w, cls, code, qual, mx, my, &rcode);
+        {   /* QRX_REACTION_LOG=2: every message of the window, with what came of it */
+            const char *lv = getenv("QRX_REACTION_LOG");
+            if (lv && lv[0] == '3' && (res >> 16) == 2u) {
+                /* QRX_REACTION_LOG=3: the program's next 300 library calls after a gadget */
+                m->trace_task = m->cur;
+                m->trace_left = 300;
+            }
+            if (lv && lv[0] >= '2')
+                qrx_mos_log(m, "ReAction: window %08x%s: IDCMP 0x%08x code 0x%x at %d,%d -> 0x%08x", w->win,
+                            w->sharedport ? " (shared port)" : "", cls, code, mx, my, res);
+        }
         if (res && getenv("QRX_REACTION_LOG"))
             qrx_mos_log(m, "ReAction: WM_HANDLEINPUT -> 0x%08x code %u (IDCMP 0x%08x at %d,%d)", res, rcode, cls, mx, my);
         if (res)
@@ -1920,6 +1931,9 @@ static void lb_node_attrs(qrx_mos_t *m, uint32_t nd, uint32_t tags, int get)
         if (t == 0)
             break;
         if (t == 2) { tags = v; continue; }
+        if (m->trace_left > 0 && m->cur == m->trace_task)    /* QRX_REACTION_LOG=3 */
+            qrx_mos_log(m, "listbrowser node %08x %s tag %08x (LBNA+%d) %08x", nd, get ? "get" : "set", t,
+                        (int)(t - LBNA_Dummy), v);
         if (t == LBNA_Dummy + 4) col = v < ncols ? v : 0;                                      /* LBNA_Column */
         else if (t == LBNA_Dummy + 1) { if (get) { if (v) WR32(v, RD32(nd + LBN_FLAGS) & LBNF_SELECTED ? 1 : 0); }
                                         else WR32(nd + LBN_FLAGS, v ? (RD32(nd + LBN_FLAGS) | LBNF_SELECTED) : (RD32(nd + LBN_FLAGS) & ~LBNF_SELECTED)); }

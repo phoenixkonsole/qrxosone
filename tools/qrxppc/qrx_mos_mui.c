@@ -120,7 +120,7 @@ typedef struct {
     int super_called;
 } pend_t;
 
-#define MAX_GCLS 64
+#define MAX_GCLS 256   /* Odyssey (OS4) makes more than 64 custom classes */
 #define MAX_PEND 48
 #define MAX_TMP 512
 #define MAX_EHN 64
@@ -138,6 +138,7 @@ typedef struct {
     uint32_t gate;              /* EmulLibEntry trap into qrx_mos_boopsi_dispatch */
     int warned;
     gcls_t cls[MAX_GCLS];
+    int ncls;                   /* the slots in use lie below this */
     pend_t pend[MAX_PEND];
     int npend;
     uint32_t tmp[MAX_TMP];      /* guest copies freed after a dispatch */
@@ -216,7 +217,7 @@ static gcls_t *cls_of_host(qrx_mos_t *m, struct IClass *cl)
 {
     mui_t *s = (mui_t *)m->mui;
     int i;
-    for (i = 0; s && cl && i < MAX_GCLS; i++)
+    for (i = 0; s && cl && i < s->ncls; i++)
         if (s->cls[i].host && s->cls[i].host->mcc_Class == cl)
             return &s->cls[i];
     return NULL;
@@ -226,7 +227,7 @@ static gcls_t *cls_of_guest(qrx_mos_t *m, uint32_t gcl)
 {
     mui_t *s = (mui_t *)m->mui;
     int i;
-    for (i = 0; s && gcl && i < MAX_GCLS; i++)
+    for (i = 0; s && gcl && i < s->ncls; i++)
         if (s->cls[i].host && s->cls[i].guest_cls == gcl)
             return &s->cls[i];
     return NULL;
@@ -236,7 +237,7 @@ static gcls_t *cls_of_super_proxy(qrx_mos_t *m, uint32_t gcl)
 {
     mui_t *s = (mui_t *)m->mui;
     int i;
-    for (i = 0; s && gcl && i < MAX_GCLS; i++)
+    for (i = 0; s && gcl && i < s->ncls; i++)
         if (s->cls[i].host && s->cls[i].super_proxy == gcl)
             return &s->cls[i];
     return NULL;
@@ -467,6 +468,19 @@ static IPTR num(uint32_t v)
 static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 {
     Object *o;
+    /* Process.mui's source class: the guest's custom class -> its Zune class */
+    if (attr == QRX_MUIA_Process_SourceClass) {
+        gcls_t *c = cls_of_guest(m, v);
+        if (c)
+            return (IPTR)c->host->mcc_Class;
+    }
+    /* a mirror of a host window, screen or font: the host object itself */
+    if (attr == QRX_MUIA_Window_Window || attr == QRX_MUIA_Window_Screen || attr == QRX_MUIA_Font) {
+        void *h = qrx_mos_gui_host_of(m, v, attr == QRX_MUIA_Window_Window ? 0 :
+                                            attr == QRX_MUIA_Window_Screen ? 1 : 2);
+        if (h)
+            return (IPTR)h;
+    }
     switch (attr_kind(attr)) {
     case MT_SINT:
         return (IPTR)(SIPTR)(int32_t)v;
@@ -578,6 +592,14 @@ static uint32_t guest_object_list(qrx_mos_t *m, struct List *l)
 static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 {
     uint8_t *p = (uint8_t *)v;
+    /* Zune's intuition objects: the guest gets its mirror (a program reads Window->LeftEdge) */
+    if (attr == QRX_MUIA_Window_Window)
+        return v ? qrx_mos_gui_window(m, (void *)v) : 0;
+    if (attr == QRX_MUIA_Window_Screen)
+        return v ? qrx_mos_gui_screen(m, (void *)v) : 0;
+    if (attr == QRX_MUIA_Font && v >= 0x100000u && v < (IPTR)-0x100000 &&
+        !(p >= m->mem && p < m->mem + m->mem_size))
+        return qrx_mos_gui_font(m, (void *)v);   /* a struct TextFont *, not a MUIV_Font_* */
     if (attr == QRX_MUIA_Group_ChildList || attr == QRX_MUIA_Family_List ||
         attr == QRX_MUIA_Application_WindowList)
         return guest_object_list(m, (struct List *)v);
@@ -593,7 +615,10 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
             return 0xFFFFFFFFu;         /* NM_BARLABEL */
         if (p >= m->mem && p < m->mem + m->mem_size)
             return (uint32_t)(p - m->mem);
-        if (attr_kind(attr) == MT_PTR || (attr_kind(attr) == MT_MIXED && v < 0x100000u))
+        /* MT_MIXED: small numbers either way (MUIA_Font's MUIV_Font_Button is -7: on a 64-bit
+         * host 0xfffffffffffffff9, which strlen() took for a host string) */
+        if (attr_kind(attr) == MT_PTR || (attr_kind(attr) == MT_MIXED &&
+                                          (v < 0x100000u || v >= (IPTR)-0x100000)))
             return (uint32_t)v;
         {   /* a string in host memory: copy it to the guest */
             size_t n = strlen((const char *)p);
@@ -1244,8 +1269,12 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
     for (i = 0; i < MAX_GCLS; i++)
         if (!s->cls[i].host) {
             c = &s->cls[i];
+            if (i >= s->ncls)
+                s->ncls = i + 1;
             break;
         }
+    if (!c)
+        qrx_mos_log(m, "MUI_CreateCustomClass: all %d class slots in use", MAX_GCLS);
     if (!c)
         return 0;
     if (QRX_A(2) && !(sup = cls_of_guest(m, RD32(QRX_A(2) + 24)))) {

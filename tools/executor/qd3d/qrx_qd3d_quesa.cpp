@@ -81,6 +81,7 @@ bool call(const std::string &name, Call &c)
 namespace
 {
 using namespace rt;
+constexpr TQ3ObjectType kClientBufferProperty = 0x71627566;   /* 'qbuf': storage uses the program's buffer */
 
 /* the words of one TriMesh array in the guest block, at `at`, advancing it */
 uint32_t putWords(uint8_t *block, uint32_t blockGuest, uint32_t &at, const void *src, size_t words)
@@ -307,6 +308,30 @@ void registerQuesa()
         c.r3 = (uint32_t)kQ3Success;
     });
 
+    /* Memory storages as QuickDraw 3D had them: one made with Q3MemoryStorage_NewBuffer uses the
+       program's buffer, and SetBuffer gives it another; one made with Q3MemoryStorage_New owns its buffer,
+       and SetBuffer copies the data in.  (Quesa's SetBuffer always switches to the program's buffer:
+       Nanosaur builds every terrain texture in one scratch buffer and SetBuffers it into each texture's
+       storage, so with Quesa's rule all of them would show the scratch buffer.)  A property marks the
+       storages that use a program's buffer. */
+    entry("Q3MemoryStorage_NewBuffer", [](Call &c) {
+        TQ3StorageObject s = ::Q3MemoryStorage_NewBuffer((unsigned char *)host(arg(c, 3)), arg(c, 4), arg(c, 5));
+        if(s)
+        {
+            TQ3Uns32 one = 1;
+            Q3Object_SetProperty(s, kClientBufferProperty, sizeof one, &one);
+        }
+        c.r3 = handle(s);
+    });
+    entry("Q3MemoryStorage_SetBuffer", [](Call &c) {
+        TQ3StorageObject s = obj<TQ3StorageObject>(arg(c, 3));
+        unsigned char *buf = (unsigned char *)host(arg(c, 4));
+        TQ3Uns32 valid = arg(c, 5), size = arg(c, 6);
+        TQ3Uns32 one = 0, got = 0;
+        bool client = Q3Object_GetProperty(s, kClientBufferProperty, sizeof one, &got, &one) == kQ3Success && one;
+        c.r3 = (uint32_t)(buf == nullptr || client ? ::Q3MemoryStorage_SetBuffer(s, buf, valid, size)
+                                                     : ::Q3MemoryStorage_Set(s, buf, valid));
+    });
     entry("qrx.MemoryStorageSize", [](Call &c) {
         TQ3Uns8 *buf = nullptr;
         TQ3Uns32 valid = 0, size = 0;
