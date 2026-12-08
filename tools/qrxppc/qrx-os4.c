@@ -183,7 +183,8 @@ static int qrx_main(int argc, char **argv)
     }
     st = qrx_mos_init(&m, mem_mb << 20);
     if (st == QRX_MOS_OK && getenv("QRX_MOS_FAULTDUMP"))   /* the guest memory in the host's */
-        fprintf(stderr, "QRXOS4: memory at %p..%p\n", (void *)m.mem, (void *)(m.mem + m.mem_size));
+        fprintf(stderr, "QRXOS4: memory at %p..%p, %lu MB free after it\n", (void *)m.mem,
+                (void *)(m.mem + m.mem_size), (unsigned long)(AvailMem(MEMF_ANY) >> 20));
     if (st != QRX_MOS_OK) {
         fprintf(stderr, "QRXOS4: %s\n", qrx_mos_status_string(st));
         return 20;
