@@ -534,6 +534,8 @@ uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m);
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m);
 uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m);
 uint32_t qrx_mos_mui_sigmask(qrx_mos_t *m);  /* host signals the MUI programs wait for */
+int64_t qrx_mos_mui_timer_ms(qrx_mos_t *m);   /* next MUI timer input handler: ms, -1 none */
+void qrx_mos_mui_timer_wake(qrx_mos_t *m);
 void qrx_mos_mui_got(qrx_mos_t *m, uint32_t got);
 int qrx_mos_mui_active(qrx_mos_t *m);
 void qrx_mos_mui_cleanup(qrx_mos_t *m);

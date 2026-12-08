@@ -309,6 +309,28 @@ static void forget(qrx_mos_t *m, Object *h)
     }
 }
 
+/* an application object: the guest signal bit its Wait() gets for the Zune signals */
+static mapp_t *register_app(qrx_mos_t *m, Object *o)
+{
+    mui_t *s = state(m);
+    uint32_t i, k;
+    for (i = 0; s && i < MAX_MAPP; i++) {
+        if (!s->app[i].app) {
+            s->app[i].app = o;
+            s->app[i].guest_bit = 0;
+            for (k = 31; k >= 16; k--) {
+                if (!(m->sig_alloc & (1u << k))) {
+                    m->sig_alloc |= 1u << k;
+                    s->app[i].guest_bit = k;
+                    break;
+                }
+            }
+            return &s->app[i];
+        }
+    }
+    return NULL;
+}
+
 static mapp_t *app_of(qrx_mos_t *m, Object *h)
 {
     mui_t *s = (mui_t *)m->mui;
@@ -668,6 +690,110 @@ static IPTR send(Object *o, struct IClass *super, Msg msg)
     return super ? DoSuperMethodA(super, o, msg) : DoMethodA(o, msg);
 }
 
+/* MUIM_Application_AddInputHandler: the program's struct MUI_InputHandlerNode (68k/PPC layout:
+ * MinNode 0, ihn_Object 8, ihn_Signals 12 or ihn_Millis 12 (UWORD), ihn_Flags 16, ihn_Method 20)
+ * stays with us; Zune never sees it. Signal handlers: NewInput gives their signals to the program
+ * to Wait() for, and calls the method when the program passes them back; timer handlers: the
+ * windows' wait wakes the program at the next due time (qrx_mos_mui_timer_ms). */
+#define MAX_IHN 64
+#define MUIIHNF_TIMER_ 1u
+static struct ihn_rec {
+    qrx_mos_t *m;
+    Object *app;
+    uint32_t ihn;
+    uint64_t next;
+} ihns[MAX_IHN];
+
+static uint32_t ihn_sigs(qrx_mos_t *m, Object *app, int *timers)
+{
+    uint32_t i, sig = 0;
+    for (i = 0; i < MAX_IHN; i++)
+        if (ihns[i].m == m && ihns[i].app == app) {
+            if (RD32(ihns[i].ihn + 16) & MUIIHNF_TIMER_)
+                *timers = 1;
+            else
+                sig |= RD32(ihns[i].ihn + 12);
+        }
+    return sig;
+}
+
+static void ihn_call(qrx_mos_t *m, uint32_t ihn)
+{
+    Object *h = host_obj(m, RD32(ihn + 8));
+    if (h)
+        DoMethod(h, (IPTR)RD32(ihn + 20));
+}
+
+/* the handlers of app whose signals came (got) or whose time is due */
+static void ihn_run(qrx_mos_t *m, Object *app, uint32_t got)
+{
+    uint64_t now = qrx_mos_now_ms();
+    uint32_t i;
+    for (i = 0; i < MAX_IHN; i++) {
+        uint32_t ihn = ihns[i].ihn;
+        if (ihns[i].m != m || ihns[i].app != app || !ihn)
+            continue;
+        if (RD32(ihn + 16) & MUIIHNF_TIMER_) {
+            if (now >= ihns[i].next) {
+                uint32_t ms = qrx_mos_rd16(m, ihn + 12);
+                ihns[i].next = now + (ms ? ms : 1u);
+                ihn_call(m, ihn);
+            }
+        } else if (got & RD32(ihn + 12))
+            ihn_call(m, ihn);
+    }
+}
+
+static IPTR ihn_add(qrx_mos_t *m, Object *app, uint32_t ihn)
+{
+    uint32_t i;
+    if (!ihn)
+        return 0;
+    for (i = 0; i < MAX_IHN; i++)
+        if (!ihns[i].m) {
+            ihns[i].m = m;
+            ihns[i].app = app;
+            ihns[i].ihn = ihn;
+            ihns[i].next = qrx_mos_now_ms() + qrx_mos_rd16(m, ihn + 12);
+            return 1;
+        }
+    qrx_mos_log(m, "MUIM_Application_AddInputHandler: more than %d handlers", MAX_IHN);
+    return 0;
+}
+
+static IPTR ihn_rem(qrx_mos_t *m, uint32_t ihn)
+{
+    uint32_t i;
+    for (i = 0; i < MAX_IHN; i++)
+        if (ihns[i].m == m && ihns[i].ihn == ihn)
+            memset(&ihns[i], 0, sizeof(ihns[i]));
+    return 1;
+}
+
+/* the windows' wait: ms until the next timer handler is due (0: now), -1 for none */
+int64_t qrx_mos_mui_timer_ms(qrx_mos_t *m)
+{
+    uint64_t now = qrx_mos_now_ms(), best = 0;
+    uint32_t i;
+    for (i = 0; i < MAX_IHN; i++)
+        if (ihns[i].m == m && ihns[i].ihn && (RD32(ihns[i].ihn + 16) & MUIIHNF_TIMER_) &&
+            (!best || ihns[i].next < best))
+            best = ihns[i].next;
+    if (!best)
+        return -1;
+    return best <= now ? 0 : (int64_t)(best - now);
+}
+
+/* a timer handler is due: the program's application signal, so it calls NewInput */
+void qrx_mos_mui_timer_wake(qrx_mos_t *m)
+{
+    mui_t *s = (mui_t *)m->mui;
+    uint32_t i;
+    for (i = 0; s && i < MAX_MAPP; i++)
+        if (s->app[i].app && s->app[i].guest_bit)
+            qrx_mos_signal(m, m->tasks[0].process, 1u << s->app[i].guest_bit);
+}
+
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
 {
     uint32_t id = RD32(msg), i;
@@ -756,21 +882,30 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         for (i = 2; i < 10; i++)
             a[i] = RD32(msg + i * 4);
         break;
+    case 0x8042f099u:          /* MUIM_Application_AddInputHandler(ihnode) */
+        return ihn_add(m, o, RD32(msg + 4));
+    case 0x8042e7afu:          /* MUIM_Application_RemInputHandler(ihnode) */
+        return ihn_rem(m, RD32(msg + 4));
     case QRX_MUIM_Application_NewInput: {
-        uint32_t sp = RD32(msg + 4);
+        uint32_t sp = RD32(msg + 4), in = sp ? RD32(sp) : 0, hsig;
         mapp_t *ap = app_of(m, o);
         ULONG hs = 0;
         IPTR r;
+        int timers = 0;
+        if (!ap)        /* an application of a custom class (OWB's): made with NewObject */
+            ap = register_app(m, o);
         if (ap) {
             hs = ap->received;
             ap->received = 0;
         }
         a[1] = (IPTR)&hs;
         r = send(o, super, (Msg)a);
+        ihn_run(m, o, in);
+        hsig = ihn_sigs(m, o, &timers);
         if (ap) {
             ap->host_mask = hs;
             if (sp)
-                WR32(sp, hs ? (1u << ap->guest_bit) : 0u);
+                WR32(sp, (hs || timers ? (1u << ap->guest_bit) : 0u) | hsig);
         }
         return r;
     }
@@ -909,8 +1044,13 @@ static uint32_t proc_launch(qrx_mos_t *m, proc_t *p)
         s->proc_stub = qrx_mos_alloc(m, 16, MEMF_CLEAR);
         if (!s->proc_stub)
             return 0;
-        WR16(s->proc_stub, 0xFF00);         /* TRAP_LIB */
-        WR32(s->proc_stub + 4, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_SPARE0);
+        if (m->cpu68_run) {                 /* QRXOS3: a 68k JMP into the service */
+            WR16(s->proc_stub, 0x4EF9);
+            WR32(s->proc_stub + 2, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_SPARE0);
+        } else {
+            WR16(s->proc_stub, 0xFF00);     /* TRAP_LIB */
+            WR32(s->proc_stub + 4, QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_SPARE0);
+        }
     }
     WR32(p->kill, 0);
     if (p->name)
@@ -1056,7 +1196,13 @@ uint32_t qrx_mos_mui_process_entry(qrx_mos_t *m)
     WR32(p->msg + 4, p->kill);
     WR32(p->msg + 8, p->gobj);
     entry = RD32(hook + 8);
-    if ((RD16(entry) & 0xFFF0u) == 0xFF00u) {           /* MorphOS: EmulLibEntry, A0 A2 A1 */
+    if (m->cpu68_run) {                                 /* QRXOS3: the 68k dispatcher, A0 A2 A1;
+                                                         * its RTS returns to the task's end */
+        m->ppc.cpu.gpr[QRX_M68_A(0)] = hook;
+        m->ppc.cpu.gpr[QRX_M68_A(2)] = p->src;
+        m->ppc.cpu.gpr[QRX_M68_A(1)] = p->msg;
+        m->ppc.cpu.pc = entry;
+    } else if ((RD16(entry) & 0xFFF0u) == 0xFF00u) {    /* MorphOS: EmulLibEntry, A0 A2 A1 */
         qrx_mos_setreg(m, QRX_MOS_EH_A(0), hook);
         qrx_mos_setreg(m, QRX_MOS_EH_A(2), p->src);
         qrx_mos_setreg(m, QRX_MOS_EH_A(1), p->msg);
@@ -1159,8 +1305,15 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
 {
     Object *o;
     gcls_t *c;
+    static int log = -1;
     if (!libs(m))
         return 0;
+    if (log < 0)
+        log = qrx_mos_env_on("QRX_MOS_MUILOG");   /* debugging: every method the program sends */
+    if (log)
+        qrx_mos_log(m, "MUI: DoMethod%s(0x%08x, 0x%08x, %08x %08x %08x)",
+                    cls_of_super_proxy(m, cls) ? "SuperMethod" : "", obj, RD32(msg), RD32(msg + 4),
+                    RD32(msg + 8), RD32(msg + 12));
     if ((c = cls_of_super_proxy(m, cls)) != NULL)
         return super_dispatch(m, c, obj, msg);
     o = host_obj(m, obj);
@@ -1755,24 +1908,8 @@ static uint32_t new_object(qrx_mos_t *m, Object *o, int is_app)
     g = proxy(m, o);
     if (m->trace)
         qrx_mos_log(m, "MUI object %p -> proxy 0x%08x", (void *)o, g);
-    if (is_app) {
-        mui_t *s = state(m);
-        uint32_t i, k;
-        for (i = 0; s && i < MAX_MAPP; i++) {
-            if (!s->app[i].app) {
-                s->app[i].app = o;
-                s->app[i].guest_bit = 0;
-                for (k = 31; k >= 16; k--) {
-                    if (!(m->sig_alloc & (1u << k))) {
-                        m->sig_alloc |= 1u << k;
-                        s->app[i].guest_bit = k;
-                        break;
-                    }
-                }
-                break;
-            }
-        }
-    }
+    if (is_app)
+        register_app(m, o);
     return g;
 }
 
@@ -2024,6 +2161,8 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
     return 0;
 }
 uint32_t qrx_mos_mui_sigmask(qrx_mos_t *m) { (void)m; return 0; }
+int64_t qrx_mos_mui_timer_ms(qrx_mos_t *m) { (void)m; return -1; }
+void qrx_mos_mui_timer_wake(qrx_mos_t *m) { (void)m; }
 uint32_t qrx_mos_mui_process_entry(qrx_mos_t *m)
 {
     m->ppc.cpu.pc = QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_EXIT;

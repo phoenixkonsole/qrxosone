@@ -764,6 +764,18 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
     if (!mask)
         return 0;
     fflush(stdout);
+    {   /* a MUI timer input handler: wait at most until it is due, then wake the program */
+        int64_t ms = qrx_mos_mui_timer_ms(m);
+        if (ms >= 0) {
+            uint64_t until = qrx_mos_now_ms() + (uint64_t)ms;
+            while (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C)) && qrx_mos_now_ms() < until)
+                WaitTOF();
+            if (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C))) {
+                qrx_mos_mui_timer_wake(m);
+                return 1;
+            }
+        }
+    }
     got = Wait(mask | SIGBREAKF_CTRL_C);
     if (got & SIGBREAKF_CTRL_C)
         qrx_mos_signal(m, m->tasks[0].process, 0x1000u);
