@@ -105,6 +105,10 @@ Mit llvmpipe (Software-GL, ohne GPU) etwa 25 Bilder/s. Neu:
   Filme zeitgesteuert (stumm), CoreGraphics-Bildschirmmodi, IOKit ohne Geräte, Gestalt (10.5.8), Zeit.
 - `qd_iokit.c`: IOKit mit einer HID-Tastatur (Registry-Eintrag mit Elementen der Usage-Page 7,
   IOHIDDeviceInterface/IOHIDQueueInterface als COM-Objekte im PowerPC-Speicher, Werte aus der Host-Tastatur).
+- `qd_sound.c`: Sound Manager auf SDL-Audio (44,1 kHz Stereo-Mixer; bufferCmd/soundCmd/freqCmd mit Schleifen,
+  volumeCmd/ampCmd/rateMultiplierCmd, Befehlswarteschlangen, callBackCmd, SndChannelStatus; 8/16 Bit, twos/sowt/raw,
+  IMA4). Ton von QuickTime-Filmen (Musik und Sprecher, AAC in .m4a) wird mit libavformat/libavcodec/libswresample
+  im Hintergrund dekodiert, wenn sie beim Bauen vorhanden sind (sonst stumm).
 - `qd_carbon.c`: FSSpec und klassischer File Manager, Alias-Records (ResolveAlias/FSResolveAlias), Resource Manager (Resource-Forks als `name:rsrc`,
   AppleDouble `._name` oder `..namedfork/rsrc`), FindFolder; Pfade ohne Rücksicht auf Groß-/Kleinschreibung (HFS+).
 - Threads: kooperativ (je Thread eigener PowerPC-Zustand und Host-Stack per ucontext), Wechsel nach jeder
@@ -114,7 +118,21 @@ Mit llvmpipe (Software-GL, ohne GPU) etwa 25 Bilder/s. Neu:
   Tasten, Mausklicks), `QRX_DARWIN_FRAMES=n`, `SDL_VIDEODRIVER=offscreen`; Ablaufprotokolle mit `QRX_DARWIN_TRACE_FILES`,
   `QRX_DARWIN_TRACE_HID`, `QRX_DARWIN_TRACE_KEYS`, `QRX_DARWIN_TRACE_UI`, `QRX_DARWIN_TRACE_GL`.
 
-Nächste Schritte: Sound Manager auf SDL-Audio, AAC für die Musik, Pi-4-Build, Halo-Demo.
+Bauen auf dem Raspberry Pi 4 (Raspberry Pi OS / Debian, 64 Bit):
+
+    sudo apt install libsdl2-dev libavformat-dev libavcodec-dev libswresample-dev
+    tools/qrxdarwin/build.sh
+
+Kreuzübersetzt (Ubuntu, arm64-Multiarch mit `libsdl2-dev:arm64` usw.):
+
+    PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig CC=aarch64-linux-gnu-gcc \
+      SDL2_CFLAGS="$(PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig pkg-config --cflags sdl2)" \
+      SDL2_LIBS="$(PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig pkg-config --libs sdl2)" \
+      tools/qrxdarwin/build.sh qrx-darwin-a64
+
+Unter qemu-aarch64 (A64-JIT aktiv) erreicht Nanosaur 2 damit ebenfalls das Hauptmenü; auf dem Pi zeichnet Mesa V3D.
+
+Nächste Schritte: Halo-Demo (Carbon + OpenGL wie Nanosaur 2), Messung auf echter Pi-4-Hardware.
 
 ## Fahrplan
 

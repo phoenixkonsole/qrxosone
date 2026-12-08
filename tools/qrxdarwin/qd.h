@@ -101,6 +101,13 @@ extern qd_export_t qd_opengl[];
 extern const qd_export_t qd_corefoundation[];
 extern const qd_export_t qd_toolbox[];
 extern const qd_export_t qd_iokit[];
+extern const qd_export_t qd_sound[];
+void qd_sound_pump(qd_t *q);
+int qd_stream_open(const char *path);
+void qd_stream_play(int id, int on);
+void qd_stream_rewind(int id);
+void qd_stream_volume(int id, int vol);
+void qd_stream_close(int id);
 
 /* CoreFoundation objects for the other libraries (qd_cf.c) */
 uint32_t qd_cf_string(qd_t *q, const char *s);

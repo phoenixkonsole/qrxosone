@@ -535,7 +535,10 @@ static void f_FSMakeFSSpec(qd_t *q)
     put_spec(q, A(3), path);
     struct stat st;
     int r = stat(path, &st) ? fnfErr : noErr;
-    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSMakeFSSpec %u -> %s%s\n", A(1), path, r ? " (missing)" : "");
+    if (getenv("QRX_DARWIN_TRACE_FILES")) {
+        const uint8_t *nm = A(2) ? qd_ptr(q, A(2)) : NULL;
+        fprintf(stderr, "qrx-darwin: FSMakeFSSpec %u \"%.*s\" -> %s%s\n", A(1), nm ? nm[0] : 0, nm ? (const char *)nm + 1 : "", path, r ? " (missing)" : "");
+    }
     RET(r);
 }
 static void f_FSpMakeFSRef(qd_t *q)

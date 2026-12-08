@@ -13,7 +13,7 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 | 00140/00176 | Quasar 0.9 / 0.9.2 Beta (WebKit-Browser) | OS4 | OS4 | 0.9.2: lädt Seiten über HTTP (docs/QRXOS4.md), am 08.12. erneut mit Startseite geprüft |
 | 00150 | Video Vortex 2.0 | OS4 | OS4 | läuft bis zum MUI-Royale-Fenster |
 | 00170 | Battle for Wesnoth 1.19.28 | OS4 | OS4 | Titelbild erscheint (docs/qrxos4-desktop-wesnoth.png; GetBitMapAttr V54 lieferte Breite 0); skaliertes Neuzeichnen hinterlässt Reste |
-| 12-00001 | Vault 1.30 | OS4 | OS4 | MUI-Aufbau läuft (MUIV_Font_*-Werte, fehlende MCCs behoben); MUIA_Window_Window wird jetzt gespiegelt; stürzt danach bei einer eigenen Methode (0x8002002b) einer Hollywood-Klasse ab, deren Super-Aufruf einen Host-Zeiger liefert; offen |
+| 12-00001 | Vault 1.30 | OS4 | OS4 | MUI-Aufbau läuft, Listtree-Knoten werden gespiegelt; RapaGUI bricht jetzt mit „Cannot find MOAI object categoriesNode“ ab, offen |
 | 00137 | a1222_audioctrl | OS4 (A1222-Hardware) | OS4 | braucht A1222-Hardware |
 | 00162 | Neon Blast | OS3 und OS4 | OS3 + OS4 | OS3-Fassung: Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
 | 00112 | Mass Fraction | OS3 (Festplatte) | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
@@ -71,7 +71,7 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 | cadcraft.lha | 4.1 The AutoCAD clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, auch mit nur ES 3.1 wie auf dem Raspberry Pi 4 (08.12.) |
 | vectorcraft.lha | 4.1 The Illustrator clone for OS4. | läuft: der Starter ruft das eigentliche Programm mit `C:QRXOS4` auf, das jetzt dasselbe `--mem` bekommt; OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, der erste Start braucht einige Minuten (08.12.) |
 | amelinium.lha | 4.0 Web browser with JS + HTML mail ... | läuft (HTTPS-Seite) |
-| odyssey4.lha | 4.1 WebKit based browser | lädt, baut 65+ MUI-Klassen (Calltips/Lamp/Aboutbox.mcc jetzt gebaut); bleibt an Process.mui hängen: MUIM_Process_Process muss als Gast-Task laufen (Tabellenarten korrigiert, Gast-Process in Arbeit der QRXMorphOS-Session); braucht --mem ≤ 800 |
+| odyssey4.lha | 4.1 WebKit based browser | lädt, baut 65+ MUI-Klassen, Process.mui-Task startet; kein Fenster: Haupttask wartet verschachtelt auf ein Signal und hält das Semaphor, auf das der Process-Task wartet, offen |
 | webkitty.zip | 4.1 WebKitty is a Web Browser based ... | läuft (Browserfenster) |
 | roadshow.catalog_de.lha | 4.1 Fixed german roadshow.catalog | Katalog, kein Programm |
 | solidcraft.lha | 4.1 The SolidWorks clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür; beim ersten Start fragt es per Requester, ob es die Shader übersetzen soll (08.12.) |
