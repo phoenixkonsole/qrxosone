@@ -1564,6 +1564,8 @@ static int is_timer_add(qrx_mos_t *m, uint32_t io)
     return dev && dev == timer_base(m) && qrx_mos_rd16(m, io + 28) == 9;
 }
 
+static uint32_t null_device_find(qrx_mos_t *m, const char *name);
+
 static void do_io(qrx_mos_t *m, uint32_t io)
 {
     uint32_t dev = RD32(io + 20);
@@ -1603,16 +1605,20 @@ static void do_io(qrx_mos_t *m, uint32_t io)
             return;
         }
     }
+    if (dev && dev == null_device_find(m, "input.device") && qrx_mos_inputdev_io(m, io))
+        return;
+    if (dev && dev == null_device_find(m, "clipboard.device") && qrx_mos_clipdev_io(m, io))
+        return;
     qrx_mos_wr8(m, io + 31, (uint8_t)-3); /* IOERR_NOCMD */
 }
 
 /* A device base of its own name whose requests do nothing (null_device), one per name. */
-static struct { const qrx_mos_t *m; char name[32]; uint32_t base; } null_devs[8];
+static struct { const qrx_mos_t *m; char name[32]; uint32_t base; } null_devs[16];
 
 static uint32_t null_device_find(qrx_mos_t *m, const char *name)
 {
     unsigned i;
-    for (i = 0; i < 8 && null_devs[i].base; i++)
+    for (i = 0; i < 16 && null_devs[i].base; i++)
         if (null_devs[i].m == m && !strcmp(null_devs[i].name, name))
             return null_devs[i].base;
     return 0;
@@ -1622,10 +1628,10 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
 {
 #define devs null_devs
     unsigned i;
-    for (i = 0; i < 8 && devs[i].base; i++)
+    for (i = 0; i < 16 && devs[i].base; i++)
         if (devs[i].m == m && !strcmp(devs[i].name, name))
             return devs[i].base;
-    if (i == 8)
+    if (i == 16)
         return 0;
     devs[i].m = m;
     snprintf(devs[i].name, sizeof(devs[i].name), "%s", name);
@@ -1725,7 +1731,8 @@ static uint32_t f_opendevice(qrx_mos_t *m)
     }
     if (!strcmp(name, "input.device") || !strcmp(name, "keyboard.device") ||
         !strcmp(name, "gameport.device") || !strcmp(name, "serial.device") ||
-        !strcmp(name, "parallel.device") || !strcmp(name, "audio.device")) {
+        !strcmp(name, "parallel.device") || !strcmp(name, "audio.device") ||
+        !strcmp(name, "clipboard.device") || !strcmp(name, "devs:clipboard.device")) {
         /* audio.device: the channels asked for are granted (ioa_Data's first choice in io_Unit);
          * players then write Paula's registers themselves (QRXOS3's chip area) */
         if (!strcmp(name, "audio.device")) {
@@ -1738,7 +1745,7 @@ static uint32_t f_opendevice(qrx_mos_t *m)
         }
         /* input comes through IDCMP here: these open, and their requests complete at once (no
          * serial or parallel port either: Jake and Peppy only opens one for its debug output) */
-        WR32(io + 20, null_device(m, name));
+        WR32(io + 20, null_device(m, strncmp(name, "devs:", 5) ? name : name + 5));
         WR32(io + 24, QRX_D(0));
         qrx_mos_wr8(m, io + 31, 0);
         return 0;

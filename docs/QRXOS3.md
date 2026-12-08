@@ -466,6 +466,31 @@ guest without a battery clock starts at 01.01.). What it needed:
   MinMax) n seconds after the first NewInput, `QRX_MOS_MUITREE=exit` the group after each
   MUIM_Group_ExitChange.
 
+## input.device and clipboard.device; asynergyc (2026-12-08)
+
+asynergyc (a Synergy client: the keyboard and mouse of a PC on the Amiga) runs unchanged, with
+its MUI settings program Synergy
+([picture](aminet/asynergyc-synergy-qrxos3-qrxdesktop.png)); `tools/qrxppc/os3-tests/synergy/
+mock_synergy.py` is a Synergy 1.6 server that sends a script of pointer moves, clicks and text.
+
+- **input.device**: IND_WRITEEVENT (one event) and IND_ADDEVENT (a chain) put the guest's
+  InputEvents into AROS' input.device, so they reach the active window of QRX OS One, native
+  windows as well (the test types into the QRX Terminal). IECLASS_NEWPOINTERPOS with
+  IESUBCLASS_PIXEL gets its IEPointerPixel's screen translated (else the front screen).
+  Afterwards the guest IntuitionBase's MouseX/MouseY (70/68) and every mirrored screen's
+  MouseX/MouseY (18/16) hold the pointer, which also LockIBase and the screen mirror fill in.
+  IND_ADDHANDLER and the settings commands are accepted (handlers are not called).
+  `QRX_INPUT_LOG=1` logs each event.
+- **clipboard.device** works on the clip files iffparse uses (CLIPS:<unit>, where AROS'
+  clipboard.device keeps them): CMD_READ (io_Offset advances, io_Data NULL skips), CMD_WRITE
+  (collected), CMD_UPDATE (the clip is written), CBD_POST, CBD_CURRENTREADID/WRITEID;
+  CBD_CHANGEHOOK is accepted and not called.
+- keymap.library **MapANSI** (the system keymap on AROS, the US layout elsewhere), intuition
+  **GetPrefs/GetDefPrefs** (AmigaOS 3's defaults: PointerTicks 1, double-click and key repeat).
+- AROS applies its mouse acceleration to relative moves, so asynergyc's check of where a move
+  landed fails for large moves and it warps the pointer (its own fallback): the pointer ends
+  where the server put it.
+
 ## File system handlers as AROS devices: `--mount` (2026-12-08)
 
 A 68k DOS handler (AmiNFSv3's `L:nfs-handler`, NFSv3 over TCP) runs as a real AROS device:
