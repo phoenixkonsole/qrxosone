@@ -36,5 +36,6 @@ through the GL door: board service 20 (`QEC64_HOST_QD3D`, reserved in `qrx_ec64_
 - The Linux build of Executor calls the bridge in-process: the same code, testable without the board.
 
 State (2026-12-08): Nanosaur runs to its textured 3D title screen on the Linux Executor (in-process
-bridge on Quesa with Mesa EGL). The door passes `test_door` on the host; next: service 20 in the engine's
-`host_call`, Executor cross-built for AROS with `QRX_QD3D_DOOR`, Nanosaur in the guest.
+bridge on Quesa with Mesa EGL). The door is service 20 of the 68100EC64 board: configure the engine with
+`-DQRX_QUESA_DIR=<patched Quesa tree>` (builds Quesa, the bridge and `qrx_qd3d_door_tests`, which passes;
+the board then reports `QEC64_FEATURE_QD3D`). Executor for AROS is built with `QRX_QD3D_DOOR`.
