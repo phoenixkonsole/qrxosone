@@ -90,7 +90,8 @@ if [ -f "$BASE/os4gen/qrx_os4_gen.h" ]; then
     MESA_SRCS=qrx_os4_mesa.c
     if [ -f "$BASE/os4gen/qrx_os4_mesa_gen.h" ]; then
         OS4_CFLAGS="$OS4_CFLAGS -DQRX_OS4_MESA -I$BASE/../qrxgl68k/guest"
-        MESA_SRCS="qrx_os4_mesa.c ../qrxgl68k/guest/qgl.c ../qrxgl68k/guest/qgl_gen.c"
+        # and GLES 3 programs on its OpenGL ES contexts (qgl3; qrx_os4_gles_gen.h from gen_os4_gles.py)
+        MESA_SRCS="qrx_os4_mesa.c ../qrxgl68k/guest/qgl.c ../qrxgl68k/guest/qgl_gen.c ../qrxgl68k/guest/qgl3.c ../qrxgl68k/guest/qgl3_gen.c"
     fi
     EXTRA_CFLAGS=$OS4_CFLAGS EXTRA_LIBS=$OS4_LIBS build QRXOS4 qrx_os4.c qrx_os4_dos.c qrx_os4_newlib.c \
         qrx_os4_gfx.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_ilbm.c qrx_os4_boopsi.c qrx_os4_reaction.c qrx_os4_pthreads.c qrx_os4_system.c $MESA_SRCS qrx_os4_dyn.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-os4.c

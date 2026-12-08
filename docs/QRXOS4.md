@@ -370,9 +370,43 @@ Fixed in QRXOS4 for the OS4 releases of amiga-news.de (state per app in
 | Battle for Wesnoth | graphics `GetBitMapAttr` V54 attributes (16..23) answered 0: width 0 | title screen (`qrxos4-desktop-wesnoth.png`) |
 | Sandra's Game, Aveterna | GfxBase NULL in the display functions, a fake display mode, CyberGfx soft attributes off by one, a non-public `WA_PubScreen` | menu / game window (`qrxos4-desktop-sandrasgame.png`, `-aveterna.png`) |
 | PuTTY | `REQ_VarArgs` formatting, `AllocTaskMemEntry`, `strtoll` and more newlib | configuration window (`qrxos4-desktop-putty.png`); the terminal needs diskfont outline fonts |
-| Craft suite | asks mesa.library for an OpenGL ES 3.1 context (wgpu) | refused cleanly (status 5) instead of a broken context; GLES 3 is not on the GL door |
+| Craft suite | asks mesa.library for an OpenGL ES 3.1 context (wgpu) | an OpenGL ES 3.1 context of the host on the GL3 door (below); DeckCraft draws its start screen (`qrxos4-desktop-deckcraft.png`) |
 | Vault | MUI's `MUIV_Font_*` (-1..-8) taken for host strings; TextEditor.mcc missing | MUI setup runs, `MUIA_Window_Window`/`_Screen`/`MUIA_Font` are mirrored; next: a Hollywood class method (0x8002002b) whose super call returns a host pointer |
 | Odyssey | more than 64 MUI custom classes; Calltips/Lamp/Aboutbox.mcc missing | 256 classes, the MCCs built in `build-linux.sh`; next: Process.mui, whose MUIM_Process_Process must run as a guest task |
+
+### OpenGL ES 3.1 for wgpu programs, also on a Raspberry Pi 4 (2026-12-08)
+
+The Craft programs (wgpu's GL backend) ask MesaCreateContext for GLES 3.1. The GL 3.3 door (service
+13, `qrx_gl3.c`) now also makes OpenGL ES 3.1 (else 3.0) contexts of the host: `OP_CREATE` takes a
+second word of flags (`QGL3_CREATE_ES`, `QGL3_CREATE_BE`). A Raspberry Pi 4 (V3D) has ES 3.1 but
+desktop OpenGL 2.1/3.1 only; the board then reports the new feature bit `QEC64_FEATURE_GLES` (4096)
+without `QEC64_FEATURE_GL3`, so WebRender and OBS see no change there. What the door does for ES:
+
+- no swap-bytes pixel store in ES: texels from guest memory are swapped by the door per element
+  (16- and 32-bit types, packed types), over all bytes the pixel store says the transfer touches;
+- `QGL3_CREATE_BE`: a PowerPC program writes buffers in its own byte order and the door cannot know
+  their layout when they are given. It keeps every buffer's bytes (a shadow) and gives the host each
+  4-byte word swapped (floats, 32-bit integers, uniform and storage blocks, indirect commands). What
+  a draw or a pixel transfer reads as bytes or 2-byte values (8-bit colours, 16-bit indices, half
+  floats, 16-bit normalized attributes, 8-bit texels from a pixel buffer) is marked byte by byte and
+  given again in that form; vertex binding points of ES 3.1 are read too. The conversion is its own
+  inverse, so what the host wrote (pack buffers, compute shaders) comes back through `OP_BUFREAD`;
+- framebuffer 0 is read as RGBA bytes and turned into ARGB.
+
+`tests/gles_tests.c` checks all of this against the host (llvmpipe ES 3.2, and with
+`MESA_GL_VERSION_OVERRIDE=3.1 MESA_GLES_VERSION_OVERRIDE=3.1` as on a Pi 4: then the core test skips
+and the ES test passes). On QRXOS4's side (`qrx_os4_mesa.c`) a GLES 3.0/3.1 request gets such a
+context; `gen_os4_gles.py` makes `qrx_os4_gles_gen.h` from the guest library: all 423 functions of
+the door, reached through the SDK's slots by name and through MesaGetProcAddress (also those the SDK
+has no slot for: glDispatchCompute, glBindVertexBuffer, ...). Mapped buffers are guest memory filled
+with `OP_BUFREAD` and given back with glBufferSubData. The host's fast GL calls are off while an ES
+context is current (they write the GL 2.1 stream).
+
+MesaGetProcAddress' stubs moved r3..r9 up for Self and lost r10, the 8th argument, and 64-bit
+arguments were then decoded at the wrong register pair: glBlitFramebuffer (10 arguments) got its
+filter as mask and copied nothing, so DeckCraft's window stayed black. A stub now keeps r10 and calls
+an alias slot that is decoded as the program made the call; stubs of the fast GL calls (at most 7
+register arguments) stay as they were.
 
 Two of these were in QRXMorphOS' MUI layer (`qrx_mos_mui.c`), fixed by that session: MT_MIXED values
 near -1 stay numbers, 256 custom-class slots.
