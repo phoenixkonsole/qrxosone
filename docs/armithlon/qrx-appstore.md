@@ -103,8 +103,8 @@ nur im 64-Bit-Store sichtbar.
 
 | | |
 |---|---|
-| Datei | `thundercat-153.8.0-qrx64-1.tar.xz`, 92.159.372 Bytes, installiert 547,2 MB |
-| SHA-256 | `def34cd83e470c1e333100e91aa673960779c4358c8b2b5388df352b94df500f` |
+| Datei | `thundercat-153.8.0-qrx64-1.tar.xz`, 93.244.780 Bytes, installiert 554,4 MB |
+| SHA-256 | `38e0298492b79ee96a537e249c1bef5ecc0e96950c25d2aa5745ba7098cb11a8` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thundercat-153.8.0-1/thundercat-153.8.0-qrx64-1.tar.xz` |
 | Inhalt | `thundercat/`: Programm `ThunderCat`, `omni.ja`, `browser/omni.ja`, `Fonts/TrueType`, Startskript `Start` (optional eine Adresse: `Execute APPS:thundercat/Start URL`), `start.html`, `logo.png`, AROS-PNG-Icons, `NOTICE` |
 
@@ -122,6 +122,19 @@ Gemessen (Host x86-64, 2 Kerne, Engine mit JIT): qrx.rocks ist nach dem Start vo
 600 s vollständig dargestellt. Vorher hing die Seite: Soft-Float kostete etwa 30 % der Zeit, und zwei
 AROS-Fehler (Signale an beendete Threads, Port-Sperre in uninitialisiertem Speicher) brachten das System zum
 Stehen.
+
+![ThunderCat for AROS mit der Startseite, gezeichnet von WebRender in Software](screenshots/thundercat-qrx64.png)
+
+**Wichtig beim Bauen: rustc mit dem aktuellen LLVM-Patch.** Das rustc-Archiv vom 24.11.2026 im Zweig
+`prebuilt-toolchains` enthält ein älteres m68k64-Backend (rustc hat sein LLVM fest eingebaut). Dort bekommen interne
+Funktionen (`fastcc`) ihre Argumente in Registern, und der Prolog, der den Stapel auf 16 Bytes ausrichtet,
+benutzt `d0` als Hilfsregister und überschreibt damit ein Argument. In ThunderCat traf das
+`create_webrender_instance`: Die Vtable von `gl` ging verloren, der Renderer sprang ins Leere (Privilegverletzung
+bzw. Busfehler beim Start). `llvm-22.1.2-m68k64.patch` behebt beides (fastcc über den Stapel, freies Hilfsregister),
+das Archiv ist aber nie damit neu gebaut worden. Abhilfe: LLVM mit X86 und `llvm-config` aus den Patches bauen
+(`ninja llvm-config llvm-libraries`), dann `tools/armithlon/rust/build-rustc.sh <LLVM-Build> <Arbeitsordner>`.
+Weil das neue rustc dieselbe Versionskennung trägt, erkennt cargo den Wechsel nicht: `obj-browser/release` und
+`obj-browser/m68k64-unknown-aros` vor dem Bau löschen.
 
 Neu bauen: `tools/armithlon/spidermonkey/branding/install-branding.sh <Quellbaum>`, Gecko bauen, dann
 `tools/armithlon/spidermonkey/package-appstore.sh OBJ-BROWSER OUT 1` und
