@@ -2420,6 +2420,61 @@ static uint32_t i_printitext(qrx_mos_t *m)
     return 0;
 }
 
+/* intuition DrawImage(rp A0, image A1, left D0, top D1): struct Image LeftEdge 0, TopEdge 2,
+ * Width 4, Height 6, Depth 8, ImageData 10 (planar words, one plane after the other),
+ * PlanePick 14, PlaneOnOff 15, NextImage 16. Planes not picked take their bit from PlaneOnOff;
+ * the pens go to the RastPort with WriteChunkyPixels. */
+static uint32_t i_drawimage(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));
+    uint32_t im = QRX_A(1), n = 0;
+    int32_t left = (int16_t)QRX_D(0), top = (int16_t)QRX_D(1);
+    if (!rp)
+        return 0;
+    while (im && qrx_mos_valid(m, im, 20) && n++ < 64) {
+        int32_t w = (int16_t)RD16(im + 4), h = (int16_t)RD16(im + 6), d = (int16_t)RD16(im + 8);
+        uint32_t data = RD32(im + 10), wpr = ((uint32_t)w + 15u) / 16u, plane = 0;
+        uint8_t pick = qrx_mos_rd8(m, im + 14), onoff = qrx_mos_rd8(m, im + 15);
+        if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && d >= 0 && d <= 8 &&
+            (!data || qrx_mos_valid(m, data, wpr * 2u * (uint32_t)h * (uint32_t)d))) {
+            UBYTE *pix = calloc((size_t)w * (size_t)h, 1);
+            int b, x, y;
+            if (pix) {
+                for (b = 0; b < 8; b++) {
+                    if (pick & (1u << b)) {
+                        if ((int)plane < d && data) {
+                            uint32_t pa = data + plane * wpr * 2u * (uint32_t)h;
+                            for (y = 0; y < h; y++)
+                                for (x = 0; x < w; x++)
+                                    if (qrx_mos_rd8(m, pa + (uint32_t)y * wpr * 2u + (uint32_t)x / 8u) & (0x80u >> (x & 7)))
+                                        pix[y * w + x] |= (UBYTE)(1u << b);
+                        }
+                        plane++;
+                    } else if (onoff & (1u << b))
+                        for (x = 0; x < w * h; x++)
+                            pix[x] |= (UBYTE)(1u << b);
+                }
+                WriteChunkyPixels(rp, left + (int16_t)RD16(im), top + (int16_t)RD16(im + 2),
+                                  left + (int16_t)RD16(im) + w - 1, top + (int16_t)RD16(im + 2) + h - 1,
+                                  pix, w);
+                free(pix);
+            }
+        }
+        im = RD32(im + 16);
+    }
+    return 0;
+}
+
+/* AddGadget(window A0, gadget A1, position D0): AddGList with one gadget */
+static uint32_t i_addgadget(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    struct Gadget *g = host_gad(m, QRX_A(1));
+    if (!w || !g)
+        return (uint32_t)-1;
+    return AddGList(w, g, QRX_D(0), 1, NULL);
+}
+
 static uint32_t g_textlength(qrx_mos_t *m)
 {
     RP_TEXT_OR_RET(rp);
@@ -4503,6 +4558,8 @@ static void con_putc(void *ctx, char c)
 }
 
 static uint32_t i_printitext(qrx_mos_t *m) { (void)m; return 0; }
+static uint32_t i_drawimage(qrx_mos_t *m) { (void)m; return 0; }
+static uint32_t i_addgadget(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
 
 static uint32_t i_easyrequestargs(qrx_mos_t *m)
 {
@@ -4972,6 +5029,8 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
     { -216, "PrintIText", i_printitext, 0 },
+    { -114, "DrawImage", i_drawimage, 0 },
+    { -42, "AddGadget", i_addgadget, 0 },
     { -348, "AutoRequest", i_autorequest, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", i_openscreentaglist, 0 },
