@@ -100,6 +100,13 @@ static void adopt_layout(qwin *w)
     size_t i, rl = strlen(g_root), dl;
     int k;
     if (env && *env) {
+#if !defined(__AROS__) && !defined(__m68k64__)
+        /* both absolute: the program is usually started as "./game.exe" from its own folder */
+        static char envabs[4096];
+        char rootabs[4096];
+        if (realpath(env, envabs)) env = envabs;
+        if (realpath(g_root, rootabs) && strlen(rootabs) < sizeof(g_root)) { snprintf(g_root, sizeof(g_root), "%s", rootabs); rl = strlen(g_root); }
+#endif
         dl = strlen(env);
         while (dl > 1 && env[dl - 1] == '/') dl--;
         if (dl < rl && !strncmp(g_root, env, dl) && g_root[dl] == '/') {

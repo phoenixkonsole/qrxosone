@@ -410,6 +410,8 @@ static void sh_vtables(qwin *w)
     g_malloc = qw_alloc(w, 8); WR32(g_malloc, g_ma_vt); WR32(g_malloc + 4, 1);
 }
 FN(m_SHGetMalloc) { sh_vtables(w); WR32(a[0], g_malloc); return 0; }
+/* CoGetMalloc(MEMCTX_TASK, IMalloc **): the same task allocator */
+FN(m_CoGetMalloc) { sh_vtables(w); WR32(a[1], g_malloc); return 0; }
 FN(m_SHGetDesktopFolder) { WR32(a[0], sh_new_folder(w, "")); return 0; }
 /* SHGetSpecialFolderLocation(hwnd, csidl, ppidl): the desktop and My Computer are the root */
 FN(m_SHGetSpecialFolderLocation) {
@@ -633,7 +635,7 @@ const qhle qw_modern[] = {
     { "user32", "GetSystemMetricsForDpi", 2, m_GetSystemMetricsForDpi }, { "user32", "SystemParametersInfoForDpi", 5, m_SystemParametersInfoForDpi },
     { "user32", "LogicalToPhysicalPointForPerMonitorDPI", 2, m_one }, { "user32", "PhysicalToLogicalPointForPerMonitorDPI", 2, m_one },
     { "shcore", "GetProcessDpiAwareness", 2, m_GetProcessDpiAwareness }, { "shcore", "GetScaleFactorForMonitor", 2, m_GetScaleFactorForMonitor }, { "ole32", "CoInitializeEx", 2, m_CoInitializeEx }, { "shell32", "SHGetKnownFolderPath", 4, m_SHGetKnownFolderPath },
-    { "ole32", "CoTaskMemAlloc", 1, m_CoTaskMemAlloc }, { "ole32", "CoTaskMemFree", 1, m_CoTaskMemFree }, { "ole32", "CoTaskMemRealloc", 2, m_CoTaskMemRealloc },
+    { "ole32", "CoGetMalloc", 2, m_CoGetMalloc }, { "ole32", "CoTaskMemAlloc", 1, m_CoTaskMemAlloc }, { "ole32", "CoTaskMemFree", 1, m_CoTaskMemFree }, { "ole32", "CoTaskMemRealloc", 2, m_CoTaskMemRealloc },
     { "combase", "CoTaskMemAlloc", 1, m_CoTaskMemAlloc }, { "combase", "CoTaskMemFree", 1, m_CoTaskMemFree },
     { "version", "GetFileVersionInfoSizeW", 2, m_GetFileVersionInfoSizeW }, { "version", "GetFileVersionInfoW", 4, m_GetFileVersionInfoW },
     { "version", "GetFileVersionInfoSizeExW", 3, m_GetFileVersionInfoSizeExW }, { "version", "GetFileVersionInfoExW", 5, m_GetFileVersionInfoExW },
