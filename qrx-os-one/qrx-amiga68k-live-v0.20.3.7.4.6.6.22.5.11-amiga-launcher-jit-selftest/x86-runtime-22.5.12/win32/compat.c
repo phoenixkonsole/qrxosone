@@ -54,6 +54,7 @@ static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a
 }
 FN(c_ok0) { UNUSED; return 0; }
 FN(c_ok1) { UNUSED; return 1; }
+FN(c_GdiBatchLimit) { UNUSED; return 20; }                    /* GDI draws at once: the previous (default) limit */
 /* The NT security calls, as Windows 95 has them: they fail with ERROR_CALL_NOT_IMPLEMENTED, and
    setup programs take that as "no NT, no rights to check". */
 FN(c_nosec) { (void)a; w->last_error = 120; return 0; }
@@ -601,6 +602,11 @@ FN(c_ShellExecuteA) {                    /* (hwnd, verb, file, params, dir, show
     params[0] = dir[0] = 0;
     if (a[3]) rd_str(w, a[3], params, sizeof(params));
     if (a[4]) rd_str(w, a[4], dir, sizeof(dir));
+    {   /* a folder: Explorer would show it (setups open their Start menu group); taken as done */
+        struct stat st;
+        qw_fs_map(w, file, host, sizeof(host));
+        if (file[0] && !stat(host, &st) && S_ISDIR(st.st_mode)) { qw_log(w, "ShellExecute: folder %s (no Explorer window)", file); return 42; }
+    }
     k = find_exe(w, file, host, sizeof(host), win, sizeof(win));
     if (!k) return 2;                                              /* file not found */
     if (k != 1) return 31;                                         /* documents have no application here */
@@ -837,6 +843,37 @@ static void reg_load(void)
         size_t i;
         for (i = 0; i < sizeof(cv) / sizeof(cv[0]); i++)
             if (!val_find(k, cv[i][0])) val_set(k, cv[i][0], 1, (const uint8_t *)cv[i][1], (uint32_t)strlen(cv[i][1]) + 1u);
+    }
+    {   /* Explorer's Shell Folders: setups put their Start menu links where these point (the
+         * Diablo setup failed without them). The same folders as SHGetFolderPath. */
+        static const char *const sf[][2] = {
+            { "Desktop", "C:\\users\\qrx\\Desktop" }, { "Personal", "C:\\users\\qrx\\Documents" },
+            { "AppData", "C:\\users\\qrx\\AppData\\Roaming" }, { "Local AppData", "C:\\users\\qrx\\AppData\\Local" },
+            { "Start Menu", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu" },
+            { "Programs", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs" },
+            { "Startup", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" },
+            { "Favorites", "C:\\users\\qrx\\Favorites" }, { "My Music", "C:\\users\\qrx\\Music" }, { "Fonts", "C:\\windows\\Fonts" },
+            { "SendTo", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\SendTo" }, { "Templates", "C:\\windows\\ShellNew" },
+        };
+        static const char *const cf[][2] = {
+            { "Common Desktop", "C:\\users\\Public\\Desktop" }, { "Common Documents", "C:\\users\\Public\\Documents" },
+            { "Common Start Menu", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu" },
+            { "Common Programs", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs" },
+            { "Common Startup", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" },
+            { "Common AppData", "C:\\ProgramData" },
+        };
+        static const char *const uk[] = { "hkcu\\software\\microsoft\\windows\\currentversion\\explorer\\shell folders",
+                                          "hkcu\\software\\microsoft\\windows\\currentversion\\explorer\\user shell folders" };
+        const char *ck = "hklm\\software\\microsoft\\windows\\currentversion\\explorer\\shell folders";
+        size_t i, k;
+        for (k = 0; k < 2; k++) {
+            key_known(uk[k]);
+            for (i = 0; i < sizeof(sf) / sizeof(sf[0]); i++)
+                if (!val_find(uk[k], sf[i][0])) val_set(uk[k], sf[i][0], 1, (const uint8_t *)sf[i][1], (uint32_t)strlen(sf[i][1]) + 1u);
+        }
+        key_known(ck);
+        for (i = 0; i < sizeof(cf) / sizeof(cf[0]); i++)
+            if (!val_find(ck, cf[i][0])) val_set(ck, cf[i][0], 1, (const uint8_t *)cf[i][1], (uint32_t)strlen(cf[i][1]) + 1u);
     }
     {   /* The keys of Windows NT the system information of programs reads (3DMark2001: the CPU,
          * its clock and features; the Windows version). The system reports Windows XP SP3 and
@@ -4359,7 +4396,7 @@ const qhle qw_compat[] = {
     U("SetCaretPos", c_ok1, 2), U("CreateCaret", c_ok1, 4), U("DestroyCaret", c_ok1, 0), U("HideCaret", c_ok1, 1), U("ShowCaret", c_ok1, 1),
     U("DestroyAcceleratorTable", c_ok1, 1), U("CreateAcceleratorTableA", c_ok1, 2), U("GetClipCursor", c_ok1, 1), U("AnyPopup", c_ok0, 0), U("InsertMenuA", c_ok1, 5),
     /* gdi32 */
-    G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
+    G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("GdiSetBatchLimit", c_GdiBatchLimit, 1), G("GdiGetBatchLimit", c_GdiBatchLimit, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
     G("SetWindowOrgEx", c_ok1, 4), G("SetViewportOrgEx", c_ok1, 4), G("GetBkMode", c_ok1, 1), G("ResizePalette", c_ok1, 2), G("AnimatePalette", qw_gdi_AnimatePalette, 4),
     G("GetNearestPaletteIndex", c_ok0, 2), G("CreateHalftonePalette", c_ok1, 1), G("AddFontResourceA", c_ok1, 1),
     G("RemoveFontResourceA", c_ok1, 1), G("GetRegionData", c_ok0, 3),
@@ -4404,7 +4441,7 @@ const qhle qw_compat[] = {
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
     ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
     { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "DragFinish", 1, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
-    { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 }, { "shell32", "SHGetMalloc", 1, c_efail }, { "shell32", "SHGetDesktopFolder", 1, c_efail }, { "shell32", "SHGetSpecialFolderLocation", 3, c_efail }, { "shell32", "SHGetPathFromIDList", 2, c_ok0 },
+    { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 },
     { "version", "VerLanguageNameA", 3, c_VerLanguageNameA }, { "dsetup", "DirectXSetupGetVersion", 2, c_DirectXSetupGetVersion },
     { "advpack", "DoInfInstall", 1, c_DoInfInstall }, { "advpack", "RunSetupCommandA", 8, c_RunSetupCommandA }, { "advpack", "RunSetupCommand", 8, c_RunSetupCommandA },
     { "advpack", "LaunchINFSectionA", 4, c_LaunchINFSectionA }, { "advpack", "LaunchINFSection", 4, c_LaunchINFSectionA }, { "advpack", "LaunchINFSectionEx", 4, c_LaunchINFSectionA }, { "advpack", "IsNTAdmin", 2, c_ok1 },
