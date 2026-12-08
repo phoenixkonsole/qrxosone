@@ -1176,6 +1176,16 @@ static void f_CGGetActiveDisplayList(qd_t *q)
     if (A(2)) qd_w32(q, A(2), 1);
     RET(0);
 }
+/* CGWarpMouseCursorPosition(CGPoint): the point's two floats come in r3 and r4 */
+static void f_CGWarpMouseCursorPosition(qd_t *q)
+{
+    float x, y;
+    uint32_t a = A(0), b = A(1);
+    memcpy(&x, &a, 4);
+    memcpy(&y, &b, 4);
+    qd_host_warp((int)x, (int)y);
+    RET(0);
+}
 static void f_CGGetLastMouseDelta(qd_t *q) { if (A(0)) qd_w32(q, A(0), 0); if (A(1)) qd_w32(q, A(1), 0); }
 
 /* ======== QuickTime: graphics importers and movies ======== */
@@ -1689,7 +1699,7 @@ const qd_export_t qd_toolbox[] = {
     Z(CGCaptureAllDisplays), Z(CGReleaseAllDisplays), Z(CGDisplayIOServicePort), X(CGGetDisplayTransferByTable),
     Z(CGSetDisplayTransferByTable), Z(CGSetDisplayTransferByFormula), Z(CGDisplayRestoreColorSyncSettings),
     Z(CGDisplayHideCursor), Z(CGDisplayShowCursor), Z(CGAssociateMouseAndMouseCursorPosition),
-    Z(CGWarpMouseCursorPosition), Z(CGDisplayMoveCursorToPoint), X(CGGetActiveDisplayList), X(CGGetLastMouseDelta),
+    X(CGWarpMouseCursorPosition), Z(CGDisplayMoveCursorToPoint), X(CGGetActiveDisplayList), X(CGGetLastMouseDelta),
     { "_CGDisplayIsCaptured", ret0 }, { "_CGShieldingWindowLevel", ret0 }, { "_CGDisplayIsMain", ret1 },
     /* QuickTime */
     X(EnterMovies), N(ExitMovies), X(GetGraphicsImporterForFile), X(GetGraphicsImporterForFileWithFlags),

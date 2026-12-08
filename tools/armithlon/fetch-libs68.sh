@@ -76,5 +76,9 @@ for n in freetype2 harfbuzz; do
     cp "$D/.dl/$n/$n/Libs/$n.library" "$D/Libs68k/"
     readme util/libs/$n $n
 done
+# openurl.library 7.18 (LGPL): DefBrowser, programs that open links (it replaces the HLE's placeholder)
+get comm/www/OpenURL-7.18.lha
+cp "$D/.dl/OpenURL-7.18/OpenURL/Libs/AmigaOS3/openurl.library" "$D/Libs68k/"
+readme comm/www/OpenURL-7.18 openurl
 chmod -R a+rX "$D/Libs68k" "$D/Certs"
 echo "68k libraries in $D:"; ls -R "$D/Libs68k"

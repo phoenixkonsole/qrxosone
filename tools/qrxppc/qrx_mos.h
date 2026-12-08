@@ -448,6 +448,7 @@ void qrx_mos_end_task(qrx_mos_t *m, int index);
 uint64_t qrx_mos_now_ms(void);
 uint64_t qrx_mos_timers(qrx_mos_t *m);   /* replies due timer requests; next due time or 0 */
 void qrx_mos_sem_released(qrx_mos_t *m, uint32_t sem);
+int qrx_mos_lib_is_stub(qrx_mos_t *m, const char *name);
 uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version);
 
 /* RawDoFmt engine: 68k data stream (16-bit %d unless 'l').  Writes through

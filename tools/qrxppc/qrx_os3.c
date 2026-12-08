@@ -1137,7 +1137,9 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
  * lock: on AROS from the system's own list (devices, volumes, assigns), on the host from the assigns
  * and the volumes (the drawers of the root). Dateimanager (LittleFile, DOpus) show their drives
  * from it. An entry: dol_Next (BPTR, 0), dol_Type (4), dol_Task (8, a port nothing reads, for
- * devices and volumes: "mounted"), dol_Lock (12), the type's fields (16-39), dol_Name (40, BSTR). */
+ * devices and volumes: "mounted"), dol_Lock (12), the type's fields (16-39), dol_Name (40, BSTR).
+ * Each handler has a port of its own, a volume the one of the device it is in (on AROS: the same
+ * handler port): programs name a volume by its device that way (DefBrowser: "DH0:", not "Work:"). */
 #define DL_MAX 64
 #define DL_SIZE 80u                    /* the entry (44) and its name (BSTR, up to 35 letters) */
 #define DLT_DEVICE_ 0u
@@ -1147,8 +1149,41 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
 #define DLT_NONBINDING_ 4u
 
 static uint32_t dl_block, dl_port;
+/* --trace, or --tracelib with dos.library: the DOS list calls too */
+#define DL_TRACE(m) ((m)->trace || strstr((m)->tracelib, "dos.library"))
+#define DL_PORTS 32
+static struct {
+    const void *key;
+    uint32_t port;
+} dl_ports[DL_PORTS];
 
+/* the port for a handler (key: AROS' dol_Task; NULL: one of its own) */
+static uint32_t dl_port_for(qrx_mos_t *m, const void *key)
+{
+    unsigned i;
+    for (i = 0; i < DL_PORTS && dl_ports[i].port; i++)
+        if (key && dl_ports[i].key == key)
+            return dl_ports[i].port;
+    if (i == DL_PORTS)
+        return dl_port;
+    dl_ports[i].port = qrx_mos_perm(m, 40, 4);
+    if (!dl_ports[i].port)
+        return dl_port;
+    dl_ports[i].key = key ? key : (const void *)&dl_ports[i];
+    qrx_mos_wr8(m, dl_ports[i].port + 8, 4);           /* NT_MSGPORT */
+    qrx_mos_wr8(m, dl_ports[i].port + 14, 2);          /* PA_IGNORE */
+    qrx_mos_wr32(m, dl_ports[i].port + 20, dl_ports[i].port + 24);
+    qrx_mos_wr32(m, dl_ports[i].port + 28, dl_ports[i].port + 20);
+    return dl_ports[i].port;
+}
+
+static void dl_add_(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name, uint32_t port);
 static void dl_add(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name)
+{
+    dl_add_(m, n, type, name, dl_port);
+}
+
+static void dl_add_(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name, uint32_t port)
 {
     uint32_t e, len = (uint32_t)strlen(name), i;
     if (*n >= DL_MAX || !len)
@@ -1165,7 +1200,7 @@ static void dl_add(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name)
     memset(m->mem + e, 0, DL_SIZE);
     qrx_mos_wr32(m, e + 4u, type);
     if (type == DLT_DEVICE_ || type == DLT_VOLUME_)
-        qrx_mos_wr32(m, e + 8u, dl_port);
+        qrx_mos_wr32(m, e + 8u, port);
     if (type == DLT_VOLUME_)
         qrx_mos_wr32(m, e + 32u, 0x444F5301u);          /* dl_DiskType: DOS\1 */
     qrx_mos_wr32(m, e + 40u, (e + 44u) >> 2);           /* dol_Name */
@@ -1199,9 +1234,14 @@ static uint32_t dl_build(qrx_mos_t *m)
             uint32_t t = d->dol_Type == DLT_DEVICE ? DLT_DEVICE_ : d->dol_Type == DLT_VOLUME ? DLT_VOLUME_ :
                          d->dol_Type == DLT_LATE ? DLT_LATE_ : d->dol_Type == DLT_NONBINDING ? DLT_NONBINDING_ :
                          DLT_DIRECTORY_;
-            /* a device without a handler running is not mounted yet: dol_Task 0 tells programs */
-            if (name)
-                dl_add(m, &n, t, name);
+            /* a device and its volume: the port of their handler (DoPkt on it reaches it) */
+            if (name) {
+                uint32_t port = dl_port;
+                if ((t == DLT_DEVICE_ || t == DLT_VOLUME_) && d->dol_Task &&
+                    !(port = qrx_os3_handler_proxy(m, d->dol_Task)))
+                    port = dl_port_for(m, d->dol_Task);
+                dl_add_(m, &n, t, name, port);
+            }
         }
         UnLockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS | LDF_READ);
     }
@@ -1209,6 +1249,7 @@ static uint32_t dl_build(qrx_mos_t *m)
     if (m->root[0]) {
         DIR *dir = opendir(m->root);
         struct dirent *de;
+        uintptr_t k = 0;
         while (dir && (de = readdir(dir)) != NULL) {
             char path[QRX_MOS_PATH + 300];
             struct stat st;
@@ -1216,7 +1257,7 @@ static uint32_t dl_build(qrx_mos_t *m)
                 continue;
             snprintf(path, sizeof(path), "%s/%s", m->root, de->d_name);
             if (!stat(path, &st) && S_ISDIR(st.st_mode))
-                dl_add(m, &n, DLT_VOLUME_, de->d_name);
+                dl_add_(m, &n, DLT_VOLUME_, de->d_name, dl_port_for(m, (const void *)++k));
         }
         if (dir)
             closedir(dir);
@@ -1256,9 +1297,11 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
-    if ((lvo == -684 || lvo == -690 || lvo == -240) && !strcmp(m->libs[libi].def->name, "dos.library") &&
-        qrx_os3_handler_call(m, lvo, r))
-        return 1;                           /* AROS' DOS devices: FindDosEntry, NextDosEntry, DoPkt */
+    /* AROS' DOS devices: FindDosEntry of a device (its handler's port), DoPkt; the rest of the
+     * DOS list (NextDosEntry, FindDosEntry of a volume or an assign) is the list below */
+    if ((lvo == -684 || lvo == -240) && !strcmp(m->libs[libi].def->name, "dos.library") &&
+        qrx_os3_handler_call(m, lvo, r) && (lvo == -240 || *r))
+        return 1;
     if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
         /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
          * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
@@ -1393,11 +1436,12 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
         case -552:     /* OpenLibrary(A1 name, D0 version) */
         case -408: {   /* OldOpenLibrary(A1 name) */
             char name[128];
-            uint32_t ver = lvo == -552 ? s->gpr[QRX_M68_D(0)] : 0, b;
+            uint32_t ver = lvo == -552 ? s->gpr[QRX_M68_D(0)] : 0, b = 0;
             qrx_mos_str(m, s->gpr[QRX_M68_A(1)], name, sizeof(name));
-            if (qrx_mos_find_lib(m, name, ver))
-                return 0;                     /* the HLE's own */
-            b = qrx_os3_open68(m, name, ver);
+            if (qrx_mos_find_lib(m, name, ver) && !(qrx_mos_lib_is_stub(m, name) &&
+                                                    (b = qrx_os3_open68(m, name, ver)) != 0))
+                return 0;                     /* the HLE's own (a placeholder yields to a 68k file) */
+            b = b ? b : qrx_os3_open68(m, name, ver);
             if (!b)
                 b = mcc_probe(m, name, ver);
             if (!b) {
@@ -1464,6 +1508,13 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
         case -654:     /* LockDosList(D1 flags) */
         case -666:     /* AttemptLockDosList */
             *r = dl_build(m);
+            if (DL_TRACE(m)) {
+                uint32_t e = *r, k = 0;
+                qrx_mos_log(m, "LockDosList(%x)", s->gpr[QRX_M68_D(1)]);
+                while (e && (e = qrx_mos_rd32(m, e) << 2) != 0 && k++ < DL_MAX)
+                    qrx_mos_log(m, "  type %u task %08x \"%.*s\"", qrx_mos_rd32(m, e + 4u), qrx_mos_rd32(m, e + 8u),
+                                (int)qrx_mos_rd8(m, e + 44u), (const char *)m->mem + e + 45u);
+            }
             return 1;
         case -660:     /* UnLockDosList */
             *r = 0;
@@ -1504,10 +1555,15 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             if (k && name[k - 1] == ':')
                 name[k - 1] = 0;
             *r = dl_next(m, s->gpr[QRX_M68_D(1)], s->gpr[QRX_M68_D(3)], name);
+            if (DL_TRACE(m))
+                qrx_mos_log(m, "FindDosEntry(\"%s\", %x) -> %x", name, s->gpr[QRX_M68_D(3)], *r);
             return 1;
         }
         case -690:     /* NextDosEntry(D1 dlist, D2 flags) */
             *r = dl_next(m, s->gpr[QRX_M68_D(1)], s->gpr[QRX_M68_D(2)], NULL);
+            if (DL_TRACE(m) && *r)
+                qrx_mos_log(m, "NextDosEntry(%x) -> type %u \"%.*s\"", s->gpr[QRX_M68_D(2)], qrx_mos_rd32(m, *r + 4u),
+                            (int)qrx_mos_rd8(m, *r + 44u), (const char *)m->mem + *r + 45u);
             return 1;
         default:
             break;

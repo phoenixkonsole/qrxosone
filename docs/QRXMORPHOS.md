@@ -258,6 +258,16 @@ für die Spalten und zehn weitere. Zunes eigene Strings (Preparses aus dem Forma
 Brücke deshalb nur aus den ersten zehn Spalten. Test: `mos-tests/lt` (List.mui mit Display-Hook,
 eine Unterklasse und eine Unterklasse, die die Nachricht kopiert).
 
+`\33A[Adresse]` in Strings für Zunes Text-Engine (MUI 4) zeigt auf eine `struct MUI_AlphaData`
+(Breite, Höhe, zwei LONGs, dann ARGB). Im Gast ist das eine Gast-Adresse, mit der Zune nichts
+anfangen kann. RapaGUI (Vault) schreibt außerdem `\33A[Adresse,Länge]` in seine Listeneinträge.
+Für Strings aus Display-Hooks und Display-Methoden bekommt Zune deshalb eine Kopie mit
+Host-Adresse. Zeigt die Adresse auf eine `MUI_AlphaData` im Gast, wird nur die Adresse übersetzt
+(gleiches Layout). Steht dort eine PNG- oder JPEG-Datei, wird sie dekodiert und zwischengespeichert;
+die Decoder gibt es nur in QRXOS4 (`qrx_os4_png_decode`, schwache Platzhalter in QRXMorphOS). Mit
+`QRX_MOS_MUILOG` protokolliert die Brücke die ersten 16 Bytes jedes solchen Bildes und das
+Ergebnis. Test: `mos-tests/lt`.
+
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
 ![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)
