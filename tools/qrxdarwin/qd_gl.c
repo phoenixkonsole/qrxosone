@@ -1417,6 +1417,7 @@ void qd_host_pump(qd_t *q)
     if (!start_ms) start_ms = mono_ms() ? mono_ms() : 1;
     scripted_keys();
     qd_sound_pump(q);
+    qd_classic_pump(q);
     if (!win) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -1644,7 +1645,7 @@ static const qd_export_t agl_exports[] = {
     { "_aglUpdateContext", a_true }, { "_aglDescribePixelFormat", a_DescribePixelFormat }, { "_aglUseFont", a_UseFont },
     { "_aglNextPixelFormat", a_zero }, { "_aglCopyContext", a_true }, { "_aglGetDrawable", a_zero },
     { "_aglConfigure", a_true }, { "_aglResetLibrary", a_noop }, { "_aglGetVersion", a_noop },
-    { "_aglQueryRendererInfo", a_zero }, { "_aglDestroyRendererInfo", a_noop },
+    { "_aglDestroyRendererInfo", a_noop }, { "_aglSurfaceTexture", a_noop },
     { "_gluPerspective", u_Perspective }, { "_gluLookAt", u_LookAt }, { "_gluOrtho2D", u_Ortho2D },
     { "_gluErrorString", u_ErrorString }, { "_gluBuild2DMipmaps", u_Build2DMipmaps },
     { NULL, NULL },

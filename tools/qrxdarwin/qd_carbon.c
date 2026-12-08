@@ -9,6 +9,8 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -78,6 +80,8 @@ static void f_HandToHand(qd_t *q)
 
 /* ---- FSRef ---- */
 #define FSREF_MAGIC 0x51444652u    /* "QDFR" */
+#define nsvErr (-35)
+#define VOLUME_NAME "Macintosh HD"
 #define DIRID_BASE 100              /* directory ids: path ids + 100 (1 and 2 are the volume's) */
 #define VREFNUM ((uint16_t)-100)
 static char **paths;
@@ -94,6 +98,12 @@ static uint32_t path_id(const char *p)
     }
     paths[npaths] = strdup(p);
     return npaths++;
+}
+/* the Mac directory id of a host directory: the host root is the volume's root directory (2),
+ * whose parent is 1, so walks up the parent chain end */
+static uint32_t dir_id(const char *p)
+{
+    return !strcmp(p, "/") ? 2 : path_id(p) + DIRID_BASE;
 }
 
 static void make_ref(qd_t *q, uint32_t ref, const char *path)
@@ -229,7 +239,9 @@ static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char 
     struct stat st;
     (void)q;
     if (stat(path, &st)) {
-        if (!create && type != 0x646C6962 && type != 0x70726566 && type != 0x74656D70)
+        /* the folders every Mac OS X user has are made on first use */
+        if (!create && type != 0x646C6962 && type != 0x70726566 && type != 0x74656D70 && type != 0x646F6373 &&
+            type != 0x61737570 && type != 0x63616368)
             return fnfErr;
         if (mkdirs(path))
             return oserr(errno);
@@ -319,8 +331,8 @@ static int put_catinfo(qd_t *q, const char *path, uint32_t ci)
         snprintf(par, sizeof par, "%s", path);
         char *sl = strrchr(par, '/');
         if (sl && sl != par) *sl = 0;
-        qd_w32(q, ci + 4, path_id(par) + DIRID_BASE);
-        qd_w32(q, ci + 8, path_id(path) + DIRID_BASE);
+        qd_w32(q, ci + 4, dir_id(par));
+        qd_w32(q, ci + 8, dir_id(path));
     }
     put_utc(q, ci + 16, st.st_ctime);
     put_utc(q, ci + 24, st.st_mtime);
@@ -435,6 +447,20 @@ static const char *dir_path(uint32_t dirid)
     return NULL;
 }
 
+/* the default directory (vRefNum 0, dirID 0) is the application's folder, as the Finder sets it:
+ * the folder holding a CFM program, or the one holding an .app bundle */
+void qd_set_default_dir(const char *exe)
+{
+    char d[4096];
+    snprintf(d, sizeof d, "%s", exe);
+    char *m = strstr(d, ".app/Contents/MacOS/");
+    if (m) m[4] = 0;
+    char *sl = strrchr(d, '/');
+    if (!sl) return;
+    if (sl == d) sl[1] = 0; else *sl = 0;
+    default_dir = dir_id(d);
+}
+
 /* Mac name (MacRoman Pascal string) -> UTF-8 host name */
 static void mac_name(const uint8_t *p, int n, char *out, size_t size)
 {
@@ -460,6 +486,36 @@ static void mac_name(const uint8_t *p, int n, char *out, size_t size)
     out[o] = 0;
 }
 
+/* names longer than an FSSpec holds (63) are shortened the way Mac OS X does, "start#ID.ext", and
+ * the shortened name leads back to the long one */
+#define MAX_LONG_NAMES 4096
+static char *long_names[MAX_LONG_NAMES];
+static int nlong_names;
+static void short_name(const char *leaf, char *out, size_t size)
+{
+    int id = -1;
+    for (int i = 0; i < nlong_names; i++) if (!strcmp(long_names[i], leaf)) { id = i; break; }
+    if (id < 0 && nlong_names < MAX_LONG_NAMES) { id = nlong_names; long_names[nlong_names++] = strdup(leaf); }
+    const char *dot = strrchr(leaf, '.');
+    size_t el = dot && strlen(dot) <= 8 ? strlen(dot) : 0;
+    char tag[16];
+    snprintf(tag, sizeof tag, "#%X", id + 0x1000);
+    size_t keep = 63 - strlen(tag) - el;
+    snprintf(out, size, "%.*s%s%s", (int)keep, leaf, tag, el ? dot : "");
+}
+static const char *long_name(const char *comp)
+{
+    const char *h = strrchr(comp, '#');
+    if (!h) return comp;
+    unsigned id = (unsigned)strtoul(h + 1, NULL, 16) - 0x1000;
+    if (id < (unsigned)nlong_names) {
+        char s[256];
+        short_name(long_names[id], s, sizeof s);
+        if (!strcmp(s, comp)) return long_names[id];
+    }
+    return comp;
+}
+
 /* a Mac path (Pascal string, ':'-separated, relative when it starts with ':') against a directory id */
 static int resolve_mac_path(uint32_t dirid, const uint8_t *name, char *out, size_t size)
 {
@@ -468,11 +524,15 @@ static int resolve_mac_path(uint32_t dirid, const uint8_t *name, char *out, size
     int n = name ? name[0] : 0;
     const uint8_t *p = name ? name + 1 : NULL;
     if (n && p[0] != ':' && memchr(p, ':', n)) {
-        /* a full path: "Volume:dir:file" - the volume is the host root */
+        /* a full path "Volume:dir:file" when the first name is the volume's (the host root); programs
+         * also pass "folder:file" relative to the directory, which the Mac resolves that way when no
+         * volume has that name */
         const uint8_t *c = memchr(p, ':', n);
-        base = "/";
-        n -= (int)(c - p);
-        p = c;
+        if ((size_t)(c - p) == strlen(VOLUME_NAME) && !strncasecmp((const char *)p, VOLUME_NAME, c - p)) {
+            base = "/";
+            n -= (int)(c - p);
+            p = c;
+        }
     }
     if (!base)
         return -1;
@@ -489,7 +549,7 @@ static int resolve_mac_path(uint32_t dirid, const uint8_t *name, char *out, size
             char comp[1024];
             mac_name(p + i, j - i, comp, sizeof comp);
             size_t l = strlen(out);
-            snprintf(out + l, size - l, "%s%s", l && out[l - 1] == '/' ? "" : "/", comp);
+            snprintf(out + l, size - l, "%s%s", l && out[l - 1] == '/' ? "" : "/", long_name(comp));
         }
         i = j + 1;
     }
@@ -509,10 +569,14 @@ static void put_spec(qd_t *q, uint32_t spec, const char *path)
     else snprintf(par, sizeof par, "/");
     memset(qd_ptr(q, spec), 0, 70);
     qd_w16(q, spec, VREFNUM);
-    qd_w32(q, spec + 2, path_id(par) + DIRID_BASE);
+    qd_w32(q, spec + 2, dir_id(par));
     /* UTF-8 -> MacRoman is not needed for the ASCII names of game data */
+    if (strlen(leafb) > 63) {
+        char sh[64];
+        short_name(leaf, sh, sizeof sh);
+        snprintf(leafb, sizeof leafb, "%s", sh);
+    }
     size_t n = strlen(leafb);
-    if (n > 63) n = 63;
     *qd_ptr(q, spec + 6) = (uint8_t)n;
     for (size_t i = 0; i < n; i++)
         *qd_ptr(q, spec + 7 + i) = leafb[i] == ':' ? '/' : (uint8_t)leafb[i];
@@ -684,7 +748,7 @@ static void f_FSpDirCreate(qd_t *q)
     char path[4096];
     if (!qd_fsspec_path(q, A(0), path, sizeof path)) { RET(dirNFErr); return; }
     if (mkdir(path, 0755)) { RET(oserr(errno)); return; }
-    if (A(2)) qd_w32(q, A(2), path_id(path) + DIRID_BASE);
+    if (A(2)) qd_w32(q, A(2), dir_id(path));
     RET(noErr);
 }
 /* DirCreate(vRefNum, parentDirID, directoryName, long *createdDirID) */
@@ -693,7 +757,7 @@ static void f_DirCreate(qd_t *q)
     char path[4096];
     if (resolve_mac_path(A(1), qd_ptr(q, A(2)), path, sizeof path)) { RET(dirNFErr); return; }
     if (mkdir(path, 0755) && errno != EEXIST) { RET(oserr(errno)); return; }
-    if (A(3)) qd_w32(q, A(3), path_id(path) + DIRID_BASE);
+    if (A(3)) qd_w32(q, A(3), dir_id(path));
     RET(errno == EEXIST ? dupFNErr : noErr);
 }
 static void f_FSpGetFInfo(qd_t *q)
@@ -711,8 +775,11 @@ static void f_FindFolder(qd_t *q)
     int e = find_folder(q, (int16_t)A(0), A(1), (A(2) & 0xFF) != 0, path);
     if (!e) {
         if (A(3)) qd_w16(q, A(3), VREFNUM);
-        if (A(4)) qd_w32(q, A(4), path_id(path) + DIRID_BASE);
+        if (A(4)) qd_w32(q, A(4), dir_id(path));
     }
+    if (getenv("QRX_DARWIN_TRACE_FILES"))
+        fprintf(stderr, "qrx-darwin: FindFolder '%.4s' -> %s (%d, dir %u)\n", (char *)&(uint32_t){ __builtin_bswap32(A(1)) },
+                e ? "-" : path, e, e ? 0 : dir_id(path));
     RET(e);
 }
 /* alias records (version 2): the target's name at 50, its parent's name (tag 0) and its full Mac path
@@ -784,6 +851,371 @@ static void f_FSResolveAlias(qd_t *q)
     if (!r) make_ref(q, A(2), path);
     if (A(3)) *qd_ptr(q, A(3)) = 0;
     RET(r);
+}
+
+/* ======== classic parameter-block calls (CFM programs): run at once; the Async forms then call
+ * ioCompletion(pb) like an interrupt-time completion would ======== */
+#define MAC_EPOCH 2082844800u            /* 1904 -> 1970 */
+static void pb_done(qd_t *q, uint32_t pb, int16_t err, int async)
+{
+    qd_w16(q, pb + 16, (uint16_t)err);
+    RET(err);
+    uint32_t done = async ? qd_r32(q, pb + 12) : 0;
+    if (done) {
+        uint32_t a[1] = { pb };
+        qd_call(q, done, 1, a);
+        RET(err);
+    }
+}
+static off_t seek_mode(int fd, int mode, int64_t off)
+{
+    switch (mode & 3) {
+    case 1: return lseek(fd, off, SEEK_SET);
+    case 2: return lseek(fd, off, SEEK_END);
+    case 3: return lseek(fd, off, SEEK_CUR);
+    default: return lseek(fd, 0, SEEK_CUR);
+    }
+}
+/* IOParam: ioRefNum 24, ioBuffer 32, ioReqCount 36, ioActCount 40, ioPosMode 44, ioPosOffset 46 */
+static void pb_rw(qd_t *q, int write_, int async)
+{
+    uint32_t pb = A(0);
+    int fd = ref_fd((int16_t)qd_r16(q, pb + 24));
+    if (fd < 0) { pb_done(q, pb, -51, async); return; }
+    seek_mode(fd, qd_r16(q, pb + 44), (int32_t)qd_r32(q, pb + 46));
+    uint32_t want = qd_r32(q, pb + 36);
+    ssize_t n = write_ ? write(fd, qd_ptr(q, qd_r32(q, pb + 32)), want) : read(fd, qd_ptr(q, qd_r32(q, pb + 32)), want);
+    qd_w32(q, pb + 40, n < 0 ? 0 : (uint32_t)n);
+    qd_w32(q, pb + 46, (uint32_t)lseek(fd, 0, SEEK_CUR));
+    pb_done(q, pb, n < 0 ? ioErr : (!write_ && (uint32_t)n < want) ? -39 : noErr, async);
+}
+static void f_PBReadSync(qd_t *q) { pb_rw(q, 0, 0); }
+static void f_PBReadAsync(qd_t *q) { pb_rw(q, 0, 1); }
+static void f_PBWriteSync(qd_t *q) { pb_rw(q, 1, 0); }
+static void f_PBWriteAsync(qd_t *q) { pb_rw(q, 1, 1); }
+static void f_PBCloseSync(qd_t *q)
+{
+    uint32_t pb = A(0);
+    int16_t r = (int16_t)qd_r16(q, pb + 24);
+    int fd = ref_fd(r);
+    if (fd < 0) { pb_done(q, pb, -51, 0); return; }
+    close(fd);
+    fds[r - 1] = 0;
+    pb_done(q, pb, noErr, 0);
+}
+static void pb_geteof(qd_t *q, int async)
+{
+    uint32_t pb = A(0);
+    struct stat st;
+    int fd = ref_fd((int16_t)qd_r16(q, pb + 24));
+    if (fd < 0 || fstat(fd, &st)) { pb_done(q, pb, -51, async); return; }
+    qd_w32(q, pb + 28, (uint32_t)st.st_size);
+    pb_done(q, pb, noErr, async);
+}
+static void f_PBGetEOFSync(qd_t *q) { pb_geteof(q, 0); }
+static void f_PBGetEOFAsync(qd_t *q) { pb_geteof(q, 1); }
+static void pb_seteof(qd_t *q, int async)
+{
+    uint32_t pb = A(0);
+    int fd = ref_fd((int16_t)qd_r16(q, pb + 24));
+    if (fd < 0) { pb_done(q, pb, -51, async); return; }
+    pb_done(q, pb, ftruncate(fd, qd_r32(q, pb + 28)) ? ioErr : noErr, async);
+}
+static void f_PBSetEOFSync(qd_t *q) { pb_seteof(q, 0); }
+static void f_PBSetEOFAsync(qd_t *q) { pb_seteof(q, 1); }
+static void pb_setfpos(qd_t *q, int async)
+{
+    uint32_t pb = A(0);
+    int fd = ref_fd((int16_t)qd_r16(q, pb + 24));
+    if (fd < 0) { pb_done(q, pb, -51, async); return; }
+    off_t r = seek_mode(fd, qd_r16(q, pb + 44), (int32_t)qd_r32(q, pb + 46));
+    if (r >= 0) qd_w32(q, pb + 46, (uint32_t)r);
+    pb_done(q, pb, r < 0 ? -40 : noErr, async);
+}
+static void f_PBSetFPosSync(qd_t *q) { pb_setfpos(q, 0); }
+static void f_PBSetFPosAsync(qd_t *q) { pb_setfpos(q, 1); }
+
+/* the object a HFileParam/CInfoPBRec names: ioNamePtr 18, ioVRefNum 22, ioDirID 48 */
+static int pb_path(qd_t *q, uint32_t pb, char *out, size_t size)
+{
+    uint32_t name = qd_r32(q, pb + 18);
+    return resolve_mac_path(qd_r32(q, pb + 48), name ? qd_ptr(q, name) : NULL, out, size);
+}
+/* HOpenDF(vRefNum, dirID, name, permission, short *refNum) */
+static void f_HOpenDF(qd_t *q)
+{
+    char path[4096];
+    if (resolve_mac_path(A(1), qd_ptr(q, A(2)), path, sizeof path)) { RET(dirNFErr); return; }
+    int fd = open_path(path, (int8_t)A(3));
+    if (fd < 0) { RET(oserr(errno)); return; }
+    int r = new_ref(fd);
+    if (!r) { RET(-42); return; }
+    qd_w16(q, A(4), (uint16_t)r);
+    RET(noErr);
+}
+static void f_PBHOpenDFSync(qd_t *q)
+{
+    uint32_t pb = A(0);
+    char path[4096];
+    if (pb_path(q, pb, path, sizeof path)) { pb_done(q, pb, dirNFErr, 0); return; }
+    int fd = open_path(path, (int8_t)*qd_ptr(q, pb + 27));
+    if (fd < 0) { pb_done(q, pb, oserr(errno), 0); return; }
+    int r = new_ref(fd);
+    qd_w16(q, pb + 24, (uint16_t)r);
+    pb_done(q, pb, r ? noErr : -42, 0);
+}
+static void f_PBHCreateSync(qd_t *q)
+{
+    uint32_t pb = A(0);
+    char path[4096];
+    if (pb_path(q, pb, path, sizeof path)) { pb_done(q, pb, dirNFErr, 0); return; }
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (fd >= 0) close(fd);
+    pb_done(q, pb, fd < 0 ? oserr(errno) : noErr, 0);
+}
+static void f_PBHDeleteSync(qd_t *q)
+{
+    uint32_t pb = A(0);
+    char path[4096];
+    if (pb_path(q, pb, path, sizeof path)) { pb_done(q, pb, dirNFErr, 0); return; }
+    pb_done(q, pb, remove(path) ? oserr(errno) : noErr, 0);
+}
+static void f_PBDirCreateSync(qd_t *q)
+{
+    uint32_t pb = A(0);
+    char path[4096];
+    if (pb_path(q, pb, path, sizeof path)) { pb_done(q, pb, dirNFErr, 0); return; }
+    int e = mkdir(path, 0755) ? (errno == EEXIST ? dupFNErr : oserr(errno)) : noErr;
+    if (!e) qd_w32(q, pb + 48, dir_id(path));
+    pb_done(q, pb, (int16_t)e, 0);
+}
+
+static int ci_cmp(const struct dirent **a, const struct dirent **b) { return strcasecmp((*a)->d_name, (*b)->d_name); }
+static int visible(const struct dirent *d)
+{
+    return d->d_name[0] != '.' && !strstr(d->d_name, ":rsrc");
+}
+/* the index-th entry (1-based, Finder order) of a directory */
+static int dir_entry(const char *dir, int index, char *out, size_t size)
+{
+    struct dirent **list;
+    int n = scandir(dir, &list, visible, ci_cmp), r = -1;
+    if (n < 0) return -1;
+    if (index >= 1 && index <= n) { snprintf(out, size, "%s/%s", dir, list[index - 1]->d_name); r = 0; }
+    for (int i = 0; i < n; i++) free(list[i]);
+    free(list);
+    return r;
+}
+static int dir_count(const char *dir)
+{
+    struct dirent **list;
+    int n = scandir(dir, &list, visible, NULL);
+    for (int i = 0; i < n; i++) free(list[i]);
+    if (n >= 0) free(list);
+    return n < 0 ? 0 : n;
+}
+static void put_pname(qd_t *q, uint32_t dst, const char *path)
+{
+    if (!dst) return;
+    const char *leaf = strrchr(path, '/');
+    leaf = leaf && leaf[1] ? leaf + 1 : path;
+    if (!strcmp(path, "/")) leaf = VOLUME_NAME;
+    char sh[64];
+    if (strlen(leaf) > 63) { short_name(leaf, sh, sizeof sh); leaf = sh; }
+    size_t n = strlen(leaf);
+    *qd_ptr(q, dst) = (uint8_t)n;
+    for (size_t i = 0; i < n; i++) *qd_ptr(q, dst + 1 + i) = leaf[i] == ':' ? '/' : (uint8_t)leaf[i];
+}
+static uint32_t rsrc_size(const char *path)
+{
+    char r[4200];
+    struct stat st;
+    snprintf(r, sizeof r, "%s:rsrc", path);
+    if (!stat(r, &st)) return (uint32_t)st.st_size;
+    snprintf(r, sizeof r, "%s/..namedfork/rsrc", path);
+    if (!stat(r, &st)) return (uint32_t)st.st_size;
+    return 0;
+}
+/* CInfoPBRec (also HFileParam for PBHGetFInfo): ioFDirIndex 28: >0 the n-th entry of ioDirID,
+ * 0 the named object, <0 the directory ioDirID itself */
+static void pb_catinfo(qd_t *q, uint32_t pb, int hfile)
+{
+    char path[4096];
+    int16_t index = (int16_t)qd_r16(q, pb + 28);
+    uint32_t dirid = qd_r32(q, pb + 48), name = qd_r32(q, pb + 18);
+    if (index > 0) {
+        const char *d = dir_path(dirid ? dirid : (default_dir ? default_dir : 2));
+        if (!d || dir_entry(d, index, path, sizeof path)) { pb_done(q, pb, fnfErr, 0); return; }
+        put_pname(q, name, path);
+    } else if (index < 0 && !hfile) {
+        const char *d = dir_path(dirid ? dirid : (default_dir ? default_dir : 2));
+        if (!d) { pb_done(q, pb, dirNFErr, 0); return; }
+        snprintf(path, sizeof path, "%s", d);
+        put_pname(q, name, path);
+    } else if (pb_path(q, pb, path, sizeof path)) {
+        pb_done(q, pb, dirNFErr, 0);
+        return;
+    }
+    struct stat st;
+    if (stat(path, &st)) { pb_done(q, pb, fnfErr, 0); return; }
+    char par[4096];
+    snprintf(par, sizeof par, "%s", path);
+    char *sl = strrchr(par, '/');
+    if (sl && sl != par) *sl = 0; else snprintf(par, sizeof par, "/");
+    uint32_t parid = !strcmp(path, "/") ? 1 : dir_id(par), id = dir_id(path);
+    uint32_t mdate = (uint32_t)st.st_mtime + MAC_EPOCH;
+    memset(qd_ptr(q, pb + 30), 0, hfile ? 50 : 78);
+    qd_w16(q, pb + 22, VREFNUM);
+    if (S_ISDIR(st.st_mode)) {
+        *qd_ptr(q, pb + 30) = 0x10;                       /* ioFlAttrib: directory */
+        qd_w32(q, pb + 48, id);                           /* ioDrDirID */
+        qd_w16(q, pb + 52, (uint16_t)dir_count(path));   /* ioDrNmFls */
+        qd_w32(q, pb + 72, mdate);
+        qd_w32(q, pb + 76, mdate);
+        if (!hfile) qd_w32(q, pb + 100, parid);           /* ioDrParID */
+    } else {
+        if (!hfile) qd_w32(q, pb + 48, id);               /* ioDirID: the file number */
+        qd_w32(q, pb + 54, (uint32_t)st.st_size);         /* ioFlLgLen */
+        qd_w32(q, pb + 58, (uint32_t)st.st_size);
+        uint32_t rs = rsrc_size(path);
+        qd_w32(q, pb + 64, rs);
+        qd_w32(q, pb + 68, rs);
+        qd_w32(q, pb + 72, mdate);
+        qd_w32(q, pb + 76, mdate);
+        if (!hfile) qd_w32(q, pb + 100, parid);           /* ioFlParID */
+    }
+    pb_done(q, pb, noErr, 0);
+}
+static void f_PBGetCatInfoSync(qd_t *q) { pb_catinfo(q, A(0), 0); }
+static void f_PBHGetFInfoSync(qd_t *q) { pb_catinfo(q, A(0), 1); }
+static void f_PBSetCatInfoSync(qd_t *q) { pb_done(q, A(0), noErr, 0); }
+/* volume info: one large volume */
+static void f_PBHGetVInfoSync(qd_t *q)
+{
+    uint32_t pb = A(0);
+    if ((int16_t)qd_r16(q, pb + 28) > 1) { pb_done(q, pb, nsvErr, 0); return; }   /* ioVolIndex: one volume */
+    put_pname(q, qd_r32(q, pb + 18), VOLUME_NAME);
+    uint16_t index = qd_r16(q, pb + 28);
+    memset(qd_ptr(q, pb + 24), 0, 98);
+    qd_w16(q, pb + 28, index);             /* ioVolIndex is an input */
+    qd_w16(q, pb + 22, VREFNUM);
+    qd_w32(q, pb + 30, MAC_EPOCH);
+    qd_w16(q, pb + 46, 65535);             /* ioVNmAlBlks */
+    qd_w32(q, pb + 48, 65536);             /* ioVAlBlkSiz */
+    qd_w16(q, pb + 62, 60000);             /* ioVFrBlk */
+    qd_w16(q, pb + 64, 0x482B);            /* ioVSigWord: H+ */
+    qd_w16(q, pb + 68, VREFNUM);
+    pb_done(q, pb, noErr, 0);
+}
+static void f_PBXGetVolInfoSync(qd_t *q)
+{
+    uint32_t pb = A(0);
+    f_PBHGetVInfoSync(q);
+    if (qd_r16(q, pb + 16)) return;        /* no such volume */
+    uint64_t total = 64ull << 30, fre = 32ull << 30;
+    qd_w32(q, pb + 122, (uint32_t)(total >> 32)); qd_w32(q, pb + 126, (uint32_t)total);
+    qd_w32(q, pb + 130, (uint32_t)(fre >> 32)); qd_w32(q, pb + 134, (uint32_t)fre);
+    RET(noErr);
+}
+/* FSForkIOParam: ioResult 16, forkRefNum 26, ref 30, buffer 34, requestCount 38, actualCount 42,
+ * positionMode 46, positionOffset 48 (64 bits) */
+static void pb_fork_rw(qd_t *q, int write_, int async)
+{
+    uint32_t pb = A(0);
+    int fd = ref_fd((int16_t)qd_r16(q, pb + 26));
+    if (fd < 0) { pb_done(q, pb, -51, async); return; }
+    int64_t off = (int64_t)((uint64_t)qd_r32(q, pb + 48) << 32 | qd_r32(q, pb + 52));
+    seek_mode(fd, qd_r16(q, pb + 46), off);
+    uint32_t want = qd_r32(q, pb + 38), buf = qd_r32(q, pb + 34);
+    ssize_t n = write_ ? write(fd, qd_ptr(q, buf), want) : read(fd, qd_ptr(q, buf), want);
+    qd_w32(q, pb + 42, n < 0 ? 0 : (uint32_t)n);
+    uint64_t pos = (uint64_t)lseek(fd, 0, SEEK_CUR);
+    qd_w32(q, pb + 48, (uint32_t)(pos >> 32));
+    qd_w32(q, pb + 52, (uint32_t)pos);
+    pb_done(q, pb, n < 0 ? ioErr : (!write_ && (uint32_t)n < want) ? -39 : noErr, async);
+}
+static void f_PBReadForkSync(qd_t *q) { pb_fork_rw(q, 0, 0); }
+static void f_PBReadForkAsync(qd_t *q) { pb_fork_rw(q, 0, 1); }
+static void f_PBWriteForkSync(qd_t *q) { pb_fork_rw(q, 1, 0); }
+static void f_PBWriteForkAsync(qd_t *q) { pb_fork_rw(q, 1, 1); }
+static void pb_fork_size(qd_t *q, int set, int async)
+{
+    uint32_t pb = A(0);
+    int fd = ref_fd((int16_t)qd_r16(q, pb + 26));
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st)) { pb_done(q, pb, -51, async); return; }
+    if (set) {
+        int64_t off = (int64_t)((uint64_t)qd_r32(q, pb + 48) << 32 | qd_r32(q, pb + 52));
+        int mode = qd_r16(q, pb + 46) & 3;
+        int64_t sz = mode == 2 ? st.st_size + off : mode == 3 ? lseek(fd, 0, SEEK_CUR) + off : off;
+        pb_done(q, pb, ftruncate(fd, sz) ? ioErr : noErr, async);
+        return;
+    }
+    qd_w32(q, pb + 48, (uint32_t)((uint64_t)st.st_size >> 32));
+    qd_w32(q, pb + 52, (uint32_t)st.st_size);
+    pb_done(q, pb, noErr, async);
+}
+static void f_PBGetForkSizeSync(qd_t *q) { pb_fork_size(q, 0, 0); }
+static void f_PBGetForkSizeAsync(qd_t *q) { pb_fork_size(q, 0, 1); }
+static void f_PBSetForkSizeSync(qd_t *q) { pb_fork_size(q, 1, 0); }
+static void f_PBSetForkSizeAsync(qd_t *q) { pb_fork_size(q, 1, 1); }
+static void pb_fork_pos(qd_t *q, int async)
+{
+    uint32_t pb = A(0);
+    int fd = ref_fd((int16_t)qd_r16(q, pb + 26));
+    if (fd < 0) { pb_done(q, pb, -51, async); return; }
+    int64_t off = (int64_t)((uint64_t)qd_r32(q, pb + 48) << 32 | qd_r32(q, pb + 52));
+    pb_done(q, pb, seek_mode(fd, qd_r16(q, pb + 46), off) < 0 ? -40 : noErr, async);
+}
+static void f_PBSetForkPositionSync(qd_t *q) { pb_fork_pos(q, 0); }
+static void f_PBSetForkPositionAsync(qd_t *q) { pb_fork_pos(q, 1); }
+/* FSSetForkSize(forkRefNum, positionMode, positionOffset (64 bits)) */
+static void f_FSSetForkSize(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    int64_t off = (int64_t)((uint64_t)A(2) << 32 | A(3));
+    struct stat st;
+    fstat(fd, &st);
+    int mode = A(1) & 3;
+    int64_t sz = mode == 2 ? st.st_size + off : mode == 3 ? lseek(fd, 0, SEEK_CUR) + off : off;
+    RET(ftruncate(fd, sz) ? ioErr : noErr);
+}
+/* FSRefParam: ioNamePtr 18, ioVRefNum 22, ioDirID 48, newRef 60 */
+static void f_PBMakeFSRefSync(qd_t *q)
+{
+    uint32_t pb = A(0);
+    char path[4096];
+    if (pb_path(q, pb, path, sizeof path)) { pb_done(q, pb, dirNFErr, 0); return; }
+    pb_done(q, pb, (int16_t)qd_fsref_from_path(q, qd_r32(q, pb + 60), path), 0);
+}
+/* ResolveAliasFile(FSSpec *, resolveChains, Boolean *targetIsFolder, Boolean *wasAliased) */
+static void f_ResolveAliasFile(qd_t *q)
+{
+    char path[4096];
+    struct stat st;
+    if (!qd_fsspec_path(q, A(0), path, sizeof path) || stat(path, &st)) { RET(fnfErr); return; }
+    if (A(2)) *qd_ptr(q, A(2)) = S_ISDIR(st.st_mode);
+    if (A(3)) *qd_ptr(q, A(3)) = 0;
+    RET(noErr);
+}
+/* FSResolveAliasFileWithMountFlags(FSRef *, resolveChains, Boolean *isFolder, Boolean *wasAliased, flags) */
+static void f_FSResolveAliasFileWithMountFlags(qd_t *q)
+{
+    const char *p = ref_path(q, A(0));
+    struct stat st;
+    if (!p || stat(p, &st)) { RET(fnfErr); return; }
+    if (A(2)) *qd_ptr(q, A(2)) = S_ISDIR(st.st_mode);
+    if (A(3)) *qd_ptr(q, A(3)) = 0;
+    RET(noErr);
+}
+/* FSpCreateResFile(spec, creator, type, script): the data file, resource writing is not kept */
+static void f_FSpCreateResFile(qd_t *q)
+{
+    char path[4096];
+    if (!qd_fsspec_path(q, A(0), path, sizeof path)) return;
+    int fd = open(path, O_CREAT | O_WRONLY, 0644);
+    if (fd >= 0) close(fd);
 }
 
 /* ======== Resource Manager ======== */
@@ -889,6 +1321,13 @@ static int open_res_file(const char *path)
     free(fork);
     return -1;
 }
+/* the application's own resource fork is open (and current) when it starts, as on the Mac */
+int qd_open_app_resources(const char *path)
+{
+    int i = open_res_file(path);
+    if (i >= 0) cur_res = i;
+    return i >= 0 ? 1000 + i : -1;
+}
 /* FSpOpenResFile(spec, permission) -> refNum (1000 + index) or -1 */
 static void f_FSpOpenResFile(qd_t *q)
 {
@@ -990,6 +1429,17 @@ static void get_resource(qd_t *q, int one, int by_name)
     RET(0);
 }
 static void f_GetResource(qd_t *q) { get_resource(q, 0, 0); }
+/* for the other libraries: a resource handle (0 if none), searching the open resource files */
+uint32_t qd_get_resource(qd_t *q, uint32_t type, int16_t id)
+{
+    for (int i = cur_res; i >= 0; i--) {
+        rfile_t *f = &rfiles[i];
+        if (!f->open) continue;
+        for (int k = 0; k < f->nres; k++)
+            if (f->res[k].type == type && f->res[k].id == id) return load_res(q, f, &f->res[k]);
+    }
+    return 0;
+}
 static void f_Get1Resource(qd_t *q) { get_resource(q, 1, 0); }
 static void f_GetNamedResource(qd_t *q) { get_resource(q, 0, 1); }
 static void f_Get1NamedResource(qd_t *q) { get_resource(q, 1, 1); }
@@ -1109,6 +1559,17 @@ const qd_export_t qd_carbon_files[] = {
     { "_FSGetCatalogInfo", f_FSGetCatalogInfo }, { "_FSCreateFileUnicode", f_FSCreateFileUnicode },
     { "_FSCreateDirectoryUnicode", f_FSCreateDirectoryUnicode }, { "_FSDeleteObject", f_FSDeleteObject },
     { "_FSResolveAlias", f_FSResolveAlias },
+#define P(n) { "_" #n, f_##n }
+    P(PBReadSync), P(PBReadAsync), P(PBWriteSync), P(PBWriteAsync), P(PBCloseSync), P(PBGetEOFSync), P(PBGetEOFAsync),
+    P(PBSetEOFSync), P(PBSetEOFAsync), P(PBSetFPosSync), P(PBSetFPosAsync), P(HOpenDF), P(PBHOpenDFSync),
+    P(PBHCreateSync), P(PBHDeleteSync), P(PBDirCreateSync), P(PBGetCatInfoSync), P(PBHGetFInfoSync),
+    P(PBSetCatInfoSync), P(PBHGetVInfoSync), P(PBXGetVolInfoSync), P(PBReadForkSync), P(PBReadForkAsync),
+    P(PBWriteForkSync), P(PBWriteForkAsync), P(PBGetForkSizeSync), P(PBGetForkSizeAsync), P(PBSetForkSizeSync),
+    P(PBSetForkSizeAsync), P(PBSetForkPositionSync), P(PBSetForkPositionAsync), P(FSSetForkSize), P(PBMakeFSRefSync),
+    P(ResolveAliasFile), P(FSResolveAliasFileWithMountFlags), P(FSpCreateResFile),
+    { "_HSetFInfo", f_noErr }, { "_HSetFLock", f_noErr }, { "_HRstFLock", f_noErr }, { "_FlushVol", f_noErr },
+    { "_FSSetCatalogInfo", f_noErr },
+#undef P
     { "_FSMakeFSSpec", f_FSMakeFSSpec }, { "_FSpMakeFSRef", f_FSpMakeFSRef }, { "_FSpOpenDF", f_FSpOpenDF },
     { "_FSOpenFork", f_FSOpenFork }, { "_FSClose", f_FSClose }, { "_FSRead", f_FSRead }, { "_FSWrite", f_FSWrite },
     { "_FSReadFork", f_FSReadFork }, { "_FSCloseFork", f_FSCloseFork }, { "_SetFPos", f_SetFPos },

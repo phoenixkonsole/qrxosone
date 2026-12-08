@@ -82,6 +82,24 @@ uint32_t qd_vm_alloc(qd_t *q, uint32_t size)
     return 0;
 }
 
+/* pages at a given address (mmap and vm_allocate with an address): 0 if the range is taken,
+ * unless fixed, which replaces what is there */
+uint32_t qd_vm_alloc_at(qd_t *q, uint32_t addr, uint32_t size, int fixed)
+{
+    uint32_t n = (size + 4095) >> 12;
+    if (!pagemap)
+        pagemap = calloc(NPAGES, 1);
+    if (!n || (addr & 4095) || addr < QD_MMAP_LO || addr >= QD_MMAP_HI || n > (QD_MMAP_HI - addr) >> 12)
+        return 0;
+    uint32_t first = (addr - QD_MMAP_LO) >> 12;
+    if (!fixed)
+        for (uint32_t i = 0; i < n; i++)
+            if (pagemap[first + i]) return 0;
+    memset(pagemap + first, 1, n);
+    memset(qd_ptr(q, addr), 0, (size_t)n << 12);
+    return addr;
+}
+
 void qd_vm_free(qd_t *q, uint32_t addr, uint32_t size)
 {
     if (addr < QD_MMAP_LO || addr >= QD_MMAP_HI)
@@ -994,16 +1012,19 @@ static void f_NSGetExecutablePath(qd_t *q)
 static void f_mach_task_self(qd_t *q) { RET(0x103); }
 static void f_vm_allocate(qd_t *q)        /* (task, &addr, size, anywhere) */
 {
-    uint32_t a = qd_vm_alloc(q, A(2));
-    qd_w32(q, A(1), a);
-    RET(a ? 0 : 3);
+    uint32_t want = qd_r32(q, A(1)), a = !(A(3) & 1) ? qd_vm_alloc_at(q, want, A(2), 0) : qd_vm_alloc(q, A(2));
+    qd_w32(q, A(1), a ? a : want);
+    RET(a ? 0 : 3);                    /* KERN_NO_SPACE */
 }
 static void f_vm_deallocate(qd_t *q) { qd_vm_free(q, A(1), A(2)); RET(0); }
 static void f_mmap(qd_t *q)        /* (addr, len, prot, flags, fd, off64) */
 {
     uint32_t len = A(1), flags = A(3);
     int fd = (int)A(4);
-    uint32_t a = qd_vm_alloc(q, len);
+    uint32_t a = 0;
+    if (A(0))                                  /* the address asked for, if free (always with MAP_FIXED) */
+        a = qd_vm_alloc_at(q, A(0) & ~4095u, len, flags & 0x10);
+    if (!a && !(flags & 0x10)) a = qd_vm_alloc(q, len);
     if (!a) { qd_set_errno(q, 12); RET(-1); return; }
     if (!(flags & 0x1000) && fd >= 0) {        /* not MAP_ANON: read the file in */
         off_t off = (off_t)((uint64_t)A(5) << 32 | A(6));
@@ -1014,7 +1035,113 @@ static void f_mmap(qd_t *q)        /* (addr, len, prot, flags, fd, off64) */
 }
 static void f_munmap(qd_t *q) { qd_vm_free(q, A(0), A(1)); RET(0); }
 static void f_getpagesize(qd_t *q) { RET(4096); }
-static void f_sysctl(qd_t *q) { qd_set_errno(q, 2); RET(-1); }
+/* sysctl: the machine a PowerPC G4 Mac of the period would report */
+static int sysctl_value(const char *name, uint64_t *v, const char **str)
+{
+    static const struct { const char *name; uint64_t v; const char *s; } t[] = {
+        { "hw.ncpu", 1, 0 }, { "hw.activecpu", 1, 0 }, { "hw.availcpu", 1, 0 },
+        { "hw.cpufrequency", 1000000000u, 0 }, { "hw.cpufrequency_max", 1000000000u, 0 },
+        { "hw.busfrequency", 133000000u, 0 }, { "hw.tbfrequency", 33333333u, 0 },
+        { "hw.physmem", 512u << 20, 0 }, { "hw.memsize", 512u << 20, 0 }, { "hw.usermem", 448u << 20, 0 },
+        { "hw.pagesize", 4096, 0 }, { "hw.cachelinesize", 32, 0 }, { "hw.l1icachesize", 32768, 0 },
+        { "hw.l1dcachesize", 32768, 0 }, { "hw.l2cachesize", 262144, 0 }, { "hw.l3cachesize", 0, 0 },
+        { "hw.vectorunit", 0, 0 }, { "hw.optional.altivec", 0, 0 }, { "hw.byteorder", 4321, 0 },
+        { "hw.cputype", 18, 0 }, { "hw.cpusubtype", 11, 0 },
+        { "hw.machine", 0, "Power Macintosh" }, { "hw.model", 0, "PowerMac3,6" },
+        { "kern.ostype", 0, "Darwin" }, { "kern.osrelease", 0, "8.11.0" }, { "kern.hostname", 0, "qrx" },
+    };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++)
+        if (!strcmp(t[i].name, name)) { *v = t[i].v; *str = t[i].s; return 0; }
+    return -1;
+}
+static void sysctl_reply(qd_t *q, const char *name, uint32_t old, uint32_t oldlenp)
+{
+    uint64_t v;
+    const char *str;
+    if (sysctl_value(name, &v, &str)) { qd_set_errno(q, 2); RET(-1); return; }
+    uint32_t have = oldlenp ? qd_r32(q, oldlenp) : 0;
+    if (str) {
+        uint32_t n = (uint32_t)strlen(str) + 1;
+        if (old && have) memcpy(qd_ptr(q, old), str, n < have ? n : have);
+        if (oldlenp) qd_w32(q, oldlenp, n);
+    } else if (old && have >= 8) {          /* numbers come back in the width the caller asks for */
+        qd_w32(q, old, (uint32_t)(v >> 32));
+        qd_w32(q, old + 4, (uint32_t)v);
+        qd_w32(q, oldlenp, 8);
+    } else {
+        if (old && have >= 4) qd_w32(q, old, (uint32_t)v);
+        if (oldlenp) qd_w32(q, oldlenp, 4);
+    }
+    RET(0);
+}
+static void f_sysctlbyname(qd_t *q) { sysctl_reply(q, qd_str(q, A(0)), A(1), A(2)); }
+static void f_sysctl(qd_t *q)       /* (mib, miblen, old, oldlenp, new, newlen) */
+{
+    static const char *const hw[] = { [1] = "hw.machine", [2] = "hw.model", [3] = "hw.ncpu", [4] = "hw.byteorder",
+        [5] = "hw.physmem", [6] = "hw.usermem", [7] = "hw.pagesize", [13] = "hw.vectorunit",
+        [14] = "hw.busfrequency", [15] = "hw.cpufrequency", [16] = "hw.cachelinesize", [17] = "hw.l1icachesize",
+        [18] = "hw.l1dcachesize", [20] = "hw.l2cachesize", [24] = "hw.memsize", [25] = "hw.availcpu" };
+    static const char *const kern[] = { [1] = "kern.ostype", [2] = "kern.osrelease", [10] = "kern.hostname" };
+    uint32_t a = A(1) >= 2 ? qd_r32(q, A(0)) : 0, b = A(1) >= 2 ? qd_r32(q, A(0) + 4) : 0;
+    const char *n = NULL;
+    if (a == 6 && b < sizeof hw / sizeof *hw) n = hw[b];
+    if (a == 1 && b < sizeof kern / sizeof *kern) n = kern[b];
+    if (!n) { qd_set_errno(q, 2); RET(-1); return; }
+    sysctl_reply(q, n, A(2), A(3));
+}
+static void f_creat(qd_t *q) { char b[4096]; CHECK(open(host(q, A(0), b), O_CREAT | O_WRONLY | O_TRUNC, (mode_t)A(1))); }
+static void f_fcntl(qd_t *q)        /* Darwin commands: only descriptor flags pass through */
+{
+    switch (A(1)) {
+    case 0: CHECK(fcntl((int)A(0), F_DUPFD, (int)A(2))); return;
+    case 1: CHECK(fcntl((int)A(0), F_GETFD)); return;
+    case 2: CHECK(fcntl((int)A(0), F_SETFD, (int)A(2))); return;
+    case 3: { int f = fcntl((int)A(0), F_GETFL); if (f < 0) { fail(q); RET(-1); return; }
+              RET((uint32_t)(f & O_ACCMODE)); return; }
+    default: RET(0); return;      /* F_SETFL, locks, F_NOCACHE, F_FULLFSYNC: accepted */
+    }
+}
+static void f_fchmod(qd_t *q) { CHECK(fchmod((int)A(0), (mode_t)A(1))); }
+static void f_ok0(qd_t *q) { RET(0); }
+static void f_getrlimit(qd_t *q)    /* struct rlimit { rlim_t cur, max } with 64-bit rlim_t */
+{
+    qd_w32(q, A(1), 0x7FFFFFFF); qd_w32(q, A(1) + 4, 0xFFFFFFFF);
+    qd_w32(q, A(1) + 8, 0x7FFFFFFF); qd_w32(q, A(1) + 12, 0xFFFFFFFF);
+    RET(0);
+}
+static void f_system(qd_t *q) { fprintf(stderr, "qrx-darwin: system(\"%s\") not run\n", A(0) ? qd_str(q, A(0)) : ""); RET(A(0) ? 127 << 8 : 0); }
+static void f_mach_thread_self(qd_t *q) { RET(0x1103); }
+/* no network yet: socket() reports the network as down, lookups find nothing, and calls on a socket
+ * that cannot exist fail; programs fall back to playing alone */
+static void f_recvfrom(qd_t *q) { qd_set_errno(q, 35); RET(-1); }     /* EWOULDBLOCK */
+static void f_net_down(qd_t *q) { qd_set_errno(q, 50); RET(-1); }     /* ENETDOWN */
+static void f_badf(qd_t *q) { qd_set_errno(q, 9); RET(-1); }          /* EBADF */
+static void f_null(qd_t *q) { RET(0); }
+static void f_gethostname(qd_t *q)
+{
+    const char n[] = "qrx";
+    if (A(0) && A(1)) { uint32_t k = A(1) < sizeof n ? A(1) : sizeof n; memcpy(P(0), n, k); }
+    RET(0);
+}
+static void f_gethostid(qd_t *q) { RET(0x7F000001); }
+static void f_inet_addr(qd_t *q)       /* dotted quad -> network order (big-endian here, as on the Mac) */
+{
+    unsigned a, b, c, d;
+    const char *s = A(0) ? qd_str(q, A(0)) : "";
+    RET(sscanf(s, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 && d < 256
+        ? a << 24 | b << 16 | c << 8 | d : 0xFFFFFFFFu);
+}
+/* select(n, r, w, e, timeout): nothing becomes ready; the sets are cleared and the timeout waited */
+static void f_select(qd_t *q)
+{
+    uint32_t n = A(0), bytes = ((n + 31) / 32) * 4;
+    for (int i = 1; i <= 3; i++) if (A(i) && bytes) memset(P(i), 0, bytes);
+    if (A(4)) {
+        uint32_t sec = qd_r32(q, A(4)), usec = qd_r32(q, A(4) + 4);
+        if (sec || usec) qd_yield(q, sec + usec / 1e6 > 0.05 ? 0.05 : sec + usec / 1e6);
+    }
+    RET(0);
+}
 
 static void init_zero(qd_t *q, uint32_t a) { (void)q; (void)a; }
 
@@ -1122,12 +1249,21 @@ const qd_export_t qd_libsystem[] = {
     { "__dyld_image_count", f_dyld_image_count }, { "__dyld_get_image_name", f_dyld_get_image_name },
     { "__NSGetExecutablePath", f_NSGetExecutablePath },
     { "_mach_task_self", f_mach_task_self }, { "_vm_allocate", f_vm_allocate }, { "_vm_deallocate", f_vm_deallocate },
-    { "_mmap", f_mmap }, { "_munmap", f_munmap }, { "_getpagesize", f_getpagesize }, { "_sysctl", f_sysctl },
+    { "_mmap", f_mmap }, { "_munmap", f_munmap }, { "_getpagesize", f_getpagesize }, { "_sysctl", f_sysctl }, { "_sysctlbyname", f_sysctlbyname },
+    { "_creat", f_creat }, { "_fcntl", f_fcntl }, { "_fchmod", f_fchmod }, { "_mprotect", f_ok0 }, { "_msync", f_ok0 },
+    { "_munlock", f_ok0 }, { "_mlock", f_ok0 }, { "_setsockopt", f_ok0 }, { "_getsockopt", f_ok0 }, { "_getsockname", f_ok0 }, { "_getpeername", f_ok0 }, { "_getmntinfo", f_ok0 }, { "_recvfrom", f_recvfrom }, { "_recv", f_recvfrom },
+    { "_socket", f_net_down }, { "_sendto", f_badf }, { "_send", f_badf }, { "_accept", f_badf }, { "_listen", f_badf },
+    { "_connect", f_badf }, { "_bind", f_badf }, { "_shutdown", f_badf }, { "_ioctl", f_badf }, { "_select", f_select },
+    { "_getprotobyname", f_null }, { "_gethostbyname", f_null }, { "_gethostbyaddr", f_null },
+    { "_getservbyname", f_null }, { "_gethostname", f_gethostname }, { "_gethostid", f_gethostid },
+    { "_inet_addr", f_inet_addr }, { "_getrlimit", f_getrlimit },
+    { "_setrlimit", f_ok0 }, { "_system", f_system }, { "_mach_thread_self", f_mach_thread_self },
+    { "_thread_policy_set", f_ok0 },
     { NULL, NULL, 0, NULL }
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound };
+static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic };
 static const qd_export_t **lk;
 static uint32_t nlk;
 

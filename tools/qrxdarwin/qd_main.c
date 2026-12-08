@@ -238,7 +238,7 @@ static uint32_t *bound_slot(const char *name)
 static uint32_t unresolved_count;
 
 /* a system symbol: native function or HLE data */
-static uint32_t system_symbol(qd_t *q, const char *name)
+uint32_t qd_system_symbol(qd_t *q, const char *name)
 {
     uint32_t *slot = bound_slot(name);
     if (*slot)
@@ -448,7 +448,7 @@ static uint32_t resolve_symbol(qd_t *q, image_t *im, uint32_t symidx)
             if ((a = image_export(&images[k], name)))
                 return a;
     }
-    return system_symbol(q, name);
+    return qd_system_symbol(q, name);
 }
 
 static int sym_undefined(const image_t *im, uint32_t i)
@@ -554,8 +554,10 @@ static void segv(int sig, siginfo_t *si, void *uc)
     (void)uc;
     uintptr_t a = (uintptr_t)si->si_addr;
     if (a >= (uintptr_t)Q.mem && a < (uintptr_t)Q.mem + ((size_t)1 << 32))
-        fprintf(stderr, "qrx-darwin: access to PowerPC address %08lx (pc near %08x)\n",
-                (unsigned long)(a - (uintptr_t)Q.mem), Q.p.cpu.pc);
+        fprintf(stderr, "qrx-darwin: access to PowerPC address %08lx (pc near %08x%s%s, lr %08x)\n",
+                (unsigned long)(a - (uintptr_t)Q.mem), Q.p.cpu.pc, Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END ? " in " : "",
+                Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END && Q.p.cpu.gpr[0] < (uint32_t)nstubs
+                    ? stubs[Q.p.cpu.gpr[0]].name : "", Q.p.cpu.lr);
     else
         fprintf(stderr, "qrx-darwin: host fault at %p (signal %d), PowerPC pc %08x\n", si->si_addr, sig, Q.p.cpu.pc);
     _exit(139);
@@ -587,7 +589,7 @@ static void run(qd_t *q, int until_depth)
             if (n > 0 && n < (uint32_t)nstubs && q->p.cpu.srr0 >= QD_STUBS && q->p.cpu.srr0 < QD_STUBS_END) {
                 q->calls++;
                 if (q->trace)
-                    fprintf(stderr, "[%s(%x, %x, %x)]\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5]);
+                    fprintf(stderr, "[%s(%x, %x, %x) lr %x t%x]\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5], q->p.cpu.lr, qd_thread_self(q) & 0xff);
                 stubs[n].fn(q);
                 continue;
             }
@@ -610,10 +612,29 @@ static void run(qd_t *q, int until_depth)
     }
 }
 
+uint32_t qd_code_ptr(qd_t *q, uint32_t fn, uint32_t *toc)
+{
+    for (int k = 0; k < 2; k++)
+        if (fn >= q->tv_lo[k] && fn + 8 <= q->tv_hi[k]) {
+            if (toc) *toc = qd_r32(q, fn + 4);
+            return qd_r32(q, fn);
+        }
+    return fn;
+}
+
 uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args)
 {
     qrx_ppc_state_t saved = q->p.cpu;
     int i;
+    uint32_t toc = saved.gpr[2], vec = fn;
+    fn = qd_code_ptr(q, fn, &toc);
+    q->p.cpu.gpr[2] = toc;
+    static int trace_cb = -1;
+    if (trace_cb < 0) trace_cb = getenv("QRX_DARWIN_TRACE_CALLBACKS") != NULL;
+    if (trace_cb)
+        fprintf(stderr, "qrx-darwin: callback %08x (vector %08x) (%08x, %08x [%08x]) thread %x\n", fn, vec,
+                n > 0 ? args[0] : 0, n > 1 ? args[1] : 0, n > 1 && args[1] > 0x1000 && args[1] < QD_SPACE - 4 ? qd_r32(q, args[1]) : 0,
+                qd_thread_self(q) & 0xFF);
     /* a fresh frame below the caller's, with room for its parameter area */
     uint32_t sp = (saved.gpr[1] - 256) & ~15u;
     qd_w32(q, sp, saved.gpr[1]);
@@ -649,6 +670,8 @@ typedef struct {
     int depth;
     uint32_t fn, arg, result, id;
     double wake;
+    int stopped;                        /* Thread Manager: kStoppedThreadState */
+    uint32_t sw_in, sw_in_arg, sw_out, sw_out_arg;   /* Thread Manager switchers: (ThreadID, param) */
 } thread_t;
 static thread_t threads[MAX_THREADS] = { [0] = { .used = 1, .id = 0x8F3FF000u } };
 static int cur_thread, nthreads_live = 1;
@@ -660,17 +683,31 @@ static double mono(void)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+static int in_switcher;                 /* a switcher runs: no switching meanwhile */
+static void run_switcher(qd_t *q, uint32_t proc, uint32_t id, uint32_t param)
+{
+    if (!proc) return;
+    uint32_t args[2] = { id, param };
+    in_switcher = 1;
+    qd_call(q, proc, 2, args);
+    in_switcher = 0;
+}
 static void switch_to(qd_t *q, int n)
 {
     int c = cur_thread;
     if (n == c)
         return;
+    if (!threads[c].done)              /* a finished or disposed thread has no switchers any more */
+        run_switcher(q, threads[c].sw_out, threads[c].id, threads[c].sw_out_arg);
     threads[c].cpu = q->p.cpu;
     threads[c].depth = q->depth;
     cur_thread = n;
     q->p.cpu = threads[n].cpu;
     q->depth = threads[n].depth;
     swapcontext(&threads[c].ctx, &threads[n].ctx);
+    /* back in thread c */
+    if (!threads[c].done)
+        run_switcher(q, threads[c].sw_in, threads[c].id, threads[c].sw_in_arg);
 }
 
 /* the next runnable thread after the current one (the current one if none) */
@@ -680,7 +717,7 @@ static int pick(int allow_self)
     for (int k = 1; k <= MAX_THREADS; k++) {
         int n = (cur_thread + k) % MAX_THREADS;
         thread_t *th = &threads[n];
-        if (!th->used || th->done || (n == cur_thread && !allow_self))
+        if (!th->used || th->done || th->stopped || (n == cur_thread && !allow_self))
             continue;
         if (th->wake) {
             if (!t) t = mono();
@@ -695,7 +732,7 @@ static int pick(int allow_self)
 /* let the other threads run once; sleep_s > 0: this thread waits that long */
 void qd_yield(qd_t *q, double sleep_s)
 {
-    if (nthreads_live <= 1) {
+    if (nthreads_live <= 1 || in_switcher) {
         if (sleep_s > 0) usleep((useconds_t)(sleep_s * 1e6));
         return;
     }
@@ -713,6 +750,7 @@ void qd_yield(qd_t *q, double sleep_s)
 
 void qd_preempt(qd_t *q)
 {
+    qd_classic_pump(q);                 /* Time Manager tasks fire like interrupts */
     if (nthreads_live > 1)
         qd_yield(q, 0);
 }
@@ -722,6 +760,12 @@ static void thread_main(void)
     qd_t *q = &Q;
     thread_t *th = &threads[cur_thread];
     q->depth = 1;
+    if (th->sw_in) {                    /* switched in for the first time */
+        qrx_ppc_state_t start = q->p.cpu;
+        run_switcher(q, th->sw_in, th->id, th->sw_in_arg);
+        q->p.cpu = start;
+        q->depth = 1;
+    }
     run(q, 1);
     th->result = q->p.cpu.gpr[3];
     th->done = 1;
@@ -760,6 +804,9 @@ uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
     th->cpu.gpr[1] = stack + (1u << 20) - 64;
     qd_w32(q, th->cpu.gpr[1], 0);
     th->cpu.gpr[3] = arg;
+    uint32_t toc = 0;
+    fn = qd_code_ptr(q, fn, &toc);
+    th->cpu.gpr[2] = toc;
     th->cpu.gpr[12] = fn;
     th->cpu.ctr = fn;
     th->cpu.lr = QD_RETURN_MAGIC;
@@ -797,6 +844,39 @@ void qd_thread_exit(qd_t *q, uint32_t value)
         qd_yield(q, 0);
 }
 
+static thread_t *thread_by_id(uint32_t id)
+{
+    for (int n = 0; n < MAX_THREADS; n++)
+        if (threads[n].used && !threads[n].done && threads[n].id == id) return &threads[n];
+    return NULL;
+}
+/* Thread Manager states: a stopped thread is not scheduled until it is made ready again */
+void qd_thread_set_stopped(qd_t *q, uint32_t id, int stopped)
+{
+    thread_t *th = thread_by_id(id);
+    if (!th) return;
+    th->stopped = stopped;
+    if (stopped && th == &threads[cur_thread])
+        while (th->stopped && nthreads_live > 1) qd_yield(q, 0);
+}
+void qd_thread_set_switcher(uint32_t id, uint32_t proc, uint32_t param, int in)
+{
+    thread_t *th = thread_by_id(id);
+    if (!th) return;
+    if (in) { th->sw_in = proc; th->sw_in_arg = param; }
+    else { th->sw_out = proc; th->sw_out_arg = param; }
+}
+int qd_thread_is_stopped(uint32_t id) { thread_t *th = thread_by_id(id); return th ? th->stopped : -1; }
+void qd_thread_kill(qd_t *q, uint32_t id)
+{
+    thread_t *th = thread_by_id(id);
+    if (!th) return;
+    if (th == &threads[cur_thread]) { qd_thread_exit(q, 0); return; }
+    if (th == &threads[0]) return;
+    th->done = 1;
+    nthreads_live--;
+}
+
 /* dyld's lookup interface (crt1 asks for __dyld_make_delayed_module_initializer_calls etc.) */
 static void dyld_noop(qd_t *q) { qd_ret(q, 0); }
 static void dyld_func_lookup(qd_t *q)
@@ -806,7 +886,7 @@ static void dyld_func_lookup(qd_t *q)
     const qd_export_t *e = name ? qd_lookup(name) : NULL;
     uint32_t a;
     if (e && e->fn)
-        a = system_symbol(q, e->name);
+        a = qd_system_symbol(q, e->name);
     else
         a = qd_stub_for(q, name ? strdup(name) : "dyld?", dyld_noop);
     if (q->trace)
@@ -850,6 +930,33 @@ static void run_initialisers(qd_t *q, int idx)
         }
         off += cs;
     }
+}
+
+/* a Mach-O bundle or dylib loaded at run time (CFBundleLoadExecutable: plug-ins, HID Utilities):
+ * placed, bound and initialised like the program's own images; returns the image index or -1 */
+int qd_load_bundle(qd_t *q, const char *path)
+{
+    struct stat st;
+    uint8_t m[4];
+    FILE *f = stat(path, &st) || !S_ISREG(st.st_mode) ? NULL : fopen(path, "rb");
+    if (!f) return -1;
+    size_t n = fread(m, 1, 4, f);
+    fclose(f);
+    uint32_t magic = n == 4 ? (uint32_t)m[0] << 24 | m[1] << 16 | m[2] << 8 | m[3] : 0;
+    if (magic != MH_MAGIC && magic != FAT_MAGIC) return -1;
+    int first = nimages, idx = load_image(q, path, 0);
+    for (int k = nimages - 1; k >= first; k--)
+        bind_image(q, &images[k]);
+    for (int k = first; k < nimages && !q->exited; k++)
+        run_initialisers(q, k);
+    if (getenv("QRX_DARWIN_TRACE_FILES"))
+        fprintf(stderr, "qrx-darwin: loaded bundle %s (image %d)\n", path, idx);
+    return idx;
+}
+uint32_t qd_bundle_symbol(qd_t *q, int idx, const char *name)
+{
+    (void)q;
+    return idx >= 0 && idx < nimages ? image_export(&images[idx], name) : 0;
 }
 
 /* HFS+ is case-insensitive: a component that does not exist is looked up ignoring case */
@@ -932,6 +1039,21 @@ int main(int argc, char **argv)
             q->trace = 1;
         else if (!strcmp(argv[i], "-s"))
             setenv("QRX_DARWIN_STATS", "1", 1);
+        else if (!strcmp(argv[i], "--missing") && i + 1 < argc) {
+            /* triage: which of the C names in a file (one per line) have no implementation */
+            FILE *f = fopen(argv[++i], "r");
+            char b[512], m[520], found[520];
+            unsigned n = 0;
+            while (f && fgets(b, sizeof b, f)) {
+                b[strcspn(b, "\r\n")] = 0;
+                if (!*b) continue;
+                snprintf(m, sizeof m, "_%s", b);
+                if (!qd_lookup_gl(m, found, sizeof found)) { printf("%s\n", b); n++; }
+            }
+            if (f) fclose(f);
+            fprintf(stderr, "qrx-darwin: %u names not implemented\n", n);
+            return 0;
+        }
         else
             break;
     }
@@ -957,7 +1079,16 @@ int main(int argc, char **argv)
     extern void qd_libsystem_init(qd_t *q);
     qd_libsystem_init(q);
 
-    int main_img = load_image(q, real, 1);
+    uint32_t pef_main = 0;
+    int main_img = -1;
+    if (qd_pef_is_pef(real)) {
+        pef_main = qd_pef_load(q, real);
+        if (pef_main) qd_open_app_resources(real);
+        qd_set_default_dir(real);
+        if (!pef_main)
+            die("%s: cannot load this CFM program", real);
+    } else
+        main_img = load_image(q, real, 1);
     for (int k = nimages - 1; k >= 0; k--)
         bind_image(q, &images[k]);
     if (unresolved_count)
@@ -992,6 +1123,18 @@ int main(int argc, char **argv)
         qd_w32(q, sp + 4 * k, ptrs[k]);
     q->p.cpu.gpr[1] = sp - 64;                         /* room below for the initialisers' frames */
 
+    if (pef_main) {
+        /* CFM: the fragment's init routine, then the main vector; returning from it ends the program */
+        q->p.cpu.gpr[1] = sp;
+        for (int k = 0; k < nimages && !q->exited; k++)
+            run_initialisers(q, k);
+        if (!q->exited)
+            qd_pef_init(q);
+        if (!q->exited)
+            qd_call(q, pef_main, 0, NULL);
+        if (!q->exited)
+            qd_exit(q, 0);
+    }
     for (int k = 1; k < nimages && !q->exited; k++)
         run_initialisers(q, k);
     if (!q->exited)
