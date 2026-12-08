@@ -653,6 +653,7 @@ static int is_win95_program(qwin *w)
     uint32_t t = RD32(w->image_base + RD32(w->image_base + 0x3C) + 8);
     return t && t < 883612800u;
 }
+int qw_is_win95_program(qwin *w) { return is_win95_program(w); }
 FN(k_GetVersion) { UNUSED; return is_win95_program(w) ? 0xC3B60004u : 0x0A280105u; }    /* 4.0 build 950, or 5.1 build 2600 */
 FN(k_GetVersionEx) {
     static const char sp[] = "Service Pack 3";

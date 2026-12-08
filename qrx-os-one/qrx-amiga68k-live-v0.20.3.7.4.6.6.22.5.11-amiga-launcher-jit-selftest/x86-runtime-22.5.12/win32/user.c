@@ -2645,6 +2645,26 @@ FN(u_GetUpdateRgn) {
     if (e) e->fn(w, b);
     return due ? 2u : 1u;                                /* SIMPLEREGION : NULLREGION */
 }
+/* VkKeyScan: the key and shift state that type a character (US layout) */
+static uint32_t vk_scan(uint32_t ch)
+{
+    static const char *plain = "`-=[]\\;',./", *shifted = "~_+{}|:\"<>?";
+    static const uint8_t vk[] = { 0xC0, 0xBD, 0xBB, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF };
+    static const char *digs = ")!@#$%^&*(";
+    const char *q;
+    if (ch >= 'a' && ch <= 'z') return ch - 32;
+    if (ch >= 'A' && ch <= 'Z') return 0x100u | ch;
+    if (ch >= '0' && ch <= '9') return ch;
+    if (ch && (q = strchr(digs, (int)ch)) != NULL) return 0x100u | (uint32_t)('0' + (q - digs));
+    if (ch == ' ') return 0x20;
+    if (ch == 8 || ch == 9 || ch == 13 || ch == 27) return ch;
+    if (ch == 10) return 0x200u | 13u;
+    if (ch && (q = strchr(plain, (int)ch)) != NULL) return vk[q - plain];
+    if (ch && (q = strchr(shifted, (int)ch)) != NULL) return 0x100u | vk[q - shifted];
+    return 0xFFFFu;
+}
+FN(u_VkKeyScanA) { (void)w; return vk_scan(a[0] & 0xFF); }
+FN(u_VkKeyScanW) { (void)w; return a[0] < 128 ? vk_scan(a[0]) : 0xFFFFu; }
 FN(u_ValidateRect) { qwnd *x = W(w, a[0]); if (x) x->dirty = 0; return 1; }
 FN(u_RedrawWindow) {
     qwnd *x = W(w, a[0]);
@@ -3825,7 +3845,7 @@ const qhle qw_user32[] = {
     U("GetMessageA", u_GetMessageW, 4), U("PeekMessageA", u_PeekMessageW, 5), U("DispatchMessageA", u_DispatchMessageW, 1),
     U("PostMessageA", u_PostMessageW, 4), U("TranslateAcceleratorA", u_TranslateAcceleratorW, 3),
     U("IsDialogMessageA", u_IsDialogMessageW, 2), U("DefDlgProcA", u_DefDlgProcW, 4),
-    U("SystemParametersInfoA", u_SystemParametersInfoW, 4), U("MapVirtualKeyA", u_MapVirtualKeyExW, 2),
+    U("SystemParametersInfoA", u_SystemParametersInfoW, 4), U("MapVirtualKeyA", u_MapVirtualKeyExW, 2), U("VkKeyScanA", u_VkKeyScanA, 1), U("VkKeyScanW", u_VkKeyScanW, 1), U("VkKeyScanExA", u_VkKeyScanA, 2), U("VkKeyScanExW", u_VkKeyScanW, 2),
     U("GetWindowTextLengthA", u_GetWindowTextLengthW, 1), U("SetWindowsHookExA", u_SetWindowsHookEx, 4),
     U("GetWindowLongPtrW", u_GetWindowLongW, 2), U("SetWindowLongPtrW", u_SetWindowLongW, 3),
     U("GetClassLongW", u_GetClassLongW, 2), U("SetClassLongW", u_SetClassLongW, 3),
