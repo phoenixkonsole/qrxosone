@@ -15,6 +15,22 @@ from "QuickDraw™ 3D" land in Quesa.
 
 Regenerate: `python3 gen_bridge.py <quesa>/SDK/Includes/Quesa needed-functions.txt qrx_qd3d_generated.cpp`.
 
+## On QRX OS One 64: a door to the host
+
+The guest CPU is emulated, so QuickDraw 3D and RAVE run on the host (decided 2026-12-08), like OpenGL
+through the GL door: board service 20 (`QEC64_HOST_QD3D`, reserved in `qrx_ec64_board.h`).
+
+- Guest (Executor): every QD3D/RAVE PowerPC entry sends the function number and the raw arguments
+  (r3-r10, f1-f13, the address of the caller's parameter area) plus Executor's Mac address map
+  (`ROMlib_offsets[4]`, `ROMlib_sizes[4]`) in an argument block; `[3]` of the request is the function,
+  `[4..5]` the block's address.
+- Host (engine): the same bridge code (`qrx_qd3d_rt.h`, the generated entries, the struct converters) with
+  Quesa; `rt::host()` turns Mac addresses into host pointers through the map and the guest RAM's base, the
+  object handles live there, and Quesa draws straight into the GWorld's pixels in guest RAM.
+- What only the Mac side can do stays in the guest: the GWorld and the CopyBits into the window after
+  `Q3View_EndRendering`, reading FSSpec files, `NewPtr` for results Quesa allocates (sizes first, then fill).
+- The Linux build of Executor calls the bridge in-process: the same code, testable without the board.
+
 State (2026-12-08): the bridge compiles against Quesa's headers; Quesa as a library with an offscreen
 OpenGL context (Mesa on Linux, the GL door on QRX OS One 64) is the next step, then Executor links both
 (`qrx_register_qd3d()` from `qrx_register_ppc_libs()`).
