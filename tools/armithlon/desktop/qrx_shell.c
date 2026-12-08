@@ -228,9 +228,10 @@ struct sh_formdef {
     const char **buttons; int nb;
     char msg[96]; ULONG msg_color;
     int autosubmit;               /* tests: press the first button at once */
+    const char *tips[4]; int ntips;   /* short hints under the fields */
 };
 #define SH_FORM_W 520
-static int sh_form_h(struct sh_formdef *d) { return 92 + d->nf * 54 + (d->rows ? 22 * (d->nrows ? d->nrows : 1) + 16 : 0) + 74; }
+static int sh_form_h(struct sh_formdef *d) { return 92 + d->nf * 54 + (d->rows ? 22 * (d->nrows ? d->nrows : 1) + 16 : 0) + (d->ntips ? d->ntips * 18 + 6 : 0) + 74; }
 static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
 {
     struct RastPort *rp = w->RPort;
@@ -257,6 +258,11 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
             if (d->sel && *d->sel == i) sh_round(rp, 24, y + i * 22 - 3, SH_FORM_W - 48, 21, SH_HOVER);
             sh_text(rp, 36, y + i * 22, SH_TEXT, d->rows[i], SH_FORM_W - 72);
         }
+        y += 22 * (d->nrows ? d->nrows : 1) + 16;
+    }
+    for (i = 0; i < d->ntips; i++) {
+        sh_fill(rp, 30, y + i * 18 + 6, 3, 3, SH_ACCENT2);
+        sh_text(rp, 40, y + i * 18, SH_DIM, d->tips[i], SH_FORM_W - 68);
     }
     if (d->msg[0]) sh_text(rp, 28, H - 64, d->msg_color ? d->msg_color : SH_BAD, d->msg, SH_FORM_W - 56);
     {
@@ -430,6 +436,31 @@ static int sh_login_test(struct sh_field *f)
     snprintf(f[1].v, sizeof f[1].v, "%s", e);
     return 1;
 }
+/* The size suggested for a new home: a quarter of the free space where the homes are (the vault
+ * reports it with the status), 1 to 8 GB; the image is written whole when it is made, so a larger
+ * one takes longer to create (about a minute per 2 GB on an SD card). It cannot grow later. */
+static ULONG sh_home_suggest(ULONG free_mb, int share)
+{
+    ULONG s;
+    if (!free_mb) return 1024;
+    s = free_mb / share / 512 * 512;
+    if (s > 8192) s = 8192;
+    if (s < 1024) s = free_mb > 2048 ? 1024 : free_mb / 2 / 16 * 16;
+    return s < 16 ? 16 : s;
+}
+static char sh_tip_size[80], sh_tip_time[80];
+static void sh_home_tips(struct sh_formdef *d, ULONG free_mb, ULONG suggest, int first)
+{
+    if (free_mb >= 10240) snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu GB free).", (unsigned long)suggest, (unsigned long)(free_mb / 1024));
+    else snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu MB free).", (unsigned long)suggest, (unsigned long)free_mb);
+    snprintf(sh_tip_time, sizeof sh_tip_time, "Made in full now: ~1 min per 2 GB on an SD card.");
+    d->tips[0] = "Holds your files and settings; apps live outside.";
+    d->tips[1] = sh_tip_size;
+    d->tips[2] = sh_tip_time;
+    d->tips[3] = first ? "Add a 2nd admin later: only admins reset passwords."
+                       : "Add ' admin' after the size for an administrator.";
+    d->ntips = 4;
+}
 static void sh_login(void)
 {
     ULONG err = 0;
@@ -458,7 +489,11 @@ static void sh_login(void)
             d.note = "Create the main account. It is the administrator.";
             f[2].label = "Password again"; f[2].secret = 1;
             f[3].label = "Encrypted home size (MB)";
-            snprintf(f[3].v, sizeof f[3].v, "1024");
+            {
+                ULONG fr = sh_vq[17], sg = sh_home_suggest(fr, 4);
+                snprintf(f[3].v, sizeof f[3].v, "%lu", (unsigned long)sg);
+                sh_home_tips(&d, fr, sg, 1);
+            }
             if (d.autosubmit) { snprintf(f[2].v, sizeof f[2].v, "%s", f[1].v); snprintf(f[3].v, sizeof f[3].v, "64"); }
             d.nf = 4; d.buttons = create_b; d.nb = 1;
             for (;;) {
@@ -469,7 +504,8 @@ static void sh_login(void)
                 r = sh_vault(SH_V_CREATE, text, 0, 0, 0, &err);
                 memset(text, 0, sizeof text);
                 if (r == 0) break;
-                snprintf(d.msg, sizeof d.msg, err == 1 ? "Names: letters, digits, - and _; 16 MB or more." : "The account could not be created (%lu).", (unsigned long)err);
+                if (err == 10) snprintf(d.msg, sizeof d.msg, "Not enough space: at most %lu MB.", (unsigned long)sh_vq[14]);
+                else snprintf(d.msg, sizeof d.msg, err == 1 ? "Names: letters, digits, - and _; 16 MB or more." : "The account could not be created (%lu).", (unsigned long)err);
                 d.autosubmit = 0;
             }
         } else {
@@ -521,6 +557,7 @@ static const char *sh_verr(ULONG e)
     case 3: return "No such user.";
     case 4: return "Wrong password.";
     case 5: return "Only an administrator can do that.";
+    case 10: return "Not enough space for a home that large.";
     default: return "That did not work.";
     }
 }
@@ -578,7 +615,13 @@ static void sh_users_panel(void)
                 e.title = "New user"; e.nf = 3;
                 f[0].label = "Name"; f[1].label = "Password"; f[1].secret = 1;
                 f[2].label = "Home size (MB), add ' admin' for an administrator";
-                snprintf(f[2].v, sizeof f[2].v, "512");
+                {
+                    ULONG fr, sg;
+                    sh_vault(SH_V_STATUS, NULL, 0, 0, 0, NULL);
+                    fr = sh_vq[17]; sg = sh_home_suggest(fr, 8);
+                    snprintf(f[2].v, sizeof f[2].v, "%lu", (unsigned long)sg);
+                    sh_home_tips(&e, fr, sg, 0);
+                }
                 if (sh_form_run(&e, "Creating the encrypted home...") != 0) continue;
                 {
                     char size[64];
@@ -621,7 +664,7 @@ static struct sh_win sh_wins[SH_MAXWIN];
 static int sh_nwins;
 static int sh_is_ours(struct Window *w)
 {
-    return w == g_desktop || w == sh_bar || w == sh_menu || w == sh_peek || w == sh_expo;
+    return w == g_desktop || w == sh_bar || w == sh_menu || w == sh_peek || w == sh_expo || w == sh_mix;
 }
 static int sh_window_alive(struct Window *w);
 static void sh_collect(void)

@@ -207,6 +207,26 @@ Jetzt gilt:
 
 ### Speicher: F2FS für /data, verschlüsselte Homes
 
+**Wie groß sollte das verschlüsselte Home sein?**
+- Das Home ist eine Datei fester Größe; sie wächst später nicht mit.
+- Beim Anlegen wird sie komplett verschlüsselt geschrieben, auf einer SD-Karte etwa eine Minute je 2 GB.
+- Hinein gehören Dokumente, Einstellungen und Downloads. Apps liegen außerhalb (`/data/user/Apps64`, `/data/Apps`).
+
+Das Fenster schlägt deshalb ein Viertel des freien Platzes vor, mindestens 1 GB, höchstens 8 GB
+(weitere Benutzer: ein Achtel). Auf einer 128-GB-Karte sind das 8 GB. Darunter stehen vier Tipps
+(was ins Home gehört, Vorschlag mit freiem Platz, Dauer, zweiter Admin für Passwort-Resets).
+
+Der Tresor meldet dazu den freien Platz (`a[13]` beim Status). Er lehnt eine Größe ab, die nicht mit
+512 MB Reserve passt (`QRX_VAULT_ESPACE`, „Not enough space: at most N MB“). Vorher hätte ein Tippfehler
+wie 768064 MB die Karte vollgeschrieben.
+
+Unter qemu mit `qrx-remote` getestet:
+- Vorschlag 7680 MB bei 31 GB frei.
+- 500000 MB abgelehnt, ohne dass etwas geschrieben wurde.
+- 64 MB angelegt, danach kam der Desktop.
+- Mixer: Lautsprecher-Modul „80 %“; im Fenster Klinke gewählt und auf 17 % gestellt.
+  `/data/qrx-audio.conf` und `/run/qrx-audio` stimmen.
+
 Beim ersten Start teilt `qrx-grow` die Karte auf:
 - Die Systempartition (ext4) wächst auf 8 GiB.
 - **Der Rest wird `/data` mit F2FS** (Label `QRXDATA`, 4-MiB-ausgerichtet, `noatime,lazytime`).
