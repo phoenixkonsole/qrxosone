@@ -5031,7 +5031,17 @@ static uint32_t i_viewportaddress(qrx_mos_t *m)
     return s ? s + 44 : 0;
 }
 
+/* ObtainGIRPort(gadgetinfo A0): the GadgetInfo's RastPort (the window's) for a gadget class to
+ * draw in; ReleaseGIRPort(rp A0) has nothing to give back */
+static uint32_t i_obtaingirport(qrx_mos_t *m)
+{
+    uint32_t gi = QRX_A(0);
+    return gi && qrx_mos_valid(m, gi, 16) ? qrx_mos_rd32(m, gi + 12) : 0;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
+    { -558, "ObtainGIRPort", i_obtaingirport, 0 },
+    { -564, "ReleaseGIRPort", any_nop, 0 },
     { -300, "ViewPortAddress", i_viewportaddress, 0 },
     { -270, "SetPointer", any_nop, 0 },       /* (the host's pointer stays) */
     { -60, "ClearPointer", any_nop, 0 },
