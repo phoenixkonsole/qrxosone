@@ -422,6 +422,25 @@ static uint32_t lt_to_guest(qrx_mos_t *m, IPTR v)
     return g;
 }
 
+/* AROS's Listtree answers OM_GET of MUIA_Listtree_Active with NListtree's node, not its own
+ * (its notification is right). That node's tn_User is the Listtree node, whose ref (after the
+ * public part) points back: then the Listtree node. Zune's nodes are outside guest memory. */
+static IPTR lt_active(qrx_mos_t *m, IPTR v)
+{
+    mui_t *s = (mui_t *)m->mui;
+    struct lt_node *h = (struct lt_node *)v, *u;
+    int i;
+    if (!v || v >= (IPTR)-0x1000 || ((uint8_t *)h >= m->mem && (uint8_t *)h < m->mem + m->mem_size))
+        return v;
+    for (i = 0; s && i < s->nltn; i++)
+        if (s->ltn[i].host == h)
+            return v;
+    u = (struct lt_node *)h->user;
+    if (!u || (IPTR)u < 0x1000 || ((uint8_t *)u >= m->mem && (uint8_t *)u < m->mem + m->mem_size))
+        return v;
+    return *(IPTR *)(u + 1) == v ? (IPTR)u : v;
+}
+
 static IPTR lt_to_host(qrx_mos_t *m, uint32_t g)
 {
     mui_t *s = (mui_t *)m->mui;
@@ -747,7 +766,7 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 {
     uint8_t *p = (uint8_t *)v;
     if (attr == LT_A_Active)
-        return lt_to_guest(m, v);
+        return lt_to_guest(m, lt_active(m, v));
     /* Zune's intuition objects: the guest gets its mirror (a program reads Window->LeftEdge) */
     if (attr == QRX_MUIA_Window_Window)
         return v ? qrx_mos_gui_window(m, (void *)v) : 0;
