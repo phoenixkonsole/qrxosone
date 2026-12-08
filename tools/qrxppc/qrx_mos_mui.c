@@ -691,12 +691,25 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         int i;
         if (!ga || !ha)
             return 0;
-        for (i = -1; i < N; i++) {
+        /* array[-1]: the entry's position, which Zune's List writes as a ULONG
+         * (*(ULONG *)(array - 1)): on the big-endian 64-bit host the slot's upper half */
+        before[0] = *(ULONG *)(ha - 1);
+        WR32(ga, before[0]);
+        for (i = 0; i < N; i++) {
             before[i + 1] = hook_arg(m, (IPTR)ha[i]);
             WR32(ga + 4u * (uint32_t)(i + 1), before[i + 1]);
         }
         r = qrx_mos_call_hook(m, gh->guest, ga + 4u, hook_arg(m, a1));
-        for (i = -1; i < N; i++) {
+        if (qrx_mos_env_on("QRX_MOS_MUILOG")) {   /* debugging: what the hook wrote */
+            char t0[24] = "", t1[24] = "";
+            if (RD32(ga + 4) && qrx_mos_valid(m, RD32(ga + 4), 1))
+                qrx_mos_str(m, RD32(ga + 4), t0, sizeof(t0));
+            if (RD32(ga + 8) && qrx_mos_valid(m, RD32(ga + 8), 1))
+                qrx_mos_str(m, RD32(ga + 8), t1, sizeof(t1));
+            qrx_mos_log(m, "MUI: display hook (position %ld, host array %p) -> %08x \"%s\" %08x \"%s\"",
+                        (long)(int32_t)before[0], (void *)ha, RD32(ga + 4), t0, RD32(ga + 8), t1);
+        }
+        for (i = 0; i < N; i++) {
             uint32_t v = RD32(ga + 4u * (uint32_t)(i + 1));
             if (v != before[i + 1])                    /* (only what the hook wrote: the
                                                          * host array has as many columns) */
@@ -1507,7 +1520,7 @@ static uint32_t ld_arr_to_guest(qrx_mos_t *m, IPTR *h, int with_pos)
     if (!g || !h)
         return 0;
     for (i = -1; i < LD_N; i++) {
-        uint32_t v = i < 0 && !with_pos ? 0 : ld_str_to_guest(m, h[i], i);
+        uint32_t v = i < 0 ? (with_pos ? (uint32_t)h[-1] : 0) : ld_str_to_guest(m, h[i], i);
         WR32(g + 4u * (uint32_t)(i + 1), v);
         WR32(g + 4u * (LD_N + 1) + 4u * (uint32_t)(i + 1), v);
     }
