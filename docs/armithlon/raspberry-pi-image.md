@@ -113,6 +113,116 @@ Welche dieser Stellen es auf dem gemeldeten Pi genau war, zeigt erst das neue Im
    Developer-Modus mit SSH.
 4. In `qrx.txt` `screen=1280x720` probieren.
 
+## Updates, Fernsteuerung vom Mac, Ton, Speicher (2026-12-08)
+
+### Ausfallsichere Updates (`qrx-update`, App Store)
+
+Das System liegt als **Slot** in `/data/system/slots/VERSION/`: beide Engines (`bin/`), das 32-Bit-System
+(`System/`, ROMs, `boot.adf`), QRX OS One 64 (`System64/`, Kickstart `qrx64/`) und `USERDATA`.
+Was dem Benutzer gehört, liegt in `/data/user/` und wird beim Start in den Slot eingehängt
+(bind mount; `USERDATA`: `System64/Apps Apps64`, `System64/Home Home64`). 32-Bit-Apps bleiben in `/data/Apps`,
+Benutzer und verschlüsselte Homes liegen in `/data/user/vault`.
+
+- **Update holen:** Im App Store unter *Updates* steht „QRX OS One“. Der Store fragt höchstens alle
+  6 Stunden im Hintergrund den Update-Kanal ab (`qrx-update check`). Standard ist das GitHub-Release
+  `qrx-system-stable`; ein anderer Kanal lässt sich mit `update_url=` in `QRXBOOT/qrx-update.conf` einstellen.
+- **Vertrauen:** `manifest.txt` muss Ed25519-signiert sein. Der öffentliche Schlüssel liegt in
+  `/etc/qrx/update.pub` oder wird einmalig aus `QRXBOOT/qrx-update.pub` übernommen. Das Manifest legt das
+  Archiv über SHA-256 und Größe fest. Eine Version, die älter ist als die laufende, wird nicht angeboten;
+  ein wiedereingespieltes altes Manifest bewirkt also nichts. Eine Version, die hier schon einmal
+  gescheitert ist, wird ebenfalls nicht mehr angeboten.
+- **Probelauf:** Die neue Version wird als `trial` entpackt; der nächste Start benutzt sie.
+  - Sie gilt erst als „gut“, wenn der Desktop oben ist: QRX OS One 64 schreibt `SYS:T/qrx-booted`,
+    das 32-Bit-System seinen `hostfs-boot-marker.txt`.
+  - Zwei Starts ohne diese Marke (Absturz, Hänger, Stromausfall) bedeuten: Die Version wird als `bad`
+    markiert, und die vorige startet von selbst. Auf dem Bildschirm steht dazu ein Hinweis.
+  - Von Hand geht es zurück mit Bootmenü-Taste **4** oder `qrx-update rollback`.
+  - Es bleiben höchstens drei Versionen: aktuelle, vorige, Probe.
+- **Linux selbst** (Kernel, Firmware, Bibliotheken) wird so nicht aktualisiert, nur QRX OS One.
+  Host-Skripte können im Slot unter `core/` mitkommen und werden bei „gut“ übernommen
+  (die alten bleiben als `.prev` erhalten).
+
+Ein Release bauen (auf dem Mac braucht man OpenSSL 3, `brew install openssl@3`; LibreSSL kann kein Ed25519):
+
+```sh
+openssl genpkey -algorithm ed25519 -out qrx-update.key        # einmal; NIE ins Repository
+openssl pkey -in qrx-update.key -pubout -out qrx-update.pub   # -> QRXBOOT/qrx-update.pub bzw. --update-pub
+python3 tools/armithlon/pi/image/respin.py ... --slot-out /tmp/slot --update-pub qrx-update.pub
+tools/armithlon/pi/update/make-update.sh /tmp/slot qrx-update.key out/ "Was neu ist"
+# out/qrx-system-VERSION.tar.xz, manifest.txt, manifest.sig ins Release qrx-system-stable hochladen
+```
+
+Getestet (simuliert auf dem Build-Rechner):
+- Installation über den Kanal, Probelauf, „gut“;
+- automatischer Rücksprung nach zwei Fehlstarts;
+- falsche Signatur abgelehnt; altes Manifest nicht angeboten; gescheiterte Version nicht wieder angeboten;
+- Rücksprung von Hand;
+- App-Store-Eintrag mit Status und Fortschritt.
+
+### Den Pi vom Mac aus steuern, testen, aktualisieren (`qrx-pi`)
+
+Einmalig den öffentlichen SSH-Schlüssel des Macs auf die Karte legen:
+`cp ~/.ssh/id_ed25519.pub /Volumes/QRXBOOT/authorized_keys`.
+
+Danach startet der Pi bei jedem Boot dropbear (nur Schlüssel, keine Passwörter; `ssh=0` in `qrx.txt` schaltet das ab).
+Das geht auch, während QRX OS One läuft, nicht nur im Developer-Modus.
+
+```sh
+export QRX_PI=qrx-armithlon.fritz.box        # oder die IP-Adresse
+tools/armithlon/pi/remote/qrx-pi status       # Versionen, Temperatur, Drosselung, Bildschirmmodus
+tools/armithlon/pi/remote/qrx-pi shot a.png   # Bildschirmfoto von QRX OS One
+tools/armithlon/pi/remote/qrx-pi click 860 209
+tools/armithlon/pi/remote/qrx-pi type "dir SYS:"; tools/armithlon/pi/remote/qrx-pi key return
+tools/armithlon/pi/remote/qrx-pi do click 450 300 sleep 500 type echo key return sleep 1000 shot -
+tools/armithlon/pi/remote/qrx-pi log          # Engine- und Session-Log
+tools/armithlon/pi/remote/qrx-pi deploy out/qrx-system-VERSION.tar.xz   # Update als Probelauf, Neustart
+tools/armithlon/pi/remote/qrx-pi deploy-engine build/qrx_ec64_run 64    # nur die Engine tauschen
+tools/armithlon/pi/remote/qrx-pi restart | rollback | reboot
+```
+
+So funktioniert es:
+- Die Engine liest Eingaben aus der FIFO `QRX_REMOTE_INPUT` (`/run/qrx-input`). Das sind Linux-`input_event`s,
+  bei `EV_ABS` in Bildschirmpixeln.
+- Sie schreibt `/run/qrx-screen.ppm` neu, sobald die Datei fehlt.
+- `qrx-remote` auf dem Pi verbindet beides und liefert PNG.
+- Getestet unter qemu mit der Pi-Engine: Fenster per Klick geschlossen, im Terminal
+  `echo remote-ok` getippt; die Ausgabe erschien im Bildschirmfoto.
+
+Damit kann auch Claude Code auf dem Mac den Pi bedienen: Bildschirmfotos lesen, klicken, Logs prüfen, Updates einspielen.
+
+### Ton: 3,5-mm-Klinke und Mixer in der Taskleiste
+
+Bisher wählte die Session HDMI, sobald die Karte `vc4hdmi0` existierte. Die gibt es aber immer, auch
+bei Monitoren ohne Lautsprecher. Deshalb kam an der Klinke **nie** Ton an.
+
+Jetzt gilt:
+- `qrx-audio` wählt **automatisch** HDMI nur, wenn das EDID des Monitors „basic audio“ meldet
+  (CEA-Erweiterung), sonst die Klinke (`Headphones`, snd_bcm2835, im Kernel).
+- Die Engine liest Lautstärke, Stummschaltung und Gerät aus `/run/qrx-audio`. Ein Wechsel wirkt sofort,
+  ohne Neustart.
+- In der Taskleiste von QRX OS One 64 sitzt ein **Lautsprecher-Modul** mit Prozentanzeige.
+  Ein Klick öffnet einen Regler, *Stumm* und den Ausgang *Automatisch / HDMI / Klinke*.
+  Tasten: `+`/`-`/`M`. Der Wert wird in `/data/qrx-audio.conf` gespeichert.
+- Auf dem echten Pi noch nicht gehört; bitte prüfen.
+
+### Speicher: F2FS für /data, verschlüsselte Homes
+
+Beim ersten Start teilt `qrx-grow` die Karte auf:
+- Die Systempartition (ext4) wächst auf 8 GiB.
+- **Der Rest wird `/data` mit F2FS** (Label `QRXDATA`, 4-MiB-ausgerichtet, `noatime,lazytime`).
+- F2FS ist log-strukturiert und für Flash gebaut: Eine SD-Karte sieht weniger kleine Überschreibungen,
+  das ist schneller beim Schreiben und schont die Karte.
+- Vorhandene Daten in `/data` werden übernommen.
+- Karten unter 16 GB bleiben bei einer ext4-Partition.
+- Ein Stromausfall mitten im Umbau wiederholt einfach Schritt 2.
+
+Verschlüsselte Homes:
+- Die Partition selbst ist **nicht** verschlüsselt. Verschlüsselt sind wie auf dem Mac die
+  **Home-Images je Benutzer** (Vault der Engine: AES-256-XTS, Argon2id, ML-KEM-1024), in `/data/user/vault`.
+- Die Pi-Engine war bisher ohne OpenSSL 3.5 gebaut (Ubuntu 24.04 hat nur 3.0) und hatte deshalb
+  **keine Benutzerkonten**.
+- Jetzt wird OpenSSL 3.5 statisch für AArch64 gebaut und gelinkt (`-DQRX_OPENSSL_ROOT=...`).
+
 ## Ältere Images
 
 `dist/pi4/QRX-ARMithlon-Pi4-2026-11-21d.img.xz` (96 MB, entpackt 1283 MiB) und davor. Stand von `21d`:

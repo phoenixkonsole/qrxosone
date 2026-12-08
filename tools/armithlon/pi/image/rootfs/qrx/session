@@ -25,6 +25,9 @@ export PATH=/usr/sbin:/usr/bin HOME=/root
 # The screen, keyboard, mouse and sound are the engine's own (KMS/DRM, evdev, ALSA, no SDL);
 # Ctrl+Alt+F2 switches to the emergency shell, Ctrl+Alt+F1 back.
 export QRX_NETCTL=/qrx/netctl
+# the users and their encrypted homes (the engine's vault: AES-256-XTS, Argon2id, ML-KEM): on the
+# data partition, untouched by updates
+export QRX_VAULT_DIR=/data/user/vault
 # sound (qrx-audio): HDMI when the monitor has speakers, else the 3.5 mm jack; volume, mute and
 # the output from the taskbar's mixer (/data/qrx-audio.conf), read by the engine as they change
 /usr/sbin/qrx-audio apply

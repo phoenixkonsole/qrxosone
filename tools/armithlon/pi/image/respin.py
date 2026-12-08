@@ -15,8 +15,8 @@ everything that changed since comes from the repository or the arguments:
   - apps installed in advance (--apps DIR of .tar.xz archives): only archives whose SHA-256 is in
     the image's App Store catalog, each into the system its catalog line names (m68k: /data/Apps,
     m68k64: /data/user/Apps64, SYS:Apps in QRX OS One 64), marked with its version as the App Store does
-  - programs of developer mode (--debs: unpacked Ubuntu arm64 packages: dropbear, sftp-server,
-    rsync, gdbserver) with the libraries they load that BASE lacks
+  - programs of developer mode and the F2FS tools (--debs: unpacked Ubuntu arm64 packages: dropbear,
+    sftp-server, rsync, gdbserver, f2fs-tools with libblkid and libuuid) with the libraries they load that BASE lacks
 
   respin.py --base BASE.img.xz --engine32 E32 --engine64 E64 --qrx64 DIR [--extra64-c DIR]
             [--apps DIR] [--debs DIR] [--system32 DIR] [--update-pub PEM] [--slot-out DIR]
@@ -142,8 +142,11 @@ def main():
         if o.debs:
             d = Path(o.debs)
             for rel in ('usr/sbin/dropbear', 'usr/bin/dropbearkey', 'usr/bin/dbclient', 'usr/lib/openssh/sftp-server',
-                        'usr/bin/rsync', 'usr/bin/gdbserver'):
+                        'usr/bin/rsync', 'usr/bin/gdbserver', 'sbin/mkfs.f2fs', 'sbin/fsck.f2fs'):
                 add_with_libs(d, rel, root)
+                if rel.startswith('sbin/') and (root / 'sbin').resolve() != (root / 'usr/sbin').resolve():
+                    # F2FS tools (for the data partition, qrx-grow) where the scripts look: /usr/sbin
+                    shutil.move(str(root / rel), root / 'usr' / rel)
             (root / 'usr/libexec').mkdir(parents=True, exist_ok=True)
             # dropbear finds sftp-server at OpenSSH's path
             sl = root / 'usr/libexec/sftp-server'
