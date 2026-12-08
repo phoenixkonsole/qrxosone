@@ -321,6 +321,14 @@ leer, das Frontend ruft keine einzige Zeichenfunktion auf (nur Clear/Present und
 Lock). Es wartet offenbar auf Daten, die nie fertig werden; die Ursache ist noch offen. Ein langsamerer
 virtueller Takt (`QRX_HL_IPMS=200000`) ändert nichts.
 
+Nachtrag 2026-12-08: Das Intro läuft (rund 400 Bilder über `Flip`), danach präsentiert das Menü
+kein Bild mehr, auch nicht nach 20 Minuten. Das Menü ist ein Skript in einem eingebauten
+Interpreter: Der Spiel-Thread sucht in jedem Durchlauf Skriptvariablen per Name in verketteten
+Listen (`cur_time`, `newCurrent`, `joyStat`, `key`, `importantController`, gesehen mit
+`QRX_BRK=0x512289` und `QRX_BRK_PEEK=0,0` im Debug-Build `-DQRX86_DEBUG_BRK`). Es wartet also
+offenbar auf eine Zeit- oder Eingabebedingung. `IDirectInputDevice::GetDeviceInfo` fehlte und ist
+jetzt da, war aber nicht die Ursache. Ältere Builds verhalten sich gleich; es ist kein Rückschritt.
+
 ## 3DMark99 MAX (Stand 2026-12-02)
 
 Das Setup (InstallShield 5 in einem WinZip-Selbstentpacker) wurde mit `unzip` und `unshield`
