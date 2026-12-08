@@ -580,6 +580,7 @@ static uint32_t u_LoadBitmapW(qwin *w, uint32_t *a);
 FN(h_ToolbarProc);
 FN(h_StatusProc);
 FN(h_ListViewProc);
+FN(h_TreeViewProc);
 static uint32_t static_proc(qwin *w, uint32_t *a)
 {
     qwnd *x = W(w, a[0]);
@@ -2644,6 +2645,26 @@ FN(u_GetUpdateRgn) {
     if (e) e->fn(w, b);
     return due ? 2u : 1u;                                /* SIMPLEREGION : NULLREGION */
 }
+/* VkKeyScan: the key and shift state that type a character (US layout) */
+static uint32_t vk_scan(uint32_t ch)
+{
+    static const char *plain = "`-=[]\\;',./", *shifted = "~_+{}|:\"<>?";
+    static const uint8_t vk[] = { 0xC0, 0xBD, 0xBB, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF };
+    static const char *digs = ")!@#$%^&*(";
+    const char *q;
+    if (ch >= 'a' && ch <= 'z') return ch - 32;
+    if (ch >= 'A' && ch <= 'Z') return 0x100u | ch;
+    if (ch >= '0' && ch <= '9') return ch;
+    if (ch && (q = strchr(digs, (int)ch)) != NULL) return 0x100u | (uint32_t)('0' + (q - digs));
+    if (ch == ' ') return 0x20;
+    if (ch == 8 || ch == 9 || ch == 13 || ch == 27) return ch;
+    if (ch == 10) return 0x200u | 13u;
+    if (ch && (q = strchr(plain, (int)ch)) != NULL) return vk[q - plain];
+    if (ch && (q = strchr(shifted, (int)ch)) != NULL) return 0x100u | vk[q - shifted];
+    return 0xFFFFu;
+}
+FN(u_VkKeyScanA) { (void)w; return vk_scan(a[0] & 0xFF); }
+FN(u_VkKeyScanW) { (void)w; return a[0] < 128 ? vk_scan(a[0]) : 0xFFFFu; }
 FN(u_ValidateRect) { qwnd *x = W(w, a[0]); if (x) x->dirty = 0; return 1; }
 FN(u_RedrawWindow) {
     qwnd *x = W(w, a[0]);
@@ -3824,7 +3845,7 @@ const qhle qw_user32[] = {
     U("GetMessageA", u_GetMessageW, 4), U("PeekMessageA", u_PeekMessageW, 5), U("DispatchMessageA", u_DispatchMessageW, 1),
     U("PostMessageA", u_PostMessageW, 4), U("TranslateAcceleratorA", u_TranslateAcceleratorW, 3),
     U("IsDialogMessageA", u_IsDialogMessageW, 2), U("DefDlgProcA", u_DefDlgProcW, 4),
-    U("SystemParametersInfoA", u_SystemParametersInfoW, 4), U("MapVirtualKeyA", u_MapVirtualKeyExW, 2),
+    U("SystemParametersInfoA", u_SystemParametersInfoW, 4), U("MapVirtualKeyA", u_MapVirtualKeyExW, 2), U("VkKeyScanA", u_VkKeyScanA, 1), U("VkKeyScanW", u_VkKeyScanW, 1), U("VkKeyScanExA", u_VkKeyScanA, 2), U("VkKeyScanExW", u_VkKeyScanW, 2),
     U("GetWindowTextLengthA", u_GetWindowTextLengthW, 1), U("SetWindowsHookExA", u_SetWindowsHookEx, 4),
     U("GetWindowLongPtrW", u_GetWindowLongW, 2), U("SetWindowLongPtrW", u_SetWindowLongW, 3),
     U("GetClassLongW", u_GetClassLongW, 2), U("SetClassLongW", u_SetClassLongW, 3),
@@ -3840,7 +3861,7 @@ const qhle qw_user32[] = {
     U("DrawMenuBar", u_DrawMenuBar, 1), U("TrackPopupMenu", u_TrackPopupMenu, 7), U("TrackPopupMenuEx", u_TrackPopupMenu, 6),
     U("GetSystemMenu", u_GetSystemMenu, 2), U("SetWindowContextHelpId", u_one, 2), U("WinHelpW", u_one, 4),
     U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
-    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
+    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_TreeViewProc", h_TreeViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
     U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
     U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4), U("qrx_DispDibProc", h_DispDibProc, 4),
     { NULL, NULL, 0, NULL }
@@ -4085,6 +4106,275 @@ static void lvx_text(qwin *w, uint32_t p, int wide, char *out, size_t max)
     }
     out[k] = 0;
 }
+/* ---- SysTreeView32: items in a tree with expand/collapse, selection and the notifications
+ * setup programs build folder pickers with (TVN_ITEMEXPANDING fills a folder's children,
+ * TVN_SELCHANGED shows the chosen path). Drawn as indented text lines; no image lists. */
+#define TV_MAX 4096
+#define TV_ROW 16
+typedef struct { int used; uint32_t wnd, parent, first, next, lparam, state; int children, image, simage; char text[128]; } tvitem;
+static tvitem g_tv[TV_MAX];
+static uint32_t g_tv_sel[64][2];                          /* window -> selected item */
+#define TVH(i) (0x00F00000u + (uint32_t)(i))
+static tvitem *tv_of(uint32_t wnd, uint32_t h) { uint32_t i = h - 0x00F00000u; return i > 0 && i < TV_MAX && g_tv[i].used && g_tv[i].wnd == wnd ? &g_tv[i] : NULL; }
+static uint32_t tv_sel(uint32_t wnd, uint32_t set, int doset)
+{
+    int i, f = -1;
+    for (i = 0; i < 64; i++) { if (g_tv_sel[i][0] == wnd) break; if (f < 0 && !g_tv_sel[i][0]) f = i; }
+    if (i == 64) { if (!doset || f < 0) return 0; i = f; g_tv_sel[i][0] = wnd; }
+    if (doset) g_tv_sel[i][1] = set;
+    return g_tv_sel[i][1];
+}
+static uint32_t tv_first_root(uint32_t wnd)
+{
+    int i;
+    for (i = 1; i < TV_MAX; i++) if (g_tv[i].used && g_tv[i].wnd == wnd && !g_tv[i].parent) {
+        /* the first root is the one no other root names as next */
+        int k, isnext = 0;
+        for (k = 1; k < TV_MAX && !isnext; k++) if (g_tv[k].used && g_tv[k].wnd == wnd && !g_tv[k].parent && g_tv[k].next == TVH(i)) isnext = 1;
+        if (!isnext) return TVH(i);
+    }
+    return 0;
+}
+static void tv_free(uint32_t wnd, uint32_t h)
+{
+    tvitem *t = tv_of(wnd, h);
+    uint32_t c, n;
+    if (!t) return;
+    for (c = t->first; c; c = n) { tvitem *ct = tv_of(wnd, c); n = ct ? ct->next : 0; tv_free(wnd, c); }
+    t->used = 0;
+}
+static void tv_unlink(uint32_t wnd, uint32_t h)
+{
+    tvitem *t = tv_of(wnd, h), *p;
+    uint32_t c;
+    if (!t) return;
+    p = tv_of(wnd, t->parent);
+    if (p && p->first == h) { p->first = t->next; return; }
+    c = p ? p->first : tv_first_root(wnd);
+    if (c == h) return;                                   /* the first root: the next one becomes first by itself */
+    while (c) { tvitem *ct = tv_of(wnd, c); if (!ct) break; if (ct->next == h) { ct->next = t->next; return; } c = ct->next; }
+}
+/* a TVITEM (A or W) into an item */
+static void tv_set(qwin *w, tvitem *t, uint32_t p, int wide)
+{
+    uint32_t mask = RD32(p);
+    if (mask & 1u) {
+        uint32_t s = RD32(p + 16);
+        t->text[0] = 0;
+        if (s && s != 0xFFFFFFFFu) {
+            if (wide) { wchar16 tw[128]; qw_rd_wstr(w, s, tw, 128); w2a(t->text, tw, 128); }
+            else qw_rd_str(w, s, t->text, 128);
+        }
+    }
+    if (mask & 2u) t->image = (int)RD32(p + 24);
+    if (mask & 4u) t->lparam = RD32(p + 36);
+    if (mask & 8u) { uint32_t sm = RD32(p + 12); t->state = (t->state & ~sm) | (RD32(p + 8) & sm); }
+    if (mask & 0x20u) t->simage = (int)RD32(p + 28);
+    if (mask & 0x40u) t->children = (int)RD32(p + 32);
+}
+static void tv_get(qwin *w, tvitem *t, uint32_t h, uint32_t p, int wide, uint32_t selected)
+{
+    uint32_t mask = RD32(p);
+    WR32(p + 4, h);
+    if (mask & 1u) {
+        uint32_t s = RD32(p + 16), n = RD32(p + 20), k;
+        for (k = 0; s && n && k + 1 < n && t->text[k]; k++) { if (wide) x86_wr16(C, s + 2 * k, (uint8_t)t->text[k]); else x86_wr8(C, s + k, (uint8_t)t->text[k]); }
+        if (s && n) { if (wide) x86_wr16(C, s + 2 * k, 0); else x86_wr8(C, s + k, 0); }
+    }
+    if (mask & 2u) WR32(p + 24, (uint32_t)t->image);
+    if (mask & 4u) WR32(p + 36, t->lparam);
+    if (mask & 8u) WR32(p + 8, (t->state | (selected == h ? 2u : 0u)) & (RD32(p + 12) ? RD32(p + 12) : 0xFFFFu));
+    if (mask & 0x20u) WR32(p + 28, (uint32_t)t->simage);
+    if (mask & 0x40u) WR32(p + 32, (uint32_t)(t->children || t->first ? 1 : 0));
+}
+/* WM_NOTIFY with an NMTREEVIEW: returns the parent's answer */
+static uint32_t tv_notify(qwin *w, qwnd *x, int32_t code, uint32_t action, uint32_t oldh, uint32_t newh)
+{
+    qwnd *p = W(w, x->parent);
+    uint32_t nm, r;
+    tvitem *t;
+    if (!p) return 0;
+    nm = qw_alloc(w, 104);
+    for (r = 0; r < 104; r += 4) WR32(nm + r, 0);
+    WR32(nm, x->h); WR32(nm + 4, x->id); WR32(nm + 8, (uint32_t)code); WR32(nm + 12, action);
+    WR32(nm + 16, 0x3Fu); WR32(nm + 20, oldh); if ((t = tv_of(x->h, oldh)) != NULL) { WR32(nm + 24, t->state); WR32(nm + 52, t->lparam); }
+    WR32(nm + 56, 0x3Fu); WR32(nm + 60, newh); if ((t = tv_of(x->h, newh)) != NULL) { WR32(nm + 64, t->state); WR32(nm + 92, t->lparam); }
+    r = win_send(w, p->h, 0x004E, x->id, nm);
+    qw_free(w, nm);
+    return r;
+}
+static uint32_t tv_expand(qwin *w, qwnd *x, uint32_t h, uint32_t code)
+{
+    tvitem *t = tv_of(x->h, h);
+    int open;
+    if (!t) return 0;
+    open = (code & 3u) == 2u ? 1 : (code & 3u) == 1u ? 0 : !(t->state & 0x20u);
+    if (open == !!(t->state & 0x20u)) return 1;
+    if (tv_notify(w, x, -405, open ? 2u : 1u, 0, h)) return 0;     /* TVN_ITEMEXPANDINGA: nonzero stops it */
+    t = tv_of(x->h, h);
+    if (!t) return 0;
+    if (open) t->state |= 0x20u | 0x40u; else t->state &= ~0x20u;
+    tv_notify(w, x, -406, open ? 2u : 1u, 0, h);                    /* TVN_ITEMEXPANDEDA */
+    win_invalidate(w, x, 1);
+    return 1;
+}
+static void tv_select(qwin *w, qwnd *x, uint32_t h)
+{
+    uint32_t old = tv_sel(x->h, 0, 0);
+    if (old == h) return;
+    if (tv_notify(w, x, -401, 0, old, h)) return;                   /* TVN_SELCHANGINGA */
+    tv_sel(x->h, h, 1);
+    tv_notify(w, x, -402, 0, old, h);                               /* TVN_SELCHANGEDA */
+    win_invalidate(w, x, 1);
+}
+/* the visible rows in order: calls f for each, stops when it returns nonzero */
+static uint32_t tv_walk(uint32_t wnd, uint32_t h, int depth, int *row, int want, int *wdepth)
+{
+    while (h) {
+        tvitem *t = tv_of(wnd, h);
+        if (!t) break;
+        if (*row == want) { if (wdepth) *wdepth = depth; return h; }
+        (*row)++;
+        if ((t->state & 0x20u) && t->first) { uint32_t r = tv_walk(wnd, t->first, depth + 1, row, want, wdepth); if (r) return r; }
+        h = t->next;
+    }
+    return 0;
+}
+static int tv_row_of(uint32_t wnd, uint32_t h)
+{
+    int row, d;
+    for (row = 0; row < TV_MAX; row++) { int r = 0; uint32_t f = tv_walk(wnd, tv_first_root(wnd), 0, &r, row, &d); if (!f) return -1; if (f == h) return row; }
+    return -1;
+}
+FN(h_TreeViewProc) {
+    qwnd *x = W(w, a[0]);
+    uint32_t msg = a[1], wide = 0;
+    int i;
+    if (!x) return 0;
+    switch (msg) {
+    case 0x1132: wide = 1; /* fall through */          /* TVM_INSERTITEMW */
+    case 0x1100: {                                      /* TVM_INSERTITEMA */
+        uint32_t par = RD32(a[3]), after = RD32(a[3] + 4), h;
+        tvitem *t, *p;
+        if (par == 0xFFFF0000u) par = 0;
+        if (par && !tv_of(x->h, par)) return 0;
+        for (i = 1; i < TV_MAX && g_tv[i].used; i++) ;
+        if (i == TV_MAX) return 0;
+        h = TVH(i); t = &g_tv[i];
+        memset(t, 0, sizeof(*t));
+        t->used = 1; t->wnd = x->h; t->parent = par;
+        tv_set(w, t, a[3] + 8, (int)wide);
+        p = tv_of(x->h, par);
+        {
+            uint32_t first = p ? p->first : tv_first_root(x->h), c = first, prev = 0;
+            if (after == 0xFFFF0001u || !first) { t->next = first; if (p) p->first = h; }
+            else {
+                if (after == 0xFFFF0003u) {             /* TVI_SORT */
+                    while (c) { tvitem *ct = tv_of(x->h, c); if (!ct || strcasecmp(ct->text, t->text) > 0) break; prev = c; c = ct->next; }
+                } else if (after != 0xFFFF0002u && tv_of(x->h, after)) { prev = after; }
+                else { while (c) { tvitem *ct = tv_of(x->h, c); if (!ct) break; prev = c; c = ct->next; } }
+                if (!prev) { t->next = first; if (p) p->first = h; }
+                else { tvitem *pt = tv_of(x->h, prev); t->next = pt->next; pt->next = h; }
+                /* a new first root: the old first must name it */
+                if (!p && !prev && first && first != h) { /* t->next == first already */ }
+            }
+        }
+        win_invalidate(w, x, 1);
+        return h; }
+    case 0x1101: {                                      /* TVM_DELETEITEM */
+        if (!a[3] || a[3] == 0xFFFF0000u) { for (i = 1; i < TV_MAX; i++) if (g_tv[i].used && g_tv[i].wnd == x->h) g_tv[i].used = 0; tv_sel(x->h, 0, 1); }
+        else { if (!tv_of(x->h, a[3])) return 0; tv_unlink(x->h, a[3]); tv_free(x->h, a[3]); if (!tv_of(x->h, tv_sel(x->h, 0, 0))) tv_sel(x->h, 0, 1); }
+        win_invalidate(w, x, 1);
+        return 1; }
+    case 0x1102: return tv_expand(w, x, a[3], a[2]);   /* TVM_EXPAND */
+    case 0x1104: {                                      /* TVM_GETITEMRECT */
+        int r = tv_row_of(x->h, RD32(a[3]));
+        if (r < 0) return 0;
+        WR32(a[3], 0); WR32(a[3] + 4, (uint32_t)(r * TV_ROW)); WR32(a[3] + 8, (uint32_t)x->cw); WR32(a[3] + 12, (uint32_t)(r * TV_ROW + TV_ROW));
+        return 1; }
+    case 0x1105: { uint32_t n = 0; for (i = 1; i < TV_MAX; i++) n += g_tv[i].used && g_tv[i].wnd == x->h; return n; }
+    case 0x1106: return 16;                             /* TVM_GETINDENT */
+    case 0x1107: case 0x1108: case 0x1109: return 0;    /* SETINDENT, GET/SETIMAGELIST */
+    case 0x110A: {                                      /* TVM_GETNEXTITEM */
+        tvitem *t = tv_of(x->h, a[3]);
+        switch (a[2]) {
+        case 0: return tv_first_root(x->h);
+        case 1: return t ? t->next : 0;
+        case 2: { uint32_t c = t ? (tv_of(x->h, t->parent) ? tv_of(x->h, t->parent)->first : tv_first_root(x->h)) : 0;
+                  while (c) { tvitem *ct = tv_of(x->h, c); if (!ct) break; if (ct->next == a[3]) return c; c = ct->next; } return 0; }
+        case 3: return t ? t->parent : 0;
+        case 4: return t ? t->first : 0;
+        case 5: return tv_first_root(x->h);
+        case 6: { int r = tv_row_of(x->h, a[3]), z = 0; return r < 0 ? 0 : tv_walk(x->h, tv_first_root(x->h), 0, &z, r + 1, NULL); }
+        case 7: { int r = tv_row_of(x->h, a[3]), z = 0; return r <= 0 ? 0 : tv_walk(x->h, tv_first_root(x->h), 0, &z, r - 1, NULL); }
+        case 9: return tv_sel(x->h, 0, 0);
+        }
+        return 0; }
+    case 0x110B:                                        /* TVM_SELECTITEM */
+        if (a[2] == 9) { if (a[3] && !tv_of(x->h, a[3])) return 0; tv_select(w, x, a[3]); }
+        return 1;
+    case 0x113E: wide = 1; /* fall through */          /* TVM_GETITEMW */
+    case 0x110C: { tvitem *t = tv_of(x->h, RD32(a[3] + 4)); if (!t) return 0; tv_get(w, t, RD32(a[3] + 4), a[3], (int)wide, tv_sel(x->h, 0, 0)); return 1; }
+    case 0x113F: wide = 1; /* fall through */          /* TVM_SETITEMW */
+    case 0x110D: { tvitem *t = tv_of(x->h, RD32(a[3] + 4)); if (!t) return 0; tv_set(w, t, a[3], (int)wide); win_invalidate(w, x, 1); return 1; }
+    case 0x110E: case 0x110F: return 0;                 /* no label editing */
+    case 0x1110: return (uint32_t)(x->ch / TV_ROW);     /* TVM_GETVISIBLECOUNT */
+    case 0x1111: {                                      /* TVM_HITTEST */
+        int z = 0, y = (int32_t)RD32(a[3] + 4);
+        uint32_t h = y >= 0 ? tv_walk(x->h, tv_first_root(x->h), 0, &z, y / TV_ROW, NULL) : 0;
+        WR32(a[3] + 8, h ? 4u : 1u); WR32(a[3] + 12, h);
+        return h; }
+    case 0x1113: case 0x1114: case 0x1115: return 1;   /* sort, ensure visible */
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
+        int z = 0, d = 0, y = (int16_t)(a[3] >> 16), mx = (int16_t)(a[3] & 0xFFFF);
+        uint32_t h = tv_walk(x->h, tv_first_root(x->h), 0, &z, y / TV_ROW, &d);
+        set_focus(w, x->h);
+        if (!h) return 0;
+        if (msg == WM_LBUTTONDBLCLK || (mx >= d * 16 && mx < d * 16 + 14)) tv_expand(w, x, h, 3);
+        tv_select(w, x, h);
+        return 0; }
+    case WM_KEYDOWN: {
+        uint32_t s = tv_sel(x->h, 0, 0), n = 0;
+        int r = tv_row_of(x->h, s), z = 0;
+        if (a[2] == 0x28) n = tv_walk(x->h, tv_first_root(x->h), 0, &z, r + 1, NULL);
+        else if (a[2] == 0x26 && r > 0) n = tv_walk(x->h, tv_first_root(x->h), 0, &z, r - 1, NULL);
+        else if (a[2] == 0x27 && s) tv_expand(w, x, s, 2);
+        else if (a[2] == 0x25 && s) tv_expand(w, x, s, 1);
+        if (n) tv_select(w, x, n);
+        return 0; }
+    case WM_GETDLGCODE: return 1;                       /* DLGC_WANTARROWS */
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        uint32_t ps = qw_alloc(w, 64), hdc, sel = tv_sel(x->h, 0, 0);
+        qdc *d;
+        hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, x->h, ps, 0, 0);
+        d = DCP(w, hdc);
+        if (d) {
+            int row;
+            gdi_fill(d, 0, 0, x->cw, x->ch, 0xFFFFFF);
+            for (row = 0; row * TV_ROW < x->ch; row++) {
+                int z = 0, dep = 0, n, k;
+                uint32_t h = tv_walk(x->h, tv_first_root(x->h), 0, &z, row, &dep);
+                tvitem *t = tv_of(x->h, h);
+                wchar16 s[132];
+                if (!t) break;
+                n = (int)strlen(t->text);
+                s[0] = (t->children || t->first) ? ((t->state & 0x20u) ? '-' : '+') : ' '; s[1] = ' ';
+                for (k = 0; k < n && k < 128; k++) s[k + 2] = (uint8_t)t->text[k];
+                if (h == sel) gdi_fill(d, dep * 16 + 14, row * TV_ROW, x->cw, row * TV_ROW + TV_ROW, 0x800000);
+                gdi_text(d, dep * 16 + 2, row * TV_ROW + 1, s, 1, 0);
+                gdi_text(d, dep * 16 + 16, row * TV_ROW + 1, s + 2, k, h == sel ? 0xFFFFFF : 0);
+            }
+            gdi_frame3d(d, 0, 0, x->cw, x->ch, 1, 0);
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, x->h, ps, 0, 0);
+        qw_free(w, ps);
+        return 0; }
+    case WM_DESTROY: for (i = 1; i < TV_MAX; i++) if (g_tv[i].used && g_tv[i].wnd == x->h) g_tv[i].used = 0; tv_sel(x->h, 0, 1); break;
+    }
+    return def_window_proc(w, a[0], msg, a[2], a[3]);
+}
+
 FN(h_ListViewProc) {
     int t = lvx_find(a[0], a[1] == 0x0001 || a[1] == 0x0081), i, wide = 0;
     qwnd *x = W(w, a[0]);
@@ -4172,6 +4462,7 @@ void user_init(qwin *w)
         { "ToolbarWindow32", "qrx_ToolbarProc", B_NONE, 0 },              /* comctl32 toolbar (MFC's CToolBar) */
         { "msctls_statusbar32", "qrx_StatusProc", B_NONE, 0 },            /* comctl32 status bar (MFC's CStatusBar) */
         { "SysListView32", "qrx_ListViewProc", B_NONE, 0 },               /* comctl32 list view, report style */
+        { "SysTreeView32", "qrx_TreeViewProc", B_NONE, 0 },               /* comctl32 tree view (folder pickers of setups) */
     };
     unsigned i;
     w->caption_h = 19; w->frame_w = 3; w->menu_bar_h = 19;

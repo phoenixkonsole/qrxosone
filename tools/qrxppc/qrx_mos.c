@@ -1365,9 +1365,14 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
     }
     if (!f || !f->fn) {
         lib->unknown++;
-        qrx_mos_log(m, "%s LVO %d (%s) not implemented (D0=%08x D1=%08x A0=%08x A1=%08x) from 0x%08x",
-                    lib->def->name, (int)lvo, qrx_mos_lvo_name(lib->def->name, lvo), QRX_D(0),
-                    QRX_D(1), QRX_A(0), QRX_A(1), m->ppc.cpu.lr);
+        if (f && f->sysv)
+            qrx_mos_log(m, "%s LVO %d (%s) not implemented (r3=%08x r4=%08x r5=%08x r6=%08x) from 0x%08x",
+                        lib->def->name, (int)lvo, f->name, m->ppc.cpu.gpr[3], m->ppc.cpu.gpr[4],
+                        m->ppc.cpu.gpr[5], m->ppc.cpu.gpr[6], m->ppc.cpu.lr);
+        else
+            qrx_mos_log(m, "%s LVO %d (%s) not implemented (D0=%08x D1=%08x A0=%08x A1=%08x) from 0x%08x",
+                        lib->def->name, (int)lvo, f && f->name[0] ? f->name : qrx_mos_lvo_name(lib->def->name, lvo),
+                        QRX_D(0), QRX_D(1), QRX_A(0), QRX_A(1), m->ppc.cpu.lr);
         return 0;
     }
     {

@@ -110,7 +110,7 @@ static void qd_gl_direct(qd_t *q, qd_fn f)
     X(glUniform2fv) X(glUniform3fv) X(glUniform4fv) X(glUniform1iv) X(glUniform2iv) X(glUniform3iv) \
     X(glUniform4iv) X(glUniformMatrix2fv) X(glUniformMatrix3fv) X(glUniformMatrix4fv) X(glGetShaderiv) \
     X(glGetProgramiv) X(glGetShaderInfoLog) X(glGetProgramInfoLog) X(glGetObjectParameterivARB) \
-    X(glGetInfoLogARB) X(glProgramStringARB) X(glGetProgramivARB) X(glDrawBuffers) X(glGetError)
+    X(glGetInfoLogARB) X(glProgramStringARB) X(glProgramEnvParameter4fvARB) X(glClear) X(glDrawBuffer) X(glReadBuffer) X(glCopyTexSubImage2D) X(glGetProgramivARB) X(glDrawBuffers) X(glGetError)
 
 #define DECLARE(n) static void glh_##n(qd_t *q);
 HANDLERS(DECLARE)
@@ -267,6 +267,11 @@ HANDLERS(DECLARE)
 #define GLH_glGetObjectParameterivARB
 #define GLH_glGetInfoLogARB
 #define GLH_glProgramStringARB
+#define GLH_glDrawBuffer
+#define GLH_glCopyTexSubImage2D
+#define GLH_glReadBuffer
+#define GLH_glClear
+#define GLH_glProgramEnvParameter4fvARB
 #define GLH_glGetProgramivARB
 #define GLH_glDrawBuffers
 #define GLH_glGetError
@@ -434,6 +439,47 @@ static int type_size(GLenum t)
     }
 }
 
+static int gl_debug(void);
+/* QRX_DARWIN_GL_DEBUG: the host's errors after draws (the first few of each kind) */
+static unsigned long frames;
+static void draw_check(const char *what)
+{
+    if (!gl_debug()) return;
+    static long at = -2;
+    if (at == -2) at = getenv("QRX_DARWIN_GL_FRAME") ? atol(getenv("QRX_DARWIN_GL_FRAME")) : -1;
+    if ((long)frames == at) {          /* that frame: what each draw leaves in the back buffer */
+        static uint8_t px[640 * 480 * 3];
+        static int ndraw;
+        GLint vp = 0, fp = 0, tex = 0;
+        glp_glGetProgramivARB(0x8620, 0x8677, &vp);
+        glp_glGetProgramivARB(0x8804, 0x8677, &fp);
+        glp_glReadPixels(0, 0, 640, 480, GL_RGB, GL_UNSIGNED_BYTE, px);
+        long lit = 0, sum = 0;
+        for (int k = 0; k < 640 * 480 * 3; k++) { sum += px[k]; if (px[k] > 40) lit++; }
+        int pxx = 0, pxy = 0;              /* QRX_DARWIN_GL_PIXEL=x,y (top-left origin): that pixel instead */
+        if (getenv("QRX_DARWIN_GL_PIXEL") && sscanf(getenv("QRX_DARWIN_GL_PIXEL"), "%d,%d", &pxx, &pxy) == 2) {
+            uint8_t *c = px + ((size_t)(479 - pxy) * 640 + pxx) * 3;
+            lit = c[0] << 16 | c[1] << 8 | c[2];
+        }
+        glp_glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        GLint view[4], dfunc, cm[4], afunc, sfunc, bsrc, bdst;
+        GLfloat dr[2], cd, aref;
+        glp_glGetIntegerv(GL_VIEWPORT, view); glp_glGetIntegerv(GL_DEPTH_FUNC, &dfunc); glp_glGetIntegerv(GL_COLOR_WRITEMASK, cm);
+        glp_glGetIntegerv(GL_ALPHA_TEST_FUNC, &afunc); glp_glGetFloatv(GL_ALPHA_TEST_REF, &aref); glp_glGetIntegerv(GL_STENCIL_FUNC, &sfunc);
+        glp_glGetFloatv(GL_DEPTH_RANGE, dr); glp_glGetFloatv(GL_DEPTH_CLEAR_VALUE, &cd);
+        glp_glGetIntegerv(GL_BLEND_SRC, &bsrc); glp_glGetIntegerv(GL_BLEND_DST, &bdst);
+        fprintf(stderr, "qrx-darwin: frame %lu draw %d (%s): programs %d/%d texture %d, lit %ld mean %.1f | vp %d %d %d %d "
+                "depth %d:%x range %g-%g clear %g | mask %d%d%d%d | alpha %d:%x %g | stencil %d:%x | blend %d:%x/%x | vprog %d fprog %d\n",
+                frames, ndraw++, what, vp, fp, tex, lit, sum / (640.0 * 480 * 3), view[0], view[1], view[2], view[3],
+                glp_glIsEnabled(GL_DEPTH_TEST), dfunc, dr[0], dr[1], cd, cm[0], cm[1], cm[2], cm[3],
+                glp_glIsEnabled(GL_ALPHA_TEST), afunc, aref, glp_glIsEnabled(GL_STENCIL_TEST), sfunc,
+                glp_glIsEnabled(GL_BLEND), bsrc, bdst, glp_glIsEnabled(0x8620), glp_glIsEnabled(0x8804));
+    }
+    GLenum e = glp_glGetError();
+    static int shown[8];
+    if (e != GL_NO_ERROR && shown[e & 7]++ < 5)
+        fprintf(stderr, "qrx-darwin: %s: GL error %x\n", what, e);
+}
 static int gl_debug(void) { static int d = -1; if (d < 0) d = getenv("QRX_DARWIN_GL_DEBUG") != NULL; return d; }
 /* converted copies of the arrays for one draw */
 static struct { uint8_t *p; size_t cap; } conv[A_N];
@@ -509,7 +555,7 @@ static void prepare_arrays(qd_t *q, uint32_t lo, uint32_t hi)
         host_enable(i, 1);
         void *p = conv[i].p;
         static int ndbg;
-        if (gl_debug() && ndbg < 400) {     /* the first draws' arrays */
+        if (gl_debug() && ndbg < 400 && (vao != &vaos[0]) == (getenv("QRX_DARWIN_GL_DEBUG")[0] == 'v')) {   /* the first draws' arrays ("v": in vertex array objects) */
             ndbg++;
             fprintf(stderr, "qrx-darwin: array %d: %d x %x stride %d at %08x (buf %u) elems %u..%u first", i, a->size, a->type,
                     a->stride, src, a->buf, lo, hi);
@@ -547,6 +593,7 @@ static void glh_glDrawArrays(qd_t *q)
         return;
     prepare_arrays(q, first, first + count - 1);
     glp_glDrawArrays(W(0), first, count);
+    draw_check("glDrawArrays");
 }
 static void glh_glMultiDrawArrays(qd_t *q)
 {
@@ -594,6 +641,7 @@ static void draw_elements(qd_t *q, GLenum mode, GLsizei count, GLenum type, uint
     void *ib = conv_indices(q, type, count, addr, &lo, &hi);
     prepare_arrays(q, lo, hi);
     glp_glDrawElements(mode, count, type, ib);
+    draw_check("glDrawElements");
 }
 static void glh_glDrawElements(qd_t *q) { draw_elements(q, W(0), W(1), W(2), buf_addr(bound_elem, W(3))); }
 static void glh_glDrawRangeElements(qd_t *q) { draw_elements(q, W(0), W(3), W(4), buf_addr(bound_elem, W(5))); }
@@ -846,9 +894,18 @@ static void glh_glTexImage1D(qd_t *q) { glp_glTexImage1D(W(0), W(1), fix_interna
 static void glh_glTexImage2D(qd_t *q)
 {
     if (gl_debug())
-        fprintf(stderr, "qrx-darwin: glTexImage2D %x level %d internal %x %dx%d format %x type %x data %08x swap %d\n",
-                W(0), W(1), W(2), W(3), W(4), W(6), W(7), W(8), prog_swap_unpack);
+    {
+        GLint tex = 0;
+        glp_glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        fprintf(stderr, "qrx-darwin: glTexImage2D %x level %d internal %x %dx%d format %x type %x data %08x swap %d (texture %d)\n",
+                W(0), W(1), W(2), W(3), W(4), W(6), W(7), W(8), prog_swap_unpack, tex);
+    }
     glp_glTexImage2D(W(0), W(1), fix_internal(W(2)), W(3), W(4), W(5), W(6), W(7), P(W(8)));
+    /* a level 0 without data is a render target (filled by glCopyTexSubImage2D) that never gets mipmaps, yet Halo
+     * leaves the default mipmapping min filter on it: Apple's drivers sample its base level, where Mesa's would call
+     * it incomplete and draw the bare vertex colour. Limit it to level 0 until the program defines more levels */
+    if (W(0) == GL_TEXTURE_2D)
+        glp_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, W(1) == 0 && !W(8) ? 0 : 1000);
 }
 static void glh_glTexImage3D(qd_t *q) { if (glp_glTexImage3D) glp_glTexImage3D(W(0), W(1), fix_internal(W(2)), W(3), W(4), W(5), W(6), W(7), W(8), P(W(9))); }
 static void glh_glTexSubImage1D(qd_t *q) { glp_glTexSubImage1D(W(0), W(1), W(2), W(3), W(4), W(5), P(W(6))); }
@@ -868,8 +925,12 @@ static void glh_glCompressedTexImage1D(qd_t *q) { if (glp_glCompressedTexImage1D
 static void glh_glCompressedTexImage2D(qd_t *q)
 {
     if (gl_debug())
-        fprintf(stderr, "qrx-darwin: glCompressedTexImage2D %x level %d internal %x %dx%d size %d data %08x\n",
-                W(0), W(1), W(2), W(3), W(4), W(6), W(7));
+    {
+        GLint tex = 0;
+        glp_glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        fprintf(stderr, "qrx-darwin: glCompressedTexImage2D %x level %d internal %x %dx%d size %d data %08x (texture %d)\n",
+                W(0), W(1), W(2), W(3), W(4), W(6), W(7), tex);
+    }
     if (glp_glCompressedTexImage2D) glp_glCompressedTexImage2D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), P(W(7))); }
 static void glh_glCompressedTexImage3D(qd_t *q) { if (glp_glCompressedTexImage3D) glp_glCompressedTexImage3D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7), P(W(8))); }
 static void glh_glCompressedTexSubImage1D(qd_t *q) { if (glp_glCompressedTexSubImage1D) glp_glCompressedTexSubImage1D(W(0), W(1), W(2), W(3), W(4), W(5), P(W(6))); }
@@ -1094,6 +1155,14 @@ static void glh_glEnable(qd_t *q)
 {
     int i = client_index(W(0));
     if (i >= 0 && W(0) != GL_TEXTURE_COORD_ARRAY) { vao->a[i].enabled = 1; return; }   /* some programs do this */
+    static const char *off = (const char *)1;
+    if (off == (const char *)1) off = getenv("QRX_DARWIN_GL_OFF");   /* debugging: capabilities left off, "8804,de1" */
+    if (off) {
+        char hex[16];
+        snprintf(hex, sizeof hex, "%x", W(0));
+        for (const char *t = off; t && *t; t = strchr(t, ',') ? strchr(t, ',') + 1 : NULL)
+            if (!strncmp(t, hex, strlen(hex)) && (t[strlen(hex)] == ',' || !t[strlen(hex)])) return;
+    }
     if (W(0) != GL_VERTEX_ARRAY_RANGE_APPLE && W(0) != 0x8A12 /* multithreaded */) { glp_glEnable(W(0)); swallow_enum_error(); }
 }
 static void glh_glDisable(qd_t *q)
@@ -1233,6 +1302,104 @@ GETI(glGetProgramivARB)
 LOG(glGetShaderInfoLog)
 LOG(glGetProgramInfoLog)
 LOG(glGetInfoLogARB)
+/* auxiliary buffers (GL_AUX0..3: Halo renders its effect textures there and copies them out):
+ * the host window has none, so each is a framebuffer object of the window's size */
+#define GL_AUX0_ 0x0409
+static GLuint aux_fbo[4], aux_tex[4], aux_depth[4];
+static int aux_w[4], aux_h[4], aux_draw = -1, aux_read = -1;
+static int win_w_(void);
+static int win_h_(void);
+static void aux_bind(GLenum target, int i)
+{
+    if (i >= 0 && (!aux_fbo[i] || aux_w[i] != win_w_() || aux_h[i] != win_h_())) {
+        if (!aux_fbo[i]) {
+            glp_glGenFramebuffersEXT(1, &aux_fbo[i]);
+            glp_glGenTextures(1, &aux_tex[i]);
+            glp_glGenRenderbuffersEXT(1, &aux_depth[i]);
+        }
+        aux_w[i] = win_w_();
+        aux_h[i] = win_h_();
+        GLint tex = 0, rb = 0, df = 0, rf = 0;
+        glp_glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        glp_glGetIntegerv(0x8CA7 /* GL_RENDERBUFFER_BINDING */, &rb);
+        glp_glGetIntegerv(0x8CA6 /* GL_DRAW_FRAMEBUFFER_BINDING */, &df);
+        glp_glGetIntegerv(0x8CAA /* GL_READ_FRAMEBUFFER_BINDING */, &rf);
+        glp_glBindTexture(GL_TEXTURE_2D, aux_tex[i]);
+        glp_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, aux_w[i], aux_h[i], 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glp_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glp_glBindTexture(GL_TEXTURE_2D, tex);
+        glp_glBindRenderbufferEXT(0x8D41, aux_depth[i]);
+        glp_glRenderbufferStorageEXT(0x8D41, 0x88F0 /* GL_DEPTH24_STENCIL8 */, aux_w[i], aux_h[i]);
+        glp_glBindRenderbufferEXT(0x8D41, rb);
+        glp_glBindFramebufferEXT(0x8D40, aux_fbo[i]);
+        glp_glFramebufferTexture2DEXT(0x8D40, 0x8CE0, GL_TEXTURE_2D, aux_tex[i], 0);
+        glp_glFramebufferRenderbufferEXT(0x8D40, 0x8D00 /* depth */, 0x8D41, aux_depth[i]);
+        glp_glFramebufferRenderbufferEXT(0x8D40, 0x8D20 /* stencil */, 0x8D41, aux_depth[i]);
+        glp_glBindFramebufferEXT(0x8CA9, df);
+        glp_glBindFramebufferEXT(0x8CA8, rf);
+    }
+    glp_glBindFramebufferEXT(target, i >= 0 ? aux_fbo[i] : 0);
+}
+static void glh_glCopyTexSubImage2D(qd_t *q)
+{
+    if (gl_debug()) {
+        static int n;
+        GLint tex = 0, rf = 0;
+        glp_glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        glp_glGetIntegerv(0x8CAA, &rf);
+        if (n++ < 40)
+            fprintf(stderr, "qrx-darwin: glCopyTexSubImage2D %x level %d to %d,%d from %d,%d %dx%d: texture %d, read fb %d (aux %d)\n",
+                    W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7), tex, rf, aux_read);
+    }
+    glp_glCopyTexSubImage2D(W(0), W(1), W(2), W(3), W(4), W(5), W(6), W(7));
+}
+static void glh_glDrawBuffer(qd_t *q)
+{
+    GLenum m = W(0);
+    if (m >= GL_AUX0_ && m < GL_AUX0_ + 4 && glp_glBindFramebufferEXT) {
+        aux_draw = (int)(m - GL_AUX0_);
+        aux_bind(0x8CA9 /* GL_DRAW_FRAMEBUFFER */, aux_draw);
+        glp_glDrawBuffer(0x8CE0 /* GL_COLOR_ATTACHMENT0 */);
+        return;
+    }
+    if (aux_draw >= 0) { aux_draw = -1; aux_bind(0x8CA9, -1); }
+    glp_glDrawBuffer(m);
+}
+static void glh_glReadBuffer(qd_t *q)
+{
+    GLenum m = W(0);
+    if (m >= GL_AUX0_ && m < GL_AUX0_ + 4 && glp_glBindFramebufferEXT) {
+        aux_read = (int)(m - GL_AUX0_);
+        aux_bind(0x8CA8 /* GL_READ_FRAMEBUFFER */, aux_read);
+        glp_glReadBuffer(0x8CE0);
+        return;
+    }
+    if (aux_read >= 0) { aux_read = -1; aux_bind(0x8CA8, -1); }
+    glp_glReadBuffer(m);
+}
+static void glh_glClear(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_GL_GREY")) glp_glClearColor(0.5f, 0.5f, 0.5f, 1);   /* debugging: black drawing shows */
+    if (gl_debug() && aux_draw >= 0) {
+        static int n;
+        GLfloat cc[4]; GLint sc[4];
+        glp_glGetFloatv(GL_COLOR_CLEAR_VALUE, cc);
+        glp_glGetIntegerv(GL_SCISSOR_BOX, sc);
+        if (n++ < 20)
+            fprintf(stderr, "qrx-darwin: aux %d clear %x to %g %g %g %g, scissor %d (%d %d %d %d)\n", aux_draw, W(0), cc[0], cc[1], cc[2],
+                    cc[3], glp_glIsEnabled(GL_SCISSOR_TEST), sc[0], sc[1], sc[2], sc[3]);
+    }
+    glp_glClear(W(0));
+}
+static void glh_glProgramEnvParameter4fvARB(qd_t *q)
+{
+    GLfloat v[4] = { 0, 0, 0, 0 };
+    qd_gl_in(q, v, W(2), 4, 4);
+    static int n;
+    if (getenv("QRX_DARWIN_GL_FRAME") && (long)frames == atol(getenv("QRX_DARWIN_GL_FRAME")) && n++ < 3000)
+        fprintf(stderr, "qrx-darwin: env %x[%u] = %g %g %g %g\n", W(0), W(1), v[0], v[1], v[2], v[3]);
+    if (glp_glProgramEnvParameter4fvARB) glp_glProgramEnvParameter4fvARB(W(0), W(1), v);
+}
 static void glh_glProgramStringARB(qd_t *q)
 {
     if (!glp_glProgramStringARB) return;
@@ -1255,6 +1422,11 @@ static void glh_glProgramStringARB(qd_t *q)
             memmove(a + 6, a + 5, strlen(a + 5) + 1), memcpy(a, "OUTPUT", 6), len++;
     }
     glp_glProgramStringARB(W(0), W(1), len, txt);
+    if (getenv("QRX_DARWIN_GL_DEBUG") && getenv("QRX_DARWIN_GL_DEBUG")[0] == 'p') {
+        GLint id = 0;
+        glp_glGetProgramivARB(W(0), 0x8677 /* GL_PROGRAM_BINDING_ARB */, &id);
+        fprintf(stderr, "qrx-darwin: program %x #%d\n%s\n=====\n", W(0), id, txt);
+    }
     static int dbg = -1;
     if (dbg < 0) dbg = getenv("QRX_DARWIN_GL_DEBUG") != NULL;
     if (dbg) {                          /* the host's verdict on the program, for debugging */
@@ -1281,7 +1453,6 @@ static void glh_glDrawBuffers(qd_t *q)
 static SDL_Window *win;
 static SDL_GLContext glctx;
 static int win_w = 640, win_h = 480;
-static unsigned long frames;
 static uint32_t start_ms;
 static uint8_t keymap[16];          /* Mac KeyMap: bit k%8 of byte k/8 */
 static int mouse_x, mouse_y, mouse_down;
@@ -1296,7 +1467,9 @@ static void *get_proc(const char *n) { return SDL_GL_GetProcAddress(n); }
 
 static void host_window(int w, int h)
 {
-    if (w > 0 && h > 0) {
+    /* tiny drawables are renderer probes (Halo checks the renderer in a 10x10 window): they do not
+     * size the window, whose surface does not follow every later resize (SDL's offscreen driver) */
+    if (w > 0 && h > 0 && (w >= 64 || h >= 64)) {
         win_w = w;
         win_h = h;
     }
@@ -1314,6 +1487,7 @@ static void host_window(int w, int h)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);     /* destination alpha (masks such as Halo's motion tracker) */
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     const char *title = getenv("QRX_DARWIN_TITLE");
     win = SDL_CreateWindow(title ? title : "QRXDarwin", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
@@ -1495,6 +1669,13 @@ void qd_host_pump(qd_t *q)
 }
 void qd_host_keymap(uint8_t out[16]) { memcpy(out, keymap, 16); }
 void qd_host_mouse(int *x, int *y, int *down) { *x = mouse_x; *y = mouse_y; *down = mouse_down; }
+/* the program moves the pointer (CGWarpMouseCursorPosition): games read deltas and warp back */
+void qd_host_warp(int x, int y)
+{
+    mouse_x = x;
+    mouse_y = y;
+    if (win && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)) SDL_WarpMouseInWindow(win, x, y);
+}
 int qd_host_quit_requested(void) { return quit_requested; }
 int qd_host_next_key(int *down, int *code, int *ch)
 {
@@ -1506,6 +1687,8 @@ int qd_host_next_key(int *down, int *code, int *ch)
     return 1;
 }
 void qd_host_screen(int *w, int *h) { *w = win_w; *h = win_h; }
+static int win_w_(void) { return win_w; }
+static int win_h_(void) { return win_h; }
 void qd_host_set_screen(int w, int h) { win_w = w; win_h = h; }
 
 /* screenshots: QRX_DARWIN_SHOTS=dir, every QRX_DARWIN_SHOT_EVERY frames (default 60), PPM */
@@ -1520,8 +1703,10 @@ static void screenshot(void)
     uint8_t *px = malloc((size_t)w * h * 3);
     glp_glPixelStorei(GL_PACK_SWAP_BYTES, 0);
     glp_glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    if (aux_read >= 0) glp_glBindFramebufferEXT(0x8CA8, 0);
     glp_glReadBuffer(GL_BACK);
     glp_glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px);
+    if (aux_read >= 0) { glp_glBindFramebufferEXT(0x8CA8, aux_fbo[aux_read]); glp_glReadBuffer(0x8CE0); }
     glp_glPixelStorei(GL_PACK_SWAP_BYTES, !prog_swap_pack);
     glp_glPixelStorei(GL_PACK_ALIGNMENT, 4);
     char path[1024];
@@ -1617,7 +1802,9 @@ static void a_SwapBuffers(qd_t *q)
         fprintf(stderr, "\n");
     }
     screenshot();
+    if (aux_draw >= 0) glp_glBindFramebufferEXT(0x8CA9, 0);
     SDL_GL_SwapWindow(win);
+    if (aux_draw >= 0) glp_glBindFramebufferEXT(0x8CA9, aux_fbo[aux_draw]);
     qd_host_pump(q);
     qd_yield(q, 0);
     if (getenv("QRX_DARWIN_FRAMES") && frames >= strtoul(getenv("QRX_DARWIN_FRAMES"), NULL, 0))

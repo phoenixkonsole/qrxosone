@@ -128,6 +128,9 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
         nimages++;
     }
     img->delta = img->image - lo;
+    if (qrx_mos_env_on("QRX_OS4_LOADLOG"))      /* where an ELF lands: its link address + delta */
+        qrx_mos_log(m, "ELF image 0x%08x..0x%08x, link 0x%08x, delta 0x%08x", img->image,
+                    img->image + img->image_size, lo, img->delta);
     for (i = 0; i < phnum; i++) {
         const uint8_t *ph = d + phoff + i * phentsize;
         uint32_t off = be32(ph + 4), va = be32(ph + 8), fsz = be32(ph + 16);

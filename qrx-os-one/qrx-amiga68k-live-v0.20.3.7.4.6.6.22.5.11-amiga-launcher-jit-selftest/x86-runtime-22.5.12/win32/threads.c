@@ -236,6 +236,7 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
     qw_sent_dispatch(w);                             /* SendMessage from other threads */
     if (g_live <= 1) return w->be->wait(w, timeout, ev);
     unsigned seq = g_input_seq;
+    int qt = w->qt;
     end = w->be->now(w) + timeout;
     for (;;) {
         int r = w->be->wait(w, 0, ev);
@@ -244,6 +245,7 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
         now = w->be->now(w);
         if (now >= end || w->exiting) return 0;
         if (seq != g_input_seq) return 0;            /* a click or key went in meanwhile */
+        if (qt != w->qt) return 0;                   /* another thread (a timer callback) posted */
         qw_thread_block(w, (uint32_t)(end - now));
         if (qw_sent_dispatch(w)) return 0;           /* a SendMessage came in meanwhile */
     }

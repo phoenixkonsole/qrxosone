@@ -54,6 +54,7 @@ static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a
 }
 FN(c_ok0) { UNUSED; return 0; }
 FN(c_ok1) { UNUSED; return 1; }
+FN(c_GdiBatchLimit) { UNUSED; return 20; }                    /* GDI draws at once: the previous (default) limit */
 /* The NT security calls, as Windows 95 has them: they fail with ERROR_CALL_NOT_IMPLEMENTED, and
    setup programs take that as "no NT, no rights to check". */
 FN(c_nosec) { (void)a; w->last_error = 120; return 0; }
@@ -601,6 +602,11 @@ FN(c_ShellExecuteA) {                    /* (hwnd, verb, file, params, dir, show
     params[0] = dir[0] = 0;
     if (a[3]) rd_str(w, a[3], params, sizeof(params));
     if (a[4]) rd_str(w, a[4], dir, sizeof(dir));
+    {   /* a folder: Explorer would show it (setups open their Start menu group); taken as done */
+        struct stat st;
+        qw_fs_map(w, file, host, sizeof(host));
+        if (file[0] && !stat(host, &st) && S_ISDIR(st.st_mode)) { qw_log(w, "ShellExecute: folder %s (no Explorer window)", file); return 42; }
+    }
     k = find_exe(w, file, host, sizeof(host), win, sizeof(win));
     if (!k) return 2;                                              /* file not found */
     if (k != 1) return 31;                                         /* documents have no application here */
@@ -702,7 +708,27 @@ FN(c_DuplicateHandle) { qsync *s = sync_of(a[1]); if (s && !(a[6] & 1)) s->refs+
 #ifdef __AROS__
 #define REG_FILE "SYS:QRXREG.TXT"
 #else
-#define REG_FILE REG_FILE_OLD
+/* On a host the registry belongs to drive C: an installer run at the drive's top and the game
+   it installed, run from its own folder, must see the same one (Final Fantasy VII's AppPath). */
+static const char *reg_file(void)
+{
+    static char f[1100];
+    const char *c = getenv("QRX_WIN_DRIVE_C");
+    if (!c || !*c) return REG_FILE_OLD;
+    if (!f[0]) snprintf(f, sizeof(f), "%s/%s", c, REG_FILE_OLD);
+    return f;
+}
+#define REG_FILE reg_file()
+#endif
+#if !defined(__AROS__) && !defined(__m68k64__)
+#include <sys/stat.h>
+static int reg_same_file(const char *a, const char *b)
+{
+    struct stat x, y;
+    return !stat(a, &x) && !stat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+}
+#else
+static int reg_same_file(const char *a, const char *b) { (void)a; (void)b; return 0; }
 #endif
 #define REG_KEYS 512
 typedef struct qval { char key[160], name[64]; uint32_t type, size; uint8_t *data; struct qval *next; } qval;
@@ -838,6 +864,37 @@ static void reg_load(void)
         for (i = 0; i < sizeof(cv) / sizeof(cv[0]); i++)
             if (!val_find(k, cv[i][0])) val_set(k, cv[i][0], 1, (const uint8_t *)cv[i][1], (uint32_t)strlen(cv[i][1]) + 1u);
     }
+    {   /* Explorer's Shell Folders: setups put their Start menu links where these point (the
+         * Diablo setup failed without them). The same folders as SHGetFolderPath. */
+        static const char *const sf[][2] = {
+            { "Desktop", "C:\\users\\qrx\\Desktop" }, { "Personal", "C:\\users\\qrx\\Documents" },
+            { "AppData", "C:\\users\\qrx\\AppData\\Roaming" }, { "Local AppData", "C:\\users\\qrx\\AppData\\Local" },
+            { "Start Menu", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu" },
+            { "Programs", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs" },
+            { "Startup", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" },
+            { "Favorites", "C:\\users\\qrx\\Favorites" }, { "My Music", "C:\\users\\qrx\\Music" }, { "Fonts", "C:\\windows\\Fonts" },
+            { "SendTo", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\SendTo" }, { "Templates", "C:\\windows\\ShellNew" },
+        };
+        static const char *const cf[][2] = {
+            { "Common Desktop", "C:\\users\\Public\\Desktop" }, { "Common Documents", "C:\\users\\Public\\Documents" },
+            { "Common Start Menu", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu" },
+            { "Common Programs", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs" },
+            { "Common Startup", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" },
+            { "Common AppData", "C:\\ProgramData" },
+        };
+        static const char *const uk[] = { "hkcu\\software\\microsoft\\windows\\currentversion\\explorer\\shell folders",
+                                          "hkcu\\software\\microsoft\\windows\\currentversion\\explorer\\user shell folders" };
+        const char *ck = "hklm\\software\\microsoft\\windows\\currentversion\\explorer\\shell folders";
+        size_t i, k;
+        for (k = 0; k < 2; k++) {
+            key_known(uk[k]);
+            for (i = 0; i < sizeof(sf) / sizeof(sf[0]); i++)
+                if (!val_find(uk[k], sf[i][0])) val_set(uk[k], sf[i][0], 1, (const uint8_t *)sf[i][1], (uint32_t)strlen(sf[i][1]) + 1u);
+        }
+        key_known(ck);
+        for (i = 0; i < sizeof(cf) / sizeof(cf[0]); i++)
+            if (!val_find(ck, cf[i][0])) val_set(ck, cf[i][0], 1, (const uint8_t *)cf[i][1], (uint32_t)strlen(cf[i][1]) + 1u);
+    }
     {   /* The keys of Windows NT the system information of programs reads (3DMark2001: the CPU,
          * its clock and features; the Windows version). The system reports Windows XP SP3 and
          * a CPU of 200 MHz (as RDTSC counts). Only where the registry file has no value. */
@@ -861,7 +918,7 @@ static void reg_load(void)
         if (!val_find(cpu, "~MHz")) val_set(cpu, "~MHz", 4, mhz, 4);
         if (!val_find(cpu, "FeatureSet")) val_set(cpu, "FeatureSet", 4, feat, 4);
     }
-    if (strcmp(REG_FILE, REG_FILE_OLD) && (old = fopen(REG_FILE_OLD, "r")) != NULL) {
+    if (strcmp(REG_FILE, REG_FILE_OLD) && !reg_same_file(REG_FILE, REG_FILE_OLD) && (old = fopen(REG_FILE_OLD, "r")) != NULL) {
         fclose(old);
         reg_read(REG_FILE_OLD);
         if (reg_write(REG_FILE)) remove(REG_FILE_OLD);
@@ -936,6 +993,15 @@ FN(c_RegQueryValueExA) {
     reg_path(w, a[0], 0, p, sizeof(p));
     rd_str(w, a[1], n, sizeof(n));
     v = val_find(p, n);
+    if (!v && !strcmp(p, "hklm\\software\\microsoft\\windows\\currentversion")) {
+        /* Windows 95 keeps its version here (NT has no such values): programs of 1995-97, which
+           GetVersion tells Windows 95, read it too (the NBA Jam Extreme setup refused "NT") */
+        extern int qw_is_win95_program(qwin *w);
+        static const char *const w95[][2] = { { "Version", "Windows 95" }, { "VersionNumber", "4.00.950" }, { "SubVersionNumber", "" } };
+        size_t i;
+        for (i = 0; i < 3 && !v; i++)
+            if (!strcasecmp(n, w95[i][0]) && qw_is_win95_program(w)) { val_set(p, w95[i][0], 1, (const uint8_t *)w95[i][1], (uint32_t)strlen(w95[i][1]) + 1u); v = val_find(p, n); }
+    }
     if (!v) { if (w->verbose) qw_log(w, "RegQueryValueEx(%s, %s): not found", p, n); return 2; }
     if (w->verbose > 1) qw_log(w, "RegQueryValueEx(%s, %s): found", p, n);
     if (a[3]) WR32(a[3], v->type);
@@ -1905,7 +1971,6 @@ FN(c_mmioOpenA) {
     uint32_t h = lopen_mode(w, a[0], (a[2] & 3u) == 0 ? 0x80000000u : 0xC0000000u, (a[2] & 0x1000u) ? 2u : 3u);
     return h == 0xFFFFFFFFu ? 0 : h;
 }
-FN(c_mmioClose) { qw_file_close(w, a[0]); return 0; }
 FN(c_mmioRead) { return c_lread(w, a); }
 FN(c_mmioWrite) { return c_lwrite(w, a); }
 FN(c_mmioSeek) { return c_llseek(w, a); }
@@ -1926,8 +1991,7 @@ FN(c_mmioDescend) {
         WR32(ck + 16, 0);
         if (id == 0x46464952u || id == 0x5453494Cu) {       /* RIFF, LIST */
             if (mm_read(w, h, ck + 8, 4) != 4) return 0x103;
-            ty = RD32(ck + 8);
-            WR32(ck + 12, pos + 12);
+            ty = RD32(ck + 8);              /* dwDataOffset stays at the form type */
         }
         if (!(fl & 0x70u)) return 0;
         if ((fl & 0x10u) && id == want_id) return 0;
@@ -1937,9 +2001,52 @@ FN(c_mmioDescend) {
     }
 }
 FN(c_mmioAscend) {
-    uint32_t off = RD32(a[1] + 12), size = RD32(a[1] + 4), id = RD32(a[1]);
-    uint32_t base = (id == 0x46464952u || id == 0x5453494Cu) ? off - 4u : off;
-    mm_seek(w, a[0], base + ((size + 1u) & ~1u));
+    uint32_t off = RD32(a[1] + 12), size = RD32(a[1] + 4);
+    mm_seek(w, a[0], off + ((size + 1u) & ~1u));
+    return 0;
+}
+
+/* Buffered mmio: mmioGetInfo hands out an I/O buffer the program walks with
+   pchNext/pchEndRead, mmioAdvance refills it, mmioSetInfo syncs the file position.
+   MMIOINFO: cchBuffer +20, pchBuffer +24, pchNext +28, pchEndRead +32, pchEndWrite +36,
+   lBufOffset +40, lDiskOffset +44, hmmio +68. */
+#define MM_BUF 16384u
+static struct { uint32_t h, buf; } g_mmbuf[16];
+static uint32_t mm_buffer(qwin *w, uint32_t h, int make) {
+    int i, f = -1;
+    for (i = 0; i < 16; i++) { if (g_mmbuf[i].h == h && g_mmbuf[i].buf) return g_mmbuf[i].buf; if (!g_mmbuf[i].buf && f < 0) f = i; }
+    if (!make || f < 0) return 0;
+    g_mmbuf[f].h = h; g_mmbuf[f].buf = qw_alloc(w, MM_BUF);
+    return g_mmbuf[f].buf;
+}
+FN(c_mmioClose) {
+    int i;
+    for (i = 0; i < 16; i++) if (g_mmbuf[i].h == a[0] && g_mmbuf[i].buf) { qw_free(w, g_mmbuf[i].buf); g_mmbuf[i].h = 0; g_mmbuf[i].buf = 0; }
+    qw_file_close(w, a[0]);
+    return 0;
+}
+FN(c_mmioGetInfo) {
+    uint32_t h = a[0], p = a[1], buf = mm_buffer(w, h, 1), pos = mm_tell(w, h), i;
+    if (!p || !buf) return 11;  /* MMSYSERR_INVALPARAM */
+    for (i = 0; i < 72; i += 4) WR32(p + i, 0);
+    WR32(p + 20, MM_BUF); WR32(p + 24, buf); WR32(p + 28, buf); WR32(p + 32, buf); WR32(p + 36, buf + MM_BUF);
+    WR32(p + 40, pos); WR32(p + 44, pos); WR32(p + 68, h);
+    return 0;
+}
+FN(c_mmioAdvance) {
+    uint32_t h = a[0], p = a[1], buf, pos, n;
+    if (!p) return 0;
+    buf = RD32(p + 24);
+    pos = RD32(p + 40) + (RD32(p + 28) - buf);
+    mm_seek(w, h, pos);
+    n = mm_read(w, h, buf, RD32(p + 20));
+    if (n == 0xFFFFFFFFu) n = 0;
+    WR32(p + 40, pos); WR32(p + 28, buf); WR32(p + 32, buf + n); WR32(p + 44, pos + n);
+    return 0;
+}
+FN(c_mmioSetInfo) {
+    uint32_t p = a[1];
+    if (p && RD32(p + 24)) mm_seek(w, a[0], RD32(p + 40) + (RD32(p + 28) - RD32(p + 24)));
     return 0;
 }
 
@@ -4359,15 +4466,15 @@ const qhle qw_compat[] = {
     U("SetCaretPos", c_ok1, 2), U("CreateCaret", c_ok1, 4), U("DestroyCaret", c_ok1, 0), U("HideCaret", c_ok1, 1), U("ShowCaret", c_ok1, 1),
     U("DestroyAcceleratorTable", c_ok1, 1), U("CreateAcceleratorTableA", c_ok1, 2), U("GetClipCursor", c_ok1, 1), U("AnyPopup", c_ok0, 0), U("InsertMenuA", c_ok1, 5),
     /* gdi32 */
-    G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
+    G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("GdiSetBatchLimit", c_GdiBatchLimit, 1), G("GdiGetBatchLimit", c_GdiBatchLimit, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
     G("SetWindowOrgEx", c_ok1, 4), G("SetViewportOrgEx", c_ok1, 4), G("GetBkMode", c_ok1, 1), G("ResizePalette", c_ok1, 2), G("AnimatePalette", qw_gdi_AnimatePalette, 4),
     G("GetNearestPaletteIndex", c_ok0, 2), G("CreateHalftonePalette", c_ok1, 1), G("AddFontResourceA", c_ok1, 1),
-    G("RemoveFontResourceA", c_ok1, 1), G("GetRegionData", c_ok0, 3),
+    G("RemoveFontResourceA", c_ok1, 1),
     /* winmm */
     WM("timeGetDevCaps", c_timeGetDevCaps, 2), WM("timeSetEvent", c_timeSetEvent, 5), WM("timeKillEvent", c_timeKillEvent, 1),
     WM("mciSendCommandA", c_mciSendCommandA, 4), WM("mciSendStringA", c_mciSendStringA, 4), WM("mciGetErrorStringA", c_mciGetErrorStringA, 3), WM("mciGetDeviceIDA", c_mciGetDeviceIDA, 1),
     WM("mmioOpenA", c_mmioOpenA, 3), WM("mmioClose", c_mmioClose, 2), WM("mmioRead", c_mmioRead, 3), WM("mmioWrite", c_mmioWrite, 3), WM("mmioSeek", c_mmioSeek, 3),
-    WM("mmioDescend", c_mmioDescend, 4), WM("mmioAscend", c_mmioAscend, 3), WM("mmioGetInfo", c_ok1, 3), WM("mmioSetInfo", c_ok0, 3), WM("mmioAdvance", c_ok1, 3),
+    WM("mmioDescend", c_mmioDescend, 4), WM("mmioAscend", c_mmioAscend, 3), WM("mmioGetInfo", c_mmioGetInfo, 3), WM("mmioSetInfo", c_mmioSetInfo, 3), WM("mmioAdvance", c_mmioAdvance, 3),
     WM("joyGetPos", c_fail_mm, 2), WM("joySetCapture", c_fail_mm, 4), WM("joyReleaseCapture", c_ok0, 1),
     WM("auxGetNumDevs", c_ok0, 0), WM("auxGetDevCapsA", c_fail_mm, 3), WM("auxSetVolume", c_fail_mm, 2), WM("auxGetVolume", c_fail_mm, 2),
     WM("mixerGetNumDevs", c_ok0, 0), WM("mixerOpen", c_fail_mm, 5), WM("mixerClose", c_ok0, 1), WM("mixerGetDevCapsA", c_fail_mm, 3),
@@ -4404,7 +4511,7 @@ const qhle qw_compat[] = {
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
     ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
     { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "DragFinish", 1, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
-    { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 }, { "shell32", "SHGetMalloc", 1, c_efail }, { "shell32", "SHGetDesktopFolder", 1, c_efail }, { "shell32", "SHGetSpecialFolderLocation", 3, c_efail }, { "shell32", "SHGetPathFromIDList", 2, c_ok0 },
+    { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 },
     { "version", "VerLanguageNameA", 3, c_VerLanguageNameA }, { "dsetup", "DirectXSetupGetVersion", 2, c_DirectXSetupGetVersion },
     { "advpack", "DoInfInstall", 1, c_DoInfInstall }, { "advpack", "RunSetupCommandA", 8, c_RunSetupCommandA }, { "advpack", "RunSetupCommand", 8, c_RunSetupCommandA },
     { "advpack", "LaunchINFSectionA", 4, c_LaunchINFSectionA }, { "advpack", "LaunchINFSection", 4, c_LaunchINFSectionA }, { "advpack", "LaunchINFSectionEx", 4, c_LaunchINFSectionA }, { "advpack", "IsNTAdmin", 2, c_ok1 },

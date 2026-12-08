@@ -35,6 +35,7 @@ static void f_NewThread(qd_t *q)
 {
     uint32_t id = qd_thread_create(q, A(1), A(2));
     if (!id) { RET(memFullErr); return; }
+    qd_thread_set_coop(id);
     if (A(4) & kNewSuspend) qd_thread_set_stopped(q, id, 1);
     if (A(6)) qd_w32(q, A(6), id);
     RET(noErr);

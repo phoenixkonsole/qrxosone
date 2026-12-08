@@ -1241,6 +1241,19 @@ FN(g_RestoreDC) {
     return 1;
 }
 FN(g_CreateRectRgn) { uint32_t h = gdi_new(w, GO_RGN); qobj *o = O(w, h, GO_RGN); if (o) { o->x = (int32_t)a[0]; o->y = (int32_t)a[1]; o->w = (int32_t)a[2]; o->h = (int32_t)a[3]; } return h; }
+/* GetRegionData(hrgn, count, RGNDATA *): regions here are single rectangles */
+FN(g_GetRegionData) {
+    qobj *r = O(w, a[0], GO_RGN);
+    uint32_t n, p = a[2];
+    if (!r) return 0;
+    n = (r->w > r->x && r->h > r->y) ? 1u : 0u;
+    if (!p) return 32u + 16u * n;
+    if (a[1] < 32u + 16u * n) return 0;
+    WR32(p, 32); WR32(p + 4, 1); WR32(p + 8, n); WR32(p + 12, 16u * n);
+    WR32(p + 16, (uint32_t)r->x); WR32(p + 20, (uint32_t)r->y); WR32(p + 24, (uint32_t)r->w); WR32(p + 28, (uint32_t)r->h);
+    if (n) { WR32(p + 32, (uint32_t)r->x); WR32(p + 36, (uint32_t)r->y); WR32(p + 40, (uint32_t)r->w); WR32(p + 44, (uint32_t)r->h); }
+    return 32u + 16u * n;
+}
 FN(g_SelectClipRgn) {
     qdc *d = DCP(w, a[0]);
     qobj *r = O(w, a[1], GO_RGN);
@@ -1421,7 +1434,7 @@ const qhle qw_gdi32[] = {
     G("SetPixel", g_SetPixel, 4), G("SetPixelV", g_SetPixel, 4), G("GetPixel", g_GetPixel, 3),
     G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5),
     G("Polygon", g_Polygon, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4),
-    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
+    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("GetRegionData", g_GetRegionData, 3), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
     G("SelectClipRgn", g_SelectClipRgn, 2), G("IntersectClipRect", g_IntersectClipRect, 5),
     G("CreatePatternBrush", g_CreatePatternBrush, 1), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
     G("CreatePalette", qw_gdi_CreatePalette, 1), G("SelectPalette", g_SelectPalette, 3), G("RealizePalette", qw_gdi_RealizePalette, 1),

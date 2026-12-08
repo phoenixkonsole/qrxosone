@@ -275,10 +275,13 @@ static void vsync_wait(qwin *w)
     if (now_us < next_us) qw_thread_sleep(w, (uint32_t)((next_us - now_us + 999u) / 1000u));
     next_us += VBL_US;
 }
+/* the window of the last exclusive cooperative level: Blood II's renderer makes its primary
+   surface with a second DirectDraw object that never had a window */
+static uint32_t g_coop_hwnd;
 static void present(qwin *w, dxobj *prim)
 {
     dxobj *dd = prim->dd >= 0 ? &DXO(prim->dd) : NULL;
-    qwnd *t = dd && dd->hwnd ? W(w, dd->hwnd) : NULL;
+    qwnd *t = dd && dd->hwnd ? W(w, dd->hwnd) : g_coop_hwnd ? W(w, g_coop_hwnd) : NULL;
     /* No DirectDraw palette: the screen shows the system palette, which GDI programs set. */
     const uint32_t *pal = prim->pal >= 0 ? DXO(prim->pal).ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
     int x, y, ww, hh, ox = 0, oy = 0, srcw = prim->sw, srch = prim->sh, part = 0;
@@ -663,6 +666,7 @@ FN(dd_SetCooperativeLevel) {
     dxobj *dd = ob(w, a[0], OB_DD);
     if (!dd) return DDERR_INVALIDPARAMS;
     dd->hwnd = a[1];
+    if (a[1] && (a[2] & 0x10)) g_coop_hwnd = a[1];
     dd->exclusive = (a[2] & 0x10) != 0;
     if (w->verbose) qw_log(w, "DirectDraw: cooperative level %08x window %08x", a[2], a[1]);
     return DD_OK;
@@ -1625,16 +1629,23 @@ static uint32_t com_new(qwin *w, int vt, uint32_t data)
     WR32(g, g_vt[vt]); WR32(g + 4, 1); WR32(g + 8, data); WR32(g + 12, 0);
     return g;
 }
-FN(lg_QI) {
-    uint32_t d1 = a[1] ? RD32(a[1]) : 0;
-    /* A device or root asked for a newer face of itself keeps its vtable if layouts match. */
-    if (a[2]) WR32(a[2], 0);
-    (void)d1;
-    return E_NOINTERFACE;
-}
 FN(lg_AddRef) { uint32_t r = RD32(a[0] + 4) + 1; WR32(a[0] + 4, r); return r; }
 enum { VT_D3D2 = 9, VT_D3D3, VT_D3D7, VT_DEV2, VT_DEV3, VT_DEV7, VT_VP3, VT_MAT3, VT_TEX2, VT_VB7, VT_LIGHT };
 enum { VT_D3D1 = 21, VT_DEV1, VT_EXEC, VT_MAT1, VT_TEX1 };    /* DirectX 3: execute buffers */
+static uint32_t d3d_new_root(qwin *w, int ver);
+/* A Direct3D root asked for another version of itself (Final Fantasy VII gets IDirect3D from
+   IDirectDraw, then IDirect3D2 from that) gets a root of that version; they share no state. */
+FN(lg_QI) {
+    uint32_t vt = a[0] ? RD32(a[0]) : 0;
+    int ver;
+    if (a[2]) WR32(a[2], 0);
+    if (!a[1] || !a[2]) return E_NOINTERFACE;
+    if (vt != g_vt[VT_D3D1] && vt != g_vt[VT_D3D2] && vt != g_vt[VT_D3D3] && vt != g_vt[VT_D3D7]) return E_NOINTERFACE;
+    ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : guid_is(w, a[1], 0x3BBA0080u) ? 1 : 0;
+    if (!ver) return E_NOINTERFACE;
+    WR32(a[2], d3d_new_root(w, ver));
+    return DD_OK;
+}
 FN(lg_Release) {
     uint32_t r = RD32(a[0] + 4), vt;
     if (r) r--;
@@ -2379,6 +2390,10 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
         if (a[4]) WR32(a[4], com_new(w, VT_DMUSIC, 0));
         if (w->verbose) qw_log(w, "CoCreateInstance(CLSID_DirectMusic): a stand-in");
         return DD_OK;
+    }
+    if (guid_is(w, a[0], 0x00021401u)) {                       /* CLSID_ShellLink */
+        extern uint32_t qw_shelllink_new(qwin *w, uint32_t iid, uint32_t ppv);
+        return qw_shelllink_new(w, a[3], a[4]);
     }
     if (!dd && !ds) {
         if (w->verbose && a[0]) qw_log(w, "CoCreateInstance: class %08x-%04x-%04x not registered", RD32(a[0]), x86_rd16(C, a[0] + 4), x86_rd16(C, a[0] + 6));

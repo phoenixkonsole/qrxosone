@@ -196,11 +196,12 @@ static void run_scrollgroup(void)
 #define MUIA_List_DisplayHook 0x8042b4d5UL
 #define MUIA_List_Format 0x80423c0aUL
 #define MUIM_List_Display 0x80425377UL
-static ULONG ld_calls;
+static ULONG ld_calls, ld_pos;
 static ULONG ld_func(void)
 {
     STRPTR *array = (STRPTR *)REG_A2;
     ld_calls++;
+    ld_pos = (ULONG)array[-1];   /* MUI: the entry's position */
     array[0] = (STRPTR)"left";
     array[1] = (STRPTR)"right";
     return 0;
@@ -231,10 +232,12 @@ static void ld_check(APTR list, const char *what)
     int i;
     for (i = 0; i < 12; i++)
         store[i] = 0, pre[i] = 0;
-    DoMethod(list, MUIM_List_Display, (ULONG)"entry", (ULONG)&store[1], 0, (ULONG)&pre[1]);
-    i = same(store[1], "left") && same(store[2], "right");
+    store[0] = (STRPTR)34;
+    ld_pos = 0;
+    DoMethod(list, MUIM_List_Display, (ULONG)"entry", (ULONG)&store[1], 34, (ULONG)&pre[1]);
+    i = same(store[1], "left") && same(store[2], "right") && ld_pos == 34;
     if (!i)
-        Printf("   %s: %lx %lx\n", (ULONG)what, (ULONG)store[1], (ULONG)store[2]);
+        Printf("   %s: %lx %lx, position %ld\n", (ULONG)what, (ULONG)store[1], (ULONG)store[2], ld_pos);
     {
         const char *a = "MUIM_List_Display fills the program's array: ";
         int k = 0;
@@ -243,6 +246,48 @@ static void ld_check(APTR list, const char *what)
         buf[k] = 0;
     }
     check(buf, i);
+}
+
+/* "\33A[address]" (a MUI_AlphaData): Zune gets the string with a host address */
+static ULONG alpha[4 + 4] = { 2, 2, 0, 0, 0xFFFF0000UL, 0xFF00FF00UL, 0xFF0000FFUL, 0xFFFFFFFFUL };
+static char alpha_str[24];
+static ULONG la_func(void)
+{
+    STRPTR *array = (STRPTR *)REG_A2;
+    array[0] = (STRPTR)alpha_str;
+    array[1] = (STRPTR)"name";
+    return 0;
+}
+static const struct EmulLibEntry la_gate = { TRAP_LIB, 0, (void (*)(void))la_func };
+static struct Hook la_hook = { { 0, 0 }, (APTR)&la_gate, 0, 0 };
+
+static void run_alpha(void)
+{
+    struct TagItem t[] = { { MUIA_List_DisplayHook, (ULONG)&la_hook }, { MUIA_List_Format, (ULONG)"," },
+                           { TAG_DONE, 0 } };
+    static const char hx[] = "0123456789abcdef";
+    APTR l = MUI_NewObjectA("List.mui", t);
+    STRPTR store[12], pre[12];
+    ULONG a = (ULONG)alpha, i, ok;
+    const char *r;
+    char *o = alpha_str;
+    *o++ = 27; *o++ = 'A'; *o++ = '[';
+    for (i = 0; i < 8; i++)
+        *o++ = hx[(a >> (28 - 4 * i)) & 15];
+    *o++ = ']'; *o = 0;
+    if (!l)
+        return;
+    for (i = 0; i < 12; i++)
+        store[i] = 0, pre[i] = 0;
+    DoMethod(l, MUIM_List_Display, (ULONG)"entry", (ULONG)&store[1], 0, (ULONG)&pre[1]);
+    r = store[1];
+    /* the guest sees Zune's string back: "\33A[" and another address, not 0 */
+    ok = r && r != alpha_str && r[0] == 27 && r[1] == 'A' && r[2] == '[' && !same(r, alpha_str) &&
+         !(r[3] == '0' && r[4] == ']') && same(store[2], "name");
+    if (!ok)
+        Printf("   \\33A: %s\n", (ULONG)(r ? r + 1 : "(null)"));
+    check("\\33A[address] in a list entry: Zune gets a host address", ok);
+    MUI_DisposeObject(l);
 }
 
 static void run_list_display(void)
@@ -281,6 +326,7 @@ int main(char *args, ULONG len)
     }
     run_scrollgroup();
     run_list_display();
+    run_alpha();
     lt = MUI_NewObjectA("Listtree.mcc", 0);
     check("MUI_NewObject(Listtree.mcc)", lt != 0);
     if (!lt)
