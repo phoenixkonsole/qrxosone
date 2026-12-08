@@ -1343,6 +1343,40 @@ static void method_to_host(qrx_mos_t *m, uint32_t mp, uint32_t n, IPTR *out)
     }
 }
 
+/* Zune's Scrollgroup.mui built as an external class has no OM_GET in its dispatcher (an AROS
+ * bug: OM_GET is missing from scrollgroup.conf's method list; aros-5b5fd4c-qrx-zune-scrollgroup.patch
+ * fixes it), so MUIA_Scrollgroup_Contents, _VertBar and _HorizBar read as 0.  Scrollgroup's
+ * OM_NEW makes one group with the contents, the vertical bar, the horizontal bar and the button,
+ * in that order: the bridge answers from there when Zune does not. */
+#define SG_CONTENTS 0x80421261u
+#define SG_VERTBAR 0x8042cdc0u
+#define SG_HORIZBAR 0x8042b63du
+static int sg_get(Object *o, uint32_t attr, IPTR *v)
+{
+    struct IClass *k;
+    struct List *l = NULL;
+    Object *grp, *c;
+    APTR st;
+    int want = attr == SG_CONTENTS ? 0 : attr == SG_VERTBAR ? 1 : attr == SG_HORIZBAR ? 2 : -1, n;
+    if (want < 0 || !o)
+        return 0;
+    for (k = OCLASS(o); k; k = k->cl_Super)
+        if (k->cl_ID && !strcmp((const char *)k->cl_ID, "Scrollgroup.mui"))
+            break;
+    if (!k || !GetAttr(MUIA_Group_ChildList, o, (IPTR *)&l) || !l)
+        return 0;
+    st = l->lh_Head;
+    if (!(grp = NextObject(&st)) || !GetAttr(MUIA_Group_ChildList, grp, (IPTR *)&l) || !l)
+        return 0;
+    st = l->lh_Head;
+    for (n = 0; (c = NextObject(&st)) != NULL; n++)
+        if (n == want) {
+            *v = (IPTR)c;
+            return 1;
+        }
+    return 0;
+}
+
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
 {
     uint32_t id = RD32(msg), i;
@@ -1372,6 +1406,8 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         a[1] = attr;
         a[2] = (IPTR)&v;
         r = send(o, super, (Msg)a);
+        if (!r)
+            r = sg_get(o, attr, &v);
         if (store && r)
             WR32(store, value_to_guest(m, attr, v));
         return r;
@@ -2880,6 +2916,8 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
     if (m->trace)
         qrx_mos_log(m, "GetAttr(0x%08x) on host object %p", QRX_D(0), (void *)o);
     r = GetAttr(QRX_D(0), o, &v);
+    if (!r)
+        r = sg_get(o, QRX_D(0), &v);
     if (m->trace)
         qrx_mos_log(m, "  host value %p", (void *)v);
     if (QRX_A(1))

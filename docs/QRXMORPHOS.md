@@ -232,6 +232,18 @@ Region und gibt sie beim Entfernen frei, die Brücke vergisst deshalb die Gast-R
 `ClearRectRegion` (graphics -522), `InstallLayerHook` (layers -198, ohne Wirkung) und
 `CurrentTime` (intuition -84).
 
+#### Scrollgroup.mui als externe Klasse
+
+Ist Zunes Scrollgroup als externe Klasse gebaut (`Classes/Zune/Scrollgroup.mui`, wie im
+Desktop-Prebuilt), fehlt OM_GET in dem Dispatcher, den genmodule aus `scrollgroup.conf` erzeugt.
+`MUIA_Scrollgroup_Contents`, `_VertBar` und `_HorizBar` lieferten deshalb 0, und RapaGUI-Programme
+(Vault unter QRXOS4) riefen danach Methoden auf NULL auf. Die AROS-Korrektur steht in
+`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup.patch`. Für ältere Builds beantwortet
+die Brücke die drei Attribute selbst (`sg_get`), wenn Zune 0 liefert. Sie nimmt dafür die Gruppe,
+die Scrollgroups OM_NEW anlegt: Inhalt, senkrechter Balken, waagrechter Balken, Knopf. Test:
+`mos-tests/lt` in `test_mos_mui.sh`; mit `QRX_ZUNE_CLASSES=<Verzeichnis>` kopiert das Skript
+weitere Zune-Klassen in den Gast. Ohne Scrollgroup.mui meldet der Test SKIP.
+
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
 ![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)
