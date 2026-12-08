@@ -212,14 +212,14 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Turok 2 | Glide 3 | – | **Spielt**: Intro, Level, Gegner, HUD, dunkle Schatten; beendet sich sauber |
 | Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
 | MDK | DirectDraw (eigene 3D-Engine) | – | **Spielt**: Level 7, laufen, drehen, schießen, etwa 30 Bilder/s mit `QRX_HL_REALTIME=1` (Stand 2026-12-08) |
-| Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
+| Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | **Spielen** (Stand 2026-12-08): Daytona-Rennen mit Rolling Start, VF2-Kampf Runde 1, Virtua Squad Stage 1 |
 | Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
 | Rogue Squadron | Direct3D 6 | schwarz | **Bis in die erste Mission spielbar**: Intro, Pilot anlegen, Levelauswahl, Ambush at Mos Eisley (Stand 2026-12-08, s. u.); früher: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
 | Sega Rally | DirectDraw (Fenster) | weiß | **Fährt**: Logos, Menüs, Rennen Forest mit laufender Uhr (Stand 2026-12-08, s. u.) |
 | Descent 3 Demo 2 | OpenGL, Glide 2.43 | Meldung | **Läuft über OpenGL und Glide** (ohne Launcher, s. u.): Logos, Pilot, Hauptmenü, neues Spiel, TelCom-Briefing |
-| Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
+| Fury3, Gex | DirectDraw | – | **Spielen** (Stand 2026-12-08): Fury3 über *Game › New Game* bis in den Flug; Gex im ersten Level (s. u.) |
 
 ### Behoben auf dem Weg
 
@@ -396,6 +396,26 @@ Leertaste. Nach dreimal Enter steht Kurt im Level, Pfeiltasten bewegen ihn, Strg
 Echtzeit (`QRX_HL_REALTIME=1`) laufen hier etwa 30 Bilder/s.
 
 ![MDK, Level 7](screenshots/mdk-level-qrxwin32.png)
+
+Die übrigen Titel, Stand 2026-12-08: Mit Tasten über `keydown`/`keyup` und Echtzeit
+(`QRX_HL_REALTIME=1`) kommen alle ins Spiel, ohne Codeänderung. Das alte Survey-Skript drückte nur
+kurz Enter und Leertaste, mit der virtuellen 10-MIPS-CPU.
+
+- **Daytona USA:** Mode Select, Circuit Select, Mission Select, „Gentlemen start your engines“,
+  Rolling Start (Pfeil hoch ist hier Pause).
+- **Virtua Fighter 2:** Arcade Mode, Player Select, Kampf Runde 1.
+- **Virtua Squad:** Arcade, Stage Select, Stage 1 mit Zielvisier.
+- **Fury3:** *Game › New Game* (Menü-ID 32784), Pilot Registration, Briefing, Flug mit HUD und Laser.
+- **Gex:** Der Ordner `gextrial-inst` war nur das entpackte Archiv. Gex sucht seine Dateien in
+  Unterordnern (`SFX\GEX.SFX` usw.), die erst die INF-Installation anlegt (`DestinationDirs` in
+  `GEXTRIAL.INF`). Nach diesem Layout kopiert, gestartet wie vom Starter (`GEX.EXE` mit dessen
+  Kennwort-Argument), läuft der Friedhofslevel. Das Intro-Video fehlt: `mciSendCommand`/
+  `mciSendString` sind Stubs, Gex meldet „AVI ERROR: No MCI device“ und spielt nach OK weiter.
+  Bis zum Titelbild vergehen etwa 50 s.
+
+![Daytona USA](screenshots/daytona-race-qrxwin32.png)
+
+![Gex](screenshots/gex-level-qrxwin32.png)
 
 Shadows of the Empire, Stand 2026-12-08: Das Level „Battle of Hoth“ läuft mit dem aktuellen Build
 vollständig auf der Host-GPU (Direct3D v1, Execute Buffers): Snowspeeder, AT-ATs, Himmel und
