@@ -490,6 +490,7 @@ unsigned qrx_os3_audio_irq(void);         /* AUD0-3 interrupts due (bits 0-3), t
 int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort);   /* audio.device CMD_WRITE on Paula */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
+extern const qrx_mos_libdef_t qrx_mos_nonvolatile_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 
