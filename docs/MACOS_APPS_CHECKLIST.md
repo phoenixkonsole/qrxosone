@@ -64,8 +64,8 @@ Ports von Fehlern des Emulators zu trennen.
 | 8 | Opera 6 für Mac OS | Browser | — | ⏳ | geladen |
 | 9 | Netscape 7 | Browser | — | ⏳ | geladen |
 | 10 | Quake III Arena Demo | Spiel, Demo | PPC | ⏳ | geladen |
-| 11 | Bugdom (Pangea) | Spiel, Shareware | PPC | ⏳ | geladen |
-| 12 | Nanosaur (Pangea) | Spiel | PPC | ⏳ | geladen |
+| 11 | Bugdom (Pangea) | Spiel, Shareware | PPC | ⏳ | geladen; nutzt dieselbe QD3D-Brücke wie Nanosaur, noch nicht getestet |
+| 12 | Nanosaur (Pangea) | Spiel | PPC | 🟢 | Linux-Executor: Titelbild in 3D (texturierter T-Rex, Nebel) über QuickDraw 3D auf Quesa + RAVE-Wrapper, QuickTimeLib (PICT), DrawSprocket/InputSprocket; im Gast: QD3D-Tür (Dienst 20) gebaut, Einbindung in die Engine folgt ([Bild](screenshots/macos-executor-nanosaur-qd3d-linux.png)) |
 | 13 | Otto Matic (Pangea) | Spiel, Demo | PPC | ⏳ | geladen |
 | 14 | Escape Velocity Nova (Ambrosia) | Spiel, Shareware | PPC | ⏳ | geladen |
 | 15 | Diablo II Demo | Spiel, Demo | PPC | ⏳ | noch nicht gefunden |

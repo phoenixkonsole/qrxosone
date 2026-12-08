@@ -1,0 +1,15 @@
+#
+#  Makefile.in for qrxhost.audio, the AHI driver of QRX OS One 64 (the 68100EC64 board's sound
+#  ring). build-linux.sh copies this directory to workbench/devs/AHI/Drivers/QRXHost.
+#
+
+VPATH		= @srcdir@
+
+srcdir		= @srcdir@
+
+DRIVER		= qrxhost.audio
+MODEFILE	= QRXHOST
+
+OBJECTS		= qrxhost-main.o
+
+include ../Common/Makefile.common

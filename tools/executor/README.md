@@ -44,6 +44,11 @@ What the patch changes, all under `__AROS__` or the cross-build switch:
 - **Timer**: the timer thread (as on Windows) instead of `SIGALRM`/`setitimer`.
 - **Temporary folder** `T:` (was `/tmp`, which AROS reads as a volume `tmp:` and asks for), `HOME` defaults
   to `SYS:Home`; Executor unpacks its own System file, Browser and fonts to `$HOME/.executor` at first start.
+- **PowerPC libraries** (`src-extra/`, also on Linux): QuickDraw 3D and RAVE (`qd3d/`, Quesa on the host;
+  see its README), a small QuickTimeLib (Gestalt `qtim` 3.0, PICT graphics importers, movies skipped),
+  DrawSprocket (a full-screen window) and InputSprocket (needs mapped to keys by their names).
+- **Toolbox fixes**: Gestalt can add selectors (`qrx_gestalt_set`), `GetPictInfo`, `GetKeys` polls events
+  first, `ResolveAlias` falls back to the alias file's folder; PowerCore gets `fres`, `frsqrte`, `fsel`, `fsqrt`.
 - **Not available**: the agent control socket (Boost.Asio's POSIX back end), MacTCP (no `ifaddrs`),
   `SetDateTime` (no `settimeofday`); serial ports use termios without break/flow control.
 
