@@ -105,6 +105,7 @@ typedef struct qwnd {
     uint32_t h;                       /* handle */
     qclass *cls;
     uint32_t parent, owner, style, exstyle, id, menu, wndproc, userdata, hinst;
+    uint32_t tid;                     /* the thread that made it: SendMessage from others runs there */
     uint32_t zseq;                    /* top-level windows: higher = shown or activated later (snapshot order) */
     int x, y, cw, ch;                 /* client rect: x/y relative to parent client (screen for top-level) */
     int nl, nt, nr, nb;               /* non-client margins (frame/caption/menu), top-level only */
@@ -425,6 +426,8 @@ uint32_t qw_thread_current_id(void);
 uint32_t qw_thread_current_teb(void);
 int  qw_thread_handle_index(uint32_t h);
 int  qw_thread_finished(int idx);
+int  qw_thread_guest_alive(uint32_t id);       /* a program thread with this id, not ended */
+int  qw_sent_dispatch(qwin *w);               /* user.c: run messages other threads sent to this one */
 /* compat.c: child processes */
 int  qw_proc_signalled(qwin *w, uint32_t h);     /* -1 not a process handle, else 1 when it has ended */
 int  qw_proc_close(uint32_t h);

@@ -112,10 +112,59 @@ static qclass *add_class(qwin *w, const wchar16 *name)
 }
 
 /* ====================================================================== messages */
+/* SendMessage to a window of another program thread runs in that thread, while it waits for
+ * messages, as under Windows: the IExpress extractor's worker thread reports the end so, and
+ * the dialog procedure then ends that worker with TerminateThread before its EndDialog. The
+ * sender waits; after 5 s without the owner taking it, it runs here as before (an owner that
+ * never waits for messages would otherwise hang both). */
+#define SENT_MAX 16
+typedef struct { int used, done; uint32_t tid, h, msg, wp, lp, result; } qsent;
+static qsent g_sent[SENT_MAX];
+static unsigned g_sent_seq;                   /* counts messages run for their senders */
+static int g_modal_pump;                      /* user_pump runs for a modal loop */
+int qw_sent_dispatch(qwin *w)
+{
+    uint32_t me = qw_thread_current_id();
+    int i, n = 0;
+    for (i = 0; i < SENT_MAX; i++) {
+        qsent *s = &g_sent[i];
+        if (s->used && !s->done && s->tid == me) {
+            qwnd *x = W(w, s->h);
+            s->done = 2;                                 /* taken */
+            s->result = x && !w->exiting ? qw_call(w, x->wndproc, 4, s->h, s->msg, s->wp, s->lp) : 0;
+            s->done = 1;
+            n++;
+            g_sent_seq++;
+        }
+    }
+    return n;
+}
 uint32_t win_send(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
 {
     qwnd *x = W(w, h);
+    uint32_t me;
     if (!x || w->exiting) return 0;
+    me = qw_thread_current_id();
+    if (x->tid && x->tid != me && qw_thread_guest_alive(me) && qw_thread_guest_alive(x->tid)) {
+        int i;
+        for (i = 0; i < SENT_MAX; i++) if (!g_sent[i].used) break;
+        if (i < SENT_MAX) {
+            qsent *s = &g_sent[i];
+            uint64_t t0 = w->be->now(w);
+            uint32_t r;
+            s->used = 1; s->done = 0; s->tid = x->tid; s->h = h; s->msg = msg; s->wp = wp; s->lp = lp; s->result = 0;
+            while (s->done != 1 && !w->exiting && qw_thread_guest_alive(s->tid)) {
+                if (!s->done && w->be->now(w) - t0 > 5000) break;
+                qw_thread_block(w, 2);
+            }
+            if (s->done == 1) { r = s->result; s->used = 0; return r; }
+            if (s->done == 2) { s->used = 0; return 0; }   /* the owner ended inside it */
+            s->used = 0;
+            if (w->exiting) return 0;
+            x = W(w, h);
+            if (!x) return 0;
+        }
+    }
     return qw_call(w, x->wndproc, 4, h, msg, wp, lp);
 }
 void win_post(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
@@ -174,6 +223,7 @@ static qwnd *alloc_wnd(qwin *w)
             memset(&w->wnd[i], 0, sizeof(qwnd));
             w->wnd[i].used = 1;
             w->wnd[i].h = WND_BASE + ((uint32_t)i << 2);
+            w->wnd[i].tid = qw_thread_current_id();
             return &w->wnd[i];
         }
     return NULL;
@@ -1257,7 +1307,11 @@ static int run_modal(qwin *w, uint32_t h)
     w->modal_depth++;
     /* A fault in a window procedure stops all guest code: nothing could end this loop. */
     while ((x = W(w, h)) && !x->modal_done && !w->exiting && !C->fault) {
-        if (!user_pump(w, 1, &m, 0)) { if (w->quit_posted) break; continue; }
+        int got;
+        g_modal_pump++;
+        got = user_pump(w, 1, &m, 0);
+        g_modal_pump--;
+        if (!got) { if (w->quit_posted) break; continue; }
         if (m.msg == WM_QUIT) { w->quit_posted = 1; break; }
         if (dlg_key(w, h, m.hwnd, m.msg, m.wp)) continue;
         {
@@ -2087,7 +2141,12 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             for (i = 0; i < QW_MAXTIMER; i++) if (w->timer[i].used && w->timer[i].next < next) next = w->timer[i].next;
             memset(&ev, 0, sizeof(ev));
             if (w->verbose > 1) { static int nw; if (nw++ < 40) qw_log(w, "pump: wait %lu ms", (unsigned long)(next > now ? next - now : 0)); }
-            r = qw_be_wait(w, (uint32_t)(next > now ? next - now : 0), &ev);
+            {
+                unsigned seq = g_sent_seq;
+                r = qw_be_wait(w, (uint32_t)(next > now ? next - now : 0), &ev);
+                /* A message another thread sent may have ended the dialog (EndDialog). */
+                if (g_modal_pump && seq != g_sent_seq && r == 0) return 0;
+            }
             if (r < 0) {
                 /* backend finished (script end / window system gone): ask the program to close */
                 qwnd *t = active_top(w);
@@ -2565,6 +2624,25 @@ FN(u_InvalidateRect) {
     if (!x) return 0;
     win_invalidate(w, x, (int)a[2]);
     return 1;
+}
+/* Windows are invalidated whole: the update area is the client area while a paint is due. MS Soccer
+   draws in WM_PAINT only what GetUpdateRect names; an empty rectangle left its menus black. */
+FN(u_GetUpdateRect) {
+    qwnd *x = W(w, a[0]);
+    int due = x && x->dirty;
+    if (a[1]) { WR32(a[1], 0); WR32(a[1] + 4, 0); WR32(a[1] + 8, due ? (uint32_t)x->cw : 0); WR32(a[1] + 12, due ? (uint32_t)x->ch : 0); }
+    if (due && a[2] && x->erase) { x->erase = 0; win_send(w, x->h, WM_ERASEBKGND, dc_for_window(w, x, 1), 0); }
+    return due && x->cw > 0 && x->ch > 0;
+}
+FN(u_GetUpdateRgn) {
+    qwnd *x = W(w, a[0]);
+    const qhle *e = qw_find_hle("gdi32", "SetRectRgn");
+    uint32_t b[5];
+    int due = x && x->dirty && x->cw > 0 && x->ch > 0;
+    if (!x) return 0;
+    b[0] = a[1]; b[1] = 0; b[2] = 0; b[3] = due ? (uint32_t)x->cw : 0; b[4] = due ? (uint32_t)x->ch : 0;
+    if (e) e->fn(w, b);
+    return due ? 2u : 1u;                                /* SIMPLEREGION : NULLREGION */
 }
 FN(u_ValidateRect) { qwnd *x = W(w, a[0]); if (x) x->dirty = 0; return 1; }
 FN(u_RedrawWindow) {
@@ -3703,7 +3781,7 @@ const qhle qw_user32[] = {
     U("CallWindowProcW", u_CallWindowProcW, 5), U("SendMessageW", u_SendMessageW, 4), U("PostMessageW", u_PostMessageW, 4),
     U("PostQuitMessage", u_PostQuitMessage, 1), U("GetMessageW", u_GetMessageW, 4), U("PeekMessageW", u_PeekMessageW, 5),
     U("WaitMessage", u_WaitMessage, 0), U("TranslateMessage", u_TranslateMessage, 1), U("DispatchMessageW", u_DispatchMessageW, 1),
-    U("IsDialogMessageW", u_IsDialogMessageW, 2), U("BeginPaint", u_BeginPaint, 2), U("EndPaint", u_EndPaint, 2),
+    U("IsDialogMessageW", u_IsDialogMessageW, 2), U("BeginPaint", u_BeginPaint, 2), U("GetUpdateRect", u_GetUpdateRect, 3), U("GetUpdateRgn", u_GetUpdateRgn, 3), U("EndPaint", u_EndPaint, 2),
     U("GetDC", u_GetDC, 1), U("WindowFromDC", u_WindowFromDC, 1), U("GetWindowDC", u_GetDC, 1), U("ReleaseDC", u_ReleaseDC, 2),
     U("InvalidateRect", u_InvalidateRect, 3), U("InvalidateRgn", u_InvalidateRect, 3), U("ValidateRect", u_ValidateRect, 2),
     U("RedrawWindow", u_RedrawWindow, 4), U("BeginDeferWindowPos", u_BeginDeferWindowPos, 1), U("DeferWindowPos", u_DeferWindowPos, 8), U("EndDeferWindowPos", u_EndDeferWindowPos, 1), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),

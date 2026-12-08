@@ -16,7 +16,7 @@
 #define WR32(x, v) x86_wr32(C, (x), (v))
 #define UNUSED (void)w; (void)a
 
-static const char *known_dlls[] = { "lz32", "dsetup", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", NULL };
+static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
 #define QW_MODBASE 0x7E000000u
 
@@ -670,6 +670,11 @@ static uint32_t modhandle_for(const char *name)
     int i;
     char low[64];
     size_t k;
+    const char *b = strrchr(name, '\\');
+    /* setup helpers that installers carry beside them (ADVPACK in an IExpress temp folder,
+       DSETUP on a CD) are served by the built-in ones, wherever the path points */
+    if (!b) b = strrchr(name, '/');
+    if (b && (!strncasecmp(b + 1, "advpack", 7) || !strncasecmp(b + 1, "dsetup", 6))) name = b + 1;
     for (k = 0; name[k] && k < 63; k++) low[k] = (char)tolower((unsigned char)name[k]);
     low[k] = 0;
     for (i = 0; known_dlls[i]; i++) {
