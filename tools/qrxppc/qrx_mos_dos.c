@@ -1826,6 +1826,35 @@ static uint32_t d_namefromfh(qrx_mos_t *m)
     return DOSTRUE;
 }
 
+/* ParentOfFH(D1 fh): a shared lock on the drawer the file is in */
+static uint32_t d_parentoffh(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    char name[QRX_MOS_PATH], *s;
+    uint32_t l;
+    if (!f || !f->gname)
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    snprintf(name, sizeof(name), "%s", f->gname);
+    if ((s = strrchr(name, '/')) != NULL)
+        *s = 0;
+    else if ((s = strchr(name, ':')) != NULL)
+        s[1] = 0;
+    else
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    l = qrx_mos_dos_lock_path(m, name);
+    if (!l)
+        set_err(m, ERROR_OBJECT_NOT_FOUND);
+    return l;
+}
+
+/* IsFileSystem(D1 name): every volume, device and assign here is a file system */
+static uint32_t d_isfilesystem(qrx_mos_t *m)
+{
+    char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2];
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    return host_path(m, name, host, sizeof(host)) ? DOSTRUE : 0;
+}
+
 static uint32_t d_samelock(qrx_mos_t *m)
 {
     const char *a = lock_path(m, QRX_D(1)), *b = lock_path(m, QRX_D(2));
@@ -2909,6 +2938,8 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -390, "ExamineFH", d_examinefh, 0 },
     { -402, "NameFromLock", d_namefromlock, 0 },
     { -408, "NameFromFH", d_namefromfh, 0 },
+    { -384, "ParentOfFH", d_parentoffh, 0 },
+    { -708, "IsFileSystem", d_isfilesystem, 0 },
     { -420, "SameLock", d_samelock, 0 },
     { -456, "SetFileSize", d_setfilesize, 0 },
     { -462, "SetIoErr", d_setioerr, 0 },

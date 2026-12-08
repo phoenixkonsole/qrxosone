@@ -83,6 +83,38 @@ Startup-Sequence assigns CLIPS: to `RAM:Clipboards`, or `SYS:T/Clipboards` on a 
 ram-handler. Checked on the engine: `Clip SET "hello from clipboard"`, then `Clip GET` prints it and
 `Clip COUNT` 1, with CLIPS: in RAM:, in SYS:T and (COUNT 0) not assigned.
 
+### AHI (2026-12-08)
+
+`build-linux.sh` builds AROS's AHI (`workbench-devs-AHI-subsystem-quick`: ahi.device, AddAudioModes, the
+AHI prefs, AHI-Handler for `AUDIO:`) with `qrxhost.audio`, the AHI driver for the board's sound ring
+(`QEC64_AUDIO_*`, 48 kHz stereo 16 bit), like qrxhost.audio of the 32-bit QRX OS One on the ARMithlon door
+(`upstream/armithlon/2.6/engine/guest/aros/ahi`), with the same mode ID 0x00510001
+("QRXHost:16 bit stereo++"). AHI mixes in the guest; the driver's slave process keeps about 60 ms queued
+on the board (QUEUED) and hands each mixed buffer over (ADDR, FRAMES, GO).
+
+- `aros-5b5fd4c-qrx-ahi-m68k64.patch`: AHI's `config.sub` and `configure` know `m68k64-aros`; the mode
+  files build with clang's integrated assembler (`-Wa,--defsym`, numbers only; `.ENDM` in capitals is
+  turned into `.endm` through cpp) and `llvm-objcopy`; `Drivers/QRXHost` is added; and `database.c` reads
+  the mode files' 32-bit tags as such on a big-endian 64-bit CPU (it took them as 64-bit TagItems: no
+  mode was ever added, OpenDevice failed with -1 and AddAudioModes could crash).
+- `qrxahi/`: the driver (`qrxhost-main.c`, `DriverData.h`, the mode file `QRXHOST.s`, `Makefile.in`),
+  copied to `workbench/devs/AHI/Drivers/QRXHost`; it uses AHI's driver frame (`Drivers/Common`, sfdc
+  gate stubs). `make-ahiprefs.py` writes `ahi.prefs` with the QRXHost mode for unit 0 and for the
+  low-level API (AHI_NO_UNIT); `QRXAHITest.c` is the check below (AROS/C/QRXAHITest).
+- `../build-qrxos64.sh` puts ahi.device, `Devs/AHI/qrxhost.audio`, `Devs/AudioModes/QRXHOST`,
+  `Prefs/AHI`, `L/AHI-Handler` with `Devs/DOSDrivers/AUDIO` and `Prefs/Env-Archive/Sys/ahi.prefs` into
+  System64; the Startup-Sequence copies ahi.prefs to `ENV:Sys` (unless there is one) and mounts AUDIO:.
+  AHI's PCI drivers (HDAudio, AC97, ...) stay out, the board has no PCI; QRXHOST is the only mode, so
+  it is also AHI's best mode without prefs.
+
+Checked on the engine (`--audio-wav`, two cores, also with the desktop running): QRXAHITest plays one second of a 440 Hz
+sine through `CMD_WRITE` on unit 0 (the WAV holds 48000 samples of 440.00 Hz, no gap), then through
+`AHI_AllocAudio`/`AHI_LoadSound`/`AHI_Play` a looped 660 Hz sound for `Delay(50)` (660.0 Hz, 1.04 s);
+`Copy FILE AUDIO:BITS=16/CHANNELS=1/FREQUENCY=48000` played a raw 880 Hz file. A buffer mixed while
+AHI stops the driver is still handed over: without that the last 20 ms of a `CMD_WRITE` followed by
+`CloseDevice` were lost. `Mount AUDIO: FROM DEVS:DOSDrivers/AUDIO` hung, `Mount DEVS:DOSDrivers/AUDIO`
+works. Not checked: the AHI prefs window, recording (the driver plays only).
+
 ## Boot on the reference machine
 
 `boot/qrxboot.c` is the boot loader for `qrx68100ec64_machine`: it relocates `core.elf` (kernel.resource,

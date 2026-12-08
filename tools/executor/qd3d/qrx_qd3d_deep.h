@@ -41,8 +41,8 @@ inline size_t attributeWords(TQ3AttributeType t)
     {
         case kQ3AttributeTypeSurfaceUV: case kQ3AttributeTypeShadingUV: return 2;
         case kQ3AttributeTypeNormal: case kQ3AttributeTypeDiffuseColor:
-        case kQ3AttributeTypeSpecularColor: case kQ3AttributeTypeTransparencyColor:
-        case kQ3AttributeTypeSurfaceTangent: return 3;
+        case kQ3AttributeTypeSpecularColor: case kQ3AttributeTypeTransparencyColor: return 3;
+        case kQ3AttributeTypeSurfaceTangent: return 6;      /* two vectors */
         default: return 1;
     }
 }
@@ -99,6 +99,42 @@ template<> struct Deep<TQ3TriMeshData>
         vtxAttr = AttrArray(field(g, 48), d.numVertexAttributeTypes, d.numPoints);
         d.vertexAttributeTypes = vtxAttr.ptr();
         d.bBox = *box.ptr();
+        orientByNormals();
+    }
+    /* QuickDraw 3D decided which side of a TriMesh triangle faces the camera by the vertex normals the
+       program gives, Quesa (OpenGL) by the winding.  Nanosaur's flat terrain supertiles have one triangle
+       wound each way, so with backfacing "remove" half of each vanished.  Triangles whose winding
+       disagrees with their vertex normals are turned around (on a copy of the triangle list). */
+    std::vector<TQ3TriMeshTriangleData> ownTri;
+    void orientByNormals()
+    {
+        const TQ3Vector3D *n = nullptr;
+        for(uint32_t i = 0; i < d.numVertexAttributeTypes; i++)
+            if(d.vertexAttributeTypes[i].attributeType == kQ3AttributeTypeNormal && !d.vertexAttributeTypes[i].attributeUseArray)
+                n = (const TQ3Vector3D *)d.vertexAttributeTypes[i].data;
+        if(!n || !d.triangles || !d.points)
+            return;
+        for(uint32_t t = 0; t < d.numTriangles; t++)
+        {
+            const TQ3Uns32 *k = d.triangles[t].pointIndices;
+            if(k[0] >= d.numPoints || k[1] >= d.numPoints || k[2] >= d.numPoints)
+                return;
+            const TQ3Point3D &a = d.points[k[0]], &b = d.points[k[1]], &c = d.points[k[2]];
+            float ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z, vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+            float gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+            float nx = n[k[0]].x + n[k[1]].x + n[k[2]].x, ny = n[k[0]].y + n[k[1]].y + n[k[2]].y,
+                  nz = n[k[0]].z + n[k[1]].z + n[k[2]].z;
+            if(gx * nx + gy * ny + gz * nz < 0)
+            {
+                if(ownTri.empty())
+                {
+                    ownTri.assign(d.triangles, d.triangles + d.numTriangles);
+                    d.triangles = ownTri.data();
+                    k = d.triangles[t].pointIndices;
+                }
+                std::swap(ownTri[t].pointIndices[1], ownTri[t].pointIndices[2]);
+            }
+        }
     }
     TQ3TriMeshData *ptr() { return &d; }
 };
@@ -214,9 +250,11 @@ template<> struct Deep<TQ3PixmapDrawContextData>
 template<> struct Deep<TQ3Mipmap>
 {
     TQ3Mipmap d{};
-    Deep(uint32_t g, bool)
+    uint32_t g;
+    bool out;
+    Deep(uint32_t guestAddr, bool isOut) : g(guestAddr), out(isOut)
     {
-        if(!g)
+        if(!g || out)
             return;
         d.image = obj<TQ3StorageObject>(field(g, 0));
         d.useMipmapping = (TQ3Boolean)field(g, 4);
@@ -230,7 +268,27 @@ template<> struct Deep<TQ3Mipmap>
             d.mipmaps[i] = { field(m, 0), field(m, 4), field(m, 8), field(m, 12) };
         }
     }
-    TQ3Mipmap *ptr() { return &d; }
+    TQ3Mipmap *ptr() { return g ? &d : nullptr; }
+    ~Deep()
+    {
+        if(!g || !out)
+            return;
+        uint8_t *p = host(g);
+        store32(p, handle(d.image));
+        store32(p + 4, d.useMipmapping);
+        store32(p + 8, d.pixelType);
+        store32(p + 12, d.bitOrder);
+        store32(p + 16, d.byteOrder);
+        store32(p + 20, d.reserved);
+        for(int i = 0; i < 32; i++)
+        {
+            uint8_t *m = p + 24 + 16 * i;
+            store32(m, d.mipmaps[i].width);
+            store32(m + 4, d.mipmaps[i].height);
+            store32(m + 8, d.mipmaps[i].rowBytes);
+            store32(m + 12, d.mipmaps[i].offset);
+        }
+    }
 };
 }
 }

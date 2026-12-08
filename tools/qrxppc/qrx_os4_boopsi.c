@@ -547,7 +547,8 @@ static uint32_t msg2(qrx_mos_t *m, uint32_t id, uint32_t a, uint32_t b, uint32_t
 #ifdef __AROS__
 extern uint32_t qrx_os4_hook_msgs[32];     /* qrx_mos.c: the messages of the hook calls now running */
 extern int qrx_os4_hook_depth;
-static uint32_t mui_ccls[64];       /* guest classes of the program's MUI custom classes */
+#define MAX_MUI_CCLS 256      /* Odyssey makes well over 64 */
+static uint32_t mui_ccls[MAX_MUI_CCLS]; /* guest classes of the program's MUI custom classes */
 
 /* debugging: a tag value that looks like a struct Hook of the program (h_Entry in its code) */
 static void mui_hookcheck(qrx_mos_t *m, uint32_t tag, uint32_t v)
@@ -571,7 +572,7 @@ static int mui_class(qrx_mos_t *m, uint32_t cl)
     unsigned i;
     if (!cl)
         return 0;
-    for (i = 0; i < 64; i++)
+    for (i = 0; i < MAX_MUI_CCLS; i++)
         if (mui_ccls[i] == cl)
             return 1;
     return mui_gate(m, cl);
@@ -862,6 +863,13 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
             { qrx_mos_log(m, "   pre tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u)); mui_hookcheck(m, RD32(t + 8u * k), RD32(t + 8u * k + 4u)); }
     }
+    if (qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
+        char sn[64] = "";
+        uint32_t s = slot == 21 ? ARG(2) : slot == 7 ? ARG(1) : 0;
+        if (s)
+            qrx_mos_str(m, s, sn, sizeof(sn));
+        qrx_mos_log(m, "MUI: about to %s(%s) %08x %08x", tab[slot].name, sn, ARG(1), ARG(2));
+    }
     r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
     if (slot == 21 && qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
         char sn[64] = "";
@@ -871,13 +879,13 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
                     r ? RD32(r + 24) : 0);
     }
     if (slot == 21 && r && qrx_mos_valid(m, r, 28)) {
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < MAX_MUI_CCLS; i++)
             if (!mui_ccls[i]) {
                 mui_ccls[i] = RD32(r + 24);           /* mcc_Class */
                 break;
             }
     } else if (slot == 22 && r && ARG(1) && qrx_mos_valid(m, ARG(1), 28)) {
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < MAX_MUI_CCLS; i++)
             if (mui_ccls[i] == RD32(ARG(1) + 24))
                 mui_ccls[i] = 0;
     }
