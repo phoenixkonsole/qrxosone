@@ -616,3 +616,17 @@ Exchange's "Show" and one press of the hotkey: the first broker that is activate
 CXM_COMMAND/CXCMD_APPEAR message, and the first CX_SEND object (port and ID kept by CreateCxObj) a
 CXM_IEVENT with its ID. CxMsgType, CxMsgID and CxMsgData answer these messages. Beam68 opens its
 launcher window this way.
+
+## DOS list and openurl.library: DefBrowser (2026-12-08)
+
+- `NextDosEntry` was answered by the --mount handler bridge with 0 before the DOS list was looked at,
+  so programs that walk the list (DefBrowser: volumes, then devices, then assigns) saw nothing. Now only
+  `FindDosEntry` of a device goes to the bridge first; everything else walks the list LockDosList built.
+- Each AROS handler has a guest port of its own in `dol_Task` (the bridge's proxy, so DoPkt on it
+  reaches the handler); a volume and its device share it. Programs name a volume by its device
+  that way (DefBrowser shows `HFS0:Network/AWeb_APL/AWeb`). Before, every entry had the same port.
+- A library the HLE only has as a placeholder (qrx_mos_stubs.c: no functions) yields to a 68k file
+  of that name: `openurl.library` 7.18 (68k, public domain/LGPL) comes from Aminet via
+  `tools/armithlon/fetch-libs68.sh` into SYS:Libs68k and is opened instead of the stub.
+- `--tracelib dos.library` also logs LockDosList (with the list), NextDosEntry and FindDosEntry.
+

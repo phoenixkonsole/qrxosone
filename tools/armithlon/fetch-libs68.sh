@@ -25,4 +25,7 @@ PY
 get util/libs/codesets-6.22.lha
 cp "$D/.dl/codesets-6.22/codesets/Libs/AmigaOS3/codesets.library" "$D/Libs68k/"
 cp -R "$D/.dl/codesets-6.22/codesets/Charsets/." "$D/Charsets/"
+# openurl.library 7.18 (LGPL): DefBrowser, programs that open links (it replaces the HLE's placeholder)
+get comm/www/OpenURL-7.18.lha
+cp "$D/.dl/OpenURL-7.18/OpenURL/Libs/AmigaOS3/openurl.library" "$D/Libs68k/"
 echo "68k libraries in $D:"; ls "$D/Libs68k"
