@@ -1949,8 +1949,11 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             return -1;                  /* ended meanwhile (QRXOS3's --seconds): no one runs */
         if (m->nest_wait) {             /* the task in qrx_mos_nested_wait got its signal: back to it */
             qrx_mos_task_t *w = &m->tasks[m->nest_wait - 1];
-            if (w->sig_recvd & w->sig_wait)
+            if ((w->sig_recvd & w->sig_wait) || (m->nest_fn && m->nest_fn(m, m->nest_arg)) ||
+                (m->nest_until && now >= m->nest_until))
                 return -2;
+            if (m->nest_until && (!first || m->nest_until < first))
+                first = m->nest_until;
         }
         for (k = 1; k <= QRX_MOS_MAX_TASKS; k++) {
             int i = (int)((m->cur + k) % QRX_MOS_MAX_TASKS);
@@ -1991,6 +1994,8 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             if (m->exited)
                 return -1;
             if (m->gui && qrx_mos_gui_active(m) && qrx_mos_gui_pump(m) > 0)
+                continue;
+            if (qrx_mos_mui_poll(m) > 0)
                 continue;
             if (!first && !windows)
                 return -1;
@@ -2139,7 +2144,7 @@ static int exec_loop(qrx_mos_t *m)
             static int fast_off = -1;
             qrx_mos_fast_t fc;
             if (fast_off < 0)
-                fast_off = getenv("QRX_MOS_NOFAST") != NULL;
+                fast_off = getenv("QRX_MOS_NOFAST") != NULL || getenv("QRX_MOS_SEMDEBUG") != NULL;
             if (!fast_off && !m->trace && !m->tracelib[0] && callstat_on <= 0 && m->sysbase) {
                 uint32_t k;
                 fc.execbase = m->sysbase;
@@ -2274,13 +2279,15 @@ static int exec_loop(qrx_mos_t *m)
         }
         /* time slice over (counted across library calls): round robin at
          * the top level */
-        if (m->slice_used >= TASK_SLICE && m->depth == 0) {
+        /* (the top level: 0, AmigaOS 4 programs run their own code at depth 1) */
+        if (m->slice_used >= TASK_SLICE && (m->depth == 0 || (m->ext_magic && !m->cpu68_run && m->depth == 1))) {
             heartbeat(m);
             qrx_mos_timers(m);
             if (m->gui)
                 qrx_mos_gui_pump(m);
         }
-        if (m->slice_used >= TASK_SLICE && m->ntasks > 1 && m->depth == 0 &&
+        if (m->slice_used >= TASK_SLICE && m->ntasks > 1 &&
+            (m->depth == 0 || (m->ext_magic && !m->cpu68_run && m->depth == 1)) &&
             m->forbid == 0 && st == QRX_PPC_OK) {
             /* the running task stays a candidate (last in the round
              * robin): without it, a slice end with only time-out waiters
@@ -2542,10 +2549,14 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
  * there (the host's stack holds the call), so the other tasks run here, at the top level, until
  * one of the signals arrives (1) or nobody else can run (0). Waits nest: an inner one has to end
  * before an outer task can go on. Odyssey under QRXOS4 waits in a dispatcher for its threads. */
-int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
+static int nested_run(qrx_mos_t *m, uint32_t mask, int (*done)(qrx_mos_t *m, void *arg), void *arg,
+                      uint64_t until)
 {
     uint32_t top = m->ext_magic ? 1u : 0u, depth = m->depth;
     int me = m->cur, outer = m->nest_wait, r = 0;
+    int (*outer_fn)(qrx_mos_t *, void *) = m->nest_fn;
+    void *outer_arg = m->nest_arg;
+    uint64_t outer_until = m->nest_until;
     uint32_t used = m->slice_used;
     uint64_t ms = m->slice_ms;
     qrx_mos_task_t *t = &m->tasks[me];
@@ -2553,11 +2564,15 @@ int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
     if (m->cpu68_run || m->ntasks < 2 || depth <= top || m->exited || qrx_mos_env_on("QRX_MOS_NONESTWAIT"))
         return 0;
     if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
-        qrx_mos_log(m, "Wait(%08x) of task %d at depth %u: the other tasks run meanwhile", mask, me, depth);
+        qrx_mos_log(m, "Wait(%08x%s) of task %d at depth %u: the other tasks run meanwhile", mask,
+                    done ? ", a condition" : "", me, depth);
     save_task(m);
     t->state = QRX_MOS_TASK_NESTED;
     t->sig_wait = mask;
     m->nest_wait = me + 1;
+    m->nest_fn = done;
+    m->nest_arg = arg;
+    m->nest_until = until;
     m->depth = top;
     while (!m->exited) {
         int next = pick_next(m, 0), rc;
@@ -2579,7 +2594,12 @@ int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
     }
     if (!r)
         r = (t->sig_recvd & mask) != 0;
+    if (done)
+        r = done(m, arg);              /* (a time-out or nobody left to run: 0) */
     m->nest_wait = outer;
+    m->nest_fn = outer_fn;
+    m->nest_arg = outer_arg;
+    m->nest_until = outer_until;
     m->depth = depth;
     t->state = QRX_MOS_TASK_READY;
     load_task(m, me);
@@ -2589,6 +2609,20 @@ int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
         qrx_mos_log(m, "Wait(%08x) of task %d at depth %u: %s (signals %08x)", mask, me, depth,
                     r ? "signalled" : "nobody else can run", m->sig_recvd);
     return r;
+}
+
+int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
+{
+    return nested_run(m, mask, NULL, NULL, 0);
+}
+
+/* the same for a condition (a semaphore that comes free, a task that ends): 1 when done() holds,
+ * 0 at until_ms (0: no limit), when nobody else can run, or when this cannot wait here */
+int qrx_mos_nested_until(qrx_mos_t *m, int (*done)(qrx_mos_t *m, void *arg), void *arg, uint64_t until_ms)
+{
+    if (done(m, arg))
+        return 1;
+    return nested_run(m, 0, done, arg, until_ms);
 }
 
 /* the messages of the hook and dispatcher calls into an AmigaOS 4 program now running, innermost
@@ -2611,6 +2645,28 @@ static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
         return 0;
     }
     qrx_mos_copy(ehs, m->mem + m->emul, sizeof(ehs));
+    if (code >= QRX_MOS_MAGIC_BASE && code < QRX_MOS_MAGIC_SVC) {
+        /* the code is a vector of the magic window itself (a system class' h_Entry, which a hook
+         * call reaches directly, no JSR having put a return address on the stack): answered here,
+         * with the registers in the EmulHandle as the handlers read them */
+        uint32_t li = (code >> 16) & 0x0FFFu;
+        for (i = 0; i < 15; i++)
+            qrx_mos_setreg(m, i * 4u, regs[i]);
+        m->depth++;
+        if (li == QRX_MOS_BOOPSI_LIB)
+            r = qrx_mos_boopsi_dispatch(m, regs[8], regs[10], regs[9]);
+        else if (li >= QRX_MOS_EXT_LIB_FIRST && m->ext68)
+            r = m->ext68(m, code);
+        else if (li < m->nlibs)
+            r = lib_call(m, li, -(int32_t)(code & 0xFFFFu));
+        else
+            r = 0;
+        m->depth--;
+        if (!m->exited)
+            qrx_mos_copy(m->mem + m->emul, ehs, sizeof(ehs));
+        m->ppc.cpu = saved;
+        return m->exited ? 0 : r;
+    }
     for (i = 0; i < 15; i++)
         m->ppc.cpu.gpr[QRX_M68_D(0) + i] = regs[i];
     sp = (saved.gpr[QRX_M68_A(7)] - 64u) & ~3u;

@@ -81,7 +81,7 @@ fail=$((fail + pfail))
 if [ $lt -eq 1 ]; then
     lfail=0
     for p in "PASS node: tn_Name, tn_Flags, tn_User" "PASS GetEntry: a list's head" "PASS MUIA_Listtree_Active: set and got back" \
-             "PASS Remove" "PASS ... the methods went through its dispatcher" "lt: 0 failure(s)"; do
+             "PASS Remove" "PASS ... the methods went through its dispatcher" "PASS construct hook: tn_User is the hook's data" "PASS destruct hook set with SetAttrs, on DisposeObject" "lt: 0 failure(s)"; do
         grep -qF -- "$p" "$W/mui.log" || { echo "FAIL no '$p' (see $W/mui.log)" >&2; lfail=$((lfail + 1)); }
     done
     [ $lfail -eq 0 ] && echo "ok   Listtree.mcc: tree nodes mirrored for the program (methods, Active, a sub class)"

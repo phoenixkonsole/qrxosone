@@ -146,6 +146,7 @@ uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t m
 uint32_t qrx_os4_boopsi_rclass(qrx_mos_t *m, const char *id, int super, int rkind);
 int qrx_os4_boopsi_rkind(uint32_t cl);
 int qrx_os4_boopsi_known_class(uint32_t cl);   /* a class of qrx_os4_boopsi.c (QRXOS3's bridge) */
+int qrx_os4_boopsi_public(qrx_mos_t *m, uint32_t id);   /* a public class of that name */
 uint32_t qrx_os4_boopsi_super(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
 uint32_t qrx_os4_boopsi_do(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj, uint32_t msg);
 int qrx_os4_boopsi_is_obj(uint32_t obj);

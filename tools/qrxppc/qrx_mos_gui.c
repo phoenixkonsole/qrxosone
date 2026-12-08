@@ -758,6 +758,40 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
     return (int)n;
 }
 
+/* debugging (QRX_MOS_MUISIGLOG): the messages waiting at the ports of windows the program did
+ * not open itself (Zune's), without taking them */
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m)
+{
+    gui_t *g = (gui_t *)m->gui;
+    uint32_t i;
+    {
+        struct IntuitionBase *ib = (struct IntuitionBase *)IntuitionBase;
+        static int last_x = -1, last_y = -1;
+        if (ib && (ib->MouseX != last_x || ib->MouseY != last_y)) {
+            last_x = ib->MouseX;
+            last_y = ib->MouseY;
+            qrx_mos_log(m, "gui: pointer %d,%d, active window \"%s\"", last_x, last_y,
+                        ib->ActiveWindow && ib->ActiveWindow->Title ? (const char *)ib->ActiveWindow->Title : "");
+        }
+    }
+    for (i = 0; g && i < g->top; i++) {
+        gobj_t *o = &g->obj[i];
+        struct Window *w = (struct Window *)o->host;
+        struct Node *n;
+        if (o->kind != K_WIN || !(o->flags & OF_FOREIGN) || !w || !w->UserPort)
+            continue;
+        Forbid();
+        for (n = w->UserPort->mp_MsgList.lh_Head; n && n->ln_Succ; n = n->ln_Succ) {
+            struct IntuiMessage *im = (struct IntuiMessage *)n;
+            if (im->Class != IDCMP_INTUITICKS)
+                qrx_mos_log(m, "gui: Zune's port: IDCMP 0x%08lx code %u at %d,%d window \"%s\"",
+                            (unsigned long)im->Class, (unsigned)im->Code, im->MouseX, im->MouseY,
+                            im->IDCMPWindow && im->IDCMPWindow->Title ? (const char *)im->IDCMPWindow->Title : "");
+        }
+        Permit();
+    }
+}
+
 int qrx_mos_gui_wait(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
@@ -1350,7 +1384,9 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     if (!s || !(d = GetScreenDrawInfo(s)))
         return 0;
     n = d->dri_NumPens;
-    g = qrx_mos_alloc(m, 64 + (n + 1) * 2, MEMF_CLEAR);
+    /* AmigaOS 3.2 and MorphOS have a 13th pen, BARCONTOURPEN (12), and programs check
+     * dri_NumPens > 12 (TinyDev): AROS' 12 pens get it, as BARTRIMPEN's */
+    g = qrx_mos_alloc(m, 64 + ((n < 13 ? 13 : n) + 1) * 2, MEMF_CLEAR);
     if (!g) {
         FreeScreenDrawInfo(s, d);
         return 0;
@@ -1358,6 +1394,8 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     pens = g + 64;
     for (i = 0; i < n; i++)
         WR16(pens + i * 2, d->dri_Pens[i]);
+    for (; n < 13; n++)
+        WR16(pens + n * 2, n > 11 ? d->dri_Pens[11] : d->dri_Pens[1]);
     WR16(pens + n * 2, 0xFFFF);
     WR16(g + 0, d->dri_Version);
     WR16(g + 2, n);
@@ -4671,6 +4709,7 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m) { (void)m; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     free(m->gui);

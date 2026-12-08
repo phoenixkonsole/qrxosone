@@ -263,11 +263,15 @@ typedef struct qrx_mos {
     /* Run state. */
     int trace;           /* log every library call to stderr */
     int trace_task, trace_left;   /* QRX_AHI_DEBUG: the calls of one task after it opened ahi.device */
+    int cx_popup;        /* QRXOS3 --cx-popup: a commodity broker gets CXCMD_APPEAR when it is activated */
     int wb_start;        /* start as from the Workbench: pr_CLI 0, a WBStartup message on pr_MsgPort */
     int exited;
     uint32_t exit_code;
     uint32_t depth;      /* nested host-to-guest calls */
     int nest_wait;       /* 1 + the task in qrx_mos_nested_wait (the innermost), 0 for none */
+    int (*nest_fn)(struct qrx_mos *m, void *arg);   /* ... or what it waits for (qrx_mos_nested_until) */
+    void *nest_arg;
+    uint64_t nest_until; /* ... and until when (host ms, 0: no time limit) */
     uint64_t insns;
     uint32_t lib_calls;
     char error[256];
@@ -434,6 +438,7 @@ void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs);
 /* Can the current call block (top level and another task exists)? */
 int qrx_mos_can_block(qrx_mos_t *m);
 int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask);
+int qrx_mos_nested_until(qrx_mos_t *m, int (*done)(qrx_mos_t *m, void *arg), void *arg, uint64_t until_ms);
 /* End the current task (not the main one) once the HLE call returns. */
 void qrx_mos_end_task(qrx_mos_t *m, int index);
 uint64_t qrx_mos_now_ms(void);
@@ -511,7 +516,8 @@ void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modul
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);   /* QRXOS3: the copper display */
 int qrx_os3_ocs_frame(qrx_mos_t *m, const uint8_t **buf, uint32_t *w, uint32_t *h);
 void qrx_mos_gui_planar(qrx_mos_t *m);   /* QRXOS3: planar screens the program writes itself */   /* QRXOS3: SAGA's chunky display */
-int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
+int qrx_mos_gui_wait(qrx_mos_t *m);
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m);   /* (debugging) messages at Zune's window ports */        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);
 /* guest mirrors of host objects the MUI layer hands to custom classes
@@ -547,6 +553,7 @@ uint32_t qrx_mos_mui_sigmask(qrx_mos_t *m);  /* host signals the MUI programs wa
 int64_t qrx_mos_mui_timer_ms(qrx_mos_t *m);   /* next MUI timer input handler: ms, -1 none */
 void qrx_mos_mui_timer_wake(qrx_mos_t *m);
 void qrx_mos_mui_got(qrx_mos_t *m, uint32_t got);
+int qrx_mos_mui_poll(qrx_mos_t *m);         /* Zune's signals without blocking: >0 when some came */
 int qrx_mos_mui_active(qrx_mos_t *m);
 void qrx_mos_mui_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t *const qrx_mos_libraries[];

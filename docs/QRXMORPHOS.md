@@ -183,9 +183,9 @@ startet einen emulierten Task, der direkt in den Gast-Dispatcher des Quellobjekt
 `MUIM_Process_Signal` signalisiert ihn, `MUIM_Process_Kill` setzt kill, schickt CTRL-C und wartet
 (der Aufruf läuft alle 20 ms erneut), `MUIA_Process_Task` liefert ihn, DisposeObject wartet auf sein
 Ende. Unterklassen von Process.mui (`MUI_CreateCustomClass(…, "Process.mui", …)`) bekommen
-Semaphore.mui als Zune-Oberklasse; ihre Process-Methoden laufen über `super_dispatch` hier. Grenze:
-in einem verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallHookPkt) kann Kill
-nicht warten; der Task endet, sobald der Aufrufer weiterläuft. `mos-tests/proc.c` prüft beides in
+Semaphore.mui als Zune-Oberklasse; ihre Process-Methoden laufen über `super_dispatch` hier. In einem
+verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallHookPkt) wartet Kill über
+`qrx_mos_nested_until` (siehe unten). `mos-tests/proc.c` prüft beides in
 `test_mos_mui.sh` (Zune in QRX OS One 64). Anlass: Odyssey unter QRXOS4.
 
 #### Warten in einem verschachtelten Aufruf
@@ -194,8 +194,10 @@ Ein Task kann sonst nur auf oberster Ebene blockieren: Ruft das System das Progr
 MUI-Dispatcher, ein Hook), liegt der Aufruf auf dem Host-Stack. Wait und WaitPort lassen dort
 jetzt die anderen Tasks laufen (`qrx_mos_nested_wait` in qrx_mos.c, ein Scheduler-Durchlauf auf
 oberster Ebene), bis eines der Signale eintrifft. Vorher kam sofort CTRL-C zurück („would block
-forever“). Verschachtelte Wartende enden in umgekehrter Reihenfolge: Ein äußerer Task geht erst
-weiter, wenn der innere fertig ist. `QRX_MOS_NONESTWAIT` schaltet das ab (zum Vergleich),
+forever“). Ebenso warten ObtainSemaphore auf ein Semaphor eines anderen Tasks sowie Kill und
+DisposeObject von Process.mui (bis der Prozess endet); dafür gibt es `qrx_mos_nested_until` mit
+einer Bedingung und optionaler Frist. Verschachtelte Wartende enden in umgekehrter Reihenfolge:
+Ein äußerer Task geht erst weiter, wenn der innere fertig ist. `QRX_MOS_NONESTWAIT` schaltet das ab (zum Vergleich),
 `QRX_MOS_SCHEDDEBUG` protokolliert es. Test: `mos-tests/threads` (ein Hook wartet auf das Signal
 und die Nachricht eines Prozesses). Anlass: Odyssey unter QRXOS4, das in einem Dispatcher auf
 seine Threads wartet.
@@ -210,7 +212,11 @@ Richtungen: aus DoMethod, aus DoSuperMethod einer Unterklasse (RapaGUI) und wenn
 Unterklasse des Programms aufruft. `MUIA_Listtree_Active` und die Display-, Sort-, Construct-
 und Destruct-Hooks sind ebenfalls abgedeckt. AROS' Listtree liefert bei OM_GET von
 `MUIA_Listtree_Active` den Knoten von NListtree statt des eigenen; die Brücke bildet ihn
-zurück ab. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
+zurück ab. AROS' Listtree nimmt die Hooks nur in OM_NEW an; laut Autodoc sind sie [IS.], und
+RapaGUI setzt sie per SetAttrs. Deshalb bekommt das Programm für „Listtree.mcc“ eine
+Unterklasse der Brücke (`lt_class`). Diese gibt Zune immer eigene Construct-, Destruct- und
+Display-Hooks, die zu den Hooks des Programms weiterleiten, auch zu später gesetzten. Ohne Hook
+des Programms verhalten sie sich wie Zune ohne Hook. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
 (`classes-zune-nlist-class-quick classes-zune-nlisttree-class-quick
 workbench-classes-zune-listtree`).
 
