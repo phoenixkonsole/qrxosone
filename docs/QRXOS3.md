@@ -459,8 +459,13 @@ guest without a battery clock starts at 01.01.). What it needed:
   overlaying both in a union. On a big-endian 64-bit CPU a LONG in that union was the IPTR's
   upper half (0): Balance always thought its group was vertical (so a horizontal group with a
   Balance had a fixed height), Scrollgroup lost its virtual size.
-- 68k libraries of the distribution: `tools/armithlon/fetch-libs68.sh` fetches codesets.library
-  (and its Charsets) from Aminet into `Libs68k/`; `build-qrxos64.sh` copies them (QRX_LIBS68).
+- 68k libraries of the distribution: `tools/armithlon/fetch-libs68.sh` fetches from Aminet into
+  `Libs68k/` what Aminet programs commonly expect and users would otherwise have to hunt for:
+  codesets.library (+ Charsets), AmiSSL 5 and 6 (68020-40 builds, amisslmaster, CA certs),
+  regex.library, controlpad.library, utf8rastport.library, xpkmaster + compressors,
+  freetype2/harfbuzz. Each archive's licence/readme goes to `Libs68k/Licenses/<name>`.
+  `build-qrxos64.sh` copies them (QRX_LIBS68): Libs68k → SYS:Libs68k, Charsets →
+  LIBS:Charsets, Certs → AmiSSL:Certs.
 - Debugging: `QRX_MOS_MUILOG=1` also logs MUIM_Notify targets, CallHook hooks and the MinMax of
   the program's own classes; `QRX_MOS_MUITREE=n` prints every window's object tree (class, box,
   MinMax) n seconds after the first NewInput, `QRX_MOS_MUITREE=exit` the group after each

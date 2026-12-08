@@ -83,9 +83,23 @@ static void test_list_hooks(void)
     MUI_DisposeObject(list);
 }
 
+/* a list with MUI 4's format keywords: "H,BAR," hides column 0 (the display hook's "uuid-hidden"),
+ * so the window shows "Nm" and "Ds" only (the screenshot; with the column shown the window would
+ * grow and the clicks at fixed places would miss) */
+static ULONG fmt_func(void)
+{
+    STRPTR *array = (STRPTR *)REG_A2;
+    array[0] = (STRPTR)"uuid-hidden";
+    array[1] = (STRPTR)"Nm";
+    array[2] = (STRPTR)"Ds";
+    return 0;
+}
+static const struct EmulLibEntry fmt_gate = { TRAP_LIB, 0, (void (*)(void))fmt_func };
+static struct Hook fmt_hook = { { 0, 0 }, (APTR)&fmt_gate, 0, 0 };
+
 int main(char *args, ULONG len)
 {
-    APTR app, win, group, text, button, string;
+    APTR app, win, group, text, button, string, flist;
     ULONG sigs = 0, id, open = 0, presses = 0, got = 0;
     char *contents;
     int stage = (len > 1 && args[0] >= '1' && args[0] <= '9') ? args[0] - '0' : 9;
@@ -110,8 +124,22 @@ int main(char *args, ULONG len)
         string = MUI_NewObjectA("String.mui", t);
     }
     {
+        struct TagItem t[] = { { 0x8042B4D5UL, (ULONG)&fmt_hook },   /* MUIA_List_DisplayHook */
+                               { 0x80423C0AUL, (ULONG)"H,BAR," },     /* MUIA_List_Format */
+                               { 0x8042CAFBUL, 2 },                   /* MUIA_List_SortColumn (V21) */
+                               { TAG_DONE, 0 } };
+        ULONG sc = 0;
+        flist = MUI_NewObjectA("List.mui", t);
+        if (flist) {
+            DoMethod(flist, 0x804254D5UL, (ULONG)"x", (ULONG)-3);      /* MUIM_List_InsertSingle */
+            GetAttr(0x8042CAFBUL, flist, &sc);
+        }
+        check("List with MUI 4 format keywords, MUIA_List_SortColumn", flist && sc == 2);
+    }
+    {
         struct TagItem t[] = { { MUIA_Group_Child, (ULONG)text }, { MUIA_Group_Child, (ULONG)button },
-                               { MUIA_Group_Child, (ULONG)string }, { TAG_DONE, 0 } };
+                               { MUIA_Group_Child, (ULONG)string }, { flist ? MUIA_Group_Child : 1UL /* TAG_IGNORE */, (ULONG)flist },
+                               { TAG_DONE, 0 } };
         group = MUI_NewObjectA("Group.mui", t);
     }
     {
@@ -168,7 +196,7 @@ int main(char *args, ULONG len)
                 n++;
             }
         }
-        check("Group_ChildList walked with NextObject", l && n == 3 && order);
+        check("Group_ChildList walked with NextObject", l && n == (flist ? 4 : 3) && order);
     }
     {
         struct TagItem t[] = { { MUIA_Window_Open, 1 }, { TAG_DONE, 0 } };
