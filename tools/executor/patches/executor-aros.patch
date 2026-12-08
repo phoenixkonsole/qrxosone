@@ -21,7 +21,7 @@ index 3f8aac3..ef4f03e 100644
  if( NOT EXISTS "${CMAKE_SOURCE_DIR}/syn68k/CMakeLists.txt" )
      message( FATAL_ERROR
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 490d7a6..42b3c97 100644
+index 490d7a6..139ae51 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -141,6 +141,7 @@ add_subdirectory(config/front-ends/sdl2)
@@ -79,7 +79,7 @@ index 490d7a6..42b3c97 100644
          control/controlserver.h
          control/controlserver.cpp
          control/controlops.h
-@@ -471,7 +477,12 @@ set(control_sources
+@@ -471,7 +477,14 @@ set(control_sources
          control/jobqueue.cpp
          control/keymap.h
          control/keymap.cpp
@@ -90,11 +90,42 @@ index 490d7a6..42b3c97 100644
 +set(control_sources
 +        ${EXECUTOR_CONTROL_SOURCES}
 +        qrx_ppclibs.cpp
++        qrx_quicktime.cpp
++        qrx_sprockets.cpp
      )
  source_group(Control FILES ${control_sources})
  
+@@ -685,6 +698,28 @@ endif()
+ target_link_libraries(romlib resources)
+ target_link_libraries(romlib ${host_os_libs})
+ 
++# QRX: QuickDraw 3D for PowerPC programs (tools/executor/qd3d, symlinked to qrx_qd3d/ by build.sh).
++# On AROS (QRX OS One 64) it goes through board service 20 to Quesa on the host; elsewhere Quesa runs
++# in this process when QRX_QUESA_LIB (libquesa.a) and QRX_QUESA_DIR (its patched tree) are given.
++if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/qrx_qd3d/qrx_qd3d_executor.cpp")
++    set(QRX_QUESA_LIB "" CACHE FILEPATH "libquesa.a (tools/qd3d) for QuickDraw 3D in process")
++    set(QRX_QUESA_DIR "" CACHE PATH "the patched Quesa tree of QRX_QUESA_LIB")
++    if(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        target_sources(romlib PRIVATE qrx_qd3d/qrx_qd3d_executor.cpp)
++        target_compile_definitions(romlib PRIVATE QRX_QD3D_DOOR=1 QRX_HAVE_QD3D=1)
++    elseif(QRX_QUESA_LIB AND QRX_QUESA_DIR)
++        target_sources(romlib PRIVATE qrx_qd3d/qrx_qd3d_executor.cpp qrx_qd3d/qrx_qd3d_generated.cpp
++            qrx_qd3d/qrx_qd3d_quesa.cpp)
++        target_compile_definitions(romlib PRIVATE QRX_QD3D_INPROCESS=1 QRX_HAVE_QD3D=1)
++        target_include_directories(romlib PRIVATE "${QRX_QUESA_DIR}/SDK/Includes/Quesa" "${QRX_QUESA_DIR}/SDK/Includes")
++        set_source_files_properties(qrx_qd3d/qrx_qd3d_executor.cpp qrx_qd3d/qrx_qd3d_generated.cpp
++            qrx_qd3d/qrx_qd3d_quesa.cpp PROPERTIES COMPILE_DEFINITIONS "QUESA_OS_UNIX=1;QUESA_OS_QRX=1")
++        find_library(QRX_EGL EGL)
++        find_library(QRX_OPENGL NAMES OpenGL GL)
++        target_link_libraries(romlib "${QRX_QUESA_LIB}" ${QRX_EGL} ${QRX_OPENGL})
++    endif()
++endif()
++
+ if(APPLE)
+     set(platform_resource_files ../icon/executor.icns)
+     set_source_files_properties(../icon/executor.icns PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 diff --git a/src/alias.cpp b/src/alias.cpp
-index 32053d8..2506af5 100644
+index 32053d8..09bfa5d 100644
 --- a/src/alias.cpp
 +++ b/src/alias.cpp
 @@ -116,6 +116,8 @@ get_tmp_vref_and_dirid(INTEGER vref, INTEGER *tmp_vrefp, LONGINT *tmp_diridp)
@@ -106,19 +137,71 @@ index 32053d8..2506af5 100644
  #else
      auto spec = nativePathToFSSpec("/tmp");
  #endif
+@@ -280,6 +282,39 @@ OSErr Executor::C_ResolveAlias(FSSpecPtr fromFile, AliasHandle alias,
+         *target = fs;
+     }
+ 
++    /* QRX: an alias made on another machine (a game's data files refer to each other by aliases)
++       names a volume and a directory ID that do not exist here.  The Alias Manager then searches
++       relative to fromFile; the usual case is a target in fromFile's own folder. */
++    if(fromFile)
++    {
++        bool found = false;
++        if(retval == noErr)
++        {
++            HParamBlockRec fpb;
++            memset(&fpb, 0, sizeof fpb);
++            fpb.fileParam.ioNamePtr = (StringPtr)fs.name;
++            fpb.fileParam.ioVRefNum = fs.vRefNum;
++            fpb.fileParam.ioDirID = fs.parID;
++            found = PBHGetFInfo(&fpb, false) == noErr;
++        }
++        if(!found)
++        {
++            HParamBlockRec fpb;
++            memset(&fpb, 0, sizeof fpb);
++            fpb.fileParam.ioNamePtr = (StringPtr)fs.name;
++            fpb.fileParam.ioVRefNum = fromFile->vRefNum;
++            fpb.fileParam.ioDirID = fromFile->parID;
++            if(PBHGetFInfo(&fpb, false) == noErr)
++            {
++                fs.vRefNum = fromFile->vRefNum;
++                fs.parID = fromFile->parID;
++                *wasAliased = false;
++                *target = fs;
++                retval = noErr;
++            }
++        }
++    }
++
+     return retval;
+ }
+ 
 diff --git a/src/base/builtinlibs.cpp b/src/base/builtinlibs.cpp
-index aaf7193..f4a4d5a 100644
+index aaf7193..74a6dea 100644
 --- a/src/base/builtinlibs.cpp
 +++ b/src/base/builtinlibs.cpp
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,9 @@
  #include <iostream>
  #include <cassert>
  #include <functional>
 +#include <cstring>
++#include <cstdio>
++#include <cstdlib>
  
  #include <PowerCore.h>
  
-@@ -54,6 +55,15 @@ uint32_t builtinlibs::handleSC(PowerCore& cpu)
+@@ -37,6 +40,9 @@ uint32_t builtinlibs::handleSC(PowerCore& cpu)
+     int index = cb - callbacks;
+     if(index >= 0 && index < nCallbacks)
+     {
++        static const bool trace = getenv("EXECUTOR_PPC_TRACE") != nullptr;
++        if(trace)
++            fprintf(stderr, "ppc: %s(%08x, %08x, %08x)\n", cb->name, cpu.r[3], cpu.r[4], cpu.r[5]);
+         if(cb->implementation)
+             return cb->implementation(cpu);
+         else
+@@ -54,6 +60,15 @@ uint32_t builtinlibs::handleSC(PowerCore& cpu)
  
  void builtinlibs::addPPCEntrypoint(const char *library, const char *function, std::function<uint32_t (PowerCore&)> code)
  {
@@ -134,6 +217,32 @@ index aaf7193..f4a4d5a 100644
      assert(nCallbacks < std::size(callbacks));
      PPCCallback& callback = callbacks[nCallbacks++];
      callback.sc = 0x44000002;
+@@ -75,6 +90,13 @@ Ptr builtinlibs::makeUndefinedSymbolStub(const char *name)
+     return (Ptr) &callback;
+ }
+ 
++Ptr builtinlibs::makeStub(const char *name, std::function<uint32_t (PowerCore&)> code)
++{
++    Ptr p = makeUndefinedSymbolStub(name);
++    reinterpret_cast<PPCCallback *>(p)->implementation = code;
++    return p;
++}
++
+ ConnectionID builtinlibs::getBuiltinLib(ConstStr255Param libname)
+ {
+     std::string name(libname + 1, libname + 1 + libname[0]);
+diff --git a/src/base/builtinlibs.h b/src/base/builtinlibs.h
+index 5e2e05b..ce6ace2 100644
+--- a/src/base/builtinlibs.h
++++ b/src/base/builtinlibs.h
+@@ -16,5 +16,7 @@ namespace Executor
+         ConnectionID getBuiltinLib(ConstStr255Param libname);
+ 
+         Ptr makeUndefinedSymbolStub(const char *name);
++        /* QRX: a transition vector whose code is `sc` into code (thread exit and the like) */
++        Ptr makeStub(const char *name, std::function<uint32_t (PowerCore&)> code);
+     }
+ }
 diff --git a/src/base/byteswap.h b/src/base/byteswap.h
 index a6b93c9..29f24ca 100644
 --- a/src/base/byteswap.h
@@ -171,25 +280,74 @@ index d45e748..3bb797f 100644
  
  Debugger::~Debugger()
 diff --git a/src/base/traps.cpp b/src/base/traps.cpp
-index 2c89281..d4319e6 100644
+index 2c89281..2cc2f51 100644
 --- a/src/base/traps.cpp
 +++ b/src/base/traps.cpp
-@@ -19,6 +19,7 @@ syn68k_addr_t Executor::ostraptable[NOSENTRIES]; /* Gets filled in at run time *
+@@ -19,6 +19,8 @@ syn68k_addr_t Executor::ostraptable[NOSENTRIES]; /* Gets filled in at run time *
  namespace Executor
  {
  namespace trapentries { void ReferenceAllEntries(); }
 +void qrx_register_ppc_libs();
++void qrx_register_qd3d();
  }
  
  Executor::traps::internal::DeferredInit *Executor::traps::internal::DeferredInit::first = nullptr;
-@@ -72,6 +73,7 @@ void traps::init(bool log, const std::string& trapFilter)
+@@ -72,6 +74,10 @@ void traps::init(bool log, const std::string& trapFilter)
      logging::setTrapFilter(trapFilter);
      trapentries::ReferenceAllEntries();
      internal::DeferredInit::initAll();
 +    qrx_register_ppc_libs();     /* MathLib, StdCLib, InterfaceLib gaps (qrx_ppclibs.cpp) */
++#if QRX_HAVE_QD3D
++    qrx_register_qd3d();         /* QuickDraw 3D on Quesa (qrx_qd3d/) */
++#endif
      for(int i = 0; i < NTOOLENTRIES; i++)
      {
          if(tooltraptable[i] == 0)
+diff --git a/src/cfm.cpp b/src/cfm.cpp
+index dbec41e..7604d34 100644
+--- a/src/cfm.cpp
++++ b/src/cfm.cpp
+@@ -566,6 +566,8 @@ symbol_lookup(uint32_t *indexp, GUEST<Ptr> *valp, uint8_t imports[][4],
+                     err = -1;//###
+                 if(err != noErr)
+                 {
++                    if(getenv("EXECUTOR_CFM_DEBUG"))
++                        fprintf(stderr, "cfm: unresolved %s%s\n", symbol_name, (flags & 8) ? " (weak)" : "");
+                     if(flags & 8)   // weak symbol
+                         *valp = kUnresolvedCFragSymbolAddress;
+                     else
+@@ -843,6 +845,8 @@ begin_closure(uint32_t n_libs, PEFImportedLibrary *libs,
+         err = GetSharedLibrary(libName, arch, kReferenceCFrag,
+                                &LIB_CID(&retval->libs[i]),
+                                &mainAddr, errName);
++        if(getenv("EXECUTOR_CFM_DEBUG"))
++            fprintf(stderr, "cfm: library \"%.*s\" -> %d\n", libName[0], libName + 1, err);
+         if(err != noErr)
+         {
+             warning_unexpected("%.*s", libName[0], libName + 1);
+diff --git a/src/control/controlstub.cpp b/src/control/controlstub.cpp
+new file mode 100644
+index 0000000..40c9d9e
+--- /dev/null
++++ b/src/control/controlstub.cpp
+@@ -0,0 +1,17 @@
++/* QRX OS One 64 (AROS): no agent control socket.  Boost.Asio's POSIX back end
++ * needs serial ports, ifaddrs and pthread clocks AROS does not have; the
++ * guest is driven and captured through the board instead.  --control is
++ * accepted and reported as unavailable. */
++#include <control/controlserver.h>
++#include <cstdio>
++
++namespace Executor::control
++{
++void startServer(const std::string &endpoint)
++{
++    if(!endpoint.empty() && endpoint != "off")
++        std::fprintf(stderr, "control endpoint %s: not available on this system\n", endpoint.c_str());
++}
++void requestStop() {}
++void join() {}
++}
 diff --git a/src/file/fileMisc.cpp b/src/file/fileMisc.cpp
 index b22e1c7..5d46fdb 100644
 --- a/src/file/fileMisc.cpp
@@ -333,6 +491,65 @@ index df27b80..06af21c 100644
  #if 0
          // copied from ufs - system folder?
      if(ISWDNUM(LM(BootDrive)))
+diff --git a/src/gestalt.cpp b/src/gestalt.cpp
+index 1f2afad..6de03db 100644
+--- a/src/gestalt.cpp
++++ b/src/gestalt.cpp
+@@ -4,6 +4,7 @@
+ 
+ /* Forward declarations in Gestalt.h (DO NOT DELETE THIS LINE) */
+ 
++#include <vector>
+ #include <base/common.h>
+ #include <MemoryMgr.h>
+ #include <Gestalt.h>
+@@ -269,6 +270,27 @@ find_selector_on_list(OSType selector)
+     return gp;
+ }
+ 
++namespace Executor { void qrx_gestalt_set(OSType selector, intptr_t value); }
++/* QRX: change a built-in selector's answer at start-up (qrx_ppclibs.cpp: the Thread Manager) */
++/* selectors that are not in the table (QuickDraw 3D: 'qd3d', 'q3v ') */
++static std::vector<std::pair<OSType, LONGINT>> qrx_added_selectors;
++void Executor::qrx_gestalt_set(OSType selector, intptr_t value)
++{
++    for(auto &e : gtable)
++        if(e.selector == selector)
++        {
++            e.value = value;
++            return;
++        }
++    for(auto &e : qrx_added_selectors)
++        if(e.first == selector)
++        {
++            e.second = (LONGINT)value;
++            return;
++        }
++    qrx_added_selectors.emplace_back(selector, (LONGINT)value);
++}
++
+ static gestaltentry_t *
+ find_selector_in_table(OSType selector, gestaltentry_t table[],
+                        int table_length)
+@@ -372,8 +394,18 @@ gestalt_helper(OSType selector, GUEST<LONGINT> *responsep, Boolean searchlist,
+                 *responsep = gep->value;
+             }
+         }
++        else
++            for(auto &e : qrx_added_selectors)
++                if(e.first == selector)
++                {
++                    retval = noErr;
++                    *responsep = e.second;
++                }
+     }
+ 
++    if(getenv("EXECUTOR_GESTALT_DEBUG"))
++        fprintf(stderr, "gestalt: '%c%c%c%c' -> %d, 0x%08x\n", (selector >> 24) & 0xFF, (selector >> 16) & 0xFF,
++                (selector >> 8) & 0xFF, selector & 0xFF, retval, (unsigned)toHost(*responsep));
+     /* Log the gestalt call if appropriate. */
+     warning_trace_info("sel `%c%c%c%c'; rsp `%d'; retval `%d'",
+                        (selector >> 24) & 0xFF,
 diff --git a/src/hfs/hfsHelper.cpp b/src/hfs/hfsHelper.cpp
 index 3e3d8af..164e616 100644
 --- a/src/hfs/hfsHelper.cpp
@@ -378,6 +595,35 @@ index 5780385..fd6bbbd 100644
          return (clkWrErr);
      else
          return (noErr);
+diff --git a/src/quickdraw/qPict2.cpp b/src/quickdraw/qPict2.cpp
+index d775da4..637e093 100644
+--- a/src/quickdraw/qPict2.cpp
++++ b/src/quickdraw/qPict2.cpp
+@@ -46,14 +46,20 @@ OSErr Executor::C_NewPictInfo(GUEST<PictInfoID> *pict_info_id, int16_t verb,
+ #endif
+ }
+ 
++/* QRX: the frame, 72 dpi and 32-bit depth; no colour or opcode statistics (games use it to size
++   the GWorld they draw the picture into) */
+ OSErr Executor::C_GetPictInfo(PicHandle pic_h, PictInfo *pict_info,
+                               int16_t verb, int16_t color_version,
+                               int16_t color_pick_method, int16_t version)
+ {
+-    gui_fatal("unimplemented");
+-#if !defined(LETGCCWAIL)
+-    return paramErr;
+-#endif
++    if(!pic_h || !*pic_h || !pict_info)
++        return paramErr;
++    memset(pict_info, 0, sizeof *pict_info);
++    pict_info->hRes = 72 << 16;
++    pict_info->vRes = 72 << 16;
++    pict_info->depth = 32;
++    pict_info->sourceRect = (*pic_h)->picFrame;
++    return noErr;
+ }
+ 
+ inline void INDIRECT_PIXEL_TO_RGB(
 diff --git a/src/serial.cpp b/src/serial.cpp
 index 7af1ac5..15f0344 100644
 --- a/src/serial.cpp
@@ -539,26 +785,18 @@ index 9976701..ebce466 100644
  #define USE_TIMER_THREAD 1
  #define USE_SIGNALS 0
  #else
-diff --git a/src/control/controlstub.cpp b/src/control/controlstub.cpp
-new file mode 100644
-index 0000000..40c9d9e
---- /dev/null
-+++ b/src/control/controlstub.cpp
-@@ -0,0 +1,17 @@
-+/* QRX OS One 64 (AROS): no agent control socket.  Boost.Asio's POSIX back end
-+ * needs serial ports, ifaddrs and pthread clocks AROS does not have; the
-+ * guest is driven and captured through the board instead.  --control is
-+ * accepted and reported as unavailable. */
-+#include <control/controlserver.h>
-+#include <cstdio>
-+
-+namespace Executor::control
-+{
-+void startServer(const std::string &endpoint)
-+{
-+    if(!endpoint.empty() && endpoint != "off")
-+        std::fprintf(stderr, "control endpoint %s: not available on this system\n", endpoint.c_str());
-+}
-+void requestStop() {}
-+void join() {}
-+}
+diff --git a/src/toolevent.cpp b/src/toolevent.cpp
+index 67fe0a6..5867860 100644
+--- a/src/toolevent.cpp
++++ b/src/toolevent.cpp
+@@ -566,6 +566,10 @@ Boolean Executor::C_WaitMouseUp()
+ 
+ void Executor::C_GetKeys(unsigned char *keys)
+ {
++    /* QRX: take in the host's input first, as Button() does: games poll GetKeys in a loop without
++       calling the Event Manager, and the keymap would never change */
++    EventRecord evt;
++    GetOSEvent(0, &evt);
+     BlockMoveData((Ptr)LM(KeyMap), (Ptr)keys, (Size)sizeof_KeyMap);
+ }
+ 

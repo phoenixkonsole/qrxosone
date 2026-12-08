@@ -11,7 +11,11 @@ from "QuickDraw™ 3D" land in Quesa.
 | `q3protos.py` | prototypes of Quesa's API from its SDK headers |
 | `gen_bridge.py` | writes `qrx_qd3d_generated.cpp`: one PowerPC entry per function (136 of 140) |
 | `qrx_qd3d_rt.h`, `qrx_qd3d_deep.h` | handles for QD3D objects (32 bits for the guest, Quesa's pointers on the host); structs of words in place on a big-endian host, swapped on a little-endian one; TriMesh, Polygon, PolyLine, Line, Mipmap and pixmap draw contexts converted |
-| `qrx_qd3d_manual.cpp` | the Mac draw context (a 32-bit GWorld Quesa renders into, copied into the window with CopyBits after `Q3View_EndRendering`), `Q3FSSpecStorage_New`, `Q3TriMesh_GetData/EmptyData`, `Q3MemoryStorage_GetBuffer`, `Q3Object_Dispose` (frees handles), RAVE stubs |
+| `qrx_qd3d_quesa.cpp` | the bridge's hand-written parts on the Quesa side: handle table, attribute values (shader handles), `Q3GetVersion` = 1.6, transform arrays with strides, `qrx.TriMeshData*`, `qrx.MemoryStorage*`, RAVE state (`qrx.Rave*`: texture filter etc.) |
+| `qrx_qd3d_door.h` | service 20 request block (48 words): LOOKUP a name → id, CALL id with r3-r10, f1-f13, sp and Executor's region table |
+| `qrx_qd3d_host.cpp` | engine side of the door: one worker thread with Quesa, Mac addresses → guest RAM through the region table, bad addresses fail the call |
+| `test_door.cpp` | plays the guest on the host: draw context, clear colour, triangle, padding, TriMesh data — PASS |
+| `qrx_qd3d_executor.cpp` | Executor side (`QRX_QD3D_DOOR` = through the board, `QRX_QD3D_INPROCESS` = Linux): the Mac draw context (a 32-bit GWorld Quesa renders into, copied into the window with CopyBits after `Q3View_EndRendering`), `Q3FSSpecStorage_New`, `Q3TriMesh_GetData/EmptyData`, `Q3MemoryStorage_GetBuffer`, `Q3Object_Dispose` (frees handles), a RAVE wrapper (`Q3InteractiveRenderer_GetRAVEDrawContexts` gives a TQADrawContext 1.6 whose state calls go to the bridge), an accelerator lib without engines, Gestalt `qd3d`/`q3v ` |
 
 Regenerate: `python3 gen_bridge.py <quesa>/SDK/Includes/Quesa needed-functions.txt qrx_qd3d_generated.cpp`.
 
@@ -31,6 +35,7 @@ through the GL door: board service 20 (`QEC64_HOST_QD3D`, reserved in `qrx_ec64_
   `Q3View_EndRendering`, reading FSSpec files, `NewPtr` for results Quesa allocates (sizes first, then fill).
 - The Linux build of Executor calls the bridge in-process: the same code, testable without the board.
 
-State (2026-12-08): the bridge compiles against Quesa's headers; Quesa as a library with an offscreen
-OpenGL context (Mesa on Linux, the GL door on QRX OS One 64) is the next step, then Executor links both
-(`qrx_register_qd3d()` from `qrx_register_ppc_libs()`).
+State (2026-12-08): Nanosaur runs to its textured 3D title screen on the Linux Executor (in-process
+bridge on Quesa with Mesa EGL). The door is service 20 of the 68100EC64 board: configure the engine with
+`-DQRX_QUESA_DIR=<patched Quesa tree>` (builds Quesa, the bridge and `qrx_qd3d_door_tests`, which passes;
+the board then reports `QEC64_FEATURE_QD3D`). Executor for AROS is built with `QRX_QD3D_DOOR`.

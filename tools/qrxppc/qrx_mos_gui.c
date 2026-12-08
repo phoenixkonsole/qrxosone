@@ -596,6 +596,21 @@ static struct Screen *host_scr(qrx_mos_t *m, uint32_t gs)
     return o ? (struct Screen *)o->host : NULL;
 }
 
+/* a screen in the public screen list (AROS' OpenWindow checks that for WA_PubScreen) */
+static int is_public_screen(struct Screen *scr)
+{
+    struct List *l = LockPubScreenList();
+    struct Node *nd;
+    int found = 0;
+    for (nd = l ? l->lh_Head : NULL; nd && nd->ln_Succ; nd = nd->ln_Succ)
+        if (((struct PubScreenNode *)nd)->psn_Screen == scr) {
+            found = 1;
+            break;
+        }
+    UnlockPubScreenList();
+    return found;
+}
+
 static void sync_menus(qrx_mos_t *m, struct Menu *h);
 static struct Gadget *host_gad(qrx_mos_t *m, uint32_t g);
 static void sync_gadget(qrx_mos_t *m, gobj_t *o);
@@ -889,7 +904,10 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         case 0x80000070u: /* WA_CustomScreen */
         case 0x80000079u: /* WA_PubScreen */
             if (host_scr(m, d)) {
-                ht[n].ti_Tag = t;
+                /* AROS opens a WA_PubScreen window only on a screen in the public screen list
+                 * ("Not a PublicScreen"); a program's own screen (SDL's full screen, Wesnoth's)
+                 * is given as WA_CustomScreen then, which is what the program means */
+                ht[n].ti_Tag = t == 0x80000079u && !is_public_screen(host_scr(m, d)) ? WA_CustomScreen : t;
                 ht[n++].ti_Data = (IPTR)host_scr(m, d);
             }
             break;
@@ -927,7 +945,14 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
     w = OpenWindowTagList(NULL, ht);
     if (!w) {
         uint32_t k;
-        qrx_mos_log(m, "OpenWindowTagList(\"%s\") failed on the AROS side; its tags:", title);
+        struct Screen *ps = NULL;
+        for (k = 0; k < n; k++)
+            if (ht[k].ti_Tag == WA_PubScreen || ht[k].ti_Tag == WA_CustomScreen)
+                ps = (struct Screen *)ht[k].ti_Data;
+        qrx_mos_log(m, "OpenWindowTagList(\"%s\") failed on the AROS side%s; its tags:", title,
+                    ps ? "" : " (default public screen)");
+        if (ps)
+            qrx_mos_log(m, "   screen %dx%d, bar %d", ps->Width, ps->Height, ps->BarHeight);
         for (k = 0; k < n; k++)
             qrx_mos_log(m, "   %08lx = %08lx", (unsigned long)ht[k].ti_Tag, (unsigned long)ht[k].ti_Data);
         return 0;
@@ -2420,6 +2445,61 @@ static uint32_t i_printitext(qrx_mos_t *m)
     return 0;
 }
 
+/* intuition DrawImage(rp A0, image A1, left D0, top D1): struct Image LeftEdge 0, TopEdge 2,
+ * Width 4, Height 6, Depth 8, ImageData 10 (planar words, one plane after the other),
+ * PlanePick 14, PlaneOnOff 15, NextImage 16. Planes not picked take their bit from PlaneOnOff;
+ * the pens go to the RastPort with WriteChunkyPixels. */
+static uint32_t i_drawimage(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));
+    uint32_t im = QRX_A(1), n = 0;
+    int32_t left = (int16_t)QRX_D(0), top = (int16_t)QRX_D(1);
+    if (!rp)
+        return 0;
+    while (im && qrx_mos_valid(m, im, 20) && n++ < 64) {
+        int32_t w = (int16_t)RD16(im + 4), h = (int16_t)RD16(im + 6), d = (int16_t)RD16(im + 8);
+        uint32_t data = RD32(im + 10), wpr = ((uint32_t)w + 15u) / 16u, plane = 0;
+        uint8_t pick = qrx_mos_rd8(m, im + 14), onoff = qrx_mos_rd8(m, im + 15);
+        if (w > 0 && h > 0 && w <= 4096 && h <= 4096 && d >= 0 && d <= 8 &&
+            (!data || qrx_mos_valid(m, data, wpr * 2u * (uint32_t)h * (uint32_t)d))) {
+            UBYTE *pix = calloc((size_t)w * (size_t)h, 1);
+            int b, x, y;
+            if (pix) {
+                for (b = 0; b < 8; b++) {
+                    if (pick & (1u << b)) {
+                        if ((int)plane < d && data) {
+                            uint32_t pa = data + plane * wpr * 2u * (uint32_t)h;
+                            for (y = 0; y < h; y++)
+                                for (x = 0; x < w; x++)
+                                    if (qrx_mos_rd8(m, pa + (uint32_t)y * wpr * 2u + (uint32_t)x / 8u) & (0x80u >> (x & 7)))
+                                        pix[y * w + x] |= (UBYTE)(1u << b);
+                        }
+                        plane++;
+                    } else if (onoff & (1u << b))
+                        for (x = 0; x < w * h; x++)
+                            pix[x] |= (UBYTE)(1u << b);
+                }
+                WriteChunkyPixels(rp, left + (int16_t)RD16(im), top + (int16_t)RD16(im + 2),
+                                  left + (int16_t)RD16(im) + w - 1, top + (int16_t)RD16(im + 2) + h - 1,
+                                  pix, w);
+                free(pix);
+            }
+        }
+        im = RD32(im + 16);
+    }
+    return 0;
+}
+
+/* AddGadget(window A0, gadget A1, position D0): AddGList with one gadget */
+static uint32_t i_addgadget(qrx_mos_t *m)
+{
+    struct Window *w = host_win(m, QRX_A(0));
+    struct Gadget *g = host_gad(m, QRX_A(1));
+    if (!w || !g)
+        return (uint32_t)-1;
+    return AddGList(w, g, QRX_D(0), 1, NULL);
+}
+
 static uint32_t g_textlength(qrx_mos_t *m)
 {
     RP_TEXT_OR_RET(rp);
@@ -3408,6 +3488,17 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
         free(ta);
         qrx_mos_log(m, "OpenScreenTagList failed on the AROS side (error %lu)", (unsigned long)err);
         return 0;
+    }
+    if (qrx_mos_env_on("QRX_MOS_GUIDEBUG")) {
+        ULONG k, id = 0, ww = 0, hh = 0;
+        for (k = 0; k < n; k++) {
+            if (ht[k].ti_Tag == SA_DisplayID) id = (ULONG)ht[k].ti_Data;
+            if (ht[k].ti_Tag == SA_Width) ww = (ULONG)ht[k].ti_Data;
+            if (ht[k].ti_Tag == SA_Height) hh = (ULONG)ht[k].ti_Data;
+        }
+        qrx_mos_log(m, "gui: screen asked %lux%lu mode %08lx, opened %dx%d mode %08lx", (unsigned long)ww,
+                    (unsigned long)hh, (unsigned long)id, s->Width, s->Height,
+                    (unsigned long)GetVPModeID(&s->ViewPort));
     }
     g = screen_mirror(m, s);
     o = find_guest(m, K_SCR, g);
@@ -4503,6 +4594,8 @@ static void con_putc(void *ctx, char c)
 }
 
 static uint32_t i_printitext(qrx_mos_t *m) { (void)m; return 0; }
+static uint32_t i_drawimage(qrx_mos_t *m) { (void)m; return 0; }
+static uint32_t i_addgadget(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
 
 static uint32_t i_easyrequestargs(qrx_mos_t *m)
 {
@@ -4972,6 +5065,8 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
     { -216, "PrintIText", i_printitext, 0 },
+    { -114, "DrawImage", i_drawimage, 0 },
+    { -42, "AddGadget", i_addgadget, 0 },
     { -348, "AutoRequest", i_autorequest, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", i_openscreentaglist, 0 },

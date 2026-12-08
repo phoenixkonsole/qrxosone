@@ -101,6 +101,24 @@ for m in Devs/fdsk.device L/afs-handler L/sfs-handler L/pfs3-handler; do
 done
 # the clipboard: clipboard.device keeps its units as files in CLIPS: (Startup-Sequence)
 [ -f "$A/Devs/clipboard.device" ] && cp "$A/Devs/clipboard.device" "$T/Devs/"
+# AHI (aros-qrx/README.md "AHI"): ahi.device with qrxhost.audio, the driver for the board's sound
+# ring, its mode file, and ahi.prefs that makes its mode the default of unit 0 and of the low-level
+# API (the Startup-Sequence copies it to ENV:Sys). AHI's PCI drivers stay out: the board has no PCI.
+# AddAudioModes and QRXAHITest are in C: already, AUDIO: is AHI-Handler.
+if [ -f "$A/Devs/ahi.device" ] && [ -f "$A/Devs/AHI/qrxhost.audio" ]; then
+    mkdir -p "$T/Devs/AHI" "$T/Devs/AudioModes" "$T/Devs/DOSDrivers" "$T/L" "$T/Prefs/Env-Archive/Sys"
+    cp "$A/Devs/ahi.device" "$T/Devs/"
+    cp "$A/Devs/AHI/qrxhost.audio" "$T/Devs/AHI/"
+    cp "$A/Devs/AudioModes/QRXHOST" "$T/Devs/AudioModes/"
+    python3 -I "$REPO/tools/armithlon/aros-qrx/qrxahi/make-ahiprefs.py" "$T/Prefs/Env-Archive/Sys/ahi.prefs"
+    [ -f "$A/Prefs/AHI" ] && cp "$A/Prefs/AHI" "$T/Prefs/"
+    if [ -f "$A/L/AHI-Handler" ]; then
+        cp "$A/L/AHI-Handler" "$T/L/"
+        printf 'Handler = L:AHI-Handler\nStackSize = 16384\nPriority = 5\nGlobVec = -1\n' > "$T/Devs/DOSDrivers/AUDIO"
+    fi
+else
+    echo "AHI not built: no sound for AHI programs (build-linux.sh, workbench-devs-AHI-subsystem-quick)"
+fi
 if [ -n "${QRX_CC64:-}" ] && [ -f "$T/Devs/fdsk.device" ]; then
     "$QRX_CC64" -O2 -w "$REPO/tools/armithlon/aros-qrx/qrxmount/qrxmount.c" -o "$T/C/QRXMount"
 fi
@@ -164,6 +182,15 @@ If NOT EXISTS CLIPS:
     Assign >NIL: CLIPS: SYS:T/Clipboards
   EndIf
 EndIf
+; AHI: the default unit and the low-level API play through qrxhost.audio (the board's sound ring)
+If EXISTS SYS:Prefs/Env-Archive/Sys/ahi.prefs
+  If NOT EXISTS ENV:Sys
+    MakeDir >NIL: ENV:Sys
+  EndIf
+  If NOT EXISTS ENV:Sys/ahi.prefs
+    Copy >NIL: SYS:Prefs/Env-Archive/Sys/ahi.prefs ENV:Sys/
+  EndIf
+EndIf
 ; QRXMount's units from the last boot are gone
 Delete >NIL: ENV:QRXImage ALL QUIET
 If EXISTS SYS:Classes
@@ -174,6 +201,10 @@ If EXISTS SYS:AmiSSL
 EndIf
 If EXISTS DEVS:DOSDrivers/PIPE
   Mount >NIL: DEVS:DOSDrivers/PIPE
+EndIf
+; AUDIO: (AHI-Handler), e.g. Copy FILE.raw AUDIO:BITS=16/CHANNELS=1/FREQUENCY=48000
+If EXISTS DEVS:DOSDrivers/AUDIO
+  Mount >NIL: DEVS:DOSDrivers/AUDIO
 EndIf
 ; the App Store installs into SYS:Apps (on the Pi /data/qrx64/Apps, the system's host directory)
 If EXISTS SYS:Apps

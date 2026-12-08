@@ -1590,9 +1590,32 @@ static uint32_t mm_makeobject(qrx_mos_t *m)
     case MUIO_String:         a[0] = (IPTR)G((uint32_t)a[0]); break;
     case MUIO_PopButton:      a[0] = value_to_host(m, MUIA_Image_Spec, (uint32_t)a[0]); break;
     case MUIO_Menuitem:       a[0] = (IPTR)G((uint32_t)a[0]); a[1] = (IPTR)G((uint32_t)a[1]); break;
-    case MUIO_MenustripNM:
-        qrx_mos_log(m, "MUI_MakeObject(MUIO_MenustripNM): not supported yet");
-        return 0;
+    case MUIO_MenustripNM: {
+        /* the guest's struct NewMenu (68k: nm_Type 0, nm_Label 2, nm_CommKey 6, nm_Flags 10,
+         * nm_MutualExclude 12, nm_UserData 16; 20 bytes) as a host array. Zune keeps pointers
+         * into it, so it stays allocated; labels and keys are guest strings seen directly. */
+        uint32_t g = (uint32_t)a[0], n = 0, k;
+        struct NewMenu *nm;
+        if (!g)
+            return 0;
+        while (n < 4096 && qrx_mos_rd8(m, g + n * 20u) != NM_END)
+            n++;
+        nm = calloc(n + 1, sizeof(*nm));
+        if (!nm)
+            return 0;
+        for (k = 0; k < n; k++) {
+            uint32_t e = g + k * 20u, lab = RD32(e + 2), key = RD32(e + 6);
+            nm[k].nm_Type = qrx_mos_rd8(m, e);
+            nm[k].nm_Label = lab == 0xFFFFFFFFu ? NM_BARLABEL : (STRPTR)G(lab);
+            nm[k].nm_CommKey = (STRPTR)G(key);
+            nm[k].nm_Flags = RD16(e + 10);
+            nm[k].nm_MutualExclude = RD32(e + 12);
+            nm[k].nm_UserData = (APTR)(IPTR)RD32(e + 16);
+        }
+        nm[n].nm_Type = NM_END;
+        a[0] = (IPTR)nm;
+        break;
+    }
     default:
         break;
     }

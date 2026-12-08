@@ -1175,6 +1175,18 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o)
     /* IExecPrivate of the interfaces made below points to IExec: write a 0 first, then IExec */
     qrx_mos_wr32(m, m->sysbase + QRX_OS4_EXEC_MAININTERFACE, 0);
     iexec = make_iface(m, o, def, m->sysbase, qrx_os4_ifacedefs[def].nmethods, "exec.main");
+    if (iexec && !getenv("QRX_OS4_NOFASTEXEC")) {
+        /* FindTask(NULL) and the uncontended semaphores: the door's host (qrx_mos_fast.h) */
+        static const char *const fastex[QRX_MOS_FAST_EX] = QRX_MOS_FAST_EX_NAMES;
+        unsigned k, i;
+        m->fast_ex_pc = QRX_OS4_MAGIC(o->nifaces - 1u, 0) & 0xFFFF0000u;
+        for (k = 0; k < QRX_MOS_FAST_EX; k++) {
+            m->fast_ex_slot[k] = 0xFFFFu;
+            for (i = 0; i < qrx_os4_ifacedefs[def].nmethods; i++)
+                if (!strcmp(qrx_os4_ifacedefs[def].m[i].name, fastex[k]))
+                    m->fast_ex_slot[k] = (uint16_t)i;
+        }
+    }
     qrx_mos_wr32(m, m->sysbase + QRX_OS4_EXEC_MAININTERFACE, iexec);
     qrx_mos_wr32(m, iexec + IFD_IEXEC, iexec);
     {
@@ -1442,6 +1454,17 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
     }
     if (!strcmp(name, "Expunge") || !strcmp(name, "Clone")) {
         *r = 0;
+        return 1;
+    }
+    if (name[0] == 'A' && !strcmp(name, "AllocTaskMemEntry") && !strcmp(lib, "exec")) {
+        /* (memList): AllocEntry's new MemList, NULL when it failed (AllocEntry gives the failing
+         * requirements with bit 31 then). The entries stay until the program ends, as QRXMorphOS
+         * frees no task's tc_MemEntry. Wesnoth's threads use it. */
+        uint32_t d[8] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu };
+        uint32_t a[6] = { qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        uint32_t ml = qrx_os4_mos_call(m, "exec.library", -222, d, a);
+        *r = ml & 0x80000000u ? 0 : ml;
         return 1;
     }
     if (qrx_os4_gfx_method(m, o, lib, name, r))

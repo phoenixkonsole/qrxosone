@@ -201,6 +201,9 @@ RAW_68K_IMPLEMENTATION(ComponentDispatch)
 
 namespace Executor
 {
+void qrx_register_quicktime();
+void qrx_register_sprockets();
+
 void qrx_register_ppc_libs()
 {
     /* ---------------------------------------------------------------- MathLib */
@@ -535,5 +538,8 @@ void qrx_register_ppc_libs()
     lib("FPDebugLib", "RegisterCodeRange", [](PowerCore &cpu) { return ret(cpu, 0); });
     lib("FPDebugLib", "LogFile_SetLogName", [](PowerCore &cpu) { return ret(cpu, 0); });
     lib("FPDebugLib", "LogFile_SetParms", [](PowerCore &cpu) { return ret(cpu, 0); });
+
+    qrx_register_quicktime();       /* QuickTimeLib: picture importers, no movies (qrx_quicktime.cpp) */
+    qrx_register_sprockets();       /* DrawSprocketLib, InputSprocketLib (qrx_sprockets.cpp) */
 }
 }
