@@ -81,6 +81,15 @@ or as AppleDouble (`%NAME`); the scripts in `macapps/` make that layout on the L
   on, until they learn it; `p->access`/`access_floor` keep their meaning with the map off; run test_mos.sh,
   test_os3.sh, test_chain.c (with and without `QRX_PPC_CHAIN=1`) and test_a64.c before pushing.
 
+## Sound
+
+Executor 2000 itself has no sound output on any host (only `SoundFake`, which paces the Sound Manager
+and drops the samples). `src-extra/qrx_sound.cpp` keeps that pacing and plays the mixed buffers (8-bit
+mono, 22255 Hz): through `ahi.device` on QRX OS One 64 (two linked `CMD_WRITE` requests from a writer
+thread; built when the SDK has `devices/ahi.h`) and into a WAV file named by `EXECUTOR_SOUND_WAV` on any
+host. With an output the Sound Manager mixes for real (`soundon`), so `SndPlayDoubleBuffer` streams play:
+Escape Velocity's sounds came out as 28 s of WAV with about 4 s of audio (Linux reference, 2026-12-08).
+
 ## Findings on the way
 
 - AROS: `Setenv` fails without `ENV:`; `If NOT EXISTS ENV:` blocks the Startup-Sequence on a requester.

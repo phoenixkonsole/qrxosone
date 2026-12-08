@@ -1,10 +1,258 @@
 # QRX ARMithlon für den Raspberry Pi 4: das fertige SD-Karten-Image
 
-Stand 2026-11-21. Ein Image, das man auf eine SD-Karte schreibt. Der Pi 4 startet damit direkt
-in QRX OS One, wie früher Amithlon: Linux ist nur der Unterbau und nie zu sehen.
+Ein Image, das man auf eine SD-Karte schreibt. Der Pi 4 startet damit direkt in QRX OS One,
+wie früher Amithlon: Linux ist nur der Unterbau.
 
-**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-11-21d.img.xz` (96 MB, entpackt 1283 MiB;
-SHA256 beider Formen in der `.sha256`-Datei daneben).
+## Stand 2026-12-08: Image `2026-12-08` und das schwarze Bild auf dem Pi 4
+
+**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08.img.xz` (138 MB in zwei Teilen unter 100 MB, entpackt 1630 MiB:
+`.part00`, `.part01`, …; zusammensetzen mit `cat QRX-ARMithlon-Pi4-2026-12-08.img.xz.part* >
+QRX-ARMithlon-Pi4-2026-12-08.img.xz`, SHA256 beider Formen in der `.sha256`-Datei). Auf die Karte
+mit dem Raspberry Pi Imager („Eigenes Image“) oder `dd`.
+
+**Gemeldet:** Auf einem Pi 4 (128-GB-microSD, Originalnetzteil, HDMI-Adapter) blitzt mit dem
+Image `21d` kurz weißer Text auf, dann bleibt der Bildschirm schwarz.
+
+**Ursache, soweit ohne Pi feststellbar:** Das Userland des `21d`-Images ist in Ordnung: aus dem
+Image entnommen startet die Pi-Engine unter qemu (Cortex-A72) das 32-Bit-System bis zum
+System-Volume. Schwarz wird es an der Stelle, an der Linux den Bildschirm übernimmt:
+
+1. **Linux war unsichtbar.** `cmdline.txt` hatte `quiet console=tty3`: Kernel- und Startmeldungen
+   gingen auf eine Konsole, die nie gezeigt wird. Nach dem Text des Pi-Bootloaders kam also
+   nichts mehr, was auch immer schiefging.
+2. **Kein Bild ohne Hotplug-Meldung.** Der KMS-Treiber (`vc4-kms-v3d`) gibt HDMI nur aus, wenn
+   der Monitor sich meldet (Hotplug, EDID). Adapter und manche Monitore tun das nicht oder zu
+   spät. Die Firmware zeigt dann noch ihren Text, Linux schaltet den Ausgang ab. `hdmi_force_hotplug`
+   wirkt nur auf die Firmware, nicht auf KMS.
+3. **Die Engine gab sofort auf.** Sie nahm nur Anschlüsse mit Status „connected“, ohne zu warten.
+   Fand sie keinen, endete sie mit Fehler, Init startete sie jede Sekunde neu: schwarzes Bild
+   ohne Ende, ohne Meldung, ohne Log (die Logs lagen im RAM unter `/run`).
+4. **Grafikmodus bleibt nach Absturz.** Stürzt die Engine im Grafikmodus ab, bleibt das Terminal
+   im Grafikmodus, und auch Text auf tty1 bleibt unsichtbar.
+5. Ein 4K-Monitor bekam 3840×2160 (vierfache Speicherbandbreite, für den Gast nutzlos).
+
+Welche dieser Stellen es auf dem gemeldeten Pi genau war, zeigt erst das neue Image (Log unten).
+
+**Änderungen im Image `2026-12-08`:**
+
+- **Sichtbarer Start:** `console=tty1 loglevel=4` (Kernelmeldungen auf dem Bildschirm), dazu
+  Zeilen wie `QRX: Linux is up`, `QRX OS One is starting ...`. Serielle Konsole auf GPIO 14/15
+  (`enable_uart=1`, `console=serial0,115200`) für einen USB-Seriell-Adapter.
+- **HDMI erzwungen:** `video=HDMI-A-1:1920x1080@60D` (KMS hält HDMI 0 eingeschaltet, auch ohne
+  Hotplug), `hdmi_force_hotplug=1` für die Firmware.
+- **Engine (`linux/qrx_lio.c`):**
+  - wartet bis zu 15 s auf einen Bildschirm (`QRX_SCREEN_WAIT`);
+  - nimmt auch Anschlüsse mit Status „unknown“;
+  - bevorzugt einen Anschluss mit EDID, also einen echten Monitor, vor einem nur erzwungenen;
+  - Bildschirmmodus: der eigene des Monitors bis 1920×1200, sonst der größte bis 1920×1080 nahe
+    60 Hz. `screen=native` in `qrx.txt` nimmt auch 4K, `screen=1280x720` eine feste Größe;
+  - lässt sich ein Modus nicht setzen, probiert sie die nächstkleineren;
+  - schreibt jeden Anschluss mit Status, Modi und EDID ins Log.
+- **Kein schwarzes Bild mehr bei Fehlern (`/qrx/session`):**
+  - nach jedem Ende der Engine holt `qrx-console` die Textkonsole zurück und zeigt Exit-Code und
+    die letzten Log-Zeilen;
+  - ab dem 3. Fehlstart: sichere Anzeige (CPU-Skalierung statt Overlay-Ebene, 1280×720);
+  - nach 5 Fehlstarts bleibt die Meldung stehen, mit Shell (`qrx-start` versucht es neu) und SSH
+    wie im Developer-Modus;
+  - ein Ende mit 0 innerhalb von 20 s gilt als Fehlstart, nicht als Herunterfahren: der Pi schaltet
+    sich nicht mehr ab, nur weil die Engine keinen Bildschirm fand.
+- **Logs auf der Karte (`qrx-log`):** In `QRXBOOT/qrx-log/` (an jedem Rechner lesbar):
+  - `boot.txt`: Board, Kernel, Speicher, Drosselung, Karte, HDMI-Anschlüsse mit Status/EDID/Modi;
+  - `dmesg.txt`: Kernel-Log;
+  - `session.txt`: jeder Start und jeder Fehlstart;
+  - `engine32.log` / `engine64.log`: das Log der Engine.
+
+  Die Logs des vorigen Starts liegen in `prev/`. Keine WLAN-Namen, Schlüssel oder Seriennummern.
+  `log=0` in `qrx.txt` schaltet es ab.
+- **QRX OS One 64 neu:** der Desktop-Stand vom 2026-12-01 (`prebuilt-toolchains`,
+  `qrxos64-desktop-5b5fd4c-m68k64`: QRXDesktop mit Hintergründen, Zune, App Store, QRXMorphOS,
+  Mac-Werkzeuge). Er läuft über hostfs aus `/data/qrx64` statt aus `QRXOS64.img`, also installiert
+  der App Store dorthin. Aus dem alten System übernommen: `qrx-win32`, `EC64GLDemo`, `QRXSystem`,
+  `QRXNetwork`, `QRXWireless`. Bootmenü: **3** startet QRX OS One 64 einmalig.
+- **Vorinstallierte App-Ports** (nur Archive, deren SHA-256 im Katalog des Images steht):
+
+  | System | Apps |
+  | --- | --- |
+  | QRX OS One 64 (`APPS:`) | KittyPlay 1.0 (VLC), PawHub 1.0 (GitHub Desktop), ARES AV 1.0 (ClamAV), PawCast 1.0 (OBS) |
+  | QRX OS One (32 Bit) | Blender 2.79b |
+
+  ThunderCat, ThunderRaven, GIMP, PawOffice, PawCAD und PawSlic3 stehen im Katalog. Ihre Archive
+  liegen aber weder im Repository noch in einem GitHub-Release, also sind sie nicht im Image und
+  im App Store noch nicht ladbar.
+- **Demos:** die AROS-Demos (`SYS:Demos`), Windows-Testprogramme in `SYS:X86`
+  (`C:qrx-win32 SYS:X86/dxtest.exe`), `EC64GLDemo` im 64-Bit-System.
+- Developer-Modus vollständig: dropbear, `sftp-server`, `rsync`, `gdbserver` (fehlten in `21d`).
+- Bootmenü mit drei Einträgen; `netctl system 64` akzeptiert das System in `/data/qrx64`.
+- **Gebaut mit** `tools/armithlon/pi/image/respin.py`: Kernel 6.6.78, Firmware und Ubuntu-Userland
+  aus `21d`, alles Geänderte aus dem Repository. Die neue Engine ist cross-gebaut
+  (`-mcpu=cortex-a72`, Release).
+
+**Geprüft:**
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Partitionstabelle, `fsck.vfat -n`, `e2fsck -fn` | ok |
+| Jedes neue Programm lädt mit den Bibliotheken des Images (qemu-aarch64): Engines, dropbear, rsync, sftp-server, gdbserver, qrx-console | ok |
+| Konsolen-Tests der Engine (`qrx_lio_window_tests`, `qrx_ec64_window_tests`) unter qemu Cortex-A72 | PASS |
+| Modus-Wahl: 4K-Monitor, SXGA-Monitor, erzwungen ohne EDID, erzwungen mit EDID, `native`, feste Größe | 1920×1080@60, 1280×1024, 1920×1080, 1280×1024, 3840×2160, 1280×720 |
+| 32-Bit-System aus dem Image (Engine unter qemu Cortex-A72, Bildschirm im Speicher, 1280×720) | QRX-Desktop nach 240 s Gastzeit ([Bild](../screenshots/pi4-2026-12-08-desktop-qemu.png)) |
+| Session mit einer Engine, die keinen Bildschirm findet | Meldung und Log je Versuch, ab 3 sichere Anzeige, nach 5 Shell statt Endlosschleife |
+
+**Nicht geprüft:**
+- auf echter Pi-Hardware (das Bild über KMS/HDMI, also genau die Änderung oben);
+- QRX OS One 64 aus `/data/qrx64` bis zum Desktop auf der Pi-Engine. Unter qemu bootet der Kern
+  mit allen Modulen; der Desktop ist im Archiv selbst geprüft, hier wegen des Tempos von qemu-user
+  nicht.
+
+**Wenn das Bild schwarz bleibt:**
+1. Micro-HDMI-Buchse **HDMI 0** nehmen, die neben der USB-C-Stromversorgung. Mit dem erzwungenen
+   Anschluss zeigt nur sie sicher ein Bild. Wenn möglich ein direktes Micro-HDMI-auf-HDMI-Kabel
+   statt Adapter.
+2. Die Karte an einen Rechner stecken und `QRXBOOT/qrx-log/` ansehen bzw. schicken.
+3. Mit Tastatur: **Strg+Alt+F2** gibt eine Shell; mit `mode=dev` in `qrx.txt` startet der
+   Developer-Modus mit SSH.
+4. In `qrx.txt` `screen=1280x720` probieren.
+
+## Updates, Fernsteuerung vom Mac, Ton, Speicher (2026-12-08)
+
+### Ausfallsichere Updates (`qrx-update`, App Store)
+
+Das System liegt als **Slot** in `/data/system/slots/VERSION/`: beide Engines (`bin/`), das 32-Bit-System
+(`System/`, ROMs, `boot.adf`), QRX OS One 64 (`System64/`, Kickstart `qrx64/`) und `USERDATA`.
+Was dem Benutzer gehört, liegt in `/data/user/` und wird beim Start in den Slot eingehängt
+(bind mount; `USERDATA`: `System64/Apps Apps64`, `System64/Home Home64`). 32-Bit-Apps bleiben in `/data/Apps`,
+Benutzer und verschlüsselte Homes liegen in `/data/user/vault`.
+
+- **Update holen:** Im App Store unter *Updates* steht „QRX OS One“. Der Store fragt höchstens alle
+  6 Stunden im Hintergrund den Update-Kanal ab (`qrx-update check`). Standard ist das GitHub-Release
+  `qrx-system-stable`; ein anderer Kanal lässt sich mit `update_url=` in `QRXBOOT/qrx-update.conf` einstellen.
+- **Vertrauen:** `manifest.txt` muss Ed25519-signiert sein. Der öffentliche Schlüssel liegt in
+  `/etc/qrx/update.pub` oder wird einmalig aus `QRXBOOT/qrx-update.pub` übernommen. Das Manifest legt das
+  Archiv über SHA-256 und Größe fest. Eine Version, die älter ist als die laufende, wird nicht angeboten;
+  ein wiedereingespieltes altes Manifest bewirkt also nichts. Eine Version, die hier schon einmal
+  gescheitert ist, wird ebenfalls nicht mehr angeboten.
+- **Probelauf:** Die neue Version wird als `trial` entpackt; der nächste Start benutzt sie.
+  - Sie gilt erst als „gut“, wenn der Desktop oben ist: QRX OS One 64 schreibt `SYS:T/qrx-booted`,
+    das 32-Bit-System seinen `hostfs-boot-marker.txt`.
+  - Zwei Starts ohne diese Marke (Absturz, Hänger, Stromausfall) bedeuten: Die Version wird als `bad`
+    markiert, und die vorige startet von selbst. Auf dem Bildschirm steht dazu ein Hinweis.
+  - Von Hand geht es zurück mit Bootmenü-Taste **4** oder `qrx-update rollback`.
+  - Es bleiben höchstens drei Versionen: aktuelle, vorige, Probe.
+- **Linux selbst** (Kernel, Firmware, Bibliotheken) wird so nicht aktualisiert, nur QRX OS One.
+  Host-Skripte können im Slot unter `core/` mitkommen und werden bei „gut“ übernommen
+  (die alten bleiben als `.prev` erhalten).
+
+Ein Release bauen (auf dem Mac braucht man OpenSSL 3, `brew install openssl@3`; LibreSSL kann kein Ed25519):
+
+```sh
+openssl genpkey -algorithm ed25519 -out qrx-update.key        # einmal; NIE ins Repository
+openssl pkey -in qrx-update.key -pubout -out qrx-update.pub   # -> QRXBOOT/qrx-update.pub bzw. --update-pub
+python3 tools/armithlon/pi/image/respin.py ... --slot-out /tmp/slot --update-pub qrx-update.pub
+tools/armithlon/pi/update/make-update.sh /tmp/slot qrx-update.key out/ "Was neu ist"
+# out/qrx-system-VERSION.tar.xz, manifest.txt, manifest.sig ins Release qrx-system-stable hochladen
+```
+
+Getestet (simuliert auf dem Build-Rechner):
+- Installation über den Kanal, Probelauf, „gut“;
+- automatischer Rücksprung nach zwei Fehlstarts;
+- falsche Signatur abgelehnt; altes Manifest nicht angeboten; gescheiterte Version nicht wieder angeboten;
+- Rücksprung von Hand;
+- App-Store-Eintrag mit Status und Fortschritt.
+
+### Den Pi vom Mac aus steuern, testen, aktualisieren (`qrx-pi`)
+
+Einmalig den öffentlichen SSH-Schlüssel des Macs auf die Karte legen:
+`cp ~/.ssh/id_ed25519.pub /Volumes/QRXBOOT/authorized_keys`.
+
+Danach startet der Pi bei jedem Boot dropbear (nur Schlüssel, keine Passwörter; `ssh=0` in `qrx.txt` schaltet das ab).
+Das geht auch, während QRX OS One läuft, nicht nur im Developer-Modus.
+
+```sh
+export QRX_PI=qrx-armithlon.fritz.box        # oder die IP-Adresse
+tools/armithlon/pi/remote/qrx-pi status       # Versionen, Temperatur, Drosselung, Bildschirmmodus
+tools/armithlon/pi/remote/qrx-pi shot a.png   # Bildschirmfoto von QRX OS One
+tools/armithlon/pi/remote/qrx-pi click 860 209
+tools/armithlon/pi/remote/qrx-pi type "dir SYS:"; tools/armithlon/pi/remote/qrx-pi key return
+tools/armithlon/pi/remote/qrx-pi do click 450 300 sleep 500 type echo key return sleep 1000 shot -
+tools/armithlon/pi/remote/qrx-pi log          # Engine- und Session-Log
+tools/armithlon/pi/remote/qrx-pi deploy out/qrx-system-VERSION.tar.xz   # Update als Probelauf, Neustart
+tools/armithlon/pi/remote/qrx-pi deploy-engine build/qrx_ec64_run 64    # nur die Engine tauschen
+tools/armithlon/pi/remote/qrx-pi restart | rollback | reboot
+```
+
+So funktioniert es:
+- Die Engine liest Eingaben aus der FIFO `QRX_REMOTE_INPUT` (`/run/qrx-input`). Das sind Linux-`input_event`s,
+  bei `EV_ABS` in Bildschirmpixeln.
+- Sie schreibt `/run/qrx-screen.ppm` neu, sobald die Datei fehlt.
+- `qrx-remote` auf dem Pi verbindet beides und liefert PNG.
+- Getestet unter qemu mit der Pi-Engine: Fenster per Klick geschlossen, im Terminal
+  `echo remote-ok` getippt; die Ausgabe erschien im Bildschirmfoto.
+
+Damit kann auch Claude Code auf dem Mac den Pi bedienen: Bildschirmfotos lesen, klicken, Logs prüfen, Updates einspielen.
+
+### Ton: 3,5-mm-Klinke und Mixer in der Taskleiste
+
+Bisher wählte die Session HDMI, sobald die Karte `vc4hdmi0` existierte. Die gibt es aber immer, auch
+bei Monitoren ohne Lautsprecher. Deshalb kam an der Klinke **nie** Ton an.
+
+Jetzt gilt:
+- `qrx-audio` wählt **automatisch** HDMI nur, wenn das EDID des Monitors „basic audio“ meldet
+  (CEA-Erweiterung), sonst die Klinke (`Headphones`, snd_bcm2835, im Kernel).
+- Die Engine liest Lautstärke, Stummschaltung und Gerät aus `/run/qrx-audio`. Ein Wechsel wirkt sofort,
+  ohne Neustart.
+- In der Taskleiste von QRX OS One 64 sitzt ein **Lautsprecher-Modul** mit Prozentanzeige.
+  Ein Klick öffnet einen Regler, *Stumm* und den Ausgang *Automatisch / HDMI / Klinke*.
+  Tasten: `+`/`-`/`M`. Der Wert wird in `/data/qrx-audio.conf` gespeichert.
+- Auf dem echten Pi noch nicht gehört; bitte prüfen.
+
+### Speicher: F2FS für /data, verschlüsselte Homes
+
+**Wie groß sollte das verschlüsselte Home sein?**
+- Das Home ist eine Datei fester Größe; sie wächst später nicht mit.
+- Beim Anlegen wird sie komplett verschlüsselt geschrieben, auf einer SD-Karte etwa eine Minute je 2 GB.
+- Hinein gehören Dokumente, Einstellungen und Downloads. Apps liegen außerhalb (`/data/user/Apps64`, `/data/Apps`).
+
+Das Fenster schlägt deshalb ein Viertel des freien Platzes vor, mindestens 1 GB, höchstens 8 GB
+(weitere Benutzer: ein Achtel). Auf einer 128-GB-Karte sind das 8 GB. Darunter stehen vier Tipps
+(was ins Home gehört, Vorschlag mit freiem Platz, Dauer, zweiter Admin für Passwort-Resets).
+
+Der Tresor meldet dazu den freien Platz (`a[13]` beim Status). Er lehnt eine Größe ab, die nicht mit
+512 MB Reserve passt (`QRX_VAULT_ESPACE`, „Not enough space: at most N MB“). Vorher hätte ein Tippfehler
+wie 768064 MB die Karte vollgeschrieben.
+
+Unter qemu mit `qrx-remote` getestet:
+- Vorschlag 7680 MB bei 31 GB frei.
+- 500000 MB abgelehnt, ohne dass etwas geschrieben wurde.
+- 64 MB angelegt, danach kam der Desktop.
+- Mixer: Lautsprecher-Modul „80 %“; im Fenster Klinke gewählt und auf 17 % gestellt.
+  `/data/qrx-audio.conf` und `/run/qrx-audio` stimmen.
+
+Beim ersten Start teilt `qrx-grow` die Karte auf:
+- Die Systempartition (ext4) wächst auf 8 GiB.
+- **Der Rest wird `/data` mit F2FS** (Label `QRXDATA`, 4-MiB-ausgerichtet, `noatime,lazytime`).
+- F2FS ist log-strukturiert und für Flash gebaut: Eine SD-Karte sieht weniger kleine Überschreibungen,
+  das ist schneller beim Schreiben und schont die Karte.
+- Vorhandene Daten in `/data` werden übernommen.
+- Karten unter 16 GB bleiben bei einer ext4-Partition.
+- Ein Stromausfall mitten im Umbau wiederholt einfach Schritt 2.
+
+Verschlüsselte Homes:
+- Die Partition selbst ist **nicht** verschlüsselt. Verschlüsselt sind wie auf dem Mac die
+  **Home-Images je Benutzer** (Vault der Engine: AES-256-XTS, Argon2id, ML-KEM-1024), in `/data/user/vault`.
+- Die Pi-Engine war bisher ohne OpenSSL 3.5 gebaut (Ubuntu 24.04 hat nur 3.0) und hatte deshalb
+  **keine Benutzerkonten**.
+- Jetzt wird OpenSSL 3.5.9 statisch für AArch64 gebaut (`tools/armithlon/pi/build-openssl.sh PREFIX`) und gelinkt
+  (`cmake -DQRX_OPENSSL_ROOT=PREFIX`).
+- `qrx_vault_tests` für AArch64 läuft unter qemu durch: Admin, Benutzer, XTS-Images, Argon2id, ML-KEM-Wiederherstellung.
+- Ende-zu-Ende unter qemu mit dem fertigen Image-Inhalt, gesteuert über `qrx-remote`:
+  - Erster Start: QRX OS One 64 fragt nach dem Admin-Konto. Ich habe eins angelegt; es entstand ein 1-GB-Home,
+    verschlüsselt in `/data/user/vault`. Danach kamen Anmeldung und Desktop.
+  - Im selben Lauf ein Update als Probelauf gestartet: Desktop-Marke nach 24 s, danach galt die Version als aktuell.
+  - Benutzerdaten-Einhängung (bind mounts) und die automatische Wahl der Klinke (ohne EDID) waren korrekt.
+
+## Ältere Images
+
+`dist/pi4/QRX-ARMithlon-Pi4-2026-11-21d.img.xz` (96 MB, entpackt 1283 MiB) und davor. Stand von `21d`:
 
 - **Systeme:** QRX OS One (32 Bit, Standard) und QRX OS One 64 (68100EC64, SMP) auf der
   Boot-Partition. Umschalten mit `C:QRXSystem 64` bzw. `32` oder `system=` in `qrx.txt`.
@@ -19,8 +267,8 @@ SHA256 beider Formen in der `.sha256`-Datei daneben).
   - 32-Bit-System startet, `C:qrx-win32 SYS:X86/dxtest.exe` meldet RESULT PASS;
   - QRX OS One 64 mit 2 Kernen: Start, Shell-Runden, Herunterfahren.
 
-  Auf echter Pi-Hardware noch nicht.
-- Ältere Images liegen daneben.
+  Auf echter Pi-Hardware lief es nicht. Auf dem ersten getesteten Pi blieb das Bild schwarz
+  (siehe oben).
 
 ## Was geprüft ist und was nicht
 
@@ -891,6 +1139,21 @@ bash tools/armithlon/pi/image/mkimage.sh ROOTFS KERNEL-OUT STAGE/usr/lib/linux-f
 ```
 
 Auf die Karte: z. B. mit dem Raspberry Pi Imager („eigenes Image“) oder `dd`.
+
+Ohne neuen Kernel und ohne neues 32-Bit-System, aus dem letzten Image (so entstand `2026-12-08`):
+
+```sh
+python3 tools/armithlon/pi/image/respin.py --base dist/pi4/QRX-ARMithlon-Pi4-2026-11-21d.img.xz \
+  --engine32 BUILD/qrx68100_full_run --engine64 BUILD/qrx_ec64_run \
+  --qrx64 qrxos64 --extra64-c OLD64-C --apps APPS --debs DEBSTAGE \
+  --version "QRX ARMithlon Pi 4 2026-12-08" --out QRX-ARMithlon-Pi4-2026-12-08.img
+```
+
+`qrxos64` ist `qrxos64-desktop-5b5fd4c-m68k64.tar.xz` aus `prebuilt-toolchains` entpackt; `APPS` die
+App-Store-Archive (nur solche mit der Prüfsumme des Katalogs werden installiert); `DEBSTAGE` die
+entpackten arm64-Pakete `dropbear-bin openssh-sftp-server rsync gdbserver` mit ihren Bibliotheken;
+`OLD64-C` m68k64-Programme für `C:`, die dem neuen 64-Bit-System fehlen (hier aus `QRXOS64.img` von
+`21d` mit `xdftool` gelesen).
 
 ## Bekannte Grenzen
 

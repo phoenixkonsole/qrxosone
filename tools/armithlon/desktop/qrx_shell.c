@@ -2,9 +2,12 @@
  *
  *  - The taskbar: a borderless bar along the bottom, in the manner of polybar. On the left the QRX
  *    home button and the overview button, then one button per window, on the right modules for
- *    the load of each core, memory, network and the clock. Pointing at a window button shows a
+ *    the load of each core, memory, network, the sound and the clock. Pointing at a window button shows a
  *    preview of the window above it. The bar comes to the front when the pointer touches the
  *    bottom edge of the screen.
+ *  - The mixer: the sound module opens a panel with the volume, mute and the output (automatic,
+ *    HDMI, the 3.5 mm jack), set on the host (door service 11, netctl audio-...; on the Pi qrx-audio).
+ *    Without a host that answers (QRX OS One on the Mac) the module is not shown.
  *  - The home menu: pinned apps in a grid, typing filters them, power at the bottom; flat, centred
  *    over the bar as in Windows 11.
  *  - The overview: every window scaled into a grid (like Exposé); a click brings one to the
@@ -46,7 +49,7 @@
 #define SH_BAD      0xFFEF4444u
 #define SH_TRACK    0xFF334155u
 
-static struct Window *sh_bar, *sh_menu, *sh_peek, *sh_expo;
+static struct Window *sh_bar, *sh_menu, *sh_peek, *sh_expo, *sh_mix;
 static struct MsgPort *sh_tport;
 static struct timerequest *sh_treq;
 static int sh_timer_open, sh_timer_busy;
@@ -225,9 +228,10 @@ struct sh_formdef {
     const char **buttons; int nb;
     char msg[96]; ULONG msg_color;
     int autosubmit;               /* tests: press the first button at once */
+    const char *tips[4]; int ntips;   /* short hints under the fields */
 };
 #define SH_FORM_W 520
-static int sh_form_h(struct sh_formdef *d) { return 92 + d->nf * 54 + (d->rows ? 22 * (d->nrows ? d->nrows : 1) + 16 : 0) + 74; }
+static int sh_form_h(struct sh_formdef *d) { return 92 + d->nf * 54 + (d->rows ? 22 * (d->nrows ? d->nrows : 1) + 16 : 0) + (d->ntips ? d->ntips * 18 + 6 : 0) + 74; }
 static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
 {
     struct RastPort *rp = w->RPort;
@@ -254,6 +258,11 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
             if (d->sel && *d->sel == i) sh_round(rp, 24, y + i * 22 - 3, SH_FORM_W - 48, 21, SH_HOVER);
             sh_text(rp, 36, y + i * 22, SH_TEXT, d->rows[i], SH_FORM_W - 72);
         }
+        y += 22 * (d->nrows ? d->nrows : 1) + 16;
+    }
+    for (i = 0; i < d->ntips; i++) {
+        sh_fill(rp, 30, y + i * 18 + 6, 3, 3, SH_ACCENT2);
+        sh_text(rp, 40, y + i * 18, SH_DIM, d->tips[i], SH_FORM_W - 68);
     }
     if (d->msg[0]) sh_text(rp, 28, H - 64, d->msg_color ? d->msg_color : SH_BAD, d->msg, SH_FORM_W - 56);
     {
@@ -427,6 +436,31 @@ static int sh_login_test(struct sh_field *f)
     snprintf(f[1].v, sizeof f[1].v, "%s", e);
     return 1;
 }
+/* The size suggested for a new home: a quarter of the free space where the homes are (the vault
+ * reports it with the status), 1 to 8 GB; the image is written whole when it is made, so a larger
+ * one takes longer to create (about a minute per 2 GB on an SD card). It cannot grow later. */
+static ULONG sh_home_suggest(ULONG free_mb, int share)
+{
+    ULONG s;
+    if (!free_mb) return 1024;
+    s = free_mb / share / 512 * 512;
+    if (s > 8192) s = 8192;
+    if (s < 1024) s = free_mb > 2048 ? 1024 : free_mb / 2 / 16 * 16;
+    return s < 16 ? 16 : s;
+}
+static char sh_tip_size[80], sh_tip_time[80];
+static void sh_home_tips(struct sh_formdef *d, ULONG free_mb, ULONG suggest, int first)
+{
+    if (free_mb >= 10240) snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu GB free).", (unsigned long)suggest, (unsigned long)(free_mb / 1024));
+    else snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu MB free).", (unsigned long)suggest, (unsigned long)free_mb);
+    snprintf(sh_tip_time, sizeof sh_tip_time, "Made in full now: ~1 min per 2 GB on an SD card.");
+    d->tips[0] = "Holds your files and settings; apps live outside.";
+    d->tips[1] = sh_tip_size;
+    d->tips[2] = sh_tip_time;
+    d->tips[3] = first ? "Add a 2nd admin later: only admins reset passwords."
+                       : "Add ' admin' after the size for an administrator.";
+    d->ntips = 4;
+}
 static void sh_login(void)
 {
     ULONG err = 0;
@@ -455,7 +489,11 @@ static void sh_login(void)
             d.note = "Create the main account. It is the administrator.";
             f[2].label = "Password again"; f[2].secret = 1;
             f[3].label = "Encrypted home size (MB)";
-            snprintf(f[3].v, sizeof f[3].v, "1024");
+            {
+                ULONG fr = sh_vq[17], sg = sh_home_suggest(fr, 4);
+                snprintf(f[3].v, sizeof f[3].v, "%lu", (unsigned long)sg);
+                sh_home_tips(&d, fr, sg, 1);
+            }
             if (d.autosubmit) { snprintf(f[2].v, sizeof f[2].v, "%s", f[1].v); snprintf(f[3].v, sizeof f[3].v, "64"); }
             d.nf = 4; d.buttons = create_b; d.nb = 1;
             for (;;) {
@@ -466,7 +504,8 @@ static void sh_login(void)
                 r = sh_vault(SH_V_CREATE, text, 0, 0, 0, &err);
                 memset(text, 0, sizeof text);
                 if (r == 0) break;
-                snprintf(d.msg, sizeof d.msg, err == 1 ? "Names: letters, digits, - and _; 16 MB or more." : "The account could not be created (%lu).", (unsigned long)err);
+                if (err == 10) snprintf(d.msg, sizeof d.msg, "Not enough space: at most %lu MB.", (unsigned long)sh_vq[14]);
+                else snprintf(d.msg, sizeof d.msg, err == 1 ? "Names: letters, digits, - and _; 16 MB or more." : "The account could not be created (%lu).", (unsigned long)err);
                 d.autosubmit = 0;
             }
         } else {
@@ -518,6 +557,7 @@ static const char *sh_verr(ULONG e)
     case 3: return "No such user.";
     case 4: return "Wrong password.";
     case 5: return "Only an administrator can do that.";
+    case 10: return "Not enough space for a home that large.";
     default: return "That did not work.";
     }
 }
@@ -575,7 +615,13 @@ static void sh_users_panel(void)
                 e.title = "New user"; e.nf = 3;
                 f[0].label = "Name"; f[1].label = "Password"; f[1].secret = 1;
                 f[2].label = "Home size (MB), add ' admin' for an administrator";
-                snprintf(f[2].v, sizeof f[2].v, "512");
+                {
+                    ULONG fr, sg;
+                    sh_vault(SH_V_STATUS, NULL, 0, 0, 0, NULL);
+                    fr = sh_vq[17]; sg = sh_home_suggest(fr, 8);
+                    snprintf(f[2].v, sizeof f[2].v, "%lu", (unsigned long)sg);
+                    sh_home_tips(&e, fr, sg, 0);
+                }
                 if (sh_form_run(&e, "Creating the encrypted home...") != 0) continue;
                 {
                     char size[64];
@@ -618,7 +664,7 @@ static struct sh_win sh_wins[SH_MAXWIN];
 static int sh_nwins;
 static int sh_is_ours(struct Window *w)
 {
-    return w == g_desktop || w == sh_bar || w == sh_menu || w == sh_peek || w == sh_expo;
+    return w == g_desktop || w == sh_bar || w == sh_menu || w == sh_peek || w == sh_expo || w == sh_mix;
 }
 static int sh_window_alive(struct Window *w);
 static void sh_collect(void)
@@ -786,12 +832,16 @@ static void sh_run_app(int i)
 static int sh_hover = -1, sh_hover_ticks, sh_peek_index = -1;
 static int sh_home_down, sh_overview_down;
 static int sh_btn_x0, sh_btn_w, sh_mod_x;
+static int sh_vol = -1, sh_mute, sh_vol_x;         /* -1: no mixer on this host */
+static char sh_out[8] = "auto", sh_active[8];
+static void sh_mix_open(void);
+static void sh_audio(const char *op, const char *arg);
 
 static int sh_bar_layout(void)
 {
     int avail;
     sh_btn_x0 = 100;
-    sh_mod_x = g_screen_width - 12 - ((int)sh_cores * 30 + 60) - 6 - 70 - 6 - 50 - 6 - 118;
+    sh_mod_x = g_screen_width - 12 - ((int)sh_cores * 30 + 60) - 6 - 70 - 6 - 50 - 6 - (sh_vol >= 0 ? 72 : 0) - 118;
     avail = sh_mod_x - 12 - sh_btn_x0;
     sh_btn_w = sh_nwins ? avail / sh_nwins : 0;
     if (sh_btn_w > 180) sh_btn_w = 180;
@@ -858,6 +908,19 @@ static void sh_draw_bar(void)
         sh_bar_module(rp, x, 50, label, c);
     }
     x += 56;
+    sh_vol_x = -1;
+    if (sh_vol >= 0) {
+        /* a small speaker, then the volume */
+        sh_vol_x = x;
+        sh_bar_module(rp, x, 66, "", sh_mix ? SH_ACCENT : SH_ACCENT2);
+        sh_fill(rp, x + 8, 16, 4, 8, SH_TEXT);
+        sh_fill(rp, x + 12, 13, 2, 14, SH_TEXT); sh_fill(rp, x + 14, 11, 2, 18, SH_TEXT);
+        if (sh_mute || !sh_vol) { sh_fill(rp, x + 19, 19, 7, 2, SH_BAD); }
+        else { sh_fill(rp, x + 19, 17, 2, 6, SH_TEXT); if (sh_vol > 50) sh_fill(rp, x + 23, 14, 2, 12, SH_TEXT); }
+        if (sh_mute) strcpy(s, "off"); else snprintf(s, sizeof s, "%d%%", sh_vol);
+        sh_text_c(rp, x + 46, 14, SH_TEXT, s, 36);
+        x += 72;
+    }
     DateStamp(&ds);
     {
         long days = ds.ds_Days, y = 1978, m = 1;
@@ -882,6 +945,7 @@ static int sh_bar_hit(int mx)
 {
     if (mx >= 6 && mx < 46) return -2;               /* home */
     if (mx >= 52 && mx < 92) return -3;              /* overview */
+    if (sh_vol_x >= 0 && mx >= sh_vol_x && mx < sh_vol_x + 66) return -4;   /* the mixer */
     if (sh_btn_w > 0 && mx >= sh_btn_x0 && mx < sh_btn_x0 + sh_btn_w * sh_nwins) return (mx - sh_btn_x0) / sh_btn_w;
     return -1;
 }
@@ -1057,6 +1121,153 @@ static void sh_menu_message(struct IntuiMessage *m)
     }
 }
 
+/* ---------------------------------------------------------------- the mixer */
+#define SH_MIX_W 280
+#define SH_MIX_H 172
+static ULONG sh_aq[32] __attribute__((aligned(16)));
+static char sh_aargs[64] __attribute__((aligned(16)));
+static char sh_aout[128] __attribute__((aligned(16)));
+static int sh_mix_drag;
+/* netctl audio-OP [ARG] on the host (door service 11); reads back audio-get's line */
+static void sh_audio(const char *op, const char *arg)
+{
+    char cmd[24];
+    int n = 0, i;
+    const char *a[2];
+    snprintf(cmd, sizeof cmd, "audio-%s", op);
+    a[0] = cmd; a[1] = arg;
+    memset(sh_aargs, 0, sizeof sh_aargs);
+    for (i = 0; i < 2 && a[i]; i++) {
+        int l = (int)strlen(a[i]);
+        if (n + l + 2 > (int)sizeof sh_aargs) return;
+        memcpy(sh_aargs + n, a[i], l);
+        n += l + 1;
+    }
+    sh_aout[0] = 0;
+    memset(sh_aq, 0, sizeof sh_aq);
+    sh_aq[0] = 11; sh_aq[4] = (ULONG)(IPTR)sh_aargs; sh_aq[5] = (ULONG)(IPTR)sh_aout; sh_aq[6] = sizeof sh_aout - 1;
+#if defined(__m68k64__)
+    if (*(volatile UQUAD *)0xFFFFFFFF00000000UL != 0x5152584543363442UL) { sh_vol = -1; return; }
+    *(volatile UQUAD *)0xFFFFFFFF00000400UL = (UQUAD)(IPTR)sh_aq;
+#else
+    if (*(volatile ULONG *)0xFF000880UL != 0x51383644UL) { sh_vol = -1; return; }
+    *(volatile ULONG *)0xFF00088CUL = (ULONG)(IPTR)sh_aq;
+#endif
+    __asm__ volatile("" ::: "memory");
+    if (sh_aq[12] == 0xFFFFFFFFUL) { sh_vol = -1; return; }
+    if (strcmp(op, "get")) { sh_audio("get", NULL); return; }
+    {
+        /* volume<TAB>mute<TAB>out<TAB>active */
+        char *f[4] = { sh_aout, 0, 0, 0 }, *p = sh_aout;
+        int k = 1;
+        sh_aout[sizeof sh_aout - 1] = 0;
+        while (*p && k < 4) { if (*p == '\t') { *p = 0; f[k++] = p + 1; } p++; }
+        if (k < 4 || sh_aout[0] < '0' || sh_aout[0] > '9') { sh_vol = -1; return; }
+        { char *e = strchr(f[3], '\n'); if (e) *e = 0; }
+        sh_vol = atoi(f[0]); sh_mute = atoi(f[1]);
+        snprintf(sh_out, sizeof sh_out, "%s", f[2]); snprintf(sh_active, sizeof sh_active, "%s", f[3]);
+    }
+}
+static void sh_draw_mix(void)
+{
+    struct RastPort *rp;
+    static const char *outs[3] = { "auto", "hdmi", "jack" }, *names[3] = { "Automatic", "HDMI", "Jack" };
+    char s[48];
+    int i, v = sh_vol < 0 ? 0 : sh_vol;
+    if (!sh_mix) return;
+    rp = sh_mix->RPort;
+    sh_fill(rp, 0, 0, SH_MIX_W, SH_MIX_H, SH_PANEL);
+    sh_fill(rp, 0, 0, SH_MIX_W, 1, SH_HOVER);
+    sh_text(rp, 16, 14, SH_TEXT, "Sound", 0);
+    snprintf(s, sizeof s, "%s  %s", sh_mute ? "muted" : "", !strcmp(sh_active, "hdmi") ? "on HDMI" : "on the jack");
+    sh_text(rp, SH_MIX_W - 16 - sh_textw(rp, s), 14, SH_DIM, s, 0);
+    /* the slider */
+    sh_fill(rp, 16, 50, SH_MIX_W - 32, 6, SH_TRACK);
+    sh_fill(rp, 16, 50, (SH_MIX_W - 32) * v / 100, 6, sh_mute ? SH_DIM : SH_ACCENT);
+    sh_round(rp, 16 + (SH_MIX_W - 32) * v / 100 - 7, 45, 14, 16, SH_TEXT);
+    snprintf(s, sizeof s, "%d%%", v);
+    sh_text(rp, 16, 70, SH_DIM, s, 0);
+    /* mute */
+    sh_round(rp, 16, 92, 92, 28, sh_mute ? SH_BAD : SH_PANEL2);
+    sh_text_c(rp, 62, 99, SH_TEXT, sh_mute ? "Sound on" : "Mute", 88);
+    /* the output */
+    for (i = 0; i < 3; i++) {
+        int bx = 16 + i * 84;
+        sh_round(rp, bx, 132, 80, 28, !strcmp(sh_out, outs[i]) ? SH_ACCENT : SH_PANEL2);
+        sh_text_c(rp, bx + 40, 139, SH_TEXT, names[i], 76);
+    }
+}
+static void sh_mix_close(void)
+{
+    if (sh_mix) { CloseWindow(sh_mix); sh_mix = NULL; }
+    sh_mix_drag = 0;
+    sh_draw_bar();
+}
+static void sh_mix_open(void)
+{
+    int x;
+    sh_peek_close();
+    if (sh_mix) { sh_mix_close(); return; }
+    sh_audio("get", NULL);
+    if (sh_vol < 0) { sh_draw_bar(); return; }
+    x = sh_vol_x + 33 - SH_MIX_W / 2;
+    if (x + SH_MIX_W > g_screen_width - 4) x = g_screen_width - 4 - SH_MIX_W;
+    if (x < 4) x = 4;
+    sh_mix = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen, WA_Left, x,
+                            WA_Top, g_screen_height - SH_BAR_H - SH_MIX_H - 8, WA_Width, SH_MIX_W, WA_Height, SH_MIX_H,
+                            WA_Borderless, TRUE, WA_SmartRefresh, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_ReportMouse, TRUE,
+                            WA_IDCMP, IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_VANILLAKEY | IDCMP_INACTIVEWINDOW | IDCMP_REFRESHWINDOW,
+                            TAG_DONE);
+    sh_draw_mix();
+    sh_draw_bar();
+}
+static int sh_mix_value(int mx)
+{
+    int v = (mx - 16) * 100 / (SH_MIX_W - 32);
+    return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+static void sh_mix_set(int v)
+{
+    char a[8];
+    snprintf(a, sizeof a, "%d", v);
+    sh_audio("set", a);
+    sh_draw_mix(); sh_draw_bar();
+}
+static void sh_mix_message(struct IntuiMessage *m)
+{
+    ULONG cls = m->Class;
+    UWORD code = m->Code;
+    int mx = m->MouseX, my = m->MouseY;
+    ReplyMsg((struct Message *)m);
+    if (cls == IDCMP_REFRESHWINDOW) { BeginRefresh(sh_mix); EndRefresh(sh_mix, TRUE); sh_draw_mix(); return; }
+    if (cls == IDCMP_INACTIVEWINDOW) {
+        if (IntuitionBase->ActiveWindow != sh_bar) sh_mix_close();      /* the module closes it itself */
+        return;
+    }
+    if (cls == IDCMP_VANILLAKEY) {
+        if (code == 27 || code == 13) sh_mix_close();
+        else if (code == '+' || code == '=') sh_mix_set(sh_vol + 5 > 100 ? 100 : sh_vol + 5);
+        else if (code == '-') sh_mix_set(sh_vol - 5 < 0 ? 0 : sh_vol - 5);
+        else if (code == 'm' || code == 'M') { sh_audio("mute", "toggle"); sh_draw_mix(); sh_draw_bar(); }
+        return;
+    }
+    if (cls == IDCMP_MOUSEMOVE) {
+        /* dragging the slider: the value on screen at once, to the host every few pixels */
+        if (sh_mix_drag) { int v = sh_mix_value(mx); if (v != sh_vol) { sh_vol = v; sh_draw_mix(); } }
+        return;
+    }
+    if (cls == IDCMP_MOUSEBUTTONS && code == SELECTUP && sh_mix_drag) { sh_mix_drag = 0; sh_mix_set(sh_vol); return; }
+    if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
+        if (my >= 38 && my < 68) { sh_mix_drag = 1; sh_vol = sh_mix_value(mx); sh_draw_mix(); return; }
+        if (my >= 92 && my < 120 && mx >= 16 && mx < 108) { sh_audio("mute", sh_mute ? "0" : "1"); sh_draw_mix(); sh_draw_bar(); return; }
+        if (my >= 132 && my < 160 && mx >= 16 && mx < 16 + 3 * 84) {
+            static const char *outs[3] = { "auto", "hdmi", "jack" };
+            sh_audio("out", outs[(mx - 16) / 84]);
+            sh_draw_mix(); sh_draw_bar();
+        }
+    }
+}
+
 /* ---------------------------------------------------------------- overview */
 static struct { struct Window *w; UBYTE *bm; int x, y, dw, dh; char title[48]; } sh_tiles[SH_MAXWIN];
 static int sh_ntiles, sh_expo_hover = -1;
@@ -1188,6 +1399,7 @@ static void sh_bar_message(struct IntuiMessage *m)
         sh_peek_close();
         if (h == -2) { sh_menu_open(); return; }
         if (h == -3) { sh_overview_open(); return; }
+        if (h == -4) { sh_mix_open(); return; }
         if (h >= 0 && h < sh_nwins) {
             struct Window *w = sh_wins[h].w;
             if (w == IntuitionBase->ActiveWindow) WindowToBack(w);   /* a second click puts it away */
@@ -1309,6 +1521,7 @@ static void sh_tick(void)
         if (++sh_hover_ticks == 2 && sh_peek_index != sh_hover) sh_peek_open(sh_hover);
     }
     if (sh_peek && strcmp(sh_test, "peek") && (py < g_screen_height - SH_BAR_H - SH_PEEK_H - 10 || sh_hover < 0)) sh_peek_close();
+    if (sh_ticks % 60 == 1 && !sh_mix) sh_audio("get", NULL);      /* the volume, every 15 s */
     if (sh_ticks % 4 == 0) { sh_sample(); sh_draw_bar(); sh_follow_host(); }
     if (sh_test[0] && sh_ticks == 40) {
         if (!strcmp(sh_test, "menu")) sh_menu_open();
@@ -1350,6 +1563,7 @@ static void qrx_shell_close(void)
 {
     sh_peek_close();
     if (sh_menu) { CloseWindow(sh_menu); sh_menu = NULL; }
+    if (sh_mix) { CloseWindow(sh_mix); sh_mix = NULL; }
     if (sh_expo) { CloseWindow(sh_expo); sh_expo = NULL; }
     sh_overview_free();
     if (sh_bar) { CloseWindow(sh_bar); sh_bar = NULL; }
@@ -1368,6 +1582,7 @@ static ULONG qrx_shell_sigmask(void)
     ULONG m = 0;
     if (sh_bar) m |= 1UL << sh_bar->UserPort->mp_SigBit;
     if (sh_menu) m |= 1UL << sh_menu->UserPort->mp_SigBit;
+    if (sh_mix) m |= 1UL << sh_mix->UserPort->mp_SigBit;
     if (sh_expo) m |= 1UL << sh_expo->UserPort->mp_SigBit;
     if (sh_tport) m |= 1UL << sh_tport->mp_SigBit;
     return m;
@@ -1378,6 +1593,7 @@ static void qrx_shell_handle(ULONG signals)
     (void)signals;
     while (sh_bar && (m = (struct IntuiMessage *)GetMsg(sh_bar->UserPort))) sh_bar_message(m);
     while (sh_menu && (m = (struct IntuiMessage *)GetMsg(sh_menu->UserPort))) sh_menu_message(m);
+    while (sh_mix && (m = (struct IntuiMessage *)GetMsg(sh_mix->UserPort))) sh_mix_message(m);
     while (sh_expo && (m = (struct IntuiMessage *)GetMsg(sh_expo->UserPort))) sh_overview_message(m);
     if (sh_timer_open && sh_timer_busy && CheckIO((struct IORequest *)sh_treq)) {
         WaitIO((struct IORequest *)sh_treq);

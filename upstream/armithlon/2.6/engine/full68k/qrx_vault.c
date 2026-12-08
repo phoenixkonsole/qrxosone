@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #define FAIL(e) do { a[8] = UINT32_MAX; a[9] = (e); return; } while (0)
@@ -439,6 +440,16 @@ static int good_name(const char *s)
     return 1;
 }
 
+/* MB free where the homes go */
+static uint64_t free_mb(void)
+{
+    char d[PATH_MAX];
+    struct statvfs v;
+    make_dir();
+    dir_path(d, sizeof d);
+    return statvfs(d, &v) == 0 ? (uint64_t)v.f_bavail * v.f_frsize >> 20 : 0;
+}
+
 static void op_create(uint32_t *a, uint8_t *ram, uint64_t ram_size)
 {
     char buf[512], *l[4];
@@ -449,6 +460,10 @@ static void op_create(uint32_t *a, uint8_t *ram, uint64_t ram_size)
     if (nusers >= MAX_USERS) FAIL(QRX_VAULT_EARGS);
     unsigned long mb = strtoul(l[3], NULL, 10);
     if (mb < 16 || mb > 1048576) FAIL(QRX_VAULT_EARGS);
+    {   /* the image is written whole: it must fit, with 512 MB left for everything else */
+        uint64_t fr = free_mb();
+        if (fr && mb + 512 > fr) { a[10] = fr > 528 ? (uint32_t)(fr - 512) : 0; FAIL(QRX_VAULT_ESPACE); }
+    }
     struct user *u = &users[nusers];
     memset(u, 0, sizeof *u);
     snprintf(u->name, sizeof u->name, "%s", l[0]);
@@ -603,6 +618,10 @@ void qrx_vault_call(uint32_t op, uint32_t *a, uint8_t *ram, uint64_t ram_size)
         a[10] = current < 0 ? 0 : (uint32_t)current + 1;
         a[11] = current >= 0 && users[current].admin;
         a[12] = current < 0 ? 0 : (uint32_t)users[current].sectors;
+        {   /* the space left where the homes go: the desktop suggests a size from it */
+            uint64_t mb = free_mb();
+            a[13] = mb > UINT32_MAX ? UINT32_MAX : (uint32_t)mb;
+        }
         break;
     case QRX_VAULT_LIST: {
         char out[MAX_USERS * 48];

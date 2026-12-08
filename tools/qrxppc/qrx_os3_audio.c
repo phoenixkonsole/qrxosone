@@ -254,13 +254,13 @@ void qrx_os3_audio_tick(qrx_mos_t *m)
     qrx_mos_ahi_raw_push(buf, want);
 }
 
-/* the audio interrupts (AUD0-3) that are raised and enabled, taken: the caller runs their handlers
- * (SetIntVector, qrx_os3.c) with INTREQ's bit in D1 */
+/* the audio interrupts (AUD0-3) that are raised and enabled: the caller runs their handlers
+ * (SetIntVector, qrx_os3.c) with INTREQ's bit in D1, each only while its request is still up */
 unsigned qrx_os3_audio_irq(void)
 {
-    unsigned b = (intena & 0x4000u) ? (unsigned)(aud_req & (intena >> 7) & 0xFu) : 0u;
-    aud_req &= (uint16_t)~b;
-    return b;
+    /* (not taken here: the handler clears its request in INTREQ, as on the chips, and may serve
+     * another channel's on the way: OpenLara's AUD0 handler does AUD2's too) */
+    return (intena & 0x4000u) ? (unsigned)(aud_req & (intena >> 7) & 0xFu) : 0u;
 }
 
 /* audio.device's CMD_WRITE (struct IOAudio: ioa_Data 34, ioa_Length 38, ioa_Period 42, ioa_Volume 44,

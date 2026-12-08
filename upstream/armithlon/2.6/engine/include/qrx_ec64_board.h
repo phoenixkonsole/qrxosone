@@ -90,6 +90,11 @@
  * tools/qrxppc/qrx_os3.c) */
 #define QEC64_HOST_M68K         19u
 #define QEC64_FEATURE_M68K      1024u
+/* Service 20 (reserved, in work): QuickDraw 3D and RAVE of classic Mac programs under Executor 2000,
+ * run on the host with Quesa and the host GPU (tools/executor/qd3d/README.md: [3] the function, [4..5]
+ * the address of the argument block with the PowerPC registers and Executor's Mac address map) */
+#define QEC64_HOST_QD3D         20u
+#define QEC64_FEATURE_QD3D      2048u
 
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that

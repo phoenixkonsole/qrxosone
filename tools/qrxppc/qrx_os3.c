@@ -105,6 +105,8 @@ static void call_server_d1(qrx_mos_t *m, uint32_t is, uint32_t d1)
     regs[9] = qrx_mos_rd32(m, is + 14u);
     regs[13] = qrx_mos_rd32(m, is + 18u);
     regs[14] = m->sysbase;
+    if (d1 && o->chipset)                   /* INTREQR as the handler reads it: its request set */
+        qrx_mos_wr16(m, 0xDFF01Eu, (uint16_t)(qrx_mos_rd16(m, 0xDFF01Eu) | d1));
     if (regs[13])
         qrx_mos_call_68k(m, regs[13], regs);
     if (o->chipset)
@@ -247,8 +249,9 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     memcpy(e, o->cpu.e, sizeof e);
     for (i = 0; vbl && i < o->nvbl && !m->exited; i++)
         call_server(m, o->vbl[i]);
-    for (i = 0; i < 4 && !m->exited; i++)
-        if ((aud & (1u << i)) && o->intvec[7 + i])
+    for (i = 0; aud && i < 4 && !m->exited; i++)
+        /* as exec's dispatcher: a request a handler before cleared is not served again */
+        if ((qrx_os3_audio_irq() & (1u << i)) && o->intvec[7 + i])
             call_server_d1(m, o->intvec[7 + i], 1u << (7 + i));   /* D1: INTENAR & INTREQR */
     if (o->chipset)
         cia_run(m, o, t);
@@ -297,6 +300,7 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
     o->chip_last = t;
     /* SAGA's write-only registers read back at $DFE000 (programs save GFXMODE and the pointer so) */
     memcpy(m->mem + 0xDFE000u, m->mem + 0xDFF000u, 0x200u);
+    qrx_mos_gui_planar(m);
     fb = qrx_mos_rd32(m, 0xDFF1ECu);
     if (fb) {
         qrx_mos_gui_saga(m, fb, qrx_mos_rd16(m, 0xDFF1F4u), (int16_t)qrx_mos_rd16(m, 0xDFF1E6u));
@@ -755,6 +759,9 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     if (time_up(m, o))
         return QRX_PPC_OK;                  /* (m->exited: the loop ends with the message) */
     vbl_run(m, o);
+    /* the chips' clock, before the task's registers go into the core (nothing it calls may
+     * leave the core with another state) */
+    chipset_tick(m, o);
     if (s->gpr[QRX_M68_PENDING] && s->gpr[1] == 1u) {
         /* Forbid, Permit, Disable, Enable: every register as it was (Blitz Basic relies on it) */
         s->gpr[QRX_M68_PENDING] = 0;
@@ -795,7 +802,6 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         memcpy(c->e, o->ammx[k].e, sizeof c->e);
         o->ammx_cur = k;
     }
-    chipset_tick(m, o);
     {   /* QRX_OS3_SAMPLE=1 (also in ENV:): where the program is, every 5 s, into the log */
         static int on = -1;
         static uint64_t next;
@@ -1330,6 +1336,7 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
 
 extern qrx_mos_libdef_t qrx_os3_blib_defs[];
 extern const unsigned qrx_os3_nblibs;
+int qrx_os3_minigl_available(void);
 
 void qrx_os3_prepare(void)
 {
@@ -1338,6 +1345,13 @@ void qrx_os3_prepare(void)
     qrx_mos_nextra = 0;
     for (k = 0; k < qrx_os3_nblibs && k < 32; k++)
         qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_blib_defs[k];
+#ifdef __AROS__
+    /* minigl.library on the board's GL door (qrx_os3_minigl.c) */
+    if (qrx_os3_minigl_available() && qrx_mos_nextra < 32) {
+        extern const qrx_mos_libdef_t qrx_os3_minigl_lib;
+        qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_minigl_lib;
+    }
+#endif
 }
 
 
@@ -1397,6 +1411,14 @@ int qrx_os3_init(qrx_mos_t *m)
         m->idle_pump = os3_idle;
     qrx_mos_reqtools_init(m);
     qrx_mos_input_devices(m);
+    {   /* GfxBase: ChipRevBits0 (236) the AGA chips (as a Vampire, whose SAGA is AGA compatible);
+         * DisplayFlags (206) PAL. OpenLara picks its 24-bit palette on AGA, 12-bit colours else. */
+        uint32_t gfx = qrx_mos_find_lib(m, "graphics.library", 0);
+        if (gfx) {
+            qrx_mos_wr8(m, gfx + 236u, 0x0F);   /* GFXF_HR_AGNUS | HR_DENISE | AA_ALICE | AA_LISA */
+            qrx_mos_wr16(m, gfx + 206u, 4);     /* PAL */
+        }
+    }
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))
         qrx_os3_math_init(m);
     {

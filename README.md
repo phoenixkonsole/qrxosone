@@ -18,6 +18,11 @@ On ARMithlon the [QRX86 host door](docs/armithlon/performance-2026-11-03.md) rep
 FS-UAE’s separate host m68k JIT now works using the
 [patched emulator and validated profile](tools/qrx86/fsuae/README.md).
 
+**Raspberry Pi 4 SD card image** (QRX OS One and QRX OS One 64 straight on the Pi, with the App Store ports
+KittyPlay, PawHub, ARES AV, PawCast and Blender installed): `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08.img.xz.part*`,
+what changed against the black screen of the 21d image, the boot logs on the card and how to build it:
+[docs/armithlon/raspberry-pi-image.md](docs/armithlon/raspberry-pi-image.md).
+
 ARMithlon 1.1 cumulative source and native host integration:
 [build and M1 validation](docs/ARMITHLON_INTEGRATION.md).
 

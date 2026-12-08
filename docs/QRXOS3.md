@@ -277,6 +277,57 @@ total   4270948688      23936400    4294885088    2147475232
 The 68k program's own space stays 32-bit (QRXOS3 `--mem`, default 96 MB); the system around it has
 all the RAM.
 
+## Planar screens, screen buffers, interrupts (2026-12-03)
+
+- **Planar screens.** A 68k program that opens a screen of depth 8 or less gets the guest
+  `Screen` with an interleaved-free planar `BitMap` in its own memory (BytesPerRow, Rows, Depth,
+  Planes as the program expects). Its size is the one asked for (`SA_Width`/`SA_Height` or the
+  NewScreen's), also when smaller than the display. After each `WaitTOF` and every chipset tick the
+  planes are compared with the last picture; if they changed they are converted through the
+  screen's palette (`GetRGB32`) and scaled to the window like a SAGA picture.
+  `QRX_OS3_NOPLANAR=1` turns it off, `QRX_PLANARDEBUG=1` logs each presented frame.
+- **Screen buffers.** `AllocScreenBuffer`/`ChangeScreenBuffer`/`FreeScreenBuffer` on such a screen
+  give planar bitmaps; changing shows the new one and replies the `DBufInfo`'s safe and display
+  messages. `GetBitMapAttr` reads planar bitmaps' own fields.
+- **graphics/intuition additions.** `InitTmpRas`, `Flood`, `OwnBlitter`/`DisownBlitter`,
+  `ViewPortAddress`, `SetPointer`/`ClearPointer`; GfxBase reports AGA chips and a PAL display.
+- **exec.** `InitStruct`, `MakeFunctions` (absolute or word-offset tables) and `AddLibrary` (the
+  library is found by later `OpenLibrary` calls by its name); `input.device`, `keyboard.device` and
+  `gameport.device` stand in exec's DeviceList (programs that walk the list find them).
+- **Hunks.** A CODE/DATA/BSS hunk that follows a filled hunk without `HUNK_END` starts the next
+  hunk (some linkers write files so).
+- **Audio interrupts.** `SetIntVector` for AUD0-3 is kept; after each VBlank a channel's handler
+  runs only while its request bit is still up in INTREQR ($DFF01E): a handler that serves two
+  channels clears the other's request and so it does not run twice (OpenLara's double buffer).
+- **`--start-at <s>`** (host tool `qrx-os3`) waits until the board's uptime reaches s seconds
+  before loading the program, so that several runs start in a fixed order; with `--seconds s`,
+  `--hold` lets a program that ends earlier still take the s seconds.
+
+## minigl.library on the GL door (2026-12-08)
+
+RadeonGL's minigl.library 29.1 (the shared MiniGL of GLQuake RadeonGL edition, Quake 2, Heretic II,
+ioq3) drives an ATI Radeon R200. QRXOS3 has its own `minigl.library` instead
+(`tools/qrxppc/qrx_os3_minigl.c`, AROS build only):
+
+- LVO -30 (GetDispatch) returns a `struct MGLDispatchTable` of dispatch ABI 5: abiVersion 5,
+  structSize, flags, then `currentContext` and 205 function pointers. Each pointer is one of the
+  library's own vectors (-36 - 6 * slot), so a client's `MiniGLDispatch->GLBegin(ctx, mode)` lands in
+  the HLE with gcc's 68k stack arguments (QRXOS3 has popped the return address: they start at A7).
+- `gen_os3_minigl.py` makes `qrx_os3_minigl_gen.h` from the SDK's `libraries/minigl_dispatch.h`:
+  the slot list, the argument offsets, and a forward to the GL door (`tools/qrxgl68k`, host Mesa)
+  for each gl* slot that the door has. The rest is by hand.
+- mglCreateContext opens a window of the asked size on the Workbench screen; mglSwitchDisplay reads
+  the frame back (`qgl_read_frame`) and writes it into the window with WritePixelArray.
+- MiniGL's own tokens: `MGL_UBYTE_ARGB`/`BGRA` colour arrays are reordered at each draw,
+  `MGL_UNSIGNED_SHORT_4_4_4_4`/`5_6_5` become GL's packed formats, `MGL_Z_OFFSET` a polygon offset;
+  its hints and capabilities are kept as state. GL_EXTENSIONS leaves out `GL_MGL_ARB_multitexture`
+  and the `GL_RGL_*` ones, so GLQuake takes its plain-GL paths.
+- `QRX_OS3_MINIGLDEBUG=1` logs the context and every 100th frame; `QRX_OS3_NOMINIGL=1` leaves
+  minigl.library to the disk (a 68k one, e.g. with Wazp3D).
+
+GLQuake040 (`-windowmode -width 640 -height 480`, shareware id1) plays its demo at about 12 frames
+per second in the guest: `docs/aminet/glquaker200-minigl-qrxos3-qrxdesktop.png`.
+
 ## Build and run
 
 ```sh

@@ -466,10 +466,11 @@ static void service_call(QRXFullCPU *c,uint32_t block){
     if(svc==QRX_HOSTCTL_SERVICE){qrx_hostctl_call(c->ram_owned,c->vm.ram.size,q);return;}
     /* Users and their encrypted home volumes. */
     if(svc==QRX_VAULT_SERVICE){
-        uint32_t a[13];
+        uint32_t a[14];
         for(unsigned i=0;i<13;i++)a[i]=rd32(q+16+i*4u);
+        a[13]=0;
         qrx_vault_call(rd32(q+12),a,c->ram_owned,c->vm.ram.size);
-        for(unsigned i=8;i<13;i++)wr32(q+16+i*4u,a[i]);
+        for(unsigned i=8;i<14;i++)wr32(q+16+i*4u,a[i]);
         return;
     }
     shadow_sync(c,rd32(q+8),rd32(q+4));
