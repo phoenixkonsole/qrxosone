@@ -686,6 +686,9 @@ static int mui_intuition(qrx_mos_t *m, const char *name, uint32_t *r)
                 for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
                     qrx_mos_log(m, "   super tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u));
             }
+            if (mg && RD32(mg) == 0x104u)               /* OM_GET: which attribute, what it gave */
+                qrx_mos_log(m, "   OM_GET %08x -> %08x", RD32(mg + 4),
+                            qrx_mos_valid(m, RD32(mg + 8), 4) ? RD32(RD32(mg + 8)) : 0);
         }
         return 1;
     }

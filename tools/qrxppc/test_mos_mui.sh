@@ -37,9 +37,16 @@ if [ -f "$A/Classes/Zune/Listtree.mcc" ]; then
     mkdir -p "$SYS/Classes/Zune"
     cp "$A"/Classes/Zune/*.mcc "$SYS/Classes/Zune/"
 fi
+# QRX_ZUNE_CLASSES: a directory of further Zune classes (Scrollgroup.mui, Virtgroup.mui, ...),
+# e.g. Classes/Zune of the desktop prebuilt; Zune opens them as LIBS:Zune/<name>
+if [ -n "${QRX_ZUNE_CLASSES:-}" ] && [ -d "$QRX_ZUNE_CLASSES" ]; then
+    mkdir -p "$SYS/Classes/Zune"
+    cp "$QRX_ZUNE_CLASSES"/* "$SYS/Classes/Zune/"
+fi
 cat > "$SYS/S/Startup-Sequence" <<EOS
 SetClock LOAD
 Assign >NIL: T: SYS:T
+Assign >NIL: LIBS: SYS:Classes ADD
 Run >NIL: C:EC64Input
 Wait 2
 QRXMorphOS SYS:MorphOS/mui

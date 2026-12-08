@@ -3,11 +3,11 @@
 Ein Image, das man auf eine SD-Karte schreibt. Der Pi 4 startet damit direkt in QRX OS One,
 wie früher Amithlon: Linux ist nur der Unterbau.
 
-## Stand 2026-12-08: Image `2026-12-08b` und das schwarze Bild auf dem Pi 4
+## Stand 2026-12-08: Image `2026-12-08c` und das schwarze Bild auf dem Pi 4
 
-**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08b.img.xz`. Es ist 155 MB groß, liegt in zwei Teilen
-unter 100 MB vor und ist entpackt 1777 MiB groß.
-- Zusammensetzen: `cat QRX-ARMithlon-Pi4-2026-12-08b.img.xz.part* > QRX-ARMithlon-Pi4-2026-12-08b.img.xz`.
+**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08c.img.xz`. Es ist 237 MB groß, liegt in drei Teilen
+unter 100 MB vor und ist entpackt 2438 MiB groß.
+- Zusammensetzen: `cat QRX-ARMithlon-Pi4-2026-12-08c.img.xz.part* > QRX-ARMithlon-Pi4-2026-12-08c.img.xz`.
 - Die SHA256-Summen aller Formen stehen in der `.sha256`-Datei.
 - Auf die Karte schreiben mit dem Raspberry Pi Imager („Eigenes Image“) oder mit `dd`.
 
@@ -22,11 +22,19 @@ unter 100 MB vor und ist entpackt 1777 MiB groß.
   - App Store,
   - Mixer und Kontofenster mit Tipps.
 - Das 32-Bit-System als Rückfall. Es ist das aus `21d`, weil es auf dem Build-Rechner kein 32-Bit-AROS-SDK gibt.
-- Vorinstalliert: KittyPlay, PawHub, ARES AV, PawCast, Blender.
+- Vorinstalliert: ThunderCat (Browser, Firefox 153.8), KittyPlay, PawHub, ARES AV, PawCast, Blender.
+
+**Neu in `08c` gegenüber `08b`:** ThunderCat for AROS ist vorinstalliert (`/data/user/Apps64/thundercat`, in QRX
+OS One 64 `SYS:Apps/thundercat`, Start: `Execute APPS:thundercat/Start`). Sonst unverändert; `08c` entstand mit
+`respin.py --base …-08b.img.xz --system32 <Slot von 08b>`. ThunderCat selbst ist auf der x86-Engine geprüft
+(Startseite, gezeichnet von WebRender in Software); auf dem Pi und unter qemu noch nicht. Im Image ist es Byte
+für Byte das geprüfte Programm. Es braucht 2 GB Gast-RAM und belegt installiert 554 MB.
+
+![ThunderCat in QRX OS One 64](screenshots/thundercat-qrx64.png)
 
 **Was fehlt:** QRXOS4. Ihm fehlt `os4gen/qrx_os4_gen.h`, das das AmigaOS-4.1-SDK braucht.
 
-**Unter qemu mit der Pi-Engine geprüft (Bildschirmfotos):**
+**Unter qemu mit der Pi-Engine geprüft (Bildschirmfotos von `08b`):**
 - Probelauf → aktuell.
 - Kontofenster mit Vorschlag, danach Desktop mit Mixer.
 - Aura öffnet sich.

@@ -429,6 +429,43 @@ AmiRocket (Rocket.Chat) runs unchanged in the QRXDesktop
 - `QRX_REACTION_TREE=1` prints the layout tree with boxes once per window size;
   `QRX_REACTION_LOG=1` also logs texteditor attributes and unknown methods.
 
+## MUI: AmiScord, NListtree, PushMethod, Zune on a big-endian 64-bit CPU (2026-12-08)
+
+AmiScord (Discord, MUI) runs unchanged in the QRXDesktop
+([picture](aminet/amiscord-discord-qrxos3-qrxdesktop.png)) against the Discord test server in
+`tools/qrxppc/os3-tests/discord` (`mock_discord.py`: REST and a zlib-stream gateway on port 443;
+`mkcerts.py` makes a test CA whose `<hash>.0` goes into `AmiSSL/Certs`, valid from 1970 because a
+guest without a battery clock starts at 01.01.). What it needed:
+
+- **NListtree.mcc** is bridged like Listtree (same node layout: MinNode, tn_Name, tn_Flags,
+  tn_User). Its hooks (Construct, Destruct, Display, Compare, Open/Close, MultiTest, CopyToClip,
+  FindName, FindUserData) get A1 as an array {HookID, arguments}, translated both ways.
+- **MUIM_Application_PushMethod** makes its destination object and method message host values
+  (`method_to_host`, shared with MUIM_Notify). Zune keeps the copy and sends it later, so guest
+  pointers in it crashed the host. Arguments after a MUIM_CallHook hook stay guest values (the
+  hook runs in the guest).
+- **Object mirrors** have room for MUI_NotifyData and MUI_AreaData (68 bytes, which sync_area
+  writes; plain objects had 20 bytes before, so the next heap block was overwritten), and
+  carry `mnd_GlobalInfo` from the first application on: `_app(obj)` works for objects that were
+  added at run time (InitChange, OM_ADDMEMBER, ExitChange) and not called since.
+- The scheduler's idle loop polls Zune's signals (`qrx_mos_mui_poll`): with the program's network
+  tasks waiting on timeouts, the main task's Wait() for its MUI signal never ran the GUI pump.
+- **bsdsocket errno is per task**: SetErrnoPtr / SBTC_ERRNO*PTR, Errno() and h_errno belong to the
+  task that opened its own base. AmiScord's REST task saw the gateway task's EINPROGRESS and closed
+  its TLS connection.
+- exec AllocSignal/FreeSignal take a byte (68k code does `move.b #-1,d0`).
+- **Zune's `get()` macro** (muimaster, NList, TextEditor;
+  `aros-5b5fd4c-qrx-zune-get-be64.patch`) converts the IPTR to the storage's type instead of
+  overlaying both in a union. On a big-endian 64-bit CPU a LONG in that union was the IPTR's
+  upper half (0): Balance always thought its group was vertical (so a horizontal group with a
+  Balance had a fixed height), Scrollgroup lost its virtual size.
+- 68k libraries of the distribution: `tools/armithlon/fetch-libs68.sh` fetches codesets.library
+  (and its Charsets) from Aminet into `Libs68k/`; `build-qrxos64.sh` copies them (QRX_LIBS68).
+- Debugging: `QRX_MOS_MUILOG=1` also logs MUIM_Notify targets, CallHook hooks and the MinMax of
+  the program's own classes; `QRX_MOS_MUITREE=n` prints every window's object tree (class, box,
+  MinMax) n seconds after the first NewInput, `QRX_MOS_MUITREE=exit` the group after each
+  MUIM_Group_ExitChange.
+
 ## File system handlers as AROS devices: `--mount` (2026-12-08)
 
 A 68k DOS handler (AmiNFSv3's `L:nfs-handler`, NFSv3 over TCP) runs as a real AROS device:

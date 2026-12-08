@@ -46,9 +46,17 @@ grep -q "QRX OS One 64" "$SRC/rom/filesys/ram/mmakefile.src" ||
 # posixc: 4096 descriptors a program instead of 128 (Chromium under qrx-win64 and qrx-x64 keeps hundreds open)
 grep -q "512 \* 8" "$SRC/compiler/crt/posixc/__fdesc.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-posixc-fds.patch"
+# Zune's external Scrollgroup.mui answers OM_GET (MUIA_Scrollgroup_Contents; RapaGUI's Vault asks for it)
+grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/classes/scrollgroup.conf" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-zune-scrollgroup.patch"
 # AHI for m68k64: its config.sub and configure know the target, the mode files build with clang's
 # assembler, the 32-bit tags of the mode files are read right on a big-endian 64-bit CPU, and
 # Drivers/QRXHost (qrxhost.audio from qrxahi/) is built with the other drivers
+# Zune's get() macro (muimaster, NList, TextEditor): the value converted to the storage's type, not
+# overlaid in a union, which on a big-endian 64-bit CPU left a LONG with the IPTR's upper half (0):
+# Balance always vertical, Scrollgroup without its virtual size
+grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/macros.h" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-zune-get-be64.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
   { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }

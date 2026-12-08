@@ -11,6 +11,8 @@
  *   --mem <MiB>       guest memory size (default 96)
  *   --root <dir>      host directory holding unknown volumes as <dir>/<VOL>
  *   --assign N=<dir>  map the Amiga volume or assign N: to a host directory
+ *   --seconds <s>     end the program after s seconds (unattended runs)
+ *   --start-at <s>    on the 68100EC64 board: start once the machine has run s seconds
  *
  * The exit code is the program's return code, or 20 if it stopped on a
  * fault (the reason is printed on stderr). */
@@ -19,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #ifdef __AROS__
 #include <proto/exec.h>
 #include <dos/dosextens.h>
@@ -78,9 +81,26 @@ static uint8_t *read_file(const char *path, uint32_t *size)
     return buf;
 }
 
+/* the 68100EC64 board's uptime in ms (0 elsewhere), for --start-at */
+static uint64_t board_uptime_ms(void)
+{
+#if defined(__AROS__) && defined(__m68k64__)
+    if (*(volatile uint64_t *)0xFFFFFFFF00000000UL == 0x5152584543363442ULL)   /* "QRXEC64B" */
+        return *(volatile uint64_t *)(0xFFFFFFFF00000000UL + 0x0368u) / 1000u;    /* QEC64_UPTIME_US */
+#endif
+    return 0;
+}
+
+/* --seconds for HLE calls that wait for the user (an EasyRequest) */
+static int mos_time_over(qrx_mos_t *m)
+{
+    return m->deadline_ms && qrx_mos_now_ms() >= m->deadline_ms;
+}
+
 int main(int argc, char **argv)
 {
     static qrx_mos_t m;
+    uint32_t seconds = 0, start_at = 0;
     int info = 0, trace = 0, wb = 0, stats = 0, i, rc;
     uint32_t heartbeat = 0;
     int nojit = 0, jitbench = 0, mostrace_on = 0;
@@ -103,6 +123,10 @@ int main(int argc, char **argv)
             trace = 1;
         else if (strcmp(argv[i], "--wb") == 0)
             wb = 1;
+        else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc)
+            seconds = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--start-at") == 0 && i + 1 < argc)
+            start_at = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--heartbeat") == 0 && i + 1 < argc)
             heartbeat = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--tracelib") == 0 && i + 1 < argc)
@@ -237,6 +261,13 @@ int main(int argc, char **argv)
     if (!m.has_abox)
         fprintf(stderr, "QRXMorphOS: warning: %s has no __abox__ marker\n", path);
 
+    while (start_at && board_uptime_ms() && board_uptime_ms() < (uint64_t)start_at * 1000u)
+        usleep(100000);
+    if (seconds)
+    {
+        m.deadline_ms = qrx_mos_now_ms() + (uint64_t)seconds * 1000u;
+        m.time_over = mos_time_over;
+    }
     rc = qrx_mos_run(&m, args);
     fflush(stdout);
     if (rc < 0) {

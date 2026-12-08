@@ -69,7 +69,7 @@ def guild():
 
 
 def log(*a):
-    print(*a, flush=True)
+    print("%.3f" % (time.time() % 1000), *a, flush=True)
 
 
 # ------------------------------------------------------------------ gateway
@@ -228,7 +228,16 @@ def rest(conn, method, path, body):
     return reply(conn, 404, {"message": "404: Not Found", "code": 0})
 
 
-def client(conn):
+def client(conn, ctx=None):
+    if ctx:
+        # the handshake in the connection's own thread: a client that opens several connections
+        # and drives them in another order (AmiScord: CDN and REST) does not wait for each other
+        try:
+            conn = ctx.wrap_socket(conn, server_side=True)
+        except (ssl.SSLError, OSError) as e:
+            log("TLS ERR", e)
+            conn.close()
+            return
     try:
         f = conn.makefile("rb")
         while True:
@@ -276,14 +285,8 @@ def main():
     log("mock Discord on port", a.port)
     while True:
         c, _ = s.accept()
-        if ctx:
-            try:
-                c = ctx.wrap_socket(c, server_side=True)
-            except (ssl.SSLError, OSError) as e:
-                log("TLS ERR", e)
-                c.close()
-                continue
-        threading.Thread(target=client, args=(c,), daemon=True).start()
+        log("connect")
+        threading.Thread(target=client, args=(c, ctx), daemon=True).start()
 
 
 if __name__ == "__main__":

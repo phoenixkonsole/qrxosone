@@ -1894,6 +1894,10 @@ static void dump_libraries(void)
 static void heartbeat(qrx_mos_t *m)
 {
     uint64_t now;
+    if (m->deadline_ms && !m->exited && qrx_mos_now_ms() >= m->deadline_ms) {
+        m->deadline_ms = 0;
+        qrx_mos_stop(m, "time limit (--seconds)");
+    }
     if (!m->heartbeat_ms)
         return;
     now = qrx_mos_now_ms();
@@ -2731,6 +2735,10 @@ uint32_t qrx_mos_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj,
 {
     uint32_t regs[15] = { 0 };
     uint32_t entry = qrx_mos_rd32(m, hook + 8);
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))      /* debugging: every hook of the program called */
+        qrx_mos_log(m, "hook 0x%08x (entry 0x%08x): object 0x%08x, message 0x%08x (%08x %08x %08x)", hook, entry,
+                    obj, msg, msg ? qrx_mos_rd32(m, msg) : 0, msg ? qrx_mos_rd32(m, msg + 4) : 0,
+                    msg ? qrx_mos_rd32(m, msg + 8) : 0);
     regs[8 + 0] = hook;
     regs[8 + 2] = obj;
     regs[8 + 1] = msg;
