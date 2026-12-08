@@ -327,14 +327,14 @@ static void mkdirs(const char *path)
     for (k = 1; t[k]; k++) if (t[k] == '/') { t[k] = 0; mkdir(t, 0755); t[k] = '/'; }
     mkdir(t, 0755);
 }
-static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, size_t max)
+static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, size_t max, char *prog, size_t pmax, unsigned *nprog)
 {
     FILE *f = fopen(exe, "rb");
     uint8_t *a = NULL;
     long n;
     uint32_t eocd = 0, cd, cdsize, count, delta, i, p;
     int ok = 0;
-    setup[0] = 0;
+    setup[0] = 0; prog[0] = 0; *nprog = 0;
     if (!f) return 0;
     fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
     if (n > 64 && n < (256L << 20) && (a = (uint8_t *)malloc((size_t)n)) && fread(a, 1, (size_t)n, f) == (size_t)n) ok = 1;
@@ -371,11 +371,12 @@ static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, s
         }
         if ((f = fopen(path, "wb"))) { ok = fwrite(out, 1, usize, f) == usize; fclose(f); } else ok = 0;
         free(out);
-        if (!strchr(name, '/') && !strcasecmp(name, "setup.exe")) snprintf(setup, max, "%s", path);
+        if (!strchr(name, '/') && !strcasecmp(name, "setup.exe")) snprintf(setup, max, "%s", name);
+        else if (!strchr(name, '/') && nl > 4 && !strcasecmp(name + nl - 4, ".exe")) { if (!prog[0]) snprintf(prog, pmax, "%s", name); (*nprog)++; }
     }
     free(a);
     if (ok) qw_log(w, "WinZip: %u files unpacked into %s", (unsigned)count, dir);
-    return ok && setup[0];
+    return ok;
 }
 /* path: an AmigaDOS path of a 16-bit program. Fills out with the 32-bit program to run. */
 int qw_ne_redirect(qwin *w, const char *path, char *out, size_t max)
@@ -401,19 +402,53 @@ int qw_ne_redirect(qwin *w, const char *path, char *out, size_t max)
         FILE *f = fopen(path, "rb");
         int zip = 0;
         if (f) {
-            uint8_t t[22];
-            if (!fseek(f, -22, SEEK_END) && fread(t, 1, 22, f) == 22 && le32(t) == 0x06054B50u) zip = 1;
+            uint8_t t[1024];
+            long len, k;
+            /* the end record near the end: NFS II has a stray byte after it */
+            fseek(f, 0, SEEK_END); len = ftell(f);
+            if (len > 22 && !fseek(f, len > (long)sizeof(t) ? len - (long)sizeof(t) : 0, SEEK_SET)) {
+                long got = (long)fread(t, 1, sizeof(t), f);
+                for (k = got - 22; k >= 0 && !zip; k--) if (le32(t + k) == 0x06054B50u && k + 22 + le16(t + k + 20) <= got) zip = 1;
+            }
             fclose(f);
         }
         snprintf(tmp, sizeof(tmp), "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != '/' && dir[strlen(dir) - 1] != ':' ? "/" : "", sub);
-        if (zip && wzse_unpack(w, path, tmp, setup, sizeof(setup)) && image_kind(setup) == 1) {
+        if (zip) {
             extern void qw_fs_force_root(const char *root, const char *cwd);
-            const char *sb = strrchr(setup, '/');
-            qw_log(w, "%s is a WinZip self-extractor: running %s", base, setup);
-            qw_fs_force_root(dir[0] ? dir : ".", sub);
-            snprintf(w->exe_win, sizeof(w->exe_win), "C:\\WINDOWS\\TEMP\\WZSE0.TMP\\%s", sb ? sb + 1 : "SETUP.EXE");
-            snprintf(out, max, "%s", setup);
-            return 1;
+            char prog[260], run[1500], dest[1300], top[64];
+            unsigned nprog;
+            size_t k;
+            if (wzse_unpack(w, path, tmp, setup, sizeof(setup), prog, sizeof(prog), &nprog)) {
+                if (setup[0]) {
+                    snprintf(run, sizeof(run), "%s/%s", tmp, setup);
+                    if (image_kind(run) == 1) {
+                        qw_log(w, "%s is a WinZip self-extractor: running %s", base, run);
+                        qw_fs_force_root(dir[0] ? dir : ".", sub);
+                        snprintf(w->exe_win, sizeof(w->exe_win), "C:\\WINDOWS\\TEMP\\WZSE0.TMP\\%s", setup);
+                        snprintf(out, max, "%s", run);
+                        return 1;
+                    }
+                } else if (nprog == 1) {
+                    /* No setup program: a self-extracting game (Need for Speed II's demo, whose
+                       16-bit stub copies the folders install.win names). It goes to C:\NAME, the
+                       archive's name, and its one program starts there. */
+                    snprintf(top, sizeof(top), "%s", base);
+                    if ((dot = strrchr(top, '.'))) *dot = 0;
+                    for (k = 0; top[k]; k++) top[k] = (char)toupper((unsigned char)top[k]);
+                    snprintf(dest, sizeof(dest), "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != '/' && dir[strlen(dir) - 1] != ':' ? "/" : "", top);
+                    snprintf(run, sizeof(run), "%s/%s", dest, prog);
+                    if (image_kind(run) != 1) {          /* not there yet: move the unpacked folder */
+                        if (rename(tmp, dest) != 0) { qw_log(w, "%s: cannot move %s to %s", base, tmp, dest); return 0; }
+                    }
+                    if (image_kind(run) == 1) {
+                        qw_log(w, "%s is a self-extracting program: unpacked to C:\\%s, running %s", base, top, prog);
+                        qw_fs_force_root(dir[0] ? dir : ".", top);
+                        snprintf(w->exe_win, sizeof(w->exe_win), "C:\\%s\\%s", top, prog);
+                        snprintf(out, max, "%s", run);
+                        return 1;
+                    }
+                }
+            }
         }
     }
     if (find_in(dir, "_INST32I.EX_", alt, sizeof(alt))) {
