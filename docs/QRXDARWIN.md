@@ -150,11 +150,17 @@ werden; sie liegt deshalb nicht im Repository, auch keine Bildschirmfotos. Dafü
   Mipmap-Filter stehen lässt (Apples Treiber tastet dann Ebene 0 ab, Mesa nennt die Textur unvollständig).
 - Fenster folgen nur Zeichenflächen ab 64 Pixeln (Halos 10×10-Testkontexte), Alpha-Kanal im Pixelformat,
   `CGWarpMouseCursorPosition` (Mausblick über Deltas mit Zurücksetzen in die Mitte).
+- Ton: Halo streamt Musik und Effekte (Ogg Vorbis, selbst dekodiert) in 550-Frame-Puffern über den Sound Manager und
+  füllt den nächsten Puffer erst im Rückruf nach. Auf dem Mac läuft der Rückruf zur Interrupt-Zeit; hier reiht der
+  Mischer die Puffer selbst lückenlos aneinander, und die Warteschlange wird bis zu 400 ms im Voraus abgearbeitet
+  (`QRX_DARWIN_SOUND_LEAD=ms`), Rückrufe laufen bei jeder Zeitscheibe, nie innerhalb von `SndDoCommand`. Damit sind
+  Menümusik und Spielton lückenlos (geprüft über SDLs Disk-Audio-Treiber: keine Aussetzer, keine Sprünge an
+  Puffergrenzen).
 - Fehlersuche: `QRX_DARWIN_GL_DEBUG=1` (GL-Fehler, Texturen, Programme; `=p` gibt Programme aus),
   `QRX_DARWIN_GL_FRAME=n` (Zustand und Bildinhalt nach jedem Zeichenaufruf des Frames n, mit
   `QRX_DARWIN_GL_PIXEL=x,y` ein Pixel), `QRX_DARWIN_WATCH=adr` mit `QRX_DARWIN_JIT=0` (Schreibzugriffe beobachten).
 
-Nächste Schritte: Messung auf echter Pi-4-Hardware, Ton der Halo-Demo prüfen, Leistung im Spiel.
+Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel.
 
 ## Fahrplan
 
