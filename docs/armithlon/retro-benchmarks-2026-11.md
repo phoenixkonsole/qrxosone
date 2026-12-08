@@ -213,7 +213,7 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
 | MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
 | Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
-| Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | Hauptfenster mit Menü, wartet auf Rennstart |
+| Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
 | Rogue Squadron | Direct3D 6 | schwarz | schwarz: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
@@ -349,6 +349,15 @@ Schneegelände, im Interpreter auf dem Linux-Host etwa 5 bis 10 Bilder pro Sekun
   nicht. Mit `keydown 0x0D`, `wait 600`, `keyup 0x0D` startet es.
 
 ![Shadows of the Empire, Battle of Hoth](screenshots/shadows-hoth-qrxwin32.png)
+
+Monster Truck Madness 1 und 2, Stand 2026-12-08: Die Menübilder hatten falsche Farben.
+Die Spiele bauen ihre Identitätspalette aus `GetDIBColorTable` der eigenen 8-Bit-DIB-Section,
+und das war ein Stub mit 0 Einträgen. Jetzt liefert es die Farbtabelle der DIB-Section, die im DC
+ausgewählt ist (`qw_dib_getcolortable` in `win32/gdi.c`). Der Absturz von MTM2 bei `005d6dc1` tritt
+nicht mehr auf: Die Trial lädt die Strecke und zeigt den Demo-Modus mit Rennen. Hellbender fliegt
+ebenfalls ohne Absturz.
+
+![Monster Truck Madness 2, Menü](screenshots/mtm2-menu-qrxwin32.png)
 
 ## 3DMark99 MAX (Stand 2026-12-02)
 
