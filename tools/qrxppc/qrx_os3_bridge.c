@@ -320,12 +320,37 @@ static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t 
     for (i = 0; i < n && i + 1 < 12; i++)
         args[i + 1] = reg(m, regs[i]);
     *r = 0;
+    if (m->trace_left > 0 && m->cur == m->trace_task) {
+        /* QRX_REACTION_LOG=3: the bridged calls belong to the trace too */
+        char t[160];
+        int o = snprintf(t, sizeof(t), "bridge %s/%s(", lib, name);
+        for (i = 0; i < n && o < (int)sizeof(t) - 12; i++)
+            o += snprintf(t + o, sizeof(t) - o, "%s%08x", i ? "," : "", args[i + 1]);
+        qrx_mos_log(m, "%s)", t);
+        if (strstr(name, "SetGadgetAttrs") || strstr(name, "SetAttrs") || strstr(name, "NewObject")) {
+            uint32_t tl = args[strstr(name, "SetGadgetAttrs") ? 4 : strstr(name, "NewObject") ? 3 : 2], g = 0;
+            while (tl && g++ < 32) {
+                uint32_t tt = qrx_mos_rd32(m, tl), tv = qrx_mos_rd32(m, tl + 4);
+                if (!tt)
+                    break;
+                {
+                    char sv[80] = "";
+                    if (tv >= 0x1000u && tv < 0x80000000u)
+                        qrx_mos_str(m, tv, sv, sizeof(sv));
+                    qrx_mos_log(m, "bridge   tag %08x = %08x \"%.40s\"", tt, tv, sv);
+                }
+                tl = tt == 2 ? tv : tl + 8;
+            }
+        }
+    }
     if (gfx)
         done = qrx_os4_gfx_method(m, &os4, lib, name, r);
     else if (!strcmp(lib, "intuition"))
         done = qrx_os4_boopsi_method(m, &os4, name, r) || qrx_os4_reaction_method(m, &os4, lib, name, r);
     else
         done = qrx_os4_reaction_method(m, &os4, lib, name, r);
+    if (m->trace_left > 0 && m->cur == m->trace_task)
+        qrx_mos_log(m, "bridge %s/%s -> %08x%s", lib, name, *r, done ? "" : " (not answered)");
     memcpy(args, saved, sizeof(args));
     return done;
 }

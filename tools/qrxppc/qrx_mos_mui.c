@@ -468,6 +468,13 @@ static IPTR num(uint32_t v)
 static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 {
     Object *o;
+    /* a mirror of a host window, screen or font: the host object itself */
+    if (attr == QRX_MUIA_Window_Window || attr == QRX_MUIA_Window_Screen || attr == QRX_MUIA_Font) {
+        void *h = qrx_mos_gui_host_of(m, v, attr == QRX_MUIA_Window_Window ? 0 :
+                                            attr == QRX_MUIA_Window_Screen ? 1 : 2);
+        if (h)
+            return (IPTR)h;
+    }
     switch (attr_kind(attr)) {
     case MT_SINT:
         return (IPTR)(SIPTR)(int32_t)v;
@@ -579,6 +586,14 @@ static uint32_t guest_object_list(qrx_mos_t *m, struct List *l)
 static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 {
     uint8_t *p = (uint8_t *)v;
+    /* Zune's intuition objects: the guest gets its mirror (a program reads Window->LeftEdge) */
+    if (attr == QRX_MUIA_Window_Window)
+        return v ? qrx_mos_gui_window(m, (void *)v) : 0;
+    if (attr == QRX_MUIA_Window_Screen)
+        return v ? qrx_mos_gui_screen(m, (void *)v) : 0;
+    if (attr == QRX_MUIA_Font && v >= 0x100000u && v < (IPTR)-0x100000 &&
+        !(p >= m->mem && p < m->mem + m->mem_size))
+        return qrx_mos_gui_font(m, (void *)v);   /* a struct TextFont *, not a MUIV_Font_* */
     if (attr == QRX_MUIA_Group_ChildList || attr == QRX_MUIA_Family_List ||
         attr == QRX_MUIA_Application_WindowList)
         return guest_object_list(m, (struct List *)v);
