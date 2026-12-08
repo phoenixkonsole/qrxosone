@@ -875,7 +875,7 @@ FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags
     }
     /* With Direct3D on the host GPU, the frame is the host's: a fill of the render target or of a
        Z buffer is a Clear there (Shadows of the Empire clears its back buffer so) */
-    if (g_d3d_active && (fl & (0x400u | 0x20000u)) && !(d->caps & 0x1000u) && d->bpp >= 15) {
+    if (g_d3d_active && (fl & (0x400u | 0x20000u | 0x02000000u)) && !(d->caps & 0x1000u) && (d->bpp >= 15 || (d->caps & 0x20000u))) {
         static uint32_t rect;
         uint32_t args[7], v = fx ? RD32(fx + 80) : 0, col = 0xFF000000u, k, ch[3] = { 0, 0, 0 };
         uint32_t m[3];
@@ -887,7 +887,7 @@ FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags
         for (k = 0; k < 3; k++) if (m[k]) { uint32_t sh = 0, mx = m[k]; while (!(mx & 1u)) { mx >>= 1; sh++; } ch[k] = ((v & m[k]) >> sh) * 255u / mx; }
         col |= ch[0] << 16 | ch[1] << 8 | ch[2];
         args[0] = 0; args[1] = 1; args[2] = rect;
-        if ((fl & 0x20000u) || (d->caps & 0x20000u)) { args[3] = 2; args[4] = 0; args[5] = 0x3F800000u; }   /* D3DCLEAR_ZBUFFER, 1.0 */
+        if ((fl & (0x20000u | 0x02000000u)) || (d->caps & 0x20000u)) { args[3] = 2; args[4] = 0; args[5] = 0x3F800000u; }   /* D3DCLEAR_ZBUFFER, 1.0 */
         else { args[3] = 1; args[4] = col; args[5] = 0x3F800000u; }                                         /* D3DCLEAR_TARGET */
         args[6] = 0;
         call_host(w, "D3DL_Clear", 7, args);
@@ -895,6 +895,10 @@ FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags
     if (fl & 0x400) {                                                  /* COLORFILL */
         fill(w, d, dr, fx ? RD32(fx + 80) : 0);
         after_draw(w, d);
+        return DD_OK;
+    }
+    if (fl & 0x02000000u) {                                            /* DEPTHFILL */
+        if (d->bpp >= 8) fill(w, d, dr, fx ? RD32(fx + 80) : 0xFFFFFFFFu);
         return DD_OK;
     }
     if (!s) {
