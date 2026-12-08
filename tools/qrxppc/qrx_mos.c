@@ -2139,7 +2139,7 @@ static int exec_loop(qrx_mos_t *m)
             static int fast_off = -1;
             qrx_mos_fast_t fc;
             if (fast_off < 0)
-                fast_off = getenv("QRX_MOS_NOFAST") != NULL;
+                fast_off = getenv("QRX_MOS_NOFAST") != NULL || getenv("QRX_MOS_SEMDEBUG") != NULL;
             if (!fast_off && !m->trace && !m->tracelib[0] && callstat_on <= 0 && m->sysbase) {
                 uint32_t k;
                 fc.execbase = m->sysbase;
