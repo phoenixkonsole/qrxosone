@@ -593,7 +593,10 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
             return 0xFFFFFFFFu;         /* NM_BARLABEL */
         if (p >= m->mem && p < m->mem + m->mem_size)
             return (uint32_t)(p - m->mem);
-        if (attr_kind(attr) == MT_PTR || (attr_kind(attr) == MT_MIXED && v < 0x100000u))
+        /* MT_MIXED: small numbers either way (MUIA_Font's MUIV_Font_Button is -7: on a 64-bit
+         * host 0xfffffffffffffff9, which strlen() took for a host string) */
+        if (attr_kind(attr) == MT_PTR || (attr_kind(attr) == MT_MIXED &&
+                                          (v < 0x100000u || v >= (IPTR)-0x100000)))
             return (uint32_t)v;
         {   /* a string in host memory: copy it to the guest */
             size_t n = strlen((const char *)p);

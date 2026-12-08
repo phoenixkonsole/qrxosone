@@ -191,7 +191,7 @@ static inline void qrx_amiga_color(uint8_t *r, uint64_t sz, unsigned n, uint32_t
 static inline void qrx_amiga_beam(uint64_t t, uint8_t b[4])
 {
     uint32_t f = (uint32_t)(t % 20000u) * 313u, line = f / 20000u, h = (f % 20000u) * 227u / 20000u;
-    b[0] = 0x80u;
+    b[0] = 0x80u | 0x23u;      /* LOF, the Alice ID of an AGA PAL machine */
     b[1] = (uint8_t)(line >> 8);
     b[2] = (uint8_t)line;
     b[3] = (uint8_t)h;
