@@ -955,6 +955,12 @@ static void sem_debug(qrx_mos_t *m, const char *what, uint32_t s)
                     m->cur, m->process, (unsigned)m->depth, m->ppc.cpu.lr, qrx_mos_rd16(m, s + 14), RD32(s + 40));
 }
 
+static int sem_free(qrx_mos_t *m, void *arg)
+{
+    uint32_t s = (uint32_t)(uintptr_t)arg;
+    return qrx_mos_rd16(m, s + 14) == 0;
+}
+
 static uint32_t f_obtainsemaphore(qrx_mos_t *m)
 {
     uint32_t s = QRX_A(0), owner = RD32(s + 40);
@@ -968,7 +974,9 @@ static uint32_t f_obtainsemaphore(qrx_mos_t *m)
             m->block_arg = s;
             return 0;
         }
-        qrx_mos_log(m, "ObtainSemaphore(0x%08x): held by another task, cannot wait here", s);
+        /* inside a call into the program (a dispatcher): the other tasks run until it is free */
+        if (!qrx_mos_nested_until(m, sem_free, (void *)(uintptr_t)s, 0))
+            qrx_mos_log(m, "ObtainSemaphore(0x%08x): held by another task, cannot wait here", s);
     }
     qrx_mos_wr16(m, s + 14, (uint16_t)(qrx_mos_rd16(m, s + 14) + 1));
     qrx_mos_wr16(m, s + 44, (uint16_t)(qrx_mos_rd16(m, s + 44) + 1));

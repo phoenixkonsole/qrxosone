@@ -993,12 +993,26 @@ static uint32_t s_gethostbyname(qrx_mos_t *m)
         return 0;
     qrx_mos_str(m, A(0), name, sizeof(name));
     he = gethostbyname(name);
-    if ((!he || he->h_addrtype != AF_INET) && (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost"))) {
+    if (qrx_mos_env_on("QRX_MOS_NETDEBUG"))       /* which hosts a program looks up */
+        qrx_mos_log(m, "gethostbyname(\"%s\") -> %s", name, he ? "found" : "not found");
+    const char *fallback = getenv("QRX_MOS_RESOLVE");
+    unsigned f0, f1, f2, f3;
+    int fb_ok = fallback && sscanf(fallback, "%u.%u.%u.%u", &f0, &f1, &f2, &f3) == 4 &&
+                f0 < 256 && f1 < 256 && f2 < 256 && f3 < 256;
+    if ((!he || he->h_addrtype != AF_INET) &&
+        (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost") ||
+         fb_ok)) {
         /* the machine's own name (gethostname), which no name server knows: the loopback
-         * address, as /etc/hosts gives it (GLQuake's NET_Init looks itself up so) */
-        static char lo_addr[4] = { 127, 0, 0, 1 }, *lo_list[2] = { lo_addr, NULL }, *no_alias[1] = { NULL };
-        static char lo_name[16];
+         * address, as /etc/hosts gives it (GLQuake's NET_Init looks itself up so).
+         * QRX_MOS_RESOLVE=<address>: every other name no name server knows is that address
+         * (a machine whose only way out is a forwarder there, e.g. to an HTTPS proxy) */
+        static char lo_addr[4], *lo_list[2] = { lo_addr, NULL }, *no_alias[1] = { NULL };
+        static char lo_name[256];
         static struct hostent lo;
+        uint32_t a = (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost")) ? 0x7f000001u
+                                                                                 : (f0 << 24 | f1 << 16 | f2 << 8 | f3);
+        lo_addr[0] = (char)(a >> 24); lo_addr[1] = (char)(a >> 16);
+        lo_addr[2] = (char)(a >> 8);  lo_addr[3] = (char)a;
         snprintf(lo_name, sizeof(lo_name), "%s", name);
         lo.h_name = lo_name;
         lo.h_aliases = no_alias;

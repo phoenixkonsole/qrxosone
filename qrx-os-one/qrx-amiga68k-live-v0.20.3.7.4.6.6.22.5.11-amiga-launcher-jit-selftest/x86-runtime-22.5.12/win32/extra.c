@@ -210,7 +210,15 @@ FN(x_fail_m1) { UNUSED; return 0xFFFFFFFFu; }
 FN(x_mktemp) { UNUSED; return a[0]; }
 
 /* ------------------------------------------------------------------ kernel32 */
-FN(x_GetLocaleInfoA) { const char *v = "1252"; uint32_t L = 4; UNUSED; if (!a[3]) return L + 1; if (a[3] < L + 1) return 0; put_s(w, a[2], v); return L + 1; }
+FN(x_GetLocaleInfoA) {
+    const char *v = qw_locale_str(w, a[1]);
+    uint32_t L = (uint32_t)strlen(v);
+    if (a[1] & 0x20000000u) { if (a[3] < 4) return 0; WR32(a[2], (uint32_t)strtoul(v, NULL, 10)); return 4; }   /* LOCALE_RETURN_NUMBER */
+    if (!a[3]) return L + 1;
+    if (a[3] < L + 1) return 0;
+    put_s(w, a[2], v);
+    return L + 1;
+}
 
 /* ------------------------------------------------------------------ user32 */
 /* DEVMODEA: dmBitsPerPel 104, dmPelsWidth 108, dmPelsHeight 112, dmDisplayFrequency 120, dmSize 36, dmFields 40 */

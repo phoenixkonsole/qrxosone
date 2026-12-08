@@ -63,6 +63,7 @@ typedef struct {
     uint32_t obj;       /* guest token, 0 free */
     uint32_t argb, w, h;
     uint32_t bmh;       /* guest struct BitMapHeader */
+    int alpha;          /* the picture has an alpha channel (PDTA_AlphaChannel) */
     uint32_t bm;        /* bitmap made of it, 0 none */
     uint32_t sample, slen, rate, vhdr;   /* a sound (8SVX): 8-bit signed samples in guest memory */
 } dtpic_t;
@@ -551,6 +552,7 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
     size_t n = 0;
     uint8_t *data = NULL, *pix;
     uint32_t w, h, i, st = qrx_os4_tag_value(m, tags, DTA_SourceType, DTST_FILE);
+    int alpha = 0;
     dtpic_t *p = NULL;
     char nm[256] = "";
     if (name)
@@ -617,6 +619,17 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
         return p->obj;
     }
     pix = qrx_os4_png_decode(data, n, &w, &h);
+    if (pix) {
+        /* a PNG with an alpha channel (colour type 4 or 6) or a tRNS chunk: png.datatype says
+         * mskHasAlpha in its BitMapHeader (Hollywood's LoadBrush with LoadAlpha asks so) */
+        alpha = n > 25 && (data[25] == 4 || data[25] == 6);
+        for (i = 8; !alpha && i + 8 <= n; i += 12u + ((uint32_t)data[i] << 24 | data[i + 1] << 16 | data[i + 2] << 8 | data[i + 3])) {
+            if (!memcmp(data + i + 4, "tRNS", 4))
+                alpha = 1;
+            if (!memcmp(data + i + 4, "IDAT", 4))
+                break;
+        }
+    }
     if (!pix)
         pix = qrx_os4_jpeg_decode(data, n, &w, &h);
     if (!pix)
@@ -646,9 +659,11 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
     free(pix);
     p->w = w;
     p->h = h;
+    p->alpha = alpha;
     WR16(p->bmh, w);
     WR16(p->bmh + 2, h);
-    WR8(p->bmh + 8, 24);       /* bmh_Depth */
+    WR8(p->bmh + 8, alpha ? 32 : 24);       /* bmh_Depth */
+    WR8(p->bmh + 9, alpha ? 4 : 0);         /* bmh_Masking: mskHasAlpha */
     WR8(p->bmh + 14, 1);       /* x/y aspect */
     WR8(p->bmh + 15, 1);
     WR16(p->bmh + 16, w);
@@ -677,6 +692,8 @@ static uint32_t dt_get(qrx_mos_t *m, dtpic_t *p, uint32_t tag, uint32_t store)
         v = p->h;
     else if (tag == PDTA_NumColors)
         v = 0;
+    else if (tag == DTA_Dummy + 256)                     /* PDTA_AlphaChannel */
+        v = p->alpha;
     else if (p->sample && (tag == DTA_Dummy + 502 || tag == DTA_Dummy + 513 || tag == DTA_Dummy + 514))
         v = p->sample;                                   /* SDTA_Sample, LeftSample, RightSample */
     else if (p->sample && tag == DTA_Dummy + 503)

@@ -46,6 +46,8 @@ struct qd {
     int trace;              /* -t: imports as they are called */
     int depth;              /* nested calls from native into PowerPC */
     uint32_t stub_next, data_next;
+    /* CFM programs: function pointers there are transition vectors {code, TOC} in these ranges */
+    uint32_t tv_lo[2], tv_hi[2];
     uint32_t errno_addr;    /* the program's errno word */
     int exited, exit_code;
     const char *exe_path;
@@ -77,11 +79,24 @@ void qd_free(qd_t *q, uint32_t addr);
 uint32_t qd_malloc_size(qd_t *q, uint32_t addr);
 uint32_t qd_realloc(qd_t *q, uint32_t addr, uint32_t size);
 uint32_t qd_vm_alloc(qd_t *q, uint32_t size);                      /* page-aligned, zeroed */
+uint32_t qd_vm_alloc_at(qd_t *q, uint32_t addr, uint32_t size, int fixed);
 void qd_vm_free(qd_t *q, uint32_t addr, uint32_t size);
 uint32_t qd_strdup(qd_t *q, const char *s);
 
 /* call PowerPC code from native code (callbacks): up to 8 word arguments */
 uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args);
+/* a function pointer as code address and TOC (r2): CFM transition vectors are followed */
+uint32_t qd_code_ptr(qd_t *q, uint32_t fn, uint32_t *toc);
+uint32_t qd_system_symbol(qd_t *q, const char *name);
+int qd_pef_is_pef(const char *path);
+uint32_t qd_pef_load(qd_t *q, const char *path);   /* returns the main transition vector */
+void qd_pef_init(qd_t *q);
+int qd_open_app_resources(const char *path);
+void qd_set_default_dir(const char *exe);         /* the File Manager default directory: the app folder */
+int qd_load_bundle(qd_t *q, const char *path);    /* a Mach-O bundle at run time: image index or -1 */
+uint32_t qd_bundle_symbol(qd_t *q, int image, const char *mach_o_name);       /* opens and selects a file's resource fork */
+const qd_export_t *qd_lookup_gl(const char *mach_o_name, char *found, size_t size);   /* also glFooARB -> glFoo */
+uint32_t qd_pef_symbol(qd_t *q, const char *mach_o_name);   /* a transition vector, 0 if unknown */                          /* runs the fragment's init routine */
 /* a native function as a PowerPC function pointer (for dyld_func_lookup, callbacks into the HLE) */
 uint32_t qd_stub_for(qd_t *q, const char *name, qd_fn fn);
 void qd_set_errno(qd_t *q, int host_errno);
@@ -103,6 +118,16 @@ extern const qd_export_t qd_toolbox[];
 extern const qd_export_t qd_iokit[];
 extern const qd_export_t qd_sound[];
 void qd_sound_pump(qd_t *q);
+void qd_classic_pump(qd_t *q);
+void qd_thread_set_stopped(qd_t *q, uint32_t id, int stopped);
+void qd_thread_set_switcher(uint32_t id, uint32_t proc, uint32_t param, int in);
+int qd_thread_is_stopped(uint32_t id);
+void qd_thread_kill(qd_t *q, uint32_t id);
+extern const qd_export_t qd_classic[];
+uint32_t qd_get_resource(qd_t *q, uint32_t type, int16_t id);
+uint32_t qd_new_window(qd_t *q, int t, int l, int b, int r);
+uint32_t qd_window_port(qd_t *q, uint32_t w);
+uint32_t qd_main_gdevice(qd_t *q);
 int qd_stream_open(const char *path);
 void qd_stream_play(int id, int on);
 void qd_stream_rewind(int id);

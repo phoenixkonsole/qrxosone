@@ -25,6 +25,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#ifdef __AROS__
+#include <proto/dos.h>
+#include <dos/dostags.h>
+#endif
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -1886,10 +1890,19 @@ static uint32_t d_namefromlock(qrx_mos_t *m)
     uint32_t buf = QRX_D(2), len = QRX_D(3);
     const char *name;
     size_t n;
-    if (!QRX_D(1))
-        name = "SYS:";      /* lock 0: the boot volume's root, as AmigaOS names it (a process
-                             * whose current directory is 0: clib4's getcwd retried forever) */
-    else if (!l)
+    char cwd[512];
+    if (!QRX_D(1)) {
+        /* lock 0: here the directory the program was started in (relative names are the host's
+         * current directory's); in QRX OS One 64 that is an AROS path with its volume. clib4's
+         * getcwd asks for it in a process whose current directory is 0. */
+        name = "PROGDIR:";
+#ifdef __AROS__
+        if (getcwd(cwd, sizeof(cwd)) && strchr(cwd, ':'))
+            name = cwd;
+#else
+        (void)cwd;
+#endif
+    } else if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
     else
         name = lock_fullname(l);
@@ -2702,13 +2715,74 @@ static uint32_t d_findarg(qrx_mos_t *m)
     return (uint32_t)-1;
 }
 
-/* Execute/SystemTagList run host commands only when explicitly allowed. */
+/* SystemTagList(command D1, tags D2). In QRX OS One a command whose program is a MorphOS
+ * executable (ELF, PowerPC) runs through C:QRXMorphOS, an AmigaOS 3 one (HUNK) through C:QRXOS3,
+ * anything else through the system's shell; its input and output are NIL:. SYS_Asynch: 0 when it
+ * started. On a host there is no shell, so the call fails with -1. */
+#define SYS_ASYNCH 0x80000023u
 static uint32_t d_systemtaglist(qrx_mos_t *m)
 {
-    char cmd[512];
+    char cmd[512], prog[512], host[1024], line[2048];
+    const char *rest, *c;
+    unsigned char hd[20];
+    uint32_t async = 0;
+    size_t i = 0;
+    FILE *fp;
+    int kind = 0;                        /* 1 MorphOS ELF, 2 AmigaOS 3 HUNK */
     qrx_mos_str(m, QRX_D(1), cmd, sizeof(cmd));
-    qrx_mos_log(m, "SystemTagList(\"%s\") refused: no Amiga shell in QRXMorphOS", cmd);
+    tag_get(m, QRX_D(2), SYS_ASYNCH, &async);
+    for (c = cmd; *c == ' ' || *c == '\t'; c++)
+        ;
+    if (*c == '"') {
+        for (c++; *c && *c != '"' && i + 1 < sizeof(prog); )
+            prog[i++] = *c++;
+        if (*c == '"')
+            c++;
+    } else {
+        while (*c && *c != ' ' && *c != '\t' && i + 1 < sizeof(prog))
+            prog[i++] = *c++;
+    }
+    prog[i] = 0;
+    rest = c;
+    if (prog[0] && qrx_mos_host_path(m, prog, host, sizeof(host)) && (fp = fopen(host, "rb"))) {
+        if (fread(hd, 1, sizeof(hd), fp) == sizeof(hd)) {
+            if (memcmp(hd, "\177ELF", 4) == 0 && hd[18] == 0 && hd[19] == 20)   /* EM_PPC, big endian */
+                kind = 1;
+            else if (hd[0] == 0 && hd[1] == 0 && hd[2] == 3 && hd[3] == 0xF3)
+                kind = 2;
+        }
+        fclose(fp);
+    }
+    if (kind) {
+        /* an unattended run (--seconds) ends its children with it */
+        char lim[32] = "";
+        uint64_t now = qrx_mos_now_ms();
+        if (m->deadline_ms > now)
+            snprintf(lim, sizeof(lim), " --seconds %u", (unsigned)((m->deadline_ms - now + 999u) / 1000u));
+        snprintf(line, sizeof(line), "C:%s --mem %u%s \"%s\"%s", kind == 1 ? "QRXMorphOS" : "QRXOS3",
+                 (unsigned)(m->mem_size >> 20), lim, host, rest);
+    }
+    else
+        snprintf(line, sizeof(line), "%s", cmd);
+#ifdef __AROS__
+    {
+        BPTR in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE), out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
+        LONG rc;
+        qrx_mos_log(m, "SystemTagList(\"%s\")%s", line, async ? " (asynchronous)" : "");
+        rc = SystemTags((CONST_STRPTR)line, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out,
+                        SYS_Asynch, (IPTR)(async ? TRUE : FALSE), TAG_DONE);
+        if (!async || rc == -1) {
+            Close(in);
+            Close(out);
+        }
+        if (rc == -1)
+            set_err(m, ERROR_OBJECT_NOT_FOUND);
+        return async && rc != -1 ? 0u : (uint32_t)rc;
+    }
+#else
+    qrx_mos_log(m, "SystemTagList(\"%s\") refused: no Amiga shell on the host", line);
     return (uint32_t)-1;
+#endif
 }
 
 static uint32_t d_matchfirst(qrx_mos_t *m)

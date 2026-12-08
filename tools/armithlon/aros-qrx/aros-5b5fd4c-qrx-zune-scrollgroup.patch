@@ -1,0 +1,12 @@
+--- a/workbench/libs/muimaster/classes/scrollgroup.conf
++++ b/workbench/libs/muimaster/classes/scrollgroup.conf
+@@ -16,6 +16,9 @@
+ ##end cdefprivate
+ 
+ ##begin methodlist
++# QRX OS One 64: the dispatcher genmodule makes for the external class only knows the methods
++# listed here; without OM_GET, MUIA_Scrollgroup_Contents/HorizBar/VertBar were never answered
++OM_GET
+ OM_DISPOSE
+ OM_NEW
+ MUIM_Show

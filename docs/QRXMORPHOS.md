@@ -183,9 +183,9 @@ startet einen emulierten Task, der direkt in den Gast-Dispatcher des Quellobjekt
 `MUIM_Process_Signal` signalisiert ihn, `MUIM_Process_Kill` setzt kill, schickt CTRL-C und wartet
 (der Aufruf läuft alle 20 ms erneut), `MUIA_Process_Task` liefert ihn, DisposeObject wartet auf sein
 Ende. Unterklassen von Process.mui (`MUI_CreateCustomClass(…, "Process.mui", …)`) bekommen
-Semaphore.mui als Zune-Oberklasse; ihre Process-Methoden laufen über `super_dispatch` hier. Grenze:
-in einem verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallHookPkt) kann Kill
-nicht warten; der Task endet, sobald der Aufrufer weiterläuft. `mos-tests/proc.c` prüft beides in
+Semaphore.mui als Zune-Oberklasse; ihre Process-Methoden laufen über `super_dispatch` hier. In einem
+verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallHookPkt) wartet Kill über
+`qrx_mos_nested_until` (siehe unten). `mos-tests/proc.c` prüft beides in
 `test_mos_mui.sh` (Zune in QRX OS One 64). Anlass: Odyssey unter QRXOS4.
 
 #### Warten in einem verschachtelten Aufruf
@@ -194,8 +194,10 @@ Ein Task kann sonst nur auf oberster Ebene blockieren: Ruft das System das Progr
 MUI-Dispatcher, ein Hook), liegt der Aufruf auf dem Host-Stack. Wait und WaitPort lassen dort
 jetzt die anderen Tasks laufen (`qrx_mos_nested_wait` in qrx_mos.c, ein Scheduler-Durchlauf auf
 oberster Ebene), bis eines der Signale eintrifft. Vorher kam sofort CTRL-C zurück („would block
-forever“). Verschachtelte Wartende enden in umgekehrter Reihenfolge: Ein äußerer Task geht erst
-weiter, wenn der innere fertig ist. `QRX_MOS_NONESTWAIT` schaltet das ab (zum Vergleich),
+forever“). Ebenso warten ObtainSemaphore auf ein Semaphor eines anderen Tasks sowie Kill und
+DisposeObject von Process.mui (bis der Prozess endet); dafür gibt es `qrx_mos_nested_until` mit
+einer Bedingung und optionaler Frist. Verschachtelte Wartende enden in umgekehrter Reihenfolge:
+Ein äußerer Task geht erst weiter, wenn der innere fertig ist. `QRX_MOS_NONESTWAIT` schaltet das ab (zum Vergleich),
 `QRX_MOS_SCHEDDEBUG` protokolliert es. Test: `mos-tests/threads` (ein Hook wartet auf das Signal
 und die Nachricht eines Prozesses). Anlass: Odyssey unter QRXOS4, das in einem Dispatcher auf
 seine Threads wartet.
@@ -217,6 +219,30 @@ Display-Hooks, die zu den Hooks des Programms weiterleiten, auch zu später gese
 des Programms verhalten sie sich wie Zune ohne Hook. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
 (`classes-zune-nlist-class-quick classes-zune-nlisttree-class-quick
 workbench-classes-zune-listtree`).
+
+#### Layout-Hooks und Clip-Regionen
+
+`MUIA_Group_LayoutHook` (LumiGram): Zune ruft den Hook mit einer `struct MUI_LayoutMsg` im
+Host-Speicher. Die Brücke legt eine Gastfassung an (`lm_Type` 0, `lm_Children` 4 als MinList
+der Gast-Stellvertreter, `lm_MinMax` 8 mit sechs WORDs, `lm_Layout` 20; 36 Bytes), ruft den
+Hook des Programms und schreibt MinMax und Layout zurück. Ohne diese Übersetzung meldeten die
+Gruppen keine Mindestgröße, und LumiGrams Fenster öffneten 8 px breit. Dazu kommen
+`MUI_Layout` (-126), `MUI_AddClipRegion`/`MUI_RemoveClipRegion` (-180/-186; MUI übernimmt die
+Region und gibt sie beim Entfernen frei, die Brücke vergisst deshalb die Gast-Region),
+`ClearRectRegion` (graphics -522), `InstallLayerHook` (layers -198, ohne Wirkung) und
+`CurrentTime` (intuition -84).
+
+#### Scrollgroup.mui als externe Klasse
+
+Ist Zunes Scrollgroup als externe Klasse gebaut (`Classes/Zune/Scrollgroup.mui`, wie im
+Desktop-Prebuilt), fehlt OM_GET in dem Dispatcher, den genmodule aus `scrollgroup.conf` erzeugt.
+`MUIA_Scrollgroup_Contents`, `_VertBar` und `_HorizBar` lieferten deshalb 0, und RapaGUI-Programme
+(Vault unter QRXOS4) riefen danach Methoden auf NULL auf. Die AROS-Korrektur steht in
+`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup.patch`. Für ältere Builds beantwortet
+die Brücke die drei Attribute selbst (`sg_get`), wenn Zune 0 liefert. Sie nimmt dafür die Gruppe,
+die Scrollgroups OM_NEW anlegt: Inhalt, senkrechter Balken, waagrechter Balken, Knopf. Test:
+`mos-tests/lt` in `test_mos_mui.sh`; mit `QRX_ZUNE_CLASSES=<Verzeichnis>` kopiert das Skript
+weitere Zune-Klassen in den Gast. Ohne Scrollgroup.mui meldet der Test SKIP.
 
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
@@ -638,3 +664,14 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
      (`QRX_MOS_MAXSTACK` in MiB); der Heap bleibt jetzt bei 360–640 MB statt bis 1 GB.
 7. **Start ohne Präfix:** MorphOS-ELFs am `__abox__`-Marker erkennen und aus der Shell direkt starten
    (wie `binfmt_misc` für Wine).
+
+## --seconds, --start-at und SystemTagList (2026-12-08)
+
+- `QRXMorphOS --seconds s` beendet das Programm nach s Sekunden (unbeaufsichtigte Läufe), auch wenn es
+  in einem Requester (EasyRequest, MUI_RequestA) oder im Warten auf MUI-Signale steht; unter
+  `--seconds` erscheint MUI_RequestA als System-Requester mit denselben Knopfnummern.
+  `--start-at s` wartet auf dem 68100EC64-Board, bis die Maschine s Sekunden läuft (wie QRXOS3).
+- dos `SystemTagList` startet in QRX OS One: ein MorphOS-Programm (ELF, PowerPC) über
+  `C:QRXMorphOS`, ein AmigaOS-3-Programm (HUNK) über `C:QRXOS3`, alles andere über die Shell des
+  Systems; Ein- und Ausgabe sind NIL:, `SYS_Asynch` wird beachtet, eine laufende `--seconds`-Frist
+  geht an das Kind weiter. Auf einem Host gibt es keine Shell (-1). Gilt auch für QRXOS3.

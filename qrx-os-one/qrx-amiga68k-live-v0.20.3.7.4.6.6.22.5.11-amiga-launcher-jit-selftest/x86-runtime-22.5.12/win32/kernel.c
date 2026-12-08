@@ -754,21 +754,64 @@ FN(k_GetModuleFileNameA) {
 }
 FN(k_GetCommandLineW) { qw_data_import(w, 0, "_wcmdln"); return RD32(g_wcmdln); }
 FN(k_GetCommandLineA) { qw_data_import(w, 0, "_acmdln"); return RD32(g_acmdln); }
-FN(k_GetLocaleInfoW) {
-    const char *v = "";
+/* GetLocaleInfo values for the program's language (-l): German by default, else US English. */
+const char *qw_locale_str(qwin *w, uint32_t type)
+{
+    static const char *dn_de[7] = { "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag" };
+    static const char *dn_en[7] = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" };
+    static const char *mn_de[12] = { "Januar", "Februar", "M\xe4rz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember" };
+    static const char *mn_en[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+    static char buf[16];
     int de = (w->lang & 0x3FF) == 7;
-    wchar16 t[64];
-    switch (a[1] & 0xFFFF) {
-    case 0x0E: v = de ? "," : "."; break;          /* LOCALE_SDECIMAL */
-    case 0x0F: v = de ? "." : ","; break;          /* LOCALE_STHOUSAND */
-    case 0x10: v = "3;0"; break;
-    case 0x0C: v = ";"; break;                      /* LOCALE_SLIST */
-    case 0x1001: v = de ? "Deutsch" : "English"; break;
-    case 0x0059: v = de ? "de" : "en"; break;
-    case 0x005A: v = de ? "DE" : "US"; break;
-    default: v = "0"; break;
+    type &= 0xFFFFu;
+    if (type >= 0x2A && type <= 0x30) return de ? dn_de[type - 0x2A] : dn_en[type - 0x2A];
+    if (type >= 0x31 && type <= 0x37) { snprintf(buf, sizeof(buf), "%.*s", de ? 2 : 3, (de ? dn_de : dn_en)[type - 0x31]); return buf; }
+    if (type >= 0x38 && type <= 0x43) return de ? mn_de[type - 0x38] : mn_en[type - 0x38];
+    if (type >= 0x44 && type <= 0x4F) { snprintf(buf, sizeof(buf), "%.3s", (de ? mn_de : mn_en)[type - 0x44]); return buf; }
+    switch (type) {
+    case 0x01: case 0x09: snprintf(buf, sizeof(buf), "%04x", w->lang); return buf;   /* ILANGUAGE, IDEFAULTLANGUAGE */
+    case 0x02: return de ? "Deutsch (Deutschland)" : "English (United States)";
+    case 0x03: return de ? "DEU" : "ENU";           /* SABBREVLANGNAME */
+    case 0x04: return de ? "Deutsch" : "English";
+    case 0x05: case 0x0A: return de ? "49" : "1";   /* ICOUNTRY */
+    case 0x06: case 0x1002: case 0x08: return de ? "Deutschland" : "United States";
+    case 0x07: return de ? "DEU" : "USA";
+    case 0x0B: return de ? "850" : "437";           /* IDEFAULTCODEPAGE */
+    case 0x1004: return "1252";                     /* IDEFAULTANSICODEPAGE */
+    case 0x0C: return ";";
+    case 0x0D: return de ? "0" : "1";               /* IMEASURE */
+    case 0x0E: case 0x16: return de ? "," : ".";    /* SDECIMAL */
+    case 0x0F: case 0x17: return de ? "." : ",";    /* STHOUSAND */
+    case 0x10: case 0x18: return "3;0";
+    case 0x11: case 0x19: return "2";
+    case 0x12: return "1";
+    case 0x13: return "0123456789";
+    case 0x14: return de ? "\x80" : "$";   /* the euro sign in code page 1252 */
+    case 0x15: return de ? "EUR" : "USD";
+    case 0x1B: return de ? "3" : "0";
+    case 0x1C: return de ? "8" : "0";
+    case 0x1D: return de ? "." : "/";
+    case 0x1E: return ":";
+    case 0x1F: return de ? "dd.MM.yyyy" : "M/d/yyyy";
+    case 0x20: return de ? "dddd, d. MMMM yyyy" : "dddd, MMMM dd, yyyy";
+    case 0x21: case 0x22: return de ? "1" : "0";    /* IDATE, ILDATE */
+    case 0x23: return de ? "1" : "0";               /* ITIME */
+    case 0x25: return de ? "1" : "0";               /* ITLZERO */
+    case 0x28: return de ? "" : "AM";
+    case 0x29: return de ? "" : "PM";
+    case 0x1001: return de ? "German" : "English";
+    case 0x1003: return de ? "HH:mm:ss" : "h:mm:ss tt";   /* STIMEFORMAT */
+    case 0x50: return "";
+    case 0x51: return "-";
+    case 0x59: return de ? "de" : "en";
+    case 0x5A: return de ? "DE" : "US";
+    default: return "0";
     }
-    a2w(t, v, 64);
+}
+FN(k_GetLocaleInfoW) {
+    wchar16 t[64];
+    if (a[1] & 0x20000000u) { if (a[3] < 2) return 0; WR32(a[2], (uint32_t)strtoul(qw_locale_str(w, a[1]), NULL, 10)); return 2; }   /* LOCALE_RETURN_NUMBER */
+    a2w(t, qw_locale_str(w, a[1]), 64);
     if (!a[3]) return (uint32_t)wlen16(t) + 1;
     return (uint32_t)qw_wr_wstr(w, a[2], t, (int)a[3]) + 1;
 }
