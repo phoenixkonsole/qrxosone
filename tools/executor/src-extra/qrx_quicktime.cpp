@@ -7,8 +7,8 @@
  *   - GetGraphicsImporterForFile on a PICT file (type 'PICT' or a PICT header after 512 bytes) gives an
  *     importer that draws the picture with Executor's own DrawPicture into the GWorld the program set
  *     (GraphicsImportSetGWorld/GetBoundsRect/Draw; CloseComponent frees it).  Other formats: no importer;
- *   - movies are not played: OpenMovieFile answers that the file cannot be opened (programs skip the
- *     movie), the rest of the movie calls do nothing.
+ *   - movies are not played: a movie file opens as an empty movie that IsMovieDone reports finished at
+ *     once, the rest of the movie calls do nothing.
  * Registered from qrx_register_ppc_libs(). */
 #include <base/common.h>
 #include <base/builtinlibs.h>
@@ -159,23 +159,29 @@ void qrx_register_quicktime()
         return ret(cpu, 0);
     });
 
-    /* movies: not played */
+    /* movies: opened as empty movies that are over at once (games wait for IsMovieDone, or fail with
+       "OpenMovieFile failed" when the file cannot be opened) */
     lib("OpenMovieFile", [](PowerCore &cpu) {
-        if(uint8_t *p = G(cpu.r[4])) { p[0] = 0; p[1] = 0; }
-        return ret(cpu, (uint32_t)kCantOpen);
+        if(uint8_t *p = G(cpu.r[4])) { p[0] = 0; p[1] = 1; }
+        return ret(cpu, 0);
     });
     lib("NewMovieFromFile", [](PowerCore &cpu) {
-        if(uint8_t *p = G(cpu.r[3])) put32(p, 0);
-        return ret(cpu, (uint32_t)kCantOpen);
+        Handle h = NewHandleClear(16);
+        if(uint8_t *p = G(cpu.r[3])) put32(p, h ? US_TO_SYN68K(h) : 0);
+        return ret(cpu, h ? 0 : (uint32_t)kCantOpen);
     });
     lib("CloseMovieFile", [](PowerCore &cpu) { return ret(cpu, 0); });
-    lib("DisposeMovie", [](PowerCore &cpu) { return ret(cpu, 0); });
+    lib("DisposeMovie", [](PowerCore &cpu) {
+        if(cpu.r[3]) DisposeHandle((Handle)G(cpu.r[3]));
+        return ret(cpu, 0);
+    });
     lib("GetMovieBox", [](PowerCore &cpu) {
-        if(uint8_t *p = G(cpu.r[4])) std::memset(p, 0, 8);
+        if(uint8_t *p = G(cpu.r[4])) { std::memset(p, 0, 8); p[5] = 240; p[6] = 1; p[7] = 64; }   /* 0,0,240,320 */
         return ret(cpu, 0);
     });
     for(const char *n : {"SetMovieBox", "SetMovieGWorld", "GoToBeginningOfMovie", "StartMovie",
-                         "StopMovie", "MoviesTask", "SetMovieVolume", "PrerollMovie", "SetMovieActive"})
+                         "StopMovie", "MoviesTask", "SetMovieVolume", "PrerollMovie", "SetMovieActive",
+                         "SetMovieRate", "SetMoviePlayHints", "UpdateMovie"})
         lib(n, [](PowerCore &cpu) { return ret(cpu, 0); });
     lib("IsMovieDone", [](PowerCore &cpu) { return ret(cpu, 1); });
 
