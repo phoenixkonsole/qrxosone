@@ -561,6 +561,38 @@ static void f_CFDataCreate(qd_t *q)
     qd_w32(q, o + 12, b);
     RET(o);
 }
+static uint32_t data_obj(qd_t *q, const void *bytes, uint32_t n)
+{
+    uint32_t o = new_obj(q, TID_DATA, 16), b = qd_malloc(q, n ? n : 4);
+    if (n) memcpy(qd_ptr(q, b), bytes, n);
+    qd_w32(q, o + 8, n);
+    qd_w32(q, o + 12, b);
+    return o;
+}
+/* (alloc, url, CFDataRef *data, CFDictionaryRef *properties, CFArrayRef desired, SInt32 *error): files only */
+static void f_CFURLCreateDataAndPropertiesFromResource(qd_t *q)
+{
+    const char *p = qd_cf_url_path(q, A(1));
+    FILE *f = p ? fopen(p, "rb") : NULL;
+    if (A(3)) qd_w32(q, A(3), 0);
+    if (!f) { if (A(5)) qd_w32(q, A(5), (uint32_t)-10); RET(0); return; }   /* kCFURLResourceNotFoundError */
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = malloc(n > 0 ? n : 1);
+    n = b ? (long)fread(b, 1, n, f) : 0;
+    fclose(f);
+    if (A(2)) qd_w32(q, A(2), data_obj(q, b, (uint32_t)n));
+    free(b);
+    if (A(5)) qd_w32(q, A(5), 0);
+    RET(1);
+}
+/* XML property lists are not parsed yet: callers get no list and handle it as a damaged file */
+static void f_CFPropertyListCreateFromXMLData(qd_t *q)
+{
+    if (A(3)) qd_w32(q, A(3), qd_cf_string(q, "property lists are not supported"));
+    RET(0);
+}
 static void f_CFDataGetLength(qd_t *q) { RET(type_of(q, A(0)) == TID_DATA ? qd_r32(q, A(0) + 8) : 0); }
 static void f_CFDataGetBytePtr(qd_t *q) { RET(type_of(q, A(0)) == TID_DATA ? qd_r32(q, A(0) + 12) : 0); }
 
@@ -672,39 +704,77 @@ static void f_CFBundleCopyResourceURL(qd_t *q)
     RET(stat(b, &st) ? 0 : url_for(q, b, S_ISDIR(st.st_mode)));
 }
 static void f_CFBundleGetIdentifier(qd_t *q) { RET(qd_cf_string(q, "com.qrx.darwin.app")); }
-static void f_CFBundleGetValueForInfoDictionaryKey(qd_t *q)
+/* a string value of a bundle's Info.plist (plain text search: the few keys programs read) */
+static int info_string(const char *bundle, const char *key, char *out, size_t size)
 {
-    /* the few keys programs read, from Info.plist (plain text search) */
-    const char *k = qd_cf_cstr(q, A(1)), *p = qd_cf_url_path(q, A(0));
-    if (!k || !p) { RET(0); return; }
     char path[4096], line[4096], want[300];
-    snprintf(path, sizeof path, "%s/Contents/Info.plist", p);
-    snprintf(want, sizeof want, "<key>%s</key>", k);
+    snprintf(path, sizeof path, "%s/Contents/Info.plist", bundle);
+    snprintf(want, sizeof want, "<key>%s</key>", key);
     FILE *f = fopen(path, "r");
-    if (!f) { RET(0); return; }
-    int found = 0;
+    if (!f) return -1;
+    int found = 0, r = -1;
     while (fgets(line, sizeof line, f)) {
         if (found) {
             char *a = strstr(line, "<string>"), *e = a ? strstr(a, "</string>") : NULL;
-            if (a && e) { *e = 0; fclose(f); RET(qd_cf_string(q, a + 8)); return; }
+            if (a && e) { *e = 0; snprintf(out, size, "%s", a + 8); r = 0; }
             break;
         }
         if (strstr(line, want)) found = 1;
     }
     fclose(f);
-    RET(0);
+    return r;
+}
+static void f_CFBundleGetValueForInfoDictionaryKey(qd_t *q)
+{
+    const char *k = qd_cf_cstr(q, A(1)), *p = qd_cf_url_path(q, A(0));
+    char v[4096];
+    RET(k && p && !info_string(p, k, v, sizeof v) ? qd_cf_string(q, v) : 0);
+}
+/* the PowerPC image of a bundle that ships its own code (Contents/MacOS/<CFBundleExecutable>),
+ * loaded on first use; -1 for system frameworks (their functions are our exports) and the program */
+static int bundle_image(qd_t *q, uint32_t bundle)
+{
+    if (type_of(q, bundle) != TID_BUNDLE || bundle == main_bundle) return -1;
+    uint32_t slot = qd_r32(q, bundle + 12);
+    if (slot) return (int)slot - 1 - 1;            /* 1: none, 2 + image otherwise */
+    const char *p = qd_cf_url_path(q, bundle);
+    char exe[512], path[4096];
+    int idx = -1;
+    if (p && strncmp(p, "/System/", 8) && !strstr(p, "/System.framework") && !info_string(p, "CFBundleExecutable", exe, sizeof exe)) {
+        snprintf(path, sizeof path, "%s/Contents/MacOS/%s", p, exe);
+        idx = qd_load_bundle(q, path);
+    }
+    qd_w32(q, bundle + 12, (uint32_t)(idx + 2));
+    return idx;
 }
 static void f_CFBundleGetFunctionPointerForName(qd_t *q)
 {
-    /* OpenGL extension functions etc.: our exports */
+    /* the bundle's own code, else OpenGL extension functions etc.: our exports */
     const char *n = qd_cf_cstr(q, A(1));
     char b[512];
     if (!n) { RET(0); return; }
     snprintf(b, sizeof b, "_%s", n);
-    const qd_export_t *e = qd_lookup(b);
+    int img = bundle_image(q, A(0));
+    uint32_t own = img >= 0 ? qd_bundle_symbol(q, img, b) : 0;
+    if (own) {
+        if (!q->tv_lo[1]) { RET(own); return; }
+        /* a CFM caller calls through a transition vector; Mach-O code does not use the TOC */
+        uint32_t tv = qd_data_alloc(q, 8, 8);
+        qd_w32(q, tv, own);
+        qd_w32(q, tv + 4, 0);
+        RET(tv);
+        return;
+    }
+    char found[512];
+    const qd_export_t *e = qd_lookup_gl(b, found, sizeof found);
+    if (getenv("QRX_DARWIN_TRACE_FILES") || (!e && getenv("QRX_DARWIN_MISSING")))
+        fprintf(stderr, "qrx-darwin: CFBundleGetFunctionPointerForName(%s, %s)%s\n", qd_cf_url_path(q, A(0)) ? qd_cf_url_path(q, A(0)) : "?", n, e ? "" : ": missing");
+    /* a CFM program uses the pointer as a transition vector, as it does every function pointer */
+    if (e && q->tv_lo[1]) { RET(qd_pef_symbol(q, b)); return; }
     RET(e && e->fn ? qd_stub_for(q, e->name, e->fn) : 0);
+    (void)found;
 }
-static void f_CFBundleLoadExecutable(qd_t *q) { RET(1); }
+static void f_CFBundleLoadExecutable(qd_t *q) { bundle_image(q, A(0)); RET(1); }
 
 static void f_CFURLCreateWithFileSystemPath(qd_t *q)
 {
@@ -804,6 +874,10 @@ static void f_CFPreferencesGetAppIntegerValue(qd_t *q) { if (A(2)) *qd_ptr(q, A(
 /* run loop: nothing runs in it yet */
 static void f_CFRunLoopGetCurrent(qd_t *q) { RET(0x51524C50); }
 static void f_CFRunLoopRunInMode(qd_t *q) { RET(3); }   /* kCFRunLoopRunTimedOut */
+/* run loop sources: kept nowhere (the sources programs add here never fire) */
+static void f_CFRunLoopAddSource(qd_t *q) { (void)q; }
+static void f_CFRunLoopRemoveSource(qd_t *q) { (void)q; }
+static void f_CFRunLoopContainsSource(qd_t *q) { RET(0); }
 
 #define X(n) { "_" #n, f_##n }
 const qd_export_t qd_corefoundation[] = {
@@ -842,6 +916,7 @@ const qd_export_t qd_corefoundation[] = {
     X(CFRetain), X(CFRelease), X(CFEqual), X(CFHash), X(CFShow), X(CFCopyDescription), X(CFAbsoluteTimeGetCurrent),
     X(CFPreferencesCopyAppValue), X(CFPreferencesSetAppValue), X(CFPreferencesAppSynchronize),
     X(CFPreferencesGetAppBooleanValue), X(CFPreferencesGetAppIntegerValue),
-    X(CFRunLoopGetCurrent), X(CFRunLoopRunInMode),
+    X(CFRunLoopGetCurrent), X(CFRunLoopRunInMode), X(CFRunLoopAddSource), X(CFRunLoopRemoveSource),
+    X(CFRunLoopContainsSource), X(CFURLCreateDataAndPropertiesFromResource), X(CFPropertyListCreateFromXMLData),
     { NULL, NULL },
 };

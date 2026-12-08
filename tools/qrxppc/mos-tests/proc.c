@@ -130,10 +130,8 @@ int main(char *args, ULONG len)
     DoMethod(sub, MUIM_Process_Signal, SIGF_F);
     Delay(5);
     check("MUIM_Process_Signal on the sub class", sub_run.fsigs >= 1);
-    /* (through the sub class's DoSuperMethod Kill cannot wait: the loop ends when this task
-     * gives way, here in the Delay) */
+    /* (through the sub class's DoSuperMethod: a nested call, the other tasks run meanwhile) */
     r = DoMethod(sub, MUIM_Process_Kill, 0);
-    Delay(5);
     check("MUIM_Process_Kill on the sub class", r && sub_run.ended == 1);
 
     /* disposing a running one ends its task first */

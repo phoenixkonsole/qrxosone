@@ -186,12 +186,14 @@ mk workbench-classes-zune-aboutmui-quick workbench-classes-zune-boopsi-quick \
 for c in dtpic palette process knob; do mk workbench-classes-zune-$c-quick; done
 mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
    classes-zune-nfloattext-class-quick classes-zune-nbalance-class-quick \
-   classes-zune-nlisttree-class-quick
+   classes-zune-nlisttree-class-quick classes-zune-nbitmap-class-quick
 # Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
 for c in listtree busy; do mk workbench-classes-zune-$c; done
 # Calltips, Aboutbox, Lamp, TextEditor and BetterString.mcc: Odyssey and Vault (OS4) ask for them
 for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
 mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
+# HotkeyString.mcc, NBitmap.mcc: AmiScord (MUI Discord client) asks for them
+mk workbench-classes-zune-hotkeystring-class-quick
 # AHI: ahi.device, AddAudioModes, the AHI prefs (Zune), the AUDIO: handler and qrxhost.audio, the
 # driver for the board's sound ring (qrxahi/, see README.md "AHI"). The driver goes into AHI's
 # tree as Drivers/QRXHost; AHI builds with its own configure and make, which run again when the
