@@ -217,6 +217,13 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
  * task, on its stack, never nested; the AMMX registers are the task's again afterwards. */
 uint32_t qrx_os3_seconds;
 /* --seconds: the program's time is up */
+/* the --seconds limit is reached (for HLE calls that wait for the user) */
+static int os3_time_over(qrx_mos_t *m)
+{
+    os3_t *o = (os3_t *)m->cpu68;
+    return qrx_os3_seconds && o && now_us() - o->start_us >= (uint64_t)qrx_os3_seconds * 1000000u;
+}
+
 static int time_up(qrx_mos_t *m, os3_t *o)
 {
     if (!qrx_os3_seconds || m->exited)
@@ -1438,6 +1445,7 @@ int qrx_os3_init(qrx_mos_t *m)
     m->cpu68_run = run68;
     m->audio_io = qrx_os3_audio_io;
     m->lib_override = lib_override;
+    m->time_over = os3_time_over;
     m->no_jit = 1;
     qrx_os3_bridge_init(m);
     chipset_init(m, o);
