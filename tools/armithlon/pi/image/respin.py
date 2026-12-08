@@ -23,7 +23,7 @@ everything that changed since comes from the repository or the arguments:
             --version TEXT --out OUT.img
 Needs mtools, debugfs, mkfs.ext4, mkfs.vfat, sfdisk, xz and aarch64-linux-gnu-gcc (and -readelf).
 """
-import argparse, hashlib, os, shutil, stat, subprocess, sys, tempfile
+import argparse, hashlib, os, re, shutil, stat, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -99,7 +99,12 @@ def main():
                     'a directory with System/, aros-rom.bin, aros-ext.bin, boot.adf')
     ap.add_argument('--update-pub', help='the public key of the update channel (Ed25519 PEM)')
     ap.add_argument('--slot-out', help='also copy the system slot here (for make-update.sh)')
+    ap.add_argument('--slot-version', help='the slot\'s version for qrx-update (letters, digits, . _ -; '
+                    'default: the last word of --version, e.g. 2026-12-08)')
     o = ap.parse_args()
+    sv = o.slot_version or o.version.split()[-1]
+    if not re.fullmatch(r'[0-9A-Za-z._-]{1,40}', sv):
+        sys.exit(f'bad slot version {sv!r}: give --slot-version')
     out = Path(o.out).resolve()
     W = Path(tempfile.mkdtemp(prefix='respin-', dir=out.parent))
     try:
@@ -150,7 +155,7 @@ def main():
             (root / 'usr/libexec').mkdir(parents=True, exist_ok=True)
             # dropbear finds sftp-server at OpenSSH's path
             sl = root / 'usr/libexec/sftp-server'
-            sl.exists() or os.symlink('/usr/lib/openssh/sftp-server', sl)
+            os.path.lexists(sl) or os.symlink('/usr/lib/openssh/sftp-server', sl)
         for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'qrx/netctl', 'qrx/appstore/store',
                   'qrx/aura/models', 'qrx/ares/signatures', 'usr/share/udhcpc/default.script'):
             p = root / f
@@ -165,7 +170,7 @@ def main():
         # engines, both systems and the kickstart; /data/user what is the user's
         sys_d = root / 'data/system'
         shutil.rmtree(sys_d, ignore_errors=True)
-        slot = sys_d / 'slots' / o.version
+        slot = sys_d / 'slots' / sv
         (slot / 'bin').mkdir(parents=True)
         shutil.copy2(o.engine32, slot / 'bin/armithlon')
         shutil.copy2(o.engine64, slot / 'bin/armithlon64')
@@ -184,12 +189,12 @@ def main():
             else:
                 p.unlink(missing_ok=True)
             os.symlink('/' + str((slot / f).relative_to(root)), p)
-        (slot / 'VERSION').write_text(o.version + '\n')
+        (slot / 'VERSION').write_text(sv + '\n')
         users = ['System64/Apps Apps64', 'System64/Home Home64']
         if (slot / 'System/Prefs/Env-Archive').is_dir():
             users.append('System/Prefs/Env-Archive Prefs32')
         (slot / 'USERDATA').write_text('# PATH-IN-SLOT NAME: /data/user/NAME is mounted there\n' + '\n'.join(users) + '\n')
-        (sys_d / 'state').write_text(f'current={o.version}\n')
+        (sys_d / 'state').write_text(f'current={sv}\n')
         user = root / 'data/user'
         for n in ('Apps64', 'Home64'):
             (user / n).mkdir(parents=True, exist_ok=True)
