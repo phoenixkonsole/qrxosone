@@ -2886,6 +2886,21 @@ static uint32_t d_waitforchar(qrx_mos_t *m)
     return 0;
 }
 
+/* SetMode(D1 fh, D2 mode): raw (1) or cooked (0) console mode. The program's console is the
+ * process' own on QRX OS One: its mode changes there; elsewhere the call only succeeds. Files that
+ * are not a console fail as on AmigaOS. */
+static uint32_t d_setmode(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (!f || !f->interactive)
+        return 0;
+#ifdef __AROS__
+    if (f->fp == stdin || f->fp == stdout || f->fp == stderr)
+        return SetMode(f->fp == stdin ? Input() : Output(), (LONG)QRX_D(2)) ? DOSTRUE : 0;
+#endif
+    return DOSTRUE;
+}
+
 static uint32_t d_comparedates(qrx_mos_t *m)
 {
     uint32_t a = QRX_D(1), b = QRX_D(2), i;
@@ -3086,6 +3101,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -204, "WaitForChar", d_waitforchar, 0 },
     { -210, "ParentDir", d_parentdir, 0 },
     { -216, "IsInteractive", d_isinteractive, 0 },
+    { -426, "SetMode", d_setmode, 0 },
     { -228, "AllocDosObject", d_allocdosobject, 0 },
     { -234, "FreeDosObject", d_freedosobject, 0 },
     { -294, "SelectInput", d_selectinput, 0 },
