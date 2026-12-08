@@ -666,7 +666,9 @@ static uint32_t set_cwd(qwin *w, uint32_t p, int wide)
     init_root(w);
     rd_path(w, p, wide, win, sizeof(win));
     win_rel(win, rel, sizeof(rel));
-    host_path(rel, host, sizeof(host));
+    /* Through the drive mapping: C:\WINDOWS exists on every Windows (the Microsoft Soccer
+       trial's IExpress extractor changes into it), here it is made on first use. */
+    map_path(w, win, host, sizeof(host));
     if (stat(host, &st) || !S_ISDIR(st.st_mode)) { w->last_error = 3; return 0; }
     snprintf(g_cwd, sizeof(g_cwd), "%s", rel);
     return 1;
