@@ -39,9 +39,31 @@ enum { MT_UINT = 0, MT_SINT, MT_STR, MT_OBJ, MT_STRARR, MT_HOOK, MT_PTR, MT_MIXE
 
 #define DISPATCH_PC QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0)
 
+/* Listtree.mcc (AROS mui/Listtree_mcc.h; not in libraries/mui.h) */
+#define LT_A_Active 0x80020020u
+#define LT_A_ConstructHook 0x80020016u
+#define LT_A_DestructHook 0x80020017u
+#define LT_A_DisplayHook 0x80020018u
+#define LT_A_SortHook 0x80020010u
+#define LT_A_Format 0x80020014u
+#define LT_M_FindName 0x8002003Cu
+#define LT_M_GetEntry 0x8002002Bu
+#define LT_M_GetNr 0x8002000Eu
+#define LT_M_Remove 0x80020012u
+#define LT_M_Insert 0x80020011u
+#define LT_M_Rename 0x8002000Cu
+#define LT_M_Open 0x8002001Eu
+#define LT_M_Close 0x8002001Fu
+
 static int __attribute__((unused)) attr_kind(uint32_t id)
 {
     int lo = 0, hi = (int)(sizeof(qrx_mos_mui_attrs) / sizeof(qrx_mos_mui_attrs[0])) - 1;
+    switch (id) {
+    case LT_A_ConstructHook: case LT_A_DestructHook: case LT_A_DisplayHook: case LT_A_SortHook:
+        return MT_HOOK;
+    case LT_A_Format:
+        return MT_STR;
+    }
     while (lo <= hi) {
         int mid = (lo + hi) / 2;
         if (qrx_mos_mui_attrs[mid].id == id)
@@ -166,6 +188,8 @@ typedef struct {
     struct { uint32_t guest; APTR host; } clip[MAX_CLIP];
     uint32_t gi;                /* struct MUI_GlobalInfo of the guest */
     proc_t proc[MAX_PROC];
+    struct { void *host; uint32_t guest, name; } ltn[4096];   /* Listtree nodes and their mirrors */
+    int nltn;
     uint32_t proc_stub;         /* EmulLibEntry of the process tasks: into qrx_mos_mui_process_entry */
 } mui_t;
 
@@ -340,6 +364,81 @@ static uint32_t hook_arg(qrx_mos_t *m, IPTR v)
     return (uint32_t)v;
 }
 
+/* Listtree nodes: Zune's struct MUIS_Listtree_TreeNode lives in host memory; the guest gets a
+ * mirror of 18 bytes (the 32-bit layout: two private longs, tn_Name 8, tn_Flags 12, tn_User 14)
+ * that is brought up to date whenever the node passes. MUIV_* values (0, -1 ... -5) stay. */
+struct lt_node { SIPTR p1, p2; STRPTR name; UWORD flags; APTR user; };
+
+static uint32_t lt_to_guest(qrx_mos_t *m, IPTR v)
+{
+    mui_t *s = (mui_t *)m->mui;
+    struct lt_node *h = (struct lt_node *)v;
+    int i, k = -1;
+    uint32_t g;
+    if (!v || v >= (IPTR)-0x1000)
+        return (uint32_t)v;
+    if (!s)
+        return 0;
+    for (i = 0; i < s->nltn; i++)
+        if (s->ltn[i].host == h) {
+            k = i;
+            break;
+        }
+    if (k < 0) {
+        for (i = 0; i < s->nltn; i++)          /* a free slot (a node that went) */
+            if (!s->ltn[i].host)
+                break;
+        if (i == (int)(sizeof(s->ltn) / sizeof(s->ltn[0])))
+            return 0;
+        g = qrx_mos_alloc(m, 20, MEMF_CLEAR);
+        if (!g)
+            return 0;
+        s->ltn[i].host = h;
+        s->ltn[i].guest = g;
+        s->ltn[i].name = 0;
+        if (i >= s->nltn)
+            s->nltn = i + 1;
+        k = i;
+    }
+    g = s->ltn[k].guest;
+    if (h->name && !((uint8_t *)h->name >= m->mem && (uint8_t *)h->name < m->mem + m->mem_size)) {
+        /* Zune's copy of the name: a guest copy, made again when the name changed */
+        uint32_t gn = s->ltn[k].name;
+        size_t n = strlen((const char *)h->name);
+        if (!gn || strncmp((const char *)m->mem + gn, (const char *)h->name, n + 1) != 0) {
+            if (gn)
+                qrx_mos_dealloc(m, gn);
+            gn = qrx_mos_alloc(m, (uint32_t)n + 1u, MEMF_CLEAR);
+            if (gn)
+                qrx_mos_put(m, gn, h->name, (uint32_t)n);
+            s->ltn[k].name = gn;
+        }
+        WR32(g + 8, gn);
+    } else {
+        WR32(g + 8, hook_arg(m, (IPTR)h->name));
+    }
+    WR16(g + 12, h->flags);
+    WR32(g + 14, hook_arg(m, (IPTR)h->user));
+    return g;
+}
+
+static IPTR lt_to_host(qrx_mos_t *m, uint32_t g)
+{
+    mui_t *s = (mui_t *)m->mui;
+    int i;
+    if (!g || g >= 0xFFFFF000u)
+        return (IPTR)(SIPTR)(int32_t)g;
+    for (i = 0; s && i < s->nltn; i++)
+        if (s->ltn[i].host && s->ltn[i].guest == g)
+            return (IPTR)s->ltn[i].host;
+    return (IPTR)g;
+}
+
+static int lt_returns_node(uint32_t id)
+{
+    return id == LT_M_FindName || id == LT_M_GetEntry || id == LT_M_Insert || id == LT_M_Rename;
+}
+
 uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle);
 
 /* Hooks given as attributes, called by Zune with its own arguments (hook A0, object A2,
@@ -381,6 +480,39 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
             gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
         r = qrx_mos_call_hook(m, gh->guest, gh->pool, hook_arg(m, a1));
         return gh->attr == QRX_MUIA_List_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
+    }
+    case LT_A_DisplayHook: {
+        /* (array A2, MUIS node A1): as List's display hook, with the node's mirror */
+        enum { N = 32 };
+        STRPTR *ha = (STRPTR *)a2;
+        uint32_t ga = qrx_mos_alloc(m, (N + 1) * 4u, MEMF_CLEAR), before[N + 1];
+        IPTR r;
+        int i;
+        if (!ga || !ha)
+            return 0;
+        for (i = -1; i < N; i++) {
+            before[i + 1] = hook_arg(m, (IPTR)ha[i]);
+            WR32(ga + 4u * (uint32_t)(i + 1), before[i + 1]);
+        }
+        r = qrx_mos_call_hook(m, gh->guest, ga + 4u, lt_to_guest(m, a1));
+        for (i = -1; i < N; i++) {
+            uint32_t v = RD32(ga + 4u * (uint32_t)(i + 1));
+            if (v != before[i + 1])
+                ha[i] = (STRPTR)(v ? (IPTR)G(v) : 0);
+        }
+        qrx_mos_dealloc(m, ga);
+        return r;
+    }
+    case LT_A_SortHook:
+        /* (node 1 A2, node 2 A1) -> LONG */
+        return (IPTR)(SIPTR)(int32_t)qrx_mos_call_hook(m, gh->guest, lt_to_guest(m, a2), lt_to_guest(m, a1));
+    case LT_A_ConstructHook:
+    case LT_A_DestructHook: {
+        uint32_t r;
+        if (!gh->pool)
+            gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
+        r = qrx_mos_call_hook(m, gh->guest, gh->pool, hook_arg(m, a1));
+        return gh->attr == LT_A_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
     }
     case QRX_MUIA_List_CompareHook:
         /* (entry 2 A2, entry 1 A1) -> LONG */
@@ -488,6 +620,8 @@ static IPTR num(uint32_t v)
 static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 {
     Object *o;
+    if (attr == LT_A_Active)
+        return lt_to_host(m, v);
     /* Process.mui's source class: the guest's custom class -> its Zune class */
     if (attr == QRX_MUIA_Process_SourceClass) {
         gcls_t *c = cls_of_guest(m, v);
@@ -612,6 +746,8 @@ static uint32_t guest_object_list(qrx_mos_t *m, struct List *l)
 static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 {
     uint8_t *p = (uint8_t *)v;
+    if (attr == LT_A_Active)
+        return lt_to_guest(m, v);
     /* Zune's intuition objects: the guest gets its mirror (a program reads Window->LeftEdge) */
     if (attr == QRX_MUIA_Window_Window)
         return v ? qrx_mos_gui_window(m, (void *)v) : 0;
@@ -666,6 +802,64 @@ static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
 static IPTR send(Object *o, struct IClass *super, Msg msg)
 {
     return super ? DoSuperMethodA(super, o, msg) : DoMethodA(o, msg);
+}
+
+static IPTR send(Object *o, struct IClass *super, Msg msg);
+
+/* a guest pointer that may be text or a program's own pointer: a host pointer into guest memory */
+static IPTR lt_ptr(qrx_mos_t *m, uint32_t v)
+{
+    return (v >= 0x1000u && v < m->mem_size) ? (IPTR)G(v) : (IPTR)(SIPTR)(int32_t)v;
+}
+
+/* Listtree.mcc's methods from the guest (DoMethod, DoSuperMethod): nodes to Zune's and back.
+ * 1 when handled, the guest's result in *r */
+static int lt_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super, uint32_t *r)
+{
+    uint32_t id = RD32(msg);
+    IPTR a[8], hr;
+    memset(a, 0, sizeof(a));
+    a[0] = id;
+    switch (id) {
+    case LT_M_Insert:       /* Name, User, ListNode, PrevNode, Flags */
+        a[1] = lt_ptr(m, RD32(msg + 4));
+        a[2] = lt_ptr(m, RD32(msg + 8));
+        a[3] = lt_to_host(m, RD32(msg + 12));
+        a[4] = lt_to_host(m, RD32(msg + 16));
+        a[5] = RD32(msg + 20);
+        break;
+    case LT_M_GetEntry:     /* Node, Position, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = (IPTR)(SIPTR)(int32_t)RD32(msg + 8);
+        a[3] = RD32(msg + 12);
+        break;
+    case LT_M_FindName:     /* ListNode, Name, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_ptr(m, RD32(msg + 8));
+        a[3] = RD32(msg + 12);
+        break;
+    case LT_M_GetNr:        /* TreeNode, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = RD32(msg + 8);
+        break;
+    case LT_M_Remove:       /* ListNode, TreeNode, Flags */
+    case LT_M_Open:
+    case LT_M_Close:
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_to_host(m, RD32(msg + 8));
+        a[3] = RD32(msg + 12);
+        break;
+    case LT_M_Rename:       /* TreeNode, NewName (with Flags_User: the user data), Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_ptr(m, RD32(msg + 8));
+        a[3] = RD32(msg + 12);
+        break;
+    default:
+        return 0;
+    }
+    hr = send(o, super, (Msg)a);
+    *r = lt_returns_node(id) ? lt_to_guest(m, hr) : (uint32_t)hr;
+    return 1;
 }
 
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
@@ -1142,8 +1336,13 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
         r = DoSuperMethodA(hcl, o, (Msg)&ops);
         free(t);
     } else {
+        uint32_t lr;
+        if (lt_method(m, o, msg, hcl, &lr))
+            return lr;
         r = do_method(m, o, msg, hcl);
     }
+    if (p && lt_returns_node(id))          /* Zune's own call, passed on: the node's mirror */
+        return lt_to_guest(m, r);
     if (id == OM_NEW) {
         uint32_t g = r ? proxy(m, (Object *)r) : 0;
         if (g && c->process && !proc_of(m, (Object *)r))
@@ -1172,6 +1371,8 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
         proc_t *p = proc_of(m, o);
         uint32_t r;
         if (p && proc_method(m, p, msg, &r))
+            return r;
+        if (lt_method(m, o, msg, NULL, &r))
             return r;
     }
     return ret_to_guest(m, do_method(m, o, msg, NULL));
@@ -1429,6 +1630,32 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
         break;
+    case LT_M_GetEntry:       /* Node, Position, Flags */
+    case LT_M_GetNr:          /* TreeNode, Flags */
+    case LT_M_Rename:         /* TreeNode, NewName, Flags */
+        WR32(g + 4, lt_to_guest(m, a[1]));
+        for (i = 2; i < 4; i++)
+            WR32(g + i * 4, any_to_guest(m, 0, a[i]));
+        break;
+    case LT_M_FindName:       /* ListNode, Name, Flags */
+        WR32(g + 4, lt_to_guest(m, a[1]));
+        WR32(g + 8, any_to_guest(m, 0, a[2]));
+        WR32(g + 12, (uint32_t)a[3]);
+        break;
+    case LT_M_Remove:         /* ListNode, TreeNode, Flags */
+    case LT_M_Open:
+    case LT_M_Close:
+        WR32(g + 4, lt_to_guest(m, a[1]));
+        WR32(g + 8, lt_to_guest(m, a[2]));
+        WR32(g + 12, (uint32_t)a[3]);
+        break;
+    case LT_M_Insert:         /* Name, User, ListNode, PrevNode, Flags */
+        WR32(g + 4, any_to_guest(m, 0, a[1]));
+        WR32(g + 8, hook_arg(m, a[2]));
+        WR32(g + 12, lt_to_guest(m, a[3]));
+        WR32(g + 16, lt_to_guest(m, a[4]));
+        WR32(g + 20, (uint32_t)a[5]);
+        break;
     default:
         /* methods of the program's own (MUIM_Notify to a custom method) and
          * others: up to 8 arguments, objects and guest pointers translated */
@@ -1495,7 +1722,12 @@ AROS_UFH3(IPTR, mcc_dispatch,
         forget(m, obj);   /* the object is gone, and its proxy with it */
         break;
     default: {
-        Object *o = host_obj(m, r);   /* methods that return an object */
+        Object *o;
+        if (lt_returns_node(id)) {    /* Listtree: the guest's mirror -> Zune's node */
+            hr = lt_to_host(m, r);
+            break;
+        }
+        o = host_obj(m, r);           /* methods that return an object */
         if (o)
             hr = (IPTR)o;
         break;

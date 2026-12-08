@@ -29,7 +29,14 @@ done
 cp "$MOS" "$SYS/C/QRXMorphOS"
 cp "$INPUT" "$SYS/C/EC64Input"
 [ -f "$A/Libs/muimaster.library" ] || { echo "no Zune (muimaster.library) in $A/Libs" >&2; exit 2; }
-cp "$HERE/mos-tests/bin/mui" "$HERE/mos-tests/bin/proc" "$SYS/MorphOS/"
+cp "$HERE/mos-tests/bin/mui" "$HERE/mos-tests/bin/proc" "$HERE/mos-tests/bin/lt" "$SYS/MorphOS/"
+# Listtree.mcc (and the NListtree/NList it is built on), when the AROS build has them
+lt=0
+if [ -f "$A/Classes/Zune/Listtree.mcc" ]; then
+    lt=1
+    mkdir -p "$SYS/Classes/Zune"
+    cp "$A"/Classes/Zune/*.mcc "$SYS/Classes/Zune/"
+fi
 cat > "$SYS/S/Startup-Sequence" <<EOS
 SetClock LOAD
 Assign >NIL: T: SYS:T
@@ -37,6 +44,7 @@ Run >NIL: C:EC64Input
 Wait 2
 QRXMorphOS SYS:MorphOS/mui
 QRXMorphOS SYS:MorphOS/proc
+QRXMorphOS SYS:MorphOS/lt
 EOS
 # the window opens at 100,100: its button at 192,135, its close gadget at 106,107
 printf '14 move 192 135\n14.3 click 0\n15 click 0\n16 move 106 107\n16.3 click 0\n' > "$W/events.txt"
@@ -52,7 +60,7 @@ for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resou
          Devs/Drivers/ec64gfx.hidd; do
     [ -f "$A/$m" ] && mods+=("$A/$m")
 done
-timeout 400 "$RUN" --cores 2 --ram 512 --hostfs "$SYS" --cmdline econsole-startup --seconds 45 \
+timeout 400 "$RUN" --cores 2 --ram 512 --hostfs "$SYS" --cmdline econsole-startup --seconds 60 \
     --events "$W/events.txt" --capture-at "15.6:$W/mui.ppm" "$CORE" "${mods[@]}" > "$W/mui.log" 2>&1
 fail=0
 for p in "PASS MUI objects" "PASS OCLASS dispatcher" "PASS GetAttr String_Contents" "PASS Group_ChildList walked with NextObject" "PASS List ConstructHook: entries from the program's pool" "PASS List CompareHook: sorted" "PASS List DestructHook" "PASS window open" \
@@ -70,5 +78,16 @@ for p in "PASS AutoLaunch: MUIM_Process_Process runs on a task of its own" "PASS
 done
 [ $pfail -eq 0 ] && echo "ok   Process.mui: MUIM_Process_Process on an emulated task (Launch, Signal, Kill, sub class)"
 fail=$((fail + pfail))
+if [ $lt -eq 1 ]; then
+    lfail=0
+    for p in "PASS node: tn_Name, tn_Flags, tn_User" "PASS GetEntry: a list's head" "PASS MUIA_Listtree_Active: set and got back" \
+             "PASS Remove" "PASS ... the methods went through its dispatcher" "lt: 0 failure(s)"; do
+        grep -qF -- "$p" "$W/mui.log" || { echo "FAIL no '$p' (see $W/mui.log)" >&2; lfail=$((lfail + 1)); }
+    done
+    [ $lfail -eq 0 ] && echo "ok   Listtree.mcc: tree nodes mirrored for the program (methods, Active, a sub class)"
+    fail=$((fail + lfail))
+else
+    echo "skip Listtree.mcc: not in this AROS build"
+fi
 echo "$fail failures"
 exit $((fail != 0))
