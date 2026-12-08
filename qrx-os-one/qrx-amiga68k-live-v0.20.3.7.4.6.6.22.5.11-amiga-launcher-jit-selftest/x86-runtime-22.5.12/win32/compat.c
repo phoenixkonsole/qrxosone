@@ -708,7 +708,27 @@ FN(c_DuplicateHandle) { qsync *s = sync_of(a[1]); if (s && !(a[6] & 1)) s->refs+
 #ifdef __AROS__
 #define REG_FILE "SYS:QRXREG.TXT"
 #else
-#define REG_FILE REG_FILE_OLD
+/* On a host the registry belongs to drive C: an installer run at the drive's top and the game
+   it installed, run from its own folder, must see the same one (Final Fantasy VII's AppPath). */
+static const char *reg_file(void)
+{
+    static char f[1100];
+    const char *c = getenv("QRX_WIN_DRIVE_C");
+    if (!c || !*c) return REG_FILE_OLD;
+    if (!f[0]) snprintf(f, sizeof(f), "%s/%s", c, REG_FILE_OLD);
+    return f;
+}
+#define REG_FILE reg_file()
+#endif
+#if !defined(__AROS__) && !defined(__m68k64__)
+#include <sys/stat.h>
+static int reg_same_file(const char *a, const char *b)
+{
+    struct stat x, y;
+    return !stat(a, &x) && !stat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+}
+#else
+static int reg_same_file(const char *a, const char *b) { (void)a; (void)b; return 0; }
 #endif
 #define REG_KEYS 512
 typedef struct qval { char key[160], name[64]; uint32_t type, size; uint8_t *data; struct qval *next; } qval;
@@ -898,7 +918,7 @@ static void reg_load(void)
         if (!val_find(cpu, "~MHz")) val_set(cpu, "~MHz", 4, mhz, 4);
         if (!val_find(cpu, "FeatureSet")) val_set(cpu, "FeatureSet", 4, feat, 4);
     }
-    if (strcmp(REG_FILE, REG_FILE_OLD) && (old = fopen(REG_FILE_OLD, "r")) != NULL) {
+    if (strcmp(REG_FILE, REG_FILE_OLD) && !reg_same_file(REG_FILE, REG_FILE_OLD) && (old = fopen(REG_FILE_OLD, "r")) != NULL) {
         fclose(old);
         reg_read(REG_FILE_OLD);
         if (reg_write(REG_FILE)) remove(REG_FILE_OLD);
