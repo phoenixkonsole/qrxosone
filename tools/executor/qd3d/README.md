@@ -52,5 +52,7 @@ Fixes found with Nanosaur (2026-12-08):
   files), `EXECUTOR_QD3D_TMDEBUG` (TriMesh_Submit data), `EXECUTOR_QD3D_CULLDEBUG` (camera matrices, fog,
   To4DTransformArray).
 
-Open: in Nanosaur's level the terrain beside and behind the near supertiles is missing at times (the
-game culls supertiles itself with `Q3Point3D_To4DTransformArray`; under investigation).
+- TriMesh triangles face the way their vertex normals say: QuickDraw 3D judged backfacing by the normals,
+  Quesa (OpenGL) by the winding; Nanosaur's flat terrain supertiles have one triangle wound each way, and
+  with backfacing "remove" half of each was missing. The bridge turns triangles whose winding disagrees
+  with their normals (`orientByNormals` in `qrx_qd3d_deep.h`).

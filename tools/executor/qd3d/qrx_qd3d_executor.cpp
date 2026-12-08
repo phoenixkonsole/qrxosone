@@ -523,6 +523,23 @@ void registerMacSide()
     /* Q3MemoryStorage_GetBuffer(storage, &buffer, &validSize, &bufferSize): a copy in the Mac heap (the program
        writes into it and hands it back with SetBuffer, which copies) */
     if(std::getenv("EXECUTOR_QD3D_TMDEBUG"))
+        add("Q3TriMesh_SetData", [](PowerCore &cpu) {
+            static int n = 0;
+            uint32_t d = cpu.r[4];
+            auto f = [](uint32_t a) { uint32_t u = ld(a); float v; std::memcpy(&v, &u, 4); return v; };
+            if(n++ < 6 && d)
+            {
+                uint32_t pts = ld(d + 40), tri = ld(d + 8);
+                std::fprintf(stderr, "qd3d: SetData mesh %08x set %08x tris %u pts %u nva %u bbox (%g %g %g)-(%g %g %g)\n", cpu.r[3], ld(d),
+                             ld(d + 4), ld(d + 36), ld(d + 44), f(d + 52), f(d + 56), f(d + 60), f(d + 64), f(d + 68), f(d + 72));
+                for(uint32_t i = 0; i < ld(d + 36) && i < 12; i++)
+                    std::fprintf(stderr, "qd3d:   p%u (%g %g %g)\n", i, f(pts + 12 * i), f(pts + 12 * i + 4), f(pts + 12 * i + 8));
+                for(uint32_t i = 0; i < ld(d + 4) && i < 4; i++)
+                    std::fprintf(stderr, "qd3d:   t%u %u %u %u\n", i, ld(tri + 12 * i), ld(tri + 12 * i + 4), ld(tri + 12 * i + 8));
+            }
+            return forward("Q3TriMesh_SetData", cpu);
+        });
+    if(std::getenv("EXECUTOR_QD3D_TMDEBUG"))
         add("Q3TriMesh_Submit", [](PowerCore &cpu) {
             static int n = 0;
             uint32_t d = cpu.r[3];
