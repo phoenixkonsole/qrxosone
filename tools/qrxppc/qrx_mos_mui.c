@@ -120,7 +120,7 @@ typedef struct {
     int super_called;
 } pend_t;
 
-#define MAX_GCLS 64
+#define MAX_GCLS 256   /* Odyssey (OS4) makes more than 64 custom classes */
 #define MAX_PEND 48
 #define MAX_TMP 512
 #define MAX_EHN 64
@@ -138,6 +138,7 @@ typedef struct {
     uint32_t gate;              /* EmulLibEntry trap into qrx_mos_boopsi_dispatch */
     int warned;
     gcls_t cls[MAX_GCLS];
+    int ncls;                   /* the slots in use lie below this */
     pend_t pend[MAX_PEND];
     int npend;
     uint32_t tmp[MAX_TMP];      /* guest copies freed after a dispatch */
@@ -216,7 +217,7 @@ static gcls_t *cls_of_host(qrx_mos_t *m, struct IClass *cl)
 {
     mui_t *s = (mui_t *)m->mui;
     int i;
-    for (i = 0; s && cl && i < MAX_GCLS; i++)
+    for (i = 0; s && cl && i < s->ncls; i++)
         if (s->cls[i].host && s->cls[i].host->mcc_Class == cl)
             return &s->cls[i];
     return NULL;
@@ -226,7 +227,7 @@ static gcls_t *cls_of_guest(qrx_mos_t *m, uint32_t gcl)
 {
     mui_t *s = (mui_t *)m->mui;
     int i;
-    for (i = 0; s && gcl && i < MAX_GCLS; i++)
+    for (i = 0; s && gcl && i < s->ncls; i++)
         if (s->cls[i].host && s->cls[i].guest_cls == gcl)
             return &s->cls[i];
     return NULL;
@@ -236,7 +237,7 @@ static gcls_t *cls_of_super_proxy(qrx_mos_t *m, uint32_t gcl)
 {
     mui_t *s = (mui_t *)m->mui;
     int i;
-    for (i = 0; s && gcl && i < MAX_GCLS; i++)
+    for (i = 0; s && gcl && i < s->ncls; i++)
         if (s->cls[i].host && s->cls[i].super_proxy == gcl)
             return &s->cls[i];
     return NULL;
@@ -1247,8 +1248,12 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
     for (i = 0; i < MAX_GCLS; i++)
         if (!s->cls[i].host) {
             c = &s->cls[i];
+            if (i >= s->ncls)
+                s->ncls = i + 1;
             break;
         }
+    if (!c)
+        qrx_mos_log(m, "MUI_CreateCustomClass: all %d class slots in use", MAX_GCLS);
     if (!c)
         return 0;
     if (QRX_A(2) && !(sup = cls_of_guest(m, RD32(QRX_A(2) + 24)))) {
