@@ -45,6 +45,7 @@ patch_src() {
   fi
   ln -sfn "$EX_TOOLS/front-end-aros" "$SRC/src/config/front-ends/aros"
   ln -sfn "$EX_TOOLS/src-extra/qrx_ppclibs.cpp" "$SRC/src/qrx_ppclibs.cpp"
+  ln -sfn "$EX_TOOLS/src-extra/qrx_sound.cpp" "$SRC/src/sound/qrx_sound.cpp"
 }
 
 host() {

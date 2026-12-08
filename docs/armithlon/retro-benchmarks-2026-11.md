@@ -256,8 +256,8 @@ Render-Oberfläche zum `Clear` auf der Host-GPU (Shadows löscht so).
 | Diagnose | `QRX_WAIT_LOG` (Waits mit Handle/Typ), `QRX_EIP_SAMPLE` (EIP je Zeitscheibe), `QRX_THREAD_SLICE_MS`, Namen nicht umgesetzter DirectX-Methoden, Ausnahmen mit `esp`/`[esp]` |
 
 Descent 3 ohne Launcher: in `QRXREG.TXT` `DetailLevelConfigured` = 1 und `PreferredRenderer` = 2
-(OpenGL) als DWORD eintragen und `main.exe -launched` starten. Mit Glide (4) fehlt die Glide-2.43-
-Funktion `ConvertAndDownloadRle`.
+(OpenGL) als DWORD eintragen und `main.exe -launched` starten. Glide (4) geht inzwischen auch
+(siehe „Descent 3 über Glide“).
 
 ### DISPDIB.DLL und VGA Mode X (Monster Truck Madness, Hellbender)
 
@@ -631,17 +631,30 @@ ist dadurch auch viel schneller.
 
 ![3DMark2001-SE-Setup: fertig](screenshots/3dmark2001-qrxwin32-is6-complete.png)
 
+Die so installierte Fassung läuft den Standardlauf ohne Eingriff durch, ohne den Hinweis „Not run
+using default settings“: Die Texturen aus dem Setup werden angenommen. Echtzeit, gleicher Build
+(-O3, ohne PGO), gleicher Host:
+
+| Installation | 3DMarks | Car Chase Low | Car Chase High | Dragothic Low | Dragothic High | Lobby Low | Lobby High |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| eigenes Setup (IS6, COM zwischen Prozessen) | 420 | 5,3 | 0,2 | 10,3 | 5,7 | 7,8 | 3,4 |
+| Referenz (`unshield` + `texconv-3dmark2001.c`) | 434 | 6,0 | 0,2 | 10,7 | 5,6 | 7,9 | 3,5 |
+
+Der Unterschied liegt in der Streuung von Echtzeitläufen (einzelne Tests schwanken in beide
+Richtungen). Die 535 3DMarks weiter oben kamen mit PGO zustande.
+
+![3DMark2001 SE nach eigenem Setup](screenshots/3dmark2001-qrxwin32-is6-score.png)
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
    Bilder mit dem Software-Renderer vergleichen.
-2. 3DMark2001 SE: die mit dem eigenen Setup installierte Fassung einmal ganz durchlaufen lassen.
-7. Den x86-JIT auf einem echten Pi 4 messen (bisher nur unter qemu).
-3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
+2. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
    SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
    legt die Setups bereit.
-4. Den `yield_hook` auch in `run_loop_jit` aufrufen, wenn der 68k-JIT wieder eingeschaltet wird.
-5. Die Direct3D-Spiele der Mac-Sammlung (Turok, Tomb Raider II, MDK, Rogue Squadron, Descent 3,
+3. Den `yield_hook` auch in `run_loop_jit` aufrufen, wenn der 68k-JIT wieder eingeschaltet wird.
+4. Die Direct3D-Spiele der Mac-Sammlung (Turok, Tomb Raider II, MDK, Rogue Squadron, Descent 3,
    Shadows of the Empire, NFS II SE, Hellbender, Motocross Madness) mit denselben Werkzeugen prüfen,
    sobald der Ordner freigegeben ist.
-6. Quake II/III und GLQuake auf dem Pi 4 (V3D, JIT) messen.
+5. Quake II/III und GLQuake auf dem Pi 4 (V3D, JIT) messen.
+6. Den x86-JIT auf einem echten Pi 4 messen (bisher nur unter qemu).
