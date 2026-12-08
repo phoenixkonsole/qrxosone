@@ -211,13 +211,13 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Turok 3Dfx `turok3dfx` | Glide 2 | Datei fehlt | **Spielt** über Glide |
 | Turok 2 | Glide 3 | – | **Spielt**: Intro, Level, Gegner, HUD, dunkle Schatten; beendet sich sauber |
 | Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
-| MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
+| MDK | DirectDraw (eigene 3D-Engine) | – | **Spielt**: Level 7, laufen, drehen, schießen, etwa 30 Bilder/s mit `QRX_HL_REALTIME=1` (Stand 2026-12-08) |
 | Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
 | Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
 | Rogue Squadron | Direct3D 6 | schwarz | **Bis in die erste Mission spielbar**: Intro, Pilot anlegen, Levelauswahl, Ambush at Mos Eisley (Stand 2026-12-08, s. u.); früher: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
-| Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
+| Sega Rally | DirectDraw (Fenster) | weiß | **Fährt**: Logos, Menüs, Rennen Forest mit laufender Uhr (Stand 2026-12-08, s. u.) |
 | Descent 3 Demo 2 | OpenGL, Glide 2.43 | Meldung | **Läuft über OpenGL und Glide** (ohne Launcher, s. u.): Logos, Pilot, Hauptmenü, neues Spiel, TelCom-Briefing |
 | Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
 
@@ -378,6 +378,24 @@ geordnet.
 ![Rogue Squadron, Levelauswahl](screenshots/rogue-levelselect-qrxwin32.png)
 
 ![Rogue Squadron, Ambush at Mos Eisley](screenshots/rogue-mission-qrxwin32.png)
+
+Sega Rally, Stand 2026-12-08: Das „weiß“ war ein Fehler des Testwegs, nicht des Spiels. Im
+Fenstermodus zeigt `present()` (`win32/dx.c`) den Teil der desktopgroßen Primärfläche unter dem
+Fenster über `present_frame` des Backends. Das Headless-Backend hat keins, und dann kam gar nichts
+ins Fensterbild (AROS hat eins). Jetzt kopiert der allgemeine Weg diesen Ausschnitt ins Fenster.
+Mit Tasten (`keydown`/`keyup`, das Spiel fragt `GetAsyncKeyState`) geht es über Titel, Arcade,
+Practice, Fahrzeug und Strecke ins Rennen. Enter bestätigt; Num 0 ist Gas und in Menüs „zurück“.
+Mit der virtuellen 10-MIPS-CPU der Tests kommt das Rennen kaum vom Fleck (Sega Rally zeichnet in
+Software). Mit `QRX_HL_REALTIME=1` fährt es mit 5 Bildern/s in diesem Container (x86-64-Host,
+Interpreter): 116 MPH, Uhr und Restzeit laufen.
+
+![Sega Rally, Forest](screenshots/segarally-race-qrxwin32.png)
+
+MDK, Stand 2026-12-08: Ohne Codeänderung spielbar. Das Survey-Skript drückte nur Enter und
+Leertaste. Nach dreimal Enter steht Kurt im Level, Pfeiltasten bewegen ihn, Strg schießt. In
+Echtzeit (`QRX_HL_REALTIME=1`) laufen hier etwa 30 Bilder/s.
+
+![MDK, Level 7](screenshots/mdk-level-qrxwin32.png)
 
 Shadows of the Empire, Stand 2026-12-08: Das Level „Battle of Hoth“ läuft mit dem aktuellen Build
 vollständig auf der Host-GPU (Direct3D v1, Execute Buffers): Snowspeeder, AT-ATs, Himmel und

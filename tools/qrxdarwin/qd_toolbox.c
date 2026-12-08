@@ -1,8 +1,7 @@
 /* QRXDarwin: the rest of the Carbon toolbox natively on the host - Carbon Event Manager (events
  * from the SDL window, handlers, timers, modal loops), windows/controls/nibs as far as games need
  * them, QuickDraw offscreen worlds and CopyBits, QuickTime graphics importers (JPEG/PNG/GIF/BMP via
- * stb_image, TIFF natively) and movies (timed, silent), the Sound Manager (accepted, silent for
- * now), CoreGraphics display modes, IOKit (no HID devices: programs fall back to the keyboard),
+ * stb_image, TIFF natively) and movies (timed, sound through qd_sound.c), CoreGraphics display modes,
  * time, Gestalt and the Process Manager. */
 #define _GNU_SOURCE
 #include "qd.h"
@@ -1076,12 +1075,6 @@ static void f_CGGetActiveDisplayList(qd_t *q)
 }
 static void f_CGGetLastMouseDelta(qd_t *q) { if (A(0)) qd_w32(q, A(0), 0); if (A(1)) qd_w32(q, A(1), 0); }
 
-/* ======== IOKit: no devices ======== */
-static void f_IOMasterPort(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0x51494F4Du); RET(0); }
-static void f_IOServiceMatching(qd_t *q) { RET(qd_cf_dict(q)); }
-static void f_IOServiceGetMatchingServices(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0x51494F49u); RET(0); }
-static void f_IOKitFail(qd_t *q) { RET(0xE00002C2u); }   /* kIOReturnBadArgument */
-
 /* ======== QuickTime: graphics importers and movies ======== */
 typedef struct { int used; uint8_t *rgba; int w, h; uint32_t port; int bt, bl, bb, br; } gi_t;
 #define MAX_GI 64
@@ -1353,8 +1346,8 @@ static void f_DecompressImage(qd_t *q)
     RET(noErr);
 }
 
-/* movies: timed and silent (music and narration need an AAC decoder) */
-typedef struct { int used; double duration, start, stop_at; int playing; uint32_t scale, dur; } movie_t;
+/* movies: timed by the clock; their sound plays as a stream of qd_sound.c */
+typedef struct { int used; double duration, start, stop_at; int playing; uint32_t scale, dur; int stream; } movie_t;
 #define MAX_MOVIES 32
 static movie_t movies[MAX_MOVIES];
 static char movie_files[MAX_MOVIES][1024];
@@ -1366,7 +1359,7 @@ static void f_OpenMovieFile(qd_t *q)
 {
     char path[4096];
     struct stat st;
-    if (!qd_fsspec_path(q, A(0), path, sizeof path) || stat(path, &st)) { RET(fnfErr); return; }
+    if (!qd_fsspec_path(q, A(0), path, sizeof path) || stat(path, &st) || !S_ISREG(st.st_mode)) { RET(fnfErr); return; }
     for (int i = 0; i < MAX_MOVIES; i++)
         if (!movie_files[i][0]) {
             snprintf(movie_files[i], sizeof movie_files[i], "%s", path);
@@ -1410,7 +1403,8 @@ static void f_NewMovieFromFile(qd_t *q)
     if (f < 0 || f >= MAX_MOVIES || !movie_files[f][0]) { RET(-2048); return; }   /* noMovieFound */
     for (int i = 0; i < MAX_MOVIES; i++)
         if (!movies[i].used) {
-            movies[i] = (movie_t){ 1, 0, 0, 0, 0, 600, 0 };
+            movies[i] = (movie_t){ 1, 0, 0, 0, 0, 600, 0, -1 };
+            movies[i].stream = qd_stream_open(movie_files[f]);
             movies[i].duration = movie_length(movie_files[f], &movies[i].scale, &movies[i].dur);
             if (movies[i].duration <= 0) movies[i].duration = 1;
             qd_w32(q, A(0), MOVIE_BASE + (uint32_t)i);
@@ -1420,10 +1414,20 @@ static void f_NewMovieFromFile(qd_t *q)
         }
     RET(-108);
 }
-static void f_DisposeMovie(qd_t *q) { movie_t *m = movie_of(A(0)); if (m) m->used = 0; }
-static void f_StartMovie(qd_t *q) { movie_t *m = movie_of(A(0)); if (m) { m->start = now_s(); m->playing = 1; } }
-static void f_StopMovie(qd_t *q) { movie_t *m = movie_of(A(0)); if (m) m->playing = 0; }
-static void f_GoToBeginningOfMovie(qd_t *q) { movie_t *m = movie_of(A(0)); if (m) m->start = now_s(); }
+static void f_DisposeMovie(qd_t *q) { movie_t *m = movie_of(A(0)); if (m) { qd_stream_close(m->stream); m->used = 0; } }
+static void f_StartMovie(qd_t *q)
+{
+    movie_t *m = movie_of(A(0));
+    if (!m) return;
+    m->start = now_s();
+    m->playing = 1;
+    qd_stream_rewind(m->stream);
+    qd_stream_play(m->stream, 1);
+}
+static void f_StopMovie(qd_t *q) { movie_t *m = movie_of(A(0)); if (m) { m->playing = 0; qd_stream_play(m->stream, 0); } }
+static void f_GoToBeginningOfMovie(qd_t *q) { movie_t *m = movie_of(A(0)); if (m) { m->start = now_s(); qd_stream_rewind(m->stream); } }
+/* SetMovieVolume(movie, short volume): 0x100 = full */
+static void f_SetMovieVolume(qd_t *q) { movie_t *m = movie_of(A(0)); if (m) qd_stream_volume(m->stream, (int16_t)A(1)); }
 static void f_IsMovieDone(qd_t *q)
 {
     movie_t *m = movie_of(A(0));
@@ -1443,23 +1447,7 @@ static void f_GetMovieIndTrack(qd_t *q) { RET(A(0) + 0x100); }
 static void f_GetTrackMedia(qd_t *q) { RET(A(0) + 0x100); }
 static void f_GetMoviesError(qd_t *q) { RET(noErr); }
 
-/* ======== Sound Manager (accepted, silent) ======== */
-static void f_SndNewChannel(qd_t *q)
-{
-    uint32_t c = qd_r32(q, A(0));
-    if (!c) {
-        c = qd_malloc(q, 1100);
-        memset(qd_ptr(q, c), 0, 1100);
-        qd_w32(q, A(0), c);
-    }
-    qd_w32(q, c + 8, A(3));          /* callBack */
-    RET(noErr);
-}
-static void f_SndChannelStatus(qd_t *q)
-{
-    if (A(2)) memset(qd_ptr(q, A(2)), 0, A(1) < 24 ? A(1) : 24);
-    RET(noErr);
-}
+/* ======== Sound Manager: sounds in qd_sound.c ======== */
 /* GetSoundHeaderOffset(SndListHandle, long *offset) */
 static void f_GetSoundHeaderOffset(qd_t *q)
 {
@@ -1585,10 +1573,6 @@ const qd_export_t qd_toolbox[] = {
     Z(CGDisplayHideCursor), Z(CGDisplayShowCursor), Z(CGAssociateMouseAndMouseCursorPosition),
     Z(CGWarpMouseCursorPosition), Z(CGDisplayMoveCursorToPoint), X(CGGetActiveDisplayList), X(CGGetLastMouseDelta),
     { "_CGDisplayIsCaptured", ret0 }, { "_CGShieldingWindowLevel", ret0 }, { "_CGDisplayIsMain", ret1 },
-    /* IOKit */
-    X(IOMasterPort), X(IOServiceMatching), X(IOServiceGetMatchingServices), Z(IOIteratorNext), Z(IOObjectRelease),
-    { "_IORegistryEntryCreateCFProperties", f_IOKitFail }, Z(IORegistryEntryCreateCFProperty),
-    { "_IOCreatePlugInInterfaceForService", f_IOKitFail }, { "_IOServiceAddMatchingNotification", f_IOKitFail },
     /* QuickTime */
     X(EnterMovies), N(ExitMovies), X(GetGraphicsImporterForFile), X(GetGraphicsImporterForFileWithFlags),
     X(GraphicsImportGetNaturalBounds), X(GraphicsImportGetBoundsRect), X(GraphicsImportSetBoundsRect),
@@ -1597,12 +1581,10 @@ const qd_export_t qd_toolbox[] = {
     X(OpenMovieFile), X(CloseMovieFile), X(NewMovieFromFile), X(DisposeMovie), X(StartMovie), X(StopMovie),
     X(GoToBeginningOfMovie), X(IsMovieDone), X(GetMovieDuration), X(GetMovieTimeScale), X(GetMovieTime),
     X(GetMoviePreferredRate), X(GetMovieIndTrack), X(GetTrackMedia), X(GetMoviesError), N(MoviesTask),
-    Z(PrerollMovie), Z(PrePrerollMovie), N(SetMoviePlayHints), N(SetMovieVolume), Z(LoadMovieIntoRam),
+    Z(PrerollMovie), Z(PrePrerollMovie), N(SetMoviePlayHints), X(SetMovieVolume), Z(LoadMovieIntoRam),
     Z(LoadMediaIntoRam), N(SetMovieRate), N(SetMovieGWorld), N(SetMovieActive), N(SetMovieTimeValue),
     /* Sound Manager */
-    X(SndNewChannel), Z(SndDisposeChannel), Z(SndDoCommand), Z(SndDoImmediate), X(SndChannelStatus), Z(SndPlay),
-    X(GetSoundHeaderOffset), { "_NewSndCallBackUPP", f_NewUPP }, N(DisposeSndCallBackUPP), Z(GetDefaultOutputVolume),
-    Z(SetDefaultOutputVolume),
+    X(GetSoundHeaderOffset), { "_NewSndCallBackUPP", f_NewUPP }, N(DisposeSndCallBackUPP),
     { NULL, NULL },
 };
 
