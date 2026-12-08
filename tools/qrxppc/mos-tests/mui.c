@@ -83,10 +83,11 @@ static void test_list_hooks(void)
     MUI_DisposeObject(list);
 }
 
-/* a list with MUI 4's format keywords: "H,SORTABLE BAR," hides column 0 (the display hook's
+/* a list with MUI 4's format keywords: "H,SORTABLE BAR,E=RIGHT" hides column 0 (the display hook's
  * "uuid-hidden"), so the window shows "Nm" and "Ds" only (with the column shown the window would
- * grow and the clicks at fixed places would miss).  A click on the title "Nm" (SORTABLE) sorts
- * the entries c, a, b by that column: a, b, c. */
+ * grow and the clicks at fixed places would miss).  A click on the title "Nm" (SORTABLE, with the
+ * sort direction drawn beside it) sorts the entries c, a, b by that column: a, b, c.  E=RIGHT
+ * (ELIDE) only has to parse: "Ds" fits. */
 static ULONG fmt_func(void)
 {
     STRPTR *array = (STRPTR *)REG_A2;
@@ -127,7 +128,7 @@ int main(char *args, ULONG len)
     }
     {
         struct TagItem t[] = { { 0x8042B4D5UL, (ULONG)&fmt_hook },   /* MUIA_List_DisplayHook */
-                               { 0x80423C0AUL, (ULONG)"H,SORTABLE BAR," }, /* MUIA_List_Format */
+                               { 0x80423C0AUL, (ULONG)"H,SORTABLE BAR,E=RIGHT" }, /* MUIA_List_Format */
                                { 0x80423E66UL, 1 },                   /* MUIA_List_Title: TRUE */
                                { 0x8042CAFBUL, 2 },                   /* MUIA_List_SortColumn (V21) */
                                { TAG_DONE, 0 } };
