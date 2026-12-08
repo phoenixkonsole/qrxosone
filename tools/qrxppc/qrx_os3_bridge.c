@@ -403,7 +403,8 @@ static int ours(qrx_mos_t *m, int32_t lvo)
             return qrx_os4_boopsi_rkind(cl) >= 0 || qrx_os4_boopsi_known_class(cl);
         qrx_mos_str(m, id, nm, sizeof(nm));
         return qrx_os4_reaction_known(nm) || !strcmp(nm, "rootclass") || !strcmp(nm, "imageclass") ||
-               !strcmp(nm, "gadgetclass") || !strcmp(nm, "buttongclass") || !strcmp(nm, "sysiclass");
+               !strcmp(nm, "gadgetclass") || !strcmp(nm, "buttongclass") || !strcmp(nm, "sysiclass") ||
+               qrx_os4_boopsi_public(m, id);  /* a class library's own (TinyDev's dirtree.gadget) */
     }
     case -678: {                                /* MakeClass(id, superID A1, superPtr A2...) */
         uint32_t sp = qrx_mos_reg(m, QRX_MOS_EH_A(2)), sid = qrx_mos_reg(m, QRX_MOS_EH_A(1));
@@ -412,7 +413,7 @@ static int ours(qrx_mos_t *m, int32_t lvo)
             return qrx_os4_boopsi_known_class(sp);
         qrx_mos_str(m, sid, nm, sizeof(nm));
         return qrx_os4_reaction_known(nm) || !strcmp(nm, "rootclass") || !strcmp(nm, "imageclass") ||
-               !strcmp(nm, "gadgetclass") || !strcmp(nm, "buttongclass");
+               !strcmp(nm, "gadgetclass") || !strcmp(nm, "buttongclass") || qrx_os4_boopsi_public(m, sid);
     }
     case -654:                                  /* GetAttr(id D0, object A0, storage A1) */
         return qrx_os4_boopsi_is_obj(qrx_mos_reg(m, QRX_MOS_EH_A(0)));

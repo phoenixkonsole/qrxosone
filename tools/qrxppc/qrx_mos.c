@@ -2611,6 +2611,28 @@ static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
         return 0;
     }
     qrx_mos_copy(ehs, m->mem + m->emul, sizeof(ehs));
+    if (code >= QRX_MOS_MAGIC_BASE && code < QRX_MOS_MAGIC_SVC) {
+        /* the code is a vector of the magic window itself (a system class' h_Entry, which a hook
+         * call reaches directly, no JSR having put a return address on the stack): answered here,
+         * with the registers in the EmulHandle as the handlers read them */
+        uint32_t li = (code >> 16) & 0x0FFFu;
+        for (i = 0; i < 15; i++)
+            qrx_mos_setreg(m, i * 4u, regs[i]);
+        m->depth++;
+        if (li == QRX_MOS_BOOPSI_LIB)
+            r = qrx_mos_boopsi_dispatch(m, regs[8], regs[10], regs[9]);
+        else if (li >= QRX_MOS_EXT_LIB_FIRST && m->ext68)
+            r = m->ext68(m, code);
+        else if (li < m->nlibs)
+            r = lib_call(m, li, -(int32_t)(code & 0xFFFFu));
+        else
+            r = 0;
+        m->depth--;
+        if (!m->exited)
+            qrx_mos_copy(m->mem + m->emul, ehs, sizeof(ehs));
+        m->ppc.cpu = saved;
+        return m->exited ? 0 : r;
+    }
     for (i = 0; i < 15; i++)
         m->ppc.cpu.gpr[QRX_M68_D(0) + i] = regs[i];
     sp = (saved.gpr[QRX_M68_A(7)] - 64u) & ~3u;

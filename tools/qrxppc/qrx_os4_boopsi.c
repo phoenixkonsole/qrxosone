@@ -200,6 +200,12 @@ int qrx_os4_boopsi_known_class(uint32_t cl)
     return cls_of(cl) != NULL;
 }
 
+/* a public class of that name (AddClass'ed by a program or a class library, or built in) */
+int qrx_os4_boopsi_public(qrx_mos_t *m, uint32_t id)
+{
+    return cls_by_id(m, id) != NULL;
+}
+
 int qrx_os4_boopsi_is_obj(uint32_t obj)
 {
     return is_obj(obj);
