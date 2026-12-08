@@ -104,6 +104,7 @@ void qd_set_errno(qd_t *q, int host_errno);
 /* cooperative threads (qd_main.c): yield at blocking calls; sleep_s > 0 also waits */
 void qd_yield(qd_t *q, double sleep_s);
 uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg);
+void qd_thread_set_coop(uint32_t id);
 uint32_t qd_thread_self(qd_t *q);
 int qd_thread_join(qd_t *q, uint32_t id, uint32_t *result);
 void qd_thread_exit(qd_t *q, uint32_t value);
@@ -159,6 +160,7 @@ void qd_make_fsspec(qd_t *q, uint32_t spec, const char *path);
 void qd_host_pump(qd_t *q);
 void qd_host_keymap(uint8_t out[16]);
 void qd_host_mouse(int *x, int *y, int *down);
+void qd_host_warp(int x, int y);
 int qd_host_quit_requested(void);
 int qd_host_next_key(int *down, int *code, int *ch);
 void qd_host_screen(int *w, int *h);
