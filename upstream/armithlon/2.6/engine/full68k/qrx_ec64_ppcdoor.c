@@ -113,9 +113,13 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
         fc.calls = 0;
         fc.nl_pc = 0;
         fc.gl_pc = 0;
+        fc.ex_pc = 0;
         fc.ram = ram;
         fc.ram_size = ram_size;
         if (hle == QRX_MOS_FAST_MAGIC2) {       /* and QRXOS4's newlib.library and mesa.library */
+            fc.ex_pc = rd32(q + QRX_PPCD_EXPC) & 0xFFFF0000u;
+            for (i = 0; i < QRX_MOS_FAST_EX; i++)
+                fc.ex_slot[i] = (uint16_t)(rd32(q + QRX_PPCD_EXSLOT + 4 * (i / 2)) >> (i & 1 ? 0 : 16));
             fc.gl_pc = rd32(q + QRX_PPCD_GLPC) & 0xFFFF0000u;
             fc.gl_n = rd32(q + QRX_PPCD_GLN);
             fc.gl_tab = (uint64_t)rd32(q + QRX_PPCD_GLTAB) << 32 | rd32(q + QRX_PPCD_GLTAB + 4);

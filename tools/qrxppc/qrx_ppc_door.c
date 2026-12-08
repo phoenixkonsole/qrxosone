@@ -66,8 +66,11 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
         W(QRX_PPCD_INVAL + 8 * i + 4) = inval[i][1];
     }
     if (ff) {
-        W(QRX_PPCD_HLE) = ff->nl_pc || ff->gl_pc ? QRX_MOS_FAST_MAGIC2 : QRX_MOS_FAST_MAGIC;
-        if (ff->nl_pc || ff->gl_pc) {           /* QRXOS4's newlib.library: two slots a word */
+        W(QRX_PPCD_HLE) = ff->nl_pc || ff->gl_pc || ff->ex_pc ? QRX_MOS_FAST_MAGIC2 : QRX_MOS_FAST_MAGIC;
+        if (ff->nl_pc || ff->gl_pc || ff->ex_pc) {   /* QRXOS4's newlib.library: two slots a word */
+            W(QRX_PPCD_EXPC) = ff->ex_pc;       /* its exec interface */
+            for (i = 0; i < QRX_MOS_FAST_EX; i += 2)
+                W(QRX_PPCD_EXSLOT + 2 * i) = (uint32_t)ff->ex_slot[i] << 16 | ff->ex_slot[i + 1];
             W(QRX_PPCD_NLPC) = ff->nl_pc;
             for (i = 0; i < QRX_MOS_FAST_NL; i += 2)
                 W(QRX_PPCD_NLSLOT + 2 * i) = (uint32_t)ff->nl_slot[i] << 16 | ff->nl_slot[i + 1];

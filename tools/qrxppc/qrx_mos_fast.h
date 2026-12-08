@@ -32,6 +32,10 @@ enum {
     QRX_MOS_FAST_NL_FLOOR, QRX_MOS_FAST_NL_FLOORF, QRX_MOS_FAST_NL_CEIL, QRX_MOS_FAST_NL_CEILF,
     QRX_MOS_FAST_NL                         /* 16 */
 };
+/* QRXOS4's exec interface: the calls the host answers (Self in r3, the arguments from r4) */
+enum { QRX_MOS_FAST_EX_FINDTASK, QRX_MOS_FAST_EX_OBTAIN, QRX_MOS_FAST_EX_OBTAINSHARED, QRX_MOS_FAST_EX_RELEASE,
+       QRX_MOS_FAST_EX };
+#define QRX_MOS_FAST_EX_NAMES { "FindTask", "ObtainSemaphore", "ObtainSemaphoreShared", "ReleaseSemaphore" }
 #define QRX_MOS_FAST_NL_NAMES { "memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp", "strncmp", \
                                 "strchr", "strrchr", "strcpy", "sqrt", "sqrtf", "floor", "floorf", "ceil", "ceilf" }
 #define QRX_MOS_FAST_CALLDIRECTOS 0xFFF00010u   /* QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_CALLDIRECTOS */
@@ -45,6 +49,8 @@ typedef struct {
     uint32_t calls;       /* out: calls answered here */
     uint32_t nl_pc;       /* QRXOS4's newlib.library: its call window (pc & 0xFFFF0000), 0: none */
     uint16_t nl_slot[QRX_MOS_FAST_NL];   /* the slot of each QRX_MOS_FAST_NL_ function, 0xFFFF none */
+    uint32_t ex_pc;       /* QRXOS4's exec interface: its call window, 0: none */
+    uint16_t ex_slot[QRX_MOS_FAST_EX];
     uint32_t gl_pc;       /* QRXOS4's mesa.library: its call window, 0: none */
     uint32_t gl_n;        /* slots of the table */
     uint64_t gl_tab, gl_cur, gl_lim;     /* guest addresses: table, qgl_cur, qgl_lim */
@@ -255,17 +261,80 @@ static inline int qrx_mos_fast_gl(qrx_ppc_t *p, qrx_mos_fast_t *f)
     return 1;
 }
 
+/* ObtainSemaphore(Shared) (release 0) and ReleaseSemaphore (release 1) on the semaphore at s, as
+ * qrx_mos_exec.c does them: 1 when done here, 0 when the guest has to (held by another task, waiters) */
+static inline int qrx_mos_fast_sem(qrx_ppc_t *p, qrx_mos_fast_t *f, uint32_t s, int release)
+{
+    uint16_t n;
+    if (!qrx_mos_fast_ok(p, s, 46))
+        return 0;
+    n = qrx_mos_fast_rd16(p, s + 14);
+    if (!release) {
+        uint32_t owner = qrx_mos_fast_rd32(p, s + 40);
+        if (n && owner && owner != f->process)
+            return 0;                           /* another task has it: the guest waits */
+        qrx_mos_fast_wr16(p, s + 14, (uint16_t)(n + 1));
+        qrx_mos_fast_wr16(p, s + 44, (uint16_t)(qrx_mos_fast_rd16(p, s + 44) + 1));
+        qrx_mos_fast_wr32(p, s + 40, f->process);
+        return 1;
+    }
+    if (n == 1 && f->semwait)
+        return 0;                               /* free now, and someone may be waiting */
+    if (n) {
+        qrx_mos_fast_wr16(p, s + 14, (uint16_t)(n - 1));
+        qrx_mos_fast_wr16(p, s + 44, (uint16_t)(qrx_mos_fast_rd16(p, s + 44) - 1));
+        if (n == 1)
+            qrx_mos_fast_wr32(p, s + 40, 0);
+    }
+    return 1;
+}
+
+/* A call into QRXOS4's exec interface (Wesnoth makes millions of FindTask(NULL) and semaphore
+ * calls): FindTask(NULL) and the uncontended semaphores here, the rest in the guest */
+static inline int qrx_mos_fast_os4exec(qrx_ppc_t *p, qrx_mos_fast_t *f)
+{
+    uint32_t slot = (p->cpu.pc & 0xFFFFu) / 4u, a = p->cpu.gpr[4], r = 0;
+    unsigned k;
+    for (k = 0; k < QRX_MOS_FAST_EX; k++)
+        if (f->ex_slot[k] == slot)
+            break;
+    switch (k) {
+    case QRX_MOS_FAST_EX_FINDTASK:
+        if (a)
+            return 0;
+        r = f->process;
+        break;
+    case QRX_MOS_FAST_EX_OBTAIN:
+    case QRX_MOS_FAST_EX_OBTAINSHARED:
+        if (!qrx_mos_fast_sem(p, f, a, 0))
+            return 0;
+        break;
+    case QRX_MOS_FAST_EX_RELEASE:
+        if (!qrx_mos_fast_sem(p, f, a, 1))
+            return 0;
+        break;
+    default:
+        return 0;
+    }
+    p->cpu.gpr[3] = r;
+    p->cpu.pc = p->cpu.lr;
+    f->calls++;
+    return 1;
+}
+
 /* After a run that stopped with a fault at the EmulCallDirectOS entry: 1 when the call was
  * answered (r3 and the EmulHandle's D0 hold the result, the PowerPC goes on at LR), 0 when the
  * guest has to do it. */
 static inline int qrx_mos_fast_call(qrx_ppc_t *p, qrx_mos_fast_t *f)
 {
-    uint32_t a6, r = 0, s;
+    uint32_t a6, r = 0;
     int32_t lvo;
     if (f->nl_pc && (p->cpu.pc & 0xFFFF0000u) == f->nl_pc && p->fault_addr == p->cpu.pc)
         return qrx_mos_fast_newlib(p, f);
     if (f->gl_pc && (p->cpu.pc & 0xFFFF0000u) == f->gl_pc && p->fault_addr == p->cpu.pc)
         return qrx_mos_fast_gl(p, f);
+    if (f->ex_pc && (p->cpu.pc & 0xFFFF0000u) == f->ex_pc && p->fault_addr == p->cpu.pc)
+        return qrx_mos_fast_os4exec(p, f);
     if (p->cpu.pc != QRX_MOS_FAST_CALLDIRECTOS || p->fault_addr != p->cpu.pc ||
         !qrx_mos_fast_ok(p, f->emul, 64))
         return 0;
@@ -295,37 +364,14 @@ static inline int qrx_mos_fast_call(qrx_ppc_t *p, qrx_mos_fast_t *f)
         break;
     }
     case -564:                                  /* ObtainSemaphore(sem A0) */
-    case -678: {                                /* ObtainSemaphoreShared: the same here */
-        uint32_t owner;
-        uint16_t n;
-        s = FAST_A(0);
-        if (!qrx_mos_fast_ok(p, s, 46))
+    case -678:                                  /* ObtainSemaphoreShared: the same here */
+        if (!qrx_mos_fast_sem(p, f, FAST_A(0), 0))
             return 0;
-        owner = qrx_mos_fast_rd32(p, s + 40);
-        n = qrx_mos_fast_rd16(p, s + 14);
-        if (n && owner && owner != f->process)
-            return 0;                           /* another task has it: the guest waits */
-        qrx_mos_fast_wr16(p, s + 14, (uint16_t)(n + 1));
-        qrx_mos_fast_wr16(p, s + 44, (uint16_t)(qrx_mos_fast_rd16(p, s + 44) + 1));
-        qrx_mos_fast_wr32(p, s + 40, f->process);
         break;
-    }
-    case -570: {                                /* ReleaseSemaphore(sem A0) */
-        uint16_t n;
-        s = FAST_A(0);
-        if (!qrx_mos_fast_ok(p, s, 46))
+    case -570:                                  /* ReleaseSemaphore(sem A0) */
+        if (!qrx_mos_fast_sem(p, f, FAST_A(0), 1))
             return 0;
-        n = qrx_mos_fast_rd16(p, s + 14);
-        if (n == 1 && f->semwait)
-            return 0;                           /* free now, and someone may be waiting */
-        if (n) {
-            qrx_mos_fast_wr16(p, s + 14, (uint16_t)(n - 1));
-            qrx_mos_fast_wr16(p, s + 44, (uint16_t)(qrx_mos_fast_rd16(p, s + 44) - 1));
-            if (n == 1)
-                qrx_mos_fast_wr32(p, s + 40, 0);
-        }
         break;
-    }
     default:
         return 0;
     }

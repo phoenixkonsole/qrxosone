@@ -125,6 +125,29 @@ int main(void)
         f.nl_pc = 0;
     }
 
+    /* QRXOS4's exec interface: FindTask(NULL) and the semaphores (Self in r3, the argument in r4) */
+    {
+        f.ex_pc = 0xF8050000u;
+        f.ex_slot[QRX_MOS_FAST_EX_FINDTASK] = 50;
+        f.ex_slot[QRX_MOS_FAST_EX_OBTAIN] = 77;
+        f.ex_slot[QRX_MOS_FAST_EX_OBTAINSHARED] = 79;
+        f.ex_slot[QRX_MOS_FAST_EX_RELEASE] = 81;
+        f.semwait = 0;
+#define EX(slot, arg) (p.cpu.gpr[4] = (arg), p.cpu.lr = 0x9999, p.cpu.pc = p.fault_addr = f.ex_pc + 4u * (slot), \
+                       qrx_mos_fast_call(&p, &f))
+        memset(mem + SEM, 0, 46);
+        check("OS4 FindTask(NULL)", EX(50, 0) && p.cpu.gpr[3] == ME && p.cpu.pc == 0x9999);
+        check("OS4 FindTask(name) goes to the guest", !EX(50, 0x100));
+        check("OS4 ObtainSemaphore", EX(77, SEM) && nest() == 1 && owner() == ME);
+        check("OS4 ObtainSemaphoreShared nested", EX(79, SEM) && nest() == 2);
+        check("OS4 ReleaseSemaphore", EX(81, SEM) && nest() == 1 && EX(81, SEM) && nest() == 0 && owner() == 0);
+        qrx_mos_fast_wr16(&p, SEM + 14, 1);
+        qrx_mos_fast_wr32(&p, SEM + 40, OTHER);
+        check("OS4 ObtainSemaphore held elsewhere goes to the guest", !EX(77, SEM));
+        check("OS4 other exec slots go to the guest", !EX(51, 0));
+        f.ex_pc = 0;
+    }
+
     /* QRXOS4's mesa.library: the GL stream in "the guest's RAM" (here the same array) */
     {
         uint8_t *tab = mem + 0x8000;

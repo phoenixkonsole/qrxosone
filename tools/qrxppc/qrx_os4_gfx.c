@@ -2023,9 +2023,37 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             return 1;
         }
         if (!strcmp(name, "GetBitMapAttr") && soft(ARG(1))) {
+            /* BMA_HEIGHT 0, DEPTH 4, WIDTH 8, FLAGS 12, and graphics 54's ISRTG 16, BYTESPERPIXEL 17,
+             * BITSPERPIXEL 18, PIXELFORMAT 19 (PIXF_ = RGBFB_ numbers), ACTUALWIDTH 20, BASEADDRESS 22,
+             * BYTESPERROW 23 */
             softbm_t *s = soft(ARG(1));
             uint32_t a = ARG(2);
-            *r = a == 0 ? s->h : a == 4 ? s->depth : a == 8 ? s->w : a == 12 ? 0x10u /* BMF_SPECIALFMT */ : 0u;
+            *r = a == 0 ? s->h : a == 4 ? s->depth : a == 8 ? s->w : a == 12 ? 0x10u /* BMF_SPECIALFMT */ :
+                 a == 16 ? (s->fmt != RGBFB_CLUT) : a == 17 ? fmt_bpp(s->fmt) : a == 18 ? fmt_bpp(s->fmt) * 8u :
+                 a == 19 ? s->fmt : a == 20 ? s->bpr / fmt_bpp(s->fmt) : a == 22 ? s->mem : a == 23 ? s->bpr : 0u;
+            return 1;
+        }
+        if (!strcmp(name, "GetBitMapAttr") && ARG(1) && ARG(2) >= 16 && ARG(2) <= 23) {
+            /* graphics 54's attributes of a bitmap of the system's (a window's, a screen's), which
+             * AROS' GetBitMapAttr does not know (0): from its width and depth. SDL's renderer took
+             * BMA_ACTUALWIDTH for the width of its output, and Wesnoth's canvas was 0 wide. Its
+             * memory is not the program's (BASEADDRESS 0); drawing into it goes through the calls. */
+            uint32_t d[8] = { 0xFFFFFFFFu, 8u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                              0xFFFFFFFFu };
+            uint32_t ad[6] = { ARG(1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            uint32_t w = mos_call(m, "graphics.library", -960, d, ad), depth, bpp;
+            d[1] = 4u;
+            depth = mos_call(m, "graphics.library", -960, d, ad);
+            bpp = depth > 16 ? 4u : depth > 8 ? 2u : 1u;
+            switch (ARG(2)) {
+            case 16: *r = depth > 8; break;                                  /* BMA_ISRTG */
+            case 17: *r = bpp; break;                                        /* BMA_BYTESPERPIXEL */
+            case 18: *r = bpp * 8u; break;                                   /* BMA_BITSPERPIXEL */
+            case 19: *r = bpp == 4 ? RGBFB_A8R8G8B8 : bpp == 2 ? RGBFB_R5G6B5 : RGBFB_CLUT; break;
+            case 20: *r = w; break;                                          /* BMA_ACTUALWIDTH */
+            case 23: *r = w * bpp; break;                                    /* BMA_BYTESPERROW */
+            default: *r = 0; break;                                          /* USERPRIVATE, BASEADDRESS */
+            }
             return 1;
         }
         return 0;
