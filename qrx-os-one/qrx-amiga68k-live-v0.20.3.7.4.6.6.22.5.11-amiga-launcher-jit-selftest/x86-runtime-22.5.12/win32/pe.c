@@ -171,10 +171,24 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         if (p[0] && p[1] == ':') p += 2;
         while (*p == '\\' || *p == '/' || (p[0] == '.' && (p[1] == '\\' || p[1] == '/'))) p += p[0] == '.' ? 2 : 1;
         for (q = p; *q; q++) if (*q == '\\' || *q == '/') end = q;
-        if (end && L + 1 + (size_t)(end - p) + 1 < sizeof(dir)) {
+        /* Each folder in any case: Road Rash asks for ./Text/dDEU.dll, the folder is text. */
+        while (end && p < end) {
+            char comp[256];
+            size_t n = 0;
+            DIR *cd;
+            while (p < end && *p != '\\' && *p != '/' && n < sizeof(comp) - 1) comp[n++] = *p++;
+            comp[n] = 0;
+            while (p < end && (*p == '\\' || *p == '/')) p++;
+            if (!n || (n == 1 && comp[0] == '.')) continue;
+            if ((cd = opendir(dir)) != NULL) {
+                struct dirent *ce;
+                while ((ce = readdir(cd)) != NULL) if (!strcasecmp(ce->d_name, comp)) { snprintf(comp, sizeof(comp), "%s", ce->d_name); break; }
+                closedir(cd);
+            }
+            if (L + 1 + strlen(comp) + 1 >= sizeof(dir)) break;
             if (L && dir[L - 1] != ':' && dir[L - 1] != '/') dir[L++] = '/';
-            for (q = p; q < end; q++) dir[L++] = *q == '\\' ? '/' : *q;
-            dir[L] = 0;
+            memcpy(dir + L, comp, strlen(comp) + 1);
+            L += strlen(comp);
         }
     }
     for (;;) {
