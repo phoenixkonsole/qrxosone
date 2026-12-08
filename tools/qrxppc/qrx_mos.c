@@ -1894,6 +1894,10 @@ static void dump_libraries(void)
 static void heartbeat(qrx_mos_t *m)
 {
     uint64_t now;
+    if (m->deadline_ms && !m->exited && qrx_mos_now_ms() >= m->deadline_ms) {
+        m->deadline_ms = 0;
+        qrx_mos_stop(m, "time limit (--seconds)");
+    }
     if (!m->heartbeat_ms)
         return;
     now = qrx_mos_now_ms();

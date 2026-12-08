@@ -640,3 +640,14 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
      (`QRX_MOS_MAXSTACK` in MiB); der Heap bleibt jetzt bei 360–640 MB statt bis 1 GB.
 7. **Start ohne Präfix:** MorphOS-ELFs am `__abox__`-Marker erkennen und aus der Shell direkt starten
    (wie `binfmt_misc` für Wine).
+
+## --seconds, --start-at und SystemTagList (2026-12-08)
+
+- `QRXMorphOS --seconds s` beendet das Programm nach s Sekunden (unbeaufsichtigte Läufe), auch wenn es
+  in einem Requester (EasyRequest, MUI_RequestA) oder im Warten auf MUI-Signale steht; unter
+  `--seconds` erscheint MUI_RequestA als System-Requester mit denselben Knopfnummern.
+  `--start-at s` wartet auf dem 68100EC64-Board, bis die Maschine s Sekunden läuft (wie QRXOS3).
+- dos `SystemTagList` startet in QRX OS One: ein MorphOS-Programm (ELF, PowerPC) über
+  `C:QRXMorphOS`, ein AmigaOS-3-Programm (HUNK) über `C:QRXOS3`, alles andere über die Shell des
+  Systems; Ein- und Ausgabe sind NIL:, `SYS_Asynch` wird beachtet, eine laufende `--seconds`-Frist
+  geht an das Kind weiter. Auf einem Host gibt es keine Shell (-1). Gilt auch für QRXOS3.

@@ -117,6 +117,7 @@ static int __attribute__((unused)) attr_kind(uint32_t id)
 
 #include <proto/exec.h>
 #include <proto/intuition.h>
+#include <proto/graphics.h>
 #include <proto/muimaster.h>
 #include <proto/utility.h>
 #include <libraries/mui.h>
@@ -2705,6 +2706,46 @@ static uint32_t mm_request(qrx_mos_t *m)
     b.cap = sizeof(text);
     qrx_mos_rawfmt(m, QRX_A(2), QRX_A(3), sb_putc, &b);
     text[b.n] = 0;
+    if (m->time_over) {
+        /* an unattended run (--seconds): a system requester whose wait ends with the time; the
+         * buttons count the same way (1.. from the left, 0 the rightmost). MUI's '_' (key) and
+         * '*' (default) marks go. */
+        char gads[256], title[128], fmt[2048];
+        struct EasyStruct es;
+        struct Window *rw;
+        LONG r = 0;
+        const char *g = (const char *)G(QRX_A(1));
+        size_t k = 0;
+        for (; g && *g && k + 1 < sizeof(gads); g++)
+            if (*g != '_' && *g != '*')
+                gads[k++] = *g;
+        gads[k] = 0;
+        for (k = 0, g = text; *g && k + 2 < sizeof(fmt); g++) {   /* the text as its own format */
+            if (*g == '%')
+                fmt[k++] = '%';
+            fmt[k++] = *g;
+        }
+        fmt[k] = 0;
+        snprintf(title, sizeof(title), "%s", QRX_A(0) ? (const char *)G(QRX_A(0)) : "Request");
+        memset(&es, 0, sizeof(es));
+        es.es_StructSize = sizeof(es);
+        es.es_Title = (CONST_STRPTR)title;
+        es.es_TextFormat = (CONST_STRPTR)fmt;
+        es.es_GadgetFormat = (CONST_STRPTR)(gads[0] ? gads : "Ok");
+        qrx_mos_log(m, "MUI_RequestA: %s [%s]", text, gads);
+        rw = BuildEasyRequestArgs(NULL, &es, 0, NULL);
+        if (!rw || rw == (struct Window *)1)
+            return rw ? 1u : 0u;
+        while ((r = SysReqHandler(rw, NULL, FALSE)) == -2) {
+            if (m->time_over(m)) {
+                r = 0;
+                break;
+            }
+            WaitTOF();
+        }
+        FreeSysRequest(rw);
+        return (uint32_t)r;
+    }
     return (uint32_t)MUI_RequestA(host_obj(m, QRX_D(0)), host_obj(m, QRX_D(1)), 0,
                                   (CONST_STRPTR)G(QRX_A(0)), (CONST_STRPTR)G(QRX_A(1)),
                                   (CONST_STRPTR)text, NULL);
