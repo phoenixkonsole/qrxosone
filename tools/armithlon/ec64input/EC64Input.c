@@ -95,7 +95,10 @@ static void button(ULONG b, BOOL down)
     memset(&ie, 0, sizeof ie);
     ie.ie_Class = IECLASS_RAWMOUSE;
     ie.ie_Code = codes[b] | (down ? 0 : IECODE_UP_PREFIX);
+    /* a move of 0,0 relative to where the pointer is: without IEQUALIFIER_RELATIVEMOUSE AROS takes
+     * ie_X/ie_Y as an absolute position, and every click went to the screen's corner */
     ie.ie_X = ie.ie_Y = 0;
+    ie.ie_Qualifier = IEQUALIFIER_RELATIVEMOUSE;
     send(&ie);
 }
 
