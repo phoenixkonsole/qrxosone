@@ -539,11 +539,18 @@ hidden ID column). Zune also read COL= and never used it. With the patch:
 - COL selects the string (and preparse) a column shows.
 - HIDDEN columns take no room and are not drawn.
 - MINWIDTH/MAXWIDTH take "<n>px".
-- ISOBJECT, SORTABLE, ORDER and ELIDE are read but have no effect yet.
+- A click on the title of a SORTABLE column sets `MUIA_List_SortColumn` (V21, 0x8042cafb) and
+  sorts the list by that column. Another click on the same title reverses the order.
+  `ORDER=DESC` starts descending.
+- `MUIM_List_Compare` gets the sort column in `sort_type1`.
+- Without a compare hook of the program's, Zune compares the texts the column shows
+  (`MUIM_List_Display`, escape sequences left out).
+- A `MUIA_List_SortColumn` the program sets is also used by `MUIM_List_Sort`.
+- ISOBJECT and ELIDE are read but have no effect yet.
 - The strings/preparses arrays have room for 64 columns.
-- `MUIA_List_SortColumn` (V21, 0x8042cafb) is kept and returned.
 
-Test: `mos-tests/mui` shows a list with the format `H,BAR,`.
+Test: `mos-tests/mui` shows a list with the format `H,SORTABLE BAR,` and a title. The test
+clicks the title twice: first ascending, then descending.
 
 ## State (2026-11-11)
 

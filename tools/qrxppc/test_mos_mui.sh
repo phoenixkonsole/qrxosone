@@ -53,8 +53,9 @@ QRXMorphOS SYS:MorphOS/mui
 QRXMorphOS SYS:MorphOS/proc
 QRXMorphOS SYS:MorphOS/lt
 EOS
-# the window opens at 100,100: its button at 192,135, its close gadget at 106,107
-printf '14 move 192 135\n14.3 click 0\n15 click 0\n16 move 106 107\n16.3 click 0\n' > "$W/events.txt"
+# the window opens at 100,100: its button at 192,135, the title "Nm" of its list (SORTABLE) at
+# 115,165 (clicked twice: ascending, the screenshot, then descending), its close gadget at 106,107
+printf '14 move 192 135\n14.3 click 0\n15 click 0\n15.2 move 115 165\n15.4 click 0\n15.8 click 0\n16 move 106 107\n16.3 click 0\n' > "$W/events.txt"
 mods=()
 for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource boot/native/Devs/timer.device \
          boot/native/Libs/expansion.library Devs/bootloader.resource Libs/dos.library Devs/lddemon.resource \

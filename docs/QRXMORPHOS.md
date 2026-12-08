@@ -268,12 +268,13 @@ die Decoder gibt es nur in QRXOS4 (`qrx_os4_png_decode`, schwache Platzhalter in
 `QRX_MOS_MUILOG` protokolliert die Brücke die ersten 16 Bytes jedes solchen Bildes und das
 Ergebnis. Test: `mos-tests/lt`.
 
-Listenformate aus MUI 4/5 (`COL=`, `HIDDEN`, `MINWIDTH=<n>px`, `SORTABLE` …) und
-`MUIA_List_SortColumn` versteht Zune selbst, mit `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-list-format.patch`
+Listenformate aus MUI 4/5 (`COL=`, `HIDDEN`, `MINWIDTH=<n>px`, `SORTABLE` mit Sortieren per Klick
+auf den Spaltentitel, `ORDER`) und `MUIA_List_SortColumn` versteht Zune selbst, mit `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-list-format.patch`
 (muimaster.library neu bauen). Ohne den Patch scheiterte Zunes ReadArgs am Format, und Zune zeigte
 alle Spalten unformatiert, in Vault die versteckte ID-Spalte. Die Brücke folgt Zeigern in Zunes
 Strings-Array nur in den Gastspeicher. Das Array hat ohne den Patch nur Platz für die Spalten.
-Test: `mos-tests/mui` (eine Liste mit dem Format `H,BAR,` im Fenster).
+Test: `mos-tests/mui` (eine Liste mit dem Format `H,SORTABLE BAR,` und Titel im Fenster; der
+Test klickt zweimal auf den Titel).
 
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
