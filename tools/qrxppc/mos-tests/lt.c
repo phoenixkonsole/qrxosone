@@ -176,6 +176,26 @@ int main(char *args, ULONG len)
             DisposeObject(sub);
         }
     }
+    {
+        /* the hooks set after OM_NEW, with SetAttrs (as RapaGUI does): [IS.] */
+        struct TagItem t[] = { { MUIA_Listtree_ConstructHook, (ULONG)&c_hook },
+                               { MUIA_Listtree_DestructHook, (ULONG)&d_hook }, { TAG_DONE, 0 } };
+        ULONG before;
+        lt = MUI_NewObjectA("Listtree.mcc", 0);
+        if (lt) {
+            SetAttrsA(lt, t);
+            run_constructed(lt, "Listtree.mcc, hooks set with SetAttrs");
+            before = destructs;
+            MUI_DisposeObject(lt);
+            check("destruct hook set with SetAttrs, on DisposeObject", destructs >= before + 2);
+        }
+        sub = mcc ? NewObjectA(MCC_CLASS(mcc), 0, 0) : 0;
+        if (sub) {
+            SetAttrsA(sub, t);
+            run_constructed(sub, "the sub class, hooks set with SetAttrs");
+            DisposeObject(sub);
+        }
+    }
     if (mcc)
         MUI_DeleteCustomClass(mcc);
     Printf("lt: %ld failure(s)\n", (ULONG)failures);
