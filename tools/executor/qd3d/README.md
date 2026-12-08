@@ -39,3 +39,18 @@ State (2026-12-08): Nanosaur runs to its textured 3D title screen on the Linux E
 bridge on Quesa with Mesa EGL). The door is service 20 of the 68100EC64 board: configure the engine with
 `-DQRX_QUESA_DIR=<patched Quesa tree>` (builds Quesa, the bridge and `qrx_qd3d_door_tests`, which passes;
 the board then reports `QEC64_FEATURE_QD3D`). Executor for AROS is built with `QRX_QD3D_DOOR`.
+
+Fixes found with Nanosaur (2026-12-08):
+- Quesa (`tools/qd3d/patches/0002-quesa-3dmf-end-of-data.patch`): a 3DMF file ends before its table of
+  contents (the TOC's 8-byte header was not subtracted) and at a zero object type (files rewritten in place
+  shorter than before keep stale bytes; QuickDraw 3D stopped there too).
+- Memory storages behave as in QuickDraw 3D: `SetBuffer` copies into a storage made by
+  `Q3MemoryStorage_New`, and switches only a `NewBuffer` storage to the program's buffer (Quesa always
+  switches; Nanosaur fills every terrain texture from one scratch buffer). `GetBuffer` on a `NewBuffer`
+  storage returns the program's own buffer.
+- Debug switches of the Mac side: `EXECUTOR_QD3D_TRACE` (every call), `EXECUTOR_QD3D_DEBUG` (draw contexts,
+  files), `EXECUTOR_QD3D_TMDEBUG` (TriMesh_Submit data), `EXECUTOR_QD3D_CULLDEBUG` (camera matrices, fog,
+  To4DTransformArray).
+
+Open: in Nanosaur's level the terrain beside and behind the near supertiles is missing at times (the
+game culls supertiles itself with `Q3Point3D_To4DTransformArray`; under investigation).

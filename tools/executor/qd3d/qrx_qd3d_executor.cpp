@@ -408,7 +408,9 @@ RaveContext &raveFor(uint32_t renderer)
 }
 
 std::map<uint32_t, Ptr> triMeshBlocks;           /* TQ3TriMeshData guest address -> its arrays */
-std::map<uint32_t, Ptr> storageBuffers;          /* memory storage handle -> copy for the Mac */
+std::map<uint32_t, Ptr> storageBuffers;
+struct ClientBuffer { uint32_t buf, valid, size; };
+std::map<uint32_t, ClientBuffer> clientBuffers;  /* storage handle -> the program's buffer it uses */          /* memory storage handle -> copy for the Mac */
 
 void add(const char *name, std::function<uint32_t(PowerCore &)> f)
 {
@@ -446,6 +448,7 @@ void registerMacSide()
             macContexts.erase(m);
         }
         viewContexts.erase(h);
+        clientBuffers.erase(h);
         auto s = storageBuffers.find(h);
         if(s != storageBuffers.end())
         {
@@ -517,9 +520,107 @@ void registerMacSide()
         return cpu.lr;
     });
 
-    /* Q3MemoryStorage_GetBuffer(storage, &buffer, &validSize, &bufferSize): a copy in the Mac heap */
+    /* Q3MemoryStorage_GetBuffer(storage, &buffer, &validSize, &bufferSize): a copy in the Mac heap (the program
+       writes into it and hands it back with SetBuffer, which copies) */
+    if(std::getenv("EXECUTOR_QD3D_TMDEBUG"))
+        add("Q3TriMesh_Submit", [](PowerCore &cpu) {
+            static int n = 0;
+            uint32_t d = cpu.r[3];
+            if(++n % 4000 < 40 && d)
+            {
+                auto f = [](uint32_t a) { uint32_t u = ld(a); float v; std::memcpy(&v, &u, 4); return v; };
+                uint32_t pts = ld(d + 40), va = ld(d + 48);
+                std::fprintf(stderr, "qd3d: TriMesh_Submit #%d set %08x tris %u pts %u p0 (%g %g %g) nva %u", n, ld(d), ld(d + 4),
+                             ld(d + 36), pts ? f(pts) : 0, pts ? f(pts + 4) : 0, pts ? f(pts + 8) : 0, ld(d + 44));
+                if(va && ld(d + 44))
+                    std::fprintf(stderr, " va0 type %u uv0 (%g %g) use %08x", ld(va), f(ld(va + 4)), f(ld(va + 4) + 4), ld(va + 8));
+                std::fprintf(stderr, " bbox (%g %g %g)-(%g %g %g) empty %u\n", f(d + 52), f(d + 56), f(d + 60), f(d + 64), f(d + 68),
+                             f(d + 72), ld(d + 76));
+            }
+            return forward("Q3TriMesh_Submit", cpu);
+        });
+    if(std::getenv("EXECUTOR_QD3D_CULLDEBUG"))
+    {
+        auto fl = [](uint32_t a) { uint32_t u = ld(a); float v; std::memcpy(&v, &u, 4); return v; };
+        add("Q3Point3D_To4DTransformArray", [fl](PowerCore &cpu) {
+            static int n = 0;
+            uint32_t in = cpu.r[3], m = cpu.r[4], out = cpu.r[5], cnt = cpu.r[6], is = cpu.r[7], os = cpu.r[8];
+            uint32_t r = forward("Q3Point3D_To4DTransformArray", cpu);
+            if(++n > 30000 && n < 30030)
+            {
+                std::fprintf(stderr, "qd3d: To4D n %u strides %u %u M", cnt, is, os);
+                for(int i = 0; i < 16; i++) std::fprintf(stderr, " %.4g", fl(m + 4 * i));
+                std::fprintf(stderr, "\n");
+                for(uint32_t i = 0; i < cnt && i < 9; i++)
+                    std::fprintf(stderr, "qd3d:   (%g %g %g) -> (%g %g %g %g)\n", fl(in + i * is), fl(in + i * is + 4), fl(in + i * is + 8),
+                                 fl(out + i * os), fl(out + i * os + 4), fl(out + i * os + 8), fl(out + i * os + 12));
+            }
+            return r;
+        });
+        add("Q3FogStyle_Submit", [fl](PowerCore &cpu) {
+            static int n = 0;
+            uint32_t p = cpu.r[3];
+            if(++n % 500 == 0)
+            {
+                std::fprintf(stderr, "qd3d: FogStyle state %u mode %u start %g end %g density %g ARGB %g %g %g %g\n", ld(p), ld(p + 4),
+                             fl(p + 8), fl(p + 12), fl(p + 16), fl(p + 20), fl(p + 24), fl(p + 28), fl(p + 32));
+            }
+            return forward("Q3FogStyle_Submit", cpu);
+        });
+        add("Q3Camera_SetPlacement", [fl](PowerCore &cpu) {
+            static int n = 0;
+            uint32_t p = cpu.r[4];
+            if(++n % 500 == 0)
+            {
+                std::fprintf(stderr, "qd3d: SetPlacement");
+                for(int i = 0; i < 9; i++) std::fprintf(stderr, " %.4g", fl(p + 4 * i));
+                std::fprintf(stderr, "\n");
+            }
+            return forward("Q3Camera_SetPlacement", cpu);
+        });
+        static int counts[2];
+        for(int k = 0; k < 2; k++)
+            add(k ? "Q3Camera_GetViewToFrustum" : "Q3Camera_GetWorldToView", [fl, k](PowerCore &cpu) {
+                const char *nm = k ? "Q3Camera_GetViewToFrustum" : "Q3Camera_GetWorldToView";
+                uint32_t m = cpu.r[4];
+                uint32_t r = forward(nm, cpu);
+                if(++counts[k] % 500 == 0)
+                {
+                    std::fprintf(stderr, "qd3d: %s", nm);
+                    for(int i = 0; i < 16; i++) std::fprintf(stderr, " %.4g", fl(m + 4 * i));
+                    std::fprintf(stderr, "\n");
+                }
+                return r;
+            });
+    }
+    /* Q3MemoryStorage_NewBuffer/SetBuffer: a storage on the program's own buffer stays on it (the bridge
+       copies into the others), and GetBuffer gives that buffer back */
+    add("Q3MemoryStorage_NewBuffer", [](PowerCore &cpu) {
+        uint32_t buf = cpu.r[3], valid = cpu.r[4], size = cpu.r[5];
+        uint32_t r = forward("Q3MemoryStorage_NewBuffer", cpu);
+        if(cpu.r[3] && buf)
+            clientBuffers[cpu.r[3]] = {buf, valid, size};
+        return r;
+    });
+    add("Q3MemoryStorage_SetBuffer", [](PowerCore &cpu) {
+        uint32_t s = cpu.r[3], buf = cpu.r[4], valid = cpu.r[5], size = cpu.r[6];
+        uint32_t r = forward("Q3MemoryStorage_SetBuffer", cpu);
+        auto it = clientBuffers.find(s);
+        if(it != clientBuffers.end() && cpu.r[3] == 1 && buf)
+            it->second = {buf, valid, size};
+        return r;
+    });
     add("Q3MemoryStorage_GetBuffer", [](PowerCore &cpu) {
         uint32_t s = cpu.r[3], pbuf = cpu.r[4], pvalid = cpu.r[5], psize = cpu.r[6];
+        auto cb = clientBuffers.find(s);
+        if(cb != clientBuffers.end())
+        {
+            st(pbuf, cb->second.buf);
+            st(pvalid, cb->second.valid);
+            st(psize, cb->second.size);
+            cpu.r[3] = 1;
+            return cpu.lr;
+        }
         uint32_t n = remote("qrx.MemoryStorageSize", {s});
         Ptr p = NewPtr(std::max<uint32_t>(n, 1));
         uint32_t ok = p ? remote("qrx.MemoryStorageInto", {s, guestAddr(p), n}) : 0;
