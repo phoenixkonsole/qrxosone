@@ -2654,7 +2654,7 @@ FN(c_FindNextFileA) {
 
 /* ================================================================ small answers */
 FN(c_GetPaletteEntries) { UNUSED; if (a[3]) { uint32_t i; for (i = 0; i < a[2]; i++) WR32(a[3] + i * 4, 0); } return a[2]; }
-FN(c_GetDIBColorTable) { UNUSED; return 0; }
+FN(c_GetDIBColorTable) { return qw_dib_getcolortable(w, a[0], a[1], a[2], a[3]); }
 FN(c_GetShortPathNameA) { char p[300]; rd_str(w, a[0], p, sizeof(p)); return wr_str(w, a[1], a[2], p); }
 FN(c_FatalAppExitA) { char m[200]; rd_str(w, a[1], m, sizeof(m)); qw_log(w, "FatalAppExit: %s", m); w->exiting = 1; C->stop = 1; return 0; }
 FN(c_GetClipBox) { if (a[1]) { WR32(a[1], 0); WR32(a[1] + 4, 0); WR32(a[1] + 8, 640); WR32(a[1] + 12, 480); } return 2; /* SIMPLEREGION */ }

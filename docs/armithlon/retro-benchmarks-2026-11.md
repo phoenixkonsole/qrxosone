@@ -213,7 +213,7 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
 | MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
 | Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
-| Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | Hauptfenster mit Menü, wartet auf Rennstart |
+| Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
 | Rogue Squadron | Direct3D 6 | schwarz | schwarz: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
@@ -349,6 +349,32 @@ Schneegelände, im Interpreter auf dem Linux-Host etwa 5 bis 10 Bilder pro Sekun
   nicht. Mit `keydown 0x0D`, `wait 600`, `keyup 0x0D` startet es.
 
 ![Shadows of the Empire, Battle of Hoth](screenshots/shadows-hoth-qrxwin32.png)
+
+Monster Truck Madness 1 und 2, Stand 2026-12-08: Die Menübilder hatten falsche Farben.
+Die Spiele bauen ihre Identitätspalette aus `GetDIBColorTable` der eigenen 8-Bit-DIB-Section,
+und das war ein Stub mit 0 Einträgen. Jetzt liefert es die Farbtabelle der DIB-Section, die im DC
+ausgewählt ist (`qw_dib_getcolortable` in `win32/gdi.c`). Der Absturz von MTM2 bei `005d6dc1` tritt
+nicht mehr auf: Die Trial lädt die Strecke und zeigt den Demo-Modus mit Rennen. Hellbender fliegt
+ebenfalls ohne Absturz.
+
+![Monster Truck Madness 2, Menü](screenshots/mtm2-menu-qrxwin32.png)
+
+Descent 3 Demo 2, Stand 2026-12-08: Der Launcher läuft. Seine „Meldung“ ist die Frage nach
+Updates und danach „unable to contact the server“, ohne Netz also richtig. „Play“ startet
+`main.exe -launched` über Glide (für das Kind ein eigenes Skript mit `QRX_CHILD_SCRIPT`). Über
+Hauptmenü, „New Game“ und TelCom-Briefing geht es ins erste Level. Dort waren die Wände zuerst
+verrauscht und danach glatt, ohne Textur. Zwei Fehler in `full68k/qrx_hostapi_glide.c`:
+
+- Gemeldet wurden zwei TMUs. Descent 3 legte dann Wandtextur und Lightmap in einen Durchgang, aber
+  der Renderer bindet nur eine Textur je Dreieck (`grTexCombine` ist nicht umgesetzt). Jetzt wird
+  eine TMU gemeldet, und das Spiel zeichnet in zwei Durchgängen.
+- `grAlphaBlendFunction`: Die Werte 2 und 6 bedeuten als Quellfaktor `DST_COLOR` bzw.
+  `ONE_MINUS_DST_COLOR`, als Zielfaktor `SRC_COLOR`. Beide Seiten wurden als `SRC_COLOR`
+  gelesen, deshalb überschrieb der Lightmap-Durchgang (`DST_COLOR`, `ZERO`) die Textur.
+
+Turok 2 (Glide 3) spielt danach unverändert.
+
+![Descent 3 über Glide, erstes Level](screenshots/descent3-glide-level-qrxwin32.png)
 
 ## 3DMark99 MAX (Stand 2026-12-02)
 

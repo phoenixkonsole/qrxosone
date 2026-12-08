@@ -3330,6 +3330,16 @@ uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *hd)
 }
 
 /* a mirror whose host object went away (a Zune window closed) */
+void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind)
+{
+    static const int kinds[] = { K_WIN, K_SCR, K_FONT };
+    gobj_t *o;
+    if (kind < 0 || kind > 2 || !libs_ok(m))
+        return NULL;
+    o = find_guest(m, kinds[kind], guest);
+    return o ? o->host : NULL;
+}
+
 void qrx_mos_gui_forget(qrx_mos_t *m, void *host)
 {
     gui_t *g = (gui_t *)m->gui;

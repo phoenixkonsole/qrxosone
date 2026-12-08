@@ -358,3 +358,31 @@ the time in the PowerPC code, the rest in the way calls left it. Step by step (f
 `QRX_OS4_CALLSTAT` logs the most frequent interface calls every 2 million; `test_mos_fast.c` checks
 the newlib and GL answers of the host. The request block of the door grew (QRX_PPCD_SIZE 728,
 `QRX_MOS_FAST_MAGIC2`); an engine without it does no fast calls for such a guest at all.
+
+## amiga-news apps, second round (2026-12-08)
+
+Fixed in QRXOS4 for the OS4 releases of amiga-news.de (state per app in
+`docs/AMIGANEWS_2026-12-02.md`):
+
+| App | What stopped it | Now |
+|---|---|---|
+| V-MPlayer | `isel` missing in the PowerPC interpreter | plays video with `-vo wpa` (`qrxos4-desktop-vmplayer.png`) |
+| Battle for Wesnoth | graphics `GetBitMapAttr` V54 attributes (16..23) answered 0: width 0 | title screen (`qrxos4-desktop-wesnoth.png`) |
+| Sandra's Game, Aveterna | GfxBase NULL in the display functions, a fake display mode, CyberGfx soft attributes off by one, a non-public `WA_PubScreen` | menu / game window (`qrxos4-desktop-sandrasgame.png`, `-aveterna.png`) |
+| PuTTY | `REQ_VarArgs` formatting, `AllocTaskMemEntry`, `strtoll` and more newlib | configuration window (`qrxos4-desktop-putty.png`); the terminal needs diskfont outline fonts |
+| Craft suite | asks mesa.library for an OpenGL ES 3.1 context (wgpu) | refused cleanly (status 5) instead of a broken context; GLES 3 is not on the GL door |
+| Vault | MUI's `MUIV_Font_*` (-1..-8) taken for host strings; TextEditor.mcc missing | MUI setup runs, `MUIA_Window_Window`/`_Screen`/`MUIA_Font` are mirrored; next: a Hollywood class method (0x8002002b) whose super call returns a host pointer |
+| Odyssey | more than 64 MUI custom classes; Calltips/Lamp/Aboutbox.mcc missing | 256 classes, the MCCs built in `build-linux.sh`; next: Process.mui, whose MUIM_Process_Process must run as a guest task |
+
+Two of these were in QRXMorphOS' MUI layer (`qrx_mos_mui.c`), fixed by that session: MT_MIXED values
+near -1 stay numbers, 256 custom-class slots.
+
+Memory: `--mem` takes the guest's memory out of the 2 GB of QRX OS One 64 in one block. Odyssey (a
+145 MB program) and Vault crash with `--mem 1200`: a program error then goes into AROS' Alert, whose
+AllocMem faults in TLSF at the top of the RAM (bus fault at 0x80000008 in the kernel). With `--mem
+800` (Odyssey) or `--mem 500` (Vault) the real error shows. `QRX_MOS_FAULTDUMP` logs where the guest
+memory lies and how much AROS memory is left after it.
+
+Debug aids: `QRX_OS4_MUIDEBUG` logs every IMUIMaster call before it runs (a call that never returns
+still shows), the engine's `QRX_EC64_FAULTLOG` the registers of a bus fault, and
+`QRX_EC64_DUMP_AT_END=sp:LEN:FILE` (or `ADDR:LEN:FILE`) the stack of core 0 at the end.
