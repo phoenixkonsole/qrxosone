@@ -1009,6 +1009,21 @@ static uint32_t i_closewindow(qrx_mos_t *m)
     return 0;
 }
 
+/* for a library of QRXOS3's own (minigl.library, qrx_os3_minigl.c): a window from a guest tag list,
+ * and closing it again as CloseWindow does */
+uint32_t qrx_mos_gui_open_window(qrx_mos_t *m, uint32_t tags)
+{
+    return open_window(m, 0, tags);
+}
+
+void qrx_mos_gui_close_window(qrx_mos_t *m, uint32_t gw)
+{
+    uint32_t a0 = QRX_A(0);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(0), gw);
+    i_closewindow(m);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(0), a0);
+}
+
 static uint32_t i_modifyidcmp(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_WIN, QRX_A(0));
