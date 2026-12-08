@@ -746,6 +746,8 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
 }
 
 static struct Screen *saga_screen;   /* opened for a program that shows SAGA's picture without a screen */
+static void shadows_drop(qrx_mos_t *m, struct BitMap *bm);
+static void shadows_flush(qrx_mos_t *m);
 
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
@@ -755,6 +757,7 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
         CloseScreen(saga_screen);
         saga_screen = NULL;
     }
+    shadows_drop(m, NULL);
     if (!g)
         return;
     /* windows first, then what they use: gadgets, screens, fonts */
@@ -771,11 +774,6 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
             FreeScreenDrawInfo(NULL, (struct DrawInfo *)o->host);
         else if (o->kind == K_BM && (o->flags & OF_OWN))
             FreeBitMap((struct BitMap *)o->host);
-        else if (o->kind == K_SB) {
-            gobj_t *sc = find_guest(m, K_SCR, o->a);
-            if (sc)
-                FreeScreenBuffer((struct Screen *)sc->host, (struct ScreenBuffer *)o->host);
-        }
     }
     for (i = 0; i < g->top; i++) {
         gobj_t *o = &g->obj[i];
@@ -2534,6 +2532,7 @@ static uint32_t g_setfont(qrx_mos_t *m)
 static uint32_t g_waittof(qrx_mos_t *m)
 {
     qrx_mos_gui_planar(m);
+    shadows_flush(m);
     /* with other tasks: they run until the next frame (a task in a loop of WaitTOF, SDL's
      * thread, uses few instructions and would keep its time slice, while the host WaitTOF
      * holds every task of the program) */
@@ -2551,6 +2550,13 @@ static uint32_t g_waittof(qrx_mos_t *m)
 static uint32_t g_nop(qrx_mos_t *m)
 {
     (void)m;
+    return 0;
+}
+
+/* WaitBOVP: no beam to wait for; a frame point for what was written into locked bitmaps */
+static uint32_t g_waitbovp(qrx_mos_t *m)
+{
+    shadows_flush(m);
     return 0;
 }
 
@@ -3375,6 +3381,7 @@ static uint32_t i_closescreen(qrx_mos_t *m)
     BOOL ok;
     if (!o || !(o->flags & OF_OWN))
         return 0;
+    shadows_drop(m, ((struct Screen *)o->host)->RastPort.BitMap);
     ok = CloseScreen((struct Screen *)o->host);
     if (!ok) {
         qrx_mos_log(m, "CloseScreen: windows are still open on the screen");
@@ -3387,36 +3394,32 @@ static uint32_t i_closescreen(qrx_mos_t *m)
     return 1;
 }
 
-/* Double buffering (minigl/Wazp3D, games): AllocScreenBuffer(sc A0, bm A1, flags D0) gives a guest
- * struct ScreenBuffer (sb_BitMap at 0, sb_DBufInfo at 4) for a native one; its bitmap is a token
- * of the native bitmap, its DBufInfo (dbi_SafeMessage at 8, dbi_DispMessage at 40) guest memory:
- * ChangeScreenBuffer shows the native buffer and hands both messages back to the ports the
- * program put in them, at once (the native change has happened by then). */
+/* Screen buffers. 68k programs draw where their window's RastPort points (Wazp3D, under minigl,
+ * locks that bitmap for every frame) rather than into the sb_BitMap a native double buffer would
+ * show, so every buffer is the screen's own bitmap: what the program draws is what is shown, and
+ * ChangeScreenBuffer only answers the DBufInfo messages (no tearing protection, no lost frames).
+ * A program's own bitmap (A1) is kept as its sb_BitMap. */
 static uint32_t i_allocscreenbuffer(qrx_mos_t *m)
 {
     struct Screen *s = host_scr(m, QRX_A(0));
-    if (planar_of(m, QRX_A(0)))
-        return planar_allocsb(m);                 /* (QRXOS3: a screen of guest bitplanes) */
-    struct BitMap *bm = QRX_A(1) ? host_bm(m, QRX_A(1)) : NULL;
-    struct ScreenBuffer *sb;
     uint32_t g, dbi, gbm;
     gobj_t *o;
+    if (planar_of(m, QRX_A(0)))
+        return planar_allocsb(m);                 /* (QRXOS3: a screen of guest bitplanes) */
     if (!s)
         return 0;
-    sb = AllocScreenBuffer(s, bm, (ULONG)QRX_D(0));
-    if (!sb)
-        return 0;
+    gbm = QRX_A(1);
+    if (!gbm)
+        gbm = RD32(QRX_A(0) + 84 + 4);                   /* sc_RastPort.rp_BitMap */
+    if (!gbm || !qrx_mos_valid(m, gbm, 8))
+        gbm = QRX_A(0) + 184;                            /* sc_BitMap */
     g = qrx_mos_alloc(m, 8, MEMF_CLEAR);
     dbi = qrx_mos_alloc(m, 128, MEMF_CLEAR);
-    gbm = QRX_A(1) ? QRX_A(1) : token(m, K_BM, sb->sb_BitMap, 40);
-    if (!g || !dbi || !gbm || !(o = add_obj(m, K_SB, g, sb))) {
-        FreeScreenBuffer(s, sb);
+    if (!g || !dbi || !(o = add_obj(m, K_SB, g, s))) {
         if (g) qrx_mos_dealloc(m, g);
         if (dbi) qrx_mos_dealloc(m, dbi);
         return 0;
     }
-    if (!QRX_A(1))
-        sync_bm(m, gbm, sb->sb_BitMap);
     o->a = QRX_A(0);
     o->b = dbi;
     WR32(g, gbm);
@@ -3426,11 +3429,9 @@ static uint32_t i_allocscreenbuffer(qrx_mos_t *m)
 
 static uint32_t i_freescreenbuffer(qrx_mos_t *m)
 {
-    struct Screen *s = host_scr(m, QRX_A(0));
     gobj_t *o = find_guest(m, K_SB, QRX_A(1));
-    if (!s || !o)
+    if (!o)
         return 0;                                 /* (a planar screen's: its planes stay) */
-    FreeScreenBuffer(s, (struct ScreenBuffer *)o->host);
     if (o->b)
         qrx_mos_dealloc(m, o->b);
     drop_obj(o);
@@ -3440,22 +3441,20 @@ static uint32_t i_freescreenbuffer(qrx_mos_t *m)
 
 static uint32_t i_changescreenbuffer(qrx_mos_t *m)
 {
-    struct Screen *s = host_scr(m, QRX_A(0));
     gobj_t *o = find_guest(m, K_SB, QRX_A(1));
-    ULONG ok;
     uint32_t dbi, k;
     if (planar_of(m, QRX_A(0)))
         return planar_changesb(m);
-    if (!s || !o)
+    if (!host_scr(m, QRX_A(0)) || !o)
         return 0;
-    ok = ChangeScreenBuffer(s, (struct ScreenBuffer *)o->host);
+    shadows_flush(m);
     dbi = o->b;
-    for (k = 8; ok && dbi && k <= 40; k += 32) {
+    for (k = 8; dbi && k <= 40; k += 32) {
         uint32_t port = RD32(dbi + k + 14);           /* mn_ReplyPort */
         if (port && qrx_mos_valid(m, port, 34))
             qrx_mos_put_msg(m, port, dbi + k);
     }
-    return (uint32_t)ok;
+    return 1;
 }
 
 static uint32_t i_screentofront(qrx_mos_t *m)
@@ -3711,6 +3710,7 @@ static uint32_t g_freebitmap(qrx_mos_t *m)
             ((struct RastPort *)r->host)->BitMap == (struct BitMap *)o->host)
             ((struct RastPort *)r->host)->BitMap = NULL;
     }
+    shadows_drop(m, (struct BitMap *)o->host);
     if (o->flags & OF_OWN) {
         WaitBlit();
         FreeBitMap((struct BitMap *)o->host);
@@ -3811,56 +3811,150 @@ static uint32_t g_setoutlinepen(qrx_mos_t *m)
 /* LockBitMapTagList: the frame buffer is host memory, out of the guest's
  * reach.  The guest gets a copy in its own memory (ARGB32, or LUT8 on
  * bitmaps of 8 bits and less); UnLockBitMap writes it back. */
-struct bmlock {
+/* LockBitMap's pixels: one guest buffer per bitmap, kept from lock to lock at the same address.
+ * Programs keep the base address of one lock and go on writing there after UnLockBitMap
+ * (Wazp3D, minigl's renderer, does every frame), so the buffer stays, and the rows the program
+ * changed (compared with a host copy of what the bitmap held) reach the bitmap at every unlock,
+ * at the next lock and at the frame points (WaitTOF, WaitBOVP, ChangeScreenBuffer). Unchanged
+ * rows are not written back: drawing through the library meanwhile stays. */
+#define NSHADOW 8
+static struct shadow {
+    qrx_mos_t *m;
     struct BitMap *bm;
     uint32_t buf, w, h, bpp;
-};
+    uint8_t *copy;
+} shadows[NSHADOW];
+
+static void shadow_flush(struct shadow *sh)
+{
+    qrx_mos_t *m = sh->m;
+    struct RastPort rp;
+    uint32_t bpr = sh->w * sh->bpp, y, y0;
+    uint8_t *g = (uint8_t *)G(sh->buf);
+    InitRastPort(&rp);
+    rp.BitMap = sh->bm;
+    for (y = 0; y < sh->h; ) {
+        if (!memcmp(g + y * bpr, sh->copy + y * bpr, bpr)) {
+            y++;
+            continue;
+        }
+        for (y0 = y; y < sh->h && memcmp(g + y * bpr, sh->copy + y * bpr, bpr); y++)
+            ;
+        {   /* QRX_OS3_SHADOWLOG=n: the first n row ranges a program wrote (to see what a renderer draws) */
+            static int left = -1;
+            if (left < 0) { const char *e = getenv("QRX_OS3_SHADOWLOG"); left = e ? atoi(e) : 0; }
+            if (left > 0) {
+                left--;
+                qrx_mos_log(m, "shadow %08x: rows %u-%u changed, first pixel %08x", (unsigned)sh->buf, (unsigned)y0,
+                            (unsigned)y - 1, (unsigned)RD32(sh->buf + y0 * bpr));
+            }
+        }
+        memcpy(sh->copy + y0 * bpr, g + y0 * bpr, (y - y0) * bpr);
+        WritePixelArray(g + y0 * bpr, 0, 0, bpr, &rp, 0, (UWORD)y0, (UWORD)sh->w, (UWORD)(y - y0),
+                        sh->bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
+    }
+}
+
+/* the frame points: what the program wrote since reaches the screen */
+static void shadows_flush(qrx_mos_t *m)
+{
+    unsigned i;
+    if (!CyberGfxBase)
+        return;
+    for (i = 0; i < NSHADOW; i++)
+        if (shadows[i].m == m && shadows[i].bm)
+            shadow_flush(&shadows[i]);
+}
+
+/* the bitmap goes away (FreeBitMap, CloseScreen, the end): NULL bm drops all of the program's */
+static void shadows_drop(qrx_mos_t *m, struct BitMap *bm)
+{
+    unsigned i;
+    for (i = 0; i < NSHADOW; i++)
+        if (shadows[i].m == m && shadows[i].bm && (!bm || shadows[i].bm == bm)) {
+            if (bm && CyberGfxBase)
+                shadow_flush(&shadows[i]);
+            qrx_mos_dealloc(m, shadows[i].buf);
+            free(shadows[i].copy);
+            memset(&shadows[i], 0, sizeof(shadows[i]));
+        }
+}
+
+static struct shadow *shadow_get(qrx_mos_t *m, struct BitMap *bm)
+{
+    struct RastPort rp;
+    struct shadow *sh = NULL;
+    uint32_t w = GetBitMapAttr(bm, BMA_WIDTH), h = GetBitMapAttr(bm, BMA_HEIGHT);
+    uint32_t bpp = GetBitMapAttr(bm, BMA_DEPTH) > 8 ? 4 : 1;
+    unsigned i;
+    for (i = 0; i < NSHADOW; i++)
+        if (shadows[i].m == m && shadows[i].bm == bm) {
+            sh = &shadows[i];
+            if (sh->w == w && sh->h == h && sh->bpp == bpp) {
+                shadow_flush(sh);                     /* what was written since the unlock */
+                break;
+            }
+            shadows_drop(m, bm);
+            sh = NULL;
+            break;
+        }
+    if (!sh || !sh->bm) {
+        for (i = 0; i < NSHADOW && shadows[i].bm; i++)
+            ;
+        if (i == NSHADOW)
+            return NULL;
+        sh = &shadows[i];
+        sh->buf = qrx_mos_alloc(m, w * h * bpp, 0);
+        sh->copy = (uint8_t *)malloc((size_t)w * h * bpp);
+        if (!sh->buf || !sh->copy) {
+            if (sh->buf)
+                qrx_mos_dealloc(m, sh->buf);
+            free(sh->copy);
+            memset(sh, 0, sizeof(*sh));
+            return NULL;
+        }
+        sh->m = m;
+        sh->bm = bm;
+        sh->w = w;
+        sh->h = h;
+        sh->bpp = bpp;
+    }
+    InitRastPort(&rp);
+    rp.BitMap = bm;
+    ReadPixelArray(G(sh->buf), 0, 0, w * bpp, &rp, 0, 0, w, h, bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
+    memcpy(sh->copy, G(sh->buf), (size_t)w * h * bpp);
+    return sh;
+}
 
 static uint32_t c_lockbitmap(qrx_mos_t *m)
 {
     struct BitMap *bm = host_bm(m, QRX_A(0));
-    struct RastPort rp;
-    struct bmlock *l;
-    uint32_t list = QRX_A(1), guard = 0, h, w, bpp, buf, fmt;
+    struct shadow *sh;
+    uint32_t list = QRX_A(1), guard = 0, fmt, gl;
     gobj_t *o;
-    if (!bm || !CyberGfxBase)
+    if (!bm || !CyberGfxBase || !(sh = shadow_get(m, bm)))
         return 0;
-    w = GetBitMapAttr(bm, BMA_WIDTH);
-    h = GetBitMapAttr(bm, BMA_HEIGHT);
-    bpp = GetBitMapAttr(bm, BMA_DEPTH) > 8 ? 4 : 1;
-    fmt = bpp == 4 ? PIXFMT_ARGB32 : PIXFMT_LUT8;
-    buf = qrx_mos_alloc(m, w * h * bpp, 0);
-    if (!buf)
-        return 0;
-    InitRastPort(&rp);
-    rp.BitMap = bm;
-    ReadPixelArray(G(buf), 0, 0, w * bpp, &rp, 0, 0, w, h, bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
-    o = add_obj(m, K_LOCK, qrx_mos_alloc(m, 16, MEMF_CLEAR), NULL);
-    if (!o || !o->guest || !(l = (struct bmlock *)keep_alloc(o, sizeof(*l)))) {
-        if (o)
-            drop_obj(o);
-        qrx_mos_dealloc(m, buf);
+    fmt = sh->bpp == 4 ? PIXFMT_ARGB32 : PIXFMT_LUT8;
+    gl = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+    o = gl ? add_obj(m, K_LOCK, gl, sh) : NULL;
+    if (!o) {
+        if (gl)
+            qrx_mos_dealloc(m, gl);
         return 0;
     }
-    l->bm = bm;
-    l->buf = buf;
-    l->w = w;
-    l->h = h;
-    l->bpp = bpp;
-    o->host = l;
     while (list && guard++ < 32) {
         uint32_t t = RD32(list), d = RD32(list + 4), v = 0;
         if (t == 0)
             break;
         list += 8;
         switch (t) {
-        case LBMI_WIDTH: v = w; break;
-        case LBMI_HEIGHT: v = h; break;
-        case LBMI_DEPTH: v = bpp * 8; break;
+        case LBMI_WIDTH: v = sh->w; break;
+        case LBMI_HEIGHT: v = sh->h; break;
+        case LBMI_DEPTH: v = sh->bpp * 8; break;
         case LBMI_PIXFMT: v = fmt; break;
-        case LBMI_BYTESPERPIX: v = bpp; break;
-        case LBMI_BYTESPERROW: v = w * bpp; break;
-        case LBMI_BASEADDRESS: v = buf; break;
+        case LBMI_BYTESPERPIX: v = sh->bpp; break;
+        case LBMI_BYTESPERROW: v = sh->w * sh->bpp; break;
+        case LBMI_BASEADDRESS: v = sh->buf; break;
         default: continue;
         }
         if (d)
@@ -3872,16 +3966,12 @@ static uint32_t c_lockbitmap(qrx_mos_t *m)
 static uint32_t c_unlockbitmap(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_LOCK, QRX_A(0));
-    struct bmlock *l;
-    struct RastPort rp;
+    unsigned i;
     if (!o)
         return 0;
-    l = (struct bmlock *)o->host;
-    InitRastPort(&rp);
-    rp.BitMap = l->bm;
-    WritePixelArray(G(l->buf), 0, 0, l->w * l->bpp, &rp, 0, 0, l->w, l->h,
-                    l->bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
-    qrx_mos_dealloc(m, l->buf);
+    for (i = 0; i < NSHADOW; i++)
+        if (&shadows[i] == (struct shadow *)o->host && shadows[i].bm)
+            shadow_flush(&shadows[i]);
     qrx_mos_dealloc(m, o->guest);
     drop_obj(o);
     return 0;
@@ -3959,6 +4049,18 @@ static uint32_t c_getcybermapattr(qrx_mos_t *m)
         gui(m)->queried = 1;
     if (QRX_D(0) == CYBRMATTR_DISPADR)
         return 0; /* no direct access to host frame buffers */
+    {
+        /* the pixels a program reaches are LockBitMap's: ARGB32 (or LUT8), w * bpp bytes a row,
+         * whatever the native bitmap is (Wazp3D converts its frames for what this says) */
+        struct BitMap *bm = (struct BitMap *)o->host;
+        uint32_t deep = GetBitMapAttr(bm, BMA_DEPTH) > 8, w = GetBitMapAttr(bm, BMA_WIDTH);
+        switch (QRX_D(0)) {
+        case CYBRMATTR_XMOD: return w * (deep ? 4 : 1);
+        case CYBRMATTR_BPPIX: return deep ? 4 : 1;
+        case CYBRMATTR_PIXFMT: return deep ? PIXFMT_ARGB32 : PIXFMT_LUT8;
+        case CYBRMATTR_DEPTH: return deep ? 32 : 8;
+        }
+    }
     {
         uint32_t v = (uint32_t)GetCyberMapAttr((struct BitMap *)o->host, QRX_D(0));
         if (m->trace)
@@ -4458,6 +4560,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_setfont i_nop
 #define g_waittof i_nop
 #define g_nop i_nop
+#define g_waitbovp i_nop
 #define g_obtainbestpen i_nop
 #define g_releasepen i_nop
 #define g_setrpattrs i_nop
@@ -4841,7 +4944,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -348, "SetBPen", g_setbpen, 0 },
     { -354, "SetDrMd", g_setdrmd, 0 },
     { -396, "ScrollRaster", g_scrollraster, 0 },
-    { -402, "WaitBOVP", g_nop, 0 },      /* the beam: the bridge has no raster to wait for */
+    { -402, "WaitBOVP", g_waitbovp, 0 },
     /* the guest's layers are drawn through the bridge one call at a time: nothing to lock */
     { -432, "LockLayerRom", g_nop, 0 },
     { -438, "UnlockLayerRom", g_nop, 0 },
