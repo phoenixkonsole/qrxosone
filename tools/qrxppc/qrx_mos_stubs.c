@@ -42,7 +42,6 @@ const qrx_mos_libdef_t qrx_mos_workbench_lib = {
 /* keymap.library: qrx_mos_gui.c (MapRawKey, MapRawKeyUCS4 on the host's keymap) */
 STUB(qrx_mos_clipboard_lib, "clipboard.library", 51, 120);
 STUB(qrx_mos_usergroup_lib, "usergroup.library", 4, 600);
-STUB(qrx_mos_tinygl_lib, "tinygl.library", 51, 3000);
 /* screennotify.library: clients are accepted (a handle each) and never notified */
 static const qrx_mos_func_t sn_funcs[] = {
     { -30, "AddCloseScreenClient", wb_add, 0 },
