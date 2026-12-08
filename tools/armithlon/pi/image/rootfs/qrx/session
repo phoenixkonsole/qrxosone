@@ -25,11 +25,10 @@ export PATH=/usr/sbin:/usr/bin HOME=/root
 # The screen, keyboard, mouse and sound are the engine's own (KMS/DRM, evdev, ALSA, no SDL);
 # Ctrl+Alt+F2 switches to the emergency shell, Ctrl+Alt+F1 back.
 export QRX_NETCTL=/qrx/netctl
-# sound: HDMI when a screen with sound is there, else the 3.5 mm jack; /data/qrx-audio can name
-# an ALSA card (e.g. "Headphones" or "vc4hdmi0") to choose for good
-if [ -s /data/qrx-audio ]; then export ALSA_CARD="$(head -1 /data/qrx-audio)"
-elif grep -q vc4hdmi0 /proc/asound/cards 2>/dev/null; then export ALSA_CARD=vc4hdmi0
-else export ALSA_CARD=Headphones; fi
+# sound (qrx-audio): HDMI when the monitor has speakers, else the 3.5 mm jack; volume, mute and
+# the output from the taskbar's mixer (/data/qrx-audio.conf), read by the engine as they change
+/usr/sbin/qrx-audio apply
+export QRX_AUDIO_CTL=/run/qrx-audio
 
 conf() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*/\1/p" /boot/qrx.txt 2>/dev/null | tail -1; }
 # The boot menu (qrx-bootmenu, once per boot): ARMithlon, or developer mode (qrx-dev: sshd and a

@@ -20,6 +20,7 @@
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <math.h>
 
@@ -753,13 +754,68 @@ static atomic_int audio_run;
 static snd_pcm_t *pcm;
 static qrx_lio_pull audio_pull;
 static void *audio_ctx;
+/* Volume, mute and the output, from the file QRX_AUDIO_CTL names (on the Pi /run/qrx-audio, written
+ * by qrx-audio for the taskbar's mixer): lines volume=0..100, mute=0|1, device=ALSA-NAME. Read again
+ * whenever it changes (checked twice a second); a new device reopens the sound card. */
+static int audio_gain = 256;                       /* 256 = 100 % */
+static char audio_dev[96];
+static struct timespec audio_ctl_mtime;
+static int audio_ctl_read(int first)
+{
+    const char *path = getenv("QRX_AUDIO_CTL");
+    struct stat st;
+    if (!path || stat(path, &st) != 0) return 0;
+    if (!first && st.st_mtim.tv_sec == audio_ctl_mtime.tv_sec && st.st_mtim.tv_nsec == audio_ctl_mtime.tv_nsec) return 0;
+    audio_ctl_mtime = st.st_mtim;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[160], dev[96] = "";
+    int vol = 100, mute = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "volume=", 7)) vol = atoi(line + 7);
+        else if (!strncmp(line, "mute=", 5)) mute = atoi(line + 5);
+        else if (!strncmp(line, "device=", 7)) snprintf(dev, sizeof dev, "%s", line + 7);
+    }
+    fclose(f);
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    /* a curve that sounds even: the square of the setting */
+    audio_gain = mute ? 0 : (vol * vol * 256 + 5000) / 10000;
+    if (dev[0] && strcmp(dev, audio_dev)) { snprintf(audio_dev, sizeof audio_dev, "%s", dev); return 2; }
+    return 1;
+}
+static snd_pcm_t *audio_pcm_open(const char *dev)
+{
+    snd_pcm_t *p = NULL;
+    if (snd_pcm_open(&p, dev, SND_PCM_STREAM_PLAYBACK, 0) < 0) {
+        fprintf(stderr, "[LIO] no sound device %s\n", dev);
+        return NULL;
+    }
+    /* 40 ms of buffer: low latency, safe against the scheduler on a busy Pi */
+    if (snd_pcm_set_params(p, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 40000) < 0) {
+        fprintf(stderr, "[LIO] sound device %s does not take 48 kHz stereo 16-bit\n", dev);
+        snd_pcm_close(p);
+        return NULL;
+    }
+    fprintf(stderr, "[LIO] sound: %s\n", dev);
+    return p;
+}
 static void *audio_main(void *arg)
 {
     (void)arg;
     int16_t buf[480 * 2];                              /* 10 ms */
+    unsigned n = 0;
     while (atomic_load(&audio_run)) {
         size_t got = audio_pull(audio_ctx, buf, 480);
         if (got < 480) memset(buf + got * 2, 0, (480 - got) * 4);
+        if (++n % 50 == 0 && audio_ctl_read(0) == 2) {           /* another output chosen */
+            snd_pcm_t *p = audio_pcm_open(audio_dev);
+            if (p) { snd_pcm_drop(pcm); snd_pcm_close(pcm); pcm = p; }
+        }
+        int g = audio_gain;
+        if (g != 256)
+            for (int i = 0; i < 960; i++) buf[i] = (int16_t)((buf[i] * g) >> 8);
         snd_pcm_sframes_t w = snd_pcm_writei(pcm, buf, 480);       /* blocks: paced by the card */
         if (w < 0) snd_pcm_recover(pcm, (int)w, 1);
     }
@@ -768,18 +824,11 @@ static void *audio_main(void *arg)
 int qrx_lio_audio_open(qrx_lio_pull pull, void *ctx)
 {
     const char *dev = getenv("QRX_ALSA_DEVICE");
-    if (snd_pcm_open(&pcm, dev ? dev : "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) {
-        fprintf(stderr, "[LIO] no sound device %s\n", dev ? dev : "default");
-        pcm = NULL;
-        return 0;
-    }
-    /* 40 ms of buffer: low latency, safe against the scheduler on a busy Pi */
-    if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 40000) < 0) {
-        fprintf(stderr, "[LIO] sound device does not take 48 kHz stereo 16-bit\n");
-        snd_pcm_close(pcm);
-        pcm = NULL;
-        return 0;
-    }
+    audio_ctl_read(1);
+    if (audio_dev[0]) dev = audio_dev;
+    pcm = audio_pcm_open(dev ? dev : "default");
+    if (!pcm && dev) pcm = audio_pcm_open("default");
+    if (!pcm) return 0;
     audio_pull = pull; audio_ctx = ctx;
     atomic_store(&audio_run, 1);
     if (pthread_create(&audio_thread, NULL, audio_main, NULL)) { atomic_store(&audio_run, 0); snd_pcm_close(pcm); pcm = NULL; return 0; }
