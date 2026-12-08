@@ -404,6 +404,31 @@ logs the registers whenever the program passes there, and goes on; `QRX_REACTION
 the program's next 300 library calls after a gadget-up, the bridged BOOPSI ones with their tags.
 Note: `--tracelib` matches the full library name (`bsdsocket.library`, not `bsdsocket`).
 
+## ReAction: space.gadget, texteditor.gadget, window hooks (2026-12-08)
+
+AmiRocket (Rocket.Chat) runs unchanged in the QRXDesktop
+([picture](aminet/amirocket-rocketchat-qrxos3-qrxdesktop.png)). What it needed:
+
+- **space.gadget** draws through `SPACE_RenderHook` (A0 hook, A2 object, A1 a gpRender with the
+  window's RastPort). `SPACE_AreaBox` is an IBox in window coordinates, `SPACE_MouseX/Y` the last
+  click in it. The window is no longer blitted as a whole: a space with a render hook is left out
+  of the blit unless the window is fully refreshed (open, NEWSIZE, REFRESHWINDOW) or the space moved,
+  and only then is its hook called, so what the program drew itself stays.
+- **WINDOW_IDCMPHook / WINDOW_IDCMPHookBits**: the hook sees each IntuiMessage of those classes
+  before it is replied.
+- **texteditor.gadget** is editable. A click goes through the object's class (GM_HITTEST,
+  GM_GOACTIVE, then GM_HANDLEINPUT with RAWKEY events), so a program's subclass sees the keys first
+  (AmiRocket sends on Return). Methods: ExportText (an AllocVec copy, the program FreeVecs it),
+  ClearText, InsertText (cursor/top/bottom), BlockInfo (no block). Attributes: Contents,
+  CursorX/Y, ReadOnly, HasChanged. NDK 3.2's `gadgets/texteditor.h` redefines `TEXTEDITOR_Dummy` as
+  0x45000 before its methods, so programs pass `GA_TEXTEDITOR_*` as 0x45000+n; both numberings work.
+- Intuition semantics of string gadgets: a click only activates (no GADGETUP); Return and Tab end
+  it with a GADGETUP (Tab with code 9, after moving the focus). Vanilla keys 13/9/8/127 reach a
+  program's gadget as rawkeys 0x44/0x42/0x41/0x46.
+- `SCROLLER_Orientation`/`SLIDER_Orientation` take FREEVERT (4) for vertical.
+- `QRX_REACTION_TREE=1` prints the layout tree with boxes once per window size;
+  `QRX_REACTION_LOG=1` also logs texteditor attributes and unknown methods.
+
 ## File system handlers as AROS devices: `--mount` (2026-12-08)
 
 A 68k DOS handler (AmiNFSv3's `L:nfs-handler`, NFSv3 over TCP) runs as a real AROS device:
