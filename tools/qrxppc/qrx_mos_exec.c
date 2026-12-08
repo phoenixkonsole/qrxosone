@@ -636,8 +636,7 @@ static uint32_t f_signal(qrx_mos_t *m)
 
 static uint32_t f_allocsignal(qrx_mos_t *m)
 {
-    /* a BYTE (exec/exec_protos.h): 68k code often sets only the low byte (move.b #-1,d0) */
-    int32_t want = (int8_t)QRX_D(0);
+    int32_t want = (int8_t)QRX_D(0);    /* BYTE signalNum: 68k programs pass -1 as 0x000000FF */
     int i;
     if (want >= 0) {
         if (want > 31 || (m->sig_alloc & (1u << want)))
@@ -941,9 +940,25 @@ static uint32_t f_initsemaphore(qrx_mos_t *m)
     return 0;
 }
 
+/* QRX_MOS_SEMDEBUG=<hex address>: every Obtain/Release of that semaphore (fast calls are off then) */
+static void sem_debug(qrx_mos_t *m, const char *what, uint32_t s)
+{
+    static int on = -1;
+    static uint32_t addr;
+    if (on < 0) {
+        const char *e = getenv("QRX_MOS_SEMDEBUG");
+        addr = e ? (uint32_t)strtoul(e, NULL, 16) : 0;
+        on = addr != 0;
+    }
+    if (on && s == addr)
+        qrx_mos_log(m, "%s(0x%08x) by task %d (0x%08x) at depth %u, lr %08x: nest %u, owner 0x%08x", what, s,
+                    m->cur, m->process, (unsigned)m->depth, m->ppc.cpu.lr, qrx_mos_rd16(m, s + 14), RD32(s + 40));
+}
+
 static uint32_t f_obtainsemaphore(qrx_mos_t *m)
 {
     uint32_t s = QRX_A(0), owner = RD32(s + 40);
+    sem_debug(m, "ObtainSemaphore", s);
     if (qrx_mos_rd16(m, s + 14) && owner && owner != m->process) {
         if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
             qrx_mos_log(m, "ObtainSemaphore(0x%08x): nest %u, owner 0x%08x, this task 0x%08x", s,
@@ -965,6 +980,7 @@ static uint32_t f_releasesemaphore(qrx_mos_t *m)
 {
     uint32_t s = QRX_A(0);
     uint16_t n = qrx_mos_rd16(m, s + 14);
+    sem_debug(m, "ReleaseSemaphore", s);
     if (n) {
         qrx_mos_wr16(m, s + 14, (uint16_t)(n - 1));
         qrx_mos_wr16(m, s + 44, (uint16_t)(qrx_mos_rd16(m, s + 44) - 1));
@@ -1566,6 +1582,18 @@ static void do_io(qrx_mos_t *m, uint32_t io)
         }
         if (cmd == 11) /* TR_SETSYSTIME */
             return;
+        if (cmd == 12) { /* TR_READENTROPY (AmigaOS 4): io_Length random bytes to io_Data (PuTTY's seed) */
+            static uint64_t x;
+            uint32_t s, us, len = RD32(io + 36), dst = RD32(io + 40), i;
+            now_tv(&s, &us, 0);
+            x ^= ((uint64_t)s << 20) ^ us ^ ((uint64_t)io << 32) ^ 0x9E3779B97F4A7C15ull;
+            for (i = 0; i < len && dst && qrx_mos_valid(m, dst + i, 1); i++) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                qrx_mos_wr8(m, dst + i, (uint8_t)(x >> 24));
+            }
+            WR32(io + 32, i);
+            return;
+        }
     }
     qrx_mos_wr8(m, io + 31, (uint8_t)-3); /* IOERR_NOCMD */
 }

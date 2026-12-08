@@ -2141,7 +2141,7 @@ static int exec_loop(qrx_mos_t *m)
             static int fast_off = -1;
             qrx_mos_fast_t fc;
             if (fast_off < 0)
-                fast_off = getenv("QRX_MOS_NOFAST") != NULL;
+                fast_off = getenv("QRX_MOS_NOFAST") != NULL || getenv("QRX_MOS_SEMDEBUG") != NULL;
             if (!fast_off && !m->trace && !m->tracelib[0] && callstat_on <= 0 && m->sysbase) {
                 uint32_t k;
                 fc.execbase = m->sysbase;
@@ -2276,13 +2276,15 @@ static int exec_loop(qrx_mos_t *m)
         }
         /* time slice over (counted across library calls): round robin at
          * the top level */
-        if (m->slice_used >= TASK_SLICE && m->depth == 0) {
+        /* (the top level: 0, AmigaOS 4 programs run their own code at depth 1) */
+        if (m->slice_used >= TASK_SLICE && (m->depth == 0 || (m->ext_magic && !m->cpu68_run && m->depth == 1))) {
             heartbeat(m);
             qrx_mos_timers(m);
             if (m->gui)
                 qrx_mos_gui_pump(m);
         }
-        if (m->slice_used >= TASK_SLICE && m->ntasks > 1 && m->depth == 0 &&
+        if (m->slice_used >= TASK_SLICE && m->ntasks > 1 &&
+            (m->depth == 0 || (m->ext_magic && !m->cpu68_run && m->depth == 1)) &&
             m->forbid == 0 && st == QRX_PPC_OK) {
             /* the running task stays a candidate (last in the round
              * robin): without it, a slice end with only time-out waiters
@@ -2613,6 +2615,28 @@ static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
         return 0;
     }
     qrx_mos_copy(ehs, m->mem + m->emul, sizeof(ehs));
+    if (code >= QRX_MOS_MAGIC_BASE && code < QRX_MOS_MAGIC_SVC) {
+        /* the code is a vector of the magic window itself (a system class' h_Entry, which a hook
+         * call reaches directly, no JSR having put a return address on the stack): answered here,
+         * with the registers in the EmulHandle as the handlers read them */
+        uint32_t li = (code >> 16) & 0x0FFFu;
+        for (i = 0; i < 15; i++)
+            qrx_mos_setreg(m, i * 4u, regs[i]);
+        m->depth++;
+        if (li == QRX_MOS_BOOPSI_LIB)
+            r = qrx_mos_boopsi_dispatch(m, regs[8], regs[10], regs[9]);
+        else if (li >= QRX_MOS_EXT_LIB_FIRST && m->ext68)
+            r = m->ext68(m, code);
+        else if (li < m->nlibs)
+            r = lib_call(m, li, -(int32_t)(code & 0xFFFFu));
+        else
+            r = 0;
+        m->depth--;
+        if (!m->exited)
+            qrx_mos_copy(m->mem + m->emul, ehs, sizeof(ehs));
+        m->ppc.cpu = saved;
+        return m->exited ? 0 : r;
+    }
     for (i = 0; i < 15; i++)
         m->ppc.cpu.gpr[QRX_M68_D(0) + i] = regs[i];
     sp = (saved.gpr[QRX_M68_A(7)] - 64u) & ~3u;
@@ -2737,6 +2761,7 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
         /* QRXOS3: AmigaOS' start of a CLI program: A0 the argument line, D0 its length, the
          * return address on the stack and the stack size above it */
         qrx_mos_wr32(m, sp, m->stack_hi - m->stack_lo);
+        qrx_mos_wr32(m, m->process + 176, sp);   /* pr_ReturnAddr: the stack size (AmiArcadia checks it) */
         sp -= 4u;
         qrx_mos_wr32(m, sp, exit68(m));
         m->ppc.cpu.gpr[QRX_M68_A(7)] = sp;

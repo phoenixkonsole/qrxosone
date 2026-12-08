@@ -590,6 +590,13 @@ void *qrx_mos_gui_host_window(qrx_mos_t *m, uint32_t gw)
     return host_win(m, gw);
 }
 
+/* the AROS TextFont of a guest one (QRXOS4 draws Text() into its own bitmaps with it) */
+void *qrx_mos_gui_host_font(qrx_mos_t *m, uint32_t gtf)
+{
+    gobj_t *o = gtf ? find_guest(m, K_FONT, gtf) : NULL;
+    return o ? o->host : NULL;
+}
+
 static struct Screen *host_scr(qrx_mos_t *m, uint32_t gs)
 {
     gobj_t *o = find_guest(m, K_SCR, gs);
@@ -1377,7 +1384,9 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     if (!s || !(d = GetScreenDrawInfo(s)))
         return 0;
     n = d->dri_NumPens;
-    g = qrx_mos_alloc(m, 64 + (n + 1) * 2, MEMF_CLEAR);
+    /* AmigaOS 3.2 and MorphOS have a 13th pen, BARCONTOURPEN (12), and programs check
+     * dri_NumPens > 12 (TinyDev): AROS' 12 pens get it, as BARTRIMPEN's */
+    g = qrx_mos_alloc(m, 64 + ((n < 13 ? 13 : n) + 1) * 2, MEMF_CLEAR);
     if (!g) {
         FreeScreenDrawInfo(s, d);
         return 0;
@@ -1385,6 +1394,8 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     pens = g + 64;
     for (i = 0; i < n; i++)
         WR16(pens + i * 2, d->dri_Pens[i]);
+    for (; n < 13; n++)
+        WR16(pens + n * 2, n > 11 ? d->dri_Pens[11] : d->dri_Pens[1]);
     WR16(pens + n * 2, 0xFFFF);
     WR16(g + 0, d->dri_Version);
     WR16(g + 2, n);
@@ -2661,7 +2672,20 @@ static uint32_t df_opendiskfont(qrx_mos_t *m)
     hta.ta_YSize = RD16(ta + 4);
     hta.ta_Style = qrx_mos_rd8(m, ta + 6) & ~FSF_TAGGED;
     hta.ta_Flags = qrx_mos_rd8(m, ta + 7);
-    tf = OpenDiskFont(&hta);
+    /* a size or style the font was not designed in is made by diskfont's scaling, which
+     * crashed in QRX OS One 64 (PuTTY's 11 point topaz): the designed one first, else the
+     * nearest font in memory (graphics' OpenFont) */
+    {
+        UBYTE fl = hta.ta_Flags;
+        qrx_mos_log(m, "OpenDiskFont %s/%u style %u flags 0x%x", hta.ta_Name ? (const char *)hta.ta_Name : "?",
+                    hta.ta_YSize, hta.ta_Style, fl);
+        hta.ta_Flags = fl | FPF_DESIGNED;
+        tf = OpenDiskFont(&hta);
+        if (!tf) {
+            hta.ta_Flags = fl;
+            tf = OpenFont(&hta);
+        }
+    }
     if (!tf)
         return 0;
     f = font_mirror(m, tf);
@@ -2789,6 +2813,15 @@ static uint32_t g_obtainbestpen(qrx_mos_t *m)
         return (uint32_t)-1;
     return (uint32_t)ObtainBestPenA((struct ColorMap *)o->host, QRX_D(1), QRX_D(2),
                                     QRX_D(3), NULL);
+}
+
+/* FindColor(cm A3, r D1, g D2, b D3, maxpen D4): the nearest pen of the colour map */
+static uint32_t g_findcolor(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_CM, QRX_A(3));
+    if (!o)
+        return 1;
+    return (uint32_t)FindColor((struct ColorMap *)o->host, QRX_D(1), QRX_D(2), QRX_D(3), (LONG)QRX_D(4));
 }
 
 static uint32_t g_releasepen(qrx_mos_t *m)
@@ -4835,6 +4868,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_waitbovp i_nop
 #define g_obtainbestpen i_nop
 #define g_releasepen i_nop
+#define g_findcolor i_nop
 #define g_setrpattrs i_nop
 #define g_getrpattrs i_nop
 #define g_writechunkypixels i_nop
@@ -5126,6 +5160,42 @@ static uint32_t i_obtaingirport(qrx_mos_t *m)
     return gi && qrx_mos_valid(m, gi, 16) ? qrx_mos_rd32(m, gi + 12) : 0;
 }
 
+/* SetGadgetAttrsA(gadget A0, window A1, requester A2, tags A3) of an object that is not one of
+ * QRXOS3's ReAction objects (those are answered in qrx_os3_bridge.c): SetAttrsA(gadget, tags) */
+static uint32_t i_setgadgetattrs(qrx_mos_t *m)
+{
+    uint32_t a1 = QRX_A(1), r;
+    if (!QRX_A(0))
+        return 0;
+    qrx_mos_setreg(m, QRX_MOS_EH_A(1), QRX_A(3));
+    r = qrx_mos_boopsi_setattrs(m);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(1), a1);
+    return r;
+}
+
+/* GetDefaultPubScreen(nameBuffer A0): the default public screen's name (MAXPUBSCREENNAME 139) */
+static uint32_t i_getdefaultpubscreen(qrx_mos_t *m)
+{
+    char name[140] = "Workbench";
+    uint32_t b = QRX_A(0), k;
+#if QRX_MOS_HAVE_GUI
+    if (libs_ok(m)) {
+        UBYTE hn[140];
+        hn[0] = 0;
+        GetDefaultPubScreen(hn);
+        if (hn[0])
+            snprintf(name, sizeof(name), "%s", (const char *)hn);
+    }
+#endif
+    if (b && qrx_mos_valid(m, b, 1))
+        for (k = 0; k < sizeof(name) && qrx_mos_valid(m, b + k, 1); k++) {
+            qrx_mos_wr8(m, b + k, (uint8_t)name[k]);
+            if (!name[k])
+                break;
+        }
+    return 0;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
     { -558, "ObtainGIRPort", i_obtaingirport, 0 },
     { -564, "ReleaseGIRPort", any_nop, 0 },
@@ -5172,6 +5242,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -456, "RefreshWindowFrame", i_refreshwindowframe, 0 },
     { -486, "ChangeWindowBox", i_changewindowbox, 0 },
     { -510, "LockPubScreen", i_lockpubscreen, 0 },
+    { -582, "GetDefaultPubScreen", i_getdefaultpubscreen, 0 },
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
     { -216, "PrintIText", i_printitext, 0 },
@@ -5187,6 +5258,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -636, "NewObjectA", qrx_mos_boopsi_newobject, 0 },
     { -642, "DisposeObject", qrx_mos_boopsi_dispose, 0 },
     { -648, "SetAttrsA", qrx_mos_boopsi_setattrs, 0 },
+    { -660, "SetGadgetAttrsA", i_setgadgetattrs, 0 },
     { -654, "GetAttr", qrx_mos_boopsi_getattr, 0 },
     { -666, "NextObject", i_nextobject, 0 },
     { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
@@ -5246,6 +5318,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -840, "ObtainBestPenA", g_obtainbestpen, 0 },
     { -894, "SetABPenDrMd", g_setabpendrmd, 0 },
     { -948, "ReleasePen", g_releasepen, 0 },
+    { -1008, "FindColor", g_findcolor, 0 },
     { -960, "GetBitMapAttr", g_getbitmapattr, 0 },
     { -1038, "SetRPAttrsA", g_setrpattrs, 0 },
     { -1044, "GetRPAttrsA", g_getrpattrs, 0 },

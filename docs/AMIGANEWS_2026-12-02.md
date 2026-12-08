@@ -8,12 +8,12 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 
 | Meldung | Programm | System | Zuständig | Stand |
 | --- | --- | --- | --- | --- |
-| 00117 | PuTTY 1.0 | OS4 | OS4 | Konfigurationsfenster öffnet (docs/qrxos4-desktop-putty.png); das Terminal braucht diskfont OpenOutlineFont (Glyphen-Engine), offen |
-| 00120 | Pragtical 3.12.5 (Code-Editor) | OS4 (MOS) | OS4 | LuaJIT braucht Maschinencode innerhalb ±16 MB um seine VM; QRXOS4 legt den Speicher noch nicht so, offen |
+| 00117 | PuTTY 1.0 | OS4 | OS4 | läuft: SSH-Sitzung in QRX OS One 64 (docs/qrxos4-desktop-putty.png) mit Host-Key-Abfrage, Login, Banner, ANSI-Farben; Tastatureingaben erreichen den Server |
+| 00120 | Pragtical 3.12.5 (Code-Editor) | OS4 (MOS) | OS4 | läuft: QRXOS4 hält 8 MB Codespeicher direkt hinter dem Programm bereit, LuaJITs Maschinencode liegt so in Sprungweite seiner VM (08.12.) |
 | 00140/00176 | Quasar 0.9 / 0.9.2 Beta (WebKit-Browser) | OS4 | OS4 | 0.9.2: lädt Seiten über HTTP (docs/QRXOS4.md), am 08.12. erneut mit Startseite geprüft |
 | 00150 | Video Vortex 2.0 | OS4 | OS4 | läuft bis zum MUI-Royale-Fenster |
 | 00170 | Battle for Wesnoth 1.19.28 | OS4 | OS4 | Titelbild erscheint (docs/qrxos4-desktop-wesnoth.png; GetBitMapAttr V54 lieferte Breite 0); skaliertes Neuzeichnen hinterlässt Reste |
-| 12-00001 | Vault 1.30 | OS4 | OS4 | MUI-Aufbau läuft (MUIV_Font_*-Werte, fehlende MCCs behoben); MUIA_Window_Window wird jetzt gespiegelt; stürzt danach bei einer eigenen Methode (0x8002002b) einer Hollywood-Klasse ab, deren Super-Aufruf einen Host-Zeiger liefert; offen |
+| 12-00001 | Vault 1.30 | OS4 | OS4 | MUI-Aufbau läuft, Listtree-Knoten werden gespiegelt; RapaGUI bricht jetzt mit „Cannot find MOAI object categoriesNode“ ab, offen |
 | 00137 | a1222_audioctrl | OS4 (A1222-Hardware) | OS4 | braucht A1222-Hardware |
 | 00162 | Neon Blast | OS3 und OS4 | OS3 + OS4 | OS3-Fassung: Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
 | 00112 | Mass Fraction | OS3 (Festplatte) | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
@@ -54,11 +54,11 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 
 | Paket | Beschreibung | Stand |
 | --- | --- | --- |
-| soundcraft.lha | 4.1 The SoundForge clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| soundcraft.lha | 4.1 The SoundForge clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, auch mit nur ES 3.1 wie auf dem Raspberry Pi 4 (08.12.) |
 | a1222_audioctrl.lha | 4.0 Mixer for Volume, Line-in & ... | braucht A1222-Hardware |
 | webpdt.lha | 4.1 WEBP picture datatype, built on ... | Datatype, kein Programm |
 | os4testbridge.lha | 4.1 AmigaOS 4 guest component for OS... | Testkomponente, kein Anwenderprogramm |
-| pragtical.lha | 4.1 The practical and pragmatic code... | bricht mit Lua-Fehler ab (match: string expected, got nil) |
+| pragtical.lha | 4.1 The practical and pragmatic code... | läuft (3.15.0, Welcome-Fenster, `qrxos4-desktop-pragtical.png`): LuaJIT bekommt Codespeicher in Sprungweite (08.12.) |
 | filebrowser.lha | 4.1 ListBrowser subclass with an ico... | Demo läuft (docs/qrxos4-desktop-filebrowser.png) |
 | sftphandler.lha | 4.1 FTP and SFTP sites as folders of... | Dateisystem-Handler (QRXOS4 lädt keine Handler) |
 | webdavhandler.lha | 4.1 WebDAV and Nextcloud servers as ... | Dateisystem-Handler (QRXOS4 lädt keine Handler) |
@@ -67,24 +67,24 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 | abadiaextensum.lha | 4.1 The Abbey of Crime Extensum port... | endet beim Start ("no task left to run", Host) |
 | sandrasgame.lha | 4.0 Rock, Paper, Scissors, game. | Menü erscheint (docs/qrxos4-desktop-sandrasgame.png) |
 | aveterna.lha | 4.0 An online game for every fan of ... | Fenster öffnet und zeichnet (docs/qrxos4-desktop-aveterna.png); Spiel braucht den Server im Netz |
-| photocraft.lha | 4.1 The Photoshop clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
-| cadcraft.lha | 4.1 The AutoCAD clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
-| vectorcraft.lha | 4.1 The Illustrator clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| photocraft.lha | 4.1 The Photoshop clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, auch mit nur ES 3.1 wie auf dem Raspberry Pi 4 (08.12.) |
+| cadcraft.lha | 4.1 The AutoCAD clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, auch mit nur ES 3.1 wie auf dem Raspberry Pi 4 (08.12.) |
+| vectorcraft.lha | 4.1 The Illustrator clone for OS4. | läuft: der Starter ruft das eigentliche Programm mit `C:QRXOS4` auf, das jetzt dasselbe `--mem` bekommt; OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, der erste Start braucht einige Minuten (08.12.) |
 | amelinium.lha | 4.0 Web browser with JS + HTML mail ... | läuft (HTTPS-Seite) |
-| odyssey4.lha | 4.1 WebKit based browser | lädt, baut 65+ MUI-Klassen (Calltips/Lamp/Aboutbox.mcc jetzt gebaut); bleibt an Process.mui hängen: MUIM_Process_Process muss als Gast-Task laufen (Tabellenarten korrigiert, Gast-Process in Arbeit der QRXMorphOS-Session); braucht --mem ≤ 800 |
+| odyssey4.lha | 4.1 WebKit based browser | lädt, baut 65+ MUI-Klassen, Process.mui-Task startet; kein Fenster: Haupttask wartet verschachtelt auf ein Signal und hält das Semaphor, auf das der Process-Task wartet, offen |
 | webkitty.zip | 4.1 WebKitty is a Web Browser based ... | läuft (Browserfenster) |
 | roadshow.catalog_de.lha | 4.1 Fixed german roadshow.catalog | Katalog, kein Programm |
-| solidcraft.lha | 4.1 The SolidWorks clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
-| designcraft.lha | 4.1 The InDesign clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
-| pdfcraft.lha | 4.1 The Acrobat clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
-| deckcraft.lha | 4.1 The PowerPoint clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
-| gridcraft.lha | 4.1 The Excel clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
-| wordcraft.lha | 4.1 The Word clone for OS4. | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| solidcraft.lha | 4.1 The SolidWorks clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür; beim ersten Start fragt es per Requester, ob es die Shader übersetzen soll (08.12.) |
+| designcraft.lha | 4.1 The InDesign clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, auch mit nur ES 3.1 wie auf dem Raspberry Pi 4 (08.12.) |
+| pdfcraft.lha | 4.1 The Acrobat clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, auch mit nur ES 3.1 wie auf dem Raspberry Pi 4 (08.12.) |
+| deckcraft.lha | 4.1 The PowerPoint clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, auch mit nur ES 3.1 wie auf dem Raspberry Pi 4 (08.12.) |
+| gridcraft.lha | 4.1 The Excel clone for OS4. | läuft: OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, auch mit nur ES 3.1 wie auf dem Raspberry Pi 4 (08.12.) |
+| wordcraft.lha | 4.1 The Word clone for OS4. | läuft: der Starter ruft das eigentliche Programm mit `C:QRXOS4` auf, das jetzt dasselbe `--mem` bekommt; OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, der erste Start braucht einige Minuten (08.12.) |
 | afa-viewer.lha | 4.1 Browse AmigaFuture Archive-DVD | läuft (docs/qrxos4-desktop-afaviewer.png) |
 | arcedit.lha | 4.1 Edit archives (LHA, ZIP, LZX, TA... | CLI-Programm startet (braucht Argumente) |
 | extraversion.lha | 4.1 Finds the extra (non-Amiga) vers... | Shell-Werkzeug |
 | edgesnap.lha | 4.0 Tile windows by dragging them to... | läuft als Hintergrundprogramm (kein Fenster) |
-| effectcraft.lha | 4.1 The AfterEffects clone for OS4 | braucht OpenGL ES 3.1 (wgpu); QRXOS4-Mesa bietet über die GL-Tür nur GL 1.x/2.x und lehnt den GLES-3-Kontext jetzt sauber ab (08.12.) |
+| effectcraft.lha | 4.1 The AfterEffects clone for OS4 | läuft: der Starter ruft das eigentliche Programm mit `C:QRXOS4` auf, das jetzt dasselbe `--mem` bekommt; OpenGL-ES-3.1-Kontext (wgpu) über die GL3-Tür, der erste Start braucht einige Minuten (08.12.) |
 | v-mplayer.lha | 4.1 Modern Mediaplayer with ReAction... | spielt Video mit -vo wpa (isel ergänzt; docs/qrxos4-desktop-vmplayer.png) |
 
 ## Aminet-Uploads bis 21.11.2026 (AN-2026-11-00135), zuständig Aminet (OS4-Pakete darin: OS4)

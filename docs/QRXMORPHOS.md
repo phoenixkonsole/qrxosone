@@ -210,7 +210,11 @@ Richtungen: aus DoMethod, aus DoSuperMethod einer Unterklasse (RapaGUI) und wenn
 Unterklasse des Programms aufruft. `MUIA_Listtree_Active` und die Display-, Sort-, Construct-
 und Destruct-Hooks sind ebenfalls abgedeckt. AROS' Listtree liefert bei OM_GET von
 `MUIA_Listtree_Active` den Knoten von NListtree statt des eigenen; die Brücke bildet ihn
-zurück ab. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
+zurück ab. AROS' Listtree nimmt die Hooks nur in OM_NEW an; laut Autodoc sind sie [IS.], und
+RapaGUI setzt sie per SetAttrs. Deshalb bekommt das Programm für „Listtree.mcc“ eine
+Unterklasse der Brücke (`lt_class`). Diese gibt Zune immer eigene Construct-, Destruct- und
+Display-Hooks, die zu den Hooks des Programms weiterleiten, auch zu später gesetzten. Ohne Hook
+des Programms verhalten sie sich wie Zune ohne Hook. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
 (`classes-zune-nlist-class-quick classes-zune-nlisttree-class-quick
 workbench-classes-zune-listtree`).
 

@@ -78,6 +78,8 @@ static void f_HandToHand(qd_t *q)
 
 /* ---- FSRef ---- */
 #define FSREF_MAGIC 0x51444652u    /* "QDFR" */
+#define DIRID_BASE 100              /* directory ids: path ids + 100 (1 and 2 are the volume's) */
+#define VREFNUM ((uint16_t)-100)
 static char **paths;
 static uint32_t npaths, cappaths;
 
@@ -176,13 +178,22 @@ static int mkdirs(const char *path)
     return mkdir(tmp, 0755) == 0 || errno == EEXIST ? 0 : -1;
 }
 
+static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char *path);
+static void put_spec(qd_t *q, uint32_t spec, const char *path);
+
 /* FSFindFolder(vRefNum, folderType, createFolder, FSRef *) */
 static void f_FSFindFolder(qd_t *q)
 {
-    int16_t domain = (int16_t)A(0);
-    uint32_t type = A(1);
-    int create = (A(2) & 0xFF) != 0;
-    char root[4096], dom[4096], path[4096];
+    char path[4096];
+    int e = find_folder(q, (int16_t)A(0), A(1), (A(2) & 0xFF) != 0, path);
+    if (!e)
+        make_ref(q, A(3), path);
+    RET(e);
+}
+
+static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char *path)
+{
+    char root[4096], dom[4096];
     home_root(root, sizeof root);
     const char *user = getenv("USER") ? getenv("USER") : "qrx";
     switch (domain) {
@@ -210,21 +221,20 @@ static void f_FSFindFolder(qd_t *q)
         other[0] = (char)(type >> 24); other[1] = (char)(type >> 16); other[2] = (char)(type >> 8); other[3] = (char)type;
         other[4] = 0;
         for (int i = 0; i < 4; i++) if (other[i] == '/' || !other[i]) other[i] = '_';
-        snprintf(path, sizeof path, "%s/Library/%s", dom, other);
+        snprintf(path, 4096, "%s/Library/%s", dom, other);
         sub = NULL;
     }
     if (sub)
-        snprintf(path, sizeof path, "%s/%s", dom, sub);
+        snprintf(path, 4096, "%s/%s", dom, sub);
     struct stat st;
+    (void)q;
     if (stat(path, &st)) {
-        if (!create && type != 0x646C6962 && type != 0x70726566 && type != 0x74656D70) {
-            RET(fnfErr);
-            return;
-        }
-        if (mkdirs(path)) { RET(oserr(errno)); return; }
+        if (!create && type != 0x646C6962 && type != 0x70726566 && type != 0x74656D70)
+            return fnfErr;
+        if (mkdirs(path))
+            return oserr(errno);
     }
-    make_ref(q, A(3), path);
-    RET(noErr);
+    return noErr;
 }
 
 /* FSPathMakeRef(const UInt8 *path, FSRef *ref, Boolean *isDirectory) */
@@ -304,8 +314,14 @@ static int put_catinfo(qd_t *q, const char *path, uint32_t ci)
     memset(qd_ptr(q, ci), 0, 144);
     qd_w16(q, ci, S_ISDIR(st.st_mode) ? 0x10 : 0);           /* nodeFlags: kFSNodeIsDirectoryMask */
     qd_w16(q, ci + 2, (uint16_t)-100);                        /* volume */
-    qd_w32(q, ci + 4, 2);
-    qd_w32(q, ci + 8, (uint32_t)st.st_ino);
+    {
+        char par[4096];
+        snprintf(par, sizeof par, "%s", path);
+        char *sl = strrchr(par, '/');
+        if (sl && sl != par) *sl = 0;
+        qd_w32(q, ci + 4, path_id(par) + DIRID_BASE);
+        qd_w32(q, ci + 8, path_id(path) + DIRID_BASE);
+    }
     put_utc(q, ci + 16, st.st_ctime);
     put_utc(q, ci + 24, st.st_mtime);
     put_utc(q, ci + 32, st.st_ctime);
@@ -337,6 +353,8 @@ static void f_FSGetCatalogInfo(qd_t *q)
         const char *slash = strrchr(p, '/');
         put_unistr(q, A(3), slash ? slash + 1 : p);
     }
+    if (A(4))
+        put_spec(q, A(4), p);
     if (A(5)) {
         char par[4096];
         snprintf(par, sizeof par, "%s", p);
@@ -388,7 +406,695 @@ static void f_FSDeleteObject(qd_t *q)
 }
 
 /* aliases are not resolved yet: the reference stands for itself */
-static void f_FSResolveAlias(qd_t *q) { RET(fnfErr); }
+
+/* ---- for the other libraries ---- */
+int qd_fsref_from_path(qd_t *q, uint32_t ref, const char *path)
+{
+    struct stat st;
+    if (stat(path, &st))
+        return fnfErr;
+    make_ref(q, ref, path);
+    return noErr;
+}
+const char *qd_fsref_path(qd_t *q, uint32_t ref) { return ref_path(q, ref); }
+uint32_t qd_new_handle(qd_t *q, uint32_t size)
+{
+    uint32_t mp = qd_malloc(q, 4), d = qd_malloc(q, size ? size : 4);
+    qd_w32(q, mp, d);
+    return mp;
+}
+
+/* ---- FSSpec: vRefNum (16), parID (32), name (Str63); 70 bytes ---- */
+static uint32_t default_dir;
+static const char *dir_path(uint32_t dirid)
+{
+    if (dirid >= DIRID_BASE && dirid - DIRID_BASE < npaths)
+        return paths[dirid - DIRID_BASE];
+    if (dirid == 1 || dirid == 2)
+        return "/";
+    return NULL;
+}
+
+/* Mac name (MacRoman Pascal string) -> UTF-8 host name */
+static void mac_name(const uint8_t *p, int n, char *out, size_t size)
+{
+    static const uint16_t hi[128] = {
+        0xC4, 0xC5, 0xC7, 0xC9, 0xD1, 0xD6, 0xDC, 0xE1, 0xE0, 0xE2, 0xE4, 0xE3, 0xE5, 0xE7, 0xE9, 0xE8,
+        0xEA, 0xEB, 0xED, 0xEC, 0xEE, 0xEF, 0xF1, 0xF3, 0xF2, 0xF4, 0xF6, 0xF5, 0xFA, 0xF9, 0xFB, 0xFC,
+        0x2020, 0xB0, 0xA2, 0xA3, 0xA7, 0x2022, 0xB6, 0xDF, 0xAE, 0xA9, 0x2122, 0xB4, 0xA8, 0x2260, 0xC6, 0xD8,
+        0x221E, 0xB1, 0x2264, 0x2265, 0xA5, 0xB5, 0x2202, 0x2211, 0x220F, 0x3C0, 0x222B, 0xAA, 0xBA, 0x3A9, 0xE6, 0xF8,
+        0xBF, 0xA1, 0xAC, 0x221A, 0x192, 0x2248, 0x2206, 0xAB, 0xBB, 0x2026, 0xA0, 0xC0, 0xC3, 0xD5, 0x152, 0x153,
+        0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0xF7, 0x25CA, 0xFF, 0x178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+        0x2021, 0xB7, 0x201A, 0x201E, 0x2030, 0xC2, 0xCA, 0xC1, 0xCB, 0xC8, 0xCD, 0xCE, 0xCF, 0xCC, 0xD3, 0xD4,
+        0xF8FF, 0xD2, 0xDA, 0xDB, 0xD9, 0x131, 0x2C6, 0x2DC, 0xAF, 0x2D8, 0x2D9, 0x2DA, 0xB8, 0x2DD, 0x2DB, 0x2C7,
+    };
+    size_t o = 0;
+    for (int i = 0; i < n && o + 4 < size; i++) {
+        uint32_t c = p[i];
+        if (c >= 0x80) c = hi[c - 0x80];
+        if (c == '/') c = ':';
+        if (c < 0x80) out[o++] = (char)c;
+        else if (c < 0x800) { out[o++] = (char)(0xC0 | c >> 6); out[o++] = (char)(0x80 | (c & 63)); }
+        else { out[o++] = (char)(0xE0 | c >> 12); out[o++] = (char)(0x80 | ((c >> 6) & 63)); out[o++] = (char)(0x80 | (c & 63)); }
+    }
+    out[o] = 0;
+}
+
+/* a Mac path (Pascal string, ':'-separated, relative when it starts with ':') against a directory id */
+static int resolve_mac_path(uint32_t dirid, const uint8_t *name, char *out, size_t size)
+{
+    if (!dirid) dirid = default_dir ? default_dir : 2;
+    const char *base = dir_path(dirid);
+    int n = name ? name[0] : 0;
+    const uint8_t *p = name ? name + 1 : NULL;
+    if (n && p[0] != ':' && memchr(p, ':', n)) {
+        /* a full path: "Volume:dir:file" - the volume is the host root */
+        const uint8_t *c = memchr(p, ':', n);
+        base = "/";
+        n -= (int)(c - p);
+        p = c;
+    }
+    if (!base)
+        return -1;
+    snprintf(out, size, "%s", base);
+    int i = 0;
+    if (n && p[0] == ':') i = 1;
+    while (i < n) {
+        int j = i;
+        while (j < n && p[j] != ':') j++;
+        if (j == i) {                                  /* "::" goes up */
+            char *sl = strrchr(out, '/');
+            if (sl && sl != out) *sl = 0;
+        } else {
+            char comp[1024];
+            mac_name(p + i, j - i, comp, sizeof comp);
+            size_t l = strlen(out);
+            snprintf(out + l, size - l, "%s%s", l && out[l - 1] == '/' ? "" : "/", comp);
+        }
+        i = j + 1;
+    }
+    qd_fold_case(out);
+    return 0;
+}
+
+static void put_spec(qd_t *q, uint32_t spec, const char *path)
+{
+    char par[4096];
+    snprintf(par, sizeof par, "%s", path);
+    char *sl = strrchr(par, '/');
+    const char *leaf = sl ? sl + 1 : par;
+    char leafb[256];
+    snprintf(leafb, sizeof leafb, "%s", leaf);
+    if (sl && sl != par) *sl = 0;
+    else snprintf(par, sizeof par, "/");
+    memset(qd_ptr(q, spec), 0, 70);
+    qd_w16(q, spec, VREFNUM);
+    qd_w32(q, spec + 2, path_id(par) + DIRID_BASE);
+    /* UTF-8 -> MacRoman is not needed for the ASCII names of game data */
+    size_t n = strlen(leafb);
+    if (n > 63) n = 63;
+    *qd_ptr(q, spec + 6) = (uint8_t)n;
+    for (size_t i = 0; i < n; i++)
+        *qd_ptr(q, spec + 7 + i) = leafb[i] == ':' ? '/' : (uint8_t)leafb[i];
+}
+
+const char *qd_fsspec_path(qd_t *q, uint32_t spec, char *buf, size_t size)
+{
+    if (!spec || resolve_mac_path(qd_r32(q, spec + 2), qd_ptr(q, spec + 6), buf, size))
+        return NULL;
+    return buf;
+}
+
+/* FSMakeFSSpec(vRefNum, dirID, fileName, FSSpec *) */
+static void f_FSMakeFSSpec(qd_t *q)
+{
+    char path[4096];
+    uint32_t dir = A(1);
+    if (!dir) dir = default_dir ? default_dir : 2;
+    if (resolve_mac_path(dir, A(2) ? qd_ptr(q, A(2)) : NULL, path, sizeof path)) { RET(dirNFErr); return; }
+    put_spec(q, A(3), path);
+    struct stat st;
+    int r = stat(path, &st) ? fnfErr : noErr;
+    if (getenv("QRX_DARWIN_TRACE_FILES")) {
+        const uint8_t *nm = A(2) ? qd_ptr(q, A(2)) : NULL;
+        fprintf(stderr, "qrx-darwin: FSMakeFSSpec %u \"%.*s\" -> %s%s\n", A(1), nm ? nm[0] : 0, nm ? (const char *)nm + 1 : "", path, r ? " (missing)" : "");
+    }
+    RET(r);
+}
+static void f_FSpMakeFSRef(qd_t *q)
+{
+    char path[4096];
+    if (!qd_fsspec_path(q, A(0), path, sizeof path)) { RET(paramErr); return; }
+    RET(qd_fsref_from_path(q, A(1), path));
+}
+
+/* open files: refNum = index + 1 */
+#define MAX_FILES 256
+static int fds[MAX_FILES];
+static int new_ref(int fd)
+{
+    for (int i = 0; i < MAX_FILES; i++)
+        if (!fds[i]) { fds[i] = fd + 1; return i + 1; }
+    close(fd);
+    return 0;
+}
+static int ref_fd(int16_t r) { return r > 0 && r <= MAX_FILES && fds[r - 1] ? fds[r - 1] - 1 : -1; }
+
+static int open_path(const char *path, int perm)
+{
+    int fl = perm == 1 ? O_RDONLY : perm == 2 ? O_WRONLY : O_RDWR;
+    int fd = open(path, fl);
+    if (fd < 0 && perm == 0)
+        fd = open(path, O_RDONLY);
+    return fd;
+}
+/* FSpOpenDF(spec, permission, short *refNum) */
+static void f_FSpOpenDF(qd_t *q)
+{
+    char path[4096];
+    if (!qd_fsspec_path(q, A(0), path, sizeof path)) { RET(dirNFErr); return; }
+    int fd = open_path(path, (int8_t)A(1));
+    if (fd < 0) { RET(oserr(errno)); return; }
+    int r = new_ref(fd);
+    if (!r) { RET(-42); return; }                    /* tmfoErr */
+    qd_w16(q, A(2), (uint16_t)r);
+    RET(noErr);
+}
+/* FSOpenFork(ref, forkNameLength, forkName, permissions, SInt16 *refNum) */
+static void f_FSOpenFork(qd_t *q)
+{
+    const char *p = ref_path(q, A(0));
+    if (!p) { RET(paramErr); return; }
+    int fd = open_path(p, (int8_t)A(3));
+    if (fd < 0) { RET(oserr(errno)); return; }
+    qd_w16(q, A(4), (uint16_t)new_ref(fd));
+    RET(noErr);
+}
+static void f_FSClose(qd_t *q)
+{
+    int16_t r = (int16_t)A(0);
+    int fd = ref_fd(r);
+    if (fd < 0) { RET(-51); return; }                /* rfNumErr */
+    close(fd);
+    fds[r - 1] = 0;
+    RET(noErr);
+}
+/* FSRead(refNum, long *count, void *buffer) */
+static void f_FSRead(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    uint32_t want = qd_r32(q, A(1));
+    ssize_t n = read(fd, qd_ptr(q, A(2)), want);
+    if (n < 0) { qd_w32(q, A(1), 0); RET(ioErr); return; }
+    qd_w32(q, A(1), (uint32_t)n);
+    RET((uint32_t)n < want ? -39 : noErr);           /* eofErr */
+}
+static void f_FSWrite(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    ssize_t n = write(fd, qd_ptr(q, A(2)), qd_r32(q, A(1)));
+    qd_w32(q, A(1), n < 0 ? 0 : (uint32_t)n);
+    RET(n < 0 ? ioErr : noErr);
+}
+/* FSReadFork(refNum, positionMode, positionOffset (64), requestCount, buffer, ByteCount *actual) */
+static void f_FSReadFork(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    int mode = A(1) & 3;
+    int64_t off = (int64_t)((uint64_t)A(2) << 32 | A(3));
+    if (mode == 1) lseek(fd, off, SEEK_SET);
+    else if (mode == 2) lseek(fd, off, SEEK_END);
+    else if (mode == 3) lseek(fd, off, SEEK_CUR);
+    ssize_t n = read(fd, qd_ptr(q, A(5)), A(4));
+    if (A(6)) qd_w32(q, A(6), n < 0 ? 0 : (uint32_t)n);
+    RET(n < 0 ? ioErr : (uint32_t)n < A(4) ? -39 : noErr);
+}
+static void f_FSCloseFork(qd_t *q) { f_FSClose(q); }
+static void f_SetFPos(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    int mode = A(1) & 3;
+    int32_t off = (int32_t)A(2);
+    if (fd < 0) { RET(-51); return; }
+    off_t r = mode == 1 ? lseek(fd, off, SEEK_SET) : mode == 2 ? lseek(fd, off, SEEK_END) : mode == 3 ? lseek(fd, off, SEEK_CUR) : 0;
+    RET(r < 0 ? -40 : noErr);                        /* posErr */
+}
+static void f_GetFPos(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    qd_w32(q, A(1), (uint32_t)lseek(fd, 0, SEEK_CUR));
+    RET(noErr);
+}
+static void f_GetEOF(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st)) { RET(-51); return; }
+    qd_w32(q, A(1), (uint32_t)st.st_size);
+    RET(noErr);
+}
+static void f_SetEOF(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    RET(ftruncate(fd, A(1)) ? ioErr : noErr);
+}
+/* FSpCreate(spec, creator, fileType, scriptTag) */
+static void f_FSpCreate(qd_t *q)
+{
+    char path[4096];
+    if (!qd_fsspec_path(q, A(0), path, sizeof path)) { RET(dirNFErr); return; }
+    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (fd < 0) { RET(oserr(errno)); return; }
+    close(fd);
+    RET(noErr);
+}
+static void f_FSpDelete(qd_t *q)
+{
+    char path[4096];
+    if (!qd_fsspec_path(q, A(0), path, sizeof path)) { RET(dirNFErr); return; }
+    RET(remove(path) ? oserr(errno) : noErr);
+}
+static void f_FSpDirCreate(qd_t *q)
+{
+    char path[4096];
+    if (!qd_fsspec_path(q, A(0), path, sizeof path)) { RET(dirNFErr); return; }
+    if (mkdir(path, 0755)) { RET(oserr(errno)); return; }
+    if (A(2)) qd_w32(q, A(2), path_id(path) + DIRID_BASE);
+    RET(noErr);
+}
+/* DirCreate(vRefNum, parentDirID, directoryName, long *createdDirID) */
+static void f_DirCreate(qd_t *q)
+{
+    char path[4096];
+    if (resolve_mac_path(A(1), qd_ptr(q, A(2)), path, sizeof path)) { RET(dirNFErr); return; }
+    if (mkdir(path, 0755) && errno != EEXIST) { RET(oserr(errno)); return; }
+    if (A(3)) qd_w32(q, A(3), path_id(path) + DIRID_BASE);
+    RET(errno == EEXIST ? dupFNErr : noErr);
+}
+static void f_FSpGetFInfo(qd_t *q)
+{
+    char path[4096];
+    struct stat st;
+    if (!qd_fsspec_path(q, A(0), path, sizeof path) || stat(path, &st)) { RET(fnfErr); return; }
+    memset(qd_ptr(q, A(1)), 0, 16);
+    RET(noErr);
+}
+/* FindFolder(vRefNum, folderType, createFolder, short *foundVRefNum, long *foundDirID) */
+static void f_FindFolder(qd_t *q)
+{
+    char path[4096];
+    int e = find_folder(q, (int16_t)A(0), A(1), (A(2) & 0xFF) != 0, path);
+    if (!e) {
+        if (A(3)) qd_w16(q, A(3), VREFNUM);
+        if (A(4)) qd_w32(q, A(4), path_id(path) + DIRID_BASE);
+    }
+    RET(e);
+}
+/* alias records (version 2): the target's name at 50, its parent's name (tag 0) and its full Mac path
+ * (tag 2) in the tagged data from 150. The target is looked for next to fromFile, then by its path's
+ * last components from fromFile's directory upwards, then by the full path under the host root. */
+static int resolve_alias(qd_t *q, const char *from_dir, uint32_t alias, char *out, size_t size)
+{
+    uint32_t h = alias ? qd_r32(q, alias) : 0;
+    if (!h) return paramErr;
+    const uint8_t *r = qd_ptr(q, h);
+    uint16_t rs = (uint16_t)(r[4] << 8 | r[5]), ver = (uint16_t)(r[6] << 8 | r[7]);
+    if (ver != 2 || rs < 150) return paramErr;
+    char leaf[256], path[1024] = "";
+    mac_name(r + 51, r[50] > 63 ? 63 : r[50], leaf, sizeof leaf);
+    for (uint32_t o = 150; o + 4 <= rs;) {
+        int16_t tag = (int16_t)(r[o] << 8 | r[o + 1]);
+        uint16_t len = (uint16_t)(r[o + 2] << 8 | r[o + 3]);
+        if (tag == -1) break;
+        if (tag == 2) mac_name(r + o + 4, len, path, sizeof path);
+        o += 4 + ((len + 1) & ~1u);
+    }
+    struct stat st;
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", from_dir ? from_dir : "/");
+    for (;;) {
+        snprintf(out, size, "%s/%s", dir, leaf);
+        qd_fold_case(out);
+        if (!stat(out, &st)) return noErr;
+        /* "Vol:a:b:file" -> try "b/file", "a/b/file" below dir */
+        for (char *c = strchr(path, ':'); c; c = strchr(c + 1, ':')) {
+            snprintf(out, size, "%s/%s", dir, c + 1);
+            for (char *k = out + strlen(dir) + 1; *k; k++) if (*k == ':') *k = '/';
+            qd_fold_case(out);
+            if (!stat(out, &st)) return noErr;
+        }
+        char *sl = strrchr(dir, '/');
+        if (!sl || sl == dir) break;
+        *sl = 0;
+    }
+    return fnfErr;
+}
+/* ResolveAlias(const FSSpec *fromFile, AliasHandle, FSSpec *target, Boolean *wasChanged) */
+static void f_ResolveAlias(qd_t *q)
+{
+    char from[4096], *dir = NULL, path[4096];
+    if (A(0) && qd_fsspec_path(q, A(0), from, sizeof from)) {
+        char *sl = strrchr(from, '/');
+        if (sl && sl != from) *sl = 0;
+        dir = from;
+    }
+    int r = resolve_alias(q, dir, A(1), path, sizeof path);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: ResolveAlias -> %s\n", r ? "(not found)" : path);
+    if (!r) put_spec(q, A(2), path);
+    if (A(3)) *qd_ptr(q, A(3)) = 0;
+    RET(r);
+}
+/* FSResolveAlias(const FSRef *fromFile, AliasHandle, FSRef *target, Boolean *wasChanged) */
+static void f_FSResolveAlias(qd_t *q)
+{
+    char from[4096], *dir = NULL, path[4096];
+    const char *fp = A(0) ? ref_path(q, A(0)) : NULL;
+    if (fp) {
+        snprintf(from, sizeof from, "%s", fp);
+        struct stat st;
+        if (!stat(from, &st) && !S_ISDIR(st.st_mode)) { char *sl = strrchr(from, '/'); if (sl && sl != from) *sl = 0; }
+        dir = from;
+    }
+    int r = resolve_alias(q, dir, A(1), path, sizeof path);
+    if (!r) make_ref(q, A(2), path);
+    if (A(3)) *qd_ptr(q, A(3)) = 0;
+    RET(r);
+}
+
+/* ======== Resource Manager ======== */
+/* the resource fork of a host file: name:rsrc (as 7-Zip extracts it), AppleDouble ._name, or
+ * name/..namedfork/rsrc */
+static uint8_t *read_all(const char *path, uint32_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *b = n > 0 ? malloc(n) : NULL;
+    if (b && fread(b, 1, n, f) != (size_t)n) { free(b); b = NULL; }
+    fclose(f);
+    *len = b ? (uint32_t)n : 0;
+    return b;
+}
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+
+static uint8_t *resource_fork(const char *path, uint32_t *len)
+{
+    char b[4200];
+    snprintf(b, sizeof b, "%s:rsrc", path);
+    uint8_t *f = read_all(b, len);
+    if (f) return f;
+    snprintf(b, sizeof b, "%s/..namedfork/rsrc", path);
+    if ((f = read_all(b, len)) && *len) return f;
+    free(f);
+    const char *sl = strrchr(path, '/');
+    snprintf(b, sizeof b, "%.*s._%s", sl ? (int)(sl - path + 1) : 0, path, sl ? sl + 1 : path);
+    f = read_all(b, len);
+    if (f && *len > 26 && be32(f) == 0x00051607) {
+        uint16_t n = be16(f + 24);
+        for (int i = 0; i < n && 26 + 12 * (i + 1) <= (int)*len; i++) {
+            const uint8_t *e = f + 26 + 12 * i;
+            if (be32(e) == 2 && be32(e + 4) + be32(e + 8) <= *len) {
+                uint32_t off = be32(e + 4), l = be32(e + 8);
+                memmove(f, f + off, l);
+                *len = l;
+                return f;
+            }
+        }
+    }
+    free(f);
+    return NULL;
+}
+
+typedef struct { uint32_t type; int16_t id; int16_t name; uint32_t data; uint32_t handle; uint8_t attrs; } res_t;
+typedef struct { int open; uint8_t *fork; uint32_t len; res_t *res; int nres; uint32_t names; } rfile_t;
+#define MAX_RFILES 64
+static rfile_t rfiles[MAX_RFILES];
+static int cur_res = -1;          /* index of the current resource file */
+static int16_t res_error;
+
+static int parse_fork(rfile_t *f)
+{
+    if (f->len < 16) return -1;
+    uint32_t doff = be32(f->fork), moff = be32(f->fork + 4);
+    if (moff + 30 > f->len || doff > f->len) return -1;
+    const uint8_t *m = f->fork + moff;
+    uint32_t tl = moff + be16(m + 24), nl = moff + be16(m + 26);
+    if (tl + 2 > f->len) return -1;
+    int ntypes = (int16_t)be16(f->fork + tl) + 1;
+    f->names = nl;
+    for (int t = 0; t < ntypes; t++) {
+        const uint8_t *te = f->fork + tl + 2 + 8 * t;
+        if (tl + 2 + 8 * (t + 1) > f->len) return -1;
+        uint32_t type = be32(te);
+        int n = be16(te + 4) + 1;
+        uint32_t rl = tl + be16(te + 6);
+        f->res = realloc(f->res, (f->nres + n) * sizeof *f->res);
+        for (int i = 0; i < n && rl + 12 * (i + 1) <= f->len; i++) {
+            const uint8_t *re = f->fork + rl + 12 * i;
+            res_t *r = &f->res[f->nres++];
+            r->type = type;
+            r->id = (int16_t)be16(re);
+            r->name = (int16_t)be16(re + 2);
+            r->attrs = re[4];
+            r->data = doff + (be32(re + 4) & 0xFFFFFF);
+            r->handle = 0;
+        }
+    }
+    return 0;
+}
+
+static int open_res_file(const char *path)
+{
+    uint32_t len;
+    uint8_t *fork = resource_fork(path, &len);
+    if (!fork) return -1;
+    for (int i = 0; i < MAX_RFILES; i++)
+        if (!rfiles[i].open) {
+            rfile_t *f = &rfiles[i];
+            memset(f, 0, sizeof *f);
+            f->fork = fork;
+            f->len = len;
+            f->open = 1;
+            if (parse_fork(f)) { free(fork); f->open = 0; return -1; }
+            return i;
+        }
+    free(fork);
+    return -1;
+}
+/* FSpOpenResFile(spec, permission) -> refNum (1000 + index) or -1 */
+static void f_FSpOpenResFile(qd_t *q)
+{
+    char path[4096];
+    int i = qd_fsspec_path(q, A(0), path, sizeof path) ? open_res_file(path) : -1;
+    if (i < 0) { res_error = fnfErr; RET((uint32_t)-1); return; }
+    cur_res = i;
+    res_error = noErr;
+    RET(1000 + i);
+}
+/* FSOpenResourceFile(ref, forkNameLength, forkName, permissions, ResFileRefNum *) */
+static void f_FSOpenResourceFile(qd_t *q)
+{
+    const char *p = ref_path(q, A(0));
+    int i = -1;
+    if (p) {
+        if (A(1)) {          /* the data fork (empty fork name means the data fork in practice: .rsrc files) */
+            uint32_t len;
+            uint8_t *d = read_all(p, &len);
+            for (int k = 0; d && k < MAX_RFILES; k++)
+                if (!rfiles[k].open) {
+                    rfiles[k] = (rfile_t){ 1, d, len, NULL, 0, 0 };
+                    if (parse_fork(&rfiles[k])) { rfiles[k].open = 0; free(d); }
+                    else i = k;
+                    break;
+                }
+        } else {
+            i = open_res_file(p);
+        }
+    }
+    if (i < 0) { RET(fnfErr); return; }
+    cur_res = i;
+    qd_w16(q, A(4), (uint16_t)(1000 + i));
+    RET(noErr);
+}
+static void f_FSOpenResFile(qd_t *q)
+{
+    const char *p = ref_path(q, A(0));
+    int i = p ? open_res_file(p) : -1;
+    if (i < 0) { res_error = fnfErr; RET((uint32_t)-1); return; }
+    cur_res = i;
+    RET(1000 + i);
+}
+static void f_CloseResFile(qd_t *q)
+{
+    int i = (int16_t)A(0) - 1000;
+    if (i < 0 || i >= MAX_RFILES || !rfiles[i].open) return;
+    rfiles[i].open = 0;
+    free(rfiles[i].fork);
+    free(rfiles[i].res);
+    if (cur_res == i) {
+        cur_res = -1;
+        for (int k = MAX_RFILES - 1; k >= 0; k--) if (rfiles[k].open) { cur_res = k; break; }
+    }
+}
+static void f_UseResFile(qd_t *q)
+{
+    int i = (int16_t)A(0) - 1000;
+    if (i >= 0 && i < MAX_RFILES && rfiles[i].open) cur_res = i;
+    res_error = noErr;
+}
+static void f_CurResFile(qd_t *q) { RET(cur_res >= 0 ? 1000 + cur_res : 0); }
+static void f_ResError(qd_t *q) { RET((uint32_t)(int32_t)res_error); }
+
+static uint32_t load_res(qd_t *q, rfile_t *f, res_t *r)
+{
+    if (!r->handle) {
+        uint32_t n = r->data + 4 <= f->len ? be32(f->fork + r->data) : 0;
+        if (r->data + 4 + n > f->len) n = 0;
+        r->handle = qd_new_handle(q, n);
+        memcpy(qd_ptr(q, qd_r32(q, r->handle)), f->fork + r->data + 4, n);
+    }
+    return r->handle;
+}
+/* search from the current file down to the oldest (one file for Get1Resource) */
+static void get_resource(qd_t *q, int one, int by_name)
+{
+    uint32_t type = A(0);
+    int16_t id = (int16_t)A(1);
+    const uint8_t *name = by_name ? qd_ptr(q, A(1)) : NULL;
+    for (int i = cur_res; i >= 0; i--) {
+        rfile_t *f = &rfiles[i];
+        if (!f->open) continue;
+        for (int k = 0; k < f->nres; k++) {
+            res_t *r = &f->res[k];
+            if (r->type != type) continue;
+            if (by_name) {
+                if (r->name < 0) continue;
+                const uint8_t *rn = f->fork + f->names + r->name;
+                if (memcmp(rn, name, name[0] + 1)) continue;
+            } else if (r->id != id) continue;
+            res_error = noErr;
+            RET(load_res(q, f, r));
+            return;
+        }
+        if (one) break;
+    }
+    res_error = -192;                                 /* resNotFound */
+    RET(0);
+}
+static void f_GetResource(qd_t *q) { get_resource(q, 0, 0); }
+static void f_Get1Resource(qd_t *q) { get_resource(q, 1, 0); }
+static void f_GetNamedResource(qd_t *q) { get_resource(q, 0, 1); }
+static void f_Get1NamedResource(qd_t *q) { get_resource(q, 1, 1); }
+static int count_res(uint32_t type, int one)
+{
+    int n = 0;
+    for (int i = cur_res; i >= 0; i--) {
+        if (!rfiles[i].open) continue;
+        for (int k = 0; k < rfiles[i].nres; k++)
+            if (rfiles[i].res[k].type == type) n++;
+        if (one) break;
+    }
+    return n;
+}
+static void f_Count1Resources(qd_t *q) { RET(count_res(A(0), 1)); }
+static void f_CountResources(qd_t *q) { RET(count_res(A(0), 0)); }
+static void ind_resource(qd_t *q, int one)
+{
+    uint32_t type = A(0);
+    int idx = (int16_t)A(1);
+    for (int i = cur_res; i >= 0; i--) {
+        if (!rfiles[i].open) continue;
+        for (int k = 0; k < rfiles[i].nres; k++)
+            if (rfiles[i].res[k].type == type && --idx == 0) {
+                res_error = noErr;
+                RET(load_res(q, &rfiles[i], &rfiles[i].res[k]));
+                return;
+            }
+        if (one) break;
+    }
+    res_error = -192;
+    RET(0);
+}
+static void f_Get1IndResource(qd_t *q) { ind_resource(q, 1); }
+static void f_GetIndResource(qd_t *q) { ind_resource(q, 0); }
+static res_t *find_handle(uint32_t h, rfile_t **file)
+{
+    for (int i = 0; i < MAX_RFILES; i++) {
+        if (!rfiles[i].open) continue;
+        for (int k = 0; k < rfiles[i].nres; k++)
+            if (rfiles[i].res[k].handle == h) { if (file) *file = &rfiles[i]; return &rfiles[i].res[k]; }
+    }
+    return NULL;
+}
+static void f_ReleaseResource(qd_t *q)
+{
+    res_t *r = find_handle(A(0), NULL);
+    if (r) {
+        qd_free(q, qd_r32(q, r->handle));
+        qd_free(q, r->handle);
+        r->handle = 0;
+    }
+}
+static void f_DetachResource(qd_t *q)
+{
+    res_t *r = find_handle(A(0), NULL);
+    if (r) r->handle = 0;
+}
+/* GetResInfo(handle, short *id, ResType *type, Str255 name) */
+static void f_GetResInfo(qd_t *q)
+{
+    rfile_t *f;
+    res_t *r = find_handle(A(0), &f);
+    if (!r) { res_error = -192; return; }
+    if (A(1)) qd_w16(q, A(1), (uint16_t)r->id);
+    if (A(2)) qd_w32(q, A(2), r->type);
+    if (A(3)) {
+        if (r->name >= 0) { const uint8_t *n = f->fork + f->names + r->name; memcpy(qd_ptr(q, A(3)), n, n[0] + 1); }
+        else *qd_ptr(q, A(3)) = 0;
+    }
+}
+static void f_HomeResFile(qd_t *q)
+{
+    rfile_t *f;
+    RET(find_handle(A(0), &f) ? 1000 + (int)(f - rfiles) : (uint32_t)-1);
+}
+static void f_GetResourceSizeOnDisk(qd_t *q)
+{
+    rfile_t *f;
+    res_t *r = find_handle(A(0), &f);
+    RET(r ? be32(f->fork + r->data) : 0);
+}
+static void f_LoadResource(qd_t *q) { (void)q; }
+static void f_SetResLoad(qd_t *q) { (void)q; }
+static void f_TempNewHandle(qd_t *q)
+{
+    uint32_t h = qd_new_handle(q, A(0));
+    if (A(1)) qd_w16(q, A(1), 0);
+    RET(h);
+}
+/* PBHSetVolSync(WDPBPtr): the default directory (ioWDDirID at 48) for dirID 0 */
+static void f_PBHSetVolSync(qd_t *q)
+{
+    uint32_t d = qd_r32(q, A(0) + 48);
+    if (dir_path(d)) default_dir = d;
+    RET(noErr);
+}
+static void f_HSetVol(qd_t *q) { if (dir_path(A(2))) default_dir = A(2); RET(noErr); }
+static void f_HGetVol(qd_t *q)
+{
+    if (A(1)) qd_w16(q, A(1), VREFNUM);
+    if (A(2)) qd_w32(q, A(2), default_dir ? default_dir : 2);
+    RET(noErr);
+}
+void qd_make_fsspec(qd_t *q, uint32_t spec, const char *path) { put_spec(q, spec, path); }
 
 const qd_export_t qd_carbon_files[] = {
     { "_NewHandle", f_NewHandle }, { "_NewHandleClear", f_NewHandleClear }, { "_DisposeHandle", f_DisposeHandle },
@@ -403,5 +1109,22 @@ const qd_export_t qd_carbon_files[] = {
     { "_FSGetCatalogInfo", f_FSGetCatalogInfo }, { "_FSCreateFileUnicode", f_FSCreateFileUnicode },
     { "_FSCreateDirectoryUnicode", f_FSCreateDirectoryUnicode }, { "_FSDeleteObject", f_FSDeleteObject },
     { "_FSResolveAlias", f_FSResolveAlias },
+    { "_FSMakeFSSpec", f_FSMakeFSSpec }, { "_FSpMakeFSRef", f_FSpMakeFSRef }, { "_FSpOpenDF", f_FSpOpenDF },
+    { "_FSOpenFork", f_FSOpenFork }, { "_FSClose", f_FSClose }, { "_FSRead", f_FSRead }, { "_FSWrite", f_FSWrite },
+    { "_FSReadFork", f_FSReadFork }, { "_FSCloseFork", f_FSCloseFork }, { "_SetFPos", f_SetFPos },
+    { "_GetFPos", f_GetFPos }, { "_GetEOF", f_GetEOF }, { "_SetEOF", f_SetEOF }, { "_FSpCreate", f_FSpCreate },
+    { "_FSpDelete", f_FSpDelete }, { "_FSpDirCreate", f_FSpDirCreate }, { "_DirCreate", f_DirCreate },
+    { "_FSpGetFInfo", f_FSpGetFInfo }, { "_FindFolder", f_FindFolder }, { "_ResolveAlias", f_ResolveAlias },
+    { "_PBHSetVolSync", f_PBHSetVolSync }, { "_HSetVol", f_HSetVol }, { "_HGetVol", f_HGetVol }, { "_TempNewHandle", f_TempNewHandle },
+    { "_FSpOpenResFile", f_FSpOpenResFile }, { "_FSOpenResourceFile", f_FSOpenResourceFile },
+    { "_FSOpenResFile", f_FSOpenResFile }, { "_CloseResFile", f_CloseResFile }, { "_UseResFile", f_UseResFile },
+    { "_CurResFile", f_CurResFile }, { "_ResError", f_ResError }, { "_GetResource", f_GetResource },
+    { "_Get1Resource", f_Get1Resource }, { "_GetNamedResource", f_GetNamedResource },
+    { "_Get1NamedResource", f_Get1NamedResource }, { "_Count1Resources", f_Count1Resources },
+    { "_CountResources", f_CountResources }, { "_Get1IndResource", f_Get1IndResource },
+    { "_GetIndResource", f_GetIndResource }, { "_ReleaseResource", f_ReleaseResource },
+    { "_DetachResource", f_DetachResource }, { "_GetResInfo", f_GetResInfo }, { "_HomeResFile", f_HomeResFile },
+    { "_GetResourceSizeOnDisk", f_GetResourceSizeOnDisk }, { "_GetMaxResourceSize", f_GetResourceSizeOnDisk },
+    { "_LoadResource", f_LoadResource }, { "_SetResLoad", f_SetResLoad },
     { NULL, NULL, 0, NULL }
 };

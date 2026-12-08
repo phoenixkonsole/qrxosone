@@ -1544,11 +1544,11 @@ void qrx_os3_prepare(void)
     unsigned k;
     qrx_os3_bridge_defs();
     qrx_mos_nextra = 0;
-    for (k = 0; k < qrx_os3_nblibs && k < 32; k++)
+    for (k = 0; k < qrx_os3_nblibs && k < QRX_MOS_MAX_EXTRA - 1; k++)
         qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_blib_defs[k];
 #ifdef __AROS__
     /* minigl.library on the board's GL door (qrx_os3_minigl.c) */
-    if (qrx_os3_minigl_available() && qrx_mos_nextra < 32) {
+    if (qrx_os3_minigl_available() && qrx_mos_nextra < QRX_MOS_MAX_EXTRA) {
         extern const qrx_mos_libdef_t qrx_os3_minigl_lib;
         qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_minigl_lib;
     }

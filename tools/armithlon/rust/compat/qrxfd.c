@@ -25,16 +25,35 @@
 #include <sys/time.h>
 #include <sys/mount.h>
 #include <exec/semaphores.h>
+#include <dos/dosextens.h>
 #include <proto/exec.h>
 
 static struct SignalSemaphore fd_sem;
 volatile int qrx_fd_sem_ready;   /* 1 once the constructor ran */
+
+/* No "Please insert volume" requesters for a POSIX program: a Unix path whose first part is no
+ * volume (Gecko's /usr/..., the target "127.0.0.1:+1234" of its profile lock that AROS's symlink()
+ * locks) would otherwise wait for a click on a requester, perhaps on a screen nobody sees; the call
+ * fails instead, as a missing path does on Unix. Threads (CreateNewProc) inherit the setting; the
+ * shell's own value comes back when the program ends. */
+static APTR saved_window_ptr;
+static int window_ptr_set;
 
 /* before main (one task then): the semaphore exists before any thread can want it */
 __attribute__((constructor)) static void fd_sem_init(void)
 {
     InitSemaphore(&fd_sem);
     qrx_fd_sem_ready = 1;
+    struct Process *me = (struct Process *)FindTask(NULL);
+    if (me->pr_Task.tc_Node.ln_Type == NT_PROCESS) {
+        saved_window_ptr = me->pr_WindowPtr;
+        me->pr_WindowPtr = (APTR)-1;
+        window_ptr_set = 1;
+    }
+}
+__attribute__((destructor)) static void fd_sem_fini(void)
+{
+    if (window_ptr_set) ((struct Process *)FindTask(NULL))->pr_WindowPtr = saved_window_ptr;
 }
 void qrx_fd_lock(void) { if (qrx_fd_sem_ready) ObtainSemaphore(&fd_sem); }
 void qrx_fd_unlock(void) { if (qrx_fd_sem_ready) ReleaseSemaphore(&fd_sem); }

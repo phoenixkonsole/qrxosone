@@ -227,6 +227,7 @@ typedef struct {
     proc_t proc[MAX_PROC];
     struct { void *host; uint32_t guest, name; } ltn[4096];   /* Listtree nodes and their mirrors */
     int nltn;
+    struct MUI_CustomClass *ltcls;   /* Listtree.mcc for the program (lt_class) */
     uint32_t proc_stub;         /* EmulLibEntry of the process tasks: into qrx_mos_mui_process_entry */
 } mui_t;
 
@@ -461,6 +462,8 @@ static uint32_t lt_to_guest(qrx_mos_t *m, IPTR v)
     uint32_t g;
     if (!v || v >= (IPTR)-0x1000)
         return (uint32_t)v;
+    if ((uint8_t *)h >= m->mem && (uint8_t *)h < m->mem + m->mem_size)
+        return hook_arg(m, v);                 /* not one of Zune's nodes: the program's own data */
     if (!s)
         return 0;
     for (i = 0; i < s->nltn; i++)
@@ -661,6 +664,18 @@ uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle);
 static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
 {
     qrx_mos_t *m = gh->m;
+    if (!gh->guest) {          /* Listtree's own hooks (lt_class) while the program has set none */
+        switch (gh->attr) {
+        case LT_A_ConstructHook:
+            return a1;
+        case LT_A_DisplayHook:
+            if (a2 && a1)
+                ((STRPTR *)a2)[0] = ((struct lt_node *)a1)->name;
+            return 0;
+        default:
+            return 0;
+        }
+    }
     switch (gh->attr) {
     case QRX_MUIA_List_DisplayHook: {
         /* (array A2, entry A1): the hook fills array[column] (and array[-1], the preparse) with
@@ -719,7 +734,7 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         return r;
     }
     case LT_A_SortHook:
-        /* (node 1 A2, node 2 A1) -> LONG */
+        /* (node 1 A2, node 2 A1) -> LONG (lt_to_guest leaves a program's own pointers as they are) */
         return (IPTR)(SIPTR)(int32_t)qrx_mos_call_hook(m, gh->guest, lt_to_guest(m, a2), lt_to_guest(m, a1));
     case LT_A_ConstructHook:
     case LT_A_DestructHook: {
@@ -727,6 +742,10 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         if (!gh->pool)
             gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
         r = qrx_mos_call_hook(m, gh->guest, gh->pool, hook_arg(m, a1));
+        if (qrx_mos_env_on("QRX_MOS_LTDEBUG"))
+            qrx_mos_log(m, "Listtree %s hook %08x(pool %08x, %08x) -> %08x",
+                        gh->attr == LT_A_ConstructHook ? "construct" : "destruct", gh->guest, gh->pool,
+                        hook_arg(m, a1), r);
         return gh->attr == LT_A_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
     }
     case NLT_A_CloseHook: case NLT_A_ConstructHook: case NLT_A_DestructHook: case NLT_A_DisplayHook:
@@ -1248,6 +1267,14 @@ static int lt_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super
     }
     hr = send(o, super, (Msg)a);
     *r = lt_returns_node(id) ? lt_to_guest(m, hr) : (uint32_t)hr;
+    if (qrx_mos_env_on("QRX_MOS_LTDEBUG"))
+    {
+        int node = lt_returns_node(id) && *r && *r < 0xFFFFF000u;
+        qrx_mos_log(m, "Listtree %08x(%08x %08x %08x %08x %08x)%s -> %08x%s%s (tn_User %08x)", id, RD32(msg + 4),
+                    RD32(msg + 8), RD32(msg + 12), RD32(msg + 16), RD32(msg + 20), super ? " (super)" : "", *r,
+                    node ? " name " : "", node && RD32(*r + 8) ? (const char *)m->mem + RD32(*r + 8) : "",
+                    node ? RD32(*r + 14) : 0u);
+    }
     return 1;
 }
 
@@ -2186,6 +2213,8 @@ AROS_UFH3(IPTR, mcc_dispatch,
     AROS_USERFUNC_EXIT
 }
 
+static struct MUI_CustomClass *lt_class(qrx_mos_t *m);
+
 /* MUI_CreateCustomClass(base A0, supername A1, supermcc A2, datasize D0, dispatcher A3) */
 static uint32_t mm_createcustomclass(qrx_mos_t *m)
 {
@@ -2222,8 +2251,11 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
     c->process = sup ? sup->process : strcmp(name, MUIC_Process) == 0;
     if (c->process && !sup)     /* Zune's Process would run the guest's code on its own task */
         snprintf(name, sizeof(name), "%s", MUIC_Semaphore);
-    c->host = MUI_CreateCustomClass(NULL, sup ? NULL : (ClassID)name, sup ? sup->host : NULL, 0,
-                                    (APTR)mcc_dispatch);
+    if (!sup && strcmp(name, "Listtree.mcc") == 0 && lt_class(m))   /* with the bridge's hooks */
+        c->host = MUI_CreateCustomClass(NULL, NULL, lt_class(m), 0, (APTR)mcc_dispatch);
+    else
+        c->host = MUI_CreateCustomClass(NULL, sup ? NULL : (ClassID)name, sup ? sup->host : NULL, 0,
+                                        (APTR)mcc_dispatch);
     if (!c->host) {
         qrx_mos_log(m, "MUI_CreateCustomClass(\"%s\") failed on the Zune side", name);
         qrx_mos_dealloc(m, mcc);
@@ -2436,6 +2468,8 @@ void qrx_mos_mui_cleanup(qrx_mos_t *m)
     for (i = MAX_GCLS; i-- > 0;)                 /* sub classes before their super classes */
         if (s->cls[i].host)
             MUI_DeleteCustomClass(s->cls[i].host);
+    if (s->ltcls)
+        MUI_DeleteCustomClass(s->ltcls);
     if (cur_m == m)
         cur_m = NULL;
     for (i = 0; i < s->nkeep; i++)
@@ -2459,6 +2493,117 @@ static uint32_t new_object(qrx_mos_t *m, Object *o, int is_app)
     return g;
 }
 
+/* Listtree.mcc for the program: a sub class of Zune's that always gives it construct, destruct
+ * and display hooks of the bridge. They call the program's hooks, which it may also set later
+ * with OM_SET (RapaGUI does; Listtree.mcc's hooks are [IS.]): AROS's Listtree takes them in
+ * OM_NEW only. Without a hook of the program they do what Zune does without one. */
+#define LT_NHOOK 3
+static const uint32_t lt_hook_attr[LT_NHOOK] = { LT_A_ConstructHook, LT_A_DestructHook, LT_A_DisplayHook };
+struct lt_data { struct ghook *h[LT_NHOOK]; };
+
+static uint32_t lt_guest_hook(IPTR v)
+{
+    struct Hook *h = (struct Hook *)v;
+    if (v < 0x1000u || v >= (IPTR)-0x1000 || h->h_Entry != (HOOKFUNC)ghook_entry)
+        return 0;
+    return ((struct ghook *)h)->guest;
+}
+
+static int lt_hook_index(Tag t)
+{
+    int k;
+    for (k = 0; k < LT_NHOOK; k++)
+        if (t == lt_hook_attr[k])
+            return k;
+    return -1;
+}
+
+AROS_UFH3(IPTR, lt_cls_dispatch,
+          AROS_UFHA(struct IClass *, cl, A0),
+          AROS_UFHA(Object *, obj, A2),
+          AROS_UFHA(Msg, msg, A1))
+{
+    AROS_USERFUNC_INIT
+
+    qrx_mos_t *m = (qrx_mos_t *)cl->cl_UserData;
+    struct TagItem *tags, *tag;
+    int k;
+    if (msg->MethodID == OM_NEW) {
+        struct opSet ops = *(struct opSet *)msg;
+        struct ghook *h[LT_NHOOK];
+        struct TagItem *nt;
+        size_t n = 0;
+        for (tags = ops.ops_AttrList; (tag = NextTagItem(&tags));)
+            n++;
+        nt = (struct TagItem *)calloc(n + LT_NHOOK + 1, sizeof(*nt));
+        if (!nt)
+            return 0;
+        for (k = 0; k < LT_NHOOK; k++) {
+            h[k] = (struct ghook *)keep(m, sizeof(struct ghook));
+            if (!h[k]) {
+                free(nt);
+                return 0;
+            }
+            h[k]->hook.h_Entry = (HOOKFUNC)ghook_entry;
+            h[k]->m = m;
+            h[k]->attr = lt_hook_attr[k];
+        }
+        n = 0;
+        for (tags = ops.ops_AttrList; (tag = NextTagItem(&tags));) {
+            if ((k = lt_hook_index(tag->ti_Tag)) >= 0)
+                h[k]->guest = lt_guest_hook(tag->ti_Data);
+            else
+                nt[n++] = *tag;
+        }
+        for (k = 0; k < LT_NHOOK; k++) {
+            nt[n].ti_Tag = lt_hook_attr[k];
+            nt[n++].ti_Data = (IPTR)&h[k]->hook;
+        }
+        nt[n].ti_Tag = TAG_DONE;
+        ops.ops_AttrList = nt;
+        obj = (Object *)DoSuperMethodA(cl, obj, (Msg)&ops);
+        free(nt);
+        if (obj) {
+            struct lt_data *d = (struct lt_data *)INST_DATA(cl, obj);
+            for (k = 0; k < LT_NHOOK; k++)
+                d->h[k] = h[k];
+        }
+        return (IPTR)obj;
+    }
+    if (msg->MethodID == OM_SET) {
+        struct lt_data *d = (struct lt_data *)INST_DATA(cl, obj);
+        for (tags = ((struct opSet *)msg)->ops_AttrList; (tag = NextTagItem(&tags));)
+            if ((k = lt_hook_index(tag->ti_Tag)) >= 0) {
+                if (d->h[k])
+                    d->h[k]->guest = lt_guest_hook(tag->ti_Data);
+                if (m && qrx_mos_env_on("QRX_MOS_LTDEBUG"))
+                    qrx_mos_log(m, "Listtree: OM_SET of hook %08x = guest %08x", (uint32_t)tag->ti_Tag,
+                                lt_guest_hook(tag->ti_Data));
+                tag->ti_Tag = TAG_IGNORE;
+            }
+    }
+    return DoSuperMethodA(cl, obj, msg);
+
+    AROS_USERFUNC_EXIT
+}
+
+/* the class (made the first time), NULL without Zune's Listtree.mcc */
+static struct MUI_CustomClass *lt_class(qrx_mos_t *m)
+{
+    mui_t *s = state(m);
+    if (!s)
+        return NULL;
+    if (!s->ltcls) {
+        s->ltcls = MUI_CreateCustomClass(NULL, (ClassID)"Listtree.mcc", NULL, sizeof(struct lt_data),
+                                         (APTR)lt_cls_dispatch);
+        if (s->ltcls)
+            s->ltcls->mcc_Class->cl_UserData = (IPTR)m;
+        else
+            qrx_mos_log(m, "Listtree.mcc: no such class on the Zune side");
+    }
+    return s->ltcls;
+}
+
 /* MUI_NewObject(MUIC_Process, ...): a Semaphore object with a process record */
 static uint32_t proc_object(qrx_mos_t *m, uint32_t tags)
 {
@@ -2480,7 +2625,10 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(1));
     t = tags_to_host(m, QRX_A(1));
-    o = (Object *)MUI_NewObjectA((ClassID)cls, t);
+    if (strcmp(cls, "Listtree.mcc") == 0 && lt_class(m))
+        o = (Object *)NewObjectA(lt_class(m)->mcc_Class, NULL, t);
+    else
+        o = (Object *)MUI_NewObjectA((ClassID)cls, t);
     free(t);
     if (!o && m->trace)
         qrx_mos_log(m, "MUI_NewObjectA(\"%s\") failed", cls);
@@ -2693,7 +2841,10 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(2));
     t = tags_to_host(m, QRX_A(2));
-    o = (Object *)NewObjectA(NULL, (UBYTE *)cls, t);
+    if (strcmp(cls, "Listtree.mcc") == 0 && lt_class(m))
+        o = (Object *)NewObjectA(lt_class(m)->mcc_Class, NULL, t);
+    else
+        o = (Object *)NewObjectA(NULL, (UBYTE *)cls, t);
     free(t);
     return new_object(m, o, 0);
 }

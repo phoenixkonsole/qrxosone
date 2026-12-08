@@ -200,6 +200,12 @@ int qrx_os4_boopsi_known_class(uint32_t cl)
     return cls_of(cl) != NULL;
 }
 
+/* a public class of that name (AddClass'ed by a program or a class library, or built in) */
+int qrx_os4_boopsi_public(qrx_mos_t *m, uint32_t id)
+{
+    return cls_by_id(m, id) != NULL;
+}
+
 int qrx_os4_boopsi_is_obj(uint32_t obj)
 {
     return is_obj(obj);
@@ -1050,6 +1056,16 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
         else if (gi && (id == OM_SET || id == OM_UPDATE || id == OM_NOTIFY))
             WR32(ARG(4) + 8u, gi);
         *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), ARG(4));
+        return 1;
+    }
+    if ((IS("ISetSuperAttrsA") || IS("ISetSuperAttrs")) && ARG(1) && is_obj(ARG(2))) {
+        /* (class, object, tags): OM_SET to the superclass */
+        uint32_t msg = msg2(m, OM_SET, IS("ISetSuperAttrs") ? qrx_os4_varargs(m) : ARG(3), 0, 0);
+        *r = 0;
+        if (msg) {
+            *r = dispatch(m, o, RD32(ARG(1) + CL_SUPER), ARG(2), msg);
+            qrx_mos_dealloc(m, msg);
+        }
         return 1;
     }
     if (IS("IDoSuperMethodA") || IS("ICoerceMethodA")) {

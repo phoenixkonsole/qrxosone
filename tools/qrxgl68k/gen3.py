@@ -64,6 +64,42 @@ SPEC = {
     'glVertexAttribI4usv': {'v': 'in:4'},
     'glMultiDrawArrays': {'first': 'in:drawcount', 'count': 'in:drawcount'},
 }
+# OpenGL ES 3.0 and 3.1 calls that desktop GL only has from 4.0 on: carried as well (ids after those of
+# 3.3, so the older ones stay), for contexts the host makes with OpenGL ES 3.1 (QRXOS4's mesa.library,
+# AmigaOS 4 programs with wgpu; a Raspberry Pi 4 has ES 3.1 but desktop GL only to 3.1).
+ES_EXTRA = {
+    'glTexStorage2D', 'glTexStorage3D', 'glGetInternalformativ', 'glInvalidateFramebuffer',
+    'glInvalidateSubFramebuffer', 'glBindTransformFeedback', 'glDeleteTransformFeedbacks',
+    'glGenTransformFeedbacks', 'glIsTransformFeedback', 'glPauseTransformFeedback', 'glResumeTransformFeedback',
+    'glProgramParameteri', 'glReleaseShaderCompiler', 'glGetShaderPrecisionFormat', 'glDepthRangef',
+    'glClearDepthf', 'glDispatchCompute', 'glDispatchComputeIndirect', 'glDrawArraysIndirect',
+    'glDrawElementsIndirect', 'glFramebufferParameteri', 'glGetFramebufferParameteriv',
+    'glGetProgramInterfaceiv', 'glGetProgramResourceIndex', 'glGetProgramResourceName',
+    'glGetProgramResourceiv', 'glGetProgramResourceLocation', 'glUseProgramStages', 'glActiveShaderProgram',
+    'glBindProgramPipeline', 'glDeleteProgramPipelines', 'glGenProgramPipelines', 'glIsProgramPipeline',
+    'glGetProgramPipelineiv', 'glValidateProgramPipeline', 'glGetProgramPipelineInfoLog', 'glBindImageTexture',
+    'glMemoryBarrier', 'glMemoryBarrierByRegion', 'glTexStorage2DMultisample', 'glBindVertexBuffer',
+    'glVertexAttribFormat', 'glVertexAttribIFormat', 'glVertexAttribBinding', 'glVertexBindingDivisor',
+} | {f'glProgramUniform{n}{t}{v}' for n in '1234' for t in ('i', 'ui', 'f') for v in ('', 'v')} \
+  | {f'glProgramUniformMatrix{d}fv' for d in ('2', '3', '4', '2x3', '3x2', '2x4', '4x2', '3x4', '4x3')}
+_PU_N = {'1': 1, '2': 2, '3': 3, '4': 4, '2x3': 6, '3x2': 6, '2x4': 8, '4x2': 8, '3x4': 12, '4x3': 12}
+SPEC.update({f'glProgramUniform{n}{t}v': {'value': f'in:count * {n}'} for n in '1234' for t in ('i', 'ui', 'f')})
+SPEC.update({f'glProgramUniformMatrix{d}fv': {'value': f'in:count * {k * k if d in "234" else k}'}
+             for d, k in ((d, _PU_N[d]) for d in _PU_N if d != '1')})
+SPEC.update({
+    'glInvalidateFramebuffer': {'attachments': 'in:numAttachments'},
+    'glInvalidateSubFramebuffer': {'attachments': 'in:numAttachments'},
+    'glGetInternalformativ': {'params': 'out:count'},
+    'glGetShaderPrecisionFormat': {'range': 'out:2', 'precision': 'out:1'},
+    'glGetFramebufferParameteriv': {'params': 'out:1'},
+    'glGetProgramInterfaceiv': {'params': 'out:1'},
+    'glGetProgramPipelineiv': {'params': 'out:1'},
+    'glGetProgramResourceName': {'length': 'out:1', 'name': 'out:bufSize'},
+    'glGetProgramResourceiv': {'props': 'in:propCount', 'length': 'out:1', 'params': 'out:count'},
+    'glGetProgramPipelineInfoLog': {'length': 'out:1', 'infoLog': 'out:bufSize'},
+})
+OFFSET.update({'glDrawArraysIndirect': 'indirect', 'glDrawElementsIndirect': 'indirect'})
+
 # Left out: mapped buffers (the program's memory is not the host's), debug callbacks, client pointers.
 EXCLUDE = re.compile(r'^gl(MapBuffer|MapBufferRange|UnmapBuffer|FlushMappedBufferRange|GetBufferPointerv'
                      r'|GetVertexAttribPointerv|GetPointerv|DebugMessageCallback|MultiDrawElements'
@@ -82,7 +118,7 @@ def parse_corearb(path):
         if line.startswith('#endif /* GL_VERSION'):
             cur = None
         m = re.match(r'GLAPI (.+?)\s*APIENTRY (gl\w+) \((.*)\);', line)
-        if not m or not cur or cur > (3, 3):
+        if not m or not cur or (cur > (3, 3) and m.group(2) not in ES_EXTRA):
             continue
         ret, name, args = m.group(1).strip(), m.group(2), m.group(3).strip()
         params = []
