@@ -86,7 +86,7 @@ Für Mac-OS-X-Programme fehlen Darwin-Systemaufrufe, dyld, die Objective-C-Laufz
 | 6 | Internet Explorer 5.2 für OS X | Browser, Freeware | ❌ | geladen; Mach-O/Carbon (CFM?) prüfen |
 | 7 | Firefox 2 PPC | Browser, Freeware | ❌ | geladen; Mach-O |
 | 8 | iCab 3 (OS X) | Browser | ⏳ | geladen |
-| 9 | Nanosaur 2 | Spiel | ✅ | `qrx-darwin`: spielbar - Menü (Maus), Wurmloch-Intro, Level 1 mit HUD, Saurier, Flug per HID-Tastatur ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)); Ton noch stumm |
+| 9 | Nanosaur 2 | Spiel | ✅ | `qrx-darwin`: spielbar - Menü (Maus), Wurmloch-Intro, Level 1 mit HUD, Saurier, Flug per HID-Tastatur, Effekte und Musik/Sprecher (AAC) ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)); AArch64-Build bis Menü (qemu) |
 | 10 | Unreal Tournament 2004 Demo | Spiel, Demo | ⏳ | — |
 
 Hinweis: Carbon-Programme im **CFM/PEF-Format** (viele frühe OS-X-Programme, auch IE 5.2) wären über den

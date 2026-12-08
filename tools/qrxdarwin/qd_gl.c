@@ -1414,9 +1414,9 @@ static void scripted_keys(void)
 
 void qd_host_pump(qd_t *q)
 {
-    (void)q;
     if (!start_ms) start_ms = mono_ms() ? mono_ms() : 1;
     scripted_keys();
+    qd_sound_pump(q);
     if (!win) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
