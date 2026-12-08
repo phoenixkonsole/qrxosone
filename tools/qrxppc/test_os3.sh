@@ -16,7 +16,7 @@ ${CC:-cc} -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" -I"$EC64/include"
     "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_iffparse.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_os3_maggie.c \
     "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
     "$HERE"/qrx_os3.c "$HERE"/qrx_os3_math.c "$HERE"/qrx_os3_audio.c "$HERE"/qrx_os3_ocs.c "$HERE"/qrx_os3_libs68.c "$HERE"/qrx_os3_bridge.c "$HERE"/qrx_os4_boopsi.c "$HERE"/qrx_os4_reaction.c \
-    "$HERE"/qrx_os4_gfx.c "$HERE"/qrx_os4_png.c "$HERE"/qrx_os4_jpeg.c "$HERE"/qrx_os4_ilbm.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lz -lm -o "$W/qrx-os3" 2>/dev/null
+    "$HERE"/qrx_os4_gfx.c "$HERE"/qrx_os4_font.c "$HERE"/qrx_os4_png.c "$HERE"/qrx_os4_jpeg.c "$HERE"/qrx_os4_ilbm.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lz -lm -o "$W/qrx-os3" 2>/dev/null
 R="$W/qrx-os3"
 
 # the IEEE math libraries as 68881 code (qrx_os3_math.c) on the EC64's 32-bit mode with the 68881

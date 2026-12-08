@@ -590,6 +590,13 @@ void *qrx_mos_gui_host_window(qrx_mos_t *m, uint32_t gw)
     return host_win(m, gw);
 }
 
+/* the AROS TextFont of a guest one (QRXOS4 draws Text() into its own bitmaps with it) */
+void *qrx_mos_gui_host_font(qrx_mos_t *m, uint32_t gtf)
+{
+    gobj_t *o = gtf ? find_guest(m, K_FONT, gtf) : NULL;
+    return o ? o->host : NULL;
+}
+
 static struct Screen *host_scr(qrx_mos_t *m, uint32_t gs)
 {
     gobj_t *o = find_guest(m, K_SCR, gs);
@@ -2586,7 +2593,20 @@ static uint32_t df_opendiskfont(qrx_mos_t *m)
     hta.ta_YSize = RD16(ta + 4);
     hta.ta_Style = qrx_mos_rd8(m, ta + 6) & ~FSF_TAGGED;
     hta.ta_Flags = qrx_mos_rd8(m, ta + 7);
-    tf = OpenDiskFont(&hta);
+    /* a size or style the font was not designed in is made by diskfont's scaling, which
+     * crashed in QRX OS One 64 (PuTTY's 11 point topaz): the designed one first, else the
+     * nearest font in memory (graphics' OpenFont) */
+    {
+        UBYTE fl = hta.ta_Flags;
+        qrx_mos_log(m, "OpenDiskFont %s/%u style %u flags 0x%x", hta.ta_Name ? (const char *)hta.ta_Name : "?",
+                    hta.ta_YSize, hta.ta_Style, fl);
+        hta.ta_Flags = fl | FPF_DESIGNED;
+        tf = OpenDiskFont(&hta);
+        if (!tf) {
+            hta.ta_Flags = fl;
+            tf = OpenFont(&hta);
+        }
+    }
     if (!tf)
         return 0;
     f = font_mirror(m, tf);
