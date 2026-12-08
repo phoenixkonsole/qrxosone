@@ -1021,6 +1021,9 @@ FN(s_Unlock) {
         uint32_t args[5];
         g_rt_locked = -1;
         call_host(w, "D3DL_UnlockRT", (int)rt_args(s, args), args);
+        /* The front buffer is what the screen shows: drawing on it is seen at once, without a Flip.
+           Rogue Squadron's menu draws so after its intro and never flips again. */
+        if (s->primary && !s->back) { args[0] = 0; call_host(w, "D3DL_Present", 1, args); }
         return DD_OK;
     }
     publish(w, s); after_draw(w, s);

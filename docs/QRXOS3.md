@@ -538,3 +538,11 @@ chunk and hands it to the stream when it is popped, with all sizes filled in. St
 PropChunk(s)/FindProp, CollectionChunk(s)/FindCollection, StopOnExit, CurrentChunk/ParentChunk,
 the local context items and GoodID/GoodType/IDtoStr work; entry and exit handlers are accepted and
 not called. FindPlus (Aminet util/dir) runs with it: docs/screenshots/qrxos3-findplus.png.
+
+## nonvolatile.library (2026-12-08)
+
+HLE in `qrx_mos_os3libs.c`. Jeder Eintrag ist eine Datei `ENVARC:nv/<App>/<Titel>` (fehlt ENVARC:,
+dann ENV:, T: oder SYS:). Größen in Zehn-Byte-Einheiten wie bei AmigaOS, Speicher 1 MB.
+GetCopyNV, GetNVInfo und GetNVList geben je einen Gastblock zurück, den FreeNVData freigibt;
+GetNVList(NULL) liefert jede App (NVEF_APPNAME) mit ihren Titeln. Die Sperre (NVEF_DELETE) steht
+in der Datei `.<Titel>` daneben, DeleteNV verweigert gesperrte Titel.

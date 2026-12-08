@@ -673,6 +673,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_maggie_lib,        /* qrx_os3_maggie.c */
     &qrx_mos_commodities_lib,
     &qrx_mos_lowlevel_lib,
+    &qrx_mos_nonvolatile_lib,
     &qrx_mos_console_dev,
 };
 

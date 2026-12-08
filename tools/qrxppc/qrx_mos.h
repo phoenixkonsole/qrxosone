@@ -128,7 +128,8 @@ enum {
     QRX_MOS_TASK_READY,
     QRX_MOS_TASK_WAIT,     /* signals in sig_wait */
     QRX_MOS_TASK_SEM,      /* semaphore in wait_obj */
-    QRX_MOS_TASK_SLEEP     /* until wake_ms */
+    QRX_MOS_TASK_SLEEP,    /* until wake_ms */
+    QRX_MOS_TASK_NESTED    /* waits for sig_wait inside a host-to-guest call (qrx_mos_nested_wait) */
 };
 
 /* How a blocking HLE call resumes: re-run the call (its result depends on
@@ -265,6 +266,7 @@ typedef struct qrx_mos {
     int exited;
     uint32_t exit_code;
     uint32_t depth;      /* nested host-to-guest calls */
+    int nest_wait;       /* 1 + the task in qrx_mos_nested_wait (the innermost), 0 for none */
     uint64_t insns;
     uint32_t lib_calls;
     char error[256];
@@ -430,6 +432,7 @@ int qrx_mos_task_index(qrx_mos_t *m, uint32_t task);
 void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs);
 /* Can the current call block (top level and another task exists)? */
 int qrx_mos_can_block(qrx_mos_t *m);
+int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask);
 /* End the current task (not the main one) once the HLE call returns. */
 void qrx_mos_end_task(qrx_mos_t *m, int index);
 uint64_t qrx_mos_now_ms(void);
@@ -494,6 +497,7 @@ unsigned qrx_os3_audio_irq(void);         /* AUD0-3 interrupts due (bits 0-3), t
 int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort);   /* audio.device CMD_WRITE on Paula */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
+extern const qrx_mos_libdef_t qrx_mos_nonvolatile_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 

@@ -577,6 +577,13 @@ static uint32_t f_wait(qrx_mos_t *m)
         m->block_arg = mask;
         return 0;
     }
+    /* inside a call into the program (a dispatcher): the other tasks run meanwhile */
+    if (qrx_mos_nested_wait(m, mask)) {
+        got = m->sig_recvd & mask;
+        m->sig_recvd &= ~got;
+        sync_signals(m);
+        return got;
+    }
     /* The only task: its timer requests, windows (and CTRL-C) can still wake it. */
     /* (a timer that is already due is replied inside sleep_for_timer even
      * when it then reports none left: look at the signals every time) */
@@ -741,6 +748,22 @@ static uint32_t f_waitport(qrx_mos_t *m)
         m->block = QRX_MOS_BLOCK_SIGNALS;
         m->block_arg = bit;
         return 0;
+    }
+    {
+        /* inside a call into the program (a dispatcher): the other tasks run meanwhile */
+        uint32_t bit = 1u << (qrx_mos_rd8(m, port + 15) & 31u);
+        while (!m->exited && m->ntasks > 1) {
+            m->sig_recvd &= ~bit;
+            sync_signals(m);
+            if (!qrx_mos_nested_wait(m, bit))
+                break;
+            head = RD32(port + 20);
+            if (head && RD32(head + LN_SUCC))
+                return head;
+        }
+        head = RD32(port + 20);
+        if (head && RD32(head + LN_SUCC))
+            return head;
     }
     while (!m->exited) {
         int more = sleep_for_timer(m);
@@ -2443,9 +2466,174 @@ static const qrx_mos_func_t timer_funcs[] = {
 };
 
 /* ahi.device's own vectors: BeginIO (as SendIO) and AbortIO */
+/* AHI's library interface (an AHI_NO_UNIT open): one audio mode, 0x00020004, at 48 kHz stereo;
+ * an AHIAudioCtrl (ahiac_UserData at 0) takes the program's settings and plays nothing; the audio
+ * mode requester (struct AHIAudioModeRequester: ahiam_AudioID 0, ahiam_MixFreq 4, then the window
+ * box 8..14) is answered at once with that mode, as a user who clicked OK would. */
+#define AHI_MODE 0x00020004u
+#define AHIT(n) (0x80000000u + (n))   /* AHI_TagBase = TAG_USER */
+
+static uint32_t ahi_tag(qrx_mos_t *m, uint32_t tags, uint32_t tag, uint32_t def)
+{
+    unsigned g = 0;
+    while (tags && g++ < 256) {
+        uint32_t t = RD32(tags), v = RD32(tags + 4);
+        if (t == 0)
+            break;
+        if (t == 2) {                  /* TAG_MORE */
+            tags = v;
+            continue;
+        }
+        if (t == tag)
+            return v;
+        tags += t == 3 ? 8 + 8 * v : 8;   /* TAG_SKIP */
+    }
+    return def;
+}
+
+static uint32_t ahi_allocaudio(qrx_mos_t *m)
+{
+    uint32_t c = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+    if (c)
+        WR32(c, ahi_tag(m, QRX_A(1), AHIT(11), 0));   /* AHIA_UserData */
+    return c;
+}
+
+static uint32_t ahi_freeaudio(qrx_mos_t *m)
+{
+    if (QRX_A(2) && qrx_mos_alloc_size(m, QRX_A(2)))
+        qrx_mos_dealloc(m, QRX_A(2));
+    return 0;
+}
+
+static uint32_t ahi_nextaudioid(qrx_mos_t *m)
+{
+    return QRX_D(0) == 0xFFFFFFFFu ? AHI_MODE : 0xFFFFFFFFu;
+}
+
+/* AHI_GetAudioAttrsA(id d0, ctrl a2, tags a1): the answers the one mode has (devices/ahi.h:
+ * AHI_TagBase is TAG_USER, the string tags AHIDB_Driver/Name are AHI_TagBase|0x8000 + n) */
+static uint32_t ahi_getaudioattrs(qrx_mos_t *m)
+{
+    uint32_t tags = QRX_A(1), bufsize = ahi_tag(m, tags, AHIT(122), 0);   /* AHIDB_BufferLen */
+    unsigned g = 0;
+    while (tags && g++ < 256) {
+        uint32_t t = RD32(tags), p = RD32(tags + 4), v;
+        const char *str = NULL;
+        if (t == 0)
+            break;
+        if (t == 2) {
+            tags = p;
+            continue;
+        }
+        tags += 8;
+        if (!p)
+            continue;
+        switch (t) {
+        case AHIT(0x8000 + 109): str = "QRX: HiFi 16 bit stereo++"; break;   /* AHIDB_Name */
+        case AHIT(0x8000 + 101): str = "qrx"; break;                        /* AHIDB_Driver */
+        case AHIT(118): str = "QRX OS One"; break;                          /* AHIDB_Author */
+        case AHIT(119): str = "QRX OS One"; break;                          /* AHIDB_Copyright */
+        case AHIT(120): str = "qrx 1.0"; break;                             /* AHIDB_Version */
+        case AHIT(121): str = ""; break;                                    /* AHIDB_Annotation */
+        default: break;
+        }
+        if (str) {
+            uint32_t k;
+            for (k = 0; bufsize && k + 1 < bufsize && str[k]; k++)
+                qrx_mos_wr8(m, p + k, (uint8_t)str[k]);
+            if (bufsize)
+                qrx_mos_wr8(m, p + k, 0);
+            continue;
+        }
+        switch (t) {
+        case AHIT(100): v = AHI_MODE; break;     /* AHIDB_AudioID */
+        case AHIT(103): case AHIT(104): case AHIT(105): case AHIT(106): case AHIT(125):
+            v = 1; break;                        /* Volume, Panning, Stereo, HiFi, Realtime */
+        case AHIT(110): v = 16; break;           /* AHIDB_Bits */
+        case AHIT(111): v = 32; break;           /* AHIDB_MaxChannels */
+        case AHIT(112): v = 8000; break;         /* AHIDB_MinMixFreq */
+        case AHIT(113): v = 48000; break;        /* AHIDB_MaxMixFreq */
+        case AHIT(115): v = 1; break;            /* AHIDB_Frequencies */
+        case AHIT(117): v = 48000; break;        /* AHIDB_Frequency */
+        case AHIT(124): v = 0; break;            /* AHIDB_Index */
+        case AHIT(126): v = 4096; break;         /* AHIDB_MaxPlaySamples */
+        default:
+            continue;                            /* the arguments (…Arg, BufferLen) and the rest */
+        }
+        WR32(p, v);
+    }
+    return 1;
+}
+
+static uint32_t ahi_bestaudioid(qrx_mos_t *m)
+{
+    (void)m;
+    return AHI_MODE;
+}
+
+static uint32_t ahi_allocaudiorequest(qrx_mos_t *m)
+{
+    uint32_t r = qrx_mos_alloc(m, 32, MEMF_CLEAR);
+    if (r) {
+        WR32(r, ahi_tag(m, QRX_A(0), AHIT(244), AHI_MODE));   /* AHIR_InitialAudioID */
+        WR32(r + 4, ahi_tag(m, QRX_A(0), AHIT(245), 48000));  /* AHIR_InitialMixFreq */
+    }
+    return r;
+}
+
+static uint32_t ahi_audiorequest(qrx_mos_t *m)
+{
+    uint32_t r = QRX_A(0);
+    if (!r)
+        return 0;
+    if (!RD32(r) || RD32(r) == 0xFFFFFFFFu)
+        WR32(r, AHI_MODE);
+    if (!RD32(r + 4))
+        WR32(r + 4, 48000);
+    return 1;
+}
+
+static uint32_t ahi_freeaudiorequest(qrx_mos_t *m)
+{
+    if (QRX_A(0) && qrx_mos_alloc_size(m, QRX_A(0)))
+        qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t ahi_loadsound(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;                          /* AHIE_OK */
+}
+
+static uint32_t ahi_samplesize(qrx_mos_t *m)
+{
+    static const uint8_t frame[16] = { 1, 2, 2, 4, 0, 0, 0, 0, 4, 0, 8 };
+    return QRX_D(0) < 16 ? frame[QRX_D(0)] : 0;
+}
+
 static const qrx_mos_func_t ahi_funcs[] = {
     { -30, "BeginIO", f_sendio, 0 },
     { -36, "AbortIO", f_abortio, 0 },
+    { -42, "AHI_AllocAudioA", ahi_allocaudio, 0 },
+    { -48, "AHI_FreeAudio", ahi_freeaudio, 0 },
+    { -54, "AHI_KillAudio", ahi_loadsound, 0 },
+    { -60, "AHI_ControlAudioA", ahi_loadsound, 0 },
+    { -66, "AHI_SetVol", ahi_loadsound, 0 },
+    { -72, "AHI_SetFreq", ahi_loadsound, 0 },
+    { -78, "AHI_SetSound", ahi_loadsound, 0 },
+    { -84, "AHI_SetEffect", ahi_loadsound, 0 },
+    { -90, "AHI_LoadSound", ahi_loadsound, 0 },
+    { -96, "AHI_UnloadSound", ahi_loadsound, 0 },
+    { -102, "AHI_NextAudioID", ahi_nextaudioid, 0 },
+    { -108, "AHI_GetAudioAttrsA", ahi_getaudioattrs, 0 },
+    { -114, "AHI_BestAudioIDA", ahi_bestaudioid, 0 },
+    { -120, "AHI_AllocAudioRequestA", ahi_allocaudiorequest, 0 },
+    { -126, "AHI_AudioRequestA", ahi_audiorequest, 0 },
+    { -132, "AHI_FreeAudioRequest", ahi_freeaudiorequest, 0 },
+    { -138, "AHI_PlayA", ahi_loadsound, 0 },
+    { -144, "AHI_SampleFrameSize", ahi_samplesize, 0 },
 };
 
 const qrx_mos_libdef_t qrx_mos_ahi_dev = {
