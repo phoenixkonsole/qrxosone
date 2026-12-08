@@ -409,9 +409,31 @@ kurz Enter und Leertaste, mit der virtuellen 10-MIPS-CPU.
 - **Gex:** Der Ordner `gextrial-inst` war nur das entpackte Archiv. Gex sucht seine Dateien in
   Unterordnern (`SFX\GEX.SFX` usw.), die erst die INF-Installation anlegt (`DestinationDirs` in
   `GEXTRIAL.INF`). Nach diesem Layout kopiert, gestartet wie vom Starter (`GEX.EXE` mit dessen
-  Kennwort-Argument), läuft der Friedhofslevel. Das Intro-Video fehlt: `mciSendCommand`/
-  `mciSendString` sind Stubs, Gex meldet „AVI ERROR: No MCI device“ und spielt nach OK weiter.
+  Kennwort-Argument), läuft der Friedhofslevel. Das Intro-Video fehlt: MCI kennt nur `cdaudio`
+  (siehe unten), Gex meldet „AVI ERROR: No MCI device“ und spielt nach OK weiter.
   Bis zum Titelbild vergehen etwa 50 s.
+
+### CD-Audio über MCI (Stand 2026-12-08)
+
+Viele Spiele dieser Zeit spielen ihre Musik als Audio-Tracks von der CD (`mciSendCommand`/
+`mciSendString` mit dem Gerät `cdaudio`): Quake, Quake II, Tomb Raider II, Turok, Daytona,
+Virtua Fighter 2, Sega Rally, MTM, Hellbender. qrx-win32 bildet die CD jetzt aus Dateien nach:
+
+- `track02.wav`, `track03.wav` … (PCM-WAV, beliebige Rate, 8/16 Bit, mono/stereo) oder rohes
+  CD-Audio (`.raw`, `.bin`, `.cdr`, 44,1 kHz 16 Bit stereo). Groß-/Kleinschreibung egal.
+- Gesucht in `$QRX_CDAUDIO`, sonst in `cdaudio`, `music` oder `cd` neben dem Programm, sonst
+  im Programmordner selbst. Eine Tracknummer ohne Datei gilt als Datentrack (Track 1 immer).
+- Unterstützt: open/close (auch Alias), play from/to mit notify (`MM_MCINOTIFY`), stop, pause,
+  resume, seek, set time format (ms, MSF, TMSF), status (length, position, number of tracks,
+  mode, media present, ready, current track, type track), getdevcaps, info.
+- Abgespielt wird als 44,1-kHz-Stereo-Stimme im Host-Mixer, gefüttert vom Service-Thread.
+- Ohne Trackdateien bleibt alles wie bisher: Das Öffnen schlägt fehl, die Spiele laufen stumm.
+- Rippen von der eigenen CD z. B. mit `cdparanoia -B` oder ffmpeg; die Tracks gehören zur
+  eigenen Spielkopie und werden nicht mitgeliefert.
+- `QRX_MCI_LOG=1` protokolliert alle MCI-Aufrufe.
+
+Geprüft mit GLQuake: open, set time format, status, play Track 2 mit notify, pause, resume.
+Der gespeiste Datenstrom (22-kHz-Mono-Testton) kam als 440 Hz bei 44,1 kHz stereo an.
 
 ![Daytona USA](screenshots/daytona-race-qrxwin32.png)
 
