@@ -216,7 +216,7 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
-| Rogue Squadron | Direct3D 6 | schwarz | schwarz: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
+| Rogue Squadron | Direct3D 6 | schwarz | **Intro, Titel, Pilotenauswahl** (Stand 2026-12-08, s. u.); früher: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
 | Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
 | Descent 3 Demo 2 | OpenGL, Glide 2.43 | Meldung | **Läuft über OpenGL und Glide** (ohne Launcher, s. u.): Logos, Pilot, Hauptmenü, neues Spiel, TelCom-Briefing |
 | Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
@@ -336,6 +336,21 @@ jetzt in eigenen 260-Byte-Puffern (`dd_enum_strs` in `win32/dx.c`). Der Starter 
 schreibt `VDEVICE`, `Driver=D3D`, Joystick und Soundkarte in die Registry und startet das Spiel.
 Das Menü bleibt trotzdem schwarz, auch ohne Sound (`SoundCard=FALSE`). Nur `Source Dir` fragt das
 Spiel noch ab und findet es nicht.
+
+Gelöst (2026-12-08): Das Menü wurde die ganze Zeit gezeichnet, nur nie angezeigt. Der Weg dorthin:
+Das Frontend ist ein Interpreter für C-artige Skripte, die im Klartext in `bundle.000` stehen
+(`rogueTitle2.slb` mit Cover-Animation, dann `rogueLogin.slb`). Ein Haltepunkt auf den Ansichtswechsel
+(0x4eb69a, mit dem neuen `QRX_BRK_STR=reg,offset` im Debug-Build, das Zeichenketten hinter Zeigern
+ausgibt) zeigte, dass beide Ansichten erreicht werden. Der Status der SMUSH-Animationen
+(`ANIM_GETVAL_stream_status`, Handler 0x4f3246) geht korrekt auf 0. Nach dem Intro ruft das
+Frontend kein `Flip` mehr auf: Es zeichnet mit Direct3D, sperrt dann den **Primärpuffer** und malt
+den Mauszeiger direkt hinein. Auf echter Hardware ist das sofort sichtbar. Hier landete es über
+`D3DL_LockRT`/`D3DL_UnlockRT` im Bild der Host-GPU, das nie präsentiert wurde (mit
+`QRX_RT_DUMP` sieht man das fertige Menü in den gesperrten Puffern). Jetzt präsentiert
+`IDirectDrawSurface::Unlock` des Primärpuffers bei aktivem Direct3D das Bild (`win32/dx.c`).
+Shadows of the Empire spielt danach unverändert.
+
+![Rogue Squadron, Pilotenauswahl](screenshots/rogue-menu-qrxwin32.png)
 
 Shadows of the Empire, Stand 2026-12-08: Das Level „Battle of Hoth“ läuft mit dem aktuellen Build
 vollständig auf der Host-GPU (Direct3D v1, Execute Buffers): Snowspeeder, AT-ATs, Himmel und
