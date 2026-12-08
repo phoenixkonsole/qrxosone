@@ -468,6 +468,12 @@ static IPTR num(uint32_t v)
 static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 {
     Object *o;
+    /* Process.mui's source class: the guest's custom class -> its Zune class */
+    if (attr == QRX_MUIA_Process_SourceClass) {
+        gcls_t *c = cls_of_guest(m, v);
+        if (c)
+            return (IPTR)c->host->mcc_Class;
+    }
     /* a mirror of a host window, screen or font: the host object itself */
     if (attr == QRX_MUIA_Window_Window || attr == QRX_MUIA_Window_Screen || attr == QRX_MUIA_Font) {
         void *h = qrx_mos_gui_host_of(m, v, attr == QRX_MUIA_Window_Window ? 0 :
