@@ -1004,13 +1004,13 @@ static uint32_t s_gethostbyname(qrx_mos_t *m)
     unsigned f0, f1, f2, f3;
     int fb_ok = fallback && sscanf(fallback, "%u.%u.%u.%u", &f0, &f1, &f2, &f3) == 4 &&
                 f0 < 256 && f1 < 256 && f2 < 256 && f3 < 256;
-    if ((!he || he->h_addrtype != AF_INET) &&
-        (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost") ||
-         fb_ok)) {
+    if (((!he || he->h_addrtype != AF_INET) &&
+         (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost"))) || fb_ok) {
         /* the machine's own name (gethostname), which no name server knows: the loopback
          * address, as /etc/hosts gives it (GLQuake's NET_Init looks itself up so).
-         * QRX_MOS_RESOLVE=<address>: every other name no name server knows is that address
-         * (a machine whose only way out is a forwarder there, e.g. to an HTTPS proxy) */
+         * QRX_MOS_RESOLVE=<address>: every other name is that address, also one a name server
+         * knows (a machine whose only way out is a forwarder there, e.g. to an HTTPS proxy:
+         * the real address would not be reachable from it) */
         static char lo_addr[4], *lo_list[2] = { lo_addr, NULL }, *no_alias[1] = { NULL };
         static char lo_name[256];
         static struct hostent lo;
