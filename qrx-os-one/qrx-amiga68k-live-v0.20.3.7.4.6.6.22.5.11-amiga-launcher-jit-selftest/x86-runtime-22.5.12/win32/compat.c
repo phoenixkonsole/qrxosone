@@ -11,6 +11,7 @@
 #include <strings.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #ifdef __AROS__
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -1521,12 +1522,14 @@ FN(c_CharToOemA) {
     for (;; i++) { uint8_t ch = (uint8_t)RD8(a[0] + i); WR8(a[1] + i, ch); if (!ch) break; }
     return 1;
 }
+/* DrawTextEx is DrawText; the DRAWTEXTPARAMS margins and tab length are left out. */
+FN(c_DrawTextExA) { uint32_t b[5]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3]; b[4] = a[4]; return call_api(w, "user32", "DrawTextA", b); }
+FN(c_DrawTextExW) { uint32_t b[5]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3]; b[4] = a[4]; return call_api(w, "user32", "DrawTextW", b); }
 FN(c_GetKeyNameTextA) { return wr_str(w, a[1], a[2], "KEY"); }
 FN(c_GetWindowThreadProcessId) { if (a[1]) WR32(a[1], 0x100); (void)w; return 0x104; }
 
 /* ================================================================ multimedia */
 FN(c_timeGetDevCaps) { WR32(a[0], 1); WR32(a[0] + 4, 1000000); return 0; }
-FN(c_mciError) { UNUSED; return 275u; /* MCIERR_FILE_NOT_FOUND: no CD audio device here */ }
 FN(c_mciGetErrorStringA) { wr_str(w, a[1], a[2], "No MCI device"); return 1; }
 
 /* mmio on file handles, with RIFF chunk navigation */
@@ -1756,6 +1759,457 @@ FN(c_waveOutGetDevCapsA) {
 }
 FN(c_waveOutGetID) { WR32(a[1], 0); (void)w; return 0; }
 
+/* ================================================================ MCI cdaudio: the CD is a folder of track files
+ * The audio CD a game asks for is a folder next to it: track02.wav, track03.wav ... (PCM WAV of any
+ * rate, 8 or 16 bit, mono or stereo) or raw CD audio (44.1 kHz 16 bit stereo .raw/.bin/.cdr). The
+ * folder is $QRX_CDAUDIO, else cdaudio, music or cd beside the program, else the program's own
+ * folder. A track number without a file is a data track; with no files at all there is no CD,
+ * as before. Playback streams 44.1 kHz stereo into a host mixer voice from the service thread. */
+#define CD_DEV 1u
+#define CD_RING (1u << 18)
+#define CD_VOICE 126u
+#define CD_MAXT 99
+#define CD_FB 2352u                          /* bytes of one CD frame: 588 stereo samples */
+typedef struct { char path[1024]; uint32_t start, frames, off, bytes, rate, ch, bits; int audio; } cdtrack;
+static struct {
+    int scanned, ntr, open, playing, paused, pending;
+    uint32_t fmt, ring, hwnd, pos, to, from0, lastpos, endfill;
+    uint64_t written, played, endbytes, clock0;
+    cdtrack t[CD_MAXT + 1];
+    FILE *f; int ftr;
+    char alias[64];
+} g_cd;
+
+static int cd_wav(cdtrack *t)
+{
+    FILE *f = fopen(t->path, "rb");
+    uint8_t h[12], c[8], fm[16];
+    long p = 12;
+    int ok = 0;
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    t->bytes = (uint32_t)ftell(f);
+    t->off = 0; t->rate = 44100; t->ch = 2; t->bits = 16;
+    fseek(f, 0, SEEK_SET);
+    if (fread(h, 1, 12, f) == 12 && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4)) {
+        int fmt_ok = 0;
+        while (fseek(f, p, SEEK_SET) == 0 && fread(c, 1, 8, f) == 8) {
+            uint32_t n = c[4] | c[5] << 8 | c[6] << 16 | (uint32_t)c[7] << 24;
+            if (!memcmp(c, "fmt ", 4) && n >= 16 && fread(fm, 1, 16, f) == 16) {
+                uint32_t tag = fm[0] | fm[1] << 8;
+                t->ch = fm[2] | fm[3] << 8;
+                t->rate = fm[4] | fm[5] << 8 | fm[6] << 16 | (uint32_t)fm[7] << 24;
+                t->bits = fm[14] | fm[15] << 8;
+                fmt_ok = (tag == 1 || tag == 0xFFFE) && (t->bits == 8 || t->bits == 16) && (t->ch == 1 || t->ch == 2) && t->rate >= 4000 && t->rate <= 96000;
+            } else if (!memcmp(c, "data", 4)) {
+                t->off = (uint32_t)p + 8;
+                if (n > t->bytes - t->off) n = t->bytes - t->off;
+                t->bytes = n;
+                ok = fmt_ok;
+                break;
+            }
+            p += 8 + ((n + 1u) & ~1u);
+        }
+    } else ok = 1;                           /* raw CD audio */
+    fclose(f);
+    if (!ok) return 0;
+    t->frames = (uint32_t)((uint64_t)(t->bytes / (t->ch * t->bits / 8u)) * 75u / t->rate);
+    return t->frames > 0;
+}
+static int cd_scan_dir(const char *dir)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int n = 0;
+    if (!d) return 0;
+    while ((e = readdir(d))) {
+        char lo[256], ext[8] = "";
+        int k, num = 0;
+        cdtrack *t;
+        for (k = 0; e->d_name[k] && k < 255; k++) lo[k] = (char)tolower((unsigned char)e->d_name[k]);
+        lo[k] = 0;
+        if (sscanf(lo, "track%d.%7s", &num, ext) != 2 || num < 1 || num > CD_MAXT) continue;
+        if (strcmp(ext, "wav") && strcmp(ext, "raw") && strcmp(ext, "bin") && strcmp(ext, "cdr")) continue;
+        t = &g_cd.t[num];
+        if (t->audio) continue;
+        snprintf(t->path, sizeof(t->path), "%s/%s", dir, e->d_name);
+        if (!cd_wav(t)) continue;
+        t->audio = 1;
+        if (num > g_cd.ntr) g_cd.ntr = num;
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+static void cd_scan(qwin *w)
+{
+    char base[1024], dir[1100];
+    const char *env = getenv("QRX_CDAUDIO"), *sub[4] = { "cdaudio", "music", "cd", "" };
+    char *sl;
+    uint32_t at = 150;
+    int i;
+    if (g_cd.scanned) return;
+    g_cd.scanned = 1;
+    g_cd.ntr = 0;
+    snprintf(base, sizeof(base), "%s", w->exe_path);
+    sl = strrchr(base, '/');
+    if (sl) *sl = 0; else strcpy(base, ".");
+    if (env && *env) cd_scan_dir(env);
+    for (i = 0; i < 4 && !g_cd.ntr; i++) {
+        snprintf(dir, sizeof(dir), "%s%s%s", base, *sub[i] ? "/" : "", sub[i]);
+        cd_scan_dir(dir);
+    }
+    for (i = 1; i <= g_cd.ntr; i++) {        /* the disc: data where no file is, 2 s gaps */
+        cdtrack *t = &g_cd.t[i];
+        if (!t->audio) t->frames = i == 1 ? 60u * 75u : 75u;
+        t->start = at;
+        at += t->frames + 150u;
+    }
+    if (g_cd.ntr) fprintf(stderr, "qrx-win32: CD audio: %d tracks from track files\n", g_cd.ntr);
+}
+static uint32_t cd_end(void) { cdtrack *t = &g_cd.t[g_cd.ntr]; return t->start + t->frames; }
+static int cd_track_of(uint32_t abs) { int i; for (i = g_cd.ntr; i > 1; i--) if (abs >= g_cd.t[i].start) return i; return 1; }
+/* Time formats: 0 milliseconds, 2 MSF, 10 TMSF */
+static uint32_t cd_to_abs(uint32_t v, uint32_t fmt)
+{
+    if (fmt == 0) return v * 75u / 1000u;
+    if (fmt == 2) return (v & 0xFF) * 4500u + ((v >> 8) & 0xFF) * 75u + ((v >> 16) & 0xFF);
+    {
+        uint32_t tr = v & 0xFF;
+        if (tr < 1) tr = 1;
+        if ((int)tr > g_cd.ntr) return cd_end();
+        return g_cd.t[tr].start + ((v >> 8) & 0xFF) * 4500u + ((v >> 16) & 0xFF) * 75u + (v >> 24);
+    }
+}
+static uint32_t cd_msf(uint32_t fr) { return fr / 4500u | (fr / 75u % 60u) << 8 | (fr % 75u) << 16; }
+static uint32_t cd_from_abs(uint32_t abs, uint32_t fmt)
+{
+    int tr;
+    if (fmt == 0) return (uint32_t)((uint64_t)abs * 1000u / 75u);
+    if (fmt == 2) return cd_msf(abs);
+    tr = cd_track_of(abs);
+    return (uint32_t)tr | cd_msf(abs - g_cd.t[tr].start) << 8;
+}
+static uint32_t cd_len(uint32_t fr, uint32_t fmt) { return fmt == 0 ? (uint32_t)((uint64_t)fr * 1000u / 75u) : cd_msf(fr); }
+static void cd_notify(qwin *w, uint32_t code) { if (g_cd.pending && g_cd.hwnd) win_post(w, g_cd.hwnd, 0x3B9, code, CD_DEV); g_cd.pending = 0; }
+static uint32_t cd_now(qwin *w)
+{
+    if (!g_cd.playing) return g_cd.pos;
+    {
+        uint64_t p = g_cd.played / CD_FB + g_cd.from0;
+        return p > g_cd.to ? g_cd.to : (uint32_t)p;
+    }
+}
+static void cd_halt(qwin *w, uint32_t code)
+{
+    if (g_cd.playing) {
+        uint32_t p = cd_now(w);
+        qw_ds_voice(w, DSV_STOP, CD_VOICE, 0, 0, 0, 0, 0, 0, 0, NULL, NULL);
+        g_cd.playing = 0;
+        g_cd.pos = p;
+    }
+    if (g_cd.f) { fclose(g_cd.f); g_cd.f = NULL; }
+    cd_notify(w, code);
+}
+/* One CD frame of 44.1 kHz stereo at the feed position, silence in gaps and data tracks. */
+static void cd_frame(int16_t *out)
+{
+    int tr = cd_track_of(g_cd.pos), j;
+    cdtrack *t = &g_cd.t[tr];
+    uint32_t rel;
+    memset(out, 0, CD_FB);
+    if (!t->audio || g_cd.pos < t->start || g_cd.pos >= t->start + t->frames) return;
+    if (g_cd.ftr != tr || !g_cd.f) {
+        if (g_cd.f) fclose(g_cd.f);
+        g_cd.f = fopen(t->path, "rb");
+        g_cd.ftr = tr;
+        if (!g_cd.f) return;
+    }
+    rel = g_cd.pos - t->start;
+    {
+        uint32_t ba = t->ch * t->bits / 8u, nsrc = (uint32_t)(t->bytes / ba);
+        uint64_t s0 = (uint64_t)rel * 588u, i0 = s0 * t->rate / 44100u, i1 = (s0 + 588u) * t->rate / 44100u + 1u;
+        uint8_t buf[8192];
+        uint32_t n;
+        if (i1 > nsrc) i1 = nsrc;
+        if (i0 >= i1) return;
+        if ((i1 - i0) * ba > sizeof(buf)) i1 = i0 + sizeof(buf) / ba;
+        fseek(g_cd.f, (long)(t->off + i0 * ba), SEEK_SET);
+        n = (uint32_t)fread(buf, 1, (size_t)((i1 - i0) * ba), g_cd.f) / ba;
+        if (!n) return;
+        for (j = 0; j < 588; j++) {
+            uint64_t si = (s0 + (uint32_t)j) * t->rate / 44100u - i0;
+            const uint8_t *s;
+            int l, r;
+            if (si >= n) si = n - 1;
+            s = buf + si * ba;
+            if (t->bits == 16) { l = (int16_t)(s[0] | s[1] << 8); r = t->ch == 2 ? (int16_t)(s[2] | s[3] << 8) : l; }
+            else { l = (s[0] - 128) << 8; r = t->ch == 2 ? (s[1] - 128) << 8 : l; }
+            out[2 * j] = (int16_t)l; out[2 * j + 1] = (int16_t)r;
+        }
+    }
+}
+static void cd_tick(qwin *w)
+{
+    uint32_t vp = 0;
+    int on = 0;
+    if (!g_cd.playing) return;
+    if (qw_ds_voice(w, DSV_POS, CD_VOICE, 0, 0, 0, 0, 0, 0, 0, &vp, &on)) {
+        g_cd.played += (uint64_t)((vp - g_cd.lastpos) & (CD_RING - 1u));
+        g_cd.lastpos = vp;
+    } else {
+        g_cd.played = (w->be->now(w) - g_cd.clock0) * 44100u * 4u / 1000u;
+    }
+    if (g_cd.played >= g_cd.endbytes) {
+        g_cd.played = g_cd.endbytes;
+        g_cd.pos = g_cd.to;
+        cd_halt(w, 1);                       /* MCI_NOTIFY_SUCCESSFUL */
+        return;
+    }
+    /* Keep the ring a little behind full; past the end it fills with silence. */
+    while (g_cd.written + CD_FB < g_cd.played + CD_RING - 4096u) {
+        int16_t fr[CD_FB / 2];
+        uint32_t wp = (uint32_t)(g_cd.written & (CD_RING - 1u)), n, k;
+        if (g_cd.pos < g_cd.to) { cd_frame((int16_t *)fr); g_cd.pos++; }
+        else memset(fr, 0, CD_FB);
+        for (n = 0; n < CD_FB; n += k) {
+            k = CD_FB - n;
+            if (k > CD_RING - wp) k = CD_RING - wp;
+            x86_write_mem(C, g_cd.ring + wp, (uint8_t *)fr + n, k);
+            wp = (wp + k) & (CD_RING - 1u);
+        }
+        g_cd.written += CD_FB;
+    }
+}
+static uint32_t cd_play(qwin *w, uint32_t from, uint32_t to, uint32_t hwnd, int notify)
+{
+    if (!g_cd.ntr) return 275;
+    if (from >= cd_end() || to > cd_end() || from >= to) return 282;   /* MCIERR_OUTOFRANGE */
+    cd_halt(w, 2);                           /* MCI_NOTIFY_SUPERSEDED */
+    if (!g_cd.ring) g_cd.ring = qw_alloc(w, CD_RING + 16);
+    if (!g_cd.ring) return 7;
+    g_cd.pos = g_cd.from0 = from; g_cd.to = to;
+    g_cd.written = g_cd.played = 0; g_cd.lastpos = 0;
+    g_cd.endbytes = (uint64_t)(to - from) * CD_FB;
+    g_cd.hwnd = hwnd; g_cd.pending = notify;
+    g_cd.playing = 1; g_cd.paused = 0;
+    g_cd.clock0 = w->be->now(w);
+    service_up(w);
+    {
+        uint32_t k;
+        for (k = 0; k < CD_RING; k += 4096) { uint8_t z[4096]; memset(z, 0, sizeof(z)); x86_write_mem(C, g_cd.ring + k, z, sizeof(z)); }
+    }
+    cd_tick(w);
+    qw_ds_voice(w, DSV_SET, CD_VOICE, g_cd.ring, CD_RING, 44100, 2, 16, 1, 1, NULL, NULL);
+    qw_ds_voice(w, DSV_START, CD_VOICE, g_cd.ring, CD_RING, 44100, 2, 16, 1, 0, NULL, NULL);
+    return 0;
+}
+static uint32_t cd_open(qwin *w)
+{
+    cd_scan(w);
+    if (!g_cd.ntr) return 275;               /* no track files: no CD, as before */
+    g_cd.open++;
+    if (g_cd.open == 1) { g_cd.fmt = 0; g_cd.pos = g_cd.t[1].start; }
+    return 0;
+}
+static void cd_close(qwin *w) { if (g_cd.open && !--g_cd.open) { cd_halt(w, 4); g_cd.alias[0] = 0; } }
+static int cd_is_cd(qwin *w, const char *s)
+{
+    cd_scan(w);
+    return !strcasecmp(s, "cdaudio") || (g_cd.alias[0] && !strcasecmp(s, g_cd.alias));
+}
+static uint32_t cd_mode(void) { return g_cd.playing ? 526u : g_cd.paused ? 529u : 525u; }
+
+/* MCI_STATUS items; *s gets the string form for mciSendString. */
+static uint32_t cd_status(qwin *w, uint32_t item, int trk, int start, uint32_t *ret, char *s, int sn)
+{
+    uint32_t v;
+    int sfmt = 0;                            /* 0 number, 1 position, 2 length, 3 mode, 4 bool, 5 fmt, 6 type */
+    switch (item) {
+    case 1:                                  /* LENGTH */
+        if (trk) { if (trk < 1 || trk > g_cd.ntr) return 282; v = cd_len(g_cd.t[trk].frames, g_cd.fmt); }
+        else v = cd_len(cd_end() - 150u, g_cd.fmt);
+        sfmt = 2; break;
+    case 2:                                  /* POSITION */
+        if (trk) { if (trk < 1 || trk > g_cd.ntr) return 282; v = cd_from_abs(g_cd.t[trk].start, g_cd.fmt); }
+        else if (start) v = cd_from_abs(g_cd.t[1].start, g_cd.fmt);
+        else v = cd_from_abs(cd_now(w), g_cd.fmt);
+        sfmt = 1; break;
+    case 3: v = (uint32_t)g_cd.ntr; break;   /* NUMBER_OF_TRACKS */
+    case 4: v = cd_mode(); sfmt = 3; break;  /* MODE */
+    case 5: case 7: v = 1; sfmt = 4; break;  /* MEDIA_PRESENT, READY */
+    case 6: v = g_cd.fmt; sfmt = 5; break;   /* TIME_FORMAT */
+    case 8: v = (uint32_t)cd_track_of(cd_now(w)); break;   /* CURRENT_TRACK */
+    case 0x4001:                             /* MCI_CDA_STATUS_TYPE_TRACK */
+        if (trk < 1 || trk > g_cd.ntr) return 282;
+        v = g_cd.t[trk].audio ? 1088u : 1089u; sfmt = 6; break;
+    default: return 274;                     /* MCIERR_UNSUPPORTED_FUNCTION */
+    }
+    if (ret) *ret = v;
+    if (s) {
+        switch (sfmt) {
+        case 1: case 2:
+            if (g_cd.fmt == 0) snprintf(s, (size_t)sn, "%u", v);
+            else if (g_cd.fmt == 10 && sfmt == 1) snprintf(s, (size_t)sn, "%02u:%02u:%02u:%02u", v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, v >> 24);
+            else snprintf(s, (size_t)sn, "%02u:%02u:%02u", v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF);
+            break;
+        case 3: snprintf(s, (size_t)sn, "%s", v == 526 ? "playing" : v == 529 ? "paused" : "stopped"); break;
+        case 4: snprintf(s, (size_t)sn, "true"); break;
+        case 5: snprintf(s, (size_t)sn, "%s", v == 10 ? "tmsf" : v == 2 ? "msf" : "milliseconds"); break;
+        case 6: snprintf(s, (size_t)sn, "%s", v == 1088 ? "audio" : "other"); break;
+        default: snprintf(s, (size_t)sn, "%u", v); break;
+        }
+    }
+    return 0;
+}
+
+/* mciSendCommandA(dev, msg, flags, parms) */
+FN(c_mciSendCommandA) {
+    uint32_t dev = a[0], msg = a[1], fl = a[2], p = a[3], r;
+    if (getenv("QRX_MCI_LOG")) fprintf(stderr, "qrx-win32: mciSendCommand dev %u msg %#x flags %#x\n", dev, msg, fl);
+    if (msg == 0x803) {                      /* MCI_OPEN */
+        uint32_t ty = p ? RD32(p + 8) : 0;
+        char s[64] = "";
+        if (!(fl & 0x2000u)) return 275;     /* only MCI_OPEN_TYPE: no files to open here */
+        if (fl & 0x1000u) { if ((ty & 0xFFFF) != 516) return 275; }   /* MCI_DEVTYPE_CD_AUDIO */
+        else { rd_str(w, ty, s, sizeof(s)); if (strcasecmp(s, "cdaudio")) return 275; }
+        if ((r = cd_open(w)) != 0) return r;
+        WR32(p + 4, CD_DEV);
+        if ((fl & 0x400u) && RD32(p + 16)) rd_str(w, RD32(p + 16), g_cd.alias, sizeof(g_cd.alias));   /* MCI_OPEN_ALIAS */
+        if (fl & 1u) win_post(w, RD32(p), 0x3B9, 1, CD_DEV);
+        return 0;
+    }
+    if (dev == 0xFFFFu && msg == 0x804) { while (g_cd.open) cd_close(w); return 0; }
+    if (dev != CD_DEV || !g_cd.open) return 257;   /* MCIERR_INVALID_DEVICE_ID */
+    r = 0;
+    switch (msg) {
+    case 0x804: cd_close(w); break;          /* CLOSE */
+    case 0x806: {                            /* PLAY */
+        uint32_t from = (fl & 4u) ? cd_to_abs(RD32(p + 4), g_cd.fmt) : cd_now(w);
+        uint32_t to = (fl & 8u) ? cd_to_abs(RD32(p + 8), g_cd.fmt) : cd_end();
+        if (to > cd_end()) to = cd_end();
+        r = cd_play(w, from, to, p ? RD32(p) : 0, (fl & 1u) != 0);
+        return r;
+    }
+    case 0x807:                              /* SEEK */
+        cd_halt(w, 4);
+        g_cd.paused = 0;
+        g_cd.pos = (fl & 0x200u) ? cd_end() : (fl & 8u) ? cd_to_abs(RD32(p + 4), g_cd.fmt) : g_cd.t[1].start;
+        break;
+    case 0x808: cd_halt(w, 4); g_cd.paused = 0; break;   /* STOP */
+    case 0x809: if (g_cd.playing) { cd_halt(w, 4); g_cd.paused = 1; } break;   /* PAUSE */
+    case 0x855:                              /* RESUME */
+        if (g_cd.paused) { g_cd.paused = 0; return cd_play(w, g_cd.pos, g_cd.to, p ? RD32(p) : 0, (fl & 1u) != 0); }
+        break;
+    case 0x80D:                              /* SET */
+        if (fl & 0x400u) {
+            uint32_t f = RD32(p + 4);
+            if (f != 0 && f != 2 && f != 10) return 274;
+            g_cd.fmt = f;
+        }
+        break;
+    case 0x814: {                            /* STATUS */
+        uint32_t v = 0;
+        if (!(fl & 0x100u)) return 274;
+        r = cd_status(w, RD32(p + 8), (fl & 0x10u) ? (int)RD32(p + 12) : 0, (fl & 0x200u) != 0, &v, NULL, 0);
+        if (!r) WR32(p + 4, v);
+        break;
+    }
+    case 0x80B: {                            /* GETDEVCAPS: plays audio, ejects, records nothing */
+        uint32_t it = RD32(p + 8);
+        WR32(p + 4, it == 4 ? 516u : (it == 1 || it == 3 || it == 5 || it == 6 || it == 9) ? 0u : 1u);
+        break;
+    }
+    case 0x80A: if (p && RD32(p + 4)) wr_str(w, RD32(p + 4), RD32(p + 8), "QRX CD Audio"); break;   /* INFO */
+    default: break;
+    }
+    if (!r && (fl & 1u) && msg != 0x806 && p) win_post(w, RD32(p), 0x3B9, 1, CD_DEV);
+    return r;
+}
+
+/* mciSendStringA(command, ret, retlen, hwndCallback): the cdaudio subset games use. */
+static uint32_t cd_str_val(const char *s, uint32_t fmt)
+{
+    unsigned v[4] = { 0, 0, 0, 0 };
+    int n = sscanf(s, "%u:%u:%u:%u", &v[0], &v[1], &v[2], &v[3]);
+    if (fmt == 0) return v[0];
+    if (fmt == 2) return v[0] | v[1] << 8 | v[2] << 16;
+    (void)n;
+    return v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24;
+}
+FN(c_mciSendStringA) {
+    char cmd[512], *tok[32], out[128] = "";
+    int nt = 0, i, notify = 0;
+    uint32_t r = 0;
+    rd_str(w, a[0], cmd, sizeof(cmd));
+    if (getenv("QRX_MCI_LOG")) fprintf(stderr, "qrx-win32: mciSendString \"%s\"\n", cmd);
+    for (i = 0; cmd[i]; i++) cmd[i] = (char)tolower((unsigned char)cmd[i]);
+    {
+        char *s = strtok(cmd, " \t\r\n");
+        while (s && nt < 32) { tok[nt++] = s; s = strtok(NULL, " \t\r\n"); }
+    }
+    if (nt < 2) return 261;                  /* MCIERR_UNRECOGNIZED_COMMAND */
+    for (i = 2; i < nt; i++) if (!strcmp(tok[i], "notify")) notify = 1;
+    if (!strcmp(tok[0], "open")) {
+        int cd = !strcmp(tok[1], "cdaudio");
+        for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "type") && !strcmp(tok[i + 1], "cdaudio")) cd = 1;
+        if (!cd) return 275;
+        if ((r = cd_open(w)) != 0) return r;
+        for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "alias")) snprintf(g_cd.alias, sizeof(g_cd.alias), "%s", tok[i + 1]);
+        snprintf(out, sizeof(out), "%u", CD_DEV);
+    } else if (!strcmp(tok[1], "all") && !strcmp(tok[0], "close")) {
+        while (g_cd.open) cd_close(w);
+    } else {
+        if (!cd_is_cd(w, tok[1])) return 263;    /* MCIERR_INVALID_DEVICE_NAME */
+        if (!g_cd.open) return 263;
+        if (!strcmp(tok[0], "close")) cd_close(w);
+        else if (!strcmp(tok[0], "play")) {
+            uint32_t from = cd_now(w), to = cd_end();
+            for (i = 2; i + 1 < nt; i++) {
+                if (!strcmp(tok[i], "from")) from = cd_to_abs(cd_str_val(tok[i + 1], g_cd.fmt), g_cd.fmt);
+                if (!strcmp(tok[i], "to")) to = cd_to_abs(cd_str_val(tok[i + 1], g_cd.fmt), g_cd.fmt);
+            }
+            if (to > cd_end()) to = cd_end();
+            return cd_play(w, from, to, a[3], notify);
+        } else if (!strcmp(tok[0], "stop")) { cd_halt(w, 4); g_cd.paused = 0; }
+        else if (!strcmp(tok[0], "pause")) { if (g_cd.playing) { cd_halt(w, 4); g_cd.paused = 1; } }
+        else if (!strcmp(tok[0], "resume")) { if (g_cd.paused) { g_cd.paused = 0; return cd_play(w, g_cd.pos, g_cd.to, a[3], notify); } }
+        else if (!strcmp(tok[0], "seek")) {
+            cd_halt(w, 4); g_cd.paused = 0;
+            g_cd.pos = g_cd.t[1].start;
+            for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "to"))
+                g_cd.pos = !strcmp(tok[i + 1], "start") ? g_cd.t[1].start : !strcmp(tok[i + 1], "end") ? cd_end() : cd_to_abs(cd_str_val(tok[i + 1], g_cd.fmt), g_cd.fmt);
+        } else if (!strcmp(tok[0], "set")) {
+            for (i = 2; i + 2 < nt; i++) if (!strcmp(tok[i], "time") && !strcmp(tok[i + 1], "format")) {
+                const char *f = tok[i + 2];
+                g_cd.fmt = !strcmp(f, "tmsf") ? 10u : !strcmp(f, "msf") ? 2u : 0u;
+            }
+        } else if (!strcmp(tok[0], "status")) {
+            int trk = 0;
+            uint32_t item = 0;
+            const char *it = nt > 2 ? tok[2] : "";
+            for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "track")) trk = atoi(tok[i + 1]);
+            if (!strcmp(it, "length")) item = 1;
+            else if (!strcmp(it, "position")) item = 2;
+            else if (!strcmp(it, "number")) item = 3;
+            else if (!strcmp(it, "mode")) item = 4;
+            else if (!strcmp(it, "media")) item = 5;
+            else if (!strcmp(it, "time")) item = 6;
+            else if (!strcmp(it, "ready")) item = 7;
+            else if (!strcmp(it, "current")) item = 8;
+            else if (!strcmp(it, "type")) item = 0x4001;
+            else if (!strcmp(it, "start")) { item = 2; }
+            else return 274;
+            if ((r = cd_status(w, item, trk, !strcmp(it, "start"), NULL, out, sizeof(out))) != 0) return r;
+        } else if (!strcmp(tok[0], "info")) snprintf(out, sizeof(out), "QRX CD Audio");
+        else if (strcmp(tok[0], "sysinfo") && strcmp(tok[0], "capability")) return 261;
+    }
+    if (a[1] && a[2]) wr_str(w, a[1], a[2], out);
+    if (notify && a[3]) win_post(w, a[3], 0x3B9, 1, CD_DEV);
+    return 0;
+}
+FN(c_mciGetDeviceIDA) { char s[64]; rd_str(w, a[0], s, sizeof(s)); return g_cd.open && cd_is_cd(w, s) ? CD_DEV : 0; }
+
 /* Timers run on the service thread, which has a guest stack for their callbacks. */
 #define MAXTIMER 16
 static struct { int used, periodic; uint32_t delay, cb, user, flags; uint64_t next; } g_tm[MAXTIMER];
@@ -1796,6 +2250,7 @@ static void service_main(qwin *w)
         }
         wo_tick(w, 0);
         wo_tick(w, 1);
+        cd_tick(w);
         qw_midi_tick(w);
         qw_thread_block(w, 2);
     }
@@ -3321,7 +3776,7 @@ const qhle qw_compat[] = {
     G("RemoveFontResourceA", c_ok1, 1), G("GetRegionData", c_ok0, 3),
     /* winmm */
     WM("timeGetDevCaps", c_timeGetDevCaps, 2), WM("timeSetEvent", c_timeSetEvent, 5), WM("timeKillEvent", c_timeKillEvent, 1),
-    WM("mciSendCommandA", c_mciError, 4), WM("mciSendStringA", c_mciError, 4), WM("mciGetErrorStringA", c_mciGetErrorStringA, 3), WM("mciGetDeviceIDA", c_ok0, 1),
+    WM("mciSendCommandA", c_mciSendCommandA, 4), WM("mciSendStringA", c_mciSendStringA, 4), WM("mciGetErrorStringA", c_mciGetErrorStringA, 3), WM("mciGetDeviceIDA", c_mciGetDeviceIDA, 1),
     WM("mmioOpenA", c_mmioOpenA, 3), WM("mmioClose", c_mmioClose, 2), WM("mmioRead", c_mmioRead, 3), WM("mmioWrite", c_mmioWrite, 3), WM("mmioSeek", c_mmioSeek, 3),
     WM("mmioDescend", c_mmioDescend, 4), WM("mmioAscend", c_mmioAscend, 3), WM("mmioGetInfo", c_ok1, 3), WM("mmioSetInfo", c_ok0, 3), WM("mmioAdvance", c_ok1, 3),
     WM("joyGetPos", c_fail_mm, 2), WM("joySetCapture", c_fail_mm, 4), WM("joyReleaseCapture", c_ok0, 1),
@@ -3354,7 +3809,7 @@ const qhle qw_compat[] = {
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
     U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
     U("SetPropA", c_SetPropA, 3), U("GetPropA", c_GetPropA, 2), U("RemovePropA", c_RemovePropA, 2), U("SetPropW", c_SetPropW, 3), U("GetPropW", c_GetPropW, 2), U("RemovePropW", c_RemovePropW, 2), U("SendNotifyMessageA", c_ok1, 4), U("GetWindowWord", c_ok0, 2), U("SetWindowWord", c_ok0, 3),
-    U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_ok0, 6),
+    U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_DrawTextExA, 6), U("DrawTextExW", c_DrawTextExW, 6),
     K("GetShortPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
     K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
