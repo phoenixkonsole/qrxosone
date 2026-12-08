@@ -138,6 +138,16 @@ typedef struct {
 #define A(n) (8 + (n))
 
 static const vec_t v_getclass[] = { { -30, "_GetClass", { 0 }, 0 } };
+/* speedbar.gadget (AmigaOS 3.2): the node functions; AllocSpeedButtonNodeA(number D0, tags A0)
+ * passes its tags first, as qrx_os4_reaction.c's Alloc...NodeA take them */
+static const vec_t v_speedbar[] = {
+    { -30, "_GetClass", { 0 }, 0 },
+    { -36, "AllocSpeedButtonNodeA", { A(0), D(0) }, 2 },
+    { -42, "FreeSpeedButtonNode", { A(0) }, 1 },
+    { -48, "SetSpeedButtonNodeAttrsA", { A(0), A(1) }, 2 },
+    { -54, "GetSpeedButtonNodeAttrsA", { A(0), A(1) }, 2 },
+};
+static const vec_t v_colorwheel[] = { { -42, "_GetClass", { 0 }, 0 } };   /* (V47) */
 static const vec_t v_layout[] = {
     { -30, "_GetClass", { 0 }, 0 },
     { -36, "ActivateLayoutGadget", { A(0), A(1), A(2), D(0) }, 4 },
@@ -260,6 +270,15 @@ static const blib_t blibs[] = {
     { "drawlist.image", "drawlist", V(v_getclass), 0 },
     { "requester.class", "requester", V(v_getclass), 0 },
     { "arexx.class", "arexx", V(v_getclass), 0 },
+    { "getcolor.gadget", "getcolor", V(v_getclass), 0 },
+    { "speedbar.gadget", "speedbar", V(v_speedbar), 0 },
+    { "virtual.gadget", "virtual", V(v_getclass), 0 },
+    { "datebrowser.gadget", "datebrowser", V(v_getclass), 0 },
+    { "sketchboard.gadget", "sketchboard", V(v_getclass), 0 },
+    { "filler.image", "filler", V(v_getclass), 0 },
+    /* colorwheel's ConvertHSBToRGB/ConvertRGBToHSB (-30, -36) are answered in qrx_os3_bridge_call */
+    { "colorwheel.gadget", "colorwheel", V(v_colorwheel), 0 },
+    { "gradientslider.gadget", "gradientslider", V(v_getclass), 0 },
     { "datatypes.library", "datatypes", V(v_datatypes), 1 },
     { "Picasso96API.library", "Picasso96API", V(v_p96), 1 },
 };
@@ -406,12 +425,78 @@ static int ours(qrx_mos_t *m, int32_t lvo)
     }
 }
 
+/* the class of a class library: qrx_os4_reaction.c's X_GetClass */
+static uint32_t get_class(qrx_mos_t *m, const blib_t *b)
+{
+    char nm[48];
+    unsigned k;
+    uint32_t r;
+    for (k = 0; b->short_[k] && k < 30; k++)
+        nm[k] = (char)(b->short_[k] >= 'a' && b->short_[k] <= 'z' ? b->short_[k] - 32 : b->short_[k]);
+    snprintf(nm + k, sizeof(nm) - k, "_GetClass");
+    if (!call4(m, b->short_, nm, NULL, 0, 0, &r))
+        r = 0;
+    return r;
+}
+
+/* colorwheel.gadget's ConvertHSBToRGB(hsb A0, rgb A1) / ConvertRGBToHSB(rgb A0, hsb A1): three
+ * ULONGs each (hue, saturation, brightness / red, green, blue), full scale 0xFFFFFFFF */
+static void cw_convert(qrx_mos_t *m, int to_rgb, uint32_t in, uint32_t out)
+{
+    double a = RD32(in) / 4294967295.0, b = RD32(in + 4) / 4294967295.0, c = RD32(in + 8) / 4294967295.0;
+    double x, y, z;
+    if (!in || !out)
+        return;
+    if (to_rgb) {                        /* h a, s b, v c */
+        double h = a * 6.0, f;
+        int i = (int)h % 6;
+        double p, q, t;
+        f = h - (int)h;
+        p = c * (1 - b);
+        q = c * (1 - b * f);
+        t = c * (1 - b * (1 - f));
+        switch (i) {
+        case 0: x = c; y = t; z = p; break;
+        case 1: x = q; y = c; z = p; break;
+        case 2: x = p; y = c; z = t; break;
+        case 3: x = p; y = q; z = c; break;
+        case 4: x = t; y = p; z = c; break;
+        default: x = c; y = p; z = q; break;
+        }
+    } else {                             /* r a, g b, b c */
+        double mx = a > b ? (a > c ? a : c) : (b > c ? b : c);
+        double mn = a < b ? (a < c ? a : c) : (b < c ? b : c), d = mx - mn, h = 0;
+        if (d > 0) {
+            if (mx == a)
+                h = (b - c) / d;
+            else if (mx == b)
+                h = 2 + (c - a) / d;
+            else
+                h = 4 + (a - b) / d;
+            h /= 6;
+            if (h < 0)
+                h += 1;
+        }
+        x = h;
+        y = mx > 0 ? d / mx : 0;
+        z = mx;
+    }
+    WR32(out, (uint32_t)(x * 4294967295.0));
+    WR32(out + 4, (uint32_t)(y * 4294967295.0));
+    WR32(out + 8, (uint32_t)(z * 4294967295.0));
+}
+
 /* lib_override's part: 1 when the call was one of these libraries' or objects' */
 int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
 {
     const blib_t *b = blib_of(m, libi);
     unsigned i;
     if (b) {
+        if (!strcmp(b->short_, "colorwheel") && (lvo == -30 || lvo == -36)) {
+            cw_convert(m, lvo == -30, qrx_mos_reg(m, QRX_MOS_EH_A(0)), qrx_mos_reg(m, QRX_MOS_EH_A(1)));
+            *r = 0;
+            return 1;
+        }
         if (b->gfx && lvo == -96) {
             /* DoMethod() on a datatype object: h_Entry(A0 class, A2 object, A1 message) */
             if (!qrx_os4_dt_dispatch(m, qrx_mos_reg(m, QRX_MOS_EH_A(2)), qrx_mos_reg(m, QRX_MOS_EH_A(1)), r))
@@ -422,13 +507,7 @@ int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             if (b->v[i].lvo != lvo)
                 continue;
             if (b->v[i].name[0] == '_') {        /* X_GetClass */
-                char nm[48];
-                unsigned k;
-                for (k = 0; b->short_[k] && k < 30; k++)
-                    nm[k] = (char)(b->short_[k] >= 'a' && b->short_[k] <= 'z' ? b->short_[k] - 32 : b->short_[k]);
-                snprintf(nm + k, sizeof(nm) - k, "%s", b->v[i].name);
-                if (!call4(m, b->short_, nm, NULL, 0, 0, r))
-                    *r = 0;
+                *r = get_class(m, b);
                 return 1;
             }
             if (!call4(m, b->short_, b->v[i].name, b->v[i].regs, b->v[i].n, b->gfx, r)) {
@@ -491,7 +570,7 @@ void qrx_os3_bridge_init(qrx_mos_t *m)
         }
         if (!b || b->gfx)
             continue;
-        qrx_os3_bridge_call(m, i, -30, &cl);
+        cl = get_class(m, b);
         qrx_mos_wr32(m, m->libs[i].base + 36u, cl);
     }
 }

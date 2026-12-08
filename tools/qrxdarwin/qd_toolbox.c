@@ -2,7 +2,7 @@
  * from the SDL window, handlers, timers, modal loops), windows/controls/nibs as far as games need
  * them, QuickDraw offscreen worlds and CopyBits, QuickTime graphics importers (JPEG/PNG/GIF/BMP via
  * stb_image, TIFF natively) and movies (timed, silent), the Sound Manager (accepted, silent for
- * now), CoreGraphics display modes, IOKit (no HID devices: programs fall back to the keyboard),
+ * now), CoreGraphics display modes,
  * time, Gestalt and the Process Manager. */
 #define _GNU_SOURCE
 #include "qd.h"
@@ -1076,12 +1076,6 @@ static void f_CGGetActiveDisplayList(qd_t *q)
 }
 static void f_CGGetLastMouseDelta(qd_t *q) { if (A(0)) qd_w32(q, A(0), 0); if (A(1)) qd_w32(q, A(1), 0); }
 
-/* ======== IOKit: no devices ======== */
-static void f_IOMasterPort(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0x51494F4Du); RET(0); }
-static void f_IOServiceMatching(qd_t *q) { RET(qd_cf_dict(q)); }
-static void f_IOServiceGetMatchingServices(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0x51494F49u); RET(0); }
-static void f_IOKitFail(qd_t *q) { RET(0xE00002C2u); }   /* kIOReturnBadArgument */
-
 /* ======== QuickTime: graphics importers and movies ======== */
 typedef struct { int used; uint8_t *rgba; int w, h; uint32_t port; int bt, bl, bb, br; } gi_t;
 #define MAX_GI 64
@@ -1585,10 +1579,6 @@ const qd_export_t qd_toolbox[] = {
     Z(CGDisplayHideCursor), Z(CGDisplayShowCursor), Z(CGAssociateMouseAndMouseCursorPosition),
     Z(CGWarpMouseCursorPosition), Z(CGDisplayMoveCursorToPoint), X(CGGetActiveDisplayList), X(CGGetLastMouseDelta),
     { "_CGDisplayIsCaptured", ret0 }, { "_CGShieldingWindowLevel", ret0 }, { "_CGDisplayIsMain", ret1 },
-    /* IOKit */
-    X(IOMasterPort), X(IOServiceMatching), X(IOServiceGetMatchingServices), Z(IOIteratorNext), Z(IOObjectRelease),
-    { "_IORegistryEntryCreateCFProperties", f_IOKitFail }, Z(IORegistryEntryCreateCFProperty),
-    { "_IOCreatePlugInInterfaceForService", f_IOKitFail }, { "_IOServiceAddMatchingNotification", f_IOKitFail },
     /* QuickTime */
     X(EnterMovies), N(ExitMovies), X(GetGraphicsImporterForFile), X(GetGraphicsImporterForFileWithFlags),
     X(GraphicsImportGetNaturalBounds), X(GraphicsImportGetBoundsRect), X(GraphicsImportSetBoundsRect),

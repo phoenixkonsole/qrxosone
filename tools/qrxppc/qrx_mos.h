@@ -47,7 +47,8 @@
 #define QRX_MOS_MAX_FILES 64u
 #define QRX_MOS_MAX_LOCKS 256u
 #define QRX_MOS_MAX_ASSIGNS 32u
-#define QRX_MOS_MAX_LIBS 96u
+#define QRX_MOS_MAX_LIBS 160u
+#define QRX_MOS_MAX_EXTRA 64u      /* qrx_mos_extra_libraries: QRXOS3's ReAction classes, minigl */
 #define QRX_MOS_PATH 512u
 
 /* Reserved code window: never backed by guest memory. */
@@ -498,6 +499,7 @@ int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort);   /* audio.device CM
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_nonvolatile_lib;
+extern const qrx_mos_libdef_t qrx_mos_version_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 
@@ -550,7 +552,7 @@ void qrx_mos_mui_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t *const qrx_mos_libraries[];
 extern const uint32_t qrx_mos_nlibraries;
 /* more libraries a front end adds after the list (QRXOS3's class libraries), set before qrx_mos_init */
-extern const qrx_mos_libdef_t *qrx_mos_extra_libraries[32];
+extern const qrx_mos_libdef_t *qrx_mos_extra_libraries[QRX_MOS_MAX_EXTRA];
 extern uint32_t qrx_mos_nextra;
 
 /* DOS setup hooks (qrx_mos_dos.c). */

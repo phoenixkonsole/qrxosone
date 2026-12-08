@@ -406,7 +406,6 @@ static void f_FSDeleteObject(qd_t *q)
 }
 
 /* aliases are not resolved yet: the reference stands for itself */
-static void f_FSResolveAlias(qd_t *q) { RET(fnfErr); }
 
 /* ---- for the other libraries ---- */
 int qd_fsref_from_path(qd_t *q, uint32_t ref, const char *path)
@@ -535,7 +534,9 @@ static void f_FSMakeFSSpec(qd_t *q)
     if (resolve_mac_path(dir, A(2) ? qd_ptr(q, A(2)) : NULL, path, sizeof path)) { RET(dirNFErr); return; }
     put_spec(q, A(3), path);
     struct stat st;
-    RET(stat(path, &st) ? fnfErr : noErr);
+    int r = stat(path, &st) ? fnfErr : noErr;
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSMakeFSSpec %u -> %s%s\n", A(1), path, r ? " (missing)" : "");
+    RET(r);
 }
 static void f_FSpMakeFSRef(qd_t *q)
 {
@@ -711,7 +712,76 @@ static void f_FindFolder(qd_t *q)
     }
     RET(e);
 }
-static void f_ResolveAlias(qd_t *q) { RET(fnfErr); }
+/* alias records (version 2): the target's name at 50, its parent's name (tag 0) and its full Mac path
+ * (tag 2) in the tagged data from 150. The target is looked for next to fromFile, then by its path's
+ * last components from fromFile's directory upwards, then by the full path under the host root. */
+static int resolve_alias(qd_t *q, const char *from_dir, uint32_t alias, char *out, size_t size)
+{
+    uint32_t h = alias ? qd_r32(q, alias) : 0;
+    if (!h) return paramErr;
+    const uint8_t *r = qd_ptr(q, h);
+    uint16_t rs = (uint16_t)(r[4] << 8 | r[5]), ver = (uint16_t)(r[6] << 8 | r[7]);
+    if (ver != 2 || rs < 150) return paramErr;
+    char leaf[256], path[1024] = "";
+    mac_name(r + 51, r[50] > 63 ? 63 : r[50], leaf, sizeof leaf);
+    for (uint32_t o = 150; o + 4 <= rs;) {
+        int16_t tag = (int16_t)(r[o] << 8 | r[o + 1]);
+        uint16_t len = (uint16_t)(r[o + 2] << 8 | r[o + 3]);
+        if (tag == -1) break;
+        if (tag == 2) mac_name(r + o + 4, len, path, sizeof path);
+        o += 4 + ((len + 1) & ~1u);
+    }
+    struct stat st;
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", from_dir ? from_dir : "/");
+    for (;;) {
+        snprintf(out, size, "%s/%s", dir, leaf);
+        qd_fold_case(out);
+        if (!stat(out, &st)) return noErr;
+        /* "Vol:a:b:file" -> try "b/file", "a/b/file" below dir */
+        for (char *c = strchr(path, ':'); c; c = strchr(c + 1, ':')) {
+            snprintf(out, size, "%s/%s", dir, c + 1);
+            for (char *k = out + strlen(dir) + 1; *k; k++) if (*k == ':') *k = '/';
+            qd_fold_case(out);
+            if (!stat(out, &st)) return noErr;
+        }
+        char *sl = strrchr(dir, '/');
+        if (!sl || sl == dir) break;
+        *sl = 0;
+    }
+    return fnfErr;
+}
+/* ResolveAlias(const FSSpec *fromFile, AliasHandle, FSSpec *target, Boolean *wasChanged) */
+static void f_ResolveAlias(qd_t *q)
+{
+    char from[4096], *dir = NULL, path[4096];
+    if (A(0) && qd_fsspec_path(q, A(0), from, sizeof from)) {
+        char *sl = strrchr(from, '/');
+        if (sl && sl != from) *sl = 0;
+        dir = from;
+    }
+    int r = resolve_alias(q, dir, A(1), path, sizeof path);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: ResolveAlias -> %s\n", r ? "(not found)" : path);
+    if (!r) put_spec(q, A(2), path);
+    if (A(3)) *qd_ptr(q, A(3)) = 0;
+    RET(r);
+}
+/* FSResolveAlias(const FSRef *fromFile, AliasHandle, FSRef *target, Boolean *wasChanged) */
+static void f_FSResolveAlias(qd_t *q)
+{
+    char from[4096], *dir = NULL, path[4096];
+    const char *fp = A(0) ? ref_path(q, A(0)) : NULL;
+    if (fp) {
+        snprintf(from, sizeof from, "%s", fp);
+        struct stat st;
+        if (!stat(from, &st) && !S_ISDIR(st.st_mode)) { char *sl = strrchr(from, '/'); if (sl && sl != from) *sl = 0; }
+        dir = from;
+    }
+    int r = resolve_alias(q, dir, A(1), path, sizeof path);
+    if (!r) make_ref(q, A(2), path);
+    if (A(3)) *qd_ptr(q, A(3)) = 0;
+    RET(r);
+}
 
 /* ======== Resource Manager ======== */
 /* the resource fork of a host file: name:rsrc (as 7-Zip extracts it), AppleDouble ._name, or
