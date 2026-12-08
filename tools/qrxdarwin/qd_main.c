@@ -14,6 +14,10 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <ucontext.h>
+#include <dirent.h>
+#include <strings.h>
 #include <unistd.h>
 
 /* ---- Mach-O ---- */
@@ -557,6 +561,8 @@ static void segv(int sig, siginfo_t *si, void *uc)
     _exit(139);
 }
 
+void qd_preempt(qd_t *q);
+
 /* run until the return magic is reached at depth d, or the program exits */
 static void run(qd_t *q, int until_depth)
 {
@@ -565,8 +571,10 @@ static void run(qd_t *q, int until_depth)
             return;
         qrx_ppc_status_t st = qrx_ppc_run_a64(&q->p, q->jit, 1u << 24);
         q->runs++;
-        if (st == QRX_PPC_OK)
+        if (st == QRX_PPC_OK) {
+            qd_preempt(q);          /* time slice used up: let the other threads run */
             continue;
+        }
         if (st == QRX_PPC_TRAP && qd_r32(q, q->p.cpu.srr0) == 0x44000002u) {
             uint32_t n = q->p.cpu.gpr[0];
             if (n == 0x7FFF && q->p.cpu.srr0 == QD_RETURN_MAGIC + 4) {
@@ -629,6 +637,166 @@ uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args)
     return r;
 }
 
+/* ---- threads: cooperative, one PowerPC state each, switched at time slices and blocking calls.
+ * Each thread runs the PowerPC code on its own host stack (ucontext), so native code that calls
+ * back into PowerPC can be suspended too. ---- */
+#define MAX_THREADS 32
+typedef struct {
+    int used, done;
+    ucontext_t ctx;
+    void *host_stack;
+    qrx_ppc_state_t cpu;
+    int depth;
+    uint32_t fn, arg, result, id;
+    double wake;
+} thread_t;
+static thread_t threads[MAX_THREADS] = { [0] = { .used = 1, .id = 0x8F3FF000u } };
+static int cur_thread, nthreads_live = 1;
+
+static double mono(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void switch_to(qd_t *q, int n)
+{
+    int c = cur_thread;
+    if (n == c)
+        return;
+    threads[c].cpu = q->p.cpu;
+    threads[c].depth = q->depth;
+    cur_thread = n;
+    q->p.cpu = threads[n].cpu;
+    q->depth = threads[n].depth;
+    swapcontext(&threads[c].ctx, &threads[n].ctx);
+}
+
+/* the next runnable thread after the current one (the current one if none) */
+static int pick(int allow_self)
+{
+    double t = 0;
+    for (int k = 1; k <= MAX_THREADS; k++) {
+        int n = (cur_thread + k) % MAX_THREADS;
+        thread_t *th = &threads[n];
+        if (!th->used || th->done || (n == cur_thread && !allow_self))
+            continue;
+        if (th->wake) {
+            if (!t) t = mono();
+            if (th->wake > t) continue;
+            th->wake = 0;
+        }
+        return n;
+    }
+    return -1;
+}
+
+/* let the other threads run once; sleep_s > 0: this thread waits that long */
+void qd_yield(qd_t *q, double sleep_s)
+{
+    if (nthreads_live <= 1) {
+        if (sleep_s > 0) usleep((useconds_t)(sleep_s * 1e6));
+        return;
+    }
+    if (sleep_s > 0)
+        threads[cur_thread].wake = mono() + sleep_s;
+    for (;;) {
+        int n = pick(1);
+        if (n >= 0) {
+            switch_to(q, n);
+            return;
+        }
+        usleep(500);                    /* everybody sleeps */
+    }
+}
+
+void qd_preempt(qd_t *q)
+{
+    if (nthreads_live > 1)
+        qd_yield(q, 0);
+}
+
+static void thread_main(void)
+{
+    qd_t *q = &Q;
+    thread_t *th = &threads[cur_thread];
+    q->depth = 1;
+    run(q, 1);
+    th->result = q->p.cpu.gpr[3];
+    th->done = 1;
+    nthreads_live--;
+    for (;;)
+        qd_yield(q, 0);                 /* never comes back here */
+}
+
+uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
+{
+    int n;
+    for (n = 1; n < MAX_THREADS; n++)
+        if (!threads[n].used || threads[n].done)
+            break;
+    if (n >= MAX_THREADS)
+        return 0;
+    thread_t *th = &threads[n];
+    free(th->host_stack);
+    memset(th, 0, sizeof *th);
+    th->used = 1;
+    th->fn = fn;
+    th->arg = arg;
+    th->id = 0x8F3FF000u + 0x10 * (uint32_t)n;
+    size_t hs = 1u << 20;
+    th->host_stack = malloc(hs);
+    getcontext(&th->ctx);
+    th->ctx.uc_stack.ss_sp = th->host_stack;
+    th->ctx.uc_stack.ss_size = hs;
+    th->ctx.uc_link = NULL;
+    makecontext(&th->ctx, thread_main, 0);
+    /* the PowerPC side: own stack, r3 = argument, returning to the magic */
+    uint32_t stack = qd_vm_alloc(q, 1u << 20);
+    memset(&th->cpu, 0, sizeof th->cpu);
+    th->cpu = q->p.cpu;                  /* FPSCR, MSR etc. as in the creator */
+    memset(th->cpu.gpr, 0, sizeof th->cpu.gpr);
+    th->cpu.gpr[1] = stack + (1u << 20) - 64;
+    qd_w32(q, th->cpu.gpr[1], 0);
+    th->cpu.gpr[3] = arg;
+    th->cpu.gpr[12] = fn;
+    th->cpu.ctr = fn;
+    th->cpu.lr = QD_RETURN_MAGIC;
+    th->cpu.pc = fn;
+    th->depth = 1;
+    nthreads_live++;
+    return th->id;
+}
+
+uint32_t qd_thread_self(qd_t *q) { (void)q; return threads[cur_thread].id; }
+
+/* wait for a thread; returns its result */
+int qd_thread_join(qd_t *q, uint32_t id, uint32_t *result)
+{
+    for (int n = 1; n < MAX_THREADS; n++)
+        if (threads[n].used && threads[n].id == id) {
+            while (!threads[n].done && !q->exited)
+                qd_yield(q, 0.001);
+            if (result) *result = threads[n].result;
+            return 0;
+        }
+    return 3;   /* ESRCH */
+}
+
+void qd_thread_exit(qd_t *q, uint32_t value)
+{
+    if (cur_thread == 0) {
+        qd_exit(q, 0);
+        return;
+    }
+    threads[cur_thread].result = value;
+    threads[cur_thread].done = 1;
+    nthreads_live--;
+    for (;;)
+        qd_yield(q, 0);
+}
+
 /* dyld's lookup interface (crt1 asks for __dyld_make_delayed_module_initializer_calls etc.) */
 static void dyld_noop(qd_t *q) { qd_ret(q, 0); }
 static void dyld_func_lookup(qd_t *q)
@@ -684,10 +852,45 @@ static void run_initialisers(qd_t *q, int idx)
     }
 }
 
+/* HFS+ is case-insensitive: a component that does not exist is looked up ignoring case */
+void qd_fold_case(char *path)
+{
+    struct stat st;
+    if (!path[0] || !stat(path, &st))
+        return;
+    char *p = path + 1;
+    for (;;) {
+        char *sl = strchr(p, '/');
+        if (sl) *sl = 0;
+        if (stat(path, &st)) {
+            char *last = strrchr(path, '/');
+            const char *dir = last == path ? "/" : path;
+            if (last) {
+                *last = 0;
+                DIR *d = opendir(last == path ? "/" : dir);
+                *last = '/';
+                if (d) {
+                    struct dirent *e;
+                    while ((e = readdir(d)))
+                        if (!strcasecmp(e->d_name, last + 1) && strlen(e->d_name) == strlen(last + 1)) {
+                            memcpy(last + 1, e->d_name, strlen(e->d_name));
+                            break;
+                        }
+                    closedir(d);
+                }
+            }
+        }
+        if (!sl) break;
+        *sl = '/';
+        p = sl + 1;
+    }
+}
+
 const char *qd_host_path(qd_t *q, const char *mac_path, char *buf, size_t size)
 {
     (void)q;
     snprintf(buf, size, "%s", mac_path);
+    qd_fold_case(buf);
     return buf;
 }
 
