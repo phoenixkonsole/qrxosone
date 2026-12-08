@@ -2397,6 +2397,29 @@ static uint32_t g_text(qrx_mos_t *m)
     return 0;
 }
 
+/* intuition PrintIText(rp A0, itext A1, left D0, top D1): struct IntuiText FrontPen 0, BackPen 1,
+ * DrawMode 2, LeftEdge 4, TopEdge 6, ITextFont 8, IText 12, NextText 16; in the RastPort's font */
+static uint32_t i_printitext(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(0));
+    uint32_t it = QRX_A(1), n = 0;
+    int32_t left = (int16_t)QRX_D(0), top = (int16_t)QRX_D(1);
+    if (!rp)
+        return 0;
+    while (it && qrx_mos_valid(m, it, 20) && n++ < 64) {
+        uint32_t str = RD32(it + 12);
+        char buf[256];
+        qrx_mos_str(m, str, buf, sizeof(buf));
+        SetAPen(rp, qrx_mos_rd8(m, it));
+        SetBPen(rp, qrx_mos_rd8(m, it + 1));
+        SetDrMd(rp, qrx_mos_rd8(m, it + 2));
+        Move(rp, left + (int16_t)RD16(it + 4), top + (int16_t)RD16(it + 6) + rp->TxBaseline);
+        Text(rp, (CONST_STRPTR)buf, strlen(buf));
+        it = RD32(it + 16);
+    }
+    return 0;
+}
+
 static uint32_t g_textlength(qrx_mos_t *m)
 {
     RP_TEXT_OR_RET(rp);
@@ -4479,6 +4502,8 @@ static void con_putc(void *ctx, char c)
     fputc(c, ((struct con_out *)ctx)->fp);
 }
 
+static uint32_t i_printitext(qrx_mos_t *m) { (void)m; return 0; }
+
 static uint32_t i_easyrequestargs(qrx_mos_t *m)
 {
     uint32_t es = QRX_A(1), args = QRX_A(3);
@@ -4946,6 +4971,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -510, "LockPubScreen", i_lockpubscreen, 0 },
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
+    { -216, "PrintIText", i_printitext, 0 },
     { -348, "AutoRequest", i_autorequest, 0 },
     { -606, "OpenWindowTagList", i_openwindowtaglist, 0 },
     { -612, "OpenScreenTagList", i_openscreentaglist, 0 },
