@@ -2380,6 +2380,10 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
         if (w->verbose) qw_log(w, "CoCreateInstance(CLSID_DirectMusic): a stand-in");
         return DD_OK;
     }
+    if (guid_is(w, a[0], 0x00021401u)) {                       /* CLSID_ShellLink */
+        extern uint32_t qw_shelllink_new(qwin *w, uint32_t iid, uint32_t ppv);
+        return qw_shelllink_new(w, a[3], a[4]);
+    }
     if (!dd && !ds) {
         if (w->verbose && a[0]) qw_log(w, "CoCreateInstance: class %08x-%04x-%04x not registered", RD32(a[0]), x86_rd16(C, a[0] + 4), x86_rd16(C, a[0] + 6));
         return 0x80040154u;
