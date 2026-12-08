@@ -51,6 +51,55 @@ static const struct EmulLibEntry s_gate = { TRAP_LIB, 0, (void (*)(void))s_dispa
 
 static ULONG ua, ub, uc;
 
+/* as RapaGUI does: Insert passes a struct on the stack, the construct hook makes the node's own
+ * data from it (an ID); the node's tn_User has to be what the hook returned */
+#define MUIA_Listtree_ConstructHook 0x80020016UL
+#define MUIA_Listtree_DestructHook 0x80020017UL
+struct item { ULONG magic; char id[16]; };
+static ULONG constructs, destructs;
+static ULONG c_func(void)
+{
+    APTR pool = (APTR)REG_A2;
+    const struct item *src = (const struct item *)REG_A1;
+    struct item *e = AllocPooled(pool, sizeof(*e));
+    constructs++;
+    if (e && src)
+        memcpy(e, src, sizeof(*e));
+    return (ULONG)e;
+}
+static ULONG d_func(void)
+{
+    destructs++;
+    return 0;
+}
+static const struct EmulLibEntry c_gate = { TRAP_LIB, 0, (void (*)(void))c_func };
+static const struct EmulLibEntry d_gate = { TRAP_LIB, 0, (void (*)(void))d_func };
+static struct Hook c_hook = { { 0, 0 }, (APTR)&c_gate, 0, 0 };
+static struct Hook d_hook = { { 0, 0 }, (APTR)&d_gate, 0, 0 };
+
+static void run_constructed(APTR lt, const char *how)
+{
+    APTR n[2];
+    int i, ok = 1;
+    ULONG before = constructs;
+    Printf("-- %s\n", (ULONG)how);
+    for (i = 0; i < 2; i++) {
+        struct item it;                        /* the same stack slot both times */
+        it.magic = 0x4D4F4149;
+        memcpy(it.id, i ? "categoriesNode" : "firstNode\0\0\0\0\0", 15);
+        n[i] = (APTR)DoMethod(lt, MUIM_Listtree_Insert, (ULONG)"x", (ULONG)&it, 0, PREV_TAIL, 0);
+    }
+    for (i = 0; i < 2; i++) {
+        struct item *u = n[i] ? (struct item *)tn_user(n[i]) : 0;
+        if (!u || u->magic != 0x4D4F4149 || !same(u->id, i ? "categoriesNode" : "firstNode"))
+            ok = 0;
+    }
+    check("construct hook: tn_User is the hook's data", ok && constructs == before + 2);
+    ok = (APTR)DoMethod(lt, MUIM_Listtree_GetEntry, (ULONG)n[0], POS_NEXT, 0) == n[1] &&
+         same(((struct item *)tn_user(n[1]))->id, "categoriesNode");
+    check("construct hook: found again with GetEntry", ok);
+}
+
 static void run(APTR lt, const char *how)
 {
     APTR a, b, c, n;
@@ -100,6 +149,16 @@ int main(char *args, ULONG len)
         return 10;
     run(lt, "Listtree.mcc");
     MUI_DisposeObject(lt);
+    {
+        struct TagItem t[] = { { MUIA_Listtree_ConstructHook, (ULONG)&c_hook },
+                               { MUIA_Listtree_DestructHook, (ULONG)&d_hook }, { TAG_DONE, 0 } };
+        lt = MUI_NewObjectA("Listtree.mcc", t);
+        if (lt) {
+            run_constructed(lt, "Listtree.mcc with a construct hook");
+            MUI_DisposeObject(lt);
+            check("destruct hook on DisposeObject", destructs >= 2);
+        }
+    }
 
     mcc = MUI_CreateCustomClass(0, "Listtree.mcc", 0, 4, (APTR)&s_gate);
     sub = mcc ? NewObjectA(MCC_CLASS(mcc), 0, 0) : 0;
@@ -108,6 +167,14 @@ int main(char *args, ULONG len)
         run(sub, "the sub class (DoSuperMethod)");
         check("... the methods went through its dispatcher", supers >= 10);
         DisposeObject(sub);
+    }
+    {
+        struct TagItem t[] = { { MUIA_Listtree_ConstructHook, (ULONG)&c_hook }, { TAG_DONE, 0 } };
+        sub = mcc ? NewObjectA(MCC_CLASS(mcc), 0, t) : 0;
+        if (sub) {
+            run_constructed(sub, "the sub class with a construct hook");
+            DisposeObject(sub);
+        }
     }
     if (mcc)
         MUI_DeleteCustomClass(mcc);

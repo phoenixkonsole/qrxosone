@@ -556,6 +556,10 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         if (!gh->pool)
             gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
         r = qrx_mos_call_hook(m, gh->guest, gh->pool, hook_arg(m, a1));
+        if (qrx_mos_env_on("QRX_MOS_LTDEBUG"))
+            qrx_mos_log(m, "Listtree %s hook %08x(pool %08x, %08x) -> %08x",
+                        gh->attr == LT_A_ConstructHook ? "construct" : "destruct", gh->guest, gh->pool,
+                        hook_arg(m, a1), r);
         return gh->attr == LT_A_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
     }
     case QRX_MUIA_List_CompareHook:
@@ -1008,11 +1012,13 @@ static int lt_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super
     hr = send(o, super, (Msg)a);
     *r = lt_returns_node(id) ? lt_to_guest(m, hr) : (uint32_t)hr;
     if (qrx_mos_env_on("QRX_MOS_LTDEBUG"))
-        qrx_mos_log(m, "Listtree %08x(%08x %08x %08x %08x %08x)%s -> %08x%s%s", id, RD32(msg + 4), RD32(msg + 8),
-                    RD32(msg + 12), RD32(msg + 16), RD32(msg + 20), super ? " (super)" : "", *r,
-                    lt_returns_node(id) && *r && *r < 0xFFFFF000u ? " name " : "",
-                    lt_returns_node(id) && *r && *r < 0xFFFFF000u && RD32(*r + 8) ?
-                        (const char *)m->mem + RD32(*r + 8) : "");
+    {
+        int node = lt_returns_node(id) && *r && *r < 0xFFFFF000u;
+        qrx_mos_log(m, "Listtree %08x(%08x %08x %08x %08x %08x)%s -> %08x%s%s (tn_User %08x)", id, RD32(msg + 4),
+                    RD32(msg + 8), RD32(msg + 12), RD32(msg + 16), RD32(msg + 20), super ? " (super)" : "", *r,
+                    node ? " name " : "", node && RD32(*r + 8) ? (const char *)m->mem + RD32(*r + 8) : "",
+                    node ? RD32(*r + 14) : 0u);
+    }
     return 1;
 }
 
