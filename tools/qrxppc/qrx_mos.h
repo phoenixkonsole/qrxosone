@@ -450,6 +450,7 @@ extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
 extern const qrx_mos_libdef_t qrx_mos_diskfont_lib;
 /* not implemented yet: they open and report each call (qrx_mos_stubs.c) */
 extern const qrx_mos_libdef_t qrx_mos_icon_lib;
+extern const qrx_mos_libdef_t qrx_mos_iffparse_lib;
 extern const qrx_mos_libdef_t qrx_mos_workbench_lib;
 extern const qrx_mos_libdef_t qrx_mos_asl_lib;
 extern const qrx_mos_libdef_t qrx_mos_keymap_lib;
