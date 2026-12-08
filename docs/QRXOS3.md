@@ -303,6 +303,143 @@ all the RAM.
   before loading the program, so that several runs start in a fixed order; with `--seconds s`,
   `--hold` lets a program that ends earlier still take the s seconds.
 
+## The Amiga's own display: copper, bitplanes, sprites, blitter (2026-12-08)
+
+Programs that take the machine over (games and demos that write their own copper list to COP1LC,
+start blits themselves and put their own interrupt handler into the vector table) are shown as the
+chips would show them:
+
+- **Copper and bitplanes** (`tools/qrxppc/qrx_os3_ocs.c`): when COP1LC ($DFF080) holds a list and
+  DMACON has DMAEN, BPLEN and COPEN, a frame is built from the list 50 times a second (at most as
+  often as leaves the program two thirds of the time): the copper runs line by line (MOVE, WAIT,
+  SKIP, COPJMP1/2; a change after the start of the display takes effect on the next line), and every
+  line of the display window is fetched from 1-8 planes: lores, hires and superhires, BPLCON1's
+  scroll delays, modulos, DDFSTRT/DDFSTOP (FMODE's wider fetches), dual playfield, EHB, HAM6 and
+  HAM8, AGA's colour banks (BPLCON3) and BPLCON4's XOR, ECS' DIWHIGH. The registers keep what the
+  copper wrote in the last frame unless the program wrote them since; DMACON writes in the list
+  switch the bitplanes on and off line by line. The picture is cropped to the display window,
+  lines doubled (not with interlace) and scaled to the program's screen like SAGA's.
+- **Sprites**: the eight sprites' DMA (position and control words, data, the next pair), attached
+  pairs, the playfield priorities of BPLCON2.
+- **Blitter and palette in the CPU** (`upstream/.../full68k/qrx_amiga_chips.h`, `qec64_cpu.amiga_chips`,
+  also through the 68k door): a write of BLTSIZE ($DFF058) or BLTSIZH ($DFF05E) runs the blit at
+  once (copy mode with the four channels, masks, shifts, descending mode, inclusive and exclusive
+  fill; line mode with its octants, texture and one dot per line), the pointers left as the chip
+  leaves them, BZERO and BLIT set; writes of COLOR00-31 go with BPLCON3's bank and LOCT into a
+  256-entry palette at $DFD000; DMACON's set/clear writes are kept at $DFD400. `QRX_OS3_NOBLITTER=1`
+  turns this off.
+- **The beam**: VPOSR and VHPOSR ($DFF004) read the position at the moment of the read (the core's
+  `amiga_clock`; through the door from the guest's time at the call and the host's clock), so a
+  loop that waits for a line sees it come (before they changed only between slices, and a wait for
+  the lines after 255 could miss them for ever).
+- **A program's own level 3 interrupt**: a handler written to VBR+$6C with VERTB and INTEN set in
+  INTENA runs once a frame as the interrupt: an RTE frame on the stack, VERTB in INTREQR until the
+  handler clears it in INTREQ. INTREQ's other bits are kept as written (`qrx_os3_intreq`).
+- graphics `LoadView` does nothing (the program's own copper list is shown).
+
+`QRX_OCSDEBUG=1` logs the registers of a frame and every change of the display window, DDF and
+BPLCONx down the frame (and the number of blits); with `QRX_OCSLIST=1` also the copper list.
+
+| Program | |
+| --- | --- |
+| Dangerous Dave 1.1 (game/jump) | loads, title screen, attract mode with its blitter objects ([screenshot](screenshots/qrxos3-ocs-dangerousdave.png)) |
+| Greetings from Remanence (demo/ecs) | the lab picture, snow as sprites ([screenshot](screenshots/qrxos3-ocs-greetings.png)) |
+| REDPILL Game Creator (RedPillEditor) | title and editor panel in two copper splits, lores over hires ([screenshot](screenshots/qrxos3-ocs-redpill.png)) |
+
+Not there: copper interrupts (COPER), the blitter's own interrupt handler, the level 2 (CIA, keyboard)
+and level 6 vectors of a program's own table, collisions, AGA's 32/64-pixel sprites.
+
+## minigl.library on the GL door (2026-12-08)
+
+RadeonGL's minigl.library 29.1 (the shared MiniGL of GLQuake RadeonGL edition, Quake 2, Heretic II,
+ioq3) drives an ATI Radeon R200. QRXOS3 has its own `minigl.library` instead
+(`tools/qrxppc/qrx_os3_minigl.c`, AROS build only):
+
+- LVO -30 (GetDispatch) returns a `struct MGLDispatchTable` of dispatch ABI 5: abiVersion 5,
+  structSize, flags, then `currentContext` and 205 function pointers. Each pointer is one of the
+  library's own vectors (-36 - 6 * slot), so a client's `MiniGLDispatch->GLBegin(ctx, mode)` lands in
+  the HLE with gcc's 68k stack arguments (QRXOS3 has popped the return address: they start at A7).
+- `gen_os3_minigl.py` makes `qrx_os3_minigl_gen.h` from the SDK's `libraries/minigl_dispatch.h`:
+  the slot list, the argument offsets, and a forward to the GL door (`tools/qrxgl68k`, host Mesa)
+  for each gl* slot that the door has. The rest is by hand.
+- mglCreateContext opens a window of the asked size on the Workbench screen; mglSwitchDisplay reads
+  the frame back (`qgl_read_frame`) and writes it into the window with WritePixelArray.
+- MiniGL's own tokens: `MGL_UBYTE_ARGB`/`BGRA` colour arrays are reordered at each draw,
+  `MGL_UNSIGNED_SHORT_4_4_4_4`/`5_6_5` become GL's packed formats, `MGL_Z_OFFSET` a polygon offset;
+  its hints and capabilities are kept as state. GL_EXTENSIONS leaves out `GL_MGL_ARB_multitexture`
+  and the `GL_RGL_*` ones, so GLQuake takes its plain-GL paths.
+- `QRX_OS3_MINIGLDEBUG=1` logs the context and every 100th frame; `QRX_OS3_NOMINIGL=1` leaves
+  minigl.library to the disk (a 68k one, e.g. with Wazp3D).
+
+GLQuake040 (`-windowmode -width 640 -height 480`, shareware id1) plays its demo at about 12 frames
+per second in the guest: `docs/aminet/glquaker200-minigl-qrxos3-qrxdesktop.png`.
+
+## The program's own BOOPSI classes in ReAction layouts (2026-12-08)
+
+ReAction for 68k programs is QRXOS4's (`qrx_os4_reaction.c`): it lays its own classes out and
+draws them into one ARGB picture of the window. AmiMatters puts objects of classes it made itself
+(MakeClass on gadgetclass and imageclass: its message pane, the compose box, glyph buttons, a
+team chooser) into its layouts. Such a child is now an `R_FOREIGN` object:
+
+- size: GM_DOMAIN (GDOMAIN_MINIMUM) with a GadgetInfo of the public screen before the window
+  is open; an image gives the Width/Height of its struct Image
+- the box goes into the struct Gadget (absolute, the GFLG_REL* flags cleared), GM_LAYOUT when it
+  changes, then GM_RENDER (GREDRAW_REDRAW) into the window's RastPort after the picture of the
+  other gadgets; images get IM_DRAW, also as GA_Image of a button (in its middle)
+- input: a click is GM_HITTEST and GM_GOACTIVE; while the gadget is active the window's mouse,
+  tick and key messages go to it as GM_HANDLEINPUT (the window takes RAWKEY instead of
+  VANILLAKEY meanwhile); GMR_VERIFY is a WMHI_GADGETUP with its GadgetID and the termination code
+- SetGadgetAttrsA and DoGadgetMethodA put the window's GadgetInfo into the message, and
+  intuition's ObtainGIRPort answers the GadgetInfo's RastPort, so a class can redraw at once
+- ReAction windows have WA_MinWidth/Height (the layout's minimum) and WA_MaxWidth/Height 0xFFFF
+  as defaults, so they can be sized; WA_Left/Top/Width/Height on an open window object move it
+
+Test: `QRXOS3 --wb AmiMatters` against a small mock Mattermost server (REST and the websocket's
+hello/authentication_challenge): Connect logs in, Town Square shows its posts, a typed message
+goes out as `POST /api/v4/posts` and appears in the transcript
+([picture](aminet/amimatters-mattermost-qrxos3-qrxdesktop.png)).
+
+Debugging aids that came with it: `QRX_OS3_BREAK=offset,...` (hex, from the program's first hunk)
+logs the registers whenever the program passes there, and goes on; `QRX_REACTION_LOG=3` traces
+the program's next 300 library calls after a gadget-up, the bridged BOOPSI ones with their tags.
+Note: `--tracelib` matches the full library name (`bsdsocket.library`, not `bsdsocket`).
+
+## File system handlers as AROS devices: `--mount` (2026-12-08)
+
+A 68k DOS handler (AmiNFSv3's `L:nfs-handler`, NFSv3 over TCP) runs as a real AROS device:
+
+    Run >NIL: QRXOS3 --mount NFS0: DEVS:DOSDrivers/NFS0
+    List NFS0:          ; or the volume, by its name: List Linux:
+    QRXOS3 NFSDismount NFS0:
+
+![AmiNFSv3: Info and List of NFS0: in the QRX Terminal of QRXDesktop](aminet/aminfsv3-nfs-qrxos3-qrxdesktop.png)
+
+- **Mount** (`qrx-os3.c`, `qrx_os3_handler.c`): QRXOS3 reads the DOSDriver (`Handler`, `Startup`, its
+  comments skipped), loads the handler like a program and starts it the way AmigaOS' Mount does:
+  the startup packet (`dp_Arg1` the device name, `dp_Arg2` dn_Startup, `dp_Arg3` the DeviceNode)
+  waits on its `pr_MsgPort`, and `dn_Startup` is the Startup string as a BSTR, quotes and all.
+  On the AROS side QRXOS3 adds a `DLT_DEVICE` whose `dol_Task` is a native port of its own.
+- **Packets**: AROS' DOS sends its 64-bit packets there. The idle loop (`os3_idle`) takes them and
+  hands them to the handler one at a time as a 32-bit StandardPacket in the guest memory; its
+  `ReplyPkt` to the bridge's guest port comes back to QRXOS3, which fills in the native packet and
+  replies it. Locks get a native FileLock (`fl_Key` the guest BPTR, `fl_Task` the device port,
+  `fl_Volume` the native volume); a native FileHandle's `fh_Arg1` is the guest FileHandle; the
+  FileInfoBlock (BSTR names, 64-bit sizes on AROS) and InfoData are copied field by field. On
+  m68k64 AROS has `AROS_FAST_BSTR`: the names in the packets are C strings, the guest gets BSTRs.
+  Actions the bridge does not carry (ExAll, notification, links) are answered
+  `ERROR_ACTION_NOT_KNOWN`; AROS then does ExAll with ExNext itself.
+- **Volume**: the handler's `MakeDosEntry`/`AddDosEntry` of its `DLT_VOLUME` adds a native volume of
+  the same name; `RemDosEntry` removes it. ACTION_DIE (NFSDismount, or CTRL-C to the QRXOS3
+  process) ends the handler, and the device goes with it.
+- **The other direction**: a 68k program's `FindDosEntry` finds AROS' devices and volumes, and
+  `DoPkt` to their `dol_Task` sends packets with number arguments (DIE, FLUSH, IS_FILESYSTEM,
+  INHIBIT, MORE_CACHE) to the native port. That is how `NFSDismount` reaches the handler.
+- **Test server**: `tools/qrxppc/os3-tests/nfs/nfsd.py` is a small NFSv3 server (portmap, mountd,
+  nfsd over TCP) that passes AmiNFSv3's own `nfswire.py selftest`. The guest reaches it as
+  `127.0.0.1:/export`.
+- `QRX_OS3_MOUNTLOG=1` logs every packet and name; `QRX_MOS_KPRINTF=1` shows the handler's
+  RawPutChar output.
+
 ## Build and run
 
 ```sh
@@ -365,3 +502,14 @@ Open:
   3.2 here to check them against. AmiMatters calls a library vector on a NULL base (`JSR -30(A6)`
   with A6 = 0, reported as EmulHandle service 0xfffe2).
 - No JIT for the 32-bit mode; the door interprets at host speed.
+
+## iffparse.library (2026-12-08)
+
+The IFF parser runs on the host (tools/qrxppc/qrx_mos_iffparse.c). The guest IFFHandle is 16 bytes
+(iff_Stream, iff_Flags, iff_Depth). Streams: InitIFFasDOS (dos Read/Write on the file handle),
+InitIFFasClip (the clip of a unit is the file CLIPS:<unit>, else RAM:Clipboards/<unit>) and InitIFF
+with a stream hook. Reading fetches only the bytes the parse needs; writing collects the outermost
+chunk and hands it to the stream when it is popped, with all sizes filled in. StopChunk(s),
+PropChunk(s)/FindProp, CollectionChunk(s)/FindCollection, StopOnExit, CurrentChunk/ParentChunk,
+the local context items and GoodID/GoodType/IDtoStr work; entry and exit handlers are accepted and
+not called. FindPlus (Aminet util/dir) runs with it: docs/screenshots/qrxos3-findplus.png.

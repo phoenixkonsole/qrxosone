@@ -213,7 +213,7 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
 | MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
 | Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
-| Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | Hauptfenster mit Menü, wartet auf Rennstart |
+| Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
 | Rogue Squadron | Direct3D 6 | schwarz | schwarz: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
@@ -256,8 +256,8 @@ Render-Oberfläche zum `Clear` auf der Host-GPU (Shadows löscht so).
 | Diagnose | `QRX_WAIT_LOG` (Waits mit Handle/Typ), `QRX_EIP_SAMPLE` (EIP je Zeitscheibe), `QRX_THREAD_SLICE_MS`, Namen nicht umgesetzter DirectX-Methoden, Ausnahmen mit `esp`/`[esp]` |
 
 Descent 3 ohne Launcher: in `QRXREG.TXT` `DetailLevelConfigured` = 1 und `PreferredRenderer` = 2
-(OpenGL) als DWORD eintragen und `main.exe -launched` starten. Mit Glide (4) fehlt die Glide-2.43-
-Funktion `ConvertAndDownloadRle`.
+(OpenGL) als DWORD eintragen und `main.exe -launched` starten. Glide (4) geht inzwischen auch
+(siehe „Descent 3 über Glide“).
 
 ### DISPDIB.DLL und VGA Mode X (Monster Truck Madness, Hellbender)
 
@@ -320,6 +320,61 @@ Rogue Squadron, Stand: Der Spiel-Thread rechnet (RLE-Entpacker, 2D-Blitter), die
 leer, das Frontend ruft keine einzige Zeichenfunktion auf (nur Clear/Present und den Mauszeiger per
 Lock). Es wartet offenbar auf Daten, die nie fertig werden; die Ursache ist noch offen. Ein langsamerer
 virtueller Takt (`QRX_HL_IPMS=200000`) ändert nichts.
+
+Nachtrag 2026-12-08: Das Intro läuft (rund 400 Bilder über `Flip`), danach präsentiert das Menü
+kein Bild mehr, auch nicht nach 20 Minuten. Das Menü ist ein Skript in einem eingebauten
+Interpreter: Der Spiel-Thread sucht in jedem Durchlauf Skriptvariablen per Name in verketteten
+Listen (`cur_time`, `newCurrent`, `joyStat`, `key`, `importantController`, gesehen mit
+`QRX_BRK=0x512289` und `QRX_BRK_PEEK=0,0` im Debug-Build `-DQRX86_DEBUG_BRK`). Es wartet also
+offenbar auf eine Zeit- oder Eingabebedingung. `IDirectInputDevice::GetDeviceInfo` fehlte und ist
+jetzt da, war aber nicht die Ursache. Ältere Builds verhalten sich gleich; es ist kein Rückschritt.
+
+Der Starter `ROGUE_DEMO.EXE` stürzte bisher bei 0x402997 ab: Er hängt an die Treiberbeschreibung aus
+`DirectDrawEnumerate` den Text „ (D3D)“ an und überschrieb damit die Vtable des
+DirectDraw-Objekts, das direkt hinter der zu kurzen Zeichenkette lag. Beschreibung und Name stehen
+jetzt in eigenen 260-Byte-Puffern (`dd_enum_strs` in `win32/dx.c`). Der Starter läuft nun durch,
+schreibt `VDEVICE`, `Driver=D3D`, Joystick und Soundkarte in die Registry und startet das Spiel.
+Das Menü bleibt trotzdem schwarz, auch ohne Sound (`SoundCard=FALSE`). Nur `Source Dir` fragt das
+Spiel noch ab und findet es nicht.
+
+Shadows of the Empire, Stand 2026-12-08: Das Level „Battle of Hoth“ läuft mit dem aktuellen Build
+vollständig auf der Host-GPU (Direct3D v1, Execute Buffers): Snowspeeder, AT-ATs, Himmel und
+Schneegelände, im Interpreter auf dem Linux-Host etwa 5 bis 10 Bilder pro Sekunde. Zwei Punkte:
+
+- Das Spiel löscht seinen Z-Puffer mit `Blt` und `DDBLT_DEPTHFILL` (0x02000000). Das wurde bisher
+  ignoriert (`without source: ignored`, rund 1800 Mal pro Minute). Jetzt wird es auf der Host-GPU
+  zu einem `D3DL_Clear` für den Z-Puffer und füllt auch den Gastspeicher der Z-Oberfläche.
+- Das Spiel liest die Tastatur aus dem DirectInput-Puffer und wertet nur aus, was beim nächsten
+  Bild noch gedrückt ist. Ein Skript-`key` drückt und lässt sofort los, damit startet das Level
+  nicht. Mit `keydown 0x0D`, `wait 600`, `keyup 0x0D` startet es.
+
+![Shadows of the Empire, Battle of Hoth](screenshots/shadows-hoth-qrxwin32.png)
+
+Monster Truck Madness 1 und 2, Stand 2026-12-08: Die Menübilder hatten falsche Farben.
+Die Spiele bauen ihre Identitätspalette aus `GetDIBColorTable` der eigenen 8-Bit-DIB-Section,
+und das war ein Stub mit 0 Einträgen. Jetzt liefert es die Farbtabelle der DIB-Section, die im DC
+ausgewählt ist (`qw_dib_getcolortable` in `win32/gdi.c`). Der Absturz von MTM2 bei `005d6dc1` tritt
+nicht mehr auf: Die Trial lädt die Strecke und zeigt den Demo-Modus mit Rennen. Hellbender fliegt
+ebenfalls ohne Absturz.
+
+![Monster Truck Madness 2, Menü](screenshots/mtm2-menu-qrxwin32.png)
+
+Descent 3 Demo 2, Stand 2026-12-08: Der Launcher läuft. Seine „Meldung“ ist die Frage nach
+Updates und danach „unable to contact the server“, ohne Netz also richtig. „Play“ startet
+`main.exe -launched` über Glide (für das Kind ein eigenes Skript mit `QRX_CHILD_SCRIPT`). Über
+Hauptmenü, „New Game“ und TelCom-Briefing geht es ins erste Level. Dort waren die Wände zuerst
+verrauscht und danach glatt, ohne Textur. Zwei Fehler in `full68k/qrx_hostapi_glide.c`:
+
+- Gemeldet wurden zwei TMUs. Descent 3 legte dann Wandtextur und Lightmap in einen Durchgang, aber
+  der Renderer bindet nur eine Textur je Dreieck (`grTexCombine` ist nicht umgesetzt). Jetzt wird
+  eine TMU gemeldet, und das Spiel zeichnet in zwei Durchgängen.
+- `grAlphaBlendFunction`: Die Werte 2 und 6 bedeuten als Quellfaktor `DST_COLOR` bzw.
+  `ONE_MINUS_DST_COLOR`, als Zielfaktor `SRC_COLOR`. Beide Seiten wurden als `SRC_COLOR`
+  gelesen, deshalb überschrieb der Lightmap-Durchgang (`DST_COLOR`, `ZERO`) die Textur.
+
+Turok 2 (Glide 3) spielt danach unverändert.
+
+![Descent 3 über Glide, erstes Level](screenshots/descent3-glide-level-qrxwin32.png)
 
 ## 3DMark99 MAX (Stand 2026-12-02)
 
@@ -631,17 +686,30 @@ ist dadurch auch viel schneller.
 
 ![3DMark2001-SE-Setup: fertig](screenshots/3dmark2001-qrxwin32-is6-complete.png)
 
+Die so installierte Fassung läuft den Standardlauf ohne Eingriff durch, ohne den Hinweis „Not run
+using default settings“: Die Texturen aus dem Setup werden angenommen. Echtzeit, gleicher Build
+(-O3, ohne PGO), gleicher Host:
+
+| Installation | 3DMarks | Car Chase Low | Car Chase High | Dragothic Low | Dragothic High | Lobby Low | Lobby High |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| eigenes Setup (IS6, COM zwischen Prozessen) | 420 | 5,3 | 0,2 | 10,3 | 5,7 | 7,8 | 3,4 |
+| Referenz (`unshield` + `texconv-3dmark2001.c`) | 434 | 6,0 | 0,2 | 10,7 | 5,6 | 7,9 | 3,5 |
+
+Der Unterschied liegt in der Streuung von Echtzeitläufen (einzelne Tests schwanken in beide
+Richtungen). Die 535 3DMarks weiter oben kamen mit PGO zustande.
+
+![3DMark2001 SE nach eigenem Setup](screenshots/3dmark2001-qrxwin32-is6-score.png)
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
    Bilder mit dem Software-Renderer vergleichen.
-2. 3DMark2001 SE: die mit dem eigenen Setup installierte Fassung einmal ganz durchlaufen lassen.
-7. Den x86-JIT auf einem echten Pi 4 messen (bisher nur unter qemu).
-3. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
+2. Für weitere Programme der Zeit (Quake II, Unreal, Expendable, Incoming, Forsaken,
    SiSoft Sandra 2001, Super PI) braucht diese Umgebung Zugang zu ihren Quellen, oder der Nutzer
    legt die Setups bereit.
-4. Den `yield_hook` auch in `run_loop_jit` aufrufen, wenn der 68k-JIT wieder eingeschaltet wird.
-5. Die Direct3D-Spiele der Mac-Sammlung (Turok, Tomb Raider II, MDK, Rogue Squadron, Descent 3,
+3. Den `yield_hook` auch in `run_loop_jit` aufrufen, wenn der 68k-JIT wieder eingeschaltet wird.
+4. Die Direct3D-Spiele der Mac-Sammlung (Turok, Tomb Raider II, MDK, Rogue Squadron, Descent 3,
    Shadows of the Empire, NFS II SE, Hellbender, Motocross Madness) mit denselben Werkzeugen prüfen,
    sobald der Ordner freigegeben ist.
-6. Quake II/III und GLQuake auf dem Pi 4 (V3D, JIT) messen.
+5. Quake II/III und GLQuake auf dem Pi 4 (V3D, JIT) messen.
+6. Den x86-JIT auf einem echten Pi 4 messen (bisher nur unter qemu).

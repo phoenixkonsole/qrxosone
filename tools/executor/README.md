@@ -44,6 +44,11 @@ What the patch changes, all under `__AROS__` or the cross-build switch:
 - **Timer**: the timer thread (as on Windows) instead of `SIGALRM`/`setitimer`.
 - **Temporary folder** `T:` (was `/tmp`, which AROS reads as a volume `tmp:` and asks for), `HOME` defaults
   to `SYS:Home`; Executor unpacks its own System file, Browser and fonts to `$HOME/.executor` at first start.
+- **PowerPC libraries** (`src-extra/`, also on Linux): QuickDraw 3D and RAVE (`qd3d/`, Quesa on the host;
+  see its README), a small QuickTimeLib (Gestalt `qtim` 3.0, PICT graphics importers, movies skipped),
+  DrawSprocket (a full-screen window) and InputSprocket (needs mapped to keys by their names).
+- **Toolbox fixes**: Gestalt can add selectors (`qrx_gestalt_set`), `GetPictInfo`, `GetKeys` polls events
+  first, `ResolveAlias` falls back to the alias file's folder; PowerCore gets `fres`, `frsqrte`, `fsel`, `fsqrt`.
 - **Not available**: the agent control socket (Boost.Asio's POSIX back end), MacTCP (no `ifaddrs`),
   `SetDateTime` (no `settimeofday`); serial ports use termios without break/flow control.
 
@@ -73,13 +78,27 @@ or as AppleDouble (`%NAME`); the scripts in `macapps/` make that layout on the L
   built since 2026-12-02 by `tools/armithlon/aros-qrx/build-linux.sh`).
 - Archives: `QRXUnSit ARCHIVE DEST MAC` (tools/armithlon/diskimage) writes the Basilisk layout Executor starts
   from; HFS images go to Executor through `MacVolumes`.
-- Next: QRXPPC (interpreter, later JIT) as Executor's PowerPC core instead of PowerCore; the interface is small
-  (registers, `memoryBases[4]`, `sc` callback, interrupts), QRXPPC needs a 4-region address map for it.
-  Agreed with the QRXMorphOS session (2026-12-02): the flat case stays the first, predicted branch of the
-  accessors (measure interpreter speed before/after); the JITs (`qrx_ppc_x64.h`, `qrx_ppc_a64.c`) and the
-  board door (service 18, one flat region, `QRX_PPCD_SIZE` 728) fall back to the interpreter while the map is
-  on, until they learn it; `p->access`/`access_floor` keep their meaning with the map off; run test_mos.sh,
-  test_os3.sh, test_chain.c (with and without `QRX_PPC_CHAIN=1`) and test_a64.c before pushing.
+- PowerPC on the host (`src-extra/qrx_ppcdoor.cpp`, 2026-12-08): on QRX OS One 64 Executor hands its
+  PowerPC code to board service 18 (the PPC door, `tools/qrxppc/qrx_ppc_door.h`): the engine runs it with
+  QRXPPC's JIT (interpreter as fallback) directly on the Mac memory (region 0, `ROMlib_offsets[0]`) instead
+  of PowerCore, interpreted inside the emulated 68k. PowerCore's registers stay the machine state; the door
+  comes back for `sc` (Executor's library stubs; `builtinlibs::handleSC` runs them in the guest), after
+  400000 instructions (Executor's timer interrupts are served between runs), and on faults (memory outside
+  region 0, unknown instructions), where one block runs on PowerCore. For this the library stubs
+  (`PPCCallback`s, which hold the `sc` code) moved from Executor's globals into the Mac system heap, and
+  `MakeDataExecutable` bumps a code generation that flushes the JIT. `EXECUTOR_NO_PPCDOOR=1` keeps
+  PowerCore, `EXECUTOR_PPCDOOR_STATS=1` prints counts at exit; the engine prints `[EC64-PPC]` at its end.
+  Note: `SetEnv` in the guest writes to `ENV:` = `SYS:T` on hostfs and persists between runs.
+  Measured with Nanosaur: see the checklist (docs/MACOS_APPS_CHECKLIST.md).
+
+## Sound
+
+Executor 2000 itself has no sound output on any host (only `SoundFake`, which paces the Sound Manager
+and drops the samples). `src-extra/qrx_sound.cpp` keeps that pacing and plays the mixed buffers (8-bit
+mono, 22255 Hz): through `ahi.device` on QRX OS One 64 (two linked `CMD_WRITE` requests from a writer
+thread; built when the SDK has `devices/ahi.h`) and into a WAV file named by `EXECUTOR_SOUND_WAV` on any
+host. With an output the Sound Manager mixes for real (`soundon`), so `SndPlayDoubleBuffer` streams play:
+Escape Velocity's sounds came out as 28 s of WAV with about 4 s of audio (Linux reference, 2026-12-08).
 
 ## Findings on the way
 

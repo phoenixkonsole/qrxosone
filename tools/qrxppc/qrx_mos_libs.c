@@ -641,6 +641,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_gadtools_lib,
     &qrx_mos_diskfont_lib,
     &qrx_mos_icon_lib,
+    &qrx_mos_iffparse_lib,
     &qrx_mos_workbench_lib,
     &qrx_mos_asl_lib,
     &qrx_mos_keymap_lib,

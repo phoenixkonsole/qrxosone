@@ -336,16 +336,27 @@ static uint32_t f_copymem(qrx_mos_t *m)
     return 0;
 }
 
-/* Pools: [0] magic [4] first block [8] flags [12] puddle size. */
+/* Pools: as exec's struct Pool they start with two empty MinLists (puddles, large blocks), which
+ * programs walk themselves (Tachyon looks for NT_MEMORY puddles); after them [24] magic, [28] first
+ * block, [32] flags, [36] puddle size. */
+#define POOL_M 24u
+#define POOL_FIRST 28u
+#define POOL_FLAGS 32u
+#define POOL_PUDDLE 36u
 /* a guest pool (CreatePool), also for the MUI bridge's hooks */
 uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle)
 {
-    uint32_t p = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+    uint32_t p = qrx_mos_alloc(m, 40, MEMF_CLEAR), l;
     if (!p)
         return 0;
-    WR32(p, POOL_MAGIC);
-    WR32(p + 8, flags);
-    WR32(p + 12, puddle);
+    for (l = p; l <= p + 12u; l += 12u) {       /* NewList: head -> tail, tail 0, tailpred -> head */
+        WR32(l, l + 4u);
+        WR32(l + 4u, 0);
+        WR32(l + 8u, l);
+    }
+    WR32(p + POOL_M, POOL_MAGIC);
+    WR32(p + POOL_FLAGS, flags);
+    WR32(p + POOL_PUDDLE, puddle);
     return p;
 }
 
@@ -361,41 +372,41 @@ static uint32_t f_createpool(qrx_mos_t *m)
 static uint32_t pool_alloc(qrx_mos_t *m, uint32_t pool, uint32_t size, uint32_t align)
 {
     uint32_t raw, b, head, pad = align > 16u ? align : 16u;
-    if (RD32(pool) != POOL_MAGIC) {
-        qrx_mos_log(m, "AllocPooled: 0x%08x is no pool (0x%08x)", pool, RD32(pool));
+    if (RD32(pool + POOL_M) != POOL_MAGIC) {
+        qrx_mos_log(m, "AllocPooled: 0x%08x is no pool (0x%08x)", pool, RD32(pool + POOL_M));
         return 0;
     }
     if (size > 0xF0000000u - pad)
         return 0;
-    raw = pad > 16u ? qrx_mos_alloc_aligned(m, size + pad, RD32(pool + 8), pad)
-                    : qrx_mos_alloc(m, size + pad, RD32(pool + 8));
+    raw = pad > 16u ? qrx_mos_alloc_aligned(m, size + pad, RD32(pool + POOL_FLAGS), pad)
+                    : qrx_mos_alloc(m, size + pad, RD32(pool + POOL_FLAGS));
     if (!raw) {
         qrx_mos_log(m, "AllocPooled(%u): out of guest memory", size);
         return 0;
     }
     b = raw + pad;
-    head = RD32(pool + 4);
+    head = RD32(pool + POOL_FIRST);
     WR32(b - 16, raw);
     WR32(b - 12, pool);
     WR32(b - 8, 0);
     WR32(b - 4, head);
     if (head)
         WR32(head - 8, b);
-    WR32(pool + 4, b);
+    WR32(pool + POOL_FIRST, b);
     return b;
 }
 
 static void pool_free(qrx_mos_t *m, uint32_t pool, uint32_t block)
 {
     uint32_t prev, next;
-    if (!block || block < 16u || RD32(pool) != POOL_MAGIC || RD32(block - 12) != pool)
+    if (!block || block < 16u || RD32(pool + POOL_M) != POOL_MAGIC || RD32(block - 12) != pool)
         return;
     prev = RD32(block - 8);
     next = RD32(block - 4);
     if (prev)
         WR32(prev - 4, next);
     else
-        WR32(pool + 4, next);
+        WR32(pool + POOL_FIRST, next);
     if (next)
         WR32(next - 8, prev);
     WR32(block - 12, 0);                        /* (a second FreePooled finds no pool) */
@@ -405,15 +416,15 @@ static void pool_free(qrx_mos_t *m, uint32_t pool, uint32_t block)
 static uint32_t f_deletepool(qrx_mos_t *m)
 {
     uint32_t pool = QRX_A(0), cur;
-    if (!pool || RD32(pool) != POOL_MAGIC)
+    if (!pool || RD32(pool + POOL_M) != POOL_MAGIC)
         return 0;
-    cur = RD32(pool + 4);
+    cur = RD32(pool + POOL_FIRST);
     while (cur) {
         uint32_t next = RD32(cur - 4);
         qrx_mos_dealloc(m, RD32(cur - 16));
         cur = next;
     }
-    WR32(pool, 0);
+    WR32(pool + POOL_M, 0);
     qrx_mos_dealloc(m, pool);
     return 0;
 }
@@ -662,6 +673,8 @@ static void put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg)
 
 static uint32_t f_putmsg(qrx_mos_t *m)
 {
+    if (m->hb_put && m->hb_put(m, QRX_A(0), QRX_A(1)))
+        return 0;
     /* a stand-in for a port of another QRXOS3/QRXMorphOS process: the bridge carries it */
     if (qrx_mos_dos_packet(m, QRX_A(0), QRX_A(1)))
         return 0;
@@ -908,6 +921,9 @@ static uint32_t f_obtainsemaphore(qrx_mos_t *m)
 {
     uint32_t s = QRX_A(0), owner = RD32(s + 40);
     if (qrx_mos_rd16(m, s + 14) && owner && owner != m->process) {
+        if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
+            qrx_mos_log(m, "ObtainSemaphore(0x%08x): nest %u, owner 0x%08x, this task 0x%08x", s,
+                        qrx_mos_rd16(m, s + 14), owner, m->process);
         if (qrx_mos_can_block(m)) {
             m->block = QRX_MOS_BLOCK_SEM;
             m->block_arg = s;

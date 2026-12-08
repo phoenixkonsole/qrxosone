@@ -36,6 +36,7 @@ typedef struct {
 
 static chan ch[16];
 static uint16_t dmacon = 0x0200, dmacon2;   /* DMAEN is on, as the system leaves it */
+static uint16_t other_req;                  /* INTREQ's other requests: VERTB (vbl_run), raised by programs */
 static uint16_t intena = 0x4000, aud_req;   /* INTENA (INTEN on); AUD0-3 interrupts raised, not yet run */
 static uint64_t last_us;
 
@@ -112,12 +113,15 @@ void qrx_os3_audio_regs(qrx_mos_t *m)
             qrx_mos_wr16(m, 0xDFF09Au, 0);
         }
         if (ir) {
-            if (!(ir & 0x8000u))
+            if (!(ir & 0x8000u)) {
                 aud_req &= (uint16_t)~((ir >> 7) & 0xFu);
+                other_req &= (uint16_t)~ir;
+            } else
+                other_req |= (uint16_t)(ir & 0x387Fu);   /* a program raises one itself (not AUD0-3) */
             qrx_mos_wr16(m, 0xDFF09Cu, 0);
         }
         qrx_mos_wr16(m, 0xDFF01Cu, intena);
-        qrx_mos_wr16(m, 0xDFF01Eu, (uint16_t)(aud_req << 7));
+        qrx_mos_wr16(m, 0xDFF01Eu, (uint16_t)(other_req | aud_req << 7));
     }
     if (w2) {
         dmacon2 = (w2 & 0x8000u) ? (uint16_t)(dmacon2 | (w2 & 0x7FFFu)) : (uint16_t)(dmacon2 & ~w2);
@@ -252,6 +256,20 @@ void qrx_os3_audio_tick(qrx_mos_t *m)
             buf[i] = (uint32_t)(uint16_t)clip(acc[2 * i]) << 16 | (uint16_t)clip(acc[2 * i + 1]);
     }
     qrx_mos_ahi_raw_push(buf, want);
+}
+
+/* INTENA as the program left it */
+unsigned qrx_os3_intena(void)
+{
+    return intena;
+}
+
+/* an interrupt request other than the audio ones (VERTB: the vertical blank of a program's own
+ * level 3 handler), in INTREQR at once; the handler clears it in INTREQ */
+void qrx_os3_intreq(qrx_mos_t *m, unsigned bits)
+{
+    other_req |= (uint16_t)(bits & 0x387Fu);
+    qrx_mos_wr16(m, 0xDFF01Eu, (uint16_t)(other_req | aud_req << 7));
 }
 
 /* the audio interrupts (AUD0-3) that are raised and enabled: the caller runs their handlers

@@ -17,6 +17,11 @@
 # check TLS certificates, so the check of the archive's hash is what keeps a changed or swapped
 # download from being installed. The catalog is never fetched from the network.
 #
+# The system itself: the entry "qrx-system" (QRX OS One, in Updates) is not in the catalog but
+# comes from qrx-update: the update channel's manifest, signed with Ed25519 (/etc/qrx/update.pub),
+# fetched at most every 6 hours in the background. Getting it installs the new version as a trial
+# (qrx-update install); the next start runs it and goes back by itself when it fails.
+#
 # Files: $QRX_APPS_DIR/<id>/ holds an app (APPS:<id> in QRX OS One), .qrx-store in it its version;
 # $QRX_APPS_DIR/.store/ the downloads in progress and their status.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -41,6 +46,40 @@ state_of() {   # id version
 }
 status() { printf '%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" > "$WORK/$1.status"; }
 
+# the system update (qrx-update): one line like the catalog's, for the system that runs
+SYSD=/data/system
+sysver() { sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -1; }
+system_line() {
+    cur=$(sysver current $SYSD/state); [ -n "$cur" ] || cur=$(head -1 /etc/qrx/version 2>/dev/null)
+    av=$SYSD/available
+    # the channel, at most every 6 hours (in the background: the store does not wait for it)
+    if [ -z "$(find $av $SYSD/.checked -mmin -360 2>/dev/null)" ]; then
+        touch $SYSD/.checked 2>/dev/null; (/usr/sbin/qrx-update check </dev/null >/dev/null 2>&1 &)
+    fi
+    ver=$(sysver version $av); [ -n "$ver" ] || ver=${cur:-?}
+    size=$(sysver size $av); isize=$(sysver unpacked $av)
+    st=installed
+    [ -n "$(sysver version $av)" ] && [ "$ver" != "$cur" ] && [ "$ver" != "$(sysver trial $SYSD/state)" ] && st=update
+    p=$(/usr/sbin/qrx-update progress 2>/dev/null | cut -f1)
+    [ "$p" = loading ] && st=loading; [ "$p" = failed ] && [ "$st" = update ] && st=failed
+    desc=$(sysver notes $av); [ -n "$desc" ] || desc="The system itself: both engines, QRX OS One and QRX OS One 64. A new version runs as a trial at the next start; when it does not come up, the version before starts again by itself. Your apps, files and settings stay."
+    printf 'qrx-system\tQRX OS One\tSystem %s\tSystem\t%s\t%s\t%s\tQRX\tGPL\t%s\t\t%s\t%s\n' \
+        "${cur:-?}" "$ver" "${size:-0}" "${isize:-0}" "$st" "$desc" "$([ "${QRX_SYSTEM:-64}" = 32 ] && echo m68k || echo m68k64)"
+}
+if [ "$1" = qrx-system ]; then
+    case "$cmd" in
+    store-get) /usr/sbin/qrx-update install </dev/null >/dev/null 2>&1 & echo started ;;
+    store-status)
+        IFS="$TAB" read -r st done all msg <<P
+$(/usr/sbin/qrx-update progress)
+P
+        [ "$st" = none ] && st=$(system_line | cut -f10)
+        printf '%s\t%s\t%s\t%s\n' "$st" "${done:-0}" "${all:-0}" "$msg" ;;
+    *) echo "the system cannot be removed"; exit 1 ;;
+    esac
+    exit 0
+fi
+
 [ -r "$CAT" ] || { echo "no catalog"; exit 1; }
 case "$cmd" in
 store-catalog)
@@ -49,7 +88,8 @@ store-catalog)
         [ -n "$id" ] || continue
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$sub" "$cat" "$ver" "$size" "$isize" \
             "$dev" "$lic" "$(state_of "$id" "$ver")" "$launch" "$desc" "${arch:-m68k}"
-    done ;;
+    done
+    [ -x /usr/sbin/qrx-update ] && system_line ;;
 store-get)
     id_ok "$1" || { echo "bad id"; exit 2; }
     e=$(entry "$1"); [ -n "$e" ] || { echo "unknown app"; exit 1; }

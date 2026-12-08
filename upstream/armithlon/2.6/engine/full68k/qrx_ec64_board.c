@@ -15,6 +15,10 @@
 #include "qrx_ec64_m68kdoor.h"
 #include "qrx_m68k_door.h"
 #include "qrx_ppc_door.h"
+#ifdef QRX_HAVE_QD3D                             /* service 20: tools/executor/qd3d/qrx_qd3d_host.cpp */
+int qrx_qd3d_available(void);
+void qrx_qd3d_service(uint8_t *ram, uint64_t ram_size, uint8_t *q);
+#endif
 #include <pthread.h>
 /* One GL stream at a time: the contexts belong to whichever core's thread calls. */
 static pthread_mutex_t gl_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -139,6 +143,12 @@ static void host_call(qec64_board *b, qec64_cpu *c, uint64_t addr)
         pthread_mutex_unlock(&gl_lock);
         return;
     }
+#ifdef QRX_HAVE_QD3D
+    if (be32(q) == QEC64_HOST_QD3D) {            /* QuickDraw 3D + RAVE (Quesa) on its own host thread */
+        if (b->ram_size - addr >= 192) qrx_qd3d_service(b->ram, b->ram_size, q);
+        return;
+    }
+#endif
     if (be32(q) == QEC64_HOST_GL3) {             /* OpenGL 3.3 core on its own host thread */
         qrx_gl3_service(b->ram, b->ram_size, q);
         return;
@@ -155,12 +165,13 @@ static void host_call(qec64_board *b, qec64_cpu *c, uint64_t addr)
         }
         return;
     }
-    uint32_t a[13];
+    uint32_t a[14];
     for (unsigned i = 0; i < 13; i++) a[i] = be32(q + 16 + i * 4);
+    a[13] = 0;
     if (be32(q) == QRX_VAULT_SERVICE) {          /* users and their encrypted homes; checks its own buffers */
         uint64_t lim = b->ram_size < UINT64_C(0x100000000) ? b->ram_size : UINT64_C(0x100000000);
         qrx_vault_call(be32(q + 12), a, b->ram, lim);
-        for (unsigned i = 8; i < 13; i++) put_be32(q + 16 + i * 4, a[i]);
+        for (unsigned i = 8; i < 14; i++) put_be32(q + 16 + i * 4, a[i]);
         return;
     }
     if (be32(q) != QEC64_HOST_NET) return;
@@ -266,6 +277,9 @@ bool qec64_board_mmio(qec64_cpu *c, uint64_t addr, unsigned size, bool write, ui
         pthread_mutex_unlock(&gl_lock);
         if (qrx_ec64_hostfs_mounted()) *value |= QEC64_FEATURE_HOSTFS;
         if (qrx_gl3_available()) *value |= QEC64_FEATURE_GL3;
+#ifdef QRX_HAVE_QD3D
+        if (qrx_qd3d_available()) *value |= QEC64_FEATURE_QD3D;
+#endif
         if (qrx_ggml_door_available()) *value |= QEC64_FEATURE_GGML;
         if (qrx_hostenc_available()) *value |= QEC64_FEATURE_HOSTENC;
         if (qrx_hash_door_available()) *value |= QEC64_FEATURE_HASH;

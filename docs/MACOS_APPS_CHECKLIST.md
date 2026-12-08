@@ -64,8 +64,8 @@ Ports von Fehlern des Emulators zu trennen.
 | 8 | Opera 6 für Mac OS | Browser | — | ⏳ | geladen |
 | 9 | Netscape 7 | Browser | — | ⏳ | geladen |
 | 10 | Quake III Arena Demo | Spiel, Demo | PPC | ⏳ | geladen |
-| 11 | Bugdom (Pangea) | Spiel, Shareware | PPC | ⏳ | geladen |
-| 12 | Nanosaur (Pangea) | Spiel | PPC | ⏳ | geladen |
+| 11 | Bugdom (Pangea) | Spiel, Shareware | PPC | ⏳ | geladen; nutzt dieselbe QD3D-Brücke wie Nanosaur, noch nicht getestet |
+| 12 | Nanosaur (Pangea) | Spiel | PPC | ✅ | spielbar im Gast QRX OS One 64 auf QRXDesktop über die QD3D-Tür (Dienst 20, Quesa auf dem Host): 3D-Titel, 3D-Menü, Level 1 mit Gelände, Pflanzen, T-Rex-Angriff ([Gast](screenshots/macos-executor-nanosaur-ingame-qrxdesktop.png), [Linux](screenshots/macos-executor-nanosaur-ingame-linux.png)); QuickTimeLib (PICT, Filme übersprungen), Sprockets. PowerPC-Code läuft seit 2026-12-08 über die PPC-Tür (Dienst 18) mit dem QRXPPC-JIT auf dem Host: mit Tür spielt das 3D-Intro (Pangea-Logo) 10–170 s nach der Leertaste, ohne Tür (PowerCore im Gast) ist es 310 s danach noch schwarz |
 | 13 | Otto Matic (Pangea) | Spiel, Demo | PPC | ⏳ | geladen |
 | 14 | Escape Velocity Nova (Ambrosia) | Spiel, Shareware | PPC | ⏳ | geladen |
 | 15 | Diablo II Demo | Spiel, Demo | PPC | ⏳ | noch nicht gefunden |

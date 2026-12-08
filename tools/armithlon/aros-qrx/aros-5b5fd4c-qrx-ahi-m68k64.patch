@@ -1,0 +1,123 @@
+QRX OS One 64: AHI for the m68k64 target (qrx-m68k64). config.sub knows m68k64, configure
+builds with clang's integrated assembler (mode files) and llvm-objcopy and adds Drivers/QRXHost
+(qrxhost.audio, copied from tools/armithlon/aros-qrx/qrxahi by build-linux.sh); the mode files'
+32-bit tags are read as such on a big-endian 64-bit CPU too.
+
+diff -ru a/workbench/devs/AHI/Device/database.c b/workbench/devs/AHI/Device/database.c
+--- a/workbench/devs/AHI/Device/database.c	2026-12-08 08:19:54.654487584 +0000
++++ b/workbench/devs/AHI/Device/database.c	2026-12-08 08:19:54.664338203 +0000
+@@ -55,7 +55,9 @@
+ #define IS_MORPHOS 0
+ #endif
+ 
+-#if !defined( WORDS_BIGENDIAN )
++/* The mode files hold 32-bit tags: also on a big-endian 64-bit CPU (QRX OS One 64, m68k64) they
++ * are read as such, EndianSwap does nothing there */
++#if !defined( WORDS_BIGENDIAN ) || (defined(__AROS__) && (__WORDSIZE==64))
+ struct TagItem32 {
+   ULONG ti_Tag;
+   ULONG ti_Data;
+diff -ru a/workbench/devs/AHI/Drivers/Makefile.in b/workbench/devs/AHI/Drivers/Makefile.in
+--- a/workbench/devs/AHI/Drivers/Makefile.in	2026-12-08 08:19:54.652899036 +0000
++++ b/workbench/devs/AHI/Drivers/Makefile.in	2026-12-08 08:19:54.662468529 +0000
+@@ -39,6 +39,11 @@
+ 
+ SUBDIRS		= Device Filesave Void
+ 
++# QRX OS One 64: qrxhost.audio, the 68100EC64 board's sound ring
++ifeq ($(host_cpu),m68k64)
++SUBDIRS		+= QRXHost
++endif
++
+ #
+ # Add supported native drivers
+ #
+diff -ru a/workbench/devs/AHI/config.sub b/workbench/devs/AHI/config.sub
+--- a/workbench/devs/AHI/config.sub	2026-12-08 08:19:54.647786503 +0000
++++ b/workbench/devs/AHI/config.sub	2026-12-08 08:19:54.656451707 +0000
+@@ -1209,7 +1209,7 @@
+ 			| lm32 \
+ 			| loongarch32 | loongarch64 | loongarchx32 \
+ 			| m32c | m32r | m32rle \
+-			| m5200 | m68000 | m680[012346]0 | m68360 | m683?2 | m68k \
++			| m5200 | m68000 | m680[012346]0 | m68360 | m683?2 | m68k | m68k64 \
+ 			| m6811 | m68hc11 | m6812 | m68hc12 | m68hcs12x \
+ 			| m88110 | m88k | maxq | mb | mcore | mep | metag \
+ 			| microblaze | microblazeel \
+diff -ru a/workbench/devs/AHI/configure b/workbench/devs/AHI/configure
+--- a/workbench/devs/AHI/configure	2026-12-08 08:19:54.649302123 +0000
++++ b/workbench/devs/AHI/configure	2026-12-08 08:19:54.659055323 +0000
+@@ -3406,6 +3406,22 @@
+   buildhandler="true"
+   stripflag=""
+  ;;
++ m68k64-*-aros)
++ : ${CPU="m68k64"}
++  # (the check above runs the host's as; clang's integrated assembler takes --defsym after -Wa,
++  # with numbers only; the mode files do not use CPU. It matches .endm in lower case only, the
++  # mode files go through cpp.)
++  ASDEFSYM="-Wa,--defsym,"
++  cflags="$target_cflags "
++  optflags="$target_optflags -fomit-frame-pointer"
++  linkerflags="$target_ldflags"
++  asflags="$target_asflags ${ASDEFSYM}m68k64=1 -DENDM=endm -DMACRO=macro"
++  # the mode files are cut out of an ELF object of the target: the host's objcopy does not read it
++  OBJCOPY="`dirname ${CC%% *}`/llvm-objcopy"
++  resident=""
++  buildhandler="true"
++  stripflag=""
++ ;;
+  aarch64*-*-aros)
+  : ${CPU="aarch64"}
+   cflags="$target_cflags "
+@@ -5812,7 +5828,7 @@
+ 
+ 
+ 
+-ac_config_files="$ac_config_files Makefile AHI/Makefile AHI-Handler/Makefile AddAudioModes/Makefile Device/Makefile Docs/Makefile Drivers/Makefile Drivers/Common/Makefile.common Drivers/Device/Makefile Drivers/Filesave/Makefile Drivers/Void/Makefile Drivers/ac97/Makefile Drivers/VIA-AC97/Makefile Drivers/HDAudio/Makefile Drivers/CMI8738/Makefile Drivers/SB128/Makefile Drivers/EMU10kx/Makefile Drivers/Envy24HT/Makefile Drivers/Envy24/Makefile Drivers/Alsa/Makefile Drivers/OSS/Makefile Drivers/PulseAudio/Makefile Drivers/WASAPI/Makefile Examples/Makefile Examples/Device/PlayTest/Makefile Examples/Extras/CloneAudioModes/Makefile Examples/Low-level/PlaySineEverywhere/Makefile Examples/Low-level/Test-7.1/Makefile Examples/Low-level/ScanAudioModes/Makefile Include/Makefile"
++ac_config_files="$ac_config_files Makefile AHI/Makefile AHI-Handler/Makefile AddAudioModes/Makefile Device/Makefile Docs/Makefile Drivers/Makefile Drivers/Common/Makefile.common Drivers/Device/Makefile Drivers/Filesave/Makefile Drivers/Void/Makefile Drivers/QRXHost/Makefile Drivers/ac97/Makefile Drivers/VIA-AC97/Makefile Drivers/HDAudio/Makefile Drivers/CMI8738/Makefile Drivers/SB128/Makefile Drivers/EMU10kx/Makefile Drivers/Envy24HT/Makefile Drivers/Envy24/Makefile Drivers/Alsa/Makefile Drivers/OSS/Makefile Drivers/PulseAudio/Makefile Drivers/WASAPI/Makefile Examples/Makefile Examples/Device/PlayTest/Makefile Examples/Extras/CloneAudioModes/Makefile Examples/Low-level/PlaySineEverywhere/Makefile Examples/Low-level/Test-7.1/Makefile Examples/Low-level/ScanAudioModes/Makefile Include/Makefile"
+ 
+ ac_config_commands="$ac_config_commands default"
+ 
+@@ -6518,6 +6534,7 @@
+     "Drivers/Device/Makefile") CONFIG_FILES="$CONFIG_FILES Drivers/Device/Makefile" ;;
+     "Drivers/Filesave/Makefile") CONFIG_FILES="$CONFIG_FILES Drivers/Filesave/Makefile" ;;
+     "Drivers/Void/Makefile") CONFIG_FILES="$CONFIG_FILES Drivers/Void/Makefile" ;;
++    "Drivers/QRXHost/Makefile") CONFIG_FILES="$CONFIG_FILES Drivers/QRXHost/Makefile" ;;
+     "Drivers/ac97/Makefile") CONFIG_FILES="$CONFIG_FILES Drivers/ac97/Makefile" ;;
+     "Drivers/VIA-AC97/Makefile") CONFIG_FILES="$CONFIG_FILES Drivers/VIA-AC97/Makefile" ;;
+     "Drivers/HDAudio/Makefile") CONFIG_FILES="$CONFIG_FILES Drivers/HDAudio/Makefile" ;;
+diff -ru a/workbench/devs/AHI/configure.in b/workbench/devs/AHI/configure.in
+--- a/workbench/devs/AHI/configure.in	2026-12-08 08:19:54.651341766 +0000
++++ b/workbench/devs/AHI/configure.in	2026-12-08 08:19:54.660779532 +0000
+@@ -175,6 +175,22 @@
+   buildhandler="true"
+   stripflag=""
+  ;;
++ m68k64-*-aros)
++ : ${CPU="m68k64"}
++  # (the check above runs the host's as; clang's integrated assembler takes --defsym after -Wa,
++  # with numbers only; the mode files do not use CPU. It matches .endm in lower case only, the
++  # mode files go through cpp.)
++  ASDEFSYM="-Wa,--defsym,"
++  cflags="$target_cflags "
++  optflags="$target_optflags -fomit-frame-pointer"
++  linkerflags="$target_ldflags"
++  asflags="$target_asflags ${ASDEFSYM}m68k64=1 -DENDM=endm -DMACRO=macro"
++  # the mode files are cut out of an ELF object of the target: the host's objcopy does not read it
++  OBJCOPY="`dirname ${CC%% *}`/llvm-objcopy"
++  resident=""
++  buildhandler="true"
++  stripflag=""
++ ;;
+  aarch64*-*-aros)
+  : ${CPU="aarch64"}
+   cflags="$target_cflags "
+@@ -331,6 +347,7 @@
+           Drivers/Device/Makefile
+           Drivers/Filesave/Makefile
+           Drivers/Void/Makefile
++          Drivers/QRXHost/Makefile
+           Drivers/ac97/Makefile
+           Drivers/VIA-AC97/Makefile
+           Drivers/HDAudio/Makefile

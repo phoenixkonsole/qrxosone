@@ -279,10 +279,16 @@ typedef struct qrx_mos {
     int main_ended;
     uint32_t heartbeat_ms;   /* --heartbeat: progress and task dump this often (0: off) */
     int (*idle_pump)(struct qrx_mos *m);   /* a front end's input (QRXOS4 headless): >0 posted something */
+    /* QRXOS3's DOS handler bridge (qrx_os3_handler.c): a guest DosList the program adds or removes
+     * (AddDosEntry/RemDosEntry), and a message put to a port (PutMsg/ReplyPkt): 1 when it took it */
+    void (*hb_dosentry)(struct qrx_mos *m, uint32_t dl, int add);
+    int (*hb_put)(struct qrx_mos *m, uint32_t port, uint32_t msg);
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
     uint32_t fast_nl_pc;     /* QRXOS4: newlib.library's call window for the door's host (qrx_mos_fast.h) */
     uint16_t fast_nl_slot[16];
+    uint32_t fast_ex_pc;     /* QRXOS4: exec's call window, the calls the host does (qrx_mos_fast.h) */
+    uint16_t fast_ex_slot[4];
     uint32_t fast_gl_pc, fast_gl_n;   /* QRXOS4: mesa.library's call window, the GL calls the host does */
     uint64_t fast_gl_tab, fast_gl_cur, fast_gl_lim;
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
@@ -304,6 +310,9 @@ typedef struct qrx_mos {
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
      * differs from MorphOS'): returns 1 when it handled the call, its result in *r */
     int (*lib_override)(struct qrx_mos *m, uint32_t libi, int32_t lvo, uint32_t *r);
+    /* QRXOS3: the program's time (--seconds) is up; a call that waits for the user (a requester)
+     * gives up then. NULL: never */
+    int (*time_over)(struct qrx_mos *m);
     /* QRXOS3: 68k code that reached the extension window (library index >= QRX_MOS_EXT_LIB_FIRST, a
      * BOOPSI class' h_Entry of qrx_os3_bridge.c), registers in the EmulHandle; returns D0 */
     uint32_t (*ext68)(struct qrx_mos *m, uint32_t pc);
@@ -447,6 +456,7 @@ extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
 extern const qrx_mos_libdef_t qrx_mos_diskfont_lib;
 /* not implemented yet: they open and report each call (qrx_mos_stubs.c) */
 extern const qrx_mos_libdef_t qrx_mos_icon_lib;
+extern const qrx_mos_libdef_t qrx_mos_iffparse_lib;
 extern const qrx_mos_libdef_t qrx_mos_workbench_lib;
 extern const qrx_mos_libdef_t qrx_mos_asl_lib;
 extern const qrx_mos_libdef_t qrx_mos_keymap_lib;
@@ -478,6 +488,8 @@ uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n);
 /* qrx_os3_audio.c: Paula and Arne, mixed into the ring as time goes by */
 void qrx_os3_audio_tick(qrx_mos_t *m);
 void qrx_os3_audio_regs(qrx_mos_t *m);   /* DMACON written: channels start or stop */
+unsigned qrx_os3_intena(void);
+void qrx_os3_intreq(qrx_mos_t *m, unsigned bits);
 unsigned qrx_os3_audio_irq(void);         /* AUD0-3 interrupts due (bits 0-3), taken */
 int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort);   /* audio.device CMD_WRITE on Paula */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
@@ -490,6 +502,8 @@ extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
+void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);   /* QRXOS3: the copper display */
+int qrx_os3_ocs_frame(qrx_mos_t *m, const uint8_t **buf, uint32_t *w, uint32_t *h);
 void qrx_mos_gui_planar(qrx_mos_t *m);   /* QRXOS3: planar screens the program writes itself */   /* QRXOS3: SAGA's chunky display */
 int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
@@ -504,9 +518,12 @@ uint32_t qrx_mos_gui_window(qrx_mos_t *m, void *window);
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port);
 uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *drawinfo);
 void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
+/* the host object behind a guest mirror (0 window, 1 screen, 2 font), or NULL */
+void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind);
 
 /* MUI and BOOPSI (qrx_mos_mui.c). */
 extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;
+uint32_t qrx_mos_mui_process_entry(qrx_mos_t *m);   /* a Process.mui task's start */
 
 /* Native MorphOS PPC libraries from files (qrx_mos_native.c). */
 uint32_t qrx_mos_native_open(qrx_mos_t *m, const char *name, uint32_t version);
@@ -521,6 +538,8 @@ uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m);
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m);
 uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m);
 uint32_t qrx_mos_mui_sigmask(qrx_mos_t *m);  /* host signals the MUI programs wait for */
+int64_t qrx_mos_mui_timer_ms(qrx_mos_t *m);   /* next MUI timer input handler: ms, -1 none */
+void qrx_mos_mui_timer_wake(qrx_mos_t *m);
 void qrx_mos_mui_got(qrx_mos_t *m, uint32_t got);
 int qrx_mos_mui_active(qrx_mos_t *m);
 void qrx_mos_mui_cleanup(qrx_mos_t *m);

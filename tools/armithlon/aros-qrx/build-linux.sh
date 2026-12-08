@@ -46,6 +46,12 @@ grep -q "QRX OS One 64" "$SRC/rom/filesys/ram/mmakefile.src" ||
 # posixc: 4096 descriptors a program instead of 128 (Chromium under qrx-win64 and qrx-x64 keeps hundreds open)
 grep -q "512 \* 8" "$SRC/compiler/crt/posixc/__fdesc.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-posixc-fds.patch"
+# AHI for m68k64: its config.sub and configure know the target, the mode files build with clang's
+# assembler, the 32-bit tags of the mode files are read right on a big-endian 64-bit CPU, and
+# Drivers/QRXHost (qrxhost.audio from qrxahi/) is built with the other drivers
+AHI_NEW=0
+grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
+  { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }
 
 # 2. configure
 B="$W/build-qrx"
@@ -183,6 +189,24 @@ mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
    classes-zune-nlisttree-class-quick
 # Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
 for c in listtree busy; do mk workbench-classes-zune-$c; done
+# Calltips, Aboutbox, Lamp, TextEditor and BetterString.mcc: Odyssey and Vault (OS4) ask for them
+for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
+mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
+# AHI: ahi.device, AddAudioModes, the AHI prefs (Zune), the AUDIO: handler and qrxhost.audio, the
+# driver for the board's sound ring (qrxahi/, see README.md "AHI"). The driver goes into AHI's
+# tree as Drivers/QRXHost; AHI builds with its own configure and make, which run again when the
+# patch was new or a driver file changed (its .configured and .installed stamps go).
+QH="$SRC/workbench/devs/AHI/Drivers/QRXHost"
+AG=bin/native-m68k64/gen/workbench/devs/AHI
+mkdir -p "$QH"
+for f in Makefile.in QRXHOST.s DriverData.h qrxhost-main.c version.ver version.rev version.date; do
+  cmp -s "$HERE/qrxahi/$f" "$QH/$f" || { cp "$HERE/qrxahi/$f" "$QH/$f"; rm -f "$AG/.installed"; }
+done
+{ [ "$AHI_NEW" = 1 ] || [ ! -f "$AG/Drivers/QRXHost/Makefile" ]; } && rm -f "$AG/.configured" "$AG/.installed"
+mk workbench-devs-AHI-subsystem-quick
+# QRXAHITest (AROS/C): 440 Hz through the device, 660 Hz through AHI_AllocAudio (README.md "AHI")
+PATH="$B/bin/linux-x86_64/tools:$PATH" "$TC/bin/clang" --sysroot bin/native-m68k64/AROS/Development \
+  -L"$TC/lib/generic" -O2 -w -o bin/native-m68k64/AROS/C/QRXAHITest "$HERE/qrxahi/QRXAHITest.c"
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
   # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers

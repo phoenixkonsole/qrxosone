@@ -205,6 +205,24 @@ int qrx_os4_boopsi_is_obj(uint32_t obj)
     return is_obj(obj);
 }
 
+/* What a program's object is at bottom: 1 a gadget (gadgetclass), 2 an image (imageclass),
+ * 3 one of ReAction's, 0 something else or no object */
+int qrx_os4_boopsi_base(qrx_mos_t *m, uint32_t obj)
+{
+    uint32_t cl;
+    int k;
+    if (!is_obj(obj))
+        return 0;
+    for (cl = RD32(obj - 4u), k = 0; cl && k < 32; cl = RD32(cl + CL_SUPER), k++) {
+        cls_t *c = cls_of(cl);
+        if (!c || c->builtin < 0)
+            continue;
+        return c->builtin == B_GADGET || c->builtin == B_BUTTON ? 1 : c->builtin == B_IMAGE || c->builtin == B_SYSI ? 2 :
+               c->builtin == B_REACTION ? 3 : 0;
+    }
+    return 0;
+}
+
 /* Calls cl's dispatcher with (cl, obj, msg). */
 static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
 
@@ -547,7 +565,8 @@ static uint32_t msg2(qrx_mos_t *m, uint32_t id, uint32_t a, uint32_t b, uint32_t
 #ifdef __AROS__
 extern uint32_t qrx_os4_hook_msgs[32];     /* qrx_mos.c: the messages of the hook calls now running */
 extern int qrx_os4_hook_depth;
-static uint32_t mui_ccls[64];       /* guest classes of the program's MUI custom classes */
+#define MAX_MUI_CCLS 256      /* Odyssey makes well over 64 */
+static uint32_t mui_ccls[MAX_MUI_CCLS]; /* guest classes of the program's MUI custom classes */
 
 /* debugging: a tag value that looks like a struct Hook of the program (h_Entry in its code) */
 static void mui_hookcheck(qrx_mos_t *m, uint32_t tag, uint32_t v)
@@ -571,7 +590,7 @@ static int mui_class(qrx_mos_t *m, uint32_t cl)
     unsigned i;
     if (!cl)
         return 0;
-    for (i = 0; i < 64; i++)
+    for (i = 0; i < MAX_MUI_CCLS; i++)
         if (mui_ccls[i] == cl)
             return 1;
     return mui_gate(m, cl);
@@ -862,6 +881,13 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         for (k = 0; t && k < 40 && RD32(t + 8u * k); k++)
             { qrx_mos_log(m, "   pre tag %08x = %08x", RD32(t + 8u * k), RD32(t + 8u * k + 4u)); mui_hookcheck(m, RD32(t + 8u * k), RD32(t + 8u * k + 4u)); }
     }
+    if (qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
+        char sn[64] = "";
+        uint32_t s = slot == 21 ? ARG(2) : slot == 7 ? ARG(1) : 0;
+        if (s)
+            qrx_mos_str(m, s, sn, sizeof(sn));
+        qrx_mos_log(m, "MUI: about to %s(%s) %08x %08x", tab[slot].name, sn, ARG(1), ARG(2));
+    }
     r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
     if (slot == 21 && qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
         char sn[64] = "";
@@ -871,13 +897,13 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
                     r ? RD32(r + 24) : 0);
     }
     if (slot == 21 && r && qrx_mos_valid(m, r, 28)) {
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < MAX_MUI_CCLS; i++)
             if (!mui_ccls[i]) {
                 mui_ccls[i] = RD32(r + 24);           /* mcc_Class */
                 break;
             }
     } else if (slot == 22 && r && ARG(1) && qrx_mos_valid(m, ARG(1), 28)) {
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < MAX_MUI_CCLS; i++)
             if (mui_ccls[i] == RD32(ARG(1) + 24))
                 mui_ccls[i] = 0;
     }
@@ -987,7 +1013,10 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
         return 1;
     }
     if ((IS("SetAttrsA") || IS("SetGadgetAttrsA")) && is_obj(ARG(1))) {
-        uint32_t msg = msg2(m, OM_SET, IS("SetAttrsA") ? ARG(2) : ARG(4), 0, 0);
+        /* SetGadgetAttrsA(gadget, window, requester, tags): the window's GadgetInfo, so that a
+         * program's class can draw the change at once */
+        uint32_t msg = msg2(m, OM_SET, IS("SetAttrsA") ? ARG(2) : ARG(4),
+                            IS("SetGadgetAttrsA") && ARG(2) ? qrx_os4_reaction_gi(m, o, ARG(2)) : 0, 0);
         *r = 0;
         if (msg) {
             *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), msg);
@@ -1013,7 +1042,13 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
         return 1;
     }
     if (IS("DoGadgetMethodA") && is_obj(ARG(1))) {
-        /* (gadget, window, requester, msg) */
+        /* (gadget, window, requester, msg): intuition puts the window's GadgetInfo into the
+         * message, gpXXX_GInfo for GM_ methods, ops_GInfo for OM_SET/OM_UPDATE/OM_NOTIFY */
+        uint32_t gi = ARG(2) && ARG(4) ? qrx_os4_reaction_gi(m, o, ARG(2)) : 0, id = ARG(4) ? RD32(ARG(4)) : 0;
+        if (gi && id < 0x100u)
+            WR32(ARG(4) + 4u, gi);
+        else if (gi && (id == OM_SET || id == OM_UPDATE || id == OM_NOTIFY))
+            WR32(ARG(4) + 8u, gi);
         *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), ARG(4));
         return 1;
     }

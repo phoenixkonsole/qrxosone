@@ -20,6 +20,7 @@
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <math.h>
 
@@ -72,14 +73,75 @@ static void buf_free(Buf *b)
     memset(b, 0, sizeof *b);
 }
 
-/* the first card with a connected screen: vc4 on the Pi (v3d, the 3D unit, has no outputs) */
+/* The screen. On the Pi 4 vc4 has two HDMI connectors (HDMI-A-1 at the port next to the power
+ * socket, HDMI-A-2 the other); v3d, the 3D unit, has no outputs. Adapters and some monitors do
+ * not report hotplug or EDID reliably, and the kernel can force a connector on (cmdline.txt
+ * video=HDMI-A-1:...D), so every connector is scored: connected beats unknown, a readable EDID
+ * (a real monitor) beats a forced connector without one. Among its modes QRX_MODE=WxH wins, then
+ * the cmdline mode (video=) when there is no EDID, then the monitor's preferred mode up to 1920x1200, else the largest
+ * mode up to 1920x1080 near 60 Hz (4K needs four times the memory bandwidth and buys the guest
+ * nothing); QRX_MODE=native takes the preferred mode whatever its size. */
+#define LIO_MAX_MODES 64
+static struct drm_mode_modeinfo conn_modes[LIO_MAX_MODES];
+static unsigned conn_nmodes;
+static int conn_edid;                             /* the chosen connector has a monitor's EDID */
+
+static int connector_has_edid(int fd, uint32_t id)
+{
+    struct drm_mode_obj_get_properties op = { .obj_id = id, .obj_type = DRM_MODE_OBJECT_CONNECTOR };
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) || !op.count_props || op.count_props > 256) return 0;
+    uint32_t props[op.count_props];
+    uint64_t vals[op.count_props];
+    op.props_ptr = (uintptr_t)props; op.prop_values_ptr = (uintptr_t)vals;
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op)) return 0;
+    for (unsigned i = 0; i < op.count_props; i++) {
+        struct drm_mode_get_property gp = { .prop_id = props[i] };
+        if (xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &gp)) continue;
+        if (!strcmp(gp.name, "EDID")) return vals[i] != 0;
+    }
+    return 0;
+}
+
+static int mode_better(const struct drm_mode_modeinfo *a, const struct drm_mode_modeinfo *b)
+{   /* larger area first, then the refresh nearest 60 Hz, then progressive */
+    unsigned aa = (unsigned)a->hdisplay * a->vdisplay, ba = (unsigned)b->hdisplay * b->vdisplay;
+    if (aa != ba) return aa > ba;
+    int da = abs((int)a->vrefresh - 60), db = abs((int)b->vrefresh - 60);
+    if (da != db) return da < db;
+    return !(a->flags & DRM_MODE_FLAG_INTERLACE) && (b->flags & DRM_MODE_FLAG_INTERLACE);
+}
+
+static int pick_mode(const struct drm_mode_modeinfo *m, unsigned n)
+{
+    unsigned want_w = 0, want_h = 0;
+    const char *env = getenv("QRX_MODE");
+    int native = env && !strcmp(env, "native");
+    if (env && !native) sscanf(env, "%ux%u", &want_w, &want_h);
+    for (unsigned k = 0; want_w && k < n; k++)
+        if (m[k].hdisplay == want_w && m[k].vdisplay == want_h) return (int)k;
+    int pref = -1;
+    /* the cmdline mode only stands in for a monitor that tells nothing about itself */
+    for (unsigned k = 0; !conn_edid && k < n; k++) if (m[k].type & DRM_MODE_TYPE_USERDEF) return (int)k;
+    for (unsigned k = 0; k < n; k++) if (m[k].type & DRM_MODE_TYPE_PREFERRED) { pref = (int)k; break; }
+    if (pref >= 0 && (native || ((unsigned)m[pref].hdisplay <= 1920 && (unsigned)m[pref].vdisplay <= 1200))) return pref;
+    int best = -1;
+    for (unsigned k = 0; k < n; k++) {
+        if (m[k].hdisplay > 1920 || m[k].vdisplay > 1080 || (m[k].flags & DRM_MODE_FLAG_INTERLACE)) continue;
+        if (best < 0 || mode_better(&m[k], &m[best])) best = (int)k;
+    }
+    if (best >= 0) return best;
+    return pref >= 0 ? pref : 0;
+}
+
 static int find_output(void)
 {
     char path[32];
+    int best_score = -1, best_fd = -1;
     for (int n = 0; n < 8; n++) {
         snprintf(path, sizeof path, "/dev/dri/card%d", n);
         int fd = open(path, O_RDWR | O_CLOEXEC);
         if (fd < 0) continue;
+        int keep = 0;
         struct drm_mode_card_res res = {0};
         if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) || !res.count_connectors || !res.count_crtcs) { close(fd); continue; }
         uint32_t conns[res.count_connectors], crtcs[res.count_crtcs], encs[res.count_encoders ? res.count_encoders : 1];
@@ -88,20 +150,15 @@ static int find_output(void)
         if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res)) { close(fd); continue; }
         for (unsigned i = 0; i < res.count_connectors; i++) {
             struct drm_mode_get_connector c = { .connector_id = conns[i] };
-            if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) || c.connection != 1 || !c.count_modes) continue;
+            if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c)) continue;
+            fprintf(stderr, "[LIO] %s connector %u: %s, %u mode(s)\n", path, conns[i],
+                    c.connection == 1 ? "connected" : c.connection == 2 ? "disconnected" : "unknown", c.count_modes);
+            if ((c.connection != 1 && c.connection != 3) || !c.count_modes) continue;
             struct drm_mode_modeinfo modes[c.count_modes];
             uint32_t cencs[c.count_encoders ? c.count_encoders : 1];
             c.modes_ptr = (uintptr_t)modes; c.encoders_ptr = (uintptr_t)cencs;
             c.count_props = 0;
             if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) || !c.count_modes) continue;
-            /* QRX_MODE=WxH, else the screen's preferred mode, else its first */
-            int pick = 0;
-            unsigned want_w = 0, want_h = 0;
-            const char *m = getenv("QRX_MODE");
-            if (m) sscanf(m, "%ux%u", &want_w, &want_h);
-            for (unsigned k = 0; k < c.count_modes; k++) if (modes[k].type & DRM_MODE_TYPE_PREFERRED) { pick = (int)k; break; }
-            for (unsigned k = 0; want_w && k < c.count_modes; k++)
-                if (modes[k].hdisplay == want_w && modes[k].vdisplay == want_h) { pick = (int)k; break; }
             uint32_t enc_id = c.encoder_id ? c.encoder_id : c.count_encoders ? cencs[0] : 0;
             struct drm_mode_get_encoder e = { .encoder_id = enc_id };
             if (!enc_id || xioctl(fd, DRM_IOCTL_MODE_GETENCODER, &e)) continue;
@@ -109,14 +166,25 @@ static int find_output(void)
             for (unsigned k = 0; k < res.count_crtcs; k++) if (crtcs[k] == e.crtc_id) ci = (int)k;
             for (unsigned k = 0; ci < 0 && k < res.count_crtcs; k++) if (e.possible_crtcs & (1u << k)) ci = (int)k;
             if (ci < 0) continue;
-            drm = fd; conn_id = conns[i]; crtc_id = crtcs[ci]; crtc_index = (unsigned)ci; mode = modes[pick];
-            screen_w = mode.hdisplay; screen_h = mode.vdisplay;
-            fprintf(stderr, "[LIO] %s: %ux%u@%u on connector %u\n", path, screen_w, screen_h, mode.vrefresh, conn_id);
-            return 1;
+            int edid = connector_has_edid(fd, conns[i]);
+            int score = (c.connection == 1 ? 4 : 0) + (edid ? 2 : 0);
+            fprintf(stderr, "[LIO]   usable, EDID %s, score %d\n", edid ? "yes" : "no", score);
+            if (score <= best_score) continue;
+            best_score = score;
+            if (best_fd >= 0 && best_fd != fd) close(best_fd);
+            best_fd = fd; keep = 1;
+            conn_id = conns[i]; crtc_id = crtcs[ci]; crtc_index = (unsigned)ci; conn_edid = edid;
+            conn_nmodes = c.count_modes < LIO_MAX_MODES ? c.count_modes : LIO_MAX_MODES;
+            memcpy(conn_modes, modes, conn_nmodes * sizeof modes[0]);
         }
-        close(fd);
+        if (!keep && fd != best_fd) close(fd);
     }
-    return 0;
+    if (best_fd < 0) return 0;
+    drm = best_fd;
+    mode = conn_modes[pick_mode(conn_modes, conn_nmodes)];
+    screen_w = mode.hdisplay; screen_h = mode.vdisplay;
+    fprintf(stderr, "[LIO] screen: %ux%u@%u on connector %u (crtc %u)\n", screen_w, screen_h, mode.vrefresh, conn_id, crtc_id);
+    return 1;
 }
 
 /* an overlay plane on our CRTC that takes XRGB8888: the display hardware scales it */
@@ -143,6 +211,34 @@ static int set_crtc(void)
     struct drm_mode_crtc cr = { .crtc_id = crtc_id, .fb_id = primary[primary_front].fb, .count_connectors = 1,
                                 .set_connectors_ptr = (uintptr_t)&conn_id, .mode = mode, .mode_valid = 1 };
     return xioctl(drm, DRM_IOCTL_MODE_SETCRTC, &cr) == 0;
+}
+
+/* the chosen mode, else (a monitor that refuses it, too little CMA memory) the next smaller ones */
+static int set_screen_mode(void)
+{
+    struct drm_mode_modeinfo tried[LIO_MAX_MODES];
+    unsigned ntried = 0;
+    for (;;) {
+        screen_w = mode.hdisplay; screen_h = mode.vdisplay;
+        if (buf_create(&primary[0], screen_w, screen_h) && buf_create(&primary[1], screen_w, screen_h) && set_crtc()) {
+            fprintf(stderr, "[LIO] mode %ux%u@%u set\n", screen_w, screen_h, mode.vrefresh);
+            return 1;
+        }
+        fprintf(stderr, "[LIO] mode %ux%u@%u failed: %s\n", screen_w, screen_h, mode.vrefresh, strerror(errno));
+        buf_free(&primary[0]); buf_free(&primary[1]);
+        if (ntried < LIO_MAX_MODES) tried[ntried++] = mode;
+        int next = -1;
+        for (unsigned k = 0; k < conn_nmodes; k++) {
+            const struct drm_mode_modeinfo *m = &conn_modes[k];
+            if ((unsigned)m->hdisplay * m->vdisplay > (unsigned)mode.hdisplay * mode.vdisplay) continue;
+            int seen = 0;
+            for (unsigned t = 0; t < ntried; t++) if (!memcmp(&tried[t], m, sizeof *m)) seen = 1;
+            if (seen || (m->flags & DRM_MODE_FLAG_INTERLACE)) continue;
+            if (next < 0 || mode_better(m, &conn_modes[next])) next = (int)k;
+        }
+        if (next < 0) return 0;
+        mode = conn_modes[next];
+    }
 }
 
 static void place_frame(void)
@@ -404,7 +500,7 @@ static void watch_vt(void)
 
 /* ------------------------------------------------------------------ input */
 #define MAX_DEV 32
-typedef struct { int fd, abs; struct input_absinfo ax, ay; char name[64]; } Dev;
+typedef struct { int fd, abs, remote; struct input_absinfo ax, ay; char name[64]; } Dev;
 static Dev devs[MAX_DEV];
 static int ndev, inotify_fd = -1, grabbed;
 static int rel_dx, rel_dy, abs_x = -1, abs_y = -1, moved;
@@ -436,8 +532,25 @@ static void add_device(const char *name)
     }
     devs[ndev++] = d;
 }
+/* QRX_REMOTE_INPUT=FIFO: input from another computer (qrx-remote over SSH, see
+ * tools/armithlon/pi/remote): struct input_event records like evdev's, keys and buttons as
+ * usual, EV_ABS ABS_X/ABS_Y in pixels of the whole screen as a screen capture shows it (the
+ * frame's position and scale are taken off here). Opened read-write, so it never ends. */
+static void add_remote(void)
+{
+    const char *path = getenv("QRX_REMOTE_INPUT");
+    if (!path || !*path || ndev >= MAX_DEV) return;
+    for (int i = 0; i < ndev; i++) if (devs[i].remote) return;
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) { fprintf(stderr, "[LIO] remote input %s: %s\n", path, strerror(errno)); return; }
+    Dev d = { .fd = fd, .abs = 1, .remote = 1 };
+    snprintf(d.name, sizeof d.name, "remote");
+    devs[ndev++] = d;
+    fprintf(stderr, "[LIO] remote input on %s\n", path);
+}
 static void scan_devices(void)
 {
+    add_remote();
     DIR *dir = opendir(input_dir);
     if (!dir) return;
     struct dirent *e;
@@ -447,7 +560,7 @@ static void scan_devices(void)
 static void input_grab(int on)
 {
     grabbed = on && !testing;
-    for (int i = 0; i < ndev; i++) ioctl(devs[i].fd, EVIOCGRAB, grabbed ? 1 : 0);
+    for (int i = 0; i < ndev; i++) if (!devs[i].remote) ioctl(devs[i].fd, EVIOCGRAB, grabbed ? 1 : 0);
 }
 static void drop_device(int i)
 {
@@ -480,6 +593,18 @@ static void handle(const Dev *d, const struct input_event *ev)
         else if (ev->code == REL_Y) { rel_dy += ev->value; moved = 1; }
         else if (ev->code == REL_WHEEL && ev->value)   /* REL_WHEEL is positive away from the user */
             push((qrx_lio_event){ .type = QRX_LIO_WHEEL, .value = -ev->value });
+        return;
+    }
+    if (ev->type == EV_ABS && d->remote && frame_w) {           /* screen pixels to frame pixels */
+        unsigned w = dst_w ? dst_w : screen_w, h = dst_h ? dst_h : screen_h;
+        int64_t v = ev->value;
+        if (ev->code == ABS_X) {
+            v = (v - (int64_t)dst_x) * frame_w / (w ? w : 1);
+            abs_x = v < 0 ? 0 : v >= frame_w ? (int)frame_w - 1 : (int)v; if (abs_y < 0) abs_y = ptr_y; moved = 1;
+        } else if (ev->code == ABS_Y) {
+            v = (v - (int64_t)dst_y) * frame_h / (h ? h : 1);
+            abs_y = v < 0 ? 0 : v >= frame_h ? (int)frame_h - 1 : (int)v; if (abs_x < 0) abs_x = ptr_x; moved = 1;
+        }
         return;
     }
     if (ev->type == EV_ABS && d->abs && frame_w) {
@@ -523,7 +648,7 @@ int qrx_lio_poll(qrx_lio_event *e, int timeout_ms)
                 if (r < 0 && errno == EAGAIN) continue;
                 if (r <= 0) {
                     /* a FIFO in tests: its writer is gone, keep it open for the next one */
-                    if (testing && r == 0) continue;
+                    if ((testing && r == 0) || devs[i].remote) continue;
                     drop_device(i);
                     continue;
                 }
@@ -570,9 +695,15 @@ int qrx_lio_open(void)
         cursor_buf.pitch = 64 * 4; cursor_buf.size = 64 * 64 * 4;
         cursor_buf.map = calloc(1, cursor_buf.size);
     } else {
-        if (!find_output()) { fprintf(stderr, "[LIO] no connected screen on /dev/dri/card*\n"); return 0; }
-        if (!buf_create(&primary[0], screen_w, screen_h) || !buf_create(&primary[1], screen_w, screen_h) || !set_crtc()) {
-            fprintf(stderr, "[LIO] cannot set the screen mode: %s\n", strerror(errno));
+        /* vc4 can finish probing and HDMI hotplug can settle after init starts: wait for a
+         * screen up to QRX_SCREEN_WAIT seconds (default 15) */
+        const char *ws = getenv("QRX_SCREEN_WAIT");
+        int wait_ms = (ws && atoi(ws) >= 0 ? atoi(ws) : 15) * 1000;
+        int found;
+        while (!(found = find_output()) && wait_ms > 0) { usleep(500000); wait_ms -= 500; }
+        if (!found) { fprintf(stderr, "[LIO] no screen on /dev/dri/card* (no connector connected or unknown with modes)\n"); return 0; }
+        if (!set_screen_mode()) {
+            fprintf(stderr, "[LIO] cannot set any screen mode: %s\n", strerror(errno));
             return 0;
         }
         plane_id = getenv("QRX_NO_PLANE") ? 0 : find_plane();
@@ -623,13 +754,68 @@ static atomic_int audio_run;
 static snd_pcm_t *pcm;
 static qrx_lio_pull audio_pull;
 static void *audio_ctx;
+/* Volume, mute and the output, from the file QRX_AUDIO_CTL names (on the Pi /run/qrx-audio, written
+ * by qrx-audio for the taskbar's mixer): lines volume=0..100, mute=0|1, device=ALSA-NAME. Read again
+ * whenever it changes (checked twice a second); a new device reopens the sound card. */
+static int audio_gain = 256;                       /* 256 = 100 % */
+static char audio_dev[96];
+static struct timespec audio_ctl_mtime;
+static int audio_ctl_read(int first)
+{
+    const char *path = getenv("QRX_AUDIO_CTL");
+    struct stat st;
+    if (!path || stat(path, &st) != 0) return 0;
+    if (!first && st.st_mtim.tv_sec == audio_ctl_mtime.tv_sec && st.st_mtim.tv_nsec == audio_ctl_mtime.tv_nsec) return 0;
+    audio_ctl_mtime = st.st_mtim;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    char line[160], dev[96] = "";
+    int vol = 100, mute = 0;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "volume=", 7)) vol = atoi(line + 7);
+        else if (!strncmp(line, "mute=", 5)) mute = atoi(line + 5);
+        else if (!strncmp(line, "device=", 7)) snprintf(dev, sizeof dev, "%s", line + 7);
+    }
+    fclose(f);
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    /* a curve that sounds even: the square of the setting */
+    audio_gain = mute ? 0 : (vol * vol * 256 + 5000) / 10000;
+    if (dev[0] && strcmp(dev, audio_dev)) { snprintf(audio_dev, sizeof audio_dev, "%s", dev); return 2; }
+    return 1;
+}
+static snd_pcm_t *audio_pcm_open(const char *dev)
+{
+    snd_pcm_t *p = NULL;
+    if (snd_pcm_open(&p, dev, SND_PCM_STREAM_PLAYBACK, 0) < 0) {
+        fprintf(stderr, "[LIO] no sound device %s\n", dev);
+        return NULL;
+    }
+    /* 40 ms of buffer: low latency, safe against the scheduler on a busy Pi */
+    if (snd_pcm_set_params(p, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 40000) < 0) {
+        fprintf(stderr, "[LIO] sound device %s does not take 48 kHz stereo 16-bit\n", dev);
+        snd_pcm_close(p);
+        return NULL;
+    }
+    fprintf(stderr, "[LIO] sound: %s\n", dev);
+    return p;
+}
 static void *audio_main(void *arg)
 {
     (void)arg;
     int16_t buf[480 * 2];                              /* 10 ms */
+    unsigned n = 0;
     while (atomic_load(&audio_run)) {
         size_t got = audio_pull(audio_ctx, buf, 480);
         if (got < 480) memset(buf + got * 2, 0, (480 - got) * 4);
+        if (++n % 50 == 0 && audio_ctl_read(0) == 2) {           /* another output chosen */
+            snd_pcm_t *p = audio_pcm_open(audio_dev);
+            if (p) { snd_pcm_drop(pcm); snd_pcm_close(pcm); pcm = p; }
+        }
+        int g = audio_gain;
+        if (g != 256)
+            for (int i = 0; i < 960; i++) buf[i] = (int16_t)((buf[i] * g) >> 8);
         snd_pcm_sframes_t w = snd_pcm_writei(pcm, buf, 480);       /* blocks: paced by the card */
         if (w < 0) snd_pcm_recover(pcm, (int)w, 1);
     }
@@ -638,18 +824,11 @@ static void *audio_main(void *arg)
 int qrx_lio_audio_open(qrx_lio_pull pull, void *ctx)
 {
     const char *dev = getenv("QRX_ALSA_DEVICE");
-    if (snd_pcm_open(&pcm, dev ? dev : "default", SND_PCM_STREAM_PLAYBACK, 0) < 0) {
-        fprintf(stderr, "[LIO] no sound device %s\n", dev ? dev : "default");
-        pcm = NULL;
-        return 0;
-    }
-    /* 40 ms of buffer: low latency, safe against the scheduler on a busy Pi */
-    if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 40000) < 0) {
-        fprintf(stderr, "[LIO] sound device does not take 48 kHz stereo 16-bit\n");
-        snd_pcm_close(pcm);
-        pcm = NULL;
-        return 0;
-    }
+    audio_ctl_read(1);
+    if (audio_dev[0]) dev = audio_dev;
+    pcm = audio_pcm_open(dev ? dev : "default");
+    if (!pcm && dev) pcm = audio_pcm_open("default");
+    if (!pcm) return 0;
     audio_pull = pull; audio_ctx = ctx;
     atomic_store(&audio_run, 1);
     if (pthread_create(&audio_thread, NULL, audio_main, NULL)) { atomic_store(&audio_run, 0); snd_pcm_close(pcm); pcm = NULL; return 0; }

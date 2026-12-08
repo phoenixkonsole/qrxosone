@@ -30,6 +30,8 @@
 #include <CQuickDraw.h>
 #include <MemoryMgr.h>
 #include <PowerCore.h>
+#include <Components.h>
+#include <base/cpu.h>
 
 #include <chrono>
 #include <cctype>
@@ -134,8 +136,74 @@ OSErr hsetFInfo(int16_t vref, int32_t dirid, uint32_t name, uint32_t finfo)
 }
 }
 
+/* ------------------------------------------------------------------ Component Manager
+ * No components are registered.  68k: _ComponentDispatch (A82A) with the routine selector in D0
+ * and Pascal arguments; the handler pops the arguments and writes the result into the slot the
+ * caller reserved.  {argument bytes, result bytes, result value} per selector. */
+namespace
+{
+struct CompSel { int args, res; int32_t value; };
+CompSel compSel(unsigned sel)
+{
+    const int32_t invalid = -3000;      /* invalidComponentID */
+    switch(sel)
+    {
+        case 0x01: return {22, 4, 0};       /* RegisterComponent -> 0 */
+        case 0x02: return {4, 2, invalid};  /* UnregisterComponent */
+        case 0x03: return {4, 4, 0};        /* CountComponents -> 0 */
+        case 0x04: return {8, 4, 0};        /* FindNextComponent -> none */
+        case 0x05: return {20, 2, invalid}; /* GetComponentInfo */
+        case 0x06: return {0, 4, 1};        /* GetComponentListModSeed */
+        case 0x07: return {4, 4, 0};        /* OpenComponent -> no instance */
+        case 0x08: return {4, 2, 0};        /* CloseComponent */
+        case 0x0A: return {4, 2, invalid};  /* GetComponentInstanceError */
+        case 0x0B: return {6, 0, 0};        /* SetComponentInstanceError */
+        case 0x0C: return {4, 4, 0};        /* GetComponentInstanceStorage */
+        case 0x0D: return {8, 0, 0};        /* SetComponentInstanceStorage */
+        case 0x0E: return {4, 4, 0};        /* GetComponentInstanceA5 */
+        case 0x0F: return {8, 0, 0};        /* SetComponentInstanceA5 */
+        case 0x10: return {4, 4, 0};        /* GetComponentRefcon */
+        case 0x11: return {8, 0, 0};        /* SetComponentRefcon */
+        case 0x12: return {6, 4, 0};        /* RegisterComponentResource -> 0 */
+        case 0x13: return {4, 4, 0};        /* CountComponentInstances */
+        case 0x15: return {4, 2, -1};       /* OpenComponentResFile */
+        case 0x18: return {6, 2, 0};        /* CloseComponentResFile */
+        case 0x21: return {8, 4, 0};        /* OpenDefaultComponent -> no instance */
+        case 0x2D: return {8, 2, invalid};  /* OpenAComponent */
+        case 0x2E: return {12, 2, invalid}; /* OpenADefaultComponent */
+        default:   return {-1, 0, 0};
+    }
+}
+}
+
+RAW_68K_IMPLEMENTATION(ComponentDispatch)
+{
+    syn68k_addr_t retaddr = POPADDR();
+    unsigned sel = EM_D0 & 0xFF;
+    CompSel c = compSel(sel);
+    if(c.args < 0)
+    {
+        /* selector 0 (a call into a component instance) or an unknown routine: without
+           components there is no instance to call; badComponentSelector */
+        EM_D0 = (uint32_t)(int32_t)-2002;
+        return retaddr;
+    }
+    if(sel == 0x2D || sel == 0x2E)          /* the ComponentInstance* out-parameter: 0 */
+        if(uint8_t *out = G(*(GUEST<uint32_t> *)SYN68K_TO_US(EM_A7)))
+            put32(out, 0);
+    EM_A7 += c.args;
+    if(c.res == 4)
+        *(GUEST<uint32_t> *)SYN68K_TO_US(EM_A7) = (uint32_t)c.value;
+    else if(c.res == 2)
+        *(GUEST<uint16_t> *)SYN68K_TO_US(EM_A7) = (uint16_t)c.value;
+    return retaddr;
+}
+
 namespace Executor
 {
+void qrx_register_quicktime();
+void qrx_register_sprockets();
+
 void qrx_register_ppc_libs()
 {
     /* ---------------------------------------------------------------- MathLib */
@@ -450,9 +518,28 @@ void qrx_register_ppc_libs()
         return ret(cpu, cpu.r[3]);
     });
 
+
+    /* ---------------------------------------------------------------- Component Manager, PowerPC */
+    lib("InterfaceLib", "FindNextComponent", [](PowerCore &cpu) { return ret(cpu, 0); });
+    lib("InterfaceLib", "CountComponents", [](PowerCore &cpu) { return ret(cpu, 0); });
+    lib("InterfaceLib", "OpenDefaultComponent", [](PowerCore &cpu) { return ret(cpu, 0); });
+    lib("InterfaceLib", "OpenComponent", [](PowerCore &cpu) { return ret(cpu, 0); });
+    lib("InterfaceLib", "CloseComponent", [](PowerCore &cpu) { return ret(cpu, 0); });
+    lib("InterfaceLib", "GetComponentInfo", [](PowerCore &cpu) { return ret(cpu, (uint32_t)-3000); });
+    lib("InterfaceLib", "GetComponentVersion", [](PowerCore &cpu) { return ret(cpu, 0); });
+    lib("InterfaceLib", "CallComponentUPP", [](PowerCore &cpu) { return ret(cpu, (uint32_t)-2002); });
+    lib("InterfaceLib", "RegisterComponentResource", [](PowerCore &cpu) { return ret(cpu, 0); });
+    lib("InterfaceLib", "OpenADefaultComponent", [](PowerCore &cpu) {
+        if(uint8_t *p = G(cpu.r[5])) put32(p, 0);
+        return ret(cpu, (uint32_t)-3000);
+    });
+
     /* ---------------------------------------------------------------- FPDebugLib (Metrowerks profiler) */
     lib("FPDebugLib", "RegisterCodeRange", [](PowerCore &cpu) { return ret(cpu, 0); });
     lib("FPDebugLib", "LogFile_SetLogName", [](PowerCore &cpu) { return ret(cpu, 0); });
     lib("FPDebugLib", "LogFile_SetParms", [](PowerCore &cpu) { return ret(cpu, 0); });
+
+    qrx_register_quicktime();       /* QuickTimeLib: picture importers, no movies (qrx_quicktime.cpp) */
+    qrx_register_sprockets();       /* DrawSprocketLib, InputSprocketLib (qrx_sprockets.cpp) */
 }
 }

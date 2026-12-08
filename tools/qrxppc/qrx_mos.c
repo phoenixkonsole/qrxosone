@@ -1417,6 +1417,8 @@ static void stop(qrx_mos_t *m, const char *fmt, ...)
 static uint32_t service(qrx_mos_t *m, uint32_t svc)
 {
     switch (svc) {
+    case QRX_MOS_SVC_SPARE0:            /* a Process.mui task starts (qrx_mos_mui.c) */
+        return qrx_mos_mui_process_entry(m);
     case QRX_MOS_SVC_CALLDIRECTOS: {
         uint32_t base = QRX_A(6);
         int32_t lvo = (int32_t)m->ppc.cpu.gpr[3];
@@ -2140,6 +2142,8 @@ static int exec_loop(qrx_mos_t *m)
                 fc.calls = 0;
                 fc.nl_pc = m->fast_nl_pc;
                 memcpy(fc.nl_slot, m->fast_nl_slot, sizeof(fc.nl_slot));
+                fc.ex_pc = m->fast_ex_pc;
+                memcpy(fc.ex_slot, m->fast_ex_slot, sizeof(fc.ex_slot));
                 fc.gl_pc = m->fast_gl_pc;
                 fc.gl_n = m->fast_gl_n;
                 fc.gl_tab = m->fast_gl_tab;

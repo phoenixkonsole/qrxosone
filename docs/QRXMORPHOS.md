@@ -172,6 +172,36 @@ MorphOS-Programme sind fast alle MUI-Programme; die Brücke führt sie auf Zune,
 - **Aufräumen:** Endet das Programm, entsorgt QRXMorphOS übrig gebliebene Applications und
   danach seine eigenen Klassen.
 
+#### Process.mui
+
+Zune führt `MUIM_Process_Process` auf einem eigenen AROS-Task aus; dort kann der PPC-Code des
+Programms nicht laufen (nur auf dem Task des Interpreters). QRXMorphOS ersetzt Process.mui daher:
+ein Process-Objekt ist ein Zune-Semaphore-Objekt mit einem Datensatz (Quellobjekt, Quellklasse,
+Name, Priorität, Stack, ein Kill-Wort im Gastspeicher). `MUIM_Process_Launch` (und AutoLaunch)
+startet einen emulierten Task, der direkt in den Gast-Dispatcher des Quellobjekts (bzw. von
+`MUIA_Process_SourceClass`) mit `MUIM_Process_Process(&kill, proc)` springt, MorphOS- wie OS4-artig;
+`MUIM_Process_Signal` signalisiert ihn, `MUIM_Process_Kill` setzt kill, schickt CTRL-C und wartet
+(der Aufruf läuft alle 20 ms erneut), `MUIA_Process_Task` liefert ihn, DisposeObject wartet auf sein
+Ende. Unterklassen von Process.mui (`MUI_CreateCustomClass(…, "Process.mui", …)`) bekommen
+Semaphore.mui als Zune-Oberklasse; ihre Process-Methoden laufen über `super_dispatch` hier. Grenze:
+in einem verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallHookPkt) kann Kill
+nicht warten; der Task endet, sobald der Aufrufer weiterläuft. `mos-tests/proc.c` prüft beides in
+`test_mos_mui.sh` (Zune in QRX OS One 64). Anlass: Odyssey unter QRXOS4.
+
+#### Listtree.mcc
+
+Zunes Listtree hält seine Knoten (`struct MUIS_Listtree_TreeNode`) im Host-Speicher, mit
+64-Bit-Zeigern. Das Programm bekommt Spiegel im 32-Bit-Layout (`tn_Name` 8, `tn_Flags` 12,
+`tn_User` 14). Die Brücke bringt sie auf den neuesten Stand, wenn ein Knoten vorbeikommt.
+Insert, GetEntry, FindName, GetNr, Remove, Open, Close und Rename übersetzen Knoten in beide
+Richtungen: aus DoMethod, aus DoSuperMethod einer Unterklasse (RapaGUI) und wenn Zune eine
+Unterklasse des Programms aufruft. `MUIA_Listtree_Active` und die Display-, Sort-, Construct-
+und Destruct-Hooks sind ebenfalls abgedeckt. AROS' Listtree liefert bei OM_GET von
+`MUIA_Listtree_Active` den Knoten von NListtree statt des eigenen; die Brücke bildet ihn
+zurück ab. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
+(`classes-zune-nlist-class-quick classes-zune-nlisttree-class-quick
+workbench-classes-zune-listtree`).
+
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
 ![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)

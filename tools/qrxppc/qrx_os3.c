@@ -4,9 +4,11 @@
 #include "qrx_os3.h"
 #include "qrx68100ec64.h"
 #include "qrx_m68k_door.h"
+#include "qrx_amiga_chips.h"
 #include "qrx_os3_math.h"
 
 #ifdef __AROS__
+#include <proto/exec.h>
 #include <proto/dos.h>
 #include <dos/dosextens.h>
 #else
@@ -58,6 +60,7 @@ typedef struct {
     /* AddIntServer(INTB_VERTB): the program's vertical blank servers, run 50 times a second */
     uint32_t vbl[16];
     unsigned nvbl;
+    uint32_t vec6c_sys, l3stub;  /* the level 3 autovector as the system left it; the stub that calls a program's own */
     uint32_t intvec[16];       /* SetIntVector's handlers (the audio ones run: qrx_os3_audio_irq) */
     int in_vbl;
     uint64_t vbl_last;
@@ -66,7 +69,127 @@ typedef struct {
     uint8_t cia_marked[2][2];
 } os3_t;
 
+/* QRX_OS3_BREAK=off[,off...] (hex, from the program's first hunk): a debugging aid; at each such
+ * place the registers and the top of the stack go into the log, and the program goes on */
+static uint32_t os3_hunk0;
+#define OS3_BP_TRAP 0xEFFFFF00u
+#define OS3_BP_MAX 8
+static uint32_t os3_bp[OS3_BP_MAX], os3_bp_n = (uint32_t)-1, os3_bp_hits[OS3_BP_MAX];
+static uint8_t os3_bp_code[OS3_BP_MAX][6];
+static int os3_bp_armed[OS3_BP_MAX];
+
+static void os3_bp_arm(qrx_mos_t *m, uint32_t pc)
+{
+    uint32_t k;
+    if (os3_bp_n == (uint32_t)-1) {
+        const char *e = getenv("QRX_OS3_BREAK");
+        os3_bp_n = 0;
+        while (e && *e && os3_bp_n < OS3_BP_MAX) {
+            char *end;
+            os3_bp[os3_bp_n++] = (uint32_t)strtoul(e, &end, 16);
+            e = *end ? end + 1 : end;
+        }
+    }
+    if (!os3_hunk0)
+        return;
+    for (k = 0; k < os3_bp_n; k++) {
+        uint32_t a = os3_hunk0 + os3_bp[k], i;
+        if (os3_bp_armed[k] || (pc >= a && pc < a + 6u) || os3_bp_hits[k] >= 20u)
+            continue;
+        for (i = 0; i < 6; i++)
+            os3_bp_code[k][i] = qrx_mos_rd8(m, a + i);
+        qrx_mos_wr16(m, a, 0x4EF9u);                     /* jmp OS3_BP_TRAP+k.l */
+        qrx_mos_wr32(m, a + 2u, OS3_BP_TRAP + 2u * k);
+        os3_bp_armed[k] = 1;
+    }
+}
+
+/* 1 when the fault was one of the breakpoints: then the program goes on there */
+static int os3_bp_hit(qrx_mos_t *m, qec64_cpu *c)
+{
+    uint32_t k = ((uint32_t)c->fault_addr - OS3_BP_TRAP) / 2u, a, i;
+    if ((uint32_t)c->fault_addr < OS3_BP_TRAP || k >= os3_bp_n || !os3_bp_armed[k])
+        return 0;
+    a = os3_hunk0 + os3_bp[k];
+    for (i = 0; i < 6; i++)
+        qrx_mos_wr8(m, a + i, os3_bp_code[k][i]);
+    os3_bp_armed[k] = 0;
+    os3_bp_hits[k]++;
+    qrx_mos_log(m, "break +%x (task %d): d0-7 %08x %08x %08x %08x %08x %08x %08x %08x", os3_bp[k], m->cur,
+                (uint32_t)c->d[0], (uint32_t)c->d[1], (uint32_t)c->d[2], (uint32_t)c->d[3], (uint32_t)c->d[4],
+                (uint32_t)c->d[5], (uint32_t)c->d[6], (uint32_t)c->d[7]);
+    qrx_mos_log(m, "break +%x: a0-7 %08x %08x %08x %08x %08x %08x %08x %08x; sp %08x %08x %08x %08x", os3_bp[k],
+                (uint32_t)c->a[0], (uint32_t)c->a[1], (uint32_t)c->a[2], (uint32_t)c->a[3], (uint32_t)c->a[4],
+                (uint32_t)c->a[5], (uint32_t)c->a[6], (uint32_t)c->a[7], qrx_mos_rd32(m, (uint32_t)c->a[7]),
+                qrx_mos_rd32(m, (uint32_t)c->a[7] + 4u), qrx_mos_rd32(m, (uint32_t)c->a[7] + 8u),
+                qrx_mos_rd32(m, (uint32_t)c->a[7] + 12u));
+    c->pc = a;
+    return 1;
+}
+
 static char os3_lastlib[160];   /* the last OpenLibrary that failed, for the message of a call through it */
+
+/* OpenLibrary("mui/NList.mcc") and the like: programs check that a MUI class is installed before
+ * they create its objects. The objects come from Zune (MUI_NewObject on the host), so when Zune
+ * has the class (SYS:Classes/Zune) the program gets a small 68k library with that class's version
+ * and revision: Open gives the base, every other vector (MCC_Query too) returns 0. */
+static uint32_t mcc_probe(qrx_mos_t *m, const char *name, uint32_t version)
+{
+#ifdef __AROS__
+    static struct { qrx_mos_t *m; char file[64]; uint32_t base; } probes[32];
+    const char *file = strrchr(name, '/') ? strrchr(name, '/') + 1 :
+                       strrchr(name, ':') ? strrchr(name, ':') + 1 : name;
+    size_t n = strlen(file);
+    char zune[96];
+    struct Library *l;
+    uint32_t base, code, k;
+    UWORD ver, rev;
+    if (n < 5 || n >= 64 || (strcasecmp(file + n - 4, ".mcc") && strcasecmp(file + n - 4, ".mui")))
+        return 0;
+    for (k = 0; k < 32; k++)
+        if (probes[k].m == m && !strcmp(probes[k].file, file))
+            return qrx_mos_rd16(m, probes[k].base + 20u) >= version ? probes[k].base : 0;
+    snprintf(zune, sizeof(zune), "Zune/%s", file);
+    l = OpenLibrary((CONST_STRPTR)zune, 0);
+    if (!l)
+        return 0;
+    ver = l->lib_Version;
+    rev = l->lib_Revision;
+    CloseLibrary(l);
+    /* 8 vectors (Open, Close, Expunge, Reserved, MCC_Query...), a 34-byte base, the name, code */
+    base = qrx_mos_perm(m, 48u + 34u + 64u + 8u, 4);
+    if (!base)
+        return 0;
+    base += 48u;
+    code = base + 34u + 64u;
+    qrx_mos_wr32(m, code, 0x200E4E75u);          /* move.l a6,d0; rts */
+    qrx_mos_wr32(m, code + 4u, 0x70004E75u);     /* moveq #0,d0; rts */
+    for (k = 1; k <= 8; k++) {
+        qrx_mos_wr16(m, base - 6u * k, 0x4EF9u);
+        qrx_mos_wr32(m, base - 6u * k + 2u, k == 1 ? code : code + 4u);
+    }
+    for (k = 0; k < n; k++)
+        qrx_mos_wr8(m, base + 34u + k, (uint8_t)file[k]);
+    qrx_mos_wr8(m, base + 8u, 9);                /* NT_LIBRARY */
+    qrx_mos_wr32(m, base + 10u, base + 34u);     /* ln_Name */
+    qrx_mos_wr16(m, base + 16u, 48u);            /* lib_NegSize */
+    qrx_mos_wr16(m, base + 18u, 34u);            /* lib_PosSize */
+    qrx_mos_wr16(m, base + 20u, ver);
+    qrx_mos_wr16(m, base + 22u, rev);
+    qrx_mos_wr16(m, base + 32u, 1);              /* lib_OpenCnt */
+    for (k = 0; k < 32; k++)
+        if (!probes[k].m) {
+            probes[k].m = m;
+            snprintf(probes[k].file, sizeof(probes[k].file), "%s", file);
+            probes[k].base = base;
+            break;
+        }
+    return ver >= version ? base : 0;
+#else
+    (void)m; (void)name; (void)version;
+    return 0;
+#endif
+}
 
 /* ---- the chip registers of a (Vampire) Amiga
  * $BF0000-$DFFFFF stays out of the heap, so that programs that touch the chips directly write
@@ -83,17 +206,28 @@ static uint64_t now_us(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
+/* the chips' beam time for VPOSR/VHPOSR reads (the CPU is the first member of os3_t) */
+static uint64_t beam_clock(qec64_cpu *c)
+{
+    return now_us() - ((os3_t *)(void *)c)->chip_t0;
+}
 static void chipset_init(qrx_mos_t *m, os3_t *o)
 {
     if (m->mem_size < CHIP_HI || getenv("QRX_OS3_NOCHIPS") ||
         qrx_mos_alloc_abs(m, CHIP_LO, CHIP_HI - CHIP_LO) != CHIP_LO)
         return;
     o->chipset = 1;
+    o->cpu.amiga_chips = !getenv("QRX_OS3_NOBLITTER");   /* blitter, AGA palette, beam: qrx_amiga_chips.h */
+    o->cpu.amiga_clock = beam_clock;
     qrx_mos_wr8(m, 0xBFE001u, 0xFFu);       /* CIA-A PRA: /FIR1 /FIR0 up, no disk change */
     qrx_mos_wr16(m, 0xDFF016u, 0xFF00u);    /* POTGOR: right buttons up */
+    qrx_mos_wr16(m, 0xDFD400u, 0x03F0u);    /* DMACON as the writes leave it, from the system's: DMAEN, bitplanes, copper, blitter, sprites (qrx_amiga_chips.h) */
+    qrx_mos_wr16(m, 0xDFF07Cu, 0x00F8u);    /* DENISEID: Lisa, the AGA display chip (programs check it for AGA) */
     if (o->cpu.ac68080)                     /* VAMPIRE VERSION: a V4 Standalone (Arne, Maggie), x12 */
         qrx_mos_wr16(m, 0xDFF3FCu, 0x050Cu);
     o->chip_t0 = now_us();
+    o->vec6c_sys = qrx_mos_rd32(m, 0x6Cu);
+    o->l3stub = qrx_mos_perm(m, 32, 4);
 }
 /* one interrupt server (struct Interrupt) as exec calls it: A1 is_Data, A5 is_Code, A6 SysBase */
 static void call_server_d1(qrx_mos_t *m, uint32_t is, uint32_t d1)
@@ -205,6 +339,13 @@ static void cia_run(qrx_mos_t *m, os3_t *o, uint64_t t)
  * task, on its stack, never nested; the AMMX registers are the task's again afterwards. */
 uint32_t qrx_os3_seconds;
 /* --seconds: the program's time is up */
+/* the --seconds limit is reached (for HLE calls that wait for the user) */
+static int os3_time_over(qrx_mos_t *m)
+{
+    os3_t *o = (os3_t *)m->cpu68;
+    return qrx_os3_seconds && o && now_us() - o->start_us >= (uint64_t)qrx_os3_seconds * 1000000u;
+}
+
 static int time_up(qrx_mos_t *m, os3_t *o)
 {
     if (!qrx_os3_seconds || m->exited)
@@ -216,6 +357,15 @@ static int time_up(qrx_mos_t *m, os3_t *o)
         uint32_t pc = (uint32_t)m->ppc.cpu.pc, i;
         char hex[3 * 128 + 1];
         qrx_mos_log(m, "time limit at 68k pc 0x%08x", pc);
+        if (pc >= QRX_MOS_MAGIC_BASE) {   /* blocked in an HLE call: the caller's code and registers */
+            uint32_t sp = (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(7)];
+            qrx_mos_log(m, "time limit: in an HLE call, D0 %08x D1 %08x A0 %08x A1 %08x A6 %08x, "
+                        "return to 0x%08x, stack 0x%08x", (uint32_t)m->ppc.cpu.gpr[QRX_M68_D(0)],
+                        (uint32_t)m->ppc.cpu.gpr[QRX_M68_D(1)], (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(0)],
+                        (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(1)], (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(6)],
+                        (uint32_t)m->ppc.cpu.lr, sp);
+            pc = (uint32_t)m->ppc.cpu.lr;
+        }
         for (i = 0; getenv("QRX_OS3_FAULTDUMP") && i < 128; i++)
             snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 64u + i));
         if (getenv("QRX_OS3_FAULTDUMP"))
@@ -233,14 +383,22 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     unsigned i;
     int vbl;
     unsigned aud;
+    uint32_t l3 = 0;
     if (o->in_vbl || m->depth)
         return;
     /* the audio interrupts (a channel took its buffer) of the handlers SetIntVector installed */
     aud = o->chipset && (o->intvec[7] | o->intvec[8] | o->intvec[9] | o->intvec[10]) ? qrx_os3_audio_irq() : 0u;
-    if (!o->nvbl && !(m->cia_able[0] | m->cia_able[1]) && !aud)
+    /* a program that took the machine over and put its own level 3 handler into the vector table
+     * (VBR + $6C) with the vertical blank enabled in INTENA: it runs as the interrupt */
+    if (o->chipset && o->l3stub) {
+        uint32_t v = qrx_mos_rd32(m, (uint32_t)o->cpu.vbr + 0x6Cu);
+        if (v && v != o->vec6c_sys && v < m->mem_size && (qrx_os3_intena() & 0x4020u) == 0x4020u)
+            l3 = v;
+    }
+    if (!o->nvbl && !(m->cia_able[0] | m->cia_able[1]) && !aud && !l3)
         return;
     t = now_us();
-    vbl = o->nvbl && t - o->vbl_last >= 20000u;
+    vbl = (o->nvbl || l3) && t - o->vbl_last >= 20000u;
     if (vbl)
         o->vbl_last = t;
     o->in_vbl = 1;
@@ -249,6 +407,18 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     memcpy(e, o->cpu.e, sizeof e);
     for (i = 0; vbl && i < o->nvbl && !m->exited; i++)
         call_server(m, o->vbl[i]);
+    if (vbl && l3 && !m->exited) {
+        /* move.w #$006C,-(sp); pea ret(pc); move.w #$2300,-(sp); jmp handler; ret: rts: the
+         * handler's RTE takes the frame, the RTS ends the call */
+        static const uint16_t stub[] = { 0x3F3C, 0x006C, 0x487A, 0x000C, 0x3F3C, 0x2300, 0x4EF9 };
+        uint32_t regs[15] = { 0 }, k;
+        for (k = 0; k < 7; k++)
+            qrx_mos_wr16(m, o->l3stub + 2u * k, stub[k]);
+        qrx_mos_wr32(m, o->l3stub + 14u, l3);
+        qrx_mos_wr16(m, o->l3stub + 18u, 0x4E75u);
+        qrx_os3_intreq(m, 0x0020u);                 /* VERTB */
+        qrx_mos_call_68k(m, o->l3stub, regs);
+    }
     for (i = 0; aud && i < 4 && !m->exited; i++)
         /* as exec's dispatcher: a request a handler before cleared is not served again */
         if ((qrx_os3_audio_irq() & (1u << i)) && o->intvec[7 + i])
@@ -270,6 +440,8 @@ static int os3_idle(qrx_mos_t *m)
     uint64_t before = o->vbl_last;
     if (time_up(m, o))
         return 1;
+    if (qrx_os3_handler_poll(m))
+        return 1;                           /* a DOS packet for the handler (--mount) */
     vbl_run(m, o);
     if (o->chipset)
         qrx_os3_audio_tick(m);              /* the chips play on while the program waits */
@@ -279,12 +451,15 @@ static int os3_idle(qrx_mos_t *m)
 static void chipset_tick(qrx_mos_t *m, os3_t *o)
 {
     uint64_t t = now_us() - o->chip_t0;
-    uint32_t line = (uint32_t)((t % 20000u) * 313u / 20000u), fb;
+    uint32_t fb;
     if (!o->chipset)
         return;
     /* VPOSR (V8 in bit 0, LOF) and VHPOSR (V7-V0, H8-H1) */
-    qrx_mos_wr16(m, 0xDFF004u, (uint16_t)(0x8000u | (line >> 8)));
-    qrx_mos_wr16(m, 0xDFF006u, (uint16_t)((line & 0xFFu) << 8 | (uint32_t)(t % 64u) * 227u / 64u));
+    {
+        uint8_t b[4];
+        qrx_amiga_beam(t, b);
+        memcpy(m->mem + 0xDFF004u, b, 4);
+    }
     qrx_mos_wr32(m, 0xDE0008u, (uint32_t)(t * 80u));
     /* $DFF204: a counter that runs up through the frame and starts again at the vertical blank
      * (Zelda ROTH's SDL waits for the next frame by watching it fall) */
@@ -300,6 +475,15 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
     o->chip_last = t;
     /* SAGA's write-only registers read back at $DFE000 (programs save GFXMODE and the pointer so) */
     memcpy(m->mem + 0xDFE000u, m->mem + 0xDFF000u, 0x200u);
+    {   /* the program's own copper list and bitplanes (qrx_os3_ocs.c) */
+        const uint8_t *pb;
+        uint32_t pw, ph;
+        if (qrx_os3_ocs_frame(m, &pb, &pw, &ph)) {
+            qrx_mos_gui_argb(m, pb, pw, ph);
+            o->present_us = now_us() - o->chip_t0 - t;
+            return;
+        }
+    }
     qrx_mos_gui_planar(m);
     fb = qrx_mos_rd32(m, 0xDFF1ECu);
     if (fb) {
@@ -377,6 +561,8 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
             return fail(m, QRX_MOS_ERR_MEMORY, "no memory for hunk %u (%u bytes)", i, len[i]);
         qrx_mos_wr32(m, blk, len[i] + 8u);
         base[i] = blk + 8u;
+        if (!i && !os3_hunk0)
+            os3_hunk0 = base[0];              /* QRX_OS3_BREAK's offsets count from here */
         if (i)
             qrx_mos_wr32(m, base[i - 1] - 4u, (base[i] - 4u) >> 2);
     }
@@ -563,6 +749,12 @@ static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
     W(QRX_M68KD_PC) = (uint32_t)c->pc;
     W(QRX_M68KD_FPU) = c->fpu68881 ? 1u : 0u;
     W(QRX_M68KD_AMMX) = c->ac68080 ? 1u : 0u;
+    W(QRX_M68KD_CHIPS) = c->amiga_chips ? 1u : 0u;
+    if (c->amiga_chips && c->amiga_clock) {
+        uint64_t bt = c->amiga_clock(c);
+        W(QRX_M68KD_BEAMT) = (uint32_t)(bt >> 32);
+        W(QRX_M68KD_BEAMT + 4) = (uint32_t)bt;
+    }
     if (c->ac68080) {
         for (i = 0; i < 8; i++) {
             W(QRX_M68KD_DHI + 4 * i) = c->dhi[i];
@@ -818,7 +1010,11 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
         }
     }
     before = c->instructions;
+    if (os3_bp_n)
+        os3_bp_arm(m, (uint32_t)c->pc);
     st = cpu_run(m, c, budget ? budget : 1u);
+    if (st == QEC64_BUS_FAULT && os3_bp_n && os3_bp_n != (uint32_t)-1 && os3_bp_hit(m, c))
+        st = QEC64_RUNNING;
     for (i = 0; i < 8; i++) {
         s->gpr[QRX_M68_D(i)] = (uint32_t)c->d[i];
         s->gpr[QRX_M68_A(i)] = (uint32_t)c->a[i];
@@ -1060,6 +1256,9 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
+    if ((lvo == -684 || lvo == -690 || lvo == -240) && !strcmp(m->libs[libi].def->name, "dos.library") &&
+        qrx_os3_handler_call(m, lvo, r))
+        return 1;                           /* AROS' DOS devices: FindDosEntry, NextDosEntry, DoPkt */
     if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
         /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
          * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
@@ -1199,6 +1398,8 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             if (qrx_mos_find_lib(m, name, ver))
                 return 0;                     /* the HLE's own */
             b = qrx_os3_open68(m, name, ver);
+            if (!b)
+                b = mcc_probe(m, name, ver);
             if (!b) {
                 /* (QRXMorphOS reports it missing; a later call through its 0 base names it) */
                 snprintf(os3_lastlib, sizeof(os3_lastlib), "%s %u", name, ver);
@@ -1336,6 +1537,7 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
 
 extern qrx_mos_libdef_t qrx_os3_blib_defs[];
 extern const unsigned qrx_os3_nblibs;
+int qrx_os3_minigl_available(void);
 
 void qrx_os3_prepare(void)
 {
@@ -1344,6 +1546,13 @@ void qrx_os3_prepare(void)
     qrx_mos_nextra = 0;
     for (k = 0; k < qrx_os3_nblibs && k < 32; k++)
         qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_blib_defs[k];
+#ifdef __AROS__
+    /* minigl.library on the board's GL door (qrx_os3_minigl.c) */
+    if (qrx_os3_minigl_available() && qrx_mos_nextra < 32) {
+        extern const qrx_mos_libdef_t qrx_os3_minigl_lib;
+        qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_minigl_lib;
+    }
+#endif
 }
 
 
@@ -1380,6 +1589,7 @@ int qrx_os3_init(qrx_mos_t *m)
     m->cpu68_run = run68;
     m->audio_io = qrx_os3_audio_io;
     m->lib_override = lib_override;
+    m->time_over = os3_time_over;
     m->no_jit = 1;
     qrx_os3_bridge_init(m);
     chipset_init(m, o);
