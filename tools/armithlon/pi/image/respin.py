@@ -6,19 +6,21 @@ everything that changed since comes from the repository or the arguments:
   - the appliance's files (rootfs/ here: init scripts, session, settings service, App Store, logs)
     and qrx-console (../console), built static here
   - config.txt, cmdline.txt, qrx.txt (boot/ here)
-  - the engines (--engine32 qrx68100_full_run, --engine64 qrx_ec64_run, both AArch64)
-  - QRX OS One 64 (--qrx64: the qrxos64 directory of the prebuilt-toolchains archive
-    qrxos64-desktop-*.tar.xz, kickstart/ and System64/): its kernel to QRXBOOT/qrx64, its system
-    to /data/qrx64 (booted through hostfs, so the App Store installs into it); --extra64-c adds
-    m68k64 programs to its C: when it lacks them
+  - the system as an update slot (qrx-update): /data/system/slots/VERSION gets both engines
+    (--engine32 qrx68100_full_run, --engine64 qrx_ec64_run, both AArch64), the 32-bit system
+    (the base's, or --system32 DIR with System/, aros-rom.bin, aros-ext.bin, boot.adf), QRX OS One
+    64 (--qrx64: kickstart/ and System64/, booted through hostfs; also to QRXBOOT/qrx64) and the
+    USERDATA list; /qrx's files point into it. --extra64-c adds m68k64 programs to its C: when it
+    lacks them. --slot-out DIR copies the slot for make-update.sh, --update-pub the channel's key.
   - apps installed in advance (--apps DIR of .tar.xz archives): only archives whose SHA-256 is in
     the image's App Store catalog, each into the system its catalog line names (m68k: /data/Apps,
-    m68k64: /data/qrx64/Apps), marked with its version as the App Store does
+    m68k64: /data/user/Apps64, SYS:Apps in QRX OS One 64), marked with its version as the App Store does
   - programs of developer mode (--debs: unpacked Ubuntu arm64 packages: dropbear, sftp-server,
     rsync, gdbserver) with the libraries they load that BASE lacks
 
   respin.py --base BASE.img.xz --engine32 E32 --engine64 E64 --qrx64 DIR [--extra64-c DIR]
-            [--apps DIR] [--debs DIR] --version TEXT --out OUT.img
+            [--apps DIR] [--debs DIR] [--system32 DIR] [--update-pub PEM] [--slot-out DIR]
+            --version TEXT --out OUT.img
 Needs mtools, debugfs, mkfs.ext4, mkfs.vfat, sfdisk, xz and aarch64-linux-gnu-gcc (and -readelf).
 """
 import argparse, hashlib, os, shutil, stat, subprocess, sys, tempfile
@@ -93,6 +95,10 @@ def main():
     ap.add_argument('--extra64-c')
     ap.add_argument('--apps')
     ap.add_argument('--debs')
+    ap.add_argument('--system32', help='a 32-bit system to use instead of the base image\'s: '
+                    'a directory with System/, aros-rom.bin, aros-ext.bin, boot.adf')
+    ap.add_argument('--update-pub', help='the public key of the update channel (Ed25519 PEM)')
+    ap.add_argument('--slot-out', help='also copy the system slot here (for make-update.sh)')
     o = ap.parse_args()
     out = Path(o.out).resolve()
     W = Path(tempfile.mkdtemp(prefix='respin-', dir=out.parent))
@@ -126,6 +132,13 @@ def main():
         shutil.copy2(ares / 'host/ares-signatures', root / 'qrx/ares/signatures')
         run('aarch64-linux-gnu-gcc', '-static', '-Os', '-Wall', '-o', root / 'usr/sbin/qrx-console',
             HERE.parent / 'console/qrx-console.c')
+        # remote control (qrx-pi from a Mac) and the update's signature check (the image's libcrypto)
+        run('aarch64-linux-gnu-gcc', '-static', '-O2', '-Wall', '-o', root / 'usr/sbin/qrx-remote',
+            HERE.parent / 'remote/qrx-remote.c')
+        run('aarch64-linux-gnu-gcc', '-O2', '-Wall', '-o', root / 'usr/sbin/qrx-verify',
+            HERE.parent / 'update/qrx-verify.c', '-lcrypto')
+        if o.update_pub:
+            shutil.copy2(o.update_pub, root / 'etc/qrx/update.pub')
         if o.debs:
             d = Path(o.debs)
             for rel in ('usr/sbin/dropbear', 'usr/bin/dropbearkey', 'usr/bin/dbclient', 'usr/lib/openssh/sftp-server',
@@ -145,26 +158,60 @@ def main():
         for f in ('etc/qrx/grown', 'etc/qrx/grow-fs', 'etc/qrx/boots', 'etc/machine-id', 'qrx/System/hostfs-boot-marker.txt'):
             (root / f).unlink(missing_ok=True)
 
-        # ---- the engines
-        shutil.copy2(o.engine32, root / 'qrx/bin/armithlon')
-        shutil.copy2(o.engine64, root / 'qrx/bin/armithlon64')
+        # ---- the system as an update slot (qrx-update): /data/system/slots/VERSION holds the
+        # engines, both systems and the kickstart; /data/user what is the user's
+        sys_d = root / 'data/system'
+        shutil.rmtree(sys_d, ignore_errors=True)
+        slot = sys_d / 'slots' / o.version
+        (slot / 'bin').mkdir(parents=True)
+        shutil.copy2(o.engine32, slot / 'bin/armithlon')
+        shutil.copy2(o.engine64, slot / 'bin/armithlon64')
         for e in ('armithlon', 'armithlon64'):
-            add_with_libs(root, f'qrx/bin/{e}', root)
+            add_with_libs(root, str((slot / 'bin' / e).relative_to(root)), root)
+        s32 = Path(o.system32) if o.system32 else root / 'qrx'
+        for f in ('aros-rom.bin', 'aros-ext.bin', 'boot.adf'):
+            shutil.copy2(s32 / f, slot / f)
+        shutil.copytree(s32 / 'System', slot / 'System', symlinks=True)
+        (slot / 'System/hostfs-boot-marker.txt').unlink(missing_ok=True)
+        # the image's own /qrx (the start before any slot) points into this slot
+        for f in ('System', 'aros-rom.bin', 'aros-ext.bin', 'boot.adf', 'bin/armithlon', 'bin/armithlon64'):
+            p = root / 'qrx' / f
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p)
+            else:
+                p.unlink(missing_ok=True)
+            os.symlink('/' + str((slot / f).relative_to(root)), p)
+        (slot / 'VERSION').write_text(o.version + '\n')
+        users = ['System64/Apps Apps64', 'System64/Home Home64']
+        if (slot / 'System/Prefs/Env-Archive').is_dir():
+            users.append('System/Prefs/Env-Archive Prefs32')
+        (slot / 'USERDATA').write_text('# PATH-IN-SLOT NAME: /data/user/NAME is mounted there\n' + '\n'.join(users) + '\n')
+        (sys_d / 'state').write_text(f'current={o.version}\n')
+        user = root / 'data/user'
+        for n in ('Apps64', 'Home64'):
+            (user / n).mkdir(parents=True, exist_ok=True)
 
-        # ---- QRX OS One 64: kernel and kickstart on QRXBOOT, the system on the Linux partition
+        # ---- QRX OS One 64: kernel and kickstart in the slot (and on QRXBOOT as before)
         q = Path(o.qrx64)
         shutil.rmtree(boot / 'qrx64', ignore_errors=True)
         shutil.copytree(q / 'kickstart', boot / 'qrx64')
+        shutil.copytree(q / 'kickstart', slot / 'qrx64')
         (boot / 'QRXOS64.img').unlink(missing_ok=True)
-        s64 = root / 'data/qrx64'
-        shutil.rmtree(s64, ignore_errors=True)
+        shutil.rmtree(root / 'data/qrx64', ignore_errors=True)
+        s64 = slot / 'System64'
         shutil.copytree(q / 'System64', s64, symlinks=True)
+        ss = s64 / 'S/Startup-Sequence'
+        if 'qrx-booted' not in ss.read_text(errors='replace'):
+            with open(ss, 'a') as f:
+                f.write('; the desktop is up: the Pi\'s update guard (qrx-update good) takes this version as working\n'
+                        'Echo >SYS:T/qrx-booted "ok"\n')
+        (s64 / 'T').mkdir(exist_ok=True)
         if o.extra64_c:
             for f in sorted(Path(o.extra64_c).iterdir()):
                 if not (s64 / 'C' / f.name).exists():
                     shutil.copy2(f, s64 / 'C' / f.name)
                     print(f'  + QRX OS One 64 C:{f.name}')
-        (s64 / 'Apps').mkdir(exist_ok=True)
+        (s64 / 'Apps').mkdir(exist_ok=True); (s64 / 'Home').mkdir(exist_ok=True)
 
         # ---- apps in advance, only with the catalog's checksum
         if o.apps:
@@ -179,7 +226,7 @@ def main():
                 if h not in cat:
                     print(f'  ! {a.name}: not in the catalog, left out'); continue
                 aid, ver, arch = cat[h]
-                dst = (s64 if arch == 'm68k64' else root / 'data') / 'Apps'
+                dst = user / 'Apps64' if arch == 'm68k64' else root / 'data/Apps'
                 dst.mkdir(parents=True, exist_ok=True)
                 tmp = W / ('app-' + aid); tmp.mkdir()
                 run('tar', '-xJf', a, '-C', tmp)
@@ -189,6 +236,9 @@ def main():
                 (dst / aid / '.qrx-store').write_text(ver + '\n')
                 shutil.rmtree(tmp, ignore_errors=True)
                 print(f'  + app {aid} {ver} ({arch}) -> /{(dst / aid).relative_to(root)}')
+        if o.slot_out:
+            shutil.rmtree(o.slot_out, ignore_errors=True)
+            shutil.copytree(slot, o.slot_out, symlinks=True)
 
         # ---- boot partition files
         for f in ('config.txt', 'cmdline.txt', 'qrx.txt'):

@@ -95,7 +95,7 @@ bt-remove)
     bluetoothctl remove "$1" | tail -1 ;;
 system)
     case "$1" in 32|64) ;; *) echo "32 or 64"; exit 2 ;; esac
-    if [ "$1" = 64 ] && ! { [ -s /boot/qrx64/core.elf ] && { [ -e /data/qrx64/AROS.boot ] || [ -s /boot/QRXOS64.img ]; }; }; then
+    if [ "$1" = 64 ] && ! { { [ -s /boot/qrx64/core.elf ] || [ -s "${QRX_SLOT:-/qrx}/qrx64/core.elf" ]; } && { [ -e /data/qrx64/AROS.boot ] || [ -e "${QRX_SLOT:-/qrx}/System64/AROS.boot" ] || [ -s /boot/QRXOS64.img ]; }; }; then
         echo "QRX OS One 64 is not on the card (qrx64/ on QRXBOOT and /data/qrx64 or QRXOS64.img)"; exit 1
     fi
     touch /boot/qrx.txt

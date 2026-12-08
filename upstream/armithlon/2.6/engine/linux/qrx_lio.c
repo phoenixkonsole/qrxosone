@@ -499,7 +499,7 @@ static void watch_vt(void)
 
 /* ------------------------------------------------------------------ input */
 #define MAX_DEV 32
-typedef struct { int fd, abs; struct input_absinfo ax, ay; char name[64]; } Dev;
+typedef struct { int fd, abs, remote; struct input_absinfo ax, ay; char name[64]; } Dev;
 static Dev devs[MAX_DEV];
 static int ndev, inotify_fd = -1, grabbed;
 static int rel_dx, rel_dy, abs_x = -1, abs_y = -1, moved;
@@ -531,8 +531,25 @@ static void add_device(const char *name)
     }
     devs[ndev++] = d;
 }
+/* QRX_REMOTE_INPUT=FIFO: input from another computer (qrx-remote over SSH, see
+ * tools/armithlon/pi/remote): struct input_event records like evdev's, keys and buttons as
+ * usual, EV_ABS ABS_X/ABS_Y in pixels of the whole screen as a screen capture shows it (the
+ * frame's position and scale are taken off here). Opened read-write, so it never ends. */
+static void add_remote(void)
+{
+    const char *path = getenv("QRX_REMOTE_INPUT");
+    if (!path || !*path || ndev >= MAX_DEV) return;
+    for (int i = 0; i < ndev; i++) if (devs[i].remote) return;
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) { fprintf(stderr, "[LIO] remote input %s: %s\n", path, strerror(errno)); return; }
+    Dev d = { .fd = fd, .abs = 1, .remote = 1 };
+    snprintf(d.name, sizeof d.name, "remote");
+    devs[ndev++] = d;
+    fprintf(stderr, "[LIO] remote input on %s\n", path);
+}
 static void scan_devices(void)
 {
+    add_remote();
     DIR *dir = opendir(input_dir);
     if (!dir) return;
     struct dirent *e;
@@ -542,7 +559,7 @@ static void scan_devices(void)
 static void input_grab(int on)
 {
     grabbed = on && !testing;
-    for (int i = 0; i < ndev; i++) ioctl(devs[i].fd, EVIOCGRAB, grabbed ? 1 : 0);
+    for (int i = 0; i < ndev; i++) if (!devs[i].remote) ioctl(devs[i].fd, EVIOCGRAB, grabbed ? 1 : 0);
 }
 static void drop_device(int i)
 {
@@ -575,6 +592,18 @@ static void handle(const Dev *d, const struct input_event *ev)
         else if (ev->code == REL_Y) { rel_dy += ev->value; moved = 1; }
         else if (ev->code == REL_WHEEL && ev->value)   /* REL_WHEEL is positive away from the user */
             push((qrx_lio_event){ .type = QRX_LIO_WHEEL, .value = -ev->value });
+        return;
+    }
+    if (ev->type == EV_ABS && d->remote && frame_w) {           /* screen pixels to frame pixels */
+        unsigned w = dst_w ? dst_w : screen_w, h = dst_h ? dst_h : screen_h;
+        int64_t v = ev->value;
+        if (ev->code == ABS_X) {
+            v = (v - (int64_t)dst_x) * frame_w / (w ? w : 1);
+            abs_x = v < 0 ? 0 : v >= frame_w ? (int)frame_w - 1 : (int)v; if (abs_y < 0) abs_y = ptr_y; moved = 1;
+        } else if (ev->code == ABS_Y) {
+            v = (v - (int64_t)dst_y) * frame_h / (h ? h : 1);
+            abs_y = v < 0 ? 0 : v >= frame_h ? (int)frame_h - 1 : (int)v; if (abs_x < 0) abs_x = ptr_x; moved = 1;
+        }
         return;
     }
     if (ev->type == EV_ABS && d->abs && frame_w) {
@@ -618,7 +647,7 @@ int qrx_lio_poll(qrx_lio_event *e, int timeout_ms)
                 if (r < 0 && errno == EAGAIN) continue;
                 if (r <= 0) {
                     /* a FIFO in tests: its writer is gone, keep it open for the next one */
-                    if (testing && r == 0) continue;
+                    if ((testing && r == 0) || devs[i].remote) continue;
                     drop_device(i);
                     continue;
                 }

@@ -44,6 +44,13 @@ fi
 dbus-daemon --system --fork
 /usr/libexec/bluetooth/bluetoothd -n >/run/bluetoothd.log 2>&1 &
 
+# SSH (keys only) whenever a key is there: a Mac can watch, steer and update QRX OS One while it
+# runs (tools/armithlon/pi/remote/qrx-pi); ssh=0 in qrx.txt switches it off
+if ! grep -qE '^[[:space:]]*ssh[[:space:]]*=[[:space:]]*0' /boot/qrx.txt 2>/dev/null; then
+    /usr/sbin/qrx-sshd keys
+    [ -s /root/.ssh/authorized_keys ] && /usr/sbin/qrx-sshd
+fi
+
 # Diagnostics for a card reader: QRXBOOT/qrx-log/ (qrx-log), once the display driver had a moment
 n=$(cat /etc/qrx/boots 2>/dev/null || echo 0); echo $((n + 1)) > /etc/qrx/boots
 (sleep 3; /usr/sbin/qrx-log boot) &
