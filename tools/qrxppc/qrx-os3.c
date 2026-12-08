@@ -54,7 +54,7 @@ void qrx_bt_anchor(void) {}
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir] [--seconds s [--hold]] [--start-at s]\n"
+            "usage: %s [--info] [--trace] [--stats] [--wb] [--cx-popup] [--mem MiB] [--root dir] [--seconds s [--hold]] [--start-at s]\n"
             "          [--assign NAME=dir]... <amigaos-68k-program> [arguments...]\n"
             "       %s [options] --mount DEV: DOSDriver   (a 68k file system handler as an AROS device)\n",
             argv0, argv0);
@@ -98,7 +98,7 @@ int main(int argc, char **argv)
     uint32_t start_at = 0;
     uint64_t t0 = qrx_mos_now_ms();
     static qrx_mos_t m;
-    int info = 0, trace = 0, wb = 0, stats = 0, i, rc;
+    int info = 0, trace = 0, wb = 0, cx_popup = 0, stats = 0, i, rc;
     uint32_t heartbeat = 0;
     int nojit = 0, jitbench = 0, mostrace_on = 0;
     const char *tracelib = NULL;
@@ -122,6 +122,8 @@ int main(int argc, char **argv)
             trace = 1;
         else if (strcmp(argv[i], "--wb") == 0)
             wb = 1;   /* a Workbench start (also QRX_MOS_WB=1), see qrx_mos_run */
+        else if (strcmp(argv[i], "--cx-popup") == 0)
+            cx_popup = 1;   /* commodities get CXCMD_APPEAR once (Exchange's "Show"), see commodities.library */
         else if (strcmp(argv[i], "--heartbeat") == 0 && i + 1 < argc)
             heartbeat = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--tracelib") == 0 && i + 1 < argc)
@@ -250,6 +252,7 @@ int main(int argc, char **argv)
     }
     m.trace = trace;
     m.wb_start = wb || getenv("QRX_MOS_WB") != NULL;
+    m.cx_popup = cx_popup;
     {
         uint32_t seg = 0;
         st = qrx_os3_load(&m, data, size, &seg);

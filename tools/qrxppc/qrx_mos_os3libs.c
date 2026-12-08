@@ -8,7 +8,8 @@
  * ARexx port simply receives no commands.
  *
  * commodities: brokers and objects are guest blocks with their type, state and error; there is no
- * input handler, so no commodity message ever arrives (hotkeys do nothing; the program runs).
+ * input handler, so hotkeys do nothing (the program runs); QRXOS3 --cx-popup sends one CXCMD_APPEAR
+ * and one hotkey event.
  *
  * lowlevel: GetKey is AROS' own, port 1 a game controller made of keys (see l_readjoyport), the
  * mouse on port 0; QRXOS3 runs the VBlank interrupts; ElapsedTime measures with the host's clock.
@@ -270,9 +271,20 @@ static uint32_t cxobj(qrx_mos_t *m, uint32_t type)
     return o;
 }
 
+#define CX_SEND 3u
+static uint32_t first_sender;
+
+/* CreateCxObj(type D0, arg1 A0, arg2 A1): a sender keeps its port (12) and ID (16) */
 static uint32_t c_createcxobj(qrx_mos_t *m)
 {
-    return cxobj(m, QRX_D(0));
+    uint32_t o = cxobj(m, QRX_D(0));
+    if (o && QRX_D(0) == CX_SEND) {
+        WR32(o + 12, QRX_A(0));
+        WR32(o + 16, QRX_A(1));
+        if (!first_sender)
+            first_sender = o;
+    }
+    return o;
 }
 
 /* CxBroker(newbroker A0, error D0): nb_Version 0, nb_Name 2, nb_Title 6, nb_Descr 10, nb_Unique 14,
@@ -313,6 +325,43 @@ static uint32_t c_cxbroker(qrx_mos_t *m)
     return o;
 }
 
+/* a CxMsg here (64 bytes): struct Message (20), type 20, id 24, data 28, an InputEvent at 32 */
+#define CXM_IEVENT 0x20u
+#define CXM_COMMAND 0x40u
+#define CXCMD_APPEAR 35u
+
+static void cx_send(qrx_mos_t *m, uint32_t port, uint32_t type, uint32_t id)
+{
+    uint32_t msg = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+    if (!msg)
+        return;
+    WR16(msg + 18, 64);
+    WR32(msg + 20, type);
+    WR32(msg + 24, id);
+    if (type == CXM_IEVENT) {
+        WR32(msg + 28, msg + 32);
+        WR8(msg + 36, 1);       /* ie_Class IECLASS_RAWKEY */
+        WR16(msg + 38, 0x40);   /* ie_Code: the space bar */
+    }
+    qrx_mos_put_msg(m, port, msg);
+}
+
+/* QRXOS3 --cx-popup stands in for Exchange's "Show" and one press of the hotkey: when the first
+ * broker is activated it gets CXM_COMMAND CXCMD_APPEAR, and the first sender object (a hotkey's
+ * CX_SEND) a CXM_IEVENT with its ID, so a commodity that starts hidden (a hotkey launcher) shows its
+ * window; there is no input handler for real hotkeys. */
+static void cx_appear(qrx_mos_t *m, uint32_t o)
+{
+    static int sent;
+    uint32_t port = RD32(o + 12);
+    if (sent || !m->cx_popup || !port || RD32(o) != CX_BROKER)
+        return;
+    sent = 1;
+    cx_send(m, port, CXM_COMMAND, CXCMD_APPEAR);
+    if (first_sender && RD32(first_sender + 12))
+        cx_send(m, RD32(first_sender + 12), CXM_IEVENT, RD32(first_sender + 16));
+}
+
 static uint32_t c_activatecxobj(qrx_mos_t *m)
 {
     uint32_t o = QRX_A(0), old;
@@ -320,7 +369,24 @@ static uint32_t c_activatecxobj(qrx_mos_t *m)
         return 0;
     old = RD32(o + 8);
     WR32(o + 8, QRX_D(0) ? 1u : 0u);
+    if (QRX_D(0))
+        cx_appear(m, o);
     return old;
+}
+
+static uint32_t c_cxmsgtype(qrx_mos_t *m)
+{
+    return QRX_A(0) && qrx_mos_valid(m, QRX_A(0), 64) ? RD32(QRX_A(0) + 20) : 0;
+}
+
+static uint32_t c_cxmsgid(qrx_mos_t *m)
+{
+    return QRX_A(0) && qrx_mos_valid(m, QRX_A(0), 64) ? RD32(QRX_A(0) + 24) : 0;
+}
+
+static uint32_t c_cxmsgdata(qrx_mos_t *m)
+{
+    return QRX_A(0) && qrx_mos_valid(m, QRX_A(0), 64) ? RD32(QRX_A(0) + 28) : 0;
 }
 
 static uint32_t c_deletecxobj(qrx_mos_t *m)
@@ -331,6 +397,8 @@ static uint32_t c_deletecxobj(qrx_mos_t *m)
     for (i = 0; i < 32; i++)
         if (brokers[i] == o)
             brokers[i] = 0;
+    if (first_sender == o)
+        first_sender = 0;
     qrx_mos_dealloc(m, o);
     return 0;
 }
@@ -385,9 +453,9 @@ static const qrx_mos_func_t commodities_funcs[] = {
     { -120, "SetFilter", nop0, 0 },
     { -126, "SetFilterIX", nop0, 0 },
     { -132, "ParseIX", c_parseix, 0 },
-    { -138, "CxMsgType", nop0, 0 },
-    { -144, "CxMsgData", nop0, 0 },
-    { -150, "CxMsgID", nop0, 0 },
+    { -138, "CxMsgType", c_cxmsgtype, 0 },
+    { -144, "CxMsgData", c_cxmsgdata, 0 },
+    { -150, "CxMsgID", c_cxmsgid, 0 },
     { -156, "DivertCxMsg", nop0, 0 },
     { -162, "RouteCxMsg", nop0, 0 },
     { -168, "DisposeCxMsg", nop0, 0 },
