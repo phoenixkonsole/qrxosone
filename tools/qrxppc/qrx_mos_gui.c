@@ -596,6 +596,21 @@ static struct Screen *host_scr(qrx_mos_t *m, uint32_t gs)
     return o ? (struct Screen *)o->host : NULL;
 }
 
+/* a screen in the public screen list (AROS' OpenWindow checks that for WA_PubScreen) */
+static int is_public_screen(struct Screen *scr)
+{
+    struct List *l = LockPubScreenList();
+    struct Node *nd;
+    int found = 0;
+    for (nd = l ? l->lh_Head : NULL; nd && nd->ln_Succ; nd = nd->ln_Succ)
+        if (((struct PubScreenNode *)nd)->psn_Screen == scr) {
+            found = 1;
+            break;
+        }
+    UnlockPubScreenList();
+    return found;
+}
+
 static void sync_menus(qrx_mos_t *m, struct Menu *h);
 static struct Gadget *host_gad(qrx_mos_t *m, uint32_t g);
 static void sync_gadget(qrx_mos_t *m, gobj_t *o);
@@ -891,7 +906,10 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
         case 0x80000070u: /* WA_CustomScreen */
         case 0x80000079u: /* WA_PubScreen */
             if (host_scr(m, d)) {
-                ht[n].ti_Tag = t;
+                /* AROS opens a WA_PubScreen window only on a screen in the public screen list
+                 * ("Not a PublicScreen"); a program's own screen (SDL's full screen, Wesnoth's)
+                 * is given as WA_CustomScreen then, which is what the program means */
+                ht[n].ti_Tag = t == 0x80000079u && !is_public_screen(host_scr(m, d)) ? WA_CustomScreen : t;
                 ht[n++].ti_Data = (IPTR)host_scr(m, d);
             }
             break;
@@ -929,7 +947,14 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
     w = OpenWindowTagList(NULL, ht);
     if (!w) {
         uint32_t k;
-        qrx_mos_log(m, "OpenWindowTagList(\"%s\") failed on the AROS side; its tags:", title);
+        struct Screen *ps = NULL;
+        for (k = 0; k < n; k++)
+            if (ht[k].ti_Tag == WA_PubScreen || ht[k].ti_Tag == WA_CustomScreen)
+                ps = (struct Screen *)ht[k].ti_Data;
+        qrx_mos_log(m, "OpenWindowTagList(\"%s\") failed on the AROS side%s; its tags:", title,
+                    ps ? "" : " (default public screen)");
+        if (ps)
+            qrx_mos_log(m, "   screen %dx%d, bar %d", ps->Width, ps->Height, ps->BarHeight);
         for (k = 0; k < n; k++)
             qrx_mos_log(m, "   %08lx = %08lx", (unsigned long)ht[k].ti_Tag, (unsigned long)ht[k].ti_Data);
         return 0;
@@ -3326,6 +3351,17 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
         free(ta);
         qrx_mos_log(m, "OpenScreenTagList failed on the AROS side (error %lu)", (unsigned long)err);
         return 0;
+    }
+    if (qrx_mos_env_on("QRX_MOS_GUIDEBUG")) {
+        ULONG k, id = 0, ww = 0, hh = 0;
+        for (k = 0; k < n; k++) {
+            if (ht[k].ti_Tag == SA_DisplayID) id = (ULONG)ht[k].ti_Data;
+            if (ht[k].ti_Tag == SA_Width) ww = (ULONG)ht[k].ti_Data;
+            if (ht[k].ti_Tag == SA_Height) hh = (ULONG)ht[k].ti_Data;
+        }
+        qrx_mos_log(m, "gui: screen asked %lux%lu mode %08lx, opened %dx%d mode %08lx", (unsigned long)ww,
+                    (unsigned long)hh, (unsigned long)id, s->Width, s->Height,
+                    (unsigned long)GetVPModeID(&s->ViewPort));
     }
     g = screen_mirror(m, s);
     o = find_guest(m, K_SCR, g);
