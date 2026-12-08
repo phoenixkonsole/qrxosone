@@ -1754,6 +1754,15 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         return 0;
     }
 
+    if (IS("strxfrm")) {
+        /* (dst, src, n) in the C locale: a copy of at most n bytes; the length of src (Wesnoth sorts with it) */
+        uint32_t len = qrx_mos_strlen(m, R(1));
+        if (R(2) && R(0) && qrx_mos_valid(m, R(0), R(2))) {
+            uint32_t c = len < R(2) ? len + 1u : R(2);
+            memmove(m->mem + R(0), m->mem + R(1), c);
+        }
+        return len;
+    }
     if (IS("frexp") || IS("frexpf")) {
         /* (x in f1, int *exp in r3): the mantissa in f1 (V-MPlayer's libavcodec builds tables with it) */
         int e = 0;

@@ -63,6 +63,9 @@
 #define QRX_PPCD_GLTAB     704   /* guest address (64 bits) of the table: two words a slot */
 #define QRX_PPCD_GLCUR     712   /* guest address of qgl_cur, the stream's next word */
 #define QRX_PPCD_GLLIM     720   /* guest address of qgl_lim, its end */
-#define QRX_PPCD_SIZE      728
+/* and QRXOS4's exec interface: FindTask(NULL) and the semaphores, as for QRXMorphOS */
+#define QRX_PPCD_EXPC      728   /* the high half of the interface's call window, 0: none */
+#define QRX_PPCD_EXSLOT    732   /* QRX_MOS_FAST_EX halfwords: the slot of each function, 0xFFFF none */
+#define QRX_PPCD_SIZE      744
 
 #endif /* QRX_PPC_DOOR_H */
