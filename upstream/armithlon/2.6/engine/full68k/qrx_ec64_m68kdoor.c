@@ -8,6 +8,7 @@
  * state, so the cores of the EC64 can use the door at the same time.
  * QRX_EC64_M68KDOOR=0 turns it off (the guest then interprets as before). */
 #include "qrx68100ec64.h"
+#include <time.h>
 #include "qrx_ec64_m68kdoor.h"
 #include "qrx_m68k_door.h"
 #include <stdatomic.h>
@@ -31,6 +32,20 @@ void qrx_ec64_m68kdoor_stats(uint64_t *calls, uint64_t *insns)
     *insns = door_insns;
 }
 
+/* the guest's beam time at the call, and the host's clock then: the beam moves on with the host's */
+static __thread uint64_t door_beam_t, door_beam_host;
+static uint64_t host_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+static uint64_t door_beam(qec64_cpu *c)
+{
+    (void)c;
+    return door_beam_t + (host_us() - door_beam_host);
+}
+
 void qrx_ec64_m68kdoor_call(uint8_t *ram, uint64_t ram_size, uint8_t *q)
 {
     qec64_cpu c;
@@ -48,6 +63,12 @@ void qrx_ec64_m68kdoor_call(uint8_t *ram, uint64_t ram_size, uint8_t *q)
     }
     c.pc = rd32(q + QRX_M68KD_PC);
     c.ccr = (uint8_t)rd32(q + QRX_M68KD_CCR);
+    c.amiga_chips = rd32(q + QRX_M68KD_CHIPS) == 1;   /* blitter, palette and beam (QRXOS3) */
+    if (c.amiga_chips) {
+        door_beam_t = (uint64_t)rd32(q + QRX_M68KD_BEAMT) << 32 | rd32(q + QRX_M68KD_BEAMT + 4);
+        door_beam_host = host_us();
+        c.amiga_clock = door_beam;
+    }
     if (rd32(q + QRX_M68KD_FPU) == 1) {          /* the 68881 of QRXOS3 (newer guests) */
         c.fpu68881 = true;
         for (i = 0; i < 8; i++) {
