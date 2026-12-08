@@ -17,6 +17,7 @@ set -eu
 TC_BIN=${1:?"path to the AROS tc/bin directory"}
 AROS_BIN=${2:?"path to the AROS build-qrx/bin directory"}
 OUT_DIR=${3:?"output directory"}
+OUT_DIR=$(mkdir -p "$OUT_DIR" && cd "$OUT_DIR" && pwd)   # absolute: sources are found from any directory
 shift 3
 [ $# -eq 0 ] || { echo "usage: $0 <tc/bin> <build-qrx/bin> <out-dir>"; exit 2; }
 
@@ -50,7 +51,8 @@ build()
         OPT="$OPT ${EXTRA_CFLAGS:-}"
         src=$f
         case $src in
-            */*) : ;;
+            ../*) src="$BASE/$f" ;;    # the repository's other tools, from any directory
+            */*) : ;;                  # a path given by a variable ($MUSASHI, $GEN_DIR)
             *)   src="$BASE/$f" ;;
         esac
         clang $OPT $INC -c "$src" -o "$obj"
