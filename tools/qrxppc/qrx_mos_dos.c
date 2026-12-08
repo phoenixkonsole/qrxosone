@@ -1886,9 +1886,13 @@ static uint32_t d_namefromlock(qrx_mos_t *m)
     uint32_t buf = QRX_D(2), len = QRX_D(3);
     const char *name;
     size_t n;
-    if (!l)
+    if (!QRX_D(1))
+        name = "SYS:";      /* lock 0: the boot volume's root, as AmigaOS names it (a process
+                             * whose current directory is 0: clib4's getcwd retried forever) */
+    else if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
-    name = lock_fullname(l);
+    else
+        name = lock_fullname(l);
     n = strlen(name);
     if (n + 1 > len)
         return set_err(m, ERROR_LINE_TOO_LONG), 0;

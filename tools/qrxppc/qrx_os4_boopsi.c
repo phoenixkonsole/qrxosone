@@ -1058,6 +1058,16 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t
         *r = dispatch(m, o, RD32(ARG(1) - 4u), ARG(1), ARG(4));
         return 1;
     }
+    if ((IS("ISetSuperAttrsA") || IS("ISetSuperAttrs")) && ARG(1) && is_obj(ARG(2))) {
+        /* (class, object, tags): OM_SET to the superclass */
+        uint32_t msg = msg2(m, OM_SET, IS("ISetSuperAttrs") ? qrx_os4_varargs(m) : ARG(3), 0, 0);
+        *r = 0;
+        if (msg) {
+            *r = dispatch(m, o, RD32(ARG(1) + CL_SUPER), ARG(2), msg);
+            qrx_mos_dealloc(m, msg);
+        }
+        return 1;
+    }
     if (IS("IDoSuperMethodA") || IS("ICoerceMethodA")) {
         /* (class, object, msg): the superclass' dispatcher, or the class' own */
         uint32_t cl = ARG(1);

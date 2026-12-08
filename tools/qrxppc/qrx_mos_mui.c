@@ -399,6 +399,8 @@ static uint32_t lt_to_guest(qrx_mos_t *m, IPTR v)
     uint32_t g;
     if (!v || v >= (IPTR)-0x1000)
         return (uint32_t)v;
+    if ((uint8_t *)h >= m->mem && (uint8_t *)h < m->mem + m->mem_size)
+        return hook_arg(m, v);                 /* not one of Zune's nodes: the program's own data */
     if (!s)
         return 0;
     for (i = 0; i < s->nltn; i++)
@@ -545,7 +547,8 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         return r;
     }
     case LT_A_SortHook:
-        /* (node 1 A2, node 2 A1) -> LONG */
+        /* (A2, A1) -> LONG: AROS's Listtree passes the two nodes' tn_User (lt_to_guest leaves
+         * those as they are and would give nodes their mirrors) */
         return (IPTR)(SIPTR)(int32_t)qrx_mos_call_hook(m, gh->guest, lt_to_guest(m, a2), lt_to_guest(m, a1));
     case LT_A_ConstructHook:
     case LT_A_DestructHook: {
@@ -1004,6 +1007,12 @@ static int lt_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super
     }
     hr = send(o, super, (Msg)a);
     *r = lt_returns_node(id) ? lt_to_guest(m, hr) : (uint32_t)hr;
+    if (qrx_mos_env_on("QRX_MOS_LTDEBUG"))
+        qrx_mos_log(m, "Listtree %08x(%08x %08x %08x %08x %08x)%s -> %08x%s%s", id, RD32(msg + 4), RD32(msg + 8),
+                    RD32(msg + 12), RD32(msg + 16), RD32(msg + 20), super ? " (super)" : "", *r,
+                    lt_returns_node(id) && *r && *r < 0xFFFFF000u ? " name " : "",
+                    lt_returns_node(id) && *r && *r < 0xFFFFF000u && RD32(*r + 8) ?
+                        (const char *)m->mem + RD32(*r + 8) : "");
     return 1;
 }
 

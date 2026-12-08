@@ -2245,6 +2245,16 @@ static bool to_exception(ctx *x)
             for (uint64_t a = x->start_pc; a < x->start_pc + 16 && a + 2 <= c->ram_size; a += 2)
                 fprintf(stderr, " %02x%02x", c->ram[a], c->ram[a + 1]);
             fputc('\n', stderr);
+            /* the registers and the top of the stack: a jump to a bad address shows its caller there */
+            for (unsigned i = 0; i < 16; i++)
+                fprintf(stderr, "  d%-2u %016llx  a%-2u %016llx\n", i, (unsigned long long)c->d[i], i, (unsigned long long)c->a[i]);
+            fprintf(stderr, "  stack");
+            for (uint64_t a = c->a[7], n = 0; n < 16 && a + 8 <= c->ram_size; a += 8, n++) {
+                uint64_t v = 0;
+                for (int j = 0; j < 8; j++) v = v << 8 | c->ram[a + j];
+                fprintf(stderr, " %016llx", (unsigned long long)v);
+            }
+            fputc('\n', stderr);
         }
         break;
     default: break;

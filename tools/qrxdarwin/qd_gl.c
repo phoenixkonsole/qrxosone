@@ -1345,7 +1345,7 @@ static uint32_t mono_ms(void)
 static void scripted_keys(void)
 {
     static int idx;
-    static struct { uint32_t t; int k, down; } ev[256];
+    static struct { uint32_t t; int k, down, x, y; } ev[256];
     static int nev = -1;
     if (nev < 0) {
         nev = 0;
@@ -1355,8 +1355,13 @@ static void scripted_keys(void)
             unsigned t;
             int len;
             if (sscanf(s, "%u:%31[^,]%n", &t, name, &len) != 2) break;
-            int k = -1;
-            if (!strcmp(name, "space")) k = 0x31;
+            int k = -1, mx = 0, my = 0;
+            unsigned hold = 150;
+            char *star = strchr(name, '*');                         /* key*ms holds the key */
+            if (star) { hold = (unsigned)atoi(star + 1); *star = 0; }
+            if (sscanf(name, "click@%d;%d", &mx, &my) == 2) k = -2;      /* mouse click at x;y */
+            else if (sscanf(name, "move@%d;%d", &mx, &my) == 2) k = -3;  /* mouse move */
+            else if (!strcmp(name, "space")) k = 0x31;
             else if (!strcmp(name, "return")) k = 0x24;
             else if (!strcmp(name, "esc")) k = 0x35;
             else if (!strcmp(name, "up")) k = 0x7E;
@@ -1368,28 +1373,50 @@ static void scripted_keys(void)
                 SDL_Scancode sc = SDL_GetScancodeFromName(name);
                 k = mac_key(sc);
             } else k = (int)strtol(name, NULL, 16);
-            ev[nev].t = t; ev[nev].k = k; ev[nev++].down = 1;
-            ev[nev].t = t + 150; ev[nev].k = k; ev[nev++].down = 0;
+            ev[nev].t = t; ev[nev].k = k; ev[nev].x = mx; ev[nev].y = my; ev[nev++].down = 1;
+            if (k != -3) { ev[nev].t = t + hold; ev[nev].k = k; ev[nev].x = mx; ev[nev].y = my; ev[nev++].down = 0; }
             s += len;
             if (*s == ',') s++;
         }
     }
+    static int sorted;
+    if (!sorted) {                                   /* held keys release after later presses */
+        sorted = 1;
+        for (int i = 1; i < nev; i++)
+            for (int j = i; j > 0 && ev[j].t < ev[j - 1].t; j--) {
+                __typeof__(ev[0]) tmp = ev[j]; ev[j] = ev[j - 1]; ev[j - 1] = tmp;
+            }
+    }
     uint32_t now = mono_ms() - start_ms;
     while (idx < nev && ev[idx].t <= now) {
         if (getenv("QRX_DARWIN_TRACE_KEYS")) fprintf(stderr, "qrx-darwin: key %02x %s at %u ms\n", ev[idx].k, ev[idx].down ? "down" : "up", now);
-        key_event(ev[idx].k, ev[idx].down);
+        if (ev[idx].k <= -2) {
+            mouse_x = ev[idx].x;
+            mouse_y = ev[idx].y;
+            if (ev[idx].k == -2) mouse_down = ev[idx].down;
+        } else
+            key_event(ev[idx].k, ev[idx].down);
         /* the key is held 150 ms from when it was really pressed (the program may have been busy) */
-        if (ev[idx].down && idx + 1 < nev && !ev[idx + 1].down && ev[idx + 1].t < now + 150)
-            ev[idx + 1].t = now + 150;
+        if (ev[idx].down && ev[idx].k >= 0)
+            for (int j = idx + 1; j < nev; j++)
+                if (!ev[j].down && ev[j].k == ev[idx].k) {
+                    if (ev[j].t < now + 150) ev[j].t = now + 150;
+                    break;
+                }
+        /* keep the rest in time order */
+        for (int i = idx + 2; i < nev; i++)
+            for (int j = i; j > idx + 1 && ev[j].t < ev[j - 1].t; j--) {
+                __typeof__(ev[0]) tmp = ev[j]; ev[j] = ev[j - 1]; ev[j - 1] = tmp;
+            }
         idx++;
     }
 }
 
 void qd_host_pump(qd_t *q)
 {
-    (void)q;
     if (!start_ms) start_ms = mono_ms() ? mono_ms() : 1;
     scripted_keys();
+    qd_sound_pump(q);
     if (!win) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {

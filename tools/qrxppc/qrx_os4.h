@@ -124,6 +124,7 @@ int qrx_os4_boopsi_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uin
 /* The whole file through QRXMorphOS' dos.library (malloc'ed), and a PowerPC "li r3,0; blr". */
 uint8_t *qrx_os4_read_all(qrx_mos_t *m, const char *path, uint32_t *len);
 int32_t qrx_os4_system(qrx_mos_t *m, const char *cmd, int async, uint32_t outfh);   /* qrx_os4_system.c */
+extern const char *qrx_os4_log_path;   /* --log of QRXOS4 (qrx-os4.c), for the programs it starts */
 uint32_t qrx_os4_ret0_stub(qrx_mos_t *m);
 /* Dynamically linked programs (qrx_os4_dyn.c): 1 if data has a PT_INTERP; load links the program
  * and its shared objects and runs their init functions; *entry and *sda for the program. */
@@ -158,6 +159,9 @@ uint32_t qrx_os4_pthreads_method(qrx_mos_t *m, qrx_os4_t *o, int sched, uint32_t
 uint32_t qrx_os4_pthreads_slots(void);
 int qrx_os4_reaction_known(const char *name);
 int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r);
+int qrx_os4_font_method(qrx_mos_t *m, const char *name, uint32_t *r);
+int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, unsigned style,
+                      uint8_t **mask, unsigned *w, unsigned *h, unsigned *base);   /* qrx_os4_font.c: outline fonts */
 void qrx_os4_argb_to_rp(qrx_mos_t *m, uint32_t argb, uint32_t mod, uint32_t rp, int32_t dx, int32_t dy,
                         uint32_t w, uint32_t h);
 int qrx_os4_intuition_call(qrx_mos_t *m, qrx_os4_t *o, const char *name, int32_t lvo, const uint32_t args[6],

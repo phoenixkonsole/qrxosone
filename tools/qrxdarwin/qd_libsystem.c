@@ -1127,7 +1127,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox };
+static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound };
 static const qd_export_t **lk;
 static uint32_t nlk;
 

@@ -281,7 +281,7 @@ static void present(qwin *w, dxobj *prim)
     qwnd *t = dd && dd->hwnd ? W(w, dd->hwnd) : NULL;
     /* No DirectDraw palette: the screen shows the system palette, which GDI programs set. */
     const uint32_t *pal = prim->pal >= 0 ? DXO(prim->pal).ent : prim->bpp == 8 ? qw_sys_palette() : NULL;
-    int x, y, ww, hh;
+    int x, y, ww, hh, ox = 0, oy = 0, srcw = prim->sw, srch = prim->sh, part = 0;
     {   /* display gamma (QRX_GAMMA, see hle.c) on the colours an 8-bit screen shows */
         static uint32_t gpal[256];
         static uint8_t lut[256];
@@ -331,8 +331,10 @@ static void present(qwin *w, dxobj *prim)
         if (cw <= 0 || ch <= 0) return;
         src = prim->mem + (uint32_t)cy * (uint32_t)prim->pitch + (uint32_t)cx * (uint32_t)prim->bpp / 8u;
         if (!w->grab_path[0] && t->be && w->be->present_frame && w->be->present_frame(w, t, src, prim->pitch, cw, ch, prim->bpp, p8)) return;
+        /* no present_frame (headless tests): copy that part into the window like a full screen */
+        ox = cx; oy = cy; srcw = cw; srch = ch; part = 1;
     }
-    if (dd && !dd->exclusive && prim->sw >= 1024) return;
+    if (part) goto copy;
     if (t->cw != prim->sw || t->ch != prim->sh) {
         const qhle *mv = qw_find_hle("user32", "MoveWindow");
         uint32_t b[16];
@@ -362,13 +364,14 @@ static void present(qwin *w, dxobj *prim)
             return;
         }
     }
+copy:
     surf_resize(&t->surf, t->cw, t->ch);
-    ww = prim->sw < t->surf.w ? prim->sw : t->surf.w;
-    hh = prim->sh < t->surf.h ? prim->sh : t->surf.h;
+    ww = srcw < t->surf.w ? srcw : t->surf.w;
+    hh = srch < t->surf.h ? srch : t->surf.h;
     {
         for (y = 0; y < hh; y++) {
             uint32_t *dst = t->surf.pix + (size_t)y * (size_t)t->surf.w;
-            uint32_t ga = prim->mem + (uint32_t)(y * prim->pitch);
+            uint32_t ga = prim->mem + (uint32_t)((oy + y) * prim->pitch) + (uint32_t)ox * (uint32_t)prim->bpp / 8u;
             /* rows may cross guest pages: read through the page-safe accessors when needed */
             uint8_t *row = x86_host_ptr(C, ga);
             int contiguous = row && ((ga & 0xFFFu) + (uint32_t)prim->pitch <= 0x1000u);

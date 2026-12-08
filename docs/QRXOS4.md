@@ -369,10 +369,45 @@ Fixed in QRXOS4 for the OS4 releases of amiga-news.de (state per app in
 | V-MPlayer | `isel` missing in the PowerPC interpreter | plays video with `-vo wpa` (`qrxos4-desktop-vmplayer.png`) |
 | Battle for Wesnoth | graphics `GetBitMapAttr` V54 attributes (16..23) answered 0: width 0 | title screen (`qrxos4-desktop-wesnoth.png`) |
 | Sandra's Game, Aveterna | GfxBase NULL in the display functions, a fake display mode, CyberGfx soft attributes off by one, a non-public `WA_PubScreen` | menu / game window (`qrxos4-desktop-sandrasgame.png`, `-aveterna.png`) |
-| PuTTY | `REQ_VarArgs` formatting, `AllocTaskMemEntry`, `strtoll` and more newlib | configuration window (`qrxos4-desktop-putty.png`); the terminal needs diskfont outline fonts |
-| Craft suite | asks mesa.library for an OpenGL ES 3.1 context (wgpu) | refused cleanly (status 5) instead of a broken context; GLES 3 is not on the GL door |
-| Vault | MUI's `MUIV_Font_*` (-1..-8) taken for host strings; TextEditor.mcc missing | MUI setup runs, `MUIA_Window_Window`/`_Screen`/`MUIA_Font` are mirrored; next: a Hollywood class method (0x8002002b) whose super call returns a host pointer |
-| Odyssey | more than 64 MUI custom classes; Calltips/Lamp/Aboutbox.mcc missing | 256 classes, the MCCs built in `build-linux.sh`; next: Process.mui, whose MUIM_Process_Process must run as a guest task |
+| PuTTY | `REQ_VarArgs` formatting, `AllocTaskMemEntry`, `strtoll` and more newlib; diskfont's `OpenOutlineFont`, `ISetSuperAttrsA`, space.gadget's `SPACE_RenderBox`, timer.device `TR_READENTROPY`, `_get_osfhandle`; `Text()` into its own bitmaps, keys as RAWKEY, menuclass `MA_Parent`, `iswprint` | SSH session in QRX OS One 64 (`qrxos4-desktop-putty.png`): host key requester, `login as:`, the server's banner, ANSI colours, bold and reverse, keys typed reach the server |
+| Craft suite | asks mesa.library for an OpenGL ES 3.1 context (wgpu); the launchers start the real program with `SystemTagList("C:QRXOS4 ...")`, which got the 96 MB default | an OpenGL ES 3.1 context of the host on the GL3 door (below); all eleven (CADCraft, DeckCraft, DesignCraft, EffectCraft, GridCraft, PdfCraft, PhotoCraft, SolidCraft, SoundCraft, VectorCraft, WordCraft) show their UI (the launched ones after some minutes) (`qrxos4-desktop-crafts.png`, `qrxos4-desktop-deckcraft.png`); a program QRXOS4 starts gets the same `--mem` and a log of its own (`<log>.1`) |
+| Vault | MUI's `MUIV_Font_*` (-1..-8) taken for host strings; TextEditor.mcc missing; Listtree nodes from the host | MUI setup runs, the Listtree nodes are mirrored into guest memory (QRXMorphOS); now RapaGUI stops with "Cannot find MOAI object \"categoriesNode\"" (funcs.hws line 282, DoMethod), next to look at |
+| Pragtical | LuaJIT's machine code must be within a branch (±32 MB, LuaJIT keeps it in 14 MB) of its VM; clib4's mmap probes with AllocVecTags/FreeVec and got memory far above the program | runs (`qrxos4-desktop-pragtical.png`): 8 MB of code memory right behind the program's image, a block of 32 KB or more asked for again right after it was freed comes from there |
+| Odyssey | more than 64 MUI custom classes; Calltips/Lamp/Aboutbox.mcc missing; Process.mui; Wait in a nested call; `NameFromLock(0)` | 256 classes, Process.mui and nested Wait (QRXMorphOS); no window yet after 300 s: the main task waits (depth 2) for signal 0x400000 and holds the semaphore 0x08334a30 that the Process.mui task waits for, a third task loops on getcwd |
+
+### OpenGL ES 3.1 for wgpu programs, also on a Raspberry Pi 4 (2026-12-08)
+
+The Craft programs (wgpu's GL backend) ask MesaCreateContext for GLES 3.1. The GL 3.3 door (service
+13, `qrx_gl3.c`) now also makes OpenGL ES 3.1 (else 3.0) contexts of the host: `OP_CREATE` takes a
+second word of flags (`QGL3_CREATE_ES`, `QGL3_CREATE_BE`). A Raspberry Pi 4 (V3D) has ES 3.1 but
+desktop OpenGL 2.1/3.1 only; the board then reports the new feature bit `QEC64_FEATURE_GLES` (4096)
+without `QEC64_FEATURE_GL3`, so WebRender and OBS see no change there. What the door does for ES:
+
+- no swap-bytes pixel store in ES: texels from guest memory are swapped by the door per element
+  (16- and 32-bit types, packed types), over all bytes the pixel store says the transfer touches;
+- `QGL3_CREATE_BE`: a PowerPC program writes buffers in its own byte order and the door cannot know
+  their layout when they are given. It keeps every buffer's bytes (a shadow) and gives the host each
+  4-byte word swapped (floats, 32-bit integers, uniform and storage blocks, indirect commands). What
+  a draw or a pixel transfer reads as bytes or 2-byte values (8-bit colours, 16-bit indices, half
+  floats, 16-bit normalized attributes, 8-bit texels from a pixel buffer) is marked byte by byte and
+  given again in that form; vertex binding points of ES 3.1 are read too. The conversion is its own
+  inverse, so what the host wrote (pack buffers, compute shaders) comes back through `OP_BUFREAD`;
+- framebuffer 0 is read as RGBA bytes and turned into ARGB.
+
+`tests/gles_tests.c` checks all of this against the host (llvmpipe ES 3.2, and with
+`MESA_GL_VERSION_OVERRIDE=3.1 MESA_GLES_VERSION_OVERRIDE=3.1` as on a Pi 4: then the core test skips
+and the ES test passes). On QRXOS4's side (`qrx_os4_mesa.c`) a GLES 3.0/3.1 request gets such a
+context; `gen_os4_gles.py` makes `qrx_os4_gles_gen.h` from the guest library: all 423 functions of
+the door, reached through the SDK's slots by name and through MesaGetProcAddress (also those the SDK
+has no slot for: glDispatchCompute, glBindVertexBuffer, ...). Mapped buffers are guest memory filled
+with `OP_BUFREAD` and given back with glBufferSubData. The host's fast GL calls are off while an ES
+context is current (they write the GL 2.1 stream).
+
+MesaGetProcAddress' stubs moved r3..r9 up for Self and lost r10, the 8th argument, and 64-bit
+arguments were then decoded at the wrong register pair: glBlitFramebuffer (10 arguments) got its
+filter as mask and copied nothing, so DeckCraft's window stayed black. A stub now keeps r10 and calls
+an alias slot that is decoded as the program made the call; stubs of the fast GL calls (at most 7
+register arguments) stay as they were.
 
 Two of these were in QRXMorphOS' MUI layer (`qrx_mos_mui.c`), fixed by that session: MT_MIXED values
 near -1 stay numbers, 256 custom-class slots.
@@ -386,3 +421,35 @@ memory lies and how much AROS memory is left after it.
 Debug aids: `QRX_OS4_MUIDEBUG` logs every IMUIMaster call before it runs (a call that never returns
 still shows), the engine's `QRX_EC64_FAULTLOG` the registers of a bus fault, and
 `QRX_EC64_DUMP_AT_END=sp:LEN:FILE` (or `ADDR:LEN:FILE`) the stack of core 0 at the end.
+
+### Outline fonts, code memory near the program, programs started by programs (2026-12-08)
+
+- **Outline fonts** (`qrx_os4_font.c`): `OpenOutlineFont(name, list, flags)` gives a struct
+  OutlineFont whose `olf_EEngine` takes `ESetInfo` (OT_DeviceDPI, OT_PointHeight, OT_GlyphCode),
+  `EObtainInfo(OT_GlyphMap)` and `EReleaseInfo`. The glyphs are drawn once each with `Text()` of the
+  host's font of that name and height (AROS scales a bitmap font, else topaz) into a one-plane
+  bitmap and kept as a one-bit `struct GlyphMap` in guest memory until `CloseOutlineFont`. Code
+  points beyond Latin-1: the box-drawing ones as `- | + #`, else `?`.
+- **Text() into the program's own bitmaps** (PuTTY's terminal lines): `Move`, `SetFont`,
+  `SetSoftStyle`/`AskSoftStyle`, `SetRPAttrs(RPTAG_Font)` and `Text` on a RastPort of a bitmap of
+  QRXOS4's draw with the host's font behind the RastPort's (else topaz 8) in its pens, colours and
+  draw mode. QRXMorphOS' graphics does not know these bitmaps; before, the line was garbage.
+- **Keys**: a ReAction window whose program asks for `IDCMP_RAWKEY` without `IDCMP_VANILLAKEY`
+  gets every key as `WMHI_RAWKEY` (PuTTY ignored `WMHI_VANILLAKEY`).
+- **menuclass `MA_Parent`**: the object a menu item was added to (`OM_ADDMEMBER`, `MA_AddChild`).
+  PuTTY walks up its menu with it; without it, it copied a label from 0xff000000, and the host's
+  `strcpy` on that address took QRX OS One 64 down. `strcpy` now copies an empty string from an
+  address outside the program's memory (logged).
+- **diskfont `OpenDiskFont`** asks for the designed size first, else the nearest font in memory:
+  diskfont's scaling of a bitmap font (topaz 8 to PuTTY's 11) is avoided.
+- newlib's `isw*` classes and `towupper`/`towlower` (PuTTY prints a server's banner through
+  `iswprint`; it was all `?`).
+- **space.gadget's box**: `SPACE_AreaBox` / `SPACE_RenderBox` give the space's box in the window;
+  ReAction's picture of the window then leaves that box alone, the program draws there itself.
+- **Code memory near the program** (Pragtical's LuaJIT): behind a program of 1 MB or more QRXOS4
+  keeps an 8 MB pool (4 KB pages). A block of 32 KB or more asked for with `AllocVecTags` again
+  right after the same size was freed (a JIT probing for memory within branch range) comes from
+  there; `FreeVec` gives its pages back. `QRX_OS4_NONEAR` turns it off.
+- **Programs started by programs**: `SystemTagList` of an AmigaOS 4 program runs
+  `C:QRXOS4 --mem <this one's> --log <this log>.<n>`; the Craft launchers' 100 MB programs did not
+  fit the 96 MB default.

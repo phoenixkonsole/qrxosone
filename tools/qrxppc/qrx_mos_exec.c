@@ -1565,6 +1565,18 @@ static void do_io(qrx_mos_t *m, uint32_t io)
         }
         if (cmd == 11) /* TR_SETSYSTIME */
             return;
+        if (cmd == 12) { /* TR_READENTROPY (AmigaOS 4): io_Length random bytes to io_Data (PuTTY's seed) */
+            static uint64_t x;
+            uint32_t s, us, len = RD32(io + 36), dst = RD32(io + 40), i;
+            now_tv(&s, &us, 0);
+            x ^= ((uint64_t)s << 20) ^ us ^ ((uint64_t)io << 32) ^ 0x9E3779B97F4A7C15ull;
+            for (i = 0; i < len && dst && qrx_mos_valid(m, dst + i, 1); i++) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                qrx_mos_wr8(m, dst + i, (uint8_t)(x >> 24));
+            }
+            WR32(io + 32, i);
+            return;
+        }
     }
     qrx_mos_wr8(m, io + 31, (uint8_t)-3); /* IOERR_NOCMD */
 }

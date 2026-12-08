@@ -177,6 +177,9 @@ typedef struct robj {
     /* scroller, slider, fuelgauge */
     int32_t stop, stotal, svisible, level, lmin, lmax;
     int spacew, spaceh;
+    int appdraw;                   /* space: the program asked for its box and draws there itself */
+    int rawonly;                   /* window: the program's WA_IDCMP has RAWKEY, not VANILLAKEY */
+    uint32_t menuparent;           /* menuclass: the object it was added to (MA_Parent) */
     /* window */
     uint32_t layout, title, wtags, win, menustrip, appport, sharedport;
     uint32_t wa[32][2]; int nwa;   /* the program's WA_ tags (border gadgets, title...) */
@@ -1081,7 +1084,7 @@ static void hooked_spaces(robj_t *r, robj_t **out, int *n)
     int i;
     if (!r || *n >= 16)
         return;
-    if (r->kind == R_SPACE && r->shook) {
+    if (r->kind == R_SPACE && (r->shook || r->appdraw)) {
         out[(*n)++] = r;
         return;
     }
@@ -1195,8 +1198,9 @@ static void win_render(qrx_mos_t *m, robj_t *w)
         robj_t *r = sp[i];
         r->sdirty = full || r->fx != r->x || r->fy != r->y || r->fw != r->w || r->fh != r->h;
         r->fx = r->x; r->fy = r->y; r->fw = r->w; r->fh = r->h;
-        if (!r->sdirty)
-            ex[nex++] = r;
+        if (!r->sdirty || !r->shook)
+            ex[nex++] = r;      /* a space without a hook (PuTTY's terminal, SPACE_AreaBox) is
+                                 * the program's alone: it redraws it on WMHI_NEWSIZE itself */
     }
     blit_except(m, w, bl, bt, ex, nex);
     if (lay)
@@ -1260,8 +1264,18 @@ static uint32_t win_open(qrx_mos_t *m, qrx_os4_t *o, robj_t *w)
         TAG(TU + 0x74u, 0xFFFFu);                            /* WA_MaxWidth */
         TAG(TU + 0x75u, 0xFFFFu);                            /* WA_MaxHeight */
     }
-    /* IDCMP: close, mouse buttons and moves, keys, menus, sizes, refresh, activation */
-    TAG(TU + 0x6Au, 0x200u | 0x8u | 0x10u | 0x400u | 0x200000u | 0x100u | 0x2u | 0x4u | 0x40000u | 0x80000u);
+    /* IDCMP: close, mouse buttons and moves, keys, menus, sizes, refresh, activation. A program
+     * whose own WA_IDCMP asks for RAWKEY and not VANILLAKEY (PuTTY's terminal) gets every key
+     * as WMHI_RAWKEY, as window.class gives it; the string gadgets here read raw keys too. */
+    {
+        uint32_t want = 0x200u | 0x8u | 0x10u | 0x400u | 0x200000u | 0x100u | 0x2u | 0x4u | 0x40000u | 0x80000u;
+        for (k = 0; k < w->nwa; k++)
+            if (w->wa[k][0] == TU + 0x6Au && (w->wa[k][1] & 0x400u) && !(w->wa[k][1] & 0x200000u)) {
+                want &= ~0x200000u;
+                w->rawonly = 1;
+            }
+        TAG(TU + 0x6Au, want);
+    }
     TAG(0, 0);
 #undef TAG
     a[0] = 0;
@@ -1606,7 +1620,7 @@ static uint32_t fg_send(qrx_mos_t *m, robj_t *w, robj_t *f, uint32_t method, uin
     fdo(m, f, fmsg(m, GM_GOINACTIVE, gi, 0, 0, 0, 0));
     if (w->fg == f->obj) {
         w->fg = 0;
-        fg_keys(m, w->win, 1);
+        fg_keys(m, w->win, !w->rawonly);
     }
     if (res & GMR_VERIFY) {
         *rcode = term ? (uint16_t)RD32(term) : 0;
@@ -1685,7 +1699,7 @@ static uint32_t win_msg(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t cls, uin
         else if (cls == 0x8u && code == 0x68u && hit(m, R(w->layout), x, y) != f) {
             fdo(m, f, fmsg(m, GM_GOINACTIVE, win_gi(m, w), 1, 0, 0, 0));      /* a click elsewhere: abort */
             w->fg = 0;
-            fg_keys(m, w->win, 1);
+            fg_keys(m, w->win, !w->rawonly);
         } else
             return fg_send(m, w, f, GM_HANDLEINPUT, cls, code, qual, x, y, rcode);
     }
@@ -2429,6 +2443,19 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
             if (kind == R_SCROLLER || kind == R_SLIDER)
                 r->orient = 1;
             set_attrs(m, r, RD32(msg + 4), 1);
+            if (kind == R_MENU) {
+                /* MA_AddChild: children named at OM_NEW are added to it */
+                uint32_t t = RD32(msg + 4), g = 0;
+                while (t && g++ < 256) {
+                    uint32_t tg = RD32(t), v = RD32(t + 4);
+                    if (tg == 0)
+                        break;
+                    if (tg == 2) { t = v; continue; }
+                    if (tg == 0x80440032u && R(v))
+                        R(v)->menuparent = res;
+                    t += 8;
+                }
+            }
             if (kind == R_LAYOUT && r->label && !r->bevel)
                 r->bevel = 2;
             if (kind == R_STRING || kind == R_INTEGER || kind == R_GETFILE)
@@ -2459,6 +2486,36 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
         qrx_os4_boopsi_super(m, o, cl, obj, msg);
         return 1;
     case OM_GET:
+        if (r && r->kind == R_SPACE && (RD32(msg + 4) == SPACE_Dummy + 6u || RD32(msg + 4) == SPACE_Dummy + 10u)) {
+            /* SPACE_AreaBox (struct IBox **) / SPACE_RenderBox (struct IBox *): the space's box in
+             * the window, where the program draws itself */
+            robj_t *w = r->parentwin ? R(r->parentwin) : NULL;
+            int bl = 0, bt = 0, iw, ih;
+            uint32_t st = RD32(msg + 8), box = st;
+            if (w && w->open && w->win)
+                win_inner(m, w, &bl, &bt, &iw, &ih);
+            if (RD32(msg + 4) == SPACE_Dummy + 6u) {
+                if (!r->sbox)
+                    r->sbox = qrx_mos_alloc(m, 8, MEMF_CLEAR);
+                box = r->sbox;
+                if (st)
+                    WR32(st, box);
+            }
+            if (box) {
+                WR16(box, bl + r->x);
+                WR16(box + 2, bt + r->y);
+                WR16(box + 4, r->w);
+                WR16(box + 6, r->h);
+            }
+            r->appdraw = 1;
+            return 1;
+        }
+        if (r && r->kind == R_MENU && RD32(msg + 4) == 0x8044000Du) {
+            /* MA_Parent: the menu or item it was added to (PuTTY walks up the menu with it) */
+            if (RD32(msg + 8))
+                WR32(RD32(msg + 8), r->menuparent);
+            return 1;
+        }
         if (r) {
             int known;
             uint32_t v = get_attr(m, r, RD32(msg + 4), RD32(msg + 8), &known);
@@ -2517,8 +2574,17 @@ uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_
             if (r->varargs)
                 req_format(m, b, sizeof(b), r->varargs);
             fprintf(stderr, "[ReAction] requester: \"%s\" [%s] -> 1\n", b, g);
+            {
+                extern int qrx_os4_trace_after_dialog;
+                if (qrx_os4_trace_after_dialog)
+                    m->trace = 1;
+            }
         }
         return 1;
+    case 0x109u:                                    /* OM_ADDMEMBER { member } */
+        if (r && kind == R_MENU && R(RD32(msg + 4)))
+            R(RD32(msg + 4))->menuparent = obj;
+        return qrx_os4_boopsi_super(m, o, cl, obj, msg);
     default:
         if (kind == R_WINDOW || kind == R_REQUESTER)
             return 0;
