@@ -371,8 +371,8 @@ Fixed in QRXOS4 for the OS4 releases of amiga-news.de (state per app in
 | Sandra's Game, Aveterna | GfxBase NULL in the display functions, a fake display mode, CyberGfx soft attributes off by one, a non-public `WA_PubScreen` | menu / game window (`qrxos4-desktop-sandrasgame.png`, `-aveterna.png`) |
 | PuTTY | `REQ_VarArgs` formatting, `AllocTaskMemEntry`, `strtoll` and more newlib | configuration window (`qrxos4-desktop-putty.png`); the terminal needs diskfont outline fonts |
 | Craft suite | asks mesa.library for an OpenGL ES 3.1 context (wgpu) | refused cleanly (status 5) instead of a broken context; GLES 3 is not on the GL door |
-| Vault | MUI's `MUIV_Font_*` (-1..-8) taken for host strings; TextEditor.mcc missing | MUI setup runs; next: `MUIA_Window_Window` comes back as a host pointer |
-| Odyssey | more than 64 MUI custom classes; Calltips/Lamp/Aboutbox.mcc missing | 256 classes, the MCCs built in `build-linux.sh`; next: Process.mui |
+| Vault | MUI's `MUIV_Font_*` (-1..-8) taken for host strings; TextEditor.mcc missing | MUI setup runs, `MUIA_Window_Window`/`_Screen`/`MUIA_Font` are mirrored; next: a Hollywood class method (0x8002002b) whose super call returns a host pointer |
+| Odyssey | more than 64 MUI custom classes; Calltips/Lamp/Aboutbox.mcc missing | 256 classes, the MCCs built in `build-linux.sh`; next: Process.mui, whose MUIM_Process_Process must run as a guest task |
 
 Two of these were in QRXMorphOS' MUI layer (`qrx_mos_mui.c`), fixed by that session: MT_MIXED values
 near -1 stay numbers, 256 custom-class slots.
