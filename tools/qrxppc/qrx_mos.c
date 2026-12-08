@@ -1947,6 +1947,11 @@ static int pick_next(qrx_mos_t *m, int include_cur)
             m->idle_pump(m);
         if (m->exited)
             return -1;                  /* ended meanwhile (QRXOS3's --seconds): no one runs */
+        if (m->nest_wait) {             /* the task in qrx_mos_nested_wait got its signal: back to it */
+            qrx_mos_task_t *w = &m->tasks[m->nest_wait - 1];
+            if (w->sig_recvd & w->sig_wait)
+                return -2;
+        }
         for (k = 1; k <= QRX_MOS_MAX_TASKS; k++) {
             int i = (int)((m->cur + k) % QRX_MOS_MAX_TASKS);
             qrx_mos_task_t *t = &m->tasks[i];
@@ -2056,13 +2061,15 @@ static int reschedule(qrx_mos_t *m)
     m->block = 0;
     save_task(m);
     next = pick_next(m, 1);
-    while (next < 0 && !m->exited && qrx_mos_gui_active(m)) {
+    while (next == -1 && !m->exited && qrx_mos_gui_active(m)) {
         /* everyone waits: wait for the windows (or CTRL-C) */
         qrx_mos_gui_wait(m);
         next = pick_next(m, 1);
     }
     if (next < 0 && m->exited)
         return 0;                       /* the program was ended: m->error says why */
+    if (next == -2 || (next < 0 && m->nest_wait))
+        return 2;                       /* back to the task in qrx_mos_nested_wait */
     if (next < 0) {
         /* Dead lock: wake the main task with CTRL-C if it waits for it,
          * as a shell user would. */
@@ -2092,6 +2099,7 @@ static int exec_loop(qrx_mos_t *m)
     for (;;) {
         qrx_ppc_status_t st;
         uint32_t pc;
+        int rs;
 
         if (m->exited)
             return 0;
@@ -2280,6 +2288,10 @@ static int exec_loop(qrx_mos_t *m)
             int next = pick_next(m, 1);
             m->slice_used = 0;
             m->slice_ms = 0;
+            if (next == -2) {           /* back to the task in qrx_mos_nested_wait */
+                save_task(m);
+                return 2;
+            }
             if (next >= 0)
                 switch_to(m, next);
             continue;
@@ -2310,6 +2322,8 @@ static int exec_loop(qrx_mos_t *m)
                         m->block = 0;
                         {
                             int next = pick_next(m, 1);
+                            if (next == -2 || (next == -1 && m->nest_wait && !m->exited))
+                                return 2;       /* back to the task in qrx_mos_nested_wait */
                             if (next < 0) {
                                 if (m->main_ended) {
                                     m->exited = 1;
@@ -2389,13 +2403,13 @@ dispatched:
             if (m->block == QRX_MOS_BLOCK_SLEEP) {
                 m->ppc.cpu.gpr[3] = 0;           /* resumes after the call */
                 m->ppc.cpu.pc = m->ppc.cpu.lr;
-                if (!reschedule(m))
-                    return 0;
+                if ((rs = reschedule(m)) != 1)
+                    return rs;
                 continue;
             }
             if (m->block) {                      /* re-run the call on wake-up */
-                if (!reschedule(m))
-                    return 0;
+                if ((rs = reschedule(m)) != 1)
+                    return rs;
                 continue;
             }
             if (m->jumped) {   /* the call set up the guest itself */
@@ -2521,6 +2535,59 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
         return 0;
     m->ppc.cpu = saved;
     qrx_mos_copy(m->mem + m->emul, regs, sizeof(regs));
+    return r;
+}
+
+/* Wait for signals inside a host-to-guest call (a MUI dispatcher, a hook): the task cannot block
+ * there (the host's stack holds the call), so the other tasks run here, at the top level, until
+ * one of the signals arrives (1) or nobody else can run (0). Waits nest: an inner one has to end
+ * before an outer task can go on. Odyssey under QRXOS4 waits in a dispatcher for its threads. */
+int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask)
+{
+    uint32_t top = m->ext_magic ? 1u : 0u, depth = m->depth;
+    int me = m->cur, outer = m->nest_wait, r = 0;
+    uint32_t used = m->slice_used;
+    uint64_t ms = m->slice_ms;
+    qrx_mos_task_t *t = &m->tasks[me];
+
+    if (m->cpu68_run || m->ntasks < 2 || depth <= top || m->exited || qrx_mos_env_on("QRX_MOS_NONESTWAIT"))
+        return 0;
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
+        qrx_mos_log(m, "Wait(%08x) of task %d at depth %u: the other tasks run meanwhile", mask, me, depth);
+    save_task(m);
+    t->state = QRX_MOS_TASK_NESTED;
+    t->sig_wait = mask;
+    m->nest_wait = me + 1;
+    m->depth = top;
+    while (!m->exited) {
+        int next = pick_next(m, 0), rc;
+        if (next < 0) {
+            r = next == -2;
+            break;
+        }
+        load_task(m, next);
+        m->slice_used = 0;
+        m->slice_ms = 0;
+        rc = exec_loop(m);
+        if (rc == 2)
+            continue;                    /* (pick_next tells) */
+        if (rc == 1 && !m->exited) {     /* a call returned at the top level: cannot be */
+            qrx_mos_log(m, "nested Wait: task %d returned from a call that is not its own", m->cur);
+            save_task(m);
+        }
+        break;
+    }
+    if (!r)
+        r = (t->sig_recvd & mask) != 0;
+    m->nest_wait = outer;
+    m->depth = depth;
+    t->state = QRX_MOS_TASK_READY;
+    load_task(m, me);
+    m->slice_used = used;
+    m->slice_ms = ms;
+    if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
+        qrx_mos_log(m, "Wait(%08x) of task %d at depth %u: %s (signals %08x)", mask, me, depth,
+                    r ? "signalled" : "nobody else can run", m->sig_recvd);
     return r;
 }
 

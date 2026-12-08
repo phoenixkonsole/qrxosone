@@ -771,6 +771,18 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
     if (!mask)
         return 0;
     fflush(stdout);
+    {   /* a MUI timer input handler: wait at most until it is due, then wake the program */
+        int64_t ms = qrx_mos_mui_timer_ms(m);
+        if (ms >= 0) {
+            uint64_t until = qrx_mos_now_ms() + (uint64_t)ms;
+            while (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C)) && qrx_mos_now_ms() < until)
+                WaitTOF();
+            if (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C))) {
+                qrx_mos_mui_timer_wake(m);
+                return 1;
+            }
+        }
+    }
     got = Wait(mask | SIGBREAKF_CTRL_C);
     if (got & SIGBREAKF_CTRL_C)
         qrx_mos_signal(m, m->tasks[0].process, 0x1000u);
@@ -2463,6 +2475,35 @@ static uint32_t i_printitext(qrx_mos_t *m)
         it = RD32(it + 16);
     }
     return 0;
+}
+
+/* intuition IntuiTextLength(itext A0): the width of it_IText (12) in it_ITextFont (8, a TextAttr),
+ * or in the system's default font */
+static uint32_t i_intuitextlength(qrx_mos_t *m)
+{
+    uint32_t it = QRX_A(0), ta, len;
+    struct RastPort rp;
+    struct TextFont *tf = NULL;
+    char buf[256];
+    if (!libs_ok(m) || !it || !qrx_mos_valid(m, it, 20))
+        return 0;
+    qrx_mos_str(m, RD32(it + 12), buf, sizeof(buf));
+    ta = RD32(it + 8);
+    if (ta && qrx_mos_valid(m, ta, 8) && RD32(ta)) {
+        struct TextAttr hta;
+        hta.ta_Name = (STRPTR)G(RD32(ta));
+        hta.ta_YSize = RD16(ta + 4);
+        hta.ta_Style = qrx_mos_rd8(m, ta + 6);
+        hta.ta_Flags = qrx_mos_rd8(m, ta + 7);
+        tf = OpenFont(&hta);
+    }
+    InitRastPort(&rp);
+    if (tf)
+        SetFont(&rp, tf);
+    len = (uint32_t)TextLength(&rp, (CONST_STRPTR)buf, strlen(buf));
+    if (tf)
+        CloseFont(tf);
+    return len;
 }
 
 /* intuition DrawImage(rp A0, image A1, left D0, top D1): struct Image LeftEdge 0, TopEdge 2,
@@ -4638,6 +4679,7 @@ static void con_putc(void *ctx, char c)
 
 static uint32_t i_printitext(qrx_mos_t *m) { (void)m; return 0; }
 static uint32_t i_drawimage(qrx_mos_t *m) { (void)m; return 0; }
+static uint32_t i_intuitextlength(qrx_mos_t *m) { char b[256]; qrx_mos_str(m, qrx_mos_rd32(m, QRX_A(0) + 12), b, sizeof(b)); return 8u * (uint32_t)strlen(b); }
 static uint32_t i_addgadget(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
 
 static uint32_t i_easyrequestargs(qrx_mos_t *m)
@@ -5118,6 +5160,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
     { -216, "PrintIText", i_printitext, 0 },
+    { -330, "IntuiTextLength", i_intuitextlength, 0 },
     { -114, "DrawImage", i_drawimage, 0 },
     { -42, "AddGadget", i_addgadget, 0 },
     { -348, "AutoRequest", i_autorequest, 0 },

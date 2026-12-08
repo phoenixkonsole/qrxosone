@@ -357,6 +357,15 @@ static int time_up(qrx_mos_t *m, os3_t *o)
         uint32_t pc = (uint32_t)m->ppc.cpu.pc, i;
         char hex[3 * 128 + 1];
         qrx_mos_log(m, "time limit at 68k pc 0x%08x", pc);
+        if (pc >= QRX_MOS_MAGIC_BASE) {   /* blocked in an HLE call: the caller's code and registers */
+            uint32_t sp = (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(7)];
+            qrx_mos_log(m, "time limit: in an HLE call, D0 %08x D1 %08x A0 %08x A1 %08x A6 %08x, "
+                        "return to 0x%08x, stack 0x%08x", (uint32_t)m->ppc.cpu.gpr[QRX_M68_D(0)],
+                        (uint32_t)m->ppc.cpu.gpr[QRX_M68_D(1)], (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(0)],
+                        (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(1)], (uint32_t)m->ppc.cpu.gpr[QRX_M68_A(6)],
+                        (uint32_t)m->ppc.cpu.lr, sp);
+            pc = (uint32_t)m->ppc.cpu.lr;
+        }
         for (i = 0; getenv("QRX_OS3_FAULTDUMP") && i < 128; i++)
             snprintf(hex + 3 * i, 4, "%02x ", qrx_mos_rd8(m, pc - 64u + i));
         if (getenv("QRX_OS3_FAULTDUMP"))
@@ -431,6 +440,8 @@ static int os3_idle(qrx_mos_t *m)
     uint64_t before = o->vbl_last;
     if (time_up(m, o))
         return 1;
+    if (qrx_os3_handler_poll(m))
+        return 1;                           /* a DOS packet for the handler (--mount) */
     vbl_run(m, o);
     if (o->chipset)
         qrx_os3_audio_tick(m);              /* the chips play on while the program waits */
@@ -1245,6 +1256,9 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
+    if ((lvo == -684 || lvo == -690 || lvo == -240) && !strcmp(m->libs[libi].def->name, "dos.library") &&
+        qrx_os3_handler_call(m, lvo, r))
+        return 1;                           /* AROS' DOS devices: FindDosEntry, NextDosEntry, DoPkt */
     if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
         /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
          * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
