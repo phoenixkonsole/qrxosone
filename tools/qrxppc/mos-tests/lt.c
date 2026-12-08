@@ -196,11 +196,12 @@ static void run_scrollgroup(void)
 #define MUIA_List_DisplayHook 0x8042b4d5UL
 #define MUIA_List_Format 0x80423c0aUL
 #define MUIM_List_Display 0x80425377UL
-static ULONG ld_calls;
+static ULONG ld_calls, ld_pos;
 static ULONG ld_func(void)
 {
     STRPTR *array = (STRPTR *)REG_A2;
     ld_calls++;
+    ld_pos = (ULONG)array[-1];   /* MUI: the entry's position */
     array[0] = (STRPTR)"left";
     array[1] = (STRPTR)"right";
     return 0;
@@ -231,10 +232,12 @@ static void ld_check(APTR list, const char *what)
     int i;
     for (i = 0; i < 12; i++)
         store[i] = 0, pre[i] = 0;
-    DoMethod(list, MUIM_List_Display, (ULONG)"entry", (ULONG)&store[1], 0, (ULONG)&pre[1]);
-    i = same(store[1], "left") && same(store[2], "right");
+    store[0] = (STRPTR)34;
+    ld_pos = 0;
+    DoMethod(list, MUIM_List_Display, (ULONG)"entry", (ULONG)&store[1], 34, (ULONG)&pre[1]);
+    i = same(store[1], "left") && same(store[2], "right") && ld_pos == 34;
     if (!i)
-        Printf("   %s: %lx %lx\n", (ULONG)what, (ULONG)store[1], (ULONG)store[2]);
+        Printf("   %s: %lx %lx, position %ld\n", (ULONG)what, (ULONG)store[1], (ULONG)store[2], ld_pos);
     {
         const char *a = "MUIM_List_Display fills the program's array: ";
         int k = 0;
