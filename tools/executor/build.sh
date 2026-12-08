@@ -46,6 +46,8 @@ patch_src() {
   ln -sfn "$EX_TOOLS/front-end-aros" "$SRC/src/config/front-ends/aros"
   ln -sfn "$EX_TOOLS/src-extra/qrx_ppclibs.cpp" "$SRC/src/qrx_ppclibs.cpp"
   ln -sfn "$EX_TOOLS/src-extra/qrx_quicktime.cpp" "$SRC/src/qrx_quicktime.cpp"
+  ln -sfn "$EX_TOOLS/src-extra/qrx_ppcdoor.cpp" "$SRC/src/qrx_ppcdoor.cpp"
+  ln -sfn "$EX_TOOLS/../qrxppc/qrx_ppc_door.h" "$SRC/src/qrx_ppc_door.h"
   ln -sfn "$EX_TOOLS/src-extra/qrx_sprockets.cpp" "$SRC/src/qrx_sprockets.cpp"
   ln -sfn "$EX_TOOLS/src-extra/qrx_sound.cpp" "$SRC/src/sound/qrx_sound.cpp"
   ln -sfn "$EX_TOOLS/qd3d" "$SRC/src/qrx_qd3d"

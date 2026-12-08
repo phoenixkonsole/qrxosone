@@ -8,6 +8,7 @@
 #include "qrx_os3_math.h"
 
 #ifdef __AROS__
+#include <proto/exec.h>
 #include <proto/dos.h>
 #include <dos/dosextens.h>
 #else
@@ -127,6 +128,68 @@ static int os3_bp_hit(qrx_mos_t *m, qec64_cpu *c)
 }
 
 static char os3_lastlib[160];   /* the last OpenLibrary that failed, for the message of a call through it */
+
+/* OpenLibrary("mui/NList.mcc") and the like: programs check that a MUI class is installed before
+ * they create its objects. The objects come from Zune (MUI_NewObject on the host), so when Zune
+ * has the class (SYS:Classes/Zune) the program gets a small 68k library with that class's version
+ * and revision: Open gives the base, every other vector (MCC_Query too) returns 0. */
+static uint32_t mcc_probe(qrx_mos_t *m, const char *name, uint32_t version)
+{
+#ifdef __AROS__
+    static struct { qrx_mos_t *m; char file[64]; uint32_t base; } probes[32];
+    const char *file = strrchr(name, '/') ? strrchr(name, '/') + 1 :
+                       strrchr(name, ':') ? strrchr(name, ':') + 1 : name;
+    size_t n = strlen(file);
+    char zune[96];
+    struct Library *l;
+    uint32_t base, code, k;
+    UWORD ver, rev;
+    if (n < 5 || n >= 64 || (strcasecmp(file + n - 4, ".mcc") && strcasecmp(file + n - 4, ".mui")))
+        return 0;
+    for (k = 0; k < 32; k++)
+        if (probes[k].m == m && !strcmp(probes[k].file, file))
+            return qrx_mos_rd16(m, probes[k].base + 20u) >= version ? probes[k].base : 0;
+    snprintf(zune, sizeof(zune), "Zune/%s", file);
+    l = OpenLibrary((CONST_STRPTR)zune, 0);
+    if (!l)
+        return 0;
+    ver = l->lib_Version;
+    rev = l->lib_Revision;
+    CloseLibrary(l);
+    /* 8 vectors (Open, Close, Expunge, Reserved, MCC_Query...), a 34-byte base, the name, code */
+    base = qrx_mos_perm(m, 48u + 34u + 64u + 8u, 4);
+    if (!base)
+        return 0;
+    base += 48u;
+    code = base + 34u + 64u;
+    qrx_mos_wr32(m, code, 0x200E4E75u);          /* move.l a6,d0; rts */
+    qrx_mos_wr32(m, code + 4u, 0x70004E75u);     /* moveq #0,d0; rts */
+    for (k = 1; k <= 8; k++) {
+        qrx_mos_wr16(m, base - 6u * k, 0x4EF9u);
+        qrx_mos_wr32(m, base - 6u * k + 2u, k == 1 ? code : code + 4u);
+    }
+    for (k = 0; k < n; k++)
+        qrx_mos_wr8(m, base + 34u + k, (uint8_t)file[k]);
+    qrx_mos_wr8(m, base + 8u, 9);                /* NT_LIBRARY */
+    qrx_mos_wr32(m, base + 10u, base + 34u);     /* ln_Name */
+    qrx_mos_wr16(m, base + 16u, 48u);            /* lib_NegSize */
+    qrx_mos_wr16(m, base + 18u, 34u);            /* lib_PosSize */
+    qrx_mos_wr16(m, base + 20u, ver);
+    qrx_mos_wr16(m, base + 22u, rev);
+    qrx_mos_wr16(m, base + 32u, 1);              /* lib_OpenCnt */
+    for (k = 0; k < 32; k++)
+        if (!probes[k].m) {
+            probes[k].m = m;
+            snprintf(probes[k].file, sizeof(probes[k].file), "%s", file);
+            probes[k].base = base;
+            break;
+        }
+    return ver >= version ? base : 0;
+#else
+    (void)m; (void)name; (void)version;
+    return 0;
+#endif
+}
 
 /* ---- the chip registers of a (Vampire) Amiga
  * $BF0000-$DFFFFF stays out of the heap, so that programs that touch the chips directly write
@@ -1321,6 +1384,8 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             if (qrx_mos_find_lib(m, name, ver))
                 return 0;                     /* the HLE's own */
             b = qrx_os3_open68(m, name, ver);
+            if (!b)
+                b = mcc_probe(m, name, ver);
             if (!b) {
                 /* (QRXMorphOS reports it missing; a later call through its 0 base names it) */
                 snprintf(os3_lastlib, sizeof(os3_lastlib), "%s %u", name, ver);

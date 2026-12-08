@@ -374,6 +374,36 @@ ioq3) drives an ATI Radeon R200. QRXOS3 has its own `minigl.library` instead
 GLQuake040 (`-windowmode -width 640 -height 480`, shareware id1) plays its demo at about 12 frames
 per second in the guest: `docs/aminet/glquaker200-minigl-qrxos3-qrxdesktop.png`.
 
+## The program's own BOOPSI classes in ReAction layouts (2026-12-08)
+
+ReAction for 68k programs is QRXOS4's (`qrx_os4_reaction.c`): it lays its own classes out and
+draws them into one ARGB picture of the window. AmiMatters puts objects of classes it made itself
+(MakeClass on gadgetclass and imageclass: its message pane, the compose box, glyph buttons, a
+team chooser) into its layouts. Such a child is now an `R_FOREIGN` object:
+
+- size: GM_DOMAIN (GDOMAIN_MINIMUM) with a GadgetInfo of the public screen before the window
+  is open; an image gives the Width/Height of its struct Image
+- the box goes into the struct Gadget (absolute, the GFLG_REL* flags cleared), GM_LAYOUT when it
+  changes, then GM_RENDER (GREDRAW_REDRAW) into the window's RastPort after the picture of the
+  other gadgets; images get IM_DRAW, also as GA_Image of a button (in its middle)
+- input: a click is GM_HITTEST and GM_GOACTIVE; while the gadget is active the window's mouse,
+  tick and key messages go to it as GM_HANDLEINPUT (the window takes RAWKEY instead of
+  VANILLAKEY meanwhile); GMR_VERIFY is a WMHI_GADGETUP with its GadgetID and the termination code
+- SetGadgetAttrsA and DoGadgetMethodA put the window's GadgetInfo into the message, and
+  intuition's ObtainGIRPort answers the GadgetInfo's RastPort, so a class can redraw at once
+- ReAction windows have WA_MinWidth/Height (the layout's minimum) and WA_MaxWidth/Height 0xFFFF
+  as defaults, so they can be sized; WA_Left/Top/Width/Height on an open window object move it
+
+Test: `QRXOS3 --wb AmiMatters` against a small mock Mattermost server (REST and the websocket's
+hello/authentication_challenge): Connect logs in, Town Square shows its posts, a typed message
+goes out as `POST /api/v4/posts` and appears in the transcript
+([picture](aminet/amimatters-mattermost-qrxos3-qrxdesktop.png)).
+
+Debugging aids that came with it: `QRX_OS3_BREAK=offset,...` (hex, from the program's first hunk)
+logs the registers whenever the program passes there, and goes on; `QRX_REACTION_LOG=3` traces
+the program's next 300 library calls after a gadget-up, the bridged BOOPSI ones with their tags.
+Note: `--tracelib` matches the full library name (`bsdsocket.library`, not `bsdsocket`).
+
 ## Build and run
 
 ```sh

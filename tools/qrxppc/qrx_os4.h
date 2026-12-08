@@ -148,6 +148,9 @@ int qrx_os4_boopsi_known_class(uint32_t cl);   /* a class of qrx_os4_boopsi.c (Q
 uint32_t qrx_os4_boopsi_super(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
 uint32_t qrx_os4_boopsi_do(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj, uint32_t msg);
 int qrx_os4_boopsi_is_obj(uint32_t obj);
+int qrx_os4_boopsi_base(qrx_mos_t *m, uint32_t obj);   /* 1 gadgetclass, 2 imageclass, 3 ReAction's */
+/* the GadgetInfo of a ReAction window (its struct Window), for the program's own gadget classes */
+uint32_t qrx_os4_reaction_gi(qrx_mos_t *m, struct qrx_os4 *o, uint32_t win);
 uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_t cl, uint32_t obj, uint32_t msg);
 void qrx_os4_reaction_init(qrx_mos_t *m);
 uint32_t qrx_os4_pthreads_method(qrx_mos_t *m, qrx_os4_t *o, int sched, uint32_t slot, uint32_t tramp);
