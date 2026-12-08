@@ -27,6 +27,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <time.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
@@ -436,6 +437,123 @@ static mapp_t *app_of(qrx_mos_t *m, Object *h)
 
 /* a host value the guest can use: a pointer into guest memory as its guest address, an object
  * as its proxy, anything else (an entry the program inserted as a guest pointer) as it is */
+/* "\33A[address]" in a string for Zune's text engine (MUI 4): a struct MUI_AlphaData (width,
+ * height, two LONGs, then ARGB LONGs; the same layout in the guest).  RapaGUI (Vault) writes
+ * "\33A[address,length]" with the picture file itself (PNG) in its list entries.  The guest's
+ * address means nothing to Zune: the bridge gives Zune a copy of the string with a host address,
+ * of the guest's struct or of the picture decoded (cached; Zune's text keeps the pointer). */
+/* QRXOS4's decoders (qrx_os4_png.c, qrx_os4_jpeg.c); QRXMorphOS alone has none */
+__attribute__((weak)) uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h)
+{
+    (void)d; (void)n; (void)w; (void)h;
+    return NULL;
+}
+__attribute__((weak)) uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h)
+{
+    (void)d; (void)n; (void)w; (void)h;
+    return NULL;
+}
+#define AD_MAX 512
+static struct { uint32_t addr, len, sum; struct MUI_AlphaData *ad; } ad_cache[AD_MAX];
+static unsigned ad_next;
+#define AS_MAX 512
+static char *as_ring[AS_MAX];
+static unsigned as_next;
+
+static struct MUI_AlphaData *ad_decode(qrx_mos_t *m, uint32_t addr, uint32_t len)
+{
+    const uint8_t *d = m->mem + addr;
+    uint32_t sum = 2166136261u, w = 0, h = 0, i;
+    uint8_t *pix = NULL;
+    struct MUI_AlphaData *ad;
+    for (i = 0; i < len; i++)
+        sum = (sum ^ d[i]) * 16777619u;
+    for (i = 0; i < AD_MAX; i++)
+        if (ad_cache[i].ad && ad_cache[i].addr == addr && ad_cache[i].len == len && ad_cache[i].sum == sum)
+            return ad_cache[i].ad;
+    if (len > 8 && d[0] == 0x89 && d[1] == 'P')
+        pix = qrx_os4_png_decode(d, len, &w, &h);
+    else if (len > 3 && d[0] == 0xFF && d[1] == 0xD8)
+        pix = qrx_os4_jpeg_decode(d, len, &w, &h);
+    if (!pix || !w || !h || w > 4096 || h > 4096) {
+        free(pix);
+        return NULL;
+    }
+    ad = (struct MUI_AlphaData *)AllocVec(sizeof(*ad) + (IPTR)w * h * 4, MEMF_ANY | MEMF_CLEAR);
+    if (ad) {
+        ad->width = (LONG)w;
+        ad->height = (LONG)h;
+        memcpy(ad->data, pix, (size_t)w * h * 4);   /* A,R,G,B bytes: big-endian ARGB LONGs */
+        /* the oldest entry is not freed: Zune's text may still point at it */
+        ad_cache[ad_next].addr = addr;
+        ad_cache[ad_next].len = len;
+        ad_cache[ad_next].sum = sum;
+        ad_cache[ad_next].ad = ad;
+        ad_next = (ad_next + 1) % AD_MAX;
+    }
+    free(pix);
+    return ad;
+}
+
+/* a guest string with "\33A[" -> a host copy for Zune, or NULL when there is none */
+static char *alpha_escapes(qrx_mos_t *m, uint32_t g)
+{
+    char in[1024], *out, *o;
+    const char *p;
+    size_t n;
+    if (!g || !qrx_mos_valid(m, g, 1))
+        return NULL;
+    qrx_mos_str(m, g, in, sizeof(in));
+    if (!strstr(in, "\33A["))
+        return NULL;
+    n = strlen(in);
+    if (!(out = (char *)malloc(n + 64)))
+        return NULL;
+    for (p = in, o = out; *p; ) {
+        if (p[0] == '\33' && p[1] == 'A' && p[2] == '[') {
+            char *e;
+            unsigned long a = strtoul(p + 3, &e, 16), len = 0;
+            IPTR host = 0;
+            if (*e == ',')
+                len = strtoul(e + 1, &e, 10);
+            if (*e == ']' && (size_t)(o - out) + 24 < n + 64) {
+                if (a && len && a + len <= m->mem_size)
+                    host = (IPTR)ad_decode(m, (uint32_t)a, (uint32_t)len);
+                if (!host && a && qrx_mos_valid(m, (uint32_t)a, 16)) {
+                    uint32_t w = RD32((uint32_t)a), h = RD32((uint32_t)a + 4);
+                    if (w && h && w <= 4096 && h <= 4096 && qrx_mos_valid(m, (uint32_t)a, 16 + w * h * 4))
+                        host = (IPTR)G((uint32_t)a);    /* a MUI_AlphaData in guest memory */
+                }
+                if (qrx_mos_env_on("QRX_MOS_MUILOG"))   /* debugging: what the picture is */
+                    qrx_mos_log(m, "MUI: \\33A[%lx,%lu]: %08x %08x %08x %08x -> %p", a, len,
+                                qrx_mos_valid(m, (uint32_t)a, 16) ? RD32((uint32_t)a) : 0,
+                                qrx_mos_valid(m, (uint32_t)a, 16) ? RD32((uint32_t)a + 4) : 0,
+                                qrx_mos_valid(m, (uint32_t)a, 16) ? RD32((uint32_t)a + 8) : 0,
+                                qrx_mos_valid(m, (uint32_t)a, 16) ? RD32((uint32_t)a + 12) : 0, (void *)host);
+                o += sprintf(o, "\33A[%lx]", (unsigned long)host);
+                p = e + 1;
+                continue;
+            }
+        }
+        *o++ = *p++;
+    }
+    *o = 0;
+    free(as_ring[as_next]);   /* Zune parses a display string while it shows the entry */
+    as_ring[as_next] = out;
+    as_next = (as_next + 1) % AS_MAX;
+    return out;
+}
+
+/* a string the program wrote for Zune's list: its host address, with "\33A[]" translated */
+static STRPTR list_str_to_host(qrx_mos_t *m, uint32_t v)
+{
+    char *t;
+    if (!v)
+        return NULL;
+    t = alpha_escapes(m, v);
+    return t ? (STRPTR)t : (STRPTR)G(v);
+}
+
 static uint32_t hook_arg(qrx_mos_t *m, IPTR v)
 {
     uint8_t *p = (uint8_t *)v;
@@ -713,7 +831,7 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
             uint32_t v = RD32(ga + 4u * (uint32_t)(i + 1));
             if (v != before[i + 1])                    /* (only what the hook wrote: the
                                                          * host array has as many columns) */
-                ha[i] = (STRPTR)(v ? (IPTR)G(v) : 0);
+                ha[i] = list_str_to_host(m, v);
         }
         qrx_mos_dealloc(m, ga);
         return r;
@@ -1538,7 +1656,7 @@ static void ld_arr_back(qrx_mos_t *m, uint32_t g, IPTR *h)
     for (i = 0; i < LD_N; i++) {
         uint32_t v = RD32(g + 4u * (uint32_t)i), v0 = RD32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i);
         if (v != v0)
-            h[i] = v ? (IPTR)G(v) : 0;
+            h[i] = (IPTR)list_str_to_host(m, v);
     }
 }
 
