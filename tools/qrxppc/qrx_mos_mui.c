@@ -120,7 +120,7 @@ typedef struct {
     int super_called;
 } pend_t;
 
-#define MAX_GCLS 64
+#define MAX_GCLS 256    /* (OWB makes about 80 custom classes) */
 #define MAX_PEND 48
 #define MAX_TMP 512
 #define MAX_EHN 64
@@ -1246,8 +1246,10 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
             c = &s->cls[i];
             break;
         }
-    if (!c)
+    if (!c) {
+        qrx_mos_log(m, "MUI_CreateCustomClass: more than %d custom classes", MAX_GCLS);
         return 0;
+    }
     if (QRX_A(2) && !(sup = cls_of_guest(m, RD32(QRX_A(2) + 24)))) {
         qrx_mos_log(m, "MUI_CreateCustomClass: unknown super class 0x%08x", QRX_A(2));
         return 0;
