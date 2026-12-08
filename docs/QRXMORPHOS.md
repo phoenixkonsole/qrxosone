@@ -220,6 +220,18 @@ des Programms verhalten sie sich wie Zune ohne Hook. Test: `mos-tests/lt` in `te
 (`classes-zune-nlist-class-quick classes-zune-nlisttree-class-quick
 workbench-classes-zune-listtree`).
 
+#### Layout-Hooks und Clip-Regionen
+
+`MUIA_Group_LayoutHook` (LumiGram): Zune ruft den Hook mit einer `struct MUI_LayoutMsg` im
+Host-Speicher. Die Brücke legt eine Gastfassung an (`lm_Type` 0, `lm_Children` 4 als MinList
+der Gast-Stellvertreter, `lm_MinMax` 8 mit sechs WORDs, `lm_Layout` 20; 36 Bytes), ruft den
+Hook des Programms und schreibt MinMax und Layout zurück. Ohne diese Übersetzung meldeten die
+Gruppen keine Mindestgröße, und LumiGrams Fenster öffneten 8 px breit. Dazu kommen
+`MUI_Layout` (-126), `MUI_AddClipRegion`/`MUI_RemoveClipRegion` (-180/-186; MUI übernimmt die
+Region und gibt sie beim Entfernen frei, die Brücke vergisst deshalb die Gast-Region),
+`ClearRectRegion` (graphics -522), `InstallLayerHook` (layers -198, ohne Wirkung) und
+`CurrentTime` (intuition -84).
+
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
 ![Eigene MUI-Klasse mit PPC-Dispatcher](qrxmorphos-mcc.png)

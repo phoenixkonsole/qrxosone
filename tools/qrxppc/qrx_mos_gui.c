@@ -21,6 +21,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -4482,6 +4483,20 @@ static uint32_t g_newregion(qrx_mos_t *m)
     return g;
 }
 
+/* MUI_AddClipRegion takes the region over (MUI_RemoveClipRegion disposes it): the bridge
+ * hands it the host region and forgets the guest struct. */
+struct Region *qrx_mos_take_region(qrx_mos_t *m, uint32_t gr)
+{
+    gobj_t *o = find_guest(m, K_REG, gr);
+    struct Region *r;
+    if (!o)
+        return NULL;
+    r = (struct Region *)o->host;
+    drop_obj(o);
+    qrx_mos_dealloc(m, gr);
+    return r;
+}
+
 static uint32_t g_disposeregion(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_REG, QRX_A(0));
@@ -4523,6 +4538,17 @@ static uint32_t g_andrectregion(qrx_mos_t *m)
     AndRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
     sync_reg(m, QRX_A(0), r);
     return 0;
+}
+
+static uint32_t g_clearrectregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    BOOL ok;
+    if (!r || !QRX_A(1))
+        return 0;
+    ok = ClearRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
+    sync_reg(m, QRX_A(0), r);
+    return ok;
 }
 
 static uint32_t g_andregionregion(qrx_mos_t *m)
@@ -4834,6 +4860,7 @@ static uint32_t g_true(qrx_mos_t *m)
 }
 #define g_orrectregion g_true
 #define g_andrectregion i_nop
+#define g_clearrectregion g_true
 #define g_andregionregion g_true
 #define g_orregionregion g_true
 #define g_bitmapscale i_nop
@@ -5196,6 +5223,18 @@ static uint32_t i_getdefaultpubscreen(qrx_mos_t *m)
     return 0;
 }
 
+/* CurrentTime(ULONG *seconds A0, ULONG *micros A1): the system time (seconds since 1978) */
+static uint32_t i_currenttime(qrx_mos_t *m)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    if (QRX_A(0))
+        qrx_mos_wr32(m, QRX_A(0), (uint32_t)(tv.tv_sec - 252460800L));
+    if (QRX_A(1))
+        qrx_mos_wr32(m, QRX_A(1), (uint32_t)tv.tv_usec);
+    return 0;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
     { -558, "ObtainGIRPort", i_obtaingirport, 0 },
     { -564, "ReleaseGIRPort", any_nop, 0 },
@@ -5222,6 +5261,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -528, "UnlockPubScreenList", any_nop, 0 },
     { -54, "ClearMenuStrip", i_clearmenustrip, 0 },
     { -72, "CloseWindow", i_closewindow, 0 },
+    { -84, "CurrentTime", i_currenttime, 0 },
     { -96, "DisplayBeep", i_displaybeep, 0 },
     { -144, "ItemAddress", i_itemaddress, 0 },
     { -150, "ModifyIDCMP", i_modifyidcmp, 0 },
@@ -5349,6 +5389,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -504, "AndRectRegion", g_andrectregion, 0 },
     { -510, "OrRectRegion", g_orrectregion, 0 },
     { -516, "NewRegion", g_newregion, 0 },
+    { -522, "ClearRectRegion", g_clearrectregion, 0 },
     { -528, "ClearRegion", g_clearregion, 0 },
     { -534, "DisposeRegion", g_disposeregion, 0 },
     { -612, "OrRegionRegion", g_orregionregion, 0 },
@@ -5370,6 +5411,8 @@ static const qrx_mos_func_t layers_funcs[] = {
     { -144, "NewLayerInfo", l_newlayerinfo, 0 },
     { -150, "DisposeLayerInfo", l_disposelayerinfo, 0 },
     { -174, "InstallClipRegion", l_installclipregion, 0 },
+    /* the host layers fill backgrounds themselves; the old hook is the default one */
+    { -198, "InstallLayerHook", any_nop, 0 },
 };
 
 const qrx_mos_libdef_t qrx_mos_layers_lib = {
