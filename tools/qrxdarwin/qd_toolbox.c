@@ -46,6 +46,7 @@ static uint64_t now_ns(void)
 static double boot_s;
 static void noop(qd_t *q) { (void)q; }
 static void ret0(qd_t *q) { RET(0); }
+static void f_ret_arg0(qd_t *q) { RET(A(0)); }
 static void ret1(qd_t *q) { RET(1); }
 
 /* ======== time ======== */
@@ -98,13 +99,15 @@ static void f_Delay(qd_t *q)
 static void f_Gestalt(qd_t *q)
 {
     uint32_t sel = A(0), v;
+    if (getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: Gestalt('%c%c%c%c')\n", sel >> 24, sel >> 16 & 255, sel >> 8 & 255, sel & 255);
     switch (sel) {
     case FOURCC('s', 'y', 's', 'v'): v = 0x1058; break;          /* the last PowerPC Mac OS X */
     case FOURCC('s', 'y', 's', '1'): v = 10; break;
     case FOURCC('s', 'y', 's', '2'): v = 5; break;
     case FOURCC('s', 'y', 's', '3'): v = 8; break;
     case FOURCC('s', 'y', 's', 'a'): v = 2; break;               /* gestaltPowerPC */
-    case FOURCC('c', 'p', 'u', 't'): v = 0x0109; break;          /* gestaltCPUG47450 */
+    case FOURCC('c', 'p', 'u', 't'): v = 0x0110; break;          /* gestaltCPUG47450 */
     case FOURCC('p', 'p', 'c', 'f'): v = 0; break;               /* no AltiVec claimed */
     case FOURCC('r', 'a', 'm', ' '): case FOURCC('p', 'r', 'a', 'm'): case FOURCC('l', 'r', 'a', 'm'): v = 512u << 20; break;
     case FOURCC('q', 't', 'i', 'm'): v = 0x07600000; break;
@@ -114,7 +117,7 @@ static void f_Gestalt(qd_t *q)
     case FOURCC('o', 'g', 'l', ' '): v = 1; break;
     case FOURCC('a', 'p', 'p', 'r'): v = 0x7F; break;
     case FOURCC('m', 'e', 'n', 'u'): v = 1; break;
-    case FOURCC('c', 'a', 'r', 'b'): v = 0x0170; break;
+    case FOURCC('c', 'b', 'o', 'n'): v = 0x0170; break;         /* gestaltCarbonVersion */
     default:
         RET(gestaltUndefSelectorErr);
         return;
@@ -463,7 +466,35 @@ static void run_loop(qd_t *q, int *quit)
         else usleep(1000);
     }
 }
-static void f_RunApplicationEventLoop(qd_t *q) { app_loop_quit = 0; run_loop(q, &app_loop_quit); }
+/* windows: magic, port, bounds, visible, refcon */
+enum { WN_MAGIC = 0, WN_PORT = 4, WN_BOUNDS = 8, WN_VISIBLE = 16, WN_REFCON = 20, WN_SIZE = 64 };
+static uint32_t nib_dialog;          /* the last window made from a nib */
+static int is_window(qd_t *q, uint32_t w);
+/* the application event loop; a settings window from a nib that is showing when it starts (a game's
+ * launcher) is answered like a modal dialog: OK, or Cancel with QRX_DARWIN_DIALOG=cancel, or left
+ * alone with QRX_DARWIN_DIALOG=none */
+static void f_RunApplicationEventLoop(qd_t *q)
+{
+    app_loop_quit = 0;
+    const char *ans = getenv("QRX_DARWIN_DIALOG");
+    uint32_t w = nib_dialog;
+    if (w && is_window(q, w) && qd_r32(q, w + WN_VISIBLE) && !(ans && !strcmp(ans, "none"))) {
+        nib_dialog = 0;
+        double end = now_s() + 0.2;
+        while (!app_loop_quit && !q->exited && now_s() < end) {    /* let the program finish setting it up */
+            fire_timers(q);
+            uint32_t ev = next_event(q);
+            if (ev) dispatch_event(q, ev, DISPATCHER_TARGET);
+            else usleep(1000);
+        }
+        uint32_t cmd = ans && !strcmp(ans, "cancel") ? FOURCC('n', 'o', 't', '!') : FOURCC('o', 'k', ' ', ' ');
+        uint32_t e = new_event(q, FOURCC('c', 'm', 'd', 's'), 1);     /* kEventCommandProcess */
+        qd_w32(q, e + EV_CMD, cmd);
+        fprintf(stderr, "qrx-darwin: settings window answered with '%.4s'\n", (char *)&(uint32_t){ __builtin_bswap32(cmd) });
+        dispatch_event(q, e, w ^ 0x80000000u);
+    }
+    run_loop(q, &app_loop_quit);
+}
 static void f_QuitApplicationEventLoop(qd_t *q) { (void)q; app_loop_quit = 1; }
 
 /* a modal dialog from a nib: nobody can click it, so it is accepted at once (OK) after the program
@@ -566,6 +597,40 @@ static void get_rect(qd_t *q, uint32_t a, int *t, int *l, int *b, int *r)
     *t = (int16_t)qd_r16(q, a); *l = (int16_t)qd_r16(q, a + 2); *b = (int16_t)qd_r16(q, a + 4); *r = (int16_t)qd_r16(q, a + 6);
 }
 
+/* QuickDraw rectangles: top, left, bottom, right (16 bits each) */
+static void f_SetRect(qd_t *q) { if (A(0)) put_rect(q, A(0), (int16_t)A(2), (int16_t)A(1), (int16_t)A(4), (int16_t)A(3)); }
+static void f_OffsetRect(qd_t *q)
+{
+    int t, l, b, r, dh = (int16_t)A(1), dv = (int16_t)A(2);
+    get_rect(q, A(0), &t, &l, &b, &r);
+    put_rect(q, A(0), t + dv, l + dh, b + dv, r + dh);
+}
+static void f_InsetRect(qd_t *q)
+{
+    int t, l, b, r, dh = (int16_t)A(1), dv = (int16_t)A(2);
+    get_rect(q, A(0), &t, &l, &b, &r);
+    t += dv; b -= dv; l += dh; r -= dh;
+    if (b <= t || r <= l) t = l = b = r = 0;
+    put_rect(q, A(0), t, l, b, r);
+}
+/* SectRect(a, b, dst) -> Boolean: the intersection, empty (all 0) if none */
+static void f_SectRect(qd_t *q)
+{
+    int t1, l1, b1, r1, t2, l2, b2, r2;
+    get_rect(q, A(0), &t1, &l1, &b1, &r1);
+    get_rect(q, A(1), &t2, &l2, &b2, &r2);
+    int t = t1 > t2 ? t1 : t2, l = l1 > l2 ? l1 : l2, b = b1 < b2 ? b1 : b2, r = r1 < r2 ? r1 : r2;
+    int ok = b > t && r > l;
+    put_rect(q, A(2), ok ? t : 0, ok ? l : 0, ok ? b : 0, ok ? r : 0);
+    RET(ok);
+}
+static void f_UnionRect(qd_t *q)
+{
+    int t1, l1, b1, r1, t2, l2, b2, r2;
+    get_rect(q, A(0), &t1, &l1, &b1, &r1);
+    get_rect(q, A(1), &t2, &l2, &b2, &r2);
+    put_rect(q, A(2), t1 < t2 ? t1 : t2, l1 < l2 ? l1 : l2, b1 > b2 ? b1 : b2, r1 > r2 ? r1 : r2);
+}
 static uint32_t new_pixmap(qd_t *q, int w, int h, int depth, uint32_t format, uint32_t base, uint32_t rowbytes)
 {
     uint32_t pm = qd_malloc(q, 64);
@@ -697,6 +762,7 @@ static void f_CreateNewPort(qd_t *q)
 }
 static void f_LockPixels(qd_t *q) { RET(1); }
 static void f_GetMainDevice(qd_t *q) { RET(gdevice(q)); }
+uint32_t qd_main_gdevice(qd_t *q) { return gdevice(q); }
 static void f_GetGDevice(qd_t *q) { RET(cur_gdev ? cur_gdev : gdevice(q)); }
 static void f_DMGetGDeviceByDisplayID(qd_t *q) { if (A(1)) qd_w32(q, A(1), gdevice(q)); RET(noErr); }
 static void f_GetDeviceList(qd_t *q) { RET(gdevice(q)); }
@@ -802,7 +868,6 @@ static void f_PaintRect(qd_t *q) { fill_rect(q, A(0), fore); }
 static void f_EraseRect(qd_t *q) { fill_rect(q, A(0), back); }
 
 /* ======== windows, controls, menus, nibs ======== */
-enum { WN_MAGIC = 0, WN_PORT = 4, WN_BOUNDS = 8, WN_VISIBLE = 16, WN_REFCON = 20, WN_SIZE = 64 };
 #define WIN_MAGIC FOURCC('Q', 'D', 'W', 'N')
 static uint32_t new_window(qd_t *q, int t, int l, int b, int r)
 {
@@ -817,12 +882,17 @@ static uint32_t new_window(qd_t *q, int t, int l, int b, int r)
     return w;
 }
 static int is_window(qd_t *q, uint32_t w) { return w && w < QD_SPACE - WN_SIZE && qd_r32(q, w) == WIN_MAGIC; }
+uint32_t qd_new_window(qd_t *q, int t, int l, int b, int r) { return new_window(q, t, l, b, r); }
+uint32_t qd_window_port(qd_t *q, uint32_t w) { return is_window(q, w) ? qd_r32(q, w + WN_PORT) : 0; }
 /* CreateNewWindow(class, attributes, const Rect *bounds, WindowRef *) */
 static void f_CreateNewWindow(qd_t *q)
 {
     int t, l, b, r;
     get_rect(q, A(2), &t, &l, &b, &r);
-    qd_w32(q, A(3), new_window(q, t, l, b, r));
+    uint32_t w = new_window(q, t, l, b, r);
+    if (getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: CreateNewWindow class %u (%d,%d)-(%d,%d) -> %08x\n", A(0), l, t, r, b, w);
+    if (A(3)) qd_w32(q, A(3), w);
     RET(noErr);
 }
 static void f_NewCWindow(qd_t *q)
@@ -879,7 +949,7 @@ static void f_CreateWindowFromNib(qd_t *q)
 {
     const char *n = qd_cf_cstr(q, A(1));
     if (getenv("QRX_DARWIN_TRACE_UI")) fprintf(stderr, "qrx-darwin: window %s from nib\n", n ? n : "?");
-    if (A(2)) qd_w32(q, A(2), new_window(q, 0, 0, 400, 600));
+    if (A(2)) qd_w32(q, A(2), nib_dialog = new_window(q, 0, 0, 400, 600));
     RET(noErr);
 }
 static void f_CreateMenuBarFromNib(qd_t *q) { RET(noErr); }
@@ -947,7 +1017,7 @@ static void f_StandardAlert(qd_t *q)
     char a[256], b[256];
     pstr(q, A(1), a, sizeof a);
     pstr(q, A(2), b, sizeof b);
-    fprintf(stderr, "qrx-darwin: alert: %s %s\n", a, b);
+    fprintf(stderr, "qrx-darwin: alert: %s %s (type %d, from %08x)\n", a, b, (int16_t)A(0), q->p.cpu.lr);
     if (A(4)) qd_w16(q, A(4), 1);
     RET(noErr);
 }
@@ -1016,6 +1086,39 @@ static uint32_t current_mode(qd_t *q)
     return make_mode(q, w, h, 99);
 }
 static void f_CGMainDisplayID(qd_t *q) { RET(0x51440001u); }
+/* the one display, for the display list queries: (max, CGDirectDisplayID *, CGDisplayCount *) */
+static void one_display(qd_t *q, uint32_t max, uint32_t ids, uint32_t count)
+{
+    if (ids && max) qd_w32(q, ids, 0x51440001u);
+    if (count) qd_w32(q, count, max ? 1 : 0);
+    RET(0);
+}
+/* CGGetDisplaysWithRect(CGRect: 4 words, max, ids, count) */
+static void f_CGGetDisplaysWithRect(qd_t *q) { one_display(q, A(4), A(5), A(6)); }
+/* CGGetDisplaysWithOpenGLDisplayMask(mask, max, ids, count) */
+static void f_CGGetDisplaysWithOpenGLDisplayMask(qd_t *q) { one_display(q, A(1), A(2), A(3)); }
+static void f_CGDisplayIDToOpenGLDisplayMask(qd_t *q) { RET(1); }
+static void f_CGDisplayBitsPerSample(qd_t *q) { RET(8); }
+static void f_CGDisplaySamplesPerPixel(qd_t *q) { RET(3); }
+static void f_CGDisplayBytesPerRow(qd_t *q) { int w, h; qd_host_screen(&w, &h); RET((uint32_t)w * 4); }
+/* CGGetDisplayTransferByFormula(display, then min, max, gamma for red, green, blue): identity */
+static void f_CGGetDisplayTransferByFormula(qd_t *q)
+{
+    for (int i = 0; i < 9; i++) {
+        float v = i % 3 == 0 ? 0.0f : 1.0f;
+        uint32_t w;
+        memcpy(&w, &v, 4);
+        if (qd_arg(q, 1 + i)) qd_w32(q, qd_arg(q, 1 + i), w);
+    }
+    RET(0);
+}
+static void f_CGShieldingWindowID(qd_t *q) { RET(1); }
+static void f_CGDisplayBeamPosition(qd_t *q) { RET(0); }
+/* CGGetDisplaysWithPoint(CGPoint (r3, r4 as a struct), max, CGDirectDisplayID *, CGDisplayCount *): one display */
+static void f_CGGetDisplaysWithPoint(qd_t *q)
+{
+    one_display(q, A(2), A(3), A(4));
+}
 static void f_CGDisplayAvailableModes(qd_t *q) { RET(all_modes(q)); }
 static void f_CGDisplayCurrentMode(qd_t *q) { RET(current_mode(q)); }
 /* CGDisplayBestModeForParameters(display, bpp, width, height, boolean_t *exact) */
@@ -1535,7 +1638,7 @@ const qd_export_t qd_toolbox[] = {
     X(DMGetGDeviceByDisplayID), X(GetDeviceList), X(GetNextDevice), X(CopyBits), X(ForeColor), X(BackColor),
     X(RGBForeColor), X(RGBBackColor), X(PaintRect), X(EraseRect), N(FrameRect), N(MoveTo), N(LineTo), N(TextFont),
     N(TextSize), N(TextFace), N(TextMode), N(DrawString), N(DrawText), Z(StringWidth), N(PenNormal), N(PenSize),
-    N(SetRect), N(OffsetRect), N(InsetRect), N(InitCursor), N(HideCursor), N(ShowCursor), N(ObscureCursor),
+    X(SetRect), X(OffsetRect), X(InsetRect), X(SectRect), X(UnionRect), N(InitCursor), N(HideCursor), N(ShowCursor), N(ObscureCursor),
     N(SetCursor), N(SetThemeCursor), N(QDFlushPortBuffer), Z(QDIsPortBuffered), N(InvalWindowRect), N(ValidWindowRect),
     /* windows, controls, menus */
     X(CreateNewWindow), X(NewCWindow), X(GetWindowPort), X(GetWindowFromPort), X(ShowWindow), X(HideWindow),
@@ -1565,7 +1668,22 @@ const qd_export_t qd_toolbox[] = {
     { "_AECountItems", f_NavError }, { "_AECreateDesc", f_NavError }, Z(AEDisposeDesc), { "_AEGetNthPtr", f_NavError },
     Z(AEInstallEventHandler), { "_NewAEEventHandlerUPP", f_NewUPP },
     /* CoreGraphics */
-    X(CGMainDisplayID), X(CGDisplayAvailableModes), X(CGDisplayCurrentMode), X(CGDisplayBestModeForParameters),
+    X(CGGetDisplaysWithRect), X(CGGetDisplaysWithOpenGLDisplayMask), X(CGDisplayIDToOpenGLDisplayMask),
+    X(CGDisplayBitsPerSample), X(CGDisplaySamplesPerPixel), X(CGDisplayBytesPerRow), X(CGGetDisplayTransferByFormula),
+    X(CGShieldingWindowID), X(CGDisplayBeamPosition), Z(CGDisplayBaseAddress), Z(CGDisplayAddressForPosition),
+    Z(CGDisplayCanSetPalette), Z(CGDisplaySetPalette), Z(CGDisplayWaitForBeamPositionOutsideLines),
+    Z(CGSetLocalEventsSuppressionInterval), N(CGContextGetTextPosition), N(CGContextGetTextMatrix), { "_CGContextRetain", f_ret_arg0 },
+    /* CGContext drawing on the ports of this runtime is not done: the calls are accepted */
+    N(CGContextSaveGState), N(CGContextRestoreGState), N(CGContextScaleCTM), N(CGContextTranslateCTM),
+    N(CGContextRotateCTM), N(CGContextConcatCTM), N(CGContextSetGrayFillColor), N(CGContextSetGrayStrokeColor),
+    N(CGContextSetRGBFillColor), N(CGContextSetRGBStrokeColor), N(CGContextSetCMYKFillColor),
+    N(CGContextSetCMYKStrokeColor), N(CGContextSetRenderingIntent), N(CGContextDrawImage),
+    N(CGContextSetCharacterSpacing), N(CGContextSetTextPosition), N(CGContextSetTextMatrix),
+    N(CGContextSetTextDrawingMode), N(CGContextSetFont), N(CGContextSetFontSize), N(CGContextSelectFont),
+    N(CGContextShowText), N(CGContextShowGlyphs), N(CGContextShowTextAtPoint), N(CGContextShowGlyphsAtPoint),
+    N(CGContextDrawPDFDocument), N(CGContextBeginPage), N(CGContextEndPage), N(CGContextRelease), N(CGContextFlush),
+    N(CGContextSynchronize), N(CGContextSetShouldAntialias),
+    X(CGMainDisplayID), X(CGGetDisplaysWithPoint), X(CGDisplayAvailableModes), X(CGDisplayCurrentMode), X(CGDisplayBestModeForParameters),
     X(CGDisplayBestModeForParametersAndRefreshRate), X(CGDisplaySwitchToMode), X(CGDisplayPixelsWide),
     X(CGDisplayPixelsHigh), X(CGDisplayBitsPerPixel), X(CGDisplayBounds), Z(CGDisplayCapture), Z(CGDisplayRelease),
     Z(CGCaptureAllDisplays), Z(CGReleaseAllDisplays), Z(CGDisplayIOServicePort), X(CGGetDisplayTransferByTable),
