@@ -440,6 +440,8 @@ static int os3_idle(qrx_mos_t *m)
     uint64_t before = o->vbl_last;
     if (time_up(m, o))
         return 1;
+    if (qrx_os3_handler_poll(m))
+        return 1;                           /* a DOS packet for the handler (--mount) */
     vbl_run(m, o);
     if (o->chipset)
         qrx_os3_audio_tick(m);              /* the chips play on while the program waits */
@@ -1254,6 +1256,9 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
+    if ((lvo == -684 || lvo == -690 || lvo == -240) && !strcmp(m->libs[libi].def->name, "dos.library") &&
+        qrx_os3_handler_call(m, lvo, r))
+        return 1;                           /* AROS' DOS devices: FindDosEntry, NextDosEntry, DoPkt */
     if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
         /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
          * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */

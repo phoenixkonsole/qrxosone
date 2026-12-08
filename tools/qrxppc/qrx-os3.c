@@ -55,8 +55,9 @@ static void usage(const char *argv0)
 {
     fprintf(stderr,
             "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir] [--seconds s [--hold]] [--start-at s]\n"
-            "          [--assign NAME=dir]... <amigaos-68k-program> [arguments...]\n",
-            argv0);
+            "          [--assign NAME=dir]... <amigaos-68k-program> [arguments...]\n"
+            "       %s [options] --mount DEV: DOSDriver   (a 68k file system handler as an AROS device)\n",
+            argv0, argv0);
 }
 
 static uint8_t *read_file(const char *path, uint32_t *size)
@@ -106,6 +107,8 @@ int main(int argc, char **argv)
     const char *assigns[QRX_MOS_MAX_ASSIGNS];
     int nassigns = 0;
     const char *path;
+    const char *mount_dev = NULL, *mount_driver = NULL;
+    char mount_handler[512], mount_startup[1024];
     char args[4096];
     size_t alen = 0;
     uint8_t *data;
@@ -144,7 +147,11 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--assign") == 0 && i + 1 < argc &&
                  nassigns < (int)QRX_MOS_MAX_ASSIGNS)
             assigns[nassigns++] = argv[++i];
-        else if (strcmp(argv[i], "--") == 0) {
+        else if (strcmp(argv[i], "--mount") == 0 && i + 2 < argc) {
+            /* --mount NFS0: DEVS:DOSDrivers/NFS0: the DOSDriver's handler as an AROS device */
+            mount_dev = argv[++i];
+            mount_driver = argv[++i];
+        } else if (strcmp(argv[i], "--") == 0) {
             i++;
             break;
         } else {
@@ -152,11 +159,18 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (i >= argc) {
+    if (mount_driver) {
+        if (!qrx_os3_handler_driver(mount_driver, mount_handler, sizeof(mount_handler), mount_startup,
+                                    sizeof(mount_startup))) {
+            fprintf(stderr, "QRXOS3: %s: no Handler in the DOSDriver\n", mount_driver);
+            return 20;
+        }
+        path = mount_handler;
+    } else if (i >= argc) {
         usage(argv[0]);
         return 2;
-    }
-    path = argv[i++];
+    } else
+        path = argv[i++];
     args[0] = 0;
     for (; i < argc; i++) {
         const char *a = argv[i];
@@ -260,7 +274,13 @@ int main(int argc, char **argv)
         return 0;
     }
     free(data);
+    if (mount_dev && !qrx_os3_handler_setup(&m, mount_dev, mount_startup)) {
+        fprintf(stderr, "QRXOS3: cannot mount %s\n", mount_dev);
+        qrx_mos_free(&m);
+        return 20;
+    }
     rc = qrx_mos_run(&m, args);
+    qrx_os3_handler_end(&m);
     fflush(stdout);
     if (rc < 0) {
         fprintf(stderr, "QRXOS3: %s stopped: %s\n", path, m.error);

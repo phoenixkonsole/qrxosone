@@ -577,6 +577,13 @@ static uint32_t f_wait(qrx_mos_t *m)
         m->block_arg = mask;
         return 0;
     }
+    /* inside a call into the program (a dispatcher): the other tasks run meanwhile */
+    if (qrx_mos_nested_wait(m, mask)) {
+        got = m->sig_recvd & mask;
+        m->sig_recvd &= ~got;
+        sync_signals(m);
+        return got;
+    }
     /* The only task: its timer requests, windows (and CTRL-C) can still wake it. */
     /* (a timer that is already due is replied inside sleep_for_timer even
      * when it then reports none left: look at the signals every time) */
@@ -673,6 +680,8 @@ static void put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg)
 
 static uint32_t f_putmsg(qrx_mos_t *m)
 {
+    if (m->hb_put && m->hb_put(m, QRX_A(0), QRX_A(1)))
+        return 0;
     /* a stand-in for a port of another QRXOS3/QRXMorphOS process: the bridge carries it */
     if (qrx_mos_dos_packet(m, QRX_A(0), QRX_A(1)))
         return 0;
@@ -739,6 +748,22 @@ static uint32_t f_waitport(qrx_mos_t *m)
         m->block = QRX_MOS_BLOCK_SIGNALS;
         m->block_arg = bit;
         return 0;
+    }
+    {
+        /* inside a call into the program (a dispatcher): the other tasks run meanwhile */
+        uint32_t bit = 1u << (qrx_mos_rd8(m, port + 15) & 31u);
+        while (!m->exited && m->ntasks > 1) {
+            m->sig_recvd &= ~bit;
+            sync_signals(m);
+            if (!qrx_mos_nested_wait(m, bit))
+                break;
+            head = RD32(port + 20);
+            if (head && RD32(head + LN_SUCC))
+                return head;
+        }
+        head = RD32(port + 20);
+        if (head && RD32(head + LN_SUCC))
+            return head;
     }
     while (!m->exited) {
         int more = sleep_for_timer(m);
