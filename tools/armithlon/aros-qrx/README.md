@@ -530,6 +530,28 @@ report under QRXOS3, installers, ENV:) now find it.
 `MUIA_Scrollgroup_Contents`, `_HorizBar` and `_VertBar` read as 0 (RapaGUI programs such as Vault
 then called methods on NULL). Built into muimaster, the hand-written dispatcher had it all along.
 
+`aros-5b5fd4c-qrx-zune-list-format.patch` (Zune's List.mui): MUI 4/5 read `MUIA_List_Format` with
+the template `COL=C/K/N,DELTA=D/K/N,PREPARSE=P/K,WEIGHT=W/K/N,MINWIDTH=MIW/K,MAXWIDTH=MAW/K,BAR/S,
+ISOBJECT/S,H=HIDDEN/S,SORTABLE/S,ORDER/K,ELIDE=E/K`. Zune knew only the older keywords, and then
+ReadArgs failed and every column was shown with no format at all (RapaGUI's Vault showed its
+hidden ID column). Zune also read COL= and never used it. With the patch:
+- Zune reads the whole template.
+- COL selects the string (and preparse) a column shows.
+- HIDDEN columns take no room and are not drawn.
+- MINWIDTH/MAXWIDTH take "<n>px".
+- A click on the title of a SORTABLE column sets `MUIA_List_SortColumn` (V21, 0x8042cafb) and
+  sorts the list by that column. Another click on the same title reverses the order.
+  `ORDER=DESC` starts descending.
+- `MUIM_List_Compare` gets the sort column in `sort_type1`.
+- Without a compare hook of the program's, Zune compares the texts the column shows
+  (`MUIM_List_Display`, escape sequences left out).
+- A `MUIA_List_SortColumn` the program sets is also used by `MUIM_List_Sort`.
+- ISOBJECT and ELIDE are read but have no effect yet.
+- The strings/preparses arrays have room for 64 columns.
+
+Test: `mos-tests/mui` shows a list with the format `H,SORTABLE BAR,` and a title. The test
+clicks the title twice: first ascending, then descending.
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,

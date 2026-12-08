@@ -3560,8 +3560,10 @@ FN(c_FindFirstFileA) {
     if (is_system_dll_path(p)) {
         uint32_t k;
         const char *b = strrchr(p, '\\') + 1;
+        const uint64_t ft = (893980800ull + 11644473600ull) * 10000000ull;   /* 1 May 1998: setups compare dates, localtime fails on 1601 */
         for (k = 0; k < 320; k += 4) WR32(a[1] + k, 0);
         WR32(a[1], 0x20);
+        for (k = 4; k < 28; k += 8) { WR32(a[1] + k, (uint32_t)ft); WR32(a[1] + k + 4, (uint32_t)(ft >> 32)); }
         WR32(a[1] + 32, 100000);
         wr_str(w, a[1] + 44, 260, b);
         return FIND_FAKE;

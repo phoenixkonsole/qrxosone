@@ -238,6 +238,32 @@ static void win_rel(const char *in, char *out, size_t max)
 
 /* host path for a root-relative path; each component matched case-insensitively.
  * Components that do not exist are kept as written (for files being created). */
+/* does dir/rest exist, each component of rest in any case? */
+static int ci_exists(const char *dir, const char *rest)
+{
+    char part[256], next[1200];
+    const char *t = strchr(rest, '/');
+    size_t L = t ? (size_t)(t - rest) : strlen(rest);
+    struct stat st;
+    DIR *d;
+    struct dirent *e;
+    int ok = 0;
+    if (!L) return 1;
+    if (L >= sizeof(part)) return 0;
+    memcpy(part, rest, L); part[L] = 0;
+    rest += L;
+    while (*rest == '/') rest++;
+    snprintf(next, sizeof(next), "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != ':' ? "/" : "", part);
+    if (stat(next, &st) == 0) return *rest ? ci_exists(next, rest) : 1;
+    if (!(d = opendir(dir))) return 0;
+    while (!ok && (e = readdir(d))) {
+        if (!ieq(e->d_name, part)) continue;
+        snprintf(next, sizeof(next), "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != ':' ? "/" : "", e->d_name);
+        ok = *rest ? ci_exists(next, rest) : 1;
+    }
+    closedir(d);
+    return ok;
+}
 static void host_path(const char *rel, char *out, size_t max)
 {
     char cur[1200], part[256];
@@ -274,7 +300,26 @@ static void host_path(const char *rel, char *out, size_t max)
             d = opendir(cl ? cur : ".");
 #endif
             if (d) {
-                while ((e = readdir(d))) if (ieq(e->d_name, part)) { snprintf(part, sizeof(part), "%s", e->d_name); break; }
+                /* Several spellings of one folder (an archive unpacked on a host that tells case
+                   apart: NFS II has "FEData" and "Fedata"): take the one the rest is under. */
+                char first[256] = "";
+                const char *rest = s + L;
+                while (*rest == '/') rest++;
+                while ((e = readdir(d))) {
+                    if (!ieq(e->d_name, part)) continue;
+                    if (!first[0]) snprintf(first, sizeof(first), "%s", e->d_name);
+                    if (!*rest) break;
+                    {
+                        char probe[1200];
+#ifdef __AROS__
+                        snprintf(probe, sizeof(probe), "%s%s%s", cur, (cl && cur[cl - 1] != '/' && cur[cl - 1] != ':') ? "/" : "", e->d_name);
+#else
+                        snprintf(probe, sizeof(probe), "%s/%s", cl ? cur : ".", e->d_name);
+#endif
+                        if (ci_exists(probe, rest)) { snprintf(first, sizeof(first), "%s", e->d_name); break; }
+                    }
+                }
+                if (first[0]) snprintf(part, sizeof(part), "%s", first);
                 closedir(d);
             }
             snprintf(cur + cl, sizeof(cur) - cl, "%s%s", (cl && cur[cl - 1] != '/' && cur[cl - 1] != ':') ? "/" : "", part);
@@ -757,6 +802,13 @@ static int find_next(qwin *w, qfile *f, uint32_t out)
         stat(full, &st);
         for (i = 0; i < 44; i += 4) WR32(out + i, 0);
         WR32(out, S_ISDIR(st.st_mode) ? 0x10u : 0x80u);
+        {   /* creation, last access, last write: the CRT's _stat (Age of Empires' setup) passes
+               them to localtime, which fails on 1601 and the caller crashes */
+            uint64_t t[3];
+            int k;
+            t[0] = ft_of(st.st_ctime); t[1] = ft_of(st.st_atime); t[2] = ft_of(st.st_mtime);
+            for (k = 0; k < 3; k++) { WR32(out + 4 + k * 8, (uint32_t)t[k]); WR32(out + 8 + k * 8, (uint32_t)(t[k] >> 32)); }
+        }
         WR32(out + 32, (uint32_t)st.st_size);
         n = (uint32_t)strlen(e->d_name);
         if (n > 259) n = 259;
@@ -780,10 +832,21 @@ static uint32_t find_first(qwin *w, uint32_t pat, uint32_t out, int wide)
     init_root(w);
     rd_path(w, pat, wide, win, sizeof(win));
     win_rel(win, rel, sizeof(rel));
-    sl = strrchr(rel, '/');
-    snprintf(f->pat, sizeof(f->pat), "%s", sl ? sl + 1 : rel);
-    if (sl) *sl = 0; else rel[0] = 0;
-    host_path(rel, host, sizeof(host));
+    if (!strpbrk(rel, "*?")) {
+        /* one file: resolve all of it, so that of two spellings of a folder the one that
+           holds the file is taken (NFS II's FEData and Fedata) */
+        char *hs;
+        host_path(rel, host, sizeof(host));
+        hs = strrchr(host, '/');
+        sl = strrchr(rel, '/');
+        snprintf(f->pat, sizeof(f->pat), "%s", hs ? hs + 1 : (sl ? sl + 1 : rel));
+        if (hs) *hs = 0; else if (sl) { *sl = 0; host_path(rel, host, sizeof(host)); } else host_path("", host, sizeof(host));
+    } else {
+        sl = strrchr(rel, '/');
+        snprintf(f->pat, sizeof(f->pat), "%s", sl ? sl + 1 : rel);
+        if (sl) *sl = 0; else rel[0] = 0;
+        host_path(rel, host, sizeof(host));
+    }
     snprintf(f->dir, sizeof(f->dir), "%s", host);
     f->d = opendir(host);
     if (!f->d || !find_next(w, f, out)) { if (f->d) closedir(f->d); f->type = QF_FREE; w->last_error = 2; return INVALID_HANDLE; }

@@ -83,9 +83,25 @@ static void test_list_hooks(void)
     MUI_DisposeObject(list);
 }
 
+/* a list with MUI 4's format keywords: "H,SORTABLE BAR," hides column 0 (the display hook's
+ * "uuid-hidden"), so the window shows "Nm" and "Ds" only (with the column shown the window would
+ * grow and the clicks at fixed places would miss).  A click on the title "Nm" (SORTABLE) sorts
+ * the entries c, a, b by that column: a, b, c. */
+static ULONG fmt_func(void)
+{
+    STRPTR *array = (STRPTR *)REG_A2;
+    STRPTR entry = (STRPTR)REG_A1;
+    array[0] = (STRPTR)"uuid-hidden";
+    array[1] = entry ? entry : (STRPTR)"Nm";   /* NULL: the title */
+    array[2] = (STRPTR)"Ds";
+    return 0;
+}
+static const struct EmulLibEntry fmt_gate = { TRAP_LIB, 0, (void (*)(void))fmt_func };
+static struct Hook fmt_hook = { { 0, 0 }, (APTR)&fmt_gate, 0, 0 };
+
 int main(char *args, ULONG len)
 {
-    APTR app, win, group, text, button, string;
+    APTR app, win, group, text, button, string, flist;
     ULONG sigs = 0, id, open = 0, presses = 0, got = 0;
     char *contents;
     int stage = (len > 1 && args[0] >= '1' && args[0] <= '9') ? args[0] - '0' : 9;
@@ -110,8 +126,25 @@ int main(char *args, ULONG len)
         string = MUI_NewObjectA("String.mui", t);
     }
     {
+        struct TagItem t[] = { { 0x8042B4D5UL, (ULONG)&fmt_hook },   /* MUIA_List_DisplayHook */
+                               { 0x80423C0AUL, (ULONG)"H,SORTABLE BAR," }, /* MUIA_List_Format */
+                               { 0x80423E66UL, 1 },                   /* MUIA_List_Title: TRUE */
+                               { 0x8042CAFBUL, 2 },                   /* MUIA_List_SortColumn (V21) */
+                               { TAG_DONE, 0 } };
+        ULONG sc = 0;
+        flist = MUI_NewObjectA("List.mui", t);
+        if (flist) {
+            DoMethod(flist, 0x804254D5UL, (ULONG)"c", (ULONG)-3);      /* MUIM_List_InsertSingle */
+            DoMethod(flist, 0x804254D5UL, (ULONG)"a", (ULONG)-3);
+            DoMethod(flist, 0x804254D5UL, (ULONG)"b", (ULONG)-3);
+            GetAttr(0x8042CAFBUL, flist, &sc);
+        }
+        check("List with MUI 4 format keywords, MUIA_List_SortColumn", flist && sc == 2);
+    }
+    {
         struct TagItem t[] = { { MUIA_Group_Child, (ULONG)text }, { MUIA_Group_Child, (ULONG)button },
-                               { MUIA_Group_Child, (ULONG)string }, { TAG_DONE, 0 } };
+                               { MUIA_Group_Child, (ULONG)string }, { flist ? MUIA_Group_Child : 1UL /* TAG_IGNORE */, (ULONG)flist },
+                               { TAG_DONE, 0 } };
         group = MUI_NewObjectA("Group.mui", t);
     }
     {
@@ -168,7 +201,7 @@ int main(char *args, ULONG len)
                 n++;
             }
         }
-        check("Group_ChildList walked with NextObject", l && n == 3 && order);
+        check("Group_ChildList walked with NextObject", l && n == (flist ? 4 : 3) && order);
     }
     {
         struct TagItem t[] = { { MUIA_Window_Open, 1 }, { TAG_DONE, 0 } };
@@ -195,6 +228,16 @@ int main(char *args, ULONG len)
     check("button: MUIM_Set with a guest string", got);
     check("button: MUIM_CallHook into PPC code", hook_calls == presses && hook_arg == 7);
     check("close request: ReturnID_Quit", id == MUIV_Application_ReturnID_Quit);
+    if (flist) {   /* two clicks on the title "Nm" (SORTABLE): by that column, then reversed */
+        STRPTR e0 = 0;
+        ULONG sc = 0;
+        DoMethod(flist, 0x804280ECUL, 0, (ULONG)&e0);                  /* MUIM_List_GetEntry */
+        GetAttr(0x8042CAFBUL, flist, &sc);
+        if (!(e0 && e0[0] == 'c' && sc == 1))
+            Printf("   first entry %s, sort column %ld\n", (ULONG)(e0 ? e0 : "-"), sc);
+        check("List: clicks on a SORTABLE title sort by its column, the second reversed",
+              e0 && e0[0] == 'c' && sc == 1);
+    }
     MUI_DisposeObject(app);
     CloseLibrary(MUIMasterBase);
     CloseLibrary(IntuitionBase);

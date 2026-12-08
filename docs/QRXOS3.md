@@ -634,4 +634,5 @@ launcher window this way.
   of that name: `openurl.library` 7.18 (68k, public domain/LGPL) comes from Aminet via
   `tools/armithlon/fetch-libs68.sh` into SYS:Libs68k and is opened instead of the stub.
 - `--tracelib dos.library` also logs LockDosList (with the list), NextDosEntry and FindDosEntry.
-
+- JPEG pictures: build64.sh now builds libjpeg (build_jpeg.sh) once and links it into QRXOS3 too, not
+  only QRXOS4, so NewDTObject reads JPEG files (LumiGram's chat background).
