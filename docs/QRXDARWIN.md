@@ -88,8 +88,9 @@ klassischen Format): dafür ist Executor mit CarbonLib der kürzere Weg.
 
 ## Stand M2–M5 (Nanosaur 2)
 
-Nanosaur 2 Demo läuft bis ins Hauptmenü: Legal-Screen (GIF als Textur), Pangea-Logo in 3D, Menü mit animiertem
-Portal ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)). Neu:
+Nanosaur 2 Demo ist spielbar: Legal-Screen (GIF als Textur), Pangea-Logo in 3D, Menü, Wurmloch-Intro und Level 1
+mit HUD, Gelände, Wald und Sauriern; Steuerung über die HID-Tastatur ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)).
+Mit llvmpipe (Software-GL, ohne GPU) etwa 25 Bilder/s. Neu:
 
 - `qd_gl.c` + `qd_gl_gen.h` (aus `gen_gl.py`): alle 759 Slots der CGL-Dispatch-Tabelle (Ordnung von 10.5) und die
   gleichnamigen Importe. AGL liefert ein CGL-Kontextobjekt im PowerPC-Speicher (CGLMacro-Programme rufen die Slots
@@ -102,15 +103,18 @@ Portal ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)). Neu:
   klassische Ereignisse und `GetKeys`, Fenster/Controls/Menüs soweit Spiele sie brauchen, QuickDraw-GWorlds und
   CopyBits, QuickTime-Grafikimporter (JPEG/PNG/GIF über stb_image, TIFF/LZW nativ) und `DecompressImage`,
   Filme zeitgesteuert (stumm), CoreGraphics-Bildschirmmodi, IOKit ohne Geräte, Gestalt (10.5.8), Zeit.
-- `qd_carbon.c`: FSSpec und klassischer File Manager, Resource Manager (Resource-Forks als `name:rsrc`,
+- `qd_iokit.c`: IOKit mit einer HID-Tastatur (Registry-Eintrag mit Elementen der Usage-Page 7,
+  IOHIDDeviceInterface/IOHIDQueueInterface als COM-Objekte im PowerPC-Speicher, Werte aus der Host-Tastatur).
+- `qd_carbon.c`: FSSpec und klassischer File Manager, Alias-Records (ResolveAlias/FSResolveAlias), Resource Manager (Resource-Forks als `name:rsrc`,
   AppleDouble `._name` oder `..namedfork/rsrc`), FindFolder; Pfade ohne Rücksicht auf Groß-/Kleinschreibung (HFS+).
 - Threads: kooperativ (je Thread eigener PowerPC-Zustand und Host-Stack per ucontext), Wechsel nach jeder
   Zeitscheibe des JIT und bei blockierenden Aufrufen.
 - Unbeaufsichtigte Läufe: `QRX_DARWIN_SHOTS=dir` (Bilder alle `QRX_DARWIN_SHOT_EVERY` Frames),
-  `QRX_DARWIN_KEYS="5000:space,9000:return"`, `QRX_DARWIN_FRAMES=n`, `SDL_VIDEODRIVER=offscreen`.
+  `QRX_DARWIN_KEYS="5000:space,9000:return,12000:w*3000,15000:click@400;300,16000:move@10;10"` (Tasten, gehaltene
+  Tasten, Mausklicks), `QRX_DARWIN_FRAMES=n`, `SDL_VIDEODRIVER=offscreen`; Ablaufprotokolle mit `QRX_DARWIN_TRACE_FILES`,
+  `QRX_DARWIN_TRACE_HID`, `QRX_DARWIN_TRACE_KEYS`, `QRX_DARWIN_TRACE_UI`, `QRX_DARWIN_TRACE_GL`.
 
-Nächste Schritte: HID-Tastatur über IOKit (das Spiel meldet „no keyboard“), Sound Manager auf SDL-Audio, AAC für
-die Musik-Filme, Spielstart, Halo-Demo.
+Nächste Schritte: Sound Manager auf SDL-Audio, AAC für die Musik, Pi-4-Build, Halo-Demo.
 
 ## Fahrplan
 

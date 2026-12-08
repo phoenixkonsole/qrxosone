@@ -100,6 +100,7 @@ extern const qd_export_t qd_carbon_files[];
 extern qd_export_t qd_opengl[];
 extern const qd_export_t qd_corefoundation[];
 extern const qd_export_t qd_toolbox[];
+extern const qd_export_t qd_iokit[];
 
 /* CoreFoundation objects for the other libraries (qd_cf.c) */
 uint32_t qd_cf_string(qd_t *q, const char *s);
