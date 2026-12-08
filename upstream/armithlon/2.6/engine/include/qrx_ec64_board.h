@@ -90,7 +90,7 @@
  * tools/qrxppc/qrx_os3.c) */
 #define QEC64_HOST_M68K         19u
 #define QEC64_FEATURE_M68K      1024u
-/* Service 20 (reserved, in work): QuickDraw 3D and RAVE of classic Mac programs under Executor 2000,
+/* Service 20 (with -DQRX_QUESA_DIR): QuickDraw 3D and RAVE of classic Mac programs under Executor 2000,
  * run on the host with Quesa and the host GPU (tools/executor/qd3d/README.md: [3] the function, [4..5]
  * the address of the argument block with the PowerPC registers and Executor's Mac address map) */
 #define QEC64_HOST_QD3D         20u

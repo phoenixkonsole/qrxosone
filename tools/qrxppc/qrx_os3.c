@@ -101,6 +101,7 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
     qrx_mos_wr8(m, 0xBFE001u, 0xFFu);       /* CIA-A PRA: /FIR1 /FIR0 up, no disk change */
     qrx_mos_wr16(m, 0xDFF016u, 0xFF00u);    /* POTGOR: right buttons up */
     qrx_mos_wr16(m, 0xDFD400u, 0x03F0u);    /* DMACON as the writes leave it, from the system's: DMAEN, bitplanes, copper, blitter, sprites (qrx_amiga_chips.h) */
+    qrx_mos_wr16(m, 0xDFF07Cu, 0x00F8u);    /* DENISEID: Lisa, the AGA display chip (programs check it for AGA) */
     if (o->cpu.ac68080)                     /* VAMPIRE VERSION: a V4 Standalone (Arne, Maggie), x12 */
         qrx_mos_wr16(m, 0xDFF3FCu, 0x050Cu);
     o->chip_t0 = now_us();

@@ -329,6 +329,27 @@ Listen (`cur_time`, `newCurrent`, `joyStat`, `key`, `importantController`, geseh
 offenbar auf eine Zeit- oder Eingabebedingung. `IDirectInputDevice::GetDeviceInfo` fehlte und ist
 jetzt da, war aber nicht die Ursache. Ältere Builds verhalten sich gleich; es ist kein Rückschritt.
 
+Der Starter `ROGUE_DEMO.EXE` stürzte bisher bei 0x402997 ab: Er hängt an die Treiberbeschreibung aus
+`DirectDrawEnumerate` den Text „ (D3D)“ an und überschrieb damit die Vtable des
+DirectDraw-Objekts, das direkt hinter der zu kurzen Zeichenkette lag. Beschreibung und Name stehen
+jetzt in eigenen 260-Byte-Puffern (`dd_enum_strs` in `win32/dx.c`). Der Starter läuft nun durch,
+schreibt `VDEVICE`, `Driver=D3D`, Joystick und Soundkarte in die Registry und startet das Spiel.
+Das Menü bleibt trotzdem schwarz, auch ohne Sound (`SoundCard=FALSE`). Nur `Source Dir` fragt das
+Spiel noch ab und findet es nicht.
+
+Shadows of the Empire, Stand 2026-12-08: Das Level „Battle of Hoth“ läuft mit dem aktuellen Build
+vollständig auf der Host-GPU (Direct3D v1, Execute Buffers): Snowspeeder, AT-ATs, Himmel und
+Schneegelände, im Interpreter auf dem Linux-Host etwa 5 bis 10 Bilder pro Sekunde. Zwei Punkte:
+
+- Das Spiel löscht seinen Z-Puffer mit `Blt` und `DDBLT_DEPTHFILL` (0x02000000). Das wurde bisher
+  ignoriert (`without source: ignored`, rund 1800 Mal pro Minute). Jetzt wird es auf der Host-GPU
+  zu einem `D3DL_Clear` für den Z-Puffer und füllt auch den Gastspeicher der Z-Oberfläche.
+- Das Spiel liest die Tastatur aus dem DirectInput-Puffer und wertet nur aus, was beim nächsten
+  Bild noch gedrückt ist. Ein Skript-`key` drückt und lässt sofort los, damit startet das Level
+  nicht. Mit `keydown 0x0D`, `wait 600`, `keyup 0x0D` startet es.
+
+![Shadows of the Empire, Battle of Hoth](screenshots/shadows-hoth-qrxwin32.png)
+
 ## 3DMark99 MAX (Stand 2026-12-02)
 
 Das Setup (InstallShield 5 in einem WinZip-Selbstentpacker) wurde mit `unzip` und `unshield`
