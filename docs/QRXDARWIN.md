@@ -1,0 +1,107 @@
+# QRXDarwin: Mac-OS-X-PowerPC-Programme auf QRX OS One (Raspberry Pi 4)
+
+Ziel: Mac-OS-X-Programme für PowerPC bis zur letzten PowerPC-Version (10.5.8 Leopard) auf QRX OS One, auch auf dem
+Raspberry Pi 4. Vorgabe (2026-12-08): **nur freie Nachbauten**, keine Systemdateien von Apple.
+
+## Entscheidung: Benutzermodus-Emulation mit nativen Bibliotheken
+
+| Weg | Leistung auf dem Pi 4 | Kompatibilität | Frei verteilbar |
+| --- | --- | --- | --- |
+| Ganzes System (G4-Mac emulieren, echtes Mac OS X booten) | sehr langsam (MMU, Kernel, Treiber, alles emuliert) | hoch | **nein** (braucht Apples Mac OS X) |
+| Benutzermodus, Apples Frameworks als PowerPC-Code | mittel | hoch | **nein** |
+| **Benutzermodus, Frameworks nativ nachgebaut (QRXDarwin)** | **am höchsten**: nur der Code des Programms läuft im JIT, alles andere nativ | wächst mit den Nachbauten | **ja** |
+
+QRXDarwin ist ein Host-Programm (`tools/qrxdarwin`, `qrx-darwin`), eines je Mac-OS-X-Prozess:
+
+- **Adressraum:** 4 GB Reservierung auf dem Host (Seiten entstehen beim ersten Zugriff), PowerPC-Adresse = Versatz.
+  `__PAGEZERO` (0–0xFFF) ist gesperrt: Nullzeiger enden als sauberer Fehler.
+- **Laden wie dyld:** Mach-O (dünn oder universell; der G4-/Generic-Teil vor dem G5-Teil), die eigenen
+  PowerPC-Dylibs des Programms (`@executable_path`, `@loader_path`, auch in `.app`-Bundles), Lazy- und
+  Non-Lazy-Zeiger über die indirekte Symboltabelle, zweistufiger Namensraum (Bibliotheks-Ordinal), externe
+  Relokationen auch in vorgebundenen (prebound) Programmen, `__dyld`-Abschnitt (`dyld_func_lookup`),
+  Initialisierer (`LC_ROUTINES`, `__mod_init_func`) in Abhängigkeitsreihenfolge.
+- **Ausführung:** QRXPPC mit dem JIT (AArch64 auf dem Pi 4, x86-64 zum Entwickeln), Interpreter als Rückfall
+  (`QRX_DARWIN_JIT=0`).
+- **Systembibliotheken nativ:** Jedes importierte Systemsymbol (libSystem, Carbon, CoreFoundation, OpenGL, …) wird an
+  eine native Implementierung gebunden (12-Byte-Stub `li r0,N / sc / blr`), Daten-Symbole (`errno`, `__sF`,
+  `_DefaultRuneLocale` …) an Speicher im HLE-Bereich mit Darwins Layout. Rückrufe (qsort, `atexit`, später
+  Carbon-Events, Objective-C-Methoden) laufen über `qd_call` zurück in den PowerPC-Code.
+- **Darwin-ABI:** Argumente wortweise (r3–r10, dann Parameterbereich ab r1+24), Gleitkomma in f1–f13, Strukturen
+  big-endian mit Darwins Layouts (`struct stat` 96 Bytes, `FILE` 88 Bytes, `FSCatalogInfo` 144 Bytes …),
+  Darwin-errno-Nummern.
+
+### Adressraum
+
+| Bereich | Inhalt |
+| --- | --- |
+| 0x00000000–0x00000FFF | `__PAGEZERO` (gesperrt) |
+| ab 0x00001000 | Programm, eigene Dylibs an ihren bevorzugten Adressen |
+| 0x20000000–0x8EFFFFFF | `vm_allocate`, `mmap`, Heap (`malloc` mit Größenklassen, Verwaltung auf dem Host) |
+| 0x8F000000–0x8F3FFFFF | Stubs der nativen Funktionen |
+| 0x8F400000–0x8FDFFFFF | Daten der nativen Bibliotheken |
+| 0xBF800000–0xBFFFFFFF | Stapel des Hauptthreads |
+
+## Stand 2026-12-08 (M1)
+
+- `qrx-darwin` lädt und startet echte Programme: **Firefox 2 `xpicleanup`** (PowerPC, vorgebunden) läuft vollständig
+  durch: crt1, dyld- und keymgr-Einstiege, Carbon File Manager (`FSFindFolder`, `FSMakeFSRefUnicode`,
+  `FSGetCatalogInfo`, …), stdio auf echte Dateien, `exit(0)`. Auf x86-64 und mit dem AArch64-JIT
+  (qemu, Cortex-A72 = Pi 4) geprüft.
+- libSystem nativ: Speicher, Zeichenketten, ctype, stdio (FILE-Strukturen, die einen Host-FILE benennen; `getc`/`putc`-Makros
+  laufen über `__srget`/`__swbuf`), printf-Familie, sscanf, Dateien/Verzeichnisse, Zeit, Mathematik, qsort/bsearch,
+  pthread-Grundlagen (einfädig), Mach-Zeit, `vm_allocate`/`mmap`.
+- Carbon nativ (Anfang): Memory Manager (Handles), File Manager mit FSRef.
+- `tools/qrxppc/macho_imports.py`: Bestandsaufnahme der Importe.
+
+Aufruf:
+
+```
+tools/qrxdarwin/build.sh                    # oder CC=aarch64-linux-gnu-gcc für den Pi 4
+qrx-darwin [-t] [-s] Programm|Programm.app [Argumente]
+  -t Aufrufe der nativen Bibliotheken mitschreiben, -s Zähler am Ende
+  QRX_DARWIN_MISSING=1 fehlende Systemsymbole auflisten, QRX_DARWIN_LENIENT=1 sie liefern 0
+  QRX_DARWIN_HOME Wurzel der Mac-Domänen (Standard ~/.qrx-darwin)
+```
+
+## Bestandsaufnahme der Testprogramme
+
+`macho_imports.py` über Firefox 2, Adobe Reader 7.1, Nanosaur 2 Demo, iCab 3 (OS X), Opera 9, QuickTime 7.6:
+**rund 3700 verschiedene Systemsymbole** zusammen.
+
+| Bibliothek | Symbole |
+| --- | --- |
+| Carbon (inkl. HIToolbox, QuickDraw, CarbonCore über den Schirm) | 1770 |
+| AppKit | 660 |
+| libSystem | 357 |
+| ApplicationServices (CoreGraphics, ATS, …) | 177 |
+| Cocoa | 135 |
+| CoreServices | 114 |
+| CoreFoundation | 110 |
+| QuickTime | 101 |
+| Foundation | 88 |
+| OpenGL | 83 |
+| AGL | 19 |
+
+Nanosaur 2 Demo braucht nur 277 (Carbon 102, CoreServices 66, libSystem 33, OpenGL 29, QuickTime 28, AGL 11, IOKit 8):
+das erste Ziel mit Grafik, mit demselben Profil wie Halo (Carbon + OpenGL). iCab 3 für OS X ist CFM/PEF (Carbon im
+klassischen Format): dafür ist Executor mit CarbonLib der kürzere Weg.
+
+## Fahrplan
+
+1. **M1 (erledigt):** Lader, Binden, JIT, libSystem, erstes echtes Programm.
+2. **M2 CoreFoundation nativ:** CFString/CFArray/CFDictionary/CFNumber/CFData/CFURL/CFBundle/CFPreferences/CFRunLoop;
+   Objekte bleiben auf dem Host, das Programm hält Kennungen; `__cfstring`-Konstanten (CFSTR) werden beim Laden
+   erkannt.
+3. **M3 Carbon für Spiele:** Fenster, Ereignisse (Carbon Event Manager, WaitNextEvent), Menüs, Ressourcen
+   (`.rsrc`/Resource-Forks), Dateien; Fenster auf QRXDesktop.
+4. **M4 OpenGL/AGL:** OpenGL-1.x/2.x-Aufrufe nativ an den Host (Pi 4: V3D, Mesa), Byte-Reihenfolge der
+   Client-Arrays; AGL-Kontexte auf das Fenster. Ziel: **Nanosaur 2**, danach **Halo-Demo**.
+5. **M5 QuickTime, Sound Manager/CoreAudio → AHI/Host, Threads** (eine Host-Thread je PowerPC-Thread, JIT je Thread).
+6. **M6 Objective-C und Cocoa:** Objective-C-1-Laufzeit nativ (Klassen der Programme im PowerPC-Speicher, native
+   Klassen für Foundation/AppKit; `objc_msgSend` springt in den JIT oder nativ), Foundation/AppKit als Nachbau
+   (Cocotron/GNUstep-Ideen, MIT/LGPL beachten).
+7. **M7 QRX OS One:** Start aus dem Gast (`QRXDarwin Programm.app`) über einen Board-Dienst, Fenster und Eingabe über
+   QRXDesktop, Dateien über hostfs; Pi-4-Abbild.
+
+Offen: libstdc++ der Programme (C++-Laufzeit als PowerPC-Code aus GCC-Quellen oder nativ), Halo-Demo besorgen (nur
+legal frei verteilte Quelle).

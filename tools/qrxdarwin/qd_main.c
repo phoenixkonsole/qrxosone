@@ -1,0 +1,814 @@
+/* QRXDarwin: the process, the Mach-O loader with dyld's binding, the run loop and calls between
+ * native code and PowerPC code.   qrx-darwin [-t] [-s] PROGRAM-OR-APP [ARGS...] */
+#define _GNU_SOURCE
+#include "qd.h"
+#include "qrx_ppc_a64.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <libgen.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* ---- Mach-O ---- */
+#define MH_MAGIC 0xFEEDFACEu
+#define FAT_MAGIC 0xCAFEBABEu
+#define CPU_PPC 18
+#define MH_EXECUTE 2
+#define MH_DYLIB 6
+#define MH_BUNDLE 8
+#define MH_TWOLEVEL 0x80
+#define LC_SEGMENT 1
+#define LC_SYMTAB 2
+#define LC_UNIXTHREAD 5
+#define LC_DYSYMTAB 0xB
+#define LC_LOAD_DYLIB 0xC
+#define LC_ID_DYLIB 0xD
+#define LC_ROUTINES 0x11
+#define LC_LOAD_WEAK_DYLIB 0x80000018u
+#define LC_REEXPORT_DYLIB 0x8000001Fu
+#define S_NON_LAZY_SYMBOL_POINTERS 6
+#define S_LAZY_SYMBOL_POINTERS 7
+#define S_SYMBOL_STUBS 8
+#define S_MOD_INIT_FUNC_POINTERS 9
+#define INDIRECT_SYMBOL_LOCAL 0x80000000u
+#define INDIRECT_SYMBOL_ABS 0x40000000u
+#define N_STAB 0xE0
+#define N_TYPE 0x0E
+#define N_EXT 0x01
+#define N_UNDF 0x0
+#define N_ABS 0x2
+#define N_SECT 0xE
+#define N_PBUD 0xC
+
+#define MAX_IMAGES 64
+#define MAX_DEPS 64
+
+typedef struct {
+    char path[PATH_MAX];
+    uint8_t *file;               /* the whole file, mmapped */
+    size_t file_size;
+    const uint8_t *m;            /* the PowerPC slice */
+    uint32_t m_size;
+    uint32_t filetype, flags, ncmds, slide;
+    uint32_t entry, init_routine;
+    uint32_t first_seg, first_wseg;
+    uint32_t symoff, nsyms, stroff, strsize;
+    uint32_t indirectsymoff, nindirectsyms, extreloff, nextrel, locreloff, nlocrel;
+    int ndeps;
+    char *dep_name[MAX_DEPS];
+    int dep_image[MAX_DEPS];     /* index of a loaded PowerPC image, or -1: system (HLE) */
+    int initialised;
+    /* exported symbols: open-addressing hash of nlist indices */
+    uint32_t *exp, nexp_slots;
+} image_t;
+
+static image_t images[MAX_IMAGES];
+static int nimages;
+
+static uint32_t mrd32(const image_t *im, uint32_t off) { uint32_t v; memcpy(&v, im->m + off, 4); return __builtin_bswap32(v); }
+static const char *symname(const image_t *im, uint32_t i)
+{
+    uint32_t strx = mrd32(im, im->symoff + 12 * i);
+    return strx < im->strsize ? (const char *)im->m + im->stroff + strx : "";
+}
+
+static void die(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("qrx-darwin: ", stderr);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+    exit(127);
+}
+
+static uint32_t hash_str(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s)
+        h = (h ^ (uint8_t)*s++) * 16777619u;
+    return h;
+}
+
+static void index_exports(image_t *im)
+{
+    uint32_t n = 0, i;
+    for (i = 0; i < im->nsyms; i++) {
+        uint8_t t = im->m[im->symoff + 12 * i + 4];
+        if (!(t & N_STAB) && (t & N_EXT) && ((t & N_TYPE) == N_SECT || (t & N_TYPE) == N_ABS))
+            n++;
+    }
+    im->nexp_slots = 16;
+    while (im->nexp_slots < 2 * n + 16)
+        im->nexp_slots <<= 1;
+    im->exp = calloc(im->nexp_slots, 4);
+    for (i = 0; i < im->nsyms; i++) {
+        uint8_t t = im->m[im->symoff + 12 * i + 4];
+        if ((t & N_STAB) || !(t & N_EXT) || ((t & N_TYPE) != N_SECT && (t & N_TYPE) != N_ABS))
+            continue;
+        uint32_t h = hash_str(symname(im, i)) & (im->nexp_slots - 1);
+        while (im->exp[h])
+            h = (h + 1) & (im->nexp_slots - 1);
+        im->exp[h] = i + 1;
+    }
+}
+
+/* address of an exported symbol of a PowerPC image, 0 if it has none */
+static uint32_t image_export(const image_t *im, const char *name)
+{
+    if (!im->exp)
+        return 0;
+    uint32_t h = hash_str(name) & (im->nexp_slots - 1);
+    while (im->exp[h]) {
+        uint32_t i = im->exp[h] - 1;
+        if (!strcmp(symname(im, i), name)) {
+            uint8_t t = im->m[im->symoff + 12 * i + 4];
+            uint32_t v = mrd32(im, im->symoff + 12 * i + 8);
+            return (t & N_TYPE) == N_ABS ? v : v + im->slide;
+        }
+        h = (h + 1) & (im->nexp_slots - 1);
+    }
+    return 0;
+}
+
+/* ---- the process ---- */
+static qd_t Q;
+
+static int deny_low(void *ctx, uint32_t addr, uint32_t size, unsigned access)
+{
+    (void)ctx; (void)addr; (void)size; (void)access;
+    return 0;                     /* below the floor: __PAGEZERO */
+}
+
+static void space_init(qd_t *q)
+{
+    void *m = mmap(NULL, (size_t)1 << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED)
+        die("cannot reserve the 4 GB PowerPC address space: %s", strerror(errno));
+    q->mem = m;
+    mprotect(m, 0x1000, PROT_NONE);
+    qrx_ppc_init(&q->p, q->mem, QD_SPACE);
+    q->p.access = deny_low;
+    q->p.access_floor = 0x1000;
+    q->p.real_hw = 1;             /* real processor: misaligned accesses work, mftb counts */
+    q->stub_next = QD_STUBS;
+    q->data_next = QD_DATA;
+    const char *e = getenv("QRX_DARWIN_JIT");
+    q->jit = (e && !strcmp(e, "0")) ? NULL : qrx_a64_new();
+    /* the return point of calls from native code: li r0,0x7FFF ; sc */
+    qd_w32(q, QD_RETURN_MAGIC, 0x38007FFFu);
+    qd_w32(q, QD_RETURN_MAGIC + 4, 0x44000002u);
+}
+
+uint32_t qd_data_alloc(qd_t *q, uint32_t size, uint32_t align)
+{
+    if (align < 4)
+        align = 4;
+    uint32_t a = (q->data_next + align - 1) & ~(align - 1);
+    if (a + size > QD_DATA_END)
+        die("HLE data area full");
+    q->data_next = a + size;
+    memset(q->mem + a, 0, size);
+    return a;
+}
+
+uint32_t qd_strdup(qd_t *q, const char *s)
+{
+    uint32_t n = (uint32_t)strlen(s) + 1, a = qd_malloc(q, n);
+    memcpy(q->mem + a, s, n);
+    return a;
+}
+
+/* ---- stubs: li r0,N / sc / blr ---- */
+#define MAX_STUBS 32767
+static struct { qd_fn fn; const char *name; } stubs[MAX_STUBS];
+static int nstubs = 1;                /* 0 unused */
+
+static void unimplemented(qd_t *q);
+
+uint32_t qd_stub_for(qd_t *q, const char *name, qd_fn fn)
+{
+    if (nstubs >= MAX_STUBS)
+        die("too many imports");
+    int n = nstubs++;
+    stubs[n].fn = fn;
+    stubs[n].name = name;
+    uint32_t a = q->stub_next;
+    q->stub_next += 12;
+    qd_w32(q, a, 0x38000000u | (uint32_t)n);    /* li r0,n */
+    qd_w32(q, a + 4, 0x44000002u);                /* sc */
+    qd_w32(q, a + 8, 0x4E800020u);                /* blr */
+    return a;
+}
+
+/* system symbols already bound: name -> address (stub or data) */
+static struct { char *name; uint32_t addr; } *bound;
+static uint32_t nbound_slots, nbound;
+
+static uint32_t *bound_slot(const char *name)
+{
+    if (!bound) {
+        nbound_slots = 8192;
+        bound = calloc(nbound_slots, sizeof *bound);
+    }
+    uint32_t h = hash_str(name) & (nbound_slots - 1);
+    while (bound[h].name) {
+        if (!strcmp(bound[h].name, name))
+            return &bound[h].addr;
+        h = (h + 1) & (nbound_slots - 1);
+    }
+    if (++nbound * 2 > nbound_slots)
+        die("too many bound symbols");
+    bound[h].name = strdup(name);
+    return &bound[h].addr;
+}
+
+static uint32_t unresolved_count;
+
+/* a system symbol: native function or HLE data */
+static uint32_t system_symbol(qd_t *q, const char *name)
+{
+    uint32_t *slot = bound_slot(name);
+    if (*slot)
+        return *slot;
+    const qd_export_t *e = qd_lookup(name);
+    if (e && !e->fn) {
+        *slot = qd_data_alloc(q, e->data_size ? e->data_size : 4, 16);
+        if (e->init)
+            e->init(q, *slot);
+    } else if (e) {
+        *slot = qd_stub_for(q, e->name, e->fn);
+    } else {
+        unresolved_count++;
+        if (getenv("QRX_DARWIN_MISSING"))
+            fprintf(stderr, "qrx-darwin: missing %s\n", name);
+        /* a function stub that reports the call; data symbols read as zero there too */
+        *slot = qd_stub_for(q, strdup(name), unimplemented);
+    }
+    return *slot;
+}
+
+/* ---- loading ---- */
+static int load_image(qd_t *q, const char *path, int is_main);
+
+static void exe_dir(char *out, size_t size)
+{
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof tmp, "%s", images[0].path);
+    snprintf(out, size, "%s", dirname(tmp));
+}
+
+/* the file for a dylib load command, or 0: a system library (native) */
+static int resolve_dylib(const image_t *from, const char *name, char *out, size_t size)
+{
+    char dir[PATH_MAX], tmp[PATH_MAX];
+    if (!strncmp(name, "@executable_path/", 17)) {
+        exe_dir(dir, sizeof dir);
+        snprintf(out, size, "%s/%s", dir, name + 17);
+    } else if (!strncmp(name, "@loader_path/", 13)) {
+        snprintf(tmp, sizeof tmp, "%s", from->path);
+        snprintf(out, size, "%s/%s", dirname(tmp), name + 13);
+    } else if (!strncmp(name, "/System/", 8) || !strncmp(name, "/usr/lib/", 9)) {
+        /* a PowerPC build of a free library in QRX_DARWIN_ROOT wins over the native one */
+        const char *root = getenv("QRX_DARWIN_ROOT");
+        if (!root)
+            return 0;
+        snprintf(out, size, "%s%s", root, name);
+    } else {
+        snprintf(out, size, "%s", name);
+    }
+    return access(out, R_OK) == 0;
+}
+
+static uint32_t seg_base(const image_t *im) { return im->first_seg; }
+
+static void map_segments(qd_t *q, image_t *im)
+{
+    uint32_t off = 28, i;
+    for (i = 0; i < im->ncmds; i++) {
+        uint32_t cmd = mrd32(im, off), cs = mrd32(im, off + 4);
+        if (cmd == LC_SEGMENT) {
+            uint32_t vmaddr = mrd32(im, off + 24) + im->slide, vmsize = mrd32(im, off + 28);
+            uint32_t fileoff = mrd32(im, off + 32), filesize = mrd32(im, off + 36);
+            uint32_t initprot = mrd32(im, off + 44);
+            if (!vmsize)
+                goto next;
+            if (!memcmp(im->m + off + 8, "__PAGEZERO", 10))
+                goto next;
+            if ((uint64_t)vmaddr + vmsize > QD_STUBS && vmaddr < QD_STACK_TOP)
+                die("%s: segment at %08x collides with the HLE area", im->path, vmaddr);
+            if (filesize > vmsize)
+                filesize = vmsize;
+            if ((uint64_t)fileoff + filesize > im->m_size)
+                die("%s: truncated segment", im->path);
+            memcpy(q->mem + vmaddr, im->m + fileoff, filesize);
+            if (!im->first_seg || vmaddr < im->first_seg)
+                im->first_seg = vmaddr;
+            if ((initprot & 2) && (!im->first_wseg || vmaddr < im->first_wseg))
+                im->first_wseg = vmaddr;
+        }
+    next:
+        off += cs;
+    }
+}
+
+static int load_image(qd_t *q, const char *path, int is_main)
+{
+    int i;
+    for (i = 0; i < nimages; i++)
+        if (!strcmp(images[i].path, path))
+            return i;
+    if (nimages == MAX_IMAGES)
+        die("too many images");
+    int idx = nimages++;
+    image_t *im = &images[idx];
+    memset(im, 0, sizeof *im);
+    snprintf(im->path, sizeof im->path, "%s", path);
+    int fd = open(path, O_RDONLY);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st))
+        die("%s: %s", path, strerror(errno));
+    im->file_size = st.st_size;
+    im->file = mmap(NULL, im->file_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (im->file == MAP_FAILED)
+        die("%s: cannot map", path);
+    uint32_t magic = __builtin_bswap32(*(uint32_t *)im->file);
+    if (magic == FAT_MAGIC) {
+        uint32_t n = __builtin_bswap32(((uint32_t *)im->file)[1]), best = 0, best_rank = 0;
+        for (uint32_t k = 0; k < n && k < 32; k++) {
+            const uint32_t *a = (const uint32_t *)(im->file + 8 + 20 * k);
+            uint32_t cpu = __builtin_bswap32(a[0]), sub = __builtin_bswap32(a[1]);
+            /* the generic or G4 code before the G5 (ppc970) slice */
+            uint32_t rank = cpu != CPU_PPC ? 0 : sub == 100 ? 1 : 2;
+            if (rank > best_rank) {
+                best_rank = rank;
+                best = k;
+            }
+        }
+        if (!best_rank)
+            die("%s: no PowerPC code (Intel only?)", path);
+        const uint32_t *a = (const uint32_t *)(im->file + 8 + 20 * best);
+        im->m = im->file + __builtin_bswap32(a[2]);
+        im->m_size = __builtin_bswap32(a[3]);
+    } else if (magic == MH_MAGIC) {
+        im->m = im->file;
+        im->m_size = (uint32_t)im->file_size;
+    } else {
+        die("%s: not a PowerPC Mach-O file", path);
+    }
+    if (mrd32(im, 4) != CPU_PPC)
+        die("%s: not PowerPC", path);
+    im->filetype = mrd32(im, 12);
+    im->ncmds = mrd32(im, 16);
+    im->flags = mrd32(im, 24);
+    if (is_main && im->filetype != MH_EXECUTE)
+        die("%s: not an executable", path);
+
+    uint32_t off = 28, c;
+    for (c = 0; c < im->ncmds; c++) {
+        uint32_t cmd = mrd32(im, off), cs = mrd32(im, off + 4);
+        if (cs < 8 || off + cs > im->m_size)
+            die("%s: bad load command", path);
+        switch (cmd) {
+        case LC_SYMTAB:
+            im->symoff = mrd32(im, off + 8);
+            im->nsyms = mrd32(im, off + 12);
+            im->stroff = mrd32(im, off + 16);
+            im->strsize = mrd32(im, off + 20);
+            break;
+        case LC_DYSYMTAB:
+            im->indirectsymoff = mrd32(im, off + 56);
+            im->nindirectsyms = mrd32(im, off + 60);
+            im->extreloff = mrd32(im, off + 64);
+            im->nextrel = mrd32(im, off + 68);
+            im->locreloff = mrd32(im, off + 72);
+            im->nlocrel = mrd32(im, off + 76);
+            break;
+        case LC_UNIXTHREAD:
+            im->entry = mrd32(im, off + 16);          /* ppc_thread_state: srr0 first */
+            break;
+        case LC_ROUTINES:
+            im->init_routine = mrd32(im, off + 8);
+            break;
+        case LC_LOAD_DYLIB:
+        case LC_LOAD_WEAK_DYLIB:
+        case LC_REEXPORT_DYLIB:
+            if (im->ndeps < MAX_DEPS) {
+                uint32_t no = mrd32(im, off + 8);
+                im->dep_name[im->ndeps] = strndup((const char *)im->m + off + no, cs - no);
+                im->dep_image[im->ndeps] = -1;
+                im->ndeps++;
+            }
+            break;
+        }
+        off += cs;
+    }
+    /* at the preferred address; a slide would need the local relocations */
+    im->slide = 0;
+    map_segments(q, im);
+    index_exports(im);
+
+    for (i = 0; i < im->ndeps; i++) {
+        char file[PATH_MAX];
+        if (resolve_dylib(im, im->dep_name[i], file, sizeof file)) {
+            int d = load_image(q, file, 0);
+            images[idx].dep_image[i] = d;      /* images[] may not move, but im is stable anyway */
+        }
+    }
+    return idx;
+}
+
+/* the address an undefined symbol of image im binds to */
+static uint32_t resolve_symbol(qd_t *q, image_t *im, uint32_t symidx)
+{
+    const char *name = symname(im, symidx);
+    uint16_t desc = (uint16_t)((im->m[im->symoff + 12 * symidx + 6] << 8) | im->m[im->symoff + 12 * symidx + 7]);
+    int ordinal = (im->flags & MH_TWOLEVEL) ? (desc >> 8) & 0xFF : 0;
+    uint32_t a;
+    if (ordinal > 0 && ordinal <= im->ndeps && im->dep_image[ordinal - 1] >= 0) {
+        if ((a = image_export(&images[im->dep_image[ordinal - 1]], name)))
+            return a;
+    }
+    if (ordinal == 0 || ordinal == 0xFE || ordinal == 0xFF || ordinal > im->ndeps) {
+        /* flat namespace, self or the main executable: every PowerPC image first */
+        for (int k = 0; k < nimages; k++)
+            if ((a = image_export(&images[k], name)))
+                return a;
+    }
+    return system_symbol(q, name);
+}
+
+static int sym_undefined(const image_t *im, uint32_t i)
+{
+    uint8_t t = im->m[im->symoff + 12 * i + 4];
+    return !(t & N_STAB) && ((t & N_TYPE) == N_UNDF || (t & N_TYPE) == N_PBUD);
+}
+
+static uint32_t sym_value(const image_t *im, uint32_t i) { return mrd32(im, im->symoff + 12 * i + 8); }
+
+static void dyld_func_lookup(qd_t *q);
+static void lazy_binder(qd_t *q);
+
+static void bind_image(qd_t *q, image_t *im)
+{
+    uint32_t off = 28, c;
+    for (c = 0; c < im->ncmds; c++) {
+        uint32_t cmd = mrd32(im, off), cs = mrd32(im, off + 4);
+        if (cmd == LC_SEGMENT) {
+            uint32_t nsects = mrd32(im, off + 48), s;
+            for (s = 0; s < nsects; s++) {
+                uint32_t so = off + 56 + 68 * s;
+                const char *sect = (const char *)im->m + so, *seg = (const char *)im->m + so + 16;
+                uint32_t addr = mrd32(im, so + 32) + im->slide, size = mrd32(im, so + 36);
+                uint32_t flags = mrd32(im, so + 56), r1 = mrd32(im, so + 60), r2 = mrd32(im, so + 64);
+                uint32_t type = flags & 0xFF, k;
+                if (type == S_LAZY_SYMBOL_POINTERS || type == S_NON_LAZY_SYMBOL_POINTERS) {
+                    for (k = 0; k < size / 4; k++) {
+                        if (r1 + k >= im->nindirectsyms)
+                            break;
+                        uint32_t ind = mrd32(im, im->indirectsymoff + 4 * (r1 + k)), v;
+                        if (ind & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) {
+                            if (!(ind & INDIRECT_SYMBOL_ABS) && im->slide)
+                                qd_w32(q, addr + 4 * k, qd_r32(q, addr + 4 * k) + im->slide);
+                            continue;
+                        }
+                        if (ind >= im->nsyms)
+                            continue;
+                        v = sym_undefined(im, ind) ? resolve_symbol(q, im, ind) : sym_value(im, ind) + im->slide;
+                        qd_w32(q, addr + 4 * k, v);
+                    }
+                } else if (type == S_SYMBOL_STUBS) {
+                    (void)r2;       /* PowerPC stubs load through the lazy pointers bound above */
+                } else if (!strncmp(seg, "__DATA", 16) && !strncmp(sect, "__dyld", 16) && size >= 8) {
+                    qd_w32(q, addr, qd_stub_for(q, "dyld_lazy_symbol_binding_entry_point", lazy_binder));
+                    qd_w32(q, addr + 4, qd_stub_for(q, "dyld_func_lookup", dyld_func_lookup));
+                }
+            }
+        }
+        off += cs;
+    }
+    /* external relocations: data words that refer to imported symbols */
+    uint32_t base = (im->flags & 0x20 /* MH_SPLIT_SEGS */) ? im->first_wseg : seg_base(im);
+    for (c = 0; c < im->nextrel; c++) {
+        uint32_t a = mrd32(im, im->extreloff + 8 * c), w = mrd32(im, im->extreloff + 8 * c + 4);
+        if (a & 0x80000000u)
+            continue;                  /* scattered: not external */
+        uint32_t symidx = w >> 8, len = (w >> 5) & 3, ext = (w >> 4) & 1, type = w & 0xF;
+        if (!ext || len != 2 || type != 0 || symidx >= im->nsyms)
+            continue;
+        uint32_t where = base + a, s = resolve_symbol(q, im, symidx);
+        /* prebound: the word holds the prebound address (the N_PBUD symbol's value) plus an addend */
+        uint32_t old = sym_undefined(im, symidx) ? sym_value(im, symidx) : 0;
+        qd_w32(q, where, qd_r32(q, where) - old + s);
+    }
+}
+
+/* ---- running PowerPC code ---- */
+static void unimplemented(qd_t *q)
+{
+    int n = (int)q->p.cpu.gpr[0];
+    fprintf(stderr, "qrx-darwin: unimplemented %s (called from %08x)\n", stubs[n].name, q->p.cpu.lr);
+    if (getenv("QRX_DARWIN_LENIENT")) {
+        qd_ret(q, 0);
+        return;
+    }
+    qd_exit(q, 134);
+}
+
+double qd_farg(qd_t *q, int i)
+{
+    double d;
+    memcpy(&d, &q->p.cpu.fpr[1 + i], 8);
+    return d;
+}
+
+void qd_fret(qd_t *q, double d) { memcpy(&q->p.cpu.fpr[1], &d, 8); }
+
+void qd_exit(qd_t *q, int code)
+{
+    q->exited = 1;
+    q->exit_code = code;
+}
+
+void qd_set_errno(qd_t *q, int e)
+{
+    if (q->errno_addr)
+        qd_w32(q, q->errno_addr, (uint32_t)e);   /* Linux and Darwin numbers agree below 35 */
+}
+
+static void segv(int sig, siginfo_t *si, void *uc)
+{
+    (void)uc;
+    uintptr_t a = (uintptr_t)si->si_addr;
+    if (a >= (uintptr_t)Q.mem && a < (uintptr_t)Q.mem + ((size_t)1 << 32))
+        fprintf(stderr, "qrx-darwin: access to PowerPC address %08lx (pc near %08x)\n",
+                (unsigned long)(a - (uintptr_t)Q.mem), Q.p.cpu.pc);
+    else
+        fprintf(stderr, "qrx-darwin: host fault at %p (signal %d), PowerPC pc %08x\n", si->si_addr, sig, Q.p.cpu.pc);
+    _exit(139);
+}
+
+/* run until the return magic is reached at depth d, or the program exits */
+static void run(qd_t *q, int until_depth)
+{
+    for (;;) {
+        if (q->exited)
+            return;
+        qrx_ppc_status_t st = qrx_ppc_run_a64(&q->p, q->jit, 1u << 24);
+        q->runs++;
+        if (st == QRX_PPC_OK)
+            continue;
+        if (st == QRX_PPC_TRAP && qd_r32(q, q->p.cpu.srr0) == 0x44000002u) {
+            uint32_t n = q->p.cpu.gpr[0];
+            if (n == 0x7FFF && q->p.cpu.srr0 == QD_RETURN_MAGIC + 4) {
+                if (q->depth == until_depth)
+                    return;
+                fprintf(stderr, "qrx-darwin: unbalanced return\n");
+                qd_exit(q, 134);
+                return;
+            }
+            if (n > 0 && n < (uint32_t)nstubs && q->p.cpu.srr0 >= QD_STUBS && q->p.cpu.srr0 < QD_STUBS_END) {
+                q->calls++;
+                if (q->trace)
+                    fprintf(stderr, "[%s(%x, %x, %x)]\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5]);
+                stubs[n].fn(q);
+                continue;
+            }
+            fprintf(stderr, "qrx-darwin: system call %u at %08x (direct Darwin system calls are not supported yet)\n",
+                    n, q->p.cpu.srr0);
+            qd_exit(q, 134);
+            return;
+        }
+        if (st == QRX_PPC_HALT) {
+            fprintf(stderr, "qrx-darwin: jump to 0 (from lr %08x)\n", q->p.cpu.lr);
+        } else if (st == QRX_PPC_FAULT) {
+            fprintf(stderr, "qrx-darwin: bad access at %08x, pc %08x, lr %08x\n", q->p.fault_addr, q->p.cpu.pc, q->p.cpu.lr);
+        } else {
+            uint32_t pc = st == QRX_PPC_TRAP ? q->p.cpu.srr0 : q->p.cpu.pc;
+            fprintf(stderr, "qrx-darwin: %s at %08x: %08x\n", st == QRX_PPC_TRAP ? "trap" : "unknown instruction",
+                    pc, pc < QD_SPACE ? qd_r32(q, pc) : 0);
+        }
+        qd_exit(q, 139);
+        return;
+    }
+}
+
+uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args)
+{
+    qrx_ppc_state_t saved = q->p.cpu;
+    int i;
+    /* a fresh frame below the caller's, with room for its parameter area */
+    uint32_t sp = (saved.gpr[1] - 256) & ~15u;
+    qd_w32(q, sp, saved.gpr[1]);
+    for (i = 0; i < n && i < 8; i++)
+        q->p.cpu.gpr[3 + i] = args[i];
+    q->p.cpu.gpr[1] = sp;
+    q->p.cpu.gpr[12] = fn;                    /* PIC code expects its address in r12 */
+    q->p.cpu.ctr = fn;
+    q->p.cpu.lr = QD_RETURN_MAGIC;
+    q->p.cpu.pc = fn;
+    q->depth++;
+    run(q, q->depth);
+    q->depth--;
+    uint32_t r = q->p.cpu.gpr[3];
+    uint64_t f1 = q->p.cpu.fpr[1];
+    uint32_t r4 = q->p.cpu.gpr[4];
+    q->p.cpu = saved;
+    q->p.cpu.gpr[3] = r;                      /* the callee's results for the native caller */
+    q->p.cpu.gpr[4] = r4;
+    q->p.cpu.fpr[1] = f1;
+    return r;
+}
+
+/* dyld's lookup interface (crt1 asks for __dyld_make_delayed_module_initializer_calls etc.) */
+static void dyld_noop(qd_t *q) { qd_ret(q, 0); }
+static void dyld_func_lookup(qd_t *q)
+{
+    const char *name = qd_str(q, qd_arg(q, 0));
+    uint32_t out = qd_arg(q, 1);
+    const qd_export_t *e = name ? qd_lookup(name) : NULL;
+    uint32_t a;
+    if (e && e->fn)
+        a = system_symbol(q, e->name);
+    else
+        a = qd_stub_for(q, name ? strdup(name) : "dyld?", dyld_noop);
+    if (q->trace)
+        fprintf(stderr, "[dyld_func_lookup %s]\n", name ? name : "?");
+    qd_w32(q, out, a);
+    qd_ret(q, 1);
+}
+
+static void lazy_binder(qd_t *q)
+{
+    fprintf(stderr, "qrx-darwin: lazy binding requested (all pointers are bound at load)\n");
+    qd_exit(q, 134);
+}
+
+/* initialisers: dylibs first (in load order, dependencies before dependants), then the program */
+static void run_initialisers(qd_t *q, int idx)
+{
+    image_t *im = &images[idx];
+    if (im->initialised)
+        return;
+    im->initialised = 1;
+    for (int i = 0; i < im->ndeps; i++)
+        if (im->dep_image[i] >= 0)
+            run_initialisers(q, im->dep_image[i]);
+    uint32_t argv[4] = { 0 };
+    if (im->init_routine)
+        qd_call(q, im->init_routine + im->slide, 0, argv);
+    uint32_t off = 28, c;
+    for (c = 0; c < im->ncmds && !q->exited; c++) {
+        uint32_t cmd = mrd32(im, off), cs = mrd32(im, off + 4);
+        if (cmd == LC_SEGMENT) {
+            uint32_t nsects = mrd32(im, off + 48), s;
+            for (s = 0; s < nsects; s++) {
+                uint32_t so = off + 56 + 68 * s;
+                if ((mrd32(im, so + 56) & 0xFF) != S_MOD_INIT_FUNC_POINTERS)
+                    continue;
+                uint32_t addr = mrd32(im, so + 32) + im->slide, size = mrd32(im, so + 36);
+                for (uint32_t k = 0; k < size / 4 && !q->exited; k++)
+                    qd_call(q, qd_r32(q, addr + 4 * k), 0, argv);
+            }
+        }
+        off += cs;
+    }
+}
+
+const char *qd_host_path(qd_t *q, const char *mac_path, char *buf, size_t size)
+{
+    (void)q;
+    snprintf(buf, size, "%s", mac_path);
+    return buf;
+}
+
+/* "Foo.app" -> Foo.app/Contents/MacOS/<CFBundleExecutable> (or the only file there) */
+static const char *app_executable(const char *path, char *out, size_t size)
+{
+    struct stat st;
+    if (stat(path, &st) || !S_ISDIR(st.st_mode))
+        return path;
+    char plist[PATH_MAX];
+    snprintf(plist, sizeof plist, "%s/Contents/Info.plist", path);
+    FILE *f = fopen(plist, "rb");
+    if (f) {
+        char buf[65536];
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        char *k = strstr(buf, "<key>CFBundleExecutable</key>");
+        if (k && (k = strstr(k, "<string>"))) {
+            k += 8;
+            char *e = strstr(k, "</string>");
+            if (e) {
+                *e = 0;
+                snprintf(out, size, "%s/Contents/MacOS/%s", path, k);
+                return out;
+            }
+        }
+    }
+    die("%s: no CFBundleExecutable", path);
+    return NULL;
+}
+
+int main(int argc, char **argv)
+{
+    qd_t *q = &Q;
+    int i = 1;
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "-t"))
+            q->trace = 1;
+        else if (!strcmp(argv[i], "-s"))
+            setenv("QRX_DARWIN_STATS", "1", 1);
+        else
+            break;
+    }
+    if (i >= argc) {
+        fprintf(stderr, "usage: qrx-darwin [-t] [-s] PROGRAM|APP.app [ARGS...]\n"
+                        "  runs a Mac OS X PowerPC program (QRX_DARWIN_JIT=0: interpreter only,\n"
+                        "  QRX_DARWIN_MISSING=1: list unbound system symbols, QRX_DARWIN_LENIENT=1: they return 0)\n");
+        return 2;
+    }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = segv;
+    sa.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+
+    char exe[PATH_MAX], real[PATH_MAX];
+    const char *path = app_executable(argv[i], exe, sizeof exe);
+    if (!realpath(path, real))
+        die("%s: %s", path, strerror(errno));
+    q->exe_path = real;
+    space_init(q);
+    extern void qd_libsystem_init(qd_t *q);
+    qd_libsystem_init(q);
+
+    int main_img = load_image(q, real, 1);
+    for (int k = nimages - 1; k >= 0; k--)
+        bind_image(q, &images[k]);
+    if (unresolved_count)
+        fprintf(stderr, "qrx-darwin: %u system symbols not implemented yet (QRX_DARWIN_MISSING=1 lists them)\n",
+                unresolved_count);
+
+    /* the stack the kernel builds: argc, argv[], 0, envp[], 0, exec path, 0 */
+    uint32_t sp = QD_STACK_TOP - 4096, nargs = (uint32_t)(argc - i);
+    extern char **environ;
+    int nenv = 0;
+    while (environ[nenv])
+        nenv++;
+    uint32_t *ptrs = calloc(nargs + nenv + 8, 4);
+    uint32_t strs = QD_STACK_TOP - 4096 - 65536, sp_str = strs;
+    #define PUSHSTR(s) ({ uint32_t _a = sp_str; size_t _n = strlen(s) + 1; \
+        if (sp_str + _n > QD_STACK_TOP - 4096) die("arguments too long"); \
+        memcpy(q->mem + sp_str, s, _n); sp_str += (uint32_t)_n; _a; })
+    uint32_t np = 0;
+    ptrs[np++] = nargs;
+    ptrs[np++] = PUSHSTR(real);                       /* argv[0]: the program's path */
+    for (int k = i + 1; k < argc; k++)
+        ptrs[np++] = PUSHSTR(argv[k]);
+    ptrs[np++] = 0;
+    for (int k = 0; k < nenv; k++)
+        if (strncmp(environ[k], "QRX_", 4))
+            ptrs[np++] = PUSHSTR(environ[k]);
+    ptrs[np++] = 0;
+    ptrs[np++] = PUSHSTR(real);                       /* apple[0]: exec path */
+    ptrs[np++] = 0;
+    sp = (strs - 4 * np - 64) & ~15u;
+    for (uint32_t k = 0; k < np; k++)
+        qd_w32(q, sp + 4 * k, ptrs[k]);
+    q->p.cpu.gpr[1] = sp - 64;                         /* room below for the initialisers' frames */
+
+    for (int k = 1; k < nimages && !q->exited; k++)
+        run_initialisers(q, k);
+    if (!q->exited)
+        run_initialisers(q, main_img);
+    q->p.cpu.gpr[1] = sp;
+    q->p.cpu.pc = images[main_img].entry;
+    q->p.cpu.lr = 0;
+    q->p.cpu.gpr[3] = 0;
+    if (!q->exited)
+        run(q, -1);
+    if (getenv("QRX_DARWIN_STATS")) {
+        fprintf(stderr, "qrx-darwin: %llu runs, %llu calls into the HLE, %d images, %d stubs\n", q->runs, q->calls,
+                nimages, nstubs - 1);
+        if (q->jit) {
+            qrx_a64_stats_t s;
+            qrx_a64_stats(q->jit, &s);
+            fprintf(stderr, "qrx-darwin: JIT %llu blocks, %llu instructions translated, %llu interpreted\n",
+                    (unsigned long long)s.blocks, (unsigned long long)s.jit_insns, (unsigned long long)s.interp_insns);
+        }
+    }
+    fflush(NULL);
+    return q->exit_code;
+}
