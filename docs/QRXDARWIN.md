@@ -132,7 +132,29 @@ Kreuzübersetzt (Ubuntu, arm64-Multiarch mit `libsdl2-dev:arm64` usw.):
 
 Unter qemu-aarch64 (A64-JIT aktiv) erreicht Nanosaur 2 damit ebenfalls das Hauptmenü; auf dem Pi zeichnet Mesa V3D.
 
-Nächste Schritte: Halo-Demo (Carbon + OpenGL wie Nanosaur 2), Messung auf echter Pi-4-Hardware.
+### Halo-Demo
+
+Die Halo-Demo (Carbon/CFM, OpenGL mit ARB-Vertex- und Fragmentprogrammen) ist spielbar: Hauptmenü mit Ring-Flug,
+Profil anlegen, Schwierigkeitsgrad, dann die Mission „The Silent Cartographer“ mit HUD, Bewegungsmelder, Marines und
+Allianz; Checkpoints werden gespeichert. Mit llvmpipe (Software-GL) etwa 7 Bilder/s. Menübestätigung wie beim Original
+mit der Enter-Taste des Ziffernblocks, Navigation mit den Pfeiltasten. Die Demo darf laut Lizenz nicht weitergegeben
+werden; sie liegt deshalb nicht im Repository, auch keine Bildschirmfotos. Dafür nötig waren:
+
+- `qd_call` stellt nach einem Rückruf den ganzen Prozessorzustand wieder her (vorher blieben r3/r4/f1 des Rückrufs in
+  unterbrochenem Code stehen und zerstörten Halos Ogg-Vorbis-Decoder).
+- Thread Manager kooperativ: Threads aus `NewThread` wechseln nur bei `YieldToThread`/`YieldToAnyThread`, nicht durch
+  Zeitscheiben (Halos kritische Abschnitte verlassen sich darauf; `QRX_DARWIN_PREEMPT_ALL=1` schaltet zurück).
+- ARB-Programme: `ALIAS name = result.…` wird für Mesa in `OUTPUT` umgeschrieben; `glProgramEnvParameter4fvARB`.
+- `GL_AUX0..3` als Framebuffer-Objekte in Fenstergröße (Halo rendert Effekttexturen dorthin und kopiert sie mit
+  `glCopyTexSubImage2D`); Render-Ziel-Texturen ohne Daten werden auf Ebene 0 begrenzt, weil Halo dort den
+  Mipmap-Filter stehen lässt (Apples Treiber tastet dann Ebene 0 ab, Mesa nennt die Textur unvollständig).
+- Fenster folgen nur Zeichenflächen ab 64 Pixeln (Halos 10×10-Testkontexte), Alpha-Kanal im Pixelformat,
+  `CGWarpMouseCursorPosition` (Mausblick über Deltas mit Zurücksetzen in die Mitte).
+- Fehlersuche: `QRX_DARWIN_GL_DEBUG=1` (GL-Fehler, Texturen, Programme; `=p` gibt Programme aus),
+  `QRX_DARWIN_GL_FRAME=n` (Zustand und Bildinhalt nach jedem Zeichenaufruf des Frames n, mit
+  `QRX_DARWIN_GL_PIXEL=x,y` ein Pixel), `QRX_DARWIN_WATCH=adr` mit `QRX_DARWIN_JIT=0` (Schreibzugriffe beobachten).
+
+Nächste Schritte: Messung auf echter Pi-4-Hardware, Ton der Halo-Demo prüfen, Leistung im Spiel.
 
 ## Fahrplan
 
@@ -151,5 +173,4 @@ Nächste Schritte: Halo-Demo (Carbon + OpenGL wie Nanosaur 2), Messung auf echte
 7. **M7 QRX OS One:** Start aus dem Gast (`QRXDarwin Programm.app`) über einen Board-Dienst, Fenster und Eingabe über
    QRXDesktop, Dateien über hostfs; Pi-4-Abbild.
 
-Offen: libstdc++ der Programme (C++-Laufzeit als PowerPC-Code aus GCC-Quellen oder nativ), Halo-Demo besorgen (nur
-legal frei verteilte Quelle).
+Offen: libstdc++ der Programme (C++-Laufzeit als PowerPC-Code aus GCC-Quellen oder nativ).

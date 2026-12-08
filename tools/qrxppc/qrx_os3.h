@@ -52,6 +52,7 @@ int qrx_os3_handler_setup(qrx_mos_t *m, const char *dev, const char *startup);
 int qrx_os3_handler_poll(qrx_mos_t *m);
 void qrx_os3_handler_end(qrx_mos_t *m);
 int qrx_os3_handler_call(qrx_mos_t *m, int32_t lvo, uint32_t *r);   /* FindDosEntry, DoPkt */
+uint32_t qrx_os3_handler_proxy(qrx_mos_t *m, void *port);          /* an AROS handler's guest port */
 /* Instructions run on the 68k CPU so far. */
 uint64_t qrx_os3_insns(qrx_mos_t *m);
 

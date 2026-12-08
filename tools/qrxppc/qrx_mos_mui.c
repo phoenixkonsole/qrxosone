@@ -1577,8 +1577,9 @@ static int sg_get(Object *o, uint32_t attr, IPTR *v)
 /* MUIM_List_Display (entry, array, entry_pos, preparses): the arrays hold string pointers, one a
  * column; array[-1] is the entry's position (an integer, never copied back).  The guest sees
  * arrays of 32-bit pointers, Zune arrays of host pointers; each side gets its own and what the
- * other side wrote is copied back.  Zune's arrays have room for the columns and 10 more, so
- * Zune's own strings (format preparses) are copied only from the first LD_SAFE columns. */
+ * other side wrote is copied back.  Zune's preparses have room for the columns and 10 more, its
+ * strings array for the columns only: Zune's own strings (format preparses) are copied from the
+ * first LD_SAFE preparses, strings outside guest memory in the strings array are not followed. */
 #define LD_N 32
 #define LD_SAFE 10
 static uint32_t tmp_alloc(qrx_mos_t *m, uint32_t size);
@@ -1641,7 +1642,9 @@ static uint32_t ld_arr_to_guest(qrx_mos_t *m, IPTR *h, int with_pos)
     if (!g || !h)
         return 0;
     for (i = -1; i < LD_N; i++) {
-        uint32_t v = i < 0 ? (with_pos ? (uint32_t)h[-1] : 0) : ld_str_to_guest(m, h[i], i);
+        /* Zune's strings array has room for the columns only (data->strings is 10 into its
+         * memory): past them the values are not Zune's, so they are never followed */
+        uint32_t v = i < 0 ? (with_pos ? (uint32_t)h[-1] : 0) : ld_str_to_guest(m, h[i], with_pos ? LD_SAFE : i);
         WR32(g + 4u * (uint32_t)(i + 1), v);
         WR32(g + 4u * (LD_N + 1) + 4u * (uint32_t)(i + 1), v);
     }
@@ -1662,7 +1665,7 @@ static void ld_arr_back(qrx_mos_t *m, uint32_t g, IPTR *h)
 
 /* after Zune worked on its own arrays: the guest's copies (and the values they are compared
  * with) follow, so only what the program writes afterwards goes back */
-static void ld_arr_sync(qrx_mos_t *m, uint32_t g, IPTR *h)
+static void ld_arr_sync(qrx_mos_t *m, uint32_t g, IPTR *h, int strings)
 {
     int i;
     if (!g || !h)
@@ -1671,7 +1674,7 @@ static void ld_arr_sync(qrx_mos_t *m, uint32_t g, IPTR *h)
         uint32_t v0 = RD32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i), v;
         if (h[i] == (v0 ? (IPTR)G(v0) : 0))
             continue;
-        v = ld_str_to_guest(m, h[i], i);
+        v = ld_str_to_guest(m, h[i], strings ? LD_SAFE : i);
         WR32(g + 4u * (uint32_t)i, v);
         WR32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i, v);
     }
@@ -2164,8 +2167,8 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
             if (id == QRX_MUIM_Draw)   /* Area turns MADF_DRAWALL into MADF_DRAWOBJECT */
                 WR32(msg + 4, ((struct MUIP_Draw *)p->hmsg)->flags);
             if (id == QRX_MUIM_List_Display) {   /* what Zune's List wrote, for the program too */
-                ld_arr_sync(m, RD32(msg + 8), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->array);
-                ld_arr_sync(m, RD32(msg + 16), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->preparses);
+                ld_arr_sync(m, RD32(msg + 8), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->array, 1);
+                ld_arr_sync(m, RD32(msg + 16), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->preparses, 0);
             }
         }
     } else if (id == OM_NEW) {

@@ -579,6 +579,11 @@ static void mui_hookcheck(qrx_mos_t *m, uint32_t tag, uint32_t v)
 {
     if (v >= 0x1000u && qrx_mos_valid(m, v, 20) && qrx_os4_in_image(RD32(v + 8)))
         qrx_mos_log(m, "   ^ tag %08x: a Hook? (h_Entry %08x)", tag, RD32(v + 8));
+    if (tag == 0x80423c0au && v && qrx_mos_valid(m, v, 1)) {   /* MUIA_List_Format: its text */
+        char f[256];
+        qrx_mos_str(m, v, f, sizeof(f));
+        qrx_mos_log(m, "   ^ MUIA_List_Format \"%s\"", f);
+    }
 }
 
 static int mui_gate(qrx_mos_t *m, uint32_t cl)

@@ -75,16 +75,18 @@ EXTRA_CFLAGS=-mhard-float EXTRA_LIBS=-l:libz.static.a build QRXMorphOS $MOS_SRCS
 
 # AmigaOS 4 PPC programs (HLE on QRXMorphOS' base, see docs/QRXOS4.md). Needs os4gen/qrx_os4_gen.h
 # from gen_os4.py (generated from the AmigaOS 4.1 SDK, not in the repository).
+# JPEG pictures (the picture datatype of QRXOS4 and QRXOS3) with the IJG libjpeg 9f of the AROS
+# ports (build_jpeg.sh), when its source is there
+JPEG_SRC=${JPEG_SRC:-$AROS_BIN/native-m68k64/Ports/jpeg/jpeg-9f}
+JPEG_CFLAGS= JPEG_LIBS=
+if [ -f "$JPEG_SRC/jdhuff.c" ]; then
+    AR="$TC_BIN/llvm-ar" "$BASE/build_jpeg.sh" "$JPEG_SRC" "$OUT_DIR/libqjpeg.a" \
+        "$TC_BIN/clang --sysroot $AROS_BIN/native-m68k64/AROS/Development" -w -mhard-float
+    JPEG_CFLAGS="-DQRX_OS4_JPEG -I$JPEG_SRC"
+    JPEG_LIBS="$OUT_DIR/libqjpeg.a"
+fi
 if [ -f "$BASE/os4gen/qrx_os4_gen.h" ]; then
-    # JPEG pictures with the IJG libjpeg 9f of the AROS ports (build_jpeg.sh), when its source is there
-    JPEG_SRC=${JPEG_SRC:-$AROS_BIN/native-m68k64/Ports/jpeg/jpeg-9f}
-    OS4_CFLAGS=-mhard-float OS4_LIBS=-l:libz.static.a
-    if [ -f "$JPEG_SRC/jdhuff.c" ]; then
-        AR="$TC_BIN/llvm-ar" "$BASE/build_jpeg.sh" "$JPEG_SRC" "$OUT_DIR/libqjpeg.a" \
-            "$TC_BIN/clang --sysroot $AROS_BIN/native-m68k64/AROS/Development" -w -mhard-float
-        OS4_CFLAGS="$OS4_CFLAGS -DQRX_OS4_JPEG -I$JPEG_SRC"
-        OS4_LIBS="$OUT_DIR/libqjpeg.a $OS4_LIBS"
-    fi
+    OS4_CFLAGS="-mhard-float $JPEG_CFLAGS" OS4_LIBS="$JPEG_LIBS -l:libz.static.a"
     # mesa.library on the board's GL door (qrx_os4_mesa.c), when gen_os4_mesa.py has made its table
     # from the Mesa SDK (OS4Depot development/library/graphics/mesa.lha)
     MESA_SRCS=qrx_os4_mesa.c
@@ -103,8 +105,8 @@ fi
 # own 32-bit mode (upstream/armithlon/2.6/engine/full68k/qrx68100ec64.c); board service 19 runs the
 # 68k code on the host when the engine has it.
 EC64="$BASE/../../upstream/armithlon/2.6/engine"
-EXTRA_CFLAGS="-mhard-float -I$EC64/include -I$EC64/full68k -D_setjmp=setjmp -D_longjmp=longjmp" \
-    EXTRA_LIBS="-l:libz.static.a -lpthread" build QRXOS3 qrx_os3.c qrx_os3_math.c qrx_os3_audio.c qrx_os3_ocs.c qrx_os3_libs68.c qrx_os3_bridge.c qrx_os3_handler.c qrx_os3_minigl.c qrx_os4_boopsi.c \
+EXTRA_CFLAGS="-mhard-float -I$EC64/include -I$EC64/full68k -D_setjmp=setjmp -D_longjmp=longjmp $JPEG_CFLAGS" \
+    EXTRA_LIBS="$JPEG_LIBS -l:libz.static.a -lpthread" build QRXOS3 qrx_os3.c qrx_os3_math.c qrx_os3_audio.c qrx_os3_ocs.c qrx_os3_libs68.c qrx_os3_bridge.c qrx_os3_handler.c qrx_os3_minigl.c qrx_os4_boopsi.c \
     qrx_os4_reaction.c qrx_os4_gfx.c qrx_os4_font.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_ilbm.c $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c "$EC64/full68k/qrx68100ec64.c" qrx-os3.c
 
 # 68k classic runtime (Musashi). The opcode table must already have been

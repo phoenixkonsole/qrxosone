@@ -459,8 +459,13 @@ guest without a battery clock starts at 01.01.). What it needed:
   overlaying both in a union. On a big-endian 64-bit CPU a LONG in that union was the IPTR's
   upper half (0): Balance always thought its group was vertical (so a horizontal group with a
   Balance had a fixed height), Scrollgroup lost its virtual size.
-- 68k libraries of the distribution: `tools/armithlon/fetch-libs68.sh` fetches codesets.library
-  (and its Charsets) from Aminet into `Libs68k/`; `build-qrxos64.sh` copies them (QRX_LIBS68).
+- 68k libraries of the distribution: `tools/armithlon/fetch-libs68.sh` fetches from Aminet into
+  `Libs68k/` what Aminet programs commonly expect and users would otherwise have to hunt for:
+  codesets.library (+ Charsets), AmiSSL 5 and 6 (68020-40 builds, amisslmaster, CA certs),
+  regex.library, controlpad.library, utf8rastport.library, xpkmaster + compressors,
+  freetype2/harfbuzz. Each archive's licence/readme goes to `Libs68k/Licenses/<name>`.
+  `build-qrxos64.sh` copies them (QRX_LIBS68): Libs68k → SYS:Libs68k, Charsets →
+  LIBS:Charsets, Certs → AmiSSL:Certs.
 - Debugging: `QRX_MOS_MUILOG=1` also logs MUIM_Notify targets, CallHook hooks and the MinMax of
   the program's own classes; `QRX_MOS_MUITREE=n` prints every window's object tree (class, box,
   MinMax) n seconds after the first NewInput, `QRX_MOS_MUITREE=exit` the group after each
@@ -616,3 +621,18 @@ Exchange's "Show" and one press of the hotkey: the first broker that is activate
 CXM_COMMAND/CXCMD_APPEAR message, and the first CX_SEND object (port and ID kept by CreateCxObj) a
 CXM_IEVENT with its ID. CxMsgType, CxMsgID and CxMsgData answer these messages. Beam68 opens its
 launcher window this way.
+
+## DOS list and openurl.library: DefBrowser (2026-12-08)
+
+- `NextDosEntry` was answered by the --mount handler bridge with 0 before the DOS list was looked at,
+  so programs that walk the list (DefBrowser: volumes, then devices, then assigns) saw nothing. Now only
+  `FindDosEntry` of a device goes to the bridge first; everything else walks the list LockDosList built.
+- Each AROS handler has a guest port of its own in `dol_Task` (the bridge's proxy, so DoPkt on it
+  reaches the handler); a volume and its device share it. Programs name a volume by its device
+  that way (DefBrowser shows `HFS0:Network/AWeb_APL/AWeb`). Before, every entry had the same port.
+- A library the HLE only has as a placeholder (qrx_mos_stubs.c: no functions) yields to a 68k file
+  of that name: `openurl.library` 7.18 (68k, public domain/LGPL) comes from Aminet via
+  `tools/armithlon/fetch-libs68.sh` into SYS:Libs68k and is opened instead of the stub.
+- `--tracelib dos.library` also logs LockDosList (with the list), NextDosEntry and FindDosEntry.
+- JPEG pictures: build64.sh now builds libjpeg (build_jpeg.sh) once and links it into QRXOS3 too, not
+  only QRXOS4, so NewDTObject reads JPEG files (LumiGram's chat background).

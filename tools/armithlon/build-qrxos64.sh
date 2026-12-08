@@ -92,6 +92,10 @@ if [ -n "${QRX_LIBS68:-}" ] && [ -d "$QRX_LIBS68/Libs68k" ]; then
     mkdir -p "$T/Libs68k" "$T/Libs/Charsets"
     cp -R "$QRX_LIBS68/Libs68k/." "$T/Libs68k/"
     [ -d "$QRX_LIBS68/Charsets" ] && cp -R "$QRX_LIBS68/Charsets/." "$T/Libs/Charsets/"
+    if [ -d "$QRX_LIBS68/Certs" ]; then
+        mkdir -p "$T/AmiSSL/Certs"
+        cp -R "$QRX_LIBS68/Certs/." "$T/AmiSSL/Certs/"
+    fi
 fi
 [ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh

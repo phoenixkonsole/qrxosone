@@ -49,6 +49,9 @@ grep -q "512 \* 8" "$SRC/compiler/crt/posixc/__fdesc.c" ||
 # Zune's external Scrollgroup.mui answers OM_GET (MUIA_Scrollgroup_Contents; RapaGUI's Vault asks for it)
 grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/classes/scrollgroup.conf" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-zune-scrollgroup.patch"
+# Zune's List reads MUI 4/5's format keywords (COL, HIDDEN, px widths, SORTABLE...) and MUIA_List_SortColumn
+grep -q "LIST_MAXCOLUMNS" "$SRC/workbench/libs/muimaster/classes/list.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-zune-list-format.patch"
 # AHI for m68k64: its config.sub and configure know the target, the mode files build with clang's
 # assembler, the 32-bit tags of the mode files are read right on a big-endian 64-bit CPU, and
 # Drivers/QRXHost (qrxhost.audio from qrxahi/) is built with the other drivers
