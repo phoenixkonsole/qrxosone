@@ -5,7 +5,7 @@ wie früher Amithlon: Linux ist nur der Unterbau.
 
 ## Stand 2026-12-08: Image `2026-12-08` und das schwarze Bild auf dem Pi 4
 
-**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08.img.xz` (in Teilen unter 100 MB:
+**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08.img.xz` (138 MB in zwei Teilen unter 100 MB, entpackt 1630 MiB:
 `.part00`, `.part01`, …; zusammensetzen mit `cat QRX-ARMithlon-Pi4-2026-12-08.img.xz.part* >
 QRX-ARMithlon-Pi4-2026-12-08.img.xz`, SHA256 beider Formen in der `.sha256`-Datei). Auf die Karte
 mit dem Raspberry Pi Imager („Eigenes Image“) oder `dd`.
