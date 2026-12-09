@@ -392,6 +392,32 @@ FN(w_StrFormatByteSizeW) {
     return a[2];
 }
 
+/* ---- shell32 (wide) */
+/* SHGetFileInfoW(pszPath, dwFileAttributes, psfi, cbFileInfo, uFlags): NSIS asks for the
+ * display name while laying out the install; QRX has no icons, so icon requests report none. */
+FN(w_SHGetFileInfoW) {
+    uint32_t path = a[0], psfi = a[2], flags = a[4], p, start, i;
+    UNUSED;
+    if (psfi) {
+        if (flags & 0x200u) {                                 /* SHGFI_DISPLAYNAME: the base name */
+            start = path;
+            if (path >= 0x10000u)
+                for (p = path; x86_rd16(C, p); p += 2) { uint16_t c = x86_rd16(C, p); if (c == '\\' || c == '/') start = p + 2u; }
+            for (i = 0; i < 259u; i++) { uint16_t c = start >= 0x10000u ? x86_rd16(C, start + i * 2u) : 0; x86_wr16(C, psfi + 12u + i * 2u, c); if (!c) break; }
+            x86_wr16(C, psfi + 12u + 259u * 2u, 0);
+        }
+        if (flags & 0x400u) {                                 /* SHGFI_TYPENAME */
+            static const char ty[] = "File";
+            for (i = 0; i < sizeof(ty); i++) x86_wr16(C, psfi + 532u + i * 2u, (uint8_t)ty[i]);
+        }
+        if (flags & 0x800u) x86_wr32(C, psfi + 8u, a[1] ? a[1] : 0x80u);   /* SHGFI_ATTRIBUTES */
+    }
+    if (flags & (0x100u | 0x4000u)) return 0;                 /* SHGFI_ICON / SHGFI_SYSICONINDEX: none */
+    return 1;
+}
+/* CharPrevW(lpszStart, lpszCurrent): the previous character, never before the start */
+FN(w_CharPrevW) { UNUSED; return a[1] > a[0] ? a[1] - 2u : a[0]; }
+
 #define ADV(n, f, c) { "advapi32", n, c, f }
 #define K(n, f, c) { "kernel32", n, c, f }
 const qhle qw_wbridge[] = {
@@ -426,6 +452,8 @@ const qhle qw_wbridge[] = {
     { "user32", "MsgWaitForMultipleObjectsEx", 5, w_MsgWaitForMultipleObjectsEx },
     { "msvcrt", "_makepath", 5, w_makepath }, { "msvcrt", "_wcslwr", 1, w_wcslwr }, { "msvcrt", "_wcsupr", 1, w_wcsupr }, { "msvcrt", "_wcsnicmp", 3, w_wcsnicmp },
     { "msvcrt", "wcsstr", 2, w_wcsstr }, { "msvcrt", "wcstol", 3, w_wcstol }, { "msvcrt", "iswctype", 2, w_iswctype },
+    { "shell32", "SHGetFileInfoW", 5, w_SHGetFileInfoW },
+    { "user32", "CharPrevW", 2, w_CharPrevW }, { "kernel32", "SetDefaultDllDirectories", 1, w_ok1 }, { "kernel32", "AddDllDirectory", 1, w_ok1 },
     { "shlwapi", "PathStripToRootW", 1, w_PathStripToRootW }, { "shlwapi", "StrFormatByteSizeW", 4, w_StrFormatByteSizeW },
     { "shlwapi", "UrlIsW", 2, w_fail0 }, { "shlwapi", "SHCreateStreamOnFileW", 3, w_efail },
     { "urlmon", "URLDownloadToCacheFileW", 6, w_efail }, { "wininet", "GetUrlCacheEntryInfoW", 3, w_fail0 },

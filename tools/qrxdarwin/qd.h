@@ -117,6 +117,17 @@ extern const qd_export_t qd_carbon_files[];
 extern qd_export_t qd_opengl[];
 extern const qd_export_t qd_corefoundation[];
 extern const qd_export_t qd_toolbox[];
+extern const qd_export_t qd_menu[];        /* Menu Manager (qd_menu.c) */
+void qd_send_menu_command(qd_t *q, uint32_t cmd, uint32_t menu, int index, uint32_t target);
+void qd_menu_event(qd_t *q, uint32_t kind, uint32_t menu, uint32_t context);
+void qd_menu_update_status(qd_t *q, uint32_t cmd, uint32_t menu, int index);
+int qd_menu_item_enabled(qd_t *q, uint32_t menu, int index);
+int qd_menu_match_key(qd_t *q, int ch, uint32_t mods, uint32_t *menu, int *index, uint32_t *cmd);
+int qd_text_host_draw(uint32_t *buf, int W, int H, int x, int base, const char *s, double px, uint32_t abgr, int bold);
+int qd_host_menu_mouse(qd_t *q, int x, int y, int down, int changed, uint32_t *cmd, uint32_t *menu, int *index);
+int qd_menu_bar(qd_t *q, uint32_t *refs, const char **titles, int max);
+int qd_menu_item(qd_t *q, uint32_t menu, int index, const char **text, int *enabled, int *key, int *mods, uint32_t *submenu, uint32_t *cmd);
+void qd_ae_queue_url(const char *url);   /* delivered as a 'GURL' Apple event once the program installs its handler */
 extern const qd_export_t qd_iokit[];
 extern const qd_export_t qd_sound[];
 void qd_sound_pump(qd_t *q);

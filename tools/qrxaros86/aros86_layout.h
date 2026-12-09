@@ -431,9 +431,9 @@ typedef struct aros86_layout {
 static const aros86_layout aros86_layout_i386 = {
     0,   /* Node_ln_Succ */
     4,   /* Node_ln_Pred */
-    8,   /* Node_ln_Type */
-    9,   /* Node_ln_Pri */
-    12,   /* Node_ln_Name */
+    12,   /* Node_ln_Type */
+    13,   /* Node_ln_Pri */
+    8,   /* Node_ln_Name */
     16,   /* Node_SIZE */
     8,   /* MinNode_SIZE */
     0,   /* List_lh_Head */

@@ -1619,6 +1619,23 @@ static void scripted_keys(void)
                 if (*s == ',') s++;
                 continue;
             }
+            /* modifier prefixes: cmd+t, shift+cmd+z, opt+x, ctrl+a hold the modifiers around the key */
+            int mods[4], nm = 0;
+            char *nm_p = name;
+            for (;;) {
+                if (!strncmp(nm_p, "cmd+", 4)) { mods[nm++] = 0x37; nm_p += 4; }
+                else if (!strncmp(nm_p, "shift+", 6)) { mods[nm++] = 0x38; nm_p += 6; }
+                else if (!strncmp(nm_p, "opt+", 4)) { mods[nm++] = 0x3A; nm_p += 4; }
+                else if (!strncmp(nm_p, "ctrl+", 5)) { mods[nm++] = 0x3B; nm_p += 5; }
+                else break;
+                if (nm == 4) break;
+            }
+            if (nm) {
+                memmove(name, nm_p, strlen(nm_p) + 1);
+                for (int i = 0; i < nm && nev < 250; i++) { ev[nev].t = t; ev[nev].k = mods[i]; ev[nev++].down = 1; }
+                for (int i = 0; i < nm && nev < 250; i++) { ev[nev].t = t + 30 + hold + 60; ev[nev].k = mods[i]; ev[nev++].down = 0; }
+                t += 30;
+            }
             if (sscanf(name, "click@%d;%d", &mx, &my) == 2) k = -2;      /* mouse click at x;y */
             else if (sscanf(name, "move@%d;%d", &mx, &my) == 2) k = -3;  /* mouse move */
             else if (!strcmp(name, "space")) k = 0x31;
@@ -1684,6 +1701,182 @@ static int win_2d;                  /* the host window was made for 2D windows o
 int qd_window_list(qd_t *q, uint32_t *out, int max);
 void qd_window_bounds(qd_t *q, uint32_t w, int *t, int *l, int *b, int *r);
 int qd_window_title_height(qd_t *q, uint32_t w);
+/* ---- the menu bar (programs that put menus into it): drawn over the screen's top 22 pixels ---- */
+#define MB_H 22
+#define MI_H 19
+#define MB_PX 14.0
+static struct { uint32_t menu; int x, y, w, h, hover; } mopen[4];   /* the open menu and its open submenus */
+static int nmopen, mb_title, mb_sticky;
+static int mb_layout(qd_t *q, uint32_t *refs, int *tx, int *tw, const char **titles)
+{
+    int n = qd_menu_bar(q, refs, titles, 32), x = 10;
+    static char app[64];
+    if (!app[0] && q->exe_path) { const char *b = strrchr(q->exe_path, '/'); snprintf(app, sizeof app, "%s", b ? b + 1 : q->exe_path); }
+    for (int i = 0; i < n; i++) {
+        if (i == 0 && (!titles[i][0] || (uint8_t)titles[i][0] == 0x14)) titles[i] = app;   /* the application menu */
+        tx[i] = x;
+        tw[i] = qd_text_host_draw(NULL, 0, 0, 0, 0, titles[i], MB_PX, 0, i == 0) + 20;
+        x += tw[i];
+    }
+    return n;
+}
+static void mb_key_text(char *o, size_t n, int key, int mods)
+{
+    if (!key) { o[0] = 0; return; }
+    snprintf(o, n, "%s%s%s%s%c", mods & 4 ? "\xE2\x8C\x83" : "", mods & 2 ? "\xE2\x8C\xA5" : "", mods & 1 ? "\xE2\x87\xA7" : "",
+             mods & 8 ? "" : "\xE2\x8C\x98", key);
+}
+/* opens a menu panel at x,y as level k */
+static void mb_close(qd_t *q)
+{
+    for (int k = nmopen - 1; k >= 0; k--) qd_menu_event(q, 5, mopen[k].menu, k ? 0x401 : 0x101);   /* kEventMenuClosed */
+    if (nmopen) qd_menu_event(q, 2, 0, 1);                                                       /* kEventMenuEndTracking */
+    nmopen = 0;
+    dirty_2d = 1;
+}
+static void mb_open_panel(qd_t *q, int k, uint32_t menu, int x, int y)
+{
+    int w = 120, h = 8, i = 1, en, key, mods;
+    const char *t;
+    uint32_t sub, cmd;
+    if (!k && !nmopen) qd_menu_event(q, 1, menu, 1);                     /* kEventMenuBeginTracking (menu bar) */
+    for (int j = nmopen - 1; j >= k; j--) qd_menu_event(q, 5, mopen[j].menu, j ? 0x401 : 0x101);
+    nmopen = k;
+    uint32_t ctx = 1 | (k ? 0x400 : 0x100);                               /* kMenuContextMenuBar | PullDown / Submenu */
+    qd_menu_event(q, 9, menu, ctx);                                       /* kEventMenuPopulate */
+    qd_menu_event(q, 4, menu, ctx);                                       /* kEventMenuOpening */
+    for (int j = 1; qd_menu_item(q, menu, j, &t, &en, &key, &mods, &sub, &cmd); j++)
+        if (t[0] != '-' || t[1]) qd_menu_update_status(q, cmd, menu, j);  /* kEventCommandUpdateStatus */
+    while (qd_menu_item(q, menu, i++, &t, &en, &key, &mods, &sub, &cmd)) {
+        char kt[32];
+        mb_key_text(kt, sizeof kt, key, mods);
+        int tw = qd_text_host_draw(NULL, 0, 0, 0, 0, t, MB_PX, 0, 0) + 40 + (kt[0] || sub ? qd_text_host_draw(NULL, 0, 0, 0, 0, kt, MB_PX, 0, 0) + 30 : 0);
+        if (tw > w) w = tw;
+        h += t[0] == '-' && !t[1] ? 10 : MI_H;
+    }
+    if (x + w > win_w) x = win_w - w > 0 ? win_w - w : 0;
+    mopen[k].menu = menu; mopen[k].x = x; mopen[k].y = y; mopen[k].w = w; mopen[k].h = h; mopen[k].hover = 0;
+    nmopen = k + 1;
+    dirty_2d = 1;
+}
+/* the item of an open panel under y, its top in *top */
+static int mb_item_at(qd_t *q, int k, int y, int *top)
+{
+    int yy = mopen[k].y + 4, i = 1, en, key, mods;
+    const char *t;
+    uint32_t sub, cmd;
+    while (qd_menu_item(q, mopen[k].menu, i, &t, &en, &key, &mods, &sub, &cmd)) {
+        int ih = t[0] == '-' && !t[1] ? 10 : MI_H;
+        if (y >= yy && y < yy + ih) { if (top) *top = yy; return i; }
+        yy += ih;
+        i++;
+    }
+    return 0;
+}
+/* the mouse in the menu bar or an open menu: 0 not ours, 1 taken, 2 an item was chosen */
+int qd_host_menu_mouse(qd_t *q, int x, int y, int down, int changed, uint32_t *cmd, uint32_t *menu, int *index)
+{
+    uint32_t refs[32];
+    int tx[32], tw[32];
+    const char *titles[32];
+    int n = mb_layout(q, refs, tx, tw, titles);
+    if (!n) return 0;
+    int title = -1;
+    if (y >= 0 && y < MB_H)
+        for (int i = 0; i < n; i++) if (x >= tx[i] - 10 && x < tx[i] + tw[i] - 10) title = i;
+    if (!nmopen) {
+        if (y >= MB_H || y < 0) return 0;
+        if (changed && down && title >= 0) {
+            mb_title = title; mb_sticky = 0;
+            mb_open_panel(q, 0, refs[title], tx[title] - 10, MB_H);
+        }
+        return 1;
+    }
+    /* follow the mouse: the deepest panel under it */
+    int lvl = -1;
+    for (int k = nmopen - 1; k >= 0 && lvl < 0; k--)
+        if (x >= mopen[k].x && x < mopen[k].x + mopen[k].w && y >= mopen[k].y && y < mopen[k].y + mopen[k].h) lvl = k;
+    int it = 0;
+    if (lvl >= 0) {
+        int top = 0;
+        it = mb_item_at(q, lvl, y, &top);
+        if (mopen[lvl].hover != it) { mopen[lvl].hover = it; dirty_2d = 1; }
+        const char *t; int en, key, mods; uint32_t sub, c;
+        if (it && qd_menu_item(q, mopen[lvl].menu, it, &t, &en, &key, &mods, &sub, &c) && sub && en && lvl < 3) {
+            if (nmopen <= lvl + 1 || mopen[lvl + 1].menu != sub) mb_open_panel(q, lvl + 1, sub, mopen[lvl].x + mopen[lvl].w - 4, top - 4);
+        } else if (nmopen > lvl + 1) {
+            for (int j = nmopen - 1; j > lvl; j--) qd_menu_event(q, 5, mopen[j].menu, 0x401);
+            nmopen = lvl + 1; dirty_2d = 1;
+        }
+    } else if (nmopen && mopen[nmopen - 1].hover) { mopen[nmopen - 1].hover = 0; dirty_2d = 1; }
+    if (title >= 0 && title != mb_title && (down || mb_sticky)) {      /* sliding along the bar */
+        mb_title = title;
+        mb_open_panel(q, 0, refs[title], tx[title] - 10, MB_H);
+        return 1;
+    }
+    if (changed && !down) {                                            /* release */
+        const char *t; int en, key, mods; uint32_t sub, c;
+        if (lvl >= 0 && it && qd_menu_item(q, mopen[lvl].menu, it, &t, &en, &key, &mods, &sub, &c) && en && !sub) {
+            *cmd = c; *menu = mopen[lvl].menu; *index = it;
+            mb_close(q);
+            return 2;
+        }
+        if (title >= 0 || lvl >= 0) { mb_sticky = 1; return 1; }     /* clicked: the menu stays open */
+        mb_close(q);
+        return 1;
+    }
+    if (changed && down && lvl < 0) {                                  /* a click outside (or on the title) closes */
+        if (title < 0 || title == mb_title) { mb_close(q); return 1; }
+    }
+    return 1;
+}
+static void mb_fill(uint32_t *desk, int W, int H, int x0, int y0, int x1, int y1, uint32_t c)
+{
+    for (int y = y0 < 0 ? 0 : y0; y < y1 && y < H; y++)
+        for (int x = x0 < 0 ? 0 : x0; x < x1 && x < W; x++) desk[(size_t)y * W + x] = c;
+}
+static void mb_draw(qd_t *q, uint32_t *desk, int W, int H)
+{
+    uint32_t refs[32];
+    int tx[32], tw[32];
+    const char *titles[32];
+    int n = mb_layout(q, refs, tx, tw, titles);
+    if (!n) return;
+    for (int y = 0; y < MB_H; y++) {
+        int g = 0xF4 - y * 0x1C / MB_H;
+        mb_fill(desk, W, H, 0, y, W, y + 1, y == MB_H - 1 ? 0xFF8A8A8Au : 0xFF000000u | (uint32_t)g << 16 | (uint32_t)g << 8 | (uint32_t)g);
+    }
+    for (int i = 0; i < n; i++) {
+        int sel = nmopen && i == mb_title;
+        if (sel) mb_fill(desk, W, H, tx[i] - 10, 0, tx[i] + tw[i] - 10, MB_H - 1, 0xFFD96A2Fu);
+        qd_text_host_draw(desk, W, H, tx[i], 16, titles[i], MB_PX, sel ? 0xFFFFFFFFu : 0xFF000000u, i == 0);
+    }
+    for (int k = 0; k < nmopen; k++) {
+        int x0 = mopen[k].x, y0 = mopen[k].y, x1 = x0 + mopen[k].w, y1 = y0 + mopen[k].h;
+        mb_fill(desk, W, H, x0 + 3, y0 + 3, x1 + 3, y1 + 3, 0xFF707070u);          /* shadow */
+        mb_fill(desk, W, H, x0, y0, x1, y1, 0xFFF6F6F6u);
+        mb_fill(desk, W, H, x0, y1 - 1, x1, y1, 0xFFB0B0B0u);
+        mb_fill(desk, W, H, x0, y0, x0 + 1, y1, 0xFFC8C8C8u);
+        mb_fill(desk, W, H, x1 - 1, y0, x1, y1, 0xFFC8C8C8u);
+        int yy = y0 + 4, i = 1, en, key, mods;
+        const char *t;
+        uint32_t sub, cmd;
+        while (qd_menu_item(q, mopen[k].menu, i, &t, &en, &key, &mods, &sub, &cmd)) {
+            if (t[0] == '-' && !t[1]) { mb_fill(desk, W, H, x0 + 1, yy + 5, x1 - 1, yy + 6, 0xFFD8D8D8u); yy += 10; i++; continue; }
+            int hi = mopen[k].hover == i && en;
+            if (hi) mb_fill(desk, W, H, x0 + 1, yy, x1 - 1, yy + MI_H, 0xFFD96A2Fu);
+            uint32_t col = hi ? 0xFFFFFFFFu : en ? 0xFF000000u : 0xFFA0A0A0u;
+            qd_text_host_draw(desk, W, H, x0 + 20, yy + 14, t, MB_PX, col, 0);
+            char kt[32];
+            mb_key_text(kt, sizeof kt, key, mods);
+            if (sub) snprintf(kt, sizeof kt, "\xE2\x96\xB6");
+            if (kt[0]) qd_text_host_draw(desk, W, H, x1 - 12 - qd_text_host_draw(NULL, 0, 0, 0, 0, kt, MB_PX, 0, 0), yy + 14, kt, MB_PX, col, 0);
+            yy += MI_H;
+            i++;
+        }
+    }
+}
+
 void qd_host_mark_2d(void) { dirty_2d = 1; if (getenv("QRX_DARWIN_DEBUG_2D")) fprintf(stderr, "qrx-darwin: 2d dirty\n"); }
 static void show_2d(qd_t *q)
 {
@@ -1748,6 +1941,7 @@ static void show_2d(qd_t *q)
             }
         }
     }
+    mb_draw(q, desk, W, H);
     /* draw it into the back buffer, rows bottom up */
     glp_glViewport(0, 0, W, H);
     glp_glMatrixMode(GL_PROJECTION); glp_glLoadIdentity();
@@ -1763,6 +1957,16 @@ static void show_2d(qd_t *q)
     glp_glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
     frames++;
     screenshot();
+    static uint32_t last_dump;
+    if (getenv("QRX_DARWIN_SHOT_LAST") && now - last_dump >= 500) {   /* debugging: the newest 2D screen as one file */
+        last_dump = now;
+        FILE *f = fopen(getenv("QRX_DARWIN_SHOT_LAST"), "wb");
+        if (f) {
+            fprintf(f, "P6\n%d %d\n255\n", W, H);
+            for (int i = 0; i < W * H; i++) { uint8_t c[3] = { (uint8_t)desk[i], (uint8_t)(desk[i] >> 8), (uint8_t)(desk[i] >> 16) }; fwrite(c, 1, 3, f); }
+            fclose(f);
+        }
+    }
     SDL_GL_SwapWindow(win);
 }
 

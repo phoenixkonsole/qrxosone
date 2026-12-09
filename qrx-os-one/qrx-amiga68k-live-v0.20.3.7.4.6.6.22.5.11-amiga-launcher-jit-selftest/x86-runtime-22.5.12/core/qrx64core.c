@@ -211,6 +211,25 @@ void x64_unmap(x64cpu *c, uint64_t addr, uint64_t size)
     }
 }
 int x64_is_mapped(x64cpu *c, uint64_t addr) { return pg(c, addr) != NULL; }
+/* Is any page in [a, end) mapped?  Same result as a per-page x64_is_mapped loop, but a NULL
+ * level-1 slot skips 64 GB and a NULL level-2 slot skips 16 MB at once, so probing a large,
+ * untouched range (a fresh mmap of a V8/glibc reservation) is a handful of pointer tests
+ * instead of hundreds of thousands of page-table walks. */
+int x64_range_has_mapped(x64cpu *c, uint64_t a, uint64_t end)
+{
+    while (a < end) {
+        x86page **l2, *l3;
+        unsigned i3;
+        if (a >> X64_VA_BITS) return 0;                                 /* above the usable VA space */
+        l2 = c->mem->l1[(unsigned)(a >> 36)];
+        if (!l2) { a = (a & ~((1ull << 36) - 1u)) + (1ull << 36); continue; }
+        l3 = l2[(unsigned)(a >> 24) & (X64_L2 - 1u)];
+        if (!l3) { a = (a & ~((1ull << 24) - 1u)) + (1ull << 24); continue; }
+        for (i3 = (unsigned)(a >> 12) & (X64_L3 - 1u); i3 < X64_L3 && a < end; i3++, a += X86_PAGE_SIZE)
+            if (l3[i3].mem) return 1;
+    }
+    return 0;
+}
 x86page *x64_page(x64cpu *c, uint64_t addr) { return pg(c, addr); }
 void x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size)
 {
@@ -1522,16 +1541,20 @@ static void opstat_note(x64cpu *c)
 /* ===================================================================== fast path and block cache
  * The commonest instruction forms (mov, the ALU group, cmp/test, lea, movzx/movsxd, push/pop, jumps,
  * call/ret) are classified once from their bytes into a compact blkop and run by the same helpers as
- * exec_one. The block cache (QRX_X64_BLK, the default) decodes a straight run of them starting at an
+ * exec_one. The block cache decodes a straight run of them starting at an
  * address into one array and runs the array at a time; it is looked up only at the run's start, so the
  * decoded ops lie together in memory, so it does not re-read the code bytes every instruction the way a
  * per-instruction cache would. A page with a block start carries X86_PG_BLK; a write to it, a change of the
  * memory map, and the memory's own id all show in checks every block makes on entry, so code written again
  * (JITs: V8), a forked or exec'd address space, and self-modifying code are all decoded afresh.
- * Off unless QRX_X64_BLK=1: integer-heavy code runs about 40 % fewer host instructions and ~24 % faster
- * (gzip); Chromium/SwiftShader, whose time is in SIMD execution and a large code footprint rather than
- * decoding, is slower on an x86 host, so it stays off there. On the slow m68k64 target, where host-cache
- * effects do not apply and the instruction count dominates, it is expected to help. */
+ * Default on the slow targets (m68k64, AArch64), where the instruction count dominates and host-cache
+ * effects do not apply; off on an x86-64 host, where the block table's larger footprint costs more wall
+ * time on Chromium/SwiftShader (SIMD-bound, large code) than the decoding it saves. QRX_X64_BLK overrides
+ * either way (=1 forces on, =0 forces off). Measured here by host instruction count (callgrind), the
+ * metric that governs the slow targets: gzip -44 %, the Chromium/SwiftShader screenshot -11 % (byte-
+ * identical output, full host suite 46/0/3); the x86 host's extra wall time is a cache effect, not more
+ * instructions. The emulator runs all guest threads on one host thread (cooperative), so the cache's
+ * static state needs no lock. */
 enum { FC_NONE = 0, FC_UNSUP, FC_ALU_RM_R, FC_ALU_R_RM, FC_ALU_ACC, FC_GRP1, FC_TEST, FC_MOV_RM_R, FC_MOV_R_RM, FC_LEA,
        FC_MOVSXD, FC_MOVZX, FC_MOV_R_IMM, FC_JCC, FC_JMP, FC_CALL, FC_RET, FC_PUSH, FC_POP,
        /* register and plain load/store forms of 32 and 64 bits, made from the ones above: reg = destination, rm = source */
@@ -1731,7 +1754,13 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
     } else {
         budget_refill(c);
 #if !defined(QRX_X64_SHADOW) && !defined(QRX_X64_OPSTAT)
-        if (g_blk_on < 0) { const char *e = getenv("QRX_X64_BLK"); g_blk_on = e && *e && strcmp(e, "0"); if (g_blk_on && !(g_blk = (blk *)calloc(BLK_N, sizeof(blk)))) g_blk_on = 0; }
+        if (g_blk_on < 0) { const char *e = getenv("QRX_X64_BLK");
+#if defined(__x86_64__)
+            g_blk_on = e && *e && strcmp(e, "0");            /* x86-64 host: off unless QRX_X64_BLK=1 (host-cache footprint) */
+#else
+            g_blk_on = !(e && !strcmp(e, "0"));              /* slow targets: on unless QRX_X64_BLK=0 (instruction count dominates) */
+#endif
+            if (g_blk_on && !(g_blk = (blk *)calloc(BLK_N, sizeof(blk)))) g_blk_on = 0; }
         if (g_blk_on) {
             while (c->eip != stop) {
                 if (!c->left && !budget_refill(c)) FAULT(c, X86_FAULT_BUDGET, c->eip, "instruction budget exhausted");

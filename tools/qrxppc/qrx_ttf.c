@@ -1,6 +1,8 @@
 /* qrx_ttf: a small TrueType reader and anti-aliased rasterizer (see qrx_ttf.h).
  *
- * Outlines come from glyf (simple and composite glyphs), characters map through cmap
+ * Outlines come from glyf (simple and composite glyphs) or, in OpenType fonts with PostScript
+ * outlines, from CFF (Type 2 charstrings with their subroutines; Composito's Bravura.otf),
+ * characters map through cmap
  * (format 12, else format 4), advances from hmtx, kerning from kern format 0. The outline is
  * flattened to line segments and each segment adds its signed area to an accumulation buffer;
  * a running sum along each row then gives the coverage of every pixel (non-zero winding,
@@ -19,6 +21,8 @@ struct qrx_ttf {
     uint32_t base, glyf, glyf_len, loca, hmtx, cmap_sub, kern;
     int cmap_fmt;
     int units, nglyphs, nhmetrics, locfmt;
+    /* CFF: INDEX offsets of the charstrings, the global and the local subroutines */
+    uint32_t cff, cff_cs, cff_gsubr, cff_lsubr;
     int asc, desc, gap;
 };
 
@@ -55,6 +59,125 @@ static uint32_t table(const qrx_ttf_t *f, const char *tag, uint32_t *len)
     return 0;
 }
 
+
+/* ---- CFF (the outlines of OpenType fonts with PostScript outlines) */
+
+/* an INDEX at o: its item count; item i at *start, *len */
+static uint32_t cff_count(const qrx_ttf_t *f, uint32_t o)
+{
+    return o ? u16(f, o) : 0;
+}
+
+static uint32_t cff_offset(const qrx_ttf_t *f, uint32_t p, int size)
+{
+    uint32_t v = 0;
+    int k;
+    for (k = 0; k < size; k++)
+        v = v << 8 | (p + (uint32_t)k < f->size ? f->d[p + (uint32_t)k] : 0);
+    return v;
+}
+
+static int cff_item(const qrx_ttf_t *f, uint32_t o, uint32_t i, uint32_t *start, uint32_t *len)
+{
+    uint32_t n = cff_count(f, o), a, b, data;
+    int os;
+    if (!o || i >= n || o + 3 > f->size)
+        return 0;
+    os = f->d[o + 2];
+    if (os < 1 || os > 4)
+        return 0;
+    data = o + 3 + (n + 1) * (uint32_t)os - 1;
+    a = cff_offset(f, o + 3 + i * (uint32_t)os, os);
+    b = cff_offset(f, o + 3 + (i + 1) * (uint32_t)os, os);
+    if (b < a || data + b > f->size)
+        return 0;
+    *start = data + a;
+    *len = b - a;
+    return 1;
+}
+
+/* the byte after an INDEX */
+static uint32_t cff_skip(const qrx_ttf_t *f, uint32_t o)
+{
+    uint32_t n = cff_count(f, o);
+    int os;
+    if (!n)
+        return o + 2;
+    os = f->d[o + 2];
+    return o + 3 + (n + 1) * (uint32_t)os - 1 + cff_offset(f, o + 3 + n * (uint32_t)os, os);
+}
+
+/* the integer operands of operator op (0..21, or 1200 + escaped) in the DICT [p, end) */
+static int cff_dict(const qrx_ttf_t *f, uint32_t p, uint32_t end, int op, int32_t *v, int max)
+{
+    int32_t st[48];
+    int n = 0;
+    while (p < end && p < f->size) {
+        int b0 = f->d[p];
+        if (b0 <= 21) {
+            int o = b0 == 12 ? 1200 + (p + 1 < f->size ? f->d[p + 1] : 0) : b0;
+            p += b0 == 12 ? 2 : 1;
+            if (o == op) {
+                int k;
+                for (k = 0; k < n && k < max; k++)
+                    v[k] = st[k];
+                return n;
+            }
+            n = 0;
+            continue;
+        }
+        if (n == 48)
+            n = 47;
+        if (b0 == 28) {
+            st[n++] = (int16_t)u16(f, p + 1);
+            p += 3;
+        } else if (b0 == 29) {
+            st[n++] = (int32_t)u32(f, p + 1);
+            p += 5;
+        } else if (b0 == 30) {                 /* a real: skipped, read as 0 */
+            p++;
+            while (p < end && (f->d[p] & 0x0f) != 0x0f && (f->d[p] & 0xf0) != 0xf0)
+                p++;
+            p++;
+            st[n++] = 0;
+        } else if (b0 >= 32 && b0 <= 246) {
+            st[n++] = b0 - 139;
+            p++;
+        } else if (b0 >= 247 && b0 <= 250) {
+            st[n++] = (b0 - 247) * 256 + (p + 1 < f->size ? f->d[p + 1] : 0) + 108;
+            p += 2;
+        } else if (b0 >= 251 && b0 <= 254) {
+            st[n++] = -(b0 - 251) * 256 - (p + 1 < f->size ? f->d[p + 1] : 0) - 108;
+            p += 2;
+        } else
+            p++;
+    }
+    return -1;
+}
+
+static void cff_setup(qrx_ttf_t *f)
+{
+    uint32_t l, c = table(f, "CFF ", &l), name, top, strs, ts, tl;
+    int32_t v[2];
+    if (!c || l < 4)
+        return;
+    f->cff = c;
+    name = c + f->d[c + 2];                    /* header size */
+    top = cff_skip(f, name);
+    strs = cff_skip(f, top);
+    f->cff_gsubr = cff_skip(f, strs);
+    if (!cff_item(f, top, 0, &ts, &tl))
+        return;
+    if (cff_dict(f, ts, ts + tl, 17, v, 1) >= 1 && v[0] > 0)
+        f->cff_cs = c + (uint32_t)v[0];
+    if (cff_dict(f, ts, ts + tl, 18, v, 2) >= 2 && v[1] > 0) {   /* Private: size, offset */
+        uint32_t ps = c + (uint32_t)v[1], pe = ps + (uint32_t)v[0];
+        if (cff_dict(f, ps, pe, 19, v, 1) >= 1 && v[0] > 0)
+            f->cff_lsubr = ps + (uint32_t)v[0];
+    }
+    /* CID-keyed fonts (FDArray, FDSelect) keep their subroutines per font dict: not read */
+}
+
 qrx_ttf_t *qrx_ttf_open(const uint8_t *data, uint32_t size)
 {
     qrx_ttf_t *f;
@@ -81,7 +204,9 @@ qrx_ttf_t *qrx_ttf_open(const uint8_t *data, uint32_t size)
     cmap = table(f, "cmap", NULL);
     f->kern = table(f, "kern", NULL);
     os2 = table(f, "OS/2", NULL);
-    if (!head || !maxp || !hhea || !f->hmtx || !f->loca || !f->glyf || !cmap) {
+    if (!f->glyf && !f->loca)
+        cff_setup(f);
+    if (!head || !maxp || !hhea || !f->hmtx || ((!f->loca || !f->glyf) && !f->cff_cs) || !cmap) {
         qrx_ttf_close(f);
         return NULL;
     }
@@ -287,10 +412,278 @@ static uint32_t glyph_off(const qrx_ttf_t *f, int g, uint32_t *len)
     return f->glyf + a;
 }
 
+static void cubic_add(segs_t *S, float x0, float y0, float x1, float y1, float x2, float y2,
+                      float x3, float y3, float tol)
+{
+    float dx = fabsf(x0 - 2 * x1 + x2) + fabsf(x1 - 2 * x2 + x3);
+    float dy = fabsf(y0 - 2 * y1 + y2) + fabsf(y1 - 2 * y2 + y3);
+    int n = 1 + (int)sqrtf((dx + dy) / tol), i;
+    float px = x0, py = y0;
+    if (n > 32)
+        n = 32;
+    for (i = 1; i <= n; i++) {
+        float t = (float)i / (float)n, u = 1 - t;
+        float x = u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3;
+        float y = u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3;
+        seg_add(S, px, py, x, y);
+        px = x;
+        py = y;
+    }
+}
+
+typedef struct {
+    const qrx_ttf_t *f;
+    const xform_t *X;
+    segs_t *S;
+    float tol;
+    float x, y, sx, sy;      /* pen, contour start (font units) */
+    int open, nstems, width_done;
+    float st[48];
+    int n;
+} cs_t;
+
+static void cs_pt(cs_t *c, float x, float y, float *ox, float *oy)
+{
+    *ox = c->X->a * x + c->X->c * y + c->X->e;
+    *oy = c->X->b * x + c->X->d * y + c->X->f;
+}
+
+static void cs_close(cs_t *c)
+{
+    if (c->open && (c->x != c->sx || c->y != c->sy)) {
+        float a, b, d, e;
+        cs_pt(c, c->x, c->y, &a, &b);
+        cs_pt(c, c->sx, c->sy, &d, &e);
+        seg_add(c->S, a, b, d, e);
+    }
+    c->open = 0;
+}
+
+static void cs_move(cs_t *c, float dx, float dy)
+{
+    cs_close(c);
+    c->x += dx;
+    c->y += dy;
+    c->sx = c->x;
+    c->sy = c->y;
+    c->open = 1;
+}
+
+static void cs_line(cs_t *c, float dx, float dy)
+{
+    float a, b, d, e;
+    cs_pt(c, c->x, c->y, &a, &b);
+    c->x += dx;
+    c->y += dy;
+    cs_pt(c, c->x, c->y, &d, &e);
+    seg_add(c->S, a, b, d, e);
+}
+
+static void cs_curve(cs_t *c, float dx1, float dy1, float dx2, float dy2, float dx3, float dy3)
+{
+    float x0 = c->x, y0 = c->y, x1 = x0 + dx1, y1 = y0 + dy1, x2 = x1 + dx2, y2 = y1 + dy2;
+    float x3 = x2 + dx3, y3 = y2 + dy3, p[8];
+    cs_pt(c, x0, y0, &p[0], &p[1]);
+    cs_pt(c, x1, y1, &p[2], &p[3]);
+    cs_pt(c, x2, y2, &p[4], &p[5]);
+    cs_pt(c, x3, y3, &p[6], &p[7]);
+    cubic_add(c->S, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], c->tol);
+    c->x = x3;
+    c->y = y3;
+}
+
+static int cs_bias(uint32_t n)
+{
+    return n < 1240 ? 107 : n < 33900 ? 1131 : 32768;
+}
+
+/* runs the charstring [p, end); 1 at endchar */
+static int cs_run(cs_t *c, uint32_t p, uint32_t end, int depth)
+{
+    const qrx_ttf_t *f = c->f;
+    if (depth > 10)
+        return 1;
+    while (p < end && p < f->size) {
+        int b0 = f->d[p++], i;
+        float *a = c->st;
+        if (b0 >= 32 || b0 == 28) {
+            float v;
+            if (b0 == 28) {
+                v = (float)(int16_t)u16(f, p);
+                p += 2;
+            } else if (b0 <= 246)
+                v = (float)(b0 - 139);
+            else if (b0 <= 250)
+                v = (float)((b0 - 247) * 256 + f->d[p++] + 108);
+            else if (b0 <= 254)
+                v = (float)(-(b0 - 251) * 256 - f->d[p++] - 108);
+            else {
+                v = (float)(int32_t)u32(f, p) / 65536.0f;
+                p += 4;
+            }
+            if (c->n < 48)
+                c->st[c->n++] = v;
+            continue;
+        }
+        switch (b0) {
+        case 1: case 3: case 18: case 23:          /* hstem vstem hstemhm vstemhm */
+            c->nstems += c->n / 2;
+            c->n = 0;
+            break;
+        case 19: case 20:                          /* hintmask cntrmask */
+            c->nstems += c->n / 2;
+            c->n = 0;
+            p += (uint32_t)(c->nstems + 7) / 8;
+            break;
+        case 21:                                   /* rmoveto */
+            if (c->n >= 2)
+                cs_move(c, a[c->n - 2], a[c->n - 1]);
+            c->n = 0;
+            break;
+        case 22:                                   /* hmoveto */
+            if (c->n >= 1)
+                cs_move(c, a[c->n - 1], 0);
+            c->n = 0;
+            break;
+        case 4:                                    /* vmoveto */
+            if (c->n >= 1)
+                cs_move(c, 0, a[c->n - 1]);
+            c->n = 0;
+            break;
+        case 5:                                    /* rlineto */
+            for (i = 0; i + 1 < c->n; i += 2)
+                cs_line(c, a[i], a[i + 1]);
+            c->n = 0;
+            break;
+        case 6: case 7: {                          /* hlineto vlineto */
+            int h = b0 == 6;
+            for (i = 0; i < c->n; i++, h = !h)
+                cs_line(c, h ? a[i] : 0, h ? 0 : a[i]);
+            c->n = 0;
+            break;
+        }
+        case 8:                                    /* rrcurveto */
+            for (i = 0; i + 5 < c->n; i += 6)
+                cs_curve(c, a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5]);
+            c->n = 0;
+            break;
+        case 24:                                   /* rcurveline */
+            for (i = 0; i + 5 < c->n - 2; i += 6)
+                cs_curve(c, a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5]);
+            if (i + 1 < c->n)
+                cs_line(c, a[i], a[i + 1]);
+            c->n = 0;
+            break;
+        case 25:                                   /* rlinecurve */
+            for (i = 0; i + 1 < c->n - 6; i += 2)
+                cs_line(c, a[i], a[i + 1]);
+            if (i + 5 < c->n)
+                cs_curve(c, a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5]);
+            c->n = 0;
+            break;
+        case 26: {                                 /* vvcurveto */
+            float dx1 = 0;
+            i = 0;
+            if (c->n & 1)
+                dx1 = a[i++];
+            for (; i + 3 < c->n; i += 4, dx1 = 0)
+                cs_curve(c, dx1, a[i], a[i + 1], a[i + 2], 0, a[i + 3]);
+            c->n = 0;
+            break;
+        }
+        case 27: {                                 /* hhcurveto */
+            float dy1 = 0;
+            i = 0;
+            if (c->n & 1)
+                dy1 = a[i++];
+            for (; i + 3 < c->n; i += 4, dy1 = 0)
+                cs_curve(c, a[i], dy1, a[i + 1], a[i + 2], a[i + 3], 0);
+            c->n = 0;
+            break;
+        }
+        case 30: case 31: {                        /* vhcurveto hvcurveto */
+            int h = b0 == 31;
+            for (i = 0; i + 3 < c->n; i += 4, h = !h) {
+                float last = (c->n - i == 5) ? a[i + 4] : 0;
+                if (h)
+                    cs_curve(c, a[i], 0, a[i + 1], a[i + 2], last, a[i + 3]);
+                else
+                    cs_curve(c, 0, a[i], a[i + 1], a[i + 2], a[i + 3], last);
+            }
+            c->n = 0;
+            break;
+        }
+        case 10: case 29: {                        /* callsubr callgsubr */
+            uint32_t idx = b0 == 10 ? f->cff_lsubr : f->cff_gsubr, s0, sl;
+            int k;
+            if (c->n < 1)
+                return 1;
+            k = (int)c->st[--c->n] + cs_bias(cff_count(f, idx));
+            if (k < 0 || !cff_item(f, idx, (uint32_t)k, &s0, &sl))
+                return 1;
+            if (cs_run(c, s0, s0 + sl, depth + 1))
+                return 1;
+            break;
+        }
+        case 11:                                   /* return */
+            return 0;
+        case 14:                                   /* endchar */
+            cs_close(c);
+            return 1;
+        case 12: {
+            int b1 = p < f->size ? f->d[p++] : 0;
+            if (b1 == 35 && c->n >= 12) {          /* flex */
+                cs_curve(c, a[0], a[1], a[2], a[3], a[4], a[5]);
+                cs_curve(c, a[6], a[7], a[8], a[9], a[10], a[11]);
+            } else if (b1 == 34 && c->n >= 7) {    /* hflex */
+                cs_curve(c, a[0], 0, a[1], a[2], a[3], 0);
+                cs_curve(c, a[4], 0, a[5], -a[2], a[6], 0);
+            } else if (b1 == 36 && c->n >= 9) {    /* hflex1 */
+                cs_curve(c, a[0], a[1], a[2], a[3], a[4], 0);
+                cs_curve(c, a[5], 0, a[6], a[7], a[8], -(a[1] + a[3] + a[7]));
+            } else if (b1 == 37 && c->n >= 11) {   /* flex1 */
+                float dx = a[0] + a[2] + a[4] + a[6] + a[8], dy = a[1] + a[3] + a[5] + a[7] + a[9];
+                cs_curve(c, a[0], a[1], a[2], a[3], a[4], a[5]);
+                if (fabsf(dx) > fabsf(dy))
+                    cs_curve(c, a[6], a[7], a[8], a[9], a[10], -dy);
+                else
+                    cs_curve(c, a[6], a[7], a[8], a[9], -dx, a[10]);
+            }
+            c->n = 0;
+            break;
+        }
+        default:
+            c->n = 0;
+            break;
+        }
+    }
+    return 0;
+}
+
+static void cff_outline(const qrx_ttf_t *f, int g, const xform_t *X, segs_t *S, float tol)
+{
+    uint32_t s0, sl;
+    cs_t c;
+    if (!cff_item(f, f->cff_cs, (uint32_t)g, &s0, &sl))
+        return;
+    memset(&c, 0, sizeof(c));
+    c.f = f;
+    c.X = X;
+    c.S = S;
+    c.tol = tol;
+    cs_run(&c, s0, s0 + sl, 0);
+    cs_close(&c);
+}
+
 static void outline(const qrx_ttf_t *f, int g, const xform_t *X, segs_t *S, float tol, int depth)
 {
-    uint32_t len, o = glyph_off(f, g, &len), p;
+    uint32_t len, o, p;
     int nc;
+    if (f->cff_cs) {
+        cff_outline(f, g, X, S, tol);
+        return;
+    }
+    o = glyph_off(f, g, &len);
     if (!o || depth > 8)
         return;
     nc = s16(f, o);

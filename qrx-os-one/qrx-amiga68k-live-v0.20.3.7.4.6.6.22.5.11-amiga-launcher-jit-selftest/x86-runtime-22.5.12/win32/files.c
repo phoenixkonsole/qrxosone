@@ -150,7 +150,7 @@ static void adopt_layout(qwin *w)
 void qw_file_hold(const char *host)
 {
 #ifdef QW_FILE_LOCKS
-    int fd = open(host, O_RDONLY);
+    int fd = open(host, O_RDONLY | O_CLOEXEC);   /* not inherited: a child (NSIS Un.exe) deletes it */
     if (fd >= 0 && flock(fd, LOCK_SH | LOCK_NB) != 0) close(fd);   /* the descriptor stays open */
 #else
     (void)host;
@@ -200,6 +200,26 @@ static void init_root(qwin *w)
     } else if (!getcwd(g_root, sizeof(g_root))) g_root[0] = 0;
     if (!w->exe_win[0]) adopt_install(w);
     if (!w->exe_win[0]) adopt_layout(w);
+    if (!w->exe_host[0]) {            /* remember where the image really is, before the program can chdir */
+#if !defined(__AROS__) && !defined(__m68k64__)
+        char abs[4096];               /* realpath needs PATH_MAX */
+        if (realpath(w->exe_path, abs) && strlen(abs) < sizeof(w->exe_host)) snprintf(w->exe_host, sizeof(w->exe_host), "%s", abs);
+        else snprintf(w->exe_host, sizeof(w->exe_host), "%s", w->exe_path);
+#else
+        snprintf(w->exe_host, sizeof(w->exe_host), "%s", w->exe_path);
+#endif
+    }
+}
+
+/* two Windows paths equal, ignoring case and \\ vs / */
+static int same_win_path(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        char x = *a == '/' ? '\\' : (char)tolower((unsigned char)*a);
+        char y = *b == '/' ? '\\' : (char)tolower((unsigned char)*b);
+        if (x != y) return 0;
+    }
+    return *a == *b;
 }
 
 static int ieq(const char *a, const char *b)
@@ -342,6 +362,10 @@ static void map_path(qwin *w, const char *win, char *host, size_t max)
 {
     char rel[1024];
     init_root(w);
+    /* The running image re-opened by its own module path (an installer reads the archive appended
+       to itself): when drive C: is a fixed folder the image does not live under, that path maps
+       into the empty C: tree. Send it to the real host file. */
+    if (w->exe_win[0] && w->exe_host[0] && same_win_path(win, w->exe_win)) { snprintf(host, max, "%s", w->exe_host); return; }
     win_rel(win, rel, sizeof(rel));
 #ifdef __AROS__
     /* C:\ is the program's folder, but C:\WINDOWS is one place for all of them: what an

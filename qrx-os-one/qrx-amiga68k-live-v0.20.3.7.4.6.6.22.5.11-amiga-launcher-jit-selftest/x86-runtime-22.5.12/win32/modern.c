@@ -75,6 +75,12 @@ static const char *folder_of(uint32_t csidl)
     case 0x02: return "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs";
     case 0x0B: return "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu";
     case 0x20: return "C:\\users\\qrx\\AppData\\Local\\Microsoft\\Windows\\INetCache";
+    /* the all-users folders (NSIS SetShellVarContext all, MSI ALLUSERS=1): the QRX start menu lists these too */
+    case 0x16: return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu";          /* CSIDL_COMMON_STARTMENU */
+    case 0x17: return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"; /* CSIDL_COMMON_PROGRAMS */
+    case 0x18: return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"; /* CSIDL_COMMON_STARTUP */
+    case 0x19: return "C:\\users\\Public\\Desktop";                               /* CSIDL_COMMON_DESKTOPDIRECTORY */
+    case 0x2E: return "C:\\users\\Public\\Documents";                             /* CSIDL_COMMON_DOCUMENTS */
     default: return "C:\\users\\qrx";
     }
 }
@@ -547,7 +553,10 @@ FN(slw_SetIconLocation) { uint32_t b = sl_base(w, a[0]); WR32(b + SL_ICONIDX, a[
 FN(slw_SetRelativePath) { UNUSED; return 0; }
 FN(pf_GetClassID) { WR32(a[1], 0x00021401u); WR32(a[1] + 4, 0); WR32(a[1] + 8, 0xC0u); WR32(a[1] + 12, 0x46000000u); return 0; }
 FN(pf_IsDirty) { UNUSED; return 0; }
-static void lnk_str(FILE *f, const char *s) { uint16_t n = (uint16_t)strlen(s); fwrite(&n, 2, 1, f); fwrite(s, 1, n, f); }
+/* .lnk files are little-endian whatever the host is (m68k64 is big-endian) */
+static void le_put(uint8_t *p, uint32_t v, int n) { int i; for (i = 0; i < n; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+static uint32_t le_get(const uint8_t *p, int n) { uint32_t v = 0; int i; for (i = n - 1; i >= 0; i--) v = (v << 8) | p[i]; return v; }
+static void lnk_str(FILE *f, const char *s) { uint8_t n[2]; size_t L = strlen(s); le_put(n, (uint32_t)L, 2); fwrite(n, 2, 1, f); fwrite(s, 1, L, f); }
 /* IPersistFile::Save(this, file (wide), remember) */
 FN(pf_Save) {
     uint32_t b = sl_base(w, a[0]);
@@ -571,16 +580,16 @@ FN(pf_Save) {
     memset(hdr, 0, sizeof(hdr));
     hdr[0] = 0x4C;                                        /* HeaderSize, then LinkCLSID 00021401-0000-0000-C000-000000000046 */
     hdr[4] = 0x01; hdr[5] = 0x14; hdr[6] = 0x02; hdr[16] = 0xC0; hdr[23] = 0x46;
-    memcpy(hdr + 20, &flags, 4);
+    le_put(hdr + 20, flags, 4);
     hdr[24] = 0x20;                                       /* FILE_ATTRIBUTE_ARCHIVE */
-    { uint32_t v = RD32(b + SL_ICONIDX), sc = RD32(b + SL_SHOW) ? RD32(b + SL_SHOW) : 1, hk = RD32(b + SL_HOTKEY); memcpy(hdr + 56, &v, 4); memcpy(hdr + 60, &sc, 4); memcpy(hdr + 64, &hk, 2); }
+    { uint32_t v = RD32(b + SL_ICONIDX), sc = RD32(b + SL_SHOW) ? RD32(b + SL_SHOW) : 1, hk = RD32(b + SL_HOTKEY); le_put(hdr + 56, v, 4); le_put(hdr + 60, sc, 4); le_put(hdr + 64, hk, 2); }
     fwrite(hdr, 1, 76, f);
     if (desc[0]) lnk_str(f, desc);
     if (path[0]) lnk_str(f, path);
     if (dir[0]) lnk_str(f, dir);
     if (args[0]) lnk_str(f, args);
     if (icon[0]) lnk_str(f, icon);
-    { uint32_t z = 0; fwrite(&z, 4, 1, f); }             /* TerminalBlock */
+    { uint8_t z[4] = { 0, 0, 0, 0 }; fwrite(z, 4, 1, f); }   /* TerminalBlock */
     fclose(f);
     if (w->verbose) qw_log(w, "ShellLink: %s -> %s %s", win, path, args);
     return 0;
@@ -599,16 +608,18 @@ FN(pf_Load) {
     qw_fs_map(w, win, host, sizeof(host));
     if (!(f = fopen(host, "rb"))) return 0x80070002u;
     if (fread(hdr, 1, 76, f) != 76 || hdr[0] != 0x4C) { fclose(f); return 0x80004005u; }
-    memcpy(&flags, hdr + 20, 4);
-    if (flags & 1u) { uint16_t n = 0; if (fread(&n, 2, 1, f) == 1) fseek(f, n, SEEK_CUR); }       /* LinkTargetIDList */
-    if (flags & 2u) { uint32_t n = 0; if (fread(&n, 4, 1, f) == 1 && n >= 4) fseek(f, (long)n - 4, SEEK_CUR); }   /* LinkInfo */
+    flags = le_get(hdr + 20, 4);
+    if (flags & 1u) { uint8_t n[2]; if (fread(n, 2, 1, f) == 1) fseek(f, (long)le_get(n, 2), SEEK_CUR); }       /* LinkTargetIDList */
+    if (flags & 2u) { uint8_t n[4]; if (fread(n, 4, 1, f) == 1 && le_get(n, 4) >= 4) fseek(f, (long)le_get(n, 4) - 4, SEEK_CUR); }   /* LinkInfo */
     for (k = 0; k < 5; k++) if (flags & (uint32_t)bit[k]) {
-        uint16_t n = 0;
+        uint8_t n2[2];
+        uint16_t n;
         char s[260];
         size_t L;
-        if (fread(&n, 2, 1, f) != 1) break;
+        if (fread(n2, 2, 1, f) != 1) break;
+        n = (uint16_t)le_get(n2, 2);
         L = (flags & 0x80u) ? 0 : n;
-        if (flags & 0x80u) { uint16_t i, ch; for (i = 0; i < n; i++) { if (fread(&ch, 2, 1, f) != 1) break; if (L < 259) s[L++] = (char)ch; } }
+        if (flags & 0x80u) { uint16_t i; uint8_t ch[2]; for (i = 0; i < n; i++) { if (fread(ch, 2, 1, f) != 1) break; if (L < 259) s[L++] = (char)ch[0]; } }
         else { if (L > 259) { fseek(f, (long)(L - 259), SEEK_CUR); L = 259; } if (fread(s, 1, L, f) != L) L = 0; }
         s[L] = 0;
         sh_wrs(w, b + (uint32_t)off[k], s, 260);

@@ -245,13 +245,37 @@ Tastatur (2026-12-09): `KLGetCurrentKeyboardLayout`, `KLGetKeyboardLayoutPropert
 eine US-Belegung mit Umschalt- und Feststelltaste; eine Taste, die ein Zeichen tippt, geht wie bei TSM zuerst als
 `kEventTextInputUnicodeForKeyEvent` hinaus (mit `kEventParamTextInputSendText`, `…SendKeyboardEvent`, `…SendSLRec`),
 erst danach als rohes Tastenereignis; Tastenereignisse tragen ihre Modifikatoren. Opera nimmt beides an und
-übersetzt die Taste, Text erscheint aber noch nicht im Adress- oder Formularfeld, und Klicks auf Links laden nichts
-(Koordinaten und `Button()` stimmen; die Ursache liegt noch in Operas Verarbeitung). Opera öffnet zwei
-Browserfenster übereinander (Speed Dial und die URL der Kommandozeile). Sendet `SelectWindow` dem vorigen Fenster
-`kEventWindowDeactivated`, stürzt Opera in jedem zweiten Lauf ab (Nullzeiger bei Framework-Adresse 0x204750);
-deshalb bleibt das vorerst aus.
-Offen: Tastenkürzel über Menüs (Cmd-T ...) und
-die Menüleiste; Opera übernimmt beim allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand
+übersetzt die Taste. Damit Eingabefelder den Tastaturfokus bekommen, muss `GetWindowActivationScope` für
+Dokumentfenster und Dialoge `kWindowActivationScopeAll` (2) liefern; vorher kam `Independent` (1), und Opera
+behandelte das Fenster wie ein Hilfsfenster ohne Fokus. Jetzt funktionieren: URL ins Adressfeld tippen und mit
+Return laden, Links anklicken (Zurück-Knopf wird aktiv), Text in HTML-Formularfelder tippen (mit Umschalttaste),
+DOM-Mausereignisse (mousedown/up/click/move mit richtigen Koordinaten), JavaScript, Leistenknöpfe (Neu laden).
+`GetThemeBrushAsColor` kennt die Markierungsfarben −3/−4 (vorher Weiß). URLs auf der Kommandozeile
+(Argumente mit „://“) gibt `qrx-darwin` nicht mehr als argv weiter, sondern stellt sie als Apple Event `'GURL'`
+zu, wie der Finder bzw. Launch Services auf einem echten Mac. Vorher öffnete Opera zwei Browserfenster
+übereinander (Speed Dial und die URL, also eine zweite Titelleiste); jetzt kommt die Seite als Reiter in das eine
+Fenster. Dafür gibt es eine kleine Apple-Event-Schicht in `qd_toolbox.c`: `AEInstallEventHandler` (auch `'****'`),
+`AEProcessAppleEvent`, `AEGetParamPtr`/`AEGetParamDesc`/`AEGetDescData(Size)`, `AEGetAttributePtr`
+(`evcl`/`evid`), `AEDuplicateDesc`, `ConvertEventRefToEventRecord` und das Carbon-Ereignis `'eppc'` 1, das der
+Standard-Handler an den Apple-Event-Handler gibt. Opera ist anfangs noch nicht bereit und schickt das Ereignis
+mit `AESend` an sich selbst zurück; `AESend` stellt es nach 200 ms erneut zu (sofort gäbe eine Endlosschleife).
+`QRX_DARWIN_URL_ARGV=1` schaltet auf das alte Verhalten (URL in argv) zurück. Ein leerer Reiter „Blank page“ aus
+der Startsitzung bleibt neben der URL stehen. Dazu kamen TSM-Dokumente (`ActivateTSMDocument`,
+`TSMGetActiveDocument` ...). Sendet `SelectWindow` dem vorigen Fenster
+`kEventWindowDeactivated`, stürzt Opera in den meisten Läufen ab (Nullzeiger bei Framework-Adresse 0x204750), ebenso
+bei `<input autofocus>`; deshalb bleibt die Deaktivierung vorerst aus.
+Menüs (`qd_menu.c`): der Menu Manager behält Menüs mit Einträgen, Befehlskennungen, Tastenkürzeln, Untermenüs und
+Zustand (`CreateNewMenu`, `InsertMenuItemTextWithCFString`, `SetMenuItemData` mit `MenuItemDataRec` in
+mac68k-Ausrichtung, `AppendMenu` mit Metazeichen, `GetIndMenuItemWithCommandID` ...). Cmd-Tasten gehen zuerst an die
+Menüleiste und kommen als `kEventCommandProcess` mit `HICommand` (Menü und Index) beim Programm an. Der Kompositor
+zeichnet oben eine 22 Pixel hohe Menüleiste (Programmname fett, Titel, Ausklappmenüs mit ⌘-Kürzeln, Trennlinien,
+Untermenüs) und bedient sie mit der Maus (gedrückt ziehen oder klicken). Beim Öffnen gehen `kEventMenuBeginTracking`,
+`kEventMenuPopulate`, `kEventMenuOpening` und je Eintrag `kEventCommandUpdateStatus` an das Programm, so füllt Opera
+Lesezeichen- und Fenstermenü selbst. `QRX_DARWIN_TRACE_MENU` zeigt Menüaufbau und Befehle. In Testskripten halten
+`cmd+`, `shift+`, `opt+` und `ctrl+` die Zusatztasten (`35000:cmd+t`). Checkbox und Radioknopf haben jetzt Breite
+(Theme-Metriken 50–53). Der Reiter „Blank page“ kommt aus der gespeicherten Sitzung des Testprofils, nicht aus
+`qrx-darwin`. HTTPS: Opera baut die TLS-Verbindung mit seiner eigenen SSL-Implementierung auf und zeigt bei einem
+selbstsignierten Zertifikat den Warndialog. Offen: Opera übernimmt beim allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand
 „maximiert“) und bekommt dadurch ein 1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0;
 `CFPlugInCreate` (Druckdialog-Plugin), `pthread_cancel`; Namensauflösung blockiert den Prozess, solange der
 Host-Resolver wartet; HTTPS ist ungetestet.
@@ -259,7 +283,7 @@ Host-Resolver wartet; HTTPS ist ungetestet.
 Fehlersuche: `QRX_DARWIN_TRACE_EVENTS` (Handler und Ereignisse), `QRX_DARWIN_DEBUG_2D` (Kompositor),
 `QRX_DARWIN_TRACE_UI` (Theme-Knöpfe, Port-Kontexte, Füll-/Clip-Rechtecke mit Farbe, Bilder),
 `QRX_DARWIN_TRACE_NET` (CFSocket-Erzeugung und -Bereitschaft), `QRX_DARWIN_DEBUG_2D` (auch Fensterliste mit
-Rechtecken), `QRX_DARWIN_2D_SKIP=n` (das n-te Fenster von vorn nicht zeichnen), `QRX_DARWIN_DUMP_IMAGES=<Ordner>` (jedes gezeichnete
+Rechtecken), `QRX_DARWIN_2D_SKIP=n` (das n-te Fenster von vorn nicht zeichnen), `QRX_DARWIN_SHOT_LAST=<Datei>` (das jeweils neueste 2D-Bild alle 500 ms als PPM), `QRX_DARWIN_TRACE_MENU` (Menüs), `QRX_DARWIN_DUMP_IMAGES=<Ordner>` (jedes gezeichnete
 CGImage einmal als PAM-Datei, z. B. für Skin-Grafiken), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
 mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
 `QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register, Stapel und 12 Rücksprungadressen der Rahmenkette beim

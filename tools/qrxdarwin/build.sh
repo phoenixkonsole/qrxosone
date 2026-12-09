@@ -23,6 +23,6 @@ FT_LIBS=${FT_LIBS:-}
 AV_CFLAGS=${AV_CFLAGS:-}
 AV_LIBS=${AV_LIBS:-}
 ${CC:-cc} -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-format-truncation -I"$HERE" -I"$PPC" $SDL2_CFLAGS $AV_CFLAGS $FT_CFLAGS \
-  "$HERE"/qd_main.c "$HERE"/qd_libsystem.c "$HERE"/qd_carbon.c "$HERE"/qd_cf.c "$HERE"/qd_toolbox.c \
+  "$HERE"/qd_main.c "$HERE"/qd_libsystem.c "$HERE"/qd_carbon.c "$HERE"/qd_cf.c "$HERE"/qd_toolbox.c "$HERE"/qd_menu.c \
   "$HERE"/qd_gl.c "$HERE"/qd_iokit.c "$HERE"/qd_sound.c "$HERE"/qd_pef.c "$HERE"/qd_classic.c "$HERE"/qd_cg.c "$HERE"/qd_text.c "$HERE"/qd_net.c "$PPC/qrx_pef.c" "$PPC/qrx_ppc.c" "$PPC/qrx_ppc_fpu.c" "$PPC/qrx_ppc_a64.c" $SDL2_LIBS $AV_LIBS $FT_LIBS -lm -o "$OUT"
 echo "ok: $OUT"

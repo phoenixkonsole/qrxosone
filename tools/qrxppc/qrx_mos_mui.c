@@ -242,6 +242,7 @@ typedef struct {
     struct { void *host; uint32_t guest, name; } ltn[4096];   /* Listtree nodes and their mirrors */
     int nltn;
     struct MUI_CustomClass *ltcls;   /* Listtree.mcc for the program (lt_class) */
+    struct MUI_CustomClass *pianocls; /* Piano.mcc (piano_class) */
     uint32_t proc_stub;         /* EmulLibEntry of the process tasks: into qrx_mos_mui_process_entry */
 } mui_t;
 
@@ -801,6 +802,9 @@ static uint32_t guest_object_list(qrx_mos_t *m, struct List *l);
 static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
 {
     qrx_mos_t *m = gh->m;
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: attribute hook %08x (attr %08x) a2 %p a1 %p", gh->guest, gh->attr,
+                    (void *)a2, (void *)a1);
     if (!gh->guest) {          /* Listtree's own hooks (lt_class) while the program has set none */
         switch (gh->attr) {
         case LT_A_ConstructHook:
@@ -820,7 +824,7 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
          * strings; a guest array of 32-bit pointers, copied in and back where it changed */
         enum { N = 32 };
         STRPTR *ha = (STRPTR *)a2;
-        uint32_t ga = qrx_mos_alloc(m, (N + 1) * 4u, MEMF_CLEAR), before[N + 1];
+        uint32_t ga = qrx_mos_alloc(m, (N + 1) * 4u, MEMF_CLEAR), before[N + 1], ecopy = 0, elen = 0;
         IPTR r;
         int i;
         if (!ga || !ha)
@@ -834,7 +838,21 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
             before[i + 1] = hook_arg(m, (IPTR)ha[i]);
             WR32(ga + 4u * (uint32_t)(i + 1), before[i + 1]);
         }
-        r = qrx_mos_call_hook(m, gh->guest, ga + 4u, hook_arg(m, a1));
+        {
+            /* an entry Zune made itself (MUIV_List_ConstructHook_String: a host copy of the
+             * string, Resonance's MIDI list): the hook gets a guest copy, and pointers into
+             * that copy (FilePart of it) come back as pointers into the host entry */
+            uint8_t *he = (uint8_t *)a1;
+            if (he && (he < m->mem || he >= m->mem + m->mem_size)) {
+                size_t len = strnlen((const char *)he, 4096);
+                ecopy = qrx_mos_alloc(m, (uint32_t)len + 1u, MEMF_CLEAR);
+                if (ecopy) {
+                    memcpy(m->mem + ecopy, he, len);
+                    elen = (uint32_t)len;
+                }
+            }
+        }
+        r = qrx_mos_call_hook(m, gh->guest, ga + 4u, ecopy ? ecopy : hook_arg(m, a1));
         if (qrx_mos_env_on("QRX_MOS_MUILOG")) {   /* debugging: what the hook wrote */
             char t0[24] = "", t1[24] = "";
             if (RD32(ga + 4) && qrx_mos_valid(m, RD32(ga + 4), 1))
@@ -848,8 +866,11 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
             uint32_t v = RD32(ga + 4u * (uint32_t)(i + 1));
             if (v != before[i + 1])                    /* (only what the hook wrote: the
                                                          * host array has as many columns) */
-                ha[i] = list_str_to_host(m, v);
+                ha[i] = ecopy && v >= ecopy && v <= ecopy + elen ? (STRPTR)a1 + (v - ecopy)
+                                                                 : list_str_to_host(m, v);
         }
+        if (ecopy)
+            qrx_mos_dealloc(m, ecopy);
         qrx_mos_dealloc(m, ga);
         return r;
     }
@@ -1003,6 +1024,8 @@ static struct Hook *host_hook(qrx_mos_t *m, uint32_t g, int callhook, uint32_t a
     gh->guest = g;
     gh->callhook = callhook;
     gh->attr = attr;
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: guest hook %08x for attribute %08x -> %p", g, attr, (void *)&gh->hook);
     return &gh->hook;
 }
 
@@ -1876,6 +1899,17 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     case NL_M_InsertSingle:
         a[1] = (IPTR)G(RD32(msg + 4));
         a[2] = (IPTR)(SIPTR)(int32_t)RD32(msg + 8);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG")) {
+            char t[40] = "";
+            IPTR r, n = 0;
+            if (RD32(msg + 4) && qrx_mos_valid(m, RD32(msg + 4), 1))
+                qrx_mos_str(m, RD32(msg + 4), t, sizeof(t));
+            r = send(o, super, (Msg)a);
+            GetAttr(MUIA_List_Entries, o, &n);
+            qrx_mos_log(m, "MUI: InsertSingle \"%s\" at %ld -> %ld, %ld entries", t, (long)(SIPTR)a[2],
+                        (long)r, (long)n);
+            return r;
+        }
         break;
     case QRX_MUIM_List_Insert:         /* Entries, Count, Pos */
     case NL_M_Insert: {                /* (NList: and Flags) */
@@ -2753,6 +2787,7 @@ AROS_UFH3(IPTR, mcc_dispatch,
 }
 
 static struct MUI_CustomClass *lt_class(qrx_mos_t *m);
+static struct MUI_CustomClass *piano_class(qrx_mos_t *m);
 
 /* third-party classes Zune lacks: Textinput (it knows MUIA_String_* too) is a String gadget,
  * its scrolling multi-line form (Easy2Install) and Scintilla (EasyFiles' text view) a TextEditor */
@@ -2803,6 +2838,8 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
         snprintf(name, sizeof(name), "%s", MUIC_Semaphore);
     if (!sup && strcmp(name, "Listtree.mcc") == 0 && lt_class(m))   /* with the bridge's hooks */
         c->host = MUI_CreateCustomClass(NULL, NULL, lt_class(m), 0, (APTR)mcc_dispatch);
+    else if (!sup && strcmp(name, "Piano.mcc") == 0 && piano_class(m))
+        c->host = MUI_CreateCustomClass(NULL, NULL, piano_class(m), 0, (APTR)mcc_dispatch);
     else
         c->host = MUI_CreateCustomClass(NULL, sup ? NULL : (ClassID)name, sup ? sup->host : NULL, 0,
                                         (APTR)mcc_dispatch);
@@ -3189,6 +3226,226 @@ static struct MUI_CustomClass *lt_class(qrx_mos_t *m)
             qrx_mos_log(m, "Listtree.mcc: no such class on the Zune side");
     }
     return s->ltcls;
+}
+
+/* Piano.mcc (Tcheko's on-screen keyboard, which MorphOS has and Zune lacks): Octaves
+ * (0xfed90003) octaves from octave FirstOctave (0xfed90004), C of octave n being MIDI note
+ * 12 * (n + 1). Method 0xfed90001 (note, state) lights or clears a key; 0xfed90002 clears all.
+ * A click or drag sends 0xfed90001 (note, 1) and (note, 0) to the object itself, so a
+ * subclass (Resonance) hears the keys it plays. */
+#define PIANO_KEY 0xfed90001u
+#define PIANO_CLEAR 0xfed90002u
+#define PIANO_OCTAVES 0xfed90003u
+#define PIANO_FIRST 0xfed90004u
+struct piano_data {
+    int octaves, first, held;
+    UBYTE lit[128];
+    struct MUI_EventHandlerNode ehn;
+};
+
+static const int piano_white[7] = { 0, 2, 4, 5, 7, 9, 11 };
+
+/* the note under (x, y) inside the object, or -1 */
+static int piano_note(Object *obj, struct piano_data *d, int x, int y)
+{
+    int nw = d->octaves * 7, w = _mwidth(obj), h = _mheight(obj), wk, ww, o, i;
+    if (x < 0 || y < 0 || x >= w || y >= h || nw <= 0)
+        return -1;
+    if (y < h * 6 / 10) {                                  /* a black key first */
+        for (wk = 0; wk < nw; wk++) {
+            int k = wk % 7, bx;
+            if (k == 2 || k == 6)
+                continue;
+            bx = (wk + 1) * w / nw - w / nw / 3;
+            if (x >= bx && x < bx + 2 * (w / nw) / 3)
+                return 12 * (d->first + 1 + wk / 7) + piano_white[k] + 1;
+        }
+    }
+    ww = x * nw / w;
+    o = ww / 7;
+    i = ww % 7;
+    return 12 * (d->first + 1 + o) + piano_white[i];
+}
+
+static void piano_send(Object *obj, int note, int state)
+{
+    if (note >= 0 && note < 128)
+        DoMethod(obj, PIANO_KEY, (IPTR)note, (IPTR)state);
+}
+
+AROS_UFH3(IPTR, piano_dispatch,
+          AROS_UFHA(struct IClass *, cl, A0),
+          AROS_UFHA(Object *, obj, A2),
+          AROS_UFHA(Msg, msg, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct piano_data *d;
+    struct TagItem *tags, *tag;
+    qrx_mos_t *pm = (qrx_mos_t *)cl->cl_UserData;
+    if (pm && qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(pm, "Piano: method %08x on %p", msg_id(msg), (void *)obj);
+    switch (msg_id(msg)) {
+    case OM_NEW:
+        obj = (Object *)DoSuperMethodA(cl, obj, msg);
+        if (obj) {
+            d = (struct piano_data *)INST_DATA(cl, obj);
+            memset(d, 0, sizeof(*d));
+            d->octaves = 5;
+            d->first = 3;
+            d->held = -1;
+            for (tags = ((struct opSet *)msg)->ops_AttrList; (tag = NextTagItem(&tags));) {
+                if (tag->ti_Tag == PIANO_OCTAVES && tag->ti_Data >= 1 && tag->ti_Data <= 10)
+                    d->octaves = (int)tag->ti_Data;
+                else if (tag->ti_Tag == PIANO_FIRST && tag->ti_Data <= 9)
+                    d->first = (int)tag->ti_Data;
+            }
+        }
+        return (IPTR)obj;
+    case OM_SET:
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        for (tags = ((struct opSet *)msg)->ops_AttrList; (tag = NextTagItem(&tags));) {
+            if (tag->ti_Tag == PIANO_OCTAVES && tag->ti_Data >= 1 && tag->ti_Data <= 10)
+                d->octaves = (int)tag->ti_Data;
+            else if (tag->ti_Tag == PIANO_FIRST && tag->ti_Data <= 9)
+                d->first = (int)tag->ti_Data;
+            else
+                continue;
+            MUI_Redraw(obj, MADF_DRAWOBJECT);
+        }
+        break;
+    case PIANO_KEY: {
+        IPTR *a = (IPTR *)msg;
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        if (a[1] < 128 && d->lit[a[1]] != (a[2] ? 1 : 0)) {
+            d->lit[a[1]] = a[2] ? 1 : 0;
+            MUI_Redraw(obj, MADF_DRAWUPDATE);
+        }
+        return 0;
+    }
+    case PIANO_CLEAR:
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        memset(d->lit, 0, sizeof(d->lit));
+        MUI_Redraw(obj, MADF_DRAWUPDATE);
+        return 0;
+    case MUIM_AskMinMax: {
+        struct MUI_MinMax *mm = ((struct MUIP_AskMinMax *)msg)->MinMaxInfo;
+        DoSuperMethodA(cl, obj, msg);
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        mm->MinWidth += d->octaves * 7 * 8;
+        mm->DefWidth += d->octaves * 7 * 16;
+        mm->MaxWidth = MUI_MAXMAX;
+        mm->MinHeight += 40;
+        mm->DefHeight += 72;
+        mm->MaxHeight += 120;
+        return 0;
+    }
+    case MUIM_Setup:
+        if (!DoSuperMethodA(cl, obj, msg))
+            return FALSE;
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        d->ehn.ehn_Events = IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE;
+        d->ehn.ehn_Object = obj;
+        d->ehn.ehn_Class = cl;
+        d->ehn.ehn_Priority = 0;
+        d->ehn.ehn_Flags = 0;
+        DoMethod(_win(obj), MUIM_Window_AddEventHandler, (IPTR)&d->ehn);
+        return TRUE;
+    case MUIM_Cleanup:
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&d->ehn);
+        break;
+    case MUIM_HandleEvent: {
+        struct IntuiMessage *im = ((struct MUIP_HandleEvent *)msg)->imsg;
+        int x, y, n;
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        if (!im)
+            return 0;
+        x = im->MouseX - _mleft(obj);
+        y = im->MouseY - _mtop(obj);
+        if (im->Class == IDCMP_MOUSEBUTTONS && im->Code == SELECTDOWN) {
+            if ((n = piano_note(obj, d, x, y)) >= 0) {
+                /* the program plays a key only while PeekQualifier() shows the left button */
+                ((qrx_mos_t *)cl->cl_UserData)->mouse_qual |= IEQUALIFIER_LEFTBUTTON;
+                d->held = n;
+                piano_send(obj, n, 1);
+                return MUI_EventHandlerRC_Eat;
+            }
+        } else if (im->Class == IDCMP_MOUSEBUTTONS && im->Code == SELECTUP && d->held >= 0) {
+            n = d->held;
+            d->held = -1;
+            ((qrx_mos_t *)cl->cl_UserData)->mouse_qual &= (uint16_t)~IEQUALIFIER_LEFTBUTTON;
+            piano_send(obj, n, 0);
+            return MUI_EventHandlerRC_Eat;
+        } else if (im->Class == IDCMP_MOUSEMOVE && d->held >= 0) {
+            n = piano_note(obj, d, x, y);
+            if (n != d->held) {
+                piano_send(obj, d->held, 0);
+                d->held = n;
+                if (n >= 0)
+                    piano_send(obj, n, 1);
+            }
+        }
+        return 0;
+    }
+    case MUIM_Draw: {
+        struct RastPort *rp;
+        int nw, w, h, l, t, wk;
+        LONG white, black, lit, line;
+        DoSuperMethodA(cl, obj, msg);
+        if (!((uint32_t)((IPTR *)msg)[1] & (MADF_DRAWOBJECT | MADF_DRAWUPDATE)))
+            return 0;
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        rp = _rp(obj);
+        nw = d->octaves * 7;
+        w = _mwidth(obj);
+        h = _mheight(obj);
+        l = _mleft(obj);
+        t = _mtop(obj);
+        if (nw <= 0 || w < nw || h < 4)
+            return 0;
+        white = _pens(obj)[MPEN_SHINE];
+        black = _pens(obj)[MPEN_TEXT];
+        lit = _pens(obj)[MPEN_FILL];
+        line = _pens(obj)[MPEN_SHADOW];
+        for (wk = 0; wk < nw; wk++) {                       /* the white keys */
+            int x0 = l + wk * w / nw, x1 = l + (wk + 1) * w / nw - 1;
+            int note = 12 * (d->first + 1 + wk / 7) + piano_white[wk % 7];
+            SetAPen(rp, note < 128 && d->lit[note] ? lit : white);
+            RectFill(rp, x0, t, x1 - 1, t + h - 1);
+            SetAPen(rp, line);
+            RectFill(rp, x1, t, x1, t + h - 1);
+        }
+        SetAPen(rp, line);
+        RectFill(rp, l, t + h - 1, l + w - 1, t + h - 1);
+        for (wk = 0; wk < nw; wk++) {                       /* the black keys over them */
+            int k = wk % 7, bx, note;
+            if (k == 2 || k == 6 || wk == nw - 1)
+                continue;
+            bx = l + (wk + 1) * w / nw - w / nw / 3;
+            note = 12 * (d->first + 1 + wk / 7) + piano_white[k] + 1;
+            SetAPen(rp, note < 128 && d->lit[note] ? lit : black);
+            RectFill(rp, bx, t, bx + 2 * (w / nw) / 3 - 1, t + h * 6 / 10);
+        }
+        return 0;
+    }
+    }
+    return DoSuperMethodA(cl, obj, msg);
+
+    AROS_USERFUNC_EXIT
+}
+
+static struct MUI_CustomClass *piano_class(qrx_mos_t *m)
+{
+    mui_t *s = state(m);
+    if (!s)
+        return NULL;
+    if (!s->pianocls)
+        s->pianocls = MUI_CreateCustomClass(NULL, (ClassID)MUIC_Area, NULL, sizeof(struct piano_data),
+                                            (APTR)piano_dispatch);
+    if (s->pianocls)
+        s->pianocls->mcc_Class->cl_UserData = (IPTR)m;
+    return s->pianocls;
 }
 
 /* MUI_NewObject(MUIC_Process, ...): a Semaphore object with a process record */
