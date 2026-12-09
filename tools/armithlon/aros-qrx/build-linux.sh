@@ -224,6 +224,9 @@ mk workbench-devs-AHI-subsystem-quick
 # QRXAHITest (AROS/C): 440 Hz through the device, 660 Hz through AHI_AllocAudio (README.md "AHI")
 PATH="$B/bin/linux-x86_64/tools:$PATH" "$TC/bin/clang" --sysroot bin/native-m68k64/AROS/Development \
   -L"$TC/lib/generic" -O2 -w -o bin/native-m68k64/AROS/C/QRXAHITest "$HERE/qrxahi/QRXAHITest.c"
+# Classes/Gadgets (colorwheel, gradientslider: palette prefs, MUI programs) and Commodities Exchange
+mk workbench-gadgets-colorwheel-quick workbench-gadgets-gradientslider-quick
+mk workbench-tools-commodities-catalogs-quick workbench-tools-commodities-quick
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
   # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers
