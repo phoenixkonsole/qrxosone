@@ -1,6 +1,6 @@
 --- a/rom/dos/loadseg.c
 +++ b/rom/dos/loadseg.c
-@@ -67,6 +67,51 @@
+@@ -67,6 +67,52 @@
      AROS_USERFUNC_EXIT
  }
  
@@ -22,7 +22,8 @@
 +    {
 +        if (h[17] == 1)                 /* ET_REL: MorphOS */
 +            return (CONST_STRPTR)"C:QRXMorphOS";
-+        if (h[17] == 2 || h[17] == 3)   /* ET_EXEC, ET_DYN: AmigaOS 4 */
++        if (h[17] == 2)                 /* ET_EXEC: AmigaOS 4 (ET_DYN there are shared
++                                           objects, which QRXOS4 loads itself) */
 +            return (CONST_STRPTR)"C:QRXOS4";
 +    }
 +#if defined(__m68k64__)
@@ -52,7 +53,7 @@
  /*****************************************************************************
  
      NAME */
-@@ -126,7 +171,9 @@
+@@ -126,7 +172,9 @@
          D(bug("[LoadSeg] Loading '%s'...\n", name));
  
          SetVBuf(file, NULL, BUF_FULL, 4096);

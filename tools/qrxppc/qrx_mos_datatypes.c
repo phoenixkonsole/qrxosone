@@ -380,8 +380,77 @@ static void ov_unref(ov_pcm_t *p)
     }
 }
 
-static ov_pcm_t *ov_decode(const char *host)
+/* Decoding is slow under emulation (Resonance's 31 piano samples took about two and a half
+ * minutes), so a decoded file is kept in SYS:T/QRXVorbisCache, named by a hash of its path,
+ * size and date: the next start reads it back. */
+#define OV_CACHE "SYS:T/QRXVorbisCache"
+static int ov_cache_name(qrx_mos_t *m, const char *host, char *out, size_t size)
 {
+    struct stat st;
+    char dir[512];
+    uint32_t h = 2166136261u;
+    const char *c;
+    if (stat(host, &st) != 0 || !qrx_mos_dos_host_path(m, OV_CACHE, dir, sizeof(dir)))
+        return 0;
+    for (c = host; *c; c++)
+        h = (h ^ (uint8_t)*c) * 16777619u;
+    snprintf(out, size, "%s/%08x-%lx-%lx.pcm", dir, (unsigned)h, (unsigned long)st.st_size,
+             (unsigned long)st.st_mtime);
+    return 1;
+}
+
+static ov_pcm_t *ov_cache_read(const char *cname, const char *host)
+{
+    FILE *f = fopen(cname, "rb");
+    uint32_t hdr[5];
+    ov_pcm_t *p;
+    if (!f)
+        return NULL;
+    if (fread(hdr, sizeof(hdr), 1, f) != 1 || hdr[0] != 0x51525650u || hdr[1] < 1 || hdr[1] > 2 ||
+        !(p = calloc(1, sizeof(*p)))) {
+        fclose(f);
+        return NULL;
+    }
+    p->channels = (int)hdr[1];
+    p->rate = (int)hdr[2];
+    p->frames = (uint64_t)hdr[3] << 32 | hdr[4];
+    if (p->frames > (1u << 28) || !(p->pcm = malloc((size_t)p->frames * 4 + 4)) ||
+        fread(p->pcm, 4, (size_t)p->frames, f) != (size_t)p->frames) {
+        fclose(f);
+        free(p->pcm);
+        free(p);
+        return NULL;
+    }
+    fclose(f);
+    snprintf(p->path, sizeof(p->path), "%s", host);
+    return p;
+}
+
+static void ov_cache_write(qrx_mos_t *m, const char *cname, const ov_pcm_t *p)
+{
+    char dir[512], tmp[600];
+    uint32_t hdr[5] = { 0x51525650u, (uint32_t)p->channels, (uint32_t)p->rate,
+                        (uint32_t)(p->frames >> 32), (uint32_t)p->frames };
+    FILE *f;
+    if (qrx_mos_dos_host_path(m, OV_CACHE, dir, sizeof(dir)))
+        mkdir(dir, 0755);
+    snprintf(tmp, sizeof(tmp), "%s.new", cname);
+    if (!(f = fopen(tmp, "wb")))
+        return;
+    if (fwrite(hdr, sizeof(hdr), 1, f) != 1 || fwrite(p->pcm, 4, (size_t)p->frames, f) != (size_t)p->frames) {
+        fclose(f);
+        remove(tmp);
+        return;
+    }
+    fclose(f);
+    remove(cname);
+    rename(tmp, cname);
+}
+
+static ov_pcm_t *ov_decode(qrx_mos_t *m, const char *host)
+{
+    char cname[700];
+    int cached;
     FILE *f;
     long len;
     uint8_t *data;
@@ -393,6 +462,13 @@ static ov_pcm_t *ov_decode(const char *host)
     if (ov_last && strcmp(ov_last->path, host) == 0) {
         ov_last->refs++;
         return ov_last;
+    }
+    cached = ov_cache_name(m, host, cname, sizeof(cname));
+    if (cached && (p = ov_cache_read(cname, host)) != NULL) {
+        p->refs = 2;
+        ov_unref(ov_last);
+        ov_last = p;
+        return p;
     }
     if (!(f = fopen(host, "rb")))
         return NULL;
@@ -427,6 +503,8 @@ static ov_pcm_t *ov_decode(const char *host)
     }
     qrx_vorbis_close(v);
     free(data);
+    if (cached && p->frames > 48000)   /* only long files are worth it */
+        ov_cache_write(m, cname, p);
     p->refs = 2;            /* the handle and ov_last */
     ov_unref(ov_last);
     ov_last = p;
@@ -461,10 +539,11 @@ static uint32_t ov_fopen(qrx_mos_t *m)
     for (i = 0; i < OV_SLOTS && ov_slot[i].p; i++)
         ;
     if (i == OV_SLOTS || !qrx_mos_dos_host_path(m, name, host, sizeof(host)) || stat(host, &st) != 0) {
-        qrx_mos_log(m, "vorbisfile.library: ov_fopen(\"%s\"): cannot open it", name);
+        if (m->trace)   /* Resonance asks for every key; only some have their own file */
+            qrx_mos_log(m, "vorbisfile.library: ov_fopen(\"%s\"): cannot open it", name);
         return (uint32_t)-1;
     }
-    if (!(p = ov_decode(host)))
+    if (!(p = ov_decode(m, host)))
         return (uint32_t)-132;
     ov_slot[i].m = m;
     ov_slot[i].p = p;
