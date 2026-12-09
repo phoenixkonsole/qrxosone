@@ -830,3 +830,13 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   und Chunk, Schleifen, Zeitlimit, Pause) in den Audio-Ring der Karte (derselbe wie ahi.device), immer
   wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis,
   ProTracker-MOD) läuft als weitere Quelle in diesem Mix (siehe unten). `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.
+
+## Method IDs of IPTR-array messages: Cardex (2026-12-09)
+
+Zune sends some methods to a program's custom class as an IPTR array (`DoMethod(obj,
+MUIM_List_Display, entry, array, pos, preparses)`). `Msg` declares MethodID as a ULONG at the
+start, so on the big-endian 64-bit host the ID of such a message sits in the second ULONG, and
+reading `msg->MethodID` gives 0. The class bridge (`msg_id` in qrx_mos_mui.c) now takes the low half
+of the first IPTR when the ULONG reads 0. Before, Cardex' list subclass never saw
+MUIM_List_Display, so all its columns stayed empty and zero pixels wide; now it lists its cards
+([picture](screenshots/qrxmos-cardex.png)).
