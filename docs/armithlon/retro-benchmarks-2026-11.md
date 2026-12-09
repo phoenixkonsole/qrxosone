@@ -802,6 +802,67 @@ Richtungen). Die 535 3DMarks weiter oben kamen mit PGO zustande.
 
 ![3DMark2001 SE nach eigenem Setup](screenshots/3dmark2001-qrxwin32-is6-score.png)
 
+## Zehn Windows-Spieledemos 1995–2000 über ihre eigenen Installer (Stand 2026-12-09)
+
+Zehn weitere Demos, jede über ihr eigenes Setup installiert (16-Bit-Installer über `win32/ne.c`,
+InstallShield, CAB-Selbstentpacker, ARJ). FIFA 96 und die Need-for-Speed-SE-Demo waren als
+Download nicht aufzutreiben; NFS II SE steht für die Reihe. Alles läuft im Interpreter
+(`qrx-win32-hg`, Linux-Host, Software-Host-GPU).
+
+| Demo (Jahr) | Installer | Spiel | Stand |
+|---|---|---|---|
+| Microsoft Soccer (1996) | läuft durch | startet, Menü | Menühintergrund schwarz (offen) |
+| Diablo (1996) | läuft durch | spielbar | Dialoge grau statt Bitmap (offen) |
+| NBA Jam Extreme (1996) | läuft durch | Spiel, ~28 fps | gut |
+| Final Fantasy VII (1998) | läuft durch | Absturz im Spielcode bei `0x43079c` | offen |
+| Blood II (1998) | läuft durch | Launcher und Level, ~2 fps | langsam, aber korrekt |
+| Age of Empires Trial (1997) | läuft durch | Kampagne „Bronze Age Art of War“, ~120 fps | Klicks auf die untere Knopfleiste kommen nicht an (Tab/Enter geht) |
+| Need for Speed II SE (1997) | 16-Bit-SFX über `ne.c` | Intro und Menü | „Race“ startet nicht (offen) |
+| Earthworm Jim SE (1996) | ARJ-DOS-SFX, von Hand entpackt | `WORM.EXE` spielbar (DisplayDib 320×200) | Start über `WORMLOAD` endet früh |
+| Road Rash (1996, deutsch) | Zip ohne Setup | Spritztour „Die Halbinsel“, ~28 fps | „MIDI Fehler“ ohne AWE32 (wie auf echter Hardware) |
+| MS International Football 2000 (1999) | CAB-SFX, EULA, Ordner, Desktop-Icon | D3D-Treiberdialog, Hauptmenü, 60 fps | Menüauswahl reagiert noch nicht |
+
+Korrekturen dafür:
+
+- **16-Bit-Selbstentpacker** (NFS II SE) über den NE-Lader; Pfade in verschiedener
+  Groß-/Kleinschreibung und Dateizeiten bei `FindFirstFile`.
+- **Dateizuordnungen**: Age of Empires schließt das Datei-Handle vor `MapViewOfFile`; die Ansicht
+  liest jetzt über den Host-Pfad der Zuordnung. `VirtualFree(MEM_DECOMMIT)` auf eine Dateiansicht
+  nullte die DRS-Daten (Mauszeiger) und wird jetzt abgelehnt. `UnmapViewOfFile` gibt die Ansicht
+  frei, `CloseHandle` die Zuordnung.
+- **MSVFW32** (`ICInfo`, `MCIWndCreate`) als Stubs, `IDirectDrawSurface::GetClipper`.
+- **Nachrichten je Thread**: Fenster gehören dem Thread, der sie erzeugt hat; `GetMessage` eines
+  zweiten Threads nimmt dem Hauptthread keine Fensternachrichten mehr weg (Road Rash).
+  `PostThreadMessage` ist umgesetzt (vorher Stub, der Hauptthread wartete ewig auf den
+  Musik-Thread), `WM_QUIT` gilt je Thread.
+- **`GetWindowWord`/`SetWindowWord`** auf den Extra-Bytes (vorher immer 0: Road Rash wählte
+  Strecke 0, die in der Demo fehlt).
+- **RichEdit** (`RichEdit`, `RichEdit20A/W`) als Edit-Control mit `EM_STREAMIN`: RTF wird über
+  den Callback des Programms gelesen und als Text angezeigt (EULA des MSIF-Setups).
+- **`IDirectSound3DListener`** am primären Puffer (MSIF prüft das Ergebnis nicht).
+- **`IDirectDrawGammaControl`** mit eigener Vtable statt der Surface selbst; vorher landete
+  `SetGammaRamp` auf einer Surface-Methode mit anderer Argumentzahl und verschob den Stack.
+- **`IDirect3DDevice2/3/7::GetDirect3D`** liefert das erzeugende Direct3D-Objekt (vorher Stub
+  ohne Ausgabewert). **`GetRenderTarget`** zählt jetzt eine Referenz hoch; das `Release` des
+  Spiels gab sonst den Backbuffer frei, und sein Platz wurde mit einem anderen Objekt belegt.
+- Früher in dieser Reihe: gepuffertes `mmio`, `GetRegionData`, D3D-`QueryInterface`,
+  Registry-Pfade, `CoGetMalloc`, kooperatives Fenster bei DirectDraw.
+
+Hinweis zu den Bildern: Im Headless-Build zeigen die Fenster-Snapshots den DirectDraw-Speicher,
+nicht das Bild der Host-GPU. Bei MSIF sind sie deshalb weiß. Das GPU-Bild kommt mit
+`QRX_HG_CAPTURE`/`QRX_HG_CAPTURE_EVERY`; auf SDL/KMS sieht man es direkt.
+
+![Age of Empires Trial](screenshots/aoe-trial-qrxwin32.png)
+
+![Road Rash](screenshots/roadrash-qrxwin32.png)
+
+![Earthworm Jim SE](screenshots/ewj-se-qrxwin32.png)
+
+![MS International Football 2000, Hauptmenü](screenshots/msif2000-trial-qrxwin32.png)
+
+Lizenz: Die Demos selbst liegen nicht im Repository. Ihre Lizenzen erlauben die eigene Kopie,
+nicht die Weitergabe; für eine Distribution ist ein Ladeskript mit Quelle und SHA-256 vorgesehen.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

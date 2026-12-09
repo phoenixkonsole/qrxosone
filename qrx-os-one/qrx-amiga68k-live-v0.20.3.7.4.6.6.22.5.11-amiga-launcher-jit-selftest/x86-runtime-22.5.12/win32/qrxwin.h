@@ -138,7 +138,7 @@ typedef struct qwnd {
     int frame_direct;                 /* DirectDraw frames reach the window directly: surf holds no image */
 } qwnd;
 
-typedef struct qmsg { uint32_t hwnd, msg, wp, lp, time; int x, y; } qmsg;
+typedef struct qmsg { uint32_t hwnd, msg, wp, lp, time; int x, y; uint32_t tid; /* PostThreadMessage: only this thread */ } qmsg;
 
 typedef struct qtimer { int used; uint32_t hwnd, id, ms, proc; uint64_t next; } qtimer;
 
@@ -264,6 +264,7 @@ typedef struct qwin {
     qtimer timer[QW_MAXTIMER];
     uint32_t focus, capture, active, main_wnd;
     int quit_posted, quit_code;
+    uint32_t quit_tid;                /* PostQuitMessage: that thread's loop ends (0: every loop) */
     int mouse_x, mouse_y;             /* last mouse position, screen coords */
     uint8_t keystate[256];
     uint32_t clip_fmt, clip_data;     /* clipboard */

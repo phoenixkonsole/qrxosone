@@ -569,7 +569,11 @@ static uint32_t file_attrs(qwin *w, uint32_t p, int wide)
     struct stat st;
     rd_path(w, p, wide, win, sizeof(win));
     map_path(w, win, host, sizeof(host));
-    if (stat(host, &st)) { w->last_error = 2; return INVALID_HANDLE; }
+    if (stat(host, &st)) {
+        w->last_error = 2;
+        if (w->verbose) qw_log(w, "GetFileAttributes(%s -> %s): not found", win, host);
+        return INVALID_HANDLE;
+    }
     return S_ISDIR(st.st_mode) ? 0x10u : 0x80u;               /* DIRECTORY / NORMAL */
 }
 FN(f_GetFileAttributesA) { return file_attrs(w, a[0], 0); }
