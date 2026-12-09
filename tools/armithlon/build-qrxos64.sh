@@ -119,6 +119,20 @@ if ls "$QRX_TTF_DIR"/DejaVu*.ttf >/dev/null 2>&1; then
         [ -f "$d/LICENSE" ] && { cp "$d/LICENSE" "$T/Fonts/_ttf/DejaVu-LICENSE"; break; }
     done
 fi
+# FONTS:TrueType (QRXOS4 maps FONTS:_TrueType and FONTS:_ttf there; Odyssey needs a serif face):
+# AROS' own Open Sans and Bitstream Vera from its source tree (QRX_AROS_SRC), plus the DejaVu files
+QRX_AROS_SRC=${QRX_AROS_SRC:-/opt/qrx-os-one/src/aros-5b5fd4c}
+for f in opensans bitstream; do
+    d="$QRX_AROS_SRC/workbench/fonts/truetype/$f"
+    [ -d "$d" ] || continue
+    mkdir -p "$T/Fonts/TrueType"
+    cp "$d"/*.ttf "$T/Fonts/TrueType/"
+    for l in LICENSE.txt COPYRIGHT; do [ -f "$d/$l" ] && cp "$d/$l" "$T/Fonts/TrueType/$f-$l"; done
+done
+if [ -d "$T/Fonts/_ttf" ]; then
+    mkdir -p "$T/Fonts/TrueType"
+    cp "$T/Fonts/_ttf/"* "$T/Fonts/TrueType/"
+fi
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
     mkdir -p "$T/L" "$T/Devs/DOSDrivers"
@@ -239,6 +253,12 @@ If EXISTS SYS:Prefs/Env-Archive/Sys/ahi.prefs
 EndIf
 ; QRXMount's units from the last boot are gone
 Delete >NIL: ENV:QRXImage ALL QUIET
+; drive C: of installed Windows programs (qrx-win32 --lnk and installers; the start menu's "Windows Software")
+If EXISTS SYS:Home
+  If NOT EXISTS SYS:Home/Windows
+    MakeDir >NIL: SYS:Home/Windows
+  EndIf
+EndIf
 If EXISTS SYS:Classes
   Assign >NIL: LIBS: SYS:Classes ADD
 EndIf

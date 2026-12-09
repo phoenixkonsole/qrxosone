@@ -997,3 +997,27 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 - `TT_Text`, `TT_TextLength` and `TT_GetPixmap` count characters, also in UTF-8: Composito
   draws each SMuFL symbol (three UTF-8 bytes) with a count of 1.
 
+## Guest memory reserved, not filled (2026-12-09)
+
+- The guest's memory (one block: PPC programs address it with 32-bit pointers, and Zune keeps
+  pointers into it, so it cannot move or grow) is now taken with `malloc` instead of `calloc`.
+  Only the low area and the stacks are cleared at start; heap blocks are cleared when the program
+  asks for it (MEMF_CLEAR, as on MorphOS; the loader's sections always are). QRX OS One 64's RAM
+  comes from the host page by page, so pages the program never touches cost nothing.
+- So the reservation is large: half of the largest free block, at most 1 GB (`--mem` still sets
+  it). Resonance with its piano samples: 772 MB for the whole guest, against 287 MB without a
+  program; the 1 GB reservation itself costs only what is used. AROS counts the reservation as
+  used (the taskbar's RAM figure shows it).
+
+## Reggae (multimedia.class) and picture paths for Zune (2026-12-09)
+
+- `qrx_mos_reggae.c`: our own Reggae for sound programs. multimedia.class's
+  MediaNewObjectTagList decodes a file.stream or memory.stream at once (WAV PCM, float, A-law,
+  mu-law and IMA ADPCM; AIFF/AIFC; 8SVX and 16SV; Ogg Vorbis) behind one MMFC_AUDIO_INT16 port;
+  NewObjectA of memory.stream, file.stream, rawaudio.filter and audio.output gives objects that
+  MediaConnectTagList chains; MMM_Pull, MMM_Seek, MMM_GetPort/SetPort, MMM_Play, MMM_Pause,
+  MMM_Stop, MMM_SignalAtEnd, GetAttr and SetAttrsA work on them. audio.output plays in the same
+  48 kHz ring as ahi.device. MP3 and FLAC are not decoded.
+- Dtpic.mui names and "5:" image specs with a volume or a directory go to Zune as host paths
+  (PROGDIR: of the program is not Zune's PROGDIR:).
+

@@ -60,6 +60,10 @@ grep -q "LIST_MAXCOLUMNS" "$SRC/workbench/libs/muimaster/classes/list.c" ||
 # Balance always vertical, Scrollgroup without its virtual size
 grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/macros.h" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-zune-get-be64.patch"
+# dos.library's LoadSeg() gives MorphOS/AmigaOS 4/68k programs the segments of their runner
+# (QRXMorphOS, QRXOS4, QRXOS3), so they start by name in a shell and from the Workbench
+grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-programs.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
   { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }
@@ -220,6 +224,9 @@ mk workbench-devs-AHI-subsystem-quick
 # QRXAHITest (AROS/C): 440 Hz through the device, 660 Hz through AHI_AllocAudio (README.md "AHI")
 PATH="$B/bin/linux-x86_64/tools:$PATH" "$TC/bin/clang" --sysroot bin/native-m68k64/AROS/Development \
   -L"$TC/lib/generic" -O2 -w -o bin/native-m68k64/AROS/C/QRXAHITest "$HERE/qrxahi/QRXAHITest.c"
+# Classes/Gadgets (colorwheel, gradientslider: palette prefs, MUI programs) and Commodities Exchange
+mk workbench-gadgets-colorwheel-quick workbench-gadgets-gradientslider-quick
+mk workbench-tools-commodities-catalogs-quick workbench-tools-commodities-quick
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
   # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers

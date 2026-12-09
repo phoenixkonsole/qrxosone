@@ -141,11 +141,12 @@ static uint32_t auto_mem_mb(uint32_t file_size)
         mb = 256;
 #ifdef __AROS__
     {
-        IPTR largest = AvailMem(MEMF_ANY | MEMF_LARGEST) / 4u * 3u;
-        /* with memory to spare, room for programs that keep whole sample sets in memory
-         * (Papio-Music: 88 decoded piano keys, more than 200 MB) */
-        if ((largest >> 20) >= 1024 && mb < 384)
-            mb = 384;
+        IPTR avail = AvailMem(MEMF_ANY | MEMF_LARGEST), largest = avail / 4u * 3u, half = avail / 2u;
+        /* The guest's memory is only reserved (qrx_mos_init): what the program does not use
+         * costs nothing, so it gets up to a gigabyte, at most half of the largest free block
+         * (Papio-Music keeps 88 decoded piano keys, more than 200 MB) */
+        if ((half >> 20) > mb)
+            mb = (half >> 20) > 1024 ? 1024 : (uint32_t)(half >> 20);
         if ((largest >> 20) < mb)
             mb = (uint32_t)(largest >> 20);
         if (mb < QRX_MOS_DEFAULT_MEM >> 20)
