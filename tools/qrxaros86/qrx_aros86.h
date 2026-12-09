@@ -141,7 +141,15 @@ uint64_t qa_strdup(qa_ctx *q, const char *s);
 
 /* heap */
 uint64_t qa_alloc(qa_ctx *q, uint64_t size, int clear);
-void     qa_crt_ctype(qa_ctx *q, uint64_t field);   /* fill StdCBase's __ctype_b, _toupper, _tolower */
+void     qa_crt_ctype(qa_ctx *q, uint64_t field);
+uint64_t qa_make_lib(qa_ctx *q, const qa_libdef *def);   /* a library of trap vectors: its base */
+/* muimaster.library on the guest system's Zune (qrx_aros86_mui.c; QRX OS One 64 only) */
+extern const qa_func qa_mui_impl[];
+extern const size_t qa_mui_nimpl;
+int      qa_mui_available(void);
+uint32_t qa_mui_hostmask(qa_ctx *q);
+void     qa_mui_got(qa_ctx *q, uint32_t got);
+void     qa_mui_cleanup(qa_ctx *q);   /* fill StdCBase's __ctype_b, _toupper, _tolower */
 void     qa_free(qa_ctx *q, uint64_t addr);
 uint64_t qa_alloc_size(qa_ctx *q, uint64_t addr);
 
