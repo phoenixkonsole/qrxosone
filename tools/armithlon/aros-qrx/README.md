@@ -603,7 +603,8 @@ again, frames redrawn), keeping their border sizes so no layer changes; `DECORAT
 back to the built-in decorator. `DecorSwitchSem` keeps `OpenWindow()`/`OpenScreen()` from binding
 a window in the middle of a switch. `C:Decoration BUILTIN` returns to bare Intuition, the running
 Decoration keeps its first decorator (the classes later themes reuse), and `WindowTitleColors`
-gives plain titles in the theme's colours (active, inactive). The themes QRX, WIN and MAC
+gives plain titles in the theme's colours (active, inactive); `GadgetsLeft = Yes` puts close,
+depth and zoom all on the left (the Mac look). The themes QRX, WIN and MAC
 (`../themes/make-themes.py`, drawn there, with the built-in decorator's border sizes) and AMI
 (bare Intuition) follow QRXDesktop's look (`qrx_decor_apply()` in `../desktop/qrx_shell.c`).
 

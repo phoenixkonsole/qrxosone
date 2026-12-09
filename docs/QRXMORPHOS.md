@@ -1032,3 +1032,18 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
   picture.datatype, png.datatype, png.library (needs z1.library) and the Devs/DataTypes
   descriptors (built with the `-quick` make targets), and the startup has to run
   `AddDataTypes REFRESH QUIET`; without that the toolbars of Amplitude and Resonance are empty.
+
+## TheBar.mcc (2026-12-09)
+
+- TheBar.mcc, TheBarVirt.mcc, TheButton.mcc and TheBar.mcp are built for Zune from the free
+  source (github.com/amiga-mui/thebar, LGPL): copied to contrib/zune/classes/thebar in the AROS
+  tree, `include/mccinit.c` replaced by the one from workbench/classes/zune/texteditor, and
+  `-DAROS_ABI_V1` added to the three mmakefile.src; then `make contrib-zune-classes-thebar-mcc-quick
+  contrib-zune-classes-thebar-mccv-quick contrib-zune-classes-thebar-mcp-quick
+  contrib-zune-classes-thebutton-mcc-quick`. They go to SYS:Classes/Zune.
+- The MUI bridge (`qrx_mos_mui.c`, `tb_value`) converts TheBar's structures for the host:
+  MUIA_TheBar_Buttons (struct MUIS_TheBar_Button[], 32 → 48 bytes, the guest class to its Zune
+  class), Images/SelImages/DisImages and the StripBrushes (struct MUIS_TheBar_Brush; the colors
+  pointer is at 18 on 68k, at 20 on PPC; the pixel data is big-endian on both sides and is used
+  in place), Pics/SelPics/DisPics, PicsDrawer and the Strips (guest paths as host paths).
+  LumiSnap (QRXOS3) shows its toolbar with icons and help bubbles.
