@@ -62,6 +62,7 @@ typedef struct {
     uint64_t base;        /* guest library base */
     uint32_t nvec;
     uint32_t calls, missing;
+    int disk;             /* an AROS library loaded from disk (its def is allocated) */
 } qa_lib;
 
 typedef struct {
@@ -78,7 +79,9 @@ struct qa_ctx {
     int arm;              /* AArch64 (Raspberry Pi AROS): the a64 core, the AAPCS64 */
     qa_armstub *armstub;  /* AArch64: the C library vectors of the program's own stubs */
     uint32_t narmstub;
-    uint32_t ctype_off;   /* where the program's __ctype_init reads __ctype_b in StdCBase (0: not seen) */
+    uint32_t ctype_off;
+    uint64_t image_end;   /* the end of the loaded images: a disk library goes after it */
+    uint64_t call_base;   /* qa_call_guest: the library base for %r12 (x86_64), once */   /* where the program's __ctype_init reads __ctype_b in StdCBase (0: not seen) */
     qa_libdef armdef[6];  /* ... and the libraries built from them */
     qa_func *armfuncs[6];
     x86cpu c32;
