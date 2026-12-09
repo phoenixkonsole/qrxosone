@@ -13,6 +13,7 @@
  * IDirectInputDeviceA.  Not implemented: Direct3D, overlays, DirectDraw4/7. */
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include "qrxwin.h"
 
@@ -1525,6 +1526,19 @@ FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
 /* (this, type, callback(DIDEVICEINSTANCEA *, ref), ref, flags): keyboard, mouse and one gamepad.
    Games of the time take joystick 0 for granted once they offer joystick control (the Turok 2 demo
    reads it at "Start Turok"); the QRX gamepad stands still and has no buttons pressed. */
+/* Some programs take any gamepad over the keyboard: THPS3 makes the first game controller player 1
+   and then reads no keys. They see keyboard and mouse only (QRX_NO_GAMEPAD does so for any program). */
+static int di_no_pad(qwin *w)
+{
+    static const char *const list[] = { "skate3.exe", NULL };
+    const char *b = strrchr(w->exe_path, '/'), *b2 = strrchr(w->exe_path, '\\');
+    int i;
+    if (getenv("QRX_NO_GAMEPAD")) return 1;
+    if (b2 > b) b = b2;
+    b = b ? b + 1 : w->exe_path;
+    for (i = 0; list[i]; i++) if (!strcasecmp(b, list[i])) return 1;
+    return 0;
+}
 static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
 {
     static const struct { uint32_t d1; uint32_t type, type8, class8; const char *name; } dev[] = {
@@ -1533,7 +1547,7 @@ static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
     uint32_t want = a[1] & 0xFF, buf = qw_alloc(w, 580), i, k;
     if (!a[2]) return DDERR_INVALIDPARAMS;
     for (i = 0; i < 3; i++) {
-        if (i == 2 && getenv("QRX_NO_GAMEPAD")) break;             /* keyboard and mouse only */
+        if (i == 2 && di_no_pad(w)) break;             /* keyboard and mouse only */
         if (want && want != (v8 ? dev[i].class8 : dev[i].type & 0xFF)) continue;
         for (k = 0; k < 580; k += 4) WR32(buf + k, 0);
         WR32(buf, 580);

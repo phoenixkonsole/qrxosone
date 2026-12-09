@@ -1597,7 +1597,7 @@ const qhle qw_kernel32[] = {
     K("PulseEvent", k_PulseEvent, 1), K("WaitForSingleObject", k_WaitForSingleObject, 2), K("WaitForMultipleObjects", k_WaitForMultipleObjects, 4),
     K("GetStdHandle", k_GetStdHandle, 1), K("WriteFile", k_WriteFile, 5), K("CloseHandle", k_CloseHandle, 1),
     K("OutputDebugStringA", k_OutputDebugStringA, 1), K("OutputDebugStringW", k_OutputDebugStringW, 1), K("IsDebuggerPresent", k_IsDebuggerPresent, 0),
-    K("GetSystemInfo", k_GetSystemInfo, 1), K("RaiseException", k_RaiseException, 4), K("RtlUnwind", k_RtlUnwind, 4), K("QrxSehReturn", k_SehReturn, 0), { "kernel32", "QrxSehGuard", -1, k_SehGuard }, K("IsBadReadPtr", k_IsBadReadPtr, 2),
+    K("GetSystemInfo", k_GetSystemInfo, 1), K("RaiseException", k_RaiseException, 4), K("RtlUnwind", k_RtlUnwind, 4), K("QrxSehReturn", k_SehReturn, 0), { "kernel32", "QrxSehGuard", -1, k_SehGuard }, K("IsBadReadPtr", k_IsBadReadPtr, 2), K("IsBadHugeReadPtr", k_IsBadReadPtr, 2), K("IsBadHugeWritePtr", k_IsBadReadPtr, 2),
     K("QrxLauncherPlay", k_QrxLauncherPlay, 1),
     K("FindResourceW", k_FindResourceW, 3), K("LoadResource", k_LoadResource, 2), K("LockResource", k_LockResource, 1), K("SizeofResource", k_SizeofResource, 2),
     K("InterlockedIncrement", k_InterlockedIncrement, 1), K("InterlockedDecrement", k_InterlockedDecrement, 1),
