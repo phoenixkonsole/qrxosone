@@ -142,6 +142,46 @@ FN(x_SetEnvironmentVariableA) {
 /* ------------------------------------------------------------------ winmm */
 FN(x_timeGetTime) { UNUSED; return (uint32_t)w->be->now(w); }
 FN(x_ok0) { UNUSED; return 0; }
+FN(x_chdrive) { UNUSED; return a[0] == 3 ? 0 : 0xFFFFFFFFu; }   /* _chdrive: there is only C: */
+FN(x_getdrive) { UNUSED; return 3; }
+static uint32_t hcall(qwin *w, const char *dll, const char *fn, uint32_t *b) { const qhle *e = qw_find_hle(dll, fn); return e ? e->fn(w, b) : 0; }
+FN(x_CreateHatchBrush) { uint32_t b[16] = { a[1] }; return hcall(w, "gdi32", "CreateSolidBrush", b); }   /* (style, color): solid */
+FN(x_SetPolyFillMode) { UNUSED; return 1; }                     /* the previous mode, ALTERNATE */
+/* (hdc, text, n, ntabs, tabs): the extent as MAKELONG(cx, cy); tabs as the text has them */
+FN(x_GetTabbedTextExtentA) {
+    uint32_t sz = qw_alloc(w, 8), b[16] = { a[0], a[1], a[2], sz }, r;
+    WR32(sz, 0); WR32(sz + 4, 0);
+    hcall(w, "gdi32", "GetTextExtentPoint32A", b);
+    r = (RD32(sz) & 0xFFFF) | RD32(sz + 4) << 16;
+    qw_free(w, sz);
+    return r;
+}
+static uint32_t ucall(qwin *w, const char *fn, uint32_t a0, uint32_t a1, uint32_t a2)
+{
+    const qhle *e = qw_find_hle("user32", fn);
+    uint32_t b[16];
+    memset(b, 0, sizeof(b)); b[0] = a0; b[1] = a1; b[2] = a2;
+    return e ? e->fn(w, b) : 0;
+}
+/* (hwnd, WINDOWINFO*): the window and client rectangles on the screen, styles, borders */
+FN(x_GetWindowInfo) {
+    uint32_t p = a[1], st, ex;
+    if (!p || !ucall(w, "GetWindowRect", a[0], p + 4, 0)) return 0;
+    ucall(w, "GetClientRect", a[0], p + 20, 0);
+    ucall(w, "ClientToScreen", a[0], p + 20, 0);
+    ucall(w, "ClientToScreen", a[0], p + 28, 0);
+    st = ucall(w, "GetWindowLongW", a[0], (uint32_t)-16, 0); ex = ucall(w, "GetWindowLongW", a[0], (uint32_t)-20, 0);
+    WR32(p, 60); WR32(p + 36, st); WR32(p + 40, ex);
+    WR32(p + 44, ucall(w, "GetActiveWindow", 0, 0, 0) == a[0] ? 1u : 0u);
+    WR32(p + 48, (uint32_t)((int32_t)RD32(p + 20) - (int32_t)RD32(p + 4)));
+    WR32(p + 52, (uint32_t)((int32_t)RD32(p + 16) - (int32_t)RD32(p + 32)));
+    WR32(p + 56, 0x05000000u);                            /* atomWindowType 0, wCreatorVersion 0x0500 */
+    return 1;
+}
+FN(x_SetThreadExecutionState) { UNUSED; return 0x80000000u; }   /* the previous state: ES_CONTINUOUS */
+/* GetIconInfo: an icon, hot spot in the middle of 32x32, no bitmaps to read */
+FN(x_GetIconInfo) { UNUSED; if (!a[0] || !a[1]) return 0; WR32(a[1], 1); WR32(a[1] + 4, 16); WR32(a[1] + 8, 16); WR32(a[1] + 12, 0); WR32(a[1] + 16, 0); return 1; }
+FN(x_mm_nodriver) { UNUSED; return 6; }                 /* MMSYSERR_NODRIVER */
 /* CPINFO: MaxCharSize, DefaultChar[2], LeadByte[12]: single-byte code page. */
 FN(x_GetCPInfo) {
     uint32_t i;
@@ -509,6 +549,7 @@ FN(x_DeviceIoControl) { UNUSED; return 0; }
 #define M(n, f) { "msvcrt", n, -1, f }
 #define W_(n, f, c) { "winmm", n, c, f }
 const qhle qw_extra[] = {
+    M("_chdrive", x_chdrive), M("_heapmin", x_ok0), G("CreateHatchBrush", x_CreateHatchBrush, 2), G("SetPolyFillMode", x_SetPolyFillMode, 2), U("GetTabbedTextExtentA", x_GetTabbedTextExtentA, 5), U("GetWindowInfo", x_GetWindowInfo, 2), K("SetThreadExecutionState", x_SetThreadExecutionState, 1), M("_getdrive", x_getdrive), U("GetIconInfo", x_GetIconInfo, 2),
     K("GetEnvironmentStringsW", x_GetEnvironmentStringsW, 0), K("FreeEnvironmentStringsW", x_ok1, 1), K("FreeEnvironmentStringsA", x_ok1, 1),
     K("SetHandleCount", x_SetHandleCount, 1), K("GetOEMCP", x_GetOEMCP, 0), K("GetStringTypeA", x_GetStringTypeA, 5),
     K("GetStringTypeW", x_GetStringTypeW, 4), K("LCMapStringA", x_LCMapStringA, 6), K("LCMapStringW", x_LCMapStringW, 6),
@@ -543,7 +584,7 @@ const qhle qw_extra[] = {
     M("setlocale", x_setlocale), M("_fdopen", x_ok0), M("_open_osfhandle", x_fail_m1), M("freopen", x_ok0), M("setbuf", x_ok0),
     M("_isatty", x_ok0), M("_fstat", x_fail_m1), M("_mktemp", x_mktemp), M("system", x_fail_m1), M("raise", x_ok0),
     U("ChangeDisplaySettingsA", x_ok0, 2), U("EnumDisplaySettingsA", x_EnumDisplaySettingsA, 3), U("ClipCursor", x_ok1, 1),
-    U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
+    U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconIndirect", x_CreateIconFromResourceEx, 1), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
     U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
     U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),
     U("ToUnicode", x_ToUnicode, 6), U("WindowFromPoint", x_WindowFromPoint, 2), U("GetLastActivePopup", x_GetLastActivePopup, 1),
@@ -560,6 +601,6 @@ const qhle qw_extra[] = {
     { "wininet", "InternetReadFile", 4, x_ok0 }, { "wininet", "InternetCloseHandle", 1, x_ok1 }, { "wininet", "InternetGetConnectedState", 2, x_ok0 },
     { "wininet", "InternetCheckConnectionA", 3, x_ok0 }, { "wininet", "InternetAttemptConnect", 1, x_ok1 },
     { "wininet", "HttpOpenRequestA", 8, x_ok0 }, { "wininet", "HttpSendRequestA", 5, x_ok0 }, { "wininet", "HttpQueryInfoA", 5, x_ok0 },
-    W_("timeKillEvent", x_ok0, 1), W_("midiOutGetNumDevs", x_ok0, 0), W_("midiOutGetDevCapsA", x_fail_m1, 3), W_("midiOutSetVolume", x_ok0, 2),
+    W_("timeKillEvent", x_ok0, 1), W_("midiOutGetNumDevs", x_ok0, 0), W_("midiInGetNumDevs", x_ok0, 0), W_("midiInGetDevCapsA", x_mm_nodriver, 3), W_("midiInOpen", x_mm_nodriver, 5), W_("midiInClose", x_mm_nodriver, 1), W_("midiInStart", x_mm_nodriver, 1), W_("midiInStop", x_mm_nodriver, 1), W_("midiInReset", x_mm_nodriver, 1), W_("midiInPrepareHeader", x_mm_nodriver, 3), W_("midiInUnprepareHeader", x_mm_nodriver, 3), W_("midiInAddBuffer", x_mm_nodriver, 3), W_("midiInGetErrorTextA", x_mm_nodriver, 3), W_("midiOutGetDevCapsA", x_fail_m1, 3), W_("midiOutSetVolume", x_ok0, 2),
     { NULL, NULL, 0, NULL }
 };
