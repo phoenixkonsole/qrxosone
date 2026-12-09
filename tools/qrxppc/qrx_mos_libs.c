@@ -698,6 +698,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_objdata_lib,
     &qrx_mos_datatypes_lib,
     &qrx_mos_openssl4_lib,
+    &qrx_mos_ttengine_lib,
     &qrx_mos_z_lib,
     &qrx_mos_screennotify_lib,
     &qrx_mos_random_lib,

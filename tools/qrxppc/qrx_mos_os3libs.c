@@ -1895,6 +1895,53 @@ static const qrx_mos_func_t z_funcs[] = {
     { -144, "InflateSync", z_inflatesync, 0 },
 };
 
+/* MorphOS' own z.library is also called straight through its vectors, SysV with no base
+ * (Papio's Diapos opening .pptx): -90 inflateInit2_(strm, windowBits, version, size),
+ * -96 inflate(strm, flush), -102 inflateEnd(strm). These vectors hold other functions for 68k
+ * callers (DeflateReset, DeflateParams, InflateInit2), so they are a table of their own. */
+#define ZCALL_SYSV(make, expr)                               \
+    uint32_t g = QRX_R(3);                                   \
+    z_stream *h = zs_get(m, g, make);                        \
+    int r;                                                   \
+    if (!h)                                                  \
+        return (uint32_t)Z_STREAM_ERROR;                     \
+    zs_in(m, g, h);                                          \
+    r = (expr);                                              \
+    zs_out(m, g, h)
+static uint32_t zd_inflateinit2(qrx_mos_t *m)
+{
+    ZCALL_SYSV(1, inflateInit2(h, (int)QRX_R(4)));
+    return (uint32_t)r;
+}
+static uint32_t zd_inflate(qrx_mos_t *m)
+{
+    ZCALL_SYSV(0, inflate(h, (int)QRX_R(4)));
+    return (uint32_t)r;
+}
+static uint32_t zd_inflateend(qrx_mos_t *m)
+{
+    ZCALL_SYSV(0, inflateEnd(h));
+    WR32(g + 28, 0);
+    zs_drop(m, g);
+    return (uint32_t)r;
+}
+static const qrx_mos_func_t z_direct[] = {
+    { -90, "inflateInit2_", zd_inflateinit2, 1 },
+    { -96, "inflate", zd_inflate, 1 },
+    { -102, "inflateEnd", zd_inflateend, 1 },
+};
+
+/* a function for a direct SysV jump through a vector whose library function is a 68k one */
+const qrx_mos_func_t *qrx_mos_direct_func(const char *lib, int32_t lvo)
+{
+    unsigned k;
+    if (strcmp(lib, "z.library") == 0)
+        for (k = 0; k < sizeof(z_direct) / sizeof(z_direct[0]); k++)
+            if (z_direct[k].lvo == lvo)
+                return &z_direct[k];
+    return NULL;
+}
+
 const qrx_mos_libdef_t qrx_mos_z_lib = {
     "z.library", 53, 1, 64, z_funcs, sizeof(z_funcs) / sizeof(z_funcs[0])
 };

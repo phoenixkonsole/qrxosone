@@ -92,6 +92,7 @@ static const qrx_mos_func_t random_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_random_lib = { "random.library", 51, 0, 256, random_funcs, 2 };
 STUB(qrx_mos_openurl_lib, "openurl.library", 7, 120);
 STUB(qrx_mos_openssl4_lib, "openssl4.library", 4, 12000);
+STUB(qrx_mos_ttengine_lib, "ttengine.library", 11, 200);
 /* charsets.library: conversion between the system charset and UTF-8, which
  * MUI programs (MorphOS-CDPlayer) do for every text they show. Known MIBs:
  * 106 UTF-8, 3 US-ASCII, 4 ISO-8859-1, 2252 windows-1252; 0 and -1 are the
