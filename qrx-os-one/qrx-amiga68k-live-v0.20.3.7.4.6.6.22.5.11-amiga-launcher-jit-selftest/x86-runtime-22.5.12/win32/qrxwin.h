@@ -187,7 +187,7 @@ typedef struct qbackend {
 /* ------------------------------------------------------------------ instance */
 #define QW_MAXWND 512
 #define QW_MAXOBJ 2048
-#define QW_MAXCLS 64
+#define QW_MAXCLS 256                 /* Delphi programs register a class per control type */
 #define QW_MAXMENU 64
 #define QW_MAXQ 512
 #define QW_MAXTIMER 32
@@ -400,6 +400,7 @@ int qw_st_to_ft(qwin *w, uint32_t p, uint64_t *ft);                    /* a mono
 extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */
+extern const qhle qw_crypt[];  /* crypt.c: CryptoAPI hashes and RSA signature checks */
 extern const qhle qw_modern[]; /* modern.c */
 extern const qhle qw_storage_hle[]; /* storage.c */
 const char *qw_file_host(uint32_t h);

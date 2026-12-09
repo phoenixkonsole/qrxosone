@@ -518,7 +518,7 @@ const qhle qw_extra[] = {
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),
     U("WinHelpA", x_ok1, 4), U("SetWindowPlacement", x_ok1, 2),
     { "comdlg32", "GetOpenFileNameA", 1, x_ok0 }, { "comdlg32", "GetSaveFileNameA", 1, x_ok0 }, { "comdlg32", "CommDlgExtendedError", 0, x_ok0 },
-    K("GetEnvironmentStrings", x_GetEnvironmentStrings, 0), K("SetStdHandle", x_ok1, 2), K("GetConsoleMode", x_ok0, 2),
+    K("GetEnvironmentStrings", x_GetEnvironmentStrings, 0), K("GetEnvironmentStringsA", x_GetEnvironmentStrings, 0), K("SetStdHandle", x_ok1, 2), K("GetConsoleMode", x_ok0, 2),
     K("SetConsoleMode", x_ok1, 2), K("WriteConsoleA", x_WriteConsoleA, 5), K("ReadConsoleInputA", x_ok0, 4),
     K("DosDateTimeToFileTime", x_DosDateTimeToFileTime, 3), K("FileTimeToDosDateTime", x_FileTimeToDosDateTime, 3),
     K("FileTimeToLocalFileTime", x_FileTimeCopy, 2), K("LocalFileTimeToFileTime", x_FileTimeCopy, 2),

@@ -269,7 +269,7 @@ uint32_t qw_data(qwin *w, uint32_t n)
 }
 
 /* ---------------------------------------------------------------- thunks */
-static const qhle *tables[] = { qw_compat, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, qw_modern, qw_storage_hle, NULL };
+static const qhle *tables[] = { qw_compat, qw_crypt, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, qw_modern, qw_storage_hle, NULL };
 
 static int dllcmp(const char *a, const char *b)
 {
@@ -285,6 +285,8 @@ const qhle *qw_find_hle(const char *dll, const char *name)
     for (t = 0; tables[t]; t++)
         for (e = tables[t]; e->name; e++)
             if (!strcmp(e->name, name) && (!dll || !dllcmp(e->dll, dll))) return e;
+    /* the older C runtimes (CRTDLL of Windows 95 tools, MSVCRT40/20) are served by msvcrt's table */
+    if (dll && (!dllcmp("crtdll", dll) || !dllcmp("msvcrt40", dll) || !dllcmp("msvcrt20", dll))) return qw_find_hle("msvcrt", name);
     return strstr(name, "::") ? qw_find_dx(name) : NULL;      /* COM methods (dx.c) */
 }
 
@@ -550,7 +552,7 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
     x86_wr32(c, QW_TEB + 0x18, QW_TEB);
     x86_wr32(c, QW_TEB + 0x20, 0x100);
     x86_wr32(c, QW_TEB + 0x24, 0x104);
-    x86_wr32(c, QW_TEB + 0x2C, QW_TEB + 0x1000);
+    x86_wr32(c, QW_TEB + 0x2C, QW_TEB + 0x1100);                  /* static TLS array, apart from TlsAlloc slots (+0x1000) */
     { extern void qw_tls_new_thread(qwin *w, uint32_t teb); qw_tls_new_thread(w, QW_TEB); }
     x86_wr32(c, QW_TEB + 0x30, QW_PEB);
     x86_wr32(c, QW_PEB + 0x08, w->image_base);

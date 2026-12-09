@@ -94,8 +94,20 @@ static int32_t bsd_errno(int e)
     }
 #endif
 }
+/* i386 programs (ABI v0) number errno as Linux does (posixc's errno.h there: EINPROGRESS 115,
+ * EAGAIN 11), and their bsdsocket calls report that numbering; ABI v1 uses the BSD one */
+static int32_t abi0_errno(int32_t e)
+{
+    static const uint8_t bsd35[] = {   /* BSD 35..66 */
+        11, 115, 114, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108,
+        109, 110, 111, 40, 36, 112, 113, 39 };
+    if (e == 11) return 35;                                  /* EDEADLK */
+    if (e >= 35 && e <= 66) return bsd35[e - 35];
+    return e;
+}
 static void set_errno(qa_ctx *q, int32_t e)
 {
+    if (!q->is64) e = abi0_errno(e);
     N.last = e;
     if (N.errno_ptr) {
         if (N.errno_size == 1) qa_wr8(q, N.errno_ptr, (uint8_t)e);

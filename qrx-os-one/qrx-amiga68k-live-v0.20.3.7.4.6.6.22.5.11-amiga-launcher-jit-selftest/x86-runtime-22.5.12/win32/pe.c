@@ -292,8 +292,8 @@ void pe_init_dlls(qwin *w)
 }
 
 /* Static TLS (__declspec(thread), Delphi threadvars): every thread gets a copy of the image's
- * template, found through fs:[2C][index]. That array is also what TlsAlloc hands out, from the
- * bottom, so these indices come from the top. */
+ * template, found through fs:[2C][index]: an array at TEB+0x1100, apart from the TlsAlloc
+ * slots at TEB+0x1000, so the program's index is 0 as on Windows. */
 #define PE_TLS_MAX 16
 static struct { uint32_t start, size, zero, index; } g_tls[PE_TLS_MAX];
 static int g_ntls;
@@ -304,7 +304,7 @@ static void pe_tls_block(qwin *w, int i, uint32_t teb)
     if (!mem) return;
     for (k = 0; k < g_tls[i].size; k++) x86_wr8(c, mem + k, x86_rd8(c, g_tls[i].start + k));
     for (k = 0; k < g_tls[i].zero; k++) x86_wr8(c, mem + g_tls[i].size + k, 0);
-    x86_wr32(c, teb + 0x1000u + g_tls[i].index * 4u, mem);
+    x86_wr32(c, teb + 0x1100u + g_tls[i].index * 4u, mem);
 }
 void qw_tls_new_thread(qwin *w, uint32_t teb)
 {
@@ -318,7 +318,7 @@ static void pe_tls_add(qwin *w, uint32_t dir, const char *name)
     uint32_t start = x86_rd32(c, dir), end = x86_rd32(c, dir + 4), at = x86_rd32(c, dir + 8), cb = x86_rd32(c, dir + 12);
     if (g_ntls >= PE_TLS_MAX || end < start) { qw_log(w, "%s: too much static TLS", name); return; }
     g_tls[g_ntls].start = start; g_tls[g_ntls].size = end - start; g_tls[g_ntls].zero = x86_rd32(c, dir + 16);
-    g_tls[g_ntls].index = 63u - (uint32_t)g_ntls;
+    g_tls[g_ntls].index = (uint32_t)g_ntls;          /* the program's own TLS is index 0, as on Windows (UPX relies on it) */
     if (at) x86_wr32(c, at, g_tls[g_ntls].index);
     if (w->started) pe_tls_block(w, g_ntls, qw_thread_current_teb());   /* before that: qw_load, once the TEB exists */
     g_ntls++;

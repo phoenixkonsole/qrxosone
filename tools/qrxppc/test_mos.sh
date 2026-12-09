@@ -14,7 +14,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 $CC -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" \
-    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_sdl.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_mos_ahi.c" "$HERE/qrx_mos_math.c" "$HERE/qrx_mos_icon.c" "$HERE/qrx_mos_iffparse.c" "$HERE/qrx_mos_rexxbridge.c" "$HERE/qrx_mos_os3libs.c" "$HERE/qrx_os3_maggie.c" "$HERE/qrx_ppc_door.c" "$HERE/qrx_ppc_a64.c" \
+    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_sdl.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_mos_ahi.c" "$HERE/qrx_mos_math.c" "$HERE/qrx_mos_icon.c" "$HERE/qrx_mos_iffparse.c" "$HERE/qrx_mos_rexxbridge.c" "$HERE/qrx_mos_os3libs.c" "$HERE/qrx_mos_ixemul.c" "$HERE/qrx_mos_xad.c" "$HERE/qrx_mos_datatypes.c" "$HERE/qrx_os3_maggie.c" "$HERE/qrx_ppc_door.c" "$HERE/qrx_ppc_a64.c" \
     "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lz -lm -o "$W/QRXMorphOS"
 R="$W/QRXMorphOS"
 
@@ -49,7 +49,7 @@ fi
 # the guest heap: random allocations and frees, everything merges again
 if cc -O2 -w -I"$HERE" "$HERE/test_heap.c" "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c \
       "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c \
-      "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_sdl.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_iffparse.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_os3_maggie.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
+      "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_sdl.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_iffparse.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_mos_ixemul.c "$HERE"/qrx_mos_xad.c "$HERE"/qrx_mos_datatypes.c "$HERE"/qrx_os3_maggie.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
       "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c -lz -lm -o "$W/test_heap" 2>/dev/null && "$W/test_heap" > "$W/heap.txt" 2>&1; then
     ok "heap ($(cat "$W/heap.txt"))"
 else

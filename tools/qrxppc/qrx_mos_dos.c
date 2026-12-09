@@ -273,6 +273,19 @@ static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size)
         return 1;
     }
 #ifdef __AROS__
+    /* AmigaOS 4 and MorphOS keep TrueType fonts in FONTS:_TrueType and FONTS:_ttf, AROS in
+     * FONTS:TrueType (Odyssey's fontconfig finds no "serif" otherwise and aborts) */
+    if (strcmp(vol, "FONTS") == 0) {
+        const char *rest = colon + 1, *t = NULL;
+        if (!strncasecmp(rest, "_TrueType", 9))
+            t = rest + 9;
+        else if (!strncasecmp(rest, "_ttf", 4))
+            t = rest + 4;
+        if (t && (!*t || *t == '/')) {
+            snprintf(out, size, "FONTS:TrueType%s", t);
+            return 1;
+        }
+    }
     /* On AROS every other volume name is real. */
     snprintf(out, size, "%s", amiga);
     return 1;
@@ -404,6 +417,12 @@ static const char *lock_path(qrx_mos_t *m, uint32_t bptr)
 {
     qrx_mos_lock_t *l = lock_get(m, bptr);
     return l ? l->path : NULL;
+}
+
+/* the host path of a lock (datatypes' ObtainDataTypeA on a file) */
+const char *qrx_mos_dos_lock_host(qrx_mos_t *m, uint32_t bptr)
+{
+    return lock_path(m, bptr);
 }
 
 static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name,

@@ -649,6 +649,8 @@ FN(g_CreateSolidBrush) {
     if (o) o->color = rgb_of(a[0]);
     return h;
 }
+/* CreateDIBPatternBrush(packed DIB, usage): a solid brush in the pattern's middle grey */
+FN(g_CreateDIBPatternBrush) { uint32_t b[1] = { 0x00C0C0C0u }; (void)a; return g_CreateSolidBrush(w, b); }
 FN(g_CreateBrushIndirect) {
     uint32_t h = gdi_new(w, GO_BRUSH);
     qobj *o = O(w, h, GO_BRUSH);
@@ -1241,6 +1243,21 @@ FN(g_RestoreDC) {
     return 1;
 }
 FN(g_CreateRectRgn) { uint32_t h = gdi_new(w, GO_RGN); qobj *o = O(w, h, GO_RGN); if (o) { o->x = (int32_t)a[0]; o->y = (int32_t)a[1]; o->w = (int32_t)a[2]; o->h = (int32_t)a[3]; } return h; }
+/* ExtCreateRegion(xform, size, RGNDATA): the bounding rectangle of the data (rdh.rcBound) */
+FN(g_ExtCreateRegion) {
+    uint32_t b[4];
+    if (!a[2]) return 0;
+    b[0] = RD32(a[2] + 16); b[1] = RD32(a[2] + 20); b[2] = RD32(a[2] + 24); b[3] = RD32(a[2] + 28);
+    return g_CreateRectRgn(w, b);
+}
+/* TranslateCharsetInfo(src, CHARSETINFO *, flags): Western, code page 1252 */
+FN(g_TranslateCharsetInfo) {
+    uint32_t i;
+    if (!a[1]) return 0;
+    for (i = 0; i < 32; i += 4) WR32(a[1] + i, 0);
+    WR32(a[1] + 4, 1252); WR32(a[1] + 8, 1); WR32(a[1] + 24, 1);
+    return 1;
+}
 /* GetRegionData(hrgn, count, RGNDATA *): regions here are single rectangles */
 FN(g_GetRegionData) {
     qobj *r = O(w, a[0], GO_RGN);
@@ -1434,9 +1451,9 @@ const qhle qw_gdi32[] = {
     G("SetPixel", g_SetPixel, 4), G("SetPixelV", g_SetPixel, 4), G("GetPixel", g_GetPixel, 3),
     G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5),
     G("Polygon", g_Polygon, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4),
-    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("GetRegionData", g_GetRegionData, 3), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
+    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("ExtCreateRegion", g_ExtCreateRegion, 3), G("TranslateCharsetInfo", g_TranslateCharsetInfo, 3), G("GetRegionData", g_GetRegionData, 3), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
     G("SelectClipRgn", g_SelectClipRgn, 2), G("IntersectClipRect", g_IntersectClipRect, 5),
-    G("CreatePatternBrush", g_CreatePatternBrush, 1), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
+    G("CreatePatternBrush", g_CreatePatternBrush, 1), G("CreateDIBPatternBrush", g_CreateDIBPatternBrush, 2), G("CreateDIBPatternBrushPt", g_CreateDIBPatternBrush, 2), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
     G("CreatePalette", qw_gdi_CreatePalette, 1), G("SelectPalette", g_SelectPalette, 3), G("RealizePalette", qw_gdi_RealizePalette, 1),
     U("FillRect", u_FillRect, 3), U("FrameRect", u_FrameRect, 3), U("InvertRect", u_InvertRect, 2), U("DrawFocusRect", u_DrawFocusRect, 2),
     U("DrawEdge", u_DrawEdge, 4), U("DrawFrameControl", u_DrawFrameControl, 4), U("DrawStateW", u_DrawStateW, 10),

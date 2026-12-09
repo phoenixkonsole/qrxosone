@@ -737,6 +737,46 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   mit 64-Bit-Ergebnis in r3:r4), Hints. Joysticks: keine. RWops im SDL2-Layout (Datei, Speicher; die
   Funktionszeiger im RWops zeigen auf die eigenen Vektoren), SDL_LoadWAV_RW, SDL_BuildAudioCVT/
   ConvertAudio, SDL_ConvertSurfaceFormat. Noch nicht: SDL_vsnprintf/vsscanf, Atomics.
+- `ixemul.library` (2026-12-09, `qrx_mos_ixemul.c`): MorphOS' native ixemul (v50+). Programme rufen
+  nicht über Vektoren: der Startcode nimmt die Funktionstabelle von Basis+36 (`basearray`), jeder
+  libc-Stub lädt Eintrag n-1 für Funktion n aus ixemuls `include/sys/syscall.def` und springt (SysV).
+  Startpfad: `__init_stk_limit` (Grenze 0: kein Stack-Wachstum), `__stkext_startup` springt mit
+  denselben Argumenten nach r10, `ix_startup(aline, alen, expand, wb, start_stdio, &errno)` baut
+  argv und ruft start_stdio, das `ix_get_vars` nach `_ctype_`, SysBase, DOSBase, `__sF` fragt.
+  Umgesetzt ist, was Terminalprogramme brauchen: Speicher, Zeichenketten, printf-Familie (auch
+  va_list), Dateien als Host-Deskriptoren (ixemul-Namen: `/vol/x` ist `vol:x`), stat, die Konsole
+  (tcgetattr/tcsetattr schalten den Rohmodus, poll wartet auf die Konsole, `__srget` liest);
+  auf AROS über SetMode/WaitForChar/Read des Konsolenfensters, wobei Output() gelesen wird, wenn
+  Input() keine Konsole ist (`<>CON:` aus einem Skript), die Fenstergröße kommt aus der
+  Fenstergrenzen-Abfrage (CSI 0 q), und CHA (CSI n G) wird zu CUP, Scrollbereiche und private
+  Modi entfallen. Keine Prozesse (fork/exec/pipe: ENOSYS), keine Sockets. Nummern, die die
+  öffentliche syscall.def nicht hat: 595 (ix_get_long, errno bei +3244), 688 stpcpy, 754 poll.
+- `xadmaster.library` (2026-12-09, `qrx_mos_xad.c`): xadmaster v13 mit zwei eingebauten Clients,
+  LhA (lh0, lh4-lh7 mit kanonischen Huffman-Tabellen, Header-Stufen 0, 1, 2) und Zip (stored,
+  deflate über zlib). xadAllocObjectA/FreeObjectA, xadRecogFileA, xadGetInfoA (Datei oder Speicher,
+  xadArchiveInfo 76 Byte, xadFileInfo 100 Byte mit Name, Größen, Datum, Kommentar), xadFileUnArcA
+  (Ausgabe in Datei mit Verzeichnisanlage und Überschreiben, oder in Speicher), xadFreeInfo,
+  xadGetErrorText, xadGetClientInfo. Keine Disk-Archive (DMS, ADF), keine weiteren Packer.
+  MUI dazu: `Textinput.mcc` wird als String-Klasse, `Textinputscroll.mcc` als TextEditor gebaut;
+  GetAttr spiegelt die Area-Daten eines herausgegebenen Objekts (Programme lesen `_rp(obj)`).
+- `objdata.library` (2026-12-09, `qrx_mos_native.c`): MorphOS 3.20s Lader für ELF-Objekte im
+  Speicher. LVO -66 (Tags 0x80023301 Puffer, 0x80023302 Größe) lädt das Objekt mit dem
+  Programmlader (Sektionen mit 8 Byte Segmentkopf, verkettet), -78 gibt mit Tag 0x80023004 die
+  Segmentliste als BPTR, -72 gibt den Griff frei. Alle SysV. Hollywood-Applets durchsuchen die
+  Segmente nach ihrem Modulkopf ("HOLIWOOD") und rufen dessen Init.
+- `charsets.library` (2026-12-09, `qrx_mos_stubs.c`): -78 GetByteSize(src, len, srcMIB, dstMIB),
+  ohne Basis in r3, mit abschließender Null; -84 ConvertTagList(base, src, len, dst, dstlen,
+  srcMIB, dstMIB, tags). MIBs 106 (UTF-8), 3, 4, 2252; 0 und -1 sind der Systemzeichensatz
+  (ISO-8859-1).
+- `datatypes.library` (2026-12-09, `qrx_mos_datatypes.c`): Dateityp-Erkennung. ObtainDataTypeA
+  auf einen Lock (DTST_FILE) oder Speicher (DTST_MEMORY, DTA_SourceSize) liest die ersten 2 KB
+  und gibt ein struct DataType mit Header (Name, BaseName, GroupID, ID, Flags) zurück;
+  Verzeichnisse sind "directory". ReleaseDataType, GetDTString (Fehlertexte, Gruppennamen).
+  Objekte (NewDTObjectA...) gibt es nicht: die Aufrufe liefern 0. QRXOS3 behält seine eigene
+  datatypes.library für Bilder: OpenLibrary sucht jetzt von hinten, die von QRXOS3
+  hinzugefügten Bibliotheken zuerst.
+- exec `FindResident("MorphOS")`: ein Resident mit rt_Version 3 (Programme lesen daraus die
+  Systemversion).
 - `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
   Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
   IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.

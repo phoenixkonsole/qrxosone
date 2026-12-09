@@ -62,6 +62,7 @@ typedef struct {
     uint64_t base;        /* guest library base */
     uint32_t nvec;
     uint32_t calls, missing;
+    int disk;             /* an AROS library loaded from disk (its def is allocated) */
 } qa_lib;
 
 typedef struct {
@@ -78,7 +79,9 @@ struct qa_ctx {
     int arm;              /* AArch64 (Raspberry Pi AROS): the a64 core, the AAPCS64 */
     qa_armstub *armstub;  /* AArch64: the C library vectors of the program's own stubs */
     uint32_t narmstub;
-    uint32_t ctype_off;   /* where the program's __ctype_init reads __ctype_b in StdCBase (0: not seen) */
+    uint32_t ctype_off;
+    uint64_t image_end;   /* the end of the loaded images: a disk library goes after it */
+    uint64_t call_base;   /* qa_call_guest: the library base for %r12 (x86_64), once */   /* where the program's __ctype_init reads __ctype_b in StdCBase (0: not seen) */
     qa_libdef armdef[6];  /* ... and the libraries built from them */
     qa_func *armfuncs[6];
     x86cpu c32;
@@ -138,7 +141,15 @@ uint64_t qa_strdup(qa_ctx *q, const char *s);
 
 /* heap */
 uint64_t qa_alloc(qa_ctx *q, uint64_t size, int clear);
-void     qa_crt_ctype(qa_ctx *q, uint64_t field);   /* fill StdCBase's __ctype_b, _toupper, _tolower */
+void     qa_crt_ctype(qa_ctx *q, uint64_t field);
+uint64_t qa_make_lib(qa_ctx *q, const qa_libdef *def);   /* a library of trap vectors: its base */
+/* muimaster.library on the guest system's Zune (qrx_aros86_mui.c; QRX OS One 64 only) */
+extern const qa_func qa_mui_impl[];
+extern const size_t qa_mui_nimpl;
+int      qa_mui_available(void);
+uint32_t qa_mui_hostmask(qa_ctx *q);
+void     qa_mui_got(qa_ctx *q, uint32_t got);
+void     qa_mui_cleanup(qa_ctx *q);   /* fill StdCBase's __ctype_b, _toupper, _tolower */
 void     qa_free(qa_ctx *q, uint64_t addr);
 uint64_t qa_alloc_size(qa_ctx *q, uint64_t addr);
 

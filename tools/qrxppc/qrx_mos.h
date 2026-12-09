@@ -490,11 +490,16 @@ extern const qrx_mos_libdef_t qrx_mos_sdl2_lib;
 extern const qrx_mos_libdef_t qrx_mos_sdl2_image_lib;
 extern const qrx_mos_libdef_t qrx_mos_sdl2_mixer_lib;
 extern const qrx_mos_libdef_t qrx_mos_sdl2_ttf_lib;
+extern const qrx_mos_libdef_t qrx_mos_ixemul_lib;   /* qrx_mos_ixemul.c */
+void qrx_mos_ixemul_init(qrx_mos_t *m, uint32_t base, uint32_t index);
+extern const qrx_mos_libdef_t qrx_mos_xadmaster_lib;   /* qrx_mos_xad.c */
+void qrx_mos_xad_init(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_z_lib;
 extern const qrx_mos_libdef_t qrx_mos_screennotify_lib;
 extern const qrx_mos_libdef_t qrx_mos_random_lib;
 extern const qrx_mos_libdef_t qrx_mos_openurl_lib;
 extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
+extern const qrx_mos_libdef_t qrx_mos_objdata_lib;
 extern const qrx_mos_libdef_t qrx_mos_layers_lib;
 extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeedoubbas_lib;   /* qrx_mos_math.c */
@@ -590,6 +595,8 @@ extern uint32_t qrx_mos_nextra;
 void qrx_mos_dos_init(qrx_mos_t *m);
 /* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
+const char *qrx_mos_dos_lock_host(qrx_mos_t *m, uint32_t bptr);
+extern const qrx_mos_libdef_t qrx_mos_datatypes_lib;
 int qrx_mos_dos_packet(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint32_t qrx_mos_dos_open_host(qrx_mos_t *m, const char *host, uint32_t pos);
 /* the host path of an Amiga path, as dos.library resolves it (1 if it could) */
