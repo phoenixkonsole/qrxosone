@@ -480,6 +480,69 @@ uint32_t qw_call(qwin *w, uint32_t fn, int n, uint32_t a0, uint32_t a1, uint32_t
     return x86_call(&w->cpu, fn, n, args, &ok);
 }
 
+/* The images of the HLE DLLs. A program that reads one (BASS walks winmm's export table in its
+   DllMain) finds, at its module handle, the headers of a DLL whose export table names every
+   function QRX has for it; the addresses are the thunks GetProcAddress gives. Made on the first
+   read, from the CPU's miss hook. */
+#define QW_MODBASE_IMG 0x7E000000u
+static int namecmp(const void *x, const void *y) { return strcmp(*(const char *const *)x, *(const char *const *)y); }
+static int hle_image(x86cpu *c, uint32_t addr)
+{
+    qwin *w = (qwin *)c->user;
+    uint32_t base = addr & ~0xFFFFu, n = 0, i, ed = 0x1000, fn, nm, ord, str, total;
+    const char *dll = w ? qw_hle_module_name(w, base) : NULL;
+    const char **names;
+    int t;
+    const qhle *e;
+    if (!dll || addr < QW_MODBASE_IMG || x86_is_mapped(c, base)) return 0;
+    for (t = 0; tables[t]; t++) for (e = tables[t]; e->name; e++) if (!dllcmp(e->dll, dll) && e->name[0] != '#' && !strstr(e->name, "::")) n++;
+    names = (const char **)malloc((n ? n : 1) * sizeof(*names));
+    if (!names) return 0;
+    n = 0;
+    for (t = 0; tables[t]; t++) for (e = tables[t]; e->name; e++)
+        if (!dllcmp(e->dll, dll) && e->name[0] != '#' && !strstr(e->name, "::")) {
+            for (i = 0; i < n && strcmp(names[i], e->name); i++) {}
+            if (i == n) names[n++] = e->name;
+        }
+    qsort(names, n, sizeof(*names), namecmp);
+    fn = ed + 40; nm = fn + n * 4; ord = nm + n * 4; str = (ord + n * 2 + 3) & ~3u;
+    total = str + 16;
+    for (i = 0; i < n; i++) total += (uint32_t)strlen(names[i]) + 1;
+    if (total > 0x10000u || !x86_map(c, base, 0x10000u, 1)) { free(names); return 0; }
+    x86_wr16(c, base, 0x5A4D); x86_wr32(c, base + 0x3C, 0x40);
+    x86_wr32(c, base + 0x40, 0x00004550u);
+    x86_wr16(c, base + 0x44, 0x14C); x86_wr16(c, base + 0x46, 0); x86_wr16(c, base + 0x54, 0xE0); x86_wr16(c, base + 0x56, 0x2102);
+    x86_wr16(c, base + 0x58, 0x10B);
+    x86_wr32(c, base + 0x58 + 28, base);            /* ImageBase */
+    x86_wr32(c, base + 0x58 + 32, 0x1000); x86_wr32(c, base + 0x58 + 36, 0x200);
+    x86_wr16(c, base + 0x58 + 40, 4);               /* OS 4.0 */
+    x86_wr32(c, base + 0x58 + 56, 0x10000); x86_wr32(c, base + 0x58 + 60, 0x400);
+    x86_wr32(c, base + 0x58 + 92, 16);              /* NumberOfRvaAndSizes */
+    x86_wr32(c, base + 0x58 + 96, ed); x86_wr32(c, base + 0x58 + 100, total - ed);
+    {   /* the DLL's own name */
+        char dn[64]; size_t k, L;
+        snprintf(dn, sizeof(dn), "%s.dll", dll);
+        L = strlen(dn);
+        for (k = 0; k <= L; k++) x86_wr8(c, base + str + (uint32_t)k, (uint8_t)toupper((unsigned char)dn[k]));
+        x86_wr32(c, base + ed + 12, str);
+        str += (uint32_t)L + 1;
+    }
+    x86_wr32(c, base + ed + 16, 1); x86_wr32(c, base + ed + 20, n); x86_wr32(c, base + ed + 24, n);
+    x86_wr32(c, base + ed + 28, fn); x86_wr32(c, base + ed + 32, nm); x86_wr32(c, base + ed + 36, ord);
+    for (i = 0; i < n; i++) {
+        size_t k, L = strlen(names[i]);
+        uint32_t th = qw_thunk(w, dll, names[i]);
+        x86_wr32(c, base + fn + i * 4, th ? th - base : 0);
+        x86_wr32(c, base + nm + i * 4, str);
+        x86_wr16(c, base + ord + i * 2, (uint16_t)i);
+        for (k = 0; k <= L; k++) x86_wr8(c, base + str + (uint32_t)k, (uint8_t)names[i][k]);
+        str += (uint32_t)L + 1;
+    }
+    if (w->verbose) qw_log(w, "%s.dll: image with %u exports at %08x for the program to read", dll, n, base);
+    free(names);
+    return 1;
+}
+
 /* ---------------------------------------------------------------- process start */
 int qw_load(qwin *w, const char *path, int argc, char **argv)
 {
@@ -518,6 +581,7 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
     }
     x86_init(c);
     c->user = w;
+    c->miss_hook = hle_image;
     c->hle_base = QW_THUNK_BASE;
     c->hle_count = QW_THUNK_MAX;
     /* A program can import a variable where we have a function: it then reads the thunk's

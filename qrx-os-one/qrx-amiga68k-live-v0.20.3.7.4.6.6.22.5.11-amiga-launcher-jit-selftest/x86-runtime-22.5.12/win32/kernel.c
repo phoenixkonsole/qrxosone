@@ -1166,6 +1166,10 @@ FWD(m_ismbcspace, "msvcrt", "isspace")
 FWD(m_terminate, "msvcrt", "abort")
 FWD(m_beginthreadex, "kernel32", "CreateThread")     /* same arguments, same stdcall start routine */
 FWD(m_endthreadex, "kernel32", "ExitThread")
+/* _beginthread(start, stack, arg): a thread whose cdecl start routine takes arg (the stack it
+   leaves is the thread's own end) */
+FN(m_beginthread) { uint32_t b[6]; b[0] = 0; b[1] = a[1]; b[2] = a[0]; b[3] = a[2]; b[4] = 0; b[5] = 0; return call_hle(w, "kernel32", "CreateThread", b); }
+FN(m_endthread) { uint32_t b[1]; b[0] = 0; return call_hle(w, "kernel32", "ExitThread", b); }
 FN(m_mbsinc) { (void)w; return a[0] + 1; }
 FN(m_mbsdec) { (void)w; return a[1] > a[0] ? a[1] - 1 : 0; }
 FN(m_mbclen) { UNUSED; return 1; }
@@ -1669,7 +1673,7 @@ const qhle qw_misc[] = {
     MS("?terminate@@YAXXZ", m_terminate), MS("__doserrno", m_doserrno), MS("__p___argc", m_p_argc), MS("__p___argv", m_p_argv),
     MS("__p__mbctype", m_p_mbctype), MS("_splitpath", m_splitpath), MS("_fullpath", m_fullpath),
     MS("gmtime", m_gmtime), MS("localtime", m_gmtime), MS("mktime", m_mktime), MS("strftime", m_strftime),
-    MS("_beginthreadex", m_beginthreadex), MS("_endthreadex", m_endthreadex),
+    MS("_beginthreadex", m_beginthreadex), MS("_beginthread", m_beginthread), MS("_endthread", m_endthread), MS("_endthreadex", m_endthreadex),
     MS("_initterm", m_initterm), MS("_initterm_e", m_initterm_e), MS("_onexit", m_onexit), MS("__dllonexit", m_dllonexit), MS("atexit", m_atexit),
     MS("exit", m_exit), MS("_exit", m__exit), MS("_cexit", m_nop), MS("_c_exit", m_nop), MS("abort", m_abort), MS("_amsg_exit", m_amsg_exit),
     MS("_lock", m_nop), MS("_unlock", m_nop), MS("signal", m_signal), MS("_controlfp", m_controlfp), MS("_control87", m_controlfp),
