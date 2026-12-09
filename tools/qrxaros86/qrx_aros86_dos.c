@@ -139,6 +139,7 @@ static void drop(qa_ctx *q, uint64_t bptr)
     qa_free(q, bptr);
 }
 
+FILE *qa_dos_file(qa_ctx *q, uint64_t bptr) { int i = slot_of(q, bptr); return i >= 0 ? q->files[i].f : NULL; }
 static FILE *fh(qa_ctx *q, uint64_t bptr)
 {
     int i = slot_of(q, bptr);
