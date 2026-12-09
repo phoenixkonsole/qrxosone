@@ -138,7 +138,8 @@ static ttfont_t *rp_font(uint32_t grp)
     return r && r->font > 0 && fonts[r->font - 1].ttf ? &fonts[r->font - 1] : NULL;
 }
 
-/* ---- text: the string's characters in the RastPort's encoding */
+/* ---- text: the string's characters in the RastPort's encoding.  Counts are in characters,
+ * also for UTF-8 (Composito draws each SMuFL symbol as one three-byte character, count 1) */
 static uint32_t next_char(qrx_mos_t *m, uint32_t enc, uint32_t s, uint32_t *i, uint32_t n)
 {
     uint32_t c;
@@ -149,7 +150,8 @@ static uint32_t next_char(qrx_mos_t *m, uint32_t enc, uint32_t s, uint32_t *i, u
             return c;
         more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
         c &= more == 3 ? 7u : more == 2 ? 15u : 31u;
-        for (k = 0; k < more && *i < n; k++) {
+        (void)n;
+        for (k = 0; k < more && qrx_mos_valid(m, s + *i, 1); k++) {
             uint32_t b = qrx_mos_rd8(m, s + *i);
             if ((b & 0xC0) != 0x80)
                 break;
@@ -177,10 +179,10 @@ static float px_scale(const ttfont_t *f)
 /* the width in pixels of count characters (advances, kerning) */
 static int text_width(qrx_mos_t *m, const ttfont_t *f, const ttrp_t *r, uint32_t s, uint32_t count)
 {
-    uint32_t i = 0, enc = r ? r->encoding : 0;
+    uint32_t i = 0, k, enc = r ? r->encoding : 0;
     float sc = px_scale(f) * (r ? r->scalex : 1.0f), w = 0;
     int prev = -1;
-    while (i < count && qrx_mos_valid(m, s + i, 1)) {
+    for (k = 0; k < count && qrx_mos_valid(m, s + i, 1); k++) {
         uint32_t c = next_char(m, enc, s, &i, count);
         int g = qrx_ttf_glyph(f->ttf, c);
         if (prev >= 0)
@@ -255,7 +257,7 @@ static void draw_text(qrx_mos_t *m, struct RastPort *rp, const ttfont_t *f, ttrp
 {
     float sc = px_scale(f), sx = sc * r->scalex, pen = (float)rp->cp_x;
     int base = rp->cp_y, prev = -1, x0all = 0x7fffffff, x1all = -0x7fffffff;
-    uint32_t i = 0, rgb = fg_rgb(m, rp, r);
+    uint32_t i = 0, k, rgb = fg_rgb(m, rp, r);
     int opaque = 255 - (r->transparency & 255), aa = r->antialias != 1;
     int fr = (int)(rgb >> 16 & 255), fgc = (int)(rgb >> 8 & 255), fb = (int)(rgb & 255);
     /* a bitmap of up to 8 planes has pens, not colours: ReadPixelArray needs its colour map
@@ -263,7 +265,7 @@ static void draw_text(qrx_mos_t *m, struct RastPort *rp, const ttfont_t *f, ttrp
     int lut = !rp->BitMap || GetBitMapAttr(rp->BitMap, BMA_DEPTH) <= 8;
     if (!rp->BitMap)
         return;
-    while (i < count && qrx_mos_valid(m, s + i, 1)) {
+    for (k = 0; k < count && qrx_mos_valid(m, s + i, 1); k++) {
         uint32_t c = next_char(m, r->encoding, s, &i, count);
         int g = qrx_ttf_glyph(f->ttf, c), w, h, gx, gy;
         uint8_t *cov;
@@ -633,7 +635,7 @@ static uint32_t tt_textfit(qrx_mos_t *m)
 static uint32_t tt_getpixmap(qrx_mos_t *m)
 {
     ttfont_t *f = font_of(QRX_A(1));
-    uint32_t s = QRX_A(2), count = QRX_D(0), i = 0, pm, data, enc = 0, list = QRX_A(0), guard = 0;
+    uint32_t s = QRX_A(2), count = QRX_D(0), i = 0, k, pm, data, enc = 0, list = QRX_A(0), guard = 0;
     int asc, desc, width, height, prev = -1;
     float sc, pen = 0;
     if (!f)
@@ -662,7 +664,7 @@ static uint32_t tt_getpixmap(qrx_mos_t *m)
         return 0;
     }
     sc = px_scale(f);
-    while (i < count && qrx_mos_valid(m, s + i, 1)) {
+    for (k = 0; k < count && qrx_mos_valid(m, s + i, 1); k++) {
         uint32_t c = next_char(m, enc, s, &i, count);
         int g = qrx_ttf_glyph(f->ttf, c), w, h, gx, gy, x, y;
         uint8_t *cov;

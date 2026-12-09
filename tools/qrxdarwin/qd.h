@@ -117,6 +117,7 @@ extern const qd_export_t qd_carbon_files[];
 extern qd_export_t qd_opengl[];
 extern const qd_export_t qd_corefoundation[];
 extern const qd_export_t qd_toolbox[];
+void qd_ae_queue_url(const char *url);   /* delivered as a 'GURL' Apple event once the program installs its handler */
 extern const qd_export_t qd_iokit[];
 extern const qd_export_t qd_sound[];
 void qd_sound_pump(qd_t *q);

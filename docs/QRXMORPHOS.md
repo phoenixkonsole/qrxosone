@@ -962,3 +962,38 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 - Still missing: fluidsynth.library (General MIDI for Resonance, Arrangio, Composito, Pulsio)
   and Reggae for Amplitude.
 
+## fluidsynth.library: our own SoundFont synthesizer (2026-12-09)
+
+- `qrx_mos_fluid.c` implements the functions of FluidSynth's MorphOS port that Papio-Music
+  calls (PPC SysV, base in r12). The offsets follow FluidSynth 2's headers in order and were
+  checked against the call sites in Arrangio: settings (`new_fluid_settings` -54, `setnum`
+  -114, `setint` -138), synth (`new_fluid_synth` -186, `noteon` -210, `noteoff` -216, `cc`
+  -222, `pitch_bend` -240, `program_change` -264, `program_select` -294, `system_reset` -324,
+  `all_notes_off` -330, `get_voicelist` -378, `sfload` -384, `set_gain` -738,
+  `get_active_voice_count` -762, `write_s16` -840, `write_float` -858, `set_channel_type`
+  -882) and voices (-2232 .. -2280, for level meters). Reverb, chorus and mode settings are
+  accepted and do nothing.
+- The synthesizer reads SoundFont 2 files itself: presets, instruments, zones with key and
+  velocity ranges, generators (sample offsets, loops and loop modes, root key, coarse and fine
+  tune, scale tuning, attenuation with EMU's 0.4 factor, pan, delay/attack/hold/decay/
+  sustain/release, exclusive classes). Channels keep volume, expression, pan, sustain pedal,
+  pitch bend and its range, bank and program; channel 10 and channels set to type 1 play bank
+  128. No filters, LFOs or modulation envelopes. 64 voices, linear interpolation.
+- Downloading FluidSynth's own MorphOS port was not possible from here, so this is the
+  distribution's fluidsynth.library.
+- vorbisfile.library keeps decoded files in `SYS:T/QRXVorbisCache` (about 80 MB for
+  Papio-Music's piano): the first start decodes for about two and a half minutes, later starts
+  read the PCM back.
+- Guest memory without `--mem` is at least 384 MB when three quarters of the largest free block
+  is 1 GB or more: Resonance and Composito keep 88 decoded keys of about 2.5 MB each.
+
+## Composito: CFF outlines and UTF-8 counts in ttengine.library (2026-12-09)
+
+- `qrx_ttf.c` reads OpenType fonts with PostScript outlines: the `CFF ` table's INDEXes and
+  DICTs (CharStrings, Private, local and global Subrs) and a Type 2 charstring interpreter
+  (moves, lines, the curve operators, flex, hint masks, subroutine calls with their bias).
+  Curves are cubic Béziers, flattened like the quadratic ones. CID-keyed CFF fonts (FDArray,
+  FDSelect) are not read. Composito draws its score with Bravura.otf (SMuFL).
+- `TT_Text`, `TT_TextLength` and `TT_GetPixmap` count characters, also in UTF-8: Composito
+  draws each SMuFL symbol (three UTF-8 bytes) with a count of 1.
+

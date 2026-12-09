@@ -130,7 +130,8 @@ static int foreign_self(int argc, char *path, size_t len, int *wb)
 #endif
 
 /* Without --mem: guest memory by the program's size (BlueFox, 110 MB of code, needs about
- * 1 GB), at most three quarters of the largest free block of this machine */
+ * 1 GB), at least 384 MB where the machine has room, at most three quarters of the largest
+ * free block of this machine */
 static uint32_t auto_mem_mb(uint32_t file_size)
 {
     uint32_t mb = QRX_MOS_DEFAULT_MEM >> 20;
@@ -141,6 +142,10 @@ static uint32_t auto_mem_mb(uint32_t file_size)
 #ifdef __AROS__
     {
         IPTR largest = AvailMem(MEMF_ANY | MEMF_LARGEST) / 4u * 3u;
+        /* with memory to spare, room for programs that keep whole sample sets in memory
+         * (Papio-Music: 88 decoded piano keys, more than 200 MB) */
+        if ((largest >> 20) >= 1024 && mb < 384)
+            mb = 384;
         if ((largest >> 20) < mb)
             mb = (uint32_t)(largest >> 20);
         if (mb < QRX_MOS_DEFAULT_MEM >> 20)
