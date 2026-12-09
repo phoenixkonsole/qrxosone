@@ -712,6 +712,21 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   `workbench/devs/diskimage/sfd/z_lib.sfd` (ZlibVersion bis InflateSync, 68k-Register), auf der zlib des
   Systems; jeder z_stream des Programms hat einen Host-z_stream daneben. QRXMorphOS wird dafür mit
   `-l:libz.static.a` gebunden.
+- `sdl2.library` (2026-12-09, `qrx_mos_sdl.c`): MorphOS' SDL2-Port v53. Die Vektortabelle erzeugt
+  `gen_mos_sdl.py` aus dem `sdl2_lib.fd` des Ports (github.com/BeWorld2018/SDL, Zweig
+  release-2.32.x-MOS): Basis in r12, Argumente ab r3; `SDL_InitTGL`/`SDL_InitTGL2`/`SDL_SetExitPointer`
+  mit der Basis in r3 (der Startcode des Programms übergibt damit die Adressen seiner Variablen
+  `__tglContext` und `TinyGLBase`, die `SDL_GL_CreateContext` füllt). Ein Fenster; Ereignisse aus
+  denselben IntuiMessages wie bei powersdl, im SDL2-Layout (56 Bytes; Tasten mit Scancode nach
+  USB-HID und Keycode, Maus in logischen Koordinaten des Renderers, Fokus, Schließen →
+  WINDOWEVENT_CLOSE + QUIT). 2D-Renderer: Texturen in zehn Pixelformaten als Host-ARGB-Kopien,
+  RenderClear/FillRect/Copy (nächster Nachbar, Alpha-Blending, Farbmodulation) in einen Host-Rahmen,
+  RenderSetLogicalSize mit Letterbox, RenderPresent über WritePixelArray. OpenGL über die GL-Tür
+  wie bei powersdl. Audio: SDL_OpenAudioDevice mit Callback (U8/S8/S16/U16 LSB/MSB, F32), der
+  Callback wird aufgerufen, wann immer das Programm vorbeikommt, und auf 48 kHz Stereo gewandelt
+  in den Audio-Ring gemischt. Speicher-/String-Hilfen, Zeit (GetTicks64 und Performance-Counter
+  mit 64-Bit-Ergebnis in r3:r4), Hints. Joysticks: keine. Noch nicht: RWops im SDL2-Layout,
+  SDL_vsnprintf/vsscanf, Atomics, die Zusatzbibliotheken sdl2_image/_mixer/_ttf.
 - `powersdl.library`, `powersdl_mixer.library`, `tinygl.library` (2026-12-08, `qrx_mos_sdl.c`): SDL 1.2
   und TinyGL für MorphOS-Spiele (Kenta Chos Portierungen). Die Vektortabellen macht
   `gen_mos_sdl.py` aus den ppcinline-Headern des PowerSDL-SDKs (Aminet dev/misc/powersdl_sdk.lha) und
