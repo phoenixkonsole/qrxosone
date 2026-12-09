@@ -1410,6 +1410,23 @@ static uint32_t i_lockibase(qrx_mos_t *m)
     }
     WR32(ib + 56, screen_mirror(m, as ? as : fs));
     WR32(ib + 60, screen_mirror(m, fs ? fs : as));
+    {   /* each mirrored screen's FirstWindow (4) / NextWindow (0) chain: the program's own windows
+         * on it (other programs' windows are not in this program's memory) */
+        gui_t *g = gui(m);
+        uint32_t i, j, scr[2] = { RD32(ib + 56), RD32(ib + 60) };
+        for (j = 0; j < 2; j++) {
+            uint32_t prev = 0;
+            if (!scr[j] || (j == 1 && scr[1] == scr[0]))
+                continue;
+            WR32(scr[j] + 4, 0);
+            for (i = 0; g && i < g->top; i++)
+                if (g->obj[i].kind == K_WIN && g->obj[i].guest && g->obj[i].c == scr[j]) {
+                    WR32(g->obj[i].guest, 0);
+                    WR32(prev ? prev : scr[j] + 4, g->obj[i].guest);
+                    prev = g->obj[i].guest;
+                }
+        }
+    }
     WR16(ib + 68, (uint16_t)IntuitionBase->MouseY);    /* the pointer, in the Workbench's coordinates */
     WR16(ib + 70, (uint16_t)IntuitionBase->MouseX);
     if (m->trace)

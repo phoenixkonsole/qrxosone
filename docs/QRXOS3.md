@@ -826,3 +826,12 @@ the cursor keys ([picture](aminet/ambiancemc-qrxos3.png)).
   and build-qrxos64.sh copies all of Classes/Zune; an older image may lack it.
 
 ZodiTV opens its main window in the guest ([picture](aminet/zoditv-qrxos3.png)).
+
+## The program's windows in LockIBase's screens: EdgeSnap (2026-12-09)
+
+`LockIBase` now also fills in the window chain of the screens it mirrors into the guest
+IntuitionBase (ActiveScreen 56, FirstScreen 60): Screen+4 (FirstWindow) and Window+0
+(NextWindow) link the program's own windows on that screen, in the order they were opened.
+Other programs' windows are not in its memory and are left out. edgesnap.library (MorphOS)
+validates windows this way; before, every window of its test program was "stale". Now
+esnaptest passes all checks except those about stacking order ("a window behind A and B").
