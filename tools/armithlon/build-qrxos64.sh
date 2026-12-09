@@ -69,6 +69,16 @@ if [ -d "$A/Classes/Zune" ]; then
     mkdir -p "$T/Classes/Zune"
     cp "$A"/Classes/Zune/* "$T/Classes/Zune/"
 fi
+# colorwheel.gadget and gradientslider.gadget (LIBS:Gadgets/...): Coloradjust.mui calls
+# colorwheel.gadget's ConvertRGBToHSB without checking it opened, so without them every
+# colour picker (Poppen, Papio's Pixelios and Graphos) crashes. They are not in the default
+# AROS build: make workbench-gadgets-colorwheel-quick workbench-gadgets-gradientslider-quick
+if [ -d "$A/Classes/Gadgets" ]; then
+    mkdir -p "$T/Classes/Gadgets"
+    cp "$A"/Classes/Gadgets/* "$T/Classes/Gadgets/"
+else
+    echo "Classes/Gadgets missing in $A: build the colorwheel and gradientslider gadgets"
+fi
 # AmiSSL for AmigaOS 4 programs (QRXOS4): QRX_AMISSL, if set, is an unpacked AmiSSL drawer
 # (Libs, Certs from the AmiSSL archive); the libraries go to LIBS:, the certificates to AmiSSL:Certs
 if [ -n "${QRX_AMISSL:-}" ] && [ -d "$QRX_AMISSL/Certs" ]; then

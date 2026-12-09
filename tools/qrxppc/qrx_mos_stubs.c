@@ -98,6 +98,7 @@ STUB(qrx_mos_openssl3_lib, "openssl3.library", 4, 12000);
  * JPEG codec; Momento): placeholders, every call answers 0 (no media object, no picture) */
 STUB(qrx_mos_multimedia_lib, "multimedia.class", 53, 600);
 STUB(qrx_mos_jfif_lib, "jfif.library", 51, 600);
+STUB(qrx_mos_png_lib, "png.library", 51, 600);
 /* ttengine.library: qrx_mos_ttengine.c (TrueType with qrx_ttf.c) */
 /* charsets.library: conversion between the system charset and UTF-8, which
  * MUI programs (MorphOS-CDPlayer) do for every text they show. Known MIBs:

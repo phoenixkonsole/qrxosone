@@ -1104,6 +1104,8 @@ qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *d, uint32_t size)
         }
         if (type != SHT_NOBITS)
             memcpy(m->mem + sec->base, d + off, ssize);
+        if (getenv("QRX_MOS_SECTIONS") && i == 1)   /* (where the host code is: for crash addresses) */
+            fprintf(stderr, "[sections] host qrx_mos_find_lib at %p\n", (void *)qrx_mos_find_lib);
         if (getenv("QRX_MOS_SECTIONS"))
             fprintf(stderr, "[sections] %u %s at %08x size %08x file %08x\n",
                     i, sec->name, sec->base, ssize, off);
