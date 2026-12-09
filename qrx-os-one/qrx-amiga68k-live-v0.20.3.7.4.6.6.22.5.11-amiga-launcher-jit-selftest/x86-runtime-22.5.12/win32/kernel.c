@@ -1025,7 +1025,12 @@ FN(k_VirtualQuery) {
     for (i = 0; i < 28; i += 4) WR32(a[1] + i, 0);
     WR32(a[1], p); WR32(a[1] + 12, q - p);
     if (m || img) {
-        WR32(a[1] + 4, img ? w->image_base : p); WR32(a[1] + 8, img ? 0x80 : 0x04);
+        uint32_t base = p;
+        /* AllocationBase: where the mapped block starts (CRTs find their stack limit from it) */
+        if (!img) while (base >= 0x1000u && p - base < 0x04000000u && x86_is_mapped(C, base - 0x1000u)
+                         && !(w->image_size && base - 0x1000u - w->image_base < w->image_size)
+                         && !(base - 0x1000u >= QW_THUNK_BASE && base - 0x1000u < QW_THUNK_BASE + 0x01000000u)) base -= 0x1000u;
+        WR32(a[1] + 4, img ? w->image_base : base); WR32(a[1] + 8, img ? 0x80 : 0x04);
         WR32(a[1] + 16, 0x1000u); WR32(a[1] + 20, 0x04); WR32(a[1] + 24, img ? 0x1000000u : 0x20000u);
     } else WR32(a[1] + 16, 0x10000u), WR32(a[1] + 20, 0x01);                  /* MEM_FREE, PAGE_NOACCESS */
     return 28;

@@ -75,6 +75,7 @@ typedef struct dxobj {
     uint32_t kq_read;                /* keyboard: the next entry of g_kq this device reports */
     uint32_t mq_read;                /* mouse: the next entry of g_mq this device reports */
     uint8_t mlatch[3];               /* mouse: pressed since the last GetDeviceState */
+    int di8;                         /* made by IDirectInput8: DirectInput 8 device types */
 } dxobj;
 /* The objects live in blocks of DX_CHUNK, made as they are needed: 3DMark 99 keeps well over
  * 1000 surfaces (mipmap levels) at once, 3DMark2000 over 4000. */
@@ -1512,6 +1513,7 @@ FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
     i = obj_new(w, OB_DID, VT_DID);
     if (i < 0) return E_FAIL_;
     DXO(i).kind = kind;
+    DXO(i).di8 = a[0] && RD32(a[0]) == g_vt[27];   /* VT_DI8 */
     DXO(i).jmin = 0; DXO(i).jmax = 65535;
     DXO(i).lastx = w->mouse_x; DXO(i).lasty = w->mouse_y;
     DXO(i).kq_read = g_kq_write;
@@ -1549,7 +1551,7 @@ static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
    has no force-feedback driver GUID and no usage fields. Rogue Squadron asks every device and sets up
    its keyboard and mouse only when this succeeds. */
 FN(dv_GetDeviceInfo) {
-    static const uint32_t d1[4] = { 0, 0x6F1D2B61u, 0x6F1D2B60u, QRX_PAD_GUID1 }, ty[4] = { 0, 0x0403u, 0x0202u, 0x0504u };
+    static const uint32_t d1[4] = { 0, 0x6F1D2B61u, 0x6F1D2B60u, QRX_PAD_GUID1 }, ty[4] = { 0, 0x0403u, 0x0202u, 0x0504u }, ty8[4] = { 0, 0x0413u, 0x0212u, 0x0215u };
     static const char *nm[4] = { "", "Keyboard", "Mouse", "QRX Gamepad" };
     dxobj *d = ob(w, a[0], OB_DID);
     uint32_t sz, k;
@@ -1559,7 +1561,7 @@ FN(dv_GetDeviceInfo) {
     for (k = 4; k < sz; k += 4) WR32(a[1] + k, 0);
     WR32(a[1] + 4, d1[d->kind]); WR32(a[1] + 8, 0x11CFD5A0u); WR32(a[1] + 12, 0x4544C7BFu); WR32(a[1] + 16, 0x00005453u);
     for (k = 0; k < 16; k += 4) WR32(a[1] + 20 + k, RD32(a[1] + 4 + k));
-    WR32(a[1] + 36, ty[d->kind]);
+    WR32(a[1] + 36, d->di8 ? ty8[d->kind] : ty[d->kind]);
     for (k = 0; nm[d->kind][k]; k++) { WR8(a[1] + 40 + k, (uint8_t)nm[d->kind][k]); WR8(a[1] + 300 + k, (uint8_t)nm[d->kind][k]); }
     return DD_OK;
 }
@@ -1569,7 +1571,8 @@ FN(di_GetDeviceStatus) { UNUSED; return DD_OK; }
 FN(dv_AddRef) { return addref(ob(w, a[0], OB_DID)); }
 FN(dv_Release) { dxobj *o = ob(w, a[0], OB_DID); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; obj_free(w, o); return 0; }
 FN(dv_GetCapabilities) { dxobj *d = ob(w, a[0], OB_DID); if (!d) return DDERR_INVALIDPARAMS; WR32(a[1] + 4, 1);
-    if (d->kind == 3) { WR32(a[1] + 8, 0x0504u); WR32(a[1] + 12, 2); WR32(a[1] + 16, 4); WR32(a[1] + 20, 0); return DD_OK; } WR32(a[1] + 8, d->kind == 1 ? 0x13u : 0x12u); WR32(a[1] + 12, d->kind == 1 ? 0 : 2); WR32(a[1] + 16, d->kind == 1 ? 128u : 2u); WR32(a[1] + 20, 0); return DD_OK; }
+    if (d->kind == 3) { WR32(a[1] + 8, d->di8 ? 0x0215u : 0x0504u); WR32(a[1] + 12, 2); WR32(a[1] + 16, 4); WR32(a[1] + 20, 0); return DD_OK; }
+    WR32(a[1] + 8, d->di8 ? (d->kind == 1 ? 0x0413u : 0x0212u) : (d->kind == 1 ? 0x0403u : 0x0202u)); WR32(a[1] + 12, d->kind == 1 ? 0 : 2); WR32(a[1] + 16, d->kind == 1 ? 128u : 2u); WR32(a[1] + 20, 0); return DD_OK; }
 FN(dv_ok) { UNUSED; return DD_OK; }
 FN(dv_GetDeviceState) {                  /* (this, size, data) */
     dxobj *d = ob(w, a[0], OB_DID);
