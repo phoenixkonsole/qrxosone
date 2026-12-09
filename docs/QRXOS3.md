@@ -211,7 +211,7 @@ stubs in RAM, so that programs can read the code behind a vector (CopyMemAIO's b
 Programs that play on the sound chips themselves (ProTracker and P61 replays, ApolloLib's Arne
 sounds) are heard: `qrx_os3_audio.c` follows Paula's four channels ($DFF0A0, 8-bit, volume 0-64,
 channels 0/3 left, 1/2 right) and Arne's sixteen ($DFF400: 8/16-bit, stereo, one-shot, volume
-0-255 per side; channels 0-3 are Paula's voices) at the PAL colour clock, reloads a playing
+0-$40 per side as Paula's, more is full; channels 0-3 are Paula's voices) at the PAL colour clock, reloads a playing
 channel's buffer from its registers when it ends (as the chips do: players double-buffer so), and
 mixes them to 48 kHz stereo 100 ms ahead into the board's audio ring, next to AHI's requests.
 DMACON ($DFF096) and DMACON2 ($DFF296) are taken from the chip area after every slice, so that a
@@ -858,3 +858,19 @@ display mode of the open 16-bit screen, because SDL builds its pixel masks from 
 not the bitmap's. `QRX_OS3_NO16` turns this off. ZeldaROTH now shows its logo, title and player
 select in the right colours, plays its AHI music and reacts to the keyboard
 ([title](aminet/zeldaroth-qrxos3.png), [menu](aminet/zeldaroth-menu-qrxos3.png)).
+
+## Arne volume and string gadgets: Monster Smash, DOpus4Vamp (2026-12-09)
+
+Arne's AUDxVOL ($DFF4x8, left byte, right byte) is mixed on Paula's scale: $40 is full, more is
+full too. Monster Smash scales its voices to a maximum and writes at most about $1C per side;
+read as 0-255, its effects played at a tenth and its music at 1 %. The scale is inferred from
+the program (the SAGA documentation was not reachable from here).
+
+The programs' own string gadgets (GTYP_STRGADGET with a StringInfo, not GadTools') are rebuilt on
+the host like their boolean gadgets: a host StringInfo with its own buffers, the StringExtend
+pens when GFLG_STRINGEXTEND is set (the font stays the window's). The guest's text goes to the
+host on AddGList, RefreshGList and RefreshGadgets, and back (buffer, positions, LongInt) with
+every IDCMP message about the gadget. DOpus4Vamp's path fields show the directory now
+([picture](aminet/dopus4vamp-qrxos3.png)). Its lists were never broken: it starts without a
+directory, and its drive buttons read one. Proportional gadgets are still the program's own.
+`QRX_MOS_GADLOG=1` logs every imported gadget.
