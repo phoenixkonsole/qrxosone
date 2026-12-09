@@ -1677,6 +1677,11 @@ static uint32_t d_datestamp(qrx_mos_t *m)
     return ds;
 }
 
+static int delay_over(qrx_mos_t *m, void *arg)
+{
+    return qrx_mos_now_ms() >= *(uint64_t *)arg;
+}
+
 static uint32_t d_delay(qrx_mos_t *m)
 {
     uint32_t ticks = QRX_D(1);
@@ -1687,6 +1692,15 @@ static uint32_t d_delay(qrx_mos_t *m)
         m->block = QRX_MOS_BLOCK_SLEEP;
         m->block_until = qrx_mos_now_ms() + (uint64_t)ticks * 20u;
         return 0;
+    }
+    if (m->ext_magic && m->depth > 1 && ticks) {
+        /* QRXOS4, in a nested call (Odyssey's exit, from a hook, polls with Delay(1) until its
+         * threads end): the other tasks run meanwhile, as in a nested Wait */
+        uint64_t until = qrx_mos_now_ms() + (uint64_t)ticks * 20u, now;
+        qrx_mos_nested_until(m, delay_over, &until, until);
+        if ((now = qrx_mos_now_ms()) >= until)
+            return 0;
+        ticks = (uint32_t)((until - now + 19u) / 20u);
     }
     ts.tv_sec = (time_t)(ticks / 50u);
     ts.tv_nsec = (long)(ticks % 50u) * 20000000L;

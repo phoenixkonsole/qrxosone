@@ -2259,6 +2259,48 @@ static uint32_t exec_private(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
 }
 
 /* QRX_OS4_CALLSTAT: the most frequent interface calls, every 2 million calls (to the log) */
+/* QRX_OS4_CALLRING: the last library calls (Delay left out); once a task has called Delay 200
+ * times in a row (a program polling at its end: its threads did not end), they go to the log */
+static void callring(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
+{
+    enum { N = 400 };
+    static struct { uint32_t idx, slot, lr, a1, a2, task; } ring[N];
+    static unsigned pos, delays, dumped;
+    const char *iname = idx < o->nifaces ? o->ifaces[idx].name : "?", *mname = "?";
+    int def = idx < o->nifaces ? o->ifaces[idx].def : -1;
+    unsigned k;
+    if (def >= 0 && slot < qrx_os4_ifacedefs[def].nmethods)
+        mname = qrx_os4_ifacedefs[def].m[slot].name;
+    if (!strcmp(iname, "dos.main") && !strcmp(mname, "Delay")) {
+        if (++delays == 200 && dumped++ < 2) {
+            qrx_mos_log(m, "callring: task %d polls with Delay; its last %u calls before:", m->cur, N);
+            for (k = 0; k < N; k++) {
+                unsigned i = (pos + k) % N, d;
+                const char *in, *mn = "?";
+                if (!ring[i].lr)
+                    continue;
+                in = ring[i].idx < o->nifaces ? o->ifaces[ring[i].idx].name : "?";
+                d = ring[i].idx < o->nifaces && o->ifaces[ring[i].idx].def >= 0 ? (unsigned)o->ifaces[ring[i].idx].def : ~0u;
+                if (d != ~0u && ring[i].slot < qrx_os4_ifacedefs[d].nmethods)
+                    mn = qrx_os4_ifacedefs[d].m[ring[i].slot].name;
+                qrx_mos_log(m, "callring: [%u] %s->%s (slot %u)(%08x, %08x) lr %08x", ring[i].task, in, mn,
+                            ring[i].slot, ring[i].a1, ring[i].a2, ring[i].lr);
+            }
+        }
+        return;
+    }
+    delays = 0;
+    if (!strncmp(mname, "Mutex", 5) || !strcmp(mname, "SetMem") || !strcmp(mname, "CopyMem"))
+        return;                     /* (the C library's malloc: hides the rest) */
+    ring[pos].idx = idx;
+    ring[pos].slot = slot;
+    ring[pos].lr = m->ppc.cpu.lr;
+    ring[pos].a1 = qrx_os4_arg(m, 1);
+    ring[pos].a2 = qrx_os4_arg(m, 2);
+    ring[pos].task = (uint32_t)m->cur;
+    pos = (pos + 1) % N;
+}
+
 static void callstat(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
 {
     enum { N = 4096 };
@@ -2310,6 +2352,13 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
             stat_on = qrx_mos_env_on("QRX_OS4_CALLSTAT");
         if (stat_on)
             callstat(m, o, idx, slot);
+    }
+    {
+        static int ring_on = -1;
+        if (ring_on < 0)
+            ring_on = qrx_mos_env_on("QRX_OS4_CALLRING");
+        if (ring_on)
+            callring(m, o, idx, slot);
     }
     if (idx >= o->nifaces) {
         qrx_mos_stop(m, "jump into the interface window 0x%08x (lr 0x%08x)", pc, m->ppc.cpu.lr);
