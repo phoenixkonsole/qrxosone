@@ -201,9 +201,68 @@ static void case_fix(char *path)
 }
 #endif
 
+#ifdef __AROS__
+/* Unix "." and ".." components in an Amiga path (clib4 stats "dir/.." when it opens a
+ * directory; fontconfig found no fonts at all when that failed): AROS takes them as names.
+ * "a/b/../c" becomes "a/c", "VOL:dir/.." "VOL:", a leading ".." the Amiga parent "/". */
+static void unix_dots(char *p)
+{
+    char *start = strchr(p, ':'), buf[QRX_MOS_PATH * 2], *comp[256], *r;
+    size_t n = 0, i, o = 0;
+    int dots = 0;
+    start = start ? start + 1 : p;
+    if (strlen(start) >= sizeof(buf))
+        return;
+    strcpy(buf, start);
+    for (r = buf;;) {           /* split at '/'; an empty part is an Amiga parent ("a//b") */
+        char *e = strchr(r, '/');
+        if (e)
+            *e = 0;
+        if (!strcmp(r, ".") || !strcmp(r, ".."))
+            dots = 1;
+        if (n < 256)
+            comp[n++] = r;
+        if (!e)
+            break;
+        r = e + 1;
+    }
+    if (!dots)
+        return;
+    if (n > 1 && !comp[n - 1][0])
+        n--;                    /* "a/" */
+    for (i = 0; i < n; i++) {
+        if (!strcmp(comp[i], "."))
+            continue;
+        if (!strcmp(comp[i], "..")) {
+            if (o && comp[o - 1][0])    /* comp[0..o) are the parts kept so far */
+                o--;
+            else
+                comp[o++] = (char *)"";
+            continue;
+        }
+        comp[o++] = comp[i];
+    }
+    r = start;
+    for (i = 0; i < o; i++) {
+        size_t l = strlen(comp[i]);
+        if (i)
+            *r++ = '/';
+        memcpy(r, comp[i], l);
+        r += l;
+    }
+    if (o == 1 && !comp[0][0])
+        *r++ = '/';             /* just the parent */
+    *r = 0;
+}
+#endif
+
 static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 {
     int r = host_path_(m, amiga, out, size);
+#ifdef __AROS__
+    if (r)
+        unix_dots(out);
+#endif
 #ifndef __AROS__
     if (r)
         case_fix(out);
