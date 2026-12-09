@@ -302,21 +302,23 @@ static uint64_t cx_activate(qa_ctx *q)
 #endif
     return was;
 }
-static void cx_forget(qa_ctx *q, uint64_t o, int all)
+/* forgets the object (and with all its children; their native twins go with the parent's) */
+static void cx_forget(qa_ctx *q, uint64_t o, int all, int native)
 {
     int i = cx_find(o), k;
     if (i < 0) { if (o) qa_free(q, o); return; }
-    if (all) for (k = 0; k < MAXCX; k++) if (cxo[k].o && cxo[k].parent == o) cx_forget(q, cxo[k].o, 1);
+    if (all) for (k = 0; k < MAXCX; k++) if (cxo[k].o && cxo[k].parent == o) cx_forget(q, cxo[k].o, 1, 0);
 #ifdef __AROS__
-    if (cxo[i].n) { if (all) DeleteCxObjAll(cxo[i].n); else DeleteCxObj(cxo[i].n); }
-    if (all) for (k = 0; k < MAXCX; k++) if (cxo[k].o && cxo[k].parent == o) cxo[k].n = NULL;
+    if (native && cxo[i].n) { if (all) DeleteCxObjAll(cxo[i].n); else DeleteCxObj(cxo[i].n); }
     cxo[i].n = NULL;
+#else
+    (void)native;
 #endif
     cxo[i].o = 0;
     qa_free(q, o);
 }
-static uint64_t cx_delete(qa_ctx *q) { cx_forget(q, A(0), 0); return 0; }
-static uint64_t cx_deleteall(qa_ctx *q) { cx_forget(q, A(0), 1); return 0; }
+static uint64_t cx_delete(qa_ctx *q) { cx_forget(q, A(0), 0, 1); return 0; }
+static uint64_t cx_deleteall(qa_ctx *q) { cx_forget(q, A(0), 1, 1); return 0; }
 static uint64_t cx_type(qa_ctx *q) { return A(0) ? qa_rd32(q, A(0)) : 0; }
 /* AttachCxObj(head, co), EnqueueCxObj(head, co), InsertCxObj(head, co, pred) */
 static uint64_t cx_attach(qa_ctx *q)
@@ -410,8 +412,11 @@ static uint64_t cx_brokercommand(qa_ctx *q)
 #ifdef __AROS__
     char str[128];
     if (!A(0) || !CxBase) return 0;
+    LONG r;
     qa_read(q, A(0), str, sizeof(str) - 1); str[sizeof(str) - 1] = 0;
-    return (uint64_t)(int64_t)BrokerCommand((STRPTR)str, (ULONG)A(1));
+    r = BrokerCommand((STRPTR)str, (ULONG)A(1));
+    if (q->trace) qa_log(q, "commodity: BrokerCommand(\"%s\", %lu) = %ld", str, (unsigned long)(ULONG)A(1), (long)r);
+    return (uint64_t)(int64_t)r;
 #else
     (void)q;
     return 0;
@@ -461,7 +466,20 @@ static int cx_native_msgs(qa_ctx *q)
     }
     return got;
 }
+/* at the program's end: what it left of its commodity, and the native port */
+void qa_cx_cleanup(qa_ctx *q)
+{
+    int i;
+    CxMsg *m;
+    for (i = 0; i < MAXCX; i++) if (cxo[i].o && cxo[i].type == CX_BROKER) cx_forget(q, cxo[i].o, 1, 1);
+    for (i = 0; i < MAXCX; i++) if (cxo[i].o && !cxo[i].parent) cx_forget(q, cxo[i].o, 1, 1);
+    if (cx_nport) { while ((m = (CxMsg *)GetMsg(cx_nport))) ReplyMsg((struct Message *)m); DeleteMsgPort(cx_nport); cx_nport = NULL; }
+    if (CxBase) CloseLibrary(CxBase);
+    CxBase = NULL;
+}
 static ULONG cx_sigmask(void) { return cx_nport ? 1UL << cx_nport->mp_SigBit : 0; }
+#else
+void qa_cx_cleanup(qa_ctx *q) { (void)q; }
 #endif
 
 /* --------------------------------------------------------------- tags */
