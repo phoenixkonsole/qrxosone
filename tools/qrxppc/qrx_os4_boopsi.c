@@ -828,6 +828,95 @@ static uint32_t mui_menustrip_nm(qrx_mos_t *m, uint32_t nm)
     return mui_new(m, "Menustrip.mui", tv, n);
 }
 
+/* Dtpic.mui loads its picture with datatypes, and QRX OS One 64 has no picture datatypes (Odyssey's
+ * toolbar stayed empty): a Text.mui instead, its contents the picture decoded here as a
+ * MUI_AlphaData ("\33A[host address]", Zune's text engine draws it). The pictures stay. */
+uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+#define MUIA_Dtpic_Name 0x80423D72u
+#define MUIA_Text_Contents 0x8042F8DCu
+#define MAX_DTPIC 128
+static struct { char name[160]; uint32_t ad; } dtpics[MAX_DTPIC];
+
+static uint32_t dtpic_alpha(qrx_mos_t *m, uint32_t gname)
+{
+    char name[160], host[QRX_MOS_PATH * 2];
+    uint8_t *d = NULL, *pix = NULL;
+    uint32_t w = 0, h = 0, ad = 0, i;
+    long n = 0;
+    FILE *f;
+    qrx_mos_str(m, gname, name, sizeof(name));
+    for (i = 0; i < MAX_DTPIC && dtpics[i].ad; i++)
+        if (!strcmp(dtpics[i].name, name))
+            return dtpics[i].ad;
+    if (!name[0] || !qrx_mos_host_path(m, name, host, sizeof(host)) || !(f = fopen(host, "rb")))
+        return 0;
+    if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 8 && n < (16l << 20) && fseek(f, 0, SEEK_SET) == 0 &&
+        (d = (uint8_t *)malloc((size_t)n)) != NULL && fread(d, 1, (size_t)n, f) == (size_t)n) {
+        if (d[0] == 0x89 && d[1] == 'P')
+            pix = qrx_os4_png_decode(d, (size_t)n, &w, &h);
+        else if (d[0] == 0xFF && d[1] == 0xD8)
+            pix = qrx_os4_jpeg_decode(d, (size_t)n, &w, &h);
+    }
+    fclose(f);
+    free(d);
+    if (pix && w && h && w <= 2048 && h <= 2048 && (ad = qrx_mos_alloc(m, 16u + w * h * 4u, MEMF_CLEAR)) != 0) {
+        WR32(ad, w);                     /* struct MUI_AlphaData: width, height, two LONGs, ARGB */
+        WR32(ad + 4, h);
+        memcpy(m->mem + ad + 16, pix, (size_t)w * h * 4u);
+        if (i < MAX_DTPIC) {
+            snprintf(dtpics[i].name, sizeof(dtpics[i].name), "%s", name);
+            dtpics[i].ad = ad;
+        }
+    }
+    free(pix);
+    return ad;
+}
+
+/* MUI_NewObject("Dtpic.mui", tags) -> ("Text.mui", the tags with the picture as contents); 1 when
+ * *cname and *tags (guest, *tags freed by the caller) were replaced */
+static int dtpic_as_text(qrx_mos_t *m, uint32_t *cname, uint32_t *tags, uint32_t *str)
+{
+    static uint32_t text_name;
+    char cn[16] = "", buf[64];
+    uint32_t ad, t, nt, k = 0, n = 0;
+    if (!*cname)
+        return 0;
+    qrx_mos_str(m, *cname, cn, sizeof(cn));
+    if (strcmp(cn, "Dtpic.mui") || !*tags || !(t = qrx_os4_tag_value(m, *tags, MUIA_Dtpic_Name, 0)) ||
+        !(ad = dtpic_alpha(m, t)))
+        return 0;
+    for (t = *tags; t && n < 256; n++) {            /* the tags to copy, TAG_MORE followed */
+        uint32_t tag = RD32(t);
+        if (tag == 0) break;
+        t = tag == 2u ? RD32(t + 4) : t + 8;
+    }
+    snprintf(buf, sizeof(buf), "\33c\33A[%lx]", (unsigned long)(uintptr_t)(m->mem + ad));
+    if (!text_name && (text_name = qrx_mos_alloc(m, 16, MEMF_CLEAR)) != 0)
+        qrx_mos_put(m, text_name, "Text.mui", 9);
+    if (!text_name || !(*str = qrx_mos_alloc(m, (uint32_t)strlen(buf) + 1u, 0)) ||
+        !(nt = qrx_mos_alloc(m, 8u * (n + 2u), MEMF_CLEAR)))
+        return 0;
+    qrx_mos_put(m, *str, buf, (uint32_t)strlen(buf) + 1u);
+    for (t = *tags; t && k < n; ) {
+        uint32_t tag = RD32(t), v = RD32(t + 4);
+        if (tag == 0) break;
+        if (tag == 2u) { t = v; continue; }
+        t += 8;
+        if (tag == 1u || tag == 3u || tag == MUIA_Dtpic_Name)   /* TAG_IGNORE, TAG_SKIP, the file */
+            continue;
+        WR32(nt + 8u * k, tag);
+        WR32(nt + 8u * k + 4u, v);
+        k++;
+    }
+    WR32(nt + 8u * k, MUIA_Text_Contents);
+    WR32(nt + 8u * k + 4u, *str);
+    WR32(nt + 8u * k + 8u, 0);
+    *cname = text_name;
+    *tags = nt;
+    return 1;
+}
+
 /* IMUIMaster's slots (the MUI SDK for AmigaOS 4: Obtain, Release, Expunge, Clone, then the
  * library's vectors in order, each with its varargs twin) on muimaster's vectors */
 uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
@@ -864,7 +953,7 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         [32] = { -192, "MUI_BeginRefresh", "a0d0", 0 },
         [33] = { -198, "MUI_EndRefresh", "a0d0", 0 },
     };
-    uint32_t d[8], a[6], r, i;
+    uint32_t d[8], a[6], r, i, dt_tags = 0, dt_str = 0;
     const char *p;
     int n = 1;
     (void)o;
@@ -886,6 +975,8 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         if (p[0] == 'd') d[p[1] - '0'] = v;
         else a[p[1] - '0'] = v;
     }
+    if ((slot == 4 || slot == 5) && dtpic_as_text(m, &a[0], &a[1], &dt_str))
+        dt_tags = a[1];
     if ((slot == 4 || slot == 5) && qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
         char cn[64] = "";
         uint32_t t = a[1], k;
@@ -903,6 +994,10 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         qrx_mos_log(m, "MUI: about to %s(%s) %08x %08x", tab[slot].name, sn, ARG(1), ARG(2));
     }
     r = qrx_os4_mos_call(m, "muimaster.library", tab[slot].lvo, d, a);
+    if (dt_tags) {                      /* Text.mui keeps a copy of its contents */
+        qrx_mos_dealloc(m, dt_tags);
+        qrx_mos_dealloc(m, dt_str);
+    }
     if (slot == 21 && qrx_mos_env_on("QRX_OS4_MUIDEBUG")) {
         char sn[64] = "";
         if (ARG(2))
