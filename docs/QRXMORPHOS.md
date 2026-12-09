@@ -383,9 +383,9 @@ Gast-Test nachstellen:
 ```sh
 git fetch origin prebuilt-toolchains        # LLVM mit m68k64 und AROS 64, siehe docs/armithlon/prebuilt-toolchains.md
 upstream/armithlon/2.6/tools/fetch-musashi.sh
-cmake -G Ninja -DQRX_ENABLE_MUSASHI=ON upstream/armithlon/2.6/engine -B /tmp/eng && ninja -C /tmp/eng qrxboot
+cmake -G Ninja -DQRX_ENABLE_MUSASHI=ON upstream/armithlon/2.6/engine -B /tmp/eng && ninja -C /tmp/eng qrx_ec64_run
 tools/qrxppc/build64.sh <tc/bin> <aros bin> <out>
-QRXBOOT=/tmp/eng/qrxboot tools/qrxppc/test_mos_guest.sh <out>/QRXMorphOS <aros bin>
+QRX_EC64_RUN=/tmp/eng/qrx_ec64_run tools/qrxppc/test_mos_guest.sh <out>/QRXMorphOS <aros bin>
 ```
 
 ## Wayfarer
