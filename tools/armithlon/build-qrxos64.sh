@@ -181,6 +181,14 @@ If NOT EXISTS ENV:
     Assign >NIL: ENV: SYS:T/Env
   EndIf
 EndIf
+; ENVARC: the saved settings, copied to ENV: at boot as on AmigaOS
+If NOT EXISTS ENVARC:
+  If NOT EXISTS SYS:Prefs/Env-Archive
+    MakeDir >NIL: SYS:Prefs SYS:Prefs/Env-Archive
+  EndIf
+  Assign >NIL: ENVARC: SYS:Prefs/Env-Archive
+  Copy >NIL: ENVARC: ENV: ALL QUIET
+EndIf
 ; CLIPS: for clipboard.device and Clip (the clipboard units 0-255 are files there)
 If NOT EXISTS CLIPS:
   If EXISTS RAM:

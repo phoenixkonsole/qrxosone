@@ -1060,8 +1060,12 @@ static void fmt_putc(void *ctx, char c)
         regs[0] = (uint8_t)c;
         regs[8 + 3] = b->data;
         regs[8 + 6] = m->sysbase;
+        m->call68_a3 = b->data;
         qrx_mos_call_68k(m, b->proc, regs);
-        /* A 68k PutChProc conventionally advances A3 itself. */
+        /* A 68k PutChProc may advance A3 itself (move.b d0,(a3)+): the next call gets that A3,
+         * as with AmigaOS' RawDoFmt */
+        if (m->cpu68_run)
+            b->data = m->call68_a3;
         break;
     }
     }
@@ -2483,6 +2487,8 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -762, "CachePreDMA", f_nop, 0 },
     { -804, "NewPPCStackSwap", f_newppcstackswap, 0 },
     { -768, "CachePostDMA", f_nop, 0 },
+    { -774, "AddMemHandler", f_nop, 0 },     /* no low-memory handlers: memory never runs short this way */
+    { -780, "RemMemHandler", f_nop, 0 },
     { -906, "NewGetSystemAttrsA", f_newgetsystemattrs, 0 },
     /* SystemV entries: PPC callers read the function from the vector's address word */
     { -996, "FindTaskByPID", f_findtaskbypid, 1 },

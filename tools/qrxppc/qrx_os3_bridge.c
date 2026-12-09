@@ -200,6 +200,8 @@ extern uint32_t qrx_os4_dt_class;
 int qrx_os4_dt_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r);
 
 static const vec_t v_datatypes[] = {
+    { -36, "ObtainDataTypeA", { D(0), A(0), A(1) }, 3 },
+    { -42, "ReleaseDataType", { A(0) }, 1 },
     { -48, "NewDTObjectA", { D(0), A(0) }, 2 },
     { -54, "DisposeDTObject", { A(0) }, 1 },
     { -60, "SetDTAttrsA", { A(0), A(1), A(2), A(3) }, 4 },

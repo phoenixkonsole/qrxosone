@@ -913,6 +913,17 @@ static uint32_t d_write(qrx_mos_t *m)
         if (pw != -2)
             return (uint32_t)pw;
     }
+    if (f->fp == stdin) {
+        /* Write(Input()): on AmigaOS the console of a shell is one handle for both ways (bebboget
+         * asks it for the window size that way); stdin's FILE would hold the bytes until exit */
+#ifdef __AROS__
+        return (uint32_t)Write(Input(), m->mem + buf, (LONG)len);
+#else
+        n = (uint32_t)fwrite(m->mem + buf, 1, len, stdout);
+        fflush(stdout);
+        return n == len ? n : (uint32_t)-1;
+#endif
+    }
     if (!f_fill(f))
         return set_err(m, ERROR_DISK_FULL), (uint32_t)-1;
     n = (uint32_t)fwrite(m->mem + buf, 1, len, f->fp);
@@ -940,6 +951,16 @@ static uint32_t d_seek(qrx_mos_t *m)
     if (!f || f->is_std)
         return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
     f->ungot = -1;
+    if (m->cpu68_run) {
+        /* AmigaOS 3 (FFS, OFS, SFS): a position past the end is an error and the position stays;
+         * bebbossh seeks +1 in an empty known_hosts and then writes at 0 */
+        off_t cur = f_pos(f), size = f_size(f), target;
+        if (cur >= 0 && size >= 0) {
+            target = (whence == SEEK_SET ? 0 : whence == SEEK_END ? size : cur) + (off_t)pos;
+            if (target < 0 || target > size)
+                return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
+        }
+    }
     {
         off_t o;
         if (f_seek(f, pos, whence, &o) != 0)
@@ -1504,6 +1525,8 @@ static uint32_t d_exit(qrx_mos_t *m)
 #define NP_NAME 0x800003F4u
 #define NP_PRIORITY 0x800003F5u
 #define NP_ARGUMENTS 0x800003FDu
+#define NP_EXITCODE 0x80000400u
+#define NP_EXITDATA 0x80000401u
 #define NP_USERDATA 0x80000403u
 #define NP_TASKMSGPORT 0x80000405u
 #define NP_PPC_ARG1 0x8000044Du    /* ..NP_PPC_ARG8 = +7: r3..r10 of a PPC entry */
@@ -1596,8 +1619,22 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
     }
     if (tag_get(m, tags, NP_PRIORITY, &v))
         qrx_mos_wr8(m, p + 9, (uint8_t)v);
-    if (tag_get(m, tags, NP_ARGUMENTS, &v))
+    if (tag_get(m, tags, NP_ARGUMENTS, &v)) {
+        int i = qrx_mos_task_index(m, p);
         WR32(p + 204, v);
+        if (m->cpu68_run && i >= 0 && v) {
+            /* the entry gets the argument line in A0, its length in D0
+             * (SDL's threads parse their data pointer from it: AmiDuke) */
+            char a[256];
+            qrx_mos_str(m, v, a, sizeof(a));
+            m->tasks[i].cpu.gpr[QRX_M68_A(0)] = v;
+            m->tasks[i].cpu.gpr[QRX_M68_D(0)] = (uint32_t)strlen(a);
+        }
+    }
+    if (tag_get(m, tags, NP_EXITCODE, &v))
+        WR32(p + 196, v);                      /* pr_ExitCode (kept: not called at the end) */
+    if (tag_get(m, tags, NP_EXITDATA, &v))
+        WR32(p + 200, v);                      /* pr_ExitData: bebbosshd's shell task finds its channel there */
     return p;
 }
 
@@ -1683,6 +1720,17 @@ static uint32_t d_isinteractive(qrx_mos_t *m)
     return f && f->interactive ? DOSTRUE : 0;
 }
 
+/* fh is Input() with the argument line still in its buffer (qrx_mos_run) */
+static int args_left(qrx_mos_t *m, uint32_t fh)
+{
+    return m->in_args && fh == m->in_fh;
+}
+
+static int args_getc(qrx_mos_t *m)
+{
+    return m->mem[m->argstr + m->arglen - m->in_args--];
+}
+
 static uint32_t d_fgetc(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
@@ -1694,6 +1742,8 @@ static uint32_t d_fgetc(qrx_mos_t *m)
         f->ungot = -1;
         return (uint32_t)c;
     }
+    if (args_left(m, QRX_D(1)))
+        return (uint32_t)args_getc(m);
     if (f->fp == stdin)
         fflush(stdout);
     if (f->past_set)
@@ -1731,6 +1781,16 @@ static uint32_t d_fread(qrx_mos_t *m)
     uint64_t total = (uint64_t)bs * n;
     if (!f || !bs || total > 0xFFFFFFFFu || !qrx_mos_valid(m, buf, (uint32_t)total))
         return 0;
+    if (args_left(m, QRX_D(1))) {
+        uint32_t k = 0;
+        for (; k < (uint32_t)total && m->in_args; k++)
+            m->mem[buf + k] = (uint8_t)args_getc(m);
+        if (k < (uint32_t)total && !f->past_set) {
+            fflush(stdout);
+            k += (uint32_t)fread(m->mem + buf + k, 1, (uint32_t)total - k, f->fp);
+        }
+        return k / bs;
+    }
     if (f->fp == stdin)
         fflush(stdout);
     if (f->past_set)
@@ -1759,6 +1819,14 @@ static uint32_t d_fgets(qrx_mos_t *m)
     uint32_t buf = QRX_D(2), len = QRX_D(3);
     if (!f || len == 0 || !qrx_mos_valid(m, buf, len))
         return 0;
+    if (args_left(m, QRX_D(1))) {
+        uint32_t k = 0;
+        int c = 0;
+        while (k + 1 < len && m->in_args && c != '\n')
+            m->mem[buf + k++] = (uint8_t)(c = args_getc(m));
+        m->mem[buf + k] = 0;
+        return buf;
+    }
     if (f->fp == stdin)
         fflush(stdout);
     if (!fgets((char *)m->mem + buf, (int)len, f->fp))
@@ -1823,6 +1891,8 @@ static uint32_t d_vprintf(qrx_mos_t *m)
 static uint32_t d_flush(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (QRX_D(1) == m->in_fh)
+        m->in_args = 0;
     if (f)
         fflush(f->fp);
     return DOSTRUE;
@@ -1854,6 +1924,25 @@ static uint32_t d_writechars(qrx_mos_t *m)
     fwrite(m->mem + buf, 1, len, f->fp);
     fflush(f->fp);
     return len;
+}
+
+/* Get/SetConsoleTask (pr_ConsoleTask 164), Get/SetFileSysTask (pr_FileSystemTask 168): the
+ * process' own fields; the Set functions return the old port */
+static uint32_t d_getconsoletask(qrx_mos_t *m) { return RD32(m->process + 164); }
+static uint32_t d_getfilesystask(qrx_mos_t *m) { return RD32(m->process + 168); }
+
+static uint32_t d_setconsoletask(qrx_mos_t *m)
+{
+    uint32_t old = RD32(m->process + 164);
+    WR32(m->process + 164, QRX_D(1));
+    return old;
+}
+
+static uint32_t d_setfilesystask(qrx_mos_t *m)
+{
+    uint32_t old = RD32(m->process + 168);
+    WR32(m->process + 168, QRX_D(1));
+    return old;
 }
 
 static uint32_t d_selectinput(qrx_mos_t *m)
@@ -2473,6 +2562,7 @@ static uint32_t d_readargs(qrx_mos_t *m)
         qrx_mos_get(m, src, line, len);
         line[len] = 0;
     } else {
+        m->in_args = 0;           /* ReadArgs reads the line out of Input()'s buffer */
         qrx_mos_str(m, m->argstr, line, sizeof(line));
     }
     p = line;
@@ -2785,6 +2875,17 @@ static uint32_t d_systemtaglist(qrx_mos_t *m)
 #endif
 }
 
+/* Execute(command D1, input D2, output D3): the command through SystemTagList, synchronously,
+ * with NIL: for its streams; DOSTRUE when it could be started */
+static uint32_t d_execute(qrx_mos_t *m)
+{
+    uint32_t d2 = QRX_D(2), rc;
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), 0);
+    rc = d_systemtaglist(m);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), d2);
+    return rc == (uint32_t)-1 ? 0u : (uint32_t)-1;
+}
+
 static uint32_t d_matchfirst(qrx_mos_t *m)
 {
     (void)m;
@@ -2884,6 +2985,21 @@ static uint32_t d_waitforchar(qrx_mos_t *m)
 {
     (void)m;
     return 0;
+}
+
+/* SetMode(D1 fh, D2 mode): raw (1) or cooked (0) console mode. The program's console is the
+ * process' own on QRX OS One: its mode changes there; elsewhere the call only succeeds. Files that
+ * are not a console fail as on AmigaOS. */
+static uint32_t d_setmode(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (!f || !f->interactive)
+        return 0;
+#ifdef __AROS__
+    if (f->fp == stdin || f->fp == stdout || f->fp == stderr)
+        return SetMode(f->fp == stdin ? Input() : Output(), (LONG)QRX_D(2)) ? DOSTRUE : 0;
+#endif
+    return DOSTRUE;
 }
 
 static uint32_t d_comparedates(qrx_mos_t *m)
@@ -3086,6 +3202,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -204, "WaitForChar", d_waitforchar, 0 },
     { -210, "ParentDir", d_parentdir, 0 },
     { -216, "IsInteractive", d_isinteractive, 0 },
+    { -426, "SetMode", d_setmode, 0 },
     { -228, "AllocDosObject", d_allocdosobject, 0 },
     { -234, "FreeDosObject", d_freedosobject, 0 },
     { -294, "SelectInput", d_selectinput, 0 },
@@ -3124,6 +3241,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -594, "SetProgramDir", d_setstub, 0 },
     { -600, "GetProgramDir", d_getprogramdir, 0 },
     { -606, "SystemTagList", d_systemtaglist, 0 },
+    { -222, "Execute", d_execute, 0 },
     { -612, "AssignLock", d_assignlock, 0 },
     { -654, "LockDosList", d_lockdoslist, 0 },
     { -660, "UnLockDosList", d_unlockdoslist, 0 },
@@ -3146,6 +3264,10 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -840, "ParsePattern", d_parsepattern, 0 },
     { -846, "MatchPattern", d_matchpattern, 0 },
     { -858, "FreeArgs", d_freeargs, 0 },
+    { -510, "GetConsoleTask", d_getconsoletask, 0 },
+    { -516, "SetConsoleTask", d_setconsoletask, 0 },
+    { -522, "GetFileSysTask", d_getfilesystask, 0 },
+    { -528, "SetFileSysTask", d_setfilesystask, 0 },
     { -870, "FilePart", d_filepart, 0 },
     { -876, "PathPart", d_pathpart, 0 },
     { -882, "AddPart", d_addpart, 0 },

@@ -92,6 +92,11 @@ static uint64_t rd(ctx *x, uint64_t a, unsigned n)
         for (unsigned i = 0; i < n; i++) v = v << 8 | b[a - 0xDFF004u + i];
         return v;
     }
+    if (__builtin_expect(x->c->amiga_chips, 0) && n == 1 && (a == 0xBFED01u || a == 0xBFDD00u) && a < x->c->ram_size) {
+        /* a CIA's ICR: reading it clears it, as on the 8520 (a key's SP is seen once) */
+        uint8_t v = __atomic_exchange_n(x->c->ram + a, (uint8_t)0, __ATOMIC_ACQ_REL);
+        return v;
+    }
     uint8_t *p = mem_at(x, a, n);
     switch (n) {
     case 1: return __atomic_load_n(p, __ATOMIC_ACQUIRE);

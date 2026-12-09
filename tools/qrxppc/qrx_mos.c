@@ -603,6 +603,11 @@ static uint32_t make_library(qrx_mos_t *m, const qrx_mos_libdef_t *def,
     qrx_mos_wr16(m, base + 20, def->version);
     qrx_mos_wr16(m, base + 22, def->revision);
     qrx_mos_wr32(m, base + 24, name);
+    if (strcmp(def->name, "expansion.library") == 0) {   /* ExpansionBase->BoardList: empty */
+        qrx_mos_wr32(m, base + 60, base + 64);
+        qrx_mos_wr32(m, base + 64, 0);
+        qrx_mos_wr32(m, base + 68, base + 60);
+    }
     return base;
 }
 
@@ -909,6 +914,7 @@ void qrx_mos_free(qrx_mos_t *m)
     qrx_mos_mui_cleanup(m);   /* MUI applications a stopped program left */
     qrx_mos_gui_cleanup(m);   /* closes windows a crashed program left open */
     qrx_mos_bridge_close(m);  /* native ARexx ports of this process */
+    qrx_mos_socket_cleanup(m);
     qrx_mos_dos_cleanup(m);
     qrx_mos_native_free(m);
     free(m->mem);
@@ -2684,6 +2690,7 @@ static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
         else
             r = 0;
         m->depth--;
+        m->call68_a3 = regs[8 + 3];
         if (!m->exited)
             qrx_mos_copy(m->mem + m->emul, ehs, sizeof(ehs));
         m->ppc.cpu = saved;
@@ -2703,6 +2710,7 @@ static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
     m->depth--;
     if (m->exited)
         return 0;
+    m->call68_a3 = m->ppc.cpu.gpr[QRX_M68_A(3)];
     m->ppc.cpu = saved;
     qrx_mos_copy(m->mem + m->emul, ehs, sizeof(ehs));
     return r;
@@ -2779,6 +2787,10 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
         memcpy(m->mem + m->argstr, args, len);
     m->mem[m->argstr + len] = '\n';
     m->arglen = len + 1u;
+    /* RunCommand leaves the argument line in Input()'s buffer: FGetC/FGets/FRead see it first,
+     * Flush and ReadArgs drop it (bebbossh reads a character and flushes, so that its prompts read
+     * what the user types next) */
+    m->in_args = m->cpu68_run ? m->arglen : 0;
     qrx_mos_wr32(m, m->process + 204, m->argstr);  /* pr_Arguments */
     if (m->wb_start) {
         /* started from the Workbench: no CLI, and the WBStartup message waits on pr_MsgPort, as

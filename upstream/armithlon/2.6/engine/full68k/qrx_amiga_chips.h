@@ -16,6 +16,8 @@
  *   15-13) and LOCT (bit 9) into 256 entries at $DFD000 (big-endian 00RRGGBB), which the display
  *   (qrx_os3_ocs.c) starts each frame from; the chip RAM keeps only a register's last write.
  *   DMACON's set and clear writes ($DFF096) are kept the same way, at $DFD400.
+ * - INTENA and INTREQ: their set and clear writes show in INTENAR and INTREQR at once.
+ * - The CIAs' ICRs ($BFED01, $BFDD00) clear when read (qrx68100ec64.c, rd).
  * - The beam: VPOSR and VHPOSR read the position at the moment of the read (amiga_clock), so that
  *   a program that waits for a line in a loop sees it come within one slice of the CPU.
  */
@@ -211,6 +213,12 @@ static inline void qrx_amiga_chips_written(uint8_t *r, uint64_t sz, uint64_t a, 
         } else if (off == 0x05Eu) {
             uint32_t h = qac_reg(r, 0x5C) & 0x7FFFu, wd = qac_reg(r, 0x5E) & 0x7FFu;
             qrx_amiga_blit(r, sz, wd ? wd : 2048u, h ? h : 32768u);
+        } else if (off == 0x09Au || off == 0x09Cu) {
+            /* INTENA, INTREQ: INTENAR ($DFF01C) and INTREQR ($DFF01E) at once, for a program that
+             * clears a request and then polls it (QRXOS3 keeps its own copy from the same words) */
+            uint32_t v = qac_reg(r, off), ro = off == 0x09Au ? 0x01Cu : 0x01Eu, cur = qac_reg(r, ro);
+            if (v)
+                qac_setreg(r, ro, (v & 0x8000u) ? (cur | (v & 0x7FFFu)) : (cur & ~v));
         } else if (off == 0x096u) {
             uint32_t v = qac_reg(r, 0x96), st = (uint32_t)r[QRX_AMIGA_DMACON] << 8 | r[QRX_AMIGA_DMACON + 1];
             st = (v & 0x8000u) ? (st | (v & 0x7FFFu)) : (st & ~v);

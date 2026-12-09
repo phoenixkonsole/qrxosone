@@ -200,6 +200,10 @@ typedef struct qrx_mos {
     /* the keyboard as the program's windows saw it (RAWKEY): keys down, the last code, qualifiers */
     uint8_t keys[128];
     uint16_t last_key, key_qual;
+    /* input.device's handlers (IND_ADDHANDLER: struct Interrupt), highest priority first; QRXOS3
+     * calls them with the keys and the mouse of a program that reads the chips */
+    uint32_t in_handler[8];
+    uint32_t n_in_handlers;
     uint32_t emul;       /* EmulHandle of the (only) task */
     uint32_t process;
     uint32_t cli;
@@ -235,6 +239,7 @@ typedef struct qrx_mos {
     char root[QRX_MOS_PATH];          /* host directory for unknown volumes */
     uint32_t argstr;
     uint32_t arglen;
+    uint32_t in_args;                 /* QRXOS3: the bytes of the argument line Input()'s buffer still holds */
     uint32_t prog_dir_lock;
 
     /* Signals of the running task (copied to/from tasks[cur] on a switch). */
@@ -313,6 +318,7 @@ typedef struct qrx_mos {
      * with fault_addr == pc in the magic window, the 68k registers copied into the EmulHandle and
      * the return address in lr; the call's result goes to gpr[3] as for PowerPC code. */
     qrx_ppc_status_t (*cpu68_run)(struct qrx_mos *m, uint32_t budget);
+    uint32_t call68_a3;   /* A3 when the last host-to-68k call returned (RawDoFmt's PutChProc) */
     uint32_t exit68;   /* a 68k program's return address: JMP to the exit service, readable memory */
     void *cpu68;
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
@@ -347,6 +353,7 @@ uint32_t qrx_mos_bridge_find(qrx_mos_t *m, const char *name);
 int qrx_mos_bridge_put(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint64_t qrx_mos_bridge_pump(qrx_mos_t *m);
 void qrx_mos_bridge_close(qrx_mos_t *m);
+void qrx_mos_socket_cleanup(qrx_mos_t *m);   /* the program's sockets at its end */
 /* exec's PutMsg, GetMsg and ReplyMsg on guest ports, for the bridge */
 void qrx_mos_put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint32_t qrx_mos_get_msg(qrx_mos_t *m, uint32_t port);
@@ -510,6 +517,7 @@ void qrx_os3_intreq(qrx_mos_t *m, unsigned bits);
 unsigned qrx_os3_audio_irq(void);         /* AUD0-3 interrupts due (bits 0-3), taken */
 int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort);   /* audio.device CMD_WRITE on Paula */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
+extern const qrx_mos_libdef_t qrx_mos_expansion_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
 extern const qrx_mos_libdef_t qrx_mos_nonvolatile_lib;
 extern const qrx_mos_libdef_t qrx_mos_version_lib;
@@ -522,6 +530,10 @@ int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);   /* QRXOS3: the copper display */
+/* QRXOS3: the next key (RAWKEY code, -1: none; take 0 only looks) and the mouse buttons (bit 0 left,
+ * bit 1 right) for a program that reads the chips */
+int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take);
+void qrx_mos_gui_chip_mouse(int *dx, int *dy);   /* and the mouse's movement since the last look */
 int qrx_os3_ocs_frame(qrx_mos_t *m, const uint8_t **buf, uint32_t *w, uint32_t *h);
 void qrx_mos_gui_planar(qrx_mos_t *m);   /* QRXOS3: planar screens the program writes itself */   /* QRXOS3: SAGA's chunky display */
 int qrx_mos_gui_wait(qrx_mos_t *m);

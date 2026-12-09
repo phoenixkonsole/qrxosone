@@ -316,7 +316,8 @@ static int int32_hook(x86cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa
 static int int64_hook(x64cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa_ctx *)c->user, (uint32_t)c->r[X64_RAX]); }
 
 /* --------------------------------------------------------------- libraries */
-static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib };
+static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
+                                          &qa_autoinit_lib };
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
 {

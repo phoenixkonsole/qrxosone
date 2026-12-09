@@ -98,6 +98,17 @@ Amigram-ARM64 and WhatsAmi-arosrpi now get as far as their x86 builds: Amigram p
 messages and, as from the Workbench, stops at `intuition.library` ("gui window: cannot open core GUI
 libraries"); WhatsAmi runs its startup and stops at `intuition.library` too (phase 3).
 
+### i386 ABI v0 (2026-12-09)
+
+- **autoinit.library v2**: the startup that ABI v0 programs link opens it and calls the steps ABI v1
+  links statically (`compiler/autoinit/autoinit.conf` of the `alt-abiv0` branch): StdIOWinInit/Exit
+  (5/6), ProgramNameInit (7), CommandLineInit/Exit (8/9, argv split at blanks with `"..."` quoting),
+  FromWBInit/Exit (10/11; a Workbench start takes the WBStartup from `pr_MsgPort`), FromWBInit2 (12).
+
+Amigram-AROS (i386) now gets as far as the other builds: it prints its start messages ("telegram-amiga
+0.8 bootstrap" ... "data dir: PROGDIR:") and, as from the Workbench, stops at `intuition.library`;
+InstallerLG (i386) runs its start and stops at `muimaster.library` v19 (phase 3).
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.

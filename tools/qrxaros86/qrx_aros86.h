@@ -169,7 +169,7 @@ int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);
 void     qa_free_all(qa_ctx *q);
 
-extern const qa_libdef qa_exec_lib, qa_dos_lib, qa_utility_lib, qa_locale_lib;
+extern const qa_libdef qa_exec_lib, qa_dos_lib, qa_utility_lib, qa_locale_lib, qa_autoinit_lib;
 /* qrx_aros86_crt.c: the C runtime libraries, built from the vector tables at first use */
 const qa_libdef *qa_crt_libdef(qa_ctx *q, const char *name);
 /* the program's C runtime state when its crt.library opened */

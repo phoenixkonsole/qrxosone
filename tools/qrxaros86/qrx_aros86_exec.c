@@ -414,3 +414,69 @@ static const qa_func locale_funcs[] = {
     { -150, "OpenCatalogA", e_zero }, { -156, "OpenLocale", l_openlocale }, { -180, "StrnCmp", l_strncmp },
 };
 const qa_libdef qa_locale_lib = { "locale.library", 51, locale_funcs, sizeof(locale_funcs) / sizeof(locale_funcs[0]), 0, 0, NULL, 0 };
+
+/* autoinit.library v2 (AROS i386 ABI v0 programs, Amigram-AROS, InstallerLG): the start code linked
+ * into the program calls it for the steps that ABI v1 links statically (compiler/autoinit/autoinit.conf
+ * of the alt-abiv0 branch). Arguments come in the order of the function list. */
+static uint64_t ai_fromwbinit(qa_ctx *q)            /* 10: (WBenchMsgp, curdirp, argvp, argcp) */
+{
+    if (!qa_rdptr(q, q->process + L->Process_pr_CLI)) {
+        uint64_t msg = qa_remhead(q, q->process + L->Process_pr_MsgPort + L->MsgPort_mp_MsgList);
+        if (A(0)) qa_wrptr(q, A(0), msg);
+        if (A(2)) qa_wrptr(q, A(2), msg);
+        if (A(3)) qa_wr32(q, A(3), 0);
+    }
+    return 1;
+}
+static uint64_t ai_fromwbinit2(qa_ctx *q)           /* 12: (WBenchMsg, curdirp, argvp, argcp) */
+{
+    if (A(0)) {
+        if (A(2)) qa_wrptr(q, A(2), A(0));
+        if (A(3)) qa_wr32(q, A(3), 0);
+    }
+    return 1;
+}
+static uint64_t ai_true(qa_ctx *q) { (void)q; return 1; }
+static uint64_t ai_programnameinit(qa_ctx *q)       /* 7: (_ProgramName *) */
+{
+    if (A(0)) qa_wrptr(q, A(0), qa_strdup(q, q->progname));
+    return 1;
+}
+/* 8: CommandLineInit(argstr, argsize, argsp, argmaxp, argvp, argcp, WBenchMsg, nocommandline):
+ * argv[0] is the program name, the rest is split at blanks, "..." quoted */
+static uint64_t ai_commandlineinit(qa_ctx *q)
+{
+    char buf[4096], tok[4352], *v[256];
+    uint64_t n = A(1), args, argv;
+    int argc = 0, i;
+    char *p, *o = tok;
+    if (A(6) || A(7)) return 1;
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memset(buf, 0, sizeof(buf));
+    if (n) qa_read(q, A(0), buf, n);
+    v[argc++] = q->progname;
+    for (p = buf; *p && argc < 255; ) {
+        while (*p == ' ' || *p == '\t' || *p == '\n') p++;
+        if (!*p) break;
+        v[argc++] = o;
+        if (*p == '"') { for (p++; *p && *p != '"'; ) *o++ = *p++; if (*p) p++; }
+        else while (*p && *p != ' ' && *p != '\t' && *p != '\n') *o++ = *p++;
+        *o++ = 0;
+    }
+    args = qa_alloc(q, n + 1, 1);
+    argv = qa_alloc(q, (uint64_t)(argc + 1) * q->psize, 1);
+    if (!args || !argv) return 0;
+    for (i = 0; i < argc; i++) qa_wrptr(q, argv + (uint64_t)i * q->psize, qa_strdup(q, v[i]));
+    if (A(2)) qa_wrptr(q, A(2), args);
+    if (A(3)) qa_wr32(q, A(3), (uint32_t)argc);
+    if (A(4)) qa_wrptr(q, A(4), argv);
+    if (A(5)) qa_wr32(q, A(5), (uint32_t)argc);
+    return 1;
+}
+static const qa_func autoinit_funcs[] = {
+    { -30, "StdIOWinInit", ai_true }, { -36, "StdIOWinExit", e_zero },
+    { -42, "ProgramNameInit", ai_programnameinit }, { -48, "CommandLineInit", ai_commandlineinit },
+    { -54, "CommandLineExit", e_zero }, { -60, "FromWBInit", ai_fromwbinit },
+    { -66, "FromWBExit", e_zero }, { -72, "FromWBInit2", ai_fromwbinit2 },
+};
+const qa_libdef qa_autoinit_lib = { "autoinit.library", 2, autoinit_funcs, sizeof(autoinit_funcs) / sizeof(autoinit_funcs[0]), 0, 0, NULL, 0 };

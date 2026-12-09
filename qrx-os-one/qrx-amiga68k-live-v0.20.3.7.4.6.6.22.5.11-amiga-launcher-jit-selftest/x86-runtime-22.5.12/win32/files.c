@@ -569,7 +569,11 @@ static uint32_t file_attrs(qwin *w, uint32_t p, int wide)
     struct stat st;
     rd_path(w, p, wide, win, sizeof(win));
     map_path(w, win, host, sizeof(host));
-    if (stat(host, &st)) { w->last_error = 2; return INVALID_HANDLE; }
+    if (stat(host, &st)) {
+        w->last_error = 2;
+        if (w->verbose) qw_log(w, "GetFileAttributes(%s -> %s): not found", win, host);
+        return INVALID_HANDLE;
+    }
     return S_ISDIR(st.st_mode) ? 0x10u : 0x80u;               /* DIRECTORY / NORMAL */
 }
 FN(f_GetFileAttributesA) { return file_attrs(w, a[0], 0); }
@@ -776,7 +780,15 @@ FN(f_GetVolumeInformationA) {
     return 1;
 }
 FN(f_GetDiskFreeSpaceA) { UNUSED; if (a[1]) WR32(a[1], 8); if (a[2]) WR32(a[2], 512); if (a[3]) WR32(a[3], 200000); if (a[4]) WR32(a[4], 400000); return 1; }
-FN(f_GetTempPathA) { init_root(w); return put_str(w, a[1], a[0], "C:\\", 0); }
+/* As on Windows 95: C:\WINDOWS\TEMP\, made when asked for (Earthworm Jim's loader copies the game
+   there and starts it; GetTempPathW gives the same folder) */
+FN(f_GetTempPathA) {
+    char h[1200];
+    init_root(w);
+    map_path(w, "C:\\WINDOWS", h, sizeof(h)); mkdir(h, 0777);
+    map_path(w, "C:\\WINDOWS\\TEMP", h, sizeof(h)); mkdir(h, 0777);
+    return put_str(w, a[1], a[0], "C:\\WINDOWS\\TEMP\\", 0);
+}
 
 /* FindFirstFile / FindNextFile */
 static int wild(const char *p, const char *s)
