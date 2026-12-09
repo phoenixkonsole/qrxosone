@@ -597,13 +597,16 @@ FN(c_WinExec) {
     g_p[i].used = 0;                                               /* no handle: nobody can ask */
     return 33;
 }
-FN(c_ShellExecuteA) {                    /* (hwnd, verb, file, params, dir, show) */
+/* ShellExecute of a program: returns > 32 when started; *proc gets the child (or -1) */
+static uint32_t sh_exec(qwin *w, uint32_t pfile, uint32_t pparams, uint32_t pdir, int keep, int *proc)
+{
     char file[600], params[400], dir[600], cmd[1024], host[1200], win[600];
     int i, k;
-    rd_str(w, a[2], file, sizeof(file));
+    *proc = -1;
+    rd_str(w, pfile, file, sizeof(file));
     params[0] = dir[0] = 0;
-    if (a[3]) rd_str(w, a[3], params, sizeof(params));
-    if (a[4]) rd_str(w, a[4], dir, sizeof(dir));
+    if (pparams) rd_str(w, pparams, params, sizeof(params));
+    if (pdir) rd_str(w, pdir, dir, sizeof(dir));
     {   /* a folder: Explorer would show it (setups open their Start menu group); taken as done */
         struct stat st;
         qw_fs_map(w, file, host, sizeof(host));
@@ -613,10 +616,26 @@ FN(c_ShellExecuteA) {                    /* (hwnd, verb, file, params, dir, show
     if (!k) return 2;                                              /* file not found */
     if (k != 1) return 31;                                         /* documents have no application here */
     snprintf(cmd, sizeof(cmd), "\"%s\"%s%s", win, params[0] ? " " : "", params);
-    i = proc_create(w, NULL, cmd, dir[0] ? dir : NULL, 0, 0);
+    i = proc_create(w, NULL, cmd, dir[0] ? dir : NULL, 0, keep);
     if (i < 0) return 2;
-    g_p[i].used = 0;
+    if (!keep) g_p[i].used = 0;                                    /* no handle: nobody can ask */
+    *proc = i;
     return 33;
+}
+FN(c_ShellExecuteA) {                    /* (hwnd, verb, file, params, dir, show) */
+    int i;
+    return sh_exec(w, a[2], a[3], a[4], 0, &i);
+}
+/* ShellExecuteExA(SHELLEXECUTEINFOA *): fMask +4, lpFile +16, lpParameters +20,
+ * lpDirectory +24, hInstApp +32, hProcess +56 (SEE_MASK_NOCLOSEPROCESS 0x40) */
+FN(c_ShellExecuteExA) {
+    uint32_t e = a[0], mask = RD32(e + 4), r;
+    int i;
+    r = sh_exec(w, RD32(e + 16), RD32(e + 20), RD32(e + 24), (mask & 0x40u) != 0, &i);
+    WR32(e + 32, r);
+    if (RD32(e) >= 60) WR32(e + 56, (mask & 0x40u) && i >= 0 ? QP_BASE + (uint32_t)i : 0);
+    if (r <= 32) { w->last_error = r == 2 ? 2u : 1155u; return 0; }
+    return 1;
 }
 FN(c_GetExitCodeProcess) {
     qproc *p = proc_of(a[0]);
@@ -4600,7 +4619,7 @@ const qhle qw_compat[] = {
     K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
     ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
-    { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "DragFinish", 1, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
+    { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "ShellExecuteExA", 1, c_ShellExecuteExA }, { "shell32", "DragFinish", 1, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
     { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 },
     { "version", "VerLanguageNameA", 3, c_VerLanguageNameA }, { "dsetup", "DirectXSetupGetVersion", 2, c_DirectXSetupGetVersion },
     { "advpack", "DoInfInstall", 1, c_DoInfInstall }, { "advpack", "RunSetupCommandA", 8, c_RunSetupCommandA }, { "advpack", "RunSetupCommand", 8, c_RunSetupCommandA },

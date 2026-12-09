@@ -815,6 +815,7 @@ static uint32_t edit_streamin(qwin *w, qwnd *x, uint32_t fmt, uint32_t es)
         for (j = 0; j < got && n < (int)sizeof raw; j++) raw[n++] = x86_rd8(C, buf + j);
     }
     qw_free(w, buf);
+    if (w->verbose) qw_log(w, "EM_STREAMIN format %x, %d bytes: %.40s", fmt, n, (const char *)raw);
     if (fmt & 2) n = rtf_text(raw, n, x->text, QW_WTEXT);            /* SF_RTF */
     else { int i; if (n > QW_WTEXT - 1) n = QW_WTEXT - 1; for (i = 0; i < n; i++) x->text[i] = raw[i]; x->text[n] = 0; }
     x->escroll = 0;
@@ -3148,7 +3149,18 @@ FN(u_MonitorFromRect) { UNUSED; return 0x00012340u; }
 FN(u_GetMonitorInfoW) {
     WR32(a[1] + 4, 0); WR32(a[1] + 8, 0); WR32(a[1] + 12, 1024); WR32(a[1] + 16, 768);
     WR32(a[1] + 20, 0); WR32(a[1] + 24, 0); WR32(a[1] + 28, 1024); WR32(a[1] + 32, 740); WR32(a[1] + 36, 1);
-    UNUSED; return 1;
+    if (RD32(a[1]) >= 72) { static const char dev[] = "\\\\.\\DISPLAY1"; uint32_t i; for (i = 0; i < 32; i++) { uint8_t c = i < sizeof(dev) ? (uint8_t)dev[i] : 0; if (RD32(a[1]) >= 104) x86_wr16(C, a[1] + 40 + i * 2, c); else x86_wr8(C, a[1] + 40 + i, c); } }
+    return 1;
+}
+/* EnumDisplayMonitors(hdc, clip, proc, data): the one monitor, with the handle that
+ * MonitorFromWindow gives, so Delphi's Screen.Monitors finds the form's monitor */
+FN(u_EnumDisplayMonitors) {
+    static uint32_t r;
+    if (!a[2]) return 0;
+    if (!r) r = qw_alloc(w, 16);
+    WR32(r, 0); WR32(r + 4, 0); WR32(r + 8, 1024); WR32(r + 12, 768);
+    qw_call(w, a[2], 4, 0x00012340u, a[0], r, a[3]);
+    return 1;
 }
 /* LOGFONT in the ANSI or wide form: as long as the structure's size says. */
 static void spi_font(qwin *w, uint32_t p, int wide)
@@ -3940,7 +3952,7 @@ const qhle qw_user32[] = {
     U("InflateRect", u_InflateRect, 3), U("IsRectEmpty", u_IsRectEmpty, 1), U("PtInRect", u_PtInRect, 3), U("IntersectRect", u_IntersectRect, 3),
     U("UnionRect", u_UnionRect, 3), U("EqualRect", u_EqualRect, 2),
     U("MonitorFromRect", u_MonitorFromRect, 2), U("MonitorFromWindow", u_MonitorFromRect, 2), U("MonitorFromPoint", u_MonitorFromRect, 3),
-    U("GetMonitorInfoW", u_GetMonitorInfoW, 2), U("SystemParametersInfoW", u_SystemParametersInfoW, 4),
+    U("GetMonitorInfoW", u_GetMonitorInfoW, 2), U("GetMonitorInfoA", u_GetMonitorInfoW, 2), U("EnumDisplayMonitors", u_EnumDisplayMonitors, 4), U("SystemParametersInfoW", u_SystemParametersInfoW, 4),
     U("LoadAcceleratorsW", u_LoadAcceleratorsW, 2), U("TranslateAcceleratorW", u_TranslateAcceleratorW, 3),
     U("SetTimer", u_SetTimer, 4), U("KillTimer", u_KillTimer, 2), U("GetMessageTime", u_GetMessageTime, 0), U("GetMessagePos", u_GetMessagePos, 0),
     U("RegisterWindowMessageW", u_RegisterWindowMessageW, 1),
