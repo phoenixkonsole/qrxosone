@@ -168,6 +168,10 @@ mk linklibs-z-static workbench-libs-z-quick
 # PNG pictures for C:Decoration's window themes: png.library, the datatypes and their descriptors,
 # Decoration itself and AddDataTypes (Startup-Sequence registers DEVS:DataTypes with it)
 mk workbench-libs-png-linklib-quick workbench-libs-png-quick workbench-devs-datatypes
+# (picture.datatype and png.datatype by name too: Zune's Dtpic.mui loads the PNG toolbar icons of
+# MUI programs through them, Amplitude and Resonance; the descriptors need their target drawers)
+mkdir -p bin/native-m68k64/AROS/Devs/DataTypes bin/native-m68k64/AROS/Storage/DataTypes
+mk workbench-datatypes-picture-quick workbench-datatypes-png-quick workbench-devs-datatypes-quick
 mk workbench-c-decoration-quick workbench-c-adddatatypes-quick
 # coolimages.library links the coolimagesstatic linklib (likewise not in README's order)
 mk linklibs-coolimagesstatic
@@ -217,6 +221,32 @@ for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
 mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
 # HotkeyString.mcc, NBitmap.mcc: AmiScord (MUI Discord client) asks for them
 mk workbench-classes-zune-hotkeystring-class-quick
+# TheBar.mcc, TheBarVirt.mcc, TheButton.mcc, TheBar.mcp (LGPL, github.com/amiga-mui/thebar):
+# MUI toolbars, LumiSnap asks for them. Fetched once into contrib/zune/classes/thebar of the tree;
+# its own mccinit.c predates AROS' three-argument AROS_SLIB_ENTRY, so the one of TextEditor.mcc
+# goes in its place and the classes build with AROS_ABI_V1 (as TextEditor's). The result goes to
+# AROS/Classes/Zune, where ../build-qrxos64.sh takes Zune's classes from.
+TB="$SRC/contrib/zune/classes/thebar"
+TB_REV=7bddc421b40a3aa6e118cf3c453901a2c8492965
+if [ ! -f "$TB/mmakefile.src" ]; then
+  rm -rf "$TB.fetch"
+  if git clone -q https://github.com/amiga-mui/thebar.git "$TB.fetch" &&
+     git -C "$TB.fetch" checkout -q "$TB_REV"; then
+    rm -rf "$TB.fetch/.git"; mkdir -p "$(dirname "$TB")"; mv "$TB.fetch" "$TB"
+  else
+    rm -rf "$TB.fetch"; echo "WARNING: TheBar could not be fetched; TheBar.mcc is left out" >&2
+  fi
+fi
+if [ -f "$TB/mmakefile.src" ]; then
+  cmp -s "$SRC/workbench/classes/zune/texteditor/include/mccinit.c" "$TB/include/mccinit.c" ||
+    cp "$SRC/workbench/classes/zune/texteditor/include/mccinit.c" "$TB/include/mccinit.c"
+  for f in mcc/mmakefile.src mcp/mmakefile.src mcc/button/mmakefile.src; do
+    grep -q AROS_ABI_V1 "$TB/$f" || sed -i 's/-DNO_INLINE_STDARG/-DNO_INLINE_STDARG -DAROS_ABI_V1/' "$TB/$f"
+  done
+  for c in thebar-mcc thebar-mccv thebar-mcp thebutton-mcc; do mk contrib-zune-classes-$c-quick; done
+  mkdir -p bin/native-m68k64/AROS/Classes/Zune
+  cp bin/native-m68k64/AROS/Extras/Zune/MCC_TheBar/Classes/Zune/* bin/native-m68k64/AROS/Classes/Zune/
+fi
 # AHI: ahi.device, AddAudioModes, the AHI prefs (Zune), the AUDIO: handler and qrxhost.audio, the
 # driver for the board's sound ring (qrxahi/, see README.md "AHI"). The driver goes into AHI's
 # tree as Drivers/QRXHost; AHI builds with its own configure and make, which run again when the
