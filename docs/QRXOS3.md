@@ -768,3 +768,12 @@ window shows the toolbar, the palette and the info dialog
 
 BlockQuest's RTG version accepts the mouse click in the guest and gets to
 "Generating the world..." (the bar is almost full at about 180 s of guest time).
+
+## a-graph (2026-12-09)
+
+a-graph 0.9.5 opens its own 24-bit RTG screen in the guest, shows the start page,
+the "New Document" dialog (a click on "New file") and, after "Create", the editor
+with its tool bar, layers and colour picker
+([picture](aminet/a-graph-qrxos3.png)). The only things that were missing were
+intuition `ShowTitle` (LVO -282, passed to the host screen) and `SetWindowPointerA`
+(LVO -816, a no-op: the host pointer stays).

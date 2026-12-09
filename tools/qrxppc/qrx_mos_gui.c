@@ -4040,6 +4040,15 @@ static uint32_t i_screentofront(qrx_mos_t *m)
     return 0;
 }
 
+/* ShowTitle(screen A0, showit D0) */
+static uint32_t i_showtitle(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    if (s)
+        ShowTitle(s, (LONG)QRX_D(0));
+    return 0;
+}
+
 static uint32_t i_screentoback(qrx_mos_t *m)
 {
     struct Screen *s = host_scr(m, QRX_A(0));
@@ -5236,6 +5245,7 @@ static uint32_t c_iscybermodeid(qrx_mos_t *m) { return (QRX_D(0) & 0xF0000000u) 
 #define i_clearmenustrip i_nop
 #define i_itemaddress i_fail
 #define i_onmenu i_nop
+#define i_showtitle i_nop
 #define i_offmenu i_nop
 #define i_openscreen i_fail
 #define i_openscreentaglist i_fail
@@ -5582,6 +5592,8 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -222, "RefreshGadgets", i_refreshgadgets, 0 },
     { -246, "ScreenToBack", i_screentoback, 0 },
     { -252, "ScreenToFront", i_screentofront, 0 },
+    { -282, "ShowTitle", i_showtitle, 0 },
+    { -816, "SetWindowPointerA", any_nop, 0 },
     { -432, "RefreshGList", i_refreshglist, 0 },
     { -438, "AddGList", i_addglist, 0 },
     { -444, "RemoveGList", i_removeglist, 0 },
