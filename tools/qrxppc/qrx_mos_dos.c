@@ -267,6 +267,17 @@ static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
     if (r)
         case_fix(out);
 #endif
+    /* the CA bundle of AmigaOS 4 (ENV:SYS/Certificates/ca-bundle.crt, DEVS:curl-ca-bundle.crt):
+     * QRX OS One has none, but programs such as Odyssey ship their own next to the executable
+     * (curl error 77 otherwise) */
+    if (r && (!strcasecmp(amiga, "DEVS:curl-ca-bundle.crt") ||
+              !strcasecmp(amiga, "ENV:SYS/Certificates/ca-bundle.crt"))) {
+        struct stat st;
+        char alt[QRX_MOS_PATH];
+        if (stat(out, &st) != 0 && host_path_(m, "PROGDIR:curl-ca-bundle.crt", alt, sizeof(alt)) &&
+            stat(alt, &st) == 0)
+            snprintf(out, size, "%s", alt);
+    }
     if (m->trace)
         qrx_mos_log(m, "  path \"%s\" -> \"%s\"", amiga, r ? out : "-");
     return r;
