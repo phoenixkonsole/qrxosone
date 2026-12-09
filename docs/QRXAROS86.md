@@ -170,8 +170,10 @@ stack") and shows its requester natively.
 WhatsAmi (x86_64 and AArch64) now draws its whole main window and gets as far as resolving
 web.whatsapp.com, which this test environment does not resolve ("Nie znaleziono web.whatsapp.com
 (DNS)"); in QRX OS One 64 it runs as a native window on QRXDesktop. Amigram x86_64 connects,
-sends and receives on the host; Amigram i386 appears to compare Errno() with the Linux numbers 115/11
-instead of the AmiTCP ones, so its non-blocking connect fails.
+sends and receives on the host. i386 programs (ABI v0) number errno as Linux does (posixc's errno.h
+of the alt-abiv0 branch: EINPROGRESS 115, EAGAIN 11), so bsdsocket reports that numbering to them;
+with it Amigram i386 connects, sends and receives as the x86_64 build does. Its status line
+overlapping the last instruction line is the program's own layout (it draws it 4 pixels below).
 
 ![WhatsAmi (AROS x86_64) in QRX OS One 64](aminet/whatsami-aros64-qrxaros86.png)
 
