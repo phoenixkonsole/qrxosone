@@ -296,6 +296,7 @@ static uint32_t next_event(qd_t *q)
         uint32_t e = new_event(q, FOURCC('k', 'e', 'y', 'b'), down ? 1 : 3);   /* raw key down / up */
         qd_w32(q, e + EV_KCOD, (uint32_t)code);
         qd_w32(q, e + EV_KCHR, (uint32_t)ch);
+        qd_w32(q, e + EV_KMOD, ev_mods() & ~0x80u);
         uint32_t fw = key_focus_window(q);
         if (fw) qd_w32(q, e + EV_TARGET, fw ^ 0x80000000u);
         return e;
@@ -368,6 +369,18 @@ static void f_GetEventParameter(qd_t *q)
     case FOURCC('k', 'c', 'h', 'r'): buf[0] = (uint8_t)qd_r32(q, e + EV_KCHR); n = 1; t = FOURCC('T', 'E', 'X', 'T'); break;
     case FOURCC('k', 'm', 'o', 'd'): PUT32(qd_r32(q, e + EV_KMOD)); t = FOURCC('m', 'a', 'g', 'n'); break;
     case FOURCC('k', 'u', 'n', 'i'): buf[0] = 0; buf[1] = (uint8_t)qd_r32(q, e + EV_KCHR); n = 2; t = FOURCC('u', 't', 'x', 't'); break;
+    case FOURCC('t', 's', 't', 'x'):              /* kEventParamTextInputSendText: the typed character */
+        if (cls != FOURCC('t', 'e', 'x', 't')) { RET(eventParameterNotFoundErr); return; }
+        buf[0] = 0; buf[1] = (uint8_t)qd_r32(q, e + EV_KCHR); n = 2; t = FOURCC('u', 't', 'x', 't');
+        break;
+    case FOURCC('t', 's', 's', 'l'):              /* kEventParamTextInputSendSLRec: Roman, English */
+        if (cls != FOURCC('t', 'e', 'x', 't')) { RET(eventParameterNotFoundErr); return; }
+        n = 4; t = FOURCC('i', 'n', 't', 'l');
+        break;
+    case FOURCC('t', 's', 'k', 'e'):              /* kEventParamTextInputSendKeyboardEvent: the raw key event */
+        if (cls != FOURCC('t', 'e', 'x', 't') || !qd_r32(q, e + EV_CMD)) { RET(eventParameterNotFoundErr); return; }
+        PUT32(qd_r32(q, e + EV_CMD)); t = FOURCC('e', 'v', 'r', 'f');
+        break;
     case FOURCC('m', 'l', 'o', 'c'):              /* kEventParamMouseLocation (global) */
     case FOURCC('m', 'o', 'u', 's'): {
         int x = (int)qd_r32(q, e + EV_MX), y = (int)qd_r32(q, e + EV_MY);
@@ -539,6 +552,22 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
     if (getenv("QRX_DARWIN_TRACE_EVENTS"))
         fprintf(stderr, "qrx-darwin: event '%.4s' %u to %08x\n", (char *)&(uint32_t){ __builtin_bswap32(qd_r32(q, e + EV_CLASS)) },
                 qd_r32(q, e + EV_KIND), target);
+    /* text input (TSM): a key that types a character first goes out as kEventTextInputUnicodeForKeyEvent with the
+     * raw event inside; only when nobody takes that does the raw key event go to the handlers */
+    static int in_text;
+    if (!in_text && qd_r32(q, e + EV_CLASS) == FOURCC('k', 'e', 'y', 'b') && (qd_r32(q, e + EV_KIND) == 1 || qd_r32(q, e + EV_KIND) == 2)
+        && qd_r32(q, e + EV_KCHR)) {
+        uint32_t t = new_event(q, FOURCC('t', 'e', 'x', 't'), 2);
+        qd_w32(q, t + EV_CMD, e);
+        qd_w32(q, t + EV_KCHR, qd_r32(q, e + EV_KCHR));
+        qd_w32(q, t + EV_KCOD, qd_r32(q, e + EV_KCOD));
+        qd_w32(q, t + EV_KMOD, qd_r32(q, e + EV_KMOD));
+        uint32_t tt = qd_r32(q, e + EV_TARGET) ? qd_r32(q, e + EV_TARGET) : target;
+        in_text = 1;
+        uint32_t tr = dispatch_event(q, t, tt);
+        in_text = 0;
+        if ((int32_t)tr != eventNotHandledErr) return tr;
+    }
     if (target != DISPATCHER_TARGET && target != APP_TARGET)
         r = call_handlers(q, e, target);
     if ((int32_t)r == eventNotHandledErr)
@@ -726,6 +755,50 @@ static void f_GetMouse(qd_t *q)
     qd_w16(q, A(0), (uint16_t)y);
     qd_w16(q, A(0) + 2, (uint16_t)x);
 }
+/* keyboard layouts: one U.S. layout; its 'uchr' data is a dummy block, UCKeyTranslate knows the table itself */
+static uint16_t us_char(int k, int shift)
+{
+    static const char plain[] = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
+    static const char shifted[] = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\rLJ\"K:|<?NM>\t ~";
+    if (k >= 0 && k <= 0x32) return (uint8_t)(shift ? shifted[k] : plain[k]);
+    switch (k) {
+    case 0x33: return 8; case 0x35: return 27; case 0x4C: return 3; case 0x75: return 127;
+    case 0x7B: return 28; case 0x7C: return 29; case 0x7E: return 30; case 0x7D: return 31;
+    case 0x73: return 1; case 0x77: return 4; case 0x74: return 11; case 0x79: return 12;
+    }
+    return 0;
+}
+static void f_KLGetCurrentKeyboardLayout(qd_t *q) { if (A(0)) qd_w32(q, A(0), 0x4B4C5553u); RET(noErr); }
+static void f_KLGetKeyboardLayoutProperty(qd_t *q)
+{
+    static uint32_t data, name;
+    if (!data) { data = qd_data_alloc(q, 64, 4); memset(qd_ptr(q, data), 0, 64); }
+    uint32_t v = 0;
+    switch (A(1)) {
+    case 0: case 1: v = data; break;                   /* kKLKCHRData, kKLuchrData */
+    case 2: v = 0; break;                              /* kKLIdentifier: U.S. */
+    case 4: case 5:                                    /* kKLLocalizedName, kKLName */
+        if (!name) name = qd_cf_string(q, "U.S.");
+        v = name; break;
+    case 7: v = 2; break;                              /* kKLKind: kKLuchrKind... both */
+    default: RET(-50); return;
+    }
+    if (A(2)) qd_w32(q, A(2), v);
+    RET(noErr);
+}
+/* UCKeyTranslate(layout, keycode, action, modifierKeyState, kbdType, options, *deadKeyState, maxLen, *len, chars) */
+static void f_UCKeyTranslate(qd_t *q)
+{
+    uint32_t code = A(1) & 0x7F, action = A(2), mods = A(3), lenp = qd_arg(q, 8), out = qd_arg(q, 9);
+    if (A(6)) qd_w32(q, A(6), 0);
+    uint16_t c = action == 1 ? 0 : us_char((int)code, (mods & 0x06) != 0);   /* kUCKeyActionUp gives nothing */
+    if ((mods & 0x04) && !(mods & 0x02) && c >= 'a' && c <= 'z') c -= 32;     /* caps lock */
+    int n = c && A(7) ? 1 : 0;
+    if (n) qd_w16(q, out, c);
+    if (lenp) qd_w32(q, lenp, (uint32_t)n);
+    RET(noErr);
+}
+static void f_LMGetKbdType(qd_t *q) { RET(40); }        /* an ANSI keyboard */
 static void f_GetCurrentKeyModifiers(qd_t *q) { RET(ev_mods() & ~0x80u); }
 
 /* ======== QuickDraw: ports, offscreen worlds, pixel maps ======== */
@@ -1514,7 +1587,10 @@ static void select_window(qd_t *q, uint32_t w)
     }
     qd_host_mark_2d();
 }
-static void f_SelectWindow(qd_t *q) { front_window = 0; select_window(q, A(0)); }
+static void f_SelectWindow(qd_t *q)
+{
+    front_window = 0; select_window(q, A(0));                       /* the previous front window gets kEventWindowDeactivated */
+}
 /* the topmost visible window at a global point; part: inContent 3, inDrag (title bar) 4 */
 static uint32_t window_at(qd_t *q, int x, int y, int *part)
 {
@@ -2456,7 +2532,7 @@ const qd_export_t qd_toolbox[] = {
     X(InstallEventLoopTimer), X(RemoveEventLoopTimer), X(SetEventLoopTimerNextFireTime), X(RunApplicationEventLoop),
     X(QuitApplicationEventLoop), X(RunAppModalLoopForWindow), X(QuitAppModalLoopForWindow),
     X(GetNextEvent), X(WaitNextEvent), X(EventAvail), X(FlushEvents), X(GetKeys), X(Button), { "_StillDown", f_Button },
-    X(GetMouse), X(GetCurrentKeyModifiers), { "_GetCurrentEventKeyModifiers", f_GetCurrentKeyModifiers },
+    X(GetMouse), X(GetCurrentKeyModifiers), X(KLGetCurrentKeyboardLayout), X(KLGetKeyboardLayoutProperty), X(UCKeyTranslate), X(LMGetKbdType), { "_GetCurrentEventKeyModifiers", f_GetCurrentKeyModifiers },
     Z(SetEventMask), Z(SetMouseCoalescingEnabled),
     /* QuickDraw */
     X(NewGWorld), X(QTNewGWorldFromPtr), X(NewGWorldFromPtr), X(DisposeGWorld), X(GetGWorld), X(SetGWorld), X(GetPort),
