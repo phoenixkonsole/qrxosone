@@ -1401,6 +1401,201 @@ static uint64_t i_easyrequestargs(qa_ctx *q)
 #endif
 }
 
+
+/* -------------------------------------------------------------------- icon
+ * GetDiskObject reads the .info file (the classic format, big endian): type, default tool, tool
+ * types, stack, position. The images are not converted: a program gets the icon's data, not its
+ * look. The DiskObject and its strings are one block in the program's memory. */
+static uint32_t be32p(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static uint16_t be16p(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+
+static uint64_t icon_build(qa_ctx *q, int type, const char *tool, char **tt, int ntt, uint32_t stack,
+                           int32_t x, int32_t y, uint16_t w, uint16_t h)
+{
+    uint64_t size = L->DiskObject_SIZE + (uint64_t)(ntt + 1) * q->psize, d, arr, sp;
+    int i;
+    size += tool ? strlen(tool) + 1 : 0;
+    for (i = 0; i < ntt; i++) size += strlen(tt[i]) + 1;
+    d = qa_alloc(q, size, 1);
+    if (!d) return 0;
+    qa_wr16(q, d + L->DiskObject_do_Magic, 0xE310);
+    qa_wr16(q, d + L->DiskObject_do_Version, 1);
+    qa_wr16(q, d + L->DiskObject_do_Gadget + L->Gadget_Width, w);
+    qa_wr16(q, d + L->DiskObject_do_Gadget + L->Gadget_Height, h);
+    qa_wr8(q, d + L->DiskObject_do_Type, (uint8_t)type);
+    qa_wr32(q, d + L->DiskObject_do_CurrentX, (uint32_t)x);
+    qa_wr32(q, d + L->DiskObject_do_CurrentY, (uint32_t)y);
+    qa_wr32(q, d + L->DiskObject_do_StackSize, stack);
+    arr = d + L->DiskObject_SIZE;
+    sp = arr + (uint64_t)(ntt + 1) * q->psize;
+    if (tool) {
+        qa_write(q, sp, tool, strlen(tool) + 1);
+        qa_wrptr(q, d + L->DiskObject_do_DefaultTool, sp);
+        sp += strlen(tool) + 1;
+    }
+    for (i = 0; i < ntt; i++) {
+        qa_write(q, sp, tt[i], strlen(tt[i]) + 1);
+        qa_wrptr(q, arr + (uint64_t)i * q->psize, sp);
+        sp += strlen(tt[i]) + 1;
+    }
+    qa_wrptr(q, d + L->DiskObject_do_ToolTypes, arr);
+    return d;
+}
+
+/* the string at *p (ULONG length, then the bytes), or NULL */
+static char *icon_str(const uint8_t *b, size_t n, size_t *p)
+{
+    uint32_t len;
+    char *s;
+    if (*p + 4 > n) return NULL;
+    len = be32p(b + *p);
+    *p += 4;
+    if (len > 65536 || *p + len > n) return NULL;
+    s = (char *)calloc(1, len + 1);
+    if (s) memcpy(s, b + *p, len);
+    *p += len;
+    return s;
+}
+static size_t icon_skip_image(const uint8_t *b, size_t n, size_t p)
+{
+    uint16_t w, h, depth;
+    if (p + 20 > n) return n;
+    w = be16p(b + p + 4); h = be16p(b + p + 6); depth = be16p(b + p + 8);
+    p += 20;
+    return p + (size_t)((w + 15) / 16) * 2 * h * depth;
+}
+
+static uint64_t icon_read(qa_ctx *q, const char *name)
+{
+    char path[QA_PATH + 8], host[QA_PATH * 2], *tool = NULL, *tt[256];
+    uint8_t *b;
+    size_t n, p;
+    long len;
+    FILE *f;
+    int ntt = 0, i;
+    uint32_t ttp, toolp, ddp, gr, sr;
+    uint64_t d;
+    snprintf(path, sizeof(path), "%s.info", name);
+    if (!qa_host_path(q, path, host, sizeof(host)) || !(f = fopen(host, "rb"))) return 0;
+    fseek(f, 0, SEEK_END);
+    len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (len < 78 || len > (1 << 22) || !(b = (uint8_t *)malloc((size_t)len))) { fclose(f); return 0; }
+    n = fread(b, 1, (size_t)len, f);
+    fclose(f);
+    if (n > 33 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8)) {
+        /* an AROS/OS4 PNG icon: the icon's attributes are tags in its "icOn" chunk */
+        uint32_t type = 3, stack = 4096, w = be32p(b + 16), h = be32p(b + 20);
+        int32_t x = (int32_t)0x80000000, y = (int32_t)0x80000000;
+        p = 8;
+        while (p + 12 <= n) {
+            uint32_t cl = be32p(b + p);
+            size_t e, k;
+            if (cl > n - p - 12) break;
+            if (!memcmp(b + p + 4, "icOn", 4))
+                for (k = p + 8, e = p + 8 + cl; k + 4 <= e;) {
+                    uint32_t tag = be32p(b + k);
+                    k += 4;
+                    if (tag == 0x80001008 || tag == 0x8000100a || tag == 0x8000100b) {   /* strings */
+                        size_t z = k;
+                        while (z < e && b[z]) z++;
+                        if (z >= e) break;
+                        if (tag == 0x8000100a && !tool) tool = strdup((const char *)b + k);
+                        if (tag == 0x8000100b && ntt < 256) tt[ntt++] = strdup((const char *)b + k);
+                        k = z + 1;
+                    } else {
+                        uint32_t v;
+                        if (k + 4 > e) break;
+                        v = be32p(b + k);
+                        k += 4;
+                        if (tag == 0x8000100f) type = v;
+                        else if (tag == 0x80001009) stack = v;
+                        else if (tag == 0x80001001) x = (int32_t)v;
+                        else if (tag == 0x80001002) y = (int32_t)v;
+                    }
+                }
+            p += 12 + cl;
+        }
+        d = icon_build(q, (int)type, tool, tt, ntt, stack, x, y, (uint16_t)w, (uint16_t)h);
+        free(tool);
+        for (i = 0; i < ntt; i++) free(tt[i]);
+        free(b);
+        return d;
+    }
+    if (n < 78 || be16p(b) != 0xE310) { free(b); return 0; }
+    gr = be32p(b + 4 + 18); sr = be32p(b + 4 + 22);
+    toolp = be32p(b + 50); ttp = be32p(b + 54); ddp = be32p(b + 66);
+    p = 78;
+    if (ddp) p += 56;
+    if (gr) p = icon_skip_image(b, n, p);
+    if (sr) p = icon_skip_image(b, n, p);
+    if (toolp) tool = icon_str(b, n, &p);
+    if (ttp && p + 4 <= n) {
+        uint32_t cnt = be32p(b + p) / 4;
+        p += 4;
+        for (i = 0; cnt && i < (int)cnt - 1 && ntt < 256; i++) {
+            char *s = icon_str(b, n, &p);
+            if (!s) break;
+            tt[ntt++] = s;
+        }
+    }
+    d = icon_build(q, b[48], tool, tt, ntt, be32p(b + 74), (int32_t)be32p(b + 58), (int32_t)be32p(b + 62),
+                   be16p(b + 4 + 8), be16p(b + 4 + 10));
+    free(tool);
+    for (i = 0; i < ntt; i++) free(tt[i]);
+    free(b);
+    return d;
+}
+
+static uint64_t ic_getdiskobject(qa_ctx *q)
+{
+    char name[QA_PATH];
+    if (!A(0)) return 0;
+    qa_str(q, A(0), name, sizeof(name));
+    return icon_read(q, name);
+}
+static uint64_t icon_default(qa_ctx *q, uint32_t type)
+{
+    return icon_build(q, type ? (int)type : 3 /* WBTOOL */, NULL, NULL, 0, 4096, (int32_t)0x80000000, (int32_t)0x80000000, 32, 32);
+}
+static uint64_t ic_getdefdiskobject(qa_ctx *q) { return icon_default(q, (uint32_t)A(0)); }
+static uint64_t ic_getdiskobjectnew(qa_ctx *q)
+{
+    uint64_t d = ic_getdiskobject(q);
+    return d ? d : icon_default(q, 3);
+}
+static uint64_t ic_freediskobject(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+
+/* the value of NAME=value in a tool type array (NAME alone: an empty value) */
+static uint64_t ic_findtooltype(qa_ctx *q)
+{
+    char want[128], s[512];
+    uint64_t arr = A(0), e;
+    size_t wl;
+    int i;
+    if (!arr || !A(1)) return 0;
+    qa_str(q, A(1), want, sizeof(want));
+    wl = strlen(want);
+    for (i = 0; i < 1024 && (e = qa_rdptr(q, arr + (uint64_t)i * q->psize)) != 0; i++) {
+        qa_str(q, e, s, sizeof(s));
+        if (strncasecmp(s, want, wl)) continue;
+        if (s[wl] == '=') return e + wl + 1;
+        if (!s[wl]) return e + wl;
+    }
+    return 0;
+}
+/* is value one of the |-separated words of typeString */
+static uint64_t ic_matchtoolvalue(qa_ctx *q)
+{
+    char t[512], v[128], *w, *save = NULL;
+    if (!A(0) || !A(1)) return 0;
+    qa_str(q, A(0), t, sizeof(t));
+    qa_str(q, A(1), v, sizeof(v));
+    for (w = strtok_r(t, "|", &save); w; w = strtok_r(NULL, "|", &save))
+        if (!strcasecmp(w, v)) return 1;
+    return 0;
+}
+
 static const impl_t impl[] = {
     /* intuition */
     { "EasyRequestArgs", i_easyrequestargs },
@@ -1453,6 +1648,10 @@ static const impl_t impl[] = {
     { "FillPixelArray", c_fillpixelarray }, { "WriteRGBPixel", c_writergbpixel }, { "ReadRGBPixel", c_readrgbpixel },
     { "ReadPixelArray", c_readpixelarray }, { "GetCyberMapAttr", c_getcybermapattr }, { "GetCyberIDAttr", c_getcyberidattr },
     { "IsCyberModeID", c_iscybermodeid },
+    /* icon */
+    { "GetDiskObject", ic_getdiskobject }, { "GetDiskObjectNew", ic_getdiskobjectnew },
+    { "GetDefDiskObject", ic_getdefdiskobject }, { "GetIconTagList", ic_getdiskobjectnew }, { "FreeDiskObject", ic_freediskobject },
+    { "FindToolType", ic_findtooltype }, { "MatchToolValue", ic_matchtoolvalue },
     /* gadtools */
     { "GetVisualInfoA", i_getvisualinfo }, { "FreeVisualInfo", g_zero }, { "GT_RefreshWindow", g_zero },
     { "GT_BeginRefresh", g_zero }, { "GT_EndRefresh", g_zero },

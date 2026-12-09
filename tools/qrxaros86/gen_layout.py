@@ -72,11 +72,14 @@ FIELDS = [
     ('IORequest', 'io_Message'), ('IORequest', 'io_Device'), ('IORequest', 'io_Unit'), ('IORequest', 'io_Command'), ('IORequest', 'io_Flags'), ('IORequest', 'io_Error'), ('IORequest', None),
     ('IOStdReq', 'io_Actual'), ('IOStdReq', 'io_Length'), ('IOStdReq', 'io_Data'), ('IOStdReq', 'io_Offset'), ('IOStdReq', None),
     ('timerequest', 'tr_time'), ('timerequest', None), ('timeval', 'tv_secs'), ('timeval', 'tv_micro'), ('timeval', None),
+    ('DiskObject', 'do_Magic'), ('DiskObject', 'do_Version'), ('DiskObject', 'do_Gadget'), ('DiskObject', 'do_Type'),
+    ('DiskObject', 'do_DefaultTool'), ('DiskObject', 'do_ToolTypes'), ('DiskObject', 'do_CurrentX'), ('DiskObject', 'do_CurrentY'),
+    ('DiskObject', 'do_DrawerData'), ('DiskObject', 'do_ToolWindow'), ('DiskObject', 'do_StackSize'), ('DiskObject', None),
 ]
 HEADERS = ['exec/types.h', 'exec/execbase.h', 'exec/tasks.h', 'exec/ports.h', 'exec/semaphores.h',
            'dos/dos.h', 'dos/dosextens.h', 'dos/rdargs.h', 'utility/tagitem.h', 'workbench/startup.h', 'intuition/intuition.h',
            'intuition/screens.h', 'intuition/intuitionbase.h', 'graphics/rastport.h', 'graphics/text.h', 'graphics/gfx.h', 'graphics/clip.h',
-           'graphics/view.h', 'libraries/gadtools.h', 'exec/io.h', 'devices/timer.h', 'stddef.h']
+           'graphics/view.h', 'libraries/gadtools.h', 'exec/io.h', 'devices/timer.h', 'workbench/workbench.h', 'stddef.h']
 TARGETS = [('I386', 'i386-linux-gnu'), ('X64', 'x86_64-linux-gnu')]
 
 

@@ -413,6 +413,18 @@ typedef struct aros86_layout {
     unsigned short timeval_tv_secs;
     unsigned short timeval_tv_micro;
     unsigned short timeval_SIZE;
+    unsigned short DiskObject_do_Magic;
+    unsigned short DiskObject_do_Version;
+    unsigned short DiskObject_do_Gadget;
+    unsigned short DiskObject_do_Type;
+    unsigned short DiskObject_do_DefaultTool;
+    unsigned short DiskObject_do_ToolTypes;
+    unsigned short DiskObject_do_CurrentX;
+    unsigned short DiskObject_do_CurrentY;
+    unsigned short DiskObject_do_DrawerData;
+    unsigned short DiskObject_do_ToolWindow;
+    unsigned short DiskObject_do_StackSize;
+    unsigned short DiskObject_SIZE;
 } aros86_layout;
 static const aros86_layout aros86_layout_i386 = {
     0,   /* Node_ln_Succ */
@@ -825,6 +837,18 @@ static const aros86_layout aros86_layout_i386 = {
     0,   /* timeval_tv_secs */
     4,   /* timeval_tv_micro */
     8,   /* timeval_SIZE */
+    0,   /* DiskObject_do_Magic */
+    2,   /* DiskObject_do_Version */
+    4,   /* DiskObject_do_Gadget */
+    52,   /* DiskObject_do_Type */
+    56,   /* DiskObject_do_DefaultTool */
+    60,   /* DiskObject_do_ToolTypes */
+    64,   /* DiskObject_do_CurrentX */
+    68,   /* DiskObject_do_CurrentY */
+    72,   /* DiskObject_do_DrawerData */
+    76,   /* DiskObject_do_ToolWindow */
+    80,   /* DiskObject_do_StackSize */
+    84,   /* DiskObject_SIZE */
 };
 static const aros86_layout aros86_layout_x64 = {
     0,   /* Node_ln_Succ */
@@ -1237,6 +1261,18 @@ static const aros86_layout aros86_layout_x64 = {
     0,   /* timeval_tv_secs */
     4,   /* timeval_tv_micro */
     8,   /* timeval_SIZE */
+    0,   /* DiskObject_do_Magic */
+    2,   /* DiskObject_do_Version */
+    8,   /* DiskObject_do_Gadget */
+    88,   /* DiskObject_do_Type */
+    96,   /* DiskObject_do_DefaultTool */
+    104,   /* DiskObject_do_ToolTypes */
+    112,   /* DiskObject_do_CurrentX */
+    116,   /* DiskObject_do_CurrentY */
+    120,   /* DiskObject_do_DrawerData */
+    128,   /* DiskObject_do_ToolWindow */
+    136,   /* DiskObject_do_StackSize */
+    144,   /* DiskObject_SIZE */
 };
 
 #endif

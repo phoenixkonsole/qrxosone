@@ -399,6 +399,30 @@ static uint64_t c_chdir(qa_ctx *q)
     free(n);
     return (uint64_t)(int64_t)r;
 }
+static uint64_t c_getcwd(qa_ctx *q)
+{
+    const char *n = q->curdir[0] ? q->curdir : (q->progdir[0] ? q->progdir : "SYS:");
+    uint64_t buf = A(0), max = q->is64 ? A(1) : (uint32_t)A(1), len = strlen(n);
+    if (!buf) { max = max ? max : len + 1; buf = qa_alloc(q, max, 0); }
+    if (!buf || len + 1 > max) { set_errno(q, ERANGE); return 0; }
+    qa_write(q, buf, n, len + 1);
+    return buf;
+}
+static uint64_t c_fileno(qa_ctx *q)
+{
+    int i = file_slot(q, A(0));
+    FILE *f = i >= 0 ? crt(q)->file[i] : NULL;
+    if (!f) { set_errno(q, EBADF); return (uint64_t)-1; }
+    if (f == stdin) return 0;
+    if (f == stdout) return 1;
+    if (f == stderr) return 2;
+    return (uint64_t)(i + 3);
+}
+static uint64_t c_isatty(qa_ctx *q)
+{
+    int fd = (int)(int32_t)A(0);
+    return fd >= 0 && fd <= 2 ? (uint64_t)(isatty(fd) ? 1 : 0) : 0;
+}
 
 /* -------------------------------------------------------------- memory */
 static uint64_t c_malloc(qa_ctx *q) { uint64_t n = q->is64 ? A(0) : (uint32_t)A(0); return qa_alloc(q, n ? n : 1, 0); }
@@ -846,6 +870,7 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__stdio_getstdin", c_getstdin }, { "__stdio_getstdout", c_getstdout }, { "__stdio_getstderr", c_getstderr },
     { "__stdc_geterrnoptr", c_errno }, { "__posixc_geterrnoptr", c_errno }, { "__stdc_get_errno_ptr", c_errno },
     { "___geterrnoptr", c_errno }, { "__geterrnoptr", c_errno }, { "chdir", c_chdir },
+    { "getcwd", c_getcwd }, { "fileno", c_fileno }, { "isatty", c_isatty },
     { "printf", c_printf }, { "fprintf", c_fprintf }, { "sprintf", c_sprintf }, { "snprintf", c_snprintf },
     { "vprintf", c_vprintf }, { "vfprintf", c_vfprintf }, { "vsprintf", c_vsprintf }, { "vsnprintf", c_vsnprintf },
     { "fopen", c_fopen }, { "fclose", c_fclose }, { "fread", c_fread }, { "fwrite", c_fwrite },
