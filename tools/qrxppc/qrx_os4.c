@@ -2290,6 +2290,8 @@ static void callring(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
         return;
     }
     delays = 0;
+    if (!strncmp(mname, "Mutex", 5) || !strcmp(mname, "SetMem") || !strcmp(mname, "CopyMem"))
+        return;                     /* (the C library's malloc: hides the rest) */
     ring[pos].idx = idx;
     ring[pos].slot = slot;
     ring[pos].lr = m->ppc.cpu.lr;
