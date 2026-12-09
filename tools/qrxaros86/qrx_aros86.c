@@ -284,6 +284,8 @@ static int trap(qa_ctx *q, uint32_t idx)
     q->lib_calls++;
     q->cur_lib = li;
     q->cur_lvo = (int16_t)(-(int)vec * 6);
+    q->last_ret = q->arm ? q->ca.x[30] : q->is64 ? qa_rd64(q, q->c64.r[X64_RSP]) : qa_rd32(q, q->c32.r[X86_ESP]);
+    snprintf(q->last_call, sizeof(q->last_call), "%s vector %u", lib->def->name, vec);
     for (i = 0; i < lib->def->nfuncs; i++)
         if (lib->def->funcs[i].lvo == q->cur_lvo && lib->def->funcs[i].fn) {
             if (q->trace)
@@ -317,7 +319,7 @@ static int int64_hook(x64cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa
 
 /* --------------------------------------------------------------- libraries */
 static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
-                                          &qa_autoinit_lib, &qa_timer_dev };
+                                          &qa_autoinit_lib, &qa_timer_dev, &qa_bsdsocket_lib };
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
 {
@@ -374,7 +376,11 @@ uint64_t qa_open_library(qa_ctx *q, const char *name, uint32_t version)
             return known[i]->version >= version ? make_lib(q, known[i]) : 0;
     {
         const qa_libdef *d = qa_crt_libdef(q, b);
-        if (d) return make_lib(q, d);
+        if (d) {
+            uint64_t base = make_lib(q, d);
+            if (base && q->ctype_off && !strcmp(b, "stdc.library")) qa_crt_ctype(q, base + q->ctype_off);
+            return base;
+        }
         d = qa_gui_libdef(q, b, version);
         if (d) return make_lib(q, d);
     }
@@ -511,15 +517,39 @@ static void arm_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, 
     for (k = 1; k < n; k++) {
         const uint8_t *sy = e + off + k * 24;
         uint64_t a = SYM_ADDR(sy), lit, var;
-        uint32_t w[6];
+        uint32_t w[6], vec;
         const char *nm = SYM_NAME(sy);
         int i;
         if ((sy[4] & 15) != 2 /* STT_FUNC */ || !a || !*nm) continue;
+        if (!strcmp(nm, "__ctype_init")) {   /* __ctype_b_ptr = &StdCBase->__ctype_b: the field's offset */
+            uint32_t o;
+            for (o = 0; o < 256 && !q->ctype_off; o++) {
+                if (q->arm) {
+                    uint32_t x = qa_rd32(q, a + (o & ~3u));
+                    if (!(o & 3) && (x & 0xFFC003E0u) == 0x91000000u) q->ctype_off = (x >> 10) & 0xFFF;   /* add xd, x0, #off */
+                } else if (qa_rd8(q, a + o) == 0x48 && qa_rd8(q, a + o + 1) == 0x8D) {               /* lea off(%rdx),%rax */
+                    if (qa_rd8(q, a + o + 2) == 0x82) q->ctype_off = qa_rd32(q, a + o + 3);
+                    else if (qa_rd8(q, a + o + 2) == 0x42) q->ctype_off = qa_rd8(q, a + o + 3);
+                }
+            }
+            if (q->ctype_off >= 512) q->ctype_off = 0;
+        }
         for (i = 0; i < 6; i++) w[i] = qa_rd32(q, a + 4u * i);
-        if ((w[0] & 0xFF00001Fu) != 0x58000010u || w[1] != 0xF9400210u || (w[2] & 0xFFE0001Fu) != 0xD2800011u
-            || w[3] != 0xCB110211u || w[4] != 0xF9400231u || w[5] != 0xD61F0220u) continue;
-        lit = a + (uint64_t)(((int64_t)(int32_t)(w[0] << 8) >> 13) * 4);
-        var = qa_rd64(q, lit);
+        if (!q->arm) {   /* x86_64: movabs $XBase,%r11 ; mov (%r11),%r11 ; jmp *-vec*8(%r11) */
+            int32_t disp;
+            if ((w[0] & 0xFFFF) != 0xBB49u || qa_rd32(q, a + 10) != 0x411B8B4Du
+                || (qa_rd32(q, a + 14) & 0xFFFF) != 0xA3FFu) continue;
+            disp = (int32_t)qa_rd32(q, a + 16);
+            if (disp >= 0 || (-disp) % 8) continue;
+            var = qa_rd64(q, a + 2);
+            vec = (uint32_t)(-disp) / 8;
+        } else {
+            if ((w[0] & 0xFF00001Fu) != 0x58000010u || w[1] != 0xF9400210u || (w[2] & 0xFFE0001Fu) != 0xD2800011u
+                || w[3] != 0xCB110211u || w[4] != 0xF9400231u || w[5] != 0xD61F0220u) continue;
+            lit = a + (uint64_t)(((int64_t)(int32_t)(w[0] << 8) >> 13) * 4);
+            var = qa_rd64(q, lit);
+            vec = ((w[2] >> 5) & 0xFFFF) / 8;
+        }
         for (j = 1; j < n; j++) {
             const uint8_t *s2 = e + off + j * 24;
             const char *bn = SYM_NAME(s2);
@@ -532,7 +562,7 @@ static void arm_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, 
             t += q->narmstub++;
             for (c = 0; c < L - 4 && c < 16; c++) t->lib[c] = (char)(bn[c] >= 'A' && bn[c] <= 'Z' ? bn[c] + 32 : bn[c]);
             strcpy(t->lib + c, ".library");
-            t->v.vec = (unsigned short)(((w[2] >> 5) & 0xFFFF) / 8);
+            t->v.vec = (unsigned short)vec;
             {   /* "__mkdir_PosixCBase_wrapper": a stub the SDK names after its base */
                 size_t nl = strlen(nm), bl = strlen(bn);
                 if (nl > bl + 11 && !strncmp(nm, "__", 2) && !strcmp(nm + nl - 8, "_wrapper")
@@ -582,6 +612,7 @@ int qa_load(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry)
         if (al < 16) al = 16;
         at = (at + al - 1) & ~(al - 1);
         sbase[i] = at;
+        if (getenv("QRX_AROS86_MAP")) fprintf(stderr, "[aros86] section %u at %llx size %llx\n", i, (unsigned long long)at, (unsigned long long)sz);
         if (!map(q, at & ~(uint64_t)0xFFF, ((at + sz + 0xFFF) & ~(uint64_t)0xFFF) - (at & ~(uint64_t)0xFFF))) goto fail;
         if (SH_TYPE(i) != 8 /* NOBITS */) {
             if (SH_OFF(i) + sz > size) goto fail;
@@ -640,7 +671,7 @@ int qa_load(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry)
             }
         }
     }
-    if (q->arm && symsec) arm_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
+    if ((q->arm || q->is64) && symsec) arm_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
     free(sbase);
     if (!*entry) { snprintf(q->error, sizeof(q->error), "no code section"); return -1; }
     return 0;
@@ -726,21 +757,26 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
         a[0] = 0; a[1] = 0;
     }
     r = qa_call_guest(q, entry, 3, a, &ok);
+    if (!ok && !q->exited) {   /* describe the fault now: the atexit functions below change the CPU state */
+        char buf[400];
+        if (q->arm) a64_describe_fault(&q->ca, buf, sizeof(buf));
+        else if (q->is64) x64_describe_fault(&q->c64, buf, sizeof(buf)); else x86_describe_fault(&q->c32, buf, sizeof(buf));
+        if (q->last_call[0])
+            snprintf(q->error, sizeof(q->error), "%s\nQRXAROS86: last library call: %s, returning to %llx", buf, q->last_call,
+                     (unsigned long long)q->last_ret);
+        else
+            snprintf(q->error, sizeof(q->error), "%s", buf);
+    }
     {   /* atexit functions of the C runtime (they may call exit() again: ignored) */
         int was = q->exited;
         q->exited = 0;
         if (q->arm) q->ca.stop = 0; else if (q->is64) q->c64.stop = 0; else q->c32.stop = 0;
         qa_crt_exit(q);
+        qa_net_cleanup(q);
         q->exited = was;
     }
     if (q->exited) return (int)q->exit_code;
-    if (!ok) {
-        char buf[400];
-        if (q->arm) a64_describe_fault(&q->ca, buf, sizeof(buf));
-        else if (q->is64) x64_describe_fault(&q->c64, buf, sizeof(buf)); else x86_describe_fault(&q->c32, buf, sizeof(buf));
-        snprintf(q->error, sizeof(q->error), "%s", buf);
-        return -1;
-    }
+    if (!ok) return -1;
     return (int)(int32_t)r;
 }
 

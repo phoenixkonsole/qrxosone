@@ -77,7 +77,10 @@ int main(int argc, char **argv)
     if (qa_load(&q, elf, size, &entry)) { fprintf(stderr, "QRXAROS86: %s: %s\n", path, q.error); return 20; }
     free(elf);
     rc = qa_run(&q, entry, args);
-    if (rc < 0 && q.error[0]) { fprintf(stderr, "QRXAROS86: %s stopped: %s\n", q.progname, q.error); rc = 20; }
+    if (rc < 0 && q.error[0]) {
+        fprintf(stderr, "QRXAROS86: %s stopped: %s\n", q.progname, q.error);
+        rc = 20;
+    }
     if (stats) {
         uint32_t k;
         fprintf(stderr, "QRXAROS86 (%s): %llu instructions, %llu library calls\n", q.arm ? "AArch64" : q.is64 ? "x86_64" : "i386",
