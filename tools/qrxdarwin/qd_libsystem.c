@@ -806,6 +806,9 @@ static void f_dup2(qd_t *q) { CHECK(dup2((int)A(0), (int)A(1))); }
 static void f_readlink(qd_t *q) { char b[4096]; CHECK(readlink(host(q, A(0), b), (char *)P(1), A(2))); }
 static void f_symlink(qd_t *q) { char b[4096], c[4096]; CHECK(symlink(host(q, A(0), b), host(q, A(1), c))); }
 static void f_chmod(qd_t *q) { char b[4096]; CHECK(chmod(host(q, A(0), b), (mode_t)A(1))); }
+/* signals: nothing is delivered to the program; sigaction/signal report an empty previous handler */
+static void f_sigaction(qd_t *q) { if (A(2)) memset(qd_ptr(q, A(2)), 0, 12); RET(0); }
+static void f_signal(qd_t *q) { RET(0); }
 static void f_umask(qd_t *q) { RET(umask((mode_t)A(0))); }
 /* mkstemp/mkdtemp: fill the guest template's trailing X's, create on the host path */
 static int mktemp_try(qd_t *q, int dir)
@@ -1355,7 +1358,7 @@ const qd_export_t qd_libsystem[] = {
     { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
     { "_mkdir", f_mkdir }, { "_rename", f_rename }, { "_access", f_access }, { "_chdir", f_chdir },
     { "_getcwd", f_getcwd }, { "_isatty", f_isatty }, { "_dup", f_dup }, { "_dup2", f_dup2 },
-    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_mkstemp", f_mkstemp }, { "_mkdtemp", f_mkdtemp },
+    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_sigaction", f_sigaction }, { "_signal", f_signal }, { "_mkstemp", f_mkstemp }, { "_mkdtemp", f_mkdtemp },
     { "_realpath", f_realpath }, { "_opendir", f_opendir }, { "_readdir", f_readdir }, { "_readdir_r", f_readdir_r },
     { "___udivdi3", f___udivdi3 }, { "___umoddi3", f___umoddi3 }, { "___divdi3", f___divdi3 }, { "___moddi3", f___moddi3 },
     { "___cmpdi2", f___cmpdi2 }, { "___ucmpdi2", f___ucmpdi2 }, { "___floatdidf", f___floatdidf },
@@ -1441,6 +1444,15 @@ const qd_export_t *qd_lookup(const char *name)
         if (!strcmp(lk[k]->name, name))
             return lk[k];
         k = (k + 1) & (nlk - 1);
+    }
+    /* SDK variants share the plain function: printf$LDBL128 (128-bit long double),
+     * open$UNIX2003, fopen$DARWIN_EXTSN, ... */
+    const char *d = strchr(name, '$');
+    if (d && d != name && d - name < 255) {
+        char b[256];
+        memcpy(b, name, (size_t)(d - name));
+        b[d - name] = 0;
+        return qd_lookup(b);
     }
     return NULL;
 }

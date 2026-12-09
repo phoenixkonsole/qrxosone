@@ -190,6 +190,12 @@ CoreGraphics-Bitmap-Kontexte und misst Text mit ATSUI. Beides fehlt noch (`CGBit
 `ATSUCreateTextLayout`), deshalb beendet es sich danach. Nächster großer Baustein: ein Quartz-2D-Software-Renderer
 (Pfade, Füllungen, Bilder, Text) und ATSUI-Textlayout auf FreeType-Basis.
 
+Opera 10.63 (letzte PPC-Version, von afterdawn.com) lädt ebenfalls sein Framework (dazu: `dlopen` von
+Systembibliotheken, Symbolvarianten wie `sprintf$LDBL128` fallen auf die einfache Funktion zurück, `sigaction`).
+10.63 ist aber eine Cocoa-Anwendung (eigene Unterklassen von NSApplication-Delegate, NSWindow, NSView, dazu
+Growl und GStreamer) und springt für `objc_msgSend` direkt an die feste Adresse 0xfffeff00 (GCCs
+`-fobjc-direct-dispatch`). Es braucht also den Objective-C-1-Laufzeitkern und eine Foundation/AppKit-Teilmenge (M6).
+
 Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel, Opera-Funktionen.
 
 ## Fahrplan
