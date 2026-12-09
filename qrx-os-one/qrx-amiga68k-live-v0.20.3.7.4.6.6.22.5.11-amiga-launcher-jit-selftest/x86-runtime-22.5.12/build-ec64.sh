@@ -25,7 +25,7 @@ chmod +x "$OUT/cc64"
 bash "$HERE/qmath/build-qmath.sh" "$OUT/cc64" "$(dirname "$CLANG")/llvm-ar" "$OUT" -O2
 "$OUT/cc64" -O2 -std=gnu99 -Wall -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
     -o "$OUT/qrx-win32" "$HERE/core/qrx86core.c" \
-    "$HERE"/win32/{hle,ne,pe,kernel,user,gdi,ansi,files,dx,extra,threads,compat,com,storage,net,dplay,sound_ec64,backend_headless,backend_aros,qrx_win32_main,modern}.c \
+    "$HERE"/win32/{hle,ne,pe,kernel,user,gdi,ansi,files,dx,extra,threads,compat,com,storage,crypt,mcifile,net,dplay,sound_ec64,backend_headless,backend_aros,qrx_win32_main,modern}.c \
     "$OUT/libqmath.a" -lcybergraphics
 echo "qrx-win32 for m68k64: $OUT/qrx-win32"
 "$OUT/cc64" -O2 -std=gnu99 -Wall -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
@@ -47,7 +47,7 @@ if [[ -n "$FT" ]]; then
   "$(dirname "$CLANG")/llvm-ar" rcs "$OUT/libfreetype.a" "$OUT"/ft/obj/*.o
   "$OUT/cc64" -O2 -std=gnu99 -Wall -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function -DQRX_FREETYPE \
       -I"$OUT/ft/cfg" -I"$FT/include" -o "$OUT/qrx-win64" "$HERE/core/qrx86core.c" "$HERE/core/qrx64core.c" \
-      "$HERE"/win32/{hle,ne,pe,kernel,user,gdi,ansi,files,dx,extra,threads,compat,com,storage,net,dplay,sound_ec64,backend_headless,backend_aros,modern}.c \
+      "$HERE"/win32/{hle,ne,pe,kernel,user,gdi,ansi,files,dx,extra,threads,compat,com,storage,crypt,mcifile,net,dplay,sound_ec64,backend_headless,backend_aros,modern}.c \
       "$HERE/win64/qrx_win64.c" "$HERE/win64/authenticode.c" "$OUT/libfreetype.a" "$OUT/libqmath.a" -lcybergraphics
   echo "qrx-win64 for m68k64: $OUT/qrx-win64"
 fi

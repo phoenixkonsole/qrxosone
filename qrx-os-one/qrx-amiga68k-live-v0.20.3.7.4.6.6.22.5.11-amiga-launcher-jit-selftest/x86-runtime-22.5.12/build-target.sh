@@ -36,4 +36,4 @@ build qrx-i386 "$HERE/core/qrx86core.c" "$HERE/linux/qrx86linux.c" "$HERE/linux/
 build qrx-x64 "$HERE/core/qrx64core.c" "$HERE/linux64/qrx64linux.c" "$HERE/linux64/qrx_x64_main.c" "$QM"
 # test helper (not installed on the LiveCD): real input events for the FS-UAE scenario
 build QRXInput "$HERE/tests/amiga/qrx_input.c"
-build qrx-win32 "$HERE/core/qrx86core.c" "$HERE"/win32/{hle,ne,pe,kernel,user,gdi,ansi,files,dx,extra,threads,compat,net,dplay,sound_ec64,backend_headless,backend_aros,qrx_win32_main,modern}.c "$QM" -lcybergraphics
+build qrx-win32 "$HERE/core/qrx86core.c" "$HERE"/win32/{hle,ne,pe,kernel,user,gdi,ansi,files,dx,extra,threads,compat,com,storage,crypt,mcifile,net,dplay,sound_ec64,backend_headless,backend_aros,qrx_win32_main,modern}.c "$QM" -lcybergraphics
