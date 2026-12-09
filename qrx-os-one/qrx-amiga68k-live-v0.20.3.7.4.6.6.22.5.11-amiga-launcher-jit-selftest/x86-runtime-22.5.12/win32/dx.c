@@ -1547,6 +1547,9 @@ FN(dv_GetCapabilities) { dxobj *d = ob(w, a[0], OB_DID); if (!d) return DDERR_IN
 FN(dv_ok) { UNUSED; return DD_OK; }
 FN(dv_GetDeviceState) {                  /* (this, size, data) */
     dxobj *d = ob(w, a[0], OB_DID);
+    static int dbg = -1;
+    if (dbg < 0) dbg = getenv("QRX_DI_LOG") != NULL;
+    if (dbg && d) { static unsigned n; if (n++ % 200 == 0) qw_log(w, "DI GetDeviceState kind %d size %u (call %u)", d->kind, a[1], n); }
     qw_input_poll(w);
     if (!d) return DDERR_INVALIDPARAMS;
     if (d->kind == 3) {                       /* DIJOYSTATE / DIJOYSTATE2: axes centred, POVs centred, no buttons */
@@ -1578,6 +1581,7 @@ FN(dv_GetDeviceData) {                   /* (this, objsize, data, inout, flags):
     uint8_t k[256];
     int i;
     if (!d) return DDERR_INVALIDPARAMS;
+    if (getenv("QRX_DI_LOG")) { static unsigned n; if (n++ % 200 == 0) qw_log(w, "DI GetDeviceData kind %d (call %u)", d->kind, n); }
     qw_input_poll(w);
     if (d->kind == 3) { if (a[3]) WR32(a[3], 0); return DD_OK; }     /* the gamepad never changes */
     if (d->kind != 1) {                              /* mouse: DIMOFS_X 0, _Y 4, _BUTTON0.. 12.. */

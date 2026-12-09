@@ -936,8 +936,24 @@ FN(k_HeapAlloc) { return qw_alloc(w, a[2]); }
 FN(k_HeapFree) { qw_free(w, a[2]); return 1; }
 FN(k_HeapReAlloc) { uint32_t b[2]; b[0] = a[2]; b[1] = a[3]; return m_realloc(w, b); }
 FN(k_HeapSize) { return qw_size(w, a[2]); }
+/* Allocations VirtualAlloc made from the heap, so that MEM_RELEASE gives them back: Gish's
+   setup runtime takes and releases 200 KB blocks thousands of times. */
+static struct va { uint32_t ret, raw; } *g_va;
+static int g_nva, g_cva;
+static uint32_t va_note(qwin *w, uint32_t raw, uint32_t align, uint32_t n)
+{
+    uint32_t ret, k;
+    uint8_t z[4096];
+    if (!raw) return 0;
+    ret = (raw + align - 1u) & ~(align - 1u);
+    memset(z, 0, sizeof(z));                     /* committed pages read as zero, also when the heap reuses a block */
+    for (k = 0; k < n; k += sizeof(z)) x86_write_mem(C, ret + k, z, n - k < sizeof(z) ? n - k : (uint32_t)sizeof(z));
+    if (g_nva == g_cva) { int nc = g_cva ? g_cva * 2 : 256; struct va *p = (struct va *)realloc(g_va, (size_t)nc * sizeof(*p)); if (!p) return ret; g_va = p; g_cva = nc; }
+    g_va[g_nva].ret = ret; g_va[g_nva].raw = raw; g_nva++;
+    return ret;
+}
 FN(k_VirtualAlloc) {
-    uint32_t n = (a[1] + 0xFFFu) & ~0xFFFu, r;
+    uint32_t n = (a[1] + 0xFFFu) & ~0xFFFu;
     /* Reserve first, commit page by page later: a commit inside memory the program already got
        is that memory. The heap of Microsoft's C runtime works this way. */
     if (a[0] && x86_is_mapped(C, a[0]) && (!n || x86_is_mapped(C, a[0] + n - 1u))) return a[0] & ~0xFFFu;
@@ -951,22 +967,22 @@ FN(k_VirtualAlloc) {
     /* A reservation starts on a 64 KB boundary, as under Windows. Delphi's heap commits and
        decommits 16 KB units counted from the address: from 10002000 it left 8 KB of old data
        committed and later read it as a block header (the Inno Setup of islepro). */
-    if (!a[0] && (a[2] & 0x2000u)) {
-        r = qw_alloc(w, n + 0x10000);
-        return r ? (r + 0xFFFFu) & ~0xFFFFu : 0;
-    }
-    r = qw_alloc(w, n + 0x1000);
-    return (r + 0xFFFu) & ~0xFFFu;
+    if (!a[0] && (a[2] & 0x2000u)) return va_note(w, qw_alloc(w, n + 0x10000), 0x10000u, n);
+    return va_note(w, qw_alloc(w, n + 0x1000), 0x1000u, n);
 }
 /* Decommitted pages come back zero when they are committed again, and Delphi's heap counts on it.
-   Nothing is unmapped: a later commit there is what VirtualAlloc above answers. */
+   Nothing is unmapped: a later commit there is what VirtualAlloc above answers. MEM_RELEASE of a
+   whole allocation gives its memory back to the heap. */
 FN(k_VirtualFree) {
     if ((a[2] & 0x4000u) && qw_in_file_view(a[0])) { w->last_error = 87; return 0; }   /* not for file views */
     if (a[2] & 0x4000u) {               /* MEM_DECOMMIT */
         uint32_t i, from = a[0] & ~0xFFFu, n = (a[1] + (a[0] & 0xFFFu) + 0xFFFu) & ~0xFFFu;
         if (x86_is_mapped(C, from) && n && x86_is_mapped(C, from + n - 1u)) for (i = 0; i < n; i += 4u) WR32(from + i, 0);
     }
-    UNUSED;
+    if ((a[2] & 0x8000u) && a[0]) {     /* MEM_RELEASE */
+        int i;
+        for (i = g_nva - 1; i >= 0; i--) if (g_va[i].ret == a[0]) { qw_free(w, g_va[i].raw); g_va[i] = g_va[--g_nva]; break; }
+    }
     return 1;
 }
 FN(k_VirtualProtect) { if (a[3]) WR32(a[3], 0x04); UNUSED; return 1; }
