@@ -160,7 +160,24 @@ werden; sie liegt deshalb nicht im Repository, auch keine Bildschirmfotos. Dafü
   `QRX_DARWIN_GL_FRAME=n` (Zustand und Bildinhalt nach jedem Zeichenaufruf des Frames n, mit
   `QRX_DARWIN_GL_PIXEL=x,y` ein Pixel), `QRX_DARWIN_WATCH=adr` mit `QRX_DARWIN_JIT=0` (Schreibzugriffe beobachten).
 
-Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel.
+### Opera (in Arbeit)
+
+Opera für Mac ist ein kleiner Starter, der `Contents/Frameworks/Opera.framework` (Carbon, C++) per CFBundle lädt.
+Dafür kann der Lader jetzt:
+
+- Bilder verschieben (Slide): ein Bild, dessen Wunschadresse belegt ist (Opera.framework will Adresse 0 wie das
+  Programm), kommt in den nächsten freien 1-MB-Bereich unter dem Heap; die lokalen Relokationen (VANILLA und
+  `PPC_RELOC_PB_LA_PTR`, auch gestreut) werden angewendet.
+- Relokationsadressen zählen ab dem ersten Segment einschließlich `__PAGEZERO` (wie dyld); vorher landeten externe
+  Relokationen von Programmen um 0x1000 daneben (CFSTR-Konstanten ohne Klasse).
+- `dlopen`/`dlsym`/`dlerror`/`dlclose`, dyld-Bildliste (`_dyld_image_count`, `_dyld_get_image_header`,
+  `_dyld_get_image_vmaddr_slide`, `_dyld_get_image_name`), `NSLookupSymbolInImage`/`NSAddressOfSymbol`,
+  `__keymgr_global` im Aufbau von 10.4, Frameworks ohne Info.plist (Programmname = Ordnername).
+
+Stand: Opera 10.00 Beta 1 lädt das Framework und ruft `WidgetInitLibrary`; es fehlen noch 468 Funktionen, vor allem
+ATSUI (Text), CoreGraphics-Zeichnen, QuickDraw-Regionen, Drag & Drop, CFSocket, Drucken, AddressBook.
+
+Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel, Opera-Funktionen.
 
 ## Fahrplan
 

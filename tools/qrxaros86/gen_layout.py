@@ -47,9 +47,35 @@ FIELDS = [
     ('WBStartup', 'sm_Message'), ('WBStartup', 'sm_Process'), ('WBStartup', 'sm_Segment'), ('WBStartup', 'sm_NumArgs'),
     ('WBStartup', 'sm_ToolWindow'), ('WBStartup', 'sm_ArgList'), ('WBStartup', None),
     ('WBArg', 'wa_Lock'), ('WBArg', 'wa_Name'), ('WBArg', None),
+    ('Window', 'NextWindow'), ('Window', 'LeftEdge'), ('Window', 'TopEdge'), ('Window', 'Width'), ('Window', 'Height'), ('Window', 'MouseY'), ('Window', 'MouseX'), ('Window', 'MinWidth'), ('Window', 'MinHeight'), ('Window', 'MaxWidth'), ('Window', 'MaxHeight'), ('Window', 'Flags'), ('Window', 'MenuStrip'), ('Window', 'Title'), ('Window', 'FirstRequest'), ('Window', 'ReqCount'), ('Window', 'WScreen'), ('Window', 'RPort'), ('Window', 'BorderLeft'), ('Window', 'BorderTop'), ('Window', 'BorderRight'), ('Window', 'BorderBottom'), ('Window', 'BorderRPort'), ('Window', 'FirstGadget'), ('Window', 'Parent'), ('Window', 'Descendant'), ('Window', 'IDCMPFlags'), ('Window', 'UserPort'), ('Window', 'WindowPort'), ('Window', 'MessageKey'), ('Window', 'DetailPen'), ('Window', 'BlockPen'), ('Window', 'CheckMark'), ('Window', 'ScreenTitle'), ('Window', 'GZZMouseX'), ('Window', 'GZZMouseY'), ('Window', 'GZZWidth'), ('Window', 'GZZHeight'), ('Window', 'UserData'), ('Window', 'WLayer'), ('Window', 'IFont'), ('Window', 'MoreFlags'), ('Window', None),
+    ('Screen', 'NextScreen'), ('Screen', 'FirstWindow'), ('Screen', 'LeftEdge'), ('Screen', 'TopEdge'), ('Screen', 'Width'), ('Screen', 'Height'), ('Screen', 'MouseY'), ('Screen', 'MouseX'), ('Screen', 'Flags'), ('Screen', 'Title'), ('Screen', 'DefaultTitle'), ('Screen', 'BarHeight'), ('Screen', 'BarVBorder'), ('Screen', 'BarHBorder'), ('Screen', 'MenuVBorder'), ('Screen', 'MenuHBorder'), ('Screen', 'WBorTop'), ('Screen', 'WBorLeft'), ('Screen', 'WBorRight'), ('Screen', 'WBorBottom'), ('Screen', 'Font'), ('Screen', 'ViewPort'), ('Screen', 'RastPort'), ('Screen', 'BitMap_OBSOLETE'), ('Screen', 'LayerInfo'), ('Screen', 'FirstGadget'), ('Screen', 'DetailPen'), ('Screen', 'BlockPen'), ('Screen', 'UserData'), ('Screen', None),
+    ('RastPort', 'Layer'), ('RastPort', 'BitMap'), ('RastPort', 'AreaPtrn'), ('RastPort', 'TmpRas'), ('RastPort', 'AreaInfo'), ('RastPort', 'GelsInfo'), ('RastPort', 'Mask'), ('RastPort', 'FgPen'), ('RastPort', 'BgPen'), ('RastPort', 'AOlPen'), ('RastPort', 'DrawMode'), ('RastPort', 'AreaPtSz'), ('RastPort', 'Flags'), ('RastPort', 'LinePtrn'), ('RastPort', 'cp_x'), ('RastPort', 'cp_y'), ('RastPort', 'Font'), ('RastPort', 'AlgoStyle'), ('RastPort', 'TxFlags'), ('RastPort', 'TxHeight'), ('RastPort', 'TxWidth'), ('RastPort', 'TxBaseline'), ('RastPort', 'TxSpacing'), ('RastPort', 'RP_User'), ('RastPort', None),
+    ('IntuiMessage', 'ExecMessage'), ('IntuiMessage', 'Class'), ('IntuiMessage', 'Code'), ('IntuiMessage', 'Qualifier'), ('IntuiMessage', 'IAddress'), ('IntuiMessage', 'MouseX'), ('IntuiMessage', 'MouseY'), ('IntuiMessage', 'Seconds'), ('IntuiMessage', 'Micros'), ('IntuiMessage', 'IDCMPWindow'), ('IntuiMessage', 'SpecialLink'), ('IntuiMessage', None),
+    ('TextFont', 'tf_Message'), ('TextFont', 'tf_YSize'), ('TextFont', 'tf_Style'), ('TextFont', 'tf_Flags'), ('TextFont', 'tf_XSize'), ('TextFont', 'tf_Baseline'), ('TextFont', 'tf_BoldSmear'), ('TextFont', 'tf_Accessors'), ('TextFont', 'tf_LoChar'), ('TextFont', 'tf_HiChar'), ('TextFont', 'tf_CharData'), ('TextFont', 'tf_Modulo'), ('TextFont', 'tf_CharLoc'), ('TextFont', 'tf_CharSpace'), ('TextFont', 'tf_CharKern'), ('TextFont', None),
+    ('TextAttr', 'ta_Name'), ('TextAttr', 'ta_YSize'), ('TextAttr', 'ta_Style'), ('TextAttr', 'ta_Flags'), ('TextAttr', None),
+    ('TextExtent', 'te_Width'), ('TextExtent', 'te_Height'), ('TextExtent', 'te_Extent'), ('TextExtent', None),
+    ('BitMap', 'BytesPerRow'), ('BitMap', 'Rows'), ('BitMap', 'Flags'), ('BitMap', 'Depth'), ('BitMap', 'Planes'), ('BitMap', None),
+    ('Layer', 'front'), ('Layer', 'back'), ('Layer', 'ClipRect'), ('Layer', 'rp'), ('Layer', 'bounds'), ('Layer', 'Flags'), ('Layer', 'SuperBitMap'), ('Layer', 'Width'), ('Layer', 'Height'), ('Layer', 'Window'), ('Layer', 'Scroll_X'), ('Layer', 'Scroll_Y'), ('Layer', None),
+    ('Rectangle', 'MinX'), ('Rectangle', 'MinY'), ('Rectangle', 'MaxX'), ('Rectangle', 'MaxY'), ('Rectangle', None),
+    ('DrawInfo', 'dri_Version'), ('DrawInfo', 'dri_NumPens'), ('DrawInfo', 'dri_Pens'), ('DrawInfo', 'dri_Font'), ('DrawInfo', 'dri_Depth'), ('DrawInfo', 'dri_Resolution'), ('DrawInfo', 'dri_Flags'), ('DrawInfo', 'dri_CheckMark'), ('DrawInfo', 'dri_AmigaKey'), ('DrawInfo', None),
+    ('NewWindow', 'LeftEdge'), ('NewWindow', 'TopEdge'), ('NewWindow', 'Width'), ('NewWindow', 'Height'), ('NewWindow', 'DetailPen'), ('NewWindow', 'BlockPen'), ('NewWindow', 'IDCMPFlags'), ('NewWindow', 'Flags'), ('NewWindow', 'FirstGadget'), ('NewWindow', 'CheckMark'), ('NewWindow', 'Title'), ('NewWindow', 'Screen'), ('NewWindow', 'BitMap'), ('NewWindow', 'MinWidth'), ('NewWindow', 'MinHeight'), ('NewWindow', 'MaxWidth'), ('NewWindow', 'MaxHeight'), ('NewWindow', 'Type'), ('NewWindow', None),
+    ('Gadget', 'NextGadget'), ('Gadget', 'LeftEdge'), ('Gadget', 'TopEdge'), ('Gadget', 'Width'), ('Gadget', 'Height'), ('Gadget', 'Flags'), ('Gadget', 'Activation'), ('Gadget', 'GadgetType'), ('Gadget', 'GadgetRender'), ('Gadget', 'SelectRender'), ('Gadget', 'GadgetText'), ('Gadget', 'MutualExclude'), ('Gadget', 'SpecialInfo'), ('Gadget', 'GadgetID'), ('Gadget', 'UserData'), ('Gadget', None),
+    ('IntuiText', 'FrontPen'), ('IntuiText', 'BackPen'), ('IntuiText', 'DrawMode'), ('IntuiText', 'LeftEdge'), ('IntuiText', 'TopEdge'), ('IntuiText', 'ITextFont'), ('IntuiText', 'IText'), ('IntuiText', 'NextText'), ('IntuiText', None),
+    ('Image', 'LeftEdge'), ('Image', 'TopEdge'), ('Image', 'Width'), ('Image', 'Height'), ('Image', 'Depth'), ('Image', 'ImageData'), ('Image', 'PlanePick'), ('Image', 'PlaneOnOff'), ('Image', 'NextImage'), ('Image', None),
+    ('ViewPort', 'ColorMap'), ('ViewPort', 'DWidth'), ('ViewPort', 'DHeight'), ('ViewPort', 'DxOffset'), ('ViewPort', 'DyOffset'), ('ViewPort', 'Modes'), ('ViewPort', None),
+    ('EasyStruct', 'es_StructSize'), ('EasyStruct', 'es_Flags'), ('EasyStruct', 'es_Title'), ('EasyStruct', 'es_TextFormat'), ('EasyStruct', 'es_GadgetFormat'), ('EasyStruct', None),
+    ('Menu', 'NextMenu'), ('Menu', 'LeftEdge'), ('Menu', 'TopEdge'), ('Menu', 'Width'), ('Menu', 'Height'), ('Menu', 'Flags'), ('Menu', 'MenuName'), ('Menu', 'FirstItem'), ('Menu', None),
+    ('MenuItem', 'NextItem'), ('MenuItem', 'LeftEdge'), ('MenuItem', 'TopEdge'), ('MenuItem', 'Width'), ('MenuItem', 'Height'), ('MenuItem', 'Flags'), ('MenuItem', 'MutualExclude'), ('MenuItem', 'ItemFill'), ('MenuItem', 'SelectFill'), ('MenuItem', 'Command'), ('MenuItem', 'SubItem'), ('MenuItem', 'NextSelect'), ('MenuItem', None),
+    ('NewGadget', 'ng_LeftEdge'), ('NewGadget', 'ng_TopEdge'), ('NewGadget', 'ng_Width'), ('NewGadget', 'ng_Height'), ('NewGadget', 'ng_GadgetText'), ('NewGadget', 'ng_TextAttr'), ('NewGadget', 'ng_GadgetID'), ('NewGadget', 'ng_Flags'), ('NewGadget', 'ng_VisualInfo'), ('NewGadget', 'ng_UserData'), ('NewGadget', None),
+    ('NewMenu', 'nm_Type'), ('NewMenu', 'nm_Label'), ('NewMenu', 'nm_CommKey'), ('NewMenu', 'nm_Flags'), ('NewMenu', 'nm_MutualExclude'), ('NewMenu', 'nm_UserData'), ('NewMenu', None),
+    ('IORequest', 'io_Message'), ('IORequest', 'io_Device'), ('IORequest', 'io_Unit'), ('IORequest', 'io_Command'), ('IORequest', 'io_Flags'), ('IORequest', 'io_Error'), ('IORequest', None),
+    ('IOStdReq', 'io_Actual'), ('IOStdReq', 'io_Length'), ('IOStdReq', 'io_Data'), ('IOStdReq', 'io_Offset'), ('IOStdReq', None),
+    ('timerequest', 'tr_time'), ('timerequest', None), ('timeval', 'tv_secs'), ('timeval', 'tv_micro'), ('timeval', None),
 ]
 HEADERS = ['exec/types.h', 'exec/execbase.h', 'exec/tasks.h', 'exec/ports.h', 'exec/semaphores.h',
-           'dos/dos.h', 'dos/dosextens.h', 'dos/rdargs.h', 'utility/tagitem.h', 'workbench/startup.h', 'stddef.h']
+           'dos/dos.h', 'dos/dosextens.h', 'dos/rdargs.h', 'utility/tagitem.h', 'workbench/startup.h', 'intuition/intuition.h',
+           'intuition/screens.h', 'graphics/rastport.h', 'graphics/text.h', 'graphics/gfx.h', 'graphics/clip.h',
+           'graphics/view.h', 'libraries/gadtools.h', 'exec/io.h', 'devices/timer.h', 'stddef.h']
 TARGETS = [('I386', 'i386-linux-gnu'), ('X64', 'x86_64-linux-gnu')]
 
 
@@ -68,7 +94,9 @@ def probe(gi, triple):
         asm = subprocess.run(['clang', '--target=' + triple, '-w', '-nostdinc', '-isystem',
                               subprocess.run(['clang', '-print-resource-dir'], capture_output=True, text=True).stdout.strip() + '/include',
                               '-I', gi, '-D__AROS__', '-S', '-O0', '-o', '-', c],
-                             capture_output=True, text=True, check=True).stdout
+                             capture_output=True, text=True)
+        if asm.returncode: sys.exit(asm.stderr[:3000])
+        asm = asm.stdout
     vals = {}
     cur = None
     for line in asm.splitlines():
