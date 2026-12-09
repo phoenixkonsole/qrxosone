@@ -725,8 +725,17 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   wie bei powersdl. Audio: SDL_OpenAudioDevice mit Callback (U8/S8/S16/U16 LSB/MSB, F32), der
   Callback wird aufgerufen, wann immer das Programm vorbeikommt, und auf 48 kHz Stereo gewandelt
   in den Audio-Ring gemischt. Speicher-/String-Hilfen, Zeit (GetTicks64 und Performance-Counter
-  mit 64-Bit-Ergebnis in r3:r4), Hints. Joysticks: keine. Noch nicht: RWops im SDL2-Layout,
-  SDL_vsnprintf/vsscanf, Atomics, die Zusatzbibliotheken sdl2_image/_mixer/_ttf.
+  mit 64-Bit-Ergebnis in r3:r4), Hints. Joysticks: keine. RWops im SDL2-Layout (Datei, Speicher; die
+  Funktionszeiger im RWops zeigen auf die eigenen Vektoren), SDL_LoadWAV_RW, SDL_BuildAudioCVT/
+  ConvertAudio, SDL_ConvertSurfaceFormat. Noch nicht: SDL_vsnprintf/vsscanf, Atomics.
+- `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
+  Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
+  IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.
+  Mix_*: wie powersdl_mixer (WAVE-Effekte in den Audio-Ring; Musik, also Ogg/MOD, stumm).
+  TTF_*: die Schrift muss als Datei da sein, gezeichnet wird aber mit dem eingebauten 8x8-Font,
+  auf die Punktgröße skaliert und vierfach überabgetastet (Blended mit Alpha, Solid mit Colorkey).
+  `tglGetProcAddress` (TinyGL-Vektor 4440, über ihn geht SDL_GL_GetProcAddress des Programms)
+  liefert 0: keine Erweiterungen, PolyPanzer nimmt dann seinen Weg ohne VBOs.
 - `powersdl.library`, `powersdl_mixer.library`, `tinygl.library` (2026-12-08, `qrx_mos_sdl.c`): SDL 1.2
   und TinyGL für MorphOS-Spiele (Kenta Chos Portierungen). Die Vektortabellen macht
   `gen_mos_sdl.py` aus den ppcinline-Headern des PowerSDL-SDKs (Aminet dev/misc/powersdl_sdk.lha) und
