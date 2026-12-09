@@ -15,6 +15,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+static int trace_skip(const char *name);
 
 #define SENTINEL (QA_STUBS)            /* returning here ends a guest call */
 #define NVEC 400u                      /* vectors of every library base (unknown ones log) */
@@ -289,7 +290,7 @@ static int trap(qa_ctx *q, uint32_t idx)
     snprintf(q->last_call, sizeof(q->last_call), "%s vector %u", lib->def->name, vec);
     for (i = 0; i < lib->def->nfuncs; i++)
         if (lib->def->funcs[i].lvo == q->cur_lvo && lib->def->funcs[i].fn) {
-            if (q->trace)
+            if (q->trace && !trace_skip(lib->def->funcs[i].name))
                 qa_log(q, "%s/%s(%llx, %llx, %llx, %llx)", lib->def->name, lib->def->funcs[i].name,
                        (unsigned long long)qa_arg(q, 0), (unsigned long long)qa_arg(q, 1),
                        (unsigned long long)qa_arg(q, 2), (unsigned long long)qa_arg(q, 3));
@@ -317,6 +318,24 @@ static int svc_hook(a64cpu *c, uint32_t imm) { return imm == QA_TRAP_VECTOR && t
 
 static int int32_hook(x86cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa_ctx *)c->user, c->r[X86_EAX]); }
 static int int64_hook(x64cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa_ctx *)c->user, (uint32_t)c->r[X64_RAX]); }
+
+/* QRX_AROS86_TRACE_SKIP=name,name...: calls --trace leaves out (a program's hot loops; in QRX OS One
+ * 64 every trace line goes through the console and slows the program down) */
+static int trace_skip(const char *name)
+{
+    static char list[1024];
+    static int init;
+    const char *p;
+    size_t n = strlen(name);
+    if (!init) {
+        const char *e = getenv("QRX_AROS86_TRACE_SKIP");
+        init = 1;
+        snprintf(list, sizeof(list), ",%s,", e ? e : "");
+    }
+    for (p = list; (p = strstr(p, name)) != NULL; p++)
+        if (p[-1] == ',' && p[n] == ',') return 1;
+    return 0;
+}
 
 /* --------------------------------------------------------------- libraries */
 static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
