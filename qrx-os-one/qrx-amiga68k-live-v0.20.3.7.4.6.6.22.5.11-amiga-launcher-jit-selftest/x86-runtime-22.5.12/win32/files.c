@@ -985,6 +985,14 @@ FN(f_FindNextFileA) { qfile *f = by_handle(a[0], QF_FIND); if (!f || !find_next(
 FN(f_FindClose) { return qw_file_close(w, a[0]); }
 
 /* --------------------------------------------------------------- msvcrt streams */
+/* The guest FILE's _flag (offset 12) follows the stream: _IOREAD 1, _IOWRT 2, _IORW 0x80 from
+ * the mode, _IOEOF 0x10 once a read ran out. Programs built with the C runtime's macros test
+ * it directly instead of calling feof (Weird Worlds' ini reader). */
+static void set_eof(qwin *w, qfile *f, int on)
+{
+    f->eof = on;
+    if (f->gfile) WR32(f->gfile + 12, (x86_rd32(C, f->gfile + 12) & ~0x10u) | (on ? 0x10u : 0));
+}
 static qfile *stream(uint32_t gfile)
 {
     int i;
@@ -1012,7 +1020,10 @@ static uint32_t do_fopen(qwin *w, const char *win, const char *mode)
      * that comes with it, zeroed (no owner). Without it fprintf waited in EnterCriticalSection
      * on whatever the next allocation left there (a window's data in the AROS guest). */
     g_f[i].gfile = qw_alloc(w, 32 + 24);
-    if (g_f[i].gfile) { uint32_t k; for (k = 0; k < 32 + 24; k += 4) WR32(g_f[i].gfile + k, 0); }
+    if (g_f[i].gfile) {
+        uint32_t k; for (k = 0; k < 32 + 24; k += 4) WR32(g_f[i].gfile + k, 0);
+        WR32(g_f[i].gfile + 12, strchr(mode, '+') ? 0x80u : mode[0] == 'r' ? 1u : 2u);
+    }
     if (w->verbose) qw_log(w, "fopen(%s, %s) -> %s", win, mode, host);
     return g_f[i].gfile;
 }
@@ -1036,32 +1047,32 @@ FN(f_fread) {
         size_t got = fread(buf, 1, chunk, f->f);
         if (got) x86_write_mem(C, a[0] + n, buf, (uint32_t)got);
         n += (uint32_t)got;
-        if (got < chunk) { f->eof = 1; break; }
+        if (got < chunk) { set_eof(w, f, 1); break; }
     }
     return n / a[1];
 }
-FN(f_fseek) { qfile *f = stream(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; f->eof = 0; return fseek(f->f, (long)(int32_t)a[1], a[2] == 1 ? SEEK_CUR : a[2] == 2 ? SEEK_END : SEEK_SET) ? 0xFFFFFFFFu : 0; }
+FN(f_fseek) { qfile *f = stream(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; set_eof(w, f, 0); return fseek(f->f, (long)(int32_t)a[1], a[2] == 1 ? SEEK_CUR : a[2] == 2 ? SEEK_END : SEEK_SET) ? 0xFFFFFFFFu : 0; }
 FN(f_ftell) { qfile *f = stream(a[0]); UNUSED; return f ? (uint32_t)ftell(f->f) : 0xFFFFFFFFu; }
-FN(f_rewind) { qfile *f = stream(a[0]); UNUSED; if (f) { rewind(f->f); f->eof = 0; } return 0; }
+FN(f_rewind) { qfile *f = stream(a[0]); UNUSED; if (f) { rewind(f->f); set_eof(w, f, 0); } return 0; }
 FN(f_feof) { qfile *f = stream(a[0]); UNUSED; return f ? (uint32_t)(f->eof || feof(f->f)) : 0; }
 FN(f_ferror) { qfile *f = stream(a[0]); UNUSED; return f ? (uint32_t)ferror(f->f) : 0; }
-FN(f_clearerr) { qfile *f = stream(a[0]); UNUSED; if (f) { clearerr(f->f); f->eof = 0; } return 0; }
-static int s_getc(qfile *f)
+FN(f_clearerr) { qfile *f = stream(a[0]); UNUSED; if (f) { clearerr(f->f); set_eof(w, f, 0); } return 0; }
+static int s_getc(qwin *w, qfile *f)
 {
     int ch = fgetc(f->f);
     if (ch == '\r' && f->text) { int n = fgetc(f->f); if (n == '\n') ch = '\n'; else if (n != EOF) ungetc(n, f->f); }
-    if (ch == EOF) f->eof = 1;
+    if (ch == EOF) set_eof(w, f, 1);
     return ch;
 }
-FN(f_fgetc) { qfile *f = stream(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; return (uint32_t)s_getc(f); }
-FN(f_ungetc) { qfile *f = stream(a[1]); UNUSED; if (!f || (int32_t)a[0] == -1) return 0xFFFFFFFFu; f->eof = 0; return (uint32_t)ungetc((int)(a[0] & 0xFF), f->f); }
+FN(f_fgetc) { qfile *f = stream(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; return (uint32_t)s_getc(w, f); }
+FN(f_ungetc) { qfile *f = stream(a[1]); UNUSED; if (!f || (int32_t)a[0] == -1) return 0xFFFFFFFFu; set_eof(w, f, 0); return (uint32_t)ungetc((int)(a[0] & 0xFF), f->f); }
 FN(f_fgets) {
     qfile *f = stream(a[2]);
     uint32_t i = 0;
     int ch = 0;
     if (!f || (int32_t)a[1] <= 0) return 0;
     while (i + 1 < a[1]) {
-        ch = s_getc(f);
+        ch = s_getc(w, f);
         if (ch == EOF) break;
         x86_wr8(C, a[0] + i++, (uint8_t)ch);
         if (ch == '\n') break;
