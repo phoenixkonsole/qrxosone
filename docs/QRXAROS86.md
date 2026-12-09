@@ -201,6 +201,42 @@ EdgeSnap (x86_64) starts in QRX OS One 64 as a commodity with its edgesnap.libra
 esnaptest passes 53 checks, not the ones on the stacking order of windows ("behind A and B").
 EdgeSnapPrefs and InstallerLG need muimaster.library (MUI).
 
+### muimaster.library: bridge to native Zune (2026-12-09)
+
+In QRX OS One 64 `OpenLibrary("muimaster.library")` from an AROS x86/ARM program opens the
+native muimaster (Zune, v19) and hands the program a library of trap stubs
+(`qrx_aros86_mui.c`). Each MUI object the program makes is a native Zune object; the program gets
+a small proxy in its own memory, whose class pointer (at obj-P, as AROS' inlined DoMethod reads
+it) points to a guest class whose h_Entry is a gate back into this layer. So DoMethod in the
+program's code reaches the native object:
+
+- tag lists and method messages are copied to the host and translated per attribute/method kind
+  (the table QRXMorphOS' MUI bridge uses, `qrx_mos_mui_tab.h`): objects, strings, string arrays,
+  hooks, tag lists; results and OM_GET values are translated back;
+- hooks in the program (MUIM_CallHook, MUIA_*_Hook, notifications) become native hooks whose
+  entry calls the guest's h_Entry through the interpreter;
+- MUIM_Application_NewInput/Input: the program's Wait on the returned signal mask is the native
+  application's signal, so the usual input loop works;
+- MUI_MakeObject (menus from NewMenu, Cycle/Radio entries), MUI_Request, MUI_Error, and
+  SetAttrsA/GetAttr/DisposeObject/NewObjectA of intuition on proxies.
+
+- **custom classes**: MUI_CreateCustomClass makes a Zune subclass whose dispatcher calls the
+  program's dispatcher (with the message translated into the program's memory); the program's
+  class has a cl_Super whose dispatcher is the gate, so DoSuperMethod reaches DoSuperMethodA on
+  the Zune class (with Zune's original message when the program passes its own on). The proxies
+  of such objects carry the program's instance data (INST_DATA) and a MUI_GlobalInfo for
+  `_app(obj)`. NewObject on the program's class makes the Zune object.
+
+On Linux (test build) muimaster stays "not available".
+
+Also for i386 ABI v0 programs: `__ctype_init` stores pointers into StdlibBase; their offset is read
+from the program and the tables filled (the case maps are int arrays there).
+
+EdgeSnapPrefs (x86_64) opens its preferences window with the three pages on QRXDesktop
+([picture](aminet/edgesnap-aros64-qrxdesktop.png)).
+InstallerLG (i386, ABI v0) runs its install script and shows its welcome page, a custom subclass
+of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-aros-qrxdesktop.png)).
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.

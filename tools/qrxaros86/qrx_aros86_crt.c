@@ -387,6 +387,42 @@ static uint64_t c_mkdir(qa_ctx *q)
     free(n);
     return (uint64_t)(int64_t)r;
 }
+static uint64_t c_chdir(qa_ctx *q)
+{
+    char *n = gstr(q, A(0)), h[QA_PATH * 2];
+    struct stat st;
+    int r = -1;
+    if (n && qa_host_path(q, n, h, sizeof(h)) && !stat(h, &st) && S_ISDIR(st.st_mode)) {
+        snprintf(q->curdir, sizeof(q->curdir), "%s", h);
+        r = 0;
+    } else set_errno(q, n ? ENOENT : EFAULT);
+    free(n);
+    return (uint64_t)(int64_t)r;
+}
+static uint64_t c_getcwd(qa_ctx *q)
+{
+    const char *n = q->curdir[0] ? q->curdir : (q->progdir[0] ? q->progdir : "SYS:");
+    uint64_t buf = A(0), max = q->is64 ? A(1) : (uint32_t)A(1), len = strlen(n);
+    if (!buf) { max = max ? max : len + 1; buf = qa_alloc(q, max, 0); }
+    if (!buf || len + 1 > max) { set_errno(q, ERANGE); return 0; }
+    qa_write(q, buf, n, len + 1);
+    return buf;
+}
+static uint64_t c_fileno(qa_ctx *q)
+{
+    int i = file_slot(q, A(0));
+    FILE *f = i >= 0 ? crt(q)->file[i] : NULL;
+    if (!f) { set_errno(q, EBADF); return (uint64_t)-1; }
+    if (f == stdin) return 0;
+    if (f == stdout) return 1;
+    if (f == stderr) return 2;
+    return (uint64_t)(i + 3);
+}
+static uint64_t c_isatty(qa_ctx *q)
+{
+    int fd = (int)(int32_t)A(0);
+    return fd >= 0 && fd <= 2 ? (uint64_t)(isatty(fd) ? 1 : 0) : 0;
+}
 
 /* -------------------------------------------------------------- memory */
 static uint64_t c_malloc(qa_ctx *q) { uint64_t n = q->is64 ? A(0) : (uint32_t)A(0); return qa_alloc(q, n ? n : 1, 0); }
@@ -833,6 +869,8 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
     { "__stdio_getstdin", c_getstdin }, { "__stdio_getstdout", c_getstdout }, { "__stdio_getstderr", c_getstderr },
     { "__stdc_geterrnoptr", c_errno }, { "__posixc_geterrnoptr", c_errno }, { "__stdc_get_errno_ptr", c_errno },
+    { "___geterrnoptr", c_errno }, { "__geterrnoptr", c_errno }, { "chdir", c_chdir },
+    { "getcwd", c_getcwd }, { "fileno", c_fileno }, { "isatty", c_isatty },
     { "printf", c_printf }, { "fprintf", c_fprintf }, { "sprintf", c_sprintf }, { "snprintf", c_snprintf },
     { "vprintf", c_vprintf }, { "vfprintf", c_vfprintf }, { "vsprintf", c_vsprintf }, { "vsnprintf", c_vsnprintf },
     { "fopen", c_fopen }, { "fclose", c_fclose }, { "fread", c_fread }, { "fwrite", c_fwrite },
@@ -861,7 +899,9 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
  * <ctype.h> macros read them through StdCBase */
 void qa_crt_ctype(qa_ctx *q, uint64_t field)
 {
-    uint64_t b = qa_alloc(q, 512 + 256 + 256, 1), up = b + 512, lo = up + 256;
+    /* i386 ABI v0 (stdlib.library): the case maps are int arrays */
+    unsigned w = (!q->is64 && !q->arm) ? 4 : 1;
+    uint64_t b = qa_alloc(q, 512 + 512 * w, 1), up = b + 512, lo = up + 256 * w;
     int c;
     if (!b) return;
     for (c = 0; c < 256; c++) {
@@ -879,8 +919,13 @@ void qa_crt_ctype(qa_ctx *q, uint64_t field)
             if (ispunct(c)) f |= 0x0400;
         }
         qa_wr8(q, b + 2 * c, (uint8_t)f); qa_wr8(q, b + 2 * c + 1, (uint8_t)(f >> 8));
-        qa_wr8(q, up + c, (uint8_t)(c < 128 ? toupper(c) : c));
-        qa_wr8(q, lo + c, (uint8_t)(c < 128 ? tolower(c) : c));
+        if (w == 4) {
+            qa_wr32(q, up + 4u * c, (uint32_t)(c < 128 ? toupper(c) : c));
+            qa_wr32(q, lo + 4u * c, (uint32_t)(c < 128 ? tolower(c) : c));
+        } else {
+            qa_wr8(q, up + c, (uint8_t)(c < 128 ? toupper(c) : c));
+            qa_wr8(q, lo + c, (uint8_t)(c < 128 ? tolower(c) : c));
+        }
     }
     qa_wrptr(q, field, b);
     qa_wrptr(q, field + (q->is64 ? 8 : 4), up);

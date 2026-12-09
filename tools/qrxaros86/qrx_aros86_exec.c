@@ -113,7 +113,7 @@ static uint64_t e_findtask(qa_ctx *q)
     char n[128];
     if (!A(0)) return q->process;
     qa_str(q, A(0), n, sizeof(n));
-    return 0;                                   /* no other tasks */
+    return qa_task_find(q, n);
 }
 static uint64_t e_settaskpri(qa_ctx *q) { (void)q; return 0; }
 static uint64_t e_setsignal(qa_ctx *q)
@@ -125,12 +125,13 @@ static uint64_t e_setsignal(qa_ctx *q)
 static uint64_t e_wait(qa_ctx *q)
 {
     uint32_t mask = (uint32_t)A(0), got = q->sig_recvd & mask;
+    if (!got && qa_task_many(q) && qa_task_wait(q, mask)) return 0;   /* another task goes on */
     /* one task: only GUI input (qrx_aros86_gui.c) can still bring signals */
     while (!got && !q->exited && qa_gui_wait(q)) got = q->sig_recvd & mask;
     q->sig_recvd &= ~got;
     return got;
 }
-static uint64_t e_signal(qa_ctx *q) { if (A(0) == q->process) q->sig_recvd |= (uint32_t)A(1); return 0; }
+static uint64_t e_signal(qa_ctx *q) { qa_signal_task(q, A(0), (uint32_t)A(1)); return 0; }
 static uint64_t e_allocsignal(qa_ctx *q)
 {
     int s = (int)(int32_t)A(0), i;
@@ -213,7 +214,7 @@ static uint64_t e_putmsg(qa_ctx *q)
     uint64_t p = A(0), m = A(1);
     qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 5);           /* NT_MESSAGE */
     qa_addtail(q, p + L->MsgPort_mp_MsgList, m);
-    q->sig_recvd |= 1u << (qa_rd8(q, p + L->MsgPort_mp_SigBit) & 31);
+    qa_signal_port(q, p);
     return 0;
 }
 static uint64_t e_getmsg(qa_ctx *q)
@@ -229,7 +230,7 @@ static uint64_t e_getmsg(qa_ctx *q)
 static uint64_t e_replymsg(qa_ctx *q)
 {
     uint64_t m = A(0), rp = qa_rdptr(q, m + L->Message_mn_ReplyPort);
-    if (rp) { qa_addtail(q, rp + L->MsgPort_mp_MsgList, m); qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 7); }
+    if (rp) { qa_addtail(q, rp + L->MsgPort_mp_MsgList, m); qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 7); qa_signal_port(q, rp); }
     else qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 6);
     return 0;
 }
@@ -237,6 +238,7 @@ static uint64_t e_waitport(qa_ctx *q)
 {
     uint64_t l = A(0) + L->MsgPort_mp_MsgList, first = qa_rdptr(q, l + L->List_lh_Head);
     if (first && qa_rdptr(q, first + L->Node_ln_Succ)) return first;
+    if (qa_task_many(q) && qa_task_waitport(q, A(0))) return 0;      /* another task goes on */
     while (!q->exited && qa_gui_wait(q)) {
         first = qa_rdptr(q, l + L->List_lh_Head);
         if (first && qa_rdptr(q, first + L->Node_ln_Succ)) return first;
@@ -274,7 +276,9 @@ static uint64_t e_rawdofmt(qa_ctx *q)
 
 /* --------------------------------------------------------------- semaphores */
 static uint64_t e_initsemaphore(qa_ctx *q) { (void)q; return 0; }
-static uint64_t e_attemptsemaphore(qa_ctx *q) { (void)q; return 1; }
+static uint64_t e_attemptsemaphore(qa_ctx *q) { return qa_task_obtain(q, A(0), 1); }
+static uint64_t e_obtainsemaphore(qa_ctx *q) { qa_task_obtain(q, A(0), 0); return 0; }
+static uint64_t e_releasesemaphore(qa_ctx *q) { qa_task_release(q, A(0)); return 0; }
 
 static uint64_t e_cacheclear(qa_ctx *q)
 {
@@ -297,7 +301,7 @@ const qa_func exec_funcs[] = {
     { -498, "OpenResource", e_zero },      /* no resources (task.resource: the startup goes on without) */
     { -522, "RawDoFmt", e_rawdofmt }, { -534, "TypeOfMem", e_typeofmem },
     { -552, "OpenLibrary", e_openlibrary }, { -558, "InitSemaphore", e_initsemaphore },
-    { -564, "ObtainSemaphore", e_zero }, { -570, "ReleaseSemaphore", e_zero },
+    { -564, "ObtainSemaphore", e_obtainsemaphore }, { -570, "ReleaseSemaphore", e_releasesemaphore },
     { -576, "AttemptSemaphore", e_attemptsemaphore },
     { -444, "OpenDevice", qa_d_opendevice }, { -450, "CloseDevice", qa_d_closedevice }, { -456, "DoIO", qa_d_doio },
     { -462, "SendIO", qa_d_sendio }, { -468, "CheckIO", qa_d_checkio }, { -474, "WaitIO", qa_d_waitio },
@@ -306,12 +310,12 @@ const qa_func exec_funcs[] = {
     { -624, "CopyMem", e_copymem }, { -630, "CopyMemQuick", e_copymem },
     { -636, "CacheClearU", e_cacheclear }, { -642, "CacheClearE", e_cacheclear },
     { -666, "CreateMsgPort", e_createmsgport }, { -672, "DeleteMsgPort", e_deletemsgport },
-    { -678, "ObtainSemaphoreShared", e_zero },
+    { -678, "ObtainSemaphoreShared", e_obtainsemaphore },
     { -684, "AllocVec", e_allocvec }, { -690, "FreeVec", e_freevec },
     { -696, "CreatePool", e_createpool }, { -702, "DeletePool", e_deletepool },
     { -708, "AllocPooled", e_allocpooled }, { -714, "FreePooled", e_freepooled },
 };
-const qa_libdef qa_exec_lib = { "exec.library", 51, exec_funcs, sizeof(exec_funcs) / sizeof(exec_funcs[0]), 0 };
+const qa_libdef qa_exec_lib = { "exec.library", 51, exec_funcs, sizeof(exec_funcs) / sizeof(exec_funcs[0]), 1400 };   /* all of struct ExecBase */
 
 /* ------------------------------------------------------------ utility.library */
 static uint64_t u_findtagitem(qa_ctx *q)

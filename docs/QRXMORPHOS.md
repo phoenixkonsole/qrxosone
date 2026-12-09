@@ -556,6 +556,15 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
     (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
     zum Interpreter; die Ursache ist offen.
+    Nachprüfung am 9.12.: 16 BlueFox-Läufe mit `QRX_PPC_CHAIN=1` (2 Kerne, 500 bis 900 s, 6 davon mit der
+    Ton-Seite von `http://127.0.0.1:8080/ton.html`, je 3 bis 10 Millionen verkettete Sprünge) liefen alle
+    durch, 12 mit dem aktuellen Stand und 4 mit Engine und QRXMorphOS vom 2.12. (`engE`, `out64b`). Bei
+    3 von 7 Abstürzen wären 16 saubere Läufe in Folge sehr unwahrscheinlich (unter 0,2 %); die damaligen
+    Abstürze hängen also eher an etwas anderem aus diesen Läufen (an demselben Tag liefen z. B. viele
+    Vergleiche mit übrig gebliebenen `SetEnv`-Schaltern, siehe unten). `test_chain N far` prüft jetzt auch
+    Kollisionen in der Blocktabelle (drei Programmteile im Abstand von 4 MB), Übersetzungen, die über
+    viele Programme stehen bleiben, und mit `-DARENA=65536u` eine volle Arena: 0 Unterschiede. Die
+    Verkettung bleibt vorerst abschaltbar und aus, bis sie über längere Zeit im Alltag lief.
   - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
     4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
     wiederholen (die Wiederholung lief 900 s durch).
@@ -750,6 +759,24 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   xadGetErrorText, xadGetClientInfo. Keine Disk-Archive (DMS, ADF), keine weiteren Packer.
   MUI dazu: `Textinput.mcc` wird als String-Klasse, `Textinputscroll.mcc` als TextEditor gebaut;
   GetAttr spiegelt die Area-Daten eines herausgegebenen Objekts (Programme lesen `_rp(obj)`).
+- `objdata.library` (2026-12-09, `qrx_mos_native.c`): MorphOS 3.20s Lader für ELF-Objekte im
+  Speicher. LVO -66 (Tags 0x80023301 Puffer, 0x80023302 Größe) lädt das Objekt mit dem
+  Programmlader (Sektionen mit 8 Byte Segmentkopf, verkettet), -78 gibt mit Tag 0x80023004 die
+  Segmentliste als BPTR, -72 gibt den Griff frei. Alle SysV. Hollywood-Applets durchsuchen die
+  Segmente nach ihrem Modulkopf ("HOLIWOOD") und rufen dessen Init.
+- `charsets.library` (2026-12-09, `qrx_mos_stubs.c`): -78 GetByteSize(src, len, srcMIB, dstMIB),
+  ohne Basis in r3, mit abschließender Null; -84 ConvertTagList(base, src, len, dst, dstlen,
+  srcMIB, dstMIB, tags). MIBs 106 (UTF-8), 3, 4, 2252; 0 und -1 sind der Systemzeichensatz
+  (ISO-8859-1).
+- `datatypes.library` (2026-12-09, `qrx_mos_datatypes.c`): Dateityp-Erkennung. ObtainDataTypeA
+  auf einen Lock (DTST_FILE) oder Speicher (DTST_MEMORY, DTA_SourceSize) liest die ersten 2 KB
+  und gibt ein struct DataType mit Header (Name, BaseName, GroupID, ID, Flags) zurück;
+  Verzeichnisse sind "directory". ReleaseDataType, GetDTString (Fehlertexte, Gruppennamen).
+  Objekte (NewDTObjectA...) gibt es nicht: die Aufrufe liefern 0. QRXOS3 behält seine eigene
+  datatypes.library für Bilder: OpenLibrary sucht jetzt von hinten, die von QRXOS3
+  hinzugefügten Bibliotheken zuerst.
+- exec `FindResident("MorphOS")`: ein Resident mit rt_Version 3 (Programme lesen daraus die
+  Systemversion).
 - `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
   Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
   IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.
