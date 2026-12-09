@@ -179,11 +179,12 @@ overlapping the last instruction line is the program's own layout (it draws it 4
 
 ### Libraries from disk, commodities (2026-12-09)
 
-- **AROS libraries from disk** (x86_64): OpenLibrary of a name this layer does not provide looks
+- **AROS libraries from disk** (i386, x86_64, AArch64): OpenLibrary of a name this layer does not provide looks
   for an AROS ELF library as LDDemon does (the name as given, PROGDIR:, PROGDIR:Libs/, LIBS:),
   loads it after the program, finds its ROMTag (RTF_AUTOINIT), builds the base from the InitTable
   (the function table's pointers are the jump table), runs InitLib(base, seglist, SysBase) and
-  then the library's Open vector, with the base in %r12 as AROS x86_64 passes it. The library's
+  then the library's Open vector, with the base in %r12 as AROS x86_64 passes it (i386 ABI v0
+  and AArch64: as the last argument). The library's
   code then runs like the program's and calls this layer's libraries. edgesnap.library 2.28 runs
   this way.
 - **commodities.library**: brokers and objects (CxBroker, CreateCxObj for filters, senders,
@@ -198,7 +199,7 @@ overlapping the last instruction line is the program's own layout (it draws it 4
   a Workbench start gets a real lock.
 
 EdgeSnap (x86_64) starts in QRX OS One 64 as a commodity with its edgesnap.library and waits;
-esnaptest passes 53 checks, not the ones on the stacking order of windows ("behind A and B").
+esnaptest then passed 53 checks, not the ones on the stacking order of windows (since done, see below).
 EdgeSnapPrefs and InstallerLG need muimaster.library (MUI).
 
 ### muimaster.library: bridge to native Zune (2026-12-09)
@@ -236,6 +237,27 @@ EdgeSnapPrefs (x86_64) opens its preferences window with the three pages on QRXD
 ([picture](aminet/edgesnap-aros64-qrxdesktop.png)).
 InstallerLG (i386, ABI v0) runs its install script and shows its welcome page, a custom subclass
 of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-aros-qrxdesktop.png)).
+
+### Tasks, icons, window depth (2026-12-09)
+
+- **Several tasks**: CreateNewProc (NP_Entry, NP_StackSize, NP_Name, NP_Arguments, NP_UserData)
+  starts a second task in the program's memory with its own stack (`qrx_aros86_task.c`). The
+  tasks run cooperatively: one switches to another when it blocks in Wait, WaitPort, Delay or on
+  a semaphore; Signal, PutMsg and ReplyMsg wake the task that owns the signal or port.
+  FindTask(name), real semaphores (Obtain/Release/Attempt/ObtainShared), and ExecBase's
+  TaskReady/TaskWait lists follow the tasks.
+- **icon.library**: GetDiskObject/GetDiskObjectNew/GetDefDiskObject/GetIconTagList read classic
+  `.info` files and PNG icons (the icOn chunk: type, stack, default tool, tool types);
+  FindToolType and MatchToolValue work on the tool types.
+- **Window depth**: WindowToFront/WindowToBack, MoveWindow, SizeWindow and ChangeWindowBox change
+  the window on QRXDesktop and the screen's layer list (top_layer, front/back), so a program
+  that walks the layers sees the stacking order; NEWSIZE/CHANGEWINDOW messages are sent.
+- **AArch64 (arosrpi SDK)**: struct Library is 16 bytes larger than on x86_64, so the fields of
+  IntuitionBase and ExecBase that libraries read move with it.
+
+esnaptest (EdgeSnap's test program) passes all checks (84 dividers, 109 fixes, 6 exclusions),
+including its second task and the stacking order, on i386, x86_64 and AArch64 on Linux and with
+x86_64 in QRX OS One 64.
 
 ## Roadmap
 
