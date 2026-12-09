@@ -2311,6 +2311,7 @@ static const int16_t theme_metrics[] = {
     17, 14, 21, 14, 14, 13, 13, 22, 13, 9,   /* list header, small check box, disclosure w, small disclosure h/w, triangle h/w, little arrows h/w, pane splitter */
     20, 17, 16, 20, 17, 17, 15, 12, 18, 16,  /* popup, small popup, large progress, pull down, small pull down, small push, small radio, relevance, time track, small time track */
     6, 3, 2, 10, 14, 6, 6, 5, 16, 22,        /* small progress (40...), progress shadow, ... */
+    14, 12, 14, 12,                          /* check box, small check box, radio button, small radio button widths (50-53) */
 };
 static void f_GetThemeMetric(qd_t *q)
 {

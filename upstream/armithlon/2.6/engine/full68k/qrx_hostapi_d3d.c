@@ -446,8 +446,15 @@ DF(GetFVF){x86_wr32(c,a[1],fvf);return D3D_OK;}
    a function it is the fixed-function pipeline with that layout. Programmable shaders are not run:
    they are logged, and draw as the FVF of their declaration. */
 #define VS8_MAX 256u
-static struct { uint32_t fvf; bool program; } vs8[VS8_MAX];
+typedef struct { uint8_t stream, reg, type; uint16_t off; } VsIn;
+static struct { uint32_t fvf; bool program; uint32_t *code; unsigned ncode; VsIn in[16]; unsigned nin; } vs8[VS8_MAX];
+/* streams 1..15 for the shaders' declarations (stream 0 is stream_vb/stream_stride) */
+static uint32_t stream_vbs[16],stream_strides[16];
+static float vs_c[256][4];
+static int vs_cur=-1;              /* the shader program of the current draws, -1 none */
+static uint32_t vs_s0base;         /* stream 0's memory, to find a vertex's number from its address */
 static unsigned vs8_n;
+static void vs_parse_decl(x86cpu *c,uint32_t decl,unsigned k);
 static uint32_t decl_fvf(x86cpu *c,uint32_t decl,bool *ok){
     uint32_t f=0,i;int next=0;bool pos=false;
     *ok=true;
@@ -478,7 +485,15 @@ DF(CreateVertexShader8){
     bool ok;uint32_t f=decl_fvf(c,a[1],&ok);
     if(vs8_n>=VS8_MAX)return D3DERR_INVALIDCALL;
     vs8[vs8_n].fvf=f;vs8[vs8_n].program=a[2]!=0;
-    if(a[2]||!ok){static unsigned logged;if(logged++<20)fprintf(stderr,"[D3D] CreateVertexShader: %s, declaration %s (fvf %03x)\n",a[2]?"program not run":"fixed function",ok?"as FVF":"not an FVF layout",(unsigned)f);}
+    vs_parse_decl(c,a[1],vs8_n);
+    vs8[vs8_n].code=NULL;vs8[vs8_n].ncode=0;
+    if(a[2]){                                   /* the function: its tokens up to the end token */
+        unsigned n=0;
+        while(n<65536u&&x86_rd32(c,a[2]+n*4u)!=0x0000FFFFu)n++;
+        vs8[vs8_n].code=malloc((n+1u)*4u);
+        if(vs8[vs8_n].code){for(unsigned k=0;k<=n;k++)vs8[vs8_n].code[k]=x86_rd32(c,a[2]+k*4u);vs8[vs8_n].ncode=n;}
+    }
+    if(!a[2]&&!ok){static unsigned logged;if(logged++<20)fprintf(stderr,"[D3D] CreateVertexShader: fixed function, declaration not an FVF layout (fvf %03x)\n",(unsigned)f);}
     x86_wr32(c,a[3],0x10001u+vs8_n*2u);
     vs8_n++;
     return D3D_OK;
@@ -486,9 +501,133 @@ DF(CreateVertexShader8){
 DF(SetVertexShader8){
     NOARGS;
     cur_vs8=a[1];
+    vs_cur=-1;
     if(a[1]<0x10000u)fvf=a[1];
-    else{uint32_t k=(a[1]-0x10001u)/2u;if(k<vs8_n)fvf=vs8[k].fvf;}
+    else{uint32_t k=(a[1]-0x10001u)/2u;if(k<vs8_n){fvf=vs8[k].fvf;if(vs8[k].code&&!getenv("QRX_D3D_NOVS"))vs_cur=(int)k;}}
     return D3D_OK;
+}
+DF(SetVertexShaderConstant8){
+    /* this, register, data, count (of 4-float constants) */
+    NOARGS;
+    for(uint32_t i=0;i<a[3]&&a[1]+i<256u;i++)for(int k=0;k<4;k++)vs_c[a[1]+i][k]=api_float(x86_rd32(c,a[2]+(i*4u+(uint32_t)k)*4u));
+    return D3D_OK;
+}
+DF(GetVertexShaderConstant8){
+    NOARGS;
+    for(uint32_t i=0;i<a[3]&&a[1]+i<256u;i++)for(int k=0;k<4;k++){float f=vs_c[a[1]+i][k];uint32_t u;memcpy(&u,&f,4);x86_wr32(c,a[2]+(i*4u+(uint32_t)k)*4u,u);}
+    return D3D_OK;
+}
+/* ---- vs.1.0/1.1 programs, run per vertex: the inputs from the declaration's streams, the
+   outputs (oPos in clip space, oD0, oT) into the rasterizer's vertex */
+static const uint8_t vs_nsrc[26]={0,1,2,2,3,2,1,1,2,2,2,2,2,2,1,1,1,2,3,1,2,2,2,2,2};
+static float vs_dot(const float *x,const float *y,int n){float r=0;for(int i=0;i<n;i++)r+=x[i]*y[i];return r;}
+static void vs_fetch_in(x86cpu *c,uint32_t addr,uint32_t type,float *o){
+    o[0]=o[1]=o[2]=0;o[3]=1;
+    switch(type){
+    case 0:case 1:case 2:case 3:for(uint32_t k=0;k<=type;k++)o[k]=api_float(x86_rd32(c,addr+k*4u));break;
+    case 4:{uint32_t v=x86_rd32(c,addr);o[0]=((v>>16)&255u)/255.f;o[1]=((v>>8)&255u)/255.f;o[2]=(v&255u)/255.f;o[3]=(v>>24)/255.f;break;}
+    case 5:{uint32_t v=x86_rd32(c,addr);for(int k=0;k<4;k++)o[k]=(float)((v>>(8*k))&255u);break;}
+    case 6:o[0]=(float)(int16_t)x86_rd16(c,addr);o[1]=(float)(int16_t)x86_rd16(c,addr+2);break;
+    case 7:for(int k=0;k<4;k++)o[k]=(float)(int16_t)x86_rd16(c,addr+2u*(uint32_t)k);break;
+    }
+}
+static void vs_parse_decl(x86cpu *c,uint32_t decl,unsigned k){
+    unsigned stream=0,n=0;uint32_t off[16]={0};
+    static const uint8_t tsz[8]={4,8,12,16,4,4,4,8};
+    for(uint32_t i=0;i<256;i++){
+        uint32_t t=x86_rd32(c,decl+i*4u),type=t>>29;
+        if(t==0xFFFFFFFFu||type==7)break;
+        if(type==1){if(!(t&(1u<<28)))stream=t&0xFu;continue;}
+        if(type==4){                               /* D3DVSD_CONST: constants with the declaration */
+            uint32_t cnt=(t>>25)&0xFu,at=t&0x7Fu;
+            for(uint32_t j=0;j<cnt;j++)for(int q=0;q<4;q++)if(at+j<256u)vs_c[at+j][q]=api_float(x86_rd32(c,decl+(i+1u+j*4u+(uint32_t)q)*4u));
+            i+=cnt*4u;continue;
+        }
+        if(type!=2)continue;
+        if(t&(1u<<28)){off[stream]+=4u*((t>>16)&0xFu);continue;}   /* D3DVSD_SKIP: dwords */
+        {   uint32_t dt=(t>>16)&0xFu;
+            if(n<16){vs8[k].in[n]=(VsIn){(uint8_t)stream,(uint8_t)(t&0x1Fu),(uint8_t)dt,(uint16_t)off[stream]};n++;}
+            off[stream]+=tsz[dt&7u];
+        }
+    }
+    vs8[k].nin=n;
+}
+static void vs_run(x86cpu *c,uint32_t p,uint32_t stride,QRXHGVertex *vo){
+    float v[16][4],r[12][4],oPos[4]={0,0,0,1},oD[2][4]={{1,1,1,1},{0,0,0,0}},oT[8][4];
+    int a0=0;
+    const uint32_t *t=vs8[vs_cur].code;unsigned n=vs8[vs_cur].ncode;
+    memset(v,0,sizeof v);memset(r,0,sizeof r);memset(oT,0,sizeof oT);
+    {   uint32_t idx=stride&&p>=vs_s0base?(p-vs_s0base)/stride:0;
+        for(unsigned i=0;i<vs8[vs_cur].nin;i++){
+            const VsIn *in=&vs8[vs_cur].in[i];
+            uint32_t addr;
+            if(in->stream==0)addr=p+in->off;
+            else{uint32_t h=stream_vbs[in->stream];if(!h||h>=OBJ_MAX)continue;addr=objs[h].mem+idx*stream_strides[in->stream]+in->off;}
+            if(in->reg<16)vs_fetch_in(c,addr,in->type,v[in->reg]);
+        }
+    }
+    for(unsigned pc=1;pc<n;){
+        uint32_t ins=t[pc++],op=ins&0xFFFFu;
+        if(op==0xFFFEu){pc+=(ins>>16)&0x7FFFu;continue;}        /* comment */
+        if(op==0x51u){pc+=5;continue;}                          /* def: dest and four floats */
+        if(op==0)continue;
+        unsigned ns=op<25?vs_nsrc[op]:(op==0x4Eu||op==0x4Fu)?1u:0u;
+        if(!ns&&op!=0)return;                                   /* an instruction vs.1.1 has not */
+        uint32_t dt=t[pc++];
+        float s[3][4];
+        uint32_t sreg[3],stype[3];
+        for(unsigned j=0;j<ns;j++){
+            uint32_t st_=t[pc++],ty=(st_>>28)&7u,rn=st_&0x7FFu;
+            const float *src;static const float zero[4]={0,0,0,0};
+            if(st_&(1u<<13))rn+=(uint32_t)a0;                   /* c[a0.x + n] */
+            sreg[j]=rn;stype[j]=ty;
+            src=ty==0&&rn<12?r[rn]:ty==1&&rn<16?v[rn]:ty==2&&rn<256?vs_c[rn]:zero;
+            uint32_t sw=(st_>>16)&0xFFu;
+            for(int k=0;k<4;k++)s[j][k]=src[(sw>>(2*k))&3u];
+            uint32_t mod=(st_>>24)&0xFu;
+            if(mod==1)for(int k=0;k<4;k++)s[j][k]=-s[j][k];
+        }
+        float d[4]={0,0,0,0};
+        switch(op){
+        case 1:memcpy(d,s[0],16);break;
+        case 2:for(int k=0;k<4;k++)d[k]=s[0][k]+s[1][k];break;
+        case 3:for(int k=0;k<4;k++)d[k]=s[0][k]-s[1][k];break;
+        case 4:for(int k=0;k<4;k++)d[k]=s[0][k]*s[1][k]+s[2][k];break;
+        case 5:for(int k=0;k<4;k++)d[k]=s[0][k]*s[1][k];break;
+        case 6:{float x=s[0][3];x=x==1.f?1.f:x==0.f?INFINITY:1.f/x;d[0]=d[1]=d[2]=d[3]=x;break;}
+        case 7:{float x=fabsf(s[0][3]);x=x==1.f?1.f:x==0.f?INFINITY:1.f/sqrtf(x);d[0]=d[1]=d[2]=d[3]=x;break;}
+        case 8:d[0]=d[1]=d[2]=d[3]=vs_dot(s[0],s[1],3);break;
+        case 9:d[0]=d[1]=d[2]=d[3]=vs_dot(s[0],s[1],4);break;
+        case 10:for(int k=0;k<4;k++)d[k]=s[0][k]<s[1][k]?s[0][k]:s[1][k];break;
+        case 11:for(int k=0;k<4;k++)d[k]=s[0][k]>=s[1][k]?s[0][k]:s[1][k];break;
+        case 12:for(int k=0;k<4;k++)d[k]=s[0][k]<s[1][k]?1.f:0.f;break;
+        case 13:for(int k=0;k<4;k++)d[k]=s[0][k]>=s[1][k]?1.f:0.f;break;
+        case 14:case 0x4E:{float x=s[0][3];d[0]=d[1]=d[2]=d[3]=exp2f(x);if(op==0x4E){d[0]=exp2f(floorf(x));d[1]=x-floorf(x);d[3]=1;}break;}
+        case 15:case 0x4F:{float x=fabsf(s[0][3]);float l=x==0?-INFINITY:log2f(x);d[0]=d[1]=d[2]=d[3]=l;if(op==0x4F&&x!=0){int e;float m=frexpf(x,&e);d[0]=(float)(e-1);d[1]=m*2.f;d[3]=1;}break;}
+        case 16:{float nl=s[0][0],nh=s[0][1],pw=s[0][3];if(pw<-127.9961f)pw=-127.9961f;if(pw>127.9961f)pw=127.9961f;
+            d[0]=1;d[1]=nl>0?nl:0;d[2]=nl>0&&nh>0?powf(nh,pw):0;d[3]=1;break;}
+        case 17:d[0]=1;d[1]=s[0][1]*s[1][1];d[2]=s[0][2];d[3]=s[1][3];break;
+        case 18:for(int k=0;k<4;k++)d[k]=s[0][k]*(s[1][k]-s[2][k])+s[2][k];break;
+        case 19:for(int k=0;k<4;k++)d[k]=s[0][k]-floorf(s[0][k]);break;
+        case 20:case 21:case 22:case 23:case 24:{
+            int rows=op==20?4:op==21?3:op==22?4:op==23?3:2,len=op<=21?4:3;
+            for(int k=0;k<rows;k++){
+                const float *m;uint32_t rn=sreg[1]+(uint32_t)k;static const float zero[4]={0,0,0,0};
+                m=stype[1]==2&&rn<256?vs_c[rn]:stype[1]==0&&rn<12?r[rn]:zero;
+                d[k]=vs_dot(s[0],m,len);
+            }
+            break;}
+        }
+        uint32_t dty=(dt>>28)&7u,drn=dt&0x7FFu,wm=(dt>>16)&0xFu;
+        float *dst=dty==0&&drn<12?r[drn]:dty==4?(drn==0?oPos:NULL):dty==5&&drn<2?oD[drn]:dty==6&&drn<8?oT[drn]:NULL;
+        if(dty==3){a0=(int)floorf(d[0]+0.5f);continue;}          /* mov a0.x (rounded as the drivers did) */
+        if(!dst)continue;
+        for(int k=0;k<4;k++)if(wm&(1u<<k))dst[k]=d[k];
+    }
+    vo->x=oPos[0];vo->y=oPos[1];vo->z=oPos[2];vo->w=oPos[3];
+    for(int k=0;k<4;k++){float x=oD[0][k];oD[0][k]=x<0?0:x>1?1:x;}
+    vo->r=oD[0][0];vo->g=oD[0][1];vo->b=oD[0][2];vo->a=oD[0][3];
+    vo->u=oT[0][0];vo->v=oT[0][1];          /* with a shader each stage reads its own oT */
 }
 /* Direct3D 9 vertex declarations: a single-stream layout in FVF order is that FVF (the same
    rule as Direct3D 8 above). Shaders get objects so the game can create and set them; their
@@ -612,7 +751,9 @@ static void lg_light_vertex(float x,float y,float z,const float *n,bool has_col,
     }
     v->r=out[0]>1?1:out[0];v->g=out[1]>1?1:out[1];v->b=out[2]>1?1:out[2];v->a=dif[3]>1?1:dif[3]<0?0:dif[3];
 }
+static uint32_t rv_stride;            /* the stride of the draw (for the shader's vertex number) */
 static void read_vertex(x86cpu *c,uint32_t p,const M4 *wvp,QRXHGVertex *v){
+    if(vs_cur>=0){vs_run(c,p,rv_stride,v);return;}
     float x=api_float(x86_rd32(c,p)),y=api_float(x86_rd32(c,p+4)),z=api_float(x86_rd32(c,p+8));
     uint32_t q=p+12;
     if((fvf&0xEu)==4){
@@ -704,6 +845,7 @@ static void draw_points_lines(x86cpu *c,uint32_t type,uint32_t prims,uint32_t ba
 }
 static void draw_verts(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint32_t stride,uint32_t indices,bool idx32,uint32_t first){
     ensure_state();
+    rv_stride=stride;
     if(!scratch_tri)scratch_tri=malloc(MAX_PRIM_VERTS*sizeof(QRXHGVertex));
     M4 wv,wvp;
     mul(&wv,&m_world,&m_view);mul(&wvp,&wv,&m_proj);
@@ -759,14 +901,16 @@ static void draw_verts_tex(x86cpu *c,uint32_t type,uint32_t prims,uint32_t verts
     draw_verts(c,type,prims,verts,stride,idx,false,0);
     legacy_tex_active=false;
 }
-DF(DrawPrimitiveUP){draw_verts(c,a[1],a[2],a[3],a[4],0,false,0);return D3D_OK;}
+DF(DrawPrimitiveUP){vs_s0base=a[3];draw_verts(c,a[1],a[2],a[3],a[4],0,false,0);return D3D_OK;}
 DF(DrawIndexedPrimitiveUP9){
     /* this, type, minindex, numverts, prims, indices, fmt, vertices, stride */
+    vs_s0base=a[7];
     draw_verts(c,a[1],a[4],a[7],a[8],a[5],a[6]==102,0);
     return D3D_OK;
 }
 DF(DrawPrimitive){
     if(!stream_vb)return D3DERR_INVALIDCALL;
+    vs_s0base=objs[stream_vb].mem+stream_offset;
     draw_verts(c,a[1],a[3],objs[stream_vb].mem+stream_offset,stream_stride,0,false,a[2]);
     return D3D_OK;
 }
@@ -774,6 +918,7 @@ static void draw_indexed(x86cpu *c,uint32_t type,int32_t base_v,uint32_t start,u
     if(!stream_vb||!index_ib)return;
     D3DObj *ib=&objs[index_ib];
     bool idx32=ib->format==102;
+    vs_s0base=objs[stream_vb].mem+stream_offset;
     draw_verts(c,type,prims,objs[stream_vb].mem+stream_offset+(uint32_t)base_v*stream_stride,stream_stride,ib->mem+start*(idx32?4u:2u),idx32,0);
 }
 DF(DrawIndexedPrimitive9){draw_indexed(c,a[1],(int32_t)a[2],a[5],a[6]);return D3D_OK;}
@@ -784,6 +929,7 @@ DF(SetStreamSource9){
     return D3D_OK;
 }
 DF(SetStreamSource8){
+    if(a[1]<16){stream_vbs[a[1]]=a[2]?HANDLE(a[2]):0;stream_strides[a[1]]=a[3];}
     if(a[1]!=0)return D3D_OK;
     cur_vb_obj=a[2];
     stream_vb=a[2]?HANDLE(a[2]):0;stream_offset=0;stream_stride=a[3];
@@ -1524,7 +1670,7 @@ static const Impl impls[]={
     {"","SetRenderTarget",SetRenderTarget},{"","GetDepthStencilSurface",GetDepthStencilSurface},{"","GetRenderTarget",GetRenderTarget},{"","GetBackBuffer",GetBackBuffer},{"Dev8","ResourceManagerDiscardBytes",d3d_ok},
     {"","BeginScene",BeginEnd},{"","EndScene",BeginEnd},{"","Present",Present},{"","Clear",Clear},{"","SetViewport",SetViewport},{"","SetTransform",SetTransform},
     {"","SetRenderState",SetRenderState},{"","SetTextureStageState",SetTextureStageState},{"","SetSamplerState",SetSamplerState},{"","SetTexture",SetTexture},
-    {"","SetFVF",SetFVF},{"","GetFVF",GetFVF},{"Dev8","SetVertexShader",SetVertexShader8},{"Dev8","CreateVertexShader",CreateVertexShader8},{"Dev8","DeleteVertexShader",d3d_ok},{"Dev8","SetVertexShaderConstant",d3d_ok},{"Dev9","SetVertexShader",SetVertexShader9},{"Dev9","GetVertexShader",GetVertexShader9},{"Dev9","CreateVertexShader",CreateVertexShader9},
+    {"","SetFVF",SetFVF},{"","GetFVF",GetFVF},{"Dev8","SetVertexShader",SetVertexShader8},{"Dev8","CreateVertexShader",CreateVertexShader8},{"Dev8","DeleteVertexShader",d3d_ok},{"Dev8","SetVertexShaderConstant",SetVertexShaderConstant8},{"Dev8","GetVertexShaderConstant",GetVertexShaderConstant8},{"Dev9","SetVertexShader",SetVertexShader9},{"Dev9","GetVertexShader",GetVertexShader9},{"Dev9","CreateVertexShader",CreateVertexShader9},
     {"Dev9","CreateVertexDeclaration",CreateVertexDeclaration9},{"Dev9","SetVertexDeclaration",SetVertexDeclaration9},{"Dev9","GetVertexDeclaration",GetVertexDeclaration9},
     {"Dev9","CreatePixelShader",CreatePixelShader9},{"Dev9","SetPixelShader",SetPixelShader9},{"Dev9","GetPixelShader",GetPixelShader9},
     {"Dev9","CreateRenderTarget",CreateRenderTarget9},{"Dev9","CreateDepthStencilSurface",CreateDepthStencil9},{"Dev9","CreateOffscreenPlainSurface",CreateOffscreenPlain9},

@@ -54,6 +54,10 @@ static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a
 }
 FN(c_ok0) { UNUSED; return 0; }
 FN(c_ok1) { UNUSED; return 1; }
+/* GetAdaptersInfo, GetAdaptersAddresses: ERROR_NO_DATA, no network adapters to list */
+FN(c_no_data) { UNUSED; return 232; }
+/* OleCreate: no embeddable objects (GameHouse's wrapper asks for a web browser): REGDB_E_CLASSNOTREG */
+FN(c_OleCreate) { UNUSED; if (a[6]) x86_wr32(C, a[6], 0); return 0x80040154u; }
 FN(c_bad_device) { UNUSED; return 2; }                         /* MMSYSERR_BADDEVICEID */
 /* CompareFileTime(a, b): -1, 0 or 1 */
 FN(c_CompareFileTime) {
@@ -4713,11 +4717,13 @@ const qhle qw_compat[] = {
     U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
     U("SetPropA", c_SetPropA, 3), U("GetPropA", c_GetPropA, 2), U("RemovePropA", c_RemovePropA, 2), U("SetPropW", c_SetPropW, 3), U("GetPropW", c_GetPropW, 2), U("RemovePropW", c_RemovePropW, 2), U("SendNotifyMessageA", c_ok1, 4),
     U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_DrawTextExA, 6), U("DrawTextExW", c_DrawTextExW, 6),
-    K("GetShortPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
+    K("GetShortPathNameA", c_GetShortPathNameA, 3), K("GetLongPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
     K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
     ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
-    { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "ShellExecuteExA", 1, c_ShellExecuteExA }, { "shell32", "DragFinish", 1, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
+    { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "ShellExecuteExA", 1, c_ShellExecuteExA }, { "shell32", "DragFinish", 1, c_ok0 },
+    /* no icons in a file: a NULL icon, none extracted (Sam & Max asks for its own) */
+    { "shell32", "ExtractIconExA", 5, c_ok0 }, { "shell32", "ExtractIconExW", 5, c_ok0 }, { "shell32", "ExtractIconA", 3, c_ok0 }, { "shell32", "ExtractIconW", 3, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
     { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 },
     { "version", "VerLanguageNameA", 3, c_VerLanguageNameA }, { "dsetup", "DirectXSetupGetVersion", 2, c_DirectXSetupGetVersion },
     { "advpack", "DoInfInstall", 1, c_DoInfInstall }, { "advpack", "RunSetupCommandA", 8, c_RunSetupCommandA }, { "advpack", "RunSetupCommand", 8, c_RunSetupCommandA },
@@ -4771,7 +4777,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "SetErrorInfo", 2, ole_SetErrorInfo }, { "oleaut32", "#201", 2, ole_SetErrorInfo },
     { "oleaut32", "GetErrorInfo", 2, ole_GetErrorInfo }, { "oleaut32", "#200", 2, ole_GetErrorInfo },
     { "oleaut32", "CreateErrorInfo", 1, ole_CreateErrorInfo }, { "oleaut32", "#202", 1, ole_CreateErrorInfo },
-    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, 
+    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorGroup", 3, c_ok1 }, { "advapi32", "SetSecurityDescriptorSacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorOwner", 3, c_ok1 }, { "iphlpapi", "GetAdaptersInfo", 2, c_no_data }, 
     
     
     /* No service control manager, as on Windows 9x: 3DMark2001's system information then
@@ -4814,6 +4820,6 @@ const qhle qw_compat[] = {
     { "ole32", "CoRevokeClassObject", 1, c_ok0 },
     /* ole32 */
     { "ole32", "CoLoadLibrary", 2, c_CoLoadLibrary }, { "ole32", "CoFreeLibrary", 1, c_CoFreeLibrary },
-    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
+    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
     { NULL, NULL, 0, NULL }
 };

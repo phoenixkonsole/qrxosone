@@ -1,4 +1,6 @@
-# QRX App Store catalog (ships with the image; never fetched from the network).
+# qrx-appstore-catalog 1 serial=202612090000
+# QRX App Store catalog. It ships with the image; newer ones, signed (tools/armithlon/appstore/sign-catalog.sh),
+# come from the GitHub release qrx-appstore (qrx-update catalog). The first line's serial numbers them.
 # One app per line, fields separated by TABs:
 #   id  name  subtitle  category  version  archive-bytes  installed-bytes  sha256  https-url  launch  developer  license  description  [arch]
 # arch: m68k (QRX OS One, the default when left out) or m68k64 (QRX OS One 64); each App Store shows only its own.

@@ -140,6 +140,7 @@ static void load_cpu(qwin *w, qthread *t)
     c->top = t->top; c->fsw = t->fsw; c->fcw = t->fcw; c->ftw = t->ftw;
     c->depth = t->depth; c->jb = t->jb;
 }
+static unsigned g_st_tick, g_st_block;
 static void switch_to(qwin *w, int n)
 {
     qthread *from = &g_t[g_cur], *to = &g_t[n];
@@ -148,6 +149,19 @@ static void switch_to(qwin *w, int n)
     load_cpu(w, to);
     from->last_error = w->last_error; from->net_error = w->net_error;
     w->last_error = to->last_error; w->net_error = to->net_error;
+    static int sstat = -1;
+    if (sstat < 0) sstat = getenv("QRX_SCHED_STAT") != NULL;
+    if (sstat) {                                  /* per-thread time between switches, once a second */
+        static uint64_t t0, acc[QT_MAX], last; static unsigned cnt[QT_MAX];
+        uint64_t now = w->be->now(w);
+        if (!last) last = t0 = now;
+        acc[g_cur] += now - last; cnt[g_cur]++; last = now;
+        if (now - t0 >= 1000) {
+            fprintf(stderr, "sched: t0 %ums/%u t1 %ums/%u t2 %ums/%u ticks %u blocks %u\n", (unsigned)acc[0], cnt[0], (unsigned)acc[1], cnt[1], (unsigned)acc[2], cnt[2], g_st_tick, g_st_block);
+            g_st_tick = g_st_block = 0;
+            memset(acc, 0, sizeof acc); memset(cnt, 0, sizeof cnt); t0 = now;
+        }
+    }
     g_cur = n;
     g_slice_start = w->be->now(w);
     qw_co_switch(&from->ctx, &to->ctx);
@@ -180,6 +194,7 @@ void qw_thread_yield(qwin *w)
 void qw_thread_tick(qwin *w)
 {
     if (g_live <= 1) return;
+    g_st_tick++;
     static uint32_t slice;
     if (!slice) { const char *e = getenv("QRX_THREAD_SLICE_MS"); slice = e && atoi(e) > 0 ? (uint32_t)atoi(e) : QT_SLICE_MS; }
     if (w->be->now(w) - g_slice_start >= slice) {
@@ -189,7 +204,8 @@ void qw_thread_tick(qwin *w)
             uint32_t bp = C->r[X86_EBP], rs[6] = { 0 };
             int k;
             for (k = 0; k < 6 && x86_is_mapped(C, bp) && x86_is_mapped(C, bp + 4); k++) { rs[k] = x86_rd32(C, bp + 4); bp = x86_rd32(C, bp); }
-            qw_log(w, "sample thread %d eip %08x esp %08x ret %08x %08x %08x %08x %08x %08x", g_cur, C->eip, C->r[X86_ESP], rs[0], rs[1], rs[2], rs[3], rs[4], rs[5]);
+            qw_log(w, "sample thread %d eip %08x esp %08x ebp %08x ret %08x %08x %08x %08x %08x %08x", g_cur, C->eip, C->r[X86_ESP], C->r[X86_EBP], rs[0], rs[1], rs[2], rs[3], rs[4], rs[5]);
+            if (getenv("QRX_EIP_REGS")) qw_log(w, "  regs eax %08x ecx %08x edx %08x ebx %08x esi %08x edi %08x", C->r[X86_EAX], C->r[X86_ECX], C->r[X86_EDX], C->r[X86_EBX], C->r[X86_ESI], C->r[X86_EDI]);
         }
         qw_thread_yield(w);
     }
@@ -204,6 +220,7 @@ void qw_thread_block(qwin *w, uint32_t max_rest_ms)
     int i, all = 1;
     qevent ev;
     g_t[g_cur].waiting = 1;
+    g_st_block++;
     for (i = 0; i < QT_MAX; i++) {
         if (g_t[i].used && !g_t[i].done && !g_t[i].suspended && !g_t[i].waiting) { all = 0; break; }
     }
