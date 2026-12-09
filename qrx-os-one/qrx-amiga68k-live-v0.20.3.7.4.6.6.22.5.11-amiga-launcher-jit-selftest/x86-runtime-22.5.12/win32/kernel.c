@@ -16,7 +16,7 @@
 #define WR32(x, v) x86_wr32(C, (x), (v))
 #define UNUSED (void)w; (void)a
 
-static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", NULL };
+static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
 #define QW_MODBASE 0x7E000000u
 
@@ -557,6 +557,7 @@ MATH1(m_sqrt, q_sqrt) MATH1(m_floor, floor) MATH1(m_ceil, ceil) MATH1(m_fabs, q_
 FN(m_pow) { return retd(w, pow(dbl(a, 0), dbl(a, 2))); }
 FN(m_fmod) { return retd(w, fmod(dbl(a, 0), dbl(a, 2))); }
 FN(m_ldexp) { return retd(w, ldexp(dbl(a, 0), (int)(int32_t)a[2])); }
+FN(m_frexp) { int e; double r = frexp(dbl(a, 0), &e); WR32(a[2], (uint32_t)e); return retd(w, r); }
 FN(m_atan2) { return retd(w, atan2(dbl(a, 0), dbl(a, 2))); }
 FN(m_modf) {
     double ip, fr = modf(dbl(a, 0), &ip); uint64_t u;
@@ -1649,7 +1650,7 @@ const qhle qw_misc[] = {
     MS("vfprintf", m_vfprintf), MS("fprintf", m_fprintf), MS("printf", m_printf), MS("fwrite", m_fwrite), MS("fputc", m_fputc),
     MS("fflush", m_fflush), MS("puts", m_puts), MS("swscanf", m_swscanf), MS("sscanf", m_sscanf),
     MS("_finite", m_finite), MS("_isnan", m_isnan),
-    MS("ldexp", m_ldexp), MS("sin", m_sin), MS("cos", m_cos), MS("tan", m_tan), MS("asin", m_asin), MS("acos", m_acos), MS("atan", m_atan), MS("atan2", m_atan2),
+    MS("ldexp", m_ldexp), MS("frexp", m_frexp), MS("sin", m_sin), MS("cos", m_cos), MS("tan", m_tan), MS("asin", m_asin), MS("acos", m_acos), MS("atan", m_atan), MS("atan2", m_atan2),
     MS("sinh", m_sinh), MS("cosh", m_cosh), MS("tanh", m_tanh), MS("exp", m_exp), MS("log", m_log), MS("log10", m_log10),
     MS("sqrt", m_sqrt), MS("floor", m_floor), MS("ceil", m_ceil), MS("fabs", m_fabs), MS("pow", m_pow), MS("fmod", m_fmod), MS("modf", m_modf),
     MS("_ftol", m_ftol), MS("_CIpow", m_CIpow), MS("_CIsin", m_CIsin), MS("_CIcos", m_CIcos), MS("_CItan", m_CItan), MS("_CIasin", m_CIasin), MS("_CIacos", m_CIacos), MS("_CIatan", m_CIatan), MS("_CIexp", m_CIexp), MS("_CIlog", m_CIlog), MS("_CIlog10", m_CIlog10), MS("_CIsqrt", m_CIsqrt), MS("_CIsinh", m_CIsinh), MS("_CIcosh", m_CIcosh), MS("_CItanh", m_CItanh), MS("_CIatan2", m_CIatan2), MS("_CIfmod", m_CIfmod),

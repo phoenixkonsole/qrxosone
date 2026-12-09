@@ -66,6 +66,7 @@ typedef struct qdc {
     int bkmode, rop2, ta;             /* bkmode 1 TRANSPARENT 2 OPAQUE */
     int px, py;                       /* current position */
     int vox, voy;                     /* SetViewportOrgEx */
+    int wox, woy;                     /* SetWindowOrgEx (MM_TEXT: device = logical - window org + viewport org) */
     int bx0, by0, bx1, by1;           /* clip without IntersectClipRect/SelectClipRgn (surface coords) */
     int nex, ex[QW_MAXEXCL][4];       /* ExcludeClipRect rectangles (surface coords) */
     int brx, bry;                     /* SetBrushOrgEx */

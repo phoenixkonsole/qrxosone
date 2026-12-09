@@ -479,7 +479,7 @@ uint64_t qa_open_library(qa_ctx *q, const char *name, uint32_t version)
         const qa_libdef *d = qa_crt_libdef(q, b);
         if (d) {
             uint64_t base = make_lib(q, d);
-            if (base && q->ctype_off && !strcmp(b, "stdc.library")) qa_crt_ctype(q, base + q->ctype_off);
+            if (base && q->ctype_off && (!strcmp(b, "stdc.library") || !strcmp(b, "stdlib.library"))) qa_crt_ctype(q, base + q->ctype_off);
             return base;
         }
         d = qa_gui_libdef(q, b, version);
@@ -784,6 +784,24 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
         }
     }
     if ((q->arm || q->is64) && symsec && !is_lib) arm_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
+    if (!q->arm && !is64 && symsec && !is_lib) {   /* i386: where __ctype_init stores StdlibBase's tables */
+        uint64_t so = SH_OFF(symsec), sn = SH_SIZE(symsec) / 16, k;
+        uint32_t lk = SH_LINK(symsec);
+        if (lk < shnum && so + sn * 16 <= size && SH_OFF(lk) + SH_SIZE(lk) <= size)
+            for (k = 1; k < sn; k++) {
+                const uint8_t *sy = e + so + k * 16;
+                uint32_t nm = le32(sy), o;
+                uint16_t sx = le16(sy + 14);
+                uint64_t a;
+                if (nm >= SH_SIZE(lk) || strcmp((const char *)e + SH_OFF(lk) + nm, "__ctype_init")) continue;
+                if (!sx || sx >= shnum || !sbase[sx]) break;
+                a = sbase[sx] + le32(sy + 4);
+                for (o = 0; o < 160 && !q->ctype_off; o++)
+                    if (qa_rd8(q, a + o) == 0x83 && qa_rd8(q, a + o + 1) == 0xC0 && qa_rd8(q, a + o + 3) == 0xA3)
+                        q->ctype_off = qa_rd8(q, a + o + 2);
+                break;
+            }
+    }
     q->image_end = common > q->image_end ? common : q->image_end;
     free(sbase);
     if (!*entry) { snprintf(q->error, sizeof(q->error), "no code section"); return -1; }
@@ -832,6 +850,8 @@ int qa_init(qa_ctx *q, int arch)
     }
     q->sysbase = qa_open_library(q, "exec.library", 0);
     if (!q->sysbase) return -1;
+    qa_newlist(q, q->sysbase + q->L->ExecBase_TaskReady);   /* the other tasks (qrx_aros86_task.c) */
+    qa_newlist(q, q->sysbase + q->L->ExecBase_TaskWait);
     qa_dos_init(q);
     return 0;
 }
@@ -869,7 +889,8 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
         q->sig_recvd |= 1u << 8;                                   /* SIGF_DOS */
         a[0] = 0; a[1] = 0;
     }
-    r = qa_call_guest(q, entry, 3, a, &ok);
+    qa_task_init(q);
+    r = qa_task_run(q, entry, 3, a, &ok);
     if (!ok && !q->exited) {   /* describe the fault now: the atexit functions below change the CPU state */
         char buf[400];
         if (q->arm) a64_describe_fault(&q->ca, buf, sizeof(buf));
@@ -906,5 +927,6 @@ void qa_free_all(qa_ctx *q)
     free(q->armstub);
     for (i = 0; i < q->nlibs; i++)
         if (q->libs[i].disk) { free((void *)q->libs[i].def->name); free((void *)q->libs[i].def); }
+    qa_task_free(q);
     free(q->blk);
 }

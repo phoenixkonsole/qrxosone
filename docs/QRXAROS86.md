@@ -220,11 +220,22 @@ program's code reaches the native object:
 - MUI_MakeObject (menus from NewMenu, Cycle/Radio entries), MUI_Request, MUI_Error, and
   SetAttrsA/GetAttr/DisposeObject/NewObjectA of intuition on proxies.
 
-On Linux (test build) muimaster stays "not available". Custom classes (MUI_CreateCustomClass,
-DoSuperMethod: InstallerLG) are not bridged yet.
+- **custom classes**: MUI_CreateCustomClass makes a Zune subclass whose dispatcher calls the
+  program's dispatcher (with the message translated into the program's memory); the program's
+  class has a cl_Super whose dispatcher is the gate, so DoSuperMethod reaches DoSuperMethodA on
+  the Zune class (with Zune's original message when the program passes its own on). The proxies
+  of such objects carry the program's instance data (INST_DATA) and a MUI_GlobalInfo for
+  `_app(obj)`. NewObject on the program's class makes the Zune object.
+
+On Linux (test build) muimaster stays "not available".
+
+Also for i386 ABI v0 programs: `__ctype_init` stores pointers into StdlibBase; their offset is read
+from the program and the tables filled (the case maps are int arrays there).
 
 EdgeSnapPrefs (x86_64) opens its preferences window with the three pages on QRXDesktop
 ([picture](aminet/edgesnap-aros64-qrxdesktop.png)).
+InstallerLG (i386, ABI v0) runs its install script and shows its welcome page, a custom subclass
+of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-aros-qrxdesktop.png)).
 
 ## Roadmap
 
