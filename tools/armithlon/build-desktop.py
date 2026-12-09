@@ -540,6 +540,21 @@ patch('''    device = qrx_image_device(e->name);
     }
     device = qrx_image_device(e->name);
     snprintf(command, sizeof(command), "C:QRXMountImage %d --eject", qrx_image_unit(e->name));''')
+# The old dock (TERM / FILES / AI / SETTINGS) of the QRX look is gone: the shell's taskbar replaces it and
+# covers its place after the login; before it, during the account window and the login, it was all that
+# showed of it and did nothing (the dialog is modal).
+patch('''    fill(rp, PEN_PANEL, dock_x, dock_y, dock_x + 287, dock_y + 32);
+    qrx_flat_frame(rp, dock_x, dock_y, dock_x + 287, dock_y + 32);
+    qrx_flat_button(rp, dock_x + 16, dock_y + 8, dock_x + 62, dock_y + 24, PEN_ACCENT, 1);
+    text_at(rp, PEN_BLACK, dock_x + 23, dock_y + 20, "TERM");
+    qrx_flat_button(rp, dock_x + 72, dock_y + 8, dock_x + 118, dock_y + 24, PEN_BUTTON, 0);
+    text_at(rp, PEN_TEXT, dock_x + 80, dock_y + 20, "FILES");
+    qrx_flat_button(rp, dock_x + 128, dock_y + 8, dock_x + 174, dock_y + 24, PEN_BUTTON, 0);
+    text_at(rp, PEN_TEXT, dock_x + 142, dock_y + 20, "AI");
+    qrx_flat_button(rp, dock_x + 184, dock_y + 8, dock_x + 270, dock_y + 24, PEN_BUTTON, 0);
+    text_at(rp, PEN_TEXT, dock_x + 194, dock_y + 20, "SETTINGS");
+}''', '''    (void)dock_x; (void)dock_y;
+}''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)
