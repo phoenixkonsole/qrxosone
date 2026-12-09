@@ -229,6 +229,7 @@ typedef struct qwin {
     /* image */
     uint32_t image_base, image_size, entry, res_rva, res_size;
     char exe_path[1024];
+    char exe_host[1024];              /* absolute host path of the running image (for a self-reading installer) */
     char exe_win[600];                /* Windows path of a program started by another one */
     char log_path[512];
     qmod mod[QW_MAXMOD];
