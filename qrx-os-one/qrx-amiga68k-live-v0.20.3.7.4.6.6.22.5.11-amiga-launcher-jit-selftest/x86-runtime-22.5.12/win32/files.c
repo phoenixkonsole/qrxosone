@@ -110,8 +110,15 @@ static void adopt_layout(qwin *w)
         dl = strlen(env);
         while (dl > 1 && env[dl - 1] == '/') dl--;
         if (dl < rl && !strncmp(g_root, env, dl) && g_root[dl] == '/') {
-            snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + 1);
+            snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + 1);     /* the program is below the drive: its folder is the cwd */
             g_root[dl] = 0;
+        } else {
+            /* drive C: is this folder outright; the program (a setup run from elsewhere) is not below it */
+            const char *base = strrchr(w->exe_path, '/'); base = base ? base + 1 : w->exe_path;
+            char fixed[sizeof(g_root)];
+            snprintf(fixed, sizeof fixed, "%.*s", (int)dl, env);
+            snprintf(g_root, sizeof(g_root), "%s", fixed); g_cwd[0] = 0;
+            snprintf(w->exe_win, sizeof(w->exe_win), "C:\\%s", base);   /* it appears at the drive's top */
         }
     } else {
         if (rl + 3 > sizeof(low)) return;
@@ -394,6 +401,42 @@ void qw_fs_inherit(const char *root, const char *cwd)
 }
 
 void qw_map_path_host(qwin *w, const char *win, char *host, size_t max) { map_path(w, win, host, max); }
+
+/* Read an MS-SHLLINK (.lnk) file from the host: its target (as a Windows path), arguments and working
+ * folder. StringData comes after the 76-byte header and the optional ID list and LinkInfo, in the order
+ * Name, RelativePath (the target here), WorkingDir, Arguments, IconLocation; each a 2-byte length then
+ * the characters, ANSI or (flag 0x80) UTF-16. Returns 1 on success. */
+int qw_lnk_read(const char *host, char *target, char *args, char *workdir, size_t sz)
+{
+    FILE *f = fopen(host, "rb");
+    unsigned char hdr[76];
+    unsigned int flags;
+    int k;
+    const int bit[5] = { 0x04, 0x08, 0x10, 0x20, 0x40 };
+    char *dst[5];
+    if (target) target[0] = 0; if (args) args[0] = 0; if (workdir) workdir[0] = 0;
+    if (!f) return 0;
+    if (fread(hdr, 1, 76, f) != 76 || hdr[0] != 0x4C) { fclose(f); return 0; }
+    flags = (unsigned)hdr[20] | ((unsigned)hdr[21] << 8) | ((unsigned)hdr[22] << 16) | ((unsigned)hdr[23] << 24);
+    if (flags & 1u) { unsigned char n2[2]; unsigned n; if (fread(n2, 1, 2, f) != 2) { fclose(f); return 0; } n = n2[0] | (n2[1] << 8); fseek(f, (long)n, SEEK_CUR); }   /* LinkTargetIDList */
+    if (flags & 2u) { unsigned char n4[4]; unsigned n; if (fread(n4, 1, 4, f) != 4) { fclose(f); return 0; } n = n4[0] | (n4[1] << 8) | (n4[2] << 16) | ((unsigned)n4[3] << 24); if (n >= 4) fseek(f, (long)n - 4, SEEK_CUR); }   /* LinkInfo */
+    dst[0] = NULL; dst[1] = target; dst[2] = workdir; dst[3] = args; dst[4] = NULL;
+    for (k = 0; k < 5; k++) if (flags & (unsigned)bit[k]) {
+        unsigned char n2[2]; unsigned n, i; size_t L = 0; char *out = dst[k];
+        if (fread(n2, 1, 2, f) != 2) break;
+        n = n2[0] | (n2[1] << 8);
+        for (i = 0; i < n; i++) {
+            int c;
+            if (flags & 0x80u) { unsigned char ch[2]; if (fread(ch, 1, 2, f) != 2) break; c = ch[0] | (ch[1] << 8); }
+            else { c = fgetc(f); if (c < 0) break; }
+            if (out && L + 1 < sz) out[L++] = (char)c;
+        }
+        if (out) out[L] = 0;
+    }
+    fclose(f);
+    return target ? target[0] != 0 : 1;
+}
+
 static void rd_path(qwin *w, uint32_t p, int wide, char *out, int max)
 {
     if (wide) { wchar16 t[600]; qw_rd_wstr(w, p, t, 600); w2a(out, t, max); }
