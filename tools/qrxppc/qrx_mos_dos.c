@@ -273,6 +273,19 @@ static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size)
         return 1;
     }
 #ifdef __AROS__
+    /* AmigaOS 4 and MorphOS keep TrueType fonts in FONTS:_TrueType and FONTS:_ttf, AROS in
+     * FONTS:TrueType (Odyssey's fontconfig finds no "serif" otherwise and aborts) */
+    if (strcmp(vol, "FONTS") == 0) {
+        const char *rest = colon + 1, *t = NULL;
+        if (!strncasecmp(rest, "_TrueType", 9))
+            t = rest + 9;
+        else if (!strncasecmp(rest, "_ttf", 4))
+            t = rest + 4;
+        if (t && (!*t || *t == '/')) {
+            snprintf(out, size, "FONTS:TrueType%s", t);
+            return 1;
+        }
+    }
     /* On AROS every other volume name is real. */
     snprintf(out, size, "%s", amiga);
     return 1;
