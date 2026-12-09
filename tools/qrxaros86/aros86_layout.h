@@ -105,6 +105,8 @@ typedef struct aros86_layout {
     unsigned short ExecBase_LibNode;
     unsigned short ExecBase_AttnFlags;
     unsigned short ExecBase_MaxLocMem;
+    unsigned short ExecBase_TaskReady;
+    unsigned short ExecBase_TaskWait;
     unsigned short ExecBase_SIZE;
     unsigned short WBStartup_sm_Message;
     unsigned short WBStartup_sm_Process;
@@ -529,6 +531,8 @@ static const aros86_layout aros86_layout_i386 = {
     0,   /* ExecBase_LibNode */
     304,   /* ExecBase_AttnFlags */
     68,   /* ExecBase_MaxLocMem */
+    428,   /* ExecBase_TaskReady */
+    444,   /* ExecBase_TaskWait */
     692,   /* ExecBase_SIZE */
     0,   /* WBStartup_sm_Message */
     24,   /* WBStartup_sm_Process */
@@ -953,6 +957,8 @@ static const aros86_layout aros86_layout_x64 = {
     0,   /* ExecBase_LibNode */
     576,   /* ExecBase_AttnFlags */
     120,   /* ExecBase_MaxLocMem */
+    816,   /* ExecBase_TaskReady */
+    848,   /* ExecBase_TaskWait */
     1320,   /* ExecBase_SIZE */
     0,   /* WBStartup_sm_Message */
     48,   /* WBStartup_sm_Process */

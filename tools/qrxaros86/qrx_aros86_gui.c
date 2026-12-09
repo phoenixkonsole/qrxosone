@@ -833,7 +833,7 @@ static void post_msg(qa_ctx *q, gwin_t *w, uint32_t cls, uint32_t code, uint32_t
     qa_wrptr(q, m + L->IntuiMessage_IDCMPWindow, w->win);
     qa_wr8(q, m + L->IntuiMessage_ExecMessage + L->Message_mn_Node + L->Node_ln_Type, 5);
     qa_addtail(q, up + L->MsgPort_mp_MsgList, m);
-    q->sig_recvd |= 1u << (qa_rd8(q, up + L->MsgPort_mp_SigBit) & 31);
+    qa_signal_port(q, up);
     if (cls != IDCMP_MOUSEMOVE) {
         qa_wr16(q, w->win + L->Window_MouseX, (uint16_t)mx);
         qa_wr16(q, w->win + L->Window_MouseY, (uint16_t)my);
