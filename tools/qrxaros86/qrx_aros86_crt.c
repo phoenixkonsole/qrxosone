@@ -874,7 +874,9 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
  * <ctype.h> macros read them through StdCBase */
 void qa_crt_ctype(qa_ctx *q, uint64_t field)
 {
-    uint64_t b = qa_alloc(q, 512 + 256 + 256, 1), up = b + 512, lo = up + 256;
+    /* i386 ABI v0 (stdlib.library): the case maps are int arrays */
+    unsigned w = (!q->is64 && !q->arm) ? 4 : 1;
+    uint64_t b = qa_alloc(q, 512 + 512 * w, 1), up = b + 512, lo = up + 256 * w;
     int c;
     if (!b) return;
     for (c = 0; c < 256; c++) {
@@ -892,8 +894,13 @@ void qa_crt_ctype(qa_ctx *q, uint64_t field)
             if (ispunct(c)) f |= 0x0400;
         }
         qa_wr8(q, b + 2 * c, (uint8_t)f); qa_wr8(q, b + 2 * c + 1, (uint8_t)(f >> 8));
-        qa_wr8(q, up + c, (uint8_t)(c < 128 ? toupper(c) : c));
-        qa_wr8(q, lo + c, (uint8_t)(c < 128 ? tolower(c) : c));
+        if (w == 4) {
+            qa_wr32(q, up + 4u * c, (uint32_t)(c < 128 ? toupper(c) : c));
+            qa_wr32(q, lo + 4u * c, (uint32_t)(c < 128 ? tolower(c) : c));
+        } else {
+            qa_wr8(q, up + c, (uint8_t)(c < 128 ? toupper(c) : c));
+            qa_wr8(q, lo + c, (uint8_t)(c < 128 ? tolower(c) : c));
+        }
     }
     qa_wrptr(q, field, b);
     qa_wrptr(q, field + (q->is64 ? 8 : 4), up);
