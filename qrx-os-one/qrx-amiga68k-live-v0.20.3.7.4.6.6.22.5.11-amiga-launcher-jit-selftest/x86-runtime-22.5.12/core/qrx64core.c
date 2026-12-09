@@ -1560,6 +1560,9 @@ enum { FC_NONE = 0, FC_UNSUP, FC_ALU_RM_R, FC_ALU_R_RM, FC_ALU_ACC, FC_GRP1, FC_
        /* a 0F (SIMD/x87/misc) instruction that has no specialised kind: it only carries its byte length,
         * so the block runs on past it; exec_one re-decodes and runs the one instruction (see fc_exec). */
        FC_REPLAY,
+       /* a 0F op run straight through simd64_exec/simd_exec from a rebuilt prefix (skips the prefix loop and
+        * the exec_0f dispatch chain); non-SIMD 0F ops fall back to exec_one. See simd_fill / fc_exec. */
+       FC_SIMD,
        /* register and plain load/store forms of 32 and 64 bits, made from the ones above: reg = destination, rm = source */
        FC_MOV_RR, FC_MOV_LD, FC_MOV_ST, FC_ALU_RR, FC_ALU_RI, FC_TEST_RR };
 #define FC_NOREG 0xFF
@@ -1594,6 +1597,24 @@ static uint8_t simd0f_len(const uint8_t *B, uint8_t i0)
     i += imm;
     return i > 8 ? 0 : i;
 }
+/* fill e so fc_exec runs a 0F op straight through the SIMD engine. i2 = index in B of the opcode byte after
+ * 0F; pf = mandatory-prefix flags (1=66, 2=F2, 4=F3); rex = REX byte (0 if none); len = total byte length.
+ * Carries op2, the rebuilt prefix (osz exactly as exec_one, imm_after exactly as exec_0f) and the offset to
+ * the byte after op2 (op3 of a 0F38/0F3A, else the modrm). The direct path is used only for a single
+ * mandatory prefix; fc_exec falls back to exec_one for non-SIMD 0F ops, so misuse cannot mis-execute. */
+static void simd_fill(blkop *e, const uint8_t *B, uint8_t i2, uint8_t pf, uint8_t rex, uint8_t len)
+{
+    uint8_t op2 = B[i2];
+    e->cc = op2;
+    e->rex = rex;
+    e->sz = (uint8_t)((rex & 8) ? 64 : (pf & 1) ? 16 : 32);     /* osz, as exec_one computes it */
+    e->s = (uint8_t)(i2 + 1);                                   /* byte after op2: op3 (0F38/0F3A) or modrm */
+    e->aop = (uint8_t)((pf & 7) |                               /* bit0=66 bit1=F2 bit2=F3, bit3=imm_after */
+             ((op2 == 0x70 || op2 == 0x71 || op2 == 0x72 || op2 == 0x73 ||
+               op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6 || op2 == 0x3A) ? 8 : 0));
+    e->len = len;
+    e->kind = FC_SIMD;
+}
 /* classify the instruction from its first bytes (B, up to 8, little endian); e->kind FC_UNSUP: not one for
  * the fast path. e->len is the byte length (0 for UNSUP: its length is not known here). */
 static void op_fill(blkop *e, const uint8_t *B)
@@ -1601,12 +1622,15 @@ static void op_fill(blkop *e, const uint8_t *B)
     uint8_t rex = 0, op, i = 0;
     memset(e, 0, sizeof *e);
     e->kind = FC_UNSUP;
-    { uint8_t j = 0, L;                            /* [66|F2|F3] [REX] 0F ...: SIMD with a mandatory prefix */
-      while (j < 3 && (B[j] == 0x66 || B[j] == 0xF2 || B[j] == 0xF3)) j++;
+    { uint8_t j = 0, pf = 0, r = 0, L;             /* [66|F2|F3] [REX] 0F ...: SIMD with a mandatory prefix */
+      while (j < 3 && (B[j] == 0x66 || B[j] == 0xF2 || B[j] == 0xF3)) { pf |= B[j] == 0x66 ? 1 : B[j] == 0xF2 ? 2 : 4; j++; }
       if (j > 0) {
           uint8_t k = j;
-          if ((B[k] & 0xF0) == 0x40) k++;          /* optional REX after the legacy prefix(es) */
-          if (B[k] == 0x0F && (L = simd0f_len(B, (uint8_t)(k + 1)))) { e->len = L; e->kind = FC_REPLAY; }
+          if ((B[k] & 0xF0) == 0x40) { r = B[k]; k++; }   /* optional REX after the legacy prefix(es) */
+          if (B[k] == 0x0F && (L = simd0f_len(B, (uint8_t)(k + 1)))) {
+              if ((pf & 6) == 6) { e->len = L; e->kind = FC_REPLAY; }   /* F2+F3 both set: let exec_one resolve the prefixes */
+              else simd_fill(e, B, (uint8_t)(k + 1), pf, r, L);
+          }
           return;                                  /* a prefixed non-SIMD op (16-bit int, REP string, ...): leave it to exec_one */
       } }
     if ((B[0] & 0xF0) == 0x40) { rex = B[0]; i = 1; }
@@ -1653,7 +1677,7 @@ static void op_fill(blkop *e, const uint8_t *B)
     case 0x0F: { uint8_t o2; NEED(1); o2 = B[i++];
         if (o2 >= 0x80 && o2 <= 0x8F) { NEED(4); e->cc = o2 & 15; e->imm = (int32_t)ld32(B + i); i += 4; e->kind = FC_JCC; break; }
         if (o2 == 0xB6 || o2 == 0xB7) { e->s = o2 == 0xB7 ? 16 : 8; MODRM(); e->kind = FC_MOVZX; break; }
-        { uint8_t L = simd0f_len(B, (uint8_t)(i - 1)); if (L) { e->len = L; e->kind = FC_REPLAY; } return; } }
+        { uint8_t L = simd0f_len(B, (uint8_t)(i - 1)); if (L) simd_fill(e, B, (uint8_t)(i - 1), 0, rex, L); return; } }
     default: return;
     }
 #undef MODRM
@@ -1690,6 +1714,15 @@ X86_INLINE int fc_exec(x64cpu *c, const blkop *e)
     switch (e->kind) {                               /* 32 and 64 bits, registers and plain memory */
     case FC_UNSUP: return 0;
     case FC_REPLAY: c->eip = c->cur_eip; exec_one(c); return 1;   /* 0F op with no specialised kind: re-decode the one instruction */
+    case FC_SIMD: {                                               /* 0F op straight through the SIMD engine, else exec_one */
+        prefix_t pp;
+        uint8_t op2 = e->cc;
+        pp.p66 = (uint8_t)(e->aop & 1); pp.rep = (uint8_t)((e->aop & 2) ? 0xF2 : (e->aop & 4) ? 0xF3 : 0);
+        pp.rex = e->rex; pp.osz = e->sz; pp.asz = 64; pp.seg = -1; pp.imm_after = (uint8_t)((e->aop >> 3) & 1);
+        c->eip = c->cur_eip + e->s;                               /* at op3 (0F38/0F3A) or the modrm byte */
+        if (c->cpu_level || (!simd64_exec(c, &pp, op2, c->cur_eip) && !simd_exec(c, &pp, op2, c->cur_eip)))
+            { c->eip = c->cur_eip; exec_one(c); }                 /* non-SIMD 0F op (cpuid, rdtsc, cmpxchg, ...) */
+        return 1; }
     case FC_MOV_RR: c->r[e->reg] = e->s == 64 ? c->r[e->rm] : (uint32_t)c->r[e->rm]; return 1;
     case FC_MOV_LD: c->r[e->reg] = e->s == 64 ? m_r64q(c, fc_addr(c, e)) : m_r32(c, fc_addr(c, e)); return 1;
     case FC_MOV_ST: if (e->s == 64) m_w64q(c, fc_addr(c, e), c->r[e->reg]); else m_w32(c, fc_addr(c, e), (uint32_t)c->r[e->reg]); return 1;

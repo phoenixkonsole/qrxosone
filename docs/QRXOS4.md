@@ -241,7 +241,7 @@ the host and in QRX OS One 64 (2 cores):
 | Accord 1.1.3 | MUI, Discord client, libcurl/OpenSSL built in | Runs on the desktop to its login window (`docs/qrxos4-desktop-accord.png`); logging in needs Discord's servers by name (no DNS here) |
 | LumiGram 0.4 | MUI, Telegram client (MTProto) | Runs on the desktop to its splash and main window (`docs/qrxos4-desktop-lumigram.png`); since its network thread works it connects to Telegram (149.154.167.51:443) and sends its first request, which gets no answer in this environment, and then the program crashes on a NULL pointer (open; the same on the Aminet archive) |
 | Vault 1.30 | Hollywood, RapaGUI (MUI), 17 linked plugins | All plugins load (elf.library from memory, 64 images), Zune's Listtree/NListtree/Busy are built; window builds; with network it loads the IntuitionBase.com catalogue over HTTPS and shows the category tree and the app lists with logos (see below) |
-| Amelinium 1.9.0 | browser, AmiSSL | Runs in QRX OS One 64 and loads a page over HTTPS with AmiSSL 6.1 (see below); on the host it stops at the screen mode requester (no asl.library there) |
+| Amelinium 1.9.0 | browser, AmiSSL | Runs in QRX OS One 64, draws its pages (`docs/qrxos4-desktop-amelinium-about.png`) and loads a page over HTTPS with AmiSSL 6.1 (see below); its JavaScript demo page brings AROS' window border drawing down (open); on the host it stops at the screen mode requester (no asl.library there) |
 | webp.datatype, ODFileSystem | datatype, file system | Not programs; QRXOS4 loads neither datatypes nor file systems |
 | clib4 2.5, pixman | shared libraries | Used for WebKitty and the tests (`LIBS:`) |
 
@@ -259,8 +259,15 @@ in `LIBS:` and `amissl_v41x.library` in `LIBS:AmiSSL/`. Amelinium 1.9.0 (the bro
 amiga-news.de list) fetches a page over HTTPS with it in QRX OS One 64: the TLS connection to a
 local test server with its own certificate (this environment reaches the internet only through a
 proxy), the page and its favicon request arrive, the tab shows the page's title and the status
-"Done" (`docs/qrxos4-desktop-amelinium-https.png`). The page itself is not drawn yet: Amelinium's
-drawing needs graphics functions QRXMorphOS lacks (BltTemplate, SetSoftStyle...). What AmiSSL needed:
+"Done" (`docs/qrxos4-desktop-amelinium-https.png`). The page is drawn now (retested 2026-12-09,
+`docs/qrxos4-desktop-amelinium-about.png`: its start page `amelinium://about` with text, boxes,
+links and buttons). Amelinium renders the page into a struct BitMap of its own (depth 32, Planes[0]
+its ARGB pixels) and draws its bold and spaced-out headings there with Text(); QRXOS4 now takes
+such a bitmap as one of its soft bitmaps (Text, TextLength, RectFill, pens, fonts draw into it),
+before that the headings were blocks. Clicking "JavaScript demo" loads the page, but while it is
+laid out AROS' intuition.library faults in input.device's task while drawing the window border
+(WinDecorClass WDM_DRAW_WINBORDER, bus fault; under investigation). Window titles given to
+SetWindowTitles are now copied, as Intuition draws from them later. What AmiSSL needed:
 
 - the AmigaOS base-relative relocations R_PPC_AMIGAOS_BREL* (210-213): relative to the data
   segment, so unchanged when the whole image moves;
