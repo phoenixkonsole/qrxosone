@@ -430,6 +430,9 @@ static uint64_t d_delay(qa_ctx *q)
  * with a lock (DLT_DIRECTORY for assigns), NextDosEntry walks nothing. BPTR and BSTR are plain
  * pointers on AROS x86 and ARM. */
 static uint64_t dl_head;
+/* file notification: accepted, nothing is reported (the program rereads its file when it likes) */
+static uint64_t d_startnotify(qa_ctx *q) { (void)q; return 1; }
+static uint64_t d_endnotify(qa_ctx *q) { (void)q; return 0; }
 static uint64_t d_lockdoslist(qa_ctx *q) { (void)q; if (!dl_head) dl_head = qa_alloc(q, 128, 1); return dl_head; }
 static uint64_t d_finddosentry(qa_ctx *q)
 {
@@ -665,7 +668,7 @@ static const qa_func dos_funcs[] = {
     { -78, "Rename", d_rename }, { -84, "Lock", d_lock }, { -90, "UnLock", d_unlock }, { -96, "DupLock", d_duplock },
     { -102, "Examine", d_examine }, { -108, "ExNext", d_exnext }, { -120, "CreateDir", d_createdir },
     { -126, "CurrentDir", d_currentdir }, { -132, "IoErr", d_ioerr }, { -144, "Exit", d_exit },
-    { -192, "DateStamp", d_datestamp }, { -654, "LockDosList", d_lockdoslist }, { -660, "UnLockDosList", d_unlockdoslist },
+    { -192, "DateStamp", d_datestamp }, { -654, "LockDosList", d_lockdoslist }, { -888, "StartNotify", d_startnotify }, { -894, "EndNotify", d_endnotify }, { -660, "UnLockDosList", d_unlockdoslist },
     { -666, "AttemptLockDosList", d_lockdoslist }, { -684, "FindDosEntry", d_finddosentry }, { -690, "NextDosEntry", d_nextdosentry }, { -198, "Delay", d_delay }, { -498, "CreateNewProc", qa_d_createnewproc }, { -216, "IsInteractive", d_isinteractive },
     { -228, "AllocDosObject", d_allocdosobject }, { -234, "FreeDosObject", d_freedosobject },
     { -294, "SelectInput", d_selectinput }, { -300, "SelectOutput", d_selectoutput },

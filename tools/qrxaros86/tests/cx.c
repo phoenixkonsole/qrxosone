@@ -17,10 +17,10 @@ APTR SysBase, DOSBase, CxBase;
 #define DeleteCxObjAll(o) LC1(void, CxBase, 54, APTR, o)
 #define CxObjError(o) LC1(LONG, CxBase, 66, APTR, o)
 #define AttachCxObj(h, o) LC2(void, CxBase, 84, APTR, h, APTR, o)
-#define ParseIX(s, ix) LC2(LONG, CxBase, 126, const char *, s, APTR, ix)
-#define CxMsgType(m) LC1(ULONG, CxBase, 132, APTR, m)
-#define CxMsgID(m) LC1(LONG, CxBase, 144, APTR, m)
-#define BrokerCommand(n, c) LC2(LONG, CxBase, 192, const char *, n, ULONG, c)
+#define ParseIX(s, ix) LC2(LONG, CxBase, 132, const char *, s, APTR, ix)
+#define CxMsgType(m) LC1(ULONG, CxBase, 138, APTR, m)
+#define CxMsgID(m) LC1(LONG, CxBase, 150, APTR, m)
+#define BrokerCommand(n, c) LC2(LONG, CxBase, 198, const char *, n, ULONG, c)
 
 struct NewBroker {
     char nb_Version; char *nb_Name, *nb_Title, *nb_Descr;
