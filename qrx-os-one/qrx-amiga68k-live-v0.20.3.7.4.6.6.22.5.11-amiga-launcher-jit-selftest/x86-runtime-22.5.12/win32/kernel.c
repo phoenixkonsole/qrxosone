@@ -354,6 +354,8 @@ static void build_args(qwin *w)
 FN(m___wgetmainargs) { build_args(w); WR32(a[0], g_argc); WR32(a[1], g_wargv); qw_data_import(w, 0, "__winitenv"); WR32(a[2], RD32(g_winitenv)); return 0; }
 FN(m___getmainargs) { build_args(w); WR32(a[0], g_argc); WR32(a[1], g_argv); qw_data_import(w, 0, "__initenv"); WR32(a[2], RD32(g_initenv)); return 0; }
 FN(m_nop) { UNUSED; return 0; }
+/* _clearfp, _statusfp: no floating-point exception flags are kept, so none are set */
+FN(m_zero_fp) { UNUSED; return 0; }
 FN(m_initterm) {
     uint32_t p;
     for (p = a[0]; p < a[1]; p += 4) { uint32_t fn = RD32(p); if (fn) qw_call(w, fn, 0, 0, 0, 0, 0); if (w->exiting || C->fault) break; }
@@ -843,6 +845,8 @@ FN(k_GetProcAddress) {
     if (!e && qw_host_has(w, n)) return qw_thunk(w, known_dlls[idx], n);
     /* data exports too (msvcrt's __lc_codepage, _iob ...), as an import would get them */
     if (!e) { uint32_t d = qw_data_import(w, known_dlls[idx], n); if (d) return d; }
+    /* QRX_GPA_STUB: a thunk that reports the call, to list in one run all a program asks for */
+    if (!e && getenv("QRX_GPA_STUB")) { qw_log(w, "GetProcAddress(%s, %s): not implemented, stub", known_dlls[idx], n); return qw_thunk(w, known_dlls[idx], n); }
     if (!e) { if (w->verbose) qw_log(w, "GetProcAddress(%s, %s): not implemented", known_dlls[idx], n); return 0; }
     return qw_thunk(w, known_dlls[idx], n);
 }
@@ -1663,7 +1667,7 @@ static uint32_t s_ShellAboutW(qwin *w, uint32_t *a)
 }
 const qhle qw_misc[] = {
     MS("__wgetmainargs", m___wgetmainargs), MS("__getmainargs", m___getmainargs),
-    MS("__set_app_type", m_nop), MS("__setusermatherr", m_nop), MS("__lconv_init", m_nop), MS("_fpreset", m_nop),
+    MS("__set_app_type", m_nop), MS("__setusermatherr", m_nop), MS("__lconv_init", m_nop), MS("_fpreset", m_nop), MS("_clearfp", m_zero_fp), MS("_statusfp", m_zero_fp),
     MS("_EH_prolog", m_EH_prolog), 
     MS("_mbschr", m_mbschr), MS("_mbsrchr", m_mbsrchr), MS("_mbsstr", m_mbsstr), MS("_mbscmp", m_mbscmp), MS("_mbsicmp", m_mbsicmp),
     MS("_mbsnbcmp", m_mbsnbcmp), MS("_mbsnbicmp", m_mbsnbicmp), MS("_mbscspn", m_mbscspn), MS("_mbsspn", m_mbsspn), MS("_mbspbrk", m_mbspbrk),

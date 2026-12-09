@@ -1389,12 +1389,18 @@ FN(x_DirectSoundCreate) {                /* (guid, pp, outer) */
     WR32(a[1], DXO(i).guest);
     return DD_OK;
 }
+/* As on Windows: the "Primary Sound Driver" (no GUID), then the device itself with its GUID. BASS
+   counts only the devices with a GUID (Jets'n'Guns 2: "Sound system failed (23)" without one). */
 FN(x_DirectSoundEnumerateA) {            /* (callback(guid, desc, module, ctx), ctx) */
-    uint32_t d = qw_alloc(w, 64);
-    static const char desc[] = "QRX DirectSound (silent)";
-    uint32_t i;
-    for (i = 0; i < sizeof(desc); i++) x86_wr8(C, d + i, (uint8_t)desc[i]);
-    qw_call(w, a[0], 4, 0, d, d + sizeof(desc) - 1, a[1]);
+    static const char primary[] = "Primary Sound Driver", desc[] = "QRX DirectSound", module[] = "qrxsnd.drv";
+    uint32_t d = qw_alloc(w, 128), g = d + 96, i;
+    for (i = 0; i < sizeof(primary); i++) x86_wr8(C, d + i, (uint8_t)primary[i]);
+    for (i = 0; i < sizeof(desc); i++) x86_wr8(C, d + 32 + i, (uint8_t)desc[i]);
+    for (i = 0; i < sizeof(module); i++) x86_wr8(C, d + 64 + i, (uint8_t)module[i]);
+    WR32(g, 0x51525831u); WR32(g + 4, 0x534Eu); WR32(g + 8, 0x44D5A0u); WR32(g + 12, 0x01000000u);   /* a fixed device GUID */
+    if (qw_call(w, a[0], 4, 0, d, d + sizeof(primary) - 1, a[1]))
+        qw_call(w, a[0], 4, g, d + 32, d + 64, a[1]);
+    qw_free(w, d);
     return DD_OK;
 }
 
