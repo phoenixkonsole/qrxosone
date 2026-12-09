@@ -325,6 +325,14 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   deleted when it ends. Custom objects (CxCustom) still get no events, and the native windows
   of other programs stay out of reach, so EdgeSnap runs its hotkeys but cannot snap other
   programs' windows. On Linux the objects exist and nothing fires.
+- **Vector numbers**: an empty line in a genmodule function list reserves a vector (genmodule's
+  config.c counts it), as AmigaOS' reserved LVOs. gen_conf.py and the tables now count them:
+  commodities (from SetTranslate), intuition (from ChangeWindowShape), cybergraphics, datatypes,
+  stdc (wmem*) and iffparse (from EntryHandler) were one vector or more off; EdgeSnap's ParseIX
+  had landed on CxMsgType, so every hotkey looked like the first. dos.library StartNotify and
+  EndNotify are accepted (EdgeSnap watches its prefs file).
+- EdgeSnap (x86_64) in the guest now takes all its hotkeys, and the native Exchange (in the
+  bundle under SYS:Tools/Commodities) lists it ([picture](aminet/edgesnap-exchange-qrxaros86.png)).
 - Test `tests/cx.c`: a broker with the hotkey "ctrl alt q" (filter, sender with ID 7,
   translate); the hotkey arrives as "hotkey 7", BrokerCommand(CXCMD_DISABLE) comes back as
   "command 15". In the guest with Ctrl-Alt-Q as an input event it passes for i386, x86_64 and

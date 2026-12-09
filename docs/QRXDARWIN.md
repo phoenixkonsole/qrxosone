@@ -202,7 +202,7 @@ Dazu kamen für das Zeichnen und die Bedienung:
   Schreibtisch, solange das Programm keinen AGL-Kontext hat.
 - **Maus**: Carbon-Mausereignisse (Down/Up/Moved/Dragged) an das Fenster unter dem Zeiger, mit `kEventParamMouseLocation`,
   `kEventParamWindowMouseLocation`, Klickzahl, Fensterteil; Tastenereignisse gehen an das Fokusfenster.
-  `QRX_DARWIN_KEYS` kennt dazu `click@x;y` und `move@x;y`.
+  `QRX_DARWIN_KEYS` kennt dazu `click@x;y`, `move@x;y` und `type@text` (eine Taste je Zeichen, mit Umschalttaste).
 - `QDRegionToRects` schickt Init/Parse/Terminate (1/2/3) wie das Original (vorher kam nur „Init“ an, Opera bekam
   dadurch eine leere Clip-Region und zeichnete nichts).
 - **Port-Ursprung**: Der CG-Kontext von `QDBeginCGContext` folgt dem Ursprung des Ports (`SetOrigin`) wie unter
@@ -241,6 +241,15 @@ Knöpfe, Größenecke, Inhalt und Struktur sowie eine echte Aktualisierungsregio
 globalen Koordinaten): `InvalWindowRect/Rgn` fügen hinzu, `ValidWindowRect/Rgn` ziehen ab, `BeginUpdate`/
 `EndUpdate` und das Aktualisierungsereignis leeren sie. Der Kompositor zeichnet über jedem Fenster mit Titelleiste
 eine graue Aqua-artige Leiste mit Schließen/Minimieren/Zoomen (vorher blieben dort alte Bildschirminhalte stehen).
+Tastatur (2026-12-09): `KLGetCurrentKeyboardLayout`, `KLGetKeyboardLayoutProperty` und `UCKeyTranslate` liefern
+eine US-Belegung mit Umschalt- und Feststelltaste; eine Taste, die ein Zeichen tippt, geht wie bei TSM zuerst als
+`kEventTextInputUnicodeForKeyEvent` hinaus (mit `kEventParamTextInputSendText`, `…SendKeyboardEvent`, `…SendSLRec`),
+erst danach als rohes Tastenereignis; Tastenereignisse tragen ihre Modifikatoren. Opera nimmt beides an und
+übersetzt die Taste, Text erscheint aber noch nicht im Adress- oder Formularfeld, und Klicks auf Links laden nichts
+(Koordinaten und `Button()` stimmen; die Ursache liegt noch in Operas Verarbeitung). Opera öffnet zwei
+Browserfenster übereinander (Speed Dial und die URL der Kommandozeile). Sendet `SelectWindow` dem vorigen Fenster
+`kEventWindowDeactivated`, stürzt Opera in jedem zweiten Lauf ab (Nullzeiger bei Framework-Adresse 0x204750);
+deshalb bleibt das vorerst aus.
 Offen: Tastenkürzel über Menüs (Cmd-T ...) und
 die Menüleiste; Opera übernimmt beim allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand
 „maximiert“) und bekommt dadurch ein 1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0;
@@ -249,7 +258,8 @@ Host-Resolver wartet; HTTPS ist ungetestet.
 
 Fehlersuche: `QRX_DARWIN_TRACE_EVENTS` (Handler und Ereignisse), `QRX_DARWIN_DEBUG_2D` (Kompositor),
 `QRX_DARWIN_TRACE_UI` (Theme-Knöpfe, Port-Kontexte, Füll-/Clip-Rechtecke mit Farbe, Bilder),
-`QRX_DARWIN_TRACE_NET` (CFSocket-Erzeugung und -Bereitschaft), `QRX_DARWIN_DUMP_IMAGES=<Ordner>` (jedes gezeichnete
+`QRX_DARWIN_TRACE_NET` (CFSocket-Erzeugung und -Bereitschaft), `QRX_DARWIN_DEBUG_2D` (auch Fensterliste mit
+Rechtecken), `QRX_DARWIN_2D_SKIP=n` (das n-te Fenster von vorn nicht zeichnen), `QRX_DARWIN_DUMP_IMAGES=<Ordner>` (jedes gezeichnete
 CGImage einmal als PAM-Datei, z. B. für Skin-Grafiken), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
 mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
 `QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register, Stapel und 12 Rücksprungadressen der Rahmenkette beim

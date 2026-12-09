@@ -53,6 +53,7 @@ typedef struct dxobj {
     int nmip;                        /* mipmap: levels after this one in its chain (via attached) */
     int pal;                         /* palette object index or -1 */
     int ck_on; uint32_t ck_lo, ck_hi;
+    uint32_t fourcc, cmem, csize;    /* DXT1-5: the compressed data the program sees; mem holds it decoded (ARGB) */
     uint32_t ownmem;                 /* SetSurfaceDesc: the program's memory replaced ours (keep ours to free) */
     int rtg, fb;                     /* RTG direct: mem is display buffer fb (QW_FB_BASE + fb * QW_FB_STRIDE) */
     uint32_t dc;                     /* GetDC: memory DC, its bitmap and the original pixels */
@@ -465,7 +466,7 @@ FN(dd_QueryInterface) {
     }
     if (qw_host_gpu(w)) {
         int ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : guid_is(w, a[1], 0x3BBA0080u) ? 1 : 0;
-        if (ver) { WR32(a[2], d3d_new_root(w, ver)); return DD_OK; }
+        if (ver) { uint32_t r = d3d_new_root(w, ver); WR32(r + 16, a[0]); WR32(a[2], r); return DD_OK; }   /* +16: its DirectDraw */
     }
     if (guid_is(w, a[1], 0x6C14DB80u)) { addref(o); WR32(a[2], a[0]); return DD_OK; }   /* IID_IDirectDraw */
     if (w->verbose) qw_log(w, "IDirectDraw::QueryInterface(%08x-...): not supported", a[1] ? RD32(a[1]) : 0);
@@ -516,6 +517,70 @@ static void fill_desc(qwin *w, uint32_t d, dxobj *s, uint32_t surfptr)
         if (s->am) WR32(d + 72 + 4, RD32(d + 72 + 4) | 1u);   /* ALPHAPIXELS */
     }
     WR32(d + 104, s->caps);
+    if (s->fourcc) {
+        uint32_t i;
+        WR32(d + 4, (RD32(d + 4) & ~0x8u) | 0x80000u);                          /* LINEARSIZE, not PITCH */
+        WR32(d + 16, s->csize);
+        for (i = 4; i < 32; i += 4) WR32(d + 72 + i, 0);
+        WR32(d + 72 + 4, 4); WR32(d + 72 + 8, s->fourcc);                       /* DDPF_FOURCC */
+    }
+}
+/* DXT1/3/5 blocks -> ARGB (DXT2/4 as 3/5) */
+static uint32_t dxt_rgb(uint16_t c)
+{
+    uint32_t r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+    return ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+}
+static uint32_t dxt_mix(uint32_t x, uint32_t y, int a, int b, int d)
+{
+    uint32_t r = 0;
+    int k;
+    for (k = 0; k < 24; k += 8) r |= ((((x >> k) & 255) * (uint32_t)a + ((y >> k) & 255) * (uint32_t)b) / (uint32_t)d) << k;
+    return r;
+}
+static void dxt_decode(qwin *w, dxobj *s)
+{
+    int bw = (s->sw + 3) / 4, bh = (s->sh + 3) / 4, bx, by, i, j, bs = s->fourcc == 0x31545844u ? 8 : 16;
+    uint32_t src = s->cmem;
+    for (by = 0; by < bh; by++) for (bx = 0; bx < bw; bx++, src += (uint32_t)bs) {
+        uint8_t blk[16];
+        uint32_t pal[4], alpha[16], cb;
+        uint16_t c0, c1;
+        for (i = 0; i < bs; i++) blk[i] = x86_rd8(C, src + (uint32_t)i);
+        cb = bs == 8 ? 0 : 8;
+        c0 = (uint16_t)(blk[cb] | blk[cb + 1] << 8); c1 = (uint16_t)(blk[cb + 2] | blk[cb + 3] << 8);
+        pal[0] = dxt_rgb(c0); pal[1] = dxt_rgb(c1);
+        if (bs == 16 || c0 > c1) { pal[2] = dxt_mix(pal[0], pal[1], 2, 1, 3); pal[3] = dxt_mix(pal[0], pal[1], 1, 2, 3); }
+        else { pal[2] = dxt_mix(pal[0], pal[1], 1, 1, 2); pal[3] = 0; }
+        for (i = 0; i < 16; i++) alpha[i] = 255;
+        if (bs == 8 && c0 <= c1) for (i = 0; i < 16; i++) if (((blk[4 + i / 4] >> ((i & 3) * 2)) & 3) == 3) alpha[i] = 0;
+        if (s->fourcc == 0x33545844u || s->fourcc == 0x32545844u)               /* DXT3/2: 4-bit alpha */
+            for (i = 0; i < 16; i++) { uint32_t v = (blk[i / 2] >> ((i & 1) * 4)) & 15; alpha[i] = v * 17; }
+        else if (bs == 16) {                                                     /* DXT5/4: interpolated alpha */
+            uint32_t a0 = blk[0], a1 = blk[1], ap[8];
+            uint64_t bits = 0;
+            ap[0] = a0; ap[1] = a1;
+            if (a0 > a1) for (i = 1; i < 7; i++) ap[i + 1] = (a0 * (uint32_t)(7 - i) + a1 * (uint32_t)i) / 7;
+            else { for (i = 1; i < 5; i++) ap[i + 1] = (a0 * (uint32_t)(5 - i) + a1 * (uint32_t)i) / 5; ap[6] = 0; ap[7] = 255; }
+            for (i = 0; i < 6; i++) bits |= (uint64_t)blk[2 + i] << (8 * i);
+            for (i = 0; i < 16; i++) alpha[i] = ap[(bits >> (3 * i)) & 7];
+        }
+        for (j = 0; j < 4; j++) for (i = 0; i < 4; i++) {
+            int x = bx * 4 + i, y = by * 4 + j, k = j * 4 + i;
+            if (x >= s->sw || y >= s->sh) continue;
+            x86_wr32(C, s->mem + (uint32_t)(y * s->pitch + x * 4), pal[(blk[cb + 4 + j] >> (i * 2)) & 3] | alpha[k] << 24);
+        }
+    }
+}
+static int is_dxt(uint32_t fc) { return fc == 0x31545844u || fc == 0x32545844u || fc == 0x33545844u || fc == 0x34545844u || fc == 0x35545844u; }
+static void dxt_attach(qwin *w, dxobj *s, uint32_t fc)
+{
+    uint32_t bw = (uint32_t)(s->sw + 3) / 4u, bh = (uint32_t)(s->sh + 3) / 4u, i;
+    s->fourcc = fc;
+    s->csize = bw * bh * (fc == 0x31545844u ? 8u : 16u);
+    s->cmem = qw_alloc(w, s->csize);
+    for (i = 0; i < s->csize; i += 4) WR32(s->cmem + i, 0);
+    s->rm = 0xFF0000; s->gm = 0xFF00; s->bm = 0xFF; s->am = 0xFF000000u;
 }
 /* Whether the program made a Z buffer surface. Without one the host clears depth at every Present,
    as the hidden-surface removal the devices report (ZBUFFERLESSHSR) would */
@@ -534,6 +599,7 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
      * as large as the desktop, at its window's screen position. */
     if (!dd->mw) { dd->mw = dd->exclusive ? 640 : 1024; dd->mh = dd->exclusive ? 480 : 768; dd->mbpp = qw_needs_256_colours(w) ? 8 : 16; }
     bpp = (flags & 0x1000) ? (int)RD32(d + 84) : dd->mbpp;
+    if ((flags & 0x1000) && (RD32(d + 76) & 4u) && is_dxt(RD32(d + 80))) bpp = 32;   /* DXT: kept decoded as ARGB */
     if (bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) bpp = dd->mbpp;
     if (caps & 0x200) {                                                    /* PRIMARYSURFACE */
         id = new_surface(w, idx_of(dd), dd->mw, dd->mh, dd->mbpp, caps | 0x8000 | 0x4000 | ((caps & 0x10) ? 0x20 : 0));
@@ -565,6 +631,7 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
         id = new_surface(w, idx_of(dd), sw, sh, bpp, (caps | 0x800) & ~0x4000u);
         if (!id) return E_FAIL_;
         s = &DXO(id - 1); s->offscreen = 1;
+        if ((flags & 0x1000) && (RD32(d + 76) & 4u) && is_dxt(RD32(d + 80))) { dxt_attach(w, s, RD32(d + 80)); publish(w, s); }
         if (flags & 0x10000) { s->ck_on = 1; s->ck_lo = RD32(d + 64); s->ck_hi = RD32(d + 68); }
         /* The format the program chose, usually one with alpha for its textures. */
         if ((flags & 0x1000) && (RD32(d + 76) & 0x40u) && bpp >= 16) {
@@ -591,6 +658,7 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
                 m->offscreen = 1;
                 m->ck_on = s->ck_on; m->ck_lo = s->ck_lo; m->ck_hi = s->ck_hi;
                 m->rm = s->rm; m->gm = s->gm; m->bm = s->bm; m->am = s->am;
+                if (s->fourcc) dxt_attach(w, m, s->fourcc);
                 if (m->rm | m->gm | m->bm) publish(w, m);
                 last->attached = (int)mid - 1;
                 last = m;
@@ -891,6 +959,10 @@ FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags
     uint32_t fl = a[4], fx = a[5];
     int dr[4], sr[4];
     if (!d) return DDERR_INVALIDPARAMS;
+    if (s && s->fourcc && d->fourcc && s->csize == d->csize) {        /* DXT to DXT: the blocks too */
+        uint32_t i;
+        for (i = 0; i < d->csize; i += 4) WR32(d->cmem + i, RD32(s->cmem + i));
+    }
     /* A primary with a clipper is drawn on in screen coordinates. Ours shows only the window. */
     {
         dxobj *cl = d->primary && d->clipper && d->sw < 1024 ? ob(w, d->clipper, OB_CLIP) : NULL;
@@ -1041,6 +1113,7 @@ FN(s_Lock) {                             /* (this, rect, desc, flags, event) */
         call_host(w, "D3DL_LockRT", (int)rt_args(s, args), args);
         g_rt_locked = (a[3] & 0x10u) ? -1 : idx_of(s);               /* DDLOCK_READONLY: nothing comes back */
     }
+    if (s->fourcc) { fill_desc(w, a[2], s, s->cmem); return DD_OK; }     /* the blocks, whole */
     fill_desc(w, a[2], s, s->mem + (uint32_t)(r[1] * s->pitch + r[0] * (s->bpp / 8)));
     return DD_OK;
 }
@@ -1055,6 +1128,25 @@ FN(s_Unlock) {
            Rogue Squadron's menu draws so after its intro and never flips again. */
         if (s->primary && !s->back) { args[0] = 0; call_host(w, "D3DL_Present", 1, args); }
         return DD_OK;
+    }
+    if (s->fourcc) {
+        static int nd;
+        const char *dd = getenv("QRX_DXT_DUMP");
+        dxt_decode(w, s);
+        if (dd && nd < 40 && s->sw >= 64) {                 /* QRX_DXT_DUMP=dir: the first decoded textures as PPM */
+            char fn[600];
+            FILE *f;
+            snprintf(fn, sizeof(fn), "%s/dxt%02d.ppm", dd, nd++);
+            if ((f = fopen(fn, "wb")) != NULL) {
+                int x, y;
+                fprintf(f, "P6\n%d %d\n255\n", s->sw, s->sh);
+                for (y = 0; y < s->sh; y++) for (x = 0; x < s->sw; x++) {
+                    uint32_t v = x86_rd32(C, s->mem + (uint32_t)(y * s->pitch + x * 4));
+                    fputc((int)(v >> 16) & 255, f); fputc((int)(v >> 8) & 255, f); fputc((int)v & 255, f);
+                }
+                fclose(f);
+            }
+        }
     }
     publish(w, s); after_draw(w, s);
     return DD_OK;
@@ -1726,9 +1818,15 @@ FN(lg_QI) {
     if (a[2]) WR32(a[2], 0);
     if (!a[1] || !a[2]) return E_NOINTERFACE;
     if (vt != g_vt[VT_D3D1] && vt != g_vt[VT_D3D2] && vt != g_vt[VT_D3D3] && vt != g_vt[VT_D3D7]) return E_NOINTERFACE;
+    /* the DirectDraw the root came from, as on Windows where both are one object (D3DX 7 asks
+       IDirect3D7 for IDirectDraw7: Kudos) */
+    if (RD32(a[0] + 16) && (guid_is(w, a[1], 0x6C14DB80u) || guid_is(w, a[1], 0xB3A6F3E0u) || guid_is(w, a[1], 0x9C59509Au) || guid_is(w, a[1], 0x15E65EC0u))) {
+        uint32_t b[3]; b[0] = RD32(a[0] + 16); b[1] = a[1]; b[2] = a[2];
+        return dd_QueryInterface(w, b);
+    }
     ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : guid_is(w, a[1], 0x3BBA0080u) ? 1 : 0;
     if (!ver) return E_NOINTERFACE;
-    WR32(a[2], d3d_new_root(w, ver));
+    { uint32_t r = d3d_new_root(w, ver); WR32(r + 16, RD32(a[0] + 16)); WR32(a[2], r); }
     return DD_OK;
 }
 FN(lg_Release) {
@@ -1825,9 +1923,20 @@ static void enum_tex(qwin *w, uint32_t cb, uint32_t ctx, int as_desc)
 {
     static const uint32_t f[][5] = { {16,0xF800,0x07E0,0x001F,0}, {16,0x7C00,0x03E0,0x001F,0x8000}, {16,0x0F00,0x00F0,0x000F,0xF000}, {32,0xFF0000,0xFF00,0xFF,0xFF000000u} };
     uint32_t mem = qw_alloc(w, 124), i, k, args[2];
-    for (k = 0; k < 4; k++) {
+    static const uint32_t dxt[3] = { 0x31545844u, 0x33545844u, 0x35545844u };
+    for (k = 0; k < 7; k++) {
         int ok;
         uint32_t r;
+        if (k >= 4) {                                                   /* DXT1, DXT3, DXT5 */
+            uint32_t pf = as_desc ? mem + 72 : mem;
+            if (as_desc) { for (i = 0; i < 108; i += 4) WR32(mem + i, 0); WR32(mem, 108); WR32(mem + 4, 0x1000); }
+            for (i = 0; i < 32; i += 4) WR32(pf + i, 0);
+            WR32(pf, 32); WR32(pf + 4, 4); WR32(pf + 8, dxt[k - 4]);
+            args[0] = mem; args[1] = ctx;
+            r = x86_call(C, cb, 2, args, &ok);
+            if (!r) return;
+            continue;
+        }
         if (as_desc) {
             for (i = 0; i < 108; i += 4) WR32(mem + i, 0);
             WR32(mem, 108); WR32(mem + 4, 0x1000);
@@ -1942,6 +2051,10 @@ static int tex_load_surfaces(qwin *w, uint32_t dsurf, uint32_t ssurf)
     d->ck_lo = src->ck_lo;
     if (src->pal >= 0) d->pal = src->pal;
     d->rm = src->rm; d->gm = src->gm; d->bm = src->bm; d->am = src->am;
+    if (src->fourcc && d->fourcc && src->csize == d->csize) {
+        uint32_t i;
+        for (i = 0; i < d->csize; i += 4) WR32(d->cmem + i, RD32(src->cmem + i));
+    }
     publish(w, d);
     return DD_OK;
 }

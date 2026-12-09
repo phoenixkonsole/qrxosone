@@ -17,9 +17,11 @@
 
 static qwin g_w;
 
+#include <unistd.h>
+#include <ctype.h>
 static void usage(void)
 {
-    fprintf(stderr, "usage: qrx-win32 [-s SCRIPT] [-o OUTDIR] [-l LANGID] [-L LOGFILE] [-e VAR=VALUE] [-G FILE N] [-v] [-T] PROGRAM.EXE [ARGS...]\n"
+    fprintf(stderr, "usage: qrx-win32 [-s SCRIPT] [-o OUTDIR] [-l LANGID] [-L LOGFILE] [-e VAR=VALUE] [-G FILE N] [-v] [-T] (--lnk FILE.lnk | PROGRAM.EXE) [ARGS...]\n"
                     "  Runs a 32-bit Windows GUI program with the QRX Win32 HLE subsystem.\n"
                     "  No Windows/ReactOS DLLs are used; x86 code runs in the qrx86core interpreter.\n");
 }
@@ -59,6 +61,9 @@ static int run_main(int argc, char **argv)
     int i = 1, rc, chdir_exe = 0;
     uint64_t t0;
     char *child_argv[2] = { NULL, NULL };
+    const char *lnk_path = NULL;
+    static char lnk_argv[64 + 1][600];
+    char *lnk_av[66];
     memset(w, 0, sizeof(*w));
     /* As on Windows: a program that asks for the display gets it. Alt+Enter toggles at any
      * time; SetEnv QRX_WIN_MODE window starts in a window. */
@@ -76,12 +81,14 @@ static int run_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-L") && i + 1 < argc) { FILE *lf = fopen(argv[++i], "w"); if (lf) { w->log = lf; snprintf(w->log_path, sizeof(w->log_path), "%s", argv[i]); } }
         else if (!strcmp(argv[i], "-P") && i + 1 < argc) {
             if (!read_child_file(w, argv[i + 1], child_argv)) return 2;
+            if (getenv("QRX_CHILD_TRACE")) w->trace = 1;        /* -T for started programs */
             argv = child_argv; argc = 1; i = -1;
             break;
         }
         else if (!strcmp(argv[i], "-e") && i + 1 < argc) { char kv[300], *eq; snprintf(kv, sizeof(kv), "%s", argv[++i]); eq = strchr(kv, '='); if (eq) { *eq = 0; qw_env_set(kv, eq + 1); } }
         else if (!strcmp(argv[i], "-G") && i + 2 < argc) { snprintf(w->grab_path, sizeof(w->grab_path), "%s", argv[i + 1]); w->grab_at = atoi(argv[i + 2]); i += 2; }
         else if (!strcmp(argv[i], "-T")) w->trace = 1;
+        else if (!strcmp(argv[i], "--lnk") && i + 1 < argc) { lnk_path = argv[++i]; }
         else if (!strcmp(argv[i], "--chdir")) chdir_exe = 1;
         else if (!strcmp(argv[i], "--fullscreen")) w->windowed = 0;
         else if (!strcmp(argv[i], "--window")) w->windowed = 1;
@@ -89,6 +96,44 @@ static int run_main(int argc, char **argv)
         i++;
     }
     if (i < 0) i = 0;
+    if (lnk_path) {
+        /* start the program a .lnk points at: its target (a C:\\ path), arguments and working folder.
+         * C: is the install tree in QRX_WIN_DRIVE_C; a PE32+ target is handed to qrx-win64. */
+        char target[600] = "", args[600] = "", wdir[600] = "", host[1200];
+        const char *cdir = getenv("QRX_WIN_DRIVE_C");
+        FILE *pf; unsigned char mz[2]; long pe; unsigned short magic = 0; int n, q;
+        char *p; size_t hl;
+        if (!qw_lnk_read(lnk_path, target, args, wdir, sizeof(target))) { fprintf(stderr, "qrx-win32: cannot read link %s\n", lnk_path); return 2; }
+        if (!cdir || !*cdir) { fprintf(stderr, "qrx-win32: --lnk needs QRX_WIN_DRIVE_C (drive C:)\n"); return 2; }
+        /* C:\a\b\x.exe -> <cdir>/a/b/x.exe */
+        { const char *t = target; if ((t[0] && t[1] == ':')) t += 2; while (*t == '\\' || *t == '/') t++;
+          hl = (size_t)snprintf(host, sizeof host, "%s/%s", cdir, t);
+          for (p = host; *p; p++) if (*p == '\\') *p = '/'; (void)hl; }
+        pf = fopen(host, "rb");
+        if (pf) { if (fread(mz, 1, 2, pf) == 2 && mz[0] == 'M' && mz[1] == 'Z') { fseek(pf, 0x3C, SEEK_SET);
+            { unsigned char b4[4]; if (fread(b4, 1, 4, pf) == 4) { pe = b4[0] | (b4[1] << 8) | (b4[2] << 16) | ((long)b4[3] << 24);
+              fseek(pf, pe + 24, SEEK_SET); { unsigned char m2[2]; if (fread(m2, 1, 2, pf) == 2) magic = (unsigned short)(m2[0] | (m2[1] << 8)); } } } }
+          fclose(pf); }
+        else { fprintf(stderr, "qrx-win32: link target not found: %s (%s)\n", target, host); return 2; }
+        if (magic == 0x20B) {                       /* PE32+: qrx-win64 */
+            static char sib[1200]; char *w32;
+            snprintf(sib, sizeof sib, "%s", argv[0]);
+            if ((w32 = strstr(sib, "win32"))) memcpy(w32, "win64", 5);
+            else snprintf(sib, sizeof sib, "qrx-win64");
+            { char *ev[6]; int e = 0; ev[e++] = sib; ev[e++] = (char *)"--lnk"; ev[e++] = (char *)lnk_path; ev[e] = NULL;
+              execvp(sib, ev); execvp("qrx-win64", ev); fprintf(stderr, "qrx-win32: cannot run qrx-win64 for %s\n", target); return 2; }
+        }
+        /* build argv: host target, then the arguments split on spaces (double quotes group) */
+        snprintf(lnk_argv[0], sizeof lnk_argv[0], "%s", host); lnk_av[0] = lnk_argv[0]; n = 1;
+        { const char *a = args; while (*a && n < 65) { char *o = lnk_argv[n]; size_t k = 0; int inq = 0;
+            while (*a == ' ' || *a == '\t') a++; if (!*a) break;
+            while (*a && (inq || (*a != ' ' && *a != '\t'))) { if (*a == '"') { inq = !inq; a++; continue; } if (k + 1 < 600) o[k++] = *a; a++; }
+            o[k] = 0; lnk_av[n] = o; n++; } }
+        lnk_av[n] = NULL; argv = lnk_av; argc = n; i = 0;
+        if (wdir[0]) { const char *t = wdir; char hd[1200], *pp; if (t[0] && t[1] == ':') t += 2; while (*t == '\\' || *t == '/') t++;
+            snprintf(hd, sizeof hd, "%s/%s", cdir, t); for (pp = hd; *pp; pp++) if (*pp == '\\') *pp = '/'; chdir(hd); }
+        (void)q;
+    }
     if (i >= argc) { usage(); return 2; }
 #ifdef __AROS__
     /* Started from a file manager: a Windows program's current directory is its own. */

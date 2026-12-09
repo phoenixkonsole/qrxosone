@@ -408,11 +408,13 @@ extern const qhle qw_files[];  /* files.c */
 extern const qhle qw_crypt[];  /* crypt.c: CryptoAPI hashes and RSA signature checks */
 extern const qhle qw_modern[]; /* modern.c */
 extern const qhle qw_storage_hle[]; /* storage.c */
+extern const qhle qw_wbridge[];     /* wbridge.c */
 const char *qw_file_host(uint32_t h);
 int qw_in_file_view(uint32_t addr);         /* inside a MapViewOfFile view of a file */
 int qw_file_rename(uint32_t h, const char *host, int replace);
 int qw_file_delete_on_close(uint32_t h, int on);
 void qw_fs_map(qwin *w, const char *win, char *host, size_t max);
+int qw_lnk_read(const char *host, char *target, char *args, char *workdir, size_t sz);
 extern const qhle qw_dx[];     /* dx.c: DirectDraw/DirectSound/DirectInput */
 extern const qhle qw_extra[];  /* extra.c */
 extern const qhle qw_compat[]; /* compat.c */
