@@ -2160,6 +2160,9 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
         for (i = 0; i < n; i++) { uint8_t v = x64_is_mapped(PCPU(p), a1 + i * X86_PAGE_SIZE) ? 1 : 0; if (!v) return NEG(L_ENOMEM); if (!x64_write_mem(PCPU(p), a3 + i, &v, 1)) return NEG(L_EFAULT); }
         return 0; }
     case 221: return 0;                                          /* fadvise64 */
+    case 191: case 192: case 193: case 197: case 198: case 199: return NEG(61);   /* (l/f)getxattr, removexattr: ENODATA, files have none */
+    case 194: case 195: case 196: return 0;                      /* (l/f)listxattr: an empty list */
+    case 188: case 189: case 190: return NEG(L_EOPNOTSUPP);      /* (l/f)setxattr */
     case 73: return fget(p, a1) ? 0 : NEG(L_EBADF);              /* flock: one session, no other lockers */
     case 285: {                                                  /* fallocate: grow the file */
         struct stat st;
