@@ -689,3 +689,13 @@ native handler that forwards to that port while the guest keeps running.
 - QRX OS One 64 assigns `ENVARC:` to SYS:Prefs/Env-Archive and copies it to ENV: at boot, as AmigaOS
   does (build-qrxos64.sh). Programs that keep settings there (BitSkim, bebbossh) now find it.
 
+
+## NP_Arguments in A0/D0: AmiDuke (2026-12-09)
+
+A process created by CreateNewProc with NP_Entry and NP_Arguments starts
+with the argument line in A0 and its length in D0, as on AmigaOS. The SDL
+port in AmiDuke passes its thread data as a decimal pointer in that line
+and parses it with strtol(A0). With the registers at zero, the thread
+jumped into its own Task structure ("instruction 0048 c9d0 is not
+supported"). Both AmiDuke builds now start and stop at the missing
+DUKE3D.GRP.

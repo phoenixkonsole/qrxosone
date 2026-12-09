@@ -1619,8 +1619,18 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
     }
     if (tag_get(m, tags, NP_PRIORITY, &v))
         qrx_mos_wr8(m, p + 9, (uint8_t)v);
-    if (tag_get(m, tags, NP_ARGUMENTS, &v))
+    if (tag_get(m, tags, NP_ARGUMENTS, &v)) {
+        int i = qrx_mos_task_index(m, p);
         WR32(p + 204, v);
+        if (m->cpu68_run && i >= 0 && v) {
+            /* the entry gets the argument line in A0, its length in D0
+             * (SDL's threads parse their data pointer from it: AmiDuke) */
+            char a[256];
+            qrx_mos_str(m, v, a, sizeof(a));
+            m->tasks[i].cpu.gpr[QRX_M68_A(0)] = v;
+            m->tasks[i].cpu.gpr[QRX_M68_D(0)] = (uint32_t)strlen(a);
+        }
+    }
     if (tag_get(m, tags, NP_EXITCODE, &v))
         WR32(p + 196, v);                      /* pr_ExitCode (kept: not called at the end) */
     if (tag_get(m, tags, NP_EXITDATA, &v))
