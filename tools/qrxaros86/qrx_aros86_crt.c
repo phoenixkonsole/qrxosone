@@ -387,6 +387,18 @@ static uint64_t c_mkdir(qa_ctx *q)
     free(n);
     return (uint64_t)(int64_t)r;
 }
+static uint64_t c_chdir(qa_ctx *q)
+{
+    char *n = gstr(q, A(0)), h[QA_PATH * 2];
+    struct stat st;
+    int r = -1;
+    if (n && qa_host_path(q, n, h, sizeof(h)) && !stat(h, &st) && S_ISDIR(st.st_mode)) {
+        snprintf(q->curdir, sizeof(q->curdir), "%s", h);
+        r = 0;
+    } else set_errno(q, n ? ENOENT : EFAULT);
+    free(n);
+    return (uint64_t)(int64_t)r;
+}
 
 /* -------------------------------------------------------------- memory */
 static uint64_t c_malloc(qa_ctx *q) { uint64_t n = q->is64 ? A(0) : (uint32_t)A(0); return qa_alloc(q, n ? n : 1, 0); }
@@ -833,6 +845,7 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
     { "__stdio_getstdin", c_getstdin }, { "__stdio_getstdout", c_getstdout }, { "__stdio_getstderr", c_getstderr },
     { "__stdc_geterrnoptr", c_errno }, { "__posixc_geterrnoptr", c_errno }, { "__stdc_get_errno_ptr", c_errno },
+    { "___geterrnoptr", c_errno }, { "__geterrnoptr", c_errno }, { "chdir", c_chdir },
     { "printf", c_printf }, { "fprintf", c_fprintf }, { "sprintf", c_sprintf }, { "snprintf", c_snprintf },
     { "vprintf", c_vprintf }, { "vfprintf", c_vfprintf }, { "vsprintf", c_vsprintf }, { "vsnprintf", c_vsnprintf },
     { "fopen", c_fopen }, { "fclose", c_fclose }, { "fread", c_fread }, { "fwrite", c_fwrite },

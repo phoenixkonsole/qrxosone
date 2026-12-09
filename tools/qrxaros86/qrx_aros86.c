@@ -322,6 +322,9 @@ static int int64_hook(x64cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa
 static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
                                           &qa_autoinit_lib, &qa_timer_dev, &qa_bsdsocket_lib };
 
+static uint64_t make_lib(qa_ctx *q, const qa_libdef *def);
+uint64_t qa_make_lib(qa_ctx *q, const qa_libdef *def) { return make_lib(q, def); }
+
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
 {
     uint32_t li = q->nlibs, v, pos = L->Library_SIZE + def->possize, nvec = def->nvec ? def->nvec : NVEC;
@@ -883,6 +886,7 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
         if (q->arm) q->ca.stop = 0; else if (q->is64) q->c64.stop = 0; else q->c32.stop = 0;
         qa_crt_exit(q);
         qa_net_cleanup(q);
+        qa_mui_cleanup(q);
         q->exited = was;
     }
     if (q->exited) return (int)q->exit_code;

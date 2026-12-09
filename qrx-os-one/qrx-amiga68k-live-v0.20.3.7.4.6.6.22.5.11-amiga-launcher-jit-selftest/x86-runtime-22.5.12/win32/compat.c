@@ -54,6 +54,14 @@ static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a
 }
 FN(c_ok0) { UNUSED; return 0; }
 FN(c_ok1) { UNUSED; return 1; }
+/* CompareFileTime(a, b): -1, 0 or 1 */
+FN(c_CompareFileTime) {
+    uint64_t x = (uint64_t)RD32(a[0]) | (uint64_t)RD32(a[0] + 4) << 32, y = (uint64_t)RD32(a[1]) | (uint64_t)RD32(a[1] + 4) << 32;
+    return x < y ? 0xFFFFFFFFu : x > y;
+}
+/* Toolhelp: a snapshot that lists no other processes (programs look for a running copy) */
+FN(c_CreateToolhelp32Snapshot) { UNUSED; return 0x00C0FFEEu; }
+FN(c_Process32First) { UNUSED; w->last_error = 18; return 0; }   /* ERROR_NO_MORE_FILES */
 FN(c_GdiBatchLimit) { UNUSED; return 20; }                    /* GDI draws at once: the previous (default) limit */
 /* The NT security calls, as Windows 95 has them: they fail with ERROR_CALL_NOT_IMPLEMENTED, and
    setup programs take that as "no NT, no rights to check". */
@@ -4561,7 +4569,7 @@ const qhle qw_compat[] = {
     K("SetConsoleCtrlHandler", c_ok1, 2), K("GetComputerNameA", c_GetComputerNameA, 2), K("GetSystemDefaultLangID", c_LangId, 0),
     K("GetUserDefaultLangID", c_LangId, 0), K("GetSystemDefaultLCID", c_LangId, 0), K("GetThreadLocale", c_LangId, 0), K("SystemTimeToFileTime", c_SystemTimeToFileTime, 2),
     K("GetExitCodeProcess", c_GetExitCodeProcess, 2), K("WinExec", c_WinExec, 2), K("CreateProcessA", c_CreateProcessA, 10), K("GetNumberFormatA", c_GetNumberFormatA, 6), K("CreateProcessW", c_CreateProcessW, 10), K("TerminateProcess", c_TerminateProcess, 2), K("GetDateFormatA", c_FormatDT, 6), K("GetTimeFormatA", c_FormatDT, 6),
-    K("IsValidLocale", c_ok1, 2), K("IsValidCodePage", c_ok1, 1), K("UTRegister", c_ok0, 7), K("UTUnRegister", c_ok0, 1),
+    K("IsValidLocale", c_ok1, 2), K("CompareFileTime", c_CompareFileTime, 2), K("SetVolumeLabelA", c_ok1, 2), K("CreateToolhelp32Snapshot", c_CreateToolhelp32Snapshot, 2), K("Process32First", c_Process32First, 2), K("Process32Next", c_Process32First, 2), K("Module32First", c_Process32First, 2), K("Module32Next", c_Process32First, 2), K("IsValidCodePage", c_ok1, 1), K("UTRegister", c_ok0, 7), K("UTUnRegister", c_ok0, 1),
     K("GetOverlappedResult", c_ok0, 4), K("PeekNamedPipe", c_ok0, 6), K("GetCommState", c_ok0, 2), K("SetCommState", c_ok0, 2), K("SetCommTimeouts", c_ok0, 2),
     K("GetCommModemStatus", c_ok0, 2), K("GetCommProperties", c_ok0, 2), K("PurgeComm", c_ok0, 2), K("EscapeCommFunction", c_ok0, 2),
     K("LoadModule", c_LoadModule, 2),
@@ -4632,7 +4640,7 @@ const qhle qw_compat[] = {
     { "rpcrt4", "NdrDllGetClassObject", 6, c_classna }, { "rpcrt4", "NdrDllCanUnloadNow", 1, c_ok1 },
     { "dsetup", "DirectXSetupSetCallback", 1, c_ok0 }, { "dsetup", "DirectXSetupGetEULAA", 3, c_ok1 }, { "user32", "ExitWindowsEx", 2, c_ok0 },
     { "user32", "DdeDisconnect", 1, c_ok1 }, { "user32", "DdeClientTransaction", 8, c_ok0 }, { "user32", "DdeCreateDataHandle", 7, c_ok0 },
-    { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
+    { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_AddMasked", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
     { "imm32", "ImmGetContext", 1, c_ok0 }, { "imm32", "ImmReleaseContext", 2, c_ok1 }, { "imm32", "ImmSetOpenStatus", 2, c_ok1 }, { "imm32", "ImmGetOpenStatus", 1, c_ok0 },
     { "imm32", "ImmAssociateContext", 2, c_ok0 }, { "imm32", "ImmNotifyIME", 4, c_ok1 }, { "imm32", "ImmGetDefaultIMEWnd", 1, c_ok0 },
     { "oleaut32", "LoadTypeLib", 2, ole_LoadTypeLib }, { "oleaut32", "#161", 2, ole_LoadTypeLib },
@@ -4716,6 +4724,6 @@ const qhle qw_compat[] = {
     { "ole32", "CoRevokeClassObject", 1, c_ok0 },
     /* ole32 */
     { "ole32", "CoLoadLibrary", 2, c_CoLoadLibrary }, { "ole32", "CoFreeLibrary", 1, c_CoFreeLibrary },
-    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
+    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
     { NULL, NULL, 0, NULL }
 };
