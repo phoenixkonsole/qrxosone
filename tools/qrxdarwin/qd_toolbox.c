@@ -258,6 +258,15 @@ static uint32_t mouse_event(qd_t *q)
     static int clicks;
     int x, y, d;
     qd_host_mouse(&x, &y, &d);
+    if (x != px || y != py || d != pdown) {             /* the menu bar and open menus come first */
+        uint32_t mc, mm;
+        int mi, r = qd_host_menu_mouse(q, x, y, d, d != pdown, &mc, &mm, &mi);
+        if (r) {
+            px = x; py = y; pdown = d;
+            if (r == 2) qd_send_menu_command(q, mc, mm, mi, 0);
+            return 0;
+        }
+    }
     if (!wants_mouse() || (x == px && y == py && d == pdown)) return 0;
     uint32_t kind = d != pdown ? (d ? 1 : 2) : (d ? 6 : 5);
     int part = 0;
@@ -414,6 +423,14 @@ static void f_GetEventParameter(qd_t *q)
         }
         break;
     }
+    case FOURCC('m', 'c', 't', 'x'):              /* kEventParamMenuContext */
+        if (cls != FOURCC('m', 'e', 'n', 'u')) { RET(eventParameterNotFoundErr); return; }
+        PUT32(qd_r32(q, e + EV_KMOD)); t = FOURCC('m', 'a', 'g', 'n');
+        break;
+    case FOURCC('f', 'r', 's', 't'):              /* kEventParamMenuFirstOpen */
+        if (cls != FOURCC('m', 'e', 'n', 'u')) { RET(eventParameterNotFoundErr); return; }
+        buf[0] = (uint8_t)qd_r32(q, e + EV_KCHR); n = 1; t = FOURCC('b', 'o', 'o', 'l');
+        break;
     case FOURCC('m', 'b', 't', 'n'): buf[0] = 0; buf[1] = 1; n = 2; break;
     case FOURCC('a', 't', 't', 'r'):              /* kEventParamAttributes of a bounds change */
         if (cls != FOURCC('w', 'i', 'n', 'd')) { RET(eventParameterNotFoundErr); return; }
@@ -470,9 +487,16 @@ static void f_GetEventParameter(qd_t *q)
             t = FOURCC('w', 'i', 'n', 'd');
             break;
         }
+        if (cls == FOURCC('m', 'e', 'n', 'u')) {     /* the MenuRef of a menu event */
+            PUT32(qd_r32(q, e + EV_KCOD)); t = FOURCC('m', 'e', 'n', 'u');
+            break;
+        }
         if (cls == FOURCC('c', 'm', 'd', 's')) {     /* HICommand: attributes, commandID, menu ref, index */
-            uint32_t c = qd_r32(q, e + EV_CMD);
+            uint32_t c = qd_r32(q, e + EV_CMD), at = qd_r32(q, e + EV_KMOD), mr = qd_r32(q, e + EV_KCOD), ix = qd_r32(q, e + EV_KCHR);
+            buf[0] = (uint8_t)(at >> 24); buf[1] = (uint8_t)(at >> 16); buf[2] = (uint8_t)(at >> 8); buf[3] = (uint8_t)at;
             buf[4] = (uint8_t)(c >> 24); buf[5] = (uint8_t)(c >> 16); buf[6] = (uint8_t)(c >> 8); buf[7] = (uint8_t)c;
+            buf[8] = (uint8_t)(mr >> 24); buf[9] = (uint8_t)(mr >> 16); buf[10] = (uint8_t)(mr >> 8); buf[11] = (uint8_t)mr;
+            buf[12] = (uint8_t)(ix >> 8); buf[13] = (uint8_t)ix;
             n = 14;
             t = FOURCC('h', 'c', 'm', 'd');
             break;
@@ -570,6 +594,20 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
                 qd_r32(q, e + EV_KIND), target);
     /* text input (TSM): a key that types a character first goes out as kEventTextInputUnicodeForKeyEvent with the
      * raw event inside; only when nobody takes that does the raw key event go to the handlers */
+    /* menu key equivalents come first (the menu bar matches Cmd keys before the focus sees them):
+     * the item's command goes out as kEventCommandProcess, from the menu */
+    if (qd_r32(q, e + EV_CLASS) == FOURCC('k', 'e', 'y', 'b') && (qd_r32(q, e + EV_KIND) == 1 || qd_r32(q, e + EV_KIND) == 2)
+        && (qd_r32(q, e + EV_KMOD) & 0x100)) {
+        uint32_t mref, cmd;
+        int idx;
+        int ch = (int)(uint8_t)qd_r32(q, e + EV_KCHR);
+        if (qd_menu_match_key(q, ch, qd_r32(q, e + EV_KMOD), &mref, &idx, &cmd)) {
+            qd_menu_update_status(q, cmd, mref, idx);
+            if (!qd_menu_item_enabled(q, mref, idx)) return noErr;
+            qd_send_menu_command(q, cmd, mref, idx, qd_r32(q, e + EV_TARGET) ? qd_r32(q, e + EV_TARGET) : target);
+            return noErr;
+        }
+    }
     static int in_text;
     if (!in_text && qd_r32(q, e + EV_CLASS) == FOURCC('k', 'e', 'y', 'b') && (qd_r32(q, e + EV_KIND) == 1 || qd_r32(q, e + EV_KIND) == 2)
         && qd_r32(q, e + EV_KCHR)) {
@@ -612,6 +650,41 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
         fprintf(stderr, "qrx-darwin: event '%.4s' %u -> %d\n", (char *)&(uint32_t){ __builtin_bswap32(qd_r32(q, e + EV_CLASS)) },
                 qd_r32(q, e + EV_KIND), (int32_t)r);
     return r;
+}
+/* a menu command (key equivalent or menu bar choice): kEventCommandProcess with an HICommand from the menu */
+void qd_send_menu_command(qd_t *q, uint32_t cmd, uint32_t menu, int index, uint32_t target)
+{
+    uint32_t c = new_event(q, FOURCC('c', 'm', 'd', 's'), 1);
+    qd_w32(q, c + EV_CMD, cmd);
+    qd_w32(q, c + EV_KCOD, menu);
+    qd_w32(q, c + EV_KCHR, (uint32_t)index);
+    qd_w32(q, c + EV_KMOD, 1);                             /* kHICommandFromMenu */
+    if (!target) target = key_focus_window(q) ? key_focus_window(q) ^ 0x80000000u : APP_TARGET;
+    uint32_t r = dispatch_event(q, c, target);
+    if (getenv("QRX_DARWIN_TRACE_MENU"))
+        fprintf(stderr, "qrx-darwin: menu command '%.4s' -> %d\n", (char *)&(uint32_t){ __builtin_bswap32(cmd) }, (int32_t)r);
+}
+/* menu tracking events: kind 1 begin tracking, 2 end tracking, 4 opening, 5 closed, 9 populate ('menu' class,
+ * the MenuRef as the direct object), to the user focus and on to the application */
+void qd_menu_event(qd_t *q, uint32_t kind, uint32_t menu, uint32_t context)
+{
+    uint32_t e = new_event(q, FOURCC('m', 'e', 'n', 'u'), kind);
+    qd_w32(q, e + EV_KCOD, menu);
+    qd_w32(q, e + EV_KMOD, context);
+    qd_w32(q, e + EV_KCHR, 1);                             /* kEventParamMenuFirstOpen */
+    uint32_t fw = key_focus_window(q);
+    dispatch_event(q, e, fw ? fw ^ 0x80000000u : APP_TARGET);
+}
+/* kEventCommandUpdateStatus for one menu item: the program enables or disables it */
+void qd_menu_update_status(qd_t *q, uint32_t cmd, uint32_t menu, int index)
+{
+    uint32_t c = new_event(q, FOURCC('c', 'm', 'd', 's'), 2);
+    qd_w32(q, c + EV_CMD, cmd);
+    qd_w32(q, c + EV_KCOD, menu);
+    qd_w32(q, c + EV_KCHR, (uint32_t)index);
+    qd_w32(q, c + EV_KMOD, 1);
+    uint32_t fw = key_focus_window(q);
+    dispatch_event(q, c, fw ? fw ^ 0x80000000u : APP_TARGET);
 }
 static void f_SendEventToEventTarget(qd_t *q) { RET(is_event(q, A(0)) ? dispatch_event(q, A(0), A(1)) : (uint32_t)paramErr); }
 static void f_CallNextEventHandler(qd_t *q) { RET((uint32_t)eventNotHandledErr); }
@@ -2711,7 +2784,7 @@ const qd_export_t qd_toolbox[] = {
     /* system */
     X(Gestalt), X(GetCurrentProcess), { "_GetFrontProcess", f_GetCurrentProcess }, X(SameProcess),
     X(GetProcessInformation), Z(SetFrontProcess), X(ExitToShell), Z(AutoSleepControl), Z(UpdateSystemActivity),
-    Z(GetScriptManagerVariable), Z(GetScriptVariable), X(dtox80), X(x80tod), X(OTInetGetInterfaceInfo),
+    Z(GetScriptManagerVariable), Z(SetScriptManagerVariable), Z(SetWindowModality), Z(CFPlugInCreate), Z(GetScriptVariable), X(dtox80), X(x80tod), X(OTInetGetInterfaceInfo),
     { "_mach_port_deallocate", ret0 }, { "_bootstrap_port", NULL, 4 },
     /* events */
     X(ReceiveNextEvent), X(GetEventDispatcherTarget), X(GetApplicationEventTarget), X(GetWindowEventTarget),
