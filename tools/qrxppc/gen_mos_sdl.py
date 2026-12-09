@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""gen_mos_sdl.py SDK_INCLUDE TINYGL_INC QGL_GEN_C QRX_MOS_SDL_C SDL2_FD > qrx_mos_sdl_gen.h
+"""gen_mos_sdl.py SDK_INCLUDE TINYGL_INC QGL_GEN_C QRX_MOS_SDL_C SDL2_FD... > qrx_mos_sdl_gen.h
 
 The vector tables of MorphOS' powersdl.library, powersdl_mixer.library, tinygl.library and
 sdl2.library for QRXMorphOS (qrx_mos_sdl.c). All take the PPC SysV ABI.
@@ -11,7 +11,9 @@ sdl2.library for QRXMorphOS (qrx_mos_sdl.c). All take the PPC SysV ABI.
                programs call them with the GLContext in r3, the GL function's arguments after it)
   SDL2_FD      src/core/morphos/sdk/fd/sdl2_lib.fd of MorphOS' SDL2 port (github.com/BeWorld2018/SDL,
                branch release-2.32.x-MOS; sdl2.library 53): base in r12, arguments from r3 on,
-               except SDL_InitTGL, SDL_InitTGL2 and SDL_SetExitPointer (base in r3)
+               except SDL_InitTGL, SDL_InitTGL2 and SDL_SetExitPointer (base in r3); after it the
+               .fd files of sdl2_image, sdl2_mixer and sdl2_ttf (BeWorld2018/SDL_image, SDL_mixer,
+               SDL_ttf, branch SDL2-MOS), all handled by S2_<function>
 
 Each entry names a handler S_<function> when there is one (made here, or defined in
 QRX_MOS_SDL_C, which is read for them: run this again when it gains one); a function without one
@@ -20,16 +22,19 @@ EXTRA_GL lists vectors that are not in tinygl.inc.
 
 Both sources give the offset of the vector's address word, which a PPC caller loads and jumps to:
 the vector itself (its LVO) is two bytes further down, at -(offset + 2)."""
+import os
 import re
 import sys
 
 # tinygl.library vectors outside tinygl.inc (Free Pascal's tinygl.pas): (offset, name)
 EXTRA_GL = [(634, 'TGLGetContexts'), (640, 'GLInit'), (646, 'GLClose'), (838, 'GLAInitializeContextWindowed'),
             (844, 'GLADestroyContextWindowed'), (850, 'GLASwapBuffers'), (1060, 'GLAInitializeContextScreen'),
-            # and vectors MorphOS programs call that neither lists, named by their arguments at the
-            # call sites (Kenta Cho's games): glPixelStorei(GL_UNPACK_ALIGNMENT, 1), glFinish(),
-            # glVertex2f(x, y)
-            (406, 'glPixelStorei'), (1258, 'glFinish'), (3886, 'glVertex2f')]
+            # and vectors MorphOS programs call that neither lists: named by their arguments at the
+            # call sites (Kenta Cho's games: glPixelStorei(GL_UNPACK_ALIGNMENT, 1), glVertex2f(x, y))
+            # or by the names of PolyPanzer's TinyGL stubs
+            (406, 'glPixelStorei'), (3886, 'glVertex2f'), (1258, 'glGetError'), (196, 'glLoadMatrixf'),
+            (382, 'glTexEnvi'), (502, 'glFrontFace'), (568, 'glDrawArrays'), (2398, 'glFogi'),
+            (4438, 'tglGetProcAddress')]
 
 
 def fd(path):
@@ -152,9 +157,11 @@ def main():
     emit('sdl_funcs', 'powersdl.library', sdl)
     weak(ppcinline(inc + '/ppcinline/powersdl_mixer.h'))
     emit('mix_funcs', 'powersdl_mixer.library', ppcinline(inc + '/ppcinline/powersdl_mixer.h'))
-    sdl2 = fd(sys.argv[5])
-    weak(sdl2, pre='S2_')
-    emit('sdl2_funcs', 'sdl2.library', sdl2, 'S2_')
+    for path in sys.argv[5:]:
+        lib = os.path.basename(path)[:-len('_lib.fd')]          # sdl2, sdl2_image, ...
+        funcs = fd(path)
+        weak(funcs, pre='S2_')
+        emit(lib + '_funcs', lib + '.library', funcs, 'S2_')
     gl = tinygl(tgl)
     print('#if !defined(__AROS__)')
     print('/* no GL door: the GL functions do nothing */')

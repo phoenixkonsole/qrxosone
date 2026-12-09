@@ -3367,3 +3367,632 @@ uint32_t S2_SDL_Quit(qrx_mos_t *m)
 }
 uint32_t S2_SDL_GetBasePath(qrx_mos_t *m) { return qrx_mos_perm_str(m, "PROGDIR:"); }
 uint32_t S2_SDL_GetPrefPath(qrx_mos_t *m) { return qrx_mos_perm_str(m, "PROGDIR:"); }
+
+/* ----------------------------------------------------------------------- RWops (SDL2) */
+
+/* SDL2's SDL_RWops: size 0, seek 4, read 8, write 12, close 16, type 20, here the host slot at 24.
+ * The function pointers are sdl2.library's own SDL_RWsize/seek/read/write/close vectors, which
+ * take the same arguments; a program's own RWops are called through its pointers. */
+#define RW2_MAGIC 0x51525832u
+
+static uint32_t rw2_new(qrx_mos_t *m, FILE *f, uint32_t mem, uint32_t size)
+{
+    uint32_t rw, i;
+    for (i = 0; i < 64 && S.rw[i].used; i++)
+        ;
+    if (i == 64 || !(rw = qrx_mos_alloc(m, 40, CLEAR))) {
+        if (f)
+            fclose(f);
+        return 0;
+    }
+    S.rw[i].used = 1;
+    S.rw[i].f = f;
+    S.rw[i].mem = mem;
+    S.rw[i].size = size;
+    S.rw[i].pos = 0;
+    {
+        static const char *const ops[] = { "SDL_RWsize", "SDL_RWseek", "SDL_RWread", "SDL_RWwrite", "SDL_RWclose" };
+        unsigned k, j;
+        for (k = 0; k < 5; k++)
+            for (j = 0; j < sizeof(sdl2_funcs) / sizeof(sdl2_funcs[0]); j++)
+                if (!strcmp(sdl2_funcs[j].name, ops[k]))
+                    WR32(rw + 4 * k, vec(m, "sdl2.library", -sdl2_funcs[j].lvo));
+    }
+    WR32(rw + 20, RW2_MAGIC);
+    WR32(rw + 24, i + 1);
+    return rw;
+}
+
+static sdl_rw_t *rw2_get(qrx_mos_t *m, uint32_t rw)
+{
+    uint32_t i;
+    if (!rw || RD32(rw + 20) != RW2_MAGIC)
+        return NULL;
+    i = RD32(rw + 24);
+    return i >= 1 && i <= 64 && S.rw[i - 1].used ? &S.rw[i - 1] : NULL;
+}
+
+static int64_t rw2_seek(qrx_mos_t *m, uint32_t rw, int64_t off, int whence)
+{
+    sdl_rw_t *r = rw2_get(m, rw);
+    if (!r) {
+        /* SysV: rw in r3, the 64-bit offset in r5:r6, whence in r7; the result in r3:r4 */
+        uint32_t fn = rw ? RD32(rw + 4) : 0, b[5] = { rw, 0, (uint32_t)((uint64_t)off >> 32), (uint32_t)off, (uint32_t)whence };
+        return fn ? (int64_t)(int32_t)qrx_mos_call_ppc(m, fn, b, 5) : -1;
+    }
+    if (r->f) {
+        if (fseek(r->f, (long)off, whence))
+            return -1;
+        return ftell(r->f);
+    }
+    {
+        int64_t p = whence == 0 ? off : whence == 1 ? (int64_t)r->pos + off : (int64_t)r->size + off;
+        if (p < 0 || p > (int64_t)r->size)
+            return -1;
+        r->pos = (uint32_t)p;
+        return p;
+    }
+}
+
+static uint32_t rw2_read(qrx_mos_t *m, uint32_t rw, uint32_t dst, uint32_t size, uint32_t n)
+{
+    sdl_rw_t *r = rw2_get(m, rw);
+    uint32_t want, got;
+    if (!r) {
+        uint32_t fn = rw ? RD32(rw + 8) : 0, a[4] = { rw, dst, size, n };
+        return fn ? qrx_mos_call_ppc(m, fn, a, 4) : 0;
+    }
+    if (!size || !n)
+        return 0;
+    want = size * n;
+    if (r->f)
+        got = (uint32_t)fread(m->mem + dst, 1, want, r->f);
+    else {
+        got = r->pos < r->size ? r->size - r->pos : 0;
+        if (got > want)
+            got = want;
+        memmove(m->mem + dst, m->mem + r->mem + r->pos, got);
+        r->pos += got;
+    }
+    return got / size;
+}
+
+static int rw2_close(qrx_mos_t *m, uint32_t rw)
+{
+    sdl_rw_t *r = rw2_get(m, rw);
+    if (!r) {
+        uint32_t fn = rw ? RD32(rw + 16) : 0, a[1] = { rw };
+        return fn ? (int)qrx_mos_call_ppc(m, fn, a, 1) : -1;
+    }
+    if (r->f)
+        fclose(r->f);
+    memset(r, 0, sizeof(*r));
+    WR32(rw + 20, 0);
+    qrx_mos_dealloc(m, rw);
+    return 0;
+}
+
+static FILE *open_guest(qrx_mos_t *m, uint32_t name, const char *mode)
+{
+    char n[512], host[1024];
+    FILE *f;
+    qrx_mos_str(m, name, n, sizeof(n));
+    if (!qrx_mos_host_path(m, n, host, sizeof(host)) || !(f = fopen(host, mode))) {
+        char e[600];
+        snprintf(e, sizeof(e), "Couldn't open %s", n);
+        set_error(m, e);
+        return NULL;
+    }
+    return f;
+}
+
+uint32_t S2_SDL_RWFromFile(qrx_mos_t *m)
+{
+    char mode[8] = "rb";
+    FILE *f;
+    if (R(4))
+        qrx_mos_str(m, R(4), mode, sizeof(mode));
+    f = open_guest(m, R(3), mode[0] ? mode : "rb");
+    return f ? rw2_new(m, f, 0, 0) : 0;
+}
+uint32_t S2_SDL_RWFromMem(qrx_mos_t *m) { return rw2_new(m, NULL, R(3), R(4)); }
+uint32_t S2_SDL_RWFromConstMem(qrx_mos_t *m) { return rw2_new(m, NULL, R(3), R(4)); }
+uint32_t S2_SDL_RWsize(qrx_mos_t *m)
+{
+    sdl_rw_t *r = rw2_get(m, R(3));
+    int64_t n = -1;
+    if (r && r->f) {
+        long p = ftell(r->f);
+        fseek(r->f, 0, SEEK_END);
+        n = ftell(r->f);
+        fseek(r->f, p, SEEK_SET);
+    } else if (r)
+        n = r->size;
+    R(4) = (uint32_t)n;
+    return (uint32_t)((uint64_t)n >> 32);
+}
+uint32_t S2_SDL_RWseek(qrx_mos_t *m)
+{
+    int64_t off = (int64_t)((uint64_t)R(5) << 32 | R(6)), p = rw2_seek(m, R(3), off, (int)R(7));
+    R(4) = (uint32_t)p;
+    return (uint32_t)((uint64_t)p >> 32);
+}
+uint32_t S2_SDL_RWtell(qrx_mos_t *m)
+{
+    int64_t p = rw2_seek(m, R(3), 0, 1);
+    R(4) = (uint32_t)p;
+    return (uint32_t)((uint64_t)p >> 32);
+}
+uint32_t S2_SDL_RWread(qrx_mos_t *m) { return rw2_read(m, R(3), R(4), R(5), R(6)); }
+uint32_t S2_SDL_RWwrite(qrx_mos_t *m)
+{
+    sdl_rw_t *r = rw2_get(m, R(3));
+    uint32_t want = R(5) * R(6);
+    if (!r || !R(5))
+        return 0;
+    if (r->f)
+        return (uint32_t)(fwrite(m->mem + R(4), 1, want, r->f) / R(5));
+    if (r->pos + want > r->size)
+        want = r->size - r->pos;
+    memmove(m->mem + r->mem + r->pos, m->mem + R(4), want);
+    r->pos += want;
+    return want / R(5);
+}
+uint32_t S2_SDL_RWclose(qrx_mos_t *m) { return (uint32_t)rw2_close(m, R(3)); }
+
+/* the whole of a RWops in host memory (freed by the caller) */
+static uint8_t *rw2_slurp(qrx_mos_t *m, uint32_t rw, uint32_t *len)
+{
+    uint32_t tmp, got = 0, cap = 1u << 16;
+    uint8_t *d = NULL;
+    *len = 0;
+    if (!rw || !(tmp = qrx_mos_alloc(m, 65536, 0)))
+        return NULL;
+    for (;;) {
+        uint32_t n = rw2_read(m, rw, tmp, 1, 65536);
+        uint8_t *nd;
+        if (!n || n > 65536)
+            break;
+        if (!d || got + n > cap) {
+            while (got + n > cap)
+                cap *= 2;
+            nd = (uint8_t *)realloc(d, cap);
+            if (!nd)
+                break;
+            d = nd;
+        }
+        memcpy(d + got, m->mem + tmp, n);
+        got += n;
+        if (got > (64u << 20))
+            break;
+    }
+    qrx_mos_dealloc(m, tmp);
+    *len = got;
+    return d;
+}
+
+static uint8_t *file_slurp(qrx_mos_t *m, uint32_t name, uint32_t *len)
+{
+    FILE *f = open_guest(m, name, "rb");
+    uint8_t *d = NULL;
+    long n;
+    *len = 0;
+    if (!f)
+        return NULL;
+    if (!fseek(f, 0, SEEK_END) && (n = ftell(f)) > 0 && n < (64L << 20) && !fseek(f, 0, SEEK_SET) &&
+        (d = (uint8_t *)malloc((size_t)n)) && fread(d, 1, (size_t)n, f) == (size_t)n)
+        *len = (uint32_t)n;
+    else {
+        free(d);
+        d = NULL;
+    }
+    fclose(f);
+    return d;
+}
+
+/* ------------------------------------------------------------------ WAV, audio conversion */
+
+/* SDL_LoadWAV_RW(src, freesrc, spec, &buf, &len): PCM 8/16 bit as it is (U8, S16LSB) */
+uint32_t S2_SDL_LoadWAV_RW(qrx_mos_t *m)
+{
+    uint32_t src = R(3), freesrc = R(4), spec = R(5), pbuf = R(6), plen = R(7), n, p = 12, buf;
+    uint32_t rate = 0, ch = 0, bits = 0, fmt = 0, data = 0, dlen = 0;
+    uint8_t *d = rw2_slurp(m, src, &n);
+    if (freesrc)
+        rw2_close(m, src);
+    if (!d || n < 12 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4)) {
+        free(d);
+        set_error(m, "Not a WAVE file");
+        return 0;
+    }
+    while (p + 8 <= n) {
+        uint32_t len = d[p + 4] | d[p + 5] << 8 | d[p + 6] << 16 | (uint32_t)d[p + 7] << 24;
+        if (!memcmp(d + p, "fmt ", 4) && len >= 16 && p + 24 <= n) {
+            fmt = d[p + 8] | d[p + 9] << 8;
+            ch = d[p + 10] | d[p + 11] << 8;
+            rate = d[p + 12] | d[p + 13] << 8 | d[p + 14] << 16 | (uint32_t)d[p + 15] << 24;
+            bits = d[p + 22] | d[p + 23] << 8;
+        } else if (!memcmp(d + p, "data", 4)) {
+            data = p + 8;
+            dlen = len > n - data ? n - data : len;
+            break;
+        }
+        p += 8 + len + (len & 1);
+    }
+    if ((fmt != 1 && fmt != 3) || !data || !ch || (bits != 8 && bits != 16 && !(fmt == 3 && bits == 32))) {
+        free(d);
+        set_error(m, "Unsupported WAVE format");
+        return 0;
+    }
+    buf = qrx_mos_alloc(m, dlen ? dlen : 1, 0);
+    if (!buf) {
+        free(d);
+        return 0;
+    }
+    memcpy(m->mem + buf, d + data, dlen);
+    free(d);
+    if (spec) {
+        WR32(spec, rate);
+        WR16(spec + 4, fmt == 3 ? 0x8120u : bits == 8 ? 0x0008u : 0x8010u);
+        WR8(spec + 6, ch);
+        WR8(spec + 7, bits == 8 ? 0x80 : 0);
+        WR16(spec + 8, 4096);
+        WR32(spec + 12, 0);
+        WR32(spec + 16, 0);
+        WR32(spec + 20, 0);
+    }
+    if (pbuf) WR32(pbuf, buf);
+    if (plen) WR32(plen, dlen);
+    return spec;
+}
+uint32_t S2_SDL_FreeWAV(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+
+/* SDL_AudioCVT (packed): needed 0, src_format 4, dst_format 6, rate_incr 8, buf 16, len 20,
+ * len_cvt 24, len_mult 28, len_ratio 32, filters 40, filter_index 80; here the channels and
+ * rates in filters[0..3] (the program never calls them itself) */
+static void wr_double(qrx_mos_t *m, uint32_t a, double v)
+{
+    uint64_t b;
+    memcpy(&b, &v, 8);
+    WR32(a, (uint32_t)(b >> 32));
+    WR32(a + 4, (uint32_t)b);
+}
+
+uint32_t S2_SDL_BuildAudioCVT(qrx_mos_t *m)
+{
+    uint32_t cvt = R(3), sf = R(4) & 0xFFFFu, sc = R(5) & 0xFFu, sr = R(6), df = R(7) & 0xFFFFu, dc = R(8) & 0xFFu, dr = R(9);
+    double ratio;
+    uint32_t mult;
+    if (!cvt || !afmt_ok(sf) || !afmt_ok(df) || !sc || !dc || !sr || !dr) {
+        set_error(m, "Invalid audio conversion");
+        return (uint32_t)-1;
+    }
+    memset(m->mem + cvt, 0, 84);
+    ratio = (double)((df & 0xFF) / 8 * dc) / (double)((sf & 0xFF) / 8 * sc) * (double)dr / (double)sr;
+    mult = (uint32_t)ratio + 1u;
+    if (mult < 1)
+        mult = 1;
+    WR32(cvt, sf != df || sc != dc || sr != dr);
+    WR16(cvt + 4, sf);
+    WR16(cvt + 6, df);
+    wr_double(m, cvt + 8, (double)dr / (double)sr);
+    WR32(cvt + 28, mult);
+    wr_double(m, cvt + 32, ratio);
+    WR32(cvt + 40, sc);
+    WR32(cvt + 44, sr);
+    WR32(cvt + 48, dc);
+    WR32(cvt + 52, dr);
+    return RD32(cvt);
+}
+
+static void put_sample(uint8_t *p, uint32_t f, int32_t v)
+{
+    switch (f) {
+    case 0x0008u: p[0] = (uint8_t)((v >> 8) + 128); break;
+    case 0x8008u: p[0] = (uint8_t)(v >> 8); break;
+    case 0x8010u: p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); break;
+    case 0x9010u: p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; break;
+    case 0x0010u: v += 32768; p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); break;
+    case 0x1010u: v += 32768; p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; break;
+    case 0x8120u: case 0x9120u: {
+        float x = (float)v / 32768.0f;
+        uint32_t b;
+        memcpy(&b, &x, 4);
+        if (f == 0x9120u) { p[0] = (uint8_t)(b >> 24); p[1] = (uint8_t)(b >> 16); p[2] = (uint8_t)(b >> 8); p[3] = (uint8_t)b; }
+        else { p[3] = (uint8_t)(b >> 24); p[2] = (uint8_t)(b >> 16); p[1] = (uint8_t)(b >> 8); p[0] = (uint8_t)b; }
+        break;
+    }
+    }
+}
+
+uint32_t S2_SDL_ConvertAudio(qrx_mos_t *m)
+{
+    uint32_t cvt = R(3), sf = RD16(cvt + 4), df = RD16(cvt + 6), buf = RD32(cvt + 16), len = RD32(cvt + 20);
+    uint32_t sc = RD32(cvt + 40), sr = RD32(cvt + 44), dc = RD32(cvt + 48), dr = RD32(cvt + 52);
+    uint32_t sB = (sf & 0xFFu) / 8u, dB = (df & 0xFFu) / 8u, inn, outn, i, c;
+    uint8_t *in;
+    if (!buf || !sc || !dc || !sr || !dr)
+        return (uint32_t)-1;
+    if (!RD32(cvt)) {
+        WR32(cvt + 24, len);
+        return 0;
+    }
+    inn = len / (sB * sc);
+    outn = (uint32_t)((uint64_t)inn * dr / sr);
+    in = (uint8_t *)malloc(len ? len : 1);
+    if (!in)
+        return (uint32_t)-1;
+    memcpy(in, m->mem + buf, len);
+    for (i = 0; i < outn; i++) {
+        uint32_t s = (uint32_t)((uint64_t)i * sr / dr);
+        const uint8_t *fr = in + (size_t)s * sB * sc;
+        int32_t v[2];
+        v[0] = asample(fr, sf);
+        v[1] = sc > 1 ? asample(fr + sB, sf) : v[0];
+        for (c = 0; c < dc; c++) {
+            int32_t x = dc == 1 && sc > 1 ? (v[0] + v[1]) / 2 : v[c < 2 ? c : 1];
+            put_sample(m->mem + buf + (i * dc + c) * dB, df, x);
+        }
+    }
+    free(in);
+    WR32(cvt + 24, outn * dc * dB);
+    return 0;
+}
+
+/* ------------------------------------------------------------------- surface conversion */
+
+static void from_argb(uint8_t *p, uint32_t f, uint32_t c)
+{
+    uint32_t a = c >> 24, r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255, v;
+    switch (f) {
+    case PF_RGB24: p[0] = (uint8_t)r; p[1] = (uint8_t)g; p[2] = (uint8_t)b; return;
+    case PF_BGR24: p[0] = (uint8_t)b; p[1] = (uint8_t)g; p[2] = (uint8_t)r; return;
+    case PF_RGB565: v = (r >> 3) << 11 | (g >> 2) << 5 | b >> 3; p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; return;
+    case PF_RGB555: case PF_ARGB1555:
+        v = (r >> 3) << 10 | (g >> 3) << 5 | b >> 3 | (f == PF_ARGB1555 && a >= 128 ? 0x8000u : 0);
+        p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; return;
+    case PF_RGBA8888: v = r << 24 | g << 16 | b << 8 | a; break;
+    case PF_ABGR8888: v = a << 24 | b << 16 | g << 8 | r; break;
+    case PF_BGRA8888: v = b << 24 | g << 16 | r << 8 | a; break;
+    default: v = c; break;              /* ARGB8888, RGB888 */
+    }
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+
+/* SDL_ConvertSurfaceFormat(src, format, flags) */
+uint32_t S2_SDL_ConvertSurfaceFormat(qrx_mos_t *m)
+{
+    uint32_t src = R(3), f = R(4), sf, dst, sp, dp, spitch, dpitch;
+    int w, h, x, y, sB, dB, bpp;
+    uint32_t mk[4];
+    if (!src || !pf_masks(f, &bpp, mk)) {
+        set_error(m, "Unsupported pixel format");
+        return 0;
+    }
+    sf = RD32(RD32(src + 4));
+    w = (int)RD32(src + 8);
+    h = (int)RD32(src + 12);
+    if (!pf_masks(sf, &bpp, mk)) {
+        set_error(m, "Unsupported pixel format");
+        return 0;
+    }
+    sB = RD8(RD32(src + 4) + 9);
+    dst = surface2(m, w, h, f, 0, 0);
+    if (!dst)
+        return 0;
+    dB = RD8(RD32(dst + 4) + 9);
+    sp = RD32(src + 20);
+    dp = RD32(dst + 20);
+    spitch = RD32(src + 16);
+    dpitch = RD32(dst + 16);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+            from_argb(m->mem + dp + (uint32_t)y * dpitch + (uint32_t)(x * dB), f,
+                      to_argb(m->mem + sp + (uint32_t)y * spitch + (uint32_t)(x * sB), sf));
+    return dst;
+}
+
+/* ---------------------------------------------------------------------- sdl2_image.library */
+
+#define qrx_os4_png_decode qrx_mos_sdl_png_decode
+#include "qrx_os4_png.c"
+#undef qrx_os4_png_decode
+
+const qrx_mos_libdef_t qrx_mos_sdl2_image_lib = {
+    "sdl2_image.library", 53, 30, 256, sdl2_image_funcs, sizeof(sdl2_image_funcs) / sizeof(sdl2_image_funcs[0])
+};
+
+static uint32_t img_surface(qrx_mos_t *m, uint8_t *d, uint32_t n)
+{
+    uint32_t w = 0, h = 0, s;
+    uint8_t *px = d ? qrx_mos_sdl_png_decode(d, n, &w, &h) : NULL;
+    free(d);
+    if (!px) {
+        set_error(m, "Unsupported image format");
+        return 0;
+    }
+    s = surface2(m, (int)w, (int)h, PF_ARGB8888, 0, 0);
+    if (s) {
+        uint32_t y, pitch = RD32(s + 16), p = RD32(s + 20);
+        for (y = 0; y < h; y++)
+            memcpy(m->mem + p + y * pitch, px + (size_t)y * w * 4u, (size_t)w * 4u);
+    }
+    free(px);
+    return s;
+}
+uint32_t S2_IMG_Init(qrx_mos_t *m) { return R(3) & 0x2u; }       /* IMG_INIT_PNG */
+uint32_t S2_IMG_Quit(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_IMG_Load(qrx_mos_t *m)
+{
+    uint32_t n;
+    uint8_t *d = file_slurp(m, R(3), &n);
+    return img_surface(m, d, n);
+}
+uint32_t S2_IMG_Load_RW(qrx_mos_t *m)
+{
+    uint32_t n;
+    uint8_t *d = rw2_slurp(m, R(3), &n);
+    if (R(4))
+        rw2_close(m, R(3));
+    return img_surface(m, d, n);
+}
+
+/* ---------------------------------------------------------------------- sdl2_mixer.library */
+
+const qrx_mos_libdef_t qrx_mos_sdl2_mixer_lib = {
+    "sdl2_mixer.library", 53, 30, 256, sdl2_mixer_funcs, sizeof(sdl2_mixer_funcs) / sizeof(sdl2_mixer_funcs[0])
+};
+
+/* the same channels as powersdl_mixer's (48 kHz stereo S16MSB chunks) */
+uint32_t S2_Mix_Init(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_Mix_Quit(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_Mix_OpenAudio(qrx_mos_t *m) { (void)m; X.open = 1; return 0; }
+uint32_t S2_Mix_OpenAudioDevice(qrx_mos_t *m) { (void)m; X.open = 1; return 0; }
+uint32_t S2_Mix_CloseAudio(qrx_mos_t *m) { return S_Mix_CloseAudio(m); }
+uint32_t S2_Mix_AllocateChannels(qrx_mos_t *m) { return S_Mix_AllocateChannels(m); }
+uint32_t S2_Mix_QuerySpec(qrx_mos_t *m) { return S_Mix_QuerySpec(m); }
+uint32_t S2_Mix_LoadWAV(qrx_mos_t *m)
+{
+    uint32_t n, c;
+    uint8_t *d = file_slurp(m, R(3), &n);
+    c = d ? wav_chunk(m, d, n) : 0;
+    free(d);
+    return c;
+}
+uint32_t S2_Mix_LoadWAV_RW(qrx_mos_t *m)
+{
+    uint32_t n, c;
+    uint8_t *d = rw2_slurp(m, R(3), &n);
+    if (R(4))
+        rw2_close(m, R(3));
+    c = d ? wav_chunk(m, d, n) : 0;
+    free(d);
+    return c;
+}
+uint32_t S2_Mix_FreeChunk(qrx_mos_t *m) { return S_Mix_FreeChunk(m); }
+uint32_t S2_Mix_PlayChannelTimed(qrx_mos_t *m) { return S_Mix_PlayChannelTimed(m); }
+uint32_t S2_Mix_PlayChannel(qrx_mos_t *m) { R(6) = (uint32_t)-1; return S_Mix_PlayChannelTimed(m); }
+uint32_t S2_Mix_HaltChannel(qrx_mos_t *m) { return S_Mix_HaltChannel(m); }
+uint32_t S2_Mix_Volume(qrx_mos_t *m) { return S_Mix_Volume(m); }
+uint32_t S2_Mix_VolumeChunk(qrx_mos_t *m) { return S_Mix_VolumeChunk(m); }
+uint32_t S2_Mix_Playing(qrx_mos_t *m) { return S_Mix_Playing(m); }
+uint32_t S2_Mix_Pause(qrx_mos_t *m) { return S_Mix_Pause(m); }
+uint32_t S2_Mix_Resume(qrx_mos_t *m) { return S_Mix_Resume(m); }
+
+/* ------------------------------------------------------------------------ sdl2_ttf.library */
+
+/* No TrueType rasteriser here: text is drawn with the 8x8 glyph set (qrx_font8x8.h), scaled to
+ * the point size, anti-aliased by 4x4 supersampling; the font file must exist. */
+#include "qrx_font8x8.h"
+
+const qrx_mos_libdef_t qrx_mos_sdl2_ttf_lib = {
+    "sdl2_ttf.library", 53, 30, 256, sdl2_ttf_funcs, sizeof(sdl2_ttf_funcs) / sizeof(sdl2_ttf_funcs[0])
+};
+
+static int ttf_inited;
+uint32_t S2_TTF_Init(qrx_mos_t *m) { (void)m; ttf_inited++; return 0; }
+uint32_t S2_TTF_Quit(qrx_mos_t *m) { (void)m; if (ttf_inited) ttf_inited--; return 0; }
+uint32_t S2_TTF_WasInit(qrx_mos_t *m) { (void)m; return (uint32_t)ttf_inited; }
+
+/* TTF_Font (guest): its height in pixels at 0 */
+static uint32_t ttf_open(qrx_mos_t *m, uint32_t name, int pt)
+{
+    FILE *f = open_guest(m, name, "rb");
+    uint32_t font;
+    if (!f)
+        return 0;
+    fclose(f);
+    font = qrx_mos_alloc(m, 16, CLEAR);
+    if (font)
+        WR32(font, (uint32_t)(pt > 0 ? pt : 12));
+    return font;
+}
+uint32_t S2_TTF_OpenFont(qrx_mos_t *m) { return ttf_open(m, R(3), (int)R(4)); }
+uint32_t S2_TTF_OpenFontIndex(qrx_mos_t *m) { return ttf_open(m, R(3), (int)R(4)); }
+uint32_t S2_TTF_CloseFont(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+uint32_t S2_TTF_FontHeight(qrx_mos_t *m) { return R(3) ? RD32(R(3)) : 0; }
+uint32_t S2_TTF_FontAscent(qrx_mos_t *m) { return R(3) ? RD32(R(3)) * 7 / 8 : 0; }
+uint32_t S2_TTF_FontDescent(qrx_mos_t *m) { return R(3) ? (uint32_t)-(int32_t)(RD32(R(3)) / 8) : 0; }
+uint32_t S2_TTF_FontLineSkip(qrx_mos_t *m) { return R(3) ? RD32(R(3)) + 1 : 0; }
+
+/* the characters of a UTF-8 string (Latin-1 and above as '?') */
+static unsigned utf8_chars(qrx_mos_t *m, uint32_t s, uint8_t *out, unsigned max)
+{
+    unsigned n = 0;
+    uint8_t c;
+    while (s && n < max && (c = RD8(s)) != 0) {
+        s++;
+        if (c >= 0x80) {
+            while ((RD8(s) & 0xC0u) == 0x80u)
+                s++;
+            c = '?';
+        }
+        out[n++] = c;
+    }
+    return n;
+}
+static int ttf_adv(int h) { return h / 2 > 1 ? h / 2 : 1; }       /* a monospaced cell: half the height */
+
+uint32_t S2_TTF_SizeUTF8(qrx_mos_t *m)
+{
+    uint8_t t[1024];
+    int h = R(3) ? (int)RD32(R(3)) : 12;
+    unsigned n = utf8_chars(m, R(4), t, sizeof(t));
+    if (R(5)) WR32(R(5), (uint32_t)(n * (unsigned)ttf_adv(h)));
+    if (R(6)) WR32(R(6), (uint32_t)h);
+    return 0;
+}
+uint32_t S2_TTF_SizeText(qrx_mos_t *m) { return S2_TTF_SizeUTF8(m); }
+
+/* TTF_RenderUTF8_Blended(font, text, &color): an ARGB8888 surface, the text's alpha */
+static uint32_t ttf_render(qrx_mos_t *m, int blended)
+{
+    uint8_t t[1024], col[4] = { 255, 255, 255, 255 };
+    int h = R(3) ? (int)RD32(R(3)) : 12, adv = ttf_adv(h), w, x, y;
+    unsigned n = utf8_chars(m, R(4), t, sizeof(t)), i;
+    uint32_t s, px, pitch;
+    if (R(5))
+        for (i = 0; i < 4; i++)
+            col[i] = RD8(R(5) + i);
+    w = (int)n * adv;
+    if (w <= 0)
+        w = 1;
+    s = surface2(m, w, h, PF_ARGB8888, 0, 0);
+    if (!s)
+        return 0;
+    px = RD32(s + 20);
+    pitch = RD32(s + 16);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            unsigned ch = t[x / adv], cov = 0, sx, sy;
+            const uint8_t *g = ch >= QRX_FONT_FIRST && ch <= QRX_FONT_LAST ? qrx_glyph8x8[ch - QRX_FONT_FIRST] : NULL;
+            uint32_t a;
+            if (!g)
+                continue;
+            for (sy = 0; sy < 4; sy++)
+                for (sx = 0; sx < 4; sx++) {
+                    int gx = (int)(((x % adv) * 4 + (int)sx) * 8 / (adv * 4)), gy = (int)((y * 4 + (int)sy) * 8 / (h * 4));
+                    if (gx < 8 && gy < 8 && (g[gy] >> gx & 1u))
+                        cov++;
+                }
+            a = blended ? cov * 255u / 16u * col[3] / 255u : (cov >= 8 ? 255u : 0u);
+            if (a) {
+                uint32_t v = a << 24 | (uint32_t)col[0] << 16 | (uint32_t)col[1] << 8 | col[2];
+                WR32(px + (uint32_t)y * pitch + (uint32_t)x * 4u, v);
+            }
+        }
+    return s;
+}
+uint32_t S2_TTF_RenderUTF8_Blended(qrx_mos_t *m) { return ttf_render(m, 1); }
+uint32_t S2_TTF_RenderText_Blended(qrx_mos_t *m) { return ttf_render(m, 1); }
+uint32_t S2_TTF_RenderUTF8_Solid(qrx_mos_t *m) { return ttf_render(m, 0); }
+uint32_t S2_TTF_RenderText_Solid(qrx_mos_t *m) { return ttf_render(m, 0); }
+
+/* TinyGL has no extension functions to hand out: programs take their path without them */
+uint32_t S2_SDL_GL_GetProcAddress(qrx_mos_t *m) { (void)m; return 0; }
+/* tglGetProcAddress(context, name): no extension entry points, so programs take their plain GL path
+ * (PolyPanzer asks for the VBO functions). */
+uint32_t S_tglGetProcAddress(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GL_ExtensionSupported(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GL_GetCurrentContext(qrx_mos_t *m) { (void)m; return T.glctx; }
+uint32_t S2_SDL_GL_GetCurrentWindow(qrx_mos_t *m) { (void)m; return T.glctx ? T.win : 0; }

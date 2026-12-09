@@ -945,8 +945,12 @@ static uint32_t listbox_proc(qwin *w, uint32_t *a)
         case 0x0153: return 0;                                 /* CB_SETITEMHEIGHT */
         case 0x0154: return (uint32_t)gdi_font_height(0) + 2;  /* CB_GETITEMHEIGHT */
         case WM_GETDLGCODE: return 1;                          /* wants the arrows */
-        case WM_GETTEXT: return l->sel >= 0 && l->sel < l->n ? (uint32_t)qw_wr_wstr(w, a[3], l->item[l->sel], (int)a[2]) : (a[2] ? (x86_wr16(C, a[3], 0), 0u) : 0u);
-        case WM_GETTEXTLENGTH: return l->sel >= 0 && l->sel < l->n ? (uint32_t)wlen16(l->item[l->sel]) : 0;
+        /* A combo box with an edit field (CBS_SIMPLE, CBS_DROPDOWN) shows the text it was given
+           while no entry is selected (OOTP 3's setup: the Program Manager group) */
+        case WM_GETTEXT: return l->sel >= 0 && l->sel < l->n ? (uint32_t)qw_wr_wstr(w, a[3], l->item[l->sel], (int)a[2]) : (x->style & 3u) != 3u ? (uint32_t)qw_wr_wstr(w, a[3], x->text, (int)a[2]) : (a[2] ? (x86_wr16(C, a[3], 0), 0u) : 0u);
+        case WM_GETTEXTLENGTH: return l->sel >= 0 && l->sel < l->n ? (uint32_t)wlen16(l->item[l->sel]) : (x->style & 3u) != 3u ? (uint32_t)wlen16(x->text) : 0;
+        case WM_SETTEXT: def_window_proc(w, a[0], WM_SETTEXT, a[2], a[3]); l->sel = -1; win_invalidate(w, x, 1); return 1;
+        case 0x0184: x->text[0] = 0; break;                    /* CB_RESETCONTENT empties the edit field too */
         case WM_KEYDOWN:
             if ((a[2] == 0x26 || a[2] == 0x28) && l->n) {
                 int to = l->sel + (a[2] == 0x28 ? 1 : -1);
@@ -968,6 +972,7 @@ static uint32_t listbox_proc(qwin *w, uint32_t *a)
                 rc[0] = 4; rc[1] = 2; rc[2] = x->cw - 18; rc[3] = x->ch - 2;
                 d->bkmode = 1; d->textcol = 0;
                 if (l->sel >= 0 && l->sel < l->n) gdi_drawtext(d, l->item[l->sel], wlen16(l->item[l->sel]), rc, 0x820);
+                else if ((x->style & 3u) != 3u && x->text[0]) gdi_drawtext(d, x->text, wlen16(x->text), rc, 0x820);
                 { static wchar16 arrow[2] = { 'v', 0 }; rc[0] = x->cw - 13; rc[2] = x->cw - 2; gdi_drawtext(d, arrow, 1, rc, 0x820); }
             }
             qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, x->h, ps, 0, 0);

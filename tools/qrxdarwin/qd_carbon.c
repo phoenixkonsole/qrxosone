@@ -110,9 +110,12 @@ static void make_ref(qd_t *q, uint32_t ref, const char *path)
 {
     if (!ref)
         return;
+    char b[4096];
+    size_t n = snprintf(b, sizeof b, "%s", path);
+    while (n > 1 && n < sizeof b && b[n - 1] == '/') b[--n] = 0;   /* "dir/" names "dir" */
     memset(qd_ptr(q, ref), 0, 80);
     qd_w32(q, ref, FSREF_MAGIC);
-    qd_w32(q, ref + 4, path_id(path));
+    qd_w32(q, ref + 4, path_id(b));
 }
 
 static const char *ref_path(qd_t *q, uint32_t ref)
@@ -224,9 +227,11 @@ static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char 
     case 0x74656D70: case 0x63686E67: sub = "tmp"; break;        /* 'temp', 'chng' */
     case 0x6170707A: case 0x61707073: sub = "Applications"; break; /* 'appz', 'apps' */
     case 0x6D616373: sub = "System"; break;                      /* 'macs' */
-    case 0x7573726D: sub = "Music"; break;
+    case 0x7573726D: case 0xB5646F63: sub = "Music"; break;   /* 'µdoc' */
     case 0x6D646F63: sub = "Movies"; break;
     case 0x70646F63: sub = "Pictures"; break;
+    case 0x646F776E: sub = "Downloads"; break;                   /* 'down' */
+    case 0x73697465: sub = "Sites"; break;                       /* 'site' */
     default:
         other[0] = (char)(type >> 24); other[1] = (char)(type >> 16); other[2] = (char)(type >> 8); other[3] = (char)type;
         other[4] = 0;
@@ -240,8 +245,10 @@ static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char 
     (void)q;
     if (stat(path, &st)) {
         /* the folders every Mac OS X user has are made on first use */
-        if (!create && type != 0x646C6962 && type != 0x70726566 && type != 0x74656D70 && type != 0x646F6373 &&
-            type != 0x61737570 && type != 0x63616368)
+        /* user folders of an account (any type in the user domain): made too */
+        if (domain != -32763 && domain != -32767 && !create && type != 0x646C6962 && type != 0x70726566 && type != 0x74656D70 && type != 0x646F6373 &&
+            type != 0x61737570 && type != 0x63616368 && type != 0x6465736B && type != 0x64657363 && type != 0x666F6E74 &&
+            type != 0x7573726D && type != 0x6D646F63 && type != 0x70646F63 && type != 0x646F776E)
             return fnfErr;
         if (mkdirs(path))
             return oserr(errno);
@@ -266,6 +273,7 @@ static void f_FSPathMakeRef(qd_t *q)
 static void f_FSRefMakePath(qd_t *q)
 {
     const char *p = ref_path(q, A(0));
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSRefMakePath -> %s\n", p ? p : "(null)");
     if (!p) { RET(paramErr); return; }
     size_t n = strlen(p);
     if (n + 1 > A(2)) { RET(-2110); return; }   /* buffersTooSmall */

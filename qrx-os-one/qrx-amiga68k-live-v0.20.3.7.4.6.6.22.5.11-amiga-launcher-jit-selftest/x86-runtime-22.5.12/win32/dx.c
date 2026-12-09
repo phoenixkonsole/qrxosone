@@ -1477,6 +1477,9 @@ int qw_dinput_ready(qwin *w, uint32_t handles, uint32_t n)
 }
 FN(di_AddRef) { return addref(ob(w, a[0], OB_DI)); }
 FN(di_Release) { dxobj *o = ob(w, a[0], OB_DI); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; obj_free(w, o); return 0; }
+FN(di_CreateDevice);
+/* IDirectInput7::CreateDeviceEx (this, guid, iid, pp, outer): the device has every method */
+FN(di_CreateDeviceEx) { uint32_t b[4]; b[0] = a[0]; b[1] = a[1]; b[2] = a[3]; b[3] = a[4]; return di_CreateDevice(w, b); }
 FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
     uint32_t d1 = a[1] ? RD32(a[1]) : 0;
     int i, kind = d1 == 0x6F1D2B61u ? 1 : d1 == 0x6F1D2B60u ? 2 : d1 == QRX_PAD_GUID1 ? 3 : 0;    /* GUID_SysKeyboard / GUID_SysMouse / the QRX gamepad */
@@ -2052,7 +2055,9 @@ static const vslot vt_dsb[] = {
 static const vslot vt_di[] = {
     V("QueryInterface", di_QueryInterface, 3), V("AddRef", di_AddRef, 1), V("Release", di_Release, 1),
     V("CreateDevice", di_CreateDevice, 4), V("EnumDevices", di_EnumDevices, 5), V("GetDeviceStatus", di_GetDeviceStatus, 2),
-    V("RunControlPanel", dd_ok, 3), V("Initialize", dd_ok, 3), { NULL, NULL, 0, NULL }
+    V("RunControlPanel", dd_ok, 3), V("Initialize", dd_ok, 3),
+    V("FindDevice", NULL, 4), V("CreateDeviceEx", di_CreateDeviceEx, 5),           /* IDirectInput2/7 (Project Eden) */
+    { NULL, NULL, 0, NULL }
 };
 static const vslot vt_did[] = {             /* IDirectInputDevice2A (prefix: IDirectInputDeviceA) */
     V("QueryInterface", dv_QueryInterface, 3), V("AddRef", dv_AddRef, 1), V("Release", dv_Release, 1),
@@ -2421,6 +2426,15 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
         if (a[4]) WR32(a[4], com_new(w, VT_DMUSIC, 0));
         if (w->verbose) qw_log(w, "CoCreateInstance(CLSID_DirectMusic): a stand-in");
         return DD_OK;
+    }
+    if (guid_is(w, a[0], 0x25E609E0u) || guid_is(w, a[0], 0x25E609E4u)) {   /* CLSID_DirectInput(8) */
+        uint32_t d[5];
+        dx_init(w);
+        d[0] = 0; d[1] = 0x0700; d[4] = 0;
+        if (guid_is(w, a[0], 0x25E609E4u)) { d[2] = a[3]; d[3] = a[4]; r = x_DirectInput8Create(w, d); }   /* (hinst, ver, iid, pp, outer) */
+        else { d[2] = a[4]; d[3] = 0; r = x_DirectInputCreateA(w, d); }                                   /* (hinst, ver, pp, outer) */
+        if (w->verbose) qw_log(w, "CoCreateInstance(CLSID_DirectInput) -> %08x (Initialize follows)", r);
+        return r;
     }
     if (guid_is(w, a[0], 0x00021401u)) {                       /* CLSID_ShellLink */
         extern uint32_t qw_shelllink_new(qwin *w, uint32_t iid, uint32_t ppv);
