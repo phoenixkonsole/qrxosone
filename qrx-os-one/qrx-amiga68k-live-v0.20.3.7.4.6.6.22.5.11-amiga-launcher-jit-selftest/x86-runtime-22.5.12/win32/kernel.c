@@ -408,6 +408,27 @@ FN(m_wcscmp) { uint32_t i; for (i = 0;; i++) { int x = x86_rd16(C, a[0] + i * 2)
 FN(m_wcsicmp) { uint32_t i; for (i = 0;; i++) { int x = x86_rd16(C, a[0] + i * 2), y = x86_rd16(C, a[1] + i * 2); if (x >= 65 && x <= 90) x += 32; if (y >= 65 && y <= 90) y += 32; if (x != y) return (uint32_t)(x - y); if (!x) return 0; } }
 FN(m_wcsncmp) { uint32_t i; for (i = 0; i < a[2]; i++) { int x = x86_rd16(C, a[0] + i * 2), y = x86_rd16(C, a[1] + i * 2); if (x != y) return (uint32_t)(x - y); if (!x) return 0; } return 0; }
 FN(m_strcpy) { uint32_t i = 0; uint8_t ch; do { ch = x86_rd8(C, a[1] + i); x86_wr8(C, a[0] + i, ch); i++; } while (ch); return a[0]; }
+/* wcstombs(dst, src, n) and mbstowcs(dst, src, n) in the "C" locale: one byte per character,
+ * '?' for what Latin-1 lacks; a NULL dst asks for the length (FMOD 3 binds both in its DllMain
+ * and fails to load without them). */
+FN(m_wcstombs) {
+    uint32_t i;
+    for (i = 0; !a[0] || i < a[2]; i++) {
+        uint16_t ch = x86_rd16(C, a[1] + i * 2);
+        if (a[0]) x86_wr8(C, a[0] + i, (uint8_t)(ch < 256 ? ch : '?'));
+        if (!ch) return i;
+    }
+    return i;
+}
+FN(m_mbstowcs) {
+    uint32_t i;
+    for (i = 0; !a[0] || i < a[2]; i++) {
+        uint8_t ch = x86_rd8(C, a[1] + i);
+        if (a[0]) x86_wr16(C, a[0] + i * 2, ch);
+        if (!ch) return i;
+    }
+    return i;
+}
 FN(m_wcscpy) { uint32_t i = 0; uint16_t ch; do { ch = x86_rd16(C, a[1] + i * 2); x86_wr16(C, a[0] + i * 2, ch); i++; } while (ch); return a[0]; }
 FN(m_strncpy) { uint32_t i; int end = 0; for (i = 0; i < a[2]; i++) { uint8_t ch = end ? 0 : x86_rd8(C, a[1] + i); if (!ch) end = 1; x86_wr8(C, a[0] + i, ch); } return a[0]; }
 FN(m_wcsncpy) { uint32_t i; int end = 0; for (i = 0; i < a[2]; i++) { uint16_t ch = end ? 0 : x86_rd16(C, a[1] + i * 2); if (!ch) end = 1; x86_wr16(C, a[0] + i * 2, ch); } return a[0]; }
@@ -1681,10 +1702,12 @@ const qhle qw_misc[] = {
     MS("_initterm", m_initterm), MS("_initterm_e", m_initterm_e), MS("_onexit", m_onexit), MS("__dllonexit", m_dllonexit), MS("atexit", m_atexit),
     MS("exit", m_exit), MS("_exit", m__exit), MS("_cexit", m_nop), MS("_c_exit", m_nop), MS("abort", m_abort), MS("_amsg_exit", m_amsg_exit),
     MS("_lock", m_nop), MS("_unlock", m_nop), MS("signal", m_signal), MS("_controlfp", m_controlfp), MS("_control87", m_controlfp),
+    MS("??2@YAPAXI@Z", m_malloc), MS("??_U@YAPAXI@Z", m_malloc), MS("??3@YAXPAX@Z", m_free), MS("??_V@YAXPAX@Z", m_free),   /* operator new, new[], delete, delete[] */
+    MS("__CxxFrameHandler", m_except_handler3),                  /* no C++ exception handling: every frame passes it on */
     MS("malloc", m_malloc), MS("calloc", m_calloc), MS("free", m_free), MS("realloc", m_realloc), MS("_msize", m_msize),
     MS("memcpy", m_memcpy), MS("memmove", m_memmove), MS("memset", m_memset), MS("memcmp", m_memcmp),
     MS("strlen", m_strlen), MS("wcslen", m_wcslen), MS("strcmp", m_strcmp), MS("strncmp", m_strncmp), MS("wcscmp", m_wcscmp),
-    MS("_wcsicmp", m_wcsicmp), MS("wcsncmp", m_wcsncmp), MS("strcpy", m_strcpy), MS("wcscpy", m_wcscpy), MS("strncpy", m_strncpy), MS("wcsncpy", m_wcsncpy),
+    MS("_wcsicmp", m_wcsicmp), MS("wcsncmp", m_wcsncmp), MS("strcpy", m_strcpy), MS("wcscpy", m_wcscpy), MS("wcstombs", m_wcstombs), MS("mbstowcs", m_mbstowcs), MS("strncpy", m_strncpy), MS("wcsncpy", m_wcsncpy),
     MS("strcat", m_strcat), MS("wcscat", m_wcscat), MS("strchr", m_strchr), MS("strrchr", m_strrchr), MS("wcschr", m_wcschr), MS("wcsrchr", m_wcsrchr),
     MS("strcspn", m_strcspn), MS("_strdup", m_strdup), MS("_wcsdup", m_wcsdup), MS("_strupr", m_strupr), MS("_strlwr", m_strlwr),
     MS("toupper", m_toupper), MS("tolower", m_tolower), MS("towupper", m_towupper), MS("towlower", m_towlower),

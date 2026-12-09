@@ -53,7 +53,7 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
     for (i = 0; i < 16; i++) a[i] = x86_rd32(c, sp + 4u + (uint32_t)i * 4u);
     for (tries = 0; tries < 16; tries++) {
         uint32_t size;
-        r = f->fn(c, a);
+        r = qrx_hostapi_call(f, c, a);
         if (!qrx_hostapi_alloc_request) break;
         size = qrx_hostapi_alloc_request;
         qrx_hostapi_alloc_request = 0;

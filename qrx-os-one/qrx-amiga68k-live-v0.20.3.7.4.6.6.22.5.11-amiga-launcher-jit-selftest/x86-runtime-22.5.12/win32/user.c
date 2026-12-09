@@ -37,6 +37,7 @@ enum { B_NONE = 0, B_BUTTON, B_STATIC, B_EDIT, B_DIALOG, B_LISTBOX, B_SCROLLBAR,
 static uint32_t def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp);
 static void win_destroy(qwin *w, qwnd *x);
 static void set_focus(qwin *w, uint32_t h);
+static uint32_t dlg_next_tab(qwin *w, uint32_t hdlg, uint32_t from, int back);
 static void activate_top(qwin *w, uint32_t h);
 static qwnd *find_ctl(qwin *w, qwnd *p, uint32_t id);
 struct qsheet;
@@ -370,6 +371,11 @@ static void win_destroy(qwin *w, qwnd *x)
     for (i = 0; i < QW_MAXTIMER; i++) if (w->timer[i].used && w->timer[i].hwnd == h) w->timer[i].used = 0;
     if (!(x->style & WS_CHILD) && x->be && w->be->destroy) w->be->destroy(w, x);
     x->destroyed = 1;
+    {   /* what was posted to it dies with it: the handle comes back for the next window (NSIS
+           posts WM_CLOSE to a page, destroys it and creates the next page under that handle) */
+        int j;
+        for (j = w->qh; j != w->qt; j = (j + 1) % QW_MAXQ) if (w->q[j].hwnd == h) { w->q[j].hwnd = 0; w->q[j].msg = 0; }
+    }
     if (w->focus == h) w->focus = 0;
     if (w->capture == h) w->capture = 0;
     if (w->active == h) {
@@ -933,7 +939,7 @@ static uint32_t edit_proc(qwin *w, uint32_t *a)
 }
 
 /* listbox: items kept in host memory per window (extra[] holds an index) */
-typedef struct qlb { int n, sel; wchar16 item[64][64]; uint32_t data[64]; } qlb;
+typedef struct qlb { int n, sel, combo; wchar16 item[64][64]; uint32_t data[64]; } qlb;
 static qlb *lb_of(qwin *w, qwnd *x)
 {
     qlb *l;
@@ -942,7 +948,7 @@ static qlb *lb_of(qwin *w, qwnd *x)
     if (!l) { l = (qlb *)calloc(1, sizeof(qlb)); l->sel = -1; memcpy(x->extra + x->nextra - 8, &l, sizeof(l)); }
     return l;
 }
-static uint32_t listbox_proc(qwin *w, uint32_t *a)
+static uint32_t listbox_proc(qwin *w, uint32_t *a, int as_combo)
 {
     qwnd *x = W(w, a[0]);
     qlb *l;
@@ -950,7 +956,11 @@ static uint32_t listbox_proc(qwin *w, uint32_t *a)
     int combo;
     if (!x) return 0;
     l = lb_of(w, x);
-    combo = x->cls && x->cls->builtin == B_COMBOBOX;
+    /* a program's own class over ComboBox (Delphi's TComboBox) reaches us through
+       CallWindowProc with the ComboBox procedure: the window is a combo box from then on */
+    if (as_combo) l->combo = 1;
+    combo = l->combo || (x->cls && x->cls->builtin == B_COMBOBOX);
+    if (getenv("QRX_LB_LOG") && msg >= 0x140 && msg < 0x1B0) qw_log(w, "listbox %x msg %x wp %x lp %x (n %d sel %d) l %p nx %d", x->h, msg, a[2], a[3], l->n, l->sel, (void *)l, x->nextra);
     if (combo) {                                           /* the same list, under other numbers */
         static const struct { uint16_t cb, lb; } map[] = {
             { 0x143, 0x180 }, { 0x144, 0x182 }, { 0x146, 0x18B }, { 0x147, 0x188 }, { 0x148, 0x189 }, { 0x149, 0x18A }, { 0x14A, 0x181 },
@@ -1123,7 +1133,21 @@ static uint32_t dlg_proc(qwin *w, uint32_t *a)
             if (c->used && !c->destroyed && c->parent == x->h && c->cls && c->cls->builtin == B_BUTTON && btype(c) == 1) return 0x534B0000u | (c->id & 0xFFFF);
         }
         return 0; }
-    case WM_INITDIALOG: return 1;
+    case WM_INITDIALOG: return x->dlgproc ? 0 : 1;            /* the DLGPROC's FALSE: it placed the focus itself (NSIS) */
+    case 0x0028: {                                         /* WM_NEXTDLGCTL: a given control, or the next/previous tab stop */
+        uint32_t to = (a[3] & 0xFFFF) ? a[2] : dlg_next_tab(w, x->h, w->focus, a[2] != 0);
+        if (getenv("QRX_DLG_LOG")) qw_log(w, "WM_NEXTDLGCTL %x %x to %x (guest ret %08x)", a[2], a[3], to, x86_rd32(&w->cpu, w->cpu.r[X86_ESP]));
+        if (to && W(w, to)) set_focus(w, to);
+        return 0; }
+    case 0x0401: {                                         /* DM_SETDEFID: that push button is the default one now */
+        int i;
+        for (i = 1; i < QW_MAXWND; i++) {                  /* NSIS moves it to Next / I Agree on every page */
+            qwnd *c = &w->wnd[i];
+            if (!c->used || c->destroyed || c->parent != x->h || !c->cls || c->cls->builtin != B_BUTTON || btype(c) > 1) continue;
+            if ((c->id & 0xFFFF) == (a[2] & 0xFFFF)) c->style |= 1u; else c->style &= ~1u;
+            win_invalidate(w, c, 1);
+        }
+        return 1; }
     case WM_CTLCOLORDLG: case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: return 0;
     }
     return def_window_proc(w, a[0], msg, a[2], a[3]);
@@ -1248,7 +1272,10 @@ static uint32_t create_dialog(qwin *w, uint32_t tpl, uint32_t parent, uint32_t d
     dw = W(w, h);
     if (!dw) return 0;
     if (font) win_send(w, h, WM_SETFONT, font, 0);
-    if (qw_call(w, dw->wndproc, 4, h, WM_INITDIALOG, focusctl, param) && focusctl) set_focus(w, focusctl);
+    /* As Windows does: a hidden DS_CONTROL page does not take the focus (NSIS has put it on its
+       Next button and the license text already; the first tab stop would be the Back button) */
+    if (qw_call(w, dw->wndproc, 4, h, WM_INITDIALOG, focusctl, param) && focusctl && W(w, h) &&
+        (!(style & 0x400u) || (style & WS_VISIBLE))) set_focus(w, focusctl);
     dw = W(w, h);
     if (!dw) return 0;
     if (style & WS_VISIBLE) { dw->visible = 1; dw->style |= WS_VISIBLE; show_top(w, dw); win_invalidate(w, dw, 1); }
@@ -1378,6 +1405,7 @@ static int dlg_key(qwin *w, uint32_t hdlg, uint32_t hwnd, uint32_t msg, uint32_t
         if (c && hwnd != hdlg && c->cls && c->cls->builtin == B_BUTTON && btype(c) <= 1) id = c->id;
         else if (((def = win_send(w, hdlg, 0x0400, 0, 0)) >> 16) == 0x534B) id = def & 0xFFFF;
         { qwnd *d = W(w, hdlg), *t = d ? find_ctl(w, d, id) : NULL; if (t && !t->enabled) return 1; }
+        if (getenv("QRX_DLG_LOG")) qw_log(w, "dialog %x: Return with focus %x -> id %u", hdlg, hwnd, id);
         dlg_command(w, hdlg, id);
         return 1; }
     case 0x1B:                                             /* Escape */
@@ -1740,6 +1768,7 @@ static void set_focus(qwin *w, uint32_t h)
     uint32_t old = w->focus;
     if (W(w, h)) activate_top(w, h);
     if (old == h) return;
+    if (getenv("QRX_DLG_LOG")) qw_log(w, "focus %x -> %x", old, h);
     w->focus = h;
     if (W(w, old)) win_send(w, old, WM_KILLFOCUS, h, 0);
     if (W(w, h)) win_send(w, h, WM_SETFOCUS, old, 0);
@@ -2360,6 +2389,9 @@ FN(u_RegisterClassExW) {
     if (!c) return 0;
     c->style = RD32(a[0] + 4); c->wndproc = RD32(a[0] + 8); c->cbcls = RD32(a[0] + 12); c->cbwnd = RD32(a[0] + 16);
     c->ansi = qw_reg_ansi;
+    /* a superclass of ComboBox (Delphi's TComboBox, Inno Setup's setup types) is still a
+       combo box: its CB_ messages work on the list */
+    if (c->wndproc == qw_thunk(w, "user32", "qrx_ComboBoxProc")) c->builtin = B_COMBOBOX;
     c->hinst = RD32(a[0] + 20); c->icon = RD32(a[0] + 24); c->cursor = RD32(a[0] + 28); c->brush = RD32(a[0] + 32);
     if (mn && mn < 0x10000u) c->menuid = mn; else if (mn) qw_rd_wstr(w, mn, c->menuname, 64);
     return c->atom;
@@ -2667,7 +2699,15 @@ FN(u_IsDialogMessageW) {
     c = W(w, hwnd);
     while (c && c != d && (c->style & WS_CHILD)) c = W(w, c->parent);
     if (c != d) return 0;
-    if (dlg_key(w, a[0], hwnd, RD32(a[1] + 4), RD32(a[1] + 8))) return 1;
+    {   /* Return and Escape go to the outermost dialog: a DS_CONTROL page inside another one (NSIS) has no buttons */
+        uint32_t h = a[0], m = RD32(a[1] + 4), k = RD32(a[1] + 8);
+        if (m == WM_KEYDOWN && (k == 0x0D || k == 0x1B)) {
+            qwnd *p;
+            while ((d->style & (WS_CHILD | 0x400u)) == (WS_CHILD | 0x400u) && (p = W(w, d->parent)) != NULL && p->is_dialog) d = p;
+            h = d->h;
+        }
+        if (dlg_key(w, h, hwnd, m, k)) return 1;
+    }
     u_TranslateMessage(w, a + 1);
     u_DispatchMessageW(w, a + 1);
     return 1;
@@ -2837,11 +2877,28 @@ FN(u_MoveWindow) {
     ncw = ow - x->nl - x->nr; nch = oh - x->nt - x->nb;
     if (ncw < 0) ncw = 0;
     if (nch < 0) nch = 0;
+    {
+    int moved = x->x != (int32_t)a[1] + x->nl || x->y != (int32_t)a[2] + x->nt, sized = ncw != x->cw || nch != x->ch;
     x->x = (int32_t)a[1] + x->nl; x->y = (int32_t)a[2] + x->nt;
-    if (ncw != x->cw || nch != x->ch) {
-        x->cw = ncw; x->ch = nch;
+    if (sized) { x->cw = ncw; x->ch = nch; }
+    /* Windows tells the window where it is now: WM_WINDOWPOSCHANGED, then WM_SIZE and WM_MOVE.
+       SDL 1.2 takes its window's screen place from it and blits a windowed DirectDraw frame
+       there (Weird Worlds' launcher drew at the window's first position without it). */
+    if (moved || sized) {
+        uint32_t wp = qw_alloc(w, 28);
+        if (wp) {
+            WR32(wp, x->h); WR32(wp + 4, 0); WR32(wp + 8, a[1]); WR32(wp + 12, a[2]); WR32(wp + 16, (uint32_t)ow); WR32(wp + 20, (uint32_t)oh);
+            WR32(wp + 24, (moved ? 0u : 2u) | (sized ? 0u : 1u) | 4u);           /* SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER */
+            win_send(w, x->h, WM_WINDOWPOSCHANGED, 0, wp);
+            qw_free(w, wp);
+            if (!W(w, a[0])) return 1;
+        }
+    }
+    if (sized) {
         if (!(x->style & WS_CHILD)) { surf_resize(&x->surf, x->cw, x->ch); if (x->be && w->be->destroy) { w->be->destroy(w, x); x->be = NULL; if (x->visible) show_top(w, x); } }
         win_send(w, x->h, WM_SIZE, 0, ((uint32_t)x->ch << 16) | (uint32_t)x->cw);
+    }
+    if (moved && W(w, a[0])) win_send(w, x->h, WM_MOVE, 0, ((uint32_t)(x->y & 0xFFFF) << 16) | (uint32_t)(x->x & 0xFFFF));
     }
     if (x->style & WS_CHILD) { qwnd *p = W(w, x->parent); if (p) win_invalidate(w, p, 1); }
     win_invalidate(w, x, 1);
@@ -2944,6 +3001,16 @@ FN(u_GetWindowPlacement) {
     return 1;
 }
 FN(u_GetParent) { qwnd *x = W(w, a[0]); if (!x) return 0; return (x->style & WS_CHILD) ? x->parent : x->owner; }
+/* GetAncestor(hwnd, flags): GA_PARENT 1 (the desktop for a top-level window), GA_ROOT 2,
+ * GA_ROOTOWNER 3 (SDL 1.2 asks for its window's root) */
+FN(u_GetAncestor) {
+    qwnd *x = W(w, a[0]);
+    if (!x) return 0;
+    if (a[1] == 1) return (x->style & WS_CHILD) ? x->parent : 0x0000FFF0u;
+    x = win_top(w, x);
+    if (a[1] == 3) { int k; for (k = 0; k < 64 && W(w, x->owner); k++) x = win_top(w, W(w, x->owner)); }
+    return x->h;
+}
 FN(u_GetWindow) {
     qwnd *x = W(w, a[0]);
     int i;
@@ -3483,7 +3550,8 @@ static uint32_t h_ButtonProc(qwin *w, uint32_t *a) { return button_proc(w, a); }
 static uint32_t h_StaticProc(qwin *w, uint32_t *a) { return static_proc(w, a); }
 static uint32_t h_EditProc(qwin *w, uint32_t *a) { return edit_proc(w, a); }
 static uint32_t h_DialogProc(qwin *w, uint32_t *a) { return dlg_proc(w, a); }
-static uint32_t h_ListBoxProc(qwin *w, uint32_t *a) { return listbox_proc(w, a); }
+static uint32_t h_ListBoxProc(qwin *w, uint32_t *a) { return listbox_proc(w, a, 0); }
+static uint32_t h_ComboBoxProc(qwin *w, uint32_t *a) { return listbox_proc(w, a, 1); }
 static uint32_t h_ScrollBarProc(qwin *w, uint32_t *a) { return scrollbar_proc(w, a); }
 static uint32_t h_MenuProc(qwin *w, uint32_t *a) { return menu_popup_proc(w, a); }
 
@@ -3965,7 +4033,7 @@ const qhle qw_user32[] = {
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
     U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
-    U("GetParent", u_GetParent, 1), U("GetWindow", u_GetWindow, 2), U("GetTopWindow", u_GetTopWindow, 1), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
+    U("GetParent", u_GetParent, 1), U("GetAncestor", u_GetAncestor, 2), U("GetWindow", u_GetWindow, 2), U("GetTopWindow", u_GetTopWindow, 1), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
     U("IsWindowEnabled", u_IsWindowEnabled, 1), U("IsChild", u_IsChild, 2), U("IsIconic", u_IsIconic, 1), U("IsZoomed", u_IsIconic, 1),
     U("EnableWindow", u_EnableWindow, 2), U("GetDlgItem", u_GetDlgItem, 2), U("GetDlgCtrlID", u_GetDlgCtrlID, 1),
     U("SetWindowTextW", u_SetWindowTextW, 2), U("GetWindowTextW", u_GetWindowTextW, 3), U("GetWindowTextLengthW", u_GetWindowTextLengthW, 1),
@@ -4018,7 +4086,7 @@ const qhle qw_user32[] = {
     U("GetSystemMenu", u_GetSystemMenu, 2), U("SetWindowContextHelpId", u_one, 2), U("WinHelpW", u_one, 4),
     U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("PostThreadMessageA", u_PostThreadMessage, 4), U("PostThreadMessageW", u_PostThreadMessage, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
     U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_TreeViewProc", h_TreeViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
-    U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
+    U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ComboBoxProc", h_ComboBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
     U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4), U("qrx_DispDibProc", h_DispDibProc, 4),
     { NULL, NULL, 0, NULL }
 };
@@ -4612,7 +4680,7 @@ void user_init(qwin *w)
         { "Button", "qrx_ButtonProc", B_BUTTON, 0 }, { "Static", "qrx_StaticProc", B_STATIC, 0 }, { "Edit", "qrx_EditProc", B_EDIT, 0 },
         { "RichEdit", "qrx_EditProc", B_EDIT, 0 }, { "RichEdit20A", "qrx_EditProc", B_EDIT, 0 }, { "RichEdit20W", "qrx_EditProc", B_EDIT, 0 },   /* riched32/riched20: an Edit with EM_STREAMIN */
         { "#32770", "qrx_DialogProc", B_DIALOG, 30 }, { "ListBox", "qrx_ListBoxProc", B_LISTBOX, 0 }, { "ScrollBar", "qrx_ScrollBarProc", B_SCROLLBAR, 0 },
-        { "ComboBox", "qrx_ListBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
+        { "ComboBox", "qrx_ComboBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
         { "msctls_progress32", "qrx_StaticProc", B_STATIC, 0 },          /* comctl32 progress bar: shown as an empty static for now */
         { "MDIClient", "qrx_MDIClientProc", B_NONE, 0 },                  /* MFC's CMDIFrameWnd (Monster Truck Madness, Hellbender) */
         { "DisplayDibWindow", "qrx_DispDibProc", B_NONE, 0 },             /* DISPDIB.DLL's full-screen window */

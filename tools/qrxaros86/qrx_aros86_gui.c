@@ -855,7 +855,7 @@ static uint64_t i_modifyidcmp(qa_ctx *q)
 static void write_shots(qa_ctx *q)
 {
     gui_t *g = G(q);
-    const char *f = getenv("QRX_AROS86_SHOT");
+    const char *f = q->shot;
     int i, n = 0;
     if (!f || !*f) return;
     for (i = 0; i < MAXWIN; i++) {
@@ -893,7 +893,7 @@ static int over_limit(qa_ctx *q, uint64_t *left)
 static void stop_idle(qa_ctx *q)
 {
     write_shots(q);
-    qa_log(q, "run limit with open windows: no input on this host; the program stops%s", getenv("QRX_AROS86_SHOT") ? " (screenshots written)" : "");
+    qa_log(q, "run limit with open windows: no input on this host; the program stops%s", q->shot ? " (screenshots written)" : "");
     q->exited = 1;
     q->exit_code = 0;
 }
