@@ -1706,6 +1706,35 @@ static void ld_arr_sync(qrx_mos_t *m, uint32_t g, IPTR *h, int strings)
     }
 }
 
+/* MUIM_Dataspace_Find's result for the program: the data (Zune keeps its length in the ULONG
+ * before it) copied into guest memory.  The copies stay (a program may keep the pointer while the
+ * dataspace lives); one of the same address and length is reused. */
+#define DS_COPIES 64
+static uint32_t ds_copy(qrx_mos_t *m, const uint8_t *data)
+{
+    static struct { const uint8_t *h; uint32_t len, g; } c[DS_COPIES];
+    static unsigned next;
+    uint32_t len = ((const ULONG *)data)[-1], g;
+    unsigned i;
+    if (!len || len > (16u << 20))
+        return 0;
+    for (i = 0; i < DS_COPIES; i++)
+        if (c[i].h == data && c[i].len == len && c[i].g)
+            break;
+    if (i < DS_COPIES) {
+        g = c[i].g;
+    } else {
+        if (!(g = qrx_mos_alloc(m, len, 0)))
+            return 0;
+        i = next++ % DS_COPIES;
+        c[i].h = data;
+        c[i].len = len;
+        c[i].g = g;
+    }
+    memcpy(G(g), data, len);
+    return g;
+}
+
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
 {
     uint32_t id = RD32(msg), i;
@@ -1895,6 +1924,24 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
         a[1] = RD32(msg + 4);   /* Draw: flags */
+        break;
+    case QRX_MUIM_Dataspace_Add: {   /* data, len, id: Zune copies the program's data */
+        uint32_t d = RD32(msg + 4), len = RD32(msg + 8);
+        if (!len || !qrx_mos_valid(m, d, len))
+            return 0;
+        a[1] = (IPTR)G(d);
+        a[2] = len;
+        a[3] = RD32(msg + 12);
+        break;
+    }
+    case QRX_MUIM_Dataspace_Find: {  /* id: the data in Zune's memory, the program gets a copy */
+        IPTR r;
+        a[1] = RD32(msg + 4);
+        r = send(o, super, (Msg)a);
+        return r ? (IPTR)ds_copy(m, (const uint8_t *)r) : 0;
+    }
+    case QRX_MUIM_Dataspace_Remove:  /* id */
+        a[1] = RD32(msg + 4);
         break;
     default:
         /* Unknown methods: up to 8 arguments, objects and text translated.
@@ -2535,6 +2582,10 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
     case QRX_MUIM_Cleanup:
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
+        break;
+    case QRX_MUIM_Import:         /* dataspace: Zune's own object, a proxy the program can call */
+    case QRX_MUIM_Export:
+        WR32(g + 4, a[1] ? proxy(m, (Object *)a[1]) : 0);
         break;
     case QRX_MUIM_List_Display:   /* entry, array, entry_pos, preparses */
         WR32(g + 4, a[1] ? hook_arg(m, a[1]) : 0);
