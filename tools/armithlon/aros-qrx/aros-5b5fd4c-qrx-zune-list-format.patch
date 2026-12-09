@@ -1,6 +1,5 @@
-diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/classes/list.c
---- a/workbench/libs/muimaster/classes/list.c	2026-12-08 23:36:58.361921749 +0000
-+++ b/workbench/libs/muimaster/classes/list.c	2026-12-08 23:52:08.015376148 +0000
+--- a/workbench/libs/muimaster/classes/list.c
++++ b/workbench/libs/muimaster/classes/list.c
 @@ -3,6 +3,7 @@
  */
  
@@ -351,7 +350,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
      case MUIA_List_AutoVisible:
          STORE = data->flags & LIST_AUTOVISIBLE;
          return 1;
-@@ -1977,11 +2166,40 @@
+@@ -1977,11 +2166,45 @@
  
      for (col = 0; col < data->columns; col++) {
          ZText *text;
@@ -364,6 +363,11 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
 +        /* a SORTABLE column's title leaves room for the sort direction */
 +        tx2 = (entry_pos == ENTRY_TITLE && data->ci[col].sortable)
 +            ? x2 - SORT_ARROW_WIDTH : x2;
++        /* a column wider than the list (the last one, mostly): the sort direction at the
++         * list's right edge, where it can be seen */
++        if (entry_pos == ENTRY_TITLE && data->ci[col].sortable
++            && tx2 > _mright(data->area) + 1 - SORT_ARROW_WIDTH)
++            tx2 = _mright(data->area) + 1 - SORT_ARROW_WIDTH;
 +        str = ColumnString(cl, obj, col, buf, sizeof(buf));
 +        if (data->ci[col].elide != ELIDE_NONE && !data->ci[col].isobject)
 +        {
@@ -394,7 +398,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
              /*
               * We need the bounds so that embedded
               * images are (correctly) rendered and to
-@@ -1994,7 +2212,7 @@
+@@ -1994,7 +2217,7 @@
              /* Note, this was MPEN_SHADOW before */
              SetAPen(_rp(obj), muiRenderInfo(obj)->mri_Pens[MPEN_TEXT]);
  
@@ -403,7 +407,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
              zune_text_destroy(text);
          }
          x1 = x2 + data->ci[col].delta + (data->ci[col].bar ? BAR_WIDTH : 0);
-@@ -2195,6 +2413,8 @@
+@@ -2195,6 +2418,8 @@
          for (col = 0; col < data->columns; col++)
          {
              ULONG halfdelta = data->ci[col].delta / 2;
@@ -412,7 +416,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
              x1 += data->ci[col].entries_width + halfdelta;
  
              if (x1 + (data->ci[col].bar ? BAR_WIDTH : 0) > _mright(data->area))
-@@ -2223,6 +2443,8 @@
+@@ -2223,6 +2448,8 @@
      for (col = 0; col < data->columns; col++)
      {
          ULONG halfdelta = data->ci[col].delta / 2;
@@ -421,7 +425,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
          x1 += data->ci[col].entries_width + halfdelta;
  
          if (x1 + (data->ci[col].bar ? BAR_WIDTH : 0) > _mright(data->area))
-@@ -3136,11 +3358,55 @@
+@@ -3136,11 +3363,55 @@
  *
  */
  
@@ -477,7 +481,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
      return CallHookPkt(data->compare_hook, msg->entry2, msg->entry1);
  }
  
-@@ -3396,6 +3662,7 @@
+@@ -3396,6 +3667,7 @@
      int i, j, max;
      struct MUIP_List_Compare cmpmsg =
          { MUIM_List_Compare, NULL, NULL, 0, 0 };
@@ -485,7 +489,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
      BOOL changed = FALSE;
  
      D(bug("[Zune:List] %s()\n", __func__);)
-@@ -3412,7 +3679,9 @@
+@@ -3412,7 +3684,9 @@
              {
                  cmpmsg.entry1 = data->entries[max]->data;
                  cmpmsg.entry2 = data->entries[j]->data;
@@ -496,7 +500,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
                  {
                      max = j;
                  }
-@@ -3703,6 +3972,8 @@
+@@ -3703,6 +3977,8 @@
                  col = data->columns - 1;
                  for (i = 0; i < data->columns; i++)
                  {
@@ -505,7 +509,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
                      result->xoffset = mx - width_sum;
                      width_sum +=
                          data->ci[i].entries_width +
-@@ -4129,7 +4400,26 @@
+@@ -4129,7 +4405,26 @@
          case IDCMP_MOUSEBUTTONS:
              if (msg->imsg->Code == SELECTDOWN)
              {
@@ -533,9 +537,8 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
                      msg->imsg->MouseY))
                  {
                      data->mouse_click = MOUSE_CLICK_ENTRY;
-diff -ru a/workbench/libs/muimaster/classes/list.h b/workbench/libs/muimaster/classes/list.h
---- a/workbench/libs/muimaster/classes/list.h	2026-12-08 23:36:58.363939164 +0000
-+++ b/workbench/libs/muimaster/classes/list.h	2026-12-08 23:52:08.015610377 +0000
+--- a/workbench/libs/muimaster/classes/list.h
++++ b/workbench/libs/muimaster/classes/list.h
 @@ -204,6 +204,8 @@
      (MUIB_MUI | 0x004238d4)     /* MUI: V4  ..g LONG          */
  #define MUIA_List_Format \
