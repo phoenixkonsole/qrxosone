@@ -43,6 +43,11 @@ X86_INLINE uint32_t ld32(const uint8_t *q) { uint32_t v; memcpy(&v, q, 4); retur
 X86_INLINE void st16(uint8_t *q, uint16_t v) { memcpy(q, &v, 2); }
 X86_INLINE void st32(uint8_t *q, uint32_t v) { memcpy(q, &v, 4); }
 #endif
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+X86_INLINE uint64_t ld64(const uint8_t *q) { uint64_t v; memcpy(&v, q, 8); return __builtin_bswap64(v); }   /* little endian, any host */
+#else
+X86_INLINE uint64_t ld64(const uint8_t *q) { uint64_t v; memcpy(&v, q, 8); return v; }
+#endif
 
 void x64_tlb_flush(x64cpu *c)
 {
@@ -596,7 +601,7 @@ X86_INLINE uint64_t pop(x64cpu *c, int sz)
 #include "qrx86x87.h"
 
 /* ======================================================================= ALU */
-static uint64_t alu(x64cpu *c, int op, uint64_t a, uint64_t b, int sz)
+X86_INLINE uint64_t alu_i(x64cpu *c, int op, uint64_t a, uint64_t b, int sz)   /* alu, inlined (the fast path) */
 {
     uint64_t m = szmask(sz), r, cf;
     a &= m; b &= m;
@@ -611,6 +616,7 @@ static uint64_t alu(x64cpu *c, int op, uint64_t a, uint64_t b, int sz)
     }
     return r & m;
 }
+static uint64_t alu(x64cpu *c, int op, uint64_t a, uint64_t b, int sz) { return alu_i(c, op, a, b, sz); }
 static uint64_t incdec(x64cpu *c, uint64_t a, int sz, int dec)
 {
     uint64_t cf = get_cf(c) ? X86_CF : 0, r = dec ? a - 1 : a + 1;
@@ -1509,6 +1515,168 @@ static void opstat_note(x64cpu *c)
 #else
 #define OPSTAT(c) ((void)0)
 #endif
+/* ===================================================================== fast path
+ * A cache of the commonest instruction forms (mov, the ALU group, cmp/test, lea, movzx/movsxd, push/pop,
+ * jumps, call/ret): decoded once per address and executed from the entry, by the same helpers as exec_one.
+ * Only forms without legacy prefixes (at most one REX), 64-bit addressing and at most 8 bytes; each use
+ * compares those bytes with memory (one 64-bit load), so code that is written again (JITs) stays right.
+ * One table for all CPUs: an entry depends only on the bytes. Off unless QRX_X64_FAST=1: gzip runs with 36 %
+ * fewer host instructions, but Chromium got about 15 % slower (still being looked into). */
+enum { FC_NONE = 0, FC_UNSUP, FC_ALU_RM_R, FC_ALU_R_RM, FC_ALU_ACC, FC_GRP1, FC_TEST, FC_MOV_RM_R, FC_MOV_R_RM, FC_LEA,
+       FC_MOVSXD, FC_MOVZX, FC_MOV_R_IMM, FC_JCC, FC_JMP, FC_CALL, FC_RET, FC_PUSH, FC_POP,
+       /* register and plain load/store forms of 32 and 64 bits, made from the ones above by fc_fill: reg = destination, rm = source */
+       FC_MOV_RR, FC_MOV_LD, FC_MOV_ST, FC_ALU_RR, FC_ALU_RI, FC_TEST_RR };
+typedef struct {                                   /* 64 bytes */
+    uint64_t rip, bytes, mask;                     /* the instruction's bytes, under mask (len bytes) */
+    int64_t imm;
+    int32_t disp;
+    uint8_t len, kind, sz, s, rex, aop, isreg, reg, rm, base, index, scale, ripr, cc;
+    uint8_t pad[14];
+} x64fc;
+typedef char x64fc_is_64_bytes[sizeof(x64fc) == 64 ? 1 : -1];
+#define FC_N 8192u
+#define FC_NOREG 0xFF
+static x64fc *g_fc;
+static int g_fc_on = -1;
+/* classify the instruction at rip from its first bytes (b, little endian): its entry, or FC_UNSUP */
+static void fc_fill(x64fc *e, uint64_t rip, uint64_t b)
+{
+    uint8_t B[8], rex = 0, op, i = 0;
+    int k;
+    for (k = 0; k < 8; k++) B[k] = (uint8_t)(b >> (k * 8));
+    memset(e, 0, sizeof *e);
+    e->rip = rip; e->kind = FC_UNSUP; e->len = 8; e->bytes = b; e->mask = ~0ull;
+    if ((B[0] & 0xF0) == 0x40) { rex = B[0]; i = 1; }
+    op = B[i++];
+    if (prefix_tab[op] || (op & 0xF0) == 0x40) return;
+    e->rex = rex; e->sz = (rex & 8) ? 64 : 32; e->base = e->index = FC_NOREG;
+#define NEED(n) do { if (i + (n) > 8) return; } while (0)
+#define MODRM() do { uint8_t mb; NEED(1); mb = B[i++]; \
+        e->isreg = (mb >> 6) == 3; e->reg = (uint8_t)(((mb >> 3) & 7) | ((rex & 4) << 1)); e->rm = (uint8_t)((mb & 7) | ((rex & 1) << 3)); \
+        if (!e->isreg) { int mod = mb >> 6; \
+            if ((mb & 7) == 4) { uint8_t sib; int ix, bs; NEED(1); sib = B[i++]; e->scale = (uint8_t)(sib >> 6); \
+                ix = ((sib >> 3) & 7) | ((rex & 2) << 2); bs = (sib & 7) | ((rex & 1) << 3); \
+                e->index = (uint8_t)(ix == 4 ? FC_NOREG : ix); \
+                if ((sib & 7) == 5 && mod == 0) { NEED(4); e->disp = (int32_t)ld32(B + i); i += 4; } else e->base = (uint8_t)bs; } \
+            else if ((mb & 7) == 5 && mod == 0) { NEED(4); e->ripr = 1; e->disp = (int32_t)ld32(B + i); i += 4; } \
+            else e->base = e->rm; \
+            if (mod == 1) { NEED(1); e->disp = (int8_t)B[i++]; } else if (mod == 2) { NEED(4); e->disp = (int32_t)ld32(B + i); i += 4; } } } while (0)
+    switch (op) {
+    case 0x00 ... 0x03: case 0x08 ... 0x0B: case 0x10 ... 0x13: case 0x18 ... 0x1B:
+    case 0x20 ... 0x23: case 0x28 ... 0x2B: case 0x30 ... 0x33: case 0x38 ... 0x3B:
+        e->aop = op >> 3; e->s = (op & 1) ? e->sz : 8; MODRM(); e->kind = (op & 2) ? FC_ALU_R_RM : FC_ALU_RM_R; break;
+    case 0x04: case 0x0C: case 0x14: case 0x1C: case 0x24: case 0x2C: case 0x34: case 0x3C:
+        NEED(1); e->aop = op >> 3; e->s = 8; e->imm = B[i++]; e->kind = FC_ALU_ACC; break;
+    case 0x05: case 0x0D: case 0x15: case 0x1D: case 0x25: case 0x2D: case 0x35: case 0x3D:
+        NEED(4); e->aop = op >> 3; e->s = e->sz; e->imm = e->s == 64 ? (int64_t)(int32_t)ld32(B + i) : (int64_t)ld32(B + i); i += 4; e->kind = FC_ALU_ACC; break;
+    case 0x80: case 0x81: case 0x83:
+        e->s = op == 0x80 ? 8 : e->sz; MODRM(); e->aop = e->reg & 7;
+        if (op == 0x81) { NEED(4); e->imm = e->s == 64 ? (int64_t)(int32_t)ld32(B + i) : (int64_t)ld32(B + i); i += 4; }   /* as fetchimm */
+        else { NEED(1); e->imm = op == 0x83 ? (int64_t)(int8_t)B[i] : (int64_t)B[i]; i++; }
+        e->kind = FC_GRP1; break;
+    case 0x84: case 0x85: e->s = (op & 1) ? e->sz : 8; MODRM(); e->kind = FC_TEST; break;
+    case 0x88: case 0x89: e->s = (op & 1) ? e->sz : 8; MODRM(); e->kind = FC_MOV_RM_R; break;
+    case 0x8A: case 0x8B: e->s = (op & 1) ? e->sz : 8; MODRM(); e->kind = FC_MOV_R_RM; break;
+    case 0x8D: MODRM(); if (e->isreg) return; e->kind = FC_LEA; break;
+    case 0x63: MODRM(); e->kind = FC_MOVSXD; break;
+    case 0x50 ... 0x57: e->reg = (uint8_t)((op & 7) | ((rex & 1) << 3)); e->kind = FC_PUSH; break;
+    case 0x58 ... 0x5F: e->reg = (uint8_t)((op & 7) | ((rex & 1) << 3)); e->kind = FC_POP; break;
+    case 0xB8 ... 0xBF: if (rex & 8) return; NEED(4); e->reg = (uint8_t)((op & 7) | ((rex & 1) << 3)); e->imm = ld32(B + i); i += 4; e->kind = FC_MOV_R_IMM; break;
+    case 0x70 ... 0x7F: NEED(1); e->cc = op & 15; e->imm = (int8_t)B[i++]; e->kind = FC_JCC; break;
+    case 0xEB: NEED(1); e->imm = (int8_t)B[i++]; e->kind = FC_JMP; break;
+    case 0xE9: NEED(4); e->imm = (int32_t)ld32(B + i); i += 4; e->kind = FC_JMP; break;
+    case 0xE8: NEED(4); e->imm = (int32_t)ld32(B + i); i += 4; e->kind = FC_CALL; break;
+    case 0xC3: e->kind = FC_RET; break;
+    case 0x0F: { uint8_t o2; NEED(1); o2 = B[i++];
+        if (o2 >= 0x80 && o2 <= 0x8F) { NEED(4); e->cc = o2 & 15; e->imm = (int32_t)ld32(B + i); i += 4; e->kind = FC_JCC; break; }
+        if (o2 == 0xB6 || o2 == 0xB7) { e->s = o2 == 0xB7 ? 16 : 8; MODRM(); e->kind = FC_MOVZX; break; }
+        return; }
+    default: return;
+    }
+#undef MODRM
+#undef NEED
+    e->len = i;
+    e->mask = i >= 8 ? ~0ull : (1ull << (i * 8)) - 1;
+    e->bytes = b & e->mask;
+    if (e->s >= 32) {                                            /* 32 and 64 bits: the specialised forms */
+        int plain = e->aop != 2 && e->aop != 3;                  /* adc and sbb stay with alu */
+        uint8_t reg = e->reg, rm = e->rm;
+        switch (e->kind) {
+        case FC_MOV_RM_R: if (e->isreg) { e->kind = FC_MOV_RR; e->reg = rm; e->rm = reg; } else e->kind = FC_MOV_ST; break;
+        case FC_MOV_R_RM: e->kind = e->isreg ? FC_MOV_RR : FC_MOV_LD; break;
+        case FC_ALU_RM_R: if (e->isreg && plain) { e->kind = FC_ALU_RR; e->reg = rm; e->rm = reg; } break;
+        case FC_ALU_R_RM: if (e->isreg && plain) e->kind = FC_ALU_RR; break;
+        case FC_GRP1: if (e->isreg && plain) { e->kind = FC_ALU_RI; e->reg = rm; } break;
+        case FC_TEST: if (e->isreg) { e->kind = FC_TEST_RR; e->reg = rm; e->rm = reg; } break;
+        default: break;
+        }
+    }
+}
+X86_INLINE uint64_t fc_addr(x64cpu *c, const x64fc *e)
+{
+    uint64_t a = (uint64_t)(int64_t)e->disp;
+    if (e->ripr) return c->eip + a;                                   /* c->eip: the next instruction */
+    if (e->base != FC_NOREG) a += c->r[e->base];
+    if (e->index != FC_NOREG) a += c->r[e->index] << e->scale;
+    return a;
+}
+/* run the entry: c->eip is already past the instruction; 0: not one for the fast path */
+X86_INLINE int fc_exec(x64cpu *c, const x64fc *e)
+{
+    prefix_t p;
+    modrm_t m;
+    uint64_t r;
+    switch (e->kind) {                               /* 32 and 64 bits, registers and plain memory */
+    case FC_UNSUP: return 0;
+    case FC_MOV_RR: c->r[e->reg] = e->s == 64 ? c->r[e->rm] : (uint32_t)c->r[e->rm]; return 1;
+    case FC_MOV_LD: c->r[e->reg] = e->s == 64 ? m_r64q(c, fc_addr(c, e)) : m_r32(c, fc_addr(c, e)); return 1;
+    case FC_MOV_ST: if (e->s == 64) m_w64q(c, fc_addr(c, e), c->r[e->reg]); else m_w32(c, fc_addr(c, e), (uint32_t)c->r[e->reg]); return 1;
+    case FC_ALU_RR: r = alu_i(c, e->aop, c->r[e->reg], c->r[e->rm], e->s); if (e->aop != 7) c->r[e->reg] = r; return 1;   /* 32-bit results are already zero-extended */
+    case FC_ALU_RI: r = alu_i(c, e->aop, c->r[e->reg], (uint64_t)e->imm, e->s); if (e->aop != 7) c->r[e->reg] = r; return 1;
+    case FC_TEST_RR: alu_i(c, 4, c->r[e->reg], c->r[e->rm], e->s); return 1;
+    case FC_JCC: if (cond(c, e->cc)) c->eip += (uint64_t)e->imm; return 1;
+    default: break;
+    }
+    p.osz = e->sz; p.asz = 64; p.rep = 0; p.seg = -1; p.rex = e->rex; p.p66 = 0; p.imm_after = 0;
+    m.isreg = e->isreg; m.reg = e->reg; m.rm = e->rm; m.mod = 0; m.addr = e->isreg ? 0 : fc_addr(c, e);
+    switch (e->kind) {
+    case FC_ALU_RM_R: r = alu(c, e->aop, rm_get(c, &p, &m, e->s), rg(c, &p, m.reg, e->s), e->s); if (e->aop != 7) rm_set(c, &p, &m, e->s, r); return 1;
+    case FC_ALU_R_RM: r = alu(c, e->aop, rg(c, &p, m.reg, e->s), rm_get(c, &p, &m, e->s), e->s); if (e->aop != 7) rs(c, &p, m.reg, e->s, r); return 1;
+    case FC_ALU_ACC: r = alu(c, e->aop, reg_get(c, X64_RAX, e->s), (uint64_t)e->imm, e->s);
+        if (e->aop != 7) reg_set(c, X64_RAX, e->s, r); return 1;
+    case FC_GRP1: r = alu(c, e->aop, rm_get(c, &p, &m, e->s), (uint64_t)e->imm, e->s);
+        if (e->aop != 7) rm_set(c, &p, &m, e->s, r); return 1;
+    case FC_TEST: alu(c, 4, rm_get(c, &p, &m, e->s), rg(c, &p, m.reg, e->s), e->s); return 1;
+    case FC_MOV_RM_R: rm_set(c, &p, &m, e->s, rg(c, &p, m.reg, e->s)); return 1;
+    case FC_MOV_R_RM: rs(c, &p, m.reg, e->s, rm_get(c, &p, &m, e->s)); return 1;
+    case FC_LEA: reg_set(c, m.reg, e->sz, m.addr); return 1;
+    case FC_MOVSXD: reg_set(c, m.reg, e->sz, (uint64_t)(int64_t)(int32_t)(m.isreg ? (uint32_t)c->r[m.rm] : m_r32(c, m.addr))); return 1;
+    case FC_MOVZX: reg_set(c, m.reg, e->sz, rm_get(c, &p, &m, e->s)); return 1;
+    case FC_MOV_R_IMM: reg_set(c, e->reg, 32, (uint64_t)e->imm); return 1;
+    case FC_JCC: if (cond(c, e->cc)) c->eip += (uint64_t)e->imm; return 1;
+    case FC_JMP: c->eip += (uint64_t)e->imm; return 1;
+    case FC_CALL: push(c, c->eip, 64); c->eip += (uint64_t)e->imm; return 1;
+    case FC_RET: c->eip = pop(c, 64); return 1;
+    case FC_PUSH: push(c, c->r[e->reg], 64); return 1;
+    case FC_POP: c->r[e->reg] = pop(c, 64); return 1;
+    default: return 1;
+    }
+}
+/* one instruction through the fast path if its entry is there and right; 0: exec_one has to do it */
+X86_INLINE int fc_step(x64cpu *c, x64fc *fc)
+{
+    uint64_t rip = c->eip, o = rip - c->f_lo, b;
+    x64fc *e;
+    if (o >= c->f_lim || c->f_lim - o < 8) return 0;            /* not all 8 bytes in the fetch window (o + 8 could wrap) */
+    b = ld64(c->f_base + o);
+    e = &fc[(rip ^ (rip >> 13)) & (FC_N - 1)];
+    if (e->rip != rip || (b & e->mask) != e->bytes) fc_fill(e, rip, b);   /* (rip 0 is never run: the empty entries miss) */
+    c->cur_eip = rip;
+    c->eip = rip + e->len;
+    if (fc_exec(c, e)) return 1;
+    c->eip = rip;                                                /* FC_UNSUP: exec_one from the start */
+    return 0;
+}
 static int run_loop(x64cpu *c, uint64_t stop, int single)
 {
     jmp_buf jb, *old = c->jb;
@@ -1521,6 +1689,17 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
         if (c->left) { c->left--; c->lbase--; }
     } else {
         budget_refill(c);
+#if !defined(QRX_X64_SHADOW) && !defined(QRX_X64_OPSTAT)
+        if (g_fc_on < 0) { const char *e = getenv("QRX_X64_FAST"); g_fc_on = e && *e && strcmp(e, "0"); if (g_fc_on && !(g_fc = (x64fc *)calloc(FC_N, sizeof(x64fc)))) g_fc_on = 0; }
+        if (g_fc_on) {
+            x64fc *fc = g_fc;
+            while (c->eip != stop) {
+                if (!c->left && !budget_refill(c)) FAULT(c, X86_FAULT_BUDGET, c->eip, "instruction budget exhausted");
+                c->left--;
+                if (!fc_step(c, fc)) exec_one(c);
+            }
+        }
+#endif
         while (c->eip != stop) {
             if (!c->left && !budget_refill(c)) FAULT(c, X86_FAULT_BUDGET, c->eip, "instruction budget exhausted");
             c->left--;
