@@ -64,6 +64,10 @@ grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/macros.h" ||
 # (QRXMorphOS, QRXOS4, QRXOS3), so they start by name in a shell and from the Workbench
 grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-programs.patch"
+# One look for all windows: ChangeDecoration() rebinds open windows at once, DECORATION_DEFAULT
+# returns to bare Intuition, C:Decoration BUILTIN (the desktop's look switch, themes/make-themes.py)
+grep -q DecorSwitchSem "$SRC/rom/intuition/intuition_intern.h" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-intuition-decor-switch.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
   { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }
@@ -161,6 +165,10 @@ Z=bin/native-m68k64/Ports/zlib/zlib
 cp "$Z/zconf.h.in" "$Z/zconf.h"
 sed -i 's|^#ifdef HAVE_UNISTD_H .*|#if 1|; s|^#ifdef HAVE_STDARG_H .*|#if 1|' "$Z/zconf.h"
 mk linklibs-z-static workbench-libs-z-quick
+# PNG pictures for C:Decoration's window themes: png.library, the datatypes and their descriptors,
+# Decoration itself and AddDataTypes (Startup-Sequence registers DEVS:DataTypes with it)
+mk workbench-libs-png-linklib-quick workbench-libs-png-quick workbench-devs-datatypes
+mk workbench-c-decoration-quick workbench-c-adddatatypes-quick
 # coolimages.library links the coolimagesstatic linklib (likewise not in README's order)
 mk linklibs-coolimagesstatic
 mk workbench-libs-asl-catalogs workbench-libs-coolimages-quick workbench-libs-asl-quick

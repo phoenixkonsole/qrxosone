@@ -1021,3 +1021,14 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 - Dtpic.mui names and "5:" image specs with a volume or a directory go to Zune as host paths
   (PROGDIR: of the program is not Zune's PROGDIR:).
 
+
+## Amplitude and the datatypes (2026-12-09)
+
+- Amplitude (Papio-Music) plays through `qrx_mos_reggae.c`: memory.stream → rawaudio.filter →
+  audio.output, MMM_Play on the output; the Play button and the space bar start it. Amplitude
+  needs about 40 s in the guest before its window takes input (it decodes the sound and draws
+  the wave first); clicks before that are lost.
+- Zune's Dtpic.mui reads the PNG toolbar icons through datatypes. The guest now carries AROS's
+  picture.datatype, png.datatype, png.library (needs z1.library) and the Devs/DataTypes
+  descriptors (built with the `-quick` make targets), and the startup has to run
+  `AddDataTypes REFRESH QUIET`; without that the toolbars of Amplitude and Resonance are empty.
