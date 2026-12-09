@@ -101,8 +101,28 @@ static int grow(iff_t *f, uint32_t more)
 }
 
 /* ----------------------------------------------------------------- clipboard */
+/* the clipboard of this process: the only one on Linux, and in QRX OS One 64 the fallback when
+ * clipboard.device has nowhere to keep the clip (CLIPS: on RAM:, which may not be there) */
+static struct { uint8_t *b; uint32_t n; } host_clip[256];
+static int local_clip(int unit, int wr, iff_t *f)
+{
+    unit &= 255;
+    if (wr) {
+        free(host_clip[unit].b);
+        host_clip[unit].b = (uint8_t *)malloc(f->len ? f->len : 1);
+        if (!host_clip[unit].b) return 0;
+        memcpy(host_clip[unit].b, f->buf, f->len);
+        host_clip[unit].n = f->len;
+        return 1;
+    }
+    if (!grow(f, host_clip[unit].n)) return 0;
+    memcpy(f->buf + f->len, host_clip[unit].b, host_clip[unit].n);
+    f->len += host_clip[unit].n;
+    return 1;
+}
+
 #ifdef __AROS__
-static int clip_io(int unit, int wr, iff_t *f)
+static int dev_clip(int unit, int wr, iff_t *f)
 {
     struct MsgPort *port = CreateMsgPort();
     struct IOClipReq *r = port ? (struct IOClipReq *)CreateIORequest(port, sizeof(*r)) : NULL;
@@ -134,24 +154,18 @@ static int clip_io(int unit, int wr, iff_t *f)
     if (port) DeleteMsgPort(port);
     return ok;
 }
-#else
-static struct { uint8_t *b; uint32_t n; } host_clip[256];
 static int clip_io(int unit, int wr, iff_t *f)
 {
-    unit &= 255;
     if (wr) {
-        free(host_clip[unit].b);
-        host_clip[unit].b = (uint8_t *)malloc(f->len ? f->len : 1);
-        if (!host_clip[unit].b) return 0;
-        memcpy(host_clip[unit].b, f->buf, f->len);
-        host_clip[unit].n = f->len;
-        return 1;
+        local_clip(unit, 1, f);
+        return dev_clip(unit, 1, f) || 1;
     }
-    if (!grow(f, host_clip[unit].n)) return 0;
-    memcpy(f->buf + f->len, host_clip[unit].b, host_clip[unit].n);
-    f->len += host_clip[unit].n;
-    return 1;
+    if (dev_clip(unit, 0, f) && f->len >= 12) return 1;
+    f->len = 0;
+    return local_clip(unit, 0, f);
 }
+#else
+#define clip_io local_clip
 #endif
 
 /* ----------------------------------------------------------- context nodes */

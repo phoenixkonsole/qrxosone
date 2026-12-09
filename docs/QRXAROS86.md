@@ -257,7 +257,8 @@ of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-a
   PopChunk built); ParseIFF in all three modes with StopChunk(s), PropChunk(s), CollectionChunk(s),
   StopOnExit, FindProp, FindCollection, CurrentChunk, ParentChunk, IDtoStr/GoodID/GoodType.
   OpenClipboard/InitIFFasClip use clipboard.device in QRX OS One 64, so text a program copies is
-  in the system clipboard. Streams with the program's own hook and entry/exit handlers are not
+  in the system clipboard; where the device cannot keep the clip (CLIPS: needs RAM:), a clipboard
+  of the program's own process takes over. Streams with the program's own hook and entry/exit handlers are not
   supported. `tests/iff.c` checks clipboard and file on all three CPUs.
 - **OpenScreen/OpenScreenTagList** give the Workbench screen of QRXDesktop: a program that opens
   its own screen gets its windows there; CloseScreen succeeds.
