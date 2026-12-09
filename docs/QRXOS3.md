@@ -722,3 +722,16 @@ DUKE3D.GRP.
   Bruce's main loop waits for CIA-A's TOD to change.
 - **Testing without a screen:** `QRX_OS3_KEYS="3:0x44,3.1:0xc4"` sends raw keys at those times (in
   seconds). `QRX_OCS_PPM=file` writes every 50th chip frame as a PPM.
+
+## VERTB without a handler, INTREQ at once, ICR read-clear: La noche más corta (2026-12-09)
+
+- **VERTB without a handler:** VERTB is now set in INTREQR every 20 ms even when the program has no
+  level 3 handler of its own. La noche más corta waits for frames by clearing VERTB in INTREQ and
+  polling INTREQR.
+- **INTENA and INTREQ at once:** the core (qrx_amiga_chips.h) applies set and clear writes to
+  INTENAR and INTREQR as soon as they are written, not on QRXOS3's next look at the chip registers.
+  A "clear, then poll" loop therefore no longer sees the old bit.
+- **ICR read-clear:** reading a CIA's ICR ($BFED01, $BFDD00) clears it, as on the 8520 (in the
+  core's rd). A key's SP is seen once; before this, a program that polls the ICR read the same key
+  every frame until the key-up arrived.
+- Both core changes need the guest engine `qrx_ec64_run` rebuilt.

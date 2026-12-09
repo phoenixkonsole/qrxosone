@@ -63,6 +63,7 @@ typedef struct {
     uint32_t vec6c_sys, l3stub;  /* the level 3 autovector as the system left it; the stub that calls a program's own */
     uint32_t vec68_sys;          /* the level 2 one (CIA-A: the keyboard) */
     uint64_t key_last;           /* when the keyboard last sent a key */
+    uint64_t vertb_last;         /* when VERTB was last raised in INTREQR */
     uint32_t tod_last[2], tod_off[2];   /* the CIAs' TOD counters as last written here; a program's own setting */
     int tod_set[2];
     uint32_t intvec[16];       /* SetIntVector's handlers (the audio ones run: qrx_os3_audio_irq) */
@@ -474,6 +475,12 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     if (!o->nvbl && !(m->cia_able[0] | m->cia_able[1]) && !aud && !l3 && !o->chipset)
         return;
     t = now_us();
+    if (o->chipset && !l3 && t - o->vertb_last >= 20000u) {
+        /* the vertical blank in INTREQR every frame, for programs that poll it (La noche
+         * mascorta's frame wait); a program's own level 3 handler gets it with its call below */
+        o->vertb_last = t;
+        qrx_os3_intreq(m, 0x0020u);
+    }
     vbl = (o->nvbl || l3) && t - o->vbl_last >= 20000u;
     if (vbl)
         o->vbl_last = t;
