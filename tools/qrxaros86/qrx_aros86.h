@@ -116,6 +116,8 @@ struct qa_ctx {
     void *crt;
     /* GUI libraries (qrx_aros86_gui.c) */
     void *gui;
+    /* tasks (qrx_aros86_task.c) */
+    void *sched;
     /* the call being handled */
     uint32_t cur_lib;
     int16_t cur_lvo;
@@ -185,6 +187,20 @@ int      qa_init(qa_ctx *q, int arch);
 int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);
 void     qa_free_all(qa_ctx *q);
+/* tasks (qrx_aros86_task.c) */
+uint64_t qa_task_run(qa_ctx *q, uint64_t entry, int nargs, const uint64_t *args, int *ok);
+void     qa_task_init(qa_ctx *q);
+void     qa_task_free(qa_ctx *q);
+int      qa_task_many(qa_ctx *q);
+int      qa_task_wait(qa_ctx *q, uint32_t mask);
+int      qa_task_waitport(qa_ctx *q, uint64_t port);
+int      qa_task_delay(qa_ctx *q, uint32_t ticks);
+uint64_t qa_task_find(qa_ctx *q, const char *name);
+uint64_t qa_task_obtain(qa_ctx *q, uint64_t sem, int attempt);
+void     qa_task_release(qa_ctx *q, uint64_t sem);
+void     qa_signal_task(qa_ctx *q, uint64_t task, uint32_t mask);
+void     qa_signal_port(qa_ctx *q, uint64_t port);
+uint64_t qa_d_createnewproc(qa_ctx *q);
 
 extern const qa_libdef qa_exec_lib, qa_dos_lib, qa_utility_lib, qa_locale_lib, qa_autoinit_lib;
 /* qrx_aros86_crt.c: the C runtime libraries, built from the vector tables at first use */
@@ -204,6 +220,8 @@ uint64_t qa_d_abortio(qa_ctx *q); uint64_t qa_d_createiorequest(qa_ctx *q); uint
 extern const qa_libdef qa_timer_dev;
 /* qrx_aros86_net.c: bsdsocket.library (phase 4) */
 extern const qa_libdef qa_bsdsocket_lib;
+extern const qa_libdef qa_iffparse_lib;          /* qrx_aros86_iff.c */
+FILE    *qa_dos_file(qa_ctx *q, uint64_t bptr); /* the host file of a DOS file handle, or NULL */
 void qa_net_cleanup(qa_ctx *q);
 uint64_t qa_now_us(void);                 /* microseconds since 1978 */
 int qa_dev_due(qa_ctx *q);                /* completes due timer requests; 1 if any */

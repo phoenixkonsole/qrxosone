@@ -1490,6 +1490,7 @@ FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
     DXO(i).jmin = 0; DXO(i).jmax = 65535;
     DXO(i).lastx = w->mouse_x; DXO(i).lasty = w->mouse_y;
     DXO(i).kq_read = g_kq_write;
+    if (w->verbose) qw_log(w, "DirectInput: %s device", kind == 1 ? "keyboard" : kind == 2 ? "mouse" : "gamepad");
     WR32(a[2], DXO(i).guest);
     return DD_OK;
 }
@@ -1504,6 +1505,7 @@ static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
     uint32_t want = a[1] & 0xFF, buf = qw_alloc(w, 580), i, k;
     if (!a[2]) return DDERR_INVALIDPARAMS;
     for (i = 0; i < 3; i++) {
+        if (i == 2 && getenv("QRX_NO_GAMEPAD")) break;             /* keyboard and mouse only */
         if (want && want != (v8 ? dev[i].class8 : dev[i].type & 0xFF)) continue;
         for (k = 0; k < 580; k += 4) WR32(buf + k, 0);
         WR32(buf, 580);
@@ -1545,6 +1547,9 @@ FN(dv_GetCapabilities) { dxobj *d = ob(w, a[0], OB_DID); if (!d) return DDERR_IN
 FN(dv_ok) { UNUSED; return DD_OK; }
 FN(dv_GetDeviceState) {                  /* (this, size, data) */
     dxobj *d = ob(w, a[0], OB_DID);
+    static int dbg = -1;
+    if (dbg < 0) dbg = getenv("QRX_DI_LOG") != NULL;
+    if (dbg && d) { static unsigned n; if (n++ % 200 == 0) qw_log(w, "DI GetDeviceState kind %d size %u (call %u)", d->kind, a[1], n); }
     qw_input_poll(w);
     if (!d) return DDERR_INVALIDPARAMS;
     if (d->kind == 3) {                       /* DIJOYSTATE / DIJOYSTATE2: axes centred, POVs centred, no buttons */
@@ -1576,6 +1581,7 @@ FN(dv_GetDeviceData) {                   /* (this, objsize, data, inout, flags):
     uint8_t k[256];
     int i;
     if (!d) return DDERR_INVALIDPARAMS;
+    if (getenv("QRX_DI_LOG")) { static unsigned n; if (n++ % 200 == 0) qw_log(w, "DI GetDeviceData kind %d (call %u)", d->kind, n); }
     qw_input_poll(w);
     if (d->kind == 3) { if (a[3]) WR32(a[3], 0); return DD_OK; }     /* the gamepad never changes */
     if (d->kind != 1) {                              /* mouse: DIMOFS_X 0, _Y 4, _BUTTON0.. 12.. */

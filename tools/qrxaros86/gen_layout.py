@@ -43,7 +43,7 @@ FIELDS = [
     ('CSource', 'CS_Buffer'), ('CSource', 'CS_Length'), ('CSource', 'CS_CurChr'), ('CSource', None),
     ('TagItem', 'ti_Tag'), ('TagItem', 'ti_Data'), ('TagItem', None),
     ('SignalSemaphore', None),
-    ('ExecBase', 'LibNode'), ('ExecBase', 'AttnFlags'), ('ExecBase', 'MaxLocMem'), ('ExecBase', None),
+    ('ExecBase', 'LibNode'), ('ExecBase', 'AttnFlags'), ('ExecBase', 'MaxLocMem'), ('ExecBase', 'TaskReady'), ('ExecBase', 'TaskWait'), ('ExecBase', None),
     ('WBStartup', 'sm_Message'), ('WBStartup', 'sm_Process'), ('WBStartup', 'sm_Segment'), ('WBStartup', 'sm_NumArgs'),
     ('WBStartup', 'sm_ToolWindow'), ('WBStartup', 'sm_ArgList'), ('WBStartup', None),
     ('WBArg', 'wa_Lock'), ('WBArg', 'wa_Name'), ('WBArg', None),
