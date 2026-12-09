@@ -429,6 +429,15 @@ Derselbe Patch ordnet AmigaOS-4-Programme (PowerPC-ELF, ET_EXEC/ET_DYN) `C:QRXOS
 Ohne `--mem` wählt QRXMorphOS den Gastspeicher nach der Programmgröße: 96 MiB, ab 2 MiB Programm
 256 MiB, ab 16 MiB 1024 MiB (BlueFox), höchstens drei Viertel des größten freien Blocks.
 
+Geprüft mit BlueFox (2 Kerne, 2 GB): Die Startup-Sequence enthält nur `CD SYS:BlueFox` und
+`bluefox`. BlueFox zeichnet seine Oberfläche, und eine eingetippte Adresse (`about:license`) ist
+nach 240 s geladen, wie mit `QRXMorphOS --mem 1024 bluefox`:
+
+![BlueFox, gestartet als „bluefox“ ohne QRXMorphOS davor](screenshots/qrxmorphos-bluefox-by-name.png)
+
+(Bei Testläufen jedes Mal eine frische Kopie des Profils nehmen: ein durch abgebrochene Läufe
+verschmutztes Profil ließ BlueFox Eingaben ignorieren oder sich gleich beenden.)
+
 Die Workbench startet ein Programm ohne eigenes Icon als Shell-Programm (wie AmigaOS); echte
 Programme bringen ihre Icons mit. Test: `test_mos_guest.sh` startet `hello`, `args` und `libtest`
 über den Namen (auch über `Path` aus RAM:) und `wbstart` mit einem Tool-Icon über `WBOpen`
