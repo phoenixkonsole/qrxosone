@@ -456,6 +456,47 @@ static uint32_t cvt_digits(qwin *w, uint32_t *a, int fixed)
     x86_wr8(C, buf + (uint32_t)i, 0);
     return buf;
 }
+/* MSVC RTTI (dynamic_cast, typeid).  The vtable's slot -1 is the complete object locator
+ * {signature, offset, cdOffset, TypeDescriptor *, ClassHierarchyDescriptor *}; the hierarchy
+ * lists base class descriptors {TypeDescriptor *, numContainedBases, mdisp, pdisp, vdisp,
+ * attributes}.  Types match by descriptor or by decorated name (each DLL has its own copy). */
+static uint32_t rt_complete(qwin *w, uint32_t p, uint32_t *col)
+{
+    uint32_t vft = RD32(p);
+    *col = RD32(vft - 4);
+    return p - RD32(*col + 4);
+}
+static int rt_same(qwin *w, uint32_t t1, uint32_t t2)
+{
+    uint32_t i;
+    if (t1 == t2) return 1;
+    if (!t1 || !t2) return 0;
+    for (i = 8; i < 512; i++) {
+        uint8_t c1 = x86_rd8(C, t1 + i), c2 = x86_rd8(C, t2 + i);
+        if (c1 != c2) return 0;
+        if (!c1) return 1;
+    }
+    return 0;
+}
+/* (object, vfdelta, source type, target type, is reference) */
+FN(m_RTDynamicCast) {
+    uint32_t col, obj, chd, n, arr, i, bcd, md, pd, vd;
+    if (!a[0]) return 0;
+    obj = rt_complete(w, a[0] - a[1], &col);
+    chd = RD32(col + 16);
+    n = RD32(chd + 8); arr = RD32(chd + 12);
+    for (i = 0; i < n && i < 1024; i++) {
+        bcd = RD32(arr + i * 4);
+        if (!rt_same(w, RD32(bcd), a[3])) continue;
+        md = RD32(bcd + 8); pd = RD32(bcd + 12); vd = RD32(bcd + 16);
+        if ((int32_t)pd >= 0) return obj + pd + RD32(RD32(obj + pd) + vd) + md;
+        return obj + md;
+    }
+    if (w->verbose) qw_log(w, "__RTDynamicCast: %08x is not a %.60s", a[0], "target");
+    return 0;
+}
+FN(m_RTCastToVoid) { uint32_t col; return a[0] ? rt_complete(w, a[0], &col) : 0; }
+FN(m_RTtypeid) { uint32_t col; if (!a[0]) return 0; (void)rt_complete(w, a[0], &col); return RD32(col + 12); }
 FN(m_fcvt) { return cvt_digits(w, a, 1); }
 FN(m_ecvt) { return cvt_digits(w, a, 0); }
 FN(m_atof) { char b[128]; qw_rd_str(w, a[0], b, 128); return retd(w, qf_strtod(b, NULL)); }
@@ -1565,7 +1606,7 @@ const qhle qw_misc[] = {
     MS("strcspn", m_strcspn), MS("_strdup", m_strdup), MS("_wcsdup", m_wcsdup), MS("_strupr", m_strupr), MS("_strlwr", m_strlwr),
     MS("toupper", m_toupper), MS("tolower", m_tolower), MS("towupper", m_towupper), MS("towlower", m_towlower),
     MS("isdigit", m_isdigit), MS("isspace", m_isspace), MS("isalpha", m_isalpha), MS("iswdigit", m_isdigit), MS("iswspace", m_isspace),
-    MS("atoi", m_atoi), MS("_wtoi", m_wtoi), MS("atof", m_atof), MS("_fcvt", m_fcvt), MS("_ecvt", m_ecvt), MS("wcstod", m_wcstod),
+    MS("atoi", m_atoi), MS("_wtoi", m_wtoi), MS("atof", m_atof), MS("_fcvt", m_fcvt), MS("__RTDynamicCast", m_RTDynamicCast), MS("__RTCastToVoid", m_RTCastToVoid), MS("__RTtypeid", m_RTtypeid), MS("_ecvt", m_ecvt), MS("wcstod", m_wcstod),
     MS("rand", m_rand), MS("srand", m_srand), MS("time", m_time), MS("clock", m_clock),
     MS("sprintf", m_sprintf), MS("swprintf", m_swprintf), MS("_snprintf", m_snprintf), MS("_snwprintf", m_snwprintf),
     MS("_vsnprintf", m_vsnprintf), MS("_vsnwprintf", m_vsnwprintf), MS("vsprintf", m_vsprintf), MS("vswprintf", m_vswprintf),

@@ -20,7 +20,9 @@
 #include <sys/mman.h>
 #include <stdio.h>
 
-#define ARENA (128u << 20)
+#ifndef ARENA
+#define ARENA (128u << 20)   /* (test_chain.c builds with a small one: flushes when full) */
+#endif
 #define HASH_BITS 20
 #define MAX_BLOCK 64
 #define NO_PC 0xFFFFFFFFu
