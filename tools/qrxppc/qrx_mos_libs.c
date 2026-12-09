@@ -695,6 +695,8 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_sdl2_ttf_lib,
     &qrx_mos_ixemul_lib,
     &qrx_mos_xadmaster_lib,
+    &qrx_mos_objdata_lib,
+    &qrx_mos_datatypes_lib,
     &qrx_mos_z_lib,
     &qrx_mos_screennotify_lib,
     &qrx_mos_random_lib,
