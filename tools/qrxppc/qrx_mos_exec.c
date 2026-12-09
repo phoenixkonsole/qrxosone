@@ -2393,7 +2393,28 @@ static uint32_t f_findtaskbypid(qrx_mos_t *m)
 static uint32_t f_findresident(qrx_mos_t *m)
 {
     char name[64];
+    uint32_t r, i;
+    static const char id[] = "MorphOS 3.19 (QRX OS One)\r\n";
     qrx_mos_str(m, QRX_A(1), name, sizeof(name));
+    /* "MorphOS": programs read the system's version from its rt_Version
+     * (MorphOS-CDPlayer); one is made each time, a few bytes */
+    if (strcmp(name, "MorphOS") == 0 && (r = qrx_mos_alloc(m, 26 + 8 + sizeof(id), 0)) != 0) {
+        qrx_mos_wr16(m, r + 0, 0x4AFC);
+        WR32(r + 2, r);
+        WR32(r + 6, r + 26);
+        qrx_mos_wr8(m, r + 10, 0);            /* rt_Flags */
+        qrx_mos_wr8(m, r + 11, 3);            /* rt_Version: MorphOS 3 */
+        qrx_mos_wr8(m, r + 12, 0);            /* NT_UNKNOWN */
+        qrx_mos_wr8(m, r + 13, 0);
+        WR32(r + 14, r + 26);
+        WR32(r + 18, r + 34);
+        WR32(r + 22, 0);
+        for (i = 0; i < 8; i++)
+            qrx_mos_wr8(m, r + 26 + i, (uint8_t)"MorphOS"[i]);
+        for (i = 0; i < sizeof(id); i++)
+            qrx_mos_wr8(m, r + 34 + i, (uint8_t)id[i]);
+        return r;
+    }
     if (m->trace)
         qrx_mos_log(m, "FindResident(\"%s\"): no ROM modules", name);
     return 0;
