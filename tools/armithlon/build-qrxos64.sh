@@ -98,6 +98,17 @@ if [ -n "${QRX_LIBS68:-}" ] && [ -d "$QRX_LIBS68/Libs68k" ]; then
     fi
 fi
 [ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
+# TrueType fonts for ttengine.library (QRXMorphOS: Diapos finds them as SYS:Fonts/_ttf/#?.ttf):
+# the DejaVu fonts (free licence, copied with it) from QRX_TTF_DIR, default the build host's
+QRX_TTF_DIR=${QRX_TTF_DIR:-/usr/share/fonts/truetype/dejavu}
+if ls "$QRX_TTF_DIR"/DejaVu*.ttf >/dev/null 2>&1; then
+    mkdir -p "$T/Fonts/_ttf"
+    cp "$QRX_TTF_DIR"/DejaVu*.ttf "$T/Fonts/_ttf/"
+    for d in /usr/share/doc/fonts-dejavu-core "$QRX_TTF_DIR"; do
+        [ -f "$d/copyright" ] && { cp "$d/copyright" "$T/Fonts/_ttf/DejaVu-LICENSE"; break; }
+        [ -f "$d/LICENSE" ] && { cp "$d/LICENSE" "$T/Fonts/_ttf/DejaVu-LICENSE"; break; }
+    done
+fi
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
     mkdir -p "$T/L" "$T/Devs/DOSDrivers"

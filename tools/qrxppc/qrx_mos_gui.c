@@ -3739,6 +3739,12 @@ uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *hd)
     return g;
 }
 
+/* the AROS RastPort of a guest one (ttengine.library draws into it) */
+void *qrx_mos_gui_host_rp(qrx_mos_t *m, uint32_t grp)
+{
+    return libs_ok(m) ? host_rp(m, grp) : NULL;
+}
+
 /* a mirror whose host object went away (a Zune window closed) */
 void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind)
 {
