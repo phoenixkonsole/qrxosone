@@ -440,7 +440,7 @@ const qhle qw_extra[] = {
     K("DebugBreak", x_ok0, 0), K("lstrcatA", x_lstrcatA, 2), K("FileTimeToSystemTime", x_FileTimeToSystemTime, 2),
     K("CreateThread", x_CreateThread, 6), K("ExitThread", x_ExitThread, 1),
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),
-    U("WinHelpA", x_ok1, 4), U("PostThreadMessageA", x_ok1, 4), U("SetWindowPlacement", x_ok1, 2),
+    U("WinHelpA", x_ok1, 4), U("SetWindowPlacement", x_ok1, 2),
     { "comdlg32", "GetOpenFileNameA", 1, x_ok0 }, { "comdlg32", "GetSaveFileNameA", 1, x_ok0 }, { "comdlg32", "CommDlgExtendedError", 0, x_ok0 },
     K("GetEnvironmentStrings", x_GetEnvironmentStrings, 0), K("SetStdHandle", x_ok1, 2), K("GetConsoleMode", x_ok0, 2),
     K("SetConsoleMode", x_ok1, 2), K("WriteConsoleA", x_WriteConsoleA, 5), K("ReadConsoleInputA", x_ok0, 4),

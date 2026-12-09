@@ -173,7 +173,17 @@ void win_post(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
     if (n == w->qh) { qw_log(w, "message queue full, dropping %04x", msg); return; }
     w->q[w->qt].hwnd = h; w->q[w->qt].msg = msg; w->q[w->qt].wp = wp; w->q[w->qt].lp = lp;
     w->q[w->qt].time = (uint32_t)w->be->now(w); w->q[w->qt].x = w->mouse_x; w->q[w->qt].y = w->mouse_y;
+    w->q[w->qt].tid = 0;
     w->qt = n;
+}
+/* A message for a thread's own loop (no window): Road Rash hands jobs to its loader thread so. */
+FN(u_PostThreadMessage) {
+    int n = (w->qt + 1) % QW_MAXQ;
+    if (!qw_thread_guest_alive(a[0])) { w->last_error = 1444; return 0; }   /* ERROR_INVALID_THREAD_ID */
+    if (n == w->qh) { w->last_error = 1816; return 0; }                     /* ERROR_NOT_ENOUGH_QUOTA */
+    win_post(w, 0, a[1], a[2], a[3]);
+    w->q[(w->qt + QW_MAXQ - 1) % QW_MAXQ].tid = a[0];
+    return 1;
 }
 
 void win_invalidate(qwin *w, qwnd *x, int erase)
@@ -2036,7 +2046,7 @@ static int script_event(qwin *w, qevent *ev)
         return 1; }
     case QE_KEYDOWN: case QE_KEYUP: case QE_CHAR: key_event(w, ev->type, ev->vk, ev->ch); return 1;
     case QE_ACTIVATE: if (W(w, ev->win)) w->active = ev->win; return 1;
-    case QE_QUIT: win_post(w, 0, WM_QUIT, 0, 0); w->quit_posted = 1; return 1;
+    case QE_QUIT: win_post(w, 0, WM_QUIT, 0, 0); w->quit_posted = 1; w->quit_tid = 0; return 1;
     }
     return 0;
 }
@@ -2076,7 +2086,18 @@ static qwnd *first_dirty(qwin *w, uint32_t parent, int top)
 /* qrx-win64: does a window belong to the calling thread? Messages, timers and painting of a window go
    to the thread that made it, as on Windows (NULL: one thread, every window is its) */
 int (*qw_hwnd_mine)(uint32_t hwnd);
-#define MINE(h) (!qw_hwnd_mine || !(h) || qw_hwnd_mine(h))
+/* qrx-win32: the same rule by the thread that created the window, while it lives. A second
+   thread with a message loop of its own must not take the menu's keys (Road Rash). */
+static int win_mine(qwin *w, uint32_t h)
+{
+    qwnd *x;
+    uint32_t me;
+    if (qw_hwnd_mine) return qw_hwnd_mine(h);
+    if (!h || !(x = W(w, h)) || !x->tid) return 1;
+    me = qw_thread_current_id();
+    return x->tid == me || !qw_thread_guest_alive(x->tid) || !qw_thread_guest_alive(me);
+}
+#define MINE(h) win_mine(w, (h))
 int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
 {
     int spins = 0;
@@ -2090,6 +2111,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             qmsg *m = &w->q[i];
             if (filt && m->hwnd != filt) continue;
             if (!MINE(m->hwnd)) continue;
+            if (m->tid && m->tid != qw_thread_current_id() && qw_thread_guest_alive(m->tid)) continue;
             *out = *m;
             /* remove i */
             {
@@ -2099,7 +2121,9 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             }
             return 1;
         }
-        if (w->quit_posted) { memset(out, 0, sizeof(*out)); out->msg = WM_QUIT; out->wp = (uint32_t)w->quit_code; return 1; }
+        if (w->quit_posted && (!w->quit_tid || w->quit_tid == qw_thread_current_id() || !qw_thread_guest_alive(w->quit_tid))) {
+            memset(out, 0, sizeof(*out)); out->msg = WM_QUIT; out->wp = (uint32_t)w->quit_code; return 1;
+        }
         /* present finished frames before serving timers: on a slow host a timer may be
          * due again as soon as painting ends, which would otherwise starve the display */
         if (!first_dirty(w, 0, 1)) user_render_all(w);
@@ -2495,7 +2519,7 @@ FN(u_DefDlgProcW) { return dlg_proc(w, a); }
 FN(u_CallWindowProcW) { return qw_call(w, a[0], 4, a[1], a[2], a[3], a[4]); }
 FN(u_SendMessageW) { return win_send(w, a[0], a[1], a[2], a[3]); }
 FN(u_PostMessageW) { win_post(w, a[0], a[1], a[2], a[3]); return 1; }
-FN(u_PostQuitMessage) { w->quit_posted = 1; w->quit_code = (int)a[0]; return 0; }
+FN(u_PostQuitMessage) { w->quit_posted = 1; w->quit_code = (int)a[0]; w->quit_tid = qw_thread_current_id(); return 0; }
 static void put_msg(qwin *w, uint32_t p, qmsg *m)
 {
     WR32(p, m->hwnd); WR32(p + 4, m->msg); WR32(p + 8, m->wp); WR32(p + 12, m->lp); WR32(p + 16, m->time);
@@ -3165,6 +3189,24 @@ static uint32_t wlong(qwin *w, qwnd *x, int32_t idx, int set, uint32_t v)
 }
 FN(u_GetWindowLongW) { qwnd *x = W(w, a[0]); return x ? wlong(w, x, (int32_t)a[1], 0, 0) : 0; }
 FN(u_SetWindowLongW) { qwnd *x = W(w, a[0]); return x ? wlong(w, x, (int32_t)a[1], 1, a[2]) : 0; }
+/* 16-bit window words: the extra bytes, or GWW_ID / GWW_HINSTANCE (Road Rash keeps its menu items' numbers there). */
+static uint32_t wword(qwin *w, uint32_t h, int32_t idx, int set, uint16_t v)
+{
+    qwnd *x = W(w, h);
+    uint16_t old = 0;
+    if (!x) return 0;
+    if (idx == -12 || idx == -6) {
+        uint32_t o = wlong(w, x, idx, 0, 0);
+        if (set) wlong(w, x, idx, 1, (o & 0xFFFF0000u) | v);
+        return o & 0xFFFFu;
+    }
+    if (idx < 0 || idx + 2 > x->nextra) { w->last_error = 1413; return 0; }   /* ERROR_INVALID_INDEX */
+    memcpy(&old, x->extra + idx, 2);
+    if (set) memcpy(x->extra + idx, &v, 2);
+    return old;
+}
+FN(u_GetWindowWord) { return wword(w, a[0], (int32_t)a[1], 0, 0); }
+FN(u_SetWindowWord) { return wword(w, a[0], (int32_t)a[1], 1, (uint16_t)a[2]); }
 FN(u_GetClassLongW) {
     qwnd *x = W(w, a[0]);
     if (!x || !x->cls) return 0;
@@ -3840,7 +3882,7 @@ const qhle qw_user32[] = {
     U("RegisterWindowMessageW", u_RegisterWindowMessageW, 1),
     U("GetWindowLongW", u_GetWindowLongW, 2), U("SetWindowLongW", u_SetWindowLongW, 3),
     /* ANSI forms without string arguments (string forms: ansi.c) */
-    U("GetWindowLongA", u_GetWindowLongW, 2), U("SetWindowLongA", u_SetWindowLongW, 3),
+    U("GetWindowLongA", u_GetWindowLongW, 2), U("SetWindowLongA", u_SetWindowLongW, 3), U("GetWindowWord", u_GetWindowWord, 2), U("SetWindowWord", u_SetWindowWord, 3),
     U("GetClassLongA", u_GetClassLongW, 2), U("SetClassLongA", u_SetClassLongW, 3),
     U("GetMessageA", u_GetMessageW, 4), U("PeekMessageA", u_PeekMessageW, 5), U("DispatchMessageA", u_DispatchMessageW, 1),
     U("PostMessageA", u_PostMessageW, 4), U("TranslateAcceleratorA", u_TranslateAcceleratorW, 3),
@@ -3860,7 +3902,7 @@ const qhle qw_user32[] = {
     U("InsertMenuItemA", u_InsertMenuItemA, 4), U("InsertMenuItemW", u_InsertMenuItemW, 4), U("ModifyMenuW", u_ModifyMenuW, 5), U("DeleteMenu", u_DeleteMenu, 3), U("RemoveMenu", u_DeleteMenu, 3), U("GetMenuStringW", u_GetMenuStringW, 5),
     U("DrawMenuBar", u_DrawMenuBar, 1), U("TrackPopupMenu", u_TrackPopupMenu, 7), U("TrackPopupMenuEx", u_TrackPopupMenu, 6),
     U("GetSystemMenu", u_GetSystemMenu, 2), U("SetWindowContextHelpId", u_one, 2), U("WinHelpW", u_one, 4),
-    U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
+    U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("PostThreadMessageA", u_PostThreadMessage, 4), U("PostThreadMessageW", u_PostThreadMessage, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
     U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_TreeViewProc", h_TreeViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
     U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
     U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4), U("qrx_DispDibProc", h_DispDibProc, 4),
