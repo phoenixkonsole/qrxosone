@@ -1124,6 +1124,11 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
         if (tag == QRX_MUIA_Window_PublicScreen &&
             !qrx_mos_pubscreen_name((const char *)t[n].ti_Data))
             t[n].ti_Tag = TAG_IGNORE;   /* "Workbench": the default public screen */
+        /* the program's own memory pool (MorphOS CreatePool, OS4 AllocSysObject) is no AROS pool:
+         * Zune's Dataspace called AllocPooled on it (Odyssey: "Memory header not located").
+         * Without the tag the Dataspace makes a pool of its own. */
+        if (tag == QRX_MUIA_Dataspace_Pool)
+            t[n].ti_Tag = TAG_IGNORE;
         n++;
     }
     if (t) {
