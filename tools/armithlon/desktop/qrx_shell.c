@@ -1075,8 +1075,14 @@ static void sh_wscan(void)
 static void sh_wrun(int i)
 {
     char cmd[320];
+    BPTR out;
     snprintf(cmd, sizeof cmd, "C:qrx-win32 --lnk \"%s\"", sh_wapps[i].lnk);
-    launch_native(cmd);
+    /* its own process with a big stack (the x86 core and the Win32 layer need it; the default
+       of a SystemTags() process is a few KB), messages into T:qrx-win32.log */
+    out = Open((STRPTR)"T:qrx-win32.log", MODE_NEWFILE);
+    if (!out) out = Open((STRPTR)"NIL:", MODE_NEWFILE);
+    if (SystemTags((STRPTR)cmd, SYS_Asynch, TRUE, SYS_Input, 0, SYS_Output, out,
+                   NP_StackSize, 1024 * 1024, TAG_DONE) == -1 && out) Close(out);
 }
 
 /* ---------------------------------------------------------------- home menu */
