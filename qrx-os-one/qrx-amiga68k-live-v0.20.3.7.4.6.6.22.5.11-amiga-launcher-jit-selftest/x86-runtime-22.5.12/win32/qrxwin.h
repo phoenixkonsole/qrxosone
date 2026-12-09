@@ -293,7 +293,7 @@ typedef struct qwin {
 } qwin;
 
 /* hle.c */
-int  qw_load(qwin *w, const char *path, int argc, char **argv);
+int  qw_load(qwin *w, const char *path, int argc, char **argv);   /* 0 failed, 1 loaded, 2 a DOS self-extractor unpacked itself (nothing to run) */
 int  qw_run(qwin *w);
 uint32_t qw_thunk(qwin *w, const char *dll, const char *name);
 /* Functions the host implements through the ARMithlon door (3D APIs). */
