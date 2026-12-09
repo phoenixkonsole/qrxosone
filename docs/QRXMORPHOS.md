@@ -788,10 +788,22 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
 - `ttengine.library` (2026-12-09): Platzhalter (v11), alle Aufrufe liefern 0.
 - `openssl4.library` (2026-12-09): Platzhalter (Version 4), damit Programme, die sie beim Start
   verlangen (EasyFiles, Cardex, Diapos), starten; alle Aufrufe liefern 0, TLS gibt es nicht.
+- Musik in powersdl_mixer und sdl2_mixer (2026-12-09, `qrx_vorbis.c`, `qrx_mod.c`): ein eigener
+  Ogg-Vorbis-I-Decoder (Ogg-Seiten, Codebücher mit Lookup 1/2, Floor 1, Residue 0/1/2, Kanalkopplung,
+  IMDCT über eine komplexe FFT, Fenster und Überlappung; Ausgabe Stereo 16 Bit) und ein
+  ProTracker-Player (M.K./M!K!/FLT4/FLT8/xCHN/xxCH und das alte 15-Sample-Format, 4–32 Kanäle, alle
+  Effekte 0–F samt Exy, Amiga-Panorama L R R L). Mix_LoadMUS/_RW/LoadMUSType_RW halten die Datei auf
+  der Hostseite (das Mix_Music des Gasts ist ein 'QMUS'-Kennzeichen mit Index), Mix_PlayMusic/
+  FadeInMusic öffnet einen Decoder darauf, mix_pump rechnet das Ergebnis linear auf 48 kHz um und
+  mischt es mit den Effekten. Schleifen (-1 endlos), VolumeMusic, Halt/Pause/Resume/Rewind,
+  FadeOutMusic, PlayingMusic/PausedMusic/FadingMusic, GetMusicType (MUS_OGG 5, MUS_MOD 3) und
+  HookMusicFinished (der Rückruf läuft beim nächsten Durchgang durch den Mixer). Geprüft: alle 24
+  Ogg-Dateien der Kenta-Cho-Spiele (Länge = Granule-Position, Pegel), 41 Module aus dem Gast-Baum, im
+  Gast PARSEC47 mit Musik und Effekten im Spiel (mitgeschnitten). A7Xpg hält die Musik im Titel selbst an.
 - `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
   Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
   IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.
-  Mix_*: wie powersdl_mixer (WAVE-Effekte in den Audio-Ring; Musik, also Ogg/MOD, stumm).
+  Mix_*: wie powersdl_mixer (WAVE-Effekte und Musik, Ogg Vorbis/MOD, in den Audio-Ring).
   TTF_*: die Schrift muss als Datei da sein, gezeichnet wird aber mit dem eingebauten 8x8-Font,
   auf die Punktgröße skaliert und vierfach überabgetastet (Blended mit Alpha, Solid mit Colorkey).
   `tglGetProcAddress` (TinyGL-Vektor 4440, über ihn geht SDL_GL_GetProcAddress des Programms)
@@ -813,5 +825,5 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   Farbschlüssel und Alpha, SDL_LoadBMP 1/4/8/16/24/32 Bit). Der Mixer lädt WAVE-Dateien (PCM 8/16 Bit,
   mono/stereo, jede Rate) als 48-kHz-Stereo-Chunks und mischt bis zu 32 Kanäle (Lautstärke je Kanal
   und Chunk, Schleifen, Zeitlimit, Pause) in den Audio-Ring der Karte (derselbe wie ahi.device), immer
-  wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis) bleibt
-  stumm, ein Vorbis-Decoder fehlt. `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.
+  wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis,
+  ProTracker-MOD) läuft als weitere Quelle in diesem Mix (siehe unten). `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.
