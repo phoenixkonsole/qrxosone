@@ -765,6 +765,63 @@ static void edit_paint_ml(qwin *w, qwnd *x, qdc *d)
     }
 }
 
+/* RichEdit's EM_STREAMIN: pull the stream through the guest's callback and keep its plain text.
+   RTF is reduced to its text: destinations such as font and colour tables are skipped, \par breaks lines. */
+static int rtf_text(const uint8_t *r, int n, wchar16 *o, int max)
+{
+    int i = 0, k = 0, depth = 0, skip = -1;
+    while (i < n && k < max - 2) {
+        uint8_t c = r[i++];
+        if (c == '{') { depth++; continue; }
+        if (c == '}') { if (skip == depth) skip = -1; depth--; continue; }
+        if (c == '\r' || c == '\n') continue;
+        if (c == '\\') {
+            char word[32]; int wl = 0;
+            if (i >= n) break;
+            c = r[i];
+            if (c == '\\' || c == '{' || c == '}') { i++; if (skip < 0) o[k++] = c; continue; }
+            if (c == '\'') { int v = 0, j; i++; for (j = 0; j < 2 && i < n; j++, i++) { int d = r[i]; v = v * 16 + (d <= '9' ? d - '0' : (d | 32) - 'a' + 10); } if (skip < 0) o[k++] = (wchar16)(v & 0xFF); continue; }
+            if (c == '*') { i++; if (skip < 0) skip = depth; continue; }
+            while (i < n && ((r[i] | 32) >= 'a' && (r[i] | 32) <= 'z')) { if (wl < 31) word[wl++] = (char)r[i]; i++; }
+            word[wl] = 0;
+            if (i < n && (r[i] == '-' || (r[i] >= '0' && r[i] <= '9'))) { i++; while (i < n && r[i] >= '0' && r[i] <= '9') i++; }
+            if (i < n && r[i] == ' ') i++;
+            if (!wl) { i++; continue; }
+            if (skip < 0 && (!strcmp(word, "fonttbl") || !strcmp(word, "colortbl") || !strcmp(word, "stylesheet") || !strcmp(word, "info") || !strcmp(word, "pict"))) skip = depth;
+            if (skip >= 0) continue;
+            if (!strcmp(word, "par") || !strcmp(word, "line")) { o[k++] = '\r'; o[k++] = '\n'; }
+            else if (!strcmp(word, "tab")) o[k++] = ' ';
+            continue;
+        }
+        if (skip < 0) o[k++] = c;
+    }
+    o[k] = 0;
+    return k;
+}
+
+static uint32_t edit_streamin(qwin *w, qwnd *x, uint32_t fmt, uint32_t es)
+{
+    static uint8_t raw[65536];
+    uint32_t buf = qw_alloc(w, 4096 + 4), got = 0, fn = RD32(es + 8);
+    int n = 0, guard = 0;
+    if (!fn) { qw_free(w, buf); return 0; }
+    for (;;) {
+        uint32_t r, j;
+        WR32(buf + 4096, 0);
+        r = qw_call(w, fn, 4, RD32(es), buf, 4096, buf + 4096);
+        got = RD32(buf + 4096);
+        if (r) WR32(es + 4, r);
+        if (r || !got || got > 4096 || ++guard > 4096) break;
+        for (j = 0; j < got && n < (int)sizeof raw; j++) raw[n++] = x86_rd8(C, buf + j);
+    }
+    qw_free(w, buf);
+    if (fmt & 2) n = rtf_text(raw, n, x->text, QW_WTEXT);            /* SF_RTF */
+    else { int i; if (n > QW_WTEXT - 1) n = QW_WTEXT - 1; for (i = 0; i < n; i++) x->text[i] = raw[i]; x->text[n] = 0; }
+    x->escroll = 0;
+    win_invalidate(w, x, 1);
+    return (uint32_t)n;
+}
+
 static uint32_t edit_proc(qwin *w, uint32_t *a)
 {
     qwnd *x = W(w, a[0]);
@@ -849,7 +906,9 @@ static uint32_t edit_proc(qwin *w, uint32_t *a)
         for (i = 0; i < k && n < QW_WTEXT - 1; i++) x->text[n++] = t[i];
         x->text[n] = 0; win_invalidate(w, x, 1); return 0; }
     case 0x00CF: if (a[2]) x->style |= 0x800; else x->style &= ~0x800u; win_invalidate(w, x, 1); return 1;  /* EM_SETREADONLY */
+    case 0x0449: return a[3] ? edit_streamin(w, x, a[2], a[3]) : 0;                     /* EM_STREAMIN (RichEdit) */
     }
+    if (msg >= 0x0400 && msg < 0x0500 && x->cls && x->cls->name[0] == 'R') return 0;   /* other RichEdit EM_ messages */
     return def_window_proc(w, a[0], msg, a[2], a[3]);
 }
 
@@ -4496,6 +4555,7 @@ void user_init(qwin *w)
 {
     static const struct { const char *name, *proc; int b; int extra; } bi[] = {
         { "Button", "qrx_ButtonProc", B_BUTTON, 0 }, { "Static", "qrx_StaticProc", B_STATIC, 0 }, { "Edit", "qrx_EditProc", B_EDIT, 0 },
+        { "RichEdit", "qrx_EditProc", B_EDIT, 0 }, { "RichEdit20A", "qrx_EditProc", B_EDIT, 0 }, { "RichEdit20W", "qrx_EditProc", B_EDIT, 0 },   /* riched32/riched20: an Edit with EM_STREAMIN */
         { "#32770", "qrx_DialogProc", B_DIALOG, 30 }, { "ListBox", "qrx_ListBoxProc", B_LISTBOX, 0 }, { "ScrollBar", "qrx_ScrollBarProc", B_SCROLLBAR, 0 },
         { "ComboBox", "qrx_ListBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
         { "msctls_progress32", "qrx_StaticProc", B_STATIC, 0 },          /* comctl32 progress bar: shown as an empty static for now */

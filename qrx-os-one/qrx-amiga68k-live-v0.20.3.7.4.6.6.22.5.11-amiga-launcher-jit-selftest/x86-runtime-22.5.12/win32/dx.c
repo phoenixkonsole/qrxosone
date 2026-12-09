@@ -93,6 +93,8 @@ void qw_di_cursor_moved(int dx, int dy)
 static uint32_t g_vt[32];           /* guest vtables per interface */
 enum { VT_DD, VT_DD2, VT_SURF, VT_PAL, VT_CLIP, VT_DS, VT_DSB, VT_DI, VT_DID };
 #define VT_B3D 20
+#define VT_L3D 28
+#define VT_GAMMA 29
 
 static int obj_new(qwin *w, int type, int vt)
 {
@@ -766,7 +768,12 @@ FN(s_QueryInterface) {
         WR32(a[2], d);
         return d ? DD_OK : E_NOINTERFACE;
     }
-    if (s && (d1 == 0x6C14DB81u || d1 == 0x57805885u || d1 == 0xDA044E00u || d1 == 0x69C11C3Eu || d1 == 0x0B2B8630u || d1 == 0x06675A80u)) { addref(s); WR32(a[2], a[0]); return DD_OK; }  /* Surface, Surface2, Surface3 */
+    if (s && d1 == 0x69C11C3Eu) {                 /* IDirectDrawGammaControl: its own vtable on the surface */
+        uint32_t g = qw_alloc(w, 8);
+        WR32(g, g_vt[VT_GAMMA]); WR32(g + 4, RD32(a[0] + 4));
+        addref(s); WR32(a[2], g); return DD_OK;
+    }
+    if (s && (d1 == 0x6C14DB81u || d1 == 0x57805885u || d1 == 0xDA044E00u || d1 == 0x0B2B8630u || d1 == 0x06675A80u)) { addref(s); WR32(a[2], s->guest); return DD_OK; }  /* Surface, Surface2, Surface3 */
     if (w->verbose) qw_log(w, "IDirectDrawSurface::QueryInterface(%08x-...): not supported", d1);
     WR32(a[2], 0);
     return E_NOINTERFACE;
@@ -1009,7 +1016,7 @@ FN(s_GetPixelFormat) {
     }
     return DD_OK;
 }
-FN(s_GetSurfaceDesc) { dxobj *s = sf(w, a[0]); if (!s) return DDERR_INVALIDPARAMS; fill_desc(w, a[1], s, 0); return DD_OK; }
+FN(s_GetSurfaceDesc) { dxobj *s = sf(w, a[0]); if (!s) { if (w->verbose) qw_log(w, "GetSurfaceDesc(%08x): not a surface (vt %08x, +4 %08x)", a[0], a[0] ? RD32(a[0]) : 0, a[0] ? RD32(a[0] + 4) : 0); return DDERR_INVALIDPARAMS; } fill_desc(w, a[1], s, 0); return DD_OK; }
 /* With Direct3D on the host GPU the picture of the render target lives there. A program that locks
    it to draw itself (Rogue Squadron's loading and intro screens) gets that picture in the surface
    memory, and what it changes goes back over the frame on Unlock (D3DL_LockRT / D3DL_UnlockRT). */
@@ -1308,9 +1315,9 @@ FN(ds_GetSpeakerConfig) { UNUSED; WR32(a[1], 4); return DD_OK; }
    plays as it is, without positioning: SimCity 3000 asks for it and does not check the answer. */
 FN(b_QueryInterface) {
     dxobj *o = ob(w, a[0], OB_DSB);
-    if (o && guid_is(w, a[1], 0x279AFA86u)) {
+    if (o && (guid_is(w, a[1], 0x279AFA86u) || (o->primbuf && guid_is(w, a[1], 0x279AFA84u)))) {   /* 3D buffer; listener on the primary */
         uint32_t g = qw_alloc(w, 8);
-        WR32(g, g_vt[VT_B3D]); WR32(g + 4, (uint32_t)idx_of(o));
+        WR32(g, g_vt[guid_is(w, a[1], 0x279AFA84u) ? VT_L3D : VT_B3D]); WR32(g + 4, (uint32_t)idx_of(o));
         o->refs++;
         WR32(a[2], g);
         return DD_OK;
@@ -1809,9 +1816,9 @@ static uint32_t lg_open_device(qwin *w, uint32_t surface, int vt)
     dev = com_new(w, vt, surface);
     return dev;
 }
-FN(lg_CreateDevice2) { uint32_t d = lg_open_device(w, a[2], VT_DEV2); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
-FN(lg_CreateDevice3) { uint32_t d = lg_open_device(w, a[2], VT_DEV3); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
-FN(lg_CreateDevice7) { uint32_t d = lg_open_device(w, a[2], VT_DEV7); if (!d) return E_FAIL_; WR32(a[3], d); return DD_OK; }
+FN(lg_CreateDevice2) { uint32_t d = lg_open_device(w, a[2], VT_DEV2); if (!d) return E_FAIL_; WR32(d + 60, a[0]); WR32(a[3], d); return DD_OK; }
+FN(lg_CreateDevice3) { uint32_t d = lg_open_device(w, a[2], VT_DEV3); if (!d) return E_FAIL_; WR32(d + 60, a[0]); WR32(a[3], d); return DD_OK; }
+FN(lg_CreateDevice7) { uint32_t d = lg_open_device(w, a[2], VT_DEV7); if (!d) return E_FAIL_; WR32(d + 60, a[0]); WR32(a[3], d); return DD_OK; }
 FN(lg_CreateMaterial) { WR32(a[1], com_new(w, VT_MAT3, 0)); return DD_OK; }
 FN(lg_CreateLight) { WR32(a[1], com_new(w, VT_LIGHT, 0)); return DD_OK; }
 FN(lg_CreateViewport) { WR32(a[1], com_new(w, VT_VP3, 0)); return DD_OK; }
@@ -1945,7 +1952,9 @@ FN(lg_Dev7_SetViewport) {
     call_host(w, LG("Viewport"), 4, args);
     return DD_OK;
 }
-FN(lg_Dev_GetRenderTarget) { WR32(a[1], RD32(a[0] + 8)); return DD_OK; }
+/* GetDirect3D: the root that made the device (kept at +60), with a reference (MS International Football 2000) */
+FN(lg_Dev_GetDirect3D) { uint32_t r = RD32(a[0] + 60); if (!a[1]) return DDERR_INVALIDPARAMS; WR32(a[1], r); if (!r) return E_FAIL_; WR32(r + 4, RD32(r + 4) + 1); return DD_OK; }
+FN(lg_Dev_GetRenderTarget) { uint32_t rt = RD32(a[0] + 8); dxobj *s = sf(w, rt); if (s) addref(s); WR32(a[1], rt); return DD_OK; }   /* with a reference, as COM wants: the caller releases it */
 #define VH(n, host, c) { n, NULL, c, host }
 #define VG(n, f, c) { n, f, c, NULL }
 static const vslot vt_dd[] = {
@@ -2018,6 +2027,19 @@ static const vslot vt_b3d[] = {
     V("SetAllParameters", dd_ok, 3), V("SetConeAngles", dd_ok, 4), V("SetConeOrientation", dd_ok, 5), V("SetConeOutsideVolume", dd_ok, 3),
     V("SetMaxDistance", dd_ok, 3), V("SetMinDistance", dd_ok, 3), V("SetMode", dd_ok, 3), V("SetPosition", dd_ok, 5), V("SetVelocity", dd_ok, 5),
     { NULL, NULL, 0, NULL }
+};
+/* IDirectDrawGammaControl: an identity ramp, SetGammaRamp is accepted and ignored */
+FN(gc_GetGammaRamp) { int i; UNUSED; if (!a[2]) return DDERR_INVALIDPARAMS; for (i = 0; i < 256; i++) { uint16_t v = (uint16_t)(i * 257); x86_wr16(C, a[2] + (uint32_t)i * 2, v); x86_wr16(C, a[2] + 512 + (uint32_t)i * 2, v); x86_wr16(C, a[2] + 1024 + (uint32_t)i * 2, v); } return DD_OK; }
+static const vslot vt_gamma[] = {
+    V("QueryInterface", s_QueryInterface, 3), V("AddRef", s_AddRef, 1), V("Release", s_Release, 1),
+    V("GetGammaRamp", gc_GetGammaRamp, 3), V("SetGammaRamp", dd_ok, 3), { NULL, NULL, 0, NULL }
+};
+static const vslot vt_l3d[] = {        /* IDirectSound3DListener: accepted, no positional audio (MS International Football 2000) */
+    V("QueryInterface", ds_QueryInterface, 3), V("AddRef", b_AddRef, 1), V("Release", b_Release, 1), V("GetAllParameters", dd_ok, 2),
+    V("GetDistanceFactor", b3d_Get, 2), V("GetDopplerFactor", b3d_Get, 2), V("GetOrientation", dd_ok, 3), V("GetPosition", dd_ok, 2),
+    V("GetRolloffFactor", b3d_Get, 2), V("GetVelocity", dd_ok, 2), V("SetAllParameters", dd_ok, 3), V("SetDistanceFactor", dd_ok, 3),
+    V("SetDopplerFactor", dd_ok, 3), V("SetOrientation", dd_ok, 8), V("SetPosition", dd_ok, 5), V("SetRolloffFactor", dd_ok, 3),
+    V("SetVelocity", dd_ok, 5), V("CommitDeferredSettings", dd_ok, 1), { NULL, NULL, 0, NULL }
 };
 static const vslot vt_dsb[] = {
     V("QueryInterface", b_QueryInterface, 3), V("AddRef", b_AddRef, 1), V("Release", b_Release, 1), V("GetCaps", b_GetCaps, 2),
@@ -2282,13 +2304,13 @@ static const vslot vt_d3d3[] = { LG_COM, VG("EnumDevices", lg_EnumDevices23, 3),
 static const vslot vt_d3d7[] = { LG_COM, VG("EnumDevices", lg_EnumDevices7, 3), VG("CreateDevice", lg_CreateDevice7, 4), VG("CreateVertexBuffer", lg_CreateVertexBuffer, 4),
     VG("EnumZBufferFormats", lg_EnumZBufferFormats, 4), VD("EvictManagedTextures", 1), { NULL, NULL, 0, NULL } };
 static const vslot vt_dev2[] = { LG_COM, VG("GetCaps", lg_Dev_GetCaps23, 3), VD("SwapTextureHandles", 3), VD("GetStats", 2), VD("AddViewport", 2), VD("DeleteViewport", 2),
-    VD("NextViewport", 4), VG("EnumTextureFormats", lg_EnumTextureFormatsDesc, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2),
+    VD("NextViewport", 4), VG("EnumTextureFormats", lg_EnumTextureFormatsDesc, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VG("GetDirect3D", lg_Dev_GetDirect3D, 2),
     VG("SetCurrentViewport", lg_Dev_SetCurrentViewport, 2), VG("GetCurrentViewport", lg_Dev_GetCurrentViewport, 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2),
     VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VH("GetRenderState", LG("GetRenderState"), 3), VH("SetRenderState", LG("SetRenderState"), 3),
     VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3), VD("MultiplyTransform", 3),
     VH("DrawPrimitive", LG("Draw2"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexed2"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_dev3[] = { LG_COM, VG("GetCaps", lg_Dev_GetCaps23, 3), VD("GetStats", 2), VD("AddViewport", 2), VD("DeleteViewport", 2), VD("NextViewport", 4),
-    VG("EnumTextureFormats", lg_EnumTextureFormatsPF, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2),
+    VG("EnumTextureFormats", lg_EnumTextureFormatsPF, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VG("GetDirect3D", lg_Dev_GetDirect3D, 2),
     VG("SetCurrentViewport", lg_Dev_SetCurrentViewport, 2), VG("GetCurrentViewport", lg_Dev_GetCurrentViewport, 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2),
     VD("Begin", 4), VD("BeginIndexed", 6), VD("Vertex", 2), VD("Index", 2), VD("End", 2), VH("GetRenderState", LG("GetRenderState"), 3), VH("SetRenderState", LG("SetRenderState"), 3),
     VD("GetLightState", 3), VD("SetLightState", 3), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3), VD("MultiplyTransform", 3),
@@ -2297,7 +2319,7 @@ static const vslot vt_dev3[] = { LG_COM, VG("GetCaps", lg_Dev_GetCaps23, 3), VD(
     VD("ComputeSphereVisibility", 6), VD("GetTexture", 3), VH("SetTexture", LG("SetTexture3"), 3), VD("GetTextureStageState", 4), VH("SetTextureStageState", LG("TextureStage"), 4),
     VD("ValidateDevice", 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_dev7[] = { LG_COM, VD("GetCaps", 2), VG("EnumTextureFormats", lg_EnumTextureFormatsPF, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1),
-    VD("GetDirect3D", 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2), VH("Clear", LG("Clear"), 7), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3),
+    VG("GetDirect3D", lg_Dev_GetDirect3D, 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2), VH("Clear", LG("Clear"), 7), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3),
     VG("SetViewport", lg_Dev7_SetViewport, 2), VD("MultiplyTransform", 3), VD("GetViewport", 2), VD("SetMaterial", 2), VD("GetMaterial", 2), VD("SetLight", 3), VD("GetLight", 3),
     VH("SetRenderState", LG("SetRenderState"), 3), VH("GetRenderState", LG("GetRenderState"), 3), VD("BeginStateBlock", 1), VD("EndStateBlock", 2), VD("PreLoad", 2),
     VH("DrawPrimitive", LG("DrawFVF"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexedFVF"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2),
@@ -2318,7 +2340,7 @@ static const vslot vt_d3d1[] = { LG_COM, VD("Initialize", 2), VG("EnumDevices", 
 static const vslot vt_dev1[] = { LG_COM, VD("Initialize", 3), VG("GetCaps", lg_Dev_GetCaps23, 3), VD("SwapTextureHandles", 3), VG("CreateExecuteBuffer", lg_CreateExecuteBuffer, 4),
     VD("GetStats", 2), VG("Execute", lg_Execute, 4), VD("AddViewport", 2), VD("DeleteViewport", 2), VD("NextViewport", 4), VD("Pick", 5), VD("GetPickRecords", 3),
     VG("EnumTextureFormats", lg_EnumTextureFormatsDesc, 3), VG("CreateMatrix", lg_CreateMatrix, 2), VG("SetMatrix", lg_SetMatrix, 3), VG("GetMatrix", lg_GetMatrix, 3),
-    VG("DeleteMatrix", lg_DeleteMatrix, 2), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VD("GetDirect3D", 2), { NULL, NULL, 0, NULL } };
+    VG("DeleteMatrix", lg_DeleteMatrix, 2), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1), VG("GetDirect3D", lg_Dev_GetDirect3D, 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_exec[] = { LG_COM, VD("Initialize", 3), VG("Lock", lg_EB_Lock, 2), VD("Unlock", 1), VG("SetExecuteData", lg_EB_SetExecuteData, 2),
     VG("GetExecuteData", lg_EB_GetExecuteData, 2), VD("Validate", 4), VD("Optimize", 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_mat1[] = { LG_COM, VD("Initialize", 2), VG("SetMaterial", lg_Mat_SetMaterial, 2), VD("GetMaterial", 2), VG("GetHandle", lg_Mat_GetHandle, 3),
@@ -2336,7 +2358,7 @@ static const vslot vt_dmusic[] = { VG("QueryInterface", dm_QI, 3), VG("AddRef", 
     DM("SetMasterClock", 2), DM("Activate", 2), DM("GetDefaultPort", 2), DM("SetDirectSound", 3), DM("SetExternalMasterClock", 2),
     { NULL, NULL, 0, NULL } };
 #define VMAX 60
-#define NIFACES 28
+#define NIFACES 30
 static qhle g_slots[NIFACES][VMAX];
 static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACES] = {
     { vt_dd, "ddraw", "IDirectDraw" }, { vt_dd2, "ddraw", "IDirectDraw2" }, { vt_surf, "ddraw", "IDirectDrawSurface" },
@@ -2350,7 +2372,9 @@ static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACE
     { vt_d3d1, "ddraw", "IDirect3D" }, { vt_dev1, "ddraw", "IDirect3DDevice" }, { vt_exec, "ddraw", "IDirect3DExecuteBuffer" },
     { vt_mat1, "ddraw", "IDirect3DMaterial" }, { vt_tex1, "ddraw", "IDirect3DTexture" },
     { vt_dmusic, "dmusic", "IDirectMusic" },                        /* index VT_DMUSIC */
-    { vt_di8, "dinput8", "IDirectInput8A" }                         /* index VT_DI8 */
+    { vt_di8, "dinput8", "IDirectInput8A" },                        /* index VT_DI8 */
+    { vt_l3d, "dsound", "IDirectSound3DListener" },                 /* index VT_L3D */
+    { vt_gamma, "ddraw", "IDirectDrawGammaControl" }                /* index VT_GAMMA */
 };
 static char g_names[NIFACES][VMAX][64];
 extern const char *qw_cur_api;
