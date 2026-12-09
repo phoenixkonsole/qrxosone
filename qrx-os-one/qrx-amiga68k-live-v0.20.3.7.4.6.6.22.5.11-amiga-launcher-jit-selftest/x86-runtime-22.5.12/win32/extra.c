@@ -554,6 +554,12 @@ const qhle qw_extra[] = {
     W_("timeGetTime", x_timeGetTime, 0), W_("timeBeginPeriod", x_ok0, 1), W_("timeEndPeriod", x_ok0, 1), W_("timeSetEvent", x_timeSetEvent, 5),
     /* Video for Windows: no codecs and no MCI video window, so programs skip their films (Age of Empires). */
     { "msvfw32", "ICInfo", 3, x_ok0 }, { "msvfw32", "MCIWndCreateA", 4, x_ok0 }, { "msvfw32", "MCIWndCreate", 4, x_ok0 },
+    /* WinINet: QRX has no web stack for programs; they see a machine that is offline (Kudos checks for news). */
+    { "wininet", "InternetOpenA", 5, x_ok0 }, { "wininet", "InternetOpenW", 5, x_ok0 }, { "wininet", "InternetOpenUrlA", 6, x_ok0 },
+    { "wininet", "InternetOpenUrlW", 6, x_ok0 }, { "wininet", "InternetConnectA", 8, x_ok0 }, { "wininet", "InternetConnectW", 8, x_ok0 },
+    { "wininet", "InternetReadFile", 4, x_ok0 }, { "wininet", "InternetCloseHandle", 1, x_ok1 }, { "wininet", "InternetGetConnectedState", 2, x_ok0 },
+    { "wininet", "InternetCheckConnectionA", 3, x_ok0 }, { "wininet", "InternetAttemptConnect", 1, x_ok1 },
+    { "wininet", "HttpOpenRequestA", 8, x_ok0 }, { "wininet", "HttpSendRequestA", 5, x_ok0 }, { "wininet", "HttpQueryInfoA", 5, x_ok0 },
     W_("timeKillEvent", x_ok0, 1), W_("midiOutGetNumDevs", x_ok0, 0), W_("midiOutGetDevCapsA", x_fail_m1, 3), W_("midiOutSetVolume", x_ok0, 2),
     { NULL, NULL, 0, NULL }
 };
