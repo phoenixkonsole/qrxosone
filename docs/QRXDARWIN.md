@@ -219,6 +219,10 @@ Dazu kamen für das Zeichnen und die Bedienung:
   **CFRunLoop-Quellen** (Version 0 mit `Signal`/`perform`, Socket-Quellen): Die Callbacks kommen aus der
   Carbon-Ereignisschleife, wie unter Mac OS X aus dem Haupt-Run-Loop. Wie in CoreFoundation schaltet das Einhängen
   einer Socket-Quelle die Callbacks wieder ein, mit denen der Socket erzeugt wurde (Opera schaltet „Lesen“ vorher ab).
+- Veränderliche `CFData` (`CFDataCreateMutable`, `AppendBytes`, `SetLength` ...), `CFURLGetString`; die ctype-Einstiege
+  von Mac OS X 10.4 (`___toupper`, `___tolower`, `___runetype`, `_CurrentRuneLocale`) neben den älteren.
+- `SIGTERM`/`SIGINT` beenden `qrx-darwin` (SDL fängt die Signale nicht mehr ab und macht daraus kein Quit-Ereignis,
+  das ein Spiel ignorieren könnte).
 - Pasteboard Manager (im Prozess), Launch Services als Platzhalter, `CFUUID`, `CFDateFormatter`, Bundle-Ressourcen
   in flachen Bundles und `.lproj`-Ordnern, `FSFindFolder` für 'cusr', 'fram', 'pubb', 'utmp', 'ƒnet' (unbekannte
   Typen liefern `fnfErr` statt einen Ordner mit dem Typcode anzulegen).
@@ -228,7 +232,10 @@ nimmt Mausklicks an („Nein“), zeigt danach „Willkommen bei Opera“ (Bild,
 „Start“ das Browserfenster mit Reiterleiste, Adressleiste, Seitenbereich und Statusleiste. **Eine URL auf der
 Kommandozeile** (`qrx-darwin Opera.app http://...`) lädt Opera über das Netz und stellt die Seite dar
 (Überschriften, Fett, Umlaute, Listen, Tabellen, Hintergrundfarben; getestet mit einem lokalen HTTP-Server).
-Offen: Knöpfe, Reiter und Eingabefeld in den Leisten zeichnen noch nichts; Tastenkürzel über Menüs (Cmd-T ...) und
+Offen: Knöpfe, Reiter und Eingabefeld in den Leisten zeichnen noch nichts. Die Leisten selbst zeichnen ihren
+Skin-Hintergrund (die Skin-Grafiken sind korrekt, die dunkle Reiterleiste ist Operas Mac-Skin), aber Opera malt keine
+Kind-Elemente hinein, auch keinen Text in Leisten und Statuszeile; ein Klick ins Adressfeld mit Eingabe lädt nichts.
+Die Ursache ist noch nicht gefunden (Layout der Leisten); Tastenkürzel über Menüs (Cmd-T ...) und
 die Menüleiste; Opera übernimmt beim allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand
 „maximiert“) und bekommt dadurch ein 1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0;
 `CFPlugInCreate` (Druckdialog-Plugin), `pthread_cancel`; Namensauflösung blockiert den Prozess, solange der
@@ -236,7 +243,8 @@ Host-Resolver wartet; HTTPS ist ungetestet.
 
 Fehlersuche: `QRX_DARWIN_TRACE_EVENTS` (Handler und Ereignisse), `QRX_DARWIN_DEBUG_2D` (Kompositor),
 `QRX_DARWIN_TRACE_UI` (Theme-Knöpfe, Port-Kontexte, Füll-/Clip-Rechtecke mit Farbe, Bilder),
-`QRX_DARWIN_TRACE_NET` (CFSocket-Erzeugung und -Bereitschaft), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
+`QRX_DARWIN_TRACE_NET` (CFSocket-Erzeugung und -Bereitschaft), `QRX_DARWIN_DUMP_IMAGES=<Ordner>` (jedes gezeichnete
+CGImage einmal als PAM-Datei, z. B. für Skin-Grafiken), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
 mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
 `QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register und Stapel beim Erreichen von pc).
 

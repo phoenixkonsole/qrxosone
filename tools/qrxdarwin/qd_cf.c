@@ -599,6 +599,57 @@ static void f_CFPropertyListCreateFromXMLData(qd_t *q)
 }
 static void f_CFDataGetLength(qd_t *q) { RET(type_of(q, A(0)) == TID_DATA ? qd_r32(q, A(0) + 8) : 0); }
 static void f_CFDataGetBytePtr(qd_t *q) { RET(type_of(q, A(0)) == TID_DATA ? qd_r32(q, A(0) + 12) : 0); }
+/* mutable data: the same object with the allocated size at +16 */
+static void data_reserve(qd_t *q, uint32_t d, uint32_t need)
+{
+    uint32_t cap = qd_r32(q, d + 16);
+    if (need <= cap) return;
+    uint32_t ncap = cap * 2 > need ? cap * 2 : need + 64, nb = qd_malloc(q, ncap);
+    memset(qd_ptr(q, nb), 0, ncap);
+    if (qd_r32(q, d + 8)) memcpy(qd_ptr(q, nb), qd_ptr(q, qd_r32(q, d + 12)), qd_r32(q, d + 8));
+    qd_w32(q, d + 12, nb);
+    qd_w32(q, d + 16, ncap);
+}
+static void f_CFDataCreateMutable(qd_t *q)
+{
+    uint32_t o = new_obj(q, TID_DATA, 20);
+    qd_w32(q, o + 8, 0); qd_w32(q, o + 12, 0); qd_w32(q, o + 16, 0);
+    data_reserve(q, o, A(1) ? A(1) : 64);
+    RET(o);
+}
+static void f_CFDataCreateMutableCopy(qd_t *q)
+{
+    uint32_t o = new_obj(q, TID_DATA, 20), n = type_of(q, A(2)) == TID_DATA ? qd_r32(q, A(2) + 8) : 0;
+    qd_w32(q, o + 8, 0); qd_w32(q, o + 12, 0); qd_w32(q, o + 16, 0);
+    data_reserve(q, o, n > A(1) ? n : A(1) ? A(1) : 64);
+    if (n) memcpy(qd_ptr(q, qd_r32(q, o + 12)), qd_ptr(q, qd_r32(q, A(2) + 12)), n);
+    qd_w32(q, o + 8, n);
+    RET(o);
+}
+static void f_CFDataGetMutableBytePtr(qd_t *q) { f_CFDataGetBytePtr(q); }
+static void f_CFDataSetLength(qd_t *q)
+{
+    if (type_of(q, A(0)) != TID_DATA) return;
+    data_reserve(q, A(0), A(1));
+    uint32_t old = qd_r32(q, A(0) + 8);
+    if (A(1) > old) memset(qd_ptr(q, qd_r32(q, A(0) + 12) + old), 0, A(1) - old);
+    qd_w32(q, A(0) + 8, A(1));
+}
+static void f_CFDataIncreaseLength(qd_t *q)
+{
+    if (type_of(q, A(0)) != TID_DATA) return;
+    uint32_t n = qd_r32(q, A(0) + 8);
+    q->p.cpu.gpr[4] = n + A(1);
+    f_CFDataSetLength(q);
+}
+static void f_CFDataAppendBytes(qd_t *q)
+{
+    if (type_of(q, A(0)) != TID_DATA || !A(2)) return;
+    uint32_t n = qd_r32(q, A(0) + 8);
+    data_reserve(q, A(0), n + A(2));
+    memmove(qd_ptr(q, qd_r32(q, A(0) + 12) + n), qd_ptr(q, A(1)), A(2));
+    qd_w32(q, A(0) + 8, n + A(2));
+}
 
 /* ---- UUIDs ---- */
 static uint32_t uuid_obj(qd_t *q, const uint8_t b[16])
@@ -913,6 +964,17 @@ static void f_CFURLCopyPath(qd_t *q)
     RET(qd_cf_string(q, b));
 }
 static void f_CFURLCopyFileSystemPath(qd_t *q) { const char *p = qd_cf_url_path(q, A(0)); RET(p ? qd_cf_string(q, p) : 0); }
+/* the URL as a string: file URLs get their scheme (a "Get": the string lives on with the URL) */
+static void f_CFURLGetString(qd_t *q)
+{
+    const char *p = qd_cf_url_path(q, A(0));
+    if (!p) { RET(0); return; }
+    if (strstr(p, "://") || !strncmp(p, "about:", 6) || !strncmp(p, "mailto:", 7)) { RET(qd_cf_string(q, p)); return; }
+    char *b = malloc(strlen(p) + 32);
+    sprintf(b, "file://localhost%s%s", p[0] == '/' ? "" : "/", p);
+    RET(qd_cf_string(q, b));
+    free(b);
+}
 static void f_CFURLCreateCopyAppendingPathComponent(qd_t *q)
 {
     const char *p = qd_cf_url_path(q, A(1)), *c = qd_cf_cstr(q, A(2));
@@ -1110,7 +1172,8 @@ const qd_export_t qd_corefoundation[] = {
     X(CFDictionaryGetValueIfPresent), X(CFDictionaryContainsKey), X(CFDictionaryGetCount), X(CFDictionarySetValue),
     { "_CFDictionaryAddValue", f_CFDictionarySetValue }, { "_CFDictionaryReplaceValue", f_CFDictionarySetValue },
     X(CFDictionaryRemoveValue), X(CFDictionaryGetKeysAndValues), X(CFDictionaryApplyFunction),
-    X(CFDataCreate), X(CFDataGetLength), X(CFDataGetBytePtr),
+    X(CFDataCreate), X(CFDataGetLength), X(CFDataGetBytePtr), X(CFDataCreateMutable), X(CFDataCreateMutableCopy), X(CFDataGetMutableBytePtr),
+    X(CFDataSetLength), X(CFDataIncreaseLength), X(CFDataAppendBytes),
     X(CFUUIDGetConstantUUIDWithBytes), X(CFUUIDGetUUIDBytes), X(CFUUIDCreateFromUUIDBytes),
     X(CFBundleGetMainBundle), X(CFBundleGetBundleWithIdentifier), X(CFBundleCreate), X(CFBundleCopyBundleURL),
     X(CFBundleCopyResourcesDirectoryURL), X(CFBundleCopyExecutableURL), X(CFBundleCopyResourceURL),
@@ -1120,7 +1183,7 @@ const qd_export_t qd_corefoundation[] = {
     X(CFDateFormatterCreate), X(CFDateFormatterCreateStringWithAbsoluteTime), X(CFDateFormatterSetFormat),
     X(CFLocaleCopyCurrent), X(CFLocaleGetValue), X(CFLocaleGetIdentifier), X(CFLocaleCreate),
     { "_CFLocaleGetSystem", f_CFLocaleCopyCurrent },
-    X(CFAttributedStringCreate), X(CFAttributedStringGetString), X(CFAttributedStringGetLength), X(CFURLCopyPath), X(CFUUIDCreate), X(CFUUIDCreateString), X(CFBundleCopyBuiltInPlugInsURL), X(CFURLCopyFileSystemPath), X(CFURLCreateCopyAppendingPathComponent), X(CFURLCreateCopyDeletingLastPathComponent),
+    X(CFAttributedStringCreate), X(CFAttributedStringGetString), X(CFAttributedStringGetLength), X(CFURLCopyPath), X(CFUUIDCreate), X(CFUUIDCreateString), X(CFBundleCopyBuiltInPlugInsURL), X(CFURLCopyFileSystemPath), X(CFURLGetString), X(CFURLCreateCopyAppendingPathComponent), X(CFURLCreateCopyDeletingLastPathComponent),
     X(CFURLGetFSRef), X(CFURLCreateFromFSRef),
     X(CFGetTypeID), X(CFStringGetTypeID), X(CFArrayGetTypeID), X(CFDictionaryGetTypeID), X(CFNumberGetTypeID),
     X(CFBooleanGetTypeID), X(CFDataGetTypeID), X(CFBundleGetTypeID), X(CFURLGetTypeID), X(CFUUIDGetTypeID),
