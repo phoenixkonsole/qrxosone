@@ -2263,7 +2263,7 @@ static uint32_t exec_private(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
  * times in a row (a program polling at its end: its threads did not end), they go to the log */
 static void callring(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
 {
-    enum { N = 400 };
+    enum { N = 1500 };
     static struct { uint32_t idx, slot, lr, a1, a2, task; } ring[N];
     static unsigned pos, delays, dumped;
     const char *iname = idx < o->nifaces ? o->ifaces[idx].name : "?", *mname = "?";
@@ -2290,7 +2290,9 @@ static void callring(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
         return;
     }
     delays = 0;
-    if (!strncmp(mname, "Mutex", 5) || !strcmp(mname, "SetMem") || !strcmp(mname, "CopyMem"))
+    if (!strncmp(mname, "Mutex", 5) || !strcmp(mname, "SetMem") || !strcmp(mname, "CopyMem") ||
+        !strcmp(mname, "AllocVec") || !strcmp(mname, "FreeVec") || !strcmp(mname, "GetSysTime") ||
+        !strcmp(mname, "GetTimezoneAttrs") || !strcmp(mname, "IDoSuperMethodA") || !strcmp(mname, "MoveMem"))
         return;                     /* (the C library's malloc: hides the rest) */
     ring[pos].idx = idx;
     ring[pos].slot = slot;
