@@ -296,6 +296,8 @@ const qhle *qw_find_hle(const char *dll, const char *name)
             if (!strcmp(e->name, name) && (!dll || !dllcmp(e->dll, dll))) return e;
     /* the older C runtimes (CRTDLL of Windows 95 tools, MSVCRT40/20) are served by msvcrt's table */
     if (dll && (!dllcmp("crtdll", dll) || !dllcmp("msvcrt40", dll) || !dllcmp("msvcrt20", dll))) return qw_find_hle("msvcrt", name);
+    /* the Visual C++ 2002-2008 runtimes, when a program or plug-in does not bring its own */
+    if (dll && (!dllcmp("msvcr70", dll) || !dllcmp("msvcr71", dll) || !dllcmp("msvcr80", dll) || !dllcmp("msvcr90", dll))) return qw_find_hle("msvcrt", name);
     /* SHFOLDER.DLL, the redistributable for SHGetFolderPath on old Windows, is shell32's */
     if (dll && !dllcmp("shfolder", dll)) return qw_find_hle("shell32", name);
     return strstr(name, "::") ? qw_find_dx(name) : NULL;      /* COM methods (dx.c) */
@@ -571,6 +573,7 @@ static int hle_image(x86cpu *c, uint32_t addr)
 }
 
 /* ---------------------------------------------------------------- process start */
+const char *qw_cmdline_override;
 int qw_load(qwin *w, const char *path, int argc, char **argv)
 {
     FILE *f = fopen(path, "rb");
@@ -651,6 +654,8 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
         L = snprintf(cl, sizeof(cl), "\"%s\"", base);
         for (i = 1; i < argc && L < (int)sizeof(cl) - 2; i++) L += snprintf(cl + L, sizeof(cl) - (size_t)L, " %s", argv[i]);
         a2w(w->cmdline, cl, 512);
+        /* a started program's own command line (-P): before pe_load, which hands _acmdln out */
+        if (qw_cmdline_override && qw_cmdline_override[0]) a2w(w->cmdline, qw_cmdline_override, 512);
     }
     user_init(w);
     gdi_init(w);

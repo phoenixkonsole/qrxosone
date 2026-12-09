@@ -60,7 +60,7 @@ mkdir -p "$T/C" "$T/Libs" "$T/S" "$T/X86" "$T/Apps" "$T/Home" "$T/T"
 echo m68k64 > "$T/AROS.boot"
 cp "$A"/C/* "$T/C/"
 for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 coolimages \
-         muimaster rexxsyslib commodities datatypes icon; do
+         muimaster rexxsyslib commodities datatypes icon png; do
     [ -f "$A/Libs/$l.library" ] && cp "$A/Libs/$l.library" "$T/Libs/"
 done
 # Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup, Title, NList.mcc...):
@@ -69,6 +69,10 @@ if [ -d "$A/Classes/Zune" ]; then
     mkdir -p "$T/Classes/Zune"
     cp "$A"/Classes/Zune/* "$T/Classes/Zune/"
 fi
+# TheBar.mcc and its companions (aros-qrx/build-linux.sh fetches and builds them): LumiSnap
+for c in TheBar.mcc TheBarVirt.mcc TheButton.mcc TheBar.mcp; do
+    [ -f "$A/Classes/Zune/$c" ] || echo "Classes/Zune/$c missing in $A: MUI toolbars of TheBar (LumiSnap) will not open"
+done
 # colorwheel.gadget and gradientslider.gadget (LIBS:Gadgets/...): Coloradjust.mui calls
 # colorwheel.gadget's ConvertRGBToHSB without checking it opened, so without them every
 # colour picker (Poppen, Papio's Pixelios and Graphos) crashes. They are not in the default
@@ -79,6 +83,23 @@ if [ -d "$A/Classes/Gadgets" ]; then
 else
     echo "Classes/Gadgets missing in $A: build the colorwheel and gradientslider gadgets"
 fi
+# One look for all windows: the PNG datatypes (picture, png and the DEVS:DataTypes descriptors,
+# registered by AddDataTypes in the Startup-Sequence) for C:Decoration, and the window themes QRX,
+# WIN and MAC (themes/make-themes.py, same border sizes as bare Intuition, the AMI look); QRXDesktop
+# switches them with its look (aros-qrx/aros-5b5fd4c-qrx-intuition-decor-switch.patch)
+if [ -f "$A/Classes/DataTypes/png.datatype" ] && [ -f "$A/C/Decoration" ]; then
+    mkdir -p "$T/Classes/DataTypes" "$T/Devs/DataTypes"
+    cp "$A"/Classes/DataTypes/* "$T/Classes/DataTypes/"
+    cp -R "$A/Devs/DataTypes/." "$T/Devs/DataTypes/"
+    python3 "$REPO/tools/armithlon/themes/make-themes.py" "$T/Themes"
+else
+    echo "no PNG datatype or C:Decoration in $A: windows keep the built-in look"
+fi
+# Dtpic.mui (the PNG toolbars of Amplitude, Resonance...) needs picture.datatype, png.datatype,
+# the PNG descriptor and AddDataTypes in the Startup-Sequence
+for f in Classes/DataTypes/picture.datatype Classes/DataTypes/png.datatype Devs/DataTypes/PNG C/AddDataTypes; do
+    [ -e "$A/$f" ] || echo "$f missing in $A: MUI programs show no PNG pictures"
+done
 # AmiSSL for AmigaOS 4 programs (QRXOS4): QRX_AMISSL, if set, is an unpacked AmiSSL drawer
 # (Libs, Certs from the AmiSSL archive); the libraries go to LIBS:, the certificates to AmiSSL:Certs
 if [ -n "${QRX_AMISSL:-}" ] && [ -d "$QRX_AMISSL/Certs" ]; then
@@ -300,6 +321,9 @@ if [ $GUI = 1 ]; then cat >> "$T/S/Startup-Sequence" <<'EOF'
 Assign >NIL: QRX: SYS:
 If EXISTS C:EC64Input
   Run >NIL: C:EC64Input
+EndIf
+If EXISTS C:AddDataTypes
+  C:AddDataTypes REFRESH QUIET
 EndIf
 If EXISTS C:OpenWB
   C:OpenWB

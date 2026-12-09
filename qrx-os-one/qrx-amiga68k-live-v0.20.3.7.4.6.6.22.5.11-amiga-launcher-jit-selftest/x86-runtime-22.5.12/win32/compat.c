@@ -3690,10 +3690,12 @@ FN(c_GetFileVersionInfoA) {
 }
 /* Walks the blocks: wLength, wValueLength, wType, the key in UTF-16, the value, the children,
    each on a 4-byte boundary. "\" is the fixed part; text values come back as ANSI. */
-FN(c_VerQueryValueA) {
+static uint32_t ver_query(qwin *w, uint32_t *a, int wide)
+{
     char q[200], *part, *next;
     uint32_t blk = a[0], total = x86_rd16(C, a[0]), val, vlen;
-    rd_str(w, a[1], q, sizeof(q));
+    if (wide) { uint32_t i; for (i = 0; i + 1 < sizeof(q) && x86_rd16(C, a[1] + 2 * i); i++) q[i] = (char)x86_rd16(C, a[1] + 2 * i); q[i] = 0; }
+    else rd_str(w, a[1], q, sizeof(q));
     if (a[2]) WR32(a[2], 0);
     if (a[3]) WR32(a[3], 0);
     for (part = q; *part; part = next) {
@@ -3725,7 +3727,7 @@ FN(c_VerQueryValueA) {
         if (RD32(val) != 0xFEEF04BDu) val = a[0] + VER_FIXED;   /* our own block has no key */
         if (RD32(val) != 0xFEEF04BDu) return 0;
         vlen = 0x34u;
-    } else if (x86_rd16(C, blk + 4) == 1) {                /* text: an ANSI copy in the second half */
+    } else if (x86_rd16(C, blk + 4) == 1 && !wide) {      /* text: an ANSI copy in the second half */
         uint32_t to = a[0] + total + (val - a[0]), i;
         for (i = 0; i < vlen; i++) x86_wr8(C, to + i, (uint8_t)x86_rd16(C, val + i * 2));
         val = to;
@@ -3734,6 +3736,8 @@ FN(c_VerQueryValueA) {
     if (a[3]) WR32(a[3], vlen);
     return 1;
 }
+FN(c_VerQueryValueA) { return ver_query(w, a, 0); }
+FN(c_VerQueryValueW) { return ver_query(w, a, 1); }   /* text values stay UTF-16 */
 /* Some engines look for ddraw.dll in the system directory before loading it. */
 #define FIND_FAKE 0x7E700001u
 static int is_system_dll_path(const char *p)
@@ -4795,7 +4799,7 @@ const qhle qw_compat[] = {
     { "kernel32", "IsBadStringPtrW", 2, c_ok0 }, { "kernel32", "GlobalFindAtomA", 1, c_ok0 }, { "user32", "InSendMessage", 0, c_ok0 },
     { "user32", "CountClipboardFormats", 0, c_ok0 },
     { "advapi32", "InitializeAcl", 3, c_nosec }, { "advapi32", "AddAccessAllowedAce", 4, c_nosec }, { "advapi32", "AccessCheck", 8, c_nosec },
-    { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA },
+    { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA }, { "version", "VerQueryValueW", 4, c_VerQueryValueW },
     { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
     { "msacm32", "acmStreamPrepareHeader", 3, c_acmStreamPrepareHeader }, { "msacm32", "acmStreamUnprepareHeader", 3, c_acmStreamUnprepareHeader }, { "msacm32", "acmStreamConvert", 3, c_acmStreamConvert },
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },

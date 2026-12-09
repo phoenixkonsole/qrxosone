@@ -208,7 +208,7 @@ struct Library *CxBase;
 static struct MsgPort *cx_nport;
 /* CxCustom: the native action runs in input.device's task and only fills this ring */
 typedef struct { LONG id; UBYTE cls, sub; UWORD code, qual; WORD x, y; ULONG secs, micro; } cx_ev;
-#define CXRING 64
+#define CXRING 1024
 static cx_ev cx_ring[CXRING];
 static volatile ULONG cx_rhead, cx_rtail;
 static struct Task *cx_task;
@@ -221,7 +221,8 @@ AROS_UFH3(static void, cx_custom_action,
     struct InputEvent *ie = (struct InputEvent *)CxMsgData(msg);
     ULONG h = cx_rhead;
     (void)co; (void)base;
-    if (ie && h - cx_rtail < CXRING) {
+    /* full: buttons, keys and moves still get in while timer ticks (10 a second) wait their turn */
+    if (ie && h - cx_rtail < (ie->ie_Class == IECLASS_TIMER ? CXRING / 2 : CXRING)) {
         cx_ev *e = &cx_ring[h % CXRING];
         e->id = CxMsgID(msg); e->cls = ie->ie_Class; e->sub = ie->ie_SubClass;
         e->code = ie->ie_Code; e->qual = ie->ie_Qualifier;
@@ -243,6 +244,7 @@ typedef struct {
 static cxo_t cxo[MAXCX];
 static uint64_t cxmsgs[64];           /* CxMsgs handed to the program; freed once it replied them */
 
+static void sync_ibase(qa_ctx *q);
 static int cx_find(uint64_t o)
 {
     int i;
@@ -505,6 +507,7 @@ static int cx_native_msgs(qa_ctx *q)
         for (slot = 0; slot < 64 && cxmsgs[slot]; slot++) ;
         if (slot < 64) cxmsgs[slot] = m2;    /* so CxMsgType/ID/Data answer for it */
         args[0] = m2; args[1] = o;
+        sync_ibase(q);                       /* the windows as they are now (EdgeSnap follows drags) */
         if (q->trace) qa_log(q, "commodity: custom function for object %ld, class %u code %u", (long)e.id, e.cls, e.code);
         qa_call_guest(q, qa_rd64(q, o + 8), 2, args, &ok);
         if (slot < 64) cxmsgs[slot] = 0;
@@ -810,6 +813,7 @@ static void draw_frame(qa_ctx *q, gwin_t *w)
 #ifdef __AROS__
 static void native_open(qa_ctx *q, gwin_t *w);
 static void native_close(gwin_t *w);
+static struct Window *fw_native(qa_ctx *q, uint64_t gw);
 static void native_flush(qa_ctx *q, gwin_t *w);
 static int native_poll(qa_ctx *q, int block);
 #endif
@@ -836,6 +840,9 @@ static uint64_t i_windowtofront(qa_ctx *q)
 {
     gui_t *g = G(q);
     gwin_t *w = win_of(q, A(0));
+#ifdef __AROS__
+    if (!w) { struct Window *n = fw_native(q, A(0)); if (n) WindowToFront(n); }
+#endif
     if (!w) return 0;
     w->z = ++g->zfront;
     relink_layers(q);
@@ -848,6 +855,9 @@ static uint64_t i_windowtoback(qa_ctx *q)
 {
     gui_t *g = G(q);
     gwin_t *w = win_of(q, A(0));
+#ifdef __AROS__
+    if (!w) { struct Window *n = fw_native(q, A(0)); if (n) WindowToBack(n); }
+#endif
     if (!w) return 0;
     w->z = --g->zback;
     relink_layers(q);
@@ -857,10 +867,152 @@ static uint64_t i_windowtoback(qa_ctx *q)
     return 0;
 }
 
+#ifdef __AROS__
+/* QRX OS One 64: the other programs' windows on the public screen. Each native window that is not
+ * one of ours gets a guest Window (and Layer) that mirrors its box, flags, title and borders; the
+ * screen's window list, the layers' depth order and ActiveWindow follow the native ones. Calls
+ * that move, size, raise or activate such a window go to the native window, if it still exists.
+ * This is what a commodity like EdgeSnap needs to snap other programs' windows. */
+#include <intuition/intuitionbase.h>
+#include <graphics/clip.h>
+#include <graphics/layers.h>
+#define MAXFW 64
+static struct { struct Window *n; uint64_t g, ly, title; const char *ntitle; } fw[MAXFW];
+static uint64_t fw_guest(qa_ctx *q, struct Window *n)
+{
+    gui_t *g = G(q);
+    int i, k = -1;
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].nw == n) return g->w[i].win;
+    for (i = 0; i < MAXFW; i++) { if (fw[i].n == n) return fw[i].g; }
+    return 0;
+    (void)k;
+}
+static uint64_t fw_layer(qa_ctx *q, struct Window *n)
+{
+    gui_t *g = G(q);
+    int i;
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].nw == n) return g->w[i].layer;
+    for (i = 0; i < MAXFW; i++) if (fw[i].n == n) return fw[i].ly;
+    return 0;
+}
+static void fw_fill(qa_ctx *q, int i, struct Window *n)
+{
+    gui_t *g = G(q);
+    uint64_t gw = fw[i].g, ly = fw[i].ly;
+    qa_wr16(q, gw + L->Window_LeftEdge, (uint16_t)n->LeftEdge);
+    qa_wr16(q, gw + L->Window_TopEdge, (uint16_t)n->TopEdge);
+    qa_wr16(q, gw + L->Window_Width, (uint16_t)n->Width);
+    qa_wr16(q, gw + L->Window_Height, (uint16_t)n->Height);
+    qa_wr16(q, gw + L->Window_MouseX, (uint16_t)n->MouseX);
+    qa_wr16(q, gw + L->Window_MouseY, (uint16_t)n->MouseY);
+    qa_wr16(q, gw + L->Window_MinWidth, (uint16_t)n->MinWidth);
+    qa_wr16(q, gw + L->Window_MinHeight, (uint16_t)n->MinHeight);
+    qa_wr16(q, gw + L->Window_MaxWidth, (uint16_t)n->MaxWidth);
+    qa_wr16(q, gw + L->Window_MaxHeight, (uint16_t)n->MaxHeight);
+    qa_wr32(q, gw + L->Window_Flags, (uint32_t)n->Flags);
+    qa_wr8(q, gw + L->Window_BorderLeft, (uint8_t)n->BorderLeft);
+    qa_wr8(q, gw + L->Window_BorderTop, (uint8_t)n->BorderTop);
+    qa_wr8(q, gw + L->Window_BorderRight, (uint8_t)n->BorderRight);
+    qa_wr8(q, gw + L->Window_BorderBottom, (uint8_t)n->BorderBottom);
+    qa_wr16(q, gw + L->Window_GZZWidth, (uint16_t)n->GZZWidth);
+    qa_wr16(q, gw + L->Window_GZZHeight, (uint16_t)n->GZZHeight);
+    qa_wrptr(q, gw + L->Window_WScreen, g->screen);
+    qa_wrptr(q, gw + L->Window_WLayer, ly);
+    qa_wrptr(q, gw + L->Window_IFont, g->font);
+    if ((const char *)n->Title != fw[i].ntitle) {
+        if (fw[i].title) qa_free(q, fw[i].title);
+        fw[i].title = n->Title ? qa_strdup(q, (const char *)n->Title) : 0;
+        fw[i].ntitle = (const char *)n->Title;
+        qa_wrptr(q, gw + L->Window_Title, fw[i].title);
+    }
+    qa_wrptr(q, ly + L->Layer_Window, gw);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinX, (uint16_t)n->LeftEdge);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinY, (uint16_t)n->TopEdge);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxX, (uint16_t)(n->LeftEdge + n->Width - 1));
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxY, (uint16_t)(n->TopEdge + n->Height - 1));
+    qa_wr16(q, ly + L->Layer_Width, (uint16_t)n->Width);
+    qa_wr16(q, ly + L->Layer_Height, (uint16_t)n->Height);
+}
+/* rebuild the guest's view of the public screen from the native one */
+static void fw_sync(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    struct Screen *scr;
+    struct Window *n;
+    struct Layer *nl;
+    ULONG lk;
+    uint64_t prev = 0, prevly = 0, first = 0, top = 0;
+    int i, seen[MAXFW];
+    if (!g->screen || !(scr = LockPubScreen(NULL))) return;
+    for (i = 0; i < MAXFW; i++) seen[i] = 0;
+    lk = LockIBase(0);
+    for (n = scr->FirstWindow; n; n = n->NextWindow) {             /* the window list, native order */
+        uint64_t gw = fw_guest(q, n);
+        if (!gw) {
+            int k = -1;
+            for (i = 0; i < MAXFW; i++) if (!fw[i].n && fw[i].g) { k = i; break; }     /* a free mirror */
+            if (k < 0) for (i = 0; i < MAXFW; i++) if (!fw[i].g) { k = i; break; }
+            if (k < 0) continue;
+            if (!fw[k].g) {
+                fw[k].g = qa_alloc(q, L->Window_SIZE, 1);
+                fw[k].ly = qa_alloc(q, L->Layer_SIZE, 1);
+                if (!fw[k].g || !fw[k].ly) continue;
+            }
+            fw[k].n = n; fw[k].ntitle = (const char *)-1;
+            gw = fw[k].g;
+        }
+        for (i = 0; i < MAXFW; i++) if (fw[i].n == n) { fw_fill(q, i, n); seen[i] = 1; }
+        if (prev) qa_wrptr(q, prev + L->Window_NextWindow, gw); else first = gw;
+        prev = gw;
+    }
+    for (i = 0; i < MAXWIN; i++)                                     /* ours that are not native (yet) */
+        if (g->w[i].used && !g->w[i].nw) {
+            if (prev) qa_wrptr(q, prev + L->Window_NextWindow, g->w[i].win); else first = g->w[i].win;
+            prev = g->w[i].win;
+        }
+    if (prev) qa_wrptr(q, prev + L->Window_NextWindow, 0);
+    qa_wrptr(q, g->screen + L->Screen_FirstWindow, first);
+    for (nl = scr->LayerInfo.top_layer; nl; nl = nl->back) {         /* depth order, front first */
+        uint64_t ly = nl->Window ? fw_layer(q, (struct Window *)nl->Window) : 0;
+        if (!ly) continue;
+        qa_wrptr(q, ly + L->Layer_front, prevly);
+        qa_wrptr(q, ly + L->Layer_back, 0);
+        if (prevly) qa_wrptr(q, prevly + L->Layer_back, ly); else top = ly;
+        prevly = ly;
+    }
+    if (top) qa_wrptr(q, g->screen + L->Screen_LayerInfo, top);      /* top_layer */
+    qa_wr16(q, g->screen + L->Screen_MouseX, (uint16_t)scr->MouseX);
+    qa_wr16(q, g->screen + L->Screen_MouseY, (uint16_t)scr->MouseY);
+    n = IntuitionBase->ActiveWindow;
+    if (n && n->WScreen == scr) { uint64_t a = fw_guest(q, n); if (a) g->active = a; }
+    UnlockIBase(lk);
+    UnlockPubScreen(NULL, scr);
+    for (i = 0; i < MAXFW; i++) if (!seen[i] && fw[i].n) fw[i].n = NULL;   /* closed: the mirror waits for reuse */
+}
+/* the native window behind a mirror, if it is still open */
+static struct Window *fw_native(qa_ctx *q, uint64_t gw)
+{
+    struct Screen *scr;
+    struct Window *n, *r = NULL;
+    ULONG lk;
+    int i;
+    (void)q;
+    for (i = 0; i < MAXFW; i++) if (gw && fw[i].g == gw && fw[i].n) break;
+    if (i == MAXFW || !(scr = LockPubScreen(NULL))) return NULL;
+    lk = LockIBase(0);
+    for (n = scr->FirstWindow; n; n = n->NextWindow) if (n == fw[i].n) r = n;
+    UnlockIBase(lk);
+    UnlockPubScreen(NULL, scr);
+    return r;
+}
+#endif
 static void sync_ibase(qa_ctx *q)
 {
     gui_t *g = G(q);
     uint32_t i;
+#ifdef __AROS__
+    fw_sync(q);
+#endif
     if (!g->active) g->active = qa_rdptr(q, g->screen + L->Screen_FirstWindow);
     for (i = 0; i < q->nlibs; i++)
         if (!strcmp(q->libs[i].def->name, "intuition.library")) {
@@ -890,6 +1042,9 @@ static uint64_t i_activatewindow(qa_ctx *q)
 {
     gui_t *g = G(q);
     gwin_t *w = win_of(q, A(0));
+#ifdef __AROS__
+    if (!w) { struct Window *n = fw_native(q, A(0)); if (n) ActivateWindow(n); }
+#endif
     if (w) { g->active = w->win; sync_ibase(q); }
     return 0;
 }
@@ -1090,15 +1245,38 @@ static void win_box(qa_ctx *q, gwin_t *w, int left, int top, int width, int heig
     if (resized) post_msg(q, w, IDCMP_NEWSIZE, 0, 0, 0, 0, 0);
     post_msg(q, w, 0x02000000u /* IDCMP_CHANGEWINDOW */, 0, 0, 0, 0, 0);
 }
+#ifdef __AROS__
+/* a mirrored window of another program: the native one gets the new box, the mirror shows it now */
+static int fw_box(qa_ctx *q, uint64_t gw, int how, int a, int b, int c, int d)
+{
+    struct Window *n = fw_native(q, gw);
+    int x, y, wd, ht;
+    if (!n) return 0;
+    x = rd16s(q, gw + L->Window_LeftEdge); y = rd16s(q, gw + L->Window_TopEdge);
+    wd = rd16s(q, gw + L->Window_Width); ht = rd16s(q, gw + L->Window_Height);
+    if (how == 0) { x = a; y = b; wd = c; ht = d; }
+    else if (how == 1) { x += a; y += b; }
+    else { wd += a; ht += b; }
+    if (q->trace) qa_log(q, "window of another program \"%s\": box %d,%d %dx%d", n->Title ? (char *)n->Title : "", x, y, wd, ht);
+    ChangeWindowBox(n, x, y, wd, ht);
+    qa_wr16(q, gw + L->Window_LeftEdge, (uint16_t)x); qa_wr16(q, gw + L->Window_TopEdge, (uint16_t)y);
+    qa_wr16(q, gw + L->Window_Width, (uint16_t)wd); qa_wr16(q, gw + L->Window_Height, (uint16_t)ht);
+    return 1;
+}
+#else
+static int fw_box(qa_ctx *q, uint64_t gw, int how, int a, int b, int c, int d) { (void)q; (void)gw; (void)how; (void)a; (void)b; (void)c; (void)d; return 0; }
+#endif
 static uint64_t i_changewindowbox(qa_ctx *q)
 {
     gwin_t *w = win_of(q, A(0));
     if (w) win_box(q, w, (int)(int32_t)A(1), (int)(int32_t)A(2), (int)(int32_t)A(3), (int)(int32_t)A(4));
+    else fw_box(q, A(0), 0, (int)(int32_t)A(1), (int)(int32_t)A(2), (int)(int32_t)A(3), (int)(int32_t)A(4));
     return 0;
 }
 static uint64_t i_movewindow(qa_ctx *q)
 {
     gwin_t *w = win_of(q, A(0));
+    if (!w) fw_box(q, A(0), 1, (int)(int32_t)A(1), (int)(int32_t)A(2), 0, 0);
     if (w) win_box(q, w, rd16s(q, w->win + L->Window_LeftEdge) + (int)(int32_t)A(1), rd16s(q, w->win + L->Window_TopEdge) + (int)(int32_t)A(2),
                    rd16s(q, w->win + L->Window_Width), rd16s(q, w->win + L->Window_Height));
     return 0;
@@ -1106,6 +1284,7 @@ static uint64_t i_movewindow(qa_ctx *q)
 static uint64_t i_sizewindow(qa_ctx *q)
 {
     gwin_t *w = win_of(q, A(0));
+    if (!w) fw_box(q, A(0), 2, (int)(int32_t)A(1), (int)(int32_t)A(2), 0, 0);
     if (w) win_box(q, w, rd16s(q, w->win + L->Window_LeftEdge), rd16s(q, w->win + L->Window_TopEdge),
                    rd16s(q, w->win + L->Window_Width) + (int)(int32_t)A(1), rd16s(q, w->win + L->Window_Height) + (int)(int32_t)A(2));
     return 0;
@@ -1393,6 +1572,36 @@ static uint64_t g_move(qa_ctx *q)
     qa_wr16(q, A(0) + L->RastPort_cp_y, (uint16_t)A(2));
     return 0;
 }
+/* QRX OS One 64: COMPLEMENT drawing into the screen's own bitmap (a commodity's drag frame, as
+ * EdgeSnap's preview) is done on the native public screen too; drawn twice it is gone again, so
+ * no colours are involved and nothing is left behind */
+static int scr_complement(qa_ctx *q, uint64_t rp, int rect, int x0, int y0, int x1, int y1)
+{
+#ifdef __AROS__
+    gui_t *g = G(q);
+    uint64_t bm = qa_rdptr(q, rp + L->RastPort_BitMap);
+    struct Screen *scr;
+    struct RastPort r;
+    if (!g->screen || !bm || bm != qa_rdptr(q, g->screen + L->Screen_RastPort + L->RastPort_BitMap)) return 0;
+    if (!(qa_rd8(q, rp + L->RastPort_DrawMode) & 2) || !(scr = LockPubScreen(NULL))) return 0;
+    r = scr->RastPort;
+    r.Layer = NULL;
+    SetDrMd(&r, COMPLEMENT);
+    SetWriteMask(&r, 0xFF);
+    if (rect) {
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 >= scr->Width) x1 = scr->Width - 1;
+        if (y1 >= scr->Height) y1 = scr->Height - 1;
+        if (x0 <= x1 && y0 <= y1) RectFill(&r, x0, y0, x1, y1);
+    } else { Move(&r, x0, y0); Draw(&r, x1, y1); }
+    UnlockPubScreen(NULL, scr);
+    return 1;
+#else
+    (void)q; (void)rp; (void)rect; (void)x0; (void)y0; (void)x1; (void)y1;
+    return 0;
+#endif
+}
 static uint64_t g_draw(qa_ctx *q)
 {
     uint64_t rp = A(0);
@@ -1401,6 +1610,7 @@ static uint64_t g_draw(qa_ctx *q)
     pens_t p;
     rp_pens(q, rp, &p);
     if (s) line(s, x0, y0, SA(1), SA(2), p.cfg);
+    scr_complement(q, rp, 0, x0, y0, SA(1), SA(2));
     qa_wr16(q, rp + L->RastPort_cp_x, (uint16_t)A(1));
     qa_wr16(q, rp + L->RastPort_cp_y, (uint16_t)A(2));
     return 0;
@@ -1426,6 +1636,7 @@ static uint64_t g_rectfill(qa_ctx *q)
     surf_t *s = surf_of_rp(q, A(0));
     pens_t p;
     rp_pens(q, A(0), &p);
+    scr_complement(q, A(0), 1, SA(1), SA(2), SA(3), SA(4));
     if (s) {
         if ((p.mode & 2)) {                                          /* COMPLEMENT */
             int x, y;

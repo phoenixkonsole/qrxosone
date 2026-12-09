@@ -575,6 +575,35 @@ FN(m_vsnprintf) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, a[3], 
 FN(m_vsnwprintf) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, a[3], 1); }
 FN(m_vsprintf) { return (uint32_t)fmt_to(w, a[0], -1, 0, a[1], 0, a[2], 0); }
 FN(m_vswprintf) { return (uint32_t)fmt_to(w, a[0], -1, 1, a[1], 1, a[2], 0); }
+/* the secure forms of the Visual C++ 2005 runtime (msvcr80 imports served by msvcrt): a size
+   for the buffer, the same output; the _l forms ignore their locale */
+FN(m_sprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, C->r[X86_ESP] + 16, 1); }
+FN(m_swprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, C->r[X86_ESP] + 16, 1); }
+FN(m_vsprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, a[3], 1); }
+FN(m_vswprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, a[3], 1); }
+FN(m_vswprintf_c_l) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, a[4], 1); }   /* (buf, n, fmt, locale, va) */
+FN(m_vsnprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)(a[2] < a[1] ? a[2] : a[1]), 0, a[3], 0, a[4], 1); }   /* (buf, size, count, fmt, va) */
+FN(m_vsnwprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)(a[2] < a[1] ? a[2] : a[1]), 1, a[3], 1, a[4], 1); }
+static uint32_t cpy_s(qwin *w, uint32_t d, uint32_t n, uint32_t s, uint32_t cnt, int wide, int cat)
+{
+    uint32_t i = 0, j = 0, cs = wide ? 2 : 1, ch;
+    if (!d || !n) return 22;                                        /* EINVAL */
+    if (cat) while (i < n && (wide ? x86_rd16(C, d + i * 2) : x86_rd8(C, d + i))) i++;
+    if (i >= n) return 22;
+    for (;; j++) {
+        ch = !s || j >= cnt ? 0 : wide ? x86_rd16(C, s + j * 2) : x86_rd8(C, s + j);
+        if (i + j >= n) { if (wide) x86_wr16(C, d, 0); else x86_wr8(C, d, 0); return 34; }   /* ERANGE */
+        if (wide) x86_wr16(C, d + (i + j) * cs, (uint16_t)ch); else x86_wr8(C, d + i + j, (uint8_t)ch);
+        if (!ch) return 0;
+    }
+}
+FN(m_strcpy_s) { return cpy_s(w, a[0], a[1], a[2], ~0u, 0, 0); }
+FN(m_wcscpy_s) { return cpy_s(w, a[0], a[1], a[2], ~0u, 1, 0); }
+FN(m_strcat_s) { return cpy_s(w, a[0], a[1], a[2], ~0u, 0, 1); }
+FN(m_wcscat_s) { return cpy_s(w, a[0], a[1], a[2], ~0u, 1, 1); }
+FN(m_strncpy_s) { return cpy_s(w, a[0], a[1], a[2], a[3], 0, 0); }
+FN(m_wcsncpy_s) { return cpy_s(w, a[0], a[1], a[2], a[3], 1, 0); }
+FN(m_memcpy_s) { uint32_t i, n = a[3] < a[1] ? a[3] : a[1]; for (i = 0; i < n; i++) x86_wr8(C, a[0] + i, x86_rd8(C, a[2] + i)); return a[3] > a[1] ? 34u : 0u; }
 static void file_out(qwin *w, uint32_t file, const wchar16 *s, int n)
 {
     FILE *o = qw_stream_host(w, file);
@@ -1934,6 +1963,10 @@ const qhle qw_misc[] = {
     MS("rand", m_rand), MS("srand", m_srand), MS("time", m_time), MS("clock", m_clock),
     MS("sprintf", m_sprintf), MS("swprintf", m_swprintf), MS("_snprintf", m_snprintf), MS("_snwprintf", m_snwprintf),
     MS("_vsnprintf", m_vsnprintf), MS("_vsnwprintf", m_vsnwprintf), MS("vsprintf", m_vsprintf), MS("vswprintf", m_vswprintf),
+    MS("sprintf_s", m_sprintf_s), MS("swprintf_s", m_swprintf_s), MS("vsprintf_s", m_vsprintf_s), MS("vswprintf_s", m_vswprintf_s),
+    MS("_vswprintf_c_l", m_vswprintf_c_l), MS("_vsnprintf_s", m_vsnprintf_s), MS("_vsnwprintf_s", m_vsnwprintf_s),
+    MS("strcpy_s", m_strcpy_s), MS("wcscpy_s", m_wcscpy_s), MS("strcat_s", m_strcat_s), MS("wcscat_s", m_wcscat_s),
+    MS("strncpy_s", m_strncpy_s), MS("wcsncpy_s", m_wcsncpy_s), MS("memcpy_s", m_memcpy_s),
     MS("vfprintf", m_vfprintf), MS("fprintf", m_fprintf), MS("printf", m_printf), MS("fwrite", m_fwrite), MS("fputc", m_fputc),
     MS("fflush", m_fflush), MS("puts", m_puts), MS("swscanf", m_swscanf), MS("sscanf", m_sscanf),
     MS("_finite", m_finite), MS("_isnan", m_isnan),
