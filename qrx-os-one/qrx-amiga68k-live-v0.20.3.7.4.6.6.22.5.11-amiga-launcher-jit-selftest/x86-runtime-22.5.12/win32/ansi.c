@@ -114,6 +114,12 @@ static uint32_t text_msg(qwin *w, const char *fn, uint32_t *a, int nargs_before)
     int list_in = msg == 0x0180 || msg == 0x0181 || msg == 0x018C || msg == 0x018F || msg == 0x01A2 ||
                   msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158 ||
                   msg == 0x00C2;                                     /* EM_REPLACESEL */
+    if (msg == WM_SETTEXT && getenv("QRX_TEXT_HEX")) {
+        uint32_t s = a[nargs_before + 3]; char hx[100]; int k;
+        for (k = 0; s && k < 24; k++) snprintf(hx + k * 3, 4, "%02x ", x86_rd8(C, s + (uint32_t)k));
+        hx[s ? 72 : 0] = 0;
+        qw_log(w, "%s(%x, WM_SETTEXT, %x) wide %x: %s", fn, a[nargs_before], s, g_wide_buf, hx);
+    }
     if ((msg == WM_SETTEXT || msg == WM_GETTEXT || list_in) && g_wide_buf && a[nargs_before + 3] == g_wide_buf) {
         r = callw(w, "user32", fn, b);
     } else if (msg == WM_SETTEXT) {
@@ -162,7 +168,10 @@ FN(a_CallWindowProcA) {
     if (a[0] - QW_THUNK_BASE < (uint32_t)w->nthunk) return text_msg(w, "CallWindowProcW", a, 1);
     return callw(w, "user32", "CallWindowProcW", a);
 }
-FN(a_SetWindowTextA) { uint32_t r, outer = g_wide_buf; COPYARGS; b[1] = g_wide_buf = tw(w, &t, a[1], -1); r = CALL("user32", "SetWindowTextW"); g_wide_buf = outer; tfree(w, &t); return r; }
+FN(a_SetWindowTextA) { uint32_t r, outer = g_wide_buf; COPYARGS;
+    if (getenv("QRX_TEXT_HEX") && a[1]) {             /* debugging: the bytes a program sets */
+        char hx[200]; int k; for (k = 0; k < 60 && x86_rd8(C, a[1] + (uint32_t)k); k++) snprintf(hx + k * 3, 4, "%02x ", x86_rd8(C, a[1] + (uint32_t)k));
+        hx[k * 3] = 0; qw_log(w, "SetWindowTextA(%x): %s", a[0], hx); } b[1] = g_wide_buf = tw(w, &t, a[1], -1); r = CALL("user32", "SetWindowTextW"); g_wide_buf = outer; tfree(w, &t); return r; }
 FN(a_GetWindowTextA) {
     uint32_t g, r;
     COPYARGS;

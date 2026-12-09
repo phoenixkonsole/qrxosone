@@ -69,7 +69,7 @@ static int run_main(int argc, char **argv)
      * time; SetEnv QRX_WIN_MODE window starts in a window. */
     w->windowed = getenv("QRX_WIN_MODE") && !strcmp(getenv("QRX_WIN_MODE"), "window");
     w->no_vsync = getenv("QRX_WIN_NOVSYNC") != NULL;
-    w->lang = 0x0407;
+    w->lang = getenv("QRX_LANG") ? (uint16_t)strtoul(getenv("QRX_LANG"), NULL, 0) : 0x0407;   /* -l, for started programs too */
     w->log = stderr;
     snprintf(w->outdir, sizeof(w->outdir), ".");
     while (i < argc && argv[i][0] == '-') {
