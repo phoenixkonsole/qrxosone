@@ -133,6 +133,12 @@ for m in Devs/fdsk.device L/afs-handler L/sfs-handler L/pfs3-handler; do
 done
 # the clipboard: clipboard.device keeps its units as files in CLIPS: (Startup-Sequence)
 [ -f "$A/Devs/clipboard.device" ] && cp "$A/Devs/clipboard.device" "$T/Devs/"
+# Exchange (make workbench-tools-commodities-catalogs-quick workbench-tools-commodities-quick):
+# lists the commodities, the native ones and those of AROS x86/ARM programs under QRXAROS86
+if [ -f "$A/Tools/Commodities/Exchange" ]; then
+    mkdir -p "$T/Tools/Commodities"
+    cp "$A/Tools/Commodities/Exchange" "$T/Tools/Commodities/"
+fi
 # AHI (aros-qrx/README.md "AHI"): ahi.device with qrxhost.audio, the driver for the board's sound
 # ring, its mode file, and ahi.prefs that makes its mode the default of unit 0 and of the low-level
 # API (the Startup-Sequence copies it to ENV:Sys). AHI's PCI drivers stay out: the board has no PCI.
@@ -261,6 +267,9 @@ Echo "Mac Classic: QRX68KRun, PowerPC: QRXAppRun, Mach-O: QRXMach"
 Echo "MorphOS programs: QRXMorphOS PROGRAM [arguments]"
 If EXISTS C:QRXOS3
   Echo "AmigaOS 3.x 68k programs: QRXOS3 PROGRAM [arguments]"
+EndIf
+If EXISTS C:QRXAROS86
+  Echo "AROS i386/x86_64/AArch64 programs: QRXAROS86 PROGRAM [arguments]"
 EndIf
 If EXISTS C:QRXMount
   Echo "ADF/HDF images: QRXMount FILE [NAME n] [READONLY] [EJECT] [LIST]"
