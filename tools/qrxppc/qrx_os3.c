@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <strings.h>
 #include <time.h>
 
@@ -64,6 +65,8 @@ typedef struct {
     uint32_t vec68_sys;          /* the level 2 one (CIA-A: the keyboard) */
     uint64_t key_last;           /* when the keyboard last sent a key */
     uint64_t vertb_last;         /* when VERTB was last raised in INTREQR */
+    uint8_t mouse_x, mouse_y;    /* JOY0DAT's counters (the mouse in port 1) */
+    unsigned buttons_last;       /* the mouse buttons as input.device's handlers last heard */
     uint32_t tod_last[2], tod_off[2];   /* the CIAs' TOD counters as last written here; a program's own setting */
     int tod_set[2];
     uint32_t intvec[16];       /* SetIntVector's handlers (the audio ones run: qrx_os3_audio_irq) */
@@ -395,13 +398,74 @@ static void call_vector(qrx_mos_t *m, os3_t *o, uint32_t handler, uint16_t off)
     qrx_mos_call_68k(m, o->l3stub, regs);
 }
 
+/* input.device's handlers (BlockQuest's keyboard and mouse): a key (IECLASS_RAWKEY) and the
+ * mouse's movement and buttons (IECLASS_RAWMOUSE, relative) as a chain of InputEvents, through each
+ * handler in priority order (A0 the events, A1 is_Data; D0 the events it passes on) */
+static void input_events(qrx_mos_t *m, os3_t *o, int key, int dx, int dy, unsigned buttons, unsigned changed)
+{
+    static uint32_t buf;
+    uint32_t ev[4], n = 0, k, chain, qual = 0;
+    struct timeval tv;
+    static const uint8_t qk[8] = { 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67 };
+    static const uint16_t qb[8] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 };
+    if (!m->n_in_handlers || (key < 0 && !dx && !dy && !changed))
+        return;
+    if (!buf && !(buf = qrx_mos_perm(m, 4u * 24u, 4)))
+        return;
+    for (k = 0; k < 8; k++)
+        if (m->keys[qk[k]])
+            qual |= qb[k];
+    if (buttons & 1u) qual |= 0x4000u;      /* IEQUALIFIER_LEFTBUTTON */
+    if (buttons & 2u) qual |= 0x2000u;      /* IEQUALIFIER_RBUTTON */
+    gettimeofday(&tv, NULL);
+#define EV(cls, code, q, x, y) do {                                             \
+        uint32_t e_ = buf + 24u * n;                                           \
+        memset(m->mem + e_, 0, 24);                                            \
+        qrx_mos_wr8(m, e_ + 4, (cls));                                         \
+        qrx_mos_wr16(m, e_ + 6, (uint16_t)(code));                             \
+        qrx_mos_wr16(m, e_ + 8, (uint16_t)(q));                                \
+        qrx_mos_wr16(m, e_ + 10, (uint16_t)(x));                               \
+        qrx_mos_wr16(m, e_ + 12, (uint16_t)(y));                               \
+        qrx_mos_wr32(m, e_ + 14, (uint32_t)tv.tv_sec - 252460800u);            \
+        qrx_mos_wr32(m, e_ + 18, (uint32_t)tv.tv_usec);                        \
+        ev[n++] = e_;                                                          \
+    } while (0)
+    if (key >= 0)
+        EV(1u, key, qual, 0, 0);                                    /* IECLASS_RAWKEY */
+    if (changed & 1u)
+        EV(2u, (buttons & 1u) ? 0x68u : 0xE8u, qual | 0x8000u, 0, 0);   /* IECODE_LBUTTON, RELATIVEMOUSE */
+    if (changed & 2u)
+        EV(2u, (buttons & 2u) ? 0x69u : 0xE9u, qual | 0x8000u, 0, 0);   /* IECODE_RBUTTON */
+    if (dx || dy)
+        EV(2u, 0xFFu, qual | 0x8000u, dx, dy);                      /* IECODE_NOBUTTON: a move */
+#undef EV
+    for (k = 0; k + 1 < n; k++)
+        qrx_mos_wr32(m, ev[k], ev[k + 1]);
+    chain = ev[0];
+    if (m->trace)
+        qrx_mos_log(m, "input.device: %u event(s) (key %d, mouse %+d %+d, buttons %u) to %u handler(s)", n, key, dx, dy,
+                    buttons, m->n_in_handlers);
+    for (k = 0; k < m->n_in_handlers && chain && !m->exited; k++) {
+        uint32_t is = m->in_handler[k], regs[15] = { 0 }, code = qrx_mos_rd32(m, is + 18u);
+        if (!code)
+            continue;
+        regs[8] = chain;
+        regs[9] = qrx_mos_rd32(m, is + 14u);
+        regs[14] = m->sysbase;
+        chain = qrx_mos_call_68k(m, code, regs);
+    }
+    (void)o;
+}
+
 /* The keyboard, mouse buttons and a joystick for a program that reads the chips (QRXOS3 shows its
  * picture on a screen of its own, qrx_mos_gui_chip_key): a key goes to CIA-A's serial register
  * ($BFEC01, as the keyboard sends it: inverted, rotated left, bit 0 the key up) with SP in the ICR
  * and PORTS in INTREQ, to the program's own level 2 handler (VBR + $68) or ciaa.resource's SP
  * interrupt; one key a frame, the time a handler takes for its handshake. The left mouse button
- * is /FIR0 in CIA-A's PRA, the right one POTGOR's bit 10. The cursor keys are a joystick in port 2
- * (JOY1DAT) and either Alt key its fire button (/FIR1), as emulators lay it out. */
+ * is /FIR0 in CIA-A's PRA, the right one POTGOR's bit 10, its movement JOY0DAT's counters. The
+ * cursor keys are a joystick in port 2 (JOY1DAT) and either Alt key its fire button (/FIR1), as
+ * emulators lay it out. input.device's handlers (IND_ADDHANDLER) get the keys and the mouse as
+ * InputEvents (input_events). */
 static void keyboard_run(qrx_mos_t *m, os3_t *o, uint64_t t)
 {
     static uint8_t held[128];               /* the keys as delivered: a short press holds a frame */
@@ -433,6 +497,35 @@ static void keyboard_run(qrx_mos_t *m, os3_t *o, uint64_t t)
     if (rt ^ dn) joy |= 1u;
     if (lt ^ up) joy |= 0x100u;
     qrx_mos_wr16(m, 0xDFF00Cu, (uint16_t)joy);
+    {   /* the mouse's counters in JOY0DAT: they count its movement, and wrap */
+        int dx, dy;
+        qrx_mos_gui_chip_mouse(&dx, &dy);
+        {   /* QRX_OS3_MOUSE="seconds:dx:dy:buttons,...": the mouse in tests without a screen */
+            static const char *env;
+            static int read;
+            static unsigned held_b;
+            if (!read) {
+                read = 1;
+                env = getenv("QRX_OS3_MOUSE");
+            }
+            while (env && *env) {
+                char *e;
+                double at = strtod(env, &e);
+                if (*e != ':' || (uint64_t)(at * 1e6) > t - o->chip_t0)
+                    break;
+                dx += (int)strtol(e + 1, &e, 0);
+                dy += (int)strtol(e + 1, &e, 0);
+                held_b = (unsigned)strtoul(e + 1, &e, 0);
+                env = *e == ',' ? e + 1 : e;
+            }
+            buttons |= held_b;
+        }
+        o->mouse_x = (uint8_t)(o->mouse_x + dx);
+        o->mouse_y = (uint8_t)(o->mouse_y + dy);
+        qrx_mos_wr16(m, 0xDFF00Au, (uint16_t)(o->mouse_y << 8 | o->mouse_x));
+        input_events(m, o, key, dx, dy, buttons, buttons ^ o->buttons_last);
+        o->buttons_last = buttons;
+    }
     if (buttons & 1u) pra &= ~0x40u;
     if (held[0x64] || held[0x65]) pra &= ~0x80u;
     qrx_mos_wr8(m, 0xBFE001u, (uint8_t)pra);

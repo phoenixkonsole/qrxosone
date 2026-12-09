@@ -200,6 +200,10 @@ typedef struct qrx_mos {
     /* the keyboard as the program's windows saw it (RAWKEY): keys down, the last code, qualifiers */
     uint8_t keys[128];
     uint16_t last_key, key_qual;
+    /* input.device's handlers (IND_ADDHANDLER: struct Interrupt), highest priority first; QRXOS3
+     * calls them with the keys and the mouse of a program that reads the chips */
+    uint32_t in_handler[8];
+    uint32_t n_in_handlers;
     uint32_t emul;       /* EmulHandle of the (only) task */
     uint32_t process;
     uint32_t cli;
@@ -528,6 +532,7 @@ void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);
 /* QRXOS3: the next key (RAWKEY code, -1: none; take 0 only looks) and the mouse buttons (bit 0 left,
  * bit 1 right) for a program that reads the chips */
 int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take);
+void qrx_mos_gui_chip_mouse(int *dx, int *dy);   /* and the mouse's movement since the last look */
 int qrx_os3_ocs_frame(qrx_mos_t *m, const uint8_t **buf, uint32_t *w, uint32_t *h);
 void qrx_mos_gui_planar(qrx_mos_t *m);   /* QRXOS3: planar screens the program writes itself */   /* QRXOS3: SAGA's chunky display */
 int qrx_mos_gui_wait(qrx_mos_t *m);

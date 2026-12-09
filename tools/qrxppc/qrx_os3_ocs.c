@@ -153,13 +153,17 @@ static void render_line(ocs_t *o, uint32_t *out, uint32_t hstart, uint32_t ow)
     /* the first fetched pixel's position, in hires pixels from horizontal position 0 */
     first = ddfstrt * 4u + (hires || shres ? 18u : 34u);
     for (x = 0; x < ow; x++) {
+        /* superhires: both pixels of a hires one go through HAM's hold, the two shown blended as a
+         * monitor shows them (BlockQuest's HAM7 sets one colour component on each) */
+        uint32_t sub, nsub = shres ? 2u : 1u, sr = 0, sg = 0, sb = 0;
+        for (sub = 0; sub < nsub; sub++) {
         uint32_t pos = hstart * 2u + x, c = 0, rgb;
         for (p = 0; p < planes; p++) {
             uint32_t delay = (p & 1u) ? (con1 >> 4) & 15u : con1 & 15u, idx;
             int32_t rel = (int32_t)pos - (int32_t)first - (int32_t)(delay * 2u);
             if (rel < 0)
                 continue;
-            idx = shres ? (uint32_t)rel * 2u : hires ? (uint32_t)rel : (uint32_t)rel / 2u;
+            idx = shres ? (uint32_t)rel * 2u + sub : hires ? (uint32_t)rel : (uint32_t)rel / 2u;
             if (idx >= nw * 16u)
                 continue;
             c |= ((data[p][idx >> 4] >> (15u - (idx & 15u))) & 1u) << p;
@@ -199,7 +203,11 @@ static void render_line(ocs_t *o, uint32_t *out, uint32_t hstart, uint32_t ow)
         }
         if (!dpf)
             pfm[x] = (uint8_t)(c ? 2u : 0u);             /* a single playfield's priority is PF2P's */
-        out[x] = 0xFF000000u | rgb;
+        sr += (rgb >> 16) & 0xFFu;
+        sg += (rgb >> 8) & 0xFFu;
+        sb += rgb & 0xFFu;
+        }
+        out[x] = 0xFF000000u | (sr / nsub) << 16 | (sg / nsub) << 8 | sb / nsub;
     }
 }
 

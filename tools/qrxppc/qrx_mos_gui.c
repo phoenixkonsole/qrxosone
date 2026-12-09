@@ -670,6 +670,8 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
 static int gui_debug = -1;
 
 static void chip_key_push(qrx_mos_t *m, unsigned code);   /* (the chips' keyboard, below) */
+static void chip_button(unsigned code);
+static int chip_dx, chip_dy;                /* (tentative: defined with the chips' input below) */
 
 int qrx_mos_gui_pump(qrx_mos_t *m)
 {
@@ -738,6 +740,12 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
             continue;
         if (o->flags & OF_FOREIGN)
             continue;
+        if (m->n_in_handlers && (w->IDCMPFlags & (IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE)) != (IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE)) {
+            /* input.device's handlers hear the mouse: the window reports it (to them only, unless
+             * the program asked for it) */
+            ModifyIDCMP(w, w->IDCMPFlags | IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE);
+            ReportMouse(TRUE, w);
+        }
         /* GT_GetIMsg: GadTools turns gadget clicks into proper messages */
         while ((im = GadToolsBase ? GT_GetIMsg(w->UserPort)
                                   : (struct IntuiMessage *)GetMsg(w->UserPort)) != NULL) {
@@ -747,12 +755,22 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
                             w->Title ? (const char *)w->Title : "");
             if (im->Class == IDCMP_MENUPICK && w->MenuStrip)
                 sync_menus(m, w->MenuStrip);   /* CHECKED and NextSelect */
+            if (im->Class == IDCMP_MOUSEBUTTONS)
+                chip_button(im->Code);          /* (input.device's handlers hear them too) */
+            if (im->Class == IDCMP_MOUSEMOVE) { /* and the movement, from where the pointer was */
+                static int lx = -1, ly;
+                int ax = im->MouseX + w->LeftEdge, ay = im->MouseY + w->TopEdge;
+                if (lx >= 0)
+                    chip_dx += ax - lx, chip_dy += ay - ly;
+                lx = ax, ly = ay;
+            }
             if (im->Class == IDCMP_RAWKEY && im->Code < 0xE0) {
                 chip_key_push(m, im->Code);
                 m->key_qual = im->Qualifier;
                 m->last_key = im->Code;
             }
-            if (im->Class != IDCMP_RAWKEY || (RD32(o->guest + 82) & IDCMP_RAWKEY))
+            if ((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
+                (RD32(o->guest + 82) & im->Class))
                 deliver(m, o, im);
             if (GadToolsBase)
                 GT_ReplyIMsg(im);
@@ -848,6 +866,16 @@ static struct Screen *saga_screen;   /* opened for a program that shows SAGA's p
 static struct Window *chip_win;      /* on it: the keyboard and mouse of a program that reads the chips */
 static uint8_t chip_keyq[64];
 static unsigned chip_kh, chip_kt, chip_buttons;
+static int chip_dx, chip_dy;                /* the mouse's movement since the last look */
+static void chip_button(unsigned code)
+{
+    switch (code) {
+    case SELECTDOWN: chip_buttons |= 1u; break;
+    case SELECTUP: chip_buttons &= ~1u; break;
+    case MENUDOWN: chip_buttons |= 2u; break;
+    case MENUUP: chip_buttons &= ~2u; break;
+    }
+}
 static void chip_key_push(qrx_mos_t *m, unsigned code)
 {
     m->keys[code & 0x7Fu] = !(code & 0x80u);
@@ -3447,13 +3475,28 @@ void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h)
     scr = chip_screen(g);
     if (scr)
         scale_present(scr, buf, w, h);
-    if (scr && scr == saga_screen && !chip_win)
-        /* no window of the program's own on it: one behind the picture takes the keys and buttons */
+    if (chip_win && chip_win->WScreen != scr) {
+        CloseWindow(chip_win);
+        chip_win = NULL;
+    }
+    if (scr && !chip_win) {
+        /* no window of the program's own on it: one behind the picture takes the keys, buttons
+         * and the mouse's movement */
+        uint32_t i;
+        for (i = 0; i < g->top; i++)
+            if (g->obj[i].kind == K_WIN && g->obj[i].host && ((struct Window *)g->obj[i].host)->WScreen == scr)
+                return;
         chip_win = OpenWindowTags(NULL, WA_CustomScreen, (IPTR)scr, WA_Left, 0, WA_Top, 0,
                                   WA_Width, (ULONG)scr->Width, WA_Height, (ULONG)scr->Height,
                                   WA_Backdrop, TRUE, WA_Borderless, TRUE, WA_Activate, TRUE,
                                   WA_RMBTrap, TRUE, WA_NoCareRefresh, TRUE, WA_SimpleRefresh, TRUE,
-                                  WA_IDCMP, IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS, TAG_DONE);
+                                  WA_ReportMouse, TRUE,
+                                  WA_IDCMP, IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_DELTAMOVE,
+                                  TAG_DONE);
+        if (gui_debug > 0)
+            qrx_mos_log(m, "gui: chips' input window %p on screen %p (%dx%d)", (void *)chip_win, (void *)scr,
+                        scr->Width, scr->Height);
+    }
 }
 
 int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take)
@@ -3464,13 +3507,13 @@ int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take)
         while ((im = (struct IntuiMessage *)GetMsg(chip_win->UserPort)) != NULL) {
             if (im->Class == IDCMP_RAWKEY && im->Code < 0xE0)
                 chip_key_push(m, im->Code);
-            else if (im->Class == IDCMP_MOUSEBUTTONS)
-                switch (im->Code) {
-                case SELECTDOWN: chip_buttons |= 1u; break;
-                case SELECTUP: chip_buttons &= ~1u; break;
-                case MENUDOWN: chip_buttons |= 2u; break;
-                case MENUUP: chip_buttons &= ~2u; break;
-                }
+            else if (im->Class == IDCMP_MOUSEMOVE) {
+                chip_dx += im->MouseX;
+                chip_dy += im->MouseY;
+                if (gui_debug > 0)
+                    qrx_mos_log(m, "gui: chips' mouse %+d %+d", im->MouseX, im->MouseY);
+            } else if (im->Class == IDCMP_MOUSEBUTTONS)
+                chip_button(im->Code);
             ReplyMsg((struct Message *)im);
         }
     }
@@ -3480,6 +3523,13 @@ int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take)
     }
     *buttons = chip_buttons;
     return key;
+}
+
+void qrx_mos_gui_chip_mouse(int *dx, int *dy)
+{
+    *dx = chip_dx;
+    *dy = chip_dy;
+    chip_dx = chip_dy = 0;
 }
 
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo)
@@ -4960,6 +5010,7 @@ void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port)
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }
 int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take) { (void)m; (void)take; *buttons = 0; return -1; }
+void qrx_mos_gui_chip_mouse(int *dx, int *dy) { *dx = *dy = 0; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_peek_foreign(qrx_mos_t *m) { (void)m; }
@@ -5882,7 +5933,7 @@ const qrx_mos_libdef_t qrx_mos_keymap_lib = {
  * program's own as well as native ones.  struct InputEvent (68k): ie_NextEvent 0, ie_Class 4,
  * ie_SubClass 5, ie_Code 6, ie_Qualifier 8, ie_X/ie_EventAddress 10, ie_Y 12, ie_TimeStamp 14.
  * IECLASS_NEWPOINTERPOS with IESUBCLASS_PIXEL points at an IEPointerPixel (screen 0, X 4, Y 6).
- * Handlers (IND_ADDHANDLER) and the other settings are accepted and not called. */
+ * Handlers (IND_ADDHANDLER) are kept for QRXOS3 (qrx_os3.c, keyboard_run); the settings are accepted. */
 #ifdef __AROS__
 #include <devices/input.h>
 #include <devices/inputevent.h>
@@ -5979,6 +6030,8 @@ static void input_write(qrx_mos_t *m, uint32_t ev, int chain)
 int qrx_mos_inputdev_io(qrx_mos_t *m, uint32_t io)
 {
     uint16_t cmd = qrx_mos_rd16(m, io + 28);
+    if (m->trace)
+        qrx_mos_log(m, "input.device: command %u, data %08x", cmd, qrx_mos_rd32(m, io + 40));
     qrx_mos_wr8(m, io + 31, 0);
     switch (cmd) {
     case 11:            /* IND_WRITEEVENT: one event */
@@ -5987,8 +6040,31 @@ int qrx_mos_inputdev_io(qrx_mos_t *m, uint32_t io)
     case 24:            /* IND_ADDEVENT (V50): a chain, timestamps filled in */
         input_write(m, qrx_mos_rd32(m, io + 40), 1);
         return 1;
-    case 9: case 10: case 12: case 13: case 14: case 15: case 16:
-        return 1;       /* handlers and settings */
+    case 9: {           /* IND_ADDHANDLER: by its priority (ln_Pri) */
+        uint32_t is = qrx_mos_rd32(m, io + 40), i, k;
+        if (!is || !qrx_mos_valid(m, is, 22) || m->n_in_handlers >= 8)
+            return 1;
+        for (i = 0; i < m->n_in_handlers && (int8_t)qrx_mos_rd8(m, m->in_handler[i] + 9) >= (int8_t)qrx_mos_rd8(m, is + 9); i++)
+            ;
+        for (k = m->n_in_handlers; k > i; k--)
+            m->in_handler[k] = m->in_handler[k - 1];
+        m->in_handler[i] = is;
+        m->n_in_handlers++;
+        return 1;
+    }
+    case 10: {          /* IND_REMHANDLER */
+        uint32_t is = qrx_mos_rd32(m, io + 40), i, k;
+        for (i = 0; i < m->n_in_handlers; i++)
+            if (m->in_handler[i] == is) {
+                for (k = i; k + 1 < m->n_in_handlers; k++)
+                    m->in_handler[k] = m->in_handler[k + 1];
+                m->n_in_handlers--;
+                break;
+            }
+        return 1;
+    }
+    case 12: case 13: case 14: case 15: case 16:
+        return 1;       /* settings */
     }
     return 0;
 }

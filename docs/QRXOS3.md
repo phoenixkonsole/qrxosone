@@ -735,3 +735,22 @@ DUKE3D.GRP.
   core's rd). A key's SP is seen once; before this, a program that polls the ICR read the same key
   every frame until the key-up arrived.
 - Both core changes need the guest engine `qrx_ec64_run` rebuilt.
+
+## input.device handlers, mouse counters, superhires HAM: BlockQuest (2026-12-09)
+
+- **input.device handlers:** IND_ADDHANDLER and IND_REMHANDLER keep the handlers (struct
+  Interrupt) in priority order. Every frame QRXOS3 sends them the new key (IECLASS_RAWKEY), the
+  mouse's movement (IECLASS_RAWMOUSE with IEQUALIFIER_RELATIVEMOUSE) and button changes
+  (IECODE_LBUTTON/RBUTTON) as an InputEvent chain. Each handler gets A0 = the events and A1 =
+  is_Data, and returns the chain it passes on in D0.
+- **Mouse for programs with their own windows:** while handlers are installed, the program's host
+  windows also report MOUSEBUTTONS and MOUSEMOVE. The handlers get these; the program gets them
+  only if it asked for those IDCMP classes. The movement comes from the change in pointer position.
+- **Mouse on the chips' screen:** the backdrop input window now also goes on a screen the program
+  opened itself, as long as the program has no window there. It reports the movement as
+  DELTAMOVE, which counts on in JOY0DAT's counters (the mouse in port 1).
+- **Superhires HAM:** both superhires pixels of each hires pixel now go through HAM's hold, and the
+  two are shown blended. BlockQuest's HAM7 sets one colour component per superhires pixel;
+  sampling only every other pixel had lost the green.
+- **Testing without a screen:** `QRX_OS3_MOUSE="seconds:dx:dy:buttons,..."` moves the mouse and
+  sets its buttons (bit 0 left, bit 1 right) at those times.
