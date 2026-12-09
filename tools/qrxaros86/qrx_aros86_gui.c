@@ -1196,6 +1196,42 @@ static uint64_t g_textfit(qa_ctx *q)
     }
     return (uint64_t)k;
 }
+/* SetRPAttrsA/GetRPAttrsA: RPTAG_Font, APen, BPen, DrMd, OutlinePen, WriteMask, MaxPen */
+static uint64_t g_setrpattrs(qa_ctx *q)
+{
+    uint64_t rp = A(0), t = A(1), d;
+    uint32_t tag;
+    while (rp && tag_next(q, &t, &tag, &d))
+        switch (tag) {
+        case 0x80000000u: if (d) { qa_wrptr(q, rp + L->RastPort_Font, d); } break;
+        case 0x80000002u: qa_wr8(q, rp + L->RastPort_FgPen, (uint8_t)d); break;
+        case 0x80000003u: qa_wr8(q, rp + L->RastPort_BgPen, (uint8_t)d); break;
+        case 0x80000004u: qa_wr8(q, rp + L->RastPort_DrawMode, (uint8_t)d); break;
+        case 0x80000005u: qa_wr8(q, rp + L->RastPort_AOlPen, (uint8_t)d); break;
+        default: break;
+        }
+    return 0;
+}
+static uint64_t g_getrpattrs(qa_ctx *q)
+{
+    uint64_t rp = A(0), t = A(1), d;
+    uint32_t tag;
+    while (rp && tag_next(q, &t, &tag, &d)) {
+        uint64_t v;
+        switch (tag) {
+        case 0x80000000u: qa_wrptr(q, d, qa_rdptr(q, rp + L->RastPort_Font)); continue;
+        case 0x80000002u: v = qa_rd8(q, rp + L->RastPort_FgPen); break;
+        case 0x80000003u: v = qa_rd8(q, rp + L->RastPort_BgPen); break;
+        case 0x80000004u: v = qa_rd8(q, rp + L->RastPort_DrawMode); break;
+        case 0x80000005u: v = qa_rd8(q, rp + L->RastPort_AOlPen); break;
+        case 0x80000006u: v = 0xFFFFFFFFu; break;
+        case 0x80000007u: v = 256; break;
+        default: continue;
+        }
+        qa_wr32(q, d, (uint32_t)v);
+    }
+    return 0;
+}
 static uint64_t g_setfont(qa_ctx *q)
 {
     uint64_t rp = A(0), f = A(1);
@@ -1790,7 +1826,7 @@ static const impl_t impl[] = {
     { "RefreshGList", g_zero }, { "RefreshGadgets", g_zero }, { "AddGList", g_zero }, { "RemoveGList", g_zero },
     { "AddGadget", g_zero }, { "RemoveGadget", g_zero },
     /* graphics */
-    { "SetAPen", g_setapen }, { "SetBPen", g_setbpen }, { "SetDrMd", g_setdrmd }, { "SetOutlinePen", g_setoutlinepen },
+    { "SetAPen", g_setapen }, { "SetRPAttrsA", g_setrpattrs }, { "GetRPAttrsA", g_getrpattrs }, { "SetBPen", g_setbpen }, { "SetDrMd", g_setdrmd }, { "SetOutlinePen", g_setoutlinepen },
     { "SetABPenDrMd", g_setabpendrmd }, { "GetAPen", g_getapen }, { "GetBPen", g_getbpen }, { "GetDrMd", g_getdrmd },
     { "GetOutlinePen", g_getoutlinepen }, { "Move", g_move }, { "Draw", g_draw }, { "PolyDraw", g_polydraw },
     { "RectFill", g_rectfill }, { "EraseRect", g_eraserect }, { "SetRast", g_setrast }, { "WritePixel", g_writepixel },
