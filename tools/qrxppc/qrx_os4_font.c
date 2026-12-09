@@ -253,7 +253,31 @@ int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, 
     *base = tf->tf_Baseline;
     return 1;
 }
+
+/* TextLength() of the same: the width Text() above draws */
+unsigned qrx_os4_font_length(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, unsigned style)
+{
+    struct TextFont *tf = (struct TextFont *)qrx_mos_gui_host_font(m, gtf);
+    struct RastPort rp;
+    if (!GfxBase || !n || n > 1024u)
+        return 0;
+    if (!tf) {
+        struct TextAttr ta = { (STRPTR)"topaz.font", 8, 0, 0 };
+        if (!(tf = OpenFont(&ta)))
+            return 0;
+        CloseFont(tf);              /* (topaz stays in memory, a ROM font) */
+    }
+    InitRastPort(&rp);
+    SetFont(&rp, tf);
+    SetSoftStyle(&rp, style & 7u, 7u);
+    return (unsigned)TextLength(&rp, (CONST_STRPTR)s, n);
+}
 #else
+unsigned qrx_os4_font_length(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, unsigned style)
+{
+    (void)m; (void)gtf; (void)s; (void)style;
+    return n * 8u;
+}
 int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, unsigned style,
                       uint8_t **mask, unsigned *w, unsigned *h, unsigned *base)
 {
