@@ -594,3 +594,20 @@ triangle after the first click.
   names, which ran over the handler's stack and left eight characters of a hex file name as the key
   of a lock (a bus fault in examine). Longer names are now ERROR_OBJECT_NOT_FOUND on lookup and
   ERROR_INVALID_COMPONENT_NAME on create; the Fast File System keeps at most 30 characters.
+
+`aros-5b5fd4c-qrx-foreign-programs.patch` (dos.library's `LoadSeg()`): programs of other systems
+start like native ones, by typing their name in a shell (also through `Path`, `Run` and scripts)
+or by double-clicking their icon. `LoadSeg()` looks at the first 20 bytes of the file and, for
+a program it knows, gives the segments of its runner instead:
+- a 32-bit big-endian PowerPC ELF of type ET_REL (MorphOS) → `C:QRXMorphOS`
+- a 32-bit big-endian PowerPC ELF of type ET_EXEC or ET_DYN (AmigaOS 4) → `C:QRXOS4`
+- on m68k64, a 68k HUNK executable (this CPU's AROS cannot run its code) → `C:QRXOS3`
+
+The runner is only used when it is installed; otherwise `LoadSeg()` goes on as before. The
+runner finds the program itself: the shell sets PROGDIR: to the program's drawer and the command
+name to what was typed (`GetProgramDir()`, `GetProgramName()`); the Workbench passes the
+program's drawer and name in the WBStartup message. All arguments are the program's. If the
+runner's own name is its command name (`QRXMorphOS prog`), it works as before. Test:
+`tools/qrxppc/test_mos_guest.sh` (MorphOS programs started by name and from the Workbench, with
+`WBOpen` from `build64.sh` and a tool icon). The Workbench starts a program without its own icon
+as a CLI program (as on AmigaOS); real programs bring their icons.
