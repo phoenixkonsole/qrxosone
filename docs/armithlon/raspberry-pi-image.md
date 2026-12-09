@@ -171,6 +171,8 @@ Benutzer und verschlüsselte Homes liegen in `/data/user/vault`.
     markiert, und die vorige startet von selbst. Auf dem Bildschirm steht dazu ein Hinweis.
   - Von Hand geht es zurück mit Bootmenü-Taste **4** oder `qrx-update rollback`.
   - Es bleiben höchstens drei Versionen: aktuelle, vorige, Probe.
+- **Apps** kommen unabhängig davon über den signierten Katalog (Release `qrx-appstore`, gleicher Schlüssel,
+  siehe [qrx-appstore.md](qrx-appstore.md#app-updates-ohne-system-update-der-signierte-katalog)).
 - **Linux selbst** (Kernel, Firmware, Bibliotheken) wird so nicht aktualisiert, nur QRX OS One.
   Host-Skripte können im Slot unter `core/` mitkommen und werden bei „gut“ übernommen
   (die alten bleiben als `.prev` erhalten).

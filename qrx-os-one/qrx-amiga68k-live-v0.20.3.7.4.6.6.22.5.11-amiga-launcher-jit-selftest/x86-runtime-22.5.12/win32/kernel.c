@@ -14,6 +14,7 @@
 #define C (&w->cpu)
 #define RD32(x) x86_rd32(C, (x))
 #define WR32(x, v) x86_wr32(C, (x), (v))
+#define WR16(x, v) x86_wr16(C, (x), (uint16_t)(v))
 #define UNUSED (void)w; (void)a
 
 static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", NULL };
@@ -801,7 +802,9 @@ static void systime(qwin *w, uint32_t p, int local)
 }
 FN(k_GetLocalTime) { systime(w, a[0], 1); return 0; }
 FN(k_GetSystemTime) { systime(w, a[0], 0); return 0; }
-FN(k_GetStartupInfo) { uint32_t i; for (i = 0; i < 68; i += 4) WR32(a[0] + i, 0); WR32(a[0], 68); return 0; }
+/* As Explorer starts a program: STARTF_USESHOWWINDOW with SW_SHOWNORMAL (GameHouse's trial
+   wrapper of Delicious 2 ends at once when it reads wShowWindow 0, SW_HIDE) */
+FN(k_GetStartupInfo) { uint32_t i; for (i = 0; i < 68; i += 4) WR32(a[0] + i, 0); WR32(a[0], 68); WR32(a[0] + 0x2C, 1); WR16(a[0] + 0x30, 1); return 0; }
 /* Programs linked before 1998 were written for Windows 95, and some refuse NT outright. */
 static int is_win95_program(qwin *w)
 {
@@ -1821,7 +1824,7 @@ const qhle qw_kernel32[] = {
     K("GetProcAddress", k_GetProcAddress, 2),
     K("GetModuleFileNameW", k_GetModuleFileNameW, 3), K("GetModuleFileNameA", k_GetModuleFileNameA, 3),
     K("GetCommandLineW", k_GetCommandLineW, 0), K("GetCommandLineA", k_GetCommandLineA, 0),
-    K("GetLocaleInfoW", k_GetLocaleInfoW, 4), K("GetUserDefaultLCID", k_GetUserDefaultLCID, 0), K("GetUserDefaultLangID", k_GetUserDefaultLCID, 0),
+    K("GetLocaleInfoW", k_GetLocaleInfoW, 4), K("GetUserDefaultLCID", k_GetUserDefaultLCID, 0), K("GetUserDefaultLangID", k_GetUserDefaultLCID, 0), K("GetUserDefaultUILanguage", k_GetUserDefaultLCID, 0), K("GetSystemDefaultUILanguage", k_GetUserDefaultLCID, 0),
     K("GetACP", k_GetACP, 0),
     K("GetProfileIntW", k_GetProfileIntW, 3), K("GetProfileStringW", k_GetProfileStringW, 5), K("WriteProfileStringW", k_one, 3),
     K("GlobalAlloc", k_GlobalAlloc, 2), K("GlobalFree", k_GlobalFree, 1), K("GlobalLock", k_GlobalLock, 1), K("GlobalUnlock", k_GlobalUnlock, 1), K("GlobalSize", k_GlobalSize, 1),

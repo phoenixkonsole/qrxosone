@@ -985,6 +985,106 @@ static void sh_peek_open(int index)
     free(bm);
 }
 
+/* ---------------------------------------------------------------- Windows Software
+ * Windows setups run by qrx-win32 install to drive C: = SYS:Home/Windows (kept across system
+ * updates: SYS:Home is the user partition) and put their Start menu links (.lnk) where Windows
+ * has them. The home menu's second tab lists these links, grouped by their Start menu folder;
+ * a click hands the link to qrx-win32 (--lnk), which starts its target the way Explorer would.
+ * An uninstaller removes its links, so the entry is gone the next time the menu opens. */
+#define SH_WIN_C "SYS:Home/Windows"
+#define SH_WMAX 128
+#define SH_WROW 28
+#define SH_WTOP 100
+#define SH_WROWS ((SH_MENU_H - 60 - SH_WTOP) / SH_WROW)
+struct sh_wapp { char name[56]; char group[48]; char lnk[256]; };
+static struct sh_wapp sh_wapps[SH_WMAX];
+static int sh_nwapps, sh_tab, sh_wscroll;
+static int sh_wshown[SH_WMAX], sh_nwshown;
+static const char *const sh_wroots[] = {
+    SH_WIN_C "/ProgramData/Microsoft/Windows/Start Menu/Programs",
+    SH_WIN_C "/users/qrx/AppData/Roaming/Microsoft/Windows/Start Menu/Programs",
+};
+static int sh_ci_ends(const char *s, const char *e)
+{
+    size_t n = strlen(s), m = strlen(e), i;
+    if (n < m) return 0;
+    for (i = 0; i < m; i++) {
+        int a = s[n - m + i], b = e[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+static int sh_ci_cmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y || !x) return x - y;
+    }
+}
+static void sh_wscan_dir(const char *dir, const char *group, int depth)
+{
+    BPTR l = Lock((STRPTR)dir, ACCESS_READ);
+    struct FileInfoBlock *fib;
+    if (!l) return;
+    if ((fib = AllocDosObject(DOS_FIB, NULL))) {
+        if (Examine(l, fib)) {
+            while (ExNext(l, fib) && sh_nwapps < SH_WMAX) {
+                char path[256];
+                const char *n = (const char *)fib->fib_FileName;
+                snprintf(path, sizeof path, "%s/%s", dir, n);
+                if (fib->fib_DirEntryType > 0) {
+                    /* Startup holds programs Windows starts at login, not menu entries */
+                    if (depth < 3 && sh_ci_cmp(n, "Startup"))
+                        sh_wscan_dir(path, depth ? group : n, depth + 1);
+                } else if (sh_ci_ends(n, ".lnk") && strlen(path) < sizeof sh_wapps[0].lnk) {
+                    struct sh_wapp *a = &sh_wapps[sh_nwapps++];
+                    size_t k = strlen(n) - 4;
+                    if (k >= sizeof a->name) k = sizeof a->name - 1;
+                    memcpy(a->name, n, k); a->name[k] = 0;
+                    snprintf(a->group, sizeof a->group, "%s", depth ? group : "");
+                    snprintf(a->lnk, sizeof a->lnk, "%s", path);
+                }
+            }
+        }
+        FreeDosObject(DOS_FIB, fib);
+    }
+    UnLock(l);
+}
+static int sh_wcmp(const void *x, const void *y)
+{
+    const struct sh_wapp *a = x, *b = y;
+    int r = sh_ci_cmp(a->group[0] ? a->group : a->name, b->group[0] ? b->group : b->name);
+    if (r) return r;
+    if (!a->group[0] != !b->group[0]) return a->group[0] ? 1 : -1;
+    return sh_ci_cmp(a->name, b->name);
+}
+static void sh_wscan(void)
+{
+    BPTR l;
+    unsigned i;
+    sh_nwapps = 0;
+    if (!(l = Lock((STRPTR)"C:qrx-win32", ACCESS_READ))) return;   /* nothing to start them with */
+    UnLock(l);
+    for (i = 0; i < sizeof sh_wroots / sizeof sh_wroots[0]; i++) sh_wscan_dir(sh_wroots[i], "", 0);
+    qsort(sh_wapps, (size_t)sh_nwapps, sizeof sh_wapps[0], sh_wcmp);
+}
+static void sh_wrun(int i)
+{
+    char cmd[320];
+    BPTR out;
+    snprintf(cmd, sizeof cmd, "C:qrx-win32 --lnk \"%s\"", sh_wapps[i].lnk);
+    /* its own process with a big stack (the x86 core and the Win32 layer need it; the default
+       of a SystemTags() process is a few KB), messages into T:qrx-win32.log */
+    out = Open((STRPTR)"T:qrx-win32.log", MODE_NEWFILE);
+    if (!out) out = Open((STRPTR)"NIL:", MODE_NEWFILE);
+    if (SystemTags((STRPTR)cmd, SYS_Asynch, TRUE, SYS_Input, 0, SYS_Output, out,
+                   NP_StackSize, 1024 * 1024, TAG_DONE) == -1 && out) Close(out);
+}
+
 /* ---------------------------------------------------------------- home menu */
 static void sh_menu_layout(void)
 {
@@ -992,6 +1092,11 @@ static void sh_menu_layout(void)
     sh_nshown = 0;
     for (i = 0; i < SH_NAPPS; i++)
         if (sh_app_ok[i] && sh_ci_has(sh_apps[i].name, sh_filter)) sh_shown[sh_nshown++] = i;
+    sh_nwshown = 0;
+    for (i = 0; i < sh_nwapps; i++)
+        if (sh_ci_has(sh_wapps[i].name, sh_filter) || sh_ci_has(sh_wapps[i].group, sh_filter)) sh_wshown[sh_nwshown++] = i;
+    if (sh_wscroll > sh_nwshown - SH_WROWS) sh_wscroll = sh_nwshown - SH_WROWS;
+    if (sh_wscroll < 0) sh_wscroll = 0;
 }
 /* tile i of the shown apps: 6 columns */
 static void sh_tile_rect(int k, int *x, int *y)
@@ -1013,8 +1118,38 @@ static void sh_draw_menu(void)
     sh_fill(rp, 24, 50, SH_MENU_W - 48, 2, SH_ACCENT);
     if (sh_filter[0]) { char s[40]; snprintf(s, sizeof s, "%s_", sh_filter); sh_text(rp, 40, 31, SH_TEXT, s, 0); }
     else sh_text(rp, 40, 31, SH_DIM, "Type to search apps", 0);
-    sh_text(rp, 24, 78, SH_TEXT, "Pinned", 0);
+    /* tabs: Pinned, and Windows Software when setups have made Start menu links */
+    sh_text(rp, 24, 78, sh_tab ? SH_DIM : SH_TEXT, "Pinned", 0);
+    if (!sh_tab) sh_fill(rp, 24, 94, sh_textw(rp, "Pinned"), 2, SH_ACCENT);
+    if (sh_nwapps) {
+        char t[40];
+        snprintf(t, sizeof t, "Windows Software (%d)", sh_nwapps);
+        sh_text(rp, 112, 78, sh_tab ? SH_TEXT : SH_DIM, t, 0);
+        if (sh_tab) sh_fill(rp, 112, 94, sh_textw(rp, t), 2, SH_ACCENT);
+    }
     sh_text(rp, SH_MENU_W - 24 - sh_textw(rp, "QRX OS One"), 78, SH_DIM, "QRX OS One", 0);
+    if (sh_tab) {
+        for (k = 0; k < SH_WROWS && sh_wscroll + k < sh_nwshown; k++) {
+            const struct sh_wapp *a = &sh_wapps[sh_wshown[sh_wscroll + k]];
+            int y = SH_WTOP + k * SH_WROW;
+            ULONG c = 0xFF0078D4u;
+            const char *p;
+            char g[3];
+            for (p = a->name; *p; p++) c = c * 33u + (unsigned char)*p;
+            c = 0xFF000000u | (c & 0x007F7F7Fu) | 0x00303030u;
+            if (k == sh_menu_hover) sh_round(rp, 18, y - 2, SH_MENU_W - 36, SH_WROW - 2, SH_HOVER);
+            sh_round(rp, 26, y + 2, 20, 20, c);
+            g[0] = a->name[0]; g[1] = 0;
+            sh_text_c(rp, 36, y + 6, 0xFFFFFFFFu, g, 18);
+            sh_text(rp, 56, y + 6, SH_TEXT, a->name, SH_MENU_W - 56 - 200);
+            if (a->group[0]) sh_text(rp, SH_MENU_W - 32 - (sh_textw(rp, a->group) < 180 ? sh_textw(rp, a->group) : 180), y + 6, SH_DIM, a->group, 180);
+        }
+        if (!sh_nwshown) sh_text_c(rp, SH_MENU_W / 2, 200, SH_DIM, "No Windows program matches", 0);
+        if (sh_nwshown > SH_WROWS) {   /* scroll bar */
+            int h = (SH_WROWS * SH_WROWS * SH_WROW) / sh_nwshown, y = SH_WTOP + (sh_wscroll * SH_WROWS * SH_WROW) / sh_nwshown;
+            sh_fill(rp, SH_MENU_W - 12, y, 4, h, SH_HOVER);
+        }
+    } else
     for (k = 0; k < sh_nshown && k < 18; k++) {
         int x, y, i = sh_shown[k];
         sh_tile_rect(k, &x, &y);
@@ -1059,11 +1194,12 @@ static void sh_menu_open(void)
     sh_peek_close();
     if (sh_menu) { sh_menu_close(); return; }
     sh_check_apps();
-    sh_filter[0] = 0; sh_menu_hover = -1; sh_power_open = 0;
+    sh_wscan();
+    sh_filter[0] = 0; sh_menu_hover = -1; sh_power_open = 0; sh_tab = 0; sh_wscroll = 0;
     sh_menu = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen, WA_Left, (g_screen_width - SH_MENU_W) / 2,
                              WA_Top, g_screen_height - SH_BAR_H - SH_MENU_H - 8, WA_Width, SH_MENU_W, WA_Height, SH_MENU_H,
                              WA_Borderless, TRUE, WA_SmartRefresh, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_ReportMouse, TRUE,
-                             WA_IDCMP, IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_VANILLAKEY | IDCMP_INACTIVEWINDOW | IDCMP_REFRESHWINDOW,
+                             WA_IDCMP, IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_VANILLAKEY | IDCMP_RAWKEY | IDCMP_INACTIVEWINDOW | IDCMP_REFRESHWINDOW,
                              TAG_DONE);
     sh_draw_menu();
     sh_draw_bar();
@@ -1071,6 +1207,11 @@ static void sh_menu_open(void)
 static int sh_menu_tile_at(int mx, int my)
 {
     int k;
+    if (sh_tab) {
+        if (mx < 18 || mx >= SH_MENU_W - 18 || my < SH_WTOP - 2) return -1;
+        k = (my - SH_WTOP + 2) / SH_WROW;
+        return k < SH_WROWS && sh_wscroll + k < sh_nwshown ? k : -1;
+    }
     for (k = 0; k < sh_nshown && k < 18; k++) {
         int x, y;
         sh_tile_rect(k, &x, &y);
@@ -1099,15 +1240,35 @@ static void sh_menu_message(struct IntuiMessage *m)
     if (cls == IDCMP_VANILLAKEY) {
         int n = (int)strlen(sh_filter);
         if (code == 27) { sh_menu_close(); return; }
-        if (code == 13) { sh_menu_layout(); if (sh_nshown) { int i = sh_shown[0]; sh_menu_close(); sh_run_app(i); } return; }
-        if (code == 8) { if (n) sh_filter[n - 1] = 0; }
+        if (code == 13) {
+            sh_menu_layout();
+            if (sh_tab) { if (sh_nwshown) { int i = sh_wshown[0]; sh_menu_close(); sh_wrun(i); } }
+            else if (sh_nshown) { int i = sh_shown[0]; sh_menu_close(); sh_run_app(i); }
+            return;
+        }
+        if (code == 9) { if (sh_nwapps) sh_tab = !sh_tab; sh_wscroll = 0; }
+        else if (code == 8) { if (n) sh_filter[n - 1] = 0; }
         else if (code >= 32 && code < 127 && n < (int)sizeof(sh_filter) - 1) { sh_filter[n] = (char)code; sh_filter[n + 1] = 0; }
         sh_menu_hover = -1;
         sh_draw_menu();
         return;
     }
+    if (cls == IDCMP_RAWKEY) {      /* the wheel scrolls the Windows list */
+        if (sh_tab && (code == 0x7A || code == 0x7B || code == 0x4C || code == 0x4D)) {
+            sh_wscroll += (code == 0x7A || code == 0x4C) ? -3 : 3;
+            sh_menu_hover = -1;
+            sh_draw_menu();
+        }
+        return;
+    }
     if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
         int k = sh_menu_tile_at(mx, my);
+        if (my >= 68 && my < 98 && sh_nwapps) {   /* the tabs */
+            int t = mx >= 112 ? 1 : mx < 100 ? 0 : sh_tab;
+            if (t != sh_tab) { sh_tab = t; sh_wscroll = 0; sh_menu_hover = -1; sh_draw_menu(); }
+            return;
+        }
+        if (k >= 0 && sh_tab) { int i = sh_wshown[sh_wscroll + k]; sh_menu_close(); sh_wrun(i); return; }
         if (k >= 0) { int i = sh_shown[k]; sh_menu_close(); sh_run_app(i); return; }
         if (my >= SH_MENU_H - 48 && my < SH_MENU_H - 12) {
             if (!sh_power_open && mx >= SH_MENU_W - 60 && mx < SH_MENU_W - 24) { sh_power_open = 1; sh_draw_menu(); return; }

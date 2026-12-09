@@ -433,7 +433,7 @@ const qhle qw_wbridge[] = {
     ADV("CreateProcessAsUserW", w_fail0, 11),
     K("GetComputerNameW", w_GetComputerNameW, 2), K("GetDiskFreeSpaceExW", w_GetDiskFreeSpaceExW, 4),
     K("GetLogicalDriveStringsW", w_GetLogicalDriveStringsW, 2), K("GetPrivateProfileStringW", w_GetPrivateProfileStringW, 6),
-    K("WritePrivateProfileStringW", w_WritePrivateProfileStringW, 4), K("GetShortPathNameW", w_GetShortPathNameW, 3),
+    K("WritePrivateProfileStringW", w_WritePrivateProfileStringW, 4), K("GetShortPathNameW", w_GetShortPathNameW, 3), K("GetLongPathNameW", w_GetShortPathNameW, 3),
     K("GetSystemDirectoryW", w_GetSystemDirectoryW, 2), K("GetWindowsDirectoryW", w_GetWindowsDirectoryW, 2),
     K("GetTempFileNameW", w_GetTempFileNameW, 4), K("GetVolumeInformationW", w_GetVolumeInformationW, 8), K("SearchPathW", w_SearchPathW, 6),
     K("CreateFileMappingW", w_CreateFileMappingW, 6), K("GetSystemWow64DirectoryW", w_GetSystemWow64DirectoryW, 2),
