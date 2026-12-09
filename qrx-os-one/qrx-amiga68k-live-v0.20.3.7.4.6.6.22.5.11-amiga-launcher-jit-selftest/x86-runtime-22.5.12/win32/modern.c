@@ -75,6 +75,12 @@ static const char *folder_of(uint32_t csidl)
     case 0x02: return "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs";
     case 0x0B: return "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu";
     case 0x20: return "C:\\users\\qrx\\AppData\\Local\\Microsoft\\Windows\\INetCache";
+    /* the all-users folders (NSIS SetShellVarContext all, MSI ALLUSERS=1): the QRX start menu lists these too */
+    case 0x16: return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu";          /* CSIDL_COMMON_STARTMENU */
+    case 0x17: return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs"; /* CSIDL_COMMON_PROGRAMS */
+    case 0x18: return "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"; /* CSIDL_COMMON_STARTUP */
+    case 0x19: return "C:\\users\\Public\\Desktop";                               /* CSIDL_COMMON_DESKTOPDIRECTORY */
+    case 0x2E: return "C:\\users\\Public\\Documents";                             /* CSIDL_COMMON_DOCUMENTS */
     default: return "C:\\users\\qrx";
     }
 }
