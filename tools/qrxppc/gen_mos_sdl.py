@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""gen_mos_sdl.py SDK_INCLUDE TINYGL_INC QGL_GEN_C QRX_MOS_SDL_C [SDL2_LIB] > qrx_mos_sdl_gen.h
+"""gen_mos_sdl.py SDK_INCLUDE TINYGL_INC QGL_GEN_C QRX_MOS_SDL_C SDL2_FD > qrx_mos_sdl_gen.h
 
-The vector tables of MorphOS' powersdl.library, powersdl_mixer.library and tinygl.library for
-QRXMorphOS (qrx_mos_sdl.c). All three take the PPC SysV ABI with the library base in r3.
+The vector tables of MorphOS' powersdl.library, powersdl_mixer.library, tinygl.library and
+sdl2.library for QRXMorphOS (qrx_mos_sdl.c). All take the PPC SysV ABI.
 
   SDK_INCLUDE  Developer/usr/local/include of Aminet's dev/misc/powersdl_sdk.lha (its ppcinline
                headers give each function's vector offset; powersdl_mixer.library takes its base
                in r12 and the arguments from r3 on)
   TINYGL_INC   Free Pascal's packages/opengl/src/tinygl.inc (the tinygl.library vectors; C
                programs call them with the GLContext in r3, the GL function's arguments after it)
+  SDL2_FD      src/core/morphos/sdk/fd/sdl2_lib.fd of MorphOS' SDL2 port (github.com/BeWorld2018/SDL,
+               branch release-2.32.x-MOS; sdl2.library 53): base in r12, arguments from r3 on,
+               except SDL_InitTGL, SDL_InitTGL2 and SDL_SetExitPointer (base in r3)
 
 Each entry names a handler S_<function> when there is one (made here, or defined in
 QRX_MOS_SDL_C, which is read for them: run this again when it gains one); a function without one
@@ -29,36 +32,19 @@ EXTRA_GL = [(634, 'TGLGetContexts'), (640, 'GLInit'), (646, 'GLClose'), (838, 'G
             (406, 'glPixelStorei'), (1258, 'glFinish'), (3886, 'glVertex2f')]
 
 
-def sdl2stubs(path):
-    """(offset, name) of the stubs of a link library: ar members that are ELF32 big-endian PPC
-    objects with one global function whose third word is lwz r11, -offset(r12)"""
-    import struct
-    data = open(path, 'rb').read()
-    out = {}
-    pos = 8
-    while pos + 60 <= len(data):
-        size = int(data[pos + 48:pos + 58].decode().strip())
-        obj = data[pos + 60:pos + 60 + size]
-        pos += 60 + size + (size & 1)
-        if obj[:4] != b'\x7fELF':
-            continue
-        shoff, = struct.unpack('>I', obj[32:36])
-        shentsize, shnum = struct.unpack('>HH', obj[46:50])
-        secs = [struct.unpack('>IIIIIIIIII', obj[shoff + i * shentsize:shoff + i * shentsize + 40]) for i in range(shnum)]
-        for sh in secs:
-            if sh[1] != 2:          # SHT_SYMTAB
-                continue
-            strtab = secs[sh[6]]
-            for k in range(sh[5] // 16):
-                nm, val, sz, info, oth, shndx = struct.unpack('>IIIBBH', obj[sh[4] + 16 * k:sh[4] + 16 * k + 16])
-                if info >> 4 != 1 or info & 15 != 2 or shndx == 0 or shndx >= shnum:
-                    continue
-                name = obj[strtab[4] + nm:obj.index(b'\0', strtab[4] + nm)].decode()
-                text = secs[shndx]
-                w, = struct.unpack('>I', obj[text[4] + val + 8:text[4] + val + 12])
-                if w >> 16 == 0x816C:
-                    out[(0x10000 - (w & 0xFFFF))] = name
-    return sorted(out.items())
+def fd(path):
+    """(offset, name) of the functions of an .fd file (##bias, one vector of 6 bytes each)"""
+    out, bias = [], 30
+    for line in open(path):
+        line = line.strip()
+        if line.startswith('##bias'):
+            bias = int(line.split()[1])
+        elif line and not line.startswith(('#', '*')):
+            m = re.match(r'(\w+)\(', line)
+            if m:
+                out.append((bias - 2, m.group(1)))
+                bias += 6
+    return out
 
 
 def ppcinline(path):
@@ -166,11 +152,9 @@ def main():
     emit('sdl_funcs', 'powersdl.library', sdl)
     weak(ppcinline(inc + '/ppcinline/powersdl_mixer.h'))
     emit('mix_funcs', 'powersdl_mixer.library', ppcinline(inc + '/ppcinline/powersdl_mixer.h'))
-    if len(sys.argv) > 5:
-        # (not registered yet: programs made for sdl2.library 53 call vectors beyond the 52 SDK's)
-        sdl2 = [(off, n) for off, n in sdl2stubs(sys.argv[5])]
-        weak(sdl2, pre='S2_')
-        emit('sdl2_funcs', 'sdl2.library', sdl2, 'S2_')
+    sdl2 = fd(sys.argv[5])
+    weak(sdl2, pre='S2_')
+    emit('sdl2_funcs', 'sdl2.library', sdl2, 'S2_')
     gl = tinygl(tgl)
     print('#if !defined(__AROS__)')
     print('/* no GL door: the GL functions do nothing */')
