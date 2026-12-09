@@ -665,6 +665,47 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
     return 1;
 }
 
+/* RTL_USER_PROCESS_PARAMETERS where Windows XP keeps them, at 0x20000, the strings after the
+   structure in XP's order: the current folder at 0x20290 (MAX_PATH reserved), then from 0x20498
+   DllPath, ImagePathName, CommandLine, WindowTitle, DesktopInfo. Packers read 0x20498 directly
+   (Coffee Tycoon's); the C runtime of Visual C++ 2015 and later reads the structure. */
+static uint32_t pp_str(x86cpu *c, uint32_t field, uint32_t at, const char *t, uint32_t room)
+{
+    uint32_t i, L = (uint32_t)strlen(t);
+    for (i = 0; i < L; i++) x86_wr16(c, at + i * 2, (uint8_t)t[i]);
+    x86_wr16(c, at + L * 2, 0);
+    x86_wr16(c, field, (uint16_t)(L * 2)); x86_wr16(c, field + 2, (uint16_t)(room ? room : L * 2 + 2)); x86_wr32(c, field + 4, at);
+    return at + (room ? room : L * 2 + 2);
+}
+static void proc_params(qwin *w)
+{
+    x86cpu *c = &w->cpu;
+    const uint32_t pp = 0x00020000u;
+    char img[600], dir[600], dll[1400], cl[1100];
+    const char *b = strrchr(w->exe_path, '/');
+    char *e;
+    uint32_t at, i;
+    if (!x86_map(c, pp, 0x2000, 1)) return;
+    if (w->exe_win[0]) snprintf(img, sizeof(img), "%s", w->exe_win);
+    else snprintf(img, sizeof(img), "C:\\%s", b ? b + 1 : w->exe_path);
+    snprintf(dir, sizeof(dir), "%s", img);
+    e = strrchr(dir, '\\');
+    if (e) e[e == dir + 2 ? 1 : 0] = 0;
+    snprintf(dll, sizeof(dll), "%s;.;C:\\WINDOWS\\system32;C:\\WINDOWS\\system;C:\\WINDOWS;C:\\WINDOWS\\system32;C:\\WINDOWS", dir);
+    for (i = 0; i < sizeof(cl) - 1 && w->cmdline[i]; i++) cl[i] = (char)(w->cmdline[i] < 256 ? w->cmdline[i] : '?');
+    cl[i] = 0;
+    x86_wr32(c, pp + 0x08, 1u);                               /* normalized */
+    pp_str(c, pp + 0x24, pp + 0x290, dir, 0x208);              /* CurrentDirectory.DosPath */
+    at = pp_str(c, pp + 0x30, pp + 0x498, dll, 0);             /* DllPath */
+    at = pp_str(c, pp + 0x38, at, img, 0);                     /* ImagePathName */
+    at = pp_str(c, pp + 0x40, at, cl, 0);                      /* CommandLine */
+    at = pp_str(c, pp + 0x70, at, img, 0);                     /* WindowTitle */
+    at = pp_str(c, pp + 0x78, at, "WinSta0\\Default", 0);     /* DesktopInfo */
+    at = pp_str(c, pp + 0x80, at, "", 0);                      /* ShellInfo */
+    x86_wr32(c, pp + 0x00, at - pp); x86_wr32(c, pp + 0x04, at - pp);
+    x86_wr32(c, QW_PEB + 0x10, pp);
+}
+
 int qw_run(qwin *w)
 {
     x86cpu *c = &w->cpu;
@@ -684,6 +725,7 @@ int qw_run(qwin *w)
     c->r[X86_ESP] -= 4;
     x86_wr32(c, c->r[X86_ESP], exit_thunk);
     w->started = 1;
+    proc_params(w);
     pe_init_dlls(w);                              /* DllMain of DLLs loaded with the program */
     c->eip = w->image_base + w->entry;
     /* SetEnv QRX86_HOST 1 in the board's startup: QRX86 runs on the host CPU. */
