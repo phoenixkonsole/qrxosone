@@ -539,11 +539,27 @@ hidden ID column). Zune also read COL= and never used it. With the patch:
 - COL selects the string (and preparse) a column shows.
 - HIDDEN columns take no room and are not drawn.
 - MINWIDTH/MAXWIDTH take "<n>px".
-- ISOBJECT, SORTABLE, ORDER and ELIDE are read but have no effect yet.
+- A click on the title of a SORTABLE column sets `MUIA_List_SortColumn` (V21, 0x8042cafb) and
+  sorts the list by that column. Another click on the same title reverses the order.
+  `ORDER=DESC` starts descending.
+- `MUIM_List_Compare` gets the sort column in `sort_type1`.
+- Without a compare hook of the program's, Zune compares the texts the column shows
+  (`MUIM_List_Display`, escape sequences left out).
+- A `MUIA_List_SortColumn` the program sets is also used by `MUIM_List_Sort`.
+- The title of the column the list is sorted by shows a small triangle beside the text: up for
+  ascending, down for descending. A SORTABLE title is 9 pixels wider for it. After a click the
+  title is drawn again (a sort alone redraws only the entries).
+- ISOBJECT: the display hook returns an object (an Image, a Bitmap, ...) instead of a string.
+  Zune turns it into an image with `MUIM_List_CreateImage` (once per object; the images are
+  removed when the list is disposed) and draws it with the `\33O[...]` escape.
+- ELIDE=LEFT, CENTER (CENTRE, MIDDLE) or RIGHT: a text wider than its column, or than the list,
+  is cut and "..." put in at the start, in the middle or at the end. Only for plain texts:
+  a text with escape sequences is drawn as it is.
 - The strings/preparses arrays have room for 64 columns.
-- `MUIA_List_SortColumn` (V21, 0x8042cafb) is kept and returned.
 
-Test: `mos-tests/mui` shows a list with the format `H,BAR,`.
+Test: `mos-tests/mui` shows a list with the format `H,SORTABLE BAR,E=RIGHT` and a title. The
+test clicks the title twice: first ascending, then descending. The screenshot shows the up
+triangle after the first click.
 
 ## State (2026-11-11)
 

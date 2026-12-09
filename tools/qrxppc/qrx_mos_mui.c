@@ -544,12 +544,16 @@ static char *alpha_escapes(qrx_mos_t *m, uint32_t g)
     return out;
 }
 
-/* a string the program wrote for Zune's list: its host address, with "\33A[]" translated */
+/* a string the program wrote for Zune's list: its host address, with "\33A[]" translated; an
+ * object of the program's (a column with ISOBJECT in its format) goes to Zune as the host object */
 static STRPTR list_str_to_host(qrx_mos_t *m, uint32_t v)
 {
     char *t;
+    Object *o;
     if (!v)
         return NULL;
+    if ((o = host_obj(m, v)) != NULL)
+        return (STRPTR)o;
     t = alpha_escapes(m, v);
     return t ? (STRPTR)t : (STRPTR)G(v);
 }

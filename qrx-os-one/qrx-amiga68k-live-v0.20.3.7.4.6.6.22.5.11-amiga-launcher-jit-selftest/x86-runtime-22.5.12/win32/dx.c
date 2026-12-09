@@ -866,6 +866,13 @@ static void fill(qwin *w, dxobj *d, int *r, uint32_t color)
 }
 static void after_draw(qwin *w, dxobj *d) { publish(w, d); if (d->primary) present(w, d); }
 FN(s_SetClipper) { dxobj *d = sf(w, a[0]); if (d) d->clipper = a[1]; return DD_OK; }
+FN(s_GetClipper) {
+    dxobj *d = sf(w, a[0]), *c = d && d->clipper ? ob(w, d->clipper, OB_CLIP) : NULL;
+    if (!c) { WR32(a[1], 0); return 0x887600CDu; }       /* DDERR_NOCLIPPERATTACHED */
+    addref(c);
+    WR32(a[1], d->clipper);
+    return DD_OK;
+}
 static int g_d3d_active;
 static uint32_t call_host(qwin *w, const char *name, int n, const uint32_t *args);
 FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags, fx) */
@@ -1977,7 +1984,7 @@ static const vslot vt_surf[] = {           /* IDirectDrawSurface + Surface2 + Su
     V("AddOverlayDirtyRect", dd_ok, 2), V("Blt", s_Blt, 6), V("BltBatch", NULL, 4), V("BltFast", s_BltFast, 6),
     V("DeleteAttachedSurface", dd_ok, 3), V("EnumAttachedSurfaces", s_EnumAttachedSurfaces, 3), V("EnumOverlayZOrders", dd_ok, 4),
     V("Flip", s_Flip, 3), V("GetAttachedSurface", s_GetAttachedSurface, 3), V("GetBltStatus", dd_ok, 2), V("GetCaps", s_GetCaps, 2),
-    V("GetClipper", NULL, 2), V("GetColorKey", s_GetColorKey, 3), V("GetDC", s_GetDC, 2), V("GetFlipStatus", dd_ok, 2),
+    V("GetClipper", s_GetClipper, 2), V("GetColorKey", s_GetColorKey, 3), V("GetDC", s_GetDC, 2), V("GetFlipStatus", dd_ok, 2),
     V("GetOverlayPosition", NULL, 3), V("GetPalette", s_GetPalette, 2), V("GetPixelFormat", s_GetPixelFormat, 2),
     V("GetSurfaceDesc", s_GetSurfaceDesc, 2), V("Initialize", dd_ok, 3), V("IsLost", s_IsLost, 1), V("Lock", s_Lock, 5),
     V("ReleaseDC", s_ReleaseDC, 2), V("Restore", dd_ok, 1), V("SetClipper", s_SetClipper, 2), V("SetColorKey", s_SetColorKey, 3),

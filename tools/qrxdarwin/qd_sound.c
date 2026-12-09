@@ -5,7 +5,8 @@
  * it at a note, looping when the header has a loop), with volumeCmd/ampCmd/rateMultiplierCmd/
  * rateCmd applied while mixing. SndDoCommand queues behind the playing sound; quietCmd/flushCmd
  * stop and clear. callBackCmd runs the channel's callback on the program's thread when the queue
- * reaches it (from qd_sound_pump, called with the host event pump). Sample data is decoded into
+ * reaches it (from qd_sound_pump, called with the host event pump and every time slice; the mixer itself
+ * chains queued buffers, decoded up to QRX_DARWIN_SOUND_LEAD ms ahead so streaming programs keep up). Sample data is decoded into
  * host memory when a sound starts: 8-bit offset binary, 16-bit big-endian ('twos', extended
  * headers), 'sowt', 'raw ' and Apple IMA4.
  *
@@ -27,6 +28,7 @@
 #define OUT_RATE 44100
 #define MAX_CHANNELS 64
 #define QUEUE 128
+#define AHEAD 64
 #define noErr 0
 
 enum {
@@ -63,6 +65,10 @@ typedef struct {
     cmd_t q[QUEUE];
     int qh, qt;
     int waiting;                /* waiting for the playing sound before the next queued command */
+    snd_t ahead[AHEAD];            /* queued buffers (bufferCmd) decoded ahead of the playing one */
+    int ah, at;
+    cmd_t cb[QUEUE];            /* callBackCmds reached, for the program thread */
+    int cbh, cbt;
 } chan_t;
 
 static chan_t chans[MAX_CHANNELS];
@@ -84,6 +90,10 @@ static SDL_AudioDeviceID dev;
 static int audio_failed;
 static uint32_t cb_cmd;         /* guest SndCommand for callbacks */
 
+static qd_t *snd_q;              /* for the mixer: it starts queued buffers itself */
+static void step_queue(qd_t *q, chan_t *ch, int mixer);
+static void snd_free(snd_t *s);
+
 static int trace(void) { static int t = -1; if (t < 0) t = getenv("QRX_DARWIN_TRACE_SOUND") != NULL; return t; }
 
 static void mix(void *ud, Uint8 *stream, int len)
@@ -97,7 +107,9 @@ static void mix(void *ud, Uint8 *stream, int len)
     memset(acc, 0, sizeof *acc * 2 * n);
     for (int c = 0; c < MAX_CHANNELS; c++) {
         chan_t *ch = &chans[c];
-        if (!ch->used || !ch->playing || ch->paused || !ch->cur.pcm) continue;
+        if (!ch->used || ch->paused) continue;
+        if (!ch->playing && ch->qt != ch->qh) step_queue(snd_q, ch, 1);
+        if (!ch->playing || !ch->cur.pcm) continue;
         snd_t *s = &ch->cur;
         double step = s->rate / OUT_RATE * ch->step_mul * ch->rate_mul;
         int vl = ch->vol_l * ch->amp / 255, vr = ch->vol_r * ch->amp / 255;
@@ -105,7 +117,28 @@ static void mix(void *ud, Uint8 *stream, int len)
             uint32_t f = (uint32_t)ch->pos;
             if (f >= s->frames || (ch->looping && f >= s->loop_end)) {
                 if (ch->looping) { ch->pos = s->loop_start + (ch->pos - s->loop_end); f = (uint32_t)ch->pos; if (f >= s->frames) { ch->playing = 0; break; } }
-                else { ch->playing = 0; break; }
+                else {
+                    /* the next queued buffer follows without a gap, as on the Mac where the Sound Manager
+                     * works the queue at interrupt time */
+                    ch->playing = 0;
+                    if (ch->at != ch->ah) {
+                        double over = ch->pos - s->frames;
+                        snd_free(&ch->cur);
+                        ch->cur = ch->ahead[ch->at];
+                        ch->at = (ch->at + 1) % AHEAD;
+                        ch->pos = over > 0 ? over : 0;
+                        ch->step_mul = 1.0;
+                        ch->looping = 0;
+                        ch->playing = 1;
+                    } else if (ch->qt != ch->qh)
+                        step_queue(snd_q, ch, 1);
+                    if (!ch->playing || !ch->cur.pcm) break;
+                    s = &ch->cur;
+                    step = s->rate / OUT_RATE * ch->step_mul * ch->rate_mul;
+                    vl = ch->vol_l * ch->amp / 255; vr = ch->vol_r * ch->amp / 255;
+                    f = (uint32_t)ch->pos;
+                    if (f >= s->frames) { i--; continue; }
+                }
             }
             int l, r;
             if (s->nch == 1) l = r = s->pcm[f];
@@ -257,6 +290,30 @@ static void snd_copy(snd_t *d, const snd_t *s)
     memcpy(d->pcm, s->pcm, b);
 }
 
+/* seconds of sound a channel has decoded but not yet played */
+static double lead_of(chan_t *ch)
+{
+    double t = 0;
+    if (ch->playing && ch->cur.pcm && !ch->looping && ch->cur.rate > 0)
+        t = (ch->cur.frames - ch->pos) / (ch->cur.rate * ch->step_mul * ch->rate_mul);
+    for (int i = ch->at; i != ch->ah; i = (i + 1) % AHEAD)
+        if (ch->ahead[i].rate > 0) t += ch->ahead[i].frames / (ch->ahead[i].rate * ch->rate_mul);
+    return t;
+}
+/* how far ahead buffers are taken from the queue: on the Mac the Sound Manager runs the callbacks of
+ * streaming programs (Halo: one 550-frame buffer, refilled from the callback) at interrupt time; here they
+ * run on the program thread, so the queue is worked that much early. QRX_DARWIN_SOUND_LEAD=ms */
+static double lead_target(void)
+{
+    static double t = -1;
+    if (t < 0) t = (getenv("QRX_DARWIN_SOUND_LEAD") ? atof(getenv("QRX_DARWIN_SOUND_LEAD")) : 400) / 1000.0;
+    return t;
+}
+static void ahead_clear(chan_t *ch)
+{
+    while (ch->at != ch->ah) { snd_free(&ch->ahead[ch->at]); ch->at = (ch->at + 1) % AHEAD; }
+}
+
 /* ---- commands ---- */
 static void start(chan_t *ch, snd_t *s, int note, int loop)
 {
@@ -290,6 +347,17 @@ static int run_cmd(qd_t *q, chan_t *ch, cmd_t *c, int immediate)
         snd_t s;
         if (decode_header(q, c->p2, &s)) return 0;
         if (trace()) fprintf(stderr, "qrx-darwin: chan %u plays %u frames at %.0f Hz\n", ch->guest, s.frames, s.rate);
+        if (!immediate && dev) {
+            SDL_LockAudioDevice(dev);
+            if (ch->playing && !ch->looping && (ch->ah + 1) % AHEAD != ch->at) {   /* behind the playing one */
+                ch->ahead[ch->ah] = s;
+                ch->ah = (ch->ah + 1) % AHEAD;
+                SDL_UnlockAudioDevice(dev);
+                return 1;
+            }
+            SDL_UnlockAudioDevice(dev);
+        }
+        if (immediate && dev) { SDL_LockAudioDevice(dev); ahead_clear(ch); SDL_UnlockAudioDevice(dev); }
         start(ch, &s, -1, 0);
         return !immediate;
     }
@@ -310,11 +378,14 @@ static int run_cmd(qd_t *q, chan_t *ch, cmd_t *c, int immediate)
         }
         return 0;
     case quietCmd:
+        if (!dev) return 0;
         SDL_LockAudioDevice(dev);
+        ahead_clear(ch);
         ch->playing = 0;
         SDL_UnlockAudioDevice(dev);
         return 0;
     case flushCmd:
+        if (dev) { SDL_LockAudioDevice(dev); ahead_clear(ch); SDL_UnlockAudioDevice(dev); }
         ch->qh = ch->qt = 0;
         ch->waiting = 0;
         return 0;
@@ -343,29 +414,69 @@ static int run_cmd(qd_t *q, chan_t *ch, cmd_t *c, int immediate)
     }
 }
 
-static void drain(qd_t *q, chan_t *ch)
+/* works the queue until a command has to wait for the playing sound. Called with the audio device locked; the
+ * mixer (mixer=1) only runs commands that need no program code, and leaves callBackCmds for the program thread */
+static void step_queue(qd_t *q, chan_t *ch, int mixer)
 {
     while (ch->qt != ch->qh) {
+        cmd_t c = ch->q[ch->qt];
         if (ch->waiting) {
-            if (ch->playing) return;
+            /* behind a buffer the next buffer or callback may go early, within the lead; anything else
+             * waits for the sound to end */
+            int k = c.cmd & 0x7FFF;
+            if (ch->playing && !((k == bufferCmd || k == callBackCmd) && !ch->looping && lead_of(ch) < lead_target() &&
+                                 (ch->ah + 1) % AHEAD != ch->at))
+                return;
             ch->waiting = 0;
         }
-        cmd_t c = ch->q[ch->qt];
+        switch (c.cmd & 0x7FFF) {
+        case callBackCmd:
+            if ((ch->cbh + 1) % QUEUE != ch->cbt) { ch->cb[ch->cbh] = c; ch->cbh = (ch->cbh + 1) % QUEUE; }
+            ch->qt = (ch->qt + 1) % QUEUE;
+            continue;
+        case bufferCmd: case volumeCmd: case ampCmd: case rateMultiplierCmd: case rateCmd: case nullCmd:
+        case quietCmd: case pauseCmd: case resumeCmd: case syncCmd: case waitCmd: case availableCmd:
+            break;
+        default:
+            if (mixer) return;
+        }
         ch->qt = (ch->qt + 1) % QUEUE;
         if (run_cmd(q, ch, &c, 0)) ch->waiting = 1;
     }
 }
 
+static void drain(qd_t *q, chan_t *ch, int callbacks)
+{
+    if (dev) SDL_LockAudioDevice(dev);
+    step_queue(q, ch, 0);
+    if (dev) SDL_UnlockAudioDevice(dev);
+    while (callbacks) {                          /* the callbacks reached, outside the lock */
+        if (dev) SDL_LockAudioDevice(dev);
+        int have = ch->cbt != ch->cbh;
+        cmd_t c;
+        if (have) { c = ch->cb[ch->cbt]; ch->cbt = (ch->cbt + 1) % QUEUE; }
+        if (dev) SDL_UnlockAudioDevice(dev);
+        if (!have || !ch->used) break;
+        callback(q, ch, &c);
+    }
+}
+
 void qd_sound_pump(qd_t *q)
 {
+    static int busy;
+    if (busy) return;                   /* a callback's own sound calls drain their channel themselves */
+    busy = 1;
     for (int i = 0; i < MAX_CHANNELS; i++)
-        if (chans[i].used && chans[i].qt != chans[i].qh) drain(q, &chans[i]);
+        if (chans[i].used && (chans[i].qt != chans[i].qh || chans[i].cbt != chans[i].cbh)) drain(q, &chans[i], 1);
+    busy = 0;
 }
 
 /* SndNewChannel(SndChannelPtr *, synth, init, SndCallBackUPP) */
 static void f_SndNewChannel(qd_t *q)
 {
     audio_open();
+    snd_q = q;
+    if (trace()) fprintf(stderr, "qrx-darwin: SndNewChannel synth %u init %x callback %x (audio %s)\n", A(1), A(2), A(3), dev ? "open" : "closed");
     uint32_t c = qd_r32(q, A(0));
     if (!c) {
         c = qd_malloc(q, 1100);
@@ -400,6 +511,7 @@ static void f_SndDisposeChannel(qd_t *q)
         SDL_LockAudioDevice(dev);
         ch->used = 0;
         ch->playing = 0;
+        ahead_clear(ch);
         snd_free(&ch->cur);
         snd_free(&ch->installed);
         SDL_UnlockAudioDevice(dev);
@@ -412,6 +524,7 @@ static void get_cmd(qd_t *q, uint32_t p, cmd_t *c)
     c->cmd = qd_r16(q, p);
     c->p1 = (int16_t)qd_r16(q, p + 2);
     c->p2 = qd_r32(q, p + 4);
+    if (trace()) { static int n; if (n++ < 60) fprintf(stderr, "qrx-darwin: sound command %u %d %08x\n", c->cmd, c->p1, c->p2); }
 }
 
 /* SndDoImmediate(chan, const SndCommand *) */
@@ -438,7 +551,7 @@ static void f_SndDoCommand(qd_t *q)
     }
     ch->q[ch->qh] = c;
     ch->qh = (ch->qh + 1) % QUEUE;
-    drain(q, ch);
+    drain(q, ch, 0);                    /* callbacks never run inside SndDoCommand (as on the Mac) */
     RET(noErr);
 }
 
@@ -451,8 +564,8 @@ static void f_SndChannelStatus(qd_t *q)
     uint32_t len = A(1) < 24 ? A(1) : 24;
     memset(qd_ptr(q, st), 0, len);
     if (ch && len > 12) {
-        if (ch->qt != ch->qh) drain(q, ch);
-        *qd_ptr(q, st + 12) = (uint8_t)(ch->playing || ch->qt != ch->qh);
+        if (ch->qt != ch->qh) drain(q, ch, 0);
+        *qd_ptr(q, st + 12) = (uint8_t)(ch->playing || ch->qt != ch->qh || ch->at != ch->ah);
         if (len > 14) *qd_ptr(q, st + 14) = (uint8_t)ch->paused;
     }
     RET(noErr);
