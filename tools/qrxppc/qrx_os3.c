@@ -1420,7 +1420,13 @@ static uint32_t dl_build(qrx_mos_t *m)
     memset(m->mem + dl_block, 0, DL_SIZE);
 #ifdef __AROS__
     {
-        struct DosList *dl = LockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS | LDF_READ);
+        /* RAM: gets its volume ("Ram Disk") on first use; file managers list a device only
+         * with a volume of the same handler, so RAM: was missing (LittleFile) */
+        BPTR ram = Lock((CONST_STRPTR)"RAM:", SHARED_LOCK);
+        struct DosList *dl;
+        if (ram)
+            UnLock(ram);
+        dl = LockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS | LDF_READ);
         struct DosList *d = dl;
         while ((d = NextDosEntry(d, LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS)) != NULL) {
             const char *name = (const char *)AROS_BSTR_ADDR(d->dol_Name);
