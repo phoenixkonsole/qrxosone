@@ -1890,6 +1890,7 @@ static void native_flush(qa_ctx *q, gwin_t *w)
     ih = w->nw->Height - w->nw->BorderTop - w->nw->BorderBottom;
     if (iw > s->w - bl) iw = s->w - bl;
     if (ih > s->h - bt) ih = s->h - bt;
+    if (q->trace) qa_log(q, "flush window %d: %dx%d of %dx%d", (int)(w - g->w), iw, ih, s->w, s->h);
     if (iw > 0 && ih > 0)                    /* 0x00RRGGBB in big-endian memory: ARGB */
         WritePixelArray(s->px, (UWORD)bl, (UWORD)bt, (UWORD)(s->w * 4), w->nw->RPort,
                         w->nw->BorderLeft, w->nw->BorderTop, (UWORD)iw, (UWORD)ih, RECTFMT_ARGB);
