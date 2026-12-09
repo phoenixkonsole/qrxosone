@@ -51,9 +51,9 @@ typedef struct { const char *name; const VMethod *m; uint32_t vt; unsigned count
 static VTable vtables[]={
     {"D3D9",vt_IDirect3D9,0,0},{"Dev9",vt_IDirect3DDevice9,0,0},{"VB9",vt_IDirect3DVertexBuffer9,0,0},{"IB9",vt_IDirect3DIndexBuffer9,0,0},{"Tex9",vt_IDirect3DTexture9,0,0},{"Surf9",vt_IDirect3DSurface9,0,0},
     {"D3D8",vt_IDirect3D8,0,0},{"Dev8",vt_IDirect3DDevice8,0,0},{"VB8",vt_IDirect3DVertexBuffer8,0,0},{"IB8",vt_IDirect3DIndexBuffer8,0,0},{"Tex8",vt_IDirect3DTexture8,0,0},{"Surf8",vt_IDirect3DSurface8,0,0},
-    {"Decl9",vt_IDirect3DVertexDeclaration9,0,0},{"VS9",vt_IDirect3DVertexShader9,0,0},{"PS9",vt_IDirect3DPixelShader9,0,0},
+    {"Decl9",vt_IDirect3DVertexDeclaration9,0,0},{"VS9",vt_IDirect3DVertexShader9,0,0},{"PS9",vt_IDirect3DPixelShader9,0,0},{"SB9",vt_IDirect3DStateBlock9,0,0},
 };
-enum { VT_D3D9,VT_DEV9,VT_VB9,VT_IB9,VT_TEX9,VT_SURF9,VT_D3D8,VT_DEV8,VT_VB8,VT_IB8,VT_TEX8,VT_SURF8,VT_DECL9,VT_VS9,VT_PS9 };
+enum { VT_D3D9,VT_DEV9,VT_VB9,VT_IB9,VT_TEX9,VT_SURF9,VT_D3D8,VT_DEV8,VT_VB8,VT_IB8,VT_TEX8,VT_SURF8,VT_DECL9,VT_VS9,VT_PS9,VT_SB9 };
 /* An object is { vtable, handle, refs }. The first request of an interface also
  * allocates its vtable, which then persists. */
 static uint32_t ensure_vtable(x86cpu *c,unsigned which){
@@ -540,6 +540,9 @@ DF(GetVertexShader9){x86_wr32(c,a[1],cur_vs9);if(cur_vs9)x86_wr32(c,cur_vs9+8,x8
 DF(SetPixelShader9){NOARGS;cur_ps9=a[1];return D3D_OK;}
 DF(GetPixelShader9){x86_wr32(c,a[1],cur_ps9);if(cur_ps9)x86_wr32(c,cur_ps9+8,x86_rd32(c,cur_ps9+8)+1);return D3D_OK;}
 DF(GetFunction9){NOARGS;if(a[2])x86_wr32(c,a[2],0);return D3D_OK;}
+/* Direct3D 9 state blocks: objects that record nothing (as the Direct3D 8 tokens) */
+DF(EndStateBlock9){uint32_t o=new_object(c,VT_SB9,1);if(!o)return 0;x86_wr32(c,a[1],o);return D3D_OK;}
+DF(CreateStateBlock9){uint32_t o=new_object(c,VT_SB9,1);if(!o)return 0;x86_wr32(c,a[2],o);return D3D_OK;}
 DF(TestCooperativeLevel){NOARGS;return D3D_OK;}
 /* ---- geometry */
 static unsigned fvf_stride(uint32_t f){
@@ -894,6 +897,14 @@ static void texture_upload(x86cpu *c,D3DObj *o){
         default:break;
         }
         d[0]=(uint8_t)r;d[1]=(uint8_t)g;d[2]=(uint8_t)b;d[3]=(uint8_t)al;
+    }
+    {   /* QRX_TEX_DUMP=dir: also the Direct3D 8/9 textures, by their GPU texture number */
+        const char *dd=getenv("QRX_TEX_DUMP");static unsigned nd;
+        if(dd&&nd<2000){
+            char fn[512];snprintf(fn,sizeof fn,"%s/t8-%04u-hg%u-%ux%u-f%u.pam",dd,nd++,(unsigned)o->hg,o->w,o->h,(unsigned)o->format);
+            FILE *f=fopen(fn,"wb");
+            if(f){fprintf(f,"P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",o->w,o->h);fwrite(px,4,(size_t)o->w*o->h,f);fclose(f);}
+        }
     }
     qrx_hg_texture(o->hg,o->w,o->h,px,o->linear,o->wrap_s,o->wrap_t);
     free(px);
@@ -1407,7 +1418,7 @@ static const Impl impls[]={
     {"Dev9","GetMaterial",GetMaterial8},{"Dev9","GetLight",GetLight8},{"Dev9","GetLightEnable",GetLightEnable8},
     {"Dev9","SetClipPlane",d3d_ok},{"Dev9","GetClipPlane",Zero2},{"Dev9","SetClipStatus",d3d_ok},{"Dev9","GetClipStatus",Zero1},
     {"Dev9","GetRenderState",GetRenderState8},{"Dev9","GetTexture",GetTexture8},{"Dev9","EvictManagedResources",d3d_ok},
-    {"Dev9","SetScissorRect",d3d_ok},{"Dev9","SetSoftwareVertexProcessing",d3d_ok},{"Dev9","SetNPatchMode",d3d_ok},{"Dev9","SetDialogBoxMode",d3d_ok},
+    {"Dev9","SetScissorRect",d3d_ok},{"Dev9","BeginStateBlock",d3d_ok},{"Dev9","EndStateBlock",EndStateBlock9},{"Dev9","CreateStateBlock",CreateStateBlock9},{"SB9","Capture",d3d_ok},{"SB9","Apply",d3d_ok},{"Dev9","SetSoftwareVertexProcessing",d3d_ok},{"Dev9","SetNPatchMode",d3d_ok},{"Dev9","SetDialogBoxMode",d3d_ok},
     {"Dev9","SetVertexShaderConstantF",d3d_ok},{"Dev9","SetVertexShaderConstantI",d3d_ok},{"Dev9","SetVertexShaderConstantB",d3d_ok},
     {"Dev9","SetPixelShaderConstantF",d3d_ok},{"Dev9","SetPixelShaderConstantI",d3d_ok},{"Dev9","SetPixelShaderConstantB",d3d_ok},
     {"VS9","GetFunction",GetFunction9},{"PS9","GetFunction",GetFunction9},{"Decl9","GetDeclaration",GetFunction9},{"","TestCooperativeLevel",TestCooperativeLevel},
