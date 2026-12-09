@@ -1763,6 +1763,16 @@ static void show_2d(qd_t *q)
     glp_glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
     frames++;
     screenshot();
+    static uint32_t last_dump;
+    if (getenv("QRX_DARWIN_SHOT_LAST") && now - last_dump >= 500) {   /* debugging: the newest 2D screen as one file */
+        last_dump = now;
+        FILE *f = fopen(getenv("QRX_DARWIN_SHOT_LAST"), "wb");
+        if (f) {
+            fprintf(f, "P6\n%d %d\n255\n", W, H);
+            for (int i = 0; i < W * H; i++) { uint8_t c[3] = { (uint8_t)desk[i], (uint8_t)(desk[i] >> 8), (uint8_t)(desk[i] >> 16) }; fwrite(c, 1, 3, f); }
+            fclose(f);
+        }
+    }
     SDL_GL_SwapWindow(win);
 }
 
