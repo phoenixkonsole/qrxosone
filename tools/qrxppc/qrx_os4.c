@@ -2290,6 +2290,11 @@ static void callring(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
         return;
     }
     delays = 0;
+    if (!strcmp(iname, "dos.main") && !strcmp(mname, "Write") && qrx_mos_valid(m, qrx_os4_arg(m, 2), 9) &&
+        !memcmp(m->mem + qrx_os4_arg(m, 2), "Abnormal ", 9)) {
+        qrx_mos_log(m, "callring: abort() (lr %08x), the tasks:", m->ppc.cpu.lr);
+        qrx_mos_dump_tasks(m);          /* who called abort: the current task's return chain */
+    }
     if (!strncmp(mname, "Mutex", 5) || !strcmp(mname, "SetMem") || !strcmp(mname, "CopyMem") ||
         !strcmp(mname, "AllocVec") || !strcmp(mname, "FreeVec") || !strcmp(mname, "GetSysTime") ||
         !strcmp(mname, "GetTimezoneAttrs") || !strcmp(mname, "IDoSuperMethodA") || !strcmp(mname, "MoveMem"))

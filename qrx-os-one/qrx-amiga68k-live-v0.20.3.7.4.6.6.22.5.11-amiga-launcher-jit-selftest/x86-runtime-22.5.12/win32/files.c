@@ -1098,6 +1098,18 @@ static uint32_t do_open(qwin *w, const char *win, uint32_t flags)
 }
 FN(f_open) { char n[600]; qw_rd_str(w, a[0], n, sizeof(n)); return do_open(w, n, a[1]); }
 FN(f_wopen) { char n[600]; rd_path(w, a[0], 1, n, sizeof(n)); return do_open(w, n, a[1]); }
+/* CRT descriptors are file slots + 3 (0-2 are the standard streams), handles QF_HBASE + slot * 4 */
+FN(f_open_osfhandle) {
+    uint32_t i = (a[0] - QF_HBASE) / 4u;
+    (void)w;
+    if (a[0] < QF_HBASE || (a[0] & 3u) || i >= QF_MAX || g_f[i].type != QF_FILE) return 0xFFFFFFFFu;
+    return i + 3u;
+}
+FN(f_get_osfhandle) {
+    (void)w;
+    if (a[0] < 3) return 0xFFFFFFF6u - a[0];              /* STD_INPUT/OUTPUT/ERROR_HANDLE */
+    return fdf(a[0]) ? handle_of((int)(a[0] - 3)) : 0xFFFFFFFFu;
+}
 FN(f_read) {
     qfile *f = fdf(a[0]);
     uint8_t buf[4096];
@@ -1226,7 +1238,7 @@ const qhle qw_files[] = {
     M("fopen", f_fopen), M("_wfopen", f_wfopen), M("fclose", f_fclose), M("fread", f_fread), M("fseek", f_fseek), M("ftell", f_ftell),
     M("rewind", f_rewind), M("feof", f_feof), M("ferror", f_ferror), M("clearerr", f_clearerr), M("fgetc", f_fgetc), M("getc", f_fgetc),
     M("ungetc", f_ungetc), M("fgets", f_fgets), M("fputs", f_fputs), M("setvbuf", f_setvbuf), M("_fileno", f_fileno),
-    M("_open", f_open), M("_wopen", f_wopen), M("_read", f_read), M("_write", f_write), M("_close", f_close), M("_lseek", f_lseek),
+    M("_open", f_open), M("_open_osfhandle", f_open_osfhandle), M("_get_osfhandle", f_get_osfhandle), M("_wopen", f_wopen), M("_read", f_read), M("_write", f_write), M("_close", f_close), M("_lseek", f_lseek),
     M("_tell", f_tell), M("_eof", f_eof), M("_filelength", f_filelength), M("_access", f_access), M("remove", f_remove),
     M("_unlink", f_remove), M("rename", f_rename), M("_mkdir", f_mkdir), M("_chdir", f_chdir), M("_getcwd", f_getcwd),
     M("_stati64", f_stati64), M("_fstati64", f_fstati64),

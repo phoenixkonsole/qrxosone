@@ -742,6 +742,14 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   Fenstergrenzen-Abfrage (CSI 0 q), und CHA (CSI n G) wird zu CUP, Scrollbereiche und private
   Modi entfallen. Keine Prozesse (fork/exec/pipe: ENOSYS), keine Sockets. Nummern, die die
   öffentliche syscall.def nicht hat: 595 (ix_get_long, errno bei +3244), 688 stpcpy, 754 poll.
+- `xadmaster.library` (2026-12-09, `qrx_mos_xad.c`): xadmaster v13 mit zwei eingebauten Clients,
+  LhA (lh0, lh4-lh7 mit kanonischen Huffman-Tabellen, Header-Stufen 0, 1, 2) und Zip (stored,
+  deflate über zlib). xadAllocObjectA/FreeObjectA, xadRecogFileA, xadGetInfoA (Datei oder Speicher,
+  xadArchiveInfo 76 Byte, xadFileInfo 100 Byte mit Name, Größen, Datum, Kommentar), xadFileUnArcA
+  (Ausgabe in Datei mit Verzeichnisanlage und Überschreiben, oder in Speicher), xadFreeInfo,
+  xadGetErrorText, xadGetClientInfo. Keine Disk-Archive (DMS, ADF), keine weiteren Packer.
+  MUI dazu: `Textinput.mcc` wird als String-Klasse, `Textinputscroll.mcc` als TextEditor gebaut;
+  GetAttr spiegelt die Area-Daten eines herausgegebenen Objekts (Programme lesen `_rp(obj)`).
 - `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
   Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
   IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.

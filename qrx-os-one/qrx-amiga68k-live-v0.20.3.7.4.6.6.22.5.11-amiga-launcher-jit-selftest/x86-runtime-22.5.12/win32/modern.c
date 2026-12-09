@@ -41,6 +41,17 @@ FN(m_GetUserDefaultLocaleName) { static const char n[] = "en-US"; uint32_t i; if
 FN(m_one) { UNUSED; return 1; }
 FN(m_zero) { UNUSED; return 0; }
 FN(m_EnumSystemLocalesW) { UNUSED; return 1; }
+/* EnumSystemLocalesA(proc, flags): the one locale, US English, as "00000409" */
+FN(m_EnumSystemLocalesA) {
+    static uint32_t s;
+    static const char id[] = "00000409";
+    uint32_t i;
+    if (!a[0]) { w->last_error = 87; return 0; }
+    if (!s) s = qw_alloc(w, sizeof(id));
+    for (i = 0; i < sizeof(id); i++) x86_wr8(C, s + i, (uint8_t)id[i]);
+    qw_call(w, a[0], 1, s, 0, 0, 0);
+    return 1;
+}
 FN(m_ShellExecuteW) { UNUSED; return 33; }                           /* > 32: "started" */
 FN(m_IsValidLocaleName) { UNUSED; return 1; }
 FN(m_GetConsoleMode) { if (a[1]) WR32(a[1], 3); return 1; }
@@ -595,7 +606,7 @@ uint32_t qw_shelllink_new(qwin *w, uint32_t iid, uint32_t ppv)
 const qhle qw_modern[] = {
     K("MapViewOfFileEx", m_MapViewOfFileEx, 6),
     K("LCMapStringEx", m_LCMapStringEx, 9), K("GetLocaleInfoEx", m_GetLocaleInfoEx, 4), K("GetUserDefaultLocaleName", m_GetUserDefaultLocaleName, 2),
-    K("IsValidLocaleName", m_IsValidLocaleName, 1), K("EnumSystemLocalesW", m_EnumSystemLocalesW, 2), K("EnumSystemLocalesEx", m_EnumSystemLocalesW, 4),
+    K("IsValidLocaleName", m_IsValidLocaleName, 1), K("EnumSystemLocalesW", m_EnumSystemLocalesW, 2), K("EnumSystemLocalesA", m_EnumSystemLocalesA, 2), K("EnumCalendarInfoA", m_EnumSystemLocalesW, 4), K("EnumCalendarInfoW", m_EnumSystemLocalesW, 4), K("EnumSystemLocalesEx", m_EnumSystemLocalesW, 4),
     K("CompareStringEx", m_CompareStringEx, 9), K("LocaleNameToLCID", m_LocaleNameToLCID, 2), K("LCIDToLocaleName", m_LCIDToLocaleName, 4),
     K("GetDateFormatW", m_GetDateFormatW, 6), K("GetTimeFormatW", m_GetTimeFormatW, 6), K("GetDateFormatEx", m_GetDateFormatEx, 7), K("GetTimeFormatEx", m_GetTimeFormatEx, 6),
     K("AreFileApisANSI", m_one, 0), K("ReadConsoleW", m_ReadConsoleW, 5), K("GetConsoleMode", m_GetConsoleMode, 2),
