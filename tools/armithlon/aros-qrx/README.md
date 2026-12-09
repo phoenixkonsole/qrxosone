@@ -600,14 +600,19 @@ start like native ones, by typing their name in a shell (also through `Path`, `R
 or by double-clicking their icon. `LoadSeg()` looks at the first 20 bytes of the file and, for
 a program it knows, gives the segments of its runner instead:
 - a 32-bit big-endian PowerPC ELF of type ET_REL (MorphOS) → `C:QRXMorphOS`
-- a 32-bit big-endian PowerPC ELF of type ET_EXEC or ET_DYN (AmigaOS 4) → `C:QRXOS4`
+- a 32-bit big-endian PowerPC ELF of type ET_EXEC (AmigaOS 4) → `C:QRXOS4` (ET_DYN files are
+  AmigaOS 4 shared objects, which QRXOS4 loads itself)
 - on m68k64, a 68k HUNK executable (this CPU's AROS cannot run its code) → `C:QRXOS3`
 
 The runner is only used when it is installed; otherwise `LoadSeg()` goes on as before. The
 runner finds the program itself: the shell sets PROGDIR: to the program's drawer and the command
 name to what was typed (`GetProgramDir()`, `GetProgramName()`); the Workbench passes the
 program's drawer and name in the WBStartup message. All arguments are the program's. If the
-runner's own name is its command name (`QRXMorphOS prog`), it works as before. Test:
+runner's own name is its command name (`QRXMorphOS prog`), it works as before. QRXMorphOS and
+QRXOS4 (`qrx-os4.c`) do this. A MorphOS or AmigaOS 4 library that a native program opens from
+LIBS: also loads as the runner; ramlib finds no library in it, and OpenLibrary() returns 0 (tested
+with an OS4 library). On a host file system a program needs the Unix x bit, or the shell does not
+run it (no `e` flag). Test:
 `tools/qrxppc/test_mos_guest.sh` (MorphOS programs started by name and from the Workbench, with
 `WBOpen` from `build64.sh` and a tool icon). The Workbench starts a program without its own icon
 as a CLI program (as on AmigaOS); real programs bring their icons.
