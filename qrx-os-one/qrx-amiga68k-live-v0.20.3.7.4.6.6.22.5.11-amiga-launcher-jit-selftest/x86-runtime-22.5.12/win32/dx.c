@@ -631,6 +631,8 @@ FN(dd_CreateSurface) {                  /* (this, desc, pp, outer) */
         id = new_surface(w, idx_of(dd), sw, sh, bpp, (caps | 0x800) & ~0x4000u);
         if (!id) return E_FAIL_;
         s = &DXO(id - 1); s->offscreen = 1;
+        /* DDSD_LPSURFACE: the program's own memory, with its pitch (Blitz3D's images) */
+        if ((flags & 0x800u) && RD32(d + 36)) { s->mem = RD32(d + 36); if ((flags & 8u) && (int32_t)RD32(d + 16) > 0) s->pitch = (int)RD32(d + 16); publish(w, s); }
         if ((flags & 0x1000) && (RD32(d + 76) & 4u) && is_dxt(RD32(d + 80))) { dxt_attach(w, s, RD32(d + 80)); publish(w, s); }
         if (flags & 0x10000) { s->ck_on = 1; s->ck_lo = RD32(d + 64); s->ck_hi = RD32(d + 68); }
         /* The format the program chose, usually one with alpha for its textures. */
@@ -953,7 +955,42 @@ FN(s_GetClipper) {
     return DD_OK;
 }
 static int g_d3d_active;
+static int g_d3d_rt = -1;              /* the surface the Direct3D device draws on */
+static void d3d_host_present(qwin *w);
 static uint32_t call_host(qwin *w, const char *name, int n, const uint32_t *args);
+/* A 2D copy onto the surface Direct3D draws on lands in the host's frame: fetch it, copy, put it back */
+static uint32_t rt_args(dxobj *s, uint32_t *args);
+static int rt_is_host(dxobj *d) { return g_d3d_active && (d->primary || d->back || idx_of(d) == g_d3d_rt) && d->bpp >= 15 && !(d->caps & 0x20000u); }
+/* The frame is fetched once and put back before the next Direct3D call: a menu of many small
+   copies (Blitz3D's text) costs one round trip, not one per copy. */
+static int g_rt_open = -1;
+void (*qw_inproc_pre)(qwin *w, const char *name);   /* hostapi_inproc.c calls it before each host call */
+static void rt_close(qwin *w)
+{
+    if (g_rt_open >= 0) {
+        uint32_t args[5];
+        dxobj *d = &DXO(g_rt_open);
+        g_rt_open = -1;
+        call_host(w, "D3DL_UnlockRT", (int)rt_args(d, args), args);
+    }
+}
+static void rt_open(qwin *w, dxobj *d)
+{
+    uint32_t args[5];
+    if (g_rt_open == idx_of(d)) return;
+    rt_close(w);
+    call_host(w, "D3DL_LockRT", (int)rt_args(d, args), args);
+    g_rt_open = idx_of(d);
+}
+static void rt_pre(qwin *w, const char *n)
+{
+    if (g_rt_open >= 0 && !strncmp(n, "D3DL_", 5) && strcmp(n, "D3DL_LockRT") && strcmp(n, "D3DL_UnlockRT")) rt_close(w);
+}
+static void blit_rt(qwin *w, dxobj *d, int *dr, dxobj *s, int *sr, int key, uint32_t lo, uint32_t hi)
+{
+    if (rt_is_host(d) && s != d && !rt_is_host(s)) rt_open(w, d);
+    blit(w, d, dr, s, sr, key, lo, hi);
+}
 FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags, fx) */
     dxobj *d = sf(w, a[0]), *s = a[2] ? sf(w, a[2]) : NULL;
     uint32_t fl = a[4], fx = a[5];
@@ -1008,10 +1045,13 @@ FN(s_Blt) {                              /* (this, destrect, src, srcrect, flags
         if (w->verbose) qw_log(w, "IDirectDrawSurface::Blt flags %08x without source: ignored", fl);
         return DD_OK;
     }
+    /* A windowed program draws with Direct3D on an offscreen surface and copies it to the window's
+       primary (Blitz3D's Gun Wing): that copy shows the host's frame. */
+    if (g_d3d_active && d->primary && idx_of(s) == g_d3d_rt && !s->primary) { d3d_host_present(w); return DD_OK; }
     if (!rect_of(w, a[3], sr, s->sw, s->sh)) return DD_OK;
     memcpy(d->drawn, dr, sizeof(d->drawn));
-    if (fl & 0x10000) blit(w, d, dr, s, sr, 1, RD32(fx + 92), RD32(fx + 96));          /* KEYSRCOVERRIDE */
-    else blit(w, d, dr, s, sr, (fl & 0x8000) && s->ck_on, s->ck_lo, s->ck_hi);           /* KEYSRC */
+    if (fl & 0x10000) blit_rt(w, d, dr, s, sr, 1, RD32(fx + 92), RD32(fx + 96));       /* KEYSRCOVERRIDE */
+    else blit_rt(w, d, dr, s, sr, (fl & 0x8000) && s->ck_on, s->ck_lo, s->ck_hi);        /* KEYSRC */
     after_draw(w, d);
     return DD_OK;
 }
@@ -1022,7 +1062,7 @@ FN(s_BltFast) {                          /* (this, x, y, src, srcrect, trans) */
     if (!rect_of(w, a[4], sr, s->sw, s->sh)) return DD_OK;
     dr[0] = (int32_t)a[1]; dr[1] = (int32_t)a[2]; dr[2] = dr[0] + sr[2] - sr[0]; dr[3] = dr[1] + sr[3] - sr[1];
     memcpy(d->drawn, dr, sizeof(d->drawn));
-    blit(w, d, dr, s, sr, (a[5] & 1) && s->ck_on, s->ck_lo, s->ck_hi);
+    blit_rt(w, d, dr, s, sr, (a[5] & 1) && s->ck_on, s->ck_lo, s->ck_hi);
     after_draw(w, d);
     return DD_OK;
 }
@@ -1108,8 +1148,9 @@ FN(s_Lock) {                             /* (this, rect, desc, flags, event) */
     int r[4];
     if (!s || !a[2]) return DDERR_INVALIDPARAMS;
     rect_of(w, a[1], r, s->sw, s->sh);
-    if (g_d3d_active && (s->primary || s->back) && s->bpp >= 15 && !(s->caps & 0x20000u)) {
+    if (g_d3d_active && (s->primary || s->back || idx_of(s) == g_d3d_rt) && s->bpp >= 15 && !(s->caps & 0x20000u)) {
         uint32_t args[5];
+        rt_close(w);
         call_host(w, "D3DL_LockRT", (int)rt_args(s, args), args);
         g_rt_locked = (a[3] & 0x10u) ? -1 : idx_of(s);               /* DDLOCK_READONLY: nothing comes back */
     }
@@ -1171,6 +1212,7 @@ FN(s_GetDC) {                            /* memory DC on a 32-bit copy of the su
     qobj *o;
     int x, y;
     if (!s || !ccdc || !sel) return E_FAIL_;
+    if (rt_is_host(s)) rt_open(w, s);                    /* GDI text on the Direct3D frame */
     if (s->dc) { WR32(a[1], s->dc); return DD_OK; }
     pal = s->pal >= 0 ? DXO(s->pal).ent : (s->primary || s->back || s->dd < 0) ? NULL : NULL;
     if (!pal && s->bpp == 8 && s->dd >= 0) {               /* off-screen 8-bit: use the primary's palette */
@@ -1777,6 +1819,8 @@ FN(x_DirectInputCreateA) {               /* (hinst, version, pp, outer) */
     WR32(a[2], DXO(i).guest);
     return DD_OK;
 }
+/* DirectInputCreateEx (hinst, version, riid, pp, outer): IDirectInput2/7 share one vtable */
+FN(x_DirectInputCreateEx) { uint32_t b[4]; b[0] = a[0]; b[1] = a[1]; b[2] = a[3]; b[3] = a[4]; return x_DirectInputCreateA(w, b); }
 #define VT_DI8 27
 FN(x_DirectInput8Create) {               /* (hinst, version, riid, pp, outer) */
     int i = obj_new(w, OB_DI, VT_DI8);
@@ -1799,7 +1843,7 @@ static uint32_t call_host(qwin *w, const char *name, int n, const uint32_t *args
     int ok;
     return x86_call(C, qw_thunk(w, "d3dhost", name), n, args, &ok);
 }
-static void d3d_host_present(qwin *w) { uint32_t self = 0; call_host(w, LG("Present"), 1, &self); }
+static void d3d_host_present(qwin *w) { uint32_t self = 0; rt_close(w); call_host(w, LG("Present"), 1, &self); }
 static uint32_t com_new(qwin *w, int vt, uint32_t data)
 {
     uint32_t g = qw_alloc(w, 64);                     /* a viewport keeps its rectangle at +32 */
@@ -1992,6 +2036,8 @@ static uint32_t lg_open_device(qwin *w, uint32_t surface, int vt)
     args[0] = (uint32_t)s->sw; args[1] = (uint32_t)s->sh;
     call_host(w, LG("Open"), 2, args);
     g_d3d_active = 1;
+    g_d3d_rt = idx_of(s);
+    qw_inproc_pre = rt_pre;
     d3d_tell_zbuf(w);
     dev = com_new(w, vt, surface);
     return dev;
@@ -2508,12 +2554,12 @@ static const vslot vt_dev3[] = { LG_COM, VG("GetCaps", lg_Dev_GetCaps23, 3), VD(
     VD("ValidateDevice", 2), { NULL, NULL, 0, NULL } };
 static const vslot vt_dev7[] = { LG_COM, VD("GetCaps", 2), VG("EnumTextureFormats", lg_EnumTextureFormatsPF, 3), VH("BeginScene", LG("Scene"), 1), VH("EndScene", LG("Scene"), 1),
     VG("GetDirect3D", lg_Dev_GetDirect3D, 2), VD("SetRenderTarget", 3), VG("GetRenderTarget", lg_Dev_GetRenderTarget, 2), VH("Clear", LG("Clear"), 7), VH("SetTransform", LG("SetTransform"), 3), VH("GetTransform", LG("GetTransform"), 3),
-    VG("SetViewport", lg_Dev7_SetViewport, 2), VD("MultiplyTransform", 3), VD("GetViewport", 2), VD("SetMaterial", 2), VD("GetMaterial", 2), VD("SetLight", 3), VD("GetLight", 3),
+    VG("SetViewport", lg_Dev7_SetViewport, 2), VD("MultiplyTransform", 3), VD("GetViewport", 2), VH("SetMaterial", LG("Material"), 2), VD("GetMaterial", 2), VH("SetLight", LG("Light"), 3), VD("GetLight", 3),
     VH("SetRenderState", LG("SetRenderState"), 3), VH("GetRenderState", LG("GetRenderState"), 3), VD("BeginStateBlock", 1), VD("EndStateBlock", 2), VD("PreLoad", 2),
     VH("DrawPrimitive", LG("DrawFVF"), 6), VH("DrawIndexedPrimitive", LG("DrawIndexedFVF"), 8), VD("SetClipStatus", 2), VD("GetClipStatus", 2),
     VD("DrawPrimitiveStrided", 6), VD("DrawIndexedPrimitiveStrided", 8), VH("DrawPrimitiveVB", LG("DrawVB"), 6), VH("DrawIndexedPrimitiveVB", LG("DrawIndexedVB7"), 8),
     VD("ComputeSphereVisibility", 6), VD("GetTexture", 3), VH("SetTexture", LG("SetTexture7"), 3), VD("GetTextureStageState", 4), VH("SetTextureStageState", LG("TextureStage"), 4),
-    VD("ValidateDevice", 2), VD("ApplyStateBlock", 2), VD("CaptureStateBlock", 2), VD("DeleteStateBlock", 2), VD("CreateStateBlock", 3), VD("Load", 6), VD("LightEnable", 3),
+    VD("ValidateDevice", 2), VD("ApplyStateBlock", 2), VD("CaptureStateBlock", 2), VD("DeleteStateBlock", 2), VD("CreateStateBlock", 3), VD("Load", 6), VH("LightEnable", LG("LightEnable"), 3),
     VD("GetLightEnable", 3), VD("SetClipPlane", 3), VD("GetClipPlane", 3), VD("GetInfo", 4), { NULL, NULL, 0, NULL } };
 static const vslot vt_vp3[] = { LG_COM, VD("Initialize", 2), VG("GetViewport", lg_VP_GetViewport, 2), VG("SetViewport", lg_VP_SetViewport, 2), VD("TransformVertices", 5), VD("LightElements", 3),
     VG("SetBackground", lg_VP_SetBackground, 2), VD("GetBackground", 3), VD("SetBackgroundDepth", 2), VD("GetBackgroundDepth", 3), VG("Clear", lg_VP_Clear, 4), VG("AddLight", lg_VP_AddLight, 2), VG("DeleteLight", lg_VP_DeleteLight, 2),
@@ -2640,6 +2686,7 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
 }
 FN(x_DirectSoundCreate_init) { dx_init(w); return x_DirectSoundCreate(w, a); }
 FN(x_DirectInputCreateA_init) { dx_init(w); return x_DirectInputCreateA(w, a); }
+FN(x_DirectInputCreateEx_init) { dx_init(w); return x_DirectInputCreateEx(w, a); }
 FN(x_DirectInput8Create_init) { dx_init(w); return x_DirectInput8Create(w, a); }
 
 static uint32_t x_DirectDrawCreateClipper_init(qwin *w, uint32_t *a)
@@ -2685,6 +2732,6 @@ const qhle qw_dx[] = {
     { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundCreate8", 3, x_DirectSoundCreate_init }, { "dsound", "#11", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
     { "dsound", "DirectSoundCaptureCreate", 3, x_DirectSoundCaptureCreate }, { "dsound", "DirectSoundCaptureCreate8", 3, x_DirectSoundCaptureCreate },
     { "dsound", "DirectSoundCaptureEnumerateA", 2, x_DirectSoundCaptureEnumerate }, { "dsound", "DirectSoundCaptureEnumerateW", 2, x_DirectSoundCaptureEnumerate },
-    { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init }, { "dinput8", "DirectInput8Create", 5, x_DirectInput8Create_init },
+    { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init }, { "dinput", "DirectInputCreateEx", 5, x_DirectInputCreateEx_init }, { "dinput", "DirectInputCreateW", 4, x_DirectInputCreateA_init }, { "dinput8", "DirectInput8Create", 5, x_DirectInput8Create_init },
     { NULL, NULL, 0, NULL }
 };

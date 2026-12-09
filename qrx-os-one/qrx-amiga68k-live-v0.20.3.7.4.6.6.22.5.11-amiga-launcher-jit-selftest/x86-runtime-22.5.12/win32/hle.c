@@ -120,6 +120,9 @@ static void heap_report(qwin *w)
 #include <exec/memory.h>
 #define QW_HOST_RESERVE (3u * 1024u * 1024u)
 #endif
+/* A program without relocations whose image lies where the heap is (Gun Wing at 0x10000000,
+   Barrow Hill at 0x20000000): the heap leaves out that range. */
+uint32_t qw_hole_lo, qw_hole_hi;
 uint32_t qw_alloc(qwin *w, uint32_t n)
 {
     qblk **pp, *b;
@@ -144,6 +147,11 @@ uint32_t qw_alloc(qwin *w, uint32_t n)
         }
     }
 fresh:
+    /* the program's own image lies in the heap's range (it has no relocations): jump over it */
+    if (qw_hole_hi && w->heap_top < qw_hole_hi && (uint64_t)w->heap_top + n > qw_hole_lo && !w->heap_limit) {
+        w->heap_top = qw_hole_hi;
+        if (w->heap_mapped < qw_hole_hi) w->heap_mapped = qw_hole_hi;
+    }
     if ((uint64_t)w->heap_top + n > (w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT)) {
         /* the heap is full: a small request may still fit a big hole */
         if (n <= QW_SMALL_MAX) for (pp = &w->freel; *pp; pp = &(*pp)->next) {
@@ -166,6 +174,7 @@ fresh:
     a = w->heap_top;
     if (a + n > w->heap_mapped) {
         uint32_t need = ((a + n - w->heap_mapped) + 0xFFFFu) & ~0xFFFFu;
+        if (qw_hole_hi && w->heap_mapped < qw_hole_lo && w->heap_mapped + need > qw_hole_lo) need = qw_hole_lo - w->heap_mapped;
 #ifdef __AROS__
         /* Programs probe with ever smaller requests until one succeeds: refuse
          * early, so a too large probe neither pages the machine dry nor leaves
@@ -616,6 +625,22 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
         x86_map(c, 0x000C0000u, 0x00040000u, 0);              /* read-only from here on */
     }
     w->heap_top = w->heap_mapped = QW_HEAP_BASE;
+    qw_hole_lo = qw_hole_hi = 0;
+    if (n >= 0x40 && b[0] == 'M' && b[1] == 'Z') {
+        uint32_t pe = (uint32_t)b[0x3C] | (uint32_t)b[0x3D] << 8 | (uint32_t)b[0x3E] << 16 | (uint32_t)b[0x3F] << 24;
+        if ((uint64_t)pe + 0xF8 <= (uint64_t)n && !memcmp(b + pe, "PE\0\0", 4)) {
+            const uint8_t *o = b + pe + 24;
+            uint32_t pref = (uint32_t)o[28] | (uint32_t)o[29] << 8 | (uint32_t)o[30] << 16 | (uint32_t)o[31] << 24;
+            uint32_t sz = (uint32_t)o[56] | (uint32_t)o[57] << 8 | (uint32_t)o[58] << 16 | (uint32_t)o[59] << 24;
+            uint32_t rs = (uint32_t)o[140] | (uint32_t)o[141] << 8 | (uint32_t)o[142] << 16 | (uint32_t)o[143] << 24;
+            if (!rs && (uint64_t)pref + sz > QW_HEAP_BASE && pref < QW_HEAP_LIMIT && (uint64_t)pref + sz <= QW_HEAP_LIMIT && pref >= 0x00400000u) {
+                qw_hole_lo = pref & ~0xFFFFu;
+                qw_hole_hi = (pref + sz + 0xFFFFu) & ~0xFFFFu;
+                if (qw_hole_lo <= QW_HEAP_BASE) w->heap_top = w->heap_mapped = qw_hole_hi;
+                qw_log(w, "image at %08x-%08x lies in the heap's range: the heap leaves it out", pref, pref + sz);
+            }
+        }
+    }
     w->rand_seed = 1;
     /* command line: "prog" args */
     {

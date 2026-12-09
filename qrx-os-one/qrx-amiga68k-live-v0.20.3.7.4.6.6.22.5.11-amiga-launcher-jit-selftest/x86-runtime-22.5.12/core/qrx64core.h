@@ -90,6 +90,7 @@ void     x64_share_mem(x64cpu *c, x64cpu *of);
 static inline void x64_sync_mem(x64cpu *c);
 int      x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable);   /* zero-filled */
 int      x64_is_mapped(x64cpu *c, uint64_t addr);
+int      x64_range_has_mapped(x64cpu *c, uint64_t a, uint64_t end);
 x86page *x64_page(x64cpu *c, uint64_t addr);            /* the page entry (NULL if unmapped): flags X86_PG_W */
 /* MADV_DONTNEED: the private (not shared/host) pages of [addr, addr+size) read back as zero */
 void     x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size);

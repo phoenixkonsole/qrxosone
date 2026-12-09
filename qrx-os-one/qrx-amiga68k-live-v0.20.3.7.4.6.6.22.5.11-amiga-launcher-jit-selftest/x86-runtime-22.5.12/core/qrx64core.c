@@ -211,6 +211,25 @@ void x64_unmap(x64cpu *c, uint64_t addr, uint64_t size)
     }
 }
 int x64_is_mapped(x64cpu *c, uint64_t addr) { return pg(c, addr) != NULL; }
+/* Is any page in [a, end) mapped?  Same result as a per-page x64_is_mapped loop, but a NULL
+ * level-1 slot skips 64 GB and a NULL level-2 slot skips 16 MB at once, so probing a large,
+ * untouched range (a fresh mmap of a V8/glibc reservation) is a handful of pointer tests
+ * instead of hundreds of thousands of page-table walks. */
+int x64_range_has_mapped(x64cpu *c, uint64_t a, uint64_t end)
+{
+    while (a < end) {
+        x86page **l2, *l3;
+        unsigned i3;
+        if (a >> X64_VA_BITS) return 0;                                 /* above the usable VA space */
+        l2 = c->mem->l1[(unsigned)(a >> 36)];
+        if (!l2) { a = (a & ~((1ull << 36) - 1u)) + (1ull << 36); continue; }
+        l3 = l2[(unsigned)(a >> 24) & (X64_L2 - 1u)];
+        if (!l3) { a = (a & ~((1ull << 24) - 1u)) + (1ull << 24); continue; }
+        for (i3 = (unsigned)(a >> 12) & (X64_L3 - 1u); i3 < X64_L3 && a < end; i3++, a += X86_PAGE_SIZE)
+            if (l3[i3].mem) return 1;
+    }
+    return 0;
+}
 x86page *x64_page(x64cpu *c, uint64_t addr) { return pg(c, addr); }
 void x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size)
 {

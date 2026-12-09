@@ -195,6 +195,14 @@ static int is_event(qd_t *q, uint32_t e) { return e && qd_r32(q, e) == EV_MAGIC;
 static uint32_t posted[PQ];
 static int posted_n;
 static void post_event(uint32_t e) { if (posted_n < PQ) posted[posted_n++] = e; }
+/* Apple events (see below) */
+#define MAX_AE 8
+static struct { uint32_t cls, id, upp, refcon; } ae_handlers[64];
+static int n_ae_handlers;
+static struct { uint32_t cls, id; int posted, done; double resend_at; char text[1024]; } ae_queue[MAX_AE];
+static int n_ae_queue;
+static uint32_t ae_run(qd_t *q, int k);
+static void ae_post_ready(qd_t *q);
 
 typedef struct { uint32_t target, upp, userdata, ref; int n; uint32_t types[32][2]; } handler_t;
 #define MAX_HANDLERS 256
@@ -279,6 +287,7 @@ static uint32_t mouse_event(qd_t *q)
 static uint32_t next_event(qd_t *q)
 {
     qd_host_pump(q);
+    if (n_ae_queue) ae_post_ready(q);
     if (posted_n) {
         uint32_t e = posted[0];
         memmove(posted, posted + 1, --posted_n * sizeof *posted);
@@ -373,6 +382,13 @@ static void f_GetEventParameter(qd_t *q)
         if (cls != FOURCC('t', 'e', 'x', 't')) { RET(eventParameterNotFoundErr); return; }
         buf[0] = 0; buf[1] = (uint8_t)qd_r32(q, e + EV_KCHR); n = 2; t = FOURCC('u', 't', 'x', 't');
         break;
+    case FOURCC('e', 'v', 'c', 'l'):              /* kEventParamAEEventClass / ID of a kEventAppleEvent */
+    case FOURCC('e', 'v', 'i', 'd'): {
+        int k = (int)qd_r32(q, e + EV_CMD) - 1;
+        if (cls != FOURCC('e', 'p', 'p', 'c') || k < 0 || k >= n_ae_queue) { RET(eventParameterNotFoundErr); return; }
+        PUT32(name == FOURCC('e', 'v', 'c', 'l') ? ae_queue[k].cls : ae_queue[k].id); t = FOURCC('t', 'y', 'p', 'e');
+        break;
+    }
     case FOURCC('t', 's', 's', 'l'):              /* kEventParamTextInputSendSLRec: Roman, English */
         if (cls != FOURCC('t', 'e', 'x', 't')) { RET(eventParameterNotFoundErr); return; }
         n = 4; t = FOURCC('i', 'n', 't', 'l');
@@ -578,6 +594,9 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
             qd_w32(q, e + EV_KIND, 2);          /* the standard handler: an unhandled update becomes DrawContent */
             r = call_handlers(q, e, target);
             qd_host_mark_2d();
+        } else if (cls == FOURCC('e', 'p', 'p', 'c') && kind == 1) {   /* standard handler: AEProcessAppleEvent */
+            ae_run(q, (int)qd_r32(q, e + EV_CMD) - 1);
+            r = noErr;
         } else if (cls == FOURCC('a', 'p', 'p', 'l') && kind == 3) {   /* default quit: leave the loop */
             app_loop_quit = 1;
             r = noErr;
@@ -589,6 +608,9 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
     if (qd_r32(q, e + EV_CLASS) == FOURCC('w', 'i', 'n', 'd') && (qd_r32(q, e + EV_KIND) == 1 || qd_r32(q, e + EV_KIND) == 2)) {
         upd_clear(q, qd_r32(q, e + EV_WIN));              /* the update has been drawn (EndUpdate) */
     }
+    if (getenv("QRX_DARWIN_TRACE_EVENTS") && qd_r32(q, e + EV_CLASS) != FOURCC('w', 'i', 'n', 'd'))
+        fprintf(stderr, "qrx-darwin: event '%.4s' %u -> %d\n", (char *)&(uint32_t){ __builtin_bswap32(qd_r32(q, e + EV_CLASS)) },
+                qd_r32(q, e + EV_KIND), (int32_t)r);
     return r;
 }
 static void f_SendEventToEventTarget(qd_t *q) { RET(is_event(q, A(0)) ? dispatch_event(q, A(0), A(1)) : (uint32_t)paramErr); }
@@ -1341,7 +1363,13 @@ static void f_GlobalToLocal(qd_t *q)
     qd_w16(q, A(0), (uint16_t)((int16_t)qd_r16(q, A(0)) - dv));
     qd_w16(q, A(0) + 2, (uint16_t)((int16_t)qd_r16(q, A(0) + 2) - dh));
 }
-static void f_GetWindowActivationScope(qd_t *q) { if (A(1)) qd_w32(q, A(1), 1); RET(noErr); }   /* kWindowActivationScopeAll */
+/* kWindowActivationScopeAll (2) for documents and dialogs, Independent (1) for floating, utility, help, toolbar and overlay windows */
+static void f_GetWindowActivationScope(qd_t *q)
+{
+    uint32_t c = is_window(q, A(0)) ? qd_r32(q, A(0) + WN_CLASS) : 6;
+    if (A(1)) qd_w32(q, A(1), c == 5 || c == 8 || c == 10 || c == 12 || c == 14 ? 1 : 2);
+    RET(noErr);
+}
 static void f_HideWindow(qd_t *q) { if (is_window(q, A(0))) { qd_w32(q, A(0) + WN_VISIBLE, 0); qd_host_mark_2d(); } }
 static void f_IsWindowVisible(qd_t *q) { RET(is_window(q, A(0)) && qd_r32(q, A(0) + WN_VISIBLE)); }
 /* windows are never collapsed into the Dock here */
@@ -1589,7 +1617,8 @@ static void select_window(qd_t *q, uint32_t w)
 }
 static void f_SelectWindow(qd_t *q)
 {
-    front_window = 0; select_window(q, A(0));                       /* the previous front window gets kEventWindowDeactivated */
+    front_window = 0;                             /* no kEventWindowDeactivated for the old one: Opera crashes on it (open) */
+    select_window(q, A(0));
 }
 /* the topmost visible window at a global point; part: inContent 3, inDrag (title bar) 4 */
 static uint32_t window_at(qd_t *q, int x, int y, int *part)
@@ -1736,7 +1765,9 @@ static void f_LMGetHiliteRGB(qd_t *q) { put_rgb(q, A(0), 0xB5B5, 0xD5D5, 0xFFFF)
 static void f_GetThemeBrushAsColor(qd_t *q)   /* (brush, depth, isColor, RGBColor *) */
 {
     int32_t b = (int32_t)A(0);
-    if (b == 3 || b == 4) put_rgb(q, A(3), 0xB5B5, 0xD5D5, 0xFFFF);          /* highlights */
+    if (b == -3 || b == 19) put_rgb(q, A(3), 0xB5B5, 0xD5D5, 0xFFFF);        /* primary highlight, focus highlight */
+    else if (b == -4) put_rgb(q, A(3), 0xD4D4, 0xD4D4, 0xD4D4);             /* secondary (inactive) highlight */
+    else if (b == 3 || b == 4) put_rgb(q, A(3), 0xB5B5, 0xD5D5, 0xFFFF);
     else if (b == 2 || b == 6 || b == 52) put_rgb(q, A(3), 0, 0, 0);        /* black, primary text */
     else put_rgb(q, A(3), 0xFFFF, 0xFFFF, 0xFFFF);
     RET(noErr);
@@ -1938,6 +1969,168 @@ static void f_StringToNum(qd_t *q)
     pstr(q, A(0), b, sizeof b);
     qd_w32(q, A(1), (uint32_t)atoi(b));
 }
+/* ======== Apple events: installed handlers and the 'GURL' events of URLs given on the command line ========
+ * an AppleEvent here is an AEDesc { 'aevt', 0x41450000 + index }; its direct object is the URL as text */
+void qd_ae_queue_url(const char *url)
+{
+    if (n_ae_queue >= MAX_AE) return;
+    ae_queue[n_ae_queue].cls = ae_queue[n_ae_queue].id = FOURCC('G', 'U', 'R', 'L');
+    snprintf(ae_queue[n_ae_queue].text, sizeof ae_queue[0].text, "%s", url);
+    n_ae_queue++;
+}
+static int ae_find_handler(uint32_t cls, uint32_t id)
+{
+    for (int i = n_ae_handlers - 1; i >= 0; i--)
+        if ((ae_handlers[i].cls == cls || ae_handlers[i].cls == FOURCC('*', '*', '*', '*'))
+            && (ae_handlers[i].id == id || ae_handlers[i].id == FOURCC('*', '*', '*', '*'))) return i;
+    return -1;
+}
+/* waiting events whose handler now exists go out as kEventAppleEvent */
+static void ae_post_ready(qd_t *q)
+{
+    for (int k = 0; k < n_ae_queue; k++)
+        if (ae_queue[k].resend_at > 0 && now_s() >= ae_queue[k].resend_at) {
+            ae_queue[k].resend_at = 0;
+            uint32_t e = new_event(q, FOURCC('e', 'p', 'p', 'c'), 1);
+            qd_w32(q, e + EV_CMD, (uint32_t)k + 1);
+            post_event(e);
+        }
+    for (int k = 0; k < n_ae_queue; k++)
+        if (!ae_queue[k].posted && ae_find_handler(ae_queue[k].cls, ae_queue[k].id) >= 0) {
+            ae_queue[k].posted = 1;
+            uint32_t e = new_event(q, FOURCC('e', 'p', 'p', 'c'), 1);
+            qd_w32(q, e + EV_CMD, (uint32_t)k + 1);
+            post_event(e);
+        }
+}
+static uint32_t ae_run(qd_t *q, int k)
+{
+    if (k < 0 || k >= n_ae_queue || ae_queue[k].done) return (uint32_t)-1708;   /* errAEEventNotHandled */
+    int h = ae_find_handler(ae_queue[k].cls, ae_queue[k].id);
+    if (h < 0) return (uint32_t)-1708;
+    ae_queue[k].done = 1;
+    uint32_t d = qd_malloc(q, 16);
+    qd_w32(q, d, FOURCC('a', 'e', 'v', 't')); qd_w32(q, d + 4, 0x41450000u + (uint32_t)k);
+    qd_w32(q, d + 8, FOURCC('n', 'u', 'l', 'l')); qd_w32(q, d + 12, 0);
+    if (getenv("QRX_DARWIN_TRACE_EVENTS")) fprintf(stderr, "qrx-darwin: apple event '%.4s' '%.4s' %s\n",
+        (char *)&(uint32_t){ __builtin_bswap32(ae_queue[k].cls) }, (char *)&(uint32_t){ __builtin_bswap32(ae_queue[k].id) }, ae_queue[k].text);
+    uint32_t args[3] = { d, d + 8, ae_handlers[h].refcon };
+    return qd_call(q, ae_handlers[h].upp, 3, args);
+}
+static int ae_index(qd_t *q, uint32_t desc)
+{
+    if (!desc) return -1;
+    uint32_t h = qd_r32(q, desc + 4);
+    return (h & 0xFFFF0000u) == 0x41450000u && (h & 0xFFFF) < (uint32_t)n_ae_queue ? (int)(h & 0xFFFF) : -1;
+}
+/* AESend(ae, reply, mode, ...): an event the program sends to itself (descriptors made from a delivered one)
+ * goes back into the queue as kEventAppleEvent; anything else is accepted and dropped */
+static void f_AESend(qd_t *q)
+{
+    int k = ae_index(q, A(0));
+    if (A(1)) { qd_w32(q, A(1), FOURCC('n', 'u', 'l', 'l')); qd_w32(q, A(1) + 4, 0); }
+    if (k >= 0) {                       /* programs resend to themselves until they are ready: not at once */
+        ae_queue[k].done = 0;
+        ae_queue[k].resend_at = now_s() + 0.2;
+    }
+    RET(noErr);
+}
+/* AEInstallEventHandler(class, id, upp, refcon, isSystem) */
+static void f_AEInstallEventHandler(qd_t *q)
+{
+    if (n_ae_handlers < 64) {
+        ae_handlers[n_ae_handlers].cls = A(0); ae_handlers[n_ae_handlers].id = A(1);
+        ae_handlers[n_ae_handlers].upp = A(2); ae_handlers[n_ae_handlers].refcon = A(3);
+        n_ae_handlers++;
+    }
+    ae_post_ready(q);
+    RET(noErr);
+}
+/* AEProcessAppleEvent(const EventRecord *): kHighLevelEvent with message = class, where = id */
+static void f_AEProcessAppleEvent(qd_t *q)
+{
+    uint32_t er = A(0);
+    if (!er || qd_r16(q, er) != 23) { RET((uint32_t)-1708); return; }
+    uint32_t cls = qd_r32(q, er + 2), id = qd_r32(q, er + 10);
+    for (int k = 0; k < n_ae_queue; k++)
+        if (ae_queue[k].posted && !ae_queue[k].done && ae_queue[k].cls == cls && ae_queue[k].id == id) { RET(ae_run(q, k)); return; }
+    RET((uint32_t)-1708);
+}
+static void put_ae_text(qd_t *q, int k, uint32_t type_out, uint32_t data, uint32_t max, uint32_t size_out)
+{
+    uint32_t n = (uint32_t)strlen(ae_queue[k].text);
+    if (type_out) qd_w32(q, type_out, FOURCC('T', 'E', 'X', 'T'));
+    if (data) memcpy(qd_ptr(q, data), ae_queue[k].text, n < max ? n : max);
+    if (size_out) qd_w32(q, size_out, n);
+}
+/* AEGetParamPtr(ae, keyword, desiredType, &type, data, maxSize, &actualSize): only the direct object */
+static void f_AEGetParamPtr(qd_t *q)
+{
+    int k = ae_index(q, A(0));
+    if (k < 0 || A(1) != FOURCC('-', '-', '-', '-')) { RET((uint32_t)-1701); return; }
+    put_ae_text(q, k, A(3), A(4), A(5), A(6));
+    RET(noErr);
+}
+/* AEGetParamDesc(ae, keyword, desiredType, AEDesc *): a 'TEXT' descriptor that keeps the event's index */
+static void f_AEGetParamDescTB(qd_t *q)
+{
+    int k = ae_index(q, A(0));
+    if (k < 0 || A(1) != FOURCC('-', '-', '-', '-') || !A(3)) { RET((uint32_t)-1701); return; }
+    qd_w32(q, A(3), FOURCC('T', 'E', 'X', 'T'));
+    qd_w32(q, A(3) + 4, 0x41450000u + (uint32_t)k);
+    RET(noErr);
+}
+static void f_AEGetDescDataSize(qd_t *q) { int k = ae_index(q, A(0)); RET(k < 0 ? 0 : (uint32_t)strlen(ae_queue[k].text)); }
+static void f_AEGetDescData(qd_t *q)
+{
+    int k = ae_index(q, A(0));
+    if (k < 0) { RET((uint32_t)-1701); return; }
+    put_ae_text(q, k, 0, A(1), A(2), 0);
+    RET(noErr);
+}
+/* AEGetAttributePtr: event class and id; nothing else is there (keyMissedKeywordAttr included) */
+static void f_AEGetAttributePtr(qd_t *q)
+{
+    int k = ae_index(q, A(0));
+    uint32_t v;
+    if (k >= 0 && A(1) == FOURCC('e', 'v', 'c', 'l')) v = ae_queue[k].cls;
+    else if (k >= 0 && A(1) == FOURCC('e', 'v', 'i', 'd')) v = ae_queue[k].id;
+    else { RET((uint32_t)-1701); return; }
+    if (A(3)) qd_w32(q, A(3), FOURCC('t', 'y', 'p', 'e'));
+    if (A(4) && A(5) >= 4) qd_w32(q, A(4), v);
+    if (A(6)) qd_w32(q, A(6), 4);
+    RET(noErr);
+}
+/* ConvertEventRefToEventRecord: a kEventAppleEvent becomes a kHighLevelEvent record */
+static void f_ConvertEventRefToEventRecordTB(qd_t *q)
+{
+    uint32_t e = A(0), er = A(1);
+    if (!er) { RET(0); return; }
+    memset(qd_ptr(q, er), 0, 16);
+    if (is_event(q, e) && qd_r32(q, e + EV_CLASS) == FOURCC('e', 'p', 'p', 'c')) {
+        int k = (int)qd_r32(q, e + EV_CMD) - 1;
+        if (k >= 0 && k < n_ae_queue) {
+            qd_w16(q, er, 23);
+            qd_w32(q, er + 2, ae_queue[k].cls);
+            qd_w32(q, er + 10, ae_queue[k].id);
+            RET(1);
+            return;
+        }
+    }
+    RET(0);
+}
+/* AEDuplicateDesc(const AEDesc *, AEDesc *): descriptors here are values, so a copy is the same descriptor */
+static void f_AEDuplicateDesc(qd_t *q)
+{
+    if (!A(1)) { RET(paramErr); return; }
+    if (A(0)) { qd_w32(q, A(1), qd_r32(q, A(0))); qd_w32(q, A(1) + 4, qd_r32(q, A(0) + 4)); }
+    else { qd_w32(q, A(1), FOURCC('n', 'u', 'l', 'l')); qd_w32(q, A(1) + 4, 0); }
+    RET(noErr);
+}
+static uint32_t tsm_active;
+static void f_ActivateTSMDocument(qd_t *q) { tsm_active = A(0); RET(noErr); }
+static void f_DeactivateTSMDocument(qd_t *q) { if (tsm_active == A(0)) tsm_active = 0; RET(noErr); }
+static void f_TSMGetActiveDocument(qd_t *q) { RET(tsm_active); }
 static void f_NavError(qd_t *q) { RET(userCanceledErr); }
 static void f_ICStart(qd_t *q) { RET(-108); }
 
@@ -2580,7 +2773,7 @@ const qd_export_t qd_toolbox[] = {
     X(GetWindowGroupAttributes), Z(SetWindowGroupParent), Z(SetWindowGroupLevel), Z(SetWindowGroupName), Z(ReleaseWindowGroup),
     Z(RetainWindowGroup), Z(SetWindowGroupOwner), Z(ChangeWindowGroupAttributes), Z(SendWindowGroupBehind),
     X(SetWindowProperty), X(GetWindowProperty), X(GetWindowPropertySize), X(RemoveWindowProperty),
-    X(CreateRootControl), X(GetRootControl), X(NewTSMDocument), Z(ActivateTSMDocument), Z(DeactivateTSMDocument),
+    X(CreateRootControl), X(GetRootControl), X(NewTSMDocument), X(ActivateTSMDocument), X(DeactivateTSMDocument), X(TSMGetActiveDocument), X(AEDuplicateDesc), { "_KeyScript", noop },
     Z(DeleteTSMDocument), Z(FixTSMDocument), { "_NewDragTrackingHandlerUPP", f_NewDragHandlerUPP },
     { "_NewDragReceiveHandlerUPP", f_NewDragHandlerUPP }, Z(InstallTrackingHandler), Z(InstallReceiveHandler),
     Z(RemoveTrackingHandler), Z(RemoveReceiveHandler), Z(DisposeDragTrackingHandlerUPP), Z(DisposeDragReceiveHandlerUPP),
@@ -2601,7 +2794,9 @@ const qd_export_t qd_toolbox[] = {
     { "_NavCompleteSave", ret0 }, { "_NavDisposeReply", ret0 }, { "_ICStart", f_ICStart }, Z(ICStop),
     { "_ICLaunchURL", f_ICStart },
     { "_AECountItems", f_NavError }, { "_AECreateDesc", f_NavError }, Z(AEDisposeDesc), { "_AEGetNthPtr", f_NavError },
-    Z(AEInstallEventHandler), { "_NewAEEventHandlerUPP", f_NewUPP },
+    X(AEInstallEventHandler), X(AESend), { "_NewAEEventHandlerUPP", f_NewUPP }, X(AEProcessAppleEvent), X(AEGetParamPtr),
+    { "_AEGetParamDesc", f_AEGetParamDescTB }, X(AEGetDescDataSize), X(AEGetDescData), X(AEGetAttributePtr),
+    { "_ConvertEventRefToEventRecord", f_ConvertEventRefToEventRecordTB },
     /* CoreGraphics */
     X(CGGetDisplaysWithRect), X(CGGetDisplaysWithOpenGLDisplayMask), X(CGDisplayIDToOpenGLDisplayMask),
     X(CGDisplayBitsPerSample), X(CGDisplaySamplesPerPixel), X(CGDisplayBytesPerRow), X(CGGetDisplayTransferByFormula),
