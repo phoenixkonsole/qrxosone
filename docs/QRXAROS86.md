@@ -304,3 +304,11 @@ QRXAROS86 [--trace] [--stats] [--assign NAME=dir]... program [arguments]
 
 `gen_layout.py <AROS gen/include> aros86_layout.h` regenerates the structure layouts after a change
 of the AROS headers.
+
+InstallerLG (i386) was clicked through in the guest with `--events`
+(user level, dry run, target directory). Its `getassign` needs the DOS list:
+`LockDosList`, `AttemptLockDosList`, `FindDosEntry`, `NextDosEntry` and
+`UnLockDosList` are now provided. `FindDosEntry` builds a `DosList` entry
+for a name that `Lock("NAME:")` resolves; `NextDosEntry` returns no further
+entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
+"Installation complete" ([picture](aminet/installerlg-qrxaros86.png)).
