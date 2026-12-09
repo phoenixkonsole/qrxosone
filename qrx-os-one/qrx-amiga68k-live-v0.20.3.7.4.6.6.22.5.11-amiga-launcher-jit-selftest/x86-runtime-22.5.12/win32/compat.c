@@ -1344,7 +1344,7 @@ static int ini_find(FILE *f, const char *sec, const char *key, char *out, size_t
     while (fgets(line, sizeof(line), f)) {
         char *s = line, *e;
         while (*s == ' ' || *s == '\t') s++;
-        for (e = s + strlen(s); e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '); ) *--e = 0;
+        for (e = s + strlen(s); e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'); ) *--e = 0;
         if (*s == '[') {
             e = strchr(s, ']');
             if (e) *e = 0;
@@ -1359,6 +1359,11 @@ static int ini_find(FILE *f, const char *sec, const char *key, char *out, size_t
         if (!strcasecmp(s, key)) {
             e++;
             while (*e == ' ' || *e == '\t') e++;
+            {   /* Windows drops one pair of quotes around the value (Battle for Naboo's
+                   setup.ini: Splash1 = "Scrn_01.bmp") */
+                size_t L = strlen(e);
+                if (L >= 2 && (e[0] == '"' || e[0] == '\'') && e[L - 1] == e[0]) { e[L - 1] = 0; e++; }
+            }
             snprintf(out, max, "%s", e);
             return 1;
         }
@@ -1643,6 +1648,22 @@ FN(c_CharToOemA) {
     for (;; i++) { uint8_t ch = (uint8_t)RD8(a[0] + i); WR8(a[1] + i, ch); if (!ch) break; }
     return 1;
 }
+/* SendMessageTimeout (hwnd, msg, wp, lp, flags, timeout, &result): a broadcast (Wise setups
+   announce WM_SETTINGCHANGE) reaches no other program; otherwise a plain SendMessage. */
+static uint32_t send_timeout(qwin *w, uint32_t *a, const char *send)
+{
+    uint32_t r = 0;
+    if (a[0] != 0xFFFFu && a[0]) r = call_api(w, "user32", send, a);
+    if (a[6]) WR32(a[6], r);
+    return 1;
+}
+FN(c_SendMessageTimeoutA) { return send_timeout(w, a, "SendMessageA"); }
+FN(c_SendMessageTimeoutW) { return send_timeout(w, a, "SendMessageW"); }
+/* CharToOemBuff/OemToCharBuff: the same copy for a counted buffer. */
+FN(c_CharToOemBuffA) { uint32_t i; for (i = 0; i < a[2]; i++) WR8(a[1] + i, RD8(a[0] + i)); (void)w; return 1; }
+/* Only MM_TEXT is kept, so window and viewport extents are 1:1 and the origins 0,0. */
+FN(c_GetExtEx1) { if (a[1]) { WR32(a[1], 1); WR32(a[1] + 4, 1); } (void)w; return 1; }
+FN(c_GetOrgEx0) { if (a[1]) { WR32(a[1], 0); WR32(a[1] + 4, 0); } (void)w; return 1; }
 /* DrawTextEx is DrawText; the DRAWTEXTPARAMS margins and tab length are left out. */
 FN(c_DrawTextExA) { uint32_t b[5]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3]; b[4] = a[4]; return call_api(w, "user32", "DrawTextA", b); }
 FN(c_DrawTextExW) { uint32_t b[5]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3]; b[4] = a[4]; return call_api(w, "user32", "DrawTextW", b); }
@@ -3893,6 +3914,18 @@ FN(c_LZCopy) {
 /* VerInstallFile (flags, source name, dest name, source dir, dest dir, current dir, temp file,
    temp length): the source copied to the destination, unpacked if it is LZ-compressed (SZDD).
    3DMark2001's setup installs its engine (IKERNEL.EX_) so. 0 is success. */
+/* VerFindFileA (flags, file, windir, appdir, curdir, &curlen, destdir, &destlen): a shared file
+   (VFFF_ISSHAREDFILE) goes to the system folder, any other one to the program's folder; no
+   older copy is looked for (Out of the Park Baseball 3's Wise setup) */
+FN(c_VerFindFileA) {
+    char dest[300];
+    uint32_t n;
+    if (a[0] & 1u) snprintf(dest, sizeof(dest), "C:\\WINDOWS\\SYSTEM\\");
+    else rd_str(w, a[3], dest, sizeof(dest));
+    if (a[5]) { n = RD32(a[5]); if (a[4] && n) WR8(a[4], 0); WR32(a[5], 1); }
+    if (a[7]) { n = RD32(a[7]); if (a[6] && n) wr_str(w, a[6], n, dest); WR32(a[7], (uint32_t)strlen(dest) + 1); }
+    return 0;
+}
 FN(c_VerInstallFileA) {
     char sn[260], dn[260], sd[300], dd[300], src[600], dst[600], hs[1200], hd[1200];
     FILE *f;
@@ -3979,6 +4012,8 @@ FN(c_CoRegisterClassObject) {                                  /* (clsid, factor
     }
     return 0;
 }
+/* ACM 4.0 (Windows 98/2000/XP) */
+FN(c_acmGetVersion) { (void)w; (void)a; return 0x04000000u; }
 FN(c_acmMetrics) { if (a[2]) WR32(a[2], a[1] == 50 ? 50u : 0u); return 0; }
 static uint32_t g_prio_class = 0x20, g_thread_prio;
 FN(c_SetPriorityClass) { (void)w; g_prio_class = a[1]; return 1; }
@@ -4514,7 +4549,7 @@ const qhle qw_compat[] = {
     /* user32 */
     U("WaitForInputIdle", c_ok0, 2), U("GetWindowThreadProcessId", c_GetWindowThreadProcessId, 2),
     U("EnumThreadWindows", c_ok1, 3), U("EnumWindows", c_ok1, 2), U("SetSysColors", c_ok1, 3),
-    U("GetKeyNameTextA", c_GetKeyNameTextA, 3), U("CharUpperBuffA", c_CharUpperBuffA, 2), U("CharLowerBuffA", c_CharLowerBuffA, 2), U("CharToOemA", c_CharToOemA, 2), U("OemToCharA", c_CharToOemA, 2),
+    U("GetKeyNameTextA", c_GetKeyNameTextA, 3), U("CharUpperBuffA", c_CharUpperBuffA, 2), U("CharLowerBuffA", c_CharLowerBuffA, 2), U("CharToOemA", c_CharToOemA, 2), U("OemToCharA", c_CharToOemA, 2), U("OemToCharBuffA", c_CharToOemBuffA, 3), U("SendMessageTimeoutA", c_SendMessageTimeoutA, 7), U("SendMessageTimeoutW", c_SendMessageTimeoutW, 7), U("CharToOemBuffA", c_CharToOemBuffA, 3),
     U("mouse_event", c_ok0, 5), U("keybd_event", c_ok0, 4), U("GetCaretBlinkTime", c_ok1, 0), U("GetDoubleClickTime", c_ok1, 0),
     U("ShowWindowAsync", c_ok1, 2), U("CloseWindow", c_ok1, 1), U("SetScrollPos", c_ok0, 4), U("SetScrollRange", c_ok1, 5), U("GetScrollPos", c_ok0, 2),
     U("ShowScrollBar", c_ok1, 3), U("SetScrollInfo", c_ok0, 4), U("GetKeyboardType", c_ok0, 1), U("GetInputState", c_ok0, 0),
@@ -4550,11 +4585,11 @@ const qhle qw_compat[] = {
     K("FindFirstFileA", c_FindFirstFileA, 2), K("FindNextFileA", c_FindNextFileA, 2), K("FindClose", c_FindClose, 1),
     { "comctl32", "#17", 0, c_ok0 }, { "comctl32", "InitCommonControls", 0, c_ok0 },
     G("GetPaletteEntries", qw_gdi_GetPaletteEntries, 4), G("GetDIBColorTable", c_GetDIBColorTable, 4), G("RectVisible", c_ok1, 2), G("PtVisible", c_ok1, 3),
-    G("GetClipBox", c_GetClipBox, 2), G("SetWindowExtEx", c_ok1, 4), G("SetViewportExtEx", c_ok1, 4), G("OffsetViewportOrgEx", c_ok1, 4),
+    G("GetClipBox", c_GetClipBox, 2), G("SetWindowExtEx", c_ok1, 4), G("SetViewportExtEx", c_ok1, 4), G("GetViewportExtEx", c_GetExtEx1, 2), G("GetWindowExtEx", c_GetExtEx1, 2), G("OffsetViewportOrgEx", c_ok1, 4),
     G("ScaleViewportExtEx", c_ok1, 6), G("ScaleWindowExtEx", c_ok1, 6), G("GetCharWidthA", c_GetCharWidthA, 4), G("DPtoLP", c_ok1, 3), G("LPtoDP", c_ok1, 3),
     G("SetRectRgn", c_ok1, 5), G("CombineRgn", c_ok1, 4), G("CreateICA", c_ok0, 4), G("GetTextAlign", c_ok0, 1), G("GetNearestColor", c_ok0, 2),
     G("StartDocA", c_ok0, 2), G("StartPage", c_ok0, 1), G("EndPage", c_ok0, 1), G("EndDoc", c_ok0, 1), G("AbortDoc", c_ok0, 1), G("SetAbortProc", c_ok0, 2),
-    G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("GetWindowOrgEx", c_ok1, 2), G("TabbedTextOutA", c_ok0, 8),
+    G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("GetWindowOrgEx", c_GetOrgEx0, 2), G("GetViewportOrgEx", c_GetOrgEx0, 2), G("TabbedTextOutA", c_ok0, 8),
     U("GetScrollRange", c_ok1, 4), U("ScrollWindow", c_ok1, 5),
     U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
@@ -4638,12 +4673,12 @@ const qhle qw_compat[] = {
     { "user32", "CountClipboardFormats", 0, c_ok0 },
     { "advapi32", "InitializeAcl", 3, c_nosec }, { "advapi32", "AddAccessAllowedAce", 4, c_nosec }, { "advapi32", "AccessCheck", 8, c_nosec },
     { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA },
-    { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
+    { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
     { "msacm32", "acmStreamPrepareHeader", 3, c_acmStreamPrepareHeader }, { "msacm32", "acmStreamUnprepareHeader", 3, c_acmStreamUnprepareHeader }, { "msacm32", "acmStreamConvert", 3, c_acmStreamConvert },
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "user32", "SetWindowRgn", 3, c_ok1 }, { "advapi32", "IsValidSecurityDescriptor", 1, c_ok1 }, { "advapi32", "RegConnectRegistryA", 3, c_RegConnectRegistryA },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "version", "VerFindFileA", 8, c_VerFindFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "user32", "SetWindowRgn", 3, c_ok1 }, { "advapi32", "IsValidSecurityDescriptor", 1, c_ok1 }, { "advapi32", "RegConnectRegistryA", 3, c_RegConnectRegistryA },
     { "gdi32", "DeleteMetaFile", 1, c_ok1 }, { "gdi32", "SetMetaFileBitsEx", 2, c_ok0 }, { "ole32", "CoReleaseMarshalData", 1, c_ok0 },
     { "ole32", "CLSIDFromProgID", 2, c_CLSIDFromProgID }, { "ole32", "WriteClassStm", 2, c_WriteClassStm }, { "ole32", "ReadClassStm", 2, c_ReadClassStm },
     { "ole32", "OleSaveToStream", 2, c_OleSaveToStream }, { "ole32", "OleLoadFromStream", 3, c_OleLoadFromStream }, { "kernel32", "FlushInstructionCache", 3, c_ok1 }, { "ole32", "CoGetClassObject", 5, c_CoGetClassObject }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
