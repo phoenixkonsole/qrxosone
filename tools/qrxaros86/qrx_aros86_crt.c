@@ -812,6 +812,7 @@ static uint64_t c_nixmain(qa_ctx *q)
     return r;
 }
 static uint64_t c_zero(qa_ctx *q) { (void)q; return 0; }
+static uint64_t c_getuid(qa_ctx *q) { (void)q; return 0; }   /* AROS: one user, root-like ids 0 */
 
 void qa_crt_exit(qa_ctx *q)
 {
@@ -826,6 +827,7 @@ void qa_crt_exit(qa_ctx *q)
 static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__progonly_program_startup", c_program_startup }, { "__progonly_program_end", c_zero },
     { "__progonly_nixmain", c_nixmain }, { "__progonly_allow_shareable", c_zero },
+    { "getuid", c_getuid }, { "geteuid", c_getuid }, { "getgid", c_getuid }, { "getegid", c_getuid },
     { "__stdc_program_startup", c_program_startup }, { "__stdc_program_end", c_zero },   /* AArch64 stdc */
     { "__stdc_threaderrnoptr", c_errno }, { "unlink", c_remove }, { "mkdir", c_mkdir },
     { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
@@ -854,6 +856,36 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "abs", c_abs }, { "labs", c_labs }, { "qsort", c_qsort }, { "sleep", c_sleep }, { "usleep", c_usleep },
     { "setjmp", c_setjmp }, { "_setjmp", c_setjmp }, { "longjmp", c_longjmp }, { "_longjmp", c_longjmp },
 };
+
+/* The C locale's class table and case maps (AROS <aros/stdc/ctype.h> flags), for programs whose
+ * <ctype.h> macros read them through StdCBase */
+void qa_crt_ctype(qa_ctx *q, uint64_t field)
+{
+    uint64_t b = qa_alloc(q, 512 + 256 + 256, 1), up = b + 512, lo = up + 256;
+    int c;
+    if (!b) return;
+    for (c = 0; c < 256; c++) {
+        unsigned f = 0;
+        if (c < 128) {
+            if (isupper(c)) f |= 0x0001 | 0x0004;
+            if (islower(c)) f |= 0x0002 | 0x0004;
+            if (isdigit(c)) f |= 0x0008;
+            if (isxdigit(c)) f |= 0x0010;
+            if (isspace(c)) f |= 0x0020;
+            if (isprint(c)) f |= 0x0040;
+            if (isgraph(c)) f |= 0x0080;
+            if (c == ' ' || c == '\t') f |= 0x0100;
+            if (iscntrl(c)) f |= 0x0200;
+            if (ispunct(c)) f |= 0x0400;
+        }
+        qa_wr8(q, b + 2 * c, (uint8_t)f); qa_wr8(q, b + 2 * c + 1, (uint8_t)(f >> 8));
+        qa_wr8(q, up + c, (uint8_t)(c < 128 ? toupper(c) : c));
+        qa_wr8(q, lo + c, (uint8_t)(c < 128 ? tolower(c) : c));
+    }
+    qa_wrptr(q, field, b);
+    qa_wrptr(q, field + (q->is64 ? 8 : 4), up);
+    qa_wrptr(q, field + (q->is64 ? 16 : 8), lo);
+}
 
 typedef struct { const char *name; const aros86_vec *v; uint32_t n; qa_libdef def; qa_func *funcs; } crtlib_t;
 static crtlib_t libs[] = {
@@ -895,6 +927,25 @@ static const qa_libdef *arm_libdef(qa_ctx *q, const char *name)
     for (i = 0; i < sizeof(libs) / sizeof(libs[0]); i++)
         if (!strcmp(libs[i].name, name)) { q->armdef[slot].name = libs[i].name; break; }
     if (!q->armdef[slot].name) { free(f); free(nm); return NULL; }
+    if (!strcmp(name, "stdc.library")) {   /* the startup code's calls (vectors 5-18) may have no named
+         * stub; stdc's first vectors are the same in every numbering, so take them from the table */
+        const crtlib_t *l = &libs[i];
+        uint32_t m, have;
+        for (m = 0; m < l->n; m++) {
+            if (l->v[m].vec > 18) continue;
+            for (have = 0, j = 0; j < k; j++) if (nm[j].vec == l->v[m].vec) have = 1;
+            if (have) continue;
+            f = (qa_func *)realloc(f, (n + 1) * sizeof(*f));
+            nm = (qa_vecname *)realloc(nm, (k + 1) * sizeof(*nm));
+            nm[k].vec = l->v[m].vec; nm[k].name = l->v[m].name; k++;
+            if (l->v[m].vec > maxv) maxv = l->v[m].vec;
+            for (j = 0; j < sizeof(impl) / sizeof(impl[0]); j++)
+                if (!strcmp(impl[j].name, l->v[m].name)) {
+                    f[n].lvo = (int16_t)(-6 * (int)l->v[m].vec); f[n].name = l->v[m].name; f[n].fn = impl[j].fn; n++;
+                    break;
+                }
+        }
+    }
     q->armfuncs[slot] = f;
     q->armdef[slot].version = 99;
     q->armdef[slot].funcs = f;
@@ -909,7 +960,7 @@ static const qa_libdef *arm_libdef(qa_ctx *q, const char *name)
 const qa_libdef *qa_crt_libdef(qa_ctx *q, const char *name)
 {
     uint32_t i, k, j, n, maxv;
-    if (q->arm) {
+    if (q->narmstub) {   /* AArch64, or x86_64 with the SDK's named stubs: the program's own numbering */
         const qa_libdef *d = arm_libdef(q, name);
         if (d) return d;
     }

@@ -78,6 +78,7 @@ struct qa_ctx {
     int arm;              /* AArch64 (Raspberry Pi AROS): the a64 core, the AAPCS64 */
     qa_armstub *armstub;  /* AArch64: the C library vectors of the program's own stubs */
     uint32_t narmstub;
+    uint32_t ctype_off;   /* where the program's __ctype_init reads __ctype_b in StdCBase (0: not seen) */
     qa_libdef armdef[6];  /* ... and the libraries built from them */
     qa_func *armfuncs[6];
     x86cpu c32;
@@ -107,7 +108,7 @@ struct qa_ctx {
     int trace, exited, wb;
     int64_t exit_code;
     uint64_t lib_calls;
-    char error[256];
+    char error[512];
     /* C runtime (qrx_aros86_crt.c) */
     void *crt;
     /* GUI libraries (qrx_aros86_gui.c) */
@@ -115,6 +116,8 @@ struct qa_ctx {
     /* the call being handled */
     uint32_t cur_lib;
     int16_t cur_lvo;
+    uint64_t last_ret;        /* the return address of the last library call (crash reports) */
+    char last_call[64];
 };
 
 /* guest memory */
@@ -135,6 +138,7 @@ uint64_t qa_strdup(qa_ctx *q, const char *s);
 
 /* heap */
 uint64_t qa_alloc(qa_ctx *q, uint64_t size, int clear);
+void     qa_crt_ctype(qa_ctx *q, uint64_t field);   /* fill StdCBase's __ctype_b, _toupper, _tolower */
 void     qa_free(qa_ctx *q, uint64_t addr);
 uint64_t qa_alloc_size(qa_ctx *q, uint64_t addr);
 
@@ -187,6 +191,9 @@ uint64_t qa_d_opendevice(qa_ctx *q); uint64_t qa_d_closedevice(qa_ctx *q); uint6
 uint64_t qa_d_sendio(qa_ctx *q); uint64_t qa_d_checkio(qa_ctx *q); uint64_t qa_d_waitio(qa_ctx *q);
 uint64_t qa_d_abortio(qa_ctx *q); uint64_t qa_d_createiorequest(qa_ctx *q); uint64_t qa_d_deleteiorequest(qa_ctx *q);
 extern const qa_libdef qa_timer_dev;
+/* qrx_aros86_net.c: bsdsocket.library (phase 4) */
+extern const qa_libdef qa_bsdsocket_lib;
+void qa_net_cleanup(qa_ctx *q);
 uint64_t qa_now_us(void);                 /* microseconds since 1978 */
 int qa_dev_due(qa_ctx *q);                /* completes due timer requests; 1 if any */
 int64_t qa_dev_pending(qa_ctx *q);        /* microseconds to the next one, -1 if none */

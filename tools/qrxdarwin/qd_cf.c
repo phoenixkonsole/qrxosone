@@ -1,3 +1,4 @@
+#include <ctype.h>
 /* QRXDarwin: CoreFoundation natively on the host - the object types programs pass around (strings,
  * numbers, booleans, arrays, dictionaries, data, UUIDs, bundles, URLs) as objects in the PowerPC
  * space. Every object starts with an isa word; constant strings compiled into the program
@@ -835,8 +836,10 @@ static void f_CFURLCreateCopyDeletingLastPathComponent(qd_t *q)
     const char *p = qd_cf_url_path(q, A(1));
     char b[4096];
     snprintf(b, sizeof b, "%s", p ? p : "/");
+    size_t n = strlen(b);
+    while (n > 1 && b[n - 1] == '/') b[--n] = 0;     /* "a/b/" -> "a" like "a/b" */
     char *s = strrchr(b, '/');
-    if (s && s != b) *s = 0;
+    if (s && s != b) *s = 0; else if (s) s[1] = 0;
     RET(url_for(q, b, 1));
 }
 int qd_fsref_from_path(qd_t *q, uint32_t ref, const char *path);   /* qd_carbon.c */
@@ -890,7 +893,70 @@ static void f_CFAbsoluteTimeGetCurrent(qd_t *q)
 
 /* preferences: a flat file per application under the user's Library/Preferences is later work;
  * programs fall back to their defaults */
-static void f_CFPreferencesCopyAppValue(qd_t *q) { RET(0); }
+/* the user's language: QRX_DARWIN_LANG ("de", "fr", ...), else the host's LANG, else English */
+static const char *user_lang(char *b, size_t n)
+{
+    const char *l = getenv("QRX_DARWIN_LANG");
+    if (!l || !*l) l = getenv("LANG");
+    if (!l || !*l || !strcmp(l, "C") || !strcmp(l, "POSIX")) l = "en";
+    snprintf(b, n, "%s", l);
+    b[strcspn(b, "_.@")] = 0;
+    return b;
+}
+static void f_CFPreferencesCopyAppValue(qd_t *q)
+{
+    const char *k = qd_cf_cstr(q, A(0));
+    if (k && !strcmp(k, "AppleLanguages")) {
+        char b[16];
+        uint32_t a = qd_cf_array(q);
+        qd_cf_array_append(q, a, qd_cf_string(q, user_lang(b, sizeof b)));
+        if (strcmp(b, "en")) qd_cf_array_append(q, a, qd_cf_string(q, "en"));
+        RET(a); return;
+    }
+    if (k && !strcmp(k, "AppleLocale")) {
+        char b[16], id[32];
+        user_lang(b, sizeof b);
+        snprintf(id, sizeof id, "%s_%s", b, !strcmp(b, "en") ? "US" : b);
+        for (char *c = strchr(id, '_') + 1; *c; c++) *c = (char)toupper((unsigned char)*c);
+        RET(qd_cf_string(q, id)); return;
+    }
+    RET(0);
+}
+/* CFLocale: the current locale as a dictionary of its standard keys (keys in either the
+ * "locale:..." spelling CF uses or the kCFLocale... name) */
+static uint32_t cur_locale;
+static void f_CFLocaleCopyCurrent(qd_t *q)
+{
+    if (!cur_locale) {
+        char b[16], cc[16], id[32];
+        user_lang(b, sizeof b);
+        snprintf(cc, sizeof cc, "%s", !strcmp(b, "en") ? "US" : b);
+        for (char *c = cc; *c; c++) *c = (char)toupper((unsigned char)*c);
+        snprintf(id, sizeof id, "%s_%s", b, cc);
+        uint32_t d = qd_cf_dict(q);
+        const char *kv[][2] = {
+            { "locale:id", id }, { "kCFLocaleIdentifierKey", id },
+            { "locale:language code", b }, { "kCFLocaleLanguageCodeKey", b },
+            { "locale:country code", cc }, { "kCFLocaleCountryCodeKey", cc },
+            { "locale:decimal separator", "." }, { "kCFLocaleDecimalSeparatorKey", "." },
+            { "locale:grouping separator", "," }, { "kCFLocaleGroupingSeparatorKey", "," },
+            { "locale:currency symbol", "$" }, { "kCFLocaleCurrencySymbolKey", "$" },
+            { "locale:currency code", "USD" }, { "kCFLocaleCurrencyCodeKey", "USD" },
+        };
+        for (size_t i = 0; i < sizeof kv / sizeof kv[0]; i++)
+            qd_cf_dict_set(q, d, qd_cf_string(q, kv[i][0]), qd_cf_string(q, kv[i][1]));
+        qd_cf_dict_set(q, d, qd_cf_string(q, "locale:uses metric system"), qd_cf_bool(q, strcmp(cc, "US") != 0));
+        cur_locale = d;
+    }
+    RET(cur_locale);
+}
+static void f_CFLocaleGetValue(qd_t *q)
+{
+    const char *k = qd_cf_cstr(q, A(1));
+    RET(A(0) && k ? qd_cf_dict_get(q, A(0), k) : 0);
+}
+static void f_CFLocaleGetIdentifier(qd_t *q) { RET(A(0) ? qd_cf_dict_get(q, A(0), "locale:id") : 0); }
+static void f_CFLocaleCreate(qd_t *q) { f_CFLocaleCopyCurrent(q); }
 static void f_CFPreferencesSetAppValue(qd_t *q) { (void)q; }
 static void f_CFPreferencesAppSynchronize(qd_t *q) { RET(1); }
 static void f_CFPreferencesGetAppBooleanValue(qd_t *q) { if (A(2)) *qd_ptr(q, A(2)) = 0; RET(0); }
@@ -934,6 +1000,8 @@ const qd_export_t qd_corefoundation[] = {
     X(CFBundleGetIdentifier), X(CFBundleGetValueForInfoDictionaryKey), X(CFBundleGetFunctionPointerForName),
     X(CFBundleLoadExecutable),
     X(CFURLCreateWithFileSystemPath), X(CFURLCreateFromFileSystemRepresentation), X(CFURLGetFileSystemRepresentation),
+    X(CFLocaleCopyCurrent), X(CFLocaleGetValue), X(CFLocaleGetIdentifier), X(CFLocaleCreate),
+    { "_CFLocaleGetSystem", f_CFLocaleCopyCurrent },
     X(CFURLCopyFileSystemPath), X(CFURLCreateCopyAppendingPathComponent), X(CFURLCreateCopyDeletingLastPathComponent),
     X(CFURLGetFSRef), X(CFURLCreateFromFSRef),
     X(CFGetTypeID), X(CFStringGetTypeID), X(CFArrayGetTypeID), X(CFDictionaryGetTypeID), X(CFNumberGetTypeID),

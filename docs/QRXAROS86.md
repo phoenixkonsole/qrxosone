@@ -143,6 +143,38 @@ stack") and shows its requester natively.
 
 ![Amigram (AROS i386) in QRX OS One 64](aminet/amigram-aros-i386-qrxaros86.png)
 
+### Phase 4: network (2026-12-09, started)
+
+- **bsdsocket.library** (`qrx_aros86_net.c`): socket, bind, listen, accept, connect, send(to),
+  recv(from), shutdown, set/getsockopt, getsockname, getpeername, IoctlSocket (FIONBIO, FIONREAD;
+  the request's size field is 4 or 8), CloseSocket, WaitSelect (fd sets of 32-bit words, with the
+  exec signal mask and Ctrl-C), Errno/SetErrnoPtr, gethostbyname/gethostbyaddr (hostent with the
+  program's pointer size), Inet_NtoA/inet_addr, gethostname, SocketBaseTagList. BSD 4.4 socket
+  addresses (sa_len) and AmiTCP option and errno numbers are translated. On Linux the host's
+  sockets do the work, in QRX OS One 64 the native bsdsocket.library; the sockets are non-blocking
+  underneath, so a call that would block lets the windows run while it waits.
+- **The C library numbering of each program**: AROS x86_64 programs exist in two numberings of
+  stdc/stdcio/posixc, the one of deadwood2's ABI v11 SDK (Amigram-AROS64) and the newer one of
+  the AROS master branch (WhatsAmi-aros: from `pow` on two to six vectors higher). Like on
+  AArch64, the loader now reads the vectors from the program's own named stubs
+  (`__fn_StdCBase_wrapper`: `movabs $StdCBase,%r11; mov (%r11),%r11; jmp *-vec*8(%r11)`); the
+  table is the fallback for stripped programs. stdc's first vectors (5-18: startup and exit) are
+  the same everywhere and come from the table when a program has no stub for them.
+- **ctype**: programs whose `<ctype.h>` macros read the class table through
+  `StdCBase->__ctype_b` get the C locale's tables; the field's offset (0xc0 for x86_64 master,
+  0x50 for AArch64) is read from the program's own `__ctype_init`.
+- getuid/geteuid/getgid/getegid (0); a crash report now describes the fault before the atexit
+  functions run (OpenSSL's cleanup used to overwrite it); `QRX_AROS86_MAP=1` prints where each
+  section was loaded, to look a crash address up with `nm`.
+
+WhatsAmi (x86_64 and AArch64) now draws its whole main window and gets as far as resolving
+web.whatsapp.com, which this test environment does not resolve ("Nie znaleziono web.whatsapp.com
+(DNS)"); in QRX OS One 64 it runs as a native window on QRXDesktop. Amigram x86_64 connects,
+sends and receives on the host; Amigram i386 appears to compare Errno() with the Linux numbers 115/11
+instead of the AmiTCP ones, so its non-blocking connect fails.
+
+![WhatsAmi (AROS x86_64) in QRX OS One 64](aminet/whatsami-aros64-qrxaros86.png)
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.
