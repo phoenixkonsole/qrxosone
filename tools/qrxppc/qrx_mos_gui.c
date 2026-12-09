@@ -581,7 +581,11 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
     }
     if (!g->warned_rp) {
         g->warned_rp = 1;
-        qrx_mos_log(m, "graphics on an unknown RastPort (0x%08x, bitmap 0x%08x)", grp, RD32(grp + 4));
+        uint32_t gb = RD32(grp + 4);
+        qrx_mos_log(m, "graphics on an unknown RastPort (0x%08x, bitmap 0x%08x: %u bytes x %u rows, depth %u, planes %08x %08x)",
+                    grp, gb, gb && qrx_mos_valid(m, gb, 16) ? RD16(gb) : 0u, gb && qrx_mos_valid(m, gb, 16) ? RD16(gb + 2) : 0u,
+                    gb && qrx_mos_valid(m, gb, 16) ? (unsigned)qrx_mos_rd8(m, gb + 5) : 0u,
+                    gb && qrx_mos_valid(m, gb, 16) ? RD32(gb + 8) : 0u, gb && qrx_mos_valid(m, gb, 16) ? RD32(gb + 12) : 0u);
     }
     return NULL;
 }
@@ -1205,12 +1209,44 @@ static const UBYTE *title_arg(qrx_mos_t *m, uint32_t g)
     return (const UBYTE *)G(g);
 }
 
+/* SetWindowTitles: Intuition keeps the pointers and draws from them whenever the border is
+ * redrawn (in input.device's task), so a copy of each title that stays: the program's string may
+ * be freed or rewritten, and a pointer outside guest memory took the whole system down
+ * (Amelinium on a page that sets document.title: a bus fault in WDM_DRAW_WINBORDER) */
+static const UBYTE *title_copy(qrx_mos_t *m, struct Window *w, int scr, uint32_t g)
+{
+    static struct { struct Window *w; UBYTE t[2][200]; } keep[64];
+    unsigned i, k, free_i = 64;
+    if (g == 0xFFFFFFFFu || !g)
+        return title_arg(m, g);
+    for (i = 0; i < 64; i++) {
+        if (keep[i].w == w)
+            break;
+        if (!keep[i].w && free_i == 64)
+            free_i = i;
+    }
+    if (i == 64) {
+        if (free_i == 64)
+            free_i = (unsigned)((IPTR)w >> 4) % 64u;   /* full: reuse one (its window is likely gone) */
+        i = free_i;
+        keep[i].w = w;
+    }
+    for (k = 0; k + 1 < sizeof(keep[i].t[0]); k++) {
+        if (!qrx_mos_valid(m, g + k, 1))
+            break;
+        if (!(keep[i].t[scr][k] = qrx_mos_rd8(m, g + k)))
+            break;
+    }
+    keep[i].t[scr][k] = 0;
+    return keep[i].t[scr];
+}
+
 static uint32_t i_setwindowtitles(qrx_mos_t *m)
 {
     struct Window *w = host_win(m, QRX_A(0));
     if (w)
-        SetWindowTitles(w, (CONST_STRPTR)title_arg(m, QRX_A(1)),
-                        (CONST_STRPTR)title_arg(m, QRX_A(2)));
+        SetWindowTitles(w, (CONST_STRPTR)title_copy(m, w, 0, QRX_A(1)),
+                        (CONST_STRPTR)title_copy(m, w, 1, QRX_A(2)));
     return 0;
 }
 

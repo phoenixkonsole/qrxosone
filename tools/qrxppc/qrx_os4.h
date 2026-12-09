@@ -162,6 +162,7 @@ int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const c
 int qrx_os4_font_method(qrx_mos_t *m, const char *name, uint32_t *r);
 int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, unsigned style,
                       uint8_t **mask, unsigned *w, unsigned *h, unsigned *base);   /* qrx_os4_font.c: outline fonts */
+unsigned qrx_os4_font_length(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, unsigned style);
 void qrx_os4_argb_to_rp(qrx_mos_t *m, uint32_t argb, uint32_t mod, uint32_t rp, int32_t dx, int32_t dy,
                         uint32_t w, uint32_t h);
 int qrx_os4_intuition_call(qrx_mos_t *m, qrx_os4_t *o, const char *name, int32_t lvo, const uint32_t args[6],

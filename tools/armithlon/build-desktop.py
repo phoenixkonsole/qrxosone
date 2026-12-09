@@ -391,7 +391,7 @@ assert s.count('WindowToFront(g_terminal)')>=1
 s=s.replace('WindowToFront(g_terminal)','ShowWindow(g_terminal,WINDOW_FRONTMOST);WindowToFront(g_terminal)')
 # The shell (tools/armithlon/desktop/qrx_shell.c): taskbar with window previews, the home menu,
 # the overview, wallpapers from pictures. The desktop window stays behind every other window.
-patch('static int g_archive_menu = 0;','static int g_archive_menu = 0;\nstatic int qrx_shell_is_picture(const char *name);\nstatic int qrx_shell_set_wallpaper(const char *path);')
+patch('static int g_archive_menu = 0;','static int g_archive_menu = 0;\nstatic int qrx_shell_is_picture(const char *name);\nstatic int qrx_shell_set_wallpaper(const char *path);\nstatic void qrx_decor_apply(void);')
 patch('''    return qrx_archive_kind(g_file_entries[index].name) != QRX_ARCH_NONE ? 2 : 4;''','''    if (qrx_shell_is_picture(g_file_entries[index].name)) return 2;
     return qrx_archive_kind(g_file_entries[index].name) != QRX_ARCH_NONE ? 2 : 4;''')
 patch('''    if (index < 0 || index >= g_file_count) return "";
@@ -422,6 +422,23 @@ patch('''    qrx_pointer_apply();
     qrx_shell_open();
 
     while (running) {''')
+# One look for everything: Intuition's window decorator follows the desktop's look (qrx_decor_apply)
+patch('''static void set_look(enum LookFeel look) {
+    g_look = look;
+    apply_look_palette();''','''static void set_look(enum LookFeel look) {
+    g_look = look;
+    qrx_decor_apply();
+    apply_look_palette();''')
+patch('''            g_look = look;
+            snprintf(buf, sizeof(buf), "Look & Feel -> %s", look_name(g_look));''','''            g_look = look;
+            qrx_decor_apply();
+            snprintf(buf, sizeof(buf), "Look & Feel -> %s", look_name(g_look));''')
+patch('''    qrx_pointer_apply();
+    qrx_shell_open();
+''','''    qrx_pointer_apply();
+    qrx_shell_open();
+    qrx_decor_apply();
+''')
 patch('''        wait_mask = term_sig | desk_sig | files_sig | (g_look_port ? 1UL << g_look_port->mp_SigBit : 0);
         signals = Wait(wait_mask);''','''        wait_mask = term_sig | desk_sig | files_sig | (g_look_port ? 1UL << g_look_port->mp_SigBit : 0) | qrx_shell_sigmask();
         signals = Wait(wait_mask);
@@ -523,9 +540,159 @@ patch('''    device = qrx_image_device(e->name);
     }
     device = qrx_image_device(e->name);
     snprintf(command, sizeof(command), "C:QRXMountImage %d --eject", qrx_image_unit(e->name));''')
+# QRX Terminal and QRX Drive are real Intuition windows: title bar, close, depth and size gadgets
+# come from the window decorator and follow the look like every other window (themes/,
+# aros-qrx/aros-5b5fd4c-qrx-intuition-decor-switch.patch). The drawing code keeps its coordinates:
+# it paints a whole "virtual" window (its own 31 pixel title and 5 pixel frame included) into an
+# off-screen bitmap, and only the content part goes into the window's inner (GZZ) layer. Mouse
+# positions are turned into the same virtual coordinates; Intuition moves, sizes and closes.
+def frame_windows(t):
+ # layout sizes become the virtual window's (inner size plus the old frame); the saved
+ # geometry, the gestures and SizeWindow() keep the real window's
+ import re
+ keep=('g_term_width','g_term_height','g_files_width','g_files_height','gesture','SizeWindow','target_w','target_h','width - g_files','height - g_files')
+ out=[]
+ for line in t.split('\n'):
+  if not any(k in line for k in keep):
+   line=re.sub(r'g_(terminal|files)->Width',lambda m:'QRX_VW(g_%s)'%m.group(1),line)
+   line=re.sub(r'g_(terminal|files)->Height',lambda m:'QRX_VH(g_%s)'%m.group(1),line)
+  out.append(line)
+ return '\n'.join(out)
+s=frame_windows(s)
+patch('static struct Window *g_files = NULL;','''static struct Window *g_files = NULL;
+/* the virtual window the drawing code sees: inner size plus the old 5/31/5/6 pixel frame */
+#define QRX_VW(w) ((w)->GZZWidth + 10)
+#define QRX_VH(w) ((w)->GZZHeight + 37)
+#define QRX_VX(w, x) ((x) - (w)->BorderLeft + 5)
+#define QRX_VY(w, y) ((y) - (w)->BorderTop + 31)
+static struct QRXVirt { struct Window *win; struct BitMap *bm; WORD w, h; struct RastPort rp; } g_qrx_virt[2];
+static struct RastPort *qrx_virt_begin(struct Window *win)
+{
+    struct QRXVirt *v = &g_qrx_virt[win == g_files ? 1 : 0];
+    WORD w = QRX_VW(win), h = QRX_VH(win);
+    if (v->bm && (v->win != win || v->w != w || v->h != h)) {
+        WaitBlit(); FreeBitMap(v->bm); v->bm = NULL;
+    }
+    if (!v->bm) {
+        v->bm = AllocBitMap(w, h, GetBitMapAttr(win->RPort->BitMap, BMA_DEPTH), BMF_CLEAR, win->RPort->BitMap);
+        if (!v->bm) return win->RPort;
+        v->win = win; v->w = w; v->h = h;
+        InitRastPort(&v->rp);
+        v->rp.BitMap = v->bm;
+    }
+    SetFont(&v->rp, win->RPort->Font);
+    return &v->rp;
+}
+static void qrx_virt_end(struct Window *win, struct RastPort *rp, WORD top)
+{
+    if (!win || rp == win->RPort) return;
+    if (top < 31) top = 31;
+    if (QRX_VH(win) - 6 > top)
+        BltBitMapRastPort(rp->BitMap, 5, top, win->RPort, 0, top - 31, QRX_VW(win) - 10, QRX_VH(win) - 6 - top, 0xc0);
+}
+static void qrx_virt_free(void)
+{
+    int i;
+    for (i = 0; i < 2; i++) if (g_qrx_virt[i].bm) { WaitBlit(); FreeBitMap(g_qrx_virt[i].bm); g_qrx_virt[i].bm = NULL; }
+}''')
+# window flags: the decorator's frame instead of the self-drawn one
+old_flags='''        WA_Flags, WFLG_ACTIVATE | WFLG_BORDERLESS | WFLG_SMART_REFRESH |
+                  WFLG_RMBTRAP | WFLG_REPORTMOUSE,'''
+assert s.count(old_flags)==2
+def framed(title): return '''        WA_Title, (ULONG)"%s",
+        WA_Flags, WFLG_ACTIVATE | WFLG_DRAGBAR | WFLG_DEPTHGADGET | WFLG_CLOSEGADGET |
+                  WFLG_SIZEGADGET | WFLG_GIMMEZEROZERO | WFLG_SMART_REFRESH |
+                  WFLG_RMBTRAP | WFLG_REPORTMOUSE,''' % title
+i=s.index(old_flags); s=s[:i]+framed('QRX Drive')+s[i+len(old_flags):]
+i=s.index(old_flags); s=s[:i]+framed('QRX Terminal')+s[i+len(old_flags):]
+patch('''                  IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_NEWSIZE | IDCMP_RAWKEY,''','''                  IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_NEWSIZE | IDCMP_RAWKEY | IDCMP_CLOSEWINDOW,''')
+patch('''                  IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_NEWSIZE,
+        TAG_DONE);
+    if (!g_terminal) {''','''                  IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_NEWSIZE | IDCMP_CLOSEWINDOW,
+        TAG_DONE);
+    if (!g_terminal) {''')
+# the drawing goes through the virtual window
+patch('''    rp = g_files->RPort;
+    draw_filemanager_chrome(''','''    rp = qrx_virt_begin(g_files);
+    draw_filemanager_chrome(''')
+patch('''static void redraw_filemanager(void) {''','''static void redraw_filemanager_virtual(void);
+static void redraw_filemanager(void) {
+    redraw_filemanager_virtual();
+    if (g_files) qrx_virt_end(g_files, &g_qrx_virt[1].rp, 31);
+}
+static void redraw_filemanager_virtual(void) {''')
+patch('''if(!g_terminal)return;rp=g_terminal->RPort;''','''if(!g_terminal)return;rp=qrx_virt_begin(g_terminal);''')
+patch('''static void redraw_terminal(void) {''','''static void redraw_terminal_virtual(void);
+static void redraw_terminal(void) {
+    redraw_terminal_virtual();
+    if (g_terminal) qrx_virt_end(g_terminal, &g_qrx_virt[0].rp, 31);
+}
+static void redraw_terminal_virtual(void) {''')
+patch('''    rp = g_terminal->RPort;
+    y = QRX_VH(g_terminal) - 26;''','''    rp = qrx_virt_begin(g_terminal);
+    y = QRX_VH(g_terminal) - 26;''')
+patch('''    text_at(rp, PEN_ACCENT, 14, QRX_VH(g_terminal) - 15, prompt);
+}''','''    text_at(rp, PEN_ACCENT, 14, QRX_VH(g_terminal) - 15, prompt);
+    qrx_virt_end(g_terminal, rp, y);
+}''')
+# mouse positions in virtual coordinates; Intuition's gadgets close, move and size
+patch('''    x = msg->MouseX;
+    y = msg->MouseY;
+    ReplyMsg((struct Message *)msg);
+
+    if (cls == IDCMP_REFRESHWINDOW) {
+        BeginRefresh(g_files);''','''    x = QRX_VX(g_files, msg->MouseX);
+    y = QRX_VY(g_files, msg->MouseY);
+    ReplyMsg((struct Message *)msg);
+
+    if (cls == IDCMP_CLOSEWINDOW) { close_filemanager(); return; }
+    if (cls == IDCMP_REFRESHWINDOW) {
+        BeginRefresh(g_files);''')
+patch('''    if (cls == IDCMP_NEWSIZE) {
+        finish_file_gesture();
+        return;
+    }''','''    if (cls == IDCMP_NEWSIZE) {
+        finish_file_gesture();
+        redraw_filemanager();
+        return;
+    }''')
+patch('''    mx = msg->MouseX;
+    my = msg->MouseY;
+    ReplyMsg((struct Message *)msg);
+
+    if (cls == IDCMP_REFRESHWINDOW) {
+        BeginRefresh(g_terminal);''','''    mx = QRX_VX(g_terminal, msg->MouseX);
+    my = QRX_VY(g_terminal, msg->MouseY);
+    ReplyMsg((struct Message *)msg);
+
+    if (cls == IDCMP_CLOSEWINDOW) { HideWindow(g_terminal); return 1; }
+    if (cls == IDCMP_REFRESHWINDOW) {
+        BeginRefresh(g_terminal);''')
+for fn in ('filemanager_close_hit','filemanager_resize_hit','filemanager_title_hit','terminal_close_hit','terminal_resize_hit','terminal_title_hit'):
+ patch('static int %s(WORD x, WORD y) {'%fn,'static int %s(WORD x, WORD y) {\n    return 0; /* the window\'s own gadgets do this now */'%fn)
+patch('''    qrx_shell_close();
+    save_preferences();''','''    qrx_shell_close();
+    qrx_virt_free();
+    save_preferences();''')
+# The old dock (TERM / FILES / AI / SETTINGS) of the QRX look is gone: the shell's taskbar replaces it and
+# covers its place after the login; before it, during the account window and the login, it was all that
+# showed of it and did nothing (the dialog is modal).
+patch('''    fill(rp, PEN_PANEL, dock_x, dock_y, dock_x + 287, dock_y + 32);
+    qrx_flat_frame(rp, dock_x, dock_y, dock_x + 287, dock_y + 32);
+    qrx_flat_button(rp, dock_x + 16, dock_y + 8, dock_x + 62, dock_y + 24, PEN_ACCENT, 1);
+    text_at(rp, PEN_BLACK, dock_x + 23, dock_y + 20, "TERM");
+    qrx_flat_button(rp, dock_x + 72, dock_y + 8, dock_x + 118, dock_y + 24, PEN_BUTTON, 0);
+    text_at(rp, PEN_TEXT, dock_x + 80, dock_y + 20, "FILES");
+    qrx_flat_button(rp, dock_x + 128, dock_y + 8, dock_x + 174, dock_y + 24, PEN_BUTTON, 0);
+    text_at(rp, PEN_TEXT, dock_x + 142, dock_y + 20, "AI");
+    qrx_flat_button(rp, dock_x + 184, dock_y + 8, dock_x + 270, dock_y + 24, PEN_BUTTON, 0);
+    text_at(rp, PEN_TEXT, dock_x + 194, dock_y + 20, "SETTINGS");
+}''', '''    (void)dock_x; (void)dock_y;
+}''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)
+(out/'ipfs-drive.c').write_text(frame_windows((out/'ipfs-drive.c').read_text()))
 # the wallpaper header first: both builds include it (on a fresh checkout the 64-bit one came first)
 if not (out/'qrx_wallpaper.h').exists():
  generator=next((root/'qrx-os-one').glob('*/amiga-runtime-22.5.11/tests/desktop/gen-test-wallpaper.py'))

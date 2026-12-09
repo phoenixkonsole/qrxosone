@@ -1732,6 +1732,34 @@ FN(dv_GetCapabilities) { dxobj *d = ob(w, a[0], OB_DID); if (!d) return DDERR_IN
     if (d->kind == 3) { WR32(a[1] + 8, d->di8 ? 0x0215u : 0x0504u); WR32(a[1] + 12, 2); WR32(a[1] + 16, 4); WR32(a[1] + 20, 0); return DD_OK; }
     WR32(a[1] + 8, d->di8 ? (d->kind == 1 ? 0x0413u : 0x0212u) : (d->kind == 1 ? 0x0403u : 0x0202u)); WR32(a[1] + 12, d->kind == 1 ? 0 : 2); WR32(a[1] + 16, d->kind == 1 ? 128u : 2u); WR32(a[1] + 20, 0); return DD_OK; }
 FN(dv_ok) { UNUSED; return DD_OK; }
+/* (this, cb, ref, flags): the objects GetCapabilities counts, as DIDEVICEOBJECTINSTANCEA (DirectX 5
+   form): the mouse's X and Y axes and two buttons, the pad's X and Y and four buttons. Allegro (Adventure
+   Game Studio) counts the buttons here and wants a mouse that has some. */
+FN(dv_EnumObjects) {
+    dxobj *d = ob(w, a[0], OB_DID);
+    static const char *an[2] = { "X-axis", "Y-axis" };
+    uint32_t buf, i, k, nb, fl = a[3];
+    if (!d || !a[1]) return DDERR_INVALIDPARAMS;
+    if (d->kind != 2 && d->kind != 3) return DD_OK;
+    nb = d->kind == 2 ? 2 : 4;
+    buf = qw_alloc(w, 316);
+    for (i = 0; i < 2 + nb; i++) {
+        int axis = i < 2;
+        char name[16];
+        if (fl && !(fl & (axis ? 3u : 0xCu))) continue;
+        for (k = 0; k < 316; k += 4) WR32(buf + k, 0);
+        WR32(buf, 316);
+        WR32(buf + 4, axis ? 0xA36D02E0u + i : 0xA36D02F0u);            /* GUID_XAxis, GUID_YAxis, GUID_Button */
+        WR32(buf + 8, 0x11CFC9F3u); WR32(buf + 12, 0x4544C7BFu); WR32(buf + 16, 0x00005453u);
+        WR32(buf + 20, axis ? 4 * i : (d->kind == 2 ? 12 : 48) + (i - 2));          /* dwOfs in DIMOUSESTATE / DIJOYSTATE */
+        WR32(buf + 24, (axis ? (d->kind == 2 ? 1u : 2u) : 4u) | (axis ? i : i - 2) << 8);   /* RELAXIS/ABSAXIS/PSHBUTTON, instance */
+        if (axis) snprintf(name, sizeof(name), "%s", an[i]); else snprintf(name, sizeof(name), "Button %u", i - 1);
+        for (k = 0; name[k]; k++) WR8(buf + 32 + k, (uint8_t)name[k]);
+        if (!qw_call(w, a[1], 2, buf, a[2], 0, 0)) break;                     /* DIENUM_STOP */
+    }
+    qw_free(w, buf);
+    return DD_OK;
+}
 FN(dv_GetDeviceState) {                  /* (this, size, data) */
     dxobj *d = ob(w, a[0], OB_DID);
     static int dbg = -1;
@@ -2290,7 +2318,7 @@ static const vslot vt_di[] = {
 };
 static const vslot vt_did[] = {             /* IDirectInputDevice2A (prefix: IDirectInputDeviceA) */
     V("QueryInterface", dv_QueryInterface, 3), V("AddRef", dv_AddRef, 1), V("Release", dv_Release, 1),
-    V("GetCapabilities", dv_GetCapabilities, 2), V("EnumObjects", dv_ok, 4), V("GetProperty", dv_ok, 3), V("SetProperty", dv_SetProperty, 3),
+    V("GetCapabilities", dv_GetCapabilities, 2), V("EnumObjects", dv_EnumObjects, 4), V("GetProperty", dv_ok, 3), V("SetProperty", dv_SetProperty, 3),
     V("Acquire", dv_ok, 1), V("Unacquire", dv_ok, 1), V("GetDeviceState", dv_GetDeviceState, 3), V("GetDeviceData", dv_GetDeviceData, 5),
     V("SetDataFormat", dv_ok, 2), V("SetEventNotification", dv_SetEventNotification, 2), V("SetCooperativeLevel", dv_ok, 3),
     V("GetObjectInfo", NULL, 4), V("GetDeviceInfo", dv_GetDeviceInfo, 2), V("RunControlPanel", dv_ok, 3), V("Initialize", dv_ok, 4),
@@ -2648,7 +2676,7 @@ FN(x_DirectDrawCreate_init) { dx_init(w); return x_DirectDrawCreate(w, a); }
 uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
 {
     uint32_t tmp, c[3], q[3], r;
-    int dd = guid_is(w, a[0], 0xD7B70EE0u), ds = guid_is(w, a[0], 0x47D4D946u);   /* CLSID_DirectDraw, CLSID_DirectSound */
+    int dd = guid_is(w, a[0], 0xD7B70EE0u), ds = guid_is(w, a[0], 0x47D4D946u) || guid_is(w, a[0], 0x3901CC3Fu);   /* CLSID_DirectDraw, CLSID_DirectSound(8) */
     if (a[4]) WR32(a[4], 0);
     if (guid_is(w, a[0], 0x636B9F10u)) {                       /* CLSID_DirectMusic */
         dx_init(w);

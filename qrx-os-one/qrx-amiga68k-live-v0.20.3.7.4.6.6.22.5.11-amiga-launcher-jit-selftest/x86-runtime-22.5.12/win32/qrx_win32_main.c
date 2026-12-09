@@ -213,7 +213,10 @@ static int run_main(int argc, char **argv)
     if (script && !headless_set_script(w, script)) { fprintf(stderr, "qrx-win32: cannot open script %s\n", script); return 2; }
     if (!w->be->init(w)) { fprintf(stderr, "qrx-win32: backend %s unavailable\n", w->be->name); return 20; }
     {   /* 2: a DOS self-extractor that has unpacked itself, nothing more to run */
-        int r = qw_load(w, argv[i], argc - i, argv + i);
+        extern const char *qw_cmdline_override;
+        int r;
+        qw_cmdline_override = g_cmdline;
+        r = qw_load(w, argv[i], argc - i, argv + i);
         if (!r) return 127;
         if (r == 2) return 0;
     }

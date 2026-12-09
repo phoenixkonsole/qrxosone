@@ -57,6 +57,7 @@ typedef struct {
     uint32_t bm;        /* guest struct BitMap, 0 free */
     uint32_t mem;       /* guest pixel memory */
     uint32_t w, h, bpr, fmt, depth;
+    int adopted;        /* the program's own struct BitMap and pixels (adopt_bitmap) */
 } softbm_t;
 
 typedef struct {
@@ -96,6 +97,50 @@ static softbm_t *soft(uint32_t bm)
     for (i = 0; i < MAX_BM; i++)
         if (bms[i].bm == bm)
             return &bms[i];
+    return NULL;
+}
+
+/* A struct BitMap the program made itself around a chunky buffer of its own (Amelinium's page:
+ * depth 32, BytesPerRow 4 x width, Planes[0] its pixels, Planes[1] 0): taken as a soft bitmap, so
+ * that Text, RectFill... on a RastPort on it draw there. QRXMorphOS' graphics only wraps planar
+ * bitmaps of up to 8 planes, and its own bitmaps show depth 8 at most with no planes. */
+static softbm_t *adopt_bitmap(qrx_mos_t *m, uint32_t bm)
+{
+    softbm_t *s = soft(bm);
+    uint32_t bpr, rows, depth, mem;
+    unsigned i;
+    if (s && !s->adopted)
+        return s;
+    if (!bm || !qrx_mos_valid(m, bm, 40))
+        return NULL;
+    /* (adopted ones looked at again: the program may change or reuse its struct) */
+    bpr = qrx_mos_rd16(m, bm);
+    rows = qrx_mos_rd16(m, bm + 2);
+    depth = qrx_mos_rd8(m, bm + 5);
+    mem = qrx_mos_rd32(m, bm + 8);
+    if ((depth != 32 && depth != 24) || bpr < 4 || !rows || bpr % (depth / 8u) || qrx_mos_rd32(m, bm + 12) ||
+        !mem || !qrx_mos_valid(m, mem, bpr * rows)) {
+        if (s)
+            s->bm = 0;
+        return NULL;
+    }
+    for (i = 0; i < MAX_BM; i++)
+        if (s ? &bms[i] == s : !bms[i].bm) {
+            int fresh = s == NULL;
+            s = &bms[i];
+            s->adopted = 1;
+            s->bm = bm;
+            s->mem = mem;
+            s->w = bpr / (depth / 8u);
+            s->h = rows;
+            s->bpr = bpr;
+            s->fmt = depth == 32 ? RGBFB_A8R8G8B8 : RGBFB_R8G8B8;
+            s->depth = depth;
+            if (fresh && getenv("QRX_OS4_GFXDEBUG"))
+                qrx_mos_log(m, "QRXOS4: the program's own %ux%u bitmap %08x (depth %u) drawn into here",
+                            s->w, rows, bm, depth);
+            return s;
+        }
     return NULL;
 }
 
@@ -199,6 +244,7 @@ static uint32_t new_bitmap(qrx_mos_t *m, uint32_t w, uint32_t h, uint32_t depth,
     WR8(bm + 5, depth ? depth : bpp * 8u);
     WR32(bm + 8, mem);
     s->bm = bm;
+    s->adopted = 0;
     s->mem = mem;
     s->w = w;
     s->h = h;
@@ -1884,6 +1930,28 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             return 1;
         }
 #endif
+        {
+            /* a RastPort on a bitmap the program made itself around its own pixels */
+            static const char *const rpfirst[] = {
+                "Text", "RectFill", "SetRast", "WritePixel", "ReadPixel", "EraseRect", "SetAPen", "SetBPen",
+                "SetDrMd", "SetOutlinePen", "Move", "SetFont", "SetSoftStyle", "AskSoftStyle", "SetRPAttrsA",
+                "SetRPAttrs", "TextLength", NULL
+            };
+            unsigned k;
+            uint32_t arp = 0;
+            if (!strcmp(name, "BltTemplate"))
+                arp = ARG(4);
+            else if (!strcmp(name, "BltBitMapRastPort") || !strcmp(name, "BltMaskBitMapRastPort"))
+                arp = ARG(4);
+            else
+                for (k = 0; rpfirst[k]; k++)
+                    if (name[0] == rpfirst[k][0] && !strcmp(name, rpfirst[k])) {
+                        arp = rp1;
+                        break;
+                    }
+            if (arp && qrx_mos_valid(m, arp, 60))
+                adopt_bitmap(m, qrx_mos_rd32(m, arp + 4));
+        }
         if (!strcmp(name, "WritePixelArray"))
             return g_writepixelarray(m, r);
         if (!strcmp(name, "ReadPixelArray"))
@@ -2031,6 +2099,18 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
                 *r = st;
             } else
                 *r = 7;     /* AskSoftStyle: underlined, bold and italic can be made */
+            return 1;
+        }
+        if (!strcmp(name, "TextLength") && rp1 && soft(RD32(rp1 + 4))) {
+            /* (rp, string, count): measured as Text() below draws it */
+            uint32_t str = ARG(2), n = ARG(3) & 0xFFFFu, i;
+            uint8_t buf[1024];
+            *r = 0;
+            if (str && n && n <= sizeof(buf) && qrx_mos_valid(m, str, n)) {
+                for (i = 0; i < n; i++)
+                    buf[i] = qrx_mos_rd8(m, str + i);
+                *r = qrx_os4_font_length(m, RD32(rp1 + 52), buf, n, qrx_mos_rd8(m, rp1 + 56));
+            }
             return 1;
         }
         if (!strcmp(name, "Text") && rp1 && soft(RD32(rp1 + 4))) {
