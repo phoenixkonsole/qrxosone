@@ -1,6 +1,6 @@
 /* QRX OS One - qrx-win32: Winsock on the host's TCP/IP through the ARMithlon door.
  * Host sockets never block the emulator; a blocking guest call polls and lets other guest
- * threads run. Without the door every call fails with WSAENETDOWN. */
+ * threads run. Without the door it is a PC with no network (net_offline). */
 #include "qrxwin.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,13 +23,48 @@
 
 static int g_nonblock[MAXSOCK];
 /* q[3]=op, q[4..11]=arguments, q[12]=result, q[13]=error, q[14]=ip out, q[15]=port out */
+/* Without the door (a build with no host network) Winsock behaves like a PC that is not on a
+   network: sockets can be made, bound, polled and closed, connections fail with
+   WSAENETUNREACH, and only localhost resolves. Space Empires IV opens a socket at start and
+   gives up if that fails. */
+static uint8_t g_offline[MAXSOCK];
+static int net_offline(qwin *w, uint32_t *q, uint32_t op)
+{
+    uint32_t s = q[4], e = 0;
+    switch (op) {
+    case NET_SOCKET: {
+        uint32_t i;
+        for (i = 1; i < MAXSOCK && g_offline[i]; i++) ;
+        if (i >= MAXSOCK) { e = 10024u; break; }              /* WSAEMFILE */
+        g_offline[i] = 1; q[12] = i; return 1; }
+    case NET_CLOSE: if (s < MAXSOCK) g_offline[s] = 0; q[12] = 0; return 1;
+    case NET_BIND: case NET_LISTEN: case NET_SETOPT: case NET_SHUTDOWN: q[12] = 0; return 1;
+    case NET_GETOPT: q[12] = 0; q[14] = 0; return 1;
+    case NET_SOCKNAME: q[12] = 0; q[14] = 0; q[15] = 0; return 1;
+    case NET_POLL: q[12] = 0; q[14] = 0; return 1;                /* nothing ever arrives */
+    case NET_HOSTNAME: {
+        uint8_t *b = (uint8_t *)(uintptr_t)q[5];
+        if (b && q[6] >= 4) { memcpy(b, "qrx", 4); q[12] = 0; return 1; }
+        e = 10014u; break; }                                  /* WSAEFAULT */
+    case NET_RESOLVE: {
+        const char *n = (const char *)(uintptr_t)q[5];
+        if (n && (!strcasecmp(n, "localhost") || !strcasecmp(n, "qrx") || !strcmp(n, "127.0.0.1"))) { q[12] = 0; q[14] = 0x7F000001u; return 1; }
+        e = 11001u; break; }                                  /* WSAHOST_NOT_FOUND */
+    case NET_ACCEPT: e = WSAEWOULDBLOCK; break;
+    case NET_RECV: case NET_SEND: case NET_PEERNAME: case NET_RECVFROM: e = 10057u; break;   /* WSAENOTCONN */
+    default: e = 10051u; break;                               /* WSAENETUNREACH: connect, sendto */
+    }
+    q[12] = SOCKET_ERROR; q[13] = e;
+    return 0;
+}
 static int net_call(qwin *w, uint32_t *q, uint32_t op)
 {
     q[0] = DOOR_SVC_NET;
     q[3] = op;
     q[12] = SOCKET_ERROR;
     q[13] = WSAENETDOWN;
-    if (!C->door || !x86_door_call(C, q)) { w->net_error = WSAENETDOWN; return 0; }
+    if (!C->door) { if (net_offline(w, q, op)) return 1; w->net_error = q[13]; return 0; }
+    if (!x86_door_call(C, q)) { w->net_error = WSAENETDOWN; return 0; }
     if (q[12] == SOCKET_ERROR) { w->net_error = q[13]; return 0; }
     return 1;
 }

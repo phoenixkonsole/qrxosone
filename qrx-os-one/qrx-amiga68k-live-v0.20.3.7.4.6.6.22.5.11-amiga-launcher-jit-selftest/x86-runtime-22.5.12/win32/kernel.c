@@ -418,6 +418,46 @@ FN(m_isspace) { UNUSED; return a[0] < 256 && isspace((int)a[0]); }
 FN(m_isalpha) { UNUSED; return a[0] < 256 && isalpha((int)a[0]); }
 FN(m_atoi) { char b[64]; qw_rd_str(w, a[0], b, 64); return (uint32_t)atoi(b); }
 FN(m_wtoi) { wchar16 t[64]; char b[64]; qw_rd_wstr(w, a[0], t, 64); w2a(b, t, 64); return (uint32_t)atoi(b); }
+/* _fcvt (value, decimals, &dec, &sign) / _ecvt (value, digits, &dec, &sign): the digits alone in
+   a static buffer, the decimal point's position in dec (Out of the Park Baseball 3) */
+static uint32_t cvt_digits(qwin *w, uint32_t *a, int fixed)
+{
+    static uint32_t buf;
+    char t[400], d[400];
+    double v = dbl(a, 0);
+    int n = (int)a[2], k = 0, dec = 0, i = 0;
+    if (!buf) buf = qw_alloc(w, 400);
+    if (a[5]) WR32(a[5], v < 0 ? 1u : 0u);
+    if (v < 0) v = -v;
+    if (n < 0) n = 0;
+    if (n > 300) n = 300;
+    if (fixed) {
+        char *pt;
+        qf_format(t, sizeof(t), v, 'f', n, 0, 0);
+        pt = strchr(t, '.');
+        dec = pt ? (int)(pt - t) : (int)strlen(t);
+        for (i = 0; t[i]; i++) if (t[i] != '.') d[k++] = t[i];
+        d[k] = 0;
+        for (i = 0; d[i] == '0' && d[i + 1]; i++) dec--;       /* leading zeros move the point */
+        if (d[i] == '0' && !d[i + 1]) { i++; dec = 0; }        /* zero: no digits */
+        memmove(d, d + i, strlen(d + i) + 1);
+    } else {
+        char *e;
+        if (n < 1) n = 1;
+        qf_format(t, sizeof(t), v, 'e', n - 1, 0, 0);
+        e = strchr(t, 'e');
+        dec = e ? atoi(e + 1) + 1 : 1;
+        for (i = 0; t[i] && t + i != e; i++) if (t[i] != '.') d[k++] = t[i];
+        d[k] = 0;
+        if (v == 0) dec = 0;
+    }
+    if (a[3]) WR32(a[3], (uint32_t)dec);
+    for (i = 0; d[i] && i < 398; i++) x86_wr8(C, buf + (uint32_t)i, (uint8_t)d[i]);
+    x86_wr8(C, buf + (uint32_t)i, 0);
+    return buf;
+}
+FN(m_fcvt) { return cvt_digits(w, a, 1); }
+FN(m_ecvt) { return cvt_digits(w, a, 0); }
 FN(m_atof) { char b[128]; qw_rd_str(w, a[0], b, 128); return retd(w, qf_strtod(b, NULL)); }
 FN(m_wcstod) {
     wchar16 t[128]; char b[128], *e; double d;
@@ -1525,7 +1565,7 @@ const qhle qw_misc[] = {
     MS("strcspn", m_strcspn), MS("_strdup", m_strdup), MS("_wcsdup", m_wcsdup), MS("_strupr", m_strupr), MS("_strlwr", m_strlwr),
     MS("toupper", m_toupper), MS("tolower", m_tolower), MS("towupper", m_towupper), MS("towlower", m_towlower),
     MS("isdigit", m_isdigit), MS("isspace", m_isspace), MS("isalpha", m_isalpha), MS("iswdigit", m_isdigit), MS("iswspace", m_isspace),
-    MS("atoi", m_atoi), MS("_wtoi", m_wtoi), MS("atof", m_atof), MS("wcstod", m_wcstod),
+    MS("atoi", m_atoi), MS("_wtoi", m_wtoi), MS("atof", m_atof), MS("_fcvt", m_fcvt), MS("_ecvt", m_ecvt), MS("wcstod", m_wcstod),
     MS("rand", m_rand), MS("srand", m_srand), MS("time", m_time), MS("clock", m_clock),
     MS("sprintf", m_sprintf), MS("swprintf", m_swprintf), MS("_snprintf", m_snprintf), MS("_snwprintf", m_snwprintf),
     MS("_vsnprintf", m_vsnprintf), MS("_vsnwprintf", m_vsnwprintf), MS("vsprintf", m_vsprintf), MS("vswprintf", m_vswprintf),
