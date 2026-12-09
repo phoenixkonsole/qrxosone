@@ -1482,6 +1482,7 @@ static void host_window(int w, int h)
             SDL_SetWindowSize(win, win_w, win_h);
         return;
     }
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");      /* SIGTERM/SIGINT end the process, as for any Unix program */
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) < 0) {
         fprintf(stderr, "qrx-darwin: SDL: %s\n", SDL_GetError());
         exit(1);

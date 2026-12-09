@@ -1391,6 +1391,10 @@ FN(x_DirectSoundCreate) {                /* (guid, pp, outer) */
 }
 /* As on Windows: the "Primary Sound Driver" (no GUID), then the device itself with its GUID. BASS
    counts only the devices with a GUID (Jets'n'Guns 2: "Sound system failed (23)" without one). */
+/* No capture device: nothing to enumerate, and creating one fails with DSERR_NODRIVER
+   (FMOD 3 binds both in its DllMain). */
+FN(x_DirectSoundCaptureEnumerate) { UNUSED; return DD_OK; }
+FN(x_DirectSoundCaptureCreate) { UNUSED; if (a[1]) WR32(a[1], 0); return 0x88780078u; }
 FN(x_DirectSoundEnumerateA) {            /* (callback(guid, desc, module, ctx), ctx) */
     static const char primary[] = "Primary Sound Driver", desc[] = "QRX DirectSound", module[] = "qrxsnd.drv";
     uint32_t d = qw_alloc(w, 128), g = d + 96, i;
@@ -1620,6 +1624,7 @@ FN(dv_GetDeviceState) {                  /* (this, size, data) */
             WR32(a[2], (uint32_t)(w->mouse_x - d->lastx)); WR32(a[2] + 4, (uint32_t)(w->mouse_y - d->lasty)); WR32(a[2] + 8, 0);
             x86_wr8(C, a[2] + 12, (w->keystate[1] | d->mlatch[0]) & 0x80); x86_wr8(C, a[2] + 13, (w->keystate[2] | d->mlatch[1]) & 0x80);
             x86_wr8(C, a[2] + 14, (w->keystate[4] | d->mlatch[2]) & 0x80);
+            if (dbg && ((w->keystate[1] | d->mlatch[0]) & 0x80)) qw_log(w, "DI mouse state: button 0 down (dx %d dy %d)", w->mouse_x - d->lastx, w->mouse_y - d->lasty);
         }
         memset(d->mlatch, 0, sizeof(d->mlatch));
         d->lastx = w->mouse_x; d->lasty = w->mouse_y;
@@ -2565,6 +2570,8 @@ const qhle qw_dx[] = {
     { "ddraw", "DirectDrawEnumerateW", 2, x_DirectDrawEnumerateW },
     { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA },
     { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundCreate8", 3, x_DirectSoundCreate_init }, { "dsound", "#11", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
+    { "dsound", "DirectSoundCaptureCreate", 3, x_DirectSoundCaptureCreate }, { "dsound", "DirectSoundCaptureCreate8", 3, x_DirectSoundCaptureCreate },
+    { "dsound", "DirectSoundCaptureEnumerateA", 2, x_DirectSoundCaptureEnumerate }, { "dsound", "DirectSoundCaptureEnumerateW", 2, x_DirectSoundCaptureEnumerate },
     { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init }, { "dinput8", "DirectInput8Create", 5, x_DirectInput8Create_init },
     { NULL, NULL, 0, NULL }
 };
