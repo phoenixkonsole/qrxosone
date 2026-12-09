@@ -985,10 +985,8 @@ static void resv_drop(l64proc *p, uint64_t a, uint64_t b)
 }
 static int range_free(l64proc *p, uint64_t a, uint64_t len)
 {
-    uint64_t x;
     if (resv_hit(p, a, a + len)) return 0;
-    for (x = a; x < a + len; x += X86_PAGE_SIZE) if (x64_is_mapped(PCPU(p), x)) return 0;
-    return 1;
+    return !x64_range_has_mapped(PCPU(p), a, a + len);
 }
 /* PROT_NONE reservations (glibc, V8 and the like reserve big ranges) are bookkeeping only */
 static uint64_t find_space(l64proc *p, uint64_t len)
