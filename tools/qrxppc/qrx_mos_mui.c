@@ -2558,10 +2558,20 @@ static uint32_t imsg_to_guest(qrx_mos_t *m, struct IntuiMessage *im)
 }
 
 /* a message Zune sends to a custom class, for the guest dispatcher */
+/* A message's method: Msg has it as a ULONG at the start, but a message built as an IPTR array
+ * (Zune's DoMethod(obj, MUIM_List_Display, ...)) has it in the low half of the first IPTR, which
+ * on this big-endian 64-bit host is the second ULONG: the first then reads 0 (Cardex's list class
+ * never saw its display method) */
+static uint32_t msg_id(Msg msg)
+{
+    uint32_t id = (uint32_t)msg->MethodID;
+    return id ? id : (uint32_t)((IPTR *)msg)[0];
+}
+
 static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
 {
     IPTR *a = (IPTR *)msg;
-    uint32_t id = (uint32_t)msg->MethodID, g, i;
+    uint32_t id = msg_id(msg), g, i;
     g = tmp_alloc(m, 16 * 4);
     if (!g)
         return 0;
@@ -2666,7 +2676,7 @@ AROS_UFH3(IPTR, mcc_dispatch,
     qrx_mos_t *m = cur_m;
     mui_t *s = m ? (mui_t *)m->mui : NULL;
     gcls_t *c = m ? cls_of_host(m, cl) : NULL;
-    uint32_t id = (uint32_t)msg->MethodID, gobj, gmsg, r;
+    uint32_t id = msg_id(msg), gobj, gmsg, r;
     int tmp_mark, super_called;
     IPTR hr;
 
