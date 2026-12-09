@@ -214,6 +214,7 @@ static void btrace_dump(void)
 static uint32_t watch_addr, watch_val;   /* QRX_DARWIN_WATCH: a word checked after every system call */
 
 static void unimplemented(qd_t *q);
+static const char *stack_on;      /* QRX_DARWIN_STACK_ON=<C name>: print the caller chain at each call */
 
 uint32_t qd_stub_for(qd_t *q, const char *name, qd_fn fn)
 {
@@ -711,6 +712,23 @@ static void run(qd_t *q, int until_depth)
                     fprintf(stderr, "\n stack:");
                     for (int o = 0; o < 160; o += 4) fprintf(stderr, "%s %08x", o % 32 ? "" : "\n ", qd_r32(q, q->p.cpu.gpr[1] + o));
                     fprintf(stderr, "\n");
+                    {
+                        uint32_t sp = q->p.cpu.gpr[1];
+                        fprintf(stderr, " chain: %x", q->p.cpu.lr);
+                        for (int d = 0; d < 12 && sp; d++) { sp = qd_r32(q, sp); if (!sp) break; fprintf(stderr, " %x", qd_r32(q, sp + 8)); }
+                        fprintf(stderr, "\n");
+                    }
+                    const char *rm = getenv("QRX_DARWIN_REGS_MEM");   /* reg:offset:words[,..]: memory a register points at */
+                    for (int k = 0; rm && *rm; k++) {
+                        unsigned rg, off, nw;
+                        if (sscanf(rm, "%u:%u:%u", &rg, &off, &nw) != 3 || rg > 31) break;
+                        uint32_t base = q->p.cpu.gpr[rg];
+                        fprintf(stderr, " mem r%u+%u:", rg, off);
+                        for (unsigned w = 0; w < nw && base; w++) fprintf(stderr, " %08x", qd_r32(q, base + off + 4 * w));
+                        fprintf(stderr, "\n");
+                        rm = strchr(rm, ',');
+                        if (rm) rm++;
+                    }
                 }
             }
         } else if (watch_addr && !q->jit) {    /* QRX_DARWIN_WATCH with QRX_DARWIN_JIT=0: the storing instruction */
@@ -753,6 +771,17 @@ static void run(qd_t *q, int until_depth)
                 q->calls++;
                 if (q->trace)
                     fprintf(stderr, "[%s(%x, %x, %x) lr %x t%x]\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5], q->p.cpu.lr, qd_thread_self(q) & 0xff);
+                if (stack_on && !strcmp(stubs[n].name + 1, stack_on)) {    /* debug: who calls it */
+                    uint32_t sp = q->p.cpu.gpr[1];
+                    fprintf(stderr, "qrx-darwin: stack %s:", stack_on);
+                    fprintf(stderr, " %x", q->p.cpu.lr);
+                    for (int d = 0; d < 24 && sp && sp < 0xC0000000u; d++) {
+                        sp = qd_r32(q, sp);
+                        if (!sp) break;
+                        fprintf(stderr, " %x", qd_r32(q, sp + 8));
+                    }
+                    fputc('\n', stderr);
+                }
                 stubs[n].fn(q);
                 if (q->trace > 1)               /* -tt: results too */
                     fprintf(stderr, "  -> %x\n", q->p.cpu.gpr[3]);
@@ -1299,6 +1328,7 @@ int main(int argc, char **argv)
     int i = 1;
     if (getenv("QRX_DARWIN_BTRACE_AT")) btrace_stop = (uint32_t)strtoul(getenv("QRX_DARWIN_BTRACE_AT"), NULL, 16);
     if (getenv("QRX_DARWIN_REGS_AT")) { regs_at = (uint32_t)strtoul(getenv("QRX_DARWIN_REGS_AT"), NULL, 16); if (!btrace_n) btrace_n = 1; }
+    stack_on = getenv("QRX_DARWIN_STACK_ON");
     if (getenv("QRX_DARWIN_BTRACE")) btrace_n = (uint32_t)strtoul(getenv("QRX_DARWIN_BTRACE"), NULL, 0);
     if (getenv("QRX_DARWIN_WATCH")) watch_addr = (uint32_t)strtoul(getenv("QRX_DARWIN_WATCH"), NULL, 16) & ~3u;
     for (; i < argc && argv[i][0] == '-'; i++) {
