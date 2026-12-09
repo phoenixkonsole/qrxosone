@@ -116,6 +116,299 @@ typedef struct aros86_layout {
     unsigned short WBArg_wa_Lock;
     unsigned short WBArg_wa_Name;
     unsigned short WBArg_SIZE;
+    unsigned short Window_NextWindow;
+    unsigned short Window_LeftEdge;
+    unsigned short Window_TopEdge;
+    unsigned short Window_Width;
+    unsigned short Window_Height;
+    unsigned short Window_MouseY;
+    unsigned short Window_MouseX;
+    unsigned short Window_MinWidth;
+    unsigned short Window_MinHeight;
+    unsigned short Window_MaxWidth;
+    unsigned short Window_MaxHeight;
+    unsigned short Window_Flags;
+    unsigned short Window_MenuStrip;
+    unsigned short Window_Title;
+    unsigned short Window_FirstRequest;
+    unsigned short Window_ReqCount;
+    unsigned short Window_WScreen;
+    unsigned short Window_RPort;
+    unsigned short Window_BorderLeft;
+    unsigned short Window_BorderTop;
+    unsigned short Window_BorderRight;
+    unsigned short Window_BorderBottom;
+    unsigned short Window_BorderRPort;
+    unsigned short Window_FirstGadget;
+    unsigned short Window_Parent;
+    unsigned short Window_Descendant;
+    unsigned short Window_IDCMPFlags;
+    unsigned short Window_UserPort;
+    unsigned short Window_WindowPort;
+    unsigned short Window_MessageKey;
+    unsigned short Window_DetailPen;
+    unsigned short Window_BlockPen;
+    unsigned short Window_CheckMark;
+    unsigned short Window_ScreenTitle;
+    unsigned short Window_GZZMouseX;
+    unsigned short Window_GZZMouseY;
+    unsigned short Window_GZZWidth;
+    unsigned short Window_GZZHeight;
+    unsigned short Window_UserData;
+    unsigned short Window_WLayer;
+    unsigned short Window_IFont;
+    unsigned short Window_MoreFlags;
+    unsigned short Window_SIZE;
+    unsigned short Screen_NextScreen;
+    unsigned short Screen_FirstWindow;
+    unsigned short Screen_LeftEdge;
+    unsigned short Screen_TopEdge;
+    unsigned short Screen_Width;
+    unsigned short Screen_Height;
+    unsigned short Screen_MouseY;
+    unsigned short Screen_MouseX;
+    unsigned short Screen_Flags;
+    unsigned short Screen_Title;
+    unsigned short Screen_DefaultTitle;
+    unsigned short Screen_BarHeight;
+    unsigned short Screen_BarVBorder;
+    unsigned short Screen_BarHBorder;
+    unsigned short Screen_MenuVBorder;
+    unsigned short Screen_MenuHBorder;
+    unsigned short Screen_WBorTop;
+    unsigned short Screen_WBorLeft;
+    unsigned short Screen_WBorRight;
+    unsigned short Screen_WBorBottom;
+    unsigned short Screen_Font;
+    unsigned short Screen_ViewPort;
+    unsigned short Screen_RastPort;
+    unsigned short Screen_BitMap_OBSOLETE;
+    unsigned short Screen_LayerInfo;
+    unsigned short Screen_FirstGadget;
+    unsigned short Screen_DetailPen;
+    unsigned short Screen_BlockPen;
+    unsigned short Screen_UserData;
+    unsigned short Screen_SIZE;
+    unsigned short RastPort_Layer;
+    unsigned short RastPort_BitMap;
+    unsigned short RastPort_AreaPtrn;
+    unsigned short RastPort_TmpRas;
+    unsigned short RastPort_AreaInfo;
+    unsigned short RastPort_GelsInfo;
+    unsigned short RastPort_Mask;
+    unsigned short RastPort_FgPen;
+    unsigned short RastPort_BgPen;
+    unsigned short RastPort_AOlPen;
+    unsigned short RastPort_DrawMode;
+    unsigned short RastPort_AreaPtSz;
+    unsigned short RastPort_Flags;
+    unsigned short RastPort_LinePtrn;
+    unsigned short RastPort_cp_x;
+    unsigned short RastPort_cp_y;
+    unsigned short RastPort_Font;
+    unsigned short RastPort_AlgoStyle;
+    unsigned short RastPort_TxFlags;
+    unsigned short RastPort_TxHeight;
+    unsigned short RastPort_TxWidth;
+    unsigned short RastPort_TxBaseline;
+    unsigned short RastPort_TxSpacing;
+    unsigned short RastPort_RP_User;
+    unsigned short RastPort_SIZE;
+    unsigned short IntuiMessage_ExecMessage;
+    unsigned short IntuiMessage_Class;
+    unsigned short IntuiMessage_Code;
+    unsigned short IntuiMessage_Qualifier;
+    unsigned short IntuiMessage_IAddress;
+    unsigned short IntuiMessage_MouseX;
+    unsigned short IntuiMessage_MouseY;
+    unsigned short IntuiMessage_Seconds;
+    unsigned short IntuiMessage_Micros;
+    unsigned short IntuiMessage_IDCMPWindow;
+    unsigned short IntuiMessage_SpecialLink;
+    unsigned short IntuiMessage_SIZE;
+    unsigned short TextFont_tf_Message;
+    unsigned short TextFont_tf_YSize;
+    unsigned short TextFont_tf_Style;
+    unsigned short TextFont_tf_Flags;
+    unsigned short TextFont_tf_XSize;
+    unsigned short TextFont_tf_Baseline;
+    unsigned short TextFont_tf_BoldSmear;
+    unsigned short TextFont_tf_Accessors;
+    unsigned short TextFont_tf_LoChar;
+    unsigned short TextFont_tf_HiChar;
+    unsigned short TextFont_tf_CharData;
+    unsigned short TextFont_tf_Modulo;
+    unsigned short TextFont_tf_CharLoc;
+    unsigned short TextFont_tf_CharSpace;
+    unsigned short TextFont_tf_CharKern;
+    unsigned short TextFont_SIZE;
+    unsigned short TextAttr_ta_Name;
+    unsigned short TextAttr_ta_YSize;
+    unsigned short TextAttr_ta_Style;
+    unsigned short TextAttr_ta_Flags;
+    unsigned short TextAttr_SIZE;
+    unsigned short TextExtent_te_Width;
+    unsigned short TextExtent_te_Height;
+    unsigned short TextExtent_te_Extent;
+    unsigned short TextExtent_SIZE;
+    unsigned short BitMap_BytesPerRow;
+    unsigned short BitMap_Rows;
+    unsigned short BitMap_Flags;
+    unsigned short BitMap_Depth;
+    unsigned short BitMap_Planes;
+    unsigned short BitMap_SIZE;
+    unsigned short Layer_front;
+    unsigned short Layer_back;
+    unsigned short Layer_ClipRect;
+    unsigned short Layer_rp;
+    unsigned short Layer_bounds;
+    unsigned short Layer_Flags;
+    unsigned short Layer_SuperBitMap;
+    unsigned short Layer_Width;
+    unsigned short Layer_Height;
+    unsigned short Layer_Window;
+    unsigned short Layer_Scroll_X;
+    unsigned short Layer_Scroll_Y;
+    unsigned short Layer_SIZE;
+    unsigned short Rectangle_MinX;
+    unsigned short Rectangle_MinY;
+    unsigned short Rectangle_MaxX;
+    unsigned short Rectangle_MaxY;
+    unsigned short Rectangle_SIZE;
+    unsigned short DrawInfo_dri_Version;
+    unsigned short DrawInfo_dri_NumPens;
+    unsigned short DrawInfo_dri_Pens;
+    unsigned short DrawInfo_dri_Font;
+    unsigned short DrawInfo_dri_Depth;
+    unsigned short DrawInfo_dri_Resolution;
+    unsigned short DrawInfo_dri_Flags;
+    unsigned short DrawInfo_dri_CheckMark;
+    unsigned short DrawInfo_dri_AmigaKey;
+    unsigned short DrawInfo_SIZE;
+    unsigned short NewWindow_LeftEdge;
+    unsigned short NewWindow_TopEdge;
+    unsigned short NewWindow_Width;
+    unsigned short NewWindow_Height;
+    unsigned short NewWindow_DetailPen;
+    unsigned short NewWindow_BlockPen;
+    unsigned short NewWindow_IDCMPFlags;
+    unsigned short NewWindow_Flags;
+    unsigned short NewWindow_FirstGadget;
+    unsigned short NewWindow_CheckMark;
+    unsigned short NewWindow_Title;
+    unsigned short NewWindow_Screen;
+    unsigned short NewWindow_BitMap;
+    unsigned short NewWindow_MinWidth;
+    unsigned short NewWindow_MinHeight;
+    unsigned short NewWindow_MaxWidth;
+    unsigned short NewWindow_MaxHeight;
+    unsigned short NewWindow_Type;
+    unsigned short NewWindow_SIZE;
+    unsigned short Gadget_NextGadget;
+    unsigned short Gadget_LeftEdge;
+    unsigned short Gadget_TopEdge;
+    unsigned short Gadget_Width;
+    unsigned short Gadget_Height;
+    unsigned short Gadget_Flags;
+    unsigned short Gadget_Activation;
+    unsigned short Gadget_GadgetType;
+    unsigned short Gadget_GadgetRender;
+    unsigned short Gadget_SelectRender;
+    unsigned short Gadget_GadgetText;
+    unsigned short Gadget_MutualExclude;
+    unsigned short Gadget_SpecialInfo;
+    unsigned short Gadget_GadgetID;
+    unsigned short Gadget_UserData;
+    unsigned short Gadget_SIZE;
+    unsigned short IntuiText_FrontPen;
+    unsigned short IntuiText_BackPen;
+    unsigned short IntuiText_DrawMode;
+    unsigned short IntuiText_LeftEdge;
+    unsigned short IntuiText_TopEdge;
+    unsigned short IntuiText_ITextFont;
+    unsigned short IntuiText_IText;
+    unsigned short IntuiText_NextText;
+    unsigned short IntuiText_SIZE;
+    unsigned short Image_LeftEdge;
+    unsigned short Image_TopEdge;
+    unsigned short Image_Width;
+    unsigned short Image_Height;
+    unsigned short Image_Depth;
+    unsigned short Image_ImageData;
+    unsigned short Image_PlanePick;
+    unsigned short Image_PlaneOnOff;
+    unsigned short Image_NextImage;
+    unsigned short Image_SIZE;
+    unsigned short ViewPort_ColorMap;
+    unsigned short ViewPort_DWidth;
+    unsigned short ViewPort_DHeight;
+    unsigned short ViewPort_DxOffset;
+    unsigned short ViewPort_DyOffset;
+    unsigned short ViewPort_Modes;
+    unsigned short ViewPort_SIZE;
+    unsigned short EasyStruct_es_StructSize;
+    unsigned short EasyStruct_es_Flags;
+    unsigned short EasyStruct_es_Title;
+    unsigned short EasyStruct_es_TextFormat;
+    unsigned short EasyStruct_es_GadgetFormat;
+    unsigned short EasyStruct_SIZE;
+    unsigned short Menu_NextMenu;
+    unsigned short Menu_LeftEdge;
+    unsigned short Menu_TopEdge;
+    unsigned short Menu_Width;
+    unsigned short Menu_Height;
+    unsigned short Menu_Flags;
+    unsigned short Menu_MenuName;
+    unsigned short Menu_FirstItem;
+    unsigned short Menu_SIZE;
+    unsigned short MenuItem_NextItem;
+    unsigned short MenuItem_LeftEdge;
+    unsigned short MenuItem_TopEdge;
+    unsigned short MenuItem_Width;
+    unsigned short MenuItem_Height;
+    unsigned short MenuItem_Flags;
+    unsigned short MenuItem_MutualExclude;
+    unsigned short MenuItem_ItemFill;
+    unsigned short MenuItem_SelectFill;
+    unsigned short MenuItem_Command;
+    unsigned short MenuItem_SubItem;
+    unsigned short MenuItem_NextSelect;
+    unsigned short MenuItem_SIZE;
+    unsigned short NewGadget_ng_LeftEdge;
+    unsigned short NewGadget_ng_TopEdge;
+    unsigned short NewGadget_ng_Width;
+    unsigned short NewGadget_ng_Height;
+    unsigned short NewGadget_ng_GadgetText;
+    unsigned short NewGadget_ng_TextAttr;
+    unsigned short NewGadget_ng_GadgetID;
+    unsigned short NewGadget_ng_Flags;
+    unsigned short NewGadget_ng_VisualInfo;
+    unsigned short NewGadget_ng_UserData;
+    unsigned short NewGadget_SIZE;
+    unsigned short NewMenu_nm_Type;
+    unsigned short NewMenu_nm_Label;
+    unsigned short NewMenu_nm_CommKey;
+    unsigned short NewMenu_nm_Flags;
+    unsigned short NewMenu_nm_MutualExclude;
+    unsigned short NewMenu_nm_UserData;
+    unsigned short NewMenu_SIZE;
+    unsigned short IORequest_io_Message;
+    unsigned short IORequest_io_Device;
+    unsigned short IORequest_io_Unit;
+    unsigned short IORequest_io_Command;
+    unsigned short IORequest_io_Flags;
+    unsigned short IORequest_io_Error;
+    unsigned short IORequest_SIZE;
+    unsigned short IOStdReq_io_Actual;
+    unsigned short IOStdReq_io_Length;
+    unsigned short IOStdReq_io_Data;
+    unsigned short IOStdReq_io_Offset;
+    unsigned short IOStdReq_SIZE;
+    unsigned short timerequest_tr_time;
+    unsigned short timerequest_SIZE;
+    unsigned short timeval_tv_secs;
+    unsigned short timeval_tv_micro;
+    unsigned short timeval_SIZE;
 } aros86_layout;
 static const aros86_layout aros86_layout_i386 = {
     0,   /* Node_ln_Succ */
@@ -231,6 +524,299 @@ static const aros86_layout aros86_layout_i386 = {
     0,   /* WBArg_wa_Lock */
     4,   /* WBArg_wa_Name */
     8,   /* WBArg_SIZE */
+    0,   /* Window_NextWindow */
+    4,   /* Window_LeftEdge */
+    6,   /* Window_TopEdge */
+    8,   /* Window_Width */
+    10,   /* Window_Height */
+    12,   /* Window_MouseY */
+    14,   /* Window_MouseX */
+    16,   /* Window_MinWidth */
+    18,   /* Window_MinHeight */
+    20,   /* Window_MaxWidth */
+    22,   /* Window_MaxHeight */
+    24,   /* Window_Flags */
+    28,   /* Window_MenuStrip */
+    32,   /* Window_Title */
+    36,   /* Window_FirstRequest */
+    44,   /* Window_ReqCount */
+    48,   /* Window_WScreen */
+    52,   /* Window_RPort */
+    56,   /* Window_BorderLeft */
+    57,   /* Window_BorderTop */
+    58,   /* Window_BorderRight */
+    59,   /* Window_BorderBottom */
+    60,   /* Window_BorderRPort */
+    64,   /* Window_FirstGadget */
+    68,   /* Window_Parent */
+    72,   /* Window_Descendant */
+    84,   /* Window_IDCMPFlags */
+    88,   /* Window_UserPort */
+    92,   /* Window_WindowPort */
+    96,   /* Window_MessageKey */
+    100,   /* Window_DetailPen */
+    101,   /* Window_BlockPen */
+    104,   /* Window_CheckMark */
+    108,   /* Window_ScreenTitle */
+    112,   /* Window_GZZMouseX */
+    114,   /* Window_GZZMouseY */
+    116,   /* Window_GZZWidth */
+    118,   /* Window_GZZHeight */
+    124,   /* Window_UserData */
+    128,   /* Window_WLayer */
+    132,   /* Window_IFont */
+    136,   /* Window_MoreFlags */
+    160,   /* Window_SIZE */
+    0,   /* Screen_NextScreen */
+    4,   /* Screen_FirstWindow */
+    8,   /* Screen_LeftEdge */
+    10,   /* Screen_TopEdge */
+    12,   /* Screen_Width */
+    14,   /* Screen_Height */
+    16,   /* Screen_MouseY */
+    18,   /* Screen_MouseX */
+    20,   /* Screen_Flags */
+    24,   /* Screen_Title */
+    28,   /* Screen_DefaultTitle */
+    32,   /* Screen_BarHeight */
+    33,   /* Screen_BarVBorder */
+    34,   /* Screen_BarHBorder */
+    35,   /* Screen_MenuVBorder */
+    36,   /* Screen_MenuHBorder */
+    37,   /* Screen_WBorTop */
+    38,   /* Screen_WBorLeft */
+    39,   /* Screen_WBorRight */
+    40,   /* Screen_WBorBottom */
+    44,   /* Screen_Font */
+    48,   /* Screen_ViewPort */
+    88,   /* Screen_RastPort */
+    192,   /* Screen_BitMap_OBSOLETE */
+    232,   /* Screen_LayerInfo */
+    344,   /* Screen_FirstGadget */
+    348,   /* Screen_DetailPen */
+    349,   /* Screen_BlockPen */
+    360,   /* Screen_UserData */
+    364,   /* Screen_SIZE */
+    0,   /* RastPort_Layer */
+    4,   /* RastPort_BitMap */
+    8,   /* RastPort_AreaPtrn */
+    12,   /* RastPort_TmpRas */
+    16,   /* RastPort_AreaInfo */
+    20,   /* RastPort_GelsInfo */
+    24,   /* RastPort_Mask */
+    25,   /* RastPort_FgPen */
+    26,   /* RastPort_BgPen */
+    27,   /* RastPort_AOlPen */
+    28,   /* RastPort_DrawMode */
+    29,   /* RastPort_AreaPtSz */
+    32,   /* RastPort_Flags */
+    34,   /* RastPort_LinePtrn */
+    36,   /* RastPort_cp_x */
+    38,   /* RastPort_cp_y */
+    52,   /* RastPort_Font */
+    56,   /* RastPort_AlgoStyle */
+    57,   /* RastPort_TxFlags */
+    58,   /* RastPort_TxHeight */
+    60,   /* RastPort_TxWidth */
+    62,   /* RastPort_TxBaseline */
+    64,   /* RastPort_TxSpacing */
+    68,   /* RastPort_RP_User */
+    104,   /* RastPort_SIZE */
+    0,   /* IntuiMessage_ExecMessage */
+    24,   /* IntuiMessage_Class */
+    28,   /* IntuiMessage_Code */
+    30,   /* IntuiMessage_Qualifier */
+    32,   /* IntuiMessage_IAddress */
+    36,   /* IntuiMessage_MouseX */
+    38,   /* IntuiMessage_MouseY */
+    40,   /* IntuiMessage_Seconds */
+    44,   /* IntuiMessage_Micros */
+    48,   /* IntuiMessage_IDCMPWindow */
+    52,   /* IntuiMessage_SpecialLink */
+    56,   /* IntuiMessage_SIZE */
+    0,   /* TextFont_tf_Message */
+    24,   /* TextFont_tf_YSize */
+    26,   /* TextFont_tf_Style */
+    27,   /* TextFont_tf_Flags */
+    28,   /* TextFont_tf_XSize */
+    30,   /* TextFont_tf_Baseline */
+    32,   /* TextFont_tf_BoldSmear */
+    34,   /* TextFont_tf_Accessors */
+    36,   /* TextFont_tf_LoChar */
+    37,   /* TextFont_tf_HiChar */
+    40,   /* TextFont_tf_CharData */
+    44,   /* TextFont_tf_Modulo */
+    48,   /* TextFont_tf_CharLoc */
+    52,   /* TextFont_tf_CharSpace */
+    56,   /* TextFont_tf_CharKern */
+    60,   /* TextFont_SIZE */
+    0,   /* TextAttr_ta_Name */
+    4,   /* TextAttr_ta_YSize */
+    6,   /* TextAttr_ta_Style */
+    7,   /* TextAttr_ta_Flags */
+    8,   /* TextAttr_SIZE */
+    0,   /* TextExtent_te_Width */
+    2,   /* TextExtent_te_Height */
+    4,   /* TextExtent_te_Extent */
+    12,   /* TextExtent_SIZE */
+    0,   /* BitMap_BytesPerRow */
+    2,   /* BitMap_Rows */
+    4,   /* BitMap_Flags */
+    5,   /* BitMap_Depth */
+    8,   /* BitMap_Planes */
+    40,   /* BitMap_SIZE */
+    0,   /* Layer_front */
+    4,   /* Layer_back */
+    8,   /* Layer_ClipRect */
+    12,   /* Layer_rp */
+    16,   /* Layer_bounds */
+    30,   /* Layer_Flags */
+    32,   /* Layer_SuperBitMap */
+    140,   /* Layer_Width */
+    142,   /* Layer_Height */
+    40,   /* Layer_Window */
+    44,   /* Layer_Scroll_X */
+    46,   /* Layer_Scroll_Y */
+    168,   /* Layer_SIZE */
+    0,   /* Rectangle_MinX */
+    2,   /* Rectangle_MinY */
+    4,   /* Rectangle_MaxX */
+    6,   /* Rectangle_MaxY */
+    8,   /* Rectangle_SIZE */
+    0,   /* DrawInfo_dri_Version */
+    2,   /* DrawInfo_dri_NumPens */
+    4,   /* DrawInfo_dri_Pens */
+    8,   /* DrawInfo_dri_Font */
+    12,   /* DrawInfo_dri_Depth */
+    14,   /* DrawInfo_dri_Resolution */
+    20,   /* DrawInfo_dri_Flags */
+    24,   /* DrawInfo_dri_CheckMark */
+    28,   /* DrawInfo_dri_AmigaKey */
+    52,   /* DrawInfo_SIZE */
+    0,   /* NewWindow_LeftEdge */
+    2,   /* NewWindow_TopEdge */
+    4,   /* NewWindow_Width */
+    6,   /* NewWindow_Height */
+    8,   /* NewWindow_DetailPen */
+    9,   /* NewWindow_BlockPen */
+    12,   /* NewWindow_IDCMPFlags */
+    16,   /* NewWindow_Flags */
+    20,   /* NewWindow_FirstGadget */
+    24,   /* NewWindow_CheckMark */
+    28,   /* NewWindow_Title */
+    32,   /* NewWindow_Screen */
+    36,   /* NewWindow_BitMap */
+    40,   /* NewWindow_MinWidth */
+    42,   /* NewWindow_MinHeight */
+    44,   /* NewWindow_MaxWidth */
+    46,   /* NewWindow_MaxHeight */
+    48,   /* NewWindow_Type */
+    52,   /* NewWindow_SIZE */
+    0,   /* Gadget_NextGadget */
+    4,   /* Gadget_LeftEdge */
+    6,   /* Gadget_TopEdge */
+    8,   /* Gadget_Width */
+    10,   /* Gadget_Height */
+    12,   /* Gadget_Flags */
+    14,   /* Gadget_Activation */
+    16,   /* Gadget_GadgetType */
+    20,   /* Gadget_GadgetRender */
+    24,   /* Gadget_SelectRender */
+    28,   /* Gadget_GadgetText */
+    32,   /* Gadget_MutualExclude */
+    36,   /* Gadget_SpecialInfo */
+    40,   /* Gadget_GadgetID */
+    44,   /* Gadget_UserData */
+    48,   /* Gadget_SIZE */
+    0,   /* IntuiText_FrontPen */
+    1,   /* IntuiText_BackPen */
+    2,   /* IntuiText_DrawMode */
+    4,   /* IntuiText_LeftEdge */
+    6,   /* IntuiText_TopEdge */
+    8,   /* IntuiText_ITextFont */
+    12,   /* IntuiText_IText */
+    16,   /* IntuiText_NextText */
+    20,   /* IntuiText_SIZE */
+    0,   /* Image_LeftEdge */
+    2,   /* Image_TopEdge */
+    4,   /* Image_Width */
+    6,   /* Image_Height */
+    8,   /* Image_Depth */
+    12,   /* Image_ImageData */
+    16,   /* Image_PlanePick */
+    17,   /* Image_PlaneOnOff */
+    20,   /* Image_NextImage */
+    24,   /* Image_SIZE */
+    4,   /* ViewPort_ColorMap */
+    24,   /* ViewPort_DWidth */
+    26,   /* ViewPort_DHeight */
+    28,   /* ViewPort_DxOffset */
+    30,   /* ViewPort_DyOffset */
+    32,   /* ViewPort_Modes */
+    40,   /* ViewPort_SIZE */
+    0,   /* EasyStruct_es_StructSize */
+    4,   /* EasyStruct_es_Flags */
+    8,   /* EasyStruct_es_Title */
+    12,   /* EasyStruct_es_TextFormat */
+    16,   /* EasyStruct_es_GadgetFormat */
+    20,   /* EasyStruct_SIZE */
+    0,   /* Menu_NextMenu */
+    4,   /* Menu_LeftEdge */
+    6,   /* Menu_TopEdge */
+    8,   /* Menu_Width */
+    10,   /* Menu_Height */
+    12,   /* Menu_Flags */
+    16,   /* Menu_MenuName */
+    20,   /* Menu_FirstItem */
+    32,   /* Menu_SIZE */
+    0,   /* MenuItem_NextItem */
+    4,   /* MenuItem_LeftEdge */
+    6,   /* MenuItem_TopEdge */
+    8,   /* MenuItem_Width */
+    10,   /* MenuItem_Height */
+    12,   /* MenuItem_Flags */
+    16,   /* MenuItem_MutualExclude */
+    20,   /* MenuItem_ItemFill */
+    24,   /* MenuItem_SelectFill */
+    28,   /* MenuItem_Command */
+    32,   /* MenuItem_SubItem */
+    36,   /* MenuItem_NextSelect */
+    40,   /* MenuItem_SIZE */
+    0,   /* NewGadget_ng_LeftEdge */
+    2,   /* NewGadget_ng_TopEdge */
+    4,   /* NewGadget_ng_Width */
+    6,   /* NewGadget_ng_Height */
+    8,   /* NewGadget_ng_GadgetText */
+    12,   /* NewGadget_ng_TextAttr */
+    16,   /* NewGadget_ng_GadgetID */
+    20,   /* NewGadget_ng_Flags */
+    24,   /* NewGadget_ng_VisualInfo */
+    28,   /* NewGadget_ng_UserData */
+    32,   /* NewGadget_SIZE */
+    0,   /* NewMenu_nm_Type */
+    4,   /* NewMenu_nm_Label */
+    8,   /* NewMenu_nm_CommKey */
+    12,   /* NewMenu_nm_Flags */
+    16,   /* NewMenu_nm_MutualExclude */
+    20,   /* NewMenu_nm_UserData */
+    24,   /* NewMenu_SIZE */
+    0,   /* IORequest_io_Message */
+    24,   /* IORequest_io_Device */
+    28,   /* IORequest_io_Unit */
+    32,   /* IORequest_io_Command */
+    34,   /* IORequest_io_Flags */
+    35,   /* IORequest_io_Error */
+    36,   /* IORequest_SIZE */
+    36,   /* IOStdReq_io_Actual */
+    40,   /* IOStdReq_io_Length */
+    44,   /* IOStdReq_io_Data */
+    48,   /* IOStdReq_io_Offset */
+    52,   /* IOStdReq_SIZE */
+    36,   /* timerequest_tr_time */
+    44,   /* timerequest_SIZE */
+    0,   /* timeval_tv_secs */
+    4,   /* timeval_tv_micro */
+    8,   /* timeval_SIZE */
 };
 static const aros86_layout aros86_layout_x64 = {
     0,   /* Node_ln_Succ */
@@ -346,6 +932,299 @@ static const aros86_layout aros86_layout_x64 = {
     0,   /* WBArg_wa_Lock */
     8,   /* WBArg_wa_Name */
     16,   /* WBArg_SIZE */
+    0,   /* Window_NextWindow */
+    8,   /* Window_LeftEdge */
+    10,   /* Window_TopEdge */
+    12,   /* Window_Width */
+    14,   /* Window_Height */
+    16,   /* Window_MouseY */
+    18,   /* Window_MouseX */
+    20,   /* Window_MinWidth */
+    22,   /* Window_MinHeight */
+    24,   /* Window_MaxWidth */
+    26,   /* Window_MaxHeight */
+    28,   /* Window_Flags */
+    32,   /* Window_MenuStrip */
+    40,   /* Window_Title */
+    48,   /* Window_FirstRequest */
+    64,   /* Window_ReqCount */
+    72,   /* Window_WScreen */
+    80,   /* Window_RPort */
+    88,   /* Window_BorderLeft */
+    89,   /* Window_BorderTop */
+    90,   /* Window_BorderRight */
+    91,   /* Window_BorderBottom */
+    96,   /* Window_BorderRPort */
+    104,   /* Window_FirstGadget */
+    112,   /* Window_Parent */
+    120,   /* Window_Descendant */
+    140,   /* Window_IDCMPFlags */
+    144,   /* Window_UserPort */
+    152,   /* Window_WindowPort */
+    160,   /* Window_MessageKey */
+    168,   /* Window_DetailPen */
+    169,   /* Window_BlockPen */
+    176,   /* Window_CheckMark */
+    184,   /* Window_ScreenTitle */
+    192,   /* Window_GZZMouseX */
+    194,   /* Window_GZZMouseY */
+    196,   /* Window_GZZWidth */
+    198,   /* Window_GZZHeight */
+    208,   /* Window_UserData */
+    216,   /* Window_WLayer */
+    224,   /* Window_IFont */
+    232,   /* Window_MoreFlags */
+    272,   /* Window_SIZE */
+    0,   /* Screen_NextScreen */
+    8,   /* Screen_FirstWindow */
+    16,   /* Screen_LeftEdge */
+    18,   /* Screen_TopEdge */
+    20,   /* Screen_Width */
+    22,   /* Screen_Height */
+    24,   /* Screen_MouseY */
+    26,   /* Screen_MouseX */
+    28,   /* Screen_Flags */
+    32,   /* Screen_Title */
+    40,   /* Screen_DefaultTitle */
+    48,   /* Screen_BarHeight */
+    49,   /* Screen_BarVBorder */
+    50,   /* Screen_BarHBorder */
+    51,   /* Screen_MenuVBorder */
+    52,   /* Screen_MenuHBorder */
+    53,   /* Screen_WBorTop */
+    54,   /* Screen_WBorLeft */
+    55,   /* Screen_WBorRight */
+    56,   /* Screen_WBorBottom */
+    64,   /* Screen_Font */
+    72,   /* Screen_ViewPort */
+    144,   /* Screen_RastPort */
+    320,   /* Screen_BitMap_OBSOLETE */
+    392,   /* Screen_LayerInfo */
+    600,   /* Screen_FirstGadget */
+    608,   /* Screen_DetailPen */
+    609,   /* Screen_BlockPen */
+    632,   /* Screen_UserData */
+    640,   /* Screen_SIZE */
+    0,   /* RastPort_Layer */
+    8,   /* RastPort_BitMap */
+    16,   /* RastPort_AreaPtrn */
+    24,   /* RastPort_TmpRas */
+    32,   /* RastPort_AreaInfo */
+    40,   /* RastPort_GelsInfo */
+    48,   /* RastPort_Mask */
+    49,   /* RastPort_FgPen */
+    50,   /* RastPort_BgPen */
+    51,   /* RastPort_AOlPen */
+    52,   /* RastPort_DrawMode */
+    53,   /* RastPort_AreaPtSz */
+    56,   /* RastPort_Flags */
+    58,   /* RastPort_LinePtrn */
+    60,   /* RastPort_cp_x */
+    62,   /* RastPort_cp_y */
+    80,   /* RastPort_Font */
+    88,   /* RastPort_AlgoStyle */
+    89,   /* RastPort_TxFlags */
+    90,   /* RastPort_TxHeight */
+    92,   /* RastPort_TxWidth */
+    94,   /* RastPort_TxBaseline */
+    96,   /* RastPort_TxSpacing */
+    104,   /* RastPort_RP_User */
+    176,   /* RastPort_SIZE */
+    0,   /* IntuiMessage_ExecMessage */
+    48,   /* IntuiMessage_Class */
+    52,   /* IntuiMessage_Code */
+    54,   /* IntuiMessage_Qualifier */
+    56,   /* IntuiMessage_IAddress */
+    64,   /* IntuiMessage_MouseX */
+    66,   /* IntuiMessage_MouseY */
+    68,   /* IntuiMessage_Seconds */
+    72,   /* IntuiMessage_Micros */
+    80,   /* IntuiMessage_IDCMPWindow */
+    88,   /* IntuiMessage_SpecialLink */
+    96,   /* IntuiMessage_SIZE */
+    0,   /* TextFont_tf_Message */
+    48,   /* TextFont_tf_YSize */
+    50,   /* TextFont_tf_Style */
+    51,   /* TextFont_tf_Flags */
+    52,   /* TextFont_tf_XSize */
+    54,   /* TextFont_tf_Baseline */
+    56,   /* TextFont_tf_BoldSmear */
+    58,   /* TextFont_tf_Accessors */
+    60,   /* TextFont_tf_LoChar */
+    61,   /* TextFont_tf_HiChar */
+    64,   /* TextFont_tf_CharData */
+    72,   /* TextFont_tf_Modulo */
+    80,   /* TextFont_tf_CharLoc */
+    88,   /* TextFont_tf_CharSpace */
+    96,   /* TextFont_tf_CharKern */
+    104,   /* TextFont_SIZE */
+    0,   /* TextAttr_ta_Name */
+    8,   /* TextAttr_ta_YSize */
+    10,   /* TextAttr_ta_Style */
+    11,   /* TextAttr_ta_Flags */
+    16,   /* TextAttr_SIZE */
+    0,   /* TextExtent_te_Width */
+    2,   /* TextExtent_te_Height */
+    4,   /* TextExtent_te_Extent */
+    12,   /* TextExtent_SIZE */
+    0,   /* BitMap_BytesPerRow */
+    2,   /* BitMap_Rows */
+    4,   /* BitMap_Flags */
+    5,   /* BitMap_Depth */
+    8,   /* BitMap_Planes */
+    72,   /* BitMap_SIZE */
+    0,   /* Layer_front */
+    8,   /* Layer_back */
+    16,   /* Layer_ClipRect */
+    24,   /* Layer_rp */
+    32,   /* Layer_bounds */
+    50,   /* Layer_Flags */
+    56,   /* Layer_SuperBitMap */
+    272,   /* Layer_Width */
+    274,   /* Layer_Height */
+    72,   /* Layer_Window */
+    80,   /* Layer_Scroll_X */
+    82,   /* Layer_Scroll_Y */
+    320,   /* Layer_SIZE */
+    0,   /* Rectangle_MinX */
+    2,   /* Rectangle_MinY */
+    4,   /* Rectangle_MaxX */
+    6,   /* Rectangle_MaxY */
+    8,   /* Rectangle_SIZE */
+    0,   /* DrawInfo_dri_Version */
+    2,   /* DrawInfo_dri_NumPens */
+    8,   /* DrawInfo_dri_Pens */
+    16,   /* DrawInfo_dri_Font */
+    24,   /* DrawInfo_dri_Depth */
+    26,   /* DrawInfo_dri_Resolution */
+    32,   /* DrawInfo_dri_Flags */
+    40,   /* DrawInfo_dri_CheckMark */
+    48,   /* DrawInfo_dri_AmigaKey */
+    96,   /* DrawInfo_SIZE */
+    0,   /* NewWindow_LeftEdge */
+    2,   /* NewWindow_TopEdge */
+    4,   /* NewWindow_Width */
+    6,   /* NewWindow_Height */
+    8,   /* NewWindow_DetailPen */
+    9,   /* NewWindow_BlockPen */
+    12,   /* NewWindow_IDCMPFlags */
+    16,   /* NewWindow_Flags */
+    24,   /* NewWindow_FirstGadget */
+    32,   /* NewWindow_CheckMark */
+    40,   /* NewWindow_Title */
+    48,   /* NewWindow_Screen */
+    56,   /* NewWindow_BitMap */
+    64,   /* NewWindow_MinWidth */
+    66,   /* NewWindow_MinHeight */
+    68,   /* NewWindow_MaxWidth */
+    70,   /* NewWindow_MaxHeight */
+    72,   /* NewWindow_Type */
+    80,   /* NewWindow_SIZE */
+    0,   /* Gadget_NextGadget */
+    8,   /* Gadget_LeftEdge */
+    10,   /* Gadget_TopEdge */
+    12,   /* Gadget_Width */
+    14,   /* Gadget_Height */
+    16,   /* Gadget_Flags */
+    18,   /* Gadget_Activation */
+    20,   /* Gadget_GadgetType */
+    24,   /* Gadget_GadgetRender */
+    32,   /* Gadget_SelectRender */
+    40,   /* Gadget_GadgetText */
+    48,   /* Gadget_MutualExclude */
+    56,   /* Gadget_SpecialInfo */
+    64,   /* Gadget_GadgetID */
+    72,   /* Gadget_UserData */
+    80,   /* Gadget_SIZE */
+    0,   /* IntuiText_FrontPen */
+    1,   /* IntuiText_BackPen */
+    2,   /* IntuiText_DrawMode */
+    4,   /* IntuiText_LeftEdge */
+    6,   /* IntuiText_TopEdge */
+    8,   /* IntuiText_ITextFont */
+    16,   /* IntuiText_IText */
+    24,   /* IntuiText_NextText */
+    32,   /* IntuiText_SIZE */
+    0,   /* Image_LeftEdge */
+    2,   /* Image_TopEdge */
+    4,   /* Image_Width */
+    6,   /* Image_Height */
+    8,   /* Image_Depth */
+    16,   /* Image_ImageData */
+    24,   /* Image_PlanePick */
+    25,   /* Image_PlaneOnOff */
+    32,   /* Image_NextImage */
+    40,   /* Image_SIZE */
+    8,   /* ViewPort_ColorMap */
+    48,   /* ViewPort_DWidth */
+    50,   /* ViewPort_DHeight */
+    52,   /* ViewPort_DxOffset */
+    54,   /* ViewPort_DyOffset */
+    56,   /* ViewPort_Modes */
+    72,   /* ViewPort_SIZE */
+    0,   /* EasyStruct_es_StructSize */
+    4,   /* EasyStruct_es_Flags */
+    8,   /* EasyStruct_es_Title */
+    16,   /* EasyStruct_es_TextFormat */
+    24,   /* EasyStruct_es_GadgetFormat */
+    32,   /* EasyStruct_SIZE */
+    0,   /* Menu_NextMenu */
+    8,   /* Menu_LeftEdge */
+    10,   /* Menu_TopEdge */
+    12,   /* Menu_Width */
+    14,   /* Menu_Height */
+    16,   /* Menu_Flags */
+    24,   /* Menu_MenuName */
+    32,   /* Menu_FirstItem */
+    48,   /* Menu_SIZE */
+    0,   /* MenuItem_NextItem */
+    8,   /* MenuItem_LeftEdge */
+    10,   /* MenuItem_TopEdge */
+    12,   /* MenuItem_Width */
+    14,   /* MenuItem_Height */
+    16,   /* MenuItem_Flags */
+    20,   /* MenuItem_MutualExclude */
+    24,   /* MenuItem_ItemFill */
+    32,   /* MenuItem_SelectFill */
+    40,   /* MenuItem_Command */
+    48,   /* MenuItem_SubItem */
+    56,   /* MenuItem_NextSelect */
+    64,   /* MenuItem_SIZE */
+    0,   /* NewGadget_ng_LeftEdge */
+    2,   /* NewGadget_ng_TopEdge */
+    4,   /* NewGadget_ng_Width */
+    6,   /* NewGadget_ng_Height */
+    8,   /* NewGadget_ng_GadgetText */
+    16,   /* NewGadget_ng_TextAttr */
+    24,   /* NewGadget_ng_GadgetID */
+    28,   /* NewGadget_ng_Flags */
+    32,   /* NewGadget_ng_VisualInfo */
+    40,   /* NewGadget_ng_UserData */
+    48,   /* NewGadget_SIZE */
+    0,   /* NewMenu_nm_Type */
+    8,   /* NewMenu_nm_Label */
+    16,   /* NewMenu_nm_CommKey */
+    24,   /* NewMenu_nm_Flags */
+    28,   /* NewMenu_nm_MutualExclude */
+    32,   /* NewMenu_nm_UserData */
+    40,   /* NewMenu_SIZE */
+    0,   /* IORequest_io_Message */
+    48,   /* IORequest_io_Device */
+    56,   /* IORequest_io_Unit */
+    64,   /* IORequest_io_Command */
+    66,   /* IORequest_io_Flags */
+    67,   /* IORequest_io_Error */
+    72,   /* IORequest_SIZE */
+    68,   /* IOStdReq_io_Actual */
+    72,   /* IOStdReq_io_Length */
+    80,   /* IOStdReq_io_Data */
+    88,   /* IOStdReq_io_Offset */
+    96,   /* IOStdReq_SIZE */
+    72,   /* timerequest_tr_time */
+    80,   /* timerequest_SIZE */
+    0,   /* timeval_tv_secs */
+    4,   /* timeval_tv_micro */
+    8,   /* timeval_SIZE */
 };
 
 #endif
