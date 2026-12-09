@@ -2251,7 +2251,7 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
         } else {
             r = DoSuperMethodA(hcl, o, p->hmsg);
             if (id == QRX_MUIM_Draw)   /* Area turns MADF_DRAWALL into MADF_DRAWOBJECT */
-                WR32(msg + 4, ((struct MUIP_Draw *)p->hmsg)->flags);
+                WR32(msg + 4, (uint32_t)((IPTR *)p->hmsg)[1]);
             if (id == QRX_MUIM_List_Display) {   /* what Zune's List wrote, for the program too */
                 ld_arr_sync(m, RD32(msg + 8), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->array, 1);
                 ld_arr_sync(m, RD32(msg + 16), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->preparses, 0);
@@ -2558,10 +2558,11 @@ static uint32_t imsg_to_guest(qrx_mos_t *m, struct IntuiMessage *im)
 }
 
 /* a message Zune sends to a custom class, for the guest dispatcher */
-/* A message's method: Msg has it as a ULONG at the start, but a message built as an IPTR array
- * (Zune's DoMethod(obj, MUIM_List_Display, ...)) has it in the low half of the first IPTR, which
- * on this big-endian 64-bit host is the second ULONG: the first then reads 0 (Cardex's list class
- * never saw its display method) */
+/* A message's method. Zune builds its messages as IPTR arrays (DoMethod) and reads and writes
+ * their ULONG fields as the low half of each IPTR slot, which on this big-endian 64-bit host is
+ * the slot's second ULONG: msg->MethodID, and a STACKED ULONG field read through the struct, give
+ * 0 (Cardex's list class never saw its display method; Diapos' canvas got MUIM_Draw with flags 0
+ * after Area had set MADF_DRAWOBJECT). Fields are read as (uint32_t)((IPTR *)msg)[i]. */
 static uint32_t msg_id(Msg msg)
 {
     uint32_t id = (uint32_t)msg->MethodID;
@@ -2608,12 +2609,12 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
         break;
     }
     case QRX_MUIM_Draw:
-        WR32(g + 4, ((struct MUIP_Draw *)msg)->flags);
+        WR32(g + 4, (uint32_t)a[1]);   /* (Zune's fields are IPTR slots: see msg_id) */
         break;
     case QRX_MUIM_HandleEvent:
     case QRX_MUIM_HandleInput:
         WR32(g + 4, imsg_to_guest(m, ((struct MUIP_HandleEvent *)msg)->imsg));
-        WR32(g + 8, (uint32_t)((struct MUIP_HandleEvent *)msg)->muikey);
+        WR32(g + 8, (uint32_t)a[2]);
         break;
     case QRX_MUIM_Cleanup:
     case QRX_MUIM_Show:

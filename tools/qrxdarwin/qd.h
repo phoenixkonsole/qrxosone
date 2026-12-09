@@ -127,7 +127,15 @@ int qd_thread_is_stopped(uint32_t id);
 void qd_thread_kill(qd_t *q, uint32_t id);
 extern const qd_export_t qd_classic[];
 extern const qd_export_t qd_cg[];          /* Quartz 2D (qd_cg.c) */
-extern const qd_export_t qd_text[];        /* fonts, ATSUI (qd_text.c) */
+extern const qd_export_t qd_text[];
+extern const qd_export_t qd_net[];         /* sockets, name lookups, CFSocket (qd_net.c) */
+void qd_net_pump(qd_t *q);                 /* CFSocket and run loop source callbacks */
+int qd_net_is_socket(int fd);
+int qd_net_nonblock(int fd);
+void qd_net_set_nonblock(int fd, int nb);
+void qd_net_closed(int fd);
+void qd_net_read(qd_t *q);
+void qd_net_write(qd_t *q);        /* fonts, ATSUI (qd_text.c) */
 uint32_t qd_cg_context_for_port(qd_t *q, uint32_t port);
 void qd_host_mark_2d(void);           /* window contents changed: compose the screen again */
 int qd_cg_text_state(qd_t *q, uint32_t ctxh, uint32_t *font, double *size, double tm[6], double *tx, double *ty, double *spacing);
