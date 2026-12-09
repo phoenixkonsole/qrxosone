@@ -491,6 +491,10 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
             free(b);
             return qw_load(w, alt, argc, argv);
         }
+        if (!(o + 4u < (uint32_t)n && b[o] == 'P' && b[o + 1] == 'E') && !(o + 2u < (uint32_t)n && b[o] == 'N' && b[o + 1] == 'E')) {
+            extern int qw_dos_sfx(qwin *w, const char *path);      /* a DOS self-extractor: unpack and end */
+            if (qw_dos_sfx(w, path)) { free(b); return 2; }
+        }
     }
     snprintf(w->exe_path, sizeof(w->exe_path), "%s", path);
     {   /* Display gamma (QRX_GAMMA) for programs made for bright CRTs, unless the user set one:

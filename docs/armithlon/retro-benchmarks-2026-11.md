@@ -818,7 +818,7 @@ Download nicht aufzutreiben; NFS II SE steht für die Reihe. Alles läuft im Int
 | Blood II (1998) | läuft durch | Launcher und Level, ~2 fps | langsam, aber korrekt |
 | Age of Empires Trial (1997) | läuft durch | Kampagne „Bronze Age Art of War“, ~120 fps | Klicks auf die untere Knopfleiste kommen nicht an (Tab/Enter geht) |
 | Need for Speed II SE (1997) | 16-Bit-SFX über `ne.c` | Intro und Menü | „Race“ startet nicht (offen) |
-| Earthworm Jim SE (1996) | ARJ-DOS-SFX, von Hand entpackt | `WORM.EXE` spielbar (DisplayDib 320×200) | Start über `WORMLOAD` endet früh |
+| Earthworm Jim SE (1996) | zwei DOS-ARJ-Selbstentpacker (`ewjdemo.exe`, `EWJFILES.EXE`) über qrx-win32 | über `WORMLOAD.EXE` → „Play“ spielbar (DisplayDib 320×200) | gut |
 | Road Rash (1996, deutsch) | Zip ohne Setup | Spritztour „Die Halbinsel“, ~28 fps | „MIDI Fehler“ ohne AWE32 (wie auf echter Hardware) |
 | MS International Football 2000 (1999) | CAB-SFX, EULA, Ordner, Desktop-Icon | D3D-Treiberdialog, Hauptmenü, 60 fps | Menüauswahl reagiert noch nicht |
 
@@ -826,6 +826,12 @@ Korrekturen dafür:
 
 - **16-Bit-Selbstentpacker** (NFS II SE) über den NE-Lader; Pfade in verschiedener
   Groß-/Kleinschreibung und Dateizeiten bei `FindFirstFile`.
+- **DOS-ARJ-Selbstentpacker** in `win32/ne.c` (`qw_dos_sfx`): ein DOS-Programm mit ARJ-Archiv
+  entpackt sich wie unter DOS in seinen Ordner (Methoden 0–3, CRC-32 je Datei), danach endet
+  qrx-win32 mit 0. Earthworm Jim: `ewjdemo.exe` liefert `EWJFILES.EXE` und `README.WRI`,
+  `EWJFILES.EXE` die 15 Spieldateien, byte-gleich mit `arj x`.
+- **`GetTempPathA`** liefert wie Windows 95 `C:\WINDOWS\TEMP\` (vorher `C:\`, die W-Variante
+  hatte es schon). Der Lader von Earthworm Jim kopiert das Spiel dorthin und startet es.
 - **Dateizuordnungen**: Age of Empires schließt das Datei-Handle vor `MapViewOfFile`; die Ansicht
   liest jetzt über den Host-Pfad der Zuordnung. `VirtualFree(MEM_DECOMMIT)` auf eine Dateiansicht
   nullte die DRS-Daten (Mauszeiger) und wird jetzt abgelehnt. `UnmapViewOfFile` gibt die Ansicht

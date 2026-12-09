@@ -145,7 +145,11 @@ static int run_main(int argc, char **argv)
     }
     if (script && !headless_set_script(w, script)) { fprintf(stderr, "qrx-win32: cannot open script %s\n", script); return 2; }
     if (!w->be->init(w)) { fprintf(stderr, "qrx-win32: backend %s unavailable\n", w->be->name); return 20; }
-    if (!qw_load(w, argv[i], argc - i, argv + i)) return 127;
+    {   /* 2: a DOS self-extractor that has unpacked itself, nothing more to run */
+        int r = qw_load(w, argv[i], argc - i, argv + i);
+        if (!r) return 127;
+        if (r == 2) return 0;
+    }
     if (g_cmdline[0]) a2w(w->cmdline, g_cmdline, 512);
     if (getenv("QRX_WIN_BUDGET")) w->cpu.budget = strtoull(getenv("QRX_WIN_BUDGET"), NULL, 0);   /* profiling: stop after N instructions */
     if (getenv("QRX86_JIT") && strcmp(getenv("QRX86_JIT"), "off")) {
