@@ -436,6 +436,11 @@ FN(m_SHGetPathFromIDListW) {
     x86_wr16(C, a[1] + i * 2u, 0);
     return p[0] != 0;
 }
+/* SHBrowseForFolder(BROWSEINFO *): no folder picker yet; answer as if the user cancelled */
+FN(m_SHBrowseForFolder) { UNUSED; return 0; }
+uint32_t qw_sh_fileop(qwin *w, uint32_t op, int wide);
+FN(m_SHFileOperationA) { return qw_sh_fileop(w, a[0], 0); }
+FN(m_SHFileOperationW) { return qw_sh_fileop(w, a[0], 1); }
 FN(m_ILFree) { if (a[0]) qw_free(w, a[0]); return 0; }
 
 /* ---- CLSID_ShellLink: IShellLinkA and IPersistFile. Setups make their Start menu entries
@@ -599,7 +604,7 @@ const qhle qw_modern[] = {
     K("SetThreadDescription", m_zero, 2), K("AllocConsole", m_one, 0), K("AttachConsole", m_one, 1), K("FreeConsole", m_one, 0), K("LockFileEx", m_one, 6), K("UnlockFileEx", m_one, 5), K("SetProcessDEPPolicy", m_one, 1), K("HeapSetInformation", m_one, 4),
     { "shell32", "SHGetMalloc", 1, m_SHGetMalloc }, { "shell32", "SHGetDesktopFolder", 1, m_SHGetDesktopFolder },
     { "shell32", "SHGetSpecialFolderLocation", 3, m_SHGetSpecialFolderLocation }, { "shell32", "SHGetPathFromIDList", 2, m_SHGetPathFromIDListA },
-    { "shell32", "SHGetPathFromIDListA", 2, m_SHGetPathFromIDListA }, { "shell32", "SHGetPathFromIDListW", 2, m_SHGetPathFromIDListW },
+    { "shell32", "SHGetPathFromIDListA", 2, m_SHGetPathFromIDListA }, { "shell32", "SHBrowseForFolderA", 1, m_SHBrowseForFolder }, { "shell32", "SHFileOperationA", 1, m_SHFileOperationA }, { "shell32", "SHFileOperationW", 1, m_SHFileOperationW }, { "shell32", "SHBrowseForFolderW", 1, m_SHBrowseForFolder }, { "shell32", "SHGetPathFromIDListW", 2, m_SHGetPathFromIDListW },
     { "shell32", "ILFree", 1, m_ILFree }, { "shell32", "SHFree", 1, m_ILFree },
     { "shell32", "QrxShellFolder::QI", 3, sf_QI }, { "shell32", "QrxShellFolder::AddRef", 1, sf_AddRef }, { "shell32", "QrxShellFolder::Release", 1, sf_Release },
     { "shell32", "QrxShellFolder::ParseDisplayName", 7, sf_ParseDisplayName }, { "shell32", "QrxShellFolder::EnumObjects", 4, sf_EnumObjects },

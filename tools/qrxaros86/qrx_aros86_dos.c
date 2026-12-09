@@ -412,7 +412,7 @@ static uint64_t d_rename(qa_ctx *q)
 /* -------------------------------------------------------------- misc, vars */
 static uint64_t d_ioerr(qa_ctx *q) { return (uint64_t)(int64_t)q->ioerr; }
 static uint64_t d_setioerr(qa_ctx *q) { int32_t o = q->ioerr; q->ioerr = (int32_t)A(0); return (uint64_t)(int64_t)o; }
-static uint64_t d_delay(qa_ctx *q) { usleep((useconds_t)((A(0) & 0xFFFFFFFFu) * 20000)); return 0; }
+static uint64_t d_delay(qa_ctx *q) { usleep((useconds_t)((A(0) & 0xFFFFFFFFu) * 20000)); qa_gui_poll(q); return 0; }
 static uint64_t d_datestamp(qa_ctx *q)
 {
     time_t t = time(NULL) - 252460800;

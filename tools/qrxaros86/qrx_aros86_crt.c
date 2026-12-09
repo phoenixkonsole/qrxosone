@@ -553,7 +553,169 @@ static uint64_t c_abort(qa_ctx *q) { qa_log(q, "the program called abort()"); q-
 static uint64_t c_atexit(qa_ctx *q) { crt_t *c = crt(q); if (c->natexit < 32) c->atexit_fn[c->natexit++] = A(0); return 0; }
 static uint64_t c_rand(qa_ctx *q) { crt_t *c = crt(q); c->rand_state = c->rand_state * 1103515245u + 12345u; return (c->rand_state >> 16) & 0x7FFF; }
 static uint64_t c_srand(qa_ctx *q) { crt(q)->rand_state = (uint32_t)A(0); return 0; }
-static uint64_t c_time(qa_ctx *q) { time_t t = time(NULL); if (A(0)) { if (q->is64) qa_wr64(q, A(0), (uint64_t)t); else qa_wr32(q, A(0), (uint32_t)t); } return (uint64_t)t; }
+/* time_t is 32 bits on every AROS (aros/types/time_t.h); struct timeval is 32/32 */
+static uint64_t c_time(qa_ctx *q) { time_t t = time(NULL); if (A(0)) qa_wr32(q, A(0), (uint32_t)t); return (uint64_t)(int64_t)(int32_t)t; }
+static uint64_t c_gettimeofday(qa_ctx *q)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    if (A(0)) { qa_wr32(q, A(0), (uint32_t)ts.tv_sec); qa_wr32(q, A(0) + 4, (uint32_t)(ts.tv_nsec / 1000)); }
+    if (A(1)) { qa_wr32(q, A(1), 0); qa_wr32(q, A(1) + 4, 0); }
+    return 0;
+}
+/* struct tm: nine ints, long tm_gmtoff, const char *tm_zone */
+static void tm_put(qa_ctx *q, uint64_t a, const struct tm *t)
+{
+    int v[9] = { t->tm_sec, t->tm_min, t->tm_hour, t->tm_mday, t->tm_mon, t->tm_year, t->tm_wday, t->tm_yday, t->tm_isdst }, i;
+    for (i = 0; i < 9; i++) qa_wr32(q, a + 4 * (uint64_t)i, (uint32_t)v[i]);
+    if (q->is64) { qa_wr64(q, a + 40, (uint64_t)(int64_t)t->tm_gmtoff); qa_wr64(q, a + 48, 0); }
+    else { qa_wr32(q, a + 36, (uint32_t)t->tm_gmtoff); qa_wr32(q, a + 40, 0); }
+}
+static void tm_get(qa_ctx *q, uint64_t a, struct tm *t)
+{
+    memset(t, 0, sizeof(*t));
+    t->tm_sec = (int32_t)qa_rd32(q, a); t->tm_min = (int32_t)qa_rd32(q, a + 4); t->tm_hour = (int32_t)qa_rd32(q, a + 8);
+    t->tm_mday = (int32_t)qa_rd32(q, a + 12); t->tm_mon = (int32_t)qa_rd32(q, a + 16); t->tm_year = (int32_t)qa_rd32(q, a + 20);
+    t->tm_wday = (int32_t)qa_rd32(q, a + 24); t->tm_yday = (int32_t)qa_rd32(q, a + 28); t->tm_isdst = (int32_t)qa_rd32(q, a + 32);
+}
+static uint64_t tm_static(qa_ctx *q) { static uint64_t b; static qa_ctx *owner; if (!b || owner != q) { b = qa_alloc(q, 64, 1); owner = q; } return b; }
+static uint64_t time_conv(qa_ctx *q, uint64_t tp, uint64_t out, int local)
+{
+    time_t t;
+    struct tm r;
+    if (!tp || !out) return 0;
+    t = (time_t)(int32_t)qa_rd32(q, tp);
+    if (local) localtime_r(&t, &r); else gmtime_r(&t, &r);
+    tm_put(q, out, &r);
+    return out;
+}
+static uint64_t c_localtime(qa_ctx *q) { return time_conv(q, A(0), tm_static(q), 1); }
+static uint64_t c_gmtime(qa_ctx *q) { return time_conv(q, A(0), tm_static(q), 0); }
+static uint64_t c_localtime_r(qa_ctx *q) { return time_conv(q, A(0), A(1), 1); }
+static uint64_t c_gmtime_r(qa_ctx *q) { return time_conv(q, A(0), A(1), 0); }
+static uint64_t c_mktime(qa_ctx *q)
+{
+    struct tm t;
+    time_t r;
+    if (!A(0)) return (uint64_t)-1;
+    tm_get(q, A(0), &t);
+    r = mktime(&t);
+    tm_put(q, A(0), &t);
+    return (uint64_t)(int64_t)(int32_t)r;
+}
+static uint64_t c_strftime(qa_ctx *q)
+{
+    char fmt[256], out[1024];
+    struct tm t;
+    size_t n, max = (size_t)A(1);
+    qa_str(q, A(2), fmt, sizeof(fmt));
+    tm_get(q, A(3), &t);
+    n = strftime(out, sizeof(out), fmt, &t);
+    if (n + 1 > max) return 0;
+    qa_write(q, A(0), out, n + 1);
+    return n;
+}
+/* sscanf/vsscanf: %d %i %u %x %X %o %c %s %[...] %n %f %e %g with h, hh, l, ll and * */
+static int scan(qa_ctx *q, const char *in, const char *f, varg *v)
+{
+    const char *p = in;
+    int n = 0;
+    while (*f) {
+        if (*f == ' ' || *f == '\t' || *f == '\n') { while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++; f++; continue; }
+        if (*f != '%') { if (*p != *f) return n; p++; f++; continue; }
+        f++;
+        if (*f == '%') { if (*p != '%') return n; p++; f++; continue; }
+        {
+            int skip = 0, width = 0, sz = 0;
+            char conv;
+            if (*f == '*') { skip = 1; f++; }
+            while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+            while (*f == 'h' || *f == 'l' || *f == 'L' || *f == 'z' || *f == 'j' || *f == 't' || *f == 'q') {
+                if (*f == 'h') sz = sz == -1 ? -2 : -1; else if (*f == 'l' || *f == 'q') sz = sz == 1 ? 2 : 1; else sz = 1;
+                f++;
+            }
+            conv = *f++;
+            if (conv != 'c' && conv != '[' && conv != 'n') while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+            if (conv == 'n') { if (!skip) qa_wr32(q, va_int(v), (uint32_t)(p - in)); continue; }
+            if (!*p) return n ? n : -1;
+            if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o' || conv == 'p') {
+                char buf[64], *e;
+                int k = 0, base = conv == 'x' || conv == 'X' || conv == 'p' ? 16 : conv == 'o' ? 8 : conv == 'i' ? 0 : 10;
+                long long val;
+                while (p[k] && k < 63 && (!width || k < width) && (isxdigit((unsigned char)p[k]) || (k == 0 && (p[k] == '-' || p[k] == '+')) || ((p[k] == 'x' || p[k] == 'X') && k <= 2))) k++;
+                memcpy(buf, p, (size_t)k); buf[k] = 0;
+                val = (conv == 'd' || conv == 'i') ? strtoll(buf, &e, base) : (long long)strtoull(buf, &e, base);
+                if (e == buf) return n;
+                p += e - buf;
+                if (!skip) {
+                    uint64_t a = va_int(v);
+                    if (sz == -2) qa_wr8(q, a, (uint8_t)val);
+                    else if (sz == -1) qa_wr16(q, a, (uint16_t)val);
+                    else if (sz == 2 || (sz == 1 && q->is64) || conv == 'p') { if (q->is64 || sz == 2) qa_wr64(q, a, (uint64_t)val); else qa_wr32(q, a, (uint32_t)val); }
+                    else qa_wr32(q, a, (uint32_t)val);
+                    n++;
+                }
+            } else if (conv == 'f' || conv == 'e' || conv == 'g' || conv == 'E' || conv == 'G' || conv == 'a') {
+                char *e;
+                double d = strtod(p, &e);
+                if (e == p) return n;
+                p = e;
+                if (!skip) {
+                    uint64_t a = va_int(v);
+                    if (sz >= 1) { uint64_t b; memcpy(&b, &d, 8); qa_wr64(q, a, b); }
+                    else { float fl = (float)d; uint32_t b; memcpy(&b, &fl, 4); qa_wr32(q, a, b); }
+                    n++;
+                }
+            } else if (conv == 's' || conv == 'c' || conv == '[') {
+                char set[256] = {0};
+                int neg = 0, k = 0;
+                uint64_t a = skip ? 0 : va_int(v);
+                if (conv == '[') {
+                    if (*f == '^') { neg = 1; f++; }
+                    if (*f == ']') { set[(unsigned char)']'] = 1; f++; }
+                    while (*f && *f != ']') {
+                        if (f[1] == '-' && f[2] && f[2] != ']') { int c; for (c = (unsigned char)f[0]; c <= (unsigned char)f[2]; c++) set[c] = 1; f += 3; }
+                        else set[(unsigned char)*f++] = 1;
+                    }
+                    if (*f == ']') f++;
+                }
+                if (conv == 'c' && !width) width = 1;
+                while (p[k] && (!width || k < width)) {
+                    unsigned char c = (unsigned char)p[k];
+                    if (conv == 's' && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) break;
+                    if (conv == '[' && (set[c] != 0) == neg) break;
+                    if (a) qa_wr8(q, a + (uint64_t)k, c);
+                    k++;
+                }
+                if (!k) return n;
+                if (a && conv != 'c') qa_wr8(q, a + (uint64_t)k, 0);
+                p += k;
+                if (!skip) n++;
+            } else return n;
+        }
+    }
+    return n;
+}
+static uint64_t c_sscanf(qa_ctx *q)
+{
+    varg v;
+    char *in = gstr(q, A(0)), *f = gstr(q, A(1));
+    int r = -1;
+    va_direct(q, &v, 2);
+    if (in && f) r = scan(q, in, f, &v);
+    free(in); free(f);
+    return (uint64_t)(int64_t)r;
+}
+static uint64_t c_vsscanf(qa_ctx *q)
+{
+    varg v;
+    char *in = gstr(q, A(0)), *f = gstr(q, A(1));
+    int r = -1;
+    va_list_at(q, &v, A(2));
+    if (in && f) r = scan(q, in, f, &v);
+    free(in); free(f);
+    return (uint64_t)(int64_t)r;
+}
 static uint64_t c_clock(qa_ctx *q) { (void)q; return (uint64_t)clock(); }
 static uint64_t c_errno(qa_ctx *q) { return crt(q)->errno_addr; }     /* __stdc_geterrnoptr and friends */
 static uint64_t c_abs(qa_ctx *q) { int32_t v = (int32_t)A(0); return (uint64_t)(int64_t)(v < 0 ? -v : v); }
@@ -650,6 +812,7 @@ static uint64_t c_nixmain(qa_ctx *q)
     return r;
 }
 static uint64_t c_zero(qa_ctx *q) { (void)q; return 0; }
+static uint64_t c_getuid(qa_ctx *q) { (void)q; return 0; }   /* AROS: one user, root-like ids 0 */
 
 void qa_crt_exit(qa_ctx *q)
 {
@@ -664,6 +827,7 @@ void qa_crt_exit(qa_ctx *q)
 static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__progonly_program_startup", c_program_startup }, { "__progonly_program_end", c_zero },
     { "__progonly_nixmain", c_nixmain }, { "__progonly_allow_shareable", c_zero },
+    { "getuid", c_getuid }, { "geteuid", c_getuid }, { "getgid", c_getuid }, { "getegid", c_getuid },
     { "__stdc_program_startup", c_program_startup }, { "__stdc_program_end", c_zero },   /* AArch64 stdc */
     { "__stdc_threaderrnoptr", c_errno }, { "unlink", c_remove }, { "mkdir", c_mkdir },
     { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
@@ -686,9 +850,42 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "strtok", c_strtok }, { "toupper", c_toupper }, { "tolower", c_tolower }, { "strcoll", c_strcmp },
     { "getenv", c_getenv }, { "exit", c_exit }, { "_exit", c_exit }, { "abort", c_abort }, { "atexit", c_atexit },
     { "rand", c_rand }, { "srand", c_srand }, { "time", c_time }, { "clock", c_clock },
+    { "gettimeofday", c_gettimeofday }, { "localtime", c_localtime }, { "gmtime", c_gmtime },
+    { "localtime_r", c_localtime_r }, { "gmtime_r", c_gmtime_r }, { "mktime", c_mktime }, { "strftime", c_strftime },
+    { "sscanf", c_sscanf }, { "vsscanf", c_vsscanf },
     { "abs", c_abs }, { "labs", c_labs }, { "qsort", c_qsort }, { "sleep", c_sleep }, { "usleep", c_usleep },
     { "setjmp", c_setjmp }, { "_setjmp", c_setjmp }, { "longjmp", c_longjmp }, { "_longjmp", c_longjmp },
 };
+
+/* The C locale's class table and case maps (AROS <aros/stdc/ctype.h> flags), for programs whose
+ * <ctype.h> macros read them through StdCBase */
+void qa_crt_ctype(qa_ctx *q, uint64_t field)
+{
+    uint64_t b = qa_alloc(q, 512 + 256 + 256, 1), up = b + 512, lo = up + 256;
+    int c;
+    if (!b) return;
+    for (c = 0; c < 256; c++) {
+        unsigned f = 0;
+        if (c < 128) {
+            if (isupper(c)) f |= 0x0001 | 0x0004;
+            if (islower(c)) f |= 0x0002 | 0x0004;
+            if (isdigit(c)) f |= 0x0008;
+            if (isxdigit(c)) f |= 0x0010;
+            if (isspace(c)) f |= 0x0020;
+            if (isprint(c)) f |= 0x0040;
+            if (isgraph(c)) f |= 0x0080;
+            if (c == ' ' || c == '\t') f |= 0x0100;
+            if (iscntrl(c)) f |= 0x0200;
+            if (ispunct(c)) f |= 0x0400;
+        }
+        qa_wr8(q, b + 2 * c, (uint8_t)f); qa_wr8(q, b + 2 * c + 1, (uint8_t)(f >> 8));
+        qa_wr8(q, up + c, (uint8_t)(c < 128 ? toupper(c) : c));
+        qa_wr8(q, lo + c, (uint8_t)(c < 128 ? tolower(c) : c));
+    }
+    qa_wrptr(q, field, b);
+    qa_wrptr(q, field + (q->is64 ? 8 : 4), up);
+    qa_wrptr(q, field + (q->is64 ? 16 : 8), lo);
+}
 
 typedef struct { const char *name; const aros86_vec *v; uint32_t n; qa_libdef def; qa_func *funcs; } crtlib_t;
 static crtlib_t libs[] = {
@@ -730,6 +927,25 @@ static const qa_libdef *arm_libdef(qa_ctx *q, const char *name)
     for (i = 0; i < sizeof(libs) / sizeof(libs[0]); i++)
         if (!strcmp(libs[i].name, name)) { q->armdef[slot].name = libs[i].name; break; }
     if (!q->armdef[slot].name) { free(f); free(nm); return NULL; }
+    if (!strcmp(name, "stdc.library")) {   /* the startup code's calls (vectors 5-18) may have no named
+         * stub; stdc's first vectors are the same in every numbering, so take them from the table */
+        const crtlib_t *l = &libs[i];
+        uint32_t m, have;
+        for (m = 0; m < l->n; m++) {
+            if (l->v[m].vec > 18) continue;
+            for (have = 0, j = 0; j < k; j++) if (nm[j].vec == l->v[m].vec) have = 1;
+            if (have) continue;
+            f = (qa_func *)realloc(f, (n + 1) * sizeof(*f));
+            nm = (qa_vecname *)realloc(nm, (k + 1) * sizeof(*nm));
+            nm[k].vec = l->v[m].vec; nm[k].name = l->v[m].name; k++;
+            if (l->v[m].vec > maxv) maxv = l->v[m].vec;
+            for (j = 0; j < sizeof(impl) / sizeof(impl[0]); j++)
+                if (!strcmp(impl[j].name, l->v[m].name)) {
+                    f[n].lvo = (int16_t)(-6 * (int)l->v[m].vec); f[n].name = l->v[m].name; f[n].fn = impl[j].fn; n++;
+                    break;
+                }
+        }
+    }
     q->armfuncs[slot] = f;
     q->armdef[slot].version = 99;
     q->armdef[slot].funcs = f;
@@ -744,7 +960,7 @@ static const qa_libdef *arm_libdef(qa_ctx *q, const char *name)
 const qa_libdef *qa_crt_libdef(qa_ctx *q, const char *name)
 {
     uint32_t i, k, j, n, maxv;
-    if (q->arm) {
+    if (q->narmstub) {   /* AArch64, or x86_64 with the SDK's named stubs: the program's own numbering */
         const qa_libdef *d = arm_libdef(q, name);
         if (d) return d;
     }

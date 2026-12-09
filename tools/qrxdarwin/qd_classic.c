@@ -240,6 +240,93 @@ static void f_GetRegionBounds(qd_t *q)
     if (A(1)) { if (p) memcpy(qd_ptr(q, A(1)), qd_ptr(q, p + 2), 8); else memset(qd_ptr(q, A(1)), 0, 8); }
     RET(A(1));
 }
+/* the rest of the region calls, on bounding boxes (regions here are rectangles) */
+typedef struct { int t, l, b, r; } box_t;
+static box_t rgn_box(qd_t *q, uint32_t rgn)
+{
+    box_t x = { 0, 0, 0, 0 };
+    uint32_t p = deref(q, rgn);
+    if (p) { x.t = (int16_t)qd_r16(q, p + 2); x.l = (int16_t)qd_r16(q, p + 4); x.b = (int16_t)qd_r16(q, p + 6); x.r = (int16_t)qd_r16(q, p + 8); }
+    return x;
+}
+static int box_empty(box_t x) { return x.b <= x.t || x.r <= x.l; }
+static void put_box(qd_t *q, uint32_t rgn, box_t x) { if (box_empty(x)) x.t = x.l = x.b = x.r = 0; set_rgn(q, rgn, x.t, x.l, x.b, x.r); }
+static void f_SetEmptyRgn(qd_t *q) { set_rgn(q, A(0), 0, 0, 0, 0); }
+static void f_SetRectRgn(qd_t *q) { box_t x = { (int16_t)A(2), (int16_t)A(1), (int16_t)A(4), (int16_t)A(3) }; put_box(q, A(0), x); }
+static void f_RectRgn(qd_t *q)
+{
+    box_t x = { 0, 0, 0, 0 };
+    if (A(1)) { x.t = (int16_t)qd_r16(q, A(1)); x.l = (int16_t)qd_r16(q, A(1) + 2); x.b = (int16_t)qd_r16(q, A(1) + 4); x.r = (int16_t)qd_r16(q, A(1) + 6); }
+    put_box(q, A(0), x);
+}
+static void f_CopyRgn(qd_t *q) { put_box(q, A(1), rgn_box(q, A(0))); }
+static void f_OffsetRgn(qd_t *q)
+{
+    box_t x = rgn_box(q, A(0));
+    int dh = (int16_t)A(1), dv = (int16_t)A(2);
+    if (!box_empty(x)) { x.l += dh; x.r += dh; x.t += dv; x.b += dv; put_box(q, A(0), x); }
+}
+static void f_InsetRgn(qd_t *q)
+{
+    box_t x = rgn_box(q, A(0));
+    int dh = (int16_t)A(1), dv = (int16_t)A(2);
+    x.l += dh; x.r -= dh; x.t += dv; x.b -= dv;
+    put_box(q, A(0), x);
+}
+static void f_SectRgn(qd_t *q)
+{
+    box_t a = rgn_box(q, A(0)), b = rgn_box(q, A(1)), x;
+    x.t = a.t > b.t ? a.t : b.t; x.l = a.l > b.l ? a.l : b.l; x.b = a.b < b.b ? a.b : b.b; x.r = a.r < b.r ? a.r : b.r;
+    put_box(q, A(2), x);
+}
+static void f_UnionRgn(qd_t *q)
+{
+    box_t a = rgn_box(q, A(0)), b = rgn_box(q, A(1)), x;
+    if (box_empty(a)) x = b;
+    else if (box_empty(b)) x = a;
+    else { x.t = a.t < b.t ? a.t : b.t; x.l = a.l < b.l ? a.l : b.l; x.b = a.b > b.b ? a.b : b.b; x.r = a.r > b.r ? a.r : b.r; }
+    put_box(q, A(2), x);
+}
+static void f_DiffRgn(qd_t *q)
+{
+    /* a minus b: empty when b covers a, else a (the box cannot hold the notch) */
+    box_t a = rgn_box(q, A(0)), b = rgn_box(q, A(1));
+    if (!box_empty(b) && b.t <= a.t && b.l <= a.l && b.b >= a.b && b.r >= a.r) a.t = a.l = a.b = a.r = 0;
+    put_box(q, A(2), a);
+}
+static void f_EmptyRgn(qd_t *q) { RET(box_empty(rgn_box(q, A(0)))); }
+static void f_PtInRgn(qd_t *q)
+{
+    /* Point by value: v in the high half, h in the low half */
+    int v = (int16_t)(A(0) >> 16), h = (int16_t)A(0);
+    box_t x = rgn_box(q, A(1));
+    RET(v >= x.t && v < x.b && h >= x.l && h < x.r);
+}
+static void f_CloseRgn(qd_t *q) { set_rgn(q, A(0), 0, 0, 0, 0); }
+static void f_BitMapToRegion(qd_t *q)
+{
+    /* the bitmap's bounds (at 6 in a BitMap) */
+    uint32_t bm = A(1);
+    box_t x = { 0, 0, 0, 0 };
+    if (bm) { x.t = (int16_t)qd_r16(q, bm + 6); x.l = (int16_t)qd_r16(q, bm + 8); x.b = (int16_t)qd_r16(q, bm + 10); x.r = (int16_t)qd_r16(q, bm + 12); }
+    put_box(q, A(0), x);
+    RET(0);
+}
+/* QDRegionToRects(rgn, dir, proc, userData): one rectangle */
+static void f_NewRegionToRectsUPP(qd_t *q) { RET(A(0)); }
+static void f_QDRegionToRects(qd_t *q)
+{
+    box_t x = rgn_box(q, A(0));
+    uint32_t proc = A(2), ud = A(3);
+    if (proc && !box_empty(x)) {
+        uint32_t r = qd_malloc(q, 8);
+        put_rect(q, r, x.t, x.l, x.b, x.r);
+        uint32_t a1[4] = { 1 /* kQDRegionToRectsMsgParse */, A(0), r, ud };
+        qd_call(q, proc, 4, a1);
+        qd_free(q, r);
+    }
+    RET(0);
+}
 static void screen_rgn(qd_t *q, uint32_t rgn)
 {
     int w, h;
@@ -707,6 +794,9 @@ const qd_export_t qd_classic[] = {
     Z(DMEndConfigureDisplays), Z(DMDisposeList), X(DMGetNameByAVID), { "_DMGetDeskRegion", f_GetGrayRgn },
     U(NewDMDisplayModeListIteratorUPP), D(DisposeDMDisplayModeListIteratorUPP),
     /* QuickDraw */
+    X(SetEmptyRgn), X(SetRectRgn), X(RectRgn), X(CopyRgn), X(OffsetRgn), X(InsetRgn), X(SectRgn), X(UnionRgn), X(DiffRgn),
+    X(EmptyRgn), X(PtInRgn), D(OpenRgn), X(CloseRgn), X(BitMapToRegion), X(QDRegionToRects), D(PaintRgn),
+    { "_NewRegionToRectsUPP", f_NewRegionToRectsUPP }, D(DisposeRegionToRectsUPP),
     X(NewRgn), D(DisposeRgn), X(GetRegionBounds), X(GetPortVisibleRegion), X(GetGrayRgn), X(GetClip), X(SetClip),
     X(ClipRect), X(AddPt), X(SubPt), X(EqualPt), X(EqualRect), X(EmptyRect), X(PtInRect), X(PinRect), D(LocalToGlobal),
     D(GlobalToLocal), X(GetForeColor), X(GetBackColor), X(GetPenState), X(SetPenState), D(FillRect),

@@ -277,7 +277,7 @@ const qhle qw_ansi[] = {
     U("CreateWindowExA", a_CreateWindowExA, 12), U("DefWindowProcA", a_DefWindowProcA, 4), U("SendMessageA", a_SendMessageA, 4),
     U("SendDlgItemMessageA", a_SendDlgItemMessageA, 5), U("CallWindowProcA", a_CallWindowProcA, 5),
     U("SetWindowTextA", a_SetWindowTextA, 2), U("GetWindowTextA", a_GetWindowTextA, 3), U("SetDlgItemTextA", a_SetDlgItemTextA, 3),
-    U("GetDlgItemTextA", a_GetDlgItemTextA, 4), U("LoadStringA", a_LoadStringA, 4), U("MessageBoxA", a_MessageBoxA, 4),
+    U("GetDlgItemTextA", a_GetDlgItemTextA, 4), U("LoadStringA", a_LoadStringA, 4), U("MessageBoxA", a_MessageBoxA, 4), U("MessageBoxExA", a_MessageBoxA, 5),
     U("LoadBitmapA", a_LoadBitmapA, 2), U("LoadImageA", a_LoadImageA, 6), U("LoadMenuA", a_LoadMenuA, 2),
     { "kernel32", "FindResourceA", 3, a_FindResourceA }, { "kernel32", "FindResourceExA", 4, a_FindResourceExA }, { "kernel32", "FindResourceExW", 4, a_FindResourceExW },
     U("LoadAcceleratorsA", a_LoadAcceleratorsA, 2), U("DialogBoxParamA", a_DialogBoxParamA, 5), U("CreateDialogParamA", a_CreateDialogParamA, 5),

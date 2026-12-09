@@ -80,7 +80,7 @@ Für Mac-OS-X-Programme fehlen Darwin-Systemaufrufe, dyld, die Objective-C-Laufz
 | --- | --- | --- | --- | --- |
 | 1 | Halo Demo (Bungie/MacSoft) | Spiel, Demo | ✅ | `qrx-darwin`: spielbar - Menü, Profil, Mission „The Silent Cartographer“ mit HUD und Bewegungsmelder, Musik und Effekte lückenlos; ~7 Bilder/s mit llvmpipe; Enter auf dem Ziffernblock bestätigt. Nicht weiterverteilbar (Lizenz), daher nicht im Repo |
 | 2 | VLC 0.8/0.9 PPC | Player, Freeware | ⏳ | — |
-| 3 | Opera 9 PPC | Browser, Freeware | ❌ | geladen; Mach-O, kein Framework-Weg |
+| 3 | Opera 10.00 Beta 1 / 9.62 PPC | Browser, Freeware | ⏳ | `qrx-darwin`: Starter lädt `Opera.framework` (28 MB, verschoben geladen); Initialisierung läuft durch (Einstellungen, Sprache, Lesezeichen, Stylesheets, Menüs, Timer). Es fehlen CoreGraphics-Bitmap-Kontexte und ATSUI-Text, danach beendet es sich. 10.63 (letzte PPC-Version, von afterdawn.com) lädt sein Framework, ist aber Cocoa: braucht Objective-C-Laufzeit und AppKit (M6) |
 | 4 | Adobe Reader 7 PPC | Anwendung, Freeware | ❌ | geladen; Mach-O |
 | 5 | QuickTime Player 7.7 | Player, Freeware | ❌ | geladen; 709 unaufgelöste Importe (`QRXMach`) |
 | 6 | Internet Explorer 5.2 für OS X | Browser, Freeware | ❌ | geladen; Mach-O/Carbon (CFM?) prüfen |

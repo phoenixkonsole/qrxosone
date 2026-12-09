@@ -443,9 +443,12 @@ static const qrx_mos_func_t mix_funcs[] = {
     { -408, "Mix_Linked_Version", 0, 1 },
 };
 
+uint32_t S2_SDL_BuildAudioCVT(qrx_mos_t *m);
 uint32_t S2_SDL_ClearError(qrx_mos_t *m);
 uint32_t S2_SDL_CloseAudio(qrx_mos_t *m);
 uint32_t S2_SDL_CloseAudioDevice(qrx_mos_t *m);
+uint32_t S2_SDL_ConvertAudio(qrx_mos_t *m);
+uint32_t S2_SDL_ConvertSurfaceFormat(qrx_mos_t *m);
 uint32_t S2_SDL_CreateColorCursor(qrx_mos_t *m);
 uint32_t S2_SDL_CreateCursor(qrx_mos_t *m);
 uint32_t S2_SDL_CreateRGBSurface(qrx_mos_t *m);
@@ -465,9 +468,13 @@ uint32_t S2_SDL_FlushEvent(qrx_mos_t *m);
 uint32_t S2_SDL_FlushEvents(qrx_mos_t *m);
 uint32_t S2_SDL_FreeCursor(qrx_mos_t *m);
 uint32_t S2_SDL_FreeSurface(qrx_mos_t *m);
+uint32_t S2_SDL_FreeWAV(qrx_mos_t *m);
 uint32_t S2_SDL_GL_CreateContext(qrx_mos_t *m);
 uint32_t S2_SDL_GL_DeleteContext(qrx_mos_t *m);
+uint32_t S2_SDL_GL_ExtensionSupported(qrx_mos_t *m);
 uint32_t S2_SDL_GL_GetAttribute(qrx_mos_t *m);
+uint32_t S2_SDL_GL_GetCurrentContext(qrx_mos_t *m);
+uint32_t S2_SDL_GL_GetCurrentWindow(qrx_mos_t *m);
 uint32_t S2_SDL_GL_GetDrawableSize(qrx_mos_t *m);
 uint32_t S2_SDL_GL_GetSwapInterval(qrx_mos_t *m);
 uint32_t S2_SDL_GL_MakeCurrent(qrx_mos_t *m);
@@ -531,6 +538,7 @@ uint32_t S2_SDL_JoystickGetAxis(qrx_mos_t *m);
 uint32_t S2_SDL_JoystickInstanceID(qrx_mos_t *m);
 uint32_t S2_SDL_JoystickNumAxes(qrx_mos_t *m);
 uint32_t S2_SDL_JoystickOpen(qrx_mos_t *m);
+uint32_t S2_SDL_LoadWAV_RW(qrx_mos_t *m);
 uint32_t S2_SDL_LockAudio(qrx_mos_t *m);
 uint32_t S2_SDL_LockAudioDevice(qrx_mos_t *m);
 uint32_t S2_SDL_LockSurface(qrx_mos_t *m);
@@ -546,6 +554,15 @@ uint32_t S2_SDL_PumpEvents(qrx_mos_t *m);
 uint32_t S2_SDL_QueryTexture(qrx_mos_t *m);
 uint32_t S2_SDL_Quit(qrx_mos_t *m);
 uint32_t S2_SDL_QuitSubSystem(qrx_mos_t *m);
+uint32_t S2_SDL_RWFromConstMem(qrx_mos_t *m);
+uint32_t S2_SDL_RWFromFile(qrx_mos_t *m);
+uint32_t S2_SDL_RWFromMem(qrx_mos_t *m);
+uint32_t S2_SDL_RWclose(qrx_mos_t *m);
+uint32_t S2_SDL_RWread(qrx_mos_t *m);
+uint32_t S2_SDL_RWseek(qrx_mos_t *m);
+uint32_t S2_SDL_RWsize(qrx_mos_t *m);
+uint32_t S2_SDL_RWtell(qrx_mos_t *m);
+uint32_t S2_SDL_RWwrite(qrx_mos_t *m);
 uint32_t S2_SDL_RaiseWindow(qrx_mos_t *m);
 uint32_t S2_SDL_RenderClear(qrx_mos_t *m);
 uint32_t S2_SDL_RenderCopy(qrx_mos_t *m);
@@ -714,10 +731,10 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -648, "SDL_GetAudioDeviceStatus", S2_SDL_GetAudioDeviceStatus, 1 },
     { -654, "SDL_PauseAudio", S2_SDL_PauseAudio, 1 },
     { -660, "SDL_PauseAudioDevice", S2_SDL_PauseAudioDevice, 1 },
-    { -666, "SDL_LoadWAV_RW", 0, 1 },
-    { -672, "SDL_FreeWAV", 0, 1 },
-    { -678, "SDL_BuildAudioCVT", 0, 1 },
-    { -684, "SDL_ConvertAudio", 0, 1 },
+    { -666, "SDL_LoadWAV_RW", S2_SDL_LoadWAV_RW, 1 },
+    { -672, "SDL_FreeWAV", S2_SDL_FreeWAV, 1 },
+    { -678, "SDL_BuildAudioCVT", S2_SDL_BuildAudioCVT, 1 },
+    { -684, "SDL_ConvertAudio", S2_SDL_ConvertAudio, 1 },
     { -690, "SDL_MixAudio", 0, 1 },
     { -696, "SDL_MixAudioFormat", 0, 1 },
     { -702, "SDL_LockAudio", S2_SDL_LockAudio, 1 },
@@ -896,10 +913,10 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -1740, "SDL_DestroyRenderer", S2_SDL_DestroyRenderer, 1 },
     { -1746, "SDL_GL_BindTexture", 0, 1 },
     { -1752, "SDL_GL_UnbindTexture", 0, 1 },
-    { -1758, "SDL_RWFromFile", 0, 1 },
+    { -1758, "SDL_RWFromFile", S2_SDL_RWFromFile, 1 },
     { -1764, "SDL_RWFromFP_clib", 0, 1 },
-    { -1770, "SDL_RWFromMem", 0, 1 },
-    { -1776, "SDL_RWFromConstMem", 0, 1 },
+    { -1770, "SDL_RWFromMem", S2_SDL_RWFromMem, 1 },
+    { -1776, "SDL_RWFromConstMem", S2_SDL_RWFromConstMem, 1 },
     { -1782, "SDL_AllocRW", 0, 1 },
     { -1788, "SDL_FreeRW", 0, 1 },
     { -1794, "SDL_ReadU8", 0, 1 },
@@ -1027,7 +1044,7 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -2526, "SDL_SetClipRect", 0, 1 },
     { -2532, "SDL_GetClipRect", 0, 1 },
     { -2538, "SDL_ConvertSurface", 0, 1 },
-    { -2544, "SDL_ConvertSurfaceFormat", 0, 1 },
+    { -2544, "SDL_ConvertSurfaceFormat", S2_SDL_ConvertSurfaceFormat, 1 },
     { -2550, "SDL_ConvertPixels", 0, 1 },
     { -2556, "SDL_FillRect", 0, 1 },
     { -2562, "SDL_FillRects", 0, 1 },
@@ -1191,12 +1208,12 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -3510, "SDL_RenderCopyF", 0, 1 },
     { -3516, "SDL_RenderCopyExF", 0, 1 },
     { -3522, "SDL_RenderFlush", 0, 1 },
-    { -3528, "SDL_RWsize", 0, 1 },
-    { -3534, "SDL_RWseek", 0, 1 },
-    { -3540, "SDL_RWtell", 0, 1 },
-    { -3546, "SDL_RWread", 0, 1 },
-    { -3552, "SDL_RWwrite", 0, 1 },
-    { -3558, "SDL_RWclose", 0, 1 },
+    { -3528, "SDL_RWsize", S2_SDL_RWsize, 1 },
+    { -3534, "SDL_RWseek", S2_SDL_RWseek, 1 },
+    { -3540, "SDL_RWtell", S2_SDL_RWtell, 1 },
+    { -3546, "SDL_RWread", S2_SDL_RWread, 1 },
+    { -3552, "SDL_RWwrite", S2_SDL_RWwrite, 1 },
+    { -3558, "SDL_RWclose", S2_SDL_RWclose, 1 },
     { -3564, "SDL_LoadFile", 0, 1 },
     { -3570, "SDL_GetTouchDeviceType", 0, 1 },
     { -3576, "SDL_HasARMSIMD", 0, 1 },
@@ -1215,14 +1232,14 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -3654, "SDL_GL_LoadLibrary", 0, 1 },
     { -3660, "private1", 0, 1 },
     { -3666, "SDL_GL_UnloadLibrary", 0, 1 },
-    { -3672, "SDL_GL_ExtensionSupported", 0, 1 },
+    { -3672, "SDL_GL_ExtensionSupported", S2_SDL_GL_ExtensionSupported, 1 },
     { -3678, "SDL_GL_ResetAttributes", 0, 1 },
     { -3684, "SDL_GL_SetAttribute", S2_SDL_GL_SetAttribute, 1 },
     { -3690, "SDL_GL_GetAttribute", S2_SDL_GL_GetAttribute, 1 },
     { -3696, "SDL_GL_CreateContext", S2_SDL_GL_CreateContext, 1 },
     { -3702, "SDL_GL_MakeCurrent", S2_SDL_GL_MakeCurrent, 1 },
-    { -3708, "SDL_GL_GetCurrentWindow", 0, 1 },
-    { -3714, "SDL_GL_GetCurrentContext", 0, 1 },
+    { -3708, "SDL_GL_GetCurrentWindow", S2_SDL_GL_GetCurrentWindow, 1 },
+    { -3714, "SDL_GL_GetCurrentContext", S2_SDL_GL_GetCurrentContext, 1 },
     { -3720, "SDL_GL_GetDrawableSize", S2_SDL_GL_GetDrawableSize, 1 },
     { -3726, "SDL_GL_SetSwapInterval", S2_SDL_GL_SetSwapInterval, 1 },
     { -3732, "SDL_GL_GetSwapInterval", S2_SDL_GL_GetSwapInterval, 1 },
@@ -1409,6 +1426,294 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -4818, "SDL_InitTGL2", S2_SDL_InitTGL2, 1 },
 };
 
+uint32_t S2_IMG_Init(qrx_mos_t *m);
+uint32_t S2_IMG_Load(qrx_mos_t *m);
+uint32_t S2_IMG_Load_RW(qrx_mos_t *m);
+uint32_t S2_IMG_Quit(qrx_mos_t *m);
+/* sdl2_image.library */
+static const qrx_mos_func_t sdl2_image_funcs[] = {
+    { -30, "IMG_LoadTyped_RW", 0, 1 },
+    { -36, "IMG_Load", S2_IMG_Load, 1 },
+    { -42, "IMG_Load_RW", S2_IMG_Load_RW, 1 },
+    { -48, "IMG_SavePNG", 0, 1 },
+    { -54, "IMG_SavePNG_RW", 0, 1 },
+    { -60, "IMG_LoadTexture", 0, 1 },
+    { -66, "IMG_LoadTexture_RW", 0, 1 },
+    { -72, "IMG_LoadTextureTyped_RW", 0, 1 },
+    { -78, "IMG_isBMP", 0, 1 },
+    { -84, "IMG_isPNM", 0, 1 },
+    { -90, "IMG_isXPM", 0, 1 },
+    { -96, "IMG_isXCF", 0, 1 },
+    { -102, "IMG_isPCX", 0, 1 },
+    { -108, "IMG_isGIF", 0, 1 },
+    { -114, "IMG_isJPG", 0, 1 },
+    { -120, "IMG_isTIF", 0, 1 },
+    { -126, "IMG_isPNG", 0, 1 },
+    { -132, "IMG_isLBM", 0, 1 },
+    { -138, "IMG_isXV", 0, 1 },
+    { -144, "IMG_isWEBP", 0, 1 },
+    { -150, "IMG_LoadBMP_RW", 0, 1 },
+    { -156, "IMG_LoadPNM_RW", 0, 1 },
+    { -162, "IMG_LoadXPM_RW", 0, 1 },
+    { -168, "IMG_LoadXCF_RW", 0, 1 },
+    { -174, "IMG_LoadPCX_RW", 0, 1 },
+    { -180, "IMG_LoadGIF_RW", 0, 1 },
+    { -186, "IMG_LoadJPG_RW", 0, 1 },
+    { -192, "IMG_LoadTIF_RW", 0, 1 },
+    { -198, "IMG_LoadPNG_RW", 0, 1 },
+    { -204, "IMG_LoadTGA_RW", 0, 1 },
+    { -210, "IMG_LoadLBM_RW", 0, 1 },
+    { -216, "IMG_LoadXV_RW", 0, 1 },
+    { -222, "IMG_LoadWEBP_RW", 0, 1 },
+    { -228, "IMG_ReadXPMFromArray", 0, 1 },
+    { -234, "IMG_Linked_Version", 0, 1 },
+    { -240, "IMG_Init", S2_IMG_Init, 1 },
+    { -246, "IMG_Quit", S2_IMG_Quit, 1 },
+    { -252, "IMG_isSVG", 0, 1 },
+    { -258, "IMG_LoadSVG_RW", 0, 1 },
+    { -264, "IMG_SaveJPG", 0, 1 },
+    { -270, "IMG_SaveJPG_RW", 0, 1 },
+    { -276, "IMG_LoadAnimation", 0, 1 },
+    { -282, "IMG_LoadAnimation_RW", 0, 1 },
+    { -288, "IMG_LoadAnimationTyped_RW", 0, 1 },
+    { -294, "IMG_FreeAnimation", 0, 1 },
+    { -300, "IMG_LoadGIFAnimation_RW", 0, 1 },
+    { -306, "IMG_isICO", 0, 1 },
+    { -312, "IMG_LoadICO_RW", 0, 1 },
+    { -318, "IMG_isCUR", 0, 1 },
+    { -324, "IMG_LoadCUR_RW", 0, 1 },
+    { -330, "IMG_isQOI", 0, 1 },
+    { -336, "IMG_LoadQOI_RW", 0, 1 },
+    { -342, "IMG_isJXL", 0, 1 },
+    { -348, "IMG_LoadJXL_RW", 0, 1 },
+    { -354, "IMG_ReadXPMFromArrayToRGB888", 0, 1 },
+    { -360, "IMG_isAVIF", 0, 1 },
+    { -366, "IMG_LoadAVIF_RW", 0, 1 },
+    { -372, "IMG_LoadSizedSVG_RW", 0, 1 },
+    { -378, "IMG_LoadWEBPAnimation_RW", 0, 1 },
+};
+
+uint32_t S2_Mix_AllocateChannels(qrx_mos_t *m);
+uint32_t S2_Mix_CloseAudio(qrx_mos_t *m);
+uint32_t S2_Mix_FreeChunk(qrx_mos_t *m);
+uint32_t S2_Mix_HaltChannel(qrx_mos_t *m);
+uint32_t S2_Mix_Init(qrx_mos_t *m);
+uint32_t S2_Mix_LoadWAV(qrx_mos_t *m);
+uint32_t S2_Mix_LoadWAV_RW(qrx_mos_t *m);
+uint32_t S2_Mix_OpenAudio(qrx_mos_t *m);
+uint32_t S2_Mix_OpenAudioDevice(qrx_mos_t *m);
+uint32_t S2_Mix_Pause(qrx_mos_t *m);
+uint32_t S2_Mix_PlayChannel(qrx_mos_t *m);
+uint32_t S2_Mix_PlayChannelTimed(qrx_mos_t *m);
+uint32_t S2_Mix_Playing(qrx_mos_t *m);
+uint32_t S2_Mix_QuerySpec(qrx_mos_t *m);
+uint32_t S2_Mix_Quit(qrx_mos_t *m);
+uint32_t S2_Mix_Resume(qrx_mos_t *m);
+uint32_t S2_Mix_Volume(qrx_mos_t *m);
+uint32_t S2_Mix_VolumeChunk(qrx_mos_t *m);
+/* sdl2_mixer.library */
+static const qrx_mos_func_t sdl2_mixer_funcs[] = {
+    { -30, "Mix_Init", S2_Mix_Init, 1 },
+    { -36, "Mix_Quit", S2_Mix_Quit, 1 },
+    { -42, "Mix_OpenAudio", S2_Mix_OpenAudio, 1 },
+    { -48, "Mix_OpenAudioDevice", S2_Mix_OpenAudioDevice, 1 },
+    { -54, "Mix_AllocateChannels", S2_Mix_AllocateChannels, 1 },
+    { -60, "Mix_QuerySpec", S2_Mix_QuerySpec, 1 },
+    { -66, "Mix_LoadWAV_RW", S2_Mix_LoadWAV_RW, 1 },
+    { -72, "Mix_LoadMUS", 0, 1 },
+    { -78, "Mix_LoadMUS_RW", 0, 1 },
+    { -84, "Mix_LoadMUSType_RW", 0, 1 },
+    { -90, "Mix_QuickLoad_WAV", 0, 1 },
+    { -96, "Mix_QuickLoad_RAW", 0, 1 },
+    { -102, "Mix_FreeChunk", S2_Mix_FreeChunk, 1 },
+    { -108, "Mix_FreeMusic", 0, 1 },
+    { -114, "Mix_GetNumChunkDecoders", 0, 1 },
+    { -120, "Mix_GetChunkDecoder", 0, 1 },
+    { -126, "Mix_HasChunkDecoder", 0, 1 },
+    { -132, "Mix_GetNumMusicDecoders", 0, 1 },
+    { -138, "Mix_GetMusicDecoder", 0, 1 },
+    { -144, "Mix_GetMusicType", 0, 1 },
+    { -150, "Mix_SetPostMix", 0, 1 },
+    { -156, "Mix_HookMusic", 0, 1 },
+    { -162, "Mix_HookMusicFinished", 0, 1 },
+    { -168, "Mix_GetMusicHookData", 0, 1 },
+    { -174, "Mix_ChannelFinished", 0, 1 },
+    { -180, "Mix_RegisterEffect", 0, 1 },
+    { -186, "Mix_UnregisterEffect", 0, 1 },
+    { -192, "Mix_UnregisterAllEffects", 0, 1 },
+    { -198, "Mix_SetPanning", 0, 1 },
+    { -204, "Mix_SetPosition", 0, 1 },
+    { -210, "Mix_SetDistance", 0, 1 },
+    { -216, "Mix_SetReverseStereo", 0, 1 },
+    { -222, "Mix_ReserveChannels", 0, 1 },
+    { -228, "Mix_GroupChannel", 0, 1 },
+    { -234, "Mix_GroupChannels", 0, 1 },
+    { -240, "Mix_GroupAvailable", 0, 1 },
+    { -246, "Mix_GroupCount", 0, 1 },
+    { -252, "Mix_GroupOldest", 0, 1 },
+    { -258, "Mix_GroupNewer", 0, 1 },
+    { -264, "Mix_PlayChannelTimed", S2_Mix_PlayChannelTimed, 1 },
+    { -270, "Mix_PlayMusic", 0, 1 },
+    { -276, "Mix_FadeInMusic", 0, 1 },
+    { -282, "Mix_FadeInMusicPos", 0, 1 },
+    { -288, "Mix_FadeInChannelTimed", 0, 1 },
+    { -294, "Mix_Volume", S2_Mix_Volume, 1 },
+    { -300, "Mix_VolumeChunk", S2_Mix_VolumeChunk, 1 },
+    { -306, "Mix_VolumeMusic", 0, 1 },
+    { -312, "Mix_HaltChannel", S2_Mix_HaltChannel, 1 },
+    { -318, "Mix_HaltGroup", 0, 1 },
+    { -324, "Mix_HaltMusic", 0, 1 },
+    { -330, "Mix_ExpireChannel", 0, 1 },
+    { -336, "Mix_FadeOutChannel", 0, 1 },
+    { -342, "Mix_FadeOutGroup", 0, 1 },
+    { -348, "Mix_FadeOutMusic", 0, 1 },
+    { -354, "Mix_FadingMusic", 0, 1 },
+    { -360, "Mix_FadingChannel", 0, 1 },
+    { -366, "Mix_Pause", S2_Mix_Pause, 1 },
+    { -372, "Mix_Resume", S2_Mix_Resume, 1 },
+    { -378, "Mix_Paused", 0, 1 },
+    { -384, "Mix_PauseMusic", 0, 1 },
+    { -390, "Mix_ResumeMusic", 0, 1 },
+    { -396, "Mix_RewindMusic", 0, 1 },
+    { -402, "Mix_PausedMusic", 0, 1 },
+    { -408, "Mix_SetMusicPosition", 0, 1 },
+    { -414, "Mix_Playing", S2_Mix_Playing, 1 },
+    { -420, "Mix_PlayingMusic", 0, 1 },
+    { -426, "Mix_SetMusicCMD", 0, 1 },
+    { -432, "Mix_SetSynchroValue", 0, 1 },
+    { -438, "Mix_GetSynchroValue", 0, 1 },
+    { -444, "Mix_SetSoundFonts", 0, 1 },
+    { -450, "Mix_GetSoundFonts", 0, 1 },
+    { -456, "Mix_EachSoundFont", 0, 1 },
+    { -462, "Mix_GetChunk", 0, 1 },
+    { -468, "Mix_CloseAudio", S2_Mix_CloseAudio, 1 },
+    { -474, "Mix_Linked_Version", 0, 1 },
+    { -480, "Mix_GetMusicTitle", 0, 1 },
+    { -486, "Mix_GetMusicTitleTag", 0, 1 },
+    { -492, "Mix_GetMusicArtistTag", 0, 1 },
+    { -498, "Mix_GetMusicAlbumTag", 0, 1 },
+    { -504, "Mix_GetMusicCopyrightTag", 0, 1 },
+    { -510, "Mix_GetMusicVolume", 0, 1 },
+    { -516, "Mix_GetMusicPosition", 0, 1 },
+    { -522, "Mix_MusicDuration", 0, 1 },
+    { -528, "Mix_GetMusicLoopStartTime", 0, 1 },
+    { -534, "Mix_GetMusicLoopEndTime", 0, 1 },
+    { -540, "Mix_GetMusicLoopLengthTime", 0, 1 },
+    { -546, "Mix_SetTimidityCfg", 0, 1 },
+    { -552, "Mix_GetTimidityCfg", 0, 1 },
+    { -558, "Mix_ModMusicJumpToOrder", 0, 1 },
+    { -564, "Mix_MasterVolume", 0, 1 },
+    { -570, "Mix_LoadWAV", S2_Mix_LoadWAV, 1 },
+    { -576, "Mix_PlayChannel", S2_Mix_PlayChannel, 1 },
+    { -582, "Mix_FadeInChannel", 0, 1 },
+    { -588, "Mix_HasMusicDecoder", 0, 1 },
+};
+
+uint32_t S2_TTF_CloseFont(qrx_mos_t *m);
+uint32_t S2_TTF_FontAscent(qrx_mos_t *m);
+uint32_t S2_TTF_FontDescent(qrx_mos_t *m);
+uint32_t S2_TTF_FontHeight(qrx_mos_t *m);
+uint32_t S2_TTF_FontLineSkip(qrx_mos_t *m);
+uint32_t S2_TTF_Init(qrx_mos_t *m);
+uint32_t S2_TTF_OpenFont(qrx_mos_t *m);
+uint32_t S2_TTF_OpenFontIndex(qrx_mos_t *m);
+uint32_t S2_TTF_Quit(qrx_mos_t *m);
+uint32_t S2_TTF_RenderText_Blended(qrx_mos_t *m);
+uint32_t S2_TTF_RenderText_Solid(qrx_mos_t *m);
+uint32_t S2_TTF_RenderUTF8_Blended(qrx_mos_t *m);
+uint32_t S2_TTF_RenderUTF8_Solid(qrx_mos_t *m);
+uint32_t S2_TTF_SizeText(qrx_mos_t *m);
+uint32_t S2_TTF_SizeUTF8(qrx_mos_t *m);
+uint32_t S2_TTF_WasInit(qrx_mos_t *m);
+/* sdl2_ttf.library */
+static const qrx_mos_func_t sdl2_ttf_funcs[] = {
+    { -30, "TTF_Linked_Version", 0, 1 },
+    { -36, "TTF_ByteSwappedUNICODE", 0, 1 },
+    { -42, "TTF_Init", S2_TTF_Init, 1 },
+    { -48, "TTF_OpenFont", S2_TTF_OpenFont, 1 },
+    { -54, "TTF_OpenFontIndex", S2_TTF_OpenFontIndex, 1 },
+    { -60, "TTF_OpenFontRW", 0, 1 },
+    { -66, "TTF_OpenFontIndexRW", 0, 1 },
+    { -72, "TTF_OpenFontDPI", 0, 1 },
+    { -78, "TTF_OpenFontIndexDPI", 0, 1 },
+    { -84, "TTF_OpenFontDPIRW", 0, 1 },
+    { -90, "TTF_OpenFontIndexDPIRW", 0, 1 },
+    { -96, "TTF_SetFontSize", 0, 1 },
+    { -102, "TTF_SetFontSizeDPI", 0, 1 },
+    { -108, "TTF_GetFontStyle", 0, 1 },
+    { -114, "TTF_SetFontStyle", 0, 1 },
+    { -120, "TTF_GetFontOutline", 0, 1 },
+    { -126, "TTF_SetFontOutline", 0, 1 },
+    { -132, "TTF_GetFontHinting", 0, 1 },
+    { -138, "TTF_SetFontHinting", 0, 1 },
+    { -144, "TTF_FontHeight", S2_TTF_FontHeight, 1 },
+    { -150, "TTF_FontAscent", S2_TTF_FontAscent, 1 },
+    { -156, "TTF_FontDescent", S2_TTF_FontDescent, 1 },
+    { -162, "TTF_FontLineSkip", S2_TTF_FontLineSkip, 1 },
+    { -168, "TTF_GetFontKerning", 0, 1 },
+    { -174, "TTF_SetFontKerning", 0, 1 },
+    { -180, "TTF_FontFaces", 0, 1 },
+    { -186, "TTF_FontFaceIsFixedWidth", 0, 1 },
+    { -192, "TTF_FontFaceFamilyName", 0, 1 },
+    { -198, "TTF_FontFaceStyleName", 0, 1 },
+    { -204, "TTF_GlyphIsProvided", 0, 1 },
+    { -210, "TTF_GlyphIsProvided32", 0, 1 },
+    { -216, "TTF_GlyphMetrics", 0, 1 },
+    { -222, "TTF_GlyphMetrics32", 0, 1 },
+    { -228, "TTF_SizeText", S2_TTF_SizeText, 1 },
+    { -234, "TTF_SizeUTF8", S2_TTF_SizeUTF8, 1 },
+    { -240, "TTF_SizeUNICODE", 0, 1 },
+    { -246, "TTF_MeasureText", 0, 1 },
+    { -252, "TTF_MeasureUTF8", 0, 1 },
+    { -258, "TTF_MeasureUNICODE", 0, 1 },
+    { -264, "TTF_RenderText_Solid", S2_TTF_RenderText_Solid, 1 },
+    { -270, "TTF_RenderUTF8_Solid", S2_TTF_RenderUTF8_Solid, 1 },
+    { -276, "TTF_RenderUNICODE_Solid", 0, 1 },
+    { -282, "TTF_RenderText_Solid_Wrapped", 0, 1 },
+    { -288, "TTF_RenderUTF8_Solid_Wrapped", 0, 1 },
+    { -294, "TTF_RenderUNICODE_Solid_Wrapped", 0, 1 },
+    { -300, "TTF_RenderGlyph_Solid", 0, 1 },
+    { -306, "TTF_RenderGlyph32_Solid", 0, 1 },
+    { -312, "TTF_RenderText_Shaded", 0, 1 },
+    { -318, "TTF_RenderUTF8_Shaded", 0, 1 },
+    { -324, "TTF_RenderUNICODE_Shaded", 0, 1 },
+    { -330, "TTF_RenderText_Shaded_Wrapped", 0, 1 },
+    { -336, "TTF_RenderUTF8_Shaded_Wrapped", 0, 1 },
+    { -342, "TTF_RenderUNICODE_Shaded_Wrapped", 0, 1 },
+    { -348, "TTF_RenderGlyph_Shaded", 0, 1 },
+    { -354, "TTF_RenderGlyph32_Shaded", 0, 1 },
+    { -360, "TTF_RenderText_Blended", S2_TTF_RenderText_Blended, 1 },
+    { -366, "TTF_RenderUTF8_Blended", S2_TTF_RenderUTF8_Blended, 1 },
+    { -372, "TTF_RenderUNICODE_Blended", 0, 1 },
+    { -378, "TTF_RenderText_Blended_Wrapped", 0, 1 },
+    { -384, "TTF_RenderUTF8_Blended_Wrapped", 0, 1 },
+    { -390, "TTF_RenderUNICODE_Blended_Wrapped", 0, 1 },
+    { -396, "TTF_RenderGlyph_Blended", 0, 1 },
+    { -402, "TTF_RenderGlyph32_Blended", 0, 1 },
+    { -408, "TTF_SetDirection", 0, 1 },
+    { -414, "TTF_SetScript", 0, 1 },
+    { -420, "TTF_CloseFont", S2_TTF_CloseFont, 1 },
+    { -426, "TTF_Quit", S2_TTF_Quit, 1 },
+    { -432, "TTF_WasInit", S2_TTF_WasInit, 1 },
+    { -438, "TTF_GetFontKerningSize", 0, 1 },
+    { -444, "TTF_GetFontKerningSizeGlyphs", 0, 1 },
+    { -450, "TTF_GetFontKerningSizeGlyphs32", 0, 1 },
+    { -456, "TTF_GetFreeTypeVersion", 0, 1 },
+    { -462, "TTF_GetHarfBuzzVersion", 0, 1 },
+    { -468, "TTF_RenderText_LCD", 0, 1 },
+    { -474, "TTF_RenderUTF8_LCD", 0, 1 },
+    { -480, "TTF_RenderUNICODE_LCD", 0, 1 },
+    { -486, "TTF_RenderText_LCD_Wrapped", 0, 1 },
+    { -492, "TTF_RenderUTF8_LCD_Wrapped", 0, 1 },
+    { -498, "TTF_RenderUNICODE_LCD_Wrapped", 0, 1 },
+    { -504, "TTF_RenderGlyph_LCD", 0, 1 },
+    { -510, "TTF_RenderGlyph32_LCD", 0, 1 },
+    { -516, "TTF_SetFontDirection", 0, 1 },
+    { -522, "TTF_SetFontScriptName", 0, 1 },
+    { -528, "TTF_GetFontWrappedAlign", 0, 1 },
+    { -534, "TTF_SetFontWrappedAlign", 0, 1 },
+};
+
 #if !defined(__AROS__)
 /* no GL door: the GL functions do nothing */
 uint32_t S_glEnable(qrx_mos_t *m) { (void)m; return 0; }
@@ -1424,6 +1729,7 @@ uint32_t S_glColor4f(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glNormal3f(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glTexCoord2f(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glMatrixMode(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_glLoadMatrixf(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glLoadIdentity(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glPushMatrix(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glPopMatrix(qrx_mos_t *m) { (void)m; return 0; }
@@ -1447,6 +1753,7 @@ uint32_t S_glLoadName(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glDeleteTextures(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glBindTexture(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glTexImage2D(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_glTexEnvi(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glTexParameteri(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glTexParameterf(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glPixelStorei(qrx_mos_t *m) { (void)m; return 0; }
@@ -1458,6 +1765,7 @@ uint32_t S_glLightf(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glLightModelfv(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glFlush(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glHint(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_glFrontFace(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glEnableClientState(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glDisableClientState(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glVertexPointer(qrx_mos_t *m) { (void)m; return 0; }
@@ -1465,6 +1773,7 @@ uint32_t S_glColorPointer(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glNormalPointer(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glTexCoordPointer(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glDrawElements(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_glDrawArrays(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glBlendFunc(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glDepthMask(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glAlphaFunc(qrx_mos_t *m) { (void)m; return 0; }
@@ -1479,11 +1788,12 @@ uint32_t S_glFogfv(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glReadPixels(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glStencilFunc(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glStencilOp(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_glFinish(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_glGetError(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glClipPlane(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glColorMask(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glCopyTexImage2D(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glViewport(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_glFogi(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glVertex2f(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_GLADestroyContextWindowed(qrx_mos_t *m);
 uint32_t S_GLAInitializeContextScreen(qrx_mos_t *m);
@@ -1502,6 +1812,7 @@ uint32_t S_glViewportOld(qrx_mos_t *m);
 uint32_t S_gluLookAt(qrx_mos_t *m);
 uint32_t S_gluPerspective(qrx_mos_t *m);
 uint32_t S_gluPickMatrix(qrx_mos_t *m);
+uint32_t S_tglGetProcAddress(qrx_mos_t *m);
 #else
 void qgl_glEnable(unsigned int cap);
 uint32_t S_glEnable(qrx_mos_t *m)
@@ -1614,6 +1925,14 @@ uint32_t S_glMatrixMode(qrx_mos_t *m)
     tgl_args_t a = TGL_ARGS(m);
     unsigned int a0 = (unsigned int)tgl_i(&a);
     qgl_glMatrixMode(a0);
+    return 0;
+}
+void qgl_glLoadMatrixf(const float * m);
+uint32_t S_glLoadMatrixf(qrx_mos_t *m)
+{
+    tgl_args_t a = TGL_ARGS(m);
+    const float * a0 = (const float *)tgl_p(&a);
+    qgl_glLoadMatrixf(a0);
     return 0;
 }
 void qgl_glLoadIdentity(void);
@@ -1843,6 +2162,16 @@ uint32_t S_glTexImage2D(qrx_mos_t *m)
     qgl_glTexImage2D(a0, a1, a2, a3, a4, a5, a6, a7, a8);
     return 0;
 }
+void qgl_glTexEnvi(unsigned int target, unsigned int pname, int param);
+uint32_t S_glTexEnvi(qrx_mos_t *m)
+{
+    tgl_args_t a = TGL_ARGS(m);
+    unsigned int a0 = (unsigned int)tgl_i(&a);
+    unsigned int a1 = (unsigned int)tgl_i(&a);
+    int a2 = (int)tgl_i(&a);
+    qgl_glTexEnvi(a0, a1, a2);
+    return 0;
+}
 void qgl_glTexParameteri(unsigned int target, unsigned int pname, int param);
 uint32_t S_glTexParameteri(qrx_mos_t *m)
 {
@@ -1965,6 +2294,14 @@ uint32_t S_glGetFloatv(qrx_mos_t *m)
     qgl_glGetFloatv(a0, a1);
     return 0;
 }
+void qgl_glFrontFace(unsigned int mode);
+uint32_t S_glFrontFace(qrx_mos_t *m)
+{
+    tgl_args_t a = TGL_ARGS(m);
+    unsigned int a0 = (unsigned int)tgl_i(&a);
+    qgl_glFrontFace(a0);
+    return 0;
+}
 void qgl_glEnableClientState(unsigned int array);
 uint32_t S_glEnableClientState(qrx_mos_t *m)
 {
@@ -2033,6 +2370,16 @@ uint32_t S_glDrawElements(qrx_mos_t *m)
     unsigned int a2 = (unsigned int)tgl_i(&a);
     const void * a3 = (const void *)tgl_p(&a);
     qgl_glDrawElements(a0, a1, a2, a3);
+    return 0;
+}
+void qgl_glDrawArrays(unsigned int mode, int first, int count);
+uint32_t S_glDrawArrays(qrx_mos_t *m)
+{
+    tgl_args_t a = TGL_ARGS(m);
+    unsigned int a0 = (unsigned int)tgl_i(&a);
+    int a1 = (int)tgl_i(&a);
+    int a2 = (int)tgl_i(&a);
+    qgl_glDrawArrays(a0, a1, a2);
     return 0;
 }
 void qgl_glBlendFunc(unsigned int sfactor, unsigned int dfactor);
@@ -2168,12 +2515,11 @@ uint32_t S_glStencilOp(qrx_mos_t *m)
     qgl_glStencilOp(a0, a1, a2);
     return 0;
 }
-void qgl_glFinish(void);
-uint32_t S_glFinish(qrx_mos_t *m)
+unsigned int qgl_glGetError(void);
+uint32_t S_glGetError(qrx_mos_t *m)
 {
     tgl_args_t a = TGL_ARGS(m);
-    qgl_glFinish();
-    return 0;
+    return (uint32_t)qgl_glGetError();
 }
 void qgl_glClipPlane(unsigned int plane, const double * equation);
 uint32_t S_glClipPlane(qrx_mos_t *m)
@@ -2221,6 +2567,15 @@ uint32_t S_glViewport(qrx_mos_t *m)
     qgl_glViewport(a0, a1, a2, a3);
     return 0;
 }
+void qgl_glFogi(unsigned int pname, int param);
+uint32_t S_glFogi(qrx_mos_t *m)
+{
+    tgl_args_t a = TGL_ARGS(m);
+    unsigned int a0 = (unsigned int)tgl_i(&a);
+    int a1 = (int)tgl_i(&a);
+    qgl_glFogi(a0, a1);
+    return 0;
+}
 void qgl_glVertex2f(float x, float y);
 uint32_t S_glVertex2f(qrx_mos_t *m)
 {
@@ -2243,6 +2598,7 @@ uint32_t S_glViewportOld(qrx_mos_t *m);
 uint32_t S_gluLookAt(qrx_mos_t *m);
 uint32_t S_gluPerspective(qrx_mos_t *m);
 uint32_t S_gluPickMatrix(qrx_mos_t *m);
+uint32_t S_tglGetProcAddress(qrx_mos_t *m);
 #endif
 /* tinygl.library */
 static const qrx_mos_func_t tgl_funcs[] = {
@@ -2259,6 +2615,7 @@ static const qrx_mos_func_t tgl_funcs[] = {
     { -150, "glNormal3f", S_glNormal3f, 1 },
     { -162, "glTexCoord2f", S_glTexCoord2f, 1 },
     { -192, "glMatrixMode", S_glMatrixMode, 1 },
+    { -198, "glLoadMatrixf", S_glLoadMatrixf, 1 },
     { -204, "glLoadIdentity", S_glLoadIdentity, 1 },
     { -216, "glPushMatrix", S_glPushMatrix, 1 },
     { -222, "glPopMatrix", S_glPopMatrix, 1 },
@@ -2285,6 +2642,7 @@ static const qrx_mos_func_t tgl_funcs[] = {
     { -360, "glDeleteTextures", S_glDeleteTextures, 1 },
     { -366, "glBindTexture", S_glBindTexture, 1 },
     { -372, "glTexImage2D", S_glTexImage2D, 1 },
+    { -384, "glTexEnvi", S_glTexEnvi, 1 },
     { -396, "glTexParameteri", S_glTexParameteri, 1 },
     { -402, "glTexParameterf", S_glTexParameterf, 1 },
     { -408, "glPixelStorei", S_glPixelStorei, 1 },
@@ -2298,6 +2656,7 @@ static const qrx_mos_func_t tgl_funcs[] = {
     { -486, "glHint", S_glHint, 1 },
     { -492, "glGetIntegerv", S_glGetIntegerv, 1 },
     { -498, "glGetFloatv", S_glGetFloatv, 1 },
+    { -504, "glFrontFace", S_glFrontFace, 1 },
     { -510, "glEnableClientState", S_glEnableClientState, 1 },
     { -516, "glDisableClientState", S_glDisableClientState, 1 },
     { -528, "glVertexPointer", S_glVertexPointer, 1 },
@@ -2305,6 +2664,7 @@ static const qrx_mos_func_t tgl_funcs[] = {
     { -540, "glNormalPointer", S_glNormalPointer, 1 },
     { -546, "glTexCoordPointer", S_glTexCoordPointer, 1 },
     { -564, "glDrawElements", S_glDrawElements, 1 },
+    { -570, "glDrawArrays", S_glDrawArrays, 1 },
     { -588, "glBlendFunc", S_glBlendFunc, 1 },
     { -594, "glDepthMask", S_glDepthMask, 1 },
     { -600, "glAlphaFunc", S_glAlphaFunc, 1 },
@@ -2353,13 +2713,15 @@ static const qrx_mos_func_t tgl_funcs[] = {
     { -1182, "glReadPixels", S_glReadPixels, 1 },
     { -1212, "glStencilFunc", S_glStencilFunc, 1 },
     { -1218, "glStencilOp", S_glStencilOp, 1 },
-    { -1260, "glFinish", S_glFinish, 1 },
+    { -1260, "glGetError", S_glGetError, 1 },
     { -1272, "glClipPlane", S_glClipPlane, 1 },
     { -1284, "glColorMask", S_glColorMask, 1 },
     { -1350, "gluPickMatrix", S_gluPickMatrix, 1 },
     { -1404, "glCopyTexImage2D", S_glCopyTexImage2D, 1 },
     { -1914, "glViewport", S_glViewport, 1 },
+    { -2400, "glFogi", S_glFogi, 1 },
     { -2910, "glIndexi", S_glIndexi, 1 },
     { -3888, "glVertex2f", S_glVertex2f, 1 },
+    { -4440, "tglGetProcAddress", S_tglGetProcAddress, 1 },
 };
 

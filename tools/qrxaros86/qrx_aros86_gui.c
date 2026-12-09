@@ -1,0 +1,1473 @@
+/*
+ * QRXAROS86 phase 3: the GUI libraries (intuition, graphics, gadtools, layers, cybergraphics,
+ * diskfont, asl, icon, workbench, datatypes, keymap, commodities) for AROS x86 and AArch64 programs.
+ *
+ * Every library gets its jump table from aros86_vectors_gui.h (gen_conf.py, from the AROS .conf
+ * files); a function is implemented once, by name. Windows draw into 32-bit surfaces kept on the
+ * host: graphics draws there (pens through a 256-entry palette, text with the 8x8 font), and in
+ * QRX OS One 64 the surface goes to a native AROS window on QRXDesktop through WritePixelArray,
+ * whose IDCMP messages come back to the program as IntuiMessages on its window's UserPort. On
+ * Linux the surfaces can be written out as PPM files (QRX_AROS86_SHOT).
+ */
+#include "qrx_aros86.h"
+#include "aros86_vectors_gui.h"
+#include "../qrxppc/qrx_font8x8.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __AROS__
+#include <proto/exec.h>
+#include <proto/intuition.h>
+#include <proto/graphics.h>
+#include <proto/cybergraphics.h>
+#include <intuition/intuition.h>
+#include <cybergraphx/cybergraphics.h>
+#undef A
+#endif
+
+#define A(i) qa_arg(q, (i))
+#define L (q->L)
+#define SA(i) ((int32_t)(int16_t)A(i))            /* a WORD argument */
+
+#define MAXSURF 64
+#define MAXWIN 16
+
+typedef struct surf {
+    uint64_t bm;              /* the guest BitMap standing for it */
+    int w, h;
+    uint32_t *px;             /* 0xRRGGBB */
+    int dirty;
+    int win;                  /* window index + 1, or 0 */
+} surf_t;
+
+typedef struct gwin {
+    int used;
+    uint64_t win, rp, layer, bm, port;
+    int surf;
+    uint32_t idcmp;
+    char title[128];
+#ifdef __AROS__
+    struct Window *nw;
+#endif
+} gwin_t;
+
+typedef struct {
+    surf_t s[MAXSURF];
+    gwin_t w[MAXWIN];
+    uint64_t screen, dri, font, fontname, pens;
+    uint32_t pal[256];
+    int npal;
+    int scr_w, scr_h;
+} gui_t;
+
+static gui_t *G(qa_ctx *q);
+
+/* --------------------------------------------------------------- surfaces */
+static int surf_new(qa_ctx *q, int w, int h, uint64_t bm)
+{
+    gui_t *g = G(q);
+    int i;
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    for (i = 0; i < MAXSURF; i++)
+        if (!g->s[i].px) {
+            g->s[i].px = (uint32_t *)calloc((size_t)w * h, 4);
+            if (!g->s[i].px) return -1;
+            g->s[i].w = w; g->s[i].h = h; g->s[i].bm = bm; g->s[i].dirty = 1; g->s[i].win = 0;
+            return i;
+        }
+    return -1;
+}
+static void surf_free(qa_ctx *q, int i)
+{
+    gui_t *g = G(q);
+    if (i < 0 || i >= MAXSURF) return;
+    free(g->s[i].px);
+    memset(&g->s[i], 0, sizeof(g->s[i]));
+}
+static surf_t *surf_of_bm(qa_ctx *q, uint64_t bm)
+{
+    gui_t *g = G(q);
+    int i;
+    if (!bm) return NULL;
+    for (i = 0; i < MAXSURF; i++) if (g->s[i].px && g->s[i].bm == bm) return &g->s[i];
+    return NULL;
+}
+static surf_t *surf_of_rp(qa_ctx *q, uint64_t rp)
+{
+    return rp ? surf_of_bm(q, qa_rdptr(q, rp + L->RastPort_BitMap)) : NULL;
+}
+
+/* --------------------------------------------------------------- libraries */
+typedef struct { const char *name; qa_fn fn; } impl_t;
+static const impl_t impl[];
+static const size_t nimpl;
+
+typedef struct { const char *name; uint16_t version; const aros86_vec *v; uint32_t n; const aros86_vec *v0; uint32_t n0;
+                 qa_libdef def[2]; qa_func *funcs[2]; } guilib_t;
+static guilib_t libs[] = {
+    { "intuition.library", 50, aros86_vec_intuition_library, AROS86_NVEC_intuition_library, aros86_vec0_intuition_library, AROS86_NVEC0_intuition_library },
+    { "graphics.library", 50, aros86_vec_graphics_library, AROS86_NVEC_graphics_library, aros86_vec0_graphics_library, AROS86_NVEC0_graphics_library },
+    { "gadtools.library", 50, aros86_vec_gadtools_library, AROS86_NVEC_gadtools_library, aros86_vec0_gadtools_library, AROS86_NVEC0_gadtools_library },
+    { "layers.library", 50, aros86_vec_layers_library, AROS86_NVEC_layers_library, aros86_vec0_layers_library, AROS86_NVEC0_layers_library },
+    { "cybergraphics.library", 50, aros86_vec_cybergraphics_library, AROS86_NVEC_cybergraphics_library, aros86_vec0_cybergraphics_library, AROS86_NVEC0_cybergraphics_library },
+    { "diskfont.library", 50, aros86_vec_diskfont_library, AROS86_NVEC_diskfont_library, aros86_vec0_diskfont_library, AROS86_NVEC0_diskfont_library },
+    { "asl.library", 50, aros86_vec_asl_library, AROS86_NVEC_asl_library, aros86_vec0_asl_library, AROS86_NVEC0_asl_library },
+    { "icon.library", 50, aros86_vec_icon_library, AROS86_NVEC_icon_library, aros86_vec0_icon_library, AROS86_NVEC0_icon_library },
+    { "workbench.library", 50, aros86_vec_workbench_library, AROS86_NVEC_workbench_library, aros86_vec0_workbench_library, AROS86_NVEC0_workbench_library },
+    { "datatypes.library", 50, aros86_vec_datatypes_library, AROS86_NVEC_datatypes_library, aros86_vec0_datatypes_library, AROS86_NVEC0_datatypes_library },
+    { "keymap.library", 50, aros86_vec_keymap_library, AROS86_NVEC_keymap_library, aros86_vec0_keymap_library, AROS86_NVEC0_keymap_library },
+    { "commodities.library", 50, aros86_vec_commodities_library, AROS86_NVEC_commodities_library, aros86_vec0_commodities_library, AROS86_NVEC0_commodities_library },
+};
+
+/* i386 programs use ABI v0 (the alt-abiv0 branch numbers some vectors differently), the others v1 */
+const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version)
+{
+    size_t i, k, j, n, maxv;
+    int abi0 = !q->is64;
+    for (i = 0; i < sizeof(libs) / sizeof(libs[0]); i++) {
+        guilib_t *l = &libs[i];
+        const aros86_vec *v = abi0 ? l->v0 : l->v;
+        uint32_t nv = abi0 ? l->n0 : l->n;
+        qa_libdef *d = &l->def[abi0];
+        if (strcmp(l->name, name)) continue;
+        if (version > l->version) return NULL;
+        if (!l->funcs[abi0]) {
+            qa_func *f = (qa_func *)calloc(nv, sizeof(qa_func));
+            if (!f) return NULL;
+            l->funcs[abi0] = f;
+            for (k = 0, n = 0, maxv = 0; k < nv; k++) {
+                if (v[k].vec > maxv) maxv = v[k].vec;
+                for (j = 0; j < nimpl; j++)
+                    if (!strcmp(impl[j].name, v[k].name)) {
+                        f[n].lvo = (int16_t)(-6 * (int)v[k].vec);
+                        f[n].name = v[k].name;
+                        f[n].fn = impl[j].fn;
+                        n++;
+                        break;
+                    }
+            }
+            d->name = l->name;
+            d->version = l->version;
+            d->funcs = f;
+            d->nfuncs = (uint32_t)n;
+            d->possize = 512;
+            d->nvec = (uint32_t)maxv + 8;        /* a few spare vectors: calls there are logged, not jumps to 0 */
+            d->names = (const qa_vecname *)v;
+            d->nnames = nv;
+        }
+        return d;
+    }
+    return NULL;
+}
+
+static uint64_t g_zero(qa_ctx *q) { (void)q; return 0; }
+static uint64_t g_one(qa_ctx *q) { (void)q; return 1; }
+
+/* --------------------------------------------------------------- tags */
+static int tag_next(qa_ctx *q, uint64_t *t, uint32_t *tag, uint64_t *data)
+{
+    int guard = 0;
+    while (*t && guard++ < 4096) {
+        uint32_t tg = (uint32_t)qa_rdptr(q, *t + L->TagItem_ti_Tag);
+        uint64_t d = qa_rdptr(q, *t + L->TagItem_ti_Data);
+        if (tg == 0) { *t = 0; return 0; }
+        if (tg == 1) { *t += L->TagItem_SIZE; continue; }
+        if (tg == 2) { *t = d; continue; }
+        if (tg == 3) { *t += L->TagItem_SIZE * (d + 1); continue; }
+        *tag = tg; *data = d;
+        *t += L->TagItem_SIZE;
+        return 1;
+    }
+    *t = 0;
+    return 0;
+}
+static uint64_t tag_get(qa_ctx *q, uint64_t list, uint32_t tag, uint64_t dflt)
+{
+    uint32_t tg;
+    uint64_t d;
+    while (tag_next(q, &list, &tg, &d)) if (tg == tag) return d;
+    return dflt;
+}
+
+/* --------------------------------------------------------------- pens and drawing */
+static uint32_t pen_rgb(gui_t *g, uint32_t pen) { return g->pal[pen & 255]; }
+
+static void plot(surf_t *s, int x, int y, uint32_t c)
+{
+    if (x >= 0 && y >= 0 && x < s->w && y < s->h) s->px[y * s->w + x] = c;
+}
+static void fill(surf_t *s, int x0, int y0, int x1, int y1, uint32_t c)
+{
+    int x, y;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= s->w) x1 = s->w - 1;
+    if (y1 >= s->h) y1 = s->h - 1;
+    for (y = y0; y <= y1; y++) for (x = x0; x <= x1; x++) s->px[y * s->w + x] = c;
+    s->dirty = 1;
+}
+static void line(surf_t *s, int x0, int y0, int x1, int y1, uint32_t c)
+{
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1, dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1, e = dx + dy, n = 0;
+    for (;;) {
+        plot(s, x0, y0, c);
+        if ((x0 == x1 && y0 == y1) || n++ > 100000) break;
+        { int e2 = 2 * e; if (e2 >= dy) { e += dy; x0 += sx; } if (e2 <= dx) { e += dx; y0 += sy; } }
+    }
+    s->dirty = 1;
+}
+/* the 8x8 glyphs, scaled by sc; UTF-8 sequences and other bytes outside ASCII draw as '?' */
+static int glyph_at(const uint8_t *str, int i, int n, int *len)
+{
+    uint8_t c = str[i];
+    *len = 1;
+    if (c < 0x80) return c;
+    if ((c & 0xE0) == 0xC0) *len = 2; else if ((c & 0xF0) == 0xE0) *len = 3; else if ((c & 0xF8) == 0xF0) *len = 4;
+    if (i + *len > n) *len = n - i;
+    return '?';
+}
+static void text(surf_t *s, int x, int ytop, const uint8_t *str, int n, int sc, uint32_t fg, uint32_t bg, int jam2)
+{
+    int i, r, b, len;
+    for (i = 0; i < n; i += len) {
+        int c = glyph_at(str, i, n, &len);
+        const uint8_t *gl;
+        if (c < (int)QRX_FONT_FIRST || c > (int)QRX_FONT_LAST) c = c == '\t' ? ' ' : '?';
+        gl = qrx_glyph8x8[c - QRX_FONT_FIRST];
+        for (r = 0; r < 8 * sc; r++)
+            for (b = 0; b < 8 * sc; b++) {
+                if (gl[r / sc] >> (b / sc) & 1) plot(s, x + b, ytop + r, fg);
+                else if (jam2) plot(s, x + b, ytop + r, bg);
+            }
+        x += 8 * sc;
+    }
+    s->dirty = 1;
+}
+static int text_chars(const uint8_t *str, int n)
+{
+    int i, k = 0, len;
+    for (i = 0; i < n; i += len) { glyph_at(str, i, n, &len); k++; }
+    return k;
+}
+
+/* the font a RastPort carries: its YSize picks the scale of the 8x8 glyphs */
+static int rp_scale(qa_ctx *q, uint64_t rp)
+{
+    uint64_t f = qa_rdptr(q, rp + L->RastPort_Font);
+    int ys = f ? qa_rd16(q, f + L->TextFont_tf_YSize) : 8;
+    return ys >= 15 ? 2 : 1;
+}
+
+typedef struct { int fg, bg, mode; uint32_t cfg, cbg; } pens_t;
+static void rp_pens(qa_ctx *q, uint64_t rp, pens_t *p)
+{
+    gui_t *g = G(q);
+    p->fg = qa_rd8(q, rp + L->RastPort_FgPen);
+    p->bg = qa_rd8(q, rp + L->RastPort_BgPen);
+    p->mode = qa_rd8(q, rp + L->RastPort_DrawMode);
+    p->cfg = pen_rgb(g, (uint32_t)p->fg);
+    p->cbg = pen_rgb(g, (uint32_t)p->bg);
+    if (p->mode & 4) { uint32_t t = p->cfg; p->cfg = p->cbg; p->cbg = t; }   /* INVERSVID */
+}
+static int16_t rd16s(qa_ctx *q, uint64_t a) { return (int16_t)qa_rd16(q, a); }
+
+/* --------------------------------------------------------------- guest objects */
+static uint64_t gstrdup(qa_ctx *q, const char *s) { return qa_strdup(q, s); }
+
+static void init_rastport(qa_ctx *q, uint64_t rp)
+{
+    gui_t *g = G(q);
+    qa_wr8(q, rp + L->RastPort_FgPen, 1);
+    qa_wr8(q, rp + L->RastPort_BgPen, 0);
+    qa_wr8(q, rp + L->RastPort_AOlPen, 1);
+    qa_wr8(q, rp + L->RastPort_DrawMode, 1);     /* JAM2 */
+    qa_wr16(q, rp + L->RastPort_LinePtrn, 0xFFFF);
+    qa_wr8(q, rp + L->RastPort_Mask, 0xFF);
+    qa_wrptr(q, rp + L->RastPort_Font, g->font);
+    qa_wr16(q, rp + L->RastPort_TxHeight, 8);
+    qa_wr16(q, rp + L->RastPort_TxWidth, 8);
+    qa_wr16(q, rp + L->RastPort_TxBaseline, 6);
+}
+
+static uint64_t make_font(qa_ctx *q, const char *name, int ysize)
+{
+    uint64_t f = qa_alloc(q, L->TextFont_SIZE, 1);
+    int sc = ysize >= 15 ? 2 : 1;
+    qa_wrptr(q, f + L->TextFont_tf_Message + L->Message_mn_Node + L->Node_ln_Name, gstrdup(q, name));
+    qa_wr8(q, f + L->TextFont_tf_Message + L->Message_mn_Node + L->Node_ln_Type, 12);   /* NT_FONT */
+    qa_wr16(q, f + L->TextFont_tf_YSize, (uint16_t)(8 * sc));
+    qa_wr16(q, f + L->TextFont_tf_XSize, (uint16_t)(8 * sc));
+    qa_wr16(q, f + L->TextFont_tf_Baseline, (uint16_t)(6 * sc + sc - 1));
+    qa_wr8(q, f + L->TextFont_tf_Flags, 0x40 | 0x20);     /* FPF_DESIGNED, FPF_ROMFONT-like */
+    qa_wr8(q, f + L->TextFont_tf_LoChar, 32);
+    qa_wr8(q, f + L->TextFont_tf_HiChar, 255);
+    qa_wr16(q, f + L->TextFont_tf_BoldSmear, 1);
+    qa_wr16(q, f + L->TextFont_tf_Accessors, 1);
+    return f;
+}
+
+static void gui_init(qa_ctx *q, gui_t *g)
+{
+    static const uint32_t wb[8] = { 0xAAAAAA, 0x000000, 0xFFFFFF, 0x6688BB, 0xEE4444, 0x55DD55, 0x0044DD, 0xEE9900 };
+    uint64_t scr, ta, dri, pens, bm, cm;
+    static const uint16_t drp[12] = { 0, 1, 1, 2, 1, 3, 1, 0, 2, 1, 2, 1 };
+    int i;
+    memcpy(g->pal, wb, sizeof(wb));
+    for (i = 8; i < 256; i++) g->pal[i] = 0;
+    g->npal = 8;
+    g->scr_w = 1024; g->scr_h = 768;
+    g->font = make_font(q, "topaz.font", 8);
+    ta = qa_alloc(q, L->TextAttr_SIZE, 1);
+    qa_wrptr(q, ta + L->TextAttr_ta_Name, gstrdup(q, "topaz.font"));
+    qa_wr16(q, ta + L->TextAttr_ta_YSize, 8);
+    scr = qa_alloc(q, L->Screen_SIZE, 1);
+    g->screen = scr;
+    qa_wr16(q, scr + L->Screen_Width, (uint16_t)g->scr_w);
+    qa_wr16(q, scr + L->Screen_Height, (uint16_t)g->scr_h);
+    qa_wr16(q, scr + L->Screen_Flags, 0x0001 | 0x0100);     /* WBENCHSCREEN | PUBLICSCREEN */
+    qa_wrptr(q, scr + L->Screen_Title, gstrdup(q, "Workbench Screen"));
+    qa_wrptr(q, scr + L->Screen_DefaultTitle, qa_rdptr(q, scr + L->Screen_Title));
+    qa_wr8(q, scr + L->Screen_BarHeight, 10);
+    qa_wr8(q, scr + L->Screen_BarVBorder, 1);
+    qa_wr8(q, scr + L->Screen_BarHBorder, 5);
+    qa_wr8(q, scr + L->Screen_MenuVBorder, 2);
+    qa_wr8(q, scr + L->Screen_MenuHBorder, 4);
+    qa_wr8(q, scr + L->Screen_WBorTop, 2);
+    qa_wr8(q, scr + L->Screen_WBorLeft, 4);
+    qa_wr8(q, scr + L->Screen_WBorRight, 4);
+    qa_wr8(q, scr + L->Screen_WBorBottom, 2);
+    qa_wrptr(q, scr + L->Screen_Font, ta);
+    init_rastport(q, scr + L->Screen_RastPort);
+    bm = scr + L->Screen_BitMap_OBSOLETE;
+    qa_wr16(q, bm + L->BitMap_BytesPerRow, (uint16_t)(g->scr_w * 4));
+    qa_wr16(q, bm + L->BitMap_Rows, (uint16_t)g->scr_h);
+    qa_wr8(q, bm + L->BitMap_Depth, 24);
+    qa_wrptr(q, scr + L->Screen_RastPort + L->RastPort_BitMap, bm);
+    cm = qa_alloc(q, 256, 1);
+    qa_wrptr(q, scr + L->Screen_ViewPort + L->ViewPort_ColorMap, cm);
+    qa_wr16(q, scr + L->Screen_ViewPort + L->ViewPort_DWidth, (uint16_t)g->scr_w);
+    qa_wr16(q, scr + L->Screen_ViewPort + L->ViewPort_DHeight, (uint16_t)g->scr_h);
+    dri = qa_alloc(q, L->DrawInfo_SIZE, 1);
+    pens = qa_alloc(q, 2 * 16, 1);
+    for (i = 0; i < 12; i++) qa_wr16(q, pens + 2 * i, drp[i]);
+    qa_wr16(q, pens + 2 * 12, 0xFFFF);
+    qa_wr16(q, dri + L->DrawInfo_dri_Version, 2);
+    qa_wr16(q, dri + L->DrawInfo_dri_NumPens, 12);
+    qa_wrptr(q, dri + L->DrawInfo_dri_Pens, pens);
+    qa_wrptr(q, dri + L->DrawInfo_dri_Font, g->font);
+    qa_wr16(q, dri + L->DrawInfo_dri_Depth, 24);
+    qa_wr16(q, dri + L->DrawInfo_dri_Resolution, 44);
+    qa_wr16(q, dri + L->DrawInfo_dri_Resolution + 2, 44);
+    g->dri = dri;
+    g->pens = pens;
+}
+
+/* --------------------------------------------------------------- windows */
+#define WFLG_SIZEGADGET 0x1
+#define WFLG_DRAGBAR 0x2
+#define WFLG_DEPTHGADGET 0x4
+#define WFLG_CLOSEGADGET 0x8
+#define WFLG_BORDERLESS 0x800
+#define WFLG_ACTIVATE 0x1000
+#define WFLG_GIMMEZEROZERO 0x400
+#define IDCMP_CLOSEWINDOW 0x200
+#define IDCMP_REFRESHWINDOW 0x4
+#define IDCMP_NEWSIZE 0x2
+#define IDCMP_MOUSEBUTTONS 0x8
+#define IDCMP_MOUSEMOVE 0x10
+#define IDCMP_RAWKEY 0x400
+#define IDCMP_VANILLAKEY 0x200000
+#define IDCMP_ACTIVEWINDOW 0x40000
+#define IDCMP_INTUITICKS 0x400000
+
+static gwin_t *win_of(qa_ctx *q, uint64_t w)
+{
+    gui_t *g = G(q);
+    int i;
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].win == w) return &g->w[i];
+    return NULL;
+}
+
+static uint64_t new_port(qa_ctx *q)
+{
+    uint64_t p = qa_alloc(q, L->MsgPort_SIZE, 1);
+    int i;
+    qa_wr8(q, p + L->MsgPort_mp_Node + L->Node_ln_Type, 4);
+    for (i = 31; i >= 16; i--) if (!(q->sig_alloc & (1u << i))) break;
+    q->sig_alloc |= 1u << i;
+    qa_wr8(q, p + L->MsgPort_mp_SigBit, (uint8_t)i);
+    qa_wrptr(q, p + L->MsgPort_mp_SigTask, q->process);
+    qa_newlist(q, p + L->MsgPort_mp_MsgList);
+    return p;
+}
+
+/* the window's frame, drawn into its surface (in QRX OS One 64 the native window has its own) */
+static void draw_frame(qa_ctx *q, gwin_t *w)
+{
+    gui_t *g = G(q);
+    surf_t *s = &g->s[w->surf];
+    uint64_t gw = w->win;
+    int bl = qa_rd8(q, gw + L->Window_BorderLeft), bt = qa_rd8(q, gw + L->Window_BorderTop);
+    int br = qa_rd8(q, gw + L->Window_BorderRight), bb = qa_rd8(q, gw + L->Window_BorderBottom);
+    uint32_t shine = g->pal[2], shadow = g->pal[1], fillc = g->pal[3];
+    if (!bl && !bt && !br && !bb) return;
+    fill(s, 0, 0, s->w - 1, bt - 1, fillc);
+    fill(s, 0, 0, bl - 1, s->h - 1, g->pal[0]);
+    fill(s, s->w - br, 0, s->w - 1, s->h - 1, g->pal[0]);
+    fill(s, 0, s->h - bb, s->w - 1, s->h - 1, g->pal[0]);
+    if (bt > 2) fill(s, 0, 0, s->w - 1, bt - 1, fillc);
+    line(s, 0, 0, s->w - 1, 0, shine);
+    line(s, 0, 0, 0, s->h - 1, shine);
+    line(s, s->w - 1, 0, s->w - 1, s->h - 1, shadow);
+    line(s, 0, s->h - 1, s->w - 1, s->h - 1, shadow);
+    if (w->title[0] && bt >= 10) text(s, bl + 20, (bt - 8) / 2, (const uint8_t *)w->title, (int)strlen(w->title), 1, g->pal[2], 0, 0);
+}
+
+#ifdef __AROS__
+static void native_open(qa_ctx *q, gwin_t *w);
+static void native_close(gwin_t *w);
+static void native_flush(qa_ctx *q, gwin_t *w);
+static int native_poll(qa_ctx *q, int block);
+#endif
+
+static uint64_t i_openwindowtaglist(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    uint64_t nw = A(0), tags = A(1), t, d, gw, rp, ly, bm, scr = g->screen;
+    uint32_t tg, flags = 0, idcmp = 0;
+    int left = 0, top = 0, width = 200, height = 100, iw = -1, ih = -1, i, si;
+    int minw = 0, minh = 0, maxw = 0, maxh = 0, bl, bt, br, bb;
+    uint64_t title = 0, scrtitle = 0, gadgets = 0;
+    gwin_t *w = NULL;
+    if (nw) {
+        left = rd16s(q, nw + L->NewWindow_LeftEdge); top = rd16s(q, nw + L->NewWindow_TopEdge);
+        width = rd16s(q, nw + L->NewWindow_Width); height = rd16s(q, nw + L->NewWindow_Height);
+        idcmp = qa_rd32(q, nw + L->NewWindow_IDCMPFlags); flags = qa_rd32(q, nw + L->NewWindow_Flags);
+        title = qa_rdptr(q, nw + L->NewWindow_Title); gadgets = qa_rdptr(q, nw + L->NewWindow_FirstGadget);
+        minw = rd16s(q, nw + L->NewWindow_MinWidth); minh = rd16s(q, nw + L->NewWindow_MinHeight);
+        maxw = (uint16_t)qa_rd16(q, nw + L->NewWindow_MaxWidth); maxh = (uint16_t)qa_rd16(q, nw + L->NewWindow_MaxHeight);
+    }
+    t = tags;
+    while (tag_next(q, &t, &tg, &d)) {
+        switch (tg - 0x80000063u) {
+        case 1: left = (int)(int32_t)d; break;
+        case 2: top = (int)(int32_t)d; break;
+        case 3: width = (int)(int32_t)d; break;
+        case 4: height = (int)(int32_t)d; break;
+        case 7: idcmp = (uint32_t)d; break;
+        case 8: flags = (uint32_t)d; break;
+        case 9: gadgets = d; break;
+        case 11: title = d; break;
+        case 12: scrtitle = d; break;
+        case 15: minw = (int)(int32_t)d; break;
+        case 16: minh = (int)(int32_t)d; break;
+        case 17: maxw = (int)(uint32_t)d; break;
+        case 18: maxh = (int)(uint32_t)d; break;
+        case 19: iw = (int)(int32_t)d; break;
+        case 20: ih = (int)(int32_t)d; break;
+        case 30: if (d) flags |= WFLG_SIZEGADGET; else flags &= ~WFLG_SIZEGADGET; break;
+        case 31: if (d) flags |= WFLG_DRAGBAR; else flags &= ~WFLG_DRAGBAR; break;
+        case 32: if (d) flags |= WFLG_DEPTHGADGET; else flags &= ~WFLG_DEPTHGADGET; break;
+        case 33: if (d) flags |= WFLG_CLOSEGADGET; else flags &= ~WFLG_CLOSEGADGET; break;
+        case 34: if (d) flags |= 0x100; break;                          /* WA_Backdrop */
+        case 35: if (d) flags |= 0x200; break;                          /* WA_ReportMouse */
+        case 36: if (d) flags |= 0x20000; break;                        /* WA_NoCareRefresh */
+        case 37: if (d) flags |= WFLG_BORDERLESS; else flags &= ~WFLG_BORDERLESS; break;
+        case 38: if (d) flags |= WFLG_ACTIVATE; break;
+        case 39: if (d) flags |= 0x10000; break;                        /* WA_RMBTrap */
+        case 46: if (d) flags |= WFLG_GIMMEZEROZERO; break;
+        default: break;
+        }
+    }
+    for (i = 0; i < MAXWIN; i++) if (!g->w[i].used) { w = &g->w[i]; break; }
+    if (!w) return 0;
+    bl = br = qa_rd8(q, scr + L->Screen_WBorLeft);
+    bt = qa_rd8(q, scr + L->Screen_WBorTop); bb = qa_rd8(q, scr + L->Screen_WBorBottom);
+    if (title || (flags & (WFLG_DRAGBAR | WFLG_CLOSEGADGET | WFLG_DEPTHGADGET))) bt += 8 + 1;
+    if (flags & WFLG_SIZEGADGET) bb = 10;
+    if (flags & WFLG_BORDERLESS) bl = br = bt = bb = 0;
+    if (iw >= 0) width = iw + bl + br;
+    if (ih >= 0) height = ih + bt + bb;
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
+    if (width > 4096) width = 4096;
+    if (height > 4096) height = 4096;
+    gw = qa_alloc(q, L->Window_SIZE, 1);
+    rp = qa_alloc(q, L->RastPort_SIZE, 1);
+    ly = qa_alloc(q, L->Layer_SIZE, 1);
+    bm = qa_alloc(q, L->BitMap_SIZE, 1);
+    si = surf_new(q, width, height, bm);
+    if (!gw || !rp || !ly || !bm || si < 0) return 0;
+    memset(w, 0, sizeof(*w));
+    w->used = 1; w->win = gw; w->rp = rp; w->layer = ly; w->bm = bm; w->surf = si; w->idcmp = idcmp;
+    g->s[si].win = (int)(w - g->w) + 1;
+    if (title) qa_str(q, title, w->title, sizeof(w->title));
+    qa_wr16(q, bm + L->BitMap_BytesPerRow, (uint16_t)(width * 4));
+    qa_wr16(q, bm + L->BitMap_Rows, (uint16_t)height);
+    qa_wr8(q, bm + L->BitMap_Depth, 24);
+    init_rastport(q, rp);
+    qa_wrptr(q, rp + L->RastPort_Layer, ly);
+    qa_wrptr(q, rp + L->RastPort_BitMap, bm);
+    qa_wrptr(q, ly + L->Layer_rp, rp);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinX, (uint16_t)left);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinY, (uint16_t)top);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxX, (uint16_t)(left + width - 1));
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxY, (uint16_t)(top + height - 1));
+    qa_wr16(q, ly + L->Layer_Width, (uint16_t)width);
+    qa_wr16(q, ly + L->Layer_Height, (uint16_t)height);
+    qa_wrptr(q, ly + L->Layer_Window, gw);
+    qa_wr16(q, gw + L->Window_LeftEdge, (uint16_t)left);
+    qa_wr16(q, gw + L->Window_TopEdge, (uint16_t)top);
+    qa_wr16(q, gw + L->Window_Width, (uint16_t)width);
+    qa_wr16(q, gw + L->Window_Height, (uint16_t)height);
+    qa_wr16(q, gw + L->Window_MinWidth, (uint16_t)(minw ? minw : width));
+    qa_wr16(q, gw + L->Window_MinHeight, (uint16_t)(minh ? minh : height));
+    qa_wr16(q, gw + L->Window_MaxWidth, (uint16_t)(maxw ? maxw : width));
+    qa_wr16(q, gw + L->Window_MaxHeight, (uint16_t)(maxh ? maxh : height));
+    qa_wr32(q, gw + L->Window_Flags, flags | 0x2000);                  /* WFLG_WINDOWACTIVE */
+    qa_wrptr(q, gw + L->Window_Title, title);
+    qa_wrptr(q, gw + L->Window_ScreenTitle, scrtitle);
+    qa_wrptr(q, gw + L->Window_WScreen, scr);
+    qa_wrptr(q, gw + L->Window_RPort, rp);
+    qa_wr8(q, gw + L->Window_BorderLeft, (uint8_t)bl);
+    qa_wr8(q, gw + L->Window_BorderTop, (uint8_t)bt);
+    qa_wr8(q, gw + L->Window_BorderRight, (uint8_t)br);
+    qa_wr8(q, gw + L->Window_BorderBottom, (uint8_t)bb);
+    qa_wrptr(q, gw + L->Window_FirstGadget, gadgets);
+    qa_wr32(q, gw + L->Window_IDCMPFlags, idcmp);
+    qa_wr8(q, gw + L->Window_DetailPen, 0);
+    qa_wr8(q, gw + L->Window_BlockPen, 1);
+    qa_wr16(q, gw + L->Window_GZZWidth, (uint16_t)(width - bl - br));
+    qa_wr16(q, gw + L->Window_GZZHeight, (uint16_t)(height - bt - bb));
+    qa_wrptr(q, gw + L->Window_WLayer, ly);
+    qa_wrptr(q, gw + L->Window_IFont, g->font);
+    qa_wrptr(q, gw + L->Window_NextWindow, qa_rdptr(q, scr + L->Screen_FirstWindow));
+    qa_wrptr(q, scr + L->Screen_FirstWindow, gw);
+    w->port = new_port(q);                                             /* WindowPort: replies */
+    qa_wrptr(q, gw + L->Window_WindowPort, w->port);
+    if (idcmp) qa_wrptr(q, gw + L->Window_UserPort, new_port(q));
+    fill(&g->s[si], 0, 0, width - 1, height - 1, g->pal[0]);
+    draw_frame(q, w);
+#ifdef __AROS__
+    native_open(q, w);
+#endif
+    if (q->trace) qa_log(q, "window %d: %dx%d at %d,%d \"%s\" idcmp %x flags %x", (int)(w - g->w), width, height, left, top, w->title, idcmp, flags);
+    return gw;
+}
+static uint64_t i_openwindow(qa_ctx *q)
+{
+    /* OpenWindow(nw): the tag list of an ExtNewWindow is not read */
+    uint64_t save1;
+    (void)save1;
+    return i_openwindowtaglist(q);   /* A(1) is the base on i386: no tags then */
+}
+
+static void free_port(qa_ctx *q, uint64_t p)
+{
+    if (!p) return;
+    q->sig_alloc &= ~(1u << (qa_rd8(q, p + L->MsgPort_mp_SigBit) & 31));
+    qa_free(q, p);
+}
+static uint64_t i_closewindow(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    gwin_t *w = win_of(q, A(0));
+    uint64_t scr = g->screen, p, prev = 0;
+    if (!w) return 0;
+#ifdef __AROS__
+    native_close(w);
+#endif
+    for (p = qa_rdptr(q, scr + L->Screen_FirstWindow); p; prev = p, p = qa_rdptr(q, p + L->Window_NextWindow))
+        if (p == w->win) {
+            uint64_t nx = qa_rdptr(q, p + L->Window_NextWindow);
+            if (prev) qa_wrptr(q, prev + L->Window_NextWindow, nx); else qa_wrptr(q, scr + L->Screen_FirstWindow, nx);
+            break;
+        }
+    free_port(q, qa_rdptr(q, w->win + L->Window_UserPort));
+    surf_free(q, w->surf);
+    w->used = 0;
+    return 0;
+}
+
+/* an IntuiMessage to the window's UserPort; the program replies it to the WindowPort, where the
+ * next one is taken from */
+static void post_msg(qa_ctx *q, gwin_t *w, uint32_t cls, uint32_t code, uint32_t qual, uint64_t iaddr, int mx, int my)
+{
+    uint64_t up = qa_rdptr(q, w->win + L->Window_UserPort), m;
+    uint32_t want = qa_rd32(q, w->win + L->Window_IDCMPFlags);
+    struct timespec ts;
+    if (!up || !(want & cls)) return;
+    m = qa_remhead(q, w->port + L->MsgPort_mp_MsgList);
+    if (!m) m = qa_alloc(q, L->IntuiMessage_SIZE, 1);
+    if (!m) return;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    qa_wrptr(q, m + L->IntuiMessage_ExecMessage + L->Message_mn_ReplyPort, w->port);
+    qa_wr16(q, m + L->IntuiMessage_ExecMessage + L->Message_mn_Length, (uint16_t)L->IntuiMessage_SIZE);
+    qa_wr32(q, m + L->IntuiMessage_Class, cls);
+    qa_wr16(q, m + L->IntuiMessage_Code, (uint16_t)code);
+    qa_wr16(q, m + L->IntuiMessage_Qualifier, (uint16_t)qual);
+    qa_wrptr(q, m + L->IntuiMessage_IAddress, iaddr);
+    qa_wr16(q, m + L->IntuiMessage_MouseX, (uint16_t)mx);
+    qa_wr16(q, m + L->IntuiMessage_MouseY, (uint16_t)my);
+    qa_wr32(q, m + L->IntuiMessage_Seconds, (uint32_t)(ts.tv_sec - 252460800));
+    qa_wr32(q, m + L->IntuiMessage_Micros, (uint32_t)(ts.tv_nsec / 1000));
+    qa_wrptr(q, m + L->IntuiMessage_IDCMPWindow, w->win);
+    qa_wr8(q, m + L->IntuiMessage_ExecMessage + L->Message_mn_Node + L->Node_ln_Type, 5);
+    qa_addtail(q, up + L->MsgPort_mp_MsgList, m);
+    q->sig_recvd |= 1u << (qa_rd8(q, up + L->MsgPort_mp_SigBit) & 31);
+    if (cls != IDCMP_MOUSEMOVE) {
+        qa_wr16(q, w->win + L->Window_MouseX, (uint16_t)mx);
+        qa_wr16(q, w->win + L->Window_MouseY, (uint16_t)my);
+    }
+}
+
+static uint64_t i_modifyidcmp(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    uint32_t f = (uint32_t)A(1);
+    if (!w) return 0;
+    qa_wr32(q, w->win + L->Window_IDCMPFlags, f);
+    if (f && !qa_rdptr(q, w->win + L->Window_UserPort)) qa_wrptr(q, w->win + L->Window_UserPort, new_port(q));
+    if (!f) { free_port(q, qa_rdptr(q, w->win + L->Window_UserPort)); qa_wrptr(q, w->win + L->Window_UserPort, 0); }
+    return 1;
+}
+
+/* screenshots on Linux: every open window as PPM (QRX_AROS86_SHOT=file; window n > 0 as file.n) */
+static void write_shots(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    const char *f = getenv("QRX_AROS86_SHOT");
+    int i, n = 0;
+    if (!f || !*f) return;
+    for (i = 0; i < MAXWIN; i++) {
+        surf_t *s;
+        char path[600];
+        FILE *o;
+        int k;
+        if (!g->w[i].used) continue;
+        s = &g->s[g->w[i].surf];
+        if (n) snprintf(path, sizeof(path), "%s.%d", f, n); else snprintf(path, sizeof(path), "%s", f);
+        n++;
+        o = fopen(path, "wb");
+        if (!o) continue;
+        fprintf(o, "P6\n%d %d\n255\n", s->w, s->h);
+        for (k = 0; k < s->w * s->h; k++) { uint32_t c = s->px[k]; fputc((int)(c >> 16 & 255), o); fputc((int)(c >> 8 & 255), o); fputc((int)(c & 255), o); }
+        fclose(o);
+    }
+}
+
+/* exec's Wait/WaitPort when nothing is there: windows open, so input can come. In QRX OS One 64
+ * the native windows are waited on; on Linux the program is idle: the screenshots are written and
+ * it ends (QRX_AROS86_IDLE=n first sends n IDCMP_INTUITICKS rounds). Returns 1 if signals came. */
+static uint64_t first_idle;
+
+/* Linux: the run limit with open windows (QRX_AROS86_SECONDS, default 3) */
+static int over_limit(qa_ctx *q, uint64_t *left)
+{
+    const char *e = getenv("QRX_AROS86_SECONDS");
+    uint64_t lim = (uint64_t)(e ? atof(e) * 1e6 : 3e6), now = qa_now_us();
+    (void)q;
+    if (!first_idle) first_idle = now;
+    if (left) *left = now - first_idle < lim ? lim - (now - first_idle) : 0;
+    return now - first_idle >= lim;
+}
+static void stop_idle(qa_ctx *q)
+{
+    write_shots(q);
+    qa_log(q, "run limit with open windows: no input on this host; the program stops%s", getenv("QRX_AROS86_SHOT") ? " (screenshots written)" : "");
+    q->exited = 1;
+    q->exit_code = 0;
+}
+
+void qa_gui_poll(qa_ctx *q)
+{
+    gui_t *g = (gui_t *)q->gui;
+    int i, any = 0;
+    if (!g) return;
+    qa_dev_due(q);
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used) any = 1;
+    if (!any) return;
+#ifdef __AROS__
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used) native_flush(q, &g->w[i]);
+    native_poll(q, 0);
+#else
+    if (over_limit(q, NULL)) stop_idle(q);
+#endif
+}
+
+int qa_gui_wait(qa_ctx *q)
+{
+    gui_t *g = (gui_t *)q->gui;
+    int i, any = 0;
+    int64_t tw;
+    if (qa_dev_due(q)) return 1;
+    tw = qa_dev_pending(q);
+    if (g) for (i = 0; i < MAXWIN; i++) if (g->w[i].used) any = 1;
+    if (!any) {
+        if (tw < 0) return 0;
+        usleep((useconds_t)tw);
+        qa_dev_due(q);
+        return 1;
+    }
+#ifdef __AROS__
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used) native_flush(q, &g->w[i]);
+    return native_poll(q, tw < 0 ? -1 : (int)(tw / 1000)) | qa_dev_due(q);
+#else
+    {
+        /* Linux: no input. The program runs on its timers until the run limit, then the
+         * screenshots are written and it ends. */
+        uint64_t left;
+        int ticks = 0;
+        for (i = 0; i < MAXWIN; i++)
+            if (g->w[i].used && (qa_rd32(q, g->w[i].win + L->Window_IDCMPFlags) & IDCMP_INTUITICKS)) ticks = 1;
+        if (ticks && (tw < 0 || tw > 100000)) tw = 100000;     /* IntuiTicks: ten a second */
+        if (tw >= 0 && !over_limit(q, &left)) {
+            if (tw > 0) usleep((useconds_t)((uint64_t)tw < left ? (uint64_t)tw : left));
+            if (ticks)
+                for (i = 0; i < MAXWIN; i++) if (g->w[i].used) post_msg(q, &g->w[i], IDCMP_INTUITICKS, 0, 0, 0, 0, 0);
+            if (qa_dev_due(q) || ticks) return 1;
+            if (!over_limit(q, NULL)) return 1;
+        }
+        stop_idle(q);
+        return 0;
+    }
+#endif
+}
+
+/* --------------------------------------------------------------- intuition: screens */
+static uint64_t i_lockpubscreen(qa_ctx *q) { return G(q)->screen; }
+static uint64_t i_getscreendrawinfo(qa_ctx *q) { return G(q)->dri; }
+static uint64_t i_screentofront(qa_ctx *q) { (void)q; return 0; }
+static uint64_t i_getvisualinfo(qa_ctx *q) { return G(q)->screen; }
+static uint64_t i_lockibase(qa_ctx *q) { (void)q; return 0; }
+
+static uint64_t i_setwindowtitles(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    uint64_t t = A(1);
+    if (!w) return 0;
+    if (t != (uint64_t)-1 && (q->is64 || t != 0xFFFFFFFFu)) {
+        qa_wrptr(q, w->win + L->Window_Title, t);
+        w->title[0] = 0;
+        if (t) qa_str(q, t, w->title, sizeof(w->title));
+        draw_frame(q, w);
+#ifdef __AROS__
+        if (w->nw) SetWindowTitles(w->nw, (CONST_STRPTR)w->title, (CONST_STRPTR)~0);
+#endif
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------- graphics */
+static uint64_t g_setapen(qa_ctx *q) { qa_wr8(q, A(0) + L->RastPort_FgPen, (uint8_t)A(1)); return 0; }
+static uint64_t g_setbpen(qa_ctx *q) { qa_wr8(q, A(0) + L->RastPort_BgPen, (uint8_t)A(1)); return 0; }
+static uint64_t g_setdrmd(qa_ctx *q) { qa_wr8(q, A(0) + L->RastPort_DrawMode, (uint8_t)A(1)); return 0; }
+static uint64_t g_setoutlinepen(qa_ctx *q) { qa_wr8(q, A(0) + L->RastPort_AOlPen, (uint8_t)A(1)); return 0; }
+static uint64_t g_setabpendrmd(qa_ctx *q)
+{
+    qa_wr8(q, A(0) + L->RastPort_FgPen, (uint8_t)A(1));
+    qa_wr8(q, A(0) + L->RastPort_BgPen, (uint8_t)A(2));
+    qa_wr8(q, A(0) + L->RastPort_DrawMode, (uint8_t)A(3));
+    return 0;
+}
+static uint64_t g_getapen(qa_ctx *q) { return qa_rd8(q, A(0) + L->RastPort_FgPen); }
+static uint64_t g_getbpen(qa_ctx *q) { return qa_rd8(q, A(0) + L->RastPort_BgPen); }
+static uint64_t g_getdrmd(qa_ctx *q) { return qa_rd8(q, A(0) + L->RastPort_DrawMode); }
+static uint64_t g_getoutlinepen(qa_ctx *q) { return qa_rd8(q, A(0) + L->RastPort_AOlPen); }
+static uint64_t g_move(qa_ctx *q)
+{
+    qa_wr16(q, A(0) + L->RastPort_cp_x, (uint16_t)A(1));
+    qa_wr16(q, A(0) + L->RastPort_cp_y, (uint16_t)A(2));
+    return 0;
+}
+static uint64_t g_draw(qa_ctx *q)
+{
+    uint64_t rp = A(0);
+    surf_t *s = surf_of_rp(q, rp);
+    int x0 = rd16s(q, rp + L->RastPort_cp_x), y0 = rd16s(q, rp + L->RastPort_cp_y);
+    pens_t p;
+    rp_pens(q, rp, &p);
+    if (s) line(s, x0, y0, SA(1), SA(2), p.cfg);
+    qa_wr16(q, rp + L->RastPort_cp_x, (uint16_t)A(1));
+    qa_wr16(q, rp + L->RastPort_cp_y, (uint16_t)A(2));
+    return 0;
+}
+static uint64_t g_polydraw(qa_ctx *q)
+{
+    uint64_t rp = A(0), arr = A(2);
+    int n = (int)(int32_t)A(1), i, x0 = rd16s(q, rp + L->RastPort_cp_x), y0 = rd16s(q, rp + L->RastPort_cp_y);
+    surf_t *s = surf_of_rp(q, rp);
+    pens_t p;
+    rp_pens(q, rp, &p);
+    for (i = 0; i < n && i < 65536; i++) {
+        int x = rd16s(q, arr + 4 * (uint64_t)i), y = rd16s(q, arr + 4 * (uint64_t)i + 2);
+        if (s) line(s, x0, y0, x, y, p.cfg);
+        x0 = x; y0 = y;
+    }
+    qa_wr16(q, rp + L->RastPort_cp_x, (uint16_t)x0);
+    qa_wr16(q, rp + L->RastPort_cp_y, (uint16_t)y0);
+    return 0;
+}
+static uint64_t g_rectfill(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    pens_t p;
+    rp_pens(q, A(0), &p);
+    if (s) {
+        if ((p.mode & 2)) {                                          /* COMPLEMENT */
+            int x, y;
+            for (y = SA(2); y <= SA(4); y++) for (x = SA(1); x <= SA(3); x++)
+                if (x >= 0 && y >= 0 && x < s->w && y < s->h) s->px[y * s->w + x] ^= 0xFFFFFF;
+            s->dirty = 1;
+        } else fill(s, SA(1), SA(2), SA(3), SA(4), p.cfg);
+    }
+    return 0;
+}
+static uint64_t g_eraserect(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    if (s) fill(s, SA(1), SA(2), SA(3), SA(4), G(q)->pal[0]);
+    return 0;
+}
+static uint64_t g_setrast(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    if (s) fill(s, 0, 0, s->w - 1, s->h - 1, pen_rgb(G(q), (uint32_t)A(1)));
+    return 0;
+}
+static uint64_t g_writepixel(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    pens_t p;
+    rp_pens(q, A(0), &p);
+    if (s) { plot(s, SA(1), SA(2), p.cfg); s->dirty = 1; }
+    return 0;
+}
+static uint64_t g_readpixel(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    gui_t *g = G(q);
+    int x = SA(1), y = SA(2), i;
+    uint32_t c;
+    if (!s || x < 0 || y < 0 || x >= s->w || y >= s->h) return (uint64_t)-1;
+    c = s->px[y * s->w + x];
+    for (i = 0; i < 256; i++) if (g->pal[i] == c) return (uint64_t)i;
+    return 0;
+}
+static uint64_t g_drawellipse(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    int cx = SA(1), cy = SA(2), rx = SA(3), ry = SA(4), i;
+    pens_t p;
+    rp_pens(q, A(0), &p);
+    if (!s || rx < 0 || ry < 0) return 0;
+    for (i = 0; i < 360; i++) {
+        double a0 = i * 3.14159265358979 / 180, a1 = (i + 1) * 3.14159265358979 / 180;
+        line(s, cx + (int)(rx * __builtin_cos(a0)), cy + (int)(ry * __builtin_sin(a0)),
+             cx + (int)(rx * __builtin_cos(a1)), cy + (int)(ry * __builtin_sin(a1)), p.cfg);
+    }
+    return 0;
+}
+
+/* Text(rp, string, count) at the pen position, its baseline at cp_y */
+static uint64_t g_text(qa_ctx *q)
+{
+    uint64_t rp = A(0), str = A(1);
+    int n = (int)(A(2) & 0xFFFF), sc = rp_scale(q, rp), x = rd16s(q, rp + L->RastPort_cp_x), y = rd16s(q, rp + L->RastPort_cp_y);
+    surf_t *s = surf_of_rp(q, rp);
+    uint8_t buf[1024];
+    pens_t p;
+    if (n > (int)sizeof(buf)) n = (int)sizeof(buf);
+    if (n > 0) qa_read(q, str, buf, (uint64_t)n);
+    rp_pens(q, rp, &p);
+    if (s && n > 0) text(s, x, y - (6 * sc + sc - 1), buf, n, sc, p.cfg, p.cbg, (p.mode & 1) != 0);
+    qa_wr16(q, rp + L->RastPort_cp_x, (uint16_t)(x + 8 * sc * text_chars(buf, n > 0 ? n : 0)));
+    return 0;
+}
+static uint64_t g_textlength(qa_ctx *q)
+{
+    uint8_t buf[1024];
+    int n = (int)(A(2) & 0xFFFF);
+    if (n > (int)sizeof(buf)) n = (int)sizeof(buf);
+    if (n > 0) qa_read(q, A(1), buf, (uint64_t)n);
+    return (uint64_t)(8 * rp_scale(q, A(0)) * text_chars(buf, n > 0 ? n : 0));
+}
+/* TextExtent(rp, string, count, struct TextExtent *) */
+static uint64_t g_textextent(qa_ctx *q)
+{
+    uint64_t te = A(3);
+    int sc = rp_scale(q, A(0)), w = (int)g_textlength(q);
+    if (!te) return 0;
+    qa_wr16(q, te + L->TextExtent_te_Width, (uint16_t)w);
+    qa_wr16(q, te + L->TextExtent_te_Height, (uint16_t)(8 * sc));
+    qa_wr16(q, te + L->TextExtent_te_Extent + L->Rectangle_MinX, 0);
+    qa_wr16(q, te + L->TextExtent_te_Extent + L->Rectangle_MinY, (uint16_t)(-(6 * sc + sc - 1)));
+    qa_wr16(q, te + L->TextExtent_te_Extent + L->Rectangle_MaxX, (uint16_t)(w - 1));
+    qa_wr16(q, te + L->TextExtent_te_Extent + L->Rectangle_MaxY, (uint16_t)(8 * sc - (6 * sc + sc - 1) - 1));
+    return 0;
+}
+/* TextFit(rp, string, count, te, constrainte, strdirection, width, height) */
+static uint64_t g_textfit(qa_ctx *q)
+{
+    int sc = rp_scale(q, A(0)), n = (int)(A(2) & 0xFFFF), wmax = (int)(A(6) & 0xFFFF), k = wmax / (8 * sc);
+    uint64_t te = A(3);
+    if (k > n) k = n;
+    if (te) {
+        qa_wr16(q, te + L->TextExtent_te_Width, (uint16_t)(k * 8 * sc));
+        qa_wr16(q, te + L->TextExtent_te_Height, (uint16_t)(8 * sc));
+    }
+    return (uint64_t)k;
+}
+static uint64_t g_setfont(qa_ctx *q)
+{
+    uint64_t rp = A(0), f = A(1);
+    int ys, xs, bl;
+    if (!rp || !f) return 0;
+    ys = qa_rd16(q, f + L->TextFont_tf_YSize); xs = qa_rd16(q, f + L->TextFont_tf_XSize); bl = qa_rd16(q, f + L->TextFont_tf_Baseline);
+    qa_wrptr(q, rp + L->RastPort_Font, f);
+    qa_wr16(q, rp + L->RastPort_TxHeight, (uint16_t)ys);
+    qa_wr16(q, rp + L->RastPort_TxWidth, (uint16_t)xs);
+    qa_wr16(q, rp + L->RastPort_TxBaseline, (uint16_t)bl);
+    return 0;
+}
+/* OpenFont/OpenDiskFont(TextAttr): the 8x8 glyphs, doubled from YSize 15 */
+static uint64_t g_openfont(qa_ctx *q)
+{
+    uint64_t ta = A(0);
+    char name[64] = "topaz.font";
+    int ys = 8;
+    if (ta) {
+        uint64_t n = qa_rdptr(q, ta + L->TextAttr_ta_Name);
+        if (n) qa_str(q, n, name, sizeof(name));
+        ys = qa_rd16(q, ta + L->TextAttr_ta_YSize);
+    }
+    return make_font(q, name, ys);
+}
+static uint64_t g_askfont(qa_ctx *q)
+{
+    uint64_t rp = A(0), ta = A(1), f = qa_rdptr(q, rp + L->RastPort_Font);
+    if (!ta || !f) return 0;
+    qa_wrptr(q, ta + L->TextAttr_ta_Name, qa_rdptr(q, f + L->TextFont_tf_Message + L->Message_mn_Node + L->Node_ln_Name));
+    qa_wr16(q, ta + L->TextAttr_ta_YSize, qa_rd16(q, f + L->TextFont_tf_YSize));
+    return 0;
+}
+static uint64_t g_setsoftstyle(qa_ctx *q) { qa_wr8(q, A(0) + L->RastPort_AlgoStyle, (uint8_t)(A(1) & A(2))); return A(1) & A(2); }
+static uint64_t g_asksoftstyle(qa_ctx *q) { (void)q; return 0x0F; }
+static uint64_t g_initrastport(qa_ctx *q) { uint64_t rp = A(0); memset(&rp, rp ? 0 : 0, 0); if (rp) { uint8_t z[256] = {0}; qa_write(q, rp, z, L->RastPort_SIZE); init_rastport(q, rp); } return 0; }
+static uint64_t g_initbitmap(qa_ctx *q)
+{
+    uint64_t bm = A(0);
+    int w = (int)(A(2) & 0xFFFF), h = (int)(A(3) & 0xFFFF);
+    if (!bm) return 0;
+    qa_wr8(q, bm + L->BitMap_Depth, (uint8_t)A(1));
+    qa_wr16(q, bm + L->BitMap_BytesPerRow, (uint16_t)(((w + 15) >> 4) << 1));
+    qa_wr16(q, bm + L->BitMap_Rows, (uint16_t)h);
+    return 0;
+}
+/* AllocBitMap(w, h, depth, flags, friend): a surface of its own */
+static uint64_t g_allocbitmap(qa_ctx *q)
+{
+    int w = (int)(uint32_t)A(0), h = (int)(uint32_t)A(1);
+    uint64_t bm = qa_alloc(q, L->BitMap_SIZE + 64, 1);
+    int si;
+    if (!bm || w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
+    si = surf_new(q, w, h, bm);
+    if (si < 0) { qa_free(q, bm); return 0; }
+    qa_wr16(q, bm + L->BitMap_BytesPerRow, (uint16_t)(w * 4));
+    qa_wr16(q, bm + L->BitMap_Rows, (uint16_t)h);
+    qa_wr8(q, bm + L->BitMap_Depth, 24);
+    return bm;
+}
+static uint64_t g_freebitmap(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    surf_t *s = surf_of_bm(q, A(0));
+    if (s && !s->win) { surf_free(q, (int)(s - g->s)); qa_free(q, A(0)); }
+    return 0;
+}
+/* GetBitMapAttr(bm, attr): BMA_HEIGHT 0, BMA_DEPTH 4, BMA_WIDTH 8, BMA_FLAGS 12 */
+static uint64_t g_getbitmapattr(qa_ctx *q)
+{
+    surf_t *s = surf_of_bm(q, A(0));
+    switch ((uint32_t)A(1)) {
+    case 0: return s ? (uint64_t)s->h : qa_rd16(q, A(0) + L->BitMap_Rows);
+    case 4: return s ? 24 : qa_rd8(q, A(0) + L->BitMap_Depth);
+    case 8: return s ? (uint64_t)s->w : (uint64_t)qa_rd16(q, A(0) + L->BitMap_BytesPerRow) * 8;
+    case 12: return s ? 0x10 : 0;        /* BMF_STANDARD-less, interleaved no: BMF_DISPLAYABLE-ish */
+    }
+    return 0;
+}
+static void blit(surf_t *src, int sx, int sy, surf_t *dst, int dx, int dy, int w, int h)
+{
+    int x, y;
+    if (!src || !dst) return;
+    if (src == dst && (dy > sy || (dy == sy && dx > sx))) {
+        for (y = h - 1; y >= 0; y--) for (x = w - 1; x >= 0; x--)
+            if (sx + x >= 0 && sy + y >= 0 && sx + x < src->w && sy + y < src->h) plot(dst, dx + x, dy + y, src->px[(sy + y) * src->w + sx + x]);
+    } else {
+        for (y = 0; y < h; y++) for (x = 0; x < w; x++)
+            if (sx + x >= 0 && sy + y >= 0 && sx + x < src->w && sy + y < src->h) plot(dst, dx + x, dy + y, src->px[(sy + y) * src->w + sx + x]);
+    }
+    dst->dirty = 1;
+}
+/* BltBitMapRastPort(src, sx, sy, destrp, dx, dy, w, h, minterm) */
+static uint64_t g_bltbitmaprastport(qa_ctx *q)
+{
+    blit(surf_of_bm(q, A(0)), SA(1), SA(2), surf_of_rp(q, A(3)), SA(4), SA(5), SA(6), SA(7));
+    return 0;
+}
+/* BltBitMap(src, sx, sy, dst, dx, dy, w, h, minterm, mask, temp) */
+static uint64_t g_bltbitmap(qa_ctx *q)
+{
+    blit(surf_of_bm(q, A(0)), SA(1), SA(2), surf_of_bm(q, A(3)), SA(4), SA(5), SA(6), SA(7));
+    return (uint64_t)(int64_t)A(6);
+}
+/* ClipBlit(srcrp, sx, sy, destrp, dx, dy, w, h, minterm) */
+static uint64_t g_clipblit(qa_ctx *q)
+{
+    blit(surf_of_rp(q, A(0)), SA(1), SA(2), surf_of_rp(q, A(3)), SA(4), SA(5), SA(6), SA(7));
+    return 0;
+}
+/* ScrollRaster(rp, dx, dy, xmin, ymin, xmax, ymax): moves the rectangle by -dx,-dy, clears the rest */
+static uint64_t g_scrollraster(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    int dx = SA(1), dy = SA(2), x0 = SA(3), y0 = SA(4), x1 = SA(5), y1 = SA(6), w = x1 - x0 + 1, h = y1 - y0 + 1;
+    uint32_t bg;
+    pens_t p;
+    if (!s || w <= 0 || h <= 0) return 0;
+    rp_pens(q, A(0), &p);
+    bg = p.cbg;
+    {
+        uint32_t *tmp = (uint32_t *)malloc((size_t)w * h * 4);
+        int x, y;
+        if (!tmp) return 0;
+        for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+            int sx = x0 + x + dx, sy = y0 + y + dy;
+            tmp[y * w + x] = (sx >= x0 && sx <= x1 && sy >= y0 && sy <= y1 && sx >= 0 && sy >= 0 && sx < s->w && sy < s->h) ? s->px[sy * s->w + sx] : bg;
+        }
+        for (y = 0; y < h; y++) for (x = 0; x < w; x++) plot(s, x0 + x, y0 + y, tmp[y * w + x]);
+        free(tmp);
+        s->dirty = 1;
+    }
+    return 0;
+}
+
+/* pens: SetRGB32(vp, n, r, g, b), ObtainBestPenA(cm, r, g, b, tags), ObtainPen(cm, n, r, g, b, flags) */
+static uint32_t rgb32(uint64_t r, uint64_t g, uint64_t b) { return (uint32_t)(r >> 24 & 255) << 16 | (uint32_t)(g >> 24 & 255) << 8 | (uint32_t)(b >> 24 & 255); }
+static uint64_t g_setrgb32(qa_ctx *q) { G(q)->pal[A(1) & 255] = rgb32(A(2), A(3), A(4)); return 0; }
+static uint64_t g_setrgb4(qa_ctx *q)
+{
+    uint32_t r = (uint32_t)A(2) & 15, gg = (uint32_t)A(3) & 15, b = (uint32_t)A(4) & 15;
+    G(q)->pal[A(1) & 255] = (r * 17) << 16 | (gg * 17) << 8 | b * 17;
+    return 0;
+}
+static uint64_t g_getrgb32(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    uint32_t first = (uint32_t)A(1), n = (uint32_t)A(2), i;
+    uint64_t t = A(3);
+    for (i = 0; i < n && first + i < 256; i++) {
+        uint32_t c = g->pal[first + i];
+        qa_wr32(q, t + 12 * (uint64_t)i, (c >> 16 & 255) * 0x01010101u);
+        qa_wr32(q, t + 12 * (uint64_t)i + 4, (c >> 8 & 255) * 0x01010101u);
+        qa_wr32(q, t + 12 * (uint64_t)i + 8, (c & 255) * 0x01010101u);
+    }
+    return 0;
+}
+static uint64_t g_loadrgb32(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    uint64_t t = A(1);
+    int guard = 0;
+    while (t && guard++ < 64) {
+        uint32_t n = qa_rd32(q, t) >> 16, first = qa_rd32(q, t) & 0xFFFF, i;
+        if (!n) break;
+        t += 4;
+        for (i = 0; i < n; i++, t += 12) if (first + i < 256) g->pal[first + i] = rgb32(qa_rd32(q, t), qa_rd32(q, t + 4), qa_rd32(q, t + 8));
+    }
+    return 0;
+}
+static uint64_t pen_for(qa_ctx *q, uint32_t c)
+{
+    gui_t *g = G(q);
+    int i;
+    for (i = 0; i < g->npal; i++) if (g->pal[i] == c) return (uint64_t)i;
+    if (g->npal < 256) { g->pal[g->npal] = c; return (uint64_t)g->npal++; }
+    return 1;
+}
+static uint64_t g_obtainbestpen(qa_ctx *q) { return pen_for(q, rgb32(A(1), A(2), A(3))); }
+static uint64_t g_obtainpen(qa_ctx *q)
+{
+    int32_t n = (int32_t)A(1);
+    gui_t *g = G(q);
+    if (n >= 0 && n < 256) { g->pal[n] = rgb32(A(2), A(3), A(4)); return (uint64_t)n; }
+    return pen_for(q, rgb32(A(2), A(3), A(4)));
+}
+static uint64_t g_findcolor(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    uint32_t c = rgb32(A(1), A(2), A(3));
+    int i, best = 0;
+    long bd = 1L << 30;
+    for (i = 0; i < g->npal; i++) {
+        long dr = (long)(g->pal[i] >> 16 & 255) - (c >> 16 & 255), dg = (long)(g->pal[i] >> 8 & 255) - (c >> 8 & 255), db = (long)(g->pal[i] & 255) - (c & 255);
+        long d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; best = i; }
+    }
+    return (uint64_t)best;
+}
+
+/* --------------------------------------------------------------- cybergraphics */
+/* WritePixelArray(src, srcx, srcy, srcmod, rp, dx, dy, w, h, format): RECTFMT_RGB 0, RGBA 1,
+ * ARGB 2, LUT8 3, GREY8 4, RAW 5, RGB16 6.., BGR24 ?, RGBA/ARGB as in cybergraphics.h */
+static uint32_t fmt_px(qa_ctx *q, const uint8_t *p, int fmt)
+{
+    switch (fmt) {
+    case 0: return (uint32_t)p[0] << 16 | p[1] << 8 | p[2];                   /* RGB */
+    case 1: return (uint32_t)p[0] << 16 | p[1] << 8 | p[2];                   /* RGBA */
+    case 2: return (uint32_t)p[1] << 16 | p[2] << 8 | p[3];                   /* ARGB */
+    case 3: return G(q)->pal[p[0]];                                            /* LUT8 */
+    case 4: return (uint32_t)p[0] * 0x010101u;                                 /* GREY8 */
+    case 15: return (uint32_t)p[2] << 16 | p[1] << 8 | p[0];                  /* BGRA */
+    case 16: return (uint32_t)p[2] << 16 | p[1] << 8 | p[0];                  /* RAW-ish */
+    default: return (uint32_t)p[1] << 16 | p[2] << 8 | p[3];
+    }
+}
+static int fmt_bpp(int fmt) { return fmt == 0 ? 3 : (fmt == 3 || fmt == 4) ? 1 : 4; }
+static void wpa(qa_ctx *q, uint64_t src, int sx, int sy, int mod, uint64_t rp, int dx, int dy, int w, int h, int fmt, int alpha)
+{
+    surf_t *s = surf_of_rp(q, rp);
+    int bpp = fmt_bpp(fmt), x, y;
+    uint8_t *row;
+    if (!s || w <= 0 || h <= 0 || w > 8192) return;
+    row = (uint8_t *)malloc((size_t)w * bpp);
+    if (!row) return;
+    for (y = 0; y < h; y++) {
+        qa_read(q, src + (uint64_t)(sy + y) * (uint32_t)mod + (uint64_t)sx * bpp, row, (uint64_t)w * bpp);
+        for (x = 0; x < w; x++) {
+            const uint8_t *p = row + x * bpp;
+            int px = dx + x, py = dy + y;
+            uint32_t c = fmt_px(q, p, fmt);
+            if (px < 0 || py < 0 || px >= s->w || py >= s->h) continue;
+            if (alpha && bpp == 4) {
+                uint32_t a = fmt == 1 ? p[3] : p[0], d = s->px[py * s->w + px];
+                if (a == 0) continue;
+                if (a < 255) {
+                    uint32_t r = ((c >> 16 & 255) * a + (d >> 16 & 255) * (255 - a)) / 255;
+                    uint32_t gg = ((c >> 8 & 255) * a + (d >> 8 & 255) * (255 - a)) / 255;
+                    uint32_t b = ((c & 255) * a + (d & 255) * (255 - a)) / 255;
+                    c = r << 16 | gg << 8 | b;
+                }
+            }
+            s->px[py * s->w + px] = c;
+        }
+    }
+    free(row);
+    s->dirty = 1;
+}
+static uint64_t c_writepixelarray(qa_ctx *q)
+{
+    wpa(q, A(0), (int)(A(1) & 0xFFFF), (int)(A(2) & 0xFFFF), (int)(A(3) & 0xFFFF), A(4), SA(5), SA(6), (int)(A(7) & 0xFFFF), (int)(A(8) & 0xFFFF), (int)(A(9) & 0xFF), 0);
+    return (uint64_t)((A(7) & 0xFFFF) * (A(8) & 0xFFFF));
+}
+/* WritePixelArrayAlpha(src, srcx, srcy, srcmod, rp, dx, dy, w, h, globalalpha): ARGB */
+static uint64_t c_writepixelarrayalpha(qa_ctx *q)
+{
+    wpa(q, A(0), (int)(A(1) & 0xFFFF), (int)(A(2) & 0xFFFF), (int)(A(3) & 0xFFFF), A(4), SA(5), SA(6), (int)(A(7) & 0xFFFF), (int)(A(8) & 0xFFFF), 2, 1);
+    return (uint64_t)((A(7) & 0xFFFF) * (A(8) & 0xFFFF));
+}
+/* FillPixelArray(rp, x, y, w, h, argb) */
+static uint64_t c_fillpixelarray(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    int x = SA(1), y = SA(2), w = (int)(A(3) & 0xFFFF), h = (int)(A(4) & 0xFFFF);
+    if (s && w > 0 && h > 0) fill(s, x, y, x + w - 1, y + h - 1, (uint32_t)A(5) & 0xFFFFFF);
+    return 0;
+}
+/* WriteRGBPixel(rp, x, y, argb), ReadRGBPixel(rp, x, y) */
+static uint64_t c_writergbpixel(qa_ctx *q) { surf_t *s = surf_of_rp(q, A(0)); if (s) { plot(s, SA(1), SA(2), (uint32_t)A(3) & 0xFFFFFF); s->dirty = 1; } return 0; }
+static uint64_t c_readrgbpixel(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    int x = SA(1), y = SA(2);
+    return (s && x >= 0 && y >= 0 && x < s->w && y < s->h) ? (0xFF000000u | s->px[y * s->w + x]) : 0;
+}
+/* ReadPixelArray(dst, dx, dy, dstmod, rp, sx, sy, w, h, format) */
+static uint64_t c_readpixelarray(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(4));
+    uint64_t dst = A(0);
+    int dx = (int)(A(1) & 0xFFFF), dy = (int)(A(2) & 0xFFFF), mod = (int)(A(3) & 0xFFFF), sx = SA(5), sy = SA(6);
+    int w = (int)(A(7) & 0xFFFF), h = (int)(A(8) & 0xFFFF), fmt = (int)(A(9) & 0xFF), bpp = fmt_bpp(fmt), x, y;
+    if (!s) return 0;
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        int px = sx + x, py = sy + y;
+        uint32_t c = (px >= 0 && py >= 0 && px < s->w && py < s->h) ? s->px[py * s->w + px] : 0;
+        uint64_t o = dst + (uint64_t)(dy + y) * (uint32_t)mod + (uint64_t)(dx + x) * bpp;
+        uint8_t b[4];
+        if (fmt == 0) { b[0] = c >> 16; b[1] = c >> 8; b[2] = c; }
+        else if (fmt == 1) { b[0] = c >> 16; b[1] = c >> 8; b[2] = c; b[3] = 255; }
+        else if (fmt == 3 || fmt == 4) b[0] = (uint8_t)(((c >> 16 & 255) + (c >> 8 & 255) + (c & 255)) / 3);
+        else { b[0] = 255; b[1] = c >> 16; b[2] = c >> 8; b[3] = c; }
+        qa_write(q, o, b, (uint64_t)bpp);
+    }
+    return (uint64_t)(w * h);
+}
+/* GetCyberMapAttr(bm, attr): LBMI/CYBRMATTR_XMOD 0x80000001, BPPIX 2, DISPADR 3, PIXFMT 4, WIDTH 5,
+ * HEIGHT 6, DEPTH 7, ISCYBERGFX 8, ISLINEARMEM 9 */
+static uint64_t c_getcybermapattr(qa_ctx *q)
+{
+    surf_t *s = surf_of_bm(q, A(0));
+    switch ((uint32_t)A(1)) {
+    case 0x80000001u: return s ? (uint64_t)s->w * 4 : 0;
+    case 0x80000002u: return 4;
+    case 0x80000004u: return 9;                         /* PIXFMT_ARGB32 */
+    case 0x80000005u: return s ? (uint64_t)s->w : 0;
+    case 0x80000006u: return s ? (uint64_t)s->h : 0;
+    case 0x80000007u: return 24;
+    case 0x80000008u: return 1;
+    }
+    return 0;
+}
+static uint64_t c_getcyberidattr(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    switch ((uint32_t)A(0)) {
+    case 0x80000001u: return 9;          /* CYBRIDATTR_PIXFMT */
+    case 0x80000002u: return (uint64_t)g->scr_w;
+    case 0x80000003u: return (uint64_t)g->scr_h;
+    case 0x80000004u: return 24;
+    case 0x80000005u: return 4;
+    }
+    return 0;
+}
+static uint64_t c_iscybermodeid(qa_ctx *q) { (void)q; return 1; }
+
+/* --------------------------------------------------------------- timer-free helpers */
+static uint64_t i_currenttime(qa_ctx *q)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    if (A(0)) qa_wr32(q, A(0), (uint32_t)(ts.tv_sec - 252460800));
+    if (A(1)) qa_wr32(q, A(1), (uint32_t)(ts.tv_nsec / 1000));
+    return 0;
+}
+static uint64_t i_displaybeep(qa_ctx *q) { (void)q; return 0; }
+static uint64_t i_refreshwindowframe(qa_ctx *q) { gwin_t *w = win_of(q, A(0)); if (w) draw_frame(q, w); return 0; }
+static uint64_t i_beginrefresh(qa_ctx *q) { (void)q; return 1; }
+static uint64_t i_windowlimits(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    if (!w) return 0;
+    if (A(1) & 0xFFFF) qa_wr16(q, w->win + L->Window_MinWidth, (uint16_t)A(1));
+    if (A(2) & 0xFFFF) qa_wr16(q, w->win + L->Window_MinHeight, (uint16_t)A(2));
+    if (A(3) & 0xFFFF) qa_wr16(q, w->win + L->Window_MaxWidth, (uint16_t)A(3));
+    if (A(4) & 0xFFFF) qa_wr16(q, w->win + L->Window_MaxHeight, (uint16_t)A(4));
+    return 1;
+}
+
+/* EasyRequestArgs(win, easystruct, idcmp_ptr, args): the text formatted here (RawDoFmt); in QRX
+ * OS One 64 a native requester, on Linux the text on stderr and the rightmost gadget (0) */
+static uint64_t i_easyrequestargs(qa_ctx *q)
+{
+    uint64_t es = A(1), args = A(3), end;
+    char title[128] = "", fmt[1024] = "", body[2048] = "", gads[256] = "OK";
+    if (!es) return 0;
+    if (qa_rdptr(q, es + L->EasyStruct_es_Title)) qa_str(q, qa_rdptr(q, es + L->EasyStruct_es_Title), title, sizeof(title));
+    if (qa_rdptr(q, es + L->EasyStruct_es_TextFormat)) qa_str(q, qa_rdptr(q, es + L->EasyStruct_es_TextFormat), fmt, sizeof(fmt));
+    if (qa_rdptr(q, es + L->EasyStruct_es_GadgetFormat)) qa_str(q, qa_rdptr(q, es + L->EasyStruct_es_GadgetFormat), gads, sizeof(gads));
+    qa_rawdofmt(q, fmt, args, body, sizeof(body), &end);
+#ifdef __AROS__
+    {
+        struct EasyStruct nes = { sizeof(struct EasyStruct), 0, (CONST_STRPTR)title, (CONST_STRPTR)"%s", (CONST_STRPTR)gads };
+        gwin_t *w = win_of(q, A(0));
+        return (uint64_t)EasyRequest(w ? w->nw : NULL, &nes, NULL, (IPTR)body);
+    }
+#else
+    qa_log(q, "requester \"%s\": %s [%s]", title, body, gads);
+    return 0;
+#endif
+}
+
+static const impl_t impl[] = {
+    /* intuition */
+    { "EasyRequestArgs", i_easyrequestargs },
+    { "OpenWindowTagList", i_openwindowtaglist }, { "OpenWindow", i_openwindow }, { "CloseWindow", i_closewindow },
+    { "ModifyIDCMP", i_modifyidcmp }, { "LockPubScreen", i_lockpubscreen }, { "UnlockPubScreen", g_zero },
+    { "GetScreenDrawInfo", i_getscreendrawinfo }, { "FreeScreenDrawInfo", g_zero },
+    { "ScreenToFront", i_screentofront }, { "WindowToFront", g_zero }, { "WindowToBack", g_zero },
+    { "ActivateWindow", g_zero }, { "LockIBase", i_lockibase }, { "UnlockIBase", g_zero },
+    { "SetWindowTitles", i_setwindowtitles }, { "CurrentTime", i_currenttime }, { "DisplayBeep", i_displaybeep },
+    { "RefreshWindowFrame", i_refreshwindowframe }, { "BeginRefresh", i_beginrefresh }, { "EndRefresh", g_zero },
+    { "WindowLimits", i_windowlimits }, { "SetWindowPointerA", g_zero }, { "ClearPointer", g_zero },
+    { "SetPointer", g_zero }, { "ShowTitle", g_zero }, { "OffMenu", g_zero }, { "OnMenu", g_zero },
+    { "ClearMenuStrip", g_zero }, { "SetMenuStrip", g_one }, { "ResetMenuStrip", g_one },
+    { "RefreshGList", g_zero }, { "RefreshGadgets", g_zero }, { "AddGList", g_zero }, { "RemoveGList", g_zero },
+    { "AddGadget", g_zero }, { "RemoveGadget", g_zero },
+    /* graphics */
+    { "SetAPen", g_setapen }, { "SetBPen", g_setbpen }, { "SetDrMd", g_setdrmd }, { "SetOutlinePen", g_setoutlinepen },
+    { "SetABPenDrMd", g_setabpendrmd }, { "GetAPen", g_getapen }, { "GetBPen", g_getbpen }, { "GetDrMd", g_getdrmd },
+    { "GetOutlinePen", g_getoutlinepen }, { "Move", g_move }, { "Draw", g_draw }, { "PolyDraw", g_polydraw },
+    { "RectFill", g_rectfill }, { "EraseRect", g_eraserect }, { "SetRast", g_setrast }, { "WritePixel", g_writepixel },
+    { "ReadPixel", g_readpixel }, { "DrawEllipse", g_drawellipse }, { "Text", g_text }, { "TextLength", g_textlength },
+    { "TextExtent", g_textextent }, { "TextFit", g_textfit }, { "SetFont", g_setfont }, { "OpenFont", g_openfont },
+    { "OpenDiskFont", g_openfont }, { "CloseFont", g_zero }, { "AskFont", g_askfont }, { "SetSoftStyle", g_setsoftstyle },
+    { "AskSoftStyle", g_asksoftstyle }, { "InitRastPort", g_initrastport }, { "InitBitMap", g_initbitmap },
+    { "AllocBitMap", g_allocbitmap }, { "FreeBitMap", g_freebitmap }, { "GetBitMapAttr", g_getbitmapattr },
+    { "BltBitMapRastPort", g_bltbitmaprastport }, { "BltBitMap", g_bltbitmap }, { "ClipBlit", g_clipblit },
+    { "ScrollRaster", g_scrollraster }, { "ScrollRasterBF", g_scrollraster }, { "SetRGB32", g_setrgb32 },
+    { "SetRGB4", g_setrgb4 }, { "GetRGB32", g_getrgb32 }, { "LoadRGB32", g_loadrgb32 },
+    { "ObtainBestPenA", g_obtainbestpen }, { "ObtainPen", g_obtainpen }, { "ReleasePen", g_zero },
+    { "FindColor", g_findcolor }, { "WaitTOF", g_zero }, { "WaitBlit", g_zero }, { "OwnBlitter", g_zero },
+    { "DisownBlitter", g_zero }, { "SetWriteMask", g_one }, { "LockLayerRom", g_zero }, { "UnlockLayerRom", g_zero },
+    { "GetVPModeID", g_zero }, { "SetMaxPen", g_zero }, { "WaitBOVP", g_zero },
+    /* layers */
+    { "LockLayer", g_zero }, { "UnlockLayer", g_zero }, { "LockLayerInfo", g_zero }, { "UnlockLayerInfo", g_zero },
+    { "InstallClipRegion", g_zero }, { "InstallLayerHook", g_zero },
+    /* graphics regions: no clipping */
+    { "NewRegion", g_one }, { "DisposeRegion", g_zero }, { "OrRectRegion", g_one }, { "AndRectRegion", g_zero },
+    { "ClearRegion", g_zero },
+    /* cybergraphics */
+    { "WritePixelArray", c_writepixelarray }, { "WritePixelArrayAlpha", c_writepixelarrayalpha },
+    { "FillPixelArray", c_fillpixelarray }, { "WriteRGBPixel", c_writergbpixel }, { "ReadRGBPixel", c_readrgbpixel },
+    { "ReadPixelArray", c_readpixelarray }, { "GetCyberMapAttr", c_getcybermapattr }, { "GetCyberIDAttr", c_getcyberidattr },
+    { "IsCyberModeID", c_iscybermodeid },
+    /* gadtools */
+    { "GetVisualInfoA", i_getvisualinfo }, { "FreeVisualInfo", g_zero }, { "GT_RefreshWindow", g_zero },
+    { "GT_BeginRefresh", g_zero }, { "GT_EndRefresh", g_zero },
+};
+static const size_t nimpl = sizeof(impl) / sizeof(impl[0]);
+
+static gui_t *G(qa_ctx *q)
+{
+    if (!q->gui) {
+        q->gui = calloc(1, sizeof(gui_t));
+        gui_init(q, (gui_t *)q->gui);
+    }
+    return (gui_t *)q->gui;
+}
+
+#ifdef __AROS__
+/* --------------------------------------------------------------- QRX OS One 64: native windows */
+#include <proto/keymap.h>
+#include <proto/dos.h>
+#include <dos/dos.h>
+#include <devices/inputevent.h>
+
+static void native_open(qa_ctx *q, gwin_t *w)
+{
+    gui_t *g = G(q);
+    surf_t *s = &g->s[w->surf];
+    uint64_t gw = w->win;
+    uint32_t flags = qa_rd32(q, gw + L->Window_Flags), want = qa_rd32(q, gw + L->Window_IDCMPFlags);
+    int bl = qa_rd8(q, gw + L->Window_BorderLeft), bt = qa_rd8(q, gw + L->Window_BorderTop);
+    int br = qa_rd8(q, gw + L->Window_BorderRight), bb = qa_rd8(q, gw + L->Window_BorderBottom);
+    int borderless = (flags & WFLG_BORDERLESS) != 0;
+    ULONG idcmp = IDCMP_CLOSEWINDOW | IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY | IDCMP_ACTIVEWINDOW | IDCMP_INACTIVEWINDOW;
+    if (want & IDCMP_MOUSEMOVE) idcmp |= IDCMP_MOUSEMOVE;
+    if (want & IDCMP_INTUITICKS) idcmp |= IDCMP_INTUITICKS;
+    w->nw = OpenWindowTags(NULL,
+        WA_Left, (IPTR)(int16_t)qa_rd16(q, gw + L->Window_LeftEdge), WA_Top, (IPTR)(int16_t)qa_rd16(q, gw + L->Window_TopEdge),
+        WA_InnerWidth, (IPTR)(borderless ? s->w : s->w - bl - br), WA_InnerHeight, (IPTR)(borderless ? s->h : s->h - bt - bb),
+        WA_Title, (IPTR)(w->title[0] ? w->title : NULL), WA_DragBar, (IPTR)!borderless, WA_DepthGadget, (IPTR)!borderless,
+        WA_CloseGadget, (IPTR)((flags & WFLG_CLOSEGADGET) != 0), WA_Borderless, (IPTR)borderless,
+        WA_Activate, (IPTR)TRUE, WA_RMBTrap, (IPTR)((flags & 0x10000) != 0), WA_ReportMouse, (IPTR)((want & IDCMP_MOUSEMOVE) != 0),
+        WA_IDCMP, idcmp, WA_SmartRefresh, (IPTR)TRUE, TAG_DONE);
+    s->dirty = 1;
+    if (!w->nw) qa_log(q, "native window for \"%s\" did not open", w->title);
+}
+static void native_close(gwin_t *w)
+{
+    if (w->nw) {
+        struct IntuiMessage *im;
+        while ((im = (struct IntuiMessage *)GetMsg(w->nw->UserPort))) ReplyMsg(&im->ExecMessage);
+        CloseWindow(w->nw);
+        w->nw = NULL;
+    }
+}
+/* the surface's inner part (the guest's own frame stays out) into the native window */
+static void native_flush(qa_ctx *q, gwin_t *w)
+{
+    gui_t *g = G(q);
+    surf_t *s = &g->s[w->surf];
+    int bl, bt, iw, ih;
+    if (!w->nw || !s->dirty) return;
+    bl = qa_rd8(q, w->win + L->Window_BorderLeft);
+    bt = qa_rd8(q, w->win + L->Window_BorderTop);
+    iw = w->nw->Width - w->nw->BorderLeft - w->nw->BorderRight;
+    ih = w->nw->Height - w->nw->BorderTop - w->nw->BorderBottom;
+    if (iw > s->w - bl) iw = s->w - bl;
+    if (ih > s->h - bt) ih = s->h - bt;
+    if (iw > 0 && ih > 0)                    /* 0x00RRGGBB in big-endian memory: ARGB */
+        WritePixelArray(s->px, (UWORD)bl, (UWORD)bt, (UWORD)(s->w * 4), w->nw->RPort,
+                        w->nw->BorderLeft, w->nw->BorderTop, (UWORD)iw, (UWORD)ih, RECTFMT_ARGB);
+    s->dirty = 0;
+}
+static int native_msgs(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    int i, got = 0;
+    for (i = 0; i < MAXWIN; i++) {
+        gwin_t *w = &g->w[i];
+        struct IntuiMessage *im;
+        if (!w->used || !w->nw) continue;
+        while (w->nw && (im = (struct IntuiMessage *)GetMsg(w->nw->UserPort))) {
+            ULONG cls = im->Class;
+            UWORD code = im->Code, qual = im->Qualifier;
+            int mx = im->MouseX - w->nw->BorderLeft + qa_rd8(q, w->win + L->Window_BorderLeft);
+            int my = im->MouseY - w->nw->BorderTop + qa_rd8(q, w->win + L->Window_BorderTop);
+            uint32_t want = qa_rd32(q, w->win + L->Window_IDCMPFlags);
+            char key[8];
+            int nk = 0;
+            if (cls == IDCMP_RAWKEY && (want & IDCMP_VANILLAKEY) && !(code & 0x80)) {
+                struct InputEvent ie;
+                memset(&ie, 0, sizeof(ie));
+                ie.ie_Class = IECLASS_RAWKEY;
+                ie.ie_Code = code;
+                ie.ie_Qualifier = qual;
+                ie.ie_EventAddress = (APTR *)*((ULONG *)im->IAddress);
+                nk = MapRawKey(&ie, (STRPTR)key, sizeof(key), NULL);
+            }
+            ReplyMsg(&im->ExecMessage);
+            switch (cls) {
+            case IDCMP_RAWKEY:
+                if (nk == 1) { post_msg(q, w, IDCMP_VANILLAKEY, (uint8_t)key[0], qual, 0, mx, my); got = 1; }
+                else if (want & IDCMP_RAWKEY) { post_msg(q, w, IDCMP_RAWKEY, code, qual, 0, mx, my); got = 1; }
+                break;
+            case IDCMP_MOUSEMOVE:
+                qa_wr16(q, w->win + L->Window_MouseX, (uint16_t)mx);
+                qa_wr16(q, w->win + L->Window_MouseY, (uint16_t)my);
+                post_msg(q, w, cls, code, qual, 0, mx, my); got = 1;
+                break;
+            default:
+                post_msg(q, w, cls, code, qual, 0, mx, my); got = 1;
+                break;
+            }
+        }
+    }
+    return got;
+}
+/* waits for native input: timeout_ms < 0 blocks, 0 only looks */
+static int native_poll(qa_ctx *q, int timeout_ms)
+{
+    gui_t *g = G(q);
+    int i, waited = 0;
+    ULONG sigs = 0;
+    if (native_msgs(q)) return 1;
+    if (!timeout_ms) return 0;
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].nw) sigs |= 1UL << g->w[i].nw->UserPort->mp_SigBit;
+    if (!sigs) return 0;
+    if (timeout_ms < 0) { Wait(sigs | SIGBREAKF_CTRL_C); return native_msgs(q); }
+    while (waited < timeout_ms) {               /* the timer requests are on the host clock */
+        if (SetSignal(0, 0) & sigs) return native_msgs(q);
+        Delay(1);
+        waited += 20;
+    }
+    return native_msgs(q);
+}
+#endif

@@ -160,7 +160,43 @@ werden; sie liegt deshalb nicht im Repository, auch keine Bildschirmfotos. Dafü
   `QRX_DARWIN_GL_FRAME=n` (Zustand und Bildinhalt nach jedem Zeichenaufruf des Frames n, mit
   `QRX_DARWIN_GL_PIXEL=x,y` ein Pixel), `QRX_DARWIN_WATCH=adr` mit `QRX_DARWIN_JIT=0` (Schreibzugriffe beobachten).
 
-Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel.
+### Opera (in Arbeit)
+
+Opera für Mac ist ein kleiner Starter, der `Contents/Frameworks/Opera.framework` (Carbon, C++) per CFBundle lädt.
+Dafür kann der Lader jetzt:
+
+- Bilder verschieben (Slide): ein Bild, dessen Wunschadresse belegt ist (Opera.framework will Adresse 0 wie das
+  Programm), kommt in den nächsten freien 1-MB-Bereich unter dem Heap; die lokalen Relokationen (VANILLA und
+  `PPC_RELOC_PB_LA_PTR`, auch gestreut) werden angewendet.
+- Relokationsadressen zählen ab dem ersten Segment einschließlich `__PAGEZERO` (wie dyld); vorher landeten externe
+  Relokationen von Programmen um 0x1000 daneben (CFSTR-Konstanten ohne Klasse).
+- `dlopen`/`dlsym`/`dlerror`/`dlclose`, dyld-Bildliste (`_dyld_image_count`, `_dyld_get_image_header`,
+  `_dyld_get_image_vmaddr_slide`, `_dyld_get_image_name`), `NSLookupSymbolInImage`/`NSAddressOfSymbol`,
+  `__keymgr_global` im Aufbau von 10.4, Frameworks ohne Info.plist (Programmname = Ordnername).
+
+Dazu für den Programmstart:
+
+- `FSFindFolder` legt Benutzerordner (Downloads, Sites, Musik, Filme, Bilder ...) bei Bedarf an; FSRefs auf `dir/`
+  meinen `dir` (Opera sucht seine Ressourcen über den Elternordner von `Contents/MacOS/`).
+- Sprache und Gebietsschema: `AppleLanguages`/`AppleLocale` über `CFPreferencesCopyAppValue`, `CFLocaleCopyCurrent`,
+  `CFLocaleGetValue` (Schlüssel `locale:...`); Sprache aus `QRX_DARWIN_LANG`, sonst `LANG`, sonst Englisch.
+- QuickDraw-Regionen als Rechtecke (Hülle), `setjmp`/`longjmp`, `mkstemp`/`mkdtemp`, `readdir_r`, die
+  64-Bit-Hilfen aus libgcc (`__udivdi3`, `__cmpdi2`, `__floatdidf` ...), Textkodierung (`TECConvertText` über iconv),
+  Icon Services als Platzhalter (`GetIconRef` ...), Appearance-Schriften und -Farben, Schriftliste (`ATSFontIterator`).
+
+Stand: Opera 10.00 Beta 1 läuft durch die Initialisierung, liest Einstellungen, Sprachdatei, Lesezeichen,
+Schnellwahl und Stylesheets, legt Menüs, Ereignis-Handler und Timer an und zeichnet dann seine Symbole in
+CoreGraphics-Bitmap-Kontexte und misst Text mit ATSUI. Beides fehlt noch (`CGBitmapContextCreate`,
+`ATSUCreateTextLayout`), deshalb beendet es sich danach. Nächster großer Baustein: ein Quartz-2D-Software-Renderer
+(Pfade, Füllungen, Bilder, Text) und ATSUI-Textlayout auf FreeType-Basis.
+
+Opera 10.63 (letzte PPC-Version, von afterdawn.com) lädt ebenfalls sein Framework (dazu: `dlopen` von
+Systembibliotheken, Symbolvarianten wie `sprintf$LDBL128` fallen auf die einfache Funktion zurück, `sigaction`).
+10.63 ist aber eine Cocoa-Anwendung (eigene Unterklassen von NSApplication-Delegate, NSWindow, NSView, dazu
+Growl und GStreamer) und springt für `objc_msgSend` direkt an die feste Adresse 0xfffeff00 (GCCs
+`-fobjc-direct-dispatch`). Es braucht also den Objective-C-1-Laufzeitkern und eine Foundation/AppKit-Teilmenge (M6).
+
+Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel, Opera-Funktionen.
 
 ## Fahrplan
 

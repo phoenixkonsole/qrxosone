@@ -109,6 +109,72 @@ Amigram-AROS (i386) now gets as far as the other builds: it prints its start mes
 0.8 bootstrap" ... "data dir: PROGDIR:") and, as from the Workbench, stops at `intuition.library`;
 InstallerLG (i386) runs its start and stops at `muimaster.library` v19 (phase 3).
 
+### Phase 3: GUI (2026-12-09, started)
+
+- **GUI libraries** (`qrx_aros86_gui.c`): intuition, graphics, gadtools, layers, cybergraphics, diskfont,
+  asl, icon, workbench, datatypes, keymap, muimaster and commodities get their jump tables from
+  `aros86_vectors_gui.h` (`gen_conf.py`). i386 programs use the numbering of ABI v0 (the `alt-abiv0`
+  branch), which differs in intuition, graphics, layers and muimaster; x86_64 and AArch64 that of
+  ABI v1. The structures (Window, Screen, RastPort, IntuiMessage, TextFont, BitMap, DrawInfo,
+  NewWindow, ...) come from the AROS headers through `gen_layout.py`.
+- **Windows** draw into 32-bit surfaces on the host: pens through a 256-entry palette (SetRGB32,
+  ObtainBestPenA, ObtainPen, LoadRGB32), Move/Draw/PolyDraw/RectFill/EraseRect/SetRast/WritePixel/
+  ReadPixel/DrawEllipse, Text/TextLength/TextExtent/TextFit with the 8x8 glyphs (doubled from YSize
+  15; UTF-8 as '?'), AllocBitMap surfaces with BltBitMap/BltBitMapRastPort/ClipBlit/ScrollRaster, and
+  cybergraphics WritePixelArray(Alpha)/FillPixelArray/ReadPixelArray/WriteRGBPixel/ReadRGBPixel.
+- **QRX OS One 64**: each window is a native AROS window on QRXDesktop (title, drag bar, depth and
+  close gadgets); the surface goes there with WritePixelArray when the program waits, and the native
+  IDCMP messages come back as IntuiMessages on the window's UserPort (mouse coordinates translated,
+  VANILLAKEY through MapRawKey). EasyRequestArgs is a native requester.
+- **Waiting**: exec Wait/WaitPort with nothing pending waits for the native windows and for
+  timer.device; programs that poll (Delay, GetMsg) get the same input without blocking.
+- **Devices** (`qrx_aros86_dev.c`): OpenDevice/CloseDevice/DoIO/SendIO/CheckIO/WaitIO/AbortIO,
+  CreateIORequest/DeleteIORequest; timer.device (TR_ADDREQUEST for every unit, TR_GETSYSTIME, and its
+  library functions GetSysTime, AddTime, SubTime, CmpTime, ReadEClock).
+- **C runtime**: gettimeofday, localtime(_r), gmtime(_r), mktime, strftime, sscanf/vsscanf; time_t
+  is 32 bits on every AROS.
+- **Linux**: no display; `QRX_AROS86_SHOT=file.ppm` writes every window when the program has run
+  `QRX_AROS86_SECONDS` (default 3) with open windows, then it ends.
+
+Amigram (i386, x86_64 and AArch64) opens its window and draws its login screen; in QRX OS One 64
+it runs as a native window on QRXDesktop and reports that it cannot reach Telegram (bsdsocket.library
+is phase 4). WhatsAmi (AArch64) draws its whole main window (chat list, logo, status bar "No TCP/IP
+stack") and shows its requester natively.
+
+![Amigram (AROS i386) in QRX OS One 64](aminet/amigram-aros-i386-qrxaros86.png)
+
+### Phase 4: network (2026-12-09, started)
+
+- **bsdsocket.library** (`qrx_aros86_net.c`): socket, bind, listen, accept, connect, send(to),
+  recv(from), shutdown, set/getsockopt, getsockname, getpeername, IoctlSocket (FIONBIO, FIONREAD;
+  the request's size field is 4 or 8), CloseSocket, WaitSelect (fd sets of 32-bit words, with the
+  exec signal mask and Ctrl-C), Errno/SetErrnoPtr, gethostbyname/gethostbyaddr (hostent with the
+  program's pointer size), Inet_NtoA/inet_addr, gethostname, SocketBaseTagList. BSD 4.4 socket
+  addresses (sa_len) and AmiTCP option and errno numbers are translated. On Linux the host's
+  sockets do the work, in QRX OS One 64 the native bsdsocket.library; the sockets are non-blocking
+  underneath, so a call that would block lets the windows run while it waits.
+- **The C library numbering of each program**: AROS x86_64 programs exist in two numberings of
+  stdc/stdcio/posixc, the one of deadwood2's ABI v11 SDK (Amigram-AROS64) and the newer one of
+  the AROS master branch (WhatsAmi-aros: from `pow` on two to six vectors higher). Like on
+  AArch64, the loader now reads the vectors from the program's own named stubs
+  (`__fn_StdCBase_wrapper`: `movabs $StdCBase,%r11; mov (%r11),%r11; jmp *-vec*8(%r11)`); the
+  table is the fallback for stripped programs. stdc's first vectors (5-18: startup and exit) are
+  the same everywhere and come from the table when a program has no stub for them.
+- **ctype**: programs whose `<ctype.h>` macros read the class table through
+  `StdCBase->__ctype_b` get the C locale's tables; the field's offset (0xc0 for x86_64 master,
+  0x50 for AArch64) is read from the program's own `__ctype_init`.
+- getuid/geteuid/getgid/getegid (0); a crash report now describes the fault before the atexit
+  functions run (OpenSSL's cleanup used to overwrite it); `QRX_AROS86_MAP=1` prints where each
+  section was loaded, to look a crash address up with `nm`.
+
+WhatsAmi (x86_64 and AArch64) now draws its whole main window and gets as far as resolving
+web.whatsapp.com, which this test environment does not resolve ("Nie znaleziono web.whatsapp.com
+(DNS)"); in QRX OS One 64 it runs as a native window on QRXDesktop. Amigram x86_64 connects,
+sends and receives on the host; Amigram i386 appears to compare Errno() with the Linux numbers 115/11
+instead of the AmiTCP ones, so its non-blocking connect fails.
+
+![WhatsAmi (AROS x86_64) in QRX OS One 64](aminet/whatsami-aros64-qrxaros86.png)
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.
