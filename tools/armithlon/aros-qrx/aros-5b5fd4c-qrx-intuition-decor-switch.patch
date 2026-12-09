@@ -2,7 +2,7 @@ QRX OS One 64: one look for all windows. ChangeDecoration() rebinds the open scr
 windows to the new decorator at once (keeping border sizes), DECORATION_DEFAULT goes back to the
 built-in decorator (bare Intuition, the AMI look); DecorSwitchSem keeps OpenWindow/OpenScreen from
 binding a window during a switch. C:Decoration: BUILTIN switch, the first decorator stays allocated
-when themes are switched again, WindowTitleColors give plain titles in the theme's colours.
+when themes are switched again, WindowTitleColors give plain titles in the theme's colours, GadgetsLeft puts close, depth and zoom on the left (Mac look).
 
 --- a/rom/intuition/changedecorationa.c
 +++ b/rom/intuition/changedecorationa.c
@@ -422,7 +422,7 @@ when themes are switched again, WindowTitleColors give plain titles in the theme
          ModifyIDCMP (w, 0);
 --- a/workbench/c/Decoration/config.c
 +++ b/workbench/c/Decoration/config.c
-@@ -252,6 +252,7 @@
+@@ -252,9 +252,11 @@
      dc->BarRounded = FALSE;
      dc->TitleOutline = FALSE;
      dc->TitleShadow = FALSE;
@@ -430,7 +430,20 @@ when themes are switched again, WindowTitleColors give plain titles in the theme
      dc->FillTitleBar = FALSE;
      dc->BarMasking = FALSE;
      dc->CloseGadgetOnRight = FALSE;
-@@ -440,6 +441,7 @@
++    dc->GadgetsOnLeft = FALSE;
+     dc->UseGradients = FALSE;
+     dc->BarVertical = FALSE;
+     dc->RightBorderGadgets = 0;
+@@ -346,6 +348,8 @@
+                     dc->BarMasking = GetBool(v, "Yes");
+                 } else if ((v = strstr(line, "CloseRight ")) == line) {
+                     dc->CloseGadgetOnRight = GetBool(v, "Yes");
++                } else if ((v = strstr(line, "GadgetsLeft ")) == line) {
++                    dc->GadgetsOnLeft = GetBool(v, "Yes");
+                 } else if ((v = strstr(line, "UseGradients ")) == line) {
+                     dc->UseGradients = GetBool(v, "Yes");
+                 } else if ((v = strstr(line, "BarLayout ")) == line) {
+@@ -440,6 +444,7 @@
                      GetColors(v, &dc->BaseColors_a, &dc->BaseColors_d);
                  } else  if ((v = strstr(line, "WindowTitleColors ")) == line) {
                      GetColors(v, &dc->TitleColorText, &dc->TitleColorShadow);
@@ -440,7 +453,7 @@ when themes are switched again, WindowTitleColors give plain titles in the theme
                  } else  if ((v = strstr(line, "RightBorder ")) == line) {
 --- a/workbench/c/Decoration/config.h
 +++ b/workbench/c/Decoration/config.h
-@@ -105,6 +105,7 @@
+@@ -105,11 +105,13 @@
      BOOL    GadgetsThreeState;
      BOOL    TitleOutline;
      BOOL    TitleShadow;
@@ -448,6 +461,12 @@ when themes are switched again, WindowTitleColors give plain titles in the theme
      BOOL    FillTitleBar;
      LONG    TitleColorText;
      LONG    TitleColorShadow;
+     BOOL    BarMasking;
+     BOOL    CloseGadgetOnRight;
++    BOOL    GadgetsOnLeft;  /* QRX OS One: close, depth and zoom all on the left (Mac look) */
+     BOOL    UseGradients;
+     LONG    BottomBorderGadgets; /* size with gadgets */
+     LONG    RightBorderGadgets; /* size with gadgets */
 --- a/workbench/c/Decoration/decoration.c
 +++ b/workbench/c/Decoration/decoration.c
 @@ -79,8 +79,19 @@
@@ -536,7 +555,22 @@ when themes are switched again, WindowTitleColors give plain titles in the theme
                                          }
 --- a/workbench/c/Decoration/windowdecorclass.c
 +++ b/workbench/c/Decoration/windowdecorclass.c
-@@ -592,7 +592,18 @@
+@@ -281,9 +281,12 @@
+     for (g = win->FirstGadget; g; g = g->NextGadget)
+     {
+         w++;
+-        if (((g->Flags & GFLG_RELRIGHT) == 0) && (g->Activation & GACT_TOPBORDER))
++        /* QRX OS One: depth and zoom on the left (GadgetsLeft) count as well */
++        if (((g->Flags & GFLG_RELRIGHT) == 0) && ((g->Activation & GACT_TOPBORDER) ||
++            (data->dc->GadgetsOnLeft && (((g->GadgetType & GTYP_SYSTYPEMASK) == GTYP_WDEPTH) ||
++                                         ((g->GadgetType & GTYP_SYSTYPEMASK) == GTYP_WZOOM)))))
+         {
+-            if ((g->GadgetType & GTYP_WDRAGGING) == 0)
++            if ((g->GadgetType & GTYP_SYSTYPEMASK) != GTYP_WDRAGGING)
+             {
+                 if (g->Width > 0)
+                 {
+@@ -592,7 +595,18 @@
          UWORD   ty = (window->BorderTop + dri->dri_Font->tf_Baseline - 1) >> 1;
          if (ty > tymax) ty = tymax;
  
@@ -556,3 +590,69 @@ when themes are switched again, WindowTitleColors give plain titles in the theme
          {
              Move(rp, tx, ty);
              Text(rp, window->Title, textlen);
+@@ -1314,6 +1328,18 @@
+                     if (data->dc->GadgetsThreeState) width = (wd->img_depth->w / 3); else width = (wd->img_depth->w >> 2);
+                     gadget->Width = width;
+                     wd->depthwidth = width;
++                    if (data->dc->GadgetsOnLeft && !data->dc->CloseGadgetOnRight)
++                    {
++                        /* QRX OS One, Mac look: close, depth, zoom from the left */
++                        gadget->Flags &= ~(GFLG_RELWIDTH | GFLG_RELRIGHT);
++                        gadget->LeftEdge = data->dc->BarPreGadget_s;
++                        if (hasclose)
++                        {
++                            if (data->dc->GadgetsThreeState) gadget->LeftEdge += (wd->img_close->w / 3); else gadget->LeftEdge += (wd->img_close->w >> 2);
++                        }
++                        gadget->TopEdge = (refheight - gadget->Height) / 2;
++                        break;
++                    }
+                     if (hasclose && data->dc->CloseGadgetOnRight)
+                     {
+                         if (data->dc->GadgetsThreeState) width += (wd->img_close->w / 3); else width += (wd->img_close->w >> 2);
+@@ -1329,6 +1355,20 @@
+                     gadget->Width = width;
+                     wd->zoomwidth = width;
+                     gadget->TopEdge = (refheight - gadget->Height) / 2;
++                    if (data->dc->GadgetsOnLeft && !data->dc->CloseGadgetOnRight)
++                    {
++                        gadget->Flags &= ~(GFLG_RELWIDTH | GFLG_RELRIGHT);
++                        gadget->LeftEdge = data->dc->BarPreGadget_s;
++                        if (hasclose)
++                        {
++                            if (data->dc->GadgetsThreeState) gadget->LeftEdge += (wd->img_close->w / 3); else gadget->LeftEdge += (wd->img_close->w >> 2);
++                        }
++                        if (hasdepth)
++                        {
++                            if (data->dc->GadgetsThreeState) gadget->LeftEdge += (wd->img_depth->w / 3); else gadget->LeftEdge += (wd->img_depth->w >> 2);
++                        }
++                        break;
++                    }
+                     if (hasclose && data->dc->CloseGadgetOnRight)
+                     {
+                         if (data->dc->GadgetsThreeState) width += (wd->img_close->w / 3); else width += (wd->img_close->w >> 2);
+@@ -1358,8 +1398,11 @@
+     int sysrgad = -data->dc->BarPostGadget_s - 1;
+ 
+     if (data->dc->CloseGadgetOnRight && hasclose) sysrgad -= wd->closewidth;
+-    if (hasdepth) sysrgad -= wd->depthwidth;
+-    if (haszoom) sysrgad -= wd->zoomwidth;
++    if (!(data->dc->GadgetsOnLeft && !data->dc->CloseGadgetOnRight))
++    {
++        if (hasdepth) sysrgad -= wd->depthwidth;
++        if (haszoom) sysrgad -= wd->zoomwidth;
++    }
+     while(gadget)
+     {
+         if ((gadget->GadgetType & GTYP_SYSTYPEMASK) == 0)
+@@ -1450,6 +1493,11 @@
+                     gadget->Width -= data->dc->BarPreGadget_s;
+                     if (data->dc->GadgetsThreeState) gadget->Width -= (wd->img_close->w / 3); else gadget->Width -= (wd->img_close->w >> 2);
+                 }
++                if (data->dc->GadgetsOnLeft && !data->dc->CloseGadgetOnRight)
++                {
++                    if (hasdepth) gadget->Width -= wd->depthwidth;
++                    if (haszoom) gadget->Width -= wd->zoomwidth;
++                }
+                 break;
+         }
+         gadget = gadget->NextGadget;
