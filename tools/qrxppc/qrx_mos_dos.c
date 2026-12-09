@@ -362,14 +362,23 @@ static int host_path_vol(qrx_mos_t *m, const char *amiga, const char *colon, cha
     }
 #ifdef __AROS__
     /* AmigaOS 4 and MorphOS keep TrueType fonts in FONTS:_TrueType and FONTS:_ttf, AROS in
-     * FONTS:TrueType (Odyssey's fontconfig finds no "serif" otherwise and aborts) */
+     * FONTS:TrueType (Odyssey's fontconfig finds no "serif" otherwise and aborts): when the
+     * drawer is not there, it is FONTS:TrueType (a system with FONTS:_ttf keeps its own) */
     if (strcmp(vol, "FONTS") == 0) {
+        static signed char have[2] = { -1, -1 };   /* FONTS:_TrueType, FONTS:_ttf there? */
         const char *rest = colon + 1, *t = NULL;
+        int k = -1;
         if (!strncasecmp(rest, "_TrueType", 9))
-            t = rest + 9;
+            t = rest + 9, k = 0;
         else if (!strncasecmp(rest, "_ttf", 4))
-            t = rest + 4;
-        if (t && (!*t || *t == '/')) {
+            t = rest + 4, k = 1;
+        if (t && (!*t || *t == '/') && have[k] < 0) {
+            BPTR l = Lock((CONST_STRPTR)(k ? "FONTS:_ttf" : "FONTS:_TrueType"), SHARED_LOCK);
+            have[k] = l != 0;
+            if (l)
+                UnLock(l);
+        }
+        if (t && (!*t || *t == '/') && !have[k]) {
             snprintf(out, size, "FONTS:TrueType%s", t);
             return 1;
         }

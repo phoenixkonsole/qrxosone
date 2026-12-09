@@ -364,7 +364,7 @@ BlueFox (UXP, mehrere Millionen Zeilen gcc-Code) fand weitere Fehler im Kern:
 | Test | Prüft | Ergebnis |
 | --- | --- | --- |
 | `tools/qrxppc/test_mos.sh` (Host) | `hello`, `apitest` (38 Prüfungen exec/dos/utility/timer), `ReadArgs` inkl. Fehlerpfad, CPU-Differentialtest, Ablehnung von Nicht-ELF; mit `WAYFARER=…` das echte Wayfarer-Startprogramm | 0 Fehler |
-| `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`) | 0 Fehler |
+| `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`), dann Start über den Namen (ohne `QRXMorphOS`) und aus der Workbench (`WBOpen`, Tool-Icon) | 0 Fehler |
 | `mos-tests/threads.c` | vier Prozesse über `CreateNewProc`, ein gemeinsamer Zähler unter einer Semaphore (Lesen-Ändern-Schreiben über mehrere Zeitscheiben), `Delay`, Ergebnisse per `PutMsg` an den Port des Haupttasks | Zähler 800/800, nie zwei Halter, Host und Gast |
 | `tools/qrxppc/test_mos_gui.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gui.c` öffnet ein Fenster, zeichnet mit Pens, RGB-Füllung, Farbverlauf (WritePixelArray), Ellipse, Polygon und Text, liest Pixel zurück, hängt ein GadTools-Menü an; eingespeiste Ereignisse tippen „qrx“, klicken ins Fenster und wählen About, Toggle (Häkchen) und Quit | 12 Prüfungen, 0 Fehler |
 | `tools/qrxppc/test_mos_mui.sh` (QRX OS One 64 mit Zune und STACKED-Patch) | `mos-tests/mui.c`: MUI-Objekte, Klassen-Dispatcher, GetAttr einer Zeichenkette, Fenster offen; eingespeiste Klicks lösen am Knopf ReturnID, MUIM_Set mit Gast-Zeichenkette und MUIM_CallHook in PPC-Code aus, das Schließgadget ReturnID_Quit | 8 Prüfungen, 0 Fehler |
@@ -408,13 +408,43 @@ vorhandenen MorphOS-Installation. Den Ladepfad dafür gibt es jetzt (Abschnitt �
 nicht vor, und objdata.library dürfte selbst MorphOS-Interna erwarten. Danach bräuchte Wayfarer
 WebKit-Umfang: bsdsocket, Threads auf mehreren Kernen und weit mehr MUI.
 
+## Start wie ein natives Programm (2026-12-09)
+
+In QRX OS One 64 startet ein MorphOS-Programm wie jedes andere, ohne `QRXMorphOS` davor und ohne
+Optionen:
+
+    1> cd SYS:BlueFox
+    1> bluefox
+
+Das gilt auch über `Path`, `Run`, Skripte und den Doppelklick auf das Icon in der Workbench.
+Möglich macht das ein kleiner AROS-Patch (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-foreign-programs.patch`):
+`LoadSeg()` erkennt eine 32-Bit-PowerPC-ELF vom Typ ET_REL (das Format von MorphOS-Programmen) und
+lädt stattdessen `C:QRXMorphOS`. QRXMorphOS sieht dann, dass sein Befehlsname nicht `QRXMorphOS` ist,
+und findet das Programm selbst: aus der Shell über PROGDIR: (die Shell setzt es auf die Schublade des
+Programms) und den getippten Namen, aus der Workbench über die WBStartup-Nachricht (das Programm
+bekommt dann selbst eine WBStartup-Nachricht, wie mit `--wb`). Alle Argumente gehören dem Programm.
+Derselbe Patch ordnet AmigaOS-4-Programme (PowerPC-ELF, ET_EXEC/ET_DYN) `C:QRXOS4` und auf m68k64
+68k-HUNK-Programme `C:QRXOS3` zu, sobald diese ihr Gegenstück haben.
+
+Ohne `--mem` wählt QRXMorphOS den Gastspeicher nach der Programmgröße: 96 MiB, ab 2 MiB Programm
+256 MiB, ab 16 MiB 1024 MiB (BlueFox), höchstens drei Viertel des größten freien Blocks.
+
+Die Workbench startet ein Programm ohne eigenes Icon als Shell-Programm (wie AmigaOS); echte
+Programme bringen ihre Icons mit. Test: `test_mos_guest.sh` startet `hello`, `args` und `libtest`
+über den Namen (auch über `Path` aus RAM:) und `wbstart` mit einem Tool-Icon über `WBOpen`
+(`OpenWorkbenchObjectA`, wie ein Doppelklick). Die Textausgabe eines von der Workbench gestarteten
+Programms geht wie unter MorphOS in ein `CON:`-Fenster, das beim ersten Schreiben aufgeht; der
+Test prüft, dass sie zurückkommt. (Ohne gadtools.library in LIBS: hängt AROS' con-handler beim
+Menü seines Fensters; ein vollständiges System hat sie immer, das schlanke Testsystem bekommt sie
+jetzt mit.)
+
 ## BlueFox
 
 BlueFox (<https://bluefox.morphos.me>, UXP/Gecko für MorphOS, quelloffen und unverschlüsselt) ersetzt
 Wayfarer als großes Zielprogramm. Das Archiv `BlueFox` (155 MB: `bluefox` 95 MB PPC-ELF, `omni.ja`,
 ICU-Daten) läuft unverändert unter QRXMorphOS:
 
-    cd BlueFox && QRXMorphOS --mem 1024 bluefox
+    cd BlueFox && bluefox          (oder: QRXMorphOS bluefox)
 
 Stand (2026-11-30):
 
@@ -454,8 +484,14 @@ Stand (2026-11-30):
   Ohne diese Einstellung treibt Gecko' Software-Vsync-Thread (`SoftwareVsyncThread`, ein Chromium-
   `base::Thread`) den Refresh-Driver; der bleibt nach dem Start in einem Warten ohne Frist stehen, und
   spätere Änderungen kommen erst mit dem nächsten `IDCMP_REFRESHWINDOW` (Größenänderung) auf den
-  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen. Warum das
-  Wecken des Vsync-Threads ausbleibt, ist offen.
+  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen.
+  Nachprüfung am 9.12.: Mit dem heutigen Stand ist die Einstellung nicht mehr nötig. Ohne sie (Profil
+  ohne `layout.frame_rate`, keine Größenänderung) zeichnet BlueFox die Startseite von selbst, und
+  eingetipptes `about:license` erscheint nach 24 s. Der Vsync-Thread (`pthread thread #17`) stellt
+  dabei laufend Timer-Anfragen von 10 bis 16 ms (`QRX_MOS_TIMERLOG` protokolliert jede Anfrage mit
+  Task, Unit und Frist). BlueFox' `libpthread` wartet über `UNIT_MICROHZ`; `UNIT_WAITUTC` öffnet es
+  nur zur Versionsprüfung. Welche der seitherigen Korrekturen (Timer-Units, Scheduler, Sockets) das
+  Wecken repariert hat, lässt sich nicht mehr eindeutig sagen.
   Auf dem Weg gefunden und behoben:
   - timer.device: die Units waren verschoben. `UNIT_ECLOCK` (2) ist eine relative Wartezeit in
     E-Clock-Takten, `UNIT_WAITUNTIL` (3) eine absolute Systemzeit, `UNIT_WAITECLOCK` (4) ein absoluter
@@ -705,8 +741,7 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
      BlueFox läuft auf 16 MiB: rund 70 Threads mit je 16 MiB (1,2 GB), beim `<audio>`-Laden lief der
      Heap über („BlueFox is out of memory“). Neue Tasks bekommen höchstens 4 MiB
      (`QRX_MOS_MAXSTACK` in MiB); der Heap bleibt jetzt bei 360–640 MB statt bis 1 GB.
-7. **Start ohne Präfix:** MorphOS-ELFs am `__abox__`-Marker erkennen und aus der Shell direkt starten
-   (wie `binfmt_misc` für Wine).
+7. **Start ohne Präfix:** erledigt (2026-12-09), siehe „Start wie ein natives Programm“.
 
 ## --seconds, --start-at und SystemTagList (2026-12-08)
 

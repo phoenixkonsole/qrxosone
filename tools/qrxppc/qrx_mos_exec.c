@@ -1478,6 +1478,14 @@ static uint64_t timer_due(qrx_mos_t *m, uint32_t io)
     qrx_mos_timer_task[m->cur & 31]++;
     if (due > qrx_mos_now_ms() + 10000u)
         qrx_mos_timer_long++;
+    if (qrx_mos_env_on("QRX_MOS_TIMERLOG")) {   /* debugging: every timer request, by task */
+        char name[48] = "";
+        uint32_t t = m->tasks[m->cur].process;
+        if (t && RD32(t + LN_NAME))
+            qrx_mos_str(m, RD32(t + LN_NAME), name, sizeof(name));
+        qrx_mos_log(m, "timer: task %u \"%s\" unit %u: %u s %u us, due in %lld ms", m->cur, name,
+                    RD32(io + 24), RD32(io + 32), RD32(io + 36), (long long)(due - qrx_mos_now_ms()));
+    }
     return due;
 }
 

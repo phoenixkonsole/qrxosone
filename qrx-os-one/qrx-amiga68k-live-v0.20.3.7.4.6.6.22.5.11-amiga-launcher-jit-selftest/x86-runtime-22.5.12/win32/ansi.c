@@ -5,6 +5,7 @@
  * GetTextMetricsA ...) is converted to Latin-1.  Messages sent to ANSI window
  * procedures are not translated (programs see UTF-16 in WM_SETTEXT/WM_GETTEXT;
  * the target programs do not use those on their own windows). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "qrxwin.h"
@@ -251,7 +252,20 @@ FN(a_TextOutA) { uint32_t r; COPYARGS; b[3] = tw(w, &t, a[3], (int32_t)a[4]); r 
 FN(a_ExtTextOutA) { uint32_t r; COPYARGS; b[5] = tw(w, &t, a[5], (int32_t)a[6]); r = CALL("gdi32", "ExtTextOutW"); tfree(w, &t); return r; }
 FN(a_GetTextExtentExPointA) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], (int32_t)a[2]); r = CALL("gdi32", "GetTextExtentExPointW"); tfree(w, &t); return r; }
 FN(a_GetTextExtentPoint32A) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], (int32_t)a[2]); r = CALL("gdi32", "GetTextExtentPoint32W"); tfree(w, &t); return r; }
-FN(a_FindResourceA) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], -1); b[2] = tw(w, &t, a[2], -1); r = CALL("kernel32", "FindResourceW"); tfree(w, &t); return r; }
+FN(a_FindResourceA) {
+    uint32_t r;
+    COPYARGS;
+    b[1] = tw(w, &t, a[1], -1); b[2] = tw(w, &t, a[2], -1);
+    r = CALL("kernel32", "FindResourceW");
+    if (!r && w->verbose) {
+        char n[64] = "#", ty[64] = "#";
+        if (a[1] >= 0x10000u) qw_rd_str(w, a[1], n, sizeof(n)); else snprintf(n, sizeof(n), "#%u", a[1]);
+        if (a[2] >= 0x10000u) qw_rd_str(w, a[2], ty, sizeof(ty)); else snprintf(ty, sizeof(ty), "#%u", a[2]);
+        qw_log(w, "FindResource(%08x, \"%s\", type \"%s\"): not found", a[0], n, ty);
+    }
+    tfree(w, &t);
+    return r;
+}
 /* FindResourceEx (module, type, name, language): the language is not looked at, as one
    resource of each name is all there is. 3DMark2001's setup asks so. */
 FN(a_FindResourceExA) { uint32_t b2[3]; b2[0] = a[0]; b2[1] = a[2]; b2[2] = a[1]; return a_FindResourceA(w, b2); }

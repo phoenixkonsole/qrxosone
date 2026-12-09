@@ -457,28 +457,36 @@ FN(m_ILFree) { if (a[0]) qw_free(w, a[0]); return 0; }
 /* ---- CLSID_ShellLink: IShellLinkA and IPersistFile. Setups make their Start menu entries
  * with it; Save writes a .lnk (MS-SHLLINK header with the target as relative path, the
  * working folder, arguments, description and icon as StringData). */
-enum { SL_PATH = 12, SL_ARGS = SL_PATH + 260, SL_DIR = SL_ARGS + 260, SL_DESC = SL_DIR + 260, SL_ICON = SL_DESC + 260,
+enum { SL_AVT = 0, SL_PFVT = 4, SL_WVT = 8, SL_REF = 12,   /* three interface vtables, then the shared state */
+       SL_PATH = 16, SL_ARGS = SL_PATH + 260, SL_DIR = SL_ARGS + 260, SL_DESC = SL_DIR + 260, SL_ICON = SL_DESC + 260,
        SL_ICONIDX = SL_ICON + 260, SL_SHOW = SL_ICONIDX + 4, SL_HOTKEY = SL_SHOW + 4, SL_SIZE = SL_HOTKEY + 4 };
-static uint32_t g_sl_vt, g_pf_vt;
-static uint32_t sl_base(qwin *w, uint32_t this_)   /* IPersistFile sits 4 bytes in */
+static uint32_t g_sl_vt, g_pf_vt, g_slw_vt;
+static uint32_t sl_base(qwin *w, uint32_t this_)   /* IPersistFile sits 4 bytes in, IShellLinkW 8 */
 {
-    return RD32(this_) == g_pf_vt ? this_ - 4u : this_;
+    uint32_t v = RD32(this_);
+    if (v == g_pf_vt) return this_ - 4u;
+    if (v == g_slw_vt) return this_ - 8u;
+    return this_;
 }
+/* a wide string into guest memory (at most max chars incl. the terminator) */
+static void sh_wrws(qwin *w, uint32_t p, const char *s, uint32_t max) { uint32_t i; for (i = 0; i + 1 < max && s[i]; i++) x86_wr16(C, p + i * 2u, (uint8_t)s[i]); if (max) x86_wr16(C, p + i * 2u, 0); }
 static int sl_guid(qwin *w, uint32_t g, uint32_t d1) { return RD32(g) == d1 && RD32(g + 4) == 0 && RD32(g + 8) == 0xC0u && RD32(g + 12) == 0x46000000u; }
 FN(sl_QI) {
     uint32_t b = sl_base(w, a[0]);
     WR32(a[2], 0);
     if (sl_guid(w, a[1], 0) || sl_guid(w, a[1], 0x000214EEu)) WR32(a[2], b);           /* IUnknown, IShellLinkA */
+    else if (sl_guid(w, a[1], 0x000214F9u)) WR32(a[2], b + 8u);                        /* IShellLinkW */
     else if (sl_guid(w, a[1], 0x0000010Bu) || sl_guid(w, a[1], 0x0000010Cu)) WR32(a[2], b + 4u);   /* IPersistFile, IPersist */
     else return 0x80004002u;
-    WR32(b + 8, RD32(b + 8) + 1);
+    WR32(b + SL_REF, RD32(b + SL_REF) + 1);
     return 0;
 }
-FN(sl_AddRef) { uint32_t b = sl_base(w, a[0]), r = RD32(b + 8) + 1; WR32(b + 8, r); return r; }
-FN(sl_Release) { uint32_t b = sl_base(w, a[0]), r = RD32(b + 8); if (r) r--; WR32(b + 8, r); if (!r) qw_free(w, b); return r; }
+FN(sl_AddRef) { uint32_t b = sl_base(w, a[0]), r = RD32(b + SL_REF) + 1; WR32(b + SL_REF, r); return r; }
+FN(sl_Release) { uint32_t b = sl_base(w, a[0]), r = RD32(b + SL_REF); if (r) r--; WR32(b + SL_REF, r); if (!r) qw_free(w, b); return r; }
 static uint32_t sl_get(qwin *w, uint32_t b, int off, uint32_t out, uint32_t max)
 {
     char s[260];
+    b = sl_base(w, b);
     qw_rd_str(w, b + (uint32_t)off, s, sizeof(s));
     if (out && max) sh_wrs(w, out, s, max);
     return 0;
@@ -486,28 +494,57 @@ static uint32_t sl_get(qwin *w, uint32_t b, int off, uint32_t out, uint32_t max)
 static uint32_t sl_put(qwin *w, uint32_t b, int off, uint32_t in)
 {
     char s[260] = "";
+    b = sl_base(w, b);
     if (in) qw_rd_str(w, in, s, sizeof(s));
     sh_wrs(w, b + (uint32_t)off, s, 260);
     return 0;
 }
 FN(sl_GetPath) { if (a[4] & 0) (void)0; if (a[3]) { uint32_t k; for (k = 0; k < 320; k += 4) WR32(a[3] + k, 0); } return sl_get(w, a[0], SL_PATH, a[1], a[2]); }
-FN(sl_GetIDList) { char s[260]; qw_rd_str(w, a[0] + SL_PATH, s, sizeof(s)); WR32(a[1], sh_make_pidl(w, s)); return 0; }
-FN(sl_SetIDList) { char s[SH_PATH]; sh_pidl_path(w, a[1], "", s, sizeof(s)); sh_wrs(w, a[0] + SL_PATH, s, 260); return 0; }
+FN(sl_GetIDList) { uint32_t b = sl_base(w, a[0]); char s[260]; qw_rd_str(w, b + SL_PATH, s, sizeof(s)); WR32(a[1], sh_make_pidl(w, s)); return 0; }
+FN(sl_SetIDList) { uint32_t b = sl_base(w, a[0]); char s[SH_PATH]; sh_pidl_path(w, a[1], "", s, sizeof(s)); sh_wrs(w, b + SL_PATH, s, 260); return 0; }
 FN(sl_GetDescription) { return sl_get(w, a[0], SL_DESC, a[1], a[2]); }
 FN(sl_SetDescription) { return sl_put(w, a[0], SL_DESC, a[1]); }
 FN(sl_GetWorkingDirectory) { return sl_get(w, a[0], SL_DIR, a[1], a[2]); }
 FN(sl_SetWorkingDirectory) { return sl_put(w, a[0], SL_DIR, a[1]); }
 FN(sl_GetArguments) { return sl_get(w, a[0], SL_ARGS, a[1], a[2]); }
 FN(sl_SetArguments) { return sl_put(w, a[0], SL_ARGS, a[1]); }
-FN(sl_GetHotkey) { x86_wr16(C, a[1], (uint16_t)RD32(a[0] + SL_HOTKEY)); return 0; }
-FN(sl_SetHotkey) { WR32(a[0] + SL_HOTKEY, a[1] & 0xFFFF); return 0; }
-FN(sl_GetShowCmd) { WR32(a[1], RD32(a[0] + SL_SHOW)); return 0; }
-FN(sl_SetShowCmd) { WR32(a[0] + SL_SHOW, a[1]); return 0; }
-FN(sl_GetIconLocation) { WR32(a[3], RD32(a[0] + SL_ICONIDX)); return sl_get(w, a[0], SL_ICON, a[1], a[2]); }
-FN(sl_SetIconLocation) { WR32(a[0] + SL_ICONIDX, a[2]); return sl_put(w, a[0], SL_ICON, a[1]); }
+FN(sl_GetHotkey) { uint32_t b = sl_base(w, a[0]); x86_wr16(C, a[1], (uint16_t)RD32(b + SL_HOTKEY)); return 0; }
+FN(sl_SetHotkey) { uint32_t b = sl_base(w, a[0]); WR32(b + SL_HOTKEY, a[1] & 0xFFFF); return 0; }
+FN(sl_GetShowCmd) { uint32_t b = sl_base(w, a[0]); WR32(a[1], RD32(b + SL_SHOW)); return 0; }
+FN(sl_SetShowCmd) { uint32_t b = sl_base(w, a[0]); WR32(b + SL_SHOW, a[1]); return 0; }
+FN(sl_GetIconLocation) { uint32_t b = sl_base(w, a[0]); WR32(a[3], RD32(b + SL_ICONIDX)); return sl_get(w, a[0], SL_ICON, a[1], a[2]); }
+FN(sl_SetIconLocation) { uint32_t b = sl_base(w, a[0]); WR32(b + SL_ICONIDX, a[2]); return sl_put(w, a[0], SL_ICON, a[1]); }
 FN(sl_SetRelativePath) { UNUSED; return 0; }
 FN(sl_Resolve) { UNUSED; return 0; }
 FN(sl_SetPath) { return sl_put(w, a[0], SL_PATH, a[1]); }
+/* IShellLinkW: the same object and state, strings as wide */
+static uint32_t slw_get(qwin *w, uint32_t b, int off, uint32_t out, uint32_t cch)
+{
+    char s[260];
+    b = sl_base(w, b);
+    qw_rd_str(w, b + (uint32_t)off, s, sizeof(s));
+    if (out && cch) sh_wrws(w, out, s, cch);
+    return 0;
+}
+static uint32_t slw_put(qwin *w, uint32_t b, int off, uint32_t in)
+{
+    wchar16 t[260]; char s[260] = "";
+    b = sl_base(w, b);
+    if (in) { qw_rd_wstr(w, in, t, 260); w2a(s, t, 260); }
+    sh_wrs(w, b + (uint32_t)off, s, 260);
+    return 0;
+}
+FN(slw_GetPath) { if (a[3]) { uint32_t k; for (k = 0; k < 592; k += 4) WR32(a[3] + k, 0); } return slw_get(w, a[0], SL_PATH, a[1], a[2]); }
+FN(slw_SetPath) { return slw_put(w, a[0], SL_PATH, a[1]); }
+FN(slw_GetDescription) { return slw_get(w, a[0], SL_DESC, a[1], a[2]); }
+FN(slw_SetDescription) { return slw_put(w, a[0], SL_DESC, a[1]); }
+FN(slw_GetWorkingDirectory) { return slw_get(w, a[0], SL_DIR, a[1], a[2]); }
+FN(slw_SetWorkingDirectory) { return slw_put(w, a[0], SL_DIR, a[1]); }
+FN(slw_GetArguments) { return slw_get(w, a[0], SL_ARGS, a[1], a[2]); }
+FN(slw_SetArguments) { return slw_put(w, a[0], SL_ARGS, a[1]); }
+FN(slw_GetIconLocation) { uint32_t b = sl_base(w, a[0]); WR32(a[3], RD32(b + SL_ICONIDX)); return slw_get(w, a[0], SL_ICON, a[1], a[2]); }
+FN(slw_SetIconLocation) { uint32_t b = sl_base(w, a[0]); WR32(b + SL_ICONIDX, a[2]); return slw_put(w, a[0], SL_ICON, a[1]); }
+FN(slw_SetRelativePath) { UNUSED; return 0; }
 FN(pf_GetClassID) { WR32(a[1], 0x00021401u); WR32(a[1] + 4, 0); WR32(a[1] + 8, 0xC0u); WR32(a[1] + 12, 0x46000000u); return 0; }
 FN(pf_IsDirty) { UNUSED; return 0; }
 static void lnk_str(FILE *f, const char *s) { uint16_t n = (uint16_t)strlen(s); fwrite(&n, 2, 1, f); fwrite(s, 1, n, f); }
@@ -589,14 +626,18 @@ uint32_t qw_shelllink_new(qwin *w, uint32_t iid, uint32_t ppv)
     static const char *pf[] = { "QueryInterface", "AddRef", "Release", "GetClassID", "IsDirty", "Load", "Save", "SaveCompleted", "GetCurFile" };
     uint32_t o, k, q[3];
     char n[64];
+    static const int wstr[11] = { 3, 6, 7, 8, 9, 10, 11, 16, 17, 18, 20 };   /* the W methods that differ from A: the string ones */
     if (!g_sl_vt) {
-        g_sl_vt = qw_alloc(w, 21 * 4); g_pf_vt = qw_alloc(w, 9 * 4);
+        g_sl_vt = qw_alloc(w, 21 * 4); g_pf_vt = qw_alloc(w, 9 * 4); g_slw_vt = qw_alloc(w, 21 * 4);
         for (k = 0; k < 21; k++) { snprintf(n, sizeof(n), "QrxShellLinkA::%s", sl[k]); WR32(g_sl_vt + k * 4u, qw_thunk(w, "shell32", n)); }
         for (k = 0; k < 9; k++) { snprintf(n, sizeof(n), "QrxPersistFile::%s", pf[k]); WR32(g_pf_vt + k * 4u, qw_thunk(w, "shell32", n)); }
+        for (k = 0; k < 21; k++) { int wi = 0, z; for (z = 0; z < 11; z++) if (wstr[z] == (int)k) wi = 1;
+            if (wi) { snprintf(n, sizeof(n), "QrxShellLinkW::%s", sl[k]); WR32(g_slw_vt + k * 4u, qw_thunk(w, "shell32", n)); }
+            else WR32(g_slw_vt + k * 4u, RD32(g_sl_vt + k * 4u)); }   /* the rest are the same as A */
     }
     o = qw_alloc(w, SL_SIZE);
     for (k = 0; k < SL_SIZE; k += 4) WR32(o + k, 0);
-    WR32(o, g_sl_vt); WR32(o + 4, g_pf_vt); WR32(o + 8, 0); WR32(o + SL_SHOW, 1);
+    WR32(o + SL_AVT, g_sl_vt); WR32(o + SL_PFVT, g_pf_vt); WR32(o + SL_WVT, g_slw_vt); WR32(o + SL_REF, 0); WR32(o + SL_SHOW, 1);
     q[0] = o; q[1] = iid; q[2] = ppv;
     k = sl_QI(w, q);
     if (k) qw_free(w, o);
@@ -766,6 +807,11 @@ const qhle qw_modern[] = {
     { "shell32", "QrxShellLinkA::GetHotkey", 2, sl_GetHotkey }, { "shell32", "QrxShellLinkA::SetHotkey", 2, sl_SetHotkey }, { "shell32", "QrxShellLinkA::GetShowCmd", 2, sl_GetShowCmd },
     { "shell32", "QrxShellLinkA::SetShowCmd", 2, sl_SetShowCmd }, { "shell32", "QrxShellLinkA::GetIconLocation", 4, sl_GetIconLocation }, { "shell32", "QrxShellLinkA::SetIconLocation", 3, sl_SetIconLocation },
     { "shell32", "QrxShellLinkA::SetRelativePath", 3, sl_SetRelativePath }, { "shell32", "QrxShellLinkA::Resolve", 3, sl_Resolve }, { "shell32", "QrxShellLinkA::SetPath", 2, sl_SetPath },
+    { "shell32", "QrxShellLinkW::GetPath", 5, slw_GetPath }, { "shell32", "QrxShellLinkW::GetDescription", 3, slw_GetDescription }, { "shell32", "QrxShellLinkW::SetDescription", 2, slw_SetDescription },
+    { "shell32", "QrxShellLinkW::GetWorkingDirectory", 3, slw_GetWorkingDirectory }, { "shell32", "QrxShellLinkW::SetWorkingDirectory", 2, slw_SetWorkingDirectory },
+    { "shell32", "QrxShellLinkW::GetArguments", 3, slw_GetArguments }, { "shell32", "QrxShellLinkW::SetArguments", 2, slw_SetArguments },
+    { "shell32", "QrxShellLinkW::GetIconLocation", 4, slw_GetIconLocation }, { "shell32", "QrxShellLinkW::SetIconLocation", 3, slw_SetIconLocation },
+    { "shell32", "QrxShellLinkW::SetRelativePath", 3, slw_SetRelativePath }, { "shell32", "QrxShellLinkW::SetPath", 2, slw_SetPath },
     { "shell32", "QrxPersistFile::QueryInterface", 3, sl_QI }, { "shell32", "QrxPersistFile::AddRef", 1, sl_AddRef }, { "shell32", "QrxPersistFile::Release", 1, sl_Release },
     { "shell32", "QrxPersistFile::GetClassID", 2, pf_GetClassID }, { "shell32", "QrxPersistFile::IsDirty", 1, pf_IsDirty }, { "shell32", "QrxPersistFile::Load", 3, pf_Load },
     { "shell32", "QrxPersistFile::Save", 3, pf_Save }, { "shell32", "QrxPersistFile::SaveCompleted", 2, pf_SaveCompleted }, { "shell32", "QrxPersistFile::GetCurFile", 2, pf_GetCurFile },

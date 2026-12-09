@@ -72,6 +72,7 @@ build QRXAppRun qrx_ppc.c qrx_ppc_fpu.c $PEF_SRCS $MM_SRCS $APP_SRCS qrx-app.c
 # MorphOS PPC programs side by side with native ones (HLE, see docs/QRXMORPHOS.md).
 # Built with the 68100EC64 FPU; checked in the EC64 guest with tools/qrxppc/test_mos_guest.sh.
 EXTRA_CFLAGS=-mhard-float EXTRA_LIBS=-l:libz.static.a build QRXMorphOS $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-mos.c
+build WBOpen wbopen.c          # test_mos_guest.sh: a Workbench start without Wanderer
 
 # AmigaOS 4 PPC programs (HLE on QRXMorphOS' base, see docs/QRXOS4.md). Needs os4gen/qrx_os4_gen.h
 # from gen_os4.py (generated from the AmigaOS 4.1 SDK, not in the repository).

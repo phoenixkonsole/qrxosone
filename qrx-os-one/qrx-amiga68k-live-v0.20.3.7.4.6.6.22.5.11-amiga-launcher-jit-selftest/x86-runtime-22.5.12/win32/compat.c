@@ -1331,6 +1331,15 @@ FN(c_GetPrivateProfileSectionA) {
             for (e = s + strlen(s); e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '); ) *--e = 0;
             if (*s == '[') { e = strchr(s, ']'); if (e) *e = 0; in = !strcasecmp(s + 1, sec); continue; }
             if (!in || !*s || *s == ';') continue;
+            /* Windows gives each entry back as key=value, the blanks around '=' dropped (Kudos'
+               config.txt has "GV_STARTINGCASH = 64.00") */
+            if ((e = strchr(s, '=')) != NULL) {
+                char *k = e, *v = e + 1;
+                while (k > s && (k[-1] == ' ' || k[-1] == '\t')) k--;
+                while (*v == ' ' || *v == '\t') v++;
+                *k++ = '=';
+                memmove(k, v, strlen(v) + 1);
+            }
             L = (uint32_t)strlen(s);
             if (k + L + 2 > cap) break;
             for (i = 0; i <= L; i++) WR8(a[1] + k + i, (uint8_t)s[i]);
@@ -1504,15 +1513,34 @@ FN(c_OpenFile) {
 }
 FN(c_GetSystemDirectoryA) { return wr_str(w, a[0], a[1], "C:\\WINDOWS\\SYSTEM"); }
 FN(c_GetWindowsDirectoryA) { return wr_str(w, a[0], a[1], "C:\\WINDOWS"); }
+/* As on Windows: with uUnique 0 the name is new and an empty file of that name is made (NSIS
+ * deletes it and makes its plug-ins folder there); a path may end in a backslash or not. */
 FN(c_GetTempFileNameA) {
     static unsigned n;
     char p[200], pre[8], out[260];
+    size_t L;
+    int tries;
     rd_str(w, a[0], p, sizeof(p));
     rd_str(w, a[1], pre, sizeof(pre));
-    n++;
-    snprintf(out, sizeof(out), "%s\\%.3s%04x.TMP", p[0] ? p : ".", pre, a[2] ? a[2] : n);
-    wr_str(w, a[3], 260, out);
-    return a[2] ? a[2] : n;
+    L = strlen(p);
+    if (L && (p[L - 1] == '\\' || p[L - 1] == '/')) p[--L] = 0;
+    if (a[2]) {
+        snprintf(out, sizeof(out), "%s\\%.3s%04X.TMP", L ? p : ".", pre, a[2] & 0xFFFFu);
+        wr_str(w, a[3], 260, out);
+        return a[2] & 0xFFFFu;
+    }
+    if (!n) n = (unsigned)(w->be->now(w) & 0xFFFFu);
+    for (tries = 0; tries < 0x10000; tries++) {
+        uint32_t h;
+        if (!(n = (n + 1) & 0xFFFFu)) n = 1;
+        snprintf(out, sizeof(out), "%s\\%.3s%04X.TMP", L ? p : ".", pre, n);
+        wr_str(w, a[3], 260, out);
+        h = lopen_mode(w, a[3], 0xC0000000u, 1);          /* CREATE_NEW */
+        if (h != 0xFFFFFFFFu) { qw_file_close(w, h); return n; }
+        if (w->last_error != 80 && w->last_error != 183) break;   /* exists: try the next */
+    }
+    w->last_error = 3;
+    return 0;
 }
 FN(c_CopyFileA) {
     char s[300], d[300], buf[4096];

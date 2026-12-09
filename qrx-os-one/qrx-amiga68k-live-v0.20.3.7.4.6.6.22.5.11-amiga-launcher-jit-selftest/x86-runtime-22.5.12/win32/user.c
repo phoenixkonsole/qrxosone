@@ -322,8 +322,18 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     cs = qw_alloc(w, 48);
     {
         uint32_t tp = qw_alloc(w, 2u * (uint32_t)wlen16(n->text) + 8u), cp = qw_alloc(w, 132);
-        qw_wr_wstr(w, tp, n->text, wlen16(n->text) + 1);
-        qw_wr_wstr(w, cp, cls->name, 64);
+        if (n->ansi) {
+            /* an ANSI window procedure gets CREATESTRUCTA: InstallShield's setup.exe takes the
+               name of its GIF resource from the text of a control in its dialog */
+            int i;
+            for (i = 0; n->text[i]; i++) x86_wr8(C, tp + (uint32_t)i, n->text[i] < 256 ? (uint8_t)n->text[i] : '?');
+            x86_wr8(C, tp + (uint32_t)i, 0);
+            for (i = 0; i < 63 && cls->name[i]; i++) x86_wr8(C, cp + (uint32_t)i, cls->name[i] < 256 ? (uint8_t)cls->name[i] : '?');
+            x86_wr8(C, cp + (uint32_t)i, 0);
+        } else {
+            qw_wr_wstr(w, tp, n->text, wlen16(n->text) + 1);
+            qw_wr_wstr(w, cp, cls->name, 64);
+        }
         WR32(cs, param); WR32(cs + 4, hinst); WR32(cs + 8, menu); WR32(cs + 12, parent);
         WR32(cs + 16, (uint32_t)cy); WR32(cs + 20, (uint32_t)cx); WR32(cs + 24, (uint32_t)y); WR32(cs + 28, (uint32_t)x);
         WR32(cs + 32, style); WR32(cs + 36, tp); WR32(cs + 40, cp); WR32(cs + 44, exstyle);
@@ -1925,6 +1935,7 @@ static void key_event(qwin *w, int type, int vk, int ch)
         if (ch) g_vkchar[vk] = (uint8_t)ch;
     }
     if (!tgt || win_top(w, tgt) != top) tgt = top;
+    if (getenv("QRX_DLG_LOG") && type == QE_KEYDOWN) qw_log(w, "key %x: focus %x active %x -> %x", vk, w->focus, w->active, tgt ? tgt->h : 0);
     if (!tgt) return;
     /* Not a Windows function, but what people expect of it: works for every DirectDraw game. */
     if (type == QE_KEYDOWN && vk == 0x0D && w->keystate[0x12] && w->frames > 0 && !was_down) {
@@ -3054,6 +3065,7 @@ FN(u_EnableWindow) {
     if (!x) return 0;
     was = !x->enabled;
     x->enabled = a[1] != 0;
+    if (getenv("QRX_DLG_LOG")) qw_log(w, "EnableWindow(%x, %u)", a[0], a[1]);
     if (x->enabled) x->style &= ~WS_DISABLED; else x->style |= WS_DISABLED;
     if (was == x->enabled) { win_send(w, x->h, WM_ENABLE, a[1], 0); win_invalidate(w, x, 1); }
     return (uint32_t)was;
@@ -3124,7 +3136,22 @@ FN(u_SetCapture) { uint32_t o = w->capture; w->capture = a[0]; return o; }
 FN(u_ReleaseCapture) { UNUSED; w->capture = 0; return 1; }
 FN(u_GetCapture) { UNUSED; return w->capture; }
 FN(u_GetActiveWindow) { UNUSED; return w->active; }
-FN(u_SetActiveWindow) { uint32_t o = w->active; if (W(w, a[0])) w->active = a[0]; return o; }
+/* Activating a top-level window tells both windows (WM_ACTIVATE); the newly active one gets the
+ * keyboard unless its WM_ACTIVATE put it on one of its controls. Delphi's ShowModal ends with
+ * SetActiveWindow(the window active before), and the form puts the focus back on its control
+ * there (Inno Setup after its Browse dialog). */
+FN(u_SetActiveWindow) {
+    uint32_t o = w->active;
+    qwnd *x = W(w, a[0]), *f;
+    if (!x) return 0;
+    if (x->style & WS_CHILD) { w->active = a[0]; return o; }
+    if (getenv("QRX_DLG_LOG")) qw_log(w, "SetActiveWindow(%x), was %x", a[0], o);
+    activate_top(w, a[0]);
+    f = W(w, w->focus);
+    while (f && f != x && (f->style & WS_CHILD) && W(w, f->parent)) f = W(w, f->parent);
+    if (f != x && x->visible && x->enabled) set_focus(w, a[0]);
+    return o;
+}
 FN(u_FindWindowW) {
     wchar16 cn[64], tn[256];
     int i;

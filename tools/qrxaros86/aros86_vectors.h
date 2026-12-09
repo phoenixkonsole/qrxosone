@@ -809,72 +809,72 @@ static const aros86_vec aros86_vec_stdc_library[] = {
     { 409, "wcsxfrm" },   /* size_t wcsxfrm(wchar_t *, const wchar_t *, size_t) */
     { 410, "wctob" },   /* int wctob(wint_t) */
     { 411, "wmemchr" },   /* wchar_t *wmemchr(const wchar_t *, wchar_t, size_t) */
-    { 412, "wmemcmp" },   /* int wmemcmp(const wchar_t *, const wchar_t *, size_t) */
-    { 413, "wmemcpy" },   /* wchar_t *wmemcpy(wchar_t *, const wchar_t *, size_t) */
-    { 414, "wmemmove" },   /* wchar_t *wmemmove(wchar_t *, const wchar_t *, size_t) */
-    { 415, "wmemset" },   /* wchar_t *wmemset(wchar_t *, wchar_t, size_t) */
-    { 428, "iswctype" },   /* int iswctype(wint_t, wctype_t) */
-    { 429, "towctrans" },   /* wint_t towctrans(wint_t, wctrans_t) */
-    { 430, "towlower" },   /* wint_t towlower(wint_t) */
-    { 431, "towupper" },   /* wint_t towupper(wint_t) */
-    { 432, "wctrans" },   /* wctrans_t wctrans(const char *) */
-    { 434, "j0" },   /* double j0(double d) */
-    { 435, "j1" },   /* double j1(double d) */
-    { 436, "jn" },   /* double jn(int n, double x) */
-    { 437, "scalb" },   /* double scalb(double x, double fn) */
-    { 438, "y0" },   /* double y0(double d) */
-    { 439, "y1" },   /* double y1(double d) */
-    { 440, "yn" },   /* double yn(int n, double x) */
-    { 441, "gamma_r" },   /* double gamma_r(double x, int *signgamp) */
-    { 442, "lgamma_r" },   /* double lgamma_r(double x, int *signgamp) */
-    { 443, "sincos" },   /* void sincos(double x, double *sn, double *cs) */
-    { 444, "significand" },   /* double significand(double d) */
-    { 445, "j0f" },   /* float j0f(float f) */
-    { 446, "j1f" },   /* float j1f(float f) */
-    { 447, "jnf" },   /* float jnf(int n, float x) */
-    { 448, "scalbf" },   /* float scalbf(float y, float fn) */
-    { 449, "y0f" },   /* float y0f(float f) */
-    { 450, "y1f" },   /* float y1f(float f) */
-    { 451, "ynf" },   /* float ynf(int n, float x) */
-    { 452, "gammaf_r" },   /* float gammaf_r(float x, int *signgamp) */
-    { 453, "lgammaf_r" },   /* float lgammaf_r(float x, int *signgamp) */
-    { 454, "sincosf" },   /* void sincosf(float x, float *sn, float *cs) */
-    { 455, "significandf" },   /* float significandf(float f) */
-    { 464, "lgammal_r" },   /* long double lgammal_r(long double x, int *signgamp) */
-    { 465, "sincosl" },   /* void sincosl(long double x, long double *sn, long double *cs) */
-    { 467, "__vcformat" },   /* int __vcformat(void * data, int (*outc)(int, void *), const char * format, va_list args) */
-    { 468, "__vcscan" },   /* int __vcscan(void * data, int (*getc)(void *), int (*ungetc)(int, void *), const char * format, va_list args) */
-    { 470, "stpcpy" },   /* char * stpcpy(char * dest, const char * src) */
-    { 473, "strdup" },   /* char *strdup(const char *orig) */
-    { 476, "strndup" },   /* char * strndup(const char *s, size_t n) */
-    { 477, "strnlen" },   /* size_t strnlen(const char *s, size_t n) */
-    { 479, "strtok_r" },   /* char * strtok_r(char * str, const char * sep, char **saveptr) */
-    { 481, "strlcpy" },   /* size_t strlcpy(char *dst, const char *src, size_t size) */
-    { 482, "strlcat" },   /* size_t strlcat(char *dst, const char *src, size_t size) */
-    { 483, "strsep" },   /* char * strsep(char ** strptr, const char * sep) */
-    { 484, "strlwr" },   /* char *strlwr(char *str) */
-    { 485, "strupr" },   /* char *strupr(char *str) */
-    { 486, "strrev" },   /* char *strrev(char * s) */
-    { 487, "stch_l" },   /* int stch_l(const char * in, long * lvalue) */
-    { 488, "stcd_l" },   /* int stcd_l(const char * in, long * lvalue) */
-    { 489, "stco_l" },   /* int stco_l(const char * in, long * lvalue) */
-    { 490, "stcl_d" },   /* int stcl_d(char * out, long lvalue) */
-    { 491, "stcl_h" },   /* int stcl_h(char * out, long lvalue) */
-    { 492, "stcl_o" },   /* int stcl_o(char * out, long lvalue) */
-    { 493, "stcu_d" },   /* int stcu_d(char * out, unsigned uivalue) */
-    { 494, "stccpy" },   /* size_t stccpy(char *str1_ptr, const char *str2_ptr, size_t max) */
-    { 495, "stpsym" },   /* char *stpsym(char *str_ptr, char *dest_ptr, int dest_size) */
-    { 496, "stpblk" },   /* char *stpblk( const char * str ) */
-    { 497, "strcasecmp" },   /* int strcasecmp(const char * s1, const char * s2) */
-    { 499, "strncasecmp" },   /* int strncasecmp(const char *s1, const char *s2, size_t n) */
-    { 501, "asctime_r" },   /* char * asctime_r(const struct tm * tm, char * buf) */
-    { 502, "ctime_r" },   /* char * ctime_r(const time_t * tt, char * buf) */
-    { 503, "gmtime_r" },   /* struct tm * gmtime_r(const time_t * tt, struct tm * tm) */
-    { 504, "localtime_r" },   /* struct tm *localtime_r(const time_t * tt, struct tm * tm) */
-    { 506, "asprintf" },   /* int asprintf(char **restrict str, const char *restrict format, ...) */
-    { 507, "vasprintf" },   /* int vasprintf(char **restrict s, const char * restrict format, va_list arg) */
-    { 508, "__vwformat" },   /* int __vwformat(void * data, wint_t (*outwc)(wchar_t, void *), const wchar_t * format, va_list args) */
-    { 509, "__vwscanf" },   /* int __vwscanf(void * data, wint_t (*getc)(void *), int (*ungetc)(wint_t, void *), const wchar_t * format, va_l */
+    { 413, "wmemcmp" },   /* int wmemcmp(const wchar_t *, const wchar_t *, size_t) */
+    { 414, "wmemcpy" },   /* wchar_t *wmemcpy(wchar_t *, const wchar_t *, size_t) */
+    { 415, "wmemmove" },   /* wchar_t *wmemmove(wchar_t *, const wchar_t *, size_t) */
+    { 416, "wmemset" },   /* wchar_t *wmemset(wchar_t *, wchar_t, size_t) */
+    { 429, "iswctype" },   /* int iswctype(wint_t, wctype_t) */
+    { 430, "towctrans" },   /* wint_t towctrans(wint_t, wctrans_t) */
+    { 431, "towlower" },   /* wint_t towlower(wint_t) */
+    { 432, "towupper" },   /* wint_t towupper(wint_t) */
+    { 433, "wctrans" },   /* wctrans_t wctrans(const char *) */
+    { 435, "j0" },   /* double j0(double d) */
+    { 436, "j1" },   /* double j1(double d) */
+    { 437, "jn" },   /* double jn(int n, double x) */
+    { 438, "scalb" },   /* double scalb(double x, double fn) */
+    { 439, "y0" },   /* double y0(double d) */
+    { 440, "y1" },   /* double y1(double d) */
+    { 441, "yn" },   /* double yn(int n, double x) */
+    { 442, "gamma_r" },   /* double gamma_r(double x, int *signgamp) */
+    { 443, "lgamma_r" },   /* double lgamma_r(double x, int *signgamp) */
+    { 444, "sincos" },   /* void sincos(double x, double *sn, double *cs) */
+    { 445, "significand" },   /* double significand(double d) */
+    { 446, "j0f" },   /* float j0f(float f) */
+    { 447, "j1f" },   /* float j1f(float f) */
+    { 448, "jnf" },   /* float jnf(int n, float x) */
+    { 449, "scalbf" },   /* float scalbf(float y, float fn) */
+    { 450, "y0f" },   /* float y0f(float f) */
+    { 451, "y1f" },   /* float y1f(float f) */
+    { 452, "ynf" },   /* float ynf(int n, float x) */
+    { 453, "gammaf_r" },   /* float gammaf_r(float x, int *signgamp) */
+    { 454, "lgammaf_r" },   /* float lgammaf_r(float x, int *signgamp) */
+    { 455, "sincosf" },   /* void sincosf(float x, float *sn, float *cs) */
+    { 456, "significandf" },   /* float significandf(float f) */
+    { 465, "lgammal_r" },   /* long double lgammal_r(long double x, int *signgamp) */
+    { 466, "sincosl" },   /* void sincosl(long double x, long double *sn, long double *cs) */
+    { 468, "__vcformat" },   /* int __vcformat(void * data, int (*outc)(int, void *), const char * format, va_list args) */
+    { 469, "__vcscan" },   /* int __vcscan(void * data, int (*getc)(void *), int (*ungetc)(int, void *), const char * format, va_list args) */
+    { 471, "stpcpy" },   /* char * stpcpy(char * dest, const char * src) */
+    { 474, "strdup" },   /* char *strdup(const char *orig) */
+    { 477, "strndup" },   /* char * strndup(const char *s, size_t n) */
+    { 478, "strnlen" },   /* size_t strnlen(const char *s, size_t n) */
+    { 480, "strtok_r" },   /* char * strtok_r(char * str, const char * sep, char **saveptr) */
+    { 482, "strlcpy" },   /* size_t strlcpy(char *dst, const char *src, size_t size) */
+    { 483, "strlcat" },   /* size_t strlcat(char *dst, const char *src, size_t size) */
+    { 484, "strsep" },   /* char * strsep(char ** strptr, const char * sep) */
+    { 485, "strlwr" },   /* char *strlwr(char *str) */
+    { 486, "strupr" },   /* char *strupr(char *str) */
+    { 487, "strrev" },   /* char *strrev(char * s) */
+    { 488, "stch_l" },   /* int stch_l(const char * in, long * lvalue) */
+    { 489, "stcd_l" },   /* int stcd_l(const char * in, long * lvalue) */
+    { 490, "stco_l" },   /* int stco_l(const char * in, long * lvalue) */
+    { 491, "stcl_d" },   /* int stcl_d(char * out, long lvalue) */
+    { 492, "stcl_h" },   /* int stcl_h(char * out, long lvalue) */
+    { 493, "stcl_o" },   /* int stcl_o(char * out, long lvalue) */
+    { 494, "stcu_d" },   /* int stcu_d(char * out, unsigned uivalue) */
+    { 495, "stccpy" },   /* size_t stccpy(char *str1_ptr, const char *str2_ptr, size_t max) */
+    { 496, "stpsym" },   /* char *stpsym(char *str_ptr, char *dest_ptr, int dest_size) */
+    { 497, "stpblk" },   /* char *stpblk( const char * str ) */
+    { 498, "strcasecmp" },   /* int strcasecmp(const char * s1, const char * s2) */
+    { 500, "strncasecmp" },   /* int strncasecmp(const char *s1, const char *s2, size_t n) */
+    { 502, "asctime_r" },   /* char * asctime_r(const struct tm * tm, char * buf) */
+    { 503, "ctime_r" },   /* char * ctime_r(const time_t * tt, char * buf) */
+    { 504, "gmtime_r" },   /* struct tm * gmtime_r(const time_t * tt, struct tm * tm) */
+    { 505, "localtime_r" },   /* struct tm *localtime_r(const time_t * tt, struct tm * tm) */
+    { 507, "asprintf" },   /* int asprintf(char **restrict str, const char *restrict format, ...) */
+    { 508, "vasprintf" },   /* int vasprintf(char **restrict s, const char * restrict format, va_list arg) */
+    { 509, "__vwformat" },   /* int __vwformat(void * data, wint_t (*outwc)(wchar_t, void *), const wchar_t * format, va_list args) */
+    { 510, "__vwscanf" },   /* int __vwscanf(void * data, wint_t (*getc)(void *), int (*ungetc)(wint_t, void *), const wchar_t * format, va_l */
 };
 #define AROS86_NVEC_stdc_library 464
 

@@ -132,22 +132,22 @@ static const aros86_vec aros86_vec_intuition_library[] = {
     { 139, "IsWindowVisible" },   /* LONG IsWindowVisible(struct Window *window) (A0) */
     { 140, "ShowWindow" },   /* BOOL ShowWindow(struct Window *window, struct Window *other) (A0, A1) */
     { 141, "HideWindow" },   /* BOOL HideWindow(struct Window *window) (A0) */
-    { 142, "ChangeWindowShape" },   /* struct Region *ChangeWindowShape(struct Window *window, struct Region *newshape, struct Hook *callback) (A0, A */
-    { 143, "SetDefaultScreenFont" },   /* void SetDefaultScreenFont(struct TextFont *textfont) (A0) */
-    { 144, "DoNotify" },   /* IPTR DoNotify(Class *cl, Object *o, struct ICData *ic, struct opUpdate *msg) (A0, A1, A2, A3) */
-    { 145, "FreeICData" },   /* void FreeICData(struct ICData *icdata) (A0) */
-    { 146, "AllocIntuiMessage" },   /* struct IntuiMessage *AllocIntuiMessage(struct Window *window) (A0) */
-    { 147, "FreeIntuiMessage" },   /* void FreeIntuiMessage(struct IntuiMessage *imsg) (A0) */
-    { 149, "SendIntuiMessage" },   /* void SendIntuiMessage(struct Window *window, struct IntuiMessage *imsg) (A0, A1) */
-    { 150, "ChangeDecoration" },   /* void ChangeDecoration(ULONG ID, struct NewDecorator *decor) (D0, A0) # MorphOS: Private diagnostic DumpIntuiSt */
-    { 152, "StartScreenNotifyTagList" },   /* APTR StartScreenNotifyTagList(struct TagItem *tags) (A0) */
-    { 153, "EndScreenNotify" },   /* BOOL EndScreenNotify(APTR notify) (A0) */
-    { 154, "GetDrawInfoAttr" },   /* IPTR GetDrawInfoAttr(struct DrawInfo *drawInfo, ULONG attrID, IPTR *errorPtr) (A0, D0, A1) */
-    { 155, "WindowAction" },   /* void WindowAction(struct Window *window, ULONG action, struct TagItem *tags) (A0, D0, A1) */
-    { 157, "ScrollWindowRasterNoFill" },   /* void ScrollWindowRasterNoFill(struct Window *win, WORD dx, WORD dy, WORD xmin, WORD ymin, WORD xmax, WORD ymax */
-    { 158, "SetPointerBounds" },   /* ULONG SetPointerBounds(struct Screen *screen, struct Rectangle *rect, ULONG reserved, struct TagItem *tags) (A */
-    { 159, "GetMonitorList" },   /* Object **GetMonitorList(struct TagItem *tags) (A1) */
-    { 160, "FreeMonitorList" },   /* void FreeMonitorList(Object **list) (A1) */
+    { 143, "ChangeWindowShape" },   /* struct Region *ChangeWindowShape(struct Window *window, struct Region *newshape, struct Hook *callback) (A0, A */
+    { 144, "SetDefaultScreenFont" },   /* void SetDefaultScreenFont(struct TextFont *textfont) (A0) */
+    { 145, "DoNotify" },   /* IPTR DoNotify(Class *cl, Object *o, struct ICData *ic, struct opUpdate *msg) (A0, A1, A2, A3) */
+    { 146, "FreeICData" },   /* void FreeICData(struct ICData *icdata) (A0) */
+    { 148, "AllocIntuiMessage" },   /* struct IntuiMessage *AllocIntuiMessage(struct Window *window) (A0) */
+    { 149, "FreeIntuiMessage" },   /* void FreeIntuiMessage(struct IntuiMessage *imsg) (A0) */
+    { 151, "SendIntuiMessage" },   /* void SendIntuiMessage(struct Window *window, struct IntuiMessage *imsg) (A0, A1) */
+    { 152, "ChangeDecoration" },   /* void ChangeDecoration(ULONG ID, struct NewDecorator *decor) (D0, A0) # MorphOS: Private diagnostic DumpIntuiSt */
+    { 154, "StartScreenNotifyTagList" },   /* APTR StartScreenNotifyTagList(struct TagItem *tags) (A0) */
+    { 155, "EndScreenNotify" },   /* BOOL EndScreenNotify(APTR notify) (A0) */
+    { 156, "GetDrawInfoAttr" },   /* IPTR GetDrawInfoAttr(struct DrawInfo *drawInfo, ULONG attrID, IPTR *errorPtr) (A0, D0, A1) */
+    { 157, "WindowAction" },   /* void WindowAction(struct Window *window, ULONG action, struct TagItem *tags) (A0, D0, A1) */
+    { 159, "ScrollWindowRasterNoFill" },   /* void ScrollWindowRasterNoFill(struct Window *win, WORD dx, WORD dy, WORD xmin, WORD ymin, WORD xmax, WORD ymax */
+    { 160, "SetPointerBounds" },   /* ULONG SetPointerBounds(struct Screen *screen, struct Rectangle *rect, ULONG reserved, struct TagItem *tags) (A */
+    { 161, "GetMonitorList" },   /* Object **GetMonitorList(struct TagItem *tags) (A1) */
+    { 162, "FreeMonitorList" },   /* void FreeMonitorList(Object **list) (A1) */
 };
 #define AROS86_NVEC_intuition_library 143
 
@@ -411,28 +411,28 @@ static const aros86_vec aros86_vec_layers_library[] = {
 static const aros86_vec aros86_vec_cybergraphics_library[] = {
     { 9, "IsCyberModeID" },   /* BOOL IsCyberModeID(ULONG modeID) (D0) */
     { 10, "BestCModeIDTagList" },   /* ULONG BestCModeIDTagList(struct TagItem *tags) (A0) */
-    { 11, "AllocCModeListTagList" },   /* struct List *AllocCModeListTagList(struct TagItem *tags) (A1) */
-    { 12, "FreeCModeList" },   /* void FreeCModeList(struct List *modeList) (A0) */
-    { 13, "ScalePixelArray" },   /* LONG ScalePixelArray(APTR srcRect, UWORD SrcW, UWORD SrcH, UWORD SrcMod, struct RastPort *RastPort, UWORD Dest */
-    { 14, "GetCyberMapAttr" },   /* IPTR GetCyberMapAttr(struct BitMap *bitMap, IPTR attribute) (A0, D0) */
-    { 15, "GetCyberIDAttr" },   /* ULONG GetCyberIDAttr(ULONG attribute, ULONG DisplayModeID) (D0, D1) */
-    { 16, "ReadRGBPixel" },   /* ULONG ReadRGBPixel(struct RastPort *rp, UWORD x, UWORD y) (A1, D0, D1) */
-    { 17, "WriteRGBPixel" },   /* LONG WriteRGBPixel(struct RastPort *rp, UWORD x, UWORD y, ULONG pixel) (A1, D0, D1, D2) */
-    { 18, "ReadPixelArray" },   /* ULONG ReadPixelArray(APTR dst, UWORD destx, UWORD desty, UWORD dstmod, struct RastPort *rp, UWORD srcx, UWORD  */
-    { 19, "WritePixelArray" },   /* ULONG WritePixelArray(APTR src, UWORD srcx, UWORD srcy, UWORD srcmod, struct RastPort *rp, UWORD destx, UWORD  */
-    { 20, "MovePixelArray" },   /* ULONG MovePixelArray(UWORD SrcX, UWORD SrcY, struct RastPort *RastPort, UWORD DstX, UWORD DstY, UWORD SizeX, U */
-    { 21, "InvertPixelArray" },   /* ULONG InvertPixelArray(struct RastPort *rp, UWORD destx, UWORD desty, UWORD width, UWORD height) (A1, D0, D1,  */
-    { 22, "FillPixelArray" },   /* ULONG FillPixelArray(struct RastPort *rp, UWORD destx, UWORD desty, UWORD width, UWORD height, ULONG pixel) (A */
-    { 23, "DoCDrawMethodTagList" },   /* void DoCDrawMethodTagList(struct Hook *hook, struct RastPort *rp, struct TagItem *tags) (A0, A1, A2) */
-    { 24, "CVideoCtrlTagList" },   /* void CVideoCtrlTagList(struct ViewPort *vp, struct TagItem *tags) (A0, A1) */
-    { 25, "LockBitMapTagList" },   /* APTR LockBitMapTagList(APTR bitmap, struct TagItem *tags) (A0, A1) */
-    { 26, "UnLockBitMap" },   /* void UnLockBitMap(APTR Handle) (A0) */
-    { 27, "UnLockBitMapTagList" },   /* void UnLockBitMapTagList(APTR Handle, struct TagItem *Tags) (A0, A1) */
-    { 28, "ExtractColor" },   /* ULONG ExtractColor(struct RastPort *RastPort, struct BitMap *SingleMap, ULONG Colour, ULONG sX, ULONG sY, ULON */
-    { 29, "WriteLUTPixelArray" },   /* LONG WriteLUTPixelArray(APTR srcRect, UWORD SrcX, UWORD SrcY, UWORD SrcMod, struct RastPort *rp, APTR CTable,  */
-    { 32, "WritePixelArrayAlpha" },   /* ULONG WritePixelArrayAlpha(APTR src, UWORD srcx, UWORD srcy, UWORD srcmod, struct RastPort *rp, UWORD destx, U */
-    { 33, "BltTemplateAlpha" },   /* void BltTemplateAlpha(APTR src, LONG srcx, LONG srcmod, struct RastPort *rp, LONG destx, LONG desty, LONG widt */
-    { 34, "ProcessPixelArray" },   /* VOID ProcessPixelArray(struct RastPort *rp, ULONG destX, ULONG destY, ULONG sizeX, ULONG sizeY, ULONG operatio */
+    { 12, "AllocCModeListTagList" },   /* struct List *AllocCModeListTagList(struct TagItem *tags) (A1) */
+    { 13, "FreeCModeList" },   /* void FreeCModeList(struct List *modeList) (A0) */
+    { 15, "ScalePixelArray" },   /* LONG ScalePixelArray(APTR srcRect, UWORD SrcW, UWORD SrcH, UWORD SrcMod, struct RastPort *RastPort, UWORD Dest */
+    { 16, "GetCyberMapAttr" },   /* IPTR GetCyberMapAttr(struct BitMap *bitMap, IPTR attribute) (A0, D0) */
+    { 17, "GetCyberIDAttr" },   /* ULONG GetCyberIDAttr(ULONG attribute, ULONG DisplayModeID) (D0, D1) */
+    { 18, "ReadRGBPixel" },   /* ULONG ReadRGBPixel(struct RastPort *rp, UWORD x, UWORD y) (A1, D0, D1) */
+    { 19, "WriteRGBPixel" },   /* LONG WriteRGBPixel(struct RastPort *rp, UWORD x, UWORD y, ULONG pixel) (A1, D0, D1, D2) */
+    { 20, "ReadPixelArray" },   /* ULONG ReadPixelArray(APTR dst, UWORD destx, UWORD desty, UWORD dstmod, struct RastPort *rp, UWORD srcx, UWORD  */
+    { 21, "WritePixelArray" },   /* ULONG WritePixelArray(APTR src, UWORD srcx, UWORD srcy, UWORD srcmod, struct RastPort *rp, UWORD destx, UWORD  */
+    { 22, "MovePixelArray" },   /* ULONG MovePixelArray(UWORD SrcX, UWORD SrcY, struct RastPort *RastPort, UWORD DstX, UWORD DstY, UWORD SizeX, U */
+    { 24, "InvertPixelArray" },   /* ULONG InvertPixelArray(struct RastPort *rp, UWORD destx, UWORD desty, UWORD width, UWORD height) (A1, D0, D1,  */
+    { 25, "FillPixelArray" },   /* ULONG FillPixelArray(struct RastPort *rp, UWORD destx, UWORD desty, UWORD width, UWORD height, ULONG pixel) (A */
+    { 26, "DoCDrawMethodTagList" },   /* void DoCDrawMethodTagList(struct Hook *hook, struct RastPort *rp, struct TagItem *tags) (A0, A1, A2) */
+    { 27, "CVideoCtrlTagList" },   /* void CVideoCtrlTagList(struct ViewPort *vp, struct TagItem *tags) (A0, A1) */
+    { 28, "LockBitMapTagList" },   /* APTR LockBitMapTagList(APTR bitmap, struct TagItem *tags) (A0, A1) */
+    { 29, "UnLockBitMap" },   /* void UnLockBitMap(APTR Handle) (A0) */
+    { 30, "UnLockBitMapTagList" },   /* void UnLockBitMapTagList(APTR Handle, struct TagItem *Tags) (A0, A1) */
+    { 31, "ExtractColor" },   /* ULONG ExtractColor(struct RastPort *RastPort, struct BitMap *SingleMap, ULONG Colour, ULONG sX, ULONG sY, ULON */
+    { 33, "WriteLUTPixelArray" },   /* LONG WriteLUTPixelArray(APTR srcRect, UWORD SrcX, UWORD SrcY, UWORD SrcMod, struct RastPort *rp, APTR CTable,  */
+    { 36, "WritePixelArrayAlpha" },   /* ULONG WritePixelArrayAlpha(APTR src, UWORD srcx, UWORD srcy, UWORD srcmod, struct RastPort *rp, UWORD destx, U */
+    { 37, "BltTemplateAlpha" },   /* void BltTemplateAlpha(APTR src, LONG srcx, LONG srcmod, struct RastPort *rp, LONG destx, LONG desty, LONG widt */
+    { 38, "ProcessPixelArray" },   /* VOID ProcessPixelArray(struct RastPort *rp, ULONG destX, ULONG destY, ULONG sizeX, ULONG sizeY, ULONG operatio */
 };
 #define AROS86_NVEC_cybergraphics_library 24
 
@@ -510,36 +510,36 @@ static const aros86_vec aros86_vec_workbench_library[] = {
 #define AROS86_NVEC_workbench_library 23
 
 static const aros86_vec aros86_vec_datatypes_library[] = {
-    { 5, "ObtainDataTypeA" },   /* struct DataType *ObtainDataTypeA(ULONG type, APTR handle, struct TagItem *attrs) (D0, A0, A1) */
-    { 6, "ReleaseDataType" },   /* void ReleaseDataType(struct DataType *dt) (A0) */
-    { 7, "NewDTObjectA" },   /* Object *NewDTObjectA(APTR name, struct TagItem *attrs) (D0, A0) */
-    { 8, "DisposeDTObject" },   /* void DisposeDTObject(Object *o) (A0) */
-    { 9, "SetDTAttrsA" },   /* ULONG SetDTAttrsA(Object *o, struct Window *win, struct Requester *req, struct TagItem *attrs) (A0, A1, A2, A3 */
-    { 10, "GetDTAttrsA" },   /* ULONG GetDTAttrsA(Object *o, struct TagItem *attrs) (A0, A2) */
-    { 11, "AddDTObject" },   /* LONG AddDTObject(struct Window *win, struct Requester *req, Object *obj, LONG pos) (A0, A1, A2, D0) */
-    { 12, "RefreshDTObjectA" },   /* void RefreshDTObjectA(Object *object, struct Window *window, struct Requester *req, struct TagItem *attrs) (A0 */
-    { 13, "DoAsyncLayout" },   /* ULONG DoAsyncLayout(Object *object, struct gpLayout *gpl) (A0, A1) */
-    { 14, "DoDTMethodA" },   /* IPTR DoDTMethodA(Object *o, struct Window *win, struct Requester *req, Msg msg) (A0, A1, A2, A3) */
-    { 15, "RemoveDTObject" },   /* LONG RemoveDTObject(struct Window *window, Object *object) (A0, A1) */
-    { 16, "GetDTMethods" },   /* ULONG *GetDTMethods(Object *object) (A0) */
-    { 17, "GetDTTriggerMethods" },   /* struct DTMethod *GetDTTriggerMethods(Object *object) (A0) */
-    { 18, "PrintDTObjectA" },   /* ULONG PrintDTObjectA(Object *object, struct Window *window, struct Requester *requester, struct dtPrint *msg)  */
-    { 19, "ObtainDTDrawInfoA" },   /* APTR ObtainDTDrawInfoA(Object *o, struct TagItem *attrs) (A0, A1) */
-    { 20, "DrawDTObjectA" },   /* LONG DrawDTObjectA(struct RastPort *rp, Object *o, LONG x, LONG y, LONG w, LONG h, LONG th, LONG tv, struct Ta */
-    { 21, "ReleaseDTDrawInfo" },   /* void ReleaseDTDrawInfo(Object *o, APTR handle) (A0, A1) */
-    { 22, "GetDTString" },   /* CONST_STRPTR GetDTString(ULONG id) (D0) */
-    { 39, "LockDataType" },   /* void LockDataType(struct DataType *dt) (A0) */
-    { 40, "FindToolNodeA" },   /* struct ToolNode *FindToolNodeA(struct List *toollist, struct TagItem *attrs) (A0, A1) */
-    { 41, "LaunchToolA" },   /* ULONG LaunchToolA(struct Tool *tool, STRPTR project, struct TagItem *attrs) (A0, A1, A2) */
-    { 42, "FindMethod" },   /* ULONG *FindMethod(ULONG *methods, ULONG searchmethodid) (A0, A1) */
-    { 43, "FindTriggerMethod" },   /* struct DTMethod *FindTriggerMethod(struct DTMethod *methods, STRPTR command, ULONG method) (A0, A1, D0) */
-    { 44, "CopyDTMethods" },   /* ULONG *CopyDTMethods(ULONG *methods, ULONG *include, ULONG *exclude) (A0, A1, A2) */
-    { 45, "CopyDTTriggerMethods" },   /* struct DTMethod *CopyDTTriggerMethods(struct DTMethod *methods, struct DTMethod *include, struct DTMethod *exc */
-    { 46, "FreeDTMethods" },   /* void FreeDTMethods(APTR methods) (A0) */
-    { 47, "GetDTTriggerMethodDataFlags" },   /* ULONG GetDTTriggerMethodDataFlags(ULONG method) (A0) */
-    { 48, "SaveDTObjectA" },   /* ULONG SaveDTObjectA(Object *o, struct Window *win, struct Requester *req, STRPTR file, ULONG mode, BOOL saveic */
-    { 49, "StartDragSelect" },   /* ULONG StartDragSelect(Object *o) (A0) */
-    { 50, "DoDTDomainA" },   /* ULONG DoDTDomainA(Object *o, struct Window *win, struct Requester *req, struct RastPort *rport, ULONG which, s */
+    { 6, "ObtainDataTypeA" },   /* struct DataType *ObtainDataTypeA(ULONG type, APTR handle, struct TagItem *attrs) (D0, A0, A1) */
+    { 7, "ReleaseDataType" },   /* void ReleaseDataType(struct DataType *dt) (A0) */
+    { 8, "NewDTObjectA" },   /* Object *NewDTObjectA(APTR name, struct TagItem *attrs) (D0, A0) */
+    { 9, "DisposeDTObject" },   /* void DisposeDTObject(Object *o) (A0) */
+    { 10, "SetDTAttrsA" },   /* ULONG SetDTAttrsA(Object *o, struct Window *win, struct Requester *req, struct TagItem *attrs) (A0, A1, A2, A3 */
+    { 11, "GetDTAttrsA" },   /* ULONG GetDTAttrsA(Object *o, struct TagItem *attrs) (A0, A2) */
+    { 12, "AddDTObject" },   /* LONG AddDTObject(struct Window *win, struct Requester *req, Object *obj, LONG pos) (A0, A1, A2, D0) */
+    { 13, "RefreshDTObjectA" },   /* void RefreshDTObjectA(Object *object, struct Window *window, struct Requester *req, struct TagItem *attrs) (A0 */
+    { 14, "DoAsyncLayout" },   /* ULONG DoAsyncLayout(Object *object, struct gpLayout *gpl) (A0, A1) */
+    { 15, "DoDTMethodA" },   /* IPTR DoDTMethodA(Object *o, struct Window *win, struct Requester *req, Msg msg) (A0, A1, A2, A3) */
+    { 16, "RemoveDTObject" },   /* LONG RemoveDTObject(struct Window *window, Object *object) (A0, A1) */
+    { 17, "GetDTMethods" },   /* ULONG *GetDTMethods(Object *object) (A0) */
+    { 18, "GetDTTriggerMethods" },   /* struct DTMethod *GetDTTriggerMethods(Object *object) (A0) */
+    { 19, "PrintDTObjectA" },   /* ULONG PrintDTObjectA(Object *object, struct Window *window, struct Requester *requester, struct dtPrint *msg)  */
+    { 20, "ObtainDTDrawInfoA" },   /* APTR ObtainDTDrawInfoA(Object *o, struct TagItem *attrs) (A0, A1) */
+    { 21, "DrawDTObjectA" },   /* LONG DrawDTObjectA(struct RastPort *rp, Object *o, LONG x, LONG y, LONG w, LONG h, LONG th, LONG tv, struct Ta */
+    { 22, "ReleaseDTDrawInfo" },   /* void ReleaseDTDrawInfo(Object *o, APTR handle) (A0, A1) */
+    { 23, "GetDTString" },   /* CONST_STRPTR GetDTString(ULONG id) (D0) */
+    { 40, "LockDataType" },   /* void LockDataType(struct DataType *dt) (A0) */
+    { 41, "FindToolNodeA" },   /* struct ToolNode *FindToolNodeA(struct List *toollist, struct TagItem *attrs) (A0, A1) */
+    { 42, "LaunchToolA" },   /* ULONG LaunchToolA(struct Tool *tool, STRPTR project, struct TagItem *attrs) (A0, A1, A2) */
+    { 43, "FindMethod" },   /* ULONG *FindMethod(ULONG *methods, ULONG searchmethodid) (A0, A1) */
+    { 44, "FindTriggerMethod" },   /* struct DTMethod *FindTriggerMethod(struct DTMethod *methods, STRPTR command, ULONG method) (A0, A1, D0) */
+    { 45, "CopyDTMethods" },   /* ULONG *CopyDTMethods(ULONG *methods, ULONG *include, ULONG *exclude) (A0, A1, A2) */
+    { 46, "CopyDTTriggerMethods" },   /* struct DTMethod *CopyDTTriggerMethods(struct DTMethod *methods, struct DTMethod *include, struct DTMethod *exc */
+    { 47, "FreeDTMethods" },   /* void FreeDTMethods(APTR methods) (A0) */
+    { 48, "GetDTTriggerMethodDataFlags" },   /* ULONG GetDTTriggerMethodDataFlags(ULONG method) (A0) */
+    { 49, "SaveDTObjectA" },   /* ULONG SaveDTObjectA(Object *o, struct Window *win, struct Requester *req, STRPTR file, ULONG mode, BOOL saveic */
+    { 50, "StartDragSelect" },   /* ULONG StartDragSelect(Object *o) (A0) */
+    { 51, "DoDTDomainA" },   /* ULONG DoDTDomainA(Object *o, struct Window *win, struct Requester *req, struct RastPort *rport, ULONG which, s */
 };
 #define AROS86_NVEC_datatypes_library 30
 
@@ -594,22 +594,22 @@ static const aros86_vec aros86_vec_commodities_library[] = {
     { 15, "EnqueueCxObj" },   /* void EnqueueCxObj(CxObj *headObj, CxObj *co) (A0, A1) */
     { 16, "InsertCxObj" },   /* void InsertCxObj(CxObj *headObj, CxObj *co, CxObj *pred) (A0, A1, A2) */
     { 17, "RemoveCxObj" },   /* void RemoveCxObj(CxObj *co) (A0) */
-    { 18, "SetTranslate" },   /* void SetTranslate(CxObj *translator, struct InputEvent *events) (A0, A1) */
-    { 19, "SetFilter" },   /* void SetFilter(CxObj *filter, STRPTR text) (A0, A1) */
-    { 20, "SetFilterIX" },   /* void SetFilterIX(CxObj *filter, IX *ix) (A0, A1) */
-    { 21, "ParseIX" },   /* LONG ParseIX(CONST_STRPTR desc, IX *ix) (A0, A1) */
-    { 22, "CxMsgType" },   /* ULONG CxMsgType(CxMsg *cxm) (A0) */
-    { 23, "CxMsgData" },   /* APTR CxMsgData(CxMsg *cxm) (A0) */
-    { 24, "CxMsgID" },   /* LONG CxMsgID(CxMsg *cxm) (A0) */
-    { 25, "DivertCxMsg" },   /* void DivertCxMsg(CxMsg *cxm, CxObj *headObj, CxObj *returnObj) (A0, A1, A2) */
-    { 26, "RouteCxMsg" },   /* void RouteCxMsg(CxMsg *cxm, CxObj *co) (A0, A1) */
-    { 27, "DisposeCxMsg" },   /* void DisposeCxMsg(CxMsg *cxm) (A0) */
-    { 28, "InvertKeyMap" },   /* BOOL InvertKeyMap(ULONG ansiCode, struct InputEvent *event, struct KeyMap *km) (D0, A0, A1) */
-    { 29, "AddIEvents" },   /* void AddIEvents(struct InputEvent *events) (A0) */
-    { 30, "CopyBrokerList" },   /* LONG CopyBrokerList(struct List *CopyofList) (A0) */
-    { 31, "FreeBrokerList" },   /* void FreeBrokerList(struct List *brokerList) (A0) */
-    { 32, "BrokerCommand" },   /* ULONG BrokerCommand(STRPTR name, ULONG command) (A0, D0) */
-    { 33, "MatchIX" },   /* BOOL MatchIX(struct InputEvent *event, IX *ix) (A0, A1) */
+    { 19, "SetTranslate" },   /* void SetTranslate(CxObj *translator, struct InputEvent *events) (A0, A1) */
+    { 20, "SetFilter" },   /* void SetFilter(CxObj *filter, STRPTR text) (A0, A1) */
+    { 21, "SetFilterIX" },   /* void SetFilterIX(CxObj *filter, IX *ix) (A0, A1) */
+    { 22, "ParseIX" },   /* LONG ParseIX(CONST_STRPTR desc, IX *ix) (A0, A1) */
+    { 23, "CxMsgType" },   /* ULONG CxMsgType(CxMsg *cxm) (A0) */
+    { 24, "CxMsgData" },   /* APTR CxMsgData(CxMsg *cxm) (A0) */
+    { 25, "CxMsgID" },   /* LONG CxMsgID(CxMsg *cxm) (A0) */
+    { 26, "DivertCxMsg" },   /* void DivertCxMsg(CxMsg *cxm, CxObj *headObj, CxObj *returnObj) (A0, A1, A2) */
+    { 27, "RouteCxMsg" },   /* void RouteCxMsg(CxMsg *cxm, CxObj *co) (A0, A1) */
+    { 28, "DisposeCxMsg" },   /* void DisposeCxMsg(CxMsg *cxm) (A0) */
+    { 29, "InvertKeyMap" },   /* BOOL InvertKeyMap(ULONG ansiCode, struct InputEvent *event, struct KeyMap *km) (D0, A0, A1) */
+    { 30, "AddIEvents" },   /* void AddIEvents(struct InputEvent *events) (A0) */
+    { 31, "CopyBrokerList" },   /* LONG CopyBrokerList(struct List *CopyofList) (A0) */
+    { 32, "FreeBrokerList" },   /* void FreeBrokerList(struct List *brokerList) (A0) */
+    { 33, "BrokerCommand" },   /* ULONG BrokerCommand(STRPTR name, ULONG command) (A0, D0) */
+    { 34, "MatchIX" },   /* BOOL MatchIX(struct InputEvent *event, IX *ix) (A0, A1) */
 };
 #define AROS86_NVEC_commodities_library 29
 
@@ -741,22 +741,22 @@ static const aros86_vec aros86_vec0_intuition_library[] = {
     { 139, "IsWindowVisible" },   /* LONG IsWindowVisible(struct Window *window) (A0) */
     { 140, "ShowWindow" },   /* BOOL ShowWindow(struct Window *window, struct Window *other) (A0, A1) */
     { 141, "HideWindow" },   /* BOOL HideWindow(struct Window *window) (A0) */
-    { 142, "ChangeWindowShape" },   /* struct Region *ChangeWindowShape(struct Window *window, struct Region *newshape, struct Hook *callback) (A0, A */
-    { 143, "SetDefaultScreenFont" },   /* void SetDefaultScreenFont(struct TextFont *textfont) (A0) */
-    { 144, "DoNotify" },   /* IPTR DoNotify(Class *cl, Object *o, struct ICData *ic, struct opUpdate *msg) (A0, A1, A2, A3) */
-    { 145, "FreeICData" },   /* void FreeICData(struct ICData *icdata) (A0) */
-    { 146, "AllocIntuiMessage" },   /* struct IntuiMessage *AllocIntuiMessage(struct Window *window) (A0) */
-    { 147, "FreeIntuiMessage" },   /* void FreeIntuiMessage(struct IntuiMessage *imsg) (A0) */
-    { 149, "SendIntuiMessage" },   /* void SendIntuiMessage(struct Window *window, struct IntuiMessage *imsg) (A0, A1) */
-    { 151, "ChangeDecoration" },   /* void ChangeDecoration(ULONG ID, struct NewDecorator *decor) (D0, A0) # MorphOS: GetSkinInfoAttrA(drawinfo,attr */
-    { 154, "GetDrawInfoAttr" },   /* IPTR GetDrawInfoAttr(struct DrawInfo *drawInfo, ULONG attrID, IPTR *errorPtr) (A0, D0, A1) */
-    { 155, "WindowAction" },   /* void WindowAction(struct Window *window, ULONG action, struct TagItem *tags) (A0, D0, A1) */
-    { 157, "ScrollWindowRasterNoFill" },   /* void ScrollWindowRasterNoFill(struct Window *win, WORD dx, WORD dy, WORD xmin, WORD ymin, WORD xmax, WORD ymax */
-    { 158, "SetPointerBounds" },   /* ULONG SetPointerBounds(struct Screen *screen, struct Rectangle *rect, ULONG reserved, struct TagItem *tags) (A */
-    { 159, "StartScreenNotifyTagList" },   /* APTR StartScreenNotifyTagList(struct TagItem *tags) (A0) */
-    { 160, "EndScreenNotify" },   /* BOOL EndScreenNotify(APTR notify) (A0) */
-    { 161, "GetMonitorList" },   /* Object **GetMonitorList(struct TagItem *tags) (A1) */
-    { 162, "FreeMonitorList" },   /* void FreeMonitorList(Object **list) (A1) */
+    { 143, "ChangeWindowShape" },   /* struct Region *ChangeWindowShape(struct Window *window, struct Region *newshape, struct Hook *callback) (A0, A */
+    { 144, "SetDefaultScreenFont" },   /* void SetDefaultScreenFont(struct TextFont *textfont) (A0) */
+    { 145, "DoNotify" },   /* IPTR DoNotify(Class *cl, Object *o, struct ICData *ic, struct opUpdate *msg) (A0, A1, A2, A3) */
+    { 146, "FreeICData" },   /* void FreeICData(struct ICData *icdata) (A0) */
+    { 148, "AllocIntuiMessage" },   /* struct IntuiMessage *AllocIntuiMessage(struct Window *window) (A0) */
+    { 149, "FreeIntuiMessage" },   /* void FreeIntuiMessage(struct IntuiMessage *imsg) (A0) */
+    { 151, "SendIntuiMessage" },   /* void SendIntuiMessage(struct Window *window, struct IntuiMessage *imsg) (A0, A1) */
+    { 153, "ChangeDecoration" },   /* void ChangeDecoration(ULONG ID, struct NewDecorator *decor) (D0, A0) # MorphOS: GetSkinInfoAttrA(drawinfo,attr */
+    { 156, "GetDrawInfoAttr" },   /* IPTR GetDrawInfoAttr(struct DrawInfo *drawInfo, ULONG attrID, IPTR *errorPtr) (A0, D0, A1) */
+    { 157, "WindowAction" },   /* void WindowAction(struct Window *window, ULONG action, struct TagItem *tags) (A0, D0, A1) */
+    { 159, "ScrollWindowRasterNoFill" },   /* void ScrollWindowRasterNoFill(struct Window *win, WORD dx, WORD dy, WORD xmin, WORD ymin, WORD xmax, WORD ymax */
+    { 160, "SetPointerBounds" },   /* ULONG SetPointerBounds(struct Screen *screen, struct Rectangle *rect, ULONG reserved, struct TagItem *tags) (A */
+    { 161, "StartScreenNotifyTagList" },   /* APTR StartScreenNotifyTagList(struct TagItem *tags) (A0) */
+    { 162, "EndScreenNotify" },   /* BOOL EndScreenNotify(APTR notify) (A0) */
+    { 163, "GetMonitorList" },   /* Object **GetMonitorList(struct TagItem *tags) (A1) */
+    { 164, "FreeMonitorList" },   /* void FreeMonitorList(Object **list) (A1) */
 };
 #define AROS86_NVEC0_intuition_library 143
 
@@ -1024,28 +1024,28 @@ static const aros86_vec aros86_vec0_layers_library[] = {
 static const aros86_vec aros86_vec0_cybergraphics_library[] = {
     { 9, "IsCyberModeID" },   /* BOOL IsCyberModeID(ULONG modeID) (D0) */
     { 10, "BestCModeIDTagList" },   /* ULONG BestCModeIDTagList(struct TagItem *tags) (A0) */
-    { 11, "AllocCModeListTagList" },   /* struct List *AllocCModeListTagList(struct TagItem *tags) (A1) */
-    { 12, "FreeCModeList" },   /* void FreeCModeList(struct List *modeList) (A0) */
-    { 13, "ScalePixelArray" },   /* LONG ScalePixelArray(APTR srcRect, UWORD SrcW, UWORD SrcH, UWORD SrcMod, struct RastPort *RastPort, UWORD Dest */
-    { 14, "GetCyberMapAttr" },   /* IPTR GetCyberMapAttr(struct BitMap *bitMap, IPTR attribute) (A0, D0) */
-    { 15, "GetCyberIDAttr" },   /* ULONG GetCyberIDAttr(ULONG attribute, ULONG DisplayModeID) (D0, D1) */
-    { 16, "ReadRGBPixel" },   /* ULONG ReadRGBPixel(struct RastPort *rp, UWORD x, UWORD y) (A1, D0, D1) */
-    { 17, "WriteRGBPixel" },   /* LONG WriteRGBPixel(struct RastPort *rp, UWORD x, UWORD y, ULONG pixel) (A1, D0, D1, D2) */
-    { 18, "ReadPixelArray" },   /* ULONG ReadPixelArray(APTR dst, UWORD destx, UWORD desty, UWORD dstmod, struct RastPort *rp, UWORD srcx, UWORD  */
-    { 19, "WritePixelArray" },   /* ULONG WritePixelArray(APTR src, UWORD srcx, UWORD srcy, UWORD srcmod, struct RastPort *rp, UWORD destx, UWORD  */
-    { 20, "MovePixelArray" },   /* ULONG MovePixelArray(UWORD SrcX, UWORD SrcY, struct RastPort *RastPort, UWORD DstX, UWORD DstY, UWORD SizeX, U */
-    { 21, "InvertPixelArray" },   /* ULONG InvertPixelArray(struct RastPort *rp, UWORD destx, UWORD desty, UWORD width, UWORD height) (A1, D0, D1,  */
-    { 22, "FillPixelArray" },   /* ULONG FillPixelArray(struct RastPort *rp, UWORD destx, UWORD desty, UWORD width, UWORD height, ULONG pixel) (A */
-    { 23, "DoCDrawMethodTagList" },   /* void DoCDrawMethodTagList(struct Hook *hook, struct RastPort *rp, struct TagItem *tags) (A0, A1, A2) */
-    { 24, "CVideoCtrlTagList" },   /* void CVideoCtrlTagList(struct ViewPort *vp, struct TagItem *tags) (A0, A1) */
-    { 25, "LockBitMapTagList" },   /* APTR LockBitMapTagList(APTR bitmap, struct TagItem *tags) (A0, A1) */
-    { 26, "UnLockBitMap" },   /* void UnLockBitMap(APTR Handle) (A0) */
-    { 27, "UnLockBitMapTagList" },   /* void UnLockBitMapTagList(APTR Handle, struct TagItem *Tags) (A0, A1) */
-    { 28, "ExtractColor" },   /* ULONG ExtractColor(struct RastPort *RastPort, struct BitMap *SingleMap, ULONG Colour, ULONG sX, ULONG sY, ULON */
-    { 29, "WriteLUTPixelArray" },   /* LONG WriteLUTPixelArray(APTR srcRect, UWORD SrcX, UWORD SrcY, UWORD SrcMod, struct RastPort *rp, APTR CTable,  */
-    { 32, "WritePixelArrayAlpha" },   /* ULONG WritePixelArrayAlpha(APTR src, UWORD srcx, UWORD srcy, UWORD srcmod, struct RastPort *rp, UWORD destx, U */
-    { 33, "BltTemplateAlpha" },   /* void BltTemplateAlpha(APTR src, LONG srcx, LONG srcmod, struct RastPort *rp, LONG destx, LONG desty, LONG widt */
-    { 34, "ProcessPixelArray" },   /* VOID ProcessPixelArray(struct RastPort *rp, ULONG destX, ULONG destY, ULONG sizeX, ULONG sizeY, ULONG operatio */
+    { 12, "AllocCModeListTagList" },   /* struct List *AllocCModeListTagList(struct TagItem *tags) (A1) */
+    { 13, "FreeCModeList" },   /* void FreeCModeList(struct List *modeList) (A0) */
+    { 15, "ScalePixelArray" },   /* LONG ScalePixelArray(APTR srcRect, UWORD SrcW, UWORD SrcH, UWORD SrcMod, struct RastPort *RastPort, UWORD Dest */
+    { 16, "GetCyberMapAttr" },   /* IPTR GetCyberMapAttr(struct BitMap *bitMap, IPTR attribute) (A0, D0) */
+    { 17, "GetCyberIDAttr" },   /* ULONG GetCyberIDAttr(ULONG attribute, ULONG DisplayModeID) (D0, D1) */
+    { 18, "ReadRGBPixel" },   /* ULONG ReadRGBPixel(struct RastPort *rp, UWORD x, UWORD y) (A1, D0, D1) */
+    { 19, "WriteRGBPixel" },   /* LONG WriteRGBPixel(struct RastPort *rp, UWORD x, UWORD y, ULONG pixel) (A1, D0, D1, D2) */
+    { 20, "ReadPixelArray" },   /* ULONG ReadPixelArray(APTR dst, UWORD destx, UWORD desty, UWORD dstmod, struct RastPort *rp, UWORD srcx, UWORD  */
+    { 21, "WritePixelArray" },   /* ULONG WritePixelArray(APTR src, UWORD srcx, UWORD srcy, UWORD srcmod, struct RastPort *rp, UWORD destx, UWORD  */
+    { 22, "MovePixelArray" },   /* ULONG MovePixelArray(UWORD SrcX, UWORD SrcY, struct RastPort *RastPort, UWORD DstX, UWORD DstY, UWORD SizeX, U */
+    { 24, "InvertPixelArray" },   /* ULONG InvertPixelArray(struct RastPort *rp, UWORD destx, UWORD desty, UWORD width, UWORD height) (A1, D0, D1,  */
+    { 25, "FillPixelArray" },   /* ULONG FillPixelArray(struct RastPort *rp, UWORD destx, UWORD desty, UWORD width, UWORD height, ULONG pixel) (A */
+    { 26, "DoCDrawMethodTagList" },   /* void DoCDrawMethodTagList(struct Hook *hook, struct RastPort *rp, struct TagItem *tags) (A0, A1, A2) */
+    { 27, "CVideoCtrlTagList" },   /* void CVideoCtrlTagList(struct ViewPort *vp, struct TagItem *tags) (A0, A1) */
+    { 28, "LockBitMapTagList" },   /* APTR LockBitMapTagList(APTR bitmap, struct TagItem *tags) (A0, A1) */
+    { 29, "UnLockBitMap" },   /* void UnLockBitMap(APTR Handle) (A0) */
+    { 30, "UnLockBitMapTagList" },   /* void UnLockBitMapTagList(APTR Handle, struct TagItem *Tags) (A0, A1) */
+    { 31, "ExtractColor" },   /* ULONG ExtractColor(struct RastPort *RastPort, struct BitMap *SingleMap, ULONG Colour, ULONG sX, ULONG sY, ULON */
+    { 33, "WriteLUTPixelArray" },   /* LONG WriteLUTPixelArray(APTR srcRect, UWORD SrcX, UWORD SrcY, UWORD SrcMod, struct RastPort *rp, APTR CTable,  */
+    { 36, "WritePixelArrayAlpha" },   /* ULONG WritePixelArrayAlpha(APTR src, UWORD srcx, UWORD srcy, UWORD srcmod, struct RastPort *rp, UWORD destx, U */
+    { 37, "BltTemplateAlpha" },   /* void BltTemplateAlpha(APTR src, LONG srcx, LONG srcmod, struct RastPort *rp, LONG destx, LONG desty, LONG widt */
+    { 38, "ProcessPixelArray" },   /* VOID ProcessPixelArray(struct RastPort *rp, ULONG destX, ULONG destY, ULONG sizeX, ULONG sizeY, ULONG operatio */
 };
 #define AROS86_NVEC0_cybergraphics_library 24
 
@@ -1123,36 +1123,36 @@ static const aros86_vec aros86_vec0_workbench_library[] = {
 #define AROS86_NVEC0_workbench_library 23
 
 static const aros86_vec aros86_vec0_datatypes_library[] = {
-    { 5, "ObtainDataTypeA" },   /* struct DataType *ObtainDataTypeA(ULONG type, APTR handle, struct TagItem *attrs) (D0, A0, A1) */
-    { 6, "ReleaseDataType" },   /* void ReleaseDataType(struct DataType *dt) (A0) */
-    { 7, "NewDTObjectA" },   /* Object *NewDTObjectA(APTR name, struct TagItem *attrs) (D0, A0) */
-    { 8, "DisposeDTObject" },   /* void DisposeDTObject(Object *o) (A0) */
-    { 9, "SetDTAttrsA" },   /* ULONG SetDTAttrsA(Object *o, struct Window *win, struct Requester *req, struct TagItem *attrs) (A0, A1, A2, A3 */
-    { 10, "GetDTAttrsA" },   /* ULONG GetDTAttrsA(Object *o, struct TagItem *attrs) (A0, A2) */
-    { 11, "AddDTObject" },   /* LONG AddDTObject(struct Window *win, struct Requester *req, Object *obj, LONG pos) (A0, A1, A2, D0) */
-    { 12, "RefreshDTObjectA" },   /* void RefreshDTObjectA(Object *object, struct Window *window, struct Requester *req, struct TagItem *attrs) (A0 */
-    { 13, "DoAsyncLayout" },   /* ULONG DoAsyncLayout(Object *object, struct gpLayout *gpl) (A0, A1) */
-    { 14, "DoDTMethodA" },   /* IPTR DoDTMethodA(Object *o, struct Window *win, struct Requester *req, Msg msg) (A0, A1, A2, A3) */
-    { 15, "RemoveDTObject" },   /* LONG RemoveDTObject(struct Window *window, Object *object) (A0, A1) */
-    { 16, "GetDTMethods" },   /* ULONG *GetDTMethods(Object *object) (A0) */
-    { 17, "GetDTTriggerMethods" },   /* struct DTMethod *GetDTTriggerMethods(Object *object) (A0) */
-    { 18, "PrintDTObjectA" },   /* ULONG PrintDTObjectA(Object *object, struct Window *window, struct Requester *requester, struct dtPrint *msg)  */
-    { 19, "ObtainDTDrawInfoA" },   /* APTR ObtainDTDrawInfoA(Object *o, struct TagItem *attrs) (A0, A1) */
-    { 20, "DrawDTObjectA" },   /* LONG DrawDTObjectA(struct RastPort *rp, Object *o, LONG x, LONG y, LONG w, LONG h, LONG th, LONG tv, struct Ta */
-    { 21, "ReleaseDTDrawInfo" },   /* void ReleaseDTDrawInfo(Object *o, APTR handle) (A0, A1) */
-    { 22, "GetDTString" },   /* CONST_STRPTR GetDTString(ULONG id) (D0) */
-    { 39, "LockDataType" },   /* void LockDataType(struct DataType *dt) (A0) */
-    { 40, "FindToolNodeA" },   /* struct ToolNode *FindToolNodeA(struct List *toollist, struct TagItem *attrs) (A0, A1) */
-    { 41, "LaunchToolA" },   /* ULONG LaunchToolA(struct Tool *tool, STRPTR project, struct TagItem *attrs) (A0, A1, A2) */
-    { 42, "FindMethod" },   /* ULONG *FindMethod(ULONG *methods, ULONG searchmethodid) (A0, A1) */
-    { 43, "FindTriggerMethod" },   /* struct DTMethod *FindTriggerMethod(struct DTMethod *methods, STRPTR command, ULONG method) (A0, A1, D0) */
-    { 44, "CopyDTMethods" },   /* ULONG *CopyDTMethods(ULONG *methods, ULONG *include, ULONG *exclude) (A0, A1, A2) */
-    { 45, "CopyDTTriggerMethods" },   /* struct DTMethod *CopyDTTriggerMethods(struct DTMethod *methods, struct DTMethod *include, struct DTMethod *exc */
-    { 46, "FreeDTMethods" },   /* void FreeDTMethods(APTR methods) (A0) */
-    { 47, "GetDTTriggerMethodDataFlags" },   /* ULONG GetDTTriggerMethodDataFlags(ULONG method) (A0) */
-    { 48, "SaveDTObjectA" },   /* ULONG SaveDTObjectA(Object *o, struct Window *win, struct Requester *req, STRPTR file, ULONG mode, BOOL saveic */
-    { 49, "StartDragSelect" },   /* ULONG StartDragSelect(Object *o) (A0) */
-    { 50, "DoDTDomainA" },   /* ULONG DoDTDomainA(Object *o, struct Window *win, struct Requester *req, struct RastPort *rport, ULONG which, s */
+    { 6, "ObtainDataTypeA" },   /* struct DataType *ObtainDataTypeA(ULONG type, APTR handle, struct TagItem *attrs) (D0, A0, A1) */
+    { 7, "ReleaseDataType" },   /* void ReleaseDataType(struct DataType *dt) (A0) */
+    { 8, "NewDTObjectA" },   /* Object *NewDTObjectA(APTR name, struct TagItem *attrs) (D0, A0) */
+    { 9, "DisposeDTObject" },   /* void DisposeDTObject(Object *o) (A0) */
+    { 10, "SetDTAttrsA" },   /* ULONG SetDTAttrsA(Object *o, struct Window *win, struct Requester *req, struct TagItem *attrs) (A0, A1, A2, A3 */
+    { 11, "GetDTAttrsA" },   /* ULONG GetDTAttrsA(Object *o, struct TagItem *attrs) (A0, A2) */
+    { 12, "AddDTObject" },   /* LONG AddDTObject(struct Window *win, struct Requester *req, Object *obj, LONG pos) (A0, A1, A2, D0) */
+    { 13, "RefreshDTObjectA" },   /* void RefreshDTObjectA(Object *object, struct Window *window, struct Requester *req, struct TagItem *attrs) (A0 */
+    { 14, "DoAsyncLayout" },   /* ULONG DoAsyncLayout(Object *object, struct gpLayout *gpl) (A0, A1) */
+    { 15, "DoDTMethodA" },   /* IPTR DoDTMethodA(Object *o, struct Window *win, struct Requester *req, Msg msg) (A0, A1, A2, A3) */
+    { 16, "RemoveDTObject" },   /* LONG RemoveDTObject(struct Window *window, Object *object) (A0, A1) */
+    { 17, "GetDTMethods" },   /* ULONG *GetDTMethods(Object *object) (A0) */
+    { 18, "GetDTTriggerMethods" },   /* struct DTMethod *GetDTTriggerMethods(Object *object) (A0) */
+    { 19, "PrintDTObjectA" },   /* ULONG PrintDTObjectA(Object *object, struct Window *window, struct Requester *requester, struct dtPrint *msg)  */
+    { 20, "ObtainDTDrawInfoA" },   /* APTR ObtainDTDrawInfoA(Object *o, struct TagItem *attrs) (A0, A1) */
+    { 21, "DrawDTObjectA" },   /* LONG DrawDTObjectA(struct RastPort *rp, Object *o, LONG x, LONG y, LONG w, LONG h, LONG th, LONG tv, struct Ta */
+    { 22, "ReleaseDTDrawInfo" },   /* void ReleaseDTDrawInfo(Object *o, APTR handle) (A0, A1) */
+    { 23, "GetDTString" },   /* CONST_STRPTR GetDTString(ULONG id) (D0) */
+    { 40, "LockDataType" },   /* void LockDataType(struct DataType *dt) (A0) */
+    { 41, "FindToolNodeA" },   /* struct ToolNode *FindToolNodeA(struct List *toollist, struct TagItem *attrs) (A0, A1) */
+    { 42, "LaunchToolA" },   /* ULONG LaunchToolA(struct Tool *tool, STRPTR project, struct TagItem *attrs) (A0, A1, A2) */
+    { 43, "FindMethod" },   /* ULONG *FindMethod(ULONG *methods, ULONG searchmethodid) (A0, A1) */
+    { 44, "FindTriggerMethod" },   /* struct DTMethod *FindTriggerMethod(struct DTMethod *methods, STRPTR command, ULONG method) (A0, A1, D0) */
+    { 45, "CopyDTMethods" },   /* ULONG *CopyDTMethods(ULONG *methods, ULONG *include, ULONG *exclude) (A0, A1, A2) */
+    { 46, "CopyDTTriggerMethods" },   /* struct DTMethod *CopyDTTriggerMethods(struct DTMethod *methods, struct DTMethod *include, struct DTMethod *exc */
+    { 47, "FreeDTMethods" },   /* void FreeDTMethods(APTR methods) (A0) */
+    { 48, "GetDTTriggerMethodDataFlags" },   /* ULONG GetDTTriggerMethodDataFlags(ULONG method) (A0) */
+    { 49, "SaveDTObjectA" },   /* ULONG SaveDTObjectA(Object *o, struct Window *win, struct Requester *req, STRPTR file, ULONG mode, BOOL saveic */
+    { 50, "StartDragSelect" },   /* ULONG StartDragSelect(Object *o) (A0) */
+    { 51, "DoDTDomainA" },   /* ULONG DoDTDomainA(Object *o, struct Window *win, struct Requester *req, struct RastPort *rport, ULONG which, s */
 };
 #define AROS86_NVEC0_datatypes_library 30
 
@@ -1207,22 +1207,22 @@ static const aros86_vec aros86_vec0_commodities_library[] = {
     { 15, "EnqueueCxObj" },   /* void EnqueueCxObj(CxObj *headObj, CxObj *co) (A0, A1) */
     { 16, "InsertCxObj" },   /* void InsertCxObj(CxObj *headObj, CxObj *co, CxObj *pred) (A0, A1, A2) */
     { 17, "RemoveCxObj" },   /* void RemoveCxObj(CxObj *co) (A0) */
-    { 18, "SetTranslate" },   /* void SetTranslate(CxObj *translator, struct InputEvent *events) (A0, A1) */
-    { 19, "SetFilter" },   /* void SetFilter(CxObj *filter, STRPTR text) (A0, A1) */
-    { 20, "SetFilterIX" },   /* void SetFilterIX(CxObj *filter, IX *ix) (A0, A1) */
-    { 21, "ParseIX" },   /* LONG ParseIX(CONST_STRPTR desc, IX *ix) (A0, A1) */
-    { 22, "CxMsgType" },   /* ULONG CxMsgType(CxMsg *cxm) (A0) */
-    { 23, "CxMsgData" },   /* APTR CxMsgData(CxMsg *cxm) (A0) */
-    { 24, "CxMsgID" },   /* LONG CxMsgID(CxMsg *cxm) (A0) */
-    { 25, "DivertCxMsg" },   /* void DivertCxMsg(CxMsg *cxm, CxObj *headObj, CxObj *returnObj) (A0, A1, A2) */
-    { 26, "RouteCxMsg" },   /* void RouteCxMsg(CxMsg *cxm, CxObj *co) (A0, A1) */
-    { 27, "DisposeCxMsg" },   /* void DisposeCxMsg(CxMsg *cxm) (A0) */
-    { 28, "InvertKeyMap" },   /* BOOL InvertKeyMap(ULONG ansiCode, struct InputEvent *event, struct KeyMap *km) (D0, A0, A1) */
-    { 29, "AddIEvents" },   /* void AddIEvents(struct InputEvent *events) (A0) */
-    { 30, "CopyBrokerList" },   /* LONG CopyBrokerList(struct List *CopyofList) (A0) */
-    { 31, "FreeBrokerList" },   /* void FreeBrokerList(struct List *brokerList) (A0) */
-    { 32, "BrokerCommand" },   /* ULONG BrokerCommand(STRPTR name, ULONG command) (A0, D0) */
-    { 33, "MatchIX" },   /* BOOL MatchIX(struct InputEvent *event, IX *ix) (A0, A1) */
+    { 19, "SetTranslate" },   /* void SetTranslate(CxObj *translator, struct InputEvent *events) (A0, A1) */
+    { 20, "SetFilter" },   /* void SetFilter(CxObj *filter, STRPTR text) (A0, A1) */
+    { 21, "SetFilterIX" },   /* void SetFilterIX(CxObj *filter, IX *ix) (A0, A1) */
+    { 22, "ParseIX" },   /* LONG ParseIX(CONST_STRPTR desc, IX *ix) (A0, A1) */
+    { 23, "CxMsgType" },   /* ULONG CxMsgType(CxMsg *cxm) (A0) */
+    { 24, "CxMsgData" },   /* APTR CxMsgData(CxMsg *cxm) (A0) */
+    { 25, "CxMsgID" },   /* LONG CxMsgID(CxMsg *cxm) (A0) */
+    { 26, "DivertCxMsg" },   /* void DivertCxMsg(CxMsg *cxm, CxObj *headObj, CxObj *returnObj) (A0, A1, A2) */
+    { 27, "RouteCxMsg" },   /* void RouteCxMsg(CxMsg *cxm, CxObj *co) (A0, A1) */
+    { 28, "DisposeCxMsg" },   /* void DisposeCxMsg(CxMsg *cxm) (A0) */
+    { 29, "InvertKeyMap" },   /* BOOL InvertKeyMap(ULONG ansiCode, struct InputEvent *event, struct KeyMap *km) (D0, A0, A1) */
+    { 30, "AddIEvents" },   /* void AddIEvents(struct InputEvent *events) (A0) */
+    { 31, "CopyBrokerList" },   /* LONG CopyBrokerList(struct List *CopyofList) (A0) */
+    { 32, "FreeBrokerList" },   /* void FreeBrokerList(struct List *brokerList) (A0) */
+    { 33, "BrokerCommand" },   /* ULONG BrokerCommand(STRPTR name, ULONG command) (A0, D0) */
+    { 34, "MatchIX" },   /* BOOL MatchIX(struct InputEvent *event, IX *ix) (A0, A1) */
 };
 #define AROS86_NVEC0_commodities_library 29
 

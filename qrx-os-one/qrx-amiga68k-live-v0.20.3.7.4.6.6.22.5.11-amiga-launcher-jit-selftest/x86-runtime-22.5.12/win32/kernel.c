@@ -16,8 +16,19 @@
 #define WR32(x, v) x86_wr32(C, (x), (v))
 #define UNUSED (void)w; (void)a
 
-static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", NULL };
+static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
+/* one of the DLLs qrx-win32 provides itself (name with or without ".dll", any case) */
+int qw_known_dll(const char *dll)
+{
+    char n[64];
+    size_t k;
+    uint32_t i;
+    for (k = 0; dll[k] && dll[k] != '.' && k < 63; k++) n[k] = (char)tolower((unsigned char)dll[k]);
+    n[k] = 0;
+    for (i = 0; i < QW_NKNOWN; i++) if (!strcmp(n, known_dlls[i])) return 1;
+    return 0;
+}
 #define QW_MODBASE 0x7E000000u
 
 static double argd(qwin *w, uint32_t addr) { uint64_t u = (uint64_t)RD32(addr) | ((uint64_t)RD32(addr + 4) << 32); double d; memcpy(&d, &u, 8); return d; }
@@ -438,6 +449,13 @@ FN(m_strchr) { uint32_t i; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i)
 FN(m_strrchr) { uint32_t i, r = 0; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i); if (ch == (uint8_t)a[1]) r = a[0] + i; if (!ch) return r; } }
 FN(m_wcschr) { uint32_t i; for (i = 0;; i++) { uint16_t ch = x86_rd16(C, a[0] + i * 2); if (ch == (uint16_t)a[1]) return a[0] + i * 2; if (!ch) return 0; } }
 FN(m_wcsrchr) { uint32_t i, r = 0; for (i = 0;; i++) { uint16_t ch = x86_rd16(C, a[0] + i * 2); if (ch == (uint16_t)a[1]) r = a[0] + i * 2; if (!ch) return r; } }
+/* set_terminate / set_unexpected: the old handler (none); ours never calls them */
+FN(m_set_terminate) { static uint32_t h; uint32_t o = h; (void)w; h = a[0]; return o; }
+FN(m_set_unexpected) { static uint32_t h; uint32_t o = h; (void)w; h = a[0]; return o; }
+/* _setmbcp / _getmbcp: the ANSI code page (1252) stays, single-byte */
+FN(m_setmbcp) { (void)w; (void)a; return 0; }
+FN(m_getmbcp) { (void)w; (void)a; return 0; }
+FN(m_strpbrk) { uint32_t i, j; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i); if (!ch) return 0; for (j = 0;; j++) { uint8_t r = x86_rd8(C, a[1] + j); if (!r) break; if (r == ch) return a[0] + i; } } }
 FN(m_strcspn) { uint32_t i, j; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i); if (!ch) return i; for (j = 0;; j++) { uint8_t r = x86_rd8(C, a[1] + j); if (!r) break; if (r == ch) return i; } } }
 FN(m_strdup) { uint32_t n = m_strlen(w, a) + 1, d = qw_alloc(w, n), i; for (i = 0; i < n; i++) x86_wr8(C, d + i, x86_rd8(C, a[0] + i)); return d; }
 FN(m_wcsdup) { uint32_t n = m_wcslen(w, a) + 1, d = qw_alloc(w, n * 2), i; for (i = 0; i < n; i++) x86_wr16(C, d + i * 2, x86_rd16(C, a[0] + i * 2)); return d; }
@@ -1158,6 +1176,18 @@ static void fault_dump(qwin *w, uint32_t rec, int n)
     for (i = 0; i < 0x1000u; i++) fputc(x86_is_mapped(c, at + i) ? x86_rd8(c, at + i) : 0, f);
     for (i = 0; i < 8; i++) { uint32_t v = RD32(ctx + 0x9C + i * 4); fwrite(&v, 4, 1, f); }
     fclose(f);
+    {   /* QRX_FAULT_MEM=addr,len: that guest memory too, as file.mem (unpacked code, the stack) */
+        const char *e = getenv("QRX_FAULT_MEM");
+        if (e && n == 0) {
+            char *q;
+            uint32_t a0 = (uint32_t)strtoul(e, &q, 16), len = *q == ',' ? (uint32_t)strtoul(q + 1, NULL, 16) : 0x1000u;
+            snprintf(name, sizeof(name), "%s.mem", fn);
+            if ((f = fopen(name, "wb")) != NULL) {
+                for (i = 0; i < len; i++) fputc(x86_is_mapped(c, a0 + i) ? x86_rd8(c, a0 + i) : 0, f);
+                fclose(f);
+            }
+        }
+    }
 }
 static void seh_unhandled(qwin *w, uint32_t rec)
 {
@@ -1186,6 +1216,7 @@ static void seh_dispatch(qwin *w, uint32_t rec, uint32_t frame)
     WR32(guard, RD32(teb)); WR32(guard + 4, qw_thunk(w, "kernel32", "QrxSehGuard")); WR32(teb, guard);
     WR32(sp, qw_thunk(w, "kernel32", "QrxSehReturn"));
     WR32(sp + 4, rec); WR32(sp + 8, frame); WR32(sp + 12, rec + SEH_CTX); WR32(sp + 16, 0);
+    WR32(rec + SEH_BLOCK, frame);       /* for the return: a handler may pop its arguments (stdcall) */
     c->r[X86_ESP] = sp;
     c->eip = RD32(frame + 4);
 }
@@ -1419,7 +1450,9 @@ int qw_seh_cpu_fault(qwin *w)
     default: return 0;
     }
     head = RD32(teb);
-    if (!head || head == SEH_NONE) return 0;
+    /* no frame on the chain: Windows still asks the UnhandledExceptionFilter (protectors set one
+       and raise on purpose; without a debugger the filter runs and resumes the program) */
+    if ((!head || head == SEH_NONE) && !w->unhandled_filter) return 0;
     sp = c->r[X86_ESP];
     rec = (sp - SEH_RESERVE) & ~3u; ctx = rec + SEH_CTX;
     if (!x86_is_mapped(c, rec) || !x86_is_mapped(c, rec + SEH_BLOCK)) return 0;
@@ -1436,6 +1469,7 @@ int qw_seh_cpu_fault(qwin *w)
     if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers; esp %08x [esp] %08x %08x", code, c->fault_eip, c->fault_addr,
                            sp, x86_is_mapped(c, sp) ? RD32(sp) : 0, x86_is_mapped(c, sp + 4) ? RD32(sp + 4) : 0);
     { static int nd; fault_dump(w, rec, ++nd); }
+    if (!head || head == SEH_NONE) { seh_unhandled(w, rec); return !w->exiting; }
     seh_dispatch(w, rec, head);
     return !w->exiting;
 }
@@ -1443,8 +1477,14 @@ int qw_seh_cpu_fault(qwin *w)
 /* A handler returned: [esp] is still its first argument. */
 FN(k_SehReturn) {
     x86cpu *c = &w->cpu;
-    uint32_t rec = RD32(c->r[X86_ESP]), frame = RD32(c->r[X86_ESP] + 4);
+    uint32_t rec = RD32(c->r[X86_ESP]), frame = RD32(c->r[X86_ESP] + 4), g = RD32(qw_thread_current_teb());
     UNUSED;
+    /* our guard frame is still the head of the chain: the record lies right above it, whatever the
+       handler left on the stack (one declared stdcall pops its four arguments) */
+    if (g && g != SEH_NONE && x86_is_mapped(c, g + 4) && RD32(g + 4) == qw_thunk(w, "kernel32", "QrxSehGuard") && g + 8u != rec) {
+        if (w->verbose) qw_log(w, "exception handler returned with esp %08x, record %08x", c->r[X86_ESP], g + 8u);
+        rec = g + 8u; frame = RD32(rec + SEH_BLOCK);
+    }
     WR32(qw_thread_current_teb(), RD32(rec - 8u));
     if (c->r[X86_EAX] == 0) {            /* ExceptionContinueExecution */
         if (RD32(rec + 4) & 1u) seh_unhandled(w, rec);
@@ -1477,6 +1517,140 @@ FN(k_RtlUnwind) {
     c->eip = a[1] ? a[1] : ret;
     qw_api_jump();
     return a[3];
+}
+/* ---- C++ exceptions as MSVC builds them (Wine's cppexcept.c is the reference): _CxxThrowException
+ * raises 0xE06D7363 with the object and its ThrowInfo; __CxxFrameHandler (EAX: the function's
+ * FuncInfo) finds the try block around the frame's try level, a catch whose type matches, copies
+ * the object into the catch's variable, unwinds the frames and the states in between, runs the
+ * catch block and goes on where it says. 3DMark2000's CPU plug-ins throw when the CPU lacks
+ * their instructions, and catch it themselves. */
+#define CXX_EXC 0xE06D7363u
+static uint32_t g_cxx_obj, g_cxx_ti;          /* the exception a catch block is handling (rethrow) */
+FN(m_CxxThrowException) {                   /* (object, ThrowInfo) */
+    uint32_t args[4], p = (C->r[X86_ESP] - SEH_RESERVE - 0x40u) & ~3u;
+    uint32_t obj = a[0], ti = a[1];
+    if (!obj && !ti) { obj = g_cxx_obj; ti = g_cxx_ti; }          /* throw; */
+    WR32(p, 0x19930520u); WR32(p + 4, obj); WR32(p + 8, ti);
+    args[0] = CXX_EXC; args[1] = 1; args[2] = 3; args[3] = p;
+    return k_RaiseException(w, args);
+}
+/* a guest function run with EBP at the frame's (a funclet of the function the frame belongs to) */
+static uint32_t cxx_call_ebp(qwin *w, uint32_t fn, uint32_t ebp)
+{
+    x86cpu *c = &w->cpu;
+    uint32_t keep[4], r;
+    keep[0] = c->r[X86_EBX]; keep[1] = c->r[X86_ESI]; keep[2] = c->r[X86_EDI]; keep[3] = c->r[X86_EBP];
+    c->r[X86_EBP] = ebp;
+    r = qw_call(w, fn, 0, 0, 0, 0, 0);
+    c->r[X86_EBX] = keep[0]; c->r[X86_ESI] = keep[1]; c->r[X86_EDI] = keep[2]; c->r[X86_EBP] = keep[3];
+    return r;
+}
+static uint32_t cxx_this(qwin *w, uint32_t offs, uint32_t obj)    /* this_ptr_offsets {this, vbase_descr, vbase_offset} */
+{
+    int32_t thisoff = (int32_t)RD32(offs), vbd = (int32_t)RD32(offs + 4), vbo = (int32_t)RD32(offs + 8);
+    if (!obj) return 0;
+    if (vbd >= 0) {
+        uint32_t vbt = RD32(obj + (uint32_t)vbd);
+        obj += (uint32_t)(int32_t)RD32(vbt + (uint32_t)vbo) + (uint32_t)vbd;
+    }
+    return obj + (uint32_t)thisoff;
+}
+/* the states from the frame's try level down to last: their unwind funclets */
+static void cxx_local_unwind(qwin *w, uint32_t frame, uint32_t fi, int32_t last)
+{
+    int32_t lvl = (int32_t)RD32(frame + 8);
+    uint32_t n = RD32(fi + 4), tab = RD32(fi + 8);
+    int guard = 0;
+    while (lvl != last && guard++ < 4096) {
+        uint32_t h;
+        if (lvl < 0 || (uint32_t)lvl >= n) break;
+        h = RD32(tab + (uint32_t)lvl * 8u + 4u);
+        lvl = (int32_t)RD32(tab + (uint32_t)lvl * 8u);
+        WR32(frame + 8, (uint32_t)lvl);
+        if (h) cxx_call_ebp(w, h, frame + 12u);
+        if (w->cpu.fault || w->exiting) return;
+    }
+    WR32(frame + 8, (uint32_t)last);
+}
+FN(m_CxxFrameHandler) {                     /* (record, frame, context, dispatcher), EAX: FuncInfo */
+    x86cpu *c = &w->cpu;
+    uint32_t rec = a[0], frame = a[1], fi = c->r[X86_EAX], magic = RD32(fi), code = RD32(rec), flags = RD32(rec + 4);
+    uint32_t ntry, tries, obj, ti, table, ntypes, i, j, k, teb;
+    int32_t lvl;
+    if ((magic & ~3u) != 0x19930520u) return 1;
+    if (flags & 6u) {                                            /* unwinding: this frame's states go */
+        if (RD32(fi + 4)) cxx_local_unwind(w, frame, fi, -1);
+        return 1;
+    }
+    if (code != CXX_EXC || RD32(rec + 16) < 3 || (RD32(rec + 20) & ~3u) != 0x19930520u) return 1;
+    obj = RD32(rec + 24); ti = RD32(rec + 28);
+    if (!ti) return 1;
+    table = RD32(ti + 12); ntypes = table ? RD32(table) : 0;
+    ntry = RD32(fi + 12); tries = RD32(fi + 16); lvl = (int32_t)RD32(frame + 8);
+    for (i = 0; i < ntry; i++) {
+        uint32_t tb = tries + i * 20u, ncatch = RD32(tb + 12), catches = RD32(tb + 16);
+        if ((int32_t)RD32(tb) > lvl || (int32_t)RD32(tb + 4) < lvl) continue;
+        for (j = 0; j < ncatch; j++) {
+            uint32_t cb = catches + j * 16u, cflags = RD32(cb), ctype = RD32(cb + 4), coff = RD32(cb + 8), handler = RD32(cb + 12);
+            uint32_t match = 0, ebp = frame + 12u, cont, f;
+            int any = !ctype || !x86_rd8(C, ctype + 8);
+            char want[128], have[128];
+            if (any) match = ntypes ? RD32(table + 4) : 0;
+            else {
+                qw_rd_str(w, ctype + 8, want, sizeof(want));
+                for (k = 0; k < ntypes && !match; k++) {
+                    uint32_t cti = RD32(table + 4 + k * 4u), tinfo = cti ? RD32(cti + 4) : 0;
+                    if (!tinfo) continue;
+                    if (tinfo == ctype) { match = cti; break; }
+                    qw_rd_str(w, tinfo + 8, have, sizeof(have));
+                    if (!strcmp(want, have)) match = cti;
+                }
+                if (!match) continue;
+            }
+            if (w->verbose) qw_log(w, "C++ exception caught in frame %08x, try level %d, catch %s", frame, lvl, any ? "(...)" : want);
+            /* the catch's variable */
+            if (!any && coff && match) {
+                uint32_t dest = ebp + coff, tflags = RD32(match), size = RD32(match + 20), ctor = RD32(match + 24);
+                if (cflags & 8u) WR32(dest, cxx_this(w, match + 8, obj));
+                else if (tflags & 1u) {
+                    for (k = 0; k < size; k++) x86_wr8(C, dest + k, x86_rd8(C, obj + k));
+                    if (size == 4) WR32(dest, cxx_this(w, match + 8, RD32(dest)));
+                } else if (ctor) {
+                    c->r[X86_ECX] = dest;
+                    qw_call(w, ctor, (tflags & 4u) ? 2 : 1, cxx_this(w, match + 8, obj), 1, 0, 0);
+                } else {
+                    uint32_t src = cxx_this(w, match + 8, obj);
+                    for (k = 0; k < size; k++) x86_wr8(C, dest + k, x86_rd8(C, src + k));
+                }
+            }
+            /* the frames above this one go, with their states */
+            teb = qw_thread_current_teb();
+            WR32(rec + 4, flags | 2u);
+            for (f = RD32(teb); f && f != SEH_NONE && f != frame; f = RD32(teb)) {
+                uint32_t h = RD32(f + 4);
+                if (h != qw_thunk(w, "kernel32", "QrxSehGuard")) qw_call(w, h, 4, rec, f, rec + SEH_CTX, 0);
+                if (c->fault || w->exiting) return 1;
+                WR32(teb, RD32(f));
+            }
+            WR32(rec + 4, flags);
+            cxx_local_unwind(w, frame, fi, (int32_t)RD32(tb));
+            WR32(frame + 8, RD32(tb + 4) + 1u);
+            g_cxx_obj = obj; g_cxx_ti = ti;
+            cont = cxx_call_ebp(w, handler, ebp);
+            g_cxx_obj = g_cxx_ti = 0;
+            if (c->fault || w->exiting) return 1;
+            if (RD32(ti + 4) && obj) { c->r[X86_ECX] = obj; qw_call(w, RD32(ti + 4), 0, 0, 0, 0, 0); }   /* the thrown object's destructor */
+            /* on after the try block, on the function's own stack */
+            WR32(teb, frame);
+            c->r[X86_ESP] = RD32(frame - 4u);
+            c->r[X86_EBP] = ebp;
+            c->r[X86_EAX] = cont;
+            c->eip = cont;
+            qw_api_jump();
+            return cont;
+        }
+    }
+    return 1;
 }
 FN(k_FreeLibrary) { qmod *m = pe_find_module(w, a[0]); if (m) pe_free_dll(w, m); return 1; }
 FN(k_IsBadReadPtr) { UNUSED; return !x86_is_mapped(C, a[0]); }
@@ -1744,13 +1918,13 @@ const qhle qw_misc[] = {
     MS("exit", m_exit), MS("_exit", m__exit), MS("_cexit", m_nop), MS("_c_exit", m_nop), MS("abort", m_abort), MS("_amsg_exit", m_amsg_exit),
     MS("_lock", m_nop), MS("_unlock", m_nop), MS("signal", m_signal), MS("_controlfp", m_controlfp), MS("_control87", m_controlfp),
     MS("??2@YAPAXI@Z", m_malloc), MS("??_U@YAPAXI@Z", m_malloc), MS("??3@YAXPAX@Z", m_free), MS("??_V@YAXPAX@Z", m_free),   /* operator new, new[], delete, delete[] */
-    MS("__CxxFrameHandler", m_except_handler3),                  /* no C++ exception handling: every frame passes it on */
+    MS("__CxxFrameHandler", m_CxxFrameHandler), MS("_CxxThrowException", m_CxxThrowException),
     MS("malloc", m_malloc), MS("calloc", m_calloc), MS("free", m_free), MS("realloc", m_realloc), MS("_msize", m_msize),
     MS("memcpy", m_memcpy), MS("memmove", m_memmove), MS("memset", m_memset), MS("memcmp", m_memcmp),
     MS("strlen", m_strlen), MS("wcslen", m_wcslen), MS("strcmp", m_strcmp), MS("strncmp", m_strncmp), MS("wcscmp", m_wcscmp),
     MS("_wcsicmp", m_wcsicmp), MS("wcsncmp", m_wcsncmp), MS("strcpy", m_strcpy), MS("wcscpy", m_wcscpy), MS("wcstombs", m_wcstombs), MS("mbstowcs", m_mbstowcs), MS("strncpy", m_strncpy), MS("wcsncpy", m_wcsncpy),
     MS("strcat", m_strcat), MS("wcscat", m_wcscat), MS("strchr", m_strchr), MS("strrchr", m_strrchr), MS("wcschr", m_wcschr), MS("wcsrchr", m_wcsrchr),
-    MS("strcspn", m_strcspn), MS("_strdup", m_strdup), MS("_wcsdup", m_wcsdup), MS("_strupr", m_strupr), MS("_strlwr", m_strlwr),
+    MS("strcspn", m_strcspn), MS("strpbrk", m_strpbrk), MS("_setmbcp", m_setmbcp), MS("_getmbcp", m_getmbcp), MS("?set_terminate@@YAP6AXXZP6AXXZ@Z", m_set_terminate), MS("?set_unexpected@@YAP6AXXZP6AXXZ@Z", m_set_unexpected), MS("set_terminate", m_set_terminate), MS("_strdup", m_strdup), MS("_wcsdup", m_wcsdup), MS("_strupr", m_strupr), MS("_strlwr", m_strlwr),
     MS("toupper", m_toupper), MS("tolower", m_tolower), MS("towupper", m_towupper), MS("towlower", m_towlower),
     MS("isdigit", m_isdigit), MS("isspace", m_isspace), MS("isalpha", m_isalpha), MS("iswdigit", m_isdigit), MS("iswspace", m_isspace),
     MS("atoi", m_atoi), MS("_wtoi", m_wtoi), MS("atof", m_atof), MS("_fcvt", m_fcvt), MS("__RTDynamicCast", m_RTDynamicCast), MS("__RTCastToVoid", m_RTCastToVoid), MS("__RTtypeid", m_RTtypeid), MS("_ecvt", m_ecvt), MS("wcstod", m_wcstod),

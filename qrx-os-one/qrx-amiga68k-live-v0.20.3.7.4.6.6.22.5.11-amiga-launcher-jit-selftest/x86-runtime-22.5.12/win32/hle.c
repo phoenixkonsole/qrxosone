@@ -120,6 +120,9 @@ static void heap_report(qwin *w)
 #include <exec/memory.h>
 #define QW_HOST_RESERVE (3u * 1024u * 1024u)
 #endif
+/* A program without relocations whose image lies where the heap is (Gun Wing at 0x10000000,
+   Barrow Hill at 0x20000000): the heap leaves out that range. */
+uint32_t qw_hole_lo, qw_hole_hi;
 uint32_t qw_alloc(qwin *w, uint32_t n)
 {
     qblk **pp, *b;
@@ -144,6 +147,11 @@ uint32_t qw_alloc(qwin *w, uint32_t n)
         }
     }
 fresh:
+    /* the program's own image lies in the heap's range (it has no relocations): jump over it */
+    if (qw_hole_hi && w->heap_top < qw_hole_hi && (uint64_t)w->heap_top + n > qw_hole_lo && !w->heap_limit) {
+        w->heap_top = qw_hole_hi;
+        if (w->heap_mapped < qw_hole_hi) w->heap_mapped = qw_hole_hi;
+    }
     if ((uint64_t)w->heap_top + n > (w->heap_limit ? w->heap_limit : QW_HEAP_LIMIT)) {
         /* the heap is full: a small request may still fit a big hole */
         if (n <= QW_SMALL_MAX) for (pp = &w->freel; *pp; pp = &(*pp)->next) {
@@ -166,6 +174,7 @@ fresh:
     a = w->heap_top;
     if (a + n > w->heap_mapped) {
         uint32_t need = ((a + n - w->heap_mapped) + 0xFFFFu) & ~0xFFFFu;
+        if (qw_hole_hi && w->heap_mapped < qw_hole_lo && w->heap_mapped + need > qw_hole_lo) need = qw_hole_lo - w->heap_mapped;
 #ifdef __AROS__
         /* Programs probe with ever smaller requests until one succeeds: refuse
          * early, so a too large probe neither pages the machine dry nor leaves
@@ -269,7 +278,7 @@ uint32_t qw_data(qwin *w, uint32_t n)
 }
 
 /* ---------------------------------------------------------------- thunks */
-static const qhle *tables[] = { qw_compat, qw_crypt, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, qw_modern, qw_storage_hle, NULL };
+static const qhle *tables[] = { qw_wbridge, qw_compat, qw_crypt, qw_net, qw_dplay, qw_files, qw_extra, qw_kernel32, qw_user32, qw_gdi32, qw_misc, qw_ansi, qw_dx, qw_modern, qw_storage_hle, NULL };
 
 static int dllcmp(const char *a, const char *b)
 {
@@ -287,6 +296,8 @@ const qhle *qw_find_hle(const char *dll, const char *name)
             if (!strcmp(e->name, name) && (!dll || !dllcmp(e->dll, dll))) return e;
     /* the older C runtimes (CRTDLL of Windows 95 tools, MSVCRT40/20) are served by msvcrt's table */
     if (dll && (!dllcmp("crtdll", dll) || !dllcmp("msvcrt40", dll) || !dllcmp("msvcrt20", dll))) return qw_find_hle("msvcrt", name);
+    /* SHFOLDER.DLL, the redistributable for SHGetFolderPath on old Windows, is shell32's */
+    if (dll && !dllcmp("shfolder", dll)) return qw_find_hle("shell32", name);
     return strstr(name, "::") ? qw_find_dx(name) : NULL;      /* COM methods (dx.c) */
 }
 
@@ -614,6 +625,22 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
         x86_map(c, 0x000C0000u, 0x00040000u, 0);              /* read-only from here on */
     }
     w->heap_top = w->heap_mapped = QW_HEAP_BASE;
+    qw_hole_lo = qw_hole_hi = 0;
+    if (n >= 0x40 && b[0] == 'M' && b[1] == 'Z') {
+        uint32_t pe = (uint32_t)b[0x3C] | (uint32_t)b[0x3D] << 8 | (uint32_t)b[0x3E] << 16 | (uint32_t)b[0x3F] << 24;
+        if ((uint64_t)pe + 0xF8 <= (uint64_t)n && !memcmp(b + pe, "PE\0\0", 4)) {
+            const uint8_t *o = b + pe + 24;
+            uint32_t pref = (uint32_t)o[28] | (uint32_t)o[29] << 8 | (uint32_t)o[30] << 16 | (uint32_t)o[31] << 24;
+            uint32_t sz = (uint32_t)o[56] | (uint32_t)o[57] << 8 | (uint32_t)o[58] << 16 | (uint32_t)o[59] << 24;
+            uint32_t rs = (uint32_t)o[140] | (uint32_t)o[141] << 8 | (uint32_t)o[142] << 16 | (uint32_t)o[143] << 24;
+            if (!rs && (uint64_t)pref + sz > QW_HEAP_BASE && pref < QW_HEAP_LIMIT && (uint64_t)pref + sz <= QW_HEAP_LIMIT && pref >= 0x00400000u) {
+                qw_hole_lo = pref & ~0xFFFFu;
+                qw_hole_hi = (pref + sz + 0xFFFFu) & ~0xFFFFu;
+                if (qw_hole_lo <= QW_HEAP_BASE) w->heap_top = w->heap_mapped = qw_hole_hi;
+                qw_log(w, "image at %08x-%08x lies in the heap's range: the heap leaves it out", pref, pref + sz);
+            }
+        }
+    }
     w->rand_seed = 1;
     /* command line: "prog" args */
     {
@@ -706,6 +733,70 @@ static void proc_params(qwin *w)
     x86_wr32(c, QW_PEB + 0x10, pp);
 }
 
+/* PEB->Ldr as on Windows XP: PEB_LDR_DATA with the load, memory and initialisation order lists
+   of LDR_DATA_TABLE_ENTRYs (program, ntdll, kernel32, the program's DLLs). Packers and protectors
+   find kernel32 there (Mad Tracks' does) instead of through the import table. */
+static void ldr_link(x86cpu *c, uint32_t head, uint32_t ent)
+{
+    uint32_t last = x86_rd32(c, head + 4);
+    x86_wr32(c, ent, head); x86_wr32(c, ent + 4, last);
+    x86_wr32(c, last, ent); x86_wr32(c, head + 4, ent);
+}
+static void ldr_data(qwin *w)
+{
+    x86cpu *c = &w->cpu;
+    const uint32_t ld = 0x00022000u;
+    uint32_t at = ld + 0x30, str = ld + 0x1000, i;
+    struct { uint32_t base, entry, size; char full[300]; int init; } m[40];
+    int n = 0, k;
+    if (!x86_map(c, ld, 0x2000, 1)) return;
+    x86_wr32(c, ld, 0x28); x86_wr32(c, ld + 4, 1);
+    for (i = 0; i < 3; i++) { x86_wr32(c, ld + 0x0C + i * 8, ld + 0x0C + i * 8); x86_wr32(c, ld + 0x10 + i * 8, ld + 0x0C + i * 8); }
+    {
+        uint32_t pe = w->image_base + x86_rd32(c, w->image_base + 0x3C);
+        m[n].base = w->image_base; m[n].entry = w->image_base + w->entry; m[n].size = x86_rd32(c, pe + 0x50);
+        snprintf(m[n].full, sizeof(m[n].full), "%s", w->exe_win[0] ? w->exe_win : "C:\\program.exe"); m[n++].init = 0;
+    }
+    {
+        static const char *sys[] = { "ntdll", "kernel32" };
+        for (k = 0; k < 2; k++) {
+            uint32_t h;
+            for (h = QW_MODBASE_IMG; h < QW_THUNK_BASE; h += 0x10000u) {
+                const char *dn = qw_hle_module_name(w, h);
+                if (!dn) break;
+                if (!dllcmp(dn, sys[k])) {
+                    m[n].base = h; m[n].entry = 0; m[n].size = 0x10000u;
+                    snprintf(m[n].full, sizeof(m[n].full), "C:\\WINDOWS\\system32\\%s.dll", sys[k]); m[n++].init = 1;
+                    break;
+                }
+            }
+        }
+    }
+    for (i = 0; i < (uint32_t)w->nmod && n < 40; i++) {
+        qmod *q = &w->mod[i];
+        if (!q->is_dll || q->unloaded) continue;
+        m[n].base = q->base; m[n].entry = q->entry ? q->base + q->entry : 0; m[n].size = q->size;
+        snprintf(m[n].full, sizeof(m[n].full), "%s", q->win[0] ? q->win : q->name); m[n++].init = 1;
+    }
+    for (k = 0; k < n && at + 0x50 <= ld + 0x1000; k++, at += 0x50) {
+        const char *bn = strrchr(m[k].full, '\\');
+        size_t L = strlen(m[k].full), j, off = bn ? (size_t)(bn + 1 - m[k].full) : 0;
+        if (str + (L + 1) * 2 > ld + 0x2000) break;
+        for (j = 0; j <= L; j++) x86_wr16(c, str + (uint32_t)j * 2, (uint8_t)m[k].full[j]);
+        ldr_link(c, ld + 0x0C, at);
+        ldr_link(c, ld + 0x14, at + 8);
+        if (m[k].init) ldr_link(c, ld + 0x1C, at + 0x10); else { x86_wr32(c, at + 0x10, 0); x86_wr32(c, at + 0x14, 0); }
+        x86_wr32(c, at + 0x18, m[k].base); x86_wr32(c, at + 0x1C, m[k].entry); x86_wr32(c, at + 0x20, m[k].size);
+        x86_wr16(c, at + 0x24, (uint16_t)(L * 2)); x86_wr16(c, at + 0x26, (uint16_t)(L * 2 + 2)); x86_wr32(c, at + 0x28, str);
+        x86_wr16(c, at + 0x2C, (uint16_t)((L - off) * 2)); x86_wr16(c, at + 0x2E, (uint16_t)((L - off) * 2 + 2)); x86_wr32(c, at + 0x30, str + (uint32_t)off * 2);
+        x86_wr32(c, at + 0x34, k ? 0x80004u : 0x4000u); x86_wr16(c, at + 0x38, 0xFFFF);
+        x86_wr32(c, at + 0x3C, at + 0x3C); x86_wr32(c, at + 0x40, at + 0x3C);
+        str += (uint32_t)(L + 1) * 2;
+        str = (str + 3) & ~3u;
+    }
+    x86_wr32(c, QW_PEB + 0x0C, ld);
+}
+
 int qw_run(qwin *w)
 {
     x86cpu *c = &w->cpu;
@@ -726,6 +817,7 @@ int qw_run(qwin *w)
     x86_wr32(c, c->r[X86_ESP], exit_thunk);
     w->started = 1;
     proc_params(w);
+    ldr_data(w);
     pe_init_dlls(w);                              /* DllMain of DLLs loaded with the program */
     c->eip = w->image_base + w->entry;
     /* SetEnv QRX86_HOST 1 in the board's startup: QRX86 runs on the host CPU. */
@@ -751,6 +843,20 @@ int qw_run(qwin *w)
         char d[400];
         x86_describe_fault(c, d, sizeof(d));
         qw_log(w, "program stopped: %s", d);
+        if (getenv("QRX_FAULT_DUMP")) {         /* the code where it stopped, as tools/fd.py reads it */
+            char name[512];
+            FILE *df;
+            uint32_t at = c->fault_eip & ~0x7FFu, i, regs[8];
+            snprintf(name, sizeof(name), "%s.stop", getenv("QRX_FAULT_DUMP"));
+            if ((df = fopen(name, "wb")) != NULL) {
+                fwrite(&at, 4, 1, df);
+                for (i = 0; i < 0x1000u; i++) fputc(x86_is_mapped(c, at + i) ? x86_rd8(c, at + i) : 0, df);
+                regs[0] = c->r[X86_EDI]; regs[1] = c->r[X86_ESI]; regs[2] = c->r[X86_EBX]; regs[3] = c->r[X86_EDX];
+                regs[4] = c->r[X86_ECX]; regs[5] = c->r[X86_EAX]; regs[6] = c->r[X86_EBP]; regs[7] = c->fault_eip;
+                fwrite(regs, 4, 8, df);
+                fclose(df);
+            }
+        }
         {
             uint32_t sp = w->cpu.r[X86_ESP];
             qw_log(w, "stack: %08x %08x %08x %08x %08x %08x %08x %08x", x86_rd32(&w->cpu, sp), x86_rd32(&w->cpu, sp + 4), x86_rd32(&w->cpu, sp + 8), x86_rd32(&w->cpu, sp + 12),

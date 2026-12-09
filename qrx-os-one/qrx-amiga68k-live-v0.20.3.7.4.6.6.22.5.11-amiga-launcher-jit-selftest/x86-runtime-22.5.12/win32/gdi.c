@@ -536,6 +536,56 @@ FN(g_GetTextExtentPoint32W) {
     WR32(a[3] + 4, (uint32_t)FD(fi)->height);
     return 1;
 }
+/* Character widths from the selected font. QRX's fonts index their glyphs by character code, so a
+   glyph index is the character (GetGlyphIndices answers so). ABC: a 0, b the advance, c 0. */
+static int char_w(qwin *w, uint32_t hdc, uint32_t ch)
+{
+    qdc *d = DCP(w, hdc);
+    wchar16 t[1];
+    int bold = 0, fi = d ? font_of(w, d, &bold) : 0;
+    t[0] = (wchar16)ch;
+    return gdi_text_width(fi, t, 1) + (bold ? 1 : 0);
+}
+FN(g_GetCharABCWidthsW) {                /* (hdc, first, last, ABC*) */
+    uint32_t i, n;
+    if (a[2] < a[1]) return 0;
+    n = a[2] - a[1] + 1u;                     /* first = last = 0xFFFFFFFF is one entry, not a wrap */
+    for (i = 0; i < n && i < 0x10000u; i++) {
+        uint32_t o = a[3] + i * 12u;
+        WR32(o, 0); WR32(o + 4, (uint32_t)char_w(w, a[0], a[1] + i)); WR32(o + 8, 0);
+    }
+    return 1;
+}
+FN(g_GetCharABCWidthsI) {                /* (hdc, first index, count, indices or NULL, ABC*) */
+    uint32_t i;
+    for (i = 0; i < a[2] && i < 0x10000u; i++) {
+        uint32_t g = a[3] ? x86_rd16(C, a[3] + i * 2) : a[1] + i, o = a[4] + i * 12u;
+        WR32(o, 0); WR32(o + 4, (uint32_t)char_w(w, a[0], g)); WR32(o + 8, 0);
+    }
+    return 1;
+}
+FN(g_GetCharWidthI) {                   /* (hdc, first index, count, indices or NULL, INT*) */
+    uint32_t i;
+    for (i = 0; i < a[2] && i < 0x10000u; i++)
+        WR32(a[4] + i * 4u, (uint32_t)char_w(w, a[0], a[3] ? x86_rd16(C, a[3] + i * 2) : a[1] + i));
+    return 1;
+}
+FN(g_GetCharWidth32W) {                  /* (hdc, first, last, INT*) */
+    uint32_t i;
+    if (a[2] < a[1]) return 0;
+    { uint32_t n = a[2] - a[1] + 1u; for (i = 0; i < n && i < 0x10000u; i++) WR32(a[3] + i * 4u, (uint32_t)char_w(w, a[0], a[1] + i)); }
+    return 1;
+}
+FN(g_GetGlyphIndicesW) {                 /* (hdc, str, count, WORD* out, flags) */
+    uint32_t i;
+    for (i = 0; i < a[2] && i < 0x10000u; i++) x86_wr16(C, a[3] + i * 2, x86_rd16(C, a[1] + i * 2));
+    return a[2];
+}
+FN(g_GetGlyphIndicesA) {
+    uint32_t i;
+    for (i = 0; i < a[2] && i < 0x10000u; i++) x86_wr16(C, a[3] + i * 2, x86_rd8(C, a[1] + i));
+    return a[2];
+}
 FN(g_GetTextExtentExPointW) {            /* (hdc, str, n, max extent, *fit, *widths, *size) */
     uint32_t b[4];
     wchar16 t[512];
@@ -1499,6 +1549,9 @@ const qhle qw_gdi32[] = {
     G("GetStockObject", g_GetStockObject, 1), G("SetBkMode", g_SetBkMode, 2), G("SetTextColor", g_SetTextColor, 2),
     G("SetBkColor", g_SetBkColor, 2), G("GetTextColor", g_GetTextColor, 1), G("GetBkColor", g_GetBkColor, 1),
     G("SetTextAlign", g_SetTextAlign, 2), G("SetROP2", g_SetROP2, 2),
+    G("GetCharABCWidthsW", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsA", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsI", g_GetCharABCWidthsI, 5), G("GetCharWidthI", g_GetCharWidthI, 5),
+    G("GetCharWidth32W", g_GetCharWidth32W, 4), G("GetCharWidth32A", g_GetCharWidth32W, 4), G("GetCharWidthW", g_GetCharWidth32W, 4),
+    G("GetGlyphIndicesW", g_GetGlyphIndicesW, 5), G("GetGlyphIndicesA", g_GetGlyphIndicesA, 5),
     G("GetTextExtentPoint32W", g_GetTextExtentPoint32W, 4), G("GetTextExtentPointW", g_GetTextExtentPoint32W, 4), G("GetTextExtentExPointW", g_GetTextExtentExPointW, 7), G("StretchDIBits", g_StretchDIBits, 13), G("SetDIBitsToDevice", g_SetDIBitsToDevice, 12), G("SetDIBits", g_SetDIBits, 7),
     G("GetTextMetricsW", g_GetTextMetricsW, 2), G("TextOutW", g_TextOutW, 5), G("ExtTextOutW", g_ExtTextOutW, 8),
     G("CreateCompatibleDC", g_CreateCompatibleDC, 1), G("DeleteDC", g_DeleteDC, 1),
