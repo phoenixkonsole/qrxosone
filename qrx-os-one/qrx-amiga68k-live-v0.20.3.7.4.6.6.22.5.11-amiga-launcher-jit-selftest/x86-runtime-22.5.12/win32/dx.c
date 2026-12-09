@@ -73,6 +73,8 @@ typedef struct dxobj {
     uint32_t event;                  /* SetEventNotification handle */
     uint8_t prevbtn[3];
     uint32_t kq_read;                /* keyboard: the next entry of g_kq this device reports */
+    uint32_t mq_read;                /* mouse: the next entry of g_mq this device reports */
+    uint8_t mlatch[3];               /* mouse: pressed since the last GetDeviceState */
 } dxobj;
 /* The objects live in blocks of DX_CHUNK, made as they are needed: 3DMark 99 keeps well over
  * 1000 surfaces (mipmap levels) at once, 3DMark2000 over 4000. */
@@ -1322,9 +1324,17 @@ FN(b_QueryInterface) {
         WR32(a[2], g);
         return DD_OK;
     }
+    if (o && (guid_is(w, a[1], 0x6825A449u) || guid_is(w, a[1], 0x279AFA85u))) {   /* IDirectSoundBuffer8 / itself */
+        o->refs++; WR32(a[2], a[0]); return DD_OK;
+    }
     WR32(a[2], 0);
     return E_NOINTERFACE;
 }
+/* DirectSound 8 extras: no effects, resources always there, the driver counts as certified */
+FN(b_SetFX) { UNUSED; if (a[1] && a[3]) { uint32_t i; for (i = 0; i < a[1]; i++) WR32(a[3] + 4 * i, 0); } return a[1] ? 0x80004001u : DD_OK; }
+FN(b_AcquireResources) { UNUSED; if (a[2] && a[3]) { uint32_t i; for (i = 0; i < a[2]; i++) WR32(a[3] + 4 * i, 0); } return DD_OK; }
+FN(b_GetObjectInPath) { UNUSED; if (a[4]) WR32(a[4], 0); return 0x80004001u; }
+FN(ds_VerifyCertification) { UNUSED; if (a[1]) WR32(a[1], 0); return DD_OK; }
 FN(b3d_Get) { UNUSED; WR32(a[1], 0); return DD_OK; }
 FN(b_AddRef) { return addref(ob(w, a[0], OB_DSB)); }
 FN(b_Release) { dxobj *o = ob(w, a[0], OB_DSB); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; ds_host(w, o, DS_FREE, 0); obj_free(w, o); return 0; }
@@ -1420,6 +1430,19 @@ void qw_dinput_key(qwin *w, int vk, int down)
     g_kq[i].dik = d; g_kq[i].state = down ? 0x80 : 0; g_kq[i].time = (uint32_t)now_ms(w);
     g_kq_write++;
 }
+/* Mouse buttons the same way: a click (down and up) between two reads is still two events,
+ * and GetDeviceState shows a button pressed since the last read as held (Gish's menu). */
+static struct { uint8_t b, state; uint32_t time; } g_mq[KQ_SIZE];
+static uint32_t g_mq_write;
+static void mq_latch(int b);
+void qw_dinput_mbutton(qwin *w, int b, int down)
+{
+    uint32_t i = g_mq_write % KQ_SIZE;
+    if (b < 0 || b > 2) return;
+    g_mq[i].b = (uint8_t)b; g_mq[i].state = down ? 0x80 : 0; g_mq[i].time = (uint32_t)now_ms(w);
+    g_mq_write++;
+    if (down) mq_latch(b);
+}
 static void kbd_state(qwin *w, uint8_t *k)
 {
     int vk;
@@ -1447,6 +1470,7 @@ FN(dv_SetProperty) {
 }
 FN(dv_SetEventNotification) { dxobj *d = ob(w, a[0], OB_DID); if (d) d->event = a[1]; return DD_OK; }
 static int dev_pending(qwin *w, dxobj *d);
+static void mq_latch(int b) { int k; for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).kind == 2) DXO(k).mlatch[b] = 0x80; }
 /* compat.c's waits: an event handed to SetEventNotification is signalled while its device has
    input the program has not read (Descent 3 waits on it in a thread, never polls) */
 int qw_di_event_pending(qwin *w, uint32_t h)
@@ -1460,6 +1484,7 @@ static int dev_pending(qwin *w, dxobj *d)
 {
     if (d->kind == 1) return d->kq_read != g_kq_write;
     if (d->kind == 3) return 0;
+    if (d->mq_read != g_mq_write) return 1;
     return w->mouse_x != d->lastx || w->mouse_y != d->lasty ||
            (w->keystate[1] & 0x80) != d->prevbtn[0] || (w->keystate[2] & 0x80) != d->prevbtn[1] || (w->keystate[4] & 0x80) != d->prevbtn[2];
 }
@@ -1490,6 +1515,7 @@ FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
     DXO(i).jmin = 0; DXO(i).jmax = 65535;
     DXO(i).lastx = w->mouse_x; DXO(i).lasty = w->mouse_y;
     DXO(i).kq_read = g_kq_write;
+    DXO(i).mq_read = g_mq_write;
     if (w->verbose) qw_log(w, "DirectInput: %s device", kind == 1 ? "keyboard" : kind == 2 ? "mouse" : "gamepad");
     WR32(a[2], DXO(i).guest);
     return DD_OK;
@@ -1569,8 +1595,10 @@ FN(dv_GetDeviceState) {                  /* (this, size, data) */
         for (i = 0; i < a[1]; i++) x86_wr8(C, a[2] + i, 0);
         if (a[1] >= 16) {
             WR32(a[2], (uint32_t)(w->mouse_x - d->lastx)); WR32(a[2] + 4, (uint32_t)(w->mouse_y - d->lasty)); WR32(a[2] + 8, 0);
-            x86_wr8(C, a[2] + 12, w->keystate[1] & 0x80); x86_wr8(C, a[2] + 13, w->keystate[2] & 0x80); x86_wr8(C, a[2] + 14, w->keystate[4] & 0x80);
+            x86_wr8(C, a[2] + 12, (w->keystate[1] | d->mlatch[0]) & 0x80); x86_wr8(C, a[2] + 13, (w->keystate[2] | d->mlatch[1]) & 0x80);
+            x86_wr8(C, a[2] + 14, (w->keystate[4] | d->mlatch[2]) & 0x80);
         }
+        memset(d->mlatch, 0, sizeof(d->mlatch));
         d->lastx = w->mouse_x; d->lasty = w->mouse_y;
     }
     return DD_OK;
@@ -1589,14 +1617,19 @@ FN(dv_GetDeviceData) {                   /* (this, objsize, data, inout, flags):
         t = (uint32_t)now_ms(w);
         if (dx && n < max) { if (a[2]) { uint32_t e = a[2] + n * sz; WR32(e, 0); WR32(e + 4, (uint32_t)dx); WR32(e + 8, t); WR32(e + 12, n); } n++; }
         if (dy && n < max) { if (a[2]) { uint32_t e = a[2] + n * sz; WR32(e, 4); WR32(e + 4, (uint32_t)dy); WR32(e + 8, t); WR32(e + 12, n); } n++; }
-        for (b = 0; b < 3 && n < max; b++) {
-            uint8_t st = w->keystate[b == 0 ? 1 : b == 1 ? 2 : 4] & 0x80;
-            if (st == d->prevbtn[b]) continue;
-            if (a[2]) { uint32_t e = a[2] + n * sz; WR32(e, 12u + (uint32_t)b); WR32(e + 4, st); WR32(e + 8, t); WR32(e + 12, n); }
-            if (!(a[4] & 1)) d->prevbtn[b] = st;
-            n++;
+        {   uint32_t r = d->mq_read;
+            if (g_mq_write - r > KQ_SIZE) r = g_mq_write - KQ_SIZE;
+            for (; r != g_mq_write && n < max; r++) {
+                uint32_t q = r % KQ_SIZE;
+                b = g_mq[q].b;
+                if (a[2]) { uint32_t e = a[2] + n * sz; WR32(e, 12u + (uint32_t)b); WR32(e + 4, g_mq[q].state); WR32(e + 8, g_mq[q].time); WR32(e + 12, n); }
+                if (!(a[4] & 1)) d->prevbtn[b] = g_mq[q].state;
+                n++;
+            }
+            if (!(a[4] & 1)) d->mq_read = r;
         }
         if (!(a[4] & 1)) { d->lastx = w->mouse_x; d->lasty = w->mouse_y; }
+        if (n && getenv("QRX_DI_LOG")) qw_log(w, "DI GetDeviceData mouse: %u events (dx %d dy %d, max %u)", n, dx, dy, max);
         if (a[3]) WR32(a[3], n);
         return DD_OK;
     }
@@ -1613,6 +1646,7 @@ FN(dv_GetDeviceData) {                   /* (this, objsize, data, inout, flags):
             n++;
         }
         if (!(a[4] & 1)) d->kq_read = r;                  /* DIGDD_PEEK keeps the events */
+        if (n && getenv("QRX_DI_LOG")) qw_log(w, "DI GetDeviceData keyboard: %u events (max %u, first dik %02x)", n, max, g_kq[(r - n) % KQ_SIZE].dik);
         if (a[3]) WR32(a[3], n);
         return over ? 1u : DD_OK;                         /* DI_BUFFEROVERFLOW */
     }
@@ -2027,7 +2061,8 @@ static const vslot vt_ds[] = {
     V("QueryInterface", ds_QueryInterface, 3), V("AddRef", ds_AddRef, 1), V("Release", ds_Release, 1),
     V("CreateSoundBuffer", ds_CreateSoundBuffer, 4), V("GetCaps", ds_GetCaps, 2), V("DuplicateSoundBuffer", ds_DuplicateSoundBuffer, 3),
     V("SetCooperativeLevel", dd_ok, 3), V("Compact", dd_ok, 1), V("GetSpeakerConfig", ds_GetSpeakerConfig, 2),
-    V("SetSpeakerConfig", dd_ok, 2), V("Initialize", dd_ok, 2), { NULL, NULL, 0, NULL }
+    V("SetSpeakerConfig", dd_ok, 2), V("Initialize", dd_ok, 2),
+    V("VerifyCertification", ds_VerifyCertification, 2), { NULL, NULL, 0, NULL }
 };
 static const vslot vt_b3d[] = {
     V("QueryInterface", ds_QueryInterface, 3), V("AddRef", b_AddRef, 1), V("Release", b_Release, 1), V("GetAllParameters", dd_ok, 2),
@@ -2056,7 +2091,8 @@ static const vslot vt_dsb[] = {
     V("GetPan", b_GetPan, 2), V("GetFrequency", b_GetFrequency, 2), V("GetStatus", b_GetStatus, 2), V("Initialize", dd_ok, 3),
     V("Lock", b_Lock, 8), V("Play", b_Play, 4), V("SetCurrentPosition", b_SetCurrentPosition, 2), V("SetFormat", b_SetFormat, 2),
     V("SetVolume", b_SetVolume, 2), V("SetPan", b_SetPan, 2), V("SetFrequency", b_SetFrequency, 2), V("Stop", b_Stop, 1),
-    V("Unlock", b_Unlock, 5), V("Restore", dd_ok, 1), { NULL, NULL, 0, NULL }
+    V("Unlock", b_Unlock, 5), V("Restore", dd_ok, 1),
+    V("SetFX", b_SetFX, 4), V("AcquireResources", b_AcquireResources, 4), V("GetObjectInPath", b_GetObjectInPath, 5), { NULL, NULL, 0, NULL }
 };
 static const vslot vt_di[] = {
     V("QueryInterface", di_QueryInterface, 3), V("AddRef", di_AddRef, 1), V("Release", di_Release, 1),
@@ -2505,7 +2541,7 @@ const qhle qw_dx[] = {
     { "ddraw", "DirectDrawCreate", 3, x_DirectDrawCreate_init }, { "ddraw", "DirectDrawEnumerateA", 2, x_DirectDrawEnumerateA },
     { "ddraw", "DirectDrawEnumerateW", 2, x_DirectDrawEnumerateW },
     { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA },
-    { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
+    { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundCreate8", 3, x_DirectSoundCreate_init }, { "dsound", "#11", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
     { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init }, { "dinput8", "DirectInput8Create", 5, x_DirectInput8Create_init },
     { NULL, NULL, 0, NULL }
 };

@@ -383,7 +383,7 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     qwin *w = (qwin *)c->user;
     const qhle *e = idx < w->nthunk ? w->thunk[idx] : NULL;
     uint32_t a[16], ret, r, sp = c->r[X86_ESP], teb;
-    int i;
+    int i, trace_on;
 #ifdef QRX_EXEC_PROFILE
     uint64_t profile_start = w->be->now(w);
     if (idx < QW_THUNK_MAX) w->prof_api_hits[idx]++;
@@ -418,7 +418,15 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     qw_cur_api = e->name;
     qw_cur_thunk = idx;
     fps_report(w);
-    if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
+    /* QRX_TRACE_SKIP=Name,Name,...: leave these APIs out of the -T trace (busy ones fill the log) */
+    {   static unsigned char tskip[QW_THUNK_MAX];
+        if (w->trace && idx < QW_THUNK_MAX) {
+            if (!tskip[idx]) { const char *l = getenv("QRX_TRACE_SKIP"); size_t n = strlen(e->name); const char *p = l; tskip[idx] = 1;
+                while (p && (p = strstr(p, e->name))) { if ((p == l || p[-1] == ',') && (p[n] == ',' || !p[n])) { tskip[idx] = 2; break; } p += n; } }
+            trace_on = tskip[idx] == 1;
+        } else trace_on = w->trace;
+    }
+    if (trace_on) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
     if (w->verbose) {
         uint64_t t0 = w->be->now(w);
         r = e->fn(w, a);
@@ -441,7 +449,7 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     }
 #endif
     if (teb) x86_wr32(c, teb + 0x34, w->last_error);
-    if (w->trace) qw_log(w, "<- %s = %08x", e->name, r);
+    if (trace_on) qw_log(w, "<- %s = %08x", e->name, r);
     if (c->fault) return 1;
     if (w->exiting) { c->stop = 1; g_api_jumped = 0; return 1; }
     if (g_api_jumped) { g_api_jumped = 0; return 1; }
