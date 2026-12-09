@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/time.h>
 #include "qrxwin.h"
 #if !defined(__AROS__) && !defined(__m68k64__)
 #include <fcntl.h>
@@ -110,8 +111,15 @@ static void adopt_layout(qwin *w)
         dl = strlen(env);
         while (dl > 1 && env[dl - 1] == '/') dl--;
         if (dl < rl && !strncmp(g_root, env, dl) && g_root[dl] == '/') {
-            snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + 1);
+            snprintf(g_cwd, sizeof(g_cwd), "%s", g_root + dl + 1);     /* the program is below the drive: its folder is the cwd */
             g_root[dl] = 0;
+        } else {
+            /* drive C: is this folder outright; the program (a setup run from elsewhere) is not below it */
+            const char *base = strrchr(w->exe_path, '/'); base = base ? base + 1 : w->exe_path;
+            char fixed[sizeof(g_root)];
+            snprintf(fixed, sizeof fixed, "%.*s", (int)dl, env);
+            snprintf(g_root, sizeof(g_root), "%s", fixed); g_cwd[0] = 0;
+            snprintf(w->exe_win, sizeof(w->exe_win), "C:\\%s", base);   /* it appears at the drive's top */
         }
     } else {
         if (rl + 3 > sizeof(low)) return;
@@ -192,6 +200,26 @@ static void init_root(qwin *w)
     } else if (!getcwd(g_root, sizeof(g_root))) g_root[0] = 0;
     if (!w->exe_win[0]) adopt_install(w);
     if (!w->exe_win[0]) adopt_layout(w);
+    if (!w->exe_host[0]) {            /* remember where the image really is, before the program can chdir */
+#if !defined(__AROS__) && !defined(__m68k64__)
+        char abs[4096];               /* realpath needs PATH_MAX */
+        if (realpath(w->exe_path, abs) && strlen(abs) < sizeof(w->exe_host)) snprintf(w->exe_host, sizeof(w->exe_host), "%s", abs);
+        else snprintf(w->exe_host, sizeof(w->exe_host), "%s", w->exe_path);
+#else
+        snprintf(w->exe_host, sizeof(w->exe_host), "%s", w->exe_path);
+#endif
+    }
+}
+
+/* two Windows paths equal, ignoring case and \\ vs / */
+static int same_win_path(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        char x = *a == '/' ? '\\' : (char)tolower((unsigned char)*a);
+        char y = *b == '/' ? '\\' : (char)tolower((unsigned char)*b);
+        if (x != y) return 0;
+    }
+    return *a == *b;
 }
 
 static int ieq(const char *a, const char *b)
@@ -334,6 +362,10 @@ static void map_path(qwin *w, const char *win, char *host, size_t max)
 {
     char rel[1024];
     init_root(w);
+    /* The running image re-opened by its own module path (an installer reads the archive appended
+       to itself): when drive C: is a fixed folder the image does not live under, that path maps
+       into the empty C: tree. Send it to the real host file. */
+    if (w->exe_win[0] && w->exe_host[0] && same_win_path(win, w->exe_win)) { snprintf(host, max, "%s", w->exe_host); return; }
     win_rel(win, rel, sizeof(rel));
 #ifdef __AROS__
     /* C:\ is the program's folder, but C:\WINDOWS is one place for all of them: what an
@@ -400,6 +432,42 @@ void qw_fs_inherit(const char *root, const char *cwd)
 }
 
 void qw_map_path_host(qwin *w, const char *win, char *host, size_t max) { map_path(w, win, host, max); }
+
+/* Read an MS-SHLLINK (.lnk) file from the host: its target (as a Windows path), arguments and working
+ * folder. StringData comes after the 76-byte header and the optional ID list and LinkInfo, in the order
+ * Name, RelativePath (the target here), WorkingDir, Arguments, IconLocation; each a 2-byte length then
+ * the characters, ANSI or (flag 0x80) UTF-16. Returns 1 on success. */
+int qw_lnk_read(const char *host, char *target, char *args, char *workdir, size_t sz)
+{
+    FILE *f = fopen(host, "rb");
+    unsigned char hdr[76];
+    unsigned int flags;
+    int k;
+    const int bit[5] = { 0x04, 0x08, 0x10, 0x20, 0x40 };
+    char *dst[5];
+    if (target) target[0] = 0; if (args) args[0] = 0; if (workdir) workdir[0] = 0;
+    if (!f) return 0;
+    if (fread(hdr, 1, 76, f) != 76 || hdr[0] != 0x4C) { fclose(f); return 0; }
+    flags = (unsigned)hdr[20] | ((unsigned)hdr[21] << 8) | ((unsigned)hdr[22] << 16) | ((unsigned)hdr[23] << 24);
+    if (flags & 1u) { unsigned char n2[2]; unsigned n; if (fread(n2, 1, 2, f) != 2) { fclose(f); return 0; } n = n2[0] | (n2[1] << 8); fseek(f, (long)n, SEEK_CUR); }   /* LinkTargetIDList */
+    if (flags & 2u) { unsigned char n4[4]; unsigned n; if (fread(n4, 1, 4, f) != 4) { fclose(f); return 0; } n = n4[0] | (n4[1] << 8) | (n4[2] << 16) | ((unsigned)n4[3] << 24); if (n >= 4) fseek(f, (long)n - 4, SEEK_CUR); }   /* LinkInfo */
+    dst[0] = NULL; dst[1] = target; dst[2] = workdir; dst[3] = args; dst[4] = NULL;
+    for (k = 0; k < 5; k++) if (flags & (unsigned)bit[k]) {
+        unsigned char n2[2]; unsigned n, i; size_t L = 0; char *out = dst[k];
+        if (fread(n2, 1, 2, f) != 2) break;
+        n = n2[0] | (n2[1] << 8);
+        for (i = 0; i < n; i++) {
+            int c;
+            if (flags & 0x80u) { unsigned char ch[2]; if (fread(ch, 1, 2, f) != 2) break; c = ch[0] | (ch[1] << 8); }
+            else { c = fgetc(f); if (c < 0) break; }
+            if (out && L + 1 < sz) out[L++] = (char)c;
+        }
+        if (out) out[L] = 0;
+    }
+    fclose(f);
+    return target ? target[0] != 0 : 1;
+}
+
 static void rd_path(qwin *w, uint32_t p, int wide, char *out, int max)
 {
     if (wide) { wchar16 t[600]; qw_rd_wstr(w, p, t, 600); w2a(out, t, max); }
@@ -1149,12 +1217,21 @@ FN(f_write) {
 }
 FN(f_close) { qfile *f = fdf(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; fclose(f->f); f->type = QF_FREE; return 0; }
 FN(f_lseek) { qfile *f = fdf(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; if (fseek(f->f, (long)(int32_t)a[1], a[2] == 1 ? SEEK_CUR : a[2] == 2 ? SEEK_END : SEEK_SET)) return 0xFFFFFFFFu; return (uint32_t)ftell(f->f); }
+FN(f_commit) { qfile *f = fdf(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; fflush(f->f); return 0; }
+FN(f_chsize) { qfile *f = fdf(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; fflush(f->f); return ftruncate(fileno(f->f), (off_t)a[1]) == 0 ? 0 : 0xFFFFFFFFu; }
+FN(f_chmod) { char n[600], host[1200]; struct stat st; qw_rd_str(w, a[0], n, sizeof(n)); map_path(w, n, host, sizeof(host)); return stat(host, &st) == 0 ? 0 : 0xFFFFFFFFu; }
+FN(f_utime) { char n[600], host[1200]; struct stat st; qw_rd_str(w, a[0], n, sizeof(n)); map_path(w, n, host, sizeof(host)); return stat(host, &st) == 0 ? 0 : 0xFFFFFFFFu; }
+/* _getdiskfree(drive, struct _diskfree_t {total, avail, sectors per cluster, bytes per sector}): 2 GB, 1 GB free */
+FN(f_getdiskfree) { UNUSED; if (!a[1]) return 22; WR32(a[1], 0x80000u); WR32(a[1] + 4, 0x40000u); WR32(a[1] + 8, 8); WR32(a[1] + 12, 512); return 0; }
+/* _ftime(struct _timeb {time_t time; unsigned short millitm; short timezone, dstflag}) */
+FN(f_ftime) { struct timeval tv; UNUSED; gettimeofday(&tv, NULL); if (a[0]) { WR32(a[0], (uint32_t)tv.tv_sec); x86_wr16(&w->cpu, a[0] + 4, (uint16_t)(tv.tv_usec / 1000)); x86_wr16(&w->cpu, a[0] + 6, 0); x86_wr16(&w->cpu, a[0] + 8, 0); } return 0; }
 FN(f_tell) { qfile *f = fdf(a[0]); UNUSED; return f ? (uint32_t)ftell(f->f) : 0xFFFFFFFFu; }
 FN(f_eof) { qfile *f = fdf(a[0]); long cur, end; UNUSED; if (!f) return 0xFFFFFFFFu; cur = ftell(f->f); fseek(f->f, 0, SEEK_END); end = ftell(f->f); fseek(f->f, cur, SEEK_SET); return cur >= end; }
 FN(f_filelength) { qfile *f = fdf(a[0]); long cur, end; UNUSED; if (!f) return 0xFFFFFFFFu; cur = ftell(f->f); fseek(f->f, 0, SEEK_END); end = ftell(f->f); fseek(f->f, cur, SEEK_SET); return (uint32_t)end; }
 FN(f_access) { char n[600], host[1200]; struct stat st; qw_rd_str(w, a[0], n, sizeof(n)); map_path(w, n, host, sizeof(host)); return stat(host, &st) == 0 ? 0 : 0xFFFFFFFFu; }
 FN(f_remove) { return del_file(w, a[0], 0) ? 0 : 0xFFFFFFFFu; }
 FN(f_rename) { uint32_t b[2]; b[0] = a[0]; b[1] = a[1]; return f_MoveFileA(w, b) ? 0 : 0xFFFFFFFFu; }
+FN(f_rmdir) { return f_RemoveDirectoryA(w, a) ? 0 : 0xFFFFFFFFu; }
 FN(f_mkdir) { return mk_dir(w, a[0], 0) ? 0 : 0xFFFFFFFFu; }
 FN(f_chdir) { return set_cwd(w, a[0], 0) ? 0 : 0xFFFFFFFFu; }
 FN(f_getcwd) {
@@ -1255,9 +1332,9 @@ const qhle qw_files[] = {
     M("fopen", f_fopen), M("_wfopen", f_wfopen), M("fclose", f_fclose), M("fread", f_fread), M("fseek", f_fseek), M("ftell", f_ftell),
     M("rewind", f_rewind), M("feof", f_feof), M("ferror", f_ferror), M("clearerr", f_clearerr), M("fgetc", f_fgetc), M("getc", f_fgetc),
     M("ungetc", f_ungetc), M("fgets", f_fgets), M("fputs", f_fputs), M("setvbuf", f_setvbuf), M("_fileno", f_fileno),
-    M("_open", f_open), M("_open_osfhandle", f_open_osfhandle), M("_get_osfhandle", f_get_osfhandle), M("_wopen", f_wopen), M("_read", f_read), M("_write", f_write), M("_close", f_close), M("_lseek", f_lseek),
+    M("_open", f_open), M("_sopen", f_open), M("_commit", f_commit), M("_chsize", f_chsize), M("_chmod", f_chmod), M("_wchmod", f_chmod), M("_utime", f_utime), M("_getdiskfree", f_getdiskfree), M("_ftime", f_ftime), M("_wsopen", f_wopen), M("_open_osfhandle", f_open_osfhandle), M("_get_osfhandle", f_get_osfhandle), M("_wopen", f_wopen), M("_read", f_read), M("_write", f_write), M("_close", f_close), M("_lseek", f_lseek),
     M("_tell", f_tell), M("_eof", f_eof), M("_filelength", f_filelength), M("_access", f_access), M("remove", f_remove),
-    M("_unlink", f_remove), M("rename", f_rename), M("_mkdir", f_mkdir), M("_chdir", f_chdir), M("_getcwd", f_getcwd),
+    M("_unlink", f_remove), M("rename", f_rename), M("_mkdir", f_mkdir), M("_rmdir", f_rmdir), M("_chdir", f_chdir), M("_getcwd", f_getcwd),
     M("_stati64", f_stati64), M("_fstati64", f_fstati64),
     M("_stat", f_stat), M("_findfirst", f_findfirst), M("_findnext", f_findnext), M("_findclose", f_findclose),
     { NULL, NULL, 0, NULL }

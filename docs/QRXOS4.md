@@ -101,6 +101,24 @@ for the same reason (mouse clicks take seconds to show).
 Tools: `--sample N` logs the running task's pc/lr every N million instructions; on the host
 `QRX_OS4_GFXDEBUG=1` logs pixel transfers, SIGTERM ends the program through `exit` (gprof).
 
+### Started by name or icon (2026-12-09)
+
+With the AROS patch `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-foreign-programs.patch` (QRXMorphOS),
+dos.library's LoadSeg() gives an AmigaOS 4 executable (PowerPC ELF32 big-endian, ET_EXEC or
+ET_DYN) as C:QRXOS4. QRXOS4 then finds the program itself, as QRXMorphOS does:
+
+- from a shell: PROGDIR: plus the command name;
+- from the Workbench: the icon's WBArg, and the guest gets its own WBStartup (as with `--wb`).
+
+All arguments then belong to the program. Without `--mem`, the guest memory follows the program's
+size: 800 MB above 64 MB of file, 500 MB above 16 MB, 256 MB above 2 MB, at most three quarters
+of the largest free block. `QRX_OS4_LOG` (an environment variable) does what `--log` does, for
+such starts.
+
+Odyssey starts this way by typing `Odyssey` in its drawer and through WBOpen (a Workbench start of
+its icon), each to its start page. The file needs the e protection bit; a file on hostfs without
+the Unix x bit cannot be run.
+
 ### Network (2026-11-30)
 
 AmigaOS 4 programs use bsdsocket.library through ISocket: QRXOS4 forwards the methods to

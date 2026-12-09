@@ -39,6 +39,9 @@ int qw_inproc_api(qwin *w, uint32_t op, uint32_t idx, const char *name)
     return f != NULL;
 }
 
+/* Called before each in-process host call with its name (DirectDraw puts back its pending copies
+   onto the Direct3D frame before the next Direct3D call) */
+extern void (*qw_inproc_pre)(qwin *w, const char *name);    /* dx.c */
 int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
 {
     static int log_on = -1;
@@ -51,6 +54,7 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
     sp = c->r[X86_ESP];
     ret = x86_rd32(c, sp);
     for (i = 0; i < 16; i++) a[i] = x86_rd32(c, sp + 4u + (uint32_t)i * 4u);
+    if (qw_inproc_pre && f->name) qw_inproc_pre(w, f->name);
     for (tries = 0; tries < 16; tries++) {
         uint32_t size;
         r = qrx_hostapi_call(f, c, a);

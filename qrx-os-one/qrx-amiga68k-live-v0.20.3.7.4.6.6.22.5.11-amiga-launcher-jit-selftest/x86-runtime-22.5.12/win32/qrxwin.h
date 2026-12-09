@@ -229,6 +229,7 @@ typedef struct qwin {
     /* image */
     uint32_t image_base, image_size, entry, res_rva, res_size;
     char exe_path[1024];
+    char exe_host[1024];              /* absolute host path of the running image (for a self-reading installer) */
     char exe_win[600];                /* Windows path of a program started by another one */
     char log_path[512];
     qmod mod[QW_MAXMOD];
@@ -414,6 +415,7 @@ int qw_in_file_view(uint32_t addr);         /* inside a MapViewOfFile view of a 
 int qw_file_rename(uint32_t h, const char *host, int replace);
 int qw_file_delete_on_close(uint32_t h, int on);
 void qw_fs_map(qwin *w, const char *win, char *host, size_t max);
+int qw_lnk_read(const char *host, char *target, char *args, char *workdir, size_t sz);
 extern const qhle qw_dx[];     /* dx.c: DirectDraw/DirectSound/DirectInput */
 extern const qhle qw_extra[];  /* extra.c */
 extern const qhle qw_compat[]; /* compat.c */
