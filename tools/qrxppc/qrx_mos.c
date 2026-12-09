@@ -2427,6 +2427,9 @@ static int exec_loop(qrx_mos_t *m)
                     find_func(m->libs[li].def, -(int32_t)lvo);
                 if (f && f->sysv) {
                     r = lib_call(m, li, -(int32_t)lvo);
+                } else if ((f = qrx_mos_direct_func(m->libs[li].def->name, -(int32_t)lvo)) != NULL) {
+                    m->libs[li].calls++;
+                    r = f->fn(m);
                 } else {
                     m->libs[li].unknown++;
                     qrx_mos_log(m, "%s LVO -%u (%s) called directly (SysV r3=%08x r4=%08x r5=%08x r6=%08x) from 0x%08x: not implemented",

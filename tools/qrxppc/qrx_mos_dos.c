@@ -1165,13 +1165,126 @@ static uint32_t d_remdosentry(qrx_mos_t *m)
     return DOSTRUE;
 }
 
+/* The DosList a program walks (file managers list the drives from it): rebuilt at every
+ * LockDosList from the system's own volumes, devices and assigns (on AROS) or from the
+ * assigns QRXMorphOS knows (elsewhere). Entries are struct DosList, 44 bytes: dol_Next (BPTR) 0,
+ * dol_Type 4, dol_Task 8, dol_Lock 12, the volume's date 16, dol_Name (BSTR) 40; the head is a
+ * dummy whose dol_Next is the first entry. */
+#define DLT_DEVICE 0
+#define DLT_DIRECTORY 1
+#define DLT_VOLUME 2
+#define LDF_DEVICES 4u
+#define LDF_VOLUMES 8u
+#define LDF_ASSIGNS 16u
+
+static uint32_t dl_head;
+
+static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type)
+{
+    size_t n = strlen(name), i;
+    uint32_t e, b;
+    if (n == 0 || n > 100)
+        return;
+    e = qrx_mos_alloc(m, 44 + 4 + (uint32_t)n, MEMF_CLEAR);
+    if (!e)
+        return;
+    b = e + 44;                           /* the BSTR, longword aligned like the entry */
+    WR32(e + 4, type);
+    qrx_mos_wr8(m, b, (uint8_t)n);
+    for (i = 0; i < n; i++)
+        qrx_mos_wr8(m, b + 1 + (uint32_t)i, (uint8_t)name[i]);
+    WR32(e + 40, b >> 2);
+    WR32(*prev, e >> 2);
+    *prev = e;
+}
+
 static uint32_t d_lockdoslist(qrx_mos_t *m)
 {
-    /* the start of the list (FindDosEntry/NextDosEntry walk from it): an empty one */
-    static uint32_t head;
-    if (!head)
-        head = qrx_mos_perm(m, 44, 4);
-    return head;
+    uint32_t prev, e, k;
+    if (!dl_head)
+        dl_head = qrx_mos_perm(m, 44, 4);
+    if (!dl_head)
+        return 0;
+    /* the last list goes (a program keeps no entry past UnLockDosList) */
+    for (e = RD32(dl_head) << 2, k = 0; e && k < 512; k++) {
+        uint32_t next = RD32(e) << 2;
+        qrx_mos_dealloc(m, e);
+        e = next;
+    }
+    WR32(dl_head, 0);
+    prev = dl_head;
+#ifdef __AROS__
+    {
+        struct DosList *dl = LockDosList(LDF_READ | LDF_ALL);
+        while ((dl = NextDosEntry(dl, LDF_ALL)) != NULL) {
+            char nm[104];
+            int len = dl->dol_Name ? AROS_BSTR_strlen(dl->dol_Name) : 0;
+            uint32_t t = dl->dol_Type == DLT_VOLUME ? DLT_VOLUME
+                       : dl->dol_Type == DLT_DEVICE ? DLT_DEVICE : DLT_DIRECTORY;
+            if (len > 0 && len < (int)sizeof(nm)) {
+                memcpy(nm, AROS_BSTR_ADDR(dl->dol_Name), (size_t)len);
+                nm[len] = 0;
+                dl_add(m, &prev, nm, t);
+            }
+        }
+        UnLockDosList(LDF_READ | LDF_ALL);
+    }
+#else
+    for (k = 0; k < m->nassigns; k++)
+        dl_add(m, &prev, m->assigns[k].name, DLT_VOLUME);
+#endif
+    return dl_head;
+}
+
+static int dl_match(uint32_t type, uint32_t flags)
+{
+    if (type == DLT_DEVICE)
+        return (flags & LDF_DEVICES) != 0;
+    if (type == DLT_VOLUME)
+        return (flags & LDF_VOLUMES) != 0;
+    return (flags & LDF_ASSIGNS) != 0;
+}
+
+/* NextDosEntry(dlist D1, flags D2): the next entry of those kinds, or 0 */
+static uint32_t d_nextdosentry(qrx_mos_t *m)
+{
+    uint32_t e = QRX_D(1), k;
+    if (!e || !qrx_mos_valid(m, e, 44))
+        return 0;
+    for (k = 0; k < 512; k++) {
+        e = RD32(e) << 2;
+        if (!e || !qrx_mos_valid(m, e, 44))
+            return 0;
+        if (dl_match(RD32(e + 4), QRX_D(2)))
+            return e;
+    }
+    return 0;
+}
+
+/* FindDosEntry(dlist D1, name D2, flags D3): the entry of that name (no colon), or 0 */
+static uint32_t d_finddosentry(qrx_mos_t *m)
+{
+    char want[108], have[108];
+    uint32_t e = QRX_D(1), k, j, b;
+    size_t n;
+    qrx_mos_str(m, QRX_D(2), want, sizeof(want));
+    n = strcspn(want, ":");
+    want[n] = 0;
+    for (k = 0; e && k < 512 && qrx_mos_valid(m, e, 44); k++) {
+        e = RD32(e) << 2;
+        if (!e || !qrx_mos_valid(m, e, 44))
+            return 0;
+        b = RD32(e + 40) << 2;
+        n = qrx_mos_rd8(m, b);
+        if (n >= sizeof(have))
+            continue;
+        for (j = 0; j < n; j++)
+            have[j] = (char)qrx_mos_rd8(m, b + 1 + j);
+        have[n] = 0;
+        if (dl_match(RD32(e + 4), QRX_D(3)) && !strcasecmp(have, want))
+            return e;
+    }
+    return 0;
 }
 
 static uint32_t d_unlockdoslist(qrx_mos_t *m)
@@ -1803,6 +1916,9 @@ static uint32_t d_parentdir(qrx_mos_t *m)
     else
         return 0; /* root */
     join(host, sizeof(host), l->path, "..");
+#ifdef __AROS__
+    unix_dots(host);            /* AROS takes ".." as a name: clib4's opendir() failed on it */
+#endif
     return lock_new(m, host, name, (uint32_t)-2);
 }
 
@@ -3337,6 +3453,8 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -612, "AssignLock", d_assignlock, 0 },
     { -654, "LockDosList", d_lockdoslist, 0 },
     { -660, "UnLockDosList", d_unlockdoslist, 0 },
+    { -684, "FindDosEntry", d_finddosentry, 0 },
+    { -690, "NextDosEntry", d_nextdosentry, 0 },
     { -672, "RemDosEntry", d_remdosentry, 0 },
     { -678, "AddDosEntry", d_adddosentry, 0 },
     { -696, "MakeDosEntry", d_makedosentry, 0 },
