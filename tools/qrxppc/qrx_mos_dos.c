@@ -1916,6 +1916,9 @@ static uint32_t d_parentdir(qrx_mos_t *m)
     else
         return 0; /* root */
     join(host, sizeof(host), l->path, "..");
+#ifdef __AROS__
+    unix_dots(host);            /* AROS takes ".." as a name: clib4's opendir() failed on it */
+#endif
     return lock_new(m, host, name, (uint32_t)-2);
 }
 
