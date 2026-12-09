@@ -835,3 +835,11 @@ IntuitionBase (ActiveScreen 56, FirstScreen 60): Screen+4 (FirstWindow) and Wind
 Other programs' windows are not in its memory and are left out. edgesnap.library (MorphOS)
 validates windows this way; before, every window of its test program was "stale". Now
 esnaptest passes all checks except those about stacking order ("a window behind A and B").
+
+## Text counts are UWORDs: PSBShot (2026-12-09)
+
+graphics `Text`, `TextLength` and `TextExtent` take their count in D0 as a UWORD, as in
+AmigaOS. PSBShotGUI-GT leaves garbage in D0's upper half (`ffff000b`). The HLE checked
+the whole 32-bit value as a string length, so it measured every label as 0 pixels wide,
+and the GadTools gadgets ended up on top of their labels.
+([picture](aminet/psbshot-qrxos3.png) after the fix.)

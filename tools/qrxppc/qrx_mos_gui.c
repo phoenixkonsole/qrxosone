@@ -2731,8 +2731,8 @@ static uint32_t g_scrollraster(qrx_mos_t *m)
 static uint32_t g_text(qrx_mos_t *m)
 {
     RP_OR_RET(rp);
-    if (qrx_mos_valid(m, QRX_A(0), QRX_D(0)))
-        Text(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
+    if (qrx_mos_valid(m, QRX_A(0), (QRX_D(0) & 0xffffu)))
+        Text(rp, (CONST_STRPTR)G(QRX_A(0)), (QRX_D(0) & 0xffffu));
     WR16(QRX_A(1) + 36, rp->cp_x);
     WR16(QRX_A(1) + 38, rp->cp_y);
     return 0;
@@ -2845,12 +2845,13 @@ static uint32_t i_addgadget(qrx_mos_t *m)
     return AddGList(w, g, QRX_D(0), 1, NULL);
 }
 
+/* Text, TextLength, TextExtent: the count is a UWORD (D0's upper half may hold anything) */
 static uint32_t g_textlength(qrx_mos_t *m)
 {
     RP_TEXT_OR_RET(rp);
-    if (!qrx_mos_valid(m, QRX_A(0), QRX_D(0)))
+    if (!qrx_mos_valid(m, QRX_A(0), (QRX_D(0) & 0xffffu)))
         return 0;
-    return (uint32_t)TextLength(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
+    return (uint32_t)TextLength(rp, (CONST_STRPTR)G(QRX_A(0)), (QRX_D(0) & 0xffffu));
 }
 
 /* TextExtent(rp A1, string A0, count D0, textExtent A2): struct TextExtent is te_Width,
@@ -2860,9 +2861,9 @@ static uint32_t g_textextent(qrx_mos_t *m)
     struct TextExtent te;
     uint32_t t = QRX_A(2);
     RP_TEXT_OR_RET(rp);
-    if (!t || !qrx_mos_valid(m, QRX_A(0), QRX_D(0)) || !qrx_mos_valid(m, t, 12))
+    if (!t || !qrx_mos_valid(m, QRX_A(0), (QRX_D(0) & 0xffffu)) || !qrx_mos_valid(m, t, 12))
         return 0;
-    TextExtent(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0), &te);
+    TextExtent(rp, (CONST_STRPTR)G(QRX_A(0)), (QRX_D(0) & 0xffffu), &te);
     WR16(t, te.te_Width);
     WR16(t + 2, te.te_Height);
     WR16(t + 4, te.te_Extent.MinX);
