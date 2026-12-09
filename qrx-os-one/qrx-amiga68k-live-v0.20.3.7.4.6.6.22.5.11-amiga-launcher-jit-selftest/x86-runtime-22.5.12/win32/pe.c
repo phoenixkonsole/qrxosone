@@ -229,7 +229,8 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
 #ifdef __AROS__
         if (!ros) ros = "SYS:WINDOWS/ReactOS";
 #endif
-        if (ros && *ros) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
+        extern int qw_known_dll(const char *dll);
+        if (ros && *ros && !qw_is_hle_dll(want) && !qw_known_dll(want)) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
     }
     return 0;
     }
@@ -363,7 +364,9 @@ static qmod *pe_map(qwin *w, const uint8_t *b, size_t n, const char *name, int i
     base = pref;
     if (!is_dll) {
         /* program: preferred base; relocate only if it collides with our fixed areas */
-        if (base < 0x00400000u || (uint64_t)base + size > QW_HEAP_BASE) {
+        extern uint32_t qw_hole_lo, qw_hole_hi;
+        int in_hole = qw_hole_hi && base >= qw_hole_lo && (uint64_t)base + size <= qw_hole_hi;
+        if (!in_hole && (base < 0x00400000u || (uint64_t)base + size > QW_HEAP_BASE)) {
             if (!rel_size) { qw_log(w, "image base %08x unusable and no relocations", base); return NULL; }
             base = QW_DLL_BASE;
             while (!range_free(w, base, size) && base < QW_DLL_LIMIT) base += 0x00100000u;

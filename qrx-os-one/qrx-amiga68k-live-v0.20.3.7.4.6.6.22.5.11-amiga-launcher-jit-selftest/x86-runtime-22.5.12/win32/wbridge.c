@@ -349,6 +349,29 @@ FN(w_iswctype) {
     return r & m;
 }
 
+/* _makepath(path, drive, dir, fname, ext) */
+FN(w_makepath) {
+    char out[260], t[260];
+    size_t L = 0;
+    UNUSED;
+    out[0] = 0;
+    if (a[1]) { qw_rd_str(w, a[1], t, sizeof(t)); if (t[0]) { out[0] = t[0]; out[1] = ':'; out[2] = 0; L = 2; } }
+    if (a[2]) {
+        qw_rd_str(w, a[2], t, sizeof(t));
+        if (t[0]) {
+            size_t k = strlen(t);
+            L += (size_t)snprintf(out + L, sizeof(out) - L, "%s%s", t, (t[k - 1] == '\\' || t[k - 1] == '/') ? "" : "\\");
+        }
+    }
+    if (a[3] && L < sizeof(out)) { qw_rd_str(w, a[3], t, sizeof(t)); L += (size_t)snprintf(out + L, sizeof(out) - L, "%s", t); }
+    if (a[4] && L < sizeof(out)) {
+        qw_rd_str(w, a[4], t, sizeof(t));
+        if (t[0]) snprintf(out + L, sizeof(out) - L, "%s%s", t[0] == '.' ? "" : ".", t);
+    }
+    { uint32_t i; for (i = 0; i <= strlen(out); i++) x86_wr8(C, a[0] + i, (uint8_t)out[i]); }
+    return 0;
+}
+
 /* ---- shlwapi */
 FN(w_PathStripToRootW) {
     UNUSED;
@@ -427,7 +450,7 @@ const qhle qw_wbridge[] = {
     { "dbghelp", "ImageRvaToVa", 4, w_ImageRvaToVa }, { "imagehlp", "ImageRvaToVa", 4, w_ImageRvaToVa },
     { "user32", "CharLowerW", 1, w_CharLowerW }, { "user32", "FlashWindow", 2, w_fail0 }, { "user32", "FlashWindowEx", 1, w_fail0 }, { "user32", "MessageBoxExW", 5, w_MessageBoxExW },
     { "user32", "MsgWaitForMultipleObjectsEx", 5, w_MsgWaitForMultipleObjectsEx },
-    { "msvcrt", "_wcslwr", 1, w_wcslwr }, { "msvcrt", "_wcsupr", 1, w_wcsupr }, { "msvcrt", "_wcsnicmp", 3, w_wcsnicmp },
+    { "msvcrt", "_makepath", 5, w_makepath }, { "msvcrt", "_wcslwr", 1, w_wcslwr }, { "msvcrt", "_wcsupr", 1, w_wcsupr }, { "msvcrt", "_wcsnicmp", 3, w_wcsnicmp },
     { "msvcrt", "wcsstr", 2, w_wcsstr }, { "msvcrt", "wcstol", 3, w_wcstol }, { "msvcrt", "iswctype", 2, w_iswctype },
     { "shell32", "SHGetFileInfoW", 5, w_SHGetFileInfoW },
     { "user32", "CharPrevW", 2, w_CharPrevW }, { "kernel32", "SetDefaultDllDirectories", 1, w_ok1 }, { "kernel32", "AddDllDirectory", 1, w_ok1 },

@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/time.h>
 #include "qrxwin.h"
 #if !defined(__AROS__) && !defined(__m68k64__)
 #include <fcntl.h>
@@ -1216,12 +1217,21 @@ FN(f_write) {
 }
 FN(f_close) { qfile *f = fdf(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; fclose(f->f); f->type = QF_FREE; return 0; }
 FN(f_lseek) { qfile *f = fdf(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; if (fseek(f->f, (long)(int32_t)a[1], a[2] == 1 ? SEEK_CUR : a[2] == 2 ? SEEK_END : SEEK_SET)) return 0xFFFFFFFFu; return (uint32_t)ftell(f->f); }
+FN(f_commit) { qfile *f = fdf(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; fflush(f->f); return 0; }
+FN(f_chsize) { qfile *f = fdf(a[0]); UNUSED; if (!f) return 0xFFFFFFFFu; fflush(f->f); return ftruncate(fileno(f->f), (off_t)a[1]) == 0 ? 0 : 0xFFFFFFFFu; }
+FN(f_chmod) { char n[600], host[1200]; struct stat st; qw_rd_str(w, a[0], n, sizeof(n)); map_path(w, n, host, sizeof(host)); return stat(host, &st) == 0 ? 0 : 0xFFFFFFFFu; }
+FN(f_utime) { char n[600], host[1200]; struct stat st; qw_rd_str(w, a[0], n, sizeof(n)); map_path(w, n, host, sizeof(host)); return stat(host, &st) == 0 ? 0 : 0xFFFFFFFFu; }
+/* _getdiskfree(drive, struct _diskfree_t {total, avail, sectors per cluster, bytes per sector}): 2 GB, 1 GB free */
+FN(f_getdiskfree) { UNUSED; if (!a[1]) return 22; WR32(a[1], 0x80000u); WR32(a[1] + 4, 0x40000u); WR32(a[1] + 8, 8); WR32(a[1] + 12, 512); return 0; }
+/* _ftime(struct _timeb {time_t time; unsigned short millitm; short timezone, dstflag}) */
+FN(f_ftime) { struct timeval tv; UNUSED; gettimeofday(&tv, NULL); if (a[0]) { WR32(a[0], (uint32_t)tv.tv_sec); x86_wr16(&w->cpu, a[0] + 4, (uint16_t)(tv.tv_usec / 1000)); x86_wr16(&w->cpu, a[0] + 6, 0); x86_wr16(&w->cpu, a[0] + 8, 0); } return 0; }
 FN(f_tell) { qfile *f = fdf(a[0]); UNUSED; return f ? (uint32_t)ftell(f->f) : 0xFFFFFFFFu; }
 FN(f_eof) { qfile *f = fdf(a[0]); long cur, end; UNUSED; if (!f) return 0xFFFFFFFFu; cur = ftell(f->f); fseek(f->f, 0, SEEK_END); end = ftell(f->f); fseek(f->f, cur, SEEK_SET); return cur >= end; }
 FN(f_filelength) { qfile *f = fdf(a[0]); long cur, end; UNUSED; if (!f) return 0xFFFFFFFFu; cur = ftell(f->f); fseek(f->f, 0, SEEK_END); end = ftell(f->f); fseek(f->f, cur, SEEK_SET); return (uint32_t)end; }
 FN(f_access) { char n[600], host[1200]; struct stat st; qw_rd_str(w, a[0], n, sizeof(n)); map_path(w, n, host, sizeof(host)); return stat(host, &st) == 0 ? 0 : 0xFFFFFFFFu; }
 FN(f_remove) { return del_file(w, a[0], 0) ? 0 : 0xFFFFFFFFu; }
 FN(f_rename) { uint32_t b[2]; b[0] = a[0]; b[1] = a[1]; return f_MoveFileA(w, b) ? 0 : 0xFFFFFFFFu; }
+FN(f_rmdir) { return f_RemoveDirectoryA(w, a) ? 0 : 0xFFFFFFFFu; }
 FN(f_mkdir) { return mk_dir(w, a[0], 0) ? 0 : 0xFFFFFFFFu; }
 FN(f_chdir) { return set_cwd(w, a[0], 0) ? 0 : 0xFFFFFFFFu; }
 FN(f_getcwd) {
@@ -1322,9 +1332,9 @@ const qhle qw_files[] = {
     M("fopen", f_fopen), M("_wfopen", f_wfopen), M("fclose", f_fclose), M("fread", f_fread), M("fseek", f_fseek), M("ftell", f_ftell),
     M("rewind", f_rewind), M("feof", f_feof), M("ferror", f_ferror), M("clearerr", f_clearerr), M("fgetc", f_fgetc), M("getc", f_fgetc),
     M("ungetc", f_ungetc), M("fgets", f_fgets), M("fputs", f_fputs), M("setvbuf", f_setvbuf), M("_fileno", f_fileno),
-    M("_open", f_open), M("_open_osfhandle", f_open_osfhandle), M("_get_osfhandle", f_get_osfhandle), M("_wopen", f_wopen), M("_read", f_read), M("_write", f_write), M("_close", f_close), M("_lseek", f_lseek),
+    M("_open", f_open), M("_sopen", f_open), M("_commit", f_commit), M("_chsize", f_chsize), M("_chmod", f_chmod), M("_wchmod", f_chmod), M("_utime", f_utime), M("_getdiskfree", f_getdiskfree), M("_ftime", f_ftime), M("_wsopen", f_wopen), M("_open_osfhandle", f_open_osfhandle), M("_get_osfhandle", f_get_osfhandle), M("_wopen", f_wopen), M("_read", f_read), M("_write", f_write), M("_close", f_close), M("_lseek", f_lseek),
     M("_tell", f_tell), M("_eof", f_eof), M("_filelength", f_filelength), M("_access", f_access), M("remove", f_remove),
-    M("_unlink", f_remove), M("rename", f_rename), M("_mkdir", f_mkdir), M("_chdir", f_chdir), M("_getcwd", f_getcwd),
+    M("_unlink", f_remove), M("rename", f_rename), M("_mkdir", f_mkdir), M("_rmdir", f_rmdir), M("_chdir", f_chdir), M("_getcwd", f_getcwd),
     M("_stati64", f_stati64), M("_fstati64", f_fstati64),
     M("_stat", f_stat), M("_findfirst", f_findfirst), M("_findnext", f_findnext), M("_findclose", f_findclose),
     { NULL, NULL, 0, NULL }
