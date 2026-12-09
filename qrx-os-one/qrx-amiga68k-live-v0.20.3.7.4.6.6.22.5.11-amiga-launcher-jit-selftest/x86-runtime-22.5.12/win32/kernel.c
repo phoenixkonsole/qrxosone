@@ -305,6 +305,17 @@ uint32_t qw_data_import(qwin *w, const char *dll, const char *name)
     if (!strcmp(name, "__initenv") || !strcmp(name, "_environ")) { if (!g_initenv) { uint32_t arr = qw_data(w, 8); g_initenv = qw_data(w, 4); WR32(g_initenv, arr); } return g_initenv; }
     if (!strcmp(name, "__lc_codepage")) { static uint32_t g_codepage; if (!g_codepage) { g_codepage = qw_data(w, 4); WR32(g_codepage, 1252); } return g_codepage; }
     if (!strcmp(name, "__mb_cur_max")) { static uint32_t g_mbmax; if (!g_mbmax) { g_mbmax = qw_data(w, 4); WR32(g_mbmax, 1); } return g_mbmax; }
+    if (!strcmp(name, "_pctype") || !strcmp(name, "_pwctype")) {
+        /* MS ctype table (C locale): pointer to short[256], index -1 (EOF) in front */
+        static uint32_t g_pct, g_tab;
+        if (!g_pct) { int c; g_tab = qw_data(w, 2 * 257);
+            for (c = 0; c < 256; c++) { int f = 0;
+                if (c < 128) { if (isupper(c)) f |= 1; if (islower(c)) f |= 2; if (isdigit(c)) f |= 4; if (isspace(c)) f |= 8;
+                    if (ispunct(c)) f |= 0x10; if (iscntrl(c)) f |= 0x20; if (c == ' ') f |= 0x40; if (isxdigit(c)) f |= 0x80; if (isalpha(c)) f |= 0x100; }
+                x86_wr8(C, g_tab + 2 + 2 * c, (uint8_t)f); x86_wr8(C, g_tab + 3 + 2 * c, (uint8_t)(f >> 8)); }
+            g_pct = qw_data(w, 4); WR32(g_pct, g_tab + 2); }
+        return g_pct;
+    }
     if (!strcmp(name, "_adjust_fdiv")) { static uint32_t g_adj; if (!g_adj) g_adj = qw_data(w, 4); return g_adj; }   /* 0: no Pentium FDIV fix */
     if (!strcmp(name, "_mbctype")) { static uint32_t g_mbt; if (!g_mbt) g_mbt = qw_data(w, 260); return g_mbt; }
     if (!strcmp(name, "_fmode")) { if (!g_fmode) g_fmode = qw_data(w, 4); return g_fmode; }
@@ -640,6 +651,12 @@ FN(m_longjmp) {
     qw_api_jump();
     return val;
 }
+FN(m_pctype_func) { return RD32(qw_data_import(w, 0, "_pctype")); (void)a; }
+FN(m_isctype) { uint32_t t = RD32(qw_data_import(w, 0, "_pctype")); int c = (int)a[0];
+    if (c < -1 || c > 255) return 0; return (uint32_t)(x86_rd8(C, t + 2 * c) | (x86_rd8(C, t + 2 * c + 1) << 8)) & a[1]; }
+/* SEH frame handler of MSVC code: no scope-table walk; let the exception go on to the next handler */
+FN(m_except_handler3) { UNUSED; return 1; }
+FN(m_XcptFilter) { UNUSED; return 0; }
 FN(m_islower) { UNUSED; return (uint32_t)islower((int)(a[0] & 0xFF)); }
 FN(m_isupper) { UNUSED; return (uint32_t)isupper((int)(a[0] & 0xFF)); }
 FN(m_setmode) { UNUSED; return 0x8000u; }
@@ -820,8 +837,8 @@ FN(k_GetProcAddress) {
         return pe_export(w, m, n, 0);
     }
     if (a[0] < QW_MODBASE || idx >= QW_NKNOWN) return 0;
-    if (a[1] < 0x10000u) return 0;
-    qw_rd_str(w, a[1], n, 64);
+    if (a[1] < 0x10000u) snprintf(n, sizeof(n), "#%u", a[1]);   /* by ordinal: the tables name them "#n" */
+    else qw_rd_str(w, a[1], n, 64);
     e = qw_find_hle(known_dlls[idx], n);
     if (!e && qw_host_has(w, n)) return qw_thunk(w, known_dlls[idx], n);
     /* data exports too (msvcrt's __lc_codepage, _iob ...), as an import would get them */
@@ -1671,7 +1688,7 @@ const qhle qw_misc[] = {
     MS("sqrt", m_sqrt), MS("floor", m_floor), MS("ceil", m_ceil), MS("fabs", m_fabs), MS("pow", m_pow), MS("fmod", m_fmod), MS("modf", m_modf),
     MS("_ftol", m_ftol), MS("_CIpow", m_CIpow), MS("_CIsin", m_CIsin), MS("_CIcos", m_CIcos), MS("_CItan", m_CItan), MS("_CIasin", m_CIasin), MS("_CIacos", m_CIacos), MS("_CIatan", m_CIatan), MS("_CIexp", m_CIexp), MS("_CIlog", m_CIlog), MS("_CIlog10", m_CIlog10), MS("_CIsqrt", m_CIsqrt), MS("_CIsinh", m_CIsinh), MS("_CIcosh", m_CIcosh), MS("_CItanh", m_CItanh), MS("_CIatan2", m_CIatan2), MS("_CIfmod", m_CIfmod),
     MS("bsearch", m_bsearch), MS("qsort", m_qsort), MS("_errno", m_errno),
-    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("isupper", m_isupper), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
+    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("__pctype_func", m_pctype_func), MS("_isctype", m_isctype), MS("_except_handler3", m_except_handler3), MS("_XcptFilter", m_XcptFilter), MS("isupper", m_isupper), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
     AD("RegOpenKeyExW", a_RegOpenKeyExW, 5), AD("RegCreateKeyExW", a_RegCreateKeyExW, 9), AD("RegCloseKey", a_RegCloseKey, 1),
     AD("RegQueryValueExW", a_RegQueryValueExW, 6), AD("RegSetValueExW", a_RegSetValueExW, 6),
     { "comctl32", "CreateStatusWindowW", 4, c_CreateStatusWindowW }, { "comctl32", "CreateStatusWindowA", 4, c_CreateStatusWindowA },

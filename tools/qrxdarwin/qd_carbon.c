@@ -232,7 +232,13 @@ static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char 
     case 0x70646F63: sub = "Pictures"; break;
     case 0x646F776E: sub = "Downloads"; break;                   /* 'down' */
     case 0x73697465: sub = "Sites"; break;                       /* 'site' */
+    case 0x63757372: sub = "."; break;                           /* 'cusr': the home folder */
+    case 0x6672616D: sub = "Library/Frameworks"; break;          /* 'fram' */
+    case 0x70756262: sub = "Public"; break;                      /* 'pubb' */
+    case 0x75746D70: sub = "tmp"; break;                         /* 'utmp': temporary items */
+    case 0xC46E6574: sub = "Library/Internet Plug-Ins"; break;   /* 'ƒnet' */
     default:
+        if (!getenv("QRX_DARWIN_ANY_FOLDER")) return fnfErr;   /* an unknown type: no such folder (QRX_DARWIN_ANY_FOLDER: a Library folder by its code) */
         other[0] = (char)(type >> 24); other[1] = (char)(type >> 16); other[2] = (char)(type >> 8); other[3] = (char)type;
         other[4] = 0;
         for (int i = 0; i < 4; i++) if (other[i] == '/' || !other[i]) other[i] = '_';
@@ -248,7 +254,8 @@ static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char 
         /* user folders of an account (any type in the user domain): made too */
         if (domain != -32763 && domain != -32767 && !create && type != 0x646C6962 && type != 0x70726566 && type != 0x74656D70 && type != 0x646F6373 &&
             type != 0x61737570 && type != 0x63616368 && type != 0x6465736B && type != 0x64657363 && type != 0x666F6E74 &&
-            type != 0x7573726D && type != 0x6D646F63 && type != 0x70646F63 && type != 0x646F776E)
+            type != 0x7573726D && type != 0x6D646F63 && type != 0x70646F63 && type != 0x646F776E && type != 0x63757372 &&
+            type != 0x70756262 && type != 0x75746D70)
             return fnfErr;
         if (mkdirs(path))
             return oserr(errno);
@@ -262,7 +269,11 @@ static void f_FSPathMakeRef(qd_t *q)
     char b[4096];
     const char *p = qd_host_path(q, qd_str(q, A(0)), b, sizeof b);
     struct stat st;
-    if (stat(p, &st)) { RET(oserr(errno)); return; }
+    if (stat(p, &st)) {
+        if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSPathMakeRef %s: %s\n", p, strerror(errno));
+        RET(oserr(errno));
+        return;
+    }
     make_ref(q, A(1), p);
     if (A(2))
         *qd_ptr(q, A(2)) = S_ISDIR(st.st_mode);
@@ -1053,7 +1064,10 @@ static void pb_catinfo(qd_t *q, uint32_t pb, int hfile)
     uint32_t dirid = qd_r32(q, pb + 48), name = qd_r32(q, pb + 18);
     if (index > 0) {
         const char *d = dir_path(dirid ? dirid : (default_dir ? default_dir : 2));
-        if (!d || dir_entry(d, index, path, sizeof path)) { pb_done(q, pb, fnfErr, 0); return; }
+        int bad = !d || dir_entry(d, index, path, sizeof path);
+        if (getenv("QRX_DARWIN_TRACE_FILES"))
+            fprintf(stderr, "qrx-darwin: catinfo dir %u (%s) #%d -> %s\n", dirid, d ? d : "?", index, bad ? "none" : path);
+        if (bad) { pb_done(q, pb, fnfErr, 0); return; }
         put_pname(q, name, path);
     } else if (index < 0 && !hfile) {
         const char *d = dir_path(dirid ? dirid : (default_dir ? default_dir : 2));

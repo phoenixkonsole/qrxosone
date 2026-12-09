@@ -780,7 +780,9 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   Systemversion).
 - dos `NextDosEntry`/`FindDosEntry` (2026-12-09): LockDosList baut die Liste jedes Mal neu, auf
   AROS aus der DosList des Systems (Volumes, Geräte, Assigns), sonst aus den `--assign`-Namen.
-  Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40).
+  Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40). Geräte und
+  Volumes tragen in dol_Task den Handler-Port der Dateien (Dateimanager wie EasyFiles lassen
+  Einträge ohne dol_Task als nicht eingehängt weg; vorher fehlten QRXSYS: und RAM Disk:).
 - MUI: `MUIM_Application_Input(&sigs)` wird wie NewInput behandelt (nur Ausgabe). Scintilla.mcc
   wird ein TextEditor, auch als Oberklasse in MUI_CreateCustomClass und bei NewObject.
 - Direkte SysV-Sprünge in Vektoren, deren HLE-Funktion die 68k-Form hat: `qrx_mos_direct_func`

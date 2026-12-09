@@ -1465,8 +1465,10 @@ static int kq_head, kq_tail;
 
 static void *get_proc(const char *n) { return SDL_GL_GetProcAddress(n); }
 
+static void screen_env(void);
 static void host_window(int w, int h)
 {
+    screen_env();
     /* tiny drawables are renderer probes (Halo checks the renderer in a 10x10 window): they do not
      * size the window, whose surface does not follow every later resize (SDL's offscreen driver) */
     if (w > 0 && h > 0 && (w >= 64 || h >= 64)) {
@@ -1648,12 +1650,84 @@ static void scripted_keys(void)
     }
 }
 
+/* ======== the 2D screen: windows of Carbon programs without OpenGL ======== */
+/* their ports' pixels are composited (bottom to top, at their global bounds) onto a desktop and
+ * shown in the host window; programs with an AGL context draw the screen themselves */
+static int dirty_2d;
+static uint32_t last_2d_ms;
+static void screenshot(void);
+static uint32_t current_ctx;
+static int gl_program;              /* made an AGL context: it draws the screen itself */
+static int win_2d;                  /* the host window was made for 2D windows only */
+int qd_window_list(qd_t *q, uint32_t *out, int max);
+void qd_window_bounds(qd_t *q, uint32_t w, int *t, int *l, int *b, int *r);
+void qd_host_mark_2d(void) { dirty_2d = 1; if (getenv("QRX_DARWIN_DEBUG_2D")) fprintf(stderr, "qrx-darwin: 2d dirty\n"); }
+static void show_2d(qd_t *q)
+{
+    uint32_t now = mono_ms();
+    if (now - last_2d_ms < 15) return;
+    last_2d_ms = now;
+    dirty_2d = 0;
+    if (getenv("QRX_DARWIN_DEBUG_2D")) fprintf(stderr, "qrx-darwin: 2d compose\n");
+    if (!win) win_2d = 1;
+    host_window(0, 0);
+    int W = win_w, H = win_h;
+    static uint32_t *desk;
+    static int dw, dh;
+    if (dw != W || dh != H) { free(desk); desk = malloc((size_t)W * H * 4); dw = W; dh = H; }
+    for (int i = 0; i < W * H; i++) desk[i] = 0xFF997F6Eu;             /* desktop: blue-grey 6E7F99 (R is the low byte) */
+    uint32_t ws[256];
+    int n = qd_window_list(q, ws, 256);
+    for (int k = 0; k < n; k++) {
+        uint32_t port = qd_window_port(q, ws[k]);
+        int t, l, b, r;
+        qd_window_bounds(q, ws[k], &t, &l, &b, &r);
+        uint32_t pm = qd_r32(q, qd_r32(q, port + 4));
+        uint32_t base = qd_r32(q, pm);
+        int bpr = qd_r16(q, pm + 4) & 0x3FFF, depth = qd_r16(q, pm + 32);
+        for (int y = t; y < b; y++) {
+            if (y < 0 || y >= H) continue;
+            const uint8_t *src = qd_ptr(q, base + (uint32_t)(y - t) * bpr);
+            uint32_t *dst = desk + (size_t)y * W;
+            for (int x = l; x < r; x++) {
+                if (x < 0 || x >= W) continue;
+                uint8_t R, G, B;
+                if (depth == 16) {
+                    unsigned v = (unsigned)src[2 * (x - l)] << 8 | src[2 * (x - l) + 1];
+                    R = (uint8_t)(((v >> 10) & 31) * 255 / 31); G = (uint8_t)(((v >> 5) & 31) * 255 / 31); B = (uint8_t)((v & 31) * 255 / 31);
+                } else {
+                    const uint8_t *p = src + 4 * (x - l);
+                    R = p[1]; G = p[2]; B = p[3];
+                }
+                dst[x] = 0xFF000000u | (uint32_t)B << 16 | (uint32_t)G << 8 | R;
+            }
+        }
+    }
+    /* draw it into the back buffer, rows bottom up */
+    glp_glViewport(0, 0, W, H);
+    glp_glMatrixMode(GL_PROJECTION); glp_glLoadIdentity();
+    glp_glMatrixMode(GL_MODELVIEW); glp_glLoadIdentity();
+    glp_glDisable(GL_DEPTH_TEST); glp_glDisable(GL_BLEND); glp_glDisable(GL_TEXTURE_2D);
+    glp_glPixelStorei(GL_UNPACK_SWAP_BYTES, 0);
+    glp_glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glp_glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glp_glPixelZoom(1, -1);
+    glp_glRasterPos2f(-1, 1);
+    glp_glDrawPixels(W, H, GL_RGBA, GL_UNSIGNED_BYTE, desk);
+    glp_glPixelZoom(1, 1);
+    glp_glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
+    frames++;
+    screenshot();
+    SDL_GL_SwapWindow(win);
+}
+
 void qd_host_pump(qd_t *q)
 {
     if (!start_ms) start_ms = mono_ms() ? mono_ms() : 1;
     scripted_keys();
     qd_sound_pump(q);
     qd_classic_pump(q);
+    if (dirty_2d && !current_ctx && !gl_program) show_2d(q);
     if (!win) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -1686,7 +1760,17 @@ int qd_host_next_key(int *down, int *code, int *ch)
     kq_tail = (kq_tail + 1) % KQ;
     return 1;
 }
-void qd_host_screen(int *w, int *h) { *w = win_w; *h = win_h; }
+/* QRX_DARWIN_SCREEN=WxH: the screen size programs see before they choose one (default 640x480) */
+static void screen_env(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    const char *e = getenv("QRX_DARWIN_SCREEN");
+    int w, h;
+    if (e && sscanf(e, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200) { win_w = w; win_h = h; }
+}
+void qd_host_screen(int *w, int *h) { screen_env(); *w = win_w; *h = win_h; }
 static int win_w_(void) { return win_w; }
 static int win_h_(void) { return win_h; }
 void qd_host_set_screen(int w, int h) { win_w = w; win_h = h; }
@@ -1753,6 +1837,14 @@ static void a_CreateContext(qd_t *q)
     uint32_t base = qd_data_alloc(q, 8 + 4 * (QD_GL_SLOTS + 1) + 256, 16);
     qd_w32(q, base, AGL_MAGIC);
     uint32_t ctx = base + 8;
+    gl_program = 1;
+    if (win && win_2d) {          /* a window made for a dialog: the program's GL window gets its own size */
+        SDL_GL_DeleteContext(glctx);
+        SDL_DestroyWindow(win);
+        win = NULL;
+        glctx = NULL;
+        win_2d = 0;
+    }
     qd_w32(q, ctx, ctx);                         /* rend: passed back to us as the first argument */
     for (int i = 0; i < QD_GL_SLOTS; i++)
         qd_w32(q, ctx + 4 + 4 * i, slot_stubs[i]);

@@ -793,6 +793,8 @@ static void f_lseek(qd_t *q)
     if (r < 0) fail(q);
     ret64(q, (uint64_t)r);
 }
+static void f_fsync(qd_t *q) { CHECK(fsync((int)A(0))); }
+static void f_ftruncate(qd_t *q) { CHECK(ftruncate((int)A(0), (off_t)((uint64_t)A(1) << 32 | A(2)))); }
 static void f_unlink(qd_t *q) { char b[4096]; CHECK(unlink(host(q, A(0), b))); }
 static void f_rmdir(qd_t *q) { char b[4096]; CHECK(rmdir(host(q, A(0), b))); }
 static void f_mkdir(qd_t *q) { char b[4096]; CHECK(mkdir(host(q, A(0), b), (mode_t)A(1))); }
@@ -806,6 +808,17 @@ static void f_dup2(qd_t *q) { CHECK(dup2((int)A(0), (int)A(1))); }
 static void f_readlink(qd_t *q) { char b[4096]; CHECK(readlink(host(q, A(0), b), (char *)P(1), A(2))); }
 static void f_symlink(qd_t *q) { char b[4096], c[4096]; CHECK(symlink(host(q, A(0), b), host(q, A(1), c))); }
 static void f_chmod(qd_t *q) { char b[4096]; CHECK(chmod(host(q, A(0), b), (mode_t)A(1))); }
+/* fnmatch(pattern, string, flags) */
+#include <fnmatch.h>
+static void f_fnmatch(qd_t *q)
+{
+    int fl = 0, d = (int)A(2);
+    if (d & 1) fl |= FNM_NOESCAPE;
+    if (d & 2) fl |= FNM_PATHNAME;
+    if (d & 4) fl |= FNM_PERIOD;
+    if (d & 16) fl |= FNM_CASEFOLD;
+    RET(fnmatch(S(0), S(1), fl) ? 1 : 0);          /* FNM_NOMATCH is 1 on Darwin */
+}
 /* signals: nothing is delivered to the program; sigaction/signal report an empty previous handler */
 static void f_sigaction(qd_t *q) { if (A(2)) memset(qd_ptr(q, A(2)), 0, 12); RET(0); }
 static void f_signal(qd_t *q) { RET(0); }
@@ -1355,10 +1368,10 @@ const qd_export_t qd_libsystem[] = {
     { "_asprintf", f_asprintf }, { "_vasprintf", f_vasprintf }, { "_sscanf", f_sscanf },
     /* files */
     { "_stat", f_stat }, { "_lstat", f_lstat }, { "_fstat", f_fstat }, { "_open", f_open }, { "_close", f_close },
-    { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
+    { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_ftruncate", f_ftruncate }, { "_fsync", f_fsync }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
     { "_mkdir", f_mkdir }, { "_rename", f_rename }, { "_access", f_access }, { "_chdir", f_chdir },
     { "_getcwd", f_getcwd }, { "_isatty", f_isatty }, { "_dup", f_dup }, { "_dup2", f_dup2 },
-    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_sigaction", f_sigaction }, { "_signal", f_signal }, { "_mkstemp", f_mkstemp }, { "_mkdtemp", f_mkdtemp },
+    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_sigaction", f_sigaction }, { "_fnmatch", f_fnmatch }, { "_signal", f_signal }, { "_mkstemp", f_mkstemp }, { "_mkdtemp", f_mkdtemp },
     { "_realpath", f_realpath }, { "_opendir", f_opendir }, { "_readdir", f_readdir }, { "_readdir_r", f_readdir_r },
     { "___udivdi3", f___udivdi3 }, { "___umoddi3", f___umoddi3 }, { "___divdi3", f___divdi3 }, { "___moddi3", f___moddi3 },
     { "___cmpdi2", f___cmpdi2 }, { "___ucmpdi2", f___ucmpdi2 }, { "___floatdidf", f___floatdidf },
@@ -1412,7 +1425,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_cg, qd_text, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
