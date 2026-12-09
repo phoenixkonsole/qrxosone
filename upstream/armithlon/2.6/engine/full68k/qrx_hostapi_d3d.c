@@ -573,6 +573,45 @@ static unsigned fvf_stride(uint32_t f){
     return s;
 }
 static float vtx_psize;          /* D3DFVF_PSIZE of the vertex read last */
+static uint32_t lg_rs[256];
+/* Fixed-function lighting of the DirectX 7 device, for programs that set a material (Blitz3D fades
+   and tints its entities so): emissive + ambient + the lights' diffuse by N.L, alpha from the
+   diffuse source. Untransformed vertices only; specular is left out. */
+typedef struct { uint32_t type; float dif[4], amb[4], pos[3], dir[3], range, a0, a1, a2; bool on; } LgLight;
+static LgLight lg_lights[8];
+static float lg_mat[4][4];                /* diffuse, ambient, specular, emissive: r g b a */
+static bool lg_mat_set, lg_light_draw;
+static void argb4(uint32_t c,float *o){o[0]=((c>>16)&255u)/255.f;o[1]=((c>>8)&255u)/255.f;o[2]=(c&255u)/255.f;o[3]=(c>>24)/255.f;}
+static void lg_light_vertex(float x,float y,float z,const float *n,bool has_col,uint32_t col,QRXHGVertex *v){
+    float vc[4]={1,1,1,1},dif[4],amb[4],emi[4],out[3],ga[4];
+    if(has_col)argb4(col,vc);
+    /* COLORVERTEX (141): the material sources (145 diffuse, 147 ambient, 148 emissive) 0 material, 1 color1 */
+    bool cv=lg_rs[141]!=0&&has_col;
+    for(int k=0;k<4;k++){dif[k]=cv&&lg_rs[145]==1?vc[k]:lg_mat[0][k];amb[k]=cv&&lg_rs[147]==1?vc[k]:lg_mat[1][k];emi[k]=cv&&lg_rs[148]==1?vc[k]:lg_mat[3][k];}
+    argb4(lg_rs[139],ga);                 /* AMBIENT */
+    for(int k=0;k<3;k++)out[k]=emi[k]+ga[k]*amb[k];
+    const float *w=m_world.m;
+    float px=x*w[0]+y*w[4]+z*w[8]+w[12],py=x*w[1]+y*w[5]+z*w[9]+w[13],pz=x*w[2]+y*w[6]+z*w[10]+w[14];
+    float nx=0,ny=0,nz=0;
+    if(n){nx=n[0]*w[0]+n[1]*w[4]+n[2]*w[8];ny=n[0]*w[1]+n[1]*w[5]+n[2]*w[9];nz=n[0]*w[2]+n[1]*w[6]+n[2]*w[10];
+        float l=sqrtf(nx*nx+ny*ny+nz*nz);if(l>0){nx/=l;ny/=l;nz/=l;}}
+    for(int i=0;i<8;i++){
+        const LgLight *L=&lg_lights[i];
+        if(!L->on)continue;
+        float lx,ly,lz,att=1.f;
+        if(L->type==3){lx=-L->dir[0];ly=-L->dir[1];lz=-L->dir[2];}
+        else{
+            lx=L->pos[0]-px;ly=L->pos[1]-py;lz=L->pos[2]-pz;
+            float d=sqrtf(lx*lx+ly*ly+lz*lz);
+            if(L->range>0&&d>L->range)continue;
+            float q=L->a0+L->a1*d+L->a2*d*d;att=q>0?1.f/q:1.f;
+        }
+        float l=sqrtf(lx*lx+ly*ly+lz*lz);if(l>0){lx/=l;ly/=l;lz/=l;}
+        float nl=n?nx*lx+ny*ly+nz*lz:0;if(nl<0)nl=0;
+        for(int k=0;k<3;k++)out[k]+=att*(L->amb[k]*amb[k]+L->dif[k]*dif[k]*nl);
+    }
+    v->r=out[0]>1?1:out[0];v->g=out[1]>1?1:out[1];v->b=out[2]>1?1:out[2];v->a=dif[3]>1?1:dif[3]<0?0:dif[3];
+}
 static void read_vertex(x86cpu *c,uint32_t p,const M4 *wvp,QRXHGVertex *v){
     float x=api_float(x86_rd32(c,p)),y=api_float(x86_rd32(c,p+4)),z=api_float(x86_rd32(c,p+8));
     uint32_t q=p+12;
@@ -588,13 +627,16 @@ static void read_vertex(x86cpu *c,uint32_t p,const M4 *wvp,QRXHGVertex *v){
         v->z=x*m[2]+y*m[6]+z*m[10]+m[14];
         v->w=x*m[3]+y*m[7]+z*m[11]+m[15];
     }
-    if(fvf&0x10u)q+=12;
+    float nrm[3];bool has_n=false;
+    if(fvf&0x10u){nrm[0]=api_float(x86_rd32(c,q));nrm[1]=api_float(x86_rd32(c,q+4));nrm[2]=api_float(x86_rd32(c,q+8));has_n=true;q+=12;}
     if(fvf&0x20u){vtx_psize=api_float(x86_rd32(c,q));q+=4;}
     v->r=v->g=v->b=v->a=1.f;
+    uint32_t col=0;
     if(fvf&0x40u){
-        uint32_t col=x86_rd32(c,q);q+=4;
+        col=x86_rd32(c,q);q+=4;
         v->r=((col>>16)&255u)/255.f;v->g=((col>>8)&255u)/255.f;v->b=(col&255u)/255.f;v->a=(col>>24)/255.f;
     }
+    if(lg_light_draw&&(fvf&0xEu)!=4)lg_light_vertex(x,y,z,has_n?nrm:NULL,(fvf&0x40u)!=0,col,v);
     if(fvf&0x80u)q+=4;
     v->u=v->v=0;
     if((fvf>>8)&15u){
@@ -1227,7 +1269,6 @@ static bool lg_tracing(void){
 /* The render states as the program set them, for GetRenderState: programs keep a cache of them
  * and set only what they read back as different (Final Reality asks about 1200 times a frame).
  * Defaults as Direct3D 5-7 has them. */
-static uint32_t lg_rs[256];
 static M4 lg_tf[4];               /* GetTransform: world, view, projection as set */
 static void lg_rs_defaults(void){
     memset(lg_rs,0,sizeof lg_rs);
@@ -1249,6 +1290,10 @@ static void lg_rs_defaults(void){
     lg_rs[37]=0x3F800000u;        /* FOGTABLEEND 1.0f */
     lg_rs[38]=0x3F800000u;        /* FOGTABLEDENSITY 1.0f */
     lg_rs[43]=1;lg_rs[44]=1;      /* TEXTUREADDRESSU, TEXTUREADDRESSV: WRAP */
+    lg_rs[137]=1;                 /* LIGHTING */
+    lg_rs[141]=1;lg_rs[145]=1;    /* COLORVERTEX, DIFFUSEMATERIALSOURCE: COLOR1 */
+    lg_rs[146]=2;                 /* SPECULARMATERIALSOURCE: COLOR2 */
+    memset(lg_lights,0,sizeof lg_lights);lg_mat_set=false;
     for(int i=0;i<4;i++)lg_tf[i]=(M4)M_ID_INIT;
 }
 DF(L_Open){NOARGS;bb_w=a[0];bb_h=a[1];qrx_hg_open(bb_w,bb_h);ensure_state();is8=false;lg_rs_defaults();return D3D_OK;}
@@ -1418,7 +1463,15 @@ static void legacy_draw(x86cpu *c,uint32_t type,uint32_t f,uint32_t verts,uint32
         }
         fprintf(stderr,"[D3DT]   v0 %.3f %.3f %.3f %.3f col %08x spec %08x\n",api_float(x86_rd32(c,vp)),api_float(x86_rd32(c,vp+4)),api_float(x86_rd32(c,vp+8)),api_float(x86_rd32(c,vp+12)),(unsigned)x86_rd32(c,vp+16),(unsigned)x86_rd32(c,vp+20));
     }
+    lg_light_draw=lg_mat_set&&lg_rs[137]!=0;
+    if(lg_tracing()){
+        QRXHGVertex tv;M4 id=M_ID_INIT;uint32_t i0=idx?x86_rd16(c,idx):0;
+        read_vertex(c,verts+i0*stride,&id,&tv);
+        fprintf(stderr,"[D3DT]   lit %d rgba %.2f %.2f %.2f %.2f mat dif %.2f %.2f %.2f %.2f emi %.2f %.2f %.2f cv %u src %u amb %08x lights %d%d\n",lg_light_draw,tv.r,tv.g,tv.b,tv.a,
+            lg_mat[0][0],lg_mat[0][1],lg_mat[0][2],lg_mat[0][3],lg_mat[3][0],lg_mat[3][1],lg_mat[3][2],(unsigned)lg_rs[141],(unsigned)lg_rs[145],(unsigned)lg_rs[139],lg_lights[0].on,lg_lights[1].on);
+    }
     draw_verts_tex(c,type,prims,verts,stride,idx,tex);
+    lg_light_draw=false;
     st.vx=vx;st.vy=vy;st.vw=vw;st.vh=vh;
     st.alpha_test=at;st.alpha_func=af;st.alpha_ref=ar;
     cur_tex_handle=saved;
@@ -1435,6 +1488,21 @@ DF(L_DrawVB){
     return D3D_OK;
 }
 DF(L_DrawIndexedVB3){legacy_draw(c,a[1],x86_rd32(c,a[2]+12),x86_rd32(c,a[2]+8),x86_rd32(c,a[2]+20),0,a[3],a[4]);return D3D_OK;}
+/* (dev, D3DMATERIAL7*): diffuse, ambient, specular, emissive, power */
+DF(L_Material){NOARGS;if(!a[1])return D3DERR_INVALIDCALL;for(int i=0;i<16;i++)lg_mat[i/4][i%4]=api_float(x86_rd32(c,a[1]+(uint32_t)i*4u));lg_mat_set=true;return D3D_OK;}
+/* (dev, index, D3DLIGHT7*): type, diffuse, specular, ambient, position, direction, range, falloff, att0-2 */
+DF(L_Light){
+    NOARGS;
+    if(a[1]>=8||!a[2])return a[1]>=8?D3D_OK:D3DERR_INVALIDCALL;
+    LgLight *L=&lg_lights[a[1]];uint32_t p=a[2];
+    L->type=x86_rd32(c,p);
+    for(int k=0;k<4;k++){L->dif[k]=api_float(x86_rd32(c,p+4u+(uint32_t)k*4u));L->amb[k]=api_float(x86_rd32(c,p+36u+(uint32_t)k*4u));}
+    for(int k=0;k<3;k++){L->pos[k]=api_float(x86_rd32(c,p+52u+(uint32_t)k*4u));L->dir[k]=api_float(x86_rd32(c,p+64u+(uint32_t)k*4u));}
+    L->range=api_float(x86_rd32(c,p+76));L->a0=api_float(x86_rd32(c,p+84));L->a1=api_float(x86_rd32(c,p+88));L->a2=api_float(x86_rd32(c,p+92));
+    if(L->a0==0&&L->a1==0&&L->a2==0)L->a0=1;
+    return D3D_OK;
+}
+DF(L_LightEnable){NOARGS;if(a[1]<8)lg_lights[a[1]].on=a[2]!=0;return D3D_OK;}
 DF(L_DrawIndexedVB7){
     uint32_t vb=a[2],stride=x86_rd32(c,vb+20);
     legacy_draw(c,a[1],x86_rd32(c,vb+12),x86_rd32(c,vb+8)+a[3]*stride,stride,a[4],a[5],a[6]);
@@ -1499,7 +1567,7 @@ const QRXHostApi qrx_api_d3d[]={
     {"D3DL_Open",2,L_Open},{"D3DL_LockRT",5,L_LockRT},{"D3DL_UnlockRT",5,L_UnlockRT},{"D3DL_Present",1,L_Present},{"D3DL_Scene",1,L_Scene},{"D3DL_ZBuf",1,L_ZBuf},{"D3DL_Viewport",4,L_Viewport},{"D3DL_Clear",7,Clear},
     {"D3DL_SetTransform",3,L_SetTransform},{"D3DL_SetRenderState",3,L_SetRenderState},{"D3DL_GetRenderState",3,L_GetRenderState},{"D3DL_GetTransform",3,L_GetTransform},{"D3DL_SetTexture3",3,L_SetTexture3},{"D3DL_SetTexture7",3,L_SetTexture7},
     {"D3DL_TextureStage",4,L_TextureStage},{"D3DL_Draw2",6,L_Draw2},{"D3DL_DrawIndexed2",8,L_DrawIndexed2},{"D3DL_DrawFVF",6,L_DrawFVF},
-    {"D3DL_DrawIndexedFVF",8,L_DrawIndexedFVF},{"D3DL_DrawVB",6,L_DrawVB},{"D3DL_DrawIndexedVB3",6,L_DrawIndexedVB3},{"D3DL_DrawIndexedVB7",8,L_DrawIndexedVB7},
+    {"D3DL_DrawIndexedFVF",8,L_DrawIndexedFVF},{"D3DL_DrawVB",6,L_DrawVB},{"D3DL_DrawIndexedVB3",6,L_DrawIndexedVB3},{"D3DL_DrawIndexedVB7",8,L_DrawIndexedVB7},{"D3DL_Material",2,L_Material},{"D3DL_Light",3,L_Light},{"D3DL_LightEnable",3,L_LightEnable},
     {"Direct3DCreate9",1,Direct3DCreate9},{"Direct3DCreate8",1,Direct3DCreate8},{"DebugSetMute",0,DebugSetMute},
     {NULL,0,NULL}
 };

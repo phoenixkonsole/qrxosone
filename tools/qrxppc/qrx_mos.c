@@ -1456,6 +1456,15 @@ static uint32_t service(qrx_mos_t *m, uint32_t svc)
         int32_t lvo = (int32_t)m->ppc.cpu.gpr[3];
         int li = find_lib_by_base(m, base);
         uint32_t r;
+        if (li < 0 && lvo < 0 && base > (uint32_t)-lvo && qrx_mos_valid(m, base + (uint32_t)lvo, 6) &&
+            qrx_mos_rd16(m, base + (uint32_t)lvo) == 0x4EF9) {
+            /* a base with a vector taken from an HLE library (input.device's PeekQualifier
+             * from qrx-input.hle): that library answers */
+            uint32_t t = qrx_mos_rd32(m, base + (uint32_t)lvo + 2);
+            if (t >= QRX_MOS_MAGIC_BASE && t < QRX_MOS_MAGIC_SVC && (t & 0xFFFFu) == (uint32_t)-lvo &&
+                ((t >> 16) & 0x0FFFu) < m->nlibs)
+                li = (int)((t >> 16) & 0x0FFFu);
+        }
         if (li < 0) {
             if (qrx_mos_native_call(m, base, lvo, &r)) {   /* a library loaded from a file */
                 if (!m->exited)

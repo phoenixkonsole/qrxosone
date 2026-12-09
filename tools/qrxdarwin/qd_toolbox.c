@@ -589,6 +589,9 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
     if (qd_r32(q, e + EV_CLASS) == FOURCC('w', 'i', 'n', 'd') && (qd_r32(q, e + EV_KIND) == 1 || qd_r32(q, e + EV_KIND) == 2)) {
         upd_clear(q, qd_r32(q, e + EV_WIN));              /* the update has been drawn (EndUpdate) */
     }
+    if (getenv("QRX_DARWIN_TRACE_EVENTS") && qd_r32(q, e + EV_CLASS) != FOURCC('w', 'i', 'n', 'd'))
+        fprintf(stderr, "qrx-darwin: event '%.4s' %u -> %d\n", (char *)&(uint32_t){ __builtin_bswap32(qd_r32(q, e + EV_CLASS)) },
+                qd_r32(q, e + EV_KIND), (int32_t)r);
     return r;
 }
 static void f_SendEventToEventTarget(qd_t *q) { RET(is_event(q, A(0)) ? dispatch_event(q, A(0), A(1)) : (uint32_t)paramErr); }
@@ -1341,7 +1344,13 @@ static void f_GlobalToLocal(qd_t *q)
     qd_w16(q, A(0), (uint16_t)((int16_t)qd_r16(q, A(0)) - dv));
     qd_w16(q, A(0) + 2, (uint16_t)((int16_t)qd_r16(q, A(0) + 2) - dh));
 }
-static void f_GetWindowActivationScope(qd_t *q) { if (A(1)) qd_w32(q, A(1), 1); RET(noErr); }   /* kWindowActivationScopeAll */
+/* kWindowActivationScopeAll (2) for documents and dialogs, Independent (1) for floating, utility, help, toolbar and overlay windows */
+static void f_GetWindowActivationScope(qd_t *q)
+{
+    uint32_t c = is_window(q, A(0)) ? qd_r32(q, A(0) + WN_CLASS) : 6;
+    if (A(1)) qd_w32(q, A(1), c == 5 || c == 8 || c == 10 || c == 12 || c == 14 ? 1 : 2);
+    RET(noErr);
+}
 static void f_HideWindow(qd_t *q) { if (is_window(q, A(0))) { qd_w32(q, A(0) + WN_VISIBLE, 0); qd_host_mark_2d(); } }
 static void f_IsWindowVisible(qd_t *q) { RET(is_window(q, A(0)) && qd_r32(q, A(0) + WN_VISIBLE)); }
 /* windows are never collapsed into the Dock here */
@@ -1589,7 +1598,8 @@ static void select_window(qd_t *q, uint32_t w)
 }
 static void f_SelectWindow(qd_t *q)
 {
-    front_window = 0; select_window(q, A(0));                       /* the previous front window gets kEventWindowDeactivated */
+    front_window = 0;                             /* no kEventWindowDeactivated for the old one: Opera crashes on it (open) */
+    select_window(q, A(0));
 }
 /* the topmost visible window at a global point; part: inContent 3, inDrag (title bar) 4 */
 static uint32_t window_at(qd_t *q, int x, int y, int *part)
@@ -1736,7 +1746,9 @@ static void f_LMGetHiliteRGB(qd_t *q) { put_rgb(q, A(0), 0xB5B5, 0xD5D5, 0xFFFF)
 static void f_GetThemeBrushAsColor(qd_t *q)   /* (brush, depth, isColor, RGBColor *) */
 {
     int32_t b = (int32_t)A(0);
-    if (b == 3 || b == 4) put_rgb(q, A(3), 0xB5B5, 0xD5D5, 0xFFFF);          /* highlights */
+    if (b == -3 || b == 19) put_rgb(q, A(3), 0xB5B5, 0xD5D5, 0xFFFF);        /* primary highlight, focus highlight */
+    else if (b == -4) put_rgb(q, A(3), 0xD4D4, 0xD4D4, 0xD4D4);             /* secondary (inactive) highlight */
+    else if (b == 3 || b == 4) put_rgb(q, A(3), 0xB5B5, 0xD5D5, 0xFFFF);
     else if (b == 2 || b == 6 || b == 52) put_rgb(q, A(3), 0, 0, 0);        /* black, primary text */
     else put_rgb(q, A(3), 0xFFFF, 0xFFFF, 0xFFFF);
     RET(noErr);

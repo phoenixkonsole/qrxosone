@@ -245,11 +245,15 @@ Tastatur (2026-12-09): `KLGetCurrentKeyboardLayout`, `KLGetKeyboardLayoutPropert
 eine US-Belegung mit Umschalt- und Feststelltaste; eine Taste, die ein Zeichen tippt, geht wie bei TSM zuerst als
 `kEventTextInputUnicodeForKeyEvent` hinaus (mit `kEventParamTextInputSendText`, `…SendKeyboardEvent`, `…SendSLRec`),
 erst danach als rohes Tastenereignis; Tastenereignisse tragen ihre Modifikatoren. Opera nimmt beides an und
-übersetzt die Taste, Text erscheint aber noch nicht im Adress- oder Formularfeld, und Klicks auf Links laden nichts
-(Koordinaten und `Button()` stimmen; die Ursache liegt noch in Operas Verarbeitung). Opera öffnet zwei
-Browserfenster übereinander (Speed Dial und die URL der Kommandozeile). Sendet `SelectWindow` dem vorigen Fenster
-`kEventWindowDeactivated`, stürzt Opera in jedem zweiten Lauf ab (Nullzeiger bei Framework-Adresse 0x204750);
-deshalb bleibt das vorerst aus.
+übersetzt die Taste. Damit Eingabefelder den Tastaturfokus bekommen, muss `GetWindowActivationScope` für
+Dokumentfenster und Dialoge `kWindowActivationScopeAll` (2) liefern; vorher kam `Independent` (1), und Opera
+behandelte das Fenster wie ein Hilfsfenster ohne Fokus. Jetzt funktionieren: URL ins Adressfeld tippen und mit
+Return laden, Links anklicken (Zurück-Knopf wird aktiv), Text in HTML-Formularfelder tippen (mit Umschalttaste),
+DOM-Mausereignisse (mousedown/up/click/move mit richtigen Koordinaten), JavaScript, Leistenknöpfe (Neu laden).
+`GetThemeBrushAsColor` kennt die Markierungsfarben −3/−4 (vorher Weiß). Opera öffnet mit einer URL auf der
+Kommandozeile zwei Browserfenster übereinander (Speed Dial und die URL). Sendet `SelectWindow` dem vorigen Fenster
+`kEventWindowDeactivated`, stürzt Opera in den meisten Läufen ab (Nullzeiger bei Framework-Adresse 0x204750), ebenso
+bei `<input autofocus>`; deshalb bleibt die Deaktivierung vorerst aus.
 Offen: Tastenkürzel über Menüs (Cmd-T ...) und
 die Menüleiste; Opera übernimmt beim allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand
 „maximiert“) und bekommt dadurch ein 1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0;
