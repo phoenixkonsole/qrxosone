@@ -721,9 +721,15 @@ int qa_gui_wait(qa_ctx *q)
         /* Linux: no input. The program runs on its timers until the run limit, then the
          * screenshots are written and it ends. */
         uint64_t left;
+        int ticks = 0;
+        for (i = 0; i < MAXWIN; i++)
+            if (g->w[i].used && (qa_rd32(q, g->w[i].win + L->Window_IDCMPFlags) & IDCMP_INTUITICKS)) ticks = 1;
+        if (ticks && (tw < 0 || tw > 100000)) tw = 100000;     /* IntuiTicks: ten a second */
         if (tw >= 0 && !over_limit(q, &left)) {
             if (tw > 0) usleep((useconds_t)((uint64_t)tw < left ? (uint64_t)tw : left));
-            if (qa_dev_due(q)) return 1;
+            if (ticks)
+                for (i = 0; i < MAXWIN; i++) if (g->w[i].used) post_msg(q, &g->w[i], IDCMP_INTUITICKS, 0, 0, 0, 0, 0);
+            if (qa_dev_due(q) || ticks) return 1;
             if (!over_limit(q, NULL)) return 1;
         }
         stop_idle(q);

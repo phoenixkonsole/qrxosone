@@ -2312,6 +2312,8 @@ static int exec_loop(qrx_mos_t *m)
         /* time slice over (counted across library calls): round robin at
          * the top level */
         /* (the top level: 0, AmigaOS 4 programs run their own code at depth 1) */
+        if (m->slice_used >= TASK_SLICE && m->heartbeat_ms && m->depth > 1)
+            heartbeat(m);       /* --heartbeat in a nested call too (its tasks run on there) */
         if (m->slice_used >= TASK_SLICE && (m->depth == 0 || (m->ext_magic && !m->cpu68_run && m->depth == 1))) {
             heartbeat(m);
             qrx_mos_timers(m);

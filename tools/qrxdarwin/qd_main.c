@@ -721,6 +721,8 @@ static void run(qd_t *q, int until_depth)
                 if (q->trace)
                     fprintf(stderr, "[%s(%x, %x, %x) lr %x t%x]\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5], q->p.cpu.lr, qd_thread_self(q) & 0xff);
                 stubs[n].fn(q);
+                if (q->trace > 1)               /* -tt: results too */
+                    fprintf(stderr, "  -> %x\n", q->p.cpu.gpr[3]);
                 if (watch_addr) {
                     uint32_t v = qd_r32(q, watch_addr);
                     if (v != watch_val) {
@@ -1266,6 +1268,8 @@ int main(int argc, char **argv)
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "-t"))
             q->trace = 1;
+        else if (!strcmp(argv[i], "-tt"))
+            q->trace = 2;
         else if (!strcmp(argv[i], "-s"))
             setenv("QRX_DARWIN_STATS", "1", 1);
         else if (!strcmp(argv[i], "--missing") && i + 1 < argc) {

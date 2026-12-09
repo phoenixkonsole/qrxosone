@@ -333,7 +333,7 @@ static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, s
     FILE *f = fopen(exe, "rb");
     uint8_t *a = NULL;
     long n;
-    uint32_t eocd = 0, cd, cdsize, count, delta, i, p;
+    uint32_t eocd = 0, cd, cdsize, count, delta, i, p, scan, total;
     int ok = 0;
     setup[0] = 0; prog[0] = 0; *nprog = 0;
     if (!f) return 0;
@@ -343,9 +343,21 @@ static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, s
     if (!ok) { free(a); return 0; }
     for (i = (uint32_t)n - 22u; i > 0 && i + 65557u > (uint32_t)n; i--) if (le32(a + i) == 0x06054B50u) { eocd = i; break; }
     if (!eocd) { free(a); return 0; }
+    mkdirs(dir);
+    total = 0;
+    /* InstallShield's ExeBuilder stub (Star Wars: Battle for Naboo) appends one small ZIP per
+       file, so every end record whose central directory checks out is one archive; a plain
+       WinZip extractor has just the one at the end. */
+    for (scan = 0; ok; scan = eocd + 22u) {
+        for (eocd = 0, i = scan; i + 22u <= (uint32_t)n; i++)
+            if (a[i] == 'P' && le32(a + i) == 0x06054B50u) {
+                uint32_t cs = le32(a + i + 12);
+                if (cs >= 46u && cs <= i && le32(a + i - cs) == 0x02014B50u && le32(a + i + 16) <= i - cs) { eocd = i; break; }
+            }
+        if (!eocd) break;
     count = le16(a + eocd + 10); cdsize = le32(a + eocd + 12); cd = le32(a + eocd + 16);
     delta = eocd - cdsize - cd;                              /* archive start in the file */
-    mkdirs(dir);
+    total += count;
     for (i = 0, p = eocd - cdsize; i < count && ok; i++) {
         uint32_t method, csize, usize, nl, xl, cl, lho, data;
         char name[260], path[1500];
@@ -375,8 +387,9 @@ static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, s
         if (!strchr(name, '/') && !strcasecmp(name, "setup.exe")) snprintf(setup, max, "%s", name);
         else if (!strchr(name, '/') && nl > 4 && !strcasecmp(name + nl - 4, ".exe")) { if (!prog[0]) snprintf(prog, pmax, "%s", name); (*nprog)++; }
     }
+    }
     free(a);
-    if (ok) qw_log(w, "WinZip: %u files unpacked into %s", (unsigned)count, dir);
+    if (ok) qw_log(w, "WinZip: %u files unpacked into %s", (unsigned)total, dir);
     return ok;
 }
 /* ---------------------------------------------------------------- ARJ self-extractor (DOS) */
@@ -652,6 +665,16 @@ int qw_ne_redirect(qwin *w, const char *path, char *out, size_t max)
                         snprintf(w->exe_win, sizeof(w->exe_win), "C:\\WINDOWS\\TEMP\\WZSE0.TMP\\%s", setup);
                         snprintf(out, max, "%s", run);
                         return 1;
+                    }
+                    if (image_kind(run) == 2) {
+                        /* a 16-bit InstallShield 3 starter in the archive (ExeBuilder's): its
+                           32-bit engine runs in the temporary folder */
+                        qw_fs_force_root(dir[0] ? dir : ".", sub);
+                        if (qw_ne_redirect(w, run, out, max)) {
+                            const char *eb = strrchr(out, '/');
+                            snprintf(w->exe_win, sizeof(w->exe_win), "C:\\WINDOWS\\TEMP\\WZSE0.TMP\\%s", eb ? eb + 1 : out);
+                            return 1;
+                        }
                     }
                 } else if (nprog == 1) {
                     /* No setup program: a self-extracting game (Need for Speed II's demo, whose

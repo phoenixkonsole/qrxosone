@@ -6,6 +6,8 @@
 #define _GNU_SOURCE
 #include "qd.h"
 
+#include <errno.h>
+#include <iconv.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1030,12 +1032,116 @@ static void f_GetProcessBundleLocation(qd_t *q)
     if (m) *m = 0;
     RET(qd_fsref_from_path(q, A(1), b));
 }
+/* Icon Services: no icon art yet; every icon is a valid placeholder reference */
+static uint32_t icon_seq;
+static void put_iconref(qd_t *q, uint32_t out) { if (out) qd_w32(q, out, 0x49430000u + (++icon_seq & 0xffff)); }
+static void f_GetIconRef(qd_t *q) { put_iconref(q, A(3)); RET(noErr); }                  /* (vRef, creator, type, IconRef *) */
+static void f_RegisterIconRefFromFSRef(qd_t *q) { put_iconref(q, A(3)); RET(noErr); }    /* (creator, type, FSRef *, IconRef *) */
+static void f_GetIconRefFromFile(qd_t *q) { put_iconref(q, A(1)); if (A(2)) qd_w16(q, A(2), 0); RET(noErr); }
+static void f_GetIconRefFromFileInfo(qd_t *q) { put_iconref(q, A(7)); if (A(8)) qd_w16(q, A(8), 0); RET(noErr); }
+static void f_GetIconRefFromTypeInfo(qd_t *q) { put_iconref(q, A(5)); RET(noErr); }
+/* Appearance: Lucida Grande 13 for the system fonts, 11 for the small ones */
+static void f_GetThemeFont(qd_t *q)    /* (ThemeFontID, ScriptCode, Str255 name, SInt16 *size, Style *) */
+{
+    static const char nm[] = "Lucida Grande";
+    if (A(2)) { qd_ptr(q, A(2))[0] = sizeof nm - 1; memcpy(qd_ptr(q, A(2) + 1), nm, sizeof nm - 1); }
+    uint32_t id = A(0);
+    if (A(3)) qd_w16(q, A(3), id == 1 || id == 4 || id == 7 || id == 101 || id == 105 ? 11 : id == 5 ? 9 : 13);
+    if (A(4)) *qd_ptr(q, A(4)) = 0;
+    RET(noErr);
+}
+static void put_rgb(qd_t *q, uint32_t a, unsigned r, unsigned g, unsigned b)
+{
+    if (!a) return;
+    qd_w16(q, a, r); qd_w16(q, a + 2, g); qd_w16(q, a + 4, b);
+}
+static void f_LMGetHiliteRGB(qd_t *q) { put_rgb(q, A(0), 0xB5B5, 0xD5D5, 0xFFFF); }
+static void f_GetThemeBrushAsColor(qd_t *q)   /* (brush, depth, isColor, RGBColor *) */
+{
+    int32_t b = (int32_t)A(0);
+    if (b == 3 || b == 4) put_rgb(q, A(3), 0xB5B5, 0xD5D5, 0xFFFF);          /* highlights */
+    else if (b == 2 || b == 6 || b == 52) put_rgb(q, A(3), 0, 0, 0);        /* black, primary text */
+    else put_rgb(q, A(3), 0xFFFF, 0xFFFF, 0xFFFF);
+    RET(noErr);
+}
+static void f_IsValidIconRef(qd_t *q) { RET(A(0) != 0); }
+static void f_GetThemeTextColor(qd_t *q) { put_rgb(q, A(3), 0, 0, 0); RET(noErr); }
 /* Authorization Services: no privileges to hand out */
 static void f_AuthorizationCreate(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0x41555448); RET(noErr); }
 static void f_AuthorizationCopyRights(qd_t *q) { if (A(4)) qd_w32(q, A(4), 0); RET((uint32_t)-60005); } /* errAuthorizationDenied */
 static void f_AuthorizationCopyInfo(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET((uint32_t)-60008); }
 static void f_LSOpenFromRefSpec(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-10814); }   /* kLSApplicationNotFoundErr */
 static void f_MPCurrentTaskID(qd_t *q) { RET(1); }
+/* Text Encoding Converter on iconv. TextEncoding = base | variant << 16 | format << 26 */
+static void f_CreateTextEncoding(qd_t *q) { RET((A(0) & 0xFFFF) | (A(1) & 0x3FF) << 16 | (A(2) & 0x3F) << 26); }
+static const char *tec_name(uint32_t e)
+{
+    uint32_t base = e & 0xFFFF, fmt = e >> 26;
+    switch (base) {
+    case 0x0000: return "MACINTOSH";
+    case 0x0100: case 0x0103: case 0x0104:          /* Unicode 2.0 / 3.x default */
+        return fmt == 2 ? "UTF-8" : fmt == 1 ? "UTF-7" : "UTF-16BE";
+    case 0x0201: return "ISO-8859-1";
+    case 0x0202: return "ISO-8859-2";
+    case 0x0205: return "ISO-8859-5";
+    case 0x0207: return "ISO-8859-7";
+    case 0x020F: return "ISO-8859-15";
+    case 0x0500: return "WINDOWS-1252";
+    case 0x0501: return "WINDOWS-1250";
+    case 0x0502: return "WINDOWS-1251";
+    case 0x0503: return "WINDOWS-1253";
+    case 0x0600: return "ASCII";
+    case 0x0A01: return "SHIFT_JIS";
+    case 0x0920: return "EUC-JP";
+    case 0x0930: return "EUC-KR";
+    case 0x0631: return "GB2312";
+    case 0x0A03: return "BIG5";
+    case 0x0A02: return "KOI8-R";
+    case 0x0001: return "SHIFT_JIS";                 /* kTextEncodingMacJapanese */
+    default: return "MACINTOSH";
+    }
+}
+#define MAX_TEC 64
+static iconv_t tecs[MAX_TEC];
+static void f_TECCreateConverter(qd_t *q)
+{
+    int i;
+    for (i = 1; i < MAX_TEC && tecs[i]; i++) ;
+    if (i >= MAX_TEC) { RET((uint32_t)-8783); return; }      /* kTECNoConversionPathErr */
+    iconv_t c = iconv_open(tec_name(A(2)), tec_name(A(1)));
+    if (c == (iconv_t)-1) { if (A(0)) qd_w32(q, A(0), 0); RET((uint32_t)-8783); return; }
+    tecs[i] = c;
+    if (A(0)) qd_w32(q, A(0), 0x54450000u | (uint32_t)i);
+    RET(noErr);
+}
+static iconv_t tec_of(uint32_t h) { uint32_t i = h & 0xFFFF; return (h >> 16) == 0x5445 && i < MAX_TEC ? tecs[i] : 0; }
+static void f_TECDisposeConverter(qd_t *q)
+{
+    iconv_t c = tec_of(A(0));
+    if (c) { iconv_close(c); tecs[A(0) & 0xFFFF] = 0; }
+    RET(noErr);
+}
+/* TECConvertText(conv, in, inLen, &inRead, out, outLen, &outLen) */
+static void f_TECConvertText(qd_t *q)
+{
+    iconv_t c = tec_of(A(0));
+    if (!c) { RET((uint32_t)-50); return; }
+    char *in = (char *)qd_ptr(q, A(1)), *out = (char *)qd_ptr(q, A(4));
+    size_t il = A(2), ol = A(5), il0 = il, ol0 = ol;
+    size_t r = iconv(c, &in, &il, &out, &ol);
+    int err = 0;
+    while (r == (size_t)-1 && errno == EILSEQ && il && ol) {      /* unmappable: '?' and go on */
+        *out++ = '?'; ol--; in++; il--;
+        r = iconv(c, &in, &il, &out, &ol);
+    }
+    if (r == (size_t)-1 && errno == E2BIG) err = -8785;           /* kTECOutputBufferFullStatus */
+    if (A(3)) qd_w32(q, A(3), (uint32_t)(il0 - il));
+    if (A(6)) qd_w32(q, A(6), (uint32_t)(ol0 - ol));
+    RET((uint32_t)err);
+}
+static void f_ATSFontIteratorCreate(qd_t *q) { if (A(4)) qd_w32(q, A(4), 0x41545349); RET(noErr); }
+static void f_ATSFontIteratorNext(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-980); }     /* kATSIterationCompleted */
+static void f_FontToScript(qd_t *q) { RET(0); }                                                     /* smRoman */
 static void f_GetMenuHandle(qd_t *q) { static uint32_t m; if (!m) { m = qd_malloc(q, 16); memset(qd_ptr(q, m), 0, 16); } RET(m); }
 
 /* alerts: printed; the default button is pressed */
@@ -1705,7 +1811,13 @@ const qd_export_t qd_toolbox[] = {
     Z(AuthorizationFree), Z(AuthorizationFreeItemSet), { "_AuthorizationExecuteWithPrivileges", f_AuthorizationCopyRights },
     N(SetMenuItemIconHandle), Z(InsertMenuItemTextWithCFString), Z(ChangeMenuItemAttributes), N(DeleteMenu),
     Z(SetApplicationDockTileMenu), Z(SetMenuTitleWithCFString), Z(CountMenuItemsWithCommandID), N(SetItemMark),
-    N(InvalidateMenuEnabling),
+    N(InvalidateMenuEnabling), X(CreateTextEncoding), X(TECCreateConverter), X(TECDisposeConverter), X(TECConvertText),
+    X(GetIconRef), X(RegisterIconRefFromFSRef), X(GetIconRefFromFile), X(GetIconRefFromFileInfo),
+    X(GetIconRefFromTypeInfo), Z(ReleaseIconRef), Z(AcquireIconRef), Z(UnregisterIconRef), Z(PlotIconRef),
+    X(IsValidIconRef), X(GetThemeFont), Z(GetApplicationScript), X(LMGetHiliteRGB), X(GetThemeBrushAsColor),
+    X(GetThemeTextColor), Z(SCDynamicStoreCopyProxies), Z(SCDynamicStoreCreate), Z(SCDynamicStoreCopyValue),
+    X(ATSFontIteratorCreate), X(ATSFontIteratorNext), Z(ATSFontIteratorRelease), X(FontToScript), Z(RegisterAppearanceClient),
+    Z(RestoreApplicationDockTileImage), Z(OverlayApplicationDockTileImage), Z(InitContextualMenus),
     X(NewMenu), N(AppendMenu), Z(AppendMenuItemTextWithCFString), X(CountMenuItems), N(DeleteMenuItems),
     N(DeleteMenuItem), X(GetMenuHandle), N(InsertMenu), N(DrawMenuBar), N(EnableMenuCommand), N(DisableMenuCommand),
     N(EnableMenuItem), N(DisableMenuItem), N(CheckMenuItem), N(SetMenuItemText), Z(SetMenuItemTextWithCFString),

@@ -62,6 +62,41 @@ FN(x_putenv) {
     qw_env_set(s, eq[1] ? eq + 1 : NULL);
     return 0;
 }
+/* ExpandEnvironmentStrings (src, dst, size): %NAME% becomes the variable's value; an unknown
+   one stays as it is. Returns the length with the terminating zero (HDB's UPX stub). */
+static uint32_t expand_env(const char *in, char *out, size_t max)
+{
+    size_t o = 0;
+    while (*in && o + 1 < max) {
+        const char *e = *in == '%' ? strchr(in + 1, '%') : NULL;
+        if (e && e > in + 1 && (size_t)(e - in) < 128) {
+            char n[128];
+            const char *v;
+            memcpy(n, in + 1, (size_t)(e - in - 1)); n[e - in - 1] = 0;
+            if ((v = env_get(n))) { while (*v && o + 1 < max) out[o++] = *v++; in = e + 1; continue; }
+        }
+        out[o++] = *in++;
+    }
+    out[o] = 0;
+    return (uint32_t)o + 1;
+}
+FN(x_ExpandEnvironmentStringsA) {
+    char s[1024], d[2048];
+    uint32_t n, k;
+    qw_rd_str(w, a[0], s, sizeof(s));
+    n = expand_env(s, d, sizeof(d));
+    if (a[1] && n <= a[2]) for (k = 0; k < n; k++) x86_wr8(C, a[1] + k, (uint8_t)d[k]);
+    return n;
+}
+FN(x_ExpandEnvironmentStringsW) {
+    wchar16 t[1024];
+    char s[1024], d[2048];
+    uint32_t n, k;
+    qw_rd_wstr(w, a[0], t, 1024); w2a(s, t, 1024);
+    n = expand_env(s, d, sizeof(d));
+    if (a[1] && n <= a[2]) for (k = 0; k < n; k++) x86_wr16(C, a[1] + k * 2, (uint8_t)d[k]);
+    return n;
+}
 FN(x_GetEnvironmentVariableA) {
     char n[128];
     const char *v;
@@ -301,7 +336,48 @@ FN(x_CreateDIBSection) {                 /* (hdc, BITMAPINFO*, usage, void **bit
     qw_dib_register(w, h, mem, bi, (int)bw, (int)bh, bpp, stride);
     return h;
 }
-FN(x_GetDIBits) { UNUSED; return 0; }
+/* GetDIBits(hdc, bitmap, first, lines, bits, BITMAPINFO, usage).  Without bits it fills in the
+ * header (a zero biBitCount asks for the bitmap's own format: 32 bits here); with bits it
+ * converts the lines to the header's format, 32/24/16 (5-5-5) bits or 8 bits on a 3-3-2
+ * colour table, bottom-up unless biHeight is negative.  Delphi's TBitmap and the colour-depth
+ * check of Space Empires IV read pictures this way. */
+FN(x_GetDIBits) {
+    qobj *o = O(w, a[1], GO_BITMAP);
+    uint32_t bi = a[5], bits = a[4], first = a[2], lines = a[3], stride, n = 0, y, x, i, p, off;
+    int32_t bh;
+    int bpp, bw, h, top;
+    if (!o || !o->bmp.pix || !bi) return 0;
+    bw = o->bmp.w; h = o->bmp.h;
+    bpp = x86_rd16(C, bi + 14);
+    if (!bits && bpp == 0) {
+        WR32(bi + 4, (uint32_t)bw); WR32(bi + 8, (uint32_t)h); x86_wr16(C, bi + 12, 1); x86_wr16(C, bi + 14, 32);
+        WR32(bi + 16, 0); WR32(bi + 20, (uint32_t)bw * 4u * (uint32_t)h); WR32(bi + 32, 0); WR32(bi + 36, 0);
+        return 1;
+    }
+    if (bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) return 0;
+    bh = (int32_t)RD32(bi + 8);
+    top = bh < 0;
+    stride = (((uint32_t)bw * (uint32_t)bpp + 31u) / 32u) * 4u;
+    if (!RD32(bi + 20)) WR32(bi + 20, stride * (uint32_t)h);
+    if (bpp == 8 && a[6] == 0)
+        for (i = 0; i < 256; i++) WR32(bi + 40 + i * 4, ((i >> 5) * 255 / 7) << 16 | (((i >> 2) & 7) * 255 / 7) << 8 | ((i & 3) * 255 / 3));
+    if (bpp == 16 && RD32(bi + 16) == 3) { WR32(bi + 40, 0x7C00); WR32(bi + 44, 0x03E0); WR32(bi + 48, 0x001F); }
+    if (!bits) return 1;
+    for (y = first; y < first + lines && (int)y < h; y++, n++) {
+        int sy = top ? (int)y : h - 1 - (int)y;          /* line y of the DIB, counted from its first row in memory */
+        off = bits + (y - first) * stride;
+        for (x = 0; (int)x < bw; x++) {
+            p = o->bmp.pix[(size_t)sy * (size_t)bw + x];
+            switch (bpp) {
+            case 32: WR32(off + x * 4, p & 0xFFFFFFu); break;
+            case 24: x86_wr8(C, off + x * 3, (uint8_t)p); x86_wr8(C, off + x * 3 + 1, (uint8_t)(p >> 8)); x86_wr8(C, off + x * 3 + 2, (uint8_t)(p >> 16)); break;
+            case 16: x86_wr16(C, off + x * 2, (uint16_t)(((p >> 9) & 0x7C00) | ((p >> 6) & 0x03E0) | ((p >> 3) & 0x1F))); break;
+            default: x86_wr8(C, off + x, (uint8_t)(((p >> 16) & 0xE0) | ((p >> 11) & 0x1C) | ((p >> 6) & 3))); break;
+            }
+        }
+    }
+    return n;
+}
 FN(x_SetDIBColorTable) { return qw_dib_colortable(w, a[0], a[1], a[2], a[3]); }
 FN(x_GetSystemPaletteEntries) {
     uint32_t i;
@@ -454,7 +530,7 @@ const qhle qw_extra[] = {
     W_("midiStreamPause", x_ok0, 1), W_("midiStreamRestart", x_ok0, 1), W_("midiStreamProperty", x_MidiFail, 3),
     W_("midiOutPrepareHeader", x_MidiFail, 3), W_("midiOutUnprepareHeader", x_ok0, 3), W_("midiOutReset", x_ok0, 1),
 
-    K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
+    K("ExpandEnvironmentStringsA", x_ExpandEnvironmentStringsA, 3), K("ExpandEnvironmentStringsW", x_ExpandEnvironmentStringsW, 3), K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
     K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_ok0, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
     K("GetCPInfo", x_GetCPInfo, 2), K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),
     U("MapVirtualKeyExA", x_ok0, 3),
@@ -467,7 +543,7 @@ const qhle qw_extra[] = {
     M("setlocale", x_setlocale), M("_fdopen", x_ok0), M("_open_osfhandle", x_fail_m1), M("freopen", x_ok0), M("setbuf", x_ok0),
     M("_isatty", x_ok0), M("_fstat", x_fail_m1), M("_mktemp", x_mktemp), M("system", x_fail_m1), M("raise", x_ok0),
     U("ChangeDisplaySettingsA", x_ok0, 2), U("EnumDisplaySettingsA", x_EnumDisplaySettingsA, 3), U("ClipCursor", x_ok1, 1),
-    U("CreateCursor", x_CreateCursor, 7), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
+    U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
     U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
     U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),
     U("ToUnicode", x_ToUnicode, 6), U("WindowFromPoint", x_WindowFromPoint, 2), U("GetLastActivePopup", x_GetLastActivePopup, 1),
