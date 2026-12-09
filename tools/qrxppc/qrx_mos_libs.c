@@ -701,6 +701,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_openssl3_lib,
     &qrx_mos_multimedia_lib,
     &qrx_mos_jfif_lib,
+    &qrx_mos_png_lib,
     &qrx_mos_ttengine_lib,
     &qrx_mos_z_lib,
     &qrx_mos_screennotify_lib,

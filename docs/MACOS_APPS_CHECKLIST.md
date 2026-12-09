@@ -80,14 +80,15 @@ Für Mac-OS-X-Programme fehlen Darwin-Systemaufrufe, dyld, die Objective-C-Laufz
 | --- | --- | --- | --- | --- |
 | 1 | Halo Demo (Bungie/MacSoft) | Spiel, Demo | ✅ | `qrx-darwin`: spielbar - Menü, Profil, Mission „The Silent Cartographer“ mit HUD und Bewegungsmelder, Musik und Effekte lückenlos; ~7 Bilder/s mit llvmpipe; Enter auf dem Ziffernblock bestätigt. Nicht weiterverteilbar (Lizenz), daher nicht im Repo |
 | 2 | VLC 0.8/0.9 PPC | Player, Freeware | ⏳ | — |
-| 3 | Opera 10.00 Beta 1 / 9.62 PPC | Browser, Freeware | ⏳ | `qrx-darwin`: startet; Standardbrowser-Frage und „Willkommen bei Opera“ werden gezeichnet (Quartz-2D-Renderer, FreeType-Text, Aqua-Theme) und per Maus bedient; das Browserfenster öffnet sich mit Leisten; eine URL auf der Kommandozeile wird über das Netz (BSD-Sockets, CFSocket) geladen und die Seite dargestellt. Leisten-Knöpfe, Reiter und Adressfeld zeichnen noch nichts. 10.63 (letzte PPC-Version, von afterdawn.com) ist Cocoa: braucht Objective-C-Laufzeit und AppKit (M6) |
+| 3 | Opera 10.00 Beta 1 / 9.62 PPC | Browser, Freeware | ⏳ | `qrx-darwin`: startet; Standardbrowser-Frage und „Willkommen bei Opera“ werden gezeichnet (Quartz-2D-Renderer, FreeType-Text, Aqua-Theme) und per Maus bedient; das Browserfenster öffnet sich mit Leisten; eine URL auf der Kommandozeile wird über das Netz (BSD-Sockets, CFSocket) geladen und die Seite dargestellt; seit 2026-12-09 mit ganzer Oberfläche (Reiter, Navigationsknöpfe, Adress- und Suchfeld, Statusleiste, Titelleiste). Offen: Menüs/Tastenkürzel, Eingabe ins Adressfeld, 1000×40-Fenster beim ersten Start. 10.63 (letzte PPC-Version, von afterdawn.com) ist Cocoa: braucht Objective-C-Laufzeit und AppKit (M6) |
 | 4 | Adobe Reader 7 PPC | Anwendung, Freeware | ❌ | geladen; Mach-O |
-| 5 | QuickTime Player 7.7 | Player, Freeware | ❌ | geladen; 709 unaufgelöste Importe (`QRXMach`) |
+| 5 | QuickTime Player 7.6.9 für Leopard (letzte frei ladbare PPC-Fassung; 7.7 für Leopard nur mit Anmeldung) | Player, Freeware | ❌ | `qrx-darwin`: geladen (Universal, ppc7400), 841 Importe (AppKit 140, QTKit 138, CoreFoundation 135, QuickTime 64); Cocoa-Anwendung, endet bei `NSApplicationMain` → braucht Objective-C-Laufzeit, AppKit und QTKit (M6). Apple-Software, nur lokal getestet, nicht im Repo |
 | 6 | Internet Explorer 5.2 für OS X | Browser, Freeware | ❌ | geladen; Mach-O/Carbon (CFM?) prüfen |
 | 7 | Firefox 2 PPC | Browser, Freeware | ❌ | geladen; Mach-O |
 | 8 | iCab 3 (OS X) | Browser | ⏳ | geladen |
 | 9 | Nanosaur 2 | Spiel | ✅ | `qrx-darwin`: spielbar - Menü (Maus), Wurmloch-Intro, Level 1 mit HUD, Saurier, Flug per HID-Tastatur, Effekte und Musik/Sprecher (AAC) ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)); AArch64-Build bis Menü (qemu) |
 | 10 | Unreal Tournament 2004 Demo | Spiel, Demo | ⏳ | — |
+| 11 | Safari 5.0.6 für Leopard (letzte PPC-Fassung) | Browser, Freeware | ⏳ | Original-Paket von Apples Software Update liegt bei archive.org (`sucatalog_031-11674`), noch nicht geladen. Safari ist Cocoa und nutzt WebKit/WebCore/JavaScriptCore als Frameworks (quelloffen, LGPL/BSD), braucht also M6 und eine Entscheidung, ob die mitgelieferten WebKit-Frameworks geladen werden dürfen. Apple-Software, nicht im Repo |
 
 Hinweis: Carbon-Programme im **CFM/PEF-Format** (viele frühe OS-X-Programme, auch IE 5.2) wären über den
 klassischen Weg erreichbar, wenn Executor CarbonLib-Importe bekommt; das ist der realistischste Weg zu

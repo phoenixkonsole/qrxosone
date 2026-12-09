@@ -874,3 +874,12 @@ every IDCMP message about the gadget. DOpus4Vamp's path fields show the director
 ([picture](aminet/dopus4vamp-qrxos3.png)). Its lists were never broken: it starts without a
 directory, and its drive buttons read one. Proportional gadgets are still the program's own.
 `QRX_MOS_GADLOG=1` logs every imported gadget.
+
+## DOS list: RAM: for file managers (2026-12-09)
+
+LittleFile lists a device only when a volume with the same `dol_Task` exists. AROS mounts the
+RAM handler's volume ("RAM Disk") on first access, so the list built by `LockDosList` had the
+RAM device without a volume and LittleFile showed only HFS0: and the assigns. `dl_build`
+(QRXOS3) and `d_lockdoslist` (QRXMorphOS) now lock and unlock `RAM:` once before reading the
+system list. QRXMorphOS also gives each host handler its own guest port (`dl_port`), as QRXOS3
+already did, so a device and its volume can be paired.

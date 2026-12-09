@@ -454,8 +454,14 @@ Stand (2026-11-30):
   Ohne diese Einstellung treibt Gecko' Software-Vsync-Thread (`SoftwareVsyncThread`, ein Chromium-
   `base::Thread`) den Refresh-Driver; der bleibt nach dem Start in einem Warten ohne Frist stehen, und
   spätere Änderungen kommen erst mit dem nächsten `IDCMP_REFRESHWINDOW` (Größenänderung) auf den
-  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen. Warum das
-  Wecken des Vsync-Threads ausbleibt, ist offen.
+  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen.
+  Nachprüfung am 9.12.: Mit dem heutigen Stand ist die Einstellung nicht mehr nötig. Ohne sie (Profil
+  ohne `layout.frame_rate`, keine Größenänderung) zeichnet BlueFox die Startseite von selbst, und
+  eingetipptes `about:license` erscheint nach 24 s. Der Vsync-Thread (`pthread thread #17`) stellt
+  dabei laufend Timer-Anfragen von 10 bis 16 ms (`QRX_MOS_TIMERLOG` protokolliert jede Anfrage mit
+  Task, Unit und Frist). BlueFox' `libpthread` wartet über `UNIT_MICROHZ`; `UNIT_WAITUTC` öffnet es
+  nur zur Versionsprüfung. Welche der seitherigen Korrekturen (Timer-Units, Scheduler, Sockets) das
+  Wecken repariert hat, lässt sich nicht mehr eindeutig sagen.
   Auf dem Weg gefunden und behoben:
   - timer.device: die Units waren verschoben. `UNIT_ECLOCK` (2) ist eine relative Wartezeit in
     E-Clock-Takten, `UNIT_WAITUNTIL` (3) eine absolute Systemzeit, `UNIT_WAITECLOCK` (4) ein absoluter
@@ -866,3 +872,26 @@ lock is the directory). The distribution build copies the DejaVu fonts with thei
 SYS:Fonts/_ttf (`QRX_TTF_DIR`, default the build host's /usr/share/fonts/truetype/dejavu).
 Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 ([picture](screenshots/qrxmos-diapos.png)).
+
+## Papio-Design: colour pickers, PNG checks and early area reads (2026-12-09)
+
+- **Coloradjust.mui** (Zune, disk class) opens `gadgets/colorwheel.gadget` and
+  `gadgets/gradientslider.gadget`, but if the wheel's Boopsi object exists it calls
+  `ConvertRGBToHSB` through `data->colorwheelbase` without checking it. Zune's Boopsi.mui
+  creates the object even when the BOOPSI class is missing, so without the gadget the call
+  goes through a NULL base: bus fault at `-48(NULL)`. Found natively (a small m68k64 test
+  program crashed the same way) and located by assembling the class with a label per
+  instruction. The distribution now carries both gadgets, built from the AROS tree
+  (`make workbench-gadgets-colorwheel-quick workbench-gadgets-gradientslider-quick`), in
+  `SYS:Classes/Gadgets`; `build-qrxos64.sh` copies them. Poppen and every MUI colour picker
+  needed them too.
+- **z.library -150** is `crc32(crc, buf, len)` for direct SysV callers (Pixelios checks each
+  PNG chunk with it; with a failing check it fell back to multimedia.class, which is a stub).
+- **png.library** is a placeholder library so Momento starts.
+- **Area mirrors after a window opens**: Graphos reads `_mri(obj)->mri_WindowObject` and
+  `_mwidth(obj)` of its own objects straight after `set(win, MUIA_Window_Open, TRUE)`. The
+  mirrors were only refreshed when Zune called one of the program's classes, so `_mri` was
+  still NULL. Opening a window through the bridge's SetAttrs now refreshes every mirror.
+- Papio-Music: Arrangio, Composito and Pulsio open their windows; sound needs
+  fluidsynth.library and vorbisfile.library, Resonance needs Piano.mcc, Amplitude Reggae
+  (`multimedia/*.stream`, `audio.output`).

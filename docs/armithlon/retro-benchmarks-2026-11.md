@@ -899,7 +899,7 @@ Interpreter (`qrx-win32-hg`, Linux-Host, Software-Host-GPU), die Bilder unten ko
 | 2004 | Street Hacker | Inno läuft durch | braucht .NET |
 | 2005 | Geneforge 3 | läuft durch | spielbar (Tutorial) |
 | 2005 | Lugaru | läuft durch | Menü, Benutzer, Karte; Absturz beim Laden des Tutorials (offen) |
-| 2005 | Weird Worlds | läuft durch | Launcher, Intros, Hauptmenü, Space Dock |
+| 2005 | Weird Worlds | läuft durch | spielbar (Launcher, Space Dock, Galaxiekarte, Handel) |
 | 2005 | Coffee Tycoon | NSIS läuft durch | Packer (Stufe 5) bricht ab (offen) |
 | 2005 | Cosmic Bugs | Inno läuft durch (Reflexive-Hülle, Inno, Assistent bis „Fertig“) | Reflexive-Signatur passt nicht zur Datei, wird nicht umgangen |
 
@@ -944,8 +944,56 @@ verändert.
 
 ![Geneforge 3](screenshots/geneforge3-ingame-qrxwin32.png)
 
+![Weird Worlds](screenshots/weirdworlds-ingame-qrxwin32.png)
+
 Lizenz: Die Demos liegen nicht im Repository; ihre Lizenzen erlauben die eigene Kopie, nicht
 die Weitergabe.
+
+## Windows-Spieledemos 2006 und Windows Installer aus ReactOS (Stand 2026-12-09)
+
+Jede Demo wurde mit ihrem eigenen Setup installiert, wie bei den Jahren davor.
+
+| Demo (2006) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Barrow Hill | NSIS 2.14 | vollständig (Lizenz, Zielordner, 125 MB entpackt, Finish) | noch nicht gestartet |
+| Gunwing | Inno Setup (Kindprozess) | vollständig bis „Completing“ | noch nicht gestartet |
+| Kudos | Inno Setup | vollständig | startet, Direct3D 7 mit D3DX, Menü wird gezeichnet; Texte und Hintergrund fehlen noch |
+| Mad Tracks | NSIS | vollständig | läuft am Schutz vorbei bis in den D3D9-Start, bricht dann mit einer Ausnahme ab |
+| ÜberPong | Spoon Installer | Administratorprüfung bestanden, hängt bei Datei 24 von 25 | – |
+| MX vs ATV Unleashed | InstallShield 10.5 + MSI | Starter läuft mit ReactOS-`msi.dll` bis zum ersten Dialog | – |
+
+Was dafür in qrx-win32 dazukam:
+
+- **Windows Installer aus ReactOS.** Statt einer eigenen MSI-Engine lädt qrx-win32 `msiexec.exe`,
+  `msi.dll`, `cabinet.dll`, `sxs.dll` und `mspatcha.dll` aus ReactOS 0.4.15 (Wines MSI, LGPL) als
+  gewöhnliche PE-Dateien. Gesucht werden sie zuletzt in `QRX_REACTOS_DIR`, unter AROS in
+  `SYS:WINDOWS/ReactOS`. Das ISO liegt in `upstream/reactos/0.4.15`, die Dateien stehen in
+  `reactos/reactos.cab`. `msiexec /?` zeigt bereits seinen Hilfedialog.
+- **`wbridge.c`:** etwa 90 Unicode-Funktionen, die `msi.dll` braucht. Die meisten laufen über die
+  vorhandenen ANSI-Funktionen: Registry, INI-Dateien, Pfade, Laufwerke, Benutzer- und Rechnername.
+  Damit nutzen W- und A-Aufrufe jetzt dieselbe Registry (`QRXREG.TXT`). Vorher führten die
+  W-Funktionen in `kernel.c` eine zweite, nur im Speicher liegende Registry.
+  Dazu kommen `IsWow64Process`, `RtlGetVersion`, `RtlComputeCrc32`, `RtlImageNtHeader`,
+  `GlobalMemoryStatusEx`, `GetTickCount64`, die breiten msvcrt-Stringfunktionen und RPC-Stubs.
+  Benutzerdefinierte Aktionen meldet der RPC-Stub als „kein Server“.
+- **DirectDraw:** DXT1–DXT5 als FOURCC-Oberflächen. Das Programm sieht beim Lock die Blöcke, beim
+  Unlock dekodiert qrx-win32 sie nach ARGB. `EnumTextureFormats` meldet DXT1/3/5.
+  `IDirect3D7::QueryInterface` liefert das DirectDraw-Objekt, aus dem das Gerät kam, wie es D3DX 7
+  erwartet. `QRX_DXT_DUMP=Verzeichnis` schreibt die ersten dekodierten Texturen als PPM.
+- **Fenster:** Eine ANSI-Fensterprozedur bekommt in `WM_NCCREATE`/`WM_CREATE` eine CREATESTRUCTA.
+  Der InstallShield-Starter liest den Namen seiner GIF-Ressource aus dem Text eines Dialogelements.
+- **INI-Dateien:** `GetPrivateProfileSection` liefert `Schlüssel=Wert` ohne Leerzeichen um das `=`,
+  wie Windows. Kudos liest so seine 96 Spielkonstanten.
+- **Sonstiges:**
+  - SEH: Der Exception-Record wird beim Rücksprung eines Handlers aus dem eigenen Schutzrahmen
+    gelesen, nicht vom Stapel.
+  - `SHFOLDER.dll` ist ein Alias von shell32.
+  - WinINet meldet „offline“.
+  - `C:\Program Files` existiert immer, das braucht der Spoon Installer für seinen Administratortest.
+  - Neu sind außerdem `GetCharWidthI`, `FlashWindow` und das Protokoll „FindResource nicht gefunden“.
+
+Offen sind Kudos (Texte/Hintergrund, Maus), Mad Tracks (Ausnahme nach dem D3D9-Start), ÜberPong
+(letzte Datei) und MX vs ATV (Absturz im ersten Dialog, dann der eigentliche MSI-Lauf).
 
 ## Nächste Schritte
 

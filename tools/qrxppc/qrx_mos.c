@@ -1104,6 +1104,8 @@ qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *d, uint32_t size)
         }
         if (type != SHT_NOBITS)
             memcpy(m->mem + sec->base, d + off, ssize);
+        if (getenv("QRX_MOS_SECTIONS") && i == 1)   /* (where the host code is: for crash addresses) */
+            fprintf(stderr, "[sections] host qrx_mos_find_lib at %p\n", (void *)qrx_mos_find_lib);
         if (getenv("QRX_MOS_SECTIONS"))
             fprintf(stderr, "[sections] %u %s at %08x size %08x file %08x\n",
                     i, sec->name, sec->base, ssize, off);
@@ -1944,9 +1946,10 @@ static void heartbeat(qrx_mos_t *m)
             extern unsigned long qrx_mos_timer_units[8], qrx_mos_timer_long;
             fprintf(stderr, "[beat] ahi.device: %lu frames at 48 kHz%s\n", qrx_mos_ahi_frames,
                     qrx_mos_ahi_board() ? " (the board's audio ring)" : "");
-            fprintf(stderr, "[beat] timer requests by unit: %lu %lu %lu %lu %lu %lu, %lu due in more than 10 s\n",
+            fprintf(stderr, "[beat] timer requests by unit: %lu %lu %lu %lu %lu %lu %lu %lu, %lu due in more than 10 s\n",
                     qrx_mos_timer_units[0], qrx_mos_timer_units[1], qrx_mos_timer_units[2],
-                    qrx_mos_timer_units[3], qrx_mos_timer_units[4], qrx_mos_timer_units[5], qrx_mos_timer_long);
+                    qrx_mos_timer_units[3], qrx_mos_timer_units[4], qrx_mos_timer_units[5],
+                    qrx_mos_timer_units[6], qrx_mos_timer_units[7], qrx_mos_timer_long);
             {
                 extern unsigned long qrx_mos_timer_task[32];
                 int k;

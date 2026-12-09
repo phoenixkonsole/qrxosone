@@ -369,6 +369,12 @@ static void map_path(qwin *w, const char *win, char *host, size_t max)
         }
     }
 #endif
+    /* C:\\Program Files exists on every Windows too: Spoon Installer tests for administrator
+       rights by creating a file in it (Uberpong) */
+    if (!g_above && !strncasecmp(rel, "program files/", 14)) {
+        static int made_pf;
+        if (!made_pf) { char d[1200]; made_pf = 1; host_path("Program Files", d, sizeof(d)); mkdir(d, 0777); }
+    }
     /* An installer running elsewhere stored C:\\GAMES\\X, and C:\\ here is GAMES\\X itself:
        drop what the program's own folder already says. */
     if (!g_above && ((isalpha((unsigned char)win[0]) && win[1] == ':') || win[0] == '\\')) {

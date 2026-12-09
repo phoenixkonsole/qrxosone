@@ -81,6 +81,7 @@ static int run_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-L") && i + 1 < argc) { FILE *lf = fopen(argv[++i], "w"); if (lf) { w->log = lf; snprintf(w->log_path, sizeof(w->log_path), "%s", argv[i]); } }
         else if (!strcmp(argv[i], "-P") && i + 1 < argc) {
             if (!read_child_file(w, argv[i + 1], child_argv)) return 2;
+            if (getenv("QRX_CHILD_TRACE")) w->trace = 1;        /* -T for started programs */
             argv = child_argv; argc = 1; i = -1;
             break;
         }

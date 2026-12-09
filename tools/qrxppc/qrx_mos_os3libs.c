@@ -1897,7 +1897,7 @@ static const qrx_mos_func_t z_funcs[] = {
 
 /* MorphOS' own z.library is also called straight through its vectors, SysV with no base
  * (Papio's Diapos opening .pptx): -90 inflateInit2_(strm, windowBits, version, size),
- * -96 inflate(strm, flush), -102 inflateEnd(strm). These vectors hold other functions for 68k
+ * -96 inflate(strm, flush), -102 inflateEnd(strm), -150 crc32(crc, buf, len). These vectors hold other functions for 68k
  * callers (DeflateReset, DeflateParams, InflateInit2), so they are a table of their own. */
 #define ZCALL_SYSV(make, expr)                               \
     uint32_t g = QRX_R(3);                                   \
@@ -1925,10 +1925,19 @@ static uint32_t zd_inflateend(qrx_mos_t *m)
     zs_drop(m, g);
     return (uint32_t)r;
 }
+/* -150 crc32(crc, buf, len): Pixelios checks its PNG chunks with it */
+static uint32_t zd_crc32(qrx_mos_t *m)
+{
+    uint32_t a = QRX_R(4), n = QRX_R(5);
+    if (!a || !qrx_mos_valid(m, a, n))
+        return (uint32_t)crc32(QRX_R(3), Z_NULL, 0);
+    return (uint32_t)crc32(QRX_R(3), m->mem + a, n);
+}
 static const qrx_mos_func_t z_direct[] = {
     { -90, "inflateInit2_", zd_inflateinit2, 1 },
     { -96, "inflate", zd_inflate, 1 },
     { -102, "inflateEnd", zd_inflateend, 1 },
+    { -150, "crc32", zd_crc32, 1 },
 };
 
 /* a function for a direct SysV jump through a vector whose library function is a 68k one */

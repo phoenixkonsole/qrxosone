@@ -1545,7 +1545,8 @@ static int mac_key(SDL_Scancode s)
 static uint16_t mac_char(int k)
 {
     static const char *const ch = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
-    if (k >= 0 && k <= 0x32) return (uint8_t)ch[k];
+    static const char *const sh = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\rLJ\"K:|<?NM>\t ~";
+    if (k >= 0 && k <= 0x32) return (uint8_t)((keymap[0x38 >> 3] & (1 << (0x38 & 7))) ? sh[k] : ch[k]);
     switch (k) {
     case 0x33: return 8;
     case 0x35: return 27;
@@ -1590,14 +1591,34 @@ static void scripted_keys(void)
         nev = 0;
         const char *s = getenv("QRX_DARWIN_KEYS");
         while (s && *s && nev < 254) {
-            char name[32];
+            char name[160];
             unsigned t;
             int len;
-            if (sscanf(s, "%u:%31[^,]%n", &t, name, &len) != 2) break;
+            if (sscanf(s, "%u:%159[^,]%n", &t, name, &len) != 2) break;
             int k = -1, mx = 0, my = 0;
             unsigned hold = 150;
             char *star = strchr(name, '*');                         /* key*ms holds the key */
             if (star) { hold = (unsigned)atoi(star + 1); *star = 0; }
+            if (!strncmp(name, "type@", 5)) {                          /* type@text: one key per character, 250 ms apart */
+                static const char *const pl = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\rlj'k;\\,/nm.\t `";
+                static const char *const sh = "ASDFHGZXCV\0BQWERYT!@#$^%+(&_*)}OU{IP\rLJ\"K:|<?NM>\t ~";
+                unsigned tt = t;
+                for (const char *c = name + 5; *c && nev < 250; c++, tt += 250) {
+                    int kk = -1, shf = 0;
+                    for (int i = 0; i <= 0x32 && kk < 0; i++) {
+                        if (i != 10 && pl[i] == *c) kk = i;
+                        else if (i != 10 && sh[i] == *c) { kk = i; shf = 1; }
+                    }
+                    if (kk < 0) continue;
+                    if (shf) { ev[nev].t = tt; ev[nev].k = 0x38; ev[nev++].down = 1; }
+                    ev[nev].t = tt + 10; ev[nev].k = kk; ev[nev++].down = 1;
+                    ev[nev].t = tt + 60; ev[nev].k = kk; ev[nev++].down = 0;
+                    if (shf) { ev[nev].t = tt + 80; ev[nev].k = 0x38; ev[nev++].down = 0; }
+                }
+                s += len;
+                if (*s == ',') s++;
+                continue;
+            }
             if (sscanf(name, "click@%d;%d", &mx, &my) == 2) k = -2;      /* mouse click at x;y */
             else if (sscanf(name, "move@%d;%d", &mx, &my) == 2) k = -3;  /* mouse move */
             else if (!strcmp(name, "space")) k = 0x31;
@@ -1662,6 +1683,7 @@ static int gl_program;              /* made an AGL context: it draws the screen 
 static int win_2d;                  /* the host window was made for 2D windows only */
 int qd_window_list(qd_t *q, uint32_t *out, int max);
 void qd_window_bounds(qd_t *q, uint32_t w, int *t, int *l, int *b, int *r);
+int qd_window_title_height(qd_t *q, uint32_t w);
 void qd_host_mark_2d(void) { dirty_2d = 1; if (getenv("QRX_DARWIN_DEBUG_2D")) fprintf(stderr, "qrx-darwin: 2d dirty\n"); }
 static void show_2d(qd_t *q)
 {
@@ -1683,6 +1705,28 @@ static void show_2d(qd_t *q)
         uint32_t port = qd_window_port(q, ws[k]);
         int t, l, b, r;
         qd_window_bounds(q, ws[k], &t, &l, &b, &r);
+        if (getenv("QRX_DARWIN_2D_SKIP") && atoi(getenv("QRX_DARWIN_2D_SKIP")) == n - k) continue;   /* debugging: leave out the n-th window from the top (1 = front) */
+        int th = qd_window_title_height(q, ws[k]);
+        if (getenv("QRX_DARWIN_DEBUG_2D")) fprintf(stderr, "qrx-darwin: 2d window %08x %d,%d-%d,%d title %d\n", ws[k], l, t, r, b, th);
+        /* the frame: a grey gradient title bar with close/minimize/zoom buttons (the program never draws it) */
+        for (int y = t - th; y < t; y++) {
+            if (y < 0 || y >= H) continue;
+            int g = 0xEE - (y - (t - th)) * 0x30 / (th ? th : 1);
+            uint32_t c = 0xFF000000u | (uint32_t)g << 16 | (uint32_t)g << 8 | (uint32_t)g;
+            if (y == t - 1) c = 0xFF808080u;
+            for (int x = l; x < r; x++) if (x >= 0 && x < W) desk[(size_t)y * W + x] = c;
+        }
+        if (th >= 16) {
+            static const uint32_t btn[3] = { 0xFF3C50E0u, 0xFF2CB4F0u, 0xFF40C040u };   /* red, yellow, green (ABGR) */
+            int cy = t - th / 2, rad = th >= 22 ? 6 : 4;
+            for (int i = 0; i < 3; i++) {
+                int cx = l + 14 + i * 21;
+                for (int y = cy - rad; y <= cy + rad; y++)
+                    for (int x = cx - rad; x <= cx + rad; x++)
+                        if (y >= 0 && y < H && x >= 0 && x < W && (x - cx) * (x - cx) + (y - cy) * (y - cy) <= rad * rad)
+                            desk[(size_t)y * W + x] = btn[i];
+            }
+        }
         uint32_t pm = qd_r32(q, qd_r32(q, port + 4));
         uint32_t base = qd_r32(q, pm);
         int bpr = qd_r16(q, pm + 4) & 0x3FFF, depth = qd_r16(q, pm + 32);
