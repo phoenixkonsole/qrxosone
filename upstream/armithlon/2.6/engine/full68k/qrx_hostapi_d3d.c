@@ -305,6 +305,12 @@ DF(SetRenderTarget){
     uint32_t so=is8?a[1]:a[2],sh=so?HANDLE(so):0,tex=0;
     ensure_state();
     if(sh&&objs[sh].kind==4&&objs[sh].parent&&objs[objs[sh].parent].kind==3)tex=objs[sh].parent;
+    /* a render target of its own (CreateRenderTarget; THPS3 draws its skater's shadow there): drawn
+       into a GPU texture of its own, not onto the screen */
+    else if(sh&&sh<OBJ_MAX&&objs[sh].kind==4&&!objs[sh].parent){
+        if(!objs[sh].hg)objs[sh].hg=qrx_hg_texture(0,objs[sh].w,objs[sh].h,NULL,true,false,false);
+        tex=sh;
+    }
     {static int lg=-1;if(lg<0)lg=getenv("QRX_D3D_RTLOG")!=NULL;
      if(lg)fprintf(stderr,"d3d: frame %llu SetRenderTarget %x kind %d parent %x -> %s\n",(unsigned long long)lg_frame,so,sh?objs[sh].kind:-1,sh?objs[sh].parent:0,tex?"texture":"screen");}
     if(qrx_hg_render_target&&(!tex||objs[tex].hg)&&!rtt_on){
@@ -338,9 +344,20 @@ DF(Present){
 }
 DF(Clear){
     /* this, count, rects, flags, color, z, stencil */
-    NOARGS;
+    /* D3D clears the viewport, or the given rectangles within it (THPS3 clears the corner where it
+       draws its shadow after the scene) */
     uint32_t col=a[4];
-    qrx_hg_clear((a[3]&1u)!=0,(a[3]&2u)!=0,((col>>16)&255u)/255.f,((col>>8)&255u)/255.f,(col&255u)/255.f,(col>>24)/255.f,api_float(a[5]));
+    bool cc=(a[3]&1u)!=0,cd=(a[3]&2u)!=0;
+    float r=((col>>16)&255u)/255.f,g=((col>>8)&255u)/255.f,b=(col&255u)/255.f,al=(col>>24)/255.f,z=api_float(a[5]);
+    ensure_state();
+    if(st.vw<=0||st.vh<=0){qrx_hg_clear(cc,cd,r,g,b,al,z);return D3D_OK;}
+    if(!a[1]||!a[2]){qrx_hg_clear_rect(cc,cd,r,g,b,al,z,st.vx,st.vy,st.vw,st.vh);return D3D_OK;}
+    for(uint32_t i=0;i<a[1]&&i<256u;i++){
+        int x0=(int)x86_rd32(c,a[2]+i*16u),y0=(int)x86_rd32(c,a[2]+i*16u+4u),x1=(int)x86_rd32(c,a[2]+i*16u+8u),y1=(int)x86_rd32(c,a[2]+i*16u+12u);
+        if(x0<st.vx)x0=st.vx;if(y0<st.vy)y0=st.vy;
+        if(x1>st.vx+st.vw)x1=st.vx+st.vw;if(y1>st.vy+st.vh)y1=st.vy+st.vh;
+        if(x1>x0&&y1>y0)qrx_hg_clear_rect(cc,cd,r,g,b,al,z,x0,y0,x1-x0,y1-y0);
+    }
     return D3D_OK;
 }
 DF(SetViewport){
@@ -691,6 +708,7 @@ static void draw_verts(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint
                 st.alpha_test,st.alpha_func,st.color_write,st.vx,st.vy,st.vw,st.vh,scratch_tri[0].x,scratch_tri[0].y,scratch_tri[0].z,scratch_tri[0].w,
                 scratch_tri[0].r,scratch_tri[0].g,scratch_tri[0].b,scratch_tri[0].a,scratch_tri[0].u,scratch_tri[0].v);
     }
+    {static int nc=-1;if(nc<0)nc=getenv("QRX_D3D_NOCULL")!=NULL;if(nc)st.cull=HG_CULL_NONE;}   /* debugging: draw both faces */
     qrx_hg_triangles(&st,scratch_tri,out);
 }
 /* For Direct3D 5 to 7: a chosen texture and 16-bit indices, with the array as vertex base. */
@@ -985,8 +1003,39 @@ static void copy_rect(x86cpu *c,const D3DObj *s,const D3DObj *d,uint32_t sx,uint
         for(uint32_t i=0;i<w*bytes;i++)x86_wr8(c,to+i,x86_rd8(c,from+i));
     }
 }
+/* From the screen (a back buffer surface has no memory of its own): what the GPU drew, read back
+   into the destination's memory. THPS3 draws its shadow in a corner of the back buffer and copies
+   it into a texture. */
+static void copy_from_screen(x86cpu *c,D3DObj *d,uint32_t sx,uint32_t sy,uint32_t w,uint32_t h,uint32_t dx,uint32_t dy){
+    unsigned fw=0,fh=0,bytes=fmt_bytes(d->format);
+    uint8_t *f;
+    if(!bytes||fmt_block(d->format)||!(f=rtt_read(&fw,&fh)))return;
+    for(uint32_t y=0;y<h;y++)for(uint32_t x=0;x<w;x++){
+        uint32_t X=sx+x,Y=sy+y,DX=dx+x,DY=dy+y;
+        if(X>=fw||Y>=fh||DX>=d->w||DY>=d->h)continue;
+        const uint8_t *p=f+((size_t)Y*fw+X)*4u;
+        uint32_t at=d->mem+DY*d->pitch+DX*bytes;
+        switch(d->format){
+        case 21:case 22:x86_wr32(c,at,(uint32_t)p[2]|(uint32_t)p[1]<<8|(uint32_t)p[0]<<16|(d->format==21?(uint32_t)p[3]<<24:0xFF000000u));break;
+        case 23:x86_wr16(c,at,(uint16_t)((p[0]>>3)<<11|(p[1]>>2)<<5|(p[2]>>3)));break;
+        case 25:x86_wr16(c,at,(uint16_t)(0x8000u|(p[0]>>3)<<10|(p[1]>>3)<<5|(p[2]>>3)));break;
+        case 26:x86_wr16(c,at,(uint16_t)((p[3]>>4)<<12|(p[0]>>4)<<8|(p[1]>>4)<<4|(p[2]>>4)));break;
+        default:break;
+        }
+    }
+    free(f);
+}
 DF(CopyRects){
     uint32_t sh=HANDLE(a[1]),dh=HANDLE(a[4]);
+    if(!sh&&dh&&dh<OBJ_MAX&&objs[dh].kind==4){
+        if(!a[2]||!a[3])copy_from_screen(c,&objs[dh],0,0,objs[dh].w,objs[dh].h,0,0);
+        else for(uint32_t i=0;i<a[3];i++){
+            uint32_t r=a[2]+i*16u,l=x86_rd32(c,r),t=x86_rd32(c,r+4u),dx=a[5]?x86_rd32(c,a[5]+i*8u):l,dy=a[5]?x86_rd32(c,a[5]+i*8u+4u):t;
+            copy_from_screen(c,&objs[dh],l,t,x86_rd32(c,r+8u)-l,x86_rd32(c,r+12u)-t,dx,dy);
+        }
+        surface_changed(c,&objs[dh]);
+        return D3D_OK;
+    }
     if(!sh||!dh||fmt_bytes(objs[sh].format)!=fmt_bytes(objs[dh].format)||fmt_block(objs[sh].format)!=fmt_block(objs[dh].format))return D3DERR_INVALIDCALL;
     if(!a[2]||!a[3])copy_rect(c,&objs[sh],&objs[dh],0,0,objs[sh].w,objs[sh].h,0,0);
     else for(uint32_t i=0;i<a[3];i++){

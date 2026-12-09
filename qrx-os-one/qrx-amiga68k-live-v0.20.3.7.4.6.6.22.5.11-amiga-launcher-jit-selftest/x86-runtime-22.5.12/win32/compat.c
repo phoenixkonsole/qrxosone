@@ -54,6 +54,7 @@ static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a
 }
 FN(c_ok0) { UNUSED; return 0; }
 FN(c_ok1) { UNUSED; return 1; }
+FN(c_bad_device) { UNUSED; return 2; }                         /* MMSYSERR_BADDEVICEID */
 /* CompareFileTime(a, b): -1, 0 or 1 */
 FN(c_CompareFileTime) {
     uint64_t x = (uint64_t)RD32(a[0]) | (uint64_t)RD32(a[0] + 4) << 32, y = (uint64_t)RD32(a[1]) | (uint64_t)RD32(a[1] + 4) << 32;
@@ -4661,6 +4662,10 @@ const qhle qw_compat[] = {
     WM("midiStreamOpen", c_midiStreamOpen, 6), WM("midiStreamClose", c_midiStreamClose, 1), WM("midiStreamOut", c_midiStreamOut, 3),
     WM("midiStreamRestart", c_midiStreamRestart, 1), WM("midiStreamPause", c_midiStreamPause, 1), WM("midiStreamStop", c_midiStreamStop, 1),
     WM("midiStreamProperty", c_midiStreamProperty, 3), WM("midiStreamPosition", c_midiStreamPosition, 3),
+    /* no recording device: waveIn has none, its calls fail with MMSYSERR_BADDEVICEID */
+    WM("waveInGetNumDevs", c_ok0, 0), WM("waveInGetDevCapsA", c_bad_device, 3), WM("waveInGetDevCapsW", c_bad_device, 3), WM("waveInOpen", c_bad_device, 6),
+    WM("waveInClose", c_bad_device, 1), WM("waveInPrepareHeader", c_bad_device, 3), WM("waveInUnprepareHeader", c_bad_device, 3), WM("waveInAddBuffer", c_bad_device, 3),
+    WM("waveInStart", c_bad_device, 1), WM("waveInStop", c_bad_device, 1), WM("waveInReset", c_bad_device, 1),
     WM("waveOutGetNumDevs", c_ok1, 0), WM("waveOutOpen", c_waveOutOpen, 6), WM("waveOutClose", c_waveOutClose, 1),
     WM("waveOutPrepareHeader", c_waveOutPrepareHeader, 3), WM("waveOutUnprepareHeader", c_waveOutUnprepareHeader, 3), WM("waveOutWrite", c_waveOutWrite, 3),
     WM("waveOutReset", c_waveOutReset, 1), WM("waveOutPause", c_waveOutPause, 1), WM("waveOutRestart", c_waveOutRestart, 1),

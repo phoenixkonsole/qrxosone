@@ -338,6 +338,7 @@ static void f___ucmpdi2(qd_t *q) { uint64_t a = LL(0), b = LL(2); RET(a < b ? 0 
 static void f___floatdidf(qd_t *q) { qd_fret(q, (double)(int64_t)LL(0)); }
 static void f___floatundidf(qd_t *q) { qd_fret(q, (double)LL(0)); }
 static void f___fixdfdi(qd_t *q) { ret64(q, (uint64_t)(int64_t)qd_farg(q, 0)); }
+static void f___floatdisf(qd_t *q) { qd_fret(q, (double)(float)(int64_t)LL(0)); }
 static void f___fixunsdfdi(qd_t *q) { double d = qd_farg(q, 0); ret64(q, d <= 0 ? 0 : (uint64_t)d); }
 static void f___ashldi3(qd_t *q) { unsigned n = A(2) & 63; ret64(q, LL(0) << n); }
 static void f___lshrdi3(qd_t *q) { unsigned n = A(2) & 63; ret64(q, LL(0) >> n); }
@@ -394,6 +395,31 @@ static void init_runelocale(qd_t *q, uint32_t a)
     }
 }
 static void f_maskrune(qd_t *q) { RET(0); (void)A(0); }
+/* 10.4's ctype: ___runetype(c) gives the class bits, _CurrentRuneLocale points at a rune locale */
+static uint32_t rune_bits(int c)
+{
+    if (c < 0 || c >= 128) return 0;
+    uint32_t t = 0;
+    if (isalpha(c)) t |= 0x100;
+    if (iscntrl(c)) t |= 0x200;
+    if (isdigit(c)) t |= 0x400 | (uint32_t)(c - '0');
+    if (isgraph(c)) t |= 0x800;
+    if (islower(c)) t |= 0x1000;
+    if (ispunct(c)) t |= 0x2000;
+    if (isspace(c)) t |= 0x4000;
+    if (isupper(c)) t |= 0x8000;
+    if (isxdigit(c)) t |= 0x10000 | (uint32_t)(isdigit(c) ? c - '0' : tolower(c) - 'a' + 10);
+    if (c == ' ' || c == '\t') t |= 0x20000;
+    if (isprint(c)) t |= 0x40000 | 0x40000000u;
+    return t;
+}
+static void f___runetype(qd_t *q) { RET(rune_bits((int32_t)A(0))); }
+static void init_current_rune(qd_t *q, uint32_t a)
+{
+    uint32_t l = qd_data_alloc(q, 52 + 3 * 1024 + 64, 4);
+    init_runelocale(q, l);
+    qd_w32(q, a, l);
+}
 static void init_mb_cur_max(qd_t *q, uint32_t a) { qd_w32(q, a, 1); }
 
 /* ---- stdio: PowerPC FILE structs (88 bytes, Darwin layout) that name a host FILE ---- */
@@ -784,9 +810,9 @@ static int open_flags(uint32_t f)
 }
 #define CHECK(expr) do { long _r = (long)(expr); if (_r < 0) fail(q); RET(_r); } while (0)
 static void f_open(qd_t *q) { char b[4096]; CHECK(open(host(q, A(0), b), open_flags(A(1)), (mode_t)A(2))); }
-static void f_close(qd_t *q) { CHECK(close((int)A(0))); }
-static void f_read(qd_t *q) { CHECK(read((int)A(0), P(1), A(2))); }
-static void f_write(qd_t *q) { CHECK(write((int)A(0), P(1), A(2))); }
+static void f_close(qd_t *q) { qd_net_closed((int)A(0)); CHECK(close((int)A(0))); }
+static void f_read(qd_t *q) { if (qd_net_is_socket((int)A(0))) { qd_net_read(q); return; } CHECK(read((int)A(0), P(1), A(2))); }
+static void f_write(qd_t *q) { if (qd_net_is_socket((int)A(0))) { qd_net_write(q); return; } CHECK(write((int)A(0), P(1), A(2))); }
 static void f_lseek(qd_t *q)
 {
     off_t r = lseek((int)A(0), (off_t)((uint64_t)A(1) << 32 | A(2)), (int)A(3));
@@ -1062,6 +1088,32 @@ static void f_localtime_r(qd_t *q) { tm_conv(q, 1, A(1)); }
 static void f_gmtime_r(qd_t *q) { tm_conv(q, 0, A(1)); }
 static void f_mktime(qd_t *q) { struct tm t; get_tm(q, A(0), &t); time_t r = mktime(&t); put_tm(q, A(0), &t); RET(r); }
 static void f_strftime(qd_t *q) { struct tm t; get_tm(q, A(3), &t); RET(strftime((char *)P(0), A(1), S(2), &t)); }
+static uint32_t ctime_buf;
+static void put_ctime(qd_t *q, const struct tm *t)
+{
+    char b[32];
+    strftime(b, sizeof b, "%a %b %e %H:%M:%S %Y\n", t);
+    if (!ctime_buf) ctime_buf = qd_data_alloc(q, 32, 4);
+    memcpy(qd_ptr(q, ctime_buf), b, strlen(b) + 1);
+    RET(ctime_buf);
+}
+static void f_asctime(qd_t *q) { struct tm t; get_tm(q, A(0), &t); put_ctime(q, &t); }
+static void f_ctime(qd_t *q) { time_t v = (time_t)(int32_t)qd_r32(q, A(0)); struct tm t; localtime_r(&v, &t); put_ctime(q, &t); }
+static void f_setlocale(qd_t *q)
+{
+    static uint32_t c;
+    if (!c) c = qd_strdup(q, "C");
+    RET(c);
+}
+/* nl_langinfo: CODESET (0) is UTF-8, the rest empty */
+static void f_nl_langinfo(qd_t *q)
+{
+    static uint32_t u, e;
+    if (!u) { u = qd_strdup(q, "UTF-8"); e = qd_strdup(q, ""); }
+    RET(A(0) == 0 ? u : e);
+}
+/* cooperative threads end only by themselves: a cancel request is accepted and not acted on */
+static void f_pthread_cancel(qd_t *q) { RET(0); }
 
 /* ---- maths: doubles in f1, f2 ---- */
 #define M1(n) static void f_##n(qd_t *q) { qd_fret(q, n(qd_farg(q, 0))); }
@@ -1252,7 +1304,8 @@ static void f_fcntl(qd_t *q)        /* Darwin commands: only descriptor flags pa
     case 1: CHECK(fcntl((int)A(0), F_GETFD)); return;
     case 2: CHECK(fcntl((int)A(0), F_SETFD, (int)A(2))); return;
     case 3: { int f = fcntl((int)A(0), F_GETFL); if (f < 0) { fail(q); RET(-1); return; }
-              RET((uint32_t)(f & O_ACCMODE)); return; }
+              RET((uint32_t)(f & O_ACCMODE) | (qd_net_nonblock((int)A(0)) ? 4 : 0)); return; }   /* O_NONBLOCK 4 */
+    case 4: qd_net_set_nonblock((int)A(0), A(2) & 4); RET(0); return;     /* F_SETFL: sockets keep it */
     default: RET(0); return;      /* F_SETFL, locks, F_NOCACHE, F_FULLFSYNC: accepted */
     }
 }
@@ -1353,7 +1406,10 @@ const qd_export_t qd_libsystem[] = {
     { "_atoi", f_atoi }, { "_atol", f_atol }, { "_atof", f_atof }, { "_strtol", f_strtol }, { "_strtoul", f_strtoul },
     { "_strtoll", f_strtoll }, { "_strtoull", f_strtoull }, { "_strtoq", f_strtoll }, { "_strtouq", f_strtoull },
     { "_strtod", f_strtod }, { "_tolower", f_tolower }, { "_toupper", f_toupper }, { "___tolower", f_tolower },
-    { "___toupper", f_toupper }, { "___maskrune", f_maskrune }, { "_abs", f_abs }, { "_labs", f_abs },
+    { "___toupper", f_toupper }, { "____toupper", f_toupper }, { "____tolower", f_tolower },
+    { "____runetype", f___runetype }, { "__CurrentRuneLocale", NULL, 4, init_current_rune },
+    { "___floatdisf", f___floatdisf }, { "___fixsfdi", f___fixdfdi }, { "_asctime", f_asctime }, { "_ctime", f_ctime },
+    { "_setlocale", f_setlocale }, { "_nl_langinfo", f_nl_langinfo }, { "_pthread_cancel", f_pthread_cancel }, { "___maskrune", f_maskrune }, { "_abs", f_abs }, { "_labs", f_abs },
     /* stdio */
     { "_fopen", f_fopen }, { "_fdopen", f_fdopen }, { "_fclose", f_fclose }, { "_fread", f_fread },
     { "_fwrite", f_fwrite }, { "_fflush", f_fflush }, { "_fseek", f_fseek }, { "_fseeko", f_fseeko },
@@ -1425,7 +1481,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_cg, qd_text, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 

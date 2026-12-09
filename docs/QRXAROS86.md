@@ -263,12 +263,21 @@ of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-a
   supported. `tests/iff.c` checks clipboard and file on all three CPUs.
 - **OpenScreen/OpenScreenTagList** give the Workbench screen of QRXDesktop: a program that opens
   its own screen gets its windows there; CloseScreen succeeds.
+- **Timing and waiting**: DateStamp counts real ticks of 1/50 s (OpenSSL's entropy loop in
+  WhatsAmi waits for the tick to change); Delay in a program with several tasks keeps the windows
+  and their input going. NewLayerInfo, CreateUpfrontLayer/CreateBehindLayer (a layer on the
+  program's own bitmap, drawn into as at 0,0), DeleteLayer, AddAppWindowA/RemoveAppWindow.
+- **Messages in QRX OS One 64 go to stdout**: a program started with Run gets the error stream of
+  the shell it came from, and when that shell (a script) has ended, the first write there never
+  returns. `--shot FILE` writes the windows' pictures (also at every flush in QRX OS One 64),
+  `QRX_AROS86_TRACE_SKIP=name,...` leaves calls out of `--trace`.
 - **AArch64 (arosrpi SDK)**: struct Library is 16 bytes larger than on x86_64, so the fields of
   IntuitionBase and ExecBase that libraries read move with it.
 
 esnaptest (EdgeSnap's test program) passes all checks (84 dividers, 109 fixes, 6 exclusions),
 including its second task and the stacking order, on i386, x86_64 and AArch64 on Linux and with
-x86_64 in QRX OS One 64.
+x86_64 in QRX OS One 64. WhatsAmi (AArch64) shows its full main window in QRX OS One 64
+([picture](aminet/whatsami-arosrpi-qrxaros86.png)).
 
 ## Roadmap
 

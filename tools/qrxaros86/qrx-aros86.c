@@ -1,7 +1,7 @@
 /*
  * QRXAROS86 front end: run an AROS i386 or x86_64 program.
  *
- *   QRXAROS86 [--trace] [--stats] [--wb] [--assign NAME=dir]... <program> [arguments...]
+ *   QRXAROS86 [--trace] [--stats] [--wb] [--shot FILE] [--assign NAME=dir]... <program> [arguments...]
  *   (--wb or QRX_AROS86_WB=1: started as from the Workbench)
  *
  * The architecture comes from the program's ELF header. See docs/QRXAROS86.md.
@@ -37,17 +37,18 @@ int main(int argc, char **argv)
     size_t alen = 0, size = 0;
     uint8_t *elf;
     uint64_t entry;
-    const char *path, *slash;
+    const char *path, *slash, *shot = NULL;
     for (i = 1; i < argc && !strncmp(argv[i], "--", 2); i++) {
         if (!strcmp(argv[i], "--trace")) trace = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1;
         else if (!strcmp(argv[i], "--wb")) wb = 1;
+        else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassign < 16) assign[nassign++] = argv[++i];
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else break;
     }
     if (i >= argc) {
-        fprintf(stderr, "usage: %s [--trace] [--stats] [--wb] [--assign NAME=dir]... <aros-i386-x86_64-or-aarch64-program> [arguments...]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--trace] [--stats] [--wb] [--shot FILE] [--assign NAME=dir]... <aros-i386-x86_64-or-aarch64-program> [arguments...]\n", argv[0]);
         return 2;
     }
     path = argv[i++];
@@ -64,6 +65,7 @@ int main(int argc, char **argv)
     }
     if (qa_init(&q, elf[4] != 2 ? QA_I386 : (size > 20 && elf[18] == 183) ? QA_AARCH64 : QA_X86_64)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
     q.trace = trace;
+    q.shot = shot ? shot : getenv("QRX_AROS86_SHOT");
     q.wb = wb || getenv("QRX_AROS86_WB") != NULL;
     slash = strrchr(path, '/');
     if (!slash) slash = strrchr(path, ':');

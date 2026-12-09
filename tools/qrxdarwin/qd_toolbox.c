@@ -207,6 +207,7 @@ static timer_t_ timers[MAX_TIMERS];
 
 static void fire_timers(qd_t *q)
 {
+    qd_net_pump(q);                    /* CFSocket and run loop source callbacks, as from the main run loop */
     double t = now_s();
     for (int i = 0; i < MAX_TIMERS; i++) {
         timer_t_ *tm = &timers[i];
@@ -602,7 +603,7 @@ static void run_loop(qd_t *q, int *quit)
         fire_timers(q);
         uint32_t e = next_event(q);
         if (e) dispatch_event(q, e, qd_r32(q, e + EV_TARGET) ? qd_r32(q, e + EV_TARGET) : DISPATCHER_TARGET);
-        else usleep(1000);
+        else qd_yield(q, 0.001);       /* idle: the other threads run */
     }
 }
 /* windows: magic, port, bounds, visible, refcon */
@@ -628,7 +629,7 @@ static void f_RunApplicationEventLoop(qd_t *q)
             fire_timers(q);
             uint32_t ev = next_event(q);
             if (ev) dispatch_event(q, ev, DISPATCHER_TARGET);
-            else usleep(1000);
+            else qd_yield(q, 0.001);       /* idle: the other threads run */
         }
         uint32_t cmd = ans && !strcmp(ans, "cancel") ? FOURCC('n', 'o', 't', '!') : FOURCC('o', 'k', ' ', ' ');
         uint32_t e = new_event(q, FOURCC('c', 'm', 'd', 's'), 1);     /* kEventCommandProcess */
@@ -657,7 +658,7 @@ static void f_RunAppModalLoopForWindow(qd_t *q)
         fire_timers(q);
         uint32_t ev = next_event(q);
         if (ev) dispatch_event(q, ev, w ^ 0x80000000u);
-        else usleep(1000);
+        else qd_yield(q, 0.001);       /* idle: the other threads run */
     }
     RET(noErr);
 }
@@ -1196,6 +1197,10 @@ static void f_GlobalToLocal(qd_t *q)
 static void f_GetWindowActivationScope(qd_t *q) { if (A(1)) qd_w32(q, A(1), 1); RET(noErr); }   /* kWindowActivationScopeAll */
 static void f_HideWindow(qd_t *q) { if (is_window(q, A(0))) { qd_w32(q, A(0) + WN_VISIBLE, 0); qd_host_mark_2d(); } }
 static void f_IsWindowVisible(qd_t *q) { RET(is_window(q, A(0)) && qd_r32(q, A(0) + WN_VISIBLE)); }
+/* windows are never collapsed into the Dock here */
+static void f_IsWindowCollapsed(qd_t *q) { RET(0); }
+static void f_IsWindowCollapsable(qd_t *q) { RET(is_window(q, A(0))); }
+static void f_CollapseWindow(qd_t *q) { RET(0); }
 static void f_GetWindowBounds(qd_t *q)
 {
     if (is_window(q, A(0)) && A(2)) memcpy(qd_ptr(q, A(2)), qd_ptr(q, A(0) + WN_BOUNDS), 8);
@@ -2373,7 +2378,7 @@ const qd_export_t qd_toolbox[] = {
     N(SetCursor), N(SetThemeCursor), N(QDFlushPortBuffer), Z(QDIsPortBuffered), N(ValidWindowRect),
     /* windows, controls, menus */
     X(CreateNewWindow), X(NewCWindow), X(GetWindowPort), X(GetWindowFromPort), X(ShowWindow), X(HideWindow),
-    X(IsWindowVisible), X(GetWindowBounds), X(SetWindowBounds), X(SizeWindow), X(MoveWindow), X(InvalWindowRect), X(LocalToGlobal), X(GlobalToLocal), X(GetWindowActivationScope), Z(SetWindowActivationScope), Z(ValidWindowRgn),
+    X(IsWindowVisible), X(IsWindowCollapsed), X(IsWindowCollapsable), X(CollapseWindow), X(GetWindowBounds), X(SetWindowBounds), X(SizeWindow), X(MoveWindow), X(InvalWindowRect), X(LocalToGlobal), X(GlobalToLocal), X(GetWindowActivationScope), Z(SetWindowActivationScope), Z(ValidWindowRgn),
     Z(SetPortVisibleRegion), Z(TSMSetDocumentProperty), Z(TSMGetDocumentProperty), Z(TSMRemoveDocumentProperty), X(InvalWindowRgn), X(GetWRefCon),
     X(SetWRefCon), X(SelectWindow), { "_BringToFront", noop }, X(FrontWindow), { "_ActiveNonFloatingWindow", f_FrontWindow },
     X(DisposeWindow), N(SetWTitle), Z(SetWindowTitleWithCFString), Z(RepositionWindow), Z(ChangeWindowAttributes),

@@ -869,6 +869,84 @@ nicht das Bild der Host-GPU. Bei MSIF sind sie deshalb weiß. Das GPU-Bild kommt
 Lizenz: Die Demos selbst liegen nicht im Repository. Ihre Lizenzen erlauben die eigene Kopie,
 nicht die Weitergabe; für eine Distribution ist ein Ladeskript mit Quelle und SHA-256 vorgesehen.
 
+## Windows-Spieledemos 2001–2005 über ihre eigenen Setups (Stand 2026-12-09)
+
+Je fünf Demos pro Jahr, jede über ihr eigenes Setup installiert: InstallShield (16-Bit-IS3,
+IS5/6, ExeBuilder-SFX), Inno Setup, NSIS, WinRAR-SFX, Gentee und Wise. Alles läuft im
+Interpreter (`qrx-win32-hg`, Linux-Host, Software-Host-GPU), die Bilder unten kommen aus
+`QRX_HG_CAPTURE`.
+
+| Jahr | Demo | Installer | Spiel |
+|---|---|---|---|
+| 2001 | Red Faction | läuft durch | im Level |
+| 2001 | Project Eden | läuft durch | im Level |
+| 2001 | Out of the Park Baseball 3 | läuft durch | läuft |
+| 2001 | Kohan | läuft durch | schwarzes Bild (Render-Thread, offen) |
+| 2001 | Star Wars: Battle for Naboo | ExeBuilder-SFX + 16-Bit-IS3 | kopiert noch keine Dateien (offen) |
+| 2002 | Tony Hawk's Pro Skater 3 | läuft durch | spielbar (Foundry), Schatten noch hell |
+| 2002 | Hyperspace Delivery Boy | läuft durch | Hauptmenü |
+| 2002 | Moonbase Commander | läuft durch | Titelbild |
+| 2002 | Space Empires IV Gold | läuft durch | Menü, hängt danach (offen) |
+| 2002 | Dungeon Siege | – | Ersatz gesucht (Archiv nicht erreichbar) |
+| 2003 | Smugglers 3 | läuft durch | spielbar |
+| 2003 | ThinkTanks | läuft durch | Signaturprüfung schlägt fehl (offen, kein Umgehen) |
+| 2003 | Candy Crisis | läuft durch | Kopierschutz-Wrapper, wird nicht umgangen |
+| 2003 | Herr der Ringe: Die Rückkehr des Königs, Live for Speed | – | noch nicht getestet |
+| 2004 | Ford Racing 3 | WinRAR-SFX, Launcher, IS6 | spielbar (Rennen, Rundenzeit); Shader fehlen |
+| 2004 | Jets'n'Guns 2 | läuft durch | spielbar (Intro, Shop, Level) |
+| 2004 | Gish | Gentee | OpenGL-Menü, Spielerauswahl |
+| 2004 | Crimsonland | läuft durch | Reflexive-Kopierschutz lehnt ab, wird nicht umgangen |
+| 2004 | Street Hacker | Inno läuft durch | braucht .NET |
+| 2005 | Geneforge 3 | läuft durch | spielbar (Tutorial) |
+| 2005 | Lugaru | läuft durch | Menü, Benutzer, Karte; Absturz beim Laden des Tutorials (offen) |
+| 2005 | Weird Worlds | läuft durch | Launcher, Intros, Hauptmenü, Space Dock |
+| 2005 | Coffee Tycoon | NSIS läuft durch | Packer (Stufe 5) bricht ab (offen) |
+| 2005 | Cosmic Bugs | Inno läuft durch (Reflexive-Hülle, Inno, Assistent bis „Fertig“) | Reflexive-Signatur passt nicht zur Datei, wird nicht umgangen |
+
+Korrekturen dafür (Auswahl):
+
+- **Installer**: ExeBuilder-SFX mit einer ZIP je Datei, INI-Werte in Anführungszeichen,
+  editierbare Comboboxen, Combobox-Klasse für Delphi-Superklassen (Inno 4), `SHFileOperation`,
+  `ShellExecuteEx`, `SHBrowseForFolder`. NSIS-Dialoge: `WM_INITDIALOG` gibt das FALSE der
+  Dialogprozedur weiter (sonst bekam „Zurück“ den Fokus), versteckte `DS_CONTROL`-Seiten
+  nehmen keinen Fokus, Return/Escape gehen an den äußeren Dialog, `WM_NEXTDLGCTL`,
+  `DM_SETDEFID`, Nachrichten an zerstörte Fenster werden verworfen. NT-Token mit
+  Administratorgruppe für Setups, die Adminrechte prüfen.
+- **OpenGL**: Display-Listen (`glGenLists` … `glCallLists`) werden an der Host-API-Tür
+  aufgezeichnet; GLU (`gluPerspective`, `gluOrtho2D`, `gluBuild2DMipmaps`). Lugaru zeigt
+  damit seine Schrift.
+- **Direct3D 9**: Vertex-Deklarationen als FVF, Shader-Objekte, State-Blocks, Render-Targets
+  (Ford Racing 3, THPS3 über D3D8/9).
+- **DirectInput/DirectSound 8**: DI8-Gerätetypen, Mausknöpfe in einer Warteschlange,
+  `DirectSoundCreate8`, Capture-Geräte melden „kein Gerät“ (FMOD).
+- **Laufzeit**: CryptoAPI (MD5/SHA-1/RSA-Verify, echt geprüft), statisches TLS,
+  `VirtualQuery` mit `AllocationBase`, MCI für WAV/MP3, Winsock ohne Netz, MSVC-RTTI,
+  msvcrt-`ctype`, `_except_handler3`, `__CxxFrameHandler`.
+- **Startumgebung wie Windows XP**: Der Einsprungpunkt kehrt in das Abbild von kernel32
+  zurück (Packer suchen kernel32 von dieser Adresse aus), `RTL_USER_PROCESS_PARAMETERS` am
+  PEB, CPU-Fehler werden zu SEH-Ausnahmen (Zugriffsfehler, Division, `INT3`, `UD2`,
+  privilegierte Befehle), `SLDT/STR/VERR/VERW/SGDT/SIDT/SMSW` liefern XP-Werte.
+  `QRX_FAULT_DUMP=datei` schreibt Register und Code an den ersten Ausnahmen.
+
+Kopierschutz und Lizenzprüfungen (ThinkTanks, Candy Crisis, Crimsonland, Cosmic Bugs) werden
+nicht umgangen. Wo sie scheitern, wird nur geprüft, ob ein Emulationsfehler die Ursache ist.
+Bei Cosmic Bugs (Reflexive Arcade) zeigt `QRX_CRYPT_DUMP`: Das Programm hasht genau die ersten
+970 752 Bytes von `ReflexiveArcade.dll` (die Datei ohne ihren 70-Byte-Signaturanhang), und das
+MD5 darüber stimmt. Die RSA-Signatur entschlüsselt sauber (PKCS#1), enthält aber einen anderen
+Digest. Die Datei passt also wirklich nicht zur Signatur; die Archivkopie ist vermutlich
+verändert.
+
+![Ford Racing 3](screenshots/fordracing3-race-qrxwin32.png)
+
+![Tony Hawk's Pro Skater 3](screenshots/thps3-foundry-qrxwin32.png)
+
+![Jets'n'Guns 2](screenshots/jetsnguns2-level-qrxwin32.png)
+
+![Geneforge 3](screenshots/geneforge3-ingame-qrxwin32.png)
+
+Lizenz: Die Demos liegen nicht im Repository; ihre Lizenzen erlauben die eigene Kopie, nicht
+die Weitergabe.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

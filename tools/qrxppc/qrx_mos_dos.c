@@ -3107,15 +3107,172 @@ static uint32_t d_execute(qrx_mos_t *m)
     return rc == (uint32_t)-1 ? 0u : (uint32_t)-1;
 }
 
+/* MatchFirst/MatchNext/MatchEnd: one directory level, the pattern in its last part (the
+ * subset of pat_match: #?, *, ?). struct AnchorPath: ap_Base 0, ap_Last 4, ap_BreakBits 8,
+ * ap_FoundBreak 12, ap_Flags 16, ap_Strlen 18 (a WORD: ap_Buf's size, 0 for none), ap_Info 20
+ * (the FileInfoBlock), ap_Buf 280. ap_Base/ap_Last point to one AChain (an_Child 0,
+ * an_Parent 4, an_Lock 8: the directory, an_Info 12) for programs that CurrentDir() to it.
+ * Diapos finds its fonts with MatchFirst("SYS:Fonts/_ttf/#?.ttf"). */
+static int pat_match(const char *p, const char *s, int nocase);
+static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name, uint32_t mode);
+
+#define MAX_MATCH 16
+static struct {
+    qrx_mos_t *m;
+    uint32_t anchor, chain;
+    DIR *dir;
+    char host[QRX_MOS_PATH * 2], amiga[QRX_MOS_PATH], pat[QRX_MOS_PATH];
+    int single;                 /* no wildcards: the one file, once */
+} matches[MAX_MATCH];
+
+static int match_slot(qrx_mos_t *m, uint32_t anchor, int make)
+{
+    int i, f = -1;
+    for (i = 0; i < MAX_MATCH; i++) {
+        if (matches[i].m == m && matches[i].anchor == anchor)
+            return i;
+        if (!matches[i].m && f < 0)
+            f = i;
+    }
+    return make ? f : -1;
+}
+
+static void match_free(int i)
+{
+    qrx_mos_t *m = matches[i].m;
+    if (matches[i].dir)
+        closedir(matches[i].dir);
+    if (m && matches[i].chain) {
+        if (RD32(matches[i].chain + 8))
+            lock_free(m, RD32(matches[i].chain + 8));
+        qrx_mos_dealloc(m, matches[i].chain);
+        if (qrx_mos_valid(m, matches[i].anchor, 8)) {
+            WR32(matches[i].anchor, 0);
+            WR32(matches[i].anchor + 4, 0);
+        }
+    }
+    memset(&matches[i], 0, sizeof(matches[i]));
+}
+
+/* the next entry that matches into the anchor: 0, or ERROR_NO_MORE_ENTRIES */
+static uint32_t match_step(qrx_mos_t *m, int i)
+{
+    uint32_t ap = matches[i].anchor;
+    struct dirent *de;
+    for (;;) {
+        char name[256], p[QRX_MOS_PATH * 3];
+        struct stat st;
+        if (matches[i].single) {
+            if (matches[i].single > 1)
+                return set_err(m, ERROR_NO_MORE_ENTRIES), ERROR_NO_MORE_ENTRIES;
+            matches[i].single = 2;
+            snprintf(name, sizeof(name), "%s", matches[i].pat);
+        } else {
+            if (!matches[i].dir || !(de = readdir(matches[i].dir)))
+                return set_err(m, ERROR_NO_MORE_ENTRIES), ERROR_NO_MORE_ENTRIES;
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") ||
+                !pat_match(matches[i].pat, de->d_name, 1))
+                continue;
+            snprintf(name, sizeof(name), "%s", de->d_name);
+        }
+        join(p, sizeof(p), matches[i].host, name);
+        if (stat(p, &st) != 0) {
+            if (matches[i].single)
+                return set_err(m, ERROR_OBJECT_NOT_FOUND), ERROR_OBJECT_NOT_FOUND;
+            continue;
+        }
+        fill_fib(m, ap + 20, name, &st);
+        {
+            uint32_t len = qrx_mos_rd16(m, ap + 18);
+            if (len) {
+                char full[QRX_MOS_PATH * 2];
+                size_t n;
+                snprintf(full, sizeof(full), "%s%s", matches[i].amiga, name);
+                n = strlen(full);
+                if (n >= len) {
+                    qrx_mos_wr8(m, ap + 16, (uint8_t)(qrx_mos_rd8(m, ap + 16) | 32)); /* APF_ITSWILD..: buffer short */
+                    n = len - 1;
+                }
+                qrx_mos_put(m, ap + 280, full, (uint32_t)n);
+                qrx_mos_wr8(m, ap + 280 + (uint32_t)n, 0);
+            }
+        }
+        return 0;
+    }
+}
+
 static uint32_t d_matchfirst(qrx_mos_t *m)
 {
-    (void)m;
-    return ERROR_NO_MORE_ENTRIES;
+    char pat[QRX_MOS_PATH], dir[QRX_MOS_PATH], *cut;
+    uint32_t ap = QRX_D(2);
+    int i;
+    if (!ap || !qrx_mos_valid(m, ap, 280))
+        return set_err(m, ERROR_REQUIRED_ARG_MISSING), ERROR_REQUIRED_ARG_MISSING;
+    if ((i = match_slot(m, ap, 0)) >= 0)
+        match_free(i);
+    i = match_slot(m, ap, 1);
+    if (i < 0)
+        return set_err(m, ERROR_NO_FREE_STORE), ERROR_NO_FREE_STORE;
+    qrx_mos_str(m, QRX_D(1), pat, sizeof(pat));
+    snprintf(dir, sizeof(dir), "%s", pat);
+    cut = strrchr(dir, '/');
+    if (!cut || (strrchr(dir, ':') && strrchr(dir, ':') > cut))
+        cut = strrchr(dir, ':');
+    matches[i].m = m;
+    matches[i].anchor = ap;
+    if (cut) {
+        snprintf(matches[i].pat, sizeof(matches[i].pat), "%s", cut + 1);
+        cut[1] = 0;
+    } else {
+        snprintf(matches[i].pat, sizeof(matches[i].pat), "%s", pat);
+        dir[0] = 0;
+    }
+    snprintf(matches[i].amiga, sizeof(matches[i].amiga), "%s", dir);
+    {
+        char d2[QRX_MOS_PATH];
+        snprintf(d2, sizeof(d2), "%s", dir);
+        if (d2[0] && d2[strlen(d2) - 1] == '/')
+            d2[strlen(d2) - 1] = 0;          /* ("SYS:Fonts/_ttf/" -> "SYS:Fonts/_ttf") */
+        if (!d2[0]) {
+            if (m->cur_dir)
+                snprintf(matches[i].host, sizeof(matches[i].host), "%s", lock_path(m, m->cur_dir));
+            else
+                snprintf(matches[i].host, sizeof(matches[i].host), "%s", cwd_host());
+        } else if (!host_path(m, d2, matches[i].host, sizeof(matches[i].host))) {
+            match_free(i);
+            return set_err(m, ERROR_DIR_NOT_FOUND), ERROR_DIR_NOT_FOUND;
+        }
+    }
+    matches[i].single = !(strchr(matches[i].pat, '#') || strchr(matches[i].pat, '?') ||
+                          strchr(matches[i].pat, '*'));
+    if (!matches[i].single && !(matches[i].dir = opendir(matches[i].host))) {
+        match_free(i);
+        return set_err(m, ERROR_DIR_NOT_FOUND), ERROR_DIR_NOT_FOUND;
+    }
+    matches[i].chain = qrx_mos_alloc(m, 300, MEMF_CLEAR);
+    if (matches[i].chain) {
+        WR32(matches[i].chain + 8, lock_new(m, matches[i].host, matches[i].amiga, (uint32_t)-2));
+        WR32(ap, matches[i].chain);
+        WR32(ap + 4, matches[i].chain);
+    }
+    if (m->trace)
+        qrx_mos_log(m, "MatchFirst(\"%s\"): \"%s\" in %s", pat, matches[i].pat, matches[i].host);
+    return match_step(m, i);
+}
+
+static uint32_t d_matchnext(qrx_mos_t *m)
+{
+    int i = match_slot(m, QRX_D(1), 0);
+    if (i < 0)
+        return set_err(m, ERROR_NO_MORE_ENTRIES), ERROR_NO_MORE_ENTRIES;
+    return match_step(m, i);
 }
 
 static uint32_t d_matchend(qrx_mos_t *m)
 {
-    (void)m;
+    int i = match_slot(m, QRX_D(1), 0);
+    if (i >= 0)
+        match_free(i);
     return 0;
 }
 
@@ -3482,7 +3639,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -804, "FindArg", d_findarg, 0 },
     { -816, "StrToLong", d_strtolong, 0 },
     { -822, "MatchFirst", d_matchfirst, 0 },
-    { -828, "MatchNext", d_matchfirst, 0 },
+    { -828, "MatchNext", d_matchnext, 0 },
     { -834, "MatchEnd", d_matchend, 0 },
     { -840, "ParsePattern", d_parsepattern, 0 },
     { -846, "MatchPattern", d_matchpattern, 0 },
