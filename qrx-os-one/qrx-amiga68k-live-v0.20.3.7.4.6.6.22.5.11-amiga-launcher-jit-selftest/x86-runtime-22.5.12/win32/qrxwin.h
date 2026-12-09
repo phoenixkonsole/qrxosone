@@ -334,6 +334,7 @@ void w2a(char *d, const wchar16 *s, int max);
 int  wicmp16(const wchar16 *a, const wchar16 *b);
 uint32_t qw_call(qwin *w, uint32_t fn, int n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);
 const qhle *qw_find_hle(const char *dll, const char *name);
+const char *qw_hle_module_name(qwin *w, uint32_t h);
 
 /* pe.c */
 int  pe_load(qwin *w, const uint8_t *b, size_t n);

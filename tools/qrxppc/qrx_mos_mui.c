@@ -1138,6 +1138,8 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
     return t;
 }
 
+static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
+
 /* A host list of objects (MUIA_Group_ChildList, MUIA_Family_List,
  * MUIA_Application_WindowList) as a guest MinList of their proxies, linked
  * through the MinNode in front of each proxy (as BOOPSI's _Object): the
@@ -1170,6 +1172,9 @@ static uint32_t guest_object_list(qrx_mos_t *m, struct List *l)
         uint32_t g = proxy(m, o);
         if (!g)
             continue;
+        /* the children's MinMax and box as Zune has them now: a layout hook (MUILM_MINMAX runs
+         * after the children's AskMinMax) reads _minwidth(child), _maxheight(child)... */
+        sync_area(m, o, g);
         WR32(prev, g - 12);                 /* prev->mln_Succ */
         WR32(g - 12 + 4, prev);             /* node->mln_Pred */
         prev = g - 12;
@@ -1235,6 +1240,7 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 
 static struct MUI_EventHandlerNode *host_ehn(qrx_mos_t *m, uint32_t g, int create);
 static uint32_t proxy_if_known(qrx_mos_t *m, Object *h);
+static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object *o, struct TagItem *t);
 static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
 
 /* the message to the object, or with super set to super's dispatcher
@@ -1706,6 +1712,35 @@ static void ld_arr_sync(qrx_mos_t *m, uint32_t g, IPTR *h, int strings)
     }
 }
 
+/* MUIM_Dataspace_Find's result for the program: the data (Zune keeps its length in the ULONG
+ * before it) copied into guest memory.  The copies stay (a program may keep the pointer while the
+ * dataspace lives); one of the same address and length is reused. */
+#define DS_COPIES 64
+static uint32_t ds_copy(qrx_mos_t *m, const uint8_t *data)
+{
+    static struct { const uint8_t *h; uint32_t len, g; } c[DS_COPIES];
+    static unsigned next;
+    uint32_t len = ((const ULONG *)data)[-1], g;
+    unsigned i;
+    if (!len || len > (16u << 20))
+        return 0;
+    for (i = 0; i < DS_COPIES; i++)
+        if (c[i].h == data && c[i].len == len && c[i].g)
+            break;
+    if (i < DS_COPIES) {
+        g = c[i].g;
+    } else {
+        if (!(g = qrx_mos_alloc(m, len, 0)))
+            return 0;
+        i = next++ % DS_COPIES;
+        c[i].h = data;
+        c[i].len = len;
+        c[i].g = g;
+    }
+    memcpy(G(g), data, len);
+    return g;
+}
+
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
 {
     uint32_t id = RD32(msg), i;
@@ -1895,6 +1930,24 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
         a[1] = RD32(msg + 4);   /* Draw: flags */
+        break;
+    case QRX_MUIM_Dataspace_Add: {   /* data, len, id: Zune copies the program's data */
+        uint32_t d = RD32(msg + 4), len = RD32(msg + 8);
+        if (!len || !qrx_mos_valid(m, d, len))
+            return 0;
+        a[1] = (IPTR)G(d);
+        a[2] = len;
+        a[3] = RD32(msg + 12);
+        break;
+    }
+    case QRX_MUIM_Dataspace_Find: {  /* id: the data in Zune's memory, the program gets a copy */
+        IPTR r;
+        a[1] = RD32(msg + 4);
+        r = send(o, super, (Msg)a);
+        return r ? (IPTR)ds_copy(m, (const uint8_t *)r) : 0;
+    }
+    case QRX_MUIM_Dataspace_Remove:  /* id */
+        a[1] = RD32(msg + 4);
         break;
     default:
         /* Unknown methods: up to 8 arguments, objects and text translated.
@@ -2222,6 +2275,8 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
         if (p)
             p->super_called = 1;
         r = DoSuperMethodA(hcl, o, (Msg)&ops);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))   /* debugging: the tags a program class makes its object with */
+            log_new_tags(m, "DoSuperNew", (const char *)hcl->cl_ID, (Object *)r, t);
         free(t);
     } else {
         uint32_t lr;
@@ -2285,6 +2340,24 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
 }
 
 /* ---------------------------------------------------- custom classes */
+
+/* debugging (QRX_MOS_MUILOG): the host tags an object was made with, by the host pointer the
+ * QRX_MOS_MUITREE dump prints */
+static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object *o, struct TagItem *t)
+{
+    int k;
+    qrx_mos_log(m, "MUI: %s %s -> %p", how, cls ? cls : "?", (void *)o);
+    for (k = 0; t && k < 64; k++) {
+        if (t[k].ti_Tag == TAG_DONE)
+            break;
+        if (t[k].ti_Tag == TAG_MORE) {
+            t = (struct TagItem *)t[k].ti_Data;
+            k = -1;
+            continue;
+        }
+        qrx_mos_log(m, "MUI:   tag %08lx = %08lx", (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
+    }
+}
 
 static uint32_t proxy_if_known(qrx_mos_t *m, Object *h)
 {
@@ -2535,6 +2608,10 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
     case QRX_MUIM_Cleanup:
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
+        break;
+    case QRX_MUIM_Import:         /* dataspace: Zune's own object, a proxy the program can call */
+    case QRX_MUIM_Export:
+        WR32(g + 4, a[1] ? proxy(m, (Object *)a[1]) : 0);
         break;
     case QRX_MUIM_List_Display:   /* entry, array, entry_pos, preparses */
         WR32(g + 4, a[1] ? hook_arg(m, a[1]) : 0);
@@ -3407,6 +3484,8 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         }
         t = tags_to_host(m, QRX_A(2));
         o = (Object *)NewObjectA(c->host->mcc_Class, NULL, t);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            log_new_tags(m, "NewObjectA", "private class", o, t);
         free(t);
         return proxy(m, o);
     }

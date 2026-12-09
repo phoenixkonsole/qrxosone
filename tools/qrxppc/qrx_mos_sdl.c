@@ -16,8 +16,10 @@
  * surfaces are converted to ARGB at SDL_Flip / SDL_UpdateRect(s). Events are the window's
  * IntuiMessages (keys by their raw code, the mouse, the close gadget). Surfaces, pixel formats and
  * SDL_RWops are guest structures in SDL 1.2's layout. The mixer plays WAVE chunks into the
- * board's audio ring (ahi.device's, 48 kHz stereo); music (Ogg) is silent. Without a display (the host tests) the calls work the same, with nothing to show. */
+ * board's audio ring (ahi.device's, 48 kHz stereo), music (Ogg Vorbis, ProTracker MOD) along with them. Without a display (the host tests) the calls work the same, with nothing to show. */
 #include "qrx_mos.h"
+#include "qrx_vorbis.h"
+#include "qrx_mod.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -783,6 +785,8 @@ static void pump(qrx_mos_t *m)
         int mx = (int16_t)RD16(msg + 32) - RD8(S.gwin + 54), my = (int16_t)RD16(msg + 34) - RD8(S.gwin + 55);
         sdl_event_t e;
         memset(&e, 0, sizeof(e));
+        if (qrx_mos_env_on("QRX_MOS_EVLOG"))
+            fprintf(stderr, "QRXMorphOS: IDCMP %08x code %04x\n", cls, code);
         switch (cls) {
         case IDCMP_RAWKEY: {
             uint32_t sym = keysym(code & 0x7Fu);
@@ -1689,8 +1693,10 @@ uint32_t S_SDL_HasSSE2(qrx_mos_t *m) { (void)m; return 0; }
 
 /* Mix_Chunk: allocated 0, abuf 4, alen 8, volume 12. abuf holds the sound as 48 kHz stereo
  * 16-bit frames (the board's ring format); the channels below mix them into the ring whenever
- * the program comes by (events, swaps, delays), keeping MIX_LEAD frames queued. Music (Ogg) stays
- * silent: there is no Vorbis decoder here. */
+ * the program comes by (events, swaps, delays), keeping MIX_LEAD frames queued. Music is one more
+ * source in that mix: Mix_LoadMUS keeps the file on the host side (the guest's Mix_Music is a
+ * 'QMUS' tag and an index), Mix_PlayMusic opens a decoder on it (qrx_vorbis.c for Ogg Vorbis,
+ * qrx_mod.c for ProTracker modules) and mix_pump resamples what it gives to 48 kHz. */
 #define MIX_CH 32
 #define MIX_LEAD 4800u          /* 100 ms */
 static struct {
@@ -1715,10 +1721,237 @@ static int chvol(int c)
     return X.mastervol[c] ? X.mastervol[c] - 1 : 128;
 }
 
+/* ------------------------------------------------------------ music */
+
+#define MUS_MAX 64
+#define MUS_TAG 0x514D5553u             /* 'QMUS' */
+enum { MUS_NONE = 0, MUS_MOD = 3, MUS_OGG = 5 };
+static struct { uint8_t *data; uint32_t size; int type; } mus[MUS_MAX];
+static struct {
+    int cur;                            /* mus[] index + 1 while music plays */
+    int loops, paused, vol, fading;     /* fading: 0, 1 out, 2 in */
+    uint64_t fade_t0, fade_ms;
+    qrx_vorbis_t *ov;
+    qrx_mod_t *md;
+    int rate, chans;
+    int16_t buf[2048 * 2];
+    int bufn, bufpos, done;
+    int16_t a[2], b[2];
+    double t;
+    uint32_t hook;
+    int finished;                       /* the hook is due */
+    unsigned long frames;
+} MU = { 0, 0, 0, 128, 0, 0, 0, NULL, NULL, 0, 0, { 0 }, 0, 0, 0, { 0 }, { 0 }, 0, 0, 0, 0 };
+
+static uint8_t *file_slurp(qrx_mos_t *m, uint32_t name, uint32_t *len);
+static uint8_t *rw2_slurp(qrx_mos_t *m, uint32_t rw, uint32_t *len);
+
+static void mus_close_src(void)
+{
+    qrx_vorbis_close(MU.ov);
+    qrx_mod_close(MU.md);
+    MU.ov = NULL;
+    MU.md = NULL;
+}
+
+static int mus_open_src(int i)
+{
+    mus_close_src();
+    MU.chans = 2;
+    if (mus[i].type == MUS_OGG && (MU.ov = qrx_vorbis_open(mus[i].data, mus[i].size)))
+        qrx_vorbis_info(MU.ov, &MU.chans, &MU.rate);
+    else if (mus[i].type == MUS_MOD && (MU.md = qrx_mod_open(mus[i].data, mus[i].size, 48000)))
+        MU.rate = 48000;
+    else
+        return 0;
+    if (MU.rate <= 0)
+        MU.rate = 48000;
+    MU.bufn = MU.bufpos = 0;
+    MU.done = 0;
+    MU.t = 0;
+    memset(MU.a, 0, sizeof(MU.a));
+    memset(MU.b, 0, sizeof(MU.b));
+    return 1;
+}
+
+static void mus_halt(int hook)
+{
+    if (MU.cur && qrx_mos_env_on("QRX_MOS_MIXLOG"))
+        fprintf(stderr, "QRXMorphOS: music #%d %s after %lu frames\n", MU.cur - 1, hook ? "finished" : "stopped", MU.frames);
+    if (MU.cur && hook && MU.hook)
+        MU.finished = 1;
+    MU.cur = 0;
+    MU.paused = 0;
+    MU.fading = 0;
+    mus_close_src();
+}
+
+/* the next frame at the file's rate; 0 when the music is over (all loops played) */
+static int mus_frame(int16_t *f)
+{
+    while (MU.bufpos >= MU.bufn) {
+        int n = 0;
+        if (!MU.done)
+            n = MU.ov ? qrx_vorbis_read(MU.ov, MU.buf, 2048) : MU.md ? qrx_mod_read(MU.md, MU.buf, 2048) : 0;
+        if (n > 0) {
+            MU.bufn = n;
+            MU.bufpos = 0;
+            MU.frames += (unsigned long)n;
+            break;
+        }
+        if (MU.loops == 0 || MU.done)
+            return 0;
+        if (MU.loops > 0)
+            MU.loops--;
+        if (MU.ov)
+            qrx_vorbis_rewind(MU.ov);
+        else if (MU.md)
+            qrx_mod_rewind(MU.md);
+        MU.done = 1;                    /* (until it gives something again) */
+        n = MU.ov ? qrx_vorbis_read(MU.ov, MU.buf, 2048) : MU.md ? qrx_mod_read(MU.md, MU.buf, 2048) : 0;
+        if (n <= 0)
+            return 0;
+        MU.done = 0;
+        MU.bufn = n;
+        MU.bufpos = 0;
+    }
+    f[0] = MU.buf[MU.bufpos * 2];
+    f[1] = MU.buf[MU.bufpos * 2 + 1];
+    MU.bufpos++;
+    return 1;
+}
+
+/* the music into acc for n frames at 48 kHz; 0 when none plays */
+static int mus_mix(int32_t (*acc)[2], uint32_t n)
+{
+    uint32_t i;
+    int vol = MU.vol, end = 0;
+    double step;
+    if (!MU.cur || MU.paused || (!MU.ov && !MU.md))
+        return 0;
+    if (MU.fading) {
+        uint64_t el = qrx_mos_now_ms() - MU.fade_t0;
+        if (el >= MU.fade_ms) {
+            if (MU.fading == 1) {
+                mus_halt(1);
+                return 0;
+            }
+            MU.fading = 0;
+        } else
+            vol = (int)(MU.fading == 1 ? vol * (MU.fade_ms - el) / MU.fade_ms : vol * el / MU.fade_ms);
+    }
+    step = MU.rate / 48000.0;
+    for (i = 0; i < n && !end; i++) {
+        while (MU.t >= 1.0) {
+            MU.t -= 1.0;
+            MU.a[0] = MU.b[0];
+            MU.a[1] = MU.b[1];
+            if (!mus_frame(MU.b)) {
+                end = 1;
+                break;
+            }
+        }
+        acc[i][0] += (MU.a[0] + (int32_t)((MU.b[0] - MU.a[0]) * MU.t)) * vol >> 7;
+        acc[i][1] += (MU.a[1] + (int32_t)((MU.b[1] - MU.a[1]) * MU.t)) * vol >> 7;
+        MU.t += step;
+    }
+    if (end)
+        mus_halt(1);
+    return 1;
+}
+
+static uint32_t mus_new(qrx_mos_t *m, uint8_t *d, uint32_t n, const char *how)
+{
+    int i, type = MUS_NONE;
+    uint32_t h;
+    if (d && n >= 4 && !memcmp(d, "OggS", 4)) {
+        qrx_vorbis_t *v = qrx_vorbis_open(d, n);
+        type = v ? MUS_OGG : MUS_NONE;
+        qrx_vorbis_close(v);
+    } else if (d) {
+        qrx_mod_t *p = qrx_mod_open(d, n, 48000);
+        type = p ? MUS_MOD : MUS_NONE;
+        qrx_mod_close(p);
+    }
+    if (qrx_mos_env_on("QRX_MOS_MIXLOG"))
+        fprintf(stderr, "QRXMorphOS: Mix_LoadMUS%s %u bytes: %s\n", how, n,
+                type == MUS_OGG ? "Ogg Vorbis" : type == MUS_MOD ? "module" : "not playable");
+    if (!d)
+        return 0;
+    for (i = 0; i < MUS_MAX && mus[i].data; i++)
+        ;
+    if (i == MUS_MAX || !(h = qrx_mos_alloc(m, 16, CLEAR))) {
+        free(d);
+        return 0;
+    }
+    mus[i].data = d;
+    mus[i].size = n;
+    mus[i].type = type;
+    WR32(h, MUS_TAG);
+    WR32(h + 4, (uint32_t)i);
+    return h;
+}
+
+static int mus_index(qrx_mos_t *m, uint32_t h)
+{
+    uint32_t i;
+    if (!h || RD32(h) != MUS_TAG || (i = RD32(h + 4)) >= MUS_MAX || !mus[i].data)
+        return -1;
+    return (int)i;
+}
+
+static void mix_pump(qrx_mos_t *m);
+
+static uint32_t mus_play(qrx_mos_t *m, uint32_t h, int32_t loops, int32_t fade_ms)
+{
+    int i = mus_index(m, h);
+    mus_halt(0);
+    if (i < 0 || !mus_open_src(i))
+        return (uint32_t)-1;
+    MU.cur = i + 1;
+    MU.frames = 0;
+    MU.loops = loops < 0 ? -1 : loops <= 1 ? 0 : loops - 1;
+    MU.fading = fade_ms > 0 ? 2 : 0;
+    MU.fade_t0 = qrx_mos_now_ms();
+    MU.fade_ms = fade_ms > 0 ? (uint64_t)fade_ms : 0;
+    MU.t = 1.0;                         /* (fetch the first frame) */
+    if (qrx_mos_env_on("QRX_MOS_MIXLOG"))
+        fprintf(stderr, "QRXMorphOS: Mix_PlayMusic #%d (%d Hz, %d ch) loops %d\n", i, MU.rate, MU.chans, (int)loops);
+    mix_pump(m);
+    return 0;
+}
+
+static void mus_free(qrx_mos_t *m, uint32_t h)
+{
+    int i = mus_index(m, h);
+    if (i < 0)
+        return;
+    if (MU.cur == i + 1)
+        mus_halt(0);
+    free(mus[i].data);
+    mus[i].data = NULL;
+    WR32(h, 0);
+    qrx_mos_dealloc(m, h);
+}
+
+static void mus_hook(qrx_mos_t *m)
+{
+    static int busy;
+    if (MU.finished && !busy) {
+        MU.finished = 0;
+        if (MU.hook) {
+            busy = 1;
+            qrx_mos_call_ppc(m, MU.hook, NULL, 0);
+            busy = 0;
+        }
+    }
+}
+
 static void mix_pump(qrx_mos_t *m)
 {
     static uint32_t out[1024];
     int q, c;
+    mus_hook(m);
     if (!X.open || (q = qrx_mos_ahi_raw_queued()) < 0)
         return;
     while ((uint32_t)q < MIX_LEAD) {
@@ -1729,6 +1962,7 @@ static void mix_pump(qrx_mos_t *m)
         if (n > 1024)
             n = 1024;
         memset(acc, 0, sizeof(acc[0]) * n);
+        any = mus_mix(acc, n);
         for (c = 0; c < X.nch && c < MIX_CH; c++) {
             uint32_t ck = X.ch[c].chunk, buf, len;
             int vol;
@@ -1827,7 +2061,7 @@ static uint32_t wav_chunk(qrx_mos_t *m, const uint8_t *d, uint32_t size)
 }
 
 uint32_t S_Mix_OpenAudio(qrx_mos_t *m) { (void)m; X.open = 1; return 0; }
-uint32_t S_Mix_CloseAudio(qrx_mos_t *m) { (void)m; X.open = 0; memset(X.ch, 0, sizeof(X.ch)); return 0; }
+uint32_t S_Mix_CloseAudio(qrx_mos_t *m) { (void)m; X.open = 0; memset(X.ch, 0, sizeof(X.ch)); mus_halt(0); return 0; }
 uint32_t S_Mix_AllocateChannels(qrx_mos_t *m)
 {
     if ((int32_t)R(3) >= 0)
@@ -1860,8 +2094,28 @@ uint32_t S_Mix_LoadWAV_RW(qrx_mos_t *m)
         rw_close(m, rw);
     return c ? c : chunk(m);            /* (an empty chunk for what is not a WAVE) */
 }
-uint32_t S_Mix_LoadMUS(qrx_mos_t *m) { return chunk(m); }
-uint32_t S_Mix_LoadMUS_RW(qrx_mos_t *m) { return chunk(m); }
+uint32_t S_Mix_LoadMUS(qrx_mos_t *m)
+{
+    uint32_t n;
+    uint8_t *d = file_slurp(m, R(3), &n);
+    return mus_new(m, d, n, "");
+}
+uint32_t S_Mix_LoadMUS_RW(qrx_mos_t *m)
+{
+    uint32_t rw = R(3), tmp;
+    uint8_t *d = NULL;
+    int end, got = 0;
+    if (!rw)
+        return 0;
+    end = rw_seek(m, rw, 0, 2);
+    if (end > 0 && end < (64 << 20) && rw_seek(m, rw, 0, 0) == 0 && (tmp = qrx_mos_alloc(m, (uint32_t)end, 0))) {
+        got = rw_read(m, rw, tmp, 1, (uint32_t)end);
+        if (got > 0 && (d = (uint8_t *)malloc((size_t)got)))
+            memcpy(d, m->mem + tmp, (size_t)got);
+        qrx_mos_dealloc(m, tmp);
+    }
+    return mus_new(m, d, got > 0 ? (uint32_t)got : 0, "_RW");
+}
 uint32_t S_Mix_QuickLoad_WAV(qrx_mos_t *m) { return chunk(m); }
 uint32_t S_Mix_QuickLoad_RAW(qrx_mos_t *m) { return chunk(m); }
 uint32_t S_Mix_FreeChunk(qrx_mos_t *m)
@@ -1877,7 +2131,7 @@ uint32_t S_Mix_FreeChunk(qrx_mos_t *m)
     qrx_mos_dealloc(m, R(3));
     return 0;
 }
-uint32_t S_Mix_FreeMusic(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+uint32_t S_Mix_FreeMusic(qrx_mos_t *m) { mus_free(m, R(3)); return 0; }
 static uint32_t play(qrx_mos_t *m, int32_t ch, uint32_t ck, int32_t loops, int32_t ticks)
 {
     if (!ck)
@@ -1903,9 +2157,9 @@ static uint32_t play(qrx_mos_t *m, int32_t ch, uint32_t ck, int32_t loops, int32
 }
 uint32_t S_Mix_PlayChannelTimed(qrx_mos_t *m) { return play(m, (int32_t)R(3), R(4), (int32_t)R(5), (int32_t)R(6)); }
 uint32_t S_Mix_FadeInChannelTimed(qrx_mos_t *m) { return play(m, (int32_t)R(3), R(4), (int32_t)R(5), (int32_t)R(7)); }
-uint32_t S_Mix_PlayMusic(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_Mix_FadeInMusic(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_Mix_FadeInMusicPos(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_Mix_PlayMusic(qrx_mos_t *m) { return mus_play(m, R(3), (int32_t)R(4), 0); }
+uint32_t S_Mix_FadeInMusic(qrx_mos_t *m) { return mus_play(m, R(3), (int32_t)R(4), (int32_t)R(5)); }
+uint32_t S_Mix_FadeInMusicPos(qrx_mos_t *m) { return mus_play(m, R(3), (int32_t)R(4), (int32_t)R(5)); }
 uint32_t S_Mix_Volume(qrx_mos_t *m)
 {
     int32_t ch = (int32_t)R(3), v = (int32_t)R(4), c, old;
@@ -1927,7 +2181,15 @@ uint32_t S_Mix_VolumeChunk(qrx_mos_t *m)
         WR8(R(3) + 12, R(4) > 128 ? 128 : R(4));
     return old;
 }
-uint32_t S_Mix_VolumeMusic(qrx_mos_t *m) { (void)m; return 128; }
+uint32_t S_Mix_VolumeMusic(qrx_mos_t *m)
+{
+    int old = MU.vol;
+    if ((int32_t)R(3) >= 0 && qrx_mos_env_on("QRX_MOS_MIXLOG"))
+        fprintf(stderr, "QRXMorphOS: Mix_VolumeMusic %d\n", (int)R(3));
+    if ((int32_t)R(3) >= 0)
+        MU.vol = R(3) > 128 ? 128 : (int)R(3);
+    return (uint32_t)old;
+}
 static void each(int32_t ch, int what)
 {
     int c;
@@ -1939,20 +2201,54 @@ static void each(int32_t ch, int what)
 }
 uint32_t S_Mix_HaltChannel(qrx_mos_t *m) { each((int32_t)R(3), 0); return 0; }
 uint32_t S_Mix_HaltGroup(qrx_mos_t *m) { (void)m; each(-1, 0); return 0; }
-uint32_t S_Mix_HaltMusic(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_Mix_HaltMusic(qrx_mos_t *m)
+{
+    if (qrx_mos_env_on("QRX_MOS_MIXLOG"))
+        fprintf(stderr, "QRXMorphOS: Mix_HaltMusic\n");
+    mus_halt(1);
+    mus_hook(m);
+    return 0;
+}
 uint32_t S_Mix_ExpireChannel(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_FadeOutChannel(qrx_mos_t *m) { each((int32_t)R(3), 0); return 1; }
 uint32_t S_Mix_FadeOutGroup(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_Mix_FadeOutMusic(qrx_mos_t *m) { (void)m; return 1; }
-uint32_t S_Mix_FadingMusic(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_Mix_FadeOutMusic(qrx_mos_t *m)
+{
+    if (qrx_mos_env_on("QRX_MOS_MIXLOG"))
+        fprintf(stderr, "QRXMorphOS: Mix_FadeOutMusic %d\n", (int)R(3));
+    if (!MU.cur)
+        return 0;
+    if ((int32_t)R(3) <= 0) {
+        mus_halt(1);
+        mus_hook(m);
+        return 1;
+    }
+    MU.fading = 1;
+    MU.fade_t0 = qrx_mos_now_ms();
+    MU.fade_ms = R(3);
+    return 1;
+}
+uint32_t S_Mix_FadingMusic(qrx_mos_t *m) { (void)m; return MU.cur ? (uint32_t)MU.fading : 0; }
 uint32_t S_Mix_FadingChannel(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_Pause(qrx_mos_t *m) { each((int32_t)R(3), 1); return 0; }
 uint32_t S_Mix_Resume(qrx_mos_t *m) { each((int32_t)R(3), 2); return 0; }
 uint32_t S_Mix_Paused(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_Mix_PauseMusic(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_Mix_ResumeMusic(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_Mix_RewindMusic(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_Mix_PausedMusic(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_Mix_PauseMusic(qrx_mos_t *m) { (void)m; MU.paused = 1; return 0; }
+uint32_t S_Mix_ResumeMusic(qrx_mos_t *m) { (void)m; MU.paused = 0; mix_pump(m); return 0; }
+uint32_t S_Mix_RewindMusic(qrx_mos_t *m)
+{
+    (void)m;
+    if (MU.cur) {
+        if (MU.ov)
+            qrx_vorbis_rewind(MU.ov);
+        if (MU.md)
+            qrx_mod_rewind(MU.md);
+        MU.bufn = MU.bufpos = 0;
+        MU.done = 0;
+    }
+    return 0;
+}
+uint32_t S_Mix_PausedMusic(qrx_mos_t *m) { (void)m; return MU.cur && MU.paused; }
 uint32_t S_Mix_Playing(qrx_mos_t *m)
 {
     int32_t ch = (int32_t)R(3);
@@ -1963,7 +2259,7 @@ uint32_t S_Mix_Playing(qrx_mos_t *m)
         n += X.ch[c].chunk != 0;
     return (uint32_t)n;
 }
-uint32_t S_Mix_PlayingMusic(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_Mix_PlayingMusic(qrx_mos_t *m) { mix_pump(m); return MU.cur != 0; }
 uint32_t S_Mix_ReserveChannels(qrx_mos_t *m) { return R(3); }
 uint32_t S_Mix_GroupChannel(qrx_mos_t *m) { (void)m; return 1; }
 uint32_t S_Mix_GroupChannels(qrx_mos_t *m) { return R(4) - R(3) + 1; }
@@ -1971,13 +2267,17 @@ uint32_t S_Mix_GroupAvailable(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_GroupCount(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_GroupOldest(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
 uint32_t S_Mix_GroupNewer(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
-uint32_t S_Mix_HookMusicFinished(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_Mix_HookMusicFinished(qrx_mos_t *m) { MU.hook = R(3); return 0; }
 uint32_t S_Mix_ChannelFinished(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_SetPanning(qrx_mos_t *m) { (void)m; return 1; }
 uint32_t S_Mix_SetPosition(qrx_mos_t *m) { (void)m; return 1; }
 uint32_t S_Mix_SetDistance(qrx_mos_t *m) { (void)m; return 1; }
 uint32_t S_Mix_SetReverseStereo(qrx_mos_t *m) { (void)m; return 1; }
-uint32_t S_Mix_GetMusicType(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_Mix_GetMusicType(qrx_mos_t *m)
+{
+    int i = mus_index(m, R(3));
+    return R(3) ? (i < 0 ? MUS_NONE : (uint32_t)mus[i].type) : MU.cur ? (uint32_t)mus[MU.cur - 1].type : MUS_NONE;
+}
 uint32_t S_Mix_SetMusicCMD(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_SetMusicPosition(qrx_mos_t *m) { (void)m; return 0; }
 
@@ -3870,6 +4170,33 @@ uint32_t S2_Mix_LoadWAV_RW(qrx_mos_t *m)
     return c;
 }
 uint32_t S2_Mix_FreeChunk(qrx_mos_t *m) { return S_Mix_FreeChunk(m); }
+uint32_t S2_Mix_LoadMUS(qrx_mos_t *m) { return S_Mix_LoadMUS(m); }
+static uint32_t mus2_rw(qrx_mos_t *m, uint32_t rw, uint32_t freesrc)
+{
+    uint32_t n;
+    uint8_t *d = rw2_slurp(m, rw, &n);
+    if (freesrc)
+        rw2_close(m, rw);
+    return mus_new(m, d, n, "_RW");
+}
+uint32_t S2_Mix_LoadMUS_RW(qrx_mos_t *m) { return mus2_rw(m, R(3), R(4)); }
+uint32_t S2_Mix_LoadMUSType_RW(qrx_mos_t *m) { return mus2_rw(m, R(3), R(5)); }
+uint32_t S2_Mix_FreeMusic(qrx_mos_t *m) { return S_Mix_FreeMusic(m); }
+uint32_t S2_Mix_GetMusicType(qrx_mos_t *m) { return S_Mix_GetMusicType(m); }
+uint32_t S2_Mix_HookMusicFinished(qrx_mos_t *m) { return S_Mix_HookMusicFinished(m); }
+uint32_t S2_Mix_PlayMusic(qrx_mos_t *m) { return S_Mix_PlayMusic(m); }
+uint32_t S2_Mix_FadeInMusic(qrx_mos_t *m) { return S_Mix_FadeInMusic(m); }
+uint32_t S2_Mix_FadeInMusicPos(qrx_mos_t *m) { return S_Mix_FadeInMusicPos(m); }
+uint32_t S2_Mix_VolumeMusic(qrx_mos_t *m) { return S_Mix_VolumeMusic(m); }
+uint32_t S2_Mix_GetMusicVolume(qrx_mos_t *m) { (void)m; return (uint32_t)MU.vol; }
+uint32_t S2_Mix_HaltMusic(qrx_mos_t *m) { return S_Mix_HaltMusic(m); }
+uint32_t S2_Mix_FadeOutMusic(qrx_mos_t *m) { return S_Mix_FadeOutMusic(m); }
+uint32_t S2_Mix_FadingMusic(qrx_mos_t *m) { return S_Mix_FadingMusic(m); }
+uint32_t S2_Mix_PauseMusic(qrx_mos_t *m) { return S_Mix_PauseMusic(m); }
+uint32_t S2_Mix_ResumeMusic(qrx_mos_t *m) { return S_Mix_ResumeMusic(m); }
+uint32_t S2_Mix_RewindMusic(qrx_mos_t *m) { return S_Mix_RewindMusic(m); }
+uint32_t S2_Mix_PausedMusic(qrx_mos_t *m) { return S_Mix_PausedMusic(m); }
+uint32_t S2_Mix_PlayingMusic(qrx_mos_t *m) { return S_Mix_PlayingMusic(m); }
 uint32_t S2_Mix_PlayChannelTimed(qrx_mos_t *m) { return S_Mix_PlayChannelTimed(m); }
 uint32_t S2_Mix_PlayChannel(qrx_mos_t *m) { R(6) = (uint32_t)-1; return S_Mix_PlayChannelTimed(m); }
 uint32_t S2_Mix_HaltChannel(qrx_mos_t *m) { return S_Mix_HaltChannel(m); }

@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "qd.h"
 
+#include <dirent.h>
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -623,6 +624,32 @@ static void f_CFUUIDGetUUIDBytes(qd_t *q)
     if (type_of(q, u) == TID_UUID) memcpy(qd_ptr(q, out), qd_ptr(q, u + 8), 16);
     else memset(qd_ptr(q, out), 0, 16);
 }
+/* attributed strings: the plain string (attributes are not kept) */
+static void f_CFAttributedStringCreate(qd_t *q) { RET(A(1)); }
+static void f_CFAttributedStringGetString(qd_t *q) { RET(A(0)); }
+static void f_CFAttributedStringGetLength(qd_t *q) { const char *s = qd_cf_cstr(q, A(0)); RET(s ? (uint32_t)strlen(s) : 0); }
+static void f_CFUUIDCreate(qd_t *q)     /* a random (version 4) UUID */
+{
+    uint8_t b[16];
+    FILE *f = fopen("/dev/urandom", "rb");
+    if (!f || fread(b, 1, 16, f) != 16)
+        for (int i = 0; i < 16; i++) b[i] = (uint8_t)rand();
+    if (f) fclose(f);
+    b[6] = (uint8_t)((b[6] & 0x0F) | 0x40);
+    b[8] = (uint8_t)((b[8] & 0x3F) | 0x80);
+    uint32_t o = new_obj(q, TID_UUID, 24);
+    memcpy(qd_ptr(q, o + 8), b, 16);
+    RET(o);
+}
+static void f_CFUUIDCreateString(qd_t *q)
+{
+    if (type_of(q, A(1)) != TID_UUID) { RET(0); return; }
+    const uint8_t *b = qd_ptr(q, A(1) + 8);
+    char s[40];
+    snprintf(s, sizeof s, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", b[0], b[1], b[2], b[3],
+             b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+    RET(qd_cf_string(q, s));
+}
 static void f_CFUUIDCreateFromUUIDBytes(qd_t *q)
 {
     /* CFUUIDBytes by value: 16 bytes in r4..r7 */
@@ -701,16 +728,64 @@ static void f_CFBundleCopyPrivateFrameworksURL(qd_t *q)
     snprintf(b, sizeof b, "%s/Contents/Frameworks", p ? p : ".");
     RET(url_for(q, b, 1));
 }
+static void f_CFBundleCopyBuiltInPlugInsURL(qd_t *q)
+{
+    const char *p = qd_cf_url_path(q, A(0));
+    char b[4096];
+    snprintf(b, sizeof b, "%s/Contents/PlugIns", p ? p : ".");
+    RET(url_for(q, b, 1));
+}
 static void f_CFBundleCopyExecutableURL(qd_t *q) { RET(url_for(q, q->exe_path ? q->exe_path : "", 0)); }
+static const char *user_lang(char *b, size_t n);
+/* one resource directory: name.type, or with no name the first file of that type */
+static int resource_in(const char *dir, const char *n, const char *t, char *out, size_t size)
+{
+    struct stat st;
+    if (n && *n) {
+        snprintf(out, size, "%s/%s%s%s", dir, n, t && *t ? "." : "", t ? t : "");
+        return stat(out, &st) ? -1 : 0;
+    }
+    DIR *d = opendir(dir);
+    if (!d) return -1;
+    struct dirent *e;
+    size_t tl = t ? strlen(t) : 0;
+    int r = -1;
+    while (r && (e = readdir(d))) {
+        size_t l = strlen(e->d_name);
+        if (e->d_name[0] == '.' || (tl && (l <= tl + 1 || e->d_name[l - tl - 1] != '.' || strcmp(e->d_name + l - tl, t))))
+            continue;
+        snprintf(out, size, "%s/%s", dir, e->d_name);
+        r = 0;
+    }
+    closedir(d);
+    return r;
+}
+/* Resources (Contents/Resources, or Resources in a framework), then the user's, English and en localizations */
+static int find_resource(const char *bundle, const char *n, const char *t, const char *sub, char *out, size_t size)
+{
+    char res[4096], dir[4096], lang[64];
+    struct stat st;
+    snprintf(res, sizeof res, "%s/Contents/Resources", bundle);
+    if (stat(res, &st)) snprintf(res, sizeof res, "%s/Resources", bundle);
+    if (stat(res, &st)) snprintf(res, sizeof res, "%s", bundle);     /* a flat bundle */
+    const char *locs[] = { "", user_lang(lang, sizeof lang), "English", "en", "Base" };
+    for (int i = 0; i < 5; i++) {
+        if (i && !*locs[i]) continue;
+        snprintf(dir, sizeof dir, "%s%s%s%s%s%s", res, i ? "/" : "", locs[i], i ? ".lproj" : "", sub && *sub ? "/" : "", sub ? sub : "");
+        if (!resource_in(dir, n, t, out, size)) return 0;
+    }
+    return -1;
+}
 static void f_CFBundleCopyResourceURL(qd_t *q)
 {
     /* bundle, name, type, subdir */
     const char *p = qd_cf_url_path(q, A(0)), *n = qd_cf_cstr(q, A(1)), *t = qd_cf_cstr(q, A(2)), *s = qd_cf_cstr(q, A(3));
     char b[4096];
-    snprintf(b, sizeof b, "%s/Contents/Resources/%s%s%s%s%s", p ? p : ".", s ? s : "", s ? "/" : "", n ? n : "",
-             t && *t ? "." : "", t ? t : "");
     struct stat st;
-    RET(stat(b, &st) ? 0 : url_for(q, b, S_ISDIR(st.st_mode)));
+    int r = find_resource(p ? p : ".", n, t, s, b, sizeof b);
+    if (getenv("QRX_DARWIN_TRACE_FILES"))
+        fprintf(stderr, "qrx-darwin: bundle resource %s: %s.%s in %s -> %s\n", p ? p : "?", n ? n : "", t ? t : "", s ? s : "", r ? "none" : b);
+    RET(!r && !stat(b, &st) ? url_for(q, b, S_ISDIR(st.st_mode)) : 0);
 }
 static void f_CFBundleGetIdentifier(qd_t *q) { RET(qd_cf_string(q, "com.qrx.darwin.app")); }
 /* a string value of a bundle's Info.plist (plain text search: the few keys programs read) */
@@ -823,6 +898,19 @@ static void f_CFURLGetFileSystemRepresentation(qd_t *q)
     strcpy((char *)qd_ptr(q, A(2)), p);
     RET(1);
 }
+/* CFURLCopyPath: the path, percent-escaped */
+static void f_CFURLCopyPath(qd_t *q)
+{
+    const char *p = qd_cf_url_path(q, A(0));
+    if (!p) { RET(0); return; }
+    char b[4096 * 3];
+    size_t k = 0;
+    for (const unsigned char *c = (const unsigned char *)p; *c && k < sizeof b - 4; c++)
+        if (isalnum(*c) || strchr("/-._~!$&'()*+,;=:@", *c)) b[k++] = (char)*c;
+        else k += (size_t)snprintf(b + k, 4, "%%%02X", *c);
+    b[k] = 0;
+    RET(qd_cf_string(q, b));
+}
 static void f_CFURLCopyFileSystemPath(qd_t *q) { const char *p = qd_cf_url_path(q, A(0)); RET(p ? qd_cf_string(q, p) : 0); }
 static void f_CFURLCreateCopyAppendingPathComponent(qd_t *q)
 {
@@ -867,8 +955,10 @@ TYPEID(CFDataGetTypeID, TID_DATA)
 TYPEID(CFBundleGetTypeID, TID_BUNDLE)
 TYPEID(CFURLGetTypeID, TID_URL)
 TYPEID(CFUUIDGetTypeID, TID_UUID)
-static void f_CFRetain(qd_t *q) { RET(A(0)); }
-static void f_CFRelease(qd_t *q) { (void)q; }
+/* Quartz objects (qd_cg.c) count their references; our CF objects live for the process */
+int qd_cg_refcount(qd_t *q, uint32_t h, int delta);
+static void f_CFRetain(qd_t *q) { qd_cg_refcount(q, A(0), 1); RET(A(0)); }
+static void f_CFRelease(qd_t *q) { qd_cg_refcount(q, A(0), -1); }
 static void f_CFEqual(qd_t *q) { RET(cf_equal(q, A(0), A(1))); }
 static void f_CFHash(qd_t *q)
 {
@@ -957,6 +1047,32 @@ static void f_CFLocaleGetValue(qd_t *q)
 }
 static void f_CFLocaleGetIdentifier(qd_t *q) { RET(A(0) ? qd_cf_dict_get(q, A(0), "locale:id") : 0); }
 static void f_CFLocaleCreate(qd_t *q) { f_CFLocaleCopyCurrent(q); }
+/* CFDateFormatter: the date and time styles (none 0, short 1, medium 2, long 3, full 4) through strftime */
+#define TID_DATEFMT 0x44464D54u
+static void f_CFDateFormatterCreate(qd_t *q)   /* (alloc, locale, dateStyle, timeStyle) */
+{
+    uint32_t o = new_obj(q, TID_DATEFMT, 16);
+    qd_w32(q, o + 8, A(2));
+    qd_w32(q, o + 12, A(3));
+    RET(o);
+}
+static void f_CFDateFormatterCreateStringWithAbsoluteTime(qd_t *q)   /* (alloc, formatter, CFAbsoluteTime in f1) */
+{
+    uint32_t f = A(1);
+    int ds = f ? (int)qd_r32(q, f + 8) : 2, ts = f ? (int)qd_r32(q, f + 12) : 2;
+    time_t t = (time_t)(qd_farg(q, 0) + 978307200.0);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    char fmt[64] = "", out[128];
+    static const char *dfmt[] = { "", "%m/%d/%y", "%b %e, %Y", "%B %e, %Y", "%A, %B %e, %Y" };
+    static const char *tfmt[] = { "", "%l:%M %p", "%l:%M:%S %p", "%l:%M:%S %p %Z", "%l:%M:%S %p %Z" };
+    if (ds < 0 || ds > 4) ds = 2;
+    if (ts < 0 || ts > 4) ts = 2;
+    snprintf(fmt, sizeof fmt, "%s%s%s", dfmt[ds], ds && ts ? " " : "", tfmt[ts]);
+    strftime(out, sizeof out, fmt, &tm);
+    RET(qd_cf_string(q, out));
+}
+static void f_CFDateFormatterSetFormat(qd_t *q) { (void)q; }
 static void f_CFPreferencesSetAppValue(qd_t *q) { (void)q; }
 static void f_CFPreferencesAppSynchronize(qd_t *q) { RET(1); }
 static void f_CFPreferencesGetAppBooleanValue(qd_t *q) { if (A(2)) *qd_ptr(q, A(2)) = 0; RET(0); }
@@ -1000,9 +1116,10 @@ const qd_export_t qd_corefoundation[] = {
     X(CFBundleGetIdentifier), X(CFBundleGetValueForInfoDictionaryKey), X(CFBundleGetFunctionPointerForName),
     X(CFBundleLoadExecutable),
     X(CFURLCreateWithFileSystemPath), X(CFURLCreateFromFileSystemRepresentation), X(CFURLGetFileSystemRepresentation),
+    X(CFDateFormatterCreate), X(CFDateFormatterCreateStringWithAbsoluteTime), X(CFDateFormatterSetFormat),
     X(CFLocaleCopyCurrent), X(CFLocaleGetValue), X(CFLocaleGetIdentifier), X(CFLocaleCreate),
     { "_CFLocaleGetSystem", f_CFLocaleCopyCurrent },
-    X(CFURLCopyFileSystemPath), X(CFURLCreateCopyAppendingPathComponent), X(CFURLCreateCopyDeletingLastPathComponent),
+    X(CFAttributedStringCreate), X(CFAttributedStringGetString), X(CFAttributedStringGetLength), X(CFURLCopyPath), X(CFUUIDCreate), X(CFUUIDCreateString), X(CFBundleCopyBuiltInPlugInsURL), X(CFURLCopyFileSystemPath), X(CFURLCreateCopyAppendingPathComponent), X(CFURLCreateCopyDeletingLastPathComponent),
     X(CFURLGetFSRef), X(CFURLCreateFromFSRef),
     X(CFGetTypeID), X(CFStringGetTypeID), X(CFArrayGetTypeID), X(CFDictionaryGetTypeID), X(CFNumberGetTypeID),
     X(CFBooleanGetTypeID), X(CFDataGetTypeID), X(CFBundleGetTypeID), X(CFURLGetTypeID), X(CFUUIDGetTypeID),

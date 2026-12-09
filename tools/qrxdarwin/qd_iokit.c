@@ -283,6 +283,13 @@ static void f_object_class(qd_t *q)
 }
 /* notifications: a port and run loop source that never fire (no device comes or goes) */
 static void f_IONotificationPortCreate(qd_t *q) { RET(0x494F4E50u); }
+/* IORegisterForSystemPower(refcon, IONotificationPortRef *, callback, io_object_t *): no power events arrive */
+static void f_IORegisterForSystemPower(qd_t *q)
+{
+    if (A(1)) qd_w32(q, A(1), 0x494F4E50u);
+    if (A(3)) qd_w32(q, A(3), 0x494F5057u);
+    RET(0x494F5043u);
+}
 static void f_IONotificationPortGetRunLoopSource(qd_t *q) { RET(0x494F4E53u); }
 /* (port, service, interestType, callback, refCon, io_object_t *notification) */
 static void f_IOServiceAddInterestNotification(qd_t *q) { if (A(5)) qd_w32(q, A(5), 0x494F4E31u); RET(0); }
@@ -298,6 +305,7 @@ const qd_export_t qd_iokit[] = {
     X(IOMasterPort), X(IOServiceMatching), X(IOServiceGetMatchingServices), X(IOIteratorNext), X(IOIteratorReset),
     X(IOObjectRelease), X(IORegistryEntryCreateCFProperties), X(IORegistryEntryCreateCFProperty),
     X(IORegistryEntryGetParentEntry), X(IOCreatePlugInInterfaceForService), X(IODestroyPlugInInterface),
+    X(IORegisterForSystemPower), { "_IODeregisterForSystemPower", ret0 }, { "_IOAllowPowerChange", ret0 },
     X(IOServiceAddMatchingNotification), X(IONotificationPortCreate), X(IONotificationPortGetRunLoopSource),
     X(IOServiceAddInterestNotification), { "_IONotificationPortDestroy", ret0 },
     { "_IOObjectConformsTo", ret0 }, { "_IOObjectRetain", ret0 },

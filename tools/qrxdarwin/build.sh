@@ -13,9 +13,16 @@ if [ -z "${AV_LIBS:-}" ] && [ "${AV:-1}" != 0 ] && pkg-config --exists libavform
   AV_CFLAGS="-DQD_HAVE_AV $(pkg-config --cflags libavformat libavcodec libswresample libavutil)"
   AV_LIBS=$(pkg-config --libs libavformat libavcodec libswresample libavutil)
 fi
+# fonts and text (ATSUI) through FreeType; FT=0 builds without (text is measured, not drawn)
+if [ -z "${FT_LIBS:-}" ] && [ "${FT:-1}" != 0 ] && pkg-config --exists freetype2 2>/dev/null; then
+  FT_CFLAGS="-DQD_HAVE_FT $(pkg-config --cflags freetype2)"
+  FT_LIBS=$(pkg-config --libs freetype2)
+fi
+FT_CFLAGS=${FT_CFLAGS:-}
+FT_LIBS=${FT_LIBS:-}
 AV_CFLAGS=${AV_CFLAGS:-}
 AV_LIBS=${AV_LIBS:-}
-${CC:-cc} -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-format-truncation -I"$HERE" -I"$PPC" $SDL2_CFLAGS $AV_CFLAGS \
+${CC:-cc} -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-format-truncation -I"$HERE" -I"$PPC" $SDL2_CFLAGS $AV_CFLAGS $FT_CFLAGS \
   "$HERE"/qd_main.c "$HERE"/qd_libsystem.c "$HERE"/qd_carbon.c "$HERE"/qd_cf.c "$HERE"/qd_toolbox.c \
-  "$HERE"/qd_gl.c "$HERE"/qd_iokit.c "$HERE"/qd_sound.c "$HERE"/qd_pef.c "$HERE"/qd_classic.c "$PPC/qrx_pef.c" "$PPC/qrx_ppc.c" "$PPC/qrx_ppc_fpu.c" "$PPC/qrx_ppc_a64.c" $SDL2_LIBS $AV_LIBS -lm -o "$OUT"
+  "$HERE"/qd_gl.c "$HERE"/qd_iokit.c "$HERE"/qd_sound.c "$HERE"/qd_pef.c "$HERE"/qd_classic.c "$HERE"/qd_cg.c "$HERE"/qd_text.c "$PPC/qrx_pef.c" "$PPC/qrx_ppc.c" "$PPC/qrx_ppc_fpu.c" "$PPC/qrx_ppc_a64.c" $SDL2_LIBS $AV_LIBS $FT_LIBS -lm -o "$OUT"
 echo "ok: $OUT"

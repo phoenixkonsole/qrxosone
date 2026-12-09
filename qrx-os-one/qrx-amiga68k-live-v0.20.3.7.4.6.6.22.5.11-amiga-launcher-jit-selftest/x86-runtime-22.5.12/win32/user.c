@@ -1795,8 +1795,11 @@ static void mouse_event(qwin *w, qwnd *top, int type, int x, int y, int button)
     else if (type == QE_MOUSEDOWN) msg = button == 2 ? WM_RBUTTONDOWN : button == 3 ? WM_MBUTTONDOWN : WM_LBUTTONDOWN;
     else msg = button == 2 ? WM_RBUTTONUP : button == 3 ? WM_MBUTTONUP : WM_LBUTTONUP;
     if (type == QE_MOUSEUP) mk = 0;
-    if (type == QE_MOUSEDOWN) w->keystate[button == 2 ? 2 : button == 3 ? 4 : 1] = 0x80;
-    if (type == QE_MOUSEUP) w->keystate[button == 2 ? 2 : button == 3 ? 4 : 1] = 0;
+    {   extern void qw_dinput_mbutton(qwin *w, int b, int down);
+        int vb = button == 2 ? 2 : button == 3 ? 4 : 1, db = button == 2 ? 1 : button == 3 ? 2 : 0;
+        if (type == QE_MOUSEDOWN) { if (!w->keystate[vb]) qw_dinput_mbutton(w, db, 1); w->keystate[vb] = 0x80; }
+        if (type == QE_MOUSEUP) { if (w->keystate[vb]) qw_dinput_mbutton(w, db, 0); w->keystate[vb] = 0; }
+    }
     /* hover tracking (TrackMouseEvent TME_LEAVE) */
     {
         int i;

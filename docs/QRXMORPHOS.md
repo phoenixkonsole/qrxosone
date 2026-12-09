@@ -551,7 +551,8 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     wenn keiner mehr frei ist.
   - Ein nicht blockierendes `connect` wartet bis zu 0,5 s auf den Aufbau: seit die Host-Sockets wirklich
     nicht blockieren, sah NSPR seine Verbindung nie zustande kommen (keine Seite lud).
-  - Die Verkettung des x86-64-JIT ist vorerst aus (`QRX_PPC_CHAIN=1` schaltet sie ein): mit ihr stürzte
+  - Die Verkettung des x86-64-JIT ist seit dem 9.12. wieder an (`QRX_PPC_NOCHAIN` schaltet sie ab; vom
+    2. bis 9.12. war sie aus und `QRX_PPC_CHAIN=1` schaltete sie ein): mit ihr stürzte
     BlueFox in QRX OS One 64 in 3 von 7 Läufen ab (zerstörte AROS-Semaphore, einmal die Engine selbst in
     übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
     (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
@@ -563,8 +564,8 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     Abstürze hängen also eher an etwas anderem aus diesen Läufen (an demselben Tag liefen z. B. viele
     Vergleiche mit übrig gebliebenen `SetEnv`-Schaltern, siehe unten). `test_chain N far` prüft jetzt auch
     Kollisionen in der Blocktabelle (drei Programmteile im Abstand von 4 MB), Übersetzungen, die über
-    viele Programme stehen bleiben, und mit `-DARENA=65536u` eine volle Arena: 0 Unterschiede. Die
-    Verkettung bleibt vorerst abschaltbar und aus, bis sie über längere Zeit im Alltag lief.
+    viele Programme stehen bleiben, und mit `-DARENA=65536u` eine volle Arena: 0 Unterschiede. Danach
+    wieder eingeschaltet; bei einem Absturz zuerst mit `QRX_PPC_NOCHAIN=1` vergleichen.
   - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
     4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
     wiederholen (die Wiederholung lief 900 s durch).
@@ -779,7 +780,9 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   Systemversion).
 - dos `NextDosEntry`/`FindDosEntry` (2026-12-09): LockDosList baut die Liste jedes Mal neu, auf
   AROS aus der DosList des Systems (Volumes, Geräte, Assigns), sonst aus den `--assign`-Namen.
-  Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40).
+  Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40). Geräte und
+  Volumes tragen in dol_Task den Handler-Port der Dateien (Dateimanager wie EasyFiles lassen
+  Einträge ohne dol_Task als nicht eingehängt weg; vorher fehlten QRXSYS: und RAM Disk:).
 - MUI: `MUIM_Application_Input(&sigs)` wird wie NewInput behandelt (nur Ausgabe). Scintilla.mcc
   wird ein TextEditor, auch als Oberklasse in MUI_CreateCustomClass und bei NewObject.
 - Direkte SysV-Sprünge in Vektoren, deren HLE-Funktion die 68k-Form hat: `qrx_mos_direct_func`
@@ -788,10 +791,22 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
 - `ttengine.library` (2026-12-09): Platzhalter (v11), alle Aufrufe liefern 0.
 - `openssl4.library` (2026-12-09): Platzhalter (Version 4), damit Programme, die sie beim Start
   verlangen (EasyFiles, Cardex, Diapos), starten; alle Aufrufe liefern 0, TLS gibt es nicht.
+- Musik in powersdl_mixer und sdl2_mixer (2026-12-09, `qrx_vorbis.c`, `qrx_mod.c`): ein eigener
+  Ogg-Vorbis-I-Decoder (Ogg-Seiten, Codebücher mit Lookup 1/2, Floor 1, Residue 0/1/2, Kanalkopplung,
+  IMDCT über eine komplexe FFT, Fenster und Überlappung; Ausgabe Stereo 16 Bit) und ein
+  ProTracker-Player (M.K./M!K!/FLT4/FLT8/xCHN/xxCH und das alte 15-Sample-Format, 4–32 Kanäle, alle
+  Effekte 0–F samt Exy, Amiga-Panorama L R R L). Mix_LoadMUS/_RW/LoadMUSType_RW halten die Datei auf
+  der Hostseite (das Mix_Music des Gasts ist ein 'QMUS'-Kennzeichen mit Index), Mix_PlayMusic/
+  FadeInMusic öffnet einen Decoder darauf, mix_pump rechnet das Ergebnis linear auf 48 kHz um und
+  mischt es mit den Effekten. Schleifen (-1 endlos), VolumeMusic, Halt/Pause/Resume/Rewind,
+  FadeOutMusic, PlayingMusic/PausedMusic/FadingMusic, GetMusicType (MUS_OGG 5, MUS_MOD 3) und
+  HookMusicFinished (der Rückruf läuft beim nächsten Durchgang durch den Mixer). Geprüft: alle 24
+  Ogg-Dateien der Kenta-Cho-Spiele (Länge = Granule-Position, Pegel), 41 Module aus dem Gast-Baum, im
+  Gast PARSEC47 mit Musik und Effekten im Spiel (mitgeschnitten). A7Xpg hält die Musik im Titel selbst an.
 - `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
   Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
   IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.
-  Mix_*: wie powersdl_mixer (WAVE-Effekte in den Audio-Ring; Musik, also Ogg/MOD, stumm).
+  Mix_*: wie powersdl_mixer (WAVE-Effekte und Musik, Ogg Vorbis/MOD, in den Audio-Ring).
   TTF_*: die Schrift muss als Datei da sein, gezeichnet wird aber mit dem eingebauten 8x8-Font,
   auf die Punktgröße skaliert und vierfach überabgetastet (Blended mit Alpha, Solid mit Colorkey).
   `tglGetProcAddress` (TinyGL-Vektor 4440, über ihn geht SDL_GL_GetProcAddress des Programms)
@@ -813,5 +828,5 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   Farbschlüssel und Alpha, SDL_LoadBMP 1/4/8/16/24/32 Bit). Der Mixer lädt WAVE-Dateien (PCM 8/16 Bit,
   mono/stereo, jede Rate) als 48-kHz-Stereo-Chunks und mischt bis zu 32 Kanäle (Lautstärke je Kanal
   und Chunk, Schleifen, Zeitlimit, Pause) in den Audio-Ring der Karte (derselbe wie ahi.device), immer
-  wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis) bleibt
-  stumm, ein Vorbis-Decoder fehlt. `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.
+  wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis,
+  ProTracker-MOD) läuft als weitere Quelle in diesem Mix (siehe unten). `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.

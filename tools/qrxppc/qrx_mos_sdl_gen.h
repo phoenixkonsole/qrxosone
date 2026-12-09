@@ -1495,22 +1495,41 @@ static const qrx_mos_func_t sdl2_image_funcs[] = {
 
 uint32_t S2_Mix_AllocateChannels(qrx_mos_t *m);
 uint32_t S2_Mix_CloseAudio(qrx_mos_t *m);
+uint32_t S2_Mix_FadeInMusic(qrx_mos_t *m);
+uint32_t S2_Mix_FadeInMusicPos(qrx_mos_t *m);
+uint32_t S2_Mix_FadeOutMusic(qrx_mos_t *m);
+uint32_t S2_Mix_FadingMusic(qrx_mos_t *m);
 uint32_t S2_Mix_FreeChunk(qrx_mos_t *m);
+uint32_t S2_Mix_FreeMusic(qrx_mos_t *m);
+uint32_t S2_Mix_GetMusicType(qrx_mos_t *m);
+uint32_t S2_Mix_GetMusicVolume(qrx_mos_t *m);
 uint32_t S2_Mix_HaltChannel(qrx_mos_t *m);
+uint32_t S2_Mix_HaltMusic(qrx_mos_t *m);
+uint32_t S2_Mix_HookMusicFinished(qrx_mos_t *m);
 uint32_t S2_Mix_Init(qrx_mos_t *m);
+uint32_t S2_Mix_LoadMUS(qrx_mos_t *m);
+uint32_t S2_Mix_LoadMUSType_RW(qrx_mos_t *m);
+uint32_t S2_Mix_LoadMUS_RW(qrx_mos_t *m);
 uint32_t S2_Mix_LoadWAV(qrx_mos_t *m);
 uint32_t S2_Mix_LoadWAV_RW(qrx_mos_t *m);
 uint32_t S2_Mix_OpenAudio(qrx_mos_t *m);
 uint32_t S2_Mix_OpenAudioDevice(qrx_mos_t *m);
 uint32_t S2_Mix_Pause(qrx_mos_t *m);
+uint32_t S2_Mix_PauseMusic(qrx_mos_t *m);
+uint32_t S2_Mix_PausedMusic(qrx_mos_t *m);
 uint32_t S2_Mix_PlayChannel(qrx_mos_t *m);
 uint32_t S2_Mix_PlayChannelTimed(qrx_mos_t *m);
+uint32_t S2_Mix_PlayMusic(qrx_mos_t *m);
 uint32_t S2_Mix_Playing(qrx_mos_t *m);
+uint32_t S2_Mix_PlayingMusic(qrx_mos_t *m);
 uint32_t S2_Mix_QuerySpec(qrx_mos_t *m);
 uint32_t S2_Mix_Quit(qrx_mos_t *m);
 uint32_t S2_Mix_Resume(qrx_mos_t *m);
+uint32_t S2_Mix_ResumeMusic(qrx_mos_t *m);
+uint32_t S2_Mix_RewindMusic(qrx_mos_t *m);
 uint32_t S2_Mix_Volume(qrx_mos_t *m);
 uint32_t S2_Mix_VolumeChunk(qrx_mos_t *m);
+uint32_t S2_Mix_VolumeMusic(qrx_mos_t *m);
 /* sdl2_mixer.library */
 static const qrx_mos_func_t sdl2_mixer_funcs[] = {
     { -30, "Mix_Init", S2_Mix_Init, 1 },
@@ -1520,22 +1539,22 @@ static const qrx_mos_func_t sdl2_mixer_funcs[] = {
     { -54, "Mix_AllocateChannels", S2_Mix_AllocateChannels, 1 },
     { -60, "Mix_QuerySpec", S2_Mix_QuerySpec, 1 },
     { -66, "Mix_LoadWAV_RW", S2_Mix_LoadWAV_RW, 1 },
-    { -72, "Mix_LoadMUS", 0, 1 },
-    { -78, "Mix_LoadMUS_RW", 0, 1 },
-    { -84, "Mix_LoadMUSType_RW", 0, 1 },
+    { -72, "Mix_LoadMUS", S2_Mix_LoadMUS, 1 },
+    { -78, "Mix_LoadMUS_RW", S2_Mix_LoadMUS_RW, 1 },
+    { -84, "Mix_LoadMUSType_RW", S2_Mix_LoadMUSType_RW, 1 },
     { -90, "Mix_QuickLoad_WAV", 0, 1 },
     { -96, "Mix_QuickLoad_RAW", 0, 1 },
     { -102, "Mix_FreeChunk", S2_Mix_FreeChunk, 1 },
-    { -108, "Mix_FreeMusic", 0, 1 },
+    { -108, "Mix_FreeMusic", S2_Mix_FreeMusic, 1 },
     { -114, "Mix_GetNumChunkDecoders", 0, 1 },
     { -120, "Mix_GetChunkDecoder", 0, 1 },
     { -126, "Mix_HasChunkDecoder", 0, 1 },
     { -132, "Mix_GetNumMusicDecoders", 0, 1 },
     { -138, "Mix_GetMusicDecoder", 0, 1 },
-    { -144, "Mix_GetMusicType", 0, 1 },
+    { -144, "Mix_GetMusicType", S2_Mix_GetMusicType, 1 },
     { -150, "Mix_SetPostMix", 0, 1 },
     { -156, "Mix_HookMusic", 0, 1 },
-    { -162, "Mix_HookMusicFinished", 0, 1 },
+    { -162, "Mix_HookMusicFinished", S2_Mix_HookMusicFinished, 1 },
     { -168, "Mix_GetMusicHookData", 0, 1 },
     { -174, "Mix_ChannelFinished", 0, 1 },
     { -180, "Mix_RegisterEffect", 0, 1 },
@@ -1553,32 +1572,32 @@ static const qrx_mos_func_t sdl2_mixer_funcs[] = {
     { -252, "Mix_GroupOldest", 0, 1 },
     { -258, "Mix_GroupNewer", 0, 1 },
     { -264, "Mix_PlayChannelTimed", S2_Mix_PlayChannelTimed, 1 },
-    { -270, "Mix_PlayMusic", 0, 1 },
-    { -276, "Mix_FadeInMusic", 0, 1 },
-    { -282, "Mix_FadeInMusicPos", 0, 1 },
+    { -270, "Mix_PlayMusic", S2_Mix_PlayMusic, 1 },
+    { -276, "Mix_FadeInMusic", S2_Mix_FadeInMusic, 1 },
+    { -282, "Mix_FadeInMusicPos", S2_Mix_FadeInMusicPos, 1 },
     { -288, "Mix_FadeInChannelTimed", 0, 1 },
     { -294, "Mix_Volume", S2_Mix_Volume, 1 },
     { -300, "Mix_VolumeChunk", S2_Mix_VolumeChunk, 1 },
-    { -306, "Mix_VolumeMusic", 0, 1 },
+    { -306, "Mix_VolumeMusic", S2_Mix_VolumeMusic, 1 },
     { -312, "Mix_HaltChannel", S2_Mix_HaltChannel, 1 },
     { -318, "Mix_HaltGroup", 0, 1 },
-    { -324, "Mix_HaltMusic", 0, 1 },
+    { -324, "Mix_HaltMusic", S2_Mix_HaltMusic, 1 },
     { -330, "Mix_ExpireChannel", 0, 1 },
     { -336, "Mix_FadeOutChannel", 0, 1 },
     { -342, "Mix_FadeOutGroup", 0, 1 },
-    { -348, "Mix_FadeOutMusic", 0, 1 },
-    { -354, "Mix_FadingMusic", 0, 1 },
+    { -348, "Mix_FadeOutMusic", S2_Mix_FadeOutMusic, 1 },
+    { -354, "Mix_FadingMusic", S2_Mix_FadingMusic, 1 },
     { -360, "Mix_FadingChannel", 0, 1 },
     { -366, "Mix_Pause", S2_Mix_Pause, 1 },
     { -372, "Mix_Resume", S2_Mix_Resume, 1 },
     { -378, "Mix_Paused", 0, 1 },
-    { -384, "Mix_PauseMusic", 0, 1 },
-    { -390, "Mix_ResumeMusic", 0, 1 },
-    { -396, "Mix_RewindMusic", 0, 1 },
-    { -402, "Mix_PausedMusic", 0, 1 },
+    { -384, "Mix_PauseMusic", S2_Mix_PauseMusic, 1 },
+    { -390, "Mix_ResumeMusic", S2_Mix_ResumeMusic, 1 },
+    { -396, "Mix_RewindMusic", S2_Mix_RewindMusic, 1 },
+    { -402, "Mix_PausedMusic", S2_Mix_PausedMusic, 1 },
     { -408, "Mix_SetMusicPosition", 0, 1 },
     { -414, "Mix_Playing", S2_Mix_Playing, 1 },
-    { -420, "Mix_PlayingMusic", 0, 1 },
+    { -420, "Mix_PlayingMusic", S2_Mix_PlayingMusic, 1 },
     { -426, "Mix_SetMusicCMD", 0, 1 },
     { -432, "Mix_SetSynchroValue", 0, 1 },
     { -438, "Mix_GetSynchroValue", 0, 1 },
@@ -1593,7 +1612,7 @@ static const qrx_mos_func_t sdl2_mixer_funcs[] = {
     { -492, "Mix_GetMusicArtistTag", 0, 1 },
     { -498, "Mix_GetMusicAlbumTag", 0, 1 },
     { -504, "Mix_GetMusicCopyrightTag", 0, 1 },
-    { -510, "Mix_GetMusicVolume", 0, 1 },
+    { -510, "Mix_GetMusicVolume", S2_Mix_GetMusicVolume, 1 },
     { -516, "Mix_GetMusicPosition", 0, 1 },
     { -522, "Mix_MusicDuration", 0, 1 },
     { -528, "Mix_GetMusicLoopStartTime", 0, 1 },

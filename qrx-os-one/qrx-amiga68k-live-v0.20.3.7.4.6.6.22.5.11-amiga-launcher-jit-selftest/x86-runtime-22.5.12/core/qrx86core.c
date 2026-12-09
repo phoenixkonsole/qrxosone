@@ -216,6 +216,7 @@ static uint8_t *rptr_slow(x86cpu *c, uint32_t a)
 {
     x86page *p = pg(c, a);
     unsigned i = (a >> 12) & 63u;
+    if (!p && c->miss_hook && c->miss_hook(c, a)) p = pg(c, a);
     if (!p) FAULT(c, X86_FAULT_PAGE, a, "read from unmapped memory");
     c->tlb_rtag[i] = (a & ~X86_PAGE_MASK) | 1u;
     c->tlb_rptr[i] = p->mem;

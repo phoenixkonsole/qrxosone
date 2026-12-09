@@ -696,7 +696,41 @@ FN(c_GetNumberFormatA) {
     return wr_str(w, a[4], a[5], res) + 1;
 }
 FN(c_Sleep) { qw_thread_sleep(w, a[0]); return 0; }
-FN(c_SleepEx) { qw_thread_sleep(w, a[0]); return 0; }
+/* Asynchronous procedure calls: queued for a thread, run when it waits alertably (SleepEx, the
+   Wait...Ex calls with bAlertable) */
+#define APC_MAX 64
+static struct { uint32_t thread, fn, arg; } g_apc[APC_MAX];
+static unsigned g_napc;
+FN(c_QueueUserAPC) {                     /* (fn, thread handle, data) */
+    uint32_t h = a[1] == 0xFFFFFFFEu ? qw_thread_current_handle(w) : a[1];
+    if (!a[0] || g_napc >= APC_MAX) return 0;
+    g_apc[g_napc].thread = h; g_apc[g_napc].fn = a[0]; g_apc[g_napc].arg = a[2]; g_napc++;
+    return 1;
+}
+static int run_apcs(qwin *w)
+{
+    uint32_t me = qw_thread_current_handle(w);
+    unsigned i;
+    int ran = 0;
+    for (i = 0; i < g_napc; ) {
+        if (g_apc[i].thread == me) {
+            uint32_t fn = g_apc[i].fn, arg = g_apc[i].arg;
+            g_apc[i] = g_apc[--g_napc];
+            qw_call(w, fn, 1, arg, 0, 0, 0);
+            ran = 1;
+            i = 0;
+        } else i++;
+    }
+    return ran;
+}
+FN(c_SleepEx) { if (a[1] && run_apcs(w)) return 0xC0; qw_thread_sleep(w, a[0]); return a[1] && run_apcs(w) ? 0xC0 : 0; }
+FN(c_WaitForSingleObjectEx) { if (a[2] && run_apcs(w)) return 0xC0; { uint32_t h = a[0]; return wait_many(w, 1, &h, 0, a[1]); } }
+FN(c_WaitForMultipleObjectsEx) {
+    uint32_t h[64], n = a[0] < 64 ? a[0] : 64, i;
+    if (a[4] && run_apcs(w)) return 0xC0;
+    for (i = 0; i < n; i++) h[i] = RD32(a[1] + i * 4);
+    return wait_many(w, n, h, a[2] != 0, a[3]);
+}
 FN(c_GetCurrentThreadId) { UNUSED; return qw_thread_current_id(); }
 /* CRITICAL_SECTION: +8 RecursionCount, +0xC OwningThread */
 FN(c_InitializeCriticalSection) { uint32_t i; for (i = 0; i < 24; i += 4) WR32(a[0] + i, 0); return 1; }
@@ -4561,7 +4595,7 @@ const qhle qw_compat[] = {
     K("SetEvent", c_SetEvent, 1), K("ResetEvent", c_ResetEvent, 1), K("PulseEvent", c_PulseEvent, 1),
     K("ReleaseMutex", c_ReleaseMutex, 1), K("ReleaseSemaphore", c_ReleaseSemaphore, 3),
     K("WaitForSingleObject", c_WaitForSingleObject, 2), K("WaitForMultipleObjects", c_WaitForMultipleObjects, 4),
-    K("WaitForSingleObjectEx", c_WaitForSingleObject, 3), K("WaitForMultipleObjectsEx", c_WaitForMultipleObjects, 5),
+    K("WaitForSingleObjectEx", c_WaitForSingleObjectEx, 3), K("WaitForMultipleObjectsEx", c_WaitForMultipleObjectsEx, 5), K("QueueUserAPC", c_QueueUserAPC, 3),
     K("CloseHandle", c_CloseHandle, 1), K("Sleep", c_Sleep, 1), K("SleepEx", c_SleepEx, 2),
     K("GetCurrentThreadId", c_GetCurrentThreadId, 0),
     K("InitializeCriticalSection", c_InitializeCriticalSection, 1), K("InitializeCriticalSectionAndSpinCount", c_InitializeCriticalSection, 2),

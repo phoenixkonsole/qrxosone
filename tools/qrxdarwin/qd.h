@@ -126,6 +126,18 @@ void qd_thread_set_switcher(uint32_t id, uint32_t proc, uint32_t param, int in);
 int qd_thread_is_stopped(uint32_t id);
 void qd_thread_kill(qd_t *q, uint32_t id);
 extern const qd_export_t qd_classic[];
+extern const qd_export_t qd_cg[];          /* Quartz 2D (qd_cg.c) */
+extern const qd_export_t qd_text[];        /* fonts, ATSUI (qd_text.c) */
+uint32_t qd_cg_context_for_port(qd_t *q, uint32_t port);
+void qd_host_mark_2d(void);           /* window contents changed: compose the screen again */
+int qd_cg_text_state(qd_t *q, uint32_t ctxh, uint32_t *font, double *size, double tm[6], double *tx, double *ty, double *spacing);
+void qd_cg_set_text_position(qd_t *q, uint32_t ctxh, double tx, double ty);
+void qd_cg_set_font(qd_t *q, uint32_t ctxh, uint32_t font, double size);
+int qd_cg_is_context(qd_t *q, uint32_t h);
+void qd_cg_release(qd_t *q, uint32_t h);
+int qd_cg_draw_coverage(qd_t *q, uint32_t ctx, const uint8_t *mask, int mw, int mh, int ox, int oy, const float rgba[4]);
+int qd_cg_user_to_device(qd_t *q, uint32_t ctx, double x, double y, double *dx, double *dy, double m[4]);
+void qd_port_dirty(qd_t *q, uint32_t port);
 uint32_t qd_get_resource(qd_t *q, uint32_t type, int16_t id);
 uint32_t qd_new_window(qd_t *q, int t, int l, int b, int r);
 uint32_t qd_window_port(qd_t *q, uint32_t w);

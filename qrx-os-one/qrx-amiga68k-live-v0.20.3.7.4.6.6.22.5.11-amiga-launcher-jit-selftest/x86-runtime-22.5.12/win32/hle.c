@@ -383,7 +383,7 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     qwin *w = (qwin *)c->user;
     const qhle *e = idx < w->nthunk ? w->thunk[idx] : NULL;
     uint32_t a[16], ret, r, sp = c->r[X86_ESP], teb;
-    int i;
+    int i, trace_on;
 #ifdef QRX_EXEC_PROFILE
     uint64_t profile_start = w->be->now(w);
     if (idx < QW_THUNK_MAX) w->prof_api_hits[idx]++;
@@ -418,7 +418,15 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     qw_cur_api = e->name;
     qw_cur_thunk = idx;
     fps_report(w);
-    if (w->trace) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
+    /* QRX_TRACE_SKIP=Name,Name,...: leave these APIs out of the -T trace (busy ones fill the log) */
+    {   static unsigned char tskip[QW_THUNK_MAX];
+        if (w->trace && idx < QW_THUNK_MAX) {
+            if (!tskip[idx]) { const char *l = getenv("QRX_TRACE_SKIP"); size_t n = strlen(e->name); const char *p = l; tskip[idx] = 1;
+                while (p && (p = strstr(p, e->name))) { if ((p == l || p[-1] == ',') && (p[n] == ',' || !p[n])) { tskip[idx] = 2; break; } p += n; } }
+            trace_on = tskip[idx] == 1;
+        } else trace_on = w->trace;
+    }
+    if (trace_on) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
     if (w->verbose) {
         uint64_t t0 = w->be->now(w);
         r = e->fn(w, a);
@@ -441,7 +449,7 @@ static int hle_hook(x86cpu *c, uint32_t idx)
     }
 #endif
     if (teb) x86_wr32(c, teb + 0x34, w->last_error);
-    if (w->trace) qw_log(w, "<- %s = %08x", e->name, r);
+    if (trace_on) qw_log(w, "<- %s = %08x", e->name, r);
     if (c->fault) return 1;
     if (w->exiting) { c->stop = 1; g_api_jumped = 0; return 1; }
     if (g_api_jumped) { g_api_jumped = 0; return 1; }
@@ -470,6 +478,69 @@ uint32_t qw_call(qwin *w, uint32_t fn, int n, uint32_t a0, uint32_t a1, uint32_t
     if (w->call_hook) return w->call_hook(w, fn, n, args);
     if (w->exiting || w->cpu.fault) return 0;
     return x86_call(&w->cpu, fn, n, args, &ok);
+}
+
+/* The images of the HLE DLLs. A program that reads one (BASS walks winmm's export table in its
+   DllMain) finds, at its module handle, the headers of a DLL whose export table names every
+   function QRX has for it; the addresses are the thunks GetProcAddress gives. Made on the first
+   read, from the CPU's miss hook. */
+#define QW_MODBASE_IMG 0x7E000000u
+static int namecmp(const void *x, const void *y) { return strcmp(*(const char *const *)x, *(const char *const *)y); }
+static int hle_image(x86cpu *c, uint32_t addr)
+{
+    qwin *w = (qwin *)c->user;
+    uint32_t base = addr & ~0xFFFFu, n = 0, i, ed = 0x1000, fn, nm, ord, str, total;
+    const char *dll = w ? qw_hle_module_name(w, base) : NULL;
+    const char **names;
+    int t;
+    const qhle *e;
+    if (!dll || addr < QW_MODBASE_IMG || x86_is_mapped(c, base)) return 0;
+    for (t = 0; tables[t]; t++) for (e = tables[t]; e->name; e++) if (!dllcmp(e->dll, dll) && e->name[0] != '#' && !strstr(e->name, "::")) n++;
+    names = (const char **)malloc((n ? n : 1) * sizeof(*names));
+    if (!names) return 0;
+    n = 0;
+    for (t = 0; tables[t]; t++) for (e = tables[t]; e->name; e++)
+        if (!dllcmp(e->dll, dll) && e->name[0] != '#' && !strstr(e->name, "::")) {
+            for (i = 0; i < n && strcmp(names[i], e->name); i++) {}
+            if (i == n) names[n++] = e->name;
+        }
+    qsort(names, n, sizeof(*names), namecmp);
+    fn = ed + 40; nm = fn + n * 4; ord = nm + n * 4; str = (ord + n * 2 + 3) & ~3u;
+    total = str + 16;
+    for (i = 0; i < n; i++) total += (uint32_t)strlen(names[i]) + 1;
+    if (total > 0x10000u || !x86_map(c, base, 0x10000u, 1)) { free(names); return 0; }
+    x86_wr16(c, base, 0x5A4D); x86_wr32(c, base + 0x3C, 0x40);
+    x86_wr32(c, base + 0x40, 0x00004550u);
+    x86_wr16(c, base + 0x44, 0x14C); x86_wr16(c, base + 0x46, 0); x86_wr16(c, base + 0x54, 0xE0); x86_wr16(c, base + 0x56, 0x2102);
+    x86_wr16(c, base + 0x58, 0x10B);
+    x86_wr32(c, base + 0x58 + 28, base);            /* ImageBase */
+    x86_wr32(c, base + 0x58 + 32, 0x1000); x86_wr32(c, base + 0x58 + 36, 0x200);
+    x86_wr16(c, base + 0x58 + 40, 4);               /* OS 4.0 */
+    x86_wr32(c, base + 0x58 + 56, 0x10000); x86_wr32(c, base + 0x58 + 60, 0x400);
+    x86_wr32(c, base + 0x58 + 92, 16);              /* NumberOfRvaAndSizes */
+    x86_wr32(c, base + 0x58 + 96, ed); x86_wr32(c, base + 0x58 + 100, total - ed);
+    {   /* the DLL's own name */
+        char dn[64]; size_t k, L;
+        snprintf(dn, sizeof(dn), "%s.dll", dll);
+        L = strlen(dn);
+        for (k = 0; k <= L; k++) x86_wr8(c, base + str + (uint32_t)k, (uint8_t)toupper((unsigned char)dn[k]));
+        x86_wr32(c, base + ed + 12, str);
+        str += (uint32_t)L + 1;
+    }
+    x86_wr32(c, base + ed + 16, 1); x86_wr32(c, base + ed + 20, n); x86_wr32(c, base + ed + 24, n);
+    x86_wr32(c, base + ed + 28, fn); x86_wr32(c, base + ed + 32, nm); x86_wr32(c, base + ed + 36, ord);
+    for (i = 0; i < n; i++) {
+        size_t k, L = strlen(names[i]);
+        uint32_t th = qw_thunk(w, dll, names[i]);
+        x86_wr32(c, base + fn + i * 4, th ? th - base : 0);
+        x86_wr32(c, base + nm + i * 4, str);
+        x86_wr16(c, base + ord + i * 2, (uint16_t)i);
+        for (k = 0; k <= L; k++) x86_wr8(c, base + str + (uint32_t)k, (uint8_t)names[i][k]);
+        str += (uint32_t)L + 1;
+    }
+    if (w->verbose) qw_log(w, "%s.dll: image with %u exports at %08x for the program to read", dll, n, base);
+    free(names);
+    return 1;
 }
 
 /* ---------------------------------------------------------------- process start */
@@ -510,6 +581,7 @@ int qw_load(qwin *w, const char *path, int argc, char **argv)
     }
     x86_init(c);
     c->user = w;
+    c->miss_hook = hle_image;
     c->hle_base = QW_THUNK_BASE;
     c->hle_count = QW_THUNK_MAX;
     /* A program can import a variable where we have a function: it then reads the thunk's

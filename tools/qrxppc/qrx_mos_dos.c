@@ -1168,8 +1168,8 @@ static uint32_t d_remdosentry(qrx_mos_t *m)
 /* The DosList a program walks (file managers list the drives from it): rebuilt at every
  * LockDosList from the system's own volumes, devices and assigns (on AROS) or from the
  * assigns QRXMorphOS knows (elsewhere). Entries are struct DosList, 44 bytes: dol_Next (BPTR) 0,
- * dol_Type 4, dol_Task 8, dol_Lock 12, the volume's date 16, dol_Name (BSTR) 40; the head is a
- * dummy whose dol_Next is the first entry. */
+ * dol_Type 4, dol_Task 8 (devices and volumes: the files' handler port), dol_Lock 12, the
+ * volume's date 16, dol_Name (BSTR) 40; the head is a dummy whose dol_Next is the first entry. */
 #define DLT_DEVICE 0
 #define DLT_DIRECTORY 1
 #define DLT_VOLUME 2
@@ -1190,6 +1190,8 @@ static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type
         return;
     b = e + 44;                           /* the BSTR, longword aligned like the entry */
     WR32(e + 4, type);
+    if (type != DLT_DIRECTORY)            /* dol_Task: a mounted volume, a running handler */
+        WR32(e + 8, handler_port(m));     /* (file managers skip entries without one) */
     qrx_mos_wr8(m, b, (uint8_t)n);
     for (i = 0; i < n; i++)
         qrx_mos_wr8(m, b + 1 + (uint32_t)i, (uint8_t)name[i]);
