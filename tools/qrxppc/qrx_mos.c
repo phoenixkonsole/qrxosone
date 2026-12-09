@@ -1686,6 +1686,8 @@ uint32_t qrx_mos_spawn(qrx_mos_t *m, uint32_t code, uint32_t task,
         qrx_mos_wr32(m, task + 160, qrx_mos_rd32(m, m->process + 160));
         qrx_mos_wr32(m, task + 224, qrx_mos_rd32(m, m->process + 224));
         qrx_mos_wr32(m, task + 152, m->cur_dir);
+        if (m->ext_magic)   /* AmigaOS 4: pr_UID, clib4's C context (Process.mui's tasks need it too) */
+            qrx_mos_wr32(m, task + 320, qrx_mos_rd32(m, m->process + 320));
     }
     init_list(m, task + 74, 10);
     qrx_mos_wr32(m, task + 18, 0x0000FFFFu);

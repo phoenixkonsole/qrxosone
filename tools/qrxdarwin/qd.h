@@ -112,6 +112,7 @@ void qd_exit(qd_t *q, int code);
 
 /* the tables of the native libraries (qd_libsystem.c, ...) */
 extern const qd_export_t qd_libsystem[];
+extern const qd_export_t qd_dyld[];       /* dyld's image and NSSymbol API (qd_main.c) */
 extern const qd_export_t qd_carbon_files[];
 extern qd_export_t qd_opengl[];
 extern const qd_export_t qd_corefoundation[];

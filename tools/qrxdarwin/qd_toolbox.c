@@ -1002,6 +1002,40 @@ static void f_SetControlData(qd_t *q) { RET(noErr); }
 /* menus: accepted and forgotten */
 static void f_NewMenu(qd_t *q) { uint32_t m = qd_malloc(q, 16); memset(qd_ptr(q, m), 0, 16); RET(m); }
 static void f_CountMenuItems(qd_t *q) { RET(0); }
+static void f_CreateNewMenu(qd_t *q) { uint32_t m = qd_malloc(q, 16); memset(qd_ptr(q, m), 0, 16); qd_w16(q, m, (uint16_t)A(0)); if (A(2)) qd_w32(q, A(2), m); RET(noErr); }
+static void f_GetMenuID(qd_t *q) { RET(A(0) ? (uint32_t)(int16_t)qd_r16(q, A(0)) : 0); }
+static void f_CopyMenuItemTextAsCFString(qd_t *q) { if (A(2)) qd_w32(q, A(2), qd_cf_string(q, "")); RET(noErr); }
+static void f_GetMenuItemAttributes(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET(noErr); }
+static void f_GetIndMenuItemWithCommandID(qd_t *q)
+{
+    /* menu, commandID, index, MenuRef *outMenu, MenuItemIndex *outIndex: no such item (menus are not kept) */
+    if (A(3)) qd_w32(q, A(3), 0);
+    if (A(4)) qd_w16(q, A(4), 0);
+    RET((uint32_t)-5620);               /* menuItemNotFoundErr */
+}
+static void f_HMGetHelpMenu(qd_t *q)
+{
+    static uint32_t m;
+    if (!m) { m = qd_malloc(q, 16); memset(qd_ptr(q, m), 0, 16); }
+    if (A(0)) qd_w32(q, A(0), m);
+    if (A(1)) qd_w16(q, A(1), 1);
+    RET(noErr);
+}
+/* GetProcessBundleLocation(psn, FSRef *): the application bundle */
+static void f_GetProcessBundleLocation(qd_t *q)
+{
+    char b[4096];
+    snprintf(b, sizeof b, "%s", q->exe_path ? q->exe_path : ".");
+    char *m = strstr(b, "/Contents/MacOS/");
+    if (m) *m = 0;
+    RET(qd_fsref_from_path(q, A(1), b));
+}
+/* Authorization Services: no privileges to hand out */
+static void f_AuthorizationCreate(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0x41555448); RET(noErr); }
+static void f_AuthorizationCopyRights(qd_t *q) { if (A(4)) qd_w32(q, A(4), 0); RET((uint32_t)-60005); } /* errAuthorizationDenied */
+static void f_AuthorizationCopyInfo(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET((uint32_t)-60008); }
+static void f_LSOpenFromRefSpec(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-10814); }   /* kLSApplicationNotFoundErr */
+static void f_MPCurrentTaskID(qd_t *q) { RET(1); }
 static void f_GetMenuHandle(qd_t *q) { static uint32_t m; if (!m) { m = qd_malloc(q, 16); memset(qd_ptr(q, m), 0, 16); } RET(m); }
 
 /* alerts: printed; the default button is pressed */
@@ -1665,6 +1699,13 @@ const qd_export_t qd_toolbox[] = {
     Z(DisableControl), Z(ActivateControl), Z(DeactivateControl), N(Draw1Control), Z(SetControlTitleWithCFString),
     Z(SetControlFontStyle), Z(SetKeyboardFocus), { "_NewControlUserPaneDrawUPP", f_NewUPP },
     N(DisposeControlUserPaneDrawUPP), { "_NewControlActionUPP", f_NewUPP },
+    X(CreateNewMenu), X(GetMenuID), X(CopyMenuItemTextAsCFString), X(GetMenuItemAttributes),
+    X(GetIndMenuItemWithCommandID), X(HMGetHelpMenu), X(GetProcessBundleLocation), X(AuthorizationCreate),
+    X(AuthorizationCopyRights), X(AuthorizationCopyInfo), X(LSOpenFromRefSpec), X(MPCurrentTaskID),
+    Z(AuthorizationFree), Z(AuthorizationFreeItemSet), { "_AuthorizationExecuteWithPrivileges", f_AuthorizationCopyRights },
+    N(SetMenuItemIconHandle), Z(InsertMenuItemTextWithCFString), Z(ChangeMenuItemAttributes), N(DeleteMenu),
+    Z(SetApplicationDockTileMenu), Z(SetMenuTitleWithCFString), Z(CountMenuItemsWithCommandID), N(SetItemMark),
+    N(InvalidateMenuEnabling),
     X(NewMenu), N(AppendMenu), Z(AppendMenuItemTextWithCFString), X(CountMenuItems), N(DeleteMenuItems),
     N(DeleteMenuItem), X(GetMenuHandle), N(InsertMenu), N(DrawMenuBar), N(EnableMenuCommand), N(DisableMenuCommand),
     N(EnableMenuItem), N(DisableMenuItem), N(CheckMenuItem), N(SetMenuItemText), Z(SetMenuItemTextWithCFString),

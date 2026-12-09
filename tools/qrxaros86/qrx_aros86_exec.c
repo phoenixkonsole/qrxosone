@@ -124,9 +124,11 @@ static uint64_t e_setsignal(qa_ctx *q)
 }
 static uint64_t e_wait(qa_ctx *q)
 {
-    uint32_t got = q->sig_recvd & (uint32_t)A(0);
+    uint32_t mask = (uint32_t)A(0), got = q->sig_recvd & mask;
+    /* one task: only GUI input (qrx_aros86_gui.c) can still bring signals */
+    while (!got && !q->exited && qa_gui_wait(q)) got = q->sig_recvd & mask;
     q->sig_recvd &= ~got;
-    return got;          /* one task: nobody else can signal; return what is there */
+    return got;
 }
 static uint64_t e_signal(qa_ctx *q) { if (A(0) == q->process) q->sig_recvd |= (uint32_t)A(1); return 0; }
 static uint64_t e_allocsignal(qa_ctx *q)
@@ -214,7 +216,16 @@ static uint64_t e_putmsg(qa_ctx *q)
     q->sig_recvd |= 1u << (qa_rd8(q, p + L->MsgPort_mp_SigBit) & 31);
     return 0;
 }
-static uint64_t e_getmsg(qa_ctx *q) { return qa_remhead(q, A(0) + L->MsgPort_mp_MsgList); }
+static uint64_t e_getmsg(qa_ctx *q)
+{
+    static unsigned empty;
+    uint64_t m = qa_remhead(q, A(0) + L->MsgPort_mp_MsgList);
+    if (!m && !(++empty & 63)) {               /* a program polling its window port */
+        qa_gui_poll(q);
+        m = qa_remhead(q, A(0) + L->MsgPort_mp_MsgList);
+    }
+    return m;
+}
 static uint64_t e_replymsg(qa_ctx *q)
 {
     uint64_t m = A(0), rp = qa_rdptr(q, m + L->Message_mn_ReplyPort);
@@ -226,6 +237,11 @@ static uint64_t e_waitport(qa_ctx *q)
 {
     uint64_t l = A(0) + L->MsgPort_mp_MsgList, first = qa_rdptr(q, l + L->List_lh_Head);
     if (first && qa_rdptr(q, first + L->Node_ln_Succ)) return first;
+    while (!q->exited && qa_gui_wait(q)) {
+        first = qa_rdptr(q, l + L->List_lh_Head);
+        if (first && qa_rdptr(q, first + L->Node_ln_Succ)) return first;
+    }
+    if (q->exited) return 0;
     qa_log(q, "WaitPort on an empty port: no other task could ever answer; the program stops");
     q->exited = 1;
     q->exit_code = 20;
@@ -283,6 +299,10 @@ const qa_func exec_funcs[] = {
     { -552, "OpenLibrary", e_openlibrary }, { -558, "InitSemaphore", e_initsemaphore },
     { -564, "ObtainSemaphore", e_zero }, { -570, "ReleaseSemaphore", e_zero },
     { -576, "AttemptSemaphore", e_attemptsemaphore },
+    { -444, "OpenDevice", qa_d_opendevice }, { -450, "CloseDevice", qa_d_closedevice }, { -456, "DoIO", qa_d_doio },
+    { -462, "SendIO", qa_d_sendio }, { -468, "CheckIO", qa_d_checkio }, { -474, "WaitIO", qa_d_waitio },
+    { -480, "AbortIO", qa_d_abortio }, { -654, "CreateIORequest", qa_d_createiorequest },
+    { -660, "DeleteIORequest", qa_d_deleteiorequest },
     { -624, "CopyMem", e_copymem }, { -630, "CopyMemQuick", e_copymem },
     { -636, "CacheClearU", e_cacheclear }, { -642, "CacheClearE", e_cacheclear },
     { -666, "CreateMsgPort", e_createmsgport }, { -672, "DeleteMsgPort", e_deletemsgport },
