@@ -425,6 +425,34 @@ static uint64_t d_delay(qa_ctx *q)
     qa_gui_poll(q);
     return 0;
 }
+/* the DOS list, as far as programs look into it: LockDosList gives a head, FindDosEntry finds a
+ * name the paths here resolve (an assign, a volume, a device: "NAME:") and makes an entry for it
+ * with a lock (DLT_DIRECTORY for assigns), NextDosEntry walks nothing. BPTR and BSTR are plain
+ * pointers on AROS x86 and ARM. */
+static uint64_t dl_head;
+static uint64_t d_lockdoslist(qa_ctx *q) { (void)q; if (!dl_head) dl_head = qa_alloc(q, 128, 1); return dl_head; }
+static uint64_t d_finddosentry(qa_ctx *q)
+{
+    char name[128], path[132];
+    uint32_t flags = (uint32_t)A(2);
+    uint64_t lk, e, P = q->psize;
+    size_t n;
+    qa_str(q, A(1), name, sizeof(name));
+    n = strlen(name);
+    if (n && name[n - 1] == ':') name[--n] = 0;
+    if (!n || !(flags & 0x1C)) return 0;               /* LDF_DEVICES|LDF_VOLUMES|LDF_ASSIGNS */
+    snprintf(path, sizeof(path), "%s:", name);
+    if (!(lk = qa_dos_lock_path(q, path))) return 0;
+    e = qa_alloc(q, 4 * P + (P == 8 ? 40 : 24) + P + n + 1, 1);
+    if (!e) { drop(q, lk); return 0; }
+    qa_wr32(q, e + P, (flags & 0x10) ? 1u : (flags & 0x08) ? 2u : 0u);   /* DLT_DIRECTORY, DLT_VOLUME, DLT_DEVICE */
+    qa_wrptr(q, e + 3 * P, lk);                                         /* dol_Lock */
+    qa_write(q, e + 5 * P + (P == 8 ? 40 : 24), name, n + 1);
+    qa_wrptr(q, e + 4 * P + (P == 8 ? 40 : 24), e + 5 * P + (P == 8 ? 40 : 24));   /* dol_Name */
+    return e;
+}
+static uint64_t d_nextdosentry(qa_ctx *q) { (void)q; return 0; }
+static uint64_t d_unlockdoslist(qa_ctx *q) { (void)q; return 0; }
 static uint64_t d_datestamp(qa_ctx *q)
 {
     uint64_t us = qa_now_us(), t = us / 1000000;      /* since 1978, ticks of 1/50 s */
@@ -637,7 +665,8 @@ static const qa_func dos_funcs[] = {
     { -78, "Rename", d_rename }, { -84, "Lock", d_lock }, { -90, "UnLock", d_unlock }, { -96, "DupLock", d_duplock },
     { -102, "Examine", d_examine }, { -108, "ExNext", d_exnext }, { -120, "CreateDir", d_createdir },
     { -126, "CurrentDir", d_currentdir }, { -132, "IoErr", d_ioerr }, { -144, "Exit", d_exit },
-    { -192, "DateStamp", d_datestamp }, { -198, "Delay", d_delay }, { -498, "CreateNewProc", qa_d_createnewproc }, { -216, "IsInteractive", d_isinteractive },
+    { -192, "DateStamp", d_datestamp }, { -654, "LockDosList", d_lockdoslist }, { -660, "UnLockDosList", d_unlockdoslist },
+    { -666, "AttemptLockDosList", d_lockdoslist }, { -684, "FindDosEntry", d_finddosentry }, { -690, "NextDosEntry", d_nextdosentry }, { -198, "Delay", d_delay }, { -498, "CreateNewProc", qa_d_createnewproc }, { -216, "IsInteractive", d_isinteractive },
     { -228, "AllocDosObject", d_allocdosobject }, { -234, "FreeDosObject", d_freedosobject },
     { -294, "SelectInput", d_selectinput }, { -300, "SelectOutput", d_selectoutput },
     { -306, "FGetC", d_fgetc }, { -312, "FPutC", d_fputc }, { -318, "UnGetC", d_ungetc },

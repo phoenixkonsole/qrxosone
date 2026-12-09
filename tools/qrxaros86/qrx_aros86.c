@@ -266,12 +266,21 @@ uint64_t qa_call_guest(qa_ctx *q, uint64_t fn, int nargs, const uint64_t *args, 
 void qa_log(qa_ctx *q, const char *fmt, ...)
 {
     va_list ap;
+#ifdef __AROS__
+    /* QRX OS One 64: the messages go with the program's output. A process started with Run gets
+     * the error stream of the shell it came from, and once that shell has ended (a script) the
+     * first write there never returns: the program stood still after its first message. */
+    FILE *o = stdout;
+#else
+    FILE *o = stderr;
+#endif
     (void)q;
-    fputs("[aros86] ", stderr);
+    fputs("[aros86] ", o);
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vfprintf(o, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    fputc('\n', o);
+    fflush(o);
 }
 
 static int trap(qa_ctx *q, uint32_t idx)

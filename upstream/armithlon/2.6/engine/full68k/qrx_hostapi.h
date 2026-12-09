@@ -25,6 +25,14 @@ uint32_t qrx_hostapi_alloc(uint32_t size);
 /* Vtable slots of host COM objects, indexed by thunk number. */
 extern const QRXHostApi *qrx_d3d_thunks[];
 void qrx_d3d_new_process(void);
+/* OpenGL display lists: while one is being compiled, GL calls are recorded there (qrx_hostapi_gl.c). */
+extern int qrx_gl_list_active __attribute__((weak));   /* weak: builds without the GL file link too */
+int qrx_gl_list_record(const QRXHostApi *f, const uint32_t *a) __attribute__((weak));
+/* Every dispatcher calls host API functions through this. */
+static inline uint32_t qrx_hostapi_call(const QRXHostApi *f, x86cpu *c, const uint32_t *a){
+    if(&qrx_gl_list_active&&qrx_gl_list_active&&qrx_gl_list_record(f,a))return 0;
+    return f->fn(c,a);
+}
 static inline float api_float(uint32_t v){float f;__builtin_memcpy(&f,&v,4);return f;}
 static inline double api_double(const uint32_t *a){uint64_t u=(uint64_t)a[0]|((uint64_t)a[1]<<32);double d;__builtin_memcpy(&d,&u,8);return d;}
 #endif
