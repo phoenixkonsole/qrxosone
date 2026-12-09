@@ -60,6 +60,10 @@ grep -q "LIST_MAXCOLUMNS" "$SRC/workbench/libs/muimaster/classes/list.c" ||
 # Balance always vertical, Scrollgroup without its virtual size
 grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/macros.h" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-zune-get-be64.patch"
+# dos.library's LoadSeg() gives MorphOS/AmigaOS 4/68k programs the segments of their runner
+# (QRXMorphOS, QRXOS4, QRXOS3), so they start by name in a shell and from the Workbench
+grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-programs.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
   { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }
