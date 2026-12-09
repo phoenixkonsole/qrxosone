@@ -913,6 +913,17 @@ static uint32_t d_write(qrx_mos_t *m)
         if (pw != -2)
             return (uint32_t)pw;
     }
+    if (f->fp == stdin) {
+        /* Write(Input()): on AmigaOS the console of a shell is one handle for both ways (bebboget
+         * asks it for the window size that way); stdin's FILE would hold the bytes until exit */
+#ifdef __AROS__
+        return (uint32_t)Write(Input(), m->mem + buf, (LONG)len);
+#else
+        n = (uint32_t)fwrite(m->mem + buf, 1, len, stdout);
+        fflush(stdout);
+        return n == len ? n : (uint32_t)-1;
+#endif
+    }
     if (!f_fill(f))
         return set_err(m, ERROR_DISK_FULL), (uint32_t)-1;
     n = (uint32_t)fwrite(m->mem + buf, 1, len, f->fp);

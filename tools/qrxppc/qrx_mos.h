@@ -348,6 +348,7 @@ uint32_t qrx_mos_bridge_find(qrx_mos_t *m, const char *name);
 int qrx_mos_bridge_put(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint64_t qrx_mos_bridge_pump(qrx_mos_t *m);
 void qrx_mos_bridge_close(qrx_mos_t *m);
+void qrx_mos_socket_cleanup(qrx_mos_t *m);   /* the program's sockets at its end */
 /* exec's PutMsg, GetMsg and ReplyMsg on guest ports, for the bridge */
 void qrx_mos_put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint32_t qrx_mos_get_msg(qrx_mos_t *m, uint32_t port);

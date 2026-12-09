@@ -70,6 +70,7 @@ typedef struct {
     sock_task_t task[QRX_MOS_MAX_TASKS];
     uint8_t guest_nbio[MAX_SOCK];     /* the guest set FIONBIO */
     uint8_t open[MAX_SOCK];
+    uint8_t shut[MAX_SOCK];           /* the directions shut down (1 receive, 2 send) */
     uint64_t deadline[QRX_MOS_MAX_TASKS];   /* WaitSelect / blocked calls */
     uint32_t hostent, ntoa;           /* static guest buffers */
     uint32_t breakmask;
@@ -105,12 +106,13 @@ static sock_task_t *tk(qrx_mos_t *m)
     return t;
 }
 
+static int lib_tried;
+
 static int lib_ok(qrx_mos_t *m)
 {
 #ifdef __AROS__
-    static int tried;
-    if (!tried) {
-        tried = 1;
+    if (!lib_tried) {
+        lib_tried = 1;
         SocketBase = OpenLibrary((CONST_STRPTR)"bsdsocket.library", 4);
         if (!SocketBase)
             qrx_mos_log(m, "bsdsocket.library is not there (start C:QRXHostSocket): no network");
@@ -345,6 +347,7 @@ static uint32_t s_socket(qrx_mos_t *m)
     }
     host_nbio(fd);
     s->open[fd] = 1;
+    s->shut[fd] = 0;
     s->guest_nbio[fd] = 0;
     return (uint32_t)fd;
 }
@@ -387,6 +390,7 @@ static uint32_t s_accept(qrx_mos_t *m)
     }
     host_nbio(fd);
     s->open[fd] = 1;
+    s->shut[fd] = 0;
     s->guest_nbio[fd] = 0;
     addr_to_guest(m, &h, hl, A(0), A(1));
     return (uint32_t)fd;
@@ -554,11 +558,21 @@ static uint32_t s_recvfrom(qrx_mos_t *m) { return do_recv(m, D(0), A(0), D(1), D
 /* recv(s D0, buf A0, len D1, flags D2) */
 static uint32_t s_recv(qrx_mos_t *m) { return do_recv(m, D(0), A(0), D(1), D(2), 0, 0); }
 
+/* shutdown(s D0, how D1): a direction shut down once is not shut down again */
 static uint32_t s_shutdown(qrx_mos_t *m)
 {
-    if (!valid_fd(m, D(0)))
+    sock_t *s = st(m);
+    uint32_t fd = D(0), how = D(1), dirs = how == 0 ? 1u : how == 1 ? 2u : 3u;
+    if (!valid_fd(m, fd))
         return set_errno(m, 9), 0xFFFFFFFFu;
-    return shutdown((int)D(0), (int)D(1)) < 0 ? fail(m) : 0;
+    if (how > 2)
+        return set_errno(m, 22), 0xFFFFFFFFu;
+    if ((s->shut[fd] & dirs) == dirs)
+        return 0;
+    if (shutdown((int)fd, (int)how) < 0)
+        return fail(m);
+    s->shut[fd] |= (uint8_t)dirs;
+    return 0;
 }
 
 /* BSD socket option numbers -> host */
@@ -1085,6 +1099,7 @@ static uint32_t s_dup2socket(qrx_mos_t *m)
     if (fd < 0 || fd >= MAX_SOCK)
         return fail(m);
     s->open[fd] = 1;
+    s->shut[fd] = 0;
     s->guest_nbio[fd] = s->guest_nbio[D(0)];
     return (uint32_t)fd;
 }
@@ -1138,6 +1153,7 @@ static uint32_t s_releasecopyofsocket(qrx_mos_t *m)
     if (fd < 0 || fd >= MAX_SOCK)
         return fail(m);
     s->open[fd] = 1;
+    s->shut[fd] = 0;
     s->guest_nbio[fd] = s->guest_nbio[D(0)];
     return do_release(m, fd, (int32_t)D(1));
 }
@@ -1151,6 +1167,7 @@ static uint32_t s_obtainsocket(qrx_mos_t *m)
             int fd = rel[i].fd;
             rel[i].fd = 0;
             s->open[fd] = 1;
+            s->shut[fd] = 0;
             return (uint32_t)fd;
         }
     return set_errno(m, 22), 0xFFFFFFFFu;            /* EINVAL: nothing released under it */
@@ -1708,3 +1725,34 @@ const qrx_mos_libdef_t qrx_mos_bsdsocket_lib = {
     "bsdsocket.library", 4, 2, 256, bsdsocket_funcs,
     sizeof(bsdsocket_funcs) / sizeof(bsdsocket_funcs[0])
 };
+
+/* the program has ended: its sockets close, as CloseLibrary(bsdsocket.library) closes an opener's
+ * sockets on AmigaOS (bebboget leaves its connection to that); on QRX OS One the stack's base too */
+void qrx_mos_socket_cleanup(qrx_mos_t *m)
+{
+    sock_t *s = st(m);
+    int fd, i;
+    if (!s)
+        return;
+#ifdef __AROS__
+    if (!SocketBase)
+        return;
+#endif
+    for (fd = 0; fd < MAX_SOCK; fd++)
+        if (s->open[fd]) {
+            s->open[fd] = 0;
+            host_close(fd);
+        }
+    for (i = 0; i < REL_MAX; i++)
+        if (rel[i].fd > 0) {
+            host_close(rel[i].fd);
+            rel[i].fd = 0;
+            rel[i].id = 0;
+        }
+#ifdef __AROS__
+    if (SocketBase)
+        CloseLibrary(SocketBase);
+    SocketBase = NULL;
+#endif
+    lib_tried = 0;
+}
