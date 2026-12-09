@@ -429,6 +429,15 @@ Derselbe Patch ordnet AmigaOS-4-Programme (PowerPC-ELF, ET_EXEC/ET_DYN) `C:QRXOS
 Ohne `--mem` wählt QRXMorphOS den Gastspeicher nach der Programmgröße: 96 MiB, ab 2 MiB Programm
 256 MiB, ab 16 MiB 1024 MiB (BlueFox), höchstens drei Viertel des größten freien Blocks.
 
+Geprüft mit BlueFox (2 Kerne, 2 GB): Die Startup-Sequence enthält nur `CD SYS:BlueFox` und
+`bluefox`. BlueFox zeichnet seine Oberfläche, und eine eingetippte Adresse (`about:license`) ist
+nach 240 s geladen, wie mit `QRXMorphOS --mem 1024 bluefox`:
+
+![BlueFox, gestartet als „bluefox“ ohne QRXMorphOS davor](screenshots/qrxmorphos-bluefox-by-name.png)
+
+(Bei Testläufen jedes Mal eine frische Kopie des Profils nehmen: ein durch abgebrochene Läufe
+verschmutztes Profil ließ BlueFox Eingaben ignorieren oder sich gleich beenden.)
+
 Die Workbench startet ein Programm ohne eigenes Icon als Shell-Programm (wie AmigaOS); echte
 Programme bringen ihre Icons mit. Test: `test_mos_guest.sh` startet `hello`, `args` und `libtest`
 über den Namen (auch über `Path` aus RAM:) und `wbstart` mit einem Tool-Icon über `WBOpen`
@@ -924,3 +933,31 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 - Papio-Music: Arrangio, Composito and Pulsio open their windows; sound needs
   fluidsynth.library and vorbisfile.library, Resonance needs Piano.mcc, Amplitude Reggae
   (`multimedia/*.stream`, `audio.output`).
+
+## Resonance: Piano.mcc, vorbisfile.library, PeekQualifier (2026-12-09)
+
+- **Piano.mcc** is a host class in `qrx_mos_mui.c` (Area subclass) that Resonance subclasses.
+  Its protocol comes from how Resonance uses it: tags `0xfed90003` (octaves) and `0xfed90004`
+  (first octave, C of octave n = MIDI 12*(n+1)), method `0xfed90001 (note, state)` lights or
+  clears a key, `0xfed90002` clears all. Mouse presses, drags and releases send
+  `0xfed90001` to the object, so the program's subclass hears them. Messages on the 64-bit
+  host are IPTR arrays: the class reads the method with `msg_id()` and the fields by index.
+- Resonance plays a note-on only while `PeekQualifier()` (input.device -42) shows the left
+  button. The new `qrx-input.hle` gives input.device that vector: the host's qualifier plus
+  the buttons the Piano class saw go down (events injected into the guest do not pass the
+  host input.device).
+- **EmulCallDirectOS** on a base QRXMorphOS does not know (Resonance's input.device base)
+  now follows the vector: a `JMP` to a library's magic address names the library.
+- **vorbisfile.library** (PPC SysV, `qrx_mos_datatypes.c`): `-30 ov_clear`, `-96 ov_pcm_total`
+  (64-bit in r3:r4), `-156 ov_info`, `-168 ov_read` (8/16 bit, either endianness, signed or
+  not), `-636 ov_fopen`, taken from Resonance's calls. A file is decoded once with
+  `qrx_vorbis.c` into PCM; the last file stays cached because Resonance opens one sample for
+  several neighbouring keys. Loading the 88 keys takes about 2.5 minutes in the guest.
+- **List display hooks** with `MUIV_List_ConstructHook_String`: the entry is a host copy, so
+  the hook gets a guest copy and column pointers into it map back.
+- **"VOL:/name"** means the parent's `name` again (Resonance: `PROGDIR:/Shared/Piano`). The
+  BlueFox reading (`PROGDIR:/icudt78b.dat` = the drawer itself) is only taken when the parent
+  has no such entry.
+- Still missing: fluidsynth.library (General MIDI for Resonance, Arrangio, Composito, Pulsio)
+  and Reggae for Amplitude.
+

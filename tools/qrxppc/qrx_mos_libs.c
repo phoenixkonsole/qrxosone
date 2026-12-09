@@ -702,6 +702,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_multimedia_lib,
     &qrx_mos_jfif_lib,
     &qrx_mos_png_lib,
+    &qrx_mos_vorbisfile_lib,
     &qrx_mos_ttengine_lib,
     &qrx_mos_z_lib,
     &qrx_mos_screennotify_lib,
@@ -722,6 +723,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_muimaster_lib,   /* Zune: only in QRX OS One */
 #endif
     &qrx_mos_timer_dev,
+    &qrx_mos_input_hle,
     &qrx_mos_ahi_dev,
     &qrx_mos_rexxsyslib_lib,    /* qrx_mos_os3libs.c */
     &qrx_mos_ciaa_res,          /* qrx_mos_os3libs.c */
