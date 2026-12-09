@@ -44,6 +44,7 @@
 #include <intuition/screens.h>
 #include <intuition/gadgetclass.h>
 #include <intuition/extensions.h>
+#include <intuition/sghooks.h>
 #include <exec/lists.h>
 #include <proto/diskfont.h>
 #include <diskfont/diskfont.h>
@@ -2045,16 +2046,57 @@ static struct IntuiText *imp_itext(qrx_mos_t *m, gobj_t *o, uint32_t gt)
     return first;
 }
 
+/* an imported string gadget: the guest's buffer (and positions) into the host StringInfo, as the
+ * program may have changed it before a refresh */
+static void pull_string(qrx_mos_t *m, gobj_t *o)
+{
+    struct Gadget *h;
+    struct StringInfo *si;
+    uint32_t gs, buf;
+    size_t n = 0;
+    if (!o || !(o->flags & OF_IMPORT) || !o->a || !(h = (struct Gadget *)o->host) || !h->SpecialInfo)
+        return;
+    si = (struct StringInfo *)h->SpecialInfo;
+    gs = o->a;
+    buf = RD32(gs);
+    if (buf && si->Buffer && si->MaxChars > 0) {
+        while ((LONG)n < si->MaxChars - 1 && qrx_mos_valid(m, buf + (uint32_t)n, 1) &&
+               qrx_mos_rd8(m, buf + (uint32_t)n))
+            n++;
+        if (n)
+            qrx_mos_get(m, buf, si->Buffer, (uint32_t)n);
+        si->Buffer[n] = 0;
+    }
+    si->NumChars = (WORD)n;
+    si->BufferPos = (WORD)RD16(gs + 8);
+    if (si->BufferPos > si->NumChars)
+        si->BufferPos = si->NumChars;
+    si->DispPos = (WORD)RD16(gs + 12);
+    if (si->DispPos > si->NumChars)
+        si->DispPos = 0;
+    si->LongInt = (LONG)RD32(gs + 28);
+}
+
 static struct Gadget *import_gadget(qrx_mos_t *m, uint32_t g)
 {
     struct Gadget *h = host_gad(m, g);
     gobj_t *o;
     uint16_t flags, type;
-    if (h || !g || !qrx_mos_valid(m, g, 44))
+    int is_str;
+    if (h) {
+        pull_string(m, find_guest(m, K_GAD, g));
+        return h;
+    }
+    if (!g || !qrx_mos_valid(m, g, 44))
         return h;
     flags = RD16(g + 12);
     type = RD16(g + 16);
-    if ((type & GTYP_GTYPEMASK) != GTYP_BOOLGADGET || RD32(g + 34)) {
+    is_str = (type & GTYP_GTYPEMASK) == GTYP_STRGADGET && RD32(g + 34) && qrx_mos_valid(m, RD32(g + 34), 36);
+    if (qrx_mos_env_on("QRX_MOS_GADLOG"))
+        qrx_mos_log(m, "gadget %08x type %04x flags %04x act %04x at %d,%d %dx%d special %08x", g, type, flags,
+                    RD16(g + 14), (int16_t)RD16(g + 4), (int16_t)RD16(g + 6), (int16_t)RD16(g + 8),
+                    (int16_t)RD16(g + 10), RD32(g + 34));
+    if (!is_str && ((type & GTYP_GTYPEMASK) != GTYP_BOOLGADGET || RD32(g + 34))) {
         if (m->trace)
             qrx_mos_log(m, "gadget %08x of type %04x is the program's own: not rebuilt", g, type);
         return NULL;
@@ -2085,6 +2127,46 @@ static struct Gadget *import_gadget(qrx_mos_t *m, uint32_t g)
             h->SelectRender = imp_border(m, o, RD32(g + 22));
     }
     h->GadgetText = imp_itext(m, o, RD32(g + 26));
+    if (is_str) {
+        /* a string gadget (DOpus' path fields): a host StringInfo with its own buffers, the
+         * guest's text copied in (pull_string) and back with every message (sync_gadget) */
+        uint32_t gs = RD32(g + 34), max = RD16(gs + 10);
+        struct StringInfo *si = (struct StringInfo *)keep_alloc(o, sizeof(*si));
+        if (!max)
+            max = 1;
+        if (si) {
+            memset(si, 0, sizeof(*si));
+            si->Buffer = (STRPTR)keep_alloc(o, max + 1);
+            si->UndoBuffer = (STRPTR)keep_alloc(o, max + 1);
+            si->MaxChars = (WORD)max;
+        }
+        if (si && si->Buffer && si->UndoBuffer) {
+            memset(si->Buffer, 0, max + 1);
+            memset(si->UndoBuffer, 0, max + 1);
+            uint32_t ext = RD32(gs + 24);
+            h->SpecialInfo = si;
+            o->a = gs;
+            /* GFLG_STRINGEXTEND: the program's pens (DOpus' path fields draw light on dark);
+             * the font stays the window's */
+            if ((flags & GFLG_STRINGEXTEND) && ext && qrx_mos_valid(m, ext, 12)) {
+                struct StringExtend *se = (struct StringExtend *)keep_alloc(o, sizeof(*se));
+                if (se) {
+                    memset(se, 0, sizeof(*se));
+                    se->Pens[0] = qrx_mos_rd8(m, ext + 4);
+                    se->Pens[1] = qrx_mos_rd8(m, ext + 5);
+                    se->ActivePens[0] = qrx_mos_rd8(m, ext + 6);
+                    se->ActivePens[1] = qrx_mos_rd8(m, ext + 7);
+                    se->InitialModes = RD32(ext + 8);
+                    si->Extension = se;
+                }
+            }
+            if (!si->Extension)
+                h->Flags &= ~GFLG_STRINGEXTEND;
+            pull_string(m, o);
+        } else {
+            h->GadgetType = (h->GadgetType & ~GTYP_GTYPEMASK) | GTYP_BOOLGADGET;
+        }
+    }
     h->MutualExclude = (LONG)RD32(g + 30);
     h->GadgetID = RD16(g + 38);
     h->UserData = (APTR)(IPTR)RD32(g + 40);
@@ -2111,7 +2193,7 @@ static struct Gadget *host_chain(qrx_mos_t *m, uint32_t g, int32_t count)
 
 static void unmirror_gadget(qrx_mos_t *m, gobj_t *o)
 {
-    if (o->a)
+    if (o->a && !(o->flags & OF_IMPORT))     /* (an imported string gadget's is the program's) */
         qrx_mos_dealloc(m, o->a);
     if (o->c)
         qrx_mos_dealloc(m, o->c);
@@ -2434,9 +2516,19 @@ static uint32_t i_removeglist(qrx_mos_t *m)
     return RemoveGList(w, g, (LONG)QRX_D(0));
 }
 
+/* the program's string gadgets from guest gadget g on (count, -1 all): their text to the host */
+static void pull_chain(qrx_mos_t *m, uint32_t g, int32_t count)
+{
+    uint32_t guard = 0;
+    for (; g && count != 0 && guard++ < 1024 && qrx_mos_valid(m, g, 44); g = RD32(g), count--)
+        pull_string(m, find_guest(m, K_GAD, g));
+}
+
 static uint32_t i_refreshglist(qrx_mos_t *m)
 {
-    struct Gadget *g = host_gad(m, QRX_A(0));
+    struct Gadget *g;
+    pull_chain(m, QRX_A(0), (int32_t)QRX_D(0));
+    g = host_gad(m, QRX_A(0));
     struct Window *w = host_win(m, QRX_A(1));
     if (g && w)
         RefreshGList(g, w, NULL, (LONG)QRX_D(0));
@@ -2445,7 +2537,9 @@ static uint32_t i_refreshglist(qrx_mos_t *m)
 
 static uint32_t i_refreshgadgets(qrx_mos_t *m)
 {
-    struct Gadget *g = host_gad(m, QRX_A(0));
+    struct Gadget *g;
+    pull_chain(m, QRX_A(0), -1);
+    g = host_gad(m, QRX_A(0));
     struct Window *w = host_win(m, QRX_A(1));
     if (g && w)
         RefreshGadgets(g, w, NULL);
