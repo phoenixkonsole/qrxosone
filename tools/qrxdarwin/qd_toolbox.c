@@ -207,6 +207,7 @@ static timer_t_ timers[MAX_TIMERS];
 
 static void fire_timers(qd_t *q)
 {
+    qd_net_pump(q);                    /* CFSocket and run loop source callbacks, as from the main run loop */
     double t = now_s();
     for (int i = 0; i < MAX_TIMERS; i++) {
         timer_t_ *tm = &timers[i];
@@ -602,7 +603,7 @@ static void run_loop(qd_t *q, int *quit)
         fire_timers(q);
         uint32_t e = next_event(q);
         if (e) dispatch_event(q, e, qd_r32(q, e + EV_TARGET) ? qd_r32(q, e + EV_TARGET) : DISPATCHER_TARGET);
-        else usleep(1000);
+        else qd_yield(q, 0.001);       /* idle: the other threads run */
     }
 }
 /* windows: magic, port, bounds, visible, refcon */
@@ -628,7 +629,7 @@ static void f_RunApplicationEventLoop(qd_t *q)
             fire_timers(q);
             uint32_t ev = next_event(q);
             if (ev) dispatch_event(q, ev, DISPATCHER_TARGET);
-            else usleep(1000);
+            else qd_yield(q, 0.001);       /* idle: the other threads run */
         }
         uint32_t cmd = ans && !strcmp(ans, "cancel") ? FOURCC('n', 'o', 't', '!') : FOURCC('o', 'k', ' ', ' ');
         uint32_t e = new_event(q, FOURCC('c', 'm', 'd', 's'), 1);     /* kEventCommandProcess */
@@ -657,7 +658,7 @@ static void f_RunAppModalLoopForWindow(qd_t *q)
         fire_timers(q);
         uint32_t ev = next_event(q);
         if (ev) dispatch_event(q, ev, w ^ 0x80000000u);
-        else usleep(1000);
+        else qd_yield(q, 0.001);       /* idle: the other threads run */
     }
     RET(noErr);
 }

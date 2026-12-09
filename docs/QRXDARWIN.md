@@ -205,19 +205,38 @@ Dazu kamen für das Zeichnen und die Bedienung:
   `QRX_DARWIN_KEYS` kennt dazu `click@x;y` und `move@x;y`.
 - `QDRegionToRects` schickt Init/Parse/Terminate (1/2/3) wie das Original (vorher kam nur „Init“ an, Opera bekam
   dadurch eine leere Clip-Region und zeichnete nichts).
+- **Port-Ursprung**: Der CG-Kontext von `QDBeginCGContext` folgt dem Ursprung des Ports (`SetOrigin`) wie unter
+  Mac OS X: Benutzerkoordinaten haben ihren Nullpunkt bei lokal (0, Höhe), die Pixel beginnen beim Port-Rechteck.
+  Opera setzt so seine Unteransichten (Adressleiste, Seite) an ihren Platz; vorher landeten sie verschoben.
+- **Threads in der Ereignisschleife**: `RunApplicationEventLoop` und die modalen Schleifen geben im Leerlauf an die
+  anderen Threads ab (`qd_yield`) statt nur zu schlafen; Operas Hintergrund-Threads (Namensauflösung) liefen vorher nie.
+- **Netz** (`qd_net.c`): BSD-Sockets sind Host-Sockets (die Deskriptoren sind die des Hosts), auf dem Host immer
+  nicht blockierend; ein Aufruf, den das Programm blockierend will, wartet und lässt dabei die anderen Threads laufen.
+  Übersetzt werden `sockaddr` (mit `sin_len`), Socket-Optionen, `fd_set` (Big-Endian-Worte), `errno`-Werte,
+  `O_NONBLOCK`/`FIONBIO`/`FIONREAD`. Dazu `select`, `poll`, `gethostbyname`/`gethostbyname2` über den Resolver des
+  Hosts, `inet_ntoa`/`inet_aton`/`inet_pton`/`inet_ntop`. **CFSocket** (Erzeugen, auch aus einem Deskriptor,
+  `ConnectToAddress` ohne Warten, Lesen/Schreiben/Verbinden/Annehmen/Daten-Callbacks, Flags, Invalidate) und
+  **CFRunLoop-Quellen** (Version 0 mit `Signal`/`perform`, Socket-Quellen): Die Callbacks kommen aus der
+  Carbon-Ereignisschleife, wie unter Mac OS X aus dem Haupt-Run-Loop. Wie in CoreFoundation schaltet das Einhängen
+  einer Socket-Quelle die Callbacks wieder ein, mit denen der Socket erzeugt wurde (Opera schaltet „Lesen“ vorher ab).
 - Pasteboard Manager (im Prozess), Launch Services als Platzhalter, `CFUUID`, `CFDateFormatter`, Bundle-Ressourcen
   in flachen Bundles und `.lproj`-Ordnern, `FSFindFolder` für 'cusr', 'fram', 'pubb', 'utmp', 'ƒnet' (unbekannte
   Typen liefern `fnfErr` statt einen Ordner mit dem Typcode anzulegen).
 
 Stand: Opera 10.00 Beta 1 startet, zeigt die Frage nach dem Standardbrowser mit Text, Aqua-Knöpfen und Checkbox,
 nimmt Mausklicks an („Nein“), zeigt danach „Willkommen bei Opera“ (Bild, Radioknöpfe, Liste, „Start“) und öffnet nach
-„Start“ das Browserfenster. Darin fehlen noch die Werkzeugleisten und die Seite. Offen: Opera übernimmt beim
-allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand „maximiert“) und bekommt dadurch ein
-1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0 (das Label überlappt das Kästchen leicht);
-`CFPlugInCreate` (Druckdialog-Plugin) fehlt.
+„Start“ das Browserfenster mit Reiterleiste, Adressleiste, Seitenbereich und Statusleiste. **Eine URL auf der
+Kommandozeile** (`qrx-darwin Opera.app http://...`) lädt Opera über das Netz und stellt die Seite dar
+(Überschriften, Fett, Umlaute, Listen, Tabellen, Hintergrundfarben; getestet mit einem lokalen HTTP-Server).
+Offen: Knöpfe, Reiter und Eingabefeld in den Leisten zeichnen noch nichts; Tastenkürzel über Menüs (Cmd-T ...) und
+die Menüleiste; Opera übernimmt beim allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand
+„maximiert“) und bekommt dadurch ein 1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0;
+`CFPlugInCreate` (Druckdialog-Plugin), `pthread_cancel`; Namensauflösung blockiert den Prozess, solange der
+Host-Resolver wartet; HTTPS ist ungetestet.
 
 Fehlersuche: `QRX_DARWIN_TRACE_EVENTS` (Handler und Ereignisse), `QRX_DARWIN_DEBUG_2D` (Kompositor),
-`QRX_DARWIN_TRACE_UI` (u. a. Theme-Knöpfe), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
+`QRX_DARWIN_TRACE_UI` (Theme-Knöpfe, Port-Kontexte, Füll-/Clip-Rechtecke mit Farbe, Bilder),
+`QRX_DARWIN_TRACE_NET` (CFSocket-Erzeugung und -Bereitschaft), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
 mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
 `QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register und Stapel beim Erreichen von pc).
 

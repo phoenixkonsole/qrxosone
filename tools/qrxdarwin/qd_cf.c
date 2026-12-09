@@ -572,6 +572,7 @@ static uint32_t data_obj(qd_t *q, const void *bytes, uint32_t n)
     qd_w32(q, o + 12, b);
     return o;
 }
+uint32_t qd_cf_data(qd_t *q, const void *bytes, uint32_t n) { return data_obj(q, bytes, n); }
 /* (alloc, url, CFDataRef *data, CFDictionaryRef *properties, CFArrayRef desired, SInt32 *error): files only */
 static void f_CFURLCreateDataAndPropertiesFromResource(qd_t *q)
 {

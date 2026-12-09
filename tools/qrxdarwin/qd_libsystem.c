@@ -784,9 +784,9 @@ static int open_flags(uint32_t f)
 }
 #define CHECK(expr) do { long _r = (long)(expr); if (_r < 0) fail(q); RET(_r); } while (0)
 static void f_open(qd_t *q) { char b[4096]; CHECK(open(host(q, A(0), b), open_flags(A(1)), (mode_t)A(2))); }
-static void f_close(qd_t *q) { CHECK(close((int)A(0))); }
-static void f_read(qd_t *q) { CHECK(read((int)A(0), P(1), A(2))); }
-static void f_write(qd_t *q) { CHECK(write((int)A(0), P(1), A(2))); }
+static void f_close(qd_t *q) { qd_net_closed((int)A(0)); CHECK(close((int)A(0))); }
+static void f_read(qd_t *q) { if (qd_net_is_socket((int)A(0))) { qd_net_read(q); return; } CHECK(read((int)A(0), P(1), A(2))); }
+static void f_write(qd_t *q) { if (qd_net_is_socket((int)A(0))) { qd_net_write(q); return; } CHECK(write((int)A(0), P(1), A(2))); }
 static void f_lseek(qd_t *q)
 {
     off_t r = lseek((int)A(0), (off_t)((uint64_t)A(1) << 32 | A(2)), (int)A(3));
@@ -1252,7 +1252,8 @@ static void f_fcntl(qd_t *q)        /* Darwin commands: only descriptor flags pa
     case 1: CHECK(fcntl((int)A(0), F_GETFD)); return;
     case 2: CHECK(fcntl((int)A(0), F_SETFD, (int)A(2))); return;
     case 3: { int f = fcntl((int)A(0), F_GETFL); if (f < 0) { fail(q); RET(-1); return; }
-              RET((uint32_t)(f & O_ACCMODE)); return; }
+              RET((uint32_t)(f & O_ACCMODE) | (qd_net_nonblock((int)A(0)) ? 4 : 0)); return; }   /* O_NONBLOCK 4 */
+    case 4: qd_net_set_nonblock((int)A(0), A(2) & 4); RET(0); return;     /* F_SETFL: sockets keep it */
     default: RET(0); return;      /* F_SETFL, locks, F_NOCACHE, F_FULLFSYNC: accepted */
     }
 }
@@ -1425,7 +1426,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_cg, qd_text, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
