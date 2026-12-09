@@ -850,6 +850,8 @@ int qa_init(qa_ctx *q, int arch)
     }
     q->sysbase = qa_open_library(q, "exec.library", 0);
     if (!q->sysbase) return -1;
+    qa_newlist(q, q->sysbase + q->L->ExecBase_TaskReady);   /* the other tasks (qrx_aros86_task.c) */
+    qa_newlist(q, q->sysbase + q->L->ExecBase_TaskWait);
     qa_dos_init(q);
     return 0;
 }
@@ -887,7 +889,8 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
         q->sig_recvd |= 1u << 8;                                   /* SIGF_DOS */
         a[0] = 0; a[1] = 0;
     }
-    r = qa_call_guest(q, entry, 3, a, &ok);
+    qa_task_init(q);
+    r = qa_task_run(q, entry, 3, a, &ok);
     if (!ok && !q->exited) {   /* describe the fault now: the atexit functions below change the CPU state */
         char buf[400];
         if (q->arm) a64_describe_fault(&q->ca, buf, sizeof(buf));
@@ -924,5 +927,6 @@ void qa_free_all(qa_ctx *q)
     free(q->armstub);
     for (i = 0; i < q->nlibs; i++)
         if (q->libs[i].disk) { free((void *)q->libs[i].def->name); free((void *)q->libs[i].def); }
+    qa_task_free(q);
     free(q->blk);
 }

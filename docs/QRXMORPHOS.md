@@ -556,6 +556,15 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
     (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
     zum Interpreter; die Ursache ist offen.
+    Nachprüfung am 9.12.: 16 BlueFox-Läufe mit `QRX_PPC_CHAIN=1` (2 Kerne, 500 bis 900 s, 6 davon mit der
+    Ton-Seite von `http://127.0.0.1:8080/ton.html`, je 3 bis 10 Millionen verkettete Sprünge) liefen alle
+    durch, 12 mit dem aktuellen Stand und 4 mit Engine und QRXMorphOS vom 2.12. (`engE`, `out64b`). Bei
+    3 von 7 Abstürzen wären 16 saubere Läufe in Folge sehr unwahrscheinlich (unter 0,2 %); die damaligen
+    Abstürze hängen also eher an etwas anderem aus diesen Läufen (an demselben Tag liefen z. B. viele
+    Vergleiche mit übrig gebliebenen `SetEnv`-Schaltern, siehe unten). `test_chain N far` prüft jetzt auch
+    Kollisionen in der Blocktabelle (drei Programmteile im Abstand von 4 MB), Übersetzungen, die über
+    viele Programme stehen bleiben, und mit `-DARENA=65536u` eine volle Arena: 0 Unterschiede. Die
+    Verkettung bleibt vorerst abschaltbar und aus, bis sie über längere Zeit im Alltag lief.
   - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
     4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
     wiederholen (die Wiederholung lief 900 s durch).
