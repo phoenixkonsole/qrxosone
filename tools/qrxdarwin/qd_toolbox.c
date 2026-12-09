@@ -513,6 +513,7 @@ static void f_NewUPP(qd_t *q) { RET(A(0)); }       /* UPPs are plain function po
 
 static int app_loop_quit, modal_quit;
 static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target);
+static void upd_clear(qd_t *q, uint32_t w);
 
 /* the handlers of one target, newest first */
 static uint32_t call_handlers(qd_t *q, uint32_t e, uint32_t target)
@@ -555,6 +556,9 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
             app_loop_quit = 1;
             r = noErr;
         }
+    }
+    if (qd_r32(q, e + EV_CLASS) == FOURCC('w', 'i', 'n', 'd') && (qd_r32(q, e + EV_KIND) == 1 || qd_r32(q, e + EV_KIND) == 2)) {
+        upd_clear(q, qd_r32(q, e + EV_WIN));              /* the update has been drawn (EndUpdate) */
     }
     return r;
 }
@@ -608,7 +612,7 @@ static void run_loop(qd_t *q, int *quit)
 }
 /* windows: magic, port, bounds, visible, refcon */
 enum { WN_MAGIC = 0, WN_PORT = 4, WN_BOUNDS = 8, WN_VISIBLE = 16, WN_REFCON = 20, WN_CLASS = 24, WN_ATTR = 28,
-       WN_GROUP = 32, WN_ACTIVE = 36, WN_ROOT = 40, WN_SIZE = 64 };
+       WN_GROUP = 32, WN_ACTIVE = 36, WN_ROOT = 40, WN_UPD = 44 /* update rect, global */, WN_SIZE = 64 };
 static uint32_t nib_dialog;          /* the last window made from a nib */
 #define MAX_WINS 256
 static uint32_t wins[MAX_WINS];      /* bottom to top */
@@ -1056,6 +1060,7 @@ int qd_window_list(qd_t *q, uint32_t *out, int max)
     return n;
 }
 void qd_window_bounds(qd_t *q, uint32_t w, int *t, int *l, int *b, int *r) { get_rect(q, w + WN_BOUNDS, t, l, b, r); }
+int qd_window_title_height(qd_t *q, uint32_t w) { return is_window(q, w) ? title_height(q, w) : 0; }
 static void unlist_window(uint32_t w)
 {
     for (int i = 0; i < nwins; i++)
@@ -1102,10 +1107,49 @@ static void post_window_event(qd_t *q, uint32_t w, uint32_t kind)
     qd_w32(q, e + EV_TARGET, w ^ 0x80000000u);
     post_event(e);
 }
-/* the content needs drawing: kEventWindowDrawContent (the standard handler's answer to an update) */
+/* the update region, kept as its bounding box in global coordinates (empty: bottom <= top) */
+static void upd_add(qd_t *q, uint32_t w, int t, int l, int b, int r)
+{
+    if (b <= t || r <= l) return;
+    int ut, ul, ub, ur;
+    get_rect(q, w + WN_UPD, &ut, &ul, &ub, &ur);
+    if (ub > ut && ur > ul) { if (ut < t) t = ut; if (ul < l) l = ul; if (ub > b) b = ub; if (ur > r) r = ur; }
+    put_rect(q, w + WN_UPD, t, l, b, r);
+}
+static void upd_sub(qd_t *q, uint32_t w, int t, int l, int b, int r)
+{
+    int ut, ul, ub, ur;
+    get_rect(q, w + WN_UPD, &ut, &ul, &ub, &ur);
+    if (ub <= ut || ur <= ul) return;
+    if (t <= ut && l <= ul && b >= ub && r >= ur) { put_rect(q, w + WN_UPD, 0, 0, 0, 0); return; }
+    /* a band across the whole width or height shrinks the box; other holes keep it */
+    if (l <= ul && r >= ur) { if (t <= ut && b > ut) ut = b; else if (b >= ub && t < ub) ub = t; }
+    else if (t <= ut && b >= ub) { if (l <= ul && r > ul) ul = r; else if (r >= ur && l < ur) ur = l; }
+    if (ub <= ut || ur <= ul) ut = ul = ub = ur = 0;
+    put_rect(q, w + WN_UPD, ut, ul, ub, ur);
+}
+static void upd_clear(qd_t *q, uint32_t w) { if (is_window(q, w)) put_rect(q, w + WN_UPD, 0, 0, 0, 0); }
+static void upd_all(qd_t *q, uint32_t w)
+{
+    int t, l, b, r;
+    get_rect(q, w + WN_BOUNDS, &t, &l, &b, &r);
+    upd_add(q, w, t, l, b, r);
+}
+/* a rectangle in the window port's local coordinates, made global */
+static void local_to_global_rect(qd_t *q, uint32_t w, int *t, int *l, int *b, int *r)
+{
+    int wt, wl, wb, wr, pt = 0, pl = 0, pb, pr;
+    get_rect(q, w + WN_BOUNDS, &wt, &wl, &wb, &wr);
+    uint32_t port = qd_r32(q, w + WN_PORT);
+    if (port) get_rect(q, port + PT_RECT, &pt, &pl, &pb, &pr);
+    *t += wt - pt; *b += wt - pt; *l += wl - pl; *r += wl - pl;
+}
 static void invalidate_window(qd_t *q, uint32_t w)
 {
     if (!is_window(q, w) || !qd_r32(q, w + WN_VISIBLE)) return;
+    int ut, ul, ub, ur;
+    get_rect(q, w + WN_UPD, &ut, &ul, &ub, &ur);
+    if (ub <= ut || ur <= ul) upd_all(q, w);           /* nothing pending yet: the whole window */
     for (int i = 0; i < posted_n; i++)                 /* one pending update per window */
         if (qd_r32(q, posted[i] + EV_KIND) == 1 && qd_r32(q, posted[i] + EV_WIN) == w &&
             qd_r32(q, posted[i] + EV_CLASS) == FOURCC('w', 'i', 'n', 'd')) return;
@@ -1151,11 +1195,25 @@ static void f_MoveWindow(qd_t *q)
     put_rect(q, A(0) + WN_BOUNDS, v, h, v + (b - t), h + (r - l));
     bounds_changed(q, A(0), prev);
 }
+/* Inval/Valid: rectangles and regions in the window port's local coordinates */
+static void inval_local(qd_t *q, uint32_t w, int t, int l, int b, int r)
+{
+    if (!is_window(q, w) || b <= t || r <= l) return;
+    local_to_global_rect(q, w, &t, &l, &b, &r);
+    upd_add(q, w, t, l, b, r);
+    invalidate_window(q, w);
+}
+static void valid_local(qd_t *q, uint32_t w, int t, int l, int b, int r)
+{
+    if (!is_window(q, w) || b <= t || r <= l) return;
+    local_to_global_rect(q, w, &t, &l, &b, &r);
+    upd_sub(q, w, t, l, b, r);
+}
 static void f_InvalWindowRect(qd_t *q)
 {
     int t, l, b, r;
-    if (A(1)) { get_rect(q, A(1), &t, &l, &b, &r); if (b <= t || r <= l) { RET(noErr); return; } }
-    invalidate_window(q, A(0));
+    if (A(1)) { get_rect(q, A(1), &t, &l, &b, &r); inval_local(q, A(0), t, l, b, r); }
+    else invalidate_window(q, A(0));
     RET(noErr);
 }
 /* an empty region invalidates nothing */
@@ -1163,10 +1221,26 @@ static void f_InvalWindowRgn(qd_t *q)
 {
     uint32_t p = A(1) ? qd_r32(q, A(1)) : 0;
     int t, l, b, r;
-    if (p) { get_rect(q, p + 2, &t, &l, &b, &r); if (b <= t || r <= l) { RET(noErr); return; } }
-    invalidate_window(q, A(0));
+    if (p) { get_rect(q, p + 2, &t, &l, &b, &r); inval_local(q, A(0), t, l, b, r); }
+    else invalidate_window(q, A(0));
     RET(noErr);
 }
+static void f_ValidWindowRect(qd_t *q)
+{
+    int t, l, b, r;
+    if (A(1)) { get_rect(q, A(1), &t, &l, &b, &r); valid_local(q, A(0), t, l, b, r); }
+    RET(noErr);
+}
+static void f_ValidWindowRgn(qd_t *q)
+{
+    uint32_t p = A(1) ? qd_r32(q, A(1)) : 0;
+    int t, l, b, r;
+    if (p) { get_rect(q, p + 2, &t, &l, &b, &r); valid_local(q, A(0), t, l, b, r); }
+    RET(noErr);
+}
+/* BeginUpdate/EndUpdate: the update is being drawn, nothing stays pending */
+static void f_BeginUpdate(qd_t *q) { upd_clear(q, A(0)); }
+static void f_EndUpdate(qd_t *q) { upd_clear(q, A(0)); }
 /* local <-> global points through the current port's window: global = local - portRect.topLeft + content.topLeft */
 static void port_offset(qd_t *q, int *dv, int *dh)
 {
@@ -1286,15 +1360,34 @@ static void f_GetWindowStructureWidths(qd_t *q)
     put_rect(q, A(1), title_height(q, A(0)), 0, 0, 0);
     RET(noErr);
 }
-/* GetWindowRegion(window, code, rgn): title bar 0, structure 32, content 33, others as the structure */
+/* GetWindowRegion(window, code, rgn), global coordinates, as Aqua lays a window out: title bar 0, title text 1,
+ * close/zoom/collapse buttons 2/3/7 (left in the title bar), drag 5 (the title bar), grow box 6 (15 x 15 in the
+ * bottom right of a resizable window, else empty: programs keep their toolbars clear of it), proxy icon 8 (empty),
+ * structure 32 and opaque 35 (title bar and content), content 33 and global port 40, update 34 (empty) */
 static void f_GetWindowRegion(qd_t *q)
 {
     if (!is_window(q, A(0))) { RET((uint32_t)-5600); return; }
     int t, l, b, r, th = title_height(q, A(0));
     get_rect(q, A(0) + WN_BOUNDS, &t, &l, &b, &r);
+    int bt = t - th + (th - 14) / 2;                      /* the title bar buttons: 14 x 14, 7 apart */
     switch (A(1)) {
-    case 0: rgn_rect(q, A(2), t - th, l, t, r); break;
-    case 33: rgn_rect(q, A(2), t, l, b, r); break;
+    case 0: case 5: rgn_rect(q, A(2), t - th, l, t, r); break;
+    case 1: rgn_rect(q, A(2), t - th, l + 70, t, r - 70); break;
+    case 2: rgn_rect(q, A(2), bt, l + 8, bt + 14, l + 22); break;
+    case 7: rgn_rect(q, A(2), bt, l + 29, bt + 14, l + 43); break;
+    case 3: rgn_rect(q, A(2), bt, l + 50, bt + 14, l + 64); break;
+    case 6:
+        if (qd_r32(q, A(0) + WN_ATTR) & 0x10) rgn_rect(q, A(2), b - 15, r - 15, b, r);   /* kWindowResizableAttribute */
+        else rgn_rect(q, A(2), 0, 0, 0, 0);
+        break;
+    case 8: rgn_rect(q, A(2), 0, 0, 0, 0); break;
+    case 34: {                                            /* kWindowUpdateRgn: what is invalid and not drawn yet */
+        int ut, ul, ub, ur;
+        get_rect(q, A(0) + WN_UPD, &ut, &ul, &ub, &ur);
+        if (ub > ut && ur > ul) rgn_rect(q, A(2), ut, ul, ub, ur); else rgn_rect(q, A(2), 0, 0, 0, 0);
+        break;
+    }
+    case 33: case 40: rgn_rect(q, A(2), t, l, b, r); break;
     default: rgn_rect(q, A(2), t - th, l, b, r); break;
     }
     RET(noErr);
@@ -2375,14 +2468,14 @@ const qd_export_t qd_toolbox[] = {
     X(RGBForeColor), X(RGBBackColor), X(PaintRect), X(EraseRect), N(FrameRect), N(MoveTo), N(LineTo), N(TextFont),
     N(TextSize), N(TextFace), N(TextMode), N(DrawString), N(DrawText), Z(StringWidth), N(PenNormal), N(PenSize),
     X(SetRect), X(OffsetRect), X(InsetRect), X(SectRect), X(UnionRect), N(InitCursor), N(HideCursor), N(ShowCursor), N(ObscureCursor),
-    N(SetCursor), N(SetThemeCursor), N(QDFlushPortBuffer), Z(QDIsPortBuffered), N(ValidWindowRect),
+    N(SetCursor), N(SetThemeCursor), N(QDFlushPortBuffer), Z(QDIsPortBuffered), X(ValidWindowRect),
     /* windows, controls, menus */
     X(CreateNewWindow), X(NewCWindow), X(GetWindowPort), X(GetWindowFromPort), X(ShowWindow), X(HideWindow),
-    X(IsWindowVisible), X(IsWindowCollapsed), X(IsWindowCollapsable), X(CollapseWindow), X(GetWindowBounds), X(SetWindowBounds), X(SizeWindow), X(MoveWindow), X(InvalWindowRect), X(LocalToGlobal), X(GlobalToLocal), X(GetWindowActivationScope), Z(SetWindowActivationScope), Z(ValidWindowRgn),
+    X(IsWindowVisible), X(IsWindowCollapsed), X(IsWindowCollapsable), X(CollapseWindow), X(GetWindowBounds), X(SetWindowBounds), X(SizeWindow), X(MoveWindow), X(InvalWindowRect), X(LocalToGlobal), X(GlobalToLocal), X(GetWindowActivationScope), Z(SetWindowActivationScope), X(ValidWindowRgn),
     Z(SetPortVisibleRegion), Z(TSMSetDocumentProperty), Z(TSMGetDocumentProperty), Z(TSMRemoveDocumentProperty), X(InvalWindowRgn), X(GetWRefCon),
     X(SetWRefCon), X(SelectWindow), { "_BringToFront", noop }, X(FrontWindow), { "_ActiveNonFloatingWindow", f_FrontWindow },
     X(DisposeWindow), N(SetWTitle), Z(SetWindowTitleWithCFString), Z(RepositionWindow), Z(ChangeWindowAttributes),
-    Z(SetWindowAlpha), Z(SetWindowModified), N(DrawControls), N(DrawGrowIcon), N(BeginUpdate), N(EndUpdate),
+    Z(SetWindowAlpha), Z(SetWindowModified), N(DrawControls), N(DrawGrowIcon), X(BeginUpdate), X(EndUpdate),
     X(CreateNibReferenceWithCFBundle), X(CreateNibReference), X(CreateWindowFromNib), X(CreateMenuBarFromNib),
     X(SetMenuBarFromNib), X(CreateMenuFromNib), N(DisposeNibReference),
     X(GetControlByID), X(GetControlValue), X(SetControlValue), X(GetControl32BitValue), X(SetControl32BitValue),

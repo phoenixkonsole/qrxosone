@@ -2814,6 +2814,9 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
             qrx_mos_dealloc(m, sp);
         return 0;
     }
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: custom class %d on \"%s\"%s, %u bytes, -> %p", (int)(c - s->cls), name,
+                    sup ? " (the program's class)" : "", QRX_D(0), (void *)c->host);
     c->guest_mcc = mcc;
     c->guest_cls = cls;
     c->super_proxy = sp;
@@ -3408,6 +3411,18 @@ static uint32_t mm_makeobject(qrx_mos_t *m)
     return new_object(m, o, 0);
 }
 
+/* every mirror the guest holds after a window opened: the program reads _mri(obj),
+ * _mwidth(obj)... of its objects straight after set(win, MUIA_Window_Open, TRUE)
+ * (Graphos), before Zune called any of them through the program's classes */
+static void sync_all(qrx_mos_t *m)
+{
+    mui_t *s = (mui_t *)m->mui;
+    uint32_t i;
+    for (i = 0; s && i < MAX_MOBJ; i++)
+        if (s->obj[i].host && s->obj[i].guest)
+            sync_area(m, s->obj[i].host, s->obj[i].guest);
+}
+
 /* intuition's BOOPSI entry points for proxies */
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
 {
@@ -3430,9 +3445,12 @@ uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
         IPTR open = 0;
         int k;
         for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
-            if (t[k].ti_Tag == MUIA_Window_Open && t[k].ti_Data &&
-                GetAttr(MUIA_Window_Open, o, &open) && !open)
-                qrx_mos_log(m, "MUI: window 0x%08x did not open", QRX_A(0));
+            if (t[k].ti_Tag == MUIA_Window_Open && t[k].ti_Data) {
+                if (GetAttr(MUIA_Window_Open, o, &open) && !open)
+                    qrx_mos_log(m, "MUI: window 0x%08x did not open", QRX_A(0));
+                else
+                    sync_all(m);
+            }
     }
     free(t);
     return (uint32_t)r;

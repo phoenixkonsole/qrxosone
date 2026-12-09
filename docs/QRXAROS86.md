@@ -189,7 +189,7 @@ overlapping the last instruction line is the program's own layout (it draws it 4
   this way.
 - **commodities.library**: brokers and objects (CxBroker, CreateCxObj for filters, senders,
   translators, custom objects, ActivateCxObj, AttachCxObj, DeleteCxObjAll, ParseIX...) exist and
-  report no errors, so a commodity starts and waits; no input events reach them yet.
+  report no errors, so a commodity starts and waits (input events: see 2026-12-09 below).
 - **intuition**: IntuitionBase FirstScreen/ActiveScreen/ActiveWindow follow the open windows
   (LockIBase, ActivateWindow), LockPubScreenList gives the one public screen "Workbench".
 - **Waiting with nothing to wait for** (no window, no timer: a commodity in the background)
@@ -304,3 +304,39 @@ QRXAROS86 [--trace] [--stats] [--assign NAME=dir]... program [arguments]
 
 `gen_layout.py <AROS gen/include> aros86_layout.h` regenerates the structure layouts after a change
 of the AROS headers.
+
+InstallerLG (i386) was clicked through in the guest with `--events`
+(user level, dry run, target directory). Its `getassign` needs the DOS list:
+`LockDosList`, `AttemptLockDosList`, `FindDosEntry`, `NextDosEntry` and
+`UnLockDosList` are now provided. `FindDosEntry` builds a `DosList` entry
+for a name that `Lock("NAME:")` resolves; `NextDosEntry` returns no further
+entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
+"Installation complete" ([picture](aminet/installerlg-qrxaros86.png)).
+
+### Commodities with native twins, clipboard both ways (2026-12-09)
+
+- **commodities.library** in QRX OS One 64: every broker, filter, sender, signal and translate
+  object gets a native twin in the system's commodities.library (same tree, same input
+  description). Exchange lists the commodity and sends it its commands, and hotkeys fire.
+  Their messages arrive at one native port and become the program's own CxMsgs:
+  CXM_IEVENT at the sender's port with its ID (a CxSignal signals its task), CXM_COMMAND at the
+  broker's port. CxMsgType/CxMsgID/CxMsgData read them. ParseIX, SetFilter, SetFilterIX,
+  CxObjError and BrokerCommand go to the native library. What the program leaves behind is
+  deleted when it ends. Custom objects (CxCustom) still get no events, and the native windows
+  of other programs stay out of reach, so EdgeSnap runs its hotkeys but cannot snap other
+  programs' windows. On Linux the objects exist and nothing fires.
+- **Vector numbers**: an empty line in a genmodule function list reserves a vector (genmodule's
+  config.c counts it), as AmigaOS' reserved LVOs. gen_conf.py and the tables now count them:
+  commodities (from SetTranslate), intuition (from ChangeWindowShape), cybergraphics, datatypes,
+  stdc (wmem*) and iffparse (from EntryHandler) were one vector or more off; EdgeSnap's ParseIX
+  had landed on CxMsgType, so every hotkey looked like the first. dos.library StartNotify and
+  EndNotify are accepted (EdgeSnap watches its prefs file).
+- EdgeSnap (x86_64) in the guest now takes all its hotkeys, and the native Exchange (in the
+  bundle under SYS:Tools/Commodities) lists it ([picture](aminet/edgesnap-exchange-qrxaros86.png)).
+- Test `tests/cx.c`: a broker with the hotkey "ctrl alt q" (filter, sender with ID 7,
+  translate); the hotkey arrives as "hotkey 7", BrokerCommand(CXCMD_DISABLE) comes back as
+  "command 15". In the guest with Ctrl-Alt-Q as an input event it passes for i386, x86_64 and
+  AArch64.
+- **Clipboard into an AROS program**: `Clip SET "Hallo aus der nativen Ablage"`, then
+  `tests/clipget.c` (iffparse, FTXT/CHRS from unit 0) prints the text for all three
+  architectures. With the iff test, which goes the other way, the clipboard now works both ways.
