@@ -505,6 +505,7 @@ extern const qrx_mos_libdef_t qrx_mos_openssl4_lib;
 extern const qrx_mos_libdef_t qrx_mos_openssl3_lib;
 extern const qrx_mos_libdef_t qrx_mos_multimedia_lib;
 extern const qrx_mos_libdef_t qrx_mos_jfif_lib;
+extern const qrx_mos_libdef_t qrx_mos_png_lib;
 extern const qrx_mos_libdef_t qrx_mos_ttengine_lib;
 extern const qrx_mos_libdef_t qrx_mos_layers_lib;
 extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;

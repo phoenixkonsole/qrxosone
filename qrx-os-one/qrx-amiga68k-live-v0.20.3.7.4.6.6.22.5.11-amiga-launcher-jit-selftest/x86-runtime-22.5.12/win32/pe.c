@@ -80,7 +80,7 @@ static int g_native_crt;
 int qw_is_hle_dll(const char *dll)
 {
     static const char *hle[] = { "lz32", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll",
-                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "advpack", "winspool", "rpcrt4", NULL };
+                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "advpack", "winspool", "rpcrt4", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", NULL };
     char n[64];
     size_t k;
     int i;
@@ -221,6 +221,16 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
     /* Then where tools/armithlon/install-directx.sh puts Microsoft's helper DLLs. */
     if (sys_stage == 1) { sys_stage = 2; strcpy(dir, "SYS:WINDOWS/SYSTEM"); continue; }   /* what installers put there */
     if (sys_stage == 2) { sys_stage = 3; strcpy(dir, "APPS:windows_system"); continue; }
+    /* Last, the ReactOS system DLLs QRX runs as they are where it has no HLE of its own
+       (msi.dll and cabinet.dll for Windows Installer packages) */
+    if (sys_stage == 3) {
+        const char *ros = getenv("QRX_REACTOS_DIR");
+        sys_stage = 4;
+#ifdef __AROS__
+        if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+        if (ros && *ros) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
+    }
     return 0;
     }
 }
@@ -370,7 +380,13 @@ static qmod *pe_map(qwin *w, const uint8_t *b, size_t n, const char *name, int i
     for (i = 0; i < nsec; i++) {
         const uint8_t *s = b + opt + optsz + i * 40;
         uint32_t vsz = le32(s + 8), va = le32(s + 12), rsz = le32(s + 16), rp = le32(s + 20);
-        if (rsz > vsz && vsz) rsz = vsz;
+        /* Windows loads the raw data up to the section's size rounded up to SectionAlignment:
+           bytes past VirtualSize but inside that page are there (Mad Tracks starts in them) */
+        {
+            uint32_t al = le32(b + opt + 32), lim = vsz;
+            if (al >= 0x200 && !(al & (al - 1))) lim = (vsz + al - 1) & ~(al - 1);
+            if (rsz > lim && vsz) rsz = lim;
+        }
         if ((uint64_t)rp + rsz > n) rsz = rp < n ? (uint32_t)(n - rp) : 0;
         /* Raw pointer 0 means uninitialised data, whatever the size field says
          * (Watcom-linked programs such as Doom95 fill it in for .bss). */

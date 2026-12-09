@@ -222,6 +222,7 @@ extern const qa_libdef qa_timer_dev;
 /* qrx_aros86_net.c: bsdsocket.library (phase 4) */
 extern const qa_libdef qa_bsdsocket_lib;
 extern const qa_libdef qa_iffparse_lib;          /* qrx_aros86_iff.c */
+void qa_cx_cleanup(qa_ctx *q);                   /* qrx_aros86_gui.c: commodity objects and the native port */
 FILE    *qa_dos_file(qa_ctx *q, uint64_t bptr); /* the host file of a DOS file handle, or NULL */
 void qa_net_cleanup(qa_ctx *q);
 uint64_t qa_now_us(void);                 /* microseconds since 1978 */
