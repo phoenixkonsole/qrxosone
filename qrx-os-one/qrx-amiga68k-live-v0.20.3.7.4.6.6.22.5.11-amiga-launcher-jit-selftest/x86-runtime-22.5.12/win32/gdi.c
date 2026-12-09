@@ -186,8 +186,8 @@ void dc_release(qwin *w, uint32_t hdc)
 }
 
 /* ---------------------------------------------------------------- primitives (logical coordinates) */
-#define TX(d, x) ((x) + (d)->ox + (d)->vox)
-#define TY(d, y) ((y) + (d)->oy + (d)->voy)
+#define TX(d, x) ((x) + (d)->ox + (d)->vox - (d)->wox)
+#define TY(d, y) ((y) + (d)->oy + (d)->voy - (d)->woy)
 
 static int excluded(const qdc *d, int x, int y)
 {
@@ -649,6 +649,8 @@ FN(g_CreateSolidBrush) {
     if (o) o->color = rgb_of(a[0]);
     return h;
 }
+/* CreateDIBPatternBrush(packed DIB, usage): a solid brush in the pattern's middle grey */
+FN(g_CreateDIBPatternBrush) { uint32_t b[1] = { 0x00C0C0C0u }; (void)a; return g_CreateSolidBrush(w, b); }
 FN(g_CreateBrushIndirect) {
     uint32_t h = gdi_new(w, GO_BRUSH);
     qobj *o = O(w, h, GO_BRUSH);
@@ -695,12 +697,14 @@ FN(g_SelectObject) {
     return old;
 }
 static uint32_t g_realized;                 /* the palette in the system palette */
+static void dib_forget(uint32_t h);
 FN(g_DeleteObject) {
     qobj *o = O(w, a[0], 0);
     if (!o || o->stock || o->type == GO_DC) return o ? 1 : 0;
     free(o->bmp.pix);
     free(o->pal);
     if (a[0] == g_realized) g_realized = 0;
+    if (o->type == GO_BITMAP) dib_forget(a[0]);
     memset(o, 0, sizeof(*o));
     return 1;
 }
@@ -770,22 +774,39 @@ static uint32_t rop3(uint32_t rop, uint32_t s, uint32_t dd, uint32_t p)
 /* DIB sections: the program writes pixels into guest memory; the bitmap object is
  * refreshed from it before it is used as a blit source */
 
-static qdib g_dib[32];
+/* DIB sections by bitmap handle: open addressing, deleted entries marked DIB_GONE. Delphi
+   programs keep a DIB section per TBitmap, hundreds of them (Smugglers 3). */
+#define NDIB 4096u
+#define DIB_GONE 0xFFFFFFFFu
+static qdib g_dib[NDIB];
+static uint32_t dib_hash(uint32_t h) { return (h * 2654435761u) >> 12 & (NDIB - 1u); }
+static qdib *dib_of(uint32_t h)
+{
+    uint32_t i = dib_hash(h), k;
+    if (!h || h == DIB_GONE) return NULL;
+    for (k = 0; k < NDIB; k++, i = (i + 1u) & (NDIB - 1u)) {
+        if (g_dib[i].h == h) return &g_dib[i];
+        if (!g_dib[i].h) return NULL;
+    }
+    return NULL;
+}
+static void dib_forget(uint32_t h) { qdib *d = dib_of(h); if (d) d->h = DIB_GONE; }
 void qw_dib_register(qwin *w, uint32_t hbm, uint32_t mem, uint32_t bmi, int bw, int bh, int bpp, uint32_t stride)
 {
-    int i, k;
-    /* A handle comes back after DeleteObject: its old entry is stale and must not win. */
-    for (i = 0; i < 32; i++) if (g_dib[i].h == hbm) break;
-    if (i == 32) for (i = 0; i < 32; i++) if (!g_dib[i].h || !O(w, g_dib[i].h, GO_BITMAP)) break;
-    if (i == 32) return;
-    g_dib[i].h = hbm; g_dib[i].mem = mem; g_dib[i].stride = stride; g_dib[i].w = bw; g_dib[i].h_ = bh < 0 ? -bh : bh;
-    g_dib[i].bpp = bpp; g_dib[i].topdown = bh < 0;
+    qdib *d = dib_of(hbm);
+    int k;
+    if (!d) {                                /* the first free or deleted entry on the way */
+        uint32_t i = dib_hash(hbm), n;
+        for (n = 0; n < NDIB; n++, i = (i + 1u) & (NDIB - 1u)) if (!g_dib[i].h || g_dib[i].h == DIB_GONE) { d = &g_dib[i]; break; }
+        if (!d) { qw_log(w, "DIB section table full"); return; }
+    }
+    d->h = hbm; d->mem = mem; d->stride = stride; d->w = bw; d->h_ = bh < 0 ? -bh : bh;
+    d->bpp = bpp; d->topdown = bh < 0;
     for (k = 0; k < 256; k++) {
         uint32_t q = bpp <= 8 ? RD32(bmi + 40 + (uint32_t)k * 4) : 0;   /* RGBQUAD b,g,r */
-        g_dib[i].pal[k] = q & 0xFFFFFF;
+        d->pal[k] = q & 0xFFFFFF;
     }
 }
-static qdib *dib_of(uint32_t h) { int i; for (i = 0; i < 32; i++) if (g_dib[i].h == h) return &g_dib[i]; return NULL; }
 /* A DIB section's pixels are the program's memory, at its own depth; rows come top line first. */
 static int dib_get_bits(qwin *w, uint32_t h, uint32_t bytes, uint32_t out, uint32_t *done)
 {
@@ -1018,6 +1039,30 @@ FN(g_Rectangle) {
     if (pen_visible(p)) { hline(d, x0, x1, y0, p->color); hline(d, x0, x1, y1 - 1, p->color); vline(d, x0, y0, y1, p->color); vline(d, x1 - 1, y0, y1, p->color); }
     return 1;
 }
+/* RoundRect(dc, l, t, r, b, corner width, corner height): rows inset by the corner ellipse */
+FN(g_RoundRect) {
+    qdc *d = DCP(w, a[0]);
+    qobj *p, *b;
+    int x0 = (int32_t)a[1], y0 = (int32_t)a[2], x1 = (int32_t)a[3], y1 = (int32_t)a[4], y, py = 0x7FFFFFFF;
+    double rx = (int32_t)a[5] / 2.0, ry = (int32_t)a[6] / 2.0;
+    if (!d || x1 <= x0 || y1 <= y0) return 0;
+    if (rx > (x1 - x0) / 2.0) rx = (x1 - x0) / 2.0;
+    if (ry > (y1 - y0) / 2.0) ry = (y1 - y0) / 2.0;
+    p = cur_pen(w, d); b = cur_brush(w, d);
+    for (y = y0; y < y1; y++) {
+        double e = y - y0 + 0.5 < ry ? ry - (y - y0 + 0.5) : y1 - y - 0.5 < ry ? ry - (y1 - y - 0.5) : 0, in = 0;
+        int xa, xb;
+        if (e > 0 && ry > 0) { double t = 1.0 - (e / ry) * (e / ry); in = rx - rx * (t > 0 ? qm_sqrt(t) : 0); }
+        xa = x0 + (int)(in + 0.5); xb = x1 - (int)(in + 0.5);
+        if (brush_visible(b)) hline(d, xa, xb, y, b->color);
+        if (pen_visible(p)) {
+            if (y == y0 || y == y1 - 1) hline(d, xa, xb, y, p->color);
+            else { px(d, TX(d, xa), TY(d, y), p->color); px(d, TX(d, xb - 1), TY(d, y), p->color); }
+        }
+        (void)py;
+    }
+    return 1;
+}
 FN(g_Ellipse) {
     qdc *d = DCP(w, a[0]);
     qobj *p, *b;
@@ -1043,7 +1088,7 @@ FN(g_Ellipse) {
         }
     }
     if (pen_visible(p)) {      /* close the outline at top/bottom with x-major sampling */
-        int x, xlo = d->cx0 - d->ox - d->vox - 2, xhi = d->cx1 - d->ox - d->vox + 2;
+        int x, xlo = d->cx0 - d->ox - d->vox + d->wox - 2, xhi = d->cx1 - d->ox - d->vox + d->wox + 2;
         if (x0 < xlo) x0 = xlo;
         if (x1 > xhi) x1 = xhi;
         for (x = x0; x <= x1; x++) {
@@ -1053,6 +1098,19 @@ FN(g_Ellipse) {
             px(d, TX(d, x), TY(d, (int)(cy - hy + 0.5)), p->color);
             px(d, TX(d, x), TY(d, (int)(cy + hy + 0.5)), p->color);
         }
+    }
+    return 1;
+}
+/* Polyline(dc, points, n): lines between the points with the pen, the current position unchanged */
+FN(g_Polyline) {
+    qdc *d = DCP(w, a[0]);
+    qobj *p;
+    uint32_t i;
+    if (!d || a[2] < 2) return 0;
+    p = cur_pen(w, d);
+    if (pen_visible(p)) for (i = 1; i < a[2] && i < 100000; i++) {
+        int xa = (int32_t)RD32(a[1] + (i - 1) * 8), ya = (int32_t)RD32(a[1] + (i - 1) * 8 + 4), xb = (int32_t)RD32(a[1] + i * 8), yb = (int32_t)RD32(a[1] + i * 8 + 4);
+        line_abs(d, TX(d, xa), TY(d, ya), TX(d, xb), TY(d, yb), p->color, p->width);
     }
     return 1;
 }
@@ -1113,6 +1171,11 @@ FN(g_GetDeviceCaps) {
     }
 }
 FN(g_SetViewportOrgEx) { qdc *d = DCP(w, a[0]); if (!d) return 0; if (a[3]) { WR32(a[3], (uint32_t)d->vox); WR32(a[3] + 4, (uint32_t)d->voy); } d->vox = (int32_t)a[1]; d->voy = (int32_t)a[2]; return 1; }
+FN(g_SetWindowOrgEx) { qdc *d = DCP(w, a[0]); if (!d) return 0; if (a[3]) { WR32(a[3], (uint32_t)d->wox); WR32(a[3] + 4, (uint32_t)d->woy); } d->wox = (int32_t)a[1]; d->woy = (int32_t)a[2]; return 1; }
+FN(g_OffsetViewportOrgEx) { qdc *d = DCP(w, a[0]); if (!d) return 0; if (a[3]) { WR32(a[3], (uint32_t)d->vox); WR32(a[3] + 4, (uint32_t)d->voy); } d->vox += (int32_t)a[1]; d->voy += (int32_t)a[2]; return 1; }
+FN(g_OffsetWindowOrgEx) { qdc *d = DCP(w, a[0]); if (!d) return 0; if (a[3]) { WR32(a[3], (uint32_t)d->wox); WR32(a[3] + 4, (uint32_t)d->woy); } d->wox += (int32_t)a[1]; d->woy += (int32_t)a[2]; return 1; }
+FN(g_GetViewportOrgEx) { qdc *d = DCP(w, a[0]); if (!d || !a[1]) return 0; WR32(a[1], (uint32_t)d->vox); WR32(a[1] + 4, (uint32_t)d->voy); return 1; }
+FN(g_GetWindowOrgEx) { qdc *d = DCP(w, a[0]); if (!d || !a[1]) return 0; WR32(a[1], (uint32_t)d->wox); WR32(a[1] + 4, (uint32_t)d->woy); return 1; }
 FN(g_CreatePatternBrush) {
     qobj *bm = O(w, a[0], GO_BITMAP), *o;
     uint32_t h = gdi_new(w, GO_BRUSH);
@@ -1241,6 +1304,21 @@ FN(g_RestoreDC) {
     return 1;
 }
 FN(g_CreateRectRgn) { uint32_t h = gdi_new(w, GO_RGN); qobj *o = O(w, h, GO_RGN); if (o) { o->x = (int32_t)a[0]; o->y = (int32_t)a[1]; o->w = (int32_t)a[2]; o->h = (int32_t)a[3]; } return h; }
+/* ExtCreateRegion(xform, size, RGNDATA): the bounding rectangle of the data (rdh.rcBound) */
+FN(g_ExtCreateRegion) {
+    uint32_t b[4];
+    if (!a[2]) return 0;
+    b[0] = RD32(a[2] + 16); b[1] = RD32(a[2] + 20); b[2] = RD32(a[2] + 24); b[3] = RD32(a[2] + 28);
+    return g_CreateRectRgn(w, b);
+}
+/* TranslateCharsetInfo(src, CHARSETINFO *, flags): Western, code page 1252 */
+FN(g_TranslateCharsetInfo) {
+    uint32_t i;
+    if (!a[1]) return 0;
+    for (i = 0; i < 32; i += 4) WR32(a[1] + i, 0);
+    WR32(a[1] + 4, 1252); WR32(a[1] + 8, 1); WR32(a[1] + 24, 1);
+    return 1;
+}
 /* GetRegionData(hrgn, count, RGNDATA *): regions here are single rectangles */
 FN(g_GetRegionData) {
     qobj *r = O(w, a[0], GO_RGN);
@@ -1432,11 +1510,11 @@ const qhle qw_gdi32[] = {
     G("CreateDIBitmap", g_CreateDIBitmap, 6), G("CreateDCA", g_CreateDCA, 4),
     G("BitBlt", g_BitBlt, 9), G("StretchBlt", g_StretchBlt, 11), G("PatBlt", g_PatBlt, 6),
     G("SetPixel", g_SetPixel, 4), G("SetPixelV", g_SetPixel, 4), G("GetPixel", g_GetPixel, 3),
-    G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5),
-    G("Polygon", g_Polygon, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4),
-    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("GetRegionData", g_GetRegionData, 3), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
+    G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5), G("RoundRect", g_RoundRect, 7),
+    G("Polygon", g_Polygon, 3), G("Polyline", g_Polyline, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4), G("SetWindowOrgEx", g_SetWindowOrgEx, 4), G("OffsetViewportOrgEx", g_OffsetViewportOrgEx, 4), G("OffsetWindowOrgEx", g_OffsetWindowOrgEx, 4), G("GetViewportOrgEx", g_GetViewportOrgEx, 2), G("GetWindowOrgEx", g_GetWindowOrgEx, 2),
+    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("ExtCreateRegion", g_ExtCreateRegion, 3), G("TranslateCharsetInfo", g_TranslateCharsetInfo, 3), G("GetRegionData", g_GetRegionData, 3), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
     G("SelectClipRgn", g_SelectClipRgn, 2), G("IntersectClipRect", g_IntersectClipRect, 5),
-    G("CreatePatternBrush", g_CreatePatternBrush, 1), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
+    G("CreatePatternBrush", g_CreatePatternBrush, 1), G("CreateDIBPatternBrush", g_CreateDIBPatternBrush, 2), G("CreateDIBPatternBrushPt", g_CreateDIBPatternBrush, 2), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
     G("CreatePalette", qw_gdi_CreatePalette, 1), G("SelectPalette", g_SelectPalette, 3), G("RealizePalette", qw_gdi_RealizePalette, 1),
     U("FillRect", u_FillRect, 3), U("FrameRect", u_FrameRect, 3), U("InvertRect", u_InvertRect, 2), U("DrawFocusRect", u_DrawFocusRect, 2),
     U("DrawEdge", u_DrawEdge, 4), U("DrawFrameControl", u_DrawFrameControl, 4), U("DrawStateW", u_DrawStateW, 10),

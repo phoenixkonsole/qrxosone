@@ -43,7 +43,7 @@ FIELDS = [
     ('CSource', 'CS_Buffer'), ('CSource', 'CS_Length'), ('CSource', 'CS_CurChr'), ('CSource', None),
     ('TagItem', 'ti_Tag'), ('TagItem', 'ti_Data'), ('TagItem', None),
     ('SignalSemaphore', None),
-    ('ExecBase', 'LibNode'), ('ExecBase', 'AttnFlags'), ('ExecBase', 'MaxLocMem'), ('ExecBase', None),
+    ('ExecBase', 'LibNode'), ('ExecBase', 'AttnFlags'), ('ExecBase', 'MaxLocMem'), ('ExecBase', 'TaskReady'), ('ExecBase', 'TaskWait'), ('ExecBase', None),
     ('WBStartup', 'sm_Message'), ('WBStartup', 'sm_Process'), ('WBStartup', 'sm_Segment'), ('WBStartup', 'sm_NumArgs'),
     ('WBStartup', 'sm_ToolWindow'), ('WBStartup', 'sm_ArgList'), ('WBStartup', None),
     ('WBArg', 'wa_Lock'), ('WBArg', 'wa_Name'), ('WBArg', None),
@@ -58,6 +58,7 @@ FIELDS = [
     ('Layer', 'front'), ('Layer', 'back'), ('Layer', 'ClipRect'), ('Layer', 'rp'), ('Layer', 'bounds'), ('Layer', 'Flags'), ('Layer', 'SuperBitMap'), ('Layer', 'Width'), ('Layer', 'Height'), ('Layer', 'Window'), ('Layer', 'Scroll_X'), ('Layer', 'Scroll_Y'), ('Layer', None),
     ('Rectangle', 'MinX'), ('Rectangle', 'MinY'), ('Rectangle', 'MaxX'), ('Rectangle', 'MaxY'), ('Rectangle', None),
     ('DrawInfo', 'dri_Version'), ('DrawInfo', 'dri_NumPens'), ('DrawInfo', 'dri_Pens'), ('DrawInfo', 'dri_Font'), ('DrawInfo', 'dri_Depth'), ('DrawInfo', 'dri_Resolution'), ('DrawInfo', 'dri_Flags'), ('DrawInfo', 'dri_CheckMark'), ('DrawInfo', 'dri_AmigaKey'), ('DrawInfo', None),
+    ('IntuitionBase', 'ActiveWindow'), ('IntuitionBase', 'ActiveScreen'), ('IntuitionBase', 'FirstScreen'), ('IntuitionBase', None),
     ('NewWindow', 'LeftEdge'), ('NewWindow', 'TopEdge'), ('NewWindow', 'Width'), ('NewWindow', 'Height'), ('NewWindow', 'DetailPen'), ('NewWindow', 'BlockPen'), ('NewWindow', 'IDCMPFlags'), ('NewWindow', 'Flags'), ('NewWindow', 'FirstGadget'), ('NewWindow', 'CheckMark'), ('NewWindow', 'Title'), ('NewWindow', 'Screen'), ('NewWindow', 'BitMap'), ('NewWindow', 'MinWidth'), ('NewWindow', 'MinHeight'), ('NewWindow', 'MaxWidth'), ('NewWindow', 'MaxHeight'), ('NewWindow', 'Type'), ('NewWindow', None),
     ('Gadget', 'NextGadget'), ('Gadget', 'LeftEdge'), ('Gadget', 'TopEdge'), ('Gadget', 'Width'), ('Gadget', 'Height'), ('Gadget', 'Flags'), ('Gadget', 'Activation'), ('Gadget', 'GadgetType'), ('Gadget', 'GadgetRender'), ('Gadget', 'SelectRender'), ('Gadget', 'GadgetText'), ('Gadget', 'MutualExclude'), ('Gadget', 'SpecialInfo'), ('Gadget', 'GadgetID'), ('Gadget', 'UserData'), ('Gadget', None),
     ('IntuiText', 'FrontPen'), ('IntuiText', 'BackPen'), ('IntuiText', 'DrawMode'), ('IntuiText', 'LeftEdge'), ('IntuiText', 'TopEdge'), ('IntuiText', 'ITextFont'), ('IntuiText', 'IText'), ('IntuiText', 'NextText'), ('IntuiText', None),
@@ -71,11 +72,14 @@ FIELDS = [
     ('IORequest', 'io_Message'), ('IORequest', 'io_Device'), ('IORequest', 'io_Unit'), ('IORequest', 'io_Command'), ('IORequest', 'io_Flags'), ('IORequest', 'io_Error'), ('IORequest', None),
     ('IOStdReq', 'io_Actual'), ('IOStdReq', 'io_Length'), ('IOStdReq', 'io_Data'), ('IOStdReq', 'io_Offset'), ('IOStdReq', None),
     ('timerequest', 'tr_time'), ('timerequest', None), ('timeval', 'tv_secs'), ('timeval', 'tv_micro'), ('timeval', None),
+    ('DiskObject', 'do_Magic'), ('DiskObject', 'do_Version'), ('DiskObject', 'do_Gadget'), ('DiskObject', 'do_Type'),
+    ('DiskObject', 'do_DefaultTool'), ('DiskObject', 'do_ToolTypes'), ('DiskObject', 'do_CurrentX'), ('DiskObject', 'do_CurrentY'),
+    ('DiskObject', 'do_DrawerData'), ('DiskObject', 'do_ToolWindow'), ('DiskObject', 'do_StackSize'), ('DiskObject', None),
 ]
 HEADERS = ['exec/types.h', 'exec/execbase.h', 'exec/tasks.h', 'exec/ports.h', 'exec/semaphores.h',
            'dos/dos.h', 'dos/dosextens.h', 'dos/rdargs.h', 'utility/tagitem.h', 'workbench/startup.h', 'intuition/intuition.h',
-           'intuition/screens.h', 'graphics/rastport.h', 'graphics/text.h', 'graphics/gfx.h', 'graphics/clip.h',
-           'graphics/view.h', 'libraries/gadtools.h', 'exec/io.h', 'devices/timer.h', 'stddef.h']
+           'intuition/screens.h', 'intuition/intuitionbase.h', 'graphics/rastport.h', 'graphics/text.h', 'graphics/gfx.h', 'graphics/clip.h',
+           'graphics/view.h', 'libraries/gadtools.h', 'exec/io.h', 'devices/timer.h', 'workbench/workbench.h', 'stddef.h']
 TARGETS = [('I386', 'i386-linux-gnu'), ('X64', 'x86_64-linux-gnu')]
 
 

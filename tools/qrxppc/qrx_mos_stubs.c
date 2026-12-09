@@ -91,7 +91,98 @@ static const qrx_mos_func_t random_funcs[] = {
 };
 const qrx_mos_libdef_t qrx_mos_random_lib = { "random.library", 51, 0, 256, random_funcs, 2 };
 STUB(qrx_mos_openurl_lib, "openurl.library", 7, 120);
-STUB(qrx_mos_charsets_lib, "charsets.library", 51, 400);
+STUB(qrx_mos_openssl4_lib, "openssl4.library", 4, 12000);
+STUB(qrx_mos_ttengine_lib, "ttengine.library", 11, 200);
+/* charsets.library: conversion between the system charset and UTF-8, which
+ * MUI programs (MorphOS-CDPlayer) do for every text they show. Known MIBs:
+ * 106 UTF-8, 3 US-ASCII, 4 ISO-8859-1, 2252 windows-1252; 0 and -1 are the
+ * system charset (ISO-8859-1 in QRX OS One).  Called SysV:
+ *   LVO -78 (r3 src, r4 srclen or -1, r5 srcMIB, r6 dstMIB): bytes needed,
+ *           the terminating NUL included (no library base in r3)
+ *   LVO -84 (r3 base, r4 src, r5 srclen, r6 dst, r7 dstlen, r8 srcMIB,
+ *           r9 dstMIB, r10 tags): bytes written, NUL-terminated */
+static int cs_utf8(uint32_t mib)
+{
+    return mib == 106;
+}
+/* next code point of the source, 0 at its end */
+static uint32_t cs_next(qrx_mos_t *m, uint32_t *p, uint32_t end, uint32_t mib)
+{
+    uint32_t c, n, i;
+    if (*p >= end || !qrx_mos_valid(m, *p, 1))
+        return 0;
+    c = qrx_mos_rd8(m, (*p)++);
+    if (!cs_utf8(mib) || c < 0x80)
+        return c;
+    n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    c &= n == 3 ? 0x07 : n == 2 ? 0x0F : 0x1F;
+    if (!n)
+        return '?';
+    for (i = 0; i < n && *p < end; i++) {
+        uint8_t b = qrx_mos_rd8(m, *p);
+        if ((b & 0xC0) != 0x80)
+            return '?';
+        c = (c << 6) | (b & 0x3F);
+        (*p)++;
+    }
+    return c ? c : '?';
+}
+/* encodes c into out[], returns its length */
+static uint32_t cs_put(uint32_t c, uint32_t mib, uint8_t *out)
+{
+    if (cs_utf8(mib)) {
+        if (c < 0x80) { out[0] = (uint8_t)c; return 1; }
+        if (c < 0x800) { out[0] = 0xC0 | (c >> 6); out[1] = 0x80 | (c & 0x3F); return 2; }
+        if (c < 0x10000) {
+            out[0] = 0xE0 | (c >> 12); out[1] = 0x80 | ((c >> 6) & 0x3F); out[2] = 0x80 | (c & 0x3F);
+            return 3;
+        }
+        out[0] = 0xF0 | (c >> 18); out[1] = 0x80 | ((c >> 12) & 0x3F);
+        out[2] = 0x80 | ((c >> 6) & 0x3F); out[3] = 0x80 | (c & 0x3F);
+        return 4;
+    }
+    if (c == 0x20AC && mib == 2252) { out[0] = 0x80; return 1; }
+    out[0] = (uint8_t)(c < (mib == 3 ? 0x80u : 0x100u) ? c : '?');
+    return 1;
+}
+static uint32_t cs_end(uint32_t src, uint32_t len)
+{
+    return len == 0xFFFFFFFFu ? 0xFFFFFFFFu : src + len;
+}
+static uint32_t cs_size(qrx_mos_t *m)
+{
+    uint32_t p = QRX_R(3), end = cs_end(p, QRX_R(4)), c, n = 1;
+    uint8_t tmp[4];
+    if (!p)
+        return 0;
+    while ((c = cs_next(m, &p, end, QRX_R(5))) != 0)
+        n += cs_put(c, QRX_R(6), tmp);
+    return n;
+}
+static uint32_t cs_convert(qrx_mos_t *m)
+{
+    uint32_t p = QRX_R(4), end = cs_end(p, QRX_R(5)), dst = QRX_R(6), dlen = QRX_R(7), c, k, n = 0;
+    uint8_t tmp[4];
+    if (!p || !dst || !dlen || !qrx_mos_valid(m, dst, dlen))
+        return 0;
+    while ((c = cs_next(m, &p, end, QRX_R(8))) != 0) {
+        uint32_t l = cs_put(c, QRX_R(9), tmp);
+        if (n + l + 1 > dlen)
+            break;
+        for (k = 0; k < l; k++)
+            qrx_mos_wr8(m, dst + n++, tmp[k]);
+    }
+    qrx_mos_wr8(m, dst + n, 0);
+    return n;
+}
+static const qrx_mos_func_t charsets_funcs[] = {
+    { -78, "GetByteSize", cs_size, 1 },
+    { -84, "ConvertTagList", cs_convert, 1 },
+    { -400, "", 0, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_charsets_lib = {
+    "charsets.library", 51, 0, 256, charsets_funcs, sizeof(charsets_funcs) / sizeof(charsets_funcs[0])
+};
 /* layers.library: the windows' layers are AROS' own; programs that open it (LumiGram) start */
 /* (QRXOS3 implements it now: qrx_mos_gui.c, regions and off-screen layers) */
 /* amigaguide.library: no AmigaGuide viewer; help windows do not open (AmiArcadia needs it to start) */

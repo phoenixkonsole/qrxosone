@@ -66,6 +66,7 @@ typedef struct qdc {
     int bkmode, rop2, ta;             /* bkmode 1 TRANSPARENT 2 OPAQUE */
     int px, py;                       /* current position */
     int vox, voy;                     /* SetViewportOrgEx */
+    int wox, woy;                     /* SetWindowOrgEx (MM_TEXT: device = logical - window org + viewport org) */
     int bx0, by0, bx1, by1;           /* clip without IntersectClipRect/SelectClipRgn (surface coords) */
     int nex, ex[QW_MAXEXCL][4];       /* ExcludeClipRect rectangles (surface coords) */
     int brx, bry;                     /* SetBrushOrgEx */
@@ -95,6 +96,7 @@ typedef struct qclass {
     wchar16 menuname[64];
     uint32_t menuid;
     int builtin;                      /* 1 BUTTON 2 STATIC 3 EDIT 4 DIALOG 5 LISTBOX 6 SCROLLBAR */
+    int ansi;                         /* registered with RegisterClass(Ex)A: its procedure takes ANSI text */
 } qclass;
 
 /* Window text: long enough for a licence in an EDIT control or a dialog's paragraphs (was 256,
@@ -132,6 +134,7 @@ typedef struct qwnd {
     int caret;
     int escroll;                      /* multiline EDIT: first visible line */
     uint32_t tme;                     /* TrackMouseEvent flags */
+    int ansi;                         /* the window procedure (class or SetWindowLongA) takes ANSI text */
     uint32_t icon;
     int fs_w, fs_h, fs_bpp;           /* DirectDraw exclusive mode: show on an own screen (backend permitting) */
     int force_frame;                  /* fullscreen program kept in a normal window */
@@ -187,7 +190,7 @@ typedef struct qbackend {
 /* ------------------------------------------------------------------ instance */
 #define QW_MAXWND 512
 #define QW_MAXOBJ 2048
-#define QW_MAXCLS 64
+#define QW_MAXCLS 256                 /* Delphi programs register a class per control type */
 #define QW_MAXMENU 64
 #define QW_MAXQ 512
 #define QW_MAXTIMER 32
@@ -353,6 +356,7 @@ void user_init(qwin *w);
 qwnd *W(qwin *w, uint32_t h);
 uint32_t win_send(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp);
 void win_post(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp);
+extern int qw_reg_ansi;                /* ansi.c: RegisterClass(Ex)A in progress */
 void win_invalidate(qwin *w, qwnd *x, int erase);
 void win_abs_origin(qwin *w, qwnd *x, int *ax, int *ay);
 qwnd *win_top(qwin *w, qwnd *x);
@@ -400,6 +404,7 @@ int qw_st_to_ft(qwin *w, uint32_t p, uint64_t *ft);                    /* a mono
 extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */
+extern const qhle qw_crypt[];  /* crypt.c: CryptoAPI hashes and RSA signature checks */
 extern const qhle qw_modern[]; /* modern.c */
 extern const qhle qw_storage_hle[]; /* storage.c */
 const char *qw_file_host(uint32_t h);

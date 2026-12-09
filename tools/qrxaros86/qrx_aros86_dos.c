@@ -69,7 +69,11 @@ int qa_host_path(qa_ctx *q, const char *amiga, char *out, size_t n)
         if (vl >= sizeof(vol)) return 0;
         memcpy(vol, amiga, vl);
         vol[vl] = 0;
-        if (!strcasecmp(vol, "PROGDIR")) { snprintf(out, n, "%s%s%s", q->progdir, *rest ? "/" : "", rest); return 1; }
+        if (!strcasecmp(vol, "PROGDIR")) {
+            size_t pl = strlen(q->progdir);
+            snprintf(out, n, "%s%s%s", q->progdir, *rest && pl && q->progdir[pl - 1] != ':' ? "/" : "", rest);
+            return 1;
+        }
         for (i = 0; i < q->nassign; i++)
             if (!strcasecmp(vol, q->assign_name[i])) { snprintf(out, n, "%s%s%s", q->assign_dir[i], *rest ? "/" : "", rest); return 1; }
 #ifndef __AROS__
@@ -135,6 +139,7 @@ static void drop(qa_ctx *q, uint64_t bptr)
     qa_free(q, bptr);
 }
 
+FILE *qa_dos_file(qa_ctx *q, uint64_t bptr) { int i = slot_of(q, bptr); return i >= 0 ? q->files[i].f : NULL; }
 static FILE *fh(qa_ctx *q, uint64_t bptr)
 {
     int i = slot_of(q, bptr);
@@ -412,7 +417,7 @@ static uint64_t d_rename(qa_ctx *q)
 /* -------------------------------------------------------------- misc, vars */
 static uint64_t d_ioerr(qa_ctx *q) { return (uint64_t)(int64_t)q->ioerr; }
 static uint64_t d_setioerr(qa_ctx *q) { int32_t o = q->ioerr; q->ioerr = (int32_t)A(0); return (uint64_t)(int64_t)o; }
-static uint64_t d_delay(qa_ctx *q) { usleep((useconds_t)((A(0) & 0xFFFFFFFFu) * 20000)); qa_gui_poll(q); return 0; }
+static uint64_t d_delay(qa_ctx *q) { if (qa_task_many(q) && qa_task_delay(q, (uint32_t)A(0))) return 0; usleep((useconds_t)((A(0) & 0xFFFFFFFFu) * 20000)); qa_gui_poll(q); return 0; }
 static uint64_t d_datestamp(qa_ctx *q)
 {
     time_t t = time(NULL) - 252460800;
@@ -625,7 +630,7 @@ static const qa_func dos_funcs[] = {
     { -78, "Rename", d_rename }, { -84, "Lock", d_lock }, { -90, "UnLock", d_unlock }, { -96, "DupLock", d_duplock },
     { -102, "Examine", d_examine }, { -108, "ExNext", d_exnext }, { -120, "CreateDir", d_createdir },
     { -126, "CurrentDir", d_currentdir }, { -132, "IoErr", d_ioerr }, { -144, "Exit", d_exit },
-    { -192, "DateStamp", d_datestamp }, { -198, "Delay", d_delay }, { -216, "IsInteractive", d_isinteractive },
+    { -192, "DateStamp", d_datestamp }, { -198, "Delay", d_delay }, { -498, "CreateNewProc", qa_d_createnewproc }, { -216, "IsInteractive", d_isinteractive },
     { -228, "AllocDosObject", d_allocdosobject }, { -234, "FreeDosObject", d_freedosobject },
     { -294, "SelectInput", d_selectinput }, { -300, "SelectOutput", d_selectoutput },
     { -306, "FGetC", d_fgetc }, { -312, "FPutC", d_fputc }, { -318, "UnGetC", d_ungetc },

@@ -854,7 +854,7 @@ uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
         [22] = { -114, "MUI_DeleteCustomClass", "a0", 0 },
         [23] = { -120, "MUI_MakeObjectA", "d0a0", 0 },
         [24] = { -120, "MUI_MakeObject", "d0a0", 2 },
-        [25] = { 0, "MUI_Layout", "", 0 },
+        [25] = { -126, "MUI_Layout", "a0d0d1d2d3d4", 0 },
         [26] = { -156, "MUI_ObtainPen", "a0a1d0", 0 },
         [27] = { -162, "MUI_ReleasePen", "a0d0", 0 },
         [28] = { -168, "MUI_AddClipping", "a0d0d1d2d3", 0 },

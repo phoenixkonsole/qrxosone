@@ -70,13 +70,14 @@ static uint32_t callw(qwin *w, const char *dll, const char *name, uint32_t *a)
 #define COPYARGS uint32_t b[16]; tmps t = { {0}, 0 }; memcpy(b, a, sizeof(b))
 
 /* ---------------------------------------------------------------- user32 */
+int qw_reg_ansi;
 FN(a_RegisterClassExA) {
     uint32_t ex = qw_alloc(w, 48), r, i;
     COPYARGS;
     for (i = 0; i < 48; i += 4) WR32(ex + i, RD32(a[0] + i));
     WR32(ex + 36, tw(w, &t, RD32(a[0] + 36), -1));
     WR32(ex + 40, tw(w, &t, RD32(a[0] + 40), -1));
-    b[0] = ex; r = CALL("user32", "RegisterClassExW");
+    b[0] = ex; qw_reg_ansi = 1; r = CALL("user32", "RegisterClassExW"); qw_reg_ansi = 0;
     tfree(w, &t); qw_free(w, ex);
     return r;
 }
@@ -88,7 +89,7 @@ FN(a_RegisterClassA) {
     WR32(ex + 36, tw(w, &t, RD32(a[0] + 32), -1));
     WR32(ex + 40, tw(w, &t, RD32(a[0] + 36), -1));
     WR32(ex + 44, 0);
-    b[0] = ex; r = CALL("user32", "RegisterClassExW");
+    b[0] = ex; qw_reg_ansi = 1; r = CALL("user32", "RegisterClassExW"); qw_reg_ansi = 0;
     tfree(w, &t); qw_free(w, ex);
     return r;
 }
@@ -110,7 +111,8 @@ static uint32_t text_msg(qwin *w, const char *fn, uint32_t *a, int nargs_before)
     uint32_t r, msg = a[nargs_before + 1], outer = g_wide_buf;
     COPYARGS;
     int list_in = msg == 0x0180 || msg == 0x0181 || msg == 0x018C || msg == 0x018F || msg == 0x01A2 ||
-                  msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158;
+                  msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158 ||
+                  msg == 0x00C2;                                     /* EM_REPLACESEL */
     if ((msg == WM_SETTEXT || msg == WM_GETTEXT || list_in) && g_wide_buf && a[nargs_before + 3] == g_wide_buf) {
         r = callw(w, "user32", fn, b);
     } else if (msg == WM_SETTEXT) {
@@ -118,7 +120,7 @@ static uint32_t text_msg(qwin *w, const char *fn, uint32_t *a, int nargs_before)
         r = callw(w, "user32", fn, b);
         g_wide_buf = outer;
     } else if (msg == 0x0180 || msg == 0x0181 || msg == 0x018C || msg == 0x018F || msg == 0x01A2 ||
-               msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158) {
+               msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158 || msg == 0x00C2) {
         /* list and combo box entries; a subclassing ANSI procedure (MFC) hands the wide copy
          * back through CallWindowProcA, where it must not be widened again */
         b[nargs_before + 3] = g_wide_buf = tw(w, &t, a[nargs_before + 3], -1);

@@ -12,7 +12,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 [ -f "$W/libqmath.a" ] || bash "$X86/qmath/build-qmath.sh" "${CC:-cc}" ar "$W" -O2 >/dev/null
 ${CC:-cc} -O2 -std=gnu11 -w -I"$HERE" -I"$X86/core" "$HERE"/qrx_aros86.c "$HERE"/qrx_aros86_exec.c "$HERE"/qrx_aros86_dos.c \
-    "$HERE"/qrx_aros86_crt.c "$HERE"/qrx_aros86_gui.c "$HERE"/qrx_aros86_dev.c "$HERE"/qrx_aros86_net.c "$HERE"/qrx-aros86.c "$HERE"/qrxa64core.c "$X86/core/qrx86core.c" "$X86/core/qrx64core.c" "$W/libqmath.a" -lm -o "$W/QRXAROS86"
+    "$HERE"/qrx_aros86_crt.c "$HERE"/qrx_aros86_gui.c "$HERE"/qrx_aros86_dev.c "$HERE"/qrx_aros86_net.c "$HERE"/qrx_aros86_mui.c "$HERE"/qrx_aros86_task.c "$HERE"/qrx_aros86_iff.c "$HERE"/qrx-aros86.c "$HERE"/qrxa64core.c "$X86/core/qrx86core.c" "$X86/core/qrx64core.c" "$W/libqmath.a" -lm -o "$W/QRXAROS86"
 P="$HERE/tests/bin"
 if command -v "${CLANG:-clang}" >/dev/null 2>&1 && command -v "${LLD:-ld.lld}" >/dev/null 2>&1 &&
    "$HERE/tests/build.sh" "$W/t" >/dev/null 2>&1; then P="$W/t"; fi
@@ -24,6 +24,8 @@ for a in i386 x86_64 aarch64; do
     esac
     out=$("$W/QRXAROS86" "$P/hello.$a" COUNT=3 2>&1 || true)
     case $out in *"args: error 116"*) ok "ReadArgs /A missing ($a)" ;; *) bad "ReadArgs /A $a: $out" ;; esac
+    out=$("$W/QRXAROS86" "$P/iff.$a" 2>&1 || true)
+    case $out in *"iff: 0 failure(s)"*) ok "iffparse: clipboard and file ($a)" ;; *) bad "iff $a: $out" ;; esac
 done
 out=$("$W/QRXAROS86" "$HERE/qrx_aros86.c" 2>&1 || true)
 case $out in *"not an ELF program"*) ok "non-ELF refused" ;; *) bad "non-ELF: $out" ;; esac

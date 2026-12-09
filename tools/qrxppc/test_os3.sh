@@ -13,9 +13,9 @@ bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 ${CC:-cc} -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" -I"$EC64/include" -I"$EC64/full68k" \
     "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c \
-    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_sdl.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_iffparse.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_os3_maggie.c \
+    "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_sdl.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_iffparse.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_mos_ixemul.c "$HERE"/qrx_mos_xad.c "$HERE"/qrx_mos_datatypes.c "$HERE"/qrx_vorbis.c "$HERE"/qrx_mod.c "$HERE"/qrx_os3_maggie.c \
     "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
-    "$HERE"/qrx_os3.c "$HERE"/qrx_os3_math.c "$HERE"/qrx_os3_audio.c "$HERE"/qrx_os3_ocs.c "$HERE"/qrx_os3_libs68.c "$HERE"/qrx_os3_bridge.c qrx_os3_handler.c "$HERE"/qrx_os4_boopsi.c "$HERE"/qrx_os4_reaction.c \
+    "$HERE"/qrx_os3.c "$HERE"/qrx_os3_math.c "$HERE"/qrx_os3_audio.c "$HERE"/qrx_os3_ocs.c "$HERE"/qrx_os3_libs68.c "$HERE"/qrx_os3_bridge.c "$HERE"/qrx_os3_handler.c "$HERE"/qrx_os4_boopsi.c "$HERE"/qrx_os4_reaction.c \
     "$HERE"/qrx_os4_gfx.c "$HERE"/qrx_os4_font.c "$HERE"/qrx_os4_png.c "$HERE"/qrx_os4_jpeg.c "$HERE"/qrx_os4_ilbm.c "$HERE"/qrx-os3.c "$EC64/full68k/qrx68100ec64.c" -lz -lm -o "$W/qrx-os3" 2>/dev/null
 R="$W/qrx-os3"
 

@@ -647,6 +647,121 @@ static uint32_t copy_file(qwin *w, uint32_t s, uint32_t d, int wide, int fail_ex
     fclose(in); fclose(out);
     return 1;
 }
+
+/* SHFileOperation(SHFILEOPSTRUCT *): FO_MOVE 1, FO_COPY 2, FO_DELETE 3, FO_RENAME 4 on
+ * double-NUL source lists; a wildcard in the last component matches in that folder,
+ * directories are copied and deleted recursively.  Self-extractors (WinRAR SFX) clean up
+ * their temporary folder with it. */
+static int sh_rm(const char *h)
+{
+    struct stat st;
+    DIR *d;
+    struct dirent *e;
+    char sub[1400];
+    if (lstat(h, &st)) return -1;
+    if (!S_ISDIR(st.st_mode)) return remove(h);
+    if ((d = opendir(h))) {
+        while ((e = readdir(d))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            snprintf(sub, sizeof(sub), "%s/%s", h, e->d_name); sh_rm(sub);
+        }
+        closedir(d);
+    }
+    return rmdir(h);
+}
+static int sh_cp(const char *s, const char *t)
+{
+    struct stat st;
+    DIR *d;
+    struct dirent *e;
+    char a[1400], b[1400], buf[65536];
+    FILE *in, *out;
+    size_t n;
+    if (stat(s, &st)) return -1;
+    if (S_ISDIR(st.st_mode)) {
+        mkdir(t, 0777);
+        if (!(d = opendir(s))) return -1;
+        while ((e = readdir(d))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            snprintf(a, sizeof(a), "%s/%s", s, e->d_name); snprintf(b, sizeof(b), "%s/%s", t, e->d_name);
+            sh_cp(a, b);
+        }
+        closedir(d);
+        return 0;
+    }
+    if (!(in = fopen(s, "rb"))) return -1;
+    if (!(out = fopen(t, "wb"))) { fclose(in); return -1; }
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, n, out);
+    fclose(in); fclose(out);
+    return 0;
+}
+static int sh_wild(const char *p, const char *n)
+{
+    for (; *p; p++, n++) {
+        if (*p == '*') { for (;; n++) { if (sh_wild(p + 1, n)) return 1; if (!*n) return 0; } }
+        if (!*n) return 0;
+        if (*p != '?' && tolower((unsigned char)*p) != tolower((unsigned char)*n)) return 0;
+    }
+    return !*n;
+}
+static void sh_one(qwin *w, uint32_t fn, const char *src, const char *to, int *fail)
+{
+    char h1[1200], h2[1200], t[1400];
+    struct stat st;
+    const char *b;
+    map_path(w, src, h1, sizeof(h1));
+    if (fn == 3) { if (sh_rm(h1)) *fail = 1; return; }
+    b = strrchr(h1, '/'); b = b ? b + 1 : h1;
+    map_path(w, to, h2, sizeof(h2));
+    if (fn != 4 && !stat(h2, &st) && S_ISDIR(st.st_mode)) snprintf(t, sizeof(t), "%s/%s", h2, b);
+    else snprintf(t, sizeof(t), "%s", h2);
+    if (fn == 2) { if (sh_cp(h1, t)) *fail = 1; return; }
+    if (rename(h1, t) && (sh_cp(h1, t) || sh_rm(h1))) *fail = 1;
+}
+static void sh_list(qwin *w, uint32_t p, int wide, char *out, int max, uint32_t *next)
+{
+    int i = 0;
+    uint32_t c;
+    for (;; p += wide ? 2 : 1) {
+        c = wide ? x86_rd16(C, p) : x86_rd8(C, p);
+        if (!c) break;
+        if (i < max - 1) out[i++] = (char)(c < 0x80 ? c : '?');
+    }
+    out[i] = 0;
+    *next = p + (wide ? 2 : 1);
+}
+uint32_t qw_sh_fileop(qwin *w, uint32_t op, int wide)
+{
+    uint32_t fn = x86_rd32(C, op + 4), from = x86_rd32(C, op + 8), to = x86_rd32(C, op + 12), q, nt;
+    char src[600], dst[600], dir[1200], pat[260], hd[1200], one[900];
+    int fail = 0;
+    DIR *d;
+    struct dirent *e;
+    char *sl;
+    dst[0] = 0;
+    if (to) sh_list(w, to, wide, dst, sizeof(dst), &nt);
+    for (q = from; from; ) {
+        sh_list(w, q, wide, src, sizeof(src), &nt);
+        if (!src[0]) break;
+        q = nt;
+        for (sl = src; *sl; sl++) if (*sl == '/') *sl = '\\';
+        sl = strrchr(src, '\\');
+        if (sl && strpbrk(sl, "*?")) {
+            *sl = 0; snprintf(dir, sizeof(dir), "%s", src); snprintf(pat, sizeof(pat), "%s", sl + 1);
+            map_path(w, dir, hd, sizeof(hd));
+            if (!(d = opendir(hd))) continue;
+            while ((e = readdir(d))) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || !sh_wild(pat, e->d_name)) continue;
+                snprintf(one, sizeof(one), "%s\\%s", dir, e->d_name);
+                sh_one(w, fn, one, dst, &fail);
+            }
+            closedir(d);
+        } else sh_one(w, fn, src, dst, &fail);
+    }
+    if (op) x86_wr32(C, op + 18, 0);       /* fAnyOperationsAborted */
+    if (w->verbose) qw_log(w, "SHFileOperation(func %u, %s -> %s) = %d", fn, src, dst, fail);
+    return fail ? 0x7C : 0;                /* DE_INVALIDFILES */
+}
 FN(f_CopyFileA) { return copy_file(w, a[0], a[1], 0, (int)a[2]); }
 FN(f_CopyFileW) { return copy_file(w, a[0], a[1], 1, (int)a[2]); }
 static uint32_t move_file(qwin *w, uint32_t s, uint32_t d, int wide, uint32_t flags)
@@ -983,6 +1098,18 @@ static uint32_t do_open(qwin *w, const char *win, uint32_t flags)
 }
 FN(f_open) { char n[600]; qw_rd_str(w, a[0], n, sizeof(n)); return do_open(w, n, a[1]); }
 FN(f_wopen) { char n[600]; rd_path(w, a[0], 1, n, sizeof(n)); return do_open(w, n, a[1]); }
+/* CRT descriptors are file slots + 3 (0-2 are the standard streams), handles QF_HBASE + slot * 4 */
+FN(f_open_osfhandle) {
+    uint32_t i = (a[0] - QF_HBASE) / 4u;
+    (void)w;
+    if (a[0] < QF_HBASE || (a[0] & 3u) || i >= QF_MAX || g_f[i].type != QF_FILE) return 0xFFFFFFFFu;
+    return i + 3u;
+}
+FN(f_get_osfhandle) {
+    (void)w;
+    if (a[0] < 3) return 0xFFFFFFF6u - a[0];              /* STD_INPUT/OUTPUT/ERROR_HANDLE */
+    return fdf(a[0]) ? handle_of((int)(a[0] - 3)) : 0xFFFFFFFFu;
+}
 FN(f_read) {
     qfile *f = fdf(a[0]);
     uint8_t buf[4096];
@@ -1111,7 +1238,7 @@ const qhle qw_files[] = {
     M("fopen", f_fopen), M("_wfopen", f_wfopen), M("fclose", f_fclose), M("fread", f_fread), M("fseek", f_fseek), M("ftell", f_ftell),
     M("rewind", f_rewind), M("feof", f_feof), M("ferror", f_ferror), M("clearerr", f_clearerr), M("fgetc", f_fgetc), M("getc", f_fgetc),
     M("ungetc", f_ungetc), M("fgets", f_fgets), M("fputs", f_fputs), M("setvbuf", f_setvbuf), M("_fileno", f_fileno),
-    M("_open", f_open), M("_wopen", f_wopen), M("_read", f_read), M("_write", f_write), M("_close", f_close), M("_lseek", f_lseek),
+    M("_open", f_open), M("_open_osfhandle", f_open_osfhandle), M("_get_osfhandle", f_get_osfhandle), M("_wopen", f_wopen), M("_read", f_read), M("_write", f_write), M("_close", f_close), M("_lseek", f_lseek),
     M("_tell", f_tell), M("_eof", f_eof), M("_filelength", f_filelength), M("_access", f_access), M("remove", f_remove),
     M("_unlink", f_remove), M("rename", f_rename), M("_mkdir", f_mkdir), M("_chdir", f_chdir), M("_getcwd", f_getcwd),
     M("_stati64", f_stati64), M("_fstati64", f_fstati64),

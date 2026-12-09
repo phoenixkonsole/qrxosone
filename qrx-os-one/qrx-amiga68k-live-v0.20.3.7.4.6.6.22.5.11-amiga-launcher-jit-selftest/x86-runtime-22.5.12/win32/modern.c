@@ -41,6 +41,17 @@ FN(m_GetUserDefaultLocaleName) { static const char n[] = "en-US"; uint32_t i; if
 FN(m_one) { UNUSED; return 1; }
 FN(m_zero) { UNUSED; return 0; }
 FN(m_EnumSystemLocalesW) { UNUSED; return 1; }
+/* EnumSystemLocalesA(proc, flags): the one locale, US English, as "00000409" */
+FN(m_EnumSystemLocalesA) {
+    static uint32_t s;
+    static const char id[] = "00000409";
+    uint32_t i;
+    if (!a[0]) { w->last_error = 87; return 0; }
+    if (!s) s = qw_alloc(w, sizeof(id));
+    for (i = 0; i < sizeof(id); i++) x86_wr8(C, s + i, (uint8_t)id[i]);
+    qw_call(w, a[0], 1, s, 0, 0, 0);
+    return 1;
+}
 FN(m_ShellExecuteW) { UNUSED; return 33; }                           /* > 32: "started" */
 FN(m_IsValidLocaleName) { UNUSED; return 1; }
 FN(m_GetConsoleMode) { if (a[1]) WR32(a[1], 3); return 1; }
@@ -436,6 +447,11 @@ FN(m_SHGetPathFromIDListW) {
     x86_wr16(C, a[1] + i * 2u, 0);
     return p[0] != 0;
 }
+/* SHBrowseForFolder(BROWSEINFO *): no folder picker yet; answer as if the user cancelled */
+FN(m_SHBrowseForFolder) { UNUSED; return 0; }
+uint32_t qw_sh_fileop(qwin *w, uint32_t op, int wide);
+FN(m_SHFileOperationA) { return qw_sh_fileop(w, a[0], 0); }
+FN(m_SHFileOperationW) { return qw_sh_fileop(w, a[0], 1); }
 FN(m_ILFree) { if (a[0]) qw_free(w, a[0]); return 0; }
 
 /* ---- CLSID_ShellLink: IShellLinkA and IPersistFile. Setups make their Start menu entries
@@ -587,10 +603,140 @@ uint32_t qw_shelllink_new(qwin *w, uint32_t iid, uint32_t ppv)
     return k;
 }
 
+/* ---- shlwapi Path functions, ANSI and wide: cw is the character size ---- */
+static uint32_t ch_at(qwin *w, uint32_t p, uint32_t i, int cw) { return cw == 2 ? x86_rd16(C, p + i * 2u) : x86_rd8(C, p + i); }
+static void ch_put(qwin *w, uint32_t p, uint32_t i, uint32_t c, int cw) { if (cw == 2) x86_wr16(C, p + i * 2u, (uint16_t)c); else x86_wr8(C, p + i, (uint8_t)c); }
+static uint32_t slen(qwin *w, uint32_t p, int cw) { uint32_t n = 0; if (!p) return 0; while (n < 4096 && ch_at(w, p, n, cw)) n++; return n; }
+static uint32_t p_name(qwin *w, uint32_t p, int cw)      /* start of the last component */
+{
+    uint32_t n = slen(w, p, cw), i, st = 0;
+    for (i = 0; i < n; i++) { uint32_t c = ch_at(w, p, i, cw); if ((c == '\\' || c == '/' || c == ':') && i + 1 < n) st = i + 1; }
+    return st;
+}
+static uint32_t p_ext(qwin *w, uint32_t p, int cw)       /* index of the '.', or the length */
+{
+    uint32_t n = slen(w, p, cw), i, e = n;
+    for (i = p_name(w, p, cw); i < n; i++) { uint32_t c = ch_at(w, p, i, cw); if (c == '.') e = i; else if (c == ' ') e = n; }
+    return e;
+}
+static uint32_t pfx(int cw, uint32_t p, uint32_t i) { return p + i * (uint32_t)cw; }
+static uint32_t path_FindExtension(qwin *w, uint32_t *a, int cw) { return a[0] ? pfx(cw, a[0], p_ext(w, a[0], cw)) : 0; }
+static uint32_t path_FindFileName(qwin *w, uint32_t *a, int cw) { return a[0] ? pfx(cw, a[0], p_name(w, a[0], cw)) : 0; }
+static uint32_t path_RemoveExtension(qwin *w, uint32_t *a, int cw) { uint32_t e = p_ext(w, a[0], cw); if (e < slen(w, a[0], cw)) ch_put(w, a[0], e, 0, cw); return 1; }
+static uint32_t path_RemoveFileSpec(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t n = slen(w, a[0], cw), i, cut = 0;
+    int found = 0;
+    for (i = 0; i < n; i++) { uint32_t c = ch_at(w, a[0], i, cw); if (c == '\\' || c == '/') { cut = i; found = 1; } }
+    if (!found) { if (n) { ch_put(w, a[0], 0, 0, cw); return 1; } return 0; }
+    if (cut == 2 && ch_at(w, a[0], 1, cw) == ':') cut = 3;      /* "C:\" stays */
+    else if (cut == 0) cut = 1;
+    if (cut >= n) return 0;
+    ch_put(w, a[0], cut, 0, cw);
+    return 1;
+}
+static uint32_t path_AddBackslash(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t n = slen(w, a[0], cw), c = n ? ch_at(w, a[0], n - 1, cw) : 0;
+    if (n && c != '\\' && n < 259) { ch_put(w, a[0], n, '\\', cw); ch_put(w, a[0], n + 1, 0, cw); n++; }
+    return pfx(cw, a[0], n);
+}
+static uint32_t path_RemoveBackslash(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t n = slen(w, a[0], cw);
+    if (n > 1 && ch_at(w, a[0], n - 1, cw) == '\\' && !(n == 3 && ch_at(w, a[0], 1, cw) == ':')) { ch_put(w, a[0], n - 1, 0, cw); n--; }
+    return pfx(cw, a[0], n ? n - 1 : 0);
+}
+static uint32_t path_Append(qwin *w, uint32_t *a, int cw)   /* (path, more) */
+{
+    uint32_t n = slen(w, a[0], cw), m = slen(w, a[1], cw), i = 0;
+    if (m && (ch_at(w, a[1], 0, cw) == '\\')) i = 1;
+    if (n && ch_at(w, a[0], n - 1, cw) != '\\' && m > i) ch_put(w, a[0], n++, '\\', cw);
+    for (; i < m && n < 259; i++) ch_put(w, a[0], n++, ch_at(w, a[1], i, cw), cw);
+    ch_put(w, a[0], n, 0, cw);
+    return 1;
+}
+static uint32_t path_Combine(qwin *w, uint32_t *a, int cw)  /* (out, dir, file) */
+{
+    uint32_t n = 0, i, m = slen(w, a[2], cw), b[2];
+    if (m >= 2 && (ch_at(w, a[2], 1, cw) == ':' || (ch_at(w, a[2], 0, cw) == '\\' && ch_at(w, a[2], 1, cw) == '\\'))) {
+        for (i = 0; i <= m; i++) ch_put(w, a[0], i, ch_at(w, a[2], i, cw), cw);
+        return a[0];
+    }
+    if (a[1]) { n = slen(w, a[1], cw); for (i = 0; i < n && i < 259; i++) ch_put(w, a[0], i, ch_at(w, a[1], i, cw), cw); }
+    ch_put(w, a[0], n < 259 ? n : 259, 0, cw);
+    if (a[2]) { b[0] = a[0]; b[1] = a[2]; path_Append(w, b, cw); }
+    return a[0];
+}
+static uint32_t path_IsRelative(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t n = slen(w, a[0], cw);
+    if (!n) return 1;
+    if (ch_at(w, a[0], 0, cw) == '\\' || ch_at(w, a[0], 0, cw) == '/') return 0;
+    return !(n >= 2 && ch_at(w, a[0], 1, cw) == ':');
+}
+static uint32_t path_StripPath(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t st = p_name(w, a[0], cw), n = slen(w, a[0], cw), i;
+    for (i = st; i <= n; i++) ch_put(w, a[0], i - st, ch_at(w, a[0], i, cw), cw);
+    return 0;
+}
+static uint32_t path_RenameExtension(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t e = p_ext(w, a[0], cw), m = slen(w, a[1], cw), i;
+    if (e + m >= 260) return 0;
+    for (i = 0; i <= m; i++) ch_put(w, a[0], e + i, ch_at(w, a[1], i, cw), cw);
+    return 1;
+}
+static uint32_t path_attr(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t b[1] = { a[0] };
+    return fwd(w, "kernel32", cw == 2 ? "GetFileAttributesW" : "GetFileAttributesA", b);
+}
+static uint32_t path_FileExists(qwin *w, uint32_t *a, int cw) { return a[0] && path_attr(w, a, cw) != 0xFFFFFFFFu; }
+static uint32_t path_IsDirectory(qwin *w, uint32_t *a, int cw) { uint32_t t = a[0] ? path_attr(w, a, cw) : 0xFFFFFFFFu; return t != 0xFFFFFFFFu && (t & 0x10u) ? 0x10u : 0; }
+static uint32_t path_UnquoteSpaces(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t n = slen(w, a[0], cw), i;
+    if (n >= 2 && ch_at(w, a[0], 0, cw) == '"' && ch_at(w, a[0], n - 1, cw) == '"') {
+        for (i = 1; i < n - 1; i++) ch_put(w, a[0], i - 1, ch_at(w, a[0], i, cw), cw);
+        ch_put(w, a[0], n - 2, 0, cw);
+    }
+    return 0;
+}
+static uint32_t path_QuoteSpaces(qwin *w, uint32_t *a, int cw)
+{
+    uint32_t n = slen(w, a[0], cw), i, sp = 0;
+    for (i = 0; i < n; i++) if (ch_at(w, a[0], i, cw) == ' ') sp = 1;
+    if (!sp || n + 3 > 260) return 0;
+    for (i = n; i > 0; i--) ch_put(w, a[0], i, ch_at(w, a[0], i - 1, cw), cw);
+    ch_put(w, a[0], 0, '"', cw); ch_put(w, a[0], n + 1, '"', cw); ch_put(w, a[0], n + 2, 0, cw);
+    return 1;
+}
+#define PATHFN(nm) FN(m_Path##nm##A) { return path_##nm(w, a, 1); } FN(m_Path##nm##W) { return path_##nm(w, a, 2); }
+PATHFN(FindExtension) PATHFN(FindFileName) PATHFN(RemoveExtension) PATHFN(RemoveFileSpec) PATHFN(AddBackslash)
+PATHFN(RemoveBackslash) PATHFN(Append) PATHFN(Combine) PATHFN(IsRelative) PATHFN(StripPath) PATHFN(RenameExtension)
+PATHFN(FileExists) PATHFN(IsDirectory) PATHFN(UnquoteSpaces) PATHFN(QuoteSpaces)
+
 const qhle qw_modern[] = {
+    { "shlwapi", "PathFindExtensionA", 1, m_PathFindExtensionA }, { "shlwapi", "PathFindExtensionW", 1, m_PathFindExtensionW },
+    { "shlwapi", "PathFindFileNameA", 1, m_PathFindFileNameA }, { "shlwapi", "PathFindFileNameW", 1, m_PathFindFileNameW },
+    { "shlwapi", "PathRemoveExtensionA", 1, m_PathRemoveExtensionA }, { "shlwapi", "PathRemoveExtensionW", 1, m_PathRemoveExtensionW },
+    { "shlwapi", "PathRemoveFileSpecA", 1, m_PathRemoveFileSpecA }, { "shlwapi", "PathRemoveFileSpecW", 1, m_PathRemoveFileSpecW },
+    { "shlwapi", "PathAddBackslashA", 1, m_PathAddBackslashA }, { "shlwapi", "PathAddBackslashW", 1, m_PathAddBackslashW },
+    { "shlwapi", "PathRemoveBackslashA", 1, m_PathRemoveBackslashA }, { "shlwapi", "PathRemoveBackslashW", 1, m_PathRemoveBackslashW },
+    { "shlwapi", "PathAppendA", 2, m_PathAppendA }, { "shlwapi", "PathAppendW", 2, m_PathAppendW },
+    { "shlwapi", "PathCombineA", 3, m_PathCombineA }, { "shlwapi", "PathCombineW", 3, m_PathCombineW },
+    { "shlwapi", "PathIsRelativeA", 1, m_PathIsRelativeA }, { "shlwapi", "PathIsRelativeW", 1, m_PathIsRelativeW },
+    { "shlwapi", "PathStripPathA", 1, m_PathStripPathA }, { "shlwapi", "PathStripPathW", 1, m_PathStripPathW },
+    { "shlwapi", "PathRenameExtensionA", 2, m_PathRenameExtensionA }, { "shlwapi", "PathRenameExtensionW", 2, m_PathRenameExtensionW },
+    { "shlwapi", "PathFileExistsA", 1, m_PathFileExistsA }, { "shlwapi", "PathFileExistsW", 1, m_PathFileExistsW },
+    { "shlwapi", "PathIsDirectoryA", 1, m_PathIsDirectoryA }, { "shlwapi", "PathIsDirectoryW", 1, m_PathIsDirectoryW },
+    { "shlwapi", "PathUnquoteSpacesA", 1, m_PathUnquoteSpacesA }, { "shlwapi", "PathUnquoteSpacesW", 1, m_PathUnquoteSpacesW },
+    { "shlwapi", "PathQuoteSpacesA", 1, m_PathQuoteSpacesA }, { "shlwapi", "PathQuoteSpacesW", 1, m_PathQuoteSpacesW },
     K("MapViewOfFileEx", m_MapViewOfFileEx, 6),
     K("LCMapStringEx", m_LCMapStringEx, 9), K("GetLocaleInfoEx", m_GetLocaleInfoEx, 4), K("GetUserDefaultLocaleName", m_GetUserDefaultLocaleName, 2),
-    K("IsValidLocaleName", m_IsValidLocaleName, 1), K("EnumSystemLocalesW", m_EnumSystemLocalesW, 2), K("EnumSystemLocalesEx", m_EnumSystemLocalesW, 4),
+    K("IsValidLocaleName", m_IsValidLocaleName, 1), K("EnumSystemLocalesW", m_EnumSystemLocalesW, 2), K("EnumSystemLocalesA", m_EnumSystemLocalesA, 2), K("EnumCalendarInfoA", m_EnumSystemLocalesW, 4), K("EnumCalendarInfoW", m_EnumSystemLocalesW, 4), K("EnumSystemLocalesEx", m_EnumSystemLocalesW, 4),
     K("CompareStringEx", m_CompareStringEx, 9), K("LocaleNameToLCID", m_LocaleNameToLCID, 2), K("LCIDToLocaleName", m_LCIDToLocaleName, 4),
     K("GetDateFormatW", m_GetDateFormatW, 6), K("GetTimeFormatW", m_GetTimeFormatW, 6), K("GetDateFormatEx", m_GetDateFormatEx, 7), K("GetTimeFormatEx", m_GetTimeFormatEx, 6),
     K("AreFileApisANSI", m_one, 0), K("ReadConsoleW", m_ReadConsoleW, 5), K("GetConsoleMode", m_GetConsoleMode, 2),
@@ -599,7 +745,7 @@ const qhle qw_modern[] = {
     K("SetThreadDescription", m_zero, 2), K("AllocConsole", m_one, 0), K("AttachConsole", m_one, 1), K("FreeConsole", m_one, 0), K("LockFileEx", m_one, 6), K("UnlockFileEx", m_one, 5), K("SetProcessDEPPolicy", m_one, 1), K("HeapSetInformation", m_one, 4),
     { "shell32", "SHGetMalloc", 1, m_SHGetMalloc }, { "shell32", "SHGetDesktopFolder", 1, m_SHGetDesktopFolder },
     { "shell32", "SHGetSpecialFolderLocation", 3, m_SHGetSpecialFolderLocation }, { "shell32", "SHGetPathFromIDList", 2, m_SHGetPathFromIDListA },
-    { "shell32", "SHGetPathFromIDListA", 2, m_SHGetPathFromIDListA }, { "shell32", "SHGetPathFromIDListW", 2, m_SHGetPathFromIDListW },
+    { "shell32", "SHGetPathFromIDListA", 2, m_SHGetPathFromIDListA }, { "shell32", "SHBrowseForFolderA", 1, m_SHBrowseForFolder }, { "shell32", "SHFileOperationA", 1, m_SHFileOperationA }, { "shell32", "SHFileOperationW", 1, m_SHFileOperationW }, { "shell32", "SHBrowseForFolderW", 1, m_SHBrowseForFolder }, { "shell32", "SHGetPathFromIDListW", 2, m_SHGetPathFromIDListW },
     { "shell32", "ILFree", 1, m_ILFree }, { "shell32", "SHFree", 1, m_ILFree },
     { "shell32", "QrxShellFolder::QI", 3, sf_QI }, { "shell32", "QrxShellFolder::AddRef", 1, sf_AddRef }, { "shell32", "QrxShellFolder::Release", 1, sf_Release },
     { "shell32", "QrxShellFolder::ParseDisplayName", 7, sf_ParseDisplayName }, { "shell32", "QrxShellFolder::EnumObjects", 4, sf_EnumObjects },

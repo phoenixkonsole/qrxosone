@@ -1124,6 +1124,11 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
         if (tag == QRX_MUIA_Window_PublicScreen &&
             !qrx_mos_pubscreen_name((const char *)t[n].ti_Data))
             t[n].ti_Tag = TAG_IGNORE;   /* "Workbench": the default public screen */
+        /* the program's own memory pool (MorphOS CreatePool, OS4 AllocSysObject) is no AROS pool:
+         * Zune's Dataspace called AllocPooled on it (Odyssey: "Memory header not located").
+         * Without the tag the Dataspace makes a pool of its own. */
+        if (tag == QRX_MUIA_Dataspace_Pool)
+            t[n].ti_Tag = TAG_IGNORE;
         n++;
     }
     if (t) {
@@ -1701,6 +1706,35 @@ static void ld_arr_sync(qrx_mos_t *m, uint32_t g, IPTR *h, int strings)
     }
 }
 
+/* MUIM_Dataspace_Find's result for the program: the data (Zune keeps its length in the ULONG
+ * before it) copied into guest memory.  The copies stay (a program may keep the pointer while the
+ * dataspace lives); one of the same address and length is reused. */
+#define DS_COPIES 64
+static uint32_t ds_copy(qrx_mos_t *m, const uint8_t *data)
+{
+    static struct { const uint8_t *h; uint32_t len, g; } c[DS_COPIES];
+    static unsigned next;
+    uint32_t len = ((const ULONG *)data)[-1], g;
+    unsigned i;
+    if (!len || len > (16u << 20))
+        return 0;
+    for (i = 0; i < DS_COPIES; i++)
+        if (c[i].h == data && c[i].len == len && c[i].g)
+            break;
+    if (i < DS_COPIES) {
+        g = c[i].g;
+    } else {
+        if (!(g = qrx_mos_alloc(m, len, 0)))
+            return 0;
+        i = next++ % DS_COPIES;
+        c[i].h = data;
+        c[i].len = len;
+        c[i].g = g;
+    }
+    memcpy(G(g), data, len);
+    return g;
+}
+
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
 {
     uint32_t id = RD32(msg), i;
@@ -1791,8 +1825,10 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         return ihn_add(m, o, RD32(msg + 4));
     case 0x8042e7afu:          /* MUIM_Application_RemInputHandler(ihnode) */
         return ihn_rem(m, RD32(msg + 4));
+    case 0x8042d0f5u:          /* MUIM_Application_Input(&sigs): NewInput's older form, sigs only out */
     case QRX_MUIM_Application_NewInput: {
-        uint32_t sp = RD32(msg + 4), in = sp ? RD32(sp) : 0, hsig;
+        uint32_t sp = RD32(msg + 4), hsig;
+        uint32_t in = sp && id == QRX_MUIM_Application_NewInput ? RD32(sp) : 0;
         mapp_t *ap = app_of(m, o);
         ULONG hs = 0;
         IPTR r;
@@ -1888,6 +1924,24 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
         a[1] = RD32(msg + 4);   /* Draw: flags */
+        break;
+    case QRX_MUIM_Dataspace_Add: {   /* data, len, id: Zune copies the program's data */
+        uint32_t d = RD32(msg + 4), len = RD32(msg + 8);
+        if (!len || !qrx_mos_valid(m, d, len))
+            return 0;
+        a[1] = (IPTR)G(d);
+        a[2] = len;
+        a[3] = RD32(msg + 12);
+        break;
+    }
+    case QRX_MUIM_Dataspace_Find: {  /* id: the data in Zune's memory, the program gets a copy */
+        IPTR r;
+        a[1] = RD32(msg + 4);
+        r = send(o, super, (Msg)a);
+        return r ? (IPTR)ds_copy(m, (const uint8_t *)r) : 0;
+    }
+    case QRX_MUIM_Dataspace_Remove:  /* id */
+        a[1] = RD32(msg + 4);
         break;
     default:
         /* Unknown methods: up to 8 arguments, objects and text translated.
@@ -2529,6 +2583,10 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
         break;
+    case QRX_MUIM_Import:         /* dataspace: Zune's own object, a proxy the program can call */
+    case QRX_MUIM_Export:
+        WR32(g + 4, a[1] ? proxy(m, (Object *)a[1]) : 0);
+        break;
     case QRX_MUIM_List_Display:   /* entry, array, entry_pos, preparses */
         WR32(g + 4, a[1] ? hook_arg(m, a[1]) : 0);
         WR32(g + 8, ld_arr_to_guest(m, (IPTR *)a[2], 1));
@@ -2659,6 +2717,16 @@ AROS_UFH3(IPTR, mcc_dispatch,
 
 static struct MUI_CustomClass *lt_class(qrx_mos_t *m);
 
+/* third-party classes Zune lacks: Textinput (it knows MUIA_String_* too) is a String gadget,
+ * its scrolling multi-line form (Easy2Install) and Scintilla (EasyFiles' text view) a TextEditor */
+static void mcc_alias(char *cls, size_t size)
+{
+    if (strcmp(cls, "Textinput.mcc") == 0)
+        snprintf(cls, size, "%s", MUIC_String);
+    else if (strcmp(cls, "Textinputscroll.mcc") == 0 || strcmp(cls, "Scintilla.mcc") == 0)
+        snprintf(cls, size, "%s", "TextEditor.mcc");
+}
+
 /* MUI_CreateCustomClass(base A0, supername A1, supermcc A2, datasize D0, dispatcher A3) */
 static uint32_t mm_createcustomclass(qrx_mos_t *m)
 {
@@ -2686,6 +2754,7 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
     }
     if (QRX_A(1))
         qrx_mos_str(m, QRX_A(1), name, sizeof(name));
+    mcc_alias(name, sizeof(name));
     mcc = qrx_mos_alloc(m, 64, MEMF_CLEAR);
     cls = qrx_mos_alloc(m, 64, MEMF_CLEAR);
     if (!sup)
@@ -3102,6 +3171,7 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     qrx_mos_str(m, QRX_A(0), cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(1));
+    mcc_alias(cls, sizeof(cls));
     t = tags_to_host(m, QRX_A(1));
     if (m->trace && t) {
         int k;
@@ -3317,6 +3387,16 @@ uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
                         (unsigned long)t[k].ti_Data);
     }
     r = t ? SetAttrsA(o, t) : 0;
+    if (t) {
+        /* a window Zune could not open (a class refused MUIM_Setup, no room on the screen):
+         * the program waits for its input forever, so say so */
+        IPTR open = 0;
+        int k;
+        for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
+            if (t[k].ti_Tag == MUIA_Window_Open && t[k].ti_Data &&
+                GetAttr(MUIA_Window_Open, o, &open) && !open)
+                qrx_mos_log(m, "MUI: window 0x%08x did not open", QRX_A(0));
+    }
     free(t);
     return (uint32_t)r;
 }
@@ -3340,8 +3420,14 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
         r = sg_get(o, QRX_D(0), &v);
     if (m->trace)
         qrx_mos_log(m, "  host value %p", (void *)v);
-    if (QRX_A(1))
-        WR32(QRX_A(1), value_to_guest(m, QRX_D(0), v));
+    if (QRX_A(1)) {
+        uint32_t gv = value_to_guest(m, QRX_D(0), v);
+        WR32(QRX_A(1), gv);
+        /* an object handed out (a window's string gadget...): the program may
+         * read _rp(obj) and _font(obj) from it straight away */
+        if (gv && v && gv != (uint32_t)v && host_obj(m, gv) == (Object *)v)
+            sync_area(m, (Object *)v, gv);
+    }
     return (uint32_t)r;
 }
 
@@ -3376,6 +3462,7 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         return proxy(m, o);
     }
     qrx_mos_str(m, QRX_A(1), cls, sizeof(cls));
+    mcc_alias(cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(2));
     t = tags_to_host(m, QRX_A(2));

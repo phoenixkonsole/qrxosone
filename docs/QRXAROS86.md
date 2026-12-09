@@ -170,10 +170,105 @@ stack") and shows its requester natively.
 WhatsAmi (x86_64 and AArch64) now draws its whole main window and gets as far as resolving
 web.whatsapp.com, which this test environment does not resolve ("Nie znaleziono web.whatsapp.com
 (DNS)"); in QRX OS One 64 it runs as a native window on QRXDesktop. Amigram x86_64 connects,
-sends and receives on the host; Amigram i386 appears to compare Errno() with the Linux numbers 115/11
-instead of the AmiTCP ones, so its non-blocking connect fails.
+sends and receives on the host. i386 programs (ABI v0) number errno as Linux does (posixc's errno.h
+of the alt-abiv0 branch: EINPROGRESS 115, EAGAIN 11), so bsdsocket reports that numbering to them;
+with it Amigram i386 connects, sends and receives as the x86_64 build does. Its status line
+overlapping the last instruction line is the program's own layout (it draws it 4 pixels below).
 
 ![WhatsAmi (AROS x86_64) in QRX OS One 64](aminet/whatsami-aros64-qrxaros86.png)
+
+### Libraries from disk, commodities (2026-12-09)
+
+- **AROS libraries from disk** (i386, x86_64, AArch64): OpenLibrary of a name this layer does not provide looks
+  for an AROS ELF library as LDDemon does (the name as given, PROGDIR:, PROGDIR:Libs/, LIBS:),
+  loads it after the program, finds its ROMTag (RTF_AUTOINIT), builds the base from the InitTable
+  (the function table's pointers are the jump table), runs InitLib(base, seglist, SysBase) and
+  then the library's Open vector, with the base in %r12 as AROS x86_64 passes it (i386 ABI v0
+  and AArch64: as the last argument). The library's
+  code then runs like the program's and calls this layer's libraries. edgesnap.library 2.28 runs
+  this way.
+- **commodities.library**: brokers and objects (CxBroker, CreateCxObj for filters, senders,
+  translators, custom objects, ActivateCxObj, AttachCxObj, DeleteCxObjAll, ParseIX...) exist and
+  report no errors, so a commodity starts and waits; no input events reach them yet.
+- **intuition**: IntuitionBase FirstScreen/ActiveScreen/ActiveWindow follow the open windows
+  (LockIBase, ActivateWindow), LockPubScreenList gives the one public screen "Workbench".
+- **Waiting with nothing to wait for** (no window, no timer: a commodity in the background)
+  blocks until Ctrl-C in QRX OS One 64, which now reaches the program as SIGBREAKF_CTRL_C; on
+  Linux it ends at the run limit.
+- **PROGDIR:** in QRX OS One 64 is the full name of the program's drawer (AROS has no "."), so
+  a Workbench start gets a real lock.
+
+EdgeSnap (x86_64) starts in QRX OS One 64 as a commodity with its edgesnap.library and waits;
+esnaptest then passed 53 checks, not the ones on the stacking order of windows (since done, see below).
+EdgeSnapPrefs and InstallerLG need muimaster.library (MUI).
+
+### muimaster.library: bridge to native Zune (2026-12-09)
+
+In QRX OS One 64 `OpenLibrary("muimaster.library")` from an AROS x86/ARM program opens the
+native muimaster (Zune, v19) and hands the program a library of trap stubs
+(`qrx_aros86_mui.c`). Each MUI object the program makes is a native Zune object; the program gets
+a small proxy in its own memory, whose class pointer (at obj-P, as AROS' inlined DoMethod reads
+it) points to a guest class whose h_Entry is a gate back into this layer. So DoMethod in the
+program's code reaches the native object:
+
+- tag lists and method messages are copied to the host and translated per attribute/method kind
+  (the table QRXMorphOS' MUI bridge uses, `qrx_mos_mui_tab.h`): objects, strings, string arrays,
+  hooks, tag lists; results and OM_GET values are translated back;
+- hooks in the program (MUIM_CallHook, MUIA_*_Hook, notifications) become native hooks whose
+  entry calls the guest's h_Entry through the interpreter;
+- MUIM_Application_NewInput/Input: the program's Wait on the returned signal mask is the native
+  application's signal, so the usual input loop works;
+- MUI_MakeObject (menus from NewMenu, Cycle/Radio entries), MUI_Request, MUI_Error, and
+  SetAttrsA/GetAttr/DisposeObject/NewObjectA of intuition on proxies.
+
+- **custom classes**: MUI_CreateCustomClass makes a Zune subclass whose dispatcher calls the
+  program's dispatcher (with the message translated into the program's memory); the program's
+  class has a cl_Super whose dispatcher is the gate, so DoSuperMethod reaches DoSuperMethodA on
+  the Zune class (with Zune's original message when the program passes its own on). The proxies
+  of such objects carry the program's instance data (INST_DATA) and a MUI_GlobalInfo for
+  `_app(obj)`. NewObject on the program's class makes the Zune object.
+
+On Linux (test build) muimaster stays "not available".
+
+Also for i386 ABI v0 programs: `__ctype_init` stores pointers into StdlibBase; their offset is read
+from the program and the tables filled (the case maps are int arrays there).
+
+EdgeSnapPrefs (x86_64) opens its preferences window with the three pages on QRXDesktop
+([picture](aminet/edgesnap-aros64-qrxdesktop.png)).
+InstallerLG (i386, ABI v0) runs its install script and shows its welcome page, a custom subclass
+of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-aros-qrxdesktop.png)).
+
+### Tasks, icons, window depth, iffparse, screens (2026-12-09)
+
+- **Several tasks**: CreateNewProc (NP_Entry, NP_StackSize, NP_Name, NP_Arguments, NP_UserData)
+  starts a second task in the program's memory with its own stack (`qrx_aros86_task.c`). The
+  tasks run cooperatively: one switches to another when it blocks in Wait, WaitPort, Delay or on
+  a semaphore; Signal, PutMsg and ReplyMsg wake the task that owns the signal or port.
+  FindTask(name), real semaphores (Obtain/Release/Attempt/ObtainShared), and ExecBase's
+  TaskReady/TaskWait lists follow the tasks.
+- **icon.library**: GetDiskObject/GetDiskObjectNew/GetDefDiskObject/GetIconTagList read classic
+  `.info` files and PNG icons (the icOn chunk: type, stack, default tool, tool types);
+  FindToolType and MatchToolValue work on the tool types.
+- **Window depth**: WindowToFront/WindowToBack, MoveWindow, SizeWindow and ChangeWindowBox change
+  the window on QRXDesktop and the screen's layer list (top_layer, front/back), so a program
+  that walks the layers sees the stacking order; NEWSIZE/CHANGEWINDOW messages are sent.
+- **iffparse.library** (`qrx_aros86_iff.c`): the stream is held in host memory (OpenIFF for
+  reading loads a DOS file or a clipboard unit, CloseIFF writes what PushChunk/WriteChunkBytes/
+  PopChunk built); ParseIFF in all three modes with StopChunk(s), PropChunk(s), CollectionChunk(s),
+  StopOnExit, FindProp, FindCollection, CurrentChunk, ParentChunk, IDtoStr/GoodID/GoodType.
+  OpenClipboard/InitIFFasClip use clipboard.device in QRX OS One 64, so text a program copies is
+  in the system clipboard (CLIPS:, RAM:Clipboards): in QRX OS One 64 the native `Clip GET` prints
+  what an AROS x86 program copied. Without clipboard.device a clipboard of the program's own
+  process takes over. Streams with the program's own hook and entry/exit handlers are not
+  supported. `tests/iff.c` checks clipboard and file on all three CPUs.
+- **OpenScreen/OpenScreenTagList** give the Workbench screen of QRXDesktop: a program that opens
+  its own screen gets its windows there; CloseScreen succeeds.
+- **AArch64 (arosrpi SDK)**: struct Library is 16 bytes larger than on x86_64, so the fields of
+  IntuitionBase and ExecBase that libraries read move with it.
+
+esnaptest (EdgeSnap's test program) passes all checks (84 dividers, 109 fixes, 6 exclusions),
+including its second task and the stacking order, on i386, x86_64 and AArch64 on Linux and with
+x86_64 in QRX OS One 64.
 
 ## Roadmap
 

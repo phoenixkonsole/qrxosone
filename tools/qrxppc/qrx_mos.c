@@ -603,6 +603,10 @@ static uint32_t make_library(qrx_mos_t *m, const qrx_mos_libdef_t *def,
     qrx_mos_wr16(m, base + 20, def->version);
     qrx_mos_wr16(m, base + 22, def->revision);
     qrx_mos_wr32(m, base + 24, name);
+    if (strcmp(def->name, "ixemul.library") == 0)       /* the function table at base+36 */
+        qrx_mos_ixemul_init(m, base, index);
+    if (strcmp(def->name, "xadmaster.library") == 0)    /* the built-in clients */
+        qrx_mos_xad_init(m);
     if (strcmp(def->name, "expansion.library") == 0) {   /* ExpansionBase->BoardList: empty */
         qrx_mos_wr32(m, base + 60, base + 64);
         qrx_mos_wr32(m, base + 64, 0);
@@ -658,7 +662,9 @@ uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version)
         base = slash + 1;
     else if (colon)
         base = colon + 1;
-    for (i = 0; i < m->nlibs; i++) {
+    /* from the end: a library QRXOS3 adds (its datatypes.library for pictures) comes before
+     * QRXMorphOS' own of the same name */
+    for (i = m->nlibs; i-- > 0;) {
         if (strcmp(m->libs[i].def->name, base) == 0) {
             if (version > m->libs[i].def->version)
                 return 0;
@@ -2421,6 +2427,9 @@ static int exec_loop(qrx_mos_t *m)
                     find_func(m->libs[li].def, -(int32_t)lvo);
                 if (f && f->sysv) {
                     r = lib_call(m, li, -(int32_t)lvo);
+                } else if ((f = qrx_mos_direct_func(m->libs[li].def->name, -(int32_t)lvo)) != NULL) {
+                    m->libs[li].calls++;
+                    r = f->fn(m);
                 } else {
                     m->libs[li].unknown++;
                     qrx_mos_log(m, "%s LVO -%u (%s) called directly (SysV r3=%08x r4=%08x r5=%08x r6=%08x) from 0x%08x: not implemented",

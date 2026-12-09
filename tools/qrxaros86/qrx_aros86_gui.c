@@ -48,6 +48,7 @@ typedef struct gwin {
     uint64_t win, rp, layer, bm, port;
     int surf;
     uint32_t idcmp;
+    int z;                    /* depth: the higher, the nearer the front */
     char title[128];
 #ifdef __AROS__
     struct Window *nw;
@@ -58,6 +59,8 @@ typedef struct {
     surf_t s[MAXSURF];
     gwin_t w[MAXWIN];
     uint64_t screen, dri, font, fontname, pens;
+    uint64_t active;          /* the active window (IntuitionBase->ActiveWindow) */
+    int zfront, zback;        /* the depths of the front- and backmost window so far */
     uint32_t pal[256];
     int npal;
     int scr_w, scr_h;
@@ -121,6 +124,7 @@ static guilib_t libs[] = {
     { "datatypes.library", 50, aros86_vec_datatypes_library, AROS86_NVEC_datatypes_library, aros86_vec0_datatypes_library, AROS86_NVEC0_datatypes_library },
     { "keymap.library", 50, aros86_vec_keymap_library, AROS86_NVEC_keymap_library, aros86_vec0_keymap_library, AROS86_NVEC0_keymap_library },
     { "commodities.library", 50, aros86_vec_commodities_library, AROS86_NVEC_commodities_library, aros86_vec0_commodities_library, AROS86_NVEC0_commodities_library },
+    { "muimaster.library", 20, aros86_vec_muimaster_library, AROS86_NVEC_muimaster_library, aros86_vec0_muimaster_library, AROS86_NVEC0_muimaster_library },
 };
 
 /* i386 programs use ABI v0 (the alt-abiv0 branch numbers some vectors differently), the others v1 */
@@ -135,6 +139,7 @@ const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version)
         qa_libdef *d = &l->def[abi0];
         if (strcmp(l->name, name)) continue;
         if (version > l->version) return NULL;
+        if (!strcmp(name, "muimaster.library") && !qa_mui_available()) return NULL;   /* no Zune on Linux */
         if (!l->funcs[abi0]) {
             qa_func *f = (qa_func *)calloc(nv, sizeof(qa_func));
             if (!f) return NULL;
@@ -149,6 +154,15 @@ const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version)
                         n++;
                         break;
                     }
+                if (j == nimpl)                 /* muimaster, and BOOPSI on MUI objects (qrx_aros86_mui.c) */
+                    for (j = 0; j < qa_mui_nimpl; j++)
+                        if (qa_mui_impl[j].name && !strcmp(qa_mui_impl[j].name, v[k].name)) {
+                            f[n].lvo = (int16_t)(-6 * (int)v[k].vec);
+                            f[n].name = v[k].name;
+                            f[n].fn = qa_mui_impl[j].fn;
+                            n++;
+                            break;
+                        }
             }
             d->name = l->name;
             d->version = l->version;
@@ -166,6 +180,39 @@ const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version)
 
 static uint64_t g_zero(qa_ctx *q) { (void)q; return 0; }
 static uint64_t g_one(qa_ctx *q) { (void)q; return 1; }
+
+/* ---------------------------------------------------------- commodities
+ * Objects exist and keep their type, so a commodity sets itself up and runs; no input events reach
+ * them on this layer (its windows get their input through IDCMP), so filters never fire.
+ * A CxObj here: type (4 bytes), active flag (4), arg1 and arg2 (pointers). */
+#define CX_BROKER 1
+static uint64_t cx_new(qa_ctx *q, uint32_t type, uint64_t a1, uint64_t a2)
+{
+    uint64_t o = qa_alloc(q, 32, 1);
+    if (!o) return 0;
+    qa_wr32(q, o, type); qa_wr32(q, o + 4, 1); qa_wr64(q, o + 8, a1); qa_wr64(q, o + 16, a2);
+    return o;
+}
+static uint64_t cx_createcxobj(qa_ctx *q) { return cx_new(q, (uint32_t)A(0), A(1), A(2)); }
+static uint64_t cx_broker(qa_ctx *q)
+{
+    uint64_t nb = A(0), err = A(1), o = cx_new(q, CX_BROKER, nb, 0);
+    if (err) qa_wr32(q, err, o ? 0 : 1);                       /* CBERR_OK, CBERR_SYSERR */
+    if (o) qa_wr32(q, o + 4, 0);                               /* brokers start inactive */
+    return o;
+}
+static uint64_t cx_activate(qa_ctx *q)
+{
+    uint64_t o = A(0);
+    uint32_t was;
+    if (!o) return 0;
+    was = qa_rd32(q, o + 4);
+    qa_wr32(q, o + 4, A(1) ? 1 : 0);
+    return was;
+}
+static uint64_t cx_delete(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+static uint64_t cx_type(qa_ctx *q) { return A(0) ? qa_rd32(q, A(0)) : 0; }
+static uint64_t cx_parseix(qa_ctx *q) { (void)q; return 0; }   /* the description is accepted */
 
 /* --------------------------------------------------------------- tags */
 static int tag_next(qa_ctx *q, uint64_t *t, uint32_t *tag, uint64_t *data)
@@ -434,6 +481,86 @@ static void native_flush(qa_ctx *q, gwin_t *w);
 static int native_poll(qa_ctx *q, int block);
 #endif
 
+/* IntuitionBase's FirstScreen, ActiveScreen and ActiveWindow, for programs and libraries that walk
+ * intuition's lists (under LockIBase) */
+/* the windows' layers in depth order: Screen->LayerInfo.top_layer, then Layer->back (front the
+ * other way), as programs walk them to find which window is in front of which */
+static void relink_layers(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    int order[MAXWIN], n = 0, i, j;
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].layer) order[n++] = i;
+    for (i = 1; i < n; i++)
+        for (j = i; j > 0 && g->w[order[j]].z > g->w[order[j - 1]].z; j--) { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
+    for (i = 0; i < n; i++) {
+        uint64_t ly = g->w[order[i]].layer;
+        qa_wrptr(q, ly + L->Layer_front, i ? g->w[order[i - 1]].layer : 0);
+        qa_wrptr(q, ly + L->Layer_back, i + 1 < n ? g->w[order[i + 1]].layer : 0);
+    }
+    if (g->screen) qa_wrptr(q, g->screen + L->Screen_LayerInfo, n ? g->w[order[0]].layer : 0);   /* top_layer */
+}
+static uint64_t i_windowtofront(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    gwin_t *w = win_of(q, A(0));
+    if (!w) return 0;
+    w->z = ++g->zfront;
+    relink_layers(q);
+#ifdef __AROS__
+    if (w->nw) WindowToFront(w->nw);
+#endif
+    return 0;
+}
+static uint64_t i_windowtoback(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    gwin_t *w = win_of(q, A(0));
+    if (!w) return 0;
+    w->z = --g->zback;
+    relink_layers(q);
+#ifdef __AROS__
+    if (w->nw) WindowToBack(w->nw);
+#endif
+    return 0;
+}
+
+static void sync_ibase(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    uint32_t i;
+    if (!g->active) g->active = qa_rdptr(q, g->screen + L->Screen_FirstWindow);
+    for (i = 0; i < q->nlibs; i++)
+        if (!strcmp(q->libs[i].def->name, "intuition.library")) {
+            uint64_t ib = q->libs[i].base;
+            qa_wrptr(q, ib + L->IntuitionBase_FirstScreen, g->screen);
+            qa_wrptr(q, ib + L->IntuitionBase_ActiveScreen, g->screen);
+            qa_wrptr(q, ib + L->IntuitionBase_ActiveWindow, g->active);
+        }
+}
+/* LockPubScreenList: the one public screen, "Workbench" (struct PubScreenNode: Node, psn_Screen) */
+static uint64_t i_lockpubscreenlist(qa_ctx *q)
+{
+    static uint64_t list;
+    gui_t *g = G(q);
+    if (!list) {
+        uint64_t n = qa_alloc(q, L->Node_SIZE + 4 * q->psize, 1);
+        list = qa_alloc(q, L->List_SIZE, 1);
+        if (!n || !list) return list = 0;
+        qa_newlist(q, list);
+        qa_wrptr(q, n + L->Node_ln_Name, qa_strdup(q, "Workbench"));
+        qa_wrptr(q, n + L->Node_SIZE, g->screen);
+        qa_addtail(q, list, n);
+    }
+    return list;
+}
+static uint64_t i_activatewindow(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    gwin_t *w = win_of(q, A(0));
+    if (w) { g->active = w->win; sync_ibase(q); }
+    return 0;
+}
+
 static uint64_t i_openwindowtaglist(qa_ctx *q)
 {
     gui_t *g = G(q);
@@ -556,6 +683,10 @@ static uint64_t i_openwindowtaglist(qa_ctx *q)
     native_open(q, w);
 #endif
     if (q->trace) qa_log(q, "window %d: %dx%d at %d,%d \"%s\" idcmp %x flags %x", (int)(w - g->w), width, height, left, top, w->title, idcmp, flags);
+    w->z = ++g->zfront;
+    relink_layers(q);
+    g->active = gw;
+    sync_ibase(q);
     return gw;
 }
 static uint64_t i_openwindow(qa_ctx *q)
@@ -564,6 +695,87 @@ static uint64_t i_openwindow(qa_ctx *q)
     uint64_t save1;
     (void)save1;
     return i_openwindowtaglist(q);   /* A(1) is the base on i386: no tags then */
+}
+
+static void post_msg(qa_ctx *q, gwin_t *w, uint32_t cls, uint32_t code, uint32_t qual, uint64_t iaddr, int mx, int my);
+/* a window's new place and size: the Window and its Layer, a surface of the new size with the old
+ * picture in its corner, a redrawn frame, IDCMP_NEWSIZE/CHANGEWINDOW if the program asked */
+static void win_box(qa_ctx *q, gwin_t *w, int left, int top, int width, int height)
+{
+    gui_t *g = G(q);
+    uint64_t gw = w->win, ly = w->layer;
+    surf_t *s = &g->s[w->surf];
+    int bl = qa_rd8(q, gw + L->Window_BorderLeft), bt = qa_rd8(q, gw + L->Window_BorderTop);
+    int br = qa_rd8(q, gw + L->Window_BorderRight), bb = qa_rd8(q, gw + L->Window_BorderBottom);
+    int minw = (uint16_t)qa_rd16(q, gw + L->Window_MinWidth), minh = (uint16_t)qa_rd16(q, gw + L->Window_MinHeight);
+    int maxw = (uint16_t)qa_rd16(q, gw + L->Window_MaxWidth), maxh = (uint16_t)qa_rd16(q, gw + L->Window_MaxHeight);
+    int oldw = s->w, oldh = s->h, resized;
+    if (minw && width < minw) width = minw;
+    if (minh && height < minh) height = minh;
+    if (maxw && maxw != 0xFFFF && width > maxw) width = maxw;
+    if (maxh && maxh != 0xFFFF && height > maxh) height = maxh;
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
+    if (width > 4096) width = 4096;
+    if (height > 4096) height = 4096;
+    resized = width != oldw || height != oldh;
+    if (resized) {
+        uint32_t *px = (uint32_t *)calloc((size_t)width * height, 4);
+        int y, cw = width < oldw ? width : oldw;
+        if (!px) return;
+        for (y = 0; y < height && y < oldh; y++) memcpy(px + (size_t)y * width, s->px + (size_t)y * oldw, (size_t)cw * 4);
+        for (y = 0; y < height; y++) {
+            int x0 = y < oldh ? cw : 0, x;
+            for (x = x0; x < width; x++) px[(size_t)y * width + x] = g->pal[0];
+        }
+        free(s->px);
+        s->px = px; s->w = width; s->h = height; s->dirty = 1;
+        qa_wr16(q, w->bm + L->BitMap_BytesPerRow, (uint16_t)(width * 4));
+        qa_wr16(q, w->bm + L->BitMap_Rows, (uint16_t)height);
+    }
+    qa_wr16(q, gw + L->Window_LeftEdge, (uint16_t)left);
+    qa_wr16(q, gw + L->Window_TopEdge, (uint16_t)top);
+    qa_wr16(q, gw + L->Window_Width, (uint16_t)width);
+    qa_wr16(q, gw + L->Window_Height, (uint16_t)height);
+    qa_wr16(q, gw + L->Window_GZZWidth, (uint16_t)(width - bl - br));
+    qa_wr16(q, gw + L->Window_GZZHeight, (uint16_t)(height - bt - bb));
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinX, (uint16_t)left);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinY, (uint16_t)top);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxX, (uint16_t)(left + width - 1));
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxY, (uint16_t)(top + height - 1));
+    qa_wr16(q, ly + L->Layer_Width, (uint16_t)width);
+    qa_wr16(q, ly + L->Layer_Height, (uint16_t)height);
+    if (resized) draw_frame(q, w);
+#ifdef __AROS__
+    if (w->nw) {
+        int borderless = (qa_rd32(q, gw + L->Window_Flags) & WFLG_BORDERLESS) != 0;
+        int nwid = borderless ? width : width - bl - br + w->nw->BorderLeft + w->nw->BorderRight;
+        int nhei = borderless ? height : height - bt - bb + w->nw->BorderTop + w->nw->BorderBottom;
+        ChangeWindowBox(w->nw, left, top, nwid, nhei);
+    }
+#endif
+    if (resized) post_msg(q, w, IDCMP_NEWSIZE, 0, 0, 0, 0, 0);
+    post_msg(q, w, 0x02000000u /* IDCMP_CHANGEWINDOW */, 0, 0, 0, 0, 0);
+}
+static uint64_t i_changewindowbox(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    if (w) win_box(q, w, (int)(int32_t)A(1), (int)(int32_t)A(2), (int)(int32_t)A(3), (int)(int32_t)A(4));
+    return 0;
+}
+static uint64_t i_movewindow(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    if (w) win_box(q, w, rd16s(q, w->win + L->Window_LeftEdge) + (int)(int32_t)A(1), rd16s(q, w->win + L->Window_TopEdge) + (int)(int32_t)A(2),
+                   rd16s(q, w->win + L->Window_Width), rd16s(q, w->win + L->Window_Height));
+    return 0;
+}
+static uint64_t i_sizewindow(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    if (w) win_box(q, w, rd16s(q, w->win + L->Window_LeftEdge), rd16s(q, w->win + L->Window_TopEdge),
+                   rd16s(q, w->win + L->Window_Width) + (int)(int32_t)A(1), rd16s(q, w->win + L->Window_Height) + (int)(int32_t)A(2));
+    return 0;
 }
 
 static void free_port(qa_ctx *q, uint64_t p)
@@ -590,6 +802,9 @@ static uint64_t i_closewindow(qa_ctx *q)
     free_port(q, qa_rdptr(q, w->win + L->Window_UserPort));
     surf_free(q, w->surf);
     w->used = 0;
+    relink_layers(q);
+    if (g->active == w->win) g->active = 0;
+    sync_ibase(q);
     return 0;
 }
 
@@ -618,7 +833,7 @@ static void post_msg(qa_ctx *q, gwin_t *w, uint32_t cls, uint32_t code, uint32_t
     qa_wrptr(q, m + L->IntuiMessage_IDCMPWindow, w->win);
     qa_wr8(q, m + L->IntuiMessage_ExecMessage + L->Message_mn_Node + L->Node_ln_Type, 5);
     qa_addtail(q, up + L->MsgPort_mp_MsgList, m);
-    q->sig_recvd |= 1u << (qa_rd8(q, up + L->MsgPort_mp_SigBit) & 31);
+    qa_signal_port(q, up);
     if (cls != IDCMP_MOUSEMOVE) {
         qa_wr16(q, w->win + L->Window_MouseX, (uint16_t)mx);
         qa_wr16(q, w->win + L->Window_MouseY, (uint16_t)my);
@@ -708,10 +923,29 @@ int qa_gui_wait(qa_ctx *q)
     tw = qa_dev_pending(q);
     if (g) for (i = 0; i < MAXWIN; i++) if (g->w[i].used) any = 1;
     if (!any) {
-        if (tw < 0) return 0;
-        usleep((useconds_t)tw);
-        qa_dev_due(q);
-        return 1;
+        if (tw >= 0) {
+            usleep((useconds_t)tw);
+            qa_dev_due(q);
+            return 1;
+        }
+        /* nothing can wake the program but a break (a commodity in the background) */
+#ifdef __AROS__
+        {   /* or a MUI application's Zune signals (qrx_aros86_mui.c) */
+            ULONG got = Wait((1UL << 12) | qa_mui_hostmask(q));     /* SIGBREAKF_CTRL_C */
+            if (got & (1UL << 12)) q->sig_recvd |= 1u << 12;
+            qa_mui_got(q, (uint32_t)got);
+            return 1;
+        }
+#else
+        {
+            uint64_t left;
+            if (!over_limit(q, &left)) usleep((useconds_t)left);
+            qa_log(q, "run limit: the program waits for a break that cannot come on this host; it stops");
+            q->exited = 1;
+            q->exit_code = 0;
+            return 0;
+        }
+#endif
     }
 #ifdef __AROS__
     for (i = 0; i < MAXWIN; i++) if (g->w[i].used) native_flush(q, &g->w[i]);
@@ -742,8 +976,14 @@ int qa_gui_wait(qa_ctx *q)
 static uint64_t i_lockpubscreen(qa_ctx *q) { return G(q)->screen; }
 static uint64_t i_getscreendrawinfo(qa_ctx *q) { return G(q)->dri; }
 static uint64_t i_screentofront(qa_ctx *q) { (void)q; return 0; }
+/* a program's own screen is the Workbench screen on QRXDesktop: its windows open there */
+static uint64_t i_openscreen(qa_ctx *q)
+{
+    if (q->trace) qa_log(q, "OpenScreen: the program's windows go to the Workbench screen");
+    return G(q)->screen;
+}
 static uint64_t i_getvisualinfo(qa_ctx *q) { return G(q)->screen; }
-static uint64_t i_lockibase(qa_ctx *q) { (void)q; return 0; }
+static uint64_t i_lockibase(qa_ctx *q) { sync_ibase(q); return 0; }
 
 static uint64_t i_setwindowtitles(qa_ctx *q)
 {
@@ -1294,14 +1534,220 @@ static uint64_t i_easyrequestargs(qa_ctx *q)
 #endif
 }
 
+
+/* -------------------------------------------------------------------- icon
+ * GetDiskObject reads the .info file (the classic format, big endian): type, default tool, tool
+ * types, stack, position. The images are not converted: a program gets the icon's data, not its
+ * look. The DiskObject and its strings are one block in the program's memory. */
+static uint32_t be32p(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static uint16_t be16p(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+
+static uint64_t icon_build(qa_ctx *q, int type, const char *tool, char **tt, int ntt, uint32_t stack,
+                           int32_t x, int32_t y, uint16_t w, uint16_t h)
+{
+    uint64_t size = L->DiskObject_SIZE + (uint64_t)(ntt + 1) * q->psize, d, arr, sp;
+    int i;
+    size += tool ? strlen(tool) + 1 : 0;
+    for (i = 0; i < ntt; i++) size += strlen(tt[i]) + 1;
+    d = qa_alloc(q, size, 1);
+    if (!d) return 0;
+    qa_wr16(q, d + L->DiskObject_do_Magic, 0xE310);
+    qa_wr16(q, d + L->DiskObject_do_Version, 1);
+    qa_wr16(q, d + L->DiskObject_do_Gadget + L->Gadget_Width, w);
+    qa_wr16(q, d + L->DiskObject_do_Gadget + L->Gadget_Height, h);
+    qa_wr8(q, d + L->DiskObject_do_Type, (uint8_t)type);
+    qa_wr32(q, d + L->DiskObject_do_CurrentX, (uint32_t)x);
+    qa_wr32(q, d + L->DiskObject_do_CurrentY, (uint32_t)y);
+    qa_wr32(q, d + L->DiskObject_do_StackSize, stack);
+    arr = d + L->DiskObject_SIZE;
+    sp = arr + (uint64_t)(ntt + 1) * q->psize;
+    if (tool) {
+        qa_write(q, sp, tool, strlen(tool) + 1);
+        qa_wrptr(q, d + L->DiskObject_do_DefaultTool, sp);
+        sp += strlen(tool) + 1;
+    }
+    for (i = 0; i < ntt; i++) {
+        qa_write(q, sp, tt[i], strlen(tt[i]) + 1);
+        qa_wrptr(q, arr + (uint64_t)i * q->psize, sp);
+        sp += strlen(tt[i]) + 1;
+    }
+    qa_wrptr(q, d + L->DiskObject_do_ToolTypes, arr);
+    return d;
+}
+
+/* the string at *p (ULONG length, then the bytes), or NULL */
+static char *icon_str(const uint8_t *b, size_t n, size_t *p)
+{
+    uint32_t len;
+    char *s;
+    if (*p + 4 > n) return NULL;
+    len = be32p(b + *p);
+    *p += 4;
+    if (len > 65536 || *p + len > n) return NULL;
+    s = (char *)calloc(1, len + 1);
+    if (s) memcpy(s, b + *p, len);
+    *p += len;
+    return s;
+}
+static size_t icon_skip_image(const uint8_t *b, size_t n, size_t p)
+{
+    uint16_t w, h, depth;
+    if (p + 20 > n) return n;
+    w = be16p(b + p + 4); h = be16p(b + p + 6); depth = be16p(b + p + 8);
+    p += 20;
+    return p + (size_t)((w + 15) / 16) * 2 * h * depth;
+}
+
+static uint64_t icon_read(qa_ctx *q, const char *name)
+{
+    char path[QA_PATH + 8], host[QA_PATH * 2], *tool = NULL, *tt[256];
+    uint8_t *b;
+    size_t n, p;
+    long len;
+    FILE *f;
+    int ntt = 0, i;
+    uint32_t ttp, toolp, ddp, gr, sr;
+    uint64_t d;
+    snprintf(path, sizeof(path), "%s.info", name);
+    if (!qa_host_path(q, path, host, sizeof(host)) || !(f = fopen(host, "rb"))) return 0;
+    fseek(f, 0, SEEK_END);
+    len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (len < 78 || len > (1 << 22) || !(b = (uint8_t *)malloc((size_t)len))) { fclose(f); return 0; }
+    n = fread(b, 1, (size_t)len, f);
+    fclose(f);
+    if (n > 33 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8)) {
+        /* an AROS/OS4 PNG icon: the icon's attributes are tags in its "icOn" chunk */
+        uint32_t type = 3, stack = 4096, w = be32p(b + 16), h = be32p(b + 20);
+        int32_t x = (int32_t)0x80000000, y = (int32_t)0x80000000;
+        p = 8;
+        while (p + 12 <= n) {
+            uint32_t cl = be32p(b + p);
+            size_t e, k;
+            if (cl > n - p - 12) break;
+            if (!memcmp(b + p + 4, "icOn", 4))
+                for (k = p + 8, e = p + 8 + cl; k + 4 <= e;) {
+                    uint32_t tag = be32p(b + k);
+                    k += 4;
+                    if (tag == 0x80001008 || tag == 0x8000100a || tag == 0x8000100b) {   /* strings */
+                        size_t z = k;
+                        while (z < e && b[z]) z++;
+                        if (z >= e) break;
+                        if (tag == 0x8000100a && !tool) tool = strdup((const char *)b + k);
+                        if (tag == 0x8000100b && ntt < 256) tt[ntt++] = strdup((const char *)b + k);
+                        k = z + 1;
+                    } else {
+                        uint32_t v;
+                        if (k + 4 > e) break;
+                        v = be32p(b + k);
+                        k += 4;
+                        if (tag == 0x8000100f) type = v;
+                        else if (tag == 0x80001009) stack = v;
+                        else if (tag == 0x80001001) x = (int32_t)v;
+                        else if (tag == 0x80001002) y = (int32_t)v;
+                    }
+                }
+            p += 12 + cl;
+        }
+        d = icon_build(q, (int)type, tool, tt, ntt, stack, x, y, (uint16_t)w, (uint16_t)h);
+        free(tool);
+        for (i = 0; i < ntt; i++) free(tt[i]);
+        free(b);
+        return d;
+    }
+    if (n < 78 || be16p(b) != 0xE310) { free(b); return 0; }
+    gr = be32p(b + 4 + 18); sr = be32p(b + 4 + 22);
+    toolp = be32p(b + 50); ttp = be32p(b + 54); ddp = be32p(b + 66);
+    p = 78;
+    if (ddp) p += 56;
+    if (gr) p = icon_skip_image(b, n, p);
+    if (sr) p = icon_skip_image(b, n, p);
+    if (toolp) tool = icon_str(b, n, &p);
+    if (ttp && p + 4 <= n) {
+        uint32_t cnt = be32p(b + p) / 4;
+        p += 4;
+        for (i = 0; cnt && i < (int)cnt - 1 && ntt < 256; i++) {
+            char *s = icon_str(b, n, &p);
+            if (!s) break;
+            tt[ntt++] = s;
+        }
+    }
+    d = icon_build(q, b[48], tool, tt, ntt, be32p(b + 74), (int32_t)be32p(b + 58), (int32_t)be32p(b + 62),
+                   be16p(b + 4 + 8), be16p(b + 4 + 10));
+    free(tool);
+    for (i = 0; i < ntt; i++) free(tt[i]);
+    free(b);
+    return d;
+}
+
+static uint64_t ic_getdiskobject(qa_ctx *q)
+{
+    char name[QA_PATH];
+    if (!A(0)) return 0;
+    qa_str(q, A(0), name, sizeof(name));
+    return icon_read(q, name);
+}
+static uint64_t icon_default(qa_ctx *q, uint32_t type)
+{
+    return icon_build(q, type ? (int)type : 3 /* WBTOOL */, NULL, NULL, 0, 4096, (int32_t)0x80000000, (int32_t)0x80000000, 32, 32);
+}
+static uint64_t ic_getdefdiskobject(qa_ctx *q) { return icon_default(q, (uint32_t)A(0)); }
+static uint64_t ic_getdiskobjectnew(qa_ctx *q)
+{
+    uint64_t d = ic_getdiskobject(q);
+    return d ? d : icon_default(q, 3);
+}
+static uint64_t ic_freediskobject(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+
+/* the value of NAME=value in a tool type array (NAME alone: an empty value) */
+static uint64_t ic_findtooltype(qa_ctx *q)
+{
+    char want[128], s[512];
+    uint64_t arr = A(0), e;
+    size_t wl;
+    int i;
+    if (!arr || !A(1)) return 0;
+    qa_str(q, A(1), want, sizeof(want));
+    wl = strlen(want);
+    for (i = 0; i < 1024 && (e = qa_rdptr(q, arr + (uint64_t)i * q->psize)) != 0; i++) {
+        qa_str(q, e, s, sizeof(s));
+        if (strncasecmp(s, want, wl)) continue;
+        if (s[wl] == '=') return e + wl + 1;
+        if (!s[wl]) return e + wl;
+    }
+    return 0;
+}
+/* is value one of the |-separated words of typeString */
+static uint64_t ic_matchtoolvalue(qa_ctx *q)
+{
+    char t[512], v[128], *w, *save = NULL;
+    if (!A(0) || !A(1)) return 0;
+    qa_str(q, A(0), t, sizeof(t));
+    qa_str(q, A(1), v, sizeof(v));
+    for (w = strtok_r(t, "|", &save); w; w = strtok_r(NULL, "|", &save))
+        if (!strcasecmp(w, v)) return 1;
+    return 0;
+}
+
 static const impl_t impl[] = {
     /* intuition */
     { "EasyRequestArgs", i_easyrequestargs },
     { "OpenWindowTagList", i_openwindowtaglist }, { "OpenWindow", i_openwindow }, { "CloseWindow", i_closewindow },
     { "ModifyIDCMP", i_modifyidcmp }, { "LockPubScreen", i_lockpubscreen }, { "UnlockPubScreen", g_zero },
+    { "LockPubScreenList", i_lockpubscreenlist }, { "UnlockPubScreenList", g_zero },
     { "GetScreenDrawInfo", i_getscreendrawinfo }, { "FreeScreenDrawInfo", g_zero },
-    { "ScreenToFront", i_screentofront }, { "WindowToFront", g_zero }, { "WindowToBack", g_zero },
-    { "ActivateWindow", g_zero }, { "LockIBase", i_lockibase }, { "UnlockIBase", g_zero },
+    { "ScreenToFront", i_screentofront }, { "OpenScreenTagList", i_openscreen }, { "OpenScreen", i_openscreen },
+    { "CloseScreen", g_one }, { "ScreenToBack", g_zero }, { "PubScreenStatus", g_zero }, { "MoveScreen", g_zero }, { "ChangeWindowBox", i_changewindowbox }, { "MoveWindow", i_movewindow }, { "SizeWindow", i_sizewindow },
+    { "WindowToFront", i_windowtofront }, { "WindowToBack", i_windowtoback },
+    { "CreateCxObj", cx_createcxobj }, { "CxBroker", cx_broker }, { "ActivateCxObj", cx_activate },
+    { "DeleteCxObj", cx_delete }, { "DeleteCxObjAll", cx_delete }, { "CxObjType", cx_type }, { "CxObjError", g_zero },
+    { "ClearCxObjError", g_zero }, { "SetCxObjPri", g_zero }, { "AttachCxObj", g_zero }, { "EnqueueCxObj", g_zero },
+    { "InsertCxObj", g_zero }, { "RemoveCxObj", g_zero }, { "SetTranslate", g_zero }, { "SetFilter", g_zero },
+    { "SetFilterIX", g_zero }, { "ParseIX", cx_parseix }, { "CxMsgType", g_zero }, { "CxMsgData", g_zero },
+    { "CxMsgID", g_zero }, { "DivertCxMsg", g_zero }, { "RouteCxMsg", g_zero }, { "DisposeCxMsg", g_zero },
+    { "InvertKeyMap", g_zero }, { "AddIEvents", g_zero }, { "CopyBrokerList", g_zero }, { "FreeBrokerList", g_zero },
+    { "BrokerCommand", g_zero }, { "MatchIX", g_zero },
+    { "ActivateWindow", i_activatewindow }, { "LockIBase", i_lockibase }, { "UnlockIBase", g_zero },
     { "SetWindowTitles", i_setwindowtitles }, { "CurrentTime", i_currenttime }, { "DisplayBeep", i_displaybeep },
     { "RefreshWindowFrame", i_refreshwindowframe }, { "BeginRefresh", i_beginrefresh }, { "EndRefresh", g_zero },
     { "WindowLimits", i_windowlimits }, { "SetWindowPointerA", g_zero }, { "ClearPointer", g_zero },
@@ -1337,6 +1783,10 @@ static const impl_t impl[] = {
     { "FillPixelArray", c_fillpixelarray }, { "WriteRGBPixel", c_writergbpixel }, { "ReadRGBPixel", c_readrgbpixel },
     { "ReadPixelArray", c_readpixelarray }, { "GetCyberMapAttr", c_getcybermapattr }, { "GetCyberIDAttr", c_getcyberidattr },
     { "IsCyberModeID", c_iscybermodeid },
+    /* icon */
+    { "GetDiskObject", ic_getdiskobject }, { "GetDiskObjectNew", ic_getdiskobjectnew },
+    { "GetDefDiskObject", ic_getdefdiskobject }, { "GetIconTagList", ic_getdiskobjectnew }, { "FreeDiskObject", ic_freediskobject },
+    { "FindToolType", ic_findtooltype }, { "MatchToolValue", ic_matchtoolvalue },
     /* gadtools */
     { "GetVisualInfoA", i_getvisualinfo }, { "FreeVisualInfo", g_zero }, { "GT_RefreshWindow", g_zero },
     { "GT_BeginRefresh", g_zero }, { "GT_EndRefresh", g_zero },
@@ -1461,10 +1911,23 @@ static int native_poll(qa_ctx *q, int timeout_ms)
     if (native_msgs(q)) return 1;
     if (!timeout_ms) return 0;
     for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].nw) sigs |= 1UL << g->w[i].nw->UserPort->mp_SigBit;
+    sigs |= qa_mui_hostmask(q);                 /* a MUI application's Zune signals */
     if (!sigs) return 0;
-    if (timeout_ms < 0) { Wait(sigs | SIGBREAKF_CTRL_C); return native_msgs(q); }
+    if (timeout_ms < 0) {
+        ULONG got = Wait(sigs | SIGBREAKF_CTRL_C);
+        qa_mui_got(q, (uint32_t)got);
+        if (got & SIGBREAKF_CTRL_C) { q->sig_recvd |= SIGBREAKF_CTRL_C; native_msgs(q); return 1; }
+        return native_msgs(q) | ((got & qa_mui_hostmask(q)) != 0);
+    }
     while (waited < timeout_ms) {               /* the timer requests are on the host clock */
-        if (SetSignal(0, 0) & sigs) return native_msgs(q);
+        ULONG now = SetSignal(0, 0);
+        if (now & qa_mui_hostmask(q)) {
+            SetSignal(0, now & qa_mui_hostmask(q));
+            qa_mui_got(q, (uint32_t)now);
+            native_msgs(q);
+            return 1;
+        }
+        if (now & sigs) return native_msgs(q);
         Delay(1);
         waited += 20;
     }
