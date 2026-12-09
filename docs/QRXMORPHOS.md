@@ -840,3 +840,29 @@ reading `msg->MethodID` gives 0. The class bridge (`msg_id` in qrx_mos_mui.c) no
 of the first IPTR when the ULONG reads 0. Before, Cardex' list subclass never saw
 MUIM_List_Display, so all its columns stayed empty and zero pixels wide; now it lists its cards
 ([picture](screenshots/qrxmos-cardex.png)).
+
+The same goes for the fields after the ID: in an IPTR array a ULONG argument sits in the low half
+of its 8-byte slot, so the bridge reads MUIM_Draw's flags as `(uint32_t)a[1]` (Diapos' canvas
+stayed empty while the flags read 0).
+
+## ttengine.library: TrueType text for Diapos (2026-12-09)
+
+`qrx_mos_ttengine.c` answers ttengine.library (version 11) with its own TrueType reader and
+rasterizer, `qrx_ttf.c` (cmap formats 4 and 12, simple and composite glyf outlines, TrueType
+collections, kern format 0; coverage by signed-area accumulation, bold by a horizontal smear,
+italic by a shear). TT_OpenFontA takes TT_FontFile, TT_FontSize, TT_FontStyle and TT_FontWeight;
+TT_SetAttrsA keeps antialiasing, encoding (UTF-8, UTF-16, UTF-32, Latin-1), screen, window,
+colour map, transparency and scaling per guest RastPort. TT_Text renders every glyph and blends it
+with ReadPixelArray/WritePixelArray in ARGB into the RastPort, so the layers clip it; on a
+bitmap of 8 planes or less it uses BltTemplate in the pen. The colour is the RastPort's RGB
+foreground, or its pen (read as UBYTE: pens above 127 read negative, and GetRGB32 does not
+check the pen against the table) in the screen's colour map, the default public screen's for an
+off-screen RastPort. TT_TextLength, TT_TextExtent, TT_TextFit, TT_GetAttrsA (ascender/descender),
+TT_GetPixmapA and TT_FreePixmap are there too. QRX_MOS_TTLOG=1 logs the calls.
+
+Diapos finds its fonts with `MatchFirst("SYS:Fonts/_ttf/#?.ttf")`, so dos.library's
+MatchFirst/MatchNext/MatchEnd are real now (AnchorPath with ap_Info, ap_Buf and an AChain whose
+lock is the directory). The distribution build copies the DejaVu fonts with their licence into
+SYS:Fonts/_ttf (`QRX_TTF_DIR`, default the build host's /usr/share/fonts/truetype/dejavu).
+Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
+([picture](screenshots/qrxmos-diapos.png)).
