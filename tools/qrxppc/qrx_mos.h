@@ -313,6 +313,7 @@ typedef struct qrx_mos {
      * with fault_addr == pc in the magic window, the 68k registers copied into the EmulHandle and
      * the return address in lr; the call's result goes to gpr[3] as for PowerPC code. */
     qrx_ppc_status_t (*cpu68_run)(struct qrx_mos *m, uint32_t budget);
+    uint32_t call68_a3;   /* A3 when the last host-to-68k call returned (RawDoFmt's PutChProc) */
     uint32_t exit68;   /* a 68k program's return address: JMP to the exit service, readable memory */
     void *cpu68;
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
@@ -347,6 +348,7 @@ uint32_t qrx_mos_bridge_find(qrx_mos_t *m, const char *name);
 int qrx_mos_bridge_put(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint64_t qrx_mos_bridge_pump(qrx_mos_t *m);
 void qrx_mos_bridge_close(qrx_mos_t *m);
+void qrx_mos_socket_cleanup(qrx_mos_t *m);   /* the program's sockets at its end */
 /* exec's PutMsg, GetMsg and ReplyMsg on guest ports, for the bridge */
 void qrx_mos_put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint32_t qrx_mos_get_msg(qrx_mos_t *m, uint32_t port);

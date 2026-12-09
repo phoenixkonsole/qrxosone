@@ -913,6 +913,17 @@ static uint32_t d_write(qrx_mos_t *m)
         if (pw != -2)
             return (uint32_t)pw;
     }
+    if (f->fp == stdin) {
+        /* Write(Input()): on AmigaOS the console of a shell is one handle for both ways (bebboget
+         * asks it for the window size that way); stdin's FILE would hold the bytes until exit */
+#ifdef __AROS__
+        return (uint32_t)Write(Input(), m->mem + buf, (LONG)len);
+#else
+        n = (uint32_t)fwrite(m->mem + buf, 1, len, stdout);
+        fflush(stdout);
+        return n == len ? n : (uint32_t)-1;
+#endif
+    }
     if (!f_fill(f))
         return set_err(m, ERROR_DISK_FULL), (uint32_t)-1;
     n = (uint32_t)fwrite(m->mem + buf, 1, len, f->fp);
@@ -2886,6 +2897,21 @@ static uint32_t d_waitforchar(qrx_mos_t *m)
     return 0;
 }
 
+/* SetMode(D1 fh, D2 mode): raw (1) or cooked (0) console mode. The program's console is the
+ * process' own on QRX OS One: its mode changes there; elsewhere the call only succeeds. Files that
+ * are not a console fail as on AmigaOS. */
+static uint32_t d_setmode(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (!f || !f->interactive)
+        return 0;
+#ifdef __AROS__
+    if (f->fp == stdin || f->fp == stdout || f->fp == stderr)
+        return SetMode(f->fp == stdin ? Input() : Output(), (LONG)QRX_D(2)) ? DOSTRUE : 0;
+#endif
+    return DOSTRUE;
+}
+
 static uint32_t d_comparedates(qrx_mos_t *m)
 {
     uint32_t a = QRX_D(1), b = QRX_D(2), i;
@@ -3086,6 +3112,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -204, "WaitForChar", d_waitforchar, 0 },
     { -210, "ParentDir", d_parentdir, 0 },
     { -216, "IsInteractive", d_isinteractive, 0 },
+    { -426, "SetMode", d_setmode, 0 },
     { -228, "AllocDosObject", d_allocdosobject, 0 },
     { -234, "FreeDosObject", d_freedosobject, 0 },
     { -294, "SelectInput", d_selectinput, 0 },

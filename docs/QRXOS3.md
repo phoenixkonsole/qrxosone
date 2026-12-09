@@ -636,3 +636,22 @@ launcher window this way.
 - `--tracelib dos.library` also logs LockDosList (with the list), NextDosEntry and FindDosEntry.
 - JPEG pictures: build64.sh now builds libjpeg (build_jpeg.sh) once and links it into QRXOS3 too, not
   only QRXOS4, so NewDTObject reads JPEG files (LumiGram's chat background).
+
+## Console, RawDoFmt, sockets: bebboget (2026-12-09)
+
+bebboget (comm/net, own TLS 1.3 over bsdsocket) downloads in the QRXDesktop guest; bebboget00 (68000)
+too. What it needed:
+
+- `RawDoFmt` with a 68k PutChProc: the procedure advances A3 itself (`move.b d0,(a3)+`); the A3 it
+  leaves is kept for the next character (`call68_a3`). Before, every character landed on the same
+  byte and `-?` grew its buffer without end.
+- `SetMode(fh, mode)` (-426): raw mode on the shell's console (AROS: `SetMode` on `Input()`/`Output()`).
+- `Write(Input(), ...)`: on AmigaOS the shell's console is one handle both ways; bebboget sends the
+  window-size query `CSI 0 SP q` to `Input()` and waits for the answer with `WaitForChar`. That write now
+  goes to the console; before it stayed in stdin's FILE until the process ended, and the console's
+  answer then sat in the shell's input, which waited for a line end.
+- `shutdown()` shuts a direction once; at program end the sockets the program left open are closed and
+  bsdsocket.library is closed (as `CloseLibrary` does for an opener on AmigaOS).
+- Test certificates (os3-tests/discord/mkcerts.py) end in 2037: bebboget's TLS reads the dates
+  with a 32-bit `time_t`, a certificate valid until 2049 counts as expired.
+
