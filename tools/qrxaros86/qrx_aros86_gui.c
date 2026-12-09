@@ -251,7 +251,8 @@ static uint64_t cx_broker(qa_ctx *q)
 {
     uint64_t nb = A(0), err = A(1), o;
     int P = q->is64 ? 8 : 4, i;
-    o = cx_new(q, CX_BROKER, nb, nb ? qa_rdptr(q, nb + 5 * P) : 0);
+    /* struct NewBroker: version, name, title, descr, unique, flags, pri, then nb_Port aligned (24 or 40) */
+    o = cx_new(q, CX_BROKER, nb, nb ? qa_rdptr(q, nb + ((4 * P + 5 + P - 1) & ~(P - 1))) : 0);
     if (err) qa_wr32(q, err, o ? 0 : 1);                       /* CBERR_OK, CBERR_SYSERR */
     if (!o) return 0;
     qa_wr32(q, o + 4, 0);                                      /* brokers start inactive */
