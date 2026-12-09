@@ -605,6 +605,8 @@ static uint32_t make_library(qrx_mos_t *m, const qrx_mos_libdef_t *def,
     qrx_mos_wr32(m, base + 24, name);
     if (strcmp(def->name, "ixemul.library") == 0)       /* the function table at base+36 */
         qrx_mos_ixemul_init(m, base, index);
+    if (strcmp(def->name, "xadmaster.library") == 0)    /* the built-in clients */
+        qrx_mos_xad_init(m);
     if (strcmp(def->name, "expansion.library") == 0) {   /* ExpansionBase->BoardList: empty */
         qrx_mos_wr32(m, base + 60, base + 64);
         qrx_mos_wr32(m, base + 64, 0);
