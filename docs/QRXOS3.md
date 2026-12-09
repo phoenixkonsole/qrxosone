@@ -754,3 +754,17 @@ DUKE3D.GRP.
   sampling only every other pixel had lost the green.
 - **Testing without a screen:** `QRX_OS3_MOUSE="seconds:dx:dy:buttons,..."` moves the mouse and
   sets its buttons (bit 0 left, bit 1 right) at those times.
+
+## cybergraphics WriteLUTPixelArray: Grafx2 (2026-12-09)
+
+Grafx2 2.9 (SDL 1.2 backend on an RTG screen) draws its 8-bit screen with
+`WriteLUTPixelArray` (LVO -198: src A0, srcx D0, srcy D1, srcmod D2, rp A1, ctable A2,
+destx D3, desty D4, width D5, height D6, format D7). The HLE (qrx_mos_gui.c,
+`c_writelutpixelarray`) supports CTABFMT_XRGB8 (0): every index is looked up in the
+guest's big-endian ULONG table, whose bytes are already A,R,G,B in memory, and the
+row is written with `WritePixelArray(RECTFMT_ARGB)`. In the QRXDesktop guest the main
+window shows the toolbar, the palette and the info dialog
+([picture](aminet/grafx2-qrxos3-qrxdesktop.png)).
+
+BlockQuest's RTG version accepts the mouse click in the guest and gets to
+"Generating the world..." (the bar is almost full at about 180 s of guest time).

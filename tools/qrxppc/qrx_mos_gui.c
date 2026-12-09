@@ -4576,6 +4576,37 @@ static uint32_t c_writepixelarrayalpha(qrx_mos_t *m)
                                           (UWORD)QRX_D(5), (UWORD)QRX_D(6), (ULONG)QRX_D(7));
 }
 
+/* WriteLUTPixelArray(src A0, srcx D0, srcy D1, srcmod D2, rp A1, ctable A2, destx D3, desty D4,
+ * width D5, height D6, ctabformat D7): 8-bit indices through a guest XRGB8 table (CTABFMT_XRGB8 = 0,
+ * big-endian ULONGs, so each entry's bytes are already ARGB in memory) and written as RECTFMT_ARGB
+ * (Grafx2's SDL backend). */
+static uint32_t c_writelutpixelarray(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(1));
+    uint32_t w = QRX_D(5) & 0xffff, h = QRX_D(6) & 0xffff, mod = QRX_D(2) & 0xffff, x, y;
+    const uint8_t *src, *tab;
+    uint8_t *buf;
+    if (!rp || !QRX_A(0) || !QRX_A(2) || !CyberGfxBase || !w || !h || QRX_D(7) != 0)
+        return 0;
+    buf = malloc((size_t)w * h * 4);
+    if (!buf)
+        return 0;
+    src = (const uint8_t *)G(QRX_A(0));
+    tab = (const uint8_t *)G(QRX_A(2));
+    for (y = 0; y < h; y++) {
+        const uint8_t *s = src + (size_t)(QRX_D(1) + y) * mod + QRX_D(0);
+        uint8_t *d = buf + (size_t)y * w * 4;
+        for (x = 0; x < w; x++, d += 4) {
+            memcpy(d, tab + s[x] * 4u, 4);
+            d[0] = 0xff;
+        }
+    }
+    WritePixelArray(buf, 0, 0, (UWORD)(w * 4), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4), (UWORD)w, (UWORD)h,
+                    RECTFMT_ARGB);
+    free(buf);
+    return w * h;
+}
+
 static uint32_t c_readpixelarray(qrx_mos_t *m)
 {
     struct RastPort *rp = host_rp(m, QRX_A(1));
@@ -5180,6 +5211,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_getbitmapattr i_nop
 #define c_writepixelarray i_nop
 #define c_writepixelarrayalpha i_nop
+#define c_writelutpixelarray i_nop
 #define c_readpixelarray i_nop
 #define c_fillpixelarray i_nop
 #define c_writergbpixel i_nop
@@ -5751,6 +5783,7 @@ static const qrx_mos_func_t cgx_funcs[] = {
     { -168, "LockBitMapTagList", c_lockbitmap, 0 },
     { -174, "UnLockBitMap", c_unlockbitmap, 0 },
     { -180, "UnLockBitMapTagList", c_unlockbitmap, 0 },
+    { -198, "WriteLUTPixelArray", c_writelutpixelarray, 0 },
     { -216, "WritePixelArrayAlpha", c_writepixelarrayalpha, 0 },
 };
 
