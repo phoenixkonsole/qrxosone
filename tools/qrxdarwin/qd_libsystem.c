@@ -327,6 +327,21 @@ static void f_strtoul(qd_t *q)
     RET(v);
 }
 static void ret64(qd_t *q, uint64_t v) { q->p.cpu.gpr[3] = (uint32_t)(v >> 32); q->p.cpu.gpr[4] = (uint32_t)v; }
+/* libgcc's 64-bit helpers (long long in r3:r4, r5:r6), which old toolchains import from libSystem */
+#define LL(i) ((uint64_t)A(i) << 32 | A((i) + 1))
+static void f___udivdi3(qd_t *q) { uint64_t b = LL(2); ret64(q, b ? LL(0) / b : 0); }
+static void f___umoddi3(qd_t *q) { uint64_t b = LL(2); ret64(q, b ? LL(0) % b : 0); }
+static void f___divdi3(qd_t *q) { int64_t b = (int64_t)LL(2); ret64(q, b ? (uint64_t)((int64_t)LL(0) / b) : 0); }
+static void f___moddi3(qd_t *q) { int64_t b = (int64_t)LL(2); ret64(q, b ? (uint64_t)((int64_t)LL(0) % b) : 0); }
+static void f___cmpdi2(qd_t *q) { int64_t a = (int64_t)LL(0), b = (int64_t)LL(2); RET(a < b ? 0 : a > b ? 2 : 1); }
+static void f___ucmpdi2(qd_t *q) { uint64_t a = LL(0), b = LL(2); RET(a < b ? 0 : a > b ? 2 : 1); }
+static void f___floatdidf(qd_t *q) { qd_fret(q, (double)(int64_t)LL(0)); }
+static void f___floatundidf(qd_t *q) { qd_fret(q, (double)LL(0)); }
+static void f___fixdfdi(qd_t *q) { ret64(q, (uint64_t)(int64_t)qd_farg(q, 0)); }
+static void f___fixunsdfdi(qd_t *q) { double d = qd_farg(q, 0); ret64(q, d <= 0 ? 0 : (uint64_t)d); }
+static void f___ashldi3(qd_t *q) { unsigned n = A(2) & 63; ret64(q, LL(0) << n); }
+static void f___lshrdi3(qd_t *q) { unsigned n = A(2) & 63; ret64(q, LL(0) >> n); }
+static void f___ashrdi3(qd_t *q) { unsigned n = A(2) & 63; ret64(q, (uint64_t)((int64_t)LL(0) >> n)); }
 static void f_strtoll(qd_t *q)
 {
     char *end;
@@ -445,6 +460,7 @@ static void f_fopen(qd_t *q)
 {
     char b[4096];
     FILE *f = fopen(host(q, A(0), b), S(1));
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: fopen %s %s -> %s\n", b, S(1), f ? "ok" : strerror(errno));
     if (!f) { fail(q); RET(0); return; }
     RET(new_file(q, f, 0));
 }
@@ -791,6 +807,24 @@ static void f_readlink(qd_t *q) { char b[4096]; CHECK(readlink(host(q, A(0), b),
 static void f_symlink(qd_t *q) { char b[4096], c[4096]; CHECK(symlink(host(q, A(0), b), host(q, A(1), c))); }
 static void f_chmod(qd_t *q) { char b[4096]; CHECK(chmod(host(q, A(0), b), (mode_t)A(1))); }
 static void f_umask(qd_t *q) { RET(umask((mode_t)A(0))); }
+/* mkstemp/mkdtemp: fill the guest template's trailing X's, create on the host path */
+static int mktemp_try(qd_t *q, int dir)
+{
+    char *t = (char *)P(0), b[4096];
+    size_t n = strlen(t), x = n;
+    while (x && t[x - 1] == 'X') x--;
+    if (n - x < 1) { errno = EINVAL; return -1; }
+    static const char cs[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    for (int tries = 0; tries < 100; tries++) {
+        for (size_t i = x; i < n; i++) t[i] = cs[rand() % 62];
+        host(q, A(0), b);
+        int r = dir ? mkdir(b, 0700) : open(b, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (r >= 0 || errno != EEXIST) return r;
+    }
+    return -1;
+}
+static void f_mkstemp(qd_t *q) { CHECK(mktemp_try(q, 0)); }
+static void f_mkdtemp(qd_t *q) { if (mktemp_try(q, 1) < 0) { fail(q); RET(0); } else RET(A(0)); }
 static void f_realpath(qd_t *q)
 {
     char b[4096], r[4096];
@@ -827,6 +861,17 @@ static void f_readdir(qd_t *q)
     memcpy(qd_ptr(q, de + 8), e->d_name, n);
     qd_ptr(q, de + 8)[n] = 0;
     RET(de);
+}
+/* readdir_r(dirp, entry, &result) */
+static void f_readdir_r(qd_t *q)
+{
+    uint32_t e = A(1), r = A(2);
+    q->p.cpu.gpr[4] = 0;
+    f_readdir(q);
+    uint32_t de = q->p.cpu.gpr[3];
+    if (de && e) memcpy(qd_ptr(q, e), qd_ptr(q, de), 8 + 256);
+    if (r) qd_w32(q, r, de ? e : 0);
+    RET(0);
 }
 static void f_closedir(qd_t *q)
 {
@@ -900,6 +945,30 @@ static void f_dlerror(qd_t *q)
     RET(dl_err_ptr);
 }
 static void f_dlclose(qd_t *q) { RET(0); }
+/* setjmp/longjmp on the PowerPC state: r1, r2, lr, cr, r13-r31 and f14-f31 in the buffer (Darwin's jmp_buf
+ * has room for 192 words); longjmp returns from the setjmp call again with r3 = val (1 for 0) */
+static void f_setjmp(qd_t *q)
+{
+    uint32_t b = A(0);
+    qrx_ppc_state_t *c = &q->p.cpu;
+    qd_w32(q, b, c->gpr[1]); qd_w32(q, b + 4, c->gpr[2]); qd_w32(q, b + 8, c->lr); qd_w32(q, b + 12, c->cr);
+    for (int r = 13; r < 32; r++) qd_w32(q, b + 16 + 4 * (r - 13), c->gpr[r]);
+    for (int f = 14; f < 32; f++) {
+        qd_w32(q, b + 96 + 8 * (f - 14), (uint32_t)(c->fpr[f] >> 32));
+        qd_w32(q, b + 100 + 8 * (f - 14), (uint32_t)c->fpr[f]);
+    }
+    RET(0);
+}
+static void f_longjmp(qd_t *q)
+{
+    uint32_t b = A(0), v = A(1);
+    qrx_ppc_state_t *c = &q->p.cpu;
+    c->gpr[1] = qd_r32(q, b); c->gpr[2] = qd_r32(q, b + 4); c->lr = qd_r32(q, b + 8); c->cr = qd_r32(q, b + 12);
+    for (int r = 13; r < 32; r++) c->gpr[r] = qd_r32(q, b + 16 + 4 * (r - 13));
+    for (int f = 14; f < 32; f++)
+        c->fpr[f] = (uint64_t)qd_r32(q, b + 96 + 8 * (f - 14)) << 32 | qd_r32(q, b + 100 + 8 * (f - 14));
+    RET(v ? v : 1);                     /* the stub's blr goes to the saved lr */
+}
 static void f_wait(qd_t *q) { if (A(0)) qd_w32(q, A(0), 0); RET((uint32_t)-1); }          /* no children */
 static void f_cxa_pure_virtual(qd_t *q) { fprintf(stderr, "qrx-darwin: pure virtual method called\n"); qd_exit(q, 134); }
 
@@ -1242,6 +1311,8 @@ const qd_export_t qd_libsystem[] = {
     { "___error", f_error }, { "_cerror", f_error },
     { "_exit", f_exit }, { "__exit", f__exit }, { "_abort", f_abort }, { "_atexit", f_atexit },
     { "___cxa_atexit", f_cxa_atexit }, { "___cxa_finalize", f_zero },
+    { "_setjmp", f_setjmp }, { "__setjmp", f_setjmp }, { "_sigsetjmp", f_setjmp }, { "___sigsetjmp", f_setjmp },
+    { "_longjmp", f_longjmp }, { "__longjmp", f_longjmp }, { "_siglongjmp", f_longjmp },
     { "_wait", f_wait }, { "___cxa_pure_virtual", f_cxa_pure_virtual },
     { "_dlopen", f_dlopen }, { "_dlsym", f_dlsym }, { "_dlerror", f_dlerror }, { "_dlclose", f_dlclose },
     { "_getenv", f_getenv }, { "_setenv", f_setenv }, { "_unsetenv", f_unsetenv },
@@ -1284,8 +1355,12 @@ const qd_export_t qd_libsystem[] = {
     { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
     { "_mkdir", f_mkdir }, { "_rename", f_rename }, { "_access", f_access }, { "_chdir", f_chdir },
     { "_getcwd", f_getcwd }, { "_isatty", f_isatty }, { "_dup", f_dup }, { "_dup2", f_dup2 },
-    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask },
-    { "_realpath", f_realpath }, { "_opendir", f_opendir }, { "_readdir", f_readdir }, { "_closedir", f_closedir },
+    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_mkstemp", f_mkstemp }, { "_mkdtemp", f_mkdtemp },
+    { "_realpath", f_realpath }, { "_opendir", f_opendir }, { "_readdir", f_readdir }, { "_readdir_r", f_readdir_r },
+    { "___udivdi3", f___udivdi3 }, { "___umoddi3", f___umoddi3 }, { "___divdi3", f___divdi3 }, { "___moddi3", f___moddi3 },
+    { "___cmpdi2", f___cmpdi2 }, { "___ucmpdi2", f___ucmpdi2 }, { "___floatdidf", f___floatdidf },
+    { "___floatundidf", f___floatundidf }, { "___fixdfdi", f___fixdfdi }, { "___fixunsdfdi", f___fixunsdfdi },
+    { "___ashldi3", f___ashldi3 }, { "___lshrdi3", f___lshrdi3 }, { "___ashrdi3", f___ashrdi3 }, { "_closedir", f_closedir },
     /* maths */
     { "_sin", f_sin }, { "_cos", f_cos }, { "_tan", f_tan }, { "_asin", f_asin }, { "_acos", f_acos },
     { "_atan", f_atan }, { "_sinh", f_sinh }, { "_cosh", f_cosh }, { "_tanh", f_tanh }, { "_exp", f_exp },
