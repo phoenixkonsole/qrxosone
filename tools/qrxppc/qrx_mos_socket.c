@@ -763,6 +763,13 @@ static uint32_t s_waitselect(qrx_mos_t *m)
     uint64_t now = qrx_mos_now_ms();
     if (!s)
         return 0;
+#ifndef __AROS__
+    /* a bsdsocket stack numbers an opener's sockets from 0, the host from 3 on: a program that
+     * counts its own (bebbosshd's nfds 1) would leave its socket out; up to AmiTCP's FD_SETSIZE */
+    for (k = (int)nfds; k < 64; k++)
+        if (s->open[k])
+            nfds = (uint32_t)k + 1u;
+#endif
     k = set_in(m, A(0), nfds, &r); if (k > max) max = k;
     k = set_in(m, A(1), nfds, &w); if (k > max) max = k;
     k = set_in(m, A(2), nfds, &e); if (k > max) max = k;

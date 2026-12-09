@@ -951,6 +951,16 @@ static uint32_t d_seek(qrx_mos_t *m)
     if (!f || f->is_std)
         return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
     f->ungot = -1;
+    if (m->cpu68_run) {
+        /* AmigaOS 3 (FFS, OFS, SFS): a position past the end is an error and the position stays;
+         * bebbossh seeks +1 in an empty known_hosts and then writes at 0 */
+        off_t cur = f_pos(f), size = f_size(f), target;
+        if (cur >= 0 && size >= 0) {
+            target = (whence == SEEK_SET ? 0 : whence == SEEK_END ? size : cur) + (off_t)pos;
+            if (target < 0 || target > size)
+                return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
+        }
+    }
     {
         off_t o;
         if (f_seek(f, pos, whence, &o) != 0)
@@ -1515,6 +1525,8 @@ static uint32_t d_exit(qrx_mos_t *m)
 #define NP_NAME 0x800003F4u
 #define NP_PRIORITY 0x800003F5u
 #define NP_ARGUMENTS 0x800003FDu
+#define NP_EXITCODE 0x80000400u
+#define NP_EXITDATA 0x80000401u
 #define NP_USERDATA 0x80000403u
 #define NP_TASKMSGPORT 0x80000405u
 #define NP_PPC_ARG1 0x8000044Du    /* ..NP_PPC_ARG8 = +7: r3..r10 of a PPC entry */
@@ -1609,6 +1621,10 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
         qrx_mos_wr8(m, p + 9, (uint8_t)v);
     if (tag_get(m, tags, NP_ARGUMENTS, &v))
         WR32(p + 204, v);
+    if (tag_get(m, tags, NP_EXITCODE, &v))
+        WR32(p + 196, v);                      /* pr_ExitCode (kept: not called at the end) */
+    if (tag_get(m, tags, NP_EXITDATA, &v))
+        WR32(p + 200, v);                      /* pr_ExitData: bebbosshd's shell task finds its channel there */
     return p;
 }
 
@@ -1694,6 +1710,17 @@ static uint32_t d_isinteractive(qrx_mos_t *m)
     return f && f->interactive ? DOSTRUE : 0;
 }
 
+/* fh is Input() with the argument line still in its buffer (qrx_mos_run) */
+static int args_left(qrx_mos_t *m, uint32_t fh)
+{
+    return m->in_args && fh == m->in_fh;
+}
+
+static int args_getc(qrx_mos_t *m)
+{
+    return m->mem[m->argstr + m->arglen - m->in_args--];
+}
+
 static uint32_t d_fgetc(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
@@ -1705,6 +1732,8 @@ static uint32_t d_fgetc(qrx_mos_t *m)
         f->ungot = -1;
         return (uint32_t)c;
     }
+    if (args_left(m, QRX_D(1)))
+        return (uint32_t)args_getc(m);
     if (f->fp == stdin)
         fflush(stdout);
     if (f->past_set)
@@ -1742,6 +1771,16 @@ static uint32_t d_fread(qrx_mos_t *m)
     uint64_t total = (uint64_t)bs * n;
     if (!f || !bs || total > 0xFFFFFFFFu || !qrx_mos_valid(m, buf, (uint32_t)total))
         return 0;
+    if (args_left(m, QRX_D(1))) {
+        uint32_t k = 0;
+        for (; k < (uint32_t)total && m->in_args; k++)
+            m->mem[buf + k] = (uint8_t)args_getc(m);
+        if (k < (uint32_t)total && !f->past_set) {
+            fflush(stdout);
+            k += (uint32_t)fread(m->mem + buf + k, 1, (uint32_t)total - k, f->fp);
+        }
+        return k / bs;
+    }
     if (f->fp == stdin)
         fflush(stdout);
     if (f->past_set)
@@ -1770,6 +1809,14 @@ static uint32_t d_fgets(qrx_mos_t *m)
     uint32_t buf = QRX_D(2), len = QRX_D(3);
     if (!f || len == 0 || !qrx_mos_valid(m, buf, len))
         return 0;
+    if (args_left(m, QRX_D(1))) {
+        uint32_t k = 0;
+        int c = 0;
+        while (k + 1 < len && m->in_args && c != '\n')
+            m->mem[buf + k++] = (uint8_t)(c = args_getc(m));
+        m->mem[buf + k] = 0;
+        return buf;
+    }
     if (f->fp == stdin)
         fflush(stdout);
     if (!fgets((char *)m->mem + buf, (int)len, f->fp))
@@ -1834,6 +1881,8 @@ static uint32_t d_vprintf(qrx_mos_t *m)
 static uint32_t d_flush(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (QRX_D(1) == m->in_fh)
+        m->in_args = 0;
     if (f)
         fflush(f->fp);
     return DOSTRUE;
@@ -2484,6 +2533,7 @@ static uint32_t d_readargs(qrx_mos_t *m)
         qrx_mos_get(m, src, line, len);
         line[len] = 0;
     } else {
+        m->in_args = 0;           /* ReadArgs reads the line out of Input()'s buffer */
         qrx_mos_str(m, m->argstr, line, sizeof(line));
     }
     p = line;

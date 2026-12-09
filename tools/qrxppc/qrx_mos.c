@@ -2782,6 +2782,10 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
         memcpy(m->mem + m->argstr, args, len);
     m->mem[m->argstr + len] = '\n';
     m->arglen = len + 1u;
+    /* RunCommand leaves the argument line in Input()'s buffer: FGetC/FGets/FRead see it first,
+     * Flush and ReadArgs drop it (bebbossh reads a character and flushes, so that its prompts read
+     * what the user types next) */
+    m->in_args = m->cpu68_run ? m->arglen : 0;
     qrx_mos_wr32(m, m->process + 204, m->argstr);  /* pr_Arguments */
     if (m->wb_start) {
         /* started from the Workbench: no CLI, and the WBStartup message waits on pr_MsgPort, as

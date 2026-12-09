@@ -235,6 +235,7 @@ typedef struct qrx_mos {
     char root[QRX_MOS_PATH];          /* host directory for unknown volumes */
     uint32_t argstr;
     uint32_t arglen;
+    uint32_t in_args;                 /* QRXOS3: the bytes of the argument line Input()'s buffer still holds */
     uint32_t prog_dir_lock;
 
     /* Signals of the running task (copied to/from tasks[cur] on a switch). */

@@ -80,5 +80,10 @@ done
 get comm/www/OpenURL-7.18.lha
 cp "$D/.dl/OpenURL-7.18/OpenURL/Libs/AmigaOS3/openurl.library" "$D/Libs68k/"
 readme comm/www/OpenURL-7.18 openurl
+# libcryptossh.library 1.50 (GPL): bebbossh, bebboscp, bebbosshd (the 68000 build; the archive
+# also has 020 and 060 ones)
+get comm/net/bebbossh.lha
+cp "$D/.dl/bebbossh/bebbossh/libcryptossh.library" "$D/Libs68k/"
+lic bebbossh "$D/.dl/bebbossh/bebbossh/COPYING"
 chmod -R a+rX "$D/Libs68k" "$D/Certs"
 echo "68k libraries in $D:"; ls -R "$D/Libs68k"

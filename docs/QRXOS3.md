@@ -655,3 +655,25 @@ too. What it needed:
 - Test certificates (os3-tests/discord/mkcerts.py) end in 2037: bebboget's TLS reads the dates
   with a 32-bit `time_t`, a certificate valid until 2049 counts as expired.
 
+## Input() buffer, Seek, NP_ExitData: bebbossh (2026-12-09)
+
+bebbossh, bebboscp and bebbosshkeygen (comm/net, libcryptossh.library in Libs68k) work in the
+QRXDesktop guest against OpenSSH. What they needed:
+
+- The argument line in `Input()`'s buffer: AmigaOS' RunCommand leaves it there, so `FGetC`, `FGets`
+  and `FRead` on `Input()` read it first, and `Flush(Input())` or `ReadArgs` drops it. bebbossh reads a
+  character and flushes at start, so that its "yes" prompt reads what the user types next. Before, the
+  `FGetC` waited on the console for a line (in a script: for good). `Read()` (unbuffered) does not see
+  the line.
+- `Seek` past the end of a file fails with ERROR_SEEK_ERROR, and the position stays, as on FFS/SFS
+  (AmigaOS 3 programs only; MorphOS programs keep the positions past the end that sqlite needs).
+  bebbossh seeks +1 in an empty known_hosts and then writes at 0; before, the file started with a 0 byte.
+- `CreateNewProc` takes `NP_ExitData` (pr_ExitData +200) and `NP_ExitCode` (+196). bebbosshd's shell
+  task finds its channel in pr_ExitData.
+- Host build: `WaitSelect` widens nfds to the open sockets below 64. A stack numbers an opener's
+  sockets from 0, Linux from 3, and bebbosshd passes nfds 1 for its first socket.
+
+Open: bebbosshd runs a command with native `SystemTags` and NIL: for input and output. Its own
+filehandles (fh_Type = a port in the guest, a packet console with ACTION_WAIT_CHAR...) would need a
+native handler that forwards to that port while the guest keeps running.
+
