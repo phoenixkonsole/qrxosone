@@ -863,6 +863,7 @@ FN(k_VirtualAlloc) {
 /* Decommitted pages come back zero when they are committed again, and Delphi's heap counts on it.
    Nothing is unmapped: a later commit there is what VirtualAlloc above answers. */
 FN(k_VirtualFree) {
+    if ((a[2] & 0x4000u) && qw_in_file_view(a[0])) { w->last_error = 87; return 0; }   /* not for file views */
     if (a[2] & 0x4000u) {               /* MEM_DECOMMIT */
         uint32_t i, from = a[0] & ~0xFFFu, n = (a[1] + (a[0] & 0xFFFu) + 0xFFFu) & ~0xFFFu;
         if (x86_is_mapped(C, from) && n && x86_is_mapped(C, from + n - 1u)) for (i = 0; i < n; i += 4u) WR32(from + i, 0);
