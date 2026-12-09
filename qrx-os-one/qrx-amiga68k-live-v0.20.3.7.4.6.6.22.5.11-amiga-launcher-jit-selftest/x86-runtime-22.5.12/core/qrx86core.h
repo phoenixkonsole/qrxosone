@@ -135,6 +135,7 @@ struct x86cpu {
     int stop;                            /* set by hooks to leave run() normally */
     int fault;
     uint32_t fault_eip, fault_addr;
+    int (*miss_hook)(x86cpu *c, uint32_t addr);   /* a read of unmapped memory: 1 when the hook mapped it */
     char fault_msg[96];
     int depth;                           /* nested guest calls */
     uint32_t cur_eip;                    /* eip of the instruction being executed */

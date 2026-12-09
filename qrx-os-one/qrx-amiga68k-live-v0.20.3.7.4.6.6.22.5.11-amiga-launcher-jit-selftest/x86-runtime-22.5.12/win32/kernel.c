@@ -305,6 +305,17 @@ uint32_t qw_data_import(qwin *w, const char *dll, const char *name)
     if (!strcmp(name, "__initenv") || !strcmp(name, "_environ")) { if (!g_initenv) { uint32_t arr = qw_data(w, 8); g_initenv = qw_data(w, 4); WR32(g_initenv, arr); } return g_initenv; }
     if (!strcmp(name, "__lc_codepage")) { static uint32_t g_codepage; if (!g_codepage) { g_codepage = qw_data(w, 4); WR32(g_codepage, 1252); } return g_codepage; }
     if (!strcmp(name, "__mb_cur_max")) { static uint32_t g_mbmax; if (!g_mbmax) { g_mbmax = qw_data(w, 4); WR32(g_mbmax, 1); } return g_mbmax; }
+    if (!strcmp(name, "_pctype") || !strcmp(name, "_pwctype")) {
+        /* MS ctype table (C locale): pointer to short[256], index -1 (EOF) in front */
+        static uint32_t g_pct, g_tab;
+        if (!g_pct) { int c; g_tab = qw_data(w, 2 * 257);
+            for (c = 0; c < 256; c++) { int f = 0;
+                if (c < 128) { if (isupper(c)) f |= 1; if (islower(c)) f |= 2; if (isdigit(c)) f |= 4; if (isspace(c)) f |= 8;
+                    if (ispunct(c)) f |= 0x10; if (iscntrl(c)) f |= 0x20; if (c == ' ') f |= 0x40; if (isxdigit(c)) f |= 0x80; if (isalpha(c)) f |= 0x100; }
+                x86_wr8(C, g_tab + 2 + 2 * c, (uint8_t)f); x86_wr8(C, g_tab + 3 + 2 * c, (uint8_t)(f >> 8)); }
+            g_pct = qw_data(w, 4); WR32(g_pct, g_tab + 2); }
+        return g_pct;
+    }
     if (!strcmp(name, "_adjust_fdiv")) { static uint32_t g_adj; if (!g_adj) g_adj = qw_data(w, 4); return g_adj; }   /* 0: no Pentium FDIV fix */
     if (!strcmp(name, "_mbctype")) { static uint32_t g_mbt; if (!g_mbt) g_mbt = qw_data(w, 260); return g_mbt; }
     if (!strcmp(name, "_fmode")) { if (!g_fmode) g_fmode = qw_data(w, 4); return g_fmode; }
@@ -343,6 +354,8 @@ static void build_args(qwin *w)
 FN(m___wgetmainargs) { build_args(w); WR32(a[0], g_argc); WR32(a[1], g_wargv); qw_data_import(w, 0, "__winitenv"); WR32(a[2], RD32(g_winitenv)); return 0; }
 FN(m___getmainargs) { build_args(w); WR32(a[0], g_argc); WR32(a[1], g_argv); qw_data_import(w, 0, "__initenv"); WR32(a[2], RD32(g_initenv)); return 0; }
 FN(m_nop) { UNUSED; return 0; }
+/* _clearfp, _statusfp: no floating-point exception flags are kept, so none are set */
+FN(m_zero_fp) { UNUSED; return 0; }
 FN(m_initterm) {
     uint32_t p;
     for (p = a[0]; p < a[1]; p += 4) { uint32_t fn = RD32(p); if (fn) qw_call(w, fn, 0, 0, 0, 0, 0); if (w->exiting || C->fault) break; }
@@ -640,6 +653,12 @@ FN(m_longjmp) {
     qw_api_jump();
     return val;
 }
+FN(m_pctype_func) { return RD32(qw_data_import(w, 0, "_pctype")); (void)a; }
+FN(m_isctype) { uint32_t t = RD32(qw_data_import(w, 0, "_pctype")); int c = (int)a[0];
+    if (c < -1 || c > 255) return 0; return (uint32_t)(x86_rd8(C, t + 2 * c) | (x86_rd8(C, t + 2 * c + 1) << 8)) & a[1]; }
+/* SEH frame handler of MSVC code: no scope-table walk; let the exception go on to the next handler */
+FN(m_except_handler3) { UNUSED; return 1; }
+FN(m_XcptFilter) { UNUSED; return 0; }
 FN(m_islower) { UNUSED; return (uint32_t)islower((int)(a[0] & 0xFF)); }
 FN(m_isupper) { UNUSED; return (uint32_t)isupper((int)(a[0] & 0xFF)); }
 FN(m_setmode) { UNUSED; return 0x8000u; }
@@ -820,12 +839,14 @@ FN(k_GetProcAddress) {
         return pe_export(w, m, n, 0);
     }
     if (a[0] < QW_MODBASE || idx >= QW_NKNOWN) return 0;
-    if (a[1] < 0x10000u) return 0;
-    qw_rd_str(w, a[1], n, 64);
+    if (a[1] < 0x10000u) snprintf(n, sizeof(n), "#%u", a[1]);   /* by ordinal: the tables name them "#n" */
+    else qw_rd_str(w, a[1], n, 64);
     e = qw_find_hle(known_dlls[idx], n);
     if (!e && qw_host_has(w, n)) return qw_thunk(w, known_dlls[idx], n);
     /* data exports too (msvcrt's __lc_codepage, _iob ...), as an import would get them */
     if (!e) { uint32_t d = qw_data_import(w, known_dlls[idx], n); if (d) return d; }
+    /* QRX_GPA_STUB: a thunk that reports the call, to list in one run all a program asks for */
+    if (!e && getenv("QRX_GPA_STUB")) { qw_log(w, "GetProcAddress(%s, %s): not implemented, stub", known_dlls[idx], n); return qw_thunk(w, known_dlls[idx], n); }
     if (!e) { if (w->verbose) qw_log(w, "GetProcAddress(%s, %s): not implemented", known_dlls[idx], n); return 0; }
     return qw_thunk(w, known_dlls[idx], n);
 }
@@ -1008,7 +1029,12 @@ FN(k_VirtualQuery) {
     for (i = 0; i < 28; i += 4) WR32(a[1] + i, 0);
     WR32(a[1], p); WR32(a[1] + 12, q - p);
     if (m || img) {
-        WR32(a[1] + 4, img ? w->image_base : p); WR32(a[1] + 8, img ? 0x80 : 0x04);
+        uint32_t base = p;
+        /* AllocationBase: where the mapped block starts (CRTs find their stack limit from it) */
+        if (!img) while (base >= 0x1000u && p - base < 0x04000000u && x86_is_mapped(C, base - 0x1000u)
+                         && !(w->image_size && base - 0x1000u - w->image_base < w->image_size)
+                         && !(base - 0x1000u >= QW_THUNK_BASE && base - 0x1000u < QW_THUNK_BASE + 0x01000000u)) base -= 0x1000u;
+        WR32(a[1] + 4, img ? w->image_base : base); WR32(a[1] + 8, img ? 0x80 : 0x04);
         WR32(a[1] + 16, 0x1000u); WR32(a[1] + 20, 0x04); WR32(a[1] + 24, img ? 0x1000000u : 0x20000u);
     } else WR32(a[1] + 16, 0x10000u), WR32(a[1] + 20, 0x01);                  /* MEM_FREE, PAGE_NOACCESS */
     return 28;
@@ -1144,6 +1170,10 @@ FWD(m_ismbcspace, "msvcrt", "isspace")
 FWD(m_terminate, "msvcrt", "abort")
 FWD(m_beginthreadex, "kernel32", "CreateThread")     /* same arguments, same stdcall start routine */
 FWD(m_endthreadex, "kernel32", "ExitThread")
+/* _beginthread(start, stack, arg): a thread whose cdecl start routine takes arg (the stack it
+   leaves is the thread's own end) */
+FN(m_beginthread) { uint32_t b[6]; b[0] = 0; b[1] = a[1]; b[2] = a[0]; b[3] = a[2]; b[4] = 0; b[5] = 0; return call_hle(w, "kernel32", "CreateThread", b); }
+FN(m_endthread) { uint32_t b[1]; b[0] = 0; return call_hle(w, "kernel32", "ExitThread", b); }
 FN(m_mbsinc) { (void)w; return a[0] + 1; }
 FN(m_mbsdec) { (void)w; return a[1] > a[0] ? a[1] - 1 : 0; }
 FN(m_mbclen) { UNUSED; return 1; }
@@ -1575,7 +1605,7 @@ const qhle qw_kernel32[] = {
     K("PulseEvent", k_PulseEvent, 1), K("WaitForSingleObject", k_WaitForSingleObject, 2), K("WaitForMultipleObjects", k_WaitForMultipleObjects, 4),
     K("GetStdHandle", k_GetStdHandle, 1), K("WriteFile", k_WriteFile, 5), K("CloseHandle", k_CloseHandle, 1),
     K("OutputDebugStringA", k_OutputDebugStringA, 1), K("OutputDebugStringW", k_OutputDebugStringW, 1), K("IsDebuggerPresent", k_IsDebuggerPresent, 0),
-    K("GetSystemInfo", k_GetSystemInfo, 1), K("RaiseException", k_RaiseException, 4), K("RtlUnwind", k_RtlUnwind, 4), K("QrxSehReturn", k_SehReturn, 0), { "kernel32", "QrxSehGuard", -1, k_SehGuard }, K("IsBadReadPtr", k_IsBadReadPtr, 2),
+    K("GetSystemInfo", k_GetSystemInfo, 1), K("RaiseException", k_RaiseException, 4), K("RtlUnwind", k_RtlUnwind, 4), K("QrxSehReturn", k_SehReturn, 0), { "kernel32", "QrxSehGuard", -1, k_SehGuard }, K("IsBadReadPtr", k_IsBadReadPtr, 2), K("IsBadHugeReadPtr", k_IsBadReadPtr, 2), K("IsBadHugeWritePtr", k_IsBadReadPtr, 2),
     K("QrxLauncherPlay", k_QrxLauncherPlay, 1),
     K("FindResourceW", k_FindResourceW, 3), K("LoadResource", k_LoadResource, 2), K("LockResource", k_LockResource, 1), K("SizeofResource", k_SizeofResource, 2),
     K("InterlockedIncrement", k_InterlockedIncrement, 1), K("InterlockedDecrement", k_InterlockedDecrement, 1),
@@ -1637,7 +1667,7 @@ static uint32_t s_ShellAboutW(qwin *w, uint32_t *a)
 }
 const qhle qw_misc[] = {
     MS("__wgetmainargs", m___wgetmainargs), MS("__getmainargs", m___getmainargs),
-    MS("__set_app_type", m_nop), MS("__setusermatherr", m_nop), MS("__lconv_init", m_nop), MS("_fpreset", m_nop),
+    MS("__set_app_type", m_nop), MS("__setusermatherr", m_nop), MS("__lconv_init", m_nop), MS("_fpreset", m_nop), MS("_clearfp", m_zero_fp), MS("_statusfp", m_zero_fp),
     MS("_EH_prolog", m_EH_prolog), 
     MS("_mbschr", m_mbschr), MS("_mbsrchr", m_mbsrchr), MS("_mbsstr", m_mbsstr), MS("_mbscmp", m_mbscmp), MS("_mbsicmp", m_mbsicmp),
     MS("_mbsnbcmp", m_mbsnbcmp), MS("_mbsnbicmp", m_mbsnbicmp), MS("_mbscspn", m_mbscspn), MS("_mbsspn", m_mbsspn), MS("_mbspbrk", m_mbspbrk),
@@ -1647,7 +1677,7 @@ const qhle qw_misc[] = {
     MS("?terminate@@YAXXZ", m_terminate), MS("__doserrno", m_doserrno), MS("__p___argc", m_p_argc), MS("__p___argv", m_p_argv),
     MS("__p__mbctype", m_p_mbctype), MS("_splitpath", m_splitpath), MS("_fullpath", m_fullpath),
     MS("gmtime", m_gmtime), MS("localtime", m_gmtime), MS("mktime", m_mktime), MS("strftime", m_strftime),
-    MS("_beginthreadex", m_beginthreadex), MS("_endthreadex", m_endthreadex),
+    MS("_beginthreadex", m_beginthreadex), MS("_beginthread", m_beginthread), MS("_endthread", m_endthread), MS("_endthreadex", m_endthreadex),
     MS("_initterm", m_initterm), MS("_initterm_e", m_initterm_e), MS("_onexit", m_onexit), MS("__dllonexit", m_dllonexit), MS("atexit", m_atexit),
     MS("exit", m_exit), MS("_exit", m__exit), MS("_cexit", m_nop), MS("_c_exit", m_nop), MS("abort", m_abort), MS("_amsg_exit", m_amsg_exit),
     MS("_lock", m_nop), MS("_unlock", m_nop), MS("signal", m_signal), MS("_controlfp", m_controlfp), MS("_control87", m_controlfp),
@@ -1671,7 +1701,7 @@ const qhle qw_misc[] = {
     MS("sqrt", m_sqrt), MS("floor", m_floor), MS("ceil", m_ceil), MS("fabs", m_fabs), MS("pow", m_pow), MS("fmod", m_fmod), MS("modf", m_modf),
     MS("_ftol", m_ftol), MS("_CIpow", m_CIpow), MS("_CIsin", m_CIsin), MS("_CIcos", m_CIcos), MS("_CItan", m_CItan), MS("_CIasin", m_CIasin), MS("_CIacos", m_CIacos), MS("_CIatan", m_CIatan), MS("_CIexp", m_CIexp), MS("_CIlog", m_CIlog), MS("_CIlog10", m_CIlog10), MS("_CIsqrt", m_CIsqrt), MS("_CIsinh", m_CIsinh), MS("_CIcosh", m_CIcosh), MS("_CItanh", m_CItanh), MS("_CIatan2", m_CIatan2), MS("_CIfmod", m_CIfmod),
     MS("bsearch", m_bsearch), MS("qsort", m_qsort), MS("_errno", m_errno),
-    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("isupper", m_isupper), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
+    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("__pctype_func", m_pctype_func), MS("_isctype", m_isctype), MS("_except_handler3", m_except_handler3), MS("_XcptFilter", m_XcptFilter), MS("isupper", m_isupper), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
     AD("RegOpenKeyExW", a_RegOpenKeyExW, 5), AD("RegCreateKeyExW", a_RegCreateKeyExW, 9), AD("RegCloseKey", a_RegCloseKey, 1),
     AD("RegQueryValueExW", a_RegQueryValueExW, 6), AD("RegSetValueExW", a_RegSetValueExW, 6),
     { "comctl32", "CreateStatusWindowW", 4, c_CreateStatusWindowW }, { "comctl32", "CreateStatusWindowA", 4, c_CreateStatusWindowA },

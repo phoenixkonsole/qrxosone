@@ -976,6 +976,40 @@ int qa_gui_wait(qa_ctx *q)
 static uint64_t i_lockpubscreen(qa_ctx *q) { return G(q)->screen; }
 static uint64_t i_getscreendrawinfo(qa_ctx *q) { return G(q)->dri; }
 static uint64_t i_screentofront(qa_ctx *q) { (void)q; return 0; }
+/* a Layer_Info of the program's own (no layers are made in it here), an AppWindow that never gets
+ * a drop: both just memory the program can free again */
+static uint64_t l_newlayerinfo(qa_ctx *q) { return qa_alloc(q, 256, 1); }
+/* a layer on the program's own bitmap (an off-screen buffer): its RastPort draws into the bitmap;
+ * drawing does not add the layer's position, so it serves layers at 0,0 (the usual case) */
+static uint64_t l_createlayer(qa_ctx *q)
+{
+    uint64_t bm = A(1), ly = qa_alloc(q, L->Layer_SIZE, 1), rp = qa_alloc(q, L->RastPort_SIZE, 1);
+    int32_t x0 = (int32_t)A(2), y0 = (int32_t)A(3), x1 = (int32_t)A(4), y1 = (int32_t)A(5);
+    if (!ly || !rp) return 0;
+    init_rastport(q, rp);
+    qa_wrptr(q, rp + L->RastPort_Layer, ly);
+    qa_wrptr(q, rp + L->RastPort_BitMap, bm);
+    qa_wrptr(q, ly + L->Layer_rp, rp);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinX, (uint16_t)x0);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinY, (uint16_t)y0);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxX, (uint16_t)x1);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxY, (uint16_t)y1);
+    qa_wr16(q, ly + L->Layer_Width, (uint16_t)(x1 - x0 + 1));
+    qa_wr16(q, ly + L->Layer_Height, (uint16_t)(y1 - y0 + 1));
+    qa_wr16(q, ly + L->Layer_Flags, (uint16_t)A(6));
+    if (q->trace && (x0 || y0)) qa_log(q, "CreateUpfrontLayer at %d,%d: drawing is not offset", x0, y0);
+    return ly;
+}
+static uint64_t l_deletelayer(qa_ctx *q)
+{
+    uint64_t ly = A(1);
+    if (!ly) return 0;
+    qa_free(q, qa_rdptr(q, ly + L->Layer_rp));
+    qa_free(q, ly);
+    return 1;
+}
+static uint64_t g_freearg0(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 1; }
+static uint64_t w_addappwindow(qa_ctx *q) { return qa_alloc(q, 64, 1); }
 /* a program's own screen is the Workbench screen on QRXDesktop: its windows open there */
 static uint64_t i_openscreen(qa_ctx *q)
 {
@@ -1773,6 +1807,9 @@ static const impl_t impl[] = {
     { "DisownBlitter", g_zero }, { "SetWriteMask", g_one }, { "LockLayerRom", g_zero }, { "UnlockLayerRom", g_zero },
     { "GetVPModeID", g_zero }, { "SetMaxPen", g_zero }, { "WaitBOVP", g_zero },
     /* layers */
+    { "NewLayerInfo", l_newlayerinfo }, { "CreateUpfrontLayer", l_createlayer }, { "CreateBehindLayer", l_createlayer },
+    { "CreateUpfrontLayerTagList", l_createlayer }, { "CreateBehindLayerTagList", l_createlayer }, { "DeleteLayer", l_deletelayer }, { "DisposeLayerInfo", g_freearg0 },
+    { "AddAppWindowA", w_addappwindow }, { "RemoveAppWindow", g_freearg0 },
     { "LockLayer", g_zero }, { "UnlockLayer", g_zero }, { "LockLayerInfo", g_zero }, { "UnlockLayerInfo", g_zero },
     { "InstallClipRegion", g_zero }, { "InstallLayerHook", g_zero },
     /* graphics regions: no clipping */
