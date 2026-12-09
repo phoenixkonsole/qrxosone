@@ -26,6 +26,7 @@ typedef struct x64mem {
     x86page **l1[X64_L1];       /* l1[a >> 36][(a >> 24) & 4095] -> 4096 pages */
     uint32_t serial;            /* bumped on every unmap/protect: other threads flush their TLBs */
     int refs;
+    uint64_t id;                /* a unique number: the block cache tells address spaces apart by it */
 } x64mem;
 typedef int (*x64_hook_fn)(x64cpu *c);               /* SYSCALL: return 0 to fault */
 typedef int (*x64_int_fn)(x64cpu *c, int vector);    /* INT n: return 0 to fault */
