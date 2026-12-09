@@ -36,7 +36,8 @@ cp "$A"/C/* "$SYS/C/"
 cp "$MOS" "$SYS/C/QRXMorphOS"
 WBOPEN="$(dirname "$MOS")/WBOpen"   # build64.sh: a Workbench start without Wanderer
 [ -f "$WBOPEN" ] && cp "$WBOPEN" "$SYS/C/WBOpen" && \
-    cp "$A/Libs/workbench.library" "$A/Libs/icon.library" "$SYS/Libs/" 2>/dev/null
+    cp "$A/Libs/workbench.library" "$A/Libs/icon.library" "$A/Libs/gadtools.library" "$SYS/Libs/" 2>/dev/null
+# (gadtools: con-handler builds the menu of its window with it and calls it without checking)
 # a tool icon (WBTOOL, classic DiskObject with one 16x8 image): without one the Workbench
 # starts a program as a CLI program, as on AmigaOS
 python3 -I - "$SYS/MorphOS/wbstart.info" <<'PYEOF'
@@ -92,9 +93,12 @@ check "MorphOS programs started by name (no QRXMorphOS prefix)" "$W/direct.txt" 
     "Hello from MorphOS PPC code on QRX!" 'direct "ohne Praefix"' "FILE=direct.txt" "COUNT=7" \
     "libtest: 0 failure(s)" "power off"
 if [ -f "$SYS/C/WBOpen" ]; then
-    GUI_MODULES="$GUI" boot 1 'WBOpen SYS:MorphOS/wbstart\nWait 20\nType T:wbstart.log\nshutdown\n' > "$W/wb.txt" 2>&1
+    GUI_MODULES="$GUI" boot 1 'WBOpen SYS:MorphOS/wbstart\nWait 30\nType T:wbstart.log\nType T:wbstart.done\nshutdown\n' \
+        > "$W/wb.txt" 2>&1
+    # wbstart.done: its console output (a CON: window, as the Workbench gives) came back
     check "MorphOS program started from the Workbench (WBStartup, no prefix)" "$W/wb.txt" \
-        "WBOpen SYS:MorphOS/wbstart: started" "wbstart: from the Workbench, wbstart in " "power off"
+        "WBOpen SYS:MorphOS/wbstart: started" "wbstart: from the Workbench, wbstart in " \
+        "wbstart: console output done" "power off"
 fi
 echo "$fail failures"
 exit $((fail != 0))
