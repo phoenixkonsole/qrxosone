@@ -2114,3 +2114,42 @@ static int qrx_shell_set_wallpaper(const char *path)
     save_preferences();
     return 1;
 }
+
+/* ---- One look for everything: the Intuition window decorator follows the desktop's look.
+ * QRX, WIN and MAC are the themes in SYS:Themes (themes/make-themes.py), AMI is bare Intuition.
+ * C:Decoration (patched, see aros-qrx/aros-5b5fd4c-qrx-intuition-decor-switch.patch) redecorates
+ * the windows that are already open; without it (QRX OS One 32) nothing happens. */
+static int g_decor_applied = -1;
+
+static void qrx_decor_apply(void)
+{
+    static const char *const theme[] = { "QRX", "WIN", "MAC" };
+    char cmd[64], dir[32];
+    BPTR lock, in, out;
+
+    if (g_decor_applied == (int)g_look)
+        return;
+    lock = Lock((STRPTR)"C:Decoration", ACCESS_READ);
+    if (!lock)
+        return;
+    UnLock(lock);
+    if (g_look == LOOK_AMIGAOS || (int)g_look < 0 || (int)g_look > 2) {
+        strcpy(cmd, "C:Decoration BUILTIN");
+    } else {
+        snprintf(dir, sizeof(dir), "SYS:Themes/%s", theme[g_look]);
+        lock = Lock((STRPTR)dir, ACCESS_READ);
+        if (!lock)
+            return;
+        UnLock(lock);
+        snprintf(cmd, sizeof(cmd), "C:Decoration %s", dir);
+    }
+    g_decor_applied = (int)g_look;
+    in = Open((STRPTR)"NIL:", MODE_OLDFILE);
+    out = Open((STRPTR)"NIL:", MODE_NEWFILE);
+    /* Decoration detaches itself the first time and only passes the theme on later,
+     * so this returns quickly; synchronous keeps two switches from racing (and a
+     * synchronous SystemTags() leaves the streams to us) */
+    SystemTags((STRPTR)cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out, TAG_DONE);
+    if (in) Close(in);
+    if (out) Close(out);
+}

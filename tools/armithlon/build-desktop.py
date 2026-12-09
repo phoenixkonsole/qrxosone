@@ -391,7 +391,7 @@ assert s.count('WindowToFront(g_terminal)')>=1
 s=s.replace('WindowToFront(g_terminal)','ShowWindow(g_terminal,WINDOW_FRONTMOST);WindowToFront(g_terminal)')
 # The shell (tools/armithlon/desktop/qrx_shell.c): taskbar with window previews, the home menu,
 # the overview, wallpapers from pictures. The desktop window stays behind every other window.
-patch('static int g_archive_menu = 0;','static int g_archive_menu = 0;\nstatic int qrx_shell_is_picture(const char *name);\nstatic int qrx_shell_set_wallpaper(const char *path);')
+patch('static int g_archive_menu = 0;','static int g_archive_menu = 0;\nstatic int qrx_shell_is_picture(const char *name);\nstatic int qrx_shell_set_wallpaper(const char *path);\nstatic void qrx_decor_apply(void);')
 patch('''    return qrx_archive_kind(g_file_entries[index].name) != QRX_ARCH_NONE ? 2 : 4;''','''    if (qrx_shell_is_picture(g_file_entries[index].name)) return 2;
     return qrx_archive_kind(g_file_entries[index].name) != QRX_ARCH_NONE ? 2 : 4;''')
 patch('''    if (index < 0 || index >= g_file_count) return "";
@@ -422,6 +422,23 @@ patch('''    qrx_pointer_apply();
     qrx_shell_open();
 
     while (running) {''')
+# One look for everything: Intuition's window decorator follows the desktop's look (qrx_decor_apply)
+patch('''static void set_look(enum LookFeel look) {
+    g_look = look;
+    apply_look_palette();''','''static void set_look(enum LookFeel look) {
+    g_look = look;
+    qrx_decor_apply();
+    apply_look_palette();''')
+patch('''            g_look = look;
+            snprintf(buf, sizeof(buf), "Look & Feel -> %s", look_name(g_look));''','''            g_look = look;
+            qrx_decor_apply();
+            snprintf(buf, sizeof(buf), "Look & Feel -> %s", look_name(g_look));''')
+patch('''    qrx_pointer_apply();
+    qrx_shell_open();
+''','''    qrx_pointer_apply();
+    qrx_shell_open();
+    qrx_decor_apply();
+''')
 patch('''        wait_mask = term_sig | desk_sig | files_sig | (g_look_port ? 1UL << g_look_port->mp_SigBit : 0);
         signals = Wait(wait_mask);''','''        wait_mask = term_sig | desk_sig | files_sig | (g_look_port ? 1UL << g_look_port->mp_SigBit : 0) | qrx_shell_sigmask();
         signals = Wait(wait_mask);
