@@ -728,6 +728,20 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   mit 64-Bit-Ergebnis in r3:r4), Hints. Joysticks: keine. RWops im SDL2-Layout (Datei, Speicher; die
   Funktionszeiger im RWops zeigen auf die eigenen Vektoren), SDL_LoadWAV_RW, SDL_BuildAudioCVT/
   ConvertAudio, SDL_ConvertSurfaceFormat. Noch nicht: SDL_vsnprintf/vsscanf, Atomics.
+- `ixemul.library` (2026-12-09, `qrx_mos_ixemul.c`): MorphOS' native ixemul (v50+). Programme rufen
+  nicht über Vektoren: der Startcode nimmt die Funktionstabelle von Basis+36 (`basearray`), jeder
+  libc-Stub lädt Eintrag n-1 für Funktion n aus ixemuls `include/sys/syscall.def` und springt (SysV).
+  Startpfad: `__init_stk_limit` (Grenze 0: kein Stack-Wachstum), `__stkext_startup` springt mit
+  denselben Argumenten nach r10, `ix_startup(aline, alen, expand, wb, start_stdio, &errno)` baut
+  argv und ruft start_stdio, das `ix_get_vars` nach `_ctype_`, SysBase, DOSBase, `__sF` fragt.
+  Umgesetzt ist, was Terminalprogramme brauchen: Speicher, Zeichenketten, printf-Familie (auch
+  va_list), Dateien als Host-Deskriptoren (ixemul-Namen: `/vol/x` ist `vol:x`), stat, die Konsole
+  (tcgetattr/tcsetattr schalten den Rohmodus, poll wartet auf die Konsole, `__srget` liest);
+  auf AROS über SetMode/WaitForChar/Read des Konsolenfensters, wobei Output() gelesen wird, wenn
+  Input() keine Konsole ist (`<>CON:` aus einem Skript), die Fenstergröße kommt aus der
+  Fenstergrenzen-Abfrage (CSI 0 q), und CHA (CSI n G) wird zu CUP, Scrollbereiche und private
+  Modi entfallen. Keine Prozesse (fork/exec/pipe: ENOSYS), keine Sockets. Nummern, die die
+  öffentliche syscall.def nicht hat: 595 (ix_get_long, errno bei +3244), 688 stpcpy, 754 poll.
 - `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
   Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
   IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.

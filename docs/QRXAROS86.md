@@ -170,10 +170,36 @@ stack") and shows its requester natively.
 WhatsAmi (x86_64 and AArch64) now draws its whole main window and gets as far as resolving
 web.whatsapp.com, which this test environment does not resolve ("Nie znaleziono web.whatsapp.com
 (DNS)"); in QRX OS One 64 it runs as a native window on QRXDesktop. Amigram x86_64 connects,
-sends and receives on the host; Amigram i386 appears to compare Errno() with the Linux numbers 115/11
-instead of the AmiTCP ones, so its non-blocking connect fails.
+sends and receives on the host. i386 programs (ABI v0) number errno as Linux does (posixc's errno.h
+of the alt-abiv0 branch: EINPROGRESS 115, EAGAIN 11), so bsdsocket reports that numbering to them;
+with it Amigram i386 connects, sends and receives as the x86_64 build does. Its status line
+overlapping the last instruction line is the program's own layout (it draws it 4 pixels below).
 
 ![WhatsAmi (AROS x86_64) in QRX OS One 64](aminet/whatsami-aros64-qrxaros86.png)
+
+### Libraries from disk, commodities (2026-12-09)
+
+- **AROS libraries from disk** (x86_64): OpenLibrary of a name this layer does not provide looks
+  for an AROS ELF library as LDDemon does (the name as given, PROGDIR:, PROGDIR:Libs/, LIBS:),
+  loads it after the program, finds its ROMTag (RTF_AUTOINIT), builds the base from the InitTable
+  (the function table's pointers are the jump table), runs InitLib(base, seglist, SysBase) and
+  then the library's Open vector, with the base in %r12 as AROS x86_64 passes it. The library's
+  code then runs like the program's and calls this layer's libraries. edgesnap.library 2.28 runs
+  this way.
+- **commodities.library**: brokers and objects (CxBroker, CreateCxObj for filters, senders,
+  translators, custom objects, ActivateCxObj, AttachCxObj, DeleteCxObjAll, ParseIX...) exist and
+  report no errors, so a commodity starts and waits; no input events reach them yet.
+- **intuition**: IntuitionBase FirstScreen/ActiveScreen/ActiveWindow follow the open windows
+  (LockIBase, ActivateWindow), LockPubScreenList gives the one public screen "Workbench".
+- **Waiting with nothing to wait for** (no window, no timer: a commodity in the background)
+  blocks until Ctrl-C in QRX OS One 64, which now reaches the program as SIGBREAKF_CTRL_C; on
+  Linux it ends at the run limit.
+- **PROGDIR:** in QRX OS One 64 is the full name of the program's drawer (AROS has no "."), so
+  a Workbench start gets a real lock.
+
+EdgeSnap (x86_64) starts in QRX OS One 64 as a commodity with its edgesnap.library and waits;
+esnaptest passes 53 checks, not the ones on the stacking order of windows ("behind A and B").
+EdgeSnapPrefs and InstallerLG need muimaster.library (MUI).
 
 ## Roadmap
 
