@@ -21,6 +21,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/time.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
@@ -113,7 +114,8 @@ typedef struct {
 #define OF_FOREIGN 2u   /* someone else's (a Zune window): never touch its port */
 #define OF_CONTEXT 4u   /* a GadTools context gadget: FreeGadgets on cleanup */
 #define OF_PLANAR 8u    /* a guest planar BitMap wrapped for the host */
-#define OF_USERPORT 16u /* WIN: the IDCMP port is the program's (WA_UserPort), shared */
+#define OF_USERPORT 16u
+#define OF_IMPORT 32u   /* GAD: the program's own struct Gadget, rebuilt on the host (it keeps its memory) */ /* WIN: the IDCMP port is the program's (WA_UserPort), shared */
 
 #define MAX_OBJ 2048
 
@@ -624,6 +626,8 @@ static int is_public_screen(struct Screen *scr)
 static void sync_menus(qrx_mos_t *m, struct Menu *h);
 static struct Gadget *host_gad(qrx_mos_t *m, uint32_t g);
 static void sync_gadget(qrx_mos_t *m, gobj_t *o);
+static struct Gadget *host_chain(qrx_mos_t *m, uint32_t g, int32_t count);
+static struct TextAttr *host_textattr(qrx_mos_t *m, gobj_t *o, uint32_t gta);
 
 /* ---------------------------------------------------------------- IDCMP */
 
@@ -932,7 +936,7 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
             ht[n].ti_Tag = WA_CustomScreen;
             ht[n++].ti_Data = (IPTR)host_scr(m, scr);
         }
-        if (host_gad(m, RD32(nw + 18))) {
+        if (host_chain(m, RD32(nw + 18), -1)) {
             ht[n].ti_Tag = WA_Gadgets;
             ht[n++].ti_Data = (IPTR)host_gad(m, RD32(nw + 18));
         }
@@ -990,7 +994,7 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
             }
             break;
         case 0x8000006Cu: /* WA_Gadgets */
-            if (host_gad(m, d)) {
+            if (host_chain(m, d, -1)) {
                 ht[n].ti_Tag = t;
                 ht[n++].ti_Data = (IPTR)host_gad(m, d);
             }
@@ -1885,13 +1889,165 @@ static void mirror_chain(qrx_mos_t *m, struct Gadget *h)
     }
 }
 
+/* The program's own gadgets (struct Gadget it filled in itself, linked behind a GadTools context
+ * as BitSkim does with its image buttons): a host copy with its Images, Borders and IntuiTexts.
+ * Boolean gadgets without SpecialInfo only; NextGadget is set by host_chain. */
+static struct Image *imp_image(qrx_mos_t *m, gobj_t *o, uint32_t gi)
+{
+    struct Image *first = NULL, **link = &first;
+    int n = 0;
+    while (gi && qrx_mos_valid(m, gi, 20) && n++ < 16) {
+        struct Image *im = (struct Image *)keep_alloc(o, sizeof(*im));
+        uint32_t w = RD16(gi + 4), h = RD16(gi + 6), d = RD16(gi + 8), data = RD32(gi + 10);
+        uint32_t bytes = (w + 15u) / 16u * 2u * h * d;
+        if (!im)
+            break;
+        im->LeftEdge = (WORD)RD16(gi);
+        im->TopEdge = (WORD)RD16(gi + 2);
+        im->Width = (WORD)w;
+        im->Height = (WORD)h;
+        im->Depth = (WORD)d;
+        im->PlanePick = qrx_mos_rd8(m, gi + 14);
+        im->PlaneOnOff = qrx_mos_rd8(m, gi + 15);
+        if (data && bytes && bytes <= (1u << 22) && qrx_mos_valid(m, data, bytes)) {
+            UWORD *pd = (UWORD *)keep_alloc(o, bytes);
+            uint32_t k;
+            if (pd)
+                for (k = 0; k < bytes / 2u; k++)
+                    pd[k] = (UWORD)RD16(data + k * 2u);
+            im->ImageData = pd;
+        }
+        *link = im;
+        link = &im->NextImage;
+        gi = RD32(gi + 16);
+    }
+    return first;
+}
+
+static struct Border *imp_border(qrx_mos_t *m, gobj_t *o, uint32_t gb)
+{
+    struct Border *first = NULL, **link = &first;
+    int n = 0;
+    while (gb && qrx_mos_valid(m, gb, 16) && n++ < 16) {
+        struct Border *b = (struct Border *)keep_alloc(o, sizeof(*b));
+        uint32_t cnt = qrx_mos_rd8(m, gb + 7), xy = RD32(gb + 8), k;
+        if (!b)
+            break;
+        b->LeftEdge = (WORD)RD16(gb);
+        b->TopEdge = (WORD)RD16(gb + 2);
+        b->FrontPen = qrx_mos_rd8(m, gb + 4);
+        b->BackPen = qrx_mos_rd8(m, gb + 5);
+        b->DrawMode = qrx_mos_rd8(m, gb + 6);
+        if (xy && cnt && qrx_mos_valid(m, xy, cnt * 4u)) {
+            WORD *p = (WORD *)keep_alloc(o, cnt * 2u * sizeof(WORD));
+            if (p) {
+                for (k = 0; k < cnt * 2u; k++)
+                    p[k] = (WORD)RD16(xy + k * 2u);
+                b->XY = p;
+                b->Count = (BYTE)cnt;
+            }
+        }
+        *link = b;
+        link = &b->NextBorder;
+        gb = RD32(gb + 12);
+    }
+    return first;
+}
+
+static struct IntuiText *imp_itext(qrx_mos_t *m, gobj_t *o, uint32_t gt)
+{
+    struct IntuiText *first = NULL, **link = &first;
+    int n = 0;
+    while (gt && qrx_mos_valid(m, gt, 20) && n++ < 16) {
+        struct IntuiText *it = (struct IntuiText *)keep_alloc(o, sizeof(*it));
+        if (!it)
+            break;
+        it->FrontPen = qrx_mos_rd8(m, gt);
+        it->BackPen = qrx_mos_rd8(m, gt + 1);
+        it->DrawMode = qrx_mos_rd8(m, gt + 2);
+        it->LeftEdge = (WORD)RD16(gt + 4);
+        it->TopEdge = (WORD)RD16(gt + 6);
+        it->ITextFont = host_textattr(m, o, RD32(gt + 8));
+        it->IText = (STRPTR)G(RD32(gt + 12));
+        *link = it;
+        link = &it->NextText;
+        gt = RD32(gt + 16);
+    }
+    return first;
+}
+
+static struct Gadget *import_gadget(qrx_mos_t *m, uint32_t g)
+{
+    struct Gadget *h = host_gad(m, g);
+    gobj_t *o;
+    uint16_t flags, type;
+    if (h || !g || !qrx_mos_valid(m, g, 44))
+        return h;
+    flags = RD16(g + 12);
+    type = RD16(g + 16);
+    if ((type & GTYP_GTYPEMASK) != GTYP_BOOLGADGET || RD32(g + 34)) {
+        if (m->trace)
+            qrx_mos_log(m, "gadget %08x of type %04x is the program's own: not rebuilt", g, type);
+        return NULL;
+    }
+    if (!(o = add_obj(m, K_GAD, g, NULL)))
+        return NULL;
+    h = (struct Gadget *)keep_alloc(o, sizeof(*h));
+    if (!h) {
+        drop_obj(o);
+        return NULL;
+    }
+    o->host = h;
+    o->flags |= OF_IMPORT;
+    h->LeftEdge = (WORD)RD16(g + 4);
+    h->TopEdge = (WORD)RD16(g + 6);
+    h->Width = (WORD)RD16(g + 8);
+    h->Height = (WORD)RD16(g + 10);
+    h->Flags = flags;
+    h->Activation = RD16(g + 14);
+    h->GadgetType = type & ~GTYP_SYSTYPEMASK;
+    if (flags & GFLG_GADGIMAGE) {
+        h->GadgetRender = imp_image(m, o, RD32(g + 18));
+        if ((flags & GFLG_GADGHIGHBITS) == GFLG_GADGHIMAGE)
+            h->SelectRender = imp_image(m, o, RD32(g + 22));
+    } else {
+        h->GadgetRender = imp_border(m, o, RD32(g + 18));
+        if ((flags & GFLG_GADGHIGHBITS) == GFLG_GADGHIMAGE)
+            h->SelectRender = imp_border(m, o, RD32(g + 22));
+    }
+    h->GadgetText = imp_itext(m, o, RD32(g + 26));
+    h->MutualExclude = (LONG)RD32(g + 30);
+    h->GadgetID = RD16(g + 38);
+    h->UserData = (APTR)(IPTR)RD32(g + 40);
+    return h;
+}
+
+/* the host list from guest gadget g on, linked like the guest's (count gadgets, -1 all); the
+ * program's own gadgets are rebuilt on the way. Returns the host gadget of g. */
+static struct Gadget *host_chain(qrx_mos_t *m, uint32_t g, int32_t count)
+{
+    struct Gadget *first = NULL, *prev = NULL, *h;
+    uint32_t guard = 0;
+    for (; g && count != 0 && guard++ < 1024; g = RD32(g), count--) {
+        if (!(h = import_gadget(m, g)))
+            break;
+        if (!first)
+            first = h;
+        if (prev && prev->NextGadget != h)
+            prev->NextGadget = h;
+        prev = h;
+    }
+    return first;
+}
+
 static void unmirror_gadget(qrx_mos_t *m, gobj_t *o)
 {
     if (o->a)
         qrx_mos_dealloc(m, o->a);
     if (o->c)
         qrx_mos_dealloc(m, o->c);
-    qrx_mos_dealloc(m, o->guest);
+    if (!(o->flags & OF_IMPORT))
+        qrx_mos_dealloc(m, o->guest);
     drop_obj(o);
 }
 
@@ -2021,10 +2177,17 @@ static uint32_t gt_createcontext(qrx_mos_t *m)
 static uint32_t gt_creategadget(qrx_mos_t *m)
 {
     uint32_t ng = QRX_A(1), prevg = QRX_A(0);
-    struct Gadget *prev = host_gad(m, prevg), *h;
+    struct Gadget *prev = host_gad(m, prevg) ? host_gad(m, prevg) : import_gadget(m, prevg), *h;
     struct NewGadget hng;
     struct TagItem *t;
     gobj_t tmp, *vi, *o;
+    if (prevg && !prev && m->trace) {
+        uint32_t k;
+        char hex[200];
+        for (k = 0; k < 44; k += 4)
+            snprintf(hex + k / 4 * 9, 10, "%08x ", RD32(prevg + k));
+        qrx_mos_log(m, "CreateGadgetA: previous %08x is not a gadget of GadTools: %s", prevg, hex);
+    }
     if (!libs_ok(m) || !GadToolsBase || !ng || (prevg && !prev))
         return 0;
     memset(&tmp, 0, sizeof(tmp));   /* collects what the gadget keeps */
@@ -2187,7 +2350,7 @@ static uint32_t gt_drawbevelbox(qrx_mos_t *m)
 static uint32_t i_addglist(qrx_mos_t *m)
 {
     struct Window *w = host_win(m, QRX_A(0));
-    struct Gadget *g = host_gad(m, QRX_A(1));
+    struct Gadget *g = host_chain(m, QRX_A(1), (int32_t)QRX_D(1));
     if (!w || !g)
         return (uint32_t)-1;
     return AddGList(w, g, QRX_D(0), (LONG)QRX_D(1), NULL);
@@ -2607,7 +2770,7 @@ static uint32_t i_drawimage(qrx_mos_t *m)
 static uint32_t i_addgadget(qrx_mos_t *m)
 {
     struct Window *w = host_win(m, QRX_A(0));
-    struct Gadget *g = host_gad(m, QRX_A(1));
+    struct Gadget *g = import_gadget(m, QRX_A(1));
     if (!w || !g)
         return (uint32_t)-1;
     return AddGList(w, g, QRX_D(0), 1, NULL);
@@ -5352,6 +5515,16 @@ const qrx_mos_libdef_t qrx_mos_intuition_lib = {
     sizeof(intuition_funcs) / sizeof(intuition_funcs[0])
 };
 
+/* VBeamPos(): the beam's line on a PAL display (312 lines, 50 frames a second) from the clock;
+ * BitSkim and others take it as a little randomness */
+static uint32_t g_vbeampos(qrx_mos_t *m)
+{
+    struct timespec ts;
+    (void)m;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)(ts.tv_nsec / 1000 % 20000) * 312u / 20000u);
+}
+
 static const qrx_mos_func_t graphics_funcs[] = {
     { -30, "BltBitMap", g_bltbitmap, 0 },
     { -54, "TextLength", g_textlength, 0 },
@@ -5366,6 +5539,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -240, "Move", g_move, 0 },
     { -246, "Draw", g_draw, 0 },
     { -270, "WaitTOF", g_waittof, 0 },
+    { -384, "VBeamPos", g_vbeampos, 0 },
     { -222, "LoadView", g_nop, 0 },          /* the chips' own display is the program's copper list (QRXOS3) */
     { -306, "RectFill", g_rectfill, 0 },
     { -36, "BltTemplate", g_blttemplate, 0 },

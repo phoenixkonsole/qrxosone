@@ -677,3 +677,15 @@ Open: bebbosshd runs a command with native `SystemTags` and NIL: for input and o
 filehandles (fh_Type = a port in the guest, a packet console with ACTION_WAIT_CHAR...) would need a
 native handler that forwards to that port while the guest keeps running.
 
+## Program gadgets, VBeamPos, ENVARC: BitSkim (2026-12-09)
+
+- A program's own `struct Gadget` (a boolean gadget it filled in itself, with Images, Borders or
+  IntuiTexts) is rebuilt on the host when it is a GadTools gadget's `previous`, is in a window's
+  gadget list (`WA_Gadgets`, NewWindow) or goes to `AddGList`/`AddGadget`. The host list follows the
+  guest's links. BitSkim hangs its arrow buttons behind the GadTools context. Before, `CreateGadgetA`
+  refused a `previous` it did not know, and BitSkim quit. Proportional and string gadgets of the
+  program's own are not rebuilt yet (logged with --trace).
+- graphics `VBeamPos` (-384): the beam line of a PAL frame from the clock.
+- QRX OS One 64 assigns `ENVARC:` to SYS:Prefs/Env-Archive and copies it to ENV: at boot, as AmigaOS
+  does (build-qrxos64.sh). Programs that keep settings there (BitSkim, bebbossh) now find it.
+
