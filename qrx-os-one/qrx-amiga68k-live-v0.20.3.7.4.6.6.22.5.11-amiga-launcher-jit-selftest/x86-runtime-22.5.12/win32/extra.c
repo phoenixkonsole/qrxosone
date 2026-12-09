@@ -179,6 +179,13 @@ FN(x_GetWindowInfo) {
     return 1;
 }
 FN(x_SetThreadExecutionState) { UNUSED; return 0x80000000u; }   /* the previous state: ES_CONTINUOUS */
+/* BeginUpdateResource: programs' resources are not rewritten (an installer's affiliate plug-in
+   stamps its own .exe so); it fails as for a file that is in use */
+FN(x_BeginUpdateResource) { UNUSED; w->last_error = 32; return 0; }
+FN(x_UpdateResource) { UNUSED; w->last_error = 6; return 0; }
+/* (MSGBOXPARAMSA *): as MessageBoxA with the owner, text, caption and style */
+FN(x_MessageBoxIndirectA) { uint32_t p = a[0], b[16] = { 0 }; if (!p) return 0; b[0] = RD32(p + 4); b[1] = RD32(p + 12); b[2] = RD32(p + 16); b[3] = RD32(p + 20); return hcall(w, "user32", "MessageBoxA", b); }
+FN(x_MessageBoxIndirectW) { uint32_t p = a[0], b[16] = { 0 }; if (!p) return 0; b[0] = RD32(p + 4); b[1] = RD32(p + 12); b[2] = RD32(p + 16); b[3] = RD32(p + 20); return hcall(w, "user32", "MessageBoxW", b); }
 /* GetIconInfo: an icon, hot spot in the middle of 32x32, no bitmaps to read */
 FN(x_GetIconInfo) { UNUSED; if (!a[0] || !a[1]) return 0; WR32(a[1], 1); WR32(a[1] + 4, 16); WR32(a[1] + 8, 16); WR32(a[1] + 12, 0); WR32(a[1] + 16, 0); return 1; }
 FN(x_mm_nodriver) { UNUSED; return 6; }                 /* MMSYSERR_NODRIVER */
@@ -374,6 +381,7 @@ FN(x_CreateDIBSection) {                 /* (hdc, BITMAPINFO*, usage, void **bit
     if (o) surf_resize(&o->bmp, bw, bh < 0 ? -bh : bh);
     if (a[3]) WR32(a[3], mem);
     qw_dib_register(w, h, mem, bi, (int)bw, (int)bh, bpp, stride);
+    if (w->verbose) qw_log(w, "CreateDIBSection %dx%d %d bits, compression %u -> %x", (int)bw, (int)bh, bpp, RD32(bi + 16), h);
     return h;
 }
 /* GetDIBits(hdc, bitmap, first, lines, bits, BITMAPINFO, usage).  Without bits it fills in the
@@ -549,7 +557,9 @@ FN(x_DeviceIoControl) { UNUSED; return 0; }
 #define M(n, f) { "msvcrt", n, -1, f }
 #define W_(n, f, c) { "winmm", n, c, f }
 const qhle qw_extra[] = {
-    M("_chdrive", x_chdrive), M("_heapmin", x_ok0), G("CreateHatchBrush", x_CreateHatchBrush, 2), G("SetPolyFillMode", x_SetPolyFillMode, 2), U("GetTabbedTextExtentA", x_GetTabbedTextExtentA, 5), U("GetWindowInfo", x_GetWindowInfo, 2), K("SetThreadExecutionState", x_SetThreadExecutionState, 1), M("_getdrive", x_getdrive), U("GetIconInfo", x_GetIconInfo, 2),
+    M("_chdrive", x_chdrive), K("BeginUpdateResourceA", x_BeginUpdateResource, 2), K("BeginUpdateResourceW", x_BeginUpdateResource, 2),
+    K("UpdateResourceA", x_UpdateResource, 6), K("UpdateResourceW", x_UpdateResource, 6), K("EndUpdateResourceA", x_UpdateResource, 2), K("EndUpdateResourceW", x_UpdateResource, 2),
+    U("MessageBoxIndirectA", x_MessageBoxIndirectA, 1), U("MessageBoxIndirectW", x_MessageBoxIndirectW, 1), M("_heapmin", x_ok0), G("CreateHatchBrush", x_CreateHatchBrush, 2), G("SetPolyFillMode", x_SetPolyFillMode, 2), U("GetTabbedTextExtentA", x_GetTabbedTextExtentA, 5), U("GetWindowInfo", x_GetWindowInfo, 2), K("SetThreadExecutionState", x_SetThreadExecutionState, 1), M("_getdrive", x_getdrive), U("GetIconInfo", x_GetIconInfo, 2),
     K("GetEnvironmentStringsW", x_GetEnvironmentStringsW, 0), K("FreeEnvironmentStringsW", x_ok1, 1), K("FreeEnvironmentStringsA", x_ok1, 1),
     K("SetHandleCount", x_SetHandleCount, 1), K("GetOEMCP", x_GetOEMCP, 0), K("GetStringTypeA", x_GetStringTypeA, 5),
     K("GetStringTypeW", x_GetStringTypeW, 4), K("LCMapStringA", x_LCMapStringA, 6), K("LCMapStringW", x_LCMapStringW, 6),

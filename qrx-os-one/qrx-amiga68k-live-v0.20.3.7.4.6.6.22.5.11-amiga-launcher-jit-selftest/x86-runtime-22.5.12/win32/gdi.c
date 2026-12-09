@@ -111,10 +111,13 @@ void gdi_init(qwin *w)
 static uint32_t syscolor_brush(int i) { return I2H(20 + 1 + i); }
 
 /* ---------------------------------------------------------------- DCs */
+static void dib_sync(qwin *w, uint32_t hbm);
 qdc *DCP(qwin *w, uint32_t hdc)
 {
     qobj *o = O(w, hdc, GO_DC);
-    return o ? (qdc *)o->dc : NULL;
+    qdc *d = o ? (qdc *)o->dc : NULL;
+    if (d && d->bitmap) dib_sync(w, d->bitmap);   /* a DIB section in it: the program's pixels first */
+    return d;
 }
 
 static qdc *dc_new(qwin *w, uint32_t *h)
@@ -760,7 +763,7 @@ FN(g_DeleteObject) {
 }
 static int dib_get_bits(qwin *w, uint32_t h, uint32_t bytes, uint32_t out, uint32_t *done);
 static int dib_describe(qwin *w, uint32_t h, uint32_t bitmap);
-typedef struct qdib { uint32_t h, mem, stride; int w, h_, bpp, topdown; uint32_t pal[256]; } qdib;
+typedef struct qdib { uint32_t h, mem, stride; int w, h_, bpp, topdown; uint32_t pal[256]; uint8_t *shadow; uint64_t at; } qdib;
 static qdib *dib_of(uint32_t h);
 /* (bitmap, bytes, buffer): rows of 32 bits per pixel, the depth GetObject reports */
 FN(g_GetBitmapBits) {
@@ -840,7 +843,7 @@ static qdib *dib_of(uint32_t h)
     }
     return NULL;
 }
-static void dib_forget(uint32_t h) { qdib *d = dib_of(h); if (d) d->h = DIB_GONE; }
+static void dib_forget(uint32_t h) { qdib *d = dib_of(h); if (d) { d->h = DIB_GONE; free(d->shadow); d->shadow = NULL; } }
 void qw_dib_register(qwin *w, uint32_t hbm, uint32_t mem, uint32_t bmi, int bw, int bh, int bpp, uint32_t stride)
 {
     qdib *d = dib_of(hbm);
@@ -850,8 +853,13 @@ void qw_dib_register(qwin *w, uint32_t hbm, uint32_t mem, uint32_t bmi, int bw, 
         for (n = 0; n < NDIB; n++, i = (i + 1u) & (NDIB - 1u)) if (!g_dib[i].h || g_dib[i].h == DIB_GONE) { d = &g_dib[i]; break; }
         if (!d) { qw_log(w, "DIB section table full"); return; }
     }
+    free(d->shadow);
     d->h = hbm; d->mem = mem; d->stride = stride; d->w = bw; d->h_ = bh < 0 ? -bh : bh;
-    d->bpp = bpp; d->topdown = bh < 0;
+    d->bpp = bpp; d->topdown = bh < 0; d->at = 0;
+    /* what the program's memory held at the last sync: a pixel that differs from it was written
+       by the program, one that does not may have been drawn by GDI (16, 24 and 32 bits) */
+    d->shadow = bpp >= 16 ? (uint8_t *)malloc((size_t)stride * (size_t)d->h_) : NULL;
+    if (d->shadow) x86_read_mem(C, mem, d->shadow, stride * (uint32_t)d->h_);
     for (k = 0; k < 256; k++) {
         uint32_t q = bpp <= 8 ? RD32(bmi + 40 + (uint32_t)k * 4) : 0;   /* RGBQUAD b,g,r */
         d->pal[k] = q & 0xFFFFFF;
@@ -902,6 +910,39 @@ uint32_t qw_dib_getcolortable(qwin *w, uint32_t hdc, uint32_t start, uint32_t n,
     for (i = 0; i < n && start + i < max; i++) if (rgbq) WR32(rgbq + i * 4, b->pal[start + i] & 0xFFFFFF);
     return i;
 }
+/* Two-way for 16, 24 and 32 bits: pixels the program wrote since the last sync come in, the
+   others keep what GDI drew there (BitBlt, TextOut into the DIB) and that goes out to the program's
+   memory. The Reflexive Arcade wrapper composes its screen so: pictures and text drawn into a DIB
+   section, which is then blitted to the window. Once per API call. */
+static void dib_sync2(qwin *w, qdib *b, qobj *o)
+{
+    uint8_t row[16384];
+    int y, x, bpp = b->bpp / 8;
+    if (b->at == w->api_calls) return;
+    b->at = w->api_calls;
+    for (y = 0; y < b->h_; y++) {
+        uint32_t *dst = o->bmp.pix + (size_t)y * (size_t)o->bmp.w, gm = b->mem + (uint32_t)(b->topdown ? y : b->h_ - 1 - y) * b->stride;
+        uint8_t *sh = b->shadow + (size_t)(b->topdown ? y : b->h_ - 1 - y) * b->stride;
+        int changed = 0;
+        x86_read_mem(C, gm, row, b->stride);
+        for (x = 0; x < b->w && x < o->bmp.w; x++) {
+            uint8_t *g = row + x * bpp, *s = sh + x * bpp;
+            uint32_t hp = dst[x] & 0xFFFFFFu, gp, e;
+            if (bpp == 2) {
+                uint32_t p = (uint32_t)(g[0] | g[1] << 8);
+                if (g[0] != s[0] || g[1] != s[1]) { dst[x] = ((p >> 10 & 31) << 19) | ((p >> 5 & 31) << 11) | ((p & 31) << 3); continue; }
+                e = ((hp >> 19 & 31) << 10) | ((hp >> 11 & 31) << 5) | (hp >> 3 & 31);
+                if (e != (p & 0x7FFF)) { g[0] = (uint8_t)e; g[1] = (uint8_t)(e >> 8 | (g[1] & 0x80)); changed = 1; }
+            } else {
+                gp = (uint32_t)g[0] | (uint32_t)g[1] << 8 | (uint32_t)g[2] << 16;
+                if (g[0] != s[0] || g[1] != s[1] || g[2] != s[2]) { dst[x] = gp; continue; }
+                if (gp != hp) { g[0] = (uint8_t)hp; g[1] = (uint8_t)(hp >> 8); g[2] = (uint8_t)(hp >> 16); changed = 1; }
+            }
+        }
+        if (changed) x86_write_mem(C, gm, row, b->stride);
+        memcpy(sh, row, b->stride);
+    }
+}
 static void dib_sync(qwin *w, uint32_t hbm)
 {
     qdib *b = dib_of(hbm);
@@ -909,6 +950,7 @@ static void dib_sync(qwin *w, uint32_t hbm)
     uint8_t row[16384];
     int y, x;
     if (!o || !o->bmp.pix || b->stride > sizeof(row)) return;
+    if (b->shadow && o->bmp.w >= b->w && o->bmp.h >= b->h_) { dib_sync2(w, b, o); return; }
     for (y = 0; y < b->h_; y++) {
         uint32_t *dst = o->bmp.pix + (size_t)y * (size_t)o->bmp.w;
         x86_read_mem(C, b->mem + (uint32_t)(b->topdown ? y : b->h_ - 1 - y) * b->stride, row, b->stride);
