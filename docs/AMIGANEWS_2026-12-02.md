@@ -13,7 +13,7 @@ Zuständig: **OS4** = Session "QRX-OS-One version 22.5.11" (QRXOS4), **OS3** = S
 | 00140/00176 | Quasar 0.9 / 0.9.2 Beta (WebKit-Browser) | OS4 | OS4 | 0.9.2: lädt Seiten über HTTP (docs/QRXOS4.md), am 08.12. erneut mit Startseite geprüft |
 | 00150 | Video Vortex 2.0 | OS4 | OS4 | läuft bis zum MUI-Royale-Fenster |
 | 00170 | Battle for Wesnoth 1.19.28 | OS4 | OS4 | Titelbild erscheint (docs/qrxos4-desktop-wesnoth.png; GetBitMapAttr V54 lieferte Breite 0); skaliertes Neuzeichnen hinterlässt Reste |
-| 12-00001 | Vault 1.30 | OS4 | OS4 | Mit Netz lädt Vault den Katalog von IntuitionBase.com per HTTPS (echtes AmiSSL), lädt die Logos und öffnet das Hauptfenster mit dem Kategoriebaum; ein Klick auf eine Kategorie zeigt deren Apps mit Logo, Titel und Beschreibung. Rest: die eigentlich versteckte UUID-Spalte ist sichtbar, läuft |
+| 12-00001 | Vault 1.30 | OS4 | OS4 | Mit Netz lädt Vault den Katalog von IntuitionBase.com per HTTPS (echtes AmiSSL), lädt die Logos und öffnet das Hauptfenster mit dem Kategoriebaum; ein Klick auf eine Kategorie zeigt deren Apps mit Logo, Titel und Beschreibung. Die versteckte UUID-Spalte bleibt verborgen, ein Klick auf den Spaltentitel sortiert um, läuft |
 | 00137 | a1222_audioctrl | OS4 (A1222-Hardware) | OS4 | braucht A1222-Hardware |
 | 00162 | Neon Blast | OS3 und OS4 | OS3 + OS4 | OS3-Fassung: Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
 | 00112 | Mass Fraction | OS3 (Festplatte) | OS3 | Download nur auf itch.io: aus dieser Umgebung gesperrt (Stand 02.12.) |
