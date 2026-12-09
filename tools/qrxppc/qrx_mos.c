@@ -603,6 +603,11 @@ static uint32_t make_library(qrx_mos_t *m, const qrx_mos_libdef_t *def,
     qrx_mos_wr16(m, base + 20, def->version);
     qrx_mos_wr16(m, base + 22, def->revision);
     qrx_mos_wr32(m, base + 24, name);
+    if (strcmp(def->name, "expansion.library") == 0) {   /* ExpansionBase->BoardList: empty */
+        qrx_mos_wr32(m, base + 60, base + 64);
+        qrx_mos_wr32(m, base + 64, 0);
+        qrx_mos_wr32(m, base + 68, base + 60);
+    }
     return base;
 }
 

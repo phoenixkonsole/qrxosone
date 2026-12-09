@@ -771,6 +771,10 @@ static int datatypes(qrx_mos_t *m, const char *name, uint32_t *r)
         *r = new_dtobject(m, ARG(1), ARG(2));
         return 1;
     }
+    if (IS("ObtainDataTypeA") || IS("ReleaseDataType")) {   /* no DataType records: "unknown type" */
+        *r = 0;
+        return 1;
+    }
     if (IS("DisposeDTObject")) {
         uint32_t msg = qrx_mos_alloc(m, 4, 0);
         if (msg) {

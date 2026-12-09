@@ -796,3 +796,16 @@ TrasfondoPanel (Trasfondo's panel with clock, calendar and notifications) draws 
 AMP, AmiNeoGeo, AmiArcadia, AmiMSX, Wzonka-Lad, GoMenuHint, Herald, Lupa, AmiSnip,
 AmiGameBoyCE and JMRIController in the guest; they needed no change. The commodities
 (Herald, Lupa, AmiSnip) show their window with `--cx-popup`.
+
+## expansion.library, AddMemHandler, ObtainDataTypeA: Identify, AmbianceMC (2026-12-09)
+
+- expansion.library (qrx_mos_os3libs.c, v40) describes a system without Zorro boards.
+  ExpansionBase's BoardList (+60) is an empty list (made in `make_library`), `FindConfigDev`
+  finds nothing, `AllocConfigDev`/`FreeConfigDev` allocate and free a 68-byte ConfigDev, and
+  the other vectors return 0. identify.library would not initialise without it, and AmbianceMC
+  opens it at start.
+- exec `AddMemHandler`/`RemMemHandler` (-774/-780) are no-ops.
+- datatypes `ObtainDataTypeA`/`ReleaseDataType` (-36/-42) answer 0 ("no DataType records").
+
+Identify's ListExp, Guru and Function run in the guest. AmbianceMC's interface works with
+the cursor keys ([picture](aminet/ambiancemc-qrxos3.png)).

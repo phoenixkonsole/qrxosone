@@ -717,6 +717,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_lowlevel_lib,
     &qrx_mos_nonvolatile_lib,
     &qrx_mos_version_lib,
+    &qrx_mos_expansion_lib,
     &qrx_mos_console_dev,
 };
 
