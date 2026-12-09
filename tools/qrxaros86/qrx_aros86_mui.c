@@ -70,12 +70,40 @@ static struct {
     size_t nmap, capmap;
     void **keep;
     size_t nkeep, capkeep;
-    uint64_t ring[128];        /* guest copies of strings handed to the program */
+    uint64_t ring[512];        /* guest copies of strings handed to the program */
     int ringpos;
     int guest_bit;             /* the program's signal for its application */
     ULONG host_mask, received;
     int logged_generic;
+    struct { void *h; uint64_t g; } rev[1024];   /* host copies of the program's strings and tag lists */
+    int revpos;
+    struct gcc *classes;       /* the program's custom classes */
+    struct { uint64_t gmsg; Msg hmsg; Object *hobj; } frame[64];   /* host -> program dispatcher calls */
+    int nframe;
+    uint64_t ggi;              /* a MUI_GlobalInfo in the program's memory (mgi_ApplicationObject) */
 } M;
+
+/* a custom class of the program: a Zune subclass whose dispatcher calls the program's one */
+struct gcc {
+    struct gcc *next;
+    uint64_t gmcc, gclass, gsuper, disp;
+    unsigned total;            /* instance size up to and with this class */
+    struct MUI_CustomClass *hmcc;
+};
+
+static void remember(void *h, uint64_t g)
+{
+    M.rev[M.revpos].h = h;
+    M.rev[M.revpos].g = g;
+    M.revpos = (M.revpos + 1) % 1024;
+}
+static uint64_t origin(void *h)
+{
+    int i;
+    if (!h) return 0;
+    for (i = 0; i < 1024; i++) if (M.rev[i].h == h) return M.rev[i].g;
+    return 0;
+}
 
 /* ------------------------------------------------------------------ helpers */
 static void *keep(size_t n)
@@ -127,6 +155,8 @@ static uint64_t proxy_if_known(Object *h)
     for (i = 0; i < M.nmap; i++) if (M.map[i].h == h) return M.map[i].g;
     return 0;
 }
+#define HDR (8 * P)                /* in front of a custom class's data: MUI_NotifyData */
+
 static uint64_t proxy(qa_ctx *q, Object *h)
 {
     uint64_t g = proxy_if_known(h), blk;
@@ -137,10 +167,11 @@ static uint64_t proxy(qa_ctx *q, Object *h)
         if (!m) return 0;
         M.map = m; M.capmap = c;
     }
-    blk = qa_alloc(q, 4 * P, 1);                   /* MinNode, o_Class, then the object */
+    blk = qa_alloc(q, 3 * P + HDR, 1);             /* MinNode, o_Class, then the object */
     if (!blk) return 0;
     g = blk + 3 * P;
     qa_wrptr(q, g - P, M.gcls);
+    qa_wrptr(q, g, M.ggi);                         /* mnd_GlobalInfo, for _app(obj) */
     M.map[M.nmap].g = g;
     M.map[M.nmap].h = h;
     M.nmap++;
@@ -169,7 +200,7 @@ static STRPTR gstr(qa_ctx *q, uint64_t g)
     }
     buf[n] = 0;
     s = (STRPTR)keep(n + 1);
-    if (s) memcpy(s, buf, n + 1);
+    if (s) { memcpy(s, buf, n + 1); remember(s, g); }
     return s;
 }
 
@@ -211,7 +242,7 @@ static uint64_t str_to_guest(qa_ctx *q, const char *s)
     qa_write(q, g, s, n);
     if (M.ring[M.ringpos]) qa_free(q, M.ring[M.ringpos]);
     M.ring[M.ringpos] = g;
-    M.ringpos = (M.ringpos + 1) % 128;
+    M.ringpos = (M.ringpos + 1) % 512;
     return g;
 }
 
@@ -222,7 +253,7 @@ static uint64_t guest_tmp(qa_ctx *q, size_t n)
     if (!g) return 0;
     if (M.ring[M.ringpos]) qa_free(q, M.ring[M.ringpos]);
     M.ring[M.ringpos] = g;
-    M.ringpos = (M.ringpos + 1) % 128;
+    M.ringpos = (M.ringpos + 1) % 512;
     return g;
 }
 
@@ -294,13 +325,14 @@ static uint64_t value_to_guest(qa_ctx *q, uint32_t attr, IPTR v)
 {
     uint64_t p;
     switch (attr_kind(attr)) {
-    case MT_STR: return v ? str_to_guest(q, (const char *)v) : 0;
+    case MT_STR: return v ? (origin((void *)v) ? origin((void *)v) : str_to_guest(q, (const char *)v)) : 0;
     case MT_OBJ: return proxy(q, (Object *)v);
     case MT_STRARR: case MT_PTR: case MT_HOOK: return 0;
     case MT_UINT: case MT_SINT: return (uint64_t)v;
     default:
         p = proxy_if_known((Object *)v);
-        return p ? p : (uint64_t)v;
+        if (!p) p = origin((void *)v);
+        return p ? p : (q->is64 ? (uint64_t)v : (uint64_t)(uint32_t)v);
     }
 }
 
@@ -309,6 +341,7 @@ static struct TagItem *tags_to_host(qa_ctx *q, uint64_t list)
 {
     struct TagItem *t;
     size_t n = 0, cap = 32, guard = 0;
+    uint64_t list0 = list;
     t = (struct TagItem *)calloc(cap, sizeof(*t));
     if (!t) return NULL;
     while (list && guard++ < 4096) {
@@ -329,7 +362,15 @@ static struct TagItem *tags_to_host(qa_ctx *q, uint64_t list)
     }
     t[n].ti_Tag = TAG_DONE;
     t[n].ti_Data = 0;
+    remember(t, list0);
     return t;
+}
+static void tags_free(struct TagItem *t)
+{
+    int i;
+    if (!t) return;
+    for (i = 0; i < 1024; i++) if (M.rev[i].h == t) M.rev[i].h = NULL;
+    free(t);
 }
 
 /* the inner method of a notification or PushMethod, n words */
@@ -360,7 +401,8 @@ static uint64_t ret_to_guest(qa_ctx *q, IPTR r)
 }
 
 /* ----------------------------------------------------------------- methods */
-static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg)
+#define CALL(o, a) (super ? DoSuperMethodA(super, (o), (Msg)(a)) : DoMethodA((o), (Msg)(a)))
+static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg, Class *super)
 {
     uint32_t id = (uint32_t)word(q, msg, 0);
     IPTR a[24];
@@ -368,6 +410,17 @@ static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg)
     memset(a, 0, sizeof(a));
     a[0] = id;
     switch (id) {
+    case OM_NEW: {                        /* only as a super call: o is the class */
+        struct TagItem *t = tags_to_host(q, word(q, msg, 1));
+        IPTR r;
+        if (!t) return 0;
+        a[1] = (IPTR)t;
+        r = CALL(o, a);
+        tags_free(t);
+        return r;
+    }
+    case OM_DISPOSE:
+        break;
     case OM_SET:
     case OM_UPDATE: {
         struct TagItem *t = tags_to_host(q, word(q, msg, 1));
@@ -375,8 +428,8 @@ static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg)
         if (!t) return 0;
         a[1] = (IPTR)t;
         a[3] = id == OM_UPDATE ? (IPTR)word(q, msg, 3) : 0;
-        r = DoMethodA(o, (Msg)a);
-        free(t);
+        r = CALL(o, a);
+        tags_free(t);
         return r;
     }
     case OM_GET: {
@@ -385,7 +438,7 @@ static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg)
         IPTR v = 0, r;
         a[1] = attr;
         a[2] = (IPTR)&v;
-        r = DoMethodA(o, (Msg)a);
+        r = CALL(o, a);
         if (store && r) qa_wrptr(q, store, value_to_guest(q, attr, v));
         return r;
     }
@@ -445,7 +498,7 @@ static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg)
         M.received = 0;
         if (id == MUIM_Application_Input) hs = 0;
         a[1] = (IPTR)&hs;
-        r = DoMethodA(o, (Msg)a);
+        r = CALL(o, a);
         if (id == MUIM_Application_NewInput) {
             M.host_mask = hs;
             if (sp) qa_wr32(q, sp, hs ? 1u << M.guest_bit : 0u);
@@ -484,7 +537,7 @@ static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg)
         uint64_t store = word(q, msg, 2);
         a[1] = num(q, word(q, msg, 1));
         a[2] = (IPTR)&e;
-        r = DoMethodA(o, (Msg)a);
+        r = CALL(o, a);
         if (store) qa_wrptr(q, store, e ? str_to_guest(q, (const char *)e) : 0);
         return r;
     }
@@ -498,19 +551,187 @@ static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg)
         if (q->trace) qa_log(q, "MUI method 0x%08x passed with generic arguments", (unsigned)id);
         break;
     }
-    return DoMethodA(o, (Msg)a);
+    return CALL(o, a);
+}
+
+#undef CALL
+
+/* ----------------------------------------------------------- custom classes */
+static struct gcc *gcc_host(Class *cl)
+{
+    struct gcc *c;
+    for (c = M.classes; c; c = c->next) if (c->hmcc && c->hmcc->mcc_Class == cl) return c;
+    return NULL;
+}
+static struct gcc *gcc_guest(uint64_t g)     /* by its MUI_CustomClass, class or super class */
+{
+    struct gcc *c;
+    if (!g) return NULL;
+    for (c = M.classes; c; c = c->next) if (c->gmcc == g || c->gclass == g || c->gsuper == g) return c;
+    return NULL;
+}
+
+/* a proxy with room for the program's instance data */
+static uint64_t proxy_cc(qa_ctx *q, Object *h, struct gcc *c)
+{
+    uint64_t g = proxy_if_known(h), blk;
+    if (g || !h) return g;
+    if (M.nmap == M.capmap) {
+        size_t n = M.capmap ? M.capmap * 2 : 256;
+        omap_t *m = (omap_t *)realloc(M.map, n * sizeof(*m));
+        if (!m) return 0;
+        M.map = m; M.capmap = n;
+    }
+    blk = qa_alloc(q, 3 * P + c->total, 1);
+    if (!blk) return 0;
+    g = blk + 3 * P;
+    qa_wrptr(q, g - P, c->gclass);
+    qa_wrptr(q, g, M.ggi);
+    M.map[M.nmap].g = g;
+    M.map[M.nmap].h = h;
+    M.nmap++;
+    return g;
+}
+
+/* a host tag list in the program's memory */
+static uint64_t tags_to_guest(qa_ctx *q, struct TagItem *t)
+{
+    struct TagItem *x = t;
+    size_t n = 0, i = 0, guard = 0;
+    uint64_t g;
+    if (!t) return 0;
+    if ((g = origin(t)) != 0) return g;
+    while (x && guard++ < 4096) {
+        if (x->ti_Tag == TAG_DONE) break;
+        if (x->ti_Tag == TAG_MORE) { x = (struct TagItem *)x->ti_Data; continue; }
+        if (x->ti_Tag == TAG_SKIP) { x += x->ti_Data + 1; continue; }
+        if (x->ti_Tag != TAG_IGNORE) n++;
+        x++;
+    }
+    g = guest_tmp(q, (n + 1) * 2 * P);
+    if (!g) return 0;
+    x = t; guard = 0;
+    while (x && i < n && guard++ < 4096) {
+        if (x->ti_Tag == TAG_DONE) break;
+        if (x->ti_Tag == TAG_MORE) { x = (struct TagItem *)x->ti_Data; continue; }
+        if (x->ti_Tag == TAG_SKIP) { x += x->ti_Data + 1; continue; }
+        if (x->ti_Tag != TAG_IGNORE) {
+            qa_wrptr(q, g + i * 2 * P, (uint64_t)x->ti_Tag);
+            qa_wrptr(q, g + i * 2 * P + P, value_to_guest(q, (uint32_t)x->ti_Tag, x->ti_Data));
+            i++;
+        }
+        x++;
+    }
+    return g;
+}
+
+#define STORE_MARK 0x51525853u
+
+/* a host message for the program's dispatcher */
+static uint64_t msg_to_guest(qa_ctx *q, Msg msg, uint64_t *store)
+{
+    IPTR *m = (IPTR *)msg;
+    uint64_t g = guest_tmp(q, 12 * P);
+    unsigned i;
+    *store = 0;
+    if (!g) return 0;
+    qa_wrptr(q, g, (uint32_t)m[0]);
+    switch ((uint32_t)m[0]) {
+    case OM_NEW: case OM_SET: case OM_UPDATE:
+        qa_wrptr(q, g + P, tags_to_guest(q, (struct TagItem *)m[1]));
+        qa_wrptr(q, g + 3 * P, (uint32_t)m[3]);
+        break;
+    case OM_GET:
+        qa_wrptr(q, g + P, (uint32_t)m[1]);
+        *store = guest_tmp(q, P);
+        if (*store) qa_wrptr(q, *store, STORE_MARK);
+        qa_wrptr(q, g + 2 * P, *store);
+        break;
+    case OM_DISPOSE:
+        break;
+    default:
+        for (i = 1; i < 9; i++) qa_wrptr(q, g + (uint64_t)i * P, value_to_guest(q, 0, m[i]));
+        break;
+    }
+    return g;
+}
+
+/* Zune calls a method of a custom class's object: the program's dispatcher runs */
+AROS_UFH3(IPTR, cc_dispatch,
+          AROS_UFHA(Class *, cl, A0),
+          AROS_UFHA(Object *, obj, A2),
+          AROS_UFHA(Msg, msg, A1))
+{
+    AROS_USERFUNC_INIT
+    qa_ctx *q = M.q;
+    struct gcc *c = gcc_host(cl), *tc;
+    uint64_t gobj, gmsg, store, args[3], r;
+    IPTR res;
+    int ok = 0;
+    if (!c || !q || M.nframe >= 64) return DoSuperMethodA(cl, obj, msg);
+    if (msg->MethodID == OM_NEW) {
+        tc = gcc_host((Class *)obj);
+        gobj = (tc ? tc : c)->gclass;
+    } else if (!(gobj = proxy_if_known(obj)))
+        return DoSuperMethodA(cl, obj, msg);
+    gmsg = msg_to_guest(q, msg, &store);
+    if (!gmsg) return DoSuperMethodA(cl, obj, msg);
+    M.frame[M.nframe].gmsg = gmsg;
+    M.frame[M.nframe].hmsg = msg;
+    M.frame[M.nframe].hobj = obj;
+    M.nframe++;
+    args[0] = c->gclass;
+    args[1] = gobj;
+    args[2] = gmsg;
+    r = qa_call_guest(q, c->disp, 3, args, &ok);
+    M.nframe--;
+    if (!ok) qa_log(q, "MUI: the dispatcher of a custom class stopped (method 0x%08x)", (unsigned)msg->MethodID);
+    if (msg->MethodID == OM_GET && store) {
+        uint64_t v = qa_rdptr(q, store);
+        IPTR *m = (IPTR *)msg;
+        if (v != STORE_MARK && m[2]) *(IPTR *)m[2] = value_to_host(q, (uint32_t)m[1], v);
+    }
+    if (msg->MethodID == OM_NEW) return (IPTR)host_obj(r);
+    res = (IPTR)host_obj(r);
+    return res ? res : num(q, r);
+    AROS_USERFUNC_EXIT
+}
+
+/* the program's DoSuperMethod: cl_Super of its class is a class whose dispatcher is the gate */
+static uint64_t super_call(qa_ctx *q, struct gcc *c)
+{
+    Class *hcl = c->hmcc->mcc_Class;
+    uint64_t gm = A(2);
+    uint32_t id = (uint32_t)word(q, gm, 0);
+    int f = M.nframe - 1;
+    Object *ho;
+    IPTR r;
+    if (id == OM_NEW) ho = f >= 0 ? M.frame[f].hobj : (Object *)hcl;    /* the class made */
+    else ho = host_obj(A(1));
+    if (!ho) return 0;
+    if (f >= 0 && M.frame[f].gmsg == gm) r = DoSuperMethodA(hcl, ho, M.frame[f].hmsg);
+    else r = do_method(q, ho, gm, hcl);
+    if (id == OM_NEW) {
+        struct gcc *tc = gcc_host((Class *)ho);
+        return r ? proxy_cc(q, (Object *)r, tc ? tc : c) : 0;
+    }
+    if (id == OM_DISPOSE) forget(ho);
+    return ret_to_guest(q, r);
 }
 
 /* the proxies' dispatcher: (class, object, message) as the program's DoMethod calls it */
 static uint64_t mui_dispatch(qa_ctx *q)
 {
-    Object *h = host_obj(A(1));
+    struct gcc *c = gcc_guest(A(0));
+    Object *h;
+    if (c && A(0) == c->gsuper) return super_call(q, c);
+    h = host_obj(A(1));
     if (!h) {
         qa_log(q, "MUI: a method 0x%08x for an object this layer does not know (%llx)",
                (unsigned)word(q, A(2), 0), (unsigned long long)A(1));
         return 0;
     }
-    return ret_to_guest(q, do_method(q, h, A(2)));
+    return ret_to_guest(q, do_method(q, h, A(2), NULL));
 }
 
 static const qa_func gate_funcs[] = { { -6, "Dispatch", mui_dispatch } };
@@ -530,6 +751,7 @@ static int ready(qa_ctx *q)
     M.gcls = qa_alloc(q, 64 * P, 1);           /* struct IClass: the Hook cl_Dispatcher first */
     if (!M.gate || !M.gcls) return 0;
     qa_wrptr(q, M.gcls + 2 * P, M.gate);       /* h_Entry */
+    M.ggi = qa_alloc(q, 16 * P, 1);
     for (b = 30; b >= 16; b--) if (!(q->sig_alloc & (1u << b))) break;
     M.guest_bit = b;
     q->sig_alloc |= 1u << b;
@@ -548,8 +770,10 @@ static uint64_t mm_newobject(qa_ctx *q)
     t = tags_to_host(q, A(1));
     if (!cls || !t) { free(t); return 0; }
     h = MUI_NewObjectA((ClassID)cls, t);
-    free(t);
+    tags_free(t);
     if (!h) { qa_log(q, "MUI_NewObject(\"%s\") failed", (char *)cls); return 0; }
+    if (!strcmp((char *)cls, MUIC_Application) && M.ggi && !qa_rdptr(q, M.ggi + P))
+        qa_wrptr(q, M.ggi + P, proxy(q, h));   /* mgi_ApplicationObject */
     return proxy(q, h);
 }
 
@@ -622,6 +846,50 @@ static uint64_t mm_request(qa_ctx *q)
     return (uint64_t)MUI_RequestA(app, win, (LONGBITS)A(2), title, gad, (CONST_STRPTR)"%s", arg);
 }
 
+static uint64_t mm_createcc(qa_ctx *q)
+{
+    struct gcc *c, *parent = NULL;
+    STRPTR sup = NULL;
+    unsigned off, size = (unsigned)(uint32_t)A(3);
+    if (!ready(q)) return 0;
+    if (A(2) && !(parent = gcc_guest(A(2)))) {
+        qa_log(q, "MUI_CreateCustomClass: a super class this layer does not know");
+        return 0;
+    }
+    if (!parent) sup = gstr(q, A(1));
+    c = (struct gcc *)keep(sizeof(*c));
+    if (!c) return 0;
+    c->hmcc = MUI_CreateCustomClass(NULL, (ClassID)sup, parent ? parent->hmcc : NULL, 0, (APTR)cc_dispatch);
+    if (!c->hmcc) { qa_log(q, "MUI_CreateCustomClass(\"%s\") failed", sup ? (char *)sup : "(custom)"); return 0; }
+    off = parent ? parent->total : HDR;
+    c->total = off + ((size + 7u) & ~7u);
+    c->disp = A(4);
+    c->gmcc = qa_alloc(q, 12 * P, 1);
+    c->gclass = qa_alloc(q, 16 * P, 1);
+    c->gsuper = qa_alloc(q, 16 * P, 1);
+    if (!c->gmcc || !c->gclass || !c->gsuper) return 0;
+    qa_wrptr(q, c->gclass + 2 * P, c->disp);              /* cl_Dispatcher.h_Entry */
+    qa_wrptr(q, c->gclass + 6 * P, c->gsuper);            /* cl_Super */
+    qa_wr16(q, c->gclass + 8 * P, (uint16_t)off);         /* cl_InstOffset */
+    qa_wr16(q, c->gclass + 8 * P + 2, (uint16_t)size);    /* cl_InstSize */
+    qa_wrptr(q, c->gclass + 9 * P, c->gmcc);              /* cl_UserData */
+    qa_wrptr(q, c->gsuper + 2 * P, M.gate);
+    qa_wrptr(q, c->gsuper + 8 * P, 0);
+    qa_wrptr(q, c->gmcc + 5 * P, c->gsuper);              /* mcc_Super */
+    qa_wrptr(q, c->gmcc + 6 * P, c->gclass);              /* mcc_Class */
+    c->next = M.classes;
+    M.classes = c;
+    if (q->trace) qa_log(q, "MUI custom class on %s, %u bytes of data", sup ? (char *)sup : "a custom class", size);
+    return c->gmcc;
+}
+static uint64_t mm_deletecc(qa_ctx *q)
+{
+    struct gcc *c = gcc_guest(A(0)), **pp;
+    if (!c || c->gmcc != A(0)) return 0;
+    for (pp = &M.classes; *pp; pp = &(*pp)->next) if (*pp == c) { *pp = c->next; break; }
+    return MUI_DeleteCustomClass(c->hmcc) ? 1 : 0;
+}
+
 static uint64_t mm_error(qa_ctx *q) { return ready(q) ? (uint64_t)(uint32_t)MUI_Error() : 0; }
 static uint64_t mm_seterror(qa_ctx *q) { return ready(q) ? (uint64_t)(uint32_t)MUI_SetError((LONG)A(0)) : 0; }
 static uint64_t mm_zero(qa_ctx *q) { (void)q; return 0; }
@@ -636,7 +904,7 @@ static uint64_t i_setattrsa(qa_ctx *q)
     t = tags_to_host(q, A(1));
     if (!t) return 0;
     r = SetAttrsA(h, t);
-    free(t);
+    tags_free(t);
     return (uint64_t)r;
 }
 static uint64_t i_getattr(qa_ctx *q)
@@ -663,6 +931,17 @@ static uint64_t i_newobjecta(qa_ctx *q)
     STRPTR cls;
     struct TagItem *t;
     Object *h;
+    if (A(0) && ready(q)) {
+        struct gcc *c = gcc_guest(A(0));
+        if (c && A(0) == c->gclass) {
+            t = tags_to_host(q, A(2));
+            if (!t) return 0;
+            h = NewObjectA(c->hmcc->mcc_Class, NULL, t);
+            tags_free(t);
+            if (!h) return 0;
+            return proxy_if_known(h) ? proxy_if_known(h) : proxy_cc(q, h, c);
+        }
+    }
     if (A(0) || !A(1) || !ready(q)) {
         qa_log(q, "NewObjectA of a private class: not supported yet");
         return 0;
@@ -671,7 +950,7 @@ static uint64_t i_newobjecta(qa_ctx *q)
     t = tags_to_host(q, A(2));
     if (!cls || !t) { free(t); return 0; }
     h = NewObjectA(NULL, (ClassID)cls, t);
-    free(t);
+    tags_free(t);
     return proxy(q, h);
 }
 
@@ -683,6 +962,7 @@ const qa_func qa_mui_impl[] = {
     { 0, "MUI_GetClass", mm_zero }, { 0, "MUI_FreeClass", mm_zero },
     { 0, "SetAttrsA", i_setattrsa }, { 0, "GetAttr", i_getattr }, { 0, "DisposeObject", i_disposeobject },
     { 0, "NewObjectA", i_newobjecta },
+    { 0, "MUI_CreateCustomClass", mm_createcc }, { 0, "MUI_DeleteCustomClass", mm_deletecc },
 };
 const size_t qa_mui_nimpl = sizeof(qa_mui_impl) / sizeof(qa_mui_impl[0]);
 
@@ -701,6 +981,11 @@ void qa_mui_cleanup(qa_ctx *q)
 {
     size_t i;
     (void)q;
+    while (M.classes) {
+        struct gcc *c = M.classes;
+        M.classes = c->next;
+        if (c->hmcc) MUI_DeleteCustomClass(c->hmcc);
+    }
     for (i = 0; i < M.nkeep; i++) free(M.keep[i]);
     free(M.keep);
     free(M.map);
