@@ -182,37 +182,287 @@ static uint64_t g_zero(qa_ctx *q) { (void)q; return 0; }
 static uint64_t g_one(qa_ctx *q) { (void)q; return 1; }
 
 /* ---------------------------------------------------------- commodities
- * Objects exist and keep their type, so a commodity sets itself up and runs; no input events reach
- * them on this layer (its windows get their input through IDCMP), so filters never fire.
- * A CxObj here: type (4 bytes), active flag (4), arg1 and arg2 (pointers). */
-#define CX_BROKER 1
+ * A CxObj here: type (4 bytes), active flag (4), arg1 and arg2 (pointers); the tree and the native
+ * twin are kept on the host side. In QRX OS One 64 every broker, filter, sender, signal and translate
+ * object has a native twin in the system's commodities.library: Exchange lists the commodity and sends
+ * it its commands, and hotkeys (filters from input descriptions) fire. Their messages arrive at one
+ * native port and become the program's own CxMsgs: CXM_IEVENT to the sender's port with its ID (a
+ * CxSignal signals its task), CXM_COMMAND to the broker's port. Custom objects (CxCustom) and other
+ * programs' windows stay out of reach. On Linux the objects exist and nothing fires. */
+#define CX_FILTER 1
+#define CX_SEND 3
+#define CX_SIGNAL 4
+#define CX_TRANSLATE 5
+#define CX_BROKER 6
+#define CXM_IEVENT 0x20
+#define CXM_COMMAND 0x40
+#define MAXCX 256
+#define CXMSG_OFF 64                  /* our fields after the exec Message: type, ID, data */
+#ifdef __AROS__
+#include <proto/commodities.h>
+#include <libraries/commodities.h>
+struct Library *CxBase;
+static struct MsgPort *cx_nport;
+#endif
+typedef struct {
+    uint64_t o, parent;
+    uint32_t type;
+#ifdef __AROS__
+    CxObj *n;
+#endif
+} cxo_t;
+static cxo_t cxo[MAXCX];
+static uint64_t cxmsgs[64];           /* CxMsgs handed to the program; freed once it replied them */
+
+static int cx_find(uint64_t o)
+{
+    int i;
+    if (o) for (i = 0; i < MAXCX; i++) if (cxo[i].o == o) return i;
+    return -1;
+}
 static uint64_t cx_new(qa_ctx *q, uint32_t type, uint64_t a1, uint64_t a2)
 {
     uint64_t o = qa_alloc(q, 32, 1);
+    int i;
     if (!o) return 0;
     qa_wr32(q, o, type); qa_wr32(q, o + 4, 1); qa_wr64(q, o + 8, a1); qa_wr64(q, o + 16, a2);
+    for (i = 0; i < MAXCX; i++) if (!cxo[i].o) { cxo[i].o = o; cxo[i].parent = 0; cxo[i].type = type; break; }
+#ifdef __AROS__
+    if (i < MAXCX) {
+        cxo[i].n = NULL;
+        if (!CxBase) CxBase = OpenLibrary((CONST_STRPTR)"commodities.library", 37);
+        if (CxBase && !cx_nport) cx_nport = CreateMsgPort();
+        if (CxBase && cx_nport) {
+            char str[256];
+            str[0] = 0;
+            if (type == CX_FILTER && a1) { qa_read(q, a1, str, sizeof(str) - 1); str[sizeof(str) - 1] = 0; }
+            switch (type) {
+            case CX_FILTER: cxo[i].n = CxFilter(a1 ? str : NULL); break;
+            case CX_SEND: case CX_SIGNAL: cxo[i].n = CxSender(cx_nport, i); break;
+            case CX_TRANSLATE: cxo[i].n = CxTranslate(NULL); break;
+            }
+        }
+    }
+#endif
     return o;
 }
 static uint64_t cx_createcxobj(qa_ctx *q) { return cx_new(q, (uint32_t)A(0), A(1), A(2)); }
 static uint64_t cx_broker(qa_ctx *q)
 {
-    uint64_t nb = A(0), err = A(1), o = cx_new(q, CX_BROKER, nb, 0);
+    uint64_t nb = A(0), err = A(1), o;
+    int P = q->is64 ? 8 : 4, i;
+    o = cx_new(q, CX_BROKER, nb, nb ? qa_rdptr(q, nb + 5 * P) : 0);
     if (err) qa_wr32(q, err, o ? 0 : 1);                       /* CBERR_OK, CBERR_SYSERR */
-    if (o) qa_wr32(q, o + 4, 0);                               /* brokers start inactive */
+    if (!o) return 0;
+    qa_wr32(q, o + 4, 0);                                      /* brokers start inactive */
+#ifdef __AROS__
+    i = cx_find(o);
+    if (i >= 0 && nb && CxBase && cx_nport) {
+        static char nm[3][128];
+        struct NewBroker n;
+        LONG e = 0;
+        int k;
+        for (k = 0; k < 3; k++) {
+            uint64_t sp = qa_rdptr(q, nb + (k + 1) * P);
+            nm[k][0] = 0;
+            if (sp) { qa_read(q, sp, nm[k], 127); nm[k][127] = 0; }
+        }
+        memset(&n, 0, sizeof(n));
+        n.nb_Version = NB_VERSION;
+        n.nb_Name = (STRPTR)nm[0]; n.nb_Title = (STRPTR)nm[1]; n.nb_Descr = (STRPTR)nm[2];
+        n.nb_Unique = (WORD)qa_rd16(q, nb + 4 * P);
+        n.nb_Flags = (WORD)qa_rd16(q, nb + 4 * P + 2);
+        n.nb_Pri = (BYTE)qa_rd8(q, nb + 4 * P + 4);
+        n.nb_Port = cx_nport;
+        cxo[i].n = CxBroker(&n, &e);
+        if (!cxo[i].n && e) {                                  /* CBERR_DUP: the same commodity runs */
+            if (err) qa_wr32(q, err, (uint32_t)e);
+            qa_free(q, o);
+            cxo[i].o = 0;
+            return 0;
+        }
+    }
+#else
+    (void)P; (void)i;
+#endif
     return o;
 }
 static uint64_t cx_activate(qa_ctx *q)
 {
     uint64_t o = A(0);
     uint32_t was;
+    int i = cx_find(o);
     if (!o) return 0;
     was = qa_rd32(q, o + 4);
     qa_wr32(q, o + 4, A(1) ? 1 : 0);
+#ifdef __AROS__
+    if (i >= 0 && cxo[i].n) ActivateCxObj(cxo[i].n, A(1) ? 1 : 0);
+#else
+    (void)i;
+#endif
     return was;
 }
-static uint64_t cx_delete(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+static void cx_forget(qa_ctx *q, uint64_t o, int all)
+{
+    int i = cx_find(o), k;
+    if (i < 0) { if (o) qa_free(q, o); return; }
+    if (all) for (k = 0; k < MAXCX; k++) if (cxo[k].o && cxo[k].parent == o) cx_forget(q, cxo[k].o, 1);
+#ifdef __AROS__
+    if (cxo[i].n) { if (all) DeleteCxObjAll(cxo[i].n); else DeleteCxObj(cxo[i].n); }
+    if (all) for (k = 0; k < MAXCX; k++) if (cxo[k].o && cxo[k].parent == o) cxo[k].n = NULL;
+    cxo[i].n = NULL;
+#endif
+    cxo[i].o = 0;
+    qa_free(q, o);
+}
+static uint64_t cx_delete(qa_ctx *q) { cx_forget(q, A(0), 0); return 0; }
+static uint64_t cx_deleteall(qa_ctx *q) { cx_forget(q, A(0), 1); return 0; }
 static uint64_t cx_type(qa_ctx *q) { return A(0) ? qa_rd32(q, A(0)) : 0; }
-static uint64_t cx_parseix(qa_ctx *q) { (void)q; return 0; }   /* the description is accepted */
+/* AttachCxObj(head, co), EnqueueCxObj(head, co), InsertCxObj(head, co, pred) */
+static uint64_t cx_attach(qa_ctx *q)
+{
+    int h = cx_find(A(0)), c = cx_find(A(1));
+    if (c < 0) return 0;
+    cxo[c].parent = A(0);
+#ifdef __AROS__
+    if (h >= 0 && cxo[h].n && cxo[c].n) AttachCxObj(cxo[h].n, cxo[c].n);
+#else
+    (void)h;
+#endif
+    return 0;
+}
+static uint64_t cx_remove(qa_ctx *q)
+{
+    int c = cx_find(A(0));
+    if (c < 0) return 0;
+    cxo[c].parent = 0;
+#ifdef __AROS__
+    if (cxo[c].n) RemoveCxObj(cxo[c].n);
+#endif
+    return 0;
+}
+static uint64_t cx_error(qa_ctx *q)
+{
+#ifdef __AROS__
+    int i = cx_find(A(0));
+    if (i >= 0 && cxo[i].n) return (uint64_t)(uint32_t)CxObjError(cxo[i].n);
+#endif
+    (void)q;
+    return 0;
+}
+/* struct InputXpression: UBYTE version, class; UWORD code, codemask, qualifier, qualmask, qualsame */
+static uint64_t cx_parseix(qa_ctx *q)
+{
+#ifdef __AROS__
+    char str[256];
+    IX ix;
+    LONG r;
+    if (!A(0)) return (uint64_t)-1;
+    if (!CxBase) CxBase = OpenLibrary((CONST_STRPTR)"commodities.library", 37);
+    if (!CxBase) return 0;
+    qa_read(q, A(0), str, sizeof(str) - 1); str[sizeof(str) - 1] = 0;
+    memset(&ix, 0, sizeof(ix));
+    r = ParseIX((STRPTR)str, &ix);
+    if (A(1)) {
+        qa_wr8(q, A(1), ix.ix_Version); qa_wr8(q, A(1) + 1, ix.ix_Class);
+        qa_wr16(q, A(1) + 2, ix.ix_Code); qa_wr16(q, A(1) + 4, ix.ix_CodeMask);
+        qa_wr16(q, A(1) + 6, ix.ix_Qualifier); qa_wr16(q, A(1) + 8, ix.ix_QualMask); qa_wr16(q, A(1) + 10, ix.ix_QualSame);
+    }
+    return (uint64_t)(int64_t)r;
+#else
+    (void)q;
+    return 0;                                                  /* the description is accepted */
+#endif
+}
+static uint64_t cx_setfilter(qa_ctx *q)
+{
+#ifdef __AROS__
+    int i = cx_find(A(0));
+    char str[256];
+    if (i < 0 || !cxo[i].n || !A(1)) return 0;
+    qa_read(q, A(1), str, sizeof(str) - 1); str[sizeof(str) - 1] = 0;
+    SetFilter(cxo[i].n, (STRPTR)str);
+#endif
+    (void)q;
+    return 0;
+}
+static uint64_t cx_setfilterix(qa_ctx *q)
+{
+#ifdef __AROS__
+    int i = cx_find(A(0));
+    IX ix;
+    uint64_t g = A(1);
+    if (i < 0 || !cxo[i].n || !g) return 0;
+    ix.ix_Version = qa_rd8(q, g); ix.ix_Class = qa_rd8(q, g + 1);
+    ix.ix_Code = qa_rd16(q, g + 2); ix.ix_CodeMask = qa_rd16(q, g + 4);
+    ix.ix_Qualifier = qa_rd16(q, g + 6); ix.ix_QualMask = qa_rd16(q, g + 8); ix.ix_QualSame = qa_rd16(q, g + 10);
+    SetFilterIX(cxo[i].n, &ix);
+#endif
+    (void)q;
+    return 0;
+}
+static int cx_ours(uint64_t m) { int i; if (m) for (i = 0; i < 64; i++) if (cxmsgs[i] == m) return 1; return 0; }
+static uint64_t cx_msgtype(qa_ctx *q) { return cx_ours(A(0)) ? qa_rd32(q, A(0) + CXMSG_OFF) : 0; }
+static uint64_t cx_msgid(qa_ctx *q) { return cx_ours(A(0)) ? (uint64_t)(int64_t)(int32_t)qa_rd32(q, A(0) + CXMSG_OFF + 4) : 0; }
+static uint64_t cx_msgdata(qa_ctx *q) { return cx_ours(A(0)) ? qa_rdptr(q, A(0) + CXMSG_OFF + 8) : 0; }
+static uint64_t cx_brokercommand(qa_ctx *q)
+{
+#ifdef __AROS__
+    char str[128];
+    if (!A(0) || !CxBase) return 0;
+    qa_read(q, A(0), str, sizeof(str) - 1); str[sizeof(str) - 1] = 0;
+    return (uint64_t)(int64_t)BrokerCommand((STRPTR)str, (ULONG)A(1));
+#else
+    (void)q;
+    return 0;
+#endif
+}
+#ifdef __AROS__
+/* a CxMsg for the program at its port; the ones it replied are freed first */
+static void cx_post(qa_ctx *q, uint64_t port, uint32_t type, int32_t id)
+{
+    uint64_t m;
+    int i, slot = -1;
+    for (i = 0; i < 64; i++) {
+        if (cxmsgs[i] && qa_rd8(q, cxmsgs[i] + L->Message_mn_Node + L->Node_ln_Type) == 6) { qa_free(q, cxmsgs[i]); cxmsgs[i] = 0; }
+        if (!cxmsgs[i] && slot < 0) slot = i;
+    }
+    if (!port || slot < 0 || !(m = qa_alloc(q, CXMSG_OFF + 16, 1))) return;
+    cxmsgs[slot] = m;
+    qa_wr16(q, m + L->Message_mn_Length, CXMSG_OFF + 16);
+    qa_wr32(q, m + CXMSG_OFF, type);
+    qa_wr32(q, m + CXMSG_OFF + 4, (uint32_t)id);
+    qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 5);
+    qa_addtail(q, port + L->MsgPort_mp_MsgList, m);
+    qa_signal_port(q, port);
+}
+/* the native commodity messages: returns 1 if something reached the program */
+static int cx_native_msgs(qa_ctx *q)
+{
+    CxMsg *m;
+    int got = 0;
+    if (!cx_nport) return 0;
+    while ((m = (CxMsg *)GetMsg(cx_nport))) {
+        ULONG t = CxMsgType(m);
+        LONG id = CxMsgID(m);
+        ReplyMsg((struct Message *)m);
+        if (t == CXM_IEVENT && id >= 0 && id < MAXCX && cxo[id].o) {
+            uint64_t o = cxo[id].o, a1 = qa_rd64(q, o + 8), a2 = qa_rd64(q, o + 16);
+            if (q->trace) qa_log(q, "commodity: input event for object %ld", (long)id);
+            if (cxo[id].type == CX_SIGNAL) qa_signal_task(q, a1, 1u << (a2 & 31));
+            else cx_post(q, a1, CXM_IEVENT, (int32_t)a2);
+            got = 1;
+        } else if (t == CXM_COMMAND) {
+            int i;
+            for (i = 0; i < MAXCX; i++) if (cxo[i].o && cxo[i].type == CX_BROKER) break;
+            if (q->trace) qa_log(q, "commodity: command %ld", (long)id);
+            if (i < MAXCX) { cx_post(q, qa_rd64(q, cxo[i].o + 16), CXM_COMMAND, (int32_t)id); got = 1; }
+        }
+    }
+    return got;
+}
+static ULONG cx_sigmask(void) { return cx_nport ? 1UL << cx_nport->mp_SigBit : 0; }
+#endif
 
 /* --------------------------------------------------------------- tags */
 static int tag_next(qa_ctx *q, uint64_t *t, uint32_t *tag, uint64_t *data)
@@ -931,9 +1181,10 @@ int qa_gui_wait(qa_ctx *q)
         /* nothing can wake the program but a break (a commodity in the background) */
 #ifdef __AROS__
         {   /* or a MUI application's Zune signals (qrx_aros86_mui.c) */
-            ULONG got = Wait((1UL << 12) | qa_mui_hostmask(q));     /* SIGBREAKF_CTRL_C */
+            ULONG got = Wait((1UL << 12) | qa_mui_hostmask(q) | cx_sigmask());     /* SIGBREAKF_CTRL_C */
             if (got & (1UL << 12)) q->sig_recvd |= 1u << 12;
             qa_mui_got(q, (uint32_t)got);
+            cx_native_msgs(q);
             return 1;
         }
 #else
@@ -1810,13 +2061,13 @@ static const impl_t impl[] = {
     { "CloseScreen", g_one }, { "ScreenToBack", g_zero }, { "PubScreenStatus", g_zero }, { "MoveScreen", g_zero }, { "ChangeWindowBox", i_changewindowbox }, { "MoveWindow", i_movewindow }, { "SizeWindow", i_sizewindow },
     { "WindowToFront", i_windowtofront }, { "WindowToBack", i_windowtoback },
     { "CreateCxObj", cx_createcxobj }, { "CxBroker", cx_broker }, { "ActivateCxObj", cx_activate },
-    { "DeleteCxObj", cx_delete }, { "DeleteCxObjAll", cx_delete }, { "CxObjType", cx_type }, { "CxObjError", g_zero },
-    { "ClearCxObjError", g_zero }, { "SetCxObjPri", g_zero }, { "AttachCxObj", g_zero }, { "EnqueueCxObj", g_zero },
-    { "InsertCxObj", g_zero }, { "RemoveCxObj", g_zero }, { "SetTranslate", g_zero }, { "SetFilter", g_zero },
-    { "SetFilterIX", g_zero }, { "ParseIX", cx_parseix }, { "CxMsgType", g_zero }, { "CxMsgData", g_zero },
-    { "CxMsgID", g_zero }, { "DivertCxMsg", g_zero }, { "RouteCxMsg", g_zero }, { "DisposeCxMsg", g_zero },
+    { "DeleteCxObj", cx_delete }, { "DeleteCxObjAll", cx_deleteall }, { "CxObjType", cx_type }, { "CxObjError", cx_error },
+    { "ClearCxObjError", g_zero }, { "SetCxObjPri", g_zero }, { "AttachCxObj", cx_attach }, { "EnqueueCxObj", cx_attach },
+    { "InsertCxObj", cx_attach }, { "RemoveCxObj", cx_remove }, { "SetTranslate", g_zero }, { "SetFilter", cx_setfilter },
+    { "SetFilterIX", cx_setfilterix }, { "ParseIX", cx_parseix }, { "CxMsgType", cx_msgtype }, { "CxMsgData", cx_msgdata },
+    { "CxMsgID", cx_msgid }, { "DivertCxMsg", g_zero }, { "RouteCxMsg", g_zero }, { "DisposeCxMsg", g_zero },
     { "InvertKeyMap", g_zero }, { "AddIEvents", g_zero }, { "CopyBrokerList", g_zero }, { "FreeBrokerList", g_zero },
-    { "BrokerCommand", g_zero }, { "MatchIX", g_zero },
+    { "BrokerCommand", cx_brokercommand }, { "MatchIX", g_zero },
     { "ActivateWindow", i_activatewindow }, { "LockIBase", i_lockibase }, { "UnlockIBase", g_zero },
     { "SetWindowTitles", i_setwindowtitles }, { "CurrentTime", i_currenttime }, { "DisplayBeep", i_displaybeep },
     { "RefreshWindowFrame", i_refreshwindowframe }, { "BeginRefresh", i_beginrefresh }, { "EndRefresh", g_zero },
@@ -1937,6 +2188,7 @@ static int native_msgs(qa_ctx *q)
 {
     gui_t *g = G(q);
     int i, got = 0;
+    got |= cx_native_msgs(q);
     for (i = 0; i < MAXWIN; i++) {
         gwin_t *w = &g->w[i];
         struct IntuiMessage *im;
@@ -1987,6 +2239,7 @@ static int native_poll(qa_ctx *q, int timeout_ms)
     if (!timeout_ms) return 0;
     for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].nw) sigs |= 1UL << g->w[i].nw->UserPort->mp_SigBit;
     sigs |= qa_mui_hostmask(q);                 /* a MUI application's Zune signals */
+    sigs |= cx_sigmask();                       /* commodity messages */
     if (!sigs) return 0;
     if (timeout_ms < 0) {
         ULONG got = Wait(sigs | SIGBREAKF_CTRL_C);
