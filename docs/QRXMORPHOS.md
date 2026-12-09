@@ -454,8 +454,14 @@ Stand (2026-11-30):
   Ohne diese Einstellung treibt Gecko' Software-Vsync-Thread (`SoftwareVsyncThread`, ein Chromium-
   `base::Thread`) den Refresh-Driver; der bleibt nach dem Start in einem Warten ohne Frist stehen, und
   spätere Änderungen kommen erst mit dem nächsten `IDCMP_REFRESHWINDOW` (Größenänderung) auf den
-  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen. Warum das
-  Wecken des Vsync-Threads ausbleibt, ist offen.
+  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen.
+  Nachprüfung am 9.12.: Mit dem heutigen Stand ist die Einstellung nicht mehr nötig. Ohne sie (Profil
+  ohne `layout.frame_rate`, keine Größenänderung) zeichnet BlueFox die Startseite von selbst, und
+  eingetipptes `about:license` erscheint nach 24 s. Der Vsync-Thread (`pthread thread #17`) stellt
+  dabei laufend Timer-Anfragen von 10 bis 16 ms (`QRX_MOS_TIMERLOG` protokolliert jede Anfrage mit
+  Task, Unit und Frist). BlueFox' `libpthread` wartet über `UNIT_MICROHZ`; `UNIT_WAITUTC` öffnet es
+  nur zur Versionsprüfung. Welche der seitherigen Korrekturen (Timer-Units, Scheduler, Sockets) das
+  Wecken repariert hat, lässt sich nicht mehr eindeutig sagen.
   Auf dem Weg gefunden und behoben:
   - timer.device: die Units waren verschoben. `UNIT_ECLOCK` (2) ist eine relative Wartezeit in
     E-Clock-Takten, `UNIT_WAITUNTIL` (3) eine absolute Systemzeit, `UNIT_WAITECLOCK` (4) ein absoluter
