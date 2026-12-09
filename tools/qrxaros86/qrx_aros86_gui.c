@@ -48,6 +48,7 @@ typedef struct gwin {
     uint64_t win, rp, layer, bm, port;
     int surf;
     uint32_t idcmp;
+    int z;                    /* depth: the higher, the nearer the front */
     char title[128];
 #ifdef __AROS__
     struct Window *nw;
@@ -59,6 +60,7 @@ typedef struct {
     gwin_t w[MAXWIN];
     uint64_t screen, dri, font, fontname, pens;
     uint64_t active;          /* the active window (IntuitionBase->ActiveWindow) */
+    int zfront, zback;        /* the depths of the front- and backmost window so far */
     uint32_t pal[256];
     int npal;
     int scr_w, scr_h;
@@ -481,6 +483,47 @@ static int native_poll(qa_ctx *q, int block);
 
 /* IntuitionBase's FirstScreen, ActiveScreen and ActiveWindow, for programs and libraries that walk
  * intuition's lists (under LockIBase) */
+/* the windows' layers in depth order: Screen->LayerInfo.top_layer, then Layer->back (front the
+ * other way), as programs walk them to find which window is in front of which */
+static void relink_layers(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    int order[MAXWIN], n = 0, i, j;
+    for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].layer) order[n++] = i;
+    for (i = 1; i < n; i++)
+        for (j = i; j > 0 && g->w[order[j]].z > g->w[order[j - 1]].z; j--) { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
+    for (i = 0; i < n; i++) {
+        uint64_t ly = g->w[order[i]].layer;
+        qa_wrptr(q, ly + L->Layer_front, i ? g->w[order[i - 1]].layer : 0);
+        qa_wrptr(q, ly + L->Layer_back, i + 1 < n ? g->w[order[i + 1]].layer : 0);
+    }
+    if (g->screen) qa_wrptr(q, g->screen + L->Screen_LayerInfo, n ? g->w[order[0]].layer : 0);   /* top_layer */
+}
+static uint64_t i_windowtofront(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    gwin_t *w = win_of(q, A(0));
+    if (!w) return 0;
+    w->z = ++g->zfront;
+    relink_layers(q);
+#ifdef __AROS__
+    if (w->nw) WindowToFront(w->nw);
+#endif
+    return 0;
+}
+static uint64_t i_windowtoback(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    gwin_t *w = win_of(q, A(0));
+    if (!w) return 0;
+    w->z = --g->zback;
+    relink_layers(q);
+#ifdef __AROS__
+    if (w->nw) WindowToBack(w->nw);
+#endif
+    return 0;
+}
+
 static void sync_ibase(qa_ctx *q)
 {
     gui_t *g = G(q);
@@ -640,6 +683,8 @@ static uint64_t i_openwindowtaglist(qa_ctx *q)
     native_open(q, w);
 #endif
     if (q->trace) qa_log(q, "window %d: %dx%d at %d,%d \"%s\" idcmp %x flags %x", (int)(w - g->w), width, height, left, top, w->title, idcmp, flags);
+    w->z = ++g->zfront;
+    relink_layers(q);
     g->active = gw;
     sync_ibase(q);
     return gw;
@@ -650,6 +695,87 @@ static uint64_t i_openwindow(qa_ctx *q)
     uint64_t save1;
     (void)save1;
     return i_openwindowtaglist(q);   /* A(1) is the base on i386: no tags then */
+}
+
+static void post_msg(qa_ctx *q, gwin_t *w, uint32_t cls, uint32_t code, uint32_t qual, uint64_t iaddr, int mx, int my);
+/* a window's new place and size: the Window and its Layer, a surface of the new size with the old
+ * picture in its corner, a redrawn frame, IDCMP_NEWSIZE/CHANGEWINDOW if the program asked */
+static void win_box(qa_ctx *q, gwin_t *w, int left, int top, int width, int height)
+{
+    gui_t *g = G(q);
+    uint64_t gw = w->win, ly = w->layer;
+    surf_t *s = &g->s[w->surf];
+    int bl = qa_rd8(q, gw + L->Window_BorderLeft), bt = qa_rd8(q, gw + L->Window_BorderTop);
+    int br = qa_rd8(q, gw + L->Window_BorderRight), bb = qa_rd8(q, gw + L->Window_BorderBottom);
+    int minw = (uint16_t)qa_rd16(q, gw + L->Window_MinWidth), minh = (uint16_t)qa_rd16(q, gw + L->Window_MinHeight);
+    int maxw = (uint16_t)qa_rd16(q, gw + L->Window_MaxWidth), maxh = (uint16_t)qa_rd16(q, gw + L->Window_MaxHeight);
+    int oldw = s->w, oldh = s->h, resized;
+    if (minw && width < minw) width = minw;
+    if (minh && height < minh) height = minh;
+    if (maxw && maxw != 0xFFFF && width > maxw) width = maxw;
+    if (maxh && maxh != 0xFFFF && height > maxh) height = maxh;
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
+    if (width > 4096) width = 4096;
+    if (height > 4096) height = 4096;
+    resized = width != oldw || height != oldh;
+    if (resized) {
+        uint32_t *px = (uint32_t *)calloc((size_t)width * height, 4);
+        int y, cw = width < oldw ? width : oldw;
+        if (!px) return;
+        for (y = 0; y < height && y < oldh; y++) memcpy(px + (size_t)y * width, s->px + (size_t)y * oldw, (size_t)cw * 4);
+        for (y = 0; y < height; y++) {
+            int x0 = y < oldh ? cw : 0, x;
+            for (x = x0; x < width; x++) px[(size_t)y * width + x] = g->pal[0];
+        }
+        free(s->px);
+        s->px = px; s->w = width; s->h = height; s->dirty = 1;
+        qa_wr16(q, w->bm + L->BitMap_BytesPerRow, (uint16_t)(width * 4));
+        qa_wr16(q, w->bm + L->BitMap_Rows, (uint16_t)height);
+    }
+    qa_wr16(q, gw + L->Window_LeftEdge, (uint16_t)left);
+    qa_wr16(q, gw + L->Window_TopEdge, (uint16_t)top);
+    qa_wr16(q, gw + L->Window_Width, (uint16_t)width);
+    qa_wr16(q, gw + L->Window_Height, (uint16_t)height);
+    qa_wr16(q, gw + L->Window_GZZWidth, (uint16_t)(width - bl - br));
+    qa_wr16(q, gw + L->Window_GZZHeight, (uint16_t)(height - bt - bb));
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinX, (uint16_t)left);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MinY, (uint16_t)top);
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxX, (uint16_t)(left + width - 1));
+    qa_wr16(q, ly + L->Layer_bounds + L->Rectangle_MaxY, (uint16_t)(top + height - 1));
+    qa_wr16(q, ly + L->Layer_Width, (uint16_t)width);
+    qa_wr16(q, ly + L->Layer_Height, (uint16_t)height);
+    if (resized) draw_frame(q, w);
+#ifdef __AROS__
+    if (w->nw) {
+        int borderless = (qa_rd32(q, gw + L->Window_Flags) & WFLG_BORDERLESS) != 0;
+        int nwid = borderless ? width : width - bl - br + w->nw->BorderLeft + w->nw->BorderRight;
+        int nhei = borderless ? height : height - bt - bb + w->nw->BorderTop + w->nw->BorderBottom;
+        ChangeWindowBox(w->nw, left, top, nwid, nhei);
+    }
+#endif
+    if (resized) post_msg(q, w, IDCMP_NEWSIZE, 0, 0, 0, 0, 0);
+    post_msg(q, w, 0x02000000u /* IDCMP_CHANGEWINDOW */, 0, 0, 0, 0, 0);
+}
+static uint64_t i_changewindowbox(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    if (w) win_box(q, w, (int)(int32_t)A(1), (int)(int32_t)A(2), (int)(int32_t)A(3), (int)(int32_t)A(4));
+    return 0;
+}
+static uint64_t i_movewindow(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    if (w) win_box(q, w, rd16s(q, w->win + L->Window_LeftEdge) + (int)(int32_t)A(1), rd16s(q, w->win + L->Window_TopEdge) + (int)(int32_t)A(2),
+                   rd16s(q, w->win + L->Window_Width), rd16s(q, w->win + L->Window_Height));
+    return 0;
+}
+static uint64_t i_sizewindow(qa_ctx *q)
+{
+    gwin_t *w = win_of(q, A(0));
+    if (w) win_box(q, w, rd16s(q, w->win + L->Window_LeftEdge), rd16s(q, w->win + L->Window_TopEdge),
+                   rd16s(q, w->win + L->Window_Width) + (int)(int32_t)A(1), rd16s(q, w->win + L->Window_Height) + (int)(int32_t)A(2));
+    return 0;
 }
 
 static void free_port(qa_ctx *q, uint64_t p)
@@ -676,6 +802,7 @@ static uint64_t i_closewindow(qa_ctx *q)
     free_port(q, qa_rdptr(q, w->win + L->Window_UserPort));
     surf_free(q, w->surf);
     w->used = 0;
+    relink_layers(q);
     if (g->active == w->win) g->active = 0;
     sync_ibase(q);
     return 0;
@@ -1603,7 +1730,8 @@ static const impl_t impl[] = {
     { "ModifyIDCMP", i_modifyidcmp }, { "LockPubScreen", i_lockpubscreen }, { "UnlockPubScreen", g_zero },
     { "LockPubScreenList", i_lockpubscreenlist }, { "UnlockPubScreenList", g_zero },
     { "GetScreenDrawInfo", i_getscreendrawinfo }, { "FreeScreenDrawInfo", g_zero },
-    { "ScreenToFront", i_screentofront }, { "WindowToFront", g_zero }, { "WindowToBack", g_zero },
+    { "ScreenToFront", i_screentofront }, { "ChangeWindowBox", i_changewindowbox }, { "MoveWindow", i_movewindow }, { "SizeWindow", i_sizewindow },
+    { "WindowToFront", i_windowtofront }, { "WindowToBack", i_windowtoback },
     { "CreateCxObj", cx_createcxobj }, { "CxBroker", cx_broker }, { "ActivateCxObj", cx_activate },
     { "DeleteCxObj", cx_delete }, { "DeleteCxObjAll", cx_delete }, { "CxObjType", cx_type }, { "CxObjError", g_zero },
     { "ClearCxObjError", g_zero }, { "SetCxObjPri", g_zero }, { "AttachCxObj", g_zero }, { "EnqueueCxObj", g_zero },
