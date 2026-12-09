@@ -1235,6 +1235,7 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 
 static struct MUI_EventHandlerNode *host_ehn(qrx_mos_t *m, uint32_t g, int create);
 static uint32_t proxy_if_known(qrx_mos_t *m, Object *h);
+static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object *o, struct TagItem *t);
 static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
 
 /* the message to the object, or with super set to super's dispatcher
@@ -2269,6 +2270,8 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
         if (p)
             p->super_called = 1;
         r = DoSuperMethodA(hcl, o, (Msg)&ops);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))   /* debugging: the tags a program class makes its object with */
+            log_new_tags(m, "DoSuperNew", (const char *)hcl->cl_ID, (Object *)r, t);
         free(t);
     } else {
         uint32_t lr;
@@ -2332,6 +2335,24 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
 }
 
 /* ---------------------------------------------------- custom classes */
+
+/* debugging (QRX_MOS_MUILOG): the host tags an object was made with, by the host pointer the
+ * QRX_MOS_MUITREE dump prints */
+static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object *o, struct TagItem *t)
+{
+    int k;
+    qrx_mos_log(m, "MUI: %s %s -> %p", how, cls ? cls : "?", (void *)o);
+    for (k = 0; t && k < 64; k++) {
+        if (t[k].ti_Tag == TAG_DONE)
+            break;
+        if (t[k].ti_Tag == TAG_MORE) {
+            t = (struct TagItem *)t[k].ti_Data;
+            k = -1;
+            continue;
+        }
+        qrx_mos_log(m, "MUI:   tag %08lx = %08lx", (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
+    }
+}
 
 static uint32_t proxy_if_known(qrx_mos_t *m, Object *h)
 {
@@ -3458,6 +3479,8 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         }
         t = tags_to_host(m, QRX_A(2));
         o = (Object *)NewObjectA(c->host->mcc_Class, NULL, t);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            log_new_tags(m, "NewObjectA", "private class", o, t);
         free(t);
         return proxy(m, o);
     }
