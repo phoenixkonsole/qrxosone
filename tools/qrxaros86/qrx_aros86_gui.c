@@ -976,6 +976,12 @@ int qa_gui_wait(qa_ctx *q)
 static uint64_t i_lockpubscreen(qa_ctx *q) { return G(q)->screen; }
 static uint64_t i_getscreendrawinfo(qa_ctx *q) { return G(q)->dri; }
 static uint64_t i_screentofront(qa_ctx *q) { (void)q; return 0; }
+/* a program's own screen is the Workbench screen on QRXDesktop: its windows open there */
+static uint64_t i_openscreen(qa_ctx *q)
+{
+    if (q->trace) qa_log(q, "OpenScreen: the program's windows go to the Workbench screen");
+    return G(q)->screen;
+}
 static uint64_t i_getvisualinfo(qa_ctx *q) { return G(q)->screen; }
 static uint64_t i_lockibase(qa_ctx *q) { sync_ibase(q); return 0; }
 
@@ -1730,7 +1736,8 @@ static const impl_t impl[] = {
     { "ModifyIDCMP", i_modifyidcmp }, { "LockPubScreen", i_lockpubscreen }, { "UnlockPubScreen", g_zero },
     { "LockPubScreenList", i_lockpubscreenlist }, { "UnlockPubScreenList", g_zero },
     { "GetScreenDrawInfo", i_getscreendrawinfo }, { "FreeScreenDrawInfo", g_zero },
-    { "ScreenToFront", i_screentofront }, { "ChangeWindowBox", i_changewindowbox }, { "MoveWindow", i_movewindow }, { "SizeWindow", i_sizewindow },
+    { "ScreenToFront", i_screentofront }, { "OpenScreenTagList", i_openscreen }, { "OpenScreen", i_openscreen },
+    { "CloseScreen", g_one }, { "ScreenToBack", g_zero }, { "PubScreenStatus", g_zero }, { "MoveScreen", g_zero }, { "ChangeWindowBox", i_changewindowbox }, { "MoveWindow", i_movewindow }, { "SizeWindow", i_sizewindow },
     { "WindowToFront", i_windowtofront }, { "WindowToBack", i_windowtoback },
     { "CreateCxObj", cx_createcxobj }, { "CxBroker", cx_broker }, { "ActivateCxObj", cx_activate },
     { "DeleteCxObj", cx_delete }, { "DeleteCxObjAll", cx_delete }, { "CxObjType", cx_type }, { "CxObjError", g_zero },

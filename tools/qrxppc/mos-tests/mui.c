@@ -100,6 +100,25 @@ static ULONG fmt_func(void)
 static const struct EmulLibEntry fmt_gate = { TRAP_LIB, 0, (void (*)(void))fmt_func };
 static struct Hook fmt_hook = { { 0, 0 }, (APTR)&fmt_gate, 0, 0 };
 
+/* a Dataspace with the program's own memory pool (Odyssey's MUI config): Zune must not
+ * allocate from that (no AROS pool) but from one of its own */
+static void test_dataspace(void)
+{
+    APTR pool = CreatePool(MEMF_CLEAR, 4096, 1024), ds;
+    struct TagItem t[] = { { 0x80424CF9UL, (ULONG)pool },               /* MUIA_Dataspace_Pool */
+                           { TAG_DONE, 0 } };
+    ULONG added, found;
+    ds = MUI_NewObjectA("Dataspace.mui", t);
+    check("Dataspace with the program's pool", ds != 0);
+    if (!ds)
+        return;
+    added = DoMethod(ds, 0x80423366UL, (ULONG)"config", 7, 0x12345678UL);  /* MUIM_Dataspace_Add */
+    found = DoMethod(ds, 0x8042832CUL, 0x12345678UL);                       /* MUIM_Dataspace_Find */
+    check("Dataspace Add/Find (Zune's own pool)", added != 0 && found != 0);
+    MUI_DisposeObject(ds);
+    DeletePool(pool);
+}
+
 int main(char *args, ULONG len)
 {
     APTR app, win, group, text, button, string, flist;
@@ -166,6 +185,7 @@ int main(char *args, ULONG len)
         return 10;
     check("OCLASS dispatcher", ((APTR *)app)[-1] != 0);
     test_list_hooks();
+    test_dataspace();
     if (stage == 1) { MUI_DisposeObject(app); Printf("stage 1 done\n"); return 0; }
     if (stage == 4) {
         GetAttr(MUIA_String_Contents, string, (ULONG *)&contents);

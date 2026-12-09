@@ -551,7 +551,8 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     wenn keiner mehr frei ist.
   - Ein nicht blockierendes `connect` wartet bis zu 0,5 s auf den Aufbau: seit die Host-Sockets wirklich
     nicht blockieren, sah NSPR seine Verbindung nie zustande kommen (keine Seite lud).
-  - Die Verkettung des x86-64-JIT ist vorerst aus (`QRX_PPC_CHAIN=1` schaltet sie ein): mit ihr stürzte
+  - Die Verkettung des x86-64-JIT ist seit dem 9.12. wieder an (`QRX_PPC_NOCHAIN` schaltet sie ab; vom
+    2. bis 9.12. war sie aus und `QRX_PPC_CHAIN=1` schaltete sie ein): mit ihr stürzte
     BlueFox in QRX OS One 64 in 3 von 7 Läufen ab (zerstörte AROS-Semaphore, einmal die Engine selbst in
     übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
     (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
@@ -563,8 +564,8 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     Abstürze hängen also eher an etwas anderem aus diesen Läufen (an demselben Tag liefen z. B. viele
     Vergleiche mit übrig gebliebenen `SetEnv`-Schaltern, siehe unten). `test_chain N far` prüft jetzt auch
     Kollisionen in der Blocktabelle (drei Programmteile im Abstand von 4 MB), Übersetzungen, die über
-    viele Programme stehen bleiben, und mit `-DARENA=65536u` eine volle Arena: 0 Unterschiede. Die
-    Verkettung bleibt vorerst abschaltbar und aus, bis sie über längere Zeit im Alltag lief.
+    viele Programme stehen bleiben, und mit `-DARENA=65536u` eine volle Arena: 0 Unterschiede. Danach
+    wieder eingeschaltet; bei einem Absturz zuerst mit `QRX_PPC_NOCHAIN=1` vergleichen.
   - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
     4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
     wiederholen (die Wiederholung lief 900 s durch).

@@ -122,6 +122,25 @@ typedef struct { int used, done; uint32_t tid, h, msg, wp, lp, result; } qsent;
 static qsent g_sent[SENT_MAX];
 static unsigned g_sent_seq;                   /* counts messages run for their senders */
 static int g_modal_pump;                      /* user_pump runs for a modal loop */
+/* A guest window procedure; an ANSI one gets the text of WM_SETTEXT as ANSI (the system works
+   in UTF-16 inside). What it hands on to DefWindowProcA is widened again there. */
+static uint32_t call_proc(qwin *w, qwnd *x, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
+{
+    if (msg == WM_SETTEXT && x->ansi && lp && x->wndproc - QW_THUNK_BASE >= (uint32_t)w->nthunk) {
+        wchar16 t[QW_WTEXT];
+        char s[QW_WTEXT * 2];
+        uint32_t g, i, n, r;
+        qw_rd_wstr(w, lp, t, QW_WTEXT);
+        w2a(s, t, (int)sizeof(s));
+        n = (uint32_t)strlen(s);
+        g = qw_alloc(w, n + 1);
+        for (i = 0; i <= n; i++) x86_wr8(C, g + i, (uint8_t)s[i]);
+        r = qw_call(w, x->wndproc, 4, h, msg, wp, g);
+        qw_free(w, g);
+        return r;
+    }
+    return qw_call(w, x->wndproc, 4, h, msg, wp, lp);
+}
 int qw_sent_dispatch(qwin *w)
 {
     uint32_t me = qw_thread_current_id();
@@ -131,7 +150,7 @@ int qw_sent_dispatch(qwin *w)
         if (s->used && !s->done && s->tid == me) {
             qwnd *x = W(w, s->h);
             s->done = 2;                                 /* taken */
-            s->result = x && !w->exiting ? qw_call(w, x->wndproc, 4, s->h, s->msg, s->wp, s->lp) : 0;
+            s->result = x && !w->exiting ? call_proc(w, x, s->h, s->msg, s->wp, s->lp) : 0;
             s->done = 1;
             n++;
             g_sent_seq++;
@@ -165,7 +184,7 @@ uint32_t win_send(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
             if (!x) return 0;
         }
     }
-    return qw_call(w, x->wndproc, 4, h, msg, wp, lp);
+    return call_proc(w, x, h, msg, wp, lp);
 }
 void win_post(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
 {
@@ -264,6 +283,7 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     n->style = style;
     n->exstyle = exstyle;
     n->wndproc = cls->wndproc;
+    n->ansi = cls->ansi;
     n->hinst = hinst;
     n->enabled = !(style & WS_DISABLED);
     n->nextra = (int)cls->cbwnd + 16;
@@ -2336,6 +2356,7 @@ FN(u_RegisterClassExW) {
     if (!c) c = add_class(w, n);
     if (!c) return 0;
     c->style = RD32(a[0] + 4); c->wndproc = RD32(a[0] + 8); c->cbcls = RD32(a[0] + 12); c->cbwnd = RD32(a[0] + 16);
+    c->ansi = qw_reg_ansi;
     c->hinst = RD32(a[0] + 20); c->icon = RD32(a[0] + 24); c->cursor = RD32(a[0] + 28); c->brush = RD32(a[0] + 32);
     if (mn && mn < 0x10000u) c->menuid = mn; else if (mn) qw_rd_wstr(w, mn, c->menuname, 64);
     return c->atom;
@@ -3275,7 +3296,10 @@ static uint32_t wlong(qwin *w, qwnd *x, int32_t idx, int set, uint32_t v)
     return old;
 }
 FN(u_GetWindowLongW) { qwnd *x = W(w, a[0]); return x ? wlong(w, x, (int32_t)a[1], 0, 0) : 0; }
-FN(u_SetWindowLongW) { qwnd *x = W(w, a[0]); return x ? wlong(w, x, (int32_t)a[1], 1, a[2]) : 0; }
+FN(u_SetWindowLongW) { qwnd *x = W(w, a[0]); if (x && (int32_t)a[1] == -4) x->ansi = 0; return x ? wlong(w, x, (int32_t)a[1], 1, a[2]) : 0; }
+/* SetWindowLongA(GWL_WNDPROC): the new procedure is ANSI (a subclassed control that copies the
+   text of WM_SETTEXT before DefWindowProcA: the Gentee installer of Gish) */
+FN(u_SetWindowLongA) { qwnd *x = W(w, a[0]); uint32_t r = x ? wlong(w, x, (int32_t)a[1], 1, a[2]) : 0; if (x && (int32_t)a[1] == -4) x->ansi = a[2] - QW_THUNK_BASE >= (uint32_t)w->nthunk; return r; }
 /* 16-bit window words: the extra bytes, or GWW_ID / GWW_HINSTANCE (Road Rash keeps its menu items' numbers there). */
 static uint32_t wword(qwin *w, uint32_t h, int32_t idx, int set, uint16_t v)
 {
@@ -3969,7 +3993,7 @@ const qhle qw_user32[] = {
     U("RegisterWindowMessageW", u_RegisterWindowMessageW, 1),
     U("GetWindowLongW", u_GetWindowLongW, 2), U("SetWindowLongW", u_SetWindowLongW, 3),
     /* ANSI forms without string arguments (string forms: ansi.c) */
-    U("GetWindowLongA", u_GetWindowLongW, 2), U("SetWindowLongA", u_SetWindowLongW, 3), U("GetWindowWord", u_GetWindowWord, 2), U("SetWindowWord", u_SetWindowWord, 3),
+    U("GetWindowLongA", u_GetWindowLongW, 2), U("SetWindowLongA", u_SetWindowLongA, 3), U("GetWindowWord", u_GetWindowWord, 2), U("SetWindowWord", u_SetWindowWord, 3),
     U("GetClassLongA", u_GetClassLongW, 2), U("SetClassLongA", u_SetClassLongW, 3),
     U("GetMessageA", u_GetMessageW, 4), U("PeekMessageA", u_PeekMessageW, 5), U("DispatchMessageA", u_DispatchMessageW, 1),
     U("PostMessageA", u_PostMessageW, 4), U("TranslateAcceleratorA", u_TranslateAcceleratorW, 3),

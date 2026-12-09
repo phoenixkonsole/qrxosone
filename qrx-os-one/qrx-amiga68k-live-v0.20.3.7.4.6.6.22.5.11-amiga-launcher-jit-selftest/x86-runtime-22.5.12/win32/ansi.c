@@ -70,13 +70,14 @@ static uint32_t callw(qwin *w, const char *dll, const char *name, uint32_t *a)
 #define COPYARGS uint32_t b[16]; tmps t = { {0}, 0 }; memcpy(b, a, sizeof(b))
 
 /* ---------------------------------------------------------------- user32 */
+int qw_reg_ansi;
 FN(a_RegisterClassExA) {
     uint32_t ex = qw_alloc(w, 48), r, i;
     COPYARGS;
     for (i = 0; i < 48; i += 4) WR32(ex + i, RD32(a[0] + i));
     WR32(ex + 36, tw(w, &t, RD32(a[0] + 36), -1));
     WR32(ex + 40, tw(w, &t, RD32(a[0] + 40), -1));
-    b[0] = ex; r = CALL("user32", "RegisterClassExW");
+    b[0] = ex; qw_reg_ansi = 1; r = CALL("user32", "RegisterClassExW"); qw_reg_ansi = 0;
     tfree(w, &t); qw_free(w, ex);
     return r;
 }
@@ -88,7 +89,7 @@ FN(a_RegisterClassA) {
     WR32(ex + 36, tw(w, &t, RD32(a[0] + 32), -1));
     WR32(ex + 40, tw(w, &t, RD32(a[0] + 36), -1));
     WR32(ex + 44, 0);
-    b[0] = ex; r = CALL("user32", "RegisterClassExW");
+    b[0] = ex; qw_reg_ansi = 1; r = CALL("user32", "RegisterClassExW"); qw_reg_ansi = 0;
     tfree(w, &t); qw_free(w, ex);
     return r;
 }
