@@ -175,6 +175,30 @@ instead of the AmiTCP ones, so its non-blocking connect fails.
 
 ![WhatsAmi (AROS x86_64) in QRX OS One 64](aminet/whatsami-aros64-qrxaros86.png)
 
+### Libraries from disk, commodities (2026-12-09)
+
+- **AROS libraries from disk** (x86_64): OpenLibrary of a name this layer does not provide looks
+  for an AROS ELF library as LDDemon does (the name as given, PROGDIR:, PROGDIR:Libs/, LIBS:),
+  loads it after the program, finds its ROMTag (RTF_AUTOINIT), builds the base from the InitTable
+  (the function table's pointers are the jump table), runs InitLib(base, seglist, SysBase) and
+  then the library's Open vector, with the base in %r12 as AROS x86_64 passes it. The library's
+  code then runs like the program's and calls this layer's libraries. edgesnap.library 2.28 runs
+  this way.
+- **commodities.library**: brokers and objects (CxBroker, CreateCxObj for filters, senders,
+  translators, custom objects, ActivateCxObj, AttachCxObj, DeleteCxObjAll, ParseIX...) exist and
+  report no errors, so a commodity starts and waits; no input events reach them yet.
+- **intuition**: IntuitionBase FirstScreen/ActiveScreen/ActiveWindow follow the open windows
+  (LockIBase, ActivateWindow), LockPubScreenList gives the one public screen "Workbench".
+- **Waiting with nothing to wait for** (no window, no timer: a commodity in the background)
+  blocks until Ctrl-C in QRX OS One 64, which now reaches the program as SIGBREAKF_CTRL_C; on
+  Linux it ends at the run limit.
+- **PROGDIR:** in QRX OS One 64 is the full name of the program's drawer (AROS has no "."), so
+  a Workbench start gets a real lock.
+
+EdgeSnap (x86_64) starts in QRX OS One 64 as a commodity with its edgesnap.library and waits;
+esnaptest passes 53 checks, not the ones on the stacking order of windows ("behind A and B").
+EdgeSnapPrefs and InstallerLG need muimaster.library (MUI).
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.

@@ -58,6 +58,7 @@ FIELDS = [
     ('Layer', 'front'), ('Layer', 'back'), ('Layer', 'ClipRect'), ('Layer', 'rp'), ('Layer', 'bounds'), ('Layer', 'Flags'), ('Layer', 'SuperBitMap'), ('Layer', 'Width'), ('Layer', 'Height'), ('Layer', 'Window'), ('Layer', 'Scroll_X'), ('Layer', 'Scroll_Y'), ('Layer', None),
     ('Rectangle', 'MinX'), ('Rectangle', 'MinY'), ('Rectangle', 'MaxX'), ('Rectangle', 'MaxY'), ('Rectangle', None),
     ('DrawInfo', 'dri_Version'), ('DrawInfo', 'dri_NumPens'), ('DrawInfo', 'dri_Pens'), ('DrawInfo', 'dri_Font'), ('DrawInfo', 'dri_Depth'), ('DrawInfo', 'dri_Resolution'), ('DrawInfo', 'dri_Flags'), ('DrawInfo', 'dri_CheckMark'), ('DrawInfo', 'dri_AmigaKey'), ('DrawInfo', None),
+    ('IntuitionBase', 'ActiveWindow'), ('IntuitionBase', 'ActiveScreen'), ('IntuitionBase', 'FirstScreen'), ('IntuitionBase', None),
     ('NewWindow', 'LeftEdge'), ('NewWindow', 'TopEdge'), ('NewWindow', 'Width'), ('NewWindow', 'Height'), ('NewWindow', 'DetailPen'), ('NewWindow', 'BlockPen'), ('NewWindow', 'IDCMPFlags'), ('NewWindow', 'Flags'), ('NewWindow', 'FirstGadget'), ('NewWindow', 'CheckMark'), ('NewWindow', 'Title'), ('NewWindow', 'Screen'), ('NewWindow', 'BitMap'), ('NewWindow', 'MinWidth'), ('NewWindow', 'MinHeight'), ('NewWindow', 'MaxWidth'), ('NewWindow', 'MaxHeight'), ('NewWindow', 'Type'), ('NewWindow', None),
     ('Gadget', 'NextGadget'), ('Gadget', 'LeftEdge'), ('Gadget', 'TopEdge'), ('Gadget', 'Width'), ('Gadget', 'Height'), ('Gadget', 'Flags'), ('Gadget', 'Activation'), ('Gadget', 'GadgetType'), ('Gadget', 'GadgetRender'), ('Gadget', 'SelectRender'), ('Gadget', 'GadgetText'), ('Gadget', 'MutualExclude'), ('Gadget', 'SpecialInfo'), ('Gadget', 'GadgetID'), ('Gadget', 'UserData'), ('Gadget', None),
     ('IntuiText', 'FrontPen'), ('IntuiText', 'BackPen'), ('IntuiText', 'DrawMode'), ('IntuiText', 'LeftEdge'), ('IntuiText', 'TopEdge'), ('IntuiText', 'ITextFont'), ('IntuiText', 'IText'), ('IntuiText', 'NextText'), ('IntuiText', None),
@@ -74,7 +75,7 @@ FIELDS = [
 ]
 HEADERS = ['exec/types.h', 'exec/execbase.h', 'exec/tasks.h', 'exec/ports.h', 'exec/semaphores.h',
            'dos/dos.h', 'dos/dosextens.h', 'dos/rdargs.h', 'utility/tagitem.h', 'workbench/startup.h', 'intuition/intuition.h',
-           'intuition/screens.h', 'graphics/rastport.h', 'graphics/text.h', 'graphics/gfx.h', 'graphics/clip.h',
+           'intuition/screens.h', 'intuition/intuitionbase.h', 'graphics/rastport.h', 'graphics/text.h', 'graphics/gfx.h', 'graphics/clip.h',
            'graphics/view.h', 'libraries/gadtools.h', 'exec/io.h', 'devices/timer.h', 'stddef.h']
 TARGETS = [('I386', 'i386-linux-gnu'), ('X64', 'x86_64-linux-gnu')]
 

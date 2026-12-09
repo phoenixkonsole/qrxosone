@@ -58,6 +58,7 @@ typedef struct {
     surf_t s[MAXSURF];
     gwin_t w[MAXWIN];
     uint64_t screen, dri, font, fontname, pens;
+    uint64_t active;          /* the active window (IntuitionBase->ActiveWindow) */
     uint32_t pal[256];
     int npal;
     int scr_w, scr_h;
@@ -166,6 +167,39 @@ const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version)
 
 static uint64_t g_zero(qa_ctx *q) { (void)q; return 0; }
 static uint64_t g_one(qa_ctx *q) { (void)q; return 1; }
+
+/* ---------------------------------------------------------- commodities
+ * Objects exist and keep their type, so a commodity sets itself up and runs; no input events reach
+ * them on this layer (its windows get their input through IDCMP), so filters never fire.
+ * A CxObj here: type (4 bytes), active flag (4), arg1 and arg2 (pointers). */
+#define CX_BROKER 1
+static uint64_t cx_new(qa_ctx *q, uint32_t type, uint64_t a1, uint64_t a2)
+{
+    uint64_t o = qa_alloc(q, 32, 1);
+    if (!o) return 0;
+    qa_wr32(q, o, type); qa_wr32(q, o + 4, 1); qa_wr64(q, o + 8, a1); qa_wr64(q, o + 16, a2);
+    return o;
+}
+static uint64_t cx_createcxobj(qa_ctx *q) { return cx_new(q, (uint32_t)A(0), A(1), A(2)); }
+static uint64_t cx_broker(qa_ctx *q)
+{
+    uint64_t nb = A(0), err = A(1), o = cx_new(q, CX_BROKER, nb, 0);
+    if (err) qa_wr32(q, err, o ? 0 : 1);                       /* CBERR_OK, CBERR_SYSERR */
+    if (o) qa_wr32(q, o + 4, 0);                               /* brokers start inactive */
+    return o;
+}
+static uint64_t cx_activate(qa_ctx *q)
+{
+    uint64_t o = A(0);
+    uint32_t was;
+    if (!o) return 0;
+    was = qa_rd32(q, o + 4);
+    qa_wr32(q, o + 4, A(1) ? 1 : 0);
+    return was;
+}
+static uint64_t cx_delete(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+static uint64_t cx_type(qa_ctx *q) { return A(0) ? qa_rd32(q, A(0)) : 0; }
+static uint64_t cx_parseix(qa_ctx *q) { (void)q; return 0; }   /* the description is accepted */
 
 /* --------------------------------------------------------------- tags */
 static int tag_next(qa_ctx *q, uint64_t *t, uint32_t *tag, uint64_t *data)
@@ -434,6 +468,45 @@ static void native_flush(qa_ctx *q, gwin_t *w);
 static int native_poll(qa_ctx *q, int block);
 #endif
 
+/* IntuitionBase's FirstScreen, ActiveScreen and ActiveWindow, for programs and libraries that walk
+ * intuition's lists (under LockIBase) */
+static void sync_ibase(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    uint32_t i;
+    if (!g->active) g->active = qa_rdptr(q, g->screen + L->Screen_FirstWindow);
+    for (i = 0; i < q->nlibs; i++)
+        if (!strcmp(q->libs[i].def->name, "intuition.library")) {
+            uint64_t ib = q->libs[i].base;
+            qa_wrptr(q, ib + L->IntuitionBase_FirstScreen, g->screen);
+            qa_wrptr(q, ib + L->IntuitionBase_ActiveScreen, g->screen);
+            qa_wrptr(q, ib + L->IntuitionBase_ActiveWindow, g->active);
+        }
+}
+/* LockPubScreenList: the one public screen, "Workbench" (struct PubScreenNode: Node, psn_Screen) */
+static uint64_t i_lockpubscreenlist(qa_ctx *q)
+{
+    static uint64_t list;
+    gui_t *g = G(q);
+    if (!list) {
+        uint64_t n = qa_alloc(q, L->Node_SIZE + 4 * q->psize, 1);
+        list = qa_alloc(q, L->List_SIZE, 1);
+        if (!n || !list) return list = 0;
+        qa_newlist(q, list);
+        qa_wrptr(q, n + L->Node_ln_Name, qa_strdup(q, "Workbench"));
+        qa_wrptr(q, n + L->Node_SIZE, g->screen);
+        qa_addtail(q, list, n);
+    }
+    return list;
+}
+static uint64_t i_activatewindow(qa_ctx *q)
+{
+    gui_t *g = G(q);
+    gwin_t *w = win_of(q, A(0));
+    if (w) { g->active = w->win; sync_ibase(q); }
+    return 0;
+}
+
 static uint64_t i_openwindowtaglist(qa_ctx *q)
 {
     gui_t *g = G(q);
@@ -556,6 +629,8 @@ static uint64_t i_openwindowtaglist(qa_ctx *q)
     native_open(q, w);
 #endif
     if (q->trace) qa_log(q, "window %d: %dx%d at %d,%d \"%s\" idcmp %x flags %x", (int)(w - g->w), width, height, left, top, w->title, idcmp, flags);
+    g->active = gw;
+    sync_ibase(q);
     return gw;
 }
 static uint64_t i_openwindow(qa_ctx *q)
@@ -590,6 +665,8 @@ static uint64_t i_closewindow(qa_ctx *q)
     free_port(q, qa_rdptr(q, w->win + L->Window_UserPort));
     surf_free(q, w->surf);
     w->used = 0;
+    if (g->active == w->win) g->active = 0;
+    sync_ibase(q);
     return 0;
 }
 
@@ -708,10 +785,26 @@ int qa_gui_wait(qa_ctx *q)
     tw = qa_dev_pending(q);
     if (g) for (i = 0; i < MAXWIN; i++) if (g->w[i].used) any = 1;
     if (!any) {
-        if (tw < 0) return 0;
-        usleep((useconds_t)tw);
-        qa_dev_due(q);
+        if (tw >= 0) {
+            usleep((useconds_t)tw);
+            qa_dev_due(q);
+            return 1;
+        }
+        /* nothing can wake the program but a break (a commodity in the background) */
+#ifdef __AROS__
+        Wait(1UL << 12);                       /* SIGBREAKF_CTRL_C */
+        q->sig_recvd |= 1u << 12;
         return 1;
+#else
+        {
+            uint64_t left;
+            if (!over_limit(q, &left)) usleep((useconds_t)left);
+            qa_log(q, "run limit: the program waits for a break that cannot come on this host; it stops");
+            q->exited = 1;
+            q->exit_code = 0;
+            return 0;
+        }
+#endif
     }
 #ifdef __AROS__
     for (i = 0; i < MAXWIN; i++) if (g->w[i].used) native_flush(q, &g->w[i]);
@@ -743,7 +836,7 @@ static uint64_t i_lockpubscreen(qa_ctx *q) { return G(q)->screen; }
 static uint64_t i_getscreendrawinfo(qa_ctx *q) { return G(q)->dri; }
 static uint64_t i_screentofront(qa_ctx *q) { (void)q; return 0; }
 static uint64_t i_getvisualinfo(qa_ctx *q) { return G(q)->screen; }
-static uint64_t i_lockibase(qa_ctx *q) { (void)q; return 0; }
+static uint64_t i_lockibase(qa_ctx *q) { sync_ibase(q); return 0; }
 
 static uint64_t i_setwindowtitles(qa_ctx *q)
 {
@@ -1299,9 +1392,18 @@ static const impl_t impl[] = {
     { "EasyRequestArgs", i_easyrequestargs },
     { "OpenWindowTagList", i_openwindowtaglist }, { "OpenWindow", i_openwindow }, { "CloseWindow", i_closewindow },
     { "ModifyIDCMP", i_modifyidcmp }, { "LockPubScreen", i_lockpubscreen }, { "UnlockPubScreen", g_zero },
+    { "LockPubScreenList", i_lockpubscreenlist }, { "UnlockPubScreenList", g_zero },
     { "GetScreenDrawInfo", i_getscreendrawinfo }, { "FreeScreenDrawInfo", g_zero },
     { "ScreenToFront", i_screentofront }, { "WindowToFront", g_zero }, { "WindowToBack", g_zero },
-    { "ActivateWindow", g_zero }, { "LockIBase", i_lockibase }, { "UnlockIBase", g_zero },
+    { "CreateCxObj", cx_createcxobj }, { "CxBroker", cx_broker }, { "ActivateCxObj", cx_activate },
+    { "DeleteCxObj", cx_delete }, { "DeleteCxObjAll", cx_delete }, { "CxObjType", cx_type }, { "CxObjError", g_zero },
+    { "ClearCxObjError", g_zero }, { "SetCxObjPri", g_zero }, { "AttachCxObj", g_zero }, { "EnqueueCxObj", g_zero },
+    { "InsertCxObj", g_zero }, { "RemoveCxObj", g_zero }, { "SetTranslate", g_zero }, { "SetFilter", g_zero },
+    { "SetFilterIX", g_zero }, { "ParseIX", cx_parseix }, { "CxMsgType", g_zero }, { "CxMsgData", g_zero },
+    { "CxMsgID", g_zero }, { "DivertCxMsg", g_zero }, { "RouteCxMsg", g_zero }, { "DisposeCxMsg", g_zero },
+    { "InvertKeyMap", g_zero }, { "AddIEvents", g_zero }, { "CopyBrokerList", g_zero }, { "FreeBrokerList", g_zero },
+    { "BrokerCommand", g_zero }, { "MatchIX", g_zero },
+    { "ActivateWindow", i_activatewindow }, { "LockIBase", i_lockibase }, { "UnlockIBase", g_zero },
     { "SetWindowTitles", i_setwindowtitles }, { "CurrentTime", i_currenttime }, { "DisplayBeep", i_displaybeep },
     { "RefreshWindowFrame", i_refreshwindowframe }, { "BeginRefresh", i_beginrefresh }, { "EndRefresh", g_zero },
     { "WindowLimits", i_windowlimits }, { "SetWindowPointerA", g_zero }, { "ClearPointer", g_zero },
@@ -1462,7 +1564,10 @@ static int native_poll(qa_ctx *q, int timeout_ms)
     if (!timeout_ms) return 0;
     for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].nw) sigs |= 1UL << g->w[i].nw->UserPort->mp_SigBit;
     if (!sigs) return 0;
-    if (timeout_ms < 0) { Wait(sigs | SIGBREAKF_CTRL_C); return native_msgs(q); }
+    if (timeout_ms < 0) {
+        if (Wait(sigs | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) { q->sig_recvd |= SIGBREAKF_CTRL_C; native_msgs(q); return 1; }
+        return native_msgs(q);
+    }
     while (waited < timeout_ms) {               /* the timer requests are on the host clock */
         if (SetSignal(0, 0) & sigs) return native_msgs(q);
         Delay(1);

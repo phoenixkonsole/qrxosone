@@ -285,6 +285,10 @@ typedef struct aros86_layout {
     unsigned short DrawInfo_dri_CheckMark;
     unsigned short DrawInfo_dri_AmigaKey;
     unsigned short DrawInfo_SIZE;
+    unsigned short IntuitionBase_ActiveWindow;
+    unsigned short IntuitionBase_ActiveScreen;
+    unsigned short IntuitionBase_FirstScreen;
+    unsigned short IntuitionBase_SIZE;
     unsigned short NewWindow_LeftEdge;
     unsigned short NewWindow_TopEdge;
     unsigned short NewWindow_Width;
@@ -693,6 +697,10 @@ static const aros86_layout aros86_layout_i386 = {
     24,   /* DrawInfo_dri_CheckMark */
     28,   /* DrawInfo_dri_AmigaKey */
     52,   /* DrawInfo_SIZE */
+    60,   /* IntuitionBase_ActiveWindow */
+    64,   /* IntuitionBase_ActiveScreen */
+    68,   /* IntuitionBase_FirstScreen */
+    88,   /* IntuitionBase_SIZE */
     0,   /* NewWindow_LeftEdge */
     2,   /* NewWindow_TopEdge */
     4,   /* NewWindow_Width */
@@ -1101,6 +1109,10 @@ static const aros86_layout aros86_layout_x64 = {
     40,   /* DrawInfo_dri_CheckMark */
     48,   /* DrawInfo_dri_AmigaKey */
     96,   /* DrawInfo_SIZE */
+    96,   /* IntuitionBase_ActiveWindow */
+    104,   /* IntuitionBase_ActiveScreen */
+    112,   /* IntuitionBase_FirstScreen */
+    136,   /* IntuitionBase_SIZE */
     0,   /* NewWindow_LeftEdge */
     2,   /* NewWindow_TopEdge */
     4,   /* NewWindow_Width */
