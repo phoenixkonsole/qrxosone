@@ -3,7 +3,7 @@
 # the start-menu shortcut lands where the QRX start menu ("Windows Software") looks for it,
 # qrx-win32 --lnk starts the program from it, and the uninstaller removes the shortcut, the
 # program folder and its Uninstall key again (the NSIS uninstaller copies itself to TEMP and
-# deletes the original from that child process). Per user and for all users.
+# deletes the original from that child process). Per user, for all users and as a Unicode build.
 #   test-installer-startmenu.sh WORKDIR
 # Needs: gcc, makensis (nsis), i686-w64-mingw32-gcc.
 set -Euo pipefail
@@ -26,11 +26,12 @@ int main(int argc, char **argv)
 }
 EOF
 i686-w64-mingw32-gcc -O2 -o hello.exe hello.c || { ko "build hello.exe"; exit 1; }
-for ctx in user all; do
+for ctx in user all unicode; do
+    uni=false; [ $ctx = unicode ] && uni=true     # NSIS 3's default build: the W APIs and the W registry
     if [ $ctx = all ]; then sv="  SetShellVarContext all"; hk=HKLM; sm="ProgramData/Microsoft/Windows/Start Menu/Programs"
     else sv=""; hk=HKCU; sm="users/qrx/AppData/Roaming/Microsoft/Windows/Start Menu/Programs"; fi
     cat > setup-$ctx.nsi <<EOF
-Unicode false
+Unicode $uni
 Name "QRX Hello"
 OutFile "setup-$ctx.exe"
 InstallDir "\$PROGRAMFILES\\QRX Hello"

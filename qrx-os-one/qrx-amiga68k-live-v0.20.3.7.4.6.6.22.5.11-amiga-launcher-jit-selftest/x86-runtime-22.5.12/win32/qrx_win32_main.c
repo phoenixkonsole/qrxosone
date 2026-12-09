@@ -141,6 +141,22 @@ static int run_main(int argc, char **argv)
         (void)q;
     }
     if (i >= argc) { usage(); return 2; }
+#if defined(__AROS__) || defined(__m68k64__)
+    /* An installer started from anywhere (a download folder, a CD) installs into QRX OS One's
+       drive C:, SYS:Home/Windows, whose Start Menu folders the QRX start menu lists. A program
+       below a C:-like layout or a portable one keeps its own folder as before. */
+    if (!getenv("QRX_WIN_DRIVE_C") || !*getenv("QRX_WIN_DRIVE_C")) {
+        const char *b = argv[i], *q;
+        char low[256]; size_t k;
+        for (q = b; *q; q++) if (*q == '/' || *q == ':' || *q == '\\') b = q + 1;
+        for (k = 0; b[k] && k < sizeof low - 1; k++) low[k] = (char)tolower((unsigned char)b[k]);
+        low[k] = 0;
+        if (k > 4 && !strcmp(low + k - 4, ".exe") &&
+            (!strncmp(low, "setup", 5) || !strncmp(low, "install", 7) || strstr(low, "setup.exe") || strstr(low, "install")) &&
+            !strstr(low, "uninst"))
+            setenv("QRX_WIN_DRIVE_C", "SYS:Home/Windows", 1);
+    }
+#endif
 #ifdef __AROS__
     /* Started from a file manager: a Windows program's current directory is its own. */
     if (chdir_exe) {
