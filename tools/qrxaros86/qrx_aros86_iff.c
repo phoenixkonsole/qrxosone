@@ -102,7 +102,7 @@ static int grow(iff_t *f, uint32_t more)
 
 /* ----------------------------------------------------------------- clipboard */
 /* the clipboard of this process: the only one on Linux, and in QRX OS One 64 the fallback when
- * clipboard.device has nowhere to keep the clip (CLIPS: on RAM:, which may not be there) */
+ * clipboard.device is not there (a system without DEVS:clipboard.device) */
 static struct { uint8_t *b; uint32_t n; } host_clip[256];
 static int local_clip(int unit, int wr, iff_t *f)
 {
