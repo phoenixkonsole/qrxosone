@@ -92,6 +92,12 @@ static const qrx_mos_func_t random_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_random_lib = { "random.library", 51, 0, 256, random_funcs, 2 };
 STUB(qrx_mos_openurl_lib, "openurl.library", 7, 120);
 STUB(qrx_mos_openssl4_lib, "openssl4.library", 4, 12000);
+/* openssl3.library (Folios, Pixelios: version 4), a placeholder like openssl4.library: no TLS */
+STUB(qrx_mos_openssl3_lib, "openssl3.library", 4, 12000);
+/* multimedia.class (Reggae; Graphos opens it for its import filters) and jfif.library (MorphOS'
+ * JPEG codec; Momento): placeholders, every call answers 0 (no media object, no picture) */
+STUB(qrx_mos_multimedia_lib, "multimedia.class", 53, 600);
+STUB(qrx_mos_jfif_lib, "jfif.library", 51, 600);
 /* ttengine.library: qrx_mos_ttengine.c (TrueType with qrx_ttf.c) */
 /* charsets.library: conversion between the system charset and UTF-8, which
  * MUI programs (MorphOS-CDPlayer) do for every text they show. Known MIBs:
