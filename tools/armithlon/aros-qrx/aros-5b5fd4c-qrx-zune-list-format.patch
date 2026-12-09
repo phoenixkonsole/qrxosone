@@ -1,7 +1,15 @@
 diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/classes/list.c
---- a/workbench/libs/muimaster/classes/list.c	2026-12-08 23:28:33.395628884 +0000
-+++ b/workbench/libs/muimaster/classes/list.c	2026-12-08 23:28:33.398679840 +0000
-@@ -32,8 +32,14 @@
+--- a/workbench/libs/muimaster/classes/list.c	2026-12-08 23:36:58.361921749 +0000
++++ b/workbench/libs/muimaster/classes/list.c	2026-12-08 23:52:08.015376148 +0000
+@@ -3,6 +3,7 @@
+ */
+ 
+ #include <string.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ 
+ #include <exec/memory.h>
+@@ -32,8 +33,14 @@
  
  #define ENTRY_TITLE (-1)
  
@@ -18,7 +26,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
  
  #define BAR_WIDTH 2
  
-@@ -43,13 +49,18 @@
+@@ -43,13 +50,18 @@
  
  enum
  {
@@ -38,14 +46,23 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
      ARG_CNT
  };
  
-@@ -78,8 +89,31 @@
+@@ -78,8 +90,40 @@
      int bar;
      STRPTR preparse;
      int entries_width; /* width of the entries (maximum of all widths) */
 +    int hidden;        /* HIDDEN, MUIA_List_HideColumn: no room, not drawn */
-+    int sortable;
++    int sortable;      /* SORTABLE: a click on its title sorts the list by it */
++    int order_desc;    /* ORDER=DESC: the first click sorts descending */
++    int isobject;      /* ISOBJECT: the display hook gives a MUI object, not a string */
++    int elide;         /* ELIDE: where "..." goes in a text cut short (ELIDE_*) */
  };
  
++#define ELIDE_NONE   0
++#define ELIDE_LEFT   1
++#define ELIDE_CENTER 2
++#define ELIDE_RIGHT  3
++#define SORT_ARROW_WIDTH 9   /* room in a SORTABLE column's title for the sort direction */
++
 +/* the string (and preparse) a column of the format shows: COL=, else its own position */
 +static inline int ColSrc(struct ColumnInfo *ci, int col)
 +{
@@ -70,15 +87,19 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
  struct MUI_ImageSpec_intern;
  
  struct MUI_ListData
-@@ -131,6 +165,7 @@
+@@ -131,6 +175,11 @@
      /* Column managment, is allocated by ParseListFormat() and freed
       * by CleanListFormat() */
      STRPTR format;
 +    LONG sort_column;           /* MUIA_List_SortColumn */
++    BOOL sort_reverse;          /* the sort column's order is descending */
++    BOOL sort_by_column;        /* sort by sort_column (a SORTABLE title was clicked) */
++    struct ListImage **obj_images; /* the images made for objects in ISOBJECT columns */
++    int obj_images_num, obj_images_max;
      LONG columns;               /* Number of columns the list has */
      LONG columns_allocated;     /* List has space for columns_allocated columns */
      struct ColumnInfo *ci;
-@@ -641,10 +676,10 @@
+@@ -641,10 +690,10 @@
              new_columns++;
  
      if (!(data->preparses =
@@ -91,16 +112,19 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
          * sizeof(STRPTR), MEMF_CLEAR)))
                                    /* hold enough space also for the entry pos,
                                     * used by orginal MUI and also some
-@@ -666,6 +701,8 @@
+@@ -666,6 +715,11 @@
          data->ci[i].user_width = -1;
          data->ci[i].bar = FALSE;
          data->ci[i].preparse = NULL;
 +        data->ci[i].hidden = FALSE;
 +        data->ci[i].sortable = FALSE;
++        data->ci[i].order_desc = FALSE;
++        data->ci[i].isobject = FALSE;
++        data->ci[i].elide = ELIDE_NONE;
      }
  
      if ((format_sep = StrDup(format)) != 0)
-@@ -702,11 +739,13 @@
+@@ -702,11 +756,28 @@
                          data->ci[i].delta = *(LONG *) args[ARG_DELTA];
                      if (args[ARG_MINWIDTH])
                          data->ci[i].min_width =
@@ -113,10 +137,25 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
                      data->ci[i].bar = args[ARG_BAR];
 +                    data->ci[i].hidden = args[ARG_HIDDEN] ? TRUE : FALSE;
 +                    data->ci[i].sortable = args[ARG_SORTABLE] ? TRUE : FALSE;
++                    if (args[ARG_ORDER] && (Stricmp((STRPTR) args[ARG_ORDER], "DESC") == 0
++                        || Stricmp((STRPTR) args[ARG_ORDER], "DESCENDING") == 0))
++                        data->ci[i].order_desc = TRUE;
++                    data->ci[i].isobject = args[ARG_ISOBJECT] ? TRUE : FALSE;
++                    if (args[ARG_ELIDE])
++                    {
++                        STRPTR e = (STRPTR) args[ARG_ELIDE];
++                        if (Stricmp(e, "LEFT") == 0)
++                            data->ci[i].elide = ELIDE_LEFT;
++                        else if (Stricmp(e, "CENTER") == 0 || Stricmp(e, "CENTRE") == 0
++                            || Stricmp(e, "MIDDLE") == 0)
++                            data->ci[i].elide = ELIDE_CENTER;
++                        else if (Stricmp(e, "RIGHT") == 0)
++                            data->ci[i].elide = ELIDE_RIGHT;
++                    }
                      if (args[ARG_PREPARSE])
                          data->ci[i].preparse =
                              StrDup((STRPTR) args[ARG_PREPARSE]);
-@@ -763,13 +802,13 @@
+@@ -763,13 +834,13 @@
      int col;
  
      for (col = 0; col < data->columns; col++)
@@ -132,7 +171,99 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
              return;
          }
          entry_data = NULL;      /* it's a title request */
-@@ -811,9 +850,15 @@
+@@ -790,6 +861,91 @@
+  to it. pos might be ENTRY_TITLE. Returns 0 if pos entry needs to
+  be redrawn after this operation, 1 if all entries need to be redrawn.
+ **************************************************************************/
++/* ISOBJECT: the image (MUIM_List_CreateImage) that shows an object, made once per object */
++static struct ListImage *ObjectImage(struct IClass *cl, Object *obj, Object *o)
++{
++    struct MUI_ListData *data = INST_DATA(cl, obj);
++    struct ListImage *li;
++    int i;
++
++    if (!o)
++        return NULL;
++    for (i = 0; i < data->obj_images_num; i++)
++        if (data->obj_images[i]->obj == o)
++            return data->obj_images[i];
++    if (data->obj_images_num == data->obj_images_max)
++    {
++        int n = data->obj_images_max ? data->obj_images_max * 2 : 16;
++        struct ListImage **a = AllocVec(n * sizeof(*a), MEMF_ANY);
++        if (!a)
++            return NULL;
++        if (data->obj_images)
++        {
++            CopyMem(data->obj_images, a, data->obj_images_num * sizeof(*a));
++            FreeVec(data->obj_images);
++        }
++        data->obj_images = a;
++        data->obj_images_max = n;
++    }
++    li = (struct ListImage *)DoMethod(obj, MUIM_List_CreateImage, (IPTR) o, 0);
++    if (li)
++        data->obj_images[data->obj_images_num++] = li;
++    return li;
++}
++
++/* the string a column shows: what MUIM_List_Display gave, or for an ISOBJECT column the text
++ * engine's "\33O[]" of the object's image */
++static STRPTR ColumnString(struct IClass *cl, Object *obj, int col, char *buf, int size)
++{
++    struct MUI_ListData *data = INST_DATA(cl, obj);
++    STRPTR str = data->strings[ColSrc(data->ci, col)];
++
++    if (data->ci[col].isobject && str)
++    {
++        struct ListImage *li = ObjectImage(cl, obj, (Object *) str);
++        if (!li)
++            return NULL;
++        snprintf(buf, size, "\033O[%llx]", (unsigned long long)(IPTR) li);
++        return buf;
++    }
++    return str;
++}
++
++/* ELIDE: a plain text cut down to avail pixels with "..." at the left, centre or right */
++static STRPTR ElideString(struct RastPort *rp, STRPTR str, int mode, LONG avail,
++    char *buf, int size)
++{
++    LONG len, wd, n1, n2;
++
++    if (!str || mode == ELIDE_NONE || strchr((char *)str, '\033'))
++        return str;
++    len = strlen((char *)str);
++    if (TextLength(rp, str, len) <= avail)
++        return str;
++    wd = TextLength(rp, "...", 3);
++    if (avail <= wd || size < 8)
++        return (STRPTR) "";
++    avail -= wd;
++    n1 = n2 = 0;
++    if (mode == ELIDE_RIGHT || mode == ELIDE_CENTER)
++    {
++        LONG part = mode == ELIDE_CENTER ? avail / 2 : avail;
++        while (n1 < len && TextLength(rp, str, n1 + 1) <= part)
++            n1++;
++        avail -= TextLength(rp, str, n1);
++    }
++    if (mode == ELIDE_LEFT || mode == ELIDE_CENTER)
++        while (n2 < len - n1 && TextLength(rp, str + len - n2 - 1, n2 + 1) <= avail)
++            n2++;
++    if (n1 + n2 + 4 > size)
++        return str;
++    CopyMem(str, buf, n1);
++    CopyMem("...", buf + n1, 3);
++    CopyMem(str + len - n2, buf + n1 + 3, n2);
++    buf[n1 + 3 + n2] = 0;
++    return (STRPTR) buf;
++}
++
+ static int CalcDimsOfEntry(struct IClass *cl, Object *obj, int pos)
+ {
+     struct MUI_ListData *data = INST_DATA(cl, obj);
+@@ -811,12 +967,21 @@
  
      for (j = 0; j < data->columns; j++)
      {
@@ -140,6 +271,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
 -            zune_text_new(data->preparses[j], data->strings[j],
 -            ZTEXT_ARG_NONE, 0);
 +        ZText *text;
++        char buf[40];
 +        if (data->ci[j].hidden)
 +        {
 +            data->entries[pos]->widths[j] = 0;
@@ -147,11 +279,16 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
 +        }
 +        text =
 +            zune_text_new(data->preparses[ColSrc(data->ci, j)],
-+            data->strings[ColSrc(data->ci, j)], ZTEXT_ARG_NONE, 0);
++            ColumnString(cl, obj, j, buf, sizeof(buf)), ZTEXT_ARG_NONE, 0);
          if (text != NULL)
          {
              zune_text_get_bounds(text, obj);
-@@ -874,8 +919,9 @@
++            if (pos == ENTRY_TITLE && data->ci[j].sortable)
++                text->width += SORT_ARROW_WIDTH;
+ 
+             if (text->height > data->entries[pos]->height)
+             {
+@@ -874,8 +1039,9 @@
      }
  
      for (j = 0; j < data->columns; j++)
@@ -163,29 +300,48 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
  
      if (!data->entry_maxheight)
          data->entry_maxheight = 1;
-@@ -1232,6 +1278,10 @@
+@@ -1232,6 +1398,11 @@
              data->format = (STRPTR) tag->ti_Data;
              break;
  
 +        case MUIA_List_SortColumn:
 +            data->sort_column = (LONG) tag->ti_Data;
++            data->sort_by_column = TRUE;
 +            break;
 +
          case MUIA_List_Title:
              data->title = (STRPTR) tag->ti_Data;
              break;
-@@ -1447,6 +1497,10 @@
+@@ -1379,6 +1550,16 @@
+         FreeListEntry(data, lentry);
+     }
+ 
++    /* the images made for ISOBJECT columns: the objects are the program's */
++    while (data->obj_images_num)
++    {
++        struct ListImage *li = data->obj_images[--data->obj_images_num];
++        DoMethod(li->obj, MUIM_DisconnectParent);
++        Remove((struct Node *)li);
++    }
++    FreeVec(data->obj_images);
++    data->obj_images = NULL;
++
+     if (data->intern_pool)
+         DeletePool(data->intern_pool);
+     if (data->entries)
+@@ -1447,6 +1628,11 @@
              }
              break;
  
 +        case MUIA_List_SortColumn:
 +            data->sort_column = (LONG) tag->ti_Data;
++            data->sort_by_column = TRUE;
 +            break;
 +
          case MUIA_List_Format:
              data->format = (STRPTR) tag->ti_Data;
              ParseListFormat(data, data->format, FALSE);
-@@ -1717,6 +1771,9 @@
+@@ -1717,6 +1903,9 @@
      case MUIA_List_Format:
          STORE = (IPTR) data->format;
          return 1;
@@ -195,22 +351,59 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
      case MUIA_List_AutoVisible:
          STORE = data->flags & LIST_AUTOVISIBLE;
          return 1;
-@@ -1977,10 +2034,13 @@
+@@ -1977,11 +2166,40 @@
  
      for (col = 0; col < data->columns; col++) {
          ZText *text;
++        char buf[256];
++        STRPTR str;
++        int tx2;
 +        if (data->ci[col].hidden)
 +            continue;
          x2 = x1 + data->ci[col].entries_width;
++        /* a SORTABLE column's title leaves room for the sort direction */
++        tx2 = (entry_pos == ENTRY_TITLE && data->ci[col].sortable)
++            ? x2 - SORT_ARROW_WIDTH : x2;
++        str = ColumnString(cl, obj, col, buf, sizeof(buf));
++        if (data->ci[col].elide != ELIDE_NONE && !data->ci[col].isobject)
++        {
++            /* cut short where the list ends */
++            LONG right = (tx2 < _mright(data->area) + 1) ? tx2 : _mright(data->area) + 1;
++            SetFont(_rp(obj), _font(obj));
++            str = ElideString(_rp(obj), str, data->ci[col].elide, right - x1, buf, sizeof(buf));
++        }
++
++        if (entry_pos == ENTRY_TITLE && data->ci[col].sortable && data->sort_by_column
++            && data->sort_column == col)
++        {
++            /* the sort direction: a small triangle up (ascending) or down */
++            int ax = tx2 + SORT_ARROW_WIDTH / 2, ay = y + (row_height - 4) / 2, k;
++            SetAPen(_rp(obj), muiRenderInfo(obj)->mri_Pens[MPEN_TEXT]);
++            for (k = 0; k < 4; k++)
++            {
++                int w = data->sort_reverse ? 3 - k : k;
++                RectFill(_rp(obj), ax - w, ay + k, ax + w, ay + k);
++            }
++        }
  
          if ((text =
 -                zune_text_new(data->preparses[col], data->strings[col],
+-                    ZTEXT_ARG_NONE, 0))) {
 +                zune_text_new(data->preparses[ColSrc(data->ci, col)],
-+                    data->strings[ColSrc(data->ci, col)],
-                     ZTEXT_ARG_NONE, 0))) {
++                    str, ZTEXT_ARG_NONE, 0))) {
              /*
               * We need the bounds so that embedded
-@@ -2195,6 +2255,8 @@
+              * images are (correctly) rendered and to
+@@ -1994,7 +2212,7 @@
+             /* Note, this was MPEN_SHADOW before */
+             SetAPen(_rp(obj), muiRenderInfo(obj)->mri_Pens[MPEN_TEXT]);
+ 
+-            zune_text_draw(text, obj, x1, x2, y_offset);
++            zune_text_draw(text, obj, x1, tx2, y_offset);
+             zune_text_destroy(text);
+         }
+         x1 = x2 + data->ci[col].delta + (data->ci[col].bar ? BAR_WIDTH : 0);
+@@ -2195,6 +2413,8 @@
          for (col = 0; col < data->columns; col++)
          {
              ULONG halfdelta = data->ci[col].delta / 2;
@@ -219,7 +412,7 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
              x1 += data->ci[col].entries_width + halfdelta;
  
              if (x1 + (data->ci[col].bar ? BAR_WIDTH : 0) > _mright(data->area))
-@@ -2223,6 +2285,8 @@
+@@ -2223,6 +2443,8 @@
      for (col = 0; col < data->columns; col++)
      {
          ULONG halfdelta = data->ci[col].delta / 2;
@@ -228,7 +421,82 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
          x1 += data->ci[col].entries_width + halfdelta;
  
          if (x1 + (data->ci[col].bar ? BAR_WIDTH : 0) > _mright(data->area))
-@@ -3703,6 +3767,8 @@
+@@ -3136,11 +3358,55 @@
+ *
+ */
+ 
++/* the text an entry shows in a column (MUIM_List_Display), without the escape sequences */
++static void ColumnText(struct IClass *cl, Object *obj, APTR entry, LONG col,
++    char *buf, int size)
++{
++    struct MUI_ListData *data = INST_DATA(cl, obj);
++    STRPTR t;
++    int c, n = 0;
++
++    buf[0] = 0;
++    if (col < 0 || col >= data->columns || !entry)
++        return;
++    for (c = 0; c < data->columns; c++)
++        data->preparses[ColSrc(data->ci, c)] = data->ci[c].preparse;
++    data->strings[-1] = 0;
++    DoMethod(obj, MUIM_List_Display, (IPTR) entry, (IPTR) data->strings, 0,
++        (IPTR) data->preparses);
++    t = data->strings[ColSrc(data->ci, col)];
++    while (t && *t && n < size - 1)
++    {
++        if (*t == '\033' && t[1])
++        {
++            t += 2;
++            if (*t == '[')
++            {
++                while (*t && *t != ']')
++                    t++;
++                if (*t)
++                    t++;
++            }
++            continue;
++        }
++        buf[n++] = *t++;
++    }
++    buf[n] = 0;
++}
++
+ IPTR List__MUIM_Compare(struct IClass *cl, Object *obj,
+     struct MUIP_List_Compare *msg)
+ {
+     struct MUI_ListData *data = INST_DATA(cl, obj);
+ 
++    if (data->sort_by_column && data->compare_hook == &data->default_compare_hook)
++    {
++        /* SORTABLE column, no hook of the program's: by the texts in the column */
++        char a[128], b[128];
++        ColumnText(cl, obj, msg->entry1, msg->sort_type1, a, sizeof(a));
++        ColumnText(cl, obj, msg->entry2, msg->sort_type1, b, sizeof(b));
++        return Stricmp(a, b);
++    }
+     return CallHookPkt(data->compare_hook, msg->entry2, msg->entry1);
+ }
+ 
+@@ -3396,6 +3662,7 @@
+     int i, j, max;
+     struct MUIP_List_Compare cmpmsg =
+         { MUIM_List_Compare, NULL, NULL, 0, 0 };
++    LONG sign = (data->sort_by_column && data->sort_reverse) ? -1 : 1;
+     BOOL changed = FALSE;
+ 
+     D(bug("[Zune:List] %s()\n", __func__);)
+@@ -3412,7 +3679,9 @@
+             {
+                 cmpmsg.entry1 = data->entries[max]->data;
+                 cmpmsg.entry2 = data->entries[j]->data;
+-                if ((LONG) DoMethodA(obj, (Msg) & cmpmsg) > 0)
++                /* MUI V21: the sort column, for compare hooks and sub classes */
++                cmpmsg.sort_type1 = data->sort_column;
++                if (sign * (LONG) DoMethodA(obj, (Msg) & cmpmsg) > 0)
+                 {
+                     max = j;
+                 }
+@@ -3703,6 +3972,8 @@
                  col = data->columns - 1;
                  for (i = 0; i < data->columns; i++)
                  {
@@ -237,9 +505,37 @@ diff -ru a/workbench/libs/muimaster/classes/list.c b/workbench/libs/muimaster/cl
                      result->xoffset = mx - width_sum;
                      width_sum +=
                          data->ci[i].entries_width +
+@@ -4129,7 +4400,26 @@
+         case IDCMP_MOUSEBUTTONS:
+             if (msg->imsg->Code == SELECTDOWN)
+             {
+-                if (_isinobject(data->area, msg->imsg->MouseX,
++                if (data->title && data->title_height
++                    && _isinobject(data->area, msg->imsg->MouseX, msg->imsg->MouseY)
++                    && msg->imsg->MouseY < _mtop(data->area) + data->title_height
++                    && pos.column >= 0 && pos.column < data->columns
++                    && data->ci[pos.column].sortable)
++                {
++                    /* a SORTABLE column's title: sort by it, the same again reverses */
++                    if (data->sort_by_column && data->sort_column == pos.column)
++                        data->sort_reverse = !data->sort_reverse;
++                    else
++                        data->sort_reverse = data->ci[pos.column].order_desc;
++                    data->sort_by_column = TRUE;
++                    set(obj, MUIA_List_SortColumn, pos.column);
++                    DoMethod(obj, MUIM_List_Sort);
++                    /* the title too: its sort direction changed */
++                    if (!(data->flags & LIST_QUIET))
++                        MUI_Redraw(obj, MADF_DRAWOBJECT);
++                    result = MUI_EventHandlerRC_Eat;
++                }
++                else if (_isinobject(data->area, msg->imsg->MouseX,
+                     msg->imsg->MouseY))
+                 {
+                     data->mouse_click = MOUSE_CLICK_ENTRY;
 diff -ru a/workbench/libs/muimaster/classes/list.h b/workbench/libs/muimaster/classes/list.h
---- a/workbench/libs/muimaster/classes/list.h	2026-12-08 23:28:33.397367284 +0000
-+++ b/workbench/libs/muimaster/classes/list.h	2026-12-08 23:28:33.398740097 +0000
+--- a/workbench/libs/muimaster/classes/list.h	2026-12-08 23:36:58.363939164 +0000
++++ b/workbench/libs/muimaster/classes/list.h	2026-12-08 23:52:08.015610377 +0000
 @@ -204,6 +204,8 @@
      (MUIB_MUI | 0x004238d4)     /* MUI: V4  ..g LONG          */
  #define MUIA_List_Format \

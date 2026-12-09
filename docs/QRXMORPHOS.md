@@ -268,12 +268,14 @@ die Decoder gibt es nur in QRXOS4 (`qrx_os4_png_decode`, schwache Platzhalter in
 `QRX_MOS_MUILOG` protokolliert die Brücke die ersten 16 Bytes jedes solchen Bildes und das
 Ergebnis. Test: `mos-tests/lt`.
 
-Listenformate aus MUI 4/5 (`COL=`, `HIDDEN`, `MINWIDTH=<n>px`, `SORTABLE` …) und
-`MUIA_List_SortColumn` versteht Zune selbst, mit `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-list-format.patch`
+Listenformate aus MUI 4/5 (`COL=`, `HIDDEN`, `MINWIDTH=<n>px`, `SORTABLE` mit Sortieren per Klick
+auf den Spaltentitel und einem Dreieck für die Sortierrichtung, `ORDER`, `ISOBJECT` für Objekte
+statt Texten, `ELIDE` zum Kürzen mit "...") und `MUIA_List_SortColumn` versteht Zune selbst, mit `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-list-format.patch`
 (muimaster.library neu bauen). Ohne den Patch scheiterte Zunes ReadArgs am Format, und Zune zeigte
 alle Spalten unformatiert, in Vault die versteckte ID-Spalte. Die Brücke folgt Zeigern in Zunes
 Strings-Array nur in den Gastspeicher. Das Array hat ohne den Patch nur Platz für die Spalten.
-Test: `mos-tests/mui` (eine Liste mit dem Format `H,BAR,` im Fenster).
+Test: `mos-tests/mui` (eine Liste mit dem Format `H,SORTABLE BAR,E=RIGHT` und Titel im Fenster; der
+Test klickt zweimal auf den Titel).
 
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
@@ -724,5 +726,8 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   WritePixelArray ins Fenster geht; Software-Surfaces werden bei SDL_Flip/UpdateRect(s) nach ARGB
   gewandelt. Ereignisse: RAWKEY (SDL-Tasten nach Rohcode), Maus, Schließknopf (SDL_QUIT), Aktivierung.
   Surfaces, Pixelformate, Paletten und SDL_RWops sind Gaststrukturen im Layout von SDL 1.2 (Blit mit
-  Farbschlüssel und Alpha, SDL_LoadBMP 1/4/8/16/24/32 Bit). Der Mixer nimmt alles an und spielt
-  nichts; Threads, Timer-Callbacks, Joysticks und CD fehlen.
+  Farbschlüssel und Alpha, SDL_LoadBMP 1/4/8/16/24/32 Bit). Der Mixer lädt WAVE-Dateien (PCM 8/16 Bit,
+  mono/stereo, jede Rate) als 48-kHz-Stereo-Chunks und mischt bis zu 32 Kanäle (Lautstärke je Kanal
+  und Chunk, Schleifen, Zeitlimit, Pause) in den Audio-Ring der Karte (derselbe wie ahi.device), immer
+  wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis) bleibt
+  stumm, ein Vorbis-Decoder fehlt. `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.

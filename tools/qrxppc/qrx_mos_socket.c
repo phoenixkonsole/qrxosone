@@ -421,9 +421,14 @@ static uint32_t s_connect(qrx_mos_t *m)
     int fd = (int)D(0), e;
     if (!valid_fd(m, D(0)))
         return set_errno(m, 9), 0xFFFFFFFFu;
+    if (qrx_mos_env_on("QRX_MOS_NETDEBUG") && A(0))    /* where a program connects to */
+        qrx_mos_log(m, "connect(%d, %u.%u.%u.%u:%u)", fd, qrx_mos_rd8(m, A(0) + 4), qrx_mos_rd8(m, A(0) + 5),
+                    qrx_mos_rd8(m, A(0) + 6), qrx_mos_rd8(m, A(0) + 7), qrx_mos_rd16(m, A(0) + 2));
     if (connect(fd, (struct sockaddr *)&h, l) == 0)
         return 0;
     e = bsd_errno(host_errno());
+    if (qrx_mos_env_on("QRX_MOS_NETDEBUG"))
+        qrx_mos_log(m, "connect on %d: errno %d", fd, e);
     if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
         qrx_mos_log(m, "connect on %d: errno %d", fd, e);
     if (e == 56 && !s->guest_nbio[fd])      /* EISCONN: the connect run again found it done */
@@ -999,13 +1004,13 @@ static uint32_t s_gethostbyname(qrx_mos_t *m)
     unsigned f0, f1, f2, f3;
     int fb_ok = fallback && sscanf(fallback, "%u.%u.%u.%u", &f0, &f1, &f2, &f3) == 4 &&
                 f0 < 256 && f1 < 256 && f2 < 256 && f3 < 256;
-    if ((!he || he->h_addrtype != AF_INET) &&
-        (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost") ||
-         fb_ok)) {
+    if (((!he || he->h_addrtype != AF_INET) &&
+         (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost"))) || fb_ok) {
         /* the machine's own name (gethostname), which no name server knows: the loopback
          * address, as /etc/hosts gives it (GLQuake's NET_Init looks itself up so).
-         * QRX_MOS_RESOLVE=<address>: every other name no name server knows is that address
-         * (a machine whose only way out is a forwarder there, e.g. to an HTTPS proxy) */
+         * QRX_MOS_RESOLVE=<address>: every other name is that address, also one a name server
+         * knows (a machine whose only way out is a forwarder there, e.g. to an HTTPS proxy:
+         * the real address would not be reachable from it) */
         static char lo_addr[4], *lo_list[2] = { lo_addr, NULL }, *no_alias[1] = { NULL };
         static char lo_name[256];
         static struct hostent lo;
