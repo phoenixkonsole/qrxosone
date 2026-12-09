@@ -69,6 +69,10 @@ if [ -d "$A/Classes/Zune" ]; then
     mkdir -p "$T/Classes/Zune"
     cp "$A"/Classes/Zune/* "$T/Classes/Zune/"
 fi
+# TheBar.mcc and its companions (aros-qrx/build-linux.sh fetches and builds them): LumiSnap
+for c in TheBar.mcc TheBarVirt.mcc TheButton.mcc TheBar.mcp; do
+    [ -f "$A/Classes/Zune/$c" ] || echo "Classes/Zune/$c missing in $A: MUI toolbars of TheBar (LumiSnap) will not open"
+done
 # colorwheel.gadget and gradientslider.gadget (LIBS:Gadgets/...): Coloradjust.mui calls
 # colorwheel.gadget's ConvertRGBToHSB without checking it opened, so without them every
 # colour picker (Poppen, Papio's Pixelios and Graphos) crashes. They are not in the default
@@ -91,6 +95,11 @@ if [ -f "$A/Classes/DataTypes/png.datatype" ] && [ -f "$A/C/Decoration" ]; then
 else
     echo "no PNG datatype or C:Decoration in $A: windows keep the built-in look"
 fi
+# Dtpic.mui (the PNG toolbars of Amplitude, Resonance...) needs picture.datatype, png.datatype,
+# the PNG descriptor and AddDataTypes in the Startup-Sequence
+for f in Classes/DataTypes/picture.datatype Classes/DataTypes/png.datatype Devs/DataTypes/PNG C/AddDataTypes; do
+    [ -e "$A/$f" ] || echo "$f missing in $A: MUI programs show no PNG pictures"
+done
 # AmiSSL for AmigaOS 4 programs (QRXOS4): QRX_AMISSL, if set, is an unpacked AmiSSL drawer
 # (Libs, Certs from the AmiSSL archive); the libraries go to LIBS:, the certificates to AmiSSL:Certs
 if [ -n "${QRX_AMISSL:-}" ] && [ -d "$QRX_AMISSL/Certs" ]; then
