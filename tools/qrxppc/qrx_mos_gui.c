@@ -63,6 +63,13 @@ static uint32_t any_nop(qrx_mos_t *m)
     return 0;
 }
 
+/* GetAPen/GetBPen/GetOutlinePen/GetDrMd(rp A0): the guest RastPort's own fields (FgPen 25,
+ * BgPen 26, AOlPen 27, DrawMode 28), which SetAPen/SetBPen/SetDrMd keep up to date */
+static uint32_t g_getapen(qrx_mos_t *m) { return QRX_A(0) ? qrx_mos_rd8(m, QRX_A(0) + 25) : 0; }
+static uint32_t g_getbpen(qrx_mos_t *m) { return QRX_A(0) ? qrx_mos_rd8(m, QRX_A(0) + 26) : 0; }
+static uint32_t g_getolpen(qrx_mos_t *m) { return QRX_A(0) ? qrx_mos_rd8(m, QRX_A(0) + 27) : 0; }
+static uint32_t g_getdrmd(qrx_mos_t *m) { return QRX_A(0) ? qrx_mos_rd8(m, QRX_A(0) + 28) : 0; }
+
 /* "Workbench" names the system's main screen. In QRX OS One 64 that role is QRXDesktop's own
  * public screen ("QRX"), which it makes the default; AROS' Workbench screen lies behind it.
  * A program asking for "Workbench" (LumiGram's PUBSCREEN default) gets the default public
@@ -5460,6 +5467,112 @@ static uint32_t g_flood(qrx_mos_t *m)
 #endif
 }
 
+/* Area fill. InitArea(A0 areainfo, A1 buffer, D0 max): the guest's AreaInfo (VctrTbl 0, VctrPtr 4,
+ * FlagTbl 8, FlagPtr 12, Count 16, MaxCount 18, FirstX 20, FirstY 22) keeps the vertices in the
+ * guest's buffer (WORD x, y; one flag byte each after them: 0 draw, 1 move, 2/3 an ellipse's centre
+ * and radii). AreaMove/AreaDraw/AreaEllipse(A1 rp, D0 x, D1 y[, D2 a, D3 b]) add to it through the
+ * RastPort's AreaInfo (+16); AreaEnd(A1 rp) draws them on the native RastPort with the host's
+ * area fill and a TmpRas the size of its bitmap, and empties the list. */
+static uint32_t g_initarea(qrx_mos_t *m)
+{
+    uint32_t ai = QRX_A(0), max = QRX_D(0) & 0xffff;
+    if (!ai || !qrx_mos_valid(m, ai, 24))
+        return 0;
+    WR32(ai, QRX_A(1));
+    WR32(ai + 4, QRX_A(1));
+    WR32(ai + 8, QRX_A(1) + max * 4);
+    WR32(ai + 12, QRX_A(1) + max * 4);
+    WR16(ai + 16, 0);
+    WR16(ai + 18, max);
+    return 0;
+}
+
+static int area_add(qrx_mos_t *m, uint32_t x, uint32_t y, int flag)
+{
+    uint32_t rp = QRX_A(1), ai = rp ? RD32(rp + 16) : 0, n, base;
+    if (!ai || !qrx_mos_valid(m, ai, 24))
+        return -1;
+    n = RD16(ai + 16);
+    base = RD32(ai);
+    if (n >= RD16(ai + 18) || !qrx_mos_valid(m, base + n * 4, 4))
+        return -1;
+    WR16(base + n * 4, x);
+    WR16(base + n * 4 + 2, y);
+    qrx_mos_wr8(m, RD32(ai + 8) + n, (uint8_t)flag);
+    WR16(ai + 16, n + 1);
+    WR32(ai + 4, base + (n + 1) * 4);
+    WR32(ai + 12, RD32(ai + 8) + n + 1);
+    if (flag == 1) {
+        WR16(ai + 20, x);
+        WR16(ai + 22, y);
+    }
+    return 0;
+}
+
+static uint32_t g_areamove(qrx_mos_t *m) { return (uint32_t)area_add(m, QRX_D(0), QRX_D(1), 1); }
+static uint32_t g_areadraw(qrx_mos_t *m) { return (uint32_t)area_add(m, QRX_D(0), QRX_D(1), 0); }
+
+static uint32_t g_areaellipse(qrx_mos_t *m)
+{
+    uint32_t rp = QRX_A(1), ai = rp ? RD32(rp + 16) : 0;
+    if (!ai || RD16(ai + 16) + 2u > RD16(ai + 18))
+        return (uint32_t)-1;
+    area_add(m, QRX_D(0), QRX_D(1), 2);
+    return (uint32_t)area_add(m, QRX_D(2), QRX_D(3), 3);
+}
+
+static uint32_t g_areaend(qrx_mos_t *m)
+{
+    uint32_t grp = QRX_A(1), ai = grp ? RD32(grp + 16) : 0, n, i, base, flags;
+    if (!ai || !qrx_mos_valid(m, ai, 24))
+        return (uint32_t)-1;
+    n = RD16(ai + 16);
+    base = RD32(ai);
+    flags = RD32(ai + 8);
+#if QRX_MOS_HAVE_GUI
+    {
+        struct RastPort *rp = host_rp(m, grp);
+        if (rp && n) {
+            struct AreaInfo hai, *oai = rp->AreaInfo;
+            struct TmpRas tr, *otr = rp->TmpRas;
+            ULONG w = rp->BitMap ? GetBitMapAttr(rp->BitMap, BMA_WIDTH) : 0;
+            ULONG h = rp->BitMap ? GetBitMapAttr(rp->BitMap, BMA_HEIGHT) : 0;
+            ULONG sz = RASSIZE(w, h);
+            PLANEPTR ras = sz ? AllocVec(sz, MEMF_CHIP | MEMF_CLEAR) : NULL;
+            UBYTE *vec = AllocVec((n + 2) * 5 * 2, MEMF_CLEAR);
+            if (ras && vec) {
+                InitArea(&hai, vec, (WORD)((n + 2) * 2));
+                InitTmpRas(&tr, ras, sz);
+                rp->AreaInfo = &hai;
+                rp->TmpRas = &tr;
+                for (i = 0; i < n; i++) {
+                    WORD x = (WORD)RD16(base + i * 4), y = (WORD)RD16(base + i * 4 + 2);
+                    uint8_t f = qrx_mos_rd8(m, flags + i);
+                    if (f == 2 && i + 1 < n) {
+                        AreaEllipse(rp, x, y, (WORD)RD16(base + (i + 1) * 4), (WORD)RD16(base + (i + 1) * 4 + 2));
+                        i++;
+                    } else if (f == 1)
+                        AreaMove(rp, x, y);
+                    else
+                        AreaDraw(rp, x, y);
+                }
+                AreaEnd(rp);
+                rp->AreaInfo = oai;
+                rp->TmpRas = otr;
+            }
+            if (ras)
+                FreeVec(ras);
+            if (vec)
+                FreeVec(vec);
+        }
+    }
+#endif
+    WR16(ai + 16, 0);
+    WR32(ai + 4, base);
+    WR32(ai + 12, flags);
+    return 0;
+}
+
 /* OwnBlitter/DisownBlitter: no shared blitter to arbitrate */
 
 /* AttemptLockLayerRom(A5 layer): layers are not shared with another task here, always TRUE */
@@ -5699,6 +5812,10 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -342, "SetAPen", g_setapen, 0 },
     { -348, "SetBPen", g_setbpen, 0 },
     { -354, "SetDrMd", g_setdrmd, 0 },
+    { -858, "GetAPen", g_getapen, 0 },
+    { -864, "GetBPen", g_getbpen, 0 },
+    { -870, "GetDrMd", g_getdrmd, 0 },
+    { -876, "GetOutlinePen", g_getolpen, 0 },
     { -396, "ScrollRaster", g_scrollraster, 0 },
     { -402, "WaitBOVP", g_waitbovp, 0 },
     /* the guest's layers are drawn through the bridge one call at a time: nothing to lock */
@@ -5707,6 +5824,11 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -654, "AttemptLockLayerRom", g_attemptlocklayerrom, 0 },
     { -468, "InitTmpRas", g_inittmpras, 0 },
     { -330, "Flood", g_flood, 0 },
+    { -186, "AreaEllipse", g_areaellipse, 0 },
+    { -252, "AreaMove", g_areamove, 0 },
+    { -258, "AreaDraw", g_areadraw, 0 },
+    { -264, "AreaEnd", g_areaend, 0 },
+    { -282, "InitArea", g_initarea, 0 },
     { -456, "OwnBlitter", g_nop, 0 },
     { -462, "DisownBlitter", g_nop, 0 },
     { -1050, "BestModeIDA", g_bestmodeida, 0 },
@@ -5770,6 +5892,7 @@ static const qrx_mos_func_t layers_funcs[] = {
     { -174, "InstallClipRegion", l_installclipregion, 0 },
     /* the host layers fill backgrounds themselves; the old hook is the default one */
     { -198, "InstallLayerHook", any_nop, 0 },
+    { -204, "InstallLayerInfoHook", any_nop, 0 },   /* the old hook: none (LAYERS_BACKFILL) */
 };
 
 const qrx_mos_libdef_t qrx_mos_layers_lib = {

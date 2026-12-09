@@ -777,3 +777,22 @@ with its tool bar, layers and colour picker
 ([picture](aminet/a-graph-qrxos3.png)). The only things that were missing were
 intuition `ShowTitle` (LVO -282, passed to the host screen) and `SetWindowPointerA`
 (LVO -816, a no-op: the host pointer stays).
+
+## FormatDate, pen getters, area fill: Trasfondo (2026-12-09)
+
+- locale.library `FormatDate` (LVO -60): the template goes through `strftime` (English names;
+  `%q`/`%Q` are the hours without a leading zero). Each character and then the final NUL go to
+  the guest's putCharFunc hook (A0 hook, A2 locale, A1 character), as in AmigaOS.
+- graphics.library `GetAPen`/`GetBPen`/`GetDrMd`/`GetOutlinePen` (LVOs -858 … -876) read the
+  guest RastPort's own fields (FgPen 25, BgPen 26, DrawMode 28, AOlPen 27).
+- graphics.library area fill: `InitArea` (-282) sets up the guest's AreaInfo over its own buffer.
+  `AreaMove`/`AreaDraw`/`AreaEllipse` (-252/-258/-186) collect the vertices there.
+  `AreaEnd` (-264) replays them on the native RastPort with the host's area fill and a TmpRas
+  the size of the bitmap.
+- layers.library `InstallLayerInfoHook` (-204) is a no-op that returns the old hook (none).
+
+TrasfondoPanel (Trasfondo's panel with clock, calendar and notifications) draws in the guest
+([picture](aminet/batch2-2026-12-09-qrxos3.png), right). The same session also checked
+AMP, AmiNeoGeo, AmiArcadia, AmiMSX, Wzonka-Lad, GoMenuHint, Herald, Lupa, AmiSnip,
+AmiGameBoyCE and JMRIController in the guest; they needed no change. The commodities
+(Herald, Lupa, AmiSnip) show their window with `--cx-popup`.
