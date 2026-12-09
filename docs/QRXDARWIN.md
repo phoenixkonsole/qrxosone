@@ -232,10 +232,16 @@ nimmt Mausklicks an („Nein“), zeigt danach „Willkommen bei Opera“ (Bild,
 „Start“ das Browserfenster mit Reiterleiste, Adressleiste, Seitenbereich und Statusleiste. **Eine URL auf der
 Kommandozeile** (`qrx-darwin Opera.app http://...`) lädt Opera über das Netz und stellt die Seite dar
 (Überschriften, Fett, Umlaute, Listen, Tabellen, Hintergrundfarben; getestet mit einem lokalen HTTP-Server).
-Offen: Knöpfe, Reiter und Eingabefeld in den Leisten zeichnen noch nichts. Die Leisten selbst zeichnen ihren
-Skin-Hintergrund (die Skin-Grafiken sind korrekt, die dunkle Reiterleiste ist Operas Mac-Skin), aber Opera malt keine
-Kind-Elemente hinein, auch keinen Text in Leisten und Statuszeile; ein Klick ins Adressfeld mit Eingabe lädt nichts.
-Die Ursache ist noch nicht gefunden (Layout der Leisten); Tastenkürzel über Menüs (Cmd-T ...) und
+Seit 2026-12-09 zeichnet Opera die ganze Oberfläche: Reiter mit Titel, Navigationsknöpfe, Adressfeld mit URL,
+Google-Suchfeld, Statusleiste mit Zoom. Ursache für die leeren Leisten war `GetWindowRegion`: es lieferte für jede
+Region das ganze Fenster. Opera zieht die Überlappung mit der Größenänderungsecke (`kWindowGrowRgn`) von der
+Leistenbreite ab (Breite 0, also kein Layout), und es malt nur, was in der Aktualisierungsregion
+(`kWindowUpdateRgn`) liegt (vorher ~550 Neuzeichnungen ohne Ende). Jetzt gibt es eigene Regionen für Titelleiste,
+Knöpfe, Größenecke, Inhalt und Struktur sowie eine echte Aktualisierungsregion (umschließendes Rechteck in
+globalen Koordinaten): `InvalWindowRect/Rgn` fügen hinzu, `ValidWindowRect/Rgn` ziehen ab, `BeginUpdate`/
+`EndUpdate` und das Aktualisierungsereignis leeren sie. Der Kompositor zeichnet über jedem Fenster mit Titelleiste
+eine graue Aqua-artige Leiste mit Schließen/Minimieren/Zoomen (vorher blieben dort alte Bildschirminhalte stehen).
+Offen: Tastenkürzel über Menüs (Cmd-T ...) und
 die Menüleiste; Opera übernimmt beim allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand
 „maximiert“) und bekommt dadurch ein 1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0;
 `CFPlugInCreate` (Druckdialog-Plugin), `pthread_cancel`; Namensauflösung blockiert den Prozess, solange der
@@ -246,7 +252,9 @@ Fehlersuche: `QRX_DARWIN_TRACE_EVENTS` (Handler und Ereignisse), `QRX_DARWIN_DEB
 `QRX_DARWIN_TRACE_NET` (CFSocket-Erzeugung und -Bereitschaft), `QRX_DARWIN_DUMP_IMAGES=<Ordner>` (jedes gezeichnete
 CGImage einmal als PAM-Datei, z. B. für Skin-Grafiken), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
 mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
-`QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register und Stapel beim Erreichen von pc).
+`QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register, Stapel und 12 Rücksprungadressen der Rahmenkette beim
+Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register),
+`QRX_DARWIN_STACK_ON=Name` (Rücksprungkette bei jedem Aufruf dieser HLE-Funktion, Name ohne Unterstrich).
 
 Opera 10.63 (letzte PPC-Version, von afterdawn.com) lädt ebenfalls sein Framework (dazu: `dlopen` von
 Systembibliotheken, Symbolvarianten wie `sprintf$LDBL128` fallen auf die einfache Funktion zurück, `sigaction`).

@@ -1140,13 +1140,38 @@ static void seh_resume(qwin *w, uint32_t ctx)
     c->eip = RD32(ctx + 0xB8);
 }
 
+/* QRX_FAULT_DUMP=file: the 4 KiB around the faulting code and the CONTEXT's registers (edi esi ebx
+   edx ecx eax ebp eip), for following unpackers: file.N for the first 16 exceptions, file for the
+   unhandled one */
+static void fault_dump(qwin *w, uint32_t rec, int n)
+{
+    x86cpu *c = &w->cpu;
+    const char *fn = getenv("QRX_FAULT_DUMP");
+    char name[512];
+    FILE *f;
+    uint32_t at = RD32(rec + 12) & ~0x7FFu, i, ctx = rec + SEH_CTX;
+    if (!fn || n > 16) return;
+    if (n > 0) snprintf(name, sizeof(name), "%s.%d", fn, n); else snprintf(name, sizeof(name), "%s", fn);
+    f = fopen(name, "wb");
+    if (!f) return;
+    fwrite(&at, 4, 1, f);
+    for (i = 0; i < 0x1000u; i++) fputc(x86_is_mapped(c, at + i) ? x86_rd8(c, at + i) : 0, f);
+    for (i = 0; i < 8; i++) { uint32_t v = RD32(ctx + 0x9C + i * 4); fwrite(&v, 4, 1, f); }
+    fclose(f);
+}
 static void seh_unhandled(qwin *w, uint32_t rec)
 {
     x86cpu *c = &w->cpu;
     uint32_t ptrs = rec + SEH_PTRS;
+    static int in_filter;                 /* a fault inside the filter itself: no second call (host stack) */
     c->r[X86_ESP] = rec - 0x20u;
-    if (w->unhandled_filter && qw_call(w, w->unhandled_filter, 1, ptrs, 0, 0, 0) == SEH_NONE) { seh_resume(w, rec + SEH_CTX); return; }
+    if (w->unhandled_filter && !in_filter) {
+        uint32_t r;
+        in_filter = 1; r = qw_call(w, w->unhandled_filter, 1, ptrs, 0, 0, 0); in_filter = 0;
+        if (r == SEH_NONE && !w->exiting) { seh_resume(w, rec + SEH_CTX); return; }
+    }
     qw_log(w, "unhandled exception %08x at %08x", RD32(rec), RD32(rec + 12));
+    fault_dump(w, rec, 0);
     w->exit_code = RD32(rec);
     w->exiting = 1;
 }
@@ -1376,25 +1401,41 @@ int qw_seh_cpu_fault(qwin *w)
 {
     x86cpu *c = &w->cpu;
     uint32_t teb = qw_thread_current_teb(), head, sp, rec, ctx, code, i;
-    if (!teb || (c->fault != X86_FAULT_PAGE && c->fault != X86_FAULT_DE)) return 0;
+    uint32_t eip = c->fault_eip, info0 = 0, info1 = 0, ninfo = 0;
+    if (!teb) return 0;
+    switch (c->fault) {
+    case X86_FAULT_PAGE: code = 0xC0000005u; ninfo = 2; info0 = strstr(c->fault_msg, "write") ? 1u : 0u; info1 = c->fault_addr; break;
+    case X86_FAULT_DE: code = 0xC0000094u; break;                      /* INT_DIVIDE_BY_ZERO */
+    case X86_FAULT_INT3: code = 0x80000003u; ninfo = 1; break;          /* BREAKPOINT: eip on the CC */
+    case X86_FAULT_UD: if (strcmp(c->fault_msg, "UD2")) return 0; code = 0xC000001Du; break;   /* ILLEGAL_INSTRUCTION */
+    case X86_FAULT_GP:
+        if (strstr(c->fault_msg, "HLT")) { code = 0xC0000096u; break; }  /* PRIVILEGED_INSTRUCTION */
+        if (!strstr(c->fault_msg, "software interrupt")) return 0;
+        /* INT n from user mode: INT 3 (CD 03) is a breakpoint whose eip the kernel puts one byte
+           back, on the 03 (packers test exactly that); any other vector is an access violation */
+        if (x86_is_mapped(c, eip + 1) && x86_rd8(c, eip + 1) == 3) { code = 0x80000003u; eip++; ninfo = 1; }
+        else { code = 0xC0000005u; ninfo = 2; info0 = 0; info1 = 0xFFFFFFFFu; }
+        break;
+    default: return 0;
+    }
     head = RD32(teb);
     if (!head || head == SEH_NONE) return 0;
-    code = c->fault == X86_FAULT_PAGE ? 0xC0000005u : 0xC0000094u;   /* ACCESS_VIOLATION, INT_DIVIDE_BY_ZERO */
     sp = c->r[X86_ESP];
     rec = (sp - SEH_RESERVE) & ~3u; ctx = rec + SEH_CTX;
     if (!x86_is_mapped(c, rec) || !x86_is_mapped(c, rec + SEH_BLOCK)) return 0;
     c->fault = X86_OK; c->stop = 0;
     for (i = 0; i < SEH_BLOCK; i += 4) WR32(rec + i, 0);
-    WR32(rec, code); WR32(rec + 12, c->fault_eip);
-    if (code == 0xC0000005u) { WR32(rec + 16, 2); WR32(rec + 20, strstr(c->fault_msg, "write") ? 1u : 0u); WR32(rec + 24, c->fault_addr); }
+    WR32(rec, code); WR32(rec + 12, eip);
+    WR32(rec + 16, ninfo); WR32(rec + 20, info0); WR32(rec + 24, info1);
     WR32(ctx, 0x10007u);
     for (i = 0; i < sizeof(seh_regs) / sizeof(seh_regs[0]); i++) WR32(ctx + seh_regs[i].off, c->r[seh_regs[i].reg]);
     WR32(ctx + 0xC4, sp);
-    WR32(ctx + 0xB8, c->fault_eip);
+    WR32(ctx + 0xB8, eip);
     WR32(ctx + 0xC0, c->eflags);
     WR32(rec + SEH_PTRS, rec); WR32(rec + SEH_PTRS + 4, ctx);
     if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers; esp %08x [esp] %08x %08x", code, c->fault_eip, c->fault_addr,
                            sp, x86_is_mapped(c, sp) ? RD32(sp) : 0, x86_is_mapped(c, sp + 4) ? RD32(sp + 4) : 0);
+    { static int nd; fault_dump(w, rec, ++nd); }
     seh_dispatch(w, rec, head);
     return !w->exiting;
 }
