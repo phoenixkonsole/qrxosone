@@ -662,7 +662,9 @@ uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version)
         base = slash + 1;
     else if (colon)
         base = colon + 1;
-    for (i = 0; i < m->nlibs; i++) {
+    /* from the end: a library QRXOS3 adds (its datatypes.library for pictures) comes before
+     * QRXMorphOS' own of the same name */
+    for (i = m->nlibs; i-- > 0;) {
         if (strcmp(m->libs[i].def->name, base) == 0) {
             if (version > m->libs[i].def->version)
                 return 0;

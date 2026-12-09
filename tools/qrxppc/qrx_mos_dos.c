@@ -419,6 +419,12 @@ static const char *lock_path(qrx_mos_t *m, uint32_t bptr)
     return l ? l->path : NULL;
 }
 
+/* the host path of a lock (datatypes' ObtainDataTypeA on a file) */
+const char *qrx_mos_dos_lock_host(qrx_mos_t *m, uint32_t bptr)
+{
+    return lock_path(m, bptr);
+}
+
 static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name,
                          uint32_t access)
 {

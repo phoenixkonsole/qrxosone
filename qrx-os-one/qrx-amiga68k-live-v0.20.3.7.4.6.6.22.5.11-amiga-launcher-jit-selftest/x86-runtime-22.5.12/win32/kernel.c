@@ -16,7 +16,7 @@
 #define WR32(x, v) x86_wr32(C, (x), (v))
 #define UNUSED (void)w; (void)a
 
-static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", NULL };
+static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
 #define QW_MODBASE 0x7E000000u
 
@@ -564,6 +564,22 @@ FN(m_modf) {
     return retd(w, fr);
 }
 FN(m_ftol) { double d = x86_fpu_pop(C); int64_t v = fabs(d) < 9.2e18 ? x86_d2i64(d) : INT64_MIN; C->r[X86_EDX] = (uint32_t)((uint64_t)v >> 32); return (uint32_t)v; }
+/* MSVC's _CI intrinsics take their arguments on the x87 stack (the last one in ST0) */
+FN(m_CIsin) { return retd(w, sin(x86_fpu_pop(C))); }
+FN(m_CIcos) { return retd(w, cos(x86_fpu_pop(C))); }
+FN(m_CItan) { return retd(w, tan(x86_fpu_pop(C))); }
+FN(m_CIasin) { return retd(w, asin(x86_fpu_pop(C))); }
+FN(m_CIacos) { return retd(w, acos(x86_fpu_pop(C))); }
+FN(m_CIatan) { return retd(w, atan(x86_fpu_pop(C))); }
+FN(m_CIexp) { return retd(w, exp(x86_fpu_pop(C))); }
+FN(m_CIlog) { return retd(w, log(x86_fpu_pop(C))); }
+FN(m_CIlog10) { return retd(w, log10(x86_fpu_pop(C))); }
+FN(m_CIsqrt) { return retd(w, sqrt(x86_fpu_pop(C))); }
+FN(m_CIsinh) { return retd(w, sinh(x86_fpu_pop(C))); }
+FN(m_CIcosh) { return retd(w, cosh(x86_fpu_pop(C))); }
+FN(m_CItanh) { return retd(w, tanh(x86_fpu_pop(C))); }
+FN(m_CIatan2) { double x = x86_fpu_pop(C), y = x86_fpu_pop(C); return retd(w, atan2(y, x)); }
+FN(m_CIfmod) { double y = x86_fpu_pop(C), x = x86_fpu_pop(C); return retd(w, fmod(x, y)); }
 FN(m_CIpow) { double y = x86_fpu_pop(C), x = x86_fpu_pop(C); return retd(w, pow(x, y)); }
 FN(m_bsearch) {
     uint32_t lo = 0, hi = a[2];
@@ -625,7 +641,6 @@ FN(m_longjmp) {
 }
 FN(m_islower) { UNUSED; return (uint32_t)islower((int)(a[0] & 0xFF)); }
 FN(m_isupper) { UNUSED; return (uint32_t)isupper((int)(a[0] & 0xFF)); }
-FN(m_get_osfhandle) { UNUSED; return a[0]; }
 FN(m_setmode) { UNUSED; return 0x8000u; }
 FN(m_p_commode) { return qw_data_import(w, 0, "_commode"); (void)a; }
 FN(m_p_acmdln) { (void)a; return qw_data_import(w, 0, "_acmdln"); }
@@ -732,7 +747,8 @@ FN(k_GetStartupInfo) { uint32_t i; for (i = 0; i < 68; i += 4) WR32(a[0] + i, 0)
 static int is_win95_program(qwin *w)
 {
     uint32_t t = RD32(w->image_base + RD32(w->image_base + 0x3C) + 8);
-    return t && t < 883612800u;
+    /* Borland's linker writes the same 19 June 1992 into every Delphi program: no date at all */
+    return t && t < 883612800u && t != 0x2A425E19u;
 }
 int qw_is_win95_program(qwin *w) { return is_win95_program(w); }
 FN(k_GetVersion) { UNUSED; return is_win95_program(w) ? 0xC3B60004u : 0x0A280105u; }    /* 4.0 build 950, or 5.1 build 2600 */
@@ -953,11 +969,31 @@ FN(k_VirtualFree) {
     return 1;
 }
 FN(k_VirtualProtect) { if (a[3]) WR32(a[3], 0x04); UNUSED; return 1; }
+/* MEMORY_BASIC_INFORMATION {BaseAddress, AllocationBase, AllocationProtect, RegionSize, State,
+ * Protect, Type}.  The program's image is one allocation (code walkers such as Inno Setup's
+ * loader step through it while AllocationBase stays the same); other mapped pages are
+ * committed read/write, unmapped ones free.  The region runs over pages of the same kind. */
 FN(k_VirtualQuery) {
-    uint32_t p = a[0] & ~0xFFFu, i;
+    uint32_t p = a[0] & ~0xFFFu, i, q, end, img = 0, m;
+    if (!a[1] || a[2] < 28) { w->last_error = 24; return 0; }
+    if (p >= QW_THUNK_BASE && p < QW_THUNK_BASE + 0x01000000u) {      /* API entry points: execute/read */
+        WR32(a[1], p); WR32(a[1] + 4, QW_THUNK_BASE); WR32(a[1] + 8, 0x20); WR32(a[1] + 12, QW_THUNK_BASE + 0x01000000u - p);
+        WR32(a[1] + 16, 0x1000); WR32(a[1] + 20, 0x20); WR32(a[1] + 24, 0x1000000u);
+        return 28;
+    }
+    if (w->image_size && p - w->image_base < w->image_size) { img = 1; end = w->image_base + w->image_size; }
+    else end = p + 0x01000000u;
+    m = x86_is_mapped(C, p);
+    for (q = p + 0x1000u; q < end && q > p && x86_is_mapped(C, q) == m; q += 0x1000u) {
+        if (!img && w->image_size && q == w->image_base) break;
+        if (q >= QW_THUNK_BASE && q < QW_THUNK_BASE + 0x01000000u) break;
+    }
     for (i = 0; i < 28; i += 4) WR32(a[1] + i, 0);
-    WR32(a[1], p); WR32(a[1] + 4, w->image_base); WR32(a[1] + 8, 0x04); WR32(a[1] + 12, 0x1000);
-    WR32(a[1] + 16, x86_is_mapped(C, p) ? 0x1000u : 0x10000u); WR32(a[1] + 20, 0x04); WR32(a[1] + 24, 0x1000000u);
+    WR32(a[1], p); WR32(a[1] + 12, q - p);
+    if (m || img) {
+        WR32(a[1] + 4, img ? w->image_base : p); WR32(a[1] + 8, img ? 0x80 : 0x04);
+        WR32(a[1] + 16, 0x1000u); WR32(a[1] + 20, 0x04); WR32(a[1] + 24, img ? 0x1000000u : 0x20000u);
+    } else WR32(a[1] + 16, 0x10000u), WR32(a[1] + 20, 0x01);                  /* MEM_FREE, PAGE_NOACCESS */
     return 28;
 }
 FN(k_lstrlenW) { return a[0] ? m_wcslen(w, a) : 0; }
@@ -1616,9 +1652,9 @@ const qhle qw_misc[] = {
     MS("ldexp", m_ldexp), MS("sin", m_sin), MS("cos", m_cos), MS("tan", m_tan), MS("asin", m_asin), MS("acos", m_acos), MS("atan", m_atan), MS("atan2", m_atan2),
     MS("sinh", m_sinh), MS("cosh", m_cosh), MS("tanh", m_tanh), MS("exp", m_exp), MS("log", m_log), MS("log10", m_log10),
     MS("sqrt", m_sqrt), MS("floor", m_floor), MS("ceil", m_ceil), MS("fabs", m_fabs), MS("pow", m_pow), MS("fmod", m_fmod), MS("modf", m_modf),
-    MS("_ftol", m_ftol), MS("_CIpow", m_CIpow),
+    MS("_ftol", m_ftol), MS("_CIpow", m_CIpow), MS("_CIsin", m_CIsin), MS("_CIcos", m_CIcos), MS("_CItan", m_CItan), MS("_CIasin", m_CIasin), MS("_CIacos", m_CIacos), MS("_CIatan", m_CIatan), MS("_CIexp", m_CIexp), MS("_CIlog", m_CIlog), MS("_CIlog10", m_CIlog10), MS("_CIsqrt", m_CIsqrt), MS("_CIsinh", m_CIsinh), MS("_CIcosh", m_CIcosh), MS("_CItanh", m_CItanh), MS("_CIatan2", m_CIatan2), MS("_CIfmod", m_CIfmod),
     MS("bsearch", m_bsearch), MS("qsort", m_qsort), MS("_errno", m_errno),
-    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("isupper", m_isupper), MS("_get_osfhandle", m_get_osfhandle), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
+    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("isupper", m_isupper), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
     AD("RegOpenKeyExW", a_RegOpenKeyExW, 5), AD("RegCreateKeyExW", a_RegCreateKeyExW, 9), AD("RegCloseKey", a_RegCloseKey, 1),
     AD("RegQueryValueExW", a_RegQueryValueExW, 6), AD("RegSetValueExW", a_RegSetValueExW, 6),
     { "comctl32", "CreateStatusWindowW", 4, c_CreateStatusWindowW }, { "comctl32", "CreateStatusWindowA", 4, c_CreateStatusWindowA },

@@ -122,6 +122,7 @@ static guilib_t libs[] = {
     { "datatypes.library", 50, aros86_vec_datatypes_library, AROS86_NVEC_datatypes_library, aros86_vec0_datatypes_library, AROS86_NVEC0_datatypes_library },
     { "keymap.library", 50, aros86_vec_keymap_library, AROS86_NVEC_keymap_library, aros86_vec0_keymap_library, AROS86_NVEC0_keymap_library },
     { "commodities.library", 50, aros86_vec_commodities_library, AROS86_NVEC_commodities_library, aros86_vec0_commodities_library, AROS86_NVEC0_commodities_library },
+    { "muimaster.library", 20, aros86_vec_muimaster_library, AROS86_NVEC_muimaster_library, aros86_vec0_muimaster_library, AROS86_NVEC0_muimaster_library },
 };
 
 /* i386 programs use ABI v0 (the alt-abiv0 branch numbers some vectors differently), the others v1 */
@@ -136,6 +137,7 @@ const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version)
         qa_libdef *d = &l->def[abi0];
         if (strcmp(l->name, name)) continue;
         if (version > l->version) return NULL;
+        if (!strcmp(name, "muimaster.library") && !qa_mui_available()) return NULL;   /* no Zune on Linux */
         if (!l->funcs[abi0]) {
             qa_func *f = (qa_func *)calloc(nv, sizeof(qa_func));
             if (!f) return NULL;
@@ -150,6 +152,15 @@ const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version)
                         n++;
                         break;
                     }
+                if (j == nimpl)                 /* muimaster, and BOOPSI on MUI objects (qrx_aros86_mui.c) */
+                    for (j = 0; j < qa_mui_nimpl; j++)
+                        if (qa_mui_impl[j].name && !strcmp(qa_mui_impl[j].name, v[k].name)) {
+                            f[n].lvo = (int16_t)(-6 * (int)v[k].vec);
+                            f[n].name = v[k].name;
+                            f[n].fn = qa_mui_impl[j].fn;
+                            n++;
+                            break;
+                        }
             }
             d->name = l->name;
             d->version = l->version;
@@ -792,9 +803,12 @@ int qa_gui_wait(qa_ctx *q)
         }
         /* nothing can wake the program but a break (a commodity in the background) */
 #ifdef __AROS__
-        Wait(1UL << 12);                       /* SIGBREAKF_CTRL_C */
-        q->sig_recvd |= 1u << 12;
-        return 1;
+        {   /* or a MUI application's Zune signals (qrx_aros86_mui.c) */
+            ULONG got = Wait((1UL << 12) | qa_mui_hostmask(q));     /* SIGBREAKF_CTRL_C */
+            if (got & (1UL << 12)) q->sig_recvd |= 1u << 12;
+            qa_mui_got(q, (uint32_t)got);
+            return 1;
+        }
 #else
         {
             uint64_t left;
@@ -1563,13 +1577,23 @@ static int native_poll(qa_ctx *q, int timeout_ms)
     if (native_msgs(q)) return 1;
     if (!timeout_ms) return 0;
     for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].nw) sigs |= 1UL << g->w[i].nw->UserPort->mp_SigBit;
+    sigs |= qa_mui_hostmask(q);                 /* a MUI application's Zune signals */
     if (!sigs) return 0;
     if (timeout_ms < 0) {
-        if (Wait(sigs | SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C) { q->sig_recvd |= SIGBREAKF_CTRL_C; native_msgs(q); return 1; }
-        return native_msgs(q);
+        ULONG got = Wait(sigs | SIGBREAKF_CTRL_C);
+        qa_mui_got(q, (uint32_t)got);
+        if (got & SIGBREAKF_CTRL_C) { q->sig_recvd |= SIGBREAKF_CTRL_C; native_msgs(q); return 1; }
+        return native_msgs(q) | ((got & qa_mui_hostmask(q)) != 0);
     }
     while (waited < timeout_ms) {               /* the timer requests are on the host clock */
-        if (SetSignal(0, 0) & sigs) return native_msgs(q);
+        ULONG now = SetSignal(0, 0);
+        if (now & qa_mui_hostmask(q)) {
+            SetSignal(0, now & qa_mui_hostmask(q));
+            qa_mui_got(q, (uint32_t)now);
+            native_msgs(q);
+            return 1;
+        }
+        if (now & sigs) return native_msgs(q);
         Delay(1);
         waited += 20;
     }
