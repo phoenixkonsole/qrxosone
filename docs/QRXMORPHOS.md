@@ -782,6 +782,10 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40).
 - MUI: `MUIM_Application_Input(&sigs)` wird wie NewInput behandelt (nur Ausgabe). Scintilla.mcc
   wird ein TextEditor, auch als Oberklasse in MUI_CreateCustomClass und bei NewObject.
+- Direkte SysV-Sprünge in Vektoren, deren HLE-Funktion die 68k-Form hat: `qrx_mos_direct_func`
+  (qrx_mos_os3libs.c) liefert eine eigene Funktion. z.library: -90 inflateInit2_(strm,
+  windowBits, version, size), -96 inflate(strm, flush), -102 inflateEnd(strm), ohne Basis (Diapos).
+- `ttengine.library` (2026-12-09): Platzhalter (v11), alle Aufrufe liefern 0.
 - `openssl4.library` (2026-12-09): Platzhalter (Version 4), damit Programme, die sie beim Start
   verlangen (EasyFiles, Cardex, Diapos), starten; alle Aufrufe liefern 0, TLS gibt es nicht.
 - `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
