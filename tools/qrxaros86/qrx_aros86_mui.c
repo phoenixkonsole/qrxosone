@@ -156,6 +156,10 @@ static uint64_t proxy_if_known(Object *h)
     return 0;
 }
 #define HDR (8 * P)                /* in front of a custom class's data: MUI_NotifyData */
+/* struct _Object in front of an object: MinNode and o_Class, CLASS_INSTANCE_ALIGN'ed; on AArch64
+ * AROS_WORSTALIGN is 16, so the header is 32 bytes and o_Class sits 16 bytes before the object */
+#define OHDR (q->arm ? 32 : 3 * P)
+#define OCLS (q->arm ? 16 : P)
 
 static uint64_t proxy(qa_ctx *q, Object *h)
 {
@@ -167,10 +171,10 @@ static uint64_t proxy(qa_ctx *q, Object *h)
         if (!m) return 0;
         M.map = m; M.capmap = c;
     }
-    blk = qa_alloc(q, 3 * P + HDR, 1);             /* MinNode, o_Class, then the object */
+    blk = qa_alloc(q, OHDR + HDR, 1);              /* MinNode, o_Class, then the object */
     if (!blk) return 0;
-    g = blk + 3 * P;
-    qa_wrptr(q, g - P, M.gcls);
+    g = blk + OHDR;
+    qa_wrptr(q, g - OCLS, M.gcls);
     qa_wrptr(q, g, M.ggi);                         /* mnd_GlobalInfo, for _app(obj) */
     M.map[M.nmap].g = g;
     M.map[M.nmap].h = h;
@@ -345,7 +349,8 @@ static struct TagItem *tags_to_host(qa_ctx *q, uint64_t list)
     t = (struct TagItem *)calloc(cap, sizeof(*t));
     if (!t) return NULL;
     while (list && guard++ < 4096) {
-        uint64_t tag = qa_rdptr(q, list), data = qa_rdptr(q, list + P);
+        /* ti_Tag is a ULONG in an IPTR-sized slot: the upper half of a 64-bit slot is not part of it */
+        uint64_t tag = qa_rdptr(q, list) & 0xFFFFFFFFu, data = qa_rdptr(q, list + P);
         list += 2 * P;
         if (tag == TAG_DONE) break;
         if (tag == TAG_IGNORE) continue;
@@ -582,10 +587,10 @@ static uint64_t proxy_cc(qa_ctx *q, Object *h, struct gcc *c)
         if (!m) return 0;
         M.map = m; M.capmap = n;
     }
-    blk = qa_alloc(q, 3 * P + c->total, 1);
+    blk = qa_alloc(q, OHDR + c->total, 1);
     if (!blk) return 0;
-    g = blk + 3 * P;
-    qa_wrptr(q, g - P, c->gclass);
+    g = blk + OHDR;
+    qa_wrptr(q, g - OCLS, c->gclass);
     qa_wrptr(q, g, M.ggi);
     M.map[M.nmap].g = g;
     M.map[M.nmap].h = h;
@@ -772,6 +777,7 @@ static uint64_t mm_newobject(qa_ctx *q)
     h = MUI_NewObjectA((ClassID)cls, t);
     tags_free(t);
     if (!h) { qa_log(q, "MUI_NewObject(\"%s\") failed", (char *)cls); return 0; }
+    if (q->trace) qa_log(q, "MUI_NewObject(\"%s\") = %p", (char *)cls, (void *)h);
     if (!strcmp((char *)cls, MUIC_Application) && M.ggi && !qa_rdptr(q, M.ggi + P))
         qa_wrptr(q, M.ggi + P, proxy(q, h));   /* mgi_ApplicationObject */
     return proxy(q, h);
@@ -816,6 +822,7 @@ static uint64_t mm_makeobject(qa_ctx *q)
         else h[i] = num(q, v);
     }
     o = MUI_MakeObjectA((LONG)type, h);
+    if (q->trace) qa_log(q, "MUI_MakeObject(%u, %lx, %lx) = %p", (unsigned)type, (unsigned long)h[0], (unsigned long)h[1], (void *)o);
     return proxy(q, o);
 }
 
