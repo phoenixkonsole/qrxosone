@@ -212,6 +212,48 @@ static FT_Face face_at(int fi, double px)
 }
 #endif
 
+/* host-side text for the compositor (menu bar): draws UTF-8 at a baseline into an ABGR buffer, or only
+ * measures it when buf is NULL; the width in pixels */
+int qd_text_host_draw(uint32_t *buf, int W, int H, int x, int base, const char *s, double px, uint32_t abgr, int bold)
+{
+    scan();
+#ifdef QD_HAVE_FT
+    int fam = find_family("Lucida Grande");
+    int fi = bold ? family_face(fam, 1) : family_face(fam, 0);
+    FT_Face f = face_at(fi, px);
+    if (f) {
+        int pen = x;
+        const unsigned char *p = (const unsigned char *)s;
+        while (*p) {
+            uint32_t c = *p++;
+            if (c >= 0xC0) {
+                int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1;
+                c &= 0x3F >> n;
+                while (n-- && (*p & 0xC0) == 0x80) c = c << 6 | (*p++ & 0x3F);
+            }
+            if (FT_Load_Char(f, c, buf ? FT_LOAD_RENDER : FT_LOAD_DEFAULT)) continue;
+            FT_GlyphSlot g = f->glyph;
+            if (buf) {
+                for (int yy = 0; yy < (int)g->bitmap.rows; yy++)
+                    for (int xx = 0; xx < (int)g->bitmap.width; xx++) {
+                        int X = pen + g->bitmap_left + xx, Y = base - g->bitmap_top + yy;
+                        unsigned a = g->bitmap.buffer[yy * g->bitmap.pitch + xx];
+                        if (!a || X < 0 || Y < 0 || X >= W || Y >= H) continue;
+                        uint32_t d = buf[(size_t)Y * W + X], o = 0xFF000000u;
+                        for (int sh = 0; sh < 24; sh += 8)
+                            o |= (((abgr >> sh & 255) * a + (d >> sh & 255) * (255 - a)) / 255) << sh;
+                        buf[(size_t)Y * W + X] = o;
+                    }
+            }
+            pen += (int)((g->advance.x + 32) >> 6);
+        }
+        return pen - x;
+    }
+#endif
+    (void)buf; (void)W; (void)H; (void)base; (void)abgr; (void)bold;
+    return (int)(strlen(s) * px * 0.55);
+}
+
 /* ---- ATS and FM ---- */
 /* ATSFontIteratorCreate(context, filter *, refCon, options, ATSFontIterator *): iterators are counters */
 static uint32_t iter_pos[64];

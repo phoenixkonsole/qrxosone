@@ -95,12 +95,13 @@ enum {
     R_LISTBROWSER, R_CLICKTAB, R_SPACE, R_SCROLLER, R_SLIDER, R_FUELGAUGE, R_GETFILE, R_RADIO,
     R_TEXTEDITOR, R_BITMAP, R_GLYPH, R_BEVEL, R_REQUESTER, R_OTHERGADGET, R_OTHERIMAGE, R_MENU,
     R_FOREIGN,                     /* a gadget or image of the program's own class (MakeClass) */
+    R_SPEEDBAR,
     R_COUNT
 };
 static const char *const kind_name[R_COUNT] = {
     "window", "layout", "page", "button", "label", "string", "integer", "checkbox", "chooser",
     "listbrowser", "clicktab", "space", "scroller", "slider", "fuelgauge", "getfile", "radio",
-    "texteditor", "bitmap", "glyph", "bevel", "requester", "othergadget", "otherimage", "menu", "foreign"
+    "texteditor", "bitmap", "glyph", "bevel", "requester", "othergadget", "otherimage", "menu", "foreign", "speedbar"
 };
 
 static const struct { const char *id; int super; int kind; const char *lib; } rclasses[] = {
@@ -131,7 +132,7 @@ static const struct { const char *id; int super; int kind; const char *lib; } rc
     { "getscreenmode.gadget", 1, R_GETFILE, "getscreenmode" },
     { "getcolor.gadget", 1, R_OTHERGADGET, "getcolor" },
     { "palette.gadget", 1, R_OTHERGADGET, "palette" },
-    { "speedbar.gadget", 1, R_OTHERGADGET, "speedbar" },
+    { "speedbar.gadget", 1, R_SPEEDBAR, "speedbar" },
     { "virtual.gadget", 1, R_OTHERGADGET, "virtual" },
     { "partition.gadget", 1, R_OTHERGADGET, "partition" },
     { "datebrowser.gadget", 1, R_OTHERGADGET, "datebrowser" },
@@ -200,6 +201,8 @@ typedef struct robj {
     int dumped_w, dumped_h;        /* (QRX_REACTION_TREE) */
     int full_next;                 /* windows: the next render is a whole refresh (open, size, refresh) */
     int sdirty;                    /* a space with a render hook: cleared and its hook called this time */
+    const uint8_t *pix;            /* bitmap.image: its picture (A,R,G,B bytes, shared cache) */
+    int pw, ph;
 } robj_t;
 
 #define MAX_ROBJ 4096
@@ -387,6 +390,82 @@ static void bevel_in(cv_t *c, int x, int y, int w, int h)
     frame(c, x, y, w, h, C_SHADOW, C_SHINE);
 }
 
+/* bitmap.image's BITMAP_SourceFile: PNG, JPEG or ILBM read once, kept by name */
+uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_os4_ilbm_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+
+static const uint8_t *load_picture(qrx_mos_t *m, uint32_t gname, int *pw, int *ph)
+{
+    static struct { char name[256]; uint8_t *pix; uint32_t w, h; } cache[128];
+    static int ncache;
+    char name[256], host[1024];
+    uint8_t *d = NULL, *pix = NULL;
+    uint32_t w = 0, h = 0;
+    long n;
+    FILE *f;
+    int k;
+    *pw = *ph = 0;
+    if (!gname)
+        return NULL;
+    gstr(m, gname, name, sizeof(name));
+    for (k = 0; k < ncache; k++)
+        if (!strcmp(cache[k].name, name)) {
+            *pw = (int)cache[k].w;
+            *ph = (int)cache[k].h;
+            return cache[k].pix;
+        }
+    if (qrx_mos_host_path(m, name, host, sizeof(host)) && (f = fopen(host, "rb")) != NULL) {
+        if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 8 && n < (64L << 20) && fseek(f, 0, SEEK_SET) == 0 &&
+            (d = malloc((size_t)n)) != NULL && fread(d, 1, (size_t)n, f) == (size_t)n) {
+            if (d[0] == 0x89 && d[1] == 'P')
+                pix = qrx_os4_png_decode(d, (size_t)n, &w, &h);
+            else if (d[0] == 0xFF && d[1] == 0xD8)
+                pix = qrx_os4_jpeg_decode(d, (size_t)n, &w, &h);
+            else if (!memcmp(d, "FORM", 4))
+                pix = qrx_os4_ilbm_decode(d, (size_t)n, &w, &h);
+        }
+        free(d);
+        fclose(f);
+    }
+    if (getenv("QRX_REACTION_LOG"))
+        qrx_mos_log(m, "ReAction: bitmap.image %s: %s", name, pix ? "loaded" : "not loaded");
+    if (pix && (w > 4096 || h > 4096)) {
+        free(pix);
+        pix = NULL;
+    }
+    if (ncache < 128) {                     /* (a miss is kept too: not looked for again) */
+        snprintf(cache[ncache].name, sizeof(cache[ncache].name), "%s", name);
+        cache[ncache].pix = pix;
+        cache[ncache].w = pix ? w : 0;
+        cache[ncache].h = pix ? h : 0;
+        ncache++;
+    }
+    if (!pix)
+        return NULL;
+    *pw = (int)w;
+    *ph = (int)h;
+    return pix;
+}
+
+static void blit_argb(cv_t *c, int x, int y, const uint8_t *pix, int w, int h, int ghost)
+{
+    qrx_mos_t *m = c->m;
+    int i, j;
+    for (j = 0; j < h; j++)
+        for (i = 0; i < w; i++) {
+            const uint8_t *p = pix + ((size_t)j * (size_t)w + (size_t)i) * 4u;
+            uint32_t col = (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3], a = p[0], bg;
+            int px = x + i, py = y + j;
+            if (!a || px < c->cx0 || py < c->cy0 || px >= c->cx1 || py >= c->cy1)
+                continue;
+            if (ghost)
+                a /= 3;
+            bg = RD32(c->px + ((uint32_t)py * c->w + (uint32_t)px) * 4u);
+            pset(c, px, py, a == 255 ? (0xFF000000u | col) : mix(bg, col, a));
+        }
+}
+
 static void button_face(cv_t *c, int x, int y, int w, int h, int pressed)
 {
     if (w < 3 || h < 3)
@@ -466,6 +545,19 @@ static int list_count(qrx_mos_t *m, uint32_t list)
 #define NODE_FLAGS 20u
 #define NODE_NUM 24u
 #define NODE_USER 28u
+#define SBN_IMAGE 32u                  /* speedbar nodes: SBNA_Image */
+#define SBN_STATE 36u                  /* 1 disabled, 2 spacer, 4 separator */
+#define SBNA_UserData 0x80010005u
+#define SBNA_Image 0x80010009u
+#define SBNA_Disabled 0x8001000Fu
+#define SBNA_Text 0x80010010u
+#define SBNA_Spacer 0x80010011u
+#define SBNA_Separator 0x80010012u
+#define RBNA_UserData 0x80020001u
+#define RBNA_Label 0x80020002u
+#define RBNA_Disabled 0x80020004u
+#define SPEEDBAR_Buttons 0x85013001u
+#define BITMAP_SourceFile 0x85019001u
 /* list browser nodes: struct Node, columns at 16, flags 20, user data 24, then per column
  * { text, flags } from 32 */
 #define LBN_COLS 16u
@@ -474,6 +566,31 @@ static int list_count(qrx_mos_t *m, uint32_t list)
 #define LBN_COL0 32u
 #define CI_SIZE 10u /* struct ColumnInfo, packed as in the OS4 SDK */
 #define LBNF_SELECTED 1u
+
+/* a speedbar button's width (its picture's, else its text's) and the bar's height */
+static int sb_button_w(qrx_mos_t *m, uint32_t nd, int *ih)
+{
+    robj_t *im = R(RD32(nd + SBN_IMAGE));
+    char t[MAX_TEXT];
+    int w = 0;
+    *ih = 0;
+    if (RD32(nd + SBN_STATE) & 6u)
+        return 8;
+    if (im && im->pix) {
+        w = im->pw;
+        *ih = im->ph;
+    }
+    t[0] = 0;
+    if (RD32(nd + NODE_TEXT))
+        gstr(m, RD32(nd + NODE_TEXT), t, sizeof(t));
+    if (t[0]) {
+        int tw = text_w(t);
+        if (tw > w) w = tw;
+        *ih += LINE_H;
+    }
+    if (!*ih) *ih = LINE_H;
+    return (w < 16 ? 16 : w) + 10;
+}
 
 static void item_text(qrx_mos_t *m, robj_t *r, int i, char *out, size_t n)
 {
@@ -663,9 +780,21 @@ static void min_size(qrx_mos_t *m, robj_t *r, int *mw, int *mh)
         h = LINE_H + 4;
         break;
     case R_BITMAP: case R_GLYPH: case R_BEVEL: case R_OTHERIMAGE:
-        w = 16;
-        h = 16;
+        w = r->pix ? r->pw : 16;
+        h = r->pix ? r->ph : 16;
         break;
+    case R_SPEEDBAR: {
+        uint32_t nd;
+        int ih;
+        h = LINE_H;
+        for (nd = list_first(m, r->list); nd; nd = list_next(m, nd)) {
+            w += sb_button_w(m, nd, &ih);
+            if (ih > h) h = ih;
+        }
+        w += 4;
+        h += 10;
+        break;
+    }
     case R_FOREIGN:
         foreign_min(m, r, &w, &h);
         break;
@@ -863,8 +992,45 @@ static void draw(qrx_mos_t *m, cv_t *c, robj_t *r)
     case R_BUTTON:
         label_text(m, r, t, sizeof(t));
         button_face(c, r->x, r->y, r->w, r->h, r->selected || (r->parentwin && R(r->parentwin) && R(r->parentwin)->pressed == r));
+        if (R(r->image) && R(r->image)->pix) {             /* GA_Image: a bitmap.image */
+            robj_t *im = R(r->image);
+            blit_argb(c, r->x + (r->w - im->pw) / 2, r->y + (r->h - im->ph) / 2, im->pix, im->pw, im->ph, r->disabled);
+            break;
+        }
         text_in(c, r->x + 4, r->y, r->w - 8, r->h, t, tc, 1);
         break;
+    case R_BITMAP:
+        if (r->pix)
+            blit_argb(c, r->x + (r->w - r->pw) / 2, r->y + (r->h - r->ph) / 2, r->pix, r->pw, r->ph, 0);
+        break;
+    case R_SPEEDBAR: {
+        uint32_t nd;
+        int x = r->x + 2, k = 0;
+        robj_t *win = r->parentwin ? R(r->parentwin) : NULL;
+        for (nd = list_first(m, r->list); nd; nd = list_next(m, nd), k++) {
+            int ih, bw = sb_button_w(m, nd, &ih), st = (int)RD32(nd + SBN_STATE);
+            robj_t *im = R(RD32(nd + SBN_IMAGE));
+            if (st & 4)
+                fill(c, x + 3, r->y + 3, 1, r->h - 6, C_SHADOW), fill(c, x + 4, r->y + 3, 1, r->h - 6, C_SHINE);
+            if (!(st & 6)) {
+                int pressed = win && win->pressed == r && r->active == k, yy = r->y + 3;
+                if (pressed)
+                    button_face(c, x, r->y + 2, bw - 2, r->h - 4, 1);
+                if (im && im->pix) {
+                    blit_argb(c, x + (bw - 2 - im->pw) / 2, yy, im->pix, im->pw, im->ph, (st & 1) || r->disabled);
+                    yy += im->ph;
+                }
+                t[0] = 0;
+                if (RD32(nd + NODE_TEXT))
+                    gstr(m, RD32(nd + NODE_TEXT), t, sizeof(t));
+                if (t[0])
+                    text_in(c, x, im && im->pix ? yy : r->y, bw - 2, im && im->pix ? LINE_H + 2 : r->h, t,
+                            (st & 1) || r->disabled ? C_SHADOW : tc, 1);
+            }
+            x += bw;
+        }
+        break;
+    }
     case R_LABEL: {
         int yy = r->y;
         char *p = t, *e;
@@ -1797,6 +1963,22 @@ static uint32_t win_msg(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t cls, uin
                 }
                 return 0;
             }
+            if (g->kind == R_SPEEDBAR) {            /* the button under the pointer, sent at SELECTUP */
+                uint32_t nd;
+                int k = 0, tx = g->x + 2, ih;
+                g->active = -1;
+                for (nd = list_first(m, g->list); nd; nd = list_next(m, nd), k++) {
+                    int bw = sb_button_w(m, nd, &ih);
+                    if (x >= tx && x < tx + bw) {
+                        if (!(RD32(nd + SBN_STATE) & 7u))
+                            g->active = k;
+                        break;
+                    }
+                    tx += bw;
+                }
+                win_render(m, w);
+                return 0;
+            }
             if (g->kind == R_RADIO) {
                 int k = (y - g->y - 2) / LINE_H, n = item_count(m, g);
                 if (k >= 0 && k < n) {
@@ -1821,6 +2003,18 @@ static uint32_t win_msg(qrx_mos_t *m, qrx_os4_t *o, robj_t *w, uint32_t cls, uin
             }
             if (g->kind == R_CHECKBOX)
                 g->selected = !g->selected;
+            if (g->kind == R_SPEEDBAR) {
+                uint32_t nd;
+                int k = 0;
+                for (nd = list_first(m, g->list); nd && k < g->active; nd = list_next(m, nd))
+                    k++;
+                win_render(m, w);
+                if (g->active < 0 || !nd)
+                    return 0;
+                g->active = -1;
+                *rcode = (uint16_t)RD32(nd + NODE_NUM);
+                return WMHI_GADGETUP | (g->id & 0xFFFFu);
+            }
             if (g->kind == R_CHOOSER) {
                 int n = item_count(m, g);
                 g->active = n ? (g->active + 1) % n : 0;
@@ -2093,7 +2287,12 @@ static void set_attrs(qrx_mos_t *m, robj_t *r, uint32_t tags, int is_new)
         case INTEGER_Dummy + 3: r->nmin = (int32_t)v; break;
         case INTEGER_Dummy + 4: r->nmax = (int32_t)v; break;
         /* chooser, clicktab, radio, listbrowser */
+        case BITMAP_SourceFile:
+            if (r->kind == R_BITMAP)
+                r->pix = load_picture(m, v, &r->pw, &r->ph);
+            break;
         case CHOOSER_Dummy + 4: case CLICKTAB_Dummy + 1: case RADIOBUTTON_Dummy + 1: case LISTBROWSER_Dummy + 3:
+        case SPEEDBAR_Buttons:
             r->list = v == 0xFFFFFFFFu ? 0 : v;
             if (r->kind == R_LISTBROWSER && r->active >= 0)
                 set_list_selection(m, r);
@@ -2206,6 +2405,8 @@ static uint32_t get_attr(qrx_mos_t *m, robj_t *r, uint32_t a, uint32_t st, int *
             *known = 0;
             return 0;
         }
+        if (r->pix)
+            return a == 0x85019006u ? (uint32_t)r->pw : (uint32_t)r->ph;
         return a == 0x85019006u ? (r->w > 0 ? (uint32_t)r->w : 16u) : (r->h > 0 ? (uint32_t)r->h : 16u);
     case GA_Selected: return (uint32_t)r->selected;
     case GA_Disabled: return (uint32_t)r->disabled;
@@ -2758,13 +2959,20 @@ static void simple_node_attrs(qrx_mos_t *m, uint32_t nd, uint32_t tags, int get)
         if (t == 0)
             break;
         if (t == 2) { tags = v; continue; }
-        if (t == CNA_Dummy + 1 || t == TNA_Dummy + 1 || t == RADIOBUTTON_Dummy + 0x100 + 1 ||
-            (t & 0xFFFFFF00u) == 0x85003000u ? (t == TNA_Dummy + 1) : 0) {
+        if (t == CNA_Dummy + 1 || t == TNA_Dummy + 1 || t == RBNA_Label || t == SBNA_Text) {
             if (get) { if (v) WR32(v, RD32(nd + NODE_TEXT)); } else WR32(nd + NODE_TEXT, v);
         } else if (t == TNA_Dummy + 3) {                                   /* TNA_Number */
             if (get) { if (v) WR32(v, RD32(nd + NODE_NUM)); } else WR32(nd + NODE_NUM, v);
         } else if (t == CNA_Dummy + 6 || t == TNA_Dummy + 4) {
             if (!get) WR32(nd + NODE_FLAGS, v);
+        } else if (t == SBNA_Image) {
+            if (get) { if (v) WR32(v, RD32(nd + SBN_IMAGE)); } else WR32(nd + SBN_IMAGE, v);
+        } else if (t == SBNA_Disabled || t == RBNA_Disabled) {
+            if (get) { if (v) WR32(v, RD32(nd + SBN_STATE) & 1u); } else WR32(nd + SBN_STATE, (RD32(nd + SBN_STATE) & ~1u) | (v ? 1u : 0u));
+        } else if (t == SBNA_Spacer || t == SBNA_Separator) {
+            if (!get) WR32(nd + SBN_STATE, (RD32(nd + SBN_STATE) & ~6u) | (v ? (t == SBNA_Spacer ? 2u : 4u) : 0u));
+        } else if (t == SBNA_UserData || t == RBNA_UserData) {
+            if (get) { if (v) WR32(v, RD32(nd + NODE_USER)); } else WR32(nd + NODE_USER, v);
         } else if ((t & 0xFFFF0000u) == (CNA_Dummy & 0xFFFF0000u) && (t & 0xFFu) == 1) {
             if (get) { if (v) WR32(v, RD32(nd + NODE_TEXT)); } else WR32(nd + NODE_TEXT, v);
         }
@@ -2944,10 +3152,15 @@ int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const c
     if (!strcmp(lib, "chooser") || !strcmp(lib, "clicktab") || !strcmp(lib, "radiobutton") ||
         !strcmp(lib, "speedbar")) {
         if (!strncmp(name, "Alloc", 5)) {
-            uint32_t tags = name[nl - 1] == 'A' ? ARG(1) : qrx_os4_varargs(m);
+            /* (AllocSpeedButtonNode and AllocRadioButtonNode take a number before the tags) */
+            int num = !strcmp(lib, "speedbar") || !strcmp(lib, "radiobutton");
+            uint32_t tags = name[nl - 1] == 'A' ? ARG(num ? 2 : 1) : qrx_os4_varargs(m);
             uint32_t n = qrx_mos_alloc(m, 40, MEMF_CLEAR);
-            if (n)
+            if (n) {
+                if (!strcmp(lib, "speedbar"))
+                    WR32(n + NODE_NUM, ARG(1) & 0xFFFFu);
                 simple_node_attrs(m, n, tags, 0);
+            }
             *r = n;
             return 1;
         }

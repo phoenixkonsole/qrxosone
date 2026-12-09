@@ -987,3 +987,13 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 - Guest memory without `--mem` is at least 384 MB when three quarters of the largest free block
   is 1 GB or more: Resonance and Composito keep 88 decoded keys of about 2.5 MB each.
 
+## Composito: CFF outlines and UTF-8 counts in ttengine.library (2026-12-09)
+
+- `qrx_ttf.c` reads OpenType fonts with PostScript outlines: the `CFF ` table's INDEXes and
+  DICTs (CharStrings, Private, local and global Subrs) and a Type 2 charstring interpreter
+  (moves, lines, the curve operators, flex, hint masks, subroutine calls with their bias).
+  Curves are cubic Béziers, flattened like the quadratic ones. CID-keyed CFF fonts (FDArray,
+  FDSelect) are not read. Composito draws its score with Bravura.otf (SMuFL).
+- `TT_Text`, `TT_TextLength` and `TT_GetPixmap` count characters, also in UTF-8: Composito
+  draws each SMuFL symbol (three UTF-8 bytes) with a count of 1.
+
