@@ -28,6 +28,10 @@ static int g_nonblock[MAXSOCK];
    WSAENETUNREACH, and only localhost resolves. Space Empires IV opens a socket at start and
    gives up if that fails. */
 static uint8_t g_offline[MAXSOCK];
+/* The buffer the calls hand over: q[5] holds its address only for the door (a 32-bit host); on a
+   64-bit host the address does not fit, so the offline replies use the buffer itself. */
+#define NET_CHUNK 16384u
+static uint8_t g_buf[NET_CHUNK];
 static int net_offline(qwin *w, uint32_t *q, uint32_t op)
 {
     uint32_t s = q[4], e = 0;
@@ -43,11 +47,11 @@ static int net_offline(qwin *w, uint32_t *q, uint32_t op)
     case NET_SOCKNAME: q[12] = 0; q[14] = 0; q[15] = 0; return 1;
     case NET_POLL: q[12] = 0; q[14] = 0; return 1;                /* nothing ever arrives */
     case NET_HOSTNAME: {
-        uint8_t *b = (uint8_t *)(uintptr_t)q[5];
+        uint8_t *b = g_buf;
         if (b && q[6] >= 4) { memcpy(b, "qrx", 4); q[12] = 0; return 1; }
         e = 10014u; break; }                                  /* WSAEFAULT */
     case NET_RESOLVE: {
-        const char *n = (const char *)(uintptr_t)q[5];
+        const char *n = (const char *)g_buf;
         if (n && (!strcasecmp(n, "localhost") || !strcasecmp(n, "qrx") || !strcmp(n, "127.0.0.1"))) { q[12] = 0; q[14] = 0x7F000001u; return 1; }
         e = 11001u; break; }                                  /* WSAHOST_NOT_FOUND */
     case NET_ACCEPT: e = WSAEWOULDBLOCK; break;
@@ -153,8 +157,6 @@ FN(n_connect) {
 /* One chunk through a buffer in 68k RAM that the host can reach without x86 page walks.
  * All threads share it and it is valid only until the next switch: qw_thread_block lets others
  * run, so fill it right before the door call and empty it right after, as q is refilled too. */
-#define NET_CHUNK 16384u
-static uint8_t g_buf[NET_CHUNK];
 FN(n_send) {
     static uint32_t q[16];
     uint32_t s = a[0], n = a[2] < NET_CHUNK ? a[2] : NET_CHUNK;

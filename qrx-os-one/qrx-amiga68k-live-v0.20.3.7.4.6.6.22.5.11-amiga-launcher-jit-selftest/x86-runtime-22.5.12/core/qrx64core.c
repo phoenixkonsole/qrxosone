@@ -391,7 +391,23 @@ static int get_cf(x64cpu *c)
     default: return (flags_compute(c) & X86_CF) != 0;
     }
 }
-static int cond(x64cpu *c, int cc)
+static int cond_slow(x64cpu *c, int cc);
+/* the condition codes: compares (cmp, sub) and logical results (test, and...) here, the rest in cond_slow;
+ * most branches follow a cmp and ask equal, not equal or above/below */
+X86_INLINE int cond(x64cpu *c, int cc)
+{
+    if (c->lf_op == LF_SUB) {
+        uint64_t m;
+        switch (cc >> 1) {
+        case 2: return (c->lf_res == 0) ^ (cc & 1);                          /* lf_res is masked to the size */
+        case 1: m = szmask(c->lf_sz); return ((c->lf_a & m) < (c->lf_b & m)) ^ (cc & 1);
+        case 3: m = szmask(c->lf_sz); return ((c->lf_a & m) <= (c->lf_b & m)) ^ (cc & 1);
+        default: break;
+        }
+    } else if (c->lf_op == LF_LOGIC && (cc >> 1) == 2) return (c->lf_res == 0) ^ (cc & 1);
+    return cond_slow(c, cc);
+}
+static int cond_slow(x64cpu *c, int cc)
 {
     int r;
     uint32_t f;

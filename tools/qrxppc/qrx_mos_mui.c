@@ -1138,6 +1138,8 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
     return t;
 }
 
+static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
+
 /* A host list of objects (MUIA_Group_ChildList, MUIA_Family_List,
  * MUIA_Application_WindowList) as a guest MinList of their proxies, linked
  * through the MinNode in front of each proxy (as BOOPSI's _Object): the
@@ -1170,6 +1172,9 @@ static uint32_t guest_object_list(qrx_mos_t *m, struct List *l)
         uint32_t g = proxy(m, o);
         if (!g)
             continue;
+        /* the children's MinMax and box as Zune has them now: a layout hook (MUILM_MINMAX runs
+         * after the children's AskMinMax) reads _minwidth(child), _maxheight(child)... */
+        sync_area(m, o, g);
         WR32(prev, g - 12);                 /* prev->mln_Succ */
         WR32(g - 12 + 4, prev);             /* node->mln_Pred */
         prev = g - 12;
@@ -1235,6 +1240,7 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 
 static struct MUI_EventHandlerNode *host_ehn(qrx_mos_t *m, uint32_t g, int create);
 static uint32_t proxy_if_known(qrx_mos_t *m, Object *h);
+static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object *o, struct TagItem *t);
 static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
 
 /* the message to the object, or with super set to super's dispatcher
@@ -2245,7 +2251,7 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
         } else {
             r = DoSuperMethodA(hcl, o, p->hmsg);
             if (id == QRX_MUIM_Draw)   /* Area turns MADF_DRAWALL into MADF_DRAWOBJECT */
-                WR32(msg + 4, ((struct MUIP_Draw *)p->hmsg)->flags);
+                WR32(msg + 4, (uint32_t)((IPTR *)p->hmsg)[1]);
             if (id == QRX_MUIM_List_Display) {   /* what Zune's List wrote, for the program too */
                 ld_arr_sync(m, RD32(msg + 8), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->array, 1);
                 ld_arr_sync(m, RD32(msg + 16), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->preparses, 0);
@@ -2269,6 +2275,8 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
         if (p)
             p->super_called = 1;
         r = DoSuperMethodA(hcl, o, (Msg)&ops);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))   /* debugging: the tags a program class makes its object with */
+            log_new_tags(m, "DoSuperNew", (const char *)hcl->cl_ID, (Object *)r, t);
         free(t);
     } else {
         uint32_t lr;
@@ -2332,6 +2340,24 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
 }
 
 /* ---------------------------------------------------- custom classes */
+
+/* debugging (QRX_MOS_MUILOG): the host tags an object was made with, by the host pointer the
+ * QRX_MOS_MUITREE dump prints */
+static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object *o, struct TagItem *t)
+{
+    int k;
+    qrx_mos_log(m, "MUI: %s %s -> %p", how, cls ? cls : "?", (void *)o);
+    for (k = 0; t && k < 64; k++) {
+        if (t[k].ti_Tag == TAG_DONE)
+            break;
+        if (t[k].ti_Tag == TAG_MORE) {
+            t = (struct TagItem *)t[k].ti_Data;
+            k = -1;
+            continue;
+        }
+        qrx_mos_log(m, "MUI:   tag %08lx = %08lx", (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
+    }
+}
 
 static uint32_t proxy_if_known(qrx_mos_t *m, Object *h)
 {
@@ -2532,10 +2558,21 @@ static uint32_t imsg_to_guest(qrx_mos_t *m, struct IntuiMessage *im)
 }
 
 /* a message Zune sends to a custom class, for the guest dispatcher */
+/* A message's method. Zune builds its messages as IPTR arrays (DoMethod) and reads and writes
+ * their ULONG fields as the low half of each IPTR slot, which on this big-endian 64-bit host is
+ * the slot's second ULONG: msg->MethodID, and a STACKED ULONG field read through the struct, give
+ * 0 (Cardex's list class never saw its display method; Diapos' canvas got MUIM_Draw with flags 0
+ * after Area had set MADF_DRAWOBJECT). Fields are read as (uint32_t)((IPTR *)msg)[i]. */
+static uint32_t msg_id(Msg msg)
+{
+    uint32_t id = (uint32_t)msg->MethodID;
+    return id ? id : (uint32_t)((IPTR *)msg)[0];
+}
+
 static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
 {
     IPTR *a = (IPTR *)msg;
-    uint32_t id = (uint32_t)msg->MethodID, g, i;
+    uint32_t id = msg_id(msg), g, i;
     g = tmp_alloc(m, 16 * 4);
     if (!g)
         return 0;
@@ -2572,12 +2609,12 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
         break;
     }
     case QRX_MUIM_Draw:
-        WR32(g + 4, ((struct MUIP_Draw *)msg)->flags);
+        WR32(g + 4, (uint32_t)a[1]);   /* (Zune's fields are IPTR slots: see msg_id) */
         break;
     case QRX_MUIM_HandleEvent:
     case QRX_MUIM_HandleInput:
         WR32(g + 4, imsg_to_guest(m, ((struct MUIP_HandleEvent *)msg)->imsg));
-        WR32(g + 8, (uint32_t)((struct MUIP_HandleEvent *)msg)->muikey);
+        WR32(g + 8, (uint32_t)a[2]);
         break;
     case QRX_MUIM_Cleanup:
     case QRX_MUIM_Show:
@@ -2640,7 +2677,7 @@ AROS_UFH3(IPTR, mcc_dispatch,
     qrx_mos_t *m = cur_m;
     mui_t *s = m ? (mui_t *)m->mui : NULL;
     gcls_t *c = m ? cls_of_host(m, cl) : NULL;
-    uint32_t id = (uint32_t)msg->MethodID, gobj, gmsg, r;
+    uint32_t id = msg_id(msg), gobj, gmsg, r;
     int tmp_mark, super_called;
     IPTR hr;
 
@@ -3458,6 +3495,8 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         }
         t = tags_to_host(m, QRX_A(2));
         o = (Object *)NewObjectA(c->host->mcc_Class, NULL, t);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            log_new_tags(m, "NewObjectA", "private class", o, t);
         free(t);
         return proxy(m, o);
     }

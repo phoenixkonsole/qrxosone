@@ -780,7 +780,9 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   Systemversion).
 - dos `NextDosEntry`/`FindDosEntry` (2026-12-09): LockDosList baut die Liste jedes Mal neu, auf
   AROS aus der DosList des Systems (Volumes, Geräte, Assigns), sonst aus den `--assign`-Namen.
-  Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40).
+  Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40). Geräte und
+  Volumes tragen in dol_Task den Handler-Port der Dateien (Dateimanager wie EasyFiles lassen
+  Einträge ohne dol_Task als nicht eingehängt weg; vorher fehlten QRXSYS: und RAM Disk:).
 - MUI: `MUIM_Application_Input(&sigs)` wird wie NewInput behandelt (nur Ausgabe). Scintilla.mcc
   wird ein TextEditor, auch als Oberklasse in MUI_CreateCustomClass und bei NewObject.
 - Direkte SysV-Sprünge in Vektoren, deren HLE-Funktion die 68k-Form hat: `qrx_mos_direct_func`
@@ -828,3 +830,13 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   und Chunk, Schleifen, Zeitlimit, Pause) in den Audio-Ring der Karte (derselbe wie ahi.device), immer
   wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis,
   ProTracker-MOD) läuft als weitere Quelle in diesem Mix (siehe unten). `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.
+
+## Method IDs of IPTR-array messages: Cardex (2026-12-09)
+
+Zune sends some methods to a program's custom class as an IPTR array (`DoMethod(obj,
+MUIM_List_Display, entry, array, pos, preparses)`). `Msg` declares MethodID as a ULONG at the
+start, so on the big-endian 64-bit host the ID of such a message sits in the second ULONG, and
+reading `msg->MethodID` gives 0. The class bridge (`msg_id` in qrx_mos_mui.c) now takes the low half
+of the first IPTR when the ULONG reads 0. Before, Cardex' list subclass never saw
+MUIM_List_Display, so all its columns stayed empty and zero pixels wide; now it lists its cards
+([picture](screenshots/qrxmos-cardex.png)).
