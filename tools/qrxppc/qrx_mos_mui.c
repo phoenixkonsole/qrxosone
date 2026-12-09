@@ -3102,6 +3102,12 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     qrx_mos_str(m, QRX_A(0), cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(1));
+    /* third-party classes Zune lacks: Textinput (it knows MUIA_String_* too) is a String gadget,
+     * its scrolling multi-line form a TextEditor (Easy2Install) */
+    if (strcmp(cls, "Textinput.mcc") == 0)
+        snprintf(cls, sizeof(cls), "%s", MUIC_String);
+    else if (strcmp(cls, "Textinputscroll.mcc") == 0)
+        snprintf(cls, sizeof(cls), "%s", "TextEditor.mcc");
     t = tags_to_host(m, QRX_A(1));
     if (m->trace && t) {
         int k;
@@ -3340,8 +3346,14 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
         r = sg_get(o, QRX_D(0), &v);
     if (m->trace)
         qrx_mos_log(m, "  host value %p", (void *)v);
-    if (QRX_A(1))
-        WR32(QRX_A(1), value_to_guest(m, QRX_D(0), v));
+    if (QRX_A(1)) {
+        uint32_t gv = value_to_guest(m, QRX_D(0), v);
+        WR32(QRX_A(1), gv);
+        /* an object handed out (a window's string gadget...): the program may
+         * read _rp(obj) and _font(obj) from it straight away */
+        if (gv && v && gv != (uint32_t)v && host_obj(m, gv) == (Object *)v)
+            sync_area(m, (Object *)v, gv);
+    }
     return (uint32_t)r;
 }
 
