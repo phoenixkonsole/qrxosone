@@ -3739,6 +3739,12 @@ uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *hd)
     return g;
 }
 
+/* the AROS RastPort of a guest one (ttengine.library draws into it) */
+void *qrx_mos_gui_host_rp(qrx_mos_t *m, uint32_t grp)
+{
+    return libs_ok(m) ? host_rp(m, grp) : NULL;
+}
+
 /* a mirror whose host object went away (a Zune window closed) */
 void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind)
 {
@@ -3774,6 +3780,85 @@ static int sa_pointer(uint32_t t)
         return 1;
     }
     return 0;
+}
+
+/* Bitmaps of screens a program opened at 15 or 16 bits (SDL games for the Vampire: 320x240x16).
+ * The native screen is deeper; LockBitMap gives such a program RGB565 pixels all the same and
+ * the rows it changed are converted when they reach the screen (rgb16_write),
+ * so its SDL draws straight into the "display" instead of converting every pixel in 68k code. */
+#define NBM16 16
+static struct BitMap *bm16[NBM16];
+static struct Screen *bm16_scr;   /* the open 16-bit screen and its mode */
+static uint32_t bm16_mode;
+
+static int bm16_is(struct BitMap *bm)
+{
+    unsigned i;
+    for (i = 0; bm && i < NBM16; i++)
+        if (bm16[i] == bm)
+            return 1;
+    return 0;
+}
+
+static void bm16_set(struct BitMap *bm, int on)
+{
+    unsigned i;
+    for (i = 0; i < NBM16; i++)
+        if (bm16[i] == bm)
+            bm16[i] = NULL;
+    for (i = 0; on && bm && i < NBM16; i++)
+        if (!bm16[i]) {
+            bm16[i] = bm;
+            break;
+        }
+}
+
+/* RGB565 (big-endian, as the 68k writes it) to and from ARGB32 for n pixels */
+static void rgb16_to_argb(const uint8_t *s, uint32_t *d, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        uint32_t v = (uint32_t)s[2 * i] << 8 | s[2 * i + 1];
+        uint32_t r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+        uint8_t *o = (uint8_t *)&d[i]; /* RECTFMT_ARGB: the bytes A, R, G, B in memory */
+        o[0] = 0xFF; o[1] = (uint8_t)(r << 3 | r >> 2); o[2] = (uint8_t)(g << 2 | g >> 4); o[3] = (uint8_t)(b << 3 | b >> 2);
+    }
+}
+
+static void argb_to_rgb16(const uint32_t *s, uint8_t *d, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        const uint8_t *p = (const uint8_t *)&s[i];
+        uint32_t v = (uint32_t)(p[1] & 0xF8) << 8 | (uint32_t)(p[2] & 0xFC) << 3 | p[3] >> 3;
+        d[2 * i] = (uint8_t)(v >> 8);
+        d[2 * i + 1] = (uint8_t)v;
+    }
+}
+
+/* a 16-bit rectangle through ARGB32 (the native cybergraphics then converts on its own) */
+static void rgb16_write(const uint8_t *src, uint32_t srcmod, struct RastPort *rp, uint32_t x, uint32_t y,
+                        uint32_t w, uint32_t h)
+{
+    uint32_t *t = (uint32_t *)malloc((size_t)w * 4 * (h ? h : 1)), r;
+    if (!t)
+        return;
+    for (r = 0; r < h; r++)
+        rgb16_to_argb(src + r * srcmod, t + r * w, w);
+    WritePixelArray(t, 0, 0, w * 4, rp, (UWORD)x, (UWORD)y, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    free(t);
+}
+
+static void rgb16_read(uint8_t *dst, uint32_t dstmod, struct RastPort *rp, uint32_t x, uint32_t y,
+                       uint32_t w, uint32_t h)
+{
+    uint32_t *t = (uint32_t *)malloc((size_t)w * 4 * (h ? h : 1)), r;
+    if (!t)
+        return;
+    ReadPixelArray(t, 0, 0, w * 4, rp, (UWORD)x, (UWORD)y, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    for (r = 0; r < h; r++)
+        argb_to_rgb16(t + r * w, dst + r * dstmod, w);
+    free(t);
 }
 
 static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
@@ -3950,6 +4035,12 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
     if (m->trace)
         qrx_mos_log(m, "screen %dx%d open: guest 0x%08x", s->Width, s->Height, g);
     planar_open(m, g, s, gui(m)->req_d);
+    bm16_set(s->RastPort.BitMap, (gui(m)->req_d == 15 || gui(m)->req_d == 16) &&
+             GetBitMapAttr(s->RastPort.BitMap, BMA_DEPTH) > 16 && !qrx_mos_env_on("QRX_OS3_NO16"));
+    if (bm16_is(s->RastPort.BitMap)) {
+        bm16_mode = (uint32_t)GetVPModeID(&s->ViewPort);
+        bm16_scr = s;
+    }
     return g;
 }
 
@@ -3982,7 +4073,15 @@ static uint32_t i_closescreen(qrx_mos_t *m)
     if (!o || !(o->flags & OF_OWN))
         return 0;
     shadows_drop(m, ((struct Screen *)o->host)->RastPort.BitMap);
-    ok = CloseScreen((struct Screen *)o->host);
+    {
+        struct BitMap *sbm = ((struct Screen *)o->host)->RastPort.BitMap;
+        ok = CloseScreen((struct Screen *)o->host);
+        if (ok) {
+            bm16_set(sbm, 0);
+            if (bm16_scr == (struct Screen *)o->host)
+                bm16_scr = NULL;
+        }
+    }
     if (!ok) {
         qrx_mos_log(m, "CloseScreen: windows are still open on the screen");
         return 0;
@@ -4303,6 +4402,12 @@ static uint32_t g_allocbitmap(qrx_mos_t *m)
     }
     o->flags |= OF_OWN;
     sync_bm(m, g, bm);
+    /* a friend of a 16-bit screen (SDL's surface), or asked for as RGB565 (BMF_SPECIALFMT with
+     * PIXFMT_RGB16 in the top byte): 16-bit pixels for the program as well */
+    if (GetBitMapAttr(bm, BMA_DEPTH) > 16 &&
+        ((bm16_is(friend_bm) && QRX_D(2) >= 15) ||
+         ((QRX_D(3) & BMF_SPECIALFMT) && (QRX_D(3) >> 24) == PIXFMT_RGB16)))
+        bm16_set(bm, 1);
     return g;
 }
 
@@ -4322,6 +4427,7 @@ static uint32_t g_freebitmap(qrx_mos_t *m)
     shadows_drop(m, (struct BitMap *)o->host);
     if (o->flags & OF_OWN) {
         WaitBlit();
+        bm16_set((struct BitMap *)o->host, 0);
         FreeBitMap((struct BitMap *)o->host);
         qrx_mos_dealloc(m, QRX_A(0));
     }
@@ -4459,8 +4565,11 @@ static void shadow_flush(struct shadow *sh)
             }
         }
         memcpy(sh->copy + y0 * bpr, g + y0 * bpr, (y - y0) * bpr);
-        WritePixelArray(g + y0 * bpr, 0, 0, bpr, &rp, 0, (UWORD)y0, (UWORD)sh->w, (UWORD)(y - y0),
-                        sh->bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
+        if (sh->bpp == 2)
+            rgb16_write(g + y0 * bpr, bpr, &rp, 0, y0, sh->w, y - y0);
+        else
+            WritePixelArray(g + y0 * bpr, 0, 0, bpr, &rp, 0, (UWORD)y0, (UWORD)sh->w, (UWORD)(y - y0),
+                            sh->bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
     }
 }
 
@@ -4494,7 +4603,7 @@ static struct shadow *shadow_get(qrx_mos_t *m, struct BitMap *bm)
     struct RastPort rp;
     struct shadow *sh = NULL;
     uint32_t w = GetBitMapAttr(bm, BMA_WIDTH), h = GetBitMapAttr(bm, BMA_HEIGHT);
-    uint32_t bpp = GetBitMapAttr(bm, BMA_DEPTH) > 8 ? 4 : 1;
+    uint32_t bpp = bm16_is(bm) ? 2 : GetBitMapAttr(bm, BMA_DEPTH) > 8 ? 4 : 1;
     unsigned i;
     for (i = 0; i < NSHADOW; i++)
         if (shadows[i].m == m && shadows[i].bm == bm) {
@@ -4530,7 +4639,10 @@ static struct shadow *shadow_get(qrx_mos_t *m, struct BitMap *bm)
     }
     InitRastPort(&rp);
     rp.BitMap = bm;
-    ReadPixelArray(G(sh->buf), 0, 0, w * bpp, &rp, 0, 0, w, h, bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
+    if (bpp == 2)
+        rgb16_read((uint8_t *)G(sh->buf), w * 2, &rp, 0, 0, w, h);
+    else
+        ReadPixelArray(G(sh->buf), 0, 0, w * bpp, &rp, 0, 0, w, h, bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
     memcpy(sh->copy, G(sh->buf), (size_t)w * h * bpp);
     return sh;
 }
@@ -4543,7 +4655,7 @@ static uint32_t c_lockbitmap(qrx_mos_t *m)
     gobj_t *o;
     if (!bm || !CyberGfxBase || !(sh = shadow_get(m, bm)))
         return 0;
-    fmt = sh->bpp == 4 ? PIXFMT_ARGB32 : PIXFMT_LUT8;
+    fmt = sh->bpp == 4 ? PIXFMT_ARGB32 : sh->bpp == 2 ? PIXFMT_RGB16 : PIXFMT_LUT8;
     gl = qrx_mos_alloc(m, 16, MEMF_CLEAR);
     o = gl ? add_obj(m, K_LOCK, gl, sh) : NULL;
     if (!o) {
@@ -4593,9 +4705,16 @@ static uint32_t c_writepixelarray(qrx_mos_t *m)
     struct RastPort *rp = host_rp(m, QRX_A(1));
     if (!rp || !QRX_A(0) || !CyberGfxBase)
         return 0;
+    UBYTE fmt = (UBYTE)QRX_D(7);
+    if (fmt == RECTFMT_RAW && bm16_is(rp->BitMap)) {
+        /* RECTFMT_RAW on a 16-bit screen of the program's (see bm16): its pixels are RGB565 */
+        rgb16_write((uint8_t *)G(QRX_A(0)) + (uint32_t)QRX_D(1) * (UWORD)QRX_D(2) + (UWORD)QRX_D(0) * 2u, (UWORD)QRX_D(2), rp,
+                    (UWORD)QRX_D(3), (UWORD)QRX_D(4), (UWORD)QRX_D(5), (UWORD)QRX_D(6));
+        return (uint32_t)QRX_D(5) * (UWORD)QRX_D(6);
+    }
     return (uint32_t)WritePixelArray(G(QRX_A(0)), (UWORD)QRX_D(0), (UWORD)QRX_D(1),
                                      (UWORD)QRX_D(2), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4),
-                                     (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
+                                     (UWORD)QRX_D(5), (UWORD)QRX_D(6), fmt);
 }
 
 /* WritePixelArrayAlpha(src A0, srcx D0, srcy D1, srcmod D2, rp A1, destx D3, desty D4, width D5,
@@ -4646,9 +4765,16 @@ static uint32_t c_readpixelarray(qrx_mos_t *m)
     struct RastPort *rp = host_rp(m, QRX_A(1));
     if (!rp || !QRX_A(0) || !CyberGfxBase)
         return 0;
+    UBYTE fmt = (UBYTE)QRX_D(7);
+    if (fmt == RECTFMT_RAW && bm16_is(rp->BitMap)) {
+        /* RECTFMT_RAW on a 16-bit screen of the program's (see bm16): its pixels are RGB565 */
+        rgb16_read((uint8_t *)G(QRX_A(0)) + (uint32_t)QRX_D(1) * (UWORD)QRX_D(2) + (UWORD)QRX_D(0) * 2u, (UWORD)QRX_D(2), rp,
+                    (UWORD)QRX_D(3), (UWORD)QRX_D(4), (UWORD)QRX_D(5), (UWORD)QRX_D(6));
+        return (uint32_t)QRX_D(5) * (UWORD)QRX_D(6);
+    }
     return (uint32_t)ReadPixelArray(G(QRX_A(0)), (UWORD)QRX_D(0), (UWORD)QRX_D(1),
                                     (UWORD)QRX_D(2), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4),
-                                    (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
+                                    (UWORD)QRX_D(5), (UWORD)QRX_D(6), fmt);
 }
 
 static uint32_t c_fillpixelarray(qrx_mos_t *m)
@@ -4694,6 +4820,13 @@ static uint32_t c_getcybermapattr(qrx_mos_t *m)
          * whatever the native bitmap is (Wazp3D converts its frames for what this says) */
         struct BitMap *bm = (struct BitMap *)o->host;
         uint32_t deep = GetBitMapAttr(bm, BMA_DEPTH) > 8, w = GetBitMapAttr(bm, BMA_WIDTH);
+        if (bm16_is(bm))
+            switch (QRX_D(0)) {
+            case CYBRMATTR_XMOD: return w * 2;
+            case CYBRMATTR_BPPIX: return 2;
+            case CYBRMATTR_PIXFMT: return PIXFMT_RGB16;
+            case CYBRMATTR_DEPTH: return 16;
+            }
         switch (QRX_D(0)) {
         case CYBRMATTR_XMOD: return w * (deep ? 4 : 1);
         case CYBRMATTR_BPPIX: return deep ? 4 : 1;
@@ -4781,6 +4914,15 @@ static uint32_t c_getcyberidattr(qrx_mos_t *m)   /* GetCyberIDAttr(D0 attr, D1 i
 {
     if (gui(m))
         gui(m)->queried = 1;
+    /* the mode of an open 16-bit screen (see bm16): SDL builds its pixel masks from the mode's
+     * format, not the bitmap's */
+    if (bm16_scr && (uint32_t)QRX_D(1) == bm16_mode) {
+        switch ((uint32_t)QRX_D(0)) {
+        case CYBRIDATTR_PIXFMT: return PIXFMT_RGB16;
+        case CYBRIDATTR_DEPTH:  return 16;
+        case CYBRIDATTR_BPPIX:  return 2;
+        }
+    }
     return CyberGfxBase ? (uint32_t)GetCyberIDAttr((ULONG)QRX_D(0), (ULONG)QRX_D(1)) : 0;
 }
 

@@ -843,3 +843,18 @@ AmigaOS. PSBShotGUI-GT leaves garbage in D0's upper half (`ffff000b`). The HLE c
 the whole 32-bit value as a string length, so it measured every label as 0 pixels wide,
 and the GadTools gadgets ended up on top of their labels.
 ([picture](aminet/psbshot-qrxos3.png) after the fix.)
+
+## 16-bit screens on the 32-bit display: ZeldaROTH (2026-12-09)
+
+The native display only has 32-bit modes. A program that opens a 15/16-bit screen there now sees
+16-bit memory (R5G6B5, big endian) instead of the host's ARGB32, so SDL draws in its own format
+and does not convert every pixel in 68k code (ZeldaROTH's AMMX-libSDL ran at about one frame per
+second in its logo before). The screen's bitmap and the bitmaps allocated as its friends (or with
+`BMF_SPECIALFMT` and `PIXFMT_RGB16`) are marked (`bm16` in qrx_mos_gui.c): their guest shadow has two
+bytes per pixel and is converted to and from ARGB when it is synced with the host bitmap;
+`LockBitMap`, `GetCyberMapAttr` (PIXFMT_RGB16, BPPIX 2, DEPTH 16, XMOD width×2) and RECTFMT_RAW
+`WritePixelArray`/`ReadPixelArray` answer for 16 bits. `GetCyberIDAttr` reports RGB16/16/2 for the
+display mode of the open 16-bit screen, because SDL builds its pixel masks from the mode's format,
+not the bitmap's. `QRX_OS3_NO16` turns this off. ZeldaROTH now shows its logo, title and player
+select in the right colours, plays its AHI music and reacts to the keyboard
+([title](aminet/zeldaroth-qrxos3.png), [menu](aminet/zeldaroth-menu-qrxos3.png)).

@@ -564,6 +564,7 @@ uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *drawinfo);
 void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
 /* the host object behind a guest mirror (0 window, 1 screen, 2 font), or NULL */
 void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind);
+void *qrx_mos_gui_host_rp(qrx_mos_t *m, uint32_t grp);   /* struct RastPort * */
 
 /* MUI and BOOPSI (qrx_mos_mui.c). */
 extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;

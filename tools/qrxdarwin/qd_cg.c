@@ -220,6 +220,9 @@ typedef struct {
     int w, h, bpc, bpp, bpr; uint32_t info; int ncomp; int mask; int interp;
     uint8_t *pix;      /* converted to premultiplied RGBA, 4 bytes per pixel */
     uint32_t provider;
+    uint32_t live;     /* caller-owned bytes (CGDataProviderCreateWithData): Quartz reads them at draw time */
+    uint64_t sum;      /* their hash at the last conversion */
+    int dumped;
 } image_t;
 
 /* ---- graphics state and contexts ---- */
@@ -682,8 +685,13 @@ static void f_CGBitmapContextGetBytesPerRow(qd_t *q) { ctx_t *c = C(q, A(0)); RE
 static void f_CGBitmapContextGetBitsPerPixel(qd_t *q) { ctx_t *c = C(q, A(0)); RET(c ? c->bpp * 8 : 0); }
 static void f_CGBitmapContextGetBitsPerComponent(qd_t *q) { ctx_t *c = C(q, A(0)); RET(c ? (c->bpp == 2 ? 5 : 8) : 0); }
 
+static int trace_ui = -1;
+#define TUI (trace_ui < 0 ? (trace_ui = getenv("QRX_DARWIN_TRACE_UI") != NULL) : trace_ui)
+#define TRECT(nm, c, X_, Y_, W_, H_) do { if (TUI) fprintf(stderr, "qrx-darwin: %s %g,%g %gx%g ctm %g %g %g %g %g %g dev %dx%d\n", nm, X_, Y_, W_, H_, \
+        (c)->gs.ctm.a, (c)->gs.ctm.b, (c)->gs.ctm.c, (c)->gs.ctm.d, (c)->gs.ctm.tx, (c)->gs.ctm.ty, (c)->w, (c)->h); } while (0)
 /* QuickDraw ports: a context over the port's pixel map, origin at its bottom left */
 int qd_port_size(qd_t *q, uint32_t port, int *w, int *h);
+int qd_port_rect(qd_t *q, uint32_t port, int *t, int *l, int *b, int *r);
 static uint32_t ctx_for_port(qd_t *q, uint32_t port)
 {
     int w, h;
@@ -694,7 +702,12 @@ static uint32_t ctx_for_port(qd_t *q, uint32_t port)
     int bpr = qd_r16(q, pm + 4) & 0x3FFF, depth = qd_r16(q, pm + 32);
     if (!base) return 0;
     ctx_t *c = ctx_new(qd_ptr(q, base), base, w, h, bpr);
+    if (TUI) fprintf(stderr, "qrx-darwin: port ctx %x %dx%d bpr %d\n", port, w, h, bpr);
     set_format(c, 8, depth == 16 ? 16 : 32, 6 /* NoneSkipFirst: xRGB */, 3);
+    /* the port's origin (SetOrigin) moves the drawing as it moves QuickDraw's: user space keeps its
+     * origin at local (0, height), so local y = height - y; the pixels start at the port rectangle */
+    int pt, pl, pb, pr;
+    if (!getenv("QRX_DARWIN_NO_ORIGIN") && qd_port_rect(q, port, &pt, &pl, &pb, &pr)) { c->gs.ctm.tx = -pl; c->gs.ctm.ty = pt; }
     c->port = port;
     return new_handle(q, K_CTX, c);
 }
@@ -934,6 +947,8 @@ static void f_CGContextFillRect(qd_t *q)
 {
     ctx_t *c = C(q, A(0)); if (!c) return;
     path_t p = { 0 };
+    TRECT("fillrect", c, wf(A(1)), wf(A(2)), wf(A(3)), wf(A(4)));
+    if (TUI) fprintf(stderr, "qrx-darwin:   fill %.2f %.2f %.2f %.2f\n", c->gs.fill.r, c->gs.fill.g, c->gs.fill.b, c->gs.fill.a);
     path_rect(&p, &c->gs.ctm, wf(A(1)), wf(A(2)), wf(A(3)), wf(A(4)));
     src_t s; source_for(q, c, 0, &s);
     fill_with(c, &p, 0, &s);
@@ -1018,6 +1033,7 @@ static void f_CGContextClipToRect(qd_t *q)
 {
     ctx_t *c = C(q, A(0)); if (!c) return;
     path_t p = { 0 };
+    TRECT("cliprect", c, wf(A(1)), wf(A(2)), wf(A(3)), wf(A(4)));
     path_rect(&p, &c->gs.ctm, wf(A(1)), wf(A(2)), wf(A(3)), wf(A(4)));
     clip_to_path(c, &p, 0);
     path_free(&p);
@@ -1223,6 +1239,26 @@ static void convert_image(qd_t *q, image_t *im, uint32_t src, const float *decod
         }
     }
 }
+static uint64_t bytes_hash(qd_t *q, uint32_t src, size_t n)
+{
+    const uint8_t *b = qd_ptr(q, src);
+    uint64_t h = 1469598103934665603ULL, w;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) { memcpy(&w, b + i, 8); h = (h ^ w) * 1099511628211ULL; }
+    for (; i < n; i++) h = (h ^ b[i]) * 1099511628211ULL;
+    return h;
+}
+/* the program may still change the bytes behind the image (Opera fills its bitmaps after creating the
+ * CGImage): convert again when they changed since the last time */
+static void image_refresh(qd_t *q, image_t *im)
+{
+    if (!im->live || im->mask) return;
+    uint64_t h = bytes_hash(q, im->live, (size_t)im->bpr * im->h);
+    if (h == im->sum) return;
+    free(im->pix);
+    convert_image(q, im, im->live, NULL);
+    im->sum = h;
+}
 /* CGImageCreate(w, h, bpc, bpp, bpr, cs, bitmapInfo, provider, const float *decode, bool interpolate, intent) */
 static void f_CGImageCreate(qd_t *q)
 {
@@ -1237,6 +1273,9 @@ static void f_CGImageCreate(qd_t *q)
     uint32_t src = p ? provider_bytes(q, p, (uint32_t)im->bpr * im->h, &temp) : 0;
     convert_image(q, im, src, NULL);
     if (temp) qd_free(q, src);
+    else if (p && p->data && src == p->data && p->size >= (uint32_t)im->bpr * im->h) {
+        im->live = src; im->sum = bytes_hash(q, src, (size_t)im->bpr * im->h);
+    }
     RET(new_handle(q, K_IMAGE, im));
 }
 /* CGImageMaskCreate(w, h, bpc, bpp, bpr, provider, decode, interpolate) */
@@ -1292,6 +1331,16 @@ static void f_CGContextDrawImage(qd_t *q)
     ctx_t *c = C(q, A(0)); image_t *im = IM(q, A(5));
     if (!c || !im) return;
     double x = wf(A(1)), y = wf(A(2)), w = wf(A(3)), h = wf(A(4));
+    TRECT("drawimage", c, x, y, w, h);
+    image_refresh(q, im);
+    if (getenv("QRX_DARWIN_DUMP_IMAGES") && !im->dumped) {     /* debug: each image once as PAM */
+        static int n; char fn[512]; im->dumped = 1;
+        snprintf(fn, sizeof fn, "%s/img%04d_%dx%d.pam", getenv("QRX_DARWIN_DUMP_IMAGES"), n++, im->w, im->h);
+        FILE *f = fopen(fn, "wb");
+        if (f) { fprintf(f, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", im->w, im->h);
+                 fwrite(im->pix, 4, (size_t)im->w * im->h, f); fclose(f); }
+    }
+    if (TUI) fprintf(stderr, "qrx-darwin:   image %dx%d mask %d info %x bpp %d live %d\n", im->w, im->h, im->mask, im->info, im->bpp, im->live != 0);
     path_t p = { 0 };
     path_rect(&p, &c->gs.ctm, x, y, w, h);
     src_t s;
@@ -1555,7 +1604,6 @@ int qd_cg_refcount(qd_t *q, uint32_t h, int delta)
 }
 /* ---- Appearance Manager / HITheme: a free, Aqua-like look drawn with the renderer above.
  * HIThemeDraw* take a CGContext; the older DrawTheme* draw into the current QuickDraw port. ---- */
-int qd_port_rect(qd_t *q, uint32_t port, int *t, int *l, int *b, int *r);
 void qd_rgn_rect(qd_t *q, uint32_t rgn, int t, int l, int b, int r);
 uint32_t qd_current_port(void);
 typedef struct { float r, g, b; } tc_t;
@@ -2066,6 +2114,7 @@ static int qdth_begin(qd_t *q, qdth_t *s)
     if (!port || !qd_port_rect(q, port, &t, &l, &b, &r)) return 0;
     s->h = ctx_for_port(q, port);
     s->c = s->h ? C(q, s->h) : NULL;
+    if (s->c) { s->c->gs.ctm.tx = 0; s->c->gs.ctm.ty = 0; }     /* qdth_rect places relative to the port */
     s->pt = t; s->pl = l; s->ph = b - t;
     return s->c != NULL;
 }

@@ -417,14 +417,21 @@ static uint64_t d_rename(qa_ctx *q)
 /* -------------------------------------------------------------- misc, vars */
 static uint64_t d_ioerr(qa_ctx *q) { return (uint64_t)(int64_t)q->ioerr; }
 static uint64_t d_setioerr(qa_ctx *q) { int32_t o = q->ioerr; q->ioerr = (int32_t)A(0); return (uint64_t)(int64_t)o; }
-static uint64_t d_delay(qa_ctx *q) { if (qa_task_many(q) && qa_task_delay(q, (uint32_t)A(0))) return 0; usleep((useconds_t)((A(0) & 0xFFFFFFFFu) * 20000)); qa_gui_poll(q); return 0; }
+static uint64_t d_delay(qa_ctx *q)
+{
+    qa_gui_poll(q);                    /* a program that waits with Delay in its main loop: windows and input go on */
+    if (qa_task_many(q) && qa_task_delay(q, (uint32_t)A(0))) return 0;
+    usleep((useconds_t)((A(0) & 0xFFFFFFFFu) * 20000));
+    qa_gui_poll(q);
+    return 0;
+}
 static uint64_t d_datestamp(qa_ctx *q)
 {
-    time_t t = time(NULL) - 252460800;
+    uint64_t us = qa_now_us(), t = us / 1000000;      /* since 1978, ticks of 1/50 s */
     uint64_t ds = A(0);
     qa_wr32(q, ds + L->DateStamp_ds_Days, (uint32_t)(t / 86400));
     qa_wr32(q, ds + L->DateStamp_ds_Minute, (uint32_t)(t % 86400 / 60));
-    qa_wr32(q, ds + L->DateStamp_ds_Tick, (uint32_t)(t % 60 * 50));
+    qa_wr32(q, ds + L->DateStamp_ds_Tick, (uint32_t)(t % 60 * 50 + us % 1000000 / 20000));
     return ds;
 }
 static uint64_t d_exit(qa_ctx *q) { q->exited = 1; q->exit_code = (int32_t)A(0); return 0; }
