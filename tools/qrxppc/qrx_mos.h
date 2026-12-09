@@ -508,6 +508,20 @@ extern const qrx_mos_libdef_t qrx_mos_objdata_lib;
 extern const qrx_mos_libdef_t qrx_mos_openssl4_lib;
 extern const qrx_mos_libdef_t qrx_mos_openssl3_lib;
 extern const qrx_mos_libdef_t qrx_mos_multimedia_lib;
+/* qrx_mos_reggae.c: Reggae's classes (memory.stream, file.stream, rawaudio.filter, audio.output),
+ * their objects (NewObjectA, DoMethod, GetAttr, SetAttrsA, DisposeObject) and audio.output's sound */
+extern const qrx_mos_libdef_t qrx_mos_reggae_audio_output_lib;
+extern const qrx_mos_libdef_t qrx_mos_reggae_memory_stream_lib;
+extern const qrx_mos_libdef_t qrx_mos_reggae_file_stream_lib;
+extern const qrx_mos_libdef_t qrx_mos_reggae_rawaudio_lib;
+int qrx_mos_reggae_new(qrx_mos_t *m, const char *cls, uint32_t tags, uint32_t *out);
+int qrx_mos_reggae_owns(uint32_t obj);
+int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *ret);
+uint32_t qrx_mos_reggae_getattr(qrx_mos_t *m, uint32_t attr, uint32_t obj, uint32_t store);
+uint32_t qrx_mos_reggae_setattrs(qrx_mos_t *m, uint32_t obj, uint32_t tags);
+void qrx_mos_reggae_dispose(qrx_mos_t *m, uint32_t obj);
+uint64_t qrx_mos_reggae_pump(qrx_mos_t *m);
+void qrx_mos_reggae_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_jfif_lib;
 extern const qrx_mos_libdef_t qrx_mos_png_lib;
 extern const qrx_mos_libdef_t qrx_mos_vorbisfile_lib;

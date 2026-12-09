@@ -698,7 +698,11 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
     memset(m, 0, sizeof(*m));
     if (mem_size < 8u * 1024u * 1024u)
         mem_size = 8u * 1024u * 1024u;
-    m->mem = (uint8_t *)calloc(1, mem_size);
+    /* The guest's memory is reserved, not filled: only what the program touches becomes real
+     * memory (QRX OS One 64's RAM comes from the host page by page), so the reservation can be
+     * large.  The low area and the stacks are cleared here; heap blocks are cleared when a
+     * program asks for that (MEMF_CLEAR), as on MorphOS. */
+    m->mem = (uint8_t *)malloc(mem_size);
     if (!m->mem)
         return QRX_MOS_ERR_MEMORY;
     m->mem_size = mem_size;
@@ -716,6 +720,8 @@ qrx_mos_status_t qrx_mos_init(qrx_mos_t *m, uint32_t mem_size)
     m->stack68k = m->stack_lo;                 /* 68k stack grows below */
     m->heap_lo = LOW_PAGE + PERM_SIZE;
     m->heap_hi = m->stack_lo - STACK68K_SIZE;
+    memset(m->mem, 0, m->heap_lo + 64u);
+    memset(m->mem + m->heap_hi, 0, mem_size - m->heap_hi);
     heap_init(m);
 
     /* Libraries; exec.library is first so its base is SysBase. */
@@ -922,6 +928,7 @@ void qrx_mos_free(qrx_mos_t *m)
     qrx_mos_bridge_close(m);  /* native ARexx ports of this process */
     qrx_mos_socket_cleanup(m);
     qrx_mos_dos_cleanup(m);
+    qrx_mos_reggae_cleanup(m);
     qrx_mos_native_free(m);
     free(m->mem);
     m->mem = NULL;

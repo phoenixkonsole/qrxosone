@@ -1527,10 +1527,12 @@ void qrx_mos_reply_io(qrx_mos_t *m, uint32_t io)
 
 uint64_t qrx_mos_timers(qrx_mos_t *m)
 {
-    uint64_t now, next = qrx_mos_ahi_pump(m), br = qrx_mos_bridge_pump(m);
+    uint64_t now, next = qrx_mos_ahi_pump(m), br = qrx_mos_bridge_pump(m), rg = qrx_mos_reggae_pump(m);
     int i;
     if (br && (!next || br < next))
         next = br;
+    if (rg && (!next || rg < next))
+        next = rg;
     while (timers_top > 0 && !timers[timers_top - 1].io)
         timers_top--;
     if (!timers_top)

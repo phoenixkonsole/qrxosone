@@ -122,6 +122,15 @@ static uint32_t text_msg(qwin *w, const char *fn, uint32_t *a, int nargs_before)
     }
     if ((msg == WM_SETTEXT || msg == WM_GETTEXT || list_in) && g_wide_buf && a[nargs_before + 3] == g_wide_buf) {
         r = callw(w, "user32", fn, b);
+    } else if ((msg == 0x0081 || msg == 0x0001) && a[nargs_before + 3]) {
+        /* WM_NCCREATE, WM_CREATE: an ANSI window procedure got CREATESTRUCTA (CreateWindowExW);
+           what it hands on (Delphi's VCL, to DefWindowProcA) is widened again for the system */
+        uint32_t lp = a[nargs_before + 3], cs = qw_alloc(w, 48), i, k;
+        for (i = 0; i < 48; i += 4) x86_wr32(C, cs + i, x86_rd32(C, lp + i));
+        for (k = 0; k < 2; k++) { uint32_t p = x86_rd32(C, lp + 36 + 4 * k); if (p >= 0x10000u) x86_wr32(C, cs + 36 + 4 * k, tw(w, &t, p, -1)); }
+        b[nargs_before + 3] = cs;
+        r = callw(w, "user32", fn, b);
+        qw_free(w, cs);
     } else if (msg == WM_SETTEXT) {
         b[nargs_before + 3] = g_wide_buf = tw(w, &t, a[nargs_before + 3], -1);
         r = callw(w, "user32", fn, b);
