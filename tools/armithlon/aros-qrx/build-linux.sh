@@ -60,6 +60,14 @@ grep -q "LIST_MAXCOLUMNS" "$SRC/workbench/libs/muimaster/classes/list.c" ||
 # Balance always vertical, Scrollgroup without its virtual size
 grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/macros.h" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-zune-get-be64.patch"
+# dos.library's LoadSeg() gives MorphOS/AmigaOS 4/68k programs the segments of their runner
+# (QRXMorphOS, QRXOS4, QRXOS3), so they start by name in a shell and from the Workbench
+grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-programs.patch"
+# One look for all windows: ChangeDecoration() rebinds open windows at once, DECORATION_DEFAULT
+# returns to bare Intuition, C:Decoration BUILTIN (the desktop's look switch, themes/make-themes.py)
+grep -q GadgetsOnLeft "$SRC/workbench/c/Decoration/config.h" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-intuition-decor-switch.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
   { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }
@@ -157,6 +165,10 @@ Z=bin/native-m68k64/Ports/zlib/zlib
 cp "$Z/zconf.h.in" "$Z/zconf.h"
 sed -i 's|^#ifdef HAVE_UNISTD_H .*|#if 1|; s|^#ifdef HAVE_STDARG_H .*|#if 1|' "$Z/zconf.h"
 mk linklibs-z-static workbench-libs-z-quick
+# PNG pictures for C:Decoration's window themes: png.library, the datatypes and their descriptors,
+# Decoration itself and AddDataTypes (Startup-Sequence registers DEVS:DataTypes with it)
+mk workbench-libs-png-linklib-quick workbench-libs-png-quick workbench-devs-datatypes
+mk workbench-c-decoration-quick workbench-c-adddatatypes-quick
 # coolimages.library links the coolimagesstatic linklib (likewise not in README's order)
 mk linklibs-coolimagesstatic
 mk workbench-libs-asl-catalogs workbench-libs-coolimages-quick workbench-libs-asl-quick
@@ -220,6 +232,9 @@ mk workbench-devs-AHI-subsystem-quick
 # QRXAHITest (AROS/C): 440 Hz through the device, 660 Hz through AHI_AllocAudio (README.md "AHI")
 PATH="$B/bin/linux-x86_64/tools:$PATH" "$TC/bin/clang" --sysroot bin/native-m68k64/AROS/Development \
   -L"$TC/lib/generic" -O2 -w -o bin/native-m68k64/AROS/C/QRXAHITest "$HERE/qrxahi/QRXAHITest.c"
+# Classes/Gadgets (colorwheel, gradientslider: palette prefs, MUI programs) and Commodities Exchange
+mk workbench-gadgets-colorwheel-quick workbench-gadgets-gradientslider-quick
+mk workbench-tools-commodities-catalogs-quick workbench-tools-commodities-quick
 if [[ "${QRX_BUILD_PTHREAD:-0}" == 1 ]]; then
   mk pthread-includes-copy linklibs-pthread
   # the builtins again, now with the SDK: emutls.c (thread_local) needs the pthread headers

@@ -3,7 +3,51 @@
 Ein Image, das man auf eine SD-Karte schreibt. Der Pi 4 startet damit direkt in QRX OS One,
 wie früher Amithlon: Linux ist nur der Unterbau.
 
-## Stand 2026-12-08: Image `2026-12-08c` und das schwarze Bild auf dem Pi 4
+## Stand 2026-12-09: Image `2026-12-09`
+
+**Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-09.img.xz`.
+- Größe: 252 MB als `.xz`, entpackt 2470 MiB. Es liegt in drei Teilen unter 100 MB vor.
+- Zusammensetzen: `cat QRX-ARMithlon-Pi4-2026-12-09.img.xz.part* > QRX-ARMithlon-Pi4-2026-12-09.img.xz`.
+- Die SHA256-Summen aller Formen stehen in der `.sha256`-Datei.
+- Auf die Karte schreiben mit dem Raspberry Pi Imager („Eigenes Image“) oder mit `dd`.
+- Es ersetzt `08c`. Gebaut wurde es mit
+  `respin.py --base …-08c.img.xz --system32 <Slot von 08c>` und dem Stand von `claude/qrx-22.5.11`
+  vom 2026-12-09, 23:00 UTC.
+
+**Neu gegenüber `08c`:**
+- **AROS 64 neu gebaut** mit allen QRX-Patches. Neu ist der foreign-programs-Patch für `dos.library`:
+  MorphOS-, AmigaOS-4- und 68k-Programme starten per Name in der Shell und per Doppelklick in der Workbench,
+  über `QRXMorphOS`, `QRXOS4` und `QRXOS3`. Dazu kommen `Classes/Gadgets` (colorwheel, gradientslider)
+  und Commodities Exchange.
+- **QRXOS4** ist jetzt dabei (Odyssey und Programme für AmigaOS 4).
+  - Die Tabellen im Programm werden aus dem AmigaOS-4.1-SDK erzeugt (`os4gen/qrx_os4_gen.h`).
+  - Header und SDK liegen nicht im Repository. Der Header wird lokal erzeugt, `tools/qrxppc/.gitignore`.
+  - `FONTS:TrueType` enthält Open Sans, Bitstream Vera und DejaVu. Odyssey braucht eine Serifenschrift.
+- **Windows-Software im QRX-Startmenü:** Installer legen Startmenü-Einträge an. Diese erscheinen im
+  QRX-Startmenü unter „Windows Software“, lassen sich dort starten und verschwinden beim Deinstallieren.
+  Siehe [windows-software.md](windows-software.md).
+- qrx-win32 und qrx-win64: `IShellLinkW`, `--lnk`, die Uninstall-Registry bleibt erhalten, echte
+  NSIS-Installer und -Deinstaller laufen, dazu C++-Ausnahmen und Direct3D-7-Licht.
+- QRXMorphOS mit fluidsynth.library, vorbisfile.library, Reggae und CFF-Fonts. QRXAROS86 mit ARexx und
+  Commodities. qrx-x64 und qrx-win64.
+- **App-Updates ohne System-Update:** ein signierter App-Store-Katalog
+  (siehe [qrx-appstore.md](qrx-appstore.md)). Der Katalog im Image hat die Seriennummer `202612090000`.
+- Beide Engines (32 und 64 Bit) sind neu gebaut.
+
+**Geprüft:**
+- QRX OS One 64 auf der x86-Engine: bootet ohne Guru, Desktop steht.
+- Windows-Software-Ablauf in QRX OS One 64: Installer, Startmenü, Start, Deinstaller.
+- Das 64-Bit-System des Images mit der Pi-Engine unter qemu (`qemu-aarch64-static`), siehe unten.
+
+Unter qemu startet das 64-Bit-System aus dem Slot `2026-12-09` des Images mit der AArch64-Engine
+`armithlon64` ohne Guru und meldet `qrx-booted`. Danach erscheint, wie beim ersten Start erwartet,
+das Kontofenster:
+
+![Erster Start unter qemu](../screenshots/pi4-2026-12-09-account-qemu.png)
+
+**Nicht geprüft:** auf einem echten Pi 4.
+
+## Stand 2026-12-08: Image `2026-12-08c` (ersetzt durch `2026-12-09`) und das schwarze Bild auf dem Pi 4
 
 **Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-08c.img.xz`. Es ist 237 MB groß, liegt in drei Teilen
 unter 100 MB vor und ist entpackt 2438 MiB groß.
@@ -32,7 +76,7 @@ für Byte das geprüfte Programm. Es braucht 2 GB Gast-RAM und belegt installier
 
 ![ThunderCat in QRX OS One 64](screenshots/thundercat-qrx64.png)
 
-**Was fehlt:** QRXOS4. Ihm fehlt `os4gen/qrx_os4_gen.h`, das das AmigaOS-4.1-SDK braucht.
+**Was fehlte in `08c`:** QRXOS4 (in `2026-12-09` enthalten).
 
 **Unter qemu mit der Pi-Engine geprüft (Bildschirmfotos von `08b`):**
 - Probelauf → aktuell.
@@ -171,6 +215,8 @@ Benutzer und verschlüsselte Homes liegen in `/data/user/vault`.
     markiert, und die vorige startet von selbst. Auf dem Bildschirm steht dazu ein Hinweis.
   - Von Hand geht es zurück mit Bootmenü-Taste **4** oder `qrx-update rollback`.
   - Es bleiben höchstens drei Versionen: aktuelle, vorige, Probe.
+- **Apps** kommen unabhängig davon über den signierten Katalog (Release `qrx-appstore`, gleicher Schlüssel,
+  siehe [qrx-appstore.md](qrx-appstore.md#app-updates-ohne-system-update-der-signierte-katalog)).
 - **Linux selbst** (Kernel, Firmware, Bibliotheken) wird so nicht aktualisiert, nur QRX OS One.
   Host-Skripte können im Slot unter `core/` mitkommen und werden bei „gut“ übernommen
   (die alten bleiben als `.prev` erhalten).

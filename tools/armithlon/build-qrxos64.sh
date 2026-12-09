@@ -60,7 +60,7 @@ mkdir -p "$T/C" "$T/Libs" "$T/S" "$T/X86" "$T/Apps" "$T/Home" "$T/T"
 echo m68k64 > "$T/AROS.boot"
 cp "$A"/C/* "$T/C/"
 for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 coolimages \
-         muimaster rexxsyslib commodities datatypes icon; do
+         muimaster rexxsyslib commodities datatypes icon png; do
     [ -f "$A/Libs/$l.library" ] && cp "$A/Libs/$l.library" "$T/Libs/"
 done
 # Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup, Title, NList.mcc...):
@@ -78,6 +78,18 @@ if [ -d "$A/Classes/Gadgets" ]; then
     cp "$A"/Classes/Gadgets/* "$T/Classes/Gadgets/"
 else
     echo "Classes/Gadgets missing in $A: build the colorwheel and gradientslider gadgets"
+fi
+# One look for all windows: the PNG datatypes (picture, png and the DEVS:DataTypes descriptors,
+# registered by AddDataTypes in the Startup-Sequence) for C:Decoration, and the window themes QRX,
+# WIN and MAC (themes/make-themes.py, same border sizes as bare Intuition, the AMI look); QRXDesktop
+# switches them with its look (aros-qrx/aros-5b5fd4c-qrx-intuition-decor-switch.patch)
+if [ -f "$A/Classes/DataTypes/png.datatype" ] && [ -f "$A/C/Decoration" ]; then
+    mkdir -p "$T/Classes/DataTypes" "$T/Devs/DataTypes"
+    cp "$A"/Classes/DataTypes/* "$T/Classes/DataTypes/"
+    cp -R "$A/Devs/DataTypes/." "$T/Devs/DataTypes/"
+    python3 "$REPO/tools/armithlon/themes/make-themes.py" "$T/Themes"
+else
+    echo "no PNG datatype or C:Decoration in $A: windows keep the built-in look"
 fi
 # AmiSSL for AmigaOS 4 programs (QRXOS4): QRX_AMISSL, if set, is an unpacked AmiSSL drawer
 # (Libs, Certs from the AmiSSL archive); the libraries go to LIBS:, the certificates to AmiSSL:Certs
@@ -118,6 +130,20 @@ if ls "$QRX_TTF_DIR"/DejaVu*.ttf >/dev/null 2>&1; then
         [ -f "$d/copyright" ] && { cp "$d/copyright" "$T/Fonts/_ttf/DejaVu-LICENSE"; break; }
         [ -f "$d/LICENSE" ] && { cp "$d/LICENSE" "$T/Fonts/_ttf/DejaVu-LICENSE"; break; }
     done
+fi
+# FONTS:TrueType (QRXOS4 maps FONTS:_TrueType and FONTS:_ttf there; Odyssey needs a serif face):
+# AROS' own Open Sans and Bitstream Vera from its source tree (QRX_AROS_SRC), plus the DejaVu files
+QRX_AROS_SRC=${QRX_AROS_SRC:-/opt/qrx-os-one/src/aros-5b5fd4c}
+for f in opensans bitstream; do
+    d="$QRX_AROS_SRC/workbench/fonts/truetype/$f"
+    [ -d "$d" ] || continue
+    mkdir -p "$T/Fonts/TrueType"
+    cp "$d"/*.ttf "$T/Fonts/TrueType/"
+    for l in LICENSE.txt COPYRIGHT; do [ -f "$d/$l" ] && cp "$d/$l" "$T/Fonts/TrueType/$f-$l"; done
+done
+if [ -d "$T/Fonts/_ttf" ]; then
+    mkdir -p "$T/Fonts/TrueType"
+    cp "$T/Fonts/_ttf/"* "$T/Fonts/TrueType/"
 fi
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
@@ -239,6 +265,12 @@ If EXISTS SYS:Prefs/Env-Archive/Sys/ahi.prefs
 EndIf
 ; QRXMount's units from the last boot are gone
 Delete >NIL: ENV:QRXImage ALL QUIET
+; drive C: of installed Windows programs (qrx-win32 --lnk and installers; the start menu's "Windows Software")
+If EXISTS SYS:Home
+  If NOT EXISTS SYS:Home/Windows
+    MakeDir >NIL: SYS:Home/Windows
+  EndIf
+EndIf
 If EXISTS SYS:Classes
   Assign >NIL: LIBS: SYS:Classes ADD
 EndIf
@@ -280,6 +312,9 @@ if [ $GUI = 1 ]; then cat >> "$T/S/Startup-Sequence" <<'EOF'
 Assign >NIL: QRX: SYS:
 If EXISTS C:EC64Input
   Run >NIL: C:EC64Input
+EndIf
+If EXISTS C:AddDataTypes
+  C:AddDataTypes REFRESH QUIET
 EndIf
 If EXISTS C:OpenWB
   C:OpenWB

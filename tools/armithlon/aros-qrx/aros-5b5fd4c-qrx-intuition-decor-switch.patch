@@ -1,0 +1,658 @@
+QRX OS One 64: one look for all windows. ChangeDecoration() rebinds the open screens and their
+windows to the new decorator at once (keeping border sizes), DECORATION_DEFAULT goes back to the
+built-in decorator (bare Intuition, the AMI look); DecorSwitchSem keeps OpenWindow/OpenScreen from
+binding a window during a switch. C:Decoration: BUILTIN switch, the first decorator stays allocated
+when themes are switched again, WindowTitleColors give plain titles in the theme's colours, GadgetsLeft puts close, depth and zoom on the left (Mac look).
+
+--- a/rom/intuition/changedecorationa.c
++++ b/rom/intuition/changedecorationa.c
+@@ -41,8 +41,9 @@
+         None.
+ 
+     NOTES
+-        The function fails if screens are open; use ChangeIntuition() to
+-        notify applications that the UI will be changed.
++        QRX OS One: open screens that follow the global decorator and their
++        windows are rebound to the new decorator at once, keeping their
++        border sizes. DECORATION_DEFAULT returns to the built-in decorator.
+ 
+         This function is private and AROS-specific. Do not use it in regular
+         applications.
+@@ -60,8 +61,23 @@
+ {
+     AROS_LIBFUNC_INIT
+ 
++        BOOL redecorate = FALSE;
++        struct NewDecorator *newglobal = NULL;
++
+         ObtainSemaphore(&((struct IntIntuitionBase *)(IntuitionBase))->ScrDecorSem);
+-        if (ID == DECORATION_SET)
++        if (ID == DECORATION_DEFAULT)
++        {
++            /* QRX OS One: back to the built-in decorator (bare Intuition) */
++            ((struct IntIntuitionBase *)(IntuitionBase))->Decorator = NULL;
++            ((struct IntIntuitionBase *)(IntuitionBase))->ScrDecorClass = FindClass(SCRDECORCLASS);
++            ((struct IntIntuitionBase *)(IntuitionBase))->ScrDecorTags = NULL;
++            ((struct IntIntuitionBase *)(IntuitionBase))->MenuDecorClass = FindClass(MENUDECORCLASS);
++            ((struct IntIntuitionBase *)(IntuitionBase))->MenuDecorTags = NULL;
++            ((struct IntIntuitionBase *)(IntuitionBase))->WinDecorClass = FindClass(WINDECORCLASS);
++            ((struct IntIntuitionBase *)(IntuitionBase))->WinDecorTags = NULL;
++            redecorate = TRUE;
++        }
++        else if (ID == DECORATION_SET)
+         {
+             {
+                 /* if the current decorator isn´t used remove it */
+@@ -116,9 +132,15 @@
+                 ((struct IntIntuitionBase *)(IntuitionBase))->MenuDecorTags = nd->nd_MenuTags;
+                 ((struct IntIntuitionBase *)(IntuitionBase))->WinDecorClass = nd->nd_WindowClass;
+                 ((struct IntIntuitionBase *)(IntuitionBase))->WinDecorTags = nd->nd_WindowTags;
++                newglobal = nd;
++                redecorate = TRUE;
+             }
+         }
+         ReleaseSemaphore(&((struct IntIntuitionBase *)(IntuitionBase))->ScrDecorSem);
+ 
++        /* QRX OS One: rebind open screens and windows to the new decorator */
++        if (redecorate)
++            int_RedecorateScreens(newglobal, IntuitionBase);
++
+     AROS_LIBFUNC_EXIT
+ }
+--- a/rom/intuition/decoration.c
++++ b/rom/intuition/decoration.c
+@@ -192,3 +192,243 @@
+         DoMethodA(((struct IntScreen *)(screen))->ScrDecorObj, (Msg)&lmsg);
+     }
+ }
++
++/*
++ * QRX OS One: switch the decorator of open screens and windows on the fly.
++ *
++ * Stock AROS binds the decorator objects to a screen once, in OpenScreen(),
++ * so ChangeDecoration() only affected screens opened afterwards. The action
++ * below rebinds every screen that follows the global decorator (screens
++ * matched by a title pattern keep theirs). Screen and window border metrics
++ * are kept as they are, so no layer has to be resized: themes meant for
++ * live switching use the same border sizes as the built-in decorator.
++ */
++
++#define REDECORATE_MAXOLD 8
++
++struct RedecorateMsg
++{
++    struct IntuiActionMsg  msg;
++    struct NewDecorator   *nd;  /* new global decorator, NULL = built-in */
++    struct NewDecorator   *old[REDECORATE_MAXOLD]; /* decorators that fell out of use */
++    int                    nold;
++};
++
++static void int_layoutsysgadgets(struct Window *w, struct IntuitionBase *IntuitionBase)
++{
++    struct DrawInfo *dri = GetScreenDrawInfo(w->WScreen);
++    int i;
++
++    for (i = 0; i < NUM_SYSGADS; i++)
++    {
++        if (SYSGAD(w, i))
++        {
++            struct wdpLayoutBorderGadgets msg;
++
++            msg.MethodID         = WDM_LAYOUT_BORDERGADGETS;
++            msg.wdp_Window       = w;
++            msg.wdp_Gadgets      = (struct Gadget *)SYSGAD(w, i);
++            msg.wdp_Flags        = WDF_LBG_SYSTEMGADGET | WDF_LBG_INGADLIST;
++            msg.wdp_UserBuffer   = ((struct IntWindow *)w)->DecorUserBuffer;
++            msg.wdp_ExtraButtons = ((struct IntWindow *)w)->extrabuttons;
++            msg.wdp_TrueColor    = (GetPrivScreen(w->WScreen)->DInfo.dri_Flags & DRIF_DIRECTCOLOR) ? TRUE : FALSE;
++            msg.wdp_Dri          = dri;
++
++            DoMethodA(GetPrivScreen(w->WScreen)->WinDecorObj, (Msg)&msg);
++        }
++    }
++
++    if (dri)
++        FreeScreenDrawInfo(w->WScreen, dri);
++}
++
++static void int_redecoratescreen(struct IntScreen *screen, struct RedecorateMsg *m,
++                                 struct IntuitionBase *IntuitionBase)
++{
++    struct Window       *w;
++    struct NewDecorator *nd = m->nd;
++    struct NewDecorator *old = screen->Decorator;
++    BOOL                 truecolor = (screen->DInfo.dri_Flags & DRIF_DIRECTCOLOR) ? TRUE : FALSE;
++    IPTR                 userbuffersize = 0;
++    Object              *sobj, *mobj, *wobj;
++    UWORD                barheight = screen->Screen.BarHeight;
++    BYTE                 barv = screen->Screen.BarVBorder, barh = screen->Screen.BarHBorder;
++    BYTE                 menuv = screen->Screen.MenuVBorder, menuh = screen->Screen.MenuHBorder;
++    BYTE                 wtop = screen->Screen.WBorTop, wleft = screen->Screen.WBorLeft;
++    BYTE                 wright = screen->Screen.WBorRight, wbottom = screen->Screen.WBorBottom;
++
++    /* Create the new objects first, so a failure leaves the screen untouched */
++    if (nd)
++    {
++        sobj = NewObjectA(nd->nd_ScreenClass, NULL, nd->nd_ScreenTags);
++        mobj = NewObjectA(nd->nd_MenuClass, NULL, nd->nd_MenuTags);
++        wobj = NewObjectA(nd->nd_WindowClass, NULL, nd->nd_WindowTags);
++    }
++    else
++    {
++        sobj = NewObjectA(GetPrivIBase(IntuitionBase)->ScrDecorClass, NULL, GetPrivIBase(IntuitionBase)->ScrDecorTags);
++        mobj = NewObjectA(GetPrivIBase(IntuitionBase)->MenuDecorClass, NULL, GetPrivIBase(IntuitionBase)->MenuDecorTags);
++        wobj = NewObjectA(GetPrivIBase(IntuitionBase)->WinDecorClass, NULL, GetPrivIBase(IntuitionBase)->WinDecorTags);
++    }
++    if (!sobj || !mobj || !wobj)
++    {
++        DisposeObject(sobj);
++        DisposeObject(mobj);
++        DisposeObject(wobj);
++        return;
++    }
++
++    /* Detach all windows from the old window decorator */
++    for (w = screen->Screen.FirstWindow; w; w = w->NextWindow)
++    {
++        struct wdpExitWindow wemsg;
++
++        wemsg.MethodID       = WDM_EXITWINDOW;
++        wemsg.wdp_UserBuffer = ((struct IntWindow *)w)->DecorUserBuffer;
++        wemsg.wdp_TrueColor  = truecolor;
++        DoMethodA(screen->WinDecorObj, (Msg)&wemsg);
++
++        if (((struct IntWindow *)w)->DecorUserBuffer)
++            FreeMem((APTR)((struct IntWindow *)w)->DecorUserBuffer, ((struct IntWindow *)w)->DecorUserBufferSize);
++        ((struct IntWindow *)w)->DecorUserBuffer = 0;
++        ((struct IntWindow *)w)->DecorUserBufferSize = 0;
++    }
++
++    /* Detach the screen */
++    int_ExitDecorator(&screen->Screen);
++    DisposeObject(screen->WinDecorObj);
++    DisposeObject(screen->MenuDecorObj);
++    DisposeObject(screen->ScrDecorObj);
++    if (screen->DecorUserBuffer)
++        FreeMem((APTR)screen->DecorUserBuffer, screen->DecorUserBufferSize);
++    screen->DecorUserBuffer = 0;
++    screen->DecorUserBufferSize = 0;
++
++    /* Attach the new decorator */
++    screen->ScrDecorObj  = sobj;
++    screen->MenuDecorObj = mobj;
++    screen->WinDecorObj  = wobj;
++    screen->Decorator    = nd;
++
++    GetAttr(SDA_UserBuffer, sobj, &userbuffersize);
++    if (userbuffersize)
++    {
++        screen->DecorUserBuffer = (IPTR)AllocMem(userbuffersize, MEMF_ANY | MEMF_CLEAR);
++        if (screen->DecorUserBuffer)
++            screen->DecorUserBufferSize = userbuffersize;
++    }
++
++    int_InitDecorator(&screen->Screen);
++
++    /* Keep the geometry: layers and window borders stay as they are */
++    screen->Screen.BarHeight   = barheight;
++    screen->Screen.BarVBorder  = barv;
++    screen->Screen.BarHBorder  = barh;
++    screen->Screen.MenuVBorder = menuv;
++    screen->Screen.MenuHBorder = menuh;
++    screen->Screen.WBorTop     = wtop;
++    screen->Screen.WBorLeft    = wleft;
++    screen->Screen.WBorRight   = wright;
++    screen->Screen.WBorBottom  = wbottom;
++
++    int_CalcSkinInfo(&screen->Screen, IntuitionBase);
++
++    /* Attach the windows to the new window decorator and redraw them */
++    for (w = screen->Screen.FirstWindow; w; w = w->NextWindow)
++    {
++        struct wdpInitWindow initmsg;
++
++        userbuffersize = 0;
++        GetAttr(WDA_UserBuffer, wobj, &userbuffersize);
++        if (userbuffersize)
++        {
++            ((struct IntWindow *)w)->DecorUserBuffer = (IPTR)AllocMem(userbuffersize, MEMF_ANY | MEMF_CLEAR);
++            if (((struct IntWindow *)w)->DecorUserBuffer)
++                ((struct IntWindow *)w)->DecorUserBufferSize = userbuffersize;
++        }
++
++        initmsg.MethodID              = WDM_INITWINDOW;
++        initmsg.wdp_TrueColor         = truecolor;
++        initmsg.wdp_UserBuffer        = ((struct IntWindow *)w)->DecorUserBuffer;
++        initmsg.wdp_ScreenUserBuffer  = screen->DecorUserBuffer;
++        initmsg.wdp_Screen            = &screen->Screen;
++        DoMethodA(wobj, (Msg)&initmsg);
++
++        if (!(w->Flags & WFLG_BORDERLESS))
++        {
++            int_layoutsysgadgets(w, IntuitionBase);
++            int_refreshwindowframe(w, 0, 0, IntuitionBase);
++        }
++    }
++
++    RenderScreenBar(&screen->Screen, FALSE, IntuitionBase);
++
++    /*
++     * Reference counting, as int_LoadDecorator() and screen disposal do it.
++     * Unloading talks to the decorator's process, which may be the caller
++     * waiting for this action, so it happens after the action returns.
++     */
++    ObtainSemaphore(&((struct IntIntuitionBase *)(IntuitionBase))->ScrDecorSem);
++    if (nd)
++        nd->nd_cnt++;
++    if (old)
++    {
++        old->nd_cnt--;
++        if (old != nd)
++        {
++            int i;
++
++            for (i = 0; i < m->nold && m->old[i] != old; i++)
++                ;
++            if (i == m->nold && m->nold < REDECORATE_MAXOLD)
++                m->old[m->nold++] = old;
++        }
++    }
++    ReleaseSemaphore(&((struct IntIntuitionBase *)(IntuitionBase))->ScrDecorSem);
++}
++
++/* This is called on the input.device's context */
++static VOID int_redecorate(struct RedecorateMsg *m, struct IntuitionBase *IntuitionBase)
++{
++    struct Screen *scr;
++    ULONG          lock = LockIBase(0);
++
++    for (scr = IntuitionBase->FirstScreen; scr; scr = scr->NextScreen)
++    {
++        struct NewDecorator *cur = GetPrivScreen(scr)->Decorator;
++
++        /* Screens with a pattern-matched decorator keep it */
++        if (cur && cur->nd_IntPattern)
++            continue;
++
++        int_redecoratescreen(GetPrivScreen(scr), m, IntuitionBase);
++    }
++
++    UnlockIBase(lock);
++}
++
++/* !!! ScrDecorSem must NOT be held by the caller !!! */
++void int_RedecorateScreens(struct NewDecorator *nd, struct IntuitionBase *IntuitionBase)
++{
++    struct RedecorateMsg msg;
++    int i;
++
++    if (!IntuitionBase->FirstScreen)
++        return;
++
++    msg.nd   = nd;
++    msg.nold = 0;
++    /* windows and screens being opened finish binding first (see OpenWindow) */
++    ObtainSemaphore(&GetPrivIBase(IntuitionBase)->DecorSwitchSem);
++    DoSyncAction((APTR)int_redecorate, &msg.msg, IntuitionBase);
++    ReleaseSemaphore(&GetPrivIBase(IntuitionBase)->DecorSwitchSem);
++
++    ObtainSemaphore(&((struct IntIntuitionBase *)(IntuitionBase))->ScrDecorSem);
++    for (i = 0; i < msg.nold; i++)
++    {
++        if (msg.old[i]->nd_cnt == 0 && msg.old[i]->nd_IntPattern == NULL &&
++            msg.old[i] != ((struct IntIntuitionBase *)(IntuitionBase))->Decorator)
++            int_UnloadDecorator(msg.old[i], IntuitionBase);
++    }
++    ReleaseSemaphore(&((struct IntIntuitionBase *)(IntuitionBase))->ScrDecorSem);
++}
+--- a/rom/intuition/intuition_customize.h
++++ b/rom/intuition/intuition_customize.h
+@@ -12,6 +12,10 @@
+ void int_UnloadDecorator(struct NewDecorator *tnd, struct IntuitionBase *IntuitionBase);
+ BOOL int_InitDecorator(struct Screen *screen);
+ void int_CalcSkinInfo(struct Screen *screen, struct IntuitionBase *IntuitionBase);
++void int_RedecorateScreens(struct NewDecorator *nd, struct IntuitionBase *IntuitionBase);
++/* QRX OS One: not on the input.device's task, which must never wait for DecorSwitchSem
++   (needs inputhandler.h) */
++#define QRX_DECORLOCK_OK(ib) (FindTask(NULL) != ((struct IIHData *)GetPrivIBase(ib)->InputHandler->is_Data)->InputDeviceTask)
+ 
+ /* Push ExitScreen Message to the Screensdecoration Class */
+ static inline void int_ExitDecorator(struct Screen *screen)
+--- a/rom/intuition/intuition_init.c
++++ b/rom/intuition/intuition_init.c
+@@ -140,6 +140,7 @@
+ 
+     InitSemaphore(&GetPrivIBase(LIBBASE)->WinDecorSem);
+     InitSemaphore(&GetPrivIBase(LIBBASE)->ScrDecorSem);
++    InitSemaphore(&GetPrivIBase(LIBBASE)->DecorSwitchSem);
+     InitSemaphore(&GetPrivIBase(LIBBASE)->MenuDecorSem);
+ 
+     /* Initialize global stringgadget edit hook */
+--- a/rom/intuition/intuition_intern.h
++++ b/rom/intuition/intuition_intern.h
+@@ -642,6 +642,9 @@
+ #if defined(__AROSEXEC_SMP__)
+     void *                       ExecLockBase;
+ #endif
++    /* QRX OS One: shared while a window or screen is bound to a decorator,
++       exclusive while ChangeDecoration() rebinds the open ones */
++    struct SignalSemaphore       DecorSwitchSem;
+ };
+ 
+ struct SharedPointer
+--- a/rom/intuition/openscreen.c
++++ b/rom/intuition/openscreen.c
+@@ -128,6 +128,7 @@
+     struct LayersBase     *LayersBase = GetPrivIBase(IntuitionBase)->LayersBase;
+     struct Library        *UtilityBase = GetPrivIBase(IntuitionBase)->UtilityBase;
+     struct NewScreen       ns;
++    BOOL                   decorlocked = FALSE; /* QRX OS One */
+     struct TagItem        *tag, *tagList;
+     struct IntScreen      *screen;
+     int                    success;
+@@ -2057,6 +2058,12 @@
+                 int_SkinAction(SKA_LoadSkin,(ULONG*)&screen->DInfo,(struct Screen *)screen,IntuitionBase);
+ #else
+                 /* AROS: Use less error-prone skinname handling */
++                /* QRX OS One: no decorator switch between binding the screen and linking it in */
++                if (QRX_DECORLOCK_OK(IntuitionBase))
++                {
++                    ObtainSemaphoreShared(&GetPrivIBase(IntuitionBase)->DecorSwitchSem);
++                    decorlocked = TRUE;
++                }
+                 ok = int_LoadDecorator(skinname, screen, IntuitionBase);
+ #endif
+             }
+@@ -2406,6 +2413,9 @@
+ 
+     FireScreenNotifyMessage((IPTR) screen, SNOTIFY_AFTER_OPENSCREEN, IntuitionBase);
+ 
++    if (decorlocked)
++        ReleaseSemaphore(&GetPrivIBase(IntuitionBase)->DecorSwitchSem);
++
+     ReturnPtr ("OpenScreen", struct Screen *, (struct Screen *)screen);
+ 
+     AROS_LIBFUNC_EXIT
+--- a/rom/intuition/openwindow.c
++++ b/rom/intuition/openwindow.c
+@@ -92,6 +92,7 @@
+     struct GfxBase              *GfxBase = GetPrivIBase(IntuitionBase)->GfxBase;
+     struct Library              *UtilityBase = GetPrivIBase(IntuitionBase)->UtilityBase;
+     struct OpenWindowActionMsg   msg;
++    BOOL                         decorlocked = FALSE; /* QRX OS One */
+     struct NewWindow                 nw;
+     struct Window                       *w = NULL, *helpgroupwindow = NULL, *parentwin = NULL;
+     struct TagItem                      *tag, *shapeti = NULL, *shapehookti = NULL;
+@@ -667,6 +668,13 @@
+                 nw.Flags, moreFlags, nw.IDCMPFlags));
+     IPTR        userbuffersize;
+ 
++    /* QRX OS One: no decorator switch between binding the window and linking it in */
++    if (QRX_DECORLOCK_OK(IntuitionBase))
++    {
++        ObtainSemaphoreShared(&GetPrivIBase(IntuitionBase)->DecorSwitchSem);
++        decorlocked = TRUE;
++    }
++
+     GetAttr(WDA_UserBuffer, ((struct IntScreen *)(nw.Screen))->WinDecorObj, &userbuffersize);
+ 
+     if (userbuffersize)
+@@ -1069,6 +1077,12 @@
+ 
+     DoSyncAction((APTR)int_openwindow, &msg.msg, IntuitionBase);
+ 
++    if (decorlocked)
++    {
++        ReleaseSemaphore(&GetPrivIBase(IntuitionBase)->DecorSwitchSem);
++        decorlocked = FALSE;
++    }
++
+ #ifdef USEWINDOWLOCK
+     if (!(FindTask(0) == ((struct IIHData *)GetPrivIBase(IntuitionBase)->InputHandler->is_Data)->InputDeviceTask))
+     {
+@@ -1195,6 +1209,9 @@
+ failexit:
+     D(bug("fail\n"));
+ 
++    if (decorlocked)
++        ReleaseSemaphore(&GetPrivIBase(IntuitionBase)->DecorSwitchSem);
++
+     if (w)
+     {
+         ModifyIDCMP (w, 0);
+--- a/workbench/c/Decoration/config.c
++++ b/workbench/c/Decoration/config.c
+@@ -252,9 +252,11 @@
+     dc->BarRounded = FALSE;
+     dc->TitleOutline = FALSE;
+     dc->TitleShadow = FALSE;
++    dc->TitleColorSet = FALSE;
+     dc->FillTitleBar = FALSE;
+     dc->BarMasking = FALSE;
+     dc->CloseGadgetOnRight = FALSE;
++    dc->GadgetsOnLeft = FALSE;
+     dc->UseGradients = FALSE;
+     dc->BarVertical = FALSE;
+     dc->RightBorderGadgets = 0;
+@@ -346,6 +348,8 @@
+                     dc->BarMasking = GetBool(v, "Yes");
+                 } else if ((v = strstr(line, "CloseRight ")) == line) {
+                     dc->CloseGadgetOnRight = GetBool(v, "Yes");
++                } else if ((v = strstr(line, "GadgetsLeft ")) == line) {
++                    dc->GadgetsOnLeft = GetBool(v, "Yes");
+                 } else if ((v = strstr(line, "UseGradients ")) == line) {
+                     dc->UseGradients = GetBool(v, "Yes");
+                 } else if ((v = strstr(line, "BarLayout ")) == line) {
+@@ -440,6 +444,7 @@
+                     GetColors(v, &dc->BaseColors_a, &dc->BaseColors_d);
+                 } else  if ((v = strstr(line, "WindowTitleColors ")) == line) {
+                     GetColors(v, &dc->TitleColorText, &dc->TitleColorShadow);
++                    dc->TitleColorSet = TRUE;
+                 } else if ((v = strstr(line, "LeftBorder ")) == line) {
+                     dc->LeftBorder = GetInt(v);
+                 } else  if ((v = strstr(line, "RightBorder ")) == line) {
+--- a/workbench/c/Decoration/config.h
++++ b/workbench/c/Decoration/config.h
+@@ -105,11 +105,13 @@
+     BOOL    GadgetsThreeState;
+     BOOL    TitleOutline;
+     BOOL    TitleShadow;
++    BOOL    TitleColorSet;  /* QRX OS One: WindowTitleColors given - plain text in these colours */
+     BOOL    FillTitleBar;
+     LONG    TitleColorText;
+     LONG    TitleColorShadow;
+     BOOL    BarMasking;
+     BOOL    CloseGadgetOnRight;
++    BOOL    GadgetsOnLeft;  /* QRX OS One: close, depth and zoom all on the left (Mac look) */
+     BOOL    UseGradients;
+     LONG    BottomBorderGadgets; /* size with gadgets */
+     LONG    RightBorderGadgets; /* size with gadgets */
+--- a/workbench/c/Decoration/decoration.c
++++ b/workbench/c/Decoration/decoration.c
+@@ -79,8 +79,19 @@
+ void DeleteDecorator(struct NewDecorator *nd)
+ {
+     if (nd == NULL) return;
+-    if (((struct DecorationDecorator *)nd)->dc != NULL) FreeConfig(((struct DecorationDecorator *)nd)->dc);
+     if (((struct DecorationDecorator *)nd)->di != NULL) FreeImages(((struct DecorationDecorator *)nd)->di);
++    if (((struct DecorationDecorator *)nd)->dc != NULL) FreeConfig(((struct DecorationDecorator *)nd)->dc);
++    ((struct DecorationDecorator *)nd)->di = NULL;
++    ((struct DecorationDecorator *)nd)->dc = NULL;
++    /*
++     * QRX OS One: the first decorator holds the classes every later theme
++     * reuses (LoadDecoration copies them), so it stays allocated when the
++     * themes are switched at run time.
++     */
++    if (basedecor && nd == &basedecor->base) return;
++    FreeVec(nd->nd_ScreenTags);
++    FreeVec(nd->nd_MenuTags);
++    FreeVec(nd->nd_WindowTags);
+     FreeVec(nd);
+ }
+ 
+@@ -162,7 +173,7 @@
+     return dnd;
+ }
+ 
+-#define ARGUMENT_TEMPLATE "PATH,SCREENID=ID/K"
++#define ARGUMENT_TEMPLATE "PATH,SCREENID=ID/K,BUILTIN/S"
+ 
+ char usage[] =
+     "Decoration:\n"
+@@ -173,7 +184,7 @@
+     struct  NewDecorator *decor;
+     struct MsgPort *port;
+ 
+-    IPTR rd_Args[] = {0, 0, };
++    IPTR rd_Args[] = {0, 0, 0, };
+ 
+     struct RDArgs *args, *newargs;
+ 
+@@ -201,7 +212,7 @@
+         struct SkinMessage msg;
+         msg.msg.mn_ReplyPort = port;
+         msg.msg.mn_Magic = MAGIC_PRIVATE_SKIN;
+-        msg.class = 0;
++        msg.class = rd_Args[2] ? 1 : 0; /* QRX OS One: 1 = back to built-in */
+         msg.path = (STRPTR) rd_Args[0];
+         msg.id = (STRPTR) rd_Args[1];
+         PutMsg(FindPort(__detached_name), (struct Message *) &msg);
+@@ -214,6 +225,16 @@
+     }
+     Permit();
+ 
++    /* QRX OS One: BUILTIN without a running instance - bare Intuition */
++    if (rd_Args[2])
++    {
++        ChangeDecoration(DECORATION_DEFAULT, NULL);
++        DeleteMsgPort(port);
++        FreeDosObject (DOS_RDARGS, (APTR) newargs);
++        FreeArgs(args);
++        return 0;
++    }
++
+     D(bug("Decoration: making classes...\n"));
+ 
+     if ((basedecor = LoadDecoration((STRPTR) rd_Args[0])) != NULL)
+@@ -279,10 +300,17 @@
+                                         }
+                                         break;
+                                     case MAGIC_PRIVATE_SKIN:
++                                        if (msg->class == 1)
++                                        {
++                                            /* QRX OS One: back to the built-in decorator */
++                                            ChangeDecoration(DECORATION_DEFAULT, NULL);
++                                            break;
++                                        }
+                                         decor = (struct NewDecorator *)LoadDecoration(msg->path);
+                                         if (decor != NULL)
+                                         {
+-                                            decor->nd_Pattern = msg->id;
++                                            /* the sender's argument memory goes away after the reply */
++                                            decor->nd_Pattern = NULL;
+                                             decor->nd_Port = port;
+                                             ChangeDecoration(DECORATION_SET, decor);
+                                         }
+--- a/workbench/c/Decoration/windowdecorclass.c
++++ b/workbench/c/Decoration/windowdecorclass.c
+@@ -281,9 +281,12 @@
+     for (g = win->FirstGadget; g; g = g->NextGadget)
+     {
+         w++;
+-        if (((g->Flags & GFLG_RELRIGHT) == 0) && (g->Activation & GACT_TOPBORDER))
++        /* QRX OS One: depth and zoom on the left (GadgetsLeft) count as well */
++        if (((g->Flags & GFLG_RELRIGHT) == 0) && ((g->Activation & GACT_TOPBORDER) ||
++            (data->dc->GadgetsOnLeft && (((g->GadgetType & GTYP_SYSTYPEMASK) == GTYP_WDEPTH) ||
++                                         ((g->GadgetType & GTYP_SYSTYPEMASK) == GTYP_WZOOM)))))
+         {
+-            if ((g->GadgetType & GTYP_WDRAGGING) == 0)
++            if ((g->GadgetType & GTYP_SYSTYPEMASK) != GTYP_WDRAGGING)
+             {
+                 if (g->Width > 0)
+                 {
+@@ -592,7 +595,18 @@
+         UWORD   ty = (window->BorderTop + dri->dri_Font->tf_Baseline - 1) >> 1;
+         if (ty > tymax) ty = tymax;
+ 
+-        if (!wd->truecolor || ((data->dc->TitleOutline == FALSE) && (data->dc->TitleShadow == FALSE)))
++        if (wd->truecolor && data->dc->TitleColorSet &&
++            (data->dc->TitleOutline == FALSE) && (data->dc->TitleShadow == FALSE))
++        {
++            /* QRX OS One: plain title in the theme's colours (active, inactive) */
++            SetRPAttrs(rp, RPTAG_PenMode, FALSE, RPTAG_FgColor,
++                       (window->Flags & (WFLG_WINDOWACTIVE | WFLG_TOOLBOX)) ? data->dc->TitleColorText : data->dc->TitleColorShadow,
++                       TAG_DONE);
++            Move(rp, tx, ty);
++            Text(rp, window->Title, textlen);
++            SetRPAttrs(rp, RPTAG_PenMode, TRUE, TAG_DONE);
++        }
++        else if (!wd->truecolor || ((data->dc->TitleOutline == FALSE) && (data->dc->TitleShadow == FALSE)))
+         {
+             Move(rp, tx, ty);
+             Text(rp, window->Title, textlen);
+@@ -1314,6 +1328,18 @@
+                     if (data->dc->GadgetsThreeState) width = (wd->img_depth->w / 3); else width = (wd->img_depth->w >> 2);
+                     gadget->Width = width;
+                     wd->depthwidth = width;
++                    if (data->dc->GadgetsOnLeft && !data->dc->CloseGadgetOnRight)
++                    {
++                        /* QRX OS One, Mac look: close, depth, zoom from the left */
++                        gadget->Flags &= ~(GFLG_RELWIDTH | GFLG_RELRIGHT);
++                        gadget->LeftEdge = data->dc->BarPreGadget_s;
++                        if (hasclose)
++                        {
++                            if (data->dc->GadgetsThreeState) gadget->LeftEdge += (wd->img_close->w / 3); else gadget->LeftEdge += (wd->img_close->w >> 2);
++                        }
++                        gadget->TopEdge = (refheight - gadget->Height) / 2;
++                        break;
++                    }
+                     if (hasclose && data->dc->CloseGadgetOnRight)
+                     {
+                         if (data->dc->GadgetsThreeState) width += (wd->img_close->w / 3); else width += (wd->img_close->w >> 2);
+@@ -1329,6 +1355,20 @@
+                     gadget->Width = width;
+                     wd->zoomwidth = width;
+                     gadget->TopEdge = (refheight - gadget->Height) / 2;
++                    if (data->dc->GadgetsOnLeft && !data->dc->CloseGadgetOnRight)
++                    {
++                        gadget->Flags &= ~(GFLG_RELWIDTH | GFLG_RELRIGHT);
++                        gadget->LeftEdge = data->dc->BarPreGadget_s;
++                        if (hasclose)
++                        {
++                            if (data->dc->GadgetsThreeState) gadget->LeftEdge += (wd->img_close->w / 3); else gadget->LeftEdge += (wd->img_close->w >> 2);
++                        }
++                        if (hasdepth)
++                        {
++                            if (data->dc->GadgetsThreeState) gadget->LeftEdge += (wd->img_depth->w / 3); else gadget->LeftEdge += (wd->img_depth->w >> 2);
++                        }
++                        break;
++                    }
+                     if (hasclose && data->dc->CloseGadgetOnRight)
+                     {
+                         if (data->dc->GadgetsThreeState) width += (wd->img_close->w / 3); else width += (wd->img_close->w >> 2);
+@@ -1358,8 +1398,11 @@
+     int sysrgad = -data->dc->BarPostGadget_s - 1;
+ 
+     if (data->dc->CloseGadgetOnRight && hasclose) sysrgad -= wd->closewidth;
+-    if (hasdepth) sysrgad -= wd->depthwidth;
+-    if (haszoom) sysrgad -= wd->zoomwidth;
++    if (!(data->dc->GadgetsOnLeft && !data->dc->CloseGadgetOnRight))
++    {
++        if (hasdepth) sysrgad -= wd->depthwidth;
++        if (haszoom) sysrgad -= wd->zoomwidth;
++    }
+     while(gadget)
+     {
+         if ((gadget->GadgetType & GTYP_SYSTYPEMASK) == 0)
+@@ -1450,6 +1493,11 @@
+                     gadget->Width -= data->dc->BarPreGadget_s;
+                     if (data->dc->GadgetsThreeState) gadget->Width -= (wd->img_close->w / 3); else gadget->Width -= (wd->img_close->w >> 2);
+                 }
++                if (data->dc->GadgetsOnLeft && !data->dc->CloseGadgetOnRight)
++                {
++                    if (hasdepth) gadget->Width -= wd->depthwidth;
++                    if (haszoom) gadget->Width -= wd->zoomwidth;
++                }
+                 break;
+         }
+         gadget = gadget->NextGadget;

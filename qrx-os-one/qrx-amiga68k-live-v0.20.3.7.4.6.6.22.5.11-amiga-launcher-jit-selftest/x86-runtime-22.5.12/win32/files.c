@@ -150,7 +150,7 @@ static void adopt_layout(qwin *w)
 void qw_file_hold(const char *host)
 {
 #ifdef QW_FILE_LOCKS
-    int fd = open(host, O_RDONLY);
+    int fd = open(host, O_RDONLY | O_CLOEXEC);   /* not inherited: a child (NSIS Un.exe) deletes it */
     if (fd >= 0 && flock(fd, LOCK_SH | LOCK_NB) != 0) close(fd);   /* the descriptor stays open */
 #else
     (void)host;

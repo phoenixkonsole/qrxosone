@@ -1119,6 +1119,29 @@ static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 }
 
 /* guest tag list -> host tag list (calloc'ed, the caller frees it) */
+/* the guest path in a file name (or in an image spec "5:name") as a host path, kept for the
+ * object's lifetime; the value as it was when it is no file of the program */
+static IPTR host_file_arg(qrx_mos_t *m, uint32_t g, IPTR v)
+{
+    char name[512], host[1024], *k;
+    int spec;
+    qrx_mos_str(m, g, name, sizeof(name));
+    spec = name[0] == '5' && name[1] == ':';
+    if (!strchr(name + (spec ? 2 : 0), ':') && !strchr(name, '/'))
+        return v;
+    if (!qrx_mos_dos_host_path(m, name + (spec ? 2 : 0), host + (spec ? 2 : 0), sizeof(host) - 2))
+        return v;
+    if (spec)
+        host[0] = '5', host[1] = ':';
+    if (!strcmp(host + (spec ? 2 : 0), name + (spec ? 2 : 0)))
+        return v;
+    k = (char *)keep(m, strlen(host) + 1);
+    if (!k)
+        return v;
+    strcpy(k, host);
+    return (IPTR)k;
+}
+
 static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
 {
     struct TagItem *t;
@@ -1152,6 +1175,10 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
          * Without the tag the Dataspace makes a pool of its own. */
         if (tag == QRX_MUIA_Dataspace_Pool)
             t[n].ti_Tag = TAG_IGNORE;
+        /* a picture file of the program (Dtpic.mui "PROGDIR:Icons/play.png", an image spec
+         * "5:PROGDIR:..."): Zune opens it as QRXMorphOS, so the path goes as the host has it */
+        if ((tag == 0x80423d72u || tag == 0x804233d5u) && d && qrx_mos_valid(m, d, 1))
+            t[n].ti_Data = host_file_arg(m, d, t[n].ti_Data);
         n++;
     }
     if (t) {
@@ -2336,6 +2363,9 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
     Object *o;
     gcls_t *c;
     static int log = -1;
+    uint32_t rr;
+    if (qrx_mos_reggae_dispatch(m, obj, msg, &rr))
+        return rr;
     if (!libs(m))
         return 0;
     if (log < 0)
@@ -3683,9 +3713,12 @@ static void sync_all(qrx_mos_t *m)
 /* intuition's BOOPSI entry points for proxies */
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
 {
-    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
+    Object *o;
     struct TagItem *t;
     IPTR r;
+    if (qrx_mos_reggae_owns(QRX_A(0)))
+        return qrx_mos_reggae_setattrs(m, QRX_A(0), QRX_A(1));
+    o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     if (!o)
         return 0;
     t = tags_to_host(m, QRX_A(1));
@@ -3715,8 +3748,11 @@ uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
 
 uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 {
-    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
+    Object *o;
     IPTR v = 0, r;
+    if (qrx_mos_reggae_owns(QRX_A(0)))
+        return qrx_mos_reggae_getattr(m, QRX_D(0), QRX_A(0), QRX_A(1));
+    o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     if (!o)
         return 0;
     if (QRX_D(0) == QRX_MUIA_Process_Task && proc_of(m, o)) {
@@ -3745,7 +3781,12 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 
 uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m)
 {
-    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
+    Object *o;
+    if (qrx_mos_reggae_owns(QRX_A(0))) {
+        qrx_mos_reggae_dispose(m, QRX_A(0));
+        return 0;
+    }
+    o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     if (!o)
         return 0;
     if (proc_dispose_wait(m, o))
@@ -3760,6 +3801,12 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
     char cls[96];
     struct TagItem *t;
     Object *o;
+    uint32_t rg;
+    if (!QRX_A(0) && QRX_A(1)) {
+        qrx_mos_str(m, QRX_A(1), cls, sizeof(cls));
+        if (qrx_mos_reggae_new(m, cls, QRX_A(2), &rg))
+            return rg;
+    }
     if (!libs(m))
         return 0;
     if (QRX_A(0)) {
@@ -3792,7 +3839,10 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
 
 uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint32_t msg)
 {
-    (void)cls; (void)obj; (void)msg;
+    uint32_t rr;
+    if (qrx_mos_reggae_dispatch(m, obj, msg, &rr))
+        return rr;
+    (void)cls;
     qrx_mos_log(m, "DoMethod: no BOOPSI on this host");
     return 0;
 }
@@ -3835,10 +3885,37 @@ static uint32_t mm_none(qrx_mos_t *m)
 #define mm_layout mm_none
 #define mm_addclipregion mm_none
 #define mm_removeclipregion mm_none
-uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m) { return mm_none(m); }
-uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m) { return mm_none(m); }
-uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m) { return mm_none(m); }
-uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m) { return mm_none(m); }
+uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
+{
+    if (qrx_mos_reggae_owns(QRX_A(0)))
+        return qrx_mos_reggae_setattrs(m, QRX_A(0), QRX_A(1));
+    return mm_none(m);
+}
+uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
+{
+    if (qrx_mos_reggae_owns(QRX_A(0)))
+        return qrx_mos_reggae_getattr(m, QRX_D(0), QRX_A(0), QRX_A(1));
+    return mm_none(m);
+}
+uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m)
+{
+    if (qrx_mos_reggae_owns(QRX_A(0))) {
+        qrx_mos_reggae_dispose(m, QRX_A(0));
+        return 0;
+    }
+    return mm_none(m);
+}
+uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
+{
+    char cls[96];
+    uint32_t rg;
+    if (!QRX_A(0) && QRX_A(1)) {
+        qrx_mos_str(m, QRX_A(1), cls, sizeof(cls));
+        if (qrx_mos_reggae_new(m, cls, QRX_A(2), &rg))
+            return rg;
+    }
+    return mm_none(m);
+}
 
 #endif
 

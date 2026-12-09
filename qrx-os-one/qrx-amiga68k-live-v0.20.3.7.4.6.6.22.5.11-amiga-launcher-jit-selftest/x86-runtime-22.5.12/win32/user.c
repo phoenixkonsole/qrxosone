@@ -2074,8 +2074,19 @@ static int script_event(qwin *w, qevent *ev)
     qwnd *top = active_top(w);
     switch (ev->type) {
     case QE_CLICKID: {
-        qwnd *c = top ? find_ctl(w, top, (uint32_t)ev->id) : NULL;
+        qwnd *c = NULL;
         int ax, ay;
+        if (top) {                                /* the newest shown one: NSIS's frame has a static banner
+                                                     with the id of the license page's radio */
+            int i;
+            for (i = QW_MAXWND - 1; i > 0 && !c; i--) {
+                qwnd *x = &w->wnd[i], *q;
+                if (!x->used || x->destroyed || !(x->style & WS_CHILD) || x->id != (uint32_t)ev->id || !x->visible) continue;
+                for (q = W(w, x->parent); q && q != top && (q->style & WS_CHILD) && q->visible; q = W(w, q->parent)) ;
+                if (q == top) c = x;
+            }
+            if (!c) c = find_ctl(w, top, (uint32_t)ev->id);
+        }
         if (!c) {
             /* deeper down (an MFC form view inside an MDI child): any visible control with that id,
                clicked through its top-level window */
@@ -2290,7 +2301,9 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             uint64_t next = now + 1000000u;
             qevent ev;
             int r;
-            for (i = 0; i < QW_MAXTIMER; i++) if (w->timer[i].used && w->timer[i].next < next) next = w->timer[i].next;
+            /* only timers this thread would get: another thread's due timer would make this a
+               busy wait that never lets that thread run (NSIS's progress timer while it unpacks) */
+            for (i = 0; i < QW_MAXTIMER; i++) if (w->timer[i].used && w->timer[i].next < next && (!filt || w->timer[i].hwnd == filt) && MINE(w->timer[i].hwnd)) next = w->timer[i].next;
             memset(&ev, 0, sizeof(ev));
             if (w->verbose > 1) { static int nw; if (nw++ < 40) qw_log(w, "pump: wait %lu ms", (unsigned long)(next > now ? next - now : 0)); }
             {
@@ -2354,6 +2367,7 @@ static uint32_t def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, 
         return 0; }
     case WM_SETTEXT:
         qw_rd_wstr(w, lp, x->text, QW_WTEXT);
+        if (getenv("QRX_TEXT_HEX")) qw_log(w, "def WM_SETTEXT %x lp %x: %04x %04x %04x %04x", h, lp, x->text[0], x->text[1], x->text[2], x->text[3]);
         if (w->verbose && (x->style & WS_CHILD)) { char t[260]; w2a(t, x->text, 260); qw_log(w, "text %u: %s", x->id, t); }
         if (!(x->style & WS_CHILD) && x->be && w->be->title) w->be->title(w, x);
         return 1;
@@ -3459,6 +3473,7 @@ FN(u_MapDialogRect) {
 FN(u_GetDialogBaseUnits) { UNUSED; return (BASEY << 16) | BASEX; }
 /* menus */
 FN(u_LoadMenuW) { uint32_t d, s; if (!res_find_in(w, a[0], 4, a[1], &d, &s)) return 0; return menu_load(w, d); }
+FN(u_LoadMenuIndirectW) { UNUSED; return a[0] ? menu_load(w, a[0]) : 0; }   /* the template holds wide strings for A and W */
 FN(u_CreateMenu) { UNUSED; return menu_new(w); }
 FN(u_DestroyMenu) { qmenu *m = M(w, a[0]); if (m) m->used = 0; return m != NULL; }
 FN(u_GetMenu) { qwnd *x = W(w, a[0]); return x ? x->menu : 0; }
@@ -4104,7 +4119,7 @@ const qhle qw_user32[] = {
     U("CreateDialogParamW", u_CreateDialogParamW, 5), U("CreateDialogIndirectParamW", u_CreateDialogIndirectParamW, 5), U("CreateDialogIndirectParamA", u_CreateDialogIndirectParamW, 5), U("DialogBoxIndirectParamA", u_DialogBoxIndirectParamW, 5),
     U("DialogBoxParamW", u_DialogBoxParamW, 5), U("DialogBoxIndirectParamW", u_DialogBoxIndirectParamW, 5), U("EndDialog", u_EndDialog, 2),
     U("GetNextDlgTabItem", u_GetNextDlgTabItem, 3), U("GetNextDlgGroupItem", u_GetNextDlgGroupItem, 3), U("MapDialogRect", u_MapDialogRect, 2), U("GetDialogBaseUnits", u_GetDialogBaseUnits, 0),
-    U("LoadMenuW", u_LoadMenuW, 2), U("CreateMenu", u_CreateMenu, 0), U("CreatePopupMenu", u_CreateMenu, 0), U("DestroyMenu", u_DestroyMenu, 1),
+    U("LoadMenuW", u_LoadMenuW, 2), U("LoadMenuIndirectW", u_LoadMenuIndirectW, 1), U("LoadMenuIndirectA", u_LoadMenuIndirectW, 1), U("CreateMenu", u_CreateMenu, 0), U("CreatePopupMenu", u_CreateMenu, 0), U("DestroyMenu", u_DestroyMenu, 1),
     U("GetMenu", u_GetMenu, 1), U("SetMenu", u_SetMenu, 2), U("GetSubMenu", u_GetSubMenu, 2), U("GetMenuItemCount", u_GetMenuItemCount, 1),
     U("GetMenuItemID", u_GetMenuItemID, 2), U("CheckMenuItem", u_CheckMenuItem, 3), U("EnableMenuItem", u_EnableMenuItem, 3),
     U("CheckMenuRadioItem", u_CheckMenuRadioItem, 5), U("GetMenuState", u_GetMenuState, 3), U("AppendMenuW", u_AppendMenuW, 4),

@@ -69,7 +69,7 @@ static int run_main(int argc, char **argv)
      * time; SetEnv QRX_WIN_MODE window starts in a window. */
     w->windowed = getenv("QRX_WIN_MODE") && !strcmp(getenv("QRX_WIN_MODE"), "window");
     w->no_vsync = getenv("QRX_WIN_NOVSYNC") != NULL;
-    w->lang = 0x0407;
+    w->lang = getenv("QRX_LANG") ? (uint16_t)strtoul(getenv("QRX_LANG"), NULL, 0) : 0x0407;   /* -l, for started programs too */
     w->log = stderr;
     snprintf(w->outdir, sizeof(w->outdir), ".");
     while (i < argc && argv[i][0] == '-') {
@@ -102,8 +102,13 @@ static int run_main(int argc, char **argv)
         char target[600] = "", args[600] = "", wdir[600] = "", host[1200];
         const char *cdir = getenv("QRX_WIN_DRIVE_C");
         FILE *pf; unsigned char mz[2]; long pe; unsigned short magic = 0; int n, q;
-        char *p; size_t hl;
+        char *p; size_t hl; const char *self = argv[0];
         if (!qw_lnk_read(lnk_path, target, args, wdir, sizeof(target))) { fprintf(stderr, "qrx-win32: cannot read link %s\n", lnk_path); return 2; }
+#if defined(__AROS__) || defined(__m68k64__)
+        /* QRX OS One: drive C: of installed programs is SYS:Home/Windows (the QRX start menu's
+           "Windows Software" lists its Start Menu folders); the rest of qrx-win32 sees it too */
+        if (!cdir || !*cdir) { cdir = "SYS:Home/Windows"; setenv("QRX_WIN_DRIVE_C", cdir, 1); }
+#endif
         if (!cdir || !*cdir) { fprintf(stderr, "qrx-win32: --lnk needs QRX_WIN_DRIVE_C (drive C:)\n"); return 2; }
         /* C:\a\b\x.exe -> <cdir>/a/b/x.exe */
         { const char *t = target; if ((t[0] && t[1] == ':')) t += 2; while (*t == '\\' || *t == '/') t++;
@@ -115,14 +120,6 @@ static int run_main(int argc, char **argv)
               fseek(pf, pe + 24, SEEK_SET); { unsigned char m2[2]; if (fread(m2, 1, 2, pf) == 2) magic = (unsigned short)(m2[0] | (m2[1] << 8)); } } } }
           fclose(pf); }
         else { fprintf(stderr, "qrx-win32: link target not found: %s (%s)\n", target, host); return 2; }
-        if (magic == 0x20B) {                       /* PE32+: qrx-win64 */
-            static char sib[1200]; char *w32;
-            snprintf(sib, sizeof sib, "%s", argv[0]);
-            if ((w32 = strstr(sib, "win32"))) memcpy(w32, "win64", 5);
-            else snprintf(sib, sizeof sib, "qrx-win64");
-            { char *ev[6]; int e = 0; ev[e++] = sib; ev[e++] = (char *)"--lnk"; ev[e++] = (char *)lnk_path; ev[e] = NULL;
-              execvp(sib, ev); execvp("qrx-win64", ev); fprintf(stderr, "qrx-win32: cannot run qrx-win64 for %s\n", target); return 2; }
-        }
         /* build argv: host target, then the arguments split on spaces (double quotes group) */
         snprintf(lnk_argv[0], sizeof lnk_argv[0], "%s", host); lnk_av[0] = lnk_argv[0]; n = 1;
         { const char *a = args; while (*a && n < 65) { char *o = lnk_argv[n]; size_t k = 0; int inq = 0;
@@ -132,9 +129,34 @@ static int run_main(int argc, char **argv)
         lnk_av[n] = NULL; argv = lnk_av; argc = n; i = 0;
         if (wdir[0]) { const char *t = wdir; char hd[1200], *pp; if (t[0] && t[1] == ':') t += 2; while (*t == '\\' || *t == '/') t++;
             snprintf(hd, sizeof hd, "%s/%s", cdir, t); for (pp = hd; *pp; pp++) if (*pp == '\\') *pp = '/'; chdir(hd); }
+        if (magic == 0x20B) {                       /* PE32+: qrx-win64 PROGRAM ARGS (the resolved target) */
+            static char sib[1200]; static char *ev[68]; char *w32; int e;
+            snprintf(sib, sizeof sib, "%s", self);
+            if ((w32 = strstr(sib, "win32"))) memcpy(w32, "win64", 5);
+            else snprintf(sib, sizeof sib, "qrx-win64");
+            ev[0] = sib; for (e = 0; e < n && e < 66; e++) ev[e + 1] = lnk_av[e]; ev[e + 1] = NULL;
+            execvp(sib, ev); ev[0] = (char *)"qrx-win64"; execvp("qrx-win64", ev);
+            fprintf(stderr, "qrx-win32: cannot run qrx-win64 for %s\n", target); return 2;
+        }
         (void)q;
     }
     if (i >= argc) { usage(); return 2; }
+#if defined(__AROS__) || defined(__m68k64__)
+    /* An installer started from anywhere (a download folder, a CD) installs into QRX OS One's
+       drive C:, SYS:Home/Windows, whose Start Menu folders the QRX start menu lists. A program
+       below a C:-like layout or a portable one keeps its own folder as before. */
+    if (!getenv("QRX_WIN_DRIVE_C") || !*getenv("QRX_WIN_DRIVE_C")) {
+        const char *b = argv[i], *q;
+        char low[256]; size_t k;
+        for (q = b; *q; q++) if (*q == '/' || *q == ':' || *q == '\\') b = q + 1;
+        for (k = 0; b[k] && k < sizeof low - 1; k++) low[k] = (char)tolower((unsigned char)b[k]);
+        low[k] = 0;
+        if (k > 4 && !strcmp(low + k - 4, ".exe") &&
+            (!strncmp(low, "setup", 5) || !strncmp(low, "install", 7) || strstr(low, "setup.exe") || strstr(low, "install")) &&
+            !strstr(low, "uninst"))
+            setenv("QRX_WIN_DRIVE_C", "SYS:Home/Windows", 1);
+    }
+#endif
 #ifdef __AROS__
     /* Started from a file manager: a Windows program's current directory is its own. */
     if (chdir_exe) {
@@ -191,7 +213,10 @@ static int run_main(int argc, char **argv)
     if (script && !headless_set_script(w, script)) { fprintf(stderr, "qrx-win32: cannot open script %s\n", script); return 2; }
     if (!w->be->init(w)) { fprintf(stderr, "qrx-win32: backend %s unavailable\n", w->be->name); return 20; }
     {   /* 2: a DOS self-extractor that has unpacked itself, nothing more to run */
-        int r = qw_load(w, argv[i], argc - i, argv + i);
+        extern const char *qw_cmdline_override;
+        int r;
+        qw_cmdline_override = g_cmdline;
+        r = qw_load(w, argv[i], argc - i, argv + i);
         if (!r) return 127;
         if (r == 2) return 0;
     }

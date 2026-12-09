@@ -962,3 +962,73 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 - Still missing: fluidsynth.library (General MIDI for Resonance, Arrangio, Composito, Pulsio)
   and Reggae for Amplitude.
 
+## fluidsynth.library: our own SoundFont synthesizer (2026-12-09)
+
+- `qrx_mos_fluid.c` implements the functions of FluidSynth's MorphOS port that Papio-Music
+  calls (PPC SysV, base in r12). The offsets follow FluidSynth 2's headers in order and were
+  checked against the call sites in Arrangio: settings (`new_fluid_settings` -54, `setnum`
+  -114, `setint` -138), synth (`new_fluid_synth` -186, `noteon` -210, `noteoff` -216, `cc`
+  -222, `pitch_bend` -240, `program_change` -264, `program_select` -294, `system_reset` -324,
+  `all_notes_off` -330, `get_voicelist` -378, `sfload` -384, `set_gain` -738,
+  `get_active_voice_count` -762, `write_s16` -840, `write_float` -858, `set_channel_type`
+  -882) and voices (-2232 .. -2280, for level meters). Reverb, chorus and mode settings are
+  accepted and do nothing.
+- The synthesizer reads SoundFont 2 files itself: presets, instruments, zones with key and
+  velocity ranges, generators (sample offsets, loops and loop modes, root key, coarse and fine
+  tune, scale tuning, attenuation with EMU's 0.4 factor, pan, delay/attack/hold/decay/
+  sustain/release, exclusive classes). Channels keep volume, expression, pan, sustain pedal,
+  pitch bend and its range, bank and program; channel 10 and channels set to type 1 play bank
+  128. No filters, LFOs or modulation envelopes. 64 voices, linear interpolation.
+- Downloading FluidSynth's own MorphOS port was not possible from here, so this is the
+  distribution's fluidsynth.library.
+- vorbisfile.library keeps decoded files in `SYS:T/QRXVorbisCache` (about 80 MB for
+  Papio-Music's piano): the first start decodes for about two and a half minutes, later starts
+  read the PCM back.
+- Guest memory without `--mem` is at least 384 MB when three quarters of the largest free block
+  is 1 GB or more: Resonance and Composito keep 88 decoded keys of about 2.5 MB each.
+
+## Composito: CFF outlines and UTF-8 counts in ttengine.library (2026-12-09)
+
+- `qrx_ttf.c` reads OpenType fonts with PostScript outlines: the `CFF ` table's INDEXes and
+  DICTs (CharStrings, Private, local and global Subrs) and a Type 2 charstring interpreter
+  (moves, lines, the curve operators, flex, hint masks, subroutine calls with their bias).
+  Curves are cubic Béziers, flattened like the quadratic ones. CID-keyed CFF fonts (FDArray,
+  FDSelect) are not read. Composito draws its score with Bravura.otf (SMuFL).
+- `TT_Text`, `TT_TextLength` and `TT_GetPixmap` count characters, also in UTF-8: Composito
+  draws each SMuFL symbol (three UTF-8 bytes) with a count of 1.
+
+## Guest memory reserved, not filled (2026-12-09)
+
+- The guest's memory (one block: PPC programs address it with 32-bit pointers, and Zune keeps
+  pointers into it, so it cannot move or grow) is now taken with `malloc` instead of `calloc`.
+  Only the low area and the stacks are cleared at start; heap blocks are cleared when the program
+  asks for it (MEMF_CLEAR, as on MorphOS; the loader's sections always are). QRX OS One 64's RAM
+  comes from the host page by page, so pages the program never touches cost nothing.
+- So the reservation is large: half of the largest free block, at most 1 GB (`--mem` still sets
+  it). Resonance with its piano samples: 772 MB for the whole guest, against 287 MB without a
+  program; the 1 GB reservation itself costs only what is used. AROS counts the reservation as
+  used (the taskbar's RAM figure shows it).
+
+## Reggae (multimedia.class) and picture paths for Zune (2026-12-09)
+
+- `qrx_mos_reggae.c`: our own Reggae for sound programs. multimedia.class's
+  MediaNewObjectTagList decodes a file.stream or memory.stream at once (WAV PCM, float, A-law,
+  mu-law and IMA ADPCM; AIFF/AIFC; 8SVX and 16SV; Ogg Vorbis) behind one MMFC_AUDIO_INT16 port;
+  NewObjectA of memory.stream, file.stream, rawaudio.filter and audio.output gives objects that
+  MediaConnectTagList chains; MMM_Pull, MMM_Seek, MMM_GetPort/SetPort, MMM_Play, MMM_Pause,
+  MMM_Stop, MMM_SignalAtEnd, GetAttr and SetAttrsA work on them. audio.output plays in the same
+  48 kHz ring as ahi.device. MP3 and FLAC are not decoded.
+- Dtpic.mui names and "5:" image specs with a volume or a directory go to Zune as host paths
+  (PROGDIR: of the program is not Zune's PROGDIR:).
+
+
+## Amplitude and the datatypes (2026-12-09)
+
+- Amplitude (Papio-Music) plays through `qrx_mos_reggae.c`: memory.stream → rawaudio.filter →
+  audio.output, MMM_Play on the output; the Play button and the space bar start it. Amplitude
+  needs about 40 s in the guest before its window takes input (it decodes the sound and draws
+  the wave first); clicks before that are lost.
+- Zune's Dtpic.mui reads the PNG toolbar icons through datatypes. The guest now carries AROS's
+  picture.datatype, png.datatype, png.library (needs z1.library) and the Devs/DataTypes
+  descriptors (built with the `-quick` make targets), and the startup has to run
+  `AddDataTypes REFRESH QUIET`; without that the toolbars of Amplitude and Resonance are empty.
