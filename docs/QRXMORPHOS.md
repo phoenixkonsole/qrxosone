@@ -768,6 +768,13 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
   hinzugefügten Bibliotheken zuerst.
 - exec `FindResident("MorphOS")`: ein Resident mit rt_Version 3 (Programme lesen daraus die
   Systemversion).
+- dos `NextDosEntry`/`FindDosEntry` (2026-12-09): LockDosList baut die Liste jedes Mal neu, auf
+  AROS aus der DosList des Systems (Volumes, Geräte, Assigns), sonst aus den `--assign`-Namen.
+  Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40).
+- MUI: `MUIM_Application_Input(&sigs)` wird wie NewInput behandelt (nur Ausgabe). Scintilla.mcc
+  wird ein TextEditor, auch als Oberklasse in MUI_CreateCustomClass und bei NewObject.
+- `openssl4.library` (2026-12-09): Platzhalter (Version 4), damit Programme, die sie beim Start
+  verlangen (EasyFiles, Cardex, Diapos), starten; alle Aufrufe liefern 0, TLS gibt es nicht.
 - `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
   Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
   IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.
