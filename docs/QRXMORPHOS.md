@@ -432,7 +432,11 @@ Ohne `--mem` wählt QRXMorphOS den Gastspeicher nach der Programmgröße: 96 MiB
 Die Workbench startet ein Programm ohne eigenes Icon als Shell-Programm (wie AmigaOS); echte
 Programme bringen ihre Icons mit. Test: `test_mos_guest.sh` startet `hello`, `args` und `libtest`
 über den Namen (auch über `Path` aus RAM:) und `wbstart` mit einem Tool-Icon über `WBOpen`
-(`OpenWorkbenchObjectA`, wie ein Doppelklick).
+(`OpenWorkbenchObjectA`, wie ein Doppelklick). Die Textausgabe eines von der Workbench gestarteten
+Programms geht wie unter MorphOS in ein `CON:`-Fenster, das beim ersten Schreiben aufgeht; der
+Test prüft, dass sie zurückkommt. (Ohne gadtools.library in LIBS: hängt AROS' con-handler beim
+Menü seines Fensters; ein vollständiges System hat sie immer, das schlanke Testsystem bekommt sie
+jetzt mit.)
 
 ## BlueFox
 
