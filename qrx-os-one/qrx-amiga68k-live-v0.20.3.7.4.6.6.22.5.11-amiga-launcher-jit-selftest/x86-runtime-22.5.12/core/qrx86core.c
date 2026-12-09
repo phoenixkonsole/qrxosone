@@ -1108,6 +1108,30 @@ X86_INLINE void exec_one_mode(x86cpu *c,uint32_t stop_eip,int jit,int *did_nativ
     if (op >= 0x40 && op <= 0x4F) { uint32_t v; decode_modrm(c, &p, &m); v = rm_get(c, &m, sz); if (cond(c, op & 15)) reg_set(c, m.reg, sz, v); else if (sz == 32) reg_set(c, m.reg, 32, c->r[m.reg]); return; }
     if (op >= 0xC8 && op <= 0xCF) { uint32_t v = c->r[op & 7]; c->r[op & 7] = (v >> 24) | ((v >> 8) & 0xFF00u) | ((v << 8) & 0xFF0000u) | (v << 24); return; }
     switch (op) {
+    case 0x00: {                                           /* SLDT STR VERR VERW, as Windows XP's user mode sees them */
+        uint32_t sel;
+        decode_modrm(c, &p, &m);
+        switch (m.reg) {
+        case 0: rm_set(c, &m, m.isreg ? sz : 16, 0); return;           /* no LDT */
+        case 1: rm_set(c, &m, m.isreg ? sz : 16, 0x28); return;        /* the TSS */
+        case 4: case 5:
+            sel = rm_get(c, &m, 16) & 0xFFFFu;
+            /* ring-3 code 0x1B (readable, not writable), data 0x23, the TEB's 0x3B */
+            set_arith(c, X86_ZF, (sel == 0x23 || sel == 0x3B || (m.reg == 4 && sel == 0x1B)) ? X86_ZF : 0);
+            return;
+        }
+        bad(c, "0F 00");
+        return; }
+    case 0x01:                                             /* SGDT SIDT SMSW: the tables where Windows XP keeps them */
+        decode_modrm(c, &p, &m);
+        if ((m.reg == 0 || m.reg == 1) && !m.isreg) {
+            m_w16(c, m.addr, m.reg ? 0x7FFu : 0x3FFu);
+            m_w32(c, m.addr + 2, m.reg ? 0x8003F400u : 0x8003F000u);
+            return;
+        }
+        if (m.reg == 4) { if (m.isreg) reg_set(c, m.rm, sz, sz == 32 ? 0x8001003Bu : 0x003Bu); else m_w16(c, m.addr, 0x003B); return; }
+        bad(c, "0F 01");
+        return;
     case 0x0B: FAULT(c, X86_FAULT_UD, start, "UD2");
     case 0x0D: case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F: decode_modrm(c, &p, &m); return;  /* prefetch / hint NOP */
     case 0x31: { uint64_t t = c->tsc_hook ? c->tsc_hook(c) : x86_icount(c) * 4; c->r[X86_EAX] = (uint32_t)t; c->r[X86_EDX] = (uint32_t)(t >> 32); return; }

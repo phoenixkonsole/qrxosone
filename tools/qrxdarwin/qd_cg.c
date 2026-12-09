@@ -220,6 +220,9 @@ typedef struct {
     int w, h, bpc, bpp, bpr; uint32_t info; int ncomp; int mask; int interp;
     uint8_t *pix;      /* converted to premultiplied RGBA, 4 bytes per pixel */
     uint32_t provider;
+    uint32_t live;     /* caller-owned bytes (CGDataProviderCreateWithData): Quartz reads them at draw time */
+    uint64_t sum;      /* their hash at the last conversion */
+    int dumped;
 } image_t;
 
 /* ---- graphics state and contexts ---- */
@@ -1236,6 +1239,26 @@ static void convert_image(qd_t *q, image_t *im, uint32_t src, const float *decod
         }
     }
 }
+static uint64_t bytes_hash(qd_t *q, uint32_t src, size_t n)
+{
+    const uint8_t *b = qd_ptr(q, src);
+    uint64_t h = 1469598103934665603ULL, w;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) { memcpy(&w, b + i, 8); h = (h ^ w) * 1099511628211ULL; }
+    for (; i < n; i++) h = (h ^ b[i]) * 1099511628211ULL;
+    return h;
+}
+/* the program may still change the bytes behind the image (Opera fills its bitmaps after creating the
+ * CGImage): convert again when they changed since the last time */
+static void image_refresh(qd_t *q, image_t *im)
+{
+    if (!im->live || im->mask) return;
+    uint64_t h = bytes_hash(q, im->live, (size_t)im->bpr * im->h);
+    if (h == im->sum) return;
+    free(im->pix);
+    convert_image(q, im, im->live, NULL);
+    im->sum = h;
+}
 /* CGImageCreate(w, h, bpc, bpp, bpr, cs, bitmapInfo, provider, const float *decode, bool interpolate, intent) */
 static void f_CGImageCreate(qd_t *q)
 {
@@ -1250,6 +1273,9 @@ static void f_CGImageCreate(qd_t *q)
     uint32_t src = p ? provider_bytes(q, p, (uint32_t)im->bpr * im->h, &temp) : 0;
     convert_image(q, im, src, NULL);
     if (temp) qd_free(q, src);
+    else if (p && p->data && src == p->data && p->size >= (uint32_t)im->bpr * im->h) {
+        im->live = src; im->sum = bytes_hash(q, src, (size_t)im->bpr * im->h);
+    }
     RET(new_handle(q, K_IMAGE, im));
 }
 /* CGImageMaskCreate(w, h, bpc, bpp, bpr, provider, decode, interpolate) */
@@ -1306,7 +1332,15 @@ static void f_CGContextDrawImage(qd_t *q)
     if (!c || !im) return;
     double x = wf(A(1)), y = wf(A(2)), w = wf(A(3)), h = wf(A(4));
     TRECT("drawimage", c, x, y, w, h);
-    if (TUI) fprintf(stderr, "qrx-darwin:   image %dx%d mask %d\n", im->w, im->h, im->mask);
+    image_refresh(q, im);
+    if (getenv("QRX_DARWIN_DUMP_IMAGES") && !im->dumped) {     /* debug: each image once as PAM */
+        static int n; char fn[512]; im->dumped = 1;
+        snprintf(fn, sizeof fn, "%s/img%04d_%dx%d.pam", getenv("QRX_DARWIN_DUMP_IMAGES"), n++, im->w, im->h);
+        FILE *f = fopen(fn, "wb");
+        if (f) { fprintf(f, "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", im->w, im->h);
+                 fwrite(im->pix, 4, (size_t)im->w * im->h, f); fclose(f); }
+    }
+    if (TUI) fprintf(stderr, "qrx-darwin:   image %dx%d mask %d info %x bpp %d live %d\n", im->w, im->h, im->mask, im->info, im->bpp, im->live != 0);
     path_t p = { 0 };
     path_rect(&p, &c->gs.ctm, x, y, w, h);
     src_t s;

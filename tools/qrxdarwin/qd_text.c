@@ -1088,6 +1088,11 @@ static void show_glyphs(qd_t *q, uint32_t ctx, const uint16_t *glyphs, const dou
 {
     uint32_t font; double size, tm[6], tx, ty, sp;
     if (!qd_cg_text_state(q, ctx, &font, &size, tm, &tx, &ty, &sp)) return;
+    if (getenv("QRX_DARWIN_TRACE_UI")) {
+        double dx0, dy0;
+        qd_cg_user_to_device(q, ctx, tm[0] * tx + tm[2] * ty + tm[4], tm[1] * tx + tm[3] * ty + tm[5], &dx0, &dy0, NULL);
+        fprintf(stderr, "qrx-darwin: glyphs %d at dev %.0f,%.0f size %.1f\n", n, dx0, dy0, size);
+    }
 #ifdef QD_HAVE_FT
     int face = cgfont_face(q, font);
     double dx, dy, m[4];

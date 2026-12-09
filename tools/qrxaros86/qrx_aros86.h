@@ -109,6 +109,7 @@ struct qa_ctx {
     uint32_t sig_alloc, sig_recvd;
     /* run state */
     int trace, exited, wb;
+    const char *shot;         /* --shot FILE: the windows' pictures (QRX_AROS86_SHOT) */
     int64_t exit_code;
     uint64_t lib_calls;
     char error[512];

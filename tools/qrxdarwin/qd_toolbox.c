@@ -1197,6 +1197,10 @@ static void f_GlobalToLocal(qd_t *q)
 static void f_GetWindowActivationScope(qd_t *q) { if (A(1)) qd_w32(q, A(1), 1); RET(noErr); }   /* kWindowActivationScopeAll */
 static void f_HideWindow(qd_t *q) { if (is_window(q, A(0))) { qd_w32(q, A(0) + WN_VISIBLE, 0); qd_host_mark_2d(); } }
 static void f_IsWindowVisible(qd_t *q) { RET(is_window(q, A(0)) && qd_r32(q, A(0) + WN_VISIBLE)); }
+/* windows are never collapsed into the Dock here */
+static void f_IsWindowCollapsed(qd_t *q) { RET(0); }
+static void f_IsWindowCollapsable(qd_t *q) { RET(is_window(q, A(0))); }
+static void f_CollapseWindow(qd_t *q) { RET(0); }
 static void f_GetWindowBounds(qd_t *q)
 {
     if (is_window(q, A(0)) && A(2)) memcpy(qd_ptr(q, A(2)), qd_ptr(q, A(0) + WN_BOUNDS), 8);
@@ -2374,7 +2378,7 @@ const qd_export_t qd_toolbox[] = {
     N(SetCursor), N(SetThemeCursor), N(QDFlushPortBuffer), Z(QDIsPortBuffered), N(ValidWindowRect),
     /* windows, controls, menus */
     X(CreateNewWindow), X(NewCWindow), X(GetWindowPort), X(GetWindowFromPort), X(ShowWindow), X(HideWindow),
-    X(IsWindowVisible), X(GetWindowBounds), X(SetWindowBounds), X(SizeWindow), X(MoveWindow), X(InvalWindowRect), X(LocalToGlobal), X(GlobalToLocal), X(GetWindowActivationScope), Z(SetWindowActivationScope), Z(ValidWindowRgn),
+    X(IsWindowVisible), X(IsWindowCollapsed), X(IsWindowCollapsable), X(CollapseWindow), X(GetWindowBounds), X(SetWindowBounds), X(SizeWindow), X(MoveWindow), X(InvalWindowRect), X(LocalToGlobal), X(GlobalToLocal), X(GetWindowActivationScope), Z(SetWindowActivationScope), Z(ValidWindowRgn),
     Z(SetPortVisibleRegion), Z(TSMSetDocumentProperty), Z(TSMGetDocumentProperty), Z(TSMRemoveDocumentProperty), X(InvalWindowRgn), X(GetWRefCon),
     X(SetWRefCon), X(SelectWindow), { "_BringToFront", noop }, X(FrontWindow), { "_ActiveNonFloatingWindow", f_FrontWindow },
     X(DisposeWindow), N(SetWTitle), Z(SetWindowTitleWithCFString), Z(RepositionWindow), Z(ChangeWindowAttributes),

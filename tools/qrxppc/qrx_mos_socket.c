@@ -74,6 +74,10 @@ typedef struct {
     uint64_t deadline[QRX_MOS_MAX_TASKS];   /* WaitSelect / blocked calls */
     uint32_t hostent, ntoa;           /* static guest buffers */
     uint32_t breakmask;
+    /* the errno variable the program set first: a task that set none of its own shares it, as
+     * the tasks sharing a library base do (clib4's threads use the main task's ISocket; Odyssey's
+     * network thread lost EWOULDBLOCK and OpenSSL ended the TLS handshake) */
+    uint32_t errno_ptr, errno_size;
 } sock_t;
 
 static sock_t *st(qrx_mos_t *m)
@@ -159,19 +163,31 @@ static int32_t bsd_errno(int e)
 #endif
 }
 
+static void shared_errno(qrx_mos_t *m, const sock_task_t *t)
+{
+    sock_t *s = st(m);
+    if (s && !s->errno_ptr && t->errno_ptr) {
+        s->errno_ptr = t->errno_ptr;
+        s->errno_size = t->errno_size;
+    }
+}
+
 static void set_errno(qrx_mos_t *m, int32_t e)
 {
     sock_task_t *t = tk(m);
+    uint32_t ptr, size;
     if (!t)
         return;
     t->last_errno = e;
-    if (t->errno_ptr) {
-        if (t->errno_size == 1)
-            qrx_mos_wr8(m, t->errno_ptr, (uint8_t)e);
-        else if (t->errno_size == 2)
-            qrx_mos_wr16(m, t->errno_ptr, (uint16_t)e);
+    ptr = t->errno_ptr ? t->errno_ptr : st(m)->errno_ptr;
+    size = t->errno_ptr ? t->errno_size : st(m)->errno_size;
+    if (ptr) {
+        if (size == 1)
+            qrx_mos_wr8(m, ptr, (uint8_t)e);
+        else if (size == 2)
+            qrx_mos_wr16(m, ptr, (uint16_t)e);
         else
-            WR32(t->errno_ptr, (uint32_t)e);
+            WR32(ptr, (uint32_t)e);
     }
 }
 
@@ -891,6 +907,7 @@ static uint32_t s_seterrnoptr(qrx_mos_t *m)
         return 0xFFFFFFFFu;
     t->errno_ptr = A(0);
     t->errno_size = D(0);
+    shared_errno(m, t);
     return 0;
 }
 
@@ -932,6 +949,7 @@ static uint32_t s_socketbasetaglist(qrx_mos_t *m)
             if (setv) {
                 t->errno_ptr = d;
                 t->errno_size = code == 21 ? 1u : code == 22 ? 2u : 4u;
+                shared_errno(m, t);
             }
             break;
         case 25:  /* SBTC_HERRNOLONGPTR */

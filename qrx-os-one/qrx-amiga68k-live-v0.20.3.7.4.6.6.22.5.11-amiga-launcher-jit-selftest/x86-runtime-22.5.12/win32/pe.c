@@ -129,7 +129,7 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
     const char *sl = strrchr(w->exe_path, '/');
     DIR *d;
     struct dirent *e;
-    int searched_cwd = 0;
+    int searched_cwd = 0, sys_stage = 0;
     lower_base(want, name, sizeof(want));
     /* A full path such as C:\WINDOWS\is-XXXX.tmp\_shfoldr.dll (Inno Setup) is where the file
        manager maps it, as for CreateFile. */
@@ -215,10 +215,13 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         searched_cwd = 1;
         if (qw_fs_cwd_host(w, dir, sizeof(dir))) continue;
     }
+    /* Then C:\WINDOWS\SYSTEM as the program's files see it: what its installer put there
+       (Lugaru's setup: DevIL, ILU, ILUT, FMOD). On AROS that is SYS:WINDOWS/SYSTEM. */
+    if (sys_stage == 0) { sys_stage = 1; qw_fs_map(w, "C:\\WINDOWS\\SYSTEM", dir, sizeof(dir)); continue; }
     /* Then where tools/armithlon/install-directx.sh puts Microsoft's helper DLLs. */
-    if (!strcmp(dir, "APPS:windows_system")) return 0;
-    if (strcmp(dir, "SYS:WINDOWS/SYSTEM")) strcpy(dir, "SYS:WINDOWS/SYSTEM");      /* what installers put there */
-    else strcpy(dir, "APPS:windows_system");
+    if (sys_stage == 1) { sys_stage = 2; strcpy(dir, "SYS:WINDOWS/SYSTEM"); continue; }   /* what installers put there */
+    if (sys_stage == 2) { sys_stage = 3; strcpy(dir, "APPS:windows_system"); continue; }
+    return 0;
     }
 }
 

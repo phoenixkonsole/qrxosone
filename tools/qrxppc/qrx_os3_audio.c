@@ -5,7 +5,7 @@
  * Paula: four channels, registers at $DFF0A0 + 16 n (pointer, length in words, period, volume
  * 0-64), started and stopped by DMACON ($DFF096; DMAEN and AUD0-3), 8-bit signed samples, channels
  * 0 and 3 left, 1 and 2 right. Arne (the Vampire's SAGA): sixteen channels at $DFF400 + 16 n
- * (pointer, length in sample pairs, volume left/right 0-255, control: 16-bit, one-shot, stereo,
+ * (pointer, length in sample pairs, volume left/right 0-$40 as Paula's, control: 16-bit, one-shot, stereo,
  * period), channels 0-3 being Paula's own voices, 4-15 started by DMACON2 ($DFF296). Both run at
  * the PAL colour clock (3546895 Hz / period). As on the chips, a playing channel takes the next
  * pointer and length from its registers when its buffer ends: players double-buffer that way.
@@ -149,8 +149,12 @@ static void mix(qrx_mos_t *m, unsigned n, int32_t *acc, uint32_t frames)
     if (c->arne) {
         uint32_t a = 0xDFF400u + 16u * n, v = qrx_mos_rd16(m, a + 8);
         per = qrx_mos_rd16(m, a + 0xC);
+        /* each side as Paula's scale, $40 full (Monster Smash scales its voices to at most $40;
+         * read as 0-255 its effects played at a tenth and its music at 1 %); more is full */
         vl = (int32_t)(v >> 8);
         vr = (int32_t)(v & 0xFFu);
+        vl = (vl > 64 ? 64 : vl) * 4;
+        vr = (vr > 64 ? 64 : vr) * 4;
     } else {
         uint32_t a = 0xDFF0A0u + 16u * n, v = qrx_mos_rd16(m, a + 8) & 0x7Fu;
         per = qrx_mos_rd16(m, a + 6);

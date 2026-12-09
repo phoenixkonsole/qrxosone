@@ -169,6 +169,7 @@ static int audio_open(void)
 {
     if (dev) return 1;
     if (audio_failed) return 0;
+    SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
         fprintf(stderr, "qrx-darwin: no audio: %s\n", SDL_GetError());
         audio_failed = 1;
