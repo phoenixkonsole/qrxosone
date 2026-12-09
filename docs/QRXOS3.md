@@ -809,3 +809,20 @@ AmiGameBoyCE and JMRIController in the guest; they needed no change. The commodi
 
 Identify's ListExp, Guru and Function run in the guest. AmbianceMC's interface works with
 the cursor keys ([picture](aminet/ambiancemc-qrxos3.png)).
+
+## NList hooks and methods, Execute, console task: ZodiTV (2026-12-09)
+
+- MUI bridge (qrx_mos_mui.c): NList.mcc's classic hooks get List's arguments. Those are
+  `MUIA_NList_DisplayHook`/`ConstructHook`/`DestructHook`/`CompareHook`, 0x9d510050 to
+  0x9d510053; for the display hook, array[-1] holds the entry position as an IPTR.
+  `MUIM_NList_InsertSingle`/`Insert`/`GetEntry` (0x9d510076/75/74) are translated like
+  List's (Insert with Flags after Pos). Before this, the entry's guest address reached NList
+  as a number, and QRXOS3 failed with a privilege violation as soon as the list drew it.
+  `MUIA_NList_Format` is a string.
+- dos `Execute` (-222) runs the command synchronously through `SystemTagList`, with NIL:
+  streams. `GetConsoleTask`/`SetConsoleTask`/`GetFileSysTask`/`SetFileSysTask`
+  (-510 … -528) are the process fields pr_ConsoleTask (164) and pr_FileSystemTask (168).
+- QRX OS One 64 has to ship TextEditor.mcc in SYS:Classes/Zune. build-linux.sh builds it
+  and build-qrxos64.sh copies all of Classes/Zune; an older image may lack it.
+
+ZodiTV opens its main window in the guest ([picture](aminet/zoditv-qrxos3.png)).

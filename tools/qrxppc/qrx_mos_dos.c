@@ -1926,6 +1926,25 @@ static uint32_t d_writechars(qrx_mos_t *m)
     return len;
 }
 
+/* Get/SetConsoleTask (pr_ConsoleTask 164), Get/SetFileSysTask (pr_FileSystemTask 168): the
+ * process' own fields; the Set functions return the old port */
+static uint32_t d_getconsoletask(qrx_mos_t *m) { return RD32(m->process + 164); }
+static uint32_t d_getfilesystask(qrx_mos_t *m) { return RD32(m->process + 168); }
+
+static uint32_t d_setconsoletask(qrx_mos_t *m)
+{
+    uint32_t old = RD32(m->process + 164);
+    WR32(m->process + 164, QRX_D(1));
+    return old;
+}
+
+static uint32_t d_setfilesystask(qrx_mos_t *m)
+{
+    uint32_t old = RD32(m->process + 168);
+    WR32(m->process + 168, QRX_D(1));
+    return old;
+}
+
 static uint32_t d_selectinput(qrx_mos_t *m)
 {
     uint32_t old = RD32(m->process + 156);
@@ -2856,6 +2875,17 @@ static uint32_t d_systemtaglist(qrx_mos_t *m)
 #endif
 }
 
+/* Execute(command D1, input D2, output D3): the command through SystemTagList, synchronously,
+ * with NIL: for its streams; DOSTRUE when it could be started */
+static uint32_t d_execute(qrx_mos_t *m)
+{
+    uint32_t d2 = QRX_D(2), rc;
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), 0);
+    rc = d_systemtaglist(m);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), d2);
+    return rc == (uint32_t)-1 ? 0u : (uint32_t)-1;
+}
+
 static uint32_t d_matchfirst(qrx_mos_t *m)
 {
     (void)m;
@@ -3211,6 +3241,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -594, "SetProgramDir", d_setstub, 0 },
     { -600, "GetProgramDir", d_getprogramdir, 0 },
     { -606, "SystemTagList", d_systemtaglist, 0 },
+    { -222, "Execute", d_execute, 0 },
     { -612, "AssignLock", d_assignlock, 0 },
     { -654, "LockDosList", d_lockdoslist, 0 },
     { -660, "UnLockDosList", d_unlockdoslist, 0 },
@@ -3233,6 +3264,10 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -840, "ParsePattern", d_parsepattern, 0 },
     { -846, "MatchPattern", d_matchpattern, 0 },
     { -858, "FreeArgs", d_freeargs, 0 },
+    { -510, "GetConsoleTask", d_getconsoletask, 0 },
+    { -516, "SetConsoleTask", d_setconsoletask, 0 },
+    { -522, "GetFileSysTask", d_getfilesystask, 0 },
+    { -528, "SetFileSysTask", d_setfilesystask, 0 },
     { -870, "FilePart", d_filepart, 0 },
     { -876, "PathPart", d_pathpart, 0 },
     { -882, "AddPart", d_addpart, 0 },

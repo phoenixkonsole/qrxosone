@@ -58,6 +58,16 @@ enum { MT_UINT = 0, MT_SINT, MT_STR, MT_OBJ, MT_STRARR, MT_HOOK, MT_PTR, MT_MIXE
 #define LT_M_Close 0x8002001Fu
 /* NListtree.mcc (AmiScord's channel tree): its nodes have the 32-bit layout of Listtree's
  * (MinNode, tn_Name 8, tn_Flags 12, tn_User 14), so they get the same mirrors */
+/* NList.mcc (mui/NList_mcc.h): the classic hooks take List's arguments (MUIA_List_*), and
+ * InsertSingle/Insert/GetEntry List's messages (Insert with flags after Pos) */
+#define NL_A_CompareHook 0x9d510050u
+#define NL_A_ConstructHook 0x9d510051u
+#define NL_A_DestructHook 0x9d510052u
+#define NL_A_DisplayHook 0x9d510053u
+#define NL_A_Format 0x9d510058u
+#define NL_M_GetEntry 0x9d510074u
+#define NL_M_Insert 0x9d510075u
+#define NL_M_InsertSingle 0x9d510076u
 #define NLT_A_Active 0xfec81201u
 #define NLT_A_ActiveList 0xfec81202u
 #define NLT_A_CloseHook 0xfec81203u
@@ -99,8 +109,9 @@ static int __attribute__((unused)) attr_kind(uint32_t id)
     case NLT_A_CloseHook: case NLT_A_ConstructHook: case NLT_A_DestructHook: case NLT_A_DisplayHook:
     case NLT_A_OpenHook: case NLT_A_CompareHook: case NLT_A_FindNameHook: case NLT_A_MultiTestHook:
     case NLT_A_CopyToClipHook: case NLT_A_FindUserDataHook:
+    case NL_A_CompareHook: case NL_A_ConstructHook: case NL_A_DestructHook: case NL_A_DisplayHook:
         return MT_HOOK;
-    case LT_A_Format: case NLT_A_Format:
+    case LT_A_Format: case NLT_A_Format: case NL_A_Format:
         return MT_STR;
     }
     while (lo <= hi) {
@@ -803,7 +814,8 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         }
     }
     switch (gh->attr) {
-    case QRX_MUIA_List_DisplayHook: {
+    case QRX_MUIA_List_DisplayHook:
+    case NL_A_DisplayHook: {
         /* (array A2, entry A1): the hook fills array[column] (and array[-1], the preparse) with
          * strings; a guest array of 32-bit pointers, copied in and back where it changed */
         enum { N = 32 };
@@ -815,7 +827,8 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
             return 0;
         /* array[-1]: the entry's position, which Zune's List writes as a ULONG
          * (*(ULONG *)(array - 1)): on the big-endian 64-bit host the slot's upper half */
-        before[0] = *(ULONG *)(ha - 1);
+        before[0] = gh->attr == NL_A_DisplayHook ? (uint32_t)(IPTR)ha[-1]   /* NList: an IPTR */
+                                                 : *(ULONG *)(ha - 1);
         WR32(ga, before[0]);
         for (i = 0; i < N; i++) {
             before[i + 1] = hook_arg(m, (IPTR)ha[i]);
@@ -872,14 +885,17 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         return (IPTR)(SIPTR)(int32_t)r;
     }
     case QRX_MUIA_List_ConstructHook:
-    case QRX_MUIA_List_DestructHook: {
+    case QRX_MUIA_List_DestructHook:
+    case NL_A_ConstructHook:
+    case NL_A_DestructHook: {
         /* (pool A2, entry A1): the program's pool must be a guest one; the new entry goes to
          * Zune as a host pointer, as the bridge passes inserted entries */
         uint32_t r;
         if (!gh->pool)
             gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
         r = qrx_mos_call_hook(m, gh->guest, gh->pool, hook_arg(m, a1));
-        return gh->attr == QRX_MUIA_List_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
+        return (gh->attr == QRX_MUIA_List_ConstructHook || gh->attr == NL_A_ConstructHook) && r ? (IPTR)G(r)
+                                                                                                 : (IPTR)r;
     }
     case LT_A_DisplayHook: {
         /* (array A2, MUIS node A1): as List's display hook, with the node's mirror */
@@ -923,6 +939,7 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
     case NLT_A_CopyToClipHook: case NLT_A_FindUserDataHook:
         return nlt_hook(gh, a2, a1);
     case QRX_MUIA_List_CompareHook:
+    case NL_A_CompareHook:
         /* (entry 2 A2, entry 1 A1) -> LONG */
         return (IPTR)(SIPTR)(int32_t)qrx_mos_call_hook(m, gh->guest, hook_arg(m, a2), hook_arg(m, a1));
     default:
@@ -1814,10 +1831,12 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         }
         break;
     case QRX_MUIM_List_InsertSingle:   /* Entry, Pos */
+    case NL_M_InsertSingle:
         a[1] = (IPTR)G(RD32(msg + 4));
         a[2] = (IPTR)(SIPTR)(int32_t)RD32(msg + 8);
         break;
-    case QRX_MUIM_List_Insert: {       /* Entries, Count, Pos */
+    case QRX_MUIM_List_Insert:         /* Entries, Count, Pos */
+    case NL_M_Insert: {                /* (NList: and Flags) */
         uint32_t ents = RD32(msg + 4);
         int32_t cnt = (int32_t)RD32(msg + 8);
         uint32_t k, n = cnt < 0 ? 0 : (uint32_t)cnt;
@@ -1831,9 +1850,12 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         a[1] = (IPTR)arr;
         a[2] = (IPTR)(SIPTR)cnt;
         a[3] = (IPTR)(SIPTR)(int32_t)RD32(msg + 12);
+        if (id == NL_M_Insert)
+            a[4] = RD32(msg + 16);
         break;
     }
-    case QRX_MUIM_List_GetEntry: {     /* Pos, APTR *Entry */
+    case QRX_MUIM_List_GetEntry:       /* Pos, APTR *Entry */
+    case NL_M_GetEntry: {
         IPTR e = 0, r;
         uint32_t store = RD32(msg + 8);
         a[1] = (IPTR)(SIPTR)(int32_t)RD32(msg + 4);
