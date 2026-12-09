@@ -187,13 +187,16 @@ static uint64_t g_one(qa_ctx *q) { (void)q; return 1; }
  * object has a native twin in the system's commodities.library: Exchange lists the commodity and sends
  * it its commands, and hotkeys (filters from input descriptions) fire. Their messages arrive at one
  * native port and become the program's own CxMsgs: CXM_IEVENT to the sender's port with its ID (a
- * CxSignal signals its task), CXM_COMMAND to the broker's port. Custom objects (CxCustom) and other
- * programs' windows stay out of reach. On Linux the objects exist and nothing fires. */
+ * CxSignal signals its task), CXM_COMMAND to the broker's port. A custom object (CxCustom) has a native custom twin that copies
+ * each input event into a ring and signals us; the program's function then runs here with its own
+ * copy of the event (what it changes in it does not reach the input stream). On Linux the objects
+ * exist and nothing fires. */
 #define CX_FILTER 1
 #define CX_SEND 3
 #define CX_SIGNAL 4
 #define CX_TRANSLATE 5
 #define CX_BROKER 6
+#define CX_CUSTOM 8
 #define CXM_IEVENT 0x20
 #define CXM_COMMAND 0x40
 #define MAXCX 256
@@ -203,6 +206,32 @@ static uint64_t g_one(qa_ctx *q) { (void)q; return 1; }
 #include <libraries/commodities.h>
 struct Library *CxBase;
 static struct MsgPort *cx_nport;
+/* CxCustom: the native action runs in input.device's task and only fills this ring */
+typedef struct { LONG id; UBYTE cls, sub; UWORD code, qual; WORD x, y; ULONG secs, micro; } cx_ev;
+#define CXRING 64
+static cx_ev cx_ring[CXRING];
+static volatile ULONG cx_rhead, cx_rtail;
+static struct Task *cx_task;
+AROS_UFH3(static void, cx_custom_action,
+          AROS_UFHA(CxMsg *, msg, A0),
+          AROS_UFHA(CxObj *, co, A1),
+          AROS_UFHA(struct Library *, base, A6))
+{
+    AROS_USERFUNC_INIT
+    struct InputEvent *ie = (struct InputEvent *)CxMsgData(msg);
+    ULONG h = cx_rhead;
+    (void)co; (void)base;
+    if (ie && h - cx_rtail < CXRING) {
+        cx_ev *e = &cx_ring[h % CXRING];
+        e->id = CxMsgID(msg); e->cls = ie->ie_Class; e->sub = ie->ie_SubClass;
+        e->code = ie->ie_Code; e->qual = ie->ie_Qualifier;
+        e->x = ie->ie_position.ie_xy.ie_x; e->y = ie->ie_position.ie_xy.ie_y;
+        e->secs = ie->ie_TimeStamp.tv_secs; e->micro = ie->ie_TimeStamp.tv_micro;
+        cx_rhead = h + 1;
+        if (cx_task && cx_nport) Signal(cx_task, 1UL << cx_nport->mp_SigBit);
+    }
+    AROS_USERFUNC_EXIT
+}
 #endif
 typedef struct {
     uint64_t o, parent;
@@ -240,6 +269,10 @@ static uint64_t cx_new(qa_ctx *q, uint32_t type, uint64_t a1, uint64_t a2)
             case CX_FILTER: cxo[i].n = CxFilter(a1 ? str : NULL); break;
             case CX_SEND: case CX_SIGNAL: cxo[i].n = CxSender(cx_nport, i); break;
             case CX_TRANSLATE: cxo[i].n = CxTranslate(NULL); break;
+            case CX_CUSTOM:
+                cx_task = FindTask(NULL);
+                cxo[i].n = CxCustom(cx_custom_action, i);
+                break;
             }
         }
     }
@@ -448,6 +481,37 @@ static int cx_native_msgs(qa_ctx *q)
     CxMsg *m;
     int got = 0;
     if (!cx_nport) return 0;
+    while (cx_rtail != cx_rhead) {          /* CxCustom: the program's function, one event at a time */
+        cx_ev e = cx_ring[cx_rtail % CXRING];
+        uint64_t o, ie, m2, args[2];
+        int P = q->is64 ? 8 : 4;
+        int ok, slot;
+        cx_rtail++;
+        if (e.id < 0 || e.id >= MAXCX || !cxo[e.id].o || cxo[e.id].type != CX_CUSTOM) continue;
+        o = cxo[e.id].o;
+        if (!(m2 = qa_alloc(q, CXMSG_OFF + 16 + 48, 1))) continue;
+        ie = m2 + CXMSG_OFF + 16;            /* the InputEvent: next, class, subclass, code, qualifier, */
+        {                                    /* the position union (pointer-aligned), timeval32 */
+            uint64_t u = (P + 6 + P - 1) & ~(uint64_t)(P - 1);
+            qa_wr8(q, ie + P, e.cls); qa_wr8(q, ie + P + 1, e.sub);
+            qa_wr16(q, ie + P + 2, e.code); qa_wr16(q, ie + P + 4, e.qual);
+            qa_wr16(q, ie + u, (uint16_t)e.x); qa_wr16(q, ie + u + 2, (uint16_t)e.y);
+            qa_wr32(q, ie + u + P, e.secs); qa_wr32(q, ie + u + P + 4, e.micro);
+        }
+        qa_wr16(q, m2 + L->Message_mn_Length, CXMSG_OFF + 16);
+        qa_wr32(q, m2 + CXMSG_OFF, CXM_IEVENT);
+        qa_wr32(q, m2 + CXMSG_OFF + 4, (uint32_t)qa_rd64(q, o + 16));
+        qa_wrptr(q, m2 + CXMSG_OFF + 8, ie);
+        for (slot = 0; slot < 64 && cxmsgs[slot]; slot++) ;
+        if (slot < 64) cxmsgs[slot] = m2;    /* so CxMsgType/ID/Data answer for it */
+        args[0] = m2; args[1] = o;
+        if (q->trace) qa_log(q, "commodity: custom function for object %ld, class %u code %u", (long)e.id, e.cls, e.code);
+        qa_call_guest(q, qa_rd64(q, o + 8), 2, args, &ok);
+        if (slot < 64) cxmsgs[slot] = 0;
+        qa_free(q, m2);
+        got = 1;
+        if (!ok) break;
+    }
     while ((m = (CxMsg *)GetMsg(cx_nport))) {
         ULONG t = CxMsgType(m);
         LONG id = CxMsgID(m);
@@ -1200,10 +1264,11 @@ int qa_gui_wait(qa_ctx *q)
         /* nothing can wake the program but a break (a commodity in the background) */
 #ifdef __AROS__
         {   /* or a MUI application's Zune signals (qrx_aros86_mui.c) */
-            ULONG got = Wait((1UL << 12) | qa_mui_hostmask(q) | cx_sigmask());     /* SIGBREAKF_CTRL_C */
+            ULONG got = Wait((1UL << 12) | qa_mui_hostmask(q) | cx_sigmask() | qa_rexx_sigmask());     /* SIGBREAKF_CTRL_C */
             if (got & (1UL << 12)) q->sig_recvd |= 1u << 12;
             qa_mui_got(q, (uint32_t)got);
             cx_native_msgs(q);
+            qa_rexx_msgs(q);
             return 1;
         }
 #else
@@ -2208,6 +2273,7 @@ static int native_msgs(qa_ctx *q)
     gui_t *g = G(q);
     int i, got = 0;
     got |= cx_native_msgs(q);
+    got |= qa_rexx_msgs(q);
     for (i = 0; i < MAXWIN; i++) {
         gwin_t *w = &g->w[i];
         struct IntuiMessage *im;
@@ -2259,6 +2325,7 @@ static int native_poll(qa_ctx *q, int timeout_ms)
     for (i = 0; i < MAXWIN; i++) if (g->w[i].used && g->w[i].nw) sigs |= 1UL << g->w[i].nw->UserPort->mp_SigBit;
     sigs |= qa_mui_hostmask(q);                 /* a MUI application's Zune signals */
     sigs |= cx_sigmask();                       /* commodity messages */
+    sigs |= qa_rexx_sigmask();                  /* ARexx commands at the program's public ports */
     if (!sigs) return 0;
     if (timeout_ms < 0) {
         ULONG got = Wait(sigs | SIGBREAKF_CTRL_C);
