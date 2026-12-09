@@ -3,8 +3,12 @@
 
 #ifdef __AROS__
 #include <proto/exec.h>
+#include <proto/dos.h>
 #include <dos/dosextens.h>
 #include <aros/libcall.h>
+#include <workbench/startup.h>
+#include <strings.h>
+extern struct WBStartup *WBenchMsg;
 #endif
 
 int qrx_os4_trace_after_loadseg;
@@ -21,7 +25,7 @@ static void on_term(int sig) { (void)sig; qrx_os4_headless_dump(); exit(130); } 
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--heartbeat ms] [--mem MiB] [--root dir] [--log file]\n"
+            "usage: %s [--info] [--trace] [--stats] [--wb] [--heartbeat ms] [--mem MiB] [--root dir] [--log file]\n"
             "          [--assign NAME=dir]... <amigaos4-program> [arguments...]\n",
             argv0);
 }
@@ -49,6 +53,63 @@ static uint8_t *read_file(const char *path, uint32_t *size)
 }
 
 static int qrx_main(int argc, char **argv);
+
+#ifdef __AROS__
+/* Started as an AmigaOS 4 program itself: dos.library's LoadSeg() gives a PowerPC ELF executable
+ * as C:QRXOS4 (tools/armithlon/aros-qrx, the foreign-program patch), so typing its name in a
+ * shell or double-clicking its icon runs it here. The program is the file the shell found
+ * (PROGDIR: and the command name) or the icon Workbench started (its WBStartup), as in
+ * QRXMorphOS. Returns 1 and the full path, or 0 when started as QRXOS4. */
+static int is_runner_name(const char *name)
+{
+    return strcasecmp((const char *)FilePart((CONST_STRPTR)name), "QRXOS4") == 0;
+}
+
+static int foreign_self(int argc, char *path, size_t len, int *wb)
+{
+    char name[256];
+    BPTR dir;
+    if (argc == 0 && WBenchMsg && WBenchMsg->sm_NumArgs > 0) {
+        struct WBArg *a = &WBenchMsg->sm_ArgList[0];
+        if (!a->wa_Name || is_runner_name((const char *)a->wa_Name) ||
+            !NameFromLock(a->wa_Lock, (STRPTR)path, (LONG)len) ||
+            !AddPart((STRPTR)path, (CONST_STRPTR)a->wa_Name, (ULONG)len))
+            return 0;
+        *wb = 1;
+        return 1;
+    }
+    if (argc == 0 || !GetProgramName((STRPTR)name, sizeof(name)) || !name[0] || is_runner_name(name))
+        return 0;
+    dir = GetProgramDir();
+    if (!dir || !NameFromLock(dir, (STRPTR)path, (LONG)len) ||
+        !AddPart((STRPTR)path, FilePart((CONST_STRPTR)name), (ULONG)len))
+        return 0;
+    return 1;
+}
+#endif
+
+/* Without --mem: guest memory by the program's size (Odyssey, 145 MB, runs in 800 MB), at most
+ * three quarters of the largest free block of this machine */
+static uint32_t auto_mem_mb(uint32_t file_size)
+{
+    uint32_t mb = QRX_MOS_DEFAULT_MEM >> 20;
+    if (file_size > (64u << 20))
+        mb = 800;
+    else if (file_size > (16u << 20))
+        mb = 500;
+    else if (file_size > (2u << 20))
+        mb = 256;
+#ifdef __AROS__
+    {
+        IPTR largest = AvailMem(MEMF_ANY | MEMF_LARGEST) / 4u * 3u;
+        if ((largest >> 20) < mb)
+            mb = (uint32_t)(largest >> 20);
+        if (mb < QRX_MOS_DEFAULT_MEM >> 20)
+            mb = QRX_MOS_DEFAULT_MEM >> 20;
+    }
+#endif
+    return mb;
+}
 
 #ifdef __AROS__
 /* The PowerPC program's hooks and MUI dispatchers run nested in QRXOS4's own C calls (Zune calls
@@ -93,18 +154,34 @@ static int qrx_main(int argc, char **argv)
 #endif
     static qrx_mos_t m;
     static qrx_os4_t o;
-    int info = 0, trace = 0, stats = 0, nojit = 0, i, rc, nassigns = 0;
+    int info = 0, trace = 0, stats = 0, nojit = 0, wb = 0, foreign = 0, i, rc, nassigns = 0;
     uint32_t heartbeat = 0;
-    uint32_t mem_mb = QRX_MOS_DEFAULT_MEM >> 20, size;
+    uint32_t mem_mb = 0, size;
     const char *root = NULL, *assigns[QRX_MOS_MAX_ASSIGNS], *path;
     char args[4096];
     size_t alen = 0;
     uint8_t *data;
     qrx_mos_status_t st;
+#ifdef __AROS__
+    static char self_path[1024];
 
+    foreign = foreign_self(argc, self_path, sizeof(self_path), &wb);
+#endif
+    (void)foreign;
+    /* the log of a program started by its name or icon (no options then): as --log */
+    if (getenv("QRX_OS4_LOG") && freopen(getenv("QRX_OS4_LOG"), "w", stderr)) {
+        static char logp[256];
+        snprintf(logp, sizeof(logp), "%s", getenv("QRX_OS4_LOG"));
+        qrx_os4_log_path = logp;
+        setvbuf(stderr, NULL, _IOLBF, 0);
+    }
+    i = 1;
+    if (!foreign)
     for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
         if (!strcmp(argv[i], "--info"))
             info = 1;
+        else if (!strcmp(argv[i], "--wb"))
+            wb = 1;
         else if (!strcmp(argv[i], "--trace"))
             trace = 1;
         else if (!strcmp(argv[i], "--trace-after-loadseg")) {
@@ -159,11 +236,18 @@ static int qrx_main(int argc, char **argv)
             return 2;
         }
     }
-    if (i >= argc) {
-        usage(argv[0]);
-        return 2;
+#ifdef __AROS__
+    if (foreign)
+        path = self_path;     /* its arguments are all the program's */
+    else
+#endif
+    {
+        if (i >= argc) {
+            usage(argc > 0 ? argv[0] : "QRXOS4");
+            return 2;
+        }
+        path = argv[i++];
     }
-    path = argv[i++];
     args[0] = 0;
     for (; i < argc; i++) {
         const char *a = argv[i];
@@ -181,6 +265,8 @@ static int qrx_main(int argc, char **argv)
         perror(path);
         return 20;
     }
+    if (!mem_mb)
+        mem_mb = auto_mem_mb(size);
     if (mem_mb < 8 || mem_mb > 2048) {
         fprintf(stderr, "--mem must be 8..2048\n");
         return 2;
@@ -194,6 +280,7 @@ static int qrx_main(int argc, char **argv)
         return 20;
     }
     m.trace = trace;
+    m.wb_start = wb || getenv("QRX_MOS_WB") != NULL;
     if (root)
         snprintf(m.root, sizeof(m.root), "%s", root);
     for (i = 0; i < nassigns; i++) {
