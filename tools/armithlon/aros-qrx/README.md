@@ -595,6 +595,18 @@ triangle after the first click.
   of a lock (a bus fault in examine). Longer names are now ERROR_OBJECT_NOT_FOUND on lookup and
   ERROR_INVALID_COMPONENT_NAME on create; the Fast File System keeps at most 30 characters.
 
+`aros-5b5fd4c-qrx-intuition-decor-switch.patch` (Intuition and `C:Decoration`): one look for all
+windows, switched while they are open. Stock AROS binds the decorator to a screen in `OpenScreen()`,
+so `ChangeDecoration()` only reached screens opened later. Now it rebinds every screen that follows
+the global decorator and its windows at once (exit, new objects, init, system gadgets laid out
+again, frames redrawn), keeping their border sizes so no layer changes; `DECORATION_DEFAULT` goes
+back to the built-in decorator. `DecorSwitchSem` keeps `OpenWindow()`/`OpenScreen()` from binding
+a window in the middle of a switch. `C:Decoration BUILTIN` returns to bare Intuition, the running
+Decoration keeps its first decorator (the classes later themes reuse), and `WindowTitleColors`
+gives plain titles in the theme's colours (active, inactive). The themes QRX, WIN and MAC
+(`../themes/make-themes.py`, drawn there, with the built-in decorator's border sizes) and AMI
+(bare Intuition) follow QRXDesktop's look (`qrx_decor_apply()` in `../desktop/qrx_shell.c`).
+
 `aros-5b5fd4c-qrx-foreign-programs.patch` (dos.library's `LoadSeg()`): programs of other systems
 start like native ones, by typing their name in a shell (also through `Path`, `Run` and scripts)
 or by double-clicking their icon. `LoadSeg()` looks at the first 20 bytes of the file and, for
