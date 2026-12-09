@@ -1138,6 +1138,8 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
     return t;
 }
 
+static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
+
 /* A host list of objects (MUIA_Group_ChildList, MUIA_Family_List,
  * MUIA_Application_WindowList) as a guest MinList of their proxies, linked
  * through the MinNode in front of each proxy (as BOOPSI's _Object): the
@@ -1170,6 +1172,9 @@ static uint32_t guest_object_list(qrx_mos_t *m, struct List *l)
         uint32_t g = proxy(m, o);
         if (!g)
             continue;
+        /* the children's MinMax and box as Zune has them now: a layout hook (MUILM_MINMAX runs
+         * after the children's AskMinMax) reads _minwidth(child), _maxheight(child)... */
+        sync_area(m, o, g);
         WR32(prev, g - 12);                 /* prev->mln_Succ */
         WR32(g - 12 + 4, prev);             /* node->mln_Pred */
         prev = g - 12;
