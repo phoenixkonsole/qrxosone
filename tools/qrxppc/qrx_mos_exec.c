@@ -2487,6 +2487,8 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -762, "CachePreDMA", f_nop, 0 },
     { -804, "NewPPCStackSwap", f_newppcstackswap, 0 },
     { -768, "CachePostDMA", f_nop, 0 },
+    { -774, "AddMemHandler", f_nop, 0 },     /* no low-memory handlers: memory never runs short this way */
+    { -780, "RemMemHandler", f_nop, 0 },
     { -906, "NewGetSystemAttrsA", f_newgetsystemattrs, 0 },
     /* SystemV entries: PPC callers read the function from the vector's address word */
     { -996, "FindTaskByPID", f_findtaskbypid, 1 },

@@ -316,7 +316,8 @@ static int int32_hook(x86cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa
 static int int64_hook(x64cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa_ctx *)c->user, (uint32_t)c->r[X64_RAX]); }
 
 /* --------------------------------------------------------------- libraries */
-static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib };
+static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
+                                          &qa_autoinit_lib, &qa_timer_dev };
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
 {
@@ -373,6 +374,8 @@ uint64_t qa_open_library(qa_ctx *q, const char *name, uint32_t version)
             return known[i]->version >= version ? make_lib(q, known[i]) : 0;
     {
         const qa_libdef *d = qa_crt_libdef(q, b);
+        if (d) return make_lib(q, d);
+        d = qa_gui_libdef(q, b, version);
         if (d) return make_lib(q, d);
     }
     qa_log(q, "OpenLibrary(\"%s\", %u): not available in QRXAROS86", name, version);

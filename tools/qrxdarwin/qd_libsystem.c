@@ -855,6 +855,54 @@ static void f_exit(qd_t *q)
 }
 static void f__exit(qd_t *q) { fflush(NULL); qd_exit(q, (int)A(0)); }
 static void f_abort(qd_t *q) { fprintf(stderr, "qrx-darwin: abort() from %08x\n", q->p.cpu.lr); qd_exit(q, 134); }
+/* dlopen/dlsym: PowerPC images (a program's own frameworks and plug-ins) are loaded like bundles; system
+ * libraries are our exports. Handles: image index + 1, or QD_DL_SYSTEM for a system library */
+#define QD_DL_SYSTEM 0x7FFF0000u
+static char dl_err[512];
+static uint32_t dl_err_ptr;
+static void f_dlopen(qd_t *q)
+{
+    const char *p = S(0);
+    if (!p) { RET(1); return; }                       /* the program */
+    char buf[4096], path[4096];
+    const char *h = qd_host_path(q, p, buf, sizeof buf);
+    snprintf(path, sizeof path, "%s", h ? h : p);
+    qd_fold_case(path);
+    int idx = (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) ? -1 : qd_load_bundle(q, path);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: dlopen %s -> %d\n", p, idx);
+    if (idx >= 0) { RET((uint32_t)idx + 1); return; }
+    if (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) { RET(QD_DL_SYSTEM); return; }
+    snprintf(dl_err, sizeof dl_err, "dlopen(%s): image not found", p);
+    RET(0);
+}
+static void f_dlsym(qd_t *q)
+{
+    const char *n = S(1);
+    if (!n) { RET(0); return; }
+    char b[512];
+    snprintf(b, sizeof b, "_%s", n);
+    uint32_t h = A(0), a = 0;
+    if (h && h != QD_DL_SYSTEM && h < 0x10000) a = qd_bundle_symbol(q, (int)h - 1, b);
+    if (!a && (h == QD_DL_SYSTEM || (int32_t)h < 0 || h == 1)) {   /* RTLD_DEFAULT/NEXT, the program: also our exports */
+        const qd_export_t *e = qd_lookup(b);
+        if (e) a = qd_system_symbol(q, b);
+    }
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: dlsym %x %s -> %08x\n", h, n, a);
+    if (!a) snprintf(dl_err, sizeof dl_err, "dlsym(%s): symbol not found", n);
+    RET(a);
+}
+static void f_dlerror(qd_t *q)
+{
+    if (!dl_err[0]) { RET(0); return; }
+    if (!dl_err_ptr) dl_err_ptr = qd_malloc(q, sizeof dl_err);
+    memcpy(qd_ptr(q, dl_err_ptr), dl_err, sizeof dl_err);
+    dl_err[0] = 0;
+    RET(dl_err_ptr);
+}
+static void f_dlclose(qd_t *q) { RET(0); }
+static void f_wait(qd_t *q) { if (A(0)) qd_w32(q, A(0), 0); RET((uint32_t)-1); }          /* no children */
+static void f_cxa_pure_virtual(qd_t *q) { fprintf(stderr, "qrx-darwin: pure virtual method called\n"); qd_exit(q, 134); }
+
 static void f_getenv(qd_t *q)
 {
     const char *v = getenv(S(0));
@@ -1011,11 +1059,18 @@ static void f_pthread_once(qd_t *q)
 
 /* ---- dyld, keymgr, cthreads, Mach: what crt1 and the C++ runtime ask for ---- */
 static uint32_t keymgr[16];
+/* __keymgr_global as on Mac OS X 10.4: +8 points to the keymgr info, whose 16-bit major version at +4 tells
+ * crt code (Opera's launcher) that __cxa_atexit exists (version 4) */
+static void init_keymgr_global(qd_t *q, uint32_t a)
+{
+    memset(qd_ptr(q, a), 0, 64);
+    qd_w32(q, a + 8, a + 16);
+    qd_w32(q, a + 16, 8);
+    qd_w16(q, a + 20, 4);
+}
 static void f_keymgr_get(qd_t *q) { RET(keymgr[A(0) & 15]); }
 static void f_keymgr_set(qd_t *q) { keymgr[A(0) & 15] = A(1); RET(0); }
 static void f_dyld_register(qd_t *q) { RET(0); }
-static void f_dyld_image_count(qd_t *q) { RET(1); }
-static void f_dyld_get_image_name(qd_t *q) { static uint32_t n; if (!n) n = qd_strdup(q, q->exe_path); RET(A(0) == 0 ? n : 0); }
 static void f_NSGetExecutablePath(qd_t *q)
 {
     size_t n = strlen(q->exe_path);
@@ -1181,12 +1236,14 @@ const qd_export_t qd_libsystem[] = {
     { "_mach_init_routine", NULL, 4, init_zero },         /* crt1 calls them when non-zero */
     { "__mach_init_routine", NULL, 4, init_zero },
     { "__cthread_init_routine", NULL, 4, init_zero },
-    { "___keymgr_global", NULL, 64, init_zero },
+    { "___keymgr_global", NULL, 64, init_keymgr_global },
     { "_mach_task_self_", NULL, 4, NULL },
     /* errno and process */
     { "___error", f_error }, { "_cerror", f_error },
     { "_exit", f_exit }, { "__exit", f__exit }, { "_abort", f_abort }, { "_atexit", f_atexit },
     { "___cxa_atexit", f_cxa_atexit }, { "___cxa_finalize", f_zero },
+    { "_wait", f_wait }, { "___cxa_pure_virtual", f_cxa_pure_virtual },
+    { "_dlopen", f_dlopen }, { "_dlsym", f_dlsym }, { "_dlerror", f_dlerror }, { "_dlclose", f_dlclose },
     { "_getenv", f_getenv }, { "_setenv", f_setenv }, { "_unsetenv", f_unsetenv },
     { "_getpid", f_getpid }, { "_getuid", f_getuid }, { "_geteuid", f_geteuid }, { "_getgid", f_getgid },
     { "_sleep", f_sleep }, { "_usleep", f_usleep }, { "_time", f_time }, { "_gettimeofday", f_gettimeofday },
@@ -1261,7 +1318,6 @@ const qd_export_t qd_libsystem[] = {
     { "___keymgr_dwarf2_register_sections", f_zero },
     { "__dyld_register_func_for_add_image", f_dyld_register }, { "__dyld_register_func_for_remove_image", f_dyld_register },
     { "__dyld_make_delayed_module_initializer_calls", f_zero }, { "__dyld_mod_term_funcs", f_zero },
-    { "__dyld_image_count", f_dyld_image_count }, { "__dyld_get_image_name", f_dyld_get_image_name },
     { "__NSGetExecutablePath", f_NSGetExecutablePath },
     { "_mach_task_self", f_mach_task_self }, { "_vm_allocate", f_vm_allocate }, { "_vm_deallocate", f_vm_deallocate },
     { "_mmap", f_mmap }, { "_munmap", f_munmap }, { "_getpagesize", f_getpagesize }, { "_sysctl", f_sysctl }, { "_sysctlbyname", f_sysctlbyname },
@@ -1278,7 +1334,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic };
+static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 

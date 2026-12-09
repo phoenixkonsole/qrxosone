@@ -1000,6 +1000,51 @@ const qrx_mos_libdef_t qrx_mos_version_lib = {
     "version.library", 47, 1, 64, version_funcs, 1
 };
 
+/* ----------------------------------------------------------------------- expansion.library */
+
+/* No Zorro boards in QRX OS One 64: ExpansionBase's BoardList (+60, made empty in make_library)
+ * stays empty, FindConfigDev finds nothing, and the bindings are free. identify.library and
+ * programs that look for boards (AmbianceMC) need it to open. */
+static uint32_t ex_allocconfigdev(qrx_mos_t *m)
+{
+    return qrx_mos_alloc(m, 68, 1u << 16);     /* struct ConfigDev, MEMF_CLEAR */
+}
+
+static uint32_t ex_freeconfigdev(qrx_mos_t *m)
+{
+    if (QRX_A(0))
+        qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static const qrx_mos_func_t expansion_funcs[] = {
+    { -30, "AddConfigDev", nop0, 0 },
+    { -36, "AddBootNode", nop0, 0 },
+    { -42, "AllocBoardMem", nop0, 0 },
+    { -48, "AllocConfigDev", ex_allocconfigdev, 0 },
+    { -54, "AllocExpansionMem", nop0, 0 },
+    { -60, "ConfigBoard", nop0, 0 },
+    { -66, "ConfigChain", nop0, 0 },
+    { -72, "FindConfigDev", nop0, 0 },
+    { -78, "FreeBoardMem", nop0, 0 },
+    { -84, "FreeConfigDev", ex_freeconfigdev, 0 },
+    { -90, "FreeExpansionMem", nop0, 0 },
+    { -96, "ReadExpansionByte", nop0, 0 },
+    { -102, "ReadExpansionRom", nop0, 0 },
+    { -108, "RemConfigDev", nop0, 0 },
+    { -114, "WriteExpansionByte", nop0, 0 },
+    { -120, "ObtainConfigBinding", nop0, 0 },
+    { -126, "ReleaseConfigBinding", nop0, 0 },
+    { -132, "SetCurrentBinding", nop0, 0 },
+    { -138, "GetCurrentBinding", nop0, 0 },
+    { -144, "MakeDosNode", nop0, 0 },
+    { -150, "AddDosNode", nop0, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_expansion_lib = {
+    "expansion.library", 40, 1, 100, expansion_funcs, sizeof(expansion_funcs) / sizeof(expansion_funcs[0])
+};
+
 /* ----------------------------------------------------------------------- asl.library */
 
 /* The requesters are guest blocks laid out as AmigaOS' (struct FileRequester: fr_File 4,

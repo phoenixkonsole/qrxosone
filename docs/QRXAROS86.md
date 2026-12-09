@@ -98,6 +98,51 @@ Amigram-ARM64 and WhatsAmi-arosrpi now get as far as their x86 builds: Amigram p
 messages and, as from the Workbench, stops at `intuition.library` ("gui window: cannot open core GUI
 libraries"); WhatsAmi runs its startup and stops at `intuition.library` too (phase 3).
 
+### i386 ABI v0 (2026-12-09)
+
+- **autoinit.library v2**: the startup that ABI v0 programs link opens it and calls the steps ABI v1
+  links statically (`compiler/autoinit/autoinit.conf` of the `alt-abiv0` branch): StdIOWinInit/Exit
+  (5/6), ProgramNameInit (7), CommandLineInit/Exit (8/9, argv split at blanks with `"..."` quoting),
+  FromWBInit/Exit (10/11; a Workbench start takes the WBStartup from `pr_MsgPort`), FromWBInit2 (12).
+
+Amigram-AROS (i386) now gets as far as the other builds: it prints its start messages ("telegram-amiga
+0.8 bootstrap" ... "data dir: PROGDIR:") and, as from the Workbench, stops at `intuition.library`;
+InstallerLG (i386) runs its start and stops at `muimaster.library` v19 (phase 3).
+
+### Phase 3: GUI (2026-12-09, started)
+
+- **GUI libraries** (`qrx_aros86_gui.c`): intuition, graphics, gadtools, layers, cybergraphics, diskfont,
+  asl, icon, workbench, datatypes, keymap, muimaster and commodities get their jump tables from
+  `aros86_vectors_gui.h` (`gen_conf.py`). i386 programs use the numbering of ABI v0 (the `alt-abiv0`
+  branch), which differs in intuition, graphics, layers and muimaster; x86_64 and AArch64 that of
+  ABI v1. The structures (Window, Screen, RastPort, IntuiMessage, TextFont, BitMap, DrawInfo,
+  NewWindow, ...) come from the AROS headers through `gen_layout.py`.
+- **Windows** draw into 32-bit surfaces on the host: pens through a 256-entry palette (SetRGB32,
+  ObtainBestPenA, ObtainPen, LoadRGB32), Move/Draw/PolyDraw/RectFill/EraseRect/SetRast/WritePixel/
+  ReadPixel/DrawEllipse, Text/TextLength/TextExtent/TextFit with the 8x8 glyphs (doubled from YSize
+  15; UTF-8 as '?'), AllocBitMap surfaces with BltBitMap/BltBitMapRastPort/ClipBlit/ScrollRaster, and
+  cybergraphics WritePixelArray(Alpha)/FillPixelArray/ReadPixelArray/WriteRGBPixel/ReadRGBPixel.
+- **QRX OS One 64**: each window is a native AROS window on QRXDesktop (title, drag bar, depth and
+  close gadgets); the surface goes there with WritePixelArray when the program waits, and the native
+  IDCMP messages come back as IntuiMessages on the window's UserPort (mouse coordinates translated,
+  VANILLAKEY through MapRawKey). EasyRequestArgs is a native requester.
+- **Waiting**: exec Wait/WaitPort with nothing pending waits for the native windows and for
+  timer.device; programs that poll (Delay, GetMsg) get the same input without blocking.
+- **Devices** (`qrx_aros86_dev.c`): OpenDevice/CloseDevice/DoIO/SendIO/CheckIO/WaitIO/AbortIO,
+  CreateIORequest/DeleteIORequest; timer.device (TR_ADDREQUEST for every unit, TR_GETSYSTIME, and its
+  library functions GetSysTime, AddTime, SubTime, CmpTime, ReadEClock).
+- **C runtime**: gettimeofday, localtime(_r), gmtime(_r), mktime, strftime, sscanf/vsscanf; time_t
+  is 32 bits on every AROS.
+- **Linux**: no display; `QRX_AROS86_SHOT=file.ppm` writes every window when the program has run
+  `QRX_AROS86_SECONDS` (default 3) with open windows, then it ends.
+
+Amigram (i386, x86_64 and AArch64) opens its window and draws its login screen; in QRX OS One 64
+it runs as a native window on QRXDesktop and reports that it cannot reach Telegram (bsdsocket.library
+is phase 4). WhatsAmi (AArch64) draws its whole main window (chat list, logo, status bar "No TCP/IP
+stack") and shows its requester natively.
+
+![Amigram (AROS i386) in QRX OS One 64](aminet/amigram-aros-i386-qrxaros86.png)
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.

@@ -600,11 +600,50 @@ static uint32_t l_strconvert(qrx_mos_t *m)
     return i;
 }
 
+/* FormatDate(locale A0, template A1, DateStamp A2, putCharFunc A3): the locale.library codes
+ * (%a %A %b %B %c %C %d %D %e %h %H %I %j %m %M %n %p %q %Q %r %R %S %t %T %U %w %W %x %X %y %Y %%)
+ * through strftime in English; each character, then the final NUL, goes to the guest hook
+ * (A0 hook, A2 locale, A1 character) */
+static uint32_t l_formatdate(qrx_mos_t *m)
+{
+    char fmt[256], out[512];
+    uint32_t ds = QRX_A(2), hook = QRX_A(3), loc = QRX_A(0);
+    struct tm tm;
+    time_t t;
+    size_t i, o = 0;
+    if (!QRX_A(1) || !ds || !hook)
+        return 0;
+    qrx_mos_str(m, QRX_A(1), fmt, sizeof(fmt));
+    t = (time_t)252460800 + (time_t)qrx_mos_rd32(m, ds) * 86400 + (time_t)qrx_mos_rd32(m, ds + 4) * 60 +
+        (time_t)(qrx_mos_rd32(m, ds + 8) / 50);   /* 1978-01-01 */
+    gmtime_r(&t, &tm);
+    for (i = 0; fmt[i] && o + 64 < sizeof(out); i++) {
+        char f[4] = "%", c = fmt[i + 1];
+        if (fmt[i] != '%' || !c) {
+            out[o++] = fmt[i];
+            continue;
+        }
+        i++;
+        switch (c) {    /* the Amiga's own codes; the rest mean the same in strftime */
+        case 'q': o += (size_t)snprintf(out + o, sizeof(out) - o, "%d", tm.tm_hour); continue;
+        case 'Q': o += (size_t)snprintf(out + o, sizeof(out) - o, "%d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12); continue;
+        case 'C': f[1] = 'c'; break;
+        default: f[1] = c; break;
+        }
+        o += strftime(out + o, sizeof(out) - o, f, &tm);
+    }
+    for (i = 0; i < o; i++)
+        qrx_mos_call_hook(m, hook, loc, (uint8_t)out[i]);
+    qrx_mos_call_hook(m, hook, loc, 0);
+    return 0;
+}
+
 static const qrx_mos_func_t locale_funcs[] = {
     { -36, "CloseCatalog", i_nop, 0 },
     { -42, "CloseLocale", i_nop, 0 },
     { -48, "ConvToLower", l_convtolower, 0 },
     { -54, "ConvToUpper", l_convtoupper, 0 },
+    { -60, "FormatDate", l_formatdate, 0 },
     { -72, "GetCatalogStr", l_getcatalogstr, 0 },
     { -78, "GetLocaleStr", l_getlocalestr, 0 },
     { -84, "IsAlNum", l_isalnum, 0 },
@@ -650,6 +689,10 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_tinygl_lib,
     &qrx_mos_powersdl_lib,
     &qrx_mos_powersdl_mixer_lib,
+    &qrx_mos_sdl2_lib,
+    &qrx_mos_sdl2_image_lib,
+    &qrx_mos_sdl2_mixer_lib,
+    &qrx_mos_sdl2_ttf_lib,
     &qrx_mos_z_lib,
     &qrx_mos_screennotify_lib,
     &qrx_mos_random_lib,
@@ -678,6 +721,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_lowlevel_lib,
     &qrx_mos_nonvolatile_lib,
     &qrx_mos_version_lib,
+    &qrx_mos_expansion_lib,
     &qrx_mos_console_dev,
 };
 

@@ -22,6 +22,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <strings.h>
+#include <time.h>
 
 #if defined(__AROS__)
 #include <proto/exec.h>
@@ -115,7 +117,7 @@ const qrx_mos_libdef_t qrx_mos_tinygl_lib = {
 #define EVQ 128u
 
 typedef struct {
-    uint8_t ev[20];
+    uint8_t ev[56];             /* SDL 1.2's (20 bytes) or SDL2's */
 } sdl_event_t;
 
 typedef struct {
@@ -152,6 +154,7 @@ static struct {
     size_t frame_size;
     uint32_t strs[8];
     uint32_t version;
+    int v2;                     /* sdl2.library's window: its events in SDL2's layout */
 } S;
 
 static void set_error(qrx_mos_t *m, const char *s)
@@ -758,10 +761,17 @@ static __attribute__((unused)) uint32_t mod_of(uint32_t sym)
 }
 
 static void mix_pump(qrx_mos_t *m);
+static void audio2_pump(qrx_mos_t *m);
+static void ev2_key(int up, unsigned raw, uint32_t sym);
+static void ev2_motion(int x, int y, int dx, int dy);
+static void ev2_button(int up, unsigned b, int x, int y);
+static void ev2_quit(void);
+static void ev2_focus(int in);
 
 static void pump(qrx_mos_t *m)
 {
     mix_pump(m);
+    audio2_pump(m);
 #if defined(__AROS__)
     uint32_t port, msg;
     qrx_mos_gui_pump(m);
@@ -791,7 +801,10 @@ static void pump(qrx_mos_t *m)
             e.ev[8] = (uint8_t)(sym >> 24); e.ev[9] = (uint8_t)(sym >> 16); e.ev[10] = (uint8_t)(sym >> 8); e.ev[11] = (uint8_t)sym;
             e.ev[14] = (uint8_t)(S.mod >> 8); e.ev[15] = (uint8_t)S.mod;
             if (sym < 128 && !up) { e.ev[16] = 0; e.ev[17] = (uint8_t)sym; }
-            push(&e);
+            if (S.v2)
+                ev2_key(up, code & 0x7Fu, sym);
+            else
+                push(&e);
             break;
         }
         case IDCMP_MOUSEMOVE:
@@ -801,9 +814,12 @@ static void pump(qrx_mos_t *m)
             e.ev[6] = (uint8_t)(my >> 8); e.ev[7] = (uint8_t)my;
             e.ev[8] = (uint8_t)((mx - S.mx) >> 8); e.ev[9] = (uint8_t)(mx - S.mx);
             e.ev[10] = (uint8_t)((my - S.my) >> 8); e.ev[11] = (uint8_t)(my - S.my);
+            if (S.v2)
+                ev2_motion(mx, my, mx - S.mx, my - S.my);
+            else
+                push(&e);
             S.mx = mx;
             S.my = my;
-            push(&e);
             break;
         case IDCMP_MOUSEBUTTONS: {
             unsigned b = (code & 0x7F) == 0x68 ? 1 : (code & 0x7F) == 0x69 ? 3 : (code & 0x7F) == 0x6A ? 2 : 0;
@@ -821,12 +837,18 @@ static void pump(qrx_mos_t *m)
             e.ev[6] = (uint8_t)(my >> 8); e.ev[7] = (uint8_t)my;
             S.mx = mx;
             S.my = my;
-            push(&e);
+            if (S.v2)
+                ev2_button(up, b, mx, my);
+            else
+                push(&e);
             break;
         }
         case IDCMP_CLOSEWINDOW:
             e.ev[0] = 12;                    /* SDL_QUIT */
-            push(&e);
+            if (S.v2)
+                ev2_quit();
+            else
+                push(&e);
             break;
         case IDCMP_ACTIVEWINDOW:
         case IDCMP_INACTIVEWINDOW:
@@ -834,7 +856,10 @@ static void pump(qrx_mos_t *m)
             e.ev[0] = 1;                     /* SDL_ACTIVEEVENT */
             e.ev[1] = (uint8_t)S.focus;
             e.ev[2] = 2 | 4;                 /* SDL_APPINPUTFOCUS | SDL_APPACTIVE */
-            push(&e);
+            if (S.v2)
+                ev2_focus(S.focus);
+            else
+                push(&e);
             break;
         }
         qrx_mos_gui_reply(m, msg);
@@ -2083,3 +2108,1891 @@ uint32_t S_glGetFloatv(qrx_mos_t *m)
     return 0;
 }
 #endif
+
+/* --------------------------------------------------------------------------- sdl2.library */
+
+/* MorphOS' SDL2 port (sdl2.library 53): the vectors of its sdl2_lib.fd, the base in r12 and the
+ * arguments from r3 on (SDL_InitTGL, SDL_InitTGL2, SDL_SetExitPointer: the base in r3). One
+ * window; events in SDL2's layout from the same IntuiMessages as above; the 2D renderer draws
+ * into a host frame (textures are host ARGB copies) that RenderPresent writes to the window;
+ * OpenGL goes through the GL door like powersdl's; the audio device calls the program's
+ * callback whenever the program comes by and mixes its frames into the board's audio ring. */
+
+const qrx_mos_libdef_t qrx_mos_sdl2_lib = {
+    "sdl2.library", 53, 30, 256, sdl2_funcs, sizeof(sdl2_funcs) / sizeof(sdl2_funcs[0])
+};
+
+#define SDL2_WINDOW_FULLSCREEN 0x1u
+#define SDL2_WINDOW_OPENGL 0x2u
+#define SDL2_WINDOW_SHOWN 0x4u
+#define SDL2_WINDOW_INPUT_FOCUS 0x200u
+#define SDL2_WINDOW_MOUSE_FOCUS 0x400u
+#define PF_ARGB8888 0x16362004u
+#define PF_RGB888 0x16161804u
+#define PF_RGBA8888 0x16462004u
+#define PF_ABGR8888 0x16762004u
+#define PF_BGRA8888 0x16862004u
+#define PF_RGB565 0x15151002u
+#define PF_RGB555 0x15131502u
+#define PF_ARGB1555 0x15331002u
+#define PF_RGB24 0x17101803u
+#define PF_BGR24 0x17401803u
+#define NTEX 128
+
+typedef struct {
+    uint32_t g;                 /* the guest handle */
+    uint32_t fmt;
+    int w, h;
+    uint32_t *px;               /* 0xAARRGGBB */
+    int blend;
+    uint8_t mod[4];             /* color and alpha modulation */
+} tex2_t;
+
+static struct {
+    uint32_t glc_var, tgl_var;  /* the program's __tglContext and TinyGLBase (SDL_InitTGL) */
+    uint32_t win;               /* the SDL_Window (guest handle), its window and size */
+    int ww, wh;
+    uint32_t wflags;
+    uint32_t glctx;
+    uint32_t ren;               /* the renderer, its frame and logical size */
+    uint32_t *frame;
+    int fw, fh, lw, lh;
+    uint8_t dc[4];
+    tex2_t tex[NTEX];
+    int aopen, apaused;         /* the audio device */
+    uint32_t cb, ud, freq, afmt, ach, asamples, abuf, alen;
+    double aphase;
+    uint32_t err;
+    uint64_t t0;
+    uint32_t hints[32][2];      /* name, value (guest strings) */
+    unsigned nhints;
+} T;
+
+#define R12ARG(n) R(3 + (n))
+
+/* SDL2 events: type 0, timestamp 4, windowID 8 */
+static void ev2_head(sdl_event_t *e, uint32_t type)
+{
+    uint32_t ts;
+    memset(e, 0, sizeof(*e));
+    if (!T.t0)
+        T.t0 = qrx_mos_now_ms();
+    ts = (uint32_t)(qrx_mos_now_ms() - T.t0);
+    e->ev[0] = (uint8_t)(type >> 24); e->ev[1] = (uint8_t)(type >> 16); e->ev[2] = (uint8_t)(type >> 8); e->ev[3] = (uint8_t)type;
+    e->ev[4] = (uint8_t)(ts >> 24); e->ev[5] = (uint8_t)(ts >> 16); e->ev[6] = (uint8_t)(ts >> 8); e->ev[7] = (uint8_t)ts;
+    e->ev[11] = 1;
+}
+
+static void be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+
+/* the SDL_Scancode (USB HID usage) of an Amiga raw key */
+static uint32_t scancode(unsigned raw)
+{
+    static const uint8_t row1[] = { 53, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46, 49 },
+        row2[] = { 20, 26, 8, 21, 23, 28, 24, 12, 18, 19, 47, 48 },
+        row3[] = { 4, 22, 7, 9, 10, 11, 13, 14, 15, 51, 52 },
+        row4[] = { 29, 27, 6, 25, 5, 17, 16, 54, 55, 56 };
+    if (raw <= 0x0D) return row1[raw];
+    if (raw >= 0x10 && raw <= 0x1B) return row2[raw - 0x10];
+    if (raw >= 0x20 && raw <= 0x2A) return row3[raw - 0x20];
+    if (raw >= 0x31 && raw <= 0x3A) return row4[raw - 0x31];
+    if (raw >= 0x50 && raw <= 0x59) return 58 + (raw - 0x50);
+    switch (raw) {
+    case 0x0F: return 98;
+    case 0x1D: return 89; case 0x1E: return 90; case 0x1F: return 91;
+    case 0x2D: return 92; case 0x2E: return 93; case 0x2F: return 94;
+    case 0x3D: return 95; case 0x3E: return 96; case 0x3F: return 97;
+    case 0x3C: return 99; case 0x5C: return 84; case 0x5D: return 85; case 0x4A: return 86; case 0x5E: return 87;
+    case 0x43: return 88;
+    case 0x40: return 44; case 0x41: return 42; case 0x42: return 43; case 0x44: return 40; case 0x45: return 41;
+    case 0x46: return 76;
+    case 0x4C: return 82; case 0x4D: return 81; case 0x4E: return 79; case 0x4F: return 80;
+    case 0x5F: return 117;
+    case 0x60: return 225; case 0x61: return 229; case 0x62: return 57; case 0x63: return 224;
+    case 0x64: return 226; case 0x65: return 230; case 0x66: return 227; case 0x67: return 231;
+    case 0x6B: return 118;
+    }
+    return 0;
+}
+
+static __attribute__((unused)) void ev2_key(int up, unsigned raw, uint32_t sym)
+{
+    sdl_event_t e;
+    uint32_t sc = scancode(raw);
+    ev2_head(&e, up ? 0x301u : 0x300u);
+    e.ev[12] = up ? 0 : 1;
+    be32(e.ev + 16, sc);
+    be32(e.ev + 20, sym < 128 ? sym : (sc | 0x40000000u));
+    e.ev[24] = (uint8_t)(S.mod >> 8);
+    e.ev[25] = (uint8_t)S.mod;
+    push(&e);
+}
+
+/* window coordinates to the renderer's logical ones */
+static void logical(int *x, int *y)
+{
+    if (T.ren && T.lw > 0 && T.lh > 0 && T.ww > 0 && T.wh > 0) {
+        double sx = (double)T.ww / T.lw, sy = (double)T.wh / T.lh, sc = sx < sy ? sx : sy;
+        int ox = (int)((T.ww - T.lw * sc) / 2), oy = (int)((T.wh - T.lh * sc) / 2);
+        *x = (int)((*x - ox) / sc);
+        *y = (int)((*y - oy) / sc);
+    }
+}
+
+static __attribute__((unused)) void ev2_motion(int x, int y, int dx, int dy)
+{
+    sdl_event_t e;
+    ev2_head(&e, 0x400u);
+    logical(&x, &y);
+    be32(e.ev + 16, S.buttons);
+    be32(e.ev + 20, (uint32_t)x);
+    be32(e.ev + 24, (uint32_t)y);
+    be32(e.ev + 28, (uint32_t)dx);
+    be32(e.ev + 32, (uint32_t)dy);
+    push(&e);
+}
+
+static __attribute__((unused)) void ev2_button(int up, unsigned b, int x, int y)
+{
+    sdl_event_t e;
+    ev2_head(&e, up ? 0x402u : 0x401u);
+    logical(&x, &y);
+    e.ev[16] = (uint8_t)b;
+    e.ev[17] = up ? 0 : 1;
+    e.ev[18] = 1;
+    be32(e.ev + 20, (uint32_t)x);
+    be32(e.ev + 24, (uint32_t)y);
+    push(&e);
+}
+
+static __attribute__((unused)) void ev2_quit(void)
+{
+    sdl_event_t e;
+    ev2_head(&e, 0x200u);
+    e.ev[12] = 14;                      /* SDL_WINDOWEVENT_CLOSE */
+    push(&e);
+    ev2_head(&e, 0x100u);               /* SDL_QUIT */
+    push(&e);
+}
+
+static __attribute__((unused)) void ev2_focus(int in)
+{
+    sdl_event_t e;
+    ev2_head(&e, 0x200u);
+    e.ev[12] = in ? 12 : 13;            /* SDL_WINDOWEVENT_FOCUS_GAINED / _LOST */
+    push(&e);
+}
+
+static void set_error2(qrx_mos_t *m, const char *s)
+{
+    set_error(m, s);
+}
+
+/* ------------------------------------------------------------------- startup, init, errors */
+
+uint32_t S2_SDL_InitTGL(qrx_mos_t *m)
+{
+    T.glc_var = R(4);
+    T.tgl_var = R(5);
+    return 0;
+}
+uint32_t S2_SDL_InitTGL2(qrx_mos_t *m) { return S2_SDL_InitTGL(m); }
+uint32_t S2_SDL_SetExitPointer(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_Init(qrx_mos_t *m) { (void)m; S.v2 = 1; if (!T.t0) T.t0 = qrx_mos_now_ms(); return 0; }
+uint32_t S2_SDL_InitSubSystem(qrx_mos_t *m) { return S2_SDL_Init(m); }
+uint32_t S2_SDL_QuitSubSystem(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_WasInit(qrx_mos_t *m) { return R(3) ? R(3) : 0x7231u; }
+uint32_t S2_SDL_SetMainReady(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GetPlatform(qrx_mos_t *m)
+{
+    if (!T.err)
+        T.err = qrx_mos_perm_str(m, "MorphOS");
+    return T.err;
+}
+uint32_t S2_SDL_GetError(qrx_mos_t *m)
+{
+    if (!S.err)
+        set_error(m, "");
+    return S.err;
+}
+uint32_t S2_SDL_ClearError(qrx_mos_t *m) { set_error(m, ""); return 0; }
+uint32_t S2_SDL_SetHint(qrx_mos_t *m)
+{
+    char n[128];
+    unsigned i;
+    qrx_mos_str(m, R(3), n, sizeof(n));
+    for (i = 0; i < T.nhints; i++) {
+        char k[128];
+        qrx_mos_str(m, T.hints[i][0], k, sizeof(k));
+        if (!strcmp(k, n))
+            break;
+    }
+    if (i == T.nhints) {
+        if (T.nhints == 32)
+            return 0;
+        T.hints[T.nhints][0] = qrx_mos_perm_str(m, n);
+        T.nhints++;
+    }
+    {
+        char v[256];
+        qrx_mos_str(m, R(4), v, sizeof(v));
+        T.hints[i][1] = qrx_mos_perm_str(m, v);
+    }
+    return 1;
+}
+uint32_t S2_SDL_SetHintWithPriority(qrx_mos_t *m) { return S2_SDL_SetHint(m); }
+uint32_t S2_SDL_GetHint(qrx_mos_t *m)
+{
+    char n[128];
+    unsigned i;
+    qrx_mos_str(m, R(3), n, sizeof(n));
+    for (i = 0; i < T.nhints; i++) {
+        char k[128];
+        qrx_mos_str(m, T.hints[i][0], k, sizeof(k));
+        if (!strcmp(k, n))
+            return T.hints[i][1];
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------- memory and strings */
+
+uint32_t S2_SDL_malloc(qrx_mos_t *m) { return qrx_mos_alloc(m, R(3) ? R(3) : 1, 0); }
+uint32_t S2_SDL_calloc(qrx_mos_t *m) { uint32_t n = R(3) * R(4); return qrx_mos_alloc(m, n ? n : 1, CLEAR); }
+uint32_t S2_SDL_free(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+uint32_t S2_SDL_realloc(qrx_mos_t *m)
+{
+    uint32_t old = R(3), n = R(4), p, have;
+    if (!old)
+        return qrx_mos_alloc(m, n ? n : 1, 0);
+    if (!n) {
+        qrx_mos_dealloc(m, old);
+        return 0;
+    }
+    have = qrx_mos_alloc_size(m, old);
+    if (have >= n)
+        return old;
+    p = qrx_mos_alloc(m, n, 0);
+    if (p) {
+        memmove(m->mem + p, m->mem + old, have);
+        qrx_mos_dealloc(m, old);
+    }
+    return p;
+}
+uint32_t S2_SDL_memset(qrx_mos_t *m) { if (R(5)) memset(m->mem + R(3), (int)R(4), R(5)); return R(3); }
+uint32_t S2_SDL_memcpy(qrx_mos_t *m) { if (R(5)) memmove(m->mem + R(3), m->mem + R(4), R(5)); return R(3); }
+uint32_t S2_SDL_memmove(qrx_mos_t *m) { return S2_SDL_memcpy(m); }
+uint32_t S2_SDL_memcmp(qrx_mos_t *m) { return R(5) ? (uint32_t)memcmp(m->mem + R(3), m->mem + R(4), R(5)) : 0; }
+uint32_t S2_SDL_strlen(qrx_mos_t *m) { return R(3) ? (uint32_t)qrx_mos_strlen(m, R(3)) : 0; }
+uint32_t S2_SDL_strlcpy(qrx_mos_t *m)
+{
+    uint32_t d = R(3), s = R(4), n = R(5), len = qrx_mos_strlen(m, s);
+    if (n) {
+        uint32_t k = len < n - 1 ? len : n - 1;
+        memmove(m->mem + d, m->mem + s, k);
+        WR8(d + k, 0);
+    }
+    return len;
+}
+uint32_t S2_SDL_strlcat(qrx_mos_t *m)
+{
+    uint32_t d = R(3), s = R(4), n = R(5), dl = qrx_mos_strlen(m, d), sl = qrx_mos_strlen(m, s);
+    if (dl < n) {
+        uint32_t k = sl < n - dl - 1 ? sl : n - dl - 1;
+        memmove(m->mem + d + dl, m->mem + s, k);
+        WR8(d + dl + k, 0);
+    }
+    return dl + sl;
+}
+uint32_t S2_SDL_strdup(qrx_mos_t *m)
+{
+    uint32_t len = qrx_mos_strlen(m, R(3)), p = qrx_mos_alloc(m, len + 1, 0);
+    if (p)
+        memmove(m->mem + p, m->mem + R(3), len + 1);
+    return p;
+}
+uint32_t S2_SDL_strchr(qrx_mos_t *m)
+{
+    uint32_t p = R(3);
+    uint8_t c = (uint8_t)R(4), x;
+    for (;; p++) {
+        x = RD8(p);
+        if (x == c)
+            return p;
+        if (!x)
+            return 0;
+    }
+}
+uint32_t S2_SDL_strcmp(qrx_mos_t *m)
+{
+    char a[1024], b[1024];
+    qrx_mos_str(m, R(3), a, sizeof(a));
+    qrx_mos_str(m, R(4), b, sizeof(b));
+    return (uint32_t)strcmp(a, b);
+}
+uint32_t S2_SDL_strncmp(qrx_mos_t *m)
+{
+    char a[1024], b[1024];
+    qrx_mos_str(m, R(3), a, sizeof(a));
+    qrx_mos_str(m, R(4), b, sizeof(b));
+    return (uint32_t)strncmp(a, b, R(5));
+}
+uint32_t S2_SDL_strcasecmp(qrx_mos_t *m)
+{
+    char a[1024], b[1024];
+    qrx_mos_str(m, R(3), a, sizeof(a));
+    qrx_mos_str(m, R(4), b, sizeof(b));
+    return (uint32_t)strcasecmp(a, b);
+}
+uint32_t S2_SDL_strncasecmp(qrx_mos_t *m)
+{
+    char a[1024], b[1024];
+    qrx_mos_str(m, R(3), a, sizeof(a));
+    qrx_mos_str(m, R(4), b, sizeof(b));
+    return (uint32_t)strncasecmp(a, b, R(5));
+}
+uint32_t S2_SDL_abs(qrx_mos_t *m) { return (int32_t)R(3) < 0 ? -R(3) : R(3); }
+uint32_t S2_SDL_isdigit(qrx_mos_t *m) { return R(3) >= '0' && R(3) <= '9'; }
+uint32_t S2_SDL_isspace(qrx_mos_t *m) { return R(3) == ' ' || (R(3) >= 9 && R(3) <= 13); }
+uint32_t S2_SDL_toupper(qrx_mos_t *m) { return R(3) >= 'a' && R(3) <= 'z' ? R(3) - 32 : R(3); }
+uint32_t S2_SDL_tolower(qrx_mos_t *m) { return R(3) >= 'A' && R(3) <= 'Z' ? R(3) + 32 : R(3); }
+
+/* ------------------------------------------------------------------------- time and CPU */
+
+uint32_t S2_SDL_GetTicks(qrx_mos_t *m)
+{
+    (void)m;
+    if (!T.t0)
+        T.t0 = qrx_mos_now_ms();
+    return (uint32_t)(qrx_mos_now_ms() - T.t0);
+}
+uint32_t S2_SDL_GetTicks64(qrx_mos_t *m)
+{
+    uint64_t t;
+    if (!T.t0)
+        T.t0 = qrx_mos_now_ms();
+    t = qrx_mos_now_ms() - T.t0;
+    R(4) = (uint32_t)t;                 /* a 64-bit result: r3 (high), r4 (low) */
+    return (uint32_t)(t >> 32);
+}
+uint32_t S2_SDL_GetPerformanceCounter(qrx_mos_t *m)
+{
+    struct timespec ts;
+    uint64_t t;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    t = (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    R(4) = (uint32_t)t;
+    return (uint32_t)(t >> 32);
+}
+uint32_t S2_SDL_GetPerformanceFrequency(qrx_mos_t *m) { R(4) = 1000000u; return 0; }
+uint32_t S2_SDL_Delay(qrx_mos_t *m) { sleep_ms(m, R(3)); return 0; }
+uint32_t S2_SDL_GetCPUCount(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_GetCPUCacheLineSize(qrx_mos_t *m) { (void)m; return 32; }
+uint32_t S2_SDL_HasAltiVec(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GetSystemRAM(qrx_mos_t *m) { (void)m; return 1024; }
+
+/* ----------------------------------------------------------------------------- events */
+
+uint32_t S2_SDL_PollEvent(qrx_mos_t *m)
+{
+    uint32_t ev = R(3);
+    pump(m);
+    if (S.qh == S.qt)
+        return 0;
+    if (ev) {
+        qrx_mos_put(m, ev, S.q[S.qh].ev, 56);
+        S.qh = (S.qh + 1u) % EVQ;
+    }
+    return 1;
+}
+uint32_t S2_SDL_WaitEvent(qrx_mos_t *m)
+{
+    uint32_t ev = R(3);
+    while (!m->exited) {
+        R(3) = ev;
+        if (S2_SDL_PollEvent(m))
+            return 1;
+        sleep_ms(m, 10);
+    }
+    return 0;
+}
+uint32_t S2_SDL_WaitEventTimeout(qrx_mos_t *m)
+{
+    uint32_t ev = R(3);
+    uint64_t end = qrx_mos_now_ms() + R(4);
+    while (!m->exited) {
+        R(3) = ev;
+        if (S2_SDL_PollEvent(m))
+            return 1;
+        if (qrx_mos_now_ms() >= end)
+            return 0;
+        sleep_ms(m, 5);
+    }
+    return 0;
+}
+uint32_t S2_SDL_PumpEvents(qrx_mos_t *m) { pump(m); return 0; }
+uint32_t S2_SDL_HasEvent(qrx_mos_t *m) { (void)m; return S.qh != S.qt; }
+uint32_t S2_SDL_FlushEvent(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_FlushEvents(qrx_mos_t *m) { (void)m; S.qh = S.qt; return 0; }
+uint32_t S2_SDL_SetEventFilter(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_EventState(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_StartTextInput(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_StopTextInput(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GetModState(qrx_mos_t *m) { (void)m; return S.mod; }
+uint32_t S2_SDL_GetKeyboardFocus(qrx_mos_t *m) { (void)m; return T.win; }
+uint32_t S2_SDL_GetMouseFocus(qrx_mos_t *m) { (void)m; return T.win; }
+uint32_t S2_SDL_GetMouseState(qrx_mos_t *m)
+{
+    int x = S.mx, y = S.my;
+    logical(&x, &y);
+    if (R(3)) WR32(R(3), (uint32_t)x);
+    if (R(4)) WR32(R(4), (uint32_t)y);
+    return S.buttons;
+}
+uint32_t S2_SDL_ShowCursor(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_SetRelativeMouseMode(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_CreateSystemCursor(qrx_mos_t *m) { return qrx_mos_alloc(m, 16, CLEAR); }
+uint32_t S2_SDL_CreateColorCursor(qrx_mos_t *m) { return qrx_mos_alloc(m, 16, CLEAR); }
+uint32_t S2_SDL_CreateCursor(qrx_mos_t *m) { return qrx_mos_alloc(m, 16, CLEAR); }
+uint32_t S2_SDL_SetCursor(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_FreeCursor(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+
+/* joysticks and game controllers: none */
+uint32_t S2_SDL_NumJoysticks(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_JoystickOpen(qrx_mos_t *m) { set_error2(m, "No joysticks"); return 0; }
+uint32_t S2_SDL_JoystickClose(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_JoystickEventState(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_JoystickNumAxes(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_JoystickGetAxis(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_JoystickInstanceID(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
+uint32_t S2_SDL_IsGameController(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GameControllerOpen(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GameControllerNameForIndex(qrx_mos_t *m) { (void)m; return 0; }
+
+/* ---------------------------------------------------------------------------- video */
+
+/* SDL_DisplayMode: format 0, w 4, h 8, refresh_rate 12, driverdata 16 */
+static void display_mode(qrx_mos_t *m, uint32_t dm)
+{
+    if (!dm)
+        return;
+    WR32(dm, PF_ARGB8888);
+    WR32(dm + 4, 1024);
+    WR32(dm + 8, 768);
+    WR32(dm + 12, 60);
+    WR32(dm + 16, 0);
+}
+uint32_t S2_SDL_GetNumVideoDisplays(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_GetNumDisplayModes(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_GetDisplayMode(qrx_mos_t *m) { display_mode(m, R(5)); return 0; }
+uint32_t S2_SDL_GetDesktopDisplayMode(qrx_mos_t *m) { display_mode(m, R(4)); return 0; }
+uint32_t S2_SDL_GetCurrentDisplayMode(qrx_mos_t *m) { display_mode(m, R(4)); return 0; }
+uint32_t S2_SDL_GetWindowDisplayMode(qrx_mos_t *m) { display_mode(m, R(4)); return 0; }
+uint32_t S2_SDL_SetWindowDisplayMode(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GetWindowDisplayIndex(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GetDisplayBounds(qrx_mos_t *m)
+{
+    if (R(4)) { WR32(R(4), 0); WR32(R(4) + 4, 0); WR32(R(4) + 8, 1024); WR32(R(4) + 12, 768); }
+    return 0;
+}
+
+static void win_close(qrx_mos_t *m)
+{
+    if (S.glwin && S.glwin == S.gwin)
+        gl_detach();
+#if defined(__AROS__)
+    if (S.gwin)
+        qrx_mos_gui_close_window(m, S.gwin);
+#endif
+    S.gwin = 0;
+    if (T.win)
+        qrx_mos_dealloc(m, T.win);
+    T.win = 0;
+}
+
+/* SDL_CreateWindow(title, x, y, w, h, flags): the guest handle holds its id at 0 */
+uint32_t S2_SDL_CreateWindow(qrx_mos_t *m)
+{
+    char title[200] = "SDL";
+    int w = (int)R(6), h = (int)R(7);
+    uint32_t flags = R(8);
+    if (w <= 0) w = 640;
+    if (h <= 0) h = 480;
+    if (R(3))
+        qrx_mos_str(m, R(3), title, sizeof(title));
+    win_close(m);
+    S.v2 = 1;
+    S.caption = qrx_mos_perm_str(m, title);
+    S.gwin = open_screen(m, w, h);
+    T.win = qrx_mos_alloc(m, 64, CLEAR);
+    WR32(T.win, 1);
+    T.ww = w;
+    T.wh = h;
+    T.wflags = (flags & (SDL2_WINDOW_OPENGL | SDL2_WINDOW_FULLSCREEN | 0x1000u | 0x20u)) | SDL2_WINDOW_SHOWN |
+               SDL2_WINDOW_INPUT_FOCUS | SDL2_WINDOW_MOUSE_FOCUS;
+    S.focus = 1;
+    if (!S.keys)
+        S.keys = qrx_mos_alloc(m, 512, CLEAR);
+    if (m->trace)
+        qrx_mos_log(m, "sdl2: window \"%s\" %dx%d flags %x: %08x", title, w, h, flags, S.gwin);
+    return T.win;
+}
+uint32_t S2_SDL_DestroyWindow(qrx_mos_t *m) { if (R(3) && R(3) == T.win) win_close(m); return 0; }
+uint32_t S2_SDL_GetWindowID(qrx_mos_t *m) { return R(3) ? 1 : 0; }
+uint32_t S2_SDL_GetWindowFromID(qrx_mos_t *m) { return R(3) == 1 ? T.win : 0; }
+uint32_t S2_SDL_GetWindowFlags(qrx_mos_t *m) { (void)m; return T.wflags; }
+uint32_t S2_SDL_SetWindowTitle(qrx_mos_t *m)
+{
+    char b[200];
+    if (R(4)) {
+        qrx_mos_str(m, R(4), b, sizeof(b));
+        S.caption = qrx_mos_perm_str(m, b);
+#if defined(__AROS__)
+        if (S.gwin) {
+            struct Window *w = (struct Window *)qrx_mos_gui_host_window(m, S.gwin);
+            if (w)
+                SetWindowTitles(w, (CONST_STRPTR)(m->mem + S.caption), (CONST_STRPTR)-1);
+        }
+#endif
+    }
+    return 0;
+}
+uint32_t S2_SDL_SetWindowIcon(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_SetWindowPosition(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_SetWindowSize(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GetWindowSize(qrx_mos_t *m)
+{
+    if (R(4)) WR32(R(4), (uint32_t)T.ww);
+    if (R(5)) WR32(R(5), (uint32_t)T.wh);
+    return 0;
+}
+uint32_t S2_SDL_GetWindowPosition(qrx_mos_t *m)
+{
+    if (R(4)) WR32(R(4), 0);
+    if (R(5)) WR32(R(5), 0);
+    return 0;
+}
+uint32_t S2_SDL_RaiseWindow(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_ShowWindow(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_HideWindow(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_SetWindowFullscreen(qrx_mos_t *m) { (void)m; return 0; }   /* stays a window */
+uint32_t S2_SDL_SetWindowGrab(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_SetWindowResizable(qrx_mos_t *m) { (void)m; return 0; }
+
+/* --------------------------------------------------------------------------- surfaces */
+
+/* SDL2's SDL_PixelFormat (44 bytes): format 0, palette 4, BitsPerPixel 8, BytesPerPixel 9,
+ * R/G/B/Amask 12..24, R/G/B/Aloss 28..31, R/G/B/Ashift 32..35, refcount 36, next 40 */
+static int pf_masks(uint32_t f, int *bpp, uint32_t mk[4])
+{
+    switch (f) {
+    case PF_ARGB8888: *bpp = 32; mk[0] = 0xFF0000; mk[1] = 0xFF00; mk[2] = 0xFF; mk[3] = 0xFF000000u; return 1;
+    case PF_RGB888: *bpp = 32; mk[0] = 0xFF0000; mk[1] = 0xFF00; mk[2] = 0xFF; mk[3] = 0; return 1;
+    case PF_RGBA8888: *bpp = 32; mk[0] = 0xFF000000u; mk[1] = 0xFF0000; mk[2] = 0xFF00; mk[3] = 0xFF; return 1;
+    case PF_ABGR8888: *bpp = 32; mk[0] = 0xFF; mk[1] = 0xFF00; mk[2] = 0xFF0000; mk[3] = 0xFF000000u; return 1;
+    case PF_BGRA8888: *bpp = 32; mk[0] = 0xFF00; mk[1] = 0xFF0000; mk[2] = 0xFF000000u; mk[3] = 0xFF; return 1;
+    case PF_RGB565: *bpp = 16; mk[0] = 0xF800; mk[1] = 0x7E0; mk[2] = 0x1F; mk[3] = 0; return 1;
+    case PF_RGB555: *bpp = 15; mk[0] = 0x7C00; mk[1] = 0x3E0; mk[2] = 0x1F; mk[3] = 0; return 1;
+    case PF_ARGB1555: *bpp = 16; mk[0] = 0x7C00; mk[1] = 0x3E0; mk[2] = 0x1F; mk[3] = 0x8000; return 1;
+    case PF_RGB24: *bpp = 24; mk[0] = 0xFF0000; mk[1] = 0xFF00; mk[2] = 0xFF; mk[3] = 0; return 1;
+    case PF_BGR24: *bpp = 24; mk[0] = 0xFF; mk[1] = 0xFF00; mk[2] = 0xFF0000; mk[3] = 0; return 1;
+    }
+    return 0;
+}
+
+static uint32_t pf_of_masks(int bpp, const uint32_t mk[4])
+{
+    static const uint32_t all[] = { PF_ARGB8888, PF_RGB888, PF_RGBA8888, PF_ABGR8888, PF_BGRA8888, PF_RGB565,
+                                    PF_RGB555, PF_ARGB1555, PF_RGB24, PF_BGR24 };
+    unsigned i;
+    for (i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+        int b;
+        uint32_t k[4];
+        pf_masks(all[i], &b, k);
+        if ((b == bpp || (bpp == 16 && b == 15)) && k[0] == mk[0] && k[1] == mk[1] && k[2] == mk[2] && k[3] == mk[3])
+            return all[i];
+    }
+    return bpp == 32 ? PF_ARGB8888 : bpp == 16 ? PF_RGB565 : bpp == 24 ? PF_RGB24 : 0x13000801u;
+}
+
+static uint32_t format2(qrx_mos_t *m, uint32_t f)
+{
+    uint32_t p = qrx_mos_alloc(m, 44, CLEAR), mk[4] = { 0, 0, 0, 0 };
+    int bpp = 8, i;
+    if (!p)
+        return 0;
+    if (!pf_masks(f, &bpp, mk))
+        f = 0x13000801u;                /* SDL_PIXELFORMAT_INDEX8 */
+    WR32(p, f);
+    WR8(p + 8, bpp);
+    WR8(p + 9, bpp == 15 ? 2 : (bpp + 7) / 8);
+    for (i = 0; i < 4; i++) {
+        int sh = 0, len = 0;
+        uint32_t v = mk[i];
+        while (v && !(v & 1u)) { v >>= 1; sh++; }
+        while (v & 1u) { v >>= 1; len++; }
+        WR32(p + 12 + 4 * i, mk[i]);
+        WR8(p + 28 + i, mk[i] ? 8 - len : 8);
+        WR8(p + 32 + i, sh);
+    }
+    WR32(p + 36, 1);
+    return p;
+}
+
+/* SDL2's SDL_Surface (60 bytes): flags 0, format 4, w 8, h 12, pitch 16, pixels 20, userdata 24,
+ * locked 28, list_blitmap 32, clip_rect 36, map 52, refcount 56 */
+static uint32_t surface2(qrx_mos_t *m, int w, int h, uint32_t f, uint32_t pixels, int pitch)
+{
+    uint32_t s = qrx_mos_alloc(m, 64, CLEAR), fm = format2(m, f);
+    int Bpp;
+    if (!s || !fm)
+        return 0;
+    Bpp = RD8(fm + 9);
+    if (!pixels) {
+        pitch = (w * Bpp + 3) & ~3;
+        pixels = qrx_mos_alloc(m, (uint32_t)(pitch * h) + 4u, CLEAR);
+        if (!pixels)
+            return 0;
+    } else
+        WR32(s, 1);                     /* SDL_PREALLOC */
+    WR32(s + 4, fm);
+    WR32(s + 8, (uint32_t)w);
+    WR32(s + 12, (uint32_t)h);
+    WR32(s + 16, (uint32_t)pitch);
+    WR32(s + 20, pixels);
+    WR32(s + 44, (uint32_t)w);
+    WR32(s + 48, (uint32_t)h);
+    WR32(s + 56, 1);
+    return s;
+}
+uint32_t S2_SDL_CreateRGBSurfaceWithFormat(qrx_mos_t *m) { return surface2(m, (int)R(4), (int)R(5), R(7), 0, 0); }
+uint32_t S2_SDL_CreateRGBSurfaceWithFormatFrom(qrx_mos_t *m) { return surface2(m, (int)R(4), (int)R(5), R(8), R(3), (int)R(7)); }
+uint32_t S2_SDL_CreateRGBSurface(qrx_mos_t *m)
+{
+    uint32_t mk[4] = { R(7), R(8), R(9), R(10) };
+    return surface2(m, (int)R(4), (int)R(5), pf_of_masks((int)R(6), mk), 0, 0);
+}
+uint32_t S2_SDL_CreateRGBSurfaceFrom(qrx_mos_t *m)
+{
+    tgl_args_t a = SDL_ARGS(m, 3);
+    uint32_t px = tgl_i(&a), w = tgl_i(&a), h = tgl_i(&a), d = tgl_i(&a), pitch = tgl_i(&a), mk[4];
+    mk[0] = tgl_i(&a); mk[1] = tgl_i(&a); mk[2] = tgl_i(&a); mk[3] = tgl_i(&a);
+    return surface2(m, (int)w, (int)h, pf_of_masks((int)d, mk), px, (int)pitch);
+}
+uint32_t S2_SDL_FreeSurface(qrx_mos_t *m)
+{
+    uint32_t s = R(3);
+    if (!s)
+        return 0;
+    if (RD32(s + 56) > 1) {
+        WR32(s + 56, RD32(s + 56) - 1);
+        return 0;
+    }
+    if (!(RD32(s) & 1u) && RD32(s + 20))
+        qrx_mos_dealloc(m, RD32(s + 20));
+    if (RD32(s + 4))
+        qrx_mos_dealloc(m, RD32(s + 4));
+    qrx_mos_dealloc(m, s);
+    return 0;
+}
+uint32_t S2_SDL_LockSurface(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_UnlockSurface(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GetRGBA(qrx_mos_t *m)
+{
+    tgl_args_t a = SDL_ARGS(m, 3);
+    uint32_t px = tgl_i(&a), f = tgl_i(&a), out[4], i;
+    for (i = 0; i < 4; i++)
+        out[i] = tgl_i(&a);
+    for (i = 0; i < 4; i++) {
+        uint32_t mk = f ? RD32(f + 12 + 4 * i) : 0, v;
+        int sh = f ? RD8(f + 32 + i) : 0, loss = f ? RD8(f + 28 + i) : 8;
+        if (!mk)
+            v = i == 3 ? 255 : 0;
+        else {
+            v = ((px & mk) >> sh) << loss;
+            if (loss)
+                v |= v >> (8 - loss);
+        }
+        if (out[i])
+            WR8(out[i], v);
+    }
+    return 0;
+}
+uint32_t S2_SDL_MapRGBA(qrx_mos_t *m)
+{
+    uint32_t f = R(3), c[4] = { R(4), R(5), R(6), R(7) }, v = 0, i;
+    for (i = 0; i < 4; i++) {
+        uint32_t mk = RD32(f + 12 + 4 * i);
+        if (mk)
+            v |= ((c[i] & 0xFFu) >> RD8(f + 28 + i) << RD8(f + 32 + i)) & mk;
+    }
+    return v;
+}
+uint32_t S2_SDL_MapRGB(qrx_mos_t *m) { R(7) = 255; return S2_SDL_MapRGBA(m); }
+
+/* ---------------------------------------------------------------------------- renderer */
+
+static tex2_t *tex_of(uint32_t g)
+{
+    unsigned i;
+    for (i = 0; g && i < NTEX; i++)
+        if (T.tex[i].g == g)
+            return &T.tex[i];
+    return NULL;
+}
+
+/* SDL_RendererInfo: name 0, flags 4, num_texture_formats 8, texture_formats[16] 12,
+ * max_texture_width 76, max_texture_height 80 */
+static void renderer_info(qrx_mos_t *m, uint32_t info)
+{
+    static const uint32_t f[] = { PF_ARGB8888, PF_RGB888, PF_RGBA8888, PF_ABGR8888, PF_BGRA8888, PF_RGB565,
+                                  PF_RGB555, PF_ARGB1555, PF_RGB24, PF_BGR24 };
+    unsigned i;
+    if (!info)
+        return;
+    if (!T.err)
+        T.err = qrx_mos_perm_str(m, "MorphOS");
+    WR32(info, qrx_mos_perm_str(m, "software"));
+    WR32(info + 4, 0x1u | 0x8u);       /* SDL_RENDERER_SOFTWARE | SDL_RENDERER_TARGETTEXTURE */
+    WR32(info + 8, sizeof(f) / sizeof(f[0]));
+    for (i = 0; i < 16; i++)
+        WR32(info + 12 + 4 * i, i < sizeof(f) / sizeof(f[0]) ? f[i] : 0);
+    WR32(info + 76, 4096);
+    WR32(info + 80, 4096);
+}
+uint32_t S2_SDL_GetNumRenderDrivers(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_GetRenderDriverInfo(qrx_mos_t *m) { renderer_info(m, R(4)); return 0; }
+uint32_t S2_SDL_GetRendererInfo(qrx_mos_t *m) { renderer_info(m, R(4)); return 0; }
+
+static int frame2(void)
+{
+    if (T.frame && T.fw == T.ww && T.fh == T.wh)
+        return 1;
+    free(T.frame);
+    T.fw = T.ww;
+    T.fh = T.wh;
+    T.frame = (uint32_t *)calloc((size_t)T.fw * (size_t)T.fh, 4);
+    return T.frame != NULL;
+}
+
+uint32_t S2_SDL_CreateRenderer(qrx_mos_t *m)
+{
+    if (!R(3) || R(3) != T.win) {
+        set_error2(m, "Invalid window");
+        return 0;
+    }
+    if (!T.ren)
+        T.ren = qrx_mos_alloc(m, 32, CLEAR);
+    T.lw = T.lh = 0;
+    T.dc[0] = T.dc[1] = T.dc[2] = 0;
+    T.dc[3] = 255;
+    frame2();
+    if (m->trace)
+        qrx_mos_log(m, "sdl2: renderer %08x for %dx%d", T.ren, T.ww, T.wh);
+    return T.ren;
+}
+uint32_t S2_SDL_GetRenderer(qrx_mos_t *m) { (void)m; return T.ren; }
+uint32_t S2_SDL_DestroyRenderer(qrx_mos_t *m)
+{
+    if (R(3) && R(3) == T.ren) {
+        qrx_mos_dealloc(m, T.ren);
+        T.ren = 0;
+    }
+    return 0;
+}
+uint32_t S2_SDL_RenderSetLogicalSize(qrx_mos_t *m) { T.lw = (int)R(4); T.lh = (int)R(5); return 0; }
+uint32_t S2_SDL_RenderGetLogicalSize(qrx_mos_t *m)
+{
+    if (R(4)) WR32(R(4), (uint32_t)T.lw);
+    if (R(5)) WR32(R(5), (uint32_t)T.lh);
+    return 0;
+}
+uint32_t S2_SDL_GetRendererOutputSize(qrx_mos_t *m)
+{
+    if (R(4)) WR32(R(4), (uint32_t)T.ww);
+    if (R(5)) WR32(R(5), (uint32_t)T.wh);
+    return 0;
+}
+uint32_t S2_SDL_SetRenderDrawColor(qrx_mos_t *m)
+{
+    T.dc[0] = (uint8_t)R(4);
+    T.dc[1] = (uint8_t)R(5);
+    T.dc[2] = (uint8_t)R(6);
+    T.dc[3] = (uint8_t)R(7);
+    return 0;
+}
+uint32_t S2_SDL_SetRenderDrawBlendMode(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_RenderClear(qrx_mos_t *m)
+{
+    size_t i, n;
+    uint32_t c = 0xFF000000u | (uint32_t)T.dc[0] << 16 | (uint32_t)T.dc[1] << 8 | T.dc[2];
+    (void)m;
+    if (!frame2())
+        return (uint32_t)-1;
+    n = (size_t)T.fw * (size_t)T.fh;
+    for (i = 0; i < n; i++)
+        T.frame[i] = c;
+    return 0;
+}
+
+/* the window rectangle of a logical one */
+static void to_window(int *x, int *y, int *w, int *h)
+{
+    if (T.lw > 0 && T.lh > 0) {
+        double sx = (double)T.fw / T.lw, sy = (double)T.fh / T.lh, sc = sx < sy ? sx : sy;
+        double ox = (T.fw - T.lw * sc) / 2, oy = (T.fh - T.lh * sc) / 2;
+        int x1 = (int)(ox + *x * sc), y1 = (int)(oy + *y * sc);
+        int x2 = (int)(ox + (*x + *w) * sc), y2 = (int)(oy + (*y + *h) * sc);
+        *x = x1; *y = y1; *w = x2 - x1; *h = y2 - y1;
+    }
+}
+
+uint32_t S2_SDL_RenderFillRect(qrx_mos_t *m)
+{
+    int x = 0, y = 0, w, h, i, j;
+    uint32_t c = 0xFF000000u | (uint32_t)T.dc[0] << 16 | (uint32_t)T.dc[1] << 8 | T.dc[2];
+    if (!frame2())
+        return (uint32_t)-1;
+    w = T.lw > 0 ? T.lw : T.fw;
+    h = T.lh > 0 ? T.lh : T.fh;
+    if (R(4)) {
+        x = (int)RD32(R(4)); y = (int)RD32(R(4) + 4); w = (int)RD32(R(4) + 8); h = (int)RD32(R(4) + 12);
+    }
+    to_window(&x, &y, &w, &h);
+    for (j = y < 0 ? 0 : y; j < y + h && j < T.fh; j++)
+        for (i = x < 0 ? 0 : x; i < x + w && i < T.fw; i++)
+            T.frame[(size_t)j * T.fw + i] = c;
+    return 0;
+}
+
+uint32_t S2_SDL_CreateTexture(qrx_mos_t *m)
+{
+    uint32_t f = R(4);
+    int w = (int)R(6), h = (int)R(7), bpp;
+    uint32_t mk[4];
+    unsigned i;
+    for (i = 0; i < NTEX && T.tex[i].g; i++)
+        ;
+    if (i == NTEX || w <= 0 || h <= 0 || !pf_masks(f, &bpp, mk)) {
+        set_error2(m, "Texture format not supported");
+        if (m->trace)
+            qrx_mos_log(m, "sdl2: no texture of format %08x %dx%d", f, w, h);
+        return 0;
+    }
+    T.tex[i].px = (uint32_t *)calloc((size_t)w * (size_t)h, 4);
+    if (!T.tex[i].px)
+        return 0;
+    T.tex[i].g = qrx_mos_alloc(m, 16, CLEAR);
+    T.tex[i].fmt = f;
+    T.tex[i].w = w;
+    T.tex[i].h = h;
+    T.tex[i].blend = 0;
+    memset(T.tex[i].mod, 255, 4);
+    WR32(T.tex[i].g, f);
+    WR32(T.tex[i].g + 4, (uint32_t)w);
+    WR32(T.tex[i].g + 8, (uint32_t)h);
+    if (m->trace)
+        qrx_mos_log(m, "sdl2: texture %08x format %08x %dx%d", T.tex[i].g, f, w, h);
+    return T.tex[i].g;
+}
+uint32_t S2_SDL_DestroyTexture(qrx_mos_t *m)
+{
+    tex2_t *t = tex_of(R(3));
+    if (t) {
+        free(t->px);
+        qrx_mos_dealloc(m, t->g);
+        memset(t, 0, sizeof(*t));
+    }
+    return 0;
+}
+uint32_t S2_SDL_QueryTexture(qrx_mos_t *m)
+{
+    tex2_t *t = tex_of(R(3));
+    if (!t)
+        return (uint32_t)-1;
+    if (R(4)) WR32(R(4), t->fmt);
+    if (R(5)) WR32(R(5), 1);
+    if (R(6)) WR32(R(6), (uint32_t)t->w);
+    if (R(7)) WR32(R(7), (uint32_t)t->h);
+    return 0;
+}
+uint32_t S2_SDL_SetTextureBlendMode(qrx_mos_t *m) { tex2_t *t = tex_of(R(3)); if (t) t->blend = R(4) == 1; return 0; }
+uint32_t S2_SDL_SetTextureColorMod(qrx_mos_t *m)
+{
+    tex2_t *t = tex_of(R(3));
+    if (t) { t->mod[0] = (uint8_t)R(4); t->mod[1] = (uint8_t)R(5); t->mod[2] = (uint8_t)R(6); }
+    return 0;
+}
+uint32_t S2_SDL_SetTextureAlphaMod(qrx_mos_t *m) { tex2_t *t = tex_of(R(3)); if (t) t->mod[3] = (uint8_t)R(4); return 0; }
+
+/* a guest pixel of format f to 0xAARRGGBB */
+static uint32_t to_argb(const uint8_t *p, uint32_t f)
+{
+    uint32_t v;
+    switch (f) {
+    case PF_RGB24: return 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+    case PF_BGR24: return 0xFF000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+    case PF_RGB565: case PF_RGB555: case PF_ARGB1555: {
+        uint32_t r, g, b, a = 255;
+        v = (uint32_t)p[0] << 8 | p[1];
+        if (f == PF_RGB565) {
+            r = (v >> 11) & 31; g = (v >> 5) & 63; b = v & 31;
+            r = r << 3 | r >> 2; g = g << 2 | g >> 4; b = b << 3 | b >> 2;
+        } else {
+            r = (v >> 10) & 31; g = (v >> 5) & 31; b = v & 31;
+            r = r << 3 | r >> 2; g = g << 3 | g >> 2; b = b << 3 | b >> 2;
+            if (f == PF_ARGB1555 && !(v & 0x8000u))
+                a = 0;
+        }
+        return a << 24 | r << 16 | g << 8 | b;
+    }
+    }
+    v = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+    switch (f) {
+    case PF_RGB888: return v | 0xFF000000u;
+    case PF_RGBA8888: return v >> 8 | v << 24;
+    case PF_ABGR8888: return (v & 0xFF00FF00u) | (v & 0xFF) << 16 | (v >> 16 & 0xFF);
+    case PF_BGRA8888: return (v & 0xFF) << 24 | (v >> 8 & 0xFF) << 16 | (v >> 16 & 0xFF) << 8 | v >> 24;
+    }
+    return v;                           /* ARGB8888 */
+}
+
+/* SDL_UpdateTexture(texture, rect, pixels, pitch) */
+uint32_t S2_SDL_UpdateTexture(qrx_mos_t *m)
+{
+    tex2_t *t = tex_of(R(3));
+    int x = 0, y = 0, w, h, i, j, Bpp, bpp;
+    uint32_t px = R(5), pitch = R(6), mk[4];
+    if (!t || !px)
+        return (uint32_t)-1;
+    w = t->w;
+    h = t->h;
+    if (R(4)) {
+        x = (int)RD32(R(4)); y = (int)RD32(R(4) + 4); w = (int)RD32(R(4) + 8); h = (int)RD32(R(4) + 12);
+    }
+    pf_masks(t->fmt, &bpp, mk);
+    Bpp = bpp == 15 ? 2 : bpp / 8;
+    for (j = 0; j < h; j++) {
+        const uint8_t *s = m->mem + px + (uint32_t)j * pitch;
+        uint32_t *d;
+        if (y + j < 0 || y + j >= t->h)
+            continue;
+        d = t->px + (size_t)(y + j) * t->w;
+        if (t->fmt == PF_ARGB8888 || t->fmt == PF_RGB888) {
+            uint32_t or_ = t->fmt == PF_RGB888 ? 0xFF000000u : 0;
+            for (i = 0; i < w; i++, s += 4)
+                if (x + i >= 0 && x + i < t->w)
+                    d[x + i] = ((uint32_t)s[0] << 24 | (uint32_t)s[1] << 16 | (uint32_t)s[2] << 8 | s[3]) | or_;
+        } else
+            for (i = 0; i < w; i++, s += Bpp)
+                if (x + i >= 0 && x + i < t->w)
+                    d[x + i] = to_argb(s, t->fmt);
+    }
+    return 0;
+}
+
+/* SDL_RenderCopy(renderer, texture, srcrect, dstrect): nearest neighbour */
+uint32_t S2_SDL_RenderCopy(qrx_mos_t *m)
+{
+    tex2_t *t = tex_of(R(4));
+    int sx = 0, sy = 0, sw, sh, dx = 0, dy = 0, dw, dh, i, j;
+    if (!t || !frame2())
+        return (uint32_t)-1;
+    sw = t->w;
+    sh = t->h;
+    if (R(5)) {
+        sx = (int)RD32(R(5)); sy = (int)RD32(R(5) + 4); sw = (int)RD32(R(5) + 8); sh = (int)RD32(R(5) + 12);
+    }
+    dw = T.lw > 0 ? T.lw : T.fw;
+    dh = T.lh > 0 ? T.lh : T.fh;
+    if (R(6)) {
+        dx = (int)RD32(R(6)); dy = (int)RD32(R(6) + 4); dw = (int)RD32(R(6) + 8); dh = (int)RD32(R(6) + 12);
+    }
+    to_window(&dx, &dy, &dw, &dh);
+    if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0)
+        return 0;
+    for (j = dy < 0 ? 0 : dy; j < dy + dh && j < T.fh; j++) {
+        int ty = sy + (int)((int64_t)(j - dy) * sh / dh);
+        uint32_t *o = T.frame + (size_t)j * T.fw;
+        const uint32_t *row;
+        if (ty < 0 || ty >= t->h)
+            continue;
+        row = t->px + (size_t)ty * t->w;
+        for (i = dx < 0 ? 0 : dx; i < dx + dw && i < T.fw; i++) {
+            int tx = sx + (int)((int64_t)(i - dx) * sw / dw);
+            uint32_t c;
+            if (tx < 0 || tx >= t->w)
+                continue;
+            c = row[tx];
+            if (t->blend) {
+                uint32_t a = (c >> 24) * t->mod[3] / 255, o2 = o[i], r, g, b;
+                if (!a)
+                    continue;
+                r = ((c >> 16 & 255) * t->mod[0] / 255 * a + (o2 >> 16 & 255) * (255 - a)) / 255;
+                g = ((c >> 8 & 255) * t->mod[1] / 255 * a + (o2 >> 8 & 255) * (255 - a)) / 255;
+                b = ((c & 255) * t->mod[2] / 255 * a + (o2 & 255) * (255 - a)) / 255;
+                c = 0xFF000000u | r << 16 | g << 8 | b;
+            }
+            o[i] = c;
+        }
+    }
+    return 0;
+}
+
+uint32_t S2_SDL_RenderPresent(qrx_mos_t *m)
+{
+#if defined(__AROS__)
+    if (T.frame && S.gwin && frame_buf(T.fw, T.fh)) {
+        size_t i, n = (size_t)T.fw * (size_t)T.fh;
+        for (i = 0; i < n; i++) {
+            uint32_t c = T.frame[i];
+            S.frame[4 * i] = 255;
+            S.frame[4 * i + 1] = (uint8_t)(c >> 16);
+            S.frame[4 * i + 2] = (uint8_t)(c >> 8);
+            S.frame[4 * i + 3] = (uint8_t)c;
+        }
+        present_argb(m, S.gwin, S.frame, T.fw, T.fh);
+    }
+#endif
+    pump(m);
+    if (m->deadline_ms && qrx_mos_now_ms() >= m->deadline_ms)
+        qrx_mos_stop(m, "time limit (--seconds)");
+    return 0;
+}
+
+/* -------------------------------------------------------------------------------- OpenGL */
+
+uint32_t S2_SDL_GL_SetAttribute(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GL_GetAttribute(qrx_mos_t *m)
+{
+    static const int v[] = { 8, 8, 8, 8, 32, 32, 1, 24, 8, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+    if (R(4))
+        WR32(R(4), R(3) < sizeof(v) / sizeof(v[0]) ? (uint32_t)v[R(3)] : 0u);
+    return 0;
+}
+uint32_t S2_SDL_GL_CreateContext(qrx_mos_t *m)
+{
+    if (!R(3) || R(3) != T.win)
+        return 0;
+    if (!S.tglbase)
+        S.tglbase = qrx_mos_find_lib(m, "tinygl.library", 0);
+    if (!T.glctx)
+        T.glctx = new_glc(m);
+    if (!gl_attach(m, S.gwin, T.ww, T.wh)) {
+        set_error2(m, "Couldn't initialize TinyGL context");
+        return 0;
+    }
+    if (T.glc_var)
+        WR32(T.glc_var, T.glctx);
+    if (T.tgl_var)
+        WR32(T.tgl_var, S.tglbase);
+    S.glc = T.glctx;
+    return T.glctx;
+}
+uint32_t S2_SDL_GL_MakeCurrent(qrx_mos_t *m)
+{
+    if (T.glc_var)
+        WR32(T.glc_var, R(4));
+    return 0;
+}
+uint32_t S2_SDL_GL_DeleteContext(qrx_mos_t *m)
+{
+    if (R(3) && R(3) == T.glctx) {
+        if (S.glwin == S.gwin)
+            gl_detach();
+        if (T.glc_var)
+            WR32(T.glc_var, 0);
+        qrx_mos_dealloc(m, T.glctx);
+        T.glctx = 0;
+        S.glc = 0;
+    }
+    return 0;
+}
+uint32_t S2_SDL_GL_GetDrawableSize(qrx_mos_t *m) { return S2_SDL_GetWindowSize(m); }
+uint32_t S2_SDL_GL_SetSwapInterval(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GL_GetSwapInterval(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_GL_SwapWindow(qrx_mos_t *m)
+{
+    present_gl(m);
+    pump(m);
+    if (m->deadline_ms && qrx_mos_now_ms() >= m->deadline_ms)
+        qrx_mos_stop(m, "time limit (--seconds)");
+    return 0;
+}
+
+/* --------------------------------------------------------------------------------- audio */
+
+/* SDL_AudioSpec: freq 0, format 4, channels 6, silence 7, samples 8, padding 10, size 12,
+ * callback 16, userdata 20 */
+uint32_t S2_SDL_GetNumAudioDrivers(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_GetAudioDriver(qrx_mos_t *m) { return R(3) == 0 ? qrx_mos_perm_str(m, "ahi") : 0; }
+uint32_t S2_SDL_GetCurrentAudioDriver(qrx_mos_t *m) { return qrx_mos_perm_str(m, "ahi"); }
+uint32_t S2_SDL_GetNumAudioDevices(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S2_SDL_GetAudioDeviceName(qrx_mos_t *m) { return R(3) == 0 ? qrx_mos_perm_str(m, "ahi.device") : 0; }
+
+static int afmt_ok(uint32_t f)
+{
+    return f == 0x0008u || f == 0x8008u || f == 0x8010u || f == 0x9010u || f == 0x0010u || f == 0x1010u ||
+           f == 0x8120u || f == 0x9120u;
+}
+
+static uint32_t open_audio2(qrx_mos_t *m, uint32_t want, uint32_t have)
+{
+    uint32_t f, n;
+    if (!want)
+        return 0;
+    if (T.aopen) {
+        set_error2(m, "Audio device already open");
+        return 0;
+    }
+    T.freq = RD32(want);
+    f = RD16(want + 4);
+    T.ach = RD8(want + 6);
+    T.asamples = RD16(want + 8);
+    T.cb = RD32(want + 16);
+    T.ud = RD32(want + 20);
+    if (!T.freq) T.freq = 22050;
+    if (!afmt_ok(f)) f = 0x9010u;
+    if (T.ach != 1 && T.ach != 2) T.ach = 2;
+    if (!T.asamples) T.asamples = 1024;
+    T.afmt = f;
+    n = T.asamples * T.ach * ((f & 0xFFu) / 8u);
+    T.alen = n;
+    T.abuf = qrx_mos_alloc(m, n, CLEAR);
+    if (!T.abuf || !T.cb) {
+        set_error2(m, T.cb ? "Out of memory" : "SDL_QueueAudio is not supported");
+        return 0;
+    }
+    if (have) {
+        WR32(have, T.freq);
+        WR16(have + 4, f);
+        WR8(have + 6, T.ach);
+        WR8(have + 7, (f & 0x8000u) ? 0 : 0x80);
+        WR16(have + 8, T.asamples);
+        WR32(have + 12, n);
+        WR32(have + 16, T.cb);
+        WR32(have + 20, T.ud);
+    }
+    T.aopen = 1;
+    T.apaused = 1;
+    T.aphase = 0;
+    if (m->trace)
+        qrx_mos_log(m, "sdl2: audio %u Hz, format %04x, %u channels, %u samples", T.freq, f, T.ach, T.asamples);
+    return 2;                           /* the device id (1 is the legacy SDL_OpenAudio's) */
+}
+uint32_t S2_SDL_OpenAudioDevice(qrx_mos_t *m) { return open_audio2(m, R(5), R(6)); }
+uint32_t S2_SDL_OpenAudio(qrx_mos_t *m) { return open_audio2(m, R(3), R(4)) ? 0 : (uint32_t)-1; }
+uint32_t S2_SDL_PauseAudioDevice(qrx_mos_t *m) { T.apaused = R(4) != 0; audio2_pump(m); return 0; }
+uint32_t S2_SDL_PauseAudio(qrx_mos_t *m) { T.apaused = R(3) != 0; audio2_pump(m); return 0; }
+uint32_t S2_SDL_LockAudioDevice(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_UnlockAudioDevice(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_LockAudio(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_UnlockAudio(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GetAudioDeviceStatus(qrx_mos_t *m) { (void)m; return T.aopen ? (T.apaused ? 2 : 1) : 0; }
+uint32_t S2_SDL_CloseAudioDevice(qrx_mos_t *m)
+{
+    if (T.aopen && T.abuf)
+        qrx_mos_dealloc(m, T.abuf);
+    T.aopen = 0;
+    T.abuf = 0;
+    return 0;
+}
+uint32_t S2_SDL_CloseAudio(qrx_mos_t *m) { return S2_SDL_CloseAudioDevice(m); }
+
+/* one sample of the program's buffer as a signed 16-bit value */
+static int32_t asample(const uint8_t *p, uint32_t f)
+{
+    switch (f) {
+    case 0x0008u: return ((int32_t)p[0] - 128) << 8;
+    case 0x8008u: return (int32_t)(int8_t)p[0] << 8;
+    case 0x8010u: return (int16_t)(p[0] | p[1] << 8);
+    case 0x9010u: return (int16_t)(p[0] << 8 | p[1]);
+    case 0x0010u: return (int32_t)(p[0] | p[1] << 8) - 32768;
+    case 0x1010u: return (int32_t)(p[0] << 8 | p[1]) - 32768;
+    case 0x8120u: case 0x9120u: {
+        uint32_t v = f == 0x9120u ? (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]
+                                  : (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+        float x;
+        memcpy(&x, &v, 4);
+        x = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x;
+        return (int32_t)(x * 32767.0f);
+    }
+    }
+    return 0;
+}
+
+static void audio2_pump(qrx_mos_t *m)
+{
+    static uint32_t out[8192];
+    static int busy;
+    int q;
+    if (!T.aopen || T.apaused || busy || (q = qrx_mos_ahi_raw_queued()) < 0)
+        return;
+    busy = 1;                           /* (the callback may call into SDL again) */
+    while ((uint32_t)q < MIX_LEAD && !m->exited) {
+        uint32_t args[3], Bps = (T.afmt & 0xFFu) / 8u, fr = Bps * T.ach, n = 0, took;
+        double step = (double)T.freq / 48000.0;
+        memset(m->mem + T.abuf, (T.afmt & 0x8000u) ? 0 : 0x80, T.alen);
+        args[0] = T.ud;
+        args[1] = T.abuf;
+        args[2] = T.alen;
+        qrx_mos_call_ppc(m, T.cb, args, 3);
+        while (T.aphase < T.asamples && n < 8192) {
+            const uint8_t *p = m->mem + T.abuf + (uint32_t)T.aphase * fr;
+            int32_t l = asample(p, T.afmt), r = T.ach == 2 ? asample(p + Bps, T.afmt) : l;
+            l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+            r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+            out[n++] = ((uint32_t)(uint16_t)l << 16) | (uint16_t)r;
+            T.aphase += step;
+        }
+        T.aphase -= T.asamples;
+        took = qrx_mos_ahi_raw_push(out, n);
+        q += (int)took;
+        if (took < n)
+            break;
+    }
+    busy = 0;
+}
+
+/* ------------------------------------------------------------------------------- the rest */
+
+uint32_t S2_SDL_Quit(qrx_mos_t *m)
+{
+    S2_SDL_CloseAudioDevice(m);
+    win_close(m);
+    return 0;
+}
+uint32_t S2_SDL_GetBasePath(qrx_mos_t *m) { return qrx_mos_perm_str(m, "PROGDIR:"); }
+uint32_t S2_SDL_GetPrefPath(qrx_mos_t *m) { return qrx_mos_perm_str(m, "PROGDIR:"); }
+
+/* ----------------------------------------------------------------------- RWops (SDL2) */
+
+/* SDL2's SDL_RWops: size 0, seek 4, read 8, write 12, close 16, type 20, here the host slot at 24.
+ * The function pointers are sdl2.library's own SDL_RWsize/seek/read/write/close vectors, which
+ * take the same arguments; a program's own RWops are called through its pointers. */
+#define RW2_MAGIC 0x51525832u
+
+static uint32_t rw2_new(qrx_mos_t *m, FILE *f, uint32_t mem, uint32_t size)
+{
+    uint32_t rw, i;
+    for (i = 0; i < 64 && S.rw[i].used; i++)
+        ;
+    if (i == 64 || !(rw = qrx_mos_alloc(m, 40, CLEAR))) {
+        if (f)
+            fclose(f);
+        return 0;
+    }
+    S.rw[i].used = 1;
+    S.rw[i].f = f;
+    S.rw[i].mem = mem;
+    S.rw[i].size = size;
+    S.rw[i].pos = 0;
+    {
+        static const char *const ops[] = { "SDL_RWsize", "SDL_RWseek", "SDL_RWread", "SDL_RWwrite", "SDL_RWclose" };
+        unsigned k, j;
+        for (k = 0; k < 5; k++)
+            for (j = 0; j < sizeof(sdl2_funcs) / sizeof(sdl2_funcs[0]); j++)
+                if (!strcmp(sdl2_funcs[j].name, ops[k]))
+                    WR32(rw + 4 * k, vec(m, "sdl2.library", -sdl2_funcs[j].lvo));
+    }
+    WR32(rw + 20, RW2_MAGIC);
+    WR32(rw + 24, i + 1);
+    return rw;
+}
+
+static sdl_rw_t *rw2_get(qrx_mos_t *m, uint32_t rw)
+{
+    uint32_t i;
+    if (!rw || RD32(rw + 20) != RW2_MAGIC)
+        return NULL;
+    i = RD32(rw + 24);
+    return i >= 1 && i <= 64 && S.rw[i - 1].used ? &S.rw[i - 1] : NULL;
+}
+
+static int64_t rw2_seek(qrx_mos_t *m, uint32_t rw, int64_t off, int whence)
+{
+    sdl_rw_t *r = rw2_get(m, rw);
+    if (!r) {
+        /* SysV: rw in r3, the 64-bit offset in r5:r6, whence in r7; the result in r3:r4 */
+        uint32_t fn = rw ? RD32(rw + 4) : 0, b[5] = { rw, 0, (uint32_t)((uint64_t)off >> 32), (uint32_t)off, (uint32_t)whence };
+        return fn ? (int64_t)(int32_t)qrx_mos_call_ppc(m, fn, b, 5) : -1;
+    }
+    if (r->f) {
+        if (fseek(r->f, (long)off, whence))
+            return -1;
+        return ftell(r->f);
+    }
+    {
+        int64_t p = whence == 0 ? off : whence == 1 ? (int64_t)r->pos + off : (int64_t)r->size + off;
+        if (p < 0 || p > (int64_t)r->size)
+            return -1;
+        r->pos = (uint32_t)p;
+        return p;
+    }
+}
+
+static uint32_t rw2_read(qrx_mos_t *m, uint32_t rw, uint32_t dst, uint32_t size, uint32_t n)
+{
+    sdl_rw_t *r = rw2_get(m, rw);
+    uint32_t want, got;
+    if (!r) {
+        uint32_t fn = rw ? RD32(rw + 8) : 0, a[4] = { rw, dst, size, n };
+        return fn ? qrx_mos_call_ppc(m, fn, a, 4) : 0;
+    }
+    if (!size || !n)
+        return 0;
+    want = size * n;
+    if (r->f)
+        got = (uint32_t)fread(m->mem + dst, 1, want, r->f);
+    else {
+        got = r->pos < r->size ? r->size - r->pos : 0;
+        if (got > want)
+            got = want;
+        memmove(m->mem + dst, m->mem + r->mem + r->pos, got);
+        r->pos += got;
+    }
+    return got / size;
+}
+
+static int rw2_close(qrx_mos_t *m, uint32_t rw)
+{
+    sdl_rw_t *r = rw2_get(m, rw);
+    if (!r) {
+        uint32_t fn = rw ? RD32(rw + 16) : 0, a[1] = { rw };
+        return fn ? (int)qrx_mos_call_ppc(m, fn, a, 1) : -1;
+    }
+    if (r->f)
+        fclose(r->f);
+    memset(r, 0, sizeof(*r));
+    WR32(rw + 20, 0);
+    qrx_mos_dealloc(m, rw);
+    return 0;
+}
+
+static FILE *open_guest(qrx_mos_t *m, uint32_t name, const char *mode)
+{
+    char n[512], host[1024];
+    FILE *f;
+    qrx_mos_str(m, name, n, sizeof(n));
+    if (!qrx_mos_host_path(m, n, host, sizeof(host)) || !(f = fopen(host, mode))) {
+        char e[600];
+        snprintf(e, sizeof(e), "Couldn't open %s", n);
+        set_error(m, e);
+        return NULL;
+    }
+    return f;
+}
+
+uint32_t S2_SDL_RWFromFile(qrx_mos_t *m)
+{
+    char mode[8] = "rb";
+    FILE *f;
+    if (R(4))
+        qrx_mos_str(m, R(4), mode, sizeof(mode));
+    f = open_guest(m, R(3), mode[0] ? mode : "rb");
+    return f ? rw2_new(m, f, 0, 0) : 0;
+}
+uint32_t S2_SDL_RWFromMem(qrx_mos_t *m) { return rw2_new(m, NULL, R(3), R(4)); }
+uint32_t S2_SDL_RWFromConstMem(qrx_mos_t *m) { return rw2_new(m, NULL, R(3), R(4)); }
+uint32_t S2_SDL_RWsize(qrx_mos_t *m)
+{
+    sdl_rw_t *r = rw2_get(m, R(3));
+    int64_t n = -1;
+    if (r && r->f) {
+        long p = ftell(r->f);
+        fseek(r->f, 0, SEEK_END);
+        n = ftell(r->f);
+        fseek(r->f, p, SEEK_SET);
+    } else if (r)
+        n = r->size;
+    R(4) = (uint32_t)n;
+    return (uint32_t)((uint64_t)n >> 32);
+}
+uint32_t S2_SDL_RWseek(qrx_mos_t *m)
+{
+    int64_t off = (int64_t)((uint64_t)R(5) << 32 | R(6)), p = rw2_seek(m, R(3), off, (int)R(7));
+    R(4) = (uint32_t)p;
+    return (uint32_t)((uint64_t)p >> 32);
+}
+uint32_t S2_SDL_RWtell(qrx_mos_t *m)
+{
+    int64_t p = rw2_seek(m, R(3), 0, 1);
+    R(4) = (uint32_t)p;
+    return (uint32_t)((uint64_t)p >> 32);
+}
+uint32_t S2_SDL_RWread(qrx_mos_t *m) { return rw2_read(m, R(3), R(4), R(5), R(6)); }
+uint32_t S2_SDL_RWwrite(qrx_mos_t *m)
+{
+    sdl_rw_t *r = rw2_get(m, R(3));
+    uint32_t want = R(5) * R(6);
+    if (!r || !R(5))
+        return 0;
+    if (r->f)
+        return (uint32_t)(fwrite(m->mem + R(4), 1, want, r->f) / R(5));
+    if (r->pos + want > r->size)
+        want = r->size - r->pos;
+    memmove(m->mem + r->mem + r->pos, m->mem + R(4), want);
+    r->pos += want;
+    return want / R(5);
+}
+uint32_t S2_SDL_RWclose(qrx_mos_t *m) { return (uint32_t)rw2_close(m, R(3)); }
+
+/* the whole of a RWops in host memory (freed by the caller) */
+static uint8_t *rw2_slurp(qrx_mos_t *m, uint32_t rw, uint32_t *len)
+{
+    uint32_t tmp, got = 0, cap = 1u << 16;
+    uint8_t *d = NULL;
+    *len = 0;
+    if (!rw || !(tmp = qrx_mos_alloc(m, 65536, 0)))
+        return NULL;
+    for (;;) {
+        uint32_t n = rw2_read(m, rw, tmp, 1, 65536);
+        uint8_t *nd;
+        if (!n || n > 65536)
+            break;
+        if (!d || got + n > cap) {
+            while (got + n > cap)
+                cap *= 2;
+            nd = (uint8_t *)realloc(d, cap);
+            if (!nd)
+                break;
+            d = nd;
+        }
+        memcpy(d + got, m->mem + tmp, n);
+        got += n;
+        if (got > (64u << 20))
+            break;
+    }
+    qrx_mos_dealloc(m, tmp);
+    *len = got;
+    return d;
+}
+
+static uint8_t *file_slurp(qrx_mos_t *m, uint32_t name, uint32_t *len)
+{
+    FILE *f = open_guest(m, name, "rb");
+    uint8_t *d = NULL;
+    long n;
+    *len = 0;
+    if (!f)
+        return NULL;
+    if (!fseek(f, 0, SEEK_END) && (n = ftell(f)) > 0 && n < (64L << 20) && !fseek(f, 0, SEEK_SET) &&
+        (d = (uint8_t *)malloc((size_t)n)) && fread(d, 1, (size_t)n, f) == (size_t)n)
+        *len = (uint32_t)n;
+    else {
+        free(d);
+        d = NULL;
+    }
+    fclose(f);
+    return d;
+}
+
+/* ------------------------------------------------------------------ WAV, audio conversion */
+
+/* SDL_LoadWAV_RW(src, freesrc, spec, &buf, &len): PCM 8/16 bit as it is (U8, S16LSB) */
+uint32_t S2_SDL_LoadWAV_RW(qrx_mos_t *m)
+{
+    uint32_t src = R(3), freesrc = R(4), spec = R(5), pbuf = R(6), plen = R(7), n, p = 12, buf;
+    uint32_t rate = 0, ch = 0, bits = 0, fmt = 0, data = 0, dlen = 0;
+    uint8_t *d = rw2_slurp(m, src, &n);
+    if (freesrc)
+        rw2_close(m, src);
+    if (!d || n < 12 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4)) {
+        free(d);
+        set_error(m, "Not a WAVE file");
+        return 0;
+    }
+    while (p + 8 <= n) {
+        uint32_t len = d[p + 4] | d[p + 5] << 8 | d[p + 6] << 16 | (uint32_t)d[p + 7] << 24;
+        if (!memcmp(d + p, "fmt ", 4) && len >= 16 && p + 24 <= n) {
+            fmt = d[p + 8] | d[p + 9] << 8;
+            ch = d[p + 10] | d[p + 11] << 8;
+            rate = d[p + 12] | d[p + 13] << 8 | d[p + 14] << 16 | (uint32_t)d[p + 15] << 24;
+            bits = d[p + 22] | d[p + 23] << 8;
+        } else if (!memcmp(d + p, "data", 4)) {
+            data = p + 8;
+            dlen = len > n - data ? n - data : len;
+            break;
+        }
+        p += 8 + len + (len & 1);
+    }
+    if ((fmt != 1 && fmt != 3) || !data || !ch || (bits != 8 && bits != 16 && !(fmt == 3 && bits == 32))) {
+        free(d);
+        set_error(m, "Unsupported WAVE format");
+        return 0;
+    }
+    buf = qrx_mos_alloc(m, dlen ? dlen : 1, 0);
+    if (!buf) {
+        free(d);
+        return 0;
+    }
+    memcpy(m->mem + buf, d + data, dlen);
+    free(d);
+    if (spec) {
+        WR32(spec, rate);
+        WR16(spec + 4, fmt == 3 ? 0x8120u : bits == 8 ? 0x0008u : 0x8010u);
+        WR8(spec + 6, ch);
+        WR8(spec + 7, bits == 8 ? 0x80 : 0);
+        WR16(spec + 8, 4096);
+        WR32(spec + 12, 0);
+        WR32(spec + 16, 0);
+        WR32(spec + 20, 0);
+    }
+    if (pbuf) WR32(pbuf, buf);
+    if (plen) WR32(plen, dlen);
+    return spec;
+}
+uint32_t S2_SDL_FreeWAV(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+
+/* SDL_AudioCVT (packed): needed 0, src_format 4, dst_format 6, rate_incr 8, buf 16, len 20,
+ * len_cvt 24, len_mult 28, len_ratio 32, filters 40, filter_index 80; here the channels and
+ * rates in filters[0..3] (the program never calls them itself) */
+static void wr_double(qrx_mos_t *m, uint32_t a, double v)
+{
+    uint64_t b;
+    memcpy(&b, &v, 8);
+    WR32(a, (uint32_t)(b >> 32));
+    WR32(a + 4, (uint32_t)b);
+}
+
+uint32_t S2_SDL_BuildAudioCVT(qrx_mos_t *m)
+{
+    uint32_t cvt = R(3), sf = R(4) & 0xFFFFu, sc = R(5) & 0xFFu, sr = R(6), df = R(7) & 0xFFFFu, dc = R(8) & 0xFFu, dr = R(9);
+    double ratio;
+    uint32_t mult;
+    if (!cvt || !afmt_ok(sf) || !afmt_ok(df) || !sc || !dc || !sr || !dr) {
+        set_error(m, "Invalid audio conversion");
+        return (uint32_t)-1;
+    }
+    memset(m->mem + cvt, 0, 84);
+    ratio = (double)((df & 0xFF) / 8 * dc) / (double)((sf & 0xFF) / 8 * sc) * (double)dr / (double)sr;
+    mult = (uint32_t)ratio + 1u;
+    if (mult < 1)
+        mult = 1;
+    WR32(cvt, sf != df || sc != dc || sr != dr);
+    WR16(cvt + 4, sf);
+    WR16(cvt + 6, df);
+    wr_double(m, cvt + 8, (double)dr / (double)sr);
+    WR32(cvt + 28, mult);
+    wr_double(m, cvt + 32, ratio);
+    WR32(cvt + 40, sc);
+    WR32(cvt + 44, sr);
+    WR32(cvt + 48, dc);
+    WR32(cvt + 52, dr);
+    return RD32(cvt);
+}
+
+static void put_sample(uint8_t *p, uint32_t f, int32_t v)
+{
+    switch (f) {
+    case 0x0008u: p[0] = (uint8_t)((v >> 8) + 128); break;
+    case 0x8008u: p[0] = (uint8_t)(v >> 8); break;
+    case 0x8010u: p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); break;
+    case 0x9010u: p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; break;
+    case 0x0010u: v += 32768; p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); break;
+    case 0x1010u: v += 32768; p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; break;
+    case 0x8120u: case 0x9120u: {
+        float x = (float)v / 32768.0f;
+        uint32_t b;
+        memcpy(&b, &x, 4);
+        if (f == 0x9120u) { p[0] = (uint8_t)(b >> 24); p[1] = (uint8_t)(b >> 16); p[2] = (uint8_t)(b >> 8); p[3] = (uint8_t)b; }
+        else { p[3] = (uint8_t)(b >> 24); p[2] = (uint8_t)(b >> 16); p[1] = (uint8_t)(b >> 8); p[0] = (uint8_t)b; }
+        break;
+    }
+    }
+}
+
+uint32_t S2_SDL_ConvertAudio(qrx_mos_t *m)
+{
+    uint32_t cvt = R(3), sf = RD16(cvt + 4), df = RD16(cvt + 6), buf = RD32(cvt + 16), len = RD32(cvt + 20);
+    uint32_t sc = RD32(cvt + 40), sr = RD32(cvt + 44), dc = RD32(cvt + 48), dr = RD32(cvt + 52);
+    uint32_t sB = (sf & 0xFFu) / 8u, dB = (df & 0xFFu) / 8u, inn, outn, i, c;
+    uint8_t *in;
+    if (!buf || !sc || !dc || !sr || !dr)
+        return (uint32_t)-1;
+    if (!RD32(cvt)) {
+        WR32(cvt + 24, len);
+        return 0;
+    }
+    inn = len / (sB * sc);
+    outn = (uint32_t)((uint64_t)inn * dr / sr);
+    in = (uint8_t *)malloc(len ? len : 1);
+    if (!in)
+        return (uint32_t)-1;
+    memcpy(in, m->mem + buf, len);
+    for (i = 0; i < outn; i++) {
+        uint32_t s = (uint32_t)((uint64_t)i * sr / dr);
+        const uint8_t *fr = in + (size_t)s * sB * sc;
+        int32_t v[2];
+        v[0] = asample(fr, sf);
+        v[1] = sc > 1 ? asample(fr + sB, sf) : v[0];
+        for (c = 0; c < dc; c++) {
+            int32_t x = dc == 1 && sc > 1 ? (v[0] + v[1]) / 2 : v[c < 2 ? c : 1];
+            put_sample(m->mem + buf + (i * dc + c) * dB, df, x);
+        }
+    }
+    free(in);
+    WR32(cvt + 24, outn * dc * dB);
+    return 0;
+}
+
+/* ------------------------------------------------------------------- surface conversion */
+
+static void from_argb(uint8_t *p, uint32_t f, uint32_t c)
+{
+    uint32_t a = c >> 24, r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255, v;
+    switch (f) {
+    case PF_RGB24: p[0] = (uint8_t)r; p[1] = (uint8_t)g; p[2] = (uint8_t)b; return;
+    case PF_BGR24: p[0] = (uint8_t)b; p[1] = (uint8_t)g; p[2] = (uint8_t)r; return;
+    case PF_RGB565: v = (r >> 3) << 11 | (g >> 2) << 5 | b >> 3; p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; return;
+    case PF_RGB555: case PF_ARGB1555:
+        v = (r >> 3) << 10 | (g >> 3) << 5 | b >> 3 | (f == PF_ARGB1555 && a >= 128 ? 0x8000u : 0);
+        p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; return;
+    case PF_RGBA8888: v = r << 24 | g << 16 | b << 8 | a; break;
+    case PF_ABGR8888: v = a << 24 | b << 16 | g << 8 | r; break;
+    case PF_BGRA8888: v = b << 24 | g << 16 | r << 8 | a; break;
+    default: v = c; break;              /* ARGB8888, RGB888 */
+    }
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+
+/* SDL_ConvertSurfaceFormat(src, format, flags) */
+uint32_t S2_SDL_ConvertSurfaceFormat(qrx_mos_t *m)
+{
+    uint32_t src = R(3), f = R(4), sf, dst, sp, dp, spitch, dpitch;
+    int w, h, x, y, sB, dB, bpp;
+    uint32_t mk[4];
+    if (!src || !pf_masks(f, &bpp, mk)) {
+        set_error(m, "Unsupported pixel format");
+        return 0;
+    }
+    sf = RD32(RD32(src + 4));
+    w = (int)RD32(src + 8);
+    h = (int)RD32(src + 12);
+    if (!pf_masks(sf, &bpp, mk)) {
+        set_error(m, "Unsupported pixel format");
+        return 0;
+    }
+    sB = RD8(RD32(src + 4) + 9);
+    dst = surface2(m, w, h, f, 0, 0);
+    if (!dst)
+        return 0;
+    dB = RD8(RD32(dst + 4) + 9);
+    sp = RD32(src + 20);
+    dp = RD32(dst + 20);
+    spitch = RD32(src + 16);
+    dpitch = RD32(dst + 16);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+            from_argb(m->mem + dp + (uint32_t)y * dpitch + (uint32_t)(x * dB), f,
+                      to_argb(m->mem + sp + (uint32_t)y * spitch + (uint32_t)(x * sB), sf));
+    return dst;
+}
+
+/* ---------------------------------------------------------------------- sdl2_image.library */
+
+#define qrx_os4_png_decode qrx_mos_sdl_png_decode
+#include "qrx_os4_png.c"
+#undef qrx_os4_png_decode
+
+const qrx_mos_libdef_t qrx_mos_sdl2_image_lib = {
+    "sdl2_image.library", 53, 30, 256, sdl2_image_funcs, sizeof(sdl2_image_funcs) / sizeof(sdl2_image_funcs[0])
+};
+
+static uint32_t img_surface(qrx_mos_t *m, uint8_t *d, uint32_t n)
+{
+    uint32_t w = 0, h = 0, s;
+    uint8_t *px = d ? qrx_mos_sdl_png_decode(d, n, &w, &h) : NULL;
+    free(d);
+    if (!px) {
+        set_error(m, "Unsupported image format");
+        return 0;
+    }
+    s = surface2(m, (int)w, (int)h, PF_ARGB8888, 0, 0);
+    if (s) {
+        uint32_t y, pitch = RD32(s + 16), p = RD32(s + 20);
+        for (y = 0; y < h; y++)
+            memcpy(m->mem + p + y * pitch, px + (size_t)y * w * 4u, (size_t)w * 4u);
+    }
+    free(px);
+    return s;
+}
+uint32_t S2_IMG_Init(qrx_mos_t *m) { return R(3) & 0x2u; }       /* IMG_INIT_PNG */
+uint32_t S2_IMG_Quit(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_IMG_Load(qrx_mos_t *m)
+{
+    uint32_t n;
+    uint8_t *d = file_slurp(m, R(3), &n);
+    return img_surface(m, d, n);
+}
+uint32_t S2_IMG_Load_RW(qrx_mos_t *m)
+{
+    uint32_t n;
+    uint8_t *d = rw2_slurp(m, R(3), &n);
+    if (R(4))
+        rw2_close(m, R(3));
+    return img_surface(m, d, n);
+}
+
+/* ---------------------------------------------------------------------- sdl2_mixer.library */
+
+const qrx_mos_libdef_t qrx_mos_sdl2_mixer_lib = {
+    "sdl2_mixer.library", 53, 30, 256, sdl2_mixer_funcs, sizeof(sdl2_mixer_funcs) / sizeof(sdl2_mixer_funcs[0])
+};
+
+/* the same channels as powersdl_mixer's (48 kHz stereo S16MSB chunks) */
+uint32_t S2_Mix_Init(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_Mix_Quit(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_Mix_OpenAudio(qrx_mos_t *m) { (void)m; X.open = 1; return 0; }
+uint32_t S2_Mix_OpenAudioDevice(qrx_mos_t *m) { (void)m; X.open = 1; return 0; }
+uint32_t S2_Mix_CloseAudio(qrx_mos_t *m) { return S_Mix_CloseAudio(m); }
+uint32_t S2_Mix_AllocateChannels(qrx_mos_t *m) { return S_Mix_AllocateChannels(m); }
+uint32_t S2_Mix_QuerySpec(qrx_mos_t *m) { return S_Mix_QuerySpec(m); }
+uint32_t S2_Mix_LoadWAV(qrx_mos_t *m)
+{
+    uint32_t n, c;
+    uint8_t *d = file_slurp(m, R(3), &n);
+    c = d ? wav_chunk(m, d, n) : 0;
+    free(d);
+    return c;
+}
+uint32_t S2_Mix_LoadWAV_RW(qrx_mos_t *m)
+{
+    uint32_t n, c;
+    uint8_t *d = rw2_slurp(m, R(3), &n);
+    if (R(4))
+        rw2_close(m, R(3));
+    c = d ? wav_chunk(m, d, n) : 0;
+    free(d);
+    return c;
+}
+uint32_t S2_Mix_FreeChunk(qrx_mos_t *m) { return S_Mix_FreeChunk(m); }
+uint32_t S2_Mix_PlayChannelTimed(qrx_mos_t *m) { return S_Mix_PlayChannelTimed(m); }
+uint32_t S2_Mix_PlayChannel(qrx_mos_t *m) { R(6) = (uint32_t)-1; return S_Mix_PlayChannelTimed(m); }
+uint32_t S2_Mix_HaltChannel(qrx_mos_t *m) { return S_Mix_HaltChannel(m); }
+uint32_t S2_Mix_Volume(qrx_mos_t *m) { return S_Mix_Volume(m); }
+uint32_t S2_Mix_VolumeChunk(qrx_mos_t *m) { return S_Mix_VolumeChunk(m); }
+uint32_t S2_Mix_Playing(qrx_mos_t *m) { return S_Mix_Playing(m); }
+uint32_t S2_Mix_Pause(qrx_mos_t *m) { return S_Mix_Pause(m); }
+uint32_t S2_Mix_Resume(qrx_mos_t *m) { return S_Mix_Resume(m); }
+
+/* ------------------------------------------------------------------------ sdl2_ttf.library */
+
+/* No TrueType rasteriser here: text is drawn with the 8x8 glyph set (qrx_font8x8.h), scaled to
+ * the point size, anti-aliased by 4x4 supersampling; the font file must exist. */
+#include "qrx_font8x8.h"
+
+const qrx_mos_libdef_t qrx_mos_sdl2_ttf_lib = {
+    "sdl2_ttf.library", 53, 30, 256, sdl2_ttf_funcs, sizeof(sdl2_ttf_funcs) / sizeof(sdl2_ttf_funcs[0])
+};
+
+static int ttf_inited;
+uint32_t S2_TTF_Init(qrx_mos_t *m) { (void)m; ttf_inited++; return 0; }
+uint32_t S2_TTF_Quit(qrx_mos_t *m) { (void)m; if (ttf_inited) ttf_inited--; return 0; }
+uint32_t S2_TTF_WasInit(qrx_mos_t *m) { (void)m; return (uint32_t)ttf_inited; }
+
+/* TTF_Font (guest): its height in pixels at 0 */
+static uint32_t ttf_open(qrx_mos_t *m, uint32_t name, int pt)
+{
+    FILE *f = open_guest(m, name, "rb");
+    uint32_t font;
+    if (!f)
+        return 0;
+    fclose(f);
+    font = qrx_mos_alloc(m, 16, CLEAR);
+    if (font)
+        WR32(font, (uint32_t)(pt > 0 ? pt : 12));
+    return font;
+}
+uint32_t S2_TTF_OpenFont(qrx_mos_t *m) { return ttf_open(m, R(3), (int)R(4)); }
+uint32_t S2_TTF_OpenFontIndex(qrx_mos_t *m) { return ttf_open(m, R(3), (int)R(4)); }
+uint32_t S2_TTF_CloseFont(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+uint32_t S2_TTF_FontHeight(qrx_mos_t *m) { return R(3) ? RD32(R(3)) : 0; }
+uint32_t S2_TTF_FontAscent(qrx_mos_t *m) { return R(3) ? RD32(R(3)) * 7 / 8 : 0; }
+uint32_t S2_TTF_FontDescent(qrx_mos_t *m) { return R(3) ? (uint32_t)-(int32_t)(RD32(R(3)) / 8) : 0; }
+uint32_t S2_TTF_FontLineSkip(qrx_mos_t *m) { return R(3) ? RD32(R(3)) + 1 : 0; }
+
+/* the characters of a UTF-8 string (Latin-1 and above as '?') */
+static unsigned utf8_chars(qrx_mos_t *m, uint32_t s, uint8_t *out, unsigned max)
+{
+    unsigned n = 0;
+    uint8_t c;
+    while (s && n < max && (c = RD8(s)) != 0) {
+        s++;
+        if (c >= 0x80) {
+            while ((RD8(s) & 0xC0u) == 0x80u)
+                s++;
+            c = '?';
+        }
+        out[n++] = c;
+    }
+    return n;
+}
+static int ttf_adv(int h) { return h / 2 > 1 ? h / 2 : 1; }       /* a monospaced cell: half the height */
+
+uint32_t S2_TTF_SizeUTF8(qrx_mos_t *m)
+{
+    uint8_t t[1024];
+    int h = R(3) ? (int)RD32(R(3)) : 12;
+    unsigned n = utf8_chars(m, R(4), t, sizeof(t));
+    if (R(5)) WR32(R(5), (uint32_t)(n * (unsigned)ttf_adv(h)));
+    if (R(6)) WR32(R(6), (uint32_t)h);
+    return 0;
+}
+uint32_t S2_TTF_SizeText(qrx_mos_t *m) { return S2_TTF_SizeUTF8(m); }
+
+/* TTF_RenderUTF8_Blended(font, text, &color): an ARGB8888 surface, the text's alpha */
+static uint32_t ttf_render(qrx_mos_t *m, int blended)
+{
+    uint8_t t[1024], col[4] = { 255, 255, 255, 255 };
+    int h = R(3) ? (int)RD32(R(3)) : 12, adv = ttf_adv(h), w, x, y;
+    unsigned n = utf8_chars(m, R(4), t, sizeof(t)), i;
+    uint32_t s, px, pitch;
+    if (R(5))
+        for (i = 0; i < 4; i++)
+            col[i] = RD8(R(5) + i);
+    w = (int)n * adv;
+    if (w <= 0)
+        w = 1;
+    s = surface2(m, w, h, PF_ARGB8888, 0, 0);
+    if (!s)
+        return 0;
+    px = RD32(s + 20);
+    pitch = RD32(s + 16);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            unsigned ch = t[x / adv], cov = 0, sx, sy;
+            const uint8_t *g = ch >= QRX_FONT_FIRST && ch <= QRX_FONT_LAST ? qrx_glyph8x8[ch - QRX_FONT_FIRST] : NULL;
+            uint32_t a;
+            if (!g)
+                continue;
+            for (sy = 0; sy < 4; sy++)
+                for (sx = 0; sx < 4; sx++) {
+                    int gx = (int)(((x % adv) * 4 + (int)sx) * 8 / (adv * 4)), gy = (int)((y * 4 + (int)sy) * 8 / (h * 4));
+                    if (gx < 8 && gy < 8 && (g[gy] >> gx & 1u))
+                        cov++;
+                }
+            a = blended ? cov * 255u / 16u * col[3] / 255u : (cov >= 8 ? 255u : 0u);
+            if (a) {
+                uint32_t v = a << 24 | (uint32_t)col[0] << 16 | (uint32_t)col[1] << 8 | col[2];
+                WR32(px + (uint32_t)y * pitch + (uint32_t)x * 4u, v);
+            }
+        }
+    return s;
+}
+uint32_t S2_TTF_RenderUTF8_Blended(qrx_mos_t *m) { return ttf_render(m, 1); }
+uint32_t S2_TTF_RenderText_Blended(qrx_mos_t *m) { return ttf_render(m, 1); }
+uint32_t S2_TTF_RenderUTF8_Solid(qrx_mos_t *m) { return ttf_render(m, 0); }
+uint32_t S2_TTF_RenderText_Solid(qrx_mos_t *m) { return ttf_render(m, 0); }
+
+/* TinyGL has no extension functions to hand out: programs take their path without them */
+uint32_t S2_SDL_GL_GetProcAddress(qrx_mos_t *m) { (void)m; return 0; }
+/* tglGetProcAddress(context, name): no extension entry points, so programs take their plain GL path
+ * (PolyPanzer asks for the VBO functions). */
+uint32_t S_tglGetProcAddress(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GL_ExtensionSupported(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S2_SDL_GL_GetCurrentContext(qrx_mos_t *m) { (void)m; return T.glctx; }
+uint32_t S2_SDL_GL_GetCurrentWindow(qrx_mos_t *m) { (void)m; return T.glctx ? T.win : 0; }
