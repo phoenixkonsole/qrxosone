@@ -611,8 +611,9 @@ program's drawer and name in the WBStartup message. All arguments are the progra
 runner's own name is its command name (`QRXMorphOS prog`), it works as before. QRXMorphOS and
 QRXOS4 (`qrx-os4.c`) do this. A MorphOS or AmigaOS 4 library that a native program opens from
 LIBS: also loads as the runner; ramlib finds no library in it, and OpenLibrary() returns 0 (tested
-with an OS4 library). On a host file system a program needs the Unix x bit, or the shell does not
-run it (no `e` flag). Test:
+with an OS4 library). On a host directory (`--hostfs`, HOST: or QRXSYS:) every file has `rwed`, with or without the
+Unix x bit (qrx_ec64_hostfs.c maps only r and w), so a copied program runs without `chmod +x`
+(checked: a native program and a MorphOS program with mode 0644, started from HOST:). Test:
 `tools/qrxppc/test_mos_guest.sh` (MorphOS programs started by name and from the Workbench, with
 `WBOpen` from `build64.sh` and a tool icon). The Workbench starts a program without its own icon
 as a CLI program (as on AmigaOS); real programs bring their icons.

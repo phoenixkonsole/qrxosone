@@ -230,6 +230,7 @@ static uint64_t e_getmsg(qa_ctx *q)
 static uint64_t e_replymsg(qa_ctx *q)
 {
     uint64_t m = A(0), rp = qa_rdptr(q, m + L->Message_mn_ReplyPort);
+    if (rp && rp == qa_rexx_replyport()) { qa_rexx_replied(q, m); return 0; }   /* an ARexx command from outside */
     if (rp) { qa_addtail(q, rp + L->MsgPort_mp_MsgList, m); qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 7); qa_signal_port(q, rp); }
     else qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 6);
     return 0;
@@ -251,7 +252,13 @@ static uint64_t e_waitport(qa_ctx *q)
 }
 static uint64_t e_findport(qa_ctx *q) { (void)q; return 0; }
 /* public ports: the program's own, nobody else looks for them here (FindPort finds none) */
-static uint64_t e_addport(qa_ctx *q) { qa_newlist(q, A(0) + L->MsgPort_mp_MsgList); return 0; }
+static uint64_t e_addport(qa_ctx *q)
+{
+    qa_newlist(q, A(0) + L->MsgPort_mp_MsgList);
+    qa_rexx_addport(q, A(0));                  /* QRX OS One 64: a native twin of a named port (ARexx) */
+    return 0;
+}
+static uint64_t e_remport(qa_ctx *q) { qa_rexx_remport(q, A(0)); return 0; }
 
 /* ---------------------------------------------------------------- RawDoFmt */
 static uint64_t e_rawdofmt(qa_ctx *q)
@@ -296,7 +303,7 @@ const qa_func exec_funcs[] = {
     { -330, "AllocSignal", e_allocsignal }, { -336, "FreeSignal", e_freesignal },
     { -366, "PutMsg", e_putmsg }, { -372, "GetMsg", e_getmsg }, { -378, "ReplyMsg", e_replymsg },
     { -384, "WaitPort", e_waitport }, { -390, "FindPort", e_findport },
-    { -354, "AddPort", e_addport }, { -360, "RemPort", e_zero },
+    { -354, "AddPort", e_addport }, { -360, "RemPort", e_remport },
     { -408, "OldOpenLibrary", e_oldopenlibrary }, { -414, "CloseLibrary", e_zero },
     { -498, "OpenResource", e_zero },      /* no resources (task.resource: the startup goes on without) */
     { -522, "RawDoFmt", e_rawdofmt }, { -534, "TypeOfMem", e_typeofmem },
