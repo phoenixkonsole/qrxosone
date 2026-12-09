@@ -312,11 +312,13 @@ FN(c_WaitForMultipleObjects) {
     for (i = 0; i < n; i++) h[i] = RD32(a[1] + i * 4);
     return wait_many(w, n, h, a[2] != 0, a[3]);
 }
+static int map_close(uint32_t h);
 FN(c_CloseHandle) {
     qsync *s = sync_of(a[0]);
     if (s) { if (--s->refs <= 0) s->type = S_FREE; return 1; }
     if (qw_thread_handle_index(a[0]) >= 0) return 1;
     if (qw_proc_close(a[0])) return 1;
+    if (map_close(a[0])) return 1;
     return qw_file_close(w, a[0]);
 }
 /* ------------------------------------------------------------------ child processes
@@ -1489,7 +1491,15 @@ FN(c_LocalSize) { uint32_t b[1]; b[0] = a[0]; return call_api(w, "kernel32", "Gl
 /* File mappings: read into memory. Writes do not reach the file. */
 #define MAXMAP 32
 #define MAP_BASE 0x7E500000u
-static struct { int used; uint32_t file, size; char name[64]; uint32_t view; } g_map[MAXMAP];
+static struct { int used; uint32_t file, size; char name[64]; uint32_t view; char host[1024]; } g_map[MAXMAP];
+/* Views stay valid after the mapping handle is closed; a file mapping's slot is free again. */
+static int map_close(uint32_t h)
+{
+    uint32_t i = h - MAP_BASE;
+    if (i >= MAXMAP) return 0;
+    if (g_map[i].used && g_map[i].file != 0xFFFFFFFFu) g_map[i].used = 0;
+    return 1;
+}
 FN(c_CreateFileMappingA) {
     int i;
     char name[64];
@@ -1505,6 +1515,9 @@ FN(c_CreateFileMappingA) {
         g_map[i].size = a[4];
         g_map[i].view = 0;
         snprintf(g_map[i].name, sizeof(g_map[i].name), "%s", name);
+        /* The mapping keeps the file open on its own: programs close the file handle before
+           MapViewOfFile (Age of Empires), so the view reads the file by its name. */
+        { const char *hp = a[0] != 0xFFFFFFFFu ? qw_file_host(a[0]) : NULL; snprintf(g_map[i].host, sizeof(g_map[i].host), "%s", hp ? hp : ""); }
         if (a[0] != 0xFFFFFFFFu && !a[4]) {
             uint32_t b[2];
             b[0] = a[0]; b[1] = 0;
@@ -1521,6 +1534,27 @@ FN(c_OpenFileMappingA) {
     for (i = 0; i < MAXMAP; i++) if (name[0] && g_map[i].used && !strcmp(g_map[i].name, name)) return MAP_BASE + (uint32_t)i;
     return 0;
 }
+/* Views of files, so that VirtualFree leaves them alone (Age of Empires decommits resources
+   inside its mapped DRS files; on Windows that fails and the data stays). */
+#define MAXVIEW 64
+static struct { uint32_t base, size; } g_view[MAXVIEW];
+static void view_add(uint32_t base, uint32_t size)
+{
+    int i;
+    for (i = 0; i < MAXVIEW; i++) if (!g_view[i].base) { g_view[i].base = base; g_view[i].size = size; return; }
+}
+int qw_in_file_view(uint32_t addr)
+{
+    int i;
+    for (i = 0; i < MAXVIEW; i++) if (g_view[i].base && addr - g_view[i].base < g_view[i].size) return 1;
+    return 0;
+}
+FN(c_UnmapViewOfFile) {
+    int i;
+    UNUSED;
+    for (i = 0; i < MAXVIEW; i++) if (g_view[i].base && a[0] - g_view[i].base < g_view[i].size) g_view[i].base = 0;
+    return 1;
+}
 FN(c_MapViewOfFile) {
     uint32_t i = a[0] - MAP_BASE, off = a[3], size = a[4], p, b[5];
     if (i >= MAXMAP || !g_map[i].used) return 0;
@@ -1532,10 +1566,29 @@ FN(c_MapViewOfFile) {
         g_map[i].view = p;                      /* qw_alloc has zeroed it */
         return p + off;
     }
+    if (g_map[i].host[0]) {
+        const char *hp = qw_file_host(g_map[i].file);
+        if (!hp || strcmp(hp, g_map[i].host)) {         /* the handle is closed (or reused) */
+            FILE *f = fopen(g_map[i].host, "rb");
+            uint8_t buf[16384];
+            uint32_t n = 0;
+            size_t got;
+            if (!f) return 0;
+            fseek(f, (long)off, SEEK_SET);
+            while (n < size && (got = fread(buf, 1, size - n < sizeof(buf) ? size - n : sizeof(buf), f)) > 0) {
+                x86_write_mem(C, p + n, buf, (uint32_t)got);
+                n += (uint32_t)got;
+            }
+            fclose(f);
+            view_add(p, size);
+            return p;
+        }
+    }
     b[0] = g_map[i].file; b[1] = off; b[2] = 0; b[3] = 0;
     call_api(w, "kernel32", "SetFilePointer", b);
     b[0] = g_map[i].file; b[1] = p; b[2] = size; b[3] = scratch_u32(w); b[4] = 0;
     call_api(w, "kernel32", "ReadFile", b);
+    view_add(p, size);
     return p;
 }
 
@@ -4448,7 +4501,7 @@ const qhle qw_compat[] = {
     K("GlobalMemoryStatus", c_GlobalMemoryStatus, 1), K("GlobalHandle", c_arg0, 1), K("LocalHandle", c_arg0, 1), K("GlobalReAlloc", c_GlobalReAlloc, 3),
     K("LocalSize", c_LocalSize, 1), K("VirtualLock", c_ok1, 2), K("VirtualUnlock", c_ok1, 2), K("HeapCompact", c_ok0, 2), K("HeapValidate", c_ok1, 3),
     K("CreateFileMappingA", c_CreateFileMappingA, 6), K("OpenFileMappingA", c_OpenFileMappingA, 3), K("MapViewOfFile", c_MapViewOfFile, 5),
-    K("UnmapViewOfFile", c_ok1, 1), K("FlushViewOfFile", c_ok1, 2), K("FreeResource", c_ok0, 1),
+    K("UnmapViewOfFile", c_UnmapViewOfFile, 1), K("FlushViewOfFile", c_ok1, 2), K("FreeResource", c_ok0, 1),
     /* strings and misc */
     K("lstrcmpA", c_lstrcmpA, 2), K("lstrcmpiA", c_lstrcmpiA, 2), K("lstrcpynA", c_lstrcpynA, 3), K("MulDiv", c_MulDiv, 3),
     K("SetConsoleCtrlHandler", c_ok1, 2), K("GetComputerNameA", c_GetComputerNameA, 2), K("GetSystemDefaultLangID", c_LangId, 0),
