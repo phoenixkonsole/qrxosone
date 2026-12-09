@@ -300,6 +300,7 @@ static void f_PtInRgn(qd_t *q)
     /* Point by value: v in the high half, h in the low half */
     int v = (int16_t)(A(0) >> 16), h = (int16_t)A(0);
     box_t x = rgn_box(q, A(1));
+    if (getenv("QRX_DARWIN_TRACE_RGN")) fprintf(stderr, "qrx-darwin: PtInRgn %d,%d in %d,%d-%d,%d\n", h, v, x.l, x.t, x.r, x.b);
     RET(v >= x.t && v < x.b && h >= x.l && h < x.r);
 }
 static void f_CloseRgn(qd_t *q) { set_rgn(q, A(0), 0, 0, 0, 0); }

@@ -348,7 +348,8 @@ static int trace_skip(const char *name)
 
 /* --------------------------------------------------------------- libraries */
 static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
-                                          &qa_autoinit_lib, &qa_timer_dev, &qa_bsdsocket_lib, &qa_iffparse_lib };
+                                          &qa_autoinit_lib, &qa_timer_dev, &qa_bsdsocket_lib, &qa_iffparse_lib,
+                                          &qa_rexxsyslib_lib };
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def);
 uint64_t qa_make_lib(qa_ctx *q, const qa_libdef *def) { return make_lib(q, def); }
@@ -941,6 +942,7 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
         qa_net_cleanup(q);
         qa_mui_cleanup(q);
         qa_cx_cleanup(q);
+        qa_rexx_cleanup(q);
         q->exited = was;
     }
     if (q->exited) return (int)q->exit_code;

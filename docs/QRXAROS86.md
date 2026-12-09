@@ -322,9 +322,9 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   CXM_IEVENT at the sender's port with its ID (a CxSignal signals its task), CXM_COMMAND at the
   broker's port. CxMsgType/CxMsgID/CxMsgData read them. ParseIX, SetFilter, SetFilterIX,
   CxObjError and BrokerCommand go to the native library. What the program leaves behind is
-  deleted when it ends. Custom objects (CxCustom) still get no events, and the native windows
-  of other programs stay out of reach, so EdgeSnap runs its hotkeys but cannot snap other
-  programs' windows. On Linux the objects exist and nothing fires.
+  deleted when it ends. Custom objects (CxCustom) have native custom twins too (see below). The
+  native windows of other programs stay out of reach, so EdgeSnap runs its hotkeys but cannot
+  snap other programs' windows. On Linux the objects exist and nothing fires.
 - **Vector numbers**: an empty line in a genmodule function list reserves a vector (genmodule's
   config.c counts it), as AmigaOS' reserved LVOs. gen_conf.py and the tables now count them:
   commodities (from SetTranslate), intuition (from ChangeWindowShape), cybergraphics, datatypes,
@@ -333,6 +333,17 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   EndNotify are accepted (EdgeSnap watches its prefs file).
 - EdgeSnap (x86_64) in the guest now takes all its hotkeys, and the native Exchange (in the
   bundle under SYS:Tools/Commodities) lists it ([picture](aminet/edgesnap-exchange-qrxaros86.png)).
+  A second EdgeSnap (another architecture) is refused as "already running" (CBERR_DUP).
+- **MUI on 64 bits**: ti_Tag is a ULONG in an 8-byte slot on AROS x86_64 and AArch64; a TagItem
+  array filled as a struct leaves the upper half undefined. The MUI bridge read the whole slot,
+  missed TAG_DONE and took stray tags along: EdgeSnapPrefs lost its "Zones" group. Tags are
+  now read as 32 bits there, as in the other libraries.
+- **AArch64 objects**: struct _Object is CLASS_INSTANCE_ALIGN'ed (AROS_WORSTALIGN 16), so the
+  header in front of an object is 32 bytes and o_Class sits at -16; DoMethod there read the class
+  at obj-16 and stopped at a null pointer. MUI proxies and custom class objects follow that.
+- EdgeSnapPrefs now opens its full window on i386, x86_64 and AArch64
+  ([picture](aminet/edgesnapprefs-3arch-qrxaros86.png): top to bottom).
+- When the emulation stops (memory fault...), the reason now goes to stdout in QRX OS One 64.
 - Test `tests/cx.c`: a broker with the hotkey "ctrl alt q" (filter, sender with ID 7,
   translate); the hotkey arrives as "hotkey 7", BrokerCommand(CXCMD_DISABLE) comes back as
   "command 15". In the guest with Ctrl-Alt-Q as an input event it passes for i386, x86_64 and
@@ -340,3 +351,31 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
 - **Clipboard into an AROS program**: `Clip SET "Hallo aus der nativen Ablage"`, then
   `tests/clipget.c` (iffparse, FTXT/CHRS from unit 0) prints the text for all three
   architectures. With the iff test, which goes the other way, the clipboard now works both ways.
+
+### ARexx, CxCustom, i386 Node order (2026-12-09)
+
+- **rexxsyslib.library** (qrx_aros86_rexx.c): CreateArgstring, DeleteArgstring, LengthArgstring,
+  CreateRexxMsg, DeleteRexxMsg, ClearRexxMsg, FillRexxMsg, IsRexxMsg, StrcmpN, Strlen, CVa2i, CVi2a,
+  CVi2arg, LockRexxBase/UnlockRexxBase, with AmigaOS' vector numbers. In QRX OS One 64 every named
+  port a program adds (AddPort) gets a native public twin of the same name (not when a native port
+  of that name exists already). A RexxMsg sent there by any native program becomes a guest RexxMsg
+  (arguments as guest argstrings) at the program's port; when the program replies, rc and, with
+  RXFF_RESULT, the result string go back in the native message. RemPort and the program's end
+  remove the twin; messages still waiting are answered with RC_FATAL.
+- **CxCustom**: the native custom twin runs in input.device's task, copies each event into a ring
+  and signals the program's task. The program's function is then called here with a CxMsg and its
+  own InputEvent copy (CxMsgType/ID/Data answer for it); what it changes in the event does not
+  reach the input stream.
+- **i386 Node order**: AROS i386 programs keep ln_Name before ln_Type/ln_Pri (name at 8, type 12,
+  pri 13; EdgeSnap writes its port name at 8). The headers of the build here have the Amiga order,
+  so gen_layout.py sets the i386 Node itself. x86_64 and AArch64 use the Amiga order.
+- Test tools (tests/native, native QRX OS One 64 programs): `rexxsend PORT COMMAND` sends an ARexx
+  command and prints rc and result; `cxcmd NAME DISABLE|ENABLE|APPEAR|DISAPPEAR|KILL` sends a
+  commodity command like Exchange does.
+- In the guest, EdgeSnap on x86_64, i386 and AArch64: `rexxsend EDGESNAP VERSION` answers
+  "EdgeSnap 0.56 library 2.28", HELP lists its commands, an unknown command gives rc 10, QUIT ends
+  it; Exchange's DISABLE/ENABLE/APPEAR/DISAPPEAR/KILL arrive (APPEAR looks for SYS:Prefs/EdgeSnap,
+  KILL ends it); its input action counts 375 to over 700 calls with mouse, button and key events
+  (`ctrl alt d` dump). InstallerLG (i386) still installs to the end, WhatsAmi (AArch64) draws its
+  main window as before.
+

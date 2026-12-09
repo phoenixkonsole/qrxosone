@@ -423,16 +423,30 @@ lädt stattdessen `C:QRXMorphOS`. QRXMorphOS sieht dann, dass sein Befehlsname n
 und findet das Programm selbst: aus der Shell über PROGDIR: (die Shell setzt es auf die Schublade des
 Programms) und den getippten Namen, aus der Workbench über die WBStartup-Nachricht (das Programm
 bekommt dann selbst eine WBStartup-Nachricht, wie mit `--wb`). Alle Argumente gehören dem Programm.
-Derselbe Patch ordnet AmigaOS-4-Programme (PowerPC-ELF, ET_EXEC/ET_DYN) `C:QRXOS4` und auf m68k64
-68k-HUNK-Programme `C:QRXOS3` zu, sobald diese ihr Gegenstück haben.
+Derselbe Patch ordnet AmigaOS-4-Programme (PowerPC-ELF, ET_EXEC) `C:QRXOS4` zu (QRXOS4 findet sie
+seit d756798e ebenso selbst; Odyssey startet so per Name und aus der Workbench) und auf m68k64
+68k-HUNK-Programme `C:QRXOS3`.
 
 Ohne `--mem` wählt QRXMorphOS den Gastspeicher nach der Programmgröße: 96 MiB, ab 2 MiB Programm
 256 MiB, ab 16 MiB 1024 MiB (BlueFox), höchstens drei Viertel des größten freien Blocks.
 
+Geprüft mit BlueFox (2 Kerne, 2 GB): Die Startup-Sequence enthält nur `CD SYS:BlueFox` und
+`bluefox`. BlueFox zeichnet seine Oberfläche, und eine eingetippte Adresse (`about:license`) ist
+nach 240 s geladen, wie mit `QRXMorphOS --mem 1024 bluefox`:
+
+![BlueFox, gestartet als „bluefox“ ohne QRXMorphOS davor](screenshots/qrxmorphos-bluefox-by-name.png)
+
+(Bei Testläufen jedes Mal eine frische Kopie des Profils nehmen: ein durch abgebrochene Läufe
+verschmutztes Profil ließ BlueFox Eingaben ignorieren oder sich gleich beenden.)
+
 Die Workbench startet ein Programm ohne eigenes Icon als Shell-Programm (wie AmigaOS); echte
 Programme bringen ihre Icons mit. Test: `test_mos_guest.sh` startet `hello`, `args` und `libtest`
 über den Namen (auch über `Path` aus RAM:) und `wbstart` mit einem Tool-Icon über `WBOpen`
-(`OpenWorkbenchObjectA`, wie ein Doppelklick).
+(`OpenWorkbenchObjectA`, wie ein Doppelklick). Die Textausgabe eines von der Workbench gestarteten
+Programms geht wie unter MorphOS in ein `CON:`-Fenster, das beim ersten Schreiben aufgeht; der
+Test prüft, dass sie zurückkommt. (Ohne gadtools.library in LIBS: hängt AROS' con-handler beim
+Menü seines Fensters; ein vollständiges System hat sie immer, das schlanke Testsystem bekommt sie
+jetzt mit.)
 
 ## BlueFox
 
@@ -920,3 +934,56 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 - Papio-Music: Arrangio, Composito and Pulsio open their windows; sound needs
   fluidsynth.library and vorbisfile.library, Resonance needs Piano.mcc, Amplitude Reggae
   (`multimedia/*.stream`, `audio.output`).
+
+## Resonance: Piano.mcc, vorbisfile.library, PeekQualifier (2026-12-09)
+
+- **Piano.mcc** is a host class in `qrx_mos_mui.c` (Area subclass) that Resonance subclasses.
+  Its protocol comes from how Resonance uses it: tags `0xfed90003` (octaves) and `0xfed90004`
+  (first octave, C of octave n = MIDI 12*(n+1)), method `0xfed90001 (note, state)` lights or
+  clears a key, `0xfed90002` clears all. Mouse presses, drags and releases send
+  `0xfed90001` to the object, so the program's subclass hears them. Messages on the 64-bit
+  host are IPTR arrays: the class reads the method with `msg_id()` and the fields by index.
+- Resonance plays a note-on only while `PeekQualifier()` (input.device -42) shows the left
+  button. The new `qrx-input.hle` gives input.device that vector: the host's qualifier plus
+  the buttons the Piano class saw go down (events injected into the guest do not pass the
+  host input.device).
+- **EmulCallDirectOS** on a base QRXMorphOS does not know (Resonance's input.device base)
+  now follows the vector: a `JMP` to a library's magic address names the library.
+- **vorbisfile.library** (PPC SysV, `qrx_mos_datatypes.c`): `-30 ov_clear`, `-96 ov_pcm_total`
+  (64-bit in r3:r4), `-156 ov_info`, `-168 ov_read` (8/16 bit, either endianness, signed or
+  not), `-636 ov_fopen`, taken from Resonance's calls. A file is decoded once with
+  `qrx_vorbis.c` into PCM; the last file stays cached because Resonance opens one sample for
+  several neighbouring keys. Loading the 88 keys takes about 2.5 minutes in the guest.
+- **List display hooks** with `MUIV_List_ConstructHook_String`: the entry is a host copy, so
+  the hook gets a guest copy and column pointers into it map back.
+- **"VOL:/name"** means the parent's `name` again (Resonance: `PROGDIR:/Shared/Piano`). The
+  BlueFox reading (`PROGDIR:/icudt78b.dat` = the drawer itself) is only taken when the parent
+  has no such entry.
+- Still missing: fluidsynth.library (General MIDI for Resonance, Arrangio, Composito, Pulsio)
+  and Reggae for Amplitude.
+
+## fluidsynth.library: our own SoundFont synthesizer (2026-12-09)
+
+- `qrx_mos_fluid.c` implements the functions of FluidSynth's MorphOS port that Papio-Music
+  calls (PPC SysV, base in r12). The offsets follow FluidSynth 2's headers in order and were
+  checked against the call sites in Arrangio: settings (`new_fluid_settings` -54, `setnum`
+  -114, `setint` -138), synth (`new_fluid_synth` -186, `noteon` -210, `noteoff` -216, `cc`
+  -222, `pitch_bend` -240, `program_change` -264, `program_select` -294, `system_reset` -324,
+  `all_notes_off` -330, `get_voicelist` -378, `sfload` -384, `set_gain` -738,
+  `get_active_voice_count` -762, `write_s16` -840, `write_float` -858, `set_channel_type`
+  -882) and voices (-2232 .. -2280, for level meters). Reverb, chorus and mode settings are
+  accepted and do nothing.
+- The synthesizer reads SoundFont 2 files itself: presets, instruments, zones with key and
+  velocity ranges, generators (sample offsets, loops and loop modes, root key, coarse and fine
+  tune, scale tuning, attenuation with EMU's 0.4 factor, pan, delay/attack/hold/decay/
+  sustain/release, exclusive classes). Channels keep volume, expression, pan, sustain pedal,
+  pitch bend and its range, bank and program; channel 10 and channels set to type 1 play bank
+  128. No filters, LFOs or modulation envelopes. 64 voices, linear interpolation.
+- Downloading FluidSynth's own MorphOS port was not possible from here, so this is the
+  distribution's fluidsynth.library.
+- vorbisfile.library keeps decoded files in `SYS:T/QRXVorbisCache` (about 80 MB for
+  Papio-Music's piano): the first start decodes for about two and a half minutes, later starts
+  read the PCM back.
+- Guest memory without `--mem` is at least 384 MB when three quarters of the largest free block
+  is 1 GB or more: Resonance and Composito keep 88 decoded keys of about 2.5 MB each.
+

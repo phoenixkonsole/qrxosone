@@ -1396,6 +1396,9 @@ int main(int argc, char **argv)
                 unresolved_count);
 
     /* the stack the kernel builds: argc, argv[], 0, envp[], 0, exec path, 0 */
+    /* a URL among the arguments is not an argument on a Mac: it arrives as a 'GURL' Apple event */
+    for (int k = i + 1; k < argc; k++)
+        if (strstr(argv[k], "://") && !getenv("QRX_DARWIN_URL_ARGV")) { qd_ae_queue_url(argv[k]); memmove(argv + k, argv + k + 1, sizeof *argv * (size_t)(argc - k)); argc--; k--; }
     uint32_t sp = QD_STACK_TOP - 4096, nargs = (uint32_t)(argc - i);
     extern char **environ;
     int nenv = 0;
