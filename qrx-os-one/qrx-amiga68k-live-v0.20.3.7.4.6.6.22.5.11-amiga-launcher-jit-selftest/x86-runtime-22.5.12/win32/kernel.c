@@ -16,7 +16,7 @@
 #define WR32(x, v) x86_wr32(C, (x), (v))
 #define UNUSED (void)w; (void)a
 
-static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", NULL };
+static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
 #define QW_MODBASE 0x7E000000u
 
@@ -1186,6 +1186,7 @@ static void seh_dispatch(qwin *w, uint32_t rec, uint32_t frame)
     WR32(guard, RD32(teb)); WR32(guard + 4, qw_thunk(w, "kernel32", "QrxSehGuard")); WR32(teb, guard);
     WR32(sp, qw_thunk(w, "kernel32", "QrxSehReturn"));
     WR32(sp + 4, rec); WR32(sp + 8, frame); WR32(sp + 12, rec + SEH_CTX); WR32(sp + 16, 0);
+    WR32(rec + SEH_BLOCK, frame);       /* for the return: a handler may pop its arguments (stdcall) */
     c->r[X86_ESP] = sp;
     c->eip = RD32(frame + 4);
 }
@@ -1419,7 +1420,9 @@ int qw_seh_cpu_fault(qwin *w)
     default: return 0;
     }
     head = RD32(teb);
-    if (!head || head == SEH_NONE) return 0;
+    /* no frame on the chain: Windows still asks the UnhandledExceptionFilter (protectors set one
+       and raise on purpose; without a debugger the filter runs and resumes the program) */
+    if ((!head || head == SEH_NONE) && !w->unhandled_filter) return 0;
     sp = c->r[X86_ESP];
     rec = (sp - SEH_RESERVE) & ~3u; ctx = rec + SEH_CTX;
     if (!x86_is_mapped(c, rec) || !x86_is_mapped(c, rec + SEH_BLOCK)) return 0;
@@ -1436,6 +1439,7 @@ int qw_seh_cpu_fault(qwin *w)
     if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers; esp %08x [esp] %08x %08x", code, c->fault_eip, c->fault_addr,
                            sp, x86_is_mapped(c, sp) ? RD32(sp) : 0, x86_is_mapped(c, sp + 4) ? RD32(sp + 4) : 0);
     { static int nd; fault_dump(w, rec, ++nd); }
+    if (!head || head == SEH_NONE) { seh_unhandled(w, rec); return !w->exiting; }
     seh_dispatch(w, rec, head);
     return !w->exiting;
 }
@@ -1443,8 +1447,14 @@ int qw_seh_cpu_fault(qwin *w)
 /* A handler returned: [esp] is still its first argument. */
 FN(k_SehReturn) {
     x86cpu *c = &w->cpu;
-    uint32_t rec = RD32(c->r[X86_ESP]), frame = RD32(c->r[X86_ESP] + 4);
+    uint32_t rec = RD32(c->r[X86_ESP]), frame = RD32(c->r[X86_ESP] + 4), g = RD32(qw_thread_current_teb());
     UNUSED;
+    /* our guard frame is still the head of the chain: the record lies right above it, whatever the
+       handler left on the stack (one declared stdcall pops its four arguments) */
+    if (g && g != SEH_NONE && x86_is_mapped(c, g + 4) && RD32(g + 4) == qw_thunk(w, "kernel32", "QrxSehGuard") && g + 8u != rec) {
+        if (w->verbose) qw_log(w, "exception handler returned with esp %08x, record %08x", c->r[X86_ESP], g + 8u);
+        rec = g + 8u; frame = RD32(rec + SEH_BLOCK);
+    }
     WR32(qw_thread_current_teb(), RD32(rec - 8u));
     if (c->r[X86_EAX] == 0) {            /* ExceptionContinueExecution */
         if (RD32(rec + 4) & 1u) seh_unhandled(w, rec);
