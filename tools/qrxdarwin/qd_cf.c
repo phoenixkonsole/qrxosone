@@ -12,6 +12,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -692,6 +693,13 @@ static void f_CFBundleCopyResourcesDirectoryURL(qd_t *q)
     snprintf(b, sizeof b, "%s/Contents/Resources", p ? p : ".");
     RET(url_for(q, b, 1));
 }
+static void f_CFBundleCopyPrivateFrameworksURL(qd_t *q)
+{
+    const char *p = qd_cf_url_path(q, A(0));
+    char b[4096];
+    snprintf(b, sizeof b, "%s/Contents/Frameworks", p ? p : ".");
+    RET(url_for(q, b, 1));
+}
 static void f_CFBundleCopyExecutableURL(qd_t *q) { RET(url_for(q, q->exe_path ? q->exe_path : "", 0)); }
 static void f_CFBundleCopyResourceURL(qd_t *q)
 {
@@ -711,6 +719,10 @@ static int info_string(const char *bundle, const char *key, char *out, size_t si
     snprintf(path, sizeof path, "%s/Contents/Info.plist", bundle);
     snprintf(want, sizeof want, "<key>%s</key>", key);
     FILE *f = fopen(path, "r");
+    if (!f) {                           /* a framework: Resources/Info.plist at the top */
+        snprintf(path, sizeof path, "%s/Resources/Info.plist", bundle);
+        f = fopen(path, "r");
+    }
     if (!f) return -1;
     int found = 0, r = -1;
     while (fgets(line, sizeof line, f)) {
@@ -740,8 +752,20 @@ static int bundle_image(qd_t *q, uint32_t bundle)
     const char *p = qd_cf_url_path(q, bundle);
     char exe[512], path[4096];
     int idx = -1;
-    if (p && strncmp(p, "/System/", 8) && !strstr(p, "/System.framework") && !info_string(p, "CFBundleExecutable", exe, sizeof exe)) {
+    char pb[4096];
+    if (p) { snprintf(pb, sizeof pb, "%s", p); size_t l = strlen(pb); while (l > 1 && pb[l - 1] == '/') pb[--l] = 0; p = pb; }
+    size_t pl = p ? strlen(p) : 0;
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: bundle code for %s\n", p ? p : "?");
+    int have_exe = p && !info_string(p, "CFBundleExecutable", exe, sizeof exe);
+    if (p && !have_exe && pl > 10 && !strcmp(p + pl - 10, ".framework")) {   /* no Info.plist: named after the framework */
+        const char *b = strrchr(p, '/');
+        snprintf(exe, sizeof exe, "%.*s", (int)(p + pl - 10 - (b ? b + 1 : p)), b ? b + 1 : p);
+        have_exe = 1;
+    }
+    if (p && strncmp(p, "/System/", 8) && !strstr(p, "/System.framework") && have_exe) {
         snprintf(path, sizeof path, "%s/Contents/MacOS/%s", p, exe);
+        if (access(path, R_OK))         /* a framework: the executable at the top */
+            snprintf(path, sizeof path, "%s/%s", p, exe);
         idx = qd_load_bundle(q, path);
     }
     qd_w32(q, bundle + 12, (uint32_t)(idx + 2));
@@ -752,6 +776,7 @@ static void f_CFBundleGetFunctionPointerForName(qd_t *q)
     /* the bundle's own code, else OpenGL extension functions etc.: our exports */
     const char *n = qd_cf_cstr(q, A(1));
     char b[512];
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: function %s in bundle %x\n", n ? n : "?", A(0));
     if (!n) { RET(0); return; }
     snprintf(b, sizeof b, "_%s", n);
     int img = bundle_image(q, A(0));
@@ -890,7 +915,7 @@ const qd_export_t qd_corefoundation[] = {
     { "_kCFPreferencesCurrentApplication", NULL, 4 }, { "_kCFPreferencesCurrentUser", NULL, 4 },
     { "_kCFPreferencesAnyHost", NULL, 4 }, { "_kCFPreferencesCurrentHost", NULL, 4 },
     X(CFStringCreateWithCString), X(CFStringCreateWithPascalString), X(CFStringCreateWithBytes),
-    X(CFStringCreateWithCharacters), X(__CFStringMakeConstantString), X(CFStringGetLength), X(CFStringGetCString),
+    X(CFStringCreateWithCharacters), { "_CFStringCreateWithCharactersNoCopy", f_CFStringCreateWithCharacters }, X(CFBundleCopyPrivateFrameworksURL), X(__CFStringMakeConstantString), X(CFStringGetLength), X(CFStringGetCString),
     X(CFStringGetCStringPtr), X(CFStringGetPascalString), X(CFStringGetCharacters), X(CFStringGetCharacterAtIndex),
     X(CFStringGetSystemEncoding), X(CFStringCompare), X(CFStringCreateCopy), X(CFStringHasPrefix), X(CFStringHasSuffix),
     X(CFStringGetIntValue), X(CFStringGetDoubleValue), X(CFStringCreateWithFormat),

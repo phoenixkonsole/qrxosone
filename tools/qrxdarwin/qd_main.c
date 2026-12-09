@@ -69,6 +69,8 @@ typedef struct {
     char *dep_name[MAX_DEPS];
     int dep_image[MAX_DEPS];     /* index of a loaded PowerPC image, or -1: system (HLE) */
     int initialised;
+    uint32_t lo, hi;             /* the address range its segments take (after the slide) */
+    uint32_t *rebased, nrebased;  /* words the local relocations slid (sorted) */
     /* exported symbols: open-addressing hash of nlist indices */
     uint32_t *exp, nexp_slots;
 } image_t;
@@ -293,7 +295,106 @@ static int resolve_dylib(const image_t *from, const char *name, char *out, size_
     return access(out, R_OK) == 0;
 }
 
-static uint32_t seg_base(const image_t *im) { return im->first_seg; }
+/* the base of relocation addresses: the first segment's address, __PAGEZERO included (as dyld does) */
+static uint32_t seg_base(const image_t *im)
+{
+    uint32_t off = 28;
+    for (uint32_t i = 0; i < im->ncmds; i++) {
+        if (mrd32(im, off) == LC_SEGMENT)
+            return mrd32(im, off + 24) + im->slide;
+        off += mrd32(im, off + 4);
+    }
+    return im->first_seg;
+}
+
+/* the preferred range of an image's segments (no slide) */
+static void seg_range(const image_t *im, uint32_t *lo, uint32_t *hi)
+{
+    uint32_t off = 28;
+    *lo = 0xFFFFFFFFu; *hi = 0;
+    for (uint32_t i = 0; i < im->ncmds; i++) {
+        uint32_t cmd = mrd32(im, off), cs = mrd32(im, off + 4);
+        if (cmd == LC_SEGMENT && mrd32(im, off + 28) && memcmp(im->m + off + 8, "__PAGEZERO", 10)) {
+            uint32_t a = mrd32(im, off + 24), e = a + mrd32(im, off + 28);
+            if (a < *lo) *lo = a;
+            if (e > *hi) *hi = e;
+        }
+        off += cs;
+    }
+    if (*hi < *lo) *lo = *hi = 0;
+}
+
+/* a slide for an image whose preferred range collides with one already loaded (Opera.framework wants
+ * address 0 like most dylibs built without a base address): the first free 1 MB-aligned space after the
+ * loaded images, below the heap */
+static uint32_t pick_slide(const image_t *im)
+{
+    uint32_t lo, hi;
+    seg_range(im, &lo, &hi);
+    int clash = lo < 0x1000;
+    for (int k = 0; k < nimages && !clash; k++)
+        if (&images[k] != im && images[k].hi > images[k].lo && lo < images[k].hi && hi > images[k].lo)
+            clash = 1;
+    if (!clash)
+        return 0;
+    uint32_t at = 0x100000;
+    for (;;) {
+        int again = 0;
+        for (int k = 0; k < nimages; k++)
+            if (&images[k] != im && images[k].hi > images[k].lo && at < images[k].hi && at + (hi - lo) > images[k].lo) {
+                at = (images[k].hi + 0xFFFFF) & ~0xFFFFFu;
+                again = 1;
+            }
+        if (!again) break;
+    }
+    if ((uint64_t)at + (hi - lo) > QD_MMAP_LO)
+        die("%s: no room to slide the image", im->path);
+    return at - lo;
+}
+
+static int cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* local relocations of a slid image: words that hold addresses inside it */
+static void rebase_image(qd_t *q, image_t *im)
+{
+    if (!im->slide || !im->nlocrel)
+        return;
+    uint32_t base = (im->flags & 0x20 /* MH_SPLIT_SEGS */) ? im->first_wseg - im->slide : seg_base(im) - im->slide;
+    im->rebased = malloc(4 * im->nlocrel);
+    unsigned other = 0;
+    for (uint32_t c = 0; c < im->nlocrel; c++) {
+        uint32_t a = mrd32(im, im->locreloff + 8 * c), w = mrd32(im, im->locreloff + 8 * c + 4);
+        uint32_t addr, len, type;
+        if (a & 0x80000000u) {          /* scattered: r_address in the low 24 bits */
+            type = (a >> 24) & 0xF;
+            len = (a >> 28) & 3;
+            addr = a & 0xFFFFFF;
+        } else {
+            addr = a;
+            len = (w >> 5) & 3;
+            type = w & 0xF;
+            if ((w >> 4) & 1) continue;      /* external: not a local relocation */
+        }
+        if (len != 2 || (type != 0 /* VANILLA */ && type != 7 /* PPC_RELOC_PB_LA_PTR */)) {
+            other++;
+            continue;
+        }
+        uint32_t where = base + addr + im->slide;
+        qd_w32(q, where, qd_r32(q, where) + im->slide);
+        im->rebased[im->nrebased++] = where;
+    }
+    qsort(im->rebased, im->nrebased, 4, cmp_u32);
+    if (other)
+        fprintf(stderr, "qrx-darwin: %s: %u local relocations of other kinds ignored\n", im->path, other);
+}
+static int was_rebased(const image_t *im, uint32_t where)
+{
+    return im->nrebased && bsearch(&where, im->rebased, im->nrebased, 4, cmp_u32);
+}
 
 static void map_segments(qd_t *q, image_t *im)
 {
@@ -417,9 +518,15 @@ static int load_image(qd_t *q, const char *path, int is_main)
         }
         off += cs;
     }
-    /* at the preferred address; a slide would need the local relocations */
-    im->slide = 0;
+    /* at the preferred address unless that is taken: then slid, and the local relocations applied */
+    im->slide = pick_slide(im);
+    seg_range(im, &im->lo, &im->hi);
+    im->lo += im->slide;
+    im->hi += im->slide;
+    if (im->slide && getenv("QRX_DARWIN_TRACE_FILES"))
+        fprintf(stderr, "qrx-darwin: %s slid by %08x\n", im->path, im->slide);
     map_segments(q, im);
+    rebase_image(q, im);
     index_exports(im);
 
     for (i = 0; i < im->ndeps; i++) {
@@ -482,7 +589,7 @@ static void bind_image(qd_t *q, image_t *im)
                             break;
                         uint32_t ind = mrd32(im, im->indirectsymoff + 4 * (r1 + k)), v;
                         if (ind & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) {
-                            if (!(ind & INDIRECT_SYMBOL_ABS) && im->slide)
+                            if (!(ind & INDIRECT_SYMBOL_ABS) && im->slide && !was_rebased(im, addr + 4 * k))
                                 qd_w32(q, addr + 4 * k, qd_r32(q, addr + 4 * k) + im->slide);
                             continue;
                         }
@@ -1010,6 +1117,75 @@ uint32_t qd_bundle_symbol(qd_t *q, int idx, const char *name)
     (void)q;
     return idx >= 0 && idx < nimages ? image_export(&images[idx], name) : 0;
 }
+
+/* dyld's image list and NSSymbol API over the PowerPC images (index 0: the program) */
+static uint32_t image_header(const image_t *im)
+{
+    uint32_t off = 28;
+    for (uint32_t i = 0; i < im->ncmds; i++) {
+        if (mrd32(im, off) == LC_SEGMENT && mrd32(im, off + 32) == 0 && mrd32(im, off + 36))
+            return mrd32(im, off + 24) + im->slide;     /* the segment that maps the file's start */
+        off += mrd32(im, off + 4);
+    }
+    return 0;
+}
+static int image_of_header(uint32_t h)
+{
+    for (int k = 0; k < nimages; k++)
+        if (image_header(&images[k]) == h) return k;
+    return -1;
+}
+static void d_image_count(qd_t *q) { qd_ret(q, (uint32_t)nimages); }
+static void d_get_image_header(qd_t *q) { uint32_t i = qd_arg(q, 0); qd_ret(q, i < (uint32_t)nimages ? image_header(&images[i]) : 0); }
+static void d_get_image_slide(qd_t *q) { uint32_t i = qd_arg(q, 0); qd_ret(q, i < (uint32_t)nimages ? images[i].slide : 0); }
+static void d_get_image_name(qd_t *q)
+{
+    static uint32_t names[MAX_IMAGES];
+    uint32_t i = qd_arg(q, 0);
+    if (i >= (uint32_t)nimages) { qd_ret(q, 0); return; }
+    if (!names[i]) names[i] = qd_strdup(q, i == 0 && q->exe_path ? q->exe_path : images[i].path);
+    qd_ret(q, names[i]);
+}
+/* NSSymbol: the symbol's address itself */
+static void d_NSLookupSymbolInImage(qd_t *q)
+{
+    int k = image_of_header(qd_arg(q, 0));
+    const char *n = qd_str(q, qd_arg(q, 1));
+    qd_ret(q, k >= 0 && n ? image_export(&images[k], n) : 0);
+}
+static void d_NSLookupAndBindSymbol(qd_t *q)
+{
+    const char *n = qd_str(q, qd_arg(q, 0));
+    uint32_t a = 0;
+    for (int k = 0; n && k < nimages && !a; k++) a = image_export(&images[k], n);
+    if (!a && n && qd_lookup(n)) a = qd_system_symbol(q, n);
+    qd_ret(q, a);
+}
+static void d_NSIsSymbolNameDefined(qd_t *q)
+{
+    const char *n = qd_str(q, qd_arg(q, 0));
+    int ok = 0;
+    for (int k = 0; n && k < nimages && !ok; k++) ok = image_export(&images[k], n) != 0;
+    qd_ret(q, ok || (n && qd_lookup(n)));
+}
+static void d_NSAddressOfSymbol(qd_t *q) { qd_ret(q, qd_arg(q, 0)); }
+static void d_dyld_get_image_header_containing_address(qd_t *q)
+{
+    uint32_t a = qd_arg(q, 0);
+    for (int k = 0; k < nimages; k++)
+        if (a >= images[k].lo && a < images[k].hi) { qd_ret(q, image_header(&images[k])); return; }
+    qd_ret(q, 0);
+}
+const qd_export_t qd_dyld[] = {
+    { "__dyld_image_count", d_image_count }, { "__dyld_get_image_header", d_get_image_header },
+    { "__dyld_get_image_vmaddr_slide", d_get_image_slide }, { "__dyld_get_image_name", d_get_image_name },
+    { "_NSLookupSymbolInImage", d_NSLookupSymbolInImage }, { "__dyld_NSLookupSymbolInImage", d_NSLookupSymbolInImage },
+    { "_NSLookupAndBindSymbol", d_NSLookupAndBindSymbol }, { "_NSIsSymbolNameDefined", d_NSIsSymbolNameDefined },
+    { "_NSAddressOfSymbol", d_NSAddressOfSymbol }, { "__dyld_NSAddressOfSymbol", d_NSAddressOfSymbol },
+    { "__dyld_get_image_header_containing_address", d_dyld_get_image_header_containing_address },
+    { "_dyld_get_image_header_containing_address", d_dyld_get_image_header_containing_address },
+    { NULL, NULL },
+};
 
 /* HFS+ is case-insensitive: a component that does not exist is looked up ignoring case */
 void qd_fold_case(char *path)
