@@ -267,6 +267,17 @@ static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
     if (r)
         case_fix(out);
 #endif
+    /* the CA bundle of AmigaOS 4 (ENV:SYS/Certificates/ca-bundle.crt, DEVS:curl-ca-bundle.crt):
+     * QRX OS One has none, but programs such as Odyssey ship their own next to the executable
+     * (curl error 77 otherwise) */
+    if (r && (!strcasecmp(amiga, "DEVS:curl-ca-bundle.crt") ||
+              !strcasecmp(amiga, "ENV:SYS/Certificates/ca-bundle.crt"))) {
+        struct stat st;
+        char alt[QRX_MOS_PATH];
+        if (stat(out, &st) != 0 && host_path_(m, "PROGDIR:curl-ca-bundle.crt", alt, sizeof(alt)) &&
+            stat(alt, &st) == 0)
+            snprintf(out, size, "%s", alt);
+    }
     if (m->trace)
         qrx_mos_log(m, "  path \"%s\" -> \"%s\"", amiga, r ? out : "-");
     return r;
@@ -1179,7 +1190,42 @@ static uint32_t d_remdosentry(qrx_mos_t *m)
 
 static uint32_t dl_head;
 
-static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type)
+/* dol_Task of a device and its volume: one guest port per host handler, so a file manager
+ * pairs RAM with "Ram Disk" and HF50 with QRXSYS by comparing them (LittleFile); the
+ * first handler gets the port every file and lock has */
+static uint32_t dl_port(qrx_mos_t *m, const void *host)
+{
+    static qrx_mos_t *owner;
+    static const void *hosts[16];
+    static uint32_t ports[16];
+    static unsigned n;
+    unsigned k;
+    if (owner != m) {
+        owner = m;
+        n = 0;
+    }
+    for (k = 0; k < n; k++)
+        if (hosts[k] == host)
+            return ports[k];
+    if (n == 0 || n >= 16 || !host) {
+        if (n < 16 && host) {
+            hosts[n] = host;
+            ports[n++] = handler_port(m);
+        }
+        return handler_port(m);
+    }
+    ports[n] = qrx_mos_perm(m, 40, 4);
+    if (!ports[n])
+        return handler_port(m);
+    qrx_mos_wr8(m, ports[n] + 8, 4);        /* NT_MSGPORT */
+    qrx_mos_wr8(m, ports[n] + 14, 2);       /* PA_IGNORE */
+    WR32(ports[n] + 20, ports[n] + 24);
+    WR32(ports[n] + 28, ports[n] + 20);
+    hosts[n] = host;
+    return ports[n++];
+}
+
+static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type, const void *task)
 {
     size_t n = strlen(name), i;
     uint32_t e, b;
@@ -1191,7 +1237,7 @@ static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type
     b = e + 44;                           /* the BSTR, longword aligned like the entry */
     WR32(e + 4, type);
     if (type != DLT_DIRECTORY)            /* dol_Task: a mounted volume, a running handler */
-        WR32(e + 8, handler_port(m));     /* (file managers skip entries without one) */
+        WR32(e + 8, dl_port(m, task));    /* (file managers skip entries without one) */
     qrx_mos_wr8(m, b, (uint8_t)n);
     for (i = 0; i < n; i++)
         qrx_mos_wr8(m, b + 1 + (uint32_t)i, (uint8_t)name[i]);
@@ -1217,7 +1263,11 @@ static uint32_t d_lockdoslist(qrx_mos_t *m)
     prev = dl_head;
 #ifdef __AROS__
     {
-        struct DosList *dl = LockDosList(LDF_READ | LDF_ALL);
+        BPTR ram = Lock((CONST_STRPTR)"RAM:", SHARED_LOCK);   /* mounts "Ram Disk" */
+        struct DosList *dl;
+        if (ram)
+            UnLock(ram);
+        dl = LockDosList(LDF_READ | LDF_ALL);
         while ((dl = NextDosEntry(dl, LDF_ALL)) != NULL) {
             char nm[104];
             int len = dl->dol_Name ? AROS_BSTR_strlen(dl->dol_Name) : 0;
@@ -1226,14 +1276,14 @@ static uint32_t d_lockdoslist(qrx_mos_t *m)
             if (len > 0 && len < (int)sizeof(nm)) {
                 memcpy(nm, AROS_BSTR_ADDR(dl->dol_Name), (size_t)len);
                 nm[len] = 0;
-                dl_add(m, &prev, nm, t);
+                dl_add(m, &prev, nm, t, dl->dol_Task);
             }
         }
         UnLockDosList(LDF_READ | LDF_ALL);
     }
 #else
     for (k = 0; k < m->nassigns; k++)
-        dl_add(m, &prev, m->assigns[k].name, DLT_VOLUME);
+        dl_add(m, &prev, m->assigns[k].name, DLT_VOLUME, NULL);
 #endif
     return dl_head;
 }

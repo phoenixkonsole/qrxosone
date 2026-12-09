@@ -940,6 +940,7 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
         qa_crt_exit(q);
         qa_net_cleanup(q);
         qa_mui_cleanup(q);
+        qa_cx_cleanup(q);
         q->exited = was;
     }
     if (q->exited) return (int)q->exit_code;
