@@ -66,7 +66,7 @@ grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-programs.patch"
 # One look for all windows: ChangeDecoration() rebinds open windows at once, DECORATION_DEFAULT
 # returns to bare Intuition, C:Decoration BUILTIN (the desktop's look switch, themes/make-themes.py)
-grep -q DecorSwitchSem "$SRC/rom/intuition/intuition_intern.h" ||
+grep -q GadgetsOnLeft "$SRC/workbench/c/Decoration/config.h" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-intuition-decor-switch.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||

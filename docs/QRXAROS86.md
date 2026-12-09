@@ -323,8 +323,8 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   broker's port. CxMsgType/CxMsgID/CxMsgData read them. ParseIX, SetFilter, SetFilterIX,
   CxObjError and BrokerCommand go to the native library. What the program leaves behind is
   deleted when it ends. Custom objects (CxCustom) have native custom twins too (see below). The
-  native windows of other programs stay out of reach, so EdgeSnap runs its hotkeys but cannot
-  snap other programs' windows. On Linux the objects exist and nothing fires.
+  native windows of other programs are mirrored (see "Other programs' windows" below). On Linux
+  the objects exist and nothing fires.
 - **Vector numbers**: an empty line in a genmodule function list reserves a vector (genmodule's
   config.c counts it), as AmigaOS' reserved LVOs. gen_conf.py and the tables now count them:
   commodities (from SetTranslate), intuition (from ChangeWindowShape), cybergraphics, datatypes,
@@ -378,4 +378,28 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   KILL ends it); its input action counts 375 to over 700 calls with mouse, button and key events
   (`ctrl alt d` dump). InstallerLG (i386) still installs to the end, WhatsAmi (AArch64) draws its
   main window as before.
+
+### Other programs' windows, WhatsAmi's ARexx port (2026-12-09)
+
+- **Window mirrors** (QRX OS One 64): every native window on the public screen that is not one of
+  the program's own gets a guest Window and Layer that mirror its box, borders, flags, title and
+  pointer position. The screen's window list, the layers' depth order (top_layer, front/back),
+  Screen MouseX/MouseY and IntuitionBase->ActiveWindow follow the native ones; they are refreshed
+  at LockIBase and before every CxCustom call. ChangeWindowBox, MoveWindow, SizeWindow,
+  WindowToFront/Back and ActivateWindow on a mirror go to the native window if it is still open
+  (checked under LockIBase); a closed window's mirror is reused for the next one.
+- EdgeSnap now snaps other programs' windows on x86_64, i386 and AArch64: with its hotkeys
+  (left/right half, maximize, with the glide) and by dragging a window by its title bar to a screen
+  edge ([picture](aminet/edgesnap-snap-qrxaros86.png): the native Exchange window, dragged to the
+  left edge). It keeps the QRXDesktop task bar free (found as a bottom dock reserving 40 px). The
+  QRXDesktop's own windows are borderless, without a drag bar, and EdgeSnap leaves such windows
+  alone by design (hotkey refused, -2). Its preview frame is drawn into the guest screen and so is
+  not seen; the snap itself is.
+- CxCustom's ring holds 1024 events; when it is half full, timer ticks wait and buttons, keys and
+  moves still get in (a drag in trace mode had lost its press).
+- EdgeSnapPrefs' MUI application is titled "EdgeSnap", so Zune makes a commodity of that name:
+  while the preferences are open, EdgeSnap is refused as "already running" (as on AROS itself).
+- WhatsAmi (AArch64) has two public ports: "WhatsAmi" (it finds a running copy there, no ARexx) and
+  "WHATSAMI" (ARexx). In the guest STATUS, UNREAD ("0"), CURRENT and CURRENTNAME answer rc 0, an
+  unknown command rc 10; QUIT is not one of its commands.
 

@@ -323,7 +323,14 @@ void qa_rexx_cleanup(qa_ctx *q)
     (void)q;
 }
 #else
-void qa_rexx_addport(qa_ctx *q, uint64_t port) { (void)q; (void)port; }
+void qa_rexx_addport(qa_ctx *q, uint64_t port)
+{
+    uint64_t nmp = qa_rdptr(q, port + L->MsgPort_mp_Node + L->Node_ln_Name);
+    char name[64];
+    if (!q->trace || !nmp) return;
+    qa_str(q, nmp, name, sizeof(name));
+    qa_log(q, "public port %s (not shared on this host)", name);
+}
 void qa_rexx_remport(qa_ctx *q, uint64_t port) { (void)q; (void)port; }
 uint32_t qa_rexx_sigmask(void) { return 0; }
 uint64_t qa_rexx_replyport(void) { return 0; }

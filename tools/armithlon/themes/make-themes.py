@@ -111,7 +111,7 @@ LOOKS = {
         fill=(225, 225, 228), fill_i=(236, 236, 238), light=(250, 250, 252), dark=(82, 84, 92),
         text=0x001e1e22, text_i=0x009a9a9e, glyph=(60, 60, 66), glyph_i=(176, 176, 180), close_hi=(255, 95, 87),
         knob=(150, 178, 222), track=(230, 230, 233), menu=(240, 240, 242), menu_hl=0x993a91ff,
-        close_right=False, style='mac'),
+        close_right=False, gadgets_left=True, style='mac'),
 }
 
 
@@ -285,6 +285,7 @@ def menu_images(L):
 SYSTEM_CONFIG = """/* QRX OS One 64 - {name} look, made by tools/armithlon/themes/make-themes.py */
 /* Same border sizes as the built-in Intuition decorator, so the look can change at run time */
 CloseRight          = {close_right}
+GadgetsLeft         = {gadgets_left}
 NoInactiveSelected  = Yes
 BaseColors          = 0x00{edge} 0x00{edge_i}
 LUTBaseColors       = 0x00{edge} 0x00{edge_i}
@@ -384,6 +385,7 @@ def make(outdir, name, L):
         png(os.path.join(root, rel), w, h, px)
     with open(os.path.join(root, 'System', 'Config'), 'w') as f:
         f.write(SYSTEM_CONFIG.format(name=name, close_right='Yes' if L['close_right'] else 'No',
+                                     gadgets_left='Yes' if L.get('gadgets_left') else 'No',
                                      edge=hexrgb(L['edge']), edge_i=hexrgb(L['edge_i']), text=L['text'], text_i=L['text_i'],
                                      rbg=RBORDER_GADS, bbg=BBORDER_GADS, sbar=SBAR_H, bar=BAR_H,
                                      border=BORDER))
