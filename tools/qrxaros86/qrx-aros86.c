@@ -7,6 +7,9 @@
  * The architecture comes from the program's ELF header. See docs/QRXAROS86.md.
  */
 #include "qrx_aros86.h"
+#ifdef __AROS__
+#include <proto/dos.h>
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +70,15 @@ int main(int argc, char **argv)
     snprintf(q.progname, sizeof(q.progname), "%s", slash ? slash + 1 : path);
     if (slash) snprintf(q.progdir, sizeof(q.progdir), "%.*s", (int)(slash - path + (*slash == ':')), path);
     else snprintf(q.progdir, sizeof(q.progdir), ".");
+#ifdef __AROS__
+    if (!strchr(q.progdir, ':')) {   /* AROS has no ".": PROGDIR: is the full name of the program's drawer */
+        char cur[QA_PATH];
+        if (GetCurrentDirName((STRPTR)cur, sizeof(cur))) {
+            if (strcmp(q.progdir, ".")) AddPart((STRPTR)cur, (CONST_STRPTR)q.progdir, sizeof(cur));
+            snprintf(q.progdir, sizeof(q.progdir), "%s", cur);
+        }
+    }
+#endif
     for (i = 0; i < nassign; i++) {
         const char *eq = strchr(assign[i], '=');
         if (!eq || q.nassign >= 16) continue;

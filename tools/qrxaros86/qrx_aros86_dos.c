@@ -69,7 +69,11 @@ int qa_host_path(qa_ctx *q, const char *amiga, char *out, size_t n)
         if (vl >= sizeof(vol)) return 0;
         memcpy(vol, amiga, vl);
         vol[vl] = 0;
-        if (!strcasecmp(vol, "PROGDIR")) { snprintf(out, n, "%s%s%s", q->progdir, *rest ? "/" : "", rest); return 1; }
+        if (!strcasecmp(vol, "PROGDIR")) {
+            size_t pl = strlen(q->progdir);
+            snprintf(out, n, "%s%s%s", q->progdir, *rest && pl && q->progdir[pl - 1] != ':' ? "/" : "", rest);
+            return 1;
+        }
         for (i = 0; i < q->nassign; i++)
             if (!strcasecmp(vol, q->assign_name[i])) { snprintf(out, n, "%s%s%s", q->assign_dir[i], *rest ? "/" : "", rest); return 1; }
 #ifndef __AROS__
