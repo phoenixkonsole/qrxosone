@@ -393,8 +393,10 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   edge ([picture](aminet/edgesnap-snap-qrxaros86.png): the native Exchange window, dragged to the
   left edge). It keeps the QRXDesktop task bar free (found as a bottom dock reserving 40 px). The
   QRXDesktop's own windows are borderless, without a drag bar, and EdgeSnap leaves such windows
-  alone by design (hotkey refused, -2). Its preview frame is drawn into the guest screen and so is
-  not seen; the snap itself is.
+  alone by design (hotkey refused, -2). Its preview frame (COMPLEMENT drawing into the screen's
+  bitmap) is drawn on the native public screen too ([picture](aminet/edgesnap-frame-qrxaros86.png):
+  the frame on the left half while the Exchange window is held at the left edge); drawn twice it
+  is gone again.
 - CxCustom's ring holds 1024 events; when it is half full, timer ticks wait and buttons, keys and
   moves still get in (a drag in trace mode had lost its press).
 - EdgeSnapPrefs' MUI application is titled "EdgeSnap", so Zune makes a commodity of that name:
