@@ -851,11 +851,11 @@ static uint64_t i_modifyidcmp(qa_ctx *q)
     return 1;
 }
 
-/* screenshots on Linux: every open window as PPM (QRX_AROS86_SHOT=file; window n > 0 as file.n) */
+/* screenshots (Linux; in QRX OS One 64 at every flush): every open window as PPM (QRX_AROS86_SHOT=file; window n > 0 as file.n) */
 static void write_shots(qa_ctx *q)
 {
     gui_t *g = G(q);
-    const char *f = getenv("QRX_AROS86_SHOT");
+    const char *f = q->shot;
     int i, n = 0;
     if (!f || !*f) return;
     for (i = 0; i < MAXWIN; i++) {
@@ -893,7 +893,7 @@ static int over_limit(qa_ctx *q, uint64_t *left)
 static void stop_idle(qa_ctx *q)
 {
     write_shots(q);
-    qa_log(q, "run limit with open windows: no input on this host; the program stops%s", getenv("QRX_AROS86_SHOT") ? " (screenshots written)" : "");
+    qa_log(q, "run limit with open windows: no input on this host; the program stops%s", q->shot ? " (screenshots written)" : "");
     q->exited = 1;
     q->exit_code = 0;
 }
@@ -1890,6 +1890,8 @@ static void native_flush(qa_ctx *q, gwin_t *w)
     ih = w->nw->Height - w->nw->BorderTop - w->nw->BorderBottom;
     if (iw > s->w - bl) iw = s->w - bl;
     if (ih > s->h - bt) ih = s->h - bt;
+    if (q->trace) qa_log(q, "flush window %d: %dx%d of %dx%d", (int)(w - g->w), iw, ih, s->w, s->h);
+    write_shots(q);                          /* QRX_AROS86_SHOT: the windows' pictures here too */
     if (iw > 0 && ih > 0)                    /* 0x00RRGGBB in big-endian memory: ARGB */
         WritePixelArray(s->px, (UWORD)bl, (UWORD)bt, (UWORD)(s->w * 4), w->nw->RPort,
                         w->nw->BorderLeft, w->nw->BorderTop, (UWORD)iw, (UWORD)ih, RECTFMT_ARGB);
