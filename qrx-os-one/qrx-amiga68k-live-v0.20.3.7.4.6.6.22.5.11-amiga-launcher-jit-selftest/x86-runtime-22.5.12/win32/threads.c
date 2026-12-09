@@ -314,7 +314,7 @@ static int thread_new(qwin *w, uint32_t start, uint32_t param, void (*cfn)(qwin 
     x86_wr32(C, teb + 0x18, teb);
     x86_wr32(C, teb + 0x20, 0x100);
     x86_wr32(C, teb + 0x24, 0x200u + (uint32_t)i * 4u);
-    x86_wr32(C, teb + 0x2C, teb + 0x1000);
+    x86_wr32(C, teb + 0x2C, teb + 0x1100);                       /* static TLS array, apart from TlsAlloc slots */
     { extern void qw_tls_new_thread(qwin *w, uint32_t teb); qw_tls_new_thread(w, teb); }
     x86_wr32(C, teb + 0x30, QW_PEB);
     t->used = 1; t->done = 0; t->waiting = 0; t->suspended = suspended;

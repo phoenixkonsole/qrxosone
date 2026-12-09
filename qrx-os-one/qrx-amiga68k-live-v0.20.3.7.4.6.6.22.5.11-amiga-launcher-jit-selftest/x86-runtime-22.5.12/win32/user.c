@@ -815,7 +815,6 @@ static uint32_t edit_streamin(qwin *w, qwnd *x, uint32_t fmt, uint32_t es)
         for (j = 0; j < got && n < (int)sizeof raw; j++) raw[n++] = x86_rd8(C, buf + j);
     }
     qw_free(w, buf);
-    if (w->verbose) qw_log(w, "EM_STREAMIN format %x, %d bytes: %.40s", fmt, n, (const char *)raw);
     if (fmt & 2) n = rtf_text(raw, n, x->text, QW_WTEXT);            /* SF_RTF */
     else { int i; if (n > QW_WTEXT - 1) n = QW_WTEXT - 1; for (i = 0; i < n; i++) x->text[i] = raw[i]; x->text[n] = 0; }
     x->escroll = 0;
@@ -3062,8 +3061,20 @@ FN(u_LoadStringW) {
         return k;
     }
 }
-FN(u_LoadIconW) { uint32_t h = gdi_new(w, GO_ICON); (void)a; return h; }
-FN(u_LoadCursorW) { uint32_t h = gdi_new(w, GO_CURSOR); (void)a; return h; }
+/* LoadIcon/LoadCursor hand out shared handles: the same resource gives the same handle (games
+ * that call SetCursor(LoadCursor(...)) every frame filled the object table, Moonbase Commander) */
+static uint32_t shared_res(qwin *w, uint32_t inst, uint32_t id, int type)
+{
+    static struct { uint32_t inst, id, h; int type; } c[128];
+    static int n;
+    int i;
+    for (i = 0; i < n; i++) if (c[i].inst == inst && c[i].id == id && c[i].type == type) return c[i].h;
+    if (n == 128) return gdi_new(w, type);
+    c[n].inst = inst; c[n].id = id; c[n].type = type; c[n].h = gdi_new(w, type);
+    return c[n++].h;
+}
+FN(u_LoadIconW) { return shared_res(w, a[0], a[1], GO_ICON); }
+FN(u_LoadCursorW) { return shared_res(w, a[0], a[1], GO_CURSOR); }
 FN(u_LoadCursorFromFile) { (void)a; return gdi_new(w, GO_CURSOR); }   /* drawn as the normal pointer */
 FN(u_LoadBitmapW) {
     uint32_t d, s;

@@ -268,6 +268,24 @@ static void fpu_exec(x86cpu *c, const prefix_t *p, uint8_t op)
                 fpush(c, (double)v);
                 c->st_int[c->top] = v; c->st_was[c->top] = c->st[c->top]; c->st_exact[c->top] = 1;
                 return; }
+            case 4: {                                        /* FBLD m80bcd: 18 digits, sign in byte 9 */
+                int i; double v = 0;
+                for (i = 8; i >= 0; i--) { uint8_t b = m_r8(c, a + (unsigned)i); v = v * 100.0 + (double)((b >> 4) * 10 + (b & 15)); }
+                fpush(c, (m_r8(c, a + 9) & 0x80) ? -v : v);
+                return; }
+            case 6: {                                        /* FBSTP m80bcd, rounded as the control word says */
+                int64_t v = fto_int(c, ST(0), 64, 0);
+                uint64_t u = v < 0 ? (uint64_t)-v : (uint64_t)v;
+                int i;
+                if (u > 999999999999999999ull) {             /* out of range: the packed-BCD indefinite */
+                    for (i = 0; i < 7; i++) m_w8(c, a + (unsigned)i, 0);
+                    m_w8(c, a + 7, 0xC0); m_w8(c, a + 8, 0xFF); m_w8(c, a + 9, 0xFF);
+                } else {
+                    for (i = 0; i < 9; i++) { uint8_t lo = (uint8_t)(u % 10); u /= 10; m_w8(c, a + (unsigned)i, (uint8_t)(((u % 10) << 4) | lo)); u /= 10; }
+                    m_w8(c, a + 9, v < 0 ? 0x80 : 0);
+                }
+                fpop(c);
+                return; }
             case 7:
                 if (c->st_exact[c->top] && !memcmp(&c->st_was[c->top], &c->st[c->top], sizeof(double))) m_w64(c, a, (uint64_t)c->st_int[c->top]);
                 else m_w64(c, a, (uint64_t)fto_int(c, ST(0), 64, 0));
