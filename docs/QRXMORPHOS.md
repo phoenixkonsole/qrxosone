@@ -866,3 +866,26 @@ lock is the directory). The distribution build copies the DejaVu fonts with thei
 SYS:Fonts/_ttf (`QRX_TTF_DIR`, default the build host's /usr/share/fonts/truetype/dejavu).
 Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
 ([picture](screenshots/qrxmos-diapos.png)).
+
+## Papio-Design: colour pickers, PNG checks and early area reads (2026-12-09)
+
+- **Coloradjust.mui** (Zune, disk class) opens `gadgets/colorwheel.gadget` and
+  `gadgets/gradientslider.gadget`, but if the wheel's Boopsi object exists it calls
+  `ConvertRGBToHSB` through `data->colorwheelbase` without checking it. Zune's Boopsi.mui
+  creates the object even when the BOOPSI class is missing, so without the gadget the call
+  goes through a NULL base: bus fault at `-48(NULL)`. Found natively (a small m68k64 test
+  program crashed the same way) and located by assembling the class with a label per
+  instruction. The distribution now carries both gadgets, built from the AROS tree
+  (`make workbench-gadgets-colorwheel-quick workbench-gadgets-gradientslider-quick`), in
+  `SYS:Classes/Gadgets`; `build-qrxos64.sh` copies them. Poppen and every MUI colour picker
+  needed them too.
+- **z.library -150** is `crc32(crc, buf, len)` for direct SysV callers (Pixelios checks each
+  PNG chunk with it; with a failing check it fell back to multimedia.class, which is a stub).
+- **png.library** is a placeholder library so Momento starts.
+- **Area mirrors after a window opens**: Graphos reads `_mri(obj)->mri_WindowObject` and
+  `_mwidth(obj)` of its own objects straight after `set(win, MUIA_Window_Open, TRUE)`. The
+  mirrors were only refreshed when Zune called one of the program's classes, so `_mri` was
+  still NULL. Opening a window through the bridge's SetAttrs now refreshes every mirror.
+- Papio-Music: Arrangio, Composito and Pulsio open their windows; sound needs
+  fluidsynth.library and vorbisfile.library, Resonance needs Piano.mcc, Amplitude Reggae
+  (`multimedia/*.stream`, `audio.output`).
