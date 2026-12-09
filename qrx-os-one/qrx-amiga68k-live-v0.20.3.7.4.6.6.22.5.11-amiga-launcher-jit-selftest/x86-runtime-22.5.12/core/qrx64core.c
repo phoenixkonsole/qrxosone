@@ -1557,6 +1557,9 @@ static void opstat_note(x64cpu *c)
  * static state needs no lock. */
 enum { FC_NONE = 0, FC_UNSUP, FC_ALU_RM_R, FC_ALU_R_RM, FC_ALU_ACC, FC_GRP1, FC_TEST, FC_MOV_RM_R, FC_MOV_R_RM, FC_LEA,
        FC_MOVSXD, FC_MOVZX, FC_MOV_R_IMM, FC_JCC, FC_JMP, FC_CALL, FC_RET, FC_PUSH, FC_POP,
+       /* a 0F (SIMD/x87/misc) instruction that has no specialised kind: it only carries its byte length,
+        * so the block runs on past it; exec_one re-decodes and runs the one instruction (see fc_exec). */
+       FC_REPLAY,
        /* register and plain load/store forms of 32 and 64 bits, made from the ones above: reg = destination, rm = source */
        FC_MOV_RR, FC_MOV_LD, FC_MOV_ST, FC_ALU_RR, FC_ALU_RI, FC_TEST_RR };
 #define FC_NOREG 0xFF
@@ -1566,6 +1569,31 @@ typedef struct {                                   /* 32 bytes: one decoded oper
     uint8_t len, kind, sz, s, rex, aop, isreg, reg, rm, base, index, scale, ripr, cc;
 } blkop;
 typedef char blkop_is_32_bytes[sizeof(blkop) == 32 ? 1 : -1];
+/* byte length of a two-byte (0F) instruction, counted from B[0]; i0 is the index of the opcode byte that
+ * follows the 0F (so any legacy prefixes, REX and the 0F are already before it). 0 when it would run past
+ * the 8 bytes op_fill sees. Mirrors the modrm/SIB/disp walk of decode_modrm_x and the imm8 set of exec_0f;
+ * an exact length lets the block continue, a wrong one only ends the block early (exec_one is authoritative
+ * on where the next instruction starts, so FC_REPLAY stays correct either way). */
+static uint8_t simd0f_len(const uint8_t *B, uint8_t i0)
+{
+    uint8_t i = i0, op2, mb, mod, imm = 0;
+    if (i >= 8) return 0;
+    op2 = B[i++];
+    if (op2 == 0x38) { if (i >= 8) return 0; i++; }                  /* 0F 38 xx: three-byte, no imm8 */
+    else if (op2 == 0x3A) { if (i >= 8) return 0; i++; imm = 1; }    /* 0F 3A xx: three-byte, imm8 */
+    else if (op2 == 0x70 || op2 == 0x71 || op2 == 0x72 || op2 == 0x73 ||
+             op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6) imm = 1;
+    if (i >= 8) return 0;
+    mb = B[i++]; mod = (uint8_t)(mb >> 6);
+    if (mod != 3) {
+        if ((mb & 7) == 4) { uint8_t sib; if (i >= 8) return 0; sib = B[i++];     /* SIB */
+            if ((sib & 7) == 5 && mod == 0) i += 4; }                             /* disp32 (no base) */
+        else if ((mb & 7) == 5 && mod == 0) i += 4;                              /* RIP-relative disp32 */
+        if (mod == 1) i += 1; else if (mod == 2) i += 4;                          /* disp8 / disp32 */
+    }
+    i += imm;
+    return i > 8 ? 0 : i;
+}
 /* classify the instruction from its first bytes (B, up to 8, little endian); e->kind FC_UNSUP: not one for
  * the fast path. e->len is the byte length (0 for UNSUP: its length is not known here). */
 static void op_fill(blkop *e, const uint8_t *B)
@@ -1573,6 +1601,14 @@ static void op_fill(blkop *e, const uint8_t *B)
     uint8_t rex = 0, op, i = 0;
     memset(e, 0, sizeof *e);
     e->kind = FC_UNSUP;
+    { uint8_t j = 0, L;                            /* [66|F2|F3] [REX] 0F ...: SIMD with a mandatory prefix */
+      while (j < 3 && (B[j] == 0x66 || B[j] == 0xF2 || B[j] == 0xF3)) j++;
+      if (j > 0) {
+          uint8_t k = j;
+          if ((B[k] & 0xF0) == 0x40) k++;          /* optional REX after the legacy prefix(es) */
+          if (B[k] == 0x0F && (L = simd0f_len(B, (uint8_t)(k + 1)))) { e->len = L; e->kind = FC_REPLAY; }
+          return;                                  /* a prefixed non-SIMD op (16-bit int, REP string, ...): leave it to exec_one */
+      } }
     if ((B[0] & 0xF0) == 0x40) { rex = B[0]; i = 1; }
     op = B[i++];
     if (prefix_tab[op] || (op & 0xF0) == 0x40) return;
@@ -1617,7 +1653,7 @@ static void op_fill(blkop *e, const uint8_t *B)
     case 0x0F: { uint8_t o2; NEED(1); o2 = B[i++];
         if (o2 >= 0x80 && o2 <= 0x8F) { NEED(4); e->cc = o2 & 15; e->imm = (int32_t)ld32(B + i); i += 4; e->kind = FC_JCC; break; }
         if (o2 == 0xB6 || o2 == 0xB7) { e->s = o2 == 0xB7 ? 16 : 8; MODRM(); e->kind = FC_MOVZX; break; }
-        return; }
+        { uint8_t L = simd0f_len(B, (uint8_t)(i - 1)); if (L) { e->len = L; e->kind = FC_REPLAY; } return; } }
     default: return;
     }
 #undef MODRM
@@ -1653,6 +1689,7 @@ X86_INLINE int fc_exec(x64cpu *c, const blkop *e)
     uint64_t r;
     switch (e->kind) {                               /* 32 and 64 bits, registers and plain memory */
     case FC_UNSUP: return 0;
+    case FC_REPLAY: c->eip = c->cur_eip; exec_one(c); return 1;   /* 0F op with no specialised kind: re-decode the one instruction */
     case FC_MOV_RR: c->r[e->reg] = e->s == 64 ? c->r[e->rm] : (uint32_t)c->r[e->rm]; return 1;
     case FC_MOV_LD: c->r[e->reg] = e->s == 64 ? m_r64q(c, fc_addr(c, e)) : m_r32(c, fc_addr(c, e)); return 1;
     case FC_MOV_ST: if (e->s == 64) m_w64q(c, fc_addr(c, e), c->r[e->reg]); else m_w32(c, fc_addr(c, e), (uint32_t)c->r[e->reg]); return 1;
