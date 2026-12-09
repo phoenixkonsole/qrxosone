@@ -238,7 +238,7 @@ EdgeSnapPrefs (x86_64) opens its preferences window with the three pages on QRXD
 InstallerLG (i386, ABI v0) runs its install script and shows its welcome page, a custom subclass
 of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-aros-qrxdesktop.png)).
 
-### Tasks, icons, window depth (2026-12-09)
+### Tasks, icons, window depth, iffparse, screens (2026-12-09)
 
 - **Several tasks**: CreateNewProc (NP_Entry, NP_StackSize, NP_Name, NP_Arguments, NP_UserData)
   starts a second task in the program's memory with its own stack (`qrx_aros86_task.c`). The
@@ -252,6 +252,16 @@ of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-a
 - **Window depth**: WindowToFront/WindowToBack, MoveWindow, SizeWindow and ChangeWindowBox change
   the window on QRXDesktop and the screen's layer list (top_layer, front/back), so a program
   that walks the layers sees the stacking order; NEWSIZE/CHANGEWINDOW messages are sent.
+- **iffparse.library** (`qrx_aros86_iff.c`): the stream is held in host memory (OpenIFF for
+  reading loads a DOS file or a clipboard unit, CloseIFF writes what PushChunk/WriteChunkBytes/
+  PopChunk built); ParseIFF in all three modes with StopChunk(s), PropChunk(s), CollectionChunk(s),
+  StopOnExit, FindProp, FindCollection, CurrentChunk, ParentChunk, IDtoStr/GoodID/GoodType.
+  OpenClipboard/InitIFFasClip use clipboard.device in QRX OS One 64, so text a program copies is
+  in the system clipboard; where the device cannot keep the clip (CLIPS: needs RAM:), a clipboard
+  of the program's own process takes over. Streams with the program's own hook and entry/exit handlers are not
+  supported. `tests/iff.c` checks clipboard and file on all three CPUs.
+- **OpenScreen/OpenScreenTagList** give the Workbench screen of QRXDesktop: a program that opens
+  its own screen gets its windows there; CloseScreen succeeds.
 - **AArch64 (arosrpi SDK)**: struct Library is 16 bytes larger than on x86_64, so the fields of
   IntuitionBase and ExecBase that libraries read move with it.
 

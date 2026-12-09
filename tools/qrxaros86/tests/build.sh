@@ -7,7 +7,7 @@ OUT=${1:-$HERE/bin}
 CC=${CLANG:-clang}
 LD=${LLD:-ld.lld}
 mkdir -p "$OUT"
-for t in hello; do
+for t in hello iff; do
     for a in i386 x86_64 aarch64; do
         case $a in aarch64) fp=-mgeneral-regs-only ;; *) fp=-mno-sse ;; esac
         $CC --target=$a-unknown-elf -O2 -ffreestanding -fno-builtin -fno-pic -fno-stack-protector -fno-common \
@@ -16,4 +16,4 @@ for t in hello; do
         rm -f "$OUT/$t.$a.o"
     done
 done
-echo "built: hello.i386 hello.x86_64 hello.aarch64 in $OUT"
+echo "built: hello, iff (i386, x86_64, aarch64) in $OUT"

@@ -436,6 +436,7 @@ void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...);
 void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...);
 /* Call library libi's LVO with the 68k registers in the EmulHandle. */
 uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo);
+const qrx_mos_func_t *qrx_mos_direct_func(const char *lib, int32_t lvo);
 const char *qrx_mos_lvo_name(const char *lib, int32_t lvo);
 
 /* Tasks (qrx_mos.c). */
@@ -501,6 +502,7 @@ extern const qrx_mos_libdef_t qrx_mos_openurl_lib;
 extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
 extern const qrx_mos_libdef_t qrx_mos_objdata_lib;
 extern const qrx_mos_libdef_t qrx_mos_openssl4_lib;
+extern const qrx_mos_libdef_t qrx_mos_ttengine_lib;
 extern const qrx_mos_libdef_t qrx_mos_layers_lib;
 extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeedoubbas_lib;   /* qrx_mos_math.c */
