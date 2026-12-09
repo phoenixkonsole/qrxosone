@@ -443,6 +443,21 @@ int qrx_os3_ocs_frame(qrx_mos_t *m, const uint8_t **buf, uint32_t *bw, uint32_t 
                         o.reg[0x100 / 2], o.reg[0x102 / 2], o.reg[0x104 / 2], o.reg[0x106 / 2], o.reg[0x1FC / 2],
                         o.reg[0x108 / 2], o.reg[0x10A / 2], ow, oh, by0, by1, budget, rw(&o, 0xDFD404u) << 16 | rw(&o, 0xDFD406u));
     }
+    {   /* QRX_OCS_PPM=file: every 50th frame as a PPM (the display without a screen to show it) */
+        const char *f = getenv("QRX_OCS_PPM");
+        static unsigned shots;
+        if (f && shots++ % 50u == 0) {
+            FILE *fp = fopen(f, "wb");
+            if (fp) {
+                fprintf(fp, "P6\n%u %u\n255\n", ow, oh);
+                for (i = 0; i < ow * oh; i++) {
+                    uint8_t rgb[3] = { (uint8_t)(pix[i] >> 16), (uint8_t)(pix[i] >> 8), (uint8_t)pix[i] };
+                    fwrite(rgb, 1, 3, fp);
+                }
+                fclose(fp);
+            }
+        }
+    }
     *buf = (const uint8_t *)pix;
     *bw = ow;
     *bh = oh;

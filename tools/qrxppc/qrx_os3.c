@@ -61,6 +61,10 @@ typedef struct {
     uint32_t vbl[16];
     unsigned nvbl;
     uint32_t vec6c_sys, l3stub;  /* the level 3 autovector as the system left it; the stub that calls a program's own */
+    uint32_t vec68_sys;          /* the level 2 one (CIA-A: the keyboard) */
+    uint64_t key_last;           /* when the keyboard last sent a key */
+    uint32_t tod_last[2], tod_off[2];   /* the CIAs' TOD counters as last written here; a program's own setting */
+    int tod_set[2];
     uint32_t intvec[16];       /* SetIntVector's handlers (the audio ones run: qrx_os3_audio_irq) */
     int in_vbl;
     uint64_t vbl_last;
@@ -227,6 +231,7 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
         qrx_mos_wr16(m, 0xDFF3FCu, 0x050Cu);
     o->chip_t0 = now_us();
     o->vec6c_sys = qrx_mos_rd32(m, 0x6Cu);
+    o->vec68_sys = qrx_mos_rd32(m, 0x68u);
     o->l3stub = qrx_mos_perm(m, 32, 4);
 }
 /* one interrupt server (struct Interrupt) as exec calls it: A1 is_Data, A5 is_Code, A6 SysBase */
@@ -375,6 +380,77 @@ static int time_up(qrx_mos_t *m, os3_t *o)
     return 1;
 }
 
+/* a program's own handler in the vector table at VBR + off, as the CPU calls it: move.w #off,-(sp);
+ * pea ret(pc); move.w #$2300,-(sp); jmp handler; ret: rts (its RTE takes the frame, the RTS ends
+ * the call) */
+static void call_vector(qrx_mos_t *m, os3_t *o, uint32_t handler, uint16_t off)
+{
+    const uint16_t stub[] = { 0x3F3C, off, 0x487A, 0x000C, 0x3F3C, 0x2300, 0x4EF9 };
+    uint32_t regs[15] = { 0 }, k;
+    for (k = 0; k < 7; k++)
+        qrx_mos_wr16(m, o->l3stub + 2u * k, stub[k]);
+    qrx_mos_wr32(m, o->l3stub + 14u, handler);
+    qrx_mos_wr16(m, o->l3stub + 18u, 0x4E75u);
+    qrx_mos_call_68k(m, o->l3stub, regs);
+}
+
+/* The keyboard, mouse buttons and a joystick for a program that reads the chips (QRXOS3 shows its
+ * picture on a screen of its own, qrx_mos_gui_chip_key): a key goes to CIA-A's serial register
+ * ($BFEC01, as the keyboard sends it: inverted, rotated left, bit 0 the key up) with SP in the ICR
+ * and PORTS in INTREQ, to the program's own level 2 handler (VBR + $68) or ciaa.resource's SP
+ * interrupt; one key a frame, the time a handler takes for its handshake. The left mouse button
+ * is /FIR0 in CIA-A's PRA, the right one POTGOR's bit 10. The cursor keys are a joystick in port 2
+ * (JOY1DAT) and either Alt key its fire button (/FIR1), as emulators lay it out. */
+static void keyboard_run(qrx_mos_t *m, os3_t *o, uint64_t t)
+{
+    static uint8_t held[128];               /* the keys as delivered: a short press holds a frame */
+    unsigned buttons = 0;
+    int take = t - o->key_last >= 20000u, key = qrx_mos_gui_chip_key(m, &buttons, take);
+    uint32_t joy = 0, pra = qrx_mos_rd8(m, 0xBFE001u) | 0xC0u;
+    int up, dn, rt, lt;
+    {   /* QRX_OS3_KEYS="seconds:rawkey,...": keys at those times since the start (tests without a screen) */
+        static const char *env;
+        static int read;
+        if (!read) {
+            read = 1;
+            env = getenv("QRX_OS3_KEYS");
+        }
+        while (key < 0 && take && env && *env) {
+            char *e;
+            double at = strtod(env, &e);
+            if (*e != ':' || (uint64_t)(at * 1e6) > t - o->chip_t0)
+                break;
+            key = (int)strtoul(e + 1, &e, 0) & 0xFF;
+            env = *e == ',' ? e + 1 : e;
+        }
+    }
+    if (key >= 0)
+        held[key & 0x7F] = !(key & 0x80);
+    up = held[0x4C], dn = held[0x4D], rt = held[0x4E], lt = held[0x4F];
+    if (rt) joy |= 2u;
+    if (lt) joy |= 0x200u;
+    if (rt ^ dn) joy |= 1u;
+    if (lt ^ up) joy |= 0x100u;
+    qrx_mos_wr16(m, 0xDFF00Cu, (uint16_t)joy);
+    if (buttons & 1u) pra &= ~0x40u;
+    if (held[0x64] || held[0x65]) pra &= ~0x80u;
+    qrx_mos_wr8(m, 0xBFE001u, (uint8_t)pra);
+    qrx_mos_wr16(m, 0xDFF016u, (uint16_t)((qrx_mos_rd16(m, 0xDFF016u) | 0x0400u) & ~((buttons & 2u) ? 0x0400u : 0u)));
+    if (key < 0)
+        return;
+    o->key_last = t;
+    qrx_mos_wr8(m, 0xBFEC01u, (uint8_t)~((unsigned)key << 1 | (unsigned)key >> 7));
+    qrx_mos_wr8(m, 0xBFED01u, 0x88u);           /* ICR: IR, SP */
+    qrx_os3_intreq(m, 0x0008u);                 /* PORTS */
+    {
+        uint32_t v = qrx_mos_rd32(m, (uint32_t)o->cpu.vbr + 0x68u);
+        if (o->l3stub && v && v != o->vec68_sys && v < m->mem_size && (qrx_os3_intena() & 0x4008u) == 0x4008u)
+            call_vector(m, o, v, 0x0068u);
+        else if (m->cia_vec[0][3] && (m->cia_able[0] & 8u))
+            call_server(m, m->cia_vec[0][3]);
+    }
+}
+
 static void vbl_run(qrx_mos_t *m, os3_t *o)
 {
     uint64_t t;
@@ -395,7 +471,7 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
         if (v && v != o->vec6c_sys && v < m->mem_size && (qrx_os3_intena() & 0x4020u) == 0x4020u)
             l3 = v;
     }
-    if (!o->nvbl && !(m->cia_able[0] | m->cia_able[1]) && !aud && !l3)
+    if (!o->nvbl && !(m->cia_able[0] | m->cia_able[1]) && !aud && !l3 && !o->chipset)
         return;
     t = now_us();
     vbl = (o->nvbl || l3) && t - o->vbl_last >= 20000u;
@@ -408,17 +484,11 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     for (i = 0; vbl && i < o->nvbl && !m->exited; i++)
         call_server(m, o->vbl[i]);
     if (vbl && l3 && !m->exited) {
-        /* move.w #$006C,-(sp); pea ret(pc); move.w #$2300,-(sp); jmp handler; ret: rts: the
-         * handler's RTE takes the frame, the RTS ends the call */
-        static const uint16_t stub[] = { 0x3F3C, 0x006C, 0x487A, 0x000C, 0x3F3C, 0x2300, 0x4EF9 };
-        uint32_t regs[15] = { 0 }, k;
-        for (k = 0; k < 7; k++)
-            qrx_mos_wr16(m, o->l3stub + 2u * k, stub[k]);
-        qrx_mos_wr32(m, o->l3stub + 14u, l3);
-        qrx_mos_wr16(m, o->l3stub + 18u, 0x4E75u);
         qrx_os3_intreq(m, 0x0020u);                 /* VERTB */
-        qrx_mos_call_68k(m, o->l3stub, regs);
+        call_vector(m, o, l3, 0x006Cu);
     }
+    if (o->chipset && !m->exited)
+        keyboard_run(m, o, t);
     for (i = 0; aud && i < 4 && !m->exited; i++)
         /* as exec's dispatcher: a request a handler before cleared is not served again */
         if ((qrx_os3_audio_irq() & (1u << i)) && o->intvec[7 + i])
@@ -448,6 +518,28 @@ static int os3_idle(qrx_mos_t *m)
     return o->vbl_last != before;
 }
 
+/* The CIAs' TOD counters: CIA-A's counts the vertical blanks (50 a second), CIA-B's the lines
+ * (15625 a second), from $BFE801/$BFE901/$BFEA01 and $BFD800/$BFD900/$BFDA00 (low, middle, high).
+ * A value the program wrote (with CRB's ALARM bit clear: not the alarm) counts on from there. */
+static void tod_tick(qrx_mos_t *m, os3_t *o, uint64_t t)
+{
+    unsigned c;
+    for (c = 0; c < 2; c++) {
+        uint32_t base = c ? 0xBFD800u : 0xBFE801u, ticks = (uint32_t)(c ? t * 15625u / 1000000u : t / 20000u);
+        uint32_t cur = (uint32_t)qrx_mos_rd8(m, base + 0x200u) << 16 | (uint32_t)qrx_mos_rd8(m, base + 0x100u) << 8 |
+                       qrx_mos_rd8(m, base), v;
+        int alarm = (qrx_mos_rd8(m, c ? 0xBFDF00u : 0xBFEF01u) & 0x80u) != 0;
+        if (o->tod_set[c] && cur != o->tod_last[c] && !alarm)
+            o->tod_off[c] = cur - ticks;
+        v = (ticks + o->tod_off[c]) & 0xFFFFFFu;
+        qrx_mos_wr8(m, base + 0x200u, (uint8_t)(v >> 16));
+        qrx_mos_wr8(m, base + 0x100u, (uint8_t)(v >> 8));
+        qrx_mos_wr8(m, base, (uint8_t)v);
+        o->tod_last[c] = v;
+        o->tod_set[c] = 1;
+    }
+}
+
 static void chipset_tick(qrx_mos_t *m, os3_t *o)
 {
     uint64_t t = now_us() - o->chip_t0;
@@ -460,6 +552,7 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
         qrx_amiga_beam(t, b);
         memcpy(m->mem + 0xDFF004u, b, 4);
     }
+    tod_tick(m, o, t);
     qrx_mos_wr32(m, 0xDE0008u, (uint32_t)(t * 80u));
     /* $DFF204: a counter that runs up through the frame and starts again at the vertical blank
      * (Zelda ROTH's SDL waits for the next frame by watching it fall) */

@@ -699,3 +699,26 @@ and parses it with strtol(A0). With the registers at zero, the thread
 jumped into its own Task structure ("instruction 0048 c9d0 is not
 supported"). Both AmiDuke builds now start and stop at the missing
 DUKE3D.GRP.
+
+## Keyboard, joystick, CIA TOD; blitter in the guest engine: Bruce (2026-12-09)
+
+- **Blitter in the guest:** the blitter runs inside the 68k core (qrx_amiga_chips.h). The 68k door
+  of the host engine executes it, so `qrx_ec64_run` has to be built from a source tree that has it.
+  An engine from before 2026-12-08 skipped every blit. In Bruce, the second screen buffer still held
+  the ADPCM samples decoded into it as scratch: noise behind the menu.
+- **Keyboard for programs that read the chips:** when QRXOS3 opens its own screen for the chips'
+  picture, it puts a borderless backdrop window behind the picture to take RAWKEY and the mouse
+  buttons. Keys from the program's own windows go into the same queue. Each frame delivers one key:
+  - CIA-A's serial register `$BFEC01` gets the code as the keyboard sends it (inverted, rotated
+    left, bit 0 set for key up).
+  - SP is set in the ICR and PORTS in INTREQ.
+  - The key goes to the program's own level 2 handler (VBR + `$68`, when INTENA enables PORTS), or
+    else to ciaa.resource's SP interrupt.
+- **Mouse buttons and joystick:** the left mouse button is /FIR0 in CIA-A's PRA, the right one bit
+  10 of POTGOR. The cursor keys act as a joystick in port 2 (JOY1DAT) and either Alt key as its fire
+  button (/FIR1). The joystick state follows the delivered keys, so a short tap holds for a frame.
+- **CIA TOD:** CIA-A's TOD counts the vertical blanks (50 a second) and CIA-B's counts the lines
+  (15625 a second). A value the program writes, with CRB's ALARM bit clear, counts on from there.
+  Bruce's main loop waits for CIA-A's TOD to change.
+- **Testing without a screen:** `QRX_OS3_KEYS="3:0x44,3.1:0xc4"` sends raw keys at those times (in
+  seconds). `QRX_OCS_PPM=file` writes every 50th chip frame as a PPM.

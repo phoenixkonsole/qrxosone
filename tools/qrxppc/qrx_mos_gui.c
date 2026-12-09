@@ -669,6 +669,8 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
  * dos.library on AROS) */
 static int gui_debug = -1;
 
+static void chip_key_push(qrx_mos_t *m, unsigned code);   /* (the chips' keyboard, below) */
+
 int qrx_mos_gui_pump(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
@@ -745,8 +747,8 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
                             w->Title ? (const char *)w->Title : "");
             if (im->Class == IDCMP_MENUPICK && w->MenuStrip)
                 sync_menus(m, w->MenuStrip);   /* CHECKED and NextSelect */
-            if (im->Class == IDCMP_RAWKEY) {
-                m->keys[im->Code & 0x7F] = !(im->Code & 0x80);
+            if (im->Class == IDCMP_RAWKEY && im->Code < 0xE0) {
+                chip_key_push(m, im->Code);
                 m->key_qual = im->Qualifier;
                 m->last_key = im->Code;
             }
@@ -843,6 +845,17 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
 }
 
 static struct Screen *saga_screen;   /* opened for a program that shows SAGA's picture without a screen */
+static struct Window *chip_win;      /* on it: the keyboard and mouse of a program that reads the chips */
+static uint8_t chip_keyq[64];
+static unsigned chip_kh, chip_kt, chip_buttons;
+static void chip_key_push(qrx_mos_t *m, unsigned code)
+{
+    m->keys[code & 0x7Fu] = !(code & 0x80u);
+    if (((chip_kt + 1u) & 63u) != chip_kh) {
+        chip_keyq[chip_kt] = (uint8_t)code;
+        chip_kt = (chip_kt + 1u) & 63u;
+    }
+}
 static void shadows_drop(qrx_mos_t *m, struct BitMap *bm);
 static void shadows_flush(qrx_mos_t *m);
 
@@ -850,6 +863,10 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
     uint32_t i;
+    if (chip_win) {
+        CloseWindow(chip_win);
+        chip_win = NULL;
+    }
     if (saga_screen) {
         CloseScreen(saga_screen);
         saga_screen = NULL;
@@ -3430,6 +3447,39 @@ void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h)
     scr = chip_screen(g);
     if (scr)
         scale_present(scr, buf, w, h);
+    if (scr && scr == saga_screen && !chip_win)
+        /* no window of the program's own on it: one behind the picture takes the keys and buttons */
+        chip_win = OpenWindowTags(NULL, WA_CustomScreen, (IPTR)scr, WA_Left, 0, WA_Top, 0,
+                                  WA_Width, (ULONG)scr->Width, WA_Height, (ULONG)scr->Height,
+                                  WA_Backdrop, TRUE, WA_Borderless, TRUE, WA_Activate, TRUE,
+                                  WA_RMBTrap, TRUE, WA_NoCareRefresh, TRUE, WA_SimpleRefresh, TRUE,
+                                  WA_IDCMP, IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS, TAG_DONE);
+}
+
+int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take)
+{
+    int key = -1;
+    if (chip_win) {
+        struct IntuiMessage *im;
+        while ((im = (struct IntuiMessage *)GetMsg(chip_win->UserPort)) != NULL) {
+            if (im->Class == IDCMP_RAWKEY && im->Code < 0xE0)
+                chip_key_push(m, im->Code);
+            else if (im->Class == IDCMP_MOUSEBUTTONS)
+                switch (im->Code) {
+                case SELECTDOWN: chip_buttons |= 1u; break;
+                case SELECTUP: chip_buttons &= ~1u; break;
+                case MENUDOWN: chip_buttons |= 2u; break;
+                case MENUUP: chip_buttons &= ~2u; break;
+                }
+            ReplyMsg((struct Message *)im);
+        }
+    }
+    if (take && chip_kh != chip_kt) {
+        key = chip_keyq[chip_kh];
+        chip_kh = (chip_kh + 1u) & 63u;
+    }
+    *buttons = chip_buttons;
+    return key;
 }
 
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo)
@@ -4909,6 +4959,7 @@ int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }
+int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take) { (void)m; (void)take; *buttons = 0; return -1; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_peek_foreign(qrx_mos_t *m) { (void)m; }
