@@ -312,7 +312,7 @@ static void f_BitMapToRegion(qd_t *q)
     put_box(q, A(0), x);
     RET(0);
 }
-/* QDRegionToRects(rgn, dir, proc, userData): one rectangle */
+/* QDRegionToRects(rgn, dir, proc, userData): one rectangle, between the init and terminate messages */
 static void f_NewRegionToRectsUPP(qd_t *q) { RET(A(0)); }
 static void f_QDRegionToRects(qd_t *q)
 {
@@ -321,8 +321,11 @@ static void f_QDRegionToRects(qd_t *q)
     if (proc && !box_empty(x)) {
         uint32_t r = qd_malloc(q, 8);
         put_rect(q, r, x.t, x.l, x.b, x.r);
-        uint32_t a1[4] = { 1 /* kQDRegionToRectsMsgParse */, A(0), r, ud };
-        qd_call(q, proc, 4, a1);
+        /* kQDRegionToRectsMsgInit 1, Parse 2, Terminate 3 */
+        for (uint32_t m = 1; m <= 3; m++) {
+            uint32_t a1[4] = { m, A(0), r, ud };
+            qd_call(q, proc, 4, a1);
+        }
         qd_free(q, r);
     }
     RET(0);

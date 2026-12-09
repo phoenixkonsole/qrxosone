@@ -197,6 +197,20 @@ uint32_t qd_strdup(qd_t *q, const char *s)
 #define MAX_STUBS 32767
 static struct { qd_fn fn; const char *name; } stubs[MAX_STUBS];
 static int nstubs = 1;                /* 0 unused */
+static uint32_t btrace_n;                /* QRX_DARWIN_BTRACE=n with QRX_DARWIN_JIT=0: last n taken branches at exit */
+static uint32_t btrace_ring[65536][3], btrace_pos, btrace_stop;   /* QRX_DARWIN_BTRACE_AT=pc: dump when pc is reached */
+static volatile sig_atomic_t btrace_req;
+static uint32_t regs_at;
+static void btrace_signal(int sig) { (void)sig; btrace_req = 1; }
+static void btrace_dump(void)
+{
+    uint32_t n = btrace_n < 65536 ? btrace_n : 65536, i = btrace_pos > n ? btrace_pos - n : 0;
+    for (; i < btrace_pos; i++) {
+        uint32_t *e = btrace_ring[i & 65535];
+        fprintf(stderr, "qrx-darwin: br %08x -> %08x r3=%08x\n", e[0], e[1], e[2]);
+    }
+    btrace_pos = 0;
+}
 static uint32_t watch_addr, watch_val;   /* QRX_DARWIN_WATCH: a word checked after every system call */
 
 static void unimplemented(qd_t *q);
@@ -647,6 +661,7 @@ void qd_fret(qd_t *q, double d) { memcpy(&q->p.cpu.fpr[1], &d, 8); }
 
 void qd_exit(qd_t *q, int code)
 {
+    if (btrace_n) btrace_dump();
     q->exited = 1;
     q->exit_code = code;
 }
@@ -680,7 +695,25 @@ static void run(qd_t *q, int until_depth)
         if (q->exited)
             return;
         qrx_ppc_status_t st;
-        if (watch_addr && !q->jit) {    /* QRX_DARWIN_WATCH with QRX_DARWIN_JIT=0: the storing instruction */
+        if (btrace_n && !q->jit) {
+            uint32_t k;
+            for (k = 0, st = QRX_PPC_OK; k < (1u << 20) && st == QRX_PPC_OK && !q->exited; k++) {
+                uint32_t pc = q->p.cpu.pc;
+                st = qrx_ppc_step(&q->p);
+                if (q->p.cpu.pc != pc + 4) {
+                    uint32_t *e = btrace_ring[btrace_pos++ & 65535];
+                    e[0] = pc; e[1] = q->p.cpu.pc; e[2] = q->p.cpu.gpr[3];
+                }
+                if (q->p.cpu.pc == btrace_stop || btrace_req) { btrace_req = 0; btrace_dump(); }
+                if (q->p.cpu.pc == regs_at) {    /* QRX_DARWIN_REGS_AT=pc: registers and the stack frame */
+                    fprintf(stderr, "qrx-darwin: regs at %08x:", regs_at);
+                    for (int r = 0; r < 32; r++) fprintf(stderr, "%s r%d=%08x", r % 8 ? "" : "\n ", r, q->p.cpu.gpr[r]);
+                    fprintf(stderr, "\n stack:");
+                    for (int o = 0; o < 160; o += 4) fprintf(stderr, "%s %08x", o % 32 ? "" : "\n ", qd_r32(q, q->p.cpu.gpr[1] + o));
+                    fprintf(stderr, "\n");
+                }
+            }
+        } else if (watch_addr && !q->jit) {    /* QRX_DARWIN_WATCH with QRX_DARWIN_JIT=0: the storing instruction */
             uint32_t k;
             for (k = 0, st = QRX_PPC_OK; k < (1u << 24) && st == QRX_PPC_OK; k++) {
                 uint32_t pc = q->p.cpu.pc, lr = q->p.cpu.lr;
@@ -1264,6 +1297,9 @@ int main(int argc, char **argv)
 {
     qd_t *q = &Q;
     int i = 1;
+    if (getenv("QRX_DARWIN_BTRACE_AT")) btrace_stop = (uint32_t)strtoul(getenv("QRX_DARWIN_BTRACE_AT"), NULL, 16);
+    if (getenv("QRX_DARWIN_REGS_AT")) { regs_at = (uint32_t)strtoul(getenv("QRX_DARWIN_REGS_AT"), NULL, 16); if (!btrace_n) btrace_n = 1; }
+    if (getenv("QRX_DARWIN_BTRACE")) btrace_n = (uint32_t)strtoul(getenv("QRX_DARWIN_BTRACE"), NULL, 0);
     if (getenv("QRX_DARWIN_WATCH")) watch_addr = (uint32_t)strtoul(getenv("QRX_DARWIN_WATCH"), NULL, 16) & ~3u;
     for (; i < argc && argv[i][0] == '-'; i++) {
         if (!strcmp(argv[i], "-t"))
@@ -1302,6 +1338,7 @@ int main(int argc, char **argv)
     sa.sa_flags = SA_SIGINFO;
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
+    signal(SIGUSR1, btrace_signal);      /* with QRX_DARWIN_BTRACE: dump the branch ring now */
 
     char exe[PATH_MAX], real[PATH_MAX];
     const char *path = app_executable(argv[i], exe, sizeof exe);

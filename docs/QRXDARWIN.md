@@ -184,11 +184,42 @@ Dazu für den Programmstart:
   64-Bit-Hilfen aus libgcc (`__udivdi3`, `__cmpdi2`, `__floatdidf` ...), Textkodierung (`TECConvertText` über iconv),
   Icon Services als Platzhalter (`GetIconRef` ...), Appearance-Schriften und -Farben, Schriftliste (`ATSFontIterator`).
 
-Stand: Opera 10.00 Beta 1 läuft durch die Initialisierung, liest Einstellungen, Sprachdatei, Lesezeichen,
-Schnellwahl und Stylesheets, legt Menüs, Ereignis-Handler und Timer an und zeichnet dann seine Symbole in
-CoreGraphics-Bitmap-Kontexte und misst Text mit ATSUI. Beides fehlt noch (`CGBitmapContextCreate`,
-`ATSUCreateTextLayout`), deshalb beendet es sich danach. Nächster großer Baustein: ein Quartz-2D-Software-Renderer
-(Pfade, Füllungen, Bilder, Text) und ATSUI-Textlayout auf FreeType-Basis.
+Dazu kamen für das Zeichnen und die Bedienung:
+
+- **Quartz 2D als Software-Renderer** (`qd_cg.c`): Bitmap-Kontexte und Kontexte über QuickDraw-Ports
+  (`QDBeginCGContext`), Pfade mit Kurven und Bögen, Füllen (Nonzero/Even-Odd) mit Kantenglättung, Striche, Clipping
+  als Maske, Farben, Farbräume, Muster, Verläufe (Shadings), Bilder (`CGImage`, Data Provider) mit Transformation.
+- **Text** (`qd_text.c`, FreeType): ATSUI-Layouts (Messen, Zeichnen, Umbruch), `CGFont`, `CGContextShowGlyphs*`,
+  `ShowText`, `SelectFont`; Glyphen werden als Abdeckung über den Renderer in der Füllfarbe gezeichnet.
+- **Appearance/HITheme** als freie, Aqua-ähnliche Nachbildung: Knöpfe (Push, Bevel, Popup, Combo, Pfeile,
+  Checkbox, Radio, Disclosure, Listenkopf), Kopfleisten, Placards, Rahmen von Textfeldern, Fokusringe, Gruppen,
+  Reiter und Reiterflächen, Scrollbalken, Schieber und Fortschrittsbalken (auch Treffertest und Daumenregion),
+  `GetThemeMetric` mit Aqua-Maßen; `HIThemeDraw*` in CG-Kontexte, `DrawTheme*` in den aktuellen Port.
+- **Fenster**: Klassen und Attribute, Strukturbreiten, Fensterregionen, Gruppen, Eigenschaften, Fokus, Aktivierung,
+  `MoveWindow`/`SizeWindow`/`SetWindowBounds` mit `kEventWindowBoundsChanged`, `LocalToGlobal`/`GlobalToLocal`,
+  Update-Ereignisse (`InvalWindowRect`/`InvalWindowRgn`, leere Regionen zählen nicht, ein Update je Fenster in der
+  Warteschlange), Shown/Activated/Deactivated. Ein 2D-Kompositor zeigt die Ports aller Fenster auf einem
+  Schreibtisch, solange das Programm keinen AGL-Kontext hat.
+- **Maus**: Carbon-Mausereignisse (Down/Up/Moved/Dragged) an das Fenster unter dem Zeiger, mit `kEventParamMouseLocation`,
+  `kEventParamWindowMouseLocation`, Klickzahl, Fensterteil; Tastenereignisse gehen an das Fokusfenster.
+  `QRX_DARWIN_KEYS` kennt dazu `click@x;y` und `move@x;y`.
+- `QDRegionToRects` schickt Init/Parse/Terminate (1/2/3) wie das Original (vorher kam nur „Init“ an, Opera bekam
+  dadurch eine leere Clip-Region und zeichnete nichts).
+- Pasteboard Manager (im Prozess), Launch Services als Platzhalter, `CFUUID`, `CFDateFormatter`, Bundle-Ressourcen
+  in flachen Bundles und `.lproj`-Ordnern, `FSFindFolder` für 'cusr', 'fram', 'pubb', 'utmp', 'ƒnet' (unbekannte
+  Typen liefern `fnfErr` statt einen Ordner mit dem Typcode anzulegen).
+
+Stand: Opera 10.00 Beta 1 startet, zeigt die Frage nach dem Standardbrowser mit Text, Aqua-Knöpfen und Checkbox,
+nimmt Mausklicks an („Nein“), zeigt danach „Willkommen bei Opera“ (Bild, Radioknöpfe, Liste, „Start“) und öffnet nach
+„Start“ das Browserfenster. Darin fehlen noch die Werkzeugleisten und die Seite. Offen: Opera übernimmt beim
+allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand „maximiert“) und bekommt dadurch ein
+1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0 (das Label überlappt das Kästchen leicht);
+`CFPlugInCreate` (Druckdialog-Plugin) fehlt.
+
+Fehlersuche: `QRX_DARWIN_TRACE_EVENTS` (Handler und Ereignisse), `QRX_DARWIN_DEBUG_2D` (Kompositor),
+`QRX_DARWIN_TRACE_UI` (u. a. Theme-Knöpfe), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
+mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
+`QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register und Stapel beim Erreichen von pc).
 
 Opera 10.63 (letzte PPC-Version, von afterdawn.com) lädt ebenfalls sein Framework (dazu: `dlopen` von
 Systembibliotheken, Symbolvarianten wie `sprintf$LDBL128` fallen auf die einfache Funktion zurück, `sigaction`).

@@ -149,12 +149,27 @@ static void f_GetProcessInformation(qd_t *q)
     }
     RET(0);
 }
-static void f_ExitToShell(qd_t *q) { qd_exit(q, 0); }
+static void f_ExitToShell(qd_t *q)
+{
+    /* QRX_DARWIN_EXIT_STACK: list saved return addresses in the stale stack below r1
+       (frames of calls that already returned) to see which path ended the program */
+    if (getenv("QRX_DARWIN_EXIT_STACK")) {
+        uint32_t sp = q->p.cpu.gpr[1];
+        for (uint32_t a = sp - 0x8000; a < sp + 0x400; a += 4) {
+            uint32_t v = qd_r32(q, a);
+            if (v < 0x1000 || v >= 0x10000000 || (v & 3)) continue;
+            uint32_t ins = qd_r32(q, v - 4);
+            if ((ins & 0xFC000003u) == 0x48000001u || ins == 0x4E800421u || ins == 0x4E800021u)
+                fprintf(stderr, "qrx-darwin: exit stack %08x (sp%+d): ret %08x\n", a, (int)(a - sp), v);
+        }
+    }
+    qd_exit(q, 0);
+}
 
 /* ======== Carbon events ======== */
 #define EV_MAGIC FOURCC('Q', 'D', 'E', 'V')
 enum { EV_CLASS = 4, EV_KIND = 8, EV_KCOD = 12, EV_KCHR = 16, EV_KMOD = 20, EV_MX = 24, EV_MY = 28, EV_CMD = 32,
-       EV_TIME = 40, EV_SIZE = 64 };
+       EV_WIN = 36, EV_TIME = 40, EV_TARGET = 48, EV_SIZE = 64 };
 #define APP_TARGET 0x51544150u
 #define DISPATCHER_TARGET 0x51544453u
 #define MAIN_QUEUE 0x5154514Du
@@ -208,6 +223,57 @@ static void fire_timers(qd_t *q)
     }
 }
 
+/* mouse events, for programs that handle them (Carbon 'mous' handlers): down 1, up 2, moved 5, dragged 6,
+ * sent to the window under the mouse (or the one the button went down in) */
+static uint32_t window_at(qd_t *q, int x, int y, int *part);
+static uint32_t key_focus_window(qd_t *q);
+static uint32_t ev_mods(void);
+static void get_rect(qd_t *q, uint32_t a, int *t, int *l, int *b, int *r);
+static int title_height(qd_t *q, uint32_t w);
+static void select_window(qd_t *q, uint32_t w);
+static int wants_mouse(void)
+{
+    static int n = -1, seen;
+    if (n == nhandlers) return seen;
+    n = nhandlers; seen = 0;
+    for (int i = 0; i < nhandlers && !seen; i++)
+        for (int k = 0; k < handlers[i].n; k++)
+            if (handlers[i].upp && handlers[i].types[k][0] == FOURCC('m', 'o', 'u', 's')) { seen = 1; break; }
+    return seen;
+}
+static uint32_t mouse_event(qd_t *q)
+{
+    static int px = -1, py = -1, pdown;
+    static uint32_t grab;
+    static double last_click;
+    static int clicks;
+    int x, y, d;
+    qd_host_mouse(&x, &y, &d);
+    if (!wants_mouse() || (x == px && y == py && d == pdown)) return 0;
+    uint32_t kind = d != pdown ? (d ? 1 : 2) : (d ? 6 : 5);
+    int part = 0;
+    uint32_t w = window_at(q, x, y, &part);
+    if (kind == 1) {
+        grab = w;
+        double t = now_s();
+        clicks = t - last_click < 0.4 && abs(x - px) < 4 && abs(y - py) < 4 ? clicks + 1 : 1;
+        last_click = t;
+        if (w) select_window(q, w);
+    }
+    if ((kind == 2 || kind == 6) && grab) w = grab;
+    if (kind == 2) grab = 0;
+    px = x; py = y; pdown = d;
+    uint32_t e = new_event(q, FOURCC('m', 'o', 'u', 's'), kind);
+    qd_w32(q, e + EV_MX, (uint32_t)x);
+    qd_w32(q, e + EV_MY, (uint32_t)y);
+    qd_w32(q, e + EV_KMOD, ev_mods() & ~0x80u);
+    qd_w32(q, e + EV_KCOD, (uint32_t)(kind == 1 || kind == 2 ? clicks : 0));
+    qd_w32(q, e + EV_KCHR, (uint32_t)part);
+    qd_w32(q, e + EV_WIN, w);
+    if (w) qd_w32(q, e + EV_TARGET, w ^ 0x80000000u);
+    return e;
+}
+
 /* the next event from the window or the posted queue, or 0 */
 static uint32_t next_event(qd_t *q)
 {
@@ -229,9 +295,11 @@ static uint32_t next_event(qd_t *q)
         uint32_t e = new_event(q, FOURCC('k', 'e', 'y', 'b'), down ? 1 : 3);   /* raw key down / up */
         qd_w32(q, e + EV_KCOD, (uint32_t)code);
         qd_w32(q, e + EV_KCHR, (uint32_t)ch);
+        uint32_t fw = key_focus_window(q);
+        if (fw) qd_w32(q, e + EV_TARGET, fw ^ 0x80000000u);
         return e;
     }
-    return 0;
+    return mouse_event(q);
 }
 
 /* ReceiveNextEvent(numTypes, list, EventTimeout (double), pullEvent, EventRef *out) */
@@ -299,6 +367,7 @@ static void f_GetEventParameter(qd_t *q)
     case FOURCC('k', 'c', 'h', 'r'): buf[0] = (uint8_t)qd_r32(q, e + EV_KCHR); n = 1; t = FOURCC('T', 'E', 'X', 'T'); break;
     case FOURCC('k', 'm', 'o', 'd'): PUT32(qd_r32(q, e + EV_KMOD)); t = FOURCC('m', 'a', 'g', 'n'); break;
     case FOURCC('k', 'u', 'n', 'i'): buf[0] = 0; buf[1] = (uint8_t)qd_r32(q, e + EV_KCHR); n = 2; t = FOURCC('u', 't', 'x', 't'); break;
+    case FOURCC('m', 'l', 'o', 'c'):              /* kEventParamMouseLocation (global) */
     case FOURCC('m', 'o', 'u', 's'): {
         int x = (int)qd_r32(q, e + EV_MX), y = (int)qd_r32(q, e + EV_MY);
         if (type == FOURCC('h', 'i', 'p', 't')) {
@@ -316,7 +385,61 @@ static void f_GetEventParameter(qd_t *q)
         break;
     }
     case FOURCC('m', 'b', 't', 'n'): buf[0] = 0; buf[1] = 1; n = 2; break;
+    case FOURCC('a', 't', 't', 'r'):              /* kEventParamAttributes of a bounds change */
+        if (cls != FOURCC('w', 'i', 'n', 'd')) { RET(eventParameterNotFoundErr); return; }
+        PUT32(qd_r32(q, e + EV_KMOD));
+        t = FOURCC('m', 'a', 'g', 'n');
+        break;
+    case FOURCC('c', 'r', 'c', 't'):              /* current, previous and original bounds */
+    case FOURCC('p', 'r', 'c', 't'):
+    case FOURCC('o', 'r', 'c', 't'): {
+        uint32_t w = qd_r32(q, e + EV_WIN);
+        if (cls != FOURCC('w', 'i', 'n', 'd') || !w) { RET(eventParameterNotFoundErr); return; }
+        const uint8_t *src = name == FOURCC('c', 'r', 'c', 't') ? qd_ptr(q, w + 8) : qd_ptr(q, e + EV_KCOD);   /* WN_BOUNDS */
+        if (type == FOURCC('h', 'i', 'r', 'c')) {     /* as an HIRect of floats */
+            int16_t r[4];
+            for (int k = 0; k < 4; k++) r[k] = (int16_t)(src[2 * k] << 8 | src[2 * k + 1]);
+            float f[4] = { r[1], r[0], (float)(r[3] - r[1]), (float)(r[2] - r[0]) };
+            for (int k = 0; k < 4; k++) { uint32_t u; memcpy(&u, &f[k], 4); buf[4 * k] = (uint8_t)(u >> 24); buf[4 * k + 1] = (uint8_t)(u >> 16); buf[4 * k + 2] = (uint8_t)(u >> 8); buf[4 * k + 3] = (uint8_t)u; }
+            n = 16;
+        } else {
+            memcpy(buf, src, 8);
+            n = 8;
+            t = FOURCC('q', 'd', 'r', 't');
+        }
+        break;
+    }
+    case FOURCC('w', 'i', 'n', 'd'):              /* kEventParamWindowRef of a mouse event */
+        if (!qd_r32(q, e + EV_WIN)) { RET(eventParameterNotFoundErr); return; }
+        PUT32(qd_r32(q, e + EV_WIN)); t = FOURCC('w', 'i', 'n', 'd');
+        break;
+    case FOURCC('w', 'm', 'o', 'u'): {            /* kEventParamWindowMouseLocation: relative to the window's structure */
+        uint32_t w = qd_r32(q, e + EV_WIN);
+        if (!w) { RET(eventParameterNotFoundErr); return; }
+        int wt, wl, wb, wr;
+        get_rect(q, w + 8 /* WN_BOUNDS */, &wt, &wl, &wb, &wr);
+        float f[2] = { (float)((int)qd_r32(q, e + EV_MX) - wl), (float)((int)qd_r32(q, e + EV_MY) - (wt - title_height(q, w))) };
+        for (int k = 0; k < 2; k++) { uint32_t u; memcpy(&u, &f[k], 4); buf[4 * k] = (uint8_t)(u >> 24); buf[4 * k + 1] = (uint8_t)(u >> 16); buf[4 * k + 2] = (uint8_t)(u >> 8); buf[4 * k + 3] = (uint8_t)u; }
+        n = 8; t = FOURCC('h', 'i', 'p', 't');
+        break;
+    }
+    case FOURCC('c', 'c', 'n', 't'):              /* kEventParamClickCount */
+        if (cls != FOURCC('m', 'o', 'u', 's')) { RET(eventParameterNotFoundErr); return; }
+        PUT32(qd_r32(q, e + EV_KCOD)); t = FOURCC('m', 'a', 'g', 'n');
+        break;
+    case FOURCC('m', 'c', 'h', 'd'):              /* kEventParamMouseChord: the buttons held */
+        PUT32(qd_r32(q, e + EV_KIND) == 1 || qd_r32(q, e + EV_KIND) == 6 ? 1 : 0); t = FOURCC('m', 'a', 'g', 'n');
+        break;
+    case FOURCC('w', 'p', 'a', 'r'):              /* kEventParamWindowPartCode */
+        if (cls != FOURCC('m', 'o', 'u', 's')) { RET(eventParameterNotFoundErr); return; }
+        buf[0] = 0; buf[1] = (uint8_t)qd_r32(q, e + EV_KCHR); n = 2;
+        break;
     case FOURCC('-', '-', '-', '-'):
+        if (cls == FOURCC('w', 'i', 'n', 'd') && qd_r32(q, e + EV_WIN)) {
+            PUT32(qd_r32(q, e + EV_WIN));
+            t = FOURCC('w', 'i', 'n', 'd');
+            break;
+        }
         if (cls == FOURCC('c', 'm', 'd', 's')) {     /* HICommand: attributes, commandID, menu ref, index */
             uint32_t c = qd_r32(q, e + EV_CMD);
             buf[4] = (uint8_t)(c >> 24); buf[5] = (uint8_t)(c >> 16); buf[6] = (uint8_t)(c >> 8); buf[7] = (uint8_t)c;
@@ -359,6 +482,10 @@ static void f_InstallEventHandler(qd_t *q)
     }
     h->userdata = A(4);
     h->ref = 0x51480000u + (uint32_t)nhandlers;
+    if (getenv("QRX_DARWIN_TRACE_EVENTS"))
+        for (int i = 0; i < h->n; i++)
+            fprintf(stderr, "qrx-darwin: handler %08x on %08x: '%.4s' %u\n", h->ref, h->target,
+                    (char *)&(uint32_t){ __builtin_bswap32(h->types[i][0]) }, h->types[i][1]);
     if (A(5)) qd_w32(q, A(5), h->ref);
     RET(noErr);
 }
@@ -375,6 +502,9 @@ static void f_AddEventTypesToHandler(qd_t *q)
             for (int k = 0; k < (int)A(1) && handlers[i].n < 32; k++) {
                 handlers[i].types[handlers[i].n][0] = qd_r32(q, A(2) + 8 * k);
                 handlers[i].types[handlers[i].n++][1] = qd_r32(q, A(2) + 8 * k + 4);
+                if (getenv("QRX_DARWIN_TRACE_EVENTS"))
+                    fprintf(stderr, "qrx-darwin: handler %08x on %08x: '%.4s' %u\n", handlers[i].ref, handlers[i].target,
+                            (char *)&(uint32_t){ __builtin_bswap32(qd_r32(q, A(2) + 8 * k)) }, qd_r32(q, A(2) + 8 * k + 4));
             }
     RET(noErr);
 }
@@ -404,13 +534,20 @@ static uint32_t call_handlers(qd_t *q, uint32_t e, uint32_t target)
 static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
 {
     uint32_t r = (uint32_t)eventNotHandledErr;
+    if (getenv("QRX_DARWIN_TRACE_EVENTS"))
+        fprintf(stderr, "qrx-darwin: event '%.4s' %u to %08x\n", (char *)&(uint32_t){ __builtin_bswap32(qd_r32(q, e + EV_CLASS)) },
+                qd_r32(q, e + EV_KIND), target);
     if (target != DISPATCHER_TARGET && target != APP_TARGET)
         r = call_handlers(q, e, target);
     if ((int32_t)r == eventNotHandledErr)
         r = call_handlers(q, e, APP_TARGET);
     if ((int32_t)r == eventNotHandledErr) {
         uint32_t cls = qd_r32(q, e + EV_CLASS), kind = qd_r32(q, e + EV_KIND);
-        if (cls == FOURCC('a', 'p', 'p', 'l') && kind == 3) {   /* default quit: leave the loop */
+        if (cls == FOURCC('w', 'i', 'n', 'd') && kind == 1 && target != DISPATCHER_TARGET && target != APP_TARGET) {
+            qd_w32(q, e + EV_KIND, 2);          /* the standard handler: an unhandled update becomes DrawContent */
+            r = call_handlers(q, e, target);
+            qd_host_mark_2d();
+        } else if (cls == FOURCC('a', 'p', 'p', 'l') && kind == 3) {   /* default quit: leave the loop */
             app_loop_quit = 1;
             r = noErr;
         } else if (cls == FOURCC('c', 'm', 'd', 's') && qd_r32(q, e + EV_CMD) == FOURCC('q', 'u', 'i', 't')) {
@@ -464,13 +601,17 @@ static void run_loop(qd_t *q, int *quit)
     while (!*quit && !q->exited) {
         fire_timers(q);
         uint32_t e = next_event(q);
-        if (e) dispatch_event(q, e, DISPATCHER_TARGET);
+        if (e) dispatch_event(q, e, qd_r32(q, e + EV_TARGET) ? qd_r32(q, e + EV_TARGET) : DISPATCHER_TARGET);
         else usleep(1000);
     }
 }
 /* windows: magic, port, bounds, visible, refcon */
-enum { WN_MAGIC = 0, WN_PORT = 4, WN_BOUNDS = 8, WN_VISIBLE = 16, WN_REFCON = 20, WN_SIZE = 64 };
+enum { WN_MAGIC = 0, WN_PORT = 4, WN_BOUNDS = 8, WN_VISIBLE = 16, WN_REFCON = 20, WN_CLASS = 24, WN_ATTR = 28,
+       WN_GROUP = 32, WN_ACTIVE = 36, WN_ROOT = 40, WN_SIZE = 64 };
 static uint32_t nib_dialog;          /* the last window made from a nib */
+#define MAX_WINS 256
+static uint32_t wins[MAX_WINS];      /* bottom to top */
+static int nwins;
 static int is_window(qd_t *q, uint32_t w);
 /* the application event loop; a settings window from a nib that is showing when it starts (a game's
  * launcher) is answered like a modal dialog: OK, or Cancel with QRX_DARWIN_DIALOG=cancel, or left
@@ -867,6 +1008,22 @@ static void fill_rect(qd_t *q, uint32_t rect, uint32_t c)
             pix_put(&d, x, y, c);
 }
 static void f_PaintRect(qd_t *q) { fill_rect(q, A(0), fore); }
+/* SetOrigin(h, v): the port rectangle and the pixel map bounds move together */
+static void f_SetOrigin(qd_t *q)
+{
+    if (!is_port(q, cur_port)) return;
+    int t, l, b, r;
+    get_rect(q, cur_port + PT_RECT, &t, &l, &b, &r);
+    int dh = (int16_t)A(0) - l, dv = (int16_t)A(1) - t;
+    if (!dh && !dv) return;
+    put_rect(q, cur_port + PT_RECT, t + dv, l + dh, b + dv, r + dh);
+    uint32_t pm = qd_r32(q, qd_r32(q, cur_port + PT_PIXMAP));
+    if (pm) {
+        get_rect(q, pm + 6, &t, &l, &b, &r);
+        put_rect(q, pm + 6, t + dv, l + dh, b + dv, r + dh);
+    }
+}
+static void f_LMGetMainDevice(qd_t *q) { RET(gdevice(q)); }
 static void f_EraseRect(qd_t *q) { fill_rect(q, A(0), back); }
 
 /* ======== windows, controls, menus, nibs ======== */
@@ -881,9 +1038,38 @@ static uint32_t new_window(qd_t *q, int t, int l, int b, int r)
     qd_w32(q, p + PT_WINDOW, w);
     qd_w32(q, w + WN_PORT, p);
     put_rect(q, w + WN_BOUNDS, t, l, b, r);
+    /* white content, as a new Mac window shows before the program draws */
+    uint32_t pm = qd_r32(q, qd_r32(q, p + PT_PIXMAP));
+    memset(qd_ptr(q, qd_r32(q, pm)), 0xFF, (size_t)(qd_r16(q, pm + 4) & 0x3FFF) * (b - t));
+    qd_w32(q, w + WN_CLASS, 6);            /* kDocumentWindowClass */
+    if (nwins < MAX_WINS) wins[nwins++] = w;
     return w;
 }
 static int is_window(qd_t *q, uint32_t w) { return w && w < QD_SPACE - WN_SIZE && qd_r32(q, w) == WIN_MAGIC; }
+/* the windows bottom to top, for the screen compositor (qd_gl.c) */
+int qd_window_list(qd_t *q, uint32_t *out, int max)
+{
+    int n = 0;
+    for (int i = 0; i < nwins && n < max; i++)
+        if (is_window(q, wins[i]) && qd_r32(q, wins[i] + WN_VISIBLE)) out[n++] = wins[i];
+    return n;
+}
+void qd_window_bounds(qd_t *q, uint32_t w, int *t, int *l, int *b, int *r) { get_rect(q, w + WN_BOUNDS, t, l, b, r); }
+static void unlist_window(uint32_t w)
+{
+    for (int i = 0; i < nwins; i++)
+        if (wins[i] == w) { memmove(wins + i, wins + i + 1, sizeof(uint32_t) * (nwins - i - 1)); nwins--; return; }
+}
+static void raise_window(uint32_t w)
+{
+    unlist_window(w);
+    if (nwins < MAX_WINS) wins[nwins++] = w;
+}
+/* a port's pixels changed: the compositor shows them at the next pump */
+void qd_port_dirty(qd_t *q, uint32_t port)
+{
+    if (is_port(q, port) && qd_r32(q, port + PT_WINDOW)) qd_host_mark_2d();
+}
 uint32_t qd_new_window(qd_t *q, int t, int l, int b, int r) { return new_window(q, t, l, b, r); }
 uint32_t qd_window_port(qd_t *q, uint32_t w) { return is_window(q, w) ? qd_r32(q, w + WN_PORT) : 0; }
 /* CreateNewWindow(class, attributes, const Rect *bounds, WindowRef *) */
@@ -892,6 +1078,8 @@ static void f_CreateNewWindow(qd_t *q)
     int t, l, b, r;
     get_rect(q, A(2), &t, &l, &b, &r);
     uint32_t w = new_window(q, t, l, b, r);
+    qd_w32(q, w + WN_CLASS, A(0));
+    qd_w32(q, w + WN_ATTR, A(1));
     if (getenv("QRX_DARWIN_TRACE_UI"))
         fprintf(stderr, "qrx-darwin: CreateNewWindow class %u (%d,%d)-(%d,%d) -> %08x\n", A(0), l, t, r, b, w);
     if (A(3)) qd_w32(q, A(3), w);
@@ -905,37 +1093,352 @@ static void f_NewCWindow(qd_t *q)
 }
 static void f_GetWindowPort(qd_t *q) { RET(is_window(q, A(0)) ? qd_r32(q, A(0) + WN_PORT) : 0); }
 static void f_GetWindowFromPort(qd_t *q) { RET(is_port(q, A(0)) ? qd_r32(q, A(0) + PT_WINDOW) : 0); }
-static void f_ShowWindow(qd_t *q) { if (is_window(q, A(0))) qd_w32(q, A(0) + WN_VISIBLE, 1); }
-static void f_HideWindow(qd_t *q) { if (is_window(q, A(0))) qd_w32(q, A(0) + WN_VISIBLE, 0); }
+/* a window event to the window's target, queued */
+static void post_window_event(qd_t *q, uint32_t w, uint32_t kind)
+{
+    uint32_t e = new_event(q, FOURCC('w', 'i', 'n', 'd'), kind);
+    qd_w32(q, e + EV_WIN, w);
+    qd_w32(q, e + EV_TARGET, w ^ 0x80000000u);
+    post_event(e);
+}
+/* the content needs drawing: kEventWindowDrawContent (the standard handler's answer to an update) */
+static void invalidate_window(qd_t *q, uint32_t w)
+{
+    if (!is_window(q, w) || !qd_r32(q, w + WN_VISIBLE)) return;
+    for (int i = 0; i < posted_n; i++)                 /* one pending update per window */
+        if (qd_r32(q, posted[i] + EV_KIND) == 1 && qd_r32(q, posted[i] + EV_WIN) == w &&
+            qd_r32(q, posted[i] + EV_CLASS) == FOURCC('w', 'i', 'n', 'd')) return;
+    post_window_event(q, w, 1);                        /* kEventWindowUpdate */
+    qd_host_mark_2d();
+}
+static void f_ShowWindow(qd_t *q)
+{
+    if (!is_window(q, A(0)) || qd_r32(q, A(0) + WN_VISIBLE)) return;
+    qd_w32(q, A(0) + WN_VISIBLE, 1);
+    post_window_event(q, A(0), 24);        /* kEventWindowShown */
+    invalidate_window(q, A(0));
+}
+/* kEventWindowBoundsChanged, sent at once as Carbon does for programmatic changes too:
+ * attributes 1<<2 size changed, 1<<3 origin changed; the previous bounds ride in the event */
+static void bounds_changed(qd_t *q, uint32_t w, const uint8_t prev[8])
+{
+    if (!is_window(q, w)) return;
+    const uint8_t *cur = qd_ptr(q, w + WN_BOUNDS);
+    int16_t p[4], c[4];
+    for (int k = 0; k < 4; k++) { p[k] = (int16_t)(prev[2 * k] << 8 | prev[2 * k + 1]); c[k] = (int16_t)(cur[2 * k] << 8 | cur[2 * k + 1]); }
+    uint32_t attr = 0;
+    if (c[2] - c[0] != p[2] - p[0] || c[3] - c[1] != p[3] - p[1]) attr |= 1u << 2;
+    if (c[0] != p[0] || c[1] != p[1]) attr |= 1u << 3;
+    if (!attr) return;
+    uint32_t e = new_event(q, FOURCC('w', 'i', 'n', 'd'), 27);
+    qd_w32(q, e + EV_WIN, w);
+    memcpy(qd_ptr(q, e + EV_KCOD), prev, 8);
+    qd_w32(q, e + EV_KMOD, attr);
+    dispatch_event(q, e, w ^ 0x80000000u);
+    if (attr & (1u << 2)) invalidate_window(q, w);
+    qd_host_mark_2d();
+}
+/* MoveWindow(window, h, v, front): global position of the content's top left */
+static void f_MoveWindow(qd_t *q)
+{
+    if (!is_window(q, A(0))) return;
+    int t, l, b, r;
+    get_rect(q, A(0) + WN_BOUNDS, &t, &l, &b, &r);
+    int h = (int16_t)A(1), v = (int16_t)A(2);
+    uint8_t prev[8];
+    memcpy(prev, qd_ptr(q, A(0) + WN_BOUNDS), 8);
+    put_rect(q, A(0) + WN_BOUNDS, v, h, v + (b - t), h + (r - l));
+    bounds_changed(q, A(0), prev);
+}
+static void f_InvalWindowRect(qd_t *q)
+{
+    int t, l, b, r;
+    if (A(1)) { get_rect(q, A(1), &t, &l, &b, &r); if (b <= t || r <= l) { RET(noErr); return; } }
+    invalidate_window(q, A(0));
+    RET(noErr);
+}
+/* an empty region invalidates nothing */
+static void f_InvalWindowRgn(qd_t *q)
+{
+    uint32_t p = A(1) ? qd_r32(q, A(1)) : 0;
+    int t, l, b, r;
+    if (p) { get_rect(q, p + 2, &t, &l, &b, &r); if (b <= t || r <= l) { RET(noErr); return; } }
+    invalidate_window(q, A(0));
+    RET(noErr);
+}
+/* local <-> global points through the current port's window: global = local - portRect.topLeft + content.topLeft */
+static void port_offset(qd_t *q, int *dv, int *dh)
+{
+    *dv = *dh = 0;
+    if (!is_port(q, cur_port)) return;
+    int t, l, b, r, wt, wl, wb, wr;
+    get_rect(q, cur_port + PT_RECT, &t, &l, &b, &r);
+    uint32_t w = qd_r32(q, cur_port + PT_WINDOW);
+    if (is_window(q, w)) get_rect(q, w + WN_BOUNDS, &wt, &wl, &wb, &wr);
+    else wt = wl = 0;
+    *dv = wt - t;
+    *dh = wl - l;
+}
+static void f_LocalToGlobal(qd_t *q)
+{
+    int dv, dh;
+    port_offset(q, &dv, &dh);
+    qd_w16(q, A(0), (uint16_t)((int16_t)qd_r16(q, A(0)) + dv));
+    qd_w16(q, A(0) + 2, (uint16_t)((int16_t)qd_r16(q, A(0) + 2) + dh));
+}
+static void f_GlobalToLocal(qd_t *q)
+{
+    int dv, dh;
+    port_offset(q, &dv, &dh);
+    qd_w16(q, A(0), (uint16_t)((int16_t)qd_r16(q, A(0)) - dv));
+    qd_w16(q, A(0) + 2, (uint16_t)((int16_t)qd_r16(q, A(0) + 2) - dh));
+}
+static void f_GetWindowActivationScope(qd_t *q) { if (A(1)) qd_w32(q, A(1), 1); RET(noErr); }   /* kWindowActivationScopeAll */
+static void f_HideWindow(qd_t *q) { if (is_window(q, A(0))) { qd_w32(q, A(0) + WN_VISIBLE, 0); qd_host_mark_2d(); } }
 static void f_IsWindowVisible(qd_t *q) { RET(is_window(q, A(0)) && qd_r32(q, A(0) + WN_VISIBLE)); }
 static void f_GetWindowBounds(qd_t *q)
 {
     if (is_window(q, A(0)) && A(2)) memcpy(qd_ptr(q, A(2)), qd_ptr(q, A(0) + WN_BOUNDS), 8);
     RET(noErr);
 }
+/* a window's port follows its size: port rectangle at the origin, pixels grown when needed */
+static void resize_window_port(qd_t *q, uint32_t w, int width, int height)
+{
+    uint32_t port = qd_r32(q, w + WN_PORT), pm = qd_r32(q, qd_r32(q, port + PT_PIXMAP));
+    if (width < 1) width = 1;
+    if (height < 1) height = 1;
+    put_rect(q, port + PT_RECT, 0, 0, height, width);
+    int t, l, b, r;
+    get_rect(q, pm + 6, &t, &l, &b, &r);
+    uint32_t bpr = qd_r16(q, pm + 4) & 0x3FFF;
+    if (r - l >= width && b - t >= height && (int)bpr >= width * 4) { put_rect(q, pm + 6, 0, 0, b - t, r - l); return; }
+    int nw = width > r - l ? width : r - l, nh = height > b - t ? height : b - t;
+    uint32_t nbpr = ((uint32_t)nw * 4 + 15) & ~15u;
+    if (nbpr > 0x3FFF) nbpr = 0x3FF0;
+    uint32_t base = qd_malloc(q, nbpr * (uint32_t)nh), old = qd_r32(q, pm);
+    memset(qd_ptr(q, base), 0xFF, (size_t)nbpr * nh);
+    for (int y = 0; y < b - t && old; y++) memcpy(qd_ptr(q, base + (uint32_t)y * nbpr), qd_ptr(q, old + (uint32_t)y * bpr), bpr < nbpr ? bpr : nbpr);
+    qd_w32(q, pm, base);
+    qd_w16(q, pm + 4, (uint16_t)(nbpr | 0x8000));
+    put_rect(q, pm + 6, 0, 0, nh, nw);
+}
 static void f_SetWindowBounds(qd_t *q)
 {
     if (!is_window(q, A(0)) || !A(2)) { RET(paramErr); return; }
+    uint8_t prev[8];
+    memcpy(prev, qd_ptr(q, A(0) + WN_BOUNDS), 8);
     memcpy(qd_ptr(q, A(0) + WN_BOUNDS), qd_ptr(q, A(2)), 8);
     int t, l, b, r;
     get_rect(q, A(2), &t, &l, &b, &r);
-    put_rect(q, qd_r32(q, A(0) + WN_PORT) + PT_RECT, 0, 0, b - t, r - l);
+    resize_window_port(q, A(0), r - l, b - t);
+    bounds_changed(q, A(0), prev);
     RET(noErr);
 }
 static void f_SizeWindow(qd_t *q)
 {
     if (!is_window(q, A(0))) return;
     int t, l, b, r;
+    uint8_t prev[8];
+    memcpy(prev, qd_ptr(q, A(0) + WN_BOUNDS), 8);
     get_rect(q, A(0) + WN_BOUNDS, &t, &l, &b, &r);
     put_rect(q, A(0) + WN_BOUNDS, t, l, t + (int16_t)A(2), l + (int16_t)A(1));
-    put_rect(q, qd_r32(q, A(0) + WN_PORT) + PT_RECT, 0, 0, (int16_t)A(2), (int16_t)A(1));
+    resize_window_port(q, A(0), (int16_t)A(1), (int16_t)A(2));
+    bounds_changed(q, A(0), prev);
 }
 static void f_GetWRefCon(qd_t *q) { RET(is_window(q, A(0)) ? qd_r32(q, A(0) + WN_REFCON) : 0); }
 static void f_SetWRefCon(qd_t *q) { if (is_window(q, A(0))) qd_w32(q, A(0) + WN_REFCON, A(1)); }
 static uint32_t front_window;
-static void f_SelectWindow(qd_t *q) { front_window = A(0); }
+
+/* window classes, structure, regions, focus */
+static void rgn_rect(qd_t *q, uint32_t rgn, int t, int l, int b, int r)
+{
+    uint32_t p = rgn ? qd_r32(q, rgn) : 0;
+    if (p) put_rect(q, p + 2, t, l, b, r);
+}
+void qd_rgn_rect(qd_t *q, uint32_t rgn, int t, int l, int b, int r) { rgn_rect(q, rgn, t, l, b, r); }
+int qd_port_rect(qd_t *q, uint32_t port, int *t, int *l, int *b, int *r)
+{
+    if (!is_port(q, port)) return 0;
+    get_rect(q, port + PT_RECT, t, l, b, r);
+    return 1;
+}
+static void f_GetWindowClass(qd_t *q) { if (A(1)) qd_w32(q, A(1), is_window(q, A(0)) ? qd_r32(q, A(0) + WN_CLASS) : 0); RET(is_window(q, A(0)) ? noErr : (uint32_t)-5600); }
+static void f_GetWindowAttributes(qd_t *q) { if (A(1)) qd_w32(q, A(1), is_window(q, A(0)) ? qd_r32(q, A(0) + WN_ATTR) : 0); RET(noErr); }
+static void f_ChangeWindowAttributes(qd_t *q)
+{
+    if (is_window(q, A(0))) qd_w32(q, A(0) + WN_ATTR, (qd_r32(q, A(0) + WN_ATTR) | A(1)) & ~A(2));
+    RET(noErr);
+}
+/* frame widths: a title bar on document windows (top 22), others have none */
+static int title_height(qd_t *q, uint32_t w)
+{
+    uint32_t c = qd_r32(q, w + WN_CLASS);
+    return c == 6 || c == 2 || c == 4 || c == 5 ? 22 : c == 8 ? 16 : 0;   /* document, alert-moveable, floating, utility */
+}
+static void f_GetWindowStructureWidths(qd_t *q)
+{
+    if (!is_window(q, A(0)) || !A(1)) { RET(paramErr); return; }
+    put_rect(q, A(1), title_height(q, A(0)), 0, 0, 0);
+    RET(noErr);
+}
+/* GetWindowRegion(window, code, rgn): title bar 0, structure 32, content 33, others as the structure */
+static void f_GetWindowRegion(qd_t *q)
+{
+    if (!is_window(q, A(0))) { RET((uint32_t)-5600); return; }
+    int t, l, b, r, th = title_height(q, A(0));
+    get_rect(q, A(0) + WN_BOUNDS, &t, &l, &b, &r);
+    switch (A(1)) {
+    case 0: rgn_rect(q, A(2), t - th, l, t, r); break;
+    case 33: rgn_rect(q, A(2), t, l, b, r); break;
+    default: rgn_rect(q, A(2), t - th, l, b, r); break;
+    }
+    RET(noErr);
+}
+static void f_GetAvailableWindowPositioningBounds(qd_t *q)
+{
+    int w, h;
+    qd_host_screen(&w, &h);
+    if (A(1)) put_rect(q, A(1), 22, 0, h, w);       /* below the menu bar */
+    RET(noErr);
+}
+static void f_GetMaxDevice(qd_t *q) { RET(gdevice(q)); }
+static void f_IsMenuBarVisible(qd_t *q) { RET(1); }
+static uint32_t focus_window;
+static void f_SetUserFocusWindow(qd_t *q) { focus_window = A(0) == 0xFFFFFFFFu ? 0 : A(0); RET(noErr); }
+static void f_GetUserFocusWindow(qd_t *q) { RET(focus_window ? focus_window : front_window); }
+static void f_IsWindowActive(qd_t *q) { RET(is_window(q, A(0)) && (qd_r32(q, A(0) + WN_ACTIVE) || A(0) == front_window)); }
+static void f_ActivateWindow(qd_t *q) { if (is_window(q, A(0))) qd_w32(q, A(0) + WN_ACTIVE, A(1) & 0xFF); RET(noErr); }
+static void f_GetFrontWindowOfClass(qd_t *q)    /* (class, mustBeVisible) */
+{
+    for (int i = nwins - 1; i >= 0; i--)
+        if (is_window(q, wins[i]) && (A(0) == 0xFFFFFFFFu || qd_r32(q, wins[i] + WN_CLASS) == A(0)) &&
+            (!(A(1) & 0xFF) || qd_r32(q, wins[i] + WN_VISIBLE))) { RET(wins[i]); return; }
+    RET(0);
+}
+static void f_GetNextWindowOfClass(qd_t *q)     /* (window, class, mustBeVisible) */
+{
+    int i = nwins - 1;
+    while (i >= 0 && wins[i] != A(0)) i--;
+    for (i--; i >= 0; i--)
+        if (is_window(q, wins[i]) && (A(1) == 0xFFFFFFFFu || qd_r32(q, wins[i] + WN_CLASS) == A(1)) &&
+            (!(A(2) & 0xFF) || qd_r32(q, wins[i] + WN_VISIBLE))) { RET(wins[i]); return; }
+    RET(0);
+}
+/* window groups: one per class plus created ones; levels are not modelled */
+#define WGROUP_BASE 0x57470000u
+static uint32_t wgroups;
+static void f_CreateWindowGroup(qd_t *q) { if (A(1)) qd_w32(q, A(1), WGROUP_BASE + 0x100 + ++wgroups); RET(noErr); }
+static void f_GetWindowGroupOfClass(qd_t *q) { RET(WGROUP_BASE + (A(0) & 0xFF)); }
+static void f_SetWindowGroup(qd_t *q) { if (is_window(q, A(0))) qd_w32(q, A(0) + WN_GROUP, A(1)); RET(noErr); }
+static void f_GetWindowGroup(qd_t *q)
+{
+    uint32_t g = is_window(q, A(0)) ? qd_r32(q, A(0) + WN_GROUP) : 0;
+    RET(g ? g : WGROUP_BASE + (is_window(q, A(0)) ? qd_r32(q, A(0) + WN_CLASS) & 0xFF : 0));
+}
+static void f_GetWindowGroupLevel(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET(noErr); }
+static void f_GetWindowGroupRetainCount(qd_t *q) { RET(1); }
+static void f_GetWindowGroupAttributes(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET(noErr); }
+/* window properties: (window, creator, tag) -> bytes */
+#define MAX_WPROPS 512
+static struct { uint32_t win, creator, tag, size, data; } wprops[MAX_WPROPS];
+static int nwprops;
+static int wprop_find(uint32_t w, uint32_t c, uint32_t t)
+{
+    for (int i = 0; i < nwprops; i++)
+        if (wprops[i].win == w && wprops[i].creator == c && wprops[i].tag == t) return i;
+    return -1;
+}
+static void f_SetWindowProperty(qd_t *q)         /* (window, creator, tag, size, const void *) */
+{
+    int i = wprop_find(A(0), A(1), A(2));
+    if (i < 0) {
+        if (nwprops >= MAX_WPROPS) { RET(memFullErr); return; }
+        i = nwprops++;
+        wprops[i].win = A(0); wprops[i].creator = A(1); wprops[i].tag = A(2); wprops[i].data = 0;
+    }
+    if (!wprops[i].data || wprops[i].size < A(3)) wprops[i].data = qd_malloc(q, A(3) ? A(3) : 1);
+    wprops[i].size = A(3);
+    if (A(3)) memcpy(qd_ptr(q, wprops[i].data), qd_ptr(q, A(4)), A(3));
+    RET(noErr);
+}
+static void f_GetWindowProperty(qd_t *q)         /* (window, creator, tag, bufferSize, UInt32 *actual, void *) */
+{
+    int i = wprop_find(A(0), A(1), A(2));
+    if (i < 0) { RET((uint32_t)-5603); return; }   /* errWindowPropertyNotFound */
+    uint32_t n = wprops[i].size < A(3) ? wprops[i].size : A(3);
+    if (A(4)) qd_w32(q, A(4), wprops[i].size);
+    if (A(5) && n) memcpy(qd_ptr(q, A(5)), qd_ptr(q, wprops[i].data), n);
+    RET(noErr);
+}
+static void f_GetWindowPropertySize(qd_t *q)
+{
+    int i = wprop_find(A(0), A(1), A(2));
+    if (i < 0) { RET((uint32_t)-5603); return; }
+    if (A(3)) qd_w32(q, A(3), wprops[i].size);
+    RET(noErr);
+}
+static void f_RemoveWindowProperty(qd_t *q)
+{
+    int i = wprop_find(A(0), A(1), A(2));
+    if (i >= 0) wprops[i] = wprops[--nwprops];
+    RET(i < 0 ? (uint32_t)-5603 : noErr);
+}
+/* the root control of a window: a placeholder handle */
+static void f_CreateRootControl(qd_t *q)
+{
+    if (!is_window(q, A(0))) { RET((uint32_t)-5600); return; }
+    if (!qd_r32(q, A(0) + WN_ROOT)) qd_w32(q, A(0) + WN_ROOT, qd_new_handle(q, 64));
+    if (A(1)) qd_w32(q, A(1), qd_r32(q, A(0) + WN_ROOT));
+    RET(noErr);
+}
+static void f_GetRootControl(qd_t *q)
+{
+    uint32_t c = is_window(q, A(0)) ? qd_r32(q, A(0) + WN_ROOT) : 0;
+    if (A(1)) qd_w32(q, A(1), c);
+    RET(c ? noErr : (uint32_t)-30599);              /* errRootAlreadyExists is -30595; no root: -30599 */
+}
+/* Text Services Manager documents: input goes straight to the program as key events */
+static void f_NewTSMDocument(qd_t *q) { static uint32_t n; if (A(2)) qd_w32(q, A(2), 0x54534D00u + ++n); RET(noErr); }
+/* Drag Manager: handlers are accepted; no drags arrive */
+static void f_NewDragHandlerUPP(qd_t *q) { RET(A(0)); }
+static void select_window(qd_t *q, uint32_t w)
+{
+    if (front_window == w) return;
+    if (is_window(q, front_window)) {
+        qd_w32(q, front_window + WN_ACTIVE, 0);
+        post_window_event(q, front_window, 6);        /* kEventWindowDeactivated */
+    }
+    front_window = w;
+    raise_window(w);
+    if (is_window(q, w)) {
+        qd_w32(q, w + WN_ACTIVE, 1);
+        post_window_event(q, w, 5);                   /* kEventWindowActivated */
+    }
+    qd_host_mark_2d();
+}
+static void f_SelectWindow(qd_t *q) { front_window = 0; select_window(q, A(0)); }
+/* the topmost visible window at a global point; part: inContent 3, inDrag (title bar) 4 */
+static uint32_t window_at(qd_t *q, int x, int y, int *part)
+{
+    for (int i = nwins - 1; i >= 0; i--) {
+        uint32_t w = wins[i];
+        if (!is_window(q, w) || !qd_r32(q, w + WN_VISIBLE)) continue;
+        int t, l, b, r, tb = title_height(q, w);
+        get_rect(q, w + WN_BOUNDS, &t, &l, &b, &r);
+        if (x < l || x >= r || y < t - tb || y >= b) continue;
+        if (part) *part = y < t ? 4 : 3;
+        return w;
+    }
+    if (part) *part = 0;
+    return 0;
+}
+static uint32_t key_focus_window(qd_t *q)
+{
+    uint32_t w = focus_window ? focus_window : front_window;
+    return is_window(q, w) ? w : 0;
+}
 static void f_FrontWindow(qd_t *q) { RET(front_window); }
-static void f_DisposeWindow(qd_t *q) { if (front_window == A(0)) front_window = 0; }
+static void f_DisposeWindow(qd_t *q) { if (front_window == A(0)) front_window = 0; unlist_window(A(0)); qd_host_mark_2d(); }
 
 /* nibs: the windows are created empty (games use them for settings dialogs, which are answered
  * with OK; see RunAppModalLoopForWindow) */
@@ -1070,6 +1573,82 @@ static void f_GetThemeTextColor(qd_t *q) { put_rgb(q, A(3), 0, 0, 0); RET(noErr)
 static void f_AuthorizationCreate(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0x41555448); RET(noErr); }
 static void f_AuthorizationCopyRights(qd_t *q) { if (A(4)) qd_w32(q, A(4), 0); RET((uint32_t)-60005); } /* errAuthorizationDenied */
 static void f_AuthorizationCopyInfo(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET((uint32_t)-60008); }
+/* Launch Services handlers: none registered; setting one is accepted */
+static void f_LSCopyDefaultRoleHandlerForContentType(qd_t *q) { RET(0); }
+static void f_LSCopyDefaultHandlerForURLScheme(qd_t *q) { RET(0); }
+static void f_LSSetDefaultRoleHandlerForContentType(qd_t *q) { RET(noErr); }
+static void f_LSSetDefaultHandlerForURLScheme(qd_t *q) { RET(noErr); }
+static void f_LSOpenApplication(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-10814); }
+static void f_EnableSecureEventInput(qd_t *q) { RET(noErr); }
+static void f_DisableSecureEventInput(qd_t *q) { RET(noErr); }
+static void f_IsSecureEventInputEnabled(qd_t *q) { RET(0); }
+
+/* Pasteboard Manager: one clipboard in the process; items hold (flavor type, CFData) pairs */
+#define PB_ITEMS 16
+#define PB_FLAVORS 16
+static struct { uint32_t id, nflav, type[PB_FLAVORS], data[PB_FLAVORS]; } pb_item[PB_ITEMS];
+static int pb_nitems;
+static uint32_t pb_seed = 1;
+#define PASTEBOARD_REF 0x50424F44u
+static void f_PasteboardCreate(qd_t *q) { if (A(1)) qd_w32(q, A(1), PASTEBOARD_REF); RET(noErr); }
+static void f_PasteboardSynchronize(qd_t *q) { RET(0); }               /* no changes from other processes */
+static void f_PasteboardClear(qd_t *q) { pb_nitems = 0; pb_seed++; RET(noErr); }
+static void f_PasteboardGetItemCount(qd_t *q) { if (A(1)) qd_w32(q, A(1), (uint32_t)pb_nitems); RET(noErr); }
+static void f_PasteboardGetItemIdentifier(qd_t *q)    /* (pb, 1-based index, &id) */
+{
+    int i = (int)A(1) - 1;
+    if (i < 0 || i >= pb_nitems) { RET((uint32_t)-25133); return; }   /* badPasteboardIndexErr */
+    if (A(2)) qd_w32(q, A(2), pb_item[i].id);
+    RET(noErr);
+}
+static int pb_find(uint32_t id) { for (int i = 0; i < pb_nitems; i++) if (pb_item[i].id == id) return i; return -1; }
+static void f_PasteboardPutItemFlavor(qd_t *q)        /* (pb, id, flavorType, CFData, flags) */
+{
+    int i = pb_find(A(1));
+    if (i < 0) {
+        if (pb_nitems >= PB_ITEMS) { RET((uint32_t)-25130); return; }
+        i = pb_nitems++;
+        pb_item[i].id = A(1);
+        pb_item[i].nflav = 0;
+    }
+    const char *t = qd_cf_cstr(q, A(2));
+    uint32_t k;
+    for (k = 0; k < pb_item[i].nflav; k++)
+        if (t && qd_cf_cstr(q, pb_item[i].type[k]) && !strcmp(t, qd_cf_cstr(q, pb_item[i].type[k]))) break;
+    if (k == pb_item[i].nflav) {
+        if (k >= PB_FLAVORS) { RET((uint32_t)-25130); return; }
+        pb_item[i].nflav++;
+        pb_item[i].type[k] = qd_cf_string(q, t ? t : "");
+    }
+    pb_item[i].data[k] = A(3);
+    RET(noErr);
+}
+static void f_PasteboardCopyItemFlavors(qd_t *q)      /* (pb, id, &CFArray of type strings) */
+{
+    int i = pb_find(A(1));
+    if (i < 0) { RET((uint32_t)-25134); return; }     /* badPasteboardItemErr */
+    uint32_t a = qd_cf_array(q);
+    for (uint32_t k = 0; k < pb_item[i].nflav; k++) qd_cf_array_append(q, a, pb_item[i].type[k]);
+    if (A(2)) qd_w32(q, A(2), a);
+    RET(noErr);
+}
+static void f_PasteboardCopyItemFlavorData(qd_t *q)   /* (pb, id, flavorType, &CFData) */
+{
+    int i = pb_find(A(1));
+    const char *t = qd_cf_cstr(q, A(2));
+    if (i >= 0 && t)
+        for (uint32_t k = 0; k < pb_item[i].nflav; k++)
+            if (qd_cf_cstr(q, pb_item[i].type[k]) && !strcmp(t, qd_cf_cstr(q, pb_item[i].type[k]))) {
+                if (A(3)) qd_w32(q, A(3), pb_item[i].data[k]);
+                RET(noErr);
+                return;
+            }
+    RET((uint32_t)-25135);                              /* badPasteboardFlavorErr */
+}
+static void f_PasteboardGetItemFlavorFlags(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET(noErr); }
+static void f_PasteboardSetPromiseKeeper(qd_t *q) { RET(noErr); }
+static void f_PasteboardResolvePromises(qd_t *q) { RET(noErr); }
+static void f_NewDragWithPasteboard(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0x44524147u); RET(noErr); }
 static void f_LSOpenFromRefSpec(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-10814); }   /* kLSApplicationNotFoundErr */
 static void f_MPCurrentTaskID(qd_t *q) { RET(1); }
 /* Text Encoding Converter on iconv. TextEncoding = base | variant << 16 | format << 26 */
@@ -1139,9 +1718,11 @@ static void f_TECConvertText(qd_t *q)
     if (A(6)) qd_w32(q, A(6), (uint32_t)(ol0 - ol));
     RET((uint32_t)err);
 }
-static void f_ATSFontIteratorCreate(qd_t *q) { if (A(4)) qd_w32(q, A(4), 0x41545349); RET(noErr); }
-static void f_ATSFontIteratorNext(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-980); }     /* kATSIterationCompleted */
-static void f_FontToScript(qd_t *q) { RET(0); }                                                     /* smRoman */
+uint32_t qd_current_port(void) { return cur_port; }
+static uint32_t gdevice(qd_t *q);
+static void f_GetGWorldDevice(qd_t *q) { RET(gdevice(q)); }
+/* PlotIconRefInContext(ctx, const CGRect *, align, transform, const RGBColor *, flags, IconRef): no icon art */
+static void f_PlotIconRefInContext(qd_t *q) { RET(noErr); }
 static void f_GetMenuHandle(qd_t *q) { static uint32_t m; if (!m) { m = qd_malloc(q, 16); memset(qd_ptr(q, m), 0, 16); } RET(m); }
 
 /* alerts: printed; the default button is pressed */
@@ -1789,10 +2370,11 @@ const qd_export_t qd_toolbox[] = {
     X(RGBForeColor), X(RGBBackColor), X(PaintRect), X(EraseRect), N(FrameRect), N(MoveTo), N(LineTo), N(TextFont),
     N(TextSize), N(TextFace), N(TextMode), N(DrawString), N(DrawText), Z(StringWidth), N(PenNormal), N(PenSize),
     X(SetRect), X(OffsetRect), X(InsetRect), X(SectRect), X(UnionRect), N(InitCursor), N(HideCursor), N(ShowCursor), N(ObscureCursor),
-    N(SetCursor), N(SetThemeCursor), N(QDFlushPortBuffer), Z(QDIsPortBuffered), N(InvalWindowRect), N(ValidWindowRect),
+    N(SetCursor), N(SetThemeCursor), N(QDFlushPortBuffer), Z(QDIsPortBuffered), N(ValidWindowRect),
     /* windows, controls, menus */
     X(CreateNewWindow), X(NewCWindow), X(GetWindowPort), X(GetWindowFromPort), X(ShowWindow), X(HideWindow),
-    X(IsWindowVisible), X(GetWindowBounds), X(SetWindowBounds), X(SizeWindow), N(MoveWindow), X(GetWRefCon),
+    X(IsWindowVisible), X(GetWindowBounds), X(SetWindowBounds), X(SizeWindow), X(MoveWindow), X(InvalWindowRect), X(LocalToGlobal), X(GlobalToLocal), X(GetWindowActivationScope), Z(SetWindowActivationScope), Z(ValidWindowRgn),
+    Z(SetPortVisibleRegion), Z(TSMSetDocumentProperty), Z(TSMGetDocumentProperty), Z(TSMRemoveDocumentProperty), X(InvalWindowRgn), X(GetWRefCon),
     X(SetWRefCon), X(SelectWindow), { "_BringToFront", noop }, X(FrontWindow), { "_ActiveNonFloatingWindow", f_FrontWindow },
     X(DisposeWindow), N(SetWTitle), Z(SetWindowTitleWithCFString), Z(RepositionWindow), Z(ChangeWindowAttributes),
     Z(SetWindowAlpha), Z(SetWindowModified), N(DrawControls), N(DrawGrowIcon), N(BeginUpdate), N(EndUpdate),
@@ -1807,16 +2389,32 @@ const qd_export_t qd_toolbox[] = {
     N(DisposeControlUserPaneDrawUPP), { "_NewControlActionUPP", f_NewUPP },
     X(CreateNewMenu), X(GetMenuID), X(CopyMenuItemTextAsCFString), X(GetMenuItemAttributes),
     X(GetIndMenuItemWithCommandID), X(HMGetHelpMenu), X(GetProcessBundleLocation), X(AuthorizationCreate),
+    X(LSCopyDefaultRoleHandlerForContentType), X(LSCopyDefaultHandlerForURLScheme), X(LSSetDefaultRoleHandlerForContentType),
+    X(LSSetDefaultHandlerForURLScheme), X(LSOpenApplication), X(EnableSecureEventInput), X(DisableSecureEventInput),
+    X(IsSecureEventInputEnabled), X(PasteboardCreate), X(PasteboardSynchronize), X(PasteboardClear), X(PasteboardGetItemCount),
+    X(PasteboardGetItemIdentifier), X(PasteboardPutItemFlavor), X(PasteboardCopyItemFlavors), X(PasteboardCopyItemFlavorData),
+    X(PasteboardGetItemFlavorFlags), X(PasteboardSetPromiseKeeper), X(PasteboardResolvePromises), X(NewDragWithPasteboard),
     X(AuthorizationCopyRights), X(AuthorizationCopyInfo), X(LSOpenFromRefSpec), X(MPCurrentTaskID),
     Z(AuthorizationFree), Z(AuthorizationFreeItemSet), { "_AuthorizationExecuteWithPrivileges", f_AuthorizationCopyRights },
     N(SetMenuItemIconHandle), Z(InsertMenuItemTextWithCFString), Z(ChangeMenuItemAttributes), N(DeleteMenu),
     Z(SetApplicationDockTileMenu), Z(SetMenuTitleWithCFString), Z(CountMenuItemsWithCommandID), N(SetItemMark),
     N(InvalidateMenuEnabling), X(CreateTextEncoding), X(TECCreateConverter), X(TECDisposeConverter), X(TECConvertText),
-    X(GetIconRef), X(RegisterIconRefFromFSRef), X(GetIconRefFromFile), X(GetIconRefFromFileInfo),
+    X(GetWindowClass), X(GetWindowAttributes), X(ChangeWindowAttributes), X(GetWindowStructureWidths), X(GetWindowRegion),
+    X(GetAvailableWindowPositioningBounds), X(GetMaxDevice), X(IsMenuBarVisible), X(SetUserFocusWindow), X(GetUserFocusWindow),
+    X(IsWindowActive), X(ActivateWindow), X(GetFrontWindowOfClass), X(GetNextWindowOfClass), X(CreateWindowGroup),
+    X(GetWindowGroupOfClass), X(SetWindowGroup), X(GetWindowGroup), X(GetWindowGroupLevel), X(GetWindowGroupRetainCount),
+    X(GetWindowGroupAttributes), Z(SetWindowGroupParent), Z(SetWindowGroupLevel), Z(SetWindowGroupName), Z(ReleaseWindowGroup),
+    Z(RetainWindowGroup), Z(SetWindowGroupOwner), Z(ChangeWindowGroupAttributes), Z(SendWindowGroupBehind),
+    X(SetWindowProperty), X(GetWindowProperty), X(GetWindowPropertySize), X(RemoveWindowProperty),
+    X(CreateRootControl), X(GetRootControl), X(NewTSMDocument), Z(ActivateTSMDocument), Z(DeactivateTSMDocument),
+    Z(DeleteTSMDocument), Z(FixTSMDocument), { "_NewDragTrackingHandlerUPP", f_NewDragHandlerUPP },
+    { "_NewDragReceiveHandlerUPP", f_NewDragHandlerUPP }, Z(InstallTrackingHandler), Z(InstallReceiveHandler),
+    Z(RemoveTrackingHandler), Z(RemoveReceiveHandler), Z(DisposeDragTrackingHandlerUPP), Z(DisposeDragReceiveHandlerUPP),
+    X(SetOrigin), X(LMGetMainDevice), X(GetGWorldDevice), X(PlotIconRefInContext), X(GetIconRef), X(RegisterIconRefFromFSRef), X(GetIconRefFromFile), X(GetIconRefFromFileInfo),
     X(GetIconRefFromTypeInfo), Z(ReleaseIconRef), Z(AcquireIconRef), Z(UnregisterIconRef), Z(PlotIconRef),
     X(IsValidIconRef), X(GetThemeFont), Z(GetApplicationScript), X(LMGetHiliteRGB), X(GetThemeBrushAsColor),
     X(GetThemeTextColor), Z(SCDynamicStoreCopyProxies), Z(SCDynamicStoreCreate), Z(SCDynamicStoreCopyValue),
-    X(ATSFontIteratorCreate), X(ATSFontIteratorNext), Z(ATSFontIteratorRelease), X(FontToScript), Z(RegisterAppearanceClient),
+    Z(RegisterAppearanceClient),
     Z(RestoreApplicationDockTileImage), Z(OverlayApplicationDockTileImage), Z(InitContextualMenus),
     X(NewMenu), N(AppendMenu), Z(AppendMenuItemTextWithCFString), X(CountMenuItems), N(DeleteMenuItems),
     N(DeleteMenuItem), X(GetMenuHandle), N(InsertMenu), N(DrawMenuBar), N(EnableMenuCommand), N(DisableMenuCommand),
@@ -1835,17 +2433,9 @@ const qd_export_t qd_toolbox[] = {
     X(CGDisplayBitsPerSample), X(CGDisplaySamplesPerPixel), X(CGDisplayBytesPerRow), X(CGGetDisplayTransferByFormula),
     X(CGShieldingWindowID), X(CGDisplayBeamPosition), Z(CGDisplayBaseAddress), Z(CGDisplayAddressForPosition),
     Z(CGDisplayCanSetPalette), Z(CGDisplaySetPalette), Z(CGDisplayWaitForBeamPositionOutsideLines),
-    Z(CGSetLocalEventsSuppressionInterval), N(CGContextGetTextPosition), N(CGContextGetTextMatrix), { "_CGContextRetain", f_ret_arg0 },
-    /* CGContext drawing on the ports of this runtime is not done: the calls are accepted */
-    N(CGContextSaveGState), N(CGContextRestoreGState), N(CGContextScaleCTM), N(CGContextTranslateCTM),
-    N(CGContextRotateCTM), N(CGContextConcatCTM), N(CGContextSetGrayFillColor), N(CGContextSetGrayStrokeColor),
-    N(CGContextSetRGBFillColor), N(CGContextSetRGBStrokeColor), N(CGContextSetCMYKFillColor),
-    N(CGContextSetCMYKStrokeColor), N(CGContextSetRenderingIntent), N(CGContextDrawImage),
-    N(CGContextSetCharacterSpacing), N(CGContextSetTextPosition), N(CGContextSetTextMatrix),
-    N(CGContextSetTextDrawingMode), N(CGContextSetFont), N(CGContextSetFontSize), N(CGContextSelectFont),
-    N(CGContextShowText), N(CGContextShowGlyphs), N(CGContextShowTextAtPoint), N(CGContextShowGlyphsAtPoint),
-    N(CGContextDrawPDFDocument), N(CGContextBeginPage), N(CGContextEndPage), N(CGContextRelease), N(CGContextFlush),
-    N(CGContextSynchronize), N(CGContextSetShouldAntialias),
+    Z(CGSetLocalEventsSuppressionInterval), 
+    /* CGContext drawing: qd_cg.c; text drawing through CGFont is not done yet */
+    N(CGContextDrawPDFDocument), N(CGContextBeginPage), N(CGContextEndPage),
     X(CGMainDisplayID), X(CGGetDisplaysWithPoint), X(CGDisplayAvailableModes), X(CGDisplayCurrentMode), X(CGDisplayBestModeForParameters),
     X(CGDisplayBestModeForParametersAndRefreshRate), X(CGDisplaySwitchToMode), X(CGDisplayPixelsWide),
     X(CGDisplayPixelsHigh), X(CGDisplayBitsPerPixel), X(CGDisplayBounds), Z(CGDisplayCapture), Z(CGDisplayRelease),
