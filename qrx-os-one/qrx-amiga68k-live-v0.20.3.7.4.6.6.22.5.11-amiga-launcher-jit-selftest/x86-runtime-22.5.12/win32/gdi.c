@@ -547,11 +547,12 @@ static int char_w(qwin *w, uint32_t hdc, uint32_t ch)
     return gdi_text_width(fi, t, 1) + (bold ? 1 : 0);
 }
 FN(g_GetCharABCWidthsW) {                /* (hdc, first, last, ABC*) */
-    uint32_t i;
+    uint32_t i, n;
     if (a[2] < a[1]) return 0;
-    for (i = a[1]; i <= a[2] && i - a[1] < 0x10000u; i++) {
-        uint32_t o = a[3] + (i - a[1]) * 12u;
-        WR32(o, 0); WR32(o + 4, (uint32_t)char_w(w, a[0], i)); WR32(o + 8, 0);
+    n = a[2] - a[1] + 1u;                     /* first = last = 0xFFFFFFFF is one entry, not a wrap */
+    for (i = 0; i < n && i < 0x10000u; i++) {
+        uint32_t o = a[3] + i * 12u;
+        WR32(o, 0); WR32(o + 4, (uint32_t)char_w(w, a[0], a[1] + i)); WR32(o + 8, 0);
     }
     return 1;
 }
@@ -572,7 +573,7 @@ FN(g_GetCharWidthI) {                   /* (hdc, first index, count, indices or 
 FN(g_GetCharWidth32W) {                  /* (hdc, first, last, INT*) */
     uint32_t i;
     if (a[2] < a[1]) return 0;
-    for (i = a[1]; i <= a[2] && i - a[1] < 0x10000u; i++) WR32(a[3] + (i - a[1]) * 4u, (uint32_t)char_w(w, a[0], i));
+    { uint32_t n = a[2] - a[1] + 1u; for (i = 0; i < n && i < 0x10000u; i++) WR32(a[3] + i * 4u, (uint32_t)char_w(w, a[0], a[1] + i)); }
     return 1;
 }
 FN(g_GetGlyphIndicesW) {                 /* (hdc, str, count, WORD* out, flags) */
