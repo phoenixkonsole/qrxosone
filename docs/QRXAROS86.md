@@ -325,6 +325,25 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   deleted when it ends. Custom objects (CxCustom) still get no events, and the native windows
   of other programs stay out of reach, so EdgeSnap runs its hotkeys but cannot snap other
   programs' windows. On Linux the objects exist and nothing fires.
+- **Vector numbers**: an empty line in a genmodule function list reserves a vector (genmodule's
+  config.c counts it), as AmigaOS' reserved LVOs. gen_conf.py and the tables now count them:
+  commodities (from SetTranslate), intuition (from ChangeWindowShape), cybergraphics, datatypes,
+  stdc (wmem*) and iffparse (from EntryHandler) were one vector or more off; EdgeSnap's ParseIX
+  had landed on CxMsgType, so every hotkey looked like the first. dos.library StartNotify and
+  EndNotify are accepted (EdgeSnap watches its prefs file).
+- EdgeSnap (x86_64) in the guest now takes all its hotkeys, and the native Exchange (in the
+  bundle under SYS:Tools/Commodities) lists it ([picture](aminet/edgesnap-exchange-qrxaros86.png)).
+  A second EdgeSnap (another architecture) is refused as "already running" (CBERR_DUP).
+- **MUI on 64 bits**: ti_Tag is a ULONG in an 8-byte slot on AROS x86_64 and AArch64; a TagItem
+  array filled as a struct leaves the upper half undefined. The MUI bridge read the whole slot,
+  missed TAG_DONE and took stray tags along: EdgeSnapPrefs lost its "Zones" group. Tags are
+  now read as 32 bits there, as in the other libraries.
+- **AArch64 objects**: struct _Object is CLASS_INSTANCE_ALIGN'ed (AROS_WORSTALIGN 16), so the
+  header in front of an object is 32 bytes and o_Class sits at -16; DoMethod there read the class
+  at obj-16 and stopped at a null pointer. MUI proxies and custom class objects follow that.
+- EdgeSnapPrefs now opens its full window on i386, x86_64 and AArch64
+  ([picture](aminet/edgesnapprefs-3arch-qrxaros86.png): top to bottom).
+- When the emulation stops (memory fault...), the reason now goes to stdout in QRX OS One 64.
 - Test `tests/cx.c`: a broker with the hotkey "ctrl alt q" (filter, sender with ID 7,
   translate); the hotkey arrives as "hotkey 7", BrokerCommand(CXCMD_DISABLE) comes back as
   "command 15". In the guest with Ctrl-Alt-Q as an input event it passes for i386, x86_64 and

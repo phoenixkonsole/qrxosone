@@ -34,6 +34,20 @@ cp "$A/Libs/crt.library" "$A/Libs/stdlib.library" "$A/Libs/m.library" "$A/Libs/l
    "$A/Libs/iffparse.library" "$A/Libs/uuid.library" "$A/Libs/keymap.library" "$SYS/Libs/"
 cp "$A"/C/* "$SYS/C/"
 cp "$MOS" "$SYS/C/QRXMorphOS"
+WBOPEN="$(dirname "$MOS")/WBOpen"   # build64.sh: a Workbench start without Wanderer
+[ -f "$WBOPEN" ] && cp "$WBOPEN" "$SYS/C/WBOpen" && \
+    cp "$A/Libs/workbench.library" "$A/Libs/icon.library" "$A/Libs/gadtools.library" "$SYS/Libs/" 2>/dev/null
+# (gadtools: con-handler builds the menu of its window with it and calls it without checking)
+# a tool icon (WBTOOL, classic DiskObject with one 16x8 image): without one the Workbench
+# starts a program as a CLI program, as on AmigaOS
+python3 -I - "$SYS/MorphOS/wbstart.info" <<'PYEOF'
+import struct, sys
+gadget = struct.pack(">IhhhhHHHIIIIIHI", 0, 0, 0, 16, 8, 4, 3, 1, 1, 0, 0, 0, 0, 0, 0)
+head = struct.pack(">HH", 0xE310, 1) + gadget + struct.pack(">BBIIiiIII", 3, 0, 0, 0,
+                   -0x80000000, -0x80000000, 0, 0, 65536)
+image = struct.pack(">hhhhhIBBI", 0, 0, 16, 8, 1, 1, 1, 0, 0) + bytes([0xFF, 0xFF] * 8)
+open(sys.argv[1], "wb").write(head + image)
+PYEOF
 cp "$HERE"/mos-tests/bin/* "$SYS/MorphOS/"
 printf 'SetClock LOAD\nAssign >NIL: T: SYS:T\nEcho "Startup-Sequence done"\n' > "$SYS/S/Startup-Sequence"
 python3 -I "$REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$SYS" "$W/disk.img" 32 QRXSYS > /dev/null || exit 2
@@ -44,8 +58,17 @@ boot() {   # cores, input
         "$A/boot/native/Libs/expansion.library" "$A/Devs/bootloader.resource" "$A/Libs/dos.library" \
         "$A/Devs/lddemon.resource" "$A/L/econsole-handler" "$A/Devs/FileSystem.resource" \
         "$A/L/afs-handler" "$A/Devs/qrxdisk.device" "$A/Devs/shell.resource" \
-        "$A/Devs/shellcommands.resource" "$A/Devs/dosboot.resource"
+        "$A/Devs/shellcommands.resource" "$A/Devs/dosboot.resource" ${GUI_MODULES:-}
 }
+# for workbench.library: graphics, Intuition and the board's framebuffer
+GUI=""
+for m in Libs/oop.library Devs/Drivers/hiddclass.hidd Devs/Drivers/gfx.hidd Libs/graphics.library \
+         Libs/layers.library Libs/keymap.library Devs/Drivers/inputclass.hidd Devs/Drivers/keyboard.hidd \
+         Devs/Drivers/mouse.hidd Devs/input.device Devs/keyboard.device Devs/gameport.device \
+         Libs/intuition.library Devs/console.device L/con-handler Libs/cybergraphics.library \
+         Devs/Drivers/ec64gfx.hidd; do
+    [ -f "$A/$m" ] && GUI="$GUI $A/$m"
+done
 mapfile -t expect < "$HERE/mos-tests/compute.expected"
 boot 2 'cd SYS:MorphOS\nQRXMorphOS hello eins "zwei drei"\nQRXMorphOS apitest\nQRXMorphOS args report.txt COUNT=5 VERBOSE a b\nQRXMorphOS args\nQRXMorphOS compute\nQRXMorphOS threads\nQRXMorphOS libtest\nshutdown\n' \
     > "$W/guest.txt" 2>&1
@@ -62,5 +85,20 @@ QRX_EC64_SMP_SPREAD=1 boot 4 'cd SYS:MorphOS\nRun QRXMorphOS compute\nRun QRXMor
     > "$W/smp.txt" 2>&1
 check "four MorphOS programs side by side, four cores" "$W/smp.txt" "native shell keeps working" \
     "apitest: 0 failure(s)" "FILE=parallel.txt" "threads: 0 failure(s)" "${expect[@]}" "power off"
+# without the QRXMorphOS prefix: dos.library's LoadSeg() gives a MorphOS ELF as C:QRXMorphOS
+# (aros-qrx foreign-program patch), which finds the program from its command name and PROGDIR:
+boot 1 'cd SYS:MorphOS\nhello direct "ohne Praefix"\ncd SYS:\nMorphOS/args direct.txt COUNT=7\nPath SYS:MorphOS ADD\ncd RAM:\nlibtest\nshutdown\n' \
+    > "$W/direct.txt" 2>&1
+check "MorphOS programs started by name (no QRXMorphOS prefix)" "$W/direct.txt" \
+    "Hello from MorphOS PPC code on QRX!" 'direct "ohne Praefix"' "FILE=direct.txt" "COUNT=7" \
+    "libtest: 0 failure(s)" "power off"
+if [ -f "$SYS/C/WBOpen" ]; then
+    GUI_MODULES="$GUI" boot 1 'WBOpen SYS:MorphOS/wbstart\nWait 30\nType T:wbstart.log\nType T:wbstart.done\nshutdown\n' \
+        > "$W/wb.txt" 2>&1
+    # wbstart.done: its console output (a CON: window, as the Workbench gives) came back
+    check "MorphOS program started from the Workbench (WBStartup, no prefix)" "$W/wb.txt" \
+        "WBOpen SYS:MorphOS/wbstart: started" "wbstart: from the Workbench, wbstart in " \
+        "wbstart: console output done" "power off"
+fi
 echo "$fail failures"
 exit $((fail != 0))

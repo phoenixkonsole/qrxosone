@@ -92,7 +92,12 @@ int main(int argc, char **argv)
     free(elf);
     rc = qa_run(&q, entry, args);
     if (rc < 0 && q.error[0]) {
+#ifdef __AROS__
+        printf("QRXAROS86: %s stopped: %s\n", q.progname, q.error);   /* stderr of a Run'd command can hang */
+        fflush(stdout);
+#else
         fprintf(stderr, "QRXAROS86: %s stopped: %s\n", q.progname, q.error);
+#endif
         rc = 20;
     }
     if (stats) {
