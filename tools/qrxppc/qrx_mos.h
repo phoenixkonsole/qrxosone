@@ -332,6 +332,9 @@ typedef struct qrx_mos {
     uint32_t (*ext68)(struct qrx_mos *m, uint32_t pc);
     /* QRXOS3: audio.device requests on the chips (qrx_os3_audio_io), 0 elsewhere */
     int (*audio_io)(struct qrx_mos *m, uint32_t io, int abort);
+    /* input.device PeekQualifier(): buttons a host MUI class saw go down (Piano.mcc), on top of
+     * the host's own qualifier */
+    uint16_t mouse_qual;
 } qrx_mos_t;
 
 /* QRXOS3's 68k registers inside qrx_ppc_state_t (see cpu68_run) */
@@ -472,6 +475,7 @@ extern const qrx_mos_libdef_t qrx_mos_intuition_lib;
 extern const qrx_mos_libdef_t qrx_mos_graphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_locale_lib;
 extern const qrx_mos_libdef_t qrx_mos_timer_dev;
+extern const qrx_mos_libdef_t qrx_mos_input_hle;
 extern const qrx_mos_libdef_t qrx_mos_ahi_dev;
 extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
@@ -506,6 +510,7 @@ extern const qrx_mos_libdef_t qrx_mos_openssl3_lib;
 extern const qrx_mos_libdef_t qrx_mos_multimedia_lib;
 extern const qrx_mos_libdef_t qrx_mos_jfif_lib;
 extern const qrx_mos_libdef_t qrx_mos_png_lib;
+extern const qrx_mos_libdef_t qrx_mos_vorbisfile_lib;
 extern const qrx_mos_libdef_t qrx_mos_ttengine_lib;
 extern const qrx_mos_libdef_t qrx_mos_layers_lib;
 extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;

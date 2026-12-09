@@ -11,6 +11,11 @@
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
+#ifdef __AROS__
+#include <proto/exec.h>
+#include <proto/input.h>
+#include <devices/input.h>
+#endif
 
 #define MEMF_CLEAR (1u << 16)
 #define MEMF_LARGEST (1u << 17)
@@ -1657,6 +1662,15 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
                 qrx_mos_wr16(m, b - k, qrx_mos_rd16(m, ahi - k));
                 WR32(b - k + 2, RD32(ahi - k + 2));
             }
+        /* input.device's PeekQualifier (-42): the host's qualifiers (Resonance plays a key of
+         * its piano only while the left mouse button is down) */
+        if (!strcmp(name, "input.device")) {
+            uint32_t in = qrx_mos_find_lib(m, "qrx-input.hle", 0);
+            if (in) {
+                qrx_mos_wr16(m, b - 42, qrx_mos_rd16(m, in - 42));
+                WR32(b - 42 + 2, RD32(in - 42 + 2));
+            }
+        }
         devs[i].base = b;
         qrx_mos_wr8(m, b + 8, 3);                                 /* NT_DEVICE */
         WR32(b + 10, qrx_mos_perm_str(m, name));
@@ -2709,6 +2723,37 @@ static const qrx_mos_func_t ahi_funcs[] = {
 
 const qrx_mos_libdef_t qrx_mos_ahi_dev = {
     "ahi.device", 6, 0, 64, ahi_funcs, sizeof(ahi_funcs) / sizeof(ahi_funcs[0])
+};
+
+/* PeekQualifier() -> D0: the qualifiers of the last input event (IEQUALIFIER_*) */
+static uint32_t in_peekqualifier(qrx_mos_t *m)
+{
+#ifdef __AROS__
+    {
+        static struct MsgPort *port;
+        static struct IORequest *io;
+        if (!io && (port = CreateMsgPort()) != NULL &&
+            (io = CreateIORequest(port, sizeof(struct IOStdReq))) != NULL &&
+            OpenDevice((CONST_STRPTR)"input.device", 0, io, 0) != 0) {
+            DeleteIORequest(io);
+            io = NULL;
+        }
+        if (io) {
+            struct Library *InputBase = (struct Library *)io->io_Device;
+            return (uint32_t)PeekQualifier() | m->mouse_qual;
+        }
+    }
+#endif
+    return m->mouse_qual;
+}
+
+static const qrx_mos_func_t input_funcs[] = {
+    { -42, "PeekQualifier", in_peekqualifier, 0 },
+};
+
+/* not a device of its own: null_device("input.device") takes its vector */
+const qrx_mos_libdef_t qrx_mos_input_hle = {
+    "qrx-input.hle", 50, 0, 64, input_funcs, sizeof(input_funcs) / sizeof(input_funcs[0])
 };
 
 const qrx_mos_libdef_t qrx_mos_timer_dev = {

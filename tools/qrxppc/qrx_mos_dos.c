@@ -155,6 +155,7 @@ static void apply_relative(char *out, size_t size, const char *base,
 }
 
 static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size);
+static int host_path_vol(qrx_mos_t *m, const char *amiga, const char *colon, char *out, size_t size);
 
 #ifndef __AROS__
 /* Amiga names are not case sensitive, the host's are: a name that does not exist as written is
@@ -286,8 +287,6 @@ static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 {
     const char *colon = strchr(amiga, ':');
-    char vol[64], fixed[QRX_MOS_PATH];
-    uint32_t i;
 
     /* Unix devices MorphOS programs open by name */
     if (strcmp(amiga, "/dev/urandom") == 0 || strcmp(amiga, "/dev/random") == 0 ||
@@ -299,18 +298,37 @@ static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 #endif
         return 1;
     }
-    /* "VOL:/name": MorphOS programs build paths as dir + "/" + name; with an
-     * assign such as PROGDIR: the result means the drawer itself, not its
-     * parent (BlueFox: "PROGDIR:/icudt78b.dat") */
+    /* "VOL:/name" is the parent's "name" in AmigaDOS (Resonance: "PROGDIR:/Shared/Piano").  Some
+     * MorphOS programs build paths as dir + "/" + name and mean the drawer itself (BlueFox:
+     * "PROGDIR:/icudt78b.dat"): that meaning is taken when the parent has no such entry. */
     if (colon && colon[1] == '/' && colon[2] != '/' && colon[2]) {
         size_t n = (size_t)(colon - amiga) + 1u;
+        char fixed[QRX_MOS_PATH], chk[QRX_MOS_PATH * 2];
+        struct stat st;
+        if (host_path_vol(m, amiga, colon, out, size)) {
+            snprintf(chk, sizeof(chk), "%s", out);
+#ifdef __AROS__
+            unix_dots(chk);
+#else
+            case_fix(chk);
+#endif
+            if (stat(chk, &st) == 0)
+                return 1;
+        }
         if (n + strlen(colon + 2) < sizeof(fixed)) {
             memcpy(fixed, amiga, n);
             strcpy(fixed + n, colon + 2);
-            amiga = fixed;
-            colon = amiga + n - 1;
+            return host_path_vol(m, fixed, fixed + n - 1, out, size);
         }
     }
+    return host_path_vol(m, amiga, colon, out, size);
+}
+
+/* host_path_() of a path with its volume part (colon: its ':' or NULL) */
+static int host_path_vol(qrx_mos_t *m, const char *amiga, const char *colon, char *out, size_t size)
+{
+    char vol[64];
+    uint32_t i;
 
     if (!colon) {
         const char *cwd = m->cur_dir ? lock_path(m, m->cur_dir) : "";
