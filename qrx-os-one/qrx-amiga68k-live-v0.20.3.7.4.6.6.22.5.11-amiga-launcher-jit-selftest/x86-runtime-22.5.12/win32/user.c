@@ -3473,6 +3473,7 @@ FN(u_MapDialogRect) {
 FN(u_GetDialogBaseUnits) { UNUSED; return (BASEY << 16) | BASEX; }
 /* menus */
 FN(u_LoadMenuW) { uint32_t d, s; if (!res_find_in(w, a[0], 4, a[1], &d, &s)) return 0; return menu_load(w, d); }
+FN(u_LoadMenuIndirectW) { UNUSED; return a[0] ? menu_load(w, a[0]) : 0; }   /* the template holds wide strings for A and W */
 FN(u_CreateMenu) { UNUSED; return menu_new(w); }
 FN(u_DestroyMenu) { qmenu *m = M(w, a[0]); if (m) m->used = 0; return m != NULL; }
 FN(u_GetMenu) { qwnd *x = W(w, a[0]); return x ? x->menu : 0; }
@@ -4118,7 +4119,7 @@ const qhle qw_user32[] = {
     U("CreateDialogParamW", u_CreateDialogParamW, 5), U("CreateDialogIndirectParamW", u_CreateDialogIndirectParamW, 5), U("CreateDialogIndirectParamA", u_CreateDialogIndirectParamW, 5), U("DialogBoxIndirectParamA", u_DialogBoxIndirectParamW, 5),
     U("DialogBoxParamW", u_DialogBoxParamW, 5), U("DialogBoxIndirectParamW", u_DialogBoxIndirectParamW, 5), U("EndDialog", u_EndDialog, 2),
     U("GetNextDlgTabItem", u_GetNextDlgTabItem, 3), U("GetNextDlgGroupItem", u_GetNextDlgGroupItem, 3), U("MapDialogRect", u_MapDialogRect, 2), U("GetDialogBaseUnits", u_GetDialogBaseUnits, 0),
-    U("LoadMenuW", u_LoadMenuW, 2), U("CreateMenu", u_CreateMenu, 0), U("CreatePopupMenu", u_CreateMenu, 0), U("DestroyMenu", u_DestroyMenu, 1),
+    U("LoadMenuW", u_LoadMenuW, 2), U("LoadMenuIndirectW", u_LoadMenuIndirectW, 1), U("LoadMenuIndirectA", u_LoadMenuIndirectW, 1), U("CreateMenu", u_CreateMenu, 0), U("CreatePopupMenu", u_CreateMenu, 0), U("DestroyMenu", u_DestroyMenu, 1),
     U("GetMenu", u_GetMenu, 1), U("SetMenu", u_SetMenu, 2), U("GetSubMenu", u_GetSubMenu, 2), U("GetMenuItemCount", u_GetMenuItemCount, 1),
     U("GetMenuItemID", u_GetMenuItemID, 2), U("CheckMenuItem", u_CheckMenuItem, 3), U("EnableMenuItem", u_EnableMenuItem, 3),
     U("CheckMenuRadioItem", u_CheckMenuRadioItem, 5), U("GetMenuState", u_GetMenuState, 3), U("AppendMenuW", u_AppendMenuW, 4),
