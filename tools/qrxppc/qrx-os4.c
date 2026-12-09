@@ -21,7 +21,7 @@ static void on_term(int sig) { (void)sig; qrx_os4_headless_dump(); exit(130); } 
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--mem MiB] [--root dir] [--log file]\n"
+            "usage: %s [--info] [--trace] [--stats] [--heartbeat ms] [--mem MiB] [--root dir] [--log file]\n"
             "          [--assign NAME=dir]... <amigaos4-program> [arguments...]\n",
             argv0);
 }
@@ -94,6 +94,7 @@ static int qrx_main(int argc, char **argv)
     static qrx_mos_t m;
     static qrx_os4_t o;
     int info = 0, trace = 0, stats = 0, nojit = 0, i, rc, nassigns = 0;
+    uint32_t heartbeat = 0;
     uint32_t mem_mb = QRX_MOS_DEFAULT_MEM >> 20, size;
     const char *root = NULL, *assigns[QRX_MOS_MAX_ASSIGNS], *path;
     char args[4096];
@@ -118,6 +119,8 @@ static int qrx_main(int argc, char **argv)
             extern unsigned long qrx_mos_sample_every;
             qrx_mos_sample_every = strtoul(argv[++i], NULL, 10);
         }
+        else if (!strcmp(argv[i], "--heartbeat") && i + 1 < argc)
+            heartbeat = (uint32_t)strtoul(argv[++i], NULL, 10);   /* ms: progress and the tasks */
         else if (!strcmp(argv[i], "--nojit"))
             nojit = 1;                       /* PowerPC here, interpreted: no JIT, no door */
         else if (!strcmp(argv[i], "--stats"))
@@ -231,6 +234,7 @@ static int qrx_main(int argc, char **argv)
         return 0;
     }
     m.no_jit = nojit;
+    m.heartbeat_ms = heartbeat;
     rc = qrx_mos_run(&m, args);
     fflush(stdout);
     if (rc < 0)
