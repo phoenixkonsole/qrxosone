@@ -161,6 +161,7 @@ FN(cr_HashData) {
     if (!s) return fail(w, 6);
     if (s->done) return fail(w, 0x80090003u);                                       /* NTE_BAD_HASH_STATE */
     for (i = 0; i < a[2]; i++) hash_byte(s, x86_rd8(C, a[1] + i));
+    if (getenv("QRX_CRYPT_DUMP")) { FILE *f = fopen(getenv("QRX_CRYPT_DUMP"), "ab"); if (f) { for (i = 0; i < a[2]; i++) fputc(x86_rd8(C, a[1] + i), f); fclose(f); } }
     return 1;
 }
 /* CryptGetHashParam(hash, param, data, plen, flags): HP_ALGID 1, HP_HASHVAL 2, HP_HASHSIZE 4 */
@@ -225,7 +226,13 @@ FN(cr_VerifySignature) {
     want[p - 1] = 0;
     memcpy(want + p, oid, ol);
     memcpy(want + p + ol, s->out, hl);
-    if (memcmp(em, want, bytes)) { if (w->verbose) qw_log(w, "CryptVerifySignature: the signature does not match"); return fail(w, 0x80090006u); }
+    if (memcmp(em, want, bytes)) {
+        if (w->verbose) {
+            char t[1100]; uint32_t j;
+            qw_log(w, "CryptVerifySignature: the signature does not match (%u bits, alg %x)", k->bits, s->alg);
+            for (j = 0; j < bytes && j < 512; j++) sprintf(t + 2 * (j % 64), "%02x", em[j]), (j % 64 == 63 || j == bytes - 1) ? qw_log(w, "  got  %s", t) : (void)0;
+            for (j = 0; j < bytes && j < 512; j++) sprintf(t + 2 * (j % 64), "%02x", want[j]), (j % 64 == 63 || j == bytes - 1) ? qw_log(w, "  want %s", t) : (void)0;
+        } return fail(w, 0x80090006u); }
     return 1;
 }
 /* CryptGenRandom(prov, len, buffer) */
@@ -237,6 +244,109 @@ FN(cr_GenRandom) {
     return 1;
 }
 
+/* ---- NT security: one user, member of the Administrators group ----
+ * Setup programs on NT ask whether they may install: OpenProcessToken, GetTokenInformation
+ * (TokenGroups) and EqualSid against S-1-5-32-544, or CheckTokenMembership, or IsUserAnAdmin.
+ * The answer is yes, as for the owner of a Windows 2000/XP machine. SIDs live in guest memory. */
+#define TOKEN_H 0x00C7A000u
+static uint32_t sid_new(qwin *w, uint8_t ia, const uint32_t *sub, int n)
+{
+    uint32_t p = qw_alloc(w, 8u + 4u * (uint32_t)n), i;
+    x86_wr8(C, p, 1); x86_wr8(C, p + 1, (uint8_t)n);
+    for (i = 0; i < 5; i++) x86_wr8(C, p + 2 + i, 0);
+    x86_wr8(C, p + 7, ia);
+    for (i = 0; i < (uint32_t)n; i++) WR32(p + 8 + 4 * i, sub[i]);
+    return p;
+}
+static uint32_t sid_len(qwin *w, uint32_t p) { return p ? 8u + 4u * x86_rd8(C, p + 1) : 0; }
+static uint32_t g_sid_admins, g_sid_users, g_sid_everyone, g_sid_user;
+static void sids(qwin *w)
+{
+    static const uint32_t adm[2] = { 32, 544 }, usr[2] = { 32, 545 }, ev[1] = { 0 }, me[5] = { 21, 1004336348u, 1177238915u, 682003330u, 1000 };
+    if (g_sid_admins) return;
+    g_sid_admins = sid_new(w, 5, adm, 2); g_sid_users = sid_new(w, 5, usr, 2);
+    g_sid_everyone = sid_new(w, 1, ev, 1); g_sid_user = sid_new(w, 5, me, 5);
+}
+FN(sec_OpenProcessToken) { WR32(a[2], TOKEN_H); return 1; }
+FN(sec_OpenThreadToken) { WR32(a[3], TOKEN_H); return 1; }
+FN(sec_ok) { (void)a; w->last_error = 0; return 1; }
+FN(sec_LookupPrivilegeValue) { if (a[2]) { WR32(a[2], 20); WR32(a[2] + 4, 0); } return 1; }   /* any LUID will do */
+/* GetTokenInformation(token, class, buf, len, retlen) */
+FN(sec_GetTokenInformation) {
+    uint32_t cls = a[1], buf = a[2], len = a[3], need, i;
+    sids(w);
+    switch (cls) {
+    case 1: need = 8u + sid_len(w, g_sid_user); break;                     /* TokenUser */
+    case 2: case 5: need = 4u + 3u * 8u; break;                            /* TokenGroups, TokenPrimaryGroup-ish */
+    case 3: need = 4u + 12u; break;                                        /* TokenPrivileges: one */
+    case 4: case 6: need = 4u; break;                                      /* owner, primary group: the SID pointer */
+    case 8: case 12: case 18: case 20: need = 4u; break;                   /* type, session, elevation type, elevation */
+    default: w->last_error = 87; return 0;
+    }
+    if (a[4]) WR32(a[4], need);
+    if (len < need || !buf) { w->last_error = 122; return 0; }             /* ERROR_INSUFFICIENT_BUFFER */
+    switch (cls) {
+    case 1: WR32(buf, buf + 8); WR32(buf + 4, 0); for (i = 0; i < sid_len(w, g_sid_user); i++) x86_wr8(C, buf + 8 + i, x86_rd8(C, g_sid_user + i)); break;
+    case 2: case 5:
+        WR32(buf, 3);
+        WR32(buf + 4, g_sid_admins); WR32(buf + 8, 0xF);                 /* SE_GROUP_MANDATORY | ENABLED_BY_DEFAULT | ENABLED | OWNER */
+        WR32(buf + 12, g_sid_users); WR32(buf + 16, 7);
+        WR32(buf + 20, g_sid_everyone); WR32(buf + 24, 7);
+        break;
+    case 3: WR32(buf, 1); WR32(buf + 4, 20); WR32(buf + 8, 0); WR32(buf + 12, 2); break;
+    case 4: WR32(buf, g_sid_admins); break;
+    case 6: WR32(buf, g_sid_users); break;
+    case 8: WR32(buf, 1); break;                                           /* TokenPrimary */
+    case 12: WR32(buf, 0); break;
+    case 18: WR32(buf, 1); break;                                          /* TokenElevationTypeDefault */
+    case 20: WR32(buf, 1); break;                                          /* elevated */
+    }
+    return 1;
+}
+/* AllocateAndInitializeSid(authority*, count, s0..s7, out) */
+FN(sec_AllocateAndInitializeSid) {
+    uint32_t n = a[1] & 0xFF, p, i;
+    if (n > 8) { w->last_error = 87; return 0; }
+    p = qw_alloc(w, 8u + 4u * n);
+    x86_wr8(C, p, 1); x86_wr8(C, p + 1, (uint8_t)n);
+    for (i = 0; i < 6; i++) x86_wr8(C, p + 2 + i, x86_rd8(C, a[0] + i));
+    for (i = 0; i < n; i++) WR32(p + 8 + 4 * i, a[2 + i]);
+    WR32(a[10], p);
+    return 1;
+}
+FN(sec_FreeSid) { (void)w; (void)a; return 0; }
+FN(sec_EqualSid) {
+    uint32_t n = sid_len(w, a[0]), i;
+    if (!a[0] || !a[1] || n != sid_len(w, a[1])) { w->last_error = 0; return 0; }
+    for (i = 0; i < n; i++) if (x86_rd8(C, a[0] + i) != x86_rd8(C, a[1] + i)) { w->last_error = 0; return 0; }
+    w->last_error = 0;
+    return 1;
+}
+FN(sec_IsValidSid) { (void)w; return a[0] && x86_rd8(C, a[0]) == 1 && x86_rd8(C, a[0] + 1) <= 15; }
+FN(sec_GetLengthSid) { return sid_len(w, a[0]); }
+FN(sec_CopySid) { uint32_t n = sid_len(w, a[2]), i; if (a[0] < n) { w->last_error = 122; return 0; } for (i = 0; i < n; i++) x86_wr8(C, a[1] + i, x86_rd8(C, a[2] + i)); return 1; }
+FN(sec_GetSidSubAuthority) { return a[0] + 8u + 4u * a[1]; }
+FN(sec_GetSidSubAuthorityCount) { return a[0] + 1u; }
+FN(sec_GetSidIdentifierAuthority) { return a[0] + 2u; }
+/* CheckTokenMembership(token, sid, *member): a member of everything the token lists */
+FN(sec_CheckTokenMembership) {
+    uint32_t n = sid_len(w, a[1]);
+    int m = 0;
+    sids(w);
+    if (n) {
+        uint32_t g[4], k, i;
+        g[0] = g_sid_admins; g[1] = g_sid_users; g[2] = g_sid_everyone; g[3] = g_sid_user;
+        for (k = 0; k < 4 && !m; k++) {
+            if (sid_len(w, g[k]) != n) continue;
+            for (i = 0; i < n && x86_rd8(C, a[1] + i) == x86_rd8(C, g[k] + i); i++);
+            m = i == n;
+        }
+    }
+    WR32(a[2], (uint32_t)m);
+    return 1;
+}
+FN(sec_IsUserAnAdmin) { (void)w; (void)a; return 1; }
+
 #define AD(n, f, c) { "advapi32", n, c, f }
 const qhle qw_crypt[] = {
     AD("CryptAcquireContextA", cr_AcquireContext, 5), AD("CryptAcquireContextW", cr_AcquireContext, 5),
@@ -245,5 +355,13 @@ const qhle qw_crypt[] = {
     AD("CryptDestroyHash", cr_DestroyHash, 1), AD("CryptImportKey", cr_ImportKey, 6),
     AD("CryptDestroyKey", cr_DestroyKey, 1), AD("CryptVerifySignatureA", cr_VerifySignature, 6),
     AD("CryptVerifySignatureW", cr_VerifySignature, 6), AD("CryptGenRandom", cr_GenRandom, 3),
+    AD("OpenProcessToken", sec_OpenProcessToken, 3), AD("OpenThreadToken", sec_OpenThreadToken, 4),
+    AD("LookupPrivilegeValueA", sec_LookupPrivilegeValue, 3), AD("LookupPrivilegeValueW", sec_LookupPrivilegeValue, 3),
+    AD("AdjustTokenPrivileges", sec_ok, 6), AD("GetTokenInformation", sec_GetTokenInformation, 5),
+    AD("AllocateAndInitializeSid", sec_AllocateAndInitializeSid, 11), AD("FreeSid", sec_FreeSid, 1),
+    AD("EqualSid", sec_EqualSid, 2), AD("IsValidSid", sec_IsValidSid, 1), AD("GetLengthSid", sec_GetLengthSid, 1),
+    AD("CopySid", sec_CopySid, 3), AD("GetSidSubAuthority", sec_GetSidSubAuthority, 2),
+    AD("GetSidSubAuthorityCount", sec_GetSidSubAuthorityCount, 1), AD("GetSidIdentifierAuthority", sec_GetSidIdentifierAuthority, 1),
+    AD("CheckTokenMembership", sec_CheckTokenMembership, 3), { "shell32", "IsUserAnAdmin", 0, sec_IsUserAnAdmin },
     { NULL, NULL, 0, NULL }
 };

@@ -500,6 +500,7 @@ extern const qrx_mos_libdef_t qrx_mos_random_lib;
 extern const qrx_mos_libdef_t qrx_mos_openurl_lib;
 extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
 extern const qrx_mos_libdef_t qrx_mos_objdata_lib;
+extern const qrx_mos_libdef_t qrx_mos_openssl4_lib;
 extern const qrx_mos_libdef_t qrx_mos_layers_lib;
 extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeedoubbas_lib;   /* qrx_mos_math.c */

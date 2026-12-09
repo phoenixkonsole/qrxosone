@@ -384,7 +384,7 @@ static uint64_t disk_library(qa_ctx *q, const char *name, const char *b, uint32_
     unsigned d;
     int ok = 0, li = (int)q->nlibs;
     qa_libdef *def;
-    if (!q->is64 || q->arm || li >= QA_MAX_LIBS) return 0;
+    if (li >= QA_MAX_LIBS) return 0;
     for (d = 0; d < sizeof(dirs) / sizeof(dirs[0]) && !e; d++) {
         FILE *f;
         long sz;
@@ -395,7 +395,7 @@ static uint64_t disk_library(qa_ctx *q, const char *name, const char *b, uint32_
             && (e = (uint8_t *)malloc((size_t)sz)) && fread(e, 1, (size_t)sz, f) == (size_t)sz) size = (size_t)sz;
         else { free(e); e = NULL; }
         fclose(f);
-        if (e && (size < 20 || memcmp(e, "\177ELF", 4) || (e[18] | e[19] << 8) != 62)) { free(e); e = NULL; }
+        if (e && (size < 20 || memcmp(e, "\177ELF", 4) || (e[18] | e[19] << 8) != (q->arm ? 183 : q->is64 ? 62 : 3))) { free(e); e = NULL; }
     }
     if (!e) return 0;
     start = (q->image_end + 0xFFFF) & ~(uint64_t)0xFFFF;
@@ -443,11 +443,12 @@ static uint64_t disk_library(qa_ctx *q, const char *name, const char *b, uint32_
         qa_log(q, "OpenLibrary(\"%s\", %u): version %u", path, version, qa_rd16(q, base + L->Library_lib_Version));
         return 0;
     }
-    {   /* LVO 1: Open(version) */
-        uint64_t args[1];
+    {   /* LVO 1: Open(version); the base in %r12 (x86_64) or as the last argument (i386, AArch64) */
+        uint64_t args[2];
         args[0] = version;
-        q->call_base = base;
-        r = qa_call_guest(q, qa_rdptr(q, base - p), 1, args, &ok);
+        args[1] = base;
+        if (q->is64 && !q->arm) q->call_base = base;
+        r = qa_call_guest(q, qa_rdptr(q, base - p), 2, args, &ok);
         if (!ok || !r) { qa_log(q, "OpenLibrary(\"%s\"): its Open vector failed", path); return 0; }
     }
     def = (qa_libdef *)calloc(1, sizeof(*def));
@@ -834,6 +835,9 @@ int qa_init(qa_ctx *q, int arch)
         a64.Process_pr_COS += 16; a64.Process_pr_ConsoleTask += 16; a64.Process_pr_WindowPtr += 16;
         a64.Process_pr_HomeDir += 16; a64.Process_pr_Flags += 16; a64.Process_pr_CLI += 16;
         a64.Process_pr_Arguments += 16; a64.Process_pr_CES += 16; a64.Process_SIZE += 16;
+        a64.IntuitionBase_ActiveWindow += 16; a64.IntuitionBase_ActiveScreen += 16; a64.IntuitionBase_FirstScreen += 16;
+        a64.IntuitionBase_SIZE += 16; a64.ExecBase_TaskReady += 16; a64.ExecBase_TaskWait += 16;
+        a64.ExecBase_AttnFlags += 16; a64.ExecBase_MaxLocMem += 16; a64.ExecBase_SIZE += 16;
         q->L = &a64;
     }
     if (q->arm) { a64_init(&q->ca); q->ca.user = q; q->ca.svc_hook = svc_hook; }

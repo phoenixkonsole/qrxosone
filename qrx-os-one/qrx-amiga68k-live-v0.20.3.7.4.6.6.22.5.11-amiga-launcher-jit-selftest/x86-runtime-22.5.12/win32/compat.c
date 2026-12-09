@@ -1690,7 +1690,6 @@ FN(c_SendMessageTimeoutW) { return send_timeout(w, a, "SendMessageW"); }
 FN(c_CharToOemBuffA) { uint32_t i; for (i = 0; i < a[2]; i++) WR8(a[1] + i, RD8(a[0] + i)); (void)w; return 1; }
 /* Only MM_TEXT is kept, so window and viewport extents are 1:1 and the origins 0,0. */
 FN(c_GetExtEx1) { if (a[1]) { WR32(a[1], 1); WR32(a[1] + 4, 1); } (void)w; return 1; }
-FN(c_GetOrgEx0) { if (a[1]) { WR32(a[1], 0); WR32(a[1] + 4, 0); } (void)w; return 1; }
 /* DrawTextEx is DrawText; the DRAWTEXTPARAMS margins and tab length are left out. */
 FN(c_DrawTextExA) { uint32_t b[5]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3]; b[4] = a[4]; return call_api(w, "user32", "DrawTextA", b); }
 FN(c_DrawTextExW) { uint32_t b[5]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3]; b[4] = a[4]; return call_api(w, "user32", "DrawTextW", b); }
@@ -2639,10 +2638,15 @@ static uint32_t cd_status(qwin *w, uint32_t item, int trk, int start, uint32_t *
     return 0;
 }
 
+uint32_t qw_mcif_command(qwin *w, uint32_t dev, uint32_t msg, uint32_t fl, uint32_t p, int *handled);
+uint32_t qw_mcif_string(qwin *w, char **tok, char **otok, int nt, char *out, int outn, uint32_t hwnd, int notify, int *handled);
+uint32_t qw_mcif_devid(const char *name);
+void qw_mcif_tick(qwin *w);
 /* mciSendCommandA(dev, msg, flags, parms) */
 FN(c_mciSendCommandA) {
     uint32_t dev = a[0], msg = a[1], fl = a[2], p = a[3], r;
     if (getenv("QRX_MCI_LOG")) fprintf(stderr, "qrx-win32: mciSendCommand dev %u msg %#x flags %#x\n", dev, msg, fl);
+    { int h; uint32_t rr = qw_mcif_command(w, dev, msg, fl, p, &h); if (h) return rr; }
     if (msg == 0x803) {                      /* MCI_OPEN */
         uint32_t ty = p ? RD32(p + 8) : 0;
         char s[64] = "";
@@ -2714,18 +2718,25 @@ static uint32_t cd_str_val(const char *s, uint32_t fmt)
     return v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24;
 }
 FN(c_mciSendStringA) {
-    char cmd[512], *tok[32], out[128] = "";
+    char cmd[512], ocmd[512], *tok[32], *otok[32], out[128] = "";
     int nt = 0, i, notify = 0;
     uint32_t r = 0;
     rd_str(w, a[0], cmd, sizeof(cmd));
     if (getenv("QRX_MCI_LOG")) fprintf(stderr, "qrx-win32: mciSendString \"%s\"\n", cmd);
+    memcpy(ocmd, cmd, sizeof(cmd));
     for (i = 0; cmd[i]; i++) cmd[i] = (char)tolower((unsigned char)cmd[i]);
     {
         char *s = strtok(cmd, " \t\r\n");
-        while (s && nt < 32) { tok[nt++] = s; s = strtok(NULL, " \t\r\n"); }
+        while (s && nt < 32) { otok[nt] = ocmd + (s - cmd); tok[nt++] = s; s = strtok(NULL, " \t\r\n"); }
+        for (i = 0; i < nt; i++) otok[i][strlen(tok[i])] = 0;
     }
     if (nt < 2) return 261;                  /* MCIERR_UNRECOGNIZED_COMMAND */
     for (i = 2; i < nt; i++) if (!strcmp(tok[i], "notify")) notify = 1;
+    {
+        int h;
+        r = qw_mcif_string(w, tok, otok, nt, out, sizeof(out), a[3], notify, &h);
+        if (h) { if (!r && a[1] && a[2]) wr_str(w, a[1], a[2], out); return r; }
+    }
     if (!strcmp(tok[0], "open")) {
         int cd = !strcmp(tok[1], "cdaudio");
         for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "type") && !strcmp(tok[i + 1], "cdaudio")) cd = 1;
@@ -2784,7 +2795,7 @@ FN(c_mciSendStringA) {
     if (notify && a[3]) win_post(w, a[3], 0x3B9, 1, CD_DEV);
     return 0;
 }
-FN(c_mciGetDeviceIDA) { char s[64]; rd_str(w, a[0], s, sizeof(s)); return g_cd.open && cd_is_cd(w, s) ? CD_DEV : 0; }
+FN(c_mciGetDeviceIDA) { char s[64]; rd_str(w, a[0], s, sizeof(s)); return g_cd.open && cd_is_cd(w, s) ? CD_DEV : qw_mcif_devid(s); }
 
 /* Timers run on the service thread, which has a guest stack for their callbacks. */
 #define MAXTIMER 16
@@ -2827,6 +2838,7 @@ static void service_main(qwin *w)
         wo_tick(w, 0);
         wo_tick(w, 1);
         cd_tick(w);
+        qw_mcif_tick(w);
         qw_midi_tick(w);
         qw_thread_block(w, 2);
     }
@@ -3066,6 +3078,17 @@ FN(tl_GetLibAttr) {                                            /* TLIBATTR: guid
     for (i = 0; i < 32; i += 4) WR32(m + i, 0);
     WR32(m + 20, 1);                                            /* SYS_WIN32 */
     WR32(a[1], m);
+    return 0;
+}
+/* GetDocumentation(index, *name, *doc, *helpcontext, *helpfile): a library without names; ATL's
+   registration asks for the library's name and writes what it gets */
+FN(tl_GetDocumentation) {
+    static const uint16_t nm[] = { 'L', 'i', 'b', 'r', 'a', 'r', 'y', 0 };
+    uint32_t s = 0, i;
+    if (a[2]) { s = qw_alloc(w, 4 + sizeof(nm)); WR32(s, 14); for (i = 0; i < 8; i++) x86_wr16(C, s + 4 + i * 2, nm[i]); WR32(a[2], s + 4); }
+    if (a[3]) WR32(a[3], 0);
+    if (a[4]) WR32(a[4], 0);
+    if (a[5]) WR32(a[5], 0);
     return 0;
 }
 FN(tl_ReleaseTLibAttr) { if (a[1]) qw_free(w, a[1]); return 0; }
@@ -4584,7 +4607,7 @@ const qhle qw_compat[] = {
     U("DestroyAcceleratorTable", c_ok1, 1), U("CreateAcceleratorTableA", c_ok1, 2), U("GetClipCursor", c_ok1, 1), U("AnyPopup", c_ok0, 0), U("InsertMenuA", c_ok1, 5),
     /* gdi32 */
     G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("GdiSetBatchLimit", c_GdiBatchLimit, 1), G("GdiGetBatchLimit", c_GdiBatchLimit, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
-    G("SetWindowOrgEx", c_ok1, 4), G("SetViewportOrgEx", c_ok1, 4), G("GetBkMode", c_ok1, 1), G("ResizePalette", c_ok1, 2), G("AnimatePalette", qw_gdi_AnimatePalette, 4),
+    G("GetBkMode", c_ok1, 1), G("ResizePalette", c_ok1, 2), G("AnimatePalette", qw_gdi_AnimatePalette, 4),
     G("GetNearestPaletteIndex", c_ok0, 2), G("CreateHalftonePalette", c_ok1, 1), G("AddFontResourceA", c_ok1, 1),
     G("RemoveFontResourceA", c_ok1, 1),
     /* winmm */
@@ -4612,11 +4635,11 @@ const qhle qw_compat[] = {
     K("FindFirstFileA", c_FindFirstFileA, 2), K("FindNextFileA", c_FindNextFileA, 2), K("FindClose", c_FindClose, 1),
     { "comctl32", "#17", 0, c_ok0 }, { "comctl32", "InitCommonControls", 0, c_ok0 },
     G("GetPaletteEntries", qw_gdi_GetPaletteEntries, 4), G("GetDIBColorTable", c_GetDIBColorTable, 4), G("RectVisible", c_ok1, 2), G("PtVisible", c_ok1, 3),
-    G("GetClipBox", c_GetClipBox, 2), G("SetWindowExtEx", c_ok1, 4), G("SetViewportExtEx", c_ok1, 4), G("GetViewportExtEx", c_GetExtEx1, 2), G("GetWindowExtEx", c_GetExtEx1, 2), G("OffsetViewportOrgEx", c_ok1, 4),
+    G("GetClipBox", c_GetClipBox, 2), G("SetWindowExtEx", c_ok1, 4), G("SetViewportExtEx", c_ok1, 4), G("GetViewportExtEx", c_GetExtEx1, 2), G("GetWindowExtEx", c_GetExtEx1, 2),
     G("ScaleViewportExtEx", c_ok1, 6), G("ScaleWindowExtEx", c_ok1, 6), G("GetCharWidthA", c_GetCharWidthA, 4), G("DPtoLP", c_ok1, 3), G("LPtoDP", c_ok1, 3),
     G("SetRectRgn", c_ok1, 5), G("CombineRgn", c_ok1, 4), G("CreateICA", c_ok0, 4), G("GetTextAlign", c_ok0, 1), G("GetNearestColor", c_ok0, 2),
     G("StartDocA", c_ok0, 2), G("StartPage", c_ok0, 1), G("EndPage", c_ok0, 1), G("EndDoc", c_ok0, 1), G("AbortDoc", c_ok0, 1), G("SetAbortProc", c_ok0, 2),
-    G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("GetWindowOrgEx", c_GetOrgEx0, 2), G("GetViewportOrgEx", c_GetOrgEx0, 2), G("TabbedTextOutA", c_ok0, 8),
+    G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("TabbedTextOutA", c_ok0, 8),
     U("GetScrollRange", c_ok1, 4), U("ScrollWindow", c_ok1, 5),
     U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
@@ -4653,7 +4676,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "ITypeLib::GetTypeInfoCount", 1, tl_zero }, { "oleaut32", "ITypeLib::GetTypeInfo", 3, tl_notimpl },
     { "oleaut32", "ITypeLib::GetTypeInfoType", 3, tl_notimpl }, { "oleaut32", "ITypeLib::GetTypeInfoOfGuid", 3, tl_notimpl },
     { "oleaut32", "ITypeLib::GetLibAttr", 2, tl_GetLibAttr }, { "oleaut32", "ITypeLib::GetTypeComp", 2, tl_notimpl },
-    { "oleaut32", "ITypeLib::GetDocumentation", 6, tl_notimpl }, { "oleaut32", "ITypeLib::IsName", 4, tl_notimpl },
+    { "oleaut32", "ITypeLib::GetDocumentation", 6, tl_GetDocumentation }, { "oleaut32", "ITypeLib::IsName", 4, tl_notimpl },
     { "oleaut32", "ITypeLib::FindName", 6, tl_notimpl }, { "oleaut32", "ITypeLib::ReleaseTLibAttr", 2, tl_ReleaseTLibAttr },
     { "oleaut32", "SysAllocString", 1, ole_SysAllocString }, { "oleaut32", "#2", 1, ole_SysAllocString }, { "oleaut32", "SysAllocStringLen", 2, ole_SysAllocStringLen }, { "oleaut32", "#4", 2, ole_SysAllocStringLen },
     { "oleaut32", "SysReAllocStringLen", 3, ole_SysReAllocStringLen }, { "oleaut32", "#5", 3, ole_SysReAllocStringLen }, { "oleaut32", "SysFreeString", 1, ole_SysFreeString }, { "oleaut32", "#6", 1, ole_SysFreeString },
@@ -4681,9 +4704,9 @@ const qhle qw_compat[] = {
     { "oleaut32", "SetErrorInfo", 2, ole_SetErrorInfo }, { "oleaut32", "#201", 2, ole_SetErrorInfo },
     { "oleaut32", "GetErrorInfo", 2, ole_GetErrorInfo }, { "oleaut32", "#200", 2, ole_GetErrorInfo },
     { "oleaut32", "CreateErrorInfo", 1, ole_CreateErrorInfo }, { "oleaut32", "#202", 1, ole_CreateErrorInfo },
-    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "OpenProcessToken", 3, c_nosec }, { "advapi32", "LookupPrivilegeValueA", 3, c_nosec }, { "advapi32", "AdjustTokenPrivileges", 6, c_nosec },
-    { "advapi32", "OpenThreadToken", 4, c_nosec }, { "advapi32", "GetTokenInformation", 5, c_nosec }, { "advapi32", "AllocateAndInitializeSid", 11, c_nosec },
-    { "advapi32", "FreeSid", 1, c_ok0 }, { "advapi32", "EqualSid", 2, c_nosec }, { "advapi32", "IsValidSid", 1, c_nosec }, { "advapi32", "GetLengthSid", 1, c_nosec },
+    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, 
+    
+    
     /* No service control manager, as on Windows 9x: 3DMark2001's system information then
        skips loading its PCI driver. Neither a device configuration manager nor SetupAPI. */
     { "advapi32", "OpenSCManagerA", 3, c_nosec }, { "advapi32", "OpenSCManagerW", 3, c_nosec }, { "advapi32", "OpenServiceA", 3, c_nosec },

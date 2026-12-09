@@ -1490,6 +1490,7 @@ FN(di_CreateDevice) {                    /* (this, guid, pp, outer) */
     DXO(i).jmin = 0; DXO(i).jmax = 65535;
     DXO(i).lastx = w->mouse_x; DXO(i).lasty = w->mouse_y;
     DXO(i).kq_read = g_kq_write;
+    if (w->verbose) qw_log(w, "DirectInput: %s device", kind == 1 ? "keyboard" : kind == 2 ? "mouse" : "gamepad");
     WR32(a[2], DXO(i).guest);
     return DD_OK;
 }
@@ -1504,6 +1505,7 @@ static uint32_t di_enum(qwin *w, uint32_t *a, int v8)
     uint32_t want = a[1] & 0xFF, buf = qw_alloc(w, 580), i, k;
     if (!a[2]) return DDERR_INVALIDPARAMS;
     for (i = 0; i < 3; i++) {
+        if (i == 2 && getenv("QRX_NO_GAMEPAD")) break;             /* keyboard and mouse only */
         if (want && want != (v8 ? dev[i].class8 : dev[i].type & 0xFF)) continue;
         for (k = 0; k < 580; k += 4) WR32(buf + k, 0);
         WR32(buf, 580);

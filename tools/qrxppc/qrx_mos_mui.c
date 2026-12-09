@@ -1791,8 +1791,10 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         return ihn_add(m, o, RD32(msg + 4));
     case 0x8042e7afu:          /* MUIM_Application_RemInputHandler(ihnode) */
         return ihn_rem(m, RD32(msg + 4));
+    case 0x8042d0f5u:          /* MUIM_Application_Input(&sigs): NewInput's older form, sigs only out */
     case QRX_MUIM_Application_NewInput: {
-        uint32_t sp = RD32(msg + 4), in = sp ? RD32(sp) : 0, hsig;
+        uint32_t sp = RD32(msg + 4), hsig;
+        uint32_t in = sp && id == QRX_MUIM_Application_NewInput ? RD32(sp) : 0;
         mapp_t *ap = app_of(m, o);
         ULONG hs = 0;
         IPTR r;
@@ -2659,6 +2661,16 @@ AROS_UFH3(IPTR, mcc_dispatch,
 
 static struct MUI_CustomClass *lt_class(qrx_mos_t *m);
 
+/* third-party classes Zune lacks: Textinput (it knows MUIA_String_* too) is a String gadget,
+ * its scrolling multi-line form (Easy2Install) and Scintilla (EasyFiles' text view) a TextEditor */
+static void mcc_alias(char *cls, size_t size)
+{
+    if (strcmp(cls, "Textinput.mcc") == 0)
+        snprintf(cls, size, "%s", MUIC_String);
+    else if (strcmp(cls, "Textinputscroll.mcc") == 0 || strcmp(cls, "Scintilla.mcc") == 0)
+        snprintf(cls, size, "%s", "TextEditor.mcc");
+}
+
 /* MUI_CreateCustomClass(base A0, supername A1, supermcc A2, datasize D0, dispatcher A3) */
 static uint32_t mm_createcustomclass(qrx_mos_t *m)
 {
@@ -2686,6 +2698,7 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
     }
     if (QRX_A(1))
         qrx_mos_str(m, QRX_A(1), name, sizeof(name));
+    mcc_alias(name, sizeof(name));
     mcc = qrx_mos_alloc(m, 64, MEMF_CLEAR);
     cls = qrx_mos_alloc(m, 64, MEMF_CLEAR);
     if (!sup)
@@ -3102,12 +3115,7 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     qrx_mos_str(m, QRX_A(0), cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(1));
-    /* third-party classes Zune lacks: Textinput (it knows MUIA_String_* too) is a String gadget,
-     * its scrolling multi-line form a TextEditor (Easy2Install) */
-    if (strcmp(cls, "Textinput.mcc") == 0)
-        snprintf(cls, sizeof(cls), "%s", MUIC_String);
-    else if (strcmp(cls, "Textinputscroll.mcc") == 0)
-        snprintf(cls, sizeof(cls), "%s", "TextEditor.mcc");
+    mcc_alias(cls, sizeof(cls));
     t = tags_to_host(m, QRX_A(1));
     if (m->trace && t) {
         int k;
@@ -3323,6 +3331,16 @@ uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
                         (unsigned long)t[k].ti_Data);
     }
     r = t ? SetAttrsA(o, t) : 0;
+    if (t) {
+        /* a window Zune could not open (a class refused MUIM_Setup, no room on the screen):
+         * the program waits for its input forever, so say so */
+        IPTR open = 0;
+        int k;
+        for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
+            if (t[k].ti_Tag == MUIA_Window_Open && t[k].ti_Data &&
+                GetAttr(MUIA_Window_Open, o, &open) && !open)
+                qrx_mos_log(m, "MUI: window 0x%08x did not open", QRX_A(0));
+    }
     free(t);
     return (uint32_t)r;
 }
@@ -3388,6 +3406,7 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         return proxy(m, o);
     }
     qrx_mos_str(m, QRX_A(1), cls, sizeof(cls));
+    mcc_alias(cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(2));
     t = tags_to_host(m, QRX_A(2));
