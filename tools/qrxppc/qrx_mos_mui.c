@@ -1142,6 +1142,109 @@ static IPTR host_file_arg(qrx_mos_t *m, uint32_t g, IPTR v)
     return (IPTR)k;
 }
 
+/* ------------------------------------------------ TheBar.mcc's structures (TBTAGBASE 0xF76B022C) */
+
+#define TB_A(n) (0xF76B022Cu + (n))
+
+/* struct MUIS_TheBar_Brush: in the guest APTR data, 7 UWORDs, ULONG *colors (at 18 on 68k,
+ * 20 on PPC), 4+4 ULONGs; the bytes it points to are big-endian on both sides and stay where they are */
+static IPTR tb_brush(qrx_mos_t *m, uint32_t g)
+{
+    uint8_t *h;
+    uint32_t i, c;
+    if (!g || !qrx_mos_valid(m, g, 48))
+        return 0;
+    h = (uint8_t *)keep(m, sizeof(IPTR) * 2 + 16 + 8 * 4);
+    if (!h)
+        return 0;
+    /* host: data 0, UWORDs 8..21, colors 24, numColors 32, trColor 36, compressedSize 40,
+     * flags 44, reserved 48..63 */
+    *(IPTR *)h = RD32(g) ? (IPTR)G(RD32(g)) : 0;
+    for (i = 0; i < 7; i++)
+        *(UWORD *)(h + 8 + i * 2) = (UWORD)RD16(g + 4 + i * 2);
+    c = m->cpu68 ? 18u : 20u;         /* 68k aligns the pointer to 2 bytes, PPC to 4 */
+    *(IPTR *)(h + 24) = RD32(g + c) ? (IPTR)G(RD32(g + c)) : 0;
+    for (i = 0; i < 8; i++)
+        *(ULONG *)(h + 32 + i * 4) = RD32(g + c + 4 + i * 4);
+    return (IPTR)h;
+}
+
+/* struct MUIS_TheBar_Brush **: NULL-terminated */
+static IPTR tb_brushes(qrx_mos_t *m, uint32_t g)
+{
+    uint32_t n = 0, i;
+    IPTR *a;
+    if (!g)
+        return 0;
+    while (n < 256 && RD32(g + n * 4))
+        n++;
+    a = (IPTR *)keep(m, (n + 1) * sizeof(IPTR));
+    for (i = 0; a && i < n; i++)
+        a[i] = tb_brush(m, RD32(g + i * 4));
+    return (IPTR)a;
+}
+
+/* struct MUIS_TheBar_Button[]: img, ID, text, help, flags, exclude, _class, obj (32 bytes in
+ * the guest), up to img MUIV_TheBar_End */
+static IPTR tb_buttons(qrx_mos_t *m, uint32_t g)
+{
+    struct hb { ULONG img, id; IPTR text, help; ULONG flags, exclude; IPTR cls, obj; } *a;
+    uint32_t n = 0, i;
+    if (!g)
+        return 0;
+    while (n < 512 && RD32(g + n * 32) != 0xFFFFFFFFu)
+        n++;
+    a = (struct hb *)keep(m, (n + 1) * sizeof(*a));
+    if (!a)
+        return 0;
+    for (i = 0; i < n; i++) {
+        uint32_t b = g + i * 32, c = RD32(b + 24);
+        gcls_t *gc = c ? cls_of_guest(m, c) : NULL;
+        a[i].img = RD32(b);
+        a[i].id = RD32(b + 4);
+        a[i].text = RD32(b + 8) ? (IPTR)G(RD32(b + 8)) : 0;
+        a[i].help = RD32(b + 12) ? (IPTR)G(RD32(b + 12)) : 0;
+        a[i].flags = RD32(b + 16);
+        a[i].exclude = RD32(b + 20);
+        a[i].cls = gc ? (IPTR)gc->host->mcc_Class : 0;
+        a[i].obj = 0;
+    }
+    a[n].img = 0xFFFFFFFFu;
+    return (IPTR)a;
+}
+
+/* a TheBar attribute with a structure or a file name: 1 and *out, else 0 */
+static int tb_value(qrx_mos_t *m, uint32_t tag, uint32_t d, IPTR *out)
+{
+    uint32_t i, n = 0;
+    switch (tag) {
+    case TB_A(11):                              /* Buttons */
+        *out = tb_buttons(m, d);
+        return 1;
+    case TB_A(12): case TB_A(39): case TB_A(40): /* Images, SelImages, DisImages */
+        *out = tb_brushes(m, d);
+        return 1;
+    case TB_A(22): case TB_A(45): case TB_A(46): /* StripBrush, SelStripBrush, DisStripBrush */
+        *out = tb_brush(m, d);
+        return 1;
+    case TB_A(13): case TB_A(41): case TB_A(42): { /* Pics, SelPics, DisPics: names, NULL-ended */
+        IPTR *a;
+        if (!d) { *out = 0; return 1; }
+        while (n < 256 && RD32(d + n * 4))
+            n++;
+        a = (IPTR *)keep(m, (n + 1) * sizeof(IPTR));
+        for (i = 0; a && i < n; i++)
+            a[i] = host_file_arg(m, RD32(d + i * 4), (IPTR)G(RD32(d + i * 4)));
+        *out = (IPTR)a;
+        return 1;
+    }
+    case TB_A(14): case TB_A(21): case TB_A(43): case TB_A(44): /* PicsDrawer, Strips */
+        *out = d ? host_file_arg(m, d, (IPTR)G(d)) : 0;
+        return 1;
+    }
+    return 0;
+}
+
 static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
 {
     struct TagItem *t;
@@ -1165,7 +1268,7 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
         t[n].ti_Tag = tag;
         if (tag == 0x804218beu && d == 0xFFFFFFFFu)   /* MUIA_Menuitem_Title NM_BARLABEL */
             t[n].ti_Data = (IPTR)NM_BARLABEL;
-        else
+        else if (!tb_value(m, tag, d, &t[n].ti_Data))
             t[n].ti_Data = value_to_host(m, tag, d);
         if (tag == QRX_MUIA_Window_PublicScreen &&
             !qrx_mos_pubscreen_name((const char *)t[n].ti_Data))
