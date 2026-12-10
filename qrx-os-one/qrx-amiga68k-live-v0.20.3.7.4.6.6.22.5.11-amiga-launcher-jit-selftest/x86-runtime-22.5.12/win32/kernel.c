@@ -1407,6 +1407,32 @@ FN(m_strftime) {                                   /* (buf, max, format, tm) in 
     for (i = 0; i <= n; i++) x86_wr8(C, a[0] + (uint32_t)i, (uint8_t)out[i]);
     return (uint32_t)n;
 }
+/* 64-bit time_t forms (Visual C++ 2005 and later, as mingw's msvcrt-os). QRX is UTC, so
+ * _localtime64 == _gmtime64. The value is returned in EDX:EAX for the 32-bit ABI, and the x64
+ * bridge zero-extends the 32-bit return into RAX (the time fits in 32 bits until 2038). */
+FN(m_gmtime64) {                                   /* (const __time64_t *) -> static struct tm */
+    if (!a[0]) return 0;
+    if (!g_tm) g_tm = qw_data(w, 36);
+    tm_write(w, g_tm, (int64_t)((uint64_t)RD32(a[0]) | ((uint64_t)RD32(a[0] + 4) << 32)));
+    return g_tm;
+}
+FN(m_time64) {                                     /* (__time64_t *) -> __time64_t by value */
+    uint64_t t = (uint64_t)time(NULL);
+    if (a[0]) { WR32(a[0], (uint32_t)t); WR32(a[0] + 4, (uint32_t)(t >> 32)); }
+    C->r[X86_EDX] = (uint32_t)(t >> 32);
+    return (uint32_t)t;
+}
+FN(m_mktime64) {                                   /* normalises the struct, UTC, 64-bit result */
+    int64_t y = 1900 + (int32_t)RD32(a[0] + 20), mon = (int32_t)RD32(a[0] + 16), t;
+    y += mon >= 0 ? mon / 12 : (mon - 11) / 12;
+    mon = ((mon % 12) + 12) % 12;
+    t = days_from_civil(y, (unsigned)mon + 1, 1) + (int32_t)RD32(a[0] + 12) - 1;
+    t = t * 86400 + (int64_t)(int32_t)RD32(a[0] + 8) * 3600 + (int64_t)(int32_t)RD32(a[0] + 4) * 60 + (int32_t)RD32(a[0]);
+    if (t < 0) { C->r[X86_EDX] = 0xFFFFFFFFu; return 0xFFFFFFFFu; }
+    tm_write(w, a[0], t);
+    C->r[X86_EDX] = (uint32_t)((uint64_t)t >> 32);
+    return (uint32_t)t;
+}
 
 /* _EH_prolog of the Visual C++ runtime (eax = the function's EH handler): builds the frame that
  * MSVC's code would, so it cannot return like a function. As the runtime's own code:
@@ -1951,6 +1977,8 @@ const qhle qw_misc[] = {
     MS("?terminate@@YAXXZ", m_terminate), MS("__doserrno", m_doserrno), MS("__p___argc", m_p_argc), MS("__p___argv", m_p_argv),
     MS("__p__mbctype", m_p_mbctype), MS("_splitpath", m_splitpath), MS("_fullpath", m_fullpath),
     MS("gmtime", m_gmtime), MS("localtime", m_gmtime), MS("mktime", m_mktime), MS("strftime", m_strftime),
+    MS("_gmtime32", m_gmtime), MS("_localtime32", m_gmtime), MS("_mktime32", m_mktime), MS("_time32", m_time),
+    MS("_gmtime64", m_gmtime64), MS("_localtime64", m_gmtime64), MS("_mktime64", m_mktime64), MS("_time64", m_time64),
     MS("_beginthreadex", m_beginthreadex), MS("_beginthread", m_beginthread), MS("_endthread", m_endthread), MS("_endthreadex", m_endthreadex),
     MS("_initterm", m_initterm), MS("_initterm_e", m_initterm_e), MS("_onexit", m_onexit), MS("__dllonexit", m_dllonexit), MS("atexit", m_atexit),
     MS("exit", m_exit), MS("_exit", m__exit), MS("_cexit", m_nop), MS("_c_exit", m_nop), MS("abort", m_abort), MS("_amsg_exit", m_amsg_exit),
