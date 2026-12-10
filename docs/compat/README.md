@@ -11,7 +11,7 @@
 | amiga-news … | Releases der vier aktuellsten Seiten von amiga-news.de, mit zuständiger Session |
 | Legende | Bedeutung der Statuswerte |
 
-Die Quelle der Tabelle sind die Text-Dateien `apps.tsv` und `amiganews-*.tsv` in diesem Ordner. So wird sie neu gebaut:
+Sessionmeldungen trägt `python3 tools/compat/merge-report.py MELDUNG.txt --session NAME` ein. Die Quelle der Tabelle sind die Text-Dateien `apps.tsv` und `amiganews-*.tsv` in diesem Ordner. So wird sie neu gebaut:
 
     python3 tools/compat/build-xlsx.py
 

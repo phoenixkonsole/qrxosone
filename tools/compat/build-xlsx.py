@@ -31,7 +31,7 @@ def session_for(r):
     if s.startswith('AROS'): return 'QRX OS AmigaOS 3.x Kompatibilität (QRXAROS86)'
     if s.startswith('AmigaOS 4'): return 'QRX-OS-One version 22.5.11 (QRXOS4)'
     if s.startswith('MorphOS'): return 'MorphOS PPC Morphos Höhe'
-    if s.startswith('Mac'): return 'QRX OS compatibility checklist (Mac)'
+    if s.startswith("Mac") or (s == "other" and r["Runner"] == "QRXDarwin"): return 'QRX OS compatibility checklist (Mac)'
     if s.startswith('Windows') or s == 'DOS': return 'QRX OS Windows (Spiele / Windows und Linux)'
     if s.startswith('Linux'): return 'QRX OS Windows und Linux Kompatibilität' if r['Runner'] != 'nativ (Port)' else 'Port-Sessions'
     return ''

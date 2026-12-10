@@ -3,7 +3,7 @@ FS-UAE	5.0.8 alpha	Emulator	Linux / Windows / macOS	12-00064	2026-12-10	Windows/
 PJIT (Buffee)	1.1	Emulator	Hardware (Buffee)	12-00063	2026-12-10	–	nicht anwendbar (Hardware)
 IFF-ILBM-Plugin für GIMP	Update	Plugin	Linux / Windows / macOS	12-00061	2026-12-09	Windows/Linux	neu testen (mit PawGIMP-Port bzw. GIMP Win)
 Sendeschluss	-	Spiel	AmigaOS 3.x (68k)	12-00062	2026-12-09	AmigaOS 3.x	prüfen ob veröffentlicht, dann testen
-vAmiga	6.0b2	Emulator	Mac OS X / macOS	12-00056	2026-12-08	Mac	neu testen (ersetzt 5.1)
+vAmiga	6.0b2	Emulator	Mac OS X / macOS	12-00056	2026-12-08	Mac	getestet: läuft nicht (nur x86_64/arm64, macOS 12+)
 Flashback HD (Update)	Update	Spiel	AmigaOS 3.x (68k)	12-00055	2026-12-07	AmigaOS 3.x	neuere Fassung statt 25th Anniversary prüfen
 Another World HD (Update)	Update	Spiel	AmigaOS 3.x (68k)	12-00055	2026-12-07	AmigaOS 3.x	neuere Fassung statt 1.1 prüfen
 Solitaire: Shuffle & Deal	Vol. 1	Spiel	AmigaOS 3.x (68k)	12-00053	2026-12-07	AmigaOS 3.x	neu testen
@@ -49,8 +49,8 @@ Santatron 2024	1.0.5	Spiel	AmigaOS 3.x (68k)	12-00002	2026-12-01	AmigaOS 3.x	ble
 Vault	1.30	Anwendung	AmigaOS 4 (PPC)	12-00001	2026-12-01	–	schon getestet (läuft)
 ShapeShifter	3.24	Emulator (Mac)	AmigaOS 3.x (68k)	11-00180	2026-11-30	AmigaOS 3.x	neu testen
 CopperScreen	1.2.1	Emulator	Windows / macOS / Linux	11-00179	2026-11-30	Windows/Linux	neu testen
-Amiga the Emu	1.4.37	Emulator	Mac OS X / macOS	11-00178	2026-11-30	Mac	neu testen
-Floppeek	-	Werkzeug (Quick Look)	Mac OS X / macOS	11-00177	2026-11-30	Mac	neu testen
+Amiga the Emu	1.4.37	Emulator	Mac OS X / macOS	11-00178	2026-11-30	Mac	offen: keine Download-Quelle gefunden
+Floppeek	-	Werkzeug (Quick Look)	Mac OS X / macOS	11-00177	2026-11-30	Mac	getestet: läuft nicht (macOS 15, Quick-Look-Extension)
 Emu68-Hatcher	1.5.0	Werkzeug	Linux / macOS	11-00161	2026-11-27	Windows/Linux	neu testen (Linux)
 Hst Amiga	1.0.289	Werkzeug	Windows / macOS / Linux	11-00111	2026-11-19	Windows/Linux	neu testen
 Amifuse	1.0.0	Werkzeug	Windows / Linux / macOS	11-00103	2026-11-17	Windows/Linux	neu testen
