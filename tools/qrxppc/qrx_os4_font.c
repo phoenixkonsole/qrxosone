@@ -212,7 +212,7 @@ int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, 
     struct TextFont *tf = (struct TextFont *)qrx_mos_gui_host_font(m, gtf);
     struct RastPort rp;
     struct BitMap *bm;
-    unsigned x, y, bw, bh;
+    unsigned x, y, bw, bh, pad;
     uint8_t *mk;
     if (!GfxBase || !n || n > 1024u)
         return 0;
@@ -232,7 +232,12 @@ int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, 
     bh = tf->tf_YSize;
     if (!bw || bw > 8192u || !bh)
         return 0;
-    if (!(bm = AllocBitMap(bw + 8u, bh, 1, BMF_CLEAR, NULL)))
+    /* Text() on a RastPort without a layer is not clipped: italic and bold reach past
+     * TextLength, kerning before the start; a narrow bitmap let them write over the memory next
+     * to it (Amelinium's headings broke a window's gadget list). A margin of the font's height on
+     * both sides, drawn at pad, the mask read from there. */
+    pad = bh + 16u;
+    if (!(bm = AllocBitMap(bw + 2u * pad, bh, 1, BMF_CLEAR, NULL)))
         return 0;
     if (!(mk = (uint8_t *)calloc(bw, bh))) {
         FreeBitMap(bm);
@@ -241,11 +246,11 @@ int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, 
     rp.BitMap = bm;
     SetAPen(&rp, 1);
     SetDrMd(&rp, JAM1);
-    Move(&rp, 0, tf->tf_Baseline);
+    Move(&rp, (WORD)pad, tf->tf_Baseline);
     Text(&rp, (CONST_STRPTR)s, n);
     for (y = 0; y < bh; y++)
         for (x = 0; x < bw; x++)
-            mk[y * bw + x] = ReadPixel(&rp, (LONG)x, (LONG)y) != 0;
+            mk[y * bw + x] = ReadPixel(&rp, (LONG)(x + pad), (LONG)y) != 0;
     FreeBitMap(bm);
     *mask = mk;
     *w = bw;

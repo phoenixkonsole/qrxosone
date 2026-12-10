@@ -402,8 +402,10 @@ static void qrx_pointer_apply(void) {
 }
 
 /* ---- QRXDesktopPrefs talks to the running desktop through this port */
-struct QRXDesktopLook { struct Message msg; char wallpaper[64]; LONG pointer; };
+/* look: 0 QRX, 1 WIN, 2 MAC, 3 AMI, -1 unchanged; older senders end before it (mn_Length) */
+struct QRXDesktopLook { struct Message msg; char wallpaper[64]; LONG pointer; LONG look; };
 static struct MsgPort *g_look_port;
+static int g_look_request = -1;
 static void qrx_look_port_open(void) {
     g_look_port = CreateMsgPort();
     if (!g_look_port) return;
@@ -426,6 +428,7 @@ static int qrx_look_port_handle(void) {
         strncpy(g_wallpaper, m->wallpaper, sizeof(g_wallpaper) - 1);
         g_wallpaper[sizeof(g_wallpaper) - 1] = 0;
         g_pointer = (int)m->pointer;
+        if (m->msg.mn_Length >= sizeof(struct QRXDesktopLook)) g_look_request = (int)m->look;
         ReplyMsg(&m->msg);
         qrx_wallpaper_forget();
         qrx_pointer_apply();
