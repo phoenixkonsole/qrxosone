@@ -24,6 +24,16 @@ SYSTEMS = ['AmigaOS 3.x (68k)', 'Vampire 68080 (AmigaOS 3.x)', 'AmigaOS 4 (PPC)'
 F = 'Arial'
 REPO = 'https://github.com/phoenixkonsole/qrxosone/blob/claude/qrx-22.5.11/'
 
+def is_qrxdesktop(path):
+    """Only screenshots taken on the QRXDesktop count: file name says so (…qrxdesktop…/…desktop…),
+    or the picture has the QRX taskbar (dark blue strip, about RGB 20,30,48) along its bottom edge."""
+    n = os.path.basename(path).lower()
+    if 'desktop' in n: return True
+    im = PILImage.open(path).convert('RGB'); w, h = im.size
+    if w < 1000: return False
+    c = im.crop((0, h - 6, w, h)).resize((1, 1)).getpixel((0, 0))
+    return all(abs(a - b) <= 4 for a, b in zip(c, (20, 30, 48)))
+
 def session_for(r):
     s, q = r['Original-System'], r['Quelle']
     if 'AMINET' in q: return 'Aminet releases compatibility checklist'
@@ -57,7 +67,7 @@ def main():
     today = datetime.date.today().isoformat()
     for r in rows:
         ws.append([r['App'], r['Kategorie'], r['Original-System'], r['Status'], r['Version'], r['Runner'],
-                   r['Notiz'], r['Quelle'], r.get('Session') or session_for(r), r.get('Stand') or today, '' if r.get('Screenshot') else 'fehlt – Session liefert nach', r.get('Screenshot', '')])
+                   r['Notiz'], r['Quelle'], r.get('Session') or session_for(r), r.get('Stand') or today, '', r.get('Screenshot', '')])
     n = ws.max_row
     for row in ws.iter_rows(min_row=2):
         for c in row:
@@ -65,15 +75,20 @@ def main():
         for c in row: c.font = Font(name=F, size=10); c.alignment = Alignment(vertical='top', wrap_text=c.column in (7,))
         st = row[3].value
         if st in FILL: row[3].fill = PatternFill('solid', fgColor=FILL[st])
-    root = os.path.join(D, '..', '..')
+    root = os.path.join(D, '..', '..'); nshot = [0]
     for i, r in enumerate(rows, 2):
         p = r.get('Screenshot')
-        if not p or not os.path.exists(os.path.join(root, p)): continue
+        if not p or not os.path.exists(os.path.join(root, p)):
+            ws.cell(i, 11, 'fehlt – Session liefert QRXDesktop-Aufnahme nach'); continue
+        if not is_qrxdesktop(os.path.join(root, p)):
+            ws.cell(i, 11, 'kein QRXDesktop-Bild (Host/Fenster) – neu im QRXDesktop aufnehmen'); continue
+        nshot[0] += 1
         im = PILImage.open(os.path.join(root, p)).convert('RGB'); im.thumbnail((320, 200))
         buf = io.BytesIO(); im.save(buf, 'JPEG', quality=80); buf.seek(0)
         xi = XLImage(buf); xi.width, xi.height = im.size
         ws.add_image(xi, f'K{i}')
         ws.row_dimensions[i].height = im.size[1] * 0.75 + 6
+        ws.cell(i, 11).value = None
         c = ws.cell(i, 12); c.hyperlink = REPO + p; c.style = 'Hyperlink'; c.font = Font(name=F, size=10, color='0563C1', underline='single'); c.alignment = Alignment(vertical='top')
     ws.auto_filter.ref = f'A1:L{n}'
     dv = DataValidation(type='list', formula1='"' + ','.join(STATUS) + '"', allow_blank=True)
@@ -122,6 +137,6 @@ def main():
     for row in lg.iter_rows():
         for c in row: c.font = Font(name=F, size=10, bold=(c.row == 1 or c.column == 1))
         if row[0].value in FILL: row[0].fill = PatternFill('solid', fgColor=FILL[row[0].value])
-    out = os.path.join(D, 'qrx-kompatibilitaet.xlsx'); wb.save(out); print(out, len(rows), 'apps')
+    out = os.path.join(D, 'qrx-kompatibilitaet.xlsx'); wb.save(out); print(out, len(rows), 'apps,', nshot[0], 'QRXDesktop-Screenshots')
 
 main()
