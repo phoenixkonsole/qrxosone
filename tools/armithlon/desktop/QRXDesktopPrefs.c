@@ -1,5 +1,6 @@
-/* QRX desktop look: wallpaper and mouse pointer. Tells the running desktop through its
- * port QRXDESKTOP; the desktop applies the choice and saves it. */
+/* QRX desktop settings: the look (QRX, WIN, MAC, AMI = bare Intuition), wallpaper and mouse
+ * pointer. The gear in the desktop's top bar opens it. Tells the running desktop through its
+ * port QRXDESKTOP; the desktop applies the choice and saves it. A look applies at once. */
 #include <exec/types.h>
 #include <exec/ports.h>
 #include <intuition/intuition.h>
@@ -17,15 +18,18 @@
 #include <stdlib.h>
 
 struct Library *CyberGfxBase;
-struct QRXDesktopLook { struct Message msg; char wallpaper[64]; LONG pointer; };
+struct QRXDesktopLook { struct Message msg; char wallpaper[64]; LONG pointer; LONG look; };
 
 #define MAX_WALL 32
 #define WW 520
-#define WH 380
+#define WH 446
 #define TH_W 320
 #define TH_H 180
 static char g_names[MAX_WALL][64];
-static int g_count, g_cur, g_ptr;
+static int g_count, g_cur, g_ptr, g_look;
+static const char *const g_looks[] = { "QRX", "WIN", "MAC", "AMI" };
+#define LOOK_Y 34
+#define OY 66      /* the wallpaper and pointer rows below the look */
 static const char *const g_pointers[] = { "macOS arrow", "QRX neon", "Amiga style", "Crosshair", "Large white" };
 #define NPTR 5
 static uint8_t g_thumb[TH_W * TH_H * 3];
@@ -64,6 +68,10 @@ static void load_config(void) {
             while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
             if (!strncmp(buf, "wallpaper=", 10)) strncpy(cur, buf + 10, sizeof(cur) - 1);
             else if (!strncmp(buf, "pointer=", 8)) g_ptr = atoi(buf + 8);
+            else if (!strncmp(buf, "look=", 5)) {
+                const char *l = buf + 5;
+                g_look = !strcmp(l, "windows") ? 1 : !strcmp(l, "macos") ? 2 : !strcmp(l, "amigaos") ? 3 : 0;
+            }
         }
         Close(fh);
     }
@@ -104,6 +112,12 @@ static void label(struct RastPort *rp, ULONG rgb, int x, int y, const char *s) {
     Move(rp, x, y);
     Text(rp, (STRPTR)s, strlen(s));
 }
+static void button_c(struct RastPort *rp, int x0, int y0, int x1, int y1, const char *s, ULONG bg, ULONG fg) {
+    box(rp, bg, x0, y0, x1, y1);
+    colour(rp, 0x37E6C8);
+    Move(rp, x0, y0); Draw(rp, x1, y0); Draw(rp, x1, y1); Draw(rp, x0, y1); Draw(rp, x0, y0);
+    label(rp, fg, x0 + ((x1 - x0) - (int)strlen(s) * 8) / 2, y0 + 15, s);
+}
 static void button(struct RastPort *rp, int x0, int y0, int x1, int y1, const char *s) {
     box(rp, 0x2B3A58, x0, y0, x1, y1);
     colour(rp, 0x37E6C8);
@@ -113,7 +127,13 @@ static void button(struct RastPort *rp, int x0, int y0, int x1, int y1, const ch
 static void draw(struct Window *w) {
     struct RastPort *rp = w->RPort;
     int ox = w->BorderLeft, oy = w->BorderTop;
+    int i;
     box(rp, 0x121826, ox, oy, w->Width - w->BorderRight - 1, w->Height - w->BorderBottom - 1);
+    label(rp, 0x37E6C8, ox + 16, oy + 22, "LOOK  (windows, menus and desktop)");
+    for (i = 0; i < 4; i++)
+        button_c(rp, ox + 16 + i * 118, oy + LOOK_Y, ox + 16 + i * 118 + 108, oy + LOOK_Y + 24, g_looks[i],
+                 i == g_look ? 0x37E6C8 : 0x2B3A58, i == g_look ? 0x121826 : 0xFFFFFF);
+    oy += OY;
     label(rp, 0x37E6C8, ox + 16, oy + 22, "WALLPAPER");
     thumb(rp, ox + 90, oy + 34);
     button(rp, ox + 16, oy + 110, ox + 76, oy + 134, "<");
@@ -136,6 +156,7 @@ static int apply(void) {
     m.msg.mn_Length = sizeof(m);
     strncpy(m.wallpaper, g_names[g_cur], sizeof(m.wallpaper) - 1);
     m.pointer = g_ptr;
+    m.look = g_look;
     Forbid();
     port = FindPort((STRPTR)"QRXDESKTOP");
     if (port) { PutMsg(port, &m.msg); ok = 1; }
@@ -155,7 +176,7 @@ int main(void) {
     s = LockPubScreen(NULL);
     if (!s) return 20;
     w = OpenWindowTags(NULL, WA_PubScreen, (IPTR)s, WA_InnerWidth, WW - 20, WA_InnerHeight, WH - 30,
-                       WA_Left, (s->Width - WW) / 2, WA_Top, (s->Height - WH) / 2, WA_Title, (IPTR)"QRX Desktop Look",
+                       WA_Left, (s->Width - WW) / 2, WA_Top, (s->Height - WH) / 2, WA_Title, (IPTR)"QRX Settings",
                        WA_DragBar, TRUE, WA_DepthGadget, TRUE, WA_CloseGadget, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE,
                        WA_SmartRefresh, TRUE, WA_IDCMP, IDCMP_CLOSEWINDOW | IDCMP_MOUSEBUTTONS | IDCMP_REFRESHWINDOW, TAG_DONE);
     UnlockPubScreen(NULL, s);
@@ -169,6 +190,12 @@ int main(void) {
             UWORD code = m->Code;
             int x = m->MouseX - w->BorderLeft, y = m->MouseY - w->BorderTop, redraw = 0;
             ReplyMsg((struct Message *)m);
+            if (c == IDCMP_MOUSEBUTTONS && code == SELECTDOWN && y >= LOOK_Y && y <= LOOK_Y + 24 && x >= 16 && x < 16 + 4 * 118) {
+                int l = (x - 16) / 118;
+                if (x - 16 - l * 118 <= 108 && l != g_look) { g_look = l; draw(w); apply(); }
+                continue;
+            }
+            y -= OY;
             if (c == IDCMP_CLOSEWINDOW) run = 0;
             else if (c == IDCMP_REFRESHWINDOW) { BeginRefresh(w); draw(w); EndRefresh(w, TRUE); }
             else if (c == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
