@@ -1,0 +1,70 @@
+--- a/workbench/libs/muimaster/classes/dtpic.c
++++ b/workbench/libs/muimaster/classes/dtpic.c
+@@ -400,30 +400,21 @@
+  */
+ static void dtpic_apply_state(ULONG *pixels, ULONG count, LONG offset)
+ {
++    /* QRX OS One 64: by bytes (A, R, G, B in memory), right on big- and little-endian CPUs */
++    UBYTE *px = (UBYTE *) pixels;
+     ULONG i;
++    int c;
+ 
+     if (offset == 0)
+         return;
+ 
+-    for (i = 0; i < count; i++)
++    for (i = 0; i < count; i++, px += 4)
+     {
+-        ULONG px = pixels[i];
+-        LONG r = (px >> 8) & 0xff;
+-        LONG g = (px >> 16) & 0xff;
+-        LONG b = (px >> 24) & 0xff;
+-
+-        r += offset;
+-        g += offset;
+-        b += offset;
+-        if (r > 255) r = 255;
+-        else if (r < 0) r = 0;
+-        if (g > 255) g = 255;
+-        else if (g < 0) g = 0;
+-        if (b > 255) b = 255;
+-        else if (b < 0) b = 0;
+-
+-        pixels[i] = (px & 0xff) | ((ULONG) r << 8) | ((ULONG) g << 16)
+-            | ((ULONG) b << 24);
++        for (c = 1; c < 4; c++)
++        {
++            LONG v = px[c] + offset;
++            px[c] = v > 255 ? 255 : v < 0 ? 0 : (UBYTE) v;
++        }
+     }
+ }
+ 
+@@ -504,17 +495,16 @@
+     dtpic_apply_state(img, w * h, data->state_offset);
+     for (i = 0; i < w * h; i++)
+     {
+-        ULONG s = img[i];
+-        ULONG d = data->bg[i];
+-        ULONG sa = (s & 0xff) * (ULONG) data->currentalpha >> 8;
+-        ULONG sr = (s >> 8) & 0xff;
+-        ULONG sg = (s >> 16) & 0xff;
+-        ULONG sb = (s >> 24) & 0xff;
+-
+-        data->comp[i] = (((sb * sa + ((d >> 24) & 0xff) * (255 - sa)) >> 8) << 24)
+-            | (((sg * sa + ((d >> 16) & 0xff) * (255 - sa)) >> 8) << 16)
+-            | (((sr * sa + ((d >> 8) & 0xff) * (255 - sa)) >> 8) << 8)
+-            | 0xff;
++        /* QRX OS One 64: by bytes (A, R, G, B in memory), right on big- and little-endian CPUs */
++        UBYTE *s = (UBYTE *) &img[i];
++        UBYTE *d = (UBYTE *) &data->bg[i];
++        UBYTE *o = (UBYTE *) &data->comp[i];
++        ULONG sa = s[0] * (ULONG) data->currentalpha >> 8;
++        int c;
++
++        o[0] = 0xff;
++        for (c = 1; c < 4; c++)
++            o[c] = (UBYTE) ((s[c] * sa + d[c] * (255 - sa)) >> 8);
+     }
+ 
+     WritePixelArray(data->comp, 0, 0, w * 4, _rp(obj), _mleft(obj),

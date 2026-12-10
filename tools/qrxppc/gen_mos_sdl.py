@@ -34,7 +34,12 @@ EXTRA_GL = [(634, 'TGLGetContexts'), (640, 'GLInit'), (646, 'GLClose'), (838, 'G
             # or by the names of PolyPanzer's TinyGL stubs
             (406, 'glPixelStorei'), (3886, 'glVertex2f'), (1258, 'glGetError'), (196, 'glLoadMatrixf'),
             (382, 'glTexEnvi'), (502, 'glFrontFace'), (568, 'glDrawArrays'), (2398, 'glFogi'),
-            (4438, 'tglGetProcAddress')]
+            (4438, 'tglGetProcAddress'),
+            # Modulo (Papio-3D): AllocBitMap, then this with the context and the bitmap
+            (1072, 'GLAInitializeContextBitMap'), (1078, 'GLADestroyContextBitMap'),
+            # Modulo again: glPolygonMode(GL_FRONT_AND_BACK, GL_FILL) between glCullFace and glBegin,
+            # glColor3ub(r, g, b) with byte values, glFinish() right before GLASwapBuffers
+            (58, 'glPolygonMode'), (124, 'glColor3ub'), (2362, 'glFinish')]
 
 
 def fd(path):
@@ -86,7 +91,7 @@ def tinygl(path):
 PRIVATE_SDL = [(1198, 'QRX_RWSeek'), (1204, 'QRX_RWRead'), (1210, 'QRX_RWWrite'), (1216, 'QRX_RWClose')]
 
 HOST_MANUAL = {'glGenLists', 'glGenTextures', 'glGetIntegerv', 'glGetFloatv'}     # without the door too (qrx_mos_sdl.c)
-MANUAL = {'glGetString', 'glViewportOld', 'glIndexi'}
+MANUAL = {'glGetString', 'glViewportOld', 'glIndexi', 'glFlush', 'glFinish'}
 
 
 def qgl_protos(path):

@@ -55,6 +55,11 @@ grep -q "LIST_MAXCOLUMNS" "$SRC/workbench/libs/muimaster/classes/list.c" ||
 # AHI for m68k64: its config.sub and configure know the target, the mode files build with clang's
 # assembler, the 32-bit tags of the mode files are read right on a big-endian 64-bit CPU, and
 # Drivers/QRXHost (qrxhost.audio from qrxahi/) is built with the other drivers
+# Zune's Dtpic.mui reads the ARGB pixels of a picture with an alpha channel by bytes: it took them
+# as ULONGs with alpha in the low byte, which on this big-endian CPU read blue as alpha (PNG
+# toolbar icons drawn with their transparent pixels' colour, as pale squares)
+grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/classes/dtpic.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-zune-dtpic-be.patch"
 # Zune's get() macro (muimaster, NList, TextEditor): the value converted to the storage's type, not
 # overlaid in a union, which on a big-endian 64-bit CPU left a LONG with the IPTR's upper half (0):
 # Balance always vertical, Scrollgroup without its virtual size
@@ -243,6 +248,20 @@ if [ -f "$TB/mmakefile.src" ]; then
   for f in mcc/mmakefile.src mcp/mmakefile.src mcc/button/mmakefile.src; do
     grep -q AROS_ABI_V1 "$TB/$f" || sed -i 's/-DNO_INLINE_STDARG/-DNO_INLINE_STDARG -DAROS_ABI_V1/' "$TB/$f"
   done
+  # its method structures use "STACKED ULONG", which on the big-endian 64-bit CPU is the upper half
+  # of the slot DoMethod() fills: every TheBar method read ID 0 (MUIM_TheBar_GetObject gave the
+  # same button for every ID, LumiSnap's toolbar did nothing). STACKED_ULONG/STACKED_LONG put the
+  # field in the half that holds the value (aros/cpu.h); idempotent.
+  grep -rlE 'STACKED +(ULONG|LONG|Tag) [^*]' "$TB" --include=*.h --include=*.c | while read -r f; do
+    sed -i -E 's/STACKED +(ULONG|LONG) ([^*])/STACKED_\1 \2/g; s/STACKED +Tag ([^*])/STACKED_ULONG \1/g' "$f"
+  done
+  # TheButton's notification forwarder took the method's parameters from the slot after
+  # FollowParams' own address, which STACKED_ULONG puts in the second half of its slot (every
+  # parameter 4 bytes off: no toolbar button reached the program), and cloned them into an array
+  # of ULONGs; the parameters follow the struct MUIP_Notify, in IPTRs
+  sed -i 's/SharedAlloc(sizeof(ULONG)\*(notify->msg.FollowParams))/SharedAlloc(sizeof(IPTR)*(notify->msg.FollowParams))/;
+          s/(IPTR \*)(((IPTR)&notify->msg.FollowParams)+sizeof(IPTR))/(IPTR *)((IPTR)\&notify->msg + sizeof(struct MUIP_Notify))/' \
+      "$TB/mcc/button/class.c"
   for c in thebar-mcc thebar-mccv thebar-mcp thebutton-mcc; do mk contrib-zune-classes-$c-quick; done
   mkdir -p bin/native-m68k64/AROS/Classes/Zune
   cp bin/native-m68k64/AROS/Extras/Zune/MCC_TheBar/Classes/Zune/* bin/native-m68k64/AROS/Classes/Zune/
