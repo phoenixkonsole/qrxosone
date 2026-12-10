@@ -4862,6 +4862,6 @@ const qhle qw_compat[] = {
     { "ole32", "CoRevokeClassObject", 1, c_ok0 },
     /* ole32 */
     { "ole32", "CoLoadLibrary", 2, c_CoLoadLibrary }, { "ole32", "CoFreeLibrary", 1, c_CoFreeLibrary },
-    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
+    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "RegisterDragDrop", 2, c_ok0 }, { "ole32", "RevokeDragDrop", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
     { NULL, NULL, 0, NULL }
 };
