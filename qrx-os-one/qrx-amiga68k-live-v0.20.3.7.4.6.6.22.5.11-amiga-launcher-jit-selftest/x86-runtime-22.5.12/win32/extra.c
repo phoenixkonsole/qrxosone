@@ -583,6 +583,20 @@ FN(x_CompareStringW) {
     (void)w;
     return n1 == n2 ? 2 : (n1 < n2 ? 1 : 3);
 }
+/* EnumResourceLanguages(module, type, name, proc, lparam): one language, US English, when the
+   resource is there. FindResource takes (module, name, type). */
+static uint32_t enum_res_lang(qwin *w, uint32_t *a, const char *find)
+{
+    uint32_t b[16] = { 0 }, args[5];
+    int ok;
+    b[0] = a[0]; b[1] = a[2]; b[2] = a[1];
+    if (!hcall(w, "kernel32", find, b)) { w->last_error = 1813; return 0; }    /* ERROR_RESOURCE_TYPE_NOT_FOUND */
+    args[0] = a[0]; args[1] = a[1]; args[2] = a[2]; args[3] = 0x409; args[4] = a[4];
+    x86_call(C, a[3], 5, args, &ok);
+    return 1;
+}
+FN(x_EnumResourceLanguagesA) { return enum_res_lang(w, a, "FindResourceA"); }
+FN(x_EnumResourceLanguagesW) { return enum_res_lang(w, a, "FindResourceW"); }
 FN(x_ConvertDefaultLocale) { UNUSED; return a[0] == 0 || a[0] == 0x400 || a[0] == 0x800 ? 0x409u : a[0]; }
 FN(x_GetTextCharsetInfo) { uint32_t i; UNUSED; if (a[1]) for (i = 0; i < 24; i += 4) WR32(a[1] + i, 0); return 0; }   /* ANSI_CHARSET */
 FN(x_gdi_error) { UNUSED; return 0xFFFFFFFFu; }
@@ -649,7 +663,7 @@ const qhle qw_extra[] = {
 
     K("ExpandEnvironmentStringsA", x_ExpandEnvironmentStringsA, 3), K("ExpandEnvironmentStringsW", x_ExpandEnvironmentStringsW, 3), K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
     K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_ok0, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
-    K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
+    K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
     G("GetFontData", x_gdi_error, 5), G("GetOutlineTextMetricsW", x_ok0, 3), G("GetOutlineTextMetricsA", x_ok0, 3), U("EnableScrollBar", x_ok1, 3), U("GetScrollBarInfo", x_ok0, 3),
     { "imm32", "ImmGetCompositionStringW", 4, x_ok0 }, { "imm32", "ImmIsIME", 1, x_ok0 }, { "imm32", "ImmLockIMC", 1, x_ok0 }, { "imm32", "ImmUnlockIMC", 1, x_ok0 },
     { "imm32", "ImmSetCompositionFontW", 2, x_ok0 }, { "imm32", "ImmSetCompositionWindow", 2, x_ok0 }, K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),

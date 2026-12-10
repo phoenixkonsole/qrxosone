@@ -2413,6 +2413,7 @@ FN(u_RegisterClassExW) {
     if (!c) c = add_class(w, n);
     if (!c) return 0;
     c->style = RD32(a[0] + 4); c->wndproc = RD32(a[0] + 8); c->cbcls = RD32(a[0] + 12); c->cbwnd = RD32(a[0] + 16);
+    memset(c->extra, 0, sizeof(c->extra));
     c->ansi = qw_reg_ansi;
     /* a superclass of ComboBox (Delphi's TComboBox, Inno Setup's setup types) is still a
        combo box: its CB_ messages work on the list */
@@ -3461,13 +3462,22 @@ FN(u_SetWindowWord) { return wword(w, a[0], (int32_t)a[1], 1, (uint16_t)a[2]); }
 FN(u_GetClassLongW) {
     qwnd *x = W(w, a[0]);
     if (!x || !x->cls) return 0;
-    switch ((int32_t)a[1]) { case -10: return x->cls->brush; case -14: return x->cls->icon; case -24: return x->cls->wndproc; case -26: return x->cls->style; default: return 0; }
+    if ((int32_t)a[1] >= 0) return (a[1] & 3) || a[1] + 4 > x->cls->cbcls || a[1] >= 128 ? 0 : x->cls->extra[a[1] / 4];
+    switch ((int32_t)a[1]) { case -10: return x->cls->brush; case -12: return x->cls->cursor; case -14: return x->cls->icon; case -16: return x->cls->hinst;
+    case -18: return x->cls->cbwnd; case -20: return x->cls->cbcls; case -24: return x->cls->wndproc; case -26: return x->cls->style;
+    case -32: return x->cls->atom; default: return 0; }
 }
 FN(u_SetClassLongW) {
     qwnd *x = W(w, a[0]);
     uint32_t o = 0;
     if (!x || !x->cls) return 0;
-    if ((int32_t)a[1] == -10) { o = x->cls->brush; x->cls->brush = a[2]; }
+    if ((int32_t)a[1] >= 0) {                          /* the class's extra bytes */
+        if ((a[1] & 3) || a[1] + 4 > x->cls->cbcls || a[1] >= 128) { w->last_error = 1413; return 0; }   /* ERROR_INVALID_INDEX */
+        o = x->cls->extra[a[1] / 4]; x->cls->extra[a[1] / 4] = a[2];
+    }
+    else if ((int32_t)a[1] == -10) { o = x->cls->brush; x->cls->brush = a[2]; }
+    else if ((int32_t)a[1] == -12) { o = x->cls->cursor; x->cls->cursor = a[2]; }
+    else if ((int32_t)a[1] == -24) { o = x->cls->wndproc; x->cls->wndproc = a[2]; }
     else if ((int32_t)a[1] == -14 || (int32_t)a[1] == -34) { o = x->cls->icon; x->cls->icon = a[2]; }
     return o;
 }
