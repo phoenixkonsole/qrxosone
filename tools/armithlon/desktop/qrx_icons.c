@@ -402,8 +402,11 @@ static void qrx_pointer_apply(void) {
 }
 
 /* ---- QRXDesktopPrefs talks to the running desktop through this port */
-/* look: 0 QRX, 1 WIN, 2 MAC, 3 AMI, -1 unchanged; older senders end before it (mn_Length) */
-struct QRXDesktopLook { struct Message msg; char wallpaper[64]; LONG pointer; LONG look; };
+/* look: 0 QRX, 1 WIN, 2 MAC, 3 AMI, -1 unchanged; theme: a drawer of SYS:Themes for the window
+ * frames, "" follows the look. Older senders end before look or theme (mn_Length). */
+struct QRXDesktopLookV1 { struct Message msg; char wallpaper[64]; LONG pointer; };
+struct QRXDesktopLookV2 { struct Message msg; char wallpaper[64]; LONG pointer; LONG look; };
+struct QRXDesktopLook { struct Message msg; char wallpaper[64]; LONG pointer; LONG look; char theme[32]; };
 static struct MsgPort *g_look_port;
 static int g_look_request = -1;
 static void qrx_look_port_open(void) {
@@ -428,7 +431,11 @@ static int qrx_look_port_handle(void) {
         strncpy(g_wallpaper, m->wallpaper, sizeof(g_wallpaper) - 1);
         g_wallpaper[sizeof(g_wallpaper) - 1] = 0;
         g_pointer = (int)m->pointer;
-        if (m->msg.mn_Length >= sizeof(struct QRXDesktopLook)) g_look_request = (int)m->look;
+        if (m->msg.mn_Length >= sizeof(struct QRXDesktopLookV2)) g_look_request = (int)m->look;
+        if (m->msg.mn_Length >= sizeof(struct QRXDesktopLook)) {
+            strncpy(g_theme, m->theme, sizeof(g_theme) - 1);
+            g_theme[sizeof(g_theme) - 1] = 0;
+        }
         ReplyMsg(&m->msg);
         qrx_wallpaper_forget();
         qrx_pointer_apply();

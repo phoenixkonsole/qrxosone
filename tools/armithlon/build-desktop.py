@@ -737,11 +737,25 @@ patch('''        if (qrx_look_port_handle()) {
             if (g_look_request >= 0 && g_look_request <= 3 && g_look_request != (int)g_look) {
                 set_look((enum LookFeel)g_look_request);
             } else {
+                qrx_decor_apply();
                 redraw_desktop();
                 save_preferences();
             }
             g_look_request = -1;
         }''')
+# The window theme chosen in QRX Settings (theme= in desktop.cfg; empty: the look's own), an
+# imported AROS theme too (QRXDesktopPrefs.c, qrx_shell.c qrx_decor_apply)
+patch('static int g_pointer = 1;','static int g_pointer = 1;\nstatic char g_theme[32];')
+patch('''        } else if (!strncmp(buf, "pointer=", 8)) {
+            g_pointer = atoi(buf + 8);''','''        } else if (!strncmp(buf, "pointer=", 8)) {
+            g_pointer = atoi(buf + 8);
+        } else if (!strncmp(buf, "theme=", 6)) {
+            strncpy(g_theme, buf + 6, sizeof(g_theme) - 1);
+            g_theme[sizeof(g_theme) - 1] = 0;''')
+patch('''    snprintf(buf, sizeof(buf), "wallpaper=%s\\npointer=%d\\n", g_wallpaper, g_pointer);''',
+      '''    snprintf(buf, sizeof(buf), "wallpaper=%s\\npointer=%d\\ntheme=%s\\n", g_wallpaper, g_pointer, g_theme);''')
+# AMI look: its muted pen is the panel's grey, so the panel's heading did not show
+patch('''text_at(rp,PEN_MUTED,x+10,y+17,"QRX APPS");''','''text_at(rp,g_look==LOOK_AMIGAOS?PEN_TEXT:PEN_MUTED,x+10,y+17,"QRX APPS");''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c','qrx_topbar.c','qrx_wbhandler.c'):shutil.copy(extra/f,out/f)
